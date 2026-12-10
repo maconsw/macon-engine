@@ -273,6 +273,10 @@ pub(crate) struct Gpu {
     /// Đo thời gian GPU (chỉ benchmark); `None` nếu device không hỗ trợ.
     pub(crate) timer: Option<crate::gpu_timer::GpuTimer>,
     pub(crate) acct: Accounting,
+    /// Texture do app tạo (prototype ADR 0013).
+    pub(crate) textures: crate::texture::TextureStore,
+    /// Mất device / lỗi không bị scope bắt (callback của wgpu ghi vào đây).
+    pub(crate) health: Arc<GpuHealth>,
 }
 
 pub(crate) struct Renderer {
@@ -284,8 +288,6 @@ pub(crate) struct Renderer {
     last_frame_overflowed: bool,
     /// Số lần liên tiếp không lấy được khung (để giới hạn vẽ lại).
     failed_frames: u32,
-    /// Mất device và lỗi không bị scope bắt (callback của wgpu ghi vào đây).
-    health: Arc<GpuHealth>,
     gpu: Gpu,
 }
 
@@ -353,8 +355,6 @@ impl Renderer {
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
             .map_err(|e| Error::Device(e.to_string()))?;
 
-        let health = Arc::new(GpuHealth::default());
-        attach_health(&device, &health);
         let caps = surface.get_capabilities(&adapter);
         let format = caps
             .formats
@@ -384,9 +384,9 @@ impl Renderer {
             configured: None,
             last_frame_overflowed: false,
             failed_frames: 0,
-            health,
             gpu: Gpu::new(device, queue, format),
         };
+        attach_health(&renderer.gpu.core.device, &renderer.gpu.health);
         renderer.resize(size.width, size.height);
         Ok(renderer)
     }
@@ -425,7 +425,7 @@ impl Renderer {
 
     /// Bề mặt đã lỗi liên tiếp tới giới hạn thử lại: vòng lặp không được tự vẽ tiếp.
     pub(crate) fn surface_stalled(&self) -> bool {
-        self.failed_frames >= MAX_FRAME_RETRIES || self.health.lost_message().is_some()
+        self.failed_frames >= MAX_FRAME_RETRIES || self.gpu.health.lost_message().is_some()
     }
 
     /// Xoá bề mặt bằng `color`, vẽ `list` (dp, nhân `scale` ra pixel vật lý) rồi present. Bề mặt
@@ -443,7 +443,7 @@ impl Renderer {
         if !is_drawable(physical) {
             return FrameOutcome::Success { presented: false };
         }
-        if let Some(lost) = self.health.lost_message() {
+        if let Some(lost) = self.gpu.health.lost_message() {
             // Mất device: chỉ báo, không tự tạo lại và không quay vòng thử lại (Q3).
             return frame_after_draw(Some(&lost), false, false, false, 0);
         }
@@ -481,13 +481,13 @@ impl Renderer {
         let retry = should_retry(self.last_frame_overflowed, overflowed);
         self.last_frame_overflowed = overflowed;
         let dropped = self.gpu.acct.diagnostics.over_budget - over_before;
-        let lost = self.health.lost_message();
+        let lost = self.gpu.health.lost_message();
         frame_after_draw(lost.as_deref(), out_of_memory, retry, overflowed, dropped)
     }
 }
 
 /// Gắn callback mất device và lưới an toàn lỗi không bị scope bắt vào `health` (chỉ đường cửa sổ).
-fn attach_health(device: &wgpu::Device, health: &Arc<GpuHealth>) {
+pub(crate) fn attach_health(device: &wgpu::Device, health: &Arc<GpuHealth>) {
     let lost = health.clone();
     device.set_device_lost_callback(move |reason, message| {
         lost.record_lost(&format!("{reason:?}: {message}"));
@@ -518,7 +518,14 @@ impl Gpu {
             viewports,
             timer,
             acct: Accounting::default(),
+            textures: crate::texture::TextureStore::new(),
+            health: Arc::new(GpuHealth::default()),
         }
+    }
+
+    /// Lý do mất device nếu đã mất.
+    pub(crate) fn lost_message(&self) -> Option<String> {
+        self.health.lost_message()
     }
 
     /// Trả texture viewport đang rảnh cho GPU (khung trước dùng, khung này chưa cần).
@@ -527,9 +534,10 @@ impl Gpu {
     }
 
     /// Byte GPU đang giữ cố định: atlas glyph R8 + texture viewport.
-    fn gpu_bytes_held(&self) -> u64 {
+    pub(crate) fn gpu_bytes_held(&self) -> u64 {
         crate::text_render::ATLAS_BYTES
             .saturating_add(self.viewports.bytes())
+            .saturating_add(self.textures.bytes())
             .saturating_add(self.acct.surface_bytes)
     }
 

@@ -11,6 +11,7 @@ use crate::geometry::{Color, Size};
 use crate::render::{Gpu, checked_target_size};
 use crate::resource::ResourceBudget;
 use crate::text::TextSystem;
+use crate::texture::{TextureFormat, TextureHandle, TextureInfo};
 
 /// Định dạng đích: sRGB 8 bit, cùng đường chuyển tuyến tính→sRGB như bề mặt cửa sổ.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -134,10 +135,59 @@ impl OffscreenRenderer {
             ..Default::default()
         }))
         .map_err(|e| Error::Device(e.to_string()))?;
+        let gpu = Gpu::new(device, queue, FORMAT);
+        // Chỉ callback mất device: không đổi cách xử lý lỗi không bị scope bắt của đường offscreen.
+        let health = gpu.health.clone();
+        gpu.core
+            .device
+            .set_device_lost_callback(move |reason, message| {
+                health.record_lost(&format!("{reason:?}: {message}"));
+            });
         Ok(Self {
-            gpu: Serialized(Some(Gpu::new(device, queue, FORMAT))),
+            gpu: Serialized(Some(gpu)),
             adapter_name,
         })
+    }
+
+    /// PROTOTYPE (ADR 0013): tạo texture RGBA8 từ `rgba` (hàng liên tục, `width * height * 4` byte).
+    pub fn create_texture(
+        &mut self,
+        width: u32,
+        height: u32,
+        format: TextureFormat,
+        rgba: &[u8],
+    ) -> Result<TextureHandle, Error> {
+        let _gpu = lock_gpu();
+        self.gpu.create_texture(width, height, format, rgba)
+    }
+
+    /// PROTOTYPE: thay toàn bộ nội dung texture.
+    pub fn update_texture(&mut self, handle: TextureHandle, rgba: &[u8]) -> Result<(), Error> {
+        let _gpu = lock_gpu();
+        self.gpu.update_texture(handle, rgba)
+    }
+
+    /// PROTOTYPE: thay một vùng chữ nhật của texture.
+    pub fn update_texture_region(
+        &mut self,
+        handle: TextureHandle,
+        origin: (u32, u32),
+        size: (u32, u32),
+        rgba: &[u8],
+    ) -> Result<(), Error> {
+        let _gpu = lock_gpu();
+        self.gpu.update_texture_region(handle, origin, size, rgba)
+    }
+
+    /// PROTOTYPE: giải phóng texture; huỷ lần hai hoặc tay cầm lạ là `Err`.
+    pub fn destroy_texture(&mut self, handle: TextureHandle) -> Result<(), Error> {
+        let _gpu = lock_gpu();
+        self.gpu.destroy_texture(handle)
+    }
+
+    /// PROTOTYPE: thông tin texture đang sống.
+    pub fn texture_info(&self, handle: TextureHandle) -> Result<TextureInfo, Error> {
+        self.gpu.texture_info(handle)
     }
 
     /// Số liệu tài nguyên hiện tại (đo vòng đời cache/pool).
@@ -410,5 +460,161 @@ mod tests {
     fn pixel_reads_row_major() {
         let img = image(vec![1, 1, 1, 1, 2, 2, 2, 2], 2, 1);
         assert_eq!(img.pixel(1, 0), [2, 2, 2, 2]);
+    }
+
+    // --- Prototype texture (ADR 0013): cần adapter phần mềm; bỏ qua nếu không có (trừ khi MACON_REQUIRE_GPU).
+    fn texture_renderer() -> Option<OffscreenRenderer> {
+        match OffscreenRenderer::new(OffscreenConfig {
+            prefer_software: true,
+        }) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                assert!(
+                    std::env::var_os("MACON_REQUIRE_GPU").is_none(),
+                    "MACON_REQUIRE_GPU set but no adapter: {e}"
+                );
+                None
+            }
+        }
+    }
+
+    fn pixels(width: u32, height: u32, seed: u8) -> Vec<u8> {
+        (0..width * height * 4)
+            .map(|i| (i as u8).wrapping_mul(7).wrapping_add(seed))
+            .collect()
+    }
+
+    fn download(r: &OffscreenRenderer, h: TextureHandle) -> Vec<u8> {
+        let info = r.texture_info(h).unwrap();
+        let texture = r.gpu.raw_texture(h).unwrap();
+        r.read_back(texture, info.width, info.height).unwrap().rgba
+    }
+
+    #[test]
+    fn texture_upload_update_and_region_roundtrip() {
+        let Some(mut r) = texture_renderer() else {
+            return;
+        };
+        let data = pixels(5, 3, 1);
+        let h = r
+            .create_texture(5, 3, TextureFormat::Rgba8Srgb, &data)
+            .unwrap();
+        assert_eq!(download(&r, h), data);
+        let info = r.texture_info(h).unwrap();
+        assert_eq!((info.width, info.height, info.bytes), (5, 3, 60));
+        let next = pixels(5, 3, 90);
+        r.update_texture(h, &next).unwrap();
+        assert_eq!(download(&r, h), next);
+        let patch = vec![255u8; 2 * 2 * 4];
+        r.update_texture_region(h, (1, 1), (2, 2), &patch).unwrap();
+        let mut expect = next.clone();
+        for y in 1..3usize {
+            for x in 1..3usize {
+                let o = (y * 5 + x) * 4;
+                expect[o..o + 4].copy_from_slice(&[255; 4]);
+            }
+        }
+        assert_eq!(download(&r, h), expect);
+    }
+
+    #[test]
+    fn texture_handles_misuse_is_err_not_panic() {
+        let (Some(mut a), Some(mut b)) = (texture_renderer(), texture_renderer()) else {
+            return;
+        };
+        let data = pixels(2, 2, 3);
+        let ha = a
+            .create_texture(2, 2, TextureFormat::Rgba8Linear, &data)
+            .unwrap();
+        assert!(
+            b.update_texture(ha, &data).is_err(),
+            "tay cầm của bộ vẽ khác"
+        );
+        assert!(b.destroy_texture(ha).is_err());
+        a.destroy_texture(ha).unwrap();
+        assert!(a.update_texture(ha, &data).is_err(), "đã huỷ");
+        assert!(a.destroy_texture(ha).is_err(), "huỷ hai lần");
+        assert!(a.texture_info(ha).is_err());
+        let hb = a
+            .create_texture(2, 2, TextureFormat::Rgba8Linear, &data)
+            .unwrap();
+        assert!(
+            a.update_texture(ha, &data).is_err(),
+            "ô tái dùng không làm tay cầm cũ sống lại"
+        );
+        assert!(a.update_texture(hb, &data).is_ok());
+    }
+
+    #[test]
+    fn texture_bad_sizes_are_invalid_size() {
+        let Some(mut r) = texture_renderer() else {
+            return;
+        };
+        assert!(matches!(
+            r.create_texture(0, 4, TextureFormat::Rgba8Srgb, &[]),
+            Err(Error::InvalidSize(_))
+        ));
+        assert!(matches!(
+            r.create_texture(2, 2, TextureFormat::Rgba8Srgb, &[0; 15]),
+            Err(Error::InvalidSize(_))
+        ));
+        assert!(matches!(
+            r.create_texture(u32::MAX, u32::MAX, TextureFormat::Rgba8Srgb, &[]),
+            Err(Error::InvalidSize(_))
+        ));
+        let h = r
+            .create_texture(2, 2, TextureFormat::Rgba8Srgb, &[0; 16])
+            .unwrap();
+        assert!(matches!(
+            r.update_texture_region(h, (1, 1), (2, 2), &[0; 16]),
+            Err(Error::InvalidSize(_))
+        ));
+    }
+
+    #[test]
+    fn textures_count_against_the_budget_and_destroy_returns_bytes() {
+        let Some(mut r) = texture_renderer() else {
+            return;
+        };
+        let base = r.resource_stats().gpu_bytes_held;
+        r.set_budget(ResourceBudget {
+            max_gpu_bytes: base + 64 * 64 * 4 + 10,
+            max_cpu_bytes: u64::MAX,
+        });
+        let data = vec![0u8; 64 * 64 * 4];
+        let h = r
+            .create_texture(64, 64, TextureFormat::Rgba8Srgb, &data)
+            .unwrap();
+        assert_eq!(r.resource_stats().gpu_bytes_held, base + 64 * 64 * 4);
+        assert!(matches!(
+            r.create_texture(64, 64, TextureFormat::Rgba8Srgb, &data),
+            Err(Error::Budget(_))
+        ));
+        r.destroy_texture(h).unwrap();
+        assert_eq!(r.resource_stats().gpu_bytes_held, base);
+        assert!(
+            r.create_texture(64, 64, TextureFormat::Rgba8Srgb, &data)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn texture_ops_after_device_lost_are_errors() {
+        let Some(mut r) = texture_renderer() else {
+            return;
+        };
+        let data = pixels(2, 2, 5);
+        let h = r
+            .create_texture(2, 2, TextureFormat::Rgba8Srgb, &data)
+            .unwrap();
+        r.gpu.core.device.destroy();
+        let _ = r.gpu.core.device.poll(wgpu::PollType::wait_indefinitely());
+        assert!(matches!(
+            r.create_texture(2, 2, TextureFormat::Rgba8Srgb, &data),
+            Err(Error::Device(m)) if m.contains("lost")
+        ));
+        assert!(matches!(r.update_texture(h, &data), Err(Error::Device(_))));
+        // Huỷ vẫn được (giải phóng ngân sách phía engine), không tạo lại device.
+        assert!(r.destroy_texture(h).is_ok());
     }
 }

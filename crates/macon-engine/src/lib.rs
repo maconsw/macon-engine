@@ -22,6 +22,7 @@ pub use resource::{Diagnostics, ResourceBudget, ResourceStats};
 pub mod text;
 pub mod text_index;
 mod text_render;
+pub mod texture;
 mod viewport;
 
 pub use error::Error;

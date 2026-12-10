@@ -177,6 +177,14 @@ impl Accounting {
         gpu_total <= self.budget.max_gpu_bytes && cpu_total <= self.budget.max_cpu_bytes
     }
 
+    /// `new_bytes` GPU mới có vừa ngân sách không, khi đã giữ `gpu_held` (và phần giữ ngoài bộ vẽ).
+    pub(crate) fn gpu_fits(&self, gpu_held: u64, new_bytes: u64) -> bool {
+        self.reserved_gpu
+            .saturating_add(gpu_held)
+            .saturating_add(new_bytes)
+            <= self.budget.max_gpu_bytes
+    }
+
     /// Quên phần giữ ngoài bộ vẽ sau mỗi lần `render`.
     pub(crate) fn clear_reservations(&mut self) {
         self.reserved_gpu = 0;
