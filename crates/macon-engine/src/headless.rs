@@ -332,8 +332,8 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::event::RedrawMode;
     use crate::runtime::conformance::{self, Ticker};
+    use crate::runtime::event::RedrawMode;
 
     fn virtual_config(duration: Duration) -> HeadlessConfig {
         HeadlessConfig {
