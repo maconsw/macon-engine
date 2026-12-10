@@ -233,7 +233,8 @@ impl OffscreenRenderer {
         }
         self.gpu.reserved_gpu = gpu_bytes;
         self.gpu.reserved_cpu = pixel_bytes;
-        let over_before = self.gpu.stats().diagnostics.over_budget;
+        let diagnostics_before = self.gpu.stats().diagnostics;
+        let over_before = diagnostics_before.over_budget;
         let device = &self.gpu.device;
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen target"),
@@ -261,6 +262,8 @@ impl OffscreenRenderer {
         );
         if needs_redraw {
             // Atlas glyph vừa đầy và bị xoá: vẽ lại một lần để glyph còn thiếu được nạp lại.
+            // Lần vẽ đầu bị bỏ nên không tính những gì nó đã đếm.
+            self.gpu.restore_diagnostics(diagnostics_before);
             needs_redraw = self
                 .gpu
                 .draw(&view, clear, list, text, scale_factor, (width, height));

@@ -150,6 +150,10 @@ impl TextRenderer {
         self.glyphs_dropped
     }
 
+    pub(crate) fn set_dropped(&mut self, count: u64) {
+        self.glyphs_dropped = count;
+    }
+
     pub(crate) fn add_dropped(&mut self, count: u64) {
         self.glyphs_dropped += count;
     }

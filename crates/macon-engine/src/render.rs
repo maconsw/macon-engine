@@ -536,6 +536,16 @@ impl Gpu {
         gpu.min(cpu)
     }
 
+    /// Đặt lại bộ đếm chẩn đoán về `snapshot` (lấy từ `stats().diagnostics`): dùng khi một lần vẽ
+    /// bị bỏ để vẽ lại, để cùng một glyph thiếu không bị đếm hai lần.
+    pub(crate) fn restore_diagnostics(&mut self, snapshot: Diagnostics) {
+        self.text.set_dropped(snapshot.glyphs_dropped);
+        self.diagnostics = Diagnostics {
+            glyphs_dropped: 0,
+            ..snapshot
+        };
+    }
+
     pub(crate) fn stats(&self) -> ResourceStats {
         ResourceStats {
             glyph_cache_entries: self.text.cache_entries(),

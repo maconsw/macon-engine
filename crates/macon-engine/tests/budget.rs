@@ -153,6 +153,8 @@ fn glyph_cache_is_capped_inside_a_single_frame_and_drops_are_reported() {
     let stats = r.resource_stats();
     eprintln!("6000 distinct glyphs in one frame: {result:?} {stats:?}");
     assert!(stats.glyph_cache_entries <= 4096, "{stats:?}");
+    // 6000 glyph khác nhau, cache chứa 4096: đúng 1904 glyph không vẽ được (không đếm lần vẽ lại).
+    assert_eq!(stats.diagnostics.glyphs_dropped, 6_000 - 4_096, "{stats:?}");
     assert!(
         stats.diagnostics.glyphs_dropped > 0,
         "glyph bị bỏ phải được đếm: {stats:?}"
