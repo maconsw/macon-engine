@@ -1,21 +1,14 @@
 //! H3: kích thước/scale không hợp lệ phải trả lỗi, không panic hay xin cấp phát khổng lồ.
 
+mod common;
+
 use macon_engine::Error;
 use macon_engine::display_list::DisplayList;
 use macon_engine::geometry::{Color, Size};
-use macon_engine::offscreen::{OffscreenConfig, OffscreenRenderer};
+use macon_engine::offscreen::OffscreenRenderer;
 
 fn renderer() -> Option<OffscreenRenderer> {
-    match OffscreenRenderer::new(OffscreenConfig {
-        prefer_software: true,
-    }) {
-        Ok(r) => Some(r),
-        Err(Error::NoAdapter(reason)) => {
-            eprintln!("SKIPPED: no GPU adapter ({reason})");
-            None
-        }
-        Err(other) => panic!("unexpected error: {other}"),
-    }
+    common::renderer(true)
 }
 
 fn render(r: &mut OffscreenRenderer, w: f32, h: f32, scale: f32) -> Result<(), Error> {
@@ -31,6 +24,7 @@ fn render(r: &mut OffscreenRenderer, w: f32, h: f32, scale: f32) -> Result<(), E
 
 #[test]
 fn oversized_target_is_an_error_not_a_panic() {
+    let _watchdog = common::watchdog!(300);
     let Some(mut r) = renderer() else { return };
     for (w, h) in [(100_000.0, 10.0), (10.0, 100_000.0), (1.0e9, 1.0e9)] {
         let result = render(&mut r, w, h, 1.0);
@@ -43,6 +37,7 @@ fn oversized_target_is_an_error_not_a_panic() {
 
 #[test]
 fn non_finite_or_non_positive_scale_and_size_are_errors() {
+    let _watchdog = common::watchdog!(300);
     let Some(mut r) = renderer() else { return };
     for (w, h, s) in [
         (10.0, 10.0, f32::NAN),
@@ -62,6 +57,7 @@ fn non_finite_or_non_positive_scale_and_size_are_errors() {
 
 #[test]
 fn renderer_still_works_after_rejecting_bad_sizes() {
+    let _watchdog = common::watchdog!(300);
     let Some(mut r) = renderer() else { return };
     let _ = render(&mut r, 100_000.0, 10.0, 1.0);
     assert!(render(&mut r, 16.0, 16.0, 1.0).is_ok());
@@ -69,12 +65,13 @@ fn renderer_still_works_after_rejecting_bad_sizes() {
 
 #[test]
 fn hostile_font_sizes_do_not_panic_or_hang() {
+    let _watchdog = common::watchdog!(300);
     use macon_engine::display_list::TextPrimitive;
     use macon_engine::geometry::Point;
     use macon_engine::text::{TextStyle, TextSystem};
     let Some(mut r) = renderer() else { return };
     let Ok(mut text) = TextSystem::new() else {
-        eprintln!("SKIPPED: no fonts");
+        common::skip_required("no fonts");
         return;
     };
     for size in [f32::NAN, f32::INFINITY, -5.0, 0.0, 1.0e9, 1.0e-9] {
@@ -107,12 +104,13 @@ fn hostile_font_sizes_do_not_panic_or_hang() {
 
 #[test]
 fn huge_text_origin_does_not_overflow() {
+    let _watchdog = common::watchdog!(300);
     use macon_engine::display_list::TextPrimitive;
     use macon_engine::geometry::Point;
     use macon_engine::text::{TextStyle, TextSystem};
     let Some(mut r) = renderer() else { return };
     let Ok(mut text) = TextSystem::new() else {
-        eprintln!("SKIPPED: no fonts");
+        common::skip_required("no fonts");
         return;
     };
     for origin in [3.0e9_f32, -3.0e9, f32::INFINITY, f32::NAN, 1.0e30] {
@@ -141,6 +139,7 @@ fn huge_text_origin_does_not_overflow() {
 
 #[test]
 fn more_rects_than_one_instance_buffer_can_hold_do_not_panic() {
+    let _watchdog = common::watchdog!(300);
     use macon_engine::display_list::RectPrimitive;
     use macon_engine::geometry::{Point, Rect};
     let Some(mut r) = renderer() else { return };

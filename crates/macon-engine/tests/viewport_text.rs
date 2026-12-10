@@ -1,22 +1,15 @@
 //! H4: chữ trong viewport và viewport lồng nhau; thiếu `TextSystem` phải báo lỗi ở mọi tầng.
 
+mod common;
+
 use macon_engine::Error;
 use macon_engine::display_list::{DisplayList, TextPrimitive, ViewportPrimitive};
 use macon_engine::geometry::{Color, Point, Rect, Size};
-use macon_engine::offscreen::{OffscreenConfig, OffscreenRenderer};
+use macon_engine::offscreen::OffscreenRenderer;
 use macon_engine::text::{TextStyle, TextSystem};
 
 fn renderer() -> Option<OffscreenRenderer> {
-    match OffscreenRenderer::new(OffscreenConfig {
-        prefer_software: true,
-    }) {
-        Ok(r) => Some(r),
-        Err(Error::NoAdapter(reason)) => {
-            eprintln!("SKIPPED: no GPU adapter ({reason})");
-            None
-        }
-        Err(other) => panic!("unexpected error: {other}"),
-    }
+    common::renderer(true)
 }
 
 fn label() -> DisplayList {
@@ -48,6 +41,7 @@ const SIZE: Size = Size::new(120.0, 60.0);
 
 #[test]
 fn text_inside_viewport_without_text_system_is_an_error() {
+    let _watchdog = common::watchdog!();
     let Some(mut r) = renderer() else { return };
     let result = r.render(&viewport_with(label()), SIZE, 1.0, Color::BLACK, None);
     assert!(
@@ -59,6 +53,7 @@ fn text_inside_viewport_without_text_system_is_an_error() {
 
 #[test]
 fn text_inside_nested_viewport_without_text_system_is_an_error() {
+    let _watchdog = common::watchdog!();
     let Some(mut r) = renderer() else { return };
     let nested = viewport_with(viewport_with(label()));
     let result = r.render(&nested, SIZE, 1.0, Color::BLACK, None);
@@ -71,9 +66,10 @@ fn text_inside_nested_viewport_without_text_system_is_an_error() {
 
 #[test]
 fn text_inside_viewport_is_drawn_with_a_text_system() {
+    let _watchdog = common::watchdog!();
     let Some(mut r) = renderer() else { return };
     let Ok(mut text) = TextSystem::new() else {
-        eprintln!("SKIPPED: no fonts");
+        common::skip_required("no fonts");
         return;
     };
     let image = r
@@ -99,6 +95,7 @@ fn text_inside_viewport_is_drawn_with_a_text_system() {
 
 #[test]
 fn oversized_viewport_is_skipped_but_the_rest_of_the_frame_is_drawn() {
+    let _watchdog = common::watchdog!();
     use macon_engine::display_list::RectPrimitive;
     let Some(mut r) = renderer() else { return };
     let mut list = DisplayList::new();

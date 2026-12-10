@@ -1,22 +1,14 @@
 //! H8: vòng đời tài nguyên GPU/cache qua nhiều khung, đo bằng `ResourceStats`.
 
-use macon_engine::Error;
+mod common;
+
 use macon_engine::display_list::{DisplayList, RectPrimitive, TextPrimitive, ViewportPrimitive};
 use macon_engine::geometry::{Color, Point, Rect, Size};
-use macon_engine::offscreen::{OffscreenConfig, OffscreenRenderer};
+use macon_engine::offscreen::OffscreenRenderer;
 use macon_engine::text::{TextStyle, TextSystem};
 
 fn renderer() -> Option<OffscreenRenderer> {
-    match OffscreenRenderer::new(OffscreenConfig {
-        prefer_software: true,
-    }) {
-        Ok(r) => Some(r),
-        Err(Error::NoAdapter(reason)) => {
-            eprintln!("SKIPPED: no GPU adapter ({reason})");
-            None
-        }
-        Err(other) => panic!("unexpected error: {other}"),
-    }
+    common::renderer(true)
 }
 
 fn rect(w: f32, h: f32) -> Rect {
@@ -40,6 +32,7 @@ const SIZE: Size = Size::new(200.0, 80.0);
 
 #[test]
 fn static_viewport_scene_reuses_its_texture_across_frames() {
+    let _watchdog = common::watchdog!();
     let Some(mut r) = renderer() else { return };
     for _ in 0..100 {
         r.render(&scene(60.0), SIZE, 1.0, Color::BLACK, None)
@@ -53,6 +46,7 @@ fn static_viewport_scene_reuses_its_texture_across_frames() {
 
 #[test]
 fn resizing_viewport_every_frame_does_not_accumulate_textures() {
+    let _watchdog = common::watchdog!();
     let Some(mut r) = renderer() else { return };
     for i in 0..100 {
         r.render(&scene(20.0 + i as f32), SIZE, 1.0, Color::BLACK, None)
@@ -65,9 +59,10 @@ fn resizing_viewport_every_frame_does_not_accumulate_textures() {
 
 #[test]
 fn glyph_cache_stays_bounded_with_ever_changing_font_sizes() {
+    let _watchdog = common::watchdog!();
     let Some(mut r) = renderer() else { return };
     let Ok(mut text) = TextSystem::new() else {
-        eprintln!("SKIPPED: no fonts");
+        common::skip_required("no fonts");
         return;
     };
     // Mỗi cỡ chữ khác nhau tạo khoá cache khác nhau, kể cả cho khoảng trắng (glyph rỗng).
@@ -97,12 +92,13 @@ fn glyph_cache_stays_bounded_with_ever_changing_font_sizes() {
 
 #[test]
 fn gpu_timing_is_off_by_default_and_measures_when_enabled() {
+    let _watchdog = common::watchdog!();
     let Some(mut r) = renderer() else { return };
     r.render(&scene(60.0), SIZE, 1.0, Color::BLACK, None)
         .unwrap();
     let off = r.take_gpu_time_ns();
     if !r.set_gpu_timing(true) {
-        eprintln!("SKIPPED: adapter has no TIMESTAMP_QUERY (off={off:?})");
+        common::skip_capability(&format!("adapter has no TIMESTAMP_QUERY (off={off:?})"));
         return;
     }
     assert_eq!(off, Some(0.0), "mặc định tắt thì không đo");

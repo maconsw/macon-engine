@@ -2,42 +2,19 @@
 //! qua và in `SKIPPED` (chạy với `--nocapture` để thấy). Đặt `MACON_REQUIRE_GPU=1` (CI) để biến mọi
 //! lần bỏ qua thành test FAIL, tránh báo xanh giả khi không có adapter hoặc font.
 
+mod common;
+
+use common::{renderer, skip_required as skip};
 use macon_engine::Error;
 use macon_engine::display_list::{DisplayList, RectPrimitive, TextPrimitive, ViewportPrimitive};
 use macon_engine::geometry::{Color, Point, Rect, Size};
-use macon_engine::offscreen::{Image, OffscreenConfig, OffscreenRenderer};
+use macon_engine::offscreen::{Image, OffscreenRenderer};
 use macon_engine::text::{TextStyle, TextSystem};
 
 const BACKGROUND: Color = Color::rgb(0.1, 0.1, 0.1);
 /// 0.1 sRGB * 255 = 25.5 → 26 (làm tròn) hoặc 25 tuỳ bộ xử lý.
 const BACKGROUND_RGB: [u8; 3] = [26, 26, 26];
 const SIZE: Size = Size::new(160.0, 60.0);
-
-/// Bỏ qua test vì thiếu tài nguyên môi trường. Với `MACON_REQUIRE_GPU` thì đó là lỗi, không phải bỏ qua.
-fn skip(reason: &str) {
-    assert!(
-        std::env::var_os("MACON_REQUIRE_GPU").is_none(),
-        "MACON_REQUIRE_GPU set but test would be skipped: {reason}"
-    );
-    eprintln!("SKIPPED: {reason}");
-}
-
-fn renderer(prefer_software: bool) -> Option<OffscreenRenderer> {
-    match OffscreenRenderer::new(OffscreenConfig { prefer_software }) {
-        Ok(renderer) => {
-            eprintln!(
-                "adapter (prefer_software={prefer_software}): {}",
-                renderer.adapter_name()
-            );
-            Some(renderer)
-        }
-        Err(Error::NoAdapter(reason)) => {
-            skip(&format!("no GPU adapter ({reason})"));
-            None
-        }
-        Err(other) => panic!("unexpected error: {other}"),
-    }
-}
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::new(Point::new(x, y), Size::new(w, h))
@@ -90,6 +67,7 @@ fn assert_near(actual: [u8; 4], expected: [u8; 3], what: &str) {
 
 #[test]
 fn image_has_ceil_of_dp_times_scale() {
+    let _watchdog = common::watchdog!();
     let Some(mut r) = renderer(false) else { return };
     let img = render_shapes(&mut r, 1.0);
     assert_eq!((img.width, img.height), (160, 60));
@@ -100,6 +78,7 @@ fn image_has_ceil_of_dp_times_scale() {
 
 #[test]
 fn solid_rect_and_background() {
+    let _watchdog = common::watchdog!();
     let Some(mut r) = renderer(false) else { return };
     let img = render_shapes(&mut r, 1.0);
     assert_near(img.pixel(0, 0), BACKGROUND_RGB, "background");
@@ -110,6 +89,7 @@ fn solid_rect_and_background() {
 
 #[test]
 fn rounded_corner_is_cut_but_centre_is_filled() {
+    let _watchdog = common::watchdog!();
     let Some(mut r) = renderer(false) else { return };
     let img = render_shapes(&mut r, 1.0);
     assert_near(img.pixel(80, 30), [0, 255, 0], "green circle centre");
@@ -119,6 +99,7 @@ fn rounded_corner_is_cut_but_centre_is_filled() {
 
 #[test]
 fn border_and_fill_have_their_own_colours() {
+    let _watchdog = common::watchdog!();
     let Some(mut r) = renderer(false) else { return };
     let img = render_shapes(&mut r, 1.0);
     assert_near(img.pixel(130, 30), [255, 255, 255], "fill");
@@ -128,6 +109,7 @@ fn border_and_fill_have_their_own_colours() {
 
 #[test]
 fn scale_two_doubles_pixel_extent() {
+    let _watchdog = common::watchdog!();
     let Some(mut r) = renderer(false) else { return };
     let img = render_shapes(&mut r, 2.0);
     assert_eq!((img.width, img.height), (320, 120));
@@ -142,6 +124,7 @@ fn scale_two_doubles_pixel_extent() {
 
 #[test]
 fn zero_size_is_an_error() {
+    let _watchdog = common::watchdog!();
     let Some(mut r) = renderer(false) else { return };
     let result = r.render(
         &DisplayList::new(),
@@ -155,6 +138,7 @@ fn zero_size_is_an_error() {
 
 #[test]
 fn text_without_text_system_is_an_error() {
+    let _watchdog = common::watchdog!();
     let Some(mut r) = renderer(false) else { return };
     let mut list = DisplayList::new();
     list.push_text(TextPrimitive::new(
@@ -169,6 +153,7 @@ fn text_without_text_system_is_an_error() {
 
 #[test]
 fn text_paints_pixels_inside_its_box_only() {
+    let _watchdog = common::watchdog!();
     let Some(mut r) = renderer(false) else { return };
     let Ok(mut text) = TextSystem::new() else {
         skip("no system fonts");
@@ -295,11 +280,13 @@ fn check_golden_with(
 
 #[test]
 fn shapes_match_golden_at_1x() {
+    let _watchdog = common::watchdog!();
     check_golden("shapes_1x.png", 1.0, shapes_scene);
 }
 
 #[test]
 fn shapes_match_golden_at_1_25x() {
+    let _watchdog = common::watchdog!();
     check_golden("shapes_1_25x.png", 1.25, shapes_scene);
 }
 
@@ -321,6 +308,7 @@ fn atlas_flood_scene() -> DisplayList {
 
 #[test]
 fn glyph_atlas_overflow_is_an_error_not_a_panic_and_recovers() {
+    let _watchdog = common::watchdog!();
     let Some(mut r) = renderer(false) else { return };
     let Ok(mut text) = TextSystem::new() else {
         skip("no system fonts");
@@ -366,6 +354,7 @@ fn glyph_atlas_overflow_is_an_error_not_a_panic_and_recovers() {
 
 #[test]
 fn creating_and_dropping_renderers_repeatedly_works() {
+    let _watchdog = common::watchdog!();
     for i in 0..10 {
         let Some(mut r) = renderer(i % 2 == 0) else {
             return;
@@ -404,6 +393,7 @@ fn viewport_scene() -> DisplayList {
 
 #[test]
 fn viewport_content_is_placed_clipped_and_layered() {
+    let _watchdog = common::watchdog!();
     let Some(mut r) = renderer(false) else { return };
     let img = render_list(&mut r, &viewport_scene(), 1.0);
     assert_near(
@@ -442,6 +432,7 @@ fn viewport_content_is_placed_clipped_and_layered() {
 
 #[test]
 fn viewport_scales_with_dpi() {
+    let _watchdog = common::watchdog!();
     let Some(mut r) = renderer(false) else { return };
     let img = render_list(&mut r, &viewport_scene(), 2.0);
     assert_eq!((img.width, img.height), (320, 120));
@@ -460,11 +451,13 @@ fn viewport_scales_with_dpi() {
 
 #[test]
 fn viewport_golden_1x() {
+    let _watchdog = common::watchdog!();
     check_golden("viewport_1x.png", 1.0, viewport_scene);
 }
 
 #[test]
 fn nested_viewport_is_ignored_and_repeated_frames_reuse_textures() {
+    let _watchdog = common::watchdog!();
     let Some(mut r) = renderer(false) else { return };
     let mut inner = DisplayList::new();
     inner.push_viewport(ViewportPrimitive::new(
@@ -492,6 +485,7 @@ fn nested_viewport_is_ignored_and_repeated_frames_reuse_textures() {
 
 #[test]
 fn viewport_can_contain_text() {
+    let _watchdog = common::watchdog!();
     let Some(mut r) = renderer(false) else { return };
     let Ok(mut text) = TextSystem::new() else {
         skip("no system fonts");
@@ -529,6 +523,7 @@ fn viewport_can_contain_text() {
 /// trên; đây là 150% (1.5x), kích thước nguyên nên mọi cạnh rơi đúng pixel.
 #[test]
 fn shapes_at_150_percent() {
+    let _watchdog = common::watchdog!();
     let Some(mut r) = renderer(false) else { return };
     let img = render_shapes(&mut r, 1.5);
     assert_eq!((img.width, img.height), (240, 90));
@@ -549,6 +544,7 @@ fn shapes_at_150_percent() {
 
 #[test]
 fn viewport_at_150_percent() {
+    let _watchdog = common::watchdog!();
     let Some(mut r) = renderer(false) else { return };
     let img = render_list(&mut r, &viewport_scene(), 1.5);
     assert_eq!((img.width, img.height), (240, 90));
@@ -571,6 +567,7 @@ fn viewport_at_150_percent() {
 
 #[test]
 fn shapes_match_golden_at_1_5x() {
+    let _watchdog = common::watchdog!();
     check_golden("shapes_1_5x.png", 1.5, shapes_scene);
 }
 
@@ -602,15 +599,18 @@ fn check_text_golden(name: &str, scale: f32) {
 
 #[test]
 fn text_matches_golden_at_1x() {
+    let _watchdog = common::watchdog!();
     check_text_golden("text_1x.png", 1.0);
 }
 
 #[test]
 fn text_matches_golden_at_1_5x() {
+    let _watchdog = common::watchdog!();
     check_text_golden("text_1_5x.png", 1.5);
 }
 
 #[test]
 fn text_matches_golden_at_2x() {
+    let _watchdog = common::watchdog!();
     check_text_golden("text_2x.png", 2.0);
 }
