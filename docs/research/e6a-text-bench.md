@@ -23,17 +23,32 @@ Test hồi quy `building_caret_stops_scales_linearly_with_line_length`: ĐỎ tr
 
 | văn bản | wrap | layout | caret1st | caret100 | hit100 | selAll |
 |---|---|---|---|---|---|---|
-| Latin 1k | không | 0,76 | 0,14 | 0,19 | 0,14 | 0,005 |
-| Latin 10k | không | 3,95 | 1,38 | 1,94 | 1,26 | 0,03 |
-| Latin 100k | không | 38,5 | **15,7** | 16,6 | 11,2 | 0,36 |
-| Latin 100k | có | 40,6 | 11,8 | 20,3 | 0,07 | 0,44 |
-| Tiếng Việt 100k | không | 44,9 | 15,8 | 38,2 | 11,5 | 0,31 |
-| Tiếng Việt 100k | có | 44,2 | 11,0 | 41,2 | 0,05 | 0,38 |
-| Hỗn hợp 100k | không | 38,8 | 16,6 | 26,0 | 11,2 | 0,31 |
-| Hỗn hợp 100k | có | 38,4 | 12,0 | 29,1 | 0,05 | 0,38 |
+| Latin 1k | không | 0.79 | 0.141 | 0.179 | 0.114 | 0.004 |
+| Latin 1k | có | 0.41 | 0.136 | 0.188 | 0.010 | 0.004 |
+| Latin 10k | không | 3.96 | 1.360 | 1.709 | 1.130 | 0.031 |
+| Latin 10k | có | 3.72 | 1.252 | 1.893 | 0.014 | 0.037 |
+| Latin 100k | không | 37.34 | 14.831 | 17.544 | 11.622 | 0.309 |
+| Latin 100k | có | 40.54 | 11.792 | 19.811 | 0.048 | 0.383 |
+| Tiếng Việt 1k | không | 0.64 | 0.157 | 0.378 | 0.113 | 0.003 |
+| Tiếng Việt 1k | có | 0.44 | 0.118 | 0.400 | 0.010 | 0.005 |
+| Tiếng Việt 10k | không | 4.29 | 1.535 | 3.764 | 1.108 | 0.031 |
+| Tiếng Việt 10k | có | 4.37 | 1.083 | 3.977 | 0.014 | 0.040 |
+| Tiếng Việt 100k | không | 44.53 | 16.981 | 46.219 | 11.232 | 0.315 |
+| Tiếng Việt 100k | có | 49.78 | 10.868 | 41.352 | 0.049 | 0.384 |
+| Hỗn hợp 1k | không | 0.52 | 0.163 | 0.263 | 0.119 | 0.003 |
+| Hỗn hợp 1k | có | 0.43 | 0.123 | 0.280 | 0.011 | 0.004 |
+| Hỗn hợp 10k | không | 3.93 | 1.793 | 2.636 | 1.111 | 0.032 |
+| Hỗn hợp 10k | có | 3.84 | 1.186 | 2.814 | 0.014 | 0.039 |
+| Hỗn hợp 100k | không | 37.90 | 16.985 | 26.438 | 11.098 | 0.324 |
+| Hỗn hợp 100k | có | 39.39 | 11.807 | 28.933 | 0.045 | 0.376 |
 
-(ms; 8 trong 18 hàng của ví dụ.) Từ 10k lên 100k: layout x10, bảng điểm dừng x11 (tuyến tính).
-Bảng điểm dừng 100k: 3,4 s → 16 ms (~215 lần nhanh hơn).
+(ms, đủ 18 hàng của ví dụ.) Từ 10k lên 100k: layout x9-11, bảng điểm dừng x10-11 (tuyến tính). Bảng
+điểm dừng 100k không xuống dòng: 3,4 s → 15-17 ms (~200 lần nhanh hơn).
+
+Lưu ý lịch sử: bản đầu của tài liệu này có vài ô `caret1st` = 0,000. Đó là lỗi của chính ví dụ đo
+(offset thử không nằm trên ranh giới ký tự, lần gọi lỗi bị `.ok()` nuốt nên không đo gì). Đã sửa
+(`unwrap`, offset ở ranh giới) và đo lại; các số trên là số đo thật. Các số "trước khi sửa" ở phần
+trên có offset hợp lệ nên không bị ảnh hưởng.
 
 ## Còn lại (không sửa vì không phải O(n²))
 - Mỗi lần `caret_rect`/`hit_test` tìm tuyến tính trong điểm dừng: ~0,1-0,4 ms ở 100k ký tự cho một
@@ -41,5 +56,6 @@ Bảng điểm dừng 100k: 3,4 s → 16 ms (~215 lần nhanh hơn).
   nếu sau này cần hỏi hàng nghìn lần mỗi khung thì dùng tìm nhị phân.
 - `selection_rects` toàn bộ 100k: ~0,4 ms.
 - Chưa đo: văn bản RTL/bidi hỗn hợp (E6b.1), văn bản có span, thời gian bộ nhớ đỉnh.
-- Hạn chế của số đo: cột `caret1st` của vài hàng Việt/hỗn hợp cỡ 1k/10k hiện 0,000 (lần dựng bảng
-  rơi vào cột `caret100`); nguyên nhân chưa tìm ra, đừng dùng các ô đó.
+- Test hồi quy dùng bộ đếm thao tác xác định (`text::caret::tests::table_work_is_linear_in_the_text`:
+  ≤ 8 thao tác/ký tự và tỉ lệ ≈ 4 khi gấp 4 lần văn bản), không dùng đồng hồ nên không flaky;
+  mô phỏng lại bản O(n²) làm test đỏ (36 triệu thao tác ở 6k ký tự).

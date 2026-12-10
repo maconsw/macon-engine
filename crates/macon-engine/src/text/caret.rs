@@ -56,6 +56,19 @@ fn edges(glyph: &cosmic_text::LayoutGlyph) -> (f32, f32) {
     }
 }
 
+// Bộ đếm thao tác của bảng điểm dừng, CHỈ cho test: kiểm độ phức tạp bằng số đếm xác định thay vì
+// đồng hồ (xem `table_work_is_linear_in_the_text`).
+#[cfg(test)]
+thread_local! {
+    static OPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[inline]
+fn count_ops(_n: usize) {
+    #[cfg(test)]
+    OPS.with(|c| c.set(c.get() + _n as u64));
+}
+
 /// Chỉ mục glyph của một dòng để tra x theo offset trong O(1) (trước đây quét mọi glyph cho từng
 /// ranh giới: O(n²) với một dòng dài). Giữ đúng ngữ nghĩa cũ: glyph đầu tiên (theo thứ tự hiển thị)
 /// có `start == at`, rồi glyph cuối cùng có `end == at`, rồi glyph đầu tiên chứa `at` ở giữa.
@@ -73,11 +86,13 @@ impl<'a> RunIndex<'a> {
         let mut by_end = HashMap::new();
         let mut inside = HashMap::new();
         for (i, g) in run.glyphs.iter().enumerate() {
+            count_ops(1);
             by_start.entry(g.start).or_insert(i);
             by_end.insert(g.end, i); // ghi đè: glyph CUỐI cùng có `end` này
             // Các ranh giới nằm giữa cụm: tổng công việc tỉ lệ với số grapheme trong cụm.
             let from = boundaries.partition_point(|&b| b <= g.start);
             for &b in boundaries[from..].iter().take_while(|&&b| b < g.end) {
+                count_ops(1);
                 inside.entry(b).or_insert(i);
             }
         }
@@ -91,6 +106,7 @@ impl<'a> RunIndex<'a> {
 
     /// x (px) của offset `at` (tương đối đoạn).
     fn x_at(&self, at: usize) -> f32 {
+        count_ops(1);
         let glyphs = self.run.glyphs;
         if let Some(&i) = self.by_start.get(&at) {
             return edges(&glyphs[i]).0;
@@ -145,6 +161,7 @@ impl TextLayout {
             // Chỉ các ranh giới nằm trong [line_start + lo, line_start + hi] (tìm nhị phân).
             let first = boundaries.partition_point(|&b| b < line_start + lo);
             let last = boundaries.partition_point(|&b| b <= line_start + hi);
+            count_ops(last - first);
             let local: Vec<usize> = boundaries[first..last]
                 .iter()
                 .map(|&b| b - line_start)
@@ -292,5 +309,54 @@ impl TextLayout {
             }
         }
         Ok(rects)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text::{TextStyle, TextSystem};
+
+    fn ops_to_build(text: &str, style: &TextStyle) -> u64 {
+        let font = include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf").to_vec();
+        let mut system = TextSystem::with_font_data(font).unwrap();
+        let layout = system.layout_text(text, style, &[]).unwrap();
+        OPS.with(|c| c.set(0));
+        layout.caret_rect(0, Affinity::Downstream).unwrap(); // dựng bảng điểm dừng
+        OPS.with(Cell::get)
+    }
+
+    use std::cell::Cell;
+
+    /// Công việc dựng bảng điểm dừng tỉ lệ với số ký tự (xác định, không phụ thuộc đồng hồ). Bản cũ
+    /// quét mọi glyph cho mỗi ranh giới (~n²/2 = hàng trăm triệu thao tác ở 24k ký tự).
+    #[test]
+    fn table_work_is_linear_in_the_text() {
+        let unit = "Tiếng Việt có dấu, the quick brown fox. ";
+        for (chars, wrapped) in [(6_000usize, false), (24_000, false), (24_000, true)] {
+            let text: String = unit.chars().cycle().take(chars).collect();
+            let style = if wrapped {
+                TextStyle::new(16.0).wrapped(300.0)
+            } else {
+                TextStyle::new(16.0)
+            };
+            let ops = ops_to_build(&text, &style);
+            // Mỗi ký tự: tối đa vài thao tác (ranh giới, glyph, tra x); hệ số 8 còn dư xa.
+            assert!(
+                ops <= 8 * chars as u64,
+                "{chars} chars (wrapped {wrapped}): {ops} operations"
+            );
+            assert!(
+                ops >= chars as u64 / 2,
+                "counter must actually count: {ops}"
+            );
+        }
+        // Tỉ lệ xác định khi gấp 4 lần văn bản: tuyến tính ≈ 4, bình phương ≈ 16.
+        let ops_of = |chars: usize| {
+            let t: String = unit.chars().cycle().take(chars).collect();
+            ops_to_build(&t, &TextStyle::new(16.0)) as f64
+        };
+        let ratio = ops_of(24_000) / ops_of(6_000);
+        assert!((3.0..5.0).contains(&ratio), "ops ratio {ratio}");
     }
 }
