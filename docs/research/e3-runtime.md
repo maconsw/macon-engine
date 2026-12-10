@@ -13,3 +13,40 @@ Thay đổi phá vỡ MỘT lần (API chưa freeze): ngoài crate, `match` trê
 - macon-ui: không dùng `PlatformEvent` (grep rỗng). NHƯNG phát hiện lệch có sẵn, không do E3.0: `macon-ui/tests/engine_contract.rs`
   import `macon_engine::geometry::dp_to_physical`, hàm có ở rev ghim `30d26e0` nhưng KHÔNG còn trên `main` của engine → khi macon-ui
   nâng rev lên main sẽ không biên dịch được (đã thử bằng `--config patch` trỏ tới nhánh này; lỗi duy nhất là E0432 này).
+
+## E3.1: Proxy wake + hẹn redraw (đường cửa sổ)
+
+Thêm: `time` (`Clock`, `SystemClock`, `ManualClock`), `scheduler` (`Scheduler`, `TimerId`, `Proxy`),
+`Context::{proxy, request_redraw_after/at, set_timer_after/at, cancel_timer}`,
+`PlatformEvent::{Woken, Timer}`, và `user_event`/`new_events`/`about_to_wait` ở vòng lặp winit.
+Không thêm dependency.
+
+Khác bản nháp spec (để PM/người duyệt biết):
+- `Scheduler::after(now, delay)` nhận `now` tường minh (scheduler thuần, không giữ đồng hồ).
+- `Context::request_redraw_after/at`, `set_timer_after/at` trả `Result<TimerId, Error>` (không nuốt
+  lỗi tràn `Instant` / quá 65 536 hẹn: `Error::Budget`). `cancel_timer` có hiệu lực ngay.
+- `Proxy::wake` và `Proxy::request_redraw` dùng chung một cờ nguyên tử: chỉ gửi một sự kiện winit khi
+  cờ chuyển từ 0 sang khác 0, nên N lần `wake` trước khi vòng lặp xử lý chỉ ra một `Woken`.
+- `EventLoopProxy<()>` được bọc `Mutex` trong `Waker` nội bộ để `Send + Sync` không phụ thuộc nền tảng
+  (trên Windows 0.30.13 nó đã `Send + Sync`, kiểm bằng biên dịch; Linux/macOS không kiểm riêng).
+
+Kiểm thử (đỏ → xanh): mutation `due_events` bỏ qua hẹn redraw làm `redraw_timer_gives_exactly_one_frame_at_its_deadline`
+và `many_redraw_timers_due_together_give_one_frame` FAIL; khôi phục thì PASS. Các test scheduler/proxy
+viết cùng lúc với cài đặt (không có phiên bản "code cũ" để chạy đỏ vì API chưa tồn tại).
+
+Số đo cửa sổ thật (`cargo run --release --example timer_probe`, Windows 11, máy dev, 3 lần chạy,
+chỉ để ghi nhận, không có ngưỡng):
+
+| Chỉ số | Kết quả |
+|---|---|
+| Hẹn redraw 50 ms, độ trễ thêm (n=40) | p50 308–369 µs, p95 578–673 µs, max 59–80 ms |
+| `Proxy::wake` từ luồng nền → `Woken` (n=40) | p50 814–912 µs, p95 1,06–1,20 ms, max 1,25–2,52 ms |
+| Rảnh `OnDemand` 2 s | 0 khung (3/3 lần) |
+
+Độ phân giải bộ hẹn Windows: độ trễ p50 dưới 1 ms cho thấy `WaitUntil` không bị làm tròn theo nhịp
+~15,6 ms trên máy này. Chưa tìm nguyên nhân (không đọc cách winit đặt timer). Outlier max 59–80 ms
+chưa được điều tra (nghi vòng đầu gồm khởi tạo/ vẽ lần đầu, **chưa xác minh**). Hạn 50 ms trong
+spec chỉ đo, không chặn CI.
+
+Chưa kiểm: kiểm tay trên cửa sổ thật ngoài probe này (BLOCKED theo quyết định người dùng, không chặn
+E3); Linux/macOS (CI chỉ chạy test mô phỏng, không mở cửa sổ).
