@@ -2,3 +2,4 @@
 
 pub(crate) mod clip;
 pub mod image;
+pub mod path;
