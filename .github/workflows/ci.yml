@@ -68,9 +68,19 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup show
       - name: Cài lavapipe (Vulkan phần mềm) và font
+        timeout-minutes: 10
         run: |
-          sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers libvulkan1 fonts-dejavu-core fonts-noto-core
+          # Chỉ thử lại việc cài (lỗi hạ tầng đã gặp: `apt-get update` không lấy được kho Ubuntu nên
+          # "Package 'mesa-vulkan-drivers' has no installation candidate"). Không đổi bộ test.
+          for attempt in 1 2 3; do
+            if sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan1 fonts-dejavu-core fonts-noto-core; then
+              exit 0
+            fi
+            echo "::warning::cài lavapipe/font lần $attempt thất bại, thử lại"
+            sleep $((attempt * 15))
+          done
+          echo "::error::không cài được lavapipe/font sau 3 lần"
+          exit 1
       - name: Test GPU tích hợp (lavapipe)
         timeout-minutes: 15
         shell: bash
