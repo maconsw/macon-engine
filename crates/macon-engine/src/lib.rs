@@ -14,6 +14,7 @@ mod render;
 
 pub use render::{Diagnostics, ResourceBudget, ResourceStats};
 pub mod text;
+pub mod text_index;
 mod text_render;
 mod viewport;
 

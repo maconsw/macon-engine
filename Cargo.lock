@@ -845,6 +845,7 @@ dependencies = [
  "png",
  "pollster",
  "unicode-script",
+ "unicode-segmentation",
  "wgpu",
  "winit",
 ]
