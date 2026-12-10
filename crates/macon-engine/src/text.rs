@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::ops::Range;
+use std::sync::OnceLock;
 use std::sync::{Mutex, PoisonError};
 
 use cosmic_text::fontdb;
@@ -166,10 +167,19 @@ impl fmt::Display for TextLayoutError {
 
 impl std::error::Error for TextLayoutError {}
 
+mod caret;
+pub use caret::{Affinity, CaretPosition};
+
 /// Bố cục chữ đã dựng MỘT lần: nguồn duy nhất cho số đo và cho glyph được vẽ (cùng một lần
 /// shaping), nên kích thước đo và hình vẽ không thể lệch nhau.
 pub struct TextLayout {
     buffer: Buffer,
+    /// Chuỗi đã dựng layout (chỉ số caret/chọn tính trên chuỗi này).
+    text: String,
+    /// Chiều cao dòng (dp) của chuỗi rỗng.
+    base_line: f32,
+    /// Điểm dừng caret, tính lười ở lần hỏi đầu tiên.
+    stops: OnceLock<Vec<caret::LineStops>>,
     /// Span đã sắp theo `range.start`.
     spans: Vec<Span>,
     /// Byte đầu của từng dòng (đoạn) trong chuỗi gốc.
@@ -742,6 +752,9 @@ impl TextSystem {
         }
         Some(TextLayout {
             buffer,
+            text: text.to_owned(),
+            base_line,
+            stops: OnceLock::new(),
             spans,
             line_starts,
             scale,
@@ -1126,5 +1139,32 @@ mod tests {
         assert_eq!(drawn[1].range, 4..6);
         assert!(spans_for_draw("abc", &[Span::new(0..2), Span::new(1..3)]).is_empty());
         assert!(spans_for_draw("é", &[Span::new(0..1)]).is_empty());
+    }
+
+    #[test]
+    fn caret_rects_in_dp_do_not_depend_on_scale() {
+        let font = include_bytes!("../tests/fonts/BeVietnamPro-Regular.ttf").to_vec();
+        let mut system = TextSystem::with_font_data(font).unwrap();
+        let text = "Việt Nam có nhiều dấu: ặ ữ ế";
+        let style = TextStyle::new(14.0).wrapped(120.0);
+        let one = system.build_layout(text, &style, Vec::new(), 1.0).unwrap();
+        let boundaries: Vec<usize> = crate::text_index::grapheme_to_byte_all(text);
+        for scale in [1.25_f32, 1.5, 2.0] {
+            let at = system
+                .build_layout(text, &style, Vec::new(), scale)
+                .unwrap();
+            for &i in &boundaries {
+                let a = one.caret_rect(i, Affinity::Downstream).unwrap();
+                let b = at.caret_rect(i, Affinity::Downstream).unwrap();
+                assert!(
+                    (a.origin.x - b.origin.x).abs() < 0.5,
+                    "@{scale} {i}: {a:?} {b:?}"
+                );
+                assert!(
+                    (a.origin.y - b.origin.y).abs() < 0.05,
+                    "@{scale} {i}: {a:?} {b:?}"
+                );
+            }
+        }
     }
 }

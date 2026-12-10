@@ -10,6 +10,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 /// Chỉ số không hợp lệ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TextIndexError {
     /// Lớn hơn độ dài chuỗi (theo đơn vị của chỉ số).
     OutOfRange,
@@ -17,6 +18,8 @@ pub enum TextIndexError {
     NotCharBoundary,
     /// Nằm giữa một cụm grapheme (vd. giữa chữ gốc và dấu tổ hợp, hoặc trong chuỗi emoji ZWJ).
     NotGraphemeBoundary,
+    /// Điểm có toạ độ không hữu hạn (NaN, vô cực) dùng để hit test.
+    NonFinitePoint,
 }
 
 impl fmt::Display for TextIndexError {
@@ -25,6 +28,7 @@ impl fmt::Display for TextIndexError {
             Self::OutOfRange => "index out of range",
             Self::NotCharBoundary => "index is not on a char boundary",
             Self::NotGraphemeBoundary => "index is not on a grapheme boundary",
+            Self::NonFinitePoint => "point is not finite",
         })
     }
 }
@@ -183,4 +187,13 @@ pub fn utf16_to_byte(text: &str, utf16: usize) -> Result<usize, TextIndexError> 
     } else {
         Err(TextIndexError::OutOfRange)
     }
+}
+
+/// Mọi ranh giới grapheme của `text` (gồm 0 và `text.len()`), theo thứ tự tăng. Dùng cho test.
+#[cfg(test)]
+pub(crate) fn grapheme_to_byte_all(text: &str) -> Vec<usize> {
+    text.grapheme_indices(true)
+        .map(|(i, _)| i)
+        .chain(std::iter::once(text.len()))
+        .collect()
 }
