@@ -333,6 +333,11 @@ mod tests {
     use crate::platform::RedrawMode;
     use crate::platform::conformance::{self, Ticker};
 
+    /// Trần thời gian của test chỉ để bắt treo (khi dụng cụ đo gồm cả khởi tạo font/WARP trên
+    /// runner tải nặng nó có thể vượt 7 s). Điều test cần chứng minh là cận DƯỚI (không chạy sớm,
+    /// không quay bận), nên trần rộng không làm yếu test; treo thật còn bị watchdog/timeout bắt.
+    const SLOW_RUNNER_CEILING: Duration = Duration::from_secs(30);
+
     fn virtual_config(duration: Duration) -> HeadlessConfig {
         HeadlessConfig {
             time: TimeMode::Virtual,
@@ -377,7 +382,7 @@ mod tests {
             return;
         }
         assert!(
-            started.elapsed() < Duration::from_secs(5),
+            started.elapsed() < SLOW_RUNNER_CEILING,
             "{:?}",
             started.elapsed()
         );
@@ -406,7 +411,7 @@ mod tests {
         }
         let elapsed = started.elapsed();
         assert!(elapsed >= Duration::from_millis(300), "{elapsed:?}");
-        assert!(elapsed < Duration::from_secs(5), "{elapsed:?}");
+        assert!(elapsed < SLOW_RUNNER_CEILING, "{elapsed:?}");
         // Rảnh: chỉ có `Resized` ban đầu, không khung, không sự kiện nào khác.
         assert_eq!(log.lock().unwrap().len(), 1, "{:?}", log.lock().unwrap());
     }
@@ -447,7 +452,7 @@ mod tests {
                 return;
             }
             assert!(started.elapsed() >= Duration::from_millis(90), "{time:?}");
-            assert!(started.elapsed() < Duration::from_secs(5), "{time:?}");
+            assert!(started.elapsed() < SLOW_RUNNER_CEILING, "{time:?}");
             let log = log.lock().unwrap();
             assert_eq!(log.len(), 2, "{log:?}");
             assert_eq!(log[1], "Woken");
@@ -633,7 +638,7 @@ mod tests {
         }
         // Trần sự kiện tắt: chỉ `duration` mới dừng được vòng lặp.
         r.unwrap();
-        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(started.elapsed() < SLOW_RUNNER_CEILING);
     }
 
     #[test]
