@@ -2,7 +2,7 @@
 //! qua và in `SKIPPED` (chạy với `--nocapture` để thấy).
 
 use macon_engine::Error;
-use macon_engine::display_list::{DisplayList, RectPrimitive, TextPrimitive};
+use macon_engine::display_list::{DisplayList, RectPrimitive, TextPrimitive, ViewportPrimitive};
 use macon_engine::geometry::{Color, Point, Rect, Size};
 use macon_engine::offscreen::{Image, OffscreenConfig, OffscreenRenderer};
 use macon_engine::text::{TextStyle, TextSystem};
@@ -51,10 +51,14 @@ fn shapes_scene() -> DisplayList {
     list
 }
 
-fn render_shapes(renderer: &mut OffscreenRenderer, scale: f32) -> Image {
+fn render_list(renderer: &mut OffscreenRenderer, list: &DisplayList, scale: f32) -> Image {
     renderer
-        .render(&shapes_scene(), SIZE, scale, BACKGROUND, None)
+        .render(list, SIZE, scale, BACKGROUND, None)
         .expect("render")
+}
+
+fn render_shapes(renderer: &mut OffscreenRenderer, scale: f32) -> Image {
+    render_list(renderer, &shapes_scene(), scale)
 }
 
 fn assert_near(actual: [u8; 4], expected: [u8; 3], what: &str) {
@@ -228,11 +232,11 @@ fn read_png(path: &std::path::Path) -> Image {
 
 /// So `shapes_scene` ở `scale` với golden `name` trên cả adapter mặc định lẫn phần mềm.
 /// Đặt `MACON_UPDATE_GOLDEN=1` để ghi lại golden từ adapter phần mềm (ổn định hơn GPU thật).
-fn check_golden(name: &str, scale: f32) {
+fn check_golden(name: &str, scale: f32, scene: fn() -> DisplayList) {
     let (Some(mut default), Some(mut software)) = (renderer(false), renderer(true)) else {
         return;
     };
-    let from_software = render_shapes(&mut software, scale);
+    let from_software = render_list(&mut software, &scene(), scale);
     if std::env::var_os("MACON_UPDATE_GOLDEN").is_some() {
         let path = golden_path(name);
         std::fs::create_dir_all(path.parent().expect("parent")).expect("create golden dir");
@@ -242,7 +246,7 @@ fn check_golden(name: &str, scale: f32) {
     let golden = read_png(&golden_path(name));
     for (label, image) in [
         ("software", from_software),
-        ("default", render_shapes(&mut default, scale)),
+        ("default", render_list(&mut default, &scene(), scale)),
     ] {
         let diff = image
             .max_channel_diff(&golden)
@@ -257,12 +261,12 @@ fn check_golden(name: &str, scale: f32) {
 
 #[test]
 fn shapes_match_golden_at_1x() {
-    check_golden("shapes_1x.png", 1.0);
+    check_golden("shapes_1x.png", 1.0, shapes_scene);
 }
 
 #[test]
 fn shapes_match_golden_at_1_25x() {
-    check_golden("shapes_1_25x.png", 1.25);
+    check_golden("shapes_1_25x.png", 1.25, shapes_scene);
 }
 
 /// Nhiều ký tự duy nhất ở cỡ lớn để làm đầy atlas glyph (2048x2048).
@@ -335,4 +339,154 @@ fn creating_and_dropping_renderers_repeatedly_works() {
         let img = render_shapes(&mut r, 1.0);
         assert_near(img.pixel(30, 30), [255, 0, 0], "red rect centre");
     }
+}
+
+/// UI nền + một viewport (20,10, 100x40) nền xanh có hình đỏ bên trong, hình đỏ thứ hai tràn
+/// ra ngoài viewport, và một hình UI vẽ SAU viewport đè lên một góc của nó.
+fn viewport_scene() -> DisplayList {
+    let mut content = DisplayList::new();
+    content.push_rect(RectPrimitive::new(
+        rect(10.0, 10.0, 20.0, 20.0),
+        Color::rgb(1.0, 0.0, 0.0),
+    ));
+    // Tràn qua cạnh phải của viewport (local x 90..140, viewport rộng 100).
+    content.push_rect(RectPrimitive::new(
+        rect(90.0, 10.0, 50.0, 20.0),
+        Color::rgb(1.0, 0.0, 0.0),
+    ));
+    let mut list = DisplayList::new();
+    list.push_viewport(ViewportPrimitive::new(
+        rect(20.0, 10.0, 100.0, 40.0),
+        Color::rgb(0.0, 0.0, 1.0),
+        content,
+    ));
+    // Vẽ sau → nằm trên viewport, che góc phải-dưới (UI x 100..140, y 30..60).
+    list.push_rect(RectPrimitive::new(
+        rect(100.0, 30.0, 40.0, 30.0),
+        Color::rgb(0.0, 1.0, 0.0),
+    ));
+    list
+}
+
+#[test]
+fn viewport_content_is_placed_clipped_and_layered() {
+    let Some(mut r) = renderer(false) else { return };
+    let img = render_list(&mut r, &viewport_scene(), 1.0);
+    assert_near(
+        img.pixel(5, 5),
+        BACKGROUND_RGB,
+        "UI background outside viewport",
+    );
+    assert_near(
+        img.pixel(25, 15),
+        [0, 0, 255],
+        "viewport background (local 5,5)",
+    );
+    assert_near(img.pixel(35, 25), [255, 0, 0], "content rect (local 15,15)");
+    assert_near(img.pixel(19, 25), BACKGROUND_RGB, "just left of viewport");
+    assert_near(
+        img.pixel(120, 20),
+        BACKGROUND_RGB,
+        "content overflow is clipped at viewport right edge",
+    );
+    assert_near(
+        img.pixel(115, 20),
+        [255, 0, 0],
+        "overflowing content inside viewport",
+    );
+    assert_near(
+        img.pixel(110, 40),
+        [0, 255, 0],
+        "UI rect drawn after viewport covers it",
+    );
+    assert_near(
+        img.pixel(30, 45),
+        [0, 0, 255],
+        "viewport background near bottom",
+    );
+}
+
+#[test]
+fn viewport_scales_with_dpi() {
+    let Some(mut r) = renderer(false) else { return };
+    let img = render_list(&mut r, &viewport_scene(), 2.0);
+    assert_eq!((img.width, img.height), (320, 120));
+    assert_near(
+        img.pixel(70, 50),
+        [255, 0, 0],
+        "content rect centre at 2x (local 15,15 dp)",
+    );
+    assert_near(img.pixel(50, 30), [0, 0, 255], "viewport background at 2x");
+    assert_near(
+        img.pixel(241, 40),
+        BACKGROUND_RGB,
+        "clipped overflow at 2x (right of viewport)",
+    );
+}
+
+#[test]
+fn viewport_golden_1x() {
+    check_golden("viewport_1x.png", 1.0, viewport_scene);
+}
+
+#[test]
+fn nested_viewport_is_ignored_and_repeated_frames_reuse_textures() {
+    let Some(mut r) = renderer(false) else { return };
+    let mut inner = DisplayList::new();
+    inner.push_viewport(ViewportPrimitive::new(
+        rect(0.0, 0.0, 20.0, 20.0),
+        Color::rgb(1.0, 1.0, 0.0),
+        DisplayList::new(),
+    ));
+    let mut list = DisplayList::new();
+    list.push_viewport(ViewportPrimitive::new(
+        rect(10.0, 10.0, 60.0, 40.0),
+        Color::rgb(0.0, 0.0, 1.0),
+        inner,
+    ));
+    let first = render_list(&mut r, &list, 1.0);
+    assert_near(
+        first.pixel(15, 15),
+        [0, 0, 255],
+        "nested viewport ignored (no yellow)",
+    );
+    for _ in 0..20 {
+        let again = render_list(&mut r, &list, 1.0);
+        assert_eq!(again.max_channel_diff(&first), Some(0));
+    }
+}
+
+#[test]
+fn viewport_can_contain_text() {
+    let Some(mut r) = renderer(false) else { return };
+    let Ok(mut text) = TextSystem::new() else {
+        eprintln!("SKIPPED: no system fonts");
+        return;
+    };
+    let mut content = DisplayList::new();
+    content.push_text(TextPrimitive::new(
+        Point::new(4.0, 4.0),
+        "Đặng",
+        Color::WHITE,
+        TextStyle::new(24.0),
+    ));
+    let mut list = DisplayList::new();
+    list.push_viewport(ViewportPrimitive::new(
+        rect(20.0, 10.0, 120.0, 40.0),
+        Color::BLACK,
+        content,
+    ));
+    let img = r
+        .render(&list, SIZE, 1.0, Color::rgb(0.0, 0.0, 1.0), Some(&mut text))
+        .expect("render");
+    let lit = img.rgba.chunks(4).filter(|p| p[0] > 0).count();
+    assert!(
+        lit > 50,
+        "expected text pixels inside the viewport, got {lit}"
+    );
+    assert_near(
+        img.pixel(5, 5),
+        [0, 0, 255],
+        "outside the viewport keeps the UI background",
+    );
 }

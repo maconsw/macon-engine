@@ -103,27 +103,7 @@ impl TextRenderer {
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("glyph atlas"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
+        let layout = texture_sampler_layout(device);
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("glyph atlas"),
             layout: &layout,
@@ -138,7 +118,13 @@ impl TextRenderer {
                 },
             ],
         });
-        let pipeline = create_pipeline(device, format, &layout);
+        let pipeline = create_textured_quad_pipeline(
+            device,
+            format,
+            &layout,
+            "text",
+            include_str!("text.wgsl"),
+        );
         Self {
             pipeline,
             bind_group,
@@ -257,17 +243,45 @@ impl TextRenderer {
     }
 }
 
-fn create_pipeline(
+/// Layout bind group gồm một texture lọc được và một sampler, dùng cho atlas glyph và viewport.
+pub(crate) fn texture_sampler_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("texture + sampler"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    })
+}
+
+/// Pipeline quad instanced (4 vec4 mỗi instance) lấy mẫu một texture, trộn alpha.
+pub(crate) fn create_textured_quad_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
     bind_group_layout: &wgpu::BindGroupLayout,
+    label: &str,
+    wgsl: &str,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("text"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("text.wgsl").into()),
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(wgsl.into()),
     });
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("text"),
+        label: Some(label),
         bind_group_layouts: &[Some(bind_group_layout)],
         ..Default::default()
     });
@@ -278,7 +292,7 @@ fn create_pipeline(
         3 => Float32x4,
     ];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("text"),
+        label: Some(label),
         layout: Some(&layout),
         vertex: wgpu::VertexState {
             module: &shader,

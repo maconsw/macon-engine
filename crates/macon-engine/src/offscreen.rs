@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use crate::display_list::{DisplayList, Primitive};
 use crate::error::Error;
 use crate::geometry::{Color, Size};
-use crate::render::Gpu;
+use crate::render::{Gpu, physical_size};
 use crate::text::TextSystem;
 
 /// Định dạng đích: sRGB 8 bit, cùng đường chuyển tuyến tính→sRGB như bề mặt cửa sổ.
@@ -218,12 +218,6 @@ impl OffscreenRenderer {
     }
 }
 
-/// Kích thước pixel vật lý của vùng `size` dp ở `scale_factor`: làm tròn lên, không âm.
-fn physical_size(size: Size, scale_factor: f32) -> (u32, u32) {
-    let to_pixels = |dp: f32| (dp * scale_factor).max(0.0).ceil() as u32;
-    (to_pixels(size.width), to_pixels(size.height))
-}
-
 /// Số byte mỗi hàng khi copy texture→buffer: bội của `COPY_BYTES_PER_ROW_ALIGNMENT` (256).
 fn padded_bytes_per_row(width: u32) -> u32 {
     let unpadded = width * 4;
@@ -244,13 +238,6 @@ fn unpad_rows(padded: &[u8], width: u32, height: u32, padded_bytes_per_row: u32)
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn physical_size_rounds_up() {
-        assert_eq!(physical_size(Size::new(100.0, 50.0), 1.25), (125, 63));
-        assert_eq!(physical_size(Size::new(10.0, 10.0), 1.0), (10, 10));
-        assert_eq!(physical_size(Size::new(-5.0, 0.0), 2.0), (0, 0));
-    }
 
     #[test]
     fn padded_row_is_multiple_of_256() {

@@ -12,5 +12,6 @@ pub mod platform;
 mod render;
 pub mod text;
 mod text_render;
+mod viewport;
 
 pub use error::Error;

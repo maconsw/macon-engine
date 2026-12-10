@@ -94,6 +94,31 @@ impl TextPrimitive {
     }
 }
 
+/// Viewport nhúng: một display list vẽ vào texture riêng rồi ghép vào UI tại `rect`.
+///
+/// Giới hạn: viewport lồng trong viewport bị bỏ qua; chỉ cắt theo `rect` (không bo góc); nội dung
+/// được vẽ lại mỗi khung; chuyển sự kiện chuột/phím vào nội dung do lớp UI làm.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ViewportPrimitive {
+    /// Vùng trong UI (dp).
+    pub rect: Rect,
+    /// Màu nền của viewport (xoá trước khi vẽ nội dung).
+    pub background: Color,
+    /// Nội dung, toạ độ cục bộ dp: gốc ở góc trên-trái viewport, kích thước bằng `rect.size`.
+    pub content: Box<DisplayList>,
+}
+
+impl ViewportPrimitive {
+    /// Viewport tại `rect` với nội dung `content`.
+    pub fn new(rect: Rect, background: Color, content: DisplayList) -> Self {
+        Self {
+            rect,
+            background,
+            content: Box::new(content),
+        }
+    }
+}
+
 /// Một lệnh vẽ.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Primitive {
@@ -101,6 +126,8 @@ pub enum Primitive {
     Rect(RectPrimitive),
     /// Đoạn chữ.
     Text(TextPrimitive),
+    /// Viewport nhúng.
+    Viewport(ViewportPrimitive),
 }
 
 /// Danh sách lệnh vẽ theo thứ tự từ dưới lên trên.
@@ -128,6 +155,11 @@ impl DisplayList {
     /// Thêm một đoạn chữ lên trên cùng.
     pub fn push_text(&mut self, text: TextPrimitive) {
         self.push(Primitive::Text(text));
+    }
+
+    /// Thêm một viewport lên trên cùng.
+    pub fn push_viewport(&mut self, viewport: ViewportPrimitive) {
+        self.push(Primitive::Viewport(viewport));
     }
 
     /// Duyệt các lệnh theo thứ tự vẽ.
@@ -171,6 +203,7 @@ mod tests {
             .map(|p| match p {
                 Primitive::Rect(r) => r.fill,
                 Primitive::Text(t) => t.color,
+                Primitive::Viewport(v) => v.background,
             })
             .collect();
         assert_eq!(fills, [Color::BLACK, Color::WHITE]);

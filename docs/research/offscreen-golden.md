@@ -16,7 +16,7 @@ MACON_UPDATE_GOLDEN=1 cargo test -p macon-engine --test offscreen shapes_match  
 | 1.25 | 1/255 |
 | 2.0 | 2/255 |
 
-So với golden (sinh từ WARP): WARP 0/255, GPU thật 1/255 ở scale 1.0 và 1.25.
+So với golden (sinh từ WARP): WARP 0/255, GPU thật 1/255 ở scale 1.0 và 1.25. Golden viewport (`viewport_1x.png`, nền + viewport + hình UI đè lên): WARP 0/255, GPU thật 1/255.
 
 ## Dung sai
 `GOLDEN_TOLERANCE = 3` (mỗi kênh, /255) = số đo lớn nhất (2) + 1. Phần "+1" là biên vì chỉ có một cặp adapter được đo; không phải số đo. Phải xem lại khi có số liệu từ Linux/lavapipe hoặc GPU khác.
