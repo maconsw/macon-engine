@@ -14,16 +14,14 @@ Nguồn: `crates/macon-engine/src` và `crates/macon-engine/tests` (không gồm
 - [`geometry`](#geometry): `pub mod`
 - [`gpu_timer`](#gpu_timer): `mod` (nội bộ)
 - [`headless`](#headless): `pub mod`
-- [`input`](#input): `pub mod`
 - [`offscreen`](#offscreen): `pub mod`
 - [`platform`](#platform): `pub mod`
 - [`render`](#render): `mod` (nội bộ)
 - [`resource`](#resource): `mod` (nội bộ)
-- [`scheduler`](#scheduler): `pub mod`
+- [`runtime`](#runtime): `mod` (nội bộ)
 - [`text`](#text): `pub mod`
 - [`text_index`](#text_index): `pub mod`
 - [`text_render`](#text_render): `mod` (nội bộ)
-- [`time`](#time): `pub mod`
 - [`viewport`](#viewport): `mod` (nội bộ)
 
 ## Thiếu tài liệu module
@@ -37,7 +35,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Tệp: `src/display_list.rs`
 - Điểm vào (mục `pub` cấp tệp gốc): struct `Border`, `DisplayList`, `RectPrimitive`, `TextPrimitive`, `ViewportPrimitive`; enum `Primitive`
 - Phụ thuộc: `geometry`, `text`
-- Được dùng bởi: `offscreen`, `platform`, `render`, `text_render`
+- Được dùng bởi: `offscreen`, `render`, `runtime`, `text_render`
 - Test đơn vị trong module (`#[test]`): 5
 - Test tích hợp (`tests/`):
   - `budget.rs` (theo import; 10 test)
@@ -65,7 +63,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): enum `Error`
 - Re-export ở lib.rs: `Error`
 - Phụ thuộc: (không module nào trong crate)
-- Được dùng bởi: `frame`, `headless`, `offscreen`, `platform`, `render`, `scheduler`, `text`
+- Được dùng bởi: `frame`, `headless`, `offscreen`, `platform`, `render`, `runtime`, `text`
 - Test đơn vị trong module (`#[test]`): 1
 - Test tích hợp (`tests/`):
   - `budget.rs` (theo import; 10 test)
@@ -99,7 +97,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Tệp: `src/geometry.rs`
 - Điểm vào (mục `pub` cấp tệp gốc): struct `Color`, `Point`, `Rect`, `Size`
 - Phụ thuộc: (không module nào trong crate)
-- Được dùng bởi: `display_list`, `headless`, `input`, `offscreen`, `platform`, `render`, `text`
+- Được dùng bởi: `display_list`, `headless`, `offscreen`, `platform`, `render`, `runtime`, `text`
 - Test đơn vị trong module (`#[test]`): 2
 - Test tích hợp (`tests/`):
   - `budget.rs` (theo import; 10 test)
@@ -119,6 +117,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `text_bidi.rs` (theo import; 12 test)
   - `text_caret.rs` (theo import; 15 test)
   - `text_layout.rs` (theo import; 12 test)
+  - `text_scripts.rs` (theo import; 7 test)
   - `text_spans_render.rs` (theo import; 1 test)
   - `viewport_text.rs` (theo import; 4 test)
 
@@ -139,22 +138,11 @@ Không có: mọi module và tệp con đều có `//!`.
 - Trách nhiệm: Chạy một `App` không cửa sổ: cùng trait `App`, cùng `Context`, cùng `LoopState`/hẹn giờ/`Proxy` với đường cửa sổ. Dùng cho test animation, screenshot và CI không có màn hình.
 - Tệp: `src/headless.rs`
 - Điểm vào (mục `pub` cấp tệp gốc): struct `HeadlessConfig`; enum `TimeMode`; fn `run`; const `DEFAULT_MAX_EVENTS`
-- Phụ thuộc: `error`, `geometry`, `offscreen`, `platform`, `scheduler`, `text`, `time`
+- Phụ thuộc: `error`, `geometry`, `offscreen`, `runtime`, `text`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 12
+- Test đơn vị trong module (`#[test]`): 13
 - Test tích hợp (`tests/`):
   - `headless.rs` (theo tên; 3 test)
-
-## input
-
-- Hiển thị: `pub mod`
-- Trách nhiệm: Input thô theo kiểu của Macon (không lộ `winit`). Vị trí và delta cuộn tính bằng dp.
-- Tệp: `src/input.rs`
-- Điểm vào (mục `pub` cấp tệp gốc): struct `Modifiers`; enum `ButtonState`, `CursorIcon`, `Key`, `NamedKey`, `PointerButton`, `ScrollDelta`
-- Phụ thuộc: `geometry`
-- Được dùng bởi: `platform`
-- Test đơn vị trong module (`#[test]`): 10
-- Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## offscreen
 
@@ -181,11 +169,14 @@ Không có: mọi module và tệp con đều có `//!`.
 
 - Hiển thị: `pub mod`
 - Trách nhiệm: Cửa sổ và vòng lặp sự kiện. Event-driven: chỉ vẽ khi có `RedrawRequested`.
-- Tệp: `src/platform.rs`
-- Điểm vào (mục `pub` cấp tệp gốc): struct `Context`, `WindowConfig`; enum `PlatformEvent`, `RedrawMode`; trait `App`; fn `run`
-- Phụ thuộc: `display_list`, `error`, `geometry`, `input`, `render`, `scheduler`, `text`, `time`
-- Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 32
+- Tệp:
+  - `src/platform/input.rs`: Ánh xạ input của winit sang kiểu của Macon (chỗ DUY NHẤT đổi kiểu winit thành input của engine).
+  - `src/platform/mod.rs`: (gốc module, mô tả ở trên)
+- Điểm vào (mục `pub` cấp tệp gốc): fn `run`
+- `pub use` ở tệp gốc: `App`, `Context`, `PlatformEvent`, `RedrawMode`, `WindowConfig`
+- Phụ thuộc: `error`, `geometry`, `render`, `runtime`, `text`
+- Được dùng bởi: (không module nào trong crate)
+- Test đơn vị trong module (`#[test]`): 39
 - Test tích hợp (`tests/`):
   - `headless.rs` (theo import; 3 test)
 
@@ -220,15 +211,24 @@ Không có: mọi module và tệp con đều có `//!`.
   - `lifecycle.rs` (theo import; 4 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
 
-## scheduler
+## runtime
 
-- Hiển thị: `pub mod`
-- Trách nhiệm: Hẹn giờ một lần theo deadline. Thuần `std`, không biết winit; chỉ dùng trong luồng vòng lặp.
-- Tệp: `src/scheduler.rs`
-- Điểm vào (mục `pub` cấp tệp gốc): struct `Proxy`, `Scheduler`, `TimerId`; const `MAX_TIMERS`
-- Phụ thuộc: `error`
+- Hiển thị: `mod` (nội bộ)
+- Trách nhiệm: Runtime dùng chung cho mọi backend (cửa sổ winit, headless): hẹn giờ, đồng hồ. Không biết `winit`/`wgpu`.
+- Tệp:
+  - `src/runtime/conformance.rs`: App và chuỗi sự kiện chuẩn dùng chung cho test "đường cửa sổ mô phỏng" và "headless" nhận cùng một chuỗi sự kiện.
+  - `src/runtime/context.rs`: `Context`: công cụ ứng dụng dùng trong `App::event`. Không biết `winit`.
+  - `src/runtime/event.rs`: Sự kiện nền tảng theo kiểu của Macon, `App` và cấu hình cửa sổ. Không biết `winit`.
+  - `src/runtime/input.rs`: Input thô theo kiểu của Macon (không lộ `winit`). Vị trí và delta cuộn tính bằng dp.
+  - `src/runtime/loop_state.rs`: Trạng thái vòng lặp (khi nào xin khung mới), lệnh của ứng dụng và hẹn giờ đến hạn. Không biết `winit`: test bằng bộ đếm khung mà không cần cửa sổ.
+  - `src/runtime/mod.rs`: (gốc module, mô tả ở trên)
+  - `src/runtime/scheduler.rs`: Hẹn giờ một lần theo deadline. Thuần `std`, không biết winit; chỉ dùng trong luồng vòng lặp.
+  - `src/runtime/time.rs`: Đồng hồ cho vòng lặp và scheduler. Thuần `std`, không biết winit.
+- Điểm vào (mục `pub` cấp tệp gốc): mod `conformance`, `context`, `event`, `input`, `loop_state`, `scheduler`, `time`
+- Re-export ở lib.rs: `input`, `scheduler`, `time`
+- Phụ thuộc: `display_list`, `error`, `geometry`, `text`
 - Được dùng bởi: `headless`, `platform`
-- Test đơn vị trong module (`#[test]`): 19
+- Test đơn vị trong module (`#[test]`): 25
 - Test tích hợp (`tests/`):
   - `headless.rs` (theo import; 3 test)
 
@@ -251,13 +251,14 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): struct `TextSystem`
 - `pub use` ở tệp gốc: `Affinity`, `CaretPosition`, `DEFAULT_MAX_FONT_BYTES`, `FontConfig`, `FontFamily`, `FontId`, `FontMode`, `GlyphReport`, `MAX_FONTS`, `MAX_FONT_DP`, `PlacedGlyph`, `Raster`, `Span`, `TextLayout`, `TextLayoutError`, `TextStats`, `TextStyle`, `spans_for_draw`, `validate_spans`
 - Phụ thuộc: `error`, `geometry`, `text_index`
-- Được dùng bởi: `display_list`, `headless`, `offscreen`, `platform`, `render`, `text_render`
+- Được dùng bởi: `display_list`, `headless`, `offscreen`, `platform`, `render`, `runtime`, `text_render`
 - Test đơn vị trong module (`#[test]`): 20
 - Test tích hợp (`tests/`):
   - `text_bidi.rs` (theo tên; 12 test)
   - `text_caret.rs` (theo tên; 15 test)
   - `text_layout.rs` (theo tên; 12 test)
   - `text_pin.rs` (theo tên; 1 test)
+  - `text_scripts.rs` (theo tên; 7 test)
   - `text_spans_render.rs` (theo tên; 1 test)
   - `budget.rs` (theo import; 10 test)
   - `budget_peak.rs` (theo import; 1 test)
@@ -284,6 +285,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `text_index.rs` (theo tên; 9 test)
   - `text_bidi.rs` (theo import; 12 test)
   - `text_caret.rs` (theo import; 15 test)
+  - `text_scripts.rs` (theo import; 7 test)
 
 ## text_render
 
@@ -293,17 +295,6 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): struct `Queued`, `ShelfPacker`, `TextRenderer`; fn `create_textured_quad_pipeline`, `texture_sampler_layout`; const `ATLAS_BYTES`
 - Phụ thuộc: `display_list`, `render`, `resource`, `text`
 - Được dùng bởi: `render`, `viewport`
-- Test đơn vị trong module (`#[test]`): 3
-- Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
-
-## time
-
-- Hiển thị: `pub mod`
-- Trách nhiệm: Đồng hồ cho vòng lặp và scheduler. Thuần `std`, không biết winit.
-- Tệp: `src/time.rs`
-- Điểm vào (mục `pub` cấp tệp gốc): struct `ManualClock`, `SystemClock`; trait `Clock`
-- Phụ thuộc: (không module nào trong crate)
-- Được dùng bởi: `headless`, `platform`
 - Test đơn vị trong module (`#[test]`): 3
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
