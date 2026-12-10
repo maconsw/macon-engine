@@ -665,4 +665,90 @@ mod tests {
         r.unwrap();
         assert_eq!(*n.lock().unwrap(), 500);
     }
+
+    /// DIAGNOSTIC (nhánh nháp, không merge): đo từng pha rồi cố ý panic để CI in số đo.
+    #[test]
+    fn zz_diag_headless_phases() {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        let t = Instant::now();
+        let first = TextSystem::new().map(|s| s.stats().system_font_bytes);
+        writeln!(
+            out,
+            "first TextSystem::new {:?} -> {:?}",
+            t.elapsed(),
+            first.is_ok()
+        )
+        .unwrap();
+        for i in 0..5 {
+            let t = Instant::now();
+            let _ = TextSystem::new();
+            writeln!(out, "seq new #{i}: {:?}", t.elapsed()).unwrap();
+        }
+        let t = Instant::now();
+        let hs: Vec<_> = (0..16)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    let s = Instant::now();
+                    let _ = TextSystem::new();
+                    s.elapsed()
+                })
+            })
+            .collect();
+        let v: Vec<_> = hs.into_iter().map(|h| h.join().unwrap()).collect();
+        writeln!(
+            out,
+            "16 parallel new: total {:?} max {:?} min {:?}",
+            t.elapsed(),
+            v.iter().max().unwrap(),
+            v.iter().min().unwrap()
+        )
+        .unwrap();
+        for i in 0..3 {
+            let t = Instant::now();
+            let r = run(
+                virtual_config(Duration::from_secs(1)),
+                AlwaysRedrawStop,
+                |_| {},
+            );
+            writeln!(
+                out,
+                "full run virtual #{i}: {:?} {:?}",
+                t.elapsed(),
+                r.is_ok()
+            )
+            .unwrap();
+        }
+        let t = Instant::now();
+        let r = run(
+            HeadlessConfig {
+                time: TimeMode::Real,
+                duration: Some(Duration::from_millis(100)),
+                max_events: u64::MAX,
+                ..HeadlessConfig::new(conformance::size())
+            },
+            AlwaysRedrawStop,
+            |_| {},
+        );
+        writeln!(
+            out,
+            "full run real 100ms: {:?} {:?}",
+            t.elapsed(),
+            r.is_ok()
+        )
+        .unwrap();
+        panic!("DIAG\n{out}");
+    }
+
+    struct AlwaysRedrawStop;
+    impl App for AlwaysRedrawStop {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            if matches!(
+                event,
+                PlatformEvent::Resized { .. } | PlatformEvent::RedrawRequested
+            ) {
+                ctx.request_redraw();
+            }
+        }
+    }
 }
