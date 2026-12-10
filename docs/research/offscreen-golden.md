@@ -58,3 +58,9 @@ Cảnh: `"Tiếng Việt: Ặ ữ Đ đ. Đặng Thị Ánh Tuyết ở Hà Nộ
 | 2.0 | 0/255 | 1/255 |
 
 Cả ba nằm trong `GOLDEN_TOLERANCE = 3`, nên không đặt dung sai mới. Trên lavapipe (CI ubuntu) cả ba cũng lệch tối đa 1/255 (mục "Số đo lavapipe"); chưa đo trên macOS; glyph được rasterize bằng swash trên CPU nên khác biệt giữa adapter chỉ đến từ bước ghép alpha trên GPU, nhưng điều này chưa kiểm chứng ngoài máy đo.
+
+### NFC và NFD
+Cùng chuỗi ở dạng NFD (dấu là ký tự kết hợp rời, vd. `A\u{0323}\u{0306}` thay cho `Ặ`) vẽ ra ảnh giống golden của dạng NFC: lệch 0/255 giữa hai dạng trên WARP (1x và 2x); GPU thật 1/255 so với golden, như dạng NFC. Test `nfd_text_matches_nfc_golden_at_{1x,1_5x,2x}` so thẳng với `text_*.png`, không có golden riêng cho NFD.
+
+### Đóng gói
+`crates/macon-engine/Cargo.toml` có `exclude = ["tests/"]`. Trước khi thêm, `cargo package --list -p macon-engine --allow-dirty` liệt kê cả `tests/fonts/*` và `tests/golden/*` (cũng như mọi file test); sau khi thêm, không còn dòng `tests/` nào. Test `tests/packaging.rs` chạy lệnh đó và fail nếu có file dưới `tests/` (đã thử bỏ `exclude` thì test fail).
