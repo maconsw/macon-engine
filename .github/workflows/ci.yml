@@ -61,9 +61,10 @@ jobs:
       - name: Test GPU offscreen (lavapipe)
         shell: bash
         run: |
-          # --test-threads=1: nhiều OffscreenRenderer song song trên lavapipe gây SIGSEGV (đo 5/11 lần chạy song song, 0/10 với
-          # 1 luồng, ubuntu-latest, 2026-12-10). Nguyên nhân chưa xác định; bỏ cờ này khi đã sửa và đo lại.
-          cargo test -p macon-engine --test offscreen --locked -- --nocapture --test-threads=1 2>&1 | tee gpu-test.log
+          # Luồng mặc định (song song). Trước khi OffscreenRenderer có khoá toàn cục, chạy song song trên lavapipe bị SIGSEGV
+          # (5/11 lần); sau khoá 20/20 lần sạch (ubuntu-latest, LLVM 22.1.2, 2026-12-10). Nếu SIGSEGV quay lại, thêm lại
+          # `--test-threads=1` và ghi là giới hạn đã biết.
+          cargo test -p macon-engine --test offscreen --locked -- --nocapture 2>&1 | tee gpu-test.log
       - name: Test đơn vị cần font (không được bỏ qua)
         run: cargo test -p macon-engine --lib --locked
       - name: Không được xanh giả
