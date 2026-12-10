@@ -39,10 +39,13 @@ fn main() {
                 let layout = layout.unwrap();
                 let size = layout.size();
                 // Lần hỏi đầu tiên dựng bảng điểm dừng.
+                let mut mid = text.len() / 2;
+                while !text.is_char_boundary(mid) {
+                    mid -= 1;
+                }
+                // `unwrap`: un offset sai sẽ lỗi ngay, không đo nhầm một lần gọi thất bại.
                 let t_first = ms(|| {
-                    layout
-                        .caret_rect(text.len() / 2 / 2 * 2, Affinity::Downstream)
-                        .ok();
+                    layout.caret_rect(mid, Affinity::Downstream).unwrap();
                 });
                 // 100 lần caret rải đều (chỉ số hợp lệ: ranh giới char).
                 let idx: Vec<usize> = (0..100)
