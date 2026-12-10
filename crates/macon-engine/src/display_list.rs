@@ -20,6 +20,7 @@ use crate::text::TextStyle;
 
 /// Viền hình chữ nhật, nằm bên trong cạnh của `rect`.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct Border {
     /// Độ dày (dp).
     pub width: f32,
@@ -28,7 +29,24 @@ pub struct Border {
 }
 
 /// Hình chữ nhật tô màu, tuỳ chọn bo góc và viền.
+///
+/// Struct này (và `Border`, `TextPrimitive`, `ViewportPrimitive`) là `#[non_exhaustive]`: bên ngoài
+/// crate không dựng bằng cú pháp literal `RectPrimitive { .. }` mà dùng hàm dựng (`new`, `rounded`,
+/// `bordered`), để thêm trường sau này (vd. `Paint` ở E5.6) không phá mã người dùng.
+///
+/// ```compile_fail
+/// use macon_engine::display_list::RectPrimitive;
+/// use macon_engine::geometry::{Color, Point, Rect, Size};
+///
+/// let _ = RectPrimitive {
+///     rect: Rect::new(Point::new(0.0, 0.0), Size::new(1.0, 1.0)),
+///     fill: Color::BLACK,
+///     corner_radius: 0.0,
+///     border: None,
+/// };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct RectPrimitive {
     /// Vùng vẽ (dp).
     pub rect: Rect,
@@ -94,6 +112,7 @@ impl RectPrimitive {
 /// Diagnostics ra `Context`. Cỡ chữ không hợp lệ (NaN, vô cực, <= 0) không vẽ gì; lớn hơn
 /// [`crate::text::MAX_FONT_DP`] bị kẹp.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct TextPrimitive {
     /// Góc trên-trái hộp chữ (dp).
     pub origin: Point,
@@ -127,6 +146,7 @@ impl TextPrimitive {
 /// trả lỗi theo từng khung, và một viewport hỏng không nên làm mất cả UI; để bắt lỗi này hãy kiểm
 /// kích thước ở phía gọi.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct ViewportPrimitive {
     /// Vùng trong UI (dp).
     pub rect: Rect,
@@ -148,7 +168,38 @@ impl ViewportPrimitive {
 }
 
 /// Một lệnh vẽ.
+///
+/// `#[non_exhaustive]`: sẽ thêm biến thể (clip, ảnh, path...), nên bên ngoài crate `match` phải có
+/// nhánh `_`.
+///
+/// ```compile_fail
+/// // Không có nhánh `_` thì không biên dịch được.
+/// use macon_engine::display_list::Primitive;
+///
+/// fn kind(p: &Primitive) -> &'static str {
+///     match p {
+///         Primitive::Rect(_) => "rect",
+///         Primitive::Text(_) => "text",
+///         Primitive::Viewport(_) => "viewport",
+///     }
+/// }
+/// ```
+///
+/// ```
+/// use macon_engine::display_list::Primitive;
+///
+/// fn kind(p: &Primitive) -> &'static str {
+///     match p {
+///         Primitive::Rect(_) => "rect",
+///         Primitive::Text(_) => "text",
+///         Primitive::Viewport(_) => "viewport",
+///         _ => "other",
+///     }
+/// }
+/// # let _ = kind;
+/// ```
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Primitive {
     /// Hình chữ nhật.
     Rect(RectPrimitive),
