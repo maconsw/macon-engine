@@ -27,7 +27,50 @@ pub struct WindowConfig {
 }
 
 /// Sự kiện nền tảng, theo kiểu của Macon.
+///
+/// Enum này sẽ được thêm biến thể (vd. `Woken`, `Timer` ở E3.1), nên bên ngoài crate `match` phải có
+/// nhánh `_`; thêm biến thể mới không phải thay đổi phá vỡ.
+///
+/// ```compile_fail
+/// // Liệt kê MỌI biến thể hiện có mà không có nhánh `_`: phải KHÔNG biên dịch được (enum là
+/// // `#[non_exhaustive]`), nếu không thì thêm biến thể sẽ làm vỡ mã của người dùng crate.
+/// use macon_engine::platform::PlatformEvent;
+///
+/// fn handle(event: PlatformEvent) {
+///     match event {
+///         PlatformEvent::CloseRequested => {}
+///         PlatformEvent::Resized { .. } => {}
+///         PlatformEvent::RedrawRequested => {}
+///         PlatformEvent::PointerMoved { .. } => {}
+///         PlatformEvent::PointerLeft => {}
+///         PlatformEvent::PointerButton { .. } => {}
+///         PlatformEvent::Scroll { .. } => {}
+///         PlatformEvent::Key { .. } => {}
+///         PlatformEvent::TextInput(_) => {}
+///         PlatformEvent::ImeEnabled => {}
+///         PlatformEvent::ImeDisabled => {}
+///         PlatformEvent::ImePreedit { .. } => {}
+///         PlatformEvent::ModifiersChanged(_) => {}
+///         PlatformEvent::FocusChanged(_) => {}
+///     }
+/// }
+/// ```
+///
+/// Cách viết đúng: luôn có nhánh `_`.
+///
+/// ```
+/// use macon_engine::platform::PlatformEvent;
+///
+/// fn handle(event: PlatformEvent) -> bool {
+///     match event {
+///         PlatformEvent::CloseRequested => true,
+///         _ => false,
+///     }
+/// }
+/// assert!(handle(PlatformEvent::CloseRequested));
+/// ```
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum PlatformEvent {
     /// Người dùng yêu cầu đóng cửa sổ.
     CloseRequested,

@@ -3,7 +3,28 @@
 use std::fmt;
 
 /// Lỗi khởi tạo hoặc chạy nền tảng/đồ họa.
+///
+/// `#[non_exhaustive]`: sẽ thêm biến thể, nên bên ngoài crate `match` phải có nhánh `_`.
+///
+/// ```compile_fail
+/// use macon_engine::Error;
+///
+/// fn kind(e: &Error) -> &'static str {
+///     match e {
+///         Error::EventLoop(_) => "event loop",
+///         Error::Window(_) => "window",
+///         Error::Surface(_) => "surface",
+///         Error::NoAdapter(_) => "adapter",
+///         Error::Device(_) => "device",
+///         Error::Font(_) => "font",
+///         Error::InvalidSize(_) => "size",
+///         Error::Image(_) => "image",
+///         Error::Budget(_) => "budget",
+///     }
+/// }
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
     /// Không tạo hoặc không chạy được vòng lặp sự kiện.
     EventLoop(String),
