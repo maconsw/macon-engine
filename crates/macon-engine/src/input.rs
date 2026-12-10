@@ -1,11 +1,11 @@
 //! Input thô theo kiểu của Macon (không lộ `winit`). Vị trí và delta cuộn tính bằng dp.
 
-use winit::dpi::PhysicalPosition;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton as WinitButton, MouseScrollDelta};
 use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey as WinitNamed};
 use winit::window::CursorIcon as WinitCursor;
 
-use crate::geometry::Point;
+use crate::geometry::{Point, Rect};
 
 /// Trạng thái nút hoặc phím.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,6 +124,24 @@ pub(crate) fn physical_to_dp(position: PhysicalPosition<f64>, scale_factor: f64)
     Point::new(
         (position.x / scale_factor) as f32,
         (position.y / scale_factor) as f32,
+    )
+}
+
+/// Vùng IME (dp) sang pixel vật lý: chỗ DUY NHẤT đổi đơn vị cho `set_ime_cursor_area`. Không làm
+/// tròn (winit nhận f64; hệ điều hành tự làm tròn).
+pub(crate) fn ime_area_to_physical(
+    area: Rect,
+    scale_factor: f64,
+) -> (PhysicalPosition<f64>, PhysicalSize<f64>) {
+    (
+        PhysicalPosition::new(
+            f64::from(area.origin.x) * scale_factor,
+            f64::from(area.origin.y) * scale_factor,
+        ),
+        PhysicalSize::new(
+            f64::from(area.size.width) * scale_factor,
+            f64::from(area.size.height) * scale_factor,
+        ),
     )
 }
 
@@ -267,6 +285,24 @@ impl TextDedup {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::geometry::Size;
+
+    #[test]
+    fn ime_area_converts_dp_to_physical_once() {
+        let area = Rect::new(Point::new(10.5, 20.0), Size::new(100.0, 18.0));
+        for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
+            let (p, s) = ime_area_to_physical(area, scale);
+            assert_eq!((p.x, p.y), (10.5 * scale, 20.0 * scale), "scale {scale}");
+            assert_eq!(
+                (s.width, s.height),
+                (100.0 * scale, 18.0 * scale),
+                "scale {scale}"
+            );
+        }
+        // Đổi ngược lại về dp (`physical_to_dp`) khôi phục vùng ban đầu.
+        let (p, _) = ime_area_to_physical(area, 1.25);
+        assert_eq!(physical_to_dp(p, 1.25), area.origin);
+    }
 
     #[test]
     fn position_divides_by_scale() {

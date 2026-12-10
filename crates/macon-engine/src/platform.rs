@@ -11,7 +11,7 @@ use winit::window::{Window, WindowId};
 
 use crate::display_list::DisplayList;
 use crate::error::Error;
-use crate::geometry::{Color, Point, Size};
+use crate::geometry::{Color, Point, Rect, Size};
 use crate::input::{
     self, ButtonState, CursorIcon, Key, Modifiers, PointerButton, ScrollDelta, TextDedup,
 };
@@ -129,8 +129,9 @@ pub enum PlatformEvent {
     /// Văn bản IME đang soạn, chưa commit (vd. chữ gạch chân khi gõ Telex). Mỗi sự kiện thay
     /// toàn bộ preedit trước đó; `text` rỗng nghĩa là hết soạn (thường ngay trước `TextInput`).
     ///
-    /// Giới hạn đã biết: engine chưa gọi `set_ime_cursor_area`, nên cửa sổ gợi ý của IME có thể
-    /// nằm sai chỗ.
+    /// `cursor` đã được kiểm: khoảng byte hợp lệ nằm trong `text`, đầu ≤ cuối, cả hai ở ranh giới
+    /// ký tự; khoảng sai bị bỏ (thành `None`), không panic. Báo vị trí ô nhập cho IME bằng
+    /// [`Context::set_ime_cursor_area`] để cửa sổ gợi ý nằm đúng chỗ.
     ImePreedit {
         /// Văn bản đang soạn.
         text: String,
@@ -230,6 +231,7 @@ pub(crate) struct Commands {
     pub(crate) list: Option<DisplayList>,
     pub(crate) cursor: Option<CursorIcon>,
     pub(crate) mode: Option<RedrawMode>,
+    pub(crate) ime_area: Option<Rect>,
 }
 
 /// Quyết định có vẽ khung theo lệnh của ứng dụng không, và chuẩn hoá lệnh. Trả về `true` nếu phải
@@ -341,6 +343,30 @@ impl Context<'_> {
         self.commands.cursor = Some(icon);
     }
 
+    /// Báo vùng (dp, gốc ở góc trên-trái cửa sổ) của con trỏ/ô đang nhập để hệ điều hành đặt cửa
+    /// sổ gợi ý của IME cạnh đó. Đổi sang pixel vật lý đúng một lần ở ranh giới nền tảng. Gọi lại
+    /// mỗi khi con trỏ đổi chỗ; lần gọi cuối trong một sự kiện thắng.
+    ///
+    /// Headless: KHÔNG làm gì (không có IME); hợp lệ để gọi, chỉ kiểm tham số. Lỗi
+    /// `Error::InvalidSize` nếu toạ độ không hữu hạn hoặc kích thước âm (không áp dụng gì).
+    pub fn set_ime_cursor_area(&mut self, area: Rect) -> Result<(), Error> {
+        let finite = [
+            area.origin.x,
+            area.origin.y,
+            area.size.width,
+            area.size.height,
+        ]
+        .iter()
+        .all(|v| v.is_finite());
+        if !finite || area.size.width < 0.0 || area.size.height < 0.0 {
+            return Err(Error::InvalidSize(format!(
+                "IME cursor area must be finite with non-negative size: {area:?}"
+            )));
+        }
+        self.commands.ime_area = Some(area);
+        Ok(())
+    }
+
     /// Kích thước (dp) của `text` khi dàn theo `style`.
     pub fn measure_text(&mut self, text: &str, style: &TextStyle) -> Size {
         self.text.measure(text, style)
@@ -448,6 +474,10 @@ impl<A: App> Runner<A> {
         };
         if let Some(icon) = commands.cursor {
             gfx.window.set_cursor(input::map_cursor(icon));
+        }
+        if let Some(area) = commands.ime_area {
+            let (position, size) = input::ime_area_to_physical(area, gfx.window.scale_factor());
+            gfx.window.set_ime_cursor_area(position, size);
         }
         let physical = gfx.window.inner_size();
         let mut needs_redraw = false;
@@ -664,9 +694,26 @@ fn map_ime(ime: Ime) -> Option<PlatformEvent> {
     match ime {
         Ime::Enabled => Some(PlatformEvent::ImeEnabled),
         Ime::Disabled => Some(PlatformEvent::ImeDisabled),
-        Ime::Preedit(text, cursor) => Some(PlatformEvent::ImePreedit { text, cursor }),
+        Ime::Preedit(text, cursor) => {
+            let cursor = sanitize_preedit_cursor(&text, cursor);
+            Some(PlatformEvent::ImePreedit { text, cursor })
+        }
         Ime::Commit(_) => None,
     }
+}
+
+/// Giữ `cursor` nếu là khoảng byte hợp lệ trong `text` (đầu ≤ cuối ≤ độ dài, cả hai ở ranh giới
+/// ký tự), ngược lại bỏ (`None`): IME gửi offset sai không được làm app cắt chuỗi giữa ký tự.
+pub(crate) fn sanitize_preedit_cursor(
+    text: &str,
+    cursor: Option<(usize, usize)>,
+) -> Option<(usize, usize)> {
+    let (start, end) = cursor?;
+    (start <= end
+        && end <= text.len()
+        && text.is_char_boundary(start)
+        && text.is_char_boundary(end))
+    .then_some((start, end))
 }
 
 /// App và chuỗi sự kiện chuẩn dùng chung cho test "đường cửa sổ mô phỏng" và "headless" nhận cùng
@@ -726,6 +773,152 @@ pub(crate) mod conformance {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn preedit(text: &str, cursor: Option<(usize, usize)>) -> Option<PlatformEvent> {
+        map_ime(Ime::Preedit(text.into(), cursor))
+    }
+
+    fn cursor_of(event: Option<PlatformEvent>) -> Option<(usize, usize)> {
+        match event {
+            Some(PlatformEvent::ImePreedit { cursor, .. }) => cursor,
+            other => panic!("not a preedit: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn preedit_cursor_at_between_and_outside_characters() {
+        // "Việ": V(1) i(1) ê(2)... dùng chuỗi có ký tự nhiều byte: "aêb" = a(0) ê(1..3) b(3..4).
+        let text = "aêb";
+        for (cursor, want) in [
+            (Some((0, 0)), Some((0, 0))), // đầu chuỗi
+            (Some((1, 1)), Some((1, 1))), // trước ê
+            (Some((3, 3)), Some((3, 3))), // sau ê, giữa hai ký tự
+            (Some((4, 4)), Some((4, 4))), // cuối chuỗi
+            (Some((1, 3)), Some((1, 3))), // chọn đúng ê
+            (None, None),                 // ẩn con trỏ
+            (Some((2, 2)), None),         // giữa hai byte của ê
+            (Some((1, 2)), None),         // cuối rơi vào giữa ê
+            (Some((3, 1)), None),         // đầu > cuối
+            (Some((0, 5)), None),         // vượt độ dài
+            (Some((9, 9)), None),         // hoàn toàn ngoài
+            (Some((usize::MAX, usize::MAX)), None),
+        ] {
+            assert_eq!(cursor_of(preedit(text, cursor)), want, "{cursor:?}");
+        }
+        // Chuỗi rỗng: chỉ (0, 0) hợp lệ.
+        assert_eq!(cursor_of(preedit("", Some((0, 0)))), Some((0, 0)));
+        assert_eq!(cursor_of(preedit("", Some((0, 1)))), None);
+        // Cursor sai không làm mất văn bản đang soạn.
+        assert_eq!(
+            preedit("aêb", Some((2, 2))),
+            Some(PlatformEvent::ImePreedit {
+                text: "aêb".into(),
+                cursor: None
+            })
+        );
+    }
+
+    /// Mô phỏng phiên Telex: gõ `a`, `a` (→ â), `s` (→ ấ), rồi commit.
+    #[test]
+    fn simulated_telex_session_preedit_then_commit() {
+        let mut dedup = TextDedup::default();
+        let mut events = Vec::new();
+        for ime in [
+            Ime::Enabled,
+            Ime::Preedit("a".into(), Some((1, 1))),
+            Ime::Preedit("â".into(), Some((2, 2))),
+            Ime::Preedit("ấ".into(), Some((3, 3))),
+            Ime::Preedit(String::new(), None), // hết soạn, ngay trước commit
+        ] {
+            events.extend(map_ime(ime));
+        }
+        let committed = match Ime::Commit("ấ".into()) {
+            Ime::Commit(text) => dedup.accept_ime(text),
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            events,
+            vec![
+                PlatformEvent::ImeEnabled,
+                PlatformEvent::ImePreedit {
+                    text: "a".into(),
+                    cursor: Some((1, 1))
+                },
+                PlatformEvent::ImePreedit {
+                    text: "â".into(),
+                    cursor: Some((2, 2))
+                },
+                PlatformEvent::ImePreedit {
+                    text: "ấ".into(),
+                    cursor: Some((3, 3))
+                },
+                PlatformEvent::ImePreedit {
+                    text: String::new(),
+                    cursor: None
+                },
+            ]
+        );
+        assert_eq!(committed.as_deref(), Some("ấ"));
+    }
+
+    #[test]
+    fn simulated_cancel_clears_preedit_without_commit() {
+        let events: Vec<_> = [
+            Ime::Enabled,
+            Ime::Preedit("â".into(), Some((2, 2))),
+            Ime::Preedit(String::new(), None), // người dùng huỷ (Esc)
+            Ime::Disabled,
+        ]
+        .into_iter()
+        .filter_map(map_ime)
+        .collect();
+        assert_eq!(
+            events.last(),
+            Some(&PlatformEvent::ImeDisabled),
+            "{events:?}"
+        );
+        assert!(events.contains(&PlatformEvent::ImePreedit {
+            text: String::new(),
+            cursor: None
+        }));
+        // Không có TextInput nào sinh ra từ phiên bị huỷ.
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, PlatformEvent::TextInput(_)))
+        );
+    }
+
+    struct NoWake;
+    impl Waker for NoWake {
+        fn wake(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn set_ime_cursor_area_validates_and_records_the_last_call() {
+        use crate::geometry::Rect;
+        let mut text = TextSystem::deterministic();
+        let mut timers = Timers::default();
+        let proxy = Proxy::new(NoWake);
+        let mut ctx = Context::new(&mut text, &mut timers, &proxy, Instant::now());
+        let ok = Rect::new(Point::new(5.0, 6.0), Size::new(0.0, 18.0)); // caret rộng 0
+        assert!(ctx.set_ime_cursor_area(ok).is_ok());
+        for bad in [
+            Rect::new(Point::new(f32::NAN, 0.0), Size::new(1.0, 1.0)),
+            Rect::new(Point::new(0.0, f32::INFINITY), Size::new(1.0, 1.0)),
+            Rect::new(Point::new(0.0, 0.0), Size::new(-1.0, 1.0)),
+            Rect::new(Point::new(0.0, 0.0), Size::new(1.0, f32::NAN)),
+        ] {
+            assert!(
+                matches!(ctx.set_ime_cursor_area(bad), Err(Error::InvalidSize(_))),
+                "{bad:?}"
+            );
+        }
+        // Lỗi không xoá vùng hợp lệ đã đặt.
+        assert_eq!(ctx.into_commands().ime_area, Some(ok));
+    }
 
     #[test]
     fn ime_enabled_and_disabled_map_to_events() {
