@@ -97,6 +97,15 @@ jobs:
           args=""
           for t in $GPU_TESTS; do args="$args --test $t"; done
           cargo test -p macon-engine --locked --no-fail-fast $args -- --nocapture 2>&1 | tee gpu-test.log
+      - name: Ví dụ runtime_headless (thời gian ảo, so với ảnh dựng trực tiếp)
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          # E3.3: chạy thật trên lavapipe với MACON_REQUIRE_GPU=1 (thiếu adapter thì lỗi, không SKIPPED). Hai ví dụ cửa sổ
+          # (runtime_window, runtime_animation) chỉ được biên dịch ở job check (`--all-targets`); chạy tay là BLOCKED.
+          cargo run -p macon-engine --locked --example runtime_headless -- --software --check --out target/runtime_headless 2>&1 | tee example-headless.log
+          grep -q 'CHECK OK: 62 khung' example-headless.log || { echo "::error::runtime_headless không báo CHECK OK"; exit 1; }
+          if grep -q 'SKIPPED' example-headless.log; then echo "::error::runtime_headless bị SKIPPED"; exit 1; fi
       - name: Test đơn vị cần font (không được bỏ qua)
         timeout-minutes: 10
         shell: bash
