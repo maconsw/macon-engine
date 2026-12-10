@@ -259,6 +259,21 @@ pub(crate) struct Gpu {
     rect_pipeline: wgpu::RenderPipeline,
     text: TextRenderer,
     viewports: ViewportPool,
+    /// Số buffer instance đã tạo từ đầu (mỗi khung/lớp tạo mới; đo chi phí cấp phát).
+    buffers_created: std::sync::atomic::AtomicU64,
+}
+
+/// Số liệu tài nguyên GPU/cache đang giữ và đã cấp phát; để đo vòng đời, không phải API vẽ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResourceStats {
+    /// Số mục trong cache glyph (kể cả glyph rỗng như khoảng trắng).
+    pub glyph_cache_entries: usize,
+    /// Số texture viewport đang giữ trong pool.
+    pub viewport_textures: usize,
+    /// Tổng số texture viewport đã tạo từ đầu.
+    pub viewport_textures_created: u64,
+    /// Tổng số buffer instance đã tạo từ đầu.
+    pub buffers_created: u64,
 }
 
 pub(crate) struct Renderer {
@@ -442,6 +457,18 @@ impl Gpu {
             rect_pipeline,
             text,
             viewports,
+            buffers_created: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    pub(crate) fn stats(&self) -> ResourceStats {
+        ResourceStats {
+            glyph_cache_entries: self.text.cache_entries(),
+            viewport_textures: self.viewports.len(),
+            viewport_textures_created: self.viewports.created(),
+            buffers_created: self
+                .buffers_created
+                .load(std::sync::atomic::Ordering::Relaxed),
         }
     }
 
@@ -604,6 +631,8 @@ impl Gpu {
 
     fn instance_buffer(&self, label: &str, bytes: &[u8]) -> Option<wgpu::Buffer> {
         (!bytes.is_empty()).then(|| {
+            self.buffers_created
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some(label),

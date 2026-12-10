@@ -105,6 +105,11 @@ impl OffscreenRenderer {
         })
     }
 
+    /// Số liệu tài nguyên hiện tại (đo vòng đời cache/pool).
+    pub fn resource_stats(&self) -> crate::render::ResourceStats {
+        self.gpu.stats()
+    }
+
     /// Tên adapter đang dùng (để ghi vào log đo).
     pub fn adapter_name(&self) -> &str {
         &self.adapter_name

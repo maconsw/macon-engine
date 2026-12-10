@@ -85,3 +85,25 @@ PASS không cần sửa: chữ trong viewport CÓ hiện khi có `TextSystem` (>
 nền ngoài viewport nguyên vẹn) — test `text_inside_viewport_is_drawn_with_a_text_system` xanh trên code cũ.
 Viewport lồng nhau vẫn chỉ vẽ một tầng (ADR/giới hạn đã ghi), chữ ở tầng thứ hai không được vẽ.
 Đường cửa sổ: `Context` luôn có `TextSystem` nên không có trường hợp thiếu.
+
+## H8 — Vòng đời tài nguyên GPU (bộ đếm)
+
+Thêm `ResourceStats` (qua `OffscreenRenderer::resource_stats`): số mục cache glyph, texture viewport
+đang giữ / đã tạo, buffer instance đã tạo. Đo trên WARP, build debug.
+
+| Kịch bản | Số đo |
+|---|---|
+| Cảnh viewport tĩnh, 100 khung | texture viewport giữ 1, tạo 1 (tái dùng 99/100); buffer instance tạo 300 (3/khung) |
+| Viewport đổi cỡ mỗi khung, 100 khung | giữ 1 (không tích luỹ); tạo 100 (1/khung — chi phí đổi cỡ, không rò) |
+| 5000 text khoảng trắng, mỗi cái một cỡ chữ khác nhau | TRƯỚC: cache glyph = 5000 mục, không bao giờ giảm. SAU: 0 mục ở khung kế tiếp (ngưỡng 4096) |
+
+Lỗi có bằng chứng: **cache glyph (HashMap) phình vô hạn** vì glyph rỗng cũng được nhớ và atlas không
+bao giờ "đầy" nên không bao giờ được xoá (cỡ chữ đổi liên tục, vd. animation phóng to chữ). ĐỎ:
+`glyph_cache_stays_bounded_with_ever_changing_font_sizes` FAILED (`glyph_cache_entries: 5000`).
+Sửa: `reset_if_overflowed` cũng xoá khi vượt `MAX_CACHE_ENTRIES = 4096` → XANH 3/3.
+
+PASS không cần sửa: pool viewport không rò khi đổi cỡ liên tục; texture tái dùng khi cỡ không đổi.
+Không sửa (chỉ báo số): buffer instance tạo mới 3/khung/lớp (churn cấp phát, không rò; tái dùng buffer
+là tối ưu, chưa có bằng chứng ảnh hưởng nên không làm).
+Chưa đo: bộ nhớ GPU thật (wgpu 31 không có generate_report; số liệu là bộ đếm của chính engine), đường
+cửa sổ qua nhiều lần resize/mất surface.

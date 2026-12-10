@@ -74,6 +74,9 @@ struct Slot {
     top: i32,
 }
 
+/// Số mục tối đa của cache glyph trước khi bị xoá ở đầu khung kế tiếp.
+const MAX_CACHE_ENTRIES: usize = 4096;
+
 pub(crate) struct TextRenderer {
     pub(crate) pipeline: wgpu::RenderPipeline,
     pub(crate) bind_group: wgpu::BindGroup,
@@ -135,9 +138,15 @@ impl TextRenderer {
         }
     }
 
+    pub(crate) fn cache_entries(&self) -> usize {
+        self.slots.len()
+    }
+
     /// Đầu khung: nếu atlas từng đầy thì xoá để dựng lại từ đầu.
     pub(crate) fn reset_if_overflowed(&mut self) {
-        if self.atlas_full {
+        // Glyph rỗng (khoảng trắng...) cũng được nhớ nên cache có thể phình dù atlas còn chỗ (vd.
+        // cỡ chữ đổi liên tục): vượt ngưỡng thì dựng lại từ đầu.
+        if self.atlas_full || self.slots.len() > MAX_CACHE_ENTRIES {
             self.atlas_full = false;
             self.packer.reset();
             self.slots.clear();

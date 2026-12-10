@@ -18,6 +18,7 @@ pub(crate) struct ViewportPool {
     sampler: wgpu::Sampler,
     format: wgpu::TextureFormat,
     entries: Vec<Entry>,
+    created: u64,
 }
 
 impl ViewportPool {
@@ -38,6 +39,7 @@ impl ViewportPool {
             sampler,
             format,
             entries: Vec::new(),
+            created: 0,
         }
     }
 
@@ -51,6 +53,7 @@ impl ViewportPool {
             self.entries[slot].in_use = true;
             return slot;
         }
+        self.created += 1;
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("viewport"),
             size: wgpu::Extent3d {
@@ -89,6 +92,14 @@ impl ViewportPool {
             in_use: true,
         });
         self.entries.len() - 1
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub(crate) fn created(&self) -> u64 {
+        self.created
     }
 
     pub(crate) fn view(&self, slot: usize) -> wgpu::TextureView {
