@@ -24,7 +24,7 @@ fn srgb_to_linear(c: f32) -> f32 {
 
 /// Số f32 mỗi instance (hình hoặc glyph): 4 vec4.
 pub(crate) const FLOATS_PER_QUAD: usize = 16;
-const BYTES_PER_QUAD: usize = FLOATS_PER_QUAD * 4;
+pub(crate) const BYTES_PER_QUAD: usize = FLOATS_PER_QUAD * 4;
 
 pub(crate) fn linear_rgba(color: Color) -> [f32; 4] {
     [
@@ -267,6 +267,8 @@ pub(crate) struct Gpu {
     /// Byte GPU/CPU đã giữ ngoài `Gpu` (đích offscreen, buffer đọc về, ảnh trả về) trong khung này.
     pub(crate) reserved_gpu: u64,
     pub(crate) reserved_cpu: u64,
+    /// Byte instance (bản sao CPU) mà các lớp NGOÀI đang giữ trong khi một viewport lồng dựng lớp trong.
+    pending_instance: u64,
     pub(crate) diagnostics: Diagnostics,
 }
 
@@ -526,6 +528,7 @@ impl Gpu {
             budget: ResourceBudget::default(),
             reserved_gpu: 0,
             reserved_cpu: 0,
+            pending_instance: 0,
             diagnostics: Diagnostics::default(),
         }
     }
@@ -540,14 +543,18 @@ impl Gpu {
         crate::text_render::ATLAS_BYTES + self.viewports.bytes()
     }
 
-    /// Byte tối đa còn cho instance của một lớp (instance nằm cả ở CPU lẫn GPU).
-    fn instance_room(&self) -> u64 {
+    /// Byte instance còn có thể thêm vào lớp hiện tại, sau khi trừ mọi thứ đang cùng tồn tại: đích,
+    /// buffer đọc về, atlas, texture viewport, instance của các lớp ngoài (`pending_instance`) và
+    /// `used_here` của lớp này (instance nằm cả ở CPU lẫn GPU). Tính lại mỗi lần gọi nên phản ánh
+    /// texture viewport vừa tạo giữa chừng.
+    fn headroom(&self, used_here: u64) -> u64 {
+        let live = self.pending_instance.saturating_add(used_here);
         let gpu = self
             .budget
             .max_gpu_bytes
             .saturating_sub(self.reserved_gpu.saturating_add(self.gpu_bytes_held()));
         let cpu = self.budget.max_cpu_bytes.saturating_sub(self.reserved_cpu);
-        gpu.min(cpu)
+        gpu.min(cpu).saturating_sub(live)
     }
 
     /// Đặt lại bộ đếm chẩn đoán về `snapshot` (lấy từ `stats().diagnostics`): dùng khi một lần vẽ
@@ -620,14 +627,14 @@ impl Gpu {
         let mut blit_bytes = Vec::new();
         let mut viewport_slots = Vec::new();
         let mut plan = BatchPlan::default();
-        let room = self.instance_room();
         let used = |rect: &Vec<u8>, glyph: &Vec<u8>, blit: &Vec<u8>| {
             (rect.len() + glyph.len() + blit.len()) as u64
         };
         for primitive in list.iter() {
             match primitive {
                 Primitive::Rect(rect) => {
-                    if used(&rect_bytes, &glyph_bytes, &blit_bytes) + BYTES_PER_QUAD as u64 > room {
+                    let here = used(&rect_bytes, &glyph_bytes, &blit_bytes);
+                    if self.headroom(here) < BYTES_PER_QUAD as u64 {
                         self.diagnostics.rects_dropped += 1;
                         self.diagnostics.over_budget += 1;
                         continue;
@@ -638,25 +645,19 @@ impl Gpu {
                 Primitive::Text(text) => {
                     // Gọi `draw` với `None` chỉ hợp lệ khi list không có chữ (người gọi đã kiểm).
                     if let Some(system) = text_system.as_deref_mut() {
-                        let mut glyphs = self.text.queue_text(
+                        let here = used(&rect_bytes, &glyph_bytes, &blit_bytes);
+                        let room = self.headroom(here);
+                        let queued = self.text.queue_text(
                             &self.queue,
                             system,
                             text,
                             scale,
                             physical,
                             &mut glyph_bytes,
+                            room,
                         );
-                        // Vượt ngân sách instance: cắt bớt glyph cuối và đếm, không im lặng.
-                        let over =
-                            used(&rect_bytes, &glyph_bytes, &blit_bytes).saturating_sub(room);
-                        let excess = over.div_ceil(BYTES_PER_QUAD as u64).min(u64::from(glyphs));
-                        if excess > 0 {
-                            glyph_bytes
-                                .truncate(glyph_bytes.len() - excess as usize * BYTES_PER_QUAD);
-                            glyphs -= excess as u32;
-                            self.text.add_dropped(excess);
-                            self.diagnostics.over_budget += excess;
-                        }
+                        self.diagnostics.over_budget += queued.over_budget;
+                        let glyphs = queued.glyphs;
                         plan.push(BatchKind::Glyph, glyphs);
                     }
                 }
@@ -673,22 +674,29 @@ impl Gpu {
                         continue;
                     };
                     let new_bytes = u64::from(size.0) * u64::from(size.1) * 4;
-                    let needed = |gpu: &Self| {
+                    // Texture mới cùng tồn tại với atlas, texture khác, và instance đã dựng (của lớp
+                    // này và các lớp ngoài): kiểm tổng, không kiểm riêng từng giai đoạn.
+                    let fits = |gpu: &Self, here: u64| {
                         gpu.reserved_gpu
                             .saturating_add(gpu.gpu_bytes_held())
                             .saturating_add(new_bytes)
+                            .saturating_add(gpu.pending_instance)
+                            .saturating_add(here)
+                            <= gpu.budget.max_gpu_bytes
                     };
-                    if needed(self) > self.budget.max_gpu_bytes {
+                    let here = used(&rect_bytes, &glyph_bytes, &blit_bytes);
+                    if !fits(self, here) {
                         // Texture rảnh của khung trước có thể đang chiếm chỗ: trả lại rồi thử lại.
                         self.release_idle_viewports();
                     }
-                    if needed(self) > self.budget.max_gpu_bytes {
+                    if !fits(self, here) {
                         self.diagnostics.viewports_skipped += 1;
                         self.diagnostics.over_budget += 1;
                         continue;
                     }
                     let slot = self.viewports.acquire(&self.device, size);
                     let view = self.viewports.view(slot);
+                    self.pending_instance += used(&rect_bytes, &glyph_bytes, &blit_bytes);
                     self.draw_layer(
                         &view,
                         viewport.background,
@@ -698,6 +706,7 @@ impl Gpu {
                         size,
                         false,
                     );
+                    self.pending_instance -= used(&rect_bytes, &glyph_bytes, &blit_bytes);
                     write_floats(
                         &[
                             dst.0 as f32,

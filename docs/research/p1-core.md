@@ -111,3 +111,21 @@ Máy: Windows 11, Ryzen 7 5700X, RTX 5060; `--release`; một máy, một lần 
   kể so với 430–580 ms tạo thiết bị. Không làm.
 
 **(c)** Lợi ích không đo được → PASS "không làm". Engine vẫn độc lập Widget/State/Layout/Components; không thêm module/crate nào.
+
+## Vòng 5 — ngân sách tổng qua nhiều lớp, cắt trước khi cấp phát
+
+Kiểm tra (đọc code + test): ngân sách trước đây chỉ kiểm TỪNG giai đoạn:
+- `room` của instance tính MỘT lần ở đầu lớp → texture viewport tạo sau đó (kể cả giữa lớp) không bị tính cho rect/glyph dựng tiếp;
+  viewport mới không tính instance đã dựng; lớp trong (viewport) không biết lớp ngoài còn giữ bản sao CPU của instance.
+- Glyph: `queue_text` dàn + ghi instance TOÀN BỘ rồi mới `truncate` → cấp phát trước, cắt sau.
+- Đã đúng: đích + buffer đọc về + ảnh trả về được kiểm TRƯỚC khi tạo texture; viewport texture kiểm trước `acquire`; rect kiểm trước khi ghi.
+
+ĐỎ (code cũ), `tests/budget_total.rs` + `tests/budget_peak.rs`:
+- `rects_plus_viewport_textures_over_total_gpu_budget_is_an_error`: 140.000 rect (8,5 MiB, vừa riêng) + 2 viewport ~8 MiB, ngân sách GPU 20 MiB → trả `Ok` (phải `Err(Budget)`).
+- `outer_layer_instances_count_while_a_nested_viewport_builds_its_own`: ngoài + trong mỗi lớp 100.000 rect (6,1 MiB), ngân sách CPU 10 MiB → `Ok` (phải `Err`).
+- `a_million_glyphs_over_a_small_budget_never_allocate_past_it` (1.000.000 glyph, ngân sách CPU 8 MiB / GPU 16 MiB, RAM ĐỈNH đo bằng PeakWorkingSet64 trong tiến trình riêng): **+248 MiB**.
+XANH (sau sửa): cả ba pass; RAM đỉnh **+34 MiB** (nền gồm dàn chữ phần được phép ~130k glyph); `total_just_under_budget_is_ok` xác nhận tổng sát ngân sách vẫn `Ok`.
+
+Sửa (một commit vì hai phần dùng chung hàm): `headroom(used_here)` tính lại mỗi lần, trừ đích/readback, atlas, texture viewport hiện có, instance của các lớp ngoài (`pending_instance`) và của lớp này; viewport mới kiểm TỔNG (texture mới + mọi thứ trên); `queue_text` nhận `max_bytes`, cắt chuỗi ở ranh giới ký tự TRƯỚC khi dàn và chặn ghi instance vượt ngân sách (không cấp phát rồi mới cắt). Phần bị cắt vẫn đếm vào `glyphs_dropped`/`over_budget`.
+
+Phạm vi: toàn bộ chặn bằng `Error::Budget` chỉ ở ĐƯỜNG OFFSCREEN (`OffscreenRenderer::render` kiểm đích + so `over_budget`). Đường CỬA SỔ dùng cùng `draw_layer` nên cũng cắt/bỏ trước khi cấp phát, nhưng chỉ đếm vào `Diagnostics`, không báo lỗi; ngân sách mặc định của nó là 1 GiB (không cấu hình được) và `reserved_*` = 0 (chưa tính surface texture). Chưa đo RAM đỉnh ở đường cửa sổ.
