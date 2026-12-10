@@ -401,6 +401,11 @@ impl Renderer {
         self.configured = Some(target);
     }
 
+    /// Bề mặt đã lỗi liên tiếp tới giới hạn thử lại: vòng lặp không được tự vẽ tiếp.
+    pub(crate) fn surface_stalled(&self) -> bool {
+        self.failed_frames >= MAX_FRAME_RETRIES
+    }
+
     /// Xoá bề mặt bằng `color`, vẽ `list` (dp, nhân `scale` ra pixel vật lý) rồi present. Bề mặt
     /// mất/lỗi thời thì cấu hình lại và bỏ khung này. Trả về `true` nếu cần vẽ lại khung nữa
     /// (atlas glyph hết chỗ giữa khung nên khung thiếu glyph; khung sau xoá atlas và dựng lại). Chỉ
