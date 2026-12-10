@@ -1,15 +1,18 @@
 //! P1.3 (vòng 5): ngân sách phải chặn TRƯỚC khi cấp phát. File riêng (một tiến trình test chỉ có
 //! một test) vì đo working set ĐỈNH của tiến trình, mà đỉnh chỉ tăng nên test khác sẽ làm nhiễu.
 
+mod common;
+
 use macon_engine::display_list::{DisplayList, TextPrimitive};
 use macon_engine::geometry::{Color, Point, Size};
-use macon_engine::offscreen::{OffscreenConfig, OffscreenRenderer};
 use macon_engine::text::{TextStyle, TextSystem};
 use macon_engine::{Error, ResourceBudget};
 
 const MIB: u64 = 1 << 20;
 
-/// Working set ĐỈNH của tiến trình này (MiB) qua PowerShell; `None` nếu không đo được.
+/// RAM ĐỈNH của tiến trình này (MiB): Windows qua PowerShell (`PeakWorkingSet64`), Linux qua `VmHWM` trong
+/// `/proc/self/status`. `None` nếu không đo được hoặc nền tảng không hỗ trợ.
+#[cfg(windows)]
 fn peak_ram_mib() -> Option<f64> {
     let script = format!(
         "(Get-Process -Id {}).PeakWorkingSet64 / 1MB",
@@ -22,28 +25,32 @@ fn peak_ram_mib() -> Option<f64> {
     String::from_utf8_lossy(&out.stdout).trim().parse().ok()
 }
 
+#[cfg(target_os = "linux")]
+fn peak_ram_mib() -> Option<f64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let kib: f64 = status
+        .lines()
+        .find(|l| l.starts_with("VmHWM:"))?
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()?;
+    Some(kib / 1024.0)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn peak_ram_mib() -> Option<f64> {
+    None
+}
+
 #[test]
 fn a_million_glyphs_over_a_small_budget_never_allocate_past_it() {
-    let mut r = match OffscreenRenderer::new(OffscreenConfig {
-        prefer_software: true,
-    }) {
-        Ok(r) => r,
-        Err(Error::NoAdapter(reason)) => {
-            assert!(
-                std::env::var_os("MACON_REQUIRE_GPU").is_none(),
-                "MACON_REQUIRE_GPU set but no adapter: {reason}"
-            );
-            eprintln!("SKIPPED: no GPU adapter ({reason})");
-            return;
-        }
-        Err(other) => panic!("unexpected error: {other}"),
+    let _watchdog = common::watchdog!();
+    let Some(mut r) = common::renderer(true) else {
+        return;
     };
     let Ok(mut text) = TextSystem::new() else {
-        assert!(
-            std::env::var_os("MACON_REQUIRE_GPU").is_none(),
-            "MACON_REQUIRE_GPU set but no fonts"
-        );
-        eprintln!("SKIPPED: no fonts");
+        common::skip_required("no fonts");
         return;
     };
     let (gpu_mib, cpu_mib) = (16, 8);
@@ -68,7 +75,7 @@ fn a_million_glyphs_over_a_small_budget_never_allocate_past_it() {
         Some(&mut text),
     );
     let Some(before) = peak_ram_mib() else {
-        eprintln!("SKIPPED: không đo được RAM đỉnh");
+        common::skip_capability("không đo được RAM đỉnh trên nền tảng này");
         return;
     };
     let result = r.render(
