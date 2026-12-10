@@ -42,13 +42,7 @@ deny = [
 # trực tiếp), nên CI (cargo-deny-action@v2 = 0.22.x) xanh còn cargo-deny cục bộ 0.20.x đỏ cho cùng mã. Đặt rõ để mọi
 # phiên bản cho cùng kết quả.
 unmaintained = "all"
-ignore = [
-    # ttf-parser 0.25.1 không còn được bảo trì (informational = "unmaintained", chưa có CVE, không có bản vá).
-    # Đường phụ thuộc duy nhất: macon-engine -> cosmic-text 0.19.0 -> fontdb 0.23.0 -> ttf-parser 0.25.1; không tắt được bằng feature.
-    # Phạm vi: fontdb dùng ttf-parser để đọc bảng font khi nạp font hệ thống/font người dùng (đầu vào ngoài tin cậy một phần).
-    # PM chấp nhận 2026-12-10. Gỡ khi fontdb/cosmic-text bỏ ttf-parser (thay bằng skrifa). Đề xuất xem lại trước 2027-03-10.
-    { id = "RUSTSEC-2026-0192", reason = "ttf-parser unmaintained, chỉ qua cosmic-text -> fontdb; chờ fontdb chuyển sang skrifa" },
-]
+ignore = []
 
 [sources]
 unknown-registry = "deny"
