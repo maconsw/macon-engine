@@ -88,6 +88,58 @@ pub trait App {
     fn event(&mut self, event: PlatformEvent, ctx: &mut Context);
 }
 
+/// Khi nào vẽ khung mới.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RedrawMode {
+    /// Chỉ vẽ khi ứng dụng gọi `request_redraw` hoặc hệ điều hành yêu cầu (mặc định cho UI).
+    /// Không có sự kiện thì không vẽ khung nào.
+    #[default]
+    OnDemand,
+    /// Vẽ lại ngay sau mỗi khung (animation, viewport), nhịp theo vsync. Tạm dừng khi cửa sổ bị
+    /// che hoặc có kích thước 0, tự tiếp tục khi hiện lại.
+    Continuous,
+}
+
+/// Trạng thái quyết định có yêu cầu khung tiếp theo hay không. Tách khỏi winit để test bằng bộ
+/// đếm khung mà không cần cửa sổ.
+#[derive(Debug, Default)]
+struct LoopState {
+    mode: RedrawMode,
+    occluded: bool,
+}
+
+/// Việc vòng lặp phải làm sau khi ứng dụng xử lý xong một sự kiện.
+#[derive(Debug, PartialEq, Eq)]
+struct Outcome {
+    request_redraw: bool,
+    exit: bool,
+}
+
+impl LoopState {
+    /// Áp lệnh của ứng dụng. `drawable`: cửa sổ có kích thước khác 0. `needs_redraw`: renderer
+    /// yêu cầu vẽ lại (atlas glyph vừa xoá).
+    fn apply(&mut self, commands: &Commands, drawable: bool, needs_redraw: bool) -> Outcome {
+        if let Some(mode) = commands.mode {
+            self.mode = mode;
+        }
+        let continuous = self.wants_continuous_frame(drawable);
+        Outcome {
+            request_redraw: !commands.exit && (commands.redraw || needs_redraw || continuous),
+            exit: commands.exit,
+        }
+    }
+
+    fn wants_continuous_frame(&self, drawable: bool) -> bool {
+        self.mode == RedrawMode::Continuous && !self.occluded && drawable
+    }
+
+    /// Ghi nhận cửa sổ bị che/hiện lại. Trả về `true` nếu cần đá lại vòng vẽ liên tục.
+    fn set_occluded(&mut self, occluded: bool) -> bool {
+        self.occluded = occluded;
+        !occluded && self.mode == RedrawMode::Continuous
+    }
+}
+
 /// Các lệnh ứng dụng ghi lại trong `App::event`.
 #[derive(Debug, Default)]
 struct Commands {
@@ -96,6 +148,7 @@ struct Commands {
     clear: Option<Color>,
     list: Option<DisplayList>,
     cursor: Option<CursorIcon>,
+    mode: Option<RedrawMode>,
 }
 
 /// Công cụ ứng dụng dùng trong `App::event`. Các lệnh có hiệu lực sau khi `event` trả về.
@@ -108,6 +161,11 @@ impl Context<'_> {
     /// Yêu cầu một khung `RedrawRequested` nữa.
     pub fn request_redraw(&mut self) {
         self.commands.redraw = true;
+    }
+
+    /// Đổi chế độ vẽ; giữ nguyên cho tới khi đổi lại. Mặc định `OnDemand`.
+    pub fn set_redraw_mode(&mut self, mode: RedrawMode) {
+        self.commands.mode = Some(mode);
     }
 
     /// Thoát vòng lặp.
@@ -157,6 +215,7 @@ pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
         pointer: Point::default(),
         modifiers: Modifiers::default(),
         text_dedup: TextDedup::default(),
+        loop_state: LoopState::default(),
         state: None,
         error: None,
     };
@@ -178,6 +237,7 @@ struct Runner<A: App> {
     pointer: Point,
     modifiers: Modifiers,
     text_dedup: TextDedup,
+    loop_state: LoopState,
     state: Option<Gfx>,
     error: Option<Error>,
 }
@@ -213,10 +273,10 @@ impl<A: App> Runner<A> {
         if let Some(icon) = commands.cursor {
             gfx.window.set_cursor(input::map_cursor(icon));
         }
-        let mut redraw = commands.redraw;
+        let physical = gfx.window.inner_size();
+        let mut needs_redraw = false;
         if commands.clear.is_some() || commands.list.is_some() {
-            let physical = gfx.window.inner_size();
-            redraw |= gfx.renderer.render(
+            needs_redraw = gfx.renderer.render(
                 commands.clear.unwrap_or(Color::BLACK),
                 &commands.list.unwrap_or_default(),
                 &mut self.text,
@@ -224,10 +284,20 @@ impl<A: App> Runner<A> {
                 (physical.width, physical.height),
             );
         }
-        if redraw {
+        let drawable = physical.width > 0 && physical.height > 0;
+        let outcome = self.loop_state.apply(
+            &Commands {
+                clear: None,
+                list: None,
+                ..commands
+            },
+            drawable,
+            needs_redraw,
+        );
+        if outcome.request_redraw {
             gfx.window.request_redraw();
         }
-        if commands.exit {
+        if outcome.exit {
             event_loop.exit();
         }
     }
@@ -279,6 +349,11 @@ impl<A: App> ApplicationHandler for Runner<A> {
             }
             WindowEvent::RedrawRequested => {
                 self.dispatch(event_loop, PlatformEvent::RedrawRequested)
+            }
+            WindowEvent::Occluded(occluded) => {
+                if self.loop_state.set_occluded(occluded) {
+                    gfx.window.request_redraw();
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer = input::physical_to_dp(position, gfx.window.scale_factor());
@@ -360,5 +435,214 @@ mod tests {
         let commands = Commands::default();
         assert!(!commands.redraw && !commands.exit);
         assert!(commands.clear.is_none() && commands.list.is_none());
+    }
+
+    fn commands(f: impl FnOnce(&mut Commands)) -> Commands {
+        let mut commands = Commands::default();
+        f(&mut commands);
+        commands
+    }
+
+    #[test]
+    fn on_demand_requests_nothing_without_a_command() {
+        let mut state = LoopState::default();
+        let outcome = state.apply(&Commands::default(), true, false);
+        assert_eq!(
+            outcome,
+            Outcome {
+                request_redraw: false,
+                exit: false
+            }
+        );
+    }
+
+    #[test]
+    fn explicit_request_and_renderer_request_are_honoured() {
+        let mut state = LoopState::default();
+        assert!(
+            state
+                .apply(&commands(|c| c.redraw = true), true, false)
+                .request_redraw
+        );
+        assert!(state.apply(&Commands::default(), true, true).request_redraw);
+    }
+
+    #[test]
+    fn continuous_requests_only_when_visible_and_drawable() {
+        let mut state = LoopState::default();
+        let go = commands(|c| c.mode = Some(RedrawMode::Continuous));
+        assert!(state.apply(&go, true, false).request_redraw);
+        assert!(
+            !state
+                .apply(&Commands::default(), false, false)
+                .request_redraw
+        ); // size 0
+        assert!(!state.set_occluded(true));
+        assert!(
+            !state
+                .apply(&Commands::default(), true, false)
+                .request_redraw
+        ); // bị che
+        assert!(state.set_occluded(false)); // hiện lại → đá lại vòng vẽ
+        assert!(
+            state
+                .apply(&Commands::default(), true, false)
+                .request_redraw
+        );
+    }
+
+    #[test]
+    fn exit_wins_over_redraw() {
+        let mut state = LoopState::default();
+        let outcome = state.apply(
+            &commands(|c| {
+                c.exit = true;
+                c.redraw = true;
+                c.mode = Some(RedrawMode::Continuous);
+            }),
+            true,
+            true,
+        );
+        assert_eq!(
+            outcome,
+            Outcome {
+                request_redraw: false,
+                exit: true
+            }
+        );
+    }
+
+    // --- Đếm khung bằng vòng lặp mô phỏng, dùng đúng `LoopState` của vòng lặp thật. ---
+
+    use crate::input::{ButtonState, Key, NamedKey, PointerButton};
+
+    /// Chạy `script` rồi tiếp tục trả `RedrawRequested` chừng nào `LoopState` còn yêu cầu, tối đa
+    /// `max_frames` khung. Trả về số `RedrawRequested` đã phát. `None` nếu máy không có font.
+    fn count_frames(mut app: impl App, script: Vec<PlatformEvent>, max_frames: u32) -> Option<u32> {
+        let mut text = match TextSystem::new() {
+            Ok(text) => text,
+            Err(e) => {
+                eprintln!("SKIPPED: {e}");
+                return None;
+            }
+        };
+        let mut state = LoopState::default();
+        let mut queue: std::collections::VecDeque<_> = script.into();
+        let (mut frames, mut redraw_pending) = (0, false);
+        loop {
+            let event = if redraw_pending && frames < max_frames {
+                redraw_pending = false;
+                PlatformEvent::RedrawRequested
+            } else if let Some(event) = queue.pop_front() {
+                event
+            } else {
+                break;
+            };
+            if event == PlatformEvent::RedrawRequested {
+                frames += 1;
+            }
+            let mut ctx = Context {
+                text: &mut text,
+                commands: Commands::default(),
+            };
+            app.event(event, &mut ctx);
+            let outcome = state.apply(&ctx.commands, true, false);
+            redraw_pending |= outcome.request_redraw;
+            if outcome.exit {
+                break;
+            }
+        }
+        Some(frames)
+    }
+
+    fn noisy_input(count: usize) -> Vec<PlatformEvent> {
+        (0..count)
+            .map(|i| match i % 5 {
+                0 => PlatformEvent::PointerMoved {
+                    position: Point::new(i as f32, 1.0),
+                },
+                1 => PlatformEvent::PointerButton {
+                    button: PointerButton::Primary,
+                    state: ButtonState::Pressed,
+                    position: Point::default(),
+                },
+                2 => PlatformEvent::Key {
+                    key: Key::Named(NamedKey::Tab),
+                    state: ButtonState::Pressed,
+                    repeat: false,
+                    modifiers: Modifiers::default(),
+                },
+                3 => PlatformEvent::TextInput("ữ".into()),
+                _ => PlatformEvent::FocusChanged(i % 2 == 0),
+            })
+            .collect()
+    }
+
+    /// Ứng dụng không bao giờ yêu cầu vẽ.
+    struct Idle;
+    impl App for Idle {
+        fn event(&mut self, _event: PlatformEvent, _ctx: &mut Context) {}
+    }
+
+    /// Yêu cầu vẽ đúng một lần cho mỗi sự kiện phím.
+    struct RedrawOnKey;
+    impl App for RedrawOnKey {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            if matches!(event, PlatformEvent::Key { .. }) {
+                ctx.request_redraw();
+            }
+        }
+    }
+
+    /// Bật vẽ liên tục ở sự kiện đầu tiên, tắt sau `stop_after` khung.
+    struct Animation {
+        frames: u32,
+        stop_after: u32,
+    }
+    impl App for Animation {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            match event {
+                PlatformEvent::RedrawRequested => {
+                    self.frames += 1;
+                    if self.frames == self.stop_after {
+                        ctx.set_redraw_mode(RedrawMode::OnDemand);
+                    }
+                }
+                _ => ctx.set_redraw_mode(RedrawMode::Continuous),
+            }
+        }
+    }
+
+    #[test]
+    fn idle_draws_zero_frames_for_any_amount_of_input() {
+        let frames = count_frames(Idle, noisy_input(1000), 1000);
+        assert!(matches!(frames, None | Some(0)), "{frames:?}");
+    }
+
+    #[test]
+    fn on_demand_draws_exactly_one_frame_per_request() {
+        // 1000 sự kiện, 200 trong đó là phím → đúng 200 khung.
+        let frames = count_frames(RedrawOnKey, noisy_input(1000), 1000);
+        assert!(matches!(frames, None | Some(200)), "{frames:?}");
+    }
+
+    #[test]
+    fn continuous_draws_every_frame_until_switched_off() {
+        let app = Animation {
+            frames: 0,
+            stop_after: 60,
+        };
+        let frames = count_frames(app, vec![PlatformEvent::FocusChanged(true)], 10_000);
+        assert!(matches!(frames, None | Some(60)), "{frames:?}");
+    }
+
+    #[test]
+    fn continuous_never_stops_by_itself() {
+        let app = Animation {
+            frames: 0,
+            stop_after: u32::MAX,
+        };
+        let frames = count_frames(app, vec![PlatformEvent::FocusChanged(true)], 500);
+        assert!(matches!(frames, None | Some(500)), "{frames:?}");
     }
 }
