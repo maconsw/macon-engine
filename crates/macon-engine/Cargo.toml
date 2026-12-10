@@ -1,0 +1,10 @@
+[package]
+name = "macon-engine"
+description = "Nen tang runtime va do hoa dung chung cua Macon: platform, GPU, renderer, geometry, input"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
