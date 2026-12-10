@@ -4,13 +4,16 @@ use std::sync::Arc;
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
-use winit::event::WindowEvent;
+use winit::event::{Ime, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
 
 use crate::display_list::DisplayList;
 use crate::error::Error;
-use crate::geometry::{Color, Size};
+use crate::geometry::{Color, Point, Size};
+use crate::input::{
+    self, ButtonState, CursorIcon, Key, Modifiers, PointerButton, ScrollDelta, TextDedup,
+};
 use crate::render::Renderer;
 use crate::text::{TextStyle, TextSystem};
 
@@ -24,7 +27,7 @@ pub struct WindowConfig {
 }
 
 /// Sự kiện nền tảng, theo kiểu của Macon.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum PlatformEvent {
     /// Người dùng yêu cầu đóng cửa sổ.
     CloseRequested,
@@ -37,6 +40,46 @@ pub enum PlatformEvent {
     },
     /// Cần vẽ khung mới.
     RedrawRequested,
+    /// Con trỏ chuột di chuyển trong cửa sổ.
+    PointerMoved {
+        /// Vị trí (dp).
+        position: Point,
+    },
+    /// Con trỏ chuột rời cửa sổ.
+    PointerLeft,
+    /// Nhấn hoặc nhả nút chuột.
+    PointerButton {
+        /// Nút.
+        button: PointerButton,
+        /// Nhấn hay nhả.
+        state: ButtonState,
+        /// Vị trí con trỏ lúc đó (dp); gốc (0, 0) nếu chưa nhận `PointerMoved` nào.
+        position: Point,
+    },
+    /// Cuộn (con lăn, touchpad).
+    Scroll {
+        /// Độ cuộn.
+        delta: ScrollDelta,
+        /// Vị trí con trỏ lúc đó (dp).
+        position: Point,
+    },
+    /// Nhấn hoặc nhả phím.
+    Key {
+        /// Phím logic.
+        key: Key,
+        /// Nhấn hay nhả.
+        state: ButtonState,
+        /// Sự kiện do giữ phím lặp lại.
+        repeat: bool,
+        /// Phím bổ trợ đang giữ.
+        modifiers: Modifiers,
+    },
+    /// Văn bản được gõ (từ phím sinh ký tự hoặc IME commit). Chưa có preedit/Telex gạch chân.
+    TextInput(String),
+    /// Phím bổ trợ đổi.
+    ModifiersChanged(Modifiers),
+    /// Cửa sổ nhận hoặc mất focus.
+    FocusChanged(bool),
 }
 
 /// Ứng dụng nhận sự kiện nền tảng.
@@ -52,6 +95,7 @@ struct Commands {
     exit: bool,
     clear: Option<Color>,
     list: Option<DisplayList>,
+    cursor: Option<CursorIcon>,
 }
 
 /// Công cụ ứng dụng dùng trong `App::event`. Các lệnh có hiệu lực sau khi `event` trả về.
@@ -82,6 +126,11 @@ impl Context<'_> {
         self.commands.clear = Some(color);
     }
 
+    /// Đặt hình con trỏ chuột.
+    pub fn set_cursor(&mut self, icon: CursorIcon) {
+        self.commands.cursor = Some(icon);
+    }
+
     /// Kích thước (dp) của `text` khi dàn theo `style`.
     pub fn measure_text(&mut self, text: &str, style: &TextStyle) -> Size {
         self.text.measure(text, style)
@@ -105,6 +154,9 @@ pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
         config,
         app,
         text,
+        pointer: Point::default(),
+        modifiers: Modifiers::default(),
+        text_dedup: TextDedup::default(),
         state: None,
         error: None,
     };
@@ -123,6 +175,9 @@ struct Runner<A: App> {
     config: WindowConfig,
     app: A,
     text: TextSystem,
+    pointer: Point,
+    modifiers: Modifiers,
+    text_dedup: TextDedup,
     state: Option<Gfx>,
     error: Option<Error>,
 }
@@ -140,6 +195,7 @@ impl<A: App> Runner<A> {
                 .create_window(attributes)
                 .map_err(|e| Error::Window(e.to_string()))?,
         );
+        window.set_ime_allowed(true);
         let renderer = Renderer::new(window.clone())?;
         Ok(Gfx { window, renderer })
     }
@@ -154,6 +210,9 @@ impl<A: App> Runner<A> {
         let Some(gfx) = self.state.as_mut() else {
             return;
         };
+        if let Some(icon) = commands.cursor {
+            gfx.window.set_cursor(input::map_cursor(icon));
+        }
         let mut redraw = commands.redraw;
         if commands.clear.is_some() || commands.list.is_some() {
             let physical = gfx.window.inner_size();
@@ -220,6 +279,60 @@ impl<A: App> ApplicationHandler for Runner<A> {
             }
             WindowEvent::RedrawRequested => {
                 self.dispatch(event_loop, PlatformEvent::RedrawRequested)
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.pointer = input::physical_to_dp(position, gfx.window.scale_factor());
+                let position = self.pointer;
+                self.dispatch(event_loop, PlatformEvent::PointerMoved { position });
+            }
+            WindowEvent::CursorLeft { .. } => self.dispatch(event_loop, PlatformEvent::PointerLeft),
+            WindowEvent::MouseInput { state, button, .. } => {
+                let event = PlatformEvent::PointerButton {
+                    button: input::map_button(button),
+                    state: input::map_state(state),
+                    position: self.pointer,
+                };
+                self.dispatch(event_loop, event);
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let event = PlatformEvent::Scroll {
+                    delta: input::map_scroll(delta, gfx.window.scale_factor()),
+                    position: self.pointer,
+                };
+                self.dispatch(event_loop, event);
+            }
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.modifiers = input::map_modifiers(modifiers.state());
+                let modifiers = self.modifiers;
+                self.dispatch(event_loop, PlatformEvent::ModifiersChanged(modifiers));
+            }
+            WindowEvent::Focused(focused) => {
+                self.dispatch(event_loop, PlatformEvent::FocusChanged(focused));
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                let state = input::map_state(event.state);
+                let text = (state == ButtonState::Pressed)
+                    .then(|| input::key_text(event.text.as_deref(), self.modifiers))
+                    .flatten()
+                    .and_then(|text| self.text_dedup.accept_key(text));
+                if state == ButtonState::Released {
+                    self.text_dedup.key_released();
+                }
+                let key_event = PlatformEvent::Key {
+                    key: input::map_key(&event.logical_key),
+                    state,
+                    repeat: event.repeat,
+                    modifiers: self.modifiers,
+                };
+                self.dispatch(event_loop, key_event);
+                if let Some(text) = text {
+                    self.dispatch(event_loop, PlatformEvent::TextInput(text));
+                }
+            }
+            WindowEvent::Ime(Ime::Commit(text)) => {
+                if let Some(text) = self.text_dedup.accept_ime(text) {
+                    self.dispatch(event_loop, PlatformEvent::TextInput(text));
+                }
             }
             _ => {}
         }

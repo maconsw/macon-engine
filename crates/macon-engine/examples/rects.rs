@@ -50,6 +50,7 @@ impl App for RectsApp {
                 ctx.clear(Color::rgb(0.12, 0.12, 0.14));
                 ctx.draw(list);
             }
+            _ => {}
         }
     }
 }

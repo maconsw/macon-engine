@@ -17,6 +17,7 @@ impl App for ClearApp {
                 );
                 ctx.request_redraw();
             }
+            _ => {}
         }
     }
 }
