@@ -1,0 +1,14 @@
+[package]
+name = "headless-gpu-spike"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+default-run = "headless-gpu-spike"
+
+# Spike độc lập, nằm ngoài workspace gốc.
+[workspace]
+
+[dependencies]
+wgpu = "31"
+pollster = "0.4"

@@ -1,0 +1,36 @@
+# Thử nghiệm WS-C: adapter wgpu phần mềm trên runner GitHub. Chạy tay, không chặn main.
+name: headless-gpu-spike
+on: workflow_dispatch
+
+jobs:
+  render:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cài Mesa lavapipe (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers libvulkan1 vulkan-tools
+      - name: Render tam giác bằng adapter phần mềm
+        working-directory: spikes/headless-gpu
+        shell: bash
+        run: cargo run --release -- --require-software out-${{ matrix.os }}.rgba
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pixels-${{ matrix.os }}
+          path: spikes/headless-gpu/out-*.rgba
+  compare:
+    needs: render
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: pixels
+          merge-multiple: true
+      - name: So pixel giữa hai runner
+        working-directory: spikes/headless-gpu
+        run: cargo run --release --bin diff -- ../../pixels/out-ubuntu-24.04.rgba ../../pixels/out-windows-2022.rgba
