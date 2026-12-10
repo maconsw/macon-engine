@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use cosmic_text::fontdb;
 use cosmic_text::{
@@ -127,6 +127,8 @@ pub struct TextStats {
     pub glyphs_missing: u64,
     /// Glyph đã dàn từ font dự phòng.
     pub glyphs_fallback: u64,
+    /// Số lần shaping thật đã chạy (đắt nhất của đường chữ); bố cục lấy từ bộ nhớ đệm không tính.
+    pub shapes: u64,
 }
 
 /// Một khoảng của văn bản có thuộc tính riêng. Trong E6a các span dùng chung family/weight/style của
@@ -199,12 +201,16 @@ impl std::error::Error for TextLayoutError {}
 
 /// Bố cục chữ đã dựng MỘT lần: nguồn duy nhất cho số đo và cho glyph được vẽ (cùng một lần
 /// shaping), nên kích thước đo và hình vẽ không thể lệch nhau.
+///
+/// `Clone` rẻ (chia sẻ bố cục đã shape): bộ nhớ đệm của [`TextSystem`] trả lại cùng một bố cục cho
+/// mọi lần `measure`/`layout_text` với cùng văn bản, kiểu và span.
+#[derive(Clone)]
 pub struct TextLayout {
-    buffer: Buffer,
+    buffer: Arc<Buffer>,
     /// Span đã sắp theo `range.start`.
-    spans: Vec<Span>,
+    spans: Arc<[Span]>,
     /// Byte đầu của từng dòng (đoạn) trong chuỗi gốc.
-    line_starts: Vec<usize>,
+    line_starts: Arc<[usize]>,
     scale: f32,
     size: Size,
     lines: usize,
@@ -371,6 +377,76 @@ fn intern(name: &str) -> Result<&'static str, Error> {
         .intern(name)
 }
 
+/// Số bố cục tối đa giữ trong bộ nhớ đệm của một [`TextSystem`].
+const LAYOUT_CACHE_CAP: usize = 64;
+
+/// Văn bản dài hơn (byte) thì không đưa vào bộ nhớ đệm.
+const LAYOUT_CACHE_MAX_TEXT: usize = 16 * 1024;
+
+/// Một [`Span`] ở dạng so sánh được: (đầu, cuối, bit của cỡ, bit của màu).
+type SpanKey = (usize, usize, Option<u32>, Option<[u32; 4]>);
+
+/// Khoá bộ nhớ đệm: mọi thứ ảnh hưởng đến kết quả shaping/bố cục (số thực so theo bit).
+#[derive(Clone, PartialEq, Eq)]
+struct LayoutKey {
+    text: String,
+    size: u32,
+    family: FontFamily,
+    max_width: Option<u32>,
+    spans: Vec<SpanKey>,
+    scale: u32,
+}
+
+impl LayoutKey {
+    fn new(text: &str, style: &TextStyle, spans: &[Span], scale: f32) -> Self {
+        Self {
+            text: text.to_owned(),
+            size: style.size.to_bits(),
+            family: style.family,
+            max_width: style.max_width.map(f32::to_bits),
+            spans: spans
+                .iter()
+                .map(|s| {
+                    (
+                        s.range.start,
+                        s.range.end,
+                        s.size.map(f32::to_bits),
+                        s.color.map(|c| [c.r, c.g, c.b, c.a].map(f32::to_bits)),
+                    )
+                })
+                .collect(),
+            scale: scale.to_bits(),
+        }
+    }
+}
+
+/// Bộ nhớ đệm LRU nhỏ các bố cục đã shape (mới dùng nhất đứng cuối).
+#[derive(Default)]
+struct LayoutCache {
+    entries: Vec<(LayoutKey, TextLayout)>,
+}
+
+impl LayoutCache {
+    fn get(&mut self, key: &LayoutKey) -> Option<TextLayout> {
+        let i = self.entries.iter().position(|(k, _)| k == key)?;
+        let entry = self.entries.remove(i);
+        let layout = entry.1.clone();
+        self.entries.push(entry);
+        Some(layout)
+    }
+
+    fn insert(&mut self, key: LayoutKey, layout: TextLayout) {
+        if self.entries.len() >= LAYOUT_CACHE_CAP {
+            self.entries.remove(0);
+        }
+        self.entries.push((key, layout));
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
 /// Kiểu chữ.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextStyle {
@@ -450,6 +526,7 @@ pub struct TextSystem {
     /// Họ generic đã gán rõ (sans, serif, mono).
     generics: [Option<FontId>; 3],
     stats: TextStats,
+    cache: LayoutCache,
 }
 
 const LOCALE: &str = "en-US";
@@ -464,6 +541,7 @@ impl TextSystem {
             config: FontConfig::default(),
             generics: [None; 3],
             stats: TextStats::default(),
+            cache: LayoutCache::default(),
         }
     }
 
@@ -525,6 +603,7 @@ impl TextSystem {
         let Some((id, family)) = new else {
             return Err(Error::Font("font data contains no usable face".into()));
         };
+        self.cache.clear();
         let font_id = self.mint(self.loaded.len());
         self.loaded.push(LoadedFont { id, family });
         if self.loaded.len() == 1 {
@@ -596,6 +675,7 @@ impl TextSystem {
             FontFamily::Font(_) => return,
         };
         self.generics[slot] = Some(font);
+        self.cache.clear();
     }
 
     /// Đặt cấu hình font (danh sách dự phòng + chế độ). Lỗi nếu có `FontId` lạ (cấu hình cũ giữ
@@ -628,6 +708,7 @@ impl TextSystem {
             },
         );
         self.swash = SwashCache::new();
+        self.cache.clear();
         self.config = config;
         Ok(())
     }
@@ -756,6 +837,7 @@ impl TextSystem {
         }
         // cosmic-text panic khi không có face nào; không font thì không có gì để dàn.
         self.fonts.db().faces().next()?;
+        self.stats.shapes += 1;
         let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(size, line_height(size)));
         let max_width = style
             .max_width
@@ -808,6 +890,27 @@ impl TextSystem {
         spans: Vec<Span>,
         scale: f32,
     ) -> Option<TextLayout> {
+        // Văn bản rất dài không vào bộ nhớ đệm: giữ khoá + bố cục của nó tốn hơn lợi.
+        if text.len() > LAYOUT_CACHE_MAX_TEXT {
+            return self.shape_layout(text, style, spans, scale);
+        }
+        let key = LayoutKey::new(text, style, &spans, scale);
+        if let Some(hit) = self.cache.get(&key) {
+            return Some(hit);
+        }
+        let layout = self.shape_layout(text, style, spans, scale)?;
+        self.cache.insert(key, layout.clone());
+        Some(layout)
+    }
+
+    /// Shape và dựng bố cục (không qua bộ nhớ đệm).
+    fn shape_layout(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        spans: Vec<Span>,
+        scale: f32,
+    ) -> Option<TextLayout> {
         let buffer = self.shape_spans(text, style, &spans, scale)?;
         let mut width = 0.0_f32;
         let mut lines = 0_usize;
@@ -832,9 +935,9 @@ impl TextSystem {
             offset += line.text().len() + line.ending().as_str().len();
         }
         Some(TextLayout {
-            buffer,
-            spans,
-            line_starts,
+            buffer: Arc::new(buffer),
+            spans: spans.into(),
+            line_starts: line_starts.into(),
             scale,
             size: Size::new(width / scale, height),
             lines: lines.max(1),
@@ -1093,7 +1196,8 @@ mod tests {
         let style = TextStyle::new(16.0).family(FontFamily::Font(primary));
         assert_eq!(system.stats(), TextStats::default());
         system.layout("abc", &style, 1.0);
-        assert_eq!(system.stats(), TextStats::default());
+        let clean = system.stats();
+        assert_eq!((clean.glyphs_missing, clean.glyphs_fallback), (0, 0));
         // Không font nào phủ Cyrillic: 3 glyph thiếu.
         system.layout("\u{416}\u{416}\u{416}", &style, 1.0);
         assert_eq!(system.stats().glyphs_missing, 3);

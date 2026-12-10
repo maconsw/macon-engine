@@ -174,3 +174,56 @@ fn text_primitive_with_spans_validates_at_construction() {
         Some(TextLayoutError::SpanNotOnCharBoundary)
     );
 }
+
+#[test]
+fn measure_and_layout_of_the_same_text_shape_once() {
+    let mut s = system();
+    let text = "Xin chào thế giới";
+    assert_eq!(s.stats().shapes, 0);
+    let size = s.measure(text, &STYLE);
+    assert_eq!(s.stats().shapes, 1);
+    // Cùng văn bản/kiểu: dùng lại bố cục đã shape, kể cả khi lấy TextLayout để vẽ/đặt con trỏ.
+    let layout = s.layout_text(text, &STYLE, &[]).unwrap();
+    assert_eq!(layout.size(), size);
+    let _ = s.layout_text(text, &STYLE, &[]).unwrap();
+    let _ = s.measure(text, &STYLE);
+    assert_eq!(
+        s.stats().shapes,
+        1,
+        "same text and style must not be reshaped"
+    );
+    // Khác văn bản, kiểu, span hoặc tỉ lệ thì shape lại.
+    let _ = s.measure("khác", &STYLE);
+    assert_eq!(s.stats().shapes, 2);
+    let _ = s.measure(text, &TextStyle::new(17.0));
+    assert_eq!(s.stats().shapes, 3);
+    let spans = [Span {
+        range: 0..3,
+        size: None,
+        color: Some(RED),
+    }];
+    let _ = s.layout_text(text, &STYLE, &spans).unwrap();
+    assert_eq!(s.stats().shapes, 4);
+}
+
+#[test]
+fn cached_layout_is_identical_to_a_fresh_one_and_font_changes_invalidate_it() {
+    let mut s = system();
+    let text = "Việt Nam AVAV";
+    let first = s.layout_text(text, &STYLE, &[]).unwrap();
+    let again = s.layout_text(text, &STYLE, &[]).unwrap();
+    assert_eq!(first.size(), again.size());
+    assert_eq!(first.line_count(), again.line_count());
+    // Đổi font phải làm mất bố cục cũ: lần dàn kế tiếp shape lại.
+    let before = s.stats().shapes;
+    s.load_font(include_bytes!("fonts/MaconTestPrimary.ttf").to_vec())
+        .unwrap();
+    let _ = s.layout_text(text, &STYLE, &[]).unwrap();
+    assert_eq!(s.stats().shapes, before + 1);
+}
+
+#[test]
+fn text_layout_stays_send() {
+    fn send<T: Send>() {}
+    send::<macon_engine::text::TextLayout>();
+}
