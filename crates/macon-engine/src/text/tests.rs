@@ -1,0 +1,402 @@
+use super::layout::checked_spans;
+use super::*;
+use crate::geometry::Color;
+
+/// Không có font hệ thống (vd. runner Linux trống) thì bỏ qua test, có ghi rõ.
+fn system() -> Option<TextSystem> {
+    match TextSystem::new() {
+        Ok(system) => Some(system),
+        Err(e) => {
+            // CI đặt MACON_REQUIRE_GPU để thiếu font là lỗi, không phải bỏ qua im lặng.
+            assert!(
+                std::env::var_os("MACON_REQUIRE_GPU").is_none(),
+                "MACON_REQUIRE_GPU set but no system fonts: {e}"
+            );
+            eprintln!("SKIPPED: {e}");
+            None
+        }
+    }
+}
+
+const STYLE: TextStyle = TextStyle::new(16.0);
+
+fn notdef_count(system: &mut TextSystem, text: &str) -> usize {
+    system
+        .layout(text, &STYLE, 1.0)
+        .iter()
+        .filter(|g| g.key.glyph_id == 0)
+        .count()
+}
+
+#[test]
+fn vietnamese_letters_have_no_notdef() {
+    let Some(mut system) = system() else { return };
+    for text in ["Ặ", "ữ", "Đ", "đ", VIETNAMESE_LETTERS] {
+        assert_eq!(notdef_count(&mut system, text), 0, "{text}");
+    }
+}
+
+#[test]
+fn nfc_and_nfd_measure_the_same() {
+    let Some(mut system) = system() else { return };
+    // (NFC, NFD) cho Ặ, ữ và một cụm từ.
+    let pairs = [
+        ("\u{1EB6}", "A\u{0323}\u{0306}"),
+        ("\u{1EEF}", "u\u{031B}\u{0303}"),
+        (
+            "Ti\u{1EBF}ng Vi\u{1EC7}t",
+            "Tie\u{0302}\u{0301}ng Vie\u{0302}\u{0323}t",
+        ),
+    ];
+    for (nfc, nfd) in pairs {
+        let a = system.measure(nfc, &STYLE).width;
+        let b = system.measure(nfd, &STYLE).width;
+        assert!((a - b).abs() < 0.5, "{nfc}: {a} vs {b}");
+    }
+}
+
+#[test]
+fn wrapping_stays_within_max_width() {
+    let Some(mut system) = system() else { return };
+    let text = "Nguyễn Thị Ánh Tuyết đang học tiếng Việt ở thành phố Hồ Chí Minh";
+    let single = system.measure(text, &STYLE);
+    let wrapped = system.measure(text, &STYLE.wrapped(150.0));
+    assert!(wrapped.width <= 150.0, "{}", wrapped.width);
+    assert!(wrapped.height > single.height);
+}
+
+#[test]
+fn measure_is_independent_of_scale_in_dp() {
+    let Some(mut system) = system() else { return };
+    let one = system.measure("Đặng", &STYLE);
+    let two: f32 = system.layout("Đặng", &STYLE, 2.0).len() as f32;
+    assert!(one.width > 0.0);
+    assert_eq!(two, 4.0); // cùng số glyph ở scale 2
+}
+
+#[test]
+fn empty_text_is_one_line_high() {
+    let Some(mut system) = system() else { return };
+    let size = system.measure("", &STYLE);
+    assert_eq!(size.width, 0.0);
+    assert_eq!(size.height, 20.0);
+}
+
+#[test]
+fn embedded_font_has_no_notdef_and_rejects_garbage() {
+    let font = include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf").to_vec();
+    let mut system = TextSystem::with_font_data(font).expect("embedded font");
+    for text in ["Ặ", "ữ", "Đ", "đ", VIETNAMESE_LETTERS] {
+        assert_eq!(notdef_count(&mut system, text), 0, "{text}");
+    }
+    assert!(TextSystem::with_font_data(vec![0; 16]).is_err());
+}
+
+#[test]
+fn style_builders() {
+    let style = TextStyle::new(12.0)
+        .wrapped(80.0)
+        .family(FontFamily::Monospace);
+    assert_eq!(style.max_width, Some(80.0));
+    assert_eq!(style.family, FontFamily::Monospace);
+}
+
+const VIETNAMESE_LETTERS: &str = "aàáảãạăằắẳẵặâầấẩẫậbcdđeèéẻẽẹêềếểễệghiìíỉĩịklmnoòóỏõọôồốổỗộơờớởỡợpqrstuùúủũụưừứửữựvxyỳýỷỹỵAÀÁẢÃẠĂẰẮẲẴẶÂẦẤẨẪẬBCDĐEÈÉẺẼẸÊỀẾỂỄỆGHIÌÍỈĨỊKLMNOÒÓỎÕỌÔỒỐỔỖỘƠỜỚỞỠỢPQRSTUÙÚỦŨỤƯỪỨỬỮỰVXYỲÝỶỸỴ";
+
+#[test]
+fn oversized_font_is_clamped_consistently_in_dp() {
+    let Some(mut system) = system() else { return };
+    // measure (scale 1) và vẽ ở mọi scale phải theo cùng một cỡ đã kẹp, tính bằng dp.
+    let huge = system.measure("Hello", &TextStyle::new(600.0));
+    let cap = system.measure("Hello", &TextStyle::new(MAX_FONT_DP));
+    assert_eq!(huge, cap, "measure phải dùng cỡ đã kẹp");
+    let glyph_height = |system: &mut TextSystem, scale: f32| {
+        let placed = system.layout("W", &TextStyle::new(300.0), scale);
+        match system.rasterize(placed[0].key) {
+            Raster::Mask(bitmap) => bitmap.height as f32,
+            _ => panic!("W phải có ảnh mặt nạ"),
+        }
+    };
+    let (one, two) = (
+        glyph_height(&mut system, 1.0),
+        glyph_height(&mut system, 2.0),
+    );
+    let ratio = two / one;
+    assert!(
+        (ratio - 2.0).abs() < 0.1,
+        "scale 2 phải gấp đôi scale 1, được {ratio}"
+    );
+}
+
+const TEST_PRIMARY: &[u8] = include_bytes!("../../tests/fonts/MaconTestPrimary.ttf");
+const TEST_ONE: &[u8] = include_bytes!("../../tests/fonts/MaconTestFallbackOne.ttf");
+const TEST_TWO: &[u8] = include_bytes!("../../tests/fonts/MaconTestFallbackTwo.ttf");
+
+/// Font (theo `FontId`) thực sự dùng cho từng glyph của `text`.
+fn fonts_used(system: &mut TextSystem, text: &str, style: &TextStyle) -> Vec<FontId> {
+    let buffer = system.shape(text, style, 1.0).expect("valid size");
+    buffer
+        .layout_runs()
+        .flat_map(|run| run.glyphs.iter().map(|g| g.font_id).collect::<Vec<_>>())
+        .map(|id| {
+            let i = system
+                .loaded
+                .iter()
+                .position(|f| f.id == id)
+                .expect("loaded");
+            system.mint(i)
+        })
+        .collect()
+}
+
+#[test]
+fn fallback_order_is_the_apps_order() {
+    let mut system = TextSystem::deterministic();
+    let primary = system.load_font(TEST_PRIMARY.to_vec()).unwrap();
+    let one = system.load_font(TEST_ONE.to_vec()).unwrap();
+    let two = system.load_font(TEST_TWO.to_vec()).unwrap();
+    let style = TextStyle::new(16.0).family(FontFamily::Font(primary));
+    // "x" có trong cả One và Two (Primary không có): font đứng trước trong danh sách thắng.
+    system
+        .set_font_config(FontConfig::default().with_fallback(vec![one, two]))
+        .unwrap();
+    assert_eq!(fonts_used(&mut system, "x", &style), vec![one]);
+    system
+        .set_font_config(FontConfig::default().with_fallback(vec![two, one]))
+        .unwrap();
+    assert_eq!(fonts_used(&mut system, "x", &style), vec![two]);
+    // "n" chỉ có trong One: danh sách [two, one] vẫn đi tới One.
+    assert_eq!(fonts_used(&mut system, "n", &style), vec![one]);
+    // Font yêu cầu luôn đứng đầu.
+    assert_eq!(fonts_used(&mut system, "a", &style), vec![primary]);
+}
+
+#[test]
+fn drawing_at_scale_one_reuses_the_measured_layout_and_other_scales_shape_once() {
+    let mut system = TextSystem::with_font_data(TEST_PRIMARY.to_vec()).unwrap();
+    let style = TextStyle::new(16.0);
+    let text = "abc def ghi";
+    let size = system.measure(text, &style);
+    assert_eq!(system.stats().shapes, 1);
+    // Vẽ ở scale 1 lấy glyph từ chính bố cục đã shape lúc đo (và lúc hỏi caret).
+    let glyphs = system.layout(text, &style, 1.0);
+    let _ = system.layout_text(text, &style, &[]).unwrap();
+    assert_eq!(glyphs.len(), 11);
+    assert_eq!(system.stats().shapes, 1, "scale 1 must not reshape");
+    // Scale khác 1: vị trí bút làm tròn theo pixel vật lý (pin E6a.0) nên phải shape ở cỡ vật
+    // lý; mỗi (văn bản, kiểu, scale) chỉ một lần dù vẽ nhiều khung.
+    for _ in 0..3 {
+        let _ = system.layout(text, &style, 2.0);
+    }
+    assert_eq!(system.stats().shapes, 2);
+    assert_eq!(system.measure(text, &style), size, "measure stays in dp");
+    assert_eq!(system.stats().shapes, 2);
+}
+
+#[test]
+fn draw_path_in_strict_mode_still_draws_and_counts() {
+    // Đường vẽ không có kênh lỗi: Strict không làm mất glyph, chỉ ghi vào `stats` để app thấy.
+    let mut system = TextSystem::deterministic();
+    let primary = system.load_font(TEST_PRIMARY.to_vec()).unwrap();
+    system
+        .set_font_config(FontConfig::default().with_mode(FontMode::Strict))
+        .unwrap();
+    let style = TextStyle::new(16.0).family(FontFamily::Font(primary));
+    let glyphs = system.layout("a\u{416}", &style, 1.0);
+    assert_eq!(glyphs.len(), 2);
+    assert_eq!(system.stats().glyphs_missing, 1);
+}
+
+#[test]
+fn layout_counts_missing_and_fallback_into_stats() {
+    let mut system = TextSystem::deterministic();
+    let primary = system.load_font(TEST_PRIMARY.to_vec()).unwrap();
+    let one = system.load_font(TEST_ONE.to_vec()).unwrap();
+    let style = TextStyle::new(16.0).family(FontFamily::Font(primary));
+    let start = system.stats();
+    assert_eq!(
+        (start.glyphs_missing, start.glyphs_fallback, start.shapes),
+        (0, 0, 0)
+    );
+    assert!(start.font_bytes > 0);
+    system.layout("abc", &style, 1.0);
+    let clean = system.stats();
+    assert_eq!((clean.glyphs_missing, clean.glyphs_fallback), (0, 0));
+    // Không font nào phủ Cyrillic: 3 glyph thiếu.
+    system.layout("\u{416}\u{416}\u{416}", &style, 1.0);
+    assert_eq!(system.stats().glyphs_missing, 3);
+    assert_eq!(system.stats().glyphs_fallback, 0);
+    // "xyz" lấy từ One (danh sách của app): 3 glyph dự phòng, không thêm glyph thiếu.
+    system
+        .set_font_config(FontConfig::default().with_fallback(vec![one]))
+        .unwrap();
+    system.layout("xyz", &style, 1.0);
+    assert_eq!(system.stats().glyphs_missing, 3);
+    assert_eq!(system.stats().glyphs_fallback, 3);
+}
+
+/// Chụp vị trí glyph (glyph_id, x, y) của font nhúng ở vài scale. DÙNG ĐỂ GHIM hành vi hiện tại
+/// trước khi đổi `TextSystem` (E6a): đổi `layout`/`shape` mà kết quả đổi thì test này phải báo.
+fn glyph_snapshot(text: &str, size: f32, scale: f32) -> Vec<(u16, i32, i32)> {
+    let font = include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf").to_vec();
+    let mut system = TextSystem::with_font_data(font).expect("embedded font");
+    system
+        .layout(text, &TextStyle::new(size), scale)
+        .iter()
+        .map(|g| (g.key.glyph_id, g.x, g.y))
+        .collect()
+}
+
+#[test]
+fn pinned_glyph_layout_of_embedded_font() {
+    for ((text, size, scale), expected) in PIN_CASES.iter().zip(PIN_EXPECTED) {
+        assert_eq!(
+            &glyph_snapshot(text, *size, *scale),
+            expected,
+            "{text:?} {size} @{scale}"
+        );
+    }
+}
+
+const PIN_CASES: &[(&str, f32, f32)] = &[
+    ("Việt Nam", 16.0, 1.0),
+    ("Việt Nam", 16.0, 1.5),
+    ("Vie\u{0302}\u{0323}t", 16.0, 1.0),
+    ("AVAVAV To", 24.0, 1.0),
+    ("Xin chào thế giới", 14.0, 2.0),
+];
+const PIN_EXPECTED: &[&[(u16, i32, i32)]] = &[
+    &[
+        (137, 0, 16),
+        (214, 11, 16),
+        (194, 15, 16),
+        (271, 25, 16),
+        (401, 32, 16),
+        (77, 35, 16),
+        (156, 47, 16),
+        (232, 57, 16),
+    ],
+    &[
+        (137, 0, 24),
+        (214, 17, 24),
+        (194, 23, 24),
+        (271, 37, 24),
+        (401, 48, 24),
+        (77, 53, 24),
+        (156, 71, 24),
+        (232, 86, 24),
+    ],
+    &[(137, 0, 16), (214, 11, 16), (194, 15, 16), (271, 25, 16)],
+    &[
+        (1, 0, 24),
+        (137, 15, 24),
+        (1, 30, 24),
+        (137, 45, 24),
+        (1, 60, 24),
+        (137, 76, 24),
+        (401, 93, 24),
+        (115, 98, 24),
+        (237, 112, 24),
+    ],
+    &[
+        (143, 0, 28),
+        (214, 20, 28),
+        (233, 27, 28),
+        (401, 43, 28),
+        (180, 50, 28),
+        (212, 67, 28),
+        (172, 83, 28),
+        (237, 101, 28),
+        (401, 119, 28),
+        (271, 126, 28),
+        (212, 138, 28),
+        (193, 154, 28),
+        (401, 171, 28),
+        (207, 178, 28),
+        (214, 196, 28),
+        (250, 203, 28),
+        (214, 221, 28),
+    ],
+];
+
+#[test]
+fn span_colours_follow_glyphs_across_lines() {
+    let font = include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf").to_vec();
+    let mut system = TextSystem::with_font_data(font).unwrap();
+    let red = Color::rgb(1.0, 0.0, 0.0);
+    // "ab\ncd": dòng 2 bắt đầu ở byte 3; span 3..5 phủ "cd".
+    let spans = checked_spans("ab\ncd", &[Span::new(3..5).with_color(red)]).unwrap();
+    let layout = system
+        .build_layout("ab\ncd", &TextStyle::new(16.0), spans, 1.0)
+        .unwrap();
+    let colors: Vec<_> = layout.placed_glyphs().iter().map(|g| g.color).collect();
+    assert_eq!(colors, vec![None, None, Some(red), Some(red)]);
+}
+
+#[test]
+fn layout_box_is_stable_across_scales_for_rich_text() {
+    let font = include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf").to_vec();
+    let mut system = TextSystem::with_font_data(font).unwrap();
+    let text = "small BIG Việt small\nsecond line";
+    let style = TextStyle::new(14.0);
+    let spans = vec![Span::new(6..9).with_size(28.0)];
+    let one = system
+        .build_layout(text, &style, spans.clone(), 1.0)
+        .unwrap()
+        .size();
+    for scale in [1.25_f32, 1.5, 2.0] {
+        let at = system
+            .build_layout(text, &style, spans.clone(), scale)
+            .unwrap()
+            .size();
+        assert!(
+            (at.width - one.width).abs() < 0.05,
+            "@{scale}: {at:?} vs {one:?}"
+        );
+        assert!(
+            (at.height - one.height).abs() < 0.05,
+            "@{scale}: {at:?} vs {one:?}"
+        );
+    }
+}
+
+#[test]
+fn spans_for_draw_clips_to_the_cut_text_and_drops_bad_spans() {
+    let red = Color::rgb(1.0, 0.0, 0.0);
+    let spans = [
+        Span::new(0..2).with_color(red),
+        Span::new(4..9).with_color(red),
+    ];
+    let drawn = spans_for_draw("abcdef", &spans);
+    assert_eq!(drawn.len(), 2);
+    assert_eq!(drawn[1].range, 4..6);
+    assert!(spans_for_draw("abc", &[Span::new(0..2), Span::new(1..3)]).is_empty());
+    assert!(spans_for_draw("é", &[Span::new(0..1)]).is_empty());
+}
+
+#[test]
+fn caret_rects_in_dp_do_not_depend_on_scale() {
+    let font = include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf").to_vec();
+    let mut system = TextSystem::with_font_data(font).unwrap();
+    let text = "Việt Nam có nhiều dấu: ặ ữ ế";
+    let style = TextStyle::new(14.0).wrapped(120.0);
+    let one = system.build_layout(text, &style, Vec::new(), 1.0).unwrap();
+    let boundaries: Vec<usize> = crate::text_index::grapheme_to_byte_all(text);
+    for scale in [1.25_f32, 1.5, 2.0] {
+        let at = system
+            .build_layout(text, &style, Vec::new(), scale)
+            .unwrap();
+        for &i in &boundaries {
+            let a = one.caret_rect(i, Affinity::Downstream).unwrap();
+            let b = at.caret_rect(i, Affinity::Downstream).unwrap();
+            assert!(
+                (a.origin.x - b.origin.x).abs() < 0.5,
+                "@{scale} {i}: {a:?} {b:?}"
+            );
+            assert!(
+                (a.origin.y - b.origin.y).abs() < 0.05,
+                "@{scale} {i}: {a:?} {b:?}"
+            );
+        }
+    }
+}
