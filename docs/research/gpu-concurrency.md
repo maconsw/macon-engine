@@ -34,7 +34,7 @@ Sau khi đưa khoá vào thư viện (`OffscreenRenderer::new`): 17 luồng tr�
 - **Trigger**: tạo nhiều device đồng thời (ngưỡng nằm giữa 8 và 17 luồng trên máy này). Serialize bước tạo là đủ để không còn treo trong các lần thử ở trên.
 - **Nguyên nhân gốc: CHƯA xác định.** Không có stack của luồng đang quay (không có trình gỡ lỗi trong phiên này), nên chưa biết lỗi nằm ở `wgpu`, driver NVIDIA/D3D12/Vulkan hay WARP. Không loại trừ lỗi trong mã của repo này, nhưng thư viện không có trạng thái chung nào khác ngoài khoá mới.
 - **Cách tránh đã áp dụng**: `static Mutex` trong `OffscreenRenderer::new`. Đường cửa sổ (`Renderer::new`) **không** khoá vì một ứng dụng thường chỉ tạo một cửa sổ; nếu có ứng dụng tạo nhiều cửa sổ cùng lúc từ nhiều luồng thì chưa được bảo vệ và chưa được thử.
-- Mẫu thử nhỏ (17 luồng × 3 vòng × 3–4 lần) nên tỉ lệ treo/crash có sai số lớn; "0 treo với khoá" là 20 lần liên tiếp không treo, không phải bằng chứng không bao giờ treo.
+- Mẫu thử nhỏ (17 luồng × 3 vòng × 3–4 lần) nên tỉ lệ treo/crash có sai số lớn; "0 treo với khoá" là 26 lần thử có khoá không treo (8 với khoá thử nghiệm, 12 stress + 6 lần chạy đủ test với khoá trong thư viện), không phải bằng chứng không bao giờ treo.
 
 ## Việc tiếp theo nếu cần
 Bắt stack luồng quay (WinDbg/dump khi treo), thử `wgpu` bản khác, thử `WGPU_BACKEND=vulkan` / `dx12` riêng để biết backend nào liên quan, và báo upstream nếu tái hiện được trong một chương trình tối thiểu.
