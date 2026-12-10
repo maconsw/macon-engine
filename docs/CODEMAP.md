@@ -13,7 +13,7 @@ Nguồn: `crates/macon-engine/src` và `crates/macon-engine/tests` (không gồm
 - [`frame`](#frame): `mod` (nội bộ)
 - [`geometry`](#geometry): `pub mod`
 - [`gpu_timer`](#gpu_timer): `mod` (nội bộ)
-- [`graphics`](#graphics): `mod` (nội bộ)
+- [`graphics`](#graphics): `pub mod`
 - [`headless`](#headless): `pub mod`
 - [`input`](#input): `pub mod`
 - [`offscreen`](#offscreen): `pub mod`
@@ -67,7 +67,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): enum `Error`
 - Re-export ở lib.rs: `Error`
 - Phụ thuộc: (không module nào trong crate)
-- Được dùng bởi: `display_list`, `frame`, `headless`, `offscreen`, `platform`, `render`, `scheduler`, `text`
+- Được dùng bởi: `display_list`, `frame`, `graphics`, `headless`, `offscreen`, `platform`, `render`, `scheduler`, `text`
 - Test đơn vị trong module (`#[test]`): 1
 - Test tích hợp (`tests/`):
   - `budget.rs` (theo import; 10 test)
@@ -77,6 +77,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `font_resolution.rs` (theo import; 24 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `headless.rs` (theo import; 3 test)
+  - `image_decode.rs` (theo import; 14 test)
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 26 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
@@ -139,16 +140,18 @@ Không có: mọi module và tệp con đều có `//!`.
 
 ## graphics
 
-- Hiển thị: `mod` (nội bộ)
+- Hiển thị: `pub mod`
 - Trách nhiệm: Graphics 2D (E5): logic vẽ riêng từng tính năng, tách khỏi `render.rs`.
 - Tệp:
   - `src/graphics/clip.rs`: Vùng clip theo pixel vật lý cho scissor (E5.1).
+  - `src/graphics/image.rs`: Ảnh làm nguồn vẽ (E5.3), phần thuần CPU: giải mã PNG có giới hạn và tay cầm có generation.
   - `src/graphics/mod.rs`: (gốc module, mô tả ở trên)
-- Điểm vào (mục `pub` cấp tệp gốc): mod `clip`
-- Phụ thuộc: `geometry`
+- Điểm vào (mục `pub` cấp tệp gốc): mod `image`
+- Phụ thuộc: `error`, `geometry`
 - Được dùng bởi: `render`
-- Test đơn vị trong module (`#[test]`): 3
-- Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
+- Test đơn vị trong module (`#[test]`): 9
+- Test tích hợp (`tests/`):
+  - `image_decode.rs` (theo import; 14 test)
 
 ## headless
 
