@@ -12,6 +12,7 @@ use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::{Color, Size};
 use crate::render::Renderer;
+use crate::text::{TextStyle, TextSystem};
 
 /// Cấu hình cửa sổ.
 #[derive(Debug, Clone, PartialEq)]
@@ -44,35 +45,46 @@ pub trait App {
     fn event(&mut self, event: PlatformEvent, ctx: &mut Context);
 }
 
-/// Công cụ ứng dụng dùng trong `App::event`. Các lệnh có hiệu lực sau khi `event` trả về.
+/// Các lệnh ứng dụng ghi lại trong `App::event`.
 #[derive(Debug, Default)]
-pub struct Context {
+struct Commands {
     redraw: bool,
     exit: bool,
     clear: Option<Color>,
     list: Option<DisplayList>,
 }
 
-impl Context {
+/// Công cụ ứng dụng dùng trong `App::event`. Các lệnh có hiệu lực sau khi `event` trả về.
+pub struct Context<'a> {
+    text: &'a mut TextSystem,
+    commands: Commands,
+}
+
+impl Context<'_> {
     /// Yêu cầu một khung `RedrawRequested` nữa.
     pub fn request_redraw(&mut self) {
-        self.redraw = true;
+        self.commands.redraw = true;
     }
 
     /// Thoát vòng lặp.
     pub fn exit(&mut self) {
-        self.exit = true;
+        self.commands.exit = true;
     }
 
     /// Đặt display list cho khung hiện tại (vẽ trên màu xoá, mặc định đen); chỉ có tác dụng trong
     /// `RedrawRequested`.
     pub fn draw(&mut self, list: DisplayList) {
-        self.list = Some(list);
+        self.commands.list = Some(list);
     }
 
     /// Xoá khung hiện tại bằng `color` rồi present; chỉ có tác dụng khi gọi trong `RedrawRequested`.
     pub fn clear(&mut self, color: Color) {
-        self.clear = Some(color);
+        self.commands.clear = Some(color);
+    }
+
+    /// Kích thước (dp) của `text` khi dàn theo `style`.
+    pub fn measure_text(&mut self, text: &str, style: &TextStyle) -> Size {
+        self.text.measure(text, style)
     }
 }
 
@@ -88,9 +100,11 @@ fn physical_to_logical(physical: PhysicalSize<u32>, scale_factor: f64) -> Size {
 pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
     let event_loop = EventLoop::new().map_err(|e| Error::EventLoop(e.to_string()))?;
     event_loop.set_control_flow(ControlFlow::Wait);
+    let text = TextSystem::new()?;
     let mut runner = Runner {
         config,
         app,
+        text,
         state: None,
         error: None,
     };
@@ -108,6 +122,7 @@ struct Gfx {
 struct Runner<A: App> {
     config: WindowConfig,
     app: A,
+    text: TextSystem,
     state: Option<Gfx>,
     error: Option<Error>,
 }
@@ -130,24 +145,30 @@ impl<A: App> Runner<A> {
     }
 
     fn dispatch(&mut self, event_loop: &ActiveEventLoop, event: PlatformEvent) {
-        let mut ctx = Context::default();
+        let mut ctx = Context {
+            text: &mut self.text,
+            commands: Commands::default(),
+        };
         self.app.event(event, &mut ctx);
+        let commands = ctx.commands;
         let Some(gfx) = self.state.as_mut() else {
             return;
         };
-        if ctx.clear.is_some() || ctx.list.is_some() {
+        let mut redraw = commands.redraw;
+        if commands.clear.is_some() || commands.list.is_some() {
             let physical = gfx.window.inner_size();
-            gfx.renderer.render(
-                ctx.clear.unwrap_or(Color::BLACK),
-                &ctx.list.unwrap_or_default(),
+            redraw |= gfx.renderer.render(
+                commands.clear.unwrap_or(Color::BLACK),
+                &commands.list.unwrap_or_default(),
+                &mut self.text,
                 gfx.window.scale_factor() as f32,
                 (physical.width, physical.height),
             );
         }
-        if ctx.redraw {
+        if redraw {
             gfx.window.request_redraw();
         }
-        if ctx.exit {
+        if commands.exit {
             event_loop.exit();
         }
     }
@@ -222,12 +243,9 @@ mod tests {
     }
 
     #[test]
-    fn context_records_commands() {
-        let mut ctx = Context::default();
-        ctx.request_redraw();
-        ctx.clear(Color::BLACK);
-        ctx.exit();
-        assert!(ctx.redraw && ctx.exit);
-        assert_eq!(ctx.clear, Some(Color::BLACK));
+    fn commands_default_to_nothing() {
+        let commands = Commands::default();
+        assert!(!commands.redraw && !commands.exit);
+        assert!(commands.clear.is_none() && commands.list.is_none());
     }
 }

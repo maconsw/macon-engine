@@ -1,8 +1,9 @@
 //! Vẽ vài hình chữ nhật: tô đặc, bo góc, viền. Đóng cửa sổ để thoát.
 
-use macon_engine::display_list::{DisplayList, RectPrimitive};
+use macon_engine::display_list::{DisplayList, RectPrimitive, TextPrimitive};
 use macon_engine::geometry::{Color, Point, Rect, Size};
 use macon_engine::platform::{self, App, Context, PlatformEvent, WindowConfig};
+use macon_engine::text::TextStyle;
 
 struct RectsApp;
 
@@ -37,6 +38,15 @@ impl App for RectsApp {
                     )
                     .rounded(60.0),
                 );
+                let style = TextStyle::new(20.0).wrapped(120.0);
+                list.push_text(TextPrimitive::new(
+                    Point::new(160.0, 150.0),
+                    "Tiếng Việt: Ặ ữ Đ đ — Nguyễn Thị Ánh Tuyết",
+                    Color::WHITE,
+                    style,
+                ));
+                let size = ctx.measure_text("Tiếng Việt", &style);
+                println!("measure 'Tiếng Việt' = {}x{} dp", size.width, size.height);
                 ctx.clear(Color::rgb(0.12, 0.12, 0.14));
                 ctx.draw(list);
             }

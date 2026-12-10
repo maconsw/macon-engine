@@ -8,6 +8,8 @@ use winit::window::Window;
 use crate::display_list::{DisplayList, Primitive, RectPrimitive};
 use crate::error::Error;
 use crate::geometry::Color;
+use crate::text::TextSystem;
+use crate::text_render::TextRenderer;
 
 /// Đổi một kênh sRGB sang tuyến tính.
 fn srgb_to_linear(c: f32) -> f32 {
@@ -18,11 +20,11 @@ fn srgb_to_linear(c: f32) -> f32 {
     }
 }
 
-/// Số f32 mỗi hình trong buffer instance: rect(4) + fill(4) + border(4) + params(4).
-const FLOATS_PER_RECT: usize = 16;
-const BYTES_PER_RECT: usize = FLOATS_PER_RECT * 4;
+/// Số f32 mỗi instance (hình hoặc glyph): 4 vec4.
+pub(crate) const FLOATS_PER_QUAD: usize = 16;
+const BYTES_PER_QUAD: usize = FLOATS_PER_QUAD * 4;
 
-fn linear_rgba(color: Color) -> [f32; 4] {
+pub(crate) fn linear_rgba(color: Color) -> [f32; 4] {
     [
         srgb_to_linear(color.r),
         srgb_to_linear(color.g),
@@ -34,7 +36,7 @@ fn linear_rgba(color: Color) -> [f32; 4] {
 /// Dữ liệu instance của một hình, đã đổi dp -> pixel vật lý (chỗ đổi đơn vị duy nhất của hình).
 /// `params` = [bán kính, độ dày viền, rộng viewport, cao viewport]; viewport nằm trong instance
 /// để pipeline không cần bind group.
-fn rect_instance(rect: &RectPrimitive, scale: f32, viewport: (u32, u32)) -> [f32; FLOATS_PER_RECT] {
+fn rect_instance(rect: &RectPrimitive, scale: f32, viewport: (u32, u32)) -> [f32; FLOATS_PER_QUAD] {
     let border_color = rect.border.map_or(rect.fill, |b| b.color);
     let [fr, fg, fb, fa] = linear_rgba(rect.fill);
     let [br, bg, bb, ba] = linear_rgba(border_color);
@@ -58,15 +60,51 @@ fn rect_instance(rect: &RectPrimitive, scale: f32, viewport: (u32, u32)) -> [f32
     ]
 }
 
-/// Buffer instance (little-endian) cho toàn bộ display list.
-fn instance_bytes(list: &DisplayList, scale: f32, viewport: (u32, u32)) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(list.len() * BYTES_PER_RECT);
-    for Primitive::Rect(rect) in list.iter() {
-        for value in rect_instance(rect, scale, viewport) {
-            bytes.extend_from_slice(&value.to_le_bytes());
+/// Ghi các f32 vào `out` dạng little-endian.
+pub(crate) fn write_floats(values: &[f32], out: &mut Vec<u8>) {
+    for value in values {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BatchKind {
+    Rect,
+    Glyph,
+}
+
+/// Một lượt vẽ liên tiếp cùng loại: `count` instance bắt đầu từ `first` trong buffer của loại đó.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Batch {
+    kind: BatchKind,
+    first: u32,
+    count: u32,
+}
+
+/// Gộp các lệnh liên tiếp cùng loại thành lượt vẽ, giữ đúng thứ tự xếp lớp của display list.
+#[derive(Debug, Default)]
+struct BatchPlan {
+    batches: Vec<Batch>,
+    rects: u32,
+    glyphs: u32,
+}
+
+impl BatchPlan {
+    fn push(&mut self, kind: BatchKind, count: u32) {
+        if count == 0 {
+            return;
+        }
+        let total = match kind {
+            BatchKind::Rect => &mut self.rects,
+            BatchKind::Glyph => &mut self.glyphs,
+        };
+        let first = *total;
+        *total += count;
+        match self.batches.last_mut() {
+            Some(last) if last.kind == kind => last.count += count,
+            _ => self.batches.push(Batch { kind, first, count }),
         }
     }
-    bytes
 }
 
 /// Màu xoá dạng tuyến tính (alpha giữ nguyên) cho bề mặt định dạng sRGB.
@@ -113,6 +151,7 @@ pub(crate) struct Renderer {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     rect_pipeline: wgpu::RenderPipeline,
+    text: TextRenderer,
 }
 
 fn create_rect_pipeline(
@@ -141,7 +180,7 @@ fn create_rect_pipeline(
             entry_point: Some("vs_main"),
             compilation_options: Default::default(),
             buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: BYTES_PER_RECT as wgpu::BufferAddress,
+                array_stride: BYTES_PER_QUAD as wgpu::BufferAddress,
                 step_mode: wgpu::VertexStepMode::Instance,
                 attributes: &attributes,
             })],
@@ -203,12 +242,14 @@ impl Renderer {
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
         let rect_pipeline = create_rect_pipeline(&device, format);
+        let text = TextRenderer::new(&device, format);
         let renderer = Self {
             surface,
             device,
             queue,
             config,
             rect_pipeline,
+            text,
         };
         if size.width > 0 && size.height > 0 {
             renderer
@@ -228,16 +269,19 @@ impl Renderer {
         self.surface.configure(&self.device, &self.config);
     }
 
-    /// Xoá bề mặt bằng `color`, vẽ `list` (dp, nhân `scale` ra pixel vật lý) rồi present. Bề mặt mất/lỗi thời thì cấu hình lại và bỏ khung này.
+    /// Xoá bề mặt bằng `color`, vẽ `list` (dp, nhân `scale` ra pixel vật lý) rồi present. Bề mặt
+    /// mất/lỗi thời thì cấu hình lại và bỏ khung này. Trả về `true` nếu cần vẽ lại khung nữa
+    /// (atlas glyph vừa đầy và bị xoá).
     pub(crate) fn render(
         &mut self,
         color: Color,
         list: &DisplayList,
+        text_system: &mut TextSystem,
         scale: f32,
         physical: (u32, u32),
-    ) {
+    ) -> bool {
         if !is_drawable(physical) {
-            return;
+            return false;
         }
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
@@ -246,27 +290,45 @@ impl Renderer {
                 if frame_status(&other) == FrameStatus::Reconfigure {
                     self.surface.configure(&self.device, &self.config);
                 }
-                return;
+                return false;
             }
         };
+        let needs_redraw = self.text.recover_if_full();
+
+        let mut rect_bytes = Vec::new();
+        let mut glyph_bytes = Vec::new();
+        let mut plan = BatchPlan::default();
+        for primitive in list.iter() {
+            match primitive {
+                Primitive::Rect(rect) => {
+                    write_floats(&rect_instance(rect, scale, physical), &mut rect_bytes);
+                    plan.push(BatchKind::Rect, 1);
+                }
+                Primitive::Text(text) => {
+                    let glyphs = self.text.queue_text(
+                        &self.queue,
+                        text_system,
+                        text,
+                        scale,
+                        physical,
+                        &mut glyph_bytes,
+                    );
+                    plan.push(BatchKind::Glyph, glyphs);
+                }
+            }
+        }
+        let rect_buffer = self.instance_buffer("rect instances", &rect_bytes);
+        let glyph_buffer = self.instance_buffer("glyph instances", &glyph_bytes);
+
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        let instances = instance_bytes(list, scale, physical);
-        let instance_buffer = (!instances.is_empty()).then(|| {
-            self.device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("rect instances"),
-                    contents: &instances,
-                    usage: wgpu::BufferUsages::VERTEX,
-                })
-        });
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("clear"),
+                label: Some("frame"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
                     depth_slice: None,
@@ -278,14 +340,38 @@ impl Renderer {
                 })],
                 ..Default::default()
             });
-            if let Some(buffer) = &instance_buffer {
-                pass.set_pipeline(&self.rect_pipeline);
-                pass.set_vertex_buffer(0, buffer.slice(..));
-                pass.draw(0..6, 0..list.len() as u32);
+            for batch in &plan.batches {
+                let range = batch.first..batch.first + batch.count;
+                match (batch.kind, &rect_buffer, &glyph_buffer) {
+                    (BatchKind::Rect, Some(buffer), _) => {
+                        pass.set_pipeline(&self.rect_pipeline);
+                        pass.set_vertex_buffer(0, buffer.slice(..));
+                        pass.draw(0..6, range);
+                    }
+                    (BatchKind::Glyph, _, Some(buffer)) => {
+                        pass.set_pipeline(&self.text.pipeline);
+                        pass.set_bind_group(0, &self.text.bind_group, &[]);
+                        pass.set_vertex_buffer(0, buffer.slice(..));
+                        pass.draw(0..6, range);
+                    }
+                    _ => {}
+                }
             }
         }
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
+        needs_redraw
+    }
+
+    fn instance_buffer(&self, label: &str, bytes: &[u8]) -> Option<wgpu::Buffer> {
+        (!bytes.is_empty()).then(|| {
+            self.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents: bytes,
+                    usage: wgpu::BufferUsages::VERTEX,
+                })
+        })
     }
 }
 
@@ -322,17 +408,33 @@ mod tests {
     }
 
     #[test]
-    fn instance_bytes_has_one_record_per_rect() {
-        use crate::geometry::{Point, Rect, Size};
-        let mut list = DisplayList::new();
-        assert!(instance_bytes(&list, 1.0, (10, 10)).is_empty());
-        let r = Rect::new(Point::new(0.0, 0.0), Size::new(1.0, 1.0));
-        list.push_rect(RectPrimitive::new(r, Color::BLACK));
-        list.push_rect(RectPrimitive::new(r, Color::WHITE));
+    fn batch_plan_merges_adjacent_and_keeps_layer_order() {
+        let mut plan = BatchPlan::default();
+        plan.push(BatchKind::Rect, 1);
+        plan.push(BatchKind::Rect, 1);
+        plan.push(BatchKind::Glyph, 5);
+        plan.push(BatchKind::Glyph, 0); // chữ rỗng không tạo lượt vẽ
+        plan.push(BatchKind::Rect, 1);
+        let kinds: Vec<_> = plan
+            .batches
+            .iter()
+            .map(|b| (b.kind, b.first, b.count))
+            .collect();
         assert_eq!(
-            instance_bytes(&list, 1.0, (10, 10)).len(),
-            2 * BYTES_PER_RECT
+            kinds,
+            [
+                (BatchKind::Rect, 0, 2),
+                (BatchKind::Glyph, 0, 5),
+                (BatchKind::Rect, 2, 1),
+            ]
         );
+    }
+
+    #[test]
+    fn write_floats_is_little_endian() {
+        let mut out = Vec::new();
+        write_floats(&[1.0], &mut out);
+        assert_eq!(out, 1.0_f32.to_le_bytes());
     }
 
     #[test]

@@ -1,0 +1,335 @@
+//! Vẽ chữ: atlas glyph R8 (xếp theo kệ) + pipeline quad có mặt nạ alpha.
+
+use std::collections::HashMap;
+
+use cosmic_text::CacheKey;
+
+use crate::display_list::TextPrimitive;
+use crate::render::{FLOATS_PER_QUAD, linear_rgba, write_floats};
+use crate::text::TextSystem;
+
+/// Cạnh atlas (pixel). Đầy thì xoá atlas và dựng lại ở khung sau.
+const ATLAS_SIZE: u32 = 2048;
+
+struct Shelf {
+    y: u32,
+    height: u32,
+    cursor_x: u32,
+}
+
+/// Bộ xếp hình chữ nhật theo kệ ngang.
+pub(crate) struct ShelfPacker {
+    size: u32,
+    shelves: Vec<Shelf>,
+    next_y: u32,
+}
+
+impl ShelfPacker {
+    pub(crate) fn new(size: u32) -> Self {
+        Self {
+            size,
+            shelves: Vec::new(),
+            next_y: 0,
+        }
+    }
+
+    /// Chỗ cho ảnh `width` x `height`; `None` nếu hết chỗ.
+    pub(crate) fn allocate(&mut self, width: u32, height: u32) -> Option<(u32, u32)> {
+        if width > self.size || height > self.size {
+            return None;
+        }
+        for shelf in &mut self.shelves {
+            if shelf.height >= height && shelf.cursor_x + width <= self.size {
+                let x = shelf.cursor_x;
+                shelf.cursor_x += width;
+                return Some((x, shelf.y));
+            }
+        }
+        if self.next_y + height > self.size {
+            return None;
+        }
+        let y = self.next_y;
+        self.shelves.push(Shelf {
+            y,
+            height,
+            cursor_x: width,
+        });
+        self.next_y += height;
+        Some((0, y))
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.shelves.clear();
+        self.next_y = 0;
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Slot {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    left: i32,
+    top: i32,
+}
+
+pub(crate) struct TextRenderer {
+    pub(crate) pipeline: wgpu::RenderPipeline,
+    pub(crate) bind_group: wgpu::BindGroup,
+    texture: wgpu::Texture,
+    packer: ShelfPacker,
+    /// `None` = glyph không có ảnh (khoảng trắng): nhớ để khỏi rasterize lại.
+    slots: HashMap<CacheKey, Option<Slot>>,
+    atlas_full: bool,
+}
+
+impl TextRenderer {
+    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("glyph atlas"),
+            size: wgpu::Extent3d {
+                width: ATLAS_SIZE,
+                height: ATLAS_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("glyph atlas"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("glyph atlas"),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+        let pipeline = create_pipeline(device, format, &layout);
+        Self {
+            pipeline,
+            bind_group,
+            texture,
+            packer: ShelfPacker::new(ATLAS_SIZE),
+            slots: HashMap::new(),
+            atlas_full: false,
+        }
+    }
+
+    /// Atlas từng đầy ở khung vừa rồi: xoá để khung sau dựng lại. Trả về `true` nếu cần vẽ lại.
+    pub(crate) fn recover_if_full(&mut self) -> bool {
+        if !self.atlas_full {
+            return false;
+        }
+        self.atlas_full = false;
+        self.packer.reset();
+        self.slots.clear();
+        true
+    }
+
+    /// Dàn `text`, nạp glyph còn thiếu vào atlas, ghi instance vào `out`. Trả về số glyph.
+    pub(crate) fn queue_text(
+        &mut self,
+        queue: &wgpu::Queue,
+        system: &mut TextSystem,
+        text: &TextPrimitive,
+        scale: f32,
+        viewport: (u32, u32),
+        out: &mut Vec<u8>,
+    ) -> u32 {
+        let origin_x = (text.origin.x * scale).round() as i32;
+        let origin_y = (text.origin.y * scale).round() as i32;
+        let color = linear_rgba(text.color);
+        let atlas = ATLAS_SIZE as f32;
+        let mut count = 0;
+        for glyph in system.layout(&text.text, &text.style, scale) {
+            let Some(slot) = self.slot(queue, system, glyph.key) else {
+                continue;
+            };
+            let quad: [f32; FLOATS_PER_QUAD] = [
+                (origin_x + glyph.x + slot.left) as f32,
+                (origin_y + glyph.y - slot.top) as f32,
+                slot.width as f32,
+                slot.height as f32,
+                slot.x as f32 / atlas,
+                slot.y as f32 / atlas,
+                (slot.x + slot.width) as f32 / atlas,
+                (slot.y + slot.height) as f32 / atlas,
+                color[0],
+                color[1],
+                color[2],
+                color[3],
+                viewport.0 as f32,
+                viewport.1 as f32,
+                0.0,
+                0.0,
+            ];
+            write_floats(&quad, out);
+            count += 1;
+        }
+        count
+    }
+
+    fn slot(
+        &mut self,
+        queue: &wgpu::Queue,
+        system: &mut TextSystem,
+        key: CacheKey,
+    ) -> Option<Slot> {
+        if let Some(cached) = self.slots.get(&key) {
+            return *cached;
+        }
+        let Some(bitmap) = system.rasterize(key) else {
+            self.slots.insert(key, None);
+            return None;
+        };
+        let Some((x, y)) = self.packer.allocate(bitmap.width, bitmap.height) else {
+            // Hết chỗ: bỏ glyph này, không nhớ (để thử lại sau khi xoá atlas).
+            self.atlas_full = true;
+            return None;
+        };
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x, y, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
+            &bitmap.data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bitmap.width),
+                rows_per_image: Some(bitmap.height),
+            },
+            wgpu::Extent3d {
+                width: bitmap.width,
+                height: bitmap.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        let slot = Slot {
+            x,
+            y,
+            width: bitmap.width,
+            height: bitmap.height,
+            left: bitmap.left,
+            top: bitmap.top,
+        };
+        self.slots.insert(key, Some(slot));
+        Some(slot)
+    }
+}
+
+fn create_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    bind_group_layout: &wgpu::BindGroupLayout,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("text"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("text.wgsl").into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("text"),
+        bind_group_layouts: &[Some(bind_group_layout)],
+        ..Default::default()
+    });
+    let attributes = wgpu::vertex_attr_array![
+        0 => Float32x4,
+        1 => Float32x4,
+        2 => Float32x4,
+        3 => Float32x4,
+    ];
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("text"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: (FLOATS_PER_QUAD * 4) as wgpu::BufferAddress,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &attributes,
+            })],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packs_left_to_right_on_one_shelf() {
+        let mut packer = ShelfPacker::new(100);
+        assert_eq!(packer.allocate(30, 10), Some((0, 0)));
+        assert_eq!(packer.allocate(30, 8), Some((30, 0)));
+    }
+
+    #[test]
+    fn opens_new_shelf_when_row_is_full_or_too_tall() {
+        let mut packer = ShelfPacker::new(100);
+        assert_eq!(packer.allocate(60, 10), Some((0, 0)));
+        assert_eq!(packer.allocate(60, 10), Some((0, 10))); // hết ngang
+        assert_eq!(packer.allocate(10, 20), Some((0, 20))); // cao hơn mọi kệ
+    }
+
+    #[test]
+    fn returns_none_when_full_or_oversized_then_reset_frees() {
+        let mut packer = ShelfPacker::new(20);
+        assert_eq!(packer.allocate(21, 1), None);
+        assert!(packer.allocate(20, 20).is_some());
+        assert_eq!(packer.allocate(1, 1), None);
+        packer.reset();
+        assert_eq!(packer.allocate(1, 1), Some((0, 0)));
+    }
+}

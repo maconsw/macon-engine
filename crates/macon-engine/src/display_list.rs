@@ -2,7 +2,8 @@
 //!
 //! Không phụ thuộc `wgpu`/`winit`; renderer đổi sang pixel vật lý khi vẽ.
 
-use crate::geometry::{Color, Rect};
+use crate::geometry::{Color, Point, Rect};
+use crate::text::TextStyle;
 
 /// Viền hình chữ nhật, nằm bên trong cạnh của `rect`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -68,11 +69,38 @@ impl RectPrimitive {
     }
 }
 
+/// Đoạn chữ.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextPrimitive {
+    /// Góc trên-trái hộp chữ (dp).
+    pub origin: Point,
+    /// Nội dung (Unicode; NFC hay NFD đều được).
+    pub text: String,
+    /// Màu chữ.
+    pub color: Color,
+    /// Kiểu chữ.
+    pub style: TextStyle,
+}
+
+impl TextPrimitive {
+    /// Đoạn chữ tại `origin`.
+    pub fn new(origin: Point, text: impl Into<String>, color: Color, style: TextStyle) -> Self {
+        Self {
+            origin,
+            text: text.into(),
+            color,
+            style,
+        }
+    }
+}
+
 /// Một lệnh vẽ.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Primitive {
     /// Hình chữ nhật.
     Rect(RectPrimitive),
+    /// Đoạn chữ.
+    Text(TextPrimitive),
 }
 
 /// Danh sách lệnh vẽ theo thứ tự từ dưới lên trên.
@@ -95,6 +123,11 @@ impl DisplayList {
     /// Thêm một hình chữ nhật lên trên cùng.
     pub fn push_rect(&mut self, rect: RectPrimitive) {
         self.push(Primitive::Rect(rect));
+    }
+
+    /// Thêm một đoạn chữ lên trên cùng.
+    pub fn push_text(&mut self, text: TextPrimitive) {
+        self.push(Primitive::Text(text));
     }
 
     /// Duyệt các lệnh theo thứ tự vẽ.
@@ -137,6 +170,7 @@ mod tests {
             .iter()
             .map(|p| match p {
                 Primitive::Rect(r) => r.fill,
+                Primitive::Text(t) => t.color,
             })
             .collect();
         assert_eq!(fills, [Color::BLACK, Color::WHITE]);

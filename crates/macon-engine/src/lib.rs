@@ -8,5 +8,7 @@ pub mod error;
 pub mod geometry;
 pub mod platform;
 mod render;
+pub mod text;
+mod text_render;
 
 pub use error::Error;
