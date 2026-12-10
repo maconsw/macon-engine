@@ -108,7 +108,7 @@ class EndToEnd(unittest.TestCase):
 
     def run_script(self, d):
         script = Path(cb.__file__).resolve()
-        return subprocess.run([sys.executable, str(script), "--root", str(d)], capture_output=True, text=True, encoding="utf-8")
+        return subprocess.run([sys.executable, str(script), "--root", str(d), "--no-cycle-allow"], capture_output=True, text=True, encoding="utf-8")
 
     def test_clean_exit_0(self):
         with tempfile.TemporaryDirectory() as d:
@@ -205,6 +205,22 @@ class ModuleCycles(unittest.TestCase):
         allow = [{"modules": ("b", "a"), "reason": "tách sau", "until": "2027-03-31"}]
         self.assertEqual(self.check(files, allow), [])
 
+    def test_exception_with_no_matching_cycle_is_an_error(self):
+        files = {"a.rs": "use crate::b::X;", "b.rs": ""}
+        allow = [{"modules": ("a", "b"), "reason": "tách sau", "until": "2027-03-31"}]
+        errs = self.check(files, allow)
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("không còn khớp", errs[0])
+
+    def test_exception_listing_more_modules_than_the_real_cycle_is_an_error(self):
+        # vòng thật là a<->b; mục ngoại lệ còn ghi cả c (đã gỡ khỏi vòng) → vòng thật không được miễn, mục cũ bị báo
+        files = {"a.rs": "use crate::b::X;", "b.rs": "use crate::a::Y;", "c.rs": "use crate::a::Z;"}
+        allow = [{"modules": ("a", "b", "c"), "reason": "tách sau", "until": "2027-03-31"}]
+        errs = self.check(files, allow)
+        self.assertEqual(len(errs), 2, errs)
+        self.assertTrue(any("không còn khớp" in e for e in errs))
+        self.assertTrue(any("vòng phụ thuộc giữa module a, b" in e for e in errs))
+
     def test_expired_exception_is_an_error(self):
         files = {"a.rs": "use crate::b::X;", "b.rs": "use crate::a::Y;"}
         allow = [{"modules": ("a", "b"), "reason": "tách sau", "until": "2026-12-09"}]
@@ -231,8 +247,9 @@ class ModuleCycles(unittest.TestCase):
         files = {"a.rs": "use crate::b::X;", "b.rs": "use crate::a::Y; use crate::c::Z;", "c.rs": "use crate::b::W;"}
         allow = [{"modules": ("a", "b"), "reason": "tách sau", "until": "2027-03-31"}]
         errs = self.check(files, allow)
-        self.assertEqual(len(errs), 1, errs)
-        self.assertIn("a, b, c", errs[0])
+        self.assertEqual(len(errs), 2, errs)  # vòng mới a,b,c không được miễn + mục (a,b) không còn khớp
+        self.assertTrue(any("a, b, c" in e for e in errs))
+        self.assertTrue(any("không còn khớp" in e for e in errs))
 
     def test_extra_independent_cycle_is_still_reported(self):
         files = {"a.rs": "use crate::b::X;", "b.rs": "use crate::a::Y;", "c.rs": "use crate::d::X;", "d.rs": "use crate::c::Y;"}
@@ -338,7 +355,7 @@ class ModulesEndToEnd(unittest.TestCase):
             write_tree(root / "crates/macon-engine", {"Cargo.toml": '[package]\nname = "macon-engine"\nversion = "0.0.1"\nedition = "2024"\n'})
             write_tree(root / "crates/macon-engine/src", files)
             script = Path(cb.__file__).resolve()
-            return subprocess.run([sys.executable, str(script), "--root", str(root)], capture_output=True, text=True, encoding="utf-8")
+            return subprocess.run([sys.executable, str(script), "--root", str(root), "--no-cycle-allow"], capture_output=True, text=True, encoding="utf-8")
 
     def test_cycle_makes_script_fail(self):
         r = self.run_on({"lib.rs": "mod a;\nmod b;", "a.rs": "use crate::b::X;", "b.rs": "use crate::a::Y;"})
@@ -353,6 +370,13 @@ class ModulesEndToEnd(unittest.TestCase):
     def test_clean_tree_passes(self):
         r = self.run_on({"lib.rs": "pub mod api;\nmod core;", "api.rs": "use crate::core::X;\npub fn f() {}", "core.rs": ""})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
+class RealTree(unittest.TestCase):
+    def test_cycle_allow_matches_the_real_dependency_graph(self):
+        src = Path(cb.__file__).resolve().parent.parent / "crates/macon-engine/src"
+        self.assertTrue(src.is_dir(), src)
+        self.assertEqual(cb.check_module_cycles(src, TODAY), [])
 
 
 if __name__ == "__main__":

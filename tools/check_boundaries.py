@@ -83,10 +83,10 @@ def check_workspace_os_api(metadata):
 # Vòng lớn hơn/khác tập này, hoặc mục quá hạn, là lỗi. Gỡ mục khi vòng được phá.
 CYCLE_ALLOW = [
     {
-        "modules": ("frame", "render", "resource", "text_render", "viewport"),
-        "reason": "nhóm vẽ GPU chưa tách lớp: render dùng resource/frame/text_render/viewport và ngược lại "
-        "(resource dùng render::BYTES_PER_QUAD, frame/text_render dùng kiểu của render). Phá vòng bằng cách chuyển "
-        "hằng/kiểu dùng chung xuống một module lá.",
+        "modules": ("frame", "render", "text_render", "viewport"),
+        "reason": "vòng còn lại sau A1 (đã gỡ resource khỏi vòng): frame<->render (frame dùng kiểu của render, render "
+        "dùng frame), render->text_render->render, render->viewport->text_render. Phá vòng bằng cách chuyển các "
+        "kiểu dùng chung xuống một module lá (A4 tách ngữ cảnh GPU khỏi render.rs).",
         "until": "2027-03-31",
     },
 ]
@@ -229,7 +229,13 @@ def check_module_cycles(src, today=None, allow=None):
     for a, b in edges:
         adj.setdefault(a, set()).add(b)
     nodes = set(adj) | {b for a, b in edges}
-    for comp in _sccs(nodes, adj):
+    comps = _sccs(nodes, adj)
+    for key in sorted(set(allowed) - set(comps)):
+        errors.append(
+            f"ngoại lệ vòng {key} không còn khớp vòng nào trong mã: gỡ mục khỏi CYCLE_ALLOW hoặc sửa đúng tập module "
+            "còn lại trong vòng"
+        )
+    for comp in comps:
         if comp in allowed:
             continue
         inside = sorted((a, b) for (a, b) in edges if a in comp and b in comp)
@@ -330,18 +336,22 @@ def check_public_api(src, allow=None):
     return errors
 
 
-def check_workspace_modules(metadata, today=None):
+def check_workspace_modules(metadata, today=None, allow=None):
     errors = []
     for pkg in metadata["packages"]:
         if pkg["name"] == ENGINE:
             src = Path(pkg["manifest_path"]).parent / "src"
-            errors += check_module_cycles(src, today) + check_public_api(src)
+            errors += check_module_cycles(src, today, allow) + check_public_api(src)
     return errors
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=".")
+    ap.add_argument(
+        "--no-cycle-allow", action="store_true",
+        help="bỏ mọi ngoại lệ trong CYCLE_ALLOW (chặt hơn; dùng cho test với cây mã giả, không có vòng thật của repo)",
+    )
     args = ap.parse_args(argv)
     # Console Windows mặc định cp1252 không in được tiếng Việt.
     for stream in (sys.stdout, sys.stderr):
@@ -358,7 +368,7 @@ def main(argv=None):
     if not any(p["name"] == ENGINE for p in metadata["packages"]):
         print(f"Không thấy crate `{ENGINE}` trong workspace tại {args.root}: sai --root?", file=sys.stderr)
         return 2
-    errors = check_crate_dag(metadata) + check_workspace_os_api(metadata) + check_workspace_modules(metadata)
+    errors = check_crate_dag(metadata) + check_workspace_os_api(metadata) + check_workspace_modules(metadata, allow=[] if args.no_cycle_allow else None)
     if errors:
         print("Vi phạm ranh giới kiến trúc:")
         for e in errors:
