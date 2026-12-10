@@ -16,9 +16,9 @@ use crate::input::{
     self, ButtonState, CursorIcon, Key, Modifiers, PointerButton, ScrollDelta, TextDedup,
 };
 use crate::render::Renderer;
-use crate::scheduler::{Proxy, TimerId, TimerKind, Timers, Waker};
+use crate::runtime::scheduler::{Proxy, TimerId, TimerKind, Timers, Waker};
+use crate::runtime::time::{Clock, SystemClock};
 use crate::text::{TextStyle, TextSystem};
-use crate::time::{Clock, SystemClock};
 
 /// Cấu hình cửa sổ.
 #[derive(Debug, Clone, PartialEq)]
@@ -1091,7 +1091,7 @@ mod tests {
             }
         };
         let mut state = LoopState::default();
-        let clock = crate::time::ManualClock::new();
+        let clock = crate::runtime::time::ManualClock::new();
         let mut timers = Timers::default();
         let proxy = Proxy::new(NoWaker);
         let mut queue: std::collections::VecDeque<_> = script.into();
@@ -1354,7 +1354,7 @@ mod tests {
         app: A,
         text: TextSystem,
         state: LoopState,
-        clock: crate::time::ManualClock,
+        clock: crate::runtime::time::ManualClock,
         timers: Timers,
         proxy: Proxy,
         frames: u32,
@@ -1379,7 +1379,7 @@ mod tests {
                 app,
                 text,
                 state: LoopState::default(),
-                clock: crate::time::ManualClock::new(),
+                clock: crate::runtime::time::ManualClock::new(),
                 timers: Timers::default(),
                 proxy: Proxy::new(NoWaker),
                 frames: 0,
@@ -1566,7 +1566,7 @@ mod tests {
 
     #[test]
     fn idle_loop_sleeps_until_next_deadline_or_forever() {
-        let clock = crate::time::ManualClock::new();
+        let clock = crate::runtime::time::ManualClock::new();
         assert!(matches!(control_flow(None), ControlFlow::Wait));
         let deadline = clock.now() + Duration::from_millis(7);
         assert!(matches!(

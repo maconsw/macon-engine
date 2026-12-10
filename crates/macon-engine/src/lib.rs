@@ -13,8 +13,8 @@ pub mod input;
 pub mod offscreen;
 pub mod platform;
 mod render;
-pub mod scheduler;
-pub mod time;
+mod runtime;
+pub use runtime::{scheduler, time};
 
 mod resource;
 pub use resource::{Diagnostics, ResourceBudget, ResourceStats};

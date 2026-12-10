@@ -12,9 +12,9 @@ use crate::error::Error;
 use crate::geometry::{Color, Size};
 use crate::offscreen::{Image, OffscreenConfig, OffscreenRenderer};
 use crate::platform::{App, Commands, Context, LoopState, PlatformEvent, due_events, settle};
-use crate::scheduler::{Proxy, Timers, Waker};
+use crate::runtime::scheduler::{Proxy, Timers, Waker};
+use crate::runtime::time::{Clock, ManualClock, SystemClock};
 use crate::text::TextSystem;
-use crate::time::{Clock, ManualClock, SystemClock};
 
 /// Nhịp tối thiểu giữa hai khung khi app dùng `RedrawMode::Continuous` (danh nghĩa 60 Hz).
 const CONTINUOUS_INTERVAL: Duration = Duration::from_micros(16_667);

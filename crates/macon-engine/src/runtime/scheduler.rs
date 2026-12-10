@@ -268,7 +268,7 @@ impl Proxy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::time::{Clock, ManualClock};
+    use crate::runtime::time::{Clock, ManualClock};
 
     const MS: fn(u64) -> Duration = Duration::from_millis;
 
