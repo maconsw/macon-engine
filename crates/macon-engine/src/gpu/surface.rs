@@ -1,9 +1,5 @@
 //! Bề mặt cửa sổ wgpu: khởi tạo, cấu hình lại khi resize hoặc mất bề mặt, present.
 
-use std::sync::Arc;
-
-use winit::window::Window;
-
 use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::Color;
@@ -28,8 +24,11 @@ pub(crate) struct Renderer {
 }
 
 impl Renderer {
-    pub(crate) fn new(window: Arc<Window>) -> Result<Self, Error> {
-        let size = window.inner_size();
+    /// `window` là đích của bề mặt (cửa sổ do `platform` sở hữu); `size` là kích thước vật lý hiện tại của nó.
+    pub(crate) fn new(
+        window: impl Into<wgpu::SurfaceTarget<'static>>,
+        size: (u32, u32),
+    ) -> Result<Self, Error> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance
             .create_surface(window)
@@ -53,8 +52,8 @@ impl Renderer {
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
-            width: size.width.max(1),
-            height: size.height.max(1),
+            width: size.0.max(1),
+            height: size.1.max(1),
             present_mode: wgpu::PresentMode::Fifo,
             desired_maximum_frame_latency: 2,
             alpha_mode: caps
@@ -73,7 +72,7 @@ impl Renderer {
             failed_frames: 0,
             gpu: Gpu::new(device, queue, format),
         };
-        renderer.resize(size.width, size.height);
+        renderer.resize(size.0, size.1);
         Ok(renderer)
     }
 

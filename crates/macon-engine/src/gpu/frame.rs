@@ -1,5 +1,5 @@
 //! Kết quả của MỘT khung vẽ, thống nhất cho đường cửa sổ và đường offscreen. Chỉ chứa phép ánh xạ
-//! thuần (không gọi GPU) để test trực tiếp; nơi vẽ ở `render.rs` và `offscreen.rs`.
+//! thuần (không gọi GPU) để test trực tiếp; nơi vẽ ở `gpu/surface.rs` và `offscreen.rs`.
 
 use super::recovery::recovery_after;
 use crate::error::Error;

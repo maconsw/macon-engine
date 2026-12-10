@@ -453,7 +453,8 @@ impl<A: App> Runner<A> {
                 .map_err(|e| Error::Window(e.to_string()))?,
         );
         window.set_ime_allowed(true);
-        let renderer = Renderer::new(window.clone())?;
+        let size = window.inner_size();
+        let renderer = Renderer::new(window.clone(), (size.width, size.height))?;
         Ok(Gfx { window, renderer })
     }
 
