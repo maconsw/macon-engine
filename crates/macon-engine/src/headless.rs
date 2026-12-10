@@ -338,6 +338,9 @@ mod tests {
     /// không quay bận), nên trần rộng không làm yếu test; treo thật còn bị watchdog/timeout bắt.
     const SLOW_RUNNER_CEILING: Duration = Duration::from_secs(30);
 
+    /// Hạn cho một lần `run` không được phép treo vĩnh viễn (xem `run_with_deadline`).
+    const LIVELOCK_DEADLINE: Duration = Duration::from_secs(120);
+
     fn virtual_config(duration: Duration) -> HeadlessConfig {
         HeadlessConfig {
             time: TimeMode::Virtual,
@@ -589,8 +592,11 @@ mod tests {
         std::thread::spawn(move || {
             let _ = tx.send(run(config, app, |_| {}));
         });
-        rx.recv_timeout(Duration::from_secs(20))
-            .expect("headless::run did not return within 20 s (livelock)")
+        // Chỉ để vòng lặp vô hạn thành lỗi thay vì treo CI. Phải rộng hơn hẳn `SLOW_RUNNER_CEILING`:
+        // runner Windows của CI từng bị đói tài nguyên (cả bộ test lib chậm gấp ~5 lần, 25 s thay vì
+        // 5 s) khiến trần 20 s bị chạm dù không có livelock.
+        rx.recv_timeout(LIVELOCK_DEADLINE)
+            .expect("headless::run did not return within the livelock deadline")
     }
 
     fn font_skip(r: &Result<(), Error>) -> bool {
