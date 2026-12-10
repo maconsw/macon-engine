@@ -1,0 +1,136 @@
+//! Phục hồi khi không lấy được khung từ bề mặt, và giới hạn vẽ lại (bề mặt, atlas glyph).
+
+/// Cần xử lý gì với kết quả lấy texture của bề mặt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrameStatus {
+    /// Có khung để vẽ.
+    Ready,
+    /// Bề mặt mất hoặc lỗi thời: cấu hình lại rồi vẽ lại.
+    Reconfigure,
+    /// Hết thời gian chờ khung: thử lại.
+    Retry,
+    /// Bị che hoặc lỗi validation: bỏ khung này, không thử lại (tránh vòng lặp quay; cửa sổ hiện lại
+    /// sẽ phát sự kiện vẽ).
+    Drop,
+}
+
+fn frame_status(result: &wgpu::CurrentSurfaceTexture) -> FrameStatus {
+    match result {
+        wgpu::CurrentSurfaceTexture::Success(_) | wgpu::CurrentSurfaceTexture::Suboptimal(_) => {
+            FrameStatus::Ready
+        }
+        wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+            FrameStatus::Reconfigure
+        }
+        wgpu::CurrentSurfaceTexture::Timeout => FrameStatus::Retry,
+        _ => FrameStatus::Drop,
+    }
+}
+
+/// Số lần vẽ lại liên tiếp tối đa sau khi mất khung (tránh vòng lặp vô tận khi bề mặt hỏng hẳn).
+pub(crate) const MAX_FRAME_RETRIES: u32 = 3;
+
+/// Việc phải làm sau khi lấy texture của bề mặt thất bại.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Recovery {
+    /// Cấu hình lại bề mặt.
+    pub(crate) reconfigure: bool,
+    /// Vẽ lại khung này (nếu không, chế độ theo sự kiện sẽ để màn hình trống tới sự kiện sau).
+    pub(crate) redraw: bool,
+}
+
+/// Phản ứng với kết quả `get_current_texture` không có khung; `failures_before` là số lần thất bại
+/// liên tiếp trước lần này.
+pub(crate) fn recovery_after(
+    result: &wgpu::CurrentSurfaceTexture,
+    failures_before: u32,
+) -> Recovery {
+    let may_retry = failures_before < MAX_FRAME_RETRIES;
+    match frame_status(result) {
+        FrameStatus::Reconfigure => Recovery {
+            reconfigure: true,
+            redraw: may_retry,
+        },
+        FrameStatus::Retry => Recovery {
+            reconfigure: false,
+            redraw: may_retry,
+        },
+        FrameStatus::Ready | FrameStatus::Drop => Recovery {
+            reconfigure: false,
+            redraw: false,
+        },
+    }
+}
+
+/// Vẽ lại khi atlas đầy chỉ một lần; lần thứ hai liên tiếp vẫn đầy thì dừng (tránh vòng lặp vô tận).
+pub(super) fn should_retry(previous_overflowed: bool, overflowed: bool) -> bool {
+    overflowed && !previous_overflowed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overflow_retries_once_then_stops() {
+        assert!(should_retry(false, true));
+        assert!(!should_retry(true, true));
+        assert!(!should_retry(true, false));
+        assert!(!should_retry(false, false));
+    }
+
+    #[test]
+    fn lost_and_outdated_reconfigure() {
+        assert_eq!(
+            frame_status(&wgpu::CurrentSurfaceTexture::Lost),
+            FrameStatus::Reconfigure
+        );
+        assert_eq!(
+            frame_status(&wgpu::CurrentSurfaceTexture::Outdated),
+            FrameStatus::Reconfigure
+        );
+    }
+
+    #[test]
+    fn lost_and_outdated_request_a_redraw_after_reconfigure() {
+        use wgpu::CurrentSurfaceTexture as T;
+        for result in [T::Lost, T::Outdated] {
+            let recovery = recovery_after(&result, 0);
+            assert!(recovery.reconfigure, "{result:?} must reconfigure");
+            assert!(
+                recovery.redraw,
+                "{result:?} must redraw the frame that was dropped"
+            );
+        }
+    }
+
+    #[test]
+    fn timeout_retries_but_occluded_and_validation_do_not_spin() {
+        use wgpu::CurrentSurfaceTexture as T;
+        assert!(recovery_after(&T::Timeout, 0).redraw);
+        assert!(!recovery_after(&T::Occluded, 0).redraw);
+        assert!(!recovery_after(&T::Validation, 0).redraw);
+        assert!(!recovery_after(&T::Occluded, 0).reconfigure);
+    }
+
+    #[test]
+    fn recovery_gives_up_after_consecutive_failures() {
+        use wgpu::CurrentSurfaceTexture as T;
+        assert!(recovery_after(&T::Lost, MAX_FRAME_RETRIES - 1).redraw);
+        assert!(!recovery_after(&T::Lost, MAX_FRAME_RETRIES).redraw);
+        // Vẫn cấu hình lại để lần sau (do sự kiện khác) có thể thành công.
+        assert!(recovery_after(&T::Lost, MAX_FRAME_RETRIES).reconfigure);
+    }
+
+    #[test]
+    fn occluded_is_dropped_and_timeout_is_retried() {
+        assert_eq!(
+            frame_status(&wgpu::CurrentSurfaceTexture::Occluded),
+            FrameStatus::Drop
+        );
+        assert_eq!(
+            frame_status(&wgpu::CurrentSurfaceTexture::Timeout),
+            FrameStatus::Retry
+        );
+    }
+}
