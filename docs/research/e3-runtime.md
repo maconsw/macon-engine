@@ -50,3 +50,24 @@ spec chỉ đo, không chặn CI.
 
 Chưa kiểm: kiểm tay trên cửa sổ thật ngoài probe này (BLOCKED theo quyết định người dùng, không chặn
 E3); Linux/macOS (CI chỉ chạy test mô phỏng, không mở cửa sổ).
+
+## E3.2: headless dùng chung scheduler/App
+
+`headless::run(HeadlessConfig, app, on_frame)`: cùng trait `App`, cùng `Context`, cùng `LoopState`,
+`settle`, `due_events`, `Timers` và `Proxy` với đường cửa sổ (các mục này chuyển thành `pub(crate)` trong
+`platform`). Chờ bằng `Condvar` (không busy-loop); `TimeMode::Virtual` dùng `ManualClock` và nhảy
+tới hẹn kế tiếp không ngủ. Renderer offscreen tạo lười ở khung đầu tiên có `draw/clear` (app không
+vẽ thì không cần adapter GPU). Không giữ khoá GPU lúc chờ.
+
+Quyết định nhỏ (không có trong spec, cần người duyệt biết):
+- `RedrawMode::Continuous` ở headless được nhịp danh nghĩa 16,667 ms (60 Hz) giữa hai khung, theo đồng
+  hồ đã chọn; nếu không, thời gian ảo không bao giờ tiến và vòng lặp không dừng.
+- Ảo + không còn hẹn + không `duration`: chặn chờ `Proxy::wake` (không thoát im lặng); cần `exit`.
+- `duration` tràn `Instant` → `Error::Budget`.
+
+Kiểm thử: 8 test lib (cùng chuỗi sự kiện với mô phỏng cửa sổ, 10 s ảo chạy mili-giây, rảnh thật không
+quay vòng, wake từ luồng nền ở cả hai chế độ, Continuous, tràn) + 3 test tích hợp GPU (animation
+16 ms × 1 s ảo: 62 khung, từng ảnh bằng ảnh dựng trực tiếp; hai headless song song; headless đang chờ
+không giữ khoá GPU). RED bằng mutation: bỏ `redraw_pending |= redraw` làm
+`redraw_timer_gives_exactly_one_frame_at_its_deadline_in_headless` FAIL. Test "không giữ khoá GPU" chưa có
+phiên bản đỏ (chưa thử cố ý giữ khoá); nó treo/abort bằng watchdog nếu vi phạm.

@@ -1,0 +1,181 @@
+//! E3.2: `headless::run` với GPU thật (adapter phần mềm để ổn định). Cần adapter; thiếu thì
+//! `skip_required` (với `MACON_REQUIRE_GPU` là lỗi).
+
+mod common;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use common::{renderer, skip_required as skip};
+use macon_engine::Error;
+use macon_engine::display_list::{DisplayList, RectPrimitive};
+use macon_engine::geometry::{Color, Point, Rect, Size};
+use macon_engine::headless::{HeadlessConfig, TimeMode, run};
+use macon_engine::offscreen::Image;
+use macon_engine::platform::{App, Context, PlatformEvent};
+
+const SIZE: Size = Size::new(64.0, 48.0);
+const PERIOD: Duration = Duration::from_millis(16);
+const TICKS: u32 = 62; // 62 * 16 ms = 992 ms trong 1 s ảo
+
+fn config(time: TimeMode, duration: Option<Duration>) -> HeadlessConfig {
+    HeadlessConfig {
+        time,
+        duration,
+        prefer_software: true,
+        ..HeadlessConfig::new(SIZE)
+    }
+}
+
+/// Khung thứ `frame` (1-based): ô vuông đỏ dịch sang phải 1 dp mỗi khung.
+fn scene(frame: u32) -> DisplayList {
+    let mut list = DisplayList::new();
+    list.push_rect(RectPrimitive::new(
+        Rect::new(Point::new(frame as f32, 10.0), Size::new(12.0, 12.0)),
+        Color::rgb(1.0, 0.0, 0.0),
+    ));
+    list
+}
+
+/// Hẹn mỗi 16 ms; vẽ `scene(n)` ở khung thứ n.
+struct Animation {
+    ticks: u32,
+    frames: u32,
+}
+
+impl App for Animation {
+    fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+        match event {
+            PlatformEvent::Resized { .. } => {
+                ctx.set_timer_after(PERIOD).unwrap();
+            }
+            PlatformEvent::Timer(_) => {
+                self.ticks += 1;
+                ctx.request_redraw();
+                if self.ticks < TICKS {
+                    ctx.set_timer_after(PERIOD).unwrap();
+                }
+            }
+            PlatformEvent::RedrawRequested => {
+                self.frames += 1;
+                ctx.draw(scene(self.frames));
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn virtual_animation_matches_directly_rendered_frames() {
+    let _watchdog = common::watchdog!();
+    let Some(mut direct) = renderer(true) else {
+        return;
+    };
+    let mut images: Vec<Image> = Vec::new();
+    let started = Instant::now();
+    let cfg = config(TimeMode::Virtual, Some(Duration::from_secs(1)));
+    match run(
+        cfg,
+        Animation {
+            ticks: 0,
+            frames: 0,
+        },
+        |image| images.push(image.clone()),
+    ) {
+        Ok(()) => {}
+        Err(Error::NoAdapter(reason)) => return skip(&reason),
+        Err(e) => panic!("{e}"),
+    }
+    // 1 s ảo chạy nhanh (không ngủ thật 1 s cho mỗi khung).
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(images.len(), TICKS as usize);
+    for (i, image) in images.iter().enumerate() {
+        let expected = direct
+            .render(&scene(i as u32 + 1), SIZE, 1.0, Color::BLACK, None)
+            .unwrap();
+        assert_eq!(image, &expected, "khung {}", i + 1);
+    }
+}
+
+#[test]
+fn two_parallel_headless_runs_do_not_deadlock() {
+    let _watchdog = common::watchdog!();
+    if renderer(true).is_none() {
+        return;
+    }
+    let handles: Vec<_> = (0..2)
+        .map(|_| {
+            std::thread::spawn(|| {
+                let mut frames = 0;
+                let cfg = config(TimeMode::Virtual, Some(Duration::from_millis(400)));
+                run(
+                    cfg,
+                    Animation {
+                        ticks: 0,
+                        frames: 0,
+                    },
+                    |_| frames += 1,
+                )
+                .map(|()| frames)
+            })
+        })
+        .collect();
+    for handle in handles {
+        assert_eq!(handle.join().unwrap().unwrap(), 400 / 16);
+    }
+}
+
+/// Vẽ khung đầu (tạo renderer) rồi chờ `wake`; báo cho luồng chính khi đã vẽ xong và đang chờ.
+struct WaitingAfterDraw {
+    drew: Arc<AtomicBool>,
+}
+
+impl App for WaitingAfterDraw {
+    fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+        match event {
+            PlatformEvent::Resized { .. } => ctx.draw(scene(1)),
+            PlatformEvent::RedrawRequested => {
+                self.drew.store(true, Ordering::SeqCst);
+                let proxy = ctx.proxy();
+                *PROXY.lock().unwrap() = Some(proxy);
+            }
+            PlatformEvent::Woken => ctx.exit(),
+            _ => {}
+        }
+    }
+}
+
+static PROXY: Mutex<Option<macon_engine::scheduler::Proxy>> = Mutex::new(None);
+
+#[test]
+fn waiting_headless_does_not_hold_the_gpu_lock() {
+    let _watchdog = common::watchdog!(60);
+    let Some(mut other) = renderer(true) else {
+        return;
+    };
+    let drew = Arc::new(AtomicBool::new(false));
+    let drew_in = drew.clone();
+    let loop_thread = std::thread::spawn(move || {
+        let cfg = config(TimeMode::Real, None);
+        run(cfg, WaitingAfterDraw { drew: drew_in }, |_| {})
+    });
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !drew.load(Ordering::SeqCst) {
+        assert!(Instant::now() < deadline, "headless không vẽ khung đầu");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Headless đang chờ `wake`; nếu nó giữ khoá GPU thì dòng này treo (watchdog sẽ bắt).
+    other
+        .render(&scene(2), SIZE, 1.0, Color::BLACK, None)
+        .unwrap();
+    let proxy = PROXY.lock().unwrap().take().expect("proxy");
+    proxy.wake().unwrap();
+    loop_thread.join().unwrap().unwrap();
+    // Sau khi vòng lặp kết thúc, `wake` trả lỗi, không panic.
+    assert_eq!(proxy.wake(), Err(Error::EventLoop("closed".into())));
+}

@@ -168,7 +168,7 @@ pub enum RedrawMode {
 /// Trạng thái quyết định có yêu cầu khung tiếp theo hay không. Tách khỏi winit để test bằng bộ
 /// đếm khung mà không cần cửa sổ.
 #[derive(Debug, Default)]
-struct LoopState {
+pub(crate) struct LoopState {
     mode: RedrawMode,
     occluded: bool,
     /// Bề mặt đã lỗi liên tiếp quá `MAX_FRAME_RETRIES` lần: ngừng tự vẽ liên tục cho tới khi một
@@ -178,15 +178,20 @@ struct LoopState {
 
 /// Việc vòng lặp phải làm sau khi ứng dụng xử lý xong một sự kiện.
 #[derive(Debug, PartialEq, Eq)]
-struct Outcome {
-    request_redraw: bool,
-    exit: bool,
+pub(crate) struct Outcome {
+    pub(crate) request_redraw: bool,
+    pub(crate) exit: bool,
 }
 
 impl LoopState {
     /// Áp lệnh của ứng dụng. `drawable`: cửa sổ có kích thước khác 0. `needs_redraw`: renderer
     /// yêu cầu vẽ lại (atlas glyph vừa xoá).
-    fn apply(&mut self, commands: &Commands, drawable: bool, needs_redraw: bool) -> Outcome {
+    pub(crate) fn apply(
+        &mut self,
+        commands: &Commands,
+        drawable: bool,
+        needs_redraw: bool,
+    ) -> Outcome {
         if let Some(mode) = commands.mode {
             self.mode = mode;
         }
@@ -195,6 +200,10 @@ impl LoopState {
             request_redraw: !commands.exit && (commands.redraw || needs_redraw || continuous),
             exit: commands.exit,
         }
+    }
+
+    pub(crate) fn is_continuous(&self) -> bool {
+        self.mode == RedrawMode::Continuous
     }
 
     fn wants_continuous_frame(&self, drawable: bool) -> bool {
@@ -214,18 +223,18 @@ impl LoopState {
 
 /// Các lệnh ứng dụng ghi lại trong `App::event`.
 #[derive(Debug, Default)]
-struct Commands {
-    redraw: bool,
-    exit: bool,
-    clear: Option<Color>,
-    list: Option<DisplayList>,
-    cursor: Option<CursorIcon>,
-    mode: Option<RedrawMode>,
+pub(crate) struct Commands {
+    pub(crate) redraw: bool,
+    pub(crate) exit: bool,
+    pub(crate) clear: Option<Color>,
+    pub(crate) list: Option<DisplayList>,
+    pub(crate) cursor: Option<CursorIcon>,
+    pub(crate) mode: Option<RedrawMode>,
 }
 
 /// Quyết định có vẽ khung theo lệnh của ứng dụng không, và chuẩn hoá lệnh. Trả về `true` nếu phải
 /// vẽ khung này.
-fn settle(is_redraw_event: bool, commands: &mut Commands) -> bool {
+pub(crate) fn settle(is_redraw_event: bool, commands: &mut Commands) -> bool {
     let wants_draw = commands.clear.is_some() || commands.list.is_some();
     if wants_draw && !is_redraw_event {
         // Lệnh vẽ ngoài RedrawRequested: không present ở đây; hẹn một khung để vẽ đúng chỗ.
@@ -242,6 +251,29 @@ pub struct Context<'a> {
     proxy: &'a Proxy,
     now: Instant,
     commands: Commands,
+}
+
+impl<'a> Context<'a> {
+    /// Dựng `Context` cho một lần `App::event` (dùng chung với đường headless).
+    pub(crate) fn new(
+        text: &'a mut TextSystem,
+        timers: &'a mut Timers,
+        proxy: &'a Proxy,
+        now: Instant,
+    ) -> Self {
+        Self {
+            text,
+            timers,
+            proxy,
+            now,
+            commands: Commands::default(),
+        }
+    }
+
+    /// Lấy các lệnh ứng dụng đã ghi.
+    pub(crate) fn into_commands(self) -> Commands {
+        self.commands
+    }
 }
 
 impl Context<'_> {
@@ -482,7 +514,7 @@ impl<A: App> Runner<A> {
 }
 
 /// Lấy các hẹn đến hạn tại `now`: các `Timer(id)` cần phát và có cần một khung redraw không.
-fn due_events(timers: &mut Timers, now: Instant) -> (Vec<PlatformEvent>, bool) {
+pub(crate) fn due_events(timers: &mut Timers, now: Instant) -> (Vec<PlatformEvent>, bool) {
     let due = timers.take_due(now);
     let events = due.notify.into_iter().map(PlatformEvent::Timer).collect();
     (events, due.redraw)
@@ -631,6 +663,60 @@ fn map_ime(ime: Ime) -> Option<PlatformEvent> {
         Ime::Disabled => Some(PlatformEvent::ImeDisabled),
         Ime::Preedit(text, cursor) => Some(PlatformEvent::ImePreedit { text, cursor }),
         Ime::Commit(_) => None,
+    }
+}
+
+/// App và chuỗi sự kiện chuẩn dùng chung cho test "đường cửa sổ mô phỏng" và "headless" nhận cùng
+/// một chuỗi sự kiện.
+#[cfg(test)]
+pub(crate) mod conformance {
+    use super::*;
+
+    pub(crate) const TICKS: u32 = 62;
+    pub(crate) const PERIOD: Duration = Duration::from_millis(16);
+
+    pub(crate) fn size() -> Size {
+        Size::new(100.0, 100.0)
+    }
+
+    /// Hẹn lại mỗi 16 ms (một lần mỗi lần, không có hẹn lặp) và xin một khung cho mỗi nhịp.
+    #[derive(Default)]
+    pub(crate) struct Ticker {
+        pub(crate) log: Arc<Mutex<Vec<String>>>,
+        pub(crate) ticks: u32,
+    }
+
+    impl App for Ticker {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            self.log.lock().unwrap().push(format!("{event:?}"));
+            match event {
+                PlatformEvent::Resized { .. } => {
+                    ctx.set_timer_after(PERIOD).unwrap();
+                }
+                PlatformEvent::Timer(_) => {
+                    self.ticks += 1;
+                    ctx.request_redraw();
+                    if self.ticks < TICKS {
+                        ctx.set_timer_after(PERIOD).unwrap();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Chuỗi sự kiện kỳ vọng: `Resized`, rồi mỗi nhịp một `Timer(id)` theo sau là `RedrawRequested`.
+    pub(crate) fn expected() -> Vec<String> {
+        let resized = PlatformEvent::Resized {
+            size: size(),
+            scale_factor: 1.0,
+        };
+        let mut out = vec![format!("{resized:?}")];
+        for id in 0..TICKS {
+            out.push(format!("Timer(TimerId({id}))"));
+            out.push("RedrawRequested".to_string());
+        }
+        out
     }
 }
 
@@ -1305,5 +1391,24 @@ mod tests {
         sim.step(PlatformEvent::Woken);
         sim.advance(Duration::from_secs(60));
         assert_eq!(sim.frames, 0, "idle = 0 khung kể cả khi Woken");
+    }
+
+    #[test]
+    fn window_simulation_gets_the_conformance_event_sequence() {
+        use super::conformance::*;
+        let ticker = Ticker::default();
+        let log = ticker.log.clone();
+        let Some(mut sim) = TimedSim::new(ticker) else {
+            return;
+        };
+        sim.step(PlatformEvent::Resized {
+            size: size(),
+            scale_factor: 1.0,
+        });
+        for _ in 0..TICKS {
+            sim.advance(PERIOD);
+        }
+        sim.advance(Duration::from_secs(1));
+        assert_eq!(*log.lock().unwrap(), expected());
     }
 }

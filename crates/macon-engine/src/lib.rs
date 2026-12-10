@@ -7,6 +7,7 @@ pub mod display_list;
 pub mod error;
 pub mod geometry;
 mod gpu_timer;
+pub mod headless;
 pub mod input;
 pub mod offscreen;
 pub mod platform;
