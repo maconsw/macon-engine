@@ -6,6 +6,7 @@
 pub mod display_list;
 pub mod error;
 mod frame;
+pub use frame::{FrameOutcome, RetryReason};
 pub mod geometry;
 mod gpu_timer;
 pub mod headless;
