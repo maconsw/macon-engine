@@ -12,17 +12,6 @@ const BACKGROUND: Color = Color::rgb(0.1, 0.1, 0.1);
 const BACKGROUND_RGB: [u8; 3] = [26, 26, 26];
 const SIZE: Size = Size::new(160.0, 60.0);
 
-/// Chạy tuần tự các test GPU. Khi cả 17 test tạo instance/adapter/device đồng thời, chạy đầy đủ
-/// bị treo ngẫu nhiên (2/5 lần trên máy đo; 0/5 với 1 hoặc 4 luồng). Nguyên nhân CHƯA xác định
-/// (nghi tranh chấp driver/tài nguyên khi tạo nhiều device cùng lúc), nên tuần tự hoá ở đây.
-static GPU_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn gpu_lock() -> std::sync::MutexGuard<'static, ()> {
-    GPU_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 fn renderer(prefer_software: bool) -> Option<OffscreenRenderer> {
     match OffscreenRenderer::new(OffscreenConfig { prefer_software }) {
         Ok(renderer) => {
@@ -84,7 +73,6 @@ fn assert_near(actual: [u8; 4], expected: [u8; 3], what: &str) {
 
 #[test]
 fn image_has_ceil_of_dp_times_scale() {
-    let _gpu = gpu_lock();
     let Some(mut r) = renderer(false) else { return };
     let img = render_shapes(&mut r, 1.0);
     assert_eq!((img.width, img.height), (160, 60));
@@ -95,7 +83,6 @@ fn image_has_ceil_of_dp_times_scale() {
 
 #[test]
 fn solid_rect_and_background() {
-    let _gpu = gpu_lock();
     let Some(mut r) = renderer(false) else { return };
     let img = render_shapes(&mut r, 1.0);
     assert_near(img.pixel(0, 0), BACKGROUND_RGB, "background");
@@ -106,7 +93,6 @@ fn solid_rect_and_background() {
 
 #[test]
 fn rounded_corner_is_cut_but_centre_is_filled() {
-    let _gpu = gpu_lock();
     let Some(mut r) = renderer(false) else { return };
     let img = render_shapes(&mut r, 1.0);
     assert_near(img.pixel(80, 30), [0, 255, 0], "green circle centre");
@@ -116,7 +102,6 @@ fn rounded_corner_is_cut_but_centre_is_filled() {
 
 #[test]
 fn border_and_fill_have_their_own_colours() {
-    let _gpu = gpu_lock();
     let Some(mut r) = renderer(false) else { return };
     let img = render_shapes(&mut r, 1.0);
     assert_near(img.pixel(130, 30), [255, 255, 255], "fill");
@@ -126,7 +111,6 @@ fn border_and_fill_have_their_own_colours() {
 
 #[test]
 fn scale_two_doubles_pixel_extent() {
-    let _gpu = gpu_lock();
     let Some(mut r) = renderer(false) else { return };
     let img = render_shapes(&mut r, 2.0);
     assert_eq!((img.width, img.height), (320, 120));
@@ -141,7 +125,6 @@ fn scale_two_doubles_pixel_extent() {
 
 #[test]
 fn zero_size_is_an_error() {
-    let _gpu = gpu_lock();
     let Some(mut r) = renderer(false) else { return };
     let result = r.render(
         &DisplayList::new(),
@@ -155,7 +138,6 @@ fn zero_size_is_an_error() {
 
 #[test]
 fn text_without_text_system_is_an_error() {
-    let _gpu = gpu_lock();
     let Some(mut r) = renderer(false) else { return };
     let mut list = DisplayList::new();
     list.push_text(TextPrimitive::new(
@@ -170,7 +152,6 @@ fn text_without_text_system_is_an_error() {
 
 #[test]
 fn text_paints_pixels_inside_its_box_only() {
-    let _gpu = gpu_lock();
     let Some(mut r) = renderer(false) else { return };
     let Ok(mut text) = TextSystem::new() else {
         eprintln!("SKIPPED: no system fonts");
@@ -280,13 +261,11 @@ fn check_golden(name: &str, scale: f32, scene: fn() -> DisplayList) {
 
 #[test]
 fn shapes_match_golden_at_1x() {
-    let _gpu = gpu_lock();
     check_golden("shapes_1x.png", 1.0, shapes_scene);
 }
 
 #[test]
 fn shapes_match_golden_at_1_25x() {
-    let _gpu = gpu_lock();
     check_golden("shapes_1_25x.png", 1.25, shapes_scene);
 }
 
@@ -308,7 +287,6 @@ fn atlas_flood_scene() -> DisplayList {
 
 #[test]
 fn glyph_atlas_overflow_is_an_error_not_a_panic_and_recovers() {
-    let _gpu = gpu_lock();
     let Some(mut r) = renderer(false) else { return };
     let Ok(mut text) = TextSystem::new() else {
         eprintln!("SKIPPED: no system fonts");
@@ -354,7 +332,6 @@ fn glyph_atlas_overflow_is_an_error_not_a_panic_and_recovers() {
 
 #[test]
 fn creating_and_dropping_renderers_repeatedly_works() {
-    let _gpu = gpu_lock();
     for i in 0..10 {
         let Some(mut r) = renderer(i % 2 == 0) else {
             return;
@@ -393,7 +370,6 @@ fn viewport_scene() -> DisplayList {
 
 #[test]
 fn viewport_content_is_placed_clipped_and_layered() {
-    let _gpu = gpu_lock();
     let Some(mut r) = renderer(false) else { return };
     let img = render_list(&mut r, &viewport_scene(), 1.0);
     assert_near(
@@ -432,7 +408,6 @@ fn viewport_content_is_placed_clipped_and_layered() {
 
 #[test]
 fn viewport_scales_with_dpi() {
-    let _gpu = gpu_lock();
     let Some(mut r) = renderer(false) else { return };
     let img = render_list(&mut r, &viewport_scene(), 2.0);
     assert_eq!((img.width, img.height), (320, 120));
@@ -451,13 +426,11 @@ fn viewport_scales_with_dpi() {
 
 #[test]
 fn viewport_golden_1x() {
-    let _gpu = gpu_lock();
     check_golden("viewport_1x.png", 1.0, viewport_scene);
 }
 
 #[test]
 fn nested_viewport_is_ignored_and_repeated_frames_reuse_textures() {
-    let _gpu = gpu_lock();
     let Some(mut r) = renderer(false) else { return };
     let mut inner = DisplayList::new();
     inner.push_viewport(ViewportPrimitive::new(
@@ -485,7 +458,6 @@ fn nested_viewport_is_ignored_and_repeated_frames_reuse_textures() {
 
 #[test]
 fn viewport_can_contain_text() {
-    let _gpu = gpu_lock();
     let Some(mut r) = renderer(false) else { return };
     let Ok(mut text) = TextSystem::new() else {
         eprintln!("SKIPPED: no system fonts");
@@ -523,7 +495,6 @@ fn viewport_can_contain_text() {
 /// trên; đây là 150% (1.5x), kích thước nguyên nên mọi cạnh rơi đúng pixel.
 #[test]
 fn shapes_at_150_percent() {
-    let _gpu = gpu_lock();
     let Some(mut r) = renderer(false) else { return };
     let img = render_shapes(&mut r, 1.5);
     assert_eq!((img.width, img.height), (240, 90));
@@ -544,7 +515,6 @@ fn shapes_at_150_percent() {
 
 #[test]
 fn viewport_at_150_percent() {
-    let _gpu = gpu_lock();
     let Some(mut r) = renderer(false) else { return };
     let img = render_list(&mut r, &viewport_scene(), 1.5);
     assert_eq!((img.width, img.height), (240, 90));
@@ -567,6 +537,5 @@ fn viewport_at_150_percent() {
 
 #[test]
 fn shapes_match_golden_at_1_5x() {
-    let _gpu = gpu_lock();
     check_golden("shapes_1_5x.png", 1.5, shapes_scene);
 }

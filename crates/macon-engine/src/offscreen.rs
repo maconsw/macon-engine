@@ -3,7 +3,7 @@
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::{Mutex, PoisonError, mpsc};
 
 use crate::display_list::{DisplayList, Primitive};
 use crate::error::Error;
@@ -13,6 +13,12 @@ use crate::text::TextSystem;
 
 /// Định dạng đích: sRGB 8 bit, cùng đường chuyển tuyến tính→sRGB như bề mặt cửa sổ.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+/// Tuần tự hoá việc tạo instance/adapter/device. Tạo nhiều device đồng thời từ nhiều luồng (17
+/// luồng trên máy đo: RTX 5060 + WARP, Windows) làm một luồng quay 100% CPU hoặc treo, hiếm khi
+/// crash (xem `docs/research/gpu-concurrency.md`); nguyên nhân gốc chưa xác định (wgpu hay
+/// driver). Đây là cách tránh, không phải sửa nguyên nhân.
+static DEVICE_CREATION: Mutex<()> = Mutex::new(());
 
 /// Cấu hình vẽ offscreen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -81,6 +87,9 @@ pub struct OffscreenRenderer {
 impl OffscreenRenderer {
     /// Tạo bộ vẽ. `Error::NoAdapter` nếu máy không có adapter phù hợp.
     pub fn new(config: OffscreenConfig) -> Result<Self, Error> {
+        let _creating = DEVICE_CREATION
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             force_fallback_adapter: config.prefer_software,

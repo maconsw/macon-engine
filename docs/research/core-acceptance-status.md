@@ -16,5 +16,5 @@ Cập nhật theo nhánh `ws/a-s7-gaps`. "Đã kiểm" = có test tự động h
 | 10 | CI Windows + Ubuntu | PR #8 (nhánh xếp chồng) có `check (ubuntu-latest)`, `check (windows-latest)`, `cargo-deny` đều qua | Log CI không cho biết test GPU thực sự chạy hay bị bỏ qua (không có adapter); test chữ bỏ qua nếu runner không có font; golden chỉ sinh từ WARP Windows, **chưa đo lavapipe/Linux** nên chưa nên so golden trên Ubuntu |
 
 ## Rủi ro đã biết
-- Chạy song song nhiều test GPU (17 luồng, mỗi luồng một device) từng treo ngẫu nhiên; test GPU đang được tuần tự hoá bằng khoá (xem mục dưới nếu có điều tra thêm).
+- Tạo nhiều GPU device đồng thời (17 luồng) từng treo/quay 100% CPU/crash ngẫu nhiên. Đã tránh bằng khoá quanh `OffscreenRenderer::new`; nguyên nhân gốc chưa xác định. Chi tiết và số đo: `docs/research/gpu-concurrency.md`.
 - `ttf-parser` (qua `cosmic-text`/`fontdb`) có advisory RUSTSEC-2026-0192 (unmaintained): `cargo deny check` chạy cục bộ báo đỏ phần advisories (deny.toml chưa có `ignore`), nhưng job `cargo-deny` trên CI vẫn qua. Sự khác biệt (phiên bản cargo-deny/cơ sở dữ liệu advisory) chưa được đối chiếu; cần theo dõi thay thế `ttf-parser`.
