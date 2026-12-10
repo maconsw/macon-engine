@@ -23,7 +23,7 @@ So với golden (sinh từ WARP): WARP 0/255, GPU thật 1/255 ở scale 1.0 và
 
 ## Giới hạn đã biết
 - Golden sinh từ WARP của Windows; chưa biết lavapipe lệch bao nhiêu. CI Linux chưa nên so golden cho tới khi đo.
-- Ảnh chữ **không** so golden: chữ phụ thuộc font hệ thống. Test chữ chỉ kiểm có pixel được tô và không tô ngoài hộp đo được. Cần font nhúng để có golden chữ.
+- Test chữ dùng font hệ thống (`text_paints_pixels_inside_its_box_only`, atlas, viewport) vẫn **không** so golden: chỉ kiểm có pixel được tô và không tô ngoài hộp đo được. Golden chữ dùng font nhúng, xem mục dưới.
 - Cảnh thử chưa có hình bán trong suốt chồng nhau nhiều lớp trong golden; nhưng `examples/screenshot` có một hình bán trong suốt.
 
 ## Số đo lavapipe (CI ubuntu, do qc-tools/QA báo, KHÔNG phải tôi đo)
@@ -31,3 +31,28 @@ So với golden (sinh từ WARP): WARP 0/255, GPU thật 1/255 ở scale 1.0 và
 Sai lệch lớn nhất so với golden (thang 0–255): shapes_1x = 1, shapes_1_25x = 1, viewport_1x = 0. Dung
 sai giữ nguyên 3 (đã suy ra từ RTX vs WARP = 2, cộng 1 dư; lavapipe nằm trong dung sai). Chưa có số đo
 lavapipe cho các golden còn lại; chạy song song trên lavapipe từng SIGSEGV (xem gpu-concurrency.md).
+
+## Golden chữ (font nhúng cho test)
+Font chỉ dành cho test, nằm ở `crates/macon-engine/tests/fonts/`, **không** nằm trong `src/` và không vào crate phát hành (`include_bytes!` chỉ trong `tests/` và một unit test).
+
+| | |
+|---|---|
+| Font | Be Vietnam Pro Regular (thiết kế cho tiếng Việt), giấy phép SIL OFL 1.1 |
+| Nguồn | `google/fonts`, commit `1179807583d55291a13604e30b6affd988d08bb4`, `ofl/bevietnampro/BeVietnamPro-Regular.ttf` (tải 2026-12-10, không sửa) |
+| SHA-256 font | `cd1ef6e9d7db28ad5cdb88a65ccbe693870e60d340b791f349d248342b4fe4c3` (132 948 byte) |
+| SHA-256 `OFL.txt` | `6b7f8f73609a25ea78c891e34cf37b06f8a676b7ea986e941e43b009110f2a85` |
+
+Be Vietnam Pro thay vì Noto Sans/Inter vì nhỏ hơn nhiều (133 KB) mà phủ đủ glyph tiếng Việt (test `embedded_font_has_no_notdef_and_rejects_garbage` kiểm 178 chữ cái có dấu, không có `.notdef`).
+
+API: `TextSystem::with_font_data(Vec<u8>)` chỉ nạp font đưa vào (không đọc font hệ thống), đặt cả họ `SansSerif` và `Monospace` về font đó, locale cố định `en-US`. Không lộ kiểu cosmic-text.
+
+Cảnh: `"Tiếng Việt: Ặ ữ Đ đ. Đặng Thị Ánh Tuyết ở Hà Nội"`, 18 dp, rộng tối đa 180 dp (xuống 3 dòng), hộp 200x90 dp. Golden: `text_1x.png`, `text_1_5x.png`, `text_2x.png`, sinh từ WARP.
+
+### Số đo (Windows 11, RTX 5060 vs WARP, DX12; một máy)
+| Scale | WARP vs golden | GPU thật vs golden |
+|---|---|---|
+| 1.0 | 0/255 | 1/255 |
+| 1.5 | 0/255 | 1/255 |
+| 2.0 | 0/255 | 1/255 |
+
+Cả ba nằm trong `GOLDEN_TOLERANCE = 3`, nên không đặt dung sai mới. Chưa đo trên Linux/lavapipe, macOS, runner CI; glyph được rasterize bằng swash trên CPU nên khác biệt giữa adapter chỉ đến từ bước ghép alpha trên GPU, nhưng điều này chưa kiểm chứng ngoài máy đo.
