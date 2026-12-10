@@ -1,5 +1,6 @@
 //! Test pixel thật bằng `OffscreenRenderer`. Chỉ chạy khi máy có adapter GPU; nếu không thì bỏ
-//! qua và in `SKIPPED` (chạy với `--nocapture` để thấy).
+//! qua và in `SKIPPED` (chạy với `--nocapture` để thấy). Đặt `MACON_REQUIRE_GPU=1` (CI) để biến mọi
+//! lần bỏ qua thành test FAIL, tránh báo xanh giả khi không có adapter hoặc font.
 
 use macon_engine::Error;
 use macon_engine::display_list::{DisplayList, RectPrimitive, TextPrimitive, ViewportPrimitive};
@@ -12,6 +13,15 @@ const BACKGROUND: Color = Color::rgb(0.1, 0.1, 0.1);
 const BACKGROUND_RGB: [u8; 3] = [26, 26, 26];
 const SIZE: Size = Size::new(160.0, 60.0);
 
+/// Bỏ qua test vì thiếu tài nguyên môi trường. Với `MACON_REQUIRE_GPU` thì đó là lỗi, không phải bỏ qua.
+fn skip(reason: &str) {
+    assert!(
+        std::env::var_os("MACON_REQUIRE_GPU").is_none(),
+        "MACON_REQUIRE_GPU set but test would be skipped: {reason}"
+    );
+    eprintln!("SKIPPED: {reason}");
+}
+
 fn renderer(prefer_software: bool) -> Option<OffscreenRenderer> {
     match OffscreenRenderer::new(OffscreenConfig { prefer_software }) {
         Ok(renderer) => {
@@ -22,7 +32,7 @@ fn renderer(prefer_software: bool) -> Option<OffscreenRenderer> {
             Some(renderer)
         }
         Err(Error::NoAdapter(reason)) => {
-            eprintln!("SKIPPED: no GPU adapter ({reason})");
+            skip(&format!("no GPU adapter ({reason})"));
             None
         }
         Err(other) => panic!("unexpected error: {other}"),
@@ -154,7 +164,7 @@ fn text_without_text_system_is_an_error() {
 fn text_paints_pixels_inside_its_box_only() {
     let Some(mut r) = renderer(false) else { return };
     let Ok(mut text) = TextSystem::new() else {
-        eprintln!("SKIPPED: no system fonts");
+        skip("no system fonts");
         return;
     };
     let style = TextStyle::new(20.0);
@@ -289,7 +299,7 @@ fn atlas_flood_scene() -> DisplayList {
 fn glyph_atlas_overflow_is_an_error_not_a_panic_and_recovers() {
     let Some(mut r) = renderer(false) else { return };
     let Ok(mut text) = TextSystem::new() else {
-        eprintln!("SKIPPED: no system fonts");
+        skip("no system fonts");
         return;
     };
     let flood = r.render(
@@ -460,7 +470,7 @@ fn nested_viewport_is_ignored_and_repeated_frames_reuse_textures() {
 fn viewport_can_contain_text() {
     let Some(mut r) = renderer(false) else { return };
     let Ok(mut text) = TextSystem::new() else {
-        eprintln!("SKIPPED: no system fonts");
+        skip("no system fonts");
         return;
     };
     let mut content = DisplayList::new();
