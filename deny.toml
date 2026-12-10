@@ -37,6 +37,12 @@ deny = [
     { name = "boa_engine" },
 ]
 
+[advisories]
+# RUSTSEC-2026-0192: ttf-parser 0.25.1 không còn được bảo trì (unmaintained, không phải lỗ hổng bị khai thác).
+# Bị kéo bởi cosmic-text 0.19.0 -> fontdb 0.23.0 và không tắt được bằng feature. PM đã chấp nhận (2026-12-10).
+# Theo dõi: gỡ mục ignore này khi fontdb nâng cấp sang parser thay thế (skrifa).
+ignore = ["RUSTSEC-2026-0192"]
+
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
