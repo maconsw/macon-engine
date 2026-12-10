@@ -8,6 +8,7 @@ pub mod error;
 mod frame;
 pub mod geometry;
 mod gpu_timer;
+mod graphics;
 pub mod headless;
 pub mod input;
 pub mod offscreen;

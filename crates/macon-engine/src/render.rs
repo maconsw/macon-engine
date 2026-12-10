@@ -10,6 +10,7 @@ use crate::error::Error;
 use crate::frame::{FrameOutcome, drawn_outcome, surface_failure_outcome};
 use crate::geometry::Color;
 use crate::geometry::Rect;
+use crate::graphics::clip::PixelRect;
 use crate::resource::{Accounting, Diagnostics, ResourceStats};
 use crate::text::TextSystem;
 use crate::text_render::TextRenderer;
@@ -77,62 +78,6 @@ enum BatchKind {
     Glyph,
     /// Mỗi viewport là một lượt riêng (texture riêng), không gộp.
     Viewport,
-}
-
-/// Hình chữ nhật pixel vật lý `[x0, x1) x [y0, y1)` (gốc trên-trái), dùng cho scissor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PixelRect {
-    x0: i64,
-    y0: i64,
-    x1: i64,
-    y1: i64,
-}
-
-impl PixelRect {
-    /// Toàn bộ đích `size`.
-    fn full(size: (u32, u32)) -> Self {
-        Self {
-            x0: 0,
-            y0: 0,
-            x1: i64::from(size.0),
-            y1: i64::from(size.1),
-        }
-    }
-
-    /// Vùng clip `rect` (dp) ở `scale`: cùng quy tắc `viewport_placement` (gốc làm tròn, kích thước
-    /// `ceil`), để clip và viewport khớp nhau ở 125%/150%.
-    fn from_clip(rect: &Rect, scale: f32) -> Self {
-        let (width, height) = physical_size(rect.size, scale);
-        // `as i64` từ f32 bão hoà, không tràn.
-        let x0 = (rect.origin.x * scale).round() as i64;
-        let y0 = (rect.origin.y * scale).round() as i64;
-        Self {
-            x0,
-            y0,
-            x1: x0.saturating_add(i64::from(width)),
-            y1: y0.saturating_add(i64::from(height)),
-        }
-    }
-
-    /// Phần giao; `None` nếu rỗng.
-    fn intersect(self, other: Self) -> Option<Self> {
-        let x0 = self.x0.max(other.x0);
-        let y0 = self.y0.max(other.y0);
-        let x1 = self.x1.min(other.x1);
-        let y1 = self.y1.min(other.y1);
-        (x0 < x1 && y0 < y1).then_some(Self { x0, y0, x1, y1 })
-    }
-
-    /// `(x, y, rộng, cao)` cho `set_scissor_rect`. Chỉ gọi với vùng đã giao với đích (không âm).
-    fn scissor(self) -> (u32, u32, u32, u32) {
-        let to_u32 = |v: i64| u32::try_from(v.max(0)).unwrap_or(u32::MAX);
-        (
-            to_u32(self.x0),
-            to_u32(self.y0),
-            to_u32(self.x1 - self.x0),
-            to_u32(self.y1 - self.y0),
-        )
-    }
 }
 
 /// Một lượt vẽ liên tiếp cùng loại và cùng vùng clip: `count` instance bắt đầu từ `first` trong
@@ -907,12 +852,7 @@ impl InstanceBuffers {
 mod tests {
     use super::*;
 
-    const FULL: PixelRect = PixelRect {
-        x0: 0,
-        y0: 0,
-        x1: 100,
-        y1: 100,
-    };
+    const FULL: PixelRect = PixelRect::new(0, 0, 100, 100);
 
     #[test]
     fn split_range_follows_chunk_boundaries() {
@@ -976,12 +916,7 @@ mod tests {
 
     #[test]
     fn batch_plan_splits_on_clip_change_and_merges_same_clip() {
-        let inner = PixelRect {
-            x0: 10,
-            y0: 10,
-            x1: 20,
-            y1: 20,
-        };
+        let inner = PixelRect::new(10, 10, 20, 20);
         let mut plan = BatchPlan::default();
         plan.push(BatchKind::Rect, 1, FULL);
         plan.push(BatchKind::Rect, 1, inner);
@@ -996,81 +931,20 @@ mod tests {
     }
 
     #[test]
-    fn clip_rect_rounds_origin_and_ceils_size_like_viewport() {
+    fn clip_rect_matches_viewport_placement_rounding() {
         use crate::geometry::{Point, Size};
-        let rect = Rect::new(Point::new(10.4, 20.5), Size::new(100.0, 50.0));
-        let px = PixelRect::from_clip(&rect, 1.25);
-        // Cùng kết quả với viewport_placement: gốc (13, 26), kích thước (125, 63).
-        assert_eq!(
-            viewport_placement(&rect, 1.25, 4096),
-            Some(((13, 26), (125, 63)))
-        );
-        assert_eq!(
-            px,
-            PixelRect {
-                x0: 13,
-                y0: 26,
-                x1: 138,
-                y1: 89
-            }
-        );
-        let px = PixelRect::from_clip(&rect, 1.5);
-        assert_eq!(
-            (px.x0, px.y0, px.x1 - px.x0, px.y1 - px.y0),
-            (16, 31, 150, 75)
-        );
-    }
-
-    #[test]
-    fn nested_clips_intersect_and_empty_intersection_is_none() {
-        let a = PixelRect {
-            x0: 0,
-            y0: 0,
-            x1: 50,
-            y1: 50,
-        };
-        let b = PixelRect {
-            x0: 30,
-            y0: 40,
-            x1: 80,
-            y1: 90,
-        };
-        assert_eq!(
-            a.intersect(b),
-            Some(PixelRect {
-                x0: 30,
-                y0: 40,
-                x1: 50,
-                y1: 50
-            })
-        );
-        let far = PixelRect {
-            x0: 50,
-            y0: 0,
-            x1: 60,
-            y1: 10,
-        };
-        assert_eq!(a.intersect(far), None); // chỉ chạm cạnh
-        // Clip lệch ra ngoài đích được kẹp bởi giao với đích; scissor không âm.
-        let target = PixelRect::full((40, 40));
-        let off = PixelRect {
-            x0: -10,
-            y0: -5,
-            x1: 20,
-            y1: 20,
-        };
-        assert_eq!(
-            target.intersect(off).map(PixelRect::scissor),
-            Some((0, 0, 20, 20))
-        );
-    }
-
-    #[test]
-    fn huge_clip_rect_does_not_overflow() {
-        use crate::geometry::{Point, Size};
-        let rect = Rect::new(Point::new(1e30, -1e30), Size::new(1e30, 1e30));
-        let px = PixelRect::from_clip(&rect, 2.0);
-        assert!(PixelRect::full((100, 100)).intersect(px).is_none());
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let rect = Rect::new(Point::new(10.4, 20.5), Size::new(100.0, 50.0));
+            let ((x, y), (w, h)) = viewport_placement(&rect, scale, 4096).expect("placement");
+            let px = PixelRect::from_clip(&rect, scale);
+            let want = PixelRect::new(
+                i64::from(x),
+                i64::from(y),
+                i64::from(x) + i64::from(w),
+                i64::from(y) + i64::from(h),
+            );
+            assert_eq!(px, want, "scale {scale}");
+        }
     }
 
     #[test]

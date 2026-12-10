@@ -1,0 +1,3 @@
+//! Graphics 2D (E5): logic vẽ riêng từng tính năng, tách khỏi `render.rs`.
+
+pub(crate) mod clip;
