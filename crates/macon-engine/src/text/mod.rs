@@ -1191,7 +1191,7 @@ mod tests {
 
     #[test]
     fn embedded_font_has_no_notdef_and_rejects_garbage() {
-        let font = include_bytes!("../tests/fonts/BeVietnamPro-Regular.ttf").to_vec();
+        let font = include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf").to_vec();
         let mut system = TextSystem::with_font_data(font).expect("embedded font");
         for text in ["Ặ", "ữ", "Đ", "đ", VIETNAMESE_LETTERS] {
             assert_eq!(notdef_count(&mut system, text), 0, "{text}");
@@ -1235,9 +1235,9 @@ mod tests {
         );
     }
 
-    const TEST_PRIMARY: &[u8] = include_bytes!("../tests/fonts/MaconTestPrimary.ttf");
-    const TEST_ONE: &[u8] = include_bytes!("../tests/fonts/MaconTestFallbackOne.ttf");
-    const TEST_TWO: &[u8] = include_bytes!("../tests/fonts/MaconTestFallbackTwo.ttf");
+    const TEST_PRIMARY: &[u8] = include_bytes!("../../tests/fonts/MaconTestPrimary.ttf");
+    const TEST_ONE: &[u8] = include_bytes!("../../tests/fonts/MaconTestFallbackOne.ttf");
+    const TEST_TWO: &[u8] = include_bytes!("../../tests/fonts/MaconTestFallbackTwo.ttf");
 
     /// Font (theo `FontId`) thực sự dùng cho từng glyph của `text`.
     fn fonts_used(system: &mut TextSystem, text: &str, style: &TextStyle) -> Vec<FontId> {
@@ -1372,7 +1372,7 @@ mod tests {
     /// Chụp vị trí glyph (glyph_id, x, y) của font nhúng ở vài scale. DÙNG ĐỂ GHIM hành vi hiện tại
     /// trước khi đổi `TextSystem` (E6a): đổi `layout`/`shape` mà kết quả đổi thì test này phải báo.
     fn glyph_snapshot(text: &str, size: f32, scale: f32) -> Vec<(u16, i32, i32)> {
-        let font = include_bytes!("../tests/fonts/BeVietnamPro-Regular.ttf").to_vec();
+        let font = include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf").to_vec();
         let mut system = TextSystem::with_font_data(font).expect("embedded font");
         system
             .layout(text, &TextStyle::new(size), scale)
@@ -1455,7 +1455,7 @@ mod tests {
 
     #[test]
     fn span_colours_follow_glyphs_across_lines() {
-        let font = include_bytes!("../tests/fonts/BeVietnamPro-Regular.ttf").to_vec();
+        let font = include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf").to_vec();
         let mut system = TextSystem::with_font_data(font).unwrap();
         let red = Color::rgb(1.0, 0.0, 0.0);
         // "ab\ncd": dòng 2 bắt đầu ở byte 3; span 3..5 phủ "cd".
@@ -1469,7 +1469,7 @@ mod tests {
 
     #[test]
     fn layout_box_is_stable_across_scales_for_rich_text() {
-        let font = include_bytes!("../tests/fonts/BeVietnamPro-Regular.ttf").to_vec();
+        let font = include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf").to_vec();
         let mut system = TextSystem::with_font_data(font).unwrap();
         let text = "small BIG Việt small\nsecond line";
         let style = TextStyle::new(14.0);
@@ -1510,7 +1510,7 @@ mod tests {
 
     #[test]
     fn caret_rects_in_dp_do_not_depend_on_scale() {
-        let font = include_bytes!("../tests/fonts/BeVietnamPro-Regular.ttf").to_vec();
+        let font = include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf").to_vec();
         let mut system = TextSystem::with_font_data(font).unwrap();
         let text = "Việt Nam có nhiều dấu: ặ ữ ế";
         let style = TextStyle::new(14.0).wrapped(120.0);
