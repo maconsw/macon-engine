@@ -1,0 +1,34 @@
+# Core hardening review (nhánh `hardening-core`)
+
+Mỗi mục: kết luận PASS/FAIL, bằng chứng, log test đỏ (mã cũ) và xanh (sau sửa). Chỉ sửa lỗi có bằng chứng.
+
+## H1 — Phục hồi Surface Lost/Outdated trong chế độ OnDemand: **FAIL (đã sửa)**
+**Lỗi:** `Renderer::render` khi `get_current_texture` trả `Lost`/`Outdated` chỉ `configure` lại rồi `return false` (không yêu cầu vẽ lại). Ở `RedrawMode::OnDemand` không ai yêu cầu khung tiếp theo, nên màn hình giữ nguyên (đen/cũ) tới sự kiện sau. `Timeout` cũng bị bỏ khung như vậy.
+**Sửa:** `recovery_after(result, failures_before)`: `Lost/Outdated` → cấu hình lại **và** vẽ lại; `Timeout` → vẽ lại; `Occluded/Validation` → bỏ khung, không vẽ lại (tránh vòng lặp quay; cửa sổ hiện lại phát sự kiện vẽ); tối đa `MAX_FRAME_RETRIES = 3` lần liên tiếp (bề mặt hỏng hẳn không quay vô tận, vẫn cấu hình lại).
+**Test hồi quy** (render.rs: 3 test; platform.rs: `dropped_frame_after_surface_loss_is_redrawn_in_on_demand_mode` chứng minh qua `LoopState` ở OnDemand).
+**Giới hạn:** logic chứng minh bằng test thuần; mất bề mặt thật (đổi GPU/sleep-resume) vẫn chưa kích hoạt được trên máy.
+
+Log ĐỎ (mã cũ, hành vi cũ giữ nguyên trong `recovery_after`):
+```
+Compiling thiserror v2.0.21
+   Compiling thiserror-impl v2.0.21
+test render::tests::recovery_gives_up_after_consecutive_failures ... FAILED
+test platform::tests::dropped_frame_after_surface_loss_is_redrawn_in_on_demand_mode ... FAILED
+test render::tests::timeout_retries_but_occluded_and_validation_do_not_spin ... FAILED
+test render::tests::lost_and_outdated_request_a_redraw_after_reconfigure ... FAILED
+thread 'render::tests::recovery_gives_up_after_consecutive_failures' (28564) panicked at crates\macon-engine\src\render.rs:757:9:
+thread 'platform::tests::dropped_frame_after_surface_loss_is_redrawn_in_on_demand_mode' (9492) panicked at crates\macon-engine\src\platform.rs:656:9:
+thread 'render::tests::timeout_retries_but_occluded_and_validation_do_not_spin' (26268) panicked at crates\macon-engine\src\render.rs:748:9:
+thread 'render::tests::lost_and_outdated_request_a_redraw_after_reconfigure' (7212) panicked at crates\macon-engine\src\render.rs:738:13:
+test result: FAILED. 0 passed; 4 failed; 0 ignored; 0 measured; 58 filtered out; finished in 0.00s
+error: test failed, to rerun pass `-p macon-engine --lib`
+```
+Log XANH (sau sửa):
+```
+test platform::tests::dropped_frame_after_surface_loss_is_redrawn_in_on_demand_mode ... ok
+test render::tests::lost_and_outdated_request_a_redraw_after_reconfigure ... ok
+test render::tests::recovery_gives_up_after_consecutive_failures ... ok
+test render::tests::occluded_is_dropped_and_timeout_is_retried ... ok
+test render::tests::timeout_retries_but_occluded_and_validation_do_not_spin ... ok
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 0.00s
+```

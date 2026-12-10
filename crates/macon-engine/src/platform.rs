@@ -645,4 +645,17 @@ mod tests {
         let frames = count_frames(app, vec![PlatformEvent::FocusChanged(true)], 500);
         assert!(matches!(frames, None | Some(500)), "{frames:?}");
     }
+
+    #[test]
+    fn dropped_frame_after_surface_loss_is_redrawn_in_on_demand_mode() {
+        use crate::render::recovery_after;
+        // OnDemand: không ai yêu cầu vẽ; chỉ có kết quả của renderer (mất bề mặt) mới đòi khung mới.
+        let mut state = LoopState::default();
+        let recovery = recovery_after(&wgpu::CurrentSurfaceTexture::Lost, 0);
+        let outcome = state.apply(&Commands::default(), true, recovery.redraw);
+        assert!(
+            outcome.request_redraw,
+            "khung bị bỏ vì mất bề mặt phải được vẽ lại, không để màn hình trống tới sự kiện sau"
+        );
+    }
 }
