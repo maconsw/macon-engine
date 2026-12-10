@@ -138,3 +138,24 @@ fn huge_text_origin_does_not_overflow() {
         );
     }
 }
+
+#[test]
+fn more_rects_than_one_instance_buffer_can_hold_do_not_panic() {
+    use macon_engine::display_list::RectPrimitive;
+    use macon_engine::geometry::{Point, Rect};
+    let Some(mut r) = renderer() else { return };
+    // 64 byte/hình: 4_194_305 hình vượt max_buffer_size mặc định (256 MiB) của một buffer.
+    let mut list = DisplayList::new();
+    let cell = Rect::new(Point::new(0.0, 0.0), Size::new(2.0, 2.0));
+    for _ in 0..4_194_305 {
+        list.push_rect(RectPrimitive::new(cell, Color::WHITE));
+    }
+    let image = r
+        .render(&list, Size::new(8.0, 8.0), 1.0, Color::BLACK, None)
+        .expect("render");
+    assert_eq!(
+        image.pixel(0, 0)[..3],
+        [255, 255, 255],
+        "hình đầu tiên phải hiện"
+    );
+}
