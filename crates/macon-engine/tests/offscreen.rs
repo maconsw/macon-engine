@@ -264,3 +264,75 @@ fn shapes_match_golden_at_1x() {
 fn shapes_match_golden_at_1_25x() {
     check_golden("shapes_1_25x.png", 1.25);
 }
+
+/// Nhiều ký tự duy nhất ở cỡ lớn để làm đầy atlas glyph (2048x2048).
+fn atlas_flood_scene() -> DisplayList {
+    let chars: String = ('\u{20}'..='\u{24F}')
+        .chain('\u{370}'..='\u{4FF}')
+        .filter(|c| !c.is_control())
+        .collect();
+    let mut list = DisplayList::new();
+    list.push_text(TextPrimitive::new(
+        Point::new(0.0, 0.0),
+        chars,
+        Color::WHITE,
+        TextStyle::new(160.0).wrapped(780.0),
+    ));
+    list
+}
+
+#[test]
+fn glyph_atlas_overflow_is_an_error_not_a_panic_and_recovers() {
+    let Some(mut r) = renderer(false) else { return };
+    let Ok(mut text) = TextSystem::new() else {
+        eprintln!("SKIPPED: no system fonts");
+        return;
+    };
+    let flood = r.render(
+        &atlas_flood_scene(),
+        Size::new(800.0, 400.0),
+        1.0,
+        Color::BLACK,
+        Some(&mut text),
+    );
+    eprintln!(
+        "MEASURED atlas flood result: {:?}",
+        flood.as_ref().map(|i| (i.width, i.height))
+    );
+    // Cảnh này có hàng trăm glyph cỡ 160dp: phải đầy atlas và báo lỗi rõ ràng.
+    assert!(matches!(flood, Err(Error::Device(_))), "{flood:?}");
+
+    // Sau lỗi, atlas được dựng lại: cảnh nhỏ vẽ bình thường và có pixel chữ.
+    let mut small = DisplayList::new();
+    small.push_text(TextPrimitive::new(
+        Point::new(4.0, 4.0),
+        "Đ",
+        Color::WHITE,
+        TextStyle::new(40.0),
+    ));
+    let img = r
+        .render(
+            &small,
+            Size::new(60.0, 60.0),
+            1.0,
+            Color::BLACK,
+            Some(&mut text),
+        )
+        .expect("render after atlas reset");
+    let lit = img.rgba.chunks(4).filter(|p| p[0] > 0).count();
+    assert!(
+        lit > 50,
+        "expected glyph pixels after atlas reset, got {lit}"
+    );
+}
+
+#[test]
+fn creating_and_dropping_renderers_repeatedly_works() {
+    for i in 0..10 {
+        let Some(mut r) = renderer(i % 2 == 0) else {
+            return;
+        };
+        let img = render_shapes(&mut r, 1.0);
+        assert_near(img.pixel(30, 30), [255, 0, 0], "red rect centre");
+    }
+}

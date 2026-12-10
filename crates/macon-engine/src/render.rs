@@ -145,6 +145,18 @@ fn is_drawable((width, height): (u32, u32)) -> bool {
     width > 0 && height > 0
 }
 
+/// Có cần cấu hình lại bề mặt để vẽ ở kích thước `target` không: chỉ khi `target` vẽ được và khác
+/// kích thước đã cấu hình. Chuỗi minimized (0x0) rồi khôi phục không cấu hình thừa, và bề mặt
+/// chưa từng cấu hình (tạo lúc minimized) luôn được cấu hình trước khi lấy texture.
+fn needs_configure(configured: Option<(u32, u32)>, target: (u32, u32)) -> bool {
+    is_drawable(target) && configured != Some(target)
+}
+
+/// Vẽ lại khi atlas đầy chỉ một lần; lần thứ hai liên tiếp vẫn đầy thì dừng (tránh vòng lặp vô tận).
+fn should_retry(previous_overflowed: bool, overflowed: bool) -> bool {
+    overflowed && !previous_overflowed
+}
+
 /// Thiết bị GPU + pipeline vẽ; dùng chung cho bề mặt cửa sổ và vẽ offscreen.
 pub(crate) struct Gpu {
     pub(crate) device: wgpu::Device,
@@ -156,6 +168,10 @@ pub(crate) struct Gpu {
 pub(crate) struct Renderer {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    /// Kích thước bề mặt đã cấu hình; `None` nếu chưa từng cấu hình (vd. tạo lúc đang minimized).
+    configured: Option<(u32, u32)>,
+    /// Khung trước đã vẽ lại vì atlas đầy mà vẫn đầy: cảnh quá lớn, ngừng thử lại.
+    last_frame_overflowed: bool,
     gpu: Gpu,
 }
 
@@ -246,32 +262,33 @@ impl Renderer {
             view_formats: vec![],
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
-        let renderer = Self {
+        let mut renderer = Self {
             surface,
             config,
+            configured: None,
+            last_frame_overflowed: false,
             gpu: Gpu::new(device, queue, format),
         };
-        if size.width > 0 && size.height > 0 {
-            renderer
-                .surface
-                .configure(&renderer.gpu.device, &renderer.config);
-        }
+        renderer.resize(size.width, size.height);
         Ok(renderer)
     }
 
-    /// Kích thước vật lý; 0 (minimized) thì bỏ qua cấu hình, `draw` sẽ không vẽ.
+    /// Cấu hình bề mặt theo kích thước vật lý mới; 0 (minimized) hoặc không đổi thì bỏ qua.
     pub(crate) fn resize(&mut self, width: u32, height: u32) {
-        if !is_drawable((width, height)) {
+        let target = (width, height);
+        if !needs_configure(self.configured, target) {
             return;
         }
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&self.gpu.device, &self.config);
+        self.configured = Some(target);
     }
 
     /// Xoá bề mặt bằng `color`, vẽ `list` (dp, nhân `scale` ra pixel vật lý) rồi present. Bề mặt
     /// mất/lỗi thời thì cấu hình lại và bỏ khung này. Trả về `true` nếu cần vẽ lại khung nữa
-    /// (atlas glyph vừa đầy và bị xoá).
+    /// (atlas glyph hết chỗ giữa khung nên khung thiếu glyph; khung sau xoá atlas và dựng lại). Chỉ
+    /// thử lại một lần liên tiếp: cảnh lớn hơn cả atlas thì thiếu glyph chứ không vẽ lặp mãi.
     pub(crate) fn render(
         &mut self,
         color: Color,
@@ -283,6 +300,8 @@ impl Renderer {
         if !is_drawable(physical) {
             return false;
         }
+        // Bề mặt có thể chưa từng được cấu hình hoặc lệch kích thước (vd. sự kiện resize đến muộn).
+        self.resize(physical.0, physical.1);
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
@@ -296,11 +315,13 @@ impl Renderer {
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let needs_redraw = self
+        let overflowed = self
             .gpu
             .draw(&view, color, list, Some(text_system), scale, physical);
         self.gpu.queue.present(frame);
-        needs_redraw
+        let retry = should_retry(self.last_frame_overflowed, overflowed);
+        self.last_frame_overflowed = overflowed;
+        retry
     }
 }
 
@@ -321,7 +342,7 @@ impl Gpu {
     }
 
     /// Xoá `target` bằng `color` rồi vẽ `list` (dp, nhân `scale` ra pixel vật lý `physical`) và
-    /// submit. Trả về `true` nếu cần vẽ lại khung nữa (atlas glyph vừa đầy và bị xoá).
+    /// submit. Trả về `true` nếu atlas glyph hết chỗ trong khung này (khung thiếu glyph, cần vẽ lại).
     pub(crate) fn draw(
         &mut self,
         target: &wgpu::TextureView,
@@ -331,7 +352,7 @@ impl Gpu {
         scale: f32,
         physical: (u32, u32),
     ) -> bool {
-        let needs_redraw = self.text.recover_if_full();
+        self.text.reset_if_overflowed();
 
         let mut rect_bytes = Vec::new();
         let mut glyph_bytes = Vec::new();
@@ -397,7 +418,7 @@ impl Gpu {
             }
         }
         self.queue.submit([encoder.finish()]);
-        needs_redraw
+        self.text.overflowed()
     }
 
     fn instance_buffer(&self, label: &str, bytes: &[u8]) -> Option<wgpu::Buffer> {
@@ -472,6 +493,45 @@ mod tests {
         let mut out = Vec::new();
         write_floats(&[1.0], &mut out);
         assert_eq!(out, 1.0_f32.to_le_bytes());
+    }
+
+    #[test]
+    fn surface_lifecycle_minimize_restore_resize() {
+        let mut configured = None;
+        let mut configures = 0;
+        // Tạo lúc minimized, khôi phục, resize trùng lặp, minimize, khôi phục cùng cỡ, đổi cỡ.
+        let sizes = [
+            (0, 0),
+            (800, 600),
+            (800, 600),
+            (0, 0),
+            (800, 600),
+            (1024, 768),
+            (0, 768),
+            (1024, 768),
+        ];
+        for target in sizes {
+            if needs_configure(configured, target) {
+                configured = Some(target);
+                configures += 1;
+            }
+        }
+        assert_eq!(configured, Some((1024, 768)));
+        assert_eq!(configures, 2); // chỉ 800x600 và 1024x768
+    }
+
+    #[test]
+    fn overflow_retries_once_then_stops() {
+        assert!(should_retry(false, true));
+        assert!(!should_retry(true, true));
+        assert!(!should_retry(true, false));
+        assert!(!should_retry(false, false));
+    }
+
+    #[test]
+    fn never_configured_surface_is_configured_before_first_draw() {
+        assert!(needs_configure(None, (1, 1)));
+        assert!(!needs_configure(None, (0, 0)));
     }
 
     #[test]

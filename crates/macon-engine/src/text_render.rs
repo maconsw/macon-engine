@@ -149,15 +149,19 @@ impl TextRenderer {
         }
     }
 
-    /// Atlas từng đầy ở khung vừa rồi: xoá để khung sau dựng lại. Trả về `true` nếu cần vẽ lại.
-    pub(crate) fn recover_if_full(&mut self) -> bool {
-        if !self.atlas_full {
-            return false;
+    /// Đầu khung: nếu atlas từng đầy thì xoá để dựng lại từ đầu.
+    pub(crate) fn reset_if_overflowed(&mut self) {
+        if self.atlas_full {
+            self.atlas_full = false;
+            self.packer.reset();
+            self.slots.clear();
         }
-        self.atlas_full = false;
-        self.packer.reset();
-        self.slots.clear();
-        true
+    }
+
+    /// Cuối khung: atlas có hết chỗ trong khung này không. Nếu có, khung này thiếu glyph và cần vẽ
+    /// lại; lần `draw` sau sẽ xoá atlas trước.
+    pub(crate) fn overflowed(&self) -> bool {
+        self.atlas_full
     }
 
     /// Dàn `text`, nạp glyph còn thiếu vào atlas, ghi instance vào `out`. Trả về số glyph.
