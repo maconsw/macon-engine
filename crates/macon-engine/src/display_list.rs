@@ -16,7 +16,7 @@
 //! chỉ đếm; nó chưa lộ `Diagnostics` ra `Context` (giới hạn đã biết).
 
 use crate::geometry::{Color, Point, Rect};
-use crate::text::TextStyle;
+use crate::text::{Span, TextLayoutError, TextStyle};
 
 /// Viền hình chữ nhật, nằm bên trong cạnh của `rect`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -122,6 +122,10 @@ pub struct TextPrimitive {
     pub color: Color,
     /// Kiểu chữ.
     pub style: TextStyle,
+    /// Cỡ/màu riêng theo khoảng (xem [`Span`]); rỗng là một kiểu cho cả đoạn. Nên đặt bằng
+    /// [`TextPrimitive::with_spans`] để dữ liệu sai bị từ chối ngay; span sai gán trực tiếp bị bỏ
+    /// khi vẽ.
+    pub spans: Vec<Span>,
 }
 
 impl TextPrimitive {
@@ -132,7 +136,16 @@ impl TextPrimitive {
             text: text.into(),
             color,
             style,
+            spans: Vec::new(),
         }
+    }
+
+    /// Đặt span (cỡ/màu theo khoảng byte). Lỗi nếu span vượt chuỗi, không ở ranh giới ký tự, rỗng,
+    /// chồng nhau hoặc có cỡ không hợp lệ.
+    pub fn with_spans(mut self, spans: Vec<Span>) -> Result<Self, TextLayoutError> {
+        crate::text::validate_spans(&self.text, &spans)?;
+        self.spans = spans;
+        Ok(self)
     }
 }
 

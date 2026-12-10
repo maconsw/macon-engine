@@ -19,6 +19,7 @@ pub mod time;
 mod resource;
 pub use resource::{Diagnostics, ResourceBudget, ResourceStats};
 pub mod text;
+pub mod text_index;
 mod text_render;
 mod viewport;
 

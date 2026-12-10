@@ -844,6 +844,8 @@ dependencies = [
  "cosmic-text",
  "png",
  "pollster",
+ "unicode-script",
+ "unicode-segmentation",
  "wgpu",
  "winit",
 ]

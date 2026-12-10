@@ -251,7 +251,9 @@ impl TextRenderer {
             None => text.text.as_str(),
         };
         let start = out.len();
-        for glyph in system.layout(source, &text.style, scale) {
+        let spans = crate::text::spans_for_draw(source, &text.spans);
+        for glyph in system.layout_spans(source, &text.style, &spans, scale) {
+            let color = glyph.color.map_or(color, linear_rgba);
             if (out.len() - start + BYTES_PER_QUAD) as u64 > max_bytes {
                 over_budget += 1;
                 continue;
