@@ -96,3 +96,32 @@ fn text_inside_viewport_is_drawn_with_a_text_system() {
     // Ngoài viewport vẫn là nền.
     assert_eq!(image.pixel(2, 2)[..3], [0, 0, 0]);
 }
+
+#[test]
+fn oversized_viewport_is_skipped_but_the_rest_of_the_frame_is_drawn() {
+    use macon_engine::display_list::RectPrimitive;
+    let Some(mut r) = renderer() else { return };
+    let mut list = DisplayList::new();
+    list.push_rect(RectPrimitive::new(
+        Rect::new(Point::new(0.0, 0.0), Size::new(8.0, 8.0)),
+        Color::WHITE,
+    ));
+    list.push_viewport(ViewportPrimitive::new(
+        Rect::new(Point::new(20.0, 20.0), Size::new(1.0e6, 10.0)),
+        Color::rgb(1.0, 0.0, 0.0),
+        DisplayList::new(),
+    ));
+    let image = r
+        .render(&list, SIZE, 1.0, Color::BLACK, None)
+        .expect("không lỗi");
+    assert_eq!(
+        image.pixel(2, 2)[..3],
+        [255, 255, 255],
+        "hình thường vẫn hiện"
+    );
+    assert_eq!(
+        image.pixel(30, 25)[..3],
+        [0, 0, 0],
+        "viewport quá lớn không được vẽ"
+    );
+}

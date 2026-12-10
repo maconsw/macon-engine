@@ -98,6 +98,11 @@ impl TextPrimitive {
 ///
 /// Giới hạn: viewport lồng trong viewport bị bỏ qua; chỉ cắt theo `rect` (không bo góc); nội dung
 /// được vẽ lại mỗi khung; chuyển sự kiện chuột/phím vào nội dung do lớp UI làm.
+///
+/// Viewport rỗng (không hữu hạn, kích thước 0) hoặc có cạnh vật lý lớn hơn giới hạn texture của GPU
+/// bị BỎ QUA có chủ ý, phần còn lại của khung vẫn vẽ bình thường. Lý do: đường cửa sổ không có kênh
+/// trả lỗi theo từng khung, và một viewport hỏng không nên làm mất cả UI; để bắt lỗi này hãy kiểm
+/// kích thước ở phía gọi.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ViewportPrimitive {
     /// Vùng trong UI (dp).
