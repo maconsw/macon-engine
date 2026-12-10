@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use cosmic_text::CacheKey;
 
+use super::surface::{linear_rgba, write_floats};
 use crate::display_list::TextPrimitive;
-use crate::render::{linear_rgba, write_floats};
 use crate::resource::{BYTES_PER_QUAD, FLOATS_PER_QUAD};
 use crate::text::Raster;
 use crate::text::TextSystem;

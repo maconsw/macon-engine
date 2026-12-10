@@ -5,15 +5,15 @@ use std::sync::Arc;
 use wgpu::util::DeviceExt;
 use winit::window::Window;
 
+use super::frame::{FrameOutcome, drawn_outcome, surface_failure_outcome};
+use super::text_render::TextRenderer;
+use super::viewport::ViewportPool;
 use crate::display_list::{DisplayList, Primitive, RectPrimitive};
 use crate::error::Error;
-use crate::frame::{FrameOutcome, drawn_outcome, surface_failure_outcome};
 use crate::geometry::Color;
 use crate::geometry::Rect;
 use crate::resource::{Accounting, BYTES_PER_QUAD, Diagnostics, FLOATS_PER_QUAD, ResourceStats};
 use crate::text::TextSystem;
-use crate::text_render::TextRenderer;
-use crate::viewport::ViewportPool;
 
 /// Đổi một kênh sRGB sang tuyến tính.
 fn srgb_to_linear(c: f32) -> f32 {
@@ -265,7 +265,7 @@ pub(crate) struct Gpu {
     text: TextRenderer,
     viewports: ViewportPool,
     /// Đo thời gian GPU (chỉ benchmark); `None` nếu device không hỗ trợ.
-    pub(crate) timer: Option<crate::gpu_timer::GpuTimer>,
+    pub(crate) timer: Option<super::timer::GpuTimer>,
     pub(crate) acct: Accounting,
 }
 
@@ -452,7 +452,7 @@ impl Gpu {
         let rect_pipeline = create_rect_pipeline(&device, format);
         let text = TextRenderer::new(&device, format);
         let viewports = ViewportPool::new(&device, format);
-        let timer = crate::gpu_timer::GpuTimer::new(&device, &queue);
+        let timer = super::timer::GpuTimer::new(&device, &queue);
         Self {
             core: GpuCore {
                 device,
@@ -473,7 +473,7 @@ impl Gpu {
 
     /// Byte GPU đang giữ cố định: atlas glyph R8 + texture viewport.
     fn gpu_bytes_held(&self) -> u64 {
-        crate::text_render::ATLAS_BYTES + self.viewports.bytes()
+        super::text_render::ATLAS_BYTES + self.viewports.bytes()
     }
 
     /// Byte instance còn có thể thêm vào lớp hiện tại (xem `Accounting::headroom`); tính lại mỗi lần gọi

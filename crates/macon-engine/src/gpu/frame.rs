@@ -1,8 +1,8 @@
 //! Kết quả của MỘT khung vẽ, thống nhất cho đường cửa sổ và đường offscreen. Chỉ chứa phép ánh xạ
 //! thuần (không gọi GPU) để test trực tiếp; nơi vẽ ở `render.rs` và `offscreen.rs`.
 
+use super::surface::recovery_after;
 use crate::error::Error;
-use crate::render::recovery_after;
 
 /// Vì sao khung cần được vẽ lại.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,7 +94,7 @@ pub(crate) fn offscreen_result(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::MAX_FRAME_RETRIES;
+    use crate::gpu::surface::MAX_FRAME_RETRIES;
     use wgpu::CurrentSurfaceTexture as T;
 
     #[test]
