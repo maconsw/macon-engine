@@ -86,8 +86,8 @@ jobs:
             echo "- test qua: $passed (gồm $cap bỏ qua CÓ CHỦ ĐÍCH do thiếu khả năng adapter) => test bắt buộc đã chạy thật: $((passed - cap))"
             echo "- SKIPPED (thiếu adapter/font, không hợp lệ): $skipped; HANG: $hang; lần chọn llvmpipe (phần mềm): $sw"
             echo '```'
-            grep -E 'SKIPPED-CAPABILITY:' gpu-test.log | sed 's/.*SKIPPED-CAPABILITY/SKIPPED-CAPABILITY/' | sort | uniq -c
-            grep -E '(^| )(adapter|MEASURED)' gpu-test.log | sed 's/^.*\.\.\. //' | sort | uniq -c
+            { grep -E 'SKIPPED-CAPABILITY:' gpu-test.log || true; } | sed 's/.*SKIPPED-CAPABILITY/SKIPPED-CAPABILITY/' | sort | uniq -c
+            { grep -E '(^| )(adapter|MEASURED)' gpu-test.log || true; } | sed 's/^.*\.\.\. //' | sort | uniq -c
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
           [ "$passed" -gt 0 ] || { echo "::error::0 test GPU chạy"; exit 1; }
