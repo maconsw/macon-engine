@@ -104,3 +104,37 @@ fn hostile_font_sizes_do_not_panic_or_hang() {
         );
     }
 }
+
+#[test]
+fn huge_text_origin_does_not_overflow() {
+    use macon_engine::display_list::TextPrimitive;
+    use macon_engine::geometry::Point;
+    use macon_engine::text::{TextStyle, TextSystem};
+    let Some(mut r) = renderer() else { return };
+    let Ok(mut text) = TextSystem::new() else {
+        eprintln!("SKIPPED: no fonts");
+        return;
+    };
+    for origin in [3.0e9_f32, -3.0e9, f32::INFINITY, f32::NAN, 1.0e30] {
+        let mut list = DisplayList::new();
+        list.push_text(TextPrimitive::new(
+            Point::new(origin, origin),
+            "Hello",
+            Color::WHITE,
+            TextStyle::new(16.0),
+        ));
+        let image = r
+            .render(
+                &list,
+                Size::new(64.0, 32.0),
+                1.0,
+                Color::BLACK,
+                Some(&mut text),
+            )
+            .unwrap_or_else(|e| panic!("origin {origin}: {e}"));
+        assert!(
+            image.rgba.chunks(4).all(|p| p[..3] == [0, 0, 0]),
+            "origin {origin}: chữ ngoài vùng không được hiện"
+        );
+    }
+}

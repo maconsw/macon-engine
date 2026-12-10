@@ -74,6 +74,9 @@ struct Slot {
     top: i32,
 }
 
+/// Giới hạn |toạ độ| pixel của gốc chữ (nhỏ hơn nhiều `i32::MAX`, chừa chỗ cho vị trí glyph).
+const COORD_LIMIT: f32 = 1.0e9;
+
 /// Số mục tối đa của cache glyph trước khi bị xoá ở đầu khung kế tiếp.
 const MAX_CACHE_ENTRIES: usize = 4096;
 
@@ -169,8 +172,13 @@ impl TextRenderer {
         viewport: (u32, u32),
         out: &mut Vec<u8>,
     ) -> u32 {
-        let origin_x = (text.origin.x * scale).round() as i32;
-        let origin_y = (text.origin.y * scale).round() as i32;
+        let (x, y) = (text.origin.x * scale, text.origin.y * scale);
+        if !x.is_finite() || !y.is_finite() {
+            return 0;
+        }
+        // Chặn để cộng với vị trí glyph không tràn i32; chữ ở xa thế này nằm ngoài khung dù sao.
+        let origin_x = x.round().clamp(-COORD_LIMIT, COORD_LIMIT) as i32;
+        let origin_y = y.round().clamp(-COORD_LIMIT, COORD_LIMIT) as i32;
         let color = linear_rgba(text.color);
         let atlas = ATLAS_SIZE as f32;
         let mut count = 0;
