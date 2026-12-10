@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use cosmic_text::CacheKey;
 
 use crate::display_list::TextPrimitive;
-use crate::render::{FLOATS_PER_QUAD, linear_rgba, write_floats};
+use crate::render::{BYTES_PER_QUAD, FLOATS_PER_QUAD, linear_rgba, write_floats};
 use crate::text::Raster;
 use crate::text::TextSystem;
 
@@ -75,6 +75,14 @@ struct Slot {
     height: u32,
     left: i32,
     top: i32,
+}
+
+/// Kết quả của `queue_text`.
+pub(crate) struct Queued {
+    /// Số instance glyph đã ghi.
+    pub(crate) glyphs: u32,
+    /// Số glyph/ký tự bỏ vì ngân sách instance (đã cộng vào `glyphs_dropped`).
+    pub(crate) over_budget: u64,
 }
 
 /// Giới hạn |toạ độ| pixel của gốc chữ (nhỏ hơn nhiều `i32::MAX`, chừa chỗ cho vị trí glyph).
@@ -174,10 +182,6 @@ impl TextRenderer {
         self.glyphs_unsupported = unsupported;
     }
 
-    pub(crate) fn add_dropped(&mut self, count: u64) {
-        self.glyphs_dropped += count;
-    }
-
     pub(crate) fn cache_entries(&self) -> usize {
         self.slots.len()
     }
@@ -200,7 +204,10 @@ impl TextRenderer {
         self.atlas_full
     }
 
-    /// Dàn `text`, nạp glyph còn thiếu vào atlas, ghi instance vào `out`. Trả về số glyph.
+    /// Dàn `text`, nạp glyph còn thiếu vào atlas, ghi instance vào `out`. `max_bytes`: số byte
+    /// instance tối đa còn được ghi (ngân sách): chữ dài hơn bị cắt TRƯỚC khi dàn/cấp phát, không
+    /// phải sau.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn queue_text(
         &mut self,
         queue: &wgpu::Queue,
@@ -209,17 +216,22 @@ impl TextRenderer {
         scale: f32,
         viewport: (u32, u32),
         out: &mut Vec<u8>,
-    ) -> u32 {
+        max_bytes: u64,
+    ) -> Queued {
+        let none = Queued {
+            glyphs: 0,
+            over_budget: 0,
+        };
         // Cache đã đầy trong khung này: mọi glyph mới đằng nào cũng bị bỏ, nên khỏi dàn chữ (đắt:
         // ~0,16–0,34 ms/primitive ở release) mà đếm cả primitive là bị bỏ.
         if self.slots.len() >= MAX_CACHE_ENTRIES {
             self.atlas_full = true;
             self.texts_skipped += 1;
-            return 0;
+            return none;
         }
         let (x, y) = (text.origin.x * scale, text.origin.y * scale);
         if !x.is_finite() || !y.is_finite() {
-            return 0;
+            return none;
         }
         // Chặn để cộng với vị trí glyph không tràn i32; chữ ở xa thế này nằm ngoài khung dù sao.
         let origin_x = x.round().clamp(-COORD_LIMIT, COORD_LIMIT) as i32;
@@ -227,7 +239,23 @@ impl TextRenderer {
         let color = linear_rgba(text.color);
         let atlas = ATLAS_SIZE as f32;
         let mut count = 0;
-        for glyph in system.layout(&text.text, &text.style, scale) {
+        // Ngân sách: mỗi glyph tối đa một instance, nên không cần dàn nhiều ký tự hơn số instance còn
+        // được ghi. Cắt chuỗi ở ranh giới ký tự trước khi dàn (dàn chuỗi 1e6 ký tự tốn hàng trăm MB).
+        let allowed = usize::try_from(max_bytes / BYTES_PER_QUAD as u64).unwrap_or(usize::MAX);
+        let mut over_budget = 0_u64;
+        let source = match text.text.char_indices().nth(allowed) {
+            Some((cut, _)) => {
+                over_budget += text.text[cut..].chars().count() as u64;
+                &text.text[..cut]
+            }
+            None => text.text.as_str(),
+        };
+        let start = out.len();
+        for glyph in system.layout(source, &text.style, scale) {
+            if (out.len() - start + BYTES_PER_QUAD) as u64 > max_bytes {
+                over_budget += 1;
+                continue;
+            }
             let Some(slot) = self.slot(queue, system, glyph.key) else {
                 continue;
             };
@@ -252,7 +280,11 @@ impl TextRenderer {
             write_floats(&quad, out);
             count += 1;
         }
-        count
+        self.glyphs_dropped += over_budget;
+        Queued {
+            glyphs: count,
+            over_budget,
+        }
     }
 
     fn slot(
