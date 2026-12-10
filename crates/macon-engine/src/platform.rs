@@ -8,6 +8,7 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
 
+use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::{Color, Size};
 use crate::render::Renderer;
@@ -49,6 +50,7 @@ pub struct Context {
     redraw: bool,
     exit: bool,
     clear: Option<Color>,
+    list: Option<DisplayList>,
 }
 
 impl Context {
@@ -60,6 +62,12 @@ impl Context {
     /// Thoát vòng lặp.
     pub fn exit(&mut self) {
         self.exit = true;
+    }
+
+    /// Đặt display list cho khung hiện tại (vẽ trên màu xoá, mặc định đen); chỉ có tác dụng trong
+    /// `RedrawRequested`.
+    pub fn draw(&mut self, list: DisplayList) {
+        self.list = Some(list);
     }
 
     /// Xoá khung hiện tại bằng `color` rồi present; chỉ có tác dụng khi gọi trong `RedrawRequested`.
@@ -127,9 +135,14 @@ impl<A: App> Runner<A> {
         let Some(gfx) = self.state.as_mut() else {
             return;
         };
-        if let Some(color) = ctx.clear {
+        if ctx.clear.is_some() || ctx.list.is_some() {
             let physical = gfx.window.inner_size();
-            gfx.renderer.clear(color, (physical.width, physical.height));
+            gfx.renderer.render(
+                ctx.clear.unwrap_or(Color::BLACK),
+                &ctx.list.unwrap_or_default(),
+                gfx.window.scale_factor() as f32,
+                (physical.width, physical.height),
+            );
         }
         if ctx.redraw {
             gfx.window.request_redraw();
