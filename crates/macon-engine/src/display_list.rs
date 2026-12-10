@@ -1,0 +1,248 @@
+//! Display list: dữ liệu thuần mô tả những gì cần vẽ, theo đơn vị logic (dp).
+//!
+//! Không phụ thuộc `wgpu`/`winit`; renderer đổi sang pixel vật lý khi vẽ.
+
+use crate::geometry::{Color, Point, Rect};
+use crate::text::TextStyle;
+
+/// Viền hình chữ nhật, nằm bên trong cạnh của `rect`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Border {
+    /// Độ dày (dp).
+    pub width: f32,
+    /// Màu viền.
+    pub color: Color,
+}
+
+/// Hình chữ nhật tô màu, tuỳ chọn bo góc và viền.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RectPrimitive {
+    /// Vùng vẽ (dp).
+    pub rect: Rect,
+    /// Màu nền.
+    pub fill: Color,
+    /// Bán kính bo góc (dp).
+    pub corner_radius: f32,
+    /// Viền, nếu có.
+    pub border: Option<Border>,
+}
+
+impl RectPrimitive {
+    /// Hình chữ nhật tô đặc, không bo góc, không viền.
+    pub const fn new(rect: Rect, fill: Color) -> Self {
+        Self {
+            rect,
+            fill,
+            corner_radius: 0.0,
+            border: None,
+        }
+    }
+
+    /// Đặt bán kính bo góc (dp).
+    #[must_use]
+    pub const fn rounded(mut self, corner_radius: f32) -> Self {
+        self.corner_radius = corner_radius;
+        self
+    }
+
+    /// Đặt viền.
+    #[must_use]
+    pub const fn bordered(mut self, width: f32, color: Color) -> Self {
+        self.border = Some(Border { width, color });
+        self
+    }
+
+    /// Nửa cạnh ngắn của hình; giới hạn trên cho bán kính và độ dày viền.
+    fn half_short_side(&self) -> f32 {
+        (self.rect.size.width.min(self.rect.size.height) / 2.0).max(0.0)
+    }
+
+    /// Bán kính bo góc sau khi giới hạn vào `[0, min(w, h) / 2]` (NaN thành 0).
+    pub fn effective_corner_radius(&self) -> f32 {
+        self.corner_radius.max(0.0).min(self.half_short_side())
+    }
+
+    /// Độ dày viền sau khi giới hạn vào `[0, min(w, h) / 2]`; 0 nếu không có viền.
+    pub fn effective_border_width(&self) -> f32 {
+        self.border
+            .map_or(0.0, |b| b.width.max(0.0).min(self.half_short_side()))
+    }
+}
+
+/// Đoạn chữ.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextPrimitive {
+    /// Góc trên-trái hộp chữ (dp).
+    pub origin: Point,
+    /// Nội dung (Unicode; NFC hay NFD đều được).
+    pub text: String,
+    /// Màu chữ.
+    pub color: Color,
+    /// Kiểu chữ.
+    pub style: TextStyle,
+}
+
+impl TextPrimitive {
+    /// Đoạn chữ tại `origin`.
+    pub fn new(origin: Point, text: impl Into<String>, color: Color, style: TextStyle) -> Self {
+        Self {
+            origin,
+            text: text.into(),
+            color,
+            style,
+        }
+    }
+}
+
+/// Viewport nhúng: một display list vẽ vào texture riêng rồi ghép vào UI tại `rect`.
+///
+/// Giới hạn: viewport lồng trong viewport bị bỏ qua; chỉ cắt theo `rect` (không bo góc); nội dung
+/// được vẽ lại mỗi khung; chuyển sự kiện chuột/phím vào nội dung do lớp UI làm.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ViewportPrimitive {
+    /// Vùng trong UI (dp).
+    pub rect: Rect,
+    /// Màu nền của viewport (xoá trước khi vẽ nội dung).
+    pub background: Color,
+    /// Nội dung, toạ độ cục bộ dp: gốc ở góc trên-trái viewport, kích thước bằng `rect.size`.
+    pub content: Box<DisplayList>,
+}
+
+impl ViewportPrimitive {
+    /// Viewport tại `rect` với nội dung `content`.
+    pub fn new(rect: Rect, background: Color, content: DisplayList) -> Self {
+        Self {
+            rect,
+            background,
+            content: Box::new(content),
+        }
+    }
+}
+
+/// Một lệnh vẽ.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Primitive {
+    /// Hình chữ nhật.
+    Rect(RectPrimitive),
+    /// Đoạn chữ.
+    Text(TextPrimitive),
+    /// Viewport nhúng.
+    Viewport(ViewportPrimitive),
+}
+
+/// Danh sách lệnh vẽ theo thứ tự từ dưới lên trên.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DisplayList {
+    primitives: Vec<Primitive>,
+}
+
+impl DisplayList {
+    /// Danh sách rỗng.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Thêm một lệnh vẽ lên trên cùng.
+    pub fn push(&mut self, primitive: Primitive) {
+        self.primitives.push(primitive);
+    }
+
+    /// Thêm một hình chữ nhật lên trên cùng.
+    pub fn push_rect(&mut self, rect: RectPrimitive) {
+        self.push(Primitive::Rect(rect));
+    }
+
+    /// Thêm một đoạn chữ lên trên cùng.
+    pub fn push_text(&mut self, text: TextPrimitive) {
+        self.push(Primitive::Text(text));
+    }
+
+    /// Thêm một viewport lên trên cùng.
+    pub fn push_viewport(&mut self, viewport: ViewportPrimitive) {
+        self.push(Primitive::Viewport(viewport));
+    }
+
+    /// Duyệt các lệnh theo thứ tự vẽ.
+    pub fn iter(&self) -> impl Iterator<Item = &Primitive> {
+        self.primitives.iter()
+    }
+
+    /// Số lệnh.
+    pub fn len(&self) -> usize {
+        self.primitives.len()
+    }
+
+    /// Không có lệnh nào.
+    pub fn is_empty(&self) -> bool {
+        self.primitives.is_empty()
+    }
+
+    /// Xoá hết lệnh.
+    pub fn clear(&mut self) {
+        self.primitives.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geometry::{Point, Size};
+
+    fn rect(w: f32, h: f32) -> Rect {
+        Rect::new(Point::new(0.0, 0.0), Size::new(w, h))
+    }
+
+    #[test]
+    fn keeps_draw_order() {
+        let mut list = DisplayList::new();
+        assert!(list.is_empty());
+        list.push_rect(RectPrimitive::new(rect(10.0, 10.0), Color::BLACK));
+        list.push_rect(RectPrimitive::new(rect(20.0, 20.0), Color::WHITE));
+        let fills: Vec<Color> = list
+            .iter()
+            .map(|p| match p {
+                Primitive::Rect(r) => r.fill,
+                Primitive::Text(t) => t.color,
+                Primitive::Viewport(v) => v.background,
+            })
+            .collect();
+        assert_eq!(fills, [Color::BLACK, Color::WHITE]);
+        assert_eq!(list.len(), 2);
+        list.clear();
+        assert!(list.is_empty());
+    }
+
+    #[test]
+    fn corner_radius_is_clamped_to_half_short_side() {
+        let r = RectPrimitive::new(rect(100.0, 20.0), Color::BLACK).rounded(50.0);
+        assert_eq!(r.effective_corner_radius(), 10.0);
+        let r = RectPrimitive::new(rect(100.0, 20.0), Color::BLACK).rounded(4.0);
+        assert_eq!(r.effective_corner_radius(), 4.0);
+    }
+
+    #[test]
+    fn negative_or_nan_values_become_zero() {
+        let r = RectPrimitive::new(rect(100.0, 20.0), Color::BLACK)
+            .rounded(-3.0)
+            .bordered(f32::NAN, Color::WHITE);
+        assert_eq!(r.effective_corner_radius(), 0.0);
+        assert_eq!(r.effective_border_width(), 0.0);
+    }
+
+    #[test]
+    fn border_width_is_clamped_and_absent_is_zero() {
+        let plain = RectPrimitive::new(rect(40.0, 40.0), Color::BLACK);
+        assert_eq!(plain.effective_border_width(), 0.0);
+        let thick = plain.bordered(99.0, Color::WHITE);
+        assert_eq!(thick.effective_border_width(), 20.0);
+    }
+
+    #[test]
+    fn empty_rect_has_zero_limits() {
+        let r = RectPrimitive::new(rect(0.0, 30.0), Color::BLACK)
+            .rounded(5.0)
+            .bordered(2.0, Color::WHITE);
+        assert_eq!(r.effective_corner_radius(), 0.0);
+        assert_eq!(r.effective_border_width(), 0.0);
+    }
+}

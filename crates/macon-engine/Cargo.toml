@@ -10,6 +10,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+cosmic-text = "0.19"
+png = "0.18.1"
 pollster = "1.0.3"
 wgpu = "31.0.1"
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland"] }

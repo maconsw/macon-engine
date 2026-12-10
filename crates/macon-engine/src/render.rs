@@ -2,10 +2,16 @@
 
 use std::sync::Arc;
 
+use wgpu::util::DeviceExt;
 use winit::window::Window;
 
+use crate::display_list::{DisplayList, Primitive, RectPrimitive};
 use crate::error::Error;
 use crate::geometry::Color;
+use crate::geometry::Rect;
+use crate::text::TextSystem;
+use crate::text_render::TextRenderer;
+use crate::viewport::ViewportPool;
 
 /// Đổi một kênh sRGB sang tuyến tính.
 fn srgb_to_linear(c: f32) -> f32 {
@@ -14,6 +20,121 @@ fn srgb_to_linear(c: f32) -> f32 {
     } else {
         ((c + 0.055) / 1.055).powf(2.4)
     }
+}
+
+/// Số f32 mỗi instance (hình hoặc glyph): 4 vec4.
+pub(crate) const FLOATS_PER_QUAD: usize = 16;
+const BYTES_PER_QUAD: usize = FLOATS_PER_QUAD * 4;
+
+pub(crate) fn linear_rgba(color: Color) -> [f32; 4] {
+    [
+        srgb_to_linear(color.r),
+        srgb_to_linear(color.g),
+        srgb_to_linear(color.b),
+        color.a,
+    ]
+}
+
+/// Dữ liệu instance của một hình, đã đổi dp -> pixel vật lý (chỗ đổi đơn vị duy nhất của hình).
+/// `params` = [bán kính, độ dày viền, rộng viewport, cao viewport]; viewport nằm trong instance
+/// để pipeline không cần bind group.
+fn rect_instance(rect: &RectPrimitive, scale: f32, viewport: (u32, u32)) -> [f32; FLOATS_PER_QUAD] {
+    let border_color = rect.border.map_or(rect.fill, |b| b.color);
+    let [fr, fg, fb, fa] = linear_rgba(rect.fill);
+    let [br, bg, bb, ba] = linear_rgba(border_color);
+    [
+        rect.rect.origin.x * scale,
+        rect.rect.origin.y * scale,
+        rect.rect.size.width.max(0.0) * scale,
+        rect.rect.size.height.max(0.0) * scale,
+        fr,
+        fg,
+        fb,
+        fa,
+        br,
+        bg,
+        bb,
+        ba,
+        rect.effective_corner_radius() * scale,
+        rect.effective_border_width() * scale,
+        viewport.0 as f32,
+        viewport.1 as f32,
+    ]
+}
+
+/// Ghi các f32 vào `out` dạng little-endian.
+pub(crate) fn write_floats(values: &[f32], out: &mut Vec<u8>) {
+    for value in values {
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BatchKind {
+    Rect,
+    Glyph,
+    /// Mỗi viewport là một lượt riêng (texture riêng), không gộp.
+    Viewport,
+}
+
+/// Một lượt vẽ liên tiếp cùng loại: `count` instance bắt đầu từ `first` trong buffer của loại đó.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Batch {
+    kind: BatchKind,
+    first: u32,
+    count: u32,
+}
+
+/// Gộp các lệnh liên tiếp cùng loại thành lượt vẽ, giữ đúng thứ tự xếp lớp của display list.
+#[derive(Debug, Default)]
+struct BatchPlan {
+    batches: Vec<Batch>,
+    rects: u32,
+    glyphs: u32,
+    viewports: u32,
+}
+
+impl BatchPlan {
+    fn push(&mut self, kind: BatchKind, count: u32) {
+        if count == 0 {
+            return;
+        }
+        let total = match kind {
+            BatchKind::Rect => &mut self.rects,
+            BatchKind::Glyph => &mut self.glyphs,
+            BatchKind::Viewport => &mut self.viewports,
+        };
+        let first = *total;
+        *total += count;
+        match self.batches.last_mut() {
+            Some(last) if last.kind == kind && kind != BatchKind::Viewport => last.count += count,
+            _ => self.batches.push(Batch { kind, first, count }),
+        }
+    }
+}
+
+/// Kích thước pixel vật lý của vùng `size` dp ở `scale_factor`: làm tròn lên, không âm.
+pub(crate) fn physical_size(size: crate::geometry::Size, scale_factor: f32) -> (u32, u32) {
+    let to_pixels = |dp: f32| (dp * scale_factor).max(0.0).ceil() as u32;
+    (to_pixels(size.width), to_pixels(size.height))
+}
+
+/// Vị trí (pixel vật lý, làm tròn) và kích thước texture của một viewport; `None` nếu viewport
+/// rỗng hoặc lớn hơn giới hạn texture của GPU (khi đó bỏ qua, không vẽ).
+fn viewport_placement(
+    rect: &Rect,
+    scale: f32,
+    max_dimension: u32,
+) -> Option<((i32, i32), (u32, u32))> {
+    let size = physical_size(rect.size, scale);
+    if !is_drawable(size) || size.0 > max_dimension || size.1 > max_dimension {
+        return None;
+    }
+    let origin = (
+        (rect.origin.x * scale).round() as i32,
+        (rect.origin.y * scale).round() as i32,
+    );
+    Some((origin, size))
 }
 
 /// Màu xoá dạng tuyến tính (alpha giữ nguyên) cho bề mặt định dạng sRGB.
@@ -54,11 +175,84 @@ fn is_drawable((width, height): (u32, u32)) -> bool {
     width > 0 && height > 0
 }
 
+/// Có cần cấu hình lại bề mặt để vẽ ở kích thước `target` không: chỉ khi `target` vẽ được và khác
+/// kích thước đã cấu hình. Chuỗi minimized (0x0) rồi khôi phục không cấu hình thừa, và bề mặt
+/// chưa từng cấu hình (tạo lúc minimized) luôn được cấu hình trước khi lấy texture.
+fn needs_configure(configured: Option<(u32, u32)>, target: (u32, u32)) -> bool {
+    is_drawable(target) && configured != Some(target)
+}
+
+/// Vẽ lại khi atlas đầy chỉ một lần; lần thứ hai liên tiếp vẫn đầy thì dừng (tránh vòng lặp vô tận).
+fn should_retry(previous_overflowed: bool, overflowed: bool) -> bool {
+    overflowed && !previous_overflowed
+}
+
+/// Thiết bị GPU + pipeline vẽ; dùng chung cho bề mặt cửa sổ và vẽ offscreen.
+pub(crate) struct Gpu {
+    pub(crate) device: wgpu::Device,
+    pub(crate) queue: wgpu::Queue,
+    rect_pipeline: wgpu::RenderPipeline,
+    text: TextRenderer,
+    viewports: ViewportPool,
+}
+
 pub(crate) struct Renderer {
     surface: wgpu::Surface<'static>,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
+    /// Kích thước bề mặt đã cấu hình; `None` nếu chưa từng cấu hình (vd. tạo lúc đang minimized).
+    configured: Option<(u32, u32)>,
+    /// Khung trước đã vẽ lại vì atlas đầy mà vẫn đầy: cảnh quá lớn, ngừng thử lại.
+    last_frame_overflowed: bool,
+    gpu: Gpu,
+}
+
+fn create_rect_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("rect"),
+        source: wgpu::ShaderSource::Wgsl(include_str!("rect.wgsl").into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("rect"),
+        ..Default::default()
+    });
+    let attributes = wgpu::vertex_attr_array![
+        0 => Float32x4,
+        1 => Float32x4,
+        2 => Float32x4,
+        3 => Float32x4,
+    ];
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("rect"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: BYTES_PER_QUAD as wgpu::BufferAddress,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &attributes,
+            })],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 impl Renderer {
@@ -99,56 +293,203 @@ impl Renderer {
             view_formats: vec![],
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
-        let renderer = Self {
+        let mut renderer = Self {
             surface,
-            device,
-            queue,
             config,
+            configured: None,
+            last_frame_overflowed: false,
+            gpu: Gpu::new(device, queue, format),
         };
-        if size.width > 0 && size.height > 0 {
-            renderer
-                .surface
-                .configure(&renderer.device, &renderer.config);
-        }
+        renderer.resize(size.width, size.height);
         Ok(renderer)
     }
 
-    /// Kích thước vật lý; 0 (minimized) thì bỏ qua cấu hình, `draw` sẽ không vẽ.
+    /// Cấu hình bề mặt theo kích thước vật lý mới; 0 (minimized) hoặc không đổi thì bỏ qua.
     pub(crate) fn resize(&mut self, width: u32, height: u32) {
-        if !is_drawable((width, height)) {
+        let target = (width, height);
+        if !needs_configure(self.configured, target) {
             return;
         }
         self.config.width = width;
         self.config.height = height;
-        self.surface.configure(&self.device, &self.config);
+        self.surface.configure(&self.gpu.device, &self.config);
+        self.configured = Some(target);
     }
 
-    /// Xoá bề mặt bằng `color` rồi present. Bề mặt mất/lỗi thời thì cấu hình lại và bỏ khung này.
-    pub(crate) fn clear(&mut self, color: Color, physical: (u32, u32)) {
+    /// Xoá bề mặt bằng `color`, vẽ `list` (dp, nhân `scale` ra pixel vật lý) rồi present. Bề mặt
+    /// mất/lỗi thời thì cấu hình lại và bỏ khung này. Trả về `true` nếu cần vẽ lại khung nữa
+    /// (atlas glyph hết chỗ giữa khung nên khung thiếu glyph; khung sau xoá atlas và dựng lại). Chỉ
+    /// thử lại một lần liên tiếp: cảnh lớn hơn cả atlas thì thiếu glyph chứ không vẽ lặp mãi.
+    pub(crate) fn render(
+        &mut self,
+        color: Color,
+        list: &DisplayList,
+        text_system: &mut TextSystem,
+        scale: f32,
+        physical: (u32, u32),
+    ) -> bool {
         if !is_drawable(physical) {
-            return;
+            return false;
         }
+        // Bề mặt có thể chưa từng được cấu hình hoặc lệch kích thước (vd. sự kiện resize đến muộn).
+        self.resize(physical.0, physical.1);
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             other => {
                 if frame_status(&other) == FrameStatus::Reconfigure {
-                    self.surface.configure(&self.device, &self.config);
+                    self.surface.configure(&self.gpu.device, &self.config);
                 }
-                return;
+                return false;
             }
         };
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+        let overflowed = self
+            .gpu
+            .draw(&view, color, list, Some(text_system), scale, physical);
+        self.gpu.queue.present(frame);
+        let retry = should_retry(self.last_frame_overflowed, overflowed);
+        self.last_frame_overflowed = overflowed;
+        retry
+    }
+}
+
+impl Gpu {
+    pub(crate) fn new(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        format: wgpu::TextureFormat,
+    ) -> Self {
+        let rect_pipeline = create_rect_pipeline(&device, format);
+        let text = TextRenderer::new(&device, format);
+        let viewports = ViewportPool::new(&device, format);
+        Self {
+            device,
+            queue,
+            rect_pipeline,
+            text,
+            viewports,
+        }
+    }
+
+    /// Xoá `target` bằng `color` rồi vẽ `list` (dp, nhân `scale` ra pixel vật lý `physical`) và
+    /// submit. Trả về `true` nếu atlas glyph hết chỗ trong khung này (khung thiếu glyph, cần vẽ lại).
+    pub(crate) fn draw(
+        &mut self,
+        target: &wgpu::TextureView,
+        color: Color,
+        list: &DisplayList,
+        text_system: Option<&mut TextSystem>,
+        scale: f32,
+        physical: (u32, u32),
+    ) -> bool {
+        self.text.reset_if_overflowed();
+        self.draw_layer(target, color, list, text_system, scale, physical, true);
+        self.viewports.end_frame();
+        self.text.overflowed()
+    }
+
+    /// Vẽ một lớp (khung chính hoặc nội dung một viewport) và submit. Viewport được vẽ vào texture
+    /// riêng và submit trước, nên khi lệnh của lớp này chạy thì texture đã sẵn sàng. Atlas glyph
+    /// chỉ được xoá ở đầu khung (`draw`), không ở giữa, để glyph đã xếp trong khung không bị mất.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_layer(
+        &mut self,
+        target: &wgpu::TextureView,
+        color: Color,
+        list: &DisplayList,
+        mut text_system: Option<&mut TextSystem>,
+        scale: f32,
+        physical: (u32, u32),
+        allow_viewports: bool,
+    ) {
+        let mut rect_bytes = Vec::new();
+        let mut glyph_bytes = Vec::new();
+        let mut blit_bytes = Vec::new();
+        let mut viewport_slots = Vec::new();
+        let mut plan = BatchPlan::default();
+        for primitive in list.iter() {
+            match primitive {
+                Primitive::Rect(rect) => {
+                    write_floats(&rect_instance(rect, scale, physical), &mut rect_bytes);
+                    plan.push(BatchKind::Rect, 1);
+                }
+                Primitive::Text(text) => {
+                    // Gọi `draw` với `None` chỉ hợp lệ khi list không có chữ (người gọi đã kiểm).
+                    if let Some(system) = text_system.as_deref_mut() {
+                        let glyphs = self.text.queue_text(
+                            &self.queue,
+                            system,
+                            text,
+                            scale,
+                            physical,
+                            &mut glyph_bytes,
+                        );
+                        plan.push(BatchKind::Glyph, glyphs);
+                    }
+                }
+                Primitive::Viewport(viewport) => {
+                    if !allow_viewports {
+                        continue;
+                    }
+                    let Some((dst, size)) = viewport_placement(
+                        &viewport.rect,
+                        scale,
+                        self.device.limits().max_texture_dimension_2d,
+                    ) else {
+                        continue;
+                    };
+                    let slot = self.viewports.acquire(&self.device, size);
+                    let view = self.viewports.view(slot);
+                    self.draw_layer(
+                        &view,
+                        viewport.background,
+                        &viewport.content,
+                        text_system.as_deref_mut(),
+                        scale,
+                        size,
+                        false,
+                    );
+                    write_floats(
+                        &[
+                            dst.0 as f32,
+                            dst.1 as f32,
+                            size.0 as f32,
+                            size.1 as f32,
+                            0.0,
+                            0.0,
+                            1.0,
+                            1.0,
+                            1.0,
+                            1.0,
+                            1.0,
+                            1.0,
+                            physical.0 as f32,
+                            physical.1 as f32,
+                            0.0,
+                            0.0,
+                        ],
+                        &mut blit_bytes,
+                    );
+                    viewport_slots.push(slot);
+                    plan.push(BatchKind::Viewport, 1);
+                }
+            }
+        }
+        let rect_buffer = self.instance_buffer("rect instances", &rect_bytes);
+        let glyph_buffer = self.instance_buffer("glyph instances", &glyph_bytes);
+        let blit_buffer = self.instance_buffer("viewport instances", &blit_bytes);
+
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         {
-            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("clear"),
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("frame"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view: target,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -158,15 +499,186 @@ impl Renderer {
                 })],
                 ..Default::default()
             });
+            let mut next_viewport = 0;
+            for batch in &plan.batches {
+                let range = batch.first..batch.first + batch.count;
+                match (batch.kind, &rect_buffer, &glyph_buffer) {
+                    (BatchKind::Viewport, _, _) => {
+                        let slot = viewport_slots[next_viewport];
+                        next_viewport += 1;
+                        if let Some(buffer) = &blit_buffer {
+                            pass.set_pipeline(&self.viewports.pipeline);
+                            pass.set_bind_group(0, self.viewports.bind_group(slot), &[]);
+                            pass.set_vertex_buffer(0, buffer.slice(..));
+                            pass.draw(0..6, range);
+                        }
+                    }
+                    (BatchKind::Rect, Some(buffer), _) => {
+                        pass.set_pipeline(&self.rect_pipeline);
+                        pass.set_vertex_buffer(0, buffer.slice(..));
+                        pass.draw(0..6, range);
+                    }
+                    (BatchKind::Glyph, _, Some(buffer)) => {
+                        pass.set_pipeline(&self.text.pipeline);
+                        pass.set_bind_group(0, &self.text.bind_group, &[]);
+                        pass.set_vertex_buffer(0, buffer.slice(..));
+                        pass.draw(0..6, range);
+                    }
+                    _ => {}
+                }
+            }
         }
         self.queue.submit([encoder.finish()]);
-        self.queue.present(frame);
+    }
+
+    fn instance_buffer(&self, label: &str, bytes: &[u8]) -> Option<wgpu::Buffer> {
+        (!bytes.is_empty()).then(|| {
+            self.device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents: bytes,
+                    usage: wgpu::BufferUsages::VERTEX,
+                })
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rect_instance_converts_dp_to_physical_once() {
+        use crate::geometry::{Point, Rect, Size};
+        let prim = RectPrimitive::new(
+            Rect::new(Point::new(10.0, 20.0), Size::new(100.0, 40.0)),
+            Color::WHITE,
+        )
+        .rounded(8.0)
+        .bordered(2.0, Color::BLACK);
+        let data = rect_instance(&prim, 1.5, (1200, 800));
+        assert_eq!(&data[0..4], &[15.0, 30.0, 150.0, 60.0]);
+        assert_eq!(&data[4..8], &[1.0, 1.0, 1.0, 1.0]); // fill trắng
+        assert_eq!(&data[8..12], &[0.0, 0.0, 0.0, 1.0]); // viền đen
+        assert_eq!(&data[12..16], &[12.0, 3.0, 1200.0, 800.0]);
+    }
+
+    #[test]
+    fn rect_without_border_uses_fill_as_border_color() {
+        use crate::geometry::{Point, Rect, Size};
+        let prim = RectPrimitive::new(
+            Rect::new(Point::new(0.0, 0.0), Size::new(10.0, 10.0)),
+            Color::new(0.5, 0.5, 0.5, 0.5),
+        );
+        let data = rect_instance(&prim, 1.0, (10, 10));
+        assert_eq!(&data[4..8], &data[8..12]);
+        assert_eq!(data[13], 0.0);
+    }
+
+    #[test]
+    fn batch_plan_merges_adjacent_and_keeps_layer_order() {
+        let mut plan = BatchPlan::default();
+        plan.push(BatchKind::Rect, 1);
+        plan.push(BatchKind::Rect, 1);
+        plan.push(BatchKind::Glyph, 5);
+        plan.push(BatchKind::Glyph, 0); // chữ rỗng không tạo lượt vẽ
+        plan.push(BatchKind::Rect, 1);
+        let kinds: Vec<_> = plan
+            .batches
+            .iter()
+            .map(|b| (b.kind, b.first, b.count))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (BatchKind::Rect, 0, 2),
+                (BatchKind::Glyph, 0, 5),
+                (BatchKind::Rect, 2, 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn write_floats_is_little_endian() {
+        let mut out = Vec::new();
+        write_floats(&[1.0], &mut out);
+        assert_eq!(out, 1.0_f32.to_le_bytes());
+    }
+
+    #[test]
+    fn surface_lifecycle_minimize_restore_resize() {
+        let mut configured = None;
+        let mut configures = 0;
+        // Tạo lúc minimized, khôi phục, resize trùng lặp, minimize, khôi phục cùng cỡ, đổi cỡ.
+        let sizes = [
+            (0, 0),
+            (800, 600),
+            (800, 600),
+            (0, 0),
+            (800, 600),
+            (1024, 768),
+            (0, 768),
+            (1024, 768),
+        ];
+        for target in sizes {
+            if needs_configure(configured, target) {
+                configured = Some(target);
+                configures += 1;
+            }
+        }
+        assert_eq!(configured, Some((1024, 768)));
+        assert_eq!(configures, 2); // chỉ 800x600 và 1024x768
+    }
+
+    #[test]
+    fn viewport_placement_rounds_origin_and_ceils_size() {
+        use crate::geometry::{Point, Size};
+        let rect = Rect::new(Point::new(10.4, 20.5), Size::new(100.0, 50.0));
+        assert_eq!(
+            viewport_placement(&rect, 1.25, 4096),
+            Some(((13, 26), (125, 63)))
+        );
+    }
+
+    #[test]
+    fn viewport_placement_rejects_empty_and_oversized() {
+        use crate::geometry::{Point, Size};
+        let at = |w, h| Rect::new(Point::new(0.0, 0.0), Size::new(w, h));
+        assert_eq!(viewport_placement(&at(0.0, 10.0), 1.0, 4096), None);
+        assert_eq!(viewport_placement(&at(5000.0, 10.0), 1.0, 4096), None);
+        assert!(viewport_placement(&at(4096.0, 4096.0), 1.0, 4096).is_some());
+    }
+
+    #[test]
+    fn viewports_are_never_merged_into_one_batch() {
+        let mut plan = BatchPlan::default();
+        plan.push(BatchKind::Viewport, 1);
+        plan.push(BatchKind::Viewport, 1);
+        assert_eq!(plan.batches.len(), 2);
+        assert_eq!((plan.batches[1].first, plan.batches[1].count), (1, 1));
+    }
+
+    #[test]
+    fn physical_size_rounds_up() {
+        use crate::geometry::Size;
+        assert_eq!(physical_size(Size::new(100.0, 50.0), 1.25), (125, 63));
+        assert_eq!(physical_size(Size::new(10.0, 10.0), 1.0), (10, 10));
+        assert_eq!(physical_size(Size::new(-5.0, 0.0), 2.0), (0, 0));
+    }
+
+    #[test]
+    fn overflow_retries_once_then_stops() {
+        assert!(should_retry(false, true));
+        assert!(!should_retry(true, true));
+        assert!(!should_retry(true, false));
+        assert!(!should_retry(false, false));
+    }
+
+    #[test]
+    fn never_configured_surface_is_configured_before_first_draw() {
+        assert!(needs_configure(None, (1, 1)));
+        assert!(!needs_configure(None, (0, 0)));
+    }
 
     #[test]
     fn zero_sized_surface_is_not_drawable() {
