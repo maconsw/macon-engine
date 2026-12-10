@@ -69,6 +69,7 @@ jobs:
         hardening_repro
         hardening_repro2
         qa_p5_budget
+        clip
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
