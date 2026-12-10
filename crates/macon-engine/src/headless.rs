@@ -42,7 +42,14 @@ pub struct HeadlessConfig {
     pub duration: Option<Duration>,
     /// Ép dùng adapter phần mềm (WARP/lavapipe).
     pub prefer_software: bool,
+    /// Số sự kiện tối đa phát cho app (mỗi `Resized`/`Timer`/`Woken`/`RedrawRequested` tính một).
+    /// Vượt thì `Error::Budget` thay vì chạy mãi: chặn app tự xin khung hoặc tự hẹn `0 ms` liên
+    /// tục, khi đồng hồ ảo không tiến nên `duration` không bao giờ tới.
+    pub max_events: u64,
 }
+
+/// `max_events` mặc định: đủ cho vài giờ ảo ở 60 Hz, vẫn dừng nhanh khi app lặp vô hạn.
+pub const DEFAULT_MAX_EVENTS: u64 = 1_000_000;
 
 impl HeadlessConfig {
     /// Cấu hình mặc định: tỉ lệ 1, đồng hồ thật, không giới hạn thời lượng.
@@ -53,6 +60,7 @@ impl HeadlessConfig {
             time: TimeMode::Real,
             duration: None,
             prefer_software: false,
+            max_events: DEFAULT_MAX_EVENTS,
         }
     }
 }
@@ -194,6 +202,7 @@ fn drive(
         timers: Timers::default(),
         redraw_pending: false,
         not_before: None,
+        events: 0,
     };
     let result = driver.run(&wake, end);
     proxy.close();
@@ -213,11 +222,21 @@ struct Driver<'p, A, F, P> {
     redraw_pending: bool,
     /// Khung liên tục kế tiếp không được sớm hơn mốc này.
     not_before: Option<Instant>,
+    /// Số sự kiện đã phát (so với `config.max_events`).
+    events: u64,
 }
 
 impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
     /// Phát một sự kiện cho app và áp lệnh. Trả `true` nếu app yêu cầu thoát.
     fn deliver(&mut self, event: PlatformEvent) -> Result<bool, Error> {
+        self.events += 1;
+        if self.events > self.config.max_events {
+            return Err(Error::Budget(format!(
+                "headless app received more than {} events (app requests frames or timers \
+                 without end; raise HeadlessConfig::max_events if intended)",
+                self.config.max_events
+            )));
+        }
         let is_redraw = event == PlatformEvent::RedrawRequested;
         let mut ctx = Context::new(
             &mut self.text,
@@ -284,7 +303,10 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
             }
             self.redraw_pending |= redraw;
             let frame_ready = self.not_before.is_none_or(|t| self.pacer.now() >= t);
-            if self.redraw_pending && frame_ready {
+            // Khung xin đúng lúc hết hạn vẫn vẽ; sau hạn thì dừng, kể cả khi app xin khung liên tục
+            // (nếu không, nhánh `continue` dưới đây không bao giờ tới kiểm tra hạn).
+            let past_end = end.is_some_and(|end| self.pacer.now() > end);
+            if self.redraw_pending && frame_ready && !past_end {
                 self.redraw_pending = false;
                 self.not_before = None;
                 if self.deliver(PlatformEvent::RedrawRequested)? {
@@ -525,5 +547,117 @@ mod tests {
                 .count();
             assert_eq!(n, frames, "duration {duration_ms} ms");
         }
+    }
+
+    /// Xin khung mới mỗi lần được vẽ: không bao giờ rảnh.
+    struct AlwaysRedraw;
+    impl App for AlwaysRedraw {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            if matches!(
+                event,
+                PlatformEvent::Resized { .. } | PlatformEvent::RedrawRequested
+            ) {
+                ctx.request_redraw();
+            }
+        }
+    }
+
+    /// Hẹn lại `0 ms` mỗi lần hẹn bắn.
+    struct ZeroTimer;
+    impl App for ZeroTimer {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            if matches!(
+                event,
+                PlatformEvent::Resized { .. } | PlatformEvent::Timer(_)
+            ) {
+                ctx.set_timer_after(Duration::ZERO).unwrap();
+            }
+        }
+    }
+
+    /// Chạy trên luồng riêng để một vòng lặp vô hạn thành lỗi test chứ không treo CI.
+    fn run_with_deadline(
+        config: HeadlessConfig,
+        app: impl App + Send + 'static,
+    ) -> Result<(), Error> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(run(config, app, |_| {}));
+        });
+        rx.recv_timeout(Duration::from_secs(20))
+            .expect("headless::run did not return within 20 s (livelock)")
+    }
+
+    fn font_skip(r: &Result<(), Error>) -> bool {
+        matches!(r, Err(Error::Font(_))) && std::env::var_os("MACON_REQUIRE_GPU").is_none()
+    }
+
+    #[test]
+    fn virtual_app_that_always_requests_a_frame_is_stopped_by_max_events() {
+        let config = HeadlessConfig {
+            max_events: 1_000,
+            ..virtual_config(Duration::from_secs(1))
+        };
+        let r = run_with_deadline(config, AlwaysRedraw);
+        if font_skip(&r) {
+            return;
+        }
+        assert!(matches!(r, Err(Error::Budget(_))), "{r:?}");
+    }
+
+    #[test]
+    fn virtual_zero_delay_timer_loop_is_stopped_by_max_events() {
+        let config = HeadlessConfig {
+            max_events: 1_000,
+            ..virtual_config(Duration::from_secs(1))
+        };
+        let r = run_with_deadline(config, ZeroTimer);
+        if font_skip(&r) {
+            return;
+        }
+        assert!(matches!(r, Err(Error::Budget(_))), "{r:?}");
+    }
+
+    #[test]
+    fn real_app_that_always_requests_a_frame_still_ends_at_duration() {
+        let config = HeadlessConfig {
+            time: TimeMode::Real,
+            duration: Some(Duration::from_millis(100)),
+            max_events: u64::MAX,
+            ..HeadlessConfig::new(conformance::size())
+        };
+        let started = Instant::now();
+        let r = run_with_deadline(config, AlwaysRedraw);
+        if font_skip(&r) {
+            return;
+        }
+        // Trần sự kiện tắt: chỉ `duration` mới dừng được vòng lặp.
+        r.unwrap();
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn many_timers_at_the_same_instant_all_fire_without_hitting_the_cap() {
+        struct Burst(Arc<Mutex<u32>>);
+        impl App for Burst {
+            fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+                match event {
+                    PlatformEvent::Resized { .. } => {
+                        for _ in 0..500 {
+                            ctx.set_timer_after(Duration::from_millis(10)).unwrap();
+                        }
+                    }
+                    PlatformEvent::Timer(_) => *self.0.lock().unwrap() += 1,
+                    _ => {}
+                }
+            }
+        }
+        let n = Arc::new(Mutex::new(0));
+        let r = run_with_deadline(virtual_config(Duration::from_secs(1)), Burst(n.clone()));
+        if font_skip(&r) {
+            return;
+        }
+        r.unwrap();
+        assert_eq!(*n.lock().unwrap(), 500);
     }
 }

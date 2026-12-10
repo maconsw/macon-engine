@@ -11,6 +11,9 @@ use crate::error::Error;
 /// Số hẹn giờ đang chờ tối đa; vượt thì `Error::Budget`.
 pub const MAX_TIMERS: usize = 65_536;
 
+/// Số phần tử chết tối thiểu trong heap trước khi dọn, tránh dựng lại liên tục khi heap nhỏ.
+const COMPACT_SLACK: usize = 64;
+
 /// Định danh một hẹn giờ. Không tái sử dụng trong một `Scheduler`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TimerId(u64);
@@ -53,7 +56,21 @@ impl Scheduler {
 
     /// Huỷ hẹn chưa bắn. `false` nếu id lạ, đã bắn hoặc đã huỷ.
     pub fn cancel(&mut self, id: TimerId) -> bool {
-        self.live.remove(&id.0)
+        let removed = self.live.remove(&id.0);
+        if removed {
+            self.compact_if_sparse();
+        }
+        removed
+    }
+
+    /// Hẹn đã huỷ vẫn nằm trong heap (xoá khỏi giữa heap là O(n)). Khi phần tử chết nhiều hơn gấp
+    /// đôi phần tử sống (cộng một ngưỡng nhỏ) thì dựng lại heap chỉ từ hẹn sống: chi phí O(n) được
+    /// chia đều cho ít nhất n huỷ, nên mỗi `cancel` vẫn O(1) phân bổ và heap luôn O(số hẹn sống).
+    fn compact_if_sparse(&mut self) {
+        if self.heap.len() > 2 * self.live.len() + COMPACT_SLACK {
+            let live = &self.live;
+            self.heap.retain(|Reverse((_, id))| live.contains(id));
+        }
     }
 
     /// Deadline sớm nhất còn hiệu lực.
@@ -80,6 +97,12 @@ impl Scheduler {
             }
         }
         due
+    }
+
+    /// Số phần tử trong heap, kể cả hẹn đã huỷ chưa dọn (chỉ để kiểm thử giới hạn bộ nhớ).
+    #[cfg(test)]
+    fn heap_len(&self) -> usize {
+        self.heap.len()
     }
 
     /// Số hẹn đang chờ.
@@ -248,6 +271,26 @@ mod tests {
     use crate::time::{Clock, ManualClock};
 
     const MS: fn(u64) -> Duration = Duration::from_millis;
+
+    #[test]
+    fn cancelled_timers_do_not_grow_the_heap_without_bound() {
+        let clock = ManualClock::new();
+        let mut s = Scheduler::new();
+        let keep = s.after(clock.now(), MS(10)).unwrap();
+        let mut peak = 0;
+        for i in 0..1_000_000u64 {
+            let id = s.after(clock.now(), MS(1_000 + i % 7)).unwrap();
+            assert!(s.cancel(id));
+            peak = peak.max(s.heap_len());
+        }
+        assert_eq!(s.len(), 1);
+        assert!(
+            peak <= 4 * MAX_TIMERS.min(1024),
+            "heap peaked at {peak} with 1 live timer"
+        );
+        // Hẹn còn sống vẫn bắn đúng.
+        assert_eq!(s.take_due(clock.now() + MS(10)), vec![keep]);
+    }
 
     #[test]
     fn fires_in_deadline_order() {
