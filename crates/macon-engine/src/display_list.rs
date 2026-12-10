@@ -1,6 +1,19 @@
 //! Display list: dữ liệu thuần mô tả những gì cần vẽ, theo đơn vị logic (dp).
 //!
 //! Không phụ thuộc `wgpu`/`winit`; renderer đổi sang pixel vật lý khi vẽ.
+//!
+//! # Primitive được hỗ trợ và giới hạn
+//! Chỉ có ba loại: [`Primitive::Rect`] (bo góc, viền), [`Primitive::Text`] và
+//! [`Primitive::Viewport`]. CHƯA hỗ trợ: glyph màu (emoji màu: không vẽ, được đếm trong
+//! `Diagnostics::glyphs_unsupported`), ảnh/texture của ứng dụng, đường (path), gradient, đổ bóng,
+//! clip tuỳ ý, blur, độ trong suốt cho cả nhóm, vẽ wgpu thô. Viewport lồng trong viewport bị bỏ qua
+//! (chỉ một tầng). Thứ tự vẽ là thứ tự thêm vào list.
+//!
+//! # Cái bị bỏ thì đi đâu
+//! Không có primitive nào bị bỏ im lặng: glyph/viewport/hình bị bỏ vì giới hạn được đếm trong
+//! [`crate::Diagnostics`] (đọc qua `OffscreenRenderer::resource_stats`), và bộ vẽ offscreen trả
+//! [`crate::Error`] khi vượt ngân sách hoặc mất glyph. Đường cửa sổ không có kênh lỗi theo khung nên
+//! chỉ đếm; nó chưa lộ `Diagnostics` ra `Context` (giới hạn đã biết).
 
 use crate::geometry::{Color, Point, Rect};
 use crate::text::TextStyle;

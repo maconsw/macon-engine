@@ -106,6 +106,9 @@ pub enum RedrawMode {
 struct LoopState {
     mode: RedrawMode,
     occluded: bool,
+    /// Bề mặt đã lỗi liên tiếp quá `MAX_FRAME_RETRIES` lần: ngừng tự vẽ liên tục cho tới khi một
+    /// sự kiện bên ngoài (resize, input...) gây ra khung mới và nó thành công.
+    surface_stalled: bool,
 }
 
 /// Việc vòng lặp phải làm sau khi ứng dụng xử lý xong một sự kiện.
@@ -130,7 +133,11 @@ impl LoopState {
     }
 
     fn wants_continuous_frame(&self, drawable: bool) -> bool {
-        self.mode == RedrawMode::Continuous && !self.occluded && drawable
+        self.mode == RedrawMode::Continuous && !self.occluded && !self.surface_stalled && drawable
+    }
+
+    fn set_surface_stalled(&mut self, stalled: bool) {
+        self.surface_stalled = stalled;
     }
 
     /// Ghi nhận cửa sổ bị che/hiện lại. Trả về `true` nếu cần đá lại vòng vẽ liên tục.
@@ -301,6 +308,8 @@ impl<A: App> Runner<A> {
             );
         }
         let drawable = physical.width > 0 && physical.height > 0;
+        self.loop_state
+            .set_surface_stalled(gfx.renderer.surface_stalled());
         let outcome = self.loop_state.apply(
             &Commands {
                 clear: None,
@@ -751,6 +760,58 @@ mod tests {
         if let Some((frames, renders)) = result {
             // Mỗi lần present phải ứng với một RedrawRequested thật.
             assert_eq!(renders, frames, "frames={frames} renders={renders}");
+        }
+    }
+
+    /// Mô phỏng một bề mặt LUÔN lỗi với `failure`: số khung `RedrawRequested` được vẽ trước khi vòng
+    /// lặp tự dừng (tối đa 1000). Phản ánh đúng logic của `Renderer::render`.
+    fn frames_until_quiet(mode: RedrawMode, failure: &wgpu::CurrentSurfaceTexture) -> u32 {
+        use crate::render::recovery_after;
+        let mut state = LoopState::default();
+        let mut failed = 0;
+        let mut frames = 0;
+        let mut pending = state
+            .apply(
+                &Commands {
+                    mode: Some(mode),
+                    redraw: true,
+                    ..Commands::default()
+                },
+                true,
+                false,
+            )
+            .request_redraw;
+        while pending && frames < 1000 {
+            frames += 1;
+            let recovery = recovery_after(failure, failed);
+            failed += 1;
+            state.set_surface_stalled(failed >= crate::render::MAX_FRAME_RETRIES);
+            pending = state
+                .apply(&Commands::default(), true, recovery.redraw)
+                .request_redraw;
+        }
+        frames
+    }
+
+    #[test]
+    fn a_permanently_failing_surface_never_causes_an_endless_retry_loop() {
+        use crate::render::MAX_FRAME_RETRIES;
+        let failures = [
+            ("Lost", wgpu::CurrentSurfaceTexture::Lost),
+            ("Outdated", wgpu::CurrentSurfaceTexture::Outdated),
+            ("Timeout", wgpu::CurrentSurfaceTexture::Timeout),
+            ("Validation", wgpu::CurrentSurfaceTexture::Validation),
+            ("Occluded", wgpu::CurrentSurfaceTexture::Occluded),
+        ];
+        for mode in [RedrawMode::OnDemand, RedrawMode::Continuous] {
+            for (name, failure) in &failures {
+                let frames = frames_until_quiet(mode, failure);
+                assert!(
+                    frames <= MAX_FRAME_RETRIES + 1,
+                    "{mode:?}/{name}: {frames} khung liên tiếp trên bề mặt luôn lỗi (giới hạn {})",
+                    MAX_FRAME_RETRIES + 1
+                );
+            }
         }
     }
 }

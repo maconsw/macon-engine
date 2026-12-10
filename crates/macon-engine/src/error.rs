@@ -21,6 +21,8 @@ pub enum Error {
     InvalidSize(String),
     /// Không ghi hoặc mã hoá được ảnh.
     Image(String),
+    /// Vượt ngân sách tài nguyên (`ResourceBudget`) hoặc kích thước cấp phát tràn số.
+    Budget(String),
 }
 
 impl fmt::Display for Error {
@@ -34,6 +36,7 @@ impl fmt::Display for Error {
             Self::Font(d) => ("font", d),
             Self::InvalidSize(d) => ("invalid size", d),
             Self::Image(d) => ("image", d),
+            Self::Budget(d) => ("resource budget exceeded", d),
         };
         write!(f, "{what}: {detail}")
     }

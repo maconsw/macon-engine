@@ -94,6 +94,14 @@ impl ViewportPool {
         self.entries.len() - 1
     }
 
+    /// Tổng byte texture đang giữ (4 byte/pixel).
+    pub(crate) fn bytes(&self) -> u64 {
+        self.entries
+            .iter()
+            .map(|e| u64::from(e.size.0) * u64::from(e.size.1) * 4)
+            .sum()
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
@@ -108,6 +116,11 @@ impl ViewportPool {
 
     pub(crate) fn bind_group(&self, slot: usize) -> &wgpu::BindGroup {
         &self.entries[slot].bind_group
+    }
+
+    /// Giải phóng texture không dùng trong khung này (khi cần chỗ dưới ngân sách).
+    pub(crate) fn release_idle(&mut self) {
+        self.entries.retain(|e| e.in_use);
     }
 
     /// Cuối khung: giải phóng texture không dùng trong khung này (vd. sau khi đổi cỡ cửa sổ).

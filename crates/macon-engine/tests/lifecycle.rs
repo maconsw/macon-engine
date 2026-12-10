@@ -75,8 +75,9 @@ fn glyph_cache_stays_bounded_with_ever_changing_font_sizes() {
             TextStyle::new(1.0 + i as f32 * 0.01),
         ));
     }
-    r.render(&list, SIZE, 1.0, Color::BLACK, Some(&mut text))
-        .unwrap();
+    // Cache đầy giữa khung thì phần chữ sau đó bị bỏ và khung báo lỗi (P1.4): kết quả không quan trọng
+    // ở đây, chỉ cần cache bị chặn và được xoá ở khung kế tiếp.
+    let _ = r.render(&list, SIZE, 1.0, Color::BLACK, Some(&mut text));
     r.render(
         &DisplayList::new(),
         SIZE,
