@@ -9,13 +9,22 @@ use macon_engine::text::{TextStyle, TextSystem};
 
 const MIB: u64 = 1 << 20;
 
+/// Bỏ qua vì thiếu GPU/font; với `MACON_REQUIRE_GPU` (CI) thì là lỗi, tránh xanh giả.
+fn skip(reason: &str) {
+    assert!(
+        std::env::var_os("MACON_REQUIRE_GPU").is_none(),
+        "MACON_REQUIRE_GPU set but test would be skipped: {reason}"
+    );
+    eprintln!("SKIPPED: {reason}");
+}
+
 fn renderer() -> Option<OffscreenRenderer> {
     match OffscreenRenderer::new(OffscreenConfig {
         prefer_software: true,
     }) {
         Ok(r) => Some(r),
         Err(Error::NoAdapter(reason)) => {
-            eprintln!("SKIPPED: no GPU adapter ({reason})");
+            skip(&format!("no GPU adapter ({reason})"));
             None
         }
         Err(other) => panic!("unexpected error: {other}"),
@@ -121,7 +130,7 @@ fn viewport_texture_over_budget_is_reported() {
 fn glyph_cache_is_capped_inside_a_single_frame_and_drops_are_reported() {
     let Some(mut r) = renderer() else { return };
     let Ok(mut text) = TextSystem::new() else {
-        eprintln!("SKIPPED: no fonts");
+        skip("no fonts");
         return;
     };
     // Mỗi cỡ chữ khác nhau là một khoá cache khác nhau, mọi glyph "W" đều không rỗng.
@@ -155,7 +164,7 @@ fn glyph_cache_is_capped_inside_a_single_frame_and_drops_are_reported() {
 fn vietnamese_nfc_and_nfd_render_identically_and_lose_no_glyph() {
     let Some(mut r) = renderer() else { return };
     let Ok(mut text) = TextSystem::new() else {
-        eprintln!("SKIPPED: no fonts");
+        skip("no fonts");
         return;
     };
     let draw = |r: &mut OffscreenRenderer, text: &mut TextSystem, s: &str| {
@@ -192,7 +201,7 @@ fn vietnamese_nfc_and_nfd_render_identically_and_lose_no_glyph() {
 fn many_frames_do_not_grow_resources() {
     let Some(mut r) = renderer() else { return };
     let Ok(mut text) = TextSystem::new() else {
-        eprintln!("SKIPPED: no fonts");
+        skip("no fonts");
         return;
     };
     let mut samples = Vec::new();
@@ -273,7 +282,7 @@ fn process_ram_mib() -> Option<u64> {
 #[test]
 fn shaping_many_distinct_strings_does_not_grow_memory_without_bound() {
     let Ok(mut text) = TextSystem::new() else {
-        eprintln!("SKIPPED: no fonts");
+        skip("no fonts");
         return;
     };
     let style = TextStyle::new(14.0);

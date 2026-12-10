@@ -6,13 +6,22 @@ use macon_engine::geometry::{Color, Point, Rect, Size};
 use macon_engine::offscreen::{OffscreenConfig, OffscreenRenderer};
 use macon_engine::text::{TextStyle, TextSystem};
 
+/// Bỏ qua vì thiếu GPU/font; với `MACON_REQUIRE_GPU` (CI) thì là lỗi, tránh xanh giả.
+fn skip(reason: &str) {
+    assert!(
+        std::env::var_os("MACON_REQUIRE_GPU").is_none(),
+        "MACON_REQUIRE_GPU set but test would be skipped: {reason}"
+    );
+    eprintln!("SKIPPED: {reason}");
+}
+
 fn renderer() -> Option<OffscreenRenderer> {
     match OffscreenRenderer::new(OffscreenConfig {
         prefer_software: true,
     }) {
         Ok(r) => Some(r),
         Err(Error::NoAdapter(reason)) => {
-            eprintln!("SKIPPED: no GPU adapter ({reason})");
+            skip(&format!("no GPU adapter ({reason})"));
             None
         }
         Err(other) => panic!("unexpected error: {other}"),
@@ -73,7 +82,7 @@ fn text_inside_nested_viewport_without_text_system_is_an_error() {
 fn text_inside_viewport_is_drawn_with_a_text_system() {
     let Some(mut r) = renderer() else { return };
     let Ok(mut text) = TextSystem::new() else {
-        eprintln!("SKIPPED: no fonts");
+        skip("no fonts");
         return;
     };
     let image = r

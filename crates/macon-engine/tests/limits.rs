@@ -5,13 +5,22 @@ use macon_engine::display_list::DisplayList;
 use macon_engine::geometry::{Color, Size};
 use macon_engine::offscreen::{OffscreenConfig, OffscreenRenderer};
 
+/// Bỏ qua vì thiếu GPU/font; với `MACON_REQUIRE_GPU` (CI) thì là lỗi, tránh xanh giả.
+fn skip(reason: &str) {
+    assert!(
+        std::env::var_os("MACON_REQUIRE_GPU").is_none(),
+        "MACON_REQUIRE_GPU set but test would be skipped: {reason}"
+    );
+    eprintln!("SKIPPED: {reason}");
+}
+
 fn renderer() -> Option<OffscreenRenderer> {
     match OffscreenRenderer::new(OffscreenConfig {
         prefer_software: true,
     }) {
         Ok(r) => Some(r),
         Err(Error::NoAdapter(reason)) => {
-            eprintln!("SKIPPED: no GPU adapter ({reason})");
+            skip(&format!("no GPU adapter ({reason})"));
             None
         }
         Err(other) => panic!("unexpected error: {other}"),
@@ -74,7 +83,7 @@ fn hostile_font_sizes_do_not_panic_or_hang() {
     use macon_engine::text::{TextStyle, TextSystem};
     let Some(mut r) = renderer() else { return };
     let Ok(mut text) = TextSystem::new() else {
-        eprintln!("SKIPPED: no fonts");
+        skip("no fonts");
         return;
     };
     for size in [f32::NAN, f32::INFINITY, -5.0, 0.0, 1.0e9, 1.0e-9] {
@@ -112,7 +121,7 @@ fn huge_text_origin_does_not_overflow() {
     use macon_engine::text::{TextStyle, TextSystem};
     let Some(mut r) = renderer() else { return };
     let Ok(mut text) = TextSystem::new() else {
-        eprintln!("SKIPPED: no fonts");
+        skip("no fonts");
         return;
     };
     for origin in [3.0e9_f32, -3.0e9, f32::INFINITY, f32::NAN, 1.0e30] {
