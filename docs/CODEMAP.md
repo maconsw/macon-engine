@@ -144,13 +144,14 @@ Không có: mọi module và tệp con đều có `//!`.
 - Trách nhiệm: Graphics 2D (E5): logic vẽ riêng từng tính năng, tách khỏi `render.rs`.
 - Tệp:
   - `src/graphics/clip.rs`: Vùng clip theo pixel vật lý cho scissor (E5.1).
+  - `src/graphics/gradient.rs`: Gradient (E5.6), phần thuần CPU: kiểu, kiểm tra dữ liệu và bộ nội suy chuẩn trên CPU.
   - `src/graphics/image.rs`: Ảnh làm nguồn vẽ (E5.3), phần thuần CPU: giải mã PNG có giới hạn và tay cầm có generation.
   - `src/graphics/mod.rs`: (gốc module, mô tả ở trên)
   - `src/graphics/path.rs`: Path 2D (E5.4), phần thuần CPU: dựng path có kiểm tra và tessellation bằng `lyon_tessellation`.
-- Điểm vào (mục `pub` cấp tệp gốc): mod `image`, `path`
+- Điểm vào (mục `pub` cấp tệp gốc): mod `gradient`, `image`, `path`
 - Phụ thuộc: `error`, `geometry`
 - Được dùng bởi: `render`
-- Test đơn vị trong module (`#[test]`): 30
+- Test đơn vị trong module (`#[test]`): 46
 - Test tích hợp (`tests/`):
   - `image_decode.rs` (theo import; 14 test)
 

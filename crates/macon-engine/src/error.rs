@@ -23,6 +23,7 @@ use std::fmt;
 ///         Error::InvalidClip(_) => "clip",
 ///         Error::InvalidHandle(_) => "handle",
 ///         Error::InvalidPath(_) => "path",
+///         Error::InvalidGradient(_) => "gradient",
 ///     }
 /// }
 /// ```
@@ -53,6 +54,8 @@ pub enum Error {
     InvalidHandle(String),
     /// Path hoặc kiểu nét không hợp lệ (toạ độ không hữu hạn, cấu trúc sai, suy biến, quá lớn).
     InvalidPath(String),
+    /// Gradient không hợp lệ (số stop, offset, màu hoặc hình học sai).
+    InvalidGradient(String),
 }
 
 impl fmt::Display for Error {
@@ -70,6 +73,7 @@ impl fmt::Display for Error {
             Self::InvalidClip(d) => ("invalid clip", d),
             Self::InvalidHandle(d) => ("invalid handle", d),
             Self::InvalidPath(d) => ("invalid path", d),
+            Self::InvalidGradient(d) => ("invalid gradient", d),
         };
         write!(f, "{what}: {detail}")
     }
