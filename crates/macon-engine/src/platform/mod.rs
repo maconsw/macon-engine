@@ -9,13 +9,15 @@ use winit::event::{Ime, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId};
 
+mod input;
+
 use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::{Color, Point, Rect, Size};
-use crate::input::{
-    self, ButtonState, CursorIcon, Key, Modifiers, PointerButton, ScrollDelta, TextDedup,
-};
 use crate::render::Renderer;
+use crate::runtime::input::{
+    ButtonState, CursorIcon, Key, Modifiers, PointerButton, ScrollDelta, TextDedup, key_text,
+};
 use crate::runtime::scheduler::{Proxy, TimerId, TimerKind, Timers, Waker};
 use crate::runtime::time::{Clock, SystemClock};
 use crate::text::{TextStyle, TextSystem};
@@ -656,7 +658,7 @@ impl<A: App> ApplicationHandler for Runner<A> {
             WindowEvent::KeyboardInput { event, .. } => {
                 let state = input::map_state(event.state);
                 let text = (state == ButtonState::Pressed)
-                    .then(|| input::key_text(event.text.as_deref(), self.modifiers))
+                    .then(|| key_text(event.text.as_deref(), self.modifiers))
                     .flatten()
                     .and_then(|text| self.text_dedup.accept_key(text));
                 if state == ButtonState::Released {
@@ -1057,7 +1059,7 @@ mod tests {
 
     // --- Đếm khung bằng vòng lặp mô phỏng, dùng đúng `LoopState` của vòng lặp thật. ---
 
-    use crate::input::{ButtonState, Key, NamedKey, PointerButton};
+    use crate::runtime::input::{ButtonState, Key, NamedKey, PointerButton};
 
     struct NoWaker;
     impl Waker for NoWaker {
