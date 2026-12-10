@@ -18,6 +18,9 @@ use crate::geometry::{Color, Size};
 /// Hệ số chiều cao dòng so với cỡ chữ.
 const LINE_HEIGHT_FACTOR: f32 = 1.25;
 
+/// Ngân sách mặc định (byte) cho font app nạp bằng `load_font`: 256 MiB.
+pub const DEFAULT_MAX_FONT_BYTES: u64 = 256 * 1024 * 1024;
+
 /// Số font tối đa nạp vào một [`TextSystem`]; vượt thì `load_font` trả `Error::Budget`.
 pub const MAX_FONTS: usize = 1024;
 
@@ -127,6 +130,11 @@ pub struct TextStats {
     pub glyphs_missing: u64,
     /// Glyph đã dàn từ font dự phòng.
     pub glyphs_fallback: u64,
+    /// Tổng byte font app đã nạp bằng `load_font` (tính vào ngân sách).
+    pub font_bytes: u64,
+    /// Ước lượng byte font hệ thống (kích thước tệp, mỗi tệp một lần); không tính vào ngân sách vì
+    /// hệ điều hành sở hữu chúng. Bằng 0 với `deterministic()`.
+    pub system_font_bytes: u64,
     /// Số lần shaping thật đã chạy (đắt nhất của đường chữ); bố cục lấy từ bộ nhớ đệm không tính.
     pub shapes: u64,
 }
@@ -172,6 +180,7 @@ impl Span {
 
 /// Dữ liệu dựng `TextLayout` không hợp lệ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TextLayoutError {
     /// Cỡ chữ của kiểu hoặc của một span không hợp lệ (NaN, vô cực, ≤ 0).
     InvalidSize,
@@ -183,6 +192,17 @@ pub enum TextLayoutError {
     SpanEmpty,
     /// Hai span chồng lên nhau.
     SpanOverlap,
+    /// Hệ thống chữ không có font nào (`deterministic()` chưa nạp font).
+    NoFonts,
+    /// Chế độ `Strict`: font yêu cầu không có (id lạ hoặc họ generic chưa gán).
+    FontUnavailable,
+    /// Chế độ `Strict`: có glyph thiếu hoặc glyph lấy từ font khác font yêu cầu.
+    StrictGlyphs {
+        /// Số glyph thiếu hẳn.
+        missing: usize,
+        /// Số glyph lấy từ font dự phòng.
+        fallback: usize,
+    },
 }
 
 impl fmt::Display for TextLayoutError {
@@ -193,6 +213,9 @@ impl fmt::Display for TextLayoutError {
             Self::SpanNotOnCharBoundary => "span not on a char boundary",
             Self::SpanEmpty => "span is empty",
             Self::SpanOverlap => "spans overlap",
+            Self::NoFonts => "no fonts loaded",
+            Self::FontUnavailable => "requested font is not available (strict mode)",
+            Self::StrictGlyphs { .. } => "missing or fallback glyphs (strict mode)",
         })
     }
 }
@@ -223,9 +246,15 @@ pub struct TextLayout {
     scale: f32,
     size: Size,
     lines: usize,
+    report: GlyphReport,
 }
 
 impl TextLayout {
+    /// Số glyph thiếu/dự phòng của bố cục này so với font yêu cầu.
+    pub fn glyph_report(&self) -> GlyphReport {
+        self.report
+    }
+
     /// Kích thước (dp) của hộp chữ.
     pub fn size(&self) -> Size {
         self.size
@@ -536,6 +565,8 @@ pub struct TextSystem {
     generics: [Option<FontId>; 3],
     stats: TextStats,
     cache: LayoutCache,
+    font_bytes: u64,
+    max_font_bytes: u64,
 }
 
 const LOCALE: &str = "en-US";
@@ -551,6 +582,8 @@ impl TextSystem {
             generics: [None; 3],
             stats: TextStats::default(),
             cache: LayoutCache::default(),
+            font_bytes: 0,
+            max_font_bytes: DEFAULT_MAX_FONT_BYTES,
         }
     }
 
@@ -561,7 +594,9 @@ impl TextSystem {
         if fonts.db().faces().next().is_none() {
             return Err(Error::Font("no system fonts found".into()));
         }
-        Ok(Self::from_fonts(fonts))
+        let mut system = Self::from_fonts(fonts);
+        system.stats.system_font_bytes = system_font_bytes(system.fonts.db());
+        Ok(system)
     }
 
     /// Hệ thống chữ KHÔNG có font nào và không đọc font hệ thống: chỉ dùng font app nạp bằng
@@ -597,6 +632,14 @@ impl TextSystem {
         if self.loaded.len() >= MAX_FONTS {
             return Err(Error::Budget(format!("more than {MAX_FONTS} loaded fonts")));
         }
+        let size = font_data.len() as u64;
+        if self.font_bytes.saturating_add(size) > self.max_font_bytes {
+            return Err(Error::Budget(format!(
+                "loading {size} bytes of font data would exceed the font budget \
+                 ({} of {} bytes used)",
+                self.font_bytes, self.max_font_bytes
+            )));
+        }
         let before: HashSet<fontdb::ID> = self.fonts.db().faces().map(|f| f.id).collect();
         self.fonts.db_mut().load_font_data(font_data);
         let new = self
@@ -613,6 +656,7 @@ impl TextSystem {
             return Err(Error::Font("font data contains no usable face".into()));
         };
         self.cache.clear();
+        self.font_bytes += size;
         let font_id = self.mint(self.loaded.len());
         self.loaded.push(LoadedFont { id, family });
         if self.loaded.len() == 1 {
@@ -729,7 +773,28 @@ impl TextSystem {
 
     /// Bộ đếm cộng dồn từ đường vẽ (glyph thiếu, glyph dự phòng).
     pub fn stats(&self) -> TextStats {
-        self.stats
+        TextStats {
+            font_bytes: self.font_bytes,
+            ..self.stats
+        }
+    }
+
+    /// Đặt ngân sách byte cho font nạp bằng `load_font` (mặc định [`DEFAULT_MAX_FONT_BYTES`]).
+    /// `Error::Budget` nếu font đã nạp vượt mức mới (ngân sách giữ nguyên).
+    pub fn set_font_byte_budget(&mut self, max_bytes: u64) -> Result<(), Error> {
+        if self.font_bytes > max_bytes {
+            return Err(Error::Budget(format!(
+                "{} bytes of fonts already loaded exceed the new budget of {max_bytes}",
+                self.font_bytes
+            )));
+        }
+        self.max_font_bytes = max_bytes;
+        Ok(())
+    }
+
+    /// Ngân sách byte font hiện tại.
+    pub fn font_byte_budget(&self) -> u64 {
+        self.max_font_bytes
     }
 
     /// Dàn `text` rồi báo số glyph thiếu/dự phòng. Theo [`FontMode`]: `Fallback` trả báo cáo;
@@ -921,6 +986,7 @@ impl TextSystem {
         scale: f32,
     ) -> Option<TextLayout> {
         let buffer = self.shape_spans(text, style, &spans, scale)?;
+        let report = report_of(&buffer, self.primary_font(style.family));
         let mut width = 0.0_f32;
         let mut lines = 0_usize;
         let mut runs_height = 0.0_f32;
@@ -953,6 +1019,7 @@ impl TextSystem {
             scale,
             size: Size::new(width / scale, height),
             lines: lines.max(1),
+            report,
         })
     }
 
@@ -965,9 +1032,47 @@ impl TextSystem {
         spans: &[Span],
     ) -> Result<TextLayout, TextLayoutError> {
         let spans = checked_spans(text, spans)?;
-        self.build_layout(text, style, spans, 1.0)
-            .ok_or(TextLayoutError::InvalidSize)
+        if self.fonts.db().faces().next().is_none() {
+            return Err(TextLayoutError::NoFonts);
+        }
+        let strict = self.config.mode == FontMode::Strict;
+        if strict && self.primary_font(style.family).is_none() {
+            return Err(TextLayoutError::FontUnavailable);
+        }
+        let layout = self
+            .build_layout(text, style, spans, 1.0)
+            .ok_or(TextLayoutError::InvalidSize)?;
+        let report = layout.report;
+        if strict && (report.missing > 0 || report.fallback > 0) {
+            return Err(TextLayoutError::StrictGlyphs {
+                missing: report.missing,
+                fallback: report.fallback,
+            });
+        }
+        Ok(layout)
     }
+}
+
+/// Ước lượng tổng byte font của `db`: kích thước tệp (mỗi đường dẫn một lần) hoặc dữ liệu nhị phân.
+fn system_font_bytes(db: &fontdb::Database) -> u64 {
+    let mut paths = HashSet::new();
+    let mut total = 0u64;
+    for face in db.faces() {
+        match &face.source {
+            fontdb::Source::Binary(data) => total += data.as_ref().as_ref().len() as u64,
+            fontdb::Source::File(path) => {
+                if paths.insert(path.clone()) {
+                    total += std::fs::metadata(path).map_or(0, |m| m.len());
+                }
+            }
+            fontdb::Source::SharedFile(path, data) => {
+                if paths.insert(path.clone()) {
+                    total += data.as_ref().as_ref().len() as u64;
+                }
+            }
+        }
+    }
+    total
 }
 
 /// Đếm glyph thiếu (`glyph_id == 0`) và glyph lấy từ font khác `primary`.
@@ -1201,12 +1306,31 @@ mod tests {
     }
 
     #[test]
+    fn draw_path_in_strict_mode_still_draws_and_counts() {
+        // Đường vẽ không có kênh lỗi: Strict không làm mất glyph, chỉ ghi vào `stats` để app thấy.
+        let mut system = TextSystem::deterministic();
+        let primary = system.load_font(TEST_PRIMARY.to_vec()).unwrap();
+        system
+            .set_font_config(FontConfig::default().with_mode(FontMode::Strict))
+            .unwrap();
+        let style = TextStyle::new(16.0).family(FontFamily::Font(primary));
+        let glyphs = system.layout("a\u{416}", &style, 1.0);
+        assert_eq!(glyphs.len(), 2);
+        assert_eq!(system.stats().glyphs_missing, 1);
+    }
+
+    #[test]
     fn layout_counts_missing_and_fallback_into_stats() {
         let mut system = TextSystem::deterministic();
         let primary = system.load_font(TEST_PRIMARY.to_vec()).unwrap();
         let one = system.load_font(TEST_ONE.to_vec()).unwrap();
         let style = TextStyle::new(16.0).family(FontFamily::Font(primary));
-        assert_eq!(system.stats(), TextStats::default());
+        let start = system.stats();
+        assert_eq!(
+            (start.glyphs_missing, start.glyphs_fallback, start.shapes),
+            (0, 0, 0)
+        );
+        assert!(start.font_bytes > 0);
         system.layout("abc", &style, 1.0);
         let clean = system.stats();
         assert_eq!((clean.glyphs_missing, clean.glyphs_fallback), (0, 0));

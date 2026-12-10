@@ -373,3 +373,149 @@ fn strict_and_fallback_contract_table() {
         }
     }
 }
+
+/// Mọi đường vào chữ theo CÙNG một hợp đồng: `validate` và `layout_text` (và `TextLayout::
+/// glyph_report`) đồng ý về Ok/Err và số glyph; `measure` không có kênh lỗi nên luôn dàn như chế độ
+/// Fallback; caret/hit-test/selection của một layout đã có không phụ thuộc chế độ.
+#[test]
+fn every_entry_point_follows_the_same_contract() {
+    use macon_engine::text::TextLayoutError;
+    let other = TextSystem::with_font_data(ONE.to_vec()).unwrap();
+    let foreign = other.font_by_name("Macon Test Fallback One").unwrap();
+    let mut f = fonts();
+    let cases: Vec<(&str, FontFamily, &str)> = vec![
+        ("covered", FontFamily::Font(f.primary), "abc"),
+        ("from fallback", FontFamily::Font(f.primary), "an"),
+        ("missing", FontFamily::Font(f.primary), "a1"),
+        ("foreign id", FontFamily::Font(foreign), "abc"),
+    ];
+    for (name, family, text) in cases {
+        let st = TextStyle::new(16.0).family(family);
+        for mode in [FontMode::Fallback, FontMode::Strict] {
+            f.system
+                .set_font_config(
+                    FontConfig::default()
+                        .with_fallback(vec![f.one])
+                        .with_mode(mode),
+                )
+                .unwrap();
+            let validated = f.system.validate(text, &st);
+            let laid_out = f.system.layout_text(text, &st, &[]);
+            assert_eq!(validated.is_ok(), laid_out.is_ok(), "{name} {mode:?}");
+            if let (Ok(v), Ok(l)) = (&validated, &laid_out) {
+                // `validate` dàn không span: glyph/thiếu/dự phòng phải khớp layout.
+                assert_eq!(*v, l.glyph_report(), "{name} {mode:?}");
+            }
+            if mode == FontMode::Strict && name != "covered" {
+                let err = laid_out.err().unwrap_or_else(|| panic!("{name}: want Err"));
+                assert!(
+                    matches!(
+                        err,
+                        TextLayoutError::FontUnavailable | TextLayoutError::StrictGlyphs { .. }
+                    ),
+                    "{name}: {err:?}"
+                );
+            }
+            // measure: không lỗi, luôn có kích thước (dàn theo Fallback).
+            assert!(f.system.measure(text, &st).width > 0.0, "{name} {mode:?}");
+        }
+    }
+    // Layout dựng ở Fallback (có glyph thiếu) vẫn trả caret/chọn dù sau đó chuyển Strict.
+    f.system
+        .set_font_config(FontConfig::default().with_mode(FontMode::Fallback))
+        .unwrap();
+    let layout = f.system.layout_text("a1b", &style(f.primary), &[]).unwrap();
+    f.system
+        .set_font_config(FontConfig::default().with_mode(FontMode::Strict))
+        .unwrap();
+    assert!(layout.caret_rect(1, Default::default()).is_ok());
+    assert!(
+        layout
+            .hit_test(macon_engine::geometry::Point::new(1.0, 1.0))
+            .is_ok()
+    );
+    assert!(layout.selection_rects(0..3).is_ok());
+}
+
+#[test]
+fn layout_text_without_fonts_is_an_error_not_a_panic() {
+    use macon_engine::text::TextLayoutError;
+    let mut system = TextSystem::deterministic();
+    for mode in [FontMode::Fallback, FontMode::Strict] {
+        system
+            .set_font_config(FontConfig::default().with_mode(mode))
+            .unwrap();
+        assert_eq!(
+            system.layout_text("abc", &TextStyle::new(16.0), &[]).err(),
+            Some(TextLayoutError::NoFonts)
+        );
+    }
+}
+
+#[test]
+fn font_management_errors_do_not_depend_on_the_mode() {
+    let other = TextSystem::with_font_data(ONE.to_vec()).unwrap();
+    let foreign = other.font_by_name("Macon Test Fallback One").unwrap();
+    for mode in [FontMode::Fallback, FontMode::Strict] {
+        let mut s = TextSystem::with_font_data(PRIMARY.to_vec()).unwrap();
+        s.set_font_config(FontConfig::default().with_mode(mode))
+            .unwrap();
+        assert!(
+            matches!(s.load_font(vec![1, 2, 3]), Err(Error::Font(_))),
+            "{mode:?}"
+        );
+        assert!(
+            s.set_generic(FontFamily::Serif, foreign).is_err(),
+            "{mode:?}"
+        );
+        assert!(
+            s.set_generic(FontFamily::Font(foreign), foreign).is_err(),
+            "{mode:?}"
+        );
+        let bad = FontConfig::default()
+            .with_fallback(vec![foreign])
+            .with_mode(mode);
+        assert!(s.set_font_config(bad).is_err(), "{mode:?}");
+        // Cấu hình cũ giữ nguyên sau lỗi.
+        assert_eq!(s.font_config().mode, mode);
+    }
+}
+
+#[test]
+fn font_byte_budget_counts_loaded_fonts_and_refuses_overflow() {
+    let mut s = TextSystem::deterministic();
+    assert_eq!(s.stats().font_bytes, 0);
+    assert_eq!(s.stats().system_font_bytes, 0);
+    let total = (PRIMARY.len() + ONE.len()) as u64;
+    s.set_font_byte_budget(total).unwrap();
+    s.load_font(PRIMARY.to_vec()).unwrap();
+    // Font hỏng không tính vào ngân sách.
+    assert!(s.load_font(vec![0; 1000]).is_err());
+    assert_eq!(s.stats().font_bytes, PRIMARY.len() as u64);
+    s.load_font(ONE.to_vec()).unwrap();
+    assert_eq!(s.stats().font_bytes, total);
+    // Vượt ngân sách: Error::Budget, hệ thống không đổi và còn dùng được.
+    let err = s.load_font(TWO.to_vec()).unwrap_err();
+    assert!(matches!(err, Error::Budget(_)), "{err:?}");
+    assert_eq!(s.stats().font_bytes, total);
+    assert!(s.font_by_name("Macon Test Fallback Two").is_none());
+    // Hạ ngân sách dưới mức đang dùng bị từ chối, ngân sách giữ nguyên.
+    assert!(matches!(s.set_font_byte_budget(1), Err(Error::Budget(_))));
+    assert_eq!(s.font_byte_budget(), total);
+    // Nâng ngân sách thì nạp được.
+    s.set_font_byte_budget(total + TWO.len() as u64).unwrap();
+    s.load_font(TWO.to_vec()).unwrap();
+}
+
+#[test]
+fn system_fonts_are_reported_not_budgeted() {
+    let Ok(s) = TextSystem::new() else {
+        assert!(
+            std::env::var_os("MACON_REQUIRE_GPU").is_none(),
+            "no system fonts"
+        );
+        return;
+    };
+    assert!(s.stats().system_font_bytes > 0);
+    assert_eq!(s.stats().font_bytes, 0);
+}
