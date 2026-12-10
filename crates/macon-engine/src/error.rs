@@ -21,6 +21,7 @@ use std::fmt;
 ///         Error::Image(_) => "image",
 ///         Error::Budget(_) => "budget",
 ///         Error::InvalidClip(_) => "clip",
+///         Error::InvalidHandle(_) => "handle",
 ///     }
 /// }
 /// ```
@@ -47,6 +48,8 @@ pub enum Error {
     Budget(String),
     /// Nhóm clip không hợp lệ (hình không hữu hạn/rỗng, hoặc lồng quá sâu).
     InvalidClip(String),
+    /// Tay cầm tài nguyên không hợp lệ: đã giải phóng, của bộ vẽ khác hoặc không tồn tại.
+    InvalidHandle(String),
 }
 
 impl fmt::Display for Error {
@@ -62,6 +65,7 @@ impl fmt::Display for Error {
             Self::Image(d) => ("image", d),
             Self::Budget(d) => ("resource budget exceeded", d),
             Self::InvalidClip(d) => ("invalid clip", d),
+            Self::InvalidHandle(d) => ("invalid handle", d),
         };
         write!(f, "{what}: {detail}")
     }
