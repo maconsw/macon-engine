@@ -64,6 +64,9 @@ jobs:
         budget_peak
         budget_final
         budget_slots
+        hardening_repro
+        hardening_repro2
+        qa_p5_budget
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
