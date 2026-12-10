@@ -222,7 +222,9 @@ impl fmt::Display for TextLayoutError {
 
 impl std::error::Error for TextLayoutError {}
 
+mod cache;
 mod caret;
+use cache::{LAYOUT_CACHE_MAX_TEXT, LayoutCache, LayoutKey};
 pub use caret::{Affinity, CaretPosition};
 
 /// Bố cục chữ đã dựng MỘT lần: nguồn duy nhất cho số đo và cho glyph được vẽ (cùng một lần
@@ -413,76 +415,6 @@ fn intern(name: &str) -> Result<&'static str, Error> {
     guard
         .get_or_insert_with(|| Interner::new(MAX_INTERNED_NAMES))
         .intern(name)
-}
-
-/// Số bố cục tối đa giữ trong bộ nhớ đệm của một [`TextSystem`].
-const LAYOUT_CACHE_CAP: usize = 64;
-
-/// Văn bản dài hơn (byte) thì không đưa vào bộ nhớ đệm.
-const LAYOUT_CACHE_MAX_TEXT: usize = 16 * 1024;
-
-/// Một [`Span`] ở dạng so sánh được: (đầu, cuối, bit của cỡ, bit của màu).
-type SpanKey = (usize, usize, Option<u32>, Option<[u32; 4]>);
-
-/// Khoá bộ nhớ đệm: mọi thứ ảnh hưởng đến kết quả shaping/bố cục (số thực so theo bit).
-#[derive(Clone, PartialEq, Eq)]
-struct LayoutKey {
-    text: String,
-    size: u32,
-    family: FontFamily,
-    max_width: Option<u32>,
-    spans: Vec<SpanKey>,
-    scale: u32,
-}
-
-impl LayoutKey {
-    fn new(text: &str, style: &TextStyle, spans: &[Span], scale: f32) -> Self {
-        Self {
-            text: text.to_owned(),
-            size: style.size.to_bits(),
-            family: style.family,
-            max_width: style.max_width.map(f32::to_bits),
-            spans: spans
-                .iter()
-                .map(|s| {
-                    (
-                        s.range.start,
-                        s.range.end,
-                        s.size.map(f32::to_bits),
-                        s.color.map(|c| [c.r, c.g, c.b, c.a].map(f32::to_bits)),
-                    )
-                })
-                .collect(),
-            scale: scale.to_bits(),
-        }
-    }
-}
-
-/// Bộ nhớ đệm LRU nhỏ các bố cục đã shape (mới dùng nhất đứng cuối).
-#[derive(Default)]
-struct LayoutCache {
-    entries: Vec<(LayoutKey, TextLayout)>,
-}
-
-impl LayoutCache {
-    fn get(&mut self, key: &LayoutKey) -> Option<TextLayout> {
-        let i = self.entries.iter().position(|(k, _)| k == key)?;
-        let entry = self.entries.remove(i);
-        let layout = entry.1.clone();
-        self.entries.push(entry);
-        Some(layout)
-    }
-
-    fn insert(&mut self, key: LayoutKey, layout: TextLayout) {
-        if self.entries.len() >= LAYOUT_CACHE_CAP {
-            self.entries.remove(0);
-        }
-        self.entries.push((key, layout));
-    }
-
-    fn clear(&mut self) {
-        self.entries.clear();
-    }
 }
 
 /// Kiểu chữ.
