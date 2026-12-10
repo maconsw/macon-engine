@@ -1,0 +1,298 @@
+//! P1.3/P1.4: ngân sách tài nguyên tổng, chẩn đoán glyph bị bỏ, và không tăng bộ nhớ qua nhiều khung.
+
+use macon_engine::Error;
+use macon_engine::ResourceBudget;
+use macon_engine::display_list::{DisplayList, RectPrimitive, TextPrimitive, ViewportPrimitive};
+use macon_engine::geometry::{Color, Point, Rect, Size};
+use macon_engine::offscreen::{OffscreenConfig, OffscreenRenderer};
+use macon_engine::text::{TextStyle, TextSystem};
+
+const MIB: u64 = 1 << 20;
+
+fn renderer() -> Option<OffscreenRenderer> {
+    match OffscreenRenderer::new(OffscreenConfig {
+        prefer_software: true,
+    }) {
+        Ok(r) => Some(r),
+        Err(Error::NoAdapter(reason)) => {
+            eprintln!("SKIPPED: no GPU adapter ({reason})");
+            None
+        }
+        Err(other) => panic!("unexpected error: {other}"),
+    }
+}
+
+fn rect(w: f32, h: f32) -> Rect {
+    Rect::new(Point::new(0.0, 0.0), Size::new(w, h))
+}
+
+fn budget(gpu_mib: u64, cpu_mib: u64) -> ResourceBudget {
+    ResourceBudget {
+        max_gpu_bytes: gpu_mib * MIB,
+        max_cpu_bytes: cpu_mib * MIB,
+    }
+}
+
+#[test]
+fn target_over_total_budget_is_a_clear_error() {
+    let Some(mut r) = renderer() else { return };
+    r.set_budget(budget(16, 16));
+    // 2000x2000x4 = 16 MB đích + 16 MB đọc về + 4 MiB atlas > 16 MiB GPU.
+    let result = r.render(
+        &DisplayList::new(),
+        Size::new(2000.0, 2000.0),
+        1.0,
+        Color::BLACK,
+        None,
+    );
+    assert!(
+        matches!(result, Err(Error::Budget(_))),
+        "{:?}",
+        result.map(|_| ())
+    );
+    // Vẫn dùng được sau lỗi.
+    assert!(
+        r.render(
+            &DisplayList::new(),
+            Size::new(32.0, 32.0),
+            1.0,
+            Color::BLACK,
+            None
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn cpu_budget_is_checked_separately_from_gpu() {
+    let Some(mut r) = renderer() else { return };
+    r.set_budget(budget(1024, 1));
+    let result = r.render(
+        &DisplayList::new(),
+        Size::new(1000.0, 1000.0),
+        1.0,
+        Color::BLACK,
+        None,
+    );
+    assert!(
+        matches!(result, Err(Error::Budget(_))),
+        "{:?}",
+        result.map(|_| ())
+    );
+}
+
+#[test]
+fn instances_over_budget_are_counted_and_reported() {
+    let Some(mut r) = renderer() else { return };
+    r.set_budget(budget(8, 8)); // chừa ~4 MiB sau atlas: 65 536 hình * 64 B = 4 MiB, ta đưa 200 000
+    let mut list = DisplayList::new();
+    for _ in 0..200_000 {
+        list.push_rect(RectPrimitive::new(rect(2.0, 2.0), Color::WHITE));
+    }
+    let result = r.render(&list, Size::new(16.0, 16.0), 1.0, Color::BLACK, None);
+    assert!(
+        matches!(result, Err(Error::Budget(_))),
+        "{:?}",
+        result.map(|_| ())
+    );
+    let diag = r.resource_stats().diagnostics;
+    assert!(diag.rects_dropped > 0 && diag.over_budget > 0, "{diag:?}");
+}
+
+#[test]
+fn viewport_texture_over_budget_is_reported() {
+    let Some(mut r) = renderer() else { return };
+    r.set_budget(budget(5, 64)); // atlas 4 MiB + đích nhỏ; texture viewport 1000x1000x4 không vừa
+    let mut list = DisplayList::new();
+    list.push_viewport(ViewportPrimitive::new(
+        rect(1000.0, 1000.0),
+        Color::BLACK,
+        DisplayList::new(),
+    ));
+    let result = r.render(&list, Size::new(1100.0, 10.0), 1.0, Color::BLACK, None);
+    assert!(
+        matches!(result, Err(Error::Budget(_))),
+        "{:?}",
+        result.map(|_| ())
+    );
+}
+
+#[test]
+fn glyph_cache_is_capped_inside_a_single_frame_and_drops_are_reported() {
+    let Some(mut r) = renderer() else { return };
+    let Ok(mut text) = TextSystem::new() else {
+        eprintln!("SKIPPED: no fonts");
+        return;
+    };
+    // Mỗi cỡ chữ khác nhau là một khoá cache khác nhau, mọi glyph "W" đều không rỗng.
+    let mut list = DisplayList::new();
+    for i in 0..6_000 {
+        list.push_text(TextPrimitive::new(
+            Point::new(0.0, 0.0),
+            "W",
+            Color::WHITE,
+            TextStyle::new(4.0 + i as f32 * 0.002),
+        ));
+    }
+    let result = r.render(
+        &list,
+        Size::new(32.0, 32.0),
+        1.0,
+        Color::BLACK,
+        Some(&mut text),
+    );
+    let stats = r.resource_stats();
+    eprintln!("6000 distinct glyphs in one frame: {result:?} {stats:?}");
+    assert!(stats.glyph_cache_entries <= 4096, "{stats:?}");
+    assert!(
+        stats.diagnostics.glyphs_dropped > 0,
+        "glyph bị bỏ phải được đếm: {stats:?}"
+    );
+    assert!(result.is_err(), "không được báo thành công khi mất glyph");
+}
+
+#[test]
+fn vietnamese_nfc_and_nfd_render_identically_and_lose_no_glyph() {
+    let Some(mut r) = renderer() else { return };
+    let Ok(mut text) = TextSystem::new() else {
+        eprintln!("SKIPPED: no fonts");
+        return;
+    };
+    let draw = |r: &mut OffscreenRenderer, text: &mut TextSystem, s: &str| {
+        let mut list = DisplayList::new();
+        list.push_text(TextPrimitive::new(
+            Point::new(2.0, 2.0),
+            s,
+            Color::WHITE,
+            TextStyle::new(20.0),
+        ));
+        r.render(&list, Size::new(260.0, 40.0), 1.0, Color::BLACK, Some(text))
+            .expect("render")
+    };
+    // Viết bằng escape để chắc chắn một bản dựng sẵn (NFC) và một bản tổ hợp (NFD).
+    let nfc = "Ti\u{1ebf}ng Vi\u{1ec7}t \u{1eaf} \u{1eb1} \u{1eb5} \u{1edf} \u{1ed7} \u{1ef1}";
+    let nfd = "Tie\u{302}\u{301}ng Vie\u{323}\u{302}t a\u{306}\u{301} a\u{306}\u{300} a\u{306}\u{303} o\u{31b}\u{309} o\u{302}\u{303} u\u{31b}\u{323}";
+    assert_ne!(nfc, nfd);
+    let (a, b) = (draw(&mut r, &mut text, nfc), draw(&mut r, &mut text, nfd));
+    let differing = a
+        .rgba
+        .iter()
+        .zip(&b.rgba)
+        .filter(|(x, y)| x.abs_diff(**y) > 3)
+        .count();
+    assert_eq!(differing, 0, "NFC và NFD phải ra cùng ảnh");
+    assert!(
+        a.rgba.chunks(4).filter(|p| p[0] > 128).count() > 100,
+        "phải có chữ"
+    );
+    assert_eq!(r.resource_stats().diagnostics.glyphs_dropped, 0);
+}
+
+#[test]
+fn many_frames_do_not_grow_resources() {
+    let Some(mut r) = renderer() else { return };
+    let Ok(mut text) = TextSystem::new() else {
+        eprintln!("SKIPPED: no fonts");
+        return;
+    };
+    let mut samples = Vec::new();
+    let mut ram_mid = None;
+    for frame in 0..5_000u32 {
+        let mut inner = DisplayList::new();
+        inner.push_rect(RectPrimitive::new(rect(8.0, 8.0), Color::WHITE));
+        let mut list = DisplayList::new();
+        list.push_text(TextPrimitive::new(
+            Point::new(2.0, 2.0),
+            "Tiếng Việt",
+            Color::WHITE,
+            TextStyle::new(14.0),
+        ));
+        // Viewport đổi cỡ mỗi khung để thử pool.
+        list.push_viewport(ViewportPrimitive::new(
+            rect(20.0 + (frame % 17) as f32, 20.0),
+            Color::BLACK,
+            inner,
+        ));
+        r.render(
+            &list,
+            Size::new(96.0, 48.0),
+            1.0,
+            Color::BLACK,
+            Some(&mut text),
+        )
+        .expect("render");
+        if frame == 999 {
+            ram_mid = process_ram_mib();
+        }
+        if frame % 500 == 499 {
+            let s = r.resource_stats();
+            samples.push((
+                frame + 1,
+                s.glyph_cache_entries,
+                s.viewport_textures,
+                s.gpu_bytes_held,
+            ));
+        }
+    }
+    eprintln!("(frame, glyph_cache, viewport_textures, gpu_bytes_held): {samples:?}");
+    // Sau khởi động: cache glyph và số texture phải cố định; byte GPU chỉ dao động theo cỡ viewport
+    // đang dùng (chu kỳ 17 khung), không tăng theo thời gian.
+    let later = &samples[1..];
+    assert!(
+        later.iter().all(|s| s.1 == later[0].1 && s.2 == later[0].2),
+        "{samples:?}"
+    );
+    let (lo, hi) = later
+        .iter()
+        .fold((u64::MAX, 0), |(lo, hi), s| (lo.min(s.3), hi.max(s.3)));
+    assert!(hi - lo < 8192, "byte GPU giữ tăng: {samples:?}");
+    if let (Some(ram_mid), Some(ram_end)) = (ram_mid, process_ram_mib()) {
+        eprintln!("RAM tiến trình: khung 1000 = {ram_mid} MiB, khung 5000 = {ram_end} MiB");
+        assert!(ram_end < ram_mid + 64, "RAM tăng {ram_mid} → {ram_end} MiB");
+    }
+    assert_eq!(r.resource_stats().diagnostics.glyphs_dropped, 0);
+}
+
+/// Working set của tiến trình này (MiB) qua PowerShell; `None` nếu không đo được (không phải Windows).
+fn process_ram_mib() -> Option<u64> {
+    let script = format!(
+        "(Get-Process -Id {}).WorkingSet64 / 1MB",
+        std::process::id()
+    );
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-Command", &script])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .map(|v| v as u64)
+}
+
+#[test]
+fn shaping_many_distinct_strings_does_not_grow_memory_without_bound() {
+    let Ok(mut text) = TextSystem::new() else {
+        eprintln!("SKIPPED: no fonts");
+        return;
+    };
+    let style = TextStyle::new(14.0);
+    let label =
+        |i: u32| format!("Nhãn số {i}: Tiếng Việt có dấu ở mọi dòng, lần thứ {i} của phép đo");
+    for i in 0..2_000 {
+        text.measure(&label(i), &style); // khởi động
+    }
+    let Some(before) = process_ram_mib() else {
+        eprintln!("SKIPPED: không đo được RAM tiến trình");
+        return;
+    };
+    for i in 2_000..12_000 {
+        text.measure(&label(i), &style);
+    }
+    let after = process_ram_mib().expect("đo được lần đầu thì đo được lần sau");
+    eprintln!("RAM sau 10000 chuỗi khác nhau: {before} → {after} MiB");
+    assert!(
+        after < before + 64,
+        "RAM tăng {before} → {after} MiB (cache shape không giới hạn)"
+    );
+}

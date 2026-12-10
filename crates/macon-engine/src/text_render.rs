@@ -10,6 +10,8 @@ use crate::text::TextSystem;
 
 /// Cạnh atlas (pixel). Đầy thì xoá atlas và dựng lại ở khung sau.
 const ATLAS_SIZE: u32 = 2048;
+/// Byte của atlas glyph R8.
+pub(crate) const ATLAS_BYTES: u64 = ATLAS_SIZE as u64 * ATLAS_SIZE as u64;
 
 struct Shelf {
     y: u32,
@@ -88,6 +90,8 @@ pub(crate) struct TextRenderer {
     /// `None` = glyph không có ảnh (khoảng trắng): nhớ để khỏi rasterize lại.
     slots: HashMap<CacheKey, Option<Slot>>,
     atlas_full: bool,
+    /// Glyph không vẽ được từ khi tạo (atlas đầy hoặc cache đầy), để báo trong `Diagnostics`.
+    glyphs_dropped: u64,
 }
 
 impl TextRenderer {
@@ -138,7 +142,16 @@ impl TextRenderer {
             packer: ShelfPacker::new(ATLAS_SIZE),
             slots: HashMap::new(),
             atlas_full: false,
+            glyphs_dropped: 0,
         }
+    }
+
+    pub(crate) fn glyphs_dropped(&self) -> u64 {
+        self.glyphs_dropped
+    }
+
+    pub(crate) fn add_dropped(&mut self, count: u64) {
+        self.glyphs_dropped += count;
     }
 
     pub(crate) fn cache_entries(&self) -> usize {
@@ -149,7 +162,7 @@ impl TextRenderer {
     pub(crate) fn reset_if_overflowed(&mut self) {
         // Glyph rỗng (khoảng trắng...) cũng được nhớ nên cache có thể phình dù atlas còn chỗ (vd.
         // cỡ chữ đổi liên tục): vượt ngưỡng thì dựng lại từ đầu.
-        if self.atlas_full || self.slots.len() > MAX_CACHE_ENTRIES {
+        if self.atlas_full || self.slots.len() >= MAX_CACHE_ENTRIES {
             self.atlas_full = false;
             self.packer.reset();
             self.slots.clear();
@@ -220,12 +233,24 @@ impl TextRenderer {
             return *cached;
         }
         let Some(bitmap) = system.rasterize(key) else {
-            self.slots.insert(key, None);
+            // Glyph rỗng (khoảng trắng...): nhớ để khỏi rasterize lại, trừ khi cache đã đầy (không
+            // mất gì vì không có gì để vẽ).
+            if self.slots.len() < MAX_CACHE_ENTRIES {
+                self.slots.insert(key, None);
+            }
             return None;
         };
+        if self.slots.len() >= MAX_CACHE_ENTRIES {
+            // Cache đầy GIỮA khung (vd. 1e6 glyph khác nhau): bỏ glyph này, đếm, và đòi vẽ lại sau
+            // khi xoá cache ở đầu khung kế tiếp.
+            self.atlas_full = true;
+            self.glyphs_dropped += 1;
+            return None;
+        }
         let Some((x, y)) = self.packer.allocate(bitmap.width, bitmap.height) else {
             // Hết chỗ: bỏ glyph này, không nhớ (để thử lại sau khi xoá atlas).
             self.atlas_full = true;
+            self.glyphs_dropped += 1;
             return None;
         };
         queue.write_texture(

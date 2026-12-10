@@ -18,3 +18,40 @@ với nguồn lỗi liên tục (dùng chính `recovery_after`).
 - Minimize/restore/resize: PASS có sẵn (`needs_configure`, chuỗi minimize/khôi phục/resize, size 0 không
   vẽ, Continuous tạm dừng khi Occluded và đá lại khi hiện).
 - BLOCKED (chỉ kiểm tay được): sleep/resume, đổi màn hình/đổi GPU, mất surface thật, Occluded thật.
+
+## P1.3 Ngân sách tài nguyên
+
+Thêm `ResourceBudget { max_gpu_bytes, max_cpu_bytes }` (mặc định 1 GiB mỗi loại: dưới nửa bộ nhớ GPU dùng
+chung của máy tối thiểu 2 GiB, vẫn chứa cảnh 4,2 triệu hình 268 MB và ảnh 8000x8000; KHÔNG phải số đo trên
+máy tham chiếu) và `OffscreenRenderer::set_budget` (cấu hình tối thiểu; đường cửa sổ dùng mặc định).
+Ngân sách TỔNG gồm: đích + buffer đọc về + ảnh trả về + atlas 4 MiB + texture viewport + instance
+(instance tính cả CPU lẫn GPU). Mọi phép nhân kích thước dùng `checked_mul/checked_add`. Vượt → `Error::Budget`
+(biến thể mới của `Error`). Đường cửa sổ không có kênh lỗi: phần vượt bị bỏ và đếm trong `Diagnostics`; instance
+vượt ngân sách bị chặn NGAY khi dựng (CPU không phình trước khi kiểm).
+ĐỎ: API chưa tồn tại trước thay đổi (test không biên dịch); không có test hành vi cũ nào đỏ vì chưa có khái
+niệm ngân sách — nêu rõ đây là bổ sung, không phải sửa lỗi có sẵn. XANH: `budget` 4 test ngân sách
+(đích, CPU, instance, viewport) + phục hồi sau lỗi.
+Tăng bộ nhớ qua 5000 khung (text + viewport đổi cỡ, WARP, debug): glyph cache 10, texture viewport 1 ở mọi
+mẫu từ khung 500 đến 5000; byte GPU giữ dao động 4.195.904–4.197.024 theo chu kỳ cỡ viewport, KHÔNG tăng;
+RAM tiến trình 251 MiB ở khung 1000 và 251 MiB ở khung 5000.
+
+## P1.4 Cache glyph / font
+
+- **Cache glyph trong một khung**: trước đây chỉ dọn ở đầu khung sau. ĐỎ (code hardening-core): 6000 cỡ chữ
+  khác nhau trong MỘT khung → `glyph_cache_entries = 6000`, render trả `Ok` (không giới hạn, không báo).
+  Sửa: ở mức đầy giữa khung, glyph mới bị bỏ, đếm vào `Diagnostics.glyphs_dropped`, khung kế tiếp xoá cache
+  và render báo lỗi (không thành công giả). XANH: cache ≤ 4096, `glyphs_dropped = 3808`, kết quả `Err`.
+- **Không mất glyph âm thầm**: mọi đường bỏ glyph (atlas đầy, cache đầy, vượt ngân sách) cộng vào
+  `Diagnostics.glyphs_dropped`; offscreen trả lỗi.
+- **SwashCache**: engine dùng `get_image_uncached` nên SwashCache không giữ ảnh. **Cache của cosmic-text**:
+  `ShapeRunCache` không tự dọn (chỉ `trim` thủ công), nhưng đo 40.000 chuỗi khác nhau (`measure`, Shaping::Advanced)
+  RAM không đổi (11 → 11 MiB): PASS, không sửa. Test giữ ở 10.000 chuỗi (< +32 MiB).
+- Atlas overflow + recovery: PASS có sẵn (S6) + test mới ở trên; Unicode tiếng Việt NFC/NFD: PASS (cùng ảnh, 0
+  glyph bị bỏ).
+
+## P3.8 (tối thiểu)
+
+- Vẽ ngoài `RedrawRequested` sau H2: kiểm lại, PASS (3 test `settle` + `input_events_never_present_a_frame_by_themselves`).
+- Chuẩn hoá lỗi: `Error` có thêm `Budget`; mọi đường lỗi kích thước/ngân sách/font trả `Error` rõ ràng.
+- Diagnostics: một struct đếm đơn giản (`Diagnostics`, trong `ResourceStats`). Chưa lộ ra `Context` (cửa sổ).
+- Rustdoc ghi giới hạn nested viewport và các primitive chưa hỗ trợ (module `display_list`).

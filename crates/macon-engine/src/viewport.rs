@@ -94,6 +94,14 @@ impl ViewportPool {
         self.entries.len() - 1
     }
 
+    /// Tổng byte texture đang giữ (4 byte/pixel).
+    pub(crate) fn bytes(&self) -> u64 {
+        self.entries
+            .iter()
+            .map(|e| u64::from(e.size.0) * u64::from(e.size.1) * 4)
+            .sum()
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
