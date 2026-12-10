@@ -22,7 +22,7 @@ So với golden (sinh từ WARP): WARP 0/255, GPU thật 1/255 ở scale 1.0 và
 `GOLDEN_TOLERANCE = 3` (mỗi kênh, /255) = số đo lớn nhất (2) + 1. Phần "+1" là biên vì chỉ có một cặp adapter được đo; không phải số đo. Phải xem lại khi có số liệu từ Linux/lavapipe hoặc GPU khác.
 
 ## Giới hạn đã biết
-- Golden sinh từ WARP của Windows; chưa biết lavapipe lệch bao nhiêu. CI Linux chưa nên so golden cho tới khi đo.
+- Golden sinh từ WARP của Windows. Trên lavapipe (CI ubuntu, job `gpu-linux`) lệch tối đa 1/255 (xem mục "Số đo lavapipe"), nên CI Linux so golden với dung sai hiện tại; mới đo trên một image runner.
 - Test chữ dùng font hệ thống (`text_paints_pixels_inside_its_box_only`, atlas, viewport) vẫn **không** so golden: chỉ kiểm có pixel được tô và không tô ngoài hộp đo được. Golden chữ dùng font nhúng, xem mục dưới.
 - Cảnh thử chưa có hình bán trong suốt chồng nhau nhiều lớp trong golden; nhưng `examples/screenshot` có một hình bán trong suốt.
 
@@ -57,4 +57,4 @@ Cảnh: `"Tiếng Việt: Ặ ữ Đ đ. Đặng Thị Ánh Tuyết ở Hà Nộ
 | 1.5 | 0/255 | 1/255 |
 | 2.0 | 0/255 | 1/255 |
 
-Cả ba nằm trong `GOLDEN_TOLERANCE = 3`, nên không đặt dung sai mới. Chưa đo trên Linux/lavapipe, macOS, runner CI; glyph được rasterize bằng swash trên CPU nên khác biệt giữa adapter chỉ đến từ bước ghép alpha trên GPU, nhưng điều này chưa kiểm chứng ngoài máy đo.
+Cả ba nằm trong `GOLDEN_TOLERANCE = 3`, nên không đặt dung sai mới. Trên lavapipe (CI ubuntu) cả ba cũng lệch tối đa 1/255 (mục "Số đo lavapipe"); chưa đo trên macOS; glyph được rasterize bằng swash trên CPU nên khác biệt giữa adapter chỉ đến từ bước ghép alpha trên GPU, nhưng điều này chưa kiểm chứng ngoài máy đo.
