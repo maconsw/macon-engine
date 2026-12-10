@@ -8,15 +8,11 @@ use std::sync::{Arc, OnceLock};
 
 use cosmic_text::fontdb;
 use cosmic_text::{
-    Attrs, Buffer, CacheKey, Fallback, Family, FontSystem, Metrics, PlatformFallback, Shaping,
-    SwashCache,
+    Attrs, Buffer, Fallback, Family, FontSystem, Metrics, PlatformFallback, Shaping, SwashCache,
 };
 
 use crate::error::Error;
 use crate::geometry::{Color, Size};
-
-/// Hệ số chiều cao dòng so với cỡ chữ.
-const LINE_HEIGHT_FACTOR: f32 = 1.25;
 
 /// Ngân sách mặc định (byte) cho font app nạp bằng `load_font`: 256 MiB.
 pub const DEFAULT_MAX_FONT_BYTES: u64 = 256 * 1024 * 1024;
@@ -219,9 +215,14 @@ impl std::error::Error for TextLayoutError {}
 mod cache;
 mod caret;
 mod fallback;
+mod raster;
+mod style;
 use cache::{LAYOUT_CACHE_MAX_TEXT, LayoutCache, LayoutKey};
 pub use caret::{Affinity, CaretPosition};
 use fallback::{AppFallback, intern};
+pub(crate) use raster::{PlacedGlyph, Raster};
+pub use style::{MAX_FONT_DP, TextStyle};
+use style::{effective_size, line_height};
 
 /// Bố cục chữ đã dựng MỘT lần: nguồn duy nhất cho số đo và cho glyph được vẽ (cùng một lần
 /// shaping), nên kích thước đo và hình vẽ không thể lệch nhau.
@@ -345,71 +346,6 @@ pub(crate) fn validate_spans(text: &str, spans: &[Span]) -> Result<(), TextLayou
 struct LoadedFont {
     id: fontdb::ID,
     family: String,
-}
-
-/// Kiểu chữ.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct TextStyle {
-    /// Cỡ chữ (dp). Không hợp lệ (NaN, vô cực, ≤ 0) thì không vẽ chữ; lớn hơn `MAX_FONT_DP` bị kẹp
-    /// ở đó (cả `measure` lẫn vẽ).
-    pub size: f32,
-    /// Họ font.
-    pub family: FontFamily,
-    /// Chiều rộng tối đa trước khi xuống dòng (dp); `None` là không xuống dòng.
-    pub max_width: Option<f32>,
-}
-
-impl TextStyle {
-    /// Sans-serif cỡ `size` dp, không xuống dòng.
-    pub const fn new(size: f32) -> Self {
-        Self {
-            size,
-            family: FontFamily::SansSerif,
-            max_width: None,
-        }
-    }
-
-    /// Đặt chiều rộng tối đa (dp).
-    #[must_use]
-    pub const fn wrapped(mut self, max_width: f32) -> Self {
-        self.max_width = Some(max_width);
-        self
-    }
-
-    /// Đặt họ font.
-    #[must_use]
-    pub const fn family(mut self, family: FontFamily) -> Self {
-        self.family = family;
-        self
-    }
-}
-
-/// Một glyph đã dàn: vị trí bút (pixel vật lý, so với gốc hộp chữ).
-pub(crate) struct PlacedGlyph {
-    /// Màu của span chứa glyph; `None` dùng màu của đoạn chữ.
-    pub(crate) color: Option<Color>,
-    pub(crate) key: CacheKey,
-    pub(crate) x: i32,
-    pub(crate) y: i32,
-}
-
-/// Ảnh mặt nạ alpha (1 byte/pixel) của một glyph.
-pub(crate) struct GlyphBitmap {
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    /// Lệch ngang từ vị trí bút tới cạnh trái ảnh.
-    pub(crate) left: i32,
-    /// Lệch dọc từ đường cơ sở lên cạnh trên ảnh.
-    pub(crate) top: i32,
-    pub(crate) data: Vec<u8>,
-}
-
-/// Kết quả rasterize một glyph.
-pub(crate) enum Raster {
-    Mask(GlyphBitmap),
-    Empty,
-    /// Glyph màu (emoji màu...): chưa hỗ trợ, phải được đếm là bị bỏ.
-    Unsupported,
 }
 
 /// Hệ thống chữ: font hệ thống + bộ rasterize glyph.
@@ -731,27 +667,6 @@ impl TextSystem {
         layout.placed_glyphs()
     }
 
-    /// Rasterize một glyph: ảnh mặt nạ, rỗng (khoảng trắng...), hoặc glyph màu (emoji màu, bitmap)
-    /// mà engine CHƯA hỗ trợ vẽ.
-    pub(crate) fn rasterize(&mut self, key: CacheKey) -> Raster {
-        let Some(image) = self.swash.get_image_uncached(&mut self.fonts, key) else {
-            return Raster::Empty;
-        };
-        if image.content != cosmic_text::SwashContent::Mask {
-            return Raster::Unsupported;
-        }
-        if image.data.is_empty() {
-            return Raster::Empty;
-        }
-        Raster::Mask(GlyphBitmap {
-            width: image.placement.width,
-            height: image.placement.height,
-            left: image.placement.left,
-            top: image.placement.top,
-            data: image.data,
-        })
-    }
-
     /// `None` nếu cỡ chữ không hợp lệ (NaN, vô cực, ≤ 0): không dàn, không vẽ gì. Cỡ quá lớn bị
     /// kẹp ở `MAX_FONT_DP` (dp, trước khi nhân scale).
     fn shape(&mut self, text: &str, style: &TextStyle, scale: f32) -> Option<Buffer> {
@@ -951,20 +866,6 @@ fn report_of(buffer: &Buffer, primary: Option<fontdb::ID>) -> GlyphReport {
         }
     }
     report
-}
-
-/// Cỡ chữ tối đa (dp). Kẹp theo dp TRƯỚC khi nhân scale để `measure` (scale 1) và vẽ (mọi scale)
-/// luôn khớp nhau; ở scale 8 glyph vẫn vừa trong atlas 2048 px.
-pub const MAX_FONT_DP: f32 = 256.0;
-
-/// Cỡ chữ (dp) thực sự dùng: `None` nếu không hợp lệ (NaN, vô cực, ≤ 0), ngược lại kẹp ở
-/// `MAX_FONT_DP`.
-fn effective_size(size: f32) -> Option<f32> {
-    (size.is_finite() && size > 0.0).then(|| size.min(MAX_FONT_DP))
-}
-
-fn line_height(size: f32) -> f32 {
-    size * LINE_HEIGHT_FACTOR
 }
 
 #[cfg(test)]
