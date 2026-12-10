@@ -676,13 +676,22 @@ impl Gpu {
                     let new_bytes = u64::from(size.0) * u64::from(size.1) * 4;
                     // Texture mới cùng tồn tại với atlas, texture khác, và instance đã dựng (của lớp
                     // này và các lớp ngoài): kiểm tổng, không kiểm riêng từng giai đoạn.
+                    // Cả instance blit của chính viewport này (64 B, ghi sau khi vẽ xong viewport con)
+                    // được dành chỗ TRƯỚC khi vẽ con, ở cả ngân sách GPU lẫn CPU.
+                    let blit = BYTES_PER_QUAD as u64;
                     let fits = |gpu: &Self, here: u64| {
-                        gpu.reserved_gpu
+                        let live = gpu
+                            .pending_instance
+                            .saturating_add(here)
+                            .saturating_add(blit);
+                        let gpu_total = gpu
+                            .reserved_gpu
                             .saturating_add(gpu.gpu_bytes_held())
                             .saturating_add(new_bytes)
-                            .saturating_add(gpu.pending_instance)
-                            .saturating_add(here)
-                            <= gpu.budget.max_gpu_bytes
+                            .saturating_add(live);
+                        let cpu_total = gpu.reserved_cpu.saturating_add(live);
+                        gpu_total <= gpu.budget.max_gpu_bytes
+                            && cpu_total <= gpu.budget.max_cpu_bytes
                     };
                     let here = used(&rect_bytes, &glyph_bytes, &blit_bytes);
                     if !fits(self, here) {
@@ -696,7 +705,9 @@ impl Gpu {
                     }
                     let slot = self.viewports.acquire(&self.device, size);
                     let view = self.viewports.view(slot);
-                    self.pending_instance += used(&rect_bytes, &glyph_bytes, &blit_bytes);
+                    // Trong lúc vẽ lớp con, lớp này giữ instance đã dựng VÀ chỗ đã dành cho blit.
+                    let reserved_here = used(&rect_bytes, &glyph_bytes, &blit_bytes) + blit;
+                    self.pending_instance += reserved_here;
                     self.draw_layer(
                         &view,
                         viewport.background,
@@ -706,7 +717,7 @@ impl Gpu {
                         size,
                         false,
                     );
-                    self.pending_instance -= used(&rect_bytes, &glyph_bytes, &blit_bytes);
+                    self.pending_instance -= reserved_here;
                     write_floats(
                         &[
                             dst.0 as f32,
