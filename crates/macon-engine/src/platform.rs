@@ -1,11 +1,12 @@
 //! Cửa sổ và vòng lặp sự kiện. Event-driven: chỉ vẽ khi có `RedrawRequested`.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
-use winit::event::{Ime, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::event::{Ime, StartCause, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId};
 
 use crate::display_list::DisplayList;
@@ -15,7 +16,9 @@ use crate::input::{
     self, ButtonState, CursorIcon, Key, Modifiers, PointerButton, ScrollDelta, TextDedup,
 };
 use crate::render::Renderer;
+use crate::scheduler::{Proxy, TimerId, TimerKind, Timers, Waker};
 use crate::text::{TextStyle, TextSystem};
+use crate::time::{Clock, SystemClock};
 
 /// Cấu hình cửa sổ.
 #[derive(Debug, Clone, PartialEq)]
@@ -27,7 +30,50 @@ pub struct WindowConfig {
 }
 
 /// Sự kiện nền tảng, theo kiểu của Macon.
+///
+/// Enum này sẽ còn được thêm biến thể (đã có `Woken`, `Timer` từ E3.1), nên bên ngoài crate `match` phải có
+/// nhánh `_`; thêm biến thể mới không phải thay đổi phá vỡ.
+///
+/// ```compile_fail
+/// // Liệt kê MỌI biến thể hiện có mà không có nhánh `_`: phải KHÔNG biên dịch được (enum là
+/// // `#[non_exhaustive]`), nếu không thì thêm biến thể sẽ làm vỡ mã của người dùng crate.
+/// use macon_engine::platform::PlatformEvent;
+///
+/// fn handle(event: PlatformEvent) {
+///     match event {
+///         PlatformEvent::CloseRequested => {}
+///         PlatformEvent::Resized { .. } => {}
+///         PlatformEvent::RedrawRequested => {}
+///         PlatformEvent::PointerMoved { .. } => {}
+///         PlatformEvent::PointerLeft => {}
+///         PlatformEvent::PointerButton { .. } => {}
+///         PlatformEvent::Scroll { .. } => {}
+///         PlatformEvent::Key { .. } => {}
+///         PlatformEvent::TextInput(_) => {}
+///         PlatformEvent::ImeEnabled => {}
+///         PlatformEvent::ImeDisabled => {}
+///         PlatformEvent::ImePreedit { .. } => {}
+///         PlatformEvent::ModifiersChanged(_) => {}
+///         PlatformEvent::FocusChanged(_) => {}
+///     }
+/// }
+/// ```
+///
+/// Cách viết đúng: luôn có nhánh `_`.
+///
+/// ```
+/// use macon_engine::platform::PlatformEvent;
+///
+/// fn handle(event: PlatformEvent) -> bool {
+///     match event {
+///         PlatformEvent::CloseRequested => true,
+///         _ => false,
+///     }
+/// }
+/// assert!(handle(PlatformEvent::CloseRequested));
+/// ```
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum PlatformEvent {
     /// Người dùng yêu cầu đóng cửa sổ.
     CloseRequested,
@@ -95,6 +141,10 @@ pub enum PlatformEvent {
     ModifiersChanged(Modifiers),
     /// Cửa sổ nhận hoặc mất focus.
     FocusChanged(bool),
+    /// Một luồng khác gọi `Proxy::wake`. Nhiều lần `wake` trước khi vòng lặp xử lý gộp thành một.
+    Woken,
+    /// Một hẹn giờ đặt bằng `Context::set_timer_after/at` đã đến hạn (chạy một lần).
+    Timer(TimerId),
 }
 
 /// Ứng dụng nhận sự kiện nền tảng.
@@ -118,7 +168,7 @@ pub enum RedrawMode {
 /// Trạng thái quyết định có yêu cầu khung tiếp theo hay không. Tách khỏi winit để test bằng bộ
 /// đếm khung mà không cần cửa sổ.
 #[derive(Debug, Default)]
-struct LoopState {
+pub(crate) struct LoopState {
     mode: RedrawMode,
     occluded: bool,
     /// Bề mặt đã lỗi liên tiếp quá `MAX_FRAME_RETRIES` lần: ngừng tự vẽ liên tục cho tới khi một
@@ -128,15 +178,20 @@ struct LoopState {
 
 /// Việc vòng lặp phải làm sau khi ứng dụng xử lý xong một sự kiện.
 #[derive(Debug, PartialEq, Eq)]
-struct Outcome {
-    request_redraw: bool,
-    exit: bool,
+pub(crate) struct Outcome {
+    pub(crate) request_redraw: bool,
+    pub(crate) exit: bool,
 }
 
 impl LoopState {
     /// Áp lệnh của ứng dụng. `drawable`: cửa sổ có kích thước khác 0. `needs_redraw`: renderer
     /// yêu cầu vẽ lại (atlas glyph vừa xoá).
-    fn apply(&mut self, commands: &Commands, drawable: bool, needs_redraw: bool) -> Outcome {
+    pub(crate) fn apply(
+        &mut self,
+        commands: &Commands,
+        drawable: bool,
+        needs_redraw: bool,
+    ) -> Outcome {
         if let Some(mode) = commands.mode {
             self.mode = mode;
         }
@@ -145,6 +200,10 @@ impl LoopState {
             request_redraw: !commands.exit && (commands.redraw || needs_redraw || continuous),
             exit: commands.exit,
         }
+    }
+
+    pub(crate) fn is_continuous(&self) -> bool {
+        self.mode == RedrawMode::Continuous
     }
 
     fn wants_continuous_frame(&self, drawable: bool) -> bool {
@@ -164,18 +223,18 @@ impl LoopState {
 
 /// Các lệnh ứng dụng ghi lại trong `App::event`.
 #[derive(Debug, Default)]
-struct Commands {
-    redraw: bool,
-    exit: bool,
-    clear: Option<Color>,
-    list: Option<DisplayList>,
-    cursor: Option<CursorIcon>,
-    mode: Option<RedrawMode>,
+pub(crate) struct Commands {
+    pub(crate) redraw: bool,
+    pub(crate) exit: bool,
+    pub(crate) clear: Option<Color>,
+    pub(crate) list: Option<DisplayList>,
+    pub(crate) cursor: Option<CursorIcon>,
+    pub(crate) mode: Option<RedrawMode>,
 }
 
 /// Quyết định có vẽ khung theo lệnh của ứng dụng không, và chuẩn hoá lệnh. Trả về `true` nếu phải
 /// vẽ khung này.
-fn settle(is_redraw_event: bool, commands: &mut Commands) -> bool {
+pub(crate) fn settle(is_redraw_event: bool, commands: &mut Commands) -> bool {
     let wants_draw = commands.clear.is_some() || commands.list.is_some();
     if wants_draw && !is_redraw_event {
         // Lệnh vẽ ngoài RedrawRequested: không present ở đây; hẹn một khung để vẽ đúng chỗ.
@@ -188,13 +247,70 @@ fn settle(is_redraw_event: bool, commands: &mut Commands) -> bool {
 /// Công cụ ứng dụng dùng trong `App::event`. Các lệnh có hiệu lực sau khi `event` trả về.
 pub struct Context<'a> {
     text: &'a mut TextSystem,
+    timers: &'a mut Timers,
+    proxy: &'a Proxy,
+    now: Instant,
     commands: Commands,
+}
+
+impl<'a> Context<'a> {
+    /// Dựng `Context` cho một lần `App::event` (dùng chung với đường headless).
+    pub(crate) fn new(
+        text: &'a mut TextSystem,
+        timers: &'a mut Timers,
+        proxy: &'a Proxy,
+        now: Instant,
+    ) -> Self {
+        Self {
+            text,
+            timers,
+            proxy,
+            now,
+            commands: Commands::default(),
+        }
+    }
+
+    /// Lấy các lệnh ứng dụng đã ghi.
+    pub(crate) fn into_commands(self) -> Commands {
+        self.commands
+    }
 }
 
 impl Context<'_> {
     /// Yêu cầu một khung `RedrawRequested` nữa.
     pub fn request_redraw(&mut self) {
         self.commands.redraw = true;
+    }
+
+    /// Tay cầm để luồng nền gọi `Proxy::wake`/`request_redraw`. Lấy ở sự kiện đầu rồi đưa cho luồng.
+    pub fn proxy(&self) -> Proxy {
+        self.proxy.clone()
+    }
+
+    /// Hẹn một khung `RedrawRequested` sau `delay`. Hẹn redraw cùng đến hạn gộp thành một khung.
+    /// Lỗi `Error::Budget` nếu tràn `Instant` hoặc quá nhiều hẹn đang chờ. Huỷ bằng `cancel_timer`.
+    pub fn request_redraw_after(&mut self, delay: Duration) -> Result<TimerId, Error> {
+        self.timers.after(self.now, delay, TimerKind::Redraw)
+    }
+
+    /// Hẹn một khung `RedrawRequested` tại `deadline` (đã qua thì ở vòng lặp kế tiếp).
+    pub fn request_redraw_at(&mut self, deadline: Instant) -> Result<TimerId, Error> {
+        self.timers.at(deadline, TimerKind::Redraw)
+    }
+
+    /// Hẹn một `PlatformEvent::Timer(id)` sau `delay` (một lần; muốn lặp thì hẹn lại).
+    pub fn set_timer_after(&mut self, delay: Duration) -> Result<TimerId, Error> {
+        self.timers.after(self.now, delay, TimerKind::Notify)
+    }
+
+    /// Hẹn một `PlatformEvent::Timer(id)` tại `deadline`.
+    pub fn set_timer_at(&mut self, deadline: Instant) -> Result<TimerId, Error> {
+        self.timers.at(deadline, TimerKind::Notify)
+    }
+
+    /// Huỷ hẹn giờ chưa bắn, có hiệu lực ngay. `false` nếu id lạ, đã bắn hoặc đã huỷ.
+    pub fn cancel_timer(&mut self, id: TimerId) -> bool {
+        self.timers.cancel(id)
     }
 
     /// Đổi chế độ vẽ; giữ nguyên cho tới khi đổi lại. Mặc định `OnDemand`.
@@ -244,6 +360,7 @@ pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
     let event_loop = EventLoop::new().map_err(|e| Error::EventLoop(e.to_string()))?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let text = TextSystem::new()?;
+    let proxy = Proxy::new(WinitWaker(Mutex::new(event_loop.create_proxy())));
     let mut runner = Runner {
         config,
         app,
@@ -252,13 +369,29 @@ pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
         modifiers: Modifiers::default(),
         text_dedup: TextDedup::default(),
         loop_state: LoopState::default(),
+        timers: Timers::default(),
+        proxy,
         state: None,
         error: None,
     };
-    event_loop
+    let result = event_loop
         .run_app(&mut runner)
-        .map_err(|e| Error::EventLoop(e.to_string()))?;
+        .map_err(|e| Error::EventLoop(e.to_string()));
+    runner.proxy.close();
+    result?;
     runner.error.map_or(Ok(()), Err)
+}
+
+/// Đánh thức vòng lặp winit. Bọc `Mutex` để `Send + Sync` không phụ thuộc nền tảng.
+struct WinitWaker(Mutex<EventLoopProxy<()>>);
+
+impl Waker for WinitWaker {
+    fn wake(&self) -> bool {
+        self.0
+            .lock()
+            .map(|proxy| proxy.send_event(()).is_ok())
+            .unwrap_or(false)
+    }
 }
 
 struct Gfx {
@@ -274,6 +407,8 @@ struct Runner<A: App> {
     modifiers: Modifiers,
     text_dedup: TextDedup,
     loop_state: LoopState,
+    timers: Timers,
+    proxy: Proxy,
     state: Option<Gfx>,
     error: Option<Error>,
 }
@@ -300,6 +435,9 @@ impl<A: App> Runner<A> {
         let is_redraw_event = event == PlatformEvent::RedrawRequested;
         let mut ctx = Context {
             text: &mut self.text,
+            timers: &mut self.timers,
+            proxy: &self.proxy,
+            now: SystemClock.now(),
             commands: Commands::default(),
         };
         self.app.event(event, &mut ctx);
@@ -314,13 +452,16 @@ impl<A: App> Runner<A> {
         let physical = gfx.window.inner_size();
         let mut needs_redraw = false;
         if render {
-            needs_redraw = gfx.renderer.render(
-                commands.clear.unwrap_or(Color::BLACK),
-                &commands.list.unwrap_or_default(),
-                &mut self.text,
-                gfx.window.scale_factor() as f32,
-                (physical.width, physical.height),
-            );
+            needs_redraw = gfx
+                .renderer
+                .render(
+                    commands.clear.unwrap_or(Color::BLACK),
+                    &commands.list.unwrap_or_default(),
+                    &mut self.text,
+                    gfx.window.scale_factor() as f32,
+                    (physical.width, physical.height),
+                )
+                .wants_redraw();
         }
         let drawable = physical.width > 0 && physical.height > 0;
         self.loop_state
@@ -343,6 +484,50 @@ impl<A: App> Runner<A> {
     }
 }
 
+impl<A: App> Runner<A> {
+    /// Xử lý yêu cầu từ `Proxy`. Chưa có cửa sổ thì giữ lại (không xoá) tới `resumed`.
+    fn drain_proxy(&mut self, event_loop: &ActiveEventLoop) {
+        if self.state.is_none() {
+            return;
+        }
+        let requests = self.proxy.take();
+        if requests.redraw
+            && let Some(gfx) = self.state.as_ref()
+        {
+            gfx.window.request_redraw();
+        }
+        if requests.woken {
+            self.dispatch(event_loop, PlatformEvent::Woken);
+        }
+    }
+
+    /// Lấy các hẹn đến hạn: hẹn "báo" thành `Timer(id)`, hẹn redraw gộp thành một khung.
+    fn fire_due_timers(&mut self, event_loop: &ActiveEventLoop) {
+        if self.state.is_none() {
+            return;
+        }
+        let (events, redraw) = due_events(&mut self.timers, SystemClock.now());
+        for event in events {
+            self.dispatch(event_loop, event);
+        }
+        if redraw && let Some(gfx) = self.state.as_ref() {
+            gfx.window.request_redraw();
+        }
+    }
+}
+
+/// Lấy các hẹn đến hạn tại `now`: các `Timer(id)` cần phát và có cần một khung redraw không.
+pub(crate) fn due_events(timers: &mut Timers, now: Instant) -> (Vec<PlatformEvent>, bool) {
+    let due = timers.take_due(now);
+    let events = due.notify.into_iter().map(PlatformEvent::Timer).collect();
+    (events, due.redraw)
+}
+
+/// Điều khiển vòng lặp khi rảnh: ngủ tới hẹn kế tiếp, hoặc ngủ hẳn nếu không có hẹn.
+fn control_flow(next_deadline: Option<Instant>) -> ControlFlow {
+    next_deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil)
+}
+
 impl<A: App> ApplicationHandler for Runner<A> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.state.is_some() {
@@ -355,12 +540,26 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 gfx.window.request_redraw();
                 self.state = Some(gfx);
                 self.dispatch(event_loop, PlatformEvent::Resized { size, scale_factor });
+                // `wake` đến trước khi có cửa sổ được giữ lại; xử lý ngay bây giờ.
+                self.drain_proxy(event_loop);
             }
             Err(e) => {
                 self.error = Some(e);
                 event_loop.exit();
             }
         }
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, _event: ()) {
+        self.drain_proxy(event_loop);
+    }
+
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, _cause: StartCause) {
+        self.fire_due_timers(event_loop);
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        event_loop.set_control_flow(control_flow(self.timers.next_deadline()));
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -467,6 +666,60 @@ fn map_ime(ime: Ime) -> Option<PlatformEvent> {
         Ime::Disabled => Some(PlatformEvent::ImeDisabled),
         Ime::Preedit(text, cursor) => Some(PlatformEvent::ImePreedit { text, cursor }),
         Ime::Commit(_) => None,
+    }
+}
+
+/// App và chuỗi sự kiện chuẩn dùng chung cho test "đường cửa sổ mô phỏng" và "headless" nhận cùng
+/// một chuỗi sự kiện.
+#[cfg(test)]
+pub(crate) mod conformance {
+    use super::*;
+
+    pub(crate) const TICKS: u32 = 62;
+    pub(crate) const PERIOD: Duration = Duration::from_millis(16);
+
+    pub(crate) fn size() -> Size {
+        Size::new(100.0, 100.0)
+    }
+
+    /// Hẹn lại mỗi 16 ms (một lần mỗi lần, không có hẹn lặp) và xin một khung cho mỗi nhịp.
+    #[derive(Default)]
+    pub(crate) struct Ticker {
+        pub(crate) log: Arc<Mutex<Vec<String>>>,
+        pub(crate) ticks: u32,
+    }
+
+    impl App for Ticker {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            self.log.lock().unwrap().push(format!("{event:?}"));
+            match event {
+                PlatformEvent::Resized { .. } => {
+                    ctx.set_timer_after(PERIOD).unwrap();
+                }
+                PlatformEvent::Timer(_) => {
+                    self.ticks += 1;
+                    ctx.request_redraw();
+                    if self.ticks < TICKS {
+                        ctx.set_timer_after(PERIOD).unwrap();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Chuỗi sự kiện kỳ vọng: `Resized`, rồi mỗi nhịp một `Timer(id)` theo sau là `RedrawRequested`.
+    pub(crate) fn expected() -> Vec<String> {
+        let resized = PlatformEvent::Resized {
+            size: size(),
+            scale_factor: 1.0,
+        };
+        let mut out = vec![format!("{resized:?}")];
+        for id in 0..TICKS {
+            out.push(format!("Timer(TimerId({id}))"));
+            out.push("RedrawRequested".to_string());
+        }
+        out
     }
 }
 
@@ -613,6 +866,13 @@ mod tests {
 
     use crate::input::{ButtonState, Key, NamedKey, PointerButton};
 
+    struct NoWaker;
+    impl Waker for NoWaker {
+        fn wake(&self) -> bool {
+            true
+        }
+    }
+
     /// Chạy `script` rồi tiếp tục trả `RedrawRequested` chừng nào `LoopState` còn yêu cầu, tối đa
     /// `max_frames` khung. Trả về số `RedrawRequested` đã phát. `None` nếu máy không có font.
     fn count_frames(app: impl App, script: Vec<PlatformEvent>, max_frames: u32) -> Option<u32> {
@@ -638,6 +898,9 @@ mod tests {
             }
         };
         let mut state = LoopState::default();
+        let clock = crate::time::ManualClock::new();
+        let mut timers = Timers::default();
+        let proxy = Proxy::new(NoWaker);
         let mut queue: std::collections::VecDeque<_> = script.into();
         let (mut frames, mut renders, mut redraw_pending) = (0, 0, false);
         loop {
@@ -655,6 +918,9 @@ mod tests {
             }
             let mut ctx = Context {
                 text: &mut text,
+                timers: &mut timers,
+                proxy: &proxy,
+                now: clock.now(),
                 commands: Commands::default(),
             };
             app.event(event, &mut ctx);
@@ -885,5 +1151,267 @@ mod tests {
                 );
             }
         }
+    }
+
+    // --- Hẹn giờ trong vòng lặp mô phỏng (đồng hồ ảo, dùng đúng `due_events`/`LoopState`). ---
+
+    /// Vòng lặp mô phỏng có thời gian ảo. `step` phát một sự kiện; `advance` tiến đồng hồ rồi xử lý
+    /// hẹn đến hạn như `new_events` của vòng lặp thật.
+    struct TimedSim<A: App> {
+        app: A,
+        text: TextSystem,
+        state: LoopState,
+        clock: crate::time::ManualClock,
+        timers: Timers,
+        proxy: Proxy,
+        frames: u32,
+        timer_events: Vec<TimerId>,
+        redraw_pending: bool,
+    }
+
+    impl<A: App> TimedSim<A> {
+        fn new(app: A) -> Option<Self> {
+            let text = match TextSystem::new() {
+                Ok(text) => text,
+                Err(e) => {
+                    assert!(
+                        std::env::var_os("MACON_REQUIRE_GPU").is_none(),
+                        "MACON_REQUIRE_GPU set but no system fonts: {e}"
+                    );
+                    eprintln!("SKIPPED: {e}");
+                    return None;
+                }
+            };
+            Some(Self {
+                app,
+                text,
+                state: LoopState::default(),
+                clock: crate::time::ManualClock::new(),
+                timers: Timers::default(),
+                proxy: Proxy::new(NoWaker),
+                frames: 0,
+                timer_events: Vec::new(),
+                redraw_pending: false,
+            })
+        }
+
+        fn deliver(&mut self, event: PlatformEvent) {
+            let is_redraw = event == PlatformEvent::RedrawRequested;
+            if is_redraw {
+                self.frames += 1;
+            }
+            if let PlatformEvent::Timer(id) = event {
+                self.timer_events.push(id);
+            }
+            let mut ctx = Context {
+                text: &mut self.text,
+                timers: &mut self.timers,
+                proxy: &self.proxy,
+                now: self.clock.now(),
+                commands: Commands::default(),
+            };
+            self.app.event(event, &mut ctx);
+            let mut commands = ctx.commands;
+            settle(is_redraw, &mut commands);
+            let outcome = self.state.apply(&commands, true, false);
+            self.redraw_pending |= outcome.request_redraw;
+        }
+
+        /// Phát các khung đang chờ (tối đa `cap` để vòng liên tục không treo test).
+        fn pump(&mut self, cap: u32) {
+            let mut n = 0;
+            while self.redraw_pending && n < cap {
+                self.redraw_pending = false;
+                self.deliver(PlatformEvent::RedrawRequested);
+                n += 1;
+            }
+        }
+
+        fn step(&mut self, event: PlatformEvent) {
+            self.deliver(event);
+            self.pump(10);
+        }
+
+        fn advance(&mut self, by: Duration) {
+            self.clock.advance(by);
+            let (events, redraw) = due_events(&mut self.timers, self.clock.now());
+            for event in events {
+                self.deliver(event);
+            }
+            self.redraw_pending |= redraw;
+            self.pump(10);
+        }
+    }
+
+    fn resized() -> PlatformEvent {
+        PlatformEvent::Resized {
+            size: Size::new(100.0, 100.0),
+            scale_factor: 1.0,
+        }
+    }
+
+    /// Hẹn một khung sau `delay` ngay ở `Resized` đầu tiên.
+    struct FrameAfter {
+        delay: Duration,
+        count: usize,
+    }
+    impl App for FrameAfter {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            if matches!(event, PlatformEvent::Resized { .. }) {
+                for _ in 0..self.count {
+                    ctx.request_redraw_after(self.delay).unwrap();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn redraw_timer_gives_exactly_one_frame_at_its_deadline() {
+        let app = FrameAfter {
+            delay: Duration::from_millis(50),
+            count: 1,
+        };
+        let Some(mut sim) = TimedSim::new(app) else {
+            return;
+        };
+        sim.step(resized());
+        assert_eq!(sim.frames, 0, "hẹn giờ chưa đến hạn thì không vẽ");
+        sim.advance(Duration::from_millis(49));
+        assert_eq!(sim.frames, 0, "không bao giờ sớm");
+        sim.advance(Duration::from_millis(1));
+        assert_eq!(sim.frames, 1);
+        sim.advance(Duration::from_secs(10));
+        assert_eq!(sim.frames, 1, "hẹn giờ chạy một lần; rảnh sau đó = 0 khung");
+        assert_eq!(sim.timers.next_deadline(), None);
+    }
+
+    #[test]
+    fn many_redraw_timers_due_together_give_one_frame() {
+        let app = FrameAfter {
+            delay: Duration::from_millis(20),
+            count: 50,
+        };
+        let Some(mut sim) = TimedSim::new(app) else {
+            return;
+        };
+        sim.step(resized());
+        sim.advance(Duration::from_millis(20));
+        assert_eq!(sim.frames, 1);
+    }
+
+    /// Hẹn một khung rồi huỷ ngay.
+    struct ScheduleThenCancel;
+    impl App for ScheduleThenCancel {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            if matches!(event, PlatformEvent::Resized { .. }) {
+                let id = ctx.request_redraw_after(Duration::from_millis(5)).unwrap();
+                assert!(ctx.cancel_timer(id));
+                assert!(!ctx.cancel_timer(id));
+            }
+        }
+    }
+
+    #[test]
+    fn cancelled_redraw_timer_draws_nothing() {
+        let Some(mut sim) = TimedSim::new(ScheduleThenCancel) else {
+            return;
+        };
+        sim.step(resized());
+        sim.advance(Duration::from_secs(1));
+        assert_eq!(sim.frames, 0);
+    }
+
+    /// Hẹn một `Timer` và nhớ id.
+    struct NotifyApp {
+        id: Option<TimerId>,
+    }
+    impl App for NotifyApp {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            if matches!(event, PlatformEvent::Resized { .. }) {
+                self.id = Some(ctx.set_timer_after(Duration::from_millis(30)).unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn notify_timer_delivers_its_own_id_once_without_a_frame() {
+        let Some(mut sim) = TimedSim::new(NotifyApp { id: None }) else {
+            return;
+        };
+        sim.step(resized());
+        sim.advance(Duration::from_millis(29));
+        assert!(sim.timer_events.is_empty());
+        sim.advance(Duration::from_millis(1));
+        let id = sim.app.id.unwrap();
+        assert_eq!(sim.timer_events, vec![id]);
+        sim.advance(Duration::from_secs(5));
+        assert_eq!(sim.timer_events, vec![id], "một lần");
+        assert_eq!(sim.frames, 0, "hẹn báo không tự vẽ");
+    }
+
+    /// Hẹn giờ lỗi (tràn) phải trả lỗi cho app, không panic, không hẹn gì.
+    struct Overflow {
+        result: Option<Result<TimerId, Error>>,
+    }
+    impl App for Overflow {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            if matches!(event, PlatformEvent::Resized { .. }) {
+                self.result = Some(ctx.request_redraw_after(Duration::MAX));
+            }
+        }
+    }
+
+    #[test]
+    fn timer_overflow_is_reported_to_the_app() {
+        let Some(mut sim) = TimedSim::new(Overflow { result: None }) else {
+            return;
+        };
+        sim.step(resized());
+        assert!(matches!(sim.app.result, Some(Err(Error::Budget(_)))));
+        assert_eq!(sim.timers.next_deadline(), None);
+    }
+
+    #[test]
+    fn idle_loop_sleeps_until_next_deadline_or_forever() {
+        let clock = crate::time::ManualClock::new();
+        assert!(matches!(control_flow(None), ControlFlow::Wait));
+        let deadline = clock.now() + Duration::from_millis(7);
+        assert!(matches!(
+            control_flow(Some(deadline)),
+            ControlFlow::WaitUntil(d) if d == deadline
+        ));
+    }
+
+    #[test]
+    fn timer_events_do_not_break_continuous_or_idle_rules() {
+        let Some(mut sim) = TimedSim::new(Idle) else {
+            return;
+        };
+        sim.step(resized());
+        for event in noisy_input(500) {
+            sim.step(event);
+        }
+        sim.step(PlatformEvent::Woken);
+        sim.advance(Duration::from_secs(60));
+        assert_eq!(sim.frames, 0, "idle = 0 khung kể cả khi Woken");
+    }
+
+    #[test]
+    fn window_simulation_gets_the_conformance_event_sequence() {
+        use super::conformance::*;
+        let ticker = Ticker::default();
+        let log = ticker.log.clone();
+        let Some(mut sim) = TimedSim::new(ticker) else {
+            return;
+        };
+        sim.step(PlatformEvent::Resized {
+            size: size(),
+            scale_factor: 1.0,
+        });
+        for _ in 0..TICKS {
+            sim.advance(PERIOD);
+        }
+        sim.advance(Duration::from_secs(1));
+        assert_eq!(*log.lock().unwrap(), expected());
     }
 }

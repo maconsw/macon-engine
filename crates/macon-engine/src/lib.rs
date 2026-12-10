@@ -5,14 +5,19 @@
 
 pub mod display_list;
 pub mod error;
+mod frame;
 pub mod geometry;
 mod gpu_timer;
+pub mod headless;
 pub mod input;
 pub mod offscreen;
 pub mod platform;
 mod render;
+pub mod scheduler;
+pub mod time;
 
-pub use render::{Diagnostics, ResourceBudget, ResourceStats};
+mod resource;
+pub use resource::{Diagnostics, ResourceBudget, ResourceStats};
 pub mod text;
 pub mod text_index;
 mod text_render;

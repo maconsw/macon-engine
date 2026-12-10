@@ -1,25 +1,28 @@
 //! QA lần 5: ngân sách nhiều lớp. Chỉ API công khai. Mỗi test tên `qa_p5_*`.
 //! Chạy: `cargo test -p macon-engine --test qa_p5_budget -- --test-threads=1 --nocapture`
-//! (test nặng `#[ignore]`: thêm `--include-ignored`). RAM đo bằng `tasklist`/`/proc`, lấy mẫu mỗi 50 ms.
+//! (test nặng `#[ignore]`: thêm `--include-ignored`; 1a/1b chạy từng cái bằng `--exact`, xem doc của `glyph_peak`).
+//! RAM đo bằng `tasklist`/`/proc`, lấy mẫu mỗi 50 ms. Thiếu adapter/font: `skip_required` (fail khi `MACON_REQUIRE_GPU`).
+mod common;
+
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use macon_engine::display_list::{DisplayList, RectPrimitive, TextPrimitive, ViewportPrimitive};
 use macon_engine::geometry::{Color, Point, Rect, Size};
-use macon_engine::offscreen::{OffscreenConfig, OffscreenRenderer};
+use macon_engine::offscreen::OffscreenRenderer;
 use macon_engine::text::{TextStyle, TextSystem};
 use macon_engine::{Error, ResourceBudget};
 
-static LOCK: Mutex<()> = Mutex::new(());
-
 fn setup() -> Option<(OffscreenRenderer, TextSystem)> {
-    let r = OffscreenRenderer::new(OffscreenConfig {
-        prefer_software: true,
-    })
-    .ok()?;
-    let t = TextSystem::new().ok()?;
-    Some((r, t))
+    let r = common::renderer(true)?;
+    match TextSystem::new() {
+        Ok(t) => Some((r, t)),
+        Err(e) => {
+            common::skip_required(&format!("no font: {e}"));
+            None
+        }
+    }
 }
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
@@ -96,7 +99,6 @@ fn glyph_scene(chars: usize) -> DisplayList {
 /// giải phóng). Chạy từng cái bằng `--exact` rồi so hai số đỉnh; chênh lệch kỳ vọng ≈ 123 MiB
 /// (2.000.000 instance x 64 B) trừ phần ngân sách cho phép (16 MiB).
 fn glyph_peak(cpu_mib: u64) -> (Result<u32, Error>, f64) {
-    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some((mut r, mut ts)) = setup() else {
         return (Ok(0), 0.0);
     };
@@ -126,6 +128,7 @@ fn glyph_peak(cpu_mib: u64) -> (Result<u32, Error>, f64) {
 #[test]
 #[ignore = "nặng; chạy riêng từng test bằng --exact"]
 fn qa_p5_1a_glyph_peak_big_budget() {
+    let _wd = common::watchdog!(600);
     let (out, _) = glyph_peak(4096);
     assert!(out.is_ok());
 }
@@ -136,6 +139,7 @@ fn qa_p5_1a_glyph_peak_big_budget() {
 #[test]
 #[ignore = "nặng; chạy riêng bằng --exact; đặt QA_P5_PEAK_A_MIB"]
 fn qa_p5_1b_glyph_peak_small_budget() {
+    let _wd = common::watchdog!(600);
     let (out, peak) = glyph_peak(16);
     assert!(
         matches!(out, Err(Error::Budget(_))),
@@ -157,7 +161,7 @@ fn qa_p5_1b_glyph_peak_small_budget() {
 /// cùng renderer vẽ lại cảnh nhỏ được.
 #[test]
 fn qa_p5_2_layers_over_total_budget_error_not_oom() {
-    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _wd = common::watchdog!(300);
     let Some((mut r, mut ts)) = setup() else {
         return;
     };
@@ -224,7 +228,7 @@ fn qa_p5_2_layers_over_total_budget_error_not_oom() {
 /// được vẽ (viewport có pixel nền xanh lục, hình đỏ, chữ trắng).
 #[test]
 fn qa_p5_3_layers_within_budget_all_drawn() {
-    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _wd = common::watchdog!(300);
     let Some((mut r, mut ts)) = setup() else {
         return;
     };
