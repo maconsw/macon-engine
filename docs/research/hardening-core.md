@@ -32,3 +32,20 @@ test render::tests::occluded_is_dropped_and_timeout_is_retried ... ok
 test render::tests::timeout_retries_but_occluded_and_validation_do_not_spin ... ok
 test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 0.00s
 ```
+
+## H2 — Hợp đồng Context vs Platform
+
+Bằng chứng: `Runner::dispatch` vẽ+present ở MỌI sự kiện có `draw/clear`, trái với tài liệu ("chỉ trong
+RedrawRequested"). App vẽ ở mỗi sự kiện chuột/phím → 100 sự kiện = 100 present, 0 `RedrawRequested`.
+Sửa: hàm thuần `settle`; lệnh vẽ ngoài RedrawRequested không present mà đặt `redraw=true`.
+
+Log ĐỎ (code cũ, test mới):
+```
+test platform::tests::drawing_commands_are_only_rendered_during_redraw_requested ... FAILED
+test platform::tests::drawing_outside_redraw_requested_is_not_swallowed_but_scheduled ... FAILED
+test platform::tests::input_events_never_present_a_frame_by_themselves ... FAILED
+assertion `left == right` failed: frames=0 renders=100
+test result: FAILED. 12 passed; 3 failed
+```
+Log XANH (sau sửa): `test result: ok. 15 passed; 0 failed`.
+Chưa kiểm thủ công trên cửa sổ thật.
