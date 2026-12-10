@@ -51,7 +51,7 @@ Biến động giữa các lần chạy lớn (164 vs 207 MiB); phần lớn là
 
 ## Giới hạn
 - Một máy, một GPU, một adapter phần mềm; chưa Linux/macOS; chưa chạy trong CI.
-- Chưa đo GPU time riêng (timestamp query), chỉ đo thời gian tường (wall-clock) cả đường vẽ + đọc về.
+- Bảng khung đo thời gian tường (wall-clock) cả đường vẽ + đọc về; GPU time riêng (render pass) xem mục "GPU time" bên dưới.
 - Chưa đo độ trễ nhập → hiển thị, chưa đo khởi động lạnh của cửa sổ, chưa đo cảnh lớn hơn (1000+ hình, nhiều nghìn glyph).
 - Số liệu mục tiêu trong tài liệu kế hoạch là ngân sách, không phải kết quả đo (AGENTS.md mục 9); file này mới là số đo.
 
@@ -114,7 +114,7 @@ Ngoài offscreen: dựng `DisplayList` p50 0.008 / 0.014 ms (p99 0.013 / 0.031);
 CPU cao ở GPU thật nhiều khả năng do tiến trình chờ GPU khi đọc về (CHƯA kiểm chứng cơ chế chờ); đây là đặc điểm của đường offscreen, **không** phải CPU của cửa sổ hiển thị (đã đo ở mục trên: 0.2 % ở ~33 FPS). WARP dùng nhiều nhân vì rasterize bằng CPU. Vòng tải "liên tục" chỉ có CPU của tiến trình, không gồm GPU.
 
 ### GPU time
-**BLOCKED** cho đường vẽ của engine. `OffscreenRenderer` và `Renderer` gọi `request_device(&Default::default())` (không bật `Features::TIMESTAMP_QUERY`) và không có API đo; để đo cần sửa `offscreen.rs`/`render.rs` (ngoài phạm vi, dev-engine đang sửa). Adapter có hỗ trợ: RTX 5060 và WARP đều báo `TIMESTAMP_QUERY=true`. Thời gian ở bảng khung đo wall-clock (gồm GPU + đọc về), không tách riêng GPU.
+Đo được bằng `OffscreenRenderer::set_gpu_timing/take_gpu_time_ns` (timestamp query, mặc định TẮT, chỉ khi adapter hỗ trợ `TIMESTAMP_QUERY`); benchmark in dòng "thời gian GPU (timestamp)" cho từng mức scale. Số đo và lưu ý (chỉ gồm render pass, không gồm copy về CPU) nằm ở `hardening-core.md` mục "Bổ sung theo QA (c7, c8, d2) và GPU timestamp". Bảng khung ở trên vẫn đo wall-clock (GPU + đọc về).
 
 ## H7b — điều tra đột biến đuôi (2026-12-10)
 Công cụ: `examples/tail_spikes.rs` (một cấu hình, lặp nhiều lần x 200 khung; ghi chỉ số khung và thời điểm của mọi khung > 3x median, và tải CPU toàn máy lúc bắt đầu mỗi lần). Log đầy đủ: `docs/research/tail-spikes-log.txt`.

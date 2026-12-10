@@ -12,7 +12,7 @@ Cập nhật theo nhánh `ws/a-s7-gaps`. "Đã kiểm" = có test tự động h
 | 6 | Offscreen + screenshot | `OffscreenRenderer` + `Image::write_png` + example `screenshot`, test pixel tự động | Chưa có chụp **cửa sổ đang chạy** (chỉ render offscreen cùng cảnh) |
 | 7 | Nhúng custom viewport | `Primitive::Viewport` (nội dung là `DisplayList`), example `viewport` chạy liên tục, test pixel + golden | Chưa kiểm tay trong cửa sổ; chưa chuyển input vào viewport (việc của lớp UI); chưa có custom render pass/wgpu thô (`raw`, cần ADR) |
 | 8 | Core độc lập Widget Engine | `macon-engine` hiện không có module `widget`/`state`/`events`/`layout` (ADR 0009 chuyển sang macon-ui) | Test tích hợp "không import widget…" thuộc script ranh giới của WS-B (PR #2): tôi chưa tự xác minh nội dung nó kiểm |
-| 9 | Benchmark | `docs/research/benchmark.md` (một máy, không phải máy tham chiếu) | VRAM, GPU time riêng, độ trễ nhập→hiển thị, cảnh lớn: chưa đo; chưa có máy tham chiếu |
+| 9 | Benchmark | `docs/research/benchmark.md` (một máy, không phải máy tham chiếu) | GPU time riêng (render pass) đã đo qua timestamp query, xem `hardening-core.md`; VRAM, độ trễ nhập→hiển thị, cảnh lớn: chưa đo; chưa có máy tham chiếu |
 | 10 | CI Windows + Ubuntu | CI: `check` (ubuntu, windows), `cargo-deny`, `boundaries`, và job `gpu-linux` (lavapipe, `MACON_REQUIRE_GPU=1`): test GPU/font bị bỏ qua thì job FAIL; guard fail nếu 0 test qua hoặc không chọn được llvmpipe. Trên Ubuntu: 23 test offscreen qua, 0 SKIPPED; golden đo trên lavapipe lệch tối đa 1/255 (`offscreen-golden.md`). Chạy song song 20/20 lần sạch | Chỉ một image runner (ubuntu-latest, LLVM 22.1.2); chưa thử macOS; golden vẫn sinh từ WARP Windows |
 
 ## Rủi ro đã biết

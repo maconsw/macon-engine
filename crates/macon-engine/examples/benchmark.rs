@@ -176,29 +176,6 @@ fn cpu_percent(window: Duration, mut work: impl FnMut()) -> Option<(f64, u64)> {
     ))
 }
 
-/// GPU time: engine tạo thiết bị mặc định (không bật `TIMESTAMP_QUERY`) và không lộ API đo, nên
-/// chỉ báo adapter có hỗ trợ hay không.
-fn gpu_timing_status() {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    for (label, fallback) in [("GPU mặc định", false), ("WARP/phần mềm", true)] {
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            force_fallback_adapter: fallback,
-            ..Default::default()
-        }));
-        match adapter {
-            Ok(a) => {
-                let features = a.features();
-                println!(
-                    "GPU time {label} ({}): TIMESTAMP_QUERY={} ; BLOCKED cho đường vẽ của engine: OffscreenRenderer/Renderer tạo device mặc định không bật feature và không có API đo; sửa cần đụng offscreen.rs/render.rs",
-                    a.get_info().name,
-                    features.contains(wgpu::Features::TIMESTAMP_QUERY)
-                );
-            }
-            Err(e) => println!("GPU time {label}: không có adapter ({e})"),
-        }
-    }
-}
-
 fn main() -> Result<(), macon_engine::Error> {
     println!(
         "Cảnh: {RECTS} hình bo góc+viền, {TEXTS} dòng chữ, 1 viewport {VIEWPORT_RECTS} hình; cửa sổ {}x{} dp",
@@ -286,7 +263,6 @@ fn main() -> Result<(), macon_engine::Error> {
         memory_line(&format!("active sau vẽ ({label})"));
     }
     println!();
-    gpu_timing_status();
     memory_line("cuối (đỉnh = peak)");
     println!(
         "\nTính toán (không đo): atlas glyph R8 2048x2048 = 4 MiB VRAM; ảnh đích 1280x800 ở 200% = {:.1} MiB",
