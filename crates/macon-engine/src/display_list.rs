@@ -83,6 +83,16 @@ impl RectPrimitive {
 }
 
 /// Đoạn chữ.
+///
+/// # Giới hạn glyph (đọc kỹ nếu vẽ nhiều chữ khác nhau)
+/// Bộ vẽ giữ một cache glyph tối đa **4096 mục** (khoá = glyph x cỡ chữ x vị trí con pixel) và một
+/// atlas 2048x2048. Khi cache hoặc atlas đầy GIỮA khung, các glyph/đoạn chữ còn lại của khung đó
+/// KHÔNG được vẽ (đoạn chữ sau khi cache đầy bị bỏ nguyên khối); khung kế tiếp xoá cache và được vẽ
+/// lại. Việc bị bỏ không gây panic mà được đếm trong [`crate::Diagnostics`]
+/// (`glyphs_dropped`, `texts_skipped`, `glyphs_unsupported` cho glyph màu): ứng dụng PHẢI chủ động
+/// đọc qua `OffscreenRenderer::resource_stats` (offscreen trả thêm `Error`); đường cửa sổ chưa lộ
+/// Diagnostics ra `Context`. Cỡ chữ không hợp lệ (NaN, vô cực, <= 0) không vẽ gì; lớn hơn
+/// [`crate::text::MAX_FONT_DP`] bị kẹp.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextPrimitive {
     /// Góc trên-trái hộp chữ (dp).
@@ -149,6 +159,10 @@ pub enum Primitive {
 }
 
 /// Danh sách lệnh vẽ theo thứ tự từ dưới lên trên.
+///
+/// Vượt giới hạn (ngân sách tài nguyên, cache glyph 4096 mục, atlas) thì phần vượt bị bỏ và được đếm
+/// trong [`crate::Diagnostics`], không im lặng; xem [`TextPrimitive`] và [`crate::ResourceBudget`].
+/// Ứng dụng phải tự đọc Diagnostics để biết cảnh có bị cắt hay không.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DisplayList {
     primitives: Vec<Primitive>,

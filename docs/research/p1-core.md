@@ -82,3 +82,5 @@ RAM tiến trình 251 MiB ở khung 1000 và 251 MiB ở khung 5000.
    thành công là đạt.
 
 Ghi chú hành vi (từ fail-fast): cảnh toàn khoảng trắng với hàng nghìn cỡ chữ khác nhau nay cũng làm cache đầy → các primitive chữ sau đó bị bỏ và render báo lỗi (trước đó Ok). Đã sửa test H8 `glyph_cache_stays_bounded...` chỉ còn kiểm cache bị chặn/xoá.
+
+Ghi chú: giới hạn cache 4096 (`MAX_CACHE_ENTRIES`), việc bỏ text khi cache đầy và nghĩa vụ đọc `Diagnostics` nay nằm trong rustdoc công khai của `TextPrimitive`/`DisplayList`. Test H8 `glyph_cache_stays_bounded...` đã được nới (không còn đòi render Ok) vì hành vi fail-fast.
