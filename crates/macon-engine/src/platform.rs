@@ -74,8 +74,23 @@ pub enum PlatformEvent {
         /// Phím bổ trợ đang giữ.
         modifiers: Modifiers,
     },
-    /// Văn bản được gõ (từ phím sinh ký tự hoặc IME commit). Chưa có preedit/Telex gạch chân.
+    /// Văn bản được gõ (từ phím sinh ký tự hoặc IME commit). Văn bản đang soạn là `ImePreedit`.
     TextInput(String),
+    /// IME bật cho cửa sổ (vd. bắt đầu một phiên gõ Telex).
+    ImeEnabled,
+    /// IME tắt: ứng dụng phải xoá văn bản đang soạn (preedit) nếu còn.
+    ImeDisabled,
+    /// Văn bản IME đang soạn, chưa commit (vd. chữ gạch chân khi gõ Telex). Mỗi sự kiện thay
+    /// toàn bộ preedit trước đó; `text` rỗng nghĩa là hết soạn (thường ngay trước `TextInput`).
+    ///
+    /// Giới hạn đã biết: engine chưa gọi `set_ime_cursor_area`, nên cửa sổ gợi ý của IME có thể
+    /// nằm sai chỗ.
+    ImePreedit {
+        /// Văn bản đang soạn.
+        text: String,
+        /// Khoảng byte (đầu, cuối) trong `text` của con trỏ; `None` là ẩn con trỏ.
+        cursor: Option<(usize, usize)>,
+    },
     /// Phím bổ trợ đổi.
     ModifiersChanged(Modifiers),
     /// Cửa sổ nhận hoặc mất focus.
@@ -425,14 +440,71 @@ impl<A: App> ApplicationHandler for Runner<A> {
                     self.dispatch(event_loop, PlatformEvent::TextInput(text));
                 }
             }
+            WindowEvent::Ime(ime) => {
+                if let Some(event) = map_ime(ime) {
+                    self.dispatch(event_loop, event);
+                }
+            }
             _ => {}
         }
+    }
+}
+
+/// Đổi sự kiện IME của winit sang `PlatformEvent`. `Commit` trả `None`: nó đi qua `TextDedup`
+/// để không trùng với `KeyEvent.text` (xem `WindowEvent::Ime(Ime::Commit)` ở `window_event`).
+fn map_ime(ime: Ime) -> Option<PlatformEvent> {
+    match ime {
+        Ime::Enabled => Some(PlatformEvent::ImeEnabled),
+        Ime::Disabled => Some(PlatformEvent::ImeDisabled),
+        Ime::Preedit(text, cursor) => Some(PlatformEvent::ImePreedit { text, cursor }),
+        Ime::Commit(_) => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ime_enabled_and_disabled_map_to_events() {
+        assert_eq!(map_ime(Ime::Enabled), Some(PlatformEvent::ImeEnabled));
+        assert_eq!(map_ime(Ime::Disabled), Some(PlatformEvent::ImeDisabled));
+    }
+
+    #[test]
+    fn ime_preedit_keeps_text_and_cursor() {
+        // Telex: gõ "Viet" + "e" + "j" → đang soạn "Việ", con trỏ ở cuối (byte 5: "ệ" 3 byte).
+        assert_eq!(
+            map_ime(Ime::Preedit("Việ".into(), Some((5, 5)))),
+            Some(PlatformEvent::ImePreedit {
+                text: "Việ".into(),
+                cursor: Some((5, 5)),
+            })
+        );
+        assert_eq!(
+            map_ime(Ime::Preedit("ê".into(), None)),
+            Some(PlatformEvent::ImePreedit {
+                text: "ê".into(),
+                cursor: None,
+            })
+        );
+    }
+
+    #[test]
+    fn ime_empty_preedit_means_composition_cleared() {
+        assert_eq!(
+            map_ime(Ime::Preedit(String::new(), None)),
+            Some(PlatformEvent::ImePreedit {
+                text: String::new(),
+                cursor: None,
+            })
+        );
+    }
+
+    #[test]
+    fn ime_commit_is_left_to_text_dedup() {
+        assert_eq!(map_ime(Ime::Commit("ê".into())), None);
+    }
 
     #[test]
     fn physical_to_logical_divides_by_scale() {
