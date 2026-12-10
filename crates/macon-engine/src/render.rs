@@ -278,6 +278,10 @@ pub(crate) struct Gpu {
 /// Mặc định 1 GiB mỗi loại: dưới nửa dung lượng bộ nhớ GPU dùng chung của máy tối thiểu mục tiêu
 /// (2 GiB) và đủ cho cảnh 4,2 triệu hình (268 MB) hay ảnh 8000x8000; không phải số đã đo trên máy
 /// tham chiếu.
+///
+/// LƯU Ý: ngân sách KHÔNG biết VRAM thật; GPU nhỏ hơn ngân sách vẫn có thể hết bộ nhớ trước. Bộ vẽ
+/// offscreen bắt lỗi hết bộ nhớ của wgpu (error scope) và trả `Error::Budget`; đường cửa sổ chưa
+/// có lớp bắt này (giới hạn đã biết).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResourceBudget {
     /// Tổng byte GPU tối đa.
@@ -526,6 +530,11 @@ impl Gpu {
         }
     }
 
+    /// Trả texture viewport đang rảnh cho GPU (khung trước dùng, khung này chưa cần).
+    pub(crate) fn release_idle_viewports(&mut self) {
+        self.viewports.release_idle();
+    }
+
     /// Byte GPU đang giữ cố định: atlas glyph R8 + texture viewport.
     fn gpu_bytes_held(&self) -> u64 {
         crate::text_render::ATLAS_BYTES + self.viewports.bytes()
@@ -664,11 +673,16 @@ impl Gpu {
                         continue;
                     };
                     let new_bytes = u64::from(size.0) * u64::from(size.1) * 4;
-                    let needed = self
-                        .reserved_gpu
-                        .saturating_add(self.gpu_bytes_held())
-                        .saturating_add(new_bytes);
-                    if needed > self.budget.max_gpu_bytes {
+                    let needed = |gpu: &Self| {
+                        gpu.reserved_gpu
+                            .saturating_add(gpu.gpu_bytes_held())
+                            .saturating_add(new_bytes)
+                    };
+                    if needed(self) > self.budget.max_gpu_bytes {
+                        // Texture rảnh của khung trước có thể đang chiếm chỗ: trả lại rồi thử lại.
+                        self.release_idle_viewports();
+                    }
+                    if needed(self) > self.budget.max_gpu_bytes {
                         self.diagnostics.viewports_skipped += 1;
                         self.diagnostics.over_budget += 1;
                         continue;

@@ -368,3 +368,42 @@ fn color_glyphs_are_never_lost_silently() {
         "emoji không hiện và cũng không được đếm: {diag:?}"
     );
 }
+
+/// Ngân sách không biết VRAM thật: đặt ngân sách khổng lồ rồi xin nhiều hơn VRAM. GPU hết bộ nhớ
+/// phải thành `Error`, không panic. (Nếu adapter đủ bộ nhớ cho cả cảnh thì render thành công: cũng đạt.)
+#[test]
+fn gpu_out_of_memory_is_an_error_not_a_panic() {
+    let _serial = serial();
+    let Ok(mut r) = OffscreenRenderer::new(OffscreenConfig {
+        prefer_software: false,
+    }) else {
+        skip("no default GPU adapter");
+        return;
+    };
+    eprintln!("adapter: {}", r.adapter_name());
+    r.set_budget(ResourceBudget {
+        max_gpu_bytes: u64::MAX / 2,
+        max_cpu_bytes: u64::MAX / 2,
+    });
+    // 48 viewport 8192x8192x4 byte = 48 x 256 MiB = 12 GiB: nhiều hơn VRAM của GPU 8 GB.
+    let mut list = DisplayList::new();
+    for i in 0..48 {
+        list.push_viewport(ViewportPrimitive::new(
+            Rect::new(Point::new(0.0, i as f32), Size::new(8192.0, 8000.0)),
+            Color::BLACK,
+            DisplayList::new(),
+        ));
+    }
+    let first = r.render(&list, Size::new(8192.0, 64.0), 1.0, Color::BLACK, None);
+    eprintln!("lần 1: {:?}", first.map(|_| ()));
+    // Còn dùng được sau đó.
+    r.set_budget(ResourceBudget::default());
+    let second = r.render(
+        &DisplayList::new(),
+        Size::new(16.0, 16.0),
+        1.0,
+        Color::BLACK,
+        None,
+    );
+    assert!(second.is_ok(), "sau OOM: {:?}", second.map(|_| ()));
+}

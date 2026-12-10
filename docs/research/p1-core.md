@@ -72,3 +72,13 @@ RAM tiến trình 251 MiB ở khung 1000 và 251 MiB ở khung 5000.
    Sửa: cache đầy → bỏ nguyên primitive chữ không dàn, đếm `Diagnostics.texts_skipped`. SAU (release): 8000 = 0,96 s, 20000 = 0,95 s,
    100000 = 0,96 s (phẳng). Đổi hành vi: khi cache đầy, primitive chữ sau đó bị bỏ kể cả khi toàn glyph đã có trong cache (khung đó
    vốn đã thiếu glyph và được vẽ lại ở khung sau). Tổng `glyphs_dropped + texts_skipped` = đúng số vượt trần (1904 trong test).
+
+4. **b1: 48 viewport 8192² (12 GiB) trên GPU 8 GB.** Ngân sách mặc định (1 GiB) chặn; nhưng ngân sách KHÔNG biết VRAM thật,
+   nên đã ghi rõ trong rustdoc `ResourceBudget`. Thêm error scope (Validation + OutOfMemory) quanh `OffscreenRenderer::render`.
+   ĐỎ (ngân sách đặt rất lớn, RTX 5060): `wgpu error: Out of Memory` panic. XANH: `Err(Budget("GPU out of memory: Out of Memory"))`,
+   không panic. Phát hiện thêm khi viết test: sau lỗi, texture viewport rảnh của khung trước vẫn bị tính vào ngân sách (12 GiB
+   "held") nên khung kế tiếp bị từ chối vô lý → nay trả texture rảnh (`release_idle`) trước khi kiểm ngân sách. XANH: sau OOM render nhỏ OK.
+   Chưa làm: lớp bắt OOM cho đường cửa sổ (không có kênh lỗi; ghi trong rustdoc). Nếu adapter đủ bộ nhớ cho cả cảnh thì test coi render
+   thành công là đạt.
+
+Ghi chú hành vi (từ fail-fast): cảnh toàn khoảng trắng với hàng nghìn cỡ chữ khác nhau nay cũng làm cache đầy → các primitive chữ sau đó bị bỏ và render báo lỗi (trước đó Ok). Đã sửa test H8 `glyph_cache_stays_bounded...` chỉ còn kiểm cache bị chặn/xoá.

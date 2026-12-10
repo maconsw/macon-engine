@@ -177,7 +177,19 @@ impl OffscreenRenderer {
         text: Option<&mut TextSystem>,
     ) -> Result<Image, Error> {
         let _gpu = lock_gpu();
+        // `ResourceBudget` không biết VRAM thật: bắt lỗi hết bộ nhớ (và lỗi validation đi kèm do tài
+        // nguyên không tạo được) của GPU thành `Error` thay vì để wgpu panic.
+        let device = self.gpu.device.clone();
+        let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let memory_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let result = self.render_locked(list, size, scale_factor, clear, text);
+        let out_of_memory = pollster::block_on(memory_scope.pop());
+        let validation = pollster::block_on(validation_scope.pop());
+        let result = match (out_of_memory, validation) {
+            (Some(e), _) => Err(Error::Budget(format!("GPU out of memory: {e}"))),
+            (None, Some(e)) => Err(Error::Device(format!("GPU validation error: {e}"))),
+            (None, None) => result,
+        };
         self.gpu.reserved_gpu = 0;
         self.gpu.reserved_cpu = 0;
         result
@@ -222,7 +234,11 @@ impl OffscreenRenderer {
             )));
         };
         let budget = self.gpu.budget;
-        let held = self.gpu.stats().gpu_bytes_held;
+        let mut held = self.gpu.stats().gpu_bytes_held;
+        if gpu_bytes.saturating_add(held) > budget.max_gpu_bytes {
+            self.gpu.release_idle_viewports(); // texture viewport rảnh của khung trước
+            held = self.gpu.stats().gpu_bytes_held;
+        }
         if gpu_bytes.saturating_add(held) > budget.max_gpu_bytes
             || pixel_bytes > budget.max_cpu_bytes
         {

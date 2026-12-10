@@ -118,6 +118,11 @@ impl ViewportPool {
         &self.entries[slot].bind_group
     }
 
+    /// Giải phóng texture không dùng trong khung này (khi cần chỗ dưới ngân sách).
+    pub(crate) fn release_idle(&mut self) {
+        self.entries.retain(|e| e.in_use);
+    }
+
     /// Cuối khung: giải phóng texture không dùng trong khung này (vd. sau khi đổi cỡ cửa sổ).
     pub(crate) fn end_frame(&mut self) {
         self.entries.retain(|e| e.in_use);
