@@ -35,7 +35,7 @@ Bộ nhớ do `benchmark` tự đọc qua PowerShell (`WorkingSet64`, `PeakWorki
 Ghi chú: p95 xem trong đầu ra của `benchmark`. Số khung/giây "theo median" trong đầu ra là 1/median, chỉ là thông lượng vẽ offscreen — **không phải** số khung hiển thị.
 
 ### Số khung/giây khi hiển thị trên cửa sổ thật
-`viewport` (Continuous, cảnh có viewport + chữ): **32–33 khung/giây** ổn định, mỗi khung cách nhau ~31 ms. Đây thấp hơn 60. Nguyên nhân CHƯA xác định (không đo được tần số quét màn hình, DWM hay giới hạn trình bày từ phiên này); vì vậy không dùng số này làm kết luận về hiệu năng renderer — thời gian vẽ mỗi khung ở trên (3–6 ms) ngắn hơn nhiều so với 31 ms.
+`viewport` (Continuous, cảnh có viewport + chữ): **32–33 khung/giây** ổn định, mỗi khung cách nhau ~31 ms. Đây thấp hơn 60. Nguyên nhân: xem mục H6 bên dưới (phiên là Remote Desktop, adapter hiển thị 32 Hz); vì vậy không dùng số này làm kết luận về hiệu năng renderer — thời gian vẽ mỗi khung ở trên (3–6 ms) ngắn hơn nhiều so với 31 ms.
 
 ### CPU của cửa sổ vẽ liên tục
 `viewport --release` ở ~33 khung/giây: **0.2 % của một nhân** (TotalProcessorTime 0.64 s → 0.66 s trong 8 s). Số rất nhỏ; đây là CPU của tiến trình, không gồm thời gian GPU. Chưa đo ở chế độ OnDemand đứng yên (kỳ vọng ~0, chưa kiểm số).
@@ -54,3 +54,64 @@ Biến động giữa các lần chạy lớn (164 vs 207 MiB); phần lớn là
 - Chưa đo GPU time riêng (timestamp query), chỉ đo thời gian tường (wall-clock) cả đường vẽ + đọc về.
 - Chưa đo độ trễ nhập → hiển thị, chưa đo khởi động lạnh của cửa sổ, chưa đo cảnh lớn hơn (1000+ hình, nhiều nghìn glyph).
 - Số liệu mục tiêu trong tài liệu kế hoạch là ngân sách, không phải kết quả đo (AGENTS.md mục 9); file này mới là số đo.
+
+## H6 — vì sao Continuous chỉ ~32 FPS (đo ngày 2026-12-10)
+Công cụ: `examples/present_probe.rs` (winit + wgpu riêng, không đụng `render.rs`/`platform.rs`; mỗi lần đổi một biến). Cửa sổ 400x300, 5 s mỗi cấu hình, clear màu mỗi khung, RTX 5060 / Vulkan.
+```
+cargo build --release --example present_probe
+target/release/examples/present_probe --present fifo|mailbox|immediate|autovsync|autonovsync --loop chain|poll --latency N --hidden-work-ms M --seconds 5
+```
+| Giả thuyết / biến đổi | FPS | Khoảng giữa khung p50 / p99 | Chặn trong `get_current_texture` p50 |
+|---|---|---|---|
+| Nền: Fifo, `request_redraw` trong `RedrawRequested` (cách engine), latency 2 | 32.9 | 31.24 / 31.84 ms | 30.76 ms |
+| Vòng lặp: Fifo + `ControlFlow::Poll` + `request_redraw` ở `about_to_wait` | 32.9 | 31.23 / 34.02 ms | 30.66 ms |
+| Độ trễ khung: Fifo, `desired_maximum_frame_latency` 1 | 32.6 | 31.26 / 36.84 ms | 30.70 ms |
+| Tải CPU: Fifo + 10 ms việc giả mỗi khung | 32.6 | 31.21 / 31.75 ms | 20.63 ms |
+| `AutoVsync` | 32.9 | 31.23 / 31.88 ms | 30.80 ms |
+| Mailbox | 3294 | 0.28 / 0.75 ms | 0.01 ms |
+| Immediate | 3735 | 0.23 / 0.64 ms | 0.01 ms |
+| `AutoNoVsync` | 4246 | 0.23 / 0.43 ms | 0.01 ms |
+
+Đọc kết quả: (1) toàn bộ thời gian chờ nằm trong `get_current_texture` (~30.7 ms), `present` chỉ ~0.1 ms: thời gian bị chặn bởi nhịp trình bày chứ không phải do việc vẽ hay vòng lặp. (2) Đổi kiểu vòng lặp (chain vs Poll) và latency 1 vs 2 không đổi FPS. (3) Thêm 10 ms việc CPU làm thời gian chờ giảm đúng 10 ms (30.7 → 20.6) nhưng khung vẫn 31.2 ms: bị khóa vào nhịp cố định ~31.25 ms = **32 Hz**. (4) Mailbox/Immediate bỏ ràng buộc nhịp và chạy hàng nghìn FPS, nên renderer không phải nút cổ chai.
+Tần số quét: `Win32_VideoController` báo `Microsoft Remote Display Adapter` ở **32 Hz** và RTX 5060 ở 59 Hz; `query session` cho thấy phiên người dùng là `rdp-tcp#0` (Active). Kết luận có bằng chứng: **vsync của phiên Remote Desktop ở 32 Hz làm Fifo bị giới hạn ~32 FPS**; không phải lỗi `Continuous` của engine. **Chưa kiểm chứng trên màn hình vật lý/console 60 Hz** (không có từ phiên này): cần chạy lại `present_probe --present fifo` ở console; kỳ vọng ~59–60 FPS, nhưng đó là dự đoán chưa đo. Không đổi `PresentMode` trong engine: Fifo vẫn đúng cho UI; Immediate/Mailbox chỉ dùng thí nghiệm.
+
+## H7 — benchmark mở rộng (`examples/benchmark.rs`, `--release`, 2 lần chạy liên tiếp)
+```
+cargo run --release --example benchmark
+```
+Máy: như đầu tệp, **không phải máy tham chiếu**; phiên Remote Desktop; các session khác của nhóm có thể đang build cùng lúc nên số dao động (vd. p50 100% RTX 4.65 ms lần này so với 3.11 ms ở bảng trên, cùng máy). Mỗi mục 200 mẫu (dựng list và đo chữ 1000 mẫu), sau 5 lần khởi động.
+
+### Thời gian khung vẽ offscreen + đọc về CPU (ms)
+| Adapter / mức | Lần | p50 | p95 | p99 | max |
+|---|---|---|---|---|---|
+| RTX 5060 100% | 1 / 2 | 4.65 / 4.66 | 5.07 / 5.43 | 5.78 / 5.70 | 5.80 / 6.26 |
+| RTX 5060 125% | 1 / 2 | 5.63 / 5.72 | 16.62 / 6.74 | 33.19 / 7.20 | 33.97 / 7.29 |
+| RTX 5060 150% | 1 / 2 | 6.22 / 6.95 | 7.21 / 8.01 | 8.48 / 8.25 | 8.59 / 8.25 |
+| RTX 5060 200% | 1 / 2 | 8.25 / 8.22 | 9.65 / 9.66 | 10.50 / 10.25 | 11.35 / 10.75 |
+| WARP 100% | 1 / 2 | 45.7 / 43.2 | 52.1 / 50.9 | 59.2 / 58.2 | 66.9 / 59.6 |
+| WARP 125% | 1 / 2 | 52.5 / 53.5 | 58.6 / 97.0 | 61.1 / 153.8 | 62.4 / 211.7 |
+| WARP 150% | 1 / 2 | 66.4 / 68.5 | 73.7 / 227.9 | 78.4 / 303.3 | 81.0 / 485.9 |
+| WARP 200% | 1 / 2 | 100.0 / 110.9 | 194.1 / 152.9 | 223.1 / 223.0 | 226.3 / 227.4 |
+Đuôi (p95–max) có đột biến lẻ tẻ (vd. 33 ms ở 125% lần 1; 486 ms ở WARP 150% lần 2) không lặp lại giữa hai lần: nhiễu từ tải nền, chưa điều tra nguyên nhân.
+Ngoài offscreen: dựng `DisplayList` p50 0.008 / 0.014 ms (p99 0.013 / 0.031); đo 1 dòng chữ p50 0.034 / 0.075 ms (p99 0.081 / 0.095); `TextSystem::new` 17.4 / 24.0 ms.
+
+### RAM (MiB, tiến trình `benchmark`; working set, đỉnh trong ngoặc; private bytes)
+| Thời điểm | Working set | Private bytes |
+|---|---|---|
+| Idle (lúc bắt đầu → sau ngủ 3 s) | 17.3→17.4 / 7.6→7.7 | 1.6 / 1.5 |
+| Sau nạp font | 17.8 / 8.7 | 1.8 / 1.8 |
+| Active, sau vẽ liên tục trên RTX 5060 | 161.7 (183.9) / 157.5 (179.6) | 286.1 (đỉnh 317.8) / 285.9 (315.4) |
+| Active, sau vẽ liên tục trên WARP | 212.9 (228.7) / 207.1 (223.3) | 405.6 (đỉnh 574.7) / 405.6 (573.9) |
+| **Peak toàn chương trình** | **228.7 / 223.3** | **574.7 / 573.9** |
+(Hai số mỗi ô = lần 1 / lần 2. Peak private lấy từ `PeakPagedMemorySize64`, xấp xỉ đỉnh private bytes. Working set lúc bắt đầu 17 vs 8 MiB khác nhau giữa hai lần chạy, chưa rõ nguyên nhân.)
+
+### CPU (% của một nhân = chênh `TotalProcessorTime` / thời gian tường của vòng đo)
+| Tình huống | Lần 1 | Lần 2 |
+|---|---|---|
+| Idle (ngủ, không vẽ) 3 s | 0.00 % | 0.00 % |
+| Vẽ offscreen 100% liên tục, RTX 5060, 3 s | 91.5 % (693 khung) | 92.0 % (595 khung) |
+| Vẽ offscreen 100% liên tục, WARP, 3 s | 381 % (65 khung) | 687 % (64 khung) |
+CPU cao ở GPU thật nhiều khả năng do tiến trình chờ GPU khi đọc về (CHƯA kiểm chứng cơ chế chờ); đây là đặc điểm của đường offscreen, **không** phải CPU của cửa sổ hiển thị (đã đo ở mục trên: 0.2 % ở ~33 FPS). WARP dùng nhiều nhân vì rasterize bằng CPU. Vòng tải "liên tục" chỉ có CPU của tiến trình, không gồm GPU.
+
+### GPU time
+**BLOCKED** cho đường vẽ của engine. `OffscreenRenderer` và `Renderer` gọi `request_device(&Default::default())` (không bật `Features::TIMESTAMP_QUERY`) và không có API đo; để đo cần sửa `offscreen.rs`/`render.rs` (ngoài phạm vi, dev-engine đang sửa). Adapter có hỗ trợ: RTX 5060 và WARP đều báo `TIMESTAMP_QUERY=true`. Thời gian ở bảng khung đo wall-clock (gồm GPU + đọc về), không tách riêng GPU.

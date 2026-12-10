@@ -1,5 +1,6 @@
 //! Đo thời gian trên máy hiện tại (không phải máy tham chiếu): dựng DisplayList, đo chữ, vẽ
-//! offscreen (gồm đọc ngược về CPU) ở 100/125/150/200%, và bộ nhớ tiến trình (Windows).
+//! offscreen (gồm đọc ngược về CPU) ở 100/125/150/200%, bộ nhớ tiến trình, CPU% và khả năng đo GPU
+//! (bộ nhớ và CPU chỉ đo được trên Windows).
 //!
 //! `cargo run --release --example benchmark` (nên dùng --release; debug chậm hơn nhiều lần)
 //! Số đo phụ thuộc máy, driver, và tải nền; chạy lại vài lần và đọc cả min lẫn median.
@@ -64,9 +65,12 @@ fn scene() -> DisplayList {
 }
 
 struct Stats {
+    samples: usize,
     min: Duration,
     median: Duration,
     p95: Duration,
+    p99: Duration,
+    max: Duration,
 }
 
 fn measure(iterations: usize, mut f: impl FnMut()) -> Stats {
@@ -78,10 +82,14 @@ fn measure(iterations: usize, mut f: impl FnMut()) -> Stats {
         })
         .collect();
     samples.sort();
+    let at = |percent: usize| samples[(samples.len() * percent / 100).min(samples.len() - 1)];
     Stats {
+        samples: samples.len(),
         min: samples[0],
-        median: samples[samples.len() / 2],
-        p95: samples[(samples.len() * 95 / 100).min(samples.len() - 1)],
+        median: at(50),
+        p95: at(95),
+        p99: at(99),
+        max: samples[samples.len() - 1],
     }
 }
 
@@ -91,26 +99,103 @@ fn ms(d: Duration) -> f64 {
 
 fn report(label: &str, stats: &Stats) {
     println!(
-        "{label:<46} min {:>8.3} ms  median {:>8.3} ms  p95 {:>8.3} ms  (~{:.0}/s theo median)",
+        "{label:<46} n={:<4} min {:>8.3}  p50 {:>8.3}  p95 {:>8.3}  p99 {:>8.3}  max {:>8.3} ms  (~{:.0}/s theo p50)",
+        stats.samples,
         ms(stats.min),
         ms(stats.median),
         ms(stats.p95),
+        ms(stats.p99),
+        ms(stats.max),
         1.0 / stats.median.as_secs_f64()
     );
 }
 
-/// Working set hiện tại và đỉnh (MiB) của tiến trình này, qua PowerShell (chỉ Windows).
-fn process_memory() -> String {
-    let script = format!(
-        "$p = Get-Process -Id {}; '{{0:N0}} MiB (peak {{1:N0}} MiB)' -f ($p.WorkingSet64/1MB), ($p.PeakWorkingSet64/1MB)",
-        std::process::id()
-    );
-    match Command::new("powershell")
-        .args(["-NoProfile", "-Command", &script])
-        .output()
-    {
-        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim().to_owned(),
-        _ => "không đo được (cần Windows + PowerShell)".into(),
+/// Số đo tiến trình tại một thời điểm (Windows, đọc qua PowerShell `Get-Process`).
+struct ProcessSample {
+    working_set_mib: f64,
+    peak_working_set_mib: f64,
+    private_mib: f64,
+    /// Đỉnh bộ nhớ riêng đã cấp (`PeakPagedMemorySize64`, xấp xỉ đỉnh private bytes).
+    peak_private_mib: f64,
+    cpu_seconds: f64,
+}
+
+impl ProcessSample {
+    fn take() -> Option<Self> {
+        let script = format!(
+            "$p = Get-Process -Id {}; [string]::Join(';', @($p.WorkingSet64, $p.PeakWorkingSet64, $p.PrivateMemorySize64, $p.PeakPagedMemorySize64, $p.TotalProcessorTime.TotalSeconds.ToString([cultureinfo]::InvariantCulture)))",
+            std::process::id()
+        );
+        let out = Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let fields: Vec<f64> = text
+            .trim()
+            .split(';')
+            .map(|f| f.parse().ok())
+            .collect::<Option<_>>()?;
+        let mib = |bytes: f64| bytes / (1024.0 * 1024.0);
+        Some(Self {
+            working_set_mib: mib(*fields.first()?),
+            peak_working_set_mib: mib(*fields.get(1)?),
+            private_mib: mib(*fields.get(2)?),
+            peak_private_mib: mib(*fields.get(3)?),
+            cpu_seconds: *fields.get(4)?,
+        })
+    }
+}
+
+fn memory_line(label: &str) {
+    match ProcessSample::take() {
+        Some(m) => println!(
+            "RAM {label:<28} working set {:>6.1} MiB (đỉnh {:>6.1}) | private {:>6.1} MiB (đỉnh {:>6.1})",
+            m.working_set_mib, m.peak_working_set_mib, m.private_mib, m.peak_private_mib
+        ),
+        None => println!("RAM {label}: không đo được (cần Windows + PowerShell)"),
+    }
+}
+
+/// Chạy `work` trong ít nhất `window`, trả về (CPU% của một nhân, số lần lặp).
+/// CPU% = chênh `TotalProcessorTime` / thời gian tường của vòng lặp (không tính lúc gọi PowerShell).
+fn cpu_percent(window: Duration, mut work: impl FnMut()) -> Option<(f64, u64)> {
+    let before = ProcessSample::take()?;
+    let start = Instant::now();
+    let mut iterations = 0;
+    while start.elapsed() < window {
+        work();
+        iterations += 1;
+    }
+    let wall = start.elapsed().as_secs_f64();
+    let after = ProcessSample::take()?;
+    Some((
+        (after.cpu_seconds - before.cpu_seconds) / wall * 100.0,
+        iterations,
+    ))
+}
+
+/// GPU time: engine tạo thiết bị mặc định (không bật `TIMESTAMP_QUERY`) và không lộ API đo, nên
+/// chỉ báo adapter có hỗ trợ hay không.
+fn gpu_timing_status() {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    for (label, fallback) in [("GPU mặc định", false), ("WARP/phần mềm", true)] {
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            force_fallback_adapter: fallback,
+            ..Default::default()
+        }));
+        match adapter {
+            Ok(a) => {
+                let features = a.features();
+                println!(
+                    "GPU time {label} ({}): TIMESTAMP_QUERY={} ; BLOCKED cho đường vẽ của engine: OffscreenRenderer/Renderer tạo device mặc định không bật feature và không có API đo; sửa cần đụng offscreen.rs/render.rs",
+                    a.get_info().name,
+                    features.contains(wgpu::Features::TIMESTAMP_QUERY)
+                );
+            }
+            Err(e) => println!("GPU time {label}: không có adapter ({e})"),
+        }
     }
 }
 
@@ -119,7 +204,14 @@ fn main() -> Result<(), macon_engine::Error> {
         "Cảnh: {RECTS} hình bo góc+viền, {TEXTS} dòng chữ, 1 viewport {VIEWPORT_RECTS} hình; cửa sổ {}x{} dp",
         SCENE_SIZE.width, SCENE_SIZE.height
     );
-    println!("Bộ nhớ lúc bắt đầu:            {}", process_memory());
+    memory_line("lúc bắt đầu");
+    match cpu_percent(Duration::from_secs(3), || {
+        std::thread::sleep(Duration::from_millis(50));
+    }) {
+        Some((cpu, _)) => println!("CPU idle (ngủ 3 s, không vẽ):  {cpu:.2} % của một nhân"),
+        None => println!("CPU idle: không đo được (cần Windows + PowerShell)"),
+    }
+    memory_line("idle sau 3 s");
 
     let build = measure(1000, || {
         std::hint::black_box(scene());
@@ -139,7 +231,7 @@ fn main() -> Result<(), macon_engine::Error> {
         std::hint::black_box(text.measure(sample, &style));
     });
     report("đo 1 dòng chữ (shape lại mỗi lần)", &measure_stats);
-    println!("Bộ nhớ sau khi nạp font:       {}", process_memory());
+    memory_line("sau khi nạp font");
 
     let list = scene();
     for (label, prefer_software) in [("GPU mặc định", false), ("WARP/phần mềm", true)] {
@@ -154,7 +246,7 @@ fn main() -> Result<(), macon_engine::Error> {
             for _ in 0..5 {
                 run(); // khởi động: nạp glyph vào atlas, tạo texture
             }
-            let stats = measure(60, run);
+            let stats = measure(200, &mut run);
             let pixels = (SCENE_SIZE.width * scale).ceil() as u32
                 * (SCENE_SIZE.height * scale).ceil() as u32;
             report(
@@ -165,8 +257,20 @@ fn main() -> Result<(), macon_engine::Error> {
                 &stats,
             );
         }
-        println!("Bộ nhớ sau khi vẽ ({label}): {}", process_memory());
+        if let Some((cpu, frames)) = cpu_percent(Duration::from_secs(3), || {
+            renderer
+                .render(&list, SCENE_SIZE, 1.0, BACKGROUND, Some(&mut text))
+                .expect("render");
+        }) {
+            println!(
+                "CPU vẽ offscreen 100% liên tục 3 s ({label}): {cpu:.1} % của một nhân, {frames} khung (tiến trình chờ GPU; không gồm thời gian GPU)"
+            );
+        }
+        memory_line(&format!("active sau vẽ ({label})"));
     }
+    println!();
+    gpu_timing_status();
+    memory_line("cuối (đỉnh = peak)");
     println!(
         "\nTính toán (không đo): atlas glyph R8 2048x2048 = 4 MiB VRAM; ảnh đích 1280x800 ở 200% = {:.1} MiB",
         (2560.0 * 1600.0 * 4.0) / (1024.0 * 1024.0)
