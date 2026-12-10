@@ -51,6 +51,18 @@ jobs:
     env:
       # Test GPU bỏ qua -> FAIL thay vì xanh giả (xem tests/offscreen.rs).
       MACON_REQUIRE_GPU: "1"
+      # Danh sách test tích hợp GPU: MỘT nguồn duy nhất. Thêm test = thêm đúng một dòng (tên tệp trong tests/, không có .rs);
+      # bước "Không được xanh giả" kiểm mọi binary trong danh sách đều đã chạy xong ("test result: ok").
+      GPU_TESTS: |
+        offscreen
+        limits
+        lifecycle
+        viewport_text
+        budget
+        budget_total
+        budget_peak
+        budget_final
+        budget_slots
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
@@ -66,7 +78,9 @@ jobs:
           # (5/11 lần); sau khoá 20/20 lần sạch (ubuntu-latest, LLVM 22.1.2, 2026-12-10). Nếu SIGSEGV quay lại, thêm lại
           # `--test-threads=1` và ghi là giới hạn đã biết. Mỗi test có watchdog (tests/common/mod.rs): treo quá hạn thì in
           # `HANG:` + dump luồng rồi abort; timeout-minutes của bước là lớp bảo vệ thứ hai.
-          cargo test -p macon-engine --locked --no-fail-fast --test offscreen --test limits --test lifecycle --test viewport_text --test budget --test budget_total --test budget_peak --test budget_final --test budget_slots -- --nocapture 2>&1 | tee gpu-test.log
+          args=""
+          for t in $GPU_TESTS; do args="$args --test $t"; done
+          cargo test -p macon-engine --locked --no-fail-fast $args -- --nocapture 2>&1 | tee gpu-test.log
       - name: Test đơn vị cần font (không được bỏ qua)
         timeout-minutes: 10
         shell: bash
@@ -81,10 +95,13 @@ jobs:
           cap=$(grep -c 'SKIPPED-CAPABILITY:' gpu-test.log || true)
           hang=$(grep -c '^HANG:' gpu-test.log || true)
           sw=$(grep -c 'adapter (prefer_software=true): llvmpipe' gpu-test.log || true)
+          expected=$(echo $GPU_TESTS | wc -w)
+          bins=$(grep -c '^test result: ok' gpu-test.log || true)
           {
             echo "### GPU tích hợp trên lavapipe"
             echo "- test qua: $passed (gồm $cap bỏ qua CÓ CHỦ ĐÍCH do thiếu khả năng adapter) => test bắt buộc đã chạy thật: $((passed - cap))"
             echo "- SKIPPED (thiếu adapter/font, không hợp lệ): $skipped; HANG: $hang; lần chọn llvmpipe (phần mềm): $sw"
+            echo "- binary test GPU: $bins/$expected đã chạy xong ($(echo $GPU_TESTS | tr '\n' ' '))"
             echo '```'
             { grep -E 'SKIPPED-CAPABILITY:' gpu-test.log || true; } | sed 's/.*SKIPPED-CAPABILITY/SKIPPED-CAPABILITY/' | sort | uniq -c
             { grep -E '(^| )(adapter|MEASURED)' gpu-test.log || true; } | sed 's/^.*\.\.\. //' | sort | uniq -c
@@ -95,3 +112,4 @@ jobs:
           [ "$skipped" -eq 0 ] || { echo "::error::có test bị SKIPPED (thiếu adapter hoặc font)"; exit 1; }
           [ "$hang" -eq 0 ] || { echo "::error::có test treo (HANG)"; exit 1; }
           [ "$sw" -gt 0 ] || { echo "::error::không chọn được adapter phần mềm llvmpipe"; exit 1; }
+          [ "$bins" -eq "$expected" ] || { echo "::error::chỉ $bins/$expected binary test GPU chạy xong"; exit 1; }
