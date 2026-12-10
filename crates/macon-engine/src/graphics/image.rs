@@ -39,7 +39,8 @@ impl DecodeLimits {
 }
 
 impl Default for DecodeLimits {
-    /// 256 MiB và 16384 pixel mỗi cạnh: đề xuất ban đầu, chưa đo (Q5 của E5).
+    /// 256 MiB và 16384 pixel mỗi cạnh: giá trị TẠM (provisional), chưa đo (Q5 của E5); ứng dụng
+    /// đặt giới hạn riêng bằng [`DecodeLimits::new`].
     fn default() -> Self {
         Self::new(256 << 20, 16384)
     }
