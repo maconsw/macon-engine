@@ -4,3 +4,6 @@ pub(crate) mod clip;
 pub mod gradient;
 pub mod image;
 pub mod path;
+
+#[cfg(test)]
+mod golden_cpu;

@@ -144,6 +144,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Trách nhiệm: Graphics 2D (E5): logic vẽ riêng từng tính năng, tách khỏi `render.rs`.
 - Tệp:
   - `src/graphics/clip.rs`: Vùng clip theo pixel vật lý cho scissor (E5.1).
+  - `src/graphics/golden_cpu.rs`: Ảnh tham chiếu sinh bằng CPU cho gradient và path (chỉ test). Tất định, không cần GPU, chạy ở mọi job CI. Ảnh nằm trong `tests/golden/cpu/` và là đích so sánh (dung sai 3/255 mỗi kênh, như golden hiện có) cho bộ vẽ GPU khi phần GPU của E5.4/E5.6 xong; hiện test này chỉ khoá bộ nội suy gradient và bộ tessellation path khỏi thay đổi ngoài ý muốn (dung sai CPU với CPU là 1/255 cho khác biệt `powf` giữa nền tảng).
   - `src/graphics/gradient.rs`: Gradient (E5.6), phần thuần CPU: kiểu, kiểm tra dữ liệu và bộ nội suy chuẩn trên CPU.
   - `src/graphics/image.rs`: Ảnh làm nguồn vẽ (E5.3), phần thuần CPU: giải mã PNG có giới hạn và tay cầm có generation.
   - `src/graphics/mod.rs`: (gốc module, mô tả ở trên)
@@ -151,7 +152,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): mod `gradient`, `image`, `path`
 - Phụ thuộc: `error`, `geometry`
 - Được dùng bởi: `render`
-- Test đơn vị trong module (`#[test]`): 46
+- Test đơn vị trong module (`#[test]`): 51
 - Test tích hợp (`tests/`):
   - `image_decode.rs` (theo import; 14 test)
 
