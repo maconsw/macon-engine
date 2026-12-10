@@ -518,3 +518,55 @@ fn viewport_can_contain_text() {
         "outside the viewport keeps the UI background",
     );
 }
+
+/// ADR 0008 điều kiện 3: render offscreen ở 100/125/150/200%. 100%, 125% và 200% có ở các test
+/// trên; đây là 150% (1.5x), kích thước nguyên nên mọi cạnh rơi đúng pixel.
+#[test]
+fn shapes_at_150_percent() {
+    let _gpu = gpu_lock();
+    let Some(mut r) = renderer(false) else { return };
+    let img = render_shapes(&mut r, 1.5);
+    assert_eq!((img.width, img.height), (240, 90));
+    assert_near(img.pixel(0, 0), BACKGROUND_RGB, "background");
+    assert_near(
+        img.pixel(45, 45),
+        [255, 0, 0],
+        "red rect centre (10..50dp = 15..75px)",
+    );
+    assert_near(img.pixel(14, 45), BACKGROUND_RGB, "just left of red rect");
+    assert_near(img.pixel(74, 45), [255, 0, 0], "last red column");
+    assert_near(img.pixel(76, 45), BACKGROUND_RGB, "just right of red rect");
+    assert_near(img.pixel(120, 45), [0, 255, 0], "circle centre");
+    assert_near(img.pixel(91, 16), BACKGROUND_RGB, "outside circle corner");
+    assert_near(img.pixel(166, 45), [0, 0, 255], "left border (4dp = 6px)");
+    assert_near(img.pixel(175, 45), [255, 255, 255], "fill inside border");
+}
+
+#[test]
+fn viewport_at_150_percent() {
+    let _gpu = gpu_lock();
+    let Some(mut r) = renderer(false) else { return };
+    let img = render_list(&mut r, &viewport_scene(), 1.5);
+    assert_eq!((img.width, img.height), (240, 90));
+    assert_near(
+        img.pixel(60, 45),
+        [255, 0, 0],
+        "content rect centre at 1.5x",
+    );
+    assert_near(
+        img.pixel(40, 25),
+        [0, 0, 255],
+        "viewport background at 1.5x",
+    );
+    assert_near(
+        img.pixel(29, 45),
+        BACKGROUND_RGB,
+        "just left of viewport at 1.5x",
+    );
+}
+
+#[test]
+fn shapes_match_golden_at_1_5x() {
+    let _gpu = gpu_lock();
+    check_golden("shapes_1_5x.png", 1.5, shapes_scene);
+}
