@@ -11,7 +11,9 @@ use std::time::{Duration, Instant};
 use crate::error::Error;
 use crate::geometry::{Color, Size};
 use crate::offscreen::{Image, OffscreenConfig, OffscreenRenderer};
-use crate::platform::{App, Commands, Context, LoopState, PlatformEvent, due_events, settle};
+use crate::runtime::context::Context;
+use crate::runtime::event::{App, PlatformEvent};
+use crate::runtime::loop_state::{Commands, LoopState, due_events, settle};
 use crate::runtime::scheduler::{Proxy, Timers, Waker};
 use crate::runtime::time::{Clock, ManualClock, SystemClock};
 use crate::text::TextSystem;
@@ -331,7 +333,7 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
 mod tests {
     use super::*;
     use crate::platform::RedrawMode;
-    use crate::platform::conformance::{self, Ticker};
+    use crate::runtime::conformance::{self, Ticker};
 
     /// Trần thời gian của test chỉ để bắt treo (khi dụng cụ đo gồm cả khởi tạo font/WARP trên
     /// runner tải nặng nó có thể vượt 7 s). Điều test cần chứng minh là cận DƯỚI (không chạy sớm,

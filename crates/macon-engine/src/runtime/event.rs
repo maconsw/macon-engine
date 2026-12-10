@@ -1,0 +1,152 @@
+//! Sự kiện nền tảng theo kiểu của Macon, `App` và cấu hình cửa sổ. Không biết `winit`.
+
+use crate::geometry::{Point, Size};
+use crate::runtime::context::Context;
+use crate::runtime::input::{ButtonState, Key, Modifiers, PointerButton, ScrollDelta};
+use crate::runtime::scheduler::TimerId;
+
+/// Cấu hình cửa sổ.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WindowConfig {
+    /// Tiêu đề cửa sổ.
+    pub title: String,
+    /// Kích thước vùng client ban đầu (dp).
+    pub size: Size,
+}
+
+/// Sự kiện nền tảng, theo kiểu của Macon.
+///
+/// Enum này sẽ còn được thêm biến thể (đã có `Woken`, `Timer` từ E3.1), nên bên ngoài crate `match` phải có
+/// nhánh `_`; thêm biến thể mới không phải thay đổi phá vỡ.
+///
+/// ```compile_fail
+/// // Liệt kê MỌI biến thể hiện có mà không có nhánh `_`: phải KHÔNG biên dịch được (enum là
+/// // `#[non_exhaustive]`), nếu không thì thêm biến thể sẽ làm vỡ mã của người dùng crate.
+/// use macon_engine::platform::PlatformEvent;
+///
+/// fn handle(event: PlatformEvent) {
+///     match event {
+///         PlatformEvent::CloseRequested => {}
+///         PlatformEvent::Resized { .. } => {}
+///         PlatformEvent::RedrawRequested => {}
+///         PlatformEvent::PointerMoved { .. } => {}
+///         PlatformEvent::PointerLeft => {}
+///         PlatformEvent::PointerButton { .. } => {}
+///         PlatformEvent::Scroll { .. } => {}
+///         PlatformEvent::Key { .. } => {}
+///         PlatformEvent::TextInput(_) => {}
+///         PlatformEvent::ImeEnabled => {}
+///         PlatformEvent::ImeDisabled => {}
+///         PlatformEvent::ImePreedit { .. } => {}
+///         PlatformEvent::ModifiersChanged(_) => {}
+///         PlatformEvent::FocusChanged(_) => {}
+///     }
+/// }
+/// ```
+///
+/// Cách viết đúng: luôn có nhánh `_`.
+///
+/// ```
+/// use macon_engine::platform::PlatformEvent;
+///
+/// fn handle(event: PlatformEvent) -> bool {
+///     match event {
+///         PlatformEvent::CloseRequested => true,
+///         _ => false,
+///     }
+/// }
+/// assert!(handle(PlatformEvent::CloseRequested));
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum PlatformEvent {
+    /// Người dùng yêu cầu đóng cửa sổ.
+    CloseRequested,
+    /// Kích thước (dp) hoặc hệ số DPI đổi.
+    Resized {
+        /// Kích thước vùng client mới (dp).
+        size: Size,
+        /// Số pixel vật lý trên một dp.
+        scale_factor: f32,
+    },
+    /// Cần vẽ khung mới.
+    RedrawRequested,
+    /// Con trỏ chuột di chuyển trong cửa sổ.
+    PointerMoved {
+        /// Vị trí (dp).
+        position: Point,
+    },
+    /// Con trỏ chuột rời cửa sổ.
+    PointerLeft,
+    /// Nhấn hoặc nhả nút chuột.
+    PointerButton {
+        /// Nút.
+        button: PointerButton,
+        /// Nhấn hay nhả.
+        state: ButtonState,
+        /// Vị trí con trỏ lúc đó (dp); gốc (0, 0) nếu chưa nhận `PointerMoved` nào.
+        position: Point,
+    },
+    /// Cuộn (con lăn, touchpad).
+    Scroll {
+        /// Độ cuộn.
+        delta: ScrollDelta,
+        /// Vị trí con trỏ lúc đó (dp).
+        position: Point,
+    },
+    /// Nhấn hoặc nhả phím.
+    Key {
+        /// Phím logic.
+        key: Key,
+        /// Nhấn hay nhả.
+        state: ButtonState,
+        /// Sự kiện do giữ phím lặp lại.
+        repeat: bool,
+        /// Phím bổ trợ đang giữ.
+        modifiers: Modifiers,
+    },
+    /// Văn bản được gõ (từ phím sinh ký tự hoặc IME commit). Văn bản đang soạn là `ImePreedit`.
+    TextInput(String),
+    /// IME bật cho cửa sổ (vd. bắt đầu một phiên gõ Telex).
+    ImeEnabled,
+    /// IME tắt: ứng dụng phải xoá văn bản đang soạn (preedit) nếu còn.
+    ImeDisabled,
+    /// Văn bản IME đang soạn, chưa commit (vd. chữ gạch chân khi gõ Telex). Mỗi sự kiện thay
+    /// toàn bộ preedit trước đó; `text` rỗng nghĩa là hết soạn (thường ngay trước `TextInput`).
+    ///
+    /// `cursor` đã được kiểm: khoảng byte hợp lệ nằm trong `text`, đầu ≤ cuối, cả hai ở ranh giới
+    /// ký tự; khoảng sai bị bỏ (thành `None`), không panic. Báo vị trí ô nhập cho IME bằng
+    /// [`Context::set_ime_cursor_area`] để cửa sổ gợi ý nằm đúng chỗ.
+    ImePreedit {
+        /// Văn bản đang soạn.
+        text: String,
+        /// Khoảng byte (đầu, cuối) trong `text` của con trỏ; `None` là ẩn con trỏ.
+        cursor: Option<(usize, usize)>,
+    },
+    /// Phím bổ trợ đổi.
+    ModifiersChanged(Modifiers),
+    /// Cửa sổ nhận hoặc mất focus.
+    FocusChanged(bool),
+    /// Một luồng khác gọi `Proxy::wake`. Nhiều lần `wake` trước khi vòng lặp xử lý gộp thành một.
+    Woken,
+    /// Một hẹn giờ đặt bằng `Context::set_timer_after/at` đã đến hạn (chạy một lần).
+    Timer(TimerId),
+}
+
+/// Ứng dụng nhận sự kiện nền tảng.
+pub trait App {
+    /// Xử lý một sự kiện; dùng `ctx` để yêu cầu vẽ, xoá màu hoặc thoát.
+    fn event(&mut self, event: PlatformEvent, ctx: &mut Context);
+}
+
+/// Khi nào vẽ khung mới.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RedrawMode {
+    /// Chỉ vẽ khi ứng dụng gọi `request_redraw` hoặc hệ điều hành yêu cầu (mặc định cho UI).
+    /// Không có sự kiện thì không vẽ khung nào.
+    #[default]
+    OnDemand,
+    /// Vẽ lại ngay sau mỗi khung (animation, viewport), nhịp theo vsync. Tạm dừng khi cửa sổ bị
+    /// che hoặc có kích thước 0, tự tiếp tục khi hiện lại.
+    Continuous,
+}

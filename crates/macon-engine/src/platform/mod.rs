@@ -1,7 +1,7 @@
 //! Cửa sổ và vòng lặp sự kiện. Event-driven: chỉ vẽ khi có `RedrawRequested`.
 
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
@@ -11,369 +11,16 @@ use winit::window::{Window, WindowId};
 
 mod input;
 
-use crate::display_list::DisplayList;
 use crate::error::Error;
-use crate::geometry::{Color, Point, Rect, Size};
+use crate::geometry::{Color, Point, Size};
 use crate::render::Renderer;
-use crate::runtime::input::{
-    ButtonState, CursorIcon, Key, Modifiers, PointerButton, ScrollDelta, TextDedup, key_text,
-};
-use crate::runtime::scheduler::{Proxy, TimerId, TimerKind, Timers, Waker};
+pub use crate::runtime::context::Context;
+pub use crate::runtime::event::{App, PlatformEvent, RedrawMode, WindowConfig};
+use crate::runtime::input::{ButtonState, Modifiers, TextDedup, key_text};
+use crate::runtime::loop_state::{Commands, LoopState, due_events, settle};
+use crate::runtime::scheduler::{Proxy, Timers, Waker};
 use crate::runtime::time::{Clock, SystemClock};
-use crate::text::{TextStyle, TextSystem};
-
-/// Cấu hình cửa sổ.
-#[derive(Debug, Clone, PartialEq)]
-pub struct WindowConfig {
-    /// Tiêu đề cửa sổ.
-    pub title: String,
-    /// Kích thước vùng client ban đầu (dp).
-    pub size: Size,
-}
-
-/// Sự kiện nền tảng, theo kiểu của Macon.
-///
-/// Enum này sẽ còn được thêm biến thể (đã có `Woken`, `Timer` từ E3.1), nên bên ngoài crate `match` phải có
-/// nhánh `_`; thêm biến thể mới không phải thay đổi phá vỡ.
-///
-/// ```compile_fail
-/// // Liệt kê MỌI biến thể hiện có mà không có nhánh `_`: phải KHÔNG biên dịch được (enum là
-/// // `#[non_exhaustive]`), nếu không thì thêm biến thể sẽ làm vỡ mã của người dùng crate.
-/// use macon_engine::platform::PlatformEvent;
-///
-/// fn handle(event: PlatformEvent) {
-///     match event {
-///         PlatformEvent::CloseRequested => {}
-///         PlatformEvent::Resized { .. } => {}
-///         PlatformEvent::RedrawRequested => {}
-///         PlatformEvent::PointerMoved { .. } => {}
-///         PlatformEvent::PointerLeft => {}
-///         PlatformEvent::PointerButton { .. } => {}
-///         PlatformEvent::Scroll { .. } => {}
-///         PlatformEvent::Key { .. } => {}
-///         PlatformEvent::TextInput(_) => {}
-///         PlatformEvent::ImeEnabled => {}
-///         PlatformEvent::ImeDisabled => {}
-///         PlatformEvent::ImePreedit { .. } => {}
-///         PlatformEvent::ModifiersChanged(_) => {}
-///         PlatformEvent::FocusChanged(_) => {}
-///     }
-/// }
-/// ```
-///
-/// Cách viết đúng: luôn có nhánh `_`.
-///
-/// ```
-/// use macon_engine::platform::PlatformEvent;
-///
-/// fn handle(event: PlatformEvent) -> bool {
-///     match event {
-///         PlatformEvent::CloseRequested => true,
-///         _ => false,
-///     }
-/// }
-/// assert!(handle(PlatformEvent::CloseRequested));
-/// ```
-#[derive(Debug, Clone, PartialEq)]
-#[non_exhaustive]
-pub enum PlatformEvent {
-    /// Người dùng yêu cầu đóng cửa sổ.
-    CloseRequested,
-    /// Kích thước (dp) hoặc hệ số DPI đổi.
-    Resized {
-        /// Kích thước vùng client mới (dp).
-        size: Size,
-        /// Số pixel vật lý trên một dp.
-        scale_factor: f32,
-    },
-    /// Cần vẽ khung mới.
-    RedrawRequested,
-    /// Con trỏ chuột di chuyển trong cửa sổ.
-    PointerMoved {
-        /// Vị trí (dp).
-        position: Point,
-    },
-    /// Con trỏ chuột rời cửa sổ.
-    PointerLeft,
-    /// Nhấn hoặc nhả nút chuột.
-    PointerButton {
-        /// Nút.
-        button: PointerButton,
-        /// Nhấn hay nhả.
-        state: ButtonState,
-        /// Vị trí con trỏ lúc đó (dp); gốc (0, 0) nếu chưa nhận `PointerMoved` nào.
-        position: Point,
-    },
-    /// Cuộn (con lăn, touchpad).
-    Scroll {
-        /// Độ cuộn.
-        delta: ScrollDelta,
-        /// Vị trí con trỏ lúc đó (dp).
-        position: Point,
-    },
-    /// Nhấn hoặc nhả phím.
-    Key {
-        /// Phím logic.
-        key: Key,
-        /// Nhấn hay nhả.
-        state: ButtonState,
-        /// Sự kiện do giữ phím lặp lại.
-        repeat: bool,
-        /// Phím bổ trợ đang giữ.
-        modifiers: Modifiers,
-    },
-    /// Văn bản được gõ (từ phím sinh ký tự hoặc IME commit). Văn bản đang soạn là `ImePreedit`.
-    TextInput(String),
-    /// IME bật cho cửa sổ (vd. bắt đầu một phiên gõ Telex).
-    ImeEnabled,
-    /// IME tắt: ứng dụng phải xoá văn bản đang soạn (preedit) nếu còn.
-    ImeDisabled,
-    /// Văn bản IME đang soạn, chưa commit (vd. chữ gạch chân khi gõ Telex). Mỗi sự kiện thay
-    /// toàn bộ preedit trước đó; `text` rỗng nghĩa là hết soạn (thường ngay trước `TextInput`).
-    ///
-    /// `cursor` đã được kiểm: khoảng byte hợp lệ nằm trong `text`, đầu ≤ cuối, cả hai ở ranh giới
-    /// ký tự; khoảng sai bị bỏ (thành `None`), không panic. Báo vị trí ô nhập cho IME bằng
-    /// [`Context::set_ime_cursor_area`] để cửa sổ gợi ý nằm đúng chỗ.
-    ImePreedit {
-        /// Văn bản đang soạn.
-        text: String,
-        /// Khoảng byte (đầu, cuối) trong `text` của con trỏ; `None` là ẩn con trỏ.
-        cursor: Option<(usize, usize)>,
-    },
-    /// Phím bổ trợ đổi.
-    ModifiersChanged(Modifiers),
-    /// Cửa sổ nhận hoặc mất focus.
-    FocusChanged(bool),
-    /// Một luồng khác gọi `Proxy::wake`. Nhiều lần `wake` trước khi vòng lặp xử lý gộp thành một.
-    Woken,
-    /// Một hẹn giờ đặt bằng `Context::set_timer_after/at` đã đến hạn (chạy một lần).
-    Timer(TimerId),
-}
-
-/// Ứng dụng nhận sự kiện nền tảng.
-pub trait App {
-    /// Xử lý một sự kiện; dùng `ctx` để yêu cầu vẽ, xoá màu hoặc thoát.
-    fn event(&mut self, event: PlatformEvent, ctx: &mut Context);
-}
-
-/// Khi nào vẽ khung mới.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum RedrawMode {
-    /// Chỉ vẽ khi ứng dụng gọi `request_redraw` hoặc hệ điều hành yêu cầu (mặc định cho UI).
-    /// Không có sự kiện thì không vẽ khung nào.
-    #[default]
-    OnDemand,
-    /// Vẽ lại ngay sau mỗi khung (animation, viewport), nhịp theo vsync. Tạm dừng khi cửa sổ bị
-    /// che hoặc có kích thước 0, tự tiếp tục khi hiện lại.
-    Continuous,
-}
-
-/// Trạng thái quyết định có yêu cầu khung tiếp theo hay không. Tách khỏi winit để test bằng bộ
-/// đếm khung mà không cần cửa sổ.
-#[derive(Debug, Default)]
-pub(crate) struct LoopState {
-    mode: RedrawMode,
-    occluded: bool,
-    /// Bề mặt đã lỗi liên tiếp quá `MAX_FRAME_RETRIES` lần: ngừng tự vẽ liên tục cho tới khi một
-    /// sự kiện bên ngoài (resize, input...) gây ra khung mới và nó thành công.
-    surface_stalled: bool,
-}
-
-/// Việc vòng lặp phải làm sau khi ứng dụng xử lý xong một sự kiện.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Outcome {
-    pub(crate) request_redraw: bool,
-    pub(crate) exit: bool,
-}
-
-impl LoopState {
-    /// Áp lệnh của ứng dụng. `drawable`: cửa sổ có kích thước khác 0. `needs_redraw`: renderer
-    /// yêu cầu vẽ lại (atlas glyph vừa xoá).
-    pub(crate) fn apply(
-        &mut self,
-        commands: &Commands,
-        drawable: bool,
-        needs_redraw: bool,
-    ) -> Outcome {
-        if let Some(mode) = commands.mode {
-            self.mode = mode;
-        }
-        let continuous = self.wants_continuous_frame(drawable);
-        Outcome {
-            request_redraw: !commands.exit && (commands.redraw || needs_redraw || continuous),
-            exit: commands.exit,
-        }
-    }
-
-    pub(crate) fn is_continuous(&self) -> bool {
-        self.mode == RedrawMode::Continuous
-    }
-
-    fn wants_continuous_frame(&self, drawable: bool) -> bool {
-        self.mode == RedrawMode::Continuous && !self.occluded && !self.surface_stalled && drawable
-    }
-
-    fn set_surface_stalled(&mut self, stalled: bool) {
-        self.surface_stalled = stalled;
-    }
-
-    /// Ghi nhận cửa sổ bị che/hiện lại. Trả về `true` nếu cần đá lại vòng vẽ liên tục.
-    fn set_occluded(&mut self, occluded: bool) -> bool {
-        self.occluded = occluded;
-        !occluded && self.mode == RedrawMode::Continuous
-    }
-}
-
-/// Các lệnh ứng dụng ghi lại trong `App::event`.
-#[derive(Debug, Default)]
-pub(crate) struct Commands {
-    pub(crate) redraw: bool,
-    pub(crate) exit: bool,
-    pub(crate) clear: Option<Color>,
-    pub(crate) list: Option<DisplayList>,
-    pub(crate) cursor: Option<CursorIcon>,
-    pub(crate) mode: Option<RedrawMode>,
-    pub(crate) ime_area: Option<Rect>,
-}
-
-/// Quyết định có vẽ khung theo lệnh của ứng dụng không, và chuẩn hoá lệnh. Trả về `true` nếu phải
-/// vẽ khung này.
-pub(crate) fn settle(is_redraw_event: bool, commands: &mut Commands) -> bool {
-    let wants_draw = commands.clear.is_some() || commands.list.is_some();
-    if wants_draw && !is_redraw_event {
-        // Lệnh vẽ ngoài RedrawRequested: không present ở đây; hẹn một khung để vẽ đúng chỗ.
-        commands.redraw = true;
-        return false;
-    }
-    wants_draw
-}
-
-/// Công cụ ứng dụng dùng trong `App::event`. Các lệnh có hiệu lực sau khi `event` trả về.
-pub struct Context<'a> {
-    text: &'a mut TextSystem,
-    timers: &'a mut Timers,
-    proxy: &'a Proxy,
-    now: Instant,
-    commands: Commands,
-}
-
-impl<'a> Context<'a> {
-    /// Dựng `Context` cho một lần `App::event` (dùng chung với đường headless).
-    pub(crate) fn new(
-        text: &'a mut TextSystem,
-        timers: &'a mut Timers,
-        proxy: &'a Proxy,
-        now: Instant,
-    ) -> Self {
-        Self {
-            text,
-            timers,
-            proxy,
-            now,
-            commands: Commands::default(),
-        }
-    }
-
-    /// Lấy các lệnh ứng dụng đã ghi.
-    pub(crate) fn into_commands(self) -> Commands {
-        self.commands
-    }
-}
-
-impl Context<'_> {
-    /// Yêu cầu một khung `RedrawRequested` nữa.
-    pub fn request_redraw(&mut self) {
-        self.commands.redraw = true;
-    }
-
-    /// Tay cầm để luồng nền gọi `Proxy::wake`/`request_redraw`. Lấy ở sự kiện đầu rồi đưa cho luồng.
-    pub fn proxy(&self) -> Proxy {
-        self.proxy.clone()
-    }
-
-    /// Hẹn một khung `RedrawRequested` sau `delay`. Hẹn redraw cùng đến hạn gộp thành một khung.
-    /// Lỗi `Error::Budget` nếu tràn `Instant` hoặc quá nhiều hẹn đang chờ. Huỷ bằng `cancel_timer`.
-    pub fn request_redraw_after(&mut self, delay: Duration) -> Result<TimerId, Error> {
-        self.timers.after(self.now, delay, TimerKind::Redraw)
-    }
-
-    /// Hẹn một khung `RedrawRequested` tại `deadline` (đã qua thì ở vòng lặp kế tiếp).
-    pub fn request_redraw_at(&mut self, deadline: Instant) -> Result<TimerId, Error> {
-        self.timers.at(deadline, TimerKind::Redraw)
-    }
-
-    /// Hẹn một `PlatformEvent::Timer(id)` sau `delay` (một lần; muốn lặp thì hẹn lại).
-    pub fn set_timer_after(&mut self, delay: Duration) -> Result<TimerId, Error> {
-        self.timers.after(self.now, delay, TimerKind::Notify)
-    }
-
-    /// Hẹn một `PlatformEvent::Timer(id)` tại `deadline`.
-    pub fn set_timer_at(&mut self, deadline: Instant) -> Result<TimerId, Error> {
-        self.timers.at(deadline, TimerKind::Notify)
-    }
-
-    /// Huỷ hẹn giờ chưa bắn, có hiệu lực ngay. `false` nếu id lạ, đã bắn hoặc đã huỷ.
-    pub fn cancel_timer(&mut self, id: TimerId) -> bool {
-        self.timers.cancel(id)
-    }
-
-    /// Đổi chế độ vẽ; giữ nguyên cho tới khi đổi lại. Mặc định `OnDemand`.
-    pub fn set_redraw_mode(&mut self, mode: RedrawMode) {
-        self.commands.mode = Some(mode);
-    }
-
-    /// Thoát vòng lặp.
-    pub fn exit(&mut self) {
-        self.commands.exit = true;
-    }
-
-    /// Đặt display list cho khung hiện tại (vẽ trên màu xoá, mặc định đen). Hợp đồng: chỉ được
-    /// present trong `RedrawRequested`, vào cuối xử lý sự kiện đó; gọi lần cuối thắng; nếu không gọi
-    /// `draw`/`clear` thì giữ khung trước. Gọi ở sự kiện khác không present mà tự hẹn một
-    /// `RedrawRequested`.
-    pub fn draw(&mut self, list: DisplayList) {
-        self.commands.list = Some(list);
-    }
-
-    /// Xoá khung hiện tại bằng `color` rồi present; cùng hợp đồng với [`Context::draw`].
-    pub fn clear(&mut self, color: Color) {
-        self.commands.clear = Some(color);
-    }
-
-    /// Đặt hình con trỏ chuột.
-    pub fn set_cursor(&mut self, icon: CursorIcon) {
-        self.commands.cursor = Some(icon);
-    }
-
-    /// Báo vùng (dp, gốc ở góc trên-trái cửa sổ) của con trỏ/ô đang nhập để hệ điều hành đặt cửa
-    /// sổ gợi ý của IME cạnh đó. Đổi sang pixel vật lý đúng một lần ở ranh giới nền tảng. Gọi lại
-    /// mỗi khi con trỏ đổi chỗ; lần gọi cuối trong một sự kiện thắng.
-    ///
-    /// Headless: KHÔNG làm gì (không có IME); hợp lệ để gọi, chỉ kiểm tham số. Lỗi
-    /// `Error::InvalidSize` nếu toạ độ không hữu hạn hoặc kích thước âm (không áp dụng gì).
-    pub fn set_ime_cursor_area(&mut self, area: Rect) -> Result<(), Error> {
-        let finite = [
-            area.origin.x,
-            area.origin.y,
-            area.size.width,
-            area.size.height,
-        ]
-        .iter()
-        .all(|v| v.is_finite());
-        if !finite || area.size.width < 0.0 || area.size.height < 0.0 {
-            return Err(Error::InvalidSize(format!(
-                "IME cursor area must be finite with non-negative size: {area:?}"
-            )));
-        }
-        self.commands.ime_area = Some(area);
-        Ok(())
-    }
-
-    /// Kích thước (dp) của `text` khi dàn theo `style`.
-    pub fn measure_text(&mut self, text: &str, style: &TextStyle) -> Size {
-        self.text.measure(text, style)
-    }
-}
+use crate::text::TextSystem;
 
 /// Đổi kích thước vật lý sang dp.
 fn physical_to_logical(physical: PhysicalSize<u32>, scale_factor: f64) -> Size {
@@ -548,13 +195,6 @@ impl<A: App> Runner<A> {
     }
 }
 
-/// Lấy các hẹn đến hạn tại `now`: các `Timer(id)` cần phát và có cần một khung redraw không.
-pub(crate) fn due_events(timers: &mut Timers, now: Instant) -> (Vec<PlatformEvent>, bool) {
-    let due = timers.take_due(now);
-    let events = due.notify.into_iter().map(PlatformEvent::Timer).collect();
-    (events, due.redraw)
-}
-
 /// Điều khiển vòng lặp khi rảnh: ngủ tới hẹn kế tiếp, hoặc ngủ hẳn nếu không có hẹn.
 fn control_flow(next_deadline: Option<Instant>) -> ControlFlow {
     next_deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil)
@@ -718,63 +358,14 @@ pub(crate) fn sanitize_preedit_cursor(
     .then_some((start, end))
 }
 
-/// App và chuỗi sự kiện chuẩn dùng chung cho test "đường cửa sổ mô phỏng" và "headless" nhận cùng
-/// một chuỗi sự kiện.
-#[cfg(test)]
-pub(crate) mod conformance {
-    use super::*;
-
-    pub(crate) const TICKS: u32 = 62;
-    pub(crate) const PERIOD: Duration = Duration::from_millis(16);
-
-    pub(crate) fn size() -> Size {
-        Size::new(100.0, 100.0)
-    }
-
-    /// Hẹn lại mỗi 16 ms (một lần mỗi lần, không có hẹn lặp) và xin một khung cho mỗi nhịp.
-    #[derive(Default)]
-    pub(crate) struct Ticker {
-        pub(crate) log: Arc<Mutex<Vec<String>>>,
-        pub(crate) ticks: u32,
-    }
-
-    impl App for Ticker {
-        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
-            self.log.lock().unwrap().push(format!("{event:?}"));
-            match event {
-                PlatformEvent::Resized { .. } => {
-                    ctx.set_timer_after(PERIOD).unwrap();
-                }
-                PlatformEvent::Timer(_) => {
-                    self.ticks += 1;
-                    ctx.request_redraw();
-                    if self.ticks < TICKS {
-                        ctx.set_timer_after(PERIOD).unwrap();
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    /// Chuỗi sự kiện kỳ vọng: `Resized`, rồi mỗi nhịp một `Timer(id)` theo sau là `RedrawRequested`.
-    pub(crate) fn expected() -> Vec<String> {
-        let resized = PlatformEvent::Resized {
-            size: size(),
-            scale_factor: 1.0,
-        };
-        let mut out = vec![format!("{resized:?}")];
-        for id in 0..TICKS {
-            out.push(format!("Timer(TimerId({id}))"));
-            out.push("RedrawRequested".to_string());
-        }
-        out
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
+    use crate::display_list::DisplayList;
+    use crate::runtime::loop_state::Outcome;
+    use crate::runtime::scheduler::TimerId;
 
     fn preedit(text: &str, cursor: Option<(usize, usize)>) -> Option<PlatformEvent> {
         map_ime(Ime::Preedit(text.into(), cursor))
@@ -1593,7 +1184,7 @@ mod tests {
 
     #[test]
     fn window_simulation_gets_the_conformance_event_sequence() {
-        use super::conformance::*;
+        use crate::runtime::conformance::*;
         let ticker = Ticker::default();
         let log = ticker.log.clone();
         let Some(mut sim) = TimedSim::new(ticker) else {
