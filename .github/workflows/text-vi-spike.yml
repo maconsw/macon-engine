@@ -1,0 +1,27 @@
+# Thử nghiệm WS-D trên Linux: shaping tiếng Việt với font hệ thống của runner Ubuntu. Chạy tay, không chặn main.
+name: text-vi-spike
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  text-vi-linux:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: spikes/text-vi
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - name: Cài font (DejaVu, Noto)
+        working-directory: .
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-dejavu-core fonts-noto-core
+          fc-list : family | sort -u | head -40
+      - name: Test text-vi
+        run: cargo test --locked -- --nocapture
+      - name: Bảng kết quả (glyph, .notdef, bề rộng)
+        run: cargo run --locked --quiet | tee "$GITHUB_STEP_SUMMARY"
