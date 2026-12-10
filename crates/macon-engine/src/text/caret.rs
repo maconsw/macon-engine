@@ -4,8 +4,12 @@
 //! Chỉ số là UTF-8 byte của chuỗi dựng layout và PHẢI nằm trên ranh giới grapheme; chỉ số sai là
 //! lỗi (`TextIndexError`), không kẹp. Toạ độ là dp, gốc ở góc trên-trái hộp chữ.
 //!
-//! Phạm vi E6a: văn bản một hướng trái→phải (Latin, tiếng Việt). Glyph có level RTL được xử lý theo
-//! cạnh đảo (best effort) nhưng BiDi hỗn hợp CHƯA được kiểm (E6b.1).
+//! BiDi (E6b.1): hướng đoạn là `Auto` (ký tự mạnh đầu tiên, do `unicode-bidi` trong cosmic-text);
+//! hướng `Ltr`/`Rtl` tường minh chưa hỗ trợ (cosmic-text 0.19 không cho đặt mức đoạn, và không dùng
+//! hack chèn LRM/RLM). Mỗi điểm dừng caret có HAI vị trí hiển thị: cạnh cuối của glyph đứng trước
+//! offset (`Upstream`) và cạnh đầu của glyph đứng sau (`Downstream`); chúng chỉ khác nhau ở ranh giới
+//! giữa hai đoạn khác hướng. `hit_test` trả đúng cặp (offset, affinity) của vị trí hiển thị gần nhất,
+//! và `selection_rects` ra nhiều đoạn khi vùng chọn logic bị tách trực quan.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -36,13 +40,32 @@ pub struct CaretPosition {
     pub affinity: Affinity,
 }
 
+/// Một điểm dừng caret: offset byte toàn chuỗi và hai vị trí x (dp) của nó.
+#[derive(Clone, Copy)]
+struct Stop {
+    index: usize,
+    /// x khi caret bám vào ký tự đứng TRƯỚC offset (cạnh cuối theo hướng đọc của nó).
+    up: f32,
+    /// x khi caret bám vào ký tự đứng SAU offset (cạnh đầu theo hướng đọc của nó).
+    down: f32,
+}
+
+/// Hai x coi là một vị trí.
+const SAME_X: f32 = 1e-3;
+
+impl Stop {
+    fn split(&self) -> bool {
+        (self.up - self.down).abs() > SAME_X
+    }
+}
+
 /// Các điểm dừng của caret trên một dòng hiển thị.
 pub(super) struct LineStops {
     /// Đỉnh dòng và chiều cao (dp).
     top: f32,
     height: f32,
-    /// (offset byte toàn chuỗi, x dp), theo thứ tự offset tăng.
-    stops: Vec<(usize, f32)>,
+    /// Điểm dừng theo thứ tự offset tăng.
+    stops: Vec<Stop>,
     /// Dòng tiếp theo là phần xuống dòng mềm của cùng đoạn.
     soft_end: bool,
 }
@@ -69,60 +92,122 @@ fn count_ops(_n: usize) {
     OPS.with(|c| c.set(c.get() + _n as u64));
 }
 
-/// Chỉ mục glyph của một dòng để tra x theo offset trong O(1) (trước đây quét mọi glyph cho từng
-/// ranh giới: O(n²) với một dòng dài). Giữ đúng ngữ nghĩa cũ: glyph đầu tiên (theo thứ tự hiển thị)
-/// có `start == at`, rồi glyph cuối cùng có `end == at`, rồi glyph đầu tiên chứa `at` ở giữa.
+/// Một cụm (khoảng byte `start..end` của đoạn) cùng khoảng x (px) mà MỌI glyph của nó phủ. Một cụm
+/// có thể có nhiều glyph (chữ cái + dấu rời, vd. chấm của chữ Ả Rập có độ rộng 0): lấy hợp của chúng,
+/// nếu không cạnh đầu/cuối rơi vào glyph không rộng.
+struct Cluster {
+    start: usize,
+    end: usize,
+    left: f32,
+    right: f32,
+    rtl: bool,
+}
+
+impl Cluster {
+    /// Cạnh đầu theo hướng đọc.
+    fn lead(&self) -> f32 {
+        if self.rtl { self.right } else { self.left }
+    }
+
+    /// Cạnh cuối theo hướng đọc.
+    fn trail(&self) -> f32 {
+        if self.rtl { self.left } else { self.right }
+    }
+}
+
+/// Chỉ mục cụm của một dòng để tra x theo offset trong O(1) (trước đây quét mọi glyph cho từng ranh
+/// giới: O(n²) với một dòng dài).
 struct RunIndex<'a> {
     run: &'a cosmic_text::LayoutRun<'a>,
-    by_start: HashMap<usize, usize>,
-    by_end: HashMap<usize, usize>,
+    clusters: Vec<Cluster>,
+    /// offset -> cạnh đầu ngoài cùng của các cụm BẮT ĐẦU ở offset đó.
+    by_start: HashMap<usize, f32>,
+    /// offset -> cạnh cuối ngoài cùng của các cụm KẾT THÚC ở offset đó.
+    by_end: HashMap<usize, f32>,
+    /// ranh giới nằm giữa một cụm -> chỉ số cụm đầu tiên chứa nó.
     inside: HashMap<usize, usize>,
 }
 
 impl<'a> RunIndex<'a> {
     /// `boundaries`: ranh giới grapheme tương đối đoạn, đã sắp tăng dần.
     fn new(run: &'a cosmic_text::LayoutRun<'a>, boundaries: &[usize]) -> Self {
-        let mut by_start = HashMap::new();
-        let mut by_end = HashMap::new();
-        let mut inside = HashMap::new();
-        for (i, g) in run.glyphs.iter().enumerate() {
+        let mut order: HashMap<(usize, usize), usize> = HashMap::new();
+        let mut clusters: Vec<Cluster> = Vec::new();
+        for g in run.glyphs {
             count_ops(1);
-            by_start.entry(g.start).or_insert(i);
-            by_end.insert(g.end, i); // ghi đè: glyph CUỐI cùng có `end` này
+            let rtl = g.level.is_rtl();
+            match order.get(&(g.start, g.end)) {
+                Some(&i) => {
+                    let c = &mut clusters[i];
+                    c.left = c.left.min(g.x);
+                    c.right = c.right.max(g.x + g.w);
+                }
+                None => {
+                    order.insert((g.start, g.end), clusters.len());
+                    clusters.push(Cluster {
+                        start: g.start,
+                        end: g.end,
+                        left: g.x,
+                        right: g.x + g.w,
+                        rtl,
+                    });
+                }
+            }
+        }
+        let mut by_start: HashMap<usize, f32> = HashMap::new();
+        let mut by_end: HashMap<usize, f32> = HashMap::new();
+        let mut inside = HashMap::new();
+        for (i, c) in clusters.iter().enumerate() {
+            let (lead, trail) = (c.lead(), c.trail());
+            // Nhiều cụm cùng điểm: lấy cạnh ngoài cùng theo hướng đọc.
+            by_start
+                .entry(c.start)
+                .and_modify(|x| *x = if c.rtl { x.max(lead) } else { x.min(lead) })
+                .or_insert(lead);
+            by_end
+                .entry(c.end)
+                .and_modify(|x| *x = if c.rtl { x.min(trail) } else { x.max(trail) })
+                .or_insert(trail);
             // Các ranh giới nằm giữa cụm: tổng công việc tỉ lệ với số grapheme trong cụm.
-            let from = boundaries.partition_point(|&b| b <= g.start);
-            for &b in boundaries[from..].iter().take_while(|&&b| b < g.end) {
+            let from = boundaries.partition_point(|&b| b <= c.start);
+            for &b in boundaries[from..].iter().take_while(|&&b| b < c.end) {
                 count_ops(1);
                 inside.entry(b).or_insert(i);
             }
         }
         Self {
             run,
+            clusters,
             by_start,
             by_end,
             inside,
         }
     }
 
-    /// x (px) của offset `at` (tương đối đoạn).
-    fn x_at(&self, at: usize) -> f32 {
+    /// x (px) của offset `at` (tương đối đoạn): cạnh cuối của cụm đứng trước (`trailing`) hoặc cạnh
+    /// đầu của cụm đứng sau; thiếu bên nào thì lấy bên kia.
+    fn x_at(&self, at: usize, trailing: bool) -> f32 {
         count_ops(1);
-        let glyphs = self.run.glyphs;
-        if let Some(&i) = self.by_start.get(&at) {
-            return edges(&glyphs[i]).0;
-        }
-        if let Some(&i) = self.by_end.get(&at) {
-            return edges(&glyphs[i]).1;
+        let lead = self.by_start.get(&at).copied();
+        let trail = self.by_end.get(&at).copied();
+        let picked = if trailing {
+            trail.or(lead)
+        } else {
+            lead.or(trail)
+        };
+        if let Some(x) = picked {
+            return x;
         }
         if let Some(&i) = self.inside.get(&at) {
-            // Giữa một cụm glyph (ligature, cụm nhiều grapheme): chia đều theo grapheme.
-            let g = &glyphs[i];
-            let (from, to) = edges(g);
-            let cluster = &self.run.text[g.start..g.end];
+            // Giữa một cụm (ligature, cụm nhiều grapheme): chia đều theo grapheme.
+            let c = &self.clusters[i];
+            let (from, to) = (c.lead(), c.trail());
+            let cluster = &self.run.text[c.start..c.end];
             let total = cluster.graphemes(true).count().max(1);
-            let before = self.run.text[g.start..at].graphemes(true).count();
+            let before = self.run.text[c.start..at].graphemes(true).count();
             return from + (to - from) * before as f32 / total as f32;
         }
+        let glyphs = self.run.glyphs;
         match glyphs.first() {
             Some(first) if at <= first.start => edges(first).0,
             _ => glyphs.last().map_or(0.0, |last| edges(last).1),
@@ -169,7 +254,13 @@ impl TextLayout {
             let index = RunIndex::new(run, &local);
             let stops = boundaries[first..last]
                 .iter()
-                .map(|&b| (b, index.x_at(b - line_start) / self.scale))
+                .map(|&b| {
+                    let up = index.x_at(b - line_start, true) / self.scale;
+                    let down = index.x_at(b - line_start, false) / self.scale;
+                    // Cùng một vị trí thì dùng đúng một giá trị (tránh lệch do làm tròn số thực).
+                    let up = if (up - down).abs() > SAME_X { up } else { down };
+                    Stop { index: b, up, down }
+                })
                 .collect();
             lines.push(LineStops {
                 top: run.line_top / self.scale,
@@ -200,15 +291,19 @@ impl TextLayout {
         let mut found = lines.iter().filter_map(|line| {
             line.stops
                 .iter()
-                .find(|(b, _)| *b == index)
-                .map(|&(_, x)| (line, x))
+                .find(|s| s.index == index)
+                .map(|&s| (line, s))
         });
         let first = found.next();
         let picked = match affinity {
             Affinity::Upstream => first,
             Affinity::Downstream => found.next_back().or(first),
         };
-        let (line, x) = picked.ok_or(TextIndexError::OutOfRange)?;
+        let (line, stop) = picked.ok_or(TextIndexError::OutOfRange)?;
+        let x = match affinity {
+            Affinity::Upstream => stop.up,
+            Affinity::Downstream => stop.down,
+        };
         Ok(Rect::new(
             Point::new(x, line.top),
             Size::new(0.0, line.height),
@@ -235,39 +330,45 @@ impl TextLayout {
         };
         let line = &lines[line_index];
         let last = line.stops.len().saturating_sub(1);
+        // Các vị trí hiển thị của dòng: mỗi điểm dừng một vị trí, hai nếu `up`/`down` khác nhau (ranh
+        // giới BiDi). Thứ tự: theo điểm dừng, `Upstream` trước `Downstream`.
+        let mut candidates: Vec<(f32, CaretPosition)> = Vec::with_capacity(line.stops.len() + 2);
+        for (i, stop) in line.stops.iter().enumerate() {
+            let pos = |affinity| CaretPosition {
+                index: stop.index,
+                affinity,
+            };
+            if stop.split() {
+                candidates.push((stop.up, pos(Affinity::Upstream)));
+                candidates.push((stop.down, pos(Affinity::Downstream)));
+            } else if line.soft_end && i == last {
+                candidates.push((stop.down, pos(Affinity::Upstream)));
+            } else {
+                candidates.push((stop.down, pos(Affinity::Downstream)));
+            }
+        }
         // Cực trị hữu hạn (vd. f32::MAX) làm các khoảng cách bằng nhau do làm tròn: kẹp vào khoảng
-        // các điểm dừng của dòng trước khi so, nên ngoài hộp luôn snap về đầu/cuối dòng.
-        let (lo, hi) = line
-            .stops
+        // các vị trí của dòng trước khi so, nên ngoài hộp luôn snap về đầu/cuối dòng.
+        let (lo, hi) = candidates
             .iter()
-            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), s| {
-                (lo.min(s.1), hi.max(s.1))
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), c| {
+                (lo.min(c.0), hi.max(c.0))
             });
         let x = if lo <= hi {
             point.x.clamp(lo, hi)
         } else {
             point.x
         };
-        let best = line
-            .stops
+        // Hoà: vị trí đứng trước trong thứ tự trên (cạnh đầu, offset nhỏ hơn).
+        let best = candidates
             .iter()
             .enumerate()
-            .min_by(|(_, a), (_, b)| {
-                (a.1 - x)
-                    .abs()
-                    .total_cmp(&(b.1 - x).abs())
-                    .then(a.0.cmp(&b.0))
-            })
-            .map_or((0, 0), |(i, &(index, _))| (i, index));
-        let affinity = if line.soft_end && best.0 == last {
-            Affinity::Upstream
-        } else {
-            Affinity::Downstream
-        };
-        Ok(CaretPosition {
-            index: best.1,
-            affinity,
-        })
+            .min_by(|(i, a), (j, b)| (a.0 - x).abs().total_cmp(&(b.0 - x).abs()).then(i.cmp(j)))
+            .map(|(_, c)| c.1);
+        Ok(best.unwrap_or(CaretPosition {
+            index: 0,
+            affinity: Affinity::Downstream,
+        }))
     }
 
     /// Các hình chữ nhật (dp) phủ vùng chọn `range` theo thứ tự hiển thị: một hoặc nhiều đoạn mỗi
@@ -284,18 +385,22 @@ impl TextLayout {
             return Ok(rects);
         }
         for line in self.lines() {
-            let mut spans: Vec<(f32, f32)> = Vec::new();
+            // Hộp của từng grapheme trong vùng chọn: từ cạnh đầu của nó tới cạnh cuối của nó (theo
+            // hướng đọc), nên đúng cả khi các grapheme kề nhau về logic nằm rời nhau trên màn hình.
+            let mut boxes: Vec<(f32, f32)> = Vec::new();
             for pair in line.stops.windows(2) {
-                let ((a, xa), (b, xb)) = (pair[0], pair[1]);
-                if a < range.start || b > range.end {
+                let (a, b) = (pair[0], pair[1]);
+                if a.index < range.start || b.index > range.end {
                     continue;
                 }
-                let (left, right) = (xa.min(xb), xa.max(xb));
+                boxes.push((a.down.min(b.up), a.down.max(b.up)));
+            }
+            // Theo thứ tự hiển thị, gộp các hộp chạm/chồng nhau.
+            boxes.sort_by(|x, y| x.0.total_cmp(&y.0));
+            let mut spans: Vec<(f32, f32)> = Vec::new();
+            for (left, right) in boxes {
                 match spans.last_mut() {
-                    Some(last) if left <= last.1 + 1e-3 && right >= last.0 - 1e-3 => {
-                        last.0 = last.0.min(left);
-                        last.1 = last.1.max(right);
-                    }
+                    Some(last) if left <= last.1 + SAME_X => last.1 = last.1.max(right),
                     _ => spans.push((left, right)),
                 }
             }
