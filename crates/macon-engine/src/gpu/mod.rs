@@ -1,7 +1,16 @@
-//! Toàn bộ phần GPU của engine (wgpu): ngữ cảnh thiết bị, bề mặt cửa sổ, pipeline, gộp lượt vẽ,
-//! phục hồi khi mất khung. Module riêng tư: bên ngoài chỉ dùng các tên `pub(crate)` re-export ở đây.
+//! Toàn bộ phần GPU của engine (wgpu), chia theo trách nhiệm:
+//!
+//! - `context`: thiết bị, hàng đợi và trạng thái riêng của một bộ vẽ (`Gpu`); `draw`: dựng và submit một lớp.
+//! - `surface`: bề mặt cửa sổ (`Renderer`); `recovery`: phản ứng khi mất khung; `frame`: kết quả một khung.
+//! - `pipeline`, `batch`, `instance`, `target`: pipeline dùng chung, gộp lượt vẽ, mã hoá instance, kích thước đích.
+//! - `text_render`, `viewport`, `timer`: atlas glyph, pool texture viewport, đo thời gian GPU.
+//!
+//! Module riêng tư: bên ngoài chỉ dùng các tên `pub(crate)` re-export ở đây. Phụ thuộc trong module đi một
+//! chiều từ `surface`/`draw` xuống các module lá (`instance`, `target`, `recovery`, `pipeline`, `batch`).
 
 mod batch;
+mod context;
+mod draw;
 mod frame;
 mod instance;
 mod pipeline;
@@ -12,9 +21,10 @@ mod text_render;
 mod timer;
 mod viewport;
 
+pub(crate) use context::Gpu;
 pub(crate) use frame::{drawn_outcome, offscreen_result};
 // Chỉ test của `platform` dùng hai tên này (logic phục hồi nằm trong `Renderer`).
 #[cfg(test)]
 pub(crate) use recovery::{MAX_FRAME_RETRIES, recovery_after};
-pub(crate) use surface::{Gpu, Renderer};
+pub(crate) use surface::Renderer;
 pub(crate) use target::checked_target_size;
