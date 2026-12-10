@@ -86,11 +86,6 @@ impl Color {
     }
 }
 
-/// Đổi dp sang pixel vật lý. Gọi đúng một lần ở ranh giới platform/renderer.
-pub fn dp_to_physical(dp: f32, scale_factor: f32) -> f32 {
-    dp * scale_factor
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,10 +102,5 @@ mod tests {
     #[test]
     fn rgb_is_opaque() {
         assert_eq!(Color::rgb(0.1, 0.2, 0.3).a, 1.0);
-    }
-
-    #[test]
-    fn dpi_conversion() {
-        assert_eq!(dp_to_physical(100.0, 1.5), 150.0);
     }
 }
