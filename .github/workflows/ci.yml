@@ -58,6 +58,7 @@ jobs:
         offscreen
         limits
         lifecycle
+        headless
         viewport_text
         budget
         budget_total
