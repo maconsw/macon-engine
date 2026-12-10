@@ -1,0 +1,31 @@
+## RTX 1.25
+adapter NVIDIA GeForce RTX 5060 scale 1.25 runs 8 x 200 khung
+lần 1: tải CPU toàn máy lúc bắt đầu 7 %, median 5.20 ms, p99 7.41 ms, max 9.93 ms, đột biến >3x median: 0 
+lần 2: tải CPU toàn máy lúc bắt đầu 45 %, median 5.38 ms, p99 6.61 ms, max 6.71 ms, đột biến >3x median: 0 
+lần 3: tải CPU toàn máy lúc bắt đầu 42 %, median 5.27 ms, p99 6.79 ms, max 7.84 ms, đột biến >3x median: 0 
+lần 4: tải CPU toàn máy lúc bắt đầu 18 %, median 5.31 ms, p99 7.15 ms, max 7.18 ms, đột biến >3x median: 0 
+lần 5: tải CPU toàn máy lúc bắt đầu 1 %, median 5.10 ms, p99 5.83 ms, max 6.25 ms, đột biến >3x median: 0 
+lần 6: tải CPU toàn máy lúc bắt đầu 4 %, median 5.43 ms, p99 6.85 ms, max 6.88 ms, đột biến >3x median: 0 
+lần 7: tải CPU toàn máy lúc bắt đầu 57 %, median 5.26 ms, p99 6.27 ms, max 6.55 ms, đột biến >3x median: 0 
+lần 8: tải CPU toàn máy lúc bắt đầu 48 %, median 5.45 ms, p99 6.41 ms, max 6.52 ms, đột biến >3x median: 0 
+tổng đột biến: 0 trong 1600 khung
+## RTX 1.0
+adapter NVIDIA GeForce RTX 5060 scale 1 runs 8 x 200 khung
+lần 1: tải CPU toàn máy lúc bắt đầu 17 %, median 4.72 ms, p99 6.54 ms, max 7.50 ms, đột biến >3x median: 0 
+lần 2: tải CPU toàn máy lúc bắt đầu 5 %, median 4.58 ms, p99 5.07 ms, max 6.00 ms, đột biến >3x median: 0 
+lần 3: tải CPU toàn máy lúc bắt đầu 17 %, median 4.63 ms, p99 6.05 ms, max 6.07 ms, đột biến >3x median: 0 
+lần 4: tải CPU toàn máy lúc bắt đầu 22 %, median 4.60 ms, p99 5.98 ms, max 6.23 ms, đột biến >3x median: 0 
+lần 5: tải CPU toàn máy lúc bắt đầu 13 %, median 4.70 ms, p99 6.08 ms, max 6.09 ms, đột biến >3x median: 0 
+lần 6: tải CPU toàn máy lúc bắt đầu 15 %, median 4.60 ms, p99 5.74 ms, max 6.29 ms, đột biến >3x median: 0 
+lần 7: tải CPU toàn máy lúc bắt đầu 10 %, median 4.61 ms, p99 6.10 ms, max 6.20 ms, đột biến >3x median: 0 
+lần 8: tải CPU toàn máy lúc bắt đầu 15 %, median 4.60 ms, p99 5.27 ms, max 5.78 ms, đột biến >3x median: 0 
+tổng đột biến: 0 trong 1600 khung
+## WARP 1.5
+adapter Microsoft Basic Render Driver scale 1.5 runs 6 x 200 khung
+lần 1: tải CPU toàn máy lúc bắt đầu 11 %, median 63.96 ms, p99 72.38 ms, max 80.20 ms, đột biến >3x median: 0 
+lần 2: tải CPU toàn máy lúc bắt đầu 20 %, median 66.22 ms, p99 350.19 ms, max 389.41 ms, đột biến >3x median: 12 #137@9.28s=389.4ms #138@9.67s=245.8ms #142@10.45s=228.0ms #149@11.62s=224.4ms #151@12.01s=216.1ms #152@12.23s=295.7ms #153@12.52s=215.9ms #154@12.74s=350.2ms #155@13.09s=344.4ms #157@13.58s=251.5ms #174@16.01s=278.5ms #184@17.47s=205.0ms
+lần 3: tải CPU toàn máy lúc bắt đầu 26 %, median 65.14 ms, p99 86.62 ms, max 91.19 ms, đột biến >3x median: 0 
+lần 4: tải CPU toàn máy lúc bắt đầu 23 %, median 65.81 ms, p99 76.12 ms, max 78.23 ms, đột biến >3x median: 0 
+lần 5: tải CPU toàn máy lúc bắt đầu 15 %, median 64.85 ms, p99 77.23 ms, max 79.77 ms, đột biến >3x median: 0 
+lần 6: tải CPU toàn máy lúc bắt đầu 26 %, median 64.28 ms, p99 68.63 ms, max 71.57 ms, đột biến >3x median: 0 
+tổng đột biến: 12 trong 1200 khung
