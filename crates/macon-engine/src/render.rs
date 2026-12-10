@@ -7,6 +7,7 @@ use winit::window::Window;
 
 use crate::display_list::{DisplayList, Primitive, RectPrimitive};
 use crate::error::Error;
+use crate::frame::{FrameOutcome, drawn_outcome, surface_failure_outcome};
 use crate::geometry::Color;
 use crate::geometry::Rect;
 use crate::resource::{Accounting, Diagnostics, ResourceStats};
@@ -401,8 +402,8 @@ impl Renderer {
     }
 
     /// Xoá bề mặt bằng `color`, vẽ `list` (dp, nhân `scale` ra pixel vật lý) rồi present. Bề mặt
-    /// mất/lỗi thời thì cấu hình lại và bỏ khung này. Trả về `true` nếu cần vẽ lại khung nữa
-    /// (atlas glyph hết chỗ giữa khung nên khung thiếu glyph; khung sau xoá atlas và dựng lại). Chỉ
+    /// mất/lỗi thời thì cấu hình lại và bỏ khung này. Trả về `FrameOutcome` (`NeedsRetry` khi cần vẽ lại khung nữa:
+    /// atlas glyph hết chỗ giữa khung nên khung thiếu glyph; khung sau xoá atlas và dựng lại). Chỉ
     /// thử lại một lần liên tiếp: cảnh lớn hơn cả atlas thì thiếu glyph chứ không vẽ lặp mãi.
     pub(crate) fn render(
         &mut self,
@@ -411,9 +412,9 @@ impl Renderer {
         text_system: &mut TextSystem,
         scale: f32,
         physical: (u32, u32),
-    ) -> bool {
+    ) -> FrameOutcome {
         if !is_drawable(physical) {
-            return false;
+            return FrameOutcome::Success { presented: false };
         }
         // Bề mặt có thể chưa từng được cấu hình hoặc lệch kích thước (vd. sự kiện resize đến muộn).
         self.resize(physical.0, physical.1);
@@ -425,21 +426,24 @@ impl Renderer {
                 if recovery.reconfigure {
                     self.surface.configure(&self.gpu.core.device, &self.config);
                 }
+                let outcome = surface_failure_outcome(&other, self.failed_frames);
                 self.failed_frames += 1;
-                return recovery.redraw;
+                return outcome;
             }
         };
         self.failed_frames = 0;
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+        let over_before = self.gpu.acct.diagnostics.over_budget;
         let overflowed = self
             .gpu
             .draw(&view, color, list, Some(text_system), scale, physical);
         self.gpu.core.queue.present(frame);
         let retry = should_retry(self.last_frame_overflowed, overflowed);
         self.last_frame_overflowed = overflowed;
-        retry
+        let dropped = self.gpu.acct.diagnostics.over_budget - over_before;
+        drawn_outcome(retry, overflowed, dropped)
     }
 }
 

@@ -285,14 +285,8 @@ impl OffscreenRenderer {
                 .draw(&view, clear, list, text, scale_factor, (width, height));
         }
         let dropped = self.gpu.stats().diagnostics.over_budget - over_before;
-        if dropped > 0 {
-            return Err(Error::Budget(format!(
-                "{dropped} primitives/glyphs/viewports dropped: scene exceeds the resource budget"
-            )));
-        }
-        if needs_redraw {
-            return Err(Error::Device("glyph atlas too small for this scene".into()));
-        }
+        let outcome = crate::frame::drawn_outcome(false, needs_redraw, dropped);
+        crate::frame::offscreen_result(outcome, dropped)?;
         self.read_back(&texture, width, height)
     }
 

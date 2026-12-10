@@ -314,13 +314,16 @@ impl<A: App> Runner<A> {
         let physical = gfx.window.inner_size();
         let mut needs_redraw = false;
         if render {
-            needs_redraw = gfx.renderer.render(
-                commands.clear.unwrap_or(Color::BLACK),
-                &commands.list.unwrap_or_default(),
-                &mut self.text,
-                gfx.window.scale_factor() as f32,
-                (physical.width, physical.height),
-            );
+            needs_redraw = gfx
+                .renderer
+                .render(
+                    commands.clear.unwrap_or(Color::BLACK),
+                    &commands.list.unwrap_or_default(),
+                    &mut self.text,
+                    gfx.window.scale_factor() as f32,
+                    (physical.width, physical.height),
+                )
+                .wants_redraw();
         }
         let drawable = physical.width > 0 && physical.height > 0;
         self.loop_state
