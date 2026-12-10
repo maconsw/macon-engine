@@ -1,0 +1,343 @@
+//! Bố cục chữ: span, lỗi, `TextLayout` và các đường đo/dàn (có bộ nhớ đệm).
+
+use std::fmt;
+use std::ops::Range;
+use std::sync::{Arc, OnceLock};
+
+use cosmic_text::Buffer;
+
+use super::cache::{LAYOUT_CACHE_MAX_TEXT, LayoutKey};
+use super::report::{GlyphReport, report_of};
+use super::style::{effective_size, line_height};
+use super::{FontMode, PlacedGlyph, TextStyle, TextSystem, caret};
+use crate::geometry::{Color, Size};
+
+/// Một khoảng của văn bản có thuộc tính riêng. Trong E6a các span dùng chung family/weight/style của
+/// [`TextStyle`] và chỉ đổi cỡ và/hoặc màu, nên không làm tách lần shaping (ligature, kerning, cụm
+/// ký tự đi xuyên ranh giới span).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Span {
+    /// Khoảng byte UTF-8 trong chuỗi; phải nằm trong chuỗi, ở ranh giới ký tự, không rỗng, không
+    /// chồng span khác.
+    pub range: Range<usize>,
+    /// Cỡ chữ (dp) của khoảng này; `None` dùng cỡ của [`TextStyle`]. Hợp lệ như `TextStyle::size`.
+    pub size: Option<f32>,
+    /// Màu của khoảng này; `None` dùng màu của đoạn chữ.
+    pub color: Option<Color>,
+}
+
+impl Span {
+    /// Span phủ `range`, chưa đổi gì.
+    pub fn new(range: Range<usize>) -> Self {
+        Self {
+            range,
+            size: None,
+            color: None,
+        }
+    }
+
+    /// Đặt cỡ chữ (dp).
+    #[must_use]
+    pub fn with_size(mut self, size: f32) -> Self {
+        self.size = Some(size);
+        self
+    }
+
+    /// Đặt màu.
+    #[must_use]
+    pub fn with_color(mut self, color: Color) -> Self {
+        self.color = Some(color);
+        self
+    }
+}
+
+/// Dữ liệu dựng `TextLayout` không hợp lệ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TextLayoutError {
+    /// Cỡ chữ của kiểu hoặc của một span không hợp lệ (NaN, vô cực, ≤ 0).
+    InvalidSize,
+    /// Span vượt quá độ dài chuỗi hoặc `start > end`.
+    SpanOutOfRange,
+    /// Đầu hoặc cuối span không ở ranh giới ký tự UTF-8.
+    SpanNotOnCharBoundary,
+    /// Span rỗng (phủ 0 byte).
+    SpanEmpty,
+    /// Hai span chồng lên nhau.
+    SpanOverlap,
+    /// Hệ thống chữ không có font nào (`deterministic()` chưa nạp font).
+    NoFonts,
+    /// Chế độ `Strict`: font yêu cầu không có (id lạ hoặc họ generic chưa gán).
+    FontUnavailable,
+    /// Chế độ `Strict`: có glyph thiếu hoặc glyph lấy từ font khác font yêu cầu.
+    StrictGlyphs {
+        /// Số glyph thiếu hẳn.
+        missing: usize,
+        /// Số glyph lấy từ font dự phòng.
+        fallback: usize,
+    },
+}
+
+impl fmt::Display for TextLayoutError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::InvalidSize => "invalid font size",
+            Self::SpanOutOfRange => "span out of range",
+            Self::SpanNotOnCharBoundary => "span not on a char boundary",
+            Self::SpanEmpty => "span is empty",
+            Self::SpanOverlap => "spans overlap",
+            Self::NoFonts => "no fonts loaded",
+            Self::FontUnavailable => "requested font is not available (strict mode)",
+            Self::StrictGlyphs { .. } => "missing or fallback glyphs (strict mode)",
+        })
+    }
+}
+
+impl std::error::Error for TextLayoutError {}
+
+/// Bố cục chữ đã dựng MỘT lần: nguồn duy nhất cho số đo và cho glyph được vẽ (cùng một lần
+/// shaping), nên kích thước đo và hình vẽ không thể lệch nhau.
+///
+/// `Clone` rẻ (chia sẻ bố cục đã shape): bộ nhớ đệm của [`TextSystem`] trả lại cùng một bố cục cho
+/// mọi lần `measure`/`layout_text` với cùng văn bản, kiểu và span.
+#[derive(Clone)]
+pub struct TextLayout {
+    pub(super) buffer: Arc<Buffer>,
+    /// Chuỗi đã dựng layout (chỉ số caret/chọn tính trên chuỗi này).
+    pub(super) text: Arc<str>,
+    /// Chiều cao dòng (dp) của chuỗi rỗng.
+    pub(super) base_line: f32,
+    /// Điểm dừng caret, tính lười ở lần hỏi đầu tiên (chia sẻ giữa các bản sao).
+    pub(super) stops: Arc<OnceLock<Vec<caret::LineStops>>>,
+    /// Span đã sắp theo `range.start`.
+    pub(super) spans: Arc<[Span]>,
+    /// Byte đầu của từng dòng (đoạn) trong chuỗi gốc.
+    pub(super) line_starts: Arc<[usize]>,
+    pub(super) scale: f32,
+    pub(super) size: Size,
+    pub(super) lines: usize,
+    pub(super) report: GlyphReport,
+}
+
+impl TextLayout {
+    /// Số glyph thiếu/dự phòng của bố cục này so với font yêu cầu.
+    pub fn glyph_report(&self) -> GlyphReport {
+        self.report
+    }
+
+    /// Kích thước (dp) của hộp chữ.
+    pub fn size(&self) -> Size {
+        self.size
+    }
+
+    /// Số dòng đã dàn (tối thiểu 1).
+    pub fn line_count(&self) -> usize {
+        self.lines
+    }
+
+    /// Glyph đã dàn, vị trí bút làm tròn pixel, kèm màu span.
+    pub(crate) fn placed_glyphs(&self) -> Vec<PlacedGlyph> {
+        let mut glyphs = Vec::new();
+        for run in self.buffer.layout_runs() {
+            let baseline = run.line_y.round() as i32;
+            let line_start = self.line_starts.get(run.line_i).copied().unwrap_or(0);
+            for glyph in run.glyphs {
+                let physical = glyph.physical((0.0, 0.0), 1.0);
+                glyphs.push(PlacedGlyph {
+                    color: self.color_at(line_start + glyph.start),
+                    key: physical.cache_key,
+                    x: physical.x,
+                    y: baseline + physical.y,
+                });
+            }
+        }
+        glyphs
+    }
+
+    pub(super) fn color_at(&self, byte: usize) -> Option<Color> {
+        let i = self.spans.partition_point(|s| s.range.end <= byte);
+        self.spans
+            .get(i)
+            .filter(|s| s.range.start <= byte)
+            .and_then(|s| s.color)
+    }
+
+    /// Hệ số tỉ lệ đã dùng khi dàn (1 cho số đo dp).
+    #[allow(dead_code)]
+    pub(crate) fn scale(&self) -> f32 {
+        self.scale
+    }
+}
+
+/// Kiểm và sắp span; trả bản đã sắp.
+pub(super) fn checked_spans(text: &str, spans: &[Span]) -> Result<Vec<Span>, TextLayoutError> {
+    let mut sorted = spans.to_vec();
+    for span in &sorted {
+        let Range { start, end } = span.range;
+        if start > end || end > text.len() {
+            return Err(TextLayoutError::SpanOutOfRange);
+        }
+        if start == end {
+            return Err(TextLayoutError::SpanEmpty);
+        }
+        if !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+            return Err(TextLayoutError::SpanNotOnCharBoundary);
+        }
+        if span.size.is_some_and(|s| effective_size(s).is_none()) {
+            return Err(TextLayoutError::InvalidSize);
+        }
+    }
+    sorted.sort_by_key(|s| s.range.start);
+    if sorted.windows(2).any(|w| w[0].range.end > w[1].range.start) {
+        return Err(TextLayoutError::SpanOverlap);
+    }
+    Ok(sorted)
+}
+
+/// Span dùng để vẽ `text` (có thể đã bị cắt ngắn so với chuỗi gốc): cắt span vượt `text`, rồi kiểm.
+/// Span sai (chỉ xảy ra khi trường `spans` bị gán trực tiếp, bỏ qua `with_spans`) bị bỏ hết: chữ
+/// vẫn vẽ, không màu/cỡ riêng, không panic.
+pub(crate) fn spans_for_draw(text: &str, spans: &[Span]) -> Vec<Span> {
+    let clipped: Vec<Span> = spans
+        .iter()
+        .filter(|s| s.range.start < text.len())
+        .map(|s| Span {
+            range: s.range.start..s.range.end.min(text.len()),
+            ..s.clone()
+        })
+        .collect();
+    checked_spans(text, &clipped).unwrap_or_default()
+}
+
+/// Kiểm span của `text` (không đổi chúng).
+pub(crate) fn validate_spans(text: &str, spans: &[Span]) -> Result<(), TextLayoutError> {
+    checked_spans(text, spans).map(|_| ())
+}
+
+impl TextSystem {
+    /// Kích thước (dp) của `text` khi dàn theo `style`. Chữ rỗng cao đúng một dòng.
+    pub fn measure(&mut self, text: &str, style: &TextStyle) -> Size {
+        self.build_layout(text, style, Vec::new(), 1.0)
+            .map_or(Size::new(0.0, 0.0), |layout| layout.size())
+    }
+
+    /// Dàn `text` ở cỡ vật lý `style.size * scale`; glyph có vị trí bút làm tròn pixel. Đường vẽ dùng
+    /// `layout_spans`; hàm này giữ cho test.
+    #[cfg(test)]
+    pub(crate) fn layout(&mut self, text: &str, style: &TextStyle, scale: f32) -> Vec<PlacedGlyph> {
+        self.layout_spans(text, style, &[], scale)
+    }
+
+    /// Như `layout` nhưng có span (đã kiểm). Đếm glyph thiếu/dự phòng vào `stats`.
+    pub(crate) fn layout_spans(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        spans: &[Span],
+        scale: f32,
+    ) -> Vec<PlacedGlyph> {
+        let Some(layout) = self.build_layout(text, style, spans.to_vec(), scale) else {
+            return Vec::new();
+        };
+        let report = report_of(&layout.buffer, self.primary_font(style.family));
+        self.stats.glyphs_missing += report.missing as u64;
+        self.stats.glyphs_fallback += report.fallback as u64;
+        layout.placed_glyphs()
+    }
+
+    /// Dựng bố cục ở `scale`. `None` nếu cỡ chữ của kiểu không hợp lệ. `spans` đã qua `checked_spans`.
+    pub(super) fn build_layout(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        spans: Vec<Span>,
+        scale: f32,
+    ) -> Option<TextLayout> {
+        // Văn bản rất dài không vào bộ nhớ đệm: giữ khoá + bố cục của nó tốn hơn lợi.
+        if text.len() > LAYOUT_CACHE_MAX_TEXT {
+            return self.shape_layout(text, style, spans, scale);
+        }
+        let key = LayoutKey::new(text, style, &spans, scale);
+        if let Some(hit) = self.cache.get(&key) {
+            return Some(hit);
+        }
+        let layout = self.shape_layout(text, style, spans, scale)?;
+        self.cache.insert(key, layout.clone());
+        Some(layout)
+    }
+
+    /// Shape và dựng bố cục (không qua bộ nhớ đệm).
+    pub(super) fn shape_layout(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        spans: Vec<Span>,
+        scale: f32,
+    ) -> Option<TextLayout> {
+        let buffer = self.shape_spans(text, style, &spans, scale)?;
+        let report = report_of(&buffer, self.primary_font(style.family));
+        let mut width = 0.0_f32;
+        let mut lines = 0_usize;
+        let mut runs_height = 0.0_f32;
+        for run in buffer.layout_runs() {
+            width = width.max(run.line_w);
+            runs_height += run.line_height;
+            lines += 1;
+        }
+        let base_line = line_height(effective_size(style.size).unwrap_or(0.0));
+        let height = if spans.is_empty() {
+            lines.max(1) as f32 * base_line
+        } else if lines == 0 {
+            base_line
+        } else {
+            runs_height / scale
+        };
+        let mut line_starts = Vec::with_capacity(buffer.lines.len());
+        let mut offset = 0;
+        for line in &buffer.lines {
+            line_starts.push(offset);
+            offset += line.text().len() + line.ending().as_str().len();
+        }
+        Some(TextLayout {
+            buffer: Arc::new(buffer),
+            text: text.into(),
+            base_line,
+            stops: Arc::new(OnceLock::new()),
+            spans: spans.into(),
+            line_starts: line_starts.into(),
+            scale,
+            size: Size::new(width / scale, height),
+            lines: lines.max(1),
+            report,
+        })
+    }
+
+    /// Dựng bố cục của `text` với `spans` (cỡ/màu theo khoảng) MỘT lần; số đo và glyph vẽ lấy từ
+    /// chính bố cục này. Dữ liệu sai bị từ chối ngay.
+    pub fn layout_text(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        spans: &[Span],
+    ) -> Result<TextLayout, TextLayoutError> {
+        let spans = checked_spans(text, spans)?;
+        if self.fonts.db().faces().next().is_none() {
+            return Err(TextLayoutError::NoFonts);
+        }
+        let strict = self.config.mode == FontMode::Strict;
+        if strict && self.primary_font(style.family).is_none() {
+            return Err(TextLayoutError::FontUnavailable);
+        }
+        let layout = self
+            .build_layout(text, style, spans, 1.0)
+            .ok_or(TextLayoutError::InvalidSize)?;
+        let report = layout.report;
+        if strict && (report.missing > 0 || report.fallback > 0) {
+            return Err(TextLayoutError::StrictGlyphs {
+                missing: report.missing,
+                fallback: report.fallback,
+            });
+        }
+        Ok(layout)
+    }
+}

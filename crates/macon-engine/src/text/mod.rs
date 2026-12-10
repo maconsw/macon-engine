@@ -1,0 +1,106 @@
+//! Đo và dàn chữ bằng cosmic-text. Kiểu của cosmic-text không lộ ra ngoài module này và `render`.
+
+use std::sync::atomic::Ordering;
+
+use cosmic_text::fontdb;
+use cosmic_text::{FontSystem, PlatformFallback, SwashCache};
+
+use crate::error::Error;
+
+mod cache;
+mod caret;
+mod fallback;
+mod font;
+mod layout;
+mod raster;
+mod report;
+mod shaping;
+mod style;
+use cache::LayoutCache;
+pub use caret::{Affinity, CaretPosition};
+use fallback::AppFallback;
+pub use font::{DEFAULT_MAX_FONT_BYTES, FontConfig, FontFamily, FontId, FontMode, MAX_FONTS};
+use font::{LoadedFont, NEXT_OWNER, system_font_bytes};
+pub use layout::{Span, TextLayout, TextLayoutError};
+pub(crate) use layout::{spans_for_draw, validate_spans};
+pub(crate) use raster::{PlacedGlyph, Raster};
+pub use report::{GlyphReport, TextStats};
+pub use style::{MAX_FONT_DP, TextStyle};
+
+/// Hệ thống chữ: font hệ thống + bộ rasterize glyph.
+///
+/// Giới hạn: glyph MÀU (emoji màu, font bitmap) chưa được hỗ trợ; chúng không được vẽ và được đếm
+/// trong `Diagnostics::glyphs_unsupported`. Chữ thường và emoji đơn sắc vẽ bình thường.
+pub struct TextSystem {
+    fonts: FontSystem,
+    swash: SwashCache,
+    loaded: Vec<LoadedFont>,
+    /// Mã của hệ thống này, ghi vào mọi [`FontId`] nó cấp.
+    owner: u64,
+    config: FontConfig,
+    /// Họ generic đã gán rõ (sans, serif, mono).
+    generics: [Option<FontId>; 3],
+    stats: TextStats,
+    cache: LayoutCache,
+    font_bytes: u64,
+    max_font_bytes: u64,
+}
+
+const LOCALE: &str = "en-US";
+
+impl TextSystem {
+    fn from_fonts(fonts: FontSystem) -> Self {
+        Self {
+            fonts,
+            swash: SwashCache::new(),
+            loaded: Vec::new(),
+            owner: NEXT_OWNER.fetch_add(1, Ordering::Relaxed),
+            config: FontConfig::default(),
+            generics: [None; 3],
+            stats: TextStats::default(),
+            cache: LayoutCache::default(),
+            font_bytes: 0,
+            max_font_bytes: DEFAULT_MAX_FONT_BYTES,
+        }
+    }
+
+    /// Nạp font hệ thống. Lỗi nếu hệ thống không có font nào. Kết quả dàn chữ phụ thuộc máy; dùng
+    /// [`TextSystem::deterministic`] cho golden/headless.
+    pub fn new() -> Result<Self, Error> {
+        let fonts = FontSystem::new();
+        if fonts.db().faces().next().is_none() {
+            return Err(Error::Font("no system fonts found".into()));
+        }
+        let mut system = Self::from_fonts(fonts);
+        system.stats.system_font_bytes = system_font_bytes(system.fonts.db());
+        Ok(system)
+    }
+
+    /// Hệ thống chữ KHÔNG có font nào và không đọc font hệ thống: chỉ dùng font app nạp bằng
+    /// [`TextSystem::load_font`], locale cố định, nên kết quả không phụ thuộc máy (golden/headless).
+    /// Phải nạp ít nhất một font trước khi dàn chữ.
+    pub fn deterministic() -> Self {
+        let fallback = AppFallback {
+            common: Vec::new(),
+            platform: PlatformFallback,
+        };
+        let db = fontdb::Database::new();
+        Self::from_fonts(FontSystem::new_with_locale_and_db_and_fallback(
+            LOCALE.into(),
+            db,
+            fallback,
+        ))
+    }
+
+    /// Chỉ dùng font trong `font_data` (TTF/OTF/TTC), bỏ qua font hệ thống: kết quả dàn chữ và
+    /// rasterize không còn phụ thuộc máy, dùng cho golden test. Cả họ `SansSerif`, `Serif` lẫn
+    /// `Monospace` đều trỏ về font này. Lỗi nếu dữ liệu không chứa face nào.
+    pub fn with_font_data(font_data: Vec<u8>) -> Result<Self, Error> {
+        let mut system = Self::deterministic();
+        system.load_font(font_data)?;
+        Ok(system)
+    }
+}
+
+#[cfg(test)]
+mod tests;

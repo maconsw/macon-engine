@@ -10,7 +10,7 @@ use crate::error::Error;
 use crate::frame::{FrameOutcome, drawn_outcome, surface_failure_outcome};
 use crate::geometry::Color;
 use crate::geometry::Rect;
-use crate::resource::{Accounting, Diagnostics, ResourceStats};
+use crate::resource::{Accounting, BYTES_PER_QUAD, Diagnostics, FLOATS_PER_QUAD, ResourceStats};
 use crate::text::TextSystem;
 use crate::text_render::TextRenderer;
 use crate::viewport::ViewportPool;
@@ -23,10 +23,6 @@ fn srgb_to_linear(c: f32) -> f32 {
         ((c + 0.055) / 1.055).powf(2.4)
     }
 }
-
-/// Số f32 mỗi instance (hình hoặc glyph): 4 vec4.
-pub(crate) const FLOATS_PER_QUAD: usize = 16;
-pub(crate) const BYTES_PER_QUAD: usize = FLOATS_PER_QUAD * 4;
 
 pub(crate) fn linear_rgba(color: Color) -> [f32; 4] {
     [
