@@ -1,5 +1,6 @@
 //! Đo và dàn chữ bằng cosmic-text. Kiểu của cosmic-text không lộ ra ngoài module này và `render`.
 
+use cosmic_text::fontdb;
 use cosmic_text::{Attrs, Buffer, CacheKey, Family, FontSystem, Metrics, Shaping, SwashCache};
 
 use crate::error::Error;
@@ -86,6 +87,28 @@ impl TextSystem {
         if fonts.db().faces().next().is_none() {
             return Err(Error::Font("no system fonts found".into()));
         }
+        Ok(Self {
+            fonts,
+            swash: SwashCache::new(),
+        })
+    }
+
+    /// Chỉ dùng font trong `font_data` (TTF/OTF/TTC), bỏ qua font hệ thống: kết quả dàn chữ và
+    /// rasterize không còn phụ thuộc máy, dùng cho golden test. Cả họ `SansSerif` lẫn `Monospace`
+    /// đều trỏ về font này. Lỗi nếu dữ liệu không chứa face nào.
+    pub fn with_font_data(font_data: Vec<u8>) -> Result<Self, Error> {
+        let mut db = fontdb::Database::new();
+        db.load_font_data(font_data);
+        let family = db
+            .faces()
+            .next()
+            .and_then(|face| face.families.first())
+            .map(|(name, _)| name.clone())
+            .ok_or_else(|| Error::Font("font data contains no usable face".into()))?;
+        db.set_sans_serif_family(family.clone());
+        db.set_monospace_family(family);
+        // Locale cố định để không phụ thuộc cấu hình máy.
+        let fonts = FontSystem::new_with_locale_and_db("en-US".into(), db);
         Ok(Self {
             fonts,
             swash: SwashCache::new(),
@@ -232,6 +255,16 @@ mod tests {
         let size = system.measure("", &STYLE);
         assert_eq!(size.width, 0.0);
         assert_eq!(size.height, 20.0);
+    }
+
+    #[test]
+    fn embedded_font_has_no_notdef_and_rejects_garbage() {
+        let font = include_bytes!("../tests/fonts/BeVietnamPro-Regular.ttf").to_vec();
+        let mut system = TextSystem::with_font_data(font).expect("embedded font");
+        for text in ["Ặ", "ữ", "Đ", "đ", VIETNAMESE_LETTERS] {
+            assert_eq!(notdef_count(&mut system, text), 0, "{text}");
+        }
+        assert!(TextSystem::with_font_data(vec![0; 16]).is_err());
     }
 
     #[test]
