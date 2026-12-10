@@ -333,7 +333,7 @@ fn create_rect_pipeline(
 impl Renderer {
     pub(crate) fn new(window: Arc<Window>) -> Result<Self, Error> {
         let size = window.inner_size();
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let surface = instance
             .create_surface(window)
             .map_err(|e| Error::Surface(e.to_string()))?;

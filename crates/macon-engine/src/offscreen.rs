@@ -23,10 +23,16 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// driver). Đây là cách tránh, không phải sửa nguyên nhân.
 static DEVICE_CREATION: Mutex<()> = Mutex::new(());
 
-fn lock_gpu() -> std::sync::MutexGuard<'static, ()> {
-    DEVICE_CREATION
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+/// SPIKE: `MACON_SPIKE_NOLOCK=1` tắt khoá (chỉ để đo; KHÔNG nộp).
+fn lock_gpu() -> Option<std::sync::MutexGuard<'static, ()>> {
+    if std::env::var_os("MACON_SPIKE_NOLOCK").is_some() {
+        return None;
+    }
+    Some(
+        DEVICE_CREATION
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner),
+    )
 }
 
 /// Giữ `Gpu` và đảm bảo nó bị huỷ khi đang giữ khoá toàn cục.
@@ -120,7 +126,7 @@ impl OffscreenRenderer {
     /// Tạo bộ vẽ. `Error::NoAdapter` nếu máy không có adapter phù hợp.
     pub fn new(config: OffscreenConfig) -> Result<Self, Error> {
         let _creating = lock_gpu();
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             force_fallback_adapter: config.prefer_software,
             ..Default::default()
