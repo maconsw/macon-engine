@@ -84,3 +84,30 @@ RAM tiến trình 251 MiB ở khung 1000 và 251 MiB ở khung 5000.
 Ghi chú hành vi (từ fail-fast): cảnh toàn khoảng trắng với hàng nghìn cỡ chữ khác nhau nay cũng làm cache đầy → các primitive chữ sau đó bị bỏ và render báo lỗi (trước đó Ok). Đã sửa test H8 `glyph_cache_stays_bounded...` chỉ còn kiểm cache bị chặn/xoá.
 
 Ghi chú: giới hạn cache 4096 (`MAX_CACHE_ENTRIES`), việc bỏ text khi cache đầy và nghĩa vụ đọc `Diagnostics` nay nằm trong rustdoc công khai của `TextPrimitive`/`DisplayList`. Test H8 `glyph_cache_stays_bounded...` đã được nới (không còn đòi render Ok) vì hành vi fail-fast.
+
+## P3.9 Modular features — đánh giá có số đo: KHÔNG làm (PASS "không làm")
+
+Máy: Windows 11, Ryzen 7 5700X, RTX 5060; `--release`; một máy, một lần đo (thời gian build dao động).
+
+**(a) Feature flags**
+- Cây phụ thuộc thường (`cargo tree -e normal`): 124 crate duy nhất cho `macon-engine`.
+  - `png`: 8 crate chỉ phục vụ nó (png, fdeflate, flate2, miniz_oxide x2, crc32fast, adler2, simd-adler32). Build sạch riêng `png`:
+    7,4 s (~7% của ~100 s build sạch toàn cây, ước lượng cộng dồn png 7,4 + cosmic-text 40,7 + phần còn lại 51,5).
+  - Kích thước binary: gỡ `png` + `Image::write_png` rồi build lại `examples/rects` (không dùng PNG): **9.965.056 byte
+    trước và sau, giống hệt** — linker đã loại phần không dùng. Lợi ích binary = 0.
+  - `cosmic-text`: 26 crate riêng, 40,7 s build sạch (~40%). NHƯNG text không tách được: `Primitive::Text`, `TextStyle`,
+    `Context::measure_text`, `Renderer`, atlas đều dùng nó; làm feature `text` buộc cfg lan khắp display list/renderer/platform và
+    chia đôi API — trái "không overengineering", và engine UI không có chữ thì vô nghĩa.
+- Kết luận: feature `png` chỉ tiết kiệm ~7 s build sạch, 0 byte binary, đổi lại thêm feature cho `Image::write_png`, test
+  (cần `png` để đọc golden) và ví dụ. Không đáng; `text` không khả thi. Không thêm feature nào.
+- Viewport/Diagnostics: viewport chỉ là một primitive + pipeline blit nhỏ; Diagnostics là vài số nguyên (không cấp phát). Không có gì để tắt.
+
+**(b) Khởi tạo lười**
+- Đo (3 lần, release): `OffscreenRenderer::new` (thiết bị + pipeline rect/text/viewport + atlas 4 MiB) = 430–580 ms, RAM 8 → 150–191 MiB
+  (phần lớn là driver/thiết bị, không phải của ta). `TextSystem::new` = 15–20 ms (136 ms lần đầu nguội), RAM +0–1 MiB.
+- Pool viewport ĐÃ lười ở phần đắt: 0 texture cho tới khi có viewport (`viewport_textures: 0` sau khi tạo renderer). Chỉ pipeline + sampler
+  (nhỏ) tạo sẵn. Diagnostics không cấp phát. Atlas 4 MiB tạo sẵn (đúng `gpu_bytes_held = 4194304`).
+- Làm lười `TextSystem` tiết kiệm ≤ 20 ms khởi động cho ứng dụng không có chữ (không tồn tại với UI); làm lười atlas tiết kiệm 4 MiB VRAM. Không đo được lợi ích đáng
+  kể so với 430–580 ms tạo thiết bị. Không làm.
+
+**(c)** Lợi ích không đo được → PASS "không làm". Engine vẫn độc lập Widget/State/Layout/Components; không thêm module/crate nào.
