@@ -49,3 +49,27 @@ test result: FAILED. 12 passed; 3 failed
 ```
 Log XANH (sau sửa): `test result: ok. 15 passed; 0 failed`.
 Chưa kiểm thủ công trên cửa sổ thật.
+
+## H3 — Kiểm tra kích thước / scale / cỡ chữ
+
+Hai lỗi có bằng chứng (chạy trên WARP):
+
+**H3a — đích offscreen không kiểm tra.** `render(size=100000x10)`, `1e9x1e9`, scale NaN/inf/0/âm,
+size NaN/inf → wgpu `Validation Error` panic (ĐỎ: 3 test fail, `wgpu error: Validation Error` ở
+`wgpu-core device/resource.rs:2265`). Sửa: `checked_target_size` (hữu hạn, dương, ≤
+`max_texture_dimension_2d`) + kiểm `max_buffer_size` cho buffer đọc về. XANH: `limits` 3/3, renderer
+vẫn dùng được sau khi từ chối.
+
+**H3b — cỡ chữ độc hại** (`TextStyle.size`), mỗi giá trị chạy riêng với timeout 40–60 s:
+| size | code cũ | sau sửa |
+|---|---|---|
+| NaN | Err "glyph atlas too small" (sai nguyên nhân) | Ok, không vẽ chữ |
+| -5 | TREO (> 40 s, bị timeout) | Ok, không vẽ chữ |
+| 0 | panic `cosmic-text buffer.rs:384` | Ok |
+| 1e9 | panic `cosmic-text glyph_cache.rs:100` | Ok, chặn ở 512 px vật lý |
+| inf, 1e-9 | Ok | Ok |
+Sửa: `TextSystem::shape` trả `None` cho cỡ không hữu hạn/≤0 (không dàn, không vẽ), chặn
+`MAX_FONT_PX = 512`; `max_width` NaN/âm bị bỏ.
+
+Không đổi: viewport rect NaN/inf đã bị `viewport_placement` từ chối (test có sẵn + `as u32` bão hoà).
+Chưa kiểm: đường cửa sổ với surface > giới hạn texture (không có bằng chứng, chưa sửa).

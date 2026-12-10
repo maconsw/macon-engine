@@ -66,3 +66,41 @@ fn renderer_still_works_after_rejecting_bad_sizes() {
     let _ = render(&mut r, 100_000.0, 10.0, 1.0);
     assert!(render(&mut r, 16.0, 16.0, 1.0).is_ok());
 }
+
+#[test]
+fn hostile_font_sizes_do_not_panic_or_hang() {
+    use macon_engine::display_list::TextPrimitive;
+    use macon_engine::geometry::Point;
+    use macon_engine::text::{TextStyle, TextSystem};
+    let Some(mut r) = renderer() else { return };
+    let Ok(mut text) = TextSystem::new() else {
+        eprintln!("SKIPPED: no fonts");
+        return;
+    };
+    for size in [f32::NAN, f32::INFINITY, -5.0, 0.0, 1.0e9, 1.0e-9] {
+        let mut list = DisplayList::new();
+        list.push_text(TextPrimitive::new(
+            Point::new(0.0, 0.0),
+            "Hello Việt",
+            Color::WHITE,
+            TextStyle::new(size),
+        ));
+        let started = std::time::Instant::now();
+        let result = r.render(
+            &list,
+            Size::new(64.0, 32.0),
+            1.0,
+            Color::BLACK,
+            Some(&mut text),
+        );
+        eprintln!(
+            "font size {size}: {:?} in {:?}",
+            result.as_ref().map(|_| ()),
+            started.elapsed()
+        );
+        assert!(
+            started.elapsed().as_secs() < 20,
+            "font size {size} too slow"
+        );
+    }
+}

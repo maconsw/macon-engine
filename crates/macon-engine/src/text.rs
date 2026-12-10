@@ -94,7 +94,9 @@ impl TextSystem {
 
     /// Kích thước (dp) của `text` khi dàn theo `style`. Chữ rỗng cao đúng một dòng.
     pub fn measure(&mut self, text: &str, style: &TextStyle) -> Size {
-        let buffer = self.shape(text, style, 1.0);
+        let Some(buffer) = self.shape(text, style, 1.0) else {
+            return Size::new(0.0, 0.0);
+        };
         let mut width = 0.0_f32;
         let mut lines = 0_u32;
         for run in buffer.layout_runs() {
@@ -106,8 +108,10 @@ impl TextSystem {
 
     /// Dàn `text` ở cỡ vật lý `style.size * scale`; glyph có vị trí bút làm tròn pixel.
     pub(crate) fn layout(&mut self, text: &str, style: &TextStyle, scale: f32) -> Vec<PlacedGlyph> {
-        let buffer = self.shape(text, style, scale);
         let mut glyphs = Vec::new();
+        let Some(buffer) = self.shape(text, style, scale) else {
+            return glyphs;
+        };
         for run in buffer.layout_runs() {
             let baseline = run.line_y.round() as i32;
             for glyph in run.glyphs {
@@ -137,19 +141,32 @@ impl TextSystem {
         })
     }
 
-    fn shape(&mut self, text: &str, style: &TextStyle, scale: f32) -> Buffer {
+    /// `None` nếu cỡ chữ không hợp lệ (NaN, vô cực, ≤ 0): không dàn, không vẽ gì. Cỡ vật lý quá
+    /// lớn bị chặn ở `MAX_FONT_PX` (glyph lớn hơn atlas thì không bao giờ vẽ được).
+    fn shape(&mut self, text: &str, style: &TextStyle, scale: f32) -> Option<Buffer> {
         let size = style.size * scale;
+        if !size.is_finite() || size <= 0.0 {
+            return None;
+        }
+        let size = size.min(MAX_FONT_PX);
         let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(size, line_height(size)));
-        buffer.set_size(style.max_width.map(|w| w * scale), None);
+        let max_width = style
+            .max_width
+            .map(|w| w * scale)
+            .filter(|w| w.is_finite() && *w >= 0.0);
+        buffer.set_size(max_width, None);
         let family = match style.family {
             FontFamily::SansSerif => Family::SansSerif,
             FontFamily::Monospace => Family::Monospace,
         };
         buffer.set_text(text, &Attrs::new().family(family), Shaping::Advanced, None);
         buffer.shape_until_scroll(&mut self.fonts, true);
-        buffer
+        Some(buffer)
     }
 }
+
+/// Cỡ chữ vật lý tối đa (pixel); glyph cỡ này vẫn nhỏ hơn nhiều so với atlas.
+const MAX_FONT_PX: f32 = 512.0;
 
 fn line_height(size: f32) -> f32 {
     size * LINE_HEIGHT_FACTOR
