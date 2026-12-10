@@ -1,7 +1,20 @@
-# Phát hành: số liệu kỹ thuật cho `0.1.0-alpha.1` và `0.1.0-beta.1`
+# Phát hành: Developer Preview `0.1.0-alpha.1` và Desktop Beta `0.1.0-beta.1`
 
-Chỉ tag + GitHub pre-release, mã nguồn, **không** crates.io. Tài liệu này chỉ chứa lệnh kỹ thuật và kết quả đo; chưa bump version, chưa tạo tag, chưa tạo release, không có workflow phát hành.
+Chỉ tag + GitHub pre-release, mã nguồn, **không** crates.io. Tài liệu này chứa định nghĩa hai mốc, lệnh kỹ thuật và kết quả đo; chưa bump version, chưa tạo tag, chưa tạo release, không có workflow phát hành.
 Số liệu đo trên `main` = `ba245cf` (2026-12-10); chạy lại trước khi cắt thật.
+
+## 0. Hai mốc
+
+| Mốc | Version | Ý nghĩa |
+|---|---|---|
+| **Developer Preview** | `0.1.0-alpha.1` | Bản xem trước cho lập trình viên: cắt sau E3.3 và E4.3/E4.4; giới hạn được ghi rõ trong ghi chú phát hành. Không phải bản đa dụng. |
+| **Desktop Beta** | `0.1.0-beta.1` | Bản beta đa dụng cho desktop. **Không** cắt ngay sau E3.3 và E4.3/E4.4: cần đủ các điều kiện dưới đây. |
+
+Điều kiện kỹ thuật của Desktop Beta (kiểm được):
+- **E5 Graphics 2D**: clip, ảnh, path, gradient, MSAA hoàn tất; **Texture API công khai** (ADR 0013) hoàn tất.
+- **Architecture Hardening** hoàn tất: A1 gỡ vòng `resource` <-> `render`; A2 tách `text.rs`; A3 tách runtime khỏi `platform.rs`; A4 tách GPU context khỏi `render.rs`. Cổng: toàn bộ test xanh và `tools/check_boundaries.py` không còn vòng phụ thuộc (mục miễn `CYCLE_ALLOW` đã gỡ).
+- **README công khai** và tài liệu **SDK usage** có sẵn: quickstart (tạo `App`, `Context`, `DisplayList`, headless, các ví dụ `runtime_*`), rustdoc mức crate, `cargo doc` không cảnh báo.
+- **Hardware Acceptance** (kiểm trên phần cứng thật) đạt; giới hạn phần cứng hiện có (một máy NVIDIA + WARP/lavapipe, Intel/AMD chưa kiểm) nằm ở `docs/research/stress-long-run.md` khi PR chứa tài liệu đó được merge.
 
 ## 1. Gói `cargo package` (crate `macon-engine`)
 
