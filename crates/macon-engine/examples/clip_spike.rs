@@ -88,12 +88,7 @@ fn clips(w: u32, h: u32, k: usize, edge_test: bool) -> Vec<Clip> {
                 (w * 0.1, h * 0.1, w * 0.8, h * 0.8)
             };
             Clip {
-                rect: [
-                    x + inset,
-                    y + inset,
-                    cw - 2.0 * inset,
-                    ch - 2.0 * inset,
-                ],
+                rect: [x + inset, y + inset, cw - 2.0 * inset, ch - 2.0 * inset],
                 radius: (40.0 - i as f32 * 2.0).max(4.0),
             }
         })
@@ -204,7 +199,11 @@ fn run(
         for v in [w as f32, h as f32] {
             bytes.extend(v.to_le_bytes());
         }
-        let count = if method == Method::Coverage { k as u32 } else { 0 };
+        let count = if method == Method::Coverage {
+            k as u32
+        } else {
+            0
+        };
         bytes.extend(count.to_le_bytes());
         bytes.extend(0u32.to_le_bytes());
         device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -359,10 +358,18 @@ fn run(
     };
     let plain = content_pipeline("fs_plain", None);
     let cover = content_pipeline("fs_cover", None);
-    let stencil_content = (method == Method::Stencil)
-        .then(|| content_pipeline("fs_plain", ds(wgpu::CompareFunction::Equal, wgpu::StencilOperation::Keep)));
-    let stencil_inc = (method == Method::Stencil)
-        .then(|| poly_pipeline(wgpu::CompareFunction::Equal, wgpu::StencilOperation::IncrementClamp));
+    let stencil_content = (method == Method::Stencil).then(|| {
+        content_pipeline(
+            "fs_plain",
+            ds(wgpu::CompareFunction::Equal, wgpu::StencilOperation::Keep),
+        )
+    });
+    let stencil_inc = (method == Method::Stencil).then(|| {
+        poly_pipeline(
+            wgpu::CompareFunction::Equal,
+            wgpu::StencilOperation::IncrementClamp,
+        )
+    });
 
     let quads = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: None,
@@ -387,7 +394,10 @@ fn run(
             })
         })
         .collect();
-    let poly_counts: Vec<u32> = clip_list.iter().map(|c| rrect_polygon(c, 16).len() as u32).collect();
+    let poly_counts: Vec<u32> = clip_list
+        .iter()
+        .map(|c| rrect_polygon(c, 16).len() as u32)
+        .collect();
 
     let size = wgpu::Extent3d {
         width: w,
@@ -524,7 +534,9 @@ fn run(
 
     if edge_test {
         let (buffer, padded) = draw().expect("readback");
-        buffer.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.expect("map"));
         device
             .poll(wgpu::PollType::wait_indefinitely())
             .expect("poll");
@@ -540,13 +552,20 @@ fn run(
     for _ in 0..10 {
         draw();
     }
-    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
     let start = Instant::now();
     for _ in 0..frames {
         draw();
-        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
     }
-    (start.elapsed().as_secs_f64() * 1000.0 / f64::from(frames), None)
+    (
+        start.elapsed().as_secs_f64() * 1000.0 / f64::from(frames),
+        None,
+    )
 }
 
 /// Độ phủ giải tích của rect bo góc tại pixel `(px, py)`, lấy mẫu 16x16.
@@ -607,8 +626,13 @@ fn main() {
         println!("no adapter");
         return;
     };
-    println!("adapter: {} (software={software}); stencil8 4x: {}", gpu.name, gpu.stencil4);
-    println!("\n== Chất lượng cạnh (cạnh bo góc r=40 trên 256x256; sai số so với độ phủ giải tích 16x16)");
+    println!(
+        "adapter: {} (software={software}); stencil8 4x: {}",
+        gpu.name, gpu.stencil4
+    );
+    println!(
+        "\n== Chất lượng cạnh (cạnh bo góc r=40 trên 256x256; sai số so với độ phủ giải tích 16x16)"
+    );
     println!("method      msaa  mean_err(x1e-3)  max_err  pixel_cạnh_trung_gian");
     let mut cases = vec![(Method::Coverage, 1), (Method::Stencil, 1)];
     if gpu.stencil4 {
@@ -618,11 +642,18 @@ fn main() {
         let (mean, max, partial, img) = edge_quality(&gpu, method, samples);
         println!("{method:<10?} {samples:>4}  {mean:>14.3}  {max:>8.3}  {partial:>8}");
         if !software {
-            write_png(&format!("clip_spike_{method:?}_{samples}x.png").to_lowercase(), 256, 256, &img);
+            write_png(
+                &format!("clip_spike_{method:?}_{samples}x.png").to_lowercase(),
+                256,
+                256,
+                &img,
+            );
         }
     }
 
-    println!("\n== Thời gian khung (ms/khung, wall-clock submit+wait, 200 quad bán trong suốt; máy này)");
+    println!(
+        "\n== Thời gian khung (ms/khung, wall-clock submit+wait, 200 quad bán trong suốt; máy này)"
+    );
     println!("kích thước   msaa  K   none   coverage  stencil");
     for &(w, h) in &[(1280u32, 800u32), (3840, 2160)] {
         let frames = if w > 2000 { 30 } else { 100 };
