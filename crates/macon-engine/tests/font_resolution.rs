@@ -230,3 +230,146 @@ fn invalid_size_validates_to_an_empty_report() {
     let bad = TextStyle::new(f32::NAN).family(FontFamily::Font(p));
     assert_eq!(f.system.validate("abc", &bad), Ok(GlyphReport::default()));
 }
+
+#[test]
+fn font_id_from_another_system_is_rejected_even_when_its_index_exists_here() {
+    // Cùng chỉ số 0, khác hệ thống: trước đây bị dùng nhầm làm font 0 của hệ thống này.
+    let mut a = TextSystem::with_font_data(PRIMARY.to_vec()).unwrap();
+    let b = TextSystem::with_font_data(ONE.to_vec()).unwrap();
+    let foreign = b.font_by_name("Macon Test Fallback One").unwrap();
+    let own = a.font_by_name("Macon Test Primary").unwrap();
+    assert_ne!(foreign, own, "ids of different systems must differ");
+    assert!(matches!(
+        a.set_generic(FontFamily::Serif, foreign),
+        Err(Error::Font(_))
+    ));
+    let bad = FontConfig::default().with_fallback(vec![foreign]);
+    assert!(matches!(a.set_font_config(bad), Err(Error::Font(_))));
+    a.set_font_config(FontConfig::default().with_mode(FontMode::Strict))
+        .unwrap();
+    // "a" có trong font của A: nếu id lạ bị dùng nhầm thành font 0 thì Strict sẽ cho qua.
+    let st = TextStyle::new(16.0).family(FontFamily::Font(foreign));
+    assert!(matches!(a.validate("a", &st), Err(Error::Font(_))));
+    // Id của chính hệ thống vẫn dùng được.
+    let ok = TextStyle::new(16.0).family(FontFamily::Font(own));
+    assert_eq!(a.validate("a", &ok).unwrap().glyphs, 1);
+}
+
+#[test]
+fn foreign_font_id_in_fallback_mode_uses_the_generic_not_the_other_font() {
+    let mut a = TextSystem::with_font_data(PRIMARY.to_vec()).unwrap();
+    let b = TextSystem::with_font_data(ONE.to_vec()).unwrap();
+    let foreign = b.font_by_name("Macon Test Fallback One").unwrap();
+    let st = TextStyle::new(16.0).family(FontFamily::Font(foreign));
+    // Không có font yêu cầu: mọi glyph tính là dự phòng so với "không có font chính", không panic.
+    let r = a.validate("a", &st).unwrap();
+    assert_eq!((r.glyphs, r.missing), (1, 0));
+    assert!(a.measure("a", &st).width > 0.0);
+}
+
+#[test]
+fn font_count_is_bounded() {
+    let mut system = TextSystem::deterministic();
+    let mut loaded = 0usize;
+    let result = loop {
+        match system.load_font(TWO.to_vec()) {
+            Ok(_) => loaded += 1,
+            Err(e) => break e,
+        }
+        assert!(loaded <= 2_000, "no limit on loaded fonts");
+    };
+    assert!(matches!(result, Error::Budget(_)), "{result:?}");
+    assert!(loaded >= 256, "limit too small to be useful: {loaded}");
+    // Hệ thống vẫn dùng được sau khi chạm trần.
+    let id = system.font_by_name("Macon Test Fallback Two").unwrap();
+    let st = TextStyle::new(16.0).family(FontFamily::Font(id));
+    assert_eq!(system.validate("x", &st).unwrap().glyphs, 1);
+}
+
+#[test]
+fn system_without_fonts_never_panics() {
+    let mut system = TextSystem::deterministic();
+    let st = TextStyle::new(16.0);
+    for mode in [FontMode::Fallback, FontMode::Strict] {
+        system
+            .set_font_config(FontConfig::default().with_mode(mode))
+            .unwrap();
+        assert!(
+            matches!(system.validate("abc", &st), Err(Error::Font(_))),
+            "{mode:?}"
+        );
+        let m = system.measure("abc", &st);
+        assert_eq!(m.width, 0.0);
+    }
+}
+
+/// Bảng hợp đồng Strict/Fallback: mỗi tình huống × mỗi chế độ trả gì và `GlyphReport` nói gì.
+/// Font: Primary phủ `a-m A-M`, One phủ `n-z N-Z`, Two phủ `x y z`; fallback = [One].
+#[test]
+fn strict_and_fallback_contract_table() {
+    let other = TextSystem::with_font_data(ONE.to_vec()).unwrap();
+    let foreign = other.font_by_name("Macon Test Fallback One").unwrap();
+    // (tên, family, text) → (Fallback: báo cáo glyphs/missing/fallback, hoặc None nếu Err; Strict: tương tự)
+    type Case = (
+        &'static str,
+        Option<FontId>,
+        &'static str,
+        Option<(usize, usize, usize)>,
+        Option<(usize, usize, usize)>,
+    );
+    let mut f = fonts();
+    let table: Vec<Case> = vec![
+        // Glyph có trong font yêu cầu.
+        (
+            "covered",
+            Some(f.primary),
+            "abc",
+            Some((3, 0, 0)),
+            Some((3, 0, 0)),
+        ),
+        // Glyph chỉ có trong font dự phòng của app: Fallback đếm, Strict lỗi.
+        (
+            "from fallback",
+            Some(f.primary),
+            "an",
+            Some((2, 0, 1)),
+            None,
+        ),
+        // Glyph không có ở đâu: Fallback đếm missing (vẽ .notdef), Strict lỗi.
+        ("missing", Some(f.primary), "a1", Some((2, 1, 0)), None),
+        // FontId của hệ thống khác: Fallback dùng họ generic, Strict lỗi.
+        ("foreign id", None, "abc", Some((3, 0, 0)), None),
+    ];
+    for (name, id, text, want_fallback, want_strict) in table {
+        let family = match (name, id) {
+            ("foreign id", _) => FontFamily::Font(foreign),
+            (_, Some(id)) => FontFamily::Font(id),
+            _ => FontFamily::SansSerif,
+        };
+        let st = TextStyle::new(16.0).family(family);
+        for (mode, want) in [
+            (FontMode::Fallback, want_fallback),
+            (FontMode::Strict, want_strict),
+        ] {
+            f.system
+                .set_font_config(
+                    FontConfig::default()
+                        .with_fallback(vec![f.one])
+                        .with_mode(mode),
+                )
+                .unwrap();
+            let got = f.system.validate(text, &st);
+            match (got, want) {
+                (Ok(r), Some((g, m, fb))) => {
+                    assert_eq!(
+                        (r.glyphs, r.missing, r.fallback),
+                        (g, m, fb),
+                        "{name} {mode:?}"
+                    );
+                }
+                (Err(Error::Font(_)), None) => {}
+                (got, want) => panic!("{name} {mode:?}: got {got:?}, want {want:?}"),
+            }
+        }
+    }
+}
