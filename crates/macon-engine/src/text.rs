@@ -75,7 +75,18 @@ pub(crate) struct GlyphBitmap {
     pub(crate) data: Vec<u8>,
 }
 
+/// Kết quả rasterize một glyph.
+pub(crate) enum Raster {
+    Mask(GlyphBitmap),
+    Empty,
+    /// Glyph màu (emoji màu...): chưa hỗ trợ, phải được đếm là bị bỏ.
+    Unsupported,
+}
+
 /// Hệ thống chữ: font hệ thống + bộ rasterize glyph.
+///
+/// Giới hạn: glyph MÀU (emoji màu, font bitmap) chưa được hỗ trợ; chúng không được vẽ và được đếm
+/// trong `Diagnostics::glyphs_unsupported`. Chữ thường và emoji đơn sắc vẽ bình thường.
 pub struct TextSystem {
     fonts: FontSystem,
     swash: SwashCache,
@@ -153,13 +164,19 @@ impl TextSystem {
         glyphs
     }
 
-    /// Rasterize một glyph; `None` nếu glyph không có ảnh mặt nạ (vd. khoảng trắng, glyph màu).
-    pub(crate) fn rasterize(&mut self, key: CacheKey) -> Option<GlyphBitmap> {
-        let image = self.swash.get_image_uncached(&mut self.fonts, key)?;
-        if image.content != cosmic_text::SwashContent::Mask || image.data.is_empty() {
-            return None;
+    /// Rasterize một glyph: ảnh mặt nạ, rỗng (khoảng trắng...), hoặc glyph màu (emoji màu, bitmap)
+    /// mà engine CHƯA hỗ trợ vẽ.
+    pub(crate) fn rasterize(&mut self, key: CacheKey) -> Raster {
+        let Some(image) = self.swash.get_image_uncached(&mut self.fonts, key) else {
+            return Raster::Empty;
+        };
+        if image.content != cosmic_text::SwashContent::Mask {
+            return Raster::Unsupported;
         }
-        Some(GlyphBitmap {
+        if image.data.is_empty() {
+            return Raster::Empty;
+        }
+        Raster::Mask(GlyphBitmap {
             width: image.placement.width,
             height: image.placement.height,
             left: image.placement.left,
@@ -319,7 +336,10 @@ mod tests {
         assert_eq!(huge, cap, "measure phải dùng cỡ đã kẹp");
         let glyph_height = |system: &mut TextSystem, scale: f32| {
             let placed = system.layout("W", &TextStyle::new(300.0), scale);
-            system.rasterize(placed[0].key).expect("W có ảnh").height as f32
+            match system.rasterize(placed[0].key) {
+                Raster::Mask(bitmap) => bitmap.height as f32,
+                _ => panic!("W phải có ảnh mặt nạ"),
+            }
         };
         let (one, two) = (
             glyph_height(&mut system, 1.0),

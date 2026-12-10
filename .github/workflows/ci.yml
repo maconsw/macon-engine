@@ -47,7 +47,7 @@ jobs:
   gpu-linux:
     name: gpu offscreen tests (ubuntu, lavapipe)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     env:
       # Test GPU bỏ qua -> FAIL thay vì xanh giả (xem tests/offscreen.rs).
       MACON_REQUIRE_GPU: "1"
@@ -59,14 +59,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y mesa-vulkan-drivers libvulkan1 fonts-dejavu-core fonts-noto-core
       - name: Test GPU tích hợp (lavapipe)
-        timeout-minutes: 12
+        timeout-minutes: 15
         shell: bash
         run: |
           # Luồng mặc định (song song). Trước khi OffscreenRenderer có khoá toàn cục, chạy song song trên lavapipe bị SIGSEGV
           # (5/11 lần); sau khoá 20/20 lần sạch (ubuntu-latest, LLVM 22.1.2, 2026-12-10). Nếu SIGSEGV quay lại, thêm lại
           # `--test-threads=1` và ghi là giới hạn đã biết. Mỗi test có watchdog (tests/common/mod.rs): treo quá hạn thì in
           # `HANG:` + dump luồng rồi abort; timeout-minutes của bước là lớp bảo vệ thứ hai.
-          cargo test -p macon-engine --locked --no-fail-fast --test offscreen --test limits --test lifecycle --test viewport_text -- --nocapture 2>&1 | tee gpu-test.log
+          cargo test -p macon-engine --locked --no-fail-fast --test offscreen --test limits --test lifecycle --test viewport_text --test budget --test budget_total --test budget_peak -- --nocapture 2>&1 | tee gpu-test.log
       - name: Test đơn vị cần font (không được bỏ qua)
         timeout-minutes: 10
         shell: bash

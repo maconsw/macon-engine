@@ -5,6 +5,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+# Test, golden và font chỉ dành cho test không vào crate phát hành (tests/packaging.rs kiểm điều này).
+exclude = ["tests/"]
 
 [lints]
 workspace = true

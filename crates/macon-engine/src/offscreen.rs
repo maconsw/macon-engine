@@ -8,7 +8,7 @@ use std::sync::{Mutex, PoisonError, mpsc};
 use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::{Color, Size};
-use crate::render::{Gpu, checked_target_size};
+use crate::render::{Gpu, ResourceBudget, checked_target_size};
 use crate::text::TextSystem;
 
 /// Định dạng đích: sRGB 8 bit, cùng đường chuyển tuyến tính→sRGB như bề mặt cửa sổ.
@@ -174,9 +174,40 @@ impl OffscreenRenderer {
         size: Size,
         scale_factor: f32,
         clear: Color,
-        mut text: Option<&mut TextSystem>,
+        text: Option<&mut TextSystem>,
     ) -> Result<Image, Error> {
         let _gpu = lock_gpu();
+        // `ResourceBudget` không biết VRAM thật: bắt lỗi hết bộ nhớ (và lỗi validation đi kèm do tài
+        // nguyên không tạo được) của GPU thành `Error` thay vì để wgpu panic.
+        let device = self.gpu.device.clone();
+        let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let memory_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let result = self.render_locked(list, size, scale_factor, clear, text);
+        let out_of_memory = pollster::block_on(memory_scope.pop());
+        let validation = pollster::block_on(validation_scope.pop());
+        let result = match (out_of_memory, validation) {
+            (Some(e), _) => Err(Error::Budget(format!("GPU out of memory: {e}"))),
+            (None, Some(e)) => Err(Error::Device(format!("GPU validation error: {e}"))),
+            (None, None) => result,
+        };
+        self.gpu.reserved_gpu = 0;
+        self.gpu.reserved_cpu = 0;
+        result
+    }
+
+    /// Đặt ngân sách tài nguyên TỔNG (xem [`ResourceBudget`]) cho các lần `render` sau.
+    pub fn set_budget(&mut self, budget: ResourceBudget) {
+        self.gpu.budget = budget;
+    }
+
+    fn render_locked(
+        &mut self,
+        list: &DisplayList,
+        size: Size,
+        scale_factor: f32,
+        clear: Color,
+        mut text: Option<&mut TextSystem>,
+    ) -> Result<Image, Error> {
         if text.is_none() && list.has_text() {
             return Err(Error::Font(
                 "display list has text but no TextSystem was given".into(),
@@ -192,6 +223,34 @@ impl OffscreenRenderer {
                 "{width}x{height} pixels needs a {readback_bytes}-byte readback buffer, over the GPU limit"
             )));
         }
+        // Ngân sách tổng: đích + buffer đọc về (GPU) và ảnh trả về (CPU); mọi phép nhân đều kiểm tràn.
+        let pixel_bytes = u64::from(width)
+            .checked_mul(u64::from(height))
+            .and_then(|pixels| pixels.checked_mul(4));
+        let gpu_bytes = pixel_bytes.and_then(|target| target.checked_add(readback_bytes));
+        let (Some(pixel_bytes), Some(gpu_bytes)) = (pixel_bytes, gpu_bytes) else {
+            return Err(Error::Budget(format!(
+                "{width}x{height} pixels overflows byte count"
+            )));
+        };
+        let budget = self.gpu.budget;
+        let mut held = self.gpu.stats().gpu_bytes_held;
+        if gpu_bytes.saturating_add(held) > budget.max_gpu_bytes {
+            self.gpu.release_idle_viewports(); // texture viewport rảnh của khung trước
+            held = self.gpu.stats().gpu_bytes_held;
+        }
+        if gpu_bytes.saturating_add(held) > budget.max_gpu_bytes
+            || pixel_bytes > budget.max_cpu_bytes
+        {
+            return Err(Error::Budget(format!(
+                "{width}x{height} needs {gpu_bytes} GPU + {pixel_bytes} CPU bytes (+{held} held), budget is {} GPU / {} CPU",
+                budget.max_gpu_bytes, budget.max_cpu_bytes
+            )));
+        }
+        self.gpu.reserved_gpu = gpu_bytes;
+        self.gpu.reserved_cpu = pixel_bytes;
+        let diagnostics_before = self.gpu.stats().diagnostics;
+        let over_before = diagnostics_before.over_budget;
         let device = &self.gpu.device;
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen target"),
@@ -219,9 +278,17 @@ impl OffscreenRenderer {
         );
         if needs_redraw {
             // Atlas glyph vừa đầy và bị xoá: vẽ lại một lần để glyph còn thiếu được nạp lại.
+            // Lần vẽ đầu bị bỏ nên không tính những gì nó đã đếm.
+            self.gpu.restore_diagnostics(diagnostics_before);
             needs_redraw = self
                 .gpu
                 .draw(&view, clear, list, text, scale_factor, (width, height));
+        }
+        let dropped = self.gpu.stats().diagnostics.over_budget - over_before;
+        if dropped > 0 {
+            return Err(Error::Budget(format!(
+                "{dropped} primitives/glyphs/viewports dropped: scene exceeds the resource budget"
+            )));
         }
         if needs_redraw {
             return Err(Error::Device("glyph atlas too small for this scene".into()));

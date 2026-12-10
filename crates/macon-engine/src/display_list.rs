@@ -1,6 +1,19 @@
 //! Display list: dữ liệu thuần mô tả những gì cần vẽ, theo đơn vị logic (dp).
 //!
 //! Không phụ thuộc `wgpu`/`winit`; renderer đổi sang pixel vật lý khi vẽ.
+//!
+//! # Primitive được hỗ trợ và giới hạn
+//! Chỉ có ba loại: [`Primitive::Rect`] (bo góc, viền), [`Primitive::Text`] và
+//! [`Primitive::Viewport`]. CHƯA hỗ trợ: glyph màu (emoji màu: không vẽ, được đếm trong
+//! `Diagnostics::glyphs_unsupported`), ảnh/texture của ứng dụng, đường (path), gradient, đổ bóng,
+//! clip tuỳ ý, blur, độ trong suốt cho cả nhóm, vẽ wgpu thô. Viewport lồng trong viewport bị bỏ qua
+//! (chỉ một tầng). Thứ tự vẽ là thứ tự thêm vào list.
+//!
+//! # Cái bị bỏ thì đi đâu
+//! Không có primitive nào bị bỏ im lặng: glyph/viewport/hình bị bỏ vì giới hạn được đếm trong
+//! [`crate::Diagnostics`] (đọc qua `OffscreenRenderer::resource_stats`), và bộ vẽ offscreen trả
+//! [`crate::Error`] khi vượt ngân sách hoặc mất glyph. Đường cửa sổ không có kênh lỗi theo khung nên
+//! chỉ đếm; nó chưa lộ `Diagnostics` ra `Context` (giới hạn đã biết).
 
 use crate::geometry::{Color, Point, Rect};
 use crate::text::TextStyle;
@@ -70,6 +83,16 @@ impl RectPrimitive {
 }
 
 /// Đoạn chữ.
+///
+/// # Giới hạn glyph (đọc kỹ nếu vẽ nhiều chữ khác nhau)
+/// Bộ vẽ giữ một cache glyph tối đa **4096 mục** (khoá = glyph x cỡ chữ x vị trí con pixel) và một
+/// atlas 2048x2048. Khi cache hoặc atlas đầy GIỮA khung, các glyph/đoạn chữ còn lại của khung đó
+/// KHÔNG được vẽ (đoạn chữ sau khi cache đầy bị bỏ nguyên khối); khung kế tiếp xoá cache và được vẽ
+/// lại. Việc bị bỏ không gây panic mà được đếm trong [`crate::Diagnostics`]
+/// (`glyphs_dropped`, `texts_skipped`, `glyphs_unsupported` cho glyph màu): ứng dụng PHẢI chủ động
+/// đọc qua `OffscreenRenderer::resource_stats` (offscreen trả thêm `Error`); đường cửa sổ chưa lộ
+/// Diagnostics ra `Context`. Cỡ chữ không hợp lệ (NaN, vô cực, <= 0) không vẽ gì; lớn hơn
+/// [`crate::text::MAX_FONT_DP`] bị kẹp.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextPrimitive {
     /// Góc trên-trái hộp chữ (dp).
@@ -136,6 +159,10 @@ pub enum Primitive {
 }
 
 /// Danh sách lệnh vẽ theo thứ tự từ dưới lên trên.
+///
+/// Vượt giới hạn (ngân sách tài nguyên, cache glyph 4096 mục, atlas) thì phần vượt bị bỏ và được đếm
+/// trong [`crate::Diagnostics`], không im lặng; xem [`TextPrimitive`] và [`crate::ResourceBudget`].
+/// Ứng dụng phải tự đọc Diagnostics để biết cảnh có bị cắt hay không.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DisplayList {
     primitives: Vec<Primitive>,
