@@ -278,30 +278,23 @@ fn many_frames_do_not_grow_resources() {
     assert_eq!(r.resource_stats().diagnostics.glyphs_dropped, 0);
 }
 
-/// Working set của tiến trình này (MiB) qua PowerShell; `None` nếu không đo được (không phải Windows).
+/// RSS của tiến trình này (MiB) từ `/proc/self/status` (Linux); `None` nếu không đọc được.
+#[cfg(target_os = "linux")]
 fn process_ram_mib() -> Option<u64> {
-    #[cfg(target_os = "linux")]
-    {
-        // VmRSS (kB) trong /proc/self/status.
-        let status = std::fs::read_to_string("/proc/self/status").ok()?;
-        let kb: u64 = status
-            .lines()
-            .find_map(|l| l.strip_prefix("VmRSS:"))?
-            .split_whitespace()
-            .next()?
-            .parse()
-            .ok()?;
-        return Some(kb / 1024);
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        process_ram_mib_powershell()
-    }
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let kb: u64 = status
+        .lines()
+        .find_map(|l| l.strip_prefix("VmRSS:"))?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()?;
+    Some(kb / 1024)
 }
 
-/// Working set qua PowerShell (Windows); `None` nếu không đo được.
+/// Working set của tiến trình này (MiB) qua PowerShell; `None` nếu không đo được (không phải Windows).
 #[cfg(not(target_os = "linux"))]
-fn process_ram_mib_powershell() -> Option<u64> {
+fn process_ram_mib() -> Option<u64> {
     let script = format!(
         "(Get-Process -Id {}).WorkingSet64 / 1MB",
         std::process::id()
