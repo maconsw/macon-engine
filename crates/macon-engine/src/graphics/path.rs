@@ -504,7 +504,7 @@ mod tests {
 
     fn area(mesh: &Mesh) -> f32 {
         mesh.indices
-            .chunks_exact(3)
+            .chunks(3)
             .map(|t| {
                 let [a, b, c] = [t[0], t[1], t[2]].map(|i| mesh.positions[i as usize]);
                 ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() / 2.0
