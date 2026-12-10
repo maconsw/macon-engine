@@ -1,0 +1,13 @@
+[package]
+name = "shared-device-spike"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Spike độc lập, ngoài workspace gốc. Chỉ wgpu thuần (E4.5: thiết bị dùng chung).
+[workspace]
+
+[dependencies]
+wgpu = "31"
+pollster = "0.4"
