@@ -8,7 +8,7 @@ use std::sync::{Mutex, PoisonError, mpsc};
 use crate::display_list::{DisplayList, Primitive};
 use crate::error::Error;
 use crate::geometry::{Color, Size};
-use crate::render::{Gpu, physical_size};
+use crate::render::{Gpu, checked_target_size};
 use crate::text::TextSystem;
 
 /// Định dạng đích: sRGB 8 bit, cùng đường chuyển tuyến tính→sRGB như bề mặt cửa sổ.
@@ -125,9 +125,15 @@ impl OffscreenRenderer {
                 "display list has text but no TextSystem was given".into(),
             ));
         }
-        let (width, height) = physical_size(size, scale_factor);
-        if width == 0 || height == 0 {
-            return Err(Error::InvalidSize(format!("{width}x{height} pixels")));
+        let limits = self.gpu.device.limits();
+        let (width, height) =
+            checked_target_size(size, scale_factor, limits.max_texture_dimension_2d)
+                .map_err(Error::InvalidSize)?;
+        let readback_bytes = u64::from(padded_bytes_per_row(width)) * u64::from(height);
+        if readback_bytes > limits.max_buffer_size {
+            return Err(Error::InvalidSize(format!(
+                "{width}x{height} pixels needs a {readback_bytes}-byte readback buffer, over the GPU limit"
+            )));
         }
         let device = &self.gpu.device;
         let texture = device.create_texture(&wgpu::TextureDescriptor {

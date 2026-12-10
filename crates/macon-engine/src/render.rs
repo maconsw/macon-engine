@@ -119,6 +119,32 @@ pub(crate) fn physical_size(size: crate::geometry::Size, scale_factor: f32) -> (
     (to_pixels(size.width), to_pixels(size.height))
 }
 
+/// Kích thước pixel của một đích vẽ ngoài màn hình, hoặc lỗi nếu `size`/`scale_factor` không hữu
+/// hạn, không dương, hoặc vượt `max_dimension` (giới hạn texture của GPU).
+pub(crate) fn checked_target_size(
+    size: crate::geometry::Size,
+    scale_factor: f32,
+    max_dimension: u32,
+) -> Result<(u32, u32), String> {
+    let finite = size.width.is_finite() && size.height.is_finite() && scale_factor.is_finite();
+    if !finite || scale_factor <= 0.0 {
+        return Err(format!(
+            "size {}x{} dp at scale {scale_factor} is not valid",
+            size.width, size.height
+        ));
+    }
+    let (width, height) = physical_size(size, scale_factor);
+    if width == 0 || height == 0 {
+        return Err(format!("{width}x{height} pixels"));
+    }
+    if width > max_dimension || height > max_dimension {
+        return Err(format!(
+            "{width}x{height} pixels exceeds the GPU texture limit of {max_dimension}"
+        ));
+    }
+    Ok((width, height))
+}
+
 /// Vị trí (pixel vật lý, làm tròn) và kích thước texture của một viewport; `None` nếu viewport
 /// rỗng hoặc lớn hơn giới hạn texture của GPU (khi đó bỏ qua, không vẽ).
 fn viewport_placement(
