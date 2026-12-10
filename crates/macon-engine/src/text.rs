@@ -351,4 +351,88 @@ mod tests {
             "scale 2 phải gấp đôi scale 1, được {ratio}"
         );
     }
+
+    /// Chụp vị trí glyph (glyph_id, x, y) của font nhúng ở vài scale. DÙNG ĐỂ GHIM hành vi hiện tại
+    /// trước khi đổi `TextSystem` (E6a): đổi `layout`/`shape` mà kết quả đổi thì test này phải báo.
+    fn glyph_snapshot(text: &str, size: f32, scale: f32) -> Vec<(u16, i32, i32)> {
+        let font = include_bytes!("../tests/fonts/BeVietnamPro-Regular.ttf").to_vec();
+        let mut system = TextSystem::with_font_data(font).expect("embedded font");
+        system
+            .layout(text, &TextStyle::new(size), scale)
+            .iter()
+            .map(|g| (g.key.glyph_id, g.x, g.y))
+            .collect()
+    }
+
+    #[test]
+    fn pinned_glyph_layout_of_embedded_font() {
+        for ((text, size, scale), expected) in PIN_CASES.iter().zip(PIN_EXPECTED) {
+            assert_eq!(
+                &glyph_snapshot(text, *size, *scale),
+                expected,
+                "{text:?} {size} @{scale}"
+            );
+        }
+    }
+
+    const PIN_CASES: &[(&str, f32, f32)] = &[
+        ("Việt Nam", 16.0, 1.0),
+        ("Việt Nam", 16.0, 1.5),
+        ("Vie\u{0302}\u{0323}t", 16.0, 1.0),
+        ("AVAVAV To", 24.0, 1.0),
+        ("Xin chào thế giới", 14.0, 2.0),
+    ];
+    const PIN_EXPECTED: &[&[(u16, i32, i32)]] = &[
+        &[
+            (137, 0, 16),
+            (214, 11, 16),
+            (194, 15, 16),
+            (271, 25, 16),
+            (401, 32, 16),
+            (77, 35, 16),
+            (156, 47, 16),
+            (232, 57, 16),
+        ],
+        &[
+            (137, 0, 24),
+            (214, 17, 24),
+            (194, 23, 24),
+            (271, 37, 24),
+            (401, 48, 24),
+            (77, 53, 24),
+            (156, 71, 24),
+            (232, 86, 24),
+        ],
+        &[(137, 0, 16), (214, 11, 16), (194, 15, 16), (271, 25, 16)],
+        &[
+            (1, 0, 24),
+            (137, 15, 24),
+            (1, 30, 24),
+            (137, 45, 24),
+            (1, 60, 24),
+            (137, 76, 24),
+            (401, 93, 24),
+            (115, 98, 24),
+            (237, 112, 24),
+        ],
+        &[
+            (143, 0, 28),
+            (214, 20, 28),
+            (233, 27, 28),
+            (401, 43, 28),
+            (180, 50, 28),
+            (212, 67, 28),
+            (172, 83, 28),
+            (237, 101, 28),
+            (401, 119, 28),
+            (271, 126, 28),
+            (212, 138, 28),
+            (193, 154, 28),
+            (401, 171, 28),
+            (207, 178, 28),
+            (214, 196, 28),
+            (250, 203, 28),
+            (214, 221, 28),
+        ],
+    ];
 }
