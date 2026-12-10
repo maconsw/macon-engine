@@ -54,6 +54,7 @@ jobs:
       # Danh sách test tích hợp GPU: MỘT nguồn duy nhất. Thêm test = thêm đúng một dòng (tên tệp trong tests/, không có .rs);
       # bước "Không được xanh giả" kiểm mọi binary trong danh sách đều đã chạy xong ("test result: ok").
       GPU_TESTS: |
+        resource_snapshot
         offscreen
         limits
         lifecycle
