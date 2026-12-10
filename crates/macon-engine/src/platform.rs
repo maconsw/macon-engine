@@ -4,13 +4,18 @@ use std::sync::Arc;
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
-use winit::event::WindowEvent;
+use winit::event::{Ime, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId};
 
+use crate::display_list::DisplayList;
 use crate::error::Error;
-use crate::geometry::{Color, Size};
+use crate::geometry::{Color, Point, Size};
+use crate::input::{
+    self, ButtonState, CursorIcon, Key, Modifiers, PointerButton, ScrollDelta, TextDedup,
+};
 use crate::render::Renderer;
+use crate::text::{TextStyle, TextSystem};
 
 /// Cấu hình cửa sổ.
 #[derive(Debug, Clone, PartialEq)]
@@ -22,7 +27,7 @@ pub struct WindowConfig {
 }
 
 /// Sự kiện nền tảng, theo kiểu của Macon.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum PlatformEvent {
     /// Người dùng yêu cầu đóng cửa sổ.
     CloseRequested,
@@ -35,6 +40,61 @@ pub enum PlatformEvent {
     },
     /// Cần vẽ khung mới.
     RedrawRequested,
+    /// Con trỏ chuột di chuyển trong cửa sổ.
+    PointerMoved {
+        /// Vị trí (dp).
+        position: Point,
+    },
+    /// Con trỏ chuột rời cửa sổ.
+    PointerLeft,
+    /// Nhấn hoặc nhả nút chuột.
+    PointerButton {
+        /// Nút.
+        button: PointerButton,
+        /// Nhấn hay nhả.
+        state: ButtonState,
+        /// Vị trí con trỏ lúc đó (dp); gốc (0, 0) nếu chưa nhận `PointerMoved` nào.
+        position: Point,
+    },
+    /// Cuộn (con lăn, touchpad).
+    Scroll {
+        /// Độ cuộn.
+        delta: ScrollDelta,
+        /// Vị trí con trỏ lúc đó (dp).
+        position: Point,
+    },
+    /// Nhấn hoặc nhả phím.
+    Key {
+        /// Phím logic.
+        key: Key,
+        /// Nhấn hay nhả.
+        state: ButtonState,
+        /// Sự kiện do giữ phím lặp lại.
+        repeat: bool,
+        /// Phím bổ trợ đang giữ.
+        modifiers: Modifiers,
+    },
+    /// Văn bản được gõ (từ phím sinh ký tự hoặc IME commit). Văn bản đang soạn là `ImePreedit`.
+    TextInput(String),
+    /// IME bật cho cửa sổ (vd. bắt đầu một phiên gõ Telex).
+    ImeEnabled,
+    /// IME tắt: ứng dụng phải xoá văn bản đang soạn (preedit) nếu còn.
+    ImeDisabled,
+    /// Văn bản IME đang soạn, chưa commit (vd. chữ gạch chân khi gõ Telex). Mỗi sự kiện thay
+    /// toàn bộ preedit trước đó; `text` rỗng nghĩa là hết soạn (thường ngay trước `TextInput`).
+    ///
+    /// Giới hạn đã biết: engine chưa gọi `set_ime_cursor_area`, nên cửa sổ gợi ý của IME có thể
+    /// nằm sai chỗ.
+    ImePreedit {
+        /// Văn bản đang soạn.
+        text: String,
+        /// Khoảng byte (đầu, cuối) trong `text` của con trỏ; `None` là ẩn con trỏ.
+        cursor: Option<(usize, usize)>,
+    },
+    /// Phím bổ trợ đổi.
+    ModifiersChanged(Modifiers),
+    /// Cửa sổ nhận hoặc mất focus.
+    FocusChanged(bool),
 }
 
 /// Ứng dụng nhận sự kiện nền tảng.
@@ -43,28 +103,131 @@ pub trait App {
     fn event(&mut self, event: PlatformEvent, ctx: &mut Context);
 }
 
-/// Công cụ ứng dụng dùng trong `App::event`. Các lệnh có hiệu lực sau khi `event` trả về.
+/// Khi nào vẽ khung mới.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RedrawMode {
+    /// Chỉ vẽ khi ứng dụng gọi `request_redraw` hoặc hệ điều hành yêu cầu (mặc định cho UI).
+    /// Không có sự kiện thì không vẽ khung nào.
+    #[default]
+    OnDemand,
+    /// Vẽ lại ngay sau mỗi khung (animation, viewport), nhịp theo vsync. Tạm dừng khi cửa sổ bị
+    /// che hoặc có kích thước 0, tự tiếp tục khi hiện lại.
+    Continuous,
+}
+
+/// Trạng thái quyết định có yêu cầu khung tiếp theo hay không. Tách khỏi winit để test bằng bộ
+/// đếm khung mà không cần cửa sổ.
 #[derive(Debug, Default)]
-pub struct Context {
+struct LoopState {
+    mode: RedrawMode,
+    occluded: bool,
+    /// Bề mặt đã lỗi liên tiếp quá `MAX_FRAME_RETRIES` lần: ngừng tự vẽ liên tục cho tới khi một
+    /// sự kiện bên ngoài (resize, input...) gây ra khung mới và nó thành công.
+    surface_stalled: bool,
+}
+
+/// Việc vòng lặp phải làm sau khi ứng dụng xử lý xong một sự kiện.
+#[derive(Debug, PartialEq, Eq)]
+struct Outcome {
+    request_redraw: bool,
+    exit: bool,
+}
+
+impl LoopState {
+    /// Áp lệnh của ứng dụng. `drawable`: cửa sổ có kích thước khác 0. `needs_redraw`: renderer
+    /// yêu cầu vẽ lại (atlas glyph vừa xoá).
+    fn apply(&mut self, commands: &Commands, drawable: bool, needs_redraw: bool) -> Outcome {
+        if let Some(mode) = commands.mode {
+            self.mode = mode;
+        }
+        let continuous = self.wants_continuous_frame(drawable);
+        Outcome {
+            request_redraw: !commands.exit && (commands.redraw || needs_redraw || continuous),
+            exit: commands.exit,
+        }
+    }
+
+    fn wants_continuous_frame(&self, drawable: bool) -> bool {
+        self.mode == RedrawMode::Continuous && !self.occluded && !self.surface_stalled && drawable
+    }
+
+    fn set_surface_stalled(&mut self, stalled: bool) {
+        self.surface_stalled = stalled;
+    }
+
+    /// Ghi nhận cửa sổ bị che/hiện lại. Trả về `true` nếu cần đá lại vòng vẽ liên tục.
+    fn set_occluded(&mut self, occluded: bool) -> bool {
+        self.occluded = occluded;
+        !occluded && self.mode == RedrawMode::Continuous
+    }
+}
+
+/// Các lệnh ứng dụng ghi lại trong `App::event`.
+#[derive(Debug, Default)]
+struct Commands {
     redraw: bool,
     exit: bool,
     clear: Option<Color>,
+    list: Option<DisplayList>,
+    cursor: Option<CursorIcon>,
+    mode: Option<RedrawMode>,
 }
 
-impl Context {
+/// Quyết định có vẽ khung theo lệnh của ứng dụng không, và chuẩn hoá lệnh. Trả về `true` nếu phải
+/// vẽ khung này.
+fn settle(is_redraw_event: bool, commands: &mut Commands) -> bool {
+    let wants_draw = commands.clear.is_some() || commands.list.is_some();
+    if wants_draw && !is_redraw_event {
+        // Lệnh vẽ ngoài RedrawRequested: không present ở đây; hẹn một khung để vẽ đúng chỗ.
+        commands.redraw = true;
+        return false;
+    }
+    wants_draw
+}
+
+/// Công cụ ứng dụng dùng trong `App::event`. Các lệnh có hiệu lực sau khi `event` trả về.
+pub struct Context<'a> {
+    text: &'a mut TextSystem,
+    commands: Commands,
+}
+
+impl Context<'_> {
     /// Yêu cầu một khung `RedrawRequested` nữa.
     pub fn request_redraw(&mut self) {
-        self.redraw = true;
+        self.commands.redraw = true;
+    }
+
+    /// Đổi chế độ vẽ; giữ nguyên cho tới khi đổi lại. Mặc định `OnDemand`.
+    pub fn set_redraw_mode(&mut self, mode: RedrawMode) {
+        self.commands.mode = Some(mode);
     }
 
     /// Thoát vòng lặp.
     pub fn exit(&mut self) {
-        self.exit = true;
+        self.commands.exit = true;
     }
 
-    /// Xoá khung hiện tại bằng `color` rồi present; chỉ có tác dụng khi gọi trong `RedrawRequested`.
+    /// Đặt display list cho khung hiện tại (vẽ trên màu xoá, mặc định đen). Hợp đồng: chỉ được
+    /// present trong `RedrawRequested`, vào cuối xử lý sự kiện đó; gọi lần cuối thắng; nếu không gọi
+    /// `draw`/`clear` thì giữ khung trước. Gọi ở sự kiện khác không present mà tự hẹn một
+    /// `RedrawRequested`.
+    pub fn draw(&mut self, list: DisplayList) {
+        self.commands.list = Some(list);
+    }
+
+    /// Xoá khung hiện tại bằng `color` rồi present; cùng hợp đồng với [`Context::draw`].
     pub fn clear(&mut self, color: Color) {
-        self.clear = Some(color);
+        self.commands.clear = Some(color);
+    }
+
+    /// Đặt hình con trỏ chuột.
+    pub fn set_cursor(&mut self, icon: CursorIcon) {
+        self.commands.cursor = Some(icon);
+    }
+
+    /// Kích thước (dp) của `text` khi dàn theo `style`.
+    pub fn measure_text(&mut self, text: &str, style: &TextStyle) -> Size {
+        self.text.measure(text, style)
     }
 }
 
@@ -80,9 +243,15 @@ fn physical_to_logical(physical: PhysicalSize<u32>, scale_factor: f64) -> Size {
 pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
     let event_loop = EventLoop::new().map_err(|e| Error::EventLoop(e.to_string()))?;
     event_loop.set_control_flow(ControlFlow::Wait);
+    let text = TextSystem::new()?;
     let mut runner = Runner {
         config,
         app,
+        text,
+        pointer: Point::default(),
+        modifiers: Modifiers::default(),
+        text_dedup: TextDedup::default(),
+        loop_state: LoopState::default(),
         state: None,
         error: None,
     };
@@ -100,6 +269,11 @@ struct Gfx {
 struct Runner<A: App> {
     config: WindowConfig,
     app: A,
+    text: TextSystem,
+    pointer: Point,
+    modifiers: Modifiers,
+    text_dedup: TextDedup,
+    loop_state: LoopState,
     state: Option<Gfx>,
     error: Option<Error>,
 }
@@ -117,24 +291,53 @@ impl<A: App> Runner<A> {
                 .create_window(attributes)
                 .map_err(|e| Error::Window(e.to_string()))?,
         );
+        window.set_ime_allowed(true);
         let renderer = Renderer::new(window.clone())?;
         Ok(Gfx { window, renderer })
     }
 
     fn dispatch(&mut self, event_loop: &ActiveEventLoop, event: PlatformEvent) {
-        let mut ctx = Context::default();
+        let is_redraw_event = event == PlatformEvent::RedrawRequested;
+        let mut ctx = Context {
+            text: &mut self.text,
+            commands: Commands::default(),
+        };
         self.app.event(event, &mut ctx);
+        let mut commands = ctx.commands;
+        let render = settle(is_redraw_event, &mut commands);
         let Some(gfx) = self.state.as_mut() else {
             return;
         };
-        if let Some(color) = ctx.clear {
-            let physical = gfx.window.inner_size();
-            gfx.renderer.clear(color, (physical.width, physical.height));
+        if let Some(icon) = commands.cursor {
+            gfx.window.set_cursor(input::map_cursor(icon));
         }
-        if ctx.redraw {
+        let physical = gfx.window.inner_size();
+        let mut needs_redraw = false;
+        if render {
+            needs_redraw = gfx.renderer.render(
+                commands.clear.unwrap_or(Color::BLACK),
+                &commands.list.unwrap_or_default(),
+                &mut self.text,
+                gfx.window.scale_factor() as f32,
+                (physical.width, physical.height),
+            );
+        }
+        let drawable = physical.width > 0 && physical.height > 0;
+        self.loop_state
+            .set_surface_stalled(gfx.renderer.surface_stalled());
+        let outcome = self.loop_state.apply(
+            &Commands {
+                clear: None,
+                list: None,
+                ..commands
+            },
+            drawable,
+            needs_redraw,
+        );
+        if outcome.request_redraw {
             gfx.window.request_redraw();
         }
-        if ctx.exit {
+        if outcome.exit {
             event_loop.exit();
         }
     }
@@ -187,14 +390,130 @@ impl<A: App> ApplicationHandler for Runner<A> {
             WindowEvent::RedrawRequested => {
                 self.dispatch(event_loop, PlatformEvent::RedrawRequested)
             }
+            WindowEvent::Occluded(occluded) => {
+                if self.loop_state.set_occluded(occluded) {
+                    gfx.window.request_redraw();
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.pointer = input::physical_to_dp(position, gfx.window.scale_factor());
+                let position = self.pointer;
+                self.dispatch(event_loop, PlatformEvent::PointerMoved { position });
+            }
+            WindowEvent::CursorLeft { .. } => self.dispatch(event_loop, PlatformEvent::PointerLeft),
+            WindowEvent::MouseInput { state, button, .. } => {
+                let event = PlatformEvent::PointerButton {
+                    button: input::map_button(button),
+                    state: input::map_state(state),
+                    position: self.pointer,
+                };
+                self.dispatch(event_loop, event);
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let event = PlatformEvent::Scroll {
+                    delta: input::map_scroll(delta, gfx.window.scale_factor()),
+                    position: self.pointer,
+                };
+                self.dispatch(event_loop, event);
+            }
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.modifiers = input::map_modifiers(modifiers.state());
+                let modifiers = self.modifiers;
+                self.dispatch(event_loop, PlatformEvent::ModifiersChanged(modifiers));
+            }
+            WindowEvent::Focused(focused) => {
+                self.dispatch(event_loop, PlatformEvent::FocusChanged(focused));
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                let state = input::map_state(event.state);
+                let text = (state == ButtonState::Pressed)
+                    .then(|| input::key_text(event.text.as_deref(), self.modifiers))
+                    .flatten()
+                    .and_then(|text| self.text_dedup.accept_key(text));
+                if state == ButtonState::Released {
+                    self.text_dedup.key_released();
+                }
+                let key_event = PlatformEvent::Key {
+                    key: input::map_key(&event.logical_key),
+                    state,
+                    repeat: event.repeat,
+                    modifiers: self.modifiers,
+                };
+                self.dispatch(event_loop, key_event);
+                if let Some(text) = text {
+                    self.dispatch(event_loop, PlatformEvent::TextInput(text));
+                }
+            }
+            WindowEvent::Ime(Ime::Commit(text)) => {
+                if let Some(text) = self.text_dedup.accept_ime(text) {
+                    self.dispatch(event_loop, PlatformEvent::TextInput(text));
+                }
+            }
+            WindowEvent::Ime(ime) => {
+                if let Some(event) = map_ime(ime) {
+                    self.dispatch(event_loop, event);
+                }
+            }
             _ => {}
         }
+    }
+}
+
+/// Đổi sự kiện IME của winit sang `PlatformEvent`. `Commit` trả `None`: nó đi qua `TextDedup`
+/// để không trùng với `KeyEvent.text` (xem `WindowEvent::Ime(Ime::Commit)` ở `window_event`).
+fn map_ime(ime: Ime) -> Option<PlatformEvent> {
+    match ime {
+        Ime::Enabled => Some(PlatformEvent::ImeEnabled),
+        Ime::Disabled => Some(PlatformEvent::ImeDisabled),
+        Ime::Preedit(text, cursor) => Some(PlatformEvent::ImePreedit { text, cursor }),
+        Ime::Commit(_) => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ime_enabled_and_disabled_map_to_events() {
+        assert_eq!(map_ime(Ime::Enabled), Some(PlatformEvent::ImeEnabled));
+        assert_eq!(map_ime(Ime::Disabled), Some(PlatformEvent::ImeDisabled));
+    }
+
+    #[test]
+    fn ime_preedit_keeps_text_and_cursor() {
+        // Telex: gõ "Viet" + "e" + "j" → đang soạn "Việ", con trỏ ở cuối (byte 5: "ệ" 3 byte).
+        assert_eq!(
+            map_ime(Ime::Preedit("Việ".into(), Some((5, 5)))),
+            Some(PlatformEvent::ImePreedit {
+                text: "Việ".into(),
+                cursor: Some((5, 5)),
+            })
+        );
+        assert_eq!(
+            map_ime(Ime::Preedit("ê".into(), None)),
+            Some(PlatformEvent::ImePreedit {
+                text: "ê".into(),
+                cursor: None,
+            })
+        );
+    }
+
+    #[test]
+    fn ime_empty_preedit_means_composition_cleared() {
+        assert_eq!(
+            map_ime(Ime::Preedit(String::new(), None)),
+            Some(PlatformEvent::ImePreedit {
+                text: String::new(),
+                cursor: None,
+            })
+        );
+    }
+
+    #[test]
+    fn ime_commit_is_left_to_text_dedup() {
+        assert_eq!(map_ime(Ime::Commit("ê".into())), None);
+    }
 
     #[test]
     fn physical_to_logical_divides_by_scale() {
@@ -209,12 +528,362 @@ mod tests {
     }
 
     #[test]
-    fn context_records_commands() {
-        let mut ctx = Context::default();
-        ctx.request_redraw();
-        ctx.clear(Color::BLACK);
-        ctx.exit();
-        assert!(ctx.redraw && ctx.exit);
-        assert_eq!(ctx.clear, Some(Color::BLACK));
+    fn commands_default_to_nothing() {
+        let commands = Commands::default();
+        assert!(!commands.redraw && !commands.exit);
+        assert!(commands.clear.is_none() && commands.list.is_none());
+    }
+
+    fn commands(f: impl FnOnce(&mut Commands)) -> Commands {
+        let mut commands = Commands::default();
+        f(&mut commands);
+        commands
+    }
+
+    #[test]
+    fn on_demand_requests_nothing_without_a_command() {
+        let mut state = LoopState::default();
+        let outcome = state.apply(&Commands::default(), true, false);
+        assert_eq!(
+            outcome,
+            Outcome {
+                request_redraw: false,
+                exit: false
+            }
+        );
+    }
+
+    #[test]
+    fn explicit_request_and_renderer_request_are_honoured() {
+        let mut state = LoopState::default();
+        assert!(
+            state
+                .apply(&commands(|c| c.redraw = true), true, false)
+                .request_redraw
+        );
+        assert!(state.apply(&Commands::default(), true, true).request_redraw);
+    }
+
+    #[test]
+    fn continuous_requests_only_when_visible_and_drawable() {
+        let mut state = LoopState::default();
+        let go = commands(|c| c.mode = Some(RedrawMode::Continuous));
+        assert!(state.apply(&go, true, false).request_redraw);
+        assert!(
+            !state
+                .apply(&Commands::default(), false, false)
+                .request_redraw
+        ); // size 0
+        assert!(!state.set_occluded(true));
+        assert!(
+            !state
+                .apply(&Commands::default(), true, false)
+                .request_redraw
+        ); // bị che
+        assert!(state.set_occluded(false)); // hiện lại → đá lại vòng vẽ
+        assert!(
+            state
+                .apply(&Commands::default(), true, false)
+                .request_redraw
+        );
+    }
+
+    #[test]
+    fn exit_wins_over_redraw() {
+        let mut state = LoopState::default();
+        let outcome = state.apply(
+            &commands(|c| {
+                c.exit = true;
+                c.redraw = true;
+                c.mode = Some(RedrawMode::Continuous);
+            }),
+            true,
+            true,
+        );
+        assert_eq!(
+            outcome,
+            Outcome {
+                request_redraw: false,
+                exit: true
+            }
+        );
+    }
+
+    // --- Đếm khung bằng vòng lặp mô phỏng, dùng đúng `LoopState` của vòng lặp thật. ---
+
+    use crate::input::{ButtonState, Key, NamedKey, PointerButton};
+
+    /// Chạy `script` rồi tiếp tục trả `RedrawRequested` chừng nào `LoopState` còn yêu cầu, tối đa
+    /// `max_frames` khung. Trả về số `RedrawRequested` đã phát. `None` nếu máy không có font.
+    fn count_frames(app: impl App, script: Vec<PlatformEvent>, max_frames: u32) -> Option<u32> {
+        count_frames_and_renders(app, script, max_frames).map(|(frames, _)| frames)
+    }
+
+    /// Như `count_frames` nhưng trả thêm số lần thực sự vẽ+present (`settle` cho phép vẽ).
+    fn count_frames_and_renders(
+        mut app: impl App,
+        script: Vec<PlatformEvent>,
+        max_frames: u32,
+    ) -> Option<(u32, u32)> {
+        let mut text = match TextSystem::new() {
+            Ok(text) => text,
+            Err(e) => {
+                // CI đặt MACON_REQUIRE_GPU để thiếu font là lỗi, không phải bỏ qua im lặng.
+                assert!(
+                    std::env::var_os("MACON_REQUIRE_GPU").is_none(),
+                    "MACON_REQUIRE_GPU set but no system fonts: {e}"
+                );
+                eprintln!("SKIPPED: {e}");
+                return None;
+            }
+        };
+        let mut state = LoopState::default();
+        let mut queue: std::collections::VecDeque<_> = script.into();
+        let (mut frames, mut renders, mut redraw_pending) = (0, 0, false);
+        loop {
+            let event = if redraw_pending && frames < max_frames {
+                redraw_pending = false;
+                PlatformEvent::RedrawRequested
+            } else if let Some(event) = queue.pop_front() {
+                event
+            } else {
+                break;
+            };
+            let is_redraw = event == PlatformEvent::RedrawRequested;
+            if is_redraw {
+                frames += 1;
+            }
+            let mut ctx = Context {
+                text: &mut text,
+                commands: Commands::default(),
+            };
+            app.event(event, &mut ctx);
+            let mut commands = ctx.commands;
+            if settle(is_redraw, &mut commands) {
+                renders += 1;
+            }
+            let outcome = state.apply(&commands, true, false);
+            redraw_pending |= outcome.request_redraw;
+            if outcome.exit {
+                break;
+            }
+        }
+        Some((frames, renders))
+    }
+
+    fn noisy_input(count: usize) -> Vec<PlatformEvent> {
+        (0..count)
+            .map(|i| match i % 5 {
+                0 => PlatformEvent::PointerMoved {
+                    position: Point::new(i as f32, 1.0),
+                },
+                1 => PlatformEvent::PointerButton {
+                    button: PointerButton::Primary,
+                    state: ButtonState::Pressed,
+                    position: Point::default(),
+                },
+                2 => PlatformEvent::Key {
+                    key: Key::Named(NamedKey::Tab),
+                    state: ButtonState::Pressed,
+                    repeat: false,
+                    modifiers: Modifiers::default(),
+                },
+                3 => PlatformEvent::TextInput("ữ".into()),
+                _ => PlatformEvent::FocusChanged(i % 2 == 0),
+            })
+            .collect()
+    }
+
+    /// Ứng dụng không bao giờ yêu cầu vẽ.
+    struct Idle;
+    impl App for Idle {
+        fn event(&mut self, _event: PlatformEvent, _ctx: &mut Context) {}
+    }
+
+    /// Yêu cầu vẽ đúng một lần cho mỗi sự kiện phím.
+    struct RedrawOnKey;
+    impl App for RedrawOnKey {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            if matches!(event, PlatformEvent::Key { .. }) {
+                ctx.request_redraw();
+            }
+        }
+    }
+
+    /// Bật vẽ liên tục ở sự kiện đầu tiên, tắt sau `stop_after` khung.
+    struct Animation {
+        frames: u32,
+        stop_after: u32,
+    }
+    impl App for Animation {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            match event {
+                PlatformEvent::RedrawRequested => {
+                    self.frames += 1;
+                    if self.frames == self.stop_after {
+                        ctx.set_redraw_mode(RedrawMode::OnDemand);
+                    }
+                }
+                _ => ctx.set_redraw_mode(RedrawMode::Continuous),
+            }
+        }
+    }
+
+    #[test]
+    fn idle_draws_zero_frames_for_any_amount_of_input() {
+        let frames = count_frames(Idle, noisy_input(1000), 1000);
+        assert!(matches!(frames, None | Some(0)), "{frames:?}");
+    }
+
+    #[test]
+    fn on_demand_draws_exactly_one_frame_per_request() {
+        // 1000 sự kiện, 200 trong đó là phím → đúng 200 khung.
+        let frames = count_frames(RedrawOnKey, noisy_input(1000), 1000);
+        assert!(matches!(frames, None | Some(200)), "{frames:?}");
+    }
+
+    #[test]
+    fn continuous_draws_every_frame_until_switched_off() {
+        let app = Animation {
+            frames: 0,
+            stop_after: 60,
+        };
+        let frames = count_frames(app, vec![PlatformEvent::FocusChanged(true)], 10_000);
+        assert!(matches!(frames, None | Some(60)), "{frames:?}");
+    }
+
+    #[test]
+    fn continuous_never_stops_by_itself() {
+        let app = Animation {
+            frames: 0,
+            stop_after: u32::MAX,
+        };
+        let frames = count_frames(app, vec![PlatformEvent::FocusChanged(true)], 500);
+        assert!(matches!(frames, None | Some(500)), "{frames:?}");
+    }
+
+    #[test]
+    fn dropped_frame_after_surface_loss_is_redrawn_in_on_demand_mode() {
+        use crate::render::recovery_after;
+        // OnDemand: không ai yêu cầu vẽ; chỉ có kết quả của renderer (mất bề mặt) mới đòi khung mới.
+        let mut state = LoopState::default();
+        let recovery = recovery_after(&wgpu::CurrentSurfaceTexture::Lost, 0);
+        let outcome = state.apply(&Commands::default(), true, recovery.redraw);
+        assert!(
+            outcome.request_redraw,
+            "khung bị bỏ vì mất bề mặt phải được vẽ lại, không để màn hình trống tới sự kiện sau"
+        );
+    }
+
+    /// Vẽ (clear + draw) ở MỌI sự kiện, kể cả chuột/phím.
+    struct DrawsOnEveryEvent;
+    impl App for DrawsOnEveryEvent {
+        fn event(&mut self, _event: PlatformEvent, ctx: &mut Context) {
+            ctx.clear(Color::BLACK);
+            ctx.draw(DisplayList::new());
+        }
+    }
+
+    #[test]
+    fn drawing_commands_are_only_rendered_during_redraw_requested() {
+        let mut cmds = Commands {
+            clear: Some(Color::WHITE),
+            ..Commands::default()
+        };
+        assert!(
+            !settle(false, &mut cmds),
+            "clear ngoài RedrawRequested không được present"
+        );
+        let mut cmds = Commands {
+            list: Some(DisplayList::new()),
+            ..Commands::default()
+        };
+        assert!(
+            !settle(false, &mut cmds),
+            "draw ngoài RedrawRequested không được present"
+        );
+        let mut cmds = Commands {
+            clear: Some(Color::WHITE),
+            ..Commands::default()
+        };
+        assert!(settle(true, &mut cmds), "trong RedrawRequested thì vẽ");
+    }
+
+    #[test]
+    fn drawing_outside_redraw_requested_is_not_swallowed_but_scheduled() {
+        let mut cmds = Commands {
+            list: Some(DisplayList::new()),
+            ..Commands::default()
+        };
+        settle(false, &mut cmds);
+        assert!(
+            cmds.redraw,
+            "ứng dụng muốn vẽ → hẹn một RedrawRequested để vẽ đúng chỗ"
+        );
+        // Không có lệnh vẽ thì không tự hẹn.
+        let mut cmds = Commands::default();
+        settle(false, &mut cmds);
+        assert!(!cmds.redraw);
+    }
+
+    #[test]
+    fn input_events_never_present_a_frame_by_themselves() {
+        let result = count_frames_and_renders(DrawsOnEveryEvent, noisy_input(100), 1000);
+        if let Some((frames, renders)) = result {
+            // Mỗi lần present phải ứng với một RedrawRequested thật.
+            assert_eq!(renders, frames, "frames={frames} renders={renders}");
+        }
+    }
+
+    /// Mô phỏng một bề mặt LUÔN lỗi với `failure`: số khung `RedrawRequested` được vẽ trước khi vòng
+    /// lặp tự dừng (tối đa 1000). Phản ánh đúng logic của `Renderer::render`.
+    fn frames_until_quiet(mode: RedrawMode, failure: &wgpu::CurrentSurfaceTexture) -> u32 {
+        use crate::render::recovery_after;
+        let mut state = LoopState::default();
+        let mut failed = 0;
+        let mut frames = 0;
+        let mut pending = state
+            .apply(
+                &Commands {
+                    mode: Some(mode),
+                    redraw: true,
+                    ..Commands::default()
+                },
+                true,
+                false,
+            )
+            .request_redraw;
+        while pending && frames < 1000 {
+            frames += 1;
+            let recovery = recovery_after(failure, failed);
+            failed += 1;
+            state.set_surface_stalled(failed >= crate::render::MAX_FRAME_RETRIES);
+            pending = state
+                .apply(&Commands::default(), true, recovery.redraw)
+                .request_redraw;
+        }
+        frames
+    }
+
+    #[test]
+    fn a_permanently_failing_surface_never_causes_an_endless_retry_loop() {
+        use crate::render::MAX_FRAME_RETRIES;
+        let failures = [
+            ("Lost", wgpu::CurrentSurfaceTexture::Lost),
+            ("Outdated", wgpu::CurrentSurfaceTexture::Outdated),
+            ("Timeout", wgpu::CurrentSurfaceTexture::Timeout),
+            ("Validation", wgpu::CurrentSurfaceTexture::Validation),
+            ("Occluded", wgpu::CurrentSurfaceTexture::Occluded),
+        ];
+        for mode in [RedrawMode::OnDemand, RedrawMode::Continuous] {
+            for (name, failure) in &failures {
+                let frames = frames_until_quiet(mode, failure);
+                assert!(
+                    frames <= MAX_FRAME_RETRIES + 1,
+                    "{mode:?}/{name}: {frames} khung liên tiếp trên bề mặt luôn lỗi (giới hạn {})",
+                    MAX_FRAME_RETRIES + 1
+                );
+            }
+        }
     }
 }

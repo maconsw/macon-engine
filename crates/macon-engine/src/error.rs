@@ -15,6 +15,14 @@ pub enum Error {
     NoAdapter(String),
     /// Không tạo được thiết bị GPU.
     Device(String),
+    /// Không nạp được font hệ thống.
+    Font(String),
+    /// Kích thước ảnh không hợp lệ (0 pixel).
+    InvalidSize(String),
+    /// Không ghi hoặc mã hoá được ảnh.
+    Image(String),
+    /// Vượt ngân sách tài nguyên (`ResourceBudget`) hoặc kích thước cấp phát tràn số.
+    Budget(String),
 }
 
 impl fmt::Display for Error {
@@ -25,6 +33,10 @@ impl fmt::Display for Error {
             Self::Surface(d) => ("surface", d),
             Self::NoAdapter(d) => ("no suitable GPU adapter", d),
             Self::Device(d) => ("GPU device", d),
+            Self::Font(d) => ("font", d),
+            Self::InvalidSize(d) => ("invalid size", d),
+            Self::Image(d) => ("image", d),
+            Self::Budget(d) => ("resource budget exceeded", d),
         };
         write!(f, "{what}: {detail}")
     }

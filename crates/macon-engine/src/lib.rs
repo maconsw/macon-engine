@@ -3,9 +3,18 @@
 //! Engine không biết gì về widget hay UI; `macon-ui` phụ thuộc vào crate này, không ngược lại.
 //! Mọi toạ độ ở đây là đơn vị logic (dp); đổi sang pixel vật lý chỉ ở ranh giới platform/renderer.
 
+pub mod display_list;
 pub mod error;
 pub mod geometry;
+mod gpu_timer;
+pub mod input;
+pub mod offscreen;
 pub mod platform;
 mod render;
+
+pub use render::{Diagnostics, ResourceBudget, ResourceStats};
+pub mod text;
+mod text_render;
+mod viewport;
 
 pub use error::Error;
