@@ -56,6 +56,36 @@ impl Rect {
     }
 }
 
+/// Màu RGBA, mỗi kênh trong [0, 1], không gian sRGB (renderer tự chuyển sang tuyến tính).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Color {
+    /// Đỏ.
+    pub r: f32,
+    /// Lục.
+    pub g: f32,
+    /// Lam.
+    pub b: f32,
+    /// Độ đục (1 = đục hoàn toàn).
+    pub a: f32,
+}
+
+impl Color {
+    /// Đen đục.
+    pub const BLACK: Self = Self::rgb(0.0, 0.0, 0.0);
+    /// Trắng đục.
+    pub const WHITE: Self = Self::rgb(1.0, 1.0, 1.0);
+
+    /// Tạo màu với alpha.
+    pub const fn new(r: f32, g: f32, b: f32, a: f32) -> Self {
+        Self { r, g, b, a }
+    }
+
+    /// Tạo màu đục (alpha = 1).
+    pub const fn rgb(r: f32, g: f32, b: f32) -> Self {
+        Self { r, g, b, a: 1.0 }
+    }
+}
+
 /// Đổi dp sang pixel vật lý. Gọi đúng một lần ở ranh giới platform/renderer.
 pub fn dp_to_physical(dp: f32, scale_factor: f32) -> f32 {
     dp * scale_factor
@@ -72,6 +102,11 @@ mod tests {
         assert!(r.contains(Point::new(29.9, 19.9)));
         assert!(!r.contains(Point::new(30.0, 15.0)));
         assert!(!r.contains(Point::new(9.9, 15.0)));
+    }
+
+    #[test]
+    fn rgb_is_opaque() {
+        assert_eq!(Color::rgb(0.1, 0.2, 0.3).a, 1.0);
     }
 
     #[test]
