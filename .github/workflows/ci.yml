@@ -58,6 +58,7 @@ jobs:
         limits
         lifecycle
         viewport_text
+        text_spans_render
         budget
         budget_total
         budget_peak
