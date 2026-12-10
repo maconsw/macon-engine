@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 cosmic-text = "0.19"
+unicode-script = "0.5"
 png = "0.18.1"
 pollster = "1.0.3"
 wgpu = "31.0.1"
