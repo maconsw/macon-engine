@@ -666,77 +666,74 @@ mod tests {
         assert_eq!(*n.lock().unwrap(), 500);
     }
 
-    /// DIAGNOSTIC (nhánh nháp, không merge): đo từng pha rồi cố ý panic để CI in số đo.
+    /// DIAGNOSTIC (nhánh nháp, không merge): lặp đúng hai kịch bản lỗi, đo từng pha, in ngoại lệ.
     #[test]
     fn zz_diag_headless_phases() {
         use std::fmt::Write as _;
-        let mut out = String::new();
-        let t = Instant::now();
-        let first = TextSystem::new().map(|s| s.stats().system_font_bytes);
-        writeln!(
-            out,
-            "first TextSystem::new {:?} -> {:?}",
-            t.elapsed(),
-            first.is_ok()
-        )
-        .unwrap();
-        for i in 0..5 {
-            let t = Instant::now();
-            let _ = TextSystem::new();
-            writeln!(out, "seq new #{i}: {:?}", t.elapsed()).unwrap();
+        struct Burst2;
+        impl App for Burst2 {
+            fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+                if matches!(event, PlatformEvent::Resized { .. }) {
+                    for _ in 0..500 {
+                        ctx.set_timer_after(Duration::from_millis(10)).unwrap();
+                    }
+                }
+            }
         }
-        let t = Instant::now();
-        let hs: Vec<_> = (0..16)
-            .map(|_| {
-                std::thread::spawn(|| {
-                    let s = Instant::now();
-                    let _ = TextSystem::new();
-                    s.elapsed()
+        // (kịch bản, spawn->start, new(), toàn bộ run, tổng từ spawn)
+        let mut rows: Vec<(&'static str, Duration, Duration, Duration, Duration)> = Vec::new();
+        let workers: Vec<_> = (0..6)
+            .map(|w| {
+                std::thread::spawn(move || {
+                    let mut rows = Vec::new();
+                    for it in 0..40 {
+                        let real = (it + w) % 2 == 0;
+                        let t0 = Instant::now();
+                        let h = std::thread::spawn(move || {
+                            let started = t0.elapsed();
+                            let n = Instant::now();
+                            let _ = TextSystem::new();
+                            let new_t = n.elapsed();
+                            let r = Instant::now();
+                            if real {
+                                let _ = run(
+                                    HeadlessConfig {
+                                        time: TimeMode::Real,
+                                        duration: Some(Duration::from_millis(100)),
+                                        max_events: u64::MAX,
+                                        ..HeadlessConfig::new(conformance::size())
+                                    },
+                                    AlwaysRedrawStop,
+                                    |_| {},
+                                );
+                            } else {
+                                let _ = run(virtual_config(Duration::from_secs(1)), Burst2, |_| {});
+                            }
+                            (started, new_t, r.elapsed())
+                        });
+                        let (s, n, r) = h.join().unwrap();
+                        rows.push((if real { "real" } else { "burst" }, s, n, r, t0.elapsed()));
+                    }
+                    rows
                 })
             })
             .collect();
-        let v: Vec<_> = hs.into_iter().map(|h| h.join().unwrap()).collect();
-        writeln!(
-            out,
-            "16 parallel new: total {:?} max {:?} min {:?}",
-            t.elapsed(),
-            v.iter().max().unwrap(),
-            v.iter().min().unwrap()
-        )
-        .unwrap();
-        for i in 0..3 {
-            let t = Instant::now();
-            let r = run(
-                virtual_config(Duration::from_secs(1)),
-                AlwaysRedrawStop,
-                |_| {},
-            );
+        for w in workers {
+            rows.extend(w.join().unwrap());
+        }
+        rows.sort_by_key(|r| std::cmp::Reverse(r.4));
+        let mut out = String::new();
+        writeln!(out, "runs {}", rows.len()).unwrap();
+        for r in rows.iter().take(6) {
             writeln!(
                 out,
-                "full run virtual #{i}: {:?} {:?}",
-                t.elapsed(),
-                r.is_ok()
+                "{} spawn->start {:?} new {:?} run {:?} total {:?}",
+                r.0, r.1, r.2, r.3, r.4
             )
             .unwrap();
         }
-        let t = Instant::now();
-        let r = run(
-            HeadlessConfig {
-                time: TimeMode::Real,
-                duration: Some(Duration::from_millis(100)),
-                max_events: u64::MAX,
-                ..HeadlessConfig::new(conformance::size())
-            },
-            AlwaysRedrawStop,
-            |_| {},
-        );
-        writeln!(
-            out,
-            "full run real 100ms: {:?} {:?}",
-            t.elapsed(),
-            r.is_ok()
-        )
-        .unwrap();
+        let burst_max = rows.iter().filter(|r| r.0 == "burst").map(|r| r.4).max();
+        writeln!(out, "burst max total {burst_max:?}").unwrap();
         panic!("DIAG\n{out}");
     }
 
