@@ -300,6 +300,9 @@ impl Default for ResourceBudget {
 pub struct Diagnostics {
     /// Glyph không vẽ được: atlas đầy / cache đầy / vượt ngân sách.
     pub glyphs_dropped: u64,
+    /// Primitive chữ bỏ nguyên khối vì cache glyph đã đầy giữa khung (không dàn chữ, nên không biết
+    /// số glyph); khung kế tiếp xoá cache và được báo vẽ lại.
+    pub texts_skipped: u64,
     /// Glyph MÀU (emoji màu, font bitmap) chưa được hỗ trợ nên không vẽ; tính mỗi lần xuất hiện.
     pub glyphs_unsupported: u64,
     /// Viewport bị bỏ: rỗng, quá lớn so với giới hạn texture, hoặc vượt ngân sách.
@@ -541,11 +544,15 @@ impl Gpu {
     /// Đặt lại bộ đếm chẩn đoán về `snapshot` (lấy từ `stats().diagnostics`): dùng khi một lần vẽ
     /// bị bỏ để vẽ lại, để cùng một glyph thiếu không bị đếm hai lần.
     pub(crate) fn restore_diagnostics(&mut self, snapshot: Diagnostics) {
-        self.text
-            .set_counters(snapshot.glyphs_dropped, snapshot.glyphs_unsupported);
+        self.text.set_counters(
+            snapshot.glyphs_dropped,
+            snapshot.glyphs_unsupported,
+            snapshot.texts_skipped,
+        );
         self.diagnostics = Diagnostics {
             glyphs_dropped: 0,
             glyphs_unsupported: 0,
+            texts_skipped: 0,
             ..snapshot
         };
     }
@@ -561,6 +568,7 @@ impl Gpu {
             diagnostics: Diagnostics {
                 glyphs_dropped: self.diagnostics.glyphs_dropped + self.text.glyphs_dropped(),
                 glyphs_unsupported: self.text.glyphs_unsupported(),
+                texts_skipped: self.text.texts_skipped(),
                 ..self.diagnostics
             },
             gpu_bytes_held: self.gpu_bytes_held(),

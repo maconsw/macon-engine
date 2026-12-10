@@ -93,6 +93,8 @@ pub(crate) struct TextRenderer {
     atlas_full: bool,
     /// Glyph không vẽ được từ khi tạo (atlas đầy hoặc cache đầy), để báo trong `Diagnostics`.
     glyphs_dropped: u64,
+    /// Primitive chữ bỏ qua nguyên khối vì cache glyph đã đầy (không dàn chữ).
+    texts_skipped: u64,
     /// Glyph màu gặp phải (chưa hỗ trợ), tính mỗi lần xuất hiện.
     glyphs_unsupported: u64,
     /// Khoá glyph màu đã biết (để khỏi rasterize lại); xoá cùng `slots`.
@@ -148,6 +150,7 @@ impl TextRenderer {
             slots: HashMap::new(),
             atlas_full: false,
             glyphs_dropped: 0,
+            texts_skipped: 0,
             glyphs_unsupported: 0,
             unsupported: std::collections::HashSet::new(),
         }
@@ -161,7 +164,12 @@ impl TextRenderer {
         self.glyphs_unsupported
     }
 
-    pub(crate) fn set_counters(&mut self, dropped: u64, unsupported: u64) {
+    pub(crate) fn texts_skipped(&self) -> u64 {
+        self.texts_skipped
+    }
+
+    pub(crate) fn set_counters(&mut self, dropped: u64, unsupported: u64, skipped: u64) {
+        self.texts_skipped = skipped;
         self.glyphs_dropped = dropped;
         self.glyphs_unsupported = unsupported;
     }
@@ -202,6 +210,13 @@ impl TextRenderer {
         viewport: (u32, u32),
         out: &mut Vec<u8>,
     ) -> u32 {
+        // Cache đã đầy trong khung này: mọi glyph mới đằng nào cũng bị bỏ, nên khỏi dàn chữ (đắt:
+        // ~0,16–0,34 ms/primitive ở release) mà đếm cả primitive là bị bỏ.
+        if self.slots.len() >= MAX_CACHE_ENTRIES {
+            self.atlas_full = true;
+            self.texts_skipped += 1;
+            return 0;
+        }
         let (x, y) = (text.origin.x * scale, text.origin.y * scale);
         if !x.is_finite() || !y.is_finite() {
             return 0;

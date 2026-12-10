@@ -9,6 +9,16 @@ use macon_engine::text::{TextStyle, TextSystem};
 
 const MIB: u64 = 1 << 20;
 
+/// Các test đo RAM tiến trình (và mọi test khác trong file) chạy lần lượt, để cấp phát của test khác
+/// không làm nhiễu số đo.
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Bỏ qua vì thiếu GPU/font; với `MACON_REQUIRE_GPU` (CI) thì là lỗi, tránh xanh giả.
 fn skip(reason: &str) {
     assert!(
@@ -44,6 +54,7 @@ fn budget(gpu_mib: u64, cpu_mib: u64) -> ResourceBudget {
 
 #[test]
 fn target_over_total_budget_is_a_clear_error() {
+    let _serial = serial();
     let Some(mut r) = renderer() else { return };
     r.set_budget(budget(16, 16));
     // 2000x2000x4 = 16 MB đích + 16 MB đọc về + 4 MiB atlas > 16 MiB GPU.
@@ -74,6 +85,7 @@ fn target_over_total_budget_is_a_clear_error() {
 
 #[test]
 fn cpu_budget_is_checked_separately_from_gpu() {
+    let _serial = serial();
     let Some(mut r) = renderer() else { return };
     r.set_budget(budget(1024, 1));
     let result = r.render(
@@ -92,6 +104,7 @@ fn cpu_budget_is_checked_separately_from_gpu() {
 
 #[test]
 fn instances_over_budget_are_counted_and_reported() {
+    let _serial = serial();
     let Some(mut r) = renderer() else { return };
     r.set_budget(budget(8, 8)); // chừa ~4 MiB sau atlas: 65 536 hình * 64 B = 4 MiB, ta đưa 200 000
     let mut list = DisplayList::new();
@@ -110,6 +123,7 @@ fn instances_over_budget_are_counted_and_reported() {
 
 #[test]
 fn viewport_texture_over_budget_is_reported() {
+    let _serial = serial();
     let Some(mut r) = renderer() else { return };
     r.set_budget(budget(5, 64)); // atlas 4 MiB + đích nhỏ; texture viewport 1000x1000x4 không vừa
     let mut list = DisplayList::new();
@@ -128,6 +142,7 @@ fn viewport_texture_over_budget_is_reported() {
 
 #[test]
 fn glyph_cache_is_capped_inside_a_single_frame_and_drops_are_reported() {
+    let _serial = serial();
     let Some(mut r) = renderer() else { return };
     let Ok(mut text) = TextSystem::new() else {
         skip("no fonts");
@@ -154,9 +169,15 @@ fn glyph_cache_is_capped_inside_a_single_frame_and_drops_are_reported() {
     eprintln!("6000 distinct glyphs in one frame: {result:?} {stats:?}");
     assert!(stats.glyph_cache_entries <= 4096, "{stats:?}");
     // 6000 glyph khác nhau, cache chứa 4096: đúng 1904 glyph không vẽ được (không đếm lần vẽ lại).
-    assert_eq!(stats.diagnostics.glyphs_dropped, 6_000 - 4_096, "{stats:?}");
+    // (Glyph bị bỏ riêng lẻ + primitive bị bỏ nguyên khối khi cache đã đầy) = đúng số vượt trần.
+    let diag = stats.diagnostics;
+    assert_eq!(
+        diag.glyphs_dropped + diag.texts_skipped,
+        6_000 - 4_096,
+        "{stats:?}"
+    );
     assert!(
-        stats.diagnostics.glyphs_dropped > 0,
+        stats.diagnostics.glyphs_dropped + stats.diagnostics.texts_skipped > 0,
         "glyph bị bỏ phải được đếm: {stats:?}"
     );
     assert!(result.is_err(), "không được báo thành công khi mất glyph");
@@ -164,6 +185,7 @@ fn glyph_cache_is_capped_inside_a_single_frame_and_drops_are_reported() {
 
 #[test]
 fn vietnamese_nfc_and_nfd_render_identically_and_lose_no_glyph() {
+    let _serial = serial();
     let Some(mut r) = renderer() else { return };
     let Ok(mut text) = TextSystem::new() else {
         skip("no fonts");
@@ -201,6 +223,7 @@ fn vietnamese_nfc_and_nfd_render_identically_and_lose_no_glyph() {
 
 #[test]
 fn many_frames_do_not_grow_resources() {
+    let _serial = serial();
     let Some(mut r) = renderer() else { return };
     let Ok(mut text) = TextSystem::new() else {
         skip("no fonts");
@@ -283,6 +306,7 @@ fn process_ram_mib() -> Option<u64> {
 
 #[test]
 fn shaping_many_distinct_strings_does_not_grow_memory_without_bound() {
+    let _serial = serial();
     let Ok(mut text) = TextSystem::new() else {
         skip("no fonts");
         return;
@@ -310,6 +334,7 @@ fn shaping_many_distinct_strings_does_not_grow_memory_without_bound() {
 
 #[test]
 fn color_glyphs_are_never_lost_silently() {
+    let _serial = serial();
     let Some(mut r) = renderer() else { return };
     let Ok(mut text) = TextSystem::new() else {
         skip("no fonts");

@@ -55,3 +55,20 @@ RAM tiến trình 251 MiB ở khung 1000 và 251 MiB ở khung 5000.
 - Chuẩn hoá lỗi: `Error` có thêm `Budget`; mọi đường lỗi kích thước/ngân sách/font trả `Error` rõ ràng.
 - Diagnostics: một struct đếm đơn giản (`Diagnostics`, trong `ResourceStats`). Chưa lộ ra `Context` (cửa sổ).
 - Rustdoc ghi giới hạn nested viewport và các primitive chưa hỗ trợ (module `display_list`).
+
+## Sau QA vòng 2 trên p1-core
+
+1. **`glyphs_dropped` đếm đôi.** QA: 3808 thay vì 1904. Nguyên nhân: đường offscreen vẽ lại sau overflow nên đếm cả lần vẽ
+   đầu (bị bỏ) lẫn lần vẽ lại. ĐỎ: `glyph_cache_is_capped...` `left: 3808 right: 1904`. Sửa: khôi phục bộ đếm về trước lần vẽ đầu
+   khi vẽ lại (`restore_diagnostics`). XANH. Đường cửa sổ: mỗi khung đã present được đếm riêng (khung thử lại cũng thiếu
+   glyph thật), không rollback.
+2. **Emoji màu mất im lặng.** ĐỎ: `color_glyphs_are_never_lost_silently` → `emoji: 0 pixel sáng, glyphs_dropped: 0`. Sửa:
+   `rasterize` trả `Raster::{Mask, Empty, Unsupported}`; glyph màu được đếm mỗi lần gặp trong
+   `Diagnostics.glyphs_unsupported` và ghi rõ ở rustdoc (`TextSystem`, `display_list`). XANH: `glyphs_unsupported: 3` cho 3
+   emoji; vẫn không vẽ emoji màu (không phải mục tiêu). Render vẫn `Ok` (một emoji không nên làm hỏng cả ảnh).
+3. **100.000 glyph khác nhau chậm.** Đo RELEASE (RTX 5060, `render` offscreen, mỗi primitive một cỡ chữ khác nhau):
+   trước: 2000 prim = 0,32 s (0,16 ms/prim); 8000 = 2,16 s; 20000 = 6,72 s (0,34 ms/prim, có vẽ lại) → ngoại suy 100k ≈ 34 s
+   (debug 490 s theo QA). Số đo chứng minh công việc phí: sau khi cache đầy (4096), mọi primitive vẫn bị dàn chữ để rồi bỏ.
+   Sửa: cache đầy → bỏ nguyên primitive chữ không dàn, đếm `Diagnostics.texts_skipped`. SAU (release): 8000 = 0,96 s, 20000 = 0,95 s,
+   100000 = 0,96 s (phẳng). Đổi hành vi: khi cache đầy, primitive chữ sau đó bị bỏ kể cả khi toàn glyph đã có trong cache (khung đó
+   vốn đã thiếu glyph và được vẽ lại ở khung sau). Tổng `glyphs_dropped + texts_skipped` = đúng số vượt trần (1904 trong test).
