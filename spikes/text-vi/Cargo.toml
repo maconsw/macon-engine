@@ -1,0 +1,13 @@
+[package]
+name = "text-vi-spike"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Spike độc lập, nằm ngoài workspace gốc.
+[workspace]
+
+[dependencies]
+cosmic-text = "0.19"
+unicode-normalization = "0.1"
