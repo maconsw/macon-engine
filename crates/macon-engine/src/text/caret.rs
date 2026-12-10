@@ -7,6 +7,7 @@
 //! Phạm vi E6a: văn bản một hướng trái→phải (Latin, tiếng Việt). Glyph có level RTL được xử lý theo
 //! cạnh đảo (best effort) nhưng BiDi hỗn hợp CHƯA được kiểm (E6b.1).
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
@@ -55,26 +56,61 @@ fn edges(glyph: &cosmic_text::LayoutGlyph) -> (f32, f32) {
     }
 }
 
-/// x (px) của offset `at` (tương đối đoạn) trên một dòng.
-fn x_at(run: &cosmic_text::LayoutRun<'_>, at: usize) -> f32 {
-    let glyphs = run.glyphs;
-    if let Some(g) = glyphs.iter().find(|g| g.start == at) {
-        return edges(g).0;
+/// Chỉ mục glyph của một dòng để tra x theo offset trong O(1) (trước đây quét mọi glyph cho từng
+/// ranh giới: O(n²) với một dòng dài). Giữ đúng ngữ nghĩa cũ: glyph đầu tiên (theo thứ tự hiển thị)
+/// có `start == at`, rồi glyph cuối cùng có `end == at`, rồi glyph đầu tiên chứa `at` ở giữa.
+struct RunIndex<'a> {
+    run: &'a cosmic_text::LayoutRun<'a>,
+    by_start: HashMap<usize, usize>,
+    by_end: HashMap<usize, usize>,
+    inside: HashMap<usize, usize>,
+}
+
+impl<'a> RunIndex<'a> {
+    /// `boundaries`: ranh giới grapheme tương đối đoạn, đã sắp tăng dần.
+    fn new(run: &'a cosmic_text::LayoutRun<'a>, boundaries: &[usize]) -> Self {
+        let mut by_start = HashMap::new();
+        let mut by_end = HashMap::new();
+        let mut inside = HashMap::new();
+        for (i, g) in run.glyphs.iter().enumerate() {
+            by_start.entry(g.start).or_insert(i);
+            by_end.insert(g.end, i); // ghi đè: glyph CUỐI cùng có `end` này
+            // Các ranh giới nằm giữa cụm: tổng công việc tỉ lệ với số grapheme trong cụm.
+            let from = boundaries.partition_point(|&b| b <= g.start);
+            for &b in boundaries[from..].iter().take_while(|&&b| b < g.end) {
+                inside.entry(b).or_insert(i);
+            }
+        }
+        Self {
+            run,
+            by_start,
+            by_end,
+            inside,
+        }
     }
-    if let Some(g) = glyphs.iter().rev().find(|g| g.end == at) {
-        return edges(g).1;
-    }
-    if let Some(g) = glyphs.iter().find(|g| g.start < at && at < g.end) {
-        // Giữa một cụm glyph (ligature, cụm nhiều grapheme): chia đều theo grapheme.
-        let (from, to) = edges(g);
-        let cluster = &run.text[g.start..g.end];
-        let total = cluster.graphemes(true).count().max(1);
-        let before = run.text[g.start..at].graphemes(true).count();
-        return from + (to - from) * before as f32 / total as f32;
-    }
-    match glyphs.first() {
-        Some(first) if at <= first.start => edges(first).0,
-        _ => glyphs.last().map_or(0.0, |last| edges(last).1),
+
+    /// x (px) của offset `at` (tương đối đoạn).
+    fn x_at(&self, at: usize) -> f32 {
+        let glyphs = self.run.glyphs;
+        if let Some(&i) = self.by_start.get(&at) {
+            return edges(&glyphs[i]).0;
+        }
+        if let Some(&i) = self.by_end.get(&at) {
+            return edges(&glyphs[i]).1;
+        }
+        if let Some(&i) = self.inside.get(&at) {
+            // Giữa một cụm glyph (ligature, cụm nhiều grapheme): chia đều theo grapheme.
+            let g = &glyphs[i];
+            let (from, to) = edges(g);
+            let cluster = &self.run.text[g.start..g.end];
+            let total = cluster.graphemes(true).count().max(1);
+            let before = self.run.text[g.start..at].graphemes(true).count();
+            return from + (to - from) * before as f32 / total as f32;
+        }
+        match glyphs.first() {
+            Some(first) if at <= first.start => edges(first).0,
+            _ => glyphs.last().map_or(0.0, |last| edges(last).1),
+        }
     }
 }
 
@@ -106,10 +142,17 @@ impl TextLayout {
             } else {
                 run.text.len()
             };
-            let stops = boundaries
+            // Chỉ các ranh giới nằm trong [line_start + lo, line_start + hi] (tìm nhị phân).
+            let first = boundaries.partition_point(|&b| b < line_start + lo);
+            let last = boundaries.partition_point(|&b| b <= line_start + hi);
+            let local: Vec<usize> = boundaries[first..last]
                 .iter()
-                .filter(|&&b| b >= line_start + lo && b <= line_start + hi)
-                .map(|&b| (b, x_at(run, b - line_start) / self.scale))
+                .map(|&b| b - line_start)
+                .collect();
+            let index = RunIndex::new(run, &local);
+            let stops = boundaries[first..last]
+                .iter()
+                .map(|&b| (b, index.x_at(b - line_start) / self.scale))
                 .collect();
             lines.push(LineStops {
                 top: run.line_top / self.scale,
