@@ -22,7 +22,8 @@ pub enum FontFamily {
 /// Kiểu chữ.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextStyle {
-    /// Cỡ chữ (dp).
+    /// Cỡ chữ (dp). Không hợp lệ (NaN, vô cực, ≤ 0) thì không vẽ chữ; lớn hơn `MAX_FONT_DP` bị kẹp
+    /// ở đó (cả `measure` lẫn vẽ).
     pub size: f32,
     /// Họ font.
     pub family: FontFamily,
@@ -94,20 +95,27 @@ impl TextSystem {
 
     /// Kích thước (dp) của `text` khi dàn theo `style`. Chữ rỗng cao đúng một dòng.
     pub fn measure(&mut self, text: &str, style: &TextStyle) -> Size {
-        let buffer = self.shape(text, style, 1.0);
+        let Some(buffer) = self.shape(text, style, 1.0) else {
+            return Size::new(0.0, 0.0);
+        };
         let mut width = 0.0_f32;
         let mut lines = 0_u32;
         for run in buffer.layout_runs() {
             width = width.max(run.line_w);
             lines += 1;
         }
-        Size::new(width, lines.max(1) as f32 * line_height(style.size))
+        Size::new(
+            width,
+            lines.max(1) as f32 * line_height(effective_size(style.size).unwrap_or(0.0)),
+        )
     }
 
     /// Dàn `text` ở cỡ vật lý `style.size * scale`; glyph có vị trí bút làm tròn pixel.
     pub(crate) fn layout(&mut self, text: &str, style: &TextStyle, scale: f32) -> Vec<PlacedGlyph> {
-        let buffer = self.shape(text, style, scale);
         let mut glyphs = Vec::new();
+        let Some(buffer) = self.shape(text, style, scale) else {
+            return glyphs;
+        };
         for run in buffer.layout_runs() {
             let baseline = run.line_y.round() as i32;
             for glyph in run.glyphs {
@@ -137,18 +145,37 @@ impl TextSystem {
         })
     }
 
-    fn shape(&mut self, text: &str, style: &TextStyle, scale: f32) -> Buffer {
-        let size = style.size * scale;
+    /// `None` nếu cỡ chữ không hợp lệ (NaN, vô cực, ≤ 0): không dàn, không vẽ gì. Cỡ quá lớn bị
+    /// kẹp ở `MAX_FONT_DP` (dp, trước khi nhân scale).
+    fn shape(&mut self, text: &str, style: &TextStyle, scale: f32) -> Option<Buffer> {
+        let size = effective_size(style.size)? * scale;
+        if !size.is_finite() {
+            return None;
+        }
         let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(size, line_height(size)));
-        buffer.set_size(style.max_width.map(|w| w * scale), None);
+        let max_width = style
+            .max_width
+            .map(|w| w * scale)
+            .filter(|w| w.is_finite() && *w >= 0.0);
+        buffer.set_size(max_width, None);
         let family = match style.family {
             FontFamily::SansSerif => Family::SansSerif,
             FontFamily::Monospace => Family::Monospace,
         };
         buffer.set_text(text, &Attrs::new().family(family), Shaping::Advanced, None);
         buffer.shape_until_scroll(&mut self.fonts, true);
-        buffer
+        Some(buffer)
     }
+}
+
+/// Cỡ chữ tối đa (dp). Kẹp theo dp TRƯỚC khi nhân scale để `measure` (scale 1) và vẽ (mọi scale)
+/// luôn khớp nhau; ở scale 8 glyph vẫn vừa trong atlas 2048 px.
+pub const MAX_FONT_DP: f32 = 256.0;
+
+/// Cỡ chữ (dp) thực sự dùng: `None` nếu không hợp lệ (NaN, vô cực, ≤ 0), ngược lại kẹp ở
+/// `MAX_FONT_DP`.
+fn effective_size(size: f32) -> Option<f32> {
+    (size.is_finite() && size > 0.0).then(|| size.min(MAX_FONT_DP))
 }
 
 fn line_height(size: f32) -> f32 {
@@ -249,4 +276,26 @@ mod tests {
     }
 
     const VIETNAMESE_LETTERS: &str = "aàáảãạăằắẳẵặâầấẩẫậbcdđeèéẻẽẹêềếểễệghiìíỉĩịklmnoòóỏõọôồốổỗộơờớởỡợpqrstuùúủũụưừứửữựvxyỳýỷỹỵAÀÁẢÃẠĂẰẮẲẴẶÂẦẤẨẪẬBCDĐEÈÉẺẼẸÊỀẾỂỄỆGHIÌÍỈĨỊKLMNOÒÓỎÕỌÔỒỐỔỖỘƠỜỚỞỠỢPQRSTUÙÚỦŨỤƯỪỨỬỮỰVXYỲÝỶỸỴ";
+
+    #[test]
+    fn oversized_font_is_clamped_consistently_in_dp() {
+        let Some(mut system) = system() else { return };
+        // measure (scale 1) và vẽ ở mọi scale phải theo cùng một cỡ đã kẹp, tính bằng dp.
+        let huge = system.measure("Hello", &TextStyle::new(600.0));
+        let cap = system.measure("Hello", &TextStyle::new(MAX_FONT_DP));
+        assert_eq!(huge, cap, "measure phải dùng cỡ đã kẹp");
+        let glyph_height = |system: &mut TextSystem, scale: f32| {
+            let placed = system.layout("W", &TextStyle::new(300.0), scale);
+            system.rasterize(placed[0].key).expect("W có ảnh").height as f32
+        };
+        let (one, two) = (
+            glyph_height(&mut system, 1.0),
+            glyph_height(&mut system, 2.0),
+        );
+        let ratio = two / one;
+        assert!(
+            (ratio - 2.0).abs() < 0.1,
+            "scale 2 phải gấp đôi scale 1, được {ratio}"
+        );
+    }
 }

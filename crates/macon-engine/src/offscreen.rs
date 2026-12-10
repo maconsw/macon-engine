@@ -5,20 +5,51 @@ use std::io::BufWriter;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError, mpsc};
 
-use crate::display_list::{DisplayList, Primitive};
+use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::{Color, Size};
-use crate::render::{Gpu, physical_size};
+use crate::render::{Gpu, checked_target_size};
 use crate::text::TextSystem;
 
 /// Định dạng đích: sRGB 8 bit, cùng đường chuyển tuyến tính→sRGB như bề mặt cửa sổ.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
-/// Tuần tự hoá việc tạo instance/adapter/device. Tạo nhiều device đồng thời từ nhiều luồng (17
+/// Tuần tự hoá MỌI thao tác GPU của `OffscreenRenderer`: tạo, `render` và huỷ. Ban đầu chỉ khoá lúc
+/// tạo; trên lavapipe (CI Linux) chạy song song vẫn SIGSEGV 4/10 lần nên khoá được mở rộng. Tuần tự
+/// hoá việc tạo instance/adapter/device. Tạo nhiều device đồng thời từ nhiều luồng (17
 /// luồng trên máy đo: RTX 5060 + WARP, Windows) làm một luồng quay 100% CPU hoặc treo, hiếm khi
 /// crash (xem `docs/research/gpu-concurrency.md`); nguyên nhân gốc chưa xác định (wgpu hay
 /// driver). Đây là cách tránh, không phải sửa nguyên nhân.
 static DEVICE_CREATION: Mutex<()> = Mutex::new(());
+
+fn lock_gpu() -> std::sync::MutexGuard<'static, ()> {
+    DEVICE_CREATION
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Giữ `Gpu` và đảm bảo nó bị huỷ khi đang giữ khoá toàn cục.
+struct Serialized(Option<Gpu>);
+
+impl std::ops::Deref for Serialized {
+    type Target = Gpu;
+    fn deref(&self) -> &Gpu {
+        self.0.as_ref().expect("gpu only taken in drop")
+    }
+}
+
+impl std::ops::DerefMut for Serialized {
+    fn deref_mut(&mut self) -> &mut Gpu {
+        self.0.as_mut().expect("gpu only taken in drop")
+    }
+}
+
+impl Drop for Serialized {
+    fn drop(&mut self) {
+        let _guard = lock_gpu();
+        drop(self.0.take());
+    }
+}
 
 /// Cấu hình vẽ offscreen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -80,16 +111,14 @@ impl Image {
 
 /// Vẽ ra texture riêng rồi đọc về CPU.
 pub struct OffscreenRenderer {
-    gpu: Gpu,
+    gpu: Serialized,
     adapter_name: String,
 }
 
 impl OffscreenRenderer {
     /// Tạo bộ vẽ. `Error::NoAdapter` nếu máy không có adapter phù hợp.
     pub fn new(config: OffscreenConfig) -> Result<Self, Error> {
-        let _creating = DEVICE_CREATION
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _creating = lock_gpu();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             force_fallback_adapter: config.prefer_software,
@@ -97,12 +126,39 @@ impl OffscreenRenderer {
         }))
         .map_err(|e| Error::NoAdapter(e.to_string()))?;
         let adapter_name = adapter.get_info().name;
-        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
-            .map_err(|e| Error::Device(e.to_string()))?;
+        // Timestamp query chỉ để benchmark; xin nếu adapter có, không có thì vẫn chạy.
+        let timestamps = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: timestamps,
+            ..Default::default()
+        }))
+        .map_err(|e| Error::Device(e.to_string()))?;
         Ok(Self {
-            gpu: Gpu::new(device, queue, FORMAT),
+            gpu: Serialized(Some(Gpu::new(device, queue, FORMAT))),
             adapter_name,
         })
+    }
+
+    /// Số liệu tài nguyên hiện tại (đo vòng đời cache/pool).
+    pub fn resource_stats(&self) -> crate::render::ResourceStats {
+        self.gpu.stats()
+    }
+
+    /// Bật/tắt đo thời gian GPU (chỉ cho benchmark; làm chậm khung vì chờ GPU từng lớp). Trả về
+    /// `false` nếu adapter không hỗ trợ timestamp query.
+    pub fn set_gpu_timing(&mut self, enabled: bool) -> bool {
+        match &mut self.gpu.timer {
+            Some(timer) => {
+                timer.enabled = enabled;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Tổng thời gian GPU (ns) của các lớp vẽ từ lần gọi trước; `None` nếu không hỗ trợ.
+    pub fn take_gpu_time_ns(&mut self) -> Option<f64> {
+        self.gpu.timer.as_mut().map(|t| t.take_total_ns())
     }
 
     /// Tên adapter đang dùng (để ghi vào log đo).
@@ -120,14 +176,21 @@ impl OffscreenRenderer {
         clear: Color,
         mut text: Option<&mut TextSystem>,
     ) -> Result<Image, Error> {
-        if text.is_none() && list.iter().any(|p| matches!(p, Primitive::Text(_))) {
+        let _gpu = lock_gpu();
+        if text.is_none() && list.has_text() {
             return Err(Error::Font(
                 "display list has text but no TextSystem was given".into(),
             ));
         }
-        let (width, height) = physical_size(size, scale_factor);
-        if width == 0 || height == 0 {
-            return Err(Error::InvalidSize(format!("{width}x{height} pixels")));
+        let limits = self.gpu.device.limits();
+        let (width, height) =
+            checked_target_size(size, scale_factor, limits.max_texture_dimension_2d)
+                .map_err(Error::InvalidSize)?;
+        let readback_bytes = u64::from(padded_bytes_per_row(width)) * u64::from(height);
+        if readback_bytes > limits.max_buffer_size {
+            return Err(Error::InvalidSize(format!(
+                "{width}x{height} pixels needs a {readback_bytes}-byte readback buffer, over the GPU limit"
+            )));
         }
         let device = &self.gpu.device;
         let texture = device.create_texture(&wgpu::TextureDescriptor {

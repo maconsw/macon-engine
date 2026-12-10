@@ -151,6 +151,18 @@ struct Commands {
     mode: Option<RedrawMode>,
 }
 
+/// Quyết định có vẽ khung theo lệnh của ứng dụng không, và chuẩn hoá lệnh. Trả về `true` nếu phải
+/// vẽ khung này.
+fn settle(is_redraw_event: bool, commands: &mut Commands) -> bool {
+    let wants_draw = commands.clear.is_some() || commands.list.is_some();
+    if wants_draw && !is_redraw_event {
+        // Lệnh vẽ ngoài RedrawRequested: không present ở đây; hẹn một khung để vẽ đúng chỗ.
+        commands.redraw = true;
+        return false;
+    }
+    wants_draw
+}
+
 /// Công cụ ứng dụng dùng trong `App::event`. Các lệnh có hiệu lực sau khi `event` trả về.
 pub struct Context<'a> {
     text: &'a mut TextSystem,
@@ -173,13 +185,15 @@ impl Context<'_> {
         self.commands.exit = true;
     }
 
-    /// Đặt display list cho khung hiện tại (vẽ trên màu xoá, mặc định đen); chỉ có tác dụng trong
+    /// Đặt display list cho khung hiện tại (vẽ trên màu xoá, mặc định đen). Hợp đồng: chỉ được
+    /// present trong `RedrawRequested`, vào cuối xử lý sự kiện đó; gọi lần cuối thắng; nếu không gọi
+    /// `draw`/`clear` thì giữ khung trước. Gọi ở sự kiện khác không present mà tự hẹn một
     /// `RedrawRequested`.
     pub fn draw(&mut self, list: DisplayList) {
         self.commands.list = Some(list);
     }
 
-    /// Xoá khung hiện tại bằng `color` rồi present; chỉ có tác dụng khi gọi trong `RedrawRequested`.
+    /// Xoá khung hiện tại bằng `color` rồi present; cùng hợp đồng với [`Context::draw`].
     pub fn clear(&mut self, color: Color) {
         self.commands.clear = Some(color);
     }
@@ -261,12 +275,14 @@ impl<A: App> Runner<A> {
     }
 
     fn dispatch(&mut self, event_loop: &ActiveEventLoop, event: PlatformEvent) {
+        let is_redraw_event = event == PlatformEvent::RedrawRequested;
         let mut ctx = Context {
             text: &mut self.text,
             commands: Commands::default(),
         };
         self.app.event(event, &mut ctx);
-        let commands = ctx.commands;
+        let mut commands = ctx.commands;
+        let render = settle(is_redraw_event, &mut commands);
         let Some(gfx) = self.state.as_mut() else {
             return;
         };
@@ -275,7 +291,7 @@ impl<A: App> Runner<A> {
         }
         let physical = gfx.window.inner_size();
         let mut needs_redraw = false;
-        if commands.clear.is_some() || commands.list.is_some() {
+        if render {
             needs_redraw = gfx.renderer.render(
                 commands.clear.unwrap_or(Color::BLACK),
                 &commands.list.unwrap_or_default(),
@@ -518,7 +534,16 @@ mod tests {
 
     /// Chạy `script` rồi tiếp tục trả `RedrawRequested` chừng nào `LoopState` còn yêu cầu, tối đa
     /// `max_frames` khung. Trả về số `RedrawRequested` đã phát. `None` nếu máy không có font.
-    fn count_frames(mut app: impl App, script: Vec<PlatformEvent>, max_frames: u32) -> Option<u32> {
+    fn count_frames(app: impl App, script: Vec<PlatformEvent>, max_frames: u32) -> Option<u32> {
+        count_frames_and_renders(app, script, max_frames).map(|(frames, _)| frames)
+    }
+
+    /// Như `count_frames` nhưng trả thêm số lần thực sự vẽ+present (`settle` cho phép vẽ).
+    fn count_frames_and_renders(
+        mut app: impl App,
+        script: Vec<PlatformEvent>,
+        max_frames: u32,
+    ) -> Option<(u32, u32)> {
         let mut text = match TextSystem::new() {
             Ok(text) => text,
             Err(e) => {
@@ -533,7 +558,7 @@ mod tests {
         };
         let mut state = LoopState::default();
         let mut queue: std::collections::VecDeque<_> = script.into();
-        let (mut frames, mut redraw_pending) = (0, false);
+        let (mut frames, mut renders, mut redraw_pending) = (0, 0, false);
         loop {
             let event = if redraw_pending && frames < max_frames {
                 redraw_pending = false;
@@ -543,7 +568,8 @@ mod tests {
             } else {
                 break;
             };
-            if event == PlatformEvent::RedrawRequested {
+            let is_redraw = event == PlatformEvent::RedrawRequested;
+            if is_redraw {
                 frames += 1;
             }
             let mut ctx = Context {
@@ -551,13 +577,17 @@ mod tests {
                 commands: Commands::default(),
             };
             app.event(event, &mut ctx);
-            let outcome = state.apply(&ctx.commands, true, false);
+            let mut commands = ctx.commands;
+            if settle(is_redraw, &mut commands) {
+                renders += 1;
+            }
+            let outcome = state.apply(&commands, true, false);
             redraw_pending |= outcome.request_redraw;
             if outcome.exit {
                 break;
             }
         }
-        Some(frames)
+        Some((frames, renders))
     }
 
     fn noisy_input(count: usize) -> Vec<PlatformEvent> {
@@ -649,5 +679,78 @@ mod tests {
         };
         let frames = count_frames(app, vec![PlatformEvent::FocusChanged(true)], 500);
         assert!(matches!(frames, None | Some(500)), "{frames:?}");
+    }
+
+    #[test]
+    fn dropped_frame_after_surface_loss_is_redrawn_in_on_demand_mode() {
+        use crate::render::recovery_after;
+        // OnDemand: không ai yêu cầu vẽ; chỉ có kết quả của renderer (mất bề mặt) mới đòi khung mới.
+        let mut state = LoopState::default();
+        let recovery = recovery_after(&wgpu::CurrentSurfaceTexture::Lost, 0);
+        let outcome = state.apply(&Commands::default(), true, recovery.redraw);
+        assert!(
+            outcome.request_redraw,
+            "khung bị bỏ vì mất bề mặt phải được vẽ lại, không để màn hình trống tới sự kiện sau"
+        );
+    }
+
+    /// Vẽ (clear + draw) ở MỌI sự kiện, kể cả chuột/phím.
+    struct DrawsOnEveryEvent;
+    impl App for DrawsOnEveryEvent {
+        fn event(&mut self, _event: PlatformEvent, ctx: &mut Context) {
+            ctx.clear(Color::BLACK);
+            ctx.draw(DisplayList::new());
+        }
+    }
+
+    #[test]
+    fn drawing_commands_are_only_rendered_during_redraw_requested() {
+        let mut cmds = Commands {
+            clear: Some(Color::WHITE),
+            ..Commands::default()
+        };
+        assert!(
+            !settle(false, &mut cmds),
+            "clear ngoài RedrawRequested không được present"
+        );
+        let mut cmds = Commands {
+            list: Some(DisplayList::new()),
+            ..Commands::default()
+        };
+        assert!(
+            !settle(false, &mut cmds),
+            "draw ngoài RedrawRequested không được present"
+        );
+        let mut cmds = Commands {
+            clear: Some(Color::WHITE),
+            ..Commands::default()
+        };
+        assert!(settle(true, &mut cmds), "trong RedrawRequested thì vẽ");
+    }
+
+    #[test]
+    fn drawing_outside_redraw_requested_is_not_swallowed_but_scheduled() {
+        let mut cmds = Commands {
+            list: Some(DisplayList::new()),
+            ..Commands::default()
+        };
+        settle(false, &mut cmds);
+        assert!(
+            cmds.redraw,
+            "ứng dụng muốn vẽ → hẹn một RedrawRequested để vẽ đúng chỗ"
+        );
+        // Không có lệnh vẽ thì không tự hẹn.
+        let mut cmds = Commands::default();
+        settle(false, &mut cmds);
+        assert!(!cmds.redraw);
+    }
+
+    #[test]
+    fn input_events_never_present_a_frame_by_themselves() {
+        let result = count_frames_and_renders(DrawsOnEveryEvent, noisy_input(100), 1000);
+        if let Some((frames, renders)) = result {
+            // Mỗi lần present phải ứng với một RedrawRequested thật.
+            assert_eq!(renders, frames, "frames={frames} renders={renders}");
+        }
     }
 }

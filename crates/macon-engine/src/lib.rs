@@ -6,10 +6,13 @@
 pub mod display_list;
 pub mod error;
 pub mod geometry;
+mod gpu_timer;
 pub mod input;
 pub mod offscreen;
 pub mod platform;
 mod render;
+
+pub use render::ResourceStats;
 pub mod text;
 mod text_render;
 mod viewport;

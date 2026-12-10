@@ -256,6 +256,23 @@ fn main() -> Result<(), macon_engine::Error> {
                 ),
                 &stats,
             );
+            if renderer.set_gpu_timing(true) {
+                let _ = renderer.take_gpu_time_ns();
+                for _ in 0..60 {
+                    renderer
+                        .render(&list, SCENE_SIZE, scale, BACKGROUND, Some(&mut text))
+                        .expect("render");
+                }
+                let ns = renderer.take_gpu_time_ns().unwrap_or(0.0);
+                println!(
+                    "    thời gian GPU (timestamp), {:>3.0}%: {:.3} ms/khung trung bình",
+                    scale * 100.0,
+                    ns / 60.0 / 1.0e6
+                );
+                renderer.set_gpu_timing(false);
+            } else {
+                println!("    thời gian GPU: adapter không hỗ trợ timestamp query");
+            }
         }
         if let Some((cpu, frames)) = cpu_percent(Duration::from_secs(3), || {
             renderer

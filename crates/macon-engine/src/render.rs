@@ -119,6 +119,32 @@ pub(crate) fn physical_size(size: crate::geometry::Size, scale_factor: f32) -> (
     (to_pixels(size.width), to_pixels(size.height))
 }
 
+/// Kích thước pixel của một đích vẽ ngoài màn hình, hoặc lỗi nếu `size`/`scale_factor` không hữu
+/// hạn, không dương, hoặc vượt `max_dimension` (giới hạn texture của GPU).
+pub(crate) fn checked_target_size(
+    size: crate::geometry::Size,
+    scale_factor: f32,
+    max_dimension: u32,
+) -> Result<(u32, u32), String> {
+    let finite = size.width.is_finite() && size.height.is_finite() && scale_factor.is_finite();
+    if !finite || scale_factor <= 0.0 {
+        return Err(format!(
+            "size {}x{} dp at scale {scale_factor} is not valid",
+            size.width, size.height
+        ));
+    }
+    let (width, height) = physical_size(size, scale_factor);
+    if width == 0 || height == 0 {
+        return Err(format!("{width}x{height} pixels"));
+    }
+    if width > max_dimension || height > max_dimension {
+        return Err(format!(
+            "{width}x{height} pixels exceeds the GPU texture limit of {max_dimension}"
+        ));
+    }
+    Ok((width, height))
+}
+
 /// Vị trí (pixel vật lý, làm tròn) và kích thước texture của một viewport; `None` nếu viewport
 /// rỗng hoặc lớn hơn giới hạn texture của GPU (khi đó bỏ qua, không vẽ).
 fn viewport_placement(
@@ -152,10 +178,13 @@ fn clear_value(color: Color) -> wgpu::Color {
 enum FrameStatus {
     /// Có khung để vẽ.
     Ready,
-    /// Bề mặt mất hoặc lỗi thời: cấu hình lại, bỏ khung này.
+    /// Bề mặt mất hoặc lỗi thời: cấu hình lại rồi vẽ lại.
     Reconfigure,
-    /// Bị che, hết thời gian hoặc lỗi validation: bỏ khung này, khung sau thử lại.
-    Skip,
+    /// Hết thời gian chờ khung: thử lại.
+    Retry,
+    /// Bị che hoặc lỗi validation: bỏ khung này, không thử lại (tránh vòng lặp quay; cửa sổ hiện lại
+    /// sẽ phát sự kiện vẽ).
+    Drop,
 }
 
 fn frame_status(result: &wgpu::CurrentSurfaceTexture) -> FrameStatus {
@@ -166,7 +195,43 @@ fn frame_status(result: &wgpu::CurrentSurfaceTexture) -> FrameStatus {
         wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
             FrameStatus::Reconfigure
         }
-        _ => FrameStatus::Skip,
+        wgpu::CurrentSurfaceTexture::Timeout => FrameStatus::Retry,
+        _ => FrameStatus::Drop,
+    }
+}
+
+/// Số lần vẽ lại liên tiếp tối đa sau khi mất khung (tránh vòng lặp vô tận khi bề mặt hỏng hẳn).
+pub(crate) const MAX_FRAME_RETRIES: u32 = 3;
+
+/// Việc phải làm sau khi lấy texture của bề mặt thất bại.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Recovery {
+    /// Cấu hình lại bề mặt.
+    pub(crate) reconfigure: bool,
+    /// Vẽ lại khung này (nếu không, chế độ theo sự kiện sẽ để màn hình trống tới sự kiện sau).
+    pub(crate) redraw: bool,
+}
+
+/// Phản ứng với kết quả `get_current_texture` không có khung; `failures_before` là số lần thất bại
+/// liên tiếp trước lần này.
+pub(crate) fn recovery_after(
+    result: &wgpu::CurrentSurfaceTexture,
+    failures_before: u32,
+) -> Recovery {
+    let may_retry = failures_before < MAX_FRAME_RETRIES;
+    match frame_status(result) {
+        FrameStatus::Reconfigure => Recovery {
+            reconfigure: true,
+            redraw: may_retry,
+        },
+        FrameStatus::Retry => Recovery {
+            reconfigure: false,
+            redraw: may_retry,
+        },
+        FrameStatus::Ready | FrameStatus::Drop => Recovery {
+            reconfigure: false,
+            redraw: false,
+        },
     }
 }
 
@@ -194,6 +259,23 @@ pub(crate) struct Gpu {
     rect_pipeline: wgpu::RenderPipeline,
     text: TextRenderer,
     viewports: ViewportPool,
+    /// Số buffer instance đã tạo từ đầu (mỗi khung/lớp tạo mới; đo chi phí cấp phát).
+    buffers_created: std::sync::atomic::AtomicU64,
+    /// Đo thời gian GPU (chỉ benchmark); `None` nếu device không hỗ trợ.
+    pub(crate) timer: Option<crate::gpu_timer::GpuTimer>,
+}
+
+/// Số liệu tài nguyên GPU/cache đang giữ và đã cấp phát; để đo vòng đời, không phải API vẽ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResourceStats {
+    /// Số mục trong cache glyph (kể cả glyph rỗng như khoảng trắng).
+    pub glyph_cache_entries: usize,
+    /// Số texture viewport đang giữ trong pool.
+    pub viewport_textures: usize,
+    /// Tổng số texture viewport đã tạo từ đầu.
+    pub viewport_textures_created: u64,
+    /// Tổng số buffer instance đã tạo từ đầu.
+    pub buffers_created: u64,
 }
 
 pub(crate) struct Renderer {
@@ -203,6 +285,8 @@ pub(crate) struct Renderer {
     configured: Option<(u32, u32)>,
     /// Khung trước đã vẽ lại vì atlas đầy mà vẫn đầy: cảnh quá lớn, ngừng thử lại.
     last_frame_overflowed: bool,
+    /// Số lần liên tiếp không lấy được khung (để giới hạn vẽ lại).
+    failed_frames: u32,
     gpu: Gpu,
 }
 
@@ -298,6 +382,7 @@ impl Renderer {
             config,
             configured: None,
             last_frame_overflowed: false,
+            failed_frames: 0,
             gpu: Gpu::new(device, queue, format),
         };
         renderer.resize(size.width, size.height);
@@ -337,12 +422,15 @@ impl Renderer {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             other => {
-                if frame_status(&other) == FrameStatus::Reconfigure {
+                let recovery = recovery_after(&other, self.failed_frames);
+                if recovery.reconfigure {
                     self.surface.configure(&self.gpu.device, &self.config);
                 }
-                return false;
+                self.failed_frames += 1;
+                return recovery.redraw;
             }
         };
+        self.failed_frames = 0;
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -365,12 +453,26 @@ impl Gpu {
         let rect_pipeline = create_rect_pipeline(&device, format);
         let text = TextRenderer::new(&device, format);
         let viewports = ViewportPool::new(&device, format);
+        let timer = crate::gpu_timer::GpuTimer::new(&device, &queue);
         Self {
             device,
             queue,
             rect_pipeline,
             text,
             viewports,
+            buffers_created: std::sync::atomic::AtomicU64::new(0),
+            timer,
+        }
+    }
+
+    pub(crate) fn stats(&self) -> ResourceStats {
+        ResourceStats {
+            glyph_cache_entries: self.text.cache_entries(),
+            viewport_textures: self.viewports.len(),
+            viewport_textures_created: self.viewports.created(),
+            buffers_created: self
+                .buffers_created
+                .load(std::sync::atomic::Ordering::Relaxed),
         }
     }
 
@@ -478,9 +580,9 @@ impl Gpu {
                 }
             }
         }
-        let rect_buffer = self.instance_buffer("rect instances", &rect_bytes);
-        let glyph_buffer = self.instance_buffer("glyph instances", &glyph_bytes);
-        let blit_buffer = self.instance_buffer("viewport instances", &blit_bytes);
+        let rect_buffer = self.instance_buffers("rect instances", &rect_bytes);
+        let glyph_buffer = self.instance_buffers("glyph instances", &glyph_bytes);
+        let blit_buffer = self.instance_buffers("viewport instances", &blit_bytes);
 
         let mut encoder = self
             .device
@@ -497,6 +599,7 @@ impl Gpu {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                timestamp_writes: self.timer.as_ref().and_then(|t| t.pass_writes()),
                 ..Default::default()
             });
             let mut next_viewport = 0;
@@ -506,46 +609,106 @@ impl Gpu {
                     (BatchKind::Viewport, _, _) => {
                         let slot = viewport_slots[next_viewport];
                         next_viewport += 1;
-                        if let Some(buffer) = &blit_buffer {
+                        if let Some(buffers) = &blit_buffer {
                             pass.set_pipeline(&self.viewports.pipeline);
                             pass.set_bind_group(0, self.viewports.bind_group(slot), &[]);
-                            pass.set_vertex_buffer(0, buffer.slice(..));
-                            pass.draw(0..6, range);
+                            buffers.draw(&mut pass, range);
                         }
                     }
-                    (BatchKind::Rect, Some(buffer), _) => {
+                    (BatchKind::Rect, Some(buffers), _) => {
                         pass.set_pipeline(&self.rect_pipeline);
-                        pass.set_vertex_buffer(0, buffer.slice(..));
-                        pass.draw(0..6, range);
+                        buffers.draw(&mut pass, range);
                     }
-                    (BatchKind::Glyph, _, Some(buffer)) => {
+                    (BatchKind::Glyph, _, Some(buffers)) => {
                         pass.set_pipeline(&self.text.pipeline);
                         pass.set_bind_group(0, &self.text.bind_group, &[]);
-                        pass.set_vertex_buffer(0, buffer.slice(..));
-                        pass.draw(0..6, range);
+                        buffers.draw(&mut pass, range);
                     }
                     _ => {}
                 }
             }
         }
+        if let Some(timer) = &self.timer {
+            timer.resolve(&mut encoder);
+        }
         self.queue.submit([encoder.finish()]);
+        if let Some(timer) = &mut self.timer {
+            timer.collect(&self.device);
+        }
     }
 
-    fn instance_buffer(&self, label: &str, bytes: &[u8]) -> Option<wgpu::Buffer> {
-        (!bytes.is_empty()).then(|| {
-            self.device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some(label),
-                    contents: bytes,
-                    usage: wgpu::BufferUsages::VERTEX,
-                })
-        })
+    /// Instance chia thành nhiều buffer, mỗi buffer không vượt `max_buffer_size` của device.
+    fn instance_buffers(&self, label: &str, bytes: &[u8]) -> Option<InstanceBuffers> {
+        if bytes.is_empty() {
+            return None;
+        }
+        let per_chunk = instances_per_chunk(self.device.limits().max_buffer_size);
+        let chunks = bytes
+            .chunks(per_chunk as usize * BYTES_PER_QUAD)
+            .map(|chunk| {
+                self.buffers_created
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                self.device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some(label),
+                        contents: chunk,
+                        usage: wgpu::BufferUsages::VERTEX,
+                    })
+            })
+            .collect();
+        Some(InstanceBuffers { chunks, per_chunk })
+    }
+}
+
+/// Số instance tối đa trong một buffer cho giới hạn `max_buffer_size` (byte) của device.
+fn instances_per_chunk(max_buffer_size: u64) -> u32 {
+    u32::try_from(max_buffer_size / BYTES_PER_QUAD as u64)
+        .unwrap_or(u32::MAX)
+        .max(1)
+}
+
+/// Cắt `range` instance thành các đoạn `(chỉ số buffer, đoạn trong buffer đó)`.
+fn split_range(range: std::ops::Range<u32>, per_chunk: u32) -> Vec<(usize, std::ops::Range<u32>)> {
+    let mut parts = Vec::new();
+    let mut start = range.start;
+    while start < range.end {
+        let chunk = start / per_chunk;
+        let end = range.end.min((chunk + 1) * per_chunk);
+        parts.push((
+            chunk as usize,
+            start - chunk * per_chunk..end - chunk * per_chunk,
+        ));
+        start = end;
+    }
+    parts
+}
+
+struct InstanceBuffers {
+    chunks: Vec<wgpu::Buffer>,
+    per_chunk: u32,
+}
+
+impl InstanceBuffers {
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, range: std::ops::Range<u32>) {
+        for (chunk, sub) in split_range(range, self.per_chunk) {
+            pass.set_vertex_buffer(0, self.chunks[chunk].slice(..));
+            pass.draw(0..6, sub);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_range_follows_chunk_boundaries() {
+        assert_eq!(split_range(0..5, 10), vec![(0, 0..5)]);
+        assert_eq!(split_range(8..13, 10), vec![(0, 8..10), (1, 0..3)]);
+        assert_eq!(split_range(10..20, 10), vec![(1, 0..10)]);
+        assert_eq!(split_range(5..5, 10), vec![]);
+        assert_eq!(instances_per_chunk(256 << 20), 4_194_304);
+    }
 
     #[test]
     fn rect_instance_converts_dp_to_physical_once() {
@@ -700,14 +863,45 @@ mod tests {
     }
 
     #[test]
-    fn occluded_and_timeout_skip() {
+    fn lost_and_outdated_request_a_redraw_after_reconfigure() {
+        use wgpu::CurrentSurfaceTexture as T;
+        for result in [T::Lost, T::Outdated] {
+            let recovery = recovery_after(&result, 0);
+            assert!(recovery.reconfigure, "{result:?} must reconfigure");
+            assert!(
+                recovery.redraw,
+                "{result:?} must redraw the frame that was dropped"
+            );
+        }
+    }
+
+    #[test]
+    fn timeout_retries_but_occluded_and_validation_do_not_spin() {
+        use wgpu::CurrentSurfaceTexture as T;
+        assert!(recovery_after(&T::Timeout, 0).redraw);
+        assert!(!recovery_after(&T::Occluded, 0).redraw);
+        assert!(!recovery_after(&T::Validation, 0).redraw);
+        assert!(!recovery_after(&T::Occluded, 0).reconfigure);
+    }
+
+    #[test]
+    fn recovery_gives_up_after_consecutive_failures() {
+        use wgpu::CurrentSurfaceTexture as T;
+        assert!(recovery_after(&T::Lost, MAX_FRAME_RETRIES - 1).redraw);
+        assert!(!recovery_after(&T::Lost, MAX_FRAME_RETRIES).redraw);
+        // Vẫn cấu hình lại để lần sau (do sự kiện khác) có thể thành công.
+        assert!(recovery_after(&T::Lost, MAX_FRAME_RETRIES).reconfigure);
+    }
+
+    #[test]
+    fn occluded_is_dropped_and_timeout_is_retried() {
         assert_eq!(
             frame_status(&wgpu::CurrentSurfaceTexture::Occluded),
-            FrameStatus::Skip
+            FrameStatus::Drop
         );
         assert_eq!(
             frame_status(&wgpu::CurrentSurfaceTexture::Timeout),
-            FrameStatus::Skip
+            FrameStatus::Retry
         );
     }
 
