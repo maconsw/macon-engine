@@ -643,15 +643,18 @@ fn check_nfd_matches_nfc_golden(name: &str, scale: f32) {
 
 #[test]
 fn nfd_text_matches_nfc_golden_at_1x() {
+    let _watchdog = common::watchdog!();
     check_nfd_matches_nfc_golden("text_1x.png", 1.0);
 }
 
 #[test]
 fn nfd_text_matches_nfc_golden_at_1_5x() {
+    let _watchdog = common::watchdog!();
     check_nfd_matches_nfc_golden("text_1_5x.png", 1.5);
 }
 
 #[test]
 fn nfd_text_matches_nfc_golden_at_2x() {
+    let _watchdog = common::watchdog!();
     check_nfd_matches_nfc_golden("text_2x.png", 2.0);
 }

@@ -2,8 +2,11 @@
 
 use std::process::Command;
 
+mod common;
+
 #[test]
 fn test_fonts_and_goldens_are_not_packaged() {
+    let _watchdog = common::watchdog!();
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let output = Command::new(cargo)
         .args([
