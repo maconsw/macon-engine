@@ -115,3 +115,19 @@ CPU cao ở GPU thật nhiều khả năng do tiến trình chờ GPU khi đọc
 
 ### GPU time
 **BLOCKED** cho đường vẽ của engine. `OffscreenRenderer` và `Renderer` gọi `request_device(&Default::default())` (không bật `Features::TIMESTAMP_QUERY`) và không có API đo; để đo cần sửa `offscreen.rs`/`render.rs` (ngoài phạm vi, dev-engine đang sửa). Adapter có hỗ trợ: RTX 5060 và WARP đều báo `TIMESTAMP_QUERY=true`. Thời gian ở bảng khung đo wall-clock (gồm GPU + đọc về), không tách riêng GPU.
+
+## H7b — điều tra đột biến đuôi (2026-12-10)
+Công cụ: `examples/tail_spikes.rs` (một cấu hình, lặp nhiều lần x 200 khung; ghi chỉ số khung và thời điểm của mọi khung > 3x median, và tải CPU toàn máy lúc bắt đầu mỗi lần). Log đầy đủ: `docs/research/tail-spikes-log.txt`.
+```
+cargo run --release --example tail_spikes -- [--software] --scale 1.25 --runs 8
+```
+| Cấu hình | Số lần x khung | Khung > 3x median | Max |
+|---|---|---|---|
+| RTX 5060, 125% | 8 x 200 | **0** | 9.9 ms |
+| RTX 5060, 100% (đối chứng) | 8 x 200 | **0** | 7.5 ms |
+| WARP, 150% | 6 x 200 | **12, tất cả trong lần 2** (lần 1, 3–6: 0) | 389 ms (median ~65 ms) |
+
+- **RTX 125% (33 ms ở lần đo trước): không lặp lại** trong 16 lần chạy (3200 khung). Tải CPU toàn máy lúc bắt đầu lần chạy dao động 1–57 % và không liên quan gì tới p99/max (vd. lần 7 tải 57 %: max 6.55 ms; lần 1 tải 7 %: max 9.93 ms). Đột biến trước đó là nhiễu hiếm, chưa tái hiện được, **chưa rõ nguyên nhân**.
+- **WARP 150%: có lặp lại nhưng hiếm** (1/6 lần chạy, đợt hiện lại ở lần 2 chứ không phải ngẫu nhiên đều): 12 khung 205–389 ms **liền kề nhau** từ khung 137 tới 184 (thời điểm 9.3–17.5 s trong lần chạy), tức là một khoảng thời gian bị chậm 3–6 lần, rồi tự hết. Hình dạng này khớp với tranh chấp CPU từ bên ngoài (WARP rasterize trên CPU, dùng 380–690 % một nhân ở bảng H7 nên dễ bị ảnh hưởng khi nhân bị chiếm) hơn là lỗi theo khung, nhưng **chưa chứng minh**: tải CPU toàn máy chỉ lấy một lần lúc bắt đầu lần chạy (lần 2: 20 %, không khác lần 1/3/4 là 11–26 %) nên không bắt được đợt tải giữa chừng.
+- **Cấp phát/GC:** Rust không có GC. Đếm cấp phát theo khung cần `GlobalAlloc` tuỳ biến (`unsafe`, bị cấm bởi workspace lint): **không đo**. Bộ nhớ ổn định giữa các khung ở mức working set (xem bảng RAM), không thấy dấu hiệu rò rỉ, nhưng không phải bằng chứng cho từng khung.
+- Kết luận: đột biến RTX không tái hiện (0/3200); đột biến WARP tái hiện 1/6 lần chạy theo dạng đợt chậm kéo dài, nghi do tải ngoài; **nguyên nhân chưa xác định**. Cần để xác định: ghi tải CPU toàn máy theo từng giây trong lúc chạy (không dùng PowerShell trong vòng đo) hoặc chạy trên máy tĩnh.
