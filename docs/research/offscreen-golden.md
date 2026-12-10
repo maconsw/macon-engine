@@ -1,6 +1,6 @@
 # Vẽ offscreen và ảnh golden (S5)
 
-Trạng thái: đo trên **một máy Windows 11** (NVIDIA GeForce RTX 5060 vs Microsoft Basic Render Driver/WARP, DX12). **Chưa chạy** trên Linux/lavapipe, macOS hay GitHub runner.
+Trạng thái: đo trên **một máy Windows 11** (NVIDIA GeForce RTX 5060 vs Microsoft Basic Render Driver/WARP, DX12). Đã đo thêm trên lavapipe (GitHub runner ubuntu-latest, xem mục "Số đo lavapipe"); **chưa chạy** trên macOS.
 
 ## Cách dùng
 ```
@@ -29,8 +29,10 @@ So với golden (sinh từ WARP): WARP 0/255, GPU thật 1/255 ở scale 1.0 và
 ## Số đo lavapipe (CI ubuntu, do qc-tools/QA báo, KHÔNG phải tôi đo)
 
 Sai lệch lớn nhất so với golden (thang 0–255): shapes_1x = 1, shapes_1_25x = 1, viewport_1x = 0. Dung
-sai giữ nguyên 3 (đã suy ra từ RTX vs WARP = 2, cộng 1 dư; lavapipe nằm trong dung sai). Chưa có số đo
-lavapipe cho các golden còn lại; chạy song song trên lavapipe từng SIGSEGV (xem gpu-concurrency.md).
+sai giữ nguyên 3 (đã suy ra từ RTX vs WARP = 2, cộng 1 dư; lavapipe nằm trong dung sai). Số đo lavapipe bổ sung (CI,
+PR tích hợp, ubuntu-latest, llvmpipe LLVM 22.1.2, 1 image runner): shapes_1_5x = 1, text_1x = 1, text_1_5x = 1,
+text_2x = 1 (adapter mặc định và phần mềm cùng llvmpipe). Chạy song song trên lavapipe từng SIGSEGV
+(xem gpu-concurrency.md) trước khi có khoá toàn cục; sau khoá 20/20 lần sạch.
 
 ## Golden chữ (font nhúng cho test)
 Font chỉ dành cho test, nằm ở `crates/macon-engine/tests/fonts/`, **không** nằm trong `src/` và không vào crate phát hành (`include_bytes!` chỉ trong `tests/` và một unit test).
