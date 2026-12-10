@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 use std::fmt;
 use std::ops::Range;
-use std::sync::OnceLock;
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use cosmic_text::fontdb;
 use cosmic_text::{
@@ -18,10 +18,26 @@ use crate::geometry::{Color, Size};
 /// Hệ số chiều cao dòng so với cỡ chữ.
 const LINE_HEIGHT_FACTOR: f32 = 1.25;
 
-/// Định danh một font đã nạp vào một [`TextSystem`] (`Copy`, nhỏ). Chỉ có nghĩa với hệ thống đã
-/// cấp nó; id lạ bị xử lý như "không có font" (xem [`FontMode`]).
+/// Số font tối đa nạp vào một [`TextSystem`]; vượt thì `load_font` trả `Error::Budget`.
+pub const MAX_FONTS: usize = 1024;
+
+/// Số tên họ font tối đa trong bảng tên dùng chung của tiến trình (xem `Interner`).
+const MAX_INTERNED_NAMES: usize = 4096;
+
+/// Độ dài tối đa (byte) của một tên họ font được đưa vào danh sách dự phòng.
+const MAX_FAMILY_NAME: usize = 256;
+
+/// Định danh một font đã nạp vào một [`TextSystem`] (`Copy`, nhỏ). Mang theo hệ thống đã cấp nó:
+/// id của hệ thống khác bị coi là "không có font" (xem [`FontMode`]), không bao giờ dùng nhầm sang
+/// font cùng chỉ số của hệ thống này.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct FontId(u32);
+pub struct FontId {
+    owner: u64,
+    index: u32,
+}
+
+/// Mã hệ thống chữ kế tiếp (không bao giờ tái sử dụng trong một tiến trình).
+static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
 
 /// Họ font: họ generic hoặc một font cụ thể đã nạp bằng [`TextSystem::load_font`].
 ///
@@ -41,6 +57,20 @@ pub enum FontFamily {
 }
 
 /// Cách xử lý khi font yêu cầu không có hoặc thiếu glyph (dùng bởi [`TextSystem::validate`]).
+///
+/// Hợp đồng ([`TextSystem::validate`]; `measure`/vẽ không có kênh lỗi nên luôn theo cột `Fallback`):
+///
+/// | Tình huống | `Fallback` | `Strict` |
+/// |---|---|---|
+/// | Mọi glyph có trong font yêu cầu | `Ok`, `missing = 0`, `fallback = 0` | `Ok`, như bên trái |
+/// | Glyph chỉ có ở font dự phòng (app, rồi font nạp khác, rồi hệ thống) | `Ok`, `fallback += 1` | `Err(Font)` |
+/// | Glyph không có ở font nào | `Ok`, `missing += 1`, vẽ `.notdef` của font yêu cầu | `Err(Font)` |
+/// | `FontId` lạ (của hệ thống khác) | `Ok`: dùng họ sans-serif | `Err(Font)` |
+/// | Họ generic chưa gán và không có font hệ thống | `Ok`, báo cáo như glyph dự phòng/thiếu | `Err(Font)` |
+/// | Hệ thống không có font nào (`deterministic()` chưa nạp) | `Err(Font)` | `Err(Font)` |
+/// | Cỡ chữ không hợp lệ | `Ok(GlyphReport::default())` | `Ok(GlyphReport::default())` |
+///
+/// `measure`/vẽ trên hệ thống không có font trả kích thước 0 / không vẽ gì, không panic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FontMode {
     /// Dùng chuỗi dự phòng (font yêu cầu, rồi danh sách của app, rồi hệ thống nếu có) và ĐẾM mọi
@@ -97,6 +127,8 @@ pub struct TextStats {
     pub glyphs_missing: u64,
     /// Glyph đã dàn từ font dự phòng.
     pub glyphs_fallback: u64,
+    /// Số lần shaping thật đã chạy (đắt nhất của đường chữ); bố cục lấy từ bộ nhớ đệm không tính.
+    pub shapes: u64,
 }
 
 /// Một khoảng của văn bản có thuộc tính riêng. Trong E6a các span dùng chung family/weight/style của
@@ -172,18 +204,22 @@ pub use caret::{Affinity, CaretPosition};
 
 /// Bố cục chữ đã dựng MỘT lần: nguồn duy nhất cho số đo và cho glyph được vẽ (cùng một lần
 /// shaping), nên kích thước đo và hình vẽ không thể lệch nhau.
+///
+/// `Clone` rẻ (chia sẻ bố cục đã shape): bộ nhớ đệm của [`TextSystem`] trả lại cùng một bố cục cho
+/// mọi lần `measure`/`layout_text` với cùng văn bản, kiểu và span.
+#[derive(Clone)]
 pub struct TextLayout {
-    buffer: Buffer,
+    buffer: Arc<Buffer>,
     /// Chuỗi đã dựng layout (chỉ số caret/chọn tính trên chuỗi này).
-    text: String,
+    text: Arc<str>,
     /// Chiều cao dòng (dp) của chuỗi rỗng.
     base_line: f32,
-    /// Điểm dừng caret, tính lười ở lần hỏi đầu tiên.
-    stops: OnceLock<Vec<caret::LineStops>>,
+    /// Điểm dừng caret, tính lười ở lần hỏi đầu tiên (chia sẻ giữa các bản sao).
+    stops: Arc<OnceLock<Vec<caret::LineStops>>>,
     /// Span đã sắp theo `range.start`.
-    spans: Vec<Span>,
+    spans: Arc<[Span]>,
     /// Byte đầu của từng dòng (đoạn) trong chuỗi gốc.
-    line_starts: Vec<usize>,
+    line_starts: Arc<[usize]>,
     scale: f32,
     size: Size,
     lines: usize,
@@ -304,17 +340,120 @@ impl Fallback for AppFallback {
     }
 }
 
-/// `Fallback` cần `&'static str`: dùng chung một bảng tên, mỗi tên chỉ cấp phát một lần.
-fn intern(name: &str) -> &'static str {
-    static NAMES: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
-    let mut guard = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
-    let set = guard.get_or_insert_with(HashSet::new);
-    if let Some(existing) = set.get(name) {
-        return existing;
+/// `Fallback` của cosmic-text cần `&'static str`, nên tên họ font phải được giữ suốt đời tiến
+/// trình. Bảng này có TRẦN cả số tên lẫn độ dài tên: bộ nhớ rò tối đa
+/// `MAX_INTERNED_NAMES * MAX_FAMILY_NAME` byte bất kể app nạp bao nhiêu tên font, thay vì tăng vô
+/// hạn theo tên do người dùng cấp. Mỗi tên chỉ cấp phát một lần.
+struct Interner {
+    names: HashSet<&'static str>,
+    cap: usize,
+}
+
+impl Interner {
+    fn new(cap: usize) -> Self {
+        Self {
+            names: HashSet::new(),
+            cap,
+        }
     }
-    let leaked: &'static str = Box::leak(name.to_owned().into_boxed_str());
-    set.insert(leaked);
-    leaked
+
+    fn intern(&mut self, name: &str) -> Result<&'static str, Error> {
+        if let Some(existing) = self.names.get(name) {
+            return Ok(existing);
+        }
+        if name.len() > MAX_FAMILY_NAME {
+            return Err(Error::Budget(format!(
+                "font family name longer than {MAX_FAMILY_NAME} bytes"
+            )));
+        }
+        if self.names.len() >= self.cap {
+            return Err(Error::Budget(format!(
+                "more than {} distinct font family names in fallback lists",
+                self.cap
+            )));
+        }
+        let leaked: &'static str = Box::leak(name.to_owned().into_boxed_str());
+        self.names.insert(leaked);
+        Ok(leaked)
+    }
+}
+
+fn intern(name: &str) -> Result<&'static str, Error> {
+    static NAMES: Mutex<Option<Interner>> = Mutex::new(None);
+    let mut guard = NAMES.lock().unwrap_or_else(PoisonError::into_inner);
+    guard
+        .get_or_insert_with(|| Interner::new(MAX_INTERNED_NAMES))
+        .intern(name)
+}
+
+/// Số bố cục tối đa giữ trong bộ nhớ đệm của một [`TextSystem`].
+const LAYOUT_CACHE_CAP: usize = 64;
+
+/// Văn bản dài hơn (byte) thì không đưa vào bộ nhớ đệm.
+const LAYOUT_CACHE_MAX_TEXT: usize = 16 * 1024;
+
+/// Một [`Span`] ở dạng so sánh được: (đầu, cuối, bit của cỡ, bit của màu).
+type SpanKey = (usize, usize, Option<u32>, Option<[u32; 4]>);
+
+/// Khoá bộ nhớ đệm: mọi thứ ảnh hưởng đến kết quả shaping/bố cục (số thực so theo bit).
+#[derive(Clone, PartialEq, Eq)]
+struct LayoutKey {
+    text: String,
+    size: u32,
+    family: FontFamily,
+    max_width: Option<u32>,
+    spans: Vec<SpanKey>,
+    scale: u32,
+}
+
+impl LayoutKey {
+    fn new(text: &str, style: &TextStyle, spans: &[Span], scale: f32) -> Self {
+        Self {
+            text: text.to_owned(),
+            size: style.size.to_bits(),
+            family: style.family,
+            max_width: style.max_width.map(f32::to_bits),
+            spans: spans
+                .iter()
+                .map(|s| {
+                    (
+                        s.range.start,
+                        s.range.end,
+                        s.size.map(f32::to_bits),
+                        s.color.map(|c| [c.r, c.g, c.b, c.a].map(f32::to_bits)),
+                    )
+                })
+                .collect(),
+            scale: scale.to_bits(),
+        }
+    }
+}
+
+/// Bộ nhớ đệm LRU nhỏ các bố cục đã shape (mới dùng nhất đứng cuối).
+#[derive(Default)]
+struct LayoutCache {
+    entries: Vec<(LayoutKey, TextLayout)>,
+}
+
+impl LayoutCache {
+    fn get(&mut self, key: &LayoutKey) -> Option<TextLayout> {
+        let i = self.entries.iter().position(|(k, _)| k == key)?;
+        let entry = self.entries.remove(i);
+        let layout = entry.1.clone();
+        self.entries.push(entry);
+        Some(layout)
+    }
+
+    fn insert(&mut self, key: LayoutKey, layout: TextLayout) {
+        if self.entries.len() >= LAYOUT_CACHE_CAP {
+            self.entries.remove(0);
+        }
+        self.entries.push((key, layout));
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
 }
 
 /// Kiểu chữ.
@@ -390,10 +529,13 @@ pub struct TextSystem {
     fonts: FontSystem,
     swash: SwashCache,
     loaded: Vec<LoadedFont>,
+    /// Mã của hệ thống này, ghi vào mọi [`FontId`] nó cấp.
+    owner: u64,
     config: FontConfig,
     /// Họ generic đã gán rõ (sans, serif, mono).
     generics: [Option<FontId>; 3],
     stats: TextStats,
+    cache: LayoutCache,
 }
 
 const LOCALE: &str = "en-US";
@@ -404,9 +546,11 @@ impl TextSystem {
             fonts,
             swash: SwashCache::new(),
             loaded: Vec::new(),
+            owner: NEXT_OWNER.fetch_add(1, Ordering::Relaxed),
             config: FontConfig::default(),
             generics: [None; 3],
             stats: TextStats::default(),
+            cache: LayoutCache::default(),
         }
     }
 
@@ -450,6 +594,9 @@ impl TextSystem {
     /// bằng [`TextSystem::set_generic`]. Lỗi `Error::Font` nếu dữ liệu không chứa face dùng được
     /// (font rác bị từ chối, hệ thống không đổi).
     pub fn load_font(&mut self, font_data: Vec<u8>) -> Result<FontId, Error> {
+        if self.loaded.len() >= MAX_FONTS {
+            return Err(Error::Budget(format!("more than {MAX_FONTS} loaded fonts")));
+        }
         let before: HashSet<fontdb::ID> = self.fonts.db().faces().map(|f| f.id).collect();
         self.fonts.db_mut().load_font_data(font_data);
         let new = self
@@ -465,7 +612,8 @@ impl TextSystem {
         let Some((id, family)) = new else {
             return Err(Error::Font("font data contains no usable face".into()));
         };
-        let font_id = FontId(self.loaded.len() as u32);
+        self.cache.clear();
+        let font_id = self.mint(self.loaded.len());
         self.loaded.push(LoadedFont { id, family });
         if self.loaded.len() == 1 {
             for generic in [
@@ -484,13 +632,29 @@ impl TextSystem {
         self.loaded
             .iter()
             .position(|f| f.family == name)
-            .map(|i| FontId(i as u32))
+            .map(|i| self.mint(i))
+    }
+
+    /// `FontId` của font thứ `index` của hệ thống này (`index < MAX_FONTS` nên vừa `u32`).
+    fn mint(&self, index: usize) -> FontId {
+        FontId {
+            owner: self.owner,
+            index: index as u32,
+        }
+    }
+
+    /// Font đã nạp ứng với `id`; `None` nếu id do hệ thống khác cấp hoặc không còn.
+    fn font(&self, id: FontId) -> Option<&LoadedFont> {
+        if id.owner != self.owner {
+            return None;
+        }
+        self.loaded.get(id.index as usize)
     }
 
     /// Gán họ generic (`SansSerif`, `Serif`, `Monospace`) cho một font đã nạp. Lỗi nếu `family` không
     /// phải generic hoặc `font` lạ.
     pub fn set_generic(&mut self, family: FontFamily, font: FontId) -> Result<(), Error> {
-        if self.loaded.get(font.0 as usize).is_none() {
+        if self.font(font).is_none() {
             return Err(Error::Font("unknown font id".into()));
         }
         if matches!(family, FontFamily::Font(_)) {
@@ -501,7 +665,9 @@ impl TextSystem {
     }
 
     fn assign_generic(&mut self, family: FontFamily, font: FontId) {
-        let name = self.loaded[font.0 as usize].family.clone();
+        let Some(name) = self.font(font).map(|f| f.family.clone()) else {
+            return;
+        };
         let slot = match family {
             FontFamily::SansSerif => {
                 self.fonts.db_mut().set_sans_serif_family(name);
@@ -518,6 +684,7 @@ impl TextSystem {
             FontFamily::Font(_) => return,
         };
         self.generics[slot] = Some(font);
+        self.cache.clear();
     }
 
     /// Đặt cấu hình font (danh sách dự phòng + chế độ). Lỗi nếu có `FontId` lạ (cấu hình cũ giữ
@@ -526,10 +693,9 @@ impl TextSystem {
         let mut common = Vec::new();
         for id in &config.fallback {
             let font = self
-                .loaded
-                .get(id.0 as usize)
+                .font(*id)
                 .ok_or_else(|| Error::Font("unknown font id in fallback list".into()))?;
-            common.push(intern(&font.family));
+            common.push(intern(&font.family)?);
         }
         // Danh sách của hệ điều hành đứng sau danh sách của app.
         common.extend_from_slice(PlatformFallback.common_fallback());
@@ -551,6 +717,7 @@ impl TextSystem {
             },
         );
         self.swash = SwashCache::new();
+        self.cache.clear();
         self.config = config;
         Ok(())
     }
@@ -569,6 +736,9 @@ impl TextSystem {
     /// `Strict` trả `Error::Font` nếu font yêu cầu không có, có glyph thiếu hoặc glyph lấy từ font
     /// khác. Cỡ chữ không hợp lệ (không dàn được) trả báo cáo rỗng.
     pub fn validate(&mut self, text: &str, style: &TextStyle) -> Result<GlyphReport, Error> {
+        if self.fonts.db().faces().next().is_none() {
+            return Err(Error::Font("no fonts loaded".into()));
+        }
         let primary = self.primary_font(style.family);
         if primary.is_none() && self.config.mode == FontMode::Strict {
             return Err(Error::Font("requested font is not available".into()));
@@ -600,7 +770,7 @@ impl TextSystem {
             FontFamily::SansSerif => generic(Family::SansSerif),
             FontFamily::Serif => generic(Family::Serif),
             FontFamily::Monospace => generic(Family::Monospace),
-            FontFamily::Font(id) => self.loaded.get(id.0 as usize).map(|f| f.id),
+            FontFamily::Font(id) => self.font(id).map(|f| f.id),
         }
     }
 
@@ -674,6 +844,9 @@ impl TextSystem {
         if !size.is_finite() {
             return None;
         }
+        // cosmic-text panic khi không có face nào; không font thì không có gì để dàn.
+        self.fonts.db().faces().next()?;
+        self.stats.shapes += 1;
         let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(size, line_height(size)));
         let max_width = style
             .max_width
@@ -686,8 +859,7 @@ impl TextSystem {
             FontFamily::Monospace => Family::Monospace,
             // Id lạ: dùng sans-serif (chế độ `Strict` báo lỗi ở `validate`).
             FontFamily::Font(id) => self
-                .loaded
-                .get(id.0 as usize)
+                .font(id)
                 .map_or(Family::SansSerif, |f| Family::Name(&f.family)),
         };
         let base = Attrs::new().family(family);
@@ -727,6 +899,27 @@ impl TextSystem {
         spans: Vec<Span>,
         scale: f32,
     ) -> Option<TextLayout> {
+        // Văn bản rất dài không vào bộ nhớ đệm: giữ khoá + bố cục của nó tốn hơn lợi.
+        if text.len() > LAYOUT_CACHE_MAX_TEXT {
+            return self.shape_layout(text, style, spans, scale);
+        }
+        let key = LayoutKey::new(text, style, &spans, scale);
+        if let Some(hit) = self.cache.get(&key) {
+            return Some(hit);
+        }
+        let layout = self.shape_layout(text, style, spans, scale)?;
+        self.cache.insert(key, layout.clone());
+        Some(layout)
+    }
+
+    /// Shape và dựng bố cục (không qua bộ nhớ đệm).
+    fn shape_layout(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        spans: Vec<Span>,
+        scale: f32,
+    ) -> Option<TextLayout> {
         let buffer = self.shape_spans(text, style, &spans, scale)?;
         let mut width = 0.0_f32;
         let mut lines = 0_usize;
@@ -751,12 +944,12 @@ impl TextSystem {
             offset += line.text().len() + line.ending().as_str().len();
         }
         Some(TextLayout {
-            buffer,
-            text: text.to_owned(),
+            buffer: Arc::new(buffer),
+            text: text.into(),
             base_line,
-            stops: OnceLock::new(),
-            spans,
-            line_starts,
+            stops: Arc::new(OnceLock::new()),
+            spans: spans.into(),
+            line_starts: line_starts.into(),
             scale,
             size: Size::new(width / scale, height),
             lines: lines.max(1),
@@ -953,9 +1146,36 @@ mod tests {
                     .iter()
                     .position(|f| f.id == id)
                     .expect("loaded");
-                FontId(i as u32)
+                system.mint(i)
             })
             .collect()
+    }
+
+    #[test]
+    fn interner_is_bounded_when_fed_ten_thousand_distinct_names() {
+        let mut interner = Interner::new(64);
+        let mut ok = 0;
+        for i in 0..10_000 {
+            if interner.intern(&format!("family-{i}")).is_ok() {
+                ok += 1;
+            }
+        }
+        assert_eq!(ok, 64);
+        assert_eq!(interner.names.len(), 64);
+        // Tên đã có vẫn tra được; tên quá dài bị từ chối ngay cả khi bảng còn chỗ.
+        assert!(interner.intern("family-0").is_ok());
+        let mut roomy = Interner::new(64);
+        assert!(roomy.intern(&"x".repeat(MAX_FAMILY_NAME + 1)).is_err());
+        assert!(roomy.intern(&"x".repeat(MAX_FAMILY_NAME)).is_ok());
+    }
+
+    #[test]
+    fn interning_the_same_name_twice_allocates_once() {
+        let mut interner = Interner::new(8);
+        let a = interner.intern("Same").unwrap();
+        let b = interner.intern("Same").unwrap();
+        assert!(std::ptr::eq(a, b));
+        assert_eq!(interner.names.len(), 1);
     }
 
     #[test]
@@ -988,7 +1208,8 @@ mod tests {
         let style = TextStyle::new(16.0).family(FontFamily::Font(primary));
         assert_eq!(system.stats(), TextStats::default());
         system.layout("abc", &style, 1.0);
-        assert_eq!(system.stats(), TextStats::default());
+        let clean = system.stats();
+        assert_eq!((clean.glyphs_missing, clean.glyphs_fallback), (0, 0));
         // Không font nào phủ Cyrillic: 3 glyph thiếu.
         system.layout("\u{416}\u{416}\u{416}", &style, 1.0);
         assert_eq!(system.stats().glyphs_missing, 3);
