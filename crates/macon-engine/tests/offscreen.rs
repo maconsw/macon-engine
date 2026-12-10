@@ -573,16 +573,28 @@ fn shapes_match_golden_at_1_5x() {
 
 const TEXT_SCENE_SIZE: Size = Size::new(200.0, 90.0);
 
-/// Chữ tiếng Việt xuống dòng (Ặ ữ Đ đ), cỡ 18dp, rộng tối đa 180dp.
-fn text_scene() -> DisplayList {
+const TEXT_NFC: &str = "Tiếng Việt: Ặ ữ Đ đ. Đặng Thị Ánh Tuyết ở Hà Nội";
+/// Cùng chuỗi `TEXT_NFC` ở dạng NFD (dấu là ký tự kết hợp rời; Đ/đ không phân rã).
+const TEXT_NFD: &str = "Tie\u{0302}\u{0301}ng Vie\u{0323}\u{0302}t: A\u{0323}\u{0306} u\u{031B}\u{0303} \u{0110} \u{0111}. \u{0110}a\u{0323}\u{0306}ng Thi\u{0323} A\u{0301}nh Tuye\u{0302}\u{0301}t o\u{031B}\u{0309} Ha\u{0300} No\u{0323}\u{0302}i";
+
+fn scene_with_text(content: &'static str) -> DisplayList {
     let mut list = DisplayList::new();
     list.push_text(TextPrimitive::new(
         Point::new(10.0, 10.0),
-        "Tiếng Việt: Ặ ữ Đ đ. Đặng Thị Ánh Tuyết ở Hà Nội",
+        content,
         Color::WHITE,
         TextStyle::new(18.0).wrapped(180.0),
     ));
     list
+}
+
+/// Chữ tiếng Việt xuống dòng (Ặ ữ Đ đ), cỡ 18dp, rộng tối đa 180dp.
+fn text_scene() -> DisplayList {
+    scene_with_text(TEXT_NFC)
+}
+
+fn text_scene_nfd() -> DisplayList {
+    scene_with_text(TEXT_NFD)
 }
 
 fn check_text_golden(name: &str, scale: f32) {
@@ -613,4 +625,36 @@ fn text_matches_golden_at_1_5x() {
 fn text_matches_golden_at_2x() {
     let _watchdog = common::watchdog!();
     check_text_golden("text_2x.png", 2.0);
+}
+
+/// Cùng chuỗi ở dạng NFD phải ra đúng ảnh golden của dạng NFC (đo: lệch 0/255 giữa hai dạng trên
+/// WARP ở 1x và 2x). Không có golden riêng cho NFD.
+fn check_nfd_matches_nfc_golden(name: &str, scale: f32) {
+    let mut text = test_text_system();
+    check_golden_with(
+        name,
+        scale,
+        TEXT_SCENE_SIZE,
+        GOLDEN_TOLERANCE,
+        Some(&mut text),
+        text_scene_nfd,
+    );
+}
+
+#[test]
+fn nfd_text_matches_nfc_golden_at_1x() {
+    let _watchdog = common::watchdog!();
+    check_nfd_matches_nfc_golden("text_1x.png", 1.0);
+}
+
+#[test]
+fn nfd_text_matches_nfc_golden_at_1_5x() {
+    let _watchdog = common::watchdog!();
+    check_nfd_matches_nfc_golden("text_1_5x.png", 1.5);
+}
+
+#[test]
+fn nfd_text_matches_nfc_golden_at_2x() {
+    let _watchdog = common::watchdog!();
+    check_nfd_matches_nfc_golden("text_2x.png", 2.0);
 }
