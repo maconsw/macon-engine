@@ -164,6 +164,11 @@ mod tests {
         match TextSystem::new() {
             Ok(system) => Some(system),
             Err(e) => {
+                // CI đặt MACON_REQUIRE_GPU để thiếu font là lỗi, không phải bỏ qua im lặng.
+                assert!(
+                    std::env::var_os("MACON_REQUIRE_GPU").is_none(),
+                    "MACON_REQUIRE_GPU set but no system fonts: {e}"
+                );
                 eprintln!("SKIPPED: {e}");
                 None
             }
