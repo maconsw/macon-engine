@@ -1,7 +1,7 @@
 # Test fonts
 
 - `BeVietnamPro-Regular.ttf`: Be Vietnam Pro, SIL OFL 1.1 (see `OFL.txt`).
-- `MaconTest*.ttf`: derived from Be Vietnam Pro Regular (same OFL 1.1, see `OFL.txt`), subset to a few
+- `MaconTestPrimary/FallbackOne/FallbackTwo.ttf`: derived from Be Vietnam Pro Regular (same OFL 1.1, see `OFL.txt`), subset to a few
   Latin letters and renamed (the license names no Reserved Font Name). Used only to test font
   resolution/fallback order, where a test needs two or three fonts with different glyph coverage.
   Created with fontTools `subset` (layout feature `kern` only) and by rewriting the `name` table:
@@ -15,13 +15,14 @@ Test fonts are never packaged (`exclude = ["tests/"]`, `tests/packaging.rs`).
 |---|---|---|---|---|
 | `BeVietnamPro-Regular.ttf` | Be Vietnam Pro (The Be Vietnam Pro Project Authors, https://github.com/bettergui/BeVietnamPro) | 1.002 | SIL OFL 1.1 | No |
 | `MaconTestPrimary.ttf`, `MaconTestFallbackOne.ttf`, `MaconTestFallbackTwo.ttf` | Derived from Be Vietnam Pro Regular 1.002 | 1.002 (upstream `name` ID 5 kept) | SIL OFL 1.1 | **Yes (Modified Version)**: subset to a few Latin letters, family names rewritten |
-
 | `MaconTestArabic.ttf` | Noto Sans Arabic 2.012 (The Noto Project Authors, https://github.com/notofonts/arabic; from google/fonts `ofl/notosansarabic`) | 2.012 | SIL OFL 1.1 (`OFL-NotoSansArabic.txt`) | **Yes (Modified Version)**: variable font instanced at wght 400 / wdth 100, subset to Basic Latin + Arabic blocks + presentation forms, family renamed |
 | `MaconTestHebrew.ttf` | Noto Sans Hebrew 3.001 (The Noto Project Authors, https://github.com/notofonts/hebrew) | 3.001 | SIL OFL 1.1 (`OFL-NotoSansHebrew.txt`) | **Yes (Modified Version)**: instanced at wght 400 / wdth 100, subset to Basic Latin + Hebrew block, family renamed |
+| `MaconTestDevanagari.ttf` | Noto Sans Devanagari 2.007 (The Noto Project Authors, https://github.com/notofonts/devanagari) | 2.007 | SIL OFL 1.1 (`OFL-NotoSansDevanagari.txt`) | **Yes (Modified Version)**: instanced at wght 400 / wdth 100, subset to Basic Latin + Devanagari block + ZWNJ/ZWJ, family renamed |
+| `MaconTestThai.ttf` | Noto Sans Thai 2.002 (The Noto Project Authors, https://github.com/notofonts/thai) | 2.002 | SIL OFL 1.1 (`OFL-NotoSansThai.txt`) | **Yes (Modified Version)**: instanced at wght 400 / wdth 100, subset to Basic Latin + Thai block, family renamed |
 
 The Noto fonts' copyright lines declare no Reserved Font Name (their `name` table trademark entry,
 "Noto is a trademark of Google", is kept). Subsetting script: `docs/research/e6b-fonts/subset.py` on
-branch `spike-e6` (fontTools 4.65). Sizes: Arabic 120 KB, Hebrew 27 KB.
+branch `spike-e6` (fontTools 4.65). Sizes: Arabic 120 KB, Hebrew 27 KB, Devanagari 169 KB, Thai 29 KB.
 
 `OFL.txt` is the license text of Be Vietnam Pro; its copyright line declares no Reserved Font Name,
 so renaming the derived fonts is allowed. The derived fonts keep the original copyright (`name` ID
