@@ -108,7 +108,7 @@ class EndToEnd(unittest.TestCase):
 
     def run_script(self, d):
         script = Path(cb.__file__).resolve()
-        return subprocess.run([sys.executable, str(script), "--root", str(d)], capture_output=True, text=True, encoding="utf-8")
+        return subprocess.run([sys.executable, str(script), "--root", str(d), "--no-cycle-allow"], capture_output=True, text=True, encoding="utf-8")
 
     def test_clean_exit_0(self):
         with tempfile.TemporaryDirectory() as d:
@@ -139,6 +139,244 @@ class EndToEnd(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "Cargo.toml").write_text("not toml [", encoding="utf-8")
             self.assertEqual(self.run_script(d).returncode, 2)
+
+
+def write_tree(root, files):
+    root = Path(root)
+    for rel, content in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+    return root
+
+
+TODAY = cb.date(2026, 12, 10)
+
+
+class ModuleCycles(unittest.TestCase):
+    def check(self, files, allow=(), today=TODAY):
+        with tempfile.TemporaryDirectory() as d:
+            return cb.check_module_cycles(write_tree(d, files), today, list(allow))
+
+    def test_acyclic_graph_is_clean(self):
+        self.assertEqual(self.check({"lib.rs": "", "a.rs": "use crate::b::X;", "b.rs": "use crate::c::Y;", "c.rs": ""}), [])
+
+    def test_two_module_cycle_is_an_error(self):
+        errs = self.check({"a.rs": "use crate::b::X;", "b.rs": "use crate::a::Y;"})
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("a, b", errs[0])
+        self.assertIn("a->b", errs[0])
+        self.assertIn("b->a", errs[0])
+
+    def test_three_module_cycle_is_one_error(self):
+        errs = self.check({"a.rs": "use crate::b::X;", "b.rs": "use crate::c::X;", "c.rs": "use crate::a::X;"})
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("a, b, c", errs[0])
+
+    def test_grouped_import_counts(self):
+        files = {"a.rs": "use crate::{b::X, c::{Y, Z}};", "b.rs": "", "c.rs": "use crate::a::W;"}
+        errs = self.check(files)
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("a, c", errs[0])
+
+    def test_path_in_expression_counts(self):
+        self.assertEqual(len(self.check({"a.rs": "fn f() { crate::b::g(); }", "b.rs": "use crate::a::X;"})), 1)
+
+    def test_submodule_files_belong_to_their_top_level_module(self):
+        files = {"text.rs": "", "text/caret.rs": "use crate::index::X;", "index.rs": "use crate::text::Y;"}
+        self.assertEqual(len(self.check(files)), 1)
+
+    def test_same_module_reference_is_not_an_edge(self):
+        self.assertEqual(self.check({"a.rs": "use crate::a::X;", "a/inner.rs": "use crate::a::Y;"}), [])
+
+    def test_comments_and_cfg_test_modules_are_ignored(self):
+        files = {
+            "a.rs": "// use crate::b::X;\n/// crate::b::Y\nfn f() {}\n#[cfg(test)]\nmod tests {\n    use crate::b::Z;\n    fn t() { if true { } }\n}\n",
+            "b.rs": "use crate::a::W;",
+        }
+        self.assertEqual(self.check(files), [])
+
+    def test_code_after_cfg_test_module_still_counts(self):
+        files = {"a.rs": "#[cfg(test)]\nmod tests { fn t() { } }\nuse crate::b::X;", "b.rs": "use crate::a::W;"}
+        self.assertEqual(len(self.check(files)), 1)
+
+    def test_known_cycle_with_reason_and_future_deadline_is_allowed(self):
+        files = {"a.rs": "use crate::b::X;", "b.rs": "use crate::a::Y;"}
+        allow = [{"modules": ("b", "a"), "reason": "tách sau", "until": "2027-03-31"}]
+        self.assertEqual(self.check(files, allow), [])
+
+    def test_exception_with_no_matching_cycle_is_an_error(self):
+        files = {"a.rs": "use crate::b::X;", "b.rs": ""}
+        allow = [{"modules": ("a", "b"), "reason": "tách sau", "until": "2027-03-31"}]
+        errs = self.check(files, allow)
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("không còn khớp", errs[0])
+
+    def test_exception_listing_more_modules_than_the_real_cycle_is_an_error(self):
+        # vòng thật là a<->b; mục ngoại lệ còn ghi cả c (đã gỡ khỏi vòng) → vòng thật không được miễn, mục cũ bị báo
+        files = {"a.rs": "use crate::b::X;", "b.rs": "use crate::a::Y;", "c.rs": "use crate::a::Z;"}
+        allow = [{"modules": ("a", "b", "c"), "reason": "tách sau", "until": "2027-03-31"}]
+        errs = self.check(files, allow)
+        self.assertEqual(len(errs), 2, errs)
+        self.assertTrue(any("không còn khớp" in e for e in errs))
+        self.assertTrue(any("vòng phụ thuộc giữa module a, b" in e for e in errs))
+
+    def test_expired_exception_is_an_error(self):
+        files = {"a.rs": "use crate::b::X;", "b.rs": "use crate::a::Y;"}
+        allow = [{"modules": ("a", "b"), "reason": "tách sau", "until": "2026-12-09"}]
+        errs = self.check(files, allow)
+        self.assertEqual(len(errs), 2, errs)  # quá hạn + vòng không còn được miễn
+        self.assertTrue(any("quá hạn" in e for e in errs))
+
+    def test_exception_expiring_today_is_still_valid(self):
+        files = {"a.rs": "use crate::b::X;", "b.rs": "use crate::a::Y;"}
+        allow = [{"modules": ("a", "b"), "reason": "tách sau", "until": "2026-12-10"}]
+        self.assertEqual(self.check(files, allow), [])
+
+    def test_exception_without_reason_or_bad_date_is_invalid(self):
+        files = {"a.rs": "use crate::b::X;", "b.rs": "use crate::a::Y;"}
+        for entry in (
+            {"modules": ("a", "b"), "reason": "  ", "until": "2027-01-01"},
+            {"modules": ("a", "b"), "reason": "x", "until": "ngày mai"},
+            {"modules": ("a", "b"), "reason": "x"},
+        ):
+            errs = self.check(files, [entry])
+            self.assertGreaterEqual(len(errs), 2, (entry, errs))
+
+    def test_cycle_that_grows_beyond_the_exception_is_an_error(self):
+        files = {"a.rs": "use crate::b::X;", "b.rs": "use crate::a::Y; use crate::c::Z;", "c.rs": "use crate::b::W;"}
+        allow = [{"modules": ("a", "b"), "reason": "tách sau", "until": "2027-03-31"}]
+        errs = self.check(files, allow)
+        self.assertEqual(len(errs), 2, errs)  # vòng mới a,b,c không được miễn + mục (a,b) không còn khớp
+        self.assertTrue(any("a, b, c" in e for e in errs))
+        self.assertTrue(any("không còn khớp" in e for e in errs))
+
+    def test_extra_independent_cycle_is_still_reported(self):
+        files = {"a.rs": "use crate::b::X;", "b.rs": "use crate::a::Y;", "c.rs": "use crate::d::X;", "d.rs": "use crate::c::Y;"}
+        allow = [{"modules": ("a", "b"), "reason": "tách sau", "until": "2027-03-31"}]
+        errs = self.check(files, allow)
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("c, d", errs[0])
+
+    def test_missing_src_dir(self):
+        self.assertEqual(len(cb.check_module_cycles("/không/có/thư/mục", TODAY, [])), 1)
+
+    def test_repo_default_exception_is_well_formed(self):
+        for entry in cb.CYCLE_ALLOW:
+            self.assertTrue(entry["reason"].strip())
+            cb.date.fromisoformat(entry["until"])
+            self.assertGreater(len(entry["modules"]), 1)
+
+
+class PublicApiLeaks(unittest.TestCase):
+    LIB = "pub mod api;\nmod hidden;\npub use hidden::Shown;\n"
+
+    def check(self, files, allow=()):
+        files = {"lib.rs": self.LIB, **files}
+        with tempfile.TemporaryDirectory() as d:
+            return cb.check_public_api(write_tree(d, files), allow)
+
+    def test_clean_api(self):
+        self.assertEqual(self.check({"api.rs": "pub fn f(x: f32) -> u32 { 0 }\npub struct S { pub a: f32, b: u8 }"}), [])
+
+    def test_pub_fn_with_wgpu_path_in_signature(self):
+        errs = self.check({"api.rs": "pub fn device() -> wgpu::Device { todo!() }"})
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("api.rs:1", errs[0])
+        self.assertIn("wgpu", errs[0])
+
+    def test_multiline_signature_and_winit_param(self):
+        errs = self.check({"api.rs": "pub fn f(\n    a: u8,\n    w: &winit::window::Window,\n) {}"})
+        self.assertEqual(len(errs), 1, errs)
+
+    def test_imported_bare_name_in_signature_is_a_leak(self):
+        errs = self.check({"api.rs": "use wgpu::{Device, Queue};\npub fn f(q: &Queue) {}"})
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("Queue", errs[0])
+
+    def test_alias_binds_only_the_alias(self):
+        files = {"api.rs": "use winit::keyboard::NamedKey as WinitNamed;\npub enum NamedKey { Enter }\npub fn f(n: WinitNamed) {}"}
+        errs = self.check(files)
+        self.assertEqual(len(errs), 1, errs)  # chỉ `f` (nhắc WinitNamed); enum cùng tên gốc không bị gắn nhầm
+        self.assertIn("`fn f`", errs[0])
+
+    def test_pub_field_leak_but_private_field_ok(self):
+        self.assertEqual(len(self.check({"api.rs": "pub struct S { pub d: wgpu::Device }"})), 1)
+        self.assertEqual(self.check({"api.rs": "pub struct S { d: wgpu::Device, pub n: u8 }"}), [])
+
+    def test_enum_variant_payload_leak(self):
+        self.assertEqual(len(self.check({"api.rs": "pub enum E { A(winit::event::Event<()>), B }"})), 1)
+
+    def test_type_alias_and_trait_header(self):
+        self.assertEqual(len(self.check({"api.rs": "pub type D = wgpu::Device;"})), 1)
+        self.assertEqual(len(self.check({"api.rs": "pub trait T: wgpu::WasmNotSend { fn f(&self); }"})), 1)
+
+    def test_pub_crate_and_private_items_are_not_api(self):
+        files = {"api.rs": "pub(crate) fn f() -> wgpu::Device { todo!() }\nfn g() -> wgpu::Queue { todo!() }"}
+        self.assertEqual(self.check(files), [])
+
+    def test_private_module_item_not_reexported_is_not_checked(self):
+        self.assertEqual(self.check({"hidden.rs": "pub struct Hidden { pub d: wgpu::Device }\npub struct Shown { pub n: u8 }"}), [])
+
+    def test_reexported_item_of_private_module_is_checked(self):
+        errs = self.check({"hidden.rs": "pub struct Shown { pub d: wgpu::Device }"})
+        self.assertEqual(len(errs), 1, errs)
+
+    def test_body_of_function_is_not_part_of_signature(self):
+        self.assertEqual(self.check({"api.rs": "pub fn f() -> u8 {\n    let _d: wgpu::Device = todo!();\n    0\n}"}), [])
+
+    def test_comments_are_ignored(self):
+        self.assertEqual(self.check({"api.rs": "/// trả về wgpu::Device\npub fn f() -> u8 { 0 }"}), [])
+
+    def test_cfg_test_module_is_ignored(self):
+        self.assertEqual(self.check({"api.rs": "#[cfg(test)]\nmod tests { pub fn f() -> wgpu::Device { todo!() } }"}), [])
+
+    def test_allow_list_exempts_one_item_with_file_and_name(self):
+        files = {"api.rs": "pub fn device() -> wgpu::Device { todo!() }\npub fn queue() -> wgpu::Queue { todo!() }"}
+        errs = self.check(files, ["api.rs:device"])
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("queue", errs[0])
+
+    def test_pub_use_of_wgpu_in_lib_is_an_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            errs = cb.check_public_api(write_tree(d, {"lib.rs": "pub use wgpu::Device;"}))
+        self.assertEqual(len(errs), 1, errs)
+
+    def test_missing_lib_rs(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(len(cb.check_public_api(d)), 1)
+
+
+class ModulesEndToEnd(unittest.TestCase):
+    def run_on(self, files):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "Cargo.toml").write_text('[workspace]\nresolver = "3"\nmembers = ["crates/*"]\n', encoding="utf-8")
+            write_tree(root / "crates/macon-engine", {"Cargo.toml": '[package]\nname = "macon-engine"\nversion = "0.0.1"\nedition = "2024"\n'})
+            write_tree(root / "crates/macon-engine/src", files)
+            script = Path(cb.__file__).resolve()
+            return subprocess.run([sys.executable, str(script), "--root", str(root), "--no-cycle-allow"], capture_output=True, text=True, encoding="utf-8")
+
+    def test_cycle_makes_script_fail(self):
+        r = self.run_on({"lib.rs": "mod a;\nmod b;", "a.rs": "use crate::b::X;", "b.rs": "use crate::a::Y;"})
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("vòng phụ thuộc", r.stdout)
+
+    def test_api_leak_makes_script_fail(self):
+        r = self.run_on({"lib.rs": "pub mod api;", "api.rs": "pub fn d() -> wgpu::Device { todo!() }"})
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("api.rs:1", r.stdout)
+
+    def test_clean_tree_passes(self):
+        r = self.run_on({"lib.rs": "pub mod api;\nmod core;", "api.rs": "use crate::core::X;\npub fn f() {}", "core.rs": ""})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
+class RealTree(unittest.TestCase):
+    def test_cycle_allow_matches_the_real_dependency_graph(self):
+        src = Path(cb.__file__).resolve().parent.parent / "crates/macon-engine/src"
+        self.assertTrue(src.is_dir(), src)
+        self.assertEqual(cb.check_module_cycles(src, TODAY), [])
 
 
 if __name__ == "__main__":
