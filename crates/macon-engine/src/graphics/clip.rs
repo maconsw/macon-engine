@@ -1,7 +1,6 @@
 //! Vùng clip theo pixel vật lý cho scissor (E5.1).
 
 use crate::geometry::Rect;
-use crate::render::physical_size;
 
 /// Hình chữ nhật pixel vật lý `[x0, x1) x [y0, y1)` (gốc trên-trái), dùng cho scissor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,7 +30,10 @@ impl PixelRect {
     /// Vùng clip `rect` (dp) ở `scale`: cùng quy tắc `viewport_placement` (gốc làm tròn, kích thước
     /// `ceil`), để clip và viewport khớp nhau ở 125%/150%.
     pub(crate) fn from_clip(rect: &Rect, scale: f32) -> Self {
-        let (width, height) = physical_size(rect.size, scale);
+        // Cùng quy tắc `render::physical_size` (ceil, không âm); lặp lại ở đây để `graphics` không
+        // phụ thuộc `render` (sẽ tạo vòng phụ thuộc); test ở render.rs giữ hai nơi khớp nhau.
+        let to_pixels = |dp: f32| (dp * scale).max(0.0).ceil() as u32;
+        let (width, height) = (to_pixels(rect.size.width), to_pixels(rect.size.height));
         // `as i64` từ f32 bão hoà, không tràn.
         let x0 = (rect.origin.x * scale).round() as i64;
         let y0 = (rect.origin.y * scale).round() as i64;
