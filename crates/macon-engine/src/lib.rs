@@ -12,7 +12,8 @@ pub mod offscreen;
 pub mod platform;
 mod render;
 
-pub use render::{Diagnostics, ResourceBudget, ResourceStats};
+mod resource;
+pub use resource::{Diagnostics, ResourceBudget, ResourceStats};
 pub mod text;
 mod text_render;
 mod viewport;

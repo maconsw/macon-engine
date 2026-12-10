@@ -8,7 +8,8 @@ use std::sync::{Mutex, PoisonError, mpsc};
 use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::{Color, Size};
-use crate::render::{Gpu, ResourceBudget, checked_target_size};
+use crate::render::{Gpu, checked_target_size};
+use crate::resource::ResourceBudget;
 use crate::text::TextSystem;
 
 /// Định dạng đích: sRGB 8 bit, cùng đường chuyển tuyến tính→sRGB như bề mặt cửa sổ.
@@ -140,7 +141,7 @@ impl OffscreenRenderer {
     }
 
     /// Số liệu tài nguyên hiện tại (đo vòng đời cache/pool).
-    pub fn resource_stats(&self) -> crate::render::ResourceStats {
+    pub fn resource_stats(&self) -> crate::resource::ResourceStats {
         self.gpu.stats()
     }
 
@@ -179,7 +180,7 @@ impl OffscreenRenderer {
         let _gpu = lock_gpu();
         // `ResourceBudget` không biết VRAM thật: bắt lỗi hết bộ nhớ (và lỗi validation đi kèm do tài
         // nguyên không tạo được) của GPU thành `Error` thay vì để wgpu panic.
-        let device = self.gpu.device.clone();
+        let device = self.gpu.core.device.clone();
         let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let memory_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let result = self.render_locked(list, size, scale_factor, clear, text);
@@ -190,14 +191,13 @@ impl OffscreenRenderer {
             (None, Some(e)) => Err(Error::Device(format!("GPU validation error: {e}"))),
             (None, None) => result,
         };
-        self.gpu.reserved_gpu = 0;
-        self.gpu.reserved_cpu = 0;
+        self.gpu.acct.clear_reservations();
         result
     }
 
     /// Đặt ngân sách tài nguyên TỔNG (xem [`ResourceBudget`]) cho các lần `render` sau.
     pub fn set_budget(&mut self, budget: ResourceBudget) {
-        self.gpu.budget = budget;
+        self.gpu.acct.budget = budget;
     }
 
     fn render_locked(
@@ -213,7 +213,7 @@ impl OffscreenRenderer {
                 "display list has text but no TextSystem was given".into(),
             ));
         }
-        let limits = self.gpu.device.limits();
+        let limits = self.gpu.core.device.limits();
         let (width, height) =
             checked_target_size(size, scale_factor, limits.max_texture_dimension_2d)
                 .map_err(Error::InvalidSize)?;
@@ -233,7 +233,7 @@ impl OffscreenRenderer {
                 "{width}x{height} pixels overflows byte count"
             )));
         };
-        let budget = self.gpu.budget;
+        let budget = self.gpu.acct.budget;
         let mut held = self.gpu.stats().gpu_bytes_held;
         if gpu_bytes.saturating_add(held) > budget.max_gpu_bytes {
             self.gpu.release_idle_viewports(); // texture viewport rảnh của khung trước
@@ -247,11 +247,11 @@ impl OffscreenRenderer {
                 budget.max_gpu_bytes, budget.max_cpu_bytes
             )));
         }
-        self.gpu.reserved_gpu = gpu_bytes;
-        self.gpu.reserved_cpu = pixel_bytes;
+        self.gpu.acct.reserved_gpu = gpu_bytes;
+        self.gpu.acct.reserved_cpu = pixel_bytes;
         let diagnostics_before = self.gpu.stats().diagnostics;
         let over_before = diagnostics_before.over_budget;
-        let device = &self.gpu.device;
+        let device = &self.gpu.core.device;
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen target"),
             size: wgpu::Extent3d {
@@ -298,7 +298,7 @@ impl OffscreenRenderer {
 
     fn read_back(&self, texture: &wgpu::Texture, width: u32, height: u32) -> Result<Image, Error> {
         let padded = padded_bytes_per_row(width);
-        let buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        let buffer = self.gpu.core.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("offscreen readback"),
             size: u64::from(padded) * u64::from(height),
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
@@ -306,6 +306,7 @@ impl OffscreenRenderer {
         });
         let mut encoder = self
             .gpu
+            .core
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         encoder.copy_texture_to_buffer(
@@ -324,7 +325,7 @@ impl OffscreenRenderer {
                 depth_or_array_layers: 1,
             },
         );
-        self.gpu.queue.submit([encoder.finish()]);
+        self.gpu.core.queue.submit([encoder.finish()]);
 
         let (sender, receiver) = mpsc::channel();
         buffer
@@ -334,6 +335,7 @@ impl OffscreenRenderer {
                 let _ = sender.send(result);
             });
         self.gpu
+            .core
             .device
             .poll(wgpu::PollType::wait_indefinitely())
             .map_err(|e| Error::Device(e.to_string()))?;

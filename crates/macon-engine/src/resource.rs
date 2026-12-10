@@ -1,0 +1,182 @@
+//! Kế toán tài nguyên GPU/CPU của một bộ vẽ: ngân sách, bộ đếm bỏ/chẩn đoán, số liệu công khai.
+//! Chỉ chứa dữ liệu và phép tính thuần (không gọi wgpu), để test trực tiếp; đồ họa ở `render.rs`.
+
+use crate::render::BYTES_PER_QUAD;
+
+/// Ngân sách TỔNG cho tài nguyên của một bộ vẽ: GPU (buffer instance + texture đích + texture
+/// viewport + atlas glyph + buffer đọc về) và CPU (bản sao instance + ảnh trả về). Vượt ngân sách thì
+/// bộ vẽ offscreen trả `Error::Budget`; đường cửa sổ không có kênh lỗi nên bỏ phần vượt và đếm trong
+/// `Diagnostics`.
+///
+/// Mặc định 1 GiB mỗi loại: dưới nửa dung lượng bộ nhớ GPU dùng chung của máy tối thiểu mục tiêu
+/// (2 GiB) và đủ cho cảnh 4,2 triệu hình (268 MB) hay ảnh 8000x8000; không phải số đã đo trên máy
+/// tham chiếu.
+///
+/// GIỚI HẠN (đọc kỹ): đây là ƯỚC TÍNH tài nguyên mà Engine tự quản lý (đích + buffer đọc về + ảnh trả
+/// về + atlas + texture viewport + instance), KHÔNG phải giới hạn tuyệt đối RAM/VRAM của cả tiến trình
+/// (driver, font, ứng dụng, hệ điều hành nằm ngoài). Ở ĐƯỜNG CỬA SỔ ngân sách chưa tính texture của
+/// surface (swapchain) và không cấu hình được; chỉ đường offscreen có `set_budget`.
+///
+/// LƯU Ý: ngân sách KHÔNG biết VRAM thật; GPU nhỏ hơn ngân sách vẫn có thể hết bộ nhớ trước. Bộ vẽ
+/// offscreen bắt lỗi hết bộ nhớ của wgpu (error scope) và trả `Error::Budget`; đường cửa sổ chưa
+/// có lớp bắt này (giới hạn đã biết).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResourceBudget {
+    /// Tổng byte GPU tối đa.
+    pub max_gpu_bytes: u64,
+    /// Tổng byte CPU tối đa cho dữ liệu của bộ vẽ.
+    pub max_cpu_bytes: u64,
+}
+
+impl Default for ResourceBudget {
+    fn default() -> Self {
+        Self {
+            max_gpu_bytes: 1 << 30,
+            max_cpu_bytes: 1 << 30,
+        }
+    }
+}
+
+/// Bộ đếm những thứ đã bị BỎ (không vẽ) vì giới hạn, để không mất âm thầm. Cộng dồn từ khi tạo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Diagnostics {
+    /// Glyph không vẽ được: atlas đầy / cache đầy / vượt ngân sách.
+    pub glyphs_dropped: u64,
+    /// Primitive chữ bỏ nguyên khối vì cache glyph đã đầy giữa khung (không dàn chữ, nên không biết
+    /// số glyph); khung kế tiếp xoá cache và được báo vẽ lại.
+    pub texts_skipped: u64,
+    /// Glyph MÀU (emoji màu, font bitmap) chưa được hỗ trợ nên không vẽ; tính mỗi lần xuất hiện.
+    pub glyphs_unsupported: u64,
+    /// Viewport bị bỏ: rỗng, quá lớn so với giới hạn texture, hoặc vượt ngân sách.
+    pub viewports_skipped: u64,
+    /// Hình (rect) bị bỏ vì vượt ngân sách instance.
+    pub rects_dropped: u64,
+    /// Trong các mục bị bỏ ở trên, số bị bỏ RIÊNG vì vượt `ResourceBudget`.
+    pub over_budget: u64,
+}
+
+/// Số liệu tài nguyên GPU/cache đang giữ và đã cấp phát; để đo vòng đời, không phải API vẽ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResourceStats {
+    /// Số mục trong cache glyph (kể cả glyph rỗng như khoảng trắng).
+    pub glyph_cache_entries: usize,
+    /// Số texture viewport đang giữ trong pool.
+    pub viewport_textures: usize,
+    /// Tổng số texture viewport đã tạo từ đầu.
+    pub viewport_textures_created: u64,
+    /// Tổng số buffer instance đã tạo từ đầu.
+    pub buffers_created: u64,
+    /// Những gì đã bị bỏ vì giới hạn.
+    pub diagnostics: Diagnostics,
+    /// Byte GPU cố định/đang giữ do bộ vẽ ước tính (atlas + texture viewport).
+    pub gpu_bytes_held: u64,
+}
+
+/// Trạng thái kế toán của MỘT bộ vẽ (không dùng chung giữa các bộ vẽ): ngân sách, phần đang giữ ngoài
+/// bộ vẽ trong khung này, chẩn đoán và bộ đếm buffer. Mọi phép cộng dùng `saturating_*`.
+#[derive(Debug, Default)]
+pub(crate) struct Accounting {
+    pub(crate) budget: ResourceBudget,
+    /// Byte GPU/CPU đã giữ ngoài bộ vẽ (đích offscreen, buffer đọc về, ảnh trả về) trong khung này.
+    pub(crate) reserved_gpu: u64,
+    pub(crate) reserved_cpu: u64,
+    /// Byte instance (bản sao CPU) mà các lớp NGOÀI đang giữ trong khi một viewport lồng dựng lớp trong.
+    pub(crate) pending_instance: u64,
+    pub(crate) diagnostics: Diagnostics,
+    /// Số buffer instance đã tạo từ đầu (mỗi khung/lớp tạo mới; đo chi phí cấp phát).
+    pub(crate) buffers_created: std::sync::atomic::AtomicU64,
+}
+
+impl Accounting {
+    /// Byte instance còn có thể thêm vào lớp hiện tại, sau khi trừ mọi thứ đang cùng tồn tại: phần giữ
+    /// ngoài bộ vẽ, `gpu_held` (atlas + texture viewport), instance của các lớp ngoài và `used_here` của
+    /// lớp này (instance nằm cả ở CPU lẫn GPU).
+    pub(crate) fn headroom(&self, gpu_held: u64, used_here: u64) -> u64 {
+        let live = self.pending_instance.saturating_add(used_here);
+        let gpu = self
+            .budget
+            .max_gpu_bytes
+            .saturating_sub(self.reserved_gpu.saturating_add(gpu_held));
+        let cpu = self.budget.max_cpu_bytes.saturating_sub(self.reserved_cpu);
+        gpu.min(cpu).saturating_sub(live)
+    }
+
+    /// Một viewport cần texture mới `new_bytes` có vừa ngân sách không, khi `used_here` byte instance của
+    /// lớp này đã dựng. Tính cả instance blit (`BYTES_PER_QUAD`) của chính viewport được dành chỗ TRƯỚC
+    /// khi vẽ con, ở cả ngân sách GPU lẫn CPU.
+    pub(crate) fn viewport_fits(&self, gpu_held: u64, used_here: u64, new_bytes: u64) -> bool {
+        let live = self
+            .pending_instance
+            .saturating_add(used_here)
+            .saturating_add(BYTES_PER_QUAD as u64);
+        let gpu_total = self
+            .reserved_gpu
+            .saturating_add(gpu_held)
+            .saturating_add(new_bytes)
+            .saturating_add(live);
+        let cpu_total = self.reserved_cpu.saturating_add(live);
+        gpu_total <= self.budget.max_gpu_bytes && cpu_total <= self.budget.max_cpu_bytes
+    }
+
+    /// Quên phần giữ ngoài bộ vẽ sau mỗi lần `render`.
+    pub(crate) fn clear_reservations(&mut self) {
+        self.reserved_gpu = 0;
+        self.reserved_cpu = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn accounting(max_gpu: u64, max_cpu: u64) -> Accounting {
+        Accounting {
+            budget: ResourceBudget {
+                max_gpu_bytes: max_gpu,
+                max_cpu_bytes: max_cpu,
+            },
+            ..Accounting::default()
+        }
+    }
+
+    #[test]
+    fn headroom_subtracts_reserved_held_and_live() {
+        let mut a = accounting(1000, 1000);
+        a.reserved_gpu = 100;
+        a.pending_instance = 50;
+        // GPU: 1000 - (100 + 200 held) = 700; CPU: 1000; min = 700; trừ live (50 + 30).
+        assert_eq!(a.headroom(200, 30), 620);
+    }
+
+    #[test]
+    fn headroom_uses_the_tighter_of_gpu_and_cpu_and_never_underflows() {
+        let mut a = accounting(1000, 100);
+        a.reserved_cpu = 90;
+        assert_eq!(a.headroom(0, 0), 10);
+        assert_eq!(a.headroom(0, 11), 0);
+        assert_eq!(a.headroom(u64::MAX, 0), 0);
+    }
+
+    #[test]
+    fn viewport_fit_counts_the_blit_instance_on_both_sides() {
+        let blit = BYTES_PER_QUAD as u64;
+        let a = accounting(1000 + blit, 1000);
+        assert!(a.viewport_fits(0, 0, 1000));
+        assert!(!a.viewport_fits(0, 0, 1001));
+        // CPU chỉ nhìn instance (blit + đã dựng), không nhìn texture.
+        let b = accounting(u64::MAX, blit - 1);
+        assert!(!b.viewport_fits(0, 0, 0));
+    }
+
+    #[test]
+    fn clearing_reservations_keeps_budget_and_diagnostics() {
+        let mut a = accounting(10, 10);
+        a.reserved_gpu = 5;
+        a.reserved_cpu = 6;
+        a.diagnostics.over_budget = 3;
+        a.clear_reservations();
+        assert_eq!((a.reserved_gpu, a.reserved_cpu), (0, 0));
+        assert_eq!(a.budget.max_gpu_bytes, 10);
+        assert_eq!(a.diagnostics.over_budget, 3);
+    }
+}
