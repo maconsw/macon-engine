@@ -38,3 +38,12 @@ Sau khi đưa khoá vào thư viện (`OffscreenRenderer::new`): 17 luồng tr�
 
 ## Việc tiếp theo nếu cần
 Bắt stack luồng quay (WinDbg/dump khi treo), thử `wgpu` bản khác, thử `WGPU_BACKEND=vulkan` / `dx12` riêng để biết backend nào liên quan, và báo upstream nếu tái hiện được trong một chương trình tối thiểu.
+
+## Cập nhật: khoá rộng (lavapipe SIGSEGV)
+
+qc-tools báo trên lavapipe (CI ubuntu) chạy test offscreen song song bị SIGSEGV 4/10 lần, 0/10 với
+`--test-threads=1`: khoá chỉ quanh tạo device không đủ. Thử: mutex toàn cục bao cả tạo, `render()` và
+huỷ (`Drop`) của `OffscreenRenderer` (commit kèm ghi chú này). Cục bộ (Windows, RTX/WARP) test offscreen
+vẫn 20/20 ×3 lần. CHƯA kiểm trên lavapipe: máy dev không có Linux; cần chạy CI song song ≥20 lần.
+Nếu vẫn SIGSEGV thì giữ `--test-threads=1` trong CI và coi đây là giới hạn đã biết (nguyên nhân gốc
+chưa rõ: wgpu hay driver). Các GPU khác (cửa sổ thật) không bị ảnh hưởng: khoá chỉ có ở đường offscreen.

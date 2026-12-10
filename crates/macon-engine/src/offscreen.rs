@@ -14,11 +14,42 @@ use crate::text::TextSystem;
 /// Định dạng đích: sRGB 8 bit, cùng đường chuyển tuyến tính→sRGB như bề mặt cửa sổ.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
-/// Tuần tự hoá việc tạo instance/adapter/device. Tạo nhiều device đồng thời từ nhiều luồng (17
+/// Tuần tự hoá MỌI thao tác GPU của `OffscreenRenderer`: tạo, `render` và huỷ. Ban đầu chỉ khoá lúc
+/// tạo; trên lavapipe (CI Linux) chạy song song vẫn SIGSEGV 4/10 lần nên khoá được mở rộng. Tuần tự
+/// hoá việc tạo instance/adapter/device. Tạo nhiều device đồng thời từ nhiều luồng (17
 /// luồng trên máy đo: RTX 5060 + WARP, Windows) làm một luồng quay 100% CPU hoặc treo, hiếm khi
 /// crash (xem `docs/research/gpu-concurrency.md`); nguyên nhân gốc chưa xác định (wgpu hay
 /// driver). Đây là cách tránh, không phải sửa nguyên nhân.
 static DEVICE_CREATION: Mutex<()> = Mutex::new(());
+
+fn lock_gpu() -> std::sync::MutexGuard<'static, ()> {
+    DEVICE_CREATION
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Giữ `Gpu` và đảm bảo nó bị huỷ khi đang giữ khoá toàn cục.
+struct Serialized(Option<Gpu>);
+
+impl std::ops::Deref for Serialized {
+    type Target = Gpu;
+    fn deref(&self) -> &Gpu {
+        self.0.as_ref().expect("gpu only taken in drop")
+    }
+}
+
+impl std::ops::DerefMut for Serialized {
+    fn deref_mut(&mut self) -> &mut Gpu {
+        self.0.as_mut().expect("gpu only taken in drop")
+    }
+}
+
+impl Drop for Serialized {
+    fn drop(&mut self) {
+        let _guard = lock_gpu();
+        drop(self.0.take());
+    }
+}
 
 /// Cấu hình vẽ offscreen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -80,16 +111,14 @@ impl Image {
 
 /// Vẽ ra texture riêng rồi đọc về CPU.
 pub struct OffscreenRenderer {
-    gpu: Gpu,
+    gpu: Serialized,
     adapter_name: String,
 }
 
 impl OffscreenRenderer {
     /// Tạo bộ vẽ. `Error::NoAdapter` nếu máy không có adapter phù hợp.
     pub fn new(config: OffscreenConfig) -> Result<Self, Error> {
-        let _creating = DEVICE_CREATION
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let _creating = lock_gpu();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             force_fallback_adapter: config.prefer_software,
@@ -105,7 +134,7 @@ impl OffscreenRenderer {
         }))
         .map_err(|e| Error::Device(e.to_string()))?;
         Ok(Self {
-            gpu: Gpu::new(device, queue, FORMAT),
+            gpu: Serialized(Some(Gpu::new(device, queue, FORMAT))),
             adapter_name,
         })
     }
@@ -147,6 +176,7 @@ impl OffscreenRenderer {
         clear: Color,
         mut text: Option<&mut TextSystem>,
     ) -> Result<Image, Error> {
+        let _gpu = lock_gpu();
         if text.is_none() && list.has_text() {
             return Err(Error::Font(
                 "display list has text but no TextSystem was given".into(),
