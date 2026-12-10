@@ -162,6 +162,15 @@ impl DisplayList {
         self.push(Primitive::Viewport(viewport));
     }
 
+    /// Có chữ ở bất kỳ tầng nào, kể cả trong viewport (lồng nhau).
+    pub(crate) fn has_text(&self) -> bool {
+        self.primitives.iter().any(|p| match p {
+            Primitive::Text(_) => true,
+            Primitive::Viewport(viewport) => viewport.content.has_text(),
+            Primitive::Rect(_) => false,
+        })
+    }
+
     /// Duyệt các lệnh theo thứ tự vẽ.
     pub fn iter(&self) -> impl Iterator<Item = &Primitive> {
         self.primitives.iter()

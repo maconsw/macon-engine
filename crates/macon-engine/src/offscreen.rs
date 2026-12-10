@@ -5,7 +5,7 @@ use std::io::BufWriter;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError, mpsc};
 
-use crate::display_list::{DisplayList, Primitive};
+use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::{Color, Size};
 use crate::render::{Gpu, checked_target_size};
@@ -120,7 +120,7 @@ impl OffscreenRenderer {
         clear: Color,
         mut text: Option<&mut TextSystem>,
     ) -> Result<Image, Error> {
-        if text.is_none() && list.iter().any(|p| matches!(p, Primitive::Text(_))) {
+        if text.is_none() && list.has_text() {
             return Err(Error::Font(
                 "display list has text but no TextSystem was given".into(),
             ));

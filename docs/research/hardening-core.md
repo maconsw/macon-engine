@@ -73,3 +73,15 @@ Sửa: `TextSystem::shape` trả `None` cho cỡ không hữu hạn/≤0 (không
 
 Không đổi: viewport rect NaN/inf đã bị `viewport_placement` từ chối (test có sẵn + `as u32` bão hoà).
 Chưa kiểm: đường cửa sổ với surface > giới hạn texture (không có bằng chứng, chưa sửa).
+
+## H4 — Chữ trong viewport / viewport lồng nhau
+
+Bằng chứng: `OffscreenRenderer::render` chỉ tìm `Text` ở tầng trên cùng; chữ trong viewport (một hoặc
+hai tầng) khi thiếu `TextSystem` bị bỏ qua im lặng và trả `Ok`.
+ĐỎ (code cũ): `text_inside_viewport_without_text_system_is_an_error` và
+`text_inside_nested_viewport_without_text_system_is_an_error` FAILED (`Ok(())`).
+XANH: `DisplayList::has_text` đệ quy → `Error::Font`; 3/3 `viewport_text`.
+PASS không cần sửa: chữ trong viewport CÓ hiện khi có `TextSystem` (>20 pixel sáng trong vùng viewport,
+nền ngoài viewport nguyên vẹn) — test `text_inside_viewport_is_drawn_with_a_text_system` xanh trên code cũ.
+Viewport lồng nhau vẫn chỉ vẽ một tầng (ADR/giới hạn đã ghi), chữ ở tầng thứ hai không được vẽ.
+Đường cửa sổ: `Context` luôn có `TextSystem` nên không có trường hợp thiếu.
