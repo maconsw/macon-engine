@@ -22,7 +22,8 @@ pub enum FontFamily {
 /// Kiểu chữ.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextStyle {
-    /// Cỡ chữ (dp).
+    /// Cỡ chữ (dp). Không hợp lệ (NaN, vô cực, ≤ 0) thì không vẽ chữ; lớn hơn `MAX_FONT_DP` bị kẹp
+    /// ở đó (cả `measure` lẫn vẽ).
     pub size: f32,
     /// Họ font.
     pub family: FontFamily,
@@ -103,7 +104,10 @@ impl TextSystem {
             width = width.max(run.line_w);
             lines += 1;
         }
-        Size::new(width, lines.max(1) as f32 * line_height(style.size))
+        Size::new(
+            width,
+            lines.max(1) as f32 * line_height(effective_size(style.size).unwrap_or(0.0)),
+        )
     }
 
     /// Dàn `text` ở cỡ vật lý `style.size * scale`; glyph có vị trí bút làm tròn pixel.
@@ -141,14 +145,13 @@ impl TextSystem {
         })
     }
 
-    /// `None` nếu cỡ chữ không hợp lệ (NaN, vô cực, ≤ 0): không dàn, không vẽ gì. Cỡ vật lý quá
-    /// lớn bị chặn ở `MAX_FONT_PX` (glyph lớn hơn atlas thì không bao giờ vẽ được).
+    /// `None` nếu cỡ chữ không hợp lệ (NaN, vô cực, ≤ 0): không dàn, không vẽ gì. Cỡ quá lớn bị
+    /// kẹp ở `MAX_FONT_DP` (dp, trước khi nhân scale).
     fn shape(&mut self, text: &str, style: &TextStyle, scale: f32) -> Option<Buffer> {
-        let size = style.size * scale;
-        if !size.is_finite() || size <= 0.0 {
+        let size = effective_size(style.size)? * scale;
+        if !size.is_finite() {
             return None;
         }
-        let size = size.min(MAX_FONT_PX);
         let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(size, line_height(size)));
         let max_width = style
             .max_width
@@ -165,8 +168,15 @@ impl TextSystem {
     }
 }
 
-/// Cỡ chữ vật lý tối đa (pixel); glyph cỡ này vẫn nhỏ hơn nhiều so với atlas.
-const MAX_FONT_PX: f32 = 512.0;
+/// Cỡ chữ tối đa (dp). Kẹp theo dp TRƯỚC khi nhân scale để `measure` (scale 1) và vẽ (mọi scale)
+/// luôn khớp nhau; ở scale 8 glyph vẫn vừa trong atlas 2048 px.
+pub const MAX_FONT_DP: f32 = 256.0;
+
+/// Cỡ chữ (dp) thực sự dùng: `None` nếu không hợp lệ (NaN, vô cực, ≤ 0), ngược lại kẹp ở
+/// `MAX_FONT_DP`.
+fn effective_size(size: f32) -> Option<f32> {
+    (size.is_finite() && size > 0.0).then(|| size.min(MAX_FONT_DP))
+}
 
 fn line_height(size: f32) -> f32 {
     size * LINE_HEIGHT_FACTOR
@@ -261,4 +271,26 @@ mod tests {
     }
 
     const VIETNAMESE_LETTERS: &str = "aàáảãạăằắẳẵặâầấẩẫậbcdđeèéẻẽẹêềếểễệghiìíỉĩịklmnoòóỏõọôồốổỗộơờớởỡợpqrstuùúủũụưừứửữựvxyỳýỷỹỵAÀÁẢÃẠĂẰẮẲẴẶÂẦẤẨẪẬBCDĐEÈÉẺẼẸÊỀẾỂỄỆGHIÌÍỈĨỊKLMNOÒÓỎÕỌÔỒỐỔỖỘƠỜỚỞỠỢPQRSTUÙÚỦŨỤƯỪỨỬỮỰVXYỲÝỶỸỴ";
+
+    #[test]
+    fn oversized_font_is_clamped_consistently_in_dp() {
+        let Some(mut system) = system() else { return };
+        // measure (scale 1) và vẽ ở mọi scale phải theo cùng một cỡ đã kẹp, tính bằng dp.
+        let huge = system.measure("Hello", &TextStyle::new(600.0));
+        let cap = system.measure("Hello", &TextStyle::new(MAX_FONT_DP));
+        assert_eq!(huge, cap, "measure phải dùng cỡ đã kẹp");
+        let glyph_height = |system: &mut TextSystem, scale: f32| {
+            let placed = system.layout("W", &TextStyle::new(300.0), scale);
+            system.rasterize(placed[0].key).expect("W có ảnh").height as f32
+        };
+        let (one, two) = (
+            glyph_height(&mut system, 1.0),
+            glyph_height(&mut system, 2.0),
+        );
+        let ratio = two / one;
+        assert!(
+            (ratio - 2.0).abs() < 0.1,
+            "scale 2 phải gấp đôi scale 1, được {ratio}"
+        );
+    }
 }

@@ -45,7 +45,7 @@ fn static_viewport_scene_reuses_its_texture_across_frames() {
         r.render(&scene(60.0), SIZE, 1.0, Color::BLACK, None)
             .unwrap();
     }
-    let stats = r.resource_stats();
+    let stats: macon_engine::ResourceStats = r.resource_stats(); // kiểu phải gọi được tên từ ngoài crate
     eprintln!("static 100 frames: {stats:?}");
     assert_eq!(stats.viewport_textures, 1);
     assert_eq!(stats.viewport_textures_created, 1, "{stats:?}");

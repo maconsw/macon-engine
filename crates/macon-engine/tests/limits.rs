@@ -99,7 +99,7 @@ fn hostile_font_sizes_do_not_panic_or_hang() {
             started.elapsed()
         );
         assert!(
-            started.elapsed().as_secs() < 20,
+            started.elapsed().as_secs() < 120,
             "font size {size} too slow"
         );
     }

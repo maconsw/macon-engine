@@ -129,3 +129,15 @@ cửa sổ qua nhiều lần resize/mất surface.
   | WARP | 40 → 97 ms | 23 → 75 ms |
   Lưu ý: GPU time chỉ gồm render pass, không gồm copy về CPU; với RTX phần lớn 3–6 ms là đọc về +
   chờ + CPU, không phải vẽ. Không phải số FPS của cửa sổ thật.
+
+## Sau QA vòng 2
+
+- **Kẹp cỡ chữ không nhất quán**: `MAX_FONT_PX=512` kẹp theo pixel vật lý nên `measure("Hello", 600dp)` =
+  1179x750 (cao theo cỡ gốc) trong khi vẽ chỉ 512 px, và glyph "W" 300dp ở scale 2 nhỏ hơn thiết kế (tỉ
+  lệ 2,87 thay vì 4). ĐỎ: `oversized_font_is_clamped_consistently_in_dp` — `left 1179.25x750` vs `right
+  1179.25x640`. Sửa: kẹp theo dp (`MAX_FONT_DP = 256`, public, ghi ở doc `TextStyle.size`) TRƯỚC khi nhân
+  scale, `measure` dùng cùng cỡ đã kẹp. XANH: scale 2 = 2× scale 1 (±0.1) và measure(600) = measure(256).
+- **`ResourceStats` trong mod private**: kiểu đã được re-export `macon_engine::ResourceStats` (lib.rs) từ
+  commit H8 (6a67e8c+); QA kiểm bản d44c17d vẫn thấy được vì re-export có từ trước, nên chọn GIỮ API công
+  khai (cần cho test ngoài crate đo vòng đời) và thêm kiểm tra biên dịch bằng cách gọi tên kiểu từ test
+  tích hợp. Không có bước đỏ (không có lỗi biên dịch trước đó); nếu QA thấy lỗi cụ thể xin gửi lại.
