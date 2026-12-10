@@ -1306,6 +1306,28 @@ mod tests {
     }
 
     #[test]
+    fn drawing_at_scale_one_reuses_the_measured_layout_and_other_scales_shape_once() {
+        let mut system = TextSystem::with_font_data(TEST_PRIMARY.to_vec()).unwrap();
+        let style = TextStyle::new(16.0);
+        let text = "abc def ghi";
+        let size = system.measure(text, &style);
+        assert_eq!(system.stats().shapes, 1);
+        // Vẽ ở scale 1 lấy glyph từ chính bố cục đã shape lúc đo (và lúc hỏi caret).
+        let glyphs = system.layout(text, &style, 1.0);
+        let _ = system.layout_text(text, &style, &[]).unwrap();
+        assert_eq!(glyphs.len(), 11);
+        assert_eq!(system.stats().shapes, 1, "scale 1 must not reshape");
+        // Scale khác 1: vị trí bút làm tròn theo pixel vật lý (pin E6a.0) nên phải shape ở cỡ vật
+        // lý; mỗi (văn bản, kiểu, scale) chỉ một lần dù vẽ nhiều khung.
+        for _ in 0..3 {
+            let _ = system.layout(text, &style, 2.0);
+        }
+        assert_eq!(system.stats().shapes, 2);
+        assert_eq!(system.measure(text, &style), size, "measure stays in dp");
+        assert_eq!(system.stats().shapes, 2);
+    }
+
+    #[test]
     fn draw_path_in_strict_mode_still_draws_and_counts() {
         // Đường vẽ không có kênh lỗi: Strict không làm mất glyph, chỉ ghi vào `stats` để app thấy.
         let mut system = TextSystem::deterministic();
