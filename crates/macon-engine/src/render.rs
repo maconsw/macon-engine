@@ -7,11 +7,11 @@ use winit::window::Window;
 
 use crate::display_list::{DisplayList, Primitive, RectPrimitive};
 use crate::error::Error;
-use crate::frame::{FrameOutcome, drawn_outcome, surface_failure_outcome};
+use crate::frame::{FrameOutcome, frame_after_draw, surface_failure_outcome};
 use crate::geometry::Color;
 use crate::geometry::Rect;
 use crate::resource::{
-    Accounting, Diagnostics, ResourceBudget, ResourceStats, surface_bytes_estimate,
+    Accounting, Diagnostics, GpuHealth, ResourceBudget, ResourceStats, surface_bytes_estimate,
 };
 use crate::text::TextSystem;
 use crate::text_render::TextRenderer;
@@ -284,6 +284,8 @@ pub(crate) struct Renderer {
     last_frame_overflowed: bool,
     /// Số lần liên tiếp không lấy được khung (để giới hạn vẽ lại).
     failed_frames: u32,
+    /// Mất device và lỗi không bị scope bắt (callback của wgpu ghi vào đây).
+    health: Arc<GpuHealth>,
     gpu: Gpu,
 }
 
@@ -351,6 +353,8 @@ impl Renderer {
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
             .map_err(|e| Error::Device(e.to_string()))?;
 
+        let health = Arc::new(GpuHealth::default());
+        attach_health(&device, &health);
         let caps = surface.get_capabilities(&adapter);
         let format = caps
             .formats
@@ -380,6 +384,7 @@ impl Renderer {
             configured: None,
             last_frame_overflowed: false,
             failed_frames: 0,
+            health,
             gpu: Gpu::new(device, queue, format),
         };
         renderer.resize(size.width, size.height);
@@ -420,7 +425,7 @@ impl Renderer {
 
     /// Bề mặt đã lỗi liên tiếp tới giới hạn thử lại: vòng lặp không được tự vẽ tiếp.
     pub(crate) fn surface_stalled(&self) -> bool {
-        self.failed_frames >= MAX_FRAME_RETRIES
+        self.failed_frames >= MAX_FRAME_RETRIES || self.health.lost_message().is_some()
     }
 
     /// Xoá bề mặt bằng `color`, vẽ `list` (dp, nhân `scale` ra pixel vật lý) rồi present. Bề mặt
@@ -437,6 +442,10 @@ impl Renderer {
     ) -> FrameOutcome {
         if !is_drawable(physical) {
             return FrameOutcome::Success { presented: false };
+        }
+        if let Some(lost) = self.health.lost_message() {
+            // Mất device: chỉ báo, không tự tạo lại và không quay vòng thử lại (Q3).
+            return frame_after_draw(Some(&lost), false, false, false, 0);
         }
         // Bề mặt có thể chưa từng được cấu hình hoặc lệch kích thước (vd. sự kiện resize đến muộn).
         self.resize(physical.0, physical.1);
@@ -458,15 +467,35 @@ impl Renderer {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         let over_before = self.gpu.acct.diagnostics.over_budget;
+        // Scope OOM ĐỒNG BỘ chỉ quanh cấp phát/vẽ (không quanh present): lỗi thuộc đúng khung này.
+        let memory_scope = self
+            .gpu
+            .core
+            .device
+            .push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let overflowed = self
             .gpu
             .draw(&view, color, list, Some(text_system), scale, physical);
+        let out_of_memory = pollster::block_on(memory_scope.pop()).is_some();
         self.gpu.core.queue.present(frame);
         let retry = should_retry(self.last_frame_overflowed, overflowed);
         self.last_frame_overflowed = overflowed;
         let dropped = self.gpu.acct.diagnostics.over_budget - over_before;
-        drawn_outcome(retry, overflowed, dropped)
+        let lost = self.health.lost_message();
+        frame_after_draw(lost.as_deref(), out_of_memory, retry, overflowed, dropped)
     }
+}
+
+/// Gắn callback mất device và lưới an toàn lỗi không bị scope bắt vào `health` (chỉ đường cửa sổ).
+fn attach_health(device: &wgpu::Device, health: &Arc<GpuHealth>) {
+    let lost = health.clone();
+    device.set_device_lost_callback(move |reason, message| {
+        lost.record_lost(&format!("{reason:?}: {message}"));
+    });
+    let uncaptured = health.clone();
+    device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
+        uncaptured.record_uncaptured(&error.to_string());
+    }));
 }
 
 impl Gpu {
@@ -1031,5 +1060,31 @@ mod tests {
     #[test]
     fn clear_value_keeps_alpha_linear() {
         assert_eq!(clear_value(Color::new(0.0, 0.0, 0.0, 0.25)).a, 0.25);
+    }
+
+    #[test]
+    fn destroyed_device_is_recorded_as_lost() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                force_fallback_adapter: true,
+                ..Default::default()
+            }))
+        else {
+            assert!(
+                std::env::var_os("MACON_REQUIRE_GPU").is_none(),
+                "MACON_REQUIRE_GPU set but no software adapter"
+            );
+            return;
+        };
+        let (device, _queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).expect("device");
+        let health = Arc::new(GpuHealth::default());
+        attach_health(&device, &health);
+        assert_eq!(health.lost_message(), None);
+        device.destroy();
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let message = health.lost_message().expect("device lost recorded");
+        assert!(message.contains("Destroyed"), "{message}");
     }
 }

@@ -88,6 +88,47 @@ pub(crate) fn surface_bytes_estimate(
         .checked_mul(u64::from(images))
 }
 
+/// Tình trạng thiết bị GPU của bộ vẽ cửa sổ: mất device (chỉ ghi nhận, engine không tạo lại) và số lỗi
+/// không bị scope bắt (lưới an toàn bất đồng bộ; không biết thuộc khung nào). Chia sẻ qua `Arc` với các
+/// callback của wgpu (chạy ở luồng khác).
+#[derive(Debug, Default)]
+pub(crate) struct GpuHealth {
+    lost: std::sync::Mutex<Option<String>>,
+    uncaptured: std::sync::atomic::AtomicU64,
+}
+
+impl GpuHealth {
+    /// Ghi nhận mất device; lần đầu thắng (lý do gốc).
+    pub(crate) fn record_lost(&self, message: &str) {
+        let mut lost = self
+            .lost
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        lost.get_or_insert_with(|| message.to_owned());
+    }
+
+    /// Lý do mất device nếu đã mất.
+    pub(crate) fn lost_message(&self) -> Option<String> {
+        self.lost
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Đếm một lỗi lọt ra ngoài mọi error scope và ghi ra stderr.
+    pub(crate) fn record_uncaptured(&self, message: &str) {
+        self.uncaptured
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        eprintln!("macon-engine: uncaptured GPU error: {message}");
+    }
+
+    /// Số lỗi không bị scope bắt từ khi tạo.
+    #[cfg(test)]
+    pub(crate) fn uncaptured_count(&self) -> u64 {
+        self.uncaptured.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 /// Trạng thái kế toán của MỘT bộ vẽ (không dùng chung giữa các bộ vẽ): ngân sách, phần đang giữ ngoài
 /// bộ vẽ trong khung này, chẩn đoán và bộ đếm buffer. Mọi phép cộng dùng `saturating_*`.
 #[derive(Debug, Default)]
@@ -227,5 +268,17 @@ mod tests {
         // Cùng truy vấn với `gpu_held` đã gồm surface do Gpu cộng vào; ở đây kiểm Accounting giữ giá trị.
         assert_eq!(a.surface_bytes, 400);
         assert_eq!(a.headroom(400, 0), 600);
+    }
+
+    #[test]
+    fn health_records_loss_once_and_counts_uncaptured() {
+        let h = GpuHealth::default();
+        assert_eq!(h.lost_message(), None);
+        h.record_lost("driver reset");
+        h.record_lost("second");
+        assert_eq!(h.lost_message().as_deref(), Some("driver reset"));
+        h.record_uncaptured("oom");
+        h.record_uncaptured("oom");
+        assert_eq!(h.uncaptured_count(), 2);
     }
 }
