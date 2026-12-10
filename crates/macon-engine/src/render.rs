@@ -145,13 +145,18 @@ fn is_drawable((width, height): (u32, u32)) -> bool {
     width > 0 && height > 0
 }
 
-pub(crate) struct Renderer {
-    surface: wgpu::Surface<'static>,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    config: wgpu::SurfaceConfiguration,
+/// Thiết bị GPU + pipeline vẽ; dùng chung cho bề mặt cửa sổ và vẽ offscreen.
+pub(crate) struct Gpu {
+    pub(crate) device: wgpu::Device,
+    pub(crate) queue: wgpu::Queue,
     rect_pipeline: wgpu::RenderPipeline,
     text: TextRenderer,
+}
+
+pub(crate) struct Renderer {
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    gpu: Gpu,
 }
 
 fn create_rect_pipeline(
@@ -241,20 +246,15 @@ impl Renderer {
             view_formats: vec![],
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
-        let rect_pipeline = create_rect_pipeline(&device, format);
-        let text = TextRenderer::new(&device, format);
         let renderer = Self {
             surface,
-            device,
-            queue,
             config,
-            rect_pipeline,
-            text,
+            gpu: Gpu::new(device, queue, format),
         };
         if size.width > 0 && size.height > 0 {
             renderer
                 .surface
-                .configure(&renderer.device, &renderer.config);
+                .configure(&renderer.gpu.device, &renderer.config);
         }
         Ok(renderer)
     }
@@ -266,7 +266,7 @@ impl Renderer {
         }
         self.config.width = width;
         self.config.height = height;
-        self.surface.configure(&self.device, &self.config);
+        self.surface.configure(&self.gpu.device, &self.config);
     }
 
     /// Xoá bề mặt bằng `color`, vẽ `list` (dp, nhân `scale` ra pixel vật lý) rồi present. Bề mặt
@@ -288,11 +288,49 @@ impl Renderer {
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             other => {
                 if frame_status(&other) == FrameStatus::Reconfigure {
-                    self.surface.configure(&self.device, &self.config);
+                    self.surface.configure(&self.gpu.device, &self.config);
                 }
                 return false;
             }
         };
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let needs_redraw = self
+            .gpu
+            .draw(&view, color, list, Some(text_system), scale, physical);
+        self.gpu.queue.present(frame);
+        needs_redraw
+    }
+}
+
+impl Gpu {
+    pub(crate) fn new(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        format: wgpu::TextureFormat,
+    ) -> Self {
+        let rect_pipeline = create_rect_pipeline(&device, format);
+        let text = TextRenderer::new(&device, format);
+        Self {
+            device,
+            queue,
+            rect_pipeline,
+            text,
+        }
+    }
+
+    /// Xoá `target` bằng `color` rồi vẽ `list` (dp, nhân `scale` ra pixel vật lý `physical`) và
+    /// submit. Trả về `true` nếu cần vẽ lại khung nữa (atlas glyph vừa đầy và bị xoá).
+    pub(crate) fn draw(
+        &mut self,
+        target: &wgpu::TextureView,
+        color: Color,
+        list: &DisplayList,
+        mut text_system: Option<&mut TextSystem>,
+        scale: f32,
+        physical: (u32, u32),
+    ) -> bool {
         let needs_redraw = self.text.recover_if_full();
 
         let mut rect_bytes = Vec::new();
@@ -305,24 +343,24 @@ impl Renderer {
                     plan.push(BatchKind::Rect, 1);
                 }
                 Primitive::Text(text) => {
-                    let glyphs = self.text.queue_text(
-                        &self.queue,
-                        text_system,
-                        text,
-                        scale,
-                        physical,
-                        &mut glyph_bytes,
-                    );
-                    plan.push(BatchKind::Glyph, glyphs);
+                    // Gọi `draw` với `None` chỉ hợp lệ khi list không có chữ (người gọi đã kiểm).
+                    if let Some(system) = text_system.as_deref_mut() {
+                        let glyphs = self.text.queue_text(
+                            &self.queue,
+                            system,
+                            text,
+                            scale,
+                            physical,
+                            &mut glyph_bytes,
+                        );
+                        plan.push(BatchKind::Glyph, glyphs);
+                    }
                 }
             }
         }
         let rect_buffer = self.instance_buffer("rect instances", &rect_bytes);
         let glyph_buffer = self.instance_buffer("glyph instances", &glyph_bytes);
 
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
@@ -330,7 +368,7 @@ impl Renderer {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("frame"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view: target,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -359,7 +397,6 @@ impl Renderer {
             }
         }
         self.queue.submit([encoder.finish()]);
-        self.queue.present(frame);
         needs_redraw
     }
 

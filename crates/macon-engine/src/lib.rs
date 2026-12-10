@@ -7,6 +7,7 @@ pub mod display_list;
 pub mod error;
 pub mod geometry;
 pub mod input;
+pub mod offscreen;
 pub mod platform;
 mod render;
 pub mod text;

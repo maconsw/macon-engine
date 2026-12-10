@@ -17,6 +17,10 @@ pub enum Error {
     Device(String),
     /// Không nạp được font hệ thống.
     Font(String),
+    /// Kích thước ảnh không hợp lệ (0 pixel).
+    InvalidSize(String),
+    /// Không ghi hoặc mã hoá được ảnh.
+    Image(String),
 }
 
 impl fmt::Display for Error {
@@ -28,6 +32,8 @@ impl fmt::Display for Error {
             Self::NoAdapter(d) => ("no suitable GPU adapter", d),
             Self::Device(d) => ("GPU device", d),
             Self::Font(d) => ("font", d),
+            Self::InvalidSize(d) => ("invalid size", d),
+            Self::Image(d) => ("image", d),
         };
         write!(f, "{what}: {detail}")
     }

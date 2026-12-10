@@ -1,0 +1,266 @@
+//! Test pixel thật bằng `OffscreenRenderer`. Chỉ chạy khi máy có adapter GPU; nếu không thì bỏ
+//! qua và in `SKIPPED` (chạy với `--nocapture` để thấy).
+
+use macon_engine::Error;
+use macon_engine::display_list::{DisplayList, RectPrimitive, TextPrimitive};
+use macon_engine::geometry::{Color, Point, Rect, Size};
+use macon_engine::offscreen::{Image, OffscreenConfig, OffscreenRenderer};
+use macon_engine::text::{TextStyle, TextSystem};
+
+const BACKGROUND: Color = Color::rgb(0.1, 0.1, 0.1);
+/// 0.1 sRGB * 255 = 25.5 → 26 (làm tròn) hoặc 25 tuỳ bộ xử lý.
+const BACKGROUND_RGB: [u8; 3] = [26, 26, 26];
+const SIZE: Size = Size::new(160.0, 60.0);
+
+fn renderer(prefer_software: bool) -> Option<OffscreenRenderer> {
+    match OffscreenRenderer::new(OffscreenConfig { prefer_software }) {
+        Ok(renderer) => {
+            eprintln!(
+                "adapter (prefer_software={prefer_software}): {}",
+                renderer.adapter_name()
+            );
+            Some(renderer)
+        }
+        Err(Error::NoAdapter(reason)) => {
+            eprintln!("SKIPPED: no GPU adapter ({reason})");
+            None
+        }
+        Err(other) => panic!("unexpected error: {other}"),
+    }
+}
+
+fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect::new(Point::new(x, y), Size::new(w, h))
+}
+
+/// Cảnh không có chữ: nền + 3 hình (đặc, bo tròn, bo góc có viền).
+fn shapes_scene() -> DisplayList {
+    let mut list = DisplayList::new();
+    list.push_rect(RectPrimitive::new(
+        rect(10.0, 10.0, 40.0, 40.0),
+        Color::rgb(1.0, 0.0, 0.0),
+    ));
+    list.push_rect(
+        RectPrimitive::new(rect(60.0, 10.0, 40.0, 40.0), Color::rgb(0.0, 1.0, 0.0)).rounded(20.0),
+    );
+    list.push_rect(
+        RectPrimitive::new(rect(110.0, 10.0, 40.0, 40.0), Color::WHITE)
+            .rounded(8.0)
+            .bordered(4.0, Color::rgb(0.0, 0.0, 1.0)),
+    );
+    list
+}
+
+fn render_shapes(renderer: &mut OffscreenRenderer, scale: f32) -> Image {
+    renderer
+        .render(&shapes_scene(), SIZE, scale, BACKGROUND, None)
+        .expect("render")
+}
+
+fn assert_near(actual: [u8; 4], expected: [u8; 3], what: &str) {
+    for channel in 0..3 {
+        assert!(
+            actual[channel].abs_diff(expected[channel]) <= 1,
+            "{what}: {actual:?} vs {expected:?}"
+        );
+    }
+    assert_eq!(actual[3], 255, "{what}: alpha");
+}
+
+#[test]
+fn image_has_ceil_of_dp_times_scale() {
+    let Some(mut r) = renderer(false) else { return };
+    let img = render_shapes(&mut r, 1.0);
+    assert_eq!((img.width, img.height), (160, 60));
+    let img = render_shapes(&mut r, 1.25);
+    assert_eq!((img.width, img.height), (200, 75));
+    assert_eq!(img.rgba.len(), 200 * 75 * 4);
+}
+
+#[test]
+fn solid_rect_and_background() {
+    let Some(mut r) = renderer(false) else { return };
+    let img = render_shapes(&mut r, 1.0);
+    assert_near(img.pixel(0, 0), BACKGROUND_RGB, "background");
+    assert_near(img.pixel(30, 30), [255, 0, 0], "red rect centre");
+    assert_near(img.pixel(9, 30), BACKGROUND_RGB, "just left of red rect");
+    assert_near(img.pixel(50, 30), BACKGROUND_RGB, "just right of red rect");
+}
+
+#[test]
+fn rounded_corner_is_cut_but_centre_is_filled() {
+    let Some(mut r) = renderer(false) else { return };
+    let img = render_shapes(&mut r, 1.0);
+    assert_near(img.pixel(80, 30), [0, 255, 0], "green circle centre");
+    // Góc trên-trái của hình bo tròn bán kính 20 nằm ngoài đường tròn → vẫn là nền.
+    assert_near(img.pixel(61, 11), BACKGROUND_RGB, "outside circle corner");
+}
+
+#[test]
+fn border_and_fill_have_their_own_colours() {
+    let Some(mut r) = renderer(false) else { return };
+    let img = render_shapes(&mut r, 1.0);
+    assert_near(img.pixel(130, 30), [255, 255, 255], "fill");
+    assert_near(img.pixel(111, 30), [0, 0, 255], "left border (4dp wide)");
+    assert_near(img.pixel(130, 11), [0, 0, 255], "top border");
+}
+
+#[test]
+fn scale_two_doubles_pixel_extent() {
+    let Some(mut r) = renderer(false) else { return };
+    let img = render_shapes(&mut r, 2.0);
+    assert_eq!((img.width, img.height), (320, 120));
+    assert_near(img.pixel(60, 60), [255, 0, 0], "red rect centre at 2x");
+    assert_near(
+        img.pixel(99, 60),
+        [255, 0, 0],
+        "inside red rect right edge at 2x",
+    );
+    assert_near(img.pixel(101, 60), BACKGROUND_RGB, "outside red rect at 2x");
+}
+
+#[test]
+fn zero_size_is_an_error() {
+    let Some(mut r) = renderer(false) else { return };
+    let result = r.render(
+        &DisplayList::new(),
+        Size::new(0.0, 10.0),
+        1.0,
+        BACKGROUND,
+        None,
+    );
+    assert!(matches!(result, Err(Error::InvalidSize(_))));
+}
+
+#[test]
+fn text_without_text_system_is_an_error() {
+    let Some(mut r) = renderer(false) else { return };
+    let mut list = DisplayList::new();
+    list.push_text(TextPrimitive::new(
+        Point::new(0.0, 0.0),
+        "x",
+        Color::WHITE,
+        TextStyle::new(12.0),
+    ));
+    let result = r.render(&list, SIZE, 1.0, BACKGROUND, None);
+    assert!(matches!(result, Err(Error::Font(_))));
+}
+
+#[test]
+fn text_paints_pixels_inside_its_box_only() {
+    let Some(mut r) = renderer(false) else { return };
+    let Ok(mut text) = TextSystem::new() else {
+        eprintln!("SKIPPED: no system fonts");
+        return;
+    };
+    let style = TextStyle::new(20.0);
+    let content = "Tiếng Việt: Ặ ữ Đ đ";
+    let size = text.measure(content, &style);
+    let mut list = DisplayList::new();
+    list.push_text(TextPrimitive::new(
+        Point::new(10.0, 10.0),
+        content,
+        Color::WHITE,
+        style,
+    ));
+    let img = r
+        .render(
+            &list,
+            Size::new(260.0, 50.0),
+            1.0,
+            Color::BLACK,
+            Some(&mut text),
+        )
+        .expect("render");
+    let (mut inside, mut outside) = (0, 0);
+    for y in 0..img.height {
+        for x in 0..img.width {
+            let lit = img.pixel(x, y)[0] > 0;
+            let in_box = (x as f32) >= 10.0 - 4.0
+                && (x as f32) <= 10.0 + size.width + 4.0
+                && (y as f32) >= 10.0 - 4.0
+                && (y as f32) <= 10.0 + size.height + 4.0;
+            match (lit, in_box) {
+                (true, true) => inside += 1,
+                (true, false) => outside += 1,
+                _ => {}
+            }
+        }
+    }
+    assert!(
+        inside > 100,
+        "expected glyph pixels inside the text box, got {inside}"
+    );
+    assert_eq!(outside, 0, "pixels painted outside the measured text box");
+}
+
+/// Dung sai mỗi kênh (/255) khi so với ảnh golden. Đo trên một máy (RTX 5060 vs WARP, cảnh
+/// `shapes_scene`, scale 1/1.25/2): lệch tối đa 1/255, 1/255, 2/255. Chọn 3 = số đo lớn nhất
+/// (2) + 1 làm biên vì mới đo một cặp adapter. Chi tiết và giới hạn: `docs/research/offscreen-golden.md`.
+const GOLDEN_TOLERANCE: u8 = 3;
+
+fn golden_path(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("golden")
+        .join(name)
+}
+
+fn read_png(path: &std::path::Path) -> Image {
+    let file = std::fs::File::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut reader = png::Decoder::new(std::io::BufReader::new(file))
+        .read_info()
+        .expect("png header");
+    let mut rgba = vec![0; reader.output_buffer_size().expect("png size")];
+    let info = reader.next_frame(&mut rgba).expect("png data");
+    assert_eq!(
+        info.color_type,
+        png::ColorType::Rgba,
+        "golden must be RGBA8"
+    );
+    rgba.truncate(info.buffer_size());
+    Image {
+        width: info.width,
+        height: info.height,
+        rgba,
+    }
+}
+
+/// So `shapes_scene` ở `scale` với golden `name` trên cả adapter mặc định lẫn phần mềm.
+/// Đặt `MACON_UPDATE_GOLDEN=1` để ghi lại golden từ adapter phần mềm (ổn định hơn GPU thật).
+fn check_golden(name: &str, scale: f32) {
+    let (Some(mut default), Some(mut software)) = (renderer(false), renderer(true)) else {
+        return;
+    };
+    let from_software = render_shapes(&mut software, scale);
+    if std::env::var_os("MACON_UPDATE_GOLDEN").is_some() {
+        let path = golden_path(name);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("create golden dir");
+        from_software.write_png(&path).expect("write golden");
+        eprintln!("UPDATED {}", path.display());
+    }
+    let golden = read_png(&golden_path(name));
+    for (label, image) in [
+        ("software", from_software),
+        ("default", render_shapes(&mut default, scale)),
+    ] {
+        let diff = image
+            .max_channel_diff(&golden)
+            .unwrap_or_else(|| panic!("{label}: size differs from golden {name}"));
+        eprintln!("MEASURED {name} {label}: max channel diff {diff}/255");
+        assert!(
+            diff <= GOLDEN_TOLERANCE,
+            "{label} differs from {name} by {diff}/255 (tolerance {GOLDEN_TOLERANCE})"
+        );
+    }
+}
+
+#[test]
+fn shapes_match_golden_at_1x() {
+    check_golden("shapes_1x.png", 1.0);
+}
+
+#[test]
+fn shapes_match_golden_at_1_25x() {
+    check_golden("shapes_1_25x.png", 1.25);
+}
