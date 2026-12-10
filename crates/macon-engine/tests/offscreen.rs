@@ -68,6 +68,13 @@ fn render_list(renderer: &mut OffscreenRenderer, list: &DisplayList, scale: f32)
         .expect("render")
 }
 
+/// Font nhúng chỉ cho test (OFL), nguồn và hash: `docs/research/offscreen-golden.md`.
+const TEST_FONT: &[u8] = include_bytes!("fonts/BeVietnamPro-Regular.ttf");
+
+fn test_text_system() -> TextSystem {
+    TextSystem::with_font_data(TEST_FONT.to_vec()).expect("embedded test font")
+}
+
 fn render_shapes(renderer: &mut OffscreenRenderer, scale: f32) -> Image {
     render_list(renderer, &shapes_scene(), scale)
 }
@@ -252,10 +259,27 @@ fn read_png(path: &std::path::Path) -> Image {
 /// So `shapes_scene` ở `scale` với golden `name` trên cả adapter mặc định lẫn phần mềm.
 /// Đặt `MACON_UPDATE_GOLDEN=1` để ghi lại golden từ adapter phần mềm (ổn định hơn GPU thật).
 fn check_golden(name: &str, scale: f32, scene: fn() -> DisplayList) {
+    check_golden_with(name, scale, SIZE, GOLDEN_TOLERANCE, None, scene);
+}
+
+/// Như `check_golden` nhưng có kích thước cảnh, dung sai và font riêng (cảnh có chữ).
+/// Golden chữ dùng chung `GOLDEN_TOLERANCE`: đo GPU thật vs WARP lệch 1/255 (xem docs).
+fn check_golden_with(
+    name: &str,
+    scale: f32,
+    size: Size,
+    tolerance: u8,
+    mut text: Option<&mut TextSystem>,
+    scene: fn() -> DisplayList,
+) {
     let (Some(mut default), Some(mut software)) = (renderer(false), renderer(true)) else {
         return;
     };
-    let from_software = render_list(&mut software, &scene(), scale);
+    let mut render = |r: &mut OffscreenRenderer| {
+        r.render(&scene(), size, scale, BACKGROUND, text.as_deref_mut())
+            .expect("render")
+    };
+    let from_software = render(&mut software);
     if std::env::var_os("MACON_UPDATE_GOLDEN").is_some() {
         let path = golden_path(name);
         std::fs::create_dir_all(path.parent().expect("parent")).expect("create golden dir");
@@ -265,15 +289,15 @@ fn check_golden(name: &str, scale: f32, scene: fn() -> DisplayList) {
     let golden = read_png(&golden_path(name));
     for (label, image) in [
         ("software", from_software),
-        ("default", render_list(&mut default, &scene(), scale)),
+        ("default", render(&mut default)),
     ] {
         let diff = image
             .max_channel_diff(&golden)
             .unwrap_or_else(|| panic!("{label}: size differs from golden {name}"));
         eprintln!("MEASURED {name} {label}: max channel diff {diff}/255");
         assert!(
-            diff <= GOLDEN_TOLERANCE,
-            "{label} differs from {name} by {diff}/255 (tolerance {GOLDEN_TOLERANCE})"
+            diff <= tolerance,
+            "{label} differs from {name} by {diff}/255 (tolerance {tolerance})"
         );
     }
 }
@@ -517,4 +541,48 @@ fn viewport_can_contain_text() {
         [0, 0, 255],
         "outside the viewport keeps the UI background",
     );
+}
+
+const TEXT_SCENE_SIZE: Size = Size::new(200.0, 90.0);
+
+/// Chữ tiếng Việt xuống dòng (Ặ ữ Đ đ), cỡ 18dp, rộng tối đa 180dp.
+fn text_scene() -> DisplayList {
+    let mut list = DisplayList::new();
+    list.push_text(TextPrimitive::new(
+        Point::new(10.0, 10.0),
+        "Tiếng Việt: Ặ ữ Đ đ. Đặng Thị Ánh Tuyết ở Hà Nội",
+        Color::WHITE,
+        TextStyle::new(18.0).wrapped(180.0),
+    ));
+    list
+}
+
+fn check_text_golden(name: &str, scale: f32) {
+    let mut text = test_text_system();
+    check_golden_with(
+        name,
+        scale,
+        TEXT_SCENE_SIZE,
+        GOLDEN_TOLERANCE,
+        Some(&mut text),
+        text_scene,
+    );
+}
+
+#[test]
+fn text_matches_golden_at_1x() {
+    let _gpu = gpu_lock();
+    check_text_golden("text_1x.png", 1.0);
+}
+
+#[test]
+fn text_matches_golden_at_1_5x() {
+    let _gpu = gpu_lock();
+    check_text_golden("text_1_5x.png", 1.5);
+}
+
+#[test]
+fn text_matches_golden_at_2x() {
+    let _gpu = gpu_lock();
+    check_text_golden("text_2x.png", 2.0);
 }
