@@ -335,11 +335,6 @@ mod tests {
     use crate::runtime::event::RedrawMode;
     use crate::runtime::conformance::{self, Ticker};
 
-    /// Trần thời gian của test chỉ để bắt treo (khi dụng cụ đo gồm cả khởi tạo font/WARP trên
-    /// runner tải nặng nó có thể vượt 7 s). Điều test cần chứng minh là cận DƯỚI (không chạy sớm,
-    /// không quay bận), nên trần rộng không làm yếu test; treo thật còn bị watchdog/timeout bắt.
-    const SLOW_RUNNER_CEILING: Duration = Duration::from_secs(30);
-
     fn virtual_config(duration: Duration) -> HeadlessConfig {
         HeadlessConfig {
             time: TimeMode::Virtual,
@@ -376,20 +371,24 @@ mod tests {
     }
 
     #[test]
-    fn virtual_ten_seconds_runs_in_milliseconds() {
-        let started = Instant::now();
+    fn virtual_ten_seconds_runs_to_the_end() {
         let ticker = Ticker::default();
         let log = ticker.log.clone();
         if run_or_skip(virtual_config(Duration::from_secs(10)), ticker).is_none() {
             return;
         }
-        assert!(
-            started.elapsed() < SLOW_RUNNER_CEILING,
-            "{:?}",
-            started.elapsed()
-        );
         // Ticker tự dừng hẹn sau TICKS nhịp; 10 s ảo vẫn kết thúc đúng hạn.
         assert_eq!(log.lock().unwrap().len(), conformance::expected().len());
+    }
+
+    /// Chứng minh "thời gian ảo không ngủ" bằng đồng hồ ảo, không bằng đồng hồ tường: chờ 10 s ảo
+    /// chỉ đẩy đồng hồ tới hẹn và trả về ngay.
+    #[test]
+    fn virtual_pacer_jumps_to_the_deadline_instead_of_sleeping() {
+        let pacer = VirtualPacer(ManualClock::new());
+        let deadline = pacer.now() + Duration::from_secs(10);
+        pacer.wait(Some(deadline), &Wake::default());
+        assert_eq!(pacer.now(), deadline);
     }
 
     struct Recorder(Arc<Mutex<Vec<String>>>);
@@ -413,7 +412,6 @@ mod tests {
         }
         let elapsed = started.elapsed();
         assert!(elapsed >= Duration::from_millis(300), "{elapsed:?}");
-        assert!(elapsed < SLOW_RUNNER_CEILING, "{elapsed:?}");
         // Rảnh: chỉ có `Resized` ban đầu, không khung, không sự kiện nào khác.
         assert_eq!(log.lock().unwrap().len(), 1, "{:?}", log.lock().unwrap());
     }
@@ -454,7 +452,6 @@ mod tests {
                 return;
             }
             assert!(started.elapsed() >= Duration::from_millis(90), "{time:?}");
-            assert!(started.elapsed() < SLOW_RUNNER_CEILING, "{time:?}");
             let log = log.lock().unwrap();
             assert_eq!(log.len(), 2, "{log:?}");
             assert_eq!(log[1], "Woken");
@@ -582,19 +579,6 @@ mod tests {
         }
     }
 
-    /// Chạy trên luồng riêng để một vòng lặp vô hạn thành lỗi test chứ không treo CI.
-    fn run_with_deadline(
-        config: HeadlessConfig,
-        app: impl App + Send + 'static,
-    ) -> Result<(), Error> {
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tx.send(run(config, app, |_| {}));
-        });
-        rx.recv_timeout(Duration::from_secs(20))
-            .expect("headless::run did not return within 20 s (livelock)")
-    }
-
     fn font_skip(r: &Result<(), Error>) -> bool {
         matches!(r, Err(Error::Font(_))) && std::env::var_os("MACON_REQUIRE_GPU").is_none()
     }
@@ -605,7 +589,7 @@ mod tests {
             max_events: 1_000,
             ..virtual_config(Duration::from_secs(1))
         };
-        let r = run_with_deadline(config, AlwaysRedraw);
+        let r = run(config, AlwaysRedraw, |_| {});
         if font_skip(&r) {
             return;
         }
@@ -618,7 +602,7 @@ mod tests {
             max_events: 1_000,
             ..virtual_config(Duration::from_secs(1))
         };
-        let r = run_with_deadline(config, ZeroTimer);
+        let r = run(config, ZeroTimer, |_| {});
         if font_skip(&r) {
             return;
         }
@@ -630,17 +614,20 @@ mod tests {
         let config = HeadlessConfig {
             time: TimeMode::Real,
             duration: Some(Duration::from_millis(100)),
-            max_events: u64::MAX,
+            // Trần sự kiện cao hơn nhiều so với số khung chạy được trong 100 ms (không bao giờ chạm
+            // khi `duration` dừng đúng), nhưng hữu hạn: nếu `duration` hỏng thì test thất bại có tất
+            // định bằng `Error::Budget` thay vì treo hay phụ thuộc đồng hồ tường.
+            max_events: 100_000_000,
             ..HeadlessConfig::new(conformance::size())
         };
         let started = Instant::now();
-        let r = run_with_deadline(config, AlwaysRedraw);
+        let r = run(config, AlwaysRedraw, |_| {});
         if font_skip(&r) {
             return;
         }
-        // Trần sự kiện tắt: chỉ `duration` mới dừng được vòng lặp.
+        // Chỉ `duration` mới dừng được vòng lặp này.
         r.unwrap();
-        assert!(started.elapsed() < SLOW_RUNNER_CEILING);
+        assert!(started.elapsed() >= Duration::from_millis(100));
     }
 
     #[test]
@@ -660,7 +647,11 @@ mod tests {
             }
         }
         let n = Arc::new(Mutex::new(0));
-        let r = run_with_deadline(virtual_config(Duration::from_secs(1)), Burst(n.clone()));
+        let r = run(
+            virtual_config(Duration::from_secs(1)),
+            Burst(n.clone()),
+            |_| {},
+        );
         if font_skip(&r) {
             return;
         }

@@ -43,6 +43,10 @@ jobs:
         run: python -m unittest discover -s tools -p "test_*.py"
       - name: Architecture boundaries
         run: python tools/check_boundaries.py
+      # PR đổi cấu trúc module (thêm/xoá/đổi tên module, `//!`, mục `pub`, `crate::x`, test) phải sinh lại docs/CODEMAP.md:
+      # `python tools/generate_codemap.py` rồi commit. Lệch thì bước này đỏ và nói rõ mục nào lệch.
+      - name: CODEMAP khớp mã
+        run: python tools/generate_codemap.py --check
 
   gpu-linux:
     name: gpu offscreen tests (ubuntu, lavapipe)

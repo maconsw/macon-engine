@@ -6,6 +6,10 @@ use super::FontFamily;
 const LINE_HEIGHT_FACTOR: f32 = 1.25;
 
 /// Kiểu chữ.
+///
+/// Hướng đoạn (BiDi) luôn là `Auto` (ký tự mạnh đầu tiên quyết định): hướng `Ltr`/`Rtl` tường minh
+/// CHƯA hỗ trợ (cosmic-text 0.19 gọi `BidiInfo::new(line, None)`, không cho đặt mức đoạn; không dùng
+/// hack chèn LRM/RLM). Xem `docs/research/e6b-text.md`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TextStyle {
     /// Cỡ chữ (dp). Không hợp lệ (NaN, vô cực, ≤ 0) thì không vẽ chữ; lớn hơn `MAX_FONT_DP` bị kẹp
