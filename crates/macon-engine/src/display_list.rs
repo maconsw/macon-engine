@@ -4,7 +4,8 @@
 //!
 //! # Primitive được hỗ trợ và giới hạn
 //! Chỉ có ba loại: [`Primitive::Rect`] (bo góc, viền), [`Primitive::Text`] và
-//! [`Primitive::Viewport`]. CHƯA hỗ trợ: ảnh/texture của ứng dụng, đường (path), gradient, đổ bóng,
+//! [`Primitive::Viewport`]. CHƯA hỗ trợ: glyph màu (emoji màu: không vẽ, được đếm trong
+//! `Diagnostics::glyphs_unsupported`), ảnh/texture của ứng dụng, đường (path), gradient, đổ bóng,
 //! clip tuỳ ý, blur, độ trong suốt cho cả nhóm, vẽ wgpu thô. Viewport lồng trong viewport bị bỏ qua
 //! (chỉ một tầng). Thứ tự vẽ là thứ tự thêm vào list.
 //!

@@ -307,3 +307,39 @@ fn shaping_many_distinct_strings_does_not_grow_memory_without_bound() {
         "RAM tăng {before} → {after} MiB (cache shape không giới hạn)"
     );
 }
+
+#[test]
+fn color_glyphs_are_never_lost_silently() {
+    let Some(mut r) = renderer() else { return };
+    let Ok(mut text) = TextSystem::new() else {
+        skip("no fonts");
+        return;
+    };
+    let mut list = DisplayList::new();
+    list.push_text(TextPrimitive::new(
+        Point::new(2.0, 2.0),
+        "\u{1F600}\u{1F680}\u{2764}\u{FE0F}",
+        Color::WHITE,
+        TextStyle::new(24.0),
+    ));
+    let image = r
+        .render(
+            &list,
+            Size::new(120.0, 40.0),
+            1.0,
+            Color::BLACK,
+            Some(&mut text),
+        )
+        .expect("render");
+    let lit = image
+        .rgba
+        .chunks(4)
+        .filter(|p| p[0] > 16 || p[1] > 16 || p[2] > 16)
+        .count();
+    let diag = r.resource_stats().diagnostics;
+    eprintln!("emoji: {lit} pixel sáng, {diag:?}");
+    assert!(
+        lit > 0 || diag.glyphs_unsupported > 0,
+        "emoji không hiện và cũng không được đếm: {diag:?}"
+    );
+}

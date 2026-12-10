@@ -6,6 +6,7 @@ use cosmic_text::CacheKey;
 
 use crate::display_list::TextPrimitive;
 use crate::render::{FLOATS_PER_QUAD, linear_rgba, write_floats};
+use crate::text::Raster;
 use crate::text::TextSystem;
 
 /// Cạnh atlas (pixel). Đầy thì xoá atlas và dựng lại ở khung sau.
@@ -92,6 +93,10 @@ pub(crate) struct TextRenderer {
     atlas_full: bool,
     /// Glyph không vẽ được từ khi tạo (atlas đầy hoặc cache đầy), để báo trong `Diagnostics`.
     glyphs_dropped: u64,
+    /// Glyph màu gặp phải (chưa hỗ trợ), tính mỗi lần xuất hiện.
+    glyphs_unsupported: u64,
+    /// Khoá glyph màu đã biết (để khỏi rasterize lại); xoá cùng `slots`.
+    unsupported: std::collections::HashSet<CacheKey>,
 }
 
 impl TextRenderer {
@@ -143,6 +148,8 @@ impl TextRenderer {
             slots: HashMap::new(),
             atlas_full: false,
             glyphs_dropped: 0,
+            glyphs_unsupported: 0,
+            unsupported: std::collections::HashSet::new(),
         }
     }
 
@@ -150,8 +157,13 @@ impl TextRenderer {
         self.glyphs_dropped
     }
 
-    pub(crate) fn set_dropped(&mut self, count: u64) {
-        self.glyphs_dropped = count;
+    pub(crate) fn glyphs_unsupported(&self) -> u64 {
+        self.glyphs_unsupported
+    }
+
+    pub(crate) fn set_counters(&mut self, dropped: u64, unsupported: u64) {
+        self.glyphs_dropped = dropped;
+        self.glyphs_unsupported = unsupported;
     }
 
     pub(crate) fn add_dropped(&mut self, count: u64) {
@@ -170,6 +182,7 @@ impl TextRenderer {
             self.atlas_full = false;
             self.packer.reset();
             self.slots.clear();
+            self.unsupported.clear();
         }
     }
 
@@ -236,13 +249,28 @@ impl TextRenderer {
         if let Some(cached) = self.slots.get(&key) {
             return *cached;
         }
-        let Some(bitmap) = system.rasterize(key) else {
-            // Glyph rỗng (khoảng trắng...): nhớ để khỏi rasterize lại, trừ khi cache đã đầy (không
-            // mất gì vì không có gì để vẽ).
-            if self.slots.len() < MAX_CACHE_ENTRIES {
-                self.slots.insert(key, None);
-            }
+        if self.unsupported.contains(&key) {
+            self.glyphs_unsupported += 1;
             return None;
+        }
+        let bitmap = match system.rasterize(key) {
+            Raster::Mask(bitmap) => bitmap,
+            Raster::Empty => {
+                // Glyph rỗng (khoảng trắng...): nhớ để khỏi rasterize lại, trừ khi cache đã đầy
+                // (không mất gì vì không có gì để vẽ).
+                if self.slots.len() < MAX_CACHE_ENTRIES {
+                    self.slots.insert(key, None);
+                }
+                return None;
+            }
+            Raster::Unsupported => {
+                // Glyph màu: không vẽ, nhưng mỗi lần gặp đều đếm (nhớ khoá để khỏi rasterize lại).
+                if self.unsupported.len() < MAX_CACHE_ENTRIES {
+                    self.unsupported.insert(key);
+                }
+                self.glyphs_unsupported += 1;
+                return None;
+            }
         };
         if self.slots.len() >= MAX_CACHE_ENTRIES {
             // Cache đầy GIỮA khung (vd. 1e6 glyph khác nhau): bỏ glyph này, đếm, và đòi vẽ lại sau
