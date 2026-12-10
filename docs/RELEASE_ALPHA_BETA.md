@@ -1,0 +1,53 @@
+# Phát hành: số liệu kỹ thuật cho `0.1.0-alpha.1` và `0.1.0-beta.1`
+
+Chỉ tag + GitHub pre-release, mã nguồn, **không** crates.io. Tài liệu này chỉ chứa lệnh kỹ thuật và kết quả đo; chưa bump version, chưa tạo tag, chưa tạo release, không có workflow phát hành.
+Số liệu đo trên `main` = `ba245cf` (2026-12-10); chạy lại trước khi cắt thật.
+
+## 1. Gói `cargo package` (crate `macon-engine`)
+
+Lệnh: `cargo package -p macon-engine --allow-dirty` (có bước Verify, không dùng `--no-verify`).
+
+| Kiểm | Kết quả |
+|---|---|
+| Đóng gói | 39 tệp, 432 KiB (112,6 KiB nén); bước Verify biên dịch thành công |
+| `tests/` | 0 tệp (`exclude = ["tests/"]`): không có `tests/fonts` (font Be Vietnam Pro, OFL) và không có `tests/golden` |
+| Nội dung | `src/`, `examples/`, `Cargo.toml`, `Cargo.toml.orig`, `Cargo.lock`, `.cargo_vcs_info.json` |
+| `LICENSE-MIT`, `LICENSE-APACHE` | **không có** trong gói (nằm ở gốc workspace, ngoài thư mục crate; cargo chỉ tự thêm `LICENSE*` trong thư mục crate) |
+| README | **không có** (repo không có README; `Cargo.toml` không khai báo `readme`) |
+| Metadata | cảnh báo `manifest has no documentation, homepage or repository` |
+| Build từ `.crate` đã giải nén (không có `tests/`) | `cargo build --lib --examples` chạy được |
+| `cargo test --lib` từ `.crate` đã giải nén | **không biên dịch được**: mã `#[cfg(test)]` trong `src/text.rs` và `src/text/caret.rs` dùng `include_bytes!("../tests/fonts/…")` |
+
+Kết luận cho bản chỉ mã nguồn: **không cần sửa**, vì người dùng lấy mã từ git tag (có đủ `tests/`, `LICENSE-*`); `.crate` không được phát hành. Ghi rõ giới hạn trong ghi chú phát hành: "`cargo test` chạy từ cây git, không chạy từ `.crate`".
+
+Nếu sau này phát hành lên crates.io (ngoài phạm vi hai mốc này), cần: (a) đặt bản sao `LICENSE-MIT` và `LICENSE-APACHE` vào `crates/macon-engine/` (và một test giữ chúng khớp bản ở gốc), (b) thêm README và `readme`, `repository`, `description` đầy đủ, (c) bỏ `publish = false` sau khi kiểm tên crate/nhãn hiệu, (d) quyết định giữa việc giữ font test ngoài gói (unit test không chạy từ `.crate`) hoặc đưa font vào gói (trái mục tiêu hiện tại là không đóng gói font).
+
+## 2. Bump version (chưa áp dụng)
+
+Đã chạy thử rồi hoàn tác, cho cả `0.1.0-alpha.1` và `0.1.0-beta.1`: đổi `version = "0.0.1"` ở `[workspace.package]` của `Cargo.toml` làm `Cargo.lock` đổi đúng một dòng (`macon-engine`), và `cargo check` / `cargo test --workspace --locked --no-run` biên dịch bình thường. Không có nơi nào khác trong repo ghi cứng `0.0.1`. `publish = false` giữ nguyên.
+
+Với macon-ui: `version` của workspace, `rev` của `macon-engine` (đổi sang commit đã tag) và `Cargo.lock`.
+
+## 3. cargo-deny và hạn RUSTSEC-2026-0192
+
+- `cargo deny --all-features check` (cục bộ 0.20.2) trên main: `advisories ok, bans ok, licenses ok, sources ok`; CI dùng 0.22.x và cùng kết quả nhờ `unmaintained = "all"` đặt rõ.
+- Chỉ một advisory được bỏ qua: **RUSTSEC-2026-0192** (`ttf-parser` 0.25.1 không còn được bảo trì; chưa có CVE, không có bản vá). Đường duy nhất: `macon-engine` → `cosmic-text 0.19.0` → `fontdb 0.23.0` → `ttf-parser 0.25.1`. `cargo update --dry-run` không đưa ra bản `cosmic-text`/`fontdb` mới nào bỏ `ttf-parser`.
+- **Hạn xem lại: trước 2027-03-10** (PM chốt). Việc cần làm khi tới hạn: kiểm `fontdb`/`cosmic-text` đã chuyển sang `skrifa` chưa; nếu rồi thì nâng và gỡ mục `ignore` ở **cả hai** repo (`macon-engine/deny.toml`, `macon-ui/deny.toml`); nếu chưa thì xem lại lý do và dời hạn bằng quyết định ghi lại.
+- Chạy lại `cargo deny --all-features check` ở cả hai repo trước khi tag.
+
+## 4. Lệnh thủ công (không có workflow phát hành)
+
+Thay `<tag>` bằng `v0.1.0-alpha.1` hoặc `v0.1.0-beta.1`.
+
+```
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+MACON_REQUIRE_GPU=1 cargo test --workspace
+cargo deny --all-features check
+cargo package -p macon-engine --allow-dirty
+git tag -a <tag> -m "macon-engine <tag> (source only)"
+git push origin <tag>
+gh release create <tag> --repo maconsw/macon-engine --prerelease --title "<tag>" --notes-file RELEASE_NOTES.md
+```
+
+Không chạy `cargo publish`.
