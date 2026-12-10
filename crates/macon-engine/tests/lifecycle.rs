@@ -94,3 +94,25 @@ fn glyph_cache_stays_bounded_with_ever_changing_font_sizes() {
     eprintln!("5k distinct sizes: {stats:?}");
     assert!(stats.glyph_cache_entries <= 4096, "{stats:?}");
 }
+
+#[test]
+fn gpu_timing_is_off_by_default_and_measures_when_enabled() {
+    let Some(mut r) = renderer() else { return };
+    r.render(&scene(60.0), SIZE, 1.0, Color::BLACK, None)
+        .unwrap();
+    let off = r.take_gpu_time_ns();
+    if !r.set_gpu_timing(true) {
+        eprintln!("SKIPPED: adapter has no TIMESTAMP_QUERY (off={off:?})");
+        return;
+    }
+    assert_eq!(off, Some(0.0), "mặc định tắt thì không đo");
+    r.render(&scene(60.0), SIZE, 1.0, Color::BLACK, None)
+        .unwrap();
+    let ns = r.take_gpu_time_ns().expect("hỗ trợ");
+    eprintln!("gpu time of a small viewport scene: {ns} ns");
+    assert!(ns > 0.0 && ns < 5.0e9, "{ns}");
+    r.set_gpu_timing(false);
+    r.render(&scene(60.0), SIZE, 1.0, Color::BLACK, None)
+        .unwrap();
+    assert_eq!(r.take_gpu_time_ns(), Some(0.0));
+}

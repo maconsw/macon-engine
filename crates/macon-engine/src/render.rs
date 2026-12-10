@@ -261,6 +261,8 @@ pub(crate) struct Gpu {
     viewports: ViewportPool,
     /// Số buffer instance đã tạo từ đầu (mỗi khung/lớp tạo mới; đo chi phí cấp phát).
     buffers_created: std::sync::atomic::AtomicU64,
+    /// Đo thời gian GPU (chỉ benchmark); `None` nếu device không hỗ trợ.
+    pub(crate) timer: Option<crate::gpu_timer::GpuTimer>,
 }
 
 /// Số liệu tài nguyên GPU/cache đang giữ và đã cấp phát; để đo vòng đời, không phải API vẽ.
@@ -451,6 +453,7 @@ impl Gpu {
         let rect_pipeline = create_rect_pipeline(&device, format);
         let text = TextRenderer::new(&device, format);
         let viewports = ViewportPool::new(&device, format);
+        let timer = crate::gpu_timer::GpuTimer::new(&device, &queue);
         Self {
             device,
             queue,
@@ -458,6 +461,7 @@ impl Gpu {
             text,
             viewports,
             buffers_created: std::sync::atomic::AtomicU64::new(0),
+            timer,
         }
     }
 
@@ -595,6 +599,7 @@ impl Gpu {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                timestamp_writes: self.timer.as_ref().and_then(|t| t.pass_writes()),
                 ..Default::default()
             });
             let mut next_viewport = 0;
@@ -623,7 +628,13 @@ impl Gpu {
                 }
             }
         }
+        if let Some(timer) = &self.timer {
+            timer.resolve(&mut encoder);
+        }
         self.queue.submit([encoder.finish()]);
+        if let Some(timer) = &mut self.timer {
+            timer.collect(&self.device);
+        }
     }
 
     /// Instance chia thành nhiều buffer, mỗi buffer không vượt `max_buffer_size` của device.

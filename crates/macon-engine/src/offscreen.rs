@@ -97,8 +97,13 @@ impl OffscreenRenderer {
         }))
         .map_err(|e| Error::NoAdapter(e.to_string()))?;
         let adapter_name = adapter.get_info().name;
-        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
-            .map_err(|e| Error::Device(e.to_string()))?;
+        // Timestamp query chỉ để benchmark; xin nếu adapter có, không có thì vẫn chạy.
+        let timestamps = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: timestamps,
+            ..Default::default()
+        }))
+        .map_err(|e| Error::Device(e.to_string()))?;
         Ok(Self {
             gpu: Gpu::new(device, queue, FORMAT),
             adapter_name,
@@ -108,6 +113,23 @@ impl OffscreenRenderer {
     /// Số liệu tài nguyên hiện tại (đo vòng đời cache/pool).
     pub fn resource_stats(&self) -> crate::render::ResourceStats {
         self.gpu.stats()
+    }
+
+    /// Bật/tắt đo thời gian GPU (chỉ cho benchmark; làm chậm khung vì chờ GPU từng lớp). Trả về
+    /// `false` nếu adapter không hỗ trợ timestamp query.
+    pub fn set_gpu_timing(&mut self, enabled: bool) -> bool {
+        match &mut self.gpu.timer {
+            Some(timer) => {
+                timer.enabled = enabled;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Tổng thời gian GPU (ns) của các lớp vẽ từ lần gọi trước; `None` nếu không hỗ trợ.
+    pub fn take_gpu_time_ns(&mut self) -> Option<f64> {
+        self.gpu.timer.as_mut().map(|t| t.take_total_ns())
     }
 
     /// Tên adapter đang dùng (để ghi vào log đo).

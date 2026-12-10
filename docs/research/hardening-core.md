@@ -107,3 +107,25 @@ Không sửa (chỉ báo số): buffer instance tạo mới 3/khung/lớp (churn
 là tối ưu, chưa có bằng chứng ảnh hưởng nên không làm).
 Chưa đo: bộ nhớ GPU thật (wgpu 31 không có generate_report; số liệu là bộ đếm của chính engine), đường
 cửa sổ qua nhiều lần resize/mất surface.
+
+## Bổ sung theo QA (c7, c8, d2) và GPU timestamp
+
+- **c8 (99761c2)** gốc chữ 3e9 dp tràn i32 (`attempt to add with overflow`, text_render.rs:182 sau
+  khi sửa dòng cũ). ĐỎ: `huge_text_origin_does_not_overflow` panic. Sửa: gốc không hữu hạn → bỏ chữ;
+  còn lại chặn ±1e9 px. XANH 5/5 `limits`.
+- **c7 (4ae855e)** 4.194.305 hình trong một list vượt `max_buffer_size` (256 MiB, 64 byte/hình): ĐỎ
+  `wgpu error: Validation Error`. Sửa: instance chia nhiều buffer ≤ `max_buffer_size`, mỗi batch vẽ
+  theo đoạn (`split_range`, có unit test); cùng `draw_layer` nên áp dụng cả đường cửa sổ. XANH: test mất
+  ~34 s trên WARP (debug) vì dựng 268 MB instance — chậm có chủ ý, là cách duy nhất chạm giới hạn thật.
+- **d2 (e500ea6)** viewport rỗng/quá lớn bị bỏ qua: CHỌN giữ hành vi (bỏ qua, phần còn lại vẫn vẽ) và
+  ghi doc ở `ViewportPrimitive`, kèm test ghim hành vi. Lý do: đường cửa sổ không có kênh trả lỗi theo
+  khung; một viewport hỏng không nên làm mất cả UI.
+- **GPU timestamp**: `OffscreenRenderer::set_gpu_timing/take_gpu_time_ns`, mặc định TẮT, chỉ có khi
+  adapter hỗ trợ `TIMESTAMP_QUERY` (không cần Cargo feature; không đổi API vẽ). Đo thời gian render
+  pass của từng lớp (chờ GPU đồng bộ → chỉ benchmark), cộng dồn. Số đo `benchmark` (release):
+  | Adapter | Tổng/khung (render+đọc về) 100%→200% | GPU render pass 100%→200% |
+  |---|---|---|
+  | RTX 5060 | 3.2 → 6.3 ms | 0.015 → 0.038 ms |
+  | WARP | 40 → 97 ms | 23 → 75 ms |
+  Lưu ý: GPU time chỉ gồm render pass, không gồm copy về CPU; với RTX phần lớn 3–6 ms là đọc về +
+  chờ + CPU, không phải vẽ. Không phải số FPS của cửa sổ thật.
