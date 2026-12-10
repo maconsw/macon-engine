@@ -281,6 +281,11 @@ pub(crate) struct Gpu {
 /// (2 GiB) và đủ cho cảnh 4,2 triệu hình (268 MB) hay ảnh 8000x8000; không phải số đã đo trên máy
 /// tham chiếu.
 ///
+/// GIỚI HẠN (đọc kỹ): đây là ƯỚC TÍNH tài nguyên mà Engine tự quản lý (đích + buffer đọc về + ảnh trả
+/// về + atlas + texture viewport + instance), KHÔNG phải giới hạn tuyệt đối RAM/VRAM của cả tiến trình
+/// (driver, font, ứng dụng, hệ điều hành nằm ngoài). Ở ĐƯỜNG CỬA SỔ ngân sách chưa tính texture của
+/// surface (swapchain) và không cấu hình được; chỉ đường offscreen có `set_budget`.
+///
 /// LƯU Ý: ngân sách KHÔNG biết VRAM thật; GPU nhỏ hơn ngân sách vẫn có thể hết bộ nhớ trước. Bộ vẽ
 /// offscreen bắt lỗi hết bộ nhớ của wgpu (error scope) và trả `Error::Budget`; đường cửa sổ chưa
 /// có lớp bắt này (giới hạn đã biết).

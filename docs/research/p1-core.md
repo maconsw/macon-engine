@@ -129,3 +129,23 @@ XANH (sau sửa): cả ba pass; RAM đỉnh **+34 MiB** (nền gồm dàn chữ 
 Sửa (một commit vì hai phần dùng chung hàm): `headroom(used_here)` tính lại mỗi lần, trừ đích/readback, atlas, texture viewport hiện có, instance của các lớp ngoài (`pending_instance`) và của lớp này; viewport mới kiểm TỔNG (texture mới + mọi thứ trên); `queue_text` nhận `max_bytes`, cắt chuỗi ở ranh giới ký tự TRƯỚC khi dàn và chặn ghi instance vượt ngân sách (không cấp phát rồi mới cắt). Phần bị cắt vẫn đếm vào `glyphs_dropped`/`over_budget`.
 
 Phạm vi: toàn bộ chặn bằng `Error::Budget` chỉ ở ĐƯỜNG OFFSCREEN (`OffscreenRenderer::render` kiểm đích + so `over_budget`). Đường CỬA SỔ dùng cùng `draw_layer` nên cũng cắt/bỏ trước khi cấp phát, nhưng chỉ đếm vào `Diagnostics`, không báo lỗi; ngân sách mặc định của nó là 1 GiB (không cấu hình được) và `reserved_*` = 0 (chưa tính surface texture). Chưa đo RAM đỉnh ở đường cửa sổ.
+
+## Sửa cuối ngân sách (PR #17, base cd8fd18)
+
+**P1.1 — blit của viewport (4ac711e).** `fits()` khi vẽ viewport không tính 64 B instance blit (ghi vào `blit_bytes` SAU khi vẽ
+viewport con) và không kiểm CPU. Sửa: kiểm cả GPU lẫn CPU với blit, và trong lúc vẽ lớp con, `pending_instance` giữ cả instance đã
+dựng lẫn chỗ đã dành cho blit (lớp con không thể dùng 64 B đó).
+ĐỎ (`tests/budget_final.rs`, đích 8x8 + viewport 16x16, số byte tính tay: GPU = 256+2048+4.194.304+1024+64 = 4.197.696, CPU = 256+64):
+`viewport_blit_instance_gpu_budget_minus_one_byte_is_an_error` → `Ok(())` (phải Err(Budget)); `viewport_blit_instance_cpu_only_overflow_is_an_error`
+→ `Ok(())`. XANH: cả bốn (đúng ngân sách GPU: Ok; −1 byte: Err; đúng CPU: Ok; CPU thiếu 1 byte với GPU rộng: Err).
+
+**P1.2 — chỉ số slot viewport (commit kế).** `release_idle()` dùng `Vec::retain` dồn mục, làm lệch chỉ số slot đã lưu trong `viewport_slots`
+của khung đang vẽ. Tái hiện: pool có texture rảnh 20x20 ở chỉ số 0; khung có viewport đỏ (mới, chỉ số 1) rồi viewport xanh buộc giải phóng texture
+rảnh → mục đỏ dồn về chỉ số 0, slot đã lưu =1 trỏ nhầm texture xanh. ĐỎ: `viewport_slots_stay_valid_when_the_pool_evicts_idle_textures_mid_frame`
+→ `khung 0: viewport đỏ vẽ sai texture, left [0,0,255] right [255,0,0]` (vẽ NHẦM texture, không panic). Sửa: `Vec<Option<Entry>>`; `release_idle` để chỗ trống
+(chỉ số không đổi), `acquire` dùng lại chỗ trống, chỉ `end_frame` mới dồn. XANH: 9 khung đổi cỡ, ép giải phóng giữa khung bằng `ResourceBudget`, đúng màu từng viewport.
+Quan sát (không sửa): kiểm ngân sách khi viewport TÁI DÙNG texture rảnh cùng cỡ vẫn cộng thêm cỡ đó (tính hai lần) nên ngân sách sát có thể làm pool tạo lại
+texture mỗi khung — chỉ phí hiệu năng khi ngân sách rất chặt, không sai kết quả.
+
+**P2 — tài liệu.** Rustdoc `ResourceBudget`: ngân sách là ước tính tài nguyên Engine quản lý, không phải giới hạn tuyệt đối RAM/VRAM tiến trình; đường cửa sổ chưa tính
+texture surface và không cấu hình được.

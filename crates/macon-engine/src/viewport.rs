@@ -17,7 +17,9 @@ pub(crate) struct ViewportPool {
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     format: wgpu::TextureFormat,
-    entries: Vec<Entry>,
+    /// `None` = chỗ trống do `release_idle` để lại. Chỉ số một mục KHÔNG đổi cho tới `end_frame`, nên
+    /// slot đã trao cho người gọi trong khung luôn trỏ đúng texture.
+    entries: Vec<Option<Entry>>,
     created: u64,
 }
 
@@ -48,9 +50,9 @@ impl ViewportPool {
         if let Some(slot) = self
             .entries
             .iter()
-            .position(|e| !e.in_use && e.size == size)
+            .position(|e| e.as_ref().is_some_and(|e| !e.in_use && e.size == size))
         {
-            self.entries[slot].in_use = true;
+            self.entry_mut(slot).in_use = true;
             return slot;
         }
         self.created += 1;
@@ -84,26 +86,46 @@ impl ViewportPool {
                 },
             ],
         });
-        self.entries.push(Entry {
+        let entry = Some(Entry {
             size,
             _texture: texture,
             view,
             bind_group,
             in_use: true,
         });
-        self.entries.len() - 1
+        // Dùng lại chỗ trống nếu có (chỉ số các mục khác không đổi), không thì thêm vào cuối.
+        if let Some(free) = self.entries.iter().position(Option::is_none) {
+            self.entries[free] = entry;
+            free
+        } else {
+            self.entries.push(entry);
+            self.entries.len() - 1
+        }
+    }
+
+    fn entry(&self, slot: usize) -> &Entry {
+        self.entries[slot]
+            .as_ref()
+            .expect("slot trỏ tới texture đã bị giải phóng")
+    }
+
+    fn entry_mut(&mut self, slot: usize) -> &mut Entry {
+        self.entries[slot]
+            .as_mut()
+            .expect("slot trỏ tới texture đã bị giải phóng")
     }
 
     /// Tổng byte texture đang giữ (4 byte/pixel).
     pub(crate) fn bytes(&self) -> u64 {
         self.entries
             .iter()
+            .flatten()
             .map(|e| u64::from(e.size.0) * u64::from(e.size.1) * 4)
             .sum()
     }
 
     pub(crate) fn len(&self) -> usize {
-        self.entries.len()
+        self.entries.iter().flatten().count()
     }
 
     pub(crate) fn created(&self) -> u64 {
@@ -111,22 +133,29 @@ impl ViewportPool {
     }
 
     pub(crate) fn view(&self, slot: usize) -> wgpu::TextureView {
-        self.entries[slot].view.clone()
+        self.entry(slot).view.clone()
     }
 
     pub(crate) fn bind_group(&self, slot: usize) -> &wgpu::BindGroup {
-        &self.entries[slot].bind_group
+        &self.entry(slot).bind_group
     }
 
-    /// Giải phóng texture không dùng trong khung này (khi cần chỗ dưới ngân sách).
+    /// Giải phóng texture không dùng trong khung này (khi cần chỗ dưới ngân sách). Để lại chỗ trống,
+    /// KHÔNG dồn mục: slot đang được giữ trong khung vẫn đúng.
     pub(crate) fn release_idle(&mut self) {
-        self.entries.retain(|e| e.in_use);
+        for entry in &mut self.entries {
+            if entry.as_ref().is_some_and(|e| !e.in_use) {
+                *entry = None;
+            }
+        }
     }
 
     /// Cuối khung: giải phóng texture không dùng trong khung này (vd. sau khi đổi cỡ cửa sổ).
     pub(crate) fn end_frame(&mut self) {
-        self.entries.retain(|e| e.in_use);
-        for entry in &mut self.entries {
+        // Chỉ ở đây (cuối khung, không còn slot nào được giữ) mới dồn mục.
+        self.entries
+            .retain(|e| e.as_ref().is_some_and(|e| e.in_use));
+        for entry in self.entries.iter_mut().flatten() {
             entry.in_use = false;
         }
     }
