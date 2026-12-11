@@ -1,0 +1,491 @@
+//! Ảnh tham chiếu sinh bằng CPU cho gradient và path (chỉ test). Tất định, không cần GPU, chạy ở mọi
+//! job CI. Ảnh nằm trong `tests/golden/cpu/` và là đích so sánh (dung sai 3/255 mỗi kênh, như golden
+//! hiện có) cho bộ vẽ GPU khi phần GPU của E5.4/E5.6 xong; hiện test này chỉ khoá bộ nội suy gradient
+//! và bộ tessellation path khỏi thay đổi ngoài ý muốn (dung sai CPU với CPU là 1/255 cho khác biệt
+//! `powf` giữa nền tảng).
+//!
+//! # Sinh lại
+//! `MACON_UPDATE_GOLDEN=1 cargo test -p macon-engine --lib golden_cpu`
+//! rồi xem ảnh đổi và commit. Chỉ sinh lại khi chủ ý đổi hành vi.
+//!
+//! # Cách tạo ảnh
+//! Gradient: mỗi pixel lấy mẫu tại tâm (`(x + 0.5) / scale` dp), ra Linear RGB premultiplied, hợp
+//! lên nền trong Linear RGB (`src + nền * (1 - alpha)`) rồi mã hoá sRGB 8 bit. Path: lưới tam giác
+//! của tessellation ở pixel vật lý, độ phủ mỗi pixel = tỉ lệ 4x4 mẫu con nằm trong ít nhất một tam
+//! giác (hợp, nên tam giác chồng nhau ở chỗ nối nét không đếm hai lần), hợp lên nền như trên.
+//! Đây là tham chiếu để so chứ không phải bộ vẽ: cạnh mượt theo 17 mức độ phủ.
+
+use std::path::PathBuf;
+
+use crate::geometry::{Color, Point};
+use crate::graphics::gradient::{GradientStop, LinearGradient, Paint, RadialGradient, Spread};
+use crate::graphics::path::{FillRule, LineCap, LineJoin, Mesh, Path, PathBuilder, StrokeStyle};
+
+const SCALES: [(f32, &str); 4] = [(1.0, "1x"), (1.25, "1_25x"), (1.5, "1_5x"), (2.0, "2x")];
+const BACKGROUND: Color = Color::rgb(0.1, 0.1, 0.1);
+/// Dung sai so ảnh CPU với ảnh đã lưu (khác biệt `powf` giữa nền tảng).
+const CPU_TOLERANCE: u8 = 1;
+
+fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb8(l: f32) -> u8 {
+    let l = l.clamp(0.0, 1.0);
+    let s = if l <= 0.003_130_8 {
+        l * 12.92
+    } else {
+        1.055 * l.powf(1.0 / 2.4) - 0.055
+    };
+    (s * 255.0).round() as u8
+}
+
+fn linear(color: Color) -> [f32; 3] {
+    [
+        srgb_to_linear(color.r),
+        srgb_to_linear(color.g),
+        srgb_to_linear(color.b),
+    ]
+}
+
+/// `src` (Linear RGB premultiplied + alpha) trên `background` -> sRGB 8 bit RGBA đặc.
+fn composite(src: [f32; 4], background: Color) -> [u8; 4] {
+    let bg = linear(background);
+    let rgb = [0, 1, 2].map(|i| linear_to_srgb8(src[i] + bg[i] * (1.0 - src[3])));
+    [rgb[0], rgb[1], rgb[2], 255]
+}
+
+fn golden_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("golden")
+        .join("cpu")
+}
+
+fn read_png(path: &std::path::Path) -> (u32, u32, Vec<u8>) {
+    let file = std::fs::File::open(path).unwrap_or_else(|e| {
+        panic!(
+            "missing CPU golden {} ({e}); generate with MACON_UPDATE_GOLDEN=1",
+            path.display()
+        )
+    });
+    let mut reader = png::Decoder::new(std::io::BufReader::new(file))
+        .read_info()
+        .expect("png header");
+    let mut data = vec![0; reader.output_buffer_size().expect("png size")];
+    let info = reader.next_frame(&mut data).expect("png data");
+    assert_eq!(
+        info.color_type,
+        png::ColorType::Rgba,
+        "golden must be RGBA8"
+    );
+    data.truncate(info.buffer_size());
+    (info.width, info.height, data)
+}
+
+fn write_png(path: &std::path::Path, width: u32, height: u32, rgba: &[u8]) {
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("create golden dir");
+    let file = std::fs::File::create(path).expect("create golden");
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .expect("png header")
+        .write_image_data(rgba)
+        .expect("png data");
+}
+
+/// Cho phép tối đa `outlier_permille` phần nghìn pixel lệch quá `CPU_TOLERANCE` (nhưng không quá
+/// `OUTLIER_LIMIT`): với path, một mẫu con sát cạnh tam giác có thể đổi bên giữa các nền tảng
+/// (`sin`/`cos` của libm khác nhau ở bit cuối) và làm lệch một pixel cạnh vài mức độ phủ. Gradient
+/// không có ngoại lệ (0).
+const OUTLIER_LIMIT: u8 = 64;
+
+/// So `rgba` (`width` x `height`) với golden `name`, hoặc ghi lại khi `MACON_UPDATE_GOLDEN` có đặt.
+fn check(name: &str, width: u32, height: u32, rgba: &[u8], outlier_permille: usize) {
+    let path = golden_dir().join(name);
+    if std::env::var_os("MACON_UPDATE_GOLDEN").is_some() {
+        write_png(&path, width, height, rgba);
+        eprintln!("UPDATED {}", path.display());
+        return;
+    }
+    let (w, h, golden) = read_png(&path);
+    assert_eq!((w, h), (width, height), "{name}: size differs");
+    let mut outliers = 0;
+    let mut worst = 0;
+    for (a, b) in rgba.chunks(4).zip(golden.chunks(4)) {
+        let diff = a
+            .iter()
+            .zip(b)
+            .map(|(x, y)| x.abs_diff(*y))
+            .max()
+            .unwrap_or(0);
+        worst = worst.max(diff);
+        outliers += usize::from(diff > CPU_TOLERANCE);
+    }
+    let allowed = (width * height) as usize * outlier_permille / 1000;
+    assert!(
+        outliers <= allowed && (outliers == 0 || worst <= OUTLIER_LIMIT),
+        "{name}: {outliers} pixels differ by more than {CPU_TOLERANCE} (allowed {allowed}), worst {worst}"
+    );
+}
+
+fn pt(x: f32, y: f32) -> Point {
+    Point::new(x, y)
+}
+
+fn stop(offset: f32, color: Color) -> GradientStop {
+    GradientStop::new(offset, color)
+}
+
+// ---------------------------------------------------------------- gradient
+
+const CELL_W: f32 = 40.0;
+const CELL_H: f32 = 24.0;
+const GRADIENT_COLS: usize = 4;
+const GRADIENT_ROWS: usize = 2;
+
+/// Tám ô gradient (toạ độ cục bộ của ô, dp), theo thứ tự hàng.
+fn gradient_cells() -> Vec<Paint> {
+    let red = Color::rgb(1.0, 0.0, 0.0);
+    let green = Color::rgb(0.0, 1.0, 0.0);
+    let blue = Color::rgb(0.0, 0.0, 1.0);
+    let transparent_red = Color::new(1.0, 0.0, 0.0, 0.0);
+    let linear = |from: Point, to: Point, stops: Vec<GradientStop>, spread| {
+        Paint::Linear(LinearGradient::new(from, to, stops, spread).expect("linear gradient"))
+    };
+    let radial = |center: Point, radius: f32, stops: Vec<GradientStop>, spread| {
+        Paint::Radial(RadialGradient::new(center, radius, stops, spread).expect("radial gradient"))
+    };
+    vec![
+        // 0: Clamp, hai đầu mút giữ màu.
+        linear(
+            pt(8.0, 0.0),
+            pt(32.0, 0.0),
+            vec![stop(0.0, red), stop(1.0, blue)],
+            Spread::Clamp,
+        ),
+        // 1: đỏ trong suốt -> xanh đặc, không viền xám/đỏ nhờ premultiplied.
+        linear(
+            pt(4.0, 0.0),
+            pt(36.0, 0.0),
+            vec![stop(0.0, transparent_red), stop(1.0, blue)],
+            Spread::Clamp,
+        ),
+        // 2: ba vùng với hai chuyển cứng.
+        linear(
+            pt(0.0, 0.0),
+            pt(40.0, 0.0),
+            vec![
+                stop(0.0, red),
+                stop(0.4, red),
+                stop(0.4, green),
+                stop(0.7, green),
+                stop(0.7, blue),
+                stop(1.0, blue),
+            ],
+            Spread::Clamp,
+        ),
+        // 3: đường chéo, Repeat (ba chu kỳ).
+        linear(
+            pt(0.0, 0.0),
+            pt(14.0, 8.0),
+            vec![stop(0.0, Color::BLACK), stop(1.0, Color::WHITE)],
+            Spread::Repeat,
+        ),
+        // 4: Reflect.
+        linear(
+            pt(10.0, 0.0),
+            pt(20.0, 0.0),
+            vec![
+                stop(0.0, Color::rgb(1.0, 1.0, 0.0)),
+                stop(1.0, Color::rgb(1.0, 0.0, 1.0)),
+            ],
+            Spread::Reflect,
+        ),
+        // 5: xuyên tâm Clamp.
+        radial(
+            pt(20.0, 12.0),
+            14.0,
+            vec![stop(0.0, Color::WHITE), stop(1.0, Color::BLACK)],
+            Spread::Clamp,
+        ),
+        // 6: xuyên tâm Repeat.
+        radial(
+            pt(20.0, 12.0),
+            6.0,
+            vec![stop(0.0, red), stop(1.0, Color::rgb(1.0, 1.0, 0.0))],
+            Spread::Repeat,
+        ),
+        // 7: xuyên tâm Reflect, ba stop có alpha giảm dần.
+        radial(
+            pt(20.0, 12.0),
+            8.0,
+            vec![
+                stop(0.0, blue),
+                stop(0.5, Color::new(0.0, 1.0, 1.0, 0.5)),
+                stop(1.0, Color::new(0.0, 1.0, 1.0, 0.0)),
+            ],
+            Spread::Reflect,
+        ),
+    ]
+}
+
+fn sample_paint(paint: &Paint, local: Point) -> [f32; 4] {
+    match paint {
+        Paint::Linear(g) => g.sample(local),
+        Paint::Radial(g) => g.sample(local),
+        Paint::Solid(c) => {
+            let l = linear(*c);
+            [l[0] * c.a, l[1] * c.a, l[2] * c.a, c.a]
+        }
+    }
+}
+
+fn render_gradients(scale: f32) -> (u32, u32, Vec<u8>) {
+    let width = (CELL_W * GRADIENT_COLS as f32 * scale).ceil() as u32;
+    let height = (CELL_H * GRADIENT_ROWS as f32 * scale).ceil() as u32;
+    let cells = gradient_cells();
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let dp = pt((x as f32 + 0.5) / scale, (y as f32 + 0.5) / scale);
+            let col = ((dp.x / CELL_W) as usize).min(GRADIENT_COLS - 1);
+            let row = ((dp.y / CELL_H) as usize).min(GRADIENT_ROWS - 1);
+            let local = pt(dp.x - col as f32 * CELL_W, dp.y - row as f32 * CELL_H);
+            let src = sample_paint(&cells[row * GRADIENT_COLS + col], local);
+            rgba.extend_from_slice(&composite(src, BACKGROUND));
+        }
+    }
+    (width, height, rgba)
+}
+
+#[test]
+fn gradients_match_cpu_golden_at_every_dpi() {
+    for (scale, name) in SCALES {
+        let (w, h, rgba) = render_gradients(scale);
+        check(&format!("gradient_{name}.png"), w, h, &rgba, 0);
+    }
+}
+
+#[test]
+fn gradient_golden_spot_checks_do_not_depend_on_the_stored_files() {
+    // Kiểm vài điểm theo công thức để golden không "khoá" một kết quả sai.
+    let (w, _h, rgba) = render_gradients(1.0);
+    let px = |x: u32, y: u32| {
+        let i = ((y * w + x) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2]]
+    };
+    // Ô 0: trước điểm đầu (x < 8) là đỏ thuần, sau điểm cuối (x > 32) là xanh thuần.
+    assert_eq!(px(2, 5), [255, 0, 0]);
+    assert_eq!(px(38, 5), [0, 0, 255]);
+    // Ô 2 (cột 2 bắt đầu ở x = 80): vùng xanh lục ở offset 0,4..0,7 = x 96..108.
+    assert_eq!(px(80 + 20, 5), [0, 255, 0]);
+    assert_eq!(px(80 + 5, 5), [255, 0, 0]);
+    assert_eq!(px(80 + 35, 5), [0, 0, 255]);
+}
+
+// -------------------------------------------------------------------- path
+
+const PATH_CELL: f32 = 40.0;
+const PATH_COLS: usize = 3;
+const PATH_ROWS: usize = 2;
+const SUBSAMPLES: u32 = 4;
+
+fn star(origin: Point) -> Path {
+    // Ngũ giác sao: nối mỗi đỉnh thứ hai; vùng giữa quấn 2 lần (NonZero tô, EvenOdd để lỗ).
+    let vertex = |i: usize| {
+        let angle = -std::f32::consts::FRAC_PI_2 + i as f32 * std::f32::consts::TAU / 5.0;
+        pt(
+            origin.x + 20.0 + 16.0 * angle.cos(),
+            origin.y + 20.0 + 16.0 * angle.sin(),
+        )
+    };
+    let mut b = PathBuilder::new();
+    b.move_to(vertex(0));
+    for step in 1..5 {
+        b.line_to(vertex(step * 2 % 5));
+    }
+    b.close();
+    b.finish().expect("star")
+}
+
+fn blob(origin: Point) -> Path {
+    let p = |x: f32, y: f32| pt(origin.x + x, origin.y + y);
+    let mut b = PathBuilder::new();
+    b.move_to(p(6.0, 20.0))
+        .cubic_to(p(6.0, 2.0), p(34.0, 2.0), p(34.0, 20.0))
+        .quad_to(p(34.0, 38.0), p(20.0, 34.0))
+        .quad_to(p(6.0, 38.0), p(6.0, 20.0))
+        .close();
+    b.finish().expect("blob")
+}
+
+fn zigzag(origin: Point) -> Path {
+    let p = |x: f32, y: f32| pt(origin.x + x, origin.y + y);
+    let mut b = PathBuilder::new();
+    b.move_to(p(5.0, 30.0))
+        .line_to(p(15.0, 8.0))
+        .line_to(p(22.0, 30.0))
+        .line_to(p(26.0, 10.0))
+        .line_to(p(35.0, 12.0));
+    b.finish().expect("zigzag")
+}
+
+fn thin_curve(origin: Point) -> Path {
+    let p = |x: f32, y: f32| pt(origin.x + x, origin.y + y);
+    let mut b = PathBuilder::new();
+    b.move_to(p(4.0, 34.0))
+        .quad_to(p(20.0, -10.0), p(36.0, 34.0));
+    b.finish().expect("thin curve")
+}
+
+/// Sáu ô path: sao NonZero, sao EvenOdd, cong Bézier, zigzag miter/butt, zigzag round/round, nét
+/// mảnh 0,5 dp đầu vuông. Trả về các lưới ở pixel vật lý.
+fn path_meshes(scale: f32) -> Vec<Mesh> {
+    let origin = |index: usize| {
+        pt(
+            (index % PATH_COLS) as f32 * PATH_CELL,
+            (index / PATH_COLS) as f32 * PATH_CELL,
+        )
+    };
+    let tolerance = 0.05;
+    let wide = StrokeStyle::new(4.0).expect("style");
+    vec![
+        star(origin(0))
+            .fill_mesh(FillRule::NonZero, scale, tolerance)
+            .expect("mesh"),
+        star(origin(1))
+            .fill_mesh(FillRule::EvenOdd, scale, tolerance)
+            .expect("mesh"),
+        blob(origin(2))
+            .fill_mesh(FillRule::NonZero, scale, tolerance)
+            .expect("mesh"),
+        zigzag(origin(3))
+            .stroke_mesh(&wide, scale, tolerance)
+            .expect("mesh"),
+        zigzag(origin(4))
+            .stroke_mesh(
+                &wide.with_join(LineJoin::Round).with_cap(LineCap::Round),
+                scale,
+                tolerance,
+            )
+            .expect("mesh"),
+        thin_curve(origin(5))
+            .stroke_mesh(
+                &StrokeStyle::new(0.5)
+                    .expect("style")
+                    .with_cap(LineCap::Square),
+                scale,
+                tolerance,
+            )
+            .expect("mesh"),
+    ]
+}
+
+/// Độ phủ mỗi pixel của hợp các tam giác trong `meshes` (một lưới = một lớp màu).
+fn coverage(mesh: &Mesh, width: u32, height: u32) -> Vec<f32> {
+    let n = SUBSAMPLES;
+    let (sw, sh) = (width * n, height * n);
+    let mut hit = vec![false; (sw * sh) as usize];
+    for t in mesh.indices.chunks(3) {
+        let [a, b, c] = [t[0], t[1], t[2]].map(|i| mesh.positions[i as usize]);
+        let edge = |p: [f32; 2], q: [f32; 2], x: f32, y: f32| {
+            (q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0])
+        };
+        let min_x = a[0].min(b[0]).min(c[0]);
+        let max_x = a[0].max(b[0]).max(c[0]);
+        let min_y = a[1].min(b[1]).min(c[1]);
+        let max_y = a[1].max(b[1]).max(c[1]);
+        let to_sub = |v: f32, limit: u32| ((v * n as f32).floor().max(0.0) as u32).min(limit);
+        for sy in to_sub(min_y, sh - 1)..=to_sub(max_y, sh - 1) {
+            for sx in to_sub(min_x, sw - 1)..=to_sub(max_x, sw - 1) {
+                let (x, y) = ((sx as f32 + 0.5) / n as f32, (sy as f32 + 0.5) / n as f32);
+                let (e0, e1, e2) = (edge(a, b, x, y), edge(b, c, x, y), edge(c, a, x, y));
+                let inside =
+                    (e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0) || (e0 <= 0.0 && e1 <= 0.0 && e2 <= 0.0);
+                if inside {
+                    hit[(sy * sw + sx) as usize] = true;
+                }
+            }
+        }
+    }
+    let mut out = vec![0.0; (width * height) as usize];
+    for y in 0..height {
+        for x in 0..width {
+            let mut count = 0;
+            for j in 0..n {
+                for i in 0..n {
+                    count += u32::from(hit[((y * n + j) * sw + x * n + i) as usize]);
+                }
+            }
+            out[(y * width + x) as usize] = count as f32 / (n * n) as f32;
+        }
+    }
+    out
+}
+
+fn render_paths(scale: f32) -> (u32, u32, Vec<u8>) {
+    let width = (PATH_CELL * PATH_COLS as f32 * scale).ceil() as u32;
+    let height = (PATH_CELL * PATH_ROWS as f32 * scale).ceil() as u32;
+    let ink = Color::rgb(0.95, 0.55, 0.1);
+    let ink_linear = linear(ink);
+    let mut covered = vec![0.0_f32; (width * height) as usize];
+    for mesh in path_meshes(scale) {
+        for (total, c) in covered.iter_mut().zip(coverage(&mesh, width, height)) {
+            // Các ô không chồng nhau; cộng rồi kẹp phòng sai số làm tròn.
+            *total = (*total + c).min(1.0);
+        }
+    }
+    let mut rgba = Vec::with_capacity((width * height * 4) as usize);
+    for c in covered {
+        let src = [ink_linear[0] * c, ink_linear[1] * c, ink_linear[2] * c, c];
+        rgba.extend_from_slice(&composite(src, BACKGROUND));
+    }
+    (width, height, rgba)
+}
+
+#[test]
+fn paths_match_cpu_golden_at_every_dpi() {
+    for (scale, name) in SCALES {
+        let (w, h, rgba) = render_paths(scale);
+        check(&format!("path_{name}.png"), w, h, &rgba, 5);
+    }
+}
+
+#[test]
+fn path_golden_spot_checks_do_not_depend_on_the_stored_files() {
+    let (w, _h, rgba) = render_paths(2.0);
+    let ink = [242_u8, 140, 26];
+    let px = |x_dp: f32, y_dp: f32| {
+        let (x, y) = ((x_dp * 2.0) as u32, (y_dp * 2.0) as u32);
+        let i = ((y * w + x) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2]]
+    };
+    let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 6);
+    let bg = [26_u8, 26, 26]; // 0,1 sRGB = 25,5/255
+    // Tâm sao NonZero (ô 0) được tô, tâm sao EvenOdd (ô 1, gốc x = 40) là lỗ.
+    assert!(near(px(20.0, 21.0), ink), "{:?}", px(20.0, 21.0));
+    assert!(near(px(60.0, 21.0), bg), "{:?}", px(60.0, 21.0));
+    // Giữa blob (ô 2, gốc x = 80) được tô; góc ô trống.
+    assert!(near(px(100.0, 20.0), ink));
+    assert!(near(px(81.0, 1.0), bg));
+}
+
+#[test]
+fn cpu_golden_files_stay_small() {
+    let dir = golden_dir();
+    if std::env::var_os("MACON_UPDATE_GOLDEN").is_some() || !dir.exists() {
+        return;
+    }
+    let total: u64 = std::fs::read_dir(&dir)
+        .expect("golden dir")
+        .map(|entry| entry.expect("entry").metadata().expect("metadata").len())
+        .sum();
+    assert!(total < 100 * 1024, "CPU golden files total {total} bytes");
+}

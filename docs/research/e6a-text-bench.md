@@ -59,3 +59,27 @@ trên có offset hợp lệ nên không bị ảnh hưởng.
 - Test hồi quy dùng bộ đếm thao tác xác định (`text::caret::tests::table_work_is_linear_in_the_text`:
   ≤ 8 thao tác/ký tự và tỉ lệ ≈ 4 khi gấp 4 lần văn bản), không dùng đồng hồ nên không flaky;
   mô phỏng lại bản O(n²) làm test đỏ (36 triệu thao tác ở 6k ký tự).
+
+## F1: `hit_test` mỗi lần gọi, có RTL/BiDi (đo, "máy này")
+
+`text_bench` nay có thêm văn bản Hebrew, Arabic và BiDi (Hebrew + Latin + số + Arabic) và cột
+`hit/call(us)` (thời gian trung bình MỘT lần `hit_test`, 100 điểm rải đều). `hit_test` dựng một `Vec`
+ứng viên cho dòng được trúng (cấp phát mỗi lần gọi). Số đo trước khi quyết có sửa không (bản hiện tại,
+một dòng không xuống dòng; trung vị của 3 lần chạy; xuống dòng thì dòng ngắn nên 0,3-0,9 us):
+
+| văn bản | 1k ký tự | 10k | 100k |
+|---|---|---|---|
+| Latin | 3,1 us | 31 us | 690 us |
+| Hebrew | 3,0 us | 29 us | 640 us |
+| Arabic | 3,1 us | 32 us | 622 us |
+| BiDi hỗn hợp | 4,0 us | 37 us | 1181 us |
+
+Thí nghiệm A/B (hai tệp thực thi xen kẽ 3 lần, cùng máy): bản KHÔNG cấp phát `Vec` (hai lượt qua điểm
+dừng) nhanh ~1,9x ở Latin/Hebrew 100k (690 -> 368 us) và ~3,2x ở BiDi 100k (1181 -> 372 us), nhưng chậm
+hơn ~20% ở 1k-10k (3,1 -> 3,7 us; 30 -> 37 us).
+
+Kết luận: KHÔNG sửa. Một lần gọi tối đa ~1,2 ms ở trường hợp cực đoan (một dòng 100k ký tự, BiDi), còn
+~0,03 ms ở 10k, tức < 1 khung (16,7 ms) với mỗi lần di chuột/chạm một lần gọi; chênh lệch tuyệt đối
+của việc bỏ `Vec` không đáng kể ở cỡ văn bản thực tế (và còn xấu đi ở văn bản nhỏ). Nếu sau này cần
+hỏi hàng nghìn lần mỗi khung, hướng đúng là tìm nhị phân trên điểm dừng (dòng thuần một hướng), không
+phải bỏ `Vec`. Số đo là của máy chạy lúc đó (máy dùng chung, dao động theo tải), không phải ngân sách.

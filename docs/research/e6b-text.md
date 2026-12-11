@@ -13,8 +13,9 @@ Cập nhật theo từng bước E6b (font test: `crates/macon-engine/tests/font
 - **Hướng đoạn tường minh `Ltr`/`Rtl`** chưa hỗ trợ: cosmic-text 0.19 gọi `BidiInfo::new(line, None)`
   nên mức đoạn luôn tự động; không dùng hack LRM/RLM. Cần vá upstream hoặc ADR (spec Q7); PM giữ
   Auto-only cho E6b tới khi người dùng quyết.
-- **Chưa kiểm:** ảnh golden RTL/Devanagari/Thai (chỉ kiểm hình học caret/chọn và số glyph, không kiểm
-  hình vẽ có đúng); số trong đoạn RTL ngoài vài mẫu; IME trong văn bản RTL.
+- **Chưa kiểm:** ảnh golden Devanagari/Thai (chỉ kiểm hình học caret/chọn và số glyph, không kiểm
+  hình vẽ có đúng; golden RTL Hebrew/Arabic có từ F2, `tests/text_rtl_golden.rs`, duyệt bằng mắt, chống
+  hồi quy chứ không chứng minh đúng chính tả); số trong đoạn RTL ngoài vài mẫu; IME trong văn bản RTL.
 - **Dấu phụ và ký tự điều khiển BiDi (F3, `tests/text_bidi_marks.rs`):** hành vi thật của cosmic-text
   0.19 được ghim: tashkeel (Arabic) và niqqud (Hebrew) thuộc cụm của phụ âm (13 và 9 grapheme), không
   `.notdef`, một hộp chọn mỗi cụm, offset giữa cụm bị từ chối; LRE/RLE/LRO/RLO/PDF, LRI/RLI/FSI/PDI,
