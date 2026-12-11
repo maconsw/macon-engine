@@ -4,8 +4,9 @@ use std::collections::HashMap;
 
 use cosmic_text::CacheKey;
 
+use super::instance::{linear_rgba, write_floats};
+use super::pipeline::{create_textured_quad_pipeline, texture_sampler_layout};
 use crate::display_list::TextPrimitive;
-use crate::render::{linear_rgba, write_floats};
 use crate::resource::{BYTES_PER_QUAD, FLOATS_PER_QUAD};
 use crate::text::Raster;
 use crate::text::TextSystem;
@@ -365,85 +366,6 @@ impl TextRenderer {
         self.slots.insert(key, Some(slot));
         Some(slot)
     }
-}
-
-/// Layout bind group gồm một texture lọc được và một sampler, dùng cho atlas glyph và viewport.
-pub(crate) fn texture_sampler_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("texture + sampler"),
-        entries: &[
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: false,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                count: None,
-            },
-        ],
-    })
-}
-
-/// Pipeline quad instanced (4 vec4 mỗi instance) lấy mẫu một texture, trộn alpha.
-pub(crate) fn create_textured_quad_pipeline(
-    device: &wgpu::Device,
-    format: wgpu::TextureFormat,
-    bind_group_layout: &wgpu::BindGroupLayout,
-    label: &str,
-    wgsl: &str,
-) -> wgpu::RenderPipeline {
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(label),
-        source: wgpu::ShaderSource::Wgsl(wgsl.into()),
-    });
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some(label),
-        bind_group_layouts: &[Some(bind_group_layout)],
-        ..Default::default()
-    });
-    let attributes = wgpu::vertex_attr_array![
-        0 => Float32x4,
-        1 => Float32x4,
-        2 => Float32x4,
-        3 => Float32x4,
-    ];
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(label),
-        layout: Some(&layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs_main"),
-            compilation_options: Default::default(),
-            buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: (FLOATS_PER_QUAD * 4) as wgpu::BufferAddress,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &attributes,
-            })],
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs_main"),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        primitive: wgpu::PrimitiveState::default(),
-        depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
-        multiview_mask: None,
-        cache: None,
-    })
 }
 
 #[cfg(test)]

@@ -1,0 +1,97 @@
+//! Kích thước đích vẽ theo pixel vật lý: đổi từ dp (một lần), kiểm giới hạn texture, đặt viewport.
+
+use crate::geometry::Rect;
+
+/// Kích thước pixel vật lý của vùng `size` dp ở `scale_factor`: làm tròn lên, không âm.
+pub(super) fn physical_size(size: crate::geometry::Size, scale_factor: f32) -> (u32, u32) {
+    let to_pixels = |dp: f32| (dp * scale_factor).max(0.0).ceil() as u32;
+    (to_pixels(size.width), to_pixels(size.height))
+}
+
+/// Kích thước pixel của một đích vẽ ngoài màn hình, hoặc lỗi nếu `size`/`scale_factor` không hữu
+/// hạn, không dương, hoặc vượt `max_dimension` (giới hạn texture của GPU).
+pub(crate) fn checked_target_size(
+    size: crate::geometry::Size,
+    scale_factor: f32,
+    max_dimension: u32,
+) -> Result<(u32, u32), String> {
+    let finite = size.width.is_finite() && size.height.is_finite() && scale_factor.is_finite();
+    if !finite || scale_factor <= 0.0 {
+        return Err(format!(
+            "size {}x{} dp at scale {scale_factor} is not valid",
+            size.width, size.height
+        ));
+    }
+    let (width, height) = physical_size(size, scale_factor);
+    if width == 0 || height == 0 {
+        return Err(format!("{width}x{height} pixels"));
+    }
+    if width > max_dimension || height > max_dimension {
+        return Err(format!(
+            "{width}x{height} pixels exceeds the GPU texture limit of {max_dimension}"
+        ));
+    }
+    Ok((width, height))
+}
+
+/// Vị trí (pixel vật lý, làm tròn) và kích thước texture của một viewport; `None` nếu viewport
+/// rỗng hoặc lớn hơn giới hạn texture của GPU (khi đó bỏ qua, không vẽ).
+pub(super) fn viewport_placement(
+    rect: &Rect,
+    scale: f32,
+    max_dimension: u32,
+) -> Option<((i32, i32), (u32, u32))> {
+    let size = physical_size(rect.size, scale);
+    if !is_drawable(size) || size.0 > max_dimension || size.1 > max_dimension {
+        return None;
+    }
+    let origin = (
+        (rect.origin.x * scale).round() as i32,
+        (rect.origin.y * scale).round() as i32,
+    );
+    Some((origin, size))
+}
+
+/// Kích thước vật lý khác 0 (cửa sổ minimized có kích thước 0 thì không vẽ, không cấu hình).
+pub(super) fn is_drawable((width, height): (u32, u32)) -> bool {
+    width > 0 && height > 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn viewport_placement_rounds_origin_and_ceils_size() {
+        use crate::geometry::{Point, Size};
+        let rect = Rect::new(Point::new(10.4, 20.5), Size::new(100.0, 50.0));
+        assert_eq!(
+            viewport_placement(&rect, 1.25, 4096),
+            Some(((13, 26), (125, 63)))
+        );
+    }
+
+    #[test]
+    fn viewport_placement_rejects_empty_and_oversized() {
+        use crate::geometry::{Point, Size};
+        let at = |w, h| Rect::new(Point::new(0.0, 0.0), Size::new(w, h));
+        assert_eq!(viewport_placement(&at(0.0, 10.0), 1.0, 4096), None);
+        assert_eq!(viewport_placement(&at(5000.0, 10.0), 1.0, 4096), None);
+        assert!(viewport_placement(&at(4096.0, 4096.0), 1.0, 4096).is_some());
+    }
+
+    #[test]
+    fn physical_size_rounds_up() {
+        use crate::geometry::Size;
+        assert_eq!(physical_size(Size::new(100.0, 50.0), 1.25), (125, 63));
+        assert_eq!(physical_size(Size::new(10.0, 10.0), 1.0), (10, 10));
+        assert_eq!(physical_size(Size::new(-5.0, 0.0), 2.0), (0, 0));
+    }
+
+    #[test]
+    fn zero_sized_surface_is_not_drawable() {
+        assert!(!is_drawable((0, 600)));
+        assert!(!is_drawable((800, 0)));
+        assert!(is_drawable((1, 1)));
+    }
+}

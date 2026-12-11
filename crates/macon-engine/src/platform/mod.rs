@@ -13,7 +13,7 @@ mod input;
 
 use crate::error::Error;
 use crate::geometry::{Color, Point, Size};
-use crate::render::Renderer;
+use crate::gpu::Renderer;
 pub use crate::runtime::context::Context;
 pub use crate::runtime::event::{App, PlatformEvent, RedrawMode, WindowConfig};
 use crate::runtime::input::{ButtonState, Modifiers, TextDedup, key_text};
@@ -102,7 +102,8 @@ impl<A: App> Runner<A> {
                 .map_err(|e| Error::Window(e.to_string()))?,
         );
         window.set_ime_allowed(true);
-        let renderer = Renderer::new(window.clone())?;
+        let size = window.inner_size();
+        let renderer = Renderer::new(window.clone(), (size.width, size.height))?;
         Ok(Gfx { window, renderer })
     }
 
@@ -816,7 +817,7 @@ mod tests {
 
     #[test]
     fn dropped_frame_after_surface_loss_is_redrawn_in_on_demand_mode() {
-        use crate::render::recovery_after;
+        use crate::gpu::recovery_after;
         // OnDemand: không ai yêu cầu vẽ; chỉ có kết quả của renderer (mất bề mặt) mới đòi khung mới.
         let mut state = LoopState::default();
         let recovery = recovery_after(&wgpu::CurrentSurfaceTexture::Lost, 0);
@@ -890,7 +891,7 @@ mod tests {
     /// Mô phỏng một bề mặt LUÔN lỗi với `failure`: số khung `RedrawRequested` được vẽ trước khi vòng
     /// lặp tự dừng (tối đa 1000). Phản ánh đúng logic của `Renderer::render`.
     fn frames_until_quiet(mode: RedrawMode, failure: &wgpu::CurrentSurfaceTexture) -> u32 {
-        use crate::render::recovery_after;
+        use crate::gpu::recovery_after;
         let mut state = LoopState::default();
         let mut failed = 0;
         let mut frames = 0;
@@ -909,7 +910,7 @@ mod tests {
             frames += 1;
             let recovery = recovery_after(failure, failed);
             failed += 1;
-            state.set_surface_stalled(failed >= crate::render::MAX_FRAME_RETRIES);
+            state.set_surface_stalled(failed >= crate::gpu::MAX_FRAME_RETRIES);
             pending = state
                 .apply(&Commands::default(), true, recovery.redraw)
                 .request_redraw;
@@ -919,7 +920,7 @@ mod tests {
 
     #[test]
     fn a_permanently_failing_surface_never_causes_an_endless_retry_loop() {
-        use crate::render::MAX_FRAME_RETRIES;
+        use crate::gpu::MAX_FRAME_RETRIES;
         let failures = [
             ("Lost", wgpu::CurrentSurfaceTexture::Lost),
             ("Outdated", wgpu::CurrentSurfaceTexture::Outdated),
