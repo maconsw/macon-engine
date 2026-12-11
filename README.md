@@ -135,16 +135,19 @@ Limits to know about: the `graphics` module (image decoding, paths, gradients) i
 
 ## Development
 
-The same commands CI runs:
+The commands of the CI jobs `check` and `boundaries` (see [`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
 
 ```sh
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo check --workspace --locked
 cargo test --workspace --locked
+python -m unittest discover -s tools -p "test_*.py"
 python tools/check_boundaries.py
 python tools/generate_codemap.py --check
 ```
+
+CI also runs a `cargo-deny` job (dependency advisories and licenses, configured in [`deny.toml`](deny.toml)) and a Linux job (`gpu-linux`) that runs the GPU integration tests and the headless example on lavapipe with `MACON_REQUIRE_GPU=1`; these are not part of the list above.
 
 GPU tests skip with `SKIPPED` when no adapter is found; set `MACON_REQUIRE_GPU=1` to make that an error. Do not run several GPU test processes at the same time (see [`docs/research/gpu-concurrency.md`](docs/research/gpu-concurrency.md)).
 
