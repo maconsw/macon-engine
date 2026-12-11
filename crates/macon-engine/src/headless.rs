@@ -11,10 +11,12 @@ use std::time::{Duration, Instant};
 use crate::error::Error;
 use crate::geometry::{Color, Size};
 use crate::offscreen::{Image, OffscreenConfig, OffscreenRenderer};
-use crate::platform::{App, Commands, Context, LoopState, PlatformEvent, due_events, settle};
-use crate::scheduler::{Proxy, Timers, Waker};
+use crate::runtime::context::Context;
+use crate::runtime::event::{App, PlatformEvent};
+use crate::runtime::loop_state::{Commands, LoopState, due_events, settle};
+use crate::runtime::scheduler::{Proxy, Timers, Waker};
+use crate::runtime::time::{Clock, ManualClock, SystemClock};
 use crate::text::TextSystem;
-use crate::time::{Clock, ManualClock, SystemClock};
 
 /// Nhịp tối thiểu giữa hai khung khi app dùng `RedrawMode::Continuous` (danh nghĩa 60 Hz).
 const CONTINUOUS_INTERVAL: Duration = Duration::from_micros(16_667);
@@ -330,8 +332,8 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::RedrawMode;
-    use crate::platform::conformance::{self, Ticker};
+    use crate::runtime::conformance::{self, Ticker};
+    use crate::runtime::event::RedrawMode;
 
     fn virtual_config(duration: Duration) -> HeadlessConfig {
         HeadlessConfig {
