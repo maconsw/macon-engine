@@ -295,36 +295,141 @@ fn zero_declared_size_is_an_error() {
     assert!(decode(&with_declared_size(small, 1, 0)).is_err());
 }
 
+/// Bộ đệm RGBA8 được cấp một lần và bộ giải mã mở rộng tại chỗ, nên đỉnh bộ nhớ ảnh là đúng
+/// `width * height * 4` cho MỌI kiểu màu: giới hạn bằng đúng con số đó phải đủ, thiếu 1 byte thì từ chối
+/// (trước khi cấp phát). Trước đây giới hạn phải cộng thêm cả bộ đệm nguồn (30.000 B cho RGB 100x100).
 #[test]
-fn byte_limit_counts_decoder_buffer_plus_rgba_conversion() {
-    // RGB 100x100: bộ đệm 30.000 B + RGBA 40.000 B = 70.000 B đỉnh.
+fn byte_limit_is_exactly_the_rgba_image_size_for_every_colour_type() {
+    let rgba_len = 100u64 * 100 * 4;
+    let plte: Vec<u8> = (0..=255u8).flat_map(|i| [i, 255 - i, i / 2]).collect();
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "rgb8",
+            encode(
+                100,
+                100,
+                png::ColorType::Rgb,
+                png::BitDepth::Eight,
+                &vec![5u8; 100 * 100 * 3],
+                None,
+            ),
+        ),
+        (
+            "rgba8",
+            encode(
+                100,
+                100,
+                png::ColorType::Rgba,
+                png::BitDepth::Eight,
+                &vec![5u8; 100 * 100 * 4],
+                None,
+            ),
+        ),
+        (
+            "gray8",
+            encode(
+                100,
+                100,
+                png::ColorType::Grayscale,
+                png::BitDepth::Eight,
+                &vec![5u8; 100 * 100],
+                None,
+            ),
+        ),
+        (
+            "gray+alpha8",
+            encode(
+                100,
+                100,
+                png::ColorType::GrayscaleAlpha,
+                png::BitDepth::Eight,
+                &vec![5u8; 100 * 100 * 2],
+                None,
+            ),
+        ),
+        (
+            "rgba16",
+            encode(
+                100,
+                100,
+                png::ColorType::Rgba,
+                png::BitDepth::Sixteen,
+                &vec![5u8; 100 * 100 * 8],
+                None,
+            ),
+        ),
+        (
+            "palette8",
+            encode(
+                100,
+                100,
+                png::ColorType::Indexed,
+                png::BitDepth::Eight,
+                &vec![7u8; 100 * 100],
+                Some((&plte, &[])),
+            ),
+        ),
+    ];
+    for (name, png) in cases {
+        let image = decode_png(&png, &DecodeLimits::new(rgba_len, 1000))
+            .unwrap_or_else(|e| panic!("{name} at the exact limit: {e}"));
+        assert_eq!(image.rgba().len() as u64, rgba_len, "{name}");
+        assert!(
+            matches!(
+                decode_png(&png, &DecodeLimits::new(rgba_len - 1, 1000)),
+                Err(Error::Budget(_))
+            ),
+            "{name} one byte below the limit"
+        );
+    }
+}
+
+/// Vùng làm việc của bộ giải mã tỉ lệ với một hàng, không với cả ảnh: ảnh rất rộng vẫn giải mã được
+/// với giới hạn đúng bằng kích thước RGBA8 của nó.
+#[test]
+fn wide_image_decodes_at_the_exact_limit() {
+    let (w, h) = (16_384u32, 2u32);
     let png = encode(
-        100,
-        100,
-        png::ColorType::Rgb,
-        png::BitDepth::Eight,
-        &vec![5u8; 100 * 100 * 3],
-        None,
-    );
-    assert!(decode_png(&png, &DecodeLimits::new(70_000, 1000)).is_ok());
-    assert!(matches!(
-        decode_png(&png, &DecodeLimits::new(69_999, 1000)),
-        Err(Error::Budget(_))
-    ));
-    // RGBA 100x100: giải mã thẳng vào bộ đệm cuối, 40.000 B.
-    let rgba = encode(
-        100,
-        100,
+        w,
+        h,
         png::ColorType::Rgba,
-        png::BitDepth::Eight,
-        &vec![5u8; 100 * 100 * 4],
+        png::BitDepth::Sixteen,
+        &vec![9u8; w as usize * h as usize * 8],
         None,
     );
-    assert!(decode_png(&rgba, &DecodeLimits::new(40_000, 1000)).is_ok());
-    assert!(matches!(
-        decode_png(&rgba, &DecodeLimits::new(39_999, 1000)),
-        Err(Error::Budget(_))
-    ));
+    let limit = u64::from(w) * u64::from(h) * 4;
+    let image = decode_png(&png, &DecodeLimits::new(limit, w)).expect("decode");
+    assert_eq!(image.rgba().len() as u64, limit);
+}
+
+/// Mở rộng tại chỗ không được làm hỏng pixel: ảnh xám dốc đủ lớn, so từng pixel.
+#[test]
+fn in_place_expansion_keeps_every_pixel_of_a_large_image() {
+    let (w, h) = (257u32, 129u32);
+    let gray: Vec<u8> = (0..w * h).map(|i| (i % 251) as u8).collect();
+    let png = encode(
+        w,
+        h,
+        png::ColorType::Grayscale,
+        png::BitDepth::Eight,
+        &gray,
+        None,
+    );
+    let image = decode(&png).expect("decode");
+    for (i, px) in image.rgba().chunks(4).enumerate() {
+        let v = gray[i];
+        assert_eq!(px, [v, v, v, 255], "pixel {i}");
+    }
+    let rgb: Vec<u8> = (0..w * h * 3).map(|i| (i % 253) as u8).collect();
+    let png = encode(w, h, png::ColorType::Rgb, png::BitDepth::Eight, &rgb, None);
+    let image = decode(&png).expect("decode");
+    for (i, px) in image.rgba().chunks(4).enumerate() {
+        assert_eq!(
+            px,
+            [rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2], 255],
+            "pixel {i}"
+        );
+    }
 }
 
 #[test]

@@ -24,9 +24,17 @@ use crate::geometry::Point;
 pub const MAX_PATH_SEGMENTS: usize = 100_000;
 /// Độ lớn tối đa của một toạ độ (dp); lớn hơn bị từ chối để tessellation không bùng nổ.
 pub const MAX_PATH_COORD: f32 = 1.0e6;
+/// Độ lớn tối đa của một toạ độ SAU khi nhân `scale` (pixel vật lý), và của độ rộng nét sau `scale`.
+/// Chặn tràn `f32`/vô cực do `scale` lớn mà kiểm tra ở dp không bắt được (`1e6 dp * 1e30`).
+#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
+pub(crate) const MAX_PIXEL_COORD: f32 = 1.0e7;
 /// Số đỉnh tối đa của một lưới tessellation (đề xuất ban đầu, chưa đo); vượt thì `Error::Budget`.
 #[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
 pub(crate) const MAX_MESH_VERTICES: usize = 1 << 20;
+/// Số chỉ số tối đa của một lưới (6 chỉ số mỗi đỉnh: dư cho tô và nét thông thường). Bộ nhớ tối đa của
+/// một lưới = đỉnh 8 B + chỉ số 4 B = 32 MiB, kiểm cả hai, không chỉ đỉnh.
+#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
+pub(crate) const MAX_MESH_INDICES: usize = 6 * MAX_MESH_VERTICES;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Segment {
@@ -63,12 +71,26 @@ impl PathBuilder {
         }
     }
 
-    fn check_points(&mut self, points: &[Point]) -> bool {
+    /// Còn chỗ cho `extra` đoạn nữa không (ghi lỗi nếu không). Đoạn vẽ sau `close` còn kèm một
+    /// `move_to` ngầm, nên phải tính cả đoạn đó.
+    fn has_room(&mut self, extra: usize) -> bool {
         if self.error.is_some() {
             return false;
         }
-        if self.segments.len() >= MAX_PATH_SEGMENTS {
+        if self.segments.len().saturating_add(extra) > MAX_PATH_SEGMENTS {
             self.fail(format!("path has more than {MAX_PATH_SEGMENTS} segments"));
+            return false;
+        }
+        true
+    }
+
+    /// Số đoạn một đoạn vẽ mới sẽ thêm: chính nó, cộng `move_to` ngầm nếu đường con trước đã đóng.
+    fn drawing_cost(&self) -> usize {
+        1 + usize::from(!self.open && self.start.is_some())
+    }
+
+    fn check_points(&mut self, points: &[Point]) -> bool {
+        if self.error.is_some() {
             return false;
         }
         for p in points {
@@ -86,7 +108,7 @@ impl PathBuilder {
 
     /// Bắt đầu đường con mới tại `to`.
     pub fn move_to(&mut self, to: Point) -> &mut Self {
-        if self.check_points(&[to]) {
+        if self.has_room(1) && self.check_points(&[to]) {
             self.segments.push(Segment::MoveTo(to));
             self.start = Some(to);
             self.open = true;
@@ -112,7 +134,7 @@ impl PathBuilder {
 
     /// Đoạn thẳng tới `to`.
     pub fn line_to(&mut self, to: Point) -> &mut Self {
-        if self.check_points(&[to]) && self.begin_drawing() {
+        if self.has_room(self.drawing_cost()) && self.check_points(&[to]) && self.begin_drawing() {
             self.segments.push(Segment::LineTo(to));
         }
         self
@@ -120,7 +142,10 @@ impl PathBuilder {
 
     /// Bézier bậc 2 với điểm điều khiển `control`, tới `to`.
     pub fn quad_to(&mut self, control: Point, to: Point) -> &mut Self {
-        if self.check_points(&[control, to]) && self.begin_drawing() {
+        if self.has_room(self.drawing_cost())
+            && self.check_points(&[control, to])
+            && self.begin_drawing()
+        {
             self.segments.push(Segment::QuadTo(control, to));
         }
         self
@@ -128,7 +153,10 @@ impl PathBuilder {
 
     /// Bézier bậc 3 với hai điểm điều khiển, tới `to`.
     pub fn cubic_to(&mut self, control1: Point, control2: Point, to: Point) -> &mut Self {
-        if self.check_points(&[control1, control2, to]) && self.begin_drawing() {
+        if self.has_room(self.drawing_cost())
+            && self.check_points(&[control1, control2, to])
+            && self.begin_drawing()
+        {
             self.segments.push(Segment::CubicTo(control1, control2, to));
         }
         self
@@ -136,7 +164,7 @@ impl PathBuilder {
 
     /// Đóng đường con hiện tại bằng đoạn thẳng về điểm đầu. Không có đường con mở thì bỏ qua.
     pub fn close(&mut self) -> &mut Self {
-        if self.open && self.check_points(&[]) {
+        if self.open && self.has_room(1) {
             self.segments.push(Segment::Close);
             self.open = false;
         }
@@ -189,10 +217,24 @@ impl Path {
         self.segments.len()
     }
 
-    /// Dựng path của lyon ở pixel vật lý (đổi dp → pixel đúng một lần ở đây).
+    /// Dựng path của lyon ở pixel vật lý (đổi dp → pixel đúng một lần ở đây). Mọi toạ độ SAU khi nhân
+    /// `scale` phải hữu hạn và không vượt `MAX_PIXEL_COORD`, nếu không là `Err` (kiểm ở dp không đủ:
+    /// `scale` lớn có thể làm tràn).
     #[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
-    fn to_lyon(&self, scale: f32) -> lyon::path::Path {
-        let p = |q: Point| point(q.x * scale, q.y * scale);
+    fn to_lyon(&self, scale: f32) -> Result<lyon::path::Path, Error> {
+        let p = |q: Point| -> Result<lyon::math::Point, Error> {
+            let (x, y) = (q.x * scale, q.y * scale);
+            if !(x.is_finite() && y.is_finite())
+                || x.abs() > MAX_PIXEL_COORD
+                || y.abs() > MAX_PIXEL_COORD
+            {
+                return Err(Error::InvalidPath(format!(
+                    "point {q:?} at scale {scale} is not a finite pixel coordinate within \
+                     +/-{MAX_PIXEL_COORD}"
+                )));
+            }
+            Ok(point(x, y))
+        };
         let mut builder = lyon::path::Path::builder();
         let mut open = false;
         for segment in self.segments.iter() {
@@ -201,17 +243,17 @@ impl Path {
                     if open {
                         builder.end(false);
                     }
-                    builder.begin(p(a));
+                    builder.begin(p(a)?);
                     open = true;
                 }
                 Segment::LineTo(a) => {
-                    builder.line_to(p(a));
+                    builder.line_to(p(a)?);
                 }
                 Segment::QuadTo(c, a) => {
-                    builder.quadratic_bezier_to(p(c), p(a));
+                    builder.quadratic_bezier_to(p(c)?, p(a)?);
                 }
                 Segment::CubicTo(c1, c2, a) => {
-                    builder.cubic_bezier_to(p(c1), p(c2), p(a));
+                    builder.cubic_bezier_to(p(c1)?, p(c2)?, p(a)?);
                 }
                 Segment::Close => {
                     builder.end(true);
@@ -222,7 +264,7 @@ impl Path {
         if open {
             builder.end(false);
         }
-        builder.build()
+        Ok(builder.build())
     }
 }
 
@@ -326,12 +368,38 @@ pub(crate) struct Mesh {
 /// Gom đỉnh/chỉ số, từ chối khi quá `max_vertices` (lyon trả `TooManyVertices`).
 struct Collector {
     mesh: Mesh,
+    limits: MeshLimits,
+    /// Đã có tam giác bị từ chối vì quá `max_indices`.
+    indices_overflowed: bool,
+}
+
+/// Giới hạn kích thước một lưới: đỉnh VÀ chỉ số.
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
+struct MeshLimits {
     max_vertices: usize,
+    max_indices: usize,
+}
+
+#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
+impl MeshLimits {
+    const DEFAULT: Self = Self {
+        max_vertices: MAX_MESH_VERTICES,
+        max_indices: MAX_MESH_INDICES,
+    };
+
+    fn collector(self) -> Collector {
+        Collector {
+            mesh: Mesh::default(),
+            limits: self,
+            indices_overflowed: false,
+        }
+    }
 }
 
 impl Collector {
     fn push(&mut self, position: [f32; 2]) -> Result<lyon::VertexId, lyon::GeometryBuilderError> {
-        if self.mesh.positions.len() >= self.max_vertices {
+        if self.mesh.positions.len() >= self.limits.max_vertices {
             return Err(lyon::GeometryBuilderError::TooManyVertices);
         }
         let id = lyon::VertexId::from_usize(self.mesh.positions.len());
@@ -342,6 +410,11 @@ impl Collector {
 
 impl GeometryBuilder for Collector {
     fn add_triangle(&mut self, a: lyon::VertexId, b: lyon::VertexId, c: lyon::VertexId) {
+        // `add_triangle` không trả lỗi: ghi cờ và bỏ tam giác, `finish` đổi cờ thành `Err(Budget)`.
+        if self.mesh.indices.len().saturating_add(3) > self.limits.max_indices {
+            self.indices_overflowed = true;
+            return;
+        }
         self.mesh
             .indices
             .extend([a.offset(), b.offset(), c.offset()]);
@@ -393,22 +466,23 @@ fn map_tessellation_error(error: lyon::TessellationError) -> Error {
 
 #[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
 impl Path {
-    /// Lưới tô của path ở `scale` (dp → pixel) với `tolerance` pixel, tối đa `MAX_MESH_VERTICES` đỉnh.
+    /// Lưới tô của path ở `scale` (dp → pixel) với `tolerance` pixel; tối đa `MAX_MESH_VERTICES` đỉnh
+    /// và `MAX_MESH_INDICES` chỉ số.
     pub(crate) fn fill_mesh(
         &self,
         rule: FillRule,
         scale: f32,
         tolerance: f32,
     ) -> Result<Mesh, Error> {
-        self.fill_mesh_capped(rule, scale, tolerance, MAX_MESH_VERTICES)
+        self.fill_mesh_limited(rule, scale, tolerance, MeshLimits::DEFAULT)
     }
 
-    fn fill_mesh_capped(
+    fn fill_mesh_limited(
         &self,
         rule: FillRule,
         scale: f32,
         tolerance: f32,
-        max_vertices: usize,
+        limits: MeshLimits,
     ) -> Result<Mesh, Error> {
         check_scale_and_tolerance(scale, tolerance)?;
         let rule = match rule {
@@ -416,36 +490,42 @@ impl Path {
             FillRule::EvenOdd => lyon::path::FillRule::EvenOdd,
         };
         let options = lyon::FillOptions::tolerance(tolerance).with_fill_rule(rule);
-        let mut out = Collector {
-            mesh: Mesh::default(),
-            max_vertices,
-        };
+        let path = self.to_lyon(scale)?;
+        let mut out = limits.collector();
         lyon::FillTessellator::new()
-            .tessellate_path(&self.to_lyon(scale), &options, &mut out)
+            .tessellate_path(&path, &options, &mut out)
             .map_err(map_tessellation_error)?;
-        Ok(out.mesh)
+        out.finish()
     }
 
-    /// Lưới nét của path ở `scale` với `tolerance` pixel; độ rộng nét cũng nhân `scale`.
+    /// Lưới nét của path ở `scale` với `tolerance` pixel; độ rộng nét cũng nhân `scale` và, sau khi
+    /// nhân, phải hữu hạn và không vượt `MAX_PIXEL_COORD`.
     pub(crate) fn stroke_mesh(
         &self,
         style: &StrokeStyle,
         scale: f32,
         tolerance: f32,
     ) -> Result<Mesh, Error> {
-        self.stroke_mesh_capped(style, scale, tolerance, MAX_MESH_VERTICES)
+        self.stroke_mesh_limited(style, scale, tolerance, MeshLimits::DEFAULT)
     }
 
-    fn stroke_mesh_capped(
+    fn stroke_mesh_limited(
         &self,
         style: &StrokeStyle,
         scale: f32,
         tolerance: f32,
-        max_vertices: usize,
+        limits: MeshLimits,
     ) -> Result<Mesh, Error> {
         check_scale_and_tolerance(scale, tolerance)?;
         // Các trường công khai có thể bị sửa sau `new`: kiểm lại như `new`.
         let checked = StrokeStyle::new(style.width)?.with_miter_limit(style.miter_limit)?;
+        let width = checked.width * scale;
+        if !width.is_finite() || width <= 0.0 || width > MAX_PIXEL_COORD {
+            return Err(Error::InvalidPath(format!(
+                "stroke width {} at scale {scale} is {width} pixels, outside (0, {MAX_PIXEL_COORD}]",
+                checked.width
+            )));
+        }
         let join = match style.join {
             LineJoin::Miter => lyon::LineJoin::Miter,
             LineJoin::Round => lyon::LineJoin::Round,
@@ -457,18 +537,29 @@ impl Path {
             LineCap::Square => lyon::LineCap::Square,
         };
         let options = lyon::StrokeOptions::tolerance(tolerance)
-            .with_line_width(checked.width * scale)
+            .with_line_width(width)
             .with_line_join(join)
             .with_line_cap(cap)
             .with_miter_limit(checked.miter_limit);
-        let mut out = Collector {
-            mesh: Mesh::default(),
-            max_vertices,
-        };
+        let path = self.to_lyon(scale)?;
+        let mut out = limits.collector();
         lyon::StrokeTessellator::new()
-            .tessellate_path(&self.to_lyon(scale), &options, &mut out)
+            .tessellate_path(&path, &options, &mut out)
             .map_err(map_tessellation_error)?;
-        Ok(out.mesh)
+        out.finish()
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
+impl Collector {
+    /// Lưới kết quả, hoặc `Err(Budget)` nếu có tam giác bị bỏ vì quá giới hạn chỉ số.
+    fn finish(self) -> Result<Mesh, Error> {
+        if self.indices_overflowed {
+            return Err(Error::Budget(
+                "path tessellation exceeds the index limit".into(),
+            ));
+        }
+        Ok(self.mesh)
     }
 }
 
@@ -478,6 +569,13 @@ mod tests {
 
     fn pt(x: f32, y: f32) -> Point {
         Point::new(x, y)
+    }
+
+    fn vertex_cap(max_vertices: usize) -> MeshLimits {
+        MeshLimits {
+            max_vertices,
+            max_indices: usize::MAX,
+        }
     }
 
     fn square(x: f32, y: f32, side: f32, clockwise: bool) -> [Point; 4] {
@@ -847,16 +945,16 @@ mod tests {
             .close();
         let path = b.finish().expect("path");
         assert!(matches!(
-            path.fill_mesh_capped(FillRule::NonZero, 1.0, 0.01, 10),
+            path.fill_mesh_limited(FillRule::NonZero, 1.0, 0.01, vertex_cap(10)),
             Err(Error::Budget(_))
         ));
         let style = StrokeStyle::new(2.0).expect("style");
         assert!(matches!(
-            path.stroke_mesh_capped(&style, 1.0, 0.01, 10),
+            path.stroke_mesh_limited(&style, 1.0, 0.01, vertex_cap(10)),
             Err(Error::Budget(_))
         ));
         assert!(
-            path.fill_mesh_capped(FillRule::NonZero, 1.0, 0.5, 10_000)
+            path.fill_mesh_limited(FillRule::NonZero, 1.0, 0.5, vertex_cap(10_000))
                 .is_ok()
         );
     }
@@ -898,5 +996,166 @@ mod tests {
                 "lyon type leaks into the public API: {line}"
             );
         }
+    }
+
+    fn big_curve() -> Path {
+        let mut b = PathBuilder::new();
+        b.move_to(pt(0.0, 0.0))
+            .cubic_to(pt(0.0, -500.0), pt(1000.0, -500.0), pt(1000.0, 0.0))
+            .close();
+        b.finish().expect("path")
+    }
+
+    #[test]
+    fn index_cap_is_enforced_separately_from_the_vertex_cap() {
+        let path = big_curve();
+        let only_indices = MeshLimits {
+            max_vertices: usize::MAX,
+            max_indices: 6,
+        };
+        assert!(matches!(
+            path.fill_mesh_limited(FillRule::NonZero, 1.0, 0.05, only_indices),
+            Err(Error::Budget(_))
+        ));
+        let style = StrokeStyle::new(2.0).expect("style");
+        assert!(matches!(
+            path.stroke_mesh_limited(&style, 1.0, 0.05, only_indices),
+            Err(Error::Budget(_))
+        ));
+        // Đủ chỗ cho chỉ số thì qua; số chỉ số luôn là bội số của 3 và không vượt giới hạn.
+        let roomy = MeshLimits {
+            max_vertices: usize::MAX,
+            max_indices: 1 << 20,
+        };
+        let mesh = path
+            .fill_mesh_limited(FillRule::NonZero, 1.0, 0.05, roomy)
+            .expect("mesh");
+        assert_eq!(mesh.indices.len() % 3, 0);
+        assert!(mesh.indices.len() <= roomy.max_indices);
+        assert!(
+            mesh.indices
+                .iter()
+                .all(|i| (*i as usize) < mesh.positions.len())
+        );
+    }
+
+    #[test]
+    fn default_limits_bound_memory_to_32_mib() {
+        let bytes = MAX_MESH_VERTICES * 8 + MAX_MESH_INDICES * 4;
+        assert_eq!(bytes, 32 << 20);
+    }
+
+    #[test]
+    fn scale_overflowing_a_valid_dp_coordinate_is_an_error() {
+        let mut b = PathBuilder::new();
+        b.move_to(pt(0.0, 0.0)).line_to(pt(MAX_PATH_COORD, 1.0));
+        let path = b.finish().expect("valid in dp");
+        // 1e6 dp * 1e30 tràn thành vô cực; 1e6 * 20 vượt MAX_PIXEL_COORD; 1e6 * 10 đúng bằng giới hạn.
+        for scale in [1.0e30, 3.0e38, 20.0] {
+            assert!(
+                matches!(
+                    path.fill_mesh(FillRule::NonZero, scale, 0.1),
+                    Err(Error::InvalidPath(_))
+                ),
+                "fill at scale {scale}"
+            );
+            let style = StrokeStyle::new(1.0 / scale.max(1.0)).expect("style");
+            assert!(
+                matches!(
+                    path.stroke_mesh(&style, scale, 0.1),
+                    Err(Error::InvalidPath(_))
+                ),
+                "stroke at scale {scale}"
+            );
+        }
+        let style = StrokeStyle::new(1.0).expect("style");
+        assert!(path.stroke_mesh(&style, 10.0, 1000.0).is_ok());
+    }
+
+    #[test]
+    fn stroke_width_is_checked_after_scaling() {
+        let path = line(pt(0.0, 0.0), pt(10.0, 0.0));
+        let width = StrokeStyle::new(1.0e6).expect("a huge width is fine in dp");
+        // Sau scale vượt giới hạn: lỗi, không phải lưới khổng lồ hay NaN.
+        assert!(matches!(
+            path.stroke_mesh(&width, 100.0, 1.0),
+            Err(Error::InvalidPath(_))
+        ));
+        assert!(matches!(
+            path.stroke_mesh(&StrokeStyle::new(1.0e30).expect("style"), 1.0, 1.0),
+            Err(Error::InvalidPath(_))
+        ));
+        // Nhân với scale nhỏ khiến rộng nét về 0 (underflow): từ chối thay vì vẽ nét rộng 0.
+        let tiny = StrokeStyle::new(1.0e-30).expect("style");
+        assert!(path.stroke_mesh(&tiny, 1.0e-30, 0.1).is_err());
+    }
+
+    #[test]
+    fn segment_cap_counts_the_implicit_move_after_close() {
+        // Mỗi cặp (line_to, close) sau close đầu tiên thêm 3 đoạn (move ngầm, line, close). Thử vài
+        // số `move_to` đầu để một lần cặp này rơi đúng vào chỗ còn MAX - 1 (trước đây vượt cap 1 đoạn).
+        for prefix in 1..=3 {
+            let mut b = PathBuilder::new();
+            for _ in 0..prefix {
+                b.move_to(pt(0.0, 0.0));
+            }
+            let mut i = 0.0;
+            while b.error.is_none() {
+                i += 1.0;
+                b.line_to(pt(i, 1.0)).close();
+                assert!(
+                    b.segments.len() <= MAX_PATH_SEGMENTS,
+                    "prefix {prefix}: {} segments",
+                    b.segments.len()
+                );
+            }
+            assert!(b.finish().is_err());
+            assert!(b.segments.len() <= MAX_PATH_SEGMENTS);
+        }
+    }
+
+    #[test]
+    fn segment_cap_is_exact_with_implicit_moves() {
+        // move(1) + [line, close](2) lặp, rồi [move ngầm, line](2) ... luôn đúng MAX khi vừa khít.
+        let mut b = PathBuilder::new();
+        b.move_to(pt(0.0, 0.0));
+        b.line_to(pt(1.0, 0.0)).close(); // 3 đoạn
+        while b.segments.len() + 3 <= MAX_PATH_SEGMENTS {
+            b.line_to(pt(2.0, 1.0)).close(); // +3 (move ngầm, line, close)
+        }
+        assert!(b.error.is_none());
+        let remaining = MAX_PATH_SEGMENTS - b.segments.len();
+        // Một đoạn vẽ sau close cần 2 chỗ (move ngầm + line): thiếu chỗ thì lỗi, không vượt cap.
+        if remaining < 2 {
+            b.line_to(pt(3.0, 3.0));
+            assert!(b.error.is_some());
+        } else {
+            b.line_to(pt(3.0, 3.0));
+            assert!(b.error.is_none());
+        }
+        assert!(b.segments.len() <= MAX_PATH_SEGMENTS);
+    }
+
+    #[test]
+    fn move_to_and_close_respect_the_segment_cap_too() {
+        let mut b = PathBuilder::new();
+        for i in 0..MAX_PATH_SEGMENTS {
+            b.move_to(pt(i as f32, 0.0));
+        }
+        assert!(b.error.is_none());
+        b.move_to(pt(0.0, 0.0));
+        assert!(b.error.is_some());
+        assert_eq!(b.segments.len(), MAX_PATH_SEGMENTS);
+        let mut c = PathBuilder::new();
+        c.move_to(pt(0.0, 0.0));
+        for i in 0..MAX_PATH_SEGMENTS - 2 {
+            c.line_to(pt(i as f32 + 1.0, 1.0));
+        }
+        assert_eq!(c.segments.len(), MAX_PATH_SEGMENTS - 1);
+        c.close();
+        assert!(c.error.is_none());
+        assert_eq!(c.segments.len(), MAX_PATH_SEGMENTS);
+        c.close(); // đã đóng: bỏ qua, không lỗi, không thêm
+        assert_eq!(c.segments.len(), MAX_PATH_SEGMENTS);
     }
 }
