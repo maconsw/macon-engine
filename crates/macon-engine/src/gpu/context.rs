@@ -54,15 +54,31 @@ impl Gpu {
         self.viewports.release_idle();
     }
 
-    /// Byte GPU đang giữ cố định: atlas glyph R8 + texture viewport.
+    /// Byte GPU đang giữ cố định: atlas glyph R8 + atlas màu RGBA (nếu đã tạo) + texture viewport.
     pub(super) fn gpu_bytes_held(&self) -> u64 {
-        super::text_render::ATLAS_BYTES + self.viewports.bytes()
+        super::text_render::ATLAS_BYTES + self.text.color_atlas_bytes() + self.viewports.bytes()
+    }
+
+    /// Atlas màu có dùng được cho lớp đang dựng (đã có instance `used_here` byte) không: đã tồn tại thì
+    /// phải, chưa thì chỉ khi `COLOR_ATLAS_BYTES` vừa tổng ngân sách GPU/CPU. Kiểm TRƯỚC khi cấp phát.
+    pub(super) fn color_atlas_fits(&self, used_here: u64) -> bool {
+        self.text.has_color_atlas()
+            || self.acct.viewport_fits(
+                self.gpu_bytes_held(),
+                used_here,
+                super::text_render::COLOR_ATLAS_BYTES,
+            )
     }
 
     /// Byte instance còn có thể thêm vào lớp hiện tại (xem `Accounting::headroom`); tính lại mỗi lần gọi
     /// nên phản ánh texture viewport vừa tạo giữa chừng.
     pub(super) fn headroom(&self, used_here: u64) -> u64 {
         self.acct.headroom(self.gpu_bytes_held(), used_here)
+    }
+
+    /// Như `headroom` nhưng tách `(gpu, cpu)` (xem `Accounting::headroom_split`).
+    pub(super) fn headroom_split(&self, used_here: u64) -> (u64, u64) {
+        self.acct.headroom_split(self.gpu_bytes_held(), used_here)
     }
 
     /// Đặt lại bộ đếm chẩn đoán về `snapshot` (lấy từ `stats().diagnostics`): dùng khi một lần vẽ

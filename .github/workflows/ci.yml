@@ -75,6 +75,7 @@ jobs:
         qa_p5_budget
         text_rtl_golden
         clip
+        text_color
     steps:
       - uses: actions/checkout@v4
       - run: rustup show

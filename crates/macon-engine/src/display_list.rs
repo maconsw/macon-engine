@@ -4,9 +4,10 @@
 //!
 //! # Primitive được hỗ trợ và giới hạn
 //! [`Primitive::Rect`] (bo góc, viền), [`Primitive::Text`], [`Primitive::Viewport`] và
-//! [`Primitive::Clip`] (nhóm clip hình chữ nhật, lồng nhau). CHƯA hỗ trợ: glyph màu (emoji màu: không vẽ, được đếm trong
-//! `Diagnostics::glyphs_unsupported`), ảnh/texture của ứng dụng, đường (path), gradient, đổ bóng,
-//! clip bo góc/path, blur, độ trong suốt cho cả nhóm, vẽ wgpu thô. Viewport lồng trong viewport bị bỏ qua
+//! [`Primitive::Clip`] (nhóm clip hình chữ nhật, lồng nhau). Glyph màu bitmap/COLR v0 (emoji CBDT, sbix)
+//! được vẽ bằng atlas RGBA; COLR v1 và SVG KHÔNG vẽ được (không vẽ, được đếm trong
+//! `Diagnostics::glyphs_unsupported`). CHƯA hỗ trợ: ảnh/texture của ứng dụng, đường (path), gradient,
+//! đổ bóng, clip bo góc/path, blur, độ trong suốt cho cả nhóm, vẽ wgpu thô. Viewport lồng trong viewport bị bỏ qua
 //! (chỉ một tầng). Thứ tự vẽ là thứ tự thêm vào list.
 //!
 //! # Cái bị bỏ thì đi đâu
@@ -111,7 +112,7 @@ impl RectPrimitive {
 /// atlas 2048x2048. Khi cache hoặc atlas đầy GIỮA khung, các glyph/đoạn chữ còn lại của khung đó
 /// KHÔNG được vẽ (đoạn chữ sau khi cache đầy bị bỏ nguyên khối); khung kế tiếp xoá cache và được vẽ
 /// lại. Việc bị bỏ không gây panic mà được đếm trong [`crate::Diagnostics`]
-/// (`glyphs_dropped`, `texts_skipped`, `glyphs_unsupported` cho glyph màu): ứng dụng PHẢI chủ động
+/// (`glyphs_dropped`, `texts_skipped`, `glyphs_unsupported` cho glyph màu COLR v1/SVG): ứng dụng PHẢI chủ động
 /// đọc qua `OffscreenRenderer::resource_stats` (offscreen trả thêm `Error`); đường cửa sổ chưa lộ
 /// Diagnostics ra `Context`. Cỡ chữ không hợp lệ (NaN, vô cực, <= 0) không vẽ gì; lớn hơn
 /// [`crate::text::MAX_FONT_DP`] bị kẹp.
