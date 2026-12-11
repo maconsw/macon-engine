@@ -76,6 +76,11 @@ impl Gpu {
         self.acct.headroom(self.gpu_bytes_held(), used_here)
     }
 
+    /// Như `headroom` nhưng tách `(gpu, cpu)` (xem `Accounting::headroom_split`).
+    pub(super) fn headroom_split(&self, used_here: u64) -> (u64, u64) {
+        self.acct.headroom_split(self.gpu_bytes_held(), used_here)
+    }
+
     /// Đặt lại bộ đếm chẩn đoán về `snapshot` (lấy từ `stats().diagnostics`): dùng khi một lần vẽ
     /// bị bỏ để vẽ lại, để cùng một glyph thiếu không bị đếm hai lần.
     pub(crate) fn restore_diagnostics(&mut self, snapshot: Diagnostics) {

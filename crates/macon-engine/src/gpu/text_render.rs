@@ -262,8 +262,8 @@ impl TextRenderer {
         self.atlas_full
     }
 
-    /// Dàn `text`, nạp glyph còn thiếu vào atlas, ghi instance vào `out`. `max_bytes`: số byte
-    /// instance tối đa còn được ghi (ngân sách): chữ dài hơn bị cắt TRƯỚC khi dàn/cấp phát, không
+    /// Dàn `text`, nạp glyph còn thiếu vào atlas, ghi instance vào `out`. `room`: (chỗ GPU, chỗ CPU) tính bằng byte
+    /// instance còn được ghi ở mỗi ngân sách (instance phải vừa cả hai): chữ dài hơn bị cắt TRƯỚC khi dàn/cấp phát, không
     /// phải sau.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn queue_text(
@@ -276,7 +276,7 @@ impl TextRenderer {
         viewport: (u32, u32),
         out: &mut Vec<u8>,
         color_out: &mut Vec<u8>,
-        max_bytes: u64,
+        room: (u64, u64),
         color_atlas_fits: bool,
     ) -> Queued {
         let none = Queued {
@@ -305,8 +305,12 @@ impl TextRenderer {
         let mut color_count = 0;
         // Ngân sách: mỗi glyph tối đa một instance, nên không cần dàn nhiều ký tự hơn số instance còn
         // được ghi. Cắt chuỗi ở ranh giới ký tự trước khi dàn (dàn chuỗi 1e6 ký tự tốn hàng trăm MB).
-        // `max_bytes` đã trừ atlas màu nếu atlas được tạo giữa chừng (xem `slot`).
-        let mut max_bytes = max_bytes;
+        // Chỗ GPU và chỗ CPU tách riêng: atlas màu (nếu được tạo giữa chừng, xem `slot`) chỉ trừ vào chỗ GPU.
+        let mut room = Room {
+            gpu: room.0,
+            cpu: room.1,
+        };
+        let max_bytes = room.instances();
         let allowed = usize::try_from(max_bytes / BYTES_PER_QUAD as u64).unwrap_or(usize::MAX);
         let mut over_budget = 0_u64;
         let source = match text.text.char_indices().nth(allowed) {
@@ -320,7 +324,7 @@ impl TextRenderer {
         let spans = crate::text::spans_for_draw(source, &text.spans);
         for glyph in system.layout_spans(source, &text.style, &spans, scale) {
             let color = glyph.color.map_or(color, linear_rgba);
-            if (out.len() + color_out.len() - start + BYTES_PER_QUAD) as u64 > max_bytes {
+            if (out.len() + color_out.len() - start + BYTES_PER_QUAD) as u64 > room.instances() {
                 over_budget += 1;
                 continue;
             }
@@ -332,7 +336,7 @@ impl TextRenderer {
                 glyph.key,
                 color_atlas_fits,
                 queued_bytes,
-                &mut max_bytes,
+                &mut room,
             ) else {
                 continue;
             };
@@ -386,7 +390,7 @@ impl TextRenderer {
         key: CacheKey,
         color_atlas_fits: bool,
         queued_bytes: u64,
-        max_bytes: &mut u64,
+        room: &mut Room,
     ) -> Option<Slot> {
         if let Some(cached) = self.slots.get(&key) {
             return *cached;
@@ -423,13 +427,13 @@ impl TextRenderer {
             return None;
         }
         if color && self.color_atlas.is_none() {
-            // Atlas được tạo SAU khi `max_bytes` (room) đã tính, và instance đã dựng trong primitive
-            // này cùng tồn tại với nó: tổng phải vẫn vừa, rồi room còn lại bị trừ đúng phần atlas.
+            // Atlas được tạo SAU khi room đã tính, và instance đã dựng trong primitive
+            // này cùng tồn tại với nó: tổng phải vẫn vừa, rồi chỉ room GPU bị trừ phần atlas (room CPU không).
             let cost = COLOR_ATLAS_BYTES;
             let room_ok = queued_bytes
                 .saturating_add(BYTES_PER_QUAD as u64)
                 .saturating_add(cost)
-                <= *max_bytes;
+                <= room.gpu;
             if !color_atlas_fits || !room_ok {
                 // Atlas màu không vừa ngân sách: bỏ glyph, đếm cả ở `glyphs_dropped` lẫn `over_budget`
                 // (cộng ở cuối `queue_text`). Không nhớ khoá, để thử lại nếu ngân sách rộng ra.
@@ -437,7 +441,7 @@ impl TextRenderer {
                 return None;
             }
             self.color_atlas = Some(ColorAtlas::new(device, &self.layout, &self.sampler));
-            *max_bytes -= cost;
+            room.gpu -= cost;
         }
         let (texture, packer) = if color {
             let atlas = self.color_atlas.as_mut()?;
@@ -486,6 +490,19 @@ impl TextRenderer {
         };
         self.slots.insert(key, Some(slot));
         Some(slot)
+    }
+}
+
+/// Chỗ còn lại cho instance của một primitive, tách theo ngân sách GPU và CPU.
+struct Room {
+    gpu: u64,
+    cpu: u64,
+}
+
+impl Room {
+    /// Số byte instance còn ghi được: phải vừa CẢ hai ngân sách.
+    fn instances(&self) -> u64 {
+        self.gpu.min(self.cpu)
     }
 }
 

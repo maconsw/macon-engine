@@ -183,7 +183,7 @@ impl Gpu {
                     // Gọi `draw` với `None` chỉ hợp lệ khi list không có chữ (người gọi đã kiểm).
                     let here = build.used();
                     if let Some(system) = build.text_system.as_deref_mut() {
-                        let room = self.headroom(here);
+                        let room = self.headroom_split(here);
                         // Atlas màu mới chỉ được tạo khi còn ngân sách (cùng phép kiểm với texture viewport).
                         let color_fits = self.color_atlas_fits(here);
                         let queued = self.text.queue_text(

@@ -637,6 +637,51 @@ mod budget_total {
         }
     }
 
+    /// Cảnh nhỏ: emoji + vài chữ, với ngân sách CPU và GPU cho trước.
+    fn small(cpu: u64, gpu: u64) -> Option<(Result<Image, macon_engine::Error>, u64, u64)> {
+        let mut r = common::renderer(true)?;
+        let mut system = only_font(EMOJI);
+        r.set_budget(ResourceBudget {
+            max_gpu_bytes: gpu,
+            max_cpu_bytes: cpu,
+        });
+        let res = r.render(
+            &scene("😀", 48.0, Color::BLACK),
+            Size::new(160.0, 64.0),
+            1.0,
+            WHITE,
+            Some(&mut system),
+        );
+        let s = r.resource_stats();
+        Some((res, s.diagnostics.over_budget, s.gpu_bytes_held))
+    }
+
+    /// Chi phí atlas 4 MiB chỉ tính vào GPU: ngân sách CPU nhỏ hơn 4 MiB mà GPU đủ chỗ thì emoji VẪN vẽ.
+    #[test]
+    fn colour_atlas_cost_is_not_charged_to_a_small_cpu_budget() {
+        let _watchdog = common::watchdog!(300);
+        let Some((res, over, held)) = small(MIB, RESERVED + 8 * MIB + MIB) else {
+            return;
+        };
+        let img = res.expect("emoji vẽ được: CPU chỉ chịu chi phí instance");
+        assert!(count(&img, yellowish) > 400, "glyph màu phải hiện");
+        assert_eq!((over, held), (0, 8 * MIB));
+    }
+
+    /// Đối xứng: GPU không đủ chỗ cho atlas (CPU dư) thì bỏ emoji và đếm `over_budget`.
+    #[test]
+    fn colour_atlas_is_refused_when_only_the_gpu_budget_lacks_room() {
+        let _watchdog = common::watchdog!(300);
+        let Some((res, over, held)) = small(1 << 30, RESERVED + 4 * MIB + MIB) else {
+            return;
+        };
+        assert!(
+            matches!(res, Err(macon_engine::Error::Budget(_))),
+            "{res:?}"
+        );
+        assert_eq!((over, held), (1, 4 * MIB));
+    }
+
     #[test]
     fn an_ok_render_never_hides_an_over_budget_total() {
         let _watchdog = common::watchdog!(300);

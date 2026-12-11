@@ -99,13 +99,20 @@ impl Accounting {
     /// ngoài bộ vẽ, `gpu_held` (atlas + texture viewport), instance của các lớp ngoài và `used_here` của
     /// lớp này (instance nằm cả ở CPU lẫn GPU).
     pub(crate) fn headroom(&self, gpu_held: u64, used_here: u64) -> u64 {
+        let (gpu, cpu) = self.headroom_split(gpu_held, used_here);
+        gpu.min(cpu)
+    }
+
+    /// Như `headroom` nhưng tách RIÊNG chỗ GPU và chỗ CPU (theo thứ tự `(gpu, cpu)`): để thứ chỉ tốn GPU
+    /// (atlas) không bị trừ vào chỗ CPU.
+    pub(crate) fn headroom_split(&self, gpu_held: u64, used_here: u64) -> (u64, u64) {
         let live = self.pending_instance.saturating_add(used_here);
         let gpu = self
             .budget
             .max_gpu_bytes
             .saturating_sub(self.reserved_gpu.saturating_add(gpu_held));
         let cpu = self.budget.max_cpu_bytes.saturating_sub(self.reserved_cpu);
-        gpu.min(cpu).saturating_sub(live)
+        (gpu.saturating_sub(live), cpu.saturating_sub(live))
     }
 
     /// Một viewport cần texture mới `new_bytes` có vừa ngân sách không, khi `used_here` byte instance của
