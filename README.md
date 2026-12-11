@@ -12,7 +12,14 @@ Pre-alpha (`0.0.1`). The API is not stable and changes without notice. It is **n
 - A GPU with a Vulkan, DX12 or Metal driver (through wgpu), or a software adapter (WARP on Windows, lavapipe on Linux).
 - Linux, headless (as in CI): `mesa-vulkan-drivers`, `libvulkan1`, and fonts such as `fonts-dejavu-core` and `fonts-noto-core`.
 
-Platforms checked so far: Windows, and Linux in CI using lavapipe. macOS has **not** been checked. Opening a real window is not exercised in CI.
+Platforms checked so far, and how far:
+
+- Windows: the window path was only probed on one Windows 11 machine (NVIDIA RTX 5060 plus the WARP software adapter). Manual checks of a real window (closing, resizing, DPI other than 100%, surface loss) have **not** been done.
+- Linux: only in CI, through lavapipe on the headless and offscreen paths. No real window has been opened on Linux.
+- macOS: **not** checked.
+- Intel and AMD GPUs: **not** checked (no hardware was available).
+
+Opening a real window is not exercised in CI.
 
 ## Use it from git
 

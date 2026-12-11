@@ -261,7 +261,7 @@ Biến môi trường của repo (không phải API): `MACON_REQUIRE_GPU` (thi�
 ## 9. Giới hạn đã biết
 
 - `graphics::{image, path, gradient}` hiện chỉ là phần CPU (giải mã PNG, tessellation, nội suy); chưa có biến thể trong `Primitive`, nên chưa vẽ được ảnh/path/gradient qua display list.
-- Đã kiểm trên Windows và Linux (CI chạy test GPU bằng lavapipe). macOS chưa kiểm (xem [`research/stress-long-run.md`](research/stress-long-run.md)); GPU Intel/AMD cũng chưa kiểm.
+- Mức đã kiểm (xem [`research/core-acceptance-status.md`](research/core-acceptance-status.md), [`research/e3-runtime.md`](research/e3-runtime.md), [`research/stress-long-run.md`](research/stress-long-run.md)): đường cửa sổ mới chỉ chạy thử (probe) trên một máy Windows 11 (RTX 5060 + WARP); kiểm tay cửa sổ thật (đóng, kéo resize, DPI khác 100%, mất surface) chưa làm. Linux chỉ qua CI (lavapipe, đường headless/offscreen), chưa mở cửa sổ thật nào. macOS chưa kiểm. GPU Intel/AMD chưa kiểm.
 - Cửa sổ thật không chạy được trên CI: `runtime_window`, `runtime_animation` chỉ được biên dịch ở đó; kiểm tay trên máy có màn hình.
 - `OffscreenRenderer` tuần tự hoá mọi thao tác GPU (tạo, `render`, huỷ) bằng một khoá toàn cục trong tiến trình, vì tạo/dùng nhiều device đồng thời từng gây treo hoặc crash trên lavapipe/Windows (xem [`research/gpu-concurrency.md`](research/gpu-concurrency.md)). Hệ quả: các `OffscreenRenderer` trong cùng tiến trình không chạy song song với nhau; đừng chạy nhiều tiến trình test GPU cùng lúc.
 - Kết quả dàn chữ với `TextSystem::new()` phụ thuộc font của máy; ảnh golden dùng font nạp tường minh.
