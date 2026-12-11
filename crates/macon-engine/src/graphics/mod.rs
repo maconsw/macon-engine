@@ -1,5 +1,4 @@
-//! Graphics 2D (E5): logic vẽ riêng từng tính năng, tách khỏi `render.rs`.
+//! Graphics 2D (E5): logic vẽ riêng từng tính năng, tách khỏi `gpu/`.
 
-pub(crate) mod clip;
 pub mod image;
 pub mod path;

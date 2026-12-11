@@ -1,6 +1,6 @@
 //! Texture của viewport nhúng: vẽ nội dung vào texture riêng, ghép lên khung như một quad 1:1.
 
-use crate::text_render::{create_textured_quad_pipeline, texture_sampler_layout};
+use super::pipeline::{create_textured_quad_pipeline, texture_sampler_layout};
 
 struct Entry {
     size: (u32, u32),
