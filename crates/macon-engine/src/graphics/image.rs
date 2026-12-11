@@ -10,11 +10,37 @@
 //! thẳng. 16 bit lấy byte cao. Gamma, ICC và các chunk phụ khác bị **bỏ qua**: dữ liệu coi là sRGB.
 //! Ảnh động (APNG) chỉ lấy khung đầu của luồng dữ liệu ảnh chính; ảnh xen kẽ (Adam7) được giải mã.
 //!
-//! # Bộ nhớ đỉnh
-//! Bộ đệm RGBA8 kết quả (`width * height * 4`) được cấp **một lần**: bộ giải mã ghi vào phần đầu của
-//! nó rồi mở rộng tại chỗ (từ cuối về đầu) lên 4 kênh, và chính `Vec` đó được chuyển vào
-//! [`DecodedImage`] (không sao chép). Đỉnh = kích thước RGBA8 + vùng làm việc của bộ giải mã, vùng này
-//! tỉ lệ với **một hàng** ảnh (cấu hình cho `png` theo bề rộng, không theo cả ảnh).
+//! # Ngân sách bộ nhớ khi giải mã (ước lượng có kiểm soát, KHÔNG phải cam kết bộ nhớ đỉnh)
+//! Giải mã dùng bộ nhớ cho **đầu ra** và cho **vùng làm việc của bộ giải mã**; [`DecodeLimits`] đặt
+//! hai ngân sách riêng, đều được kiểm TRƯỚC khi cấp phát:
+//! - Đầu ra (`max_decoded_bytes`): bộ đệm RGBA8 (`width * height * 4`) cấp **một lần** (bằng
+//!   `try_reserve_exact`, hết bộ nhớ là [`Error::Budget`], không panic/abort); bộ giải mã ghi vào phần
+//!   đầu của nó rồi mở rộng tại chỗ (từ cuối về đầu) lên 4 kênh, và chính `Vec` đó được chuyển vào
+//!   [`DecodedImage`] (không sao chép). Đây là con số chính xác, vì chính ta cấp phát nó.
+//! - Vùng làm việc (`max_workspace_bytes`): bộ nhớ của `png`. Ta dùng một **ước lượng**
+//!   [`estimated_decoder_workspace_bytes`]`(width)` = `16 * width + 64 KiB` (hai hàng thô, mỗi hàng
+//!   tối đa 8 byte/pixel, cộng 64 KiB dự phòng cho trạng thái zlib và chunk nhỏ), tỉ lệ với một hàng
+//!   chứ không với cả ảnh. Ảnh có ước lượng vượt `max_workspace_bytes` bị từ chối trước khi cấp
+//!   phát; cùng con số được đặt làm `Limits::bytes` của `png` (cơ chế giới hạn của chính `png`).
+//!
+//! Đã đo (`tests/image_decode.rs`, tìm nhị phân `Limits::bytes` nhỏ nhất mà `png` còn giải mã được, theo
+//! từng kiểu màu và độ sâu, bề rộng 1/100/4096): `png` cần khoảng `width * số kênh` byte, thấp hơn
+//! ước lượng nhiều lần. Chưa chứng minh: rằng ước lượng là cận trên tuyệt đối của MỌI cấp phát bên
+//! trong `png`/zlib (bộ đếm `Limits` của `png` không tính mọi cấp phát tạm, và ta không đo được
+//! allocator trong mã không `unsafe`). Vì vậy [`DecodeLimits::total_budget_bytes`] là tổng hai
+//! ngân sách, để ứng dụng tính dự phòng, không phải bộ nhớ đỉnh được cam kết.
+//!
+//! # Khuyến nghị giới hạn theo lớp thiết bị (ĐỀ XUẤT, chờ duyệt; mặc định KHÔNG đổi)
+//! Mặc định 256 MiB / 16384 px phù hợp máy để bàn. Thiết bị thấp (di động, ít RAM) nên đặt riêng
+//! bằng [`DecodeLimits::new`]:
+//!
+//! | Lớp thiết bị | `max_decoded_bytes` | `max_dimension` | Ghi chú |
+//! |---|---|---|---|
+//! | Thấp (<= 2 GiB RAM) | 32 MiB | 4096 | ảnh RGBA8 tối đa khoảng 2896 x 2896 |
+//! | Trung bình (3-6 GiB) | 64 MiB | 8192 | |
+//! | Máy để bàn (mặc định) | 256 MiB | 16384 | |
+//!
+//! Các số này là đề xuất, chưa đo trên thiết bị thật.
 
 use std::io::Cursor;
 use std::sync::Arc;
@@ -33,15 +59,38 @@ pub struct DecodeLimits {
     pub max_decoded_bytes: u64,
     /// Cạnh tối đa (pixel). `create_image` kiểm lại với giới hạn texture thật của GPU.
     pub max_dimension: u32,
+    /// Ngân sách (byte) cho vùng làm việc bộ giải mã, so với ƯỚC LƯỢNG
+    /// [`estimated_decoder_workspace_bytes`] (không phải số đo cấp phát thật); RIÊNG với
+    /// `max_decoded_bytes`. Ảnh có ước lượng lớn hơn bị từ chối (`Error::Budget`) trước khi cấp phát.
+    pub max_workspace_bytes: u64,
 }
 
+/// Vùng làm việc tối đa mặc định (2 MiB): đủ cho ảnh rộng tới khoảng 120 nghìn pixel.
+pub const DEFAULT_MAX_WORKSPACE_BYTES: u64 = 2 << 20;
+
 impl DecodeLimits {
-    /// Giới hạn với `max_decoded_bytes` byte và cạnh tối đa `max_dimension` pixel.
+    /// Giới hạn với `max_decoded_bytes` byte đầu ra và cạnh tối đa `max_dimension` pixel; vùng làm
+    /// việc là [`DEFAULT_MAX_WORKSPACE_BYTES`] (đổi bằng [`DecodeLimits::with_max_workspace_bytes`]).
     pub const fn new(max_decoded_bytes: u64, max_dimension: u32) -> Self {
         Self {
             max_decoded_bytes,
             max_dimension,
+            max_workspace_bytes: DEFAULT_MAX_WORKSPACE_BYTES,
         }
+    }
+
+    /// Đổi ngân sách vùng làm việc của bộ giải mã.
+    #[must_use]
+    pub const fn with_max_workspace_bytes(mut self, max_workspace_bytes: u64) -> Self {
+        self.max_workspace_bytes = max_workspace_bytes;
+        self
+    }
+
+    /// Tổng hai ngân sách: đầu ra + vùng làm việc ước lượng (bão hoà, không tràn). Là con số để ứng
+    /// dụng dự phòng bộ nhớ, **không** phải cam kết bộ nhớ đỉnh của bộ giải mã (xem tài liệu mô-đun).
+    pub const fn total_budget_bytes(&self) -> u64 {
+        self.max_decoded_bytes
+            .saturating_add(self.max_workspace_bytes)
     }
 }
 
@@ -113,11 +162,12 @@ fn to_usize(value: u64, what: &str) -> Result<usize, Error> {
         .map_err(|_| Error::Budget(format!("{what} ({value} bytes) does not fit in memory")))
 }
 
-/// Vùng làm việc cấp cho bộ giải mã `png` (byte): tỉ lệ với một hàng (tối đa 8 byte/pixel cho RGBA
-/// 16 bit) cộng một khoảng cố định; không phụ thuộc số hàng.
-fn decoder_workspace(width: u32) -> usize {
-    let row = usize::try_from(width).unwrap_or(usize::MAX);
-    row.saturating_mul(16).saturating_add(64 << 10)
+/// ƯỚC LƯỢNG vùng làm việc (byte) của bộ giải mã `png` với ảnh rộng `width` pixel: tỉ lệ với một hàng
+/// (tối đa 8 byte/pixel cho RGBA 16 bit, nhân đôi cho hàng hiện tại và hàng trước) cộng 64 KiB cố
+/// định; không phụ thuộc số hàng. Dùng để so với `max_workspace_bytes` và đặt làm `Limits::bytes` của
+/// `png`. Không phải cận trên được chứng minh của mọi cấp phát trong `png` (xem tài liệu mô-đun).
+pub fn estimated_decoder_workspace_bytes(width: u32) -> u64 {
+    u64::from(width).saturating_mul(16).saturating_add(64 << 10)
 }
 
 /// Giải mã PNG trong `data` thành RGBA8 theo `limits`.
@@ -147,8 +197,15 @@ pub fn decode_png(data: &[u8], limits: &DecodeLimits) -> Result<DecodedImage, Er
             limits.max_decoded_bytes
         )));
     }
+    let workspace = estimated_decoder_workspace_bytes(width);
+    if workspace > limits.max_workspace_bytes {
+        return Err(Error::Budget(format!(
+            "PNG {width} pixels wide needs a {workspace} byte decoder workspace, above the limit of {}",
+            limits.max_workspace_bytes
+        )));
+    }
     decoder.set_limits(png::Limits {
-        bytes: decoder_workspace(width),
+        bytes: to_usize(workspace, "decoder workspace")?,
     });
     let mut reader = decoder.read_info().map_err(map_png_error)?;
 
@@ -171,7 +228,15 @@ pub fn decode_png(data: &[u8], limits: &DecodeLimits) -> Result<DecodedImage, Er
     }
 
     // Một bộ đệm duy nhất: giải mã vào phần đầu, mở rộng tại chỗ lên RGBA, rồi chuyển cả `Vec`.
-    let mut buffer = vec![0u8; rgba_len];
+    // `try_reserve_exact`: cấp phát thất bại (hết bộ nhớ, kích thước vượt khả năng) là `Err`, không
+    // abort như `vec![0; n]`. Sau đó `resize` ghi 0 vào phần đã dành, không cấp phát lại.
+    let mut buffer = Vec::new();
+    buffer.try_reserve_exact(rgba_len).map_err(|_| {
+        Error::Budget(format!(
+            "cannot allocate {rgba_len} bytes for the {width}x{height} decoded image"
+        ))
+    })?;
+    buffer.resize(rgba_len, 0);
     let frame = reader
         .next_frame(&mut buffer[..source_len])
         .map_err(map_png_error)?;
@@ -473,9 +538,12 @@ mod tests {
 
     #[test]
     fn decoder_workspace_follows_the_row_not_the_image() {
-        assert_eq!(decoder_workspace(1), 16 + (64 << 10));
-        assert!(decoder_workspace(16_384) < 1 << 20);
-        assert!(decoder_workspace(u32::MAX) >= decoder_workspace(16_384));
+        assert_eq!(estimated_decoder_workspace_bytes(1), 16 + (64 << 10));
+        assert!(estimated_decoder_workspace_bytes(16_384) < 1 << 20);
+        assert!(
+            estimated_decoder_workspace_bytes(u32::MAX)
+                >= estimated_decoder_workspace_bytes(16_384)
+        );
     }
 
     #[test]
