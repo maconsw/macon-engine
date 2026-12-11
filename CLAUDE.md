@@ -44,7 +44,7 @@ cargo run -p macon-engine --locked --example runtime_headless -- --software --ch
 ## 3. Quy ước
 
 - `unsafe_code = "forbid"`.
-- `missing_docs = "warn"` và clippy `-D warnings`: mọi mục `pub` có `///`, mọi tệp có `//!`.
+- `missing_docs = "warn"` và clippy `-D warnings`: mục `pub` (kể cả module công khai) thiếu tài liệu là lỗi. `//!` đầu tệp là quy ước của repo, không bị lint ép (vd. `src/text/tests.rs` không có); tệp mới nên có.
 - `tools/check_boundaries.py` giữ các ranh giới:
   - engine không phụ thuộc crate Macon nào;
   - API riêng của OS chỉ nằm trong module `platform`;
