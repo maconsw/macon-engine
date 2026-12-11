@@ -49,7 +49,8 @@ cargo run -p macon-engine --locked --example runtime_headless -- --software --ch
   - engine không phụ thuộc crate Macon nào;
   - API riêng của OS chỉ nằm trong module `platform`;
   - kiểu `wgpu`/`winit` không lộ ở API công khai;
-  - `runtime/` và `headless` không import `platform` hay GPU;
+  - `runtime/` không import `platform`, `headless`, `gpu` hay `offscreen`, và không dùng `winit`/`wgpu`;
+  - `headless` được dùng `offscreen` (ngoại lệ có chủ đích, để dựng ảnh) nhưng không import trực tiếp `platform` hay `gpu`, và không dùng `winit`/`wgpu`;
   - không thêm vòng phụ thuộc giữa các module.
 - `docs/CODEMAP.md` do `tools/generate_codemap.py` sinh: KHÔNG sửa tay. Đổi module, mục `pub`, `//!` hoặc test thì chạy `python tools/generate_codemap.py` rồi `python tools/generate_codemap.py --check`, và commit cả `docs/CODEMAP.md`. Dòng mô tả crate là đoạn đầu của `//!` ở `lib.rs`.
 - Thêm test GPU tích hợp thì thêm đúng một dòng (tên tệp, không `.rs`) vào `GPU_TESTS` trong `ci.yml`.
