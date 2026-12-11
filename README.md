@@ -66,7 +66,7 @@ fn main() -> Result<(), macon_engine::Error> {
 }
 ```
 
-The same kind of `App` runs without a window under `headless::run`, here with virtual time. It needs a GPU adapter; a machine without one returns `Error::NoAdapter`.
+The same kind of `App` runs without a window under `headless::run`, here with virtual time. A GPU adapter is needed only if the app draws: the renderer is created lazily at the first frame that draws, and a machine without an adapter returns `Error::NoAdapter` at that point. System fonts are needed up front: `headless::run` returns `Error::Font` at startup on a machine with no system fonts, even if the app never draws.
 
 ```rust
 use std::time::Duration;
