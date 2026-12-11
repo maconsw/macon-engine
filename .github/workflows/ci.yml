@@ -73,6 +73,7 @@ jobs:
         hardening_repro
         hardening_repro2
         qa_p5_budget
+        text_rtl_golden
         clip
         text_color
     steps:

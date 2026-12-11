@@ -12,6 +12,7 @@ Nguồn: `crates/macon-engine/src` và `crates/macon-engine/tests` (không gồm
 - [`error`](#error): `pub mod`
 - [`geometry`](#geometry): `pub mod`
 - [`gpu`](#gpu): `mod` (nội bộ)
+- [`graphics`](#graphics): `pub mod`
 - [`headless`](#headless): `pub mod`
 - [`offscreen`](#offscreen): `pub mod`
 - [`platform`](#platform): `pub mod`
@@ -50,6 +51,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `resource_snapshot.rs` (theo import; 2 test)
   - `text_color.rs` (theo import; 14 test)
   - `text_layout.rs` (theo import; 12 test)
+  - `text_rtl_golden.rs` (theo import; 2 test)
   - `text_spans_render.rs` (theo import; 1 test)
   - `viewport_text.rs` (theo import; 4 test)
 
@@ -61,7 +63,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): enum `Error`
 - Re-export ở lib.rs: `Error`
 - Phụ thuộc: (không module nào trong crate)
-- Được dùng bởi: `display_list`, `gpu`, `headless`, `offscreen`, `platform`, `runtime`, `text`
+- Được dùng bởi: `display_list`, `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `runtime`, `text`
 - Test đơn vị trong module (`#[test]`): 1
 - Test tích hợp (`tests/`):
   - `budget.rs` (theo import; 10 test)
@@ -71,6 +73,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `font_resolution.rs` (theo import; 24 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `headless.rs` (theo import; 3 test)
+  - `image_decode.rs` (theo import; 16 test)
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 26 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
@@ -85,7 +88,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Tệp: `src/geometry.rs`
 - Điểm vào (mục `pub` cấp tệp gốc): struct `Color`, `Point`, `Rect`, `Size`
 - Phụ thuộc: (không module nào trong crate)
-- Được dùng bởi: `display_list`, `gpu`, `headless`, `offscreen`, `platform`, `runtime`, `text`
+- Được dùng bởi: `display_list`, `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `runtime`, `text`
 - Test đơn vị trong module (`#[test]`): 2
 - Test tích hợp (`tests/`):
   - `budget.rs` (theo import; 10 test)
@@ -107,6 +110,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `text_caret.rs` (theo import; 15 test)
   - `text_color.rs` (theo import; 14 test)
   - `text_layout.rs` (theo import; 12 test)
+  - `text_rtl_golden.rs` (theo import; 2 test)
   - `text_scripts.rs` (theo import; 7 test)
   - `text_spans_render.rs` (theo import; 1 test)
   - `viewport_text.rs` (theo import; 4 test)
@@ -136,6 +140,23 @@ Không có: mọi module và tệp con đều có `//!`.
 - Được dùng bởi: `offscreen`, `platform`
 - Test đơn vị trong module (`#[test]`): 35
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
+
+## graphics
+
+- Hiển thị: `pub mod`
+- Trách nhiệm: Graphics 2D (E5): logic vẽ riêng từng tính năng, tách khỏi `gpu/`.
+- Tệp:
+  - `src/graphics/golden_cpu.rs`: Ảnh tham chiếu sinh bằng CPU cho gradient và path (chỉ test). Tất định, không cần GPU, chạy ở mọi job CI. Ảnh nằm trong `tests/golden/cpu/` và là đích so sánh (dung sai 3/255 mỗi kênh, như golden hiện có) cho bộ vẽ GPU khi phần GPU của E5.4/E5.6 xong; hiện test này chỉ khoá bộ nội suy gradient và bộ tessellation path khỏi thay đổi ngoài ý muốn (dung sai CPU với CPU là 1/255 cho khác biệt `powf` giữa nền tảng).
+  - `src/graphics/gradient.rs`: Gradient (E5.6), phần thuần CPU: kiểu, kiểm tra dữ liệu và bộ nội suy chuẩn trên CPU.
+  - `src/graphics/image.rs`: Ảnh làm nguồn vẽ (E5.3), phần thuần CPU: giải mã PNG có giới hạn và tay cầm có generation.
+  - `src/graphics/mod.rs`: (gốc module, mô tả ở trên)
+  - `src/graphics/path.rs`: Path 2D (E5.4), phần thuần CPU: dựng path có kiểm tra và tessellation bằng `lyon_tessellation`.
+- Điểm vào (mục `pub` cấp tệp gốc): mod `gradient`, `image`, `path`
+- Phụ thuộc: `error`, `geometry`
+- Được dùng bởi: (không module nào trong crate)
+- Test đơn vị trong module (`#[test]`): 63
+- Test tích hợp (`tests/`):
+  - `image_decode.rs` (theo import; 16 test)
 
 ## headless
 
@@ -169,6 +190,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `limits.rs` (theo import; 6 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
   - `text_color.rs` (theo import; 14 test)
+  - `text_rtl_golden.rs` (theo import; 2 test)
   - `text_spans_render.rs` (theo import; 1 test)
   - `viewport_text.rs` (theo import; 4 test)
 
@@ -258,6 +280,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `text_color.rs` (theo tên; 14 test)
   - `text_layout.rs` (theo tên; 12 test)
   - `text_pin.rs` (theo tên; 1 test)
+  - `text_rtl_golden.rs` (theo tên; 2 test)
   - `text_scripts.rs` (theo tên; 7 test)
   - `text_spans_render.rs` (theo tên; 1 test)
   - `budget.rs` (theo import; 10 test)
