@@ -174,9 +174,12 @@ impl Renderer {
             (uncaptured > 0).then(|| format!("{uncaptured} uncaptured GPU error(s)"));
         let validation = errors.validation.or(uncaptured_message);
         let outcome = match step {
-            Err(early) => {
-                scope_failure(errors.out_of_memory, validation.as_deref()).unwrap_or(early)
-            }
+            Err(early) => early_outcome(
+                self.health.lost_message().as_deref(),
+                errors.out_of_memory,
+                validation.as_deref(),
+                early,
+            ),
             Ok(drawn) => {
                 self.gpu.core.queue.present(drawn.frame);
                 let retry = should_retry(self.last_frame_overflowed, drawn.overflowed);
@@ -264,6 +267,23 @@ fn scope_failure(out_of_memory: bool, validation: Option<&str>) -> Option<FrameO
 }
 
 /// Lỗi bắt được lúc resize (ngoài khung) chỉ thay thế một khung thành công bình thường; kết quả khác giữ nguyên.
+/// Kết quả khi chưa lấy được texture: device lost thắng mọi thứ (không `NeedsRetry` thêm), rồi lỗi scope, rồi
+/// kết quả sớm của bề mặt.
+fn early_outcome(
+    lost: Option<&str>,
+    out_of_memory: bool,
+    validation: Option<&str>,
+    early: FrameOutcome,
+) -> FrameOutcome {
+    if lost.is_some() {
+        return frame_after_draw(DrawReport {
+            lost,
+            ..DrawReport::default()
+        });
+    }
+    scope_failure(out_of_memory, validation).unwrap_or(early)
+}
+
 /// Giữ lỗi hoãn ĐẦU TIÊN: resize sạch sau không xoá lỗi của resize trước (chưa có khung nào báo).
 fn keep_first_failure(
     old: Option<FrameOutcome>,
@@ -397,6 +417,22 @@ mod tests {
         assert!(!hard_failures_stalled(next_hard_failures(n, false)));
         // Không tràn số khi lỗi kéo dài.
         assert_eq!(next_hard_failures(u32::MAX, true), u32::MAX);
+    }
+
+    /// PM #867(2): device lost giữa chừng khi chưa lấy được texture thì báo lỗi, không `NeedsRetry` thêm.
+    #[test]
+    fn device_lost_beats_an_early_surface_retry() {
+        let retry =
+            FrameOutcome::NeedsRetry(crate::runtime::frame::RetryReason::SurfaceReconfigured);
+        assert!(matches!(
+            early_outcome(Some("lost"), false, None, retry.clone()),
+            FrameOutcome::GpuError(_)
+        ));
+        assert_eq!(early_outcome(None, false, None, retry.clone()), retry);
+        assert_eq!(
+            early_outcome(None, true, None, retry),
+            FrameOutcome::ResourceExhausted
+        );
     }
 
     /// QA #866: hai resize liên tiếp (lỗi rồi sạch) không được ghi đè lỗi đầu bằng `None`.

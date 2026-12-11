@@ -21,3 +21,7 @@ Câu hỏi: `with_frame_scopes` (push Validation + push OutOfMemory, chạy khun
 - Chênh lệch nằm trong nhiễu đo (dấu âm/dương lẫn lộn, cỡ ≤ 0.01 ms trên GPU thật; chiếm < 0.2% ngân sách 6.9 ms). Với backend native, `pop()` hoàn tất ngay vì lỗi được ghi nhận phía host, không chờ GPU.
 - Kết quả không cho thấy cần giảm tần suất scope. Điều này chưa chứng minh cho đường present qua cửa sổ thật hay backend GL; nếu sau này đo thấy khác, phương án giảm nhẹ là scope theo lô N khung hoặc chỉ giữ `on_uncaptured_error` ở chế độ release.
 - Số liệu là một lần đo trên một máy, chỉ mang tính tham khảo.
+
+## Giới hạn của error scope (hợp đồng `FrameOutcome`)
+- `present` vẫn được gọi sau khung có validation/OOM (có chủ đích); khung lỗi có thể đã hiện ra.
+- Scope không thấy device đã destroy: tạo texture trên device đã destroy không sinh lỗi. Device lost chỉ được biết qua callback `GpuHealth`; nếu callback chưa chạy, một khung có thể báo `Success`, khung kế tiếp báo `GpuError`.
