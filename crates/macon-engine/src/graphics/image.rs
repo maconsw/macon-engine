@@ -272,6 +272,11 @@ struct Entry<T> {
 /// Sổ đăng ký ảnh của một bộ vẽ: bảng generational cấp/tra/thu hồi `ImageHandle` và **kế toán byte**
 /// (tổng byte đang giữ không vượt `max_bytes`, kiểm TRƯỚC khi nhận mục mới). Ô có generation chạm
 /// `u32::MAX` bị loại bỏ (không tái dùng) để tay cầm cũ không bao giờ trùng tay cầm mới.
+///
+/// Cùng hình dạng với bảng của spike Texture API (ADR 0013, đang Proposed): tay cầm `(context u64,
+/// index u32, generation u32)`, tay cầm của bộ vẽ khác hoặc đã huỷ đều là lỗi. Khác duy nhất: ô hết
+/// generation bị loại thay vì quay vòng, và ngân sách dùng `checked_add`. Khi ADR được duyệt có thể
+/// thay bảng này bằng bảng chung mà không đổi `ImageHandle`.
 #[cfg_attr(not(test), allow(dead_code))] // nối vào bộ vẽ ở bước GPU của E5.3
 pub(crate) struct ImageTable<T> {
     context: u64,
