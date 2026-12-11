@@ -42,6 +42,11 @@ impl FrameOutcome {
         matches!(self, Self::NeedsRetry(_))
     }
 
+    /// `Some(self)` nếu là kết quả lỗi cứng (`GpuError`, `ResourceExhausted`), ngược lại `None`.
+    pub(crate) fn into_failure(self) -> Option<Self> {
+        matches!(self, Self::GpuError(_) | Self::ResourceExhausted).then_some(self)
+    }
+
     /// Có báo cho ứng dụng bằng `PlatformEvent::Frame` không: mọi kết quả trừ khung đã present bình thường.
     pub(crate) fn should_report(&self) -> bool {
         !matches!(self, Self::Success { presented: true })

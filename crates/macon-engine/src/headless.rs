@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use crate::error::Error;
 use crate::geometry::{Color, Size};
 use crate::offscreen::{Image, OffscreenConfig, OffscreenRenderer};
+use crate::resource::ResourceBudget;
 use crate::runtime::context::Context;
 use crate::runtime::event::{App, PlatformEvent};
 use crate::runtime::loop_state::{Commands, LoopState, due_events, settle};
@@ -200,6 +201,7 @@ fn drive(
         proxy: proxy.clone(),
         text: TextSystem::new()?,
         renderer: None,
+        budget: None,
         state: LoopState::default(),
         timers: Timers::default(),
         redraw_pending: false,
@@ -219,6 +221,8 @@ struct Driver<'p, A, F, P> {
     proxy: Proxy,
     text: TextSystem,
     renderer: Option<OffscreenRenderer>,
+    /// Ngân sách app đặt bằng `Context::set_budget`; áp cho bộ vẽ ngay khi nó có (tạo lười ở khung đầu).
+    budget: Option<ResourceBudget>,
     state: LoopState,
     timers: Timers,
     redraw_pending: bool,
@@ -246,14 +250,30 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
             &self.proxy,
             self.pacer.now(),
         );
+        // Số liệu thật của bộ vẽ offscreen (0 khi chưa vẽ khung nào: bộ vẽ tạo lười).
+        if let Some(renderer) = &self.renderer {
+            ctx.stats = renderer.resource_stats();
+        }
         self.app.event(event, &mut ctx);
         let mut commands = ctx.into_commands();
+        if let Some(budget) = commands.budget {
+            self.budget = Some(budget);
+            if let Some(renderer) = &mut self.renderer {
+                renderer.set_budget(budget);
+            }
+        }
         if settle(is_redraw, &mut commands) {
             let renderer = match &mut self.renderer {
                 Some(renderer) => renderer,
-                none => none.insert(OffscreenRenderer::new(OffscreenConfig {
-                    prefer_software: self.config.prefer_software,
-                })?),
+                none => {
+                    let mut created = OffscreenRenderer::new(OffscreenConfig {
+                        prefer_software: self.config.prefer_software,
+                    })?;
+                    if let Some(budget) = self.budget {
+                        created.set_budget(budget);
+                    }
+                    none.insert(created)
+                }
             };
             let list = commands.list.take().unwrap_or_default();
             let image = renderer.render(
@@ -657,5 +677,87 @@ mod tests {
         }
         r.unwrap();
         assert_eq!(*n.lock().unwrap(), 500);
+    }
+
+    /// P2-g: `Context::set_budget` có hiệu lực ở headless (áp cho `OffscreenRenderer`), không bị bỏ qua.
+    struct TinyBudget {
+        asked: bool,
+    }
+    impl App for TinyBudget {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            match event {
+                PlatformEvent::Resized { .. } if !self.asked => {
+                    self.asked = true;
+                    ctx.set_budget(crate::resource::ResourceBudget {
+                        max_gpu_bytes: 1,
+                        max_cpu_bytes: 1,
+                    });
+                    ctx.request_redraw();
+                }
+                PlatformEvent::RedrawRequested => {
+                    ctx.clear(Color::BLACK);
+                    ctx.exit();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn set_budget_is_applied_by_the_headless_driver() {
+        let config = HeadlessConfig {
+            prefer_software: true,
+            ..virtual_config(Duration::from_secs(1))
+        };
+        match run(config, TinyBudget { asked: false }, |_| {}) {
+            Err(Error::Budget(_)) => {}
+            Err(Error::Font(_)) | Err(Error::NoAdapter(_))
+                if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {}
+            other => {
+                panic!("ngân sách 1 byte phải làm khung thất bại bằng Error::Budget: {other:?}")
+            }
+        }
+    }
+
+    /// Ghi lại `gpu_bytes_held` mà app thấy ở mỗi sự kiện.
+    struct SeesStats(Arc<Mutex<Vec<u64>>>);
+    impl App for SeesStats {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(ctx.resource_stats().gpu_bytes_held);
+            if matches!(event, PlatformEvent::Resized { .. }) {
+                ctx.request_redraw();
+            }
+            if matches!(event, PlatformEvent::RedrawRequested) {
+                ctx.clear(Color::BLACK);
+                ctx.request_redraw();
+            }
+        }
+    }
+
+    #[test]
+    fn headless_context_reports_real_resource_stats_after_the_first_frame() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let config = HeadlessConfig {
+            prefer_software: true,
+            max_events: 6,
+            ..virtual_config(Duration::from_secs(1))
+        };
+        let _ = run(config, SeesStats(seen.clone()), |_| {});
+        let seen = seen.lock().unwrap();
+        if seen.len() < 3 {
+            assert!(
+                std::env::var_os("MACON_REQUIRE_GPU").is_none(),
+                "không có khung nào: {seen:?}"
+            );
+            return;
+        }
+        assert_eq!(seen[0], 0, "trước khung đầu chưa có bộ vẽ");
+        assert!(
+            seen.last().copied().unwrap() > 0,
+            "sau khung đầu phải thấy atlas: {seen:?}"
+        );
     }
 }

@@ -89,13 +89,15 @@ impl Context<'_> {
     }
 
     /// Số liệu tài nguyên GPU của bộ vẽ cửa sổ tại thời điểm bắt đầu sự kiện này (ảnh chụp, không cập
-    /// nhật trong lúc xử lý). Mọi giá trị 0 khi không có bộ vẽ GPU (vd. chạy headless).
+    /// nhật trong lúc xử lý). Cửa sổ: số liệu của bộ vẽ cửa sổ. Headless: của `OffscreenRenderer` (0 cho tới khi
+    /// khung đầu tiên tạo bộ vẽ lười).
     pub fn resource_stats(&self) -> ResourceStats {
         self.stats
     }
 
     /// Đặt ngân sách tài nguyên cho các khung SAU (xem [`ResourceBudget`]); gọi lần cuối thắng. Ngân sách
-    /// tính cả texture của surface theo ước tính.
+    /// tính cả texture của surface theo ước tính. Headless áp cho `OffscreenRenderer` (vượt ngân sách thì khung
+    /// vẽ trả `Error::Budget`).
     pub fn set_budget(&mut self, budget: ResourceBudget) {
         self.commands.budget = Some(budget);
     }

@@ -127,6 +127,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/gpu/mod.rs`: (gốc module, mô tả ở trên)
   - `src/gpu/pipeline.rs`: Pipeline render dùng chung: hình chữ nhật, và quad có texture (atlas glyph, viewport).
   - `src/gpu/recovery.rs`: Phục hồi khi không lấy được khung từ bề mặt, và giới hạn vẽ lại (bề mặt, atlas glyph).
+  - `src/gpu/scope.rs`: Error scope đồng bộ quanh MỘT khung: gom lỗi hết bộ nhớ và lỗi validation của mọi lệnh GPU chạy trong closure (cấu hình lại bề mặt, lấy texture, cấp phát, vẽ), để báo đúng khung thay vì chỉ in ra stderr.
   - `src/gpu/surface.rs`: Bề mặt cửa sổ wgpu: khởi tạo, cấu hình lại khi resize hoặc mất bề mặt, present.
   - `src/gpu/target.rs`: Kích thước đích vẽ theo pixel vật lý: đổi từ dp (một lần), kiểm giới hạn texture, đặt viewport.
   - `src/gpu/text_render.rs`: Vẽ chữ: atlas glyph R8 (xếp theo kệ) + pipeline quad có mặt nạ alpha.
@@ -136,7 +137,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - `pub use` ở tệp gốc: `Gpu`, `MAX_FRAME_RETRIES`, `Renderer`, `checked_target_size`, `drawn_outcome`, `offscreen_result`, `recovery_after`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `resource`, `runtime`, `text`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 41
+- Test đơn vị trong module (`#[test]`): 49
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -162,9 +163,9 @@ Không có: mọi module và tệp con đều có `//!`.
 - Trách nhiệm: Chạy một `App` không cửa sổ: cùng trait `App`, cùng `Context`, cùng `LoopState`/hẹn giờ/`Proxy` với đường cửa sổ. Dùng cho test animation, screenshot và CI không có màn hình.
 - Tệp: `src/headless.rs`
 - Điểm vào (mục `pub` cấp tệp gốc): struct `HeadlessConfig`; enum `TimeMode`; fn `run`; const `DEFAULT_MAX_EVENTS`
-- Phụ thuộc: `error`, `geometry`, `offscreen`, `runtime`, `text`
+- Phụ thuộc: `error`, `geometry`, `offscreen`, `resource`, `runtime`, `text`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 13
+- Test đơn vị trong module (`#[test]`): 15
 - Test tích hợp (`tests/`):
   - `headless.rs` (theo tên; 3 test)
 
@@ -214,8 +215,8 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): struct `Accounting`, `Diagnostics`, `GpuHealth`, `ResourceBudget`, `ResourceStats`; fn `surface_bytes_estimate`; const `BYTES_PER_QUAD`, `FLOATS_PER_QUAD`
 - Re-export ở lib.rs: `Diagnostics`, `ResourceBudget`, `ResourceStats`
 - Phụ thuộc: (không module nào trong crate)
-- Được dùng bởi: `gpu`, `offscreen`, `platform`, `runtime`
-- Test đơn vị trong module (`#[test]`): 8
+- Được dùng bởi: `gpu`, `headless`, `offscreen`, `platform`, `runtime`
+- Test đơn vị trong module (`#[test]`): 9
 - Test tích hợp (`tests/`):
   - `resource_snapshot.rs` (theo tên; 2 test)
   - `budget.rs` (theo import; 10 test)

@@ -127,7 +127,6 @@ impl GpuHealth {
     }
 
     /// Số lỗi không bị scope bắt từ khi tạo.
-    #[cfg(test)]
     pub(crate) fn uncaptured_count(&self) -> u64 {
         self.uncaptured.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -179,6 +178,12 @@ impl Accounting {
             .saturating_add(live);
         let cpu_total = self.reserved_cpu.saturating_add(live);
         gpu_total <= self.budget.max_gpu_bytes && cpu_total <= self.budget.max_cpu_bytes
+    }
+
+    /// Phần giữ cố định (`gpu_held`: atlas + viewport + ƯỚC TÍNH surface) cộng phần giữ ngoài bộ vẽ đã vượt
+    /// hạn GPU chưa. Khác `headroom`: kể cả khi khung rỗng (không có gì để bỏ) vẫn báo vượt.
+    pub(crate) fn gpu_over_budget(&self, gpu_held: u64) -> bool {
+        self.reserved_gpu.saturating_add(gpu_held) > self.budget.max_gpu_bytes
     }
 
     /// Quên phần giữ ngoài bộ vẽ sau mỗi lần `render`.
@@ -284,5 +289,17 @@ mod tests {
         h.record_uncaptured("oom");
         h.record_uncaptured("oom");
         assert_eq!(h.uncaptured_count(), 2);
+    }
+
+    /// P1-c: giữ cố định (atlas + viewport + ƯỚC TÍNH surface) đã vượt hạn GPU thì báo vượt, kể cả khi khung rỗng.
+    #[test]
+    fn held_bytes_over_the_gpu_budget_are_detected() {
+        let mut a = accounting(1000, 1000);
+        assert!(!a.gpu_over_budget(1000));
+        assert!(a.gpu_over_budget(1001));
+        a.reserved_gpu = 10;
+        assert!(a.gpu_over_budget(991));
+        assert!(!a.gpu_over_budget(990));
+        assert!(a.gpu_over_budget(u64::MAX), "không tràn số");
     }
 }

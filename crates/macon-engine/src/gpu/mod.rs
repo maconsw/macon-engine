@@ -16,6 +16,7 @@ mod frame;
 mod instance;
 mod pipeline;
 mod recovery;
+mod scope;
 mod surface;
 mod target;
 mod text_render;

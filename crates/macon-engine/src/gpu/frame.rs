@@ -54,22 +54,37 @@ pub(crate) fn drawn_outcome(
     }
 }
 
-/// Kết quả khung cửa sổ sau khi vẽ, tính cả sức khoẻ thiết bị: mất device (`lost`) thắng mọi thứ và không
-/// thử lại; hết bộ nhớ GPU (`out_of_memory`, từ scope đồng bộ quanh phần vẽ) là `ResourceExhausted`, không
-/// thử lại; còn lại như `drawn_outcome`.
-pub(crate) fn frame_after_draw(
-    lost: Option<&str>,
-    out_of_memory: bool,
-    retry: bool,
-    overflowed: bool,
-    over_budget_dropped: u64,
-) -> FrameOutcome {
-    if let Some(reason) = lost {
+/// Mọi thứ cần để quyết định kết quả một khung cửa sổ đã vẽ.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct DrawReport<'a> {
+    /// Lý do mất device (nếu đã mất).
+    pub(crate) lost: Option<&'a str>,
+    /// Scope bắt được GPU hết bộ nhớ trong khung.
+    pub(crate) out_of_memory: bool,
+    /// Scope (hoặc lưới uncaptured) bắt được lỗi validation trong khung.
+    pub(crate) validation: Option<&'a str>,
+    /// Phần giữ cố định đã vượt hạn GPU (kể cả khung rỗng).
+    pub(crate) held_over_budget: bool,
+    /// Atlas vừa đầy và còn được vẽ lại.
+    pub(crate) retry: bool,
+    /// Atlas vẫn thiếu chỗ sau khung này.
+    pub(crate) overflowed: bool,
+    /// Số mục bị bỏ riêng vì ngân sách trong khung.
+    pub(crate) over_budget_dropped: u64,
+}
+
+/// Kết quả khung cửa sổ sau khi vẽ, tính cả sức khoẻ thiết bị. Thứ tự ưu tiên: mất device > lỗi validation >
+/// hết bộ nhớ GPU > vượt ngân sách giữ cố định > như `drawn_outcome`. Mất device, validation, hết bộ nhớ và
+/// vượt ngân sách không bao giờ thử lại.
+pub(crate) fn frame_after_draw(report: DrawReport<'_>) -> FrameOutcome {
+    if let Some(reason) = report.lost {
         FrameOutcome::GpuError(Error::Device(format!("GPU device lost: {reason}")))
-    } else if out_of_memory {
+    } else if let Some(message) = report.validation {
+        FrameOutcome::GpuError(Error::Device(format!("GPU validation error: {message}")))
+    } else if report.out_of_memory || report.held_over_budget {
         FrameOutcome::ResourceExhausted
     } else {
-        drawn_outcome(retry, overflowed, over_budget_dropped)
+        drawn_outcome(report.retry, report.overflowed, report.over_budget_dropped)
     }
 }
 
@@ -195,28 +210,83 @@ mod tests {
         );
     }
 
+    fn clean<'a>() -> DrawReport<'a> {
+        DrawReport::default()
+    }
+
     #[test]
     fn device_lost_beats_everything_and_never_retries() {
-        let out = frame_after_draw(Some("gone"), true, true, true, 9);
+        let out = frame_after_draw(DrawReport {
+            lost: Some("gone"),
+            out_of_memory: true,
+            validation: Some("bad"),
+            held_over_budget: true,
+            retry: true,
+            overflowed: true,
+            over_budget_dropped: 9,
+        });
         assert!(matches!(out, FrameOutcome::GpuError(Error::Device(ref m)) if m.contains("gone")));
         assert!(!out.wants_redraw());
     }
 
+    /// P1-a: lỗi validation chỉ in stderr trước đây vẫn cho `Success`; giờ là `GpuError`.
     #[test]
-    fn out_of_memory_is_resource_exhausted_not_a_retry() {
-        let out = frame_after_draw(None, true, true, false, 0);
-        assert_eq!(out, FrameOutcome::ResourceExhausted);
+    fn validation_error_is_a_gpu_error_not_success() {
+        let out = frame_after_draw(DrawReport {
+            validation: Some("texture too big"),
+            ..clean()
+        });
+        assert!(
+            matches!(out, FrameOutcome::GpuError(Error::Device(ref m)) if m.contains("validation") && m.contains("texture too big")),
+            "{out:?}"
+        );
         assert!(!out.wants_redraw());
     }
 
     #[test]
-    fn no_oom_and_not_lost_falls_back_to_drawn_outcome() {
+    fn validation_beats_out_of_memory() {
+        let out = frame_after_draw(DrawReport {
+            validation: Some("x"),
+            out_of_memory: true,
+            ..clean()
+        });
+        assert!(matches!(out, FrameOutcome::GpuError(_)));
+    }
+
+    #[test]
+    fn out_of_memory_is_resource_exhausted_not_a_retry() {
+        let out = frame_after_draw(DrawReport {
+            out_of_memory: true,
+            retry: true,
+            ..clean()
+        });
+        assert_eq!(out, FrameOutcome::ResourceExhausted);
+        assert!(!out.wants_redraw());
+    }
+
+    /// P1-c: ngân sách GPU đã vượt dù khung rỗng (không bỏ gì) vẫn phải báo, không `Success`.
+    #[test]
+    fn empty_frame_over_the_gpu_budget_is_resource_exhausted() {
+        let out = frame_after_draw(DrawReport {
+            held_over_budget: true,
+            over_budget_dropped: 0,
+            ..clean()
+        });
+        assert_eq!(out, FrameOutcome::ResourceExhausted);
+    }
+
+    #[test]
+    fn no_errors_falls_back_to_drawn_outcome() {
         assert_eq!(
-            frame_after_draw(None, false, false, false, 0),
+            frame_after_draw(clean()),
             FrameOutcome::Success { presented: true }
         );
         assert_eq!(
-            frame_after_draw(None, false, true, true, 0),
+            frame_after_draw(DrawReport {
+                retry: true,
+                overflowed: true,
+                ..clean()
+            }),
             FrameOutcome::NeedsRetry(RetryReason::AtlasReset)
         );
     }
