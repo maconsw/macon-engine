@@ -1,5 +1,5 @@
 """Generates the tiny synthetic colour test fonts (E6b.4): MaconTestColrV0, MaconTestColrV1,
-MaconTestSbix, MaconTestSvg. Each maps U+E000 to a 900x900 em box. Authored for this repo (no
+MaconTestSbix, MaconTestSvg, MaconTestMulti. Each maps U+E000 to a 900x900 em box. Authored for this repo (no
 upstream font data), licensed MIT OR Apache-2.0 like the repo. Needs fontTools (4.x)."""
 import struct
 import zlib
@@ -23,10 +23,10 @@ def sq(x0, y0, x1, y1):
     return p.glyph()
 
 
-def base(name, glyphs):
+def base(name, glyphs, extra_cmap=None):
     fb = FontBuilder(1000, isTTF=True)
     fb.setupGlyphOrder([".notdef"] + list(glyphs))
-    fb.setupCharacterMap({0xE000: "box"})
+    fb.setupCharacterMap({0xE000: "box", **(extra_cmap or {})})
     g = {".notdef": sq(0, 0, 500, 700)}
     g.update(glyphs)
     fb.setupGlyf(g)
@@ -101,3 +101,21 @@ doc = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -900 1000 1000"><rect 
 svg.docList = [(doc, 1, 1)]
 fb.font["SVG "] = svg
 fb.save("MaconTestSvg.ttf")
+
+# Multi-format: U+E000 is a COLR v0 glyph (opaque red box); U+E001 has NO COLR entry and is only an
+# sbix bitmap with 50% alpha straight red. Swash renders the first via ColorOutline (premultiplied)
+# and the second via ColorBitmap (straight alpha), although the font has a COLR table.
+glyphs = dict(layers)
+glyphs["bmp"] = sq(0, 0, 900, 900)
+fb = base("MaconTestMulti", glyphs, {0xE001: "bmp"})
+fb.font["COLR"] = buildCOLR({"box": [("l1", 0), ("l2", 1)]}, version=0)
+fb.font["CPAL"] = buildCPAL([[(1, 0, 0, 1), (0, 0, 1, 1)]])
+t = newTable("sbix")
+t.version = 1
+t.flags = 1
+s = Strike(ppem=64, resolution=72)
+s.glyphs["bmp"] = Glyph(glyphName="bmp", graphicType="png ", originOffsetX=0, originOffsetY=0, imageData=png(64, 64, (255, 0, 0, 128)))
+s.glyphs[".notdef"] = Glyph(glyphName=".notdef", graphicType="png ", imageData=png(8, 8, (0, 255, 0, 255)))
+t.strikes[64] = s
+fb.font["sbix"] = t
+fb.save("MaconTestMulti.ttf")

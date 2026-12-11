@@ -49,15 +49,6 @@ impl TextSystem {
             || table(b"SVG ").is_some_and(|t| super::color::svg_has_glyph(t, key.glyph_id))
     }
 
-    /// Font của `key` có bảng `tag` không.
-    fn has_table(&mut self, key: CacheKey, tag: &[u8; 4]) -> bool {
-        self.fonts
-            .get_font(key.font_id, key.font_weight)
-            .is_some_and(|font| {
-                super::color::table(font.data(), font.as_swash().offset as usize, tag).is_some()
-            })
-    }
-
     /// Rasterize một glyph: ảnh mặt nạ, ảnh màu RGBA, rỗng (khoảng trắng...), hoặc glyph màu mà
     /// engine KHÔNG hỗ trợ (COLR v1, SVG).
     pub(crate) fn rasterize(&mut self, key: CacheKey) -> Raster {
@@ -71,22 +62,35 @@ impl TextSystem {
         let Some(image) = image else {
             return Raster::Empty;
         };
+        // Lấy quyền sở hữu buffer (không clone): chỉ cần các trường còn lại để dựng bitmap.
+        let cosmic_text::SwashImage {
+            source,
+            content,
+            placement,
+            data,
+        } = image;
         let bitmap = |data: Vec<u8>| GlyphBitmap {
-            width: image.placement.width,
-            height: image.placement.height,
-            left: image.placement.left,
-            top: image.placement.top,
+            width: placement.width,
+            height: placement.height,
+            left: placement.left,
+            top: placement.top,
             data,
         };
-        let pixels = u64::from(image.placement.width) * u64::from(image.placement.height);
-        match image.content {
-            cosmic_text::SwashContent::Mask if image.data.is_empty() => Raster::Empty,
-            cosmic_text::SwashContent::Mask => Raster::Mask(bitmap(image.data.clone())),
-            cosmic_text::SwashContent::Color if image.data.len() as u64 == pixels * 4 => {
-                let mut data = image.data.clone();
-                // Swash (0.2) trả COLR v0 ĐÃ nhân alpha nhưng bitmap (CBDT, sbix) với alpha thẳng; đưa
-                // về một quy ước (đã nhân alpha) để backend vẽ dùng một công thức trộn.
-                if !self.has_table(key, b"COLR") {
+        let pixels = u64::from(placement.width) * u64::from(placement.height);
+        match content {
+            cosmic_text::SwashContent::Mask if data.is_empty() => Raster::Empty,
+            cosmic_text::SwashContent::Mask => Raster::Mask(bitmap(data)),
+            cosmic_text::SwashContent::Color if data.len() as u64 == pixels * 4 => {
+                let mut data = data;
+                // Swash (0.2) trả COLR v0 (`Source::ColorOutline`) ĐÃ nhân alpha, nhưng bitmap (CBDT,
+                // sbix: `Source::ColorBitmap`) với alpha thẳng; đưa về một quy ước (đã nhân alpha) để
+                // backend vẽ dùng một công thức trộn. Quyết định theo NGUỒN thực tế của glyph, không theo
+                // việc font có bảng COLR (font đa định dạng có cả hai).
+                // `swash` không được cosmic-text re-export và không phải dependency trực tiếp (thêm cần cập
+                // nhật luật phụ thuộc), nên nhận biết nguồn bằng tên biến thể `Debug`; test
+                // `premultiply_follows_the_glyph_source...` và `every_colour_source_is_premultiplied` bắt
+                // trường hợp swash đổi tên.
+                if !format!("{source:?}").starts_with("ColorOutline") {
                     for p in data.as_chunks_mut::<4>().0 {
                         let a = u16::from(p[3]);
                         for c in &mut p[..3] {

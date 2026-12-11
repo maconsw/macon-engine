@@ -409,6 +409,7 @@ mod color_glyphs {
     const COLR_V1: &[u8] = include_bytes!("../../tests/fonts/MaconTestColrV1.ttf");
     const SBIX: &[u8] = include_bytes!("../../tests/fonts/MaconTestSbix.ttf");
     const SVG: &[u8] = include_bytes!("../../tests/fonts/MaconTestSvg.ttf");
+    const MULTI: &[u8] = include_bytes!("../../tests/fonts/MaconTestMulti.ttf");
     const EMOJI: &[u8] = include_bytes!("../../tests/fonts/MaconTestEmoji.ttf");
     const BOX: &str = "\u{E000}";
     const BEVIETNAM: &[u8] = include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf");
@@ -448,6 +449,32 @@ mod color_glyphs {
                 "{text:?}"
             );
         }
+    }
+
+    /// Font đa định dạng: có bảng COLR, nhưng U+E001 chỉ là bitmap sbix (alpha thẳng, đỏ 255 alpha 128).
+    /// Quyết định nhân alpha phải theo NGUỒN thực tế của glyph (bitmap), không theo việc font có COLR.
+    #[test]
+    fn premultiply_follows_the_glyph_source_not_the_presence_of_a_colr_table() {
+        let Raster::Color(bitmap) = raster(MULTI, "\u{E001}") else {
+            panic!("bitmap sbix phải ra ảnh màu");
+        };
+        let px = pixels(&bitmap);
+        let p = px
+            .iter()
+            .find(|p| p[3] > 100 && p[3] < 160)
+            .expect("alpha ~128");
+        assert!(
+            p[0] <= p[3],
+            "bitmap trong font có COLR vẫn phải nhân alpha: {p:?}"
+        );
+        // Glyph COLR v0 của cùng font vẫn đúng (không nhân alpha hai lần): đỏ đặc giữ nguyên.
+        let Raster::Color(layer) = raster(MULTI, BOX) else {
+            panic!("COLR v0 phải ra ảnh màu");
+        };
+        assert!(
+            pixels(&layer).iter().any(|p| p[0] > 200 && p[3] > 200),
+            "COLR v0 đặc vẫn sáng"
+        );
     }
 
     #[test]
