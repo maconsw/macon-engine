@@ -211,7 +211,7 @@ fn main() -> Result<(), Error> {
         Err(Error::NoAdapter(reason)) => println!("SKIPPED: no GPU adapter ({reason})"),
         other => other?,
     }
-    println!("{frames} khung");
+    println!("{frames} frames");
     Ok(())
 }
 ```
