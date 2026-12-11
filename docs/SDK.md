@@ -18,6 +18,7 @@ Mọi khối mã dưới đây lấy từ rustdoc mức crate (`crates/macon-eng
 ## 2. `App` và `Context`
 
 ```rust
+// Nguồn: `crates/macon-engine/src/runtime/event.rs`, bỏ doc comment.
 pub trait App {
     fn event(&mut self, event: PlatformEvent, ctx: &mut Context);
 }
