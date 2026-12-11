@@ -2,6 +2,145 @@
 //!
 //! Engine không biết gì về widget hay UI; `macon-ui` phụ thuộc vào crate này, không ngược lại.
 //! Mọi toạ độ ở đây là đơn vị logic (dp); đổi sang pixel vật lý chỉ ở ranh giới platform/renderer.
+//!
+//! # Trạng thái
+//!
+//! Pre-alpha (0.0.1): API còn đổi, chưa phát hành lên crates.io (`publish = false`).
+//!
+//! # Bản đồ module
+//!
+//! - [`platform`]: cửa sổ và vòng lặp sự kiện (`App`, `Context`, `PlatformEvent`, `platform::run`).
+//! - [`headless`]: chạy cùng một `App` không cửa sổ, có thể bằng thời gian ảo.
+//! - [`offscreen`]: vẽ display list ra ảnh RGBA (`OffscreenRenderer`, `Image`).
+//! - [`display_list`]: dữ liệu mô tả những gì cần vẽ (rect, chữ, viewport, clip).
+//! - [`geometry`]: `Point`, `Size`, `Rect`, `Color` theo dp.
+//! - [`text`]: đo và dàn chữ (`TextSystem`, `TextStyle`).
+//! - [`text_index`]: đổi chỉ số giữa byte, ký tự, grapheme và UTF-16.
+//! - [`graphics`]: phần CPU của đồ họa 2D (giải mã ảnh, path, gradient); chưa có trong `Primitive`
+//!   nên chưa vẽ được qua display list.
+//! - [`scheduler`]: hẹn giờ và `Proxy` để luồng nền đánh thức vòng lặp.
+//! - [`time`]: đồng hồ của vòng lặp.
+//! - [`input`]: kiểu input thô (phím, chuột, cuộn).
+//! - [`Error`]: lỗi chung của engine.
+//!
+//! # Bắt đầu nhanh
+//!
+//! Ứng dụng cửa sổ: nhận sự kiện trong `App::event`, chỉ vẽ khi có `RedrawRequested`. `PlatformEvent`
+//! là `#[non_exhaustive]` nên `match` phải có nhánh `_`.
+//!
+//! ```no_run
+//! use macon_engine::display_list::{DisplayList, RectPrimitive};
+//! use macon_engine::geometry::{Color, Point, Rect, Size};
+//! use macon_engine::platform::{self, App, Context, PlatformEvent, WindowConfig};
+//!
+//! struct Hello;
+//!
+//! impl App for Hello {
+//!     fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+//!         match event {
+//!             PlatformEvent::CloseRequested => ctx.exit(),
+//!             PlatformEvent::Resized { .. } => ctx.request_redraw(),
+//!             PlatformEvent::RedrawRequested => {
+//!                 let mut list = DisplayList::new();
+//!                 list.push_rect(
+//!                     RectPrimitive::new(
+//!                         Rect::new(Point::new(20.0, 20.0), Size::new(200.0, 120.0)),
+//!                         Color::rgb(0.2, 0.5, 0.9),
+//!                     )
+//!                     .rounded(12.0),
+//!                 );
+//!                 ctx.draw(list);
+//!             }
+//!             _ => {}
+//!         }
+//!     }
+//! }
+//!
+//! fn main() -> Result<(), macon_engine::Error> {
+//!     platform::run(
+//!         WindowConfig {
+//!             title: "Hello".into(),
+//!             size: Size::new(640.0, 360.0),
+//!         },
+//!         Hello,
+//!     )
+//! }
+//! ```
+//!
+//! Không cửa sổ: [`headless::run`] chạy cùng loại `App` bằng thời gian ảo và đưa mỗi khung cho một
+//! hàm gọi lại. Cần adapter GPU; máy không có thì trả [`Error::NoAdapter`].
+//!
+//! ```no_run
+//! use std::time::Duration;
+//!
+//! use macon_engine::Error;
+//! use macon_engine::display_list::{DisplayList, RectPrimitive};
+//! use macon_engine::geometry::{Color, Point, Rect, Size};
+//! use macon_engine::headless::{self, HeadlessConfig, TimeMode};
+//! use macon_engine::platform::{App, Context, PlatformEvent};
+//!
+//! struct Still;
+//!
+//! impl App for Still {
+//!     fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+//!         match event {
+//!             PlatformEvent::Resized { .. } => ctx.request_redraw(),
+//!             PlatformEvent::RedrawRequested => {
+//!                 let mut list = DisplayList::new();
+//!                 list.push_rect(RectPrimitive::new(
+//!                     Rect::new(Point::new(8.0, 8.0), Size::new(40.0, 20.0)),
+//!                     Color::rgb(1.0, 0.0, 0.0),
+//!                 ));
+//!                 ctx.draw(list);
+//!             }
+//!             _ => {}
+//!         }
+//!     }
+//! }
+//!
+//! fn main() -> Result<(), Error> {
+//!     let config = HeadlessConfig {
+//!         time: TimeMode::Virtual,
+//!         duration: Some(Duration::from_millis(100)),
+//!         ..HeadlessConfig::new(Size::new(96.0, 48.0))
+//!     };
+//!     let mut frames = 0;
+//!     match headless::run(config, Still, |_image| frames += 1) {
+//!         Err(Error::NoAdapter(reason)) => println!("SKIPPED: no GPU adapter ({reason})"),
+//!         other => other?,
+//!     }
+//!     println!("{frames} khung");
+//!     Ok(())
+//! }
+//! ```
+//!
+//! Dựng display list là dữ liệu thuần, không cần GPU:
+//!
+//! ```
+//! use macon_engine::display_list::{DisplayList, RectPrimitive};
+//! use macon_engine::geometry::{Color, Point, Rect, Size};
+//!
+//! let mut list = DisplayList::new();
+//! list.push_rect(
+//!     RectPrimitive::new(
+//!         Rect::new(Point::new(8.0, 8.0), Size::new(80.0, 32.0)),
+//!         Color::rgb(0.2, 0.5, 0.9),
+//!     )
+//!     .rounded(6.0),
+//! );
+//! assert_eq!(list.len(), 1);
+//! ```
+//!
+//! # Ví dụ
+//!
+//! Trong `crates/macon-engine/examples/`:
+//!
+//! - `runtime_headless.rs`: ô vuông dịch bằng thời gian ảo, ghi PNG, so với ảnh dựng trực tiếp
+//!   (`cargo run -p macon-engine --example runtime_headless -- --software --check`).
+//! - `runtime_window.rs`: cửa sổ được luồng nền đánh thức và hẹn khung
+//!   (`cargo run -p macon-engine --example runtime_window`; cần màn hình).
+//! - `runtime_animation.rs`: ô vuông chạy ngang trong 3 giây ở chế độ `OnDemand`, hết thời lượng thì
+//!   dừng hẹn khung (`cargo run -p macon-engine --example runtime_animation`; cần màn hình).
 
 pub mod display_list;
 pub mod error;
