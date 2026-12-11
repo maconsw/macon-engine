@@ -87,7 +87,7 @@ impl TextSystem {
                 // Swash (0.2) trả COLR v0 ĐÃ nhân alpha nhưng bitmap (CBDT, sbix) với alpha thẳng; đưa
                 // về một quy ước (đã nhân alpha) để backend vẽ dùng một công thức trộn.
                 if !self.has_table(key, b"COLR") {
-                    for p in data.chunks_exact_mut(4) {
+                    for p in data.as_chunks_mut::<4>().0 {
                         let a = u16::from(p[3]);
                         for c in &mut p[..3] {
                             *c = ((u16::from(*c) * a + 127) / 255) as u8;

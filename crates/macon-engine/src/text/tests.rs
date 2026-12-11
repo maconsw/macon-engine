@@ -422,11 +422,7 @@ mod color_glyphs {
     }
 
     fn pixels(bitmap: &crate::text::raster::GlyphBitmap) -> Vec<[u8; 4]> {
-        bitmap
-            .data
-            .chunks_exact(4)
-            .map(|p| [p[0], p[1], p[2], p[3]])
-            .collect()
+        bitmap.data.as_chunks::<4>().0.to_vec()
     }
 
     /// Mọi nguồn màu đều ra RGBA8 ĐÃ NHÂN alpha (r, g, b <= a), kể cả CBDT (swash trả alpha thẳng) và
