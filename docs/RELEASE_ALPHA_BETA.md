@@ -1,7 +1,7 @@
 # Phát hành: Developer Preview `0.1.0-alpha.1` và Desktop Beta `0.1.0-beta.1`
 
 Chỉ tag + GitHub pre-release, mã nguồn, **không** crates.io. Tài liệu này chứa định nghĩa hai mốc, lệnh kỹ thuật và kết quả đo; chưa bump version, chưa tạo tag, chưa tạo release, không có workflow phát hành.
-Số liệu đo trên `main` = `ba245cf` (2026-12-10); chạy lại trước khi cắt thật.
+Số liệu đo trên `main` = `ba245cf` (2026-12-10); riêng mục 1 (số tệp/dung lượng gói) và kết quả `cargo deny` ở mục 3 đo lại trên `dd2c26a` (2026-12-11). Chạy lại trước khi cắt thật.
 
 ## 0. Hai mốc
 
@@ -22,7 +22,7 @@ Lệnh: `cargo package -p macon-engine --allow-dirty` (có bước Verify, khôn
 
 | Kiểm | Kết quả |
 |---|---|
-| Đóng gói | 39 tệp, 432 KiB (112,6 KiB nén); bước Verify biên dịch thành công |
+| Đóng gói | 76 tệp, 703,5 KiB (180,4 KiB nén) trên `dd2c26a` (trước đó 39 tệp, 432 KiB trên `ba245cf`: mã tăng); bước Verify biên dịch thành công |
 | `tests/` | 0 tệp (`exclude = ["tests/"]`): không có `tests/fonts` (font Be Vietnam Pro, OFL) và không có `tests/golden` |
 | Nội dung | `src/`, `examples/`, `Cargo.toml`, `Cargo.toml.orig`, `Cargo.lock`, `.cargo_vcs_info.json` |
 | `LICENSE-MIT`, `LICENSE-APACHE` | **không có** trong gói (nằm ở gốc workspace, ngoài thư mục crate; cargo chỉ tự thêm `LICENSE*` trong thư mục crate) |
