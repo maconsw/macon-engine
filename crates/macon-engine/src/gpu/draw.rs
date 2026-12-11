@@ -45,16 +45,17 @@ impl Gpu {
     ) {
         let mut rect_bytes = Vec::new();
         let mut glyph_bytes = Vec::new();
+        let mut color_bytes = Vec::new();
         let mut blit_bytes = Vec::new();
         let mut viewport_slots = Vec::new();
         let mut plan = BatchPlan::default();
-        let used = |rect: &Vec<u8>, glyph: &Vec<u8>, blit: &Vec<u8>| {
-            (rect.len() + glyph.len() + blit.len()) as u64
+        let used = |rect: &Vec<u8>, glyph: &Vec<u8>, color: &Vec<u8>, blit: &Vec<u8>| {
+            (rect.len() + glyph.len() + color.len() + blit.len()) as u64
         };
         for primitive in list.iter() {
             match primitive {
                 Primitive::Rect(rect) => {
-                    let here = used(&rect_bytes, &glyph_bytes, &blit_bytes);
+                    let here = used(&rect_bytes, &glyph_bytes, &color_bytes, &blit_bytes);
                     if self.headroom(here) < BYTES_PER_QUAD as u64 {
                         self.acct.diagnostics.rects_dropped += 1;
                         self.acct.diagnostics.over_budget += 1;
@@ -66,20 +67,30 @@ impl Gpu {
                 Primitive::Text(text) => {
                     // Gọi `draw` với `None` chỉ hợp lệ khi list không có chữ (người gọi đã kiểm).
                     if let Some(system) = text_system.as_deref_mut() {
-                        let here = used(&rect_bytes, &glyph_bytes, &blit_bytes);
+                        let here = used(&rect_bytes, &glyph_bytes, &color_bytes, &blit_bytes);
                         let room = self.headroom(here);
+                        // Atlas màu mới chỉ được tạo khi còn ngân sách (cùng phép kiểm với texture viewport).
+                        let color_fits = self.text.has_color_atlas()
+                            || self.acct.viewport_fits(
+                                self.gpu_bytes_held(),
+                                here,
+                                super::text_render::COLOR_ATLAS_BYTES,
+                            );
                         let queued = self.text.queue_text(
+                            &self.core.device,
                             &self.core.queue,
                             system,
                             text,
                             scale,
                             physical,
                             &mut glyph_bytes,
+                            &mut color_bytes,
                             room,
+                            color_fits,
                         );
                         self.acct.diagnostics.over_budget += queued.over_budget;
-                        let glyphs = queued.glyphs;
-                        plan.push(BatchKind::Glyph, glyphs);
+                        plan.push(BatchKind::Glyph, queued.glyphs);
+                        plan.push(BatchKind::ColorGlyph, queued.color_glyphs);
                     }
                 }
                 Primitive::Viewport(viewport) => {
@@ -104,7 +115,7 @@ impl Gpu {
                         gpu.acct
                             .viewport_fits(gpu.gpu_bytes_held(), here, new_bytes)
                     };
-                    let here = used(&rect_bytes, &glyph_bytes, &blit_bytes);
+                    let here = used(&rect_bytes, &glyph_bytes, &color_bytes, &blit_bytes);
                     if !fits(self, here) {
                         // Texture rảnh của khung trước có thể đang chiếm chỗ: trả lại rồi thử lại.
                         self.release_idle_viewports();
@@ -117,7 +128,8 @@ impl Gpu {
                     let slot = self.viewports.acquire(&self.core.device, size);
                     let view = self.viewports.view(slot);
                     // Trong lúc vẽ lớp con, lớp này giữ instance đã dựng VÀ chỗ đã dành cho blit.
-                    let reserved_here = used(&rect_bytes, &glyph_bytes, &blit_bytes) + blit;
+                    let reserved_here =
+                        used(&rect_bytes, &glyph_bytes, &color_bytes, &blit_bytes) + blit;
                     self.acct.pending_instance += reserved_here;
                     self.draw_layer(
                         &view,
@@ -157,6 +169,7 @@ impl Gpu {
         }
         let rect_buffer = self.instance_buffers("rect instances", &rect_bytes);
         let glyph_buffer = self.instance_buffers("glyph instances", &glyph_bytes);
+        let color_buffer = self.instance_buffers("color glyph instances", &color_bytes);
         let blit_buffer = self.instance_buffers("viewport instances", &blit_bytes);
 
         let mut encoder = self
@@ -182,6 +195,15 @@ impl Gpu {
             for batch in &plan.batches {
                 let range = batch.first..batch.first + batch.count;
                 match (batch.kind, &rect_buffer, &glyph_buffer) {
+                    (BatchKind::ColorGlyph, _, _) => {
+                        if let (Some(buffers), Some(bind_group)) =
+                            (&color_buffer, self.text.color_bind_group())
+                        {
+                            pass.set_pipeline(&self.text.color_pipeline);
+                            pass.set_bind_group(0, bind_group, &[]);
+                            buffers.draw(&mut pass, range);
+                        }
+                    }
                     (BatchKind::Viewport, _, _) => {
                         let slot = viewport_slots[next_viewport];
                         next_viewport += 1;

@@ -54,9 +54,9 @@ impl Gpu {
         self.viewports.release_idle();
     }
 
-    /// Byte GPU đang giữ cố định: atlas glyph R8 + texture viewport.
+    /// Byte GPU đang giữ cố định: atlas glyph R8 + atlas màu RGBA (nếu đã tạo) + texture viewport.
     pub(super) fn gpu_bytes_held(&self) -> u64 {
-        super::text_render::ATLAS_BYTES + self.viewports.bytes()
+        super::text_render::ATLAS_BYTES + self.text.color_atlas_bytes() + self.viewports.bytes()
     }
 
     /// Byte instance còn có thể thêm vào lớp hiện tại (xem `Accounting::headroom`); tính lại mỗi lần gọi

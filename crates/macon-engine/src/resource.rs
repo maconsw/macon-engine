@@ -44,12 +44,14 @@ impl Default for ResourceBudget {
 /// Bộ đếm những thứ đã bị BỎ (không vẽ) vì giới hạn, để không mất âm thầm. Cộng dồn từ khi tạo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Diagnostics {
-    /// Glyph không vẽ được: atlas đầy / cache đầy / vượt ngân sách.
+    /// Glyph không vẽ được: atlas đầy / cache đầy / vượt ngân sách (kể cả atlas màu RGBA 4 MiB không vừa
+    /// ngân sách khi gặp glyph màu đầu tiên).
     pub glyphs_dropped: u64,
     /// Primitive chữ bỏ nguyên khối vì cache glyph đã đầy giữa khung (không dàn chữ, nên không biết
     /// số glyph); khung kế tiếp xoá cache và được báo vẽ lại.
     pub texts_skipped: u64,
-    /// Glyph MÀU (emoji màu, font bitmap) chưa được hỗ trợ nên không vẽ; tính mỗi lần xuất hiện.
+    /// Glyph MÀU không vẽ được (COLR v1, SVG, nội dung lạ) nên không vẽ; tính mỗi lần xuất hiện. Emoji
+    /// bitmap (CBDT, sbix) và COLR v0 vẽ được và KHÔNG tính ở đây.
     pub glyphs_unsupported: u64,
     /// Viewport bị bỏ: rỗng, quá lớn so với giới hạn texture, hoặc vượt ngân sách.
     pub viewports_skipped: u64,
@@ -72,7 +74,8 @@ pub struct ResourceStats {
     pub buffers_created: u64,
     /// Những gì đã bị bỏ vì giới hạn.
     pub diagnostics: Diagnostics,
-    /// Byte GPU cố định/đang giữ do bộ vẽ ước tính (atlas + texture viewport).
+    /// Byte GPU cố định/đang giữ do bộ vẽ ước tính (atlas mặt nạ + atlas màu RGBA 4 MiB, tạo lười khi
+    /// có glyph màu đầu tiên + texture viewport).
     pub gpu_bytes_held: u64,
 }
 

@@ -400,3 +400,110 @@ fn caret_rects_in_dp_do_not_depend_on_scale() {
         }
     }
 }
+
+mod color_glyphs {
+    use super::*;
+    use crate::text::Raster;
+
+    const COLR_V0: &[u8] = include_bytes!("../../tests/fonts/MaconTestColrV0.ttf");
+    const COLR_V1: &[u8] = include_bytes!("../../tests/fonts/MaconTestColrV1.ttf");
+    const SBIX: &[u8] = include_bytes!("../../tests/fonts/MaconTestSbix.ttf");
+    const SVG: &[u8] = include_bytes!("../../tests/fonts/MaconTestSvg.ttf");
+    const EMOJI: &[u8] = include_bytes!("../../tests/fonts/MaconTestEmoji.ttf");
+    const BOX: &str = "\u{E000}";
+    const BEVIETNAM: &[u8] = include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf");
+
+    /// Rasterize glyph duy nhất của `text` ở 32 dp.
+    fn raster(font: &[u8], text: &str) -> Raster {
+        let mut system = TextSystem::with_font_data(font.to_vec()).unwrap();
+        let placed = system.layout(text, &TextStyle::new(32.0), 1.0);
+        assert_eq!(placed.len(), 1, "{text:?}: một cụm = một glyph");
+        system.rasterize(placed[0].key)
+    }
+
+    fn pixels(bitmap: &crate::text::raster::GlyphBitmap) -> Vec<[u8; 4]> {
+        bitmap
+            .data
+            .chunks_exact(4)
+            .map(|p| [p[0], p[1], p[2], p[3]])
+            .collect()
+    }
+
+    /// Mọi nguồn màu đều ra RGBA8 ĐÃ NHÂN alpha (r, g, b <= a), kể cả CBDT (swash trả alpha thẳng) và
+    /// COLR v0 (swash trả sẵn nhân alpha): backend vẽ dùng một công thức trộn duy nhất.
+    #[test]
+    fn every_colour_source_is_premultiplied() {
+        for (font, text) in [
+            (COLR_V0, BOX),
+            (SBIX, BOX),
+            (EMOJI, "😀"),
+            (EMOJI, "\u{1F1FB}\u{1F1F3}"),
+        ] {
+            let Raster::Color(bitmap) = raster(font, text) else {
+                panic!("{text:?}: phải là ảnh màu");
+            };
+            let px = pixels(&bitmap);
+            assert!(
+                px.iter().any(|p| p[3] > 0 && p[3] < 255),
+                "cần pixel nửa trong suốt để kiểm"
+            );
+            assert!(
+                px.iter().all(|p| p[..3].iter().all(|c| *c <= p[3])),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn colr_v0_layers_come_back_as_rgba() {
+        let Raster::Color(bitmap) = raster(COLR_V0, BOX) else {
+            panic!("COLR v0 phải ra ảnh màu");
+        };
+        assert_eq!(bitmap.data.len() as u32, bitmap.width * bitmap.height * 4);
+        let px = pixels(&bitmap);
+        assert!(
+            px.iter().any(|p| p[0] > 200 && p[2] == 0 && p[3] > 200),
+            "lớp đỏ"
+        );
+        assert!(
+            px.iter().any(|p| p[2] > 200 && p[0] == 0 && p[3] > 200),
+            "lớp xanh"
+        );
+    }
+
+    #[test]
+    fn sbix_bitmap_comes_back_as_rgba() {
+        let Raster::Color(bitmap) = raster(SBIX, BOX) else {
+            panic!("sbix phải ra ảnh màu");
+        };
+        assert_eq!(bitmap.data.len() as u32, bitmap.width * bitmap.height * 4);
+        assert!(pixels(&bitmap).contains(&[255, 0, 0, 255]));
+    }
+
+    #[test]
+    fn cbdt_emoji_zwj_sequence_and_flag_are_one_colour_glyph_each() {
+        for text in ["😀", "👨\u{200d}👩\u{200d}👧", "\u{1F1FB}\u{1F1F3}"] {
+            let Raster::Color(bitmap) = raster(EMOJI, text) else {
+                panic!("{text:?}: CBDT phải ra ảnh màu");
+            };
+            assert_eq!(bitmap.data.len() as u32, bitmap.width * bitmap.height * 4);
+            assert!(pixels(&bitmap).iter().any(|p| p[3] > 0), "{text:?}");
+        }
+    }
+
+    /// COLR v1 và SVG: swash chỉ trả hình đơn sắc của glyph nền (ở đây là hình vuông đặc 29x29).
+    /// Phải được nhận ra là "không hỗ trợ" để đếm, KHÔNG vẽ hình sai im lặng.
+    #[test]
+    fn colr_v1_and_svg_glyphs_are_unsupported_not_a_silent_mono_box() {
+        assert!(matches!(raster(COLR_V1, BOX), Raster::Unsupported));
+        assert!(matches!(raster(SVG, BOX), Raster::Unsupported));
+    }
+
+    #[test]
+    fn ordinary_glyphs_still_rasterize_as_masks() {
+        let mut system = TextSystem::with_font_data(BEVIETNAM.to_vec()).unwrap();
+        let placed = system.layout("a ", &TextStyle::new(32.0), 1.0);
+        assert!(matches!(system.rasterize(placed[0].key), Raster::Mask(_)));
+        assert!(matches!(system.rasterize(placed[1].key), Raster::Empty));
+    }
+}
