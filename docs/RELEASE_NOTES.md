@@ -1,0 +1,75 @@
+# Macon Engine `0.1.0-alpha.1`: Developer Preview (BẢN NHÁP)
+
+> **Bản nháp chuẩn bị, chưa phát hành.** Version trong `Cargo.toml` vẫn là `0.0.1`, chưa có tag, chưa có release. Tài liệu này là ghi chú phát hành để dùng khi cắt mốc theo `docs/RELEASE_ALPHA_BETA.md`; số liệu và danh sách phải được đối chiếu lại với `main` ngay trước khi cắt.
+
+Đây là bản xem trước cho lập trình viên, **không phải bản đa dụng**. API chưa đóng băng và có thể đổi giữa các bản. Chỉ phát hành mã nguồn (tag + GitHub pre-release), **không** lên crates.io (`publish = false`). Mốc đa dụng cho desktop là `0.1.0-beta.1` với điều kiện riêng (mục "Chưa có" bên dưới).
+
+Mọi khẳng định dưới đây có bằng chứng trong repo (test, tài liệu `docs/research/`, lịch sử git); chỗ nào chưa ai kiểm thì ghi "chưa kiểm".
+
+## Đã có
+
+### Cửa sổ và vòng lặp sự kiện
+- Mở cửa sổ, khởi tạo GPU (wgpu), vòng lặp sự kiện (winit) theo kiểu của Macon: kiểu `winit` và `wgpu` không lộ ra API công khai.
+- Trait `App` và `Context`; chế độ vẽ `RedrawMode::OnDemand` (chỉ vẽ khi có yêu cầu) và `Continuous` (vẽ liên tục theo vsync, tạm dừng khi cửa sổ bị che).
+- `Proxy` để đánh thức vòng lặp từ luồng khác; hẹn giờ và hẹn vẽ lại theo mốc thời gian (E3.1); đồng hồ giả (`ManualClock`) cho test.
+- Input thô (chuột, cuộn, phím) theo kiểu của Macon, vị trí tính bằng dp; `Context::set_ime_cursor_area` (E6a.5, test IME giả lập).
+- `PlatformEvent::Frame` báo kết quả từng khung bằng `FrameOutcome`/`RetryReason` công khai; `Context::resource_stats` và `Context::set_budget` (E4.3); lỗi hết bộ nhớ/validation được gom bằng error scope quanh từng khung, mất device chỉ được báo (E4.4).
+- `PlatformEvent` là `#[non_exhaustive]`: ngoài crate, `match` phải có nhánh `_`.
+
+### Chạy không cửa sổ (headless)
+- `headless::run` chạy cùng trait `App`, cùng `Context`, cùng hẹn giờ/`Proxy` như đường cửa sổ, dùng cho test animation, screenshot và CI không có màn hình. Có test đối chiếu hai đường nhận cùng một chuỗi sự kiện.
+- Ba example theo mức độ: `runtime_window`, `runtime_headless`, `runtime_animation` (E3.3); `runtime_headless` chạy trong job `gpu-linux` của CI.
+
+### Vẽ 2D
+- `DisplayList` thuần dữ liệu, đơn vị dp: hình chữ nhật (bo góc, viền), đoạn chữ, viewport nhúng (nội dung là một `DisplayList`), và **nhóm clip hình chữ nhật** (E5.1; lồng nhau thì giao, áp cho hình, chữ và viewport; cạnh cứng theo pixel vật lý, không khử răng cưa).
+- Quy đổi DPI 100/125/150/200%: test pixel offscreen ở 1,0, 1,25, 1,5 và 2,0.
+- Ngân sách tài nguyên (`ResourceBudget`) và đếm phần bị bỏ (`Diagnostics`): vượt giới hạn thì phần vượt bị bỏ và được đếm, không im lặng.
+- `OffscreenRenderer` + `Image::write_png`: vẽ ra ảnh RGBA không cần cửa sổ (screenshot, ảnh golden).
+
+### Chữ
+- Đo và dàn chữ bằng cosmic-text: span, kiểu chữ, font nhúng và font hệ thống, danh sách font dự phòng, ngân sách byte font.
+- Caret, `hit_test`, vùng chọn theo grapheme; chỉ số chuỗi (byte/char/grapheme/UTF-16) trong `text_index`.
+- BiDi tự động (Hebrew, Arabic), Devanagari, Thai, CJK (Hán giản thể, kana, dấu câu), dấu phụ và ký tự điều khiển BiDi: hành vi thật được ghim bằng test (`tests/text_bidi*.rs`, `text_scripts.rs`, `text_cjk.rs`), golden RTL ở 100/125/150/200%.
+- Emoji màu: CBDT, sbix và COLR v0 (atlas RGBA8 tạo lười, 4 MiB, tính vào ngân sách GPU). COLR v1 và SVG **không** được vẽ: được nhận ra và đếm vào `glyphs_unsupported`, không vẽ hình đơn sắc sai.
+
+### Kiểm thử và CI
+- Test pixel và golden (hình đặc, bo góc, viền, viewport, RTL, emoji); CI chạy `check` (Ubuntu, Windows), `cargo-deny`, kiểm ranh giới module, kiểm CODEMAP và job `gpu-linux` (lavapipe, `MACON_REQUIRE_GPU=1`: test GPU bị bỏ qua thì job đỏ).
+- Kiến trúc đã tách: `resource`, `gpu/`, `runtime/`, `text/`, `graphics/` (A1-A4), có `docs/CODEMAP.md` sinh tự động và `tools/check_boundaries.py`.
+
+## Giới hạn đã biết
+
+**Phần cứng và nền tảng**
+- Số đo và kiểm tra chạy trên **một máy**: Windows 11, NVIDIA RTX 5060 + WARP (bộ vẽ phần mềm); CI thêm lavapipe trên một image Ubuntu. **GPU Intel/AMD: chưa kiểm** (không có phần cứng). macOS và Linux desktop thật: chưa kiểm.
+- Golden sinh từ WARP trên Windows; lavapipe đo được lệch tối đa 1/255 (`docs/research/offscreen-golden.md`).
+- Cửa sổ ở DPI khác 100% (máy đo chỉ có 1x), mất surface thật (đổi GPU, sleep/resume, đổi màn hình), minimize/khôi phục bằng tay: chưa kiểm tay (`docs/research/core-acceptance-status.md`).
+- Phục hồi khi mất device chưa có: engine chỉ báo mất device (E4.4), không tạo lại GPU, atlas và cache glyph.
+- Tạo nhiều GPU device đồng thời (17 luồng) từng treo, quay 100% CPU hoặc crash ngẫu nhiên; nguyên nhân gốc **chưa xác định**. Đã tránh bằng một khoá quanh `OffscreenRenderer::new` (`docs/research/gpu-concurrency.md`); ứng dụng vẫn nên tránh tạo nhiều device cùng lúc.
+
+**Hiệu năng**
+- Chế độ `Continuous` đo được khoảng **32 fps** trên máy đo vì chỉ có phiên Remote Desktop (32 Hz) và không có màn hình vật lý 60/120/144 Hz; chưa đo ở phiên console, chưa đo độ trễ nhập → hiển thị, VRAM thật, cảnh lớn. Không có máy tham chiếu: số đo chỉ để ghi nhận.
+- Soak ngắn (60-322 s) trên cùng máy: RSS không tăng quá 2 MiB so với mức sau khởi động và bộ đếm tài nguyên phẳng (`docs/research/stress-long-run.md`). Chưa chứng minh gì về chạy hàng giờ hay về GPU khác.
+
+**Vẽ 2D (E5) chưa hoàn tất**
+- **Ảnh, path, gradient mới có phần CPU** (giải mã PNG có giới hạn và tay cầm ảnh, dựng và tessellate path bằng `lyon`, kiểu và bộ nội suy gradient). **Chưa có `Primitive` tương ứng** trong `DisplayList` (hiện chỉ có `Rect`, `Text`, `Viewport`, `Clip`), nên chưa vẽ được ảnh, path hay gradient lên màn hình.
+- Clip mới có hình chữ nhật; clip bo góc/path chưa có.
+- **MSAA chưa có** (mọi pipeline dùng `sample_count = 1`); cạnh của clip và hình không khử răng cưa theo cách đó.
+- **Texture API công khai mới là spike**, chưa vào `main` (`docs/research/e4-texture-api-spike.md`: chỉ RGBA8, chỉ đường offscreen, chưa có đường cửa sổ). Chưa có `BufferHandle`, render target, mipmap.
+- Chưa có custom render pass hoặc wgpu thô (`raw`, cần ADR).
+
+**Chữ**
+- Hướng đoạn `Ltr`/`Rtl` tường minh chưa hỗ trợ (chỉ tự động).
+- COLR v1 và SVG emoji chưa vẽ; atlas emoji tĩnh 1024x1024, không tự lớn; font emoji hệ thống Linux/macOS/mobile chưa kiểm.
+- Thai không có từ điển ngắt từ; font CJK đầy đủ và font hệ thống CJK chưa kiểm; Hangul không có trong font test; không có chữ dọc.
+- Chưa có golden cho Devanagari/Thai. Chi tiết: `docs/research/e6b-text.md`.
+
+**Đóng gói và chuỗi cung ứng**
+- `cargo test` chạy **từ cây git (tag), không chạy từ `.crate`**: gói `.crate` loại thư mục `tests/` (font, golden) nên test đơn vị dùng `include_bytes!` không biên dịch được. `.crate` không được phát hành.
+- Gói `.crate` không chứa `LICENSE-MIT`/`LICENSE-APACHE` (nằm ở gốc workspace); người dùng lấy mã từ tag git. Chi tiết: `docs/RELEASE_ALPHA_BETA.md` mục 1.
+- Advisory **RUSTSEC-2026-0192** (`ttf-parser` 0.25.1 không còn được bảo trì; chưa có CVE, không có bản vá) được bỏ qua có điều kiện trong `deny.toml`. Đường duy nhất: `cosmic-text` → `fontdb` → `ttf-parser`. **Hạn xem lại: trước 2027-03-10.**
+- Không có workflow phát hành; tag và pre-release tạo thủ công.
+
+## Chưa có (dành cho `0.1.0-beta.1`)
+E5 hoàn tất (ảnh, path, gradient lên màn hình, MSAA), Texture API công khai (ADR 0013), Hardware Acceptance trên phần cứng thật ngoài máy hiện có, README công khai và tài liệu SDK. Điều kiện đầy đủ: `docs/RELEASE_ALPHA_BETA.md` mục 0.
+
+## Kiểm lại trước khi cắt
+Chạy các lệnh ở mục 4 của `docs/RELEASE_ALPHA_BETA.md` trên đúng commit sẽ tag, và ghi lại kết quả thật vào đó. Kết quả chuẩn bị gần nhất do release engineer ghi riêng, không nằm trong tài liệu này.
