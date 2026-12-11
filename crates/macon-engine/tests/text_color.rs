@@ -571,3 +571,81 @@ mod atlas_limits {
         assert_eq!(fresh.resource_stats().gpu_bytes_held, 4 * MIB);
     }
 }
+
+/// Atlas màu được tạo LƯỜI, SAU khi room instance của primitive đã tính: tổng GPU thật
+/// (đích + đọc về + `gpu_bytes_held` + instance đã dựng) không được vượt ngân sách ở bất kỳ nhánh nào.
+mod budget_total {
+    use super::*;
+
+    const RESERVED: u64 = 32 * 1024; // đích 64x64 RGBA (16 KiB) + đọc về (16 KiB)
+    const QUAD: u64 = 64;
+
+    /// Một primitive = 1 emoji + `n` chữ 'W' (emoji đứng đầu hoặc cuối); trả (tổng, ngân sách, held, kết quả).
+    fn run(emoji_first: bool, n: usize, slack: u64) -> Option<(u64, u64, u64, bool)> {
+        let mut r = common::renderer(true)?;
+        let mut system = TextSystem::deterministic();
+        let latin = system.load_font(LATIN.to_vec()).expect("latin");
+        let emoji = system.load_font(EMOJI.to_vec()).expect("emoji");
+        system
+            .set_font_config(FontConfig::default().with_fallback(vec![emoji]))
+            .expect("config");
+        let text = if emoji_first {
+            format!("😀{}", "W".repeat(n))
+        } else {
+            format!("{}😀", "W".repeat(n))
+        };
+        let mut list = DisplayList::new();
+        list.push_text(TextPrimitive::new(
+            Point::new(0.0, 0.0),
+            text,
+            Color::BLACK,
+            TextStyle::new(8.0)
+                .family(FontFamily::Font(latin))
+                .wrapped(4000.0),
+        ));
+        let budget = RESERVED + 8 * MIB + slack;
+        r.set_budget(ResourceBudget {
+            max_gpu_bytes: budget,
+            max_cpu_bytes: 1 << 30,
+        });
+        let res = r.render(&list, Size::new(64.0, 64.0), 1.0, WHITE, Some(&mut system));
+        let s = r.resource_stats();
+        let built = (n as u64 + 1).saturating_sub(s.diagnostics.over_budget);
+        let total = RESERVED + s.gpu_bytes_held + built * QUAD;
+        eprintln!(
+            "emoji_first={emoji_first} n={n} slack={slack}: held={} total={total} budget={budget} ok={} {:?}",
+            s.gpu_bytes_held,
+            res.is_ok(),
+            s.diagnostics
+        );
+        Some((total, budget, s.gpu_bytes_held, res.is_ok()))
+    }
+
+    #[test]
+    fn total_gpu_bytes_never_exceed_the_budget_when_the_colour_atlas_is_created_lazily() {
+        let _watchdog = common::watchdog!(300);
+        for emoji_first in [true, false] {
+            for slack in [0, 1024, MIB, 3 * MIB] {
+                let Some((total, budget, _, _)) = run(emoji_first, 120_000, slack) else {
+                    return;
+                };
+                assert!(
+                    total <= budget,
+                    "emoji_first={emoji_first} slack={slack}: tổng {total} > ngân sách {budget}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_ok_render_never_hides_an_over_budget_total() {
+        let _watchdog = common::watchdog!(300);
+        let Some((total, budget, _, ok)) = run(true, 70_000, MIB) else {
+            return;
+        };
+        assert!(
+            total <= budget,
+            "tổng {total} > ngân sách {budget} (ok={ok})"
+        );
+    }
+}

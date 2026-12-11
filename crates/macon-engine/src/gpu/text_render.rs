@@ -305,6 +305,8 @@ impl TextRenderer {
         let mut color_count = 0;
         // Ngân sách: mỗi glyph tối đa một instance, nên không cần dàn nhiều ký tự hơn số instance còn
         // được ghi. Cắt chuỗi ở ranh giới ký tự trước khi dàn (dàn chuỗi 1e6 ký tự tốn hàng trăm MB).
+        // `max_bytes` đã trừ atlas màu nếu atlas được tạo giữa chừng (xem `slot`).
+        let mut max_bytes = max_bytes;
         let allowed = usize::try_from(max_bytes / BYTES_PER_QUAD as u64).unwrap_or(usize::MAX);
         let mut over_budget = 0_u64;
         let source = match text.text.char_indices().nth(allowed) {
@@ -322,7 +324,16 @@ impl TextRenderer {
                 over_budget += 1;
                 continue;
             }
-            let Some(slot) = self.slot(queue, device, system, glyph.key, color_atlas_fits) else {
+            let queued_bytes = (out.len() + color_out.len() - start) as u64;
+            let Some(slot) = self.slot(
+                queue,
+                device,
+                system,
+                glyph.key,
+                color_atlas_fits,
+                queued_bytes,
+                &mut max_bytes,
+            ) else {
                 continue;
             };
             // Glyph màu giữ nguyên màu của nó: chỉ nhân alpha của màu chữ.
@@ -366,6 +377,7 @@ impl TextRenderer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn slot(
         &mut self,
         queue: &wgpu::Queue,
@@ -373,6 +385,8 @@ impl TextRenderer {
         system: &mut TextSystem,
         key: CacheKey,
         color_atlas_fits: bool,
+        queued_bytes: u64,
+        max_bytes: &mut u64,
     ) -> Option<Slot> {
         if let Some(cached) = self.slots.get(&key) {
             return *cached;
@@ -409,13 +423,21 @@ impl TextRenderer {
             return None;
         }
         if color && self.color_atlas.is_none() {
-            if !color_atlas_fits {
+            // Atlas được tạo SAU khi `max_bytes` (room) đã tính, và instance đã dựng trong primitive
+            // này cùng tồn tại với nó: tổng phải vẫn vừa, rồi room còn lại bị trừ đúng phần atlas.
+            let cost = COLOR_ATLAS_BYTES;
+            let room_ok = queued_bytes
+                .saturating_add(BYTES_PER_QUAD as u64)
+                .saturating_add(cost)
+                <= *max_bytes;
+            if !color_atlas_fits || !room_ok {
                 // Atlas màu không vừa ngân sách: bỏ glyph, đếm cả ở `glyphs_dropped` lẫn `over_budget`
                 // (cộng ở cuối `queue_text`). Không nhớ khoá, để thử lại nếu ngân sách rộng ra.
                 self.over_budget += 1;
                 return None;
             }
             self.color_atlas = Some(ColorAtlas::new(device, &self.layout, &self.sampler));
+            *max_bytes -= cost;
         }
         let (texture, packer) = if color {
             let atlas = self.color_atlas.as_mut()?;
