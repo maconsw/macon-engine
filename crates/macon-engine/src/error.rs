@@ -20,6 +20,7 @@ use std::fmt;
 ///         Error::InvalidSize(_) => "size",
 ///         Error::Image(_) => "image",
 ///         Error::Budget(_) => "budget",
+///         Error::InvalidClip(_) => "clip",
 ///     }
 /// }
 /// ```
@@ -44,6 +45,8 @@ pub enum Error {
     Image(String),
     /// Vượt ngân sách tài nguyên (`ResourceBudget`) hoặc kích thước cấp phát tràn số.
     Budget(String),
+    /// Nhóm clip không hợp lệ (hình không hữu hạn/rỗng, hoặc lồng quá sâu).
+    InvalidClip(String),
 }
 
 impl fmt::Display for Error {
@@ -58,6 +61,7 @@ impl fmt::Display for Error {
             Self::InvalidSize(d) => ("invalid size", d),
             Self::Image(d) => ("image", d),
             Self::Budget(d) => ("resource budget exceeded", d),
+            Self::InvalidClip(d) => ("invalid clip", d),
         };
         write!(f, "{what}: {detail}")
     }
