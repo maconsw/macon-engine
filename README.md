@@ -1,0 +1,155 @@
+# macon-engine
+
+A runtime and 2D graphics engine in Rust, built on [wgpu](https://wgpu.rs), [winit](https://github.com/rust-windowing/winit) and [cosmic-text](https://github.com/pop-os/cosmic-text). It provides an event-driven window loop, a headless driver with virtual time, an offscreen renderer that produces RGBA images, and a display list of rectangles, text, viewports and clip groups. All coordinates are in logical units (dp). The engine knows nothing about widgets: `macon-ui` builds on top of it, never the other way around.
+
+## Status
+
+Pre-alpha (`0.0.1`). The API is not stable and changes without notice. It is **not published to crates.io**, and the crate name has not been checked for availability or trademark conflicts, so nothing here promises a published name.
+
+## Requirements
+
+- Rust stable with the components in [`rust-toolchain.toml`](rust-toolchain.toml) (rustfmt, clippy); edition 2024.
+- A GPU with a Vulkan, DX12 or Metal driver (through wgpu), or a software adapter (WARP on Windows, lavapipe on Linux).
+- Linux, headless (as in CI): `mesa-vulkan-drivers`, `libvulkan1`, and fonts such as `fonts-dejavu-core` and `fonts-noto-core`.
+
+Platforms checked so far: Windows, and Linux in CI using lavapipe. macOS has **not** been checked. Opening a real window is not exercised in CI.
+
+## Use it from git
+
+```toml
+[dependencies]
+macon-engine = { git = "https://github.com/maconsw/macon-engine", rev = "<commit>" }
+```
+
+Pin a `rev`: the API is still moving.
+
+## Quick start
+
+A window application. Events arrive in `App::event`; drawing happens only on `RedrawRequested`. `PlatformEvent` is `#[non_exhaustive]`, so a `match` needs a `_` arm.
+
+```rust
+use macon_engine::display_list::{DisplayList, RectPrimitive};
+use macon_engine::geometry::{Color, Point, Rect, Size};
+use macon_engine::platform::{self, App, Context, PlatformEvent, WindowConfig};
+
+struct Hello;
+
+impl App for Hello {
+    fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+        match event {
+            PlatformEvent::CloseRequested => ctx.exit(),
+            PlatformEvent::Resized { .. } => ctx.request_redraw(),
+            PlatformEvent::RedrawRequested => {
+                let mut list = DisplayList::new();
+                list.push_rect(
+                    RectPrimitive::new(
+                        Rect::new(Point::new(20.0, 20.0), Size::new(200.0, 120.0)),
+                        Color::rgb(0.2, 0.5, 0.9),
+                    )
+                    .rounded(12.0),
+                );
+                ctx.draw(list);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn main() -> Result<(), macon_engine::Error> {
+    platform::run(
+        WindowConfig {
+            title: "Hello".into(),
+            size: Size::new(640.0, 360.0),
+        },
+        Hello,
+    )
+}
+```
+
+The same kind of `App` runs without a window under `headless::run`, here with virtual time. It needs a GPU adapter; a machine without one returns `Error::NoAdapter`.
+
+```rust
+use std::time::Duration;
+
+use macon_engine::Error;
+use macon_engine::display_list::{DisplayList, RectPrimitive};
+use macon_engine::geometry::{Color, Point, Rect, Size};
+use macon_engine::headless::{self, HeadlessConfig, TimeMode};
+use macon_engine::platform::{App, Context, PlatformEvent};
+
+struct Still;
+
+impl App for Still {
+    fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+        match event {
+            PlatformEvent::Resized { .. } => ctx.request_redraw(),
+            PlatformEvent::RedrawRequested => {
+                let mut list = DisplayList::new();
+                list.push_rect(RectPrimitive::new(
+                    Rect::new(Point::new(8.0, 8.0), Size::new(40.0, 20.0)),
+                    Color::rgb(1.0, 0.0, 0.0),
+                ));
+                ctx.draw(list);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn main() -> Result<(), Error> {
+    let config = HeadlessConfig {
+        time: TimeMode::Virtual,
+        duration: Some(Duration::from_millis(100)),
+        ..HeadlessConfig::new(Size::new(96.0, 48.0))
+    };
+    let mut frames = 0;
+    match headless::run(config, Still, |_image| frames += 1) {
+        Err(Error::NoAdapter(reason)) => println!("SKIPPED: no GPU adapter ({reason})"),
+        other => other?,
+    }
+    println!("{frames} frames");
+    Ok(())
+}
+```
+
+Run the headless example that CI runs (software adapter, compares each frame with a directly rendered image):
+
+```sh
+cargo run -p macon-engine --example runtime_headless -- --software --check
+```
+
+Limits to know about: the `graphics` module (image decoding, paths, gradients) is CPU-side only for now and is not part of the display list, so those cannot be drawn yet. See [`docs/SDK.md`](docs/SDK.md) for the full list.
+
+## Documentation
+
+- [`docs/SDK.md`](docs/SDK.md): how to use the engine (event loop, display list, headless and offscreen rendering, text, resource budgets, errors, known limits). The text is in Vietnamese.
+- [`docs/CODEMAP.md`](docs/CODEMAP.md): generated module map. The text is in Vietnamese.
+- API reference: `cargo doc -p macon-engine --no-deps --open`.
+
+## Development
+
+The same commands CI runs:
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo check --workspace --locked
+cargo test --workspace --locked
+python tools/check_boundaries.py
+python tools/generate_codemap.py --check
+```
+
+GPU tests skip with `SKIPPED` when no adapter is found; set `MACON_REQUIRE_GPU=1` to make that an error. Do not run several GPU test processes at the same time (see [`docs/research/gpu-concurrency.md`](docs/research/gpu-concurrency.md)).
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([`LICENSE-APACHE`](LICENSE-APACHE))
+- MIT license ([`LICENSE-MIT`](LICENSE-MIT))
+
+at your option.
+
+### Contribution
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
