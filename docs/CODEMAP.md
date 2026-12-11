@@ -77,7 +77,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `font_resolution.rs` (theo import; 24 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `headless.rs` (theo import; 3 test)
-  - `image_decode.rs` (theo import; 14 test)
+  - `image_decode.rs` (theo import; 16 test)
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 26 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
@@ -149,9 +149,9 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): mod `image`
 - Phụ thuộc: `error`, `geometry`
 - Được dùng bởi: `render`
-- Test đơn vị trong module (`#[test]`): 9
+- Test đơn vị trong module (`#[test]`): 17
 - Test tích hợp (`tests/`):
-  - `image_decode.rs` (theo import; 14 test)
+  - `image_decode.rs` (theo import; 16 test)
 
 ## headless
 
