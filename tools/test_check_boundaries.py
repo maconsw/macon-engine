@@ -379,5 +379,151 @@ class RealTree(unittest.TestCase):
         self.assertEqual(cb.check_module_cycles(src, TODAY), [])
 
 
+class LayerRules(unittest.TestCase):
+    def check(self, files, rules=None):
+        with tempfile.TemporaryDirectory() as d:
+            return cb.check_layers(write_tree(d, files), rules)
+
+    CLEAN = {
+        "runtime/mod.rs": "use crate::error::Error;\nuse crate::geometry::Size;\n",
+        "headless.rs": "use crate::runtime::Context;\nuse crate::offscreen::OffscreenRenderer;\nuse crate::error::Error;\n",
+        "platform.rs": "use crate::runtime::Context;\nuse winit::event::Event;\n",
+        "gpu/mod.rs": "use crate::runtime::time::Clock;\nuse wgpu::Device;\n",
+        "offscreen.rs": "use crate::gpu::Gpu;\nuse wgpu::Texture;\n",
+        "error.rs": "", "geometry.rs": "",
+    }
+
+    def test_clean_layering_is_ok(self):
+        self.assertEqual(self.check(self.CLEAN), [])
+
+    def test_runtime_importing_platform_is_an_error_with_file_and_line(self):
+        files = {**self.CLEAN, "runtime/loop_state.rs": "use crate::error::Error;\nuse crate::platform::Window;\n"}
+        errs = self.check(files)
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("loop_state.rs:2", errs[0])
+        self.assertIn("lớp `runtime` import `crate::platform`", errs[0])
+
+    def test_runtime_importing_each_gpu_module_is_an_error(self):
+        for mod in ("gpu", "offscreen", "headless"):
+            with self.subTest(mod=mod):
+                errs = self.check({**self.CLEAN, "runtime/x.rs": f"use crate::{mod}::T;\n"})
+                self.assertEqual(len(errs), 1, errs)
+                self.assertIn(f"crate::{mod}", errs[0])
+
+    def test_runtime_importing_gpu_submodule_paths_is_an_error(self):
+        # `crate::gpu::context::Gpu` và `crate::gpu::{...}` đều là cạnh tới module `gpu`
+        for stmt in ("use crate::gpu::context::Gpu;", "use crate::{gpu::target::T, error::Error};", "fn f() { crate::gpu::draw(); }"):
+            with self.subTest(stmt=stmt):
+                errs = self.check({**self.CLEAN, "runtime/x.rs": stmt + "\n"})
+                self.assertEqual(len(errs), 1, errs)
+                self.assertIn("crate::gpu", errs[0])
+
+    def test_headless_importing_gpu_directly_is_an_error_but_offscreen_is_the_documented_exception(self):
+        errs = self.check({**self.CLEAN, "headless.rs": self.CLEAN["headless.rs"] + "use crate::gpu::Gpu;\n"})
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("lớp `headless` import `crate::gpu`", errs[0])
+        self.assertEqual(self.check(self.CLEAN), [])  # CLEAN có headless -> offscreen: hợp lệ
+
+    def test_gpu_and_offscreen_may_depend_on_runtime_but_runtime_may_not_depend_on_them(self):
+        files = {**self.CLEAN, "gpu/draw.rs": "use crate::runtime::time::Clock;\nuse wgpu::Queue;\n", "offscreen.rs": "use crate::gpu::Gpu;\nuse crate::runtime::Context;\n"}
+        self.assertEqual(self.check(files), [])
+        errs = self.check({**files, "runtime/y.rs": "use crate::offscreen::Image;\n"})
+        self.assertEqual(len(errs), 1, errs)
+
+    def test_old_module_names_are_not_part_of_the_rules_any_more(self):
+        # render/frame/text_render/viewport/gpu_timer nay nằm trong `gpu/`: không còn là module cấp cao để cấm
+        self.assertEqual(set(cb._GPU_MODULES), {"gpu", "offscreen"})
+
+    def test_grouped_and_inline_crate_paths_are_caught(self):
+        errs = self.check({**self.CLEAN, "runtime/x.rs": "use crate::{error::Error, gpu::Gpu};\nfn f() { crate::platform::run(); }\n"})
+        self.assertEqual(len(errs), 2, errs)
+
+    def test_runtime_using_winit_or_wgpu_is_an_error(self):
+        for stmt in ("use winit::dpi::LogicalSize;", "fn f(_: wgpu::Device) {}", "use wgpu;", "extern crate winit;"):
+            with self.subTest(stmt=stmt):
+                errs = self.check({**self.CLEAN, "runtime/x.rs": stmt + "\n"})
+                self.assertEqual(len(errs), 1, errs)
+                self.assertIn("crate ngoài", errs[0])
+
+    def test_headless_may_use_runtime_and_offscreen_but_not_platform_or_gpu(self):
+        self.assertEqual(self.check(self.CLEAN), [])
+        for mod in ("platform", "gpu"):
+            with self.subTest(mod=mod):
+                errs = self.check({**self.CLEAN, "headless.rs": self.CLEAN["headless.rs"] + f"use crate::{mod}::T;\n"})
+                self.assertEqual(len(errs), 1, errs)
+                self.assertIn("lớp `headless`", errs[0])
+
+    def test_headless_using_winit_or_wgpu_directly_is_an_error(self):
+        errs = self.check({**self.CLEAN, "headless.rs": self.CLEAN["headless.rs"] + "fn f(_: wgpu::Queue) {}\n"})
+        self.assertEqual(len(errs), 1, errs)
+
+    def test_headless_as_directory_module_is_covered(self):
+        files = {k: v for k, v in self.CLEAN.items() if k != "headless.rs"}
+        files["headless/mod.rs"] = "use crate::runtime::Context;\n"
+        files["headless/frames.rs"] = "use crate::gpu::Gpu;\n"
+        errs = self.check(files)
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("frames.rs:1", errs[0])
+
+    def test_platform_and_render_may_use_winit_wgpu_and_runtime(self):
+        self.assertEqual(self.check(self.CLEAN), [])  # platform/gpu dùng winit/wgpu và runtime: một chiều, hợp lệ
+
+    def test_comments_and_cfg_test_modules_are_ignored(self):
+        files = {**self.CLEAN, "runtime/x.rs": "// use crate::platform::P;\n/// wgpu::Device\n#[cfg(test)]\nmod tests {\n    use crate::gpu::R;\n    use winit::X;\n}\n"}
+        self.assertEqual(self.check(files), [])
+
+    def test_code_after_cfg_test_module_still_counts(self):
+        files = {**self.CLEAN, "runtime/x.rs": "#[cfg(test)]\nmod tests { fn t() {} }\nuse crate::platform::P;\n"}
+        self.assertEqual(len(self.check(files)), 1)
+
+    def test_other_modules_are_not_constrained_by_the_layer_rules(self):
+        files = {**self.CLEAN, "text.rs": "use crate::platform::P;\nuse wgpu::X;\n"}
+        self.assertEqual(self.check(files), [])
+
+    def test_names_that_only_contain_a_forbidden_word_are_not_flagged(self):
+        files = {**self.CLEAN, "runtime/x.rs": "use crate::platform_neutral::T;\nuse crate::renderer_trait::T;\nlet winit_like = 1; let wgpu_ish = 2;\n"}
+        self.assertEqual(self.check(files), [])
+
+    def test_missing_layer_module_is_not_an_error_in_fake_trees(self):
+        self.assertEqual(self.check({"a.rs": "use crate::b::X;", "b.rs": ""}), [])
+
+    def test_custom_rules_override_defaults(self):
+        rules = {"a": {"forbid": ("b",), "external": (), "reason": "thử"}}
+        errs = self.check({"a.rs": "use crate::b::X;", "b.rs": ""}, rules)
+        self.assertEqual(len(errs), 1)
+        self.assertIn("thử", errs[0])
+
+    def test_missing_src_dir_is_reported(self):
+        self.assertEqual(len(cb.check_layers("/khong/co/thu/muc")), 1)
+
+    def test_layer_modules_named_in_rules_exist_in_the_real_tree(self):
+        # nếu đổi tên/xoá `runtime` hay `headless`, luật sẽ âm thầm hết tác dụng: test này bắt điều đó
+        src = Path(cb.__file__).resolve().parent.parent / "crates/macon-engine/src"
+        for layer in cb.LAYER_RULES:
+            self.assertTrue((src / f"{layer}.rs").is_file() or (src / layer / "mod.rs").is_file(), layer)
+
+    def test_real_tree_satisfies_the_layer_rules(self):
+        src = Path(cb.__file__).resolve().parent.parent / "crates/macon-engine/src"
+        self.assertEqual(cb.check_layers(src), [])
+
+
+class LayersEndToEnd(unittest.TestCase):
+    run_on = ModulesEndToEnd.run_on
+
+    def test_layer_violation_makes_script_fail(self):
+        r = self.run_on({"lib.rs": "mod runtime;\nmod platform;", "runtime/mod.rs": "use crate::platform::W;", "platform.rs": ""})
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("lớp `runtime` import `crate::platform`", r.stdout)
+
+    def test_winit_in_runtime_makes_script_fail(self):
+        r = self.run_on({"lib.rs": "mod runtime;", "runtime/mod.rs": "use winit::dpi::LogicalSize;"})
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("winit", r.stdout)
+
+    def test_clean_layering_passes_script(self):
+        r = self.run_on({"lib.rs": "mod runtime;\nmod platform;", "runtime/mod.rs": "", "platform.rs": "use crate::runtime::C;\nuse winit::X;"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
