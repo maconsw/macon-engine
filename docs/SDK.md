@@ -11,7 +11,7 @@ Mọi khối mã dưới đây lấy từ rustdoc mức crate (`crates/macon-eng
 - Mọi toạ độ và kích thước là đơn vị logic (dp), gốc ở góc trên-trái. Đổi sang pixel vật lý chỉ ở ranh giới platform/renderer (`scale_factor` trong `Resized`).
 - Chế độ vẽ (`RedrawMode`, đặt bằng `ctx.set_redraw_mode`):
   - `OnDemand` (mặc định): chỉ vẽ khi ứng dụng gọi `request_redraw` (hoặc hẹn khung) hoặc hệ điều hành yêu cầu.
-  - `Continuous`: vẽ lại sau mỗi khung theo nhịp vsync (animation, viewport); tạm dừng khi cửa sổ bị che.
+  - `Continuous`: vẽ lại sau mỗi khung theo nhịp vsync (animation, viewport). Theo thiết kế, khi cửa sổ bị che thì không xin khung mới (logic có test đơn vị); chưa đo trên cửa sổ thật bị che/minimize (xem [`research/core-acceptance-status.md`](research/core-acceptance-status.md), mục 5).
 - Hợp đồng `draw`: chỉ present trong `RedrawRequested`. `ctx.draw(list)` ở sự kiện khác không present mà tự hẹn một `RedrawRequested`. Lần gọi `draw`/`clear` cuối thắng; không gọi thì giữ khung trước.
 - `PlatformEvent` và `Error` là `#[non_exhaustive]`: `match` bên ngoài crate phải có nhánh `_`.
 
