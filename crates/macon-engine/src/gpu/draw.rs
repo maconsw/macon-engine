@@ -16,6 +16,8 @@ use super::target::viewport_placement;
 struct LayerBuild<'a> {
     rect_bytes: Vec<u8>,
     glyph_bytes: Vec<u8>,
+    /// Instance glyph màu (atlas RGBA, pipeline riêng).
+    color_bytes: Vec<u8>,
     blit_bytes: Vec<u8>,
     viewport_slots: Vec<usize>,
     plan: BatchPlan,
@@ -28,7 +30,10 @@ struct LayerBuild<'a> {
 impl LayerBuild<'_> {
     /// Byte instance đã dựng trong lớp này.
     fn used(&self) -> u64 {
-        (self.rect_bytes.len() + self.glyph_bytes.len() + self.blit_bytes.len()) as u64
+        (self.rect_bytes.len()
+            + self.glyph_bytes.len()
+            + self.color_bytes.len()
+            + self.blit_bytes.len()) as u64
     }
 }
 
@@ -67,6 +72,7 @@ impl Gpu {
         let mut build = LayerBuild {
             rect_bytes: Vec::new(),
             glyph_bytes: Vec::new(),
+            color_bytes: Vec::new(),
             blit_bytes: Vec::new(),
             viewport_slots: Vec::new(),
             plan: BatchPlan::default(),
@@ -79,6 +85,7 @@ impl Gpu {
         let LayerBuild {
             rect_bytes,
             glyph_bytes,
+            color_bytes,
             blit_bytes,
             viewport_slots,
             plan,
@@ -86,6 +93,7 @@ impl Gpu {
         } = build;
         let rect_buffer = self.instance_buffers("rect instances", &rect_bytes);
         let glyph_buffer = self.instance_buffers("glyph instances", &glyph_bytes);
+        let color_buffer = self.instance_buffers("color glyph instances", &color_bytes);
         let blit_buffer = self.instance_buffers("viewport instances", &blit_bytes);
 
         let mut encoder = self
@@ -113,6 +121,15 @@ impl Gpu {
                 let (x, y, width, height) = batch.scissor.scissor();
                 pass.set_scissor_rect(x, y, width, height);
                 match (batch.kind, &rect_buffer, &glyph_buffer) {
+                    (BatchKind::ColorGlyph, _, _) => {
+                        if let (Some(buffers), Some(bind_group)) =
+                            (&color_buffer, self.text.color_bind_group())
+                        {
+                            pass.set_pipeline(&self.text.color_pipeline);
+                            pass.set_bind_group(0, bind_group, &[]);
+                            buffers.draw(&mut pass, range);
+                        }
+                    }
                     (BatchKind::Viewport, _, _) => {
                         let slot = viewport_slots[next_viewport];
                         next_viewport += 1;
@@ -166,19 +183,26 @@ impl Gpu {
                     // Gọi `draw` với `None` chỉ hợp lệ khi list không có chữ (người gọi đã kiểm).
                     let here = build.used();
                     if let Some(system) = build.text_system.as_deref_mut() {
-                        let room = self.headroom(here);
+                        let room = self.headroom_split(here);
+                        // Atlas màu mới chỉ được tạo khi còn ngân sách (cùng phép kiểm với texture viewport).
+                        let color_fits = self.color_atlas_fits(here);
                         let queued = self.text.queue_text(
+                            &self.core.device,
                             &self.core.queue,
                             system,
                             text,
                             build.scale,
                             build.physical,
                             &mut build.glyph_bytes,
+                            &mut build.color_bytes,
                             room,
+                            color_fits,
                         );
                         self.acct.diagnostics.over_budget += queued.over_budget;
-                        let glyphs = queued.glyphs;
-                        build.plan.push(BatchKind::Glyph, glyphs, clip);
+                        build.plan.push(BatchKind::Glyph, queued.glyphs, clip);
+                        build
+                            .plan
+                            .push(BatchKind::ColorGlyph, queued.color_glyphs, clip);
                     }
                 }
                 Primitive::Viewport(viewport) => {

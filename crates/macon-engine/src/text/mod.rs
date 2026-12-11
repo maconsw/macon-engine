@@ -9,6 +9,7 @@ use crate::error::Error;
 
 mod cache;
 mod caret;
+mod color;
 mod fallback;
 mod font;
 mod layout;
@@ -29,8 +30,9 @@ pub use style::{MAX_FONT_DP, TextStyle};
 
 /// Hệ thống chữ: font hệ thống + bộ rasterize glyph.
 ///
-/// Giới hạn: glyph MÀU (emoji màu, font bitmap) chưa được hỗ trợ; chúng không được vẽ và được đếm
-/// trong `Diagnostics::glyphs_unsupported`. Chữ thường và emoji đơn sắc vẽ bình thường.
+/// Glyph màu bitmap (CBDT, sbix) và COLR v0 được vẽ bằng atlas RGBA. Giới hạn: COLR v1 và SVG không
+/// vẽ được: chúng không được vẽ và được đếm trong `Diagnostics::glyphs_unsupported`. Chữ thường và
+/// emoji đơn sắc vẽ bình thường.
 pub struct TextSystem {
     fonts: FontSystem,
     swash: SwashCache,

@@ -11,6 +11,8 @@ use super::clip::PixelRect;
 pub(super) enum BatchKind {
     Rect,
     Glyph,
+    /// Glyph màu (atlas RGBA, pipeline riêng).
+    ColorGlyph,
     /// Mỗi viewport là một lượt riêng (texture riêng), không gộp.
     Viewport,
 }
@@ -32,6 +34,7 @@ pub(super) struct BatchPlan {
     pub(super) batches: Vec<Batch>,
     rects: u32,
     glyphs: u32,
+    color_glyphs: u32,
     viewports: u32,
 }
 
@@ -43,6 +46,7 @@ impl BatchPlan {
         let total = match kind {
             BatchKind::Rect => &mut self.rects,
             BatchKind::Glyph => &mut self.glyphs,
+            BatchKind::ColorGlyph => &mut self.color_glyphs,
             BatchKind::Viewport => &mut self.viewports,
         };
         let first = *total;
