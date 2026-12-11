@@ -1,8 +1,8 @@
 //! Sự kiện nền tảng theo kiểu của Macon, `App` và cấu hình cửa sổ. Không biết `winit`.
 
 use crate::geometry::{Point, Size};
-use crate::gpu::FrameOutcome;
 use crate::runtime::context::Context;
+use crate::runtime::frame::FrameOutcome;
 use crate::runtime::input::{ButtonState, Key, Modifiers, PointerButton, ScrollDelta};
 use crate::runtime::scheduler::TimerId;
 

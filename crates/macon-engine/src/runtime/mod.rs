@@ -4,6 +4,7 @@
 pub(crate) mod conformance;
 pub mod context;
 pub mod event;
+pub mod frame;
 pub mod input;
 pub mod loop_state;
 pub mod scheduler;

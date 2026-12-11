@@ -9,9 +9,10 @@ use crate::resource::{GpuHealth, ResourceBudget, ResourceStats, surface_bytes_es
 use crate::text::TextSystem;
 
 use super::context::Gpu;
-use super::frame::{FrameOutcome, frame_after_draw, surface_failure_outcome};
+use super::frame::{frame_after_draw, surface_failure_outcome};
 use super::recovery::{MAX_FRAME_RETRIES, recovery_after, should_retry};
 use super::target::is_drawable;
+use crate::runtime::frame::FrameOutcome;
 
 /// Bề mặt của một cửa sổ cộng `Gpu` vẽ lên nó.
 pub(crate) struct Renderer {

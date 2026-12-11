@@ -3,10 +3,10 @@
 //! Không phụ thuộc `wgpu`/`winit`; renderer đổi sang pixel vật lý khi vẽ.
 //!
 //! # Primitive được hỗ trợ và giới hạn
-//! Chỉ có ba loại: [`Primitive::Rect`] (bo góc, viền), [`Primitive::Text`] và
-//! [`Primitive::Viewport`]. CHƯA hỗ trợ: glyph màu (emoji màu: không vẽ, được đếm trong
+//! [`Primitive::Rect`] (bo góc, viền), [`Primitive::Text`], [`Primitive::Viewport`] và
+//! [`Primitive::Clip`] (nhóm clip hình chữ nhật, lồng nhau). CHƯA hỗ trợ: glyph màu (emoji màu: không vẽ, được đếm trong
 //! `Diagnostics::glyphs_unsupported`), ảnh/texture của ứng dụng, đường (path), gradient, đổ bóng,
-//! clip tuỳ ý, blur, độ trong suốt cho cả nhóm, vẽ wgpu thô. Viewport lồng trong viewport bị bỏ qua
+//! clip bo góc/path, blur, độ trong suốt cho cả nhóm, vẽ wgpu thô. Viewport lồng trong viewport bị bỏ qua
 //! (chỉ một tầng). Thứ tự vẽ là thứ tự thêm vào list.
 //!
 //! # Cái bị bỏ thì đi đâu
@@ -15,8 +15,12 @@
 //! [`crate::Error`] khi vượt ngân sách hoặc mất glyph. Đường cửa sổ không có kênh lỗi theo khung nên
 //! chỉ đếm; nó chưa lộ `Diagnostics` ra `Context` (giới hạn đã biết).
 
+use crate::error::Error;
 use crate::geometry::{Color, Point, Rect};
 use crate::text::{Span, TextLayoutError, TextStyle};
+
+/// Độ sâu lồng tối đa của [`ClipGroup`] (đề xuất ban đầu, chưa đo). Nhóm sâu hơn bị từ chối khi dựng.
+pub const MAX_CLIP_DEPTH: usize = 16;
 
 /// Viền hình chữ nhật, nằm bên trong cạnh của `rect`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -180,6 +184,77 @@ impl ViewportPrimitive {
     }
 }
 
+/// Hình của một vùng clip. `#[non_exhaustive]`: sẽ thêm hình bo góc và path.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum ClipShape {
+    /// Hình chữ nhật (dp). Cạnh cứng theo pixel vật lý (scissor), không khử răng cưa.
+    Rect(Rect),
+}
+
+/// Nhóm clip: mọi lệnh trong `content` chỉ hiện trong `shape`; lệnh ngoài nhóm không bị ảnh hưởng.
+///
+/// Clip lồng nhau **giao** với clip cha. Áp dụng cho rect, chữ và viewport (cắt phần ghép).
+/// `content` của một viewport có toạ độ riêng: clip bên ngoài cắt ảnh ghép, clip bên trong chỉ có
+/// tác dụng trong viewport đó (độ sâu tính riêng từng viewport).
+///
+/// # Cạnh cứng
+/// Hình chữ nhật được đổi sang pixel vật lý cùng quy tắc với viewport (làm tròn gốc, `ceil` kích
+/// thước) rồi vẽ bằng scissor, nên cạnh clip luôn khớp pixel và không mượt.
+///
+/// Dựng bằng [`ClipGroup::new`]: dữ liệu sai bị từ chối ngay, nên `DisplayList` không chứa nhóm sai.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClipGroup {
+    shape: ClipShape,
+    content: Box<DisplayList>,
+    /// Độ sâu lồng của chính nhóm này (nhóm không lồng = 1), đã kiểm `<= MAX_CLIP_DEPTH`.
+    depth: usize,
+}
+
+impl ClipGroup {
+    /// Nhóm clip `shape` bao `content`.
+    ///
+    /// Lỗi ([`Error::InvalidClip`]): hình không hữu hạn, rộng hoặc cao `<= 0`, hoặc độ sâu lồng
+    /// vượt [`MAX_CLIP_DEPTH`].
+    pub fn new(shape: ClipShape, content: DisplayList) -> Result<Self, Error> {
+        let ClipShape::Rect(rect) = shape;
+        let finite = [
+            rect.origin.x,
+            rect.origin.y,
+            rect.size.width,
+            rect.size.height,
+        ]
+        .iter()
+        .all(|v| v.is_finite());
+        if !finite || rect.size.width <= 0.0 || rect.size.height <= 0.0 {
+            return Err(Error::InvalidClip(format!(
+                "clip rect {rect:?} must be finite with positive width and height"
+            )));
+        }
+        let depth = 1 + content.max_clip_depth();
+        if depth > MAX_CLIP_DEPTH {
+            return Err(Error::InvalidClip(format!(
+                "clip depth {depth} exceeds the limit of {MAX_CLIP_DEPTH}"
+            )));
+        }
+        Ok(Self {
+            shape,
+            content: Box::new(content),
+            depth,
+        })
+    }
+
+    /// Hình clip.
+    pub fn shape(&self) -> &ClipShape {
+        &self.shape
+    }
+
+    /// Nội dung bị clip.
+    pub fn content(&self) -> &DisplayList {
+        &self.content
+    }
+}
+
 /// Một lệnh vẽ.
 ///
 /// `#[non_exhaustive]`: sẽ thêm biến thể (clip, ảnh, path...), nên bên ngoài crate `match` phải có
@@ -220,6 +295,8 @@ pub enum Primitive {
     Text(TextPrimitive),
     /// Viewport nhúng.
     Viewport(ViewportPrimitive),
+    /// Nhóm clip chứa các lệnh khác.
+    Clip(ClipGroup),
 }
 
 /// Danh sách lệnh vẽ theo thứ tự từ dưới lên trên.
@@ -258,11 +335,30 @@ impl DisplayList {
         self.push(Primitive::Viewport(viewport));
     }
 
-    /// Có chữ ở bất kỳ tầng nào, kể cả trong viewport (lồng nhau).
+    /// Thêm một nhóm clip lên trên cùng.
+    pub fn push_clip(&mut self, clip: ClipGroup) {
+        self.push(Primitive::Clip(clip));
+    }
+
+    /// Độ sâu lồng clip lớn nhất của danh sách này (0 nếu không có clip). Không đi vào viewport:
+    /// nội dung viewport có clip stack riêng.
+    fn max_clip_depth(&self) -> usize {
+        self.primitives
+            .iter()
+            .map(|p| match p {
+                Primitive::Clip(group) => group.depth,
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Có chữ ở bất kỳ tầng nào, kể cả trong viewport và nhóm clip (lồng nhau).
     pub(crate) fn has_text(&self) -> bool {
         self.primitives.iter().any(|p| match p {
             Primitive::Text(_) => true,
             Primitive::Viewport(viewport) => viewport.content.has_text(),
+            Primitive::Clip(group) => group.content.has_text(),
             Primitive::Rect(_) => false,
         })
     }
@@ -309,6 +405,7 @@ mod tests {
                 Primitive::Rect(r) => r.fill,
                 Primitive::Text(t) => t.color,
                 Primitive::Viewport(v) => v.background,
+                _ => unreachable!("test list has only rects"),
             })
             .collect();
         assert_eq!(fills, [Color::BLACK, Color::WHITE]);
@@ -349,5 +446,86 @@ mod tests {
             .bordered(2.0, Color::WHITE);
         assert_eq!(r.effective_corner_radius(), 0.0);
         assert_eq!(r.effective_border_width(), 0.0);
+    }
+
+    fn clip_of(content: DisplayList) -> Result<ClipGroup, Error> {
+        ClipGroup::new(ClipShape::Rect(rect(10.0, 10.0)), content)
+    }
+
+    #[test]
+    fn clip_rejects_empty_negative_and_non_finite_rects() {
+        let bad = [
+            (0.0, 10.0),
+            (10.0, 0.0),
+            (-5.0, 10.0),
+            (10.0, -5.0),
+            (f32::NAN, 10.0),
+            (10.0, f32::INFINITY),
+        ];
+        for (w, h) in bad {
+            let group = ClipGroup::new(ClipShape::Rect(rect(w, h)), DisplayList::new());
+            assert!(matches!(group, Err(Error::InvalidClip(_))), "{w}x{h}");
+        }
+        let origin = Rect::new(
+            Point::new(f32::NAN, 0.0),
+            crate::geometry::Size::new(5.0, 5.0),
+        );
+        assert!(ClipGroup::new(ClipShape::Rect(origin), DisplayList::new()).is_err());
+    }
+
+    #[test]
+    fn clip_depth_limit_is_exact() {
+        let mut group = clip_of(DisplayList::new()).expect("depth 1");
+        for depth in 2..=MAX_CLIP_DEPTH {
+            let mut list = DisplayList::new();
+            list.push_clip(group);
+            group = clip_of(list).unwrap_or_else(|e| panic!("depth {depth}: {e}"));
+        }
+        assert_eq!(group.depth, MAX_CLIP_DEPTH);
+        let mut list = DisplayList::new();
+        list.push_clip(group);
+        assert!(matches!(clip_of(list), Err(Error::InvalidClip(_))));
+    }
+
+    #[test]
+    fn clip_depth_counts_the_deepest_sibling_only() {
+        let mut list = DisplayList::new();
+        for _ in 0..40 {
+            list.push_clip(clip_of(DisplayList::new()).expect("clip"));
+        }
+        assert_eq!(clip_of(list).expect("flat siblings").depth, 2);
+    }
+
+    #[test]
+    fn viewport_content_has_its_own_clip_depth() {
+        let mut inner = DisplayList::new();
+        let mut group = clip_of(DisplayList::new()).expect("clip");
+        for _ in 1..MAX_CLIP_DEPTH {
+            let mut list = DisplayList::new();
+            list.push_clip(group);
+            group = clip_of(list).expect("clip");
+        }
+        inner.push_clip(group);
+        let mut outer = DisplayList::new();
+        outer.push_viewport(ViewportPrimitive::new(
+            rect(10.0, 10.0),
+            Color::BLACK,
+            inner,
+        ));
+        assert!(clip_of(outer).is_ok());
+    }
+
+    #[test]
+    fn has_text_sees_through_clip_groups() {
+        let mut content = DisplayList::new();
+        content.push_text(TextPrimitive::new(
+            Point::new(0.0, 0.0),
+            "a",
+            Color::BLACK,
+            TextStyle::new(12.0),
+        ));
+        let mut list = DisplayList::new();
+        list.push_clip(clip_of(content).expect("clip"));
+        assert!(list.has_text());
     }
 }

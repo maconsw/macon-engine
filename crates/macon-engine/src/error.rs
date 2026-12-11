@@ -20,6 +20,10 @@ use std::fmt;
 ///         Error::InvalidSize(_) => "size",
 ///         Error::Image(_) => "image",
 ///         Error::Budget(_) => "budget",
+///         Error::InvalidClip(_) => "clip",
+///         Error::InvalidHandle(_) => "handle",
+///         Error::InvalidPath(_) => "path",
+///         Error::InvalidGradient(_) => "gradient",
 ///     }
 /// }
 /// ```
@@ -44,6 +48,14 @@ pub enum Error {
     Image(String),
     /// Vượt ngân sách tài nguyên (`ResourceBudget`) hoặc kích thước cấp phát tràn số.
     Budget(String),
+    /// Nhóm clip không hợp lệ (hình không hữu hạn/rỗng, hoặc lồng quá sâu).
+    InvalidClip(String),
+    /// Tay cầm tài nguyên không hợp lệ: đã giải phóng, của bộ vẽ khác hoặc không tồn tại.
+    InvalidHandle(String),
+    /// Path hoặc kiểu nét không hợp lệ (toạ độ không hữu hạn, cấu trúc sai, suy biến, quá lớn).
+    InvalidPath(String),
+    /// Gradient không hợp lệ (số stop, offset, màu hoặc hình học sai).
+    InvalidGradient(String),
 }
 
 impl fmt::Display for Error {
@@ -58,6 +70,10 @@ impl fmt::Display for Error {
             Self::InvalidSize(d) => ("invalid size", d),
             Self::Image(d) => ("image", d),
             Self::Budget(d) => ("resource budget exceeded", d),
+            Self::InvalidClip(d) => ("invalid clip", d),
+            Self::InvalidHandle(d) => ("invalid handle", d),
+            Self::InvalidPath(d) => ("invalid path", d),
+            Self::InvalidGradient(d) => ("invalid gradient", d),
         };
         write!(f, "{what}: {detail}")
     }

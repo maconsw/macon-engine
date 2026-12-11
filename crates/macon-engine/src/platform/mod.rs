@@ -379,8 +379,8 @@ mod tests {
 
     use super::*;
     use crate::display_list::DisplayList;
-    use crate::gpu::FrameOutcome;
     use crate::resource::ResourceBudget;
+    use crate::runtime::frame::FrameOutcome;
     use crate::runtime::loop_state::Outcome;
     use crate::runtime::scheduler::TimerId;
 

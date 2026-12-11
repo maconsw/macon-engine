@@ -12,6 +12,7 @@ Nguồn: `crates/macon-engine/src` và `crates/macon-engine/tests` (không gồm
 - [`error`](#error): `pub mod`
 - [`geometry`](#geometry): `pub mod`
 - [`gpu`](#gpu): `mod` (nội bộ)
+- [`graphics`](#graphics): `pub mod`
 - [`headless`](#headless): `pub mod`
 - [`offscreen`](#offscreen): `pub mod`
 - [`platform`](#platform): `pub mod`
@@ -29,16 +30,17 @@ Không có: mọi module và tệp con đều có `//!`.
 - Hiển thị: `pub mod`
 - Trách nhiệm: Display list: dữ liệu thuần mô tả những gì cần vẽ, theo đơn vị logic (dp).
 - Tệp: `src/display_list.rs`
-- Điểm vào (mục `pub` cấp tệp gốc): struct `Border`, `DisplayList`, `RectPrimitive`, `TextPrimitive`, `ViewportPrimitive`; enum `Primitive`
-- Phụ thuộc: `geometry`, `text`
+- Điểm vào (mục `pub` cấp tệp gốc): struct `Border`, `ClipGroup`, `DisplayList`, `RectPrimitive`, `TextPrimitive`, `ViewportPrimitive`; enum `ClipShape`, `Primitive`; const `MAX_CLIP_DEPTH`
+- Phụ thuộc: `error`, `geometry`, `text`
 - Được dùng bởi: `gpu`, `offscreen`, `runtime`
-- Test đơn vị trong module (`#[test]`): 5
+- Test đơn vị trong module (`#[test]`): 10
 - Test tích hợp (`tests/`):
   - `budget.rs` (theo import; 10 test)
   - `budget_final.rs` (theo import; 4 test)
   - `budget_peak.rs` (theo import; 1 test)
   - `budget_slots.rs` (theo import; 1 test)
   - `budget_total.rs` (theo import; 3 test)
+  - `clip.rs` (theo import; 8 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
   - `headless.rs` (theo import; 3 test)
@@ -48,6 +50,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `qa_p5_budget.rs` (theo import; 4 test)
   - `resource_snapshot.rs` (theo import; 2 test)
   - `text_layout.rs` (theo import; 12 test)
+  - `text_rtl_golden.rs` (theo import; 2 test)
   - `text_spans_render.rs` (theo import; 1 test)
   - `viewport_text.rs` (theo import; 4 test)
 
@@ -59,7 +62,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): enum `Error`
 - Re-export ở lib.rs: `Error`
 - Phụ thuộc: (không module nào trong crate)
-- Được dùng bởi: `gpu`, `headless`, `offscreen`, `platform`, `runtime`, `text`
+- Được dùng bởi: `display_list`, `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `runtime`, `text`
 - Test đơn vị trong module (`#[test]`): 1
 - Test tích hợp (`tests/`):
   - `budget.rs` (theo import; 10 test)
@@ -69,6 +72,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `font_resolution.rs` (theo import; 24 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `headless.rs` (theo import; 3 test)
+  - `image_decode.rs` (theo import; 16 test)
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 26 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
@@ -82,7 +86,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Tệp: `src/geometry.rs`
 - Điểm vào (mục `pub` cấp tệp gốc): struct `Color`, `Point`, `Rect`, `Size`
 - Phụ thuộc: (không module nào trong crate)
-- Được dùng bởi: `display_list`, `gpu`, `headless`, `offscreen`, `platform`, `runtime`, `text`
+- Được dùng bởi: `display_list`, `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `runtime`, `text`
 - Test đơn vị trong module (`#[test]`): 2
 - Test tích hợp (`tests/`):
   - `budget.rs` (theo import; 10 test)
@@ -90,6 +94,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `budget_peak.rs` (theo import; 1 test)
   - `budget_slots.rs` (theo import; 1 test)
   - `budget_total.rs` (theo import; 3 test)
+  - `clip.rs` (theo import; 8 test)
   - `font_resolution.rs` (theo import; 24 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
@@ -102,6 +107,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `text_bidi.rs` (theo import; 12 test)
   - `text_caret.rs` (theo import; 15 test)
   - `text_layout.rs` (theo import; 12 test)
+  - `text_rtl_golden.rs` (theo import; 2 test)
   - `text_scripts.rs` (theo import; 7 test)
   - `text_spans_render.rs` (theo import; 1 test)
   - `viewport_text.rs` (theo import; 4 test)
@@ -112,6 +118,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Trách nhiệm: Toàn bộ phần GPU của engine (wgpu), chia theo trách nhiệm:
 - Tệp:
   - `src/gpu/batch.rs`: Gộp lệnh vẽ liên tiếp cùng loại thành lượt vẽ (giữ thứ tự lớp) và chia instance thành các buffer không vượt giới hạn của device.
+  - `src/gpu/clip.rs`: Vùng clip theo pixel vật lý cho scissor (E5.1).
   - `src/gpu/context.rs`: Ngữ cảnh GPU: thiết bị, hàng đợi, pipeline hình và trạng thái riêng của một bộ vẽ (atlas chữ, pool viewport, kế toán ngân sách, chẩn đoán). Việc vẽ nằm ở `draw.rs`, bề mặt cửa sổ ở `surface.rs`.
   - `src/gpu/draw.rs`: Vẽ một lớp: dựng instance từ display list (hình, chữ, viewport lồng nhau), gộp lượt vẽ, ghi buffer và submit. Dùng chung cho bề mặt cửa sổ và vẽ offscreen.
   - `src/gpu/frame.rs`: Kết quả của MỘT khung vẽ, thống nhất cho đường cửa sổ và đường offscreen. Chỉ chứa phép ánh xạ thuần (không gọi GPU) để test trực tiếp; nơi vẽ ở `gpu/surface.rs` và `offscreen.rs`.
@@ -125,12 +132,28 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/gpu/timer.rs`: Đo thời gian GPU của các lớp vẽ bằng timestamp query. Chỉ để benchmark: mặc định tắt, và chỉ có khi adapter hỗ trợ `TIMESTAMP_QUERY`. Bật thì mỗi lớp vẽ phải chờ GPU xong (đồng bộ) nên làm chậm khung; đừng bật trong ứng dụng thật.
   - `src/gpu/viewport.rs`: Texture của viewport nhúng: vẽ nội dung vào texture riêng, ghép lên khung như một quad 1:1.
 - Điểm vào (mục `pub` cấp tệp gốc): (không có)
-- `pub use` ở tệp gốc: `FrameOutcome`, `Gpu`, `MAX_FRAME_RETRIES`, `Renderer`, `RetryReason`, `checked_target_size`, `drawn_outcome`, `offscreen_result`, `recovery_after`
-- Re-export ở lib.rs: `FrameOutcome`, `RetryReason`
-- Phụ thuộc: `display_list`, `error`, `geometry`, `resource`, `text`
-- Được dùng bởi: `offscreen`, `platform`, `runtime`
-- Test đơn vị trong module (`#[test]`): 36
+- `pub use` ở tệp gốc: `Gpu`, `MAX_FRAME_RETRIES`, `Renderer`, `checked_target_size`, `drawn_outcome`, `offscreen_result`, `recovery_after`
+- Phụ thuộc: `display_list`, `error`, `geometry`, `resource`, `runtime`, `text`
+- Được dùng bởi: `offscreen`, `platform`
+- Test đơn vị trong module (`#[test]`): 41
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
+
+## graphics
+
+- Hiển thị: `pub mod`
+- Trách nhiệm: Graphics 2D (E5): logic vẽ riêng từng tính năng, tách khỏi `gpu/`.
+- Tệp:
+  - `src/graphics/golden_cpu.rs`: Ảnh tham chiếu sinh bằng CPU cho gradient và path (chỉ test). Tất định, không cần GPU, chạy ở mọi job CI. Ảnh nằm trong `tests/golden/cpu/` và là đích so sánh (dung sai 3/255 mỗi kênh, như golden hiện có) cho bộ vẽ GPU khi phần GPU của E5.4/E5.6 xong; hiện test này chỉ khoá bộ nội suy gradient và bộ tessellation path khỏi thay đổi ngoài ý muốn (dung sai CPU với CPU là 1/255 cho khác biệt `powf` giữa nền tảng).
+  - `src/graphics/gradient.rs`: Gradient (E5.6), phần thuần CPU: kiểu, kiểm tra dữ liệu và bộ nội suy chuẩn trên CPU.
+  - `src/graphics/image.rs`: Ảnh làm nguồn vẽ (E5.3), phần thuần CPU: giải mã PNG có giới hạn và tay cầm có generation.
+  - `src/graphics/mod.rs`: (gốc module, mô tả ở trên)
+  - `src/graphics/path.rs`: Path 2D (E5.4), phần thuần CPU: dựng path có kiểm tra và tessellation bằng `lyon_tessellation`.
+- Điểm vào (mục `pub` cấp tệp gốc): mod `gradient`, `image`, `path`
+- Phụ thuộc: `error`, `geometry`
+- Được dùng bởi: (không module nào trong crate)
+- Test đơn vị trong module (`#[test]`): 63
+- Test tích hợp (`tests/`):
+  - `image_decode.rs` (theo import; 16 test)
 
 ## headless
 
@@ -156,12 +179,14 @@ Không có: mọi module và tệp con đều có `//!`.
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 26 test)
   - `budget.rs` (theo import; 10 test)
+  - `clip.rs` (theo import; 8 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
   - `headless.rs` (theo import; 3 test)
   - `lifecycle.rs` (theo import; 4 test)
   - `limits.rs` (theo import; 6 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
+  - `text_rtl_golden.rs` (theo import; 2 test)
   - `text_spans_render.rs` (theo import; 1 test)
   - `viewport_text.rs` (theo import; 4 test)
 
@@ -208,15 +233,16 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/runtime/conformance.rs`: App và chuỗi sự kiện chuẩn dùng chung cho test "đường cửa sổ mô phỏng" và "headless" nhận cùng một chuỗi sự kiện.
   - `src/runtime/context.rs`: `Context`: công cụ ứng dụng dùng trong `App::event`. Không biết `winit`.
   - `src/runtime/event.rs`: Sự kiện nền tảng theo kiểu của Macon, `App` và cấu hình cửa sổ. Không biết `winit`.
+  - `src/runtime/frame.rs`: Kết quả của MỘT khung vẽ (kiểu dữ liệu thuần, không biết wgpu): runtime báo cho ứng dụng bằng `PlatformEvent::Frame`; phép ánh xạ từ kết quả GPU nằm ở `gpu/frame.rs`.
   - `src/runtime/input.rs`: Input thô theo kiểu của Macon (không lộ `winit`). Vị trí và delta cuộn tính bằng dp.
   - `src/runtime/loop_state.rs`: Trạng thái vòng lặp (khi nào xin khung mới), lệnh của ứng dụng và hẹn giờ đến hạn. Không biết `winit`: test bằng bộ đếm khung mà không cần cửa sổ.
   - `src/runtime/mod.rs`: (gốc module, mô tả ở trên)
   - `src/runtime/scheduler.rs`: Hẹn giờ một lần theo deadline. Thuần `std`, không biết winit; chỉ dùng trong luồng vòng lặp.
   - `src/runtime/time.rs`: Đồng hồ cho vòng lặp và scheduler. Thuần `std`, không biết winit.
-- Điểm vào (mục `pub` cấp tệp gốc): mod `conformance`, `context`, `event`, `input`, `loop_state`, `scheduler`, `time`
-- Re-export ở lib.rs: `input`, `scheduler`, `time`
-- Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `resource`, `text`
-- Được dùng bởi: `headless`, `platform`
+- Điểm vào (mục `pub` cấp tệp gốc): mod `conformance`, `context`, `event`, `frame`, `input`, `loop_state`, `scheduler`, `time`
+- Re-export ở lib.rs: `FrameOutcome`, `RetryReason`, `input`, `scheduler`, `time`
+- Phụ thuộc: `display_list`, `error`, `geometry`, `resource`, `text`
+- Được dùng bởi: `gpu`, `headless`, `platform`
 - Test đơn vị trong module (`#[test]`): 25
 - Test tích hợp (`tests/`):
   - `headless.rs` (theo import; 3 test)
@@ -245,12 +271,15 @@ Không có: mọi module và tệp con đều có `//!`.
 - Test tích hợp (`tests/`):
   - `text_bidi.rs` (theo tên; 12 test)
   - `text_caret.rs` (theo tên; 15 test)
+  - `text_cjk.rs` (theo tên; 5 test)
   - `text_layout.rs` (theo tên; 12 test)
   - `text_pin.rs` (theo tên; 1 test)
+  - `text_rtl_golden.rs` (theo tên; 2 test)
   - `text_scripts.rs` (theo tên; 7 test)
   - `text_spans_render.rs` (theo tên; 1 test)
   - `budget.rs` (theo import; 10 test)
   - `budget_peak.rs` (theo import; 1 test)
+  - `clip.rs` (theo import; 8 test)
   - `font_resolution.rs` (theo import; 24 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
@@ -274,6 +303,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `text_index.rs` (theo tên; 9 test)
   - `text_bidi.rs` (theo import; 12 test)
   - `text_caret.rs` (theo import; 15 test)
+  - `text_cjk.rs` (theo import; 5 test)
   - `text_scripts.rs` (theo import; 7 test)
 
 ## Test tích hợp không ghép được với module nào
