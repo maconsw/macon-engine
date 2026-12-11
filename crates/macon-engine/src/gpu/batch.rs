@@ -1,0 +1,194 @@
+//! Gộp lệnh vẽ liên tiếp cùng loại thành lượt vẽ (giữ thứ tự lớp) và chia instance thành các buffer
+//! không vượt giới hạn của device.
+
+use wgpu::util::DeviceExt;
+
+use crate::resource::BYTES_PER_QUAD;
+
+use super::clip::PixelRect;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BatchKind {
+    Rect,
+    Glyph,
+    /// Mỗi viewport là một lượt riêng (texture riêng), không gộp.
+    Viewport,
+}
+
+/// Một lượt vẽ liên tiếp cùng loại và cùng vùng clip: `count` instance bắt đầu từ `first` trong
+/// buffer của loại đó.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Batch {
+    pub(super) kind: BatchKind,
+    pub(super) first: u32,
+    pub(super) count: u32,
+    pub(super) scissor: PixelRect,
+}
+
+/// Gộp các lệnh liên tiếp cùng loại và cùng clip thành lượt vẽ, giữ đúng thứ tự xếp lớp của display
+/// list. Đổi clip chặt đứt lượt vẽ.
+#[derive(Debug, Default)]
+pub(super) struct BatchPlan {
+    pub(super) batches: Vec<Batch>,
+    rects: u32,
+    glyphs: u32,
+    viewports: u32,
+}
+
+impl BatchPlan {
+    pub(super) fn push(&mut self, kind: BatchKind, count: u32, scissor: PixelRect) {
+        if count == 0 {
+            return;
+        }
+        let total = match kind {
+            BatchKind::Rect => &mut self.rects,
+            BatchKind::Glyph => &mut self.glyphs,
+            BatchKind::Viewport => &mut self.viewports,
+        };
+        let first = *total;
+        *total += count;
+        match self.batches.last_mut() {
+            Some(last)
+                if last.kind == kind && last.scissor == scissor && kind != BatchKind::Viewport =>
+            {
+                last.count += count;
+            }
+            _ => self.batches.push(Batch {
+                kind,
+                first,
+                count,
+                scissor,
+            }),
+        }
+    }
+}
+
+/// Số instance tối đa trong một buffer cho giới hạn `max_buffer_size` (byte) của device.
+pub(super) fn instances_per_chunk(max_buffer_size: u64) -> u32 {
+    u32::try_from(max_buffer_size / BYTES_PER_QUAD as u64)
+        .unwrap_or(u32::MAX)
+        .max(1)
+}
+
+/// Cắt `range` instance thành các đoạn `(chỉ số buffer, đoạn trong buffer đó)`.
+pub(super) fn split_range(
+    range: std::ops::Range<u32>,
+    per_chunk: u32,
+) -> Vec<(usize, std::ops::Range<u32>)> {
+    let mut parts = Vec::new();
+    let mut start = range.start;
+    while start < range.end {
+        let chunk = start / per_chunk;
+        let end = range.end.min((chunk + 1) * per_chunk);
+        parts.push((
+            chunk as usize,
+            start - chunk * per_chunk..end - chunk * per_chunk,
+        ));
+        start = end;
+    }
+    parts
+}
+
+pub(super) struct InstanceBuffers {
+    chunks: Vec<wgpu::Buffer>,
+    per_chunk: u32,
+}
+
+impl InstanceBuffers {
+    /// Tải `bytes` lên GPU thành các buffer VERTEX; `None` nếu rỗng. Mỗi buffer tạo ra tính vào
+    /// `buffers_created`.
+    pub(super) fn create(
+        device: &wgpu::Device,
+        buffers_created: &std::sync::atomic::AtomicU64,
+        label: &str,
+        bytes: &[u8],
+    ) -> Option<Self> {
+        if bytes.is_empty() {
+            return None;
+        }
+        let per_chunk = instances_per_chunk(device.limits().max_buffer_size);
+        let chunks = bytes
+            .chunks(per_chunk as usize * BYTES_PER_QUAD)
+            .map(|chunk| {
+                buffers_created.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents: chunk,
+                    usage: wgpu::BufferUsages::VERTEX,
+                })
+            })
+            .collect();
+        Some(Self { chunks, per_chunk })
+    }
+
+    pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, range: std::ops::Range<u32>) {
+        for (chunk, sub) in split_range(range, self.per_chunk) {
+            pass.set_vertex_buffer(0, self.chunks[chunk].slice(..));
+            pass.draw(0..6, sub);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FULL: PixelRect = PixelRect::new(0, 0, 100, 100);
+
+    #[test]
+    fn split_range_follows_chunk_boundaries() {
+        assert_eq!(split_range(0..5, 10), vec![(0, 0..5)]);
+        assert_eq!(split_range(8..13, 10), vec![(0, 8..10), (1, 0..3)]);
+        assert_eq!(split_range(10..20, 10), vec![(1, 0..10)]);
+        assert_eq!(split_range(5..5, 10), vec![]);
+        assert_eq!(instances_per_chunk(256 << 20), 4_194_304);
+    }
+
+    #[test]
+    fn batch_plan_merges_adjacent_and_keeps_layer_order() {
+        let mut plan = BatchPlan::default();
+        plan.push(BatchKind::Rect, 1, FULL);
+        plan.push(BatchKind::Rect, 1, FULL);
+        plan.push(BatchKind::Glyph, 5, FULL);
+        plan.push(BatchKind::Glyph, 0, FULL); // chữ rỗng không tạo lượt vẽ
+        plan.push(BatchKind::Rect, 1, FULL);
+        let kinds: Vec<_> = plan
+            .batches
+            .iter()
+            .map(|b| (b.kind, b.first, b.count))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (BatchKind::Rect, 0, 2),
+                (BatchKind::Glyph, 0, 5),
+                (BatchKind::Rect, 2, 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn batch_plan_splits_on_clip_change_and_merges_same_clip() {
+        let inner = PixelRect::new(10, 10, 20, 20);
+        let mut plan = BatchPlan::default();
+        plan.push(BatchKind::Rect, 1, FULL);
+        plan.push(BatchKind::Rect, 1, inner);
+        plan.push(BatchKind::Rect, 1, inner);
+        plan.push(BatchKind::Rect, 1, FULL);
+        let got: Vec<_> = plan
+            .batches
+            .iter()
+            .map(|b| (b.first, b.count, b.scissor == inner))
+            .collect();
+        assert_eq!(got, [(0, 1, false), (1, 2, true), (3, 1, false)]);
+    }
+
+    #[test]
+    fn viewports_are_never_merged_into_one_batch() {
+        let mut plan = BatchPlan::default();
+        plan.push(BatchKind::Viewport, 1, FULL);
+        plan.push(BatchKind::Viewport, 1, FULL);
+        assert_eq!(plan.batches.len(), 2);
+        assert_eq!((plan.batches[1].first, plan.batches[1].count), (1, 1));
+    }
+}
