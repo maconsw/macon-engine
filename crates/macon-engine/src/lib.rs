@@ -9,12 +9,11 @@ mod frame;
 pub mod geometry;
 mod gpu_timer;
 pub mod headless;
-pub mod input;
 pub mod offscreen;
 pub mod platform;
 mod render;
-pub mod scheduler;
-pub mod time;
+mod runtime;
+pub use runtime::{input, scheduler, time};
 
 mod resource;
 pub use resource::{Diagnostics, ResourceBudget, ResourceStats};
