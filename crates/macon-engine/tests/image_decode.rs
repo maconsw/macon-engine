@@ -1,7 +1,9 @@
 //! E5.3 (phần CPU): giải mã PNG có giới hạn. Không cần GPU. Mỗi lỗi là `Err`, không panic.
 
 use macon_engine::Error;
-use macon_engine::graphics::image::{DecodeLimits, DecodedImage, decode_png};
+use macon_engine::graphics::image::{
+    DEFAULT_MAX_WORKSPACE_BYTES, DecodeLimits, DecodedImage, decode_png, decoder_workspace_bytes,
+};
 
 fn encode(
     width: u32,
@@ -461,5 +463,128 @@ fn garbage_after_valid_header_never_panics() {
         let mut corrupted = png.clone();
         corrupted[at] ^= 0x5a;
         let _ = decode(&corrupted);
+    }
+}
+
+fn rgba_png(width: u32, height: u32) -> Vec<u8> {
+    encode(
+        width,
+        height,
+        png::ColorType::Rgba,
+        png::BitDepth::Eight,
+        &vec![7u8; width as usize * height as usize * 4],
+        None,
+    )
+}
+
+/// Hai ngân sách tách biệt: đầu ra (`max_decoded_bytes`) và vùng làm việc (`max_workspace_bytes`).
+/// Đủ ngân sách này mà thiếu ngân sách kia vẫn bị từ chối, và thiếu vùng làm việc được báo là vùng
+/// làm việc.
+#[test]
+fn output_and_workspace_budgets_are_independent() {
+    let (w, h) = (100u32, 10u32);
+    let png = rgba_png(w, h);
+    let output = u64::from(w) * u64::from(h) * 4;
+    let workspace = decoder_workspace_bytes(w);
+    let exact = DecodeLimits::new(output, 1000).with_max_workspace_bytes(workspace);
+    assert_eq!(exact.peak_bytes(), output + workspace);
+    assert!(decode_png(&png, &exact).is_ok(), "exact budgets are enough");
+
+    // Thiếu vùng làm việc 1 byte, đầu ra dư: từ chối, và nói rõ là vùng làm việc.
+    let tight_workspace = exact.with_max_workspace_bytes(workspace - 1);
+    match decode_png(&png, &tight_workspace) {
+        Err(Error::Budget(message)) => assert!(message.contains("workspace"), "{message}"),
+        other => panic!("expected a workspace budget error, got {other:?}"),
+    }
+    // Thiếu đầu ra 1 byte, vùng làm việc dư.
+    let tight_output = DecodeLimits::new(output - 1, 1000).with_max_workspace_bytes(u64::MAX);
+    match decode_png(&png, &tight_output) {
+        Err(Error::Budget(message)) => assert!(message.contains("decoded"), "{message}"),
+        other => panic!("expected an output budget error, got {other:?}"),
+    }
+}
+
+#[test]
+fn default_workspace_budget_is_documented_and_covers_the_default_dimension() {
+    let limits = DecodeLimits::default();
+    assert_eq!(limits.max_workspace_bytes, DEFAULT_MAX_WORKSPACE_BYTES);
+    assert!(decoder_workspace_bytes(limits.max_dimension) <= limits.max_workspace_bytes);
+    assert_eq!(
+        limits.peak_bytes(),
+        limits.max_decoded_bytes + limits.max_workspace_bytes
+    );
+    // Cấu hình cực đại không tràn.
+    let huge = DecodeLimits::new(u64::MAX, 1).with_max_workspace_bytes(u64::MAX);
+    assert_eq!(huge.peak_bytes(), u64::MAX);
+}
+
+/// Vùng làm việc theo công thức phải đủ cho bộ giải mã thật, ở mọi kiểu màu và độ sâu: tìm giới hạn
+/// `Limits::bytes` NHỎ NHẤT mà `png` còn giải mã được (tìm nhị phân) và so với công thức. Số đo in
+/// ra (`--nocapture`) để ghi vào mô tả PR.
+#[test]
+fn png_decoder_never_needs_more_than_the_granted_workspace() {
+    use png::{BitDepth, ColorType};
+    let cases = [
+        (ColorType::Grayscale, BitDepth::One),
+        (ColorType::Grayscale, BitDepth::Eight),
+        (ColorType::GrayscaleAlpha, BitDepth::Eight),
+        (ColorType::Rgb, BitDepth::Eight),
+        (ColorType::Rgba, BitDepth::Eight),
+        (ColorType::Rgba, BitDepth::Sixteen),
+    ];
+    for width in [1u32, 100, 4096] {
+        for (color, depth) in cases {
+            let bits = depth as usize * color.samples();
+            let row = (width as usize * bits).div_ceil(8);
+            let png = encode(width, 3, color, depth, &vec![5u8; row * 3], None);
+            let works = |bytes: usize| -> bool {
+                let mut decoder = png::Decoder::new(std::io::Cursor::new(&png));
+                decoder.set_transformations(
+                    png::Transformations::EXPAND | png::Transformations::STRIP_16,
+                );
+                decoder.set_limits(png::Limits { bytes });
+                let Ok(mut reader) = decoder.read_info() else {
+                    return false;
+                };
+                let Some(size) = reader.output_buffer_size() else {
+                    return false;
+                };
+                reader.next_frame(&mut vec![0u8; size]).is_ok()
+            };
+            let granted = usize::try_from(decoder_workspace_bytes(width)).expect("fits");
+            assert!(
+                works(granted),
+                "{color:?} {depth:?} width {width}: granted {granted} fails"
+            );
+            let (mut low, mut high) = (0usize, granted);
+            while low < high {
+                let mid = (low + high) / 2;
+                if works(mid) {
+                    high = mid;
+                } else {
+                    low = mid + 1;
+                }
+            }
+            eprintln!(
+                "workspace width {width:>4} {color:?}/{depth:?}: png needs {low} B, granted {granted} B"
+            );
+            assert!(low <= granted);
+        }
+    }
+}
+
+/// Cấp phát bộ đệm đầu ra thất bại là `Err(Budget)`, không abort. 2^20 x (2^32 - 1) RGBA8 là gần 2^54
+/// byte, vượt không gian địa chỉ: `try_reserve_exact` phải trả lỗi (trước đây `vec![0; n]` abort).
+#[test]
+fn output_allocation_failure_is_an_error_not_an_abort() {
+    if usize::BITS < 64 {
+        return; // 32 bit: `to_usize` đã từ chối trước đó, cùng loại lỗi.
+    }
+    let small = rgba_png(1, 1);
+    let bomb = with_declared_size(small, 1 << 20, u32::MAX);
+    let limits = DecodeLimits::new(u64::MAX, u32::MAX).with_max_workspace_bytes(u64::MAX);
+    match decode_png(&bomb, &limits) {
+        Err(Error::Budget(message)) => assert!(message.contains("cannot allocate"), "{message}"),
+        other => panic!("expected an allocation budget error, got {other:?}"),
     }
 }

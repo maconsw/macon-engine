@@ -8,6 +8,15 @@
 //! Dữ liệu sai bị từ chối ngay khi dựng ([`PathBuilder::finish`], [`StrokeStyle::new`]) bằng
 //! [`Error::InvalidPath`], để không có `Path` không hợp lệ; tessellation không panic: lỗi của lyon và
 //! lưới quá lớn đều thành `Err`.
+//!
+//! # Chặn chi phí tính toán của tessellation
+//! Giới hạn lưới đầu ra (đỉnh, chỉ số) không chặn chi phí NỘI BỘ của lyon (làm phẳng đường cong,
+//! quét cạnh). Nên trước khi gọi lyon, [`Path`] phải qua ba kiểm tra đầu vào (mỗi cái là `Err`, không
+//! bao giờ treo): (1) `tolerance` trong `[MIN_TOLERANCE, MAX_TOLERANCE]` pixel; (2) `tolerance` không
+//! nhỏ hơn `MIN_RELATIVE_TOLERANCE` lần kích thước path (độ chính xác `f32` không phân giải được
+//! sai số nhỏ hơn thế); (3) ước lượng số bước làm phẳng, `sum(ceil(sqrt(chiều dài đa giác điều khiển /
+//! tolerance)))` (+ phần nối/đầu nét tròn cho nét), không vượt `MAX_FLATTEN_STEPS`, nếu không là
+//! `Error::Budget`. Số đo thời gian ở các test `stress_*` trong module này.
 
 use std::sync::Arc;
 
@@ -35,6 +44,32 @@ pub(crate) const MAX_MESH_VERTICES: usize = 1 << 20;
 /// một lưới = đỉnh 8 B + chỉ số 4 B = 32 MiB, kiểm cả hai, không chỉ đỉnh.
 #[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
 pub(crate) const MAX_MESH_INDICES: usize = 6 * MAX_MESH_VERTICES;
+
+/// Tolerance nhỏ nhất (pixel vật lý) mà tessellation chấp nhận: nhỏ hơn thế không thấy được và chỉ
+/// làm bùng nổ số đỉnh.
+#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
+pub(crate) const MIN_TOLERANCE: f32 = 0.01;
+/// Tolerance lớn nhất (pixel vật lý): lớn hơn thế đường cong thành đa giác thô, không còn là "độ mịn".
+#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
+pub(crate) const MAX_TOLERANCE: f32 = 10.0;
+/// Tolerance tối thiểu theo kích thước path: `tolerance >= MIN_RELATIVE_TOLERANCE * kích thước`
+/// (2^-20, gần bằng độ phân giải tương đối của `f32` là 2^-23 nhân dư an toàn).
+#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
+pub(crate) const MIN_RELATIVE_TOLERANCE: f64 = 1.0 / 1_048_576.0;
+/// Số bước làm phẳng ước lượng tối đa của một lần tessellation (đề xuất, hiệu chỉnh bằng các test
+/// `stress_*`); vượt thì `Error::Budget` trước khi gọi lyon.
+#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
+pub(crate) const MAX_FLATTEN_STEPS: u64 = 1 << 21;
+
+/// Số cặp đoạn (không kề nhau) có hộp bao chồng nhau tối đa khi TÔ: chặn trên số giao điểm mà lyon
+/// phải xử lý. Quét cạnh của lyon tốn thời gian theo số giao điểm, không theo số đoạn: đa giác sao
+/// 1001 cạnh (khoảng 500.000 cặp) mất 1,9 giây ở bản release, 10001 cạnh hơn 60 giây trước khi chạm
+/// giới hạn đỉnh. Với 65.536 cặp, trường hợp xấu nhất khoảng 0,25 giây (release, máy này).
+#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
+pub(crate) const MAX_CROSSING_PAIRS: u64 = 1 << 16;
+/// Số lần so sánh hộp bao tối đa khi đếm cặp chồng nhau (chặn chính phép đếm, ~ vài chục ms).
+#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
+pub(crate) const MAX_OVERLAP_TESTS: u64 = 4 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Segment {
@@ -177,24 +212,41 @@ impl PathBuilder {
         if let Some(message) = &self.error {
             return Err(Error::InvalidPath(message.clone()));
         }
-        let drawn = self
-            .segments
-            .iter()
-            .any(|s| !matches!(s, Segment::MoveTo(_) | Segment::Close));
         if self.segments.is_empty() {
             return Err(Error::InvalidPath("path is empty".into()));
+        }
+        // Một lượt duyệt, không cấp phát: có đoạn vẽ không, và có điểm nào khác điểm đầu không.
+        let mut drawn = false;
+        let mut first: Option<Point> = None;
+        let mut extent = false;
+        for segment in &self.segments {
+            if drawn && extent {
+                break;
+            }
+            match *segment {
+                Segment::MoveTo(a) => extent |= differs_from_first(&mut first, a),
+                Segment::LineTo(a) => {
+                    drawn = true;
+                    extent |= differs_from_first(&mut first, a);
+                }
+                Segment::QuadTo(a, b) => {
+                    drawn = true;
+                    extent |= differs_from_first(&mut first, a);
+                    extent |= differs_from_first(&mut first, b);
+                }
+                Segment::CubicTo(a, b, c) => {
+                    drawn = true;
+                    extent |= differs_from_first(&mut first, a);
+                    extent |= differs_from_first(&mut first, b);
+                    extent |= differs_from_first(&mut first, c);
+                }
+                Segment::Close => {}
+            }
         }
         if !drawn {
             return Err(Error::InvalidPath("path has no drawing segment".into()));
         }
-        let mut points = self.segments.iter().flat_map(|s| match *s {
-            Segment::MoveTo(a) | Segment::LineTo(a) => vec![a],
-            Segment::QuadTo(a, b) => vec![a, b],
-            Segment::CubicTo(a, b, c) => vec![a, b, c],
-            Segment::Close => Vec::new(),
-        });
-        let first = points.next();
-        if points.all(|p| Some(p) == first) {
+        if !extent {
             return Err(Error::InvalidPath(
                 "all path points are the same (a point has no extent)".into(),
             ));
@@ -202,6 +254,17 @@ impl PathBuilder {
         Ok(Path {
             segments: self.segments.as_slice().into(),
         })
+    }
+}
+
+/// Ghi điểm đầu tiên vào `first` (trả `false`); các điểm sau trả `true` nếu khác điểm đầu.
+fn differs_from_first(first: &mut Option<Point>, p: Point) -> bool {
+    match *first {
+        None => {
+            *first = Some(p);
+            false
+        }
+        Some(f) => p != f,
     }
 }
 
@@ -219,10 +282,13 @@ impl Path {
 
     /// Dựng path của lyon ở pixel vật lý (đổi dp → pixel đúng một lần ở đây). Mọi toạ độ SAU khi nhân
     /// `scale` phải hữu hạn và không vượt `MAX_PIXEL_COORD`, nếu không là `Err` (kiểm ở dp không đủ:
-    /// `scale` lớn có thể làm tràn).
+    /// `scale` lớn có thể làm tràn). Đồng thời đo kích thước và ước lượng số bước làm phẳng ở
+    /// `tolerance` để [`Prepared::check_work`] chặn chi phí tính toán.
     #[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
-    fn to_lyon(&self, scale: f32) -> Result<lyon::path::Path, Error> {
-        let p = |q: Point| -> Result<lyon::math::Point, Error> {
+    fn prepare(&self, scale: f32, tolerance: f32) -> Result<Prepared, Error> {
+        let tolerance = f64::from(tolerance);
+        let mut bounds = Bounds::default();
+        let mut p = |q: Point| -> Result<lyon::math::Point, Error> {
             let (x, y) = (q.x * scale, q.y * scale);
             if !(x.is_finite() && y.is_finite())
                 || x.abs() > MAX_PIXEL_COORD
@@ -233,27 +299,47 @@ impl Path {
                      +/-{MAX_PIXEL_COORD}"
                 )));
             }
+            bounds.add(x, y);
             Ok(point(x, y))
         };
         let mut builder = lyon::path::Path::builder();
         let mut open = false;
+        let mut steps = 0u64;
+        let mut subpaths = 0u64;
+        let mut boxes = Vec::new();
+        let mut last = point(0.0, 0.0);
         for segment in self.segments.iter() {
             match *segment {
                 Segment::MoveTo(a) => {
                     if open {
                         builder.end(false);
                     }
-                    builder.begin(p(a)?);
+                    last = p(a)?;
+                    builder.begin(last);
+                    subpaths += 1;
                     open = true;
                 }
                 Segment::LineTo(a) => {
-                    builder.line_to(p(a)?);
+                    let to = p(a)?;
+                    builder.line_to(to);
+                    steps += 1;
+                    boxes.push(bounding_box(&[last, to]));
+                    last = to;
                 }
                 Segment::QuadTo(c, a) => {
-                    builder.quadratic_bezier_to(p(c)?, p(a)?);
+                    let (control, to) = (p(c)?, p(a)?);
+                    builder.quadratic_bezier_to(control, to);
+                    steps += flatten_steps(polygon_length(&[last, control, to]), tolerance);
+                    boxes.push(bounding_box(&[last, control, to]));
+                    last = to;
                 }
                 Segment::CubicTo(c1, c2, a) => {
-                    builder.cubic_bezier_to(p(c1)?, p(c2)?, p(a)?);
+                    let (control1, control2, to) = (p(c1)?, p(c2)?, p(a)?);
+                    builder.cubic_bezier_to(control1, control2, to);
+                    steps +=
+                        flatten_steps(polygon_length(&[last, control1, control2, to]), tolerance);
+                    boxes.push(bounding_box(&[last, control1, control2, to]));
+                    last = to;
                 }
                 Segment::Close => {
                     builder.end(true);
@@ -264,7 +350,173 @@ impl Path {
         if open {
             builder.end(false);
         }
-        Ok(builder.build())
+        Ok(Prepared {
+            path: builder.build(),
+            extent: bounds.extent(),
+            steps,
+            subpaths,
+            boxes,
+        })
+    }
+}
+
+/// Hộp bao `[min_x, min_y, max_x, max_y]` của các điểm (điểm điều khiển bao cả đường cong Bézier).
+fn bounding_box(points: &[lyon::math::Point]) -> [f32; 4] {
+    let mut b = [
+        f32::INFINITY,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NEG_INFINITY,
+    ];
+    for p in points {
+        b = [b[0].min(p.x), b[1].min(p.y), b[2].max(p.x), b[3].max(p.y)];
+    }
+    b
+}
+
+/// Hộp bao (pixel vật lý) của mọi điểm, kể cả điểm điều khiển.
+#[derive(Debug, Clone, Copy)]
+struct Bounds {
+    min: (f32, f32),
+    max: (f32, f32),
+}
+
+impl Default for Bounds {
+    fn default() -> Self {
+        Self {
+            min: (f32::INFINITY, f32::INFINITY),
+            max: (f32::NEG_INFINITY, f32::NEG_INFINITY),
+        }
+    }
+}
+
+impl Bounds {
+    fn add(&mut self, x: f32, y: f32) {
+        self.min = (self.min.0.min(x), self.min.1.min(y));
+        self.max = (self.max.0.max(x), self.max.1.max(y));
+    }
+
+    /// Cạnh lớn hơn của hộp bao (0 nếu chưa có điểm).
+    fn extent(&self) -> f64 {
+        let width = f64::from(self.max.0) - f64::from(self.min.0);
+        let height = f64::from(self.max.1) - f64::from(self.min.1);
+        width.max(height).max(0.0)
+    }
+}
+
+/// Chiều dài đa giác điều khiển (pixel).
+fn polygon_length(points: &[lyon::math::Point]) -> f64 {
+    points
+        .windows(2)
+        .map(|pair| {
+            let dx = f64::from(pair[1].x) - f64::from(pair[0].x);
+            let dy = f64::from(pair[1].y) - f64::from(pair[0].y);
+            dx.hypot(dy)
+        })
+        .sum()
+}
+
+/// Ước lượng số đoạn thẳng khi làm phẳng một đường cong có đa giác điều khiển dài `length` pixel ở
+/// `tolerance`: `ceil(sqrt(length / tolerance))`, tối thiểu 1. Số đoạn của lyon tỉ lệ với căn bậc hai
+/// của (độ cong / tolerance); chiều dài đa giác điều khiển chặn trên độ cong.
+fn flatten_steps(length: f64, tolerance: f64) -> u64 {
+    // `as u64` từ f64 bão hoà (không tràn), NaN thành 0: cả hai đều an toàn cho phép cộng bão hoà.
+    ((length / tolerance).sqrt().ceil() as u64).max(1)
+}
+
+/// Path của lyon cùng số đo cần để chặn chi phí tính toán.
+#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
+struct Prepared {
+    path: lyon::path::Path,
+    /// Cạnh lớn hơn của hộp bao (pixel vật lý).
+    extent: f64,
+    /// Ước lượng số bước làm phẳng (xem [`flatten_steps`]).
+    steps: u64,
+    /// Số đường con (mỗi `begin`).
+    subpaths: u64,
+    /// Hộp bao của từng đoạn vẽ, theo thứ tự trong path.
+    boxes: Vec<[f32; 4]>,
+}
+
+#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
+impl Prepared {
+    /// Chặn chi phí tính toán TRƯỚC khi gọi lyon. `extra_steps` là chi phí thêm của nét (nối/đầu
+    /// tròn). Lỗi: tolerance nhỏ hơn độ phân giải theo kích thước path (`InvalidPath`), hoặc tổng
+    /// bước vượt `MAX_FLATTEN_STEPS` (`Budget`).
+    fn check_work(&self, tolerance: f32, extra_steps: u64) -> Result<(), Error> {
+        let floor = self.extent * MIN_RELATIVE_TOLERANCE;
+        if f64::from(tolerance) < floor {
+            return Err(Error::InvalidPath(format!(
+                "tolerance {tolerance} px is below {floor} px, the resolution of a path {} px across",
+                self.extent
+            )));
+        }
+        let total = self.steps.saturating_add(extra_steps);
+        if total > MAX_FLATTEN_STEPS {
+            return Err(Error::Budget(format!(
+                "path needs an estimated {total} flattening steps at tolerance {tolerance} px, above \
+                 the limit of {MAX_FLATTEN_STEPS}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Chặn số giao điểm tiềm năng khi TÔ: đếm cặp đoạn không kề nhau có hộp bao chồng nhau (cận trên
+    /// số giao điểm thật; mỗi cặp Bézier cắt nhau tối đa 9 lần) bằng quét theo trục dài hơn, và từ
+    /// chối (`Error::Budget`) khi vượt `MAX_CROSSING_PAIRS`. Phép đếm tự bị chặn bởi
+    /// `MAX_OVERLAP_TESTS` so sánh. Đường cong trơn không tự cắt có rất ít cặp; chỉ đường tự cắt dày
+    /// đặc mới bị từ chối.
+    fn check_crossings(&self) -> Result<(), Error> {
+        let boxes = &self.boxes;
+        let mut spans = [
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        for b in boxes {
+            spans = [
+                spans[0].min(b[0]),
+                spans[1].max(b[2]),
+                spans[2].min(b[1]),
+                spans[3].max(b[3]),
+            ];
+        }
+        // Quét theo trục có độ dài lớn hơn: bớt số so sánh cho đường dài và mảnh.
+        let (lo, hi, other_lo, other_hi) = if spans[1] - spans[0] >= spans[3] - spans[2] {
+            (0, 2, 1, 3)
+        } else {
+            (1, 3, 0, 2)
+        };
+        let mut order: Vec<usize> = (0..boxes.len()).collect();
+        order.sort_unstable_by(|&a, &b| boxes[a][lo].total_cmp(&boxes[b][lo]));
+        let (mut tests, mut pairs) = (0u64, 0u64);
+        for (position, &i) in order.iter().enumerate() {
+            for &j in &order[position + 1..] {
+                if boxes[j][lo] > boxes[i][hi] {
+                    break;
+                }
+                tests += 1;
+                if tests > MAX_OVERLAP_TESTS {
+                    return Err(Error::Budget(format!(
+                        "path is too dense to tessellate: more than {MAX_OVERLAP_TESTS} bounding \
+                         box comparisons"
+                    )));
+                }
+                let overlaps = boxes[j][other_lo] <= boxes[i][other_hi]
+                    && boxes[i][other_lo] <= boxes[j][other_hi];
+                if overlaps && i.abs_diff(j) != 1 {
+                    pairs += 1;
+                    if pairs > MAX_CROSSING_PAIRS {
+                        return Err(Error::Budget(format!(
+                            "path has more than {MAX_CROSSING_PAIRS} overlapping segment pairs \
+                             (too many possible self-intersections to fill)"
+                        )));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -446,9 +698,9 @@ fn check_scale_and_tolerance(scale: f32, tolerance: f32) -> Result<(), Error> {
             "scale {scale} must be finite and positive"
         )));
     }
-    if !tolerance.is_finite() || tolerance <= 0.0 {
+    if !tolerance.is_finite() || !(MIN_TOLERANCE..=MAX_TOLERANCE).contains(&tolerance) {
         return Err(Error::InvalidPath(format!(
-            "tolerance {tolerance} must be finite and positive"
+            "tolerance {tolerance} px must be finite and within [{MIN_TOLERANCE}, {MAX_TOLERANCE}]"
         )));
     }
     Ok(())
@@ -490,10 +742,12 @@ impl Path {
             FillRule::EvenOdd => lyon::path::FillRule::EvenOdd,
         };
         let options = lyon::FillOptions::tolerance(tolerance).with_fill_rule(rule);
-        let path = self.to_lyon(scale)?;
+        let prepared = self.prepare(scale, tolerance)?;
+        prepared.check_work(tolerance, 0)?;
+        prepared.check_crossings()?;
         let mut out = limits.collector();
         lyon::FillTessellator::new()
-            .tessellate_path(&path, &options, &mut out)
+            .tessellate_path(&prepared.path, &options, &mut out)
             .map_err(map_tessellation_error)?;
         out.finish()
     }
@@ -541,13 +795,35 @@ impl Path {
             .with_line_join(join)
             .with_line_cap(cap)
             .with_miter_limit(checked.miter_limit);
-        let path = self.to_lyon(scale)?;
+        let prepared = self.prepare(scale, tolerance)?;
+        prepared.check_work(
+            tolerance,
+            stroke_extra_steps(&prepared, style, width, tolerance),
+        )?;
         let mut out = limits.collector();
         lyon::StrokeTessellator::new()
-            .tessellate_path(&path, &options, &mut out)
+            .tessellate_path(&prepared.path, &options, &mut out)
             .map_err(map_tessellation_error)?;
         out.finish()
     }
+}
+
+/// Chi phí thêm của nét ngoài việc làm phẳng: mỗi nối tròn (tại mỗi bước làm phẳng) và mỗi đầu tròn
+/// sinh một cung xấp xỉ `ceil(sqrt(bán kính / tolerance))` đoạn.
+#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
+fn stroke_extra_steps(prepared: &Prepared, style: &StrokeStyle, width: f32, tolerance: f32) -> u64 {
+    let arc = flatten_steps(f64::from(width) / 2.0, f64::from(tolerance));
+    let joins = if style.join == LineJoin::Round {
+        prepared.steps.saturating_mul(arc)
+    } else {
+        0
+    };
+    let caps = if style.cap == LineCap::Round {
+        prepared.subpaths.saturating_mul(2).saturating_mul(arc)
+    } else {
+        0
+    };
+    joins.saturating_add(caps)
 }
 
 #[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
@@ -1069,7 +1345,7 @@ mod tests {
             );
         }
         let style = StrokeStyle::new(1.0).expect("style");
-        assert!(path.stroke_mesh(&style, 10.0, 1000.0).is_ok());
+        assert!(path.stroke_mesh(&style, 10.0, MAX_TOLERANCE).is_ok());
     }
 
     #[test]
@@ -1157,5 +1433,328 @@ mod tests {
         assert_eq!(c.segments.len(), MAX_PATH_SEGMENTS);
         c.close(); // đã đóng: bỏ qua, không lỗi, không thêm
         assert_eq!(c.segments.len(), MAX_PATH_SEGMENTS);
+    }
+
+    // ---- Chặn chi phí tính toán (review E5.4): tolerance và đầu vào của lyon ----
+
+    #[test]
+    fn tolerance_has_a_lower_and_an_upper_bound() {
+        let path = simple_square();
+        let style = StrokeStyle::new(1.0).expect("style");
+        let below = MIN_TOLERANCE / 2.0;
+        let above = MAX_TOLERANCE * 2.0;
+        for bad in [below, above, 1.0e-30, 1.0e30, f32::MIN_POSITIVE] {
+            assert!(
+                matches!(
+                    path.fill_mesh(FillRule::NonZero, 1.0, bad),
+                    Err(Error::InvalidPath(_))
+                ),
+                "fill tolerance {bad}"
+            );
+            assert!(
+                matches!(
+                    path.stroke_mesh(&style, 1.0, bad),
+                    Err(Error::InvalidPath(_))
+                ),
+                "stroke tolerance {bad}"
+            );
+        }
+        // Đúng biên thì hợp lệ.
+        for ok in [MIN_TOLERANCE, MAX_TOLERANCE] {
+            assert!(path.fill_mesh(FillRule::NonZero, 1.0, ok).is_ok(), "{ok}");
+            assert!(path.stroke_mesh(&style, 1.0, ok).is_ok(), "{ok}");
+        }
+    }
+
+    #[test]
+    fn tolerance_below_the_path_resolution_is_rejected() {
+        // Path rộng 2e6 pixel (kể cả điểm điều khiển): tolerance 0.01 nhỏ hơn mức f32 phân giải
+        // (2e6 * 2^-20 ~ 1.9).
+        let mut b = PathBuilder::new();
+        b.move_to(pt(0.0, 0.0))
+            .cubic_to(pt(3.0e5, 1.0e6), pt(7.0e5, -1.0e6), pt(1.0e6, 0.0));
+        let path = b.finish().expect("path");
+        assert!(matches!(
+            path.fill_mesh(FillRule::NonZero, 1.0, MIN_TOLERANCE),
+            Err(Error::InvalidPath(_))
+        ));
+        // Cùng path ở tolerance đúng bằng mức phân giải thì qua kiểm này.
+        let floor = resolution_floor(&path, 1.0);
+        assert!(floor > 1.0, "{floor}");
+        assert!(path.fill_mesh(FillRule::NonZero, 1.0, floor).is_ok());
+        // Dưới mức đó một chút thì bị từ chối.
+        assert!(path.fill_mesh(FillRule::NonZero, 1.0, floor * 0.9).is_err());
+    }
+
+    /// Tolerance nhỏ nhất (cộng 1%) mà kích thước của `path` ở `scale` cho phép.
+    fn resolution_floor(path: &Path, scale: f32) -> f32 {
+        let extent = path.prepare(scale, 1.0).expect("prepared").extent;
+        (extent * MIN_RELATIVE_TOLERANCE * 1.01).max(f64::from(MIN_TOLERANCE)) as f32
+    }
+
+    /// Path gồm `count` đường cong bậc 3, mỗi đường rộng `size` pixel (scale 1).
+    fn many_curves(count: usize, size: f32) -> Path {
+        let mut b = PathBuilder::new();
+        for i in 0..count {
+            let x = (i % 100) as f32 * size * 0.5;
+            let y = (i / 100) as f32 * size * 0.5;
+            b.move_to(pt(x, y)).cubic_to(
+                pt(x + size, y + size),
+                pt(x - size * 0.5, y + size),
+                pt(x + size, y),
+            );
+        }
+        b.finish().expect("path")
+    }
+
+    #[test]
+    fn work_estimate_over_the_budget_is_rejected_before_calling_lyon() {
+        // 50.000 đường cong 200 px ở tolerance 0.1: ~4 triệu bước làm phẳng, vượt ngân sách.
+        let path = many_curves(MAX_PATH_SEGMENTS / 2, 200.0);
+        let tolerance = resolution_floor(&path, 1.0).max(0.1);
+        let started = std::time::Instant::now();
+        let result = path.fill_mesh(FillRule::NonZero, 1.0, tolerance);
+        assert!(matches!(result, Err(Error::Budget(_))), "{result:?}");
+        // Bị từ chối bằng ước lượng, không phải bằng việc chạy lyon đến khi hết đỉnh.
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+        let style = StrokeStyle::new(2.0).expect("style");
+        assert!(matches!(
+            path.stroke_mesh(&style, 1.0, tolerance),
+            Err(Error::Budget(_))
+        ));
+    }
+
+    #[test]
+    fn round_joins_and_caps_add_to_the_work_estimate() {
+        // Đường gấp khúc ngắn nhưng nét rất rộng và nối/đầu tròn ở tolerance nhỏ nhất: mỗi nối là
+        // một cung hàng nghìn đoạn. Nối vát thì rẻ.
+        let mut b = PathBuilder::new();
+        b.move_to(pt(0.0, 0.0));
+        for i in 1..=2000 {
+            b.line_to(pt(i as f32 * 2.0, if i % 2 == 0 { 0.0 } else { 3.0 }));
+        }
+        let path = b.finish().expect("path");
+        let wide = StrokeStyle::new(2.0e5).expect("style");
+        let round = wide.with_join(LineJoin::Round).with_cap(LineCap::Round);
+        assert!(matches!(
+            path.stroke_mesh(&round, 1.0, MIN_TOLERANCE),
+            Err(Error::Budget(_))
+        ));
+        let bevel = wide.with_join(LineJoin::Bevel).with_cap(LineCap::Butt);
+        assert!(path.stroke_mesh(&bevel, 1.0, MIN_TOLERANCE).is_ok());
+    }
+
+    /// Đo một lần tessellation: in thời gian, đỉnh, chỉ số, và trả kết quả. Chỉ khẳng định rằng kết
+    /// quả là `Ok` hoặc lỗi có kiểu (không panic) và kết thúc trong 30 giây (chặn treo; số đo thật
+    /// nằm ở đầu ra và được ghi vào mô tả PR).
+    fn measured(label: &str, run: impl FnOnce() -> Result<Mesh, Error>) -> Result<Mesh, Error> {
+        let started = std::time::Instant::now();
+        let result = run();
+        let elapsed = started.elapsed();
+        match &result {
+            Ok(mesh) => eprintln!(
+                "stress {label}: {elapsed:?}, {} vertices, {} indices",
+                mesh.positions.len(),
+                mesh.indices.len()
+            ),
+            Err(error) => eprintln!("stress {label}: {elapsed:?}, error {error}"),
+        }
+        assert!(elapsed.as_secs() < 30, "{label} took {elapsed:?}");
+        assert!(
+            matches!(
+                result,
+                Ok(_) | Err(Error::Budget(_)) | Err(Error::InvalidPath(_))
+            ),
+            "{label}: {result:?}"
+        );
+        result
+    }
+
+    #[test]
+    fn stress_one_very_long_curve() {
+        // Một đường cong 1e6 px (giới hạn dp) ở tolerance nhỏ nhất mà kích thước cho phép.
+        let mut b = PathBuilder::new();
+        b.move_to(pt(0.0, 0.0))
+            .cubic_to(pt(3.0e5, 1.0e6), pt(7.0e5, -1.0e6), pt(1.0e6, 0.0))
+            .close();
+        let path = b.finish().expect("path");
+        let floor = resolution_floor(&path, 1.0);
+        let fill = measured("long curve fill", || {
+            path.fill_mesh(FillRule::NonZero, 1.0, floor)
+        })
+        .expect("within budget");
+        let style = StrokeStyle::new(8.0)
+            .expect("style")
+            .with_join(LineJoin::Round)
+            .with_cap(LineCap::Round);
+        let stroke = measured("long curve stroke", || path.stroke_mesh(&style, 1.0, floor))
+            .expect("within budget");
+        // Ước lượng là cận trên của số đỉnh thật (mỗi bước cho tối đa vài đỉnh): kiểm hệ số.
+        let prepared = path.prepare(1.0, floor).expect("prepared");
+        eprintln!(
+            "stress long curve: estimate {} steps, fill {} vertices, stroke {} vertices",
+            prepared.steps,
+            fill.positions.len(),
+            stroke.positions.len()
+        );
+        assert!(
+            (fill.positions.len() as u64) <= prepared.steps * 4,
+            "estimate too low"
+        );
+    }
+
+    #[test]
+    fn stress_many_curves_at_the_smallest_tolerance() {
+        // Càng nhiều đường cong, mỗi cái 100 px, ở tolerance nhỏ nhất, càng gần ngân sách.
+        let path = many_curves(5_000, 100.0);
+        let prepared = path.prepare(1.0, MIN_TOLERANCE).expect("prepared");
+        eprintln!("stress many curves: estimate {} steps", prepared.steps);
+        let fill = measured("5000 curves fill", || {
+            path.fill_mesh(FillRule::NonZero, 1.0, MIN_TOLERANCE)
+        });
+        if let Ok(mesh) = &fill {
+            assert!((mesh.positions.len() as u64) <= prepared.steps * 4);
+        }
+        let style = StrokeStyle::new(3.0).expect("style");
+        let _ = measured("5000 curves stroke", || {
+            path.stroke_mesh(&style, 1.0, MIN_TOLERANCE)
+        });
+    }
+
+    /// Đa giác sao `{n/k}`: mọi cạnh cắt nhiều cạnh khác (tự cắt dày đặc), trường hợp xấu của quét cạnh.
+    fn star(points: usize, skip: usize, radius: f32) -> Path {
+        let mut b = PathBuilder::new();
+        for i in 0..points {
+            let angle = (i * skip % points) as f32 / points as f32 * std::f32::consts::TAU;
+            let p = pt(radius + radius * angle.cos(), radius + radius * angle.sin());
+            if i == 0 {
+                b.move_to(p);
+            } else {
+                b.line_to(p);
+            }
+        }
+        b.close();
+        b.finish().expect("path")
+    }
+
+    #[test]
+    fn stress_dense_self_intersections() {
+        for (points, skip) in [
+            (101, 50),
+            (301, 150),
+            (601, 300),
+            (1_001, 500),
+            (10_001, 5_000),
+            (MAX_PATH_SEGMENTS - 2, 49_999),
+        ] {
+            let path = star(points, skip, 2_000.0);
+            for rule in [FillRule::NonZero, FillRule::EvenOdd] {
+                let _ = measured(&format!("star {points}/{skip} fill {rule:?}"), || {
+                    path.fill_mesh(rule, 1.0, 0.1)
+                });
+            }
+            let style = StrokeStyle::new(2.0).expect("style");
+            let _ = measured(&format!("star {points}/{skip} stroke"), || {
+                path.stroke_mesh(&style, 1.0, 0.1)
+            });
+        }
+    }
+
+    #[test]
+    fn stress_finish_on_a_maximum_size_path() {
+        let mut b = PathBuilder::new();
+        b.move_to(pt(0.0, 0.0));
+        for i in 1..MAX_PATH_SEGMENTS {
+            b.line_to(pt((i % 1000) as f32, (i / 1000) as f32));
+        }
+        let rounds = 20;
+        let started = std::time::Instant::now();
+        for _ in 0..rounds {
+            b.finish().expect("path");
+        }
+        eprintln!(
+            "stress finish: {} segments, {:?} per finish() (average of {rounds})",
+            MAX_PATH_SEGMENTS,
+            started.elapsed() / rounds
+        );
+
+        // Trường hợp xấu nhất của kiểm tra điểm trùng: mọi điểm trùng nhau trừ điểm cuối, nên phải
+        // duyệt hết 100.000 đoạn (đường này vẫn hợp lệ).
+        let mut b = PathBuilder::new();
+        b.move_to(pt(5.0, 5.0));
+        for _ in 1..MAX_PATH_SEGMENTS - 1 {
+            b.line_to(pt(5.0, 5.0));
+        }
+        b.line_to(pt(6.0, 5.0));
+        let started = std::time::Instant::now();
+        for _ in 0..rounds {
+            b.finish().expect("path");
+        }
+        eprintln!(
+            "stress finish (full scan): {:?} per finish() (average of {rounds})",
+            started.elapsed() / rounds
+        );
+    }
+
+    #[test]
+    fn stress_large_legitimate_paths_are_not_rejected() {
+        // Vòng tròn 99.998 đoạn thẳng (gần giới hạn số đoạn): không tự cắt, phải tô và nét được.
+        let n = MAX_PATH_SEGMENTS - 2;
+        let mut b = PathBuilder::new();
+        for i in 0..n {
+            let a = i as f32 / n as f32 * std::f32::consts::TAU;
+            let p = pt(1000.0 + 1000.0 * a.cos(), 1000.0 + 1000.0 * a.sin());
+            if i == 0 {
+                b.move_to(p);
+            } else {
+                b.line_to(p);
+            }
+        }
+        b.close();
+        let circle = b.finish().expect("path");
+        let fill = measured("circle 99998 fill", || {
+            circle.fill_mesh(FillRule::NonZero, 1.0, 0.1)
+        })
+        .expect("a smooth outline is not self-intersecting");
+        assert!(fill.positions.len() >= n);
+        let style = StrokeStyle::new(2.0).expect("style");
+        measured("circle 99998 stroke", || {
+            circle.stroke_mesh(&style, 1.0, 0.1)
+        })
+        .expect("stroke");
+
+        // 3.000 hình chữ nhật rời nhau (12.000 đoạn) và 3.000 đường cong rời nhau.
+        let mut b = PathBuilder::new();
+        for i in 0..3000 {
+            let x = (i % 60) as f32 * 30.0;
+            let y = (i / 60) as f32 * 30.0;
+            b.move_to(pt(x, y))
+                .line_to(pt(x + 20.0, y))
+                .line_to(pt(x + 20.0, y + 20.0))
+                .line_to(pt(x, y + 20.0))
+                .close();
+        }
+        let squares = b.finish().expect("path");
+        measured("3000 squares fill", || {
+            squares.fill_mesh(FillRule::NonZero, 1.0, 0.1)
+        })
+        .expect("disjoint shapes are cheap");
+        let mut b = PathBuilder::new();
+        for i in 0..3000 {
+            let x = (i % 60) as f32 * 40.0;
+            let y = (i / 60) as f32 * 40.0;
+            b.move_to(pt(x, y + 20.0))
+                .cubic_to(
+                    pt(x + 10.0, y),
+                    pt(x + 20.0, y + 40.0),
+                    pt(x + 30.0, y + 20.0),
+                )
+                .close();
+        }
+        let curves = b.finish().expect("path");
+        measured("3000 disjoint curves fill (smallest tolerance)", || {
+            curves.fill_mesh(FillRule::NonZero, 1.0, MIN_TOLERANCE)
+        })
+        .expect("disjoint curves are accepted");
     }
 }
