@@ -216,7 +216,7 @@ fn main() -> Result<(), Error> {
 }
 ```
 
-Vẽ một display list ra ảnh, không qua `App`: `OffscreenRenderer::new(OffscreenConfig { prefer_software })?` rồi `.render(&list, size, scale_factor, clear, Option<&mut TextSystem>)` trả `Image` (RGBA 8 bit, hàng liên tục, gốc ở góc trên-trái; kích thước `ceil(size * scale_factor)` pixel). `text` có thể là `None` nếu list không có chữ; có chữ mà `None` thì `Error::Font`. `Image` có `write_png(path)`, `pixel(x, y)`, `max_channel_diff(&other)`; `OffscreenRenderer::adapter_name()` cho tên adapter.
+Vẽ một display list ra ảnh, không qua `App`: `OffscreenRenderer::new(OffscreenConfig { prefer_software })?` rồi `.render(&list, size, scale_factor, clear, Option<&mut TextSystem>)` trả `Image` (RGBA 8 bit, hàng liên tục, gốc ở góc trên-trái; kích thước `ceil(size * scale_factor)` pixel). `text` có thể là `None` nếu list không có chữ; có chữ mà `None` thì `Error::Font`. `Image` có `write_png(path)`, `pixel(x, y)` (panic nếu `x >= width` hoặc `y >= height`), `max_channel_diff(&other)`; `OffscreenRenderer::adapter_name()` cho tên adapter.
 
 Nguồn: `examples/screenshot.rs` (chạy bằng `cargo run -p macon-engine --example screenshot -- ra.png --software`):
 
