@@ -14,7 +14,7 @@ Số liệu đo trên `main` = `ba245cf` (2026-12-10); chạy lại trước khi
 - **E5 Graphics 2D**: clip, ảnh, path, gradient, MSAA hoàn tất; **Texture API công khai** (ADR 0013) hoàn tất.
 - **Architecture Hardening** hoàn tất: A1 gỡ vòng `resource` <-> `render`; A2 tách `text.rs`; A3 tách runtime khỏi `platform.rs`; A4 tách GPU context khỏi `render.rs`. Cổng: toàn bộ test xanh và `tools/check_boundaries.py` không còn vòng phụ thuộc (mục miễn `CYCLE_ALLOW` đã gỡ).
 - **README công khai** và tài liệu **SDK usage** có sẵn: quickstart (tạo `App`, `Context`, `DisplayList`, headless, các ví dụ `runtime_*`), rustdoc mức crate, `cargo doc` không cảnh báo.
-- **Hardware Acceptance** (kiểm trên phần cứng thật) đạt; giới hạn phần cứng hiện có (một máy NVIDIA + WARP/lavapipe, Intel/AMD chưa kiểm) nằm ở `docs/research/stress-long-run.md` khi PR chứa tài liệu đó được merge.
+- **Hardware Acceptance** (kiểm trên phần cứng thật) đạt; giới hạn phần cứng hiện có (một máy NVIDIA + WARP/lavapipe, Intel/AMD chưa kiểm) nằm ở `docs/research/stress-long-run.md` (đã merge qua #57).
 
 ## 1. Gói `cargo package` (crate `macon-engine`)
 
