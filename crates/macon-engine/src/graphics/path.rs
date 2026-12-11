@@ -61,7 +61,7 @@ pub(crate) const MIN_RELATIVE_TOLERANCE: f64 = 1.0 / 1_048_576.0;
 #[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
 pub(crate) const MAX_FLATTEN_STEPS: u64 = 1 << 21;
 
-/// Số cặp đoạn (không kề nhau) có hộp bao chồng nhau tối đa khi TÔ: chặn trên số giao điểm mà lyon
+/// Số cặp đoạn (cả cạnh đóng; trừ hai đoạn thẳng chỉ chạm ở đầu mút chung) có hộp bao chồng nhau tối đa khi TÔ: chặn trên số giao điểm mà lyon
 /// phải xử lý. Quét cạnh của lyon tốn thời gian theo số giao điểm, không theo số đoạn: đa giác sao
 /// 1001 cạnh (khoảng 500.000 cặp) mất 1,9 giây ở bản release, 10001 cạnh hơn 60 giây trước khi chạm
 /// giới hạn đỉnh. Với 65.536 cặp, trường hợp xấu nhất khoảng 0,25 giây (release, máy này).
@@ -306,15 +306,19 @@ impl Path {
         let mut open = false;
         let mut steps = 0u64;
         let mut subpaths = 0u64;
-        let mut boxes = Vec::new();
+        let mut pieces = Vec::new();
         let mut last = point(0.0, 0.0);
+        let mut subpath_start = last;
         for segment in self.segments.iter() {
             match *segment {
                 Segment::MoveTo(a) => {
                     if open {
+                        // Tô đóng ngầm đường con đang mở: cạnh đóng cũng có thể cắt đoạn khác.
+                        add_closing_piece(&mut pieces, &mut steps, last, subpath_start);
                         builder.end(false);
                     }
                     last = p(a)?;
+                    subpath_start = last;
                     builder.begin(last);
                     subpaths += 1;
                     open = true;
@@ -323,14 +327,14 @@ impl Path {
                     let to = p(a)?;
                     builder.line_to(to);
                     steps += 1;
-                    boxes.push(bounding_box(&[last, to]));
+                    pieces.push(Piece::line(last, to));
                     last = to;
                 }
                 Segment::QuadTo(c, a) => {
                     let (control, to) = (p(c)?, p(a)?);
                     builder.quadratic_bezier_to(control, to);
                     steps += flatten_steps(polygon_length(&[last, control, to]), tolerance);
-                    boxes.push(bounding_box(&[last, control, to]));
+                    pieces.push(Piece::curve(&[last, control, to]));
                     last = to;
                 }
                 Segment::CubicTo(c1, c2, a) => {
@@ -338,16 +342,19 @@ impl Path {
                     builder.cubic_bezier_to(control1, control2, to);
                     steps +=
                         flatten_steps(polygon_length(&[last, control1, control2, to]), tolerance);
-                    boxes.push(bounding_box(&[last, control1, control2, to]));
+                    pieces.push(Piece::curve(&[last, control1, control2, to]));
                     last = to;
                 }
                 Segment::Close => {
+                    add_closing_piece(&mut pieces, &mut steps, last, subpath_start);
+                    last = subpath_start;
                     builder.end(true);
                     open = false;
                 }
             }
         }
         if open {
+            add_closing_piece(&mut pieces, &mut steps, last, subpath_start);
             builder.end(false);
         }
         Ok(Prepared {
@@ -355,12 +362,88 @@ impl Path {
             extent: bounds.extent(),
             steps,
             subpaths,
-            boxes,
+            pieces,
         })
     }
 }
 
-/// Hộp bao `[min_x, min_y, max_x, max_y]` của các điểm (điểm điều khiển bao cả đường cong Bézier).
+/// Một đoạn của path sau khi đổi sang pixel vật lý, dùng để đếm giao điểm tiềm năng khi tô. Gồm cả
+/// cạnh ĐÓNG của mỗi đường con (tường minh hay ngầm định): tô luôn đóng đường con.
+#[derive(Debug, Clone, Copy)]
+struct Piece {
+    /// Hộp bao `[min_x, min_y, max_x, max_y]` (điểm điều khiển bao cả đường cong Bézier).
+    bbox: [f32; 4],
+    start: lyon::math::Point,
+    end: lyon::math::Point,
+    /// Đoạn thẳng (không phải Bézier).
+    line: bool,
+}
+
+impl Piece {
+    fn line(start: lyon::math::Point, end: lyon::math::Point) -> Self {
+        Self {
+            bbox: bounding_box(&[start, end]),
+            start,
+            end,
+            line: true,
+        }
+    }
+
+    /// Bézier với `points` là điểm đầu, các điểm điều khiển, điểm cuối.
+    fn curve(points: &[lyon::math::Point]) -> Self {
+        Self {
+            bbox: bounding_box(points),
+            start: points[0],
+            end: points[points.len() - 1],
+            line: false,
+        }
+    }
+
+    /// Hai đoạn THẲNG chung một đầu mút và chỉ gặp nhau tại đó (không thẳng hàng chồng lên nhau):
+    /// không thể sinh giao điểm mới nên không tính. Mọi trường hợp khác (Bézier kề nhau, đoạn của
+    /// hai đường con khác nhau, đoạn thẳng gập ngược chồng lên nhau) đều tính, kể cả khi kề nhau
+    /// trong path: hai Bézier chung đầu mút vẫn có thể cắt nhau chỗ khác.
+    fn only_touches(&self, other: &Self) -> bool {
+        if !(self.line && other.line) {
+            return false;
+        }
+        // Mỗi đoạn có hai đầu mút; với mỗi đầu mút, `far` là đầu còn lại.
+        let ends = |piece: &Self| [(piece.start, piece.end), (piece.end, piece.start)];
+        for (shared, far_a) in ends(self) {
+            for (other_end, far_b) in ends(other) {
+                if shared != other_end {
+                    continue;
+                }
+                let (dx1, dy1) = (
+                    f64::from(far_a.x) - f64::from(shared.x),
+                    f64::from(far_a.y) - f64::from(shared.y),
+                );
+                let (dx2, dy2) = (
+                    f64::from(far_b.x) - f64::from(shared.x),
+                    f64::from(far_b.y) - f64::from(shared.y),
+                );
+                // Không thẳng hàng, hoặc thẳng hàng nhưng đi ngược chiều từ đầu mút chung.
+                return dx1 * dy2 - dy1 * dx2 != 0.0 || dx1 * dx2 + dy1 * dy2 <= 0.0;
+            }
+        }
+        false
+    }
+}
+
+/// Thêm cạnh đóng `last -> start` (nếu có độ dài) vào danh sách đoạn và số bước làm phẳng.
+fn add_closing_piece(
+    pieces: &mut Vec<Piece>,
+    steps: &mut u64,
+    last: lyon::math::Point,
+    start: lyon::math::Point,
+) {
+    if last != start {
+        pieces.push(Piece::line(last, start));
+        *steps += 1;
+    }
+}
+
+/// Hộp bao `[min_x, min_y, max_x, max_y]` của các điểm.
 fn bounding_box(points: &[lyon::math::Point]) -> [f32; 4] {
     let mut b = [
         f32::INFINITY,
@@ -434,8 +517,8 @@ struct Prepared {
     steps: u64,
     /// Số đường con (mỗi `begin`).
     subpaths: u64,
-    /// Hộp bao của từng đoạn vẽ, theo thứ tự trong path.
-    boxes: Vec<[f32; 4]>,
+    /// Các đoạn vẽ (kể cả cạnh đóng của mọi đường con) theo thứ tự trong path.
+    pieces: Vec<Piece>,
 }
 
 #[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
@@ -461,20 +544,22 @@ impl Prepared {
         Ok(())
     }
 
-    /// Chặn số giao điểm tiềm năng khi TÔ: đếm cặp đoạn không kề nhau có hộp bao chồng nhau (cận trên
-    /// số giao điểm thật; mỗi cặp Bézier cắt nhau tối đa 9 lần) bằng quét theo trục dài hơn, và từ
-    /// chối (`Error::Budget`) khi vượt `MAX_CROSSING_PAIRS`. Phép đếm tự bị chặn bởi
-    /// `MAX_OVERLAP_TESTS` so sánh. Đường cong trơn không tự cắt có rất ít cặp; chỉ đường tự cắt dày
-    /// đặc mới bị từ chối.
-    fn check_crossings(&self) -> Result<(), Error> {
-        let boxes = &self.boxes;
+    /// Đếm số cặp đoạn có hộp bao chồng nhau khi TÔ (cận trên số giao điểm thật; mỗi cặp Bézier cắt nhau
+    /// tối đa 9 lần) bằng quét theo trục dài hơn; `Error::Budget` khi vượt `max_pairs`. Đoạn gồm cả
+    /// cạnh đóng của mọi đường con. Chỉ hai đoạn THẲNG chung đầu mút và chỉ gặp nhau ở đó là không
+    /// tính ([`Piece::only_touches`]); mọi cặp khác, kể cả kề nhau, đều tính. Phép đếm tự bị chặn bởi
+    /// `MAX_OVERLAP_TESTS` so sánh. Đường cong trơn không tự cắt có rất ít cặp (mỗi chỗ nối giữa hai
+    /// Bézier là một cặp); chỉ đường tự cắt dày đặc mới bị từ chối.
+    fn overlapping_pairs(&self, max_pairs: u64) -> Result<u64, Error> {
+        let pieces = &self.pieces;
         let mut spans = [
             f32::INFINITY,
             f32::NEG_INFINITY,
             f32::INFINITY,
             f32::NEG_INFINITY,
         ];
-        for b in boxes {
+        for piece in pieces {
+            let b = piece.bbox;
             spans = [
                 spans[0].min(b[0]),
                 spans[1].max(b[2]),
@@ -488,12 +573,14 @@ impl Prepared {
         } else {
             (1, 3, 0, 2)
         };
-        let mut order: Vec<usize> = (0..boxes.len()).collect();
-        order.sort_unstable_by(|&a, &b| boxes[a][lo].total_cmp(&boxes[b][lo]));
+        let mut order: Vec<usize> = (0..pieces.len()).collect();
+        order.sort_unstable_by(|&a, &b| pieces[a].bbox[lo].total_cmp(&pieces[b].bbox[lo]));
         let (mut tests, mut pairs) = (0u64, 0u64);
         for (position, &i) in order.iter().enumerate() {
+            let a = &pieces[i];
             for &j in &order[position + 1..] {
-                if boxes[j][lo] > boxes[i][hi] {
+                let b = &pieces[j];
+                if b.bbox[lo] > a.bbox[hi] {
                     break;
                 }
                 tests += 1;
@@ -503,20 +590,20 @@ impl Prepared {
                          box comparisons"
                     )));
                 }
-                let overlaps = boxes[j][other_lo] <= boxes[i][other_hi]
-                    && boxes[i][other_lo] <= boxes[j][other_hi];
-                if overlaps && i.abs_diff(j) != 1 {
+                let overlaps =
+                    b.bbox[other_lo] <= a.bbox[other_hi] && a.bbox[other_lo] <= b.bbox[other_hi];
+                if overlaps && !a.only_touches(b) {
                     pairs += 1;
-                    if pairs > MAX_CROSSING_PAIRS {
+                    if pairs > max_pairs {
                         return Err(Error::Budget(format!(
-                            "path has more than {MAX_CROSSING_PAIRS} overlapping segment pairs \
+                            "path has more than {max_pairs} overlapping segment pairs \
                              (too many possible self-intersections to fill)"
                         )));
                     }
                 }
             }
         }
-        Ok(())
+        Ok(pairs)
     }
 }
 
@@ -631,6 +718,8 @@ struct Collector {
 struct MeshLimits {
     max_vertices: usize,
     max_indices: usize,
+    /// Số cặp đoạn chồng hộp bao tối đa khi tô (xem `MAX_CROSSING_PAIRS`).
+    max_crossing_pairs: u64,
 }
 
 #[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
@@ -638,6 +727,7 @@ impl MeshLimits {
     const DEFAULT: Self = Self {
         max_vertices: MAX_MESH_VERTICES,
         max_indices: MAX_MESH_INDICES,
+        max_crossing_pairs: MAX_CROSSING_PAIRS,
     };
 
     fn collector(self) -> Collector {
@@ -744,7 +834,7 @@ impl Path {
         let options = lyon::FillOptions::tolerance(tolerance).with_fill_rule(rule);
         let prepared = self.prepare(scale, tolerance)?;
         prepared.check_work(tolerance, 0)?;
-        prepared.check_crossings()?;
+        prepared.overlapping_pairs(limits.max_crossing_pairs)?;
         let mut out = limits.collector();
         lyon::FillTessellator::new()
             .tessellate_path(&prepared.path, &options, &mut out)
@@ -851,6 +941,7 @@ mod tests {
         MeshLimits {
             max_vertices,
             max_indices: usize::MAX,
+            ..MeshLimits::DEFAULT
         }
     }
 
@@ -1288,6 +1379,7 @@ mod tests {
         let only_indices = MeshLimits {
             max_vertices: usize::MAX,
             max_indices: 6,
+            ..MeshLimits::DEFAULT
         };
         assert!(matches!(
             path.fill_mesh_limited(FillRule::NonZero, 1.0, 0.05, only_indices),
@@ -1302,6 +1394,7 @@ mod tests {
         let roomy = MeshLimits {
             max_vertices: usize::MAX,
             max_indices: 1 << 20,
+            ..MeshLimits::DEFAULT
         };
         let mesh = path
             .fill_mesh_limited(FillRule::NonZero, 1.0, 0.05, roomy)
@@ -1756,5 +1849,140 @@ mod tests {
             curves.fill_mesh(FillRule::NonZero, 1.0, MIN_TOLERANCE)
         })
         .expect("disjoint curves are accepted");
+    }
+
+    // ---- Đếm cặp giao nhau khi tô (review #75): cạnh đóng, subpath, đường cong kề ----
+
+    /// Số cặp đoạn chồng hộp bao (không giới hạn) của `path` ở scale 1.
+    fn overlapping_pairs_of(path: &Path) -> u64 {
+        path.prepare(1.0, 0.1)
+            .expect("prepared")
+            .overlapping_pairs(u64::MAX)
+            .expect("count")
+    }
+
+    /// Tô với chỉ cho phép `max_pairs` cặp.
+    fn fill_with_pair_cap(path: &Path, max_pairs: u64) -> Result<Mesh, Error> {
+        let limits = MeshLimits {
+            max_crossing_pairs: max_pairs,
+            ..MeshLimits::DEFAULT
+        };
+        path.fill_mesh_limited(FillRule::NonZero, 1.0, 0.1, limits)
+    }
+
+    fn polyline(points: &[(f32, f32)], close: bool) -> Path {
+        let mut b = PathBuilder::new();
+        b.move_to(pt(points[0].0, points[0].1));
+        for &(x, y) in &points[1..] {
+            b.line_to(pt(x, y));
+        }
+        if close {
+            b.close();
+        }
+        b.finish().expect("path")
+    }
+
+    #[test]
+    fn simple_polygons_have_no_overlapping_pairs() {
+        // Cạnh kề nhau chỉ chạm ở đầu mút chung, cạnh đối không chồng hộp bao.
+        let square = polyline(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)], true);
+        assert_eq!(overlapping_pairs_of(&square), 0);
+        let triangle = polyline(&[(0.0, 0.0), (10.0, 0.0), (5.0, 8.0)], true);
+        assert_eq!(overlapping_pairs_of(&triangle), 0);
+        // Không `close` tường minh: tô vẫn đóng ngầm, kết quả như nhau.
+        let open_square = polyline(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)], false);
+        assert_eq!(overlapping_pairs_of(&open_square), 0);
+    }
+
+    #[test]
+    fn closing_edge_crossing_another_segment_is_counted() {
+        // P3 -> P0 (cạnh đóng, tường minh hay ngầm định) cắt cạnh P1 -> P2 tại (10, 2.5).
+        for close in [true, false] {
+            let path = polyline(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (20.0, 5.0)], close);
+            assert!(overlapping_pairs_of(&path) >= 1, "close = {close}");
+            assert!(
+                matches!(fill_with_pair_cap(&path, 0), Err(Error::Budget(_))),
+                "close = {close}"
+            );
+        }
+    }
+
+    #[test]
+    fn adjacent_segments_of_different_subpaths_are_counted() {
+        // Hai subpath liền nhau trong mảng, cắt nhau thành chữ X và không chung đầu mút.
+        let mut b = PathBuilder::new();
+        b.move_to(pt(0.0, 0.0)).line_to(pt(10.0, 10.0));
+        b.move_to(pt(0.0, 10.0)).line_to(pt(10.0, 0.0));
+        let path = b.finish().expect("path");
+        assert!(overlapping_pairs_of(&path) >= 1);
+        assert!(matches!(
+            fill_with_pair_cap(&path, 0),
+            Err(Error::Budget(_))
+        ));
+    }
+
+    #[test]
+    fn adjacent_curves_overlapping_beyond_the_shared_endpoint_are_counted() {
+        // Hai Bézier kề nhau, chung đầu mút (10, 20) nhưng hộp bao chồng nhau xa hơn điểm đó.
+        let mut b = PathBuilder::new();
+        b.move_to(pt(0.0, 0.0))
+            .cubic_to(pt(30.0, 0.0), pt(30.0, 20.0), pt(10.0, 20.0))
+            .cubic_to(pt(15.0, 20.0), pt(25.0, 15.0), pt(30.0, 10.0));
+        let path = b.finish().expect("path");
+        assert!(overlapping_pairs_of(&path) >= 1);
+        assert!(matches!(
+            fill_with_pair_cap(&path, 0),
+            Err(Error::Budget(_))
+        ));
+    }
+
+    #[test]
+    fn lines_folding_back_over_each_other_are_counted_but_touching_lines_are_not() {
+        // A -> B -> A' với A' nằm trên đoạn AB: hai đoạn chồng lên nhau (cùng chung đầu mút B).
+        let fold = polyline(&[(0.0, 0.0), (10.0, 0.0), (5.0, 0.0)], false);
+        assert!(overlapping_pairs_of(&fold) >= 1);
+        // Hai đoạn chung đầu mút nhưng không chồng nhau: không tính.
+        let corner = polyline(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)], false);
+        assert_eq!(overlapping_pairs_of(&corner), 0);
+    }
+
+    /// Vòng tròn bán kính 1000 từ `count` cung Bézier bậc 3 nối tiếp (mỗi chỗ nối là một cặp kề).
+    fn arc_chain(count: usize) -> Path {
+        let step = std::f32::consts::TAU / count as f32;
+        let k = 4.0 / 3.0 * (step / 4.0).tan();
+        let at = |a: f32| pt(1000.0 + 1000.0 * a.cos(), 1000.0 + 1000.0 * a.sin());
+        let mut b = PathBuilder::new();
+        b.move_to(at(0.0));
+        for i in 0..count {
+            let (a0, a1) = (i as f32 * step, (i + 1) as f32 * step);
+            let (p0, p3) = (at(a0), at(a1));
+            let c1 = pt(p0.x - k * 1000.0 * a0.sin(), p0.y + k * 1000.0 * a0.cos());
+            let c2 = pt(p3.x + k * 1000.0 * a1.sin(), p3.y - k * 1000.0 * a1.cos());
+            b.cubic_to(c1, c2, p3);
+        }
+        b.close();
+        b.finish().expect("path")
+    }
+
+    #[test]
+    fn stress_chain_of_adjacent_curves_is_accepted_up_to_the_pair_cap() {
+        // Mỗi chỗ nối hai Bézier là một cặp được đếm (hai Bézier chung đầu mút vẫn có thể cắt nhau chỗ
+        // khác): chuỗi dưới giới hạn thì tô được, trên giới hạn thì bị từ chối (hạn chế đã biết).
+        let ok = arc_chain(20_000);
+        let pairs = overlapping_pairs_of(&ok);
+        eprintln!("stress arc chain 20000: {pairs} pairs");
+        measured("arc chain 20000 fill", || {
+            ok.fill_mesh(FillRule::NonZero, 1.0, 0.5)
+        })
+        .expect("20,000 adjacent curves are within the cap");
+        let too_many = arc_chain(70_000);
+        eprintln!(
+            "stress arc chain 70000: {} pairs",
+            overlapping_pairs_of(&too_many)
+        );
+        let result = measured("arc chain 70000 fill", || {
+            too_many.fill_mesh(FillRule::NonZero, 1.0, 0.5)
+        });
+        assert!(matches!(result, Err(Error::Budget(_))), "{result:?}");
     }
 }

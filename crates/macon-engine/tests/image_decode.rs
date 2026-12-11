@@ -2,7 +2,8 @@
 
 use macon_engine::Error;
 use macon_engine::graphics::image::{
-    DEFAULT_MAX_WORKSPACE_BYTES, DecodeLimits, DecodedImage, decode_png, decoder_workspace_bytes,
+    DEFAULT_MAX_WORKSPACE_BYTES, DecodeLimits, DecodedImage, decode_png,
+    estimated_decoder_workspace_bytes,
 };
 
 fn encode(
@@ -485,9 +486,9 @@ fn output_and_workspace_budgets_are_independent() {
     let (w, h) = (100u32, 10u32);
     let png = rgba_png(w, h);
     let output = u64::from(w) * u64::from(h) * 4;
-    let workspace = decoder_workspace_bytes(w);
+    let workspace = estimated_decoder_workspace_bytes(w);
     let exact = DecodeLimits::new(output, 1000).with_max_workspace_bytes(workspace);
-    assert_eq!(exact.peak_bytes(), output + workspace);
+    assert_eq!(exact.total_budget_bytes(), output + workspace);
     assert!(decode_png(&png, &exact).is_ok(), "exact budgets are enough");
 
     // Thiếu vùng làm việc 1 byte, đầu ra dư: từ chối, và nói rõ là vùng làm việc.
@@ -508,14 +509,14 @@ fn output_and_workspace_budgets_are_independent() {
 fn default_workspace_budget_is_documented_and_covers_the_default_dimension() {
     let limits = DecodeLimits::default();
     assert_eq!(limits.max_workspace_bytes, DEFAULT_MAX_WORKSPACE_BYTES);
-    assert!(decoder_workspace_bytes(limits.max_dimension) <= limits.max_workspace_bytes);
+    assert!(estimated_decoder_workspace_bytes(limits.max_dimension) <= limits.max_workspace_bytes);
     assert_eq!(
-        limits.peak_bytes(),
+        limits.total_budget_bytes(),
         limits.max_decoded_bytes + limits.max_workspace_bytes
     );
     // Cấu hình cực đại không tràn.
     let huge = DecodeLimits::new(u64::MAX, 1).with_max_workspace_bytes(u64::MAX);
-    assert_eq!(huge.peak_bytes(), u64::MAX);
+    assert_eq!(huge.total_budget_bytes(), u64::MAX);
 }
 
 /// Vùng làm việc theo công thức phải đủ cho bộ giải mã thật, ở mọi kiểu màu và độ sâu: tìm giới hạn
@@ -551,7 +552,7 @@ fn png_decoder_never_needs_more_than_the_granted_workspace() {
                 };
                 reader.next_frame(&mut vec![0u8; size]).is_ok()
             };
-            let granted = usize::try_from(decoder_workspace_bytes(width)).expect("fits");
+            let granted = usize::try_from(estimated_decoder_workspace_bytes(width)).expect("fits");
             assert!(
                 works(granted),
                 "{color:?} {depth:?} width {width}: granted {granted} fails"
