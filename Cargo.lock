@@ -892,6 +892,7 @@ dependencies = [
  "lyon_tessellation",
  "png",
  "pollster",
+ "swash",
  "unicode-script",
  "unicode-segmentation",
  "wgpu",

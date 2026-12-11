@@ -36,6 +36,18 @@ pub(crate) enum Raster {
     Unsupported,
 }
 
+/// Ảnh màu từ nguồn `source` có cần nhân alpha không. `match` đủ mọi biến thể (không `_ =>`): thêm biến
+/// thể mới ở swash sẽ làm biên dịch lỗi để người sửa quyết định, thay vì sai alpha âm thầm.
+fn premultiply_needed(source: swash::scale::Source) -> bool {
+    use swash::scale::Source;
+    match source {
+        // COLR v0: swash trả sẵn ĐÃ nhân alpha.
+        Source::ColorOutline(_) => false,
+        // Bitmap (CBDT, sbix) và các nguồn còn lại: alpha thẳng.
+        Source::ColorBitmap(_) | Source::Bitmap(_) | Source::Outline => true,
+    }
+}
+
 impl TextSystem {
     /// Glyph `key` thuộc định dạng màu mà swash không vẽ được (COLR v1, SVG)? Với những glyph này swash
     /// trả hình đơn sắc của glyph nền (hoặc rỗng) mà KHÔNG báo lỗi, nên phải tự đọc bảng.
@@ -86,11 +98,7 @@ impl TextSystem {
                 // sbix: `Source::ColorBitmap`) với alpha thẳng; đưa về một quy ước (đã nhân alpha) để
                 // backend vẽ dùng một công thức trộn. Quyết định theo NGUỒN thực tế của glyph, không theo
                 // việc font có bảng COLR (font đa định dạng có cả hai).
-                // `swash` không được cosmic-text re-export và không phải dependency trực tiếp (thêm cần cập
-                // nhật luật phụ thuộc), nên nhận biết nguồn bằng tên biến thể `Debug`; test
-                // `premultiply_follows_the_glyph_source...` và `every_colour_source_is_premultiplied` bắt
-                // trường hợp swash đổi tên.
-                if !format!("{source:?}").starts_with("ColorOutline") {
+                if premultiply_needed(source) {
                     for p in data.as_chunks_mut::<4>().0 {
                         let a = u16::from(p[3]);
                         for c in &mut p[..3] {
