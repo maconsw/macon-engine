@@ -10,6 +10,9 @@ fn corpus(kind: &str, chars: usize) -> String {
     let unit = match kind {
         "latin" => "The quick brown fox jumps over the lazy dog. ",
         "vietnamese" => "Tiếng Việt có dấu: Nguyễn Thị Minh Khai đang ăn phở ở Hà Nội. ",
+        "hebrew" => "שלום עולם, זהו מבחן של טקסט עברי ארוך. ",
+        "arabic" => "مرحبا بالعالم، هذا اختبار لنص عربي طويل. ",
+        "bidi" => "Hello שלום World עולם 123 مرحبا test. ",
         _ => "Hello Việt Nam 123, naïve café — ligature office ffi! ",
     };
     unit.chars().cycle().take(chars).collect()
@@ -22,9 +25,19 @@ fn ms(f: impl FnOnce()) -> f64 {
 }
 
 fn main() {
-    let font = include_bytes!("../tests/fonts/BeVietnamPro-Regular.ttf").to_vec();
-    println!("kind        chars  wrap   layout   caret1st caret100  hit100  selAll  (ms)");
-    for kind in ["latin", "vietnamese", "mixed"] {
+    let latin = include_bytes!("../tests/fonts/BeVietnamPro-Regular.ttf").to_vec();
+    let hebrew = include_bytes!("../tests/fonts/MaconTestHebrew.ttf").to_vec();
+    let arabic = include_bytes!("../tests/fonts/MaconTestArabic.ttf").to_vec();
+    println!(
+        "kind        chars  wrap   layout   caret1st caret100  hit100  selAll  hit/call(us)  (ms)"
+    );
+    for kind in ["latin", "vietnamese", "mixed", "hebrew", "arabic", "bidi"] {
+        // Mỗi loại dùng font phủ được chữ của nó; `bidi` dùng Hebrew (có Basic Latin) và Arabic dự phòng.
+        let font = match kind {
+            "hebrew" | "bidi" => hebrew.clone(),
+            "arabic" => arabic.clone(),
+            _ => latin.clone(),
+        };
         for chars in [1_000usize, 10_000, 100_000] {
             for wrap in [false, true] {
                 let mut s = TextSystem::with_font_data(font.clone()).unwrap();
@@ -74,8 +87,9 @@ fn main() {
                     layout.selection_rects(0..text.len()).ok();
                 });
                 println!(
-                    "{kind:<11}{chars:>7}  {:<5}{t_layout:>9.2}{t_first:>9.3}{t_caret:>9.3}{t_hit:>8.3}{t_sel:>8.3}",
-                    if wrap { "yes" } else { "no" }
+                    "{kind:<11}{chars:>7}  {:<5}{t_layout:>9.2}{t_first:>9.3}{t_caret:>9.3}{t_hit:>8.3}{t_sel:>8.3}{:>14.1}",
+                    if wrap { "yes" } else { "no" },
+                    t_hit * 10.0
                 );
             }
         }

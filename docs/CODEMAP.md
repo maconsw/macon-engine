@@ -50,6 +50,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `qa_p5_budget.rs` (theo import; 4 test)
   - `resource_snapshot.rs` (theo import; 2 test)
   - `text_layout.rs` (theo import; 12 test)
+  - `text_rtl_golden.rs` (theo import; 2 test)
   - `text_spans_render.rs` (theo import; 1 test)
   - `viewport_text.rs` (theo import; 4 test)
 
@@ -106,6 +107,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `text_bidi.rs` (theo import; 12 test)
   - `text_caret.rs` (theo import; 15 test)
   - `text_layout.rs` (theo import; 12 test)
+  - `text_rtl_golden.rs` (theo import; 2 test)
   - `text_scripts.rs` (theo import; 7 test)
   - `text_spans_render.rs` (theo import; 1 test)
   - `viewport_text.rs` (theo import; 4 test)
@@ -184,6 +186,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `lifecycle.rs` (theo import; 4 test)
   - `limits.rs` (theo import; 6 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
+  - `text_rtl_golden.rs` (theo import; 2 test)
   - `text_spans_render.rs` (theo import; 1 test)
   - `viewport_text.rs` (theo import; 4 test)
 
@@ -270,6 +273,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `text_cjk.rs` (theo tên; 5 test)
   - `text_layout.rs` (theo tên; 12 test)
   - `text_pin.rs` (theo tên; 1 test)
+  - `text_rtl_golden.rs` (theo tên; 2 test)
   - `text_scripts.rs` (theo tên; 7 test)
   - `text_spans_render.rs` (theo tên; 1 test)
   - `budget.rs` (theo import; 10 test)
