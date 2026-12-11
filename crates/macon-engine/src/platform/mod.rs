@@ -14,6 +14,7 @@ mod input;
 use crate::error::Error;
 use crate::geometry::{Color, Point, Size};
 use crate::gpu::Renderer;
+use crate::resource::ResourceStats;
 pub use crate::runtime::context::Context;
 pub use crate::runtime::event::{App, PlatformEvent, RedrawMode, WindowConfig};
 use crate::runtime::input::{ButtonState, Modifiers, TextDedup, key_text};
@@ -109,11 +110,16 @@ impl<A: App> Runner<A> {
 
     fn dispatch(&mut self, event_loop: &ActiveEventLoop, event: PlatformEvent) {
         let is_redraw_event = event == PlatformEvent::RedrawRequested;
+        let stats = self
+            .state
+            .as_ref()
+            .map_or_else(ResourceStats::default, |gfx| gfx.renderer.stats());
         let mut ctx = Context {
             text: &mut self.text,
             timers: &mut self.timers,
             proxy: &self.proxy,
             now: SystemClock.now(),
+            stats,
             commands: Commands::default(),
         };
         self.app.event(event, &mut ctx);
@@ -122,6 +128,9 @@ impl<A: App> Runner<A> {
         let Some(gfx) = self.state.as_mut() else {
             return;
         };
+        if let Some(budget) = commands.budget {
+            gfx.renderer.set_budget(budget);
+        }
         if let Some(icon) = commands.cursor {
             gfx.window.set_cursor(input::map_cursor(icon));
         }
@@ -131,17 +140,19 @@ impl<A: App> Runner<A> {
         }
         let physical = gfx.window.inner_size();
         let mut needs_redraw = false;
+        let mut frame_report = None;
         if render {
-            needs_redraw = gfx
-                .renderer
-                .render(
-                    commands.clear.unwrap_or(Color::BLACK),
-                    &commands.list.unwrap_or_default(),
-                    &mut self.text,
-                    gfx.window.scale_factor() as f32,
-                    (physical.width, physical.height),
-                )
-                .wants_redraw();
+            let frame = gfx.renderer.render(
+                commands.clear.unwrap_or(Color::BLACK),
+                &commands.list.unwrap_or_default(),
+                &mut self.text,
+                gfx.window.scale_factor() as f32,
+                (physical.width, physical.height),
+            );
+            needs_redraw = frame.wants_redraw();
+            if frame.should_report() {
+                frame_report = Some(frame);
+            }
         }
         let drawable = physical.width > 0 && physical.height > 0;
         self.loop_state
@@ -160,6 +171,9 @@ impl<A: App> Runner<A> {
         }
         if outcome.exit {
             event_loop.exit();
+        } else if let Some(frame) = frame_report {
+            // Báo kết quả khung SAU khi vòng lặp đã cập nhật trạng thái; `Frame` không tự vẽ (xem `settle`).
+            self.dispatch(event_loop, PlatformEvent::Frame(frame));
         }
     }
 }
@@ -365,6 +379,8 @@ mod tests {
 
     use super::*;
     use crate::display_list::DisplayList;
+    use crate::resource::ResourceBudget;
+    use crate::runtime::frame::FrameOutcome;
     use crate::runtime::loop_state::Outcome;
     use crate::runtime::scheduler::TimerId;
 
@@ -708,6 +724,7 @@ mod tests {
                 timers: &mut timers,
                 proxy: &proxy,
                 now: clock.now(),
+                stats: ResourceStats::default(),
                 commands: Commands::default(),
             };
             app.event(event, &mut ctx);
@@ -995,6 +1012,7 @@ mod tests {
                 timers: &mut self.timers,
                 proxy: &self.proxy,
                 now: self.clock.now(),
+                stats: ResourceStats::default(),
                 commands: Commands::default(),
             };
             self.app.event(event, &mut ctx);
@@ -1200,5 +1218,65 @@ mod tests {
         }
         sim.advance(Duration::from_secs(1));
         assert_eq!(*log.lock().unwrap(), expected());
+    }
+
+    /// Vẽ lại vô điều kiện mỗi lần nhận `Frame` (kiểu app sai) và đếm số `Frame` nhận được.
+    struct DrawOnFrame {
+        frames_seen: u32,
+    }
+    impl App for DrawOnFrame {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            if matches!(event, PlatformEvent::Frame(_)) {
+                self.frames_seen += 1;
+                ctx.draw(DisplayList::new());
+            }
+        }
+    }
+
+    #[test]
+    fn frame_event_alone_does_not_generate_a_frame() {
+        let Some(mut sim) = TimedSim::new(Idle) else {
+            return;
+        };
+        sim.step(resized());
+        let before = sim.frames;
+        sim.step(PlatformEvent::Frame(FrameOutcome::ResourceExhausted));
+        assert_eq!(sim.frames, before, "Frame không tự sinh khung");
+    }
+
+    #[test]
+    fn drawing_inside_frame_event_schedules_exactly_one_redraw() {
+        let Some(mut sim) = TimedSim::new(DrawOnFrame { frames_seen: 0 }) else {
+            return;
+        };
+        sim.step(resized());
+        let before = sim.frames;
+        sim.step(PlatformEvent::Frame(FrameOutcome::ResourceExhausted));
+        // Lệnh vẽ ngoài RedrawRequested chỉ hẹn một khung; sim không phát thêm `Frame` nên dừng ở đó.
+        assert_eq!(sim.frames, before + 1);
+        assert_eq!(sim.app.frames_seen, 1);
+    }
+
+    #[test]
+    fn set_budget_is_recorded_as_a_command_and_stats_are_readable() {
+        let mut text = match TextSystem::new() {
+            Ok(text) => text,
+            Err(_) => return,
+        };
+        let mut timers = Timers::default();
+        let proxy = Proxy::new(NoWaker);
+        let mut ctx = Context::new(&mut text, &mut timers, &proxy, Instant::now());
+        assert_eq!(ctx.resource_stats(), ResourceStats::default());
+        let budget = ResourceBudget {
+            max_gpu_bytes: 123,
+            max_cpu_bytes: 456,
+        };
+        ctx.set_budget(ResourceBudget::default());
+        ctx.set_budget(budget);
+        assert_eq!(
+            ctx.into_commands().budget,
+            Some(budget),
+            "lần gọi cuối thắng"
+        );
     }
 }

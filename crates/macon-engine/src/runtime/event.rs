@@ -2,6 +2,7 @@
 
 use crate::geometry::{Point, Size};
 use crate::runtime::context::Context;
+use crate::runtime::frame::FrameOutcome;
 use crate::runtime::input::{ButtonState, Key, Modifiers, PointerButton, ScrollDelta};
 use crate::runtime::scheduler::TimerId;
 
@@ -131,6 +132,11 @@ pub enum PlatformEvent {
     Woken,
     /// Một hẹn giờ đặt bằng `Context::set_timer_after/at` đã đến hạn (chạy một lần).
     Timer(TimerId),
+    /// Kết quả của khung engine vừa thử vẽ, phát SAU khi khung xong và trước sự kiện kế tiếp. Chỉ phát khi
+    /// kết quả khác `Success { presented: true }` (tránh nhiễu mỗi khung). Sự kiện này KHÔNG tự gây khung
+    /// mới: lệnh vẽ trong lúc xử lý nó chỉ hẹn một `RedrawRequested`; đừng vẽ lại vô điều kiện mỗi lần
+    /// nhận `Frame` (sẽ thành vòng lặp của chính ứng dụng).
+    Frame(FrameOutcome),
 }
 
 /// Ứng dụng nhận sự kiện nền tảng.

@@ -1,0 +1,94 @@
+//! Error scope đồng bộ quanh MỘT khung: gom lỗi hết bộ nhớ và lỗi validation của mọi lệnh GPU chạy trong
+//! closure (cấu hình lại bề mặt, lấy texture, cấp phát, vẽ), để báo đúng khung thay vì chỉ in ra stderr.
+
+/// Lỗi GPU bắt được trong một closure.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct ScopeErrors {
+    /// GPU hết bộ nhớ.
+    pub(crate) out_of_memory: bool,
+    /// Lỗi validation (thông điệp của wgpu).
+    pub(crate) validation: Option<String>,
+}
+
+/// Chạy `f` giữa hai error scope (validation, hết bộ nhớ) rồi gom lỗi. Mọi thứ `f` gọi trên `device` đều
+/// được bao; KHÔNG đưa `present` vào `f`.
+pub(crate) fn with_frame_scopes<T>(
+    device: &wgpu::Device,
+    f: impl FnOnce() -> T,
+) -> (T, ScopeErrors) {
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let value = f();
+    let out_of_memory = pollster::block_on(memory.pop()).is_some();
+    let validation = pollster::block_on(validation.pop()).map(|e| e.to_string());
+    (
+        value,
+        ScopeErrors {
+            out_of_memory,
+            validation,
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn software_device() -> Option<wgpu::Device> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                force_fallback_adapter: true,
+                ..Default::default()
+            }))
+        else {
+            assert!(
+                std::env::var_os("MACON_REQUIRE_GPU").is_none(),
+                "MACON_REQUIRE_GPU set but no software adapter"
+            );
+            return None;
+        };
+        let (device, _queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).expect("device");
+        Some(device)
+    }
+
+    fn invalid_texture(device: &wgpu::Device) {
+        // Kích thước 0 là lỗi validation của wgpu.
+        let _ = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 0,
+                height: 4,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+    }
+
+    #[test]
+    fn validation_error_inside_the_closure_is_captured() {
+        let Some(device) = software_device() else {
+            return;
+        };
+        let ((), errors) = with_frame_scopes(&device, || invalid_texture(&device));
+        assert!(errors.validation.is_some(), "{errors:?}");
+        assert!(!errors.out_of_memory);
+    }
+
+    #[test]
+    fn clean_closure_reports_no_errors_and_returns_its_value() {
+        let Some(device) = software_device() else {
+            return;
+        };
+        let (value, errors) = with_frame_scopes(&device, || 7);
+        assert_eq!(value, 7);
+        assert_eq!(errors, ScopeErrors::default());
+    }
+}

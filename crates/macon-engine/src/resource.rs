@@ -18,12 +18,14 @@ pub(crate) const BYTES_PER_QUAD: usize = FLOATS_PER_QUAD * 4;
 ///
 /// GIỚI HẠN (đọc kỹ): đây là ƯỚC TÍNH tài nguyên mà Engine tự quản lý (đích + buffer đọc về + ảnh trả
 /// về + atlas + texture viewport + instance), KHÔNG phải giới hạn tuyệt đối RAM/VRAM của cả tiến trình
-/// (driver, font, ứng dụng, hệ điều hành nằm ngoài). Ở ĐƯỜNG CỬA SỔ ngân sách chưa tính texture của
-/// surface (swapchain) và không cấu hình được; chỉ đường offscreen có `set_budget`.
+/// (driver, font, ứng dụng, hệ điều hành nằm ngoài). Ở ĐƯỜNG CỬA SỔ ngân sách tính texture của surface
+/// (swapchain) theo ƯỚC TÍNH `rộng × cao × byte/pixel × (độ trễ khung + 1)` và đặt bằng
+/// `Context::set_budget`; đường offscreen đặt bằng `OffscreenRenderer::set_budget`.
 ///
 /// LƯU Ý: ngân sách KHÔNG biết VRAM thật; GPU nhỏ hơn ngân sách vẫn có thể hết bộ nhớ trước. Bộ vẽ
-/// offscreen bắt lỗi hết bộ nhớ của wgpu (error scope) và trả `Error::Budget`; đường cửa sổ chưa
-/// có lớp bắt này (giới hạn đã biết).
+/// offscreen bắt lỗi hết bộ nhớ của wgpu (error scope) và trả `Error::Budget`; đường cửa sổ bắt bằng
+/// scope đồng bộ quanh cấp phát/vẽ và báo `FrameOutcome::ResourceExhausted` (chưa kiểm với cửa sổ present
+/// thật).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResourceBudget {
     /// Tổng byte GPU tối đa.
@@ -62,7 +64,7 @@ pub struct Diagnostics {
 }
 
 /// Số liệu tài nguyên GPU/cache đang giữ và đã cấp phát; để đo vòng đời, không phải API vẽ.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ResourceStats {
     /// Số mục trong cache glyph (kể cả glyph rỗng như khoảng trắng).
     pub glyph_cache_entries: usize,
@@ -79,6 +81,60 @@ pub struct ResourceStats {
     pub gpu_bytes_held: u64,
 }
 
+/// ƯỚC TÍNH byte của texture surface: `width × height × bytes_per_pixel × images`, với `images` =
+/// `desired_maximum_frame_latency + 1`. Driver/compositor có thể cấp khác; `None` nếu tràn `u64`.
+pub(crate) fn surface_bytes_estimate(
+    width: u32,
+    height: u32,
+    bytes_per_pixel: u32,
+    images: u32,
+) -> Option<u64> {
+    u64::from(width)
+        .checked_mul(u64::from(height))?
+        .checked_mul(u64::from(bytes_per_pixel))?
+        .checked_mul(u64::from(images))
+}
+
+/// Tình trạng thiết bị GPU của bộ vẽ cửa sổ: mất device (chỉ ghi nhận, engine không tạo lại) và số lỗi
+/// không bị scope bắt (lưới an toàn bất đồng bộ; không biết thuộc khung nào). Chia sẻ qua `Arc` với các
+/// callback của wgpu (chạy ở luồng khác).
+#[derive(Debug, Default)]
+pub(crate) struct GpuHealth {
+    lost: std::sync::Mutex<Option<String>>,
+    uncaptured: std::sync::atomic::AtomicU64,
+}
+
+impl GpuHealth {
+    /// Ghi nhận mất device; lần đầu thắng (lý do gốc).
+    pub(crate) fn record_lost(&self, message: &str) {
+        let mut lost = self
+            .lost
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        lost.get_or_insert_with(|| message.to_owned());
+    }
+
+    /// Lý do mất device nếu đã mất.
+    pub(crate) fn lost_message(&self) -> Option<String> {
+        self.lost
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Đếm một lỗi lọt ra ngoài mọi error scope và ghi ra stderr.
+    pub(crate) fn record_uncaptured(&self, message: &str) {
+        self.uncaptured
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        eprintln!("macon-engine: uncaptured GPU error: {message}");
+    }
+
+    /// Số lỗi không bị scope bắt từ khi tạo.
+    pub(crate) fn uncaptured_count(&self) -> u64 {
+        self.uncaptured.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 /// Trạng thái kế toán của MỘT bộ vẽ (không dùng chung giữa các bộ vẽ): ngân sách, phần đang giữ ngoài
 /// bộ vẽ trong khung này, chẩn đoán và bộ đếm buffer. Mọi phép cộng dùng `saturating_*`.
 #[derive(Debug, Default)]
@@ -89,6 +145,8 @@ pub(crate) struct Accounting {
     pub(crate) reserved_cpu: u64,
     /// Byte instance (bản sao CPU) mà các lớp NGOÀI đang giữ trong khi một viewport lồng dựng lớp trong.
     pub(crate) pending_instance: u64,
+    /// ƯỚC TÍNH byte texture của surface (swapchain) ở đường cửa sổ; 0 ở offscreen (đích đã tính riêng).
+    pub(crate) surface_bytes: u64,
     pub(crate) diagnostics: Diagnostics,
     /// Số buffer instance đã tạo từ đầu (mỗi khung/lớp tạo mới; đo chi phí cấp phát).
     pub(crate) buffers_created: std::sync::atomic::AtomicU64,
@@ -130,6 +188,12 @@ impl Accounting {
             .saturating_add(live);
         let cpu_total = self.reserved_cpu.saturating_add(live);
         gpu_total <= self.budget.max_gpu_bytes && cpu_total <= self.budget.max_cpu_bytes
+    }
+
+    /// Phần giữ cố định (`gpu_held`: atlas + viewport + ƯỚC TÍNH surface) cộng phần giữ ngoài bộ vẽ đã vượt
+    /// hạn GPU chưa. Khác `headroom`: kể cả khi khung rỗng (không có gì để bỏ) vẫn báo vượt.
+    pub(crate) fn gpu_over_budget(&self, gpu_held: u64) -> bool {
+        self.reserved_gpu.saturating_add(gpu_held) > self.budget.max_gpu_bytes
     }
 
     /// Quên phần giữ ngoài bộ vẽ sau mỗi lần `render`.
@@ -192,5 +256,60 @@ mod tests {
         assert_eq!((a.reserved_gpu, a.reserved_cpu), (0, 0));
         assert_eq!(a.budget.max_gpu_bytes, 10);
         assert_eq!(a.diagnostics.over_budget, 3);
+    }
+
+    #[test]
+    fn surface_estimate_is_width_height_bpp_times_images() {
+        assert_eq!(
+            surface_bytes_estimate(1280, 720, 4, 3),
+            Some(1280 * 720 * 4 * 3)
+        );
+        assert_eq!(surface_bytes_estimate(0, 720, 4, 3), Some(0));
+        assert_eq!(surface_bytes_estimate(1, 1, 4, 1), Some(4));
+        assert_eq!(
+            surface_bytes_estimate(8192, 8192, 4, 3),
+            Some(8192 * 8192 * 4 * 3)
+        );
+    }
+
+    #[test]
+    fn surface_estimate_overflow_is_none() {
+        assert_eq!(
+            surface_bytes_estimate(u32::MAX, u32::MAX, u32::MAX, u32::MAX),
+            None
+        );
+    }
+
+    #[test]
+    fn surface_bytes_shrink_the_headroom() {
+        let mut a = accounting(1000, 1000);
+        a.surface_bytes = 400;
+        // Cùng truy vấn với `gpu_held` đã gồm surface do Gpu cộng vào; ở đây kiểm Accounting giữ giá trị.
+        assert_eq!(a.surface_bytes, 400);
+        assert_eq!(a.headroom(400, 0), 600);
+    }
+
+    #[test]
+    fn health_records_loss_once_and_counts_uncaptured() {
+        let h = GpuHealth::default();
+        assert_eq!(h.lost_message(), None);
+        h.record_lost("driver reset");
+        h.record_lost("second");
+        assert_eq!(h.lost_message().as_deref(), Some("driver reset"));
+        h.record_uncaptured("oom");
+        h.record_uncaptured("oom");
+        assert_eq!(h.uncaptured_count(), 2);
+    }
+
+    /// P1-c: giữ cố định (atlas + viewport + ƯỚC TÍNH surface) đã vượt hạn GPU thì báo vượt, kể cả khi khung rỗng.
+    #[test]
+    fn held_bytes_over_the_gpu_budget_are_detected() {
+        let mut a = accounting(1000, 1000);
+        assert!(!a.gpu_over_budget(1000));
+        assert!(a.gpu_over_budget(1001));
+        a.reserved_gpu = 10;
+        assert!(a.gpu_over_budget(991));
+        assert!(!a.gpu_over_budget(990));
+        assert!(a.gpu_over_budget(u64::MAX), "không tràn số");
     }
 }

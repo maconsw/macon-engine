@@ -3,39 +3,7 @@
 
 use super::recovery::recovery_after;
 use crate::error::Error;
-
-/// Vì sao khung cần được vẽ lại.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub(crate) enum RetryReason {
-    /// Atlas glyph vừa đầy và bị xoá: vẽ lại để nạp lại glyph còn thiếu.
-    AtlasReset,
-    /// Bề mặt mất hoặc lỗi thời và đã được cấu hình lại.
-    SurfaceReconfigured,
-    /// Hết thời gian chờ khung từ bề mặt.
-    SurfaceTimeout,
-}
-
-/// Kết quả một khung.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub(crate) enum FrameOutcome {
-    /// Khung xong. `presented = false` khi cửa sổ bị che hoặc có kích thước 0 (không phải lỗi).
-    Success { presented: bool },
-    /// Cần vẽ lại (có giới hạn thử lại: `MAX_FRAME_RETRIES`, atlas một lần).
-    NeedsRetry(RetryReason),
-    /// Bỏ phần vượt ngân sách hoặc atlas không đủ chỗ; chi tiết lấy từ `Diagnostics`.
-    ResourceExhausted,
-    /// Lỗi validation hoặc bề mặt hỏng liên tục tới hết giới hạn thử lại.
-    GpuError,
-}
-
-impl FrameOutcome {
-    /// Cần yêu cầu vẽ lại khung nữa.
-    pub(crate) fn wants_redraw(self) -> bool {
-        matches!(self, Self::NeedsRetry(_))
-    }
-}
+use crate::runtime::frame::{FrameOutcome, RetryReason};
 
 /// Kết quả khi không lấy được texture của bề mặt; `failures_before` là số lần thất bại liên tiếp trước
 /// lần này. Hết giới hạn thử lại thì `GpuError` (bề mặt hỏng liên tục). Bị che là không lỗi.
@@ -52,7 +20,21 @@ pub(crate) fn surface_failure_outcome(
             FrameOutcome::NeedsRetry(RetryReason::SurfaceReconfigured)
         }
         T::Timeout if redraw => FrameOutcome::NeedsRetry(RetryReason::SurfaceTimeout),
-        _ => FrameOutcome::GpuError,
+        _ => FrameOutcome::GpuError(Error::Surface(format!(
+            "surface unusable after {failures_before} failed frames: {}",
+            surface_failure_name(result)
+        ))),
+    }
+}
+
+fn surface_failure_name(result: &wgpu::CurrentSurfaceTexture) -> &'static str {
+    use wgpu::CurrentSurfaceTexture as T;
+    match result {
+        T::Lost => "lost",
+        T::Outdated => "outdated",
+        T::Timeout => "timeout",
+        T::Validation => "validation error",
+        _ => "unavailable",
     }
 }
 
@@ -72,6 +54,40 @@ pub(crate) fn drawn_outcome(
     }
 }
 
+/// Mọi thứ cần để quyết định kết quả một khung cửa sổ đã vẽ.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct DrawReport<'a> {
+    /// Lý do mất device (nếu đã mất).
+    pub(crate) lost: Option<&'a str>,
+    /// Scope bắt được GPU hết bộ nhớ trong khung.
+    pub(crate) out_of_memory: bool,
+    /// Scope (hoặc lưới uncaptured) bắt được lỗi validation trong khung.
+    pub(crate) validation: Option<&'a str>,
+    /// Phần giữ cố định đã vượt hạn GPU (kể cả khung rỗng).
+    pub(crate) held_over_budget: bool,
+    /// Atlas vừa đầy và còn được vẽ lại.
+    pub(crate) retry: bool,
+    /// Atlas vẫn thiếu chỗ sau khung này.
+    pub(crate) overflowed: bool,
+    /// Số mục bị bỏ riêng vì ngân sách trong khung.
+    pub(crate) over_budget_dropped: u64,
+}
+
+/// Kết quả khung cửa sổ sau khi vẽ, tính cả sức khoẻ thiết bị. Thứ tự ưu tiên: mất device > lỗi validation >
+/// hết bộ nhớ GPU > vượt ngân sách giữ cố định > như `drawn_outcome`. Mất device, validation, hết bộ nhớ và
+/// vượt ngân sách không bao giờ thử lại.
+pub(crate) fn frame_after_draw(report: DrawReport<'_>) -> FrameOutcome {
+    if let Some(reason) = report.lost {
+        FrameOutcome::GpuError(Error::Device(format!("GPU device lost: {reason}")))
+    } else if let Some(message) = report.validation {
+        FrameOutcome::GpuError(Error::Device(format!("GPU validation error: {message}")))
+    } else if report.out_of_memory || report.held_over_budget {
+        FrameOutcome::ResourceExhausted
+    } else {
+        drawn_outcome(report.retry, report.overflowed, report.over_budget_dropped)
+    }
+}
+
 /// Đổi kết quả khung offscreen (sau lần vẽ lại duy nhất) thành `Result`, giữ nguyên lỗi như trước:
 /// bỏ phần vượt ngân sách là `Error::Budget`; atlas không đủ chỗ hoặc lỗi GPU là `Error::Device`.
 pub(crate) fn offscreen_result(
@@ -87,7 +103,7 @@ pub(crate) fn offscreen_result(
             Err(Error::Device("glyph atlas too small for this scene".into()))
         }
         FrameOutcome::NeedsRetry(_) => Err(Error::Device("frame still needs a retry".into())),
-        FrameOutcome::GpuError => Err(Error::Device("GPU error while drawing the frame".into())),
+        FrameOutcome::GpuError(e) => Err(e),
     }
 }
 
@@ -113,14 +129,14 @@ mod tests {
             surface_failure_outcome(&T::Timeout, MAX_FRAME_RETRIES - 1),
             FrameOutcome::NeedsRetry(RetryReason::SurfaceTimeout)
         );
-        assert_eq!(
+        assert!(matches!(
             surface_failure_outcome(&T::Timeout, MAX_FRAME_RETRIES),
-            FrameOutcome::GpuError
-        );
-        assert_eq!(
+            FrameOutcome::GpuError(_)
+        ));
+        assert!(matches!(
             surface_failure_outcome(&T::Lost, MAX_FRAME_RETRIES),
-            FrameOutcome::GpuError
-        );
+            FrameOutcome::GpuError(_)
+        ));
     }
 
     #[test]
@@ -129,10 +145,10 @@ mod tests {
             surface_failure_outcome(&T::Occluded, 0),
             FrameOutcome::Success { presented: false }
         );
-        assert_eq!(
+        assert!(matches!(
             surface_failure_outcome(&T::Validation, 0),
-            FrameOutcome::GpuError
-        );
+            FrameOutcome::GpuError(_)
+        ));
     }
 
     #[test]
@@ -159,7 +175,7 @@ mod tests {
     fn only_retry_wants_redraw() {
         assert!(FrameOutcome::NeedsRetry(RetryReason::AtlasReset).wants_redraw());
         assert!(!FrameOutcome::ResourceExhausted.wants_redraw());
-        assert!(!FrameOutcome::GpuError.wants_redraw());
+        assert!(!FrameOutcome::GpuError(Error::Device("x".into())).wants_redraw());
         assert!(!FrameOutcome::Success { presented: false }.wants_redraw());
     }
 
@@ -174,5 +190,104 @@ mod tests {
             offscreen_result(FrameOutcome::ResourceExhausted, 0),
             Err(Error::Device(_))
         ));
+    }
+
+    #[test]
+    fn only_non_presented_or_failed_frames_are_reported() {
+        assert!(!FrameOutcome::Success { presented: true }.should_report());
+        assert!(FrameOutcome::Success { presented: false }.should_report());
+        assert!(FrameOutcome::NeedsRetry(RetryReason::SurfaceTimeout).should_report());
+        assert!(FrameOutcome::ResourceExhausted.should_report());
+        assert!(FrameOutcome::GpuError(Error::Device("lost".into())).should_report());
+    }
+
+    #[test]
+    fn offscreen_passes_gpu_error_through() {
+        let e = Error::Device("device lost".into());
+        assert_eq!(
+            offscreen_result(FrameOutcome::GpuError(e.clone()), 0),
+            Err(e)
+        );
+    }
+
+    fn clean<'a>() -> DrawReport<'a> {
+        DrawReport::default()
+    }
+
+    #[test]
+    fn device_lost_beats_everything_and_never_retries() {
+        let out = frame_after_draw(DrawReport {
+            lost: Some("gone"),
+            out_of_memory: true,
+            validation: Some("bad"),
+            held_over_budget: true,
+            retry: true,
+            overflowed: true,
+            over_budget_dropped: 9,
+        });
+        assert!(matches!(out, FrameOutcome::GpuError(Error::Device(ref m)) if m.contains("gone")));
+        assert!(!out.wants_redraw());
+    }
+
+    /// P1-a: lỗi validation chỉ in stderr trước đây vẫn cho `Success`; giờ là `GpuError`.
+    #[test]
+    fn validation_error_is_a_gpu_error_not_success() {
+        let out = frame_after_draw(DrawReport {
+            validation: Some("texture too big"),
+            ..clean()
+        });
+        assert!(
+            matches!(out, FrameOutcome::GpuError(Error::Device(ref m)) if m.contains("validation") && m.contains("texture too big")),
+            "{out:?}"
+        );
+        assert!(!out.wants_redraw());
+    }
+
+    #[test]
+    fn validation_beats_out_of_memory() {
+        let out = frame_after_draw(DrawReport {
+            validation: Some("x"),
+            out_of_memory: true,
+            ..clean()
+        });
+        assert!(matches!(out, FrameOutcome::GpuError(_)));
+    }
+
+    #[test]
+    fn out_of_memory_is_resource_exhausted_not_a_retry() {
+        let out = frame_after_draw(DrawReport {
+            out_of_memory: true,
+            retry: true,
+            ..clean()
+        });
+        assert_eq!(out, FrameOutcome::ResourceExhausted);
+        assert!(!out.wants_redraw());
+    }
+
+    /// P1-c: ngân sách GPU đã vượt dù khung rỗng (không bỏ gì) vẫn phải báo, không `Success`.
+    #[test]
+    fn empty_frame_over_the_gpu_budget_is_resource_exhausted() {
+        let out = frame_after_draw(DrawReport {
+            held_over_budget: true,
+            over_budget_dropped: 0,
+            ..clean()
+        });
+        assert_eq!(out, FrameOutcome::ResourceExhausted);
+    }
+
+    #[test]
+    fn no_errors_falls_back_to_drawn_outcome() {
+        assert_eq!(
+            frame_after_draw(clean()),
+            FrameOutcome::Success { presented: true }
+        );
+        assert_eq!(
+            frame_after_draw(DrawReport {
+                retry: true,
+                overflowed: true,
+                ..clean()
+            }),
+            FrameOutcome::NeedsRetry(RetryReason::AtlasReset)
+        );
     }
 }

@@ -7,6 +7,7 @@ pub mod display_list;
 pub mod error;
 pub mod geometry;
 mod gpu;
+pub use runtime::frame::{FrameOutcome, RetryReason};
 pub mod graphics;
 pub mod headless;
 pub mod offscreen;

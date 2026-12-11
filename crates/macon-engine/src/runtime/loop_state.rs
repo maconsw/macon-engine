@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use crate::display_list::DisplayList;
 use crate::geometry::{Color, Rect};
+use crate::resource::ResourceBudget;
 use crate::runtime::event::{PlatformEvent, RedrawMode};
 use crate::runtime::input::CursorIcon;
 use crate::runtime::scheduler::Timers;
@@ -75,6 +76,7 @@ pub(crate) struct Commands {
     pub(crate) cursor: Option<CursorIcon>,
     pub(crate) mode: Option<RedrawMode>,
     pub(crate) ime_area: Option<Rect>,
+    pub(crate) budget: Option<ResourceBudget>,
 }
 
 /// Quyết định có vẽ khung theo lệnh của ứng dụng không, và chuẩn hoá lệnh. Trả về `true` nếu phải
