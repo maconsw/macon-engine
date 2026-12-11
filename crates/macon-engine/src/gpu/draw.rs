@@ -1,15 +1,41 @@
 //! Vẽ một lớp: dựng instance từ display list (hình, chữ, viewport lồng nhau), gộp lượt vẽ, ghi buffer
 //! và submit. Dùng chung cho bề mặt cửa sổ và vẽ offscreen.
 
-use crate::display_list::{DisplayList, Primitive};
+use crate::display_list::{ClipShape, DisplayList, Primitive};
 use crate::geometry::Color;
 use crate::resource::BYTES_PER_QUAD;
 use crate::text::TextSystem;
 
 use super::batch::{BatchKind, BatchPlan, InstanceBuffers};
+use super::clip::PixelRect;
 use super::context::Gpu;
 use super::instance::{clear_value, rect_instance, write_floats};
 use super::target::viewport_placement;
+
+/// Dữ liệu instance và kế hoạch vẽ của một lớp đang được dựng.
+struct LayerBuild<'a> {
+    rect_bytes: Vec<u8>,
+    glyph_bytes: Vec<u8>,
+    /// Instance glyph màu (atlas RGBA, pipeline riêng).
+    color_bytes: Vec<u8>,
+    blit_bytes: Vec<u8>,
+    viewport_slots: Vec<usize>,
+    plan: BatchPlan,
+    text_system: Option<&'a mut TextSystem>,
+    scale: f32,
+    physical: (u32, u32),
+    allow_viewports: bool,
+}
+
+impl LayerBuild<'_> {
+    /// Byte instance đã dựng trong lớp này.
+    fn used(&self) -> u64 {
+        (self.rect_bytes.len()
+            + self.glyph_bytes.len()
+            + self.color_bytes.len()
+            + self.blit_bytes.len()) as u64
+    }
+}
 
 impl Gpu {
     /// Xoá `target` bằng `color` rồi vẽ `list` (dp, nhân `scale` ra pixel vật lý `physical`) và
@@ -38,135 +64,33 @@ impl Gpu {
         target: &wgpu::TextureView,
         color: Color,
         list: &DisplayList,
-        mut text_system: Option<&mut TextSystem>,
+        text_system: Option<&mut TextSystem>,
         scale: f32,
         physical: (u32, u32),
         allow_viewports: bool,
     ) {
-        let mut rect_bytes = Vec::new();
-        let mut glyph_bytes = Vec::new();
-        let mut color_bytes = Vec::new();
-        let mut blit_bytes = Vec::new();
-        let mut viewport_slots = Vec::new();
-        let mut plan = BatchPlan::default();
-        let used = |rect: &Vec<u8>, glyph: &Vec<u8>, color: &Vec<u8>, blit: &Vec<u8>| {
-            (rect.len() + glyph.len() + color.len() + blit.len()) as u64
+        let mut build = LayerBuild {
+            rect_bytes: Vec::new(),
+            glyph_bytes: Vec::new(),
+            color_bytes: Vec::new(),
+            blit_bytes: Vec::new(),
+            viewport_slots: Vec::new(),
+            plan: BatchPlan::default(),
+            text_system,
+            scale,
+            physical,
+            allow_viewports,
         };
-        for primitive in list.iter() {
-            match primitive {
-                Primitive::Rect(rect) => {
-                    let here = used(&rect_bytes, &glyph_bytes, &color_bytes, &blit_bytes);
-                    if self.headroom(here) < BYTES_PER_QUAD as u64 {
-                        self.acct.diagnostics.rects_dropped += 1;
-                        self.acct.diagnostics.over_budget += 1;
-                        continue;
-                    }
-                    write_floats(&rect_instance(rect, scale, physical), &mut rect_bytes);
-                    plan.push(BatchKind::Rect, 1);
-                }
-                Primitive::Text(text) => {
-                    // Gọi `draw` với `None` chỉ hợp lệ khi list không có chữ (người gọi đã kiểm).
-                    if let Some(system) = text_system.as_deref_mut() {
-                        let here = used(&rect_bytes, &glyph_bytes, &color_bytes, &blit_bytes);
-                        let room = self.headroom(here);
-                        // Atlas màu mới chỉ được tạo khi còn ngân sách (cùng phép kiểm với texture viewport).
-                        let color_fits = self.text.has_color_atlas()
-                            || self.acct.viewport_fits(
-                                self.gpu_bytes_held(),
-                                here,
-                                super::text_render::COLOR_ATLAS_BYTES,
-                            );
-                        let queued = self.text.queue_text(
-                            &self.core.device,
-                            &self.core.queue,
-                            system,
-                            text,
-                            scale,
-                            physical,
-                            &mut glyph_bytes,
-                            &mut color_bytes,
-                            room,
-                            color_fits,
-                        );
-                        self.acct.diagnostics.over_budget += queued.over_budget;
-                        plan.push(BatchKind::Glyph, queued.glyphs);
-                        plan.push(BatchKind::ColorGlyph, queued.color_glyphs);
-                    }
-                }
-                Primitive::Viewport(viewport) => {
-                    if !allow_viewports {
-                        continue;
-                    }
-                    let Some((dst, size)) = viewport_placement(
-                        &viewport.rect,
-                        scale,
-                        self.core.device.limits().max_texture_dimension_2d,
-                    ) else {
-                        self.acct.diagnostics.viewports_skipped += 1;
-                        continue;
-                    };
-                    let new_bytes = u64::from(size.0) * u64::from(size.1) * 4;
-                    // Texture mới cùng tồn tại với atlas, texture khác, và instance đã dựng (của lớp
-                    // này và các lớp ngoài): kiểm tổng, không kiểm riêng từng giai đoạn.
-                    // Cả instance blit của chính viewport này (64 B, ghi sau khi vẽ xong viewport con)
-                    // được dành chỗ TRƯỚC khi vẽ con, ở cả ngân sách GPU lẫn CPU.
-                    let blit = BYTES_PER_QUAD as u64;
-                    let fits = |gpu: &Self, here: u64| {
-                        gpu.acct
-                            .viewport_fits(gpu.gpu_bytes_held(), here, new_bytes)
-                    };
-                    let here = used(&rect_bytes, &glyph_bytes, &color_bytes, &blit_bytes);
-                    if !fits(self, here) {
-                        // Texture rảnh của khung trước có thể đang chiếm chỗ: trả lại rồi thử lại.
-                        self.release_idle_viewports();
-                    }
-                    if !fits(self, here) {
-                        self.acct.diagnostics.viewports_skipped += 1;
-                        self.acct.diagnostics.over_budget += 1;
-                        continue;
-                    }
-                    let slot = self.viewports.acquire(&self.core.device, size);
-                    let view = self.viewports.view(slot);
-                    // Trong lúc vẽ lớp con, lớp này giữ instance đã dựng VÀ chỗ đã dành cho blit.
-                    let reserved_here =
-                        used(&rect_bytes, &glyph_bytes, &color_bytes, &blit_bytes) + blit;
-                    self.acct.pending_instance += reserved_here;
-                    self.draw_layer(
-                        &view,
-                        viewport.background,
-                        &viewport.content,
-                        text_system.as_deref_mut(),
-                        scale,
-                        size,
-                        false,
-                    );
-                    self.acct.pending_instance -= reserved_here;
-                    write_floats(
-                        &[
-                            dst.0 as f32,
-                            dst.1 as f32,
-                            size.0 as f32,
-                            size.1 as f32,
-                            0.0,
-                            0.0,
-                            1.0,
-                            1.0,
-                            1.0,
-                            1.0,
-                            1.0,
-                            1.0,
-                            physical.0 as f32,
-                            physical.1 as f32,
-                            0.0,
-                            0.0,
-                        ],
-                        &mut blit_bytes,
-                    );
-                    viewport_slots.push(slot);
-                    plan.push(BatchKind::Viewport, 1);
-                }
-            }
-        }
+        self.add_list(&mut build, list, PixelRect::full(physical));
+        let LayerBuild {
+            rect_bytes,
+            glyph_bytes,
+            color_bytes,
+            blit_bytes,
+            viewport_slots,
+            plan,
+            ..
+        } = build;
         let rect_buffer = self.instance_buffers("rect instances", &rect_bytes);
         let glyph_buffer = self.instance_buffers("glyph instances", &glyph_bytes);
         let color_buffer = self.instance_buffers("color glyph instances", &color_bytes);
@@ -194,6 +118,8 @@ impl Gpu {
             let mut next_viewport = 0;
             for batch in &plan.batches {
                 let range = batch.first..batch.first + batch.count;
+                let (x, y, width, height) = batch.scissor.scissor();
+                pass.set_scissor_rect(x, y, width, height);
                 match (batch.kind, &rect_buffer, &glyph_buffer) {
                     (BatchKind::ColorGlyph, _, _) => {
                         if let (Some(buffers), Some(bind_group)) =
@@ -232,6 +158,134 @@ impl Gpu {
         self.core.queue.submit([encoder.finish()]);
         if let Some(timer) = &mut self.timer {
             timer.collect(&self.core.device);
+        }
+    }
+
+    /// Thêm các lệnh của `list` vào `build`, mỗi lệnh bị cắt bởi `clip` (giao của mọi clip cha, đã
+    /// nằm trong đích). Nhóm clip đệ quy với vùng giao nhỏ hơn.
+    fn add_list(&mut self, build: &mut LayerBuild<'_>, list: &DisplayList, clip: PixelRect) {
+        for primitive in list.iter() {
+            match primitive {
+                Primitive::Rect(rect) => {
+                    let here = build.used();
+                    if self.headroom(here) < BYTES_PER_QUAD as u64 {
+                        self.acct.diagnostics.rects_dropped += 1;
+                        self.acct.diagnostics.over_budget += 1;
+                        continue;
+                    }
+                    write_floats(
+                        &rect_instance(rect, build.scale, build.physical),
+                        &mut build.rect_bytes,
+                    );
+                    build.plan.push(BatchKind::Rect, 1, clip);
+                }
+                Primitive::Text(text) => {
+                    // Gọi `draw` với `None` chỉ hợp lệ khi list không có chữ (người gọi đã kiểm).
+                    let here = build.used();
+                    if let Some(system) = build.text_system.as_deref_mut() {
+                        let room = self.headroom(here);
+                        // Atlas màu mới chỉ được tạo khi còn ngân sách (cùng phép kiểm với texture viewport).
+                        let color_fits = self.color_atlas_fits(here);
+                        let queued = self.text.queue_text(
+                            &self.core.device,
+                            &self.core.queue,
+                            system,
+                            text,
+                            build.scale,
+                            build.physical,
+                            &mut build.glyph_bytes,
+                            &mut build.color_bytes,
+                            room,
+                            color_fits,
+                        );
+                        self.acct.diagnostics.over_budget += queued.over_budget;
+                        build.plan.push(BatchKind::Glyph, queued.glyphs, clip);
+                        build
+                            .plan
+                            .push(BatchKind::ColorGlyph, queued.color_glyphs, clip);
+                    }
+                }
+                Primitive::Viewport(viewport) => {
+                    if !build.allow_viewports {
+                        continue;
+                    }
+                    let Some((dst, size)) = viewport_placement(
+                        &viewport.rect,
+                        build.scale,
+                        self.core.device.limits().max_texture_dimension_2d,
+                    ) else {
+                        self.acct.diagnostics.viewports_skipped += 1;
+                        continue;
+                    };
+                    let new_bytes = u64::from(size.0) * u64::from(size.1) * 4;
+                    // Texture mới cùng tồn tại với atlas, texture khác, và instance đã dựng (của lớp
+                    // này và các lớp ngoài): kiểm tổng, không kiểm riêng từng giai đoạn.
+                    // Cả instance blit của chính viewport này (64 B, ghi sau khi vẽ xong viewport con)
+                    // được dành chỗ TRƯỚC khi vẽ con, ở cả ngân sách GPU lẫn CPU.
+                    let blit = BYTES_PER_QUAD as u64;
+                    let fits = |gpu: &Self, here: u64| {
+                        gpu.acct
+                            .viewport_fits(gpu.gpu_bytes_held(), here, new_bytes)
+                    };
+                    let here = build.used();
+                    if !fits(self, here) {
+                        // Texture rảnh của khung trước có thể đang chiếm chỗ: trả lại rồi thử lại.
+                        self.release_idle_viewports();
+                    }
+                    if !fits(self, here) {
+                        self.acct.diagnostics.viewports_skipped += 1;
+                        self.acct.diagnostics.over_budget += 1;
+                        continue;
+                    }
+                    let slot = self.viewports.acquire(&self.core.device, size);
+                    let view = self.viewports.view(slot);
+                    // Trong lúc vẽ lớp con, lớp này giữ instance đã dựng VÀ chỗ đã dành cho blit.
+                    let reserved_here = build.used() + blit;
+                    self.acct.pending_instance += reserved_here;
+                    self.draw_layer(
+                        &view,
+                        viewport.background,
+                        &viewport.content,
+                        build.text_system.as_deref_mut(),
+                        build.scale,
+                        size,
+                        false,
+                    );
+                    self.acct.pending_instance -= reserved_here;
+                    write_floats(
+                        &[
+                            dst.0 as f32,
+                            dst.1 as f32,
+                            size.0 as f32,
+                            size.1 as f32,
+                            0.0,
+                            0.0,
+                            1.0,
+                            1.0,
+                            1.0,
+                            1.0,
+                            1.0,
+                            1.0,
+                            build.physical.0 as f32,
+                            build.physical.1 as f32,
+                            0.0,
+                            0.0,
+                        ],
+                        &mut build.blit_bytes,
+                    );
+                    build.viewport_slots.push(slot);
+                    build.plan.push(BatchKind::Viewport, 1, clip);
+                }
+                Primitive::Clip(group) => match group.shape() {
+                    ClipShape::Rect(rect) => {
+                        // Giao rỗng: cả nhóm không nhìn thấy, bỏ luôn (không dựng chữ/viewport).
+                        if let Some(inner) = clip.intersect(PixelRect::from_clip(rect, build.scale))
+                        {
+                            self.add_list(build, group.content(), inner);
+                        }
+                    }
+                },
+            }
         }
     }
 

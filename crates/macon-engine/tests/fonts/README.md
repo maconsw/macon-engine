@@ -19,12 +19,16 @@ Test fonts are never packaged (`exclude = ["tests/"]`, `tests/packaging.rs`).
 | `MaconTestHebrew.ttf` | Noto Sans Hebrew 3.001 (The Noto Project Authors, https://github.com/notofonts/hebrew) | 3.001 | SIL OFL 1.1 (`OFL-NotoSansHebrew.txt`) | **Yes (Modified Version)**: instanced at wght 400 / wdth 100, subset to Basic Latin + Hebrew block, family renamed |
 | `MaconTestDevanagari.ttf` | Noto Sans Devanagari 2.007 (The Noto Project Authors, https://github.com/notofonts/devanagari) | 2.007 | SIL OFL 1.1 (`OFL-NotoSansDevanagari.txt`) | **Yes (Modified Version)**: instanced at wght 400 / wdth 100, subset to Basic Latin + Devanagari block + ZWNJ/ZWJ, family renamed |
 | `MaconTestThai.ttf` | Noto Sans Thai 2.002 (The Noto Project Authors, https://github.com/notofonts/thai) | 2.002 | SIL OFL 1.1 (`OFL-NotoSansThai.txt`) | **Yes (Modified Version)**: instanced at wght 400 / wdth 100, subset to Basic Latin + Thai block, family renamed |
+| `MaconTestCjk.ttf` | Noto Sans SC 2.004 (Adobe / The Noto Project Authors, https://github.com/notofonts/noto-cjk; from google/fonts `ofl/notosanssc`) | 2.004 | SIL OFL 1.1 (`OFL-NotoSansSC.txt`) | **Yes (Modified Version)**: variable font instanced at wght 400, subset to Basic Latin + ~150 Han characters, kana and CJK punctuation (no Hangul), family renamed to `MaconTestCjk`; `name` IDs 7, 16, 17, 21, 22, 25 dropped |
 | `MaconTestEmoji.ttf` | Noto Color Emoji 2.057 (Google, https://github.com/googlefonts/noto-emoji) | 2.057 | SIL OFL 1.1 (`OFL-NotoColorEmoji.txt`) | **Yes (Modified Version)**: CBDT/CBLC bitmap font subset to 18 code points (😀 😂 😍 👍 👋 🔥 ⭐ ☺ ❤ people/ZWJ parts, regional indicators V and N, a few modifiers), family renamed `MaconTestEmoji`; 95 KB |
 | `MaconTestColrV0.ttf`, `MaconTestColrV1.ttf`, `MaconTestSbix.ttf`, `MaconTestSvg.ttf` | Synthetic, authored for this repo by `synth_color_fonts.py` (fontTools); no upstream font data | n/a | MIT OR Apache-2.0 (the repo licence) | n/a. Each maps U+E000 to a 900x900 em box drawn as COLR v0 (red + blue layers) / COLR v1 (PaintGlyph + PaintSolid) / an sbix 64x64 red PNG strike / an `SVG ` document; ~1 KB each |
 
 The Noto fonts' copyright lines declare no Reserved Font Name (their `name` table trademark entry,
-"Noto is a trademark of Google", is kept). Subsetting script: `docs/research/e6b-fonts/subset.py` on
-branch `spike-e6` (fontTools 4.65). Sizes: Arabic 120 KB, Hebrew 27 KB, Devanagari 169 KB, Thai 29 KB.
+"Noto is a trademark of Google", is kept), EXCEPT Noto Sans SC: its copyright line (`name` ID 0, kept
+unchanged) declares the Reserved Font Name 'Source' (Adobe). The derived font therefore does not use
+that name anywhere (renamed `MaconTestCjk`; the 'Source is a trademark of Adobe' entry, ID 7, is
+dropped because nothing in the file uses the name). Subsetting script: `docs/research/e6b-fonts/subset.py` on
+branch `spike-e6` (fontTools 4.65). Sizes: Arabic 120 KB, Hebrew 27 KB, Devanagari 169 KB, Thai 29 KB, CJK 112 KB.
 
 `OFL.txt` is the license text of Be Vietnam Pro; its copyright line declares no Reserved Font Name,
 so renaming the derived fonts is allowed. The derived fonts keep the original copyright (`name` ID

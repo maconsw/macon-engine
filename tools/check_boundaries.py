@@ -2,13 +2,15 @@
 """Kiểm tra ranh giới kiến trúc của macon-engine (docs/architecture/DEPENDENCY_RULES.md, ADR 0009).
 
 Bản dành cho repo `macon-engine`; repo `macon-ui` có bản riêng (cùng cách chạy).
-Bốn kiểm tra:
+Năm kiểm tra:
   1. Engine không phụ thuộc crate Macon nào (đặc biệt `macon-ui`, `macon-inspector`): phụ thuộc một chiều UI -> Engine.
   2. API riêng của OS (kể cả raw window handle và phần mở rộng theo nền tảng của winit) chỉ được dùng trong
      module `platform`; các module khác (render, geometry, input, ...) không dùng trực tiếp.
   3. Không có vòng phụ thuộc giữa các module cấp cao của `crates/macon-engine/src` (đồ thị `crate::x`). Vòng đã biết
      nằm trong `CYCLE_ALLOW`, mỗi mục có lý do và hạn; quá hạn hoặc vòng lớn thêm đều là lỗi.
   4. Kiểu `wgpu`/`winit` không lộ trong chữ ký `pub` của API công khai (kiểm bằng văn bản, xem giới hạn ở `check_public_api`).
+  5. Khoá hướng phụ thuộc của lớp runtime (`LAYER_RULES`): `runtime/` và `headless` không import `platform`, `render`/GPU,
+     `winit`, `wgpu`; `platform` và `gpu` phụ thuộc runtime, không ngược lại (xem `check_layers`).
 
 Giới hạn của kiểm tra 3 và 4 (kiểm tra văn bản, không phải parser Rust): bỏ qua `mod tests` có `#[cfg(test)]`;
 chỉ thấy `crate::x` viết tường minh (không thấy đường dẫn qua `super::`/`self::` hay macro); module cấp cao là phần
@@ -330,12 +332,65 @@ def check_public_api(src, allow=None):
     return errors
 
 
+# Lớp runtime (A3): vòng lặp, hẹn giờ, thời gian ảo, input, ngữ cảnh. Không biết cửa sổ hay GPU; `platform` (winit) và
+# `gpu` (wgpu, A4) đứng trên nó. Mỗi luật: module `forbid` (không được có cạnh `crate::<m>`), crate ngoài `external`
+# (không được dùng đường dẫn `winit::`/`wgpu::`), và `reason` (in kèm khi vi phạm).
+_GPU_MODULES = ("gpu", "offscreen")  # gpu/ (A4) gom render, khung, atlas chữ, viewport, timer; offscreen dùng gpu/
+LAYER_RULES = {
+    "runtime": {
+        "forbid": ("platform", "headless") + _GPU_MODULES,
+        "external": ("winit", "wgpu"),
+        "reason": "runtime là lớp thấp nhất, không biết cửa sổ hay GPU; platform/headless/render đứng trên nó",
+    },
+    "headless": {
+        # Ngoại lệ có chủ đích: headless dựng ảnh qua `offscreen` (đường vẽ không cửa sổ, wgpu nằm sau offscreen).
+        # Không được đi tắt vào platform hoặc các module GPU khác, và không dùng winit/wgpu trực tiếp.
+        "forbid": ("platform",) + tuple(m for m in _GPU_MODULES if m != "offscreen"),
+        "external": ("winit", "wgpu"),
+        "reason": "headless chỉ phụ thuộc runtime (và offscreen để dựng ảnh), không import gpu/platform trực tiếp hay dùng winit/wgpu",
+    },
+}
+
+
+def check_layers(src, rules=None):
+    """Khoá hướng phụ thuộc của các lớp trong `rules` (mặc định `LAYER_RULES`): cạnh `crate::x` tới module bị cấm và
+    đường dẫn `winit::`/`wgpu::` trong mã của lớp đều là lỗi (báo tệp:dòng). Bỏ comment và `#[cfg(test)] mod`.
+    Giới hạn: kiểm tra văn bản; chỉ thấy `crate::x` tường minh; module vắng trong cây thì luật không có gì để kiểm."""
+    src = Path(src)
+    if not src.is_dir():
+        return [f"không thấy thư mục {src}"]
+    rules = LAYER_RULES if rules is None else rules
+    errors = []
+    edges = module_edges(src)
+    for layer in sorted(rules):
+        rule = rules[layer]
+        forbid = set(rule.get("forbid", ()))
+        why = rule.get("reason", "")
+        for (a, b), places in sorted(edges.items()):
+            if a == layer and b in forbid:
+                for path, line in places:
+                    errors.append(f"{path}:{line}: lớp `{layer}` import `crate::{b}`: {why}")
+        ext = tuple(rule.get("external", ()))
+        if not ext:
+            continue
+        pat = re.compile(r"\b(" + "|".join(ext) + r")::|\buse\s+(" + "|".join(ext) + r")\b|\bextern\s+crate\s+(" + "|".join(ext) + r")\b")
+        for path in sorted(src.rglob("*.rs")):
+            if _module_of(path, src) != layer:
+                continue
+            text = _source(path)
+            for m in pat.finditer(text):
+                name = next(g for g in m.groups() if g)
+                line = text.count("\n", 0, m.start()) + 1
+                errors.append(f"{path.as_posix()}:{line}: lớp `{layer}` dùng crate ngoài `{name}`: {why}")
+    return errors
+
+
 def check_workspace_modules(metadata, today=None, allow=None):
     errors = []
     for pkg in metadata["packages"]:
         if pkg["name"] == ENGINE:
             src = Path(pkg["manifest_path"]).parent / "src"
-            errors += check_module_cycles(src, today, allow) + check_public_api(src)
+            errors += check_module_cycles(src, today, allow) + check_public_api(src) + check_layers(src)
     return errors
 
 

@@ -5,6 +5,8 @@ use wgpu::util::DeviceExt;
 
 use crate::resource::BYTES_PER_QUAD;
 
+use super::clip::PixelRect;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum BatchKind {
     Rect,
@@ -15,15 +17,18 @@ pub(super) enum BatchKind {
     Viewport,
 }
 
-/// Một lượt vẽ liên tiếp cùng loại: `count` instance bắt đầu từ `first` trong buffer của loại đó.
+/// Một lượt vẽ liên tiếp cùng loại và cùng vùng clip: `count` instance bắt đầu từ `first` trong
+/// buffer của loại đó.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Batch {
     pub(super) kind: BatchKind,
     pub(super) first: u32,
     pub(super) count: u32,
+    pub(super) scissor: PixelRect,
 }
 
-/// Gộp các lệnh liên tiếp cùng loại thành lượt vẽ, giữ đúng thứ tự xếp lớp của display list.
+/// Gộp các lệnh liên tiếp cùng loại và cùng clip thành lượt vẽ, giữ đúng thứ tự xếp lớp của display
+/// list. Đổi clip chặt đứt lượt vẽ.
 #[derive(Debug, Default)]
 pub(super) struct BatchPlan {
     pub(super) batches: Vec<Batch>,
@@ -34,7 +39,7 @@ pub(super) struct BatchPlan {
 }
 
 impl BatchPlan {
-    pub(super) fn push(&mut self, kind: BatchKind, count: u32) {
+    pub(super) fn push(&mut self, kind: BatchKind, count: u32, scissor: PixelRect) {
         if count == 0 {
             return;
         }
@@ -47,8 +52,17 @@ impl BatchPlan {
         let first = *total;
         *total += count;
         match self.batches.last_mut() {
-            Some(last) if last.kind == kind && kind != BatchKind::Viewport => last.count += count,
-            _ => self.batches.push(Batch { kind, first, count }),
+            Some(last)
+                if last.kind == kind && last.scissor == scissor && kind != BatchKind::Viewport =>
+            {
+                last.count += count;
+            }
+            _ => self.batches.push(Batch {
+                kind,
+                first,
+                count,
+                scissor,
+            }),
         }
     }
 }
@@ -123,6 +137,8 @@ impl InstanceBuffers {
 mod tests {
     use super::*;
 
+    const FULL: PixelRect = PixelRect::new(0, 0, 100, 100);
+
     #[test]
     fn split_range_follows_chunk_boundaries() {
         assert_eq!(split_range(0..5, 10), vec![(0, 0..5)]);
@@ -135,11 +151,11 @@ mod tests {
     #[test]
     fn batch_plan_merges_adjacent_and_keeps_layer_order() {
         let mut plan = BatchPlan::default();
-        plan.push(BatchKind::Rect, 1);
-        plan.push(BatchKind::Rect, 1);
-        plan.push(BatchKind::Glyph, 5);
-        plan.push(BatchKind::Glyph, 0); // chữ rỗng không tạo lượt vẽ
-        plan.push(BatchKind::Rect, 1);
+        plan.push(BatchKind::Rect, 1, FULL);
+        plan.push(BatchKind::Rect, 1, FULL);
+        plan.push(BatchKind::Glyph, 5, FULL);
+        plan.push(BatchKind::Glyph, 0, FULL); // chữ rỗng không tạo lượt vẽ
+        plan.push(BatchKind::Rect, 1, FULL);
         let kinds: Vec<_> = plan
             .batches
             .iter()
@@ -156,10 +172,26 @@ mod tests {
     }
 
     #[test]
+    fn batch_plan_splits_on_clip_change_and_merges_same_clip() {
+        let inner = PixelRect::new(10, 10, 20, 20);
+        let mut plan = BatchPlan::default();
+        plan.push(BatchKind::Rect, 1, FULL);
+        plan.push(BatchKind::Rect, 1, inner);
+        plan.push(BatchKind::Rect, 1, inner);
+        plan.push(BatchKind::Rect, 1, FULL);
+        let got: Vec<_> = plan
+            .batches
+            .iter()
+            .map(|b| (b.first, b.count, b.scissor == inner))
+            .collect();
+        assert_eq!(got, [(0, 1, false), (1, 2, true), (3, 1, false)]);
+    }
+
+    #[test]
     fn viewports_are_never_merged_into_one_batch() {
         let mut plan = BatchPlan::default();
-        plan.push(BatchKind::Viewport, 1);
-        plan.push(BatchKind::Viewport, 1);
+        plan.push(BatchKind::Viewport, 1, FULL);
+        plan.push(BatchKind::Viewport, 1, FULL);
         assert_eq!(plan.batches.len(), 2);
         assert_eq!((plan.batches[1].first, plan.batches[1].count), (1, 1));
     }

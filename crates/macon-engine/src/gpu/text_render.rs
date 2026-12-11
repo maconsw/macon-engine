@@ -430,6 +430,10 @@ impl TextRenderer {
             return None;
         };
         let bytes_per_pixel = if color { 4 } else { 1 };
+        let Some(bytes_per_row) = bitmap.width.checked_mul(bytes_per_pixel) else {
+            self.glyphs_dropped += 1;
+            return None;
+        };
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture,
@@ -440,7 +444,7 @@ impl TextRenderer {
             &bitmap.data,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(bitmap.width * bytes_per_pixel),
+                bytes_per_row: Some(bytes_per_row),
                 rows_per_image: Some(bitmap.height),
             },
             wgpu::Extent3d {

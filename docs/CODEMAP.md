@@ -29,16 +29,17 @@ Không có: mọi module và tệp con đều có `//!`.
 - Hiển thị: `pub mod`
 - Trách nhiệm: Display list: dữ liệu thuần mô tả những gì cần vẽ, theo đơn vị logic (dp).
 - Tệp: `src/display_list.rs`
-- Điểm vào (mục `pub` cấp tệp gốc): struct `Border`, `DisplayList`, `RectPrimitive`, `TextPrimitive`, `ViewportPrimitive`; enum `Primitive`
-- Phụ thuộc: `geometry`, `text`
+- Điểm vào (mục `pub` cấp tệp gốc): struct `Border`, `ClipGroup`, `DisplayList`, `RectPrimitive`, `TextPrimitive`, `ViewportPrimitive`; enum `ClipShape`, `Primitive`; const `MAX_CLIP_DEPTH`
+- Phụ thuộc: `error`, `geometry`, `text`
 - Được dùng bởi: `gpu`, `offscreen`, `runtime`
-- Test đơn vị trong module (`#[test]`): 5
+- Test đơn vị trong module (`#[test]`): 10
 - Test tích hợp (`tests/`):
   - `budget.rs` (theo import; 10 test)
   - `budget_final.rs` (theo import; 4 test)
   - `budget_peak.rs` (theo import; 1 test)
   - `budget_slots.rs` (theo import; 1 test)
   - `budget_total.rs` (theo import; 3 test)
+  - `clip.rs` (theo import; 8 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
   - `headless.rs` (theo import; 3 test)
@@ -47,7 +48,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `offscreen.rs` (theo import; 26 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
   - `resource_snapshot.rs` (theo import; 2 test)
-  - `text_color.rs` (theo import; 9 test)
+  - `text_color.rs` (theo import; 11 test)
   - `text_layout.rs` (theo import; 12 test)
   - `text_spans_render.rs` (theo import; 1 test)
   - `viewport_text.rs` (theo import; 4 test)
@@ -60,7 +61,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): enum `Error`
 - Re-export ở lib.rs: `Error`
 - Phụ thuộc: (không module nào trong crate)
-- Được dùng bởi: `gpu`, `headless`, `offscreen`, `platform`, `runtime`, `text`
+- Được dùng bởi: `display_list`, `gpu`, `headless`, `offscreen`, `platform`, `runtime`, `text`
 - Test đơn vị trong module (`#[test]`): 1
 - Test tích hợp (`tests/`):
   - `budget.rs` (theo import; 10 test)
@@ -74,7 +75,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `offscreen.rs` (theo import; 26 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
   - `resource_snapshot.rs` (theo import; 2 test)
-  - `text_color.rs` (theo import; 9 test)
+  - `text_color.rs` (theo import; 11 test)
   - `viewport_text.rs` (theo import; 4 test)
 
 ## geometry
@@ -92,6 +93,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `budget_peak.rs` (theo import; 1 test)
   - `budget_slots.rs` (theo import; 1 test)
   - `budget_total.rs` (theo import; 3 test)
+  - `clip.rs` (theo import; 8 test)
   - `font_resolution.rs` (theo import; 24 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
@@ -103,7 +105,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `resource_snapshot.rs` (theo import; 2 test)
   - `text_bidi.rs` (theo import; 12 test)
   - `text_caret.rs` (theo import; 15 test)
-  - `text_color.rs` (theo import; 9 test)
+  - `text_color.rs` (theo import; 11 test)
   - `text_layout.rs` (theo import; 12 test)
   - `text_scripts.rs` (theo import; 7 test)
   - `text_spans_render.rs` (theo import; 1 test)
@@ -115,6 +117,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Trách nhiệm: Toàn bộ phần GPU của engine (wgpu), chia theo trách nhiệm:
 - Tệp:
   - `src/gpu/batch.rs`: Gộp lệnh vẽ liên tiếp cùng loại thành lượt vẽ (giữ thứ tự lớp) và chia instance thành các buffer không vượt giới hạn của device.
+  - `src/gpu/clip.rs`: Vùng clip theo pixel vật lý cho scissor (E5.1).
   - `src/gpu/context.rs`: Ngữ cảnh GPU: thiết bị, hàng đợi, pipeline hình và trạng thái riêng của một bộ vẽ (atlas chữ, pool viewport, kế toán ngân sách, chẩn đoán). Việc vẽ nằm ở `draw.rs`, bề mặt cửa sổ ở `surface.rs`.
   - `src/gpu/draw.rs`: Vẽ một lớp: dựng instance từ display list (hình, chữ, viewport lồng nhau), gộp lượt vẽ, ghi buffer và submit. Dùng chung cho bề mặt cửa sổ và vẽ offscreen.
   - `src/gpu/frame.rs`: Kết quả của MỘT khung vẽ, thống nhất cho đường cửa sổ và đường offscreen. Chỉ chứa phép ánh xạ thuần (không gọi GPU) để test trực tiếp; nơi vẽ ở `gpu/surface.rs` và `offscreen.rs`.
@@ -131,7 +134,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - `pub use` ở tệp gốc: `Gpu`, `MAX_FRAME_RETRIES`, `Renderer`, `checked_target_size`, `drawn_outcome`, `offscreen_result`, `recovery_after`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `resource`, `text`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 30
+- Test đơn vị trong module (`#[test]`): 35
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## headless
@@ -158,13 +161,14 @@ Không có: mọi module và tệp con đều có `//!`.
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 26 test)
   - `budget.rs` (theo import; 10 test)
+  - `clip.rs` (theo import; 8 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
   - `headless.rs` (theo import; 3 test)
   - `lifecycle.rs` (theo import; 4 test)
   - `limits.rs` (theo import; 6 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
-  - `text_color.rs` (theo import; 9 test)
+  - `text_color.rs` (theo import; 11 test)
   - `text_spans_render.rs` (theo import; 1 test)
   - `viewport_text.rs` (theo import; 4 test)
 
@@ -202,7 +206,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `budget_total.rs` (theo import; 3 test)
   - `lifecycle.rs` (theo import; 4 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
-  - `text_color.rs` (theo import; 9 test)
+  - `text_color.rs` (theo import; 11 test)
 
 ## runtime
 
@@ -250,13 +254,15 @@ Không có: mọi module và tệp con đều có `//!`.
 - Test tích hợp (`tests/`):
   - `text_bidi.rs` (theo tên; 12 test)
   - `text_caret.rs` (theo tên; 15 test)
-  - `text_color.rs` (theo tên; 9 test)
+  - `text_cjk.rs` (theo tên; 5 test)
+  - `text_color.rs` (theo tên; 11 test)
   - `text_layout.rs` (theo tên; 12 test)
   - `text_pin.rs` (theo tên; 1 test)
   - `text_scripts.rs` (theo tên; 7 test)
   - `text_spans_render.rs` (theo tên; 1 test)
   - `budget.rs` (theo import; 10 test)
   - `budget_peak.rs` (theo import; 1 test)
+  - `clip.rs` (theo import; 8 test)
   - `font_resolution.rs` (theo import; 24 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
@@ -280,6 +286,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `text_index.rs` (theo tên; 9 test)
   - `text_bidi.rs` (theo import; 12 test)
   - `text_caret.rs` (theo import; 15 test)
+  - `text_cjk.rs` (theo import; 5 test)
   - `text_scripts.rs` (theo import; 7 test)
 
 ## Test tích hợp không ghép được với module nào

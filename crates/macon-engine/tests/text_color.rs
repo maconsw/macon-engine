@@ -5,8 +5,8 @@
 mod common;
 
 use macon_engine::ResourceBudget;
-use macon_engine::display_list::{DisplayList, TextPrimitive};
-use macon_engine::geometry::{Color, Point, Size};
+use macon_engine::display_list::{ClipGroup, ClipShape, DisplayList, RectPrimitive, TextPrimitive};
+use macon_engine::geometry::{Color, Point, Rect, Size};
 use macon_engine::offscreen::{Image, OffscreenRenderer};
 use macon_engine::text::{FontConfig, FontFamily, TextStyle, TextSystem};
 
@@ -227,6 +227,23 @@ fn colour_atlas_over_budget_drops_and_counts_then_recovers() {
         "chưa tạo atlas màu"
     );
 
+    // Thất bại không đổi trạng thái: lần vẽ lại vẫn bị từ chối, không tạo atlas, bộ đếm cộng dồn.
+    let again = r.render(&list, Size::new(160.0, 64.0), 1.0, WHITE, Some(&mut system));
+    assert!(
+        matches!(again, Err(macon_engine::Error::Budget(_))),
+        "{again:?}"
+    );
+    let stats = r.resource_stats();
+    assert_eq!(stats.gpu_bytes_held, 4 * MIB, "vẫn chưa có atlas màu");
+    assert_eq!(
+        (
+            stats.diagnostics.glyphs_dropped,
+            stats.diagnostics.over_budget
+        ),
+        (2, 2)
+    );
+    assert_eq!(stats.diagnostics.glyphs_unsupported, 0);
+
     r.set_budget(ResourceBudget::default());
     let img = render(&mut r, &mut system, &list, 1.0);
     assert!(count(&img, yellowish) > 400, "nới ngân sách thì vẽ được");
@@ -235,6 +252,134 @@ fn colour_atlas_over_budget_drops_and_counts_then_recovers() {
         8 * MIB,
         "atlas màu 4 MiB được tính"
     );
+}
+
+/// Thứ tự xếp lớp: nền, glyph mặt nạ, glyph màu, rồi hình đè lên (caret/chọn) theo ĐÚNG thứ tự của
+/// display list, kể cả khi glyph màu và glyph mặt nạ nằm ở hai buffer/pipeline khác nhau.
+mod order {
+    use super::*;
+
+    const FULL: Rect = Rect::new(Point::new(0.0, 0.0), Size::new(160.0, 64.0));
+    const GREEN: Color = Color::rgb(0.0, 1.0, 0.0);
+
+    fn system() -> (TextSystem, TextStyle) {
+        let mut system = TextSystem::deterministic();
+        let latin = system.load_font(LATIN.to_vec()).expect("latin");
+        let emoji = system.load_font(EMOJI.to_vec()).expect("emoji");
+        system
+            .set_font_config(FontConfig::default().with_fallback(vec![emoji]))
+            .expect("config");
+        (system, TextStyle::new(56.0).family(FontFamily::Font(latin)))
+    }
+
+    fn text(s: &str, style: TextStyle, color: Color) -> TextPrimitive {
+        TextPrimitive::new(Point::new(4.0, 0.0), s, color, style)
+    }
+
+    fn draw(r: &mut OffscreenRenderer, system: &mut TextSystem, list: &DisplayList) -> Image {
+        render(r, system, list, 1.0)
+    }
+
+    /// Các pixel (x, y) thoả `pred` trong `img`.
+    fn pixels_where(img: &Image, pred: impl Fn([u8; 4]) -> bool) -> Vec<(u32, u32)> {
+        (0..img.height)
+            .flat_map(|y| (0..img.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| pred(img.pixel(x, y)))
+            .collect()
+    }
+
+    fn black(p: [u8; 4]) -> bool {
+        p[..3].iter().all(|c| *c < 60)
+    }
+
+    #[test]
+    fn rects_glyphs_and_colour_glyphs_stack_in_display_list_order() {
+        let _watchdog = common::watchdog!();
+        let Some(mut r) = common::renderer(true) else {
+            return;
+        };
+        let (mut system, style) = system();
+        let only = |s: &str, color| {
+            let mut list = DisplayList::new();
+            list.push_text(text(s, style, color));
+            list
+        };
+        let emoji_only = draw(&mut r, &mut system, &only("😀", Color::BLACK));
+        let mono_only = draw(&mut r, &mut system, &only("M", Color::BLACK));
+        // Điểm có cả mặt cười vàng lẫn nét chữ M đen khi vẽ riêng.
+        let both: Vec<_> = pixels_where(&emoji_only, yellowish)
+            .into_iter()
+            .filter(|&(x, y)| black(mono_only.pixel(x, y)))
+            .collect();
+        assert!(both.len() > 20, "cần vùng chồng nhau: {}", both.len());
+        let (x, y) = both[both.len() / 2];
+
+        let mut both_text = |first: &str, second: &str| {
+            let mut list = DisplayList::new();
+            list.push_text(text(first, style, Color::BLACK));
+            list.push_text(text(second, style, Color::BLACK));
+            draw(&mut r, &mut system, &list)
+        };
+        // Mặt nạ vẽ SAU emoji thì đè lên emoji; vẽ TRƯỚC thì emoji đè lên.
+        let mono_over = both_text("😀", "M").pixel(x, y);
+        let emoji_over = both_text("M", "😀").pixel(x, y);
+        assert!(black(mono_over), "M sau emoji phải đen: {mono_over:?}");
+        assert!(
+            yellowish(emoji_over),
+            "emoji sau M phải vàng: {emoji_over:?}"
+        );
+
+        // Nền (rect) vẽ trước thì emoji đè lên; rect đặc vẽ sau thì che emoji.
+        let mut list = DisplayList::new();
+        list.push_rect(RectPrimitive::new(FULL, GREEN));
+        list.push_text(text("😀", style, Color::BLACK));
+        let p = draw(&mut r, &mut system, &list).pixel(x, y);
+        assert!(yellowish(p), "emoji trên nền: {p:?}");
+        let mut list = DisplayList::new();
+        list.push_text(text("😀", style, Color::BLACK));
+        list.push_rect(RectPrimitive::new(FULL, GREEN));
+        let p = draw(&mut r, &mut system, &list).pixel(x, y);
+        assert!(
+            p[1] > 240 && p[0] < 20 && p[2] < 20,
+            "rect đặc sau emoji: {p:?}"
+        );
+
+        // Chọn/caret: rect nửa trong suốt vẽ SAU emoji trộn lên emoji (vàng + xanh lam), không che hẳn.
+        let overlay = Color::new(0.0, 0.0, 1.0, 0.5);
+        let mut list = DisplayList::new();
+        list.push_text(text("😀", style, Color::BLACK));
+        list.push_rect(RectPrimitive::new(FULL, overlay));
+        let (under, over) = (
+            emoji_only.pixel(x, y),
+            draw(&mut r, &mut system, &list).pixel(x, y),
+        );
+        assert!(over[2] > under[2] + 60, "thêm lam: {under:?} -> {over:?}");
+        assert!(
+            over[0] < under[0] && over[0] > 60,
+            "vẫn còn vàng: {under:?} -> {over:?}"
+        );
+    }
+
+    #[test]
+    fn colour_glyphs_respect_clip_groups() {
+        let _watchdog = common::watchdog!();
+        let Some(mut r) = common::renderer(true) else {
+            return;
+        };
+        let (mut system, style) = system();
+        let mut inner = DisplayList::new();
+        inner.push_text(text("😀", style, Color::BLACK));
+        let left_half = Rect::new(Point::new(0.0, 0.0), Size::new(30.0, 64.0));
+        let mut list = DisplayList::new();
+        list.push_clip(ClipGroup::new(ClipShape::Rect(left_half), inner).expect("clip"));
+        let img = render(&mut r, &mut system, &list, 1.0);
+        assert!(count(&img, yellowish) > 100, "phần trong clip vẫn vẽ");
+        let outside = (0..img.height)
+            .flat_map(|y| (30..img.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| not_background(img.pixel(x, y)))
+            .count();
+        assert_eq!(outside, 0, "không pixel nào ngoài clip");
+    }
 }
 
 fn golden_path(name: &str) -> std::path::PathBuf {
