@@ -15,8 +15,16 @@ Cập nhật theo từng bước E6b (font test: `crates/macon-engine/tests/font
   Auto-only cho E6b tới khi người dùng quyết.
 - **Chưa kiểm:** ảnh golden Devanagari/Thai (chỉ kiểm hình học caret/chọn và số glyph, không kiểm
   hình vẽ có đúng; golden RTL Hebrew/Arabic có từ F2, `tests/text_rtl_golden.rs`, duyệt bằng mắt, chống
-  hồi quy chứ không chứng minh đúng chính tả); Arabic có dấu (tashkeel) và Hebrew có niqqud; ký tự điều khiển BiDi (LRE, RLE,
-  LRO, RLO, PDF, isolate LRI/RLI/FSI/PDI); số trong đoạn RTL ngoài vài mẫu; IME trong văn bản RTL.
+  hồi quy chứ không chứng minh đúng chính tả); số trong đoạn RTL ngoài vài mẫu; IME trong văn bản RTL.
+- **Dấu phụ và ký tự điều khiển BiDi (F3, `tests/text_bidi_marks.rs`):** hành vi thật của cosmic-text
+  0.19 được ghim: tashkeel (Arabic) và niqqud (Hebrew) thuộc cụm của phụ âm (13 và 9 grapheme), không
+  `.notdef`, một hộp chọn mỗi cụm, offset giữa cụm bị từ chối; LRE/RLE/LRO/RLO/PDF, LRI/RLI/FSI/PDI,
+  LRM/RLM/ALM đều không rộng, không panic, đảo thứ tự hiển thị đúng theo Unicode Bidi Algorithm (RLO đảo
+  `abc` thành `cba`, LRO ép Hebrew chạy LTR, RLE/RLI giữ `abc` LTR, 200 tầng RLE lồng không panic); caret,
+  `hit_test` và `selection_rects` hữu hạn và nằm trên ranh giới grapheme. Còn lại KHÔNG kiểm: hình vẽ
+  của các cụm có dấu (không golden: vị trí dấu so với chữ nền chỉ đo qua hộp), dấu chồng nhiều lớp,
+  cặp PDF/PDI không khớp ngoài một mẫu, văn bản dài nhiều dòng có điều khiển BiDi, và ký tự điều khiển
+  mà font KHÔNG có glyph (font test có; font hệ thống chưa thử).
 - **Thai:** không có từ điển ngắt từ: văn bản Thai không dấu cách xuống dòng theo quyết định của
   cosmic-text (test chỉ kiểm hình học nhất quán, không kiểm chỗ ngắt đúng ngữ nghĩa).
 - **Devanagari:** thứ tự vẽ của matra trước phụ âm (ि) không được kiểm bằng ảnh; chỉ kiểm cụm là một
