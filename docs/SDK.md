@@ -165,10 +165,10 @@ assert_eq!(list.len(), 1);
 
 ## 5. Headless và offscreen
 
-- `headless::run(config, app, on_frame)` chạy cùng một `App` không cửa sổ. Mỗi khung có `draw`/`clear` được vẽ bằng `OffscreenRenderer` (tạo lười ở khung đầu) và đưa cho `on_frame(&Image)`. App không bao giờ vẽ thì không cần adapter GPU.
+- `headless::run(config, app, on_frame)` chạy cùng một `App` không cửa sổ. Mỗi khung có `draw`/`clear` được vẽ bằng `OffscreenRenderer` (tạo lười ở khung đầu) và đưa cho `on_frame(&Image)`. App không bao giờ vẽ thì không cần adapter GPU. Nhưng `headless::run` tạo `TextSystem::new()?` ngay lúc khởi tạo, nên máy không có font hệ thống thì trả `Error::Font` ngay, kể cả app không vẽ gì.
 - `HeadlessConfig::new(size)` rồi ghi đè trường: `scale_factor` (mặc định 1), `time: TimeMode::{Real, Virtual}`, `duration: Option<Duration>`, `prefer_software`, `max_events` (mặc định `DEFAULT_MAX_EVENTS`; vượt thì `Error::Budget`, chặn app tự xin khung mãi).
 - `TimeMode::Virtual`: đồng hồ ảo nhảy tới hẹn kế tiếp, không ngủ; chạy trong mili-giây và xác định. `duration` tính theo đồng hồ đã chọn.
-- `prefer_software` ép dùng adapter phần mềm (WARP/lavapipe) để kết quả ổn định giữa các máy.
+- `prefer_software` ép dùng adapter phần mềm (WARP/lavapipe), không phụ thuộc GPU thật của máy. Nó KHÔNG bảo đảm ảnh giống hệt nhau giữa các máy: `headless::run` luôn dùng `TextSystem::new()` (font hệ thống), nên cảnh có chữ phụ thuộc font của máy, và bản thân adapter phần mềm có thể khác nhau giữa các phiên bản/nền tảng (golden đo trên lavapipe so với WARP lệch tối đa 1/255, xem [`research/offscreen-golden.md`](research/offscreen-golden.md)). Cần ảnh xác định thì dùng `OffscreenRenderer` với `TextSystem::deterministic()`/`with_font_data` (mục 6).
 
 Nguồn: doctest thứ hai "Bắt đầu nhanh" ở `lib.rs` (`no_run`, vì cần GPU):
 
@@ -238,10 +238,10 @@ image.write_png(&output)?;
 ## 6. Chữ
 
 - `TextSystem::new()?` nạp font hệ thống: kết quả dàn chữ phụ thuộc máy; lỗi `Error::Font` nếu máy không có font nào.
-- `TextSystem::deterministic()` không có font nào và không đọc font hệ thống (locale cố định); phải nạp font bằng `load_font` trước khi dàn chữ. `TextSystem::with_font_data(bytes)?` = `deterministic` + nạp một font (TTF/OTF/TTC), cả `SansSerif`, `Serif`, `Monospace` đều trỏ về font đó. Dùng hai cái này cho golden/headless cần xác định.
+- `TextSystem::deterministic()` không có font nào và không đọc font hệ thống (locale cố định); phải nạp font bằng `load_font` trước khi dàn chữ. `TextSystem::with_font_data(bytes)?` = `deterministic` + nạp một font (TTF/OTF/TTC), cả `SansSerif`, `Serif`, `Monospace` đều trỏ về font đó. Golden cần xác định thì dùng `OffscreenRenderer::render` với một trong hai `TextSystem` này; `headless::run` không nhận `TextSystem` từ ngoài mà luôn dùng `TextSystem::new()` (font hệ thống), nên không dùng nó cho golden có chữ.
 - Dàn chữ và con trỏ: `layout_text` trả `TextLayout` (có `size`, `line_count`, `caret_rect`, `hit_test`, `selection_rects`); đo nhanh bằng `measure` hoặc `Context::measure_text`. Chỉ số trong chuỗi là UTF-8 byte offset; đổi giữa byte/char/grapheme/UTF-16 bằng module `text_index`.
 - Glyph màu bitmap (CBDT, sbix) và COLR v0 vẽ được; COLR v1 và SVG không vẽ được (được đếm trong `Diagnostics::glyphs_unsupported`).
-- Headless (`headless::run`) luôn tạo `TextSystem::new()` bên trong, nên chữ trong cảnh headless dùng font hệ thống.
+- Headless (`headless::run`) luôn tạo `TextSystem::new()?` bên trong, nên chữ trong cảnh headless dùng font hệ thống, và máy không có font hệ thống thì `headless::run` trả `Error::Font` ngay khi khởi tạo, kể cả app không vẽ.
 
 ## 7. Tài nguyên
 
@@ -254,7 +254,7 @@ image.write_png(&output)?;
 
 `macon_engine::Error` (`#[non_exhaustive]`, có `Display` và `std::error::Error`; không lộ kiểu của `wgpu`/`winit`). Các biến thể hiện có: `EventLoop`, `Window`, `Surface`, `NoAdapter`, `Device`, `Font`, `InvalidSize`, `Image`, `Budget`, `InvalidClip`, `InvalidHandle`, `InvalidPath`, `InvalidGradient`. Mỗi biến thể mang một `String` chi tiết.
 
-`Error::NoAdapter(..)` là đường "máy không có GPU phù hợp" (từ `OffscreenRenderer::new` hoặc từ `headless::run` ở khung đầu tiên có vẽ). Ứng dụng/test nên xử lý riêng: ví dụ `runtime_headless` in `SKIPPED` và thoát 0 khi không đặt `MACON_REQUIRE_GPU`, còn khi đặt biến này thì thiếu adapter là lỗi.
+`Error::NoAdapter(..)` là đường "máy không có GPU phù hợp" (từ `OffscreenRenderer::new` hoặc từ `headless::run` ở khung đầu tiên có vẽ). Ứng dụng/test nên xử lý riêng: ví dụ `runtime_headless` in `SKIPPED` và thoát 0 khi không đặt `MACON_REQUIRE_GPU`, còn khi đặt biến này thì thiếu adapter là lỗi. `Error::Font` là đường "máy không có font hệ thống": `headless::run` và `platform::run` đều tạo `TextSystem::new()?` ngay lúc khởi tạo nên trả lỗi này trước cả khi vẽ.
 
 Biến môi trường của repo (không phải API): `MACON_REQUIRE_GPU` (thiếu adapter thành lỗi thay vì `SKIPPED`), `MACON_TEST_TIMEOUT_SECS` (watchdog test), `MACON_UPDATE_GOLDEN` (ghi đè ảnh golden; chỉ dùng có chủ đích).
 
