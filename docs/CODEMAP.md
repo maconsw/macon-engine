@@ -137,7 +137,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - `pub use` ở tệp gốc: `Gpu`, `MAX_FRAME_RETRIES`, `Renderer`, `checked_target_size`, `drawn_outcome`, `offscreen_result`, `recovery_after`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `resource`, `runtime`, `text`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 51
+- Test đơn vị trong module (`#[test]`): 53
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics

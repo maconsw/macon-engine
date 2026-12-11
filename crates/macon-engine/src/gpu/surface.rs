@@ -103,6 +103,7 @@ impl Renderer {
         let device = self.gpu.core.device.clone();
         let ((), errors) = with_frame_scopes(&device, || self.apply_config(width, height));
         let new = scope_failure(errors.out_of_memory, errors.validation.as_deref());
+        self.configured = configured_after_scope(self.configured, new.is_some());
         self.deferred = keep_first_failure(self.deferred.take(), new);
     }
 
@@ -196,13 +197,16 @@ impl Renderer {
                 })
             }
         };
-        let hard = errors.out_of_memory
-            || validation.is_some()
+        let scope_failed = errors.out_of_memory || validation.is_some();
+        self.configured = configured_after_scope(self.configured, scope_failed);
+        let hard = scope_failed
             || (matches!(outcome, FrameOutcome::ResourceExhausted)
                 && self.gpu.acct.gpu_over_budget(self.gpu.gpu_bytes_held()));
         self.hard_failures = next_hard_failures(self.hard_failures, hard);
-        // Lỗi lúc resize (ngoài khung) chỉ thay thế một khung thành công bình thường.
-        merge_deferred(self.deferred.take(), outcome)
+        // Lỗi lúc resize (ngoài khung) thay thế một khung present bình thường; khung NeedsRetry/ẩn giữ nó lại.
+        let (outcome, remaining) = merge_deferred(self.deferred.take(), outcome);
+        self.deferred = remaining;
+        outcome
     }
 
     /// Phần của khung chạy trong error scope: cấu hình lại bề mặt nếu cần, lấy texture, vẽ. `Err` là kết
@@ -292,11 +296,29 @@ fn keep_first_failure(
     old.or(new)
 }
 
-fn merge_deferred(deferred: Option<FrameOutcome>, outcome: FrameOutcome) -> FrameOutcome {
-    match deferred {
-        Some(deferred) if matches!(outcome, FrameOutcome::Success { presented: true }) => deferred,
-        _ => outcome,
+fn merge_deferred(
+    deferred: Option<FrameOutcome>,
+    outcome: FrameOutcome,
+) -> (FrameOutcome, Option<FrameOutcome>) {
+    match (deferred, outcome) {
+        // Khung present bình thường: lỗi hoãn thay thế nó.
+        (Some(deferred), FrameOutcome::Success { presented: true }) => (deferred, None),
+        // Khung đã là lỗi cứng: nó là kết quả báo, lỗi hoãn coi như đã báo.
+        (_, outcome @ (FrameOutcome::GpuError(_) | FrameOutcome::ResourceExhausted)) => {
+            (outcome, None)
+        }
+        // NeedsRetry / không present: giữ lỗi hoãn cho khung sau, không làm mất.
+        (deferred, outcome) => (outcome, deferred),
     }
+}
+
+/// Giá trị `configured` sau một bước có error scope: scope báo lỗi (OOM/validation) thì kích thước vừa
+/// cấu hình không được coi là đã áp dụng, để khung sau cấu hình lại.
+fn configured_after_scope(
+    configured: Option<(u32, u32)>,
+    scope_failed: bool,
+) -> Option<(u32, u32)> {
+    if scope_failed { None } else { configured }
 }
 
 /// Cấu hình lại bề mặt chỉ khi cần và device còn sống (gọi GPU sau khi mất device là lỗi).
@@ -435,6 +457,38 @@ mod tests {
         );
     }
 
+    /// Review #875(1): khung NeedsRetry hoặc không present KHÔNG được làm mất lỗi resize đã hoãn.
+    #[test]
+    fn deferred_failure_survives_retry_and_hidden_frames() {
+        let failure = Some(FrameOutcome::ResourceExhausted);
+        let retry =
+            FrameOutcome::NeedsRetry(crate::runtime::frame::RetryReason::SurfaceReconfigured);
+        let hidden = FrameOutcome::Success { presented: false };
+        assert_eq!(
+            merge_deferred(failure.clone(), retry.clone()),
+            (retry, failure.clone())
+        );
+        assert_eq!(
+            merge_deferred(failure.clone(), hidden.clone()),
+            (hidden, failure.clone())
+        );
+        // Khung đã là lỗi cứng thì nó là kết quả báo, lỗi hoãn coi như đã báo.
+        let err = FrameOutcome::GpuError(Error::Device("x".into()));
+        assert_eq!(merge_deferred(failure, err.clone()), (err, None));
+    }
+
+    /// Review #875(2): scope báo lỗi lúc configure thì `configured` bị huỷ để khung sau cấu hình lại.
+    #[test]
+    fn a_failed_configure_is_not_remembered_as_configured() {
+        let size = Some((800, 600));
+        assert_eq!(configured_after_scope(size, true), None);
+        assert_eq!(configured_after_scope(size, false), size);
+        assert!(needs_configure(
+            configured_after_scope(size, true),
+            (800, 600)
+        ));
+    }
+
     /// QA #866: hai resize liên tiếp (lỗi rồi sạch) không được ghi đè lỗi đầu bằng `None`.
     #[test]
     fn a_later_clean_resize_does_not_erase_an_earlier_failure() {
@@ -453,14 +507,9 @@ mod tests {
         let ok = FrameOutcome::Success { presented: true };
         assert_eq!(
             merge_deferred(Some(FrameOutcome::ResourceExhausted), ok.clone()),
-            FrameOutcome::ResourceExhausted
+            (FrameOutcome::ResourceExhausted, None)
         );
-        assert_eq!(merge_deferred(None, ok.clone()), ok);
-        let hidden = FrameOutcome::Success { presented: false };
-        assert_eq!(
-            merge_deferred(Some(FrameOutcome::ResourceExhausted), hidden.clone()),
-            hidden
-        );
+        assert_eq!(merge_deferred(None, ok.clone()), (ok, None));
         assert_eq!(
             scope_failure(true, None),
             Some(FrameOutcome::ResourceExhausted)
