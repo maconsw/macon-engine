@@ -28,8 +28,12 @@ Cập nhật theo từng bước E6b (font test: `crates/macon-engine/tests/font
   ngôn ngữ (Han unification: `LOCALE` cố định `en-US`, không chọn biến thể SC/TC/JP/KR), không có
   chữ dọc, không ruby, không kinsoku đặc thù ngoài quy tắc ngắt dòng UAX #14 của backend (chỉ kiểm
   dấu câu đóng không đứng đầu dòng trên một câu mẫu), không ảnh golden.
-- **Emoji màu (E6b.4):** chưa hỗ trợ COLR v1 và SVG (đếm, không vẽ): font emoji dùng COLR v1 (ví dụ bản COLRv1 của Noto Color Emoji) sẽ KHÔNG ra màu cho tới khi có bộ vẽ
-  COLR v1; chưa kiểm định dạng của Segoe UI Emoji (Windows) hay font emoji Linux.
+- **Emoji màu (E6b.4), trạng thái từng điểm (review #71):**
+  - COLR v1 và SVG: KHÔNG hỗ trợ (không vẽ). Không thêm trường `color_unsupported` mới: dùng bộ đếm sẵn có `Diagnostics::glyphs_unsupported` (đã ghi trong doc của `resource.rs` và `display_list.rs`).
+  - Atlas màu đầy / glyph lớn hơn atlas 1024x1024: xác định, có test `tests/text_color.rs::atlas_limits` (`Err(Error::Device("glyph atlas too small…"))`, `glyphs_dropped` cộng dồn, `gpu_bytes_held` giữ 8 MiB, không treo; cảnh vừa atlas vẽ đúng ngay sau đó). Atlas màu KHÔNG tự lớn lên.
+  - Ngân sách khi tạo atlas: `colour_atlas_over_budget_drops_and_counts_then_recovers` và `atlas_limits::colour_atlas_creation_always_passes_the_budget_check_and_bytes_stay_consistent`. Engine không tạo lại atlas sau khi tạo (không resize), nên chưa có đường "tái tạo" nào khác để kiểm.
+  - Device lost / phục hồi GPU: **BLOCKED, KHÔNG phải riêng atlas màu.** Engine chưa có phục hồi device-lost cho BẤT KỲ tài nguyên nào (chỉ reconfigure surface và thử lại một lần khi atlas tràn). Đo thực tế: sau `device.destroy()`, `OffscreenRenderer::render` PANIC trong wgpu (uncaptured error) ở cả hai lần vẽ tiếp theo. Cần quyết định/ADR riêng cho phục hồi device-lost (tạo lại toàn bộ `Gpu`, atlas và cache glyph); chưa có test vì chưa có hành vi để kiểm.
+  - Font emoji thật: mới chạy trên Windows (và font test CBDT trên lavapipe CI). Linux (Noto Color Emoji hệ thống, bản COLRv1), macOS (Apple Color Emoji, sbix), Android/iOS: **BLOCKED, chưa kiểm, không báo PASS.**
   Không kiểm font emoji hệ thống thật (chỉ font test); cờ chỉ kiểm cặp V+N trong font test (font hệ
   thống Windows không có glyph cờ: không tuyên bố); glyph màu mới nạp khi `Raster::Color` có đủ
   4*w*h byte, nội dung khác bị đếm là không hỗ trợ; swash trả COLR v0 đã nhân alpha còn bitmap alpha

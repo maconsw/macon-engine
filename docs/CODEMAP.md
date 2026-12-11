@@ -48,7 +48,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `offscreen.rs` (theo import; 26 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
   - `resource_snapshot.rs` (theo import; 2 test)
-  - `text_color.rs` (theo import; 11 test)
+  - `text_color.rs` (theo import; 14 test)
   - `text_layout.rs` (theo import; 12 test)
   - `text_spans_render.rs` (theo import; 1 test)
   - `viewport_text.rs` (theo import; 4 test)
@@ -75,7 +75,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `offscreen.rs` (theo import; 26 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
   - `resource_snapshot.rs` (theo import; 2 test)
-  - `text_color.rs` (theo import; 11 test)
+  - `text_color.rs` (theo import; 14 test)
   - `viewport_text.rs` (theo import; 4 test)
 
 ## geometry
@@ -105,7 +105,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `resource_snapshot.rs` (theo import; 2 test)
   - `text_bidi.rs` (theo import; 12 test)
   - `text_caret.rs` (theo import; 15 test)
-  - `text_color.rs` (theo import; 11 test)
+  - `text_color.rs` (theo import; 14 test)
   - `text_layout.rs` (theo import; 12 test)
   - `text_scripts.rs` (theo import; 7 test)
   - `text_spans_render.rs` (theo import; 1 test)
@@ -168,7 +168,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `lifecycle.rs` (theo import; 4 test)
   - `limits.rs` (theo import; 6 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
-  - `text_color.rs` (theo import; 11 test)
+  - `text_color.rs` (theo import; 14 test)
   - `text_spans_render.rs` (theo import; 1 test)
   - `viewport_text.rs` (theo import; 4 test)
 
@@ -206,7 +206,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `budget_total.rs` (theo import; 3 test)
   - `lifecycle.rs` (theo import; 4 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
-  - `text_color.rs` (theo import; 11 test)
+  - `text_color.rs` (theo import; 14 test)
 
 ## runtime
 
@@ -255,7 +255,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `text_bidi.rs` (theo tên; 12 test)
   - `text_caret.rs` (theo tên; 15 test)
   - `text_cjk.rs` (theo tên; 5 test)
-  - `text_color.rs` (theo tên; 11 test)
+  - `text_color.rs` (theo tên; 14 test)
   - `text_layout.rs` (theo tên; 12 test)
   - `text_pin.rs` (theo tên; 1 test)
   - `text_scripts.rs` (theo tên; 7 test)

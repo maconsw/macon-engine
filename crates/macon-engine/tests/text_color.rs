@@ -456,3 +456,118 @@ fn colour_emoji_matches_golden_at_2x() {
     let _watchdog = common::watchdog!();
     check_golden("emoji_2x.png", 2.0);
 }
+
+/// Atlas màu là 1024x1024 (4 MiB) và KHÔNG tự lớn lên. Cảnh không vừa thì phải thất bại xác định:
+/// `Err`, glyph bị đếm là bỏ, không treo, bộ nhớ GPU giữ nguyên; cảnh vừa vẽ sau đó vẫn đúng.
+mod atlas_limits {
+    use super::*;
+
+    fn full_error(res: &Result<Image, macon_engine::Error>) -> bool {
+        matches!(res, Err(macon_engine::Error::Device(m)) if m.contains("atlas"))
+    }
+
+    #[test]
+    fn glyph_larger_than_the_atlas_is_dropped_deterministically_and_renderer_recovers() {
+        let _watchdog = common::watchdog!();
+        let Some(mut r) = common::renderer(true) else {
+            return;
+        };
+        let mut system = only_font(EMOJI);
+        // 256 dp x scale 8 = bitmap ~2048 px > 1024 px của atlas.
+        let big = scene("😀", 256.0, Color::BLACK);
+        for round in 1..=2u64 {
+            let res = r.render(&big, Size::new(400.0, 400.0), 8.0, WHITE, Some(&mut system));
+            assert!(full_error(&res), "{res:?}");
+            let stats = r.resource_stats();
+            assert_eq!(stats.diagnostics.glyphs_dropped, round, "{stats:?}");
+            assert_eq!(stats.diagnostics.over_budget, 0, "không phải lỗi ngân sách");
+            assert_eq!(stats.gpu_bytes_held, 8 * MIB, "bộ nhớ không phình");
+        }
+        // Cảnh vừa atlas vẫn vẽ đúng ngay sau đó (không có trạng thái hỏng/handle cũ).
+        let ok = scene("😀", 48.0, Color::BLACK);
+        let img = render(&mut r, &mut system, &ok, 1.0);
+        assert!(count(&img, yellowish) > 400);
+        assert_eq!(r.resource_stats().gpu_bytes_held, 8 * MIB);
+    }
+
+    #[test]
+    fn scene_with_more_colour_glyphs_than_the_atlas_holds_fails_then_a_smaller_one_draws() {
+        let _watchdog = common::watchdog!();
+        let Some(mut r) = common::renderer(true) else {
+            return;
+        };
+        let mut system = only_font(EMOJI);
+        // 300 cỡ khác nhau (mỗi cỡ là một khoá cache riêng) ~ 60..135 px: tổng diện tích > 1024².
+        let mut many = DisplayList::new();
+        for i in 0..300 {
+            many.push_text(TextPrimitive::new(
+                Point::new((i % 20) as f32 * 40.0, (i / 20) as f32 * 40.0),
+                "😀",
+                Color::BLACK,
+                TextStyle::new(60.0 + i as f32 * 0.25),
+            ));
+        }
+        let mut dropped = 0;
+        for _ in 0..3 {
+            let res = r.render(
+                &many,
+                Size::new(800.0, 640.0),
+                1.0,
+                WHITE,
+                Some(&mut system),
+            );
+            assert!(full_error(&res), "{res:?}");
+            let stats = r.resource_stats();
+            assert!(stats.diagnostics.glyphs_dropped > dropped, "đếm cộng dồn");
+            dropped = stats.diagnostics.glyphs_dropped;
+            assert_eq!(stats.gpu_bytes_held, 8 * MIB, "atlas không tăng thêm");
+        }
+        let few = scene("😀", 48.0, Color::BLACK);
+        let img = render(&mut r, &mut system, &few, 1.0);
+        assert!(count(&img, yellowish) > 400, "phục hồi ở khung kế tiếp");
+        assert_eq!(r.resource_stats().gpu_bytes_held, 8 * MIB);
+    }
+
+    /// Ngân sách phải được kiểm khi atlas màu được TẠO (lần đầu hoặc tạo lại sau khi ngân sách đổi),
+    /// và `gpu_bytes_held` phải khớp thực tế ở mỗi bước.
+    #[test]
+    fn colour_atlas_creation_always_passes_the_budget_check_and_bytes_stay_consistent() {
+        let _watchdog = common::watchdog!();
+        let Some(mut r) = common::renderer(true) else {
+            return;
+        };
+        let mut system = only_font(EMOJI);
+        let list = scene("😀", 48.0, Color::BLACK);
+        let tight = ResourceBudget {
+            max_gpu_bytes: 5 * MIB,
+            max_cpu_bytes: 64 * MIB,
+        };
+        // Lặp: nới -> tạo atlas (8 MiB); siết lại dưới mức đang giữ -> không có phân bổ mới, nhưng
+        // atlas đang giữ vẫn dùng được và số byte không đổi; renderer mới + ngân sách chặt -> từ chối.
+        r.set_budget(ResourceBudget::default());
+        let _ = render(&mut r, &mut system, &list, 1.0);
+        assert_eq!(r.resource_stats().gpu_bytes_held, 8 * MIB);
+        r.set_budget(tight);
+        let res = r.render(&list, Size::new(160.0, 64.0), 1.0, WHITE, Some(&mut system));
+        let held = r.resource_stats().gpu_bytes_held;
+        assert!(
+            held == 8 * MIB,
+            "không giải phóng/tạo lại ngầm: {held} ({res:?})"
+        );
+        let mut fresh = common::renderer(true).expect("renderer");
+        fresh.set_budget(tight);
+        let mut system2 = only_font(EMOJI);
+        let res = fresh.render(
+            &list,
+            Size::new(160.0, 64.0),
+            1.0,
+            WHITE,
+            Some(&mut system2),
+        );
+        assert!(
+            matches!(res, Err(macon_engine::Error::Budget(_))),
+            "{res:?}"
+        );
+        assert_eq!(fresh.resource_stats().gpu_bytes_held, 4 * MIB);
+    }
+}
