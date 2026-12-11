@@ -125,10 +125,11 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/gpu/timer.rs`: Đo thời gian GPU của các lớp vẽ bằng timestamp query. Chỉ để benchmark: mặc định tắt, và chỉ có khi adapter hỗ trợ `TIMESTAMP_QUERY`. Bật thì mỗi lớp vẽ phải chờ GPU xong (đồng bộ) nên làm chậm khung; đừng bật trong ứng dụng thật.
   - `src/gpu/viewport.rs`: Texture của viewport nhúng: vẽ nội dung vào texture riêng, ghép lên khung như một quad 1:1.
 - Điểm vào (mục `pub` cấp tệp gốc): (không có)
-- `pub use` ở tệp gốc: `Gpu`, `MAX_FRAME_RETRIES`, `Renderer`, `checked_target_size`, `drawn_outcome`, `offscreen_result`, `recovery_after`
+- `pub use` ở tệp gốc: `FrameOutcome`, `Gpu`, `MAX_FRAME_RETRIES`, `Renderer`, `RetryReason`, `checked_target_size`, `drawn_outcome`, `offscreen_result`, `recovery_after`
+- Re-export ở lib.rs: `FrameOutcome`, `RetryReason`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `resource`, `text`
-- Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 30
+- Được dùng bởi: `offscreen`, `platform`, `runtime`
+- Test đơn vị trong module (`#[test]`): 36
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## headless
@@ -173,9 +174,9 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/platform/mod.rs`: (gốc module, mô tả ở trên)
 - Điểm vào (mục `pub` cấp tệp gốc): fn `run`
 - `pub use` ở tệp gốc: `App`, `Context`, `PlatformEvent`, `RedrawMode`, `WindowConfig`
-- Phụ thuộc: `error`, `geometry`, `gpu`, `runtime`, `text`
+- Phụ thuộc: `error`, `geometry`, `gpu`, `resource`, `runtime`, `text`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 39
+- Test đơn vị trong module (`#[test]`): 42
 - Test tích hợp (`tests/`):
   - `headless.rs` (theo import; 3 test)
 
@@ -184,11 +185,11 @@ Không có: mọi module và tệp con đều có `//!`.
 - Hiển thị: `mod` (nội bộ)
 - Trách nhiệm: Kế toán tài nguyên GPU/CPU của một bộ vẽ: ngân sách, bộ đếm bỏ/chẩn đoán, số liệu công khai. Chỉ chứa dữ liệu và phép tính thuần (không gọi wgpu), để test trực tiếp; đồ họa ở `gpu/`.
 - Tệp: `src/resource.rs`
-- Điểm vào (mục `pub` cấp tệp gốc): struct `Accounting`, `Diagnostics`, `ResourceBudget`, `ResourceStats`; const `BYTES_PER_QUAD`, `FLOATS_PER_QUAD`
+- Điểm vào (mục `pub` cấp tệp gốc): struct `Accounting`, `Diagnostics`, `GpuHealth`, `ResourceBudget`, `ResourceStats`; fn `surface_bytes_estimate`; const `BYTES_PER_QUAD`, `FLOATS_PER_QUAD`
 - Re-export ở lib.rs: `Diagnostics`, `ResourceBudget`, `ResourceStats`
 - Phụ thuộc: (không module nào trong crate)
-- Được dùng bởi: `gpu`, `offscreen`
-- Test đơn vị trong module (`#[test]`): 4
+- Được dùng bởi: `gpu`, `offscreen`, `platform`, `runtime`
+- Test đơn vị trong module (`#[test]`): 8
 - Test tích hợp (`tests/`):
   - `resource_snapshot.rs` (theo tên; 2 test)
   - `budget.rs` (theo import; 10 test)
@@ -214,7 +215,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/runtime/time.rs`: Đồng hồ cho vòng lặp và scheduler. Thuần `std`, không biết winit.
 - Điểm vào (mục `pub` cấp tệp gốc): mod `conformance`, `context`, `event`, `input`, `loop_state`, `scheduler`, `time`
 - Re-export ở lib.rs: `input`, `scheduler`, `time`
-- Phụ thuộc: `display_list`, `error`, `geometry`, `text`
+- Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `resource`, `text`
 - Được dùng bởi: `headless`, `platform`
 - Test đơn vị trong module (`#[test]`): 25
 - Test tích hợp (`tests/`):

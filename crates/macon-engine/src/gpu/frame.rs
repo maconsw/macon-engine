@@ -98,6 +98,25 @@ pub(crate) fn drawn_outcome(
     }
 }
 
+/// Kết quả khung cửa sổ sau khi vẽ, tính cả sức khoẻ thiết bị: mất device (`lost`) thắng mọi thứ và không
+/// thử lại; hết bộ nhớ GPU (`out_of_memory`, từ scope đồng bộ quanh phần vẽ) là `ResourceExhausted`, không
+/// thử lại; còn lại như `drawn_outcome`.
+pub(crate) fn frame_after_draw(
+    lost: Option<&str>,
+    out_of_memory: bool,
+    retry: bool,
+    overflowed: bool,
+    over_budget_dropped: u64,
+) -> FrameOutcome {
+    if let Some(reason) = lost {
+        FrameOutcome::GpuError(Error::Device(format!("GPU device lost: {reason}")))
+    } else if out_of_memory {
+        FrameOutcome::ResourceExhausted
+    } else {
+        drawn_outcome(retry, overflowed, over_budget_dropped)
+    }
+}
+
 /// Đổi kết quả khung offscreen (sau lần vẽ lại duy nhất) thành `Result`, giữ nguyên lỗi như trước:
 /// bỏ phần vượt ngân sách là `Error::Budget`; atlas không đủ chỗ hoặc lỗi GPU là `Error::Device`.
 pub(crate) fn offscreen_result(
@@ -217,6 +236,32 @@ mod tests {
         assert_eq!(
             offscreen_result(FrameOutcome::GpuError(e.clone()), 0),
             Err(e)
+        );
+    }
+
+    #[test]
+    fn device_lost_beats_everything_and_never_retries() {
+        let out = frame_after_draw(Some("gone"), true, true, true, 9);
+        assert!(matches!(out, FrameOutcome::GpuError(Error::Device(ref m)) if m.contains("gone")));
+        assert!(!out.wants_redraw());
+    }
+
+    #[test]
+    fn out_of_memory_is_resource_exhausted_not_a_retry() {
+        let out = frame_after_draw(None, true, true, false, 0);
+        assert_eq!(out, FrameOutcome::ResourceExhausted);
+        assert!(!out.wants_redraw());
+    }
+
+    #[test]
+    fn no_oom_and_not_lost_falls_back_to_drawn_outcome() {
+        assert_eq!(
+            frame_after_draw(None, false, false, false, 0),
+            FrameOutcome::Success { presented: true }
+        );
+        assert_eq!(
+            frame_after_draw(None, false, true, true, 0),
+            FrameOutcome::NeedsRetry(RetryReason::AtlasReset)
         );
     }
 }
