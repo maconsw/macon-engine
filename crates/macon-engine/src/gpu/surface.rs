@@ -102,7 +102,8 @@ impl Renderer {
         }
         let device = self.gpu.core.device.clone();
         let ((), errors) = with_frame_scopes(&device, || self.apply_config(width, height));
-        self.deferred = scope_failure(errors.out_of_memory, errors.validation.as_deref());
+        let new = scope_failure(errors.out_of_memory, errors.validation.as_deref());
+        self.deferred = keep_first_failure(self.deferred.take(), new);
     }
 
     /// Ghi kích thước mới và gọi `configure` (KHÔNG có scope: người gọi phải bao trong `with_frame_scopes`).
@@ -263,6 +264,14 @@ fn scope_failure(out_of_memory: bool, validation: Option<&str>) -> Option<FrameO
 }
 
 /// Lỗi bắt được lúc resize (ngoài khung) chỉ thay thế một khung thành công bình thường; kết quả khác giữ nguyên.
+/// Giữ lỗi hoãn ĐẦU TIÊN: resize sạch sau không xoá lỗi của resize trước (chưa có khung nào báo).
+fn keep_first_failure(
+    old: Option<FrameOutcome>,
+    new: Option<FrameOutcome>,
+) -> Option<FrameOutcome> {
+    old.or(new)
+}
+
 fn merge_deferred(deferred: Option<FrameOutcome>, outcome: FrameOutcome) -> FrameOutcome {
     match deferred {
         Some(deferred) if matches!(outcome, FrameOutcome::Success { presented: true }) => deferred,
@@ -388,6 +397,18 @@ mod tests {
         assert!(!hard_failures_stalled(next_hard_failures(n, false)));
         // Không tràn số khi lỗi kéo dài.
         assert_eq!(next_hard_failures(u32::MAX, true), u32::MAX);
+    }
+
+    /// QA #866: hai resize liên tiếp (lỗi rồi sạch) không được ghi đè lỗi đầu bằng `None`.
+    #[test]
+    fn a_later_clean_resize_does_not_erase_an_earlier_failure() {
+        let failure = Some(FrameOutcome::ResourceExhausted);
+        assert_eq!(keep_first_failure(failure.clone(), None), failure);
+        assert_eq!(keep_first_failure(None, failure.clone()), failure);
+        assert_eq!(keep_first_failure(None, None), None);
+        let first = Some(FrameOutcome::ResourceExhausted);
+        let second = Some(FrameOutcome::GpuError(Error::Device("x".into())));
+        assert_eq!(keep_first_failure(first.clone(), second), first);
     }
 
     /// P1-b: lỗi lúc cấu hình lại bề mặt ngoài khung (resize) không bị mất: báo ở khung thành công kế tiếp.
