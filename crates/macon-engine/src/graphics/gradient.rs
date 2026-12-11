@@ -10,6 +10,15 @@
 //! trong `[0, 1]`, không giảm; hai stop trùng `offset` cho một chuyển cứng (tại đúng `offset` thì lấy
 //! màu của stop sau). Phần trước stop đầu và sau stop cuối giữ màu của stop đó.
 //!
+//! # Toạ độ cực lớn
+//! [`LinearGradient::sample`] và [`RadialGradient::sample`] tính vị trí `t` trên gradient bằng `f64`
+//! (hiệu và bình phương của hai `f32` hữu hạn không tràn `f64`), nên mọi điểm **hữu hạn**, kể cả
+//! `±f32::MAX`, cho `t` hữu hạn đúng dấu và độ lớn. Hệ quả theo spread:
+//! - `Clamp`: luôn đúng (điểm rất xa theo hướng gradient cho màu cuối, ngược hướng cho màu đầu).
+//! - `Repeat`/`Reflect`: đúng khi pha còn biểu diễn được; khi `|t| >= 2^53` (pha nhỏ hơn độ chính
+//!   xác của `f64`) pha được **định nghĩa là 0**, tức màu tại `offset` 0, tất định và đối xứng qua dấu.
+//! - Điểm **không hữu hạn** (NaN, `±inf`): màu tại `offset` 0, không bao giờ NaN.
+//!
 //! [`LinearGradient::sample`] và [`RadialGradient::sample`] là bộ nội suy chuẩn trên CPU để so với
 //! golden của bộ vẽ GPU; chưa có đường vẽ GPU (đi cùng bước tích hợp renderer).
 
@@ -139,18 +148,26 @@ fn premultiplied_linear(color: Color) -> [f32; 4] {
     [channel(color.r), channel(color.g), channel(color.b), a]
 }
 
-fn apply_spread(t: f32, spread: Spread) -> f32 {
+/// Giới hạn mà từ đó `f64` không còn phần thập phân (`2^53`): pha của `Repeat`/`Reflect` không còn
+/// biểu diễn được, nên được định nghĩa là 0.
+const PHASE_LIMIT: f64 = 9_007_199_254_740_992.0;
+
+/// Áp spread lên vị trí `t` (tính bằng `f64`), trả về vị trí trong `[0, 1]`. `t` không hữu hạn hoặc
+/// `|t| >= 2^53` với `Repeat`/`Reflect` cho 0 (xem "Toạ độ cực lớn" ở tài liệu mô-đun).
+fn apply_spread(t: f64, spread: Spread) -> f32 {
     if !t.is_finite() {
         return 0.0;
     }
-    match spread {
+    let position = match spread {
         Spread::Clamp => t.clamp(0.0, 1.0),
+        Spread::Repeat | Spread::Reflect if t.abs() >= PHASE_LIMIT => 0.0,
         Spread::Repeat => t - t.floor(),
         Spread::Reflect => {
             let m = t.rem_euclid(2.0);
             if m > 1.0 { 2.0 - m } else { m }
         }
-    }
+    };
+    position as f32
 }
 
 /// Gradient tuyến tính từ `start` đến `end` (dp).
@@ -217,9 +234,15 @@ impl LinearGradient {
     }
 
     /// Màu Linear RGB premultiplied tại điểm `p` (dp): bộ nội suy chuẩn trên CPU.
+    ///
+    /// Tính bằng `f64` nên điểm hữu hạn rất xa (kể cả `±f32::MAX`) không tràn; điểm không hữu hạn
+    /// cho màu tại `offset` 0. Chi tiết theo spread ở tài liệu mô-đun, mục "Toạ độ cực lớn".
     pub fn sample(&self, p: Point) -> [f32; 4] {
-        let (dx, dy) = (self.end.x - self.start.x, self.end.y - self.start.y);
-        let t = ((p.x - self.start.x) * dx + (p.y - self.start.y) * dy) / (dx * dx + dy * dy);
+        let (start_x, start_y) = (f64::from(self.start.x), f64::from(self.start.y));
+        let dx = f64::from(self.end.x) - start_x;
+        let dy = f64::from(self.end.y) - start_y;
+        let t = ((f64::from(p.x) - start_x) * dx + (f64::from(p.y) - start_y) * dy)
+            / (dx * dx + dy * dy);
         self.table.color_at(apply_spread(t, self.spread))
     }
 }
@@ -288,10 +311,14 @@ impl RadialGradient {
     }
 
     /// Màu Linear RGB premultiplied tại điểm `p` (dp): bộ nội suy chuẩn trên CPU.
+    ///
+    /// Tính bằng `f64` nên điểm hữu hạn rất xa không tràn; điểm không hữu hạn cho màu tại `offset` 0.
+    /// Chi tiết theo spread ở tài liệu mô-đun, mục "Toạ độ cực lớn".
     pub fn sample(&self, p: Point) -> [f32; 4] {
-        let distance = (p.x - self.center.x).hypot(p.y - self.center.y);
+        let distance = (f64::from(p.x) - f64::from(self.center.x))
+            .hypot(f64::from(p.y) - f64::from(self.center.y));
         self.table
-            .color_at(apply_spread(distance / self.radius, self.spread))
+            .color_at(apply_spread(distance / f64::from(self.radius), self.spread))
     }
 }
 
@@ -578,6 +605,140 @@ mod tests {
                 .iter()
                 .all(|v| v.is_finite())
         );
+    }
+
+    /// Màu tại `offset` 0 (đỏ) và `offset` 1 (xanh) của gradient đỏ → xanh, theo Linear RGB.
+    const AT_START: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const AT_END: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+    /// Giữa đỏ và xanh: nội suy trong Linear RGB premultiplied, nên là 0.5 mỗi kênh (không qua gamma).
+    const AT_MIDDLE: [f32; 4] = [0.5, 0.0, 0.5, 1.0];
+
+    const EXTREME: [f32; 5] = [f32::MAX, 1.0e30, 1.0e20, 1.0e10, 1.0e7];
+    const SPREADS: [Spread; 3] = [Spread::Clamp, Spread::Repeat, Spread::Reflect];
+
+    #[test]
+    fn extreme_coordinates_clamp_to_the_correct_end_not_the_start() {
+        // Trục +x từ 0 đến 10: điểm rất xa về +x phải cho màu CUỐI, về -x cho màu ĐẦU.
+        let g = horizontal(two(RED, BLUE), Spread::Clamp);
+        for v in EXTREME {
+            assert!(close(g.sample(pt(v, 0.0)), AT_END), "+{v}");
+            assert!(close(g.sample(pt(-v, 0.0)), AT_START), "-{v}");
+            assert!(close(g.sample(pt(v, v)), AT_END), "+{v},+{v}");
+            assert!(close(g.sample(pt(-v, -v)), AT_START), "-{v},-{v}");
+        }
+        // Gradient có cả hai đầu ở rất xa nhau: hiệu và bình phương không được tràn `f32`.
+        let wide = LinearGradient::new(
+            pt(-5.0e18, 0.0),
+            pt(5.0e18, 0.0),
+            two(RED, BLUE),
+            Spread::Clamp,
+        )
+        .expect("wide gradient");
+        assert!(close(wide.sample(pt(f32::MAX, 0.0)), AT_END));
+        assert!(close(wide.sample(pt(-f32::MAX, 0.0)), AT_START));
+        assert!(close(wide.sample(pt(0.0, 0.0)), AT_MIDDLE));
+    }
+
+    #[test]
+    fn extreme_radial_coordinates_clamp_to_the_end() {
+        let r = RadialGradient::new(pt(0.0, 0.0), 1.0, two(RED, BLUE), Spread::Clamp)
+            .expect("gradient");
+        for v in EXTREME {
+            assert!(close(r.sample(pt(v, 0.0)), AT_END), "+{v}");
+            assert!(close(r.sample(pt(-v, 0.0)), AT_END), "-{v}");
+            assert!(close(r.sample(pt(v, -v)), AT_END), "{v},-{v}");
+        }
+        // `hypot` của hai thành phần cực lớn tràn `f32`: phải vẫn là màu cuối.
+        assert!(close(r.sample(pt(f32::MAX, f32::MAX)), AT_END));
+        assert!(close(r.sample(pt(-f32::MAX, f32::MAX)), AT_END));
+        // Tâm cũng ở rất xa.
+        let far = RadialGradient::new(pt(f32::MAX, 0.0), 1.0, two(RED, BLUE), Spread::Clamp)
+            .expect("far gradient");
+        assert!(close(far.sample(pt(f32::MAX, 0.0)), AT_START));
+        assert!(close(far.sample(pt(-f32::MAX, 0.0)), AT_END));
+    }
+
+    #[test]
+    fn extreme_coordinates_stay_finite_in_range_and_symmetric_for_every_spread() {
+        let linear = |spread| horizontal(two(RED, BLUE), spread);
+        let radial = |spread| {
+            RadialGradient::new(pt(0.0, 0.0), 10.0, two(RED, BLUE), spread).expect("gradient")
+        };
+        for spread in SPREADS {
+            for v in EXTREME {
+                for (name, plus, minus) in [
+                    (
+                        "linear",
+                        linear(spread).sample(pt(v, v)),
+                        linear(spread).sample(pt(-v, -v)),
+                    ),
+                    (
+                        "radial",
+                        radial(spread).sample(pt(v, v)),
+                        radial(spread).sample(pt(-v, -v)),
+                    ),
+                ] {
+                    for c in plus.iter().chain(&minus) {
+                        assert!(
+                            c.is_finite() && (0.0..=1.0).contains(c),
+                            "{name} {spread:?} {v}: {plus:?} {minus:?}"
+                        );
+                    }
+                }
+                // Radial đối xứng qua tâm: điểm đối nhau cùng màu.
+                assert_eq!(
+                    radial(spread).sample(pt(v, v)),
+                    radial(spread).sample(pt(-v, -v)),
+                    "{spread:?} {v}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn repeat_and_reflect_beyond_f64_phase_precision_are_defined_as_the_start_color() {
+        // |t| >= 2^53: pha không biểu diễn được; hợp đồng là màu tại offset 0, cả hai dấu.
+        for spread in [Spread::Repeat, Spread::Reflect] {
+            let g = horizontal(two(RED, BLUE), spread);
+            for v in [f32::MAX, 1.0e30, 1.0e20] {
+                assert!(close(g.sample(pt(v, 0.0)), AT_START), "{spread:?} +{v}");
+                assert!(close(g.sample(pt(-v, 0.0)), AT_START), "{spread:?} -{v}");
+            }
+        }
+    }
+
+    #[test]
+    fn repeat_and_reflect_stay_exact_where_the_phase_is_representable() {
+        // Gradient dài 1 theo +x. 4194304.5 là số f32 biểu diễn được (bước 0.5 ở 2^22), nên pha
+        // 0.5 phải đúng, không bị làm tròn về 0.
+        let line = |spread| {
+            LinearGradient::new(pt(0.0, 0.0), pt(1.0, 0.0), two(RED, BLUE), spread)
+                .expect("gradient")
+        };
+        let mid = |g: &LinearGradient, x: f32| g.sample(pt(x, 0.0));
+        let repeat = line(Spread::Repeat);
+        assert!(close(mid(&repeat, 4_194_304.5), mid(&repeat, 0.5)));
+        assert!(close(mid(&repeat, -4_194_304.5), mid(&repeat, 0.5)));
+        let reflect = line(Spread::Reflect);
+        assert!(close(mid(&reflect, 4_194_304.5), mid(&reflect, 0.5)));
+        assert!(close(mid(&repeat, 0.5), AT_MIDDLE));
+    }
+
+    #[test]
+    fn non_finite_points_are_the_start_color_for_every_spread() {
+        for spread in SPREADS {
+            let g = horizontal(two(RED, BLUE), spread);
+            let r =
+                RadialGradient::new(pt(0.0, 0.0), 1.0, two(RED, BLUE), spread).expect("gradient");
+            for p in [
+                pt(f32::NAN, 0.0),
+                pt(f32::INFINITY, 0.0),
+                pt(0.0, f32::NEG_INFINITY),
+            ] {
+                assert!(close(g.sample(p), AT_START), "{spread:?} {p:?}");
+                assert!(close(r.sample(p), AT_START), "{spread:?} {p:?}");
+            }
+        }
     }
 
     #[test]
