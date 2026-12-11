@@ -244,6 +244,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Test tích hợp (`tests/`):
   - `text_bidi.rs` (theo tên; 12 test)
   - `text_caret.rs` (theo tên; 15 test)
+  - `text_cjk.rs` (theo tên; 5 test)
   - `text_layout.rs` (theo tên; 12 test)
   - `text_pin.rs` (theo tên; 1 test)
   - `text_scripts.rs` (theo tên; 7 test)
@@ -273,6 +274,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `text_index.rs` (theo tên; 9 test)
   - `text_bidi.rs` (theo import; 12 test)
   - `text_caret.rs` (theo import; 15 test)
+  - `text_cjk.rs` (theo import; 5 test)
   - `text_scripts.rs` (theo import; 7 test)
 
 ## Test tích hợp không ghép được với module nào
