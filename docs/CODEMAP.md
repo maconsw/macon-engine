@@ -150,7 +150,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): mod `image`, `path`
 - Phụ thuộc: `error`, `geometry`
 - Được dùng bởi: `render`
-- Test đơn vị trong module (`#[test]`): 38
+- Test đơn vị trong module (`#[test]`): 45
 - Test tích hợp (`tests/`):
   - `image_decode.rs` (theo import; 16 test)
 
