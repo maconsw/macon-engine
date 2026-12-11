@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::{Color, Rect, Size};
+use crate::resource::{ResourceBudget, ResourceStats};
 use crate::runtime::event::RedrawMode;
 use crate::runtime::input::CursorIcon;
 use crate::runtime::loop_state::Commands;
@@ -17,6 +18,7 @@ pub struct Context<'a> {
     pub(crate) timers: &'a mut Timers,
     pub(crate) proxy: &'a Proxy,
     pub(crate) now: Instant,
+    pub(crate) stats: ResourceStats,
     pub(crate) commands: Commands,
 }
 
@@ -33,6 +35,7 @@ impl<'a> Context<'a> {
             timers,
             proxy,
             now,
+            stats: ResourceStats::default(),
             commands: Commands::default(),
         }
     }
@@ -83,6 +86,18 @@ impl Context<'_> {
     /// Đổi chế độ vẽ; giữ nguyên cho tới khi đổi lại. Mặc định `OnDemand`.
     pub fn set_redraw_mode(&mut self, mode: RedrawMode) {
         self.commands.mode = Some(mode);
+    }
+
+    /// Số liệu tài nguyên GPU của bộ vẽ cửa sổ tại thời điểm bắt đầu sự kiện này (ảnh chụp, không cập
+    /// nhật trong lúc xử lý). Mọi giá trị 0 khi không có bộ vẽ GPU (vd. chạy headless).
+    pub fn resource_stats(&self) -> ResourceStats {
+        self.stats
+    }
+
+    /// Đặt ngân sách tài nguyên cho các khung SAU (xem [`ResourceBudget`]); gọi lần cuối thắng. Ngân sách
+    /// tính cả texture của surface theo ước tính.
+    pub fn set_budget(&mut self, budget: ResourceBudget) {
+        self.commands.budget = Some(budget);
     }
 
     /// Thoát vòng lặp.

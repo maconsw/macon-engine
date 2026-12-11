@@ -3,6 +3,7 @@
 use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::Color;
+use crate::resource::{ResourceBudget, ResourceStats, surface_bytes_estimate};
 use crate::text::TextSystem;
 
 use super::context::Gpu;
@@ -84,8 +85,28 @@ impl Renderer {
         }
         self.config.width = width;
         self.config.height = height;
+        self.update_surface_estimate();
         self.surface.configure(&self.gpu.core.device, &self.config);
         self.configured = Some(target);
+    }
+
+    /// Cập nhật ƯỚC TÍNH byte texture surface vào ngân sách (tràn thì coi như vô hạn để mọi thứ khác bị bỏ).
+    fn update_surface_estimate(&mut self) {
+        let bpp = self.config.format.block_copy_size(None).unwrap_or(4);
+        let images = self.config.desired_maximum_frame_latency.saturating_add(1);
+        self.gpu.acct.surface_bytes =
+            surface_bytes_estimate(self.config.width, self.config.height, bpp, images)
+                .unwrap_or(u64::MAX);
+    }
+
+    /// Đặt ngân sách cho các khung sau.
+    pub(crate) fn set_budget(&mut self, budget: ResourceBudget) {
+        self.gpu.acct.budget = budget;
+    }
+
+    /// Số liệu tài nguyên hiện tại.
+    pub(crate) fn stats(&self) -> ResourceStats {
+        self.gpu.stats()
     }
 
     /// Bề mặt đã lỗi liên tiếp tới giới hạn thử lại: vòng lặp không được tự vẽ tiếp.

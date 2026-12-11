@@ -22,6 +22,7 @@ mod timer;
 mod viewport;
 
 pub(crate) use context::Gpu;
+pub use frame::{FrameOutcome, RetryReason};
 pub(crate) use frame::{drawn_outcome, offscreen_result};
 // Chỉ test của `platform` dùng hai tên này (logic phục hồi nằm trong `Renderer`).
 #[cfg(test)]
