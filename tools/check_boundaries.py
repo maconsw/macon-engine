@@ -81,15 +81,9 @@ def check_workspace_os_api(metadata):
 
 # Vòng phụ thuộc đã biết giữa các module cấp cao. Mỗi mục: tập module của MỘT thành phần liên thông mạnh, lý do, hạn (ISO).
 # Vòng lớn hơn/khác tập này, hoặc mục quá hạn, là lỗi. Gỡ mục khi vòng được phá.
-CYCLE_ALLOW = [
-    {
-        "modules": ("frame", "render", "text_render", "viewport"),
-        "reason": "vòng còn lại sau A1 (đã gỡ resource khỏi vòng): frame<->render (frame dùng kiểu của render, render "
-        "dùng frame), render->text_render->render, render->viewport->text_render. Phá vòng bằng cách chuyển các "
-        "kiểu dùng chung xuống một module lá (A4 tách ngữ cảnh GPU khỏi render.rs).",
-        "until": "2027-03-31",
-    },
-]
+# Hiện rỗng: A4 gỡ vòng cuối (frame/render/text_render/viewport) bằng cách gom GPU vào module `gpu` và đưa phần dùng
+# chung xuống module lá; mọi vòng mới đều là lỗi.
+CYCLE_ALLOW = []
 
 _CFG_TEST_MOD = re.compile(r"#\[cfg\(test\)\]\s*(?:pub\s+)?mod\s+\w+\s*\{")
 _CRATE_REF = re.compile(r"\bcrate::(\w+)")

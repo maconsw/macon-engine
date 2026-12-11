@@ -10,22 +10,16 @@ Nguồn: `crates/macon-engine/src` và `crates/macon-engine/tests` (không gồm
 
 - [`display_list`](#display_list): `pub mod`
 - [`error`](#error): `pub mod`
-- [`frame`](#frame): `mod` (nội bộ)
 - [`geometry`](#geometry): `pub mod`
-- [`gpu_timer`](#gpu_timer): `mod` (nội bộ)
+- [`gpu`](#gpu): `mod` (nội bộ)
 - [`graphics`](#graphics): `pub mod`
 - [`headless`](#headless): `pub mod`
-- [`input`](#input): `pub mod`
 - [`offscreen`](#offscreen): `pub mod`
 - [`platform`](#platform): `pub mod`
-- [`render`](#render): `mod` (nội bộ)
 - [`resource`](#resource): `mod` (nội bộ)
-- [`scheduler`](#scheduler): `pub mod`
+- [`runtime`](#runtime): `mod` (nội bộ)
 - [`text`](#text): `pub mod`
 - [`text_index`](#text_index): `pub mod`
-- [`text_render`](#text_render): `mod` (nội bộ)
-- [`time`](#time): `pub mod`
-- [`viewport`](#viewport): `mod` (nội bộ)
 
 ## Thiếu tài liệu module
 
@@ -38,7 +32,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Tệp: `src/display_list.rs`
 - Điểm vào (mục `pub` cấp tệp gốc): struct `Border`, `ClipGroup`, `DisplayList`, `RectPrimitive`, `TextPrimitive`, `ViewportPrimitive`; enum `ClipShape`, `Primitive`; const `MAX_CLIP_DEPTH`
 - Phụ thuộc: `error`, `geometry`, `text`
-- Được dùng bởi: `offscreen`, `platform`, `render`, `text_render`
+- Được dùng bởi: `gpu`, `offscreen`, `runtime`
 - Test đơn vị trong module (`#[test]`): 10
 - Test tích hợp (`tests/`):
   - `budget.rs` (theo import; 10 test)
@@ -67,7 +61,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): enum `Error`
 - Re-export ở lib.rs: `Error`
 - Phụ thuộc: (không module nào trong crate)
-- Được dùng bởi: `display_list`, `frame`, `graphics`, `headless`, `offscreen`, `platform`, `render`, `scheduler`, `text`
+- Được dùng bởi: `display_list`, `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `runtime`, `text`
 - Test đơn vị trong module (`#[test]`): 1
 - Test tích hợp (`tests/`):
   - `budget.rs` (theo import; 10 test)
@@ -84,17 +78,6 @@ Không có: mọi module và tệp con đều có `//!`.
   - `resource_snapshot.rs` (theo import; 2 test)
   - `viewport_text.rs` (theo import; 4 test)
 
-## frame
-
-- Hiển thị: `mod` (nội bộ)
-- Trách nhiệm: Kết quả của MỘT khung vẽ, thống nhất cho đường cửa sổ và đường offscreen. Chỉ chứa phép ánh xạ thuần (không gọi GPU) để test trực tiếp; nơi vẽ ở `render.rs` và `offscreen.rs`.
-- Tệp: `src/frame.rs`
-- Điểm vào (mục `pub` cấp tệp gốc): enum `FrameOutcome`, `RetryReason`; fn `drawn_outcome`, `offscreen_result`, `surface_failure_outcome`
-- Phụ thuộc: `error`, `render`
-- Được dùng bởi: `offscreen`, `render`
-- Test đơn vị trong module (`#[test]`): 6
-- Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
-
 ## geometry
 
 - Hiển thị: `pub mod`
@@ -102,7 +85,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Tệp: `src/geometry.rs`
 - Điểm vào (mục `pub` cấp tệp gốc): struct `Color`, `Point`, `Rect`, `Size`
 - Phụ thuộc: (không module nào trong crate)
-- Được dùng bởi: `display_list`, `graphics`, `headless`, `input`, `offscreen`, `platform`, `render`, `text`
+- Được dùng bởi: `display_list`, `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `runtime`, `text`
 - Test đơn vị trong module (`#[test]`): 2
 - Test tích hợp (`tests/`):
   - `budget.rs` (theo import; 10 test)
@@ -127,23 +110,37 @@ Không có: mọi module và tệp con đều có `//!`.
   - `text_spans_render.rs` (theo import; 1 test)
   - `viewport_text.rs` (theo import; 4 test)
 
-## gpu_timer
+## gpu
 
 - Hiển thị: `mod` (nội bộ)
-- Trách nhiệm: Đo thời gian GPU của các lớp vẽ bằng timestamp query. Chỉ để benchmark: mặc định tắt, và chỉ có khi adapter hỗ trợ `TIMESTAMP_QUERY`. Bật thì mỗi lớp vẽ phải chờ GPU xong (đồng bộ) nên làm chậm khung; đừng bật trong ứng dụng thật.
-- Tệp: `src/gpu_timer.rs`
-- Điểm vào (mục `pub` cấp tệp gốc): struct `GpuTimer`
-- Phụ thuộc: (không module nào trong crate)
-- Được dùng bởi: `render`
-- Test đơn vị trong module (`#[test]`): 0
+- Trách nhiệm: Toàn bộ phần GPU của engine (wgpu), chia theo trách nhiệm:
+- Tệp:
+  - `src/gpu/batch.rs`: Gộp lệnh vẽ liên tiếp cùng loại thành lượt vẽ (giữ thứ tự lớp) và chia instance thành các buffer không vượt giới hạn của device.
+  - `src/gpu/clip.rs`: Vùng clip theo pixel vật lý cho scissor (E5.1).
+  - `src/gpu/context.rs`: Ngữ cảnh GPU: thiết bị, hàng đợi, pipeline hình và trạng thái riêng của một bộ vẽ (atlas chữ, pool viewport, kế toán ngân sách, chẩn đoán). Việc vẽ nằm ở `draw.rs`, bề mặt cửa sổ ở `surface.rs`.
+  - `src/gpu/draw.rs`: Vẽ một lớp: dựng instance từ display list (hình, chữ, viewport lồng nhau), gộp lượt vẽ, ghi buffer và submit. Dùng chung cho bề mặt cửa sổ và vẽ offscreen.
+  - `src/gpu/frame.rs`: Kết quả của MỘT khung vẽ, thống nhất cho đường cửa sổ và đường offscreen. Chỉ chứa phép ánh xạ thuần (không gọi GPU) để test trực tiếp; nơi vẽ ở `gpu/surface.rs` và `offscreen.rs`.
+  - `src/gpu/instance.rs`: Dữ liệu gửi lên GPU: đổi màu sRGB sang tuyến tính và mã hoá instance (16 f32) của hình chữ nhật.
+  - `src/gpu/mod.rs`: (gốc module, mô tả ở trên)
+  - `src/gpu/pipeline.rs`: Pipeline render dùng chung: hình chữ nhật, và quad có texture (atlas glyph, viewport).
+  - `src/gpu/recovery.rs`: Phục hồi khi không lấy được khung từ bề mặt, và giới hạn vẽ lại (bề mặt, atlas glyph).
+  - `src/gpu/surface.rs`: Bề mặt cửa sổ wgpu: khởi tạo, cấu hình lại khi resize hoặc mất bề mặt, present.
+  - `src/gpu/target.rs`: Kích thước đích vẽ theo pixel vật lý: đổi từ dp (một lần), kiểm giới hạn texture, đặt viewport.
+  - `src/gpu/text_render.rs`: Vẽ chữ: atlas glyph R8 (xếp theo kệ) + pipeline quad có mặt nạ alpha.
+  - `src/gpu/timer.rs`: Đo thời gian GPU của các lớp vẽ bằng timestamp query. Chỉ để benchmark: mặc định tắt, và chỉ có khi adapter hỗ trợ `TIMESTAMP_QUERY`. Bật thì mỗi lớp vẽ phải chờ GPU xong (đồng bộ) nên làm chậm khung; đừng bật trong ứng dụng thật.
+  - `src/gpu/viewport.rs`: Texture của viewport nhúng: vẽ nội dung vào texture riêng, ghép lên khung như một quad 1:1.
+- Điểm vào (mục `pub` cấp tệp gốc): (không có)
+- `pub use` ở tệp gốc: `Gpu`, `MAX_FRAME_RETRIES`, `Renderer`, `checked_target_size`, `drawn_outcome`, `offscreen_result`, `recovery_after`
+- Phụ thuộc: `display_list`, `error`, `geometry`, `resource`, `text`
+- Được dùng bởi: `offscreen`, `platform`
+- Test đơn vị trong module (`#[test]`): 35
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
 
 - Hiển thị: `pub mod`
-- Trách nhiệm: Graphics 2D (E5): logic vẽ riêng từng tính năng, tách khỏi `render.rs`.
+- Trách nhiệm: Graphics 2D (E5): logic vẽ riêng từng tính năng, tách khỏi `gpu/`.
 - Tệp:
-  - `src/graphics/clip.rs`: Vùng clip theo pixel vật lý cho scissor (E5.1).
   - `src/graphics/golden_cpu.rs`: Ảnh tham chiếu sinh bằng CPU cho gradient và path (chỉ test). Tất định, không cần GPU, chạy ở mọi job CI. Ảnh nằm trong `tests/golden/cpu/` và là đích so sánh (dung sai 3/255 mỗi kênh, như golden hiện có) cho bộ vẽ GPU khi phần GPU của E5.4/E5.6 xong; hiện test này chỉ khoá bộ nội suy gradient và bộ tessellation path khỏi thay đổi ngoài ý muốn (dung sai CPU với CPU là 1/255 cho khác biệt `powf` giữa nền tảng).
   - `src/graphics/gradient.rs`: Gradient (E5.6), phần thuần CPU: kiểu, kiểm tra dữ liệu và bộ nội suy chuẩn trên CPU.
   - `src/graphics/image.rs`: Ảnh làm nguồn vẽ (E5.3), phần thuần CPU: giải mã PNG có giới hạn và tay cầm có generation.
@@ -151,8 +148,8 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/graphics/path.rs`: Path 2D (E5.4), phần thuần CPU: dựng path có kiểm tra và tessellation bằng `lyon_tessellation`.
 - Điểm vào (mục `pub` cấp tệp gốc): mod `gradient`, `image`, `path`
 - Phụ thuộc: `error`, `geometry`
-- Được dùng bởi: `render`
-- Test đơn vị trong module (`#[test]`): 66
+- Được dùng bởi: (không module nào trong crate)
+- Test đơn vị trong module (`#[test]`): 63
 - Test tích hợp (`tests/`):
   - `image_decode.rs` (theo import; 16 test)
 
@@ -162,22 +159,11 @@ Không có: mọi module và tệp con đều có `//!`.
 - Trách nhiệm: Chạy một `App` không cửa sổ: cùng trait `App`, cùng `Context`, cùng `LoopState`/hẹn giờ/`Proxy` với đường cửa sổ. Dùng cho test animation, screenshot và CI không có màn hình.
 - Tệp: `src/headless.rs`
 - Điểm vào (mục `pub` cấp tệp gốc): struct `HeadlessConfig`; enum `TimeMode`; fn `run`; const `DEFAULT_MAX_EVENTS`
-- Phụ thuộc: `error`, `geometry`, `offscreen`, `platform`, `scheduler`, `text`, `time`
+- Phụ thuộc: `error`, `geometry`, `offscreen`, `runtime`, `text`
 - Được dùng bởi: (không module nào trong crate)
 - Test đơn vị trong module (`#[test]`): 13
 - Test tích hợp (`tests/`):
   - `headless.rs` (theo tên; 3 test)
-
-## input
-
-- Hiển thị: `pub mod`
-- Trách nhiệm: Input thô theo kiểu của Macon (không lộ `winit`). Vị trí và delta cuộn tính bằng dp.
-- Tệp: `src/input.rs`
-- Điểm vào (mục `pub` cấp tệp gốc): struct `Modifiers`; enum `ButtonState`, `CursorIcon`, `Key`, `NamedKey`, `PointerButton`, `ScrollDelta`
-- Phụ thuộc: `geometry`
-- Được dùng bởi: `platform`
-- Test đơn vị trong module (`#[test]`): 10
-- Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## offscreen
 
@@ -185,7 +171,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Trách nhiệm: Vẽ display list ra ảnh RGBA không cần cửa sổ (screenshot, ảnh golden).
 - Tệp: `src/offscreen.rs`
 - Điểm vào (mục `pub` cấp tệp gốc): struct `Image`, `OffscreenConfig`, `OffscreenRenderer`
-- Phụ thuộc: `display_list`, `error`, `frame`, `geometry`, `render`, `resource`, `text`
+- Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `resource`, `text`
 - Được dùng bởi: `headless`
 - Test đơn vị trong module (`#[test]`): 4
 - Test tích hợp (`tests/`):
@@ -205,34 +191,26 @@ Không có: mọi module và tệp con đều có `//!`.
 
 - Hiển thị: `pub mod`
 - Trách nhiệm: Cửa sổ và vòng lặp sự kiện. Event-driven: chỉ vẽ khi có `RedrawRequested`.
-- Tệp: `src/platform.rs`
-- Điểm vào (mục `pub` cấp tệp gốc): struct `Context`, `WindowConfig`; enum `PlatformEvent`, `RedrawMode`; trait `App`; fn `run`
-- Phụ thuộc: `display_list`, `error`, `geometry`, `input`, `render`, `scheduler`, `text`, `time`
-- Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 32
+- Tệp:
+  - `src/platform/input.rs`: Ánh xạ input của winit sang kiểu của Macon (chỗ DUY NHẤT đổi kiểu winit thành input của engine).
+  - `src/platform/mod.rs`: (gốc module, mô tả ở trên)
+- Điểm vào (mục `pub` cấp tệp gốc): fn `run`
+- `pub use` ở tệp gốc: `App`, `Context`, `PlatformEvent`, `RedrawMode`, `WindowConfig`
+- Phụ thuộc: `error`, `geometry`, `gpu`, `runtime`, `text`
+- Được dùng bởi: (không module nào trong crate)
+- Test đơn vị trong module (`#[test]`): 39
 - Test tích hợp (`tests/`):
   - `headless.rs` (theo import; 3 test)
-
-## render
-
-- Hiển thị: `mod` (nội bộ)
-- Trách nhiệm: Bề mặt wgpu: khởi tạo, resize, xoá màu và present.
-- Tệp: `src/render.rs`
-- Điểm vào (mục `pub` cấp tệp gốc): struct `Gpu`, `GpuCore`, `Recovery`, `Renderer`; fn `checked_target_size`, `linear_rgba`, `physical_size`, `recovery_after`, `write_floats`; const `MAX_FRAME_RETRIES`
-- Phụ thuộc: `display_list`, `error`, `frame`, `geometry`, `gpu_timer`, `graphics`, `resource`, `text`, `text_render`, `viewport`
-- Được dùng bởi: `frame`, `offscreen`, `platform`, `text_render`
-- Test đơn vị trong module (`#[test]`): 23
-- Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## resource
 
 - Hiển thị: `mod` (nội bộ)
-- Trách nhiệm: Kế toán tài nguyên GPU/CPU của một bộ vẽ: ngân sách, bộ đếm bỏ/chẩn đoán, số liệu công khai. Chỉ chứa dữ liệu và phép tính thuần (không gọi wgpu), để test trực tiếp; đồ họa ở `render.rs`.
+- Trách nhiệm: Kế toán tài nguyên GPU/CPU của một bộ vẽ: ngân sách, bộ đếm bỏ/chẩn đoán, số liệu công khai. Chỉ chứa dữ liệu và phép tính thuần (không gọi wgpu), để test trực tiếp; đồ họa ở `gpu/`.
 - Tệp: `src/resource.rs`
 - Điểm vào (mục `pub` cấp tệp gốc): struct `Accounting`, `Diagnostics`, `ResourceBudget`, `ResourceStats`; const `BYTES_PER_QUAD`, `FLOATS_PER_QUAD`
 - Re-export ở lib.rs: `Diagnostics`, `ResourceBudget`, `ResourceStats`
 - Phụ thuộc: (không module nào trong crate)
-- Được dùng bởi: `offscreen`, `render`, `text_render`
+- Được dùng bởi: `gpu`, `offscreen`
 - Test đơn vị trong module (`#[test]`): 4
 - Test tích hợp (`tests/`):
   - `resource_snapshot.rs` (theo tên; 2 test)
@@ -244,15 +222,24 @@ Không có: mọi module và tệp con đều có `//!`.
   - `lifecycle.rs` (theo import; 4 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
 
-## scheduler
+## runtime
 
-- Hiển thị: `pub mod`
-- Trách nhiệm: Hẹn giờ một lần theo deadline. Thuần `std`, không biết winit; chỉ dùng trong luồng vòng lặp.
-- Tệp: `src/scheduler.rs`
-- Điểm vào (mục `pub` cấp tệp gốc): struct `Proxy`, `Scheduler`, `TimerId`; const `MAX_TIMERS`
-- Phụ thuộc: `error`
+- Hiển thị: `mod` (nội bộ)
+- Trách nhiệm: Runtime dùng chung cho mọi backend (cửa sổ winit, headless): hẹn giờ, đồng hồ. Không biết `winit`/`wgpu`.
+- Tệp:
+  - `src/runtime/conformance.rs`: App và chuỗi sự kiện chuẩn dùng chung cho test "đường cửa sổ mô phỏng" và "headless" nhận cùng một chuỗi sự kiện.
+  - `src/runtime/context.rs`: `Context`: công cụ ứng dụng dùng trong `App::event`. Không biết `winit`.
+  - `src/runtime/event.rs`: Sự kiện nền tảng theo kiểu của Macon, `App` và cấu hình cửa sổ. Không biết `winit`.
+  - `src/runtime/input.rs`: Input thô theo kiểu của Macon (không lộ `winit`). Vị trí và delta cuộn tính bằng dp.
+  - `src/runtime/loop_state.rs`: Trạng thái vòng lặp (khi nào xin khung mới), lệnh của ứng dụng và hẹn giờ đến hạn. Không biết `winit`: test bằng bộ đếm khung mà không cần cửa sổ.
+  - `src/runtime/mod.rs`: (gốc module, mô tả ở trên)
+  - `src/runtime/scheduler.rs`: Hẹn giờ một lần theo deadline. Thuần `std`, không biết winit; chỉ dùng trong luồng vòng lặp.
+  - `src/runtime/time.rs`: Đồng hồ cho vòng lặp và scheduler. Thuần `std`, không biết winit.
+- Điểm vào (mục `pub` cấp tệp gốc): mod `conformance`, `context`, `event`, `input`, `loop_state`, `scheduler`, `time`
+- Re-export ở lib.rs: `input`, `scheduler`, `time`
+- Phụ thuộc: `display_list`, `error`, `geometry`, `text`
 - Được dùng bởi: `headless`, `platform`
-- Test đơn vị trong module (`#[test]`): 19
+- Test đơn vị trong module (`#[test]`): 25
 - Test tích hợp (`tests/`):
   - `headless.rs` (theo import; 3 test)
 
@@ -275,7 +262,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): struct `TextSystem`
 - `pub use` ở tệp gốc: `Affinity`, `CaretPosition`, `DEFAULT_MAX_FONT_BYTES`, `FontConfig`, `FontFamily`, `FontId`, `FontMode`, `GlyphReport`, `MAX_FONTS`, `MAX_FONT_DP`, `PlacedGlyph`, `Raster`, `Span`, `TextLayout`, `TextLayoutError`, `TextStats`, `TextStyle`, `spans_for_draw`, `validate_spans`
 - Phụ thuộc: `error`, `geometry`, `text_index`
-- Được dùng bởi: `display_list`, `headless`, `offscreen`, `platform`, `render`, `text_render`
+- Được dùng bởi: `display_list`, `gpu`, `headless`, `offscreen`, `platform`, `runtime`
 - Test đơn vị trong module (`#[test]`): 20
 - Test tích hợp (`tests/`):
   - `text_bidi.rs` (theo tên; 12 test)
@@ -311,40 +298,6 @@ Không có: mọi module và tệp con đều có `//!`.
   - `text_bidi.rs` (theo import; 12 test)
   - `text_caret.rs` (theo import; 15 test)
   - `text_scripts.rs` (theo import; 7 test)
-
-## text_render
-
-- Hiển thị: `mod` (nội bộ)
-- Trách nhiệm: Vẽ chữ: atlas glyph R8 (xếp theo kệ) + pipeline quad có mặt nạ alpha.
-- Tệp: `src/text_render.rs`
-- Điểm vào (mục `pub` cấp tệp gốc): struct `Queued`, `ShelfPacker`, `TextRenderer`; fn `create_textured_quad_pipeline`, `texture_sampler_layout`; const `ATLAS_BYTES`
-- Phụ thuộc: `display_list`, `render`, `resource`, `text`
-- Được dùng bởi: `render`, `viewport`
-- Test đơn vị trong module (`#[test]`): 3
-- Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
-
-## time
-
-- Hiển thị: `pub mod`
-- Trách nhiệm: Đồng hồ cho vòng lặp và scheduler. Thuần `std`, không biết winit.
-- Tệp: `src/time.rs`
-- Điểm vào (mục `pub` cấp tệp gốc): struct `ManualClock`, `SystemClock`; trait `Clock`
-- Phụ thuộc: (không module nào trong crate)
-- Được dùng bởi: `headless`, `platform`
-- Test đơn vị trong module (`#[test]`): 3
-- Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
-
-## viewport
-
-- Hiển thị: `mod` (nội bộ)
-- Trách nhiệm: Texture của viewport nhúng: vẽ nội dung vào texture riêng, ghép lên khung như một quad 1:1.
-- Tệp: `src/viewport.rs`
-- Điểm vào (mục `pub` cấp tệp gốc): struct `ViewportPool`
-- Phụ thuộc: `text_render`
-- Được dùng bởi: `render`
-- Test đơn vị trong module (`#[test]`): 0
-- Test tích hợp (`tests/`):
-  - `viewport_text.rs` (theo tên; 4 test)
 
 ## Test tích hợp không ghép được với module nào
 

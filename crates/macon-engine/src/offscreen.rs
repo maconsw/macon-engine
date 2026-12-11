@@ -8,7 +8,7 @@ use std::sync::{Mutex, PoisonError, mpsc};
 use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::{Color, Size};
-use crate::render::{Gpu, checked_target_size};
+use crate::gpu::{Gpu, checked_target_size};
 use crate::resource::ResourceBudget;
 use crate::text::TextSystem;
 
@@ -285,8 +285,8 @@ impl OffscreenRenderer {
                 .draw(&view, clear, list, text, scale_factor, (width, height));
         }
         let dropped = self.gpu.stats().diagnostics.over_budget - over_before;
-        let outcome = crate::frame::drawn_outcome(false, needs_redraw, dropped);
-        crate::frame::offscreen_result(outcome, dropped)?;
+        let outcome = crate::gpu::drawn_outcome(false, needs_redraw, dropped);
+        crate::gpu::offscreen_result(outcome, dropped)?;
         self.read_back(&texture, width, height)
     }
 

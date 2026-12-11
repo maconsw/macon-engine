@@ -2,6 +2,8 @@
 
 use crate::geometry::Rect;
 
+use super::target::physical_size;
+
 /// Hình chữ nhật pixel vật lý `[x0, x1) x [y0, y1)` (gốc trên-trái), dùng cho scissor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PixelRect {
@@ -30,10 +32,7 @@ impl PixelRect {
     /// Vùng clip `rect` (dp) ở `scale`: cùng quy tắc `viewport_placement` (gốc làm tròn, kích thước
     /// `ceil`), để clip và viewport khớp nhau ở 125%/150%.
     pub(crate) fn from_clip(rect: &Rect, scale: f32) -> Self {
-        // Cùng quy tắc `render::physical_size` (ceil, không âm); lặp lại ở đây để `graphics` không
-        // phụ thuộc `render` (sẽ tạo vòng phụ thuộc); test ở render.rs giữ hai nơi khớp nhau.
-        let to_pixels = |dp: f32| (dp * scale).max(0.0).ceil() as u32;
-        let (width, height) = (to_pixels(rect.size.width), to_pixels(rect.size.height));
+        let (width, height) = physical_size(rect.size, scale);
         // `as i64` từ f32 bão hoà, không tràn.
         let x0 = (rect.origin.x * scale).round() as i64;
         let y0 = (rect.origin.y * scale).round() as i64;
@@ -75,7 +74,7 @@ mod tests {
         use crate::geometry::{Point, Size};
         let rect = Rect::new(Point::new(10.4, 20.5), Size::new(100.0, 50.0));
         let px = PixelRect::from_clip(&rect, 1.25);
-        // Gốc (13, 26), kích thước (125, 63); khớp viewport_placement (kiểm ở render.rs).
+        // Gốc (13, 26), kích thước (125, 63); khớp viewport_placement (kiểm ở test dưới).
         assert_eq!(
             px,
             PixelRect {
@@ -90,6 +89,24 @@ mod tests {
             (px.x0, px.y0, px.x1 - px.x0, px.y1 - px.y0),
             (16, 31, 150, 75)
         );
+    }
+
+    #[test]
+    fn clip_rect_matches_viewport_placement_rounding() {
+        use crate::geometry::{Point, Size};
+        use crate::gpu::target::viewport_placement;
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let rect = Rect::new(Point::new(10.4, 20.5), Size::new(100.0, 50.0));
+            let ((x, y), (w, h)) = viewport_placement(&rect, scale, 4096).expect("placement");
+            let px = PixelRect::from_clip(&rect, scale);
+            let want = PixelRect::new(
+                i64::from(x),
+                i64::from(y),
+                i64::from(x) + i64::from(w),
+                i64::from(y) + i64::from(h),
+            );
+            assert_eq!(px, want, "scale {scale}");
+        }
     }
 
     #[test]
