@@ -59,6 +59,30 @@ pub struct OffscreenConfig {
     pub prefer_software: bool,
 }
 
+impl OffscreenConfig {
+    /// Cấu hình mặc định: dùng adapter phần cứng. Giống `OffscreenConfig::default()`.
+    ///
+    /// ```
+    /// use macon_engine::offscreen::OffscreenConfig;
+    ///
+    /// let config = OffscreenConfig::new().with_prefer_software(true);
+    /// assert!(config.prefer_software);
+    /// assert!(!OffscreenConfig::new().prefer_software);
+    /// ```
+    pub const fn new() -> Self {
+        Self {
+            prefer_software: false,
+        }
+    }
+
+    /// Đặt có ép dùng adapter phần mềm (WARP/lavapipe) hay không.
+    #[must_use]
+    pub const fn with_prefer_software(mut self, prefer_software: bool) -> Self {
+        self.prefer_software = prefer_software;
+        self
+    }
+}
+
 /// Ảnh 8 bit sRGB, alpha thẳng (không nhân trước), hàng liên tục không đệm, gốc ở góc trên-trái.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Image {
