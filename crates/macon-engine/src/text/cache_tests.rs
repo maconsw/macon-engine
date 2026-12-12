@@ -622,46 +622,87 @@ fn byte_accounting_is_exact_when_entries_share_a_slot() {
     assert!(cache.get(&key(2)).is_none());
 }
 
+/// Biến môi trường chọn một trường hợp `len:count` cho tiến trình con của `estimate_basis_*`.
+const ESTIMATE_CASE_ENV: &str = "MACON_ESTIMATE_CASE";
+
+/// Working set (RSS) hiện tại của tiến trình, byte, đọc từ `VmRSS` ở `/proc/self/status` (đơn vị
+/// kB, nên không phụ thuộc cỡ trang của nhân). `None` nếu không phải Linux.
+fn rss_bytes() -> Option<usize> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|l| l.starts_with("VmRSS:"))?;
+    let kb: usize = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kb * 1024)
+}
+
+/// Dàn `count` chuỗi dài `len` byte, giữ mọi bố cục sống (không qua cache) và in một dòng bảng.
+fn measure_estimate_case(len: usize, count: usize) {
+    let style = TextStyle::new(14.0);
+    let mut system = system();
+    let before = rss_bytes().expect("cần /proc/self/status");
+    let held: Vec<TextLayout> = (0..count)
+        .map(|i| {
+            let text: String = format!("{i:05} {}", "abc def ".repeat(len / 8 + 1))
+                .chars()
+                .take(len)
+                .collect();
+            shaped(&mut system, &text, &style, &[], 1.0)
+        })
+        .collect();
+    let after = rss_bytes().expect("cần /proc/self/status");
+    let per_entry = after.saturating_sub(before) / count;
+    let estimate = estimated_cost(len);
+    println!(
+        "| {len} | {count} | {per_entry} | {estimate} | {:.2} |",
+        per_entry as f64 / estimate as f64
+    );
+    drop(held);
+}
+
 /// Đo working set tiến trình để tái lập cơ sở của `estimated_cost` (6 KiB + 192 B mỗi byte chuỗi).
-/// Chỉ chạy tay, cần Linux (`/proc/self/statm`); in bảng markdown:
+/// Chỉ chạy tay, cần Linux (`/proc/self/status`); in bảng markdown:
 /// `cargo test -p macon-engine --release --lib text::cache_tests::estimate_basis -- --ignored --nocapture`.
-/// Số đo nhiễu theo cấp phát của hệ điều hành (vài phần trăm); so với `estimated_cost` để thấy
-/// hằng còn đúng bậc độ lớn, không phải test hồi quy.
+///
+/// Mỗi trường hợp chạy trong MỘT TIẾN TRÌNH CON riêng (chính binary test này, chọn bằng
+/// `MACON_ESTIMATE_CASE=len:count`), nên bộ nhớ bộ cấp phát giữ lại từ trường hợp trước không làm
+/// lệch trường hợp sau. Độ không chắc còn lại: RSS tính theo trang nên làm tròn tới 4 KiB cho mỗi
+/// lần đo (chia cho 300-1500 mục thì không đáng kể); nội dung chuỗi (số từ, số run) ảnh hưởng hệ số;
+/// bộ cấp phát có thể giữ chỗ thừa. Số đo vì thế chỉ so được với `estimated_cost` ở bậc độ lớn
+/// (nhiễu vài chục phần trăm), không phải test hồi quy.
 #[test]
 #[ignore = "đo thủ công, in bảng; cần Linux"]
 fn estimate_basis_working_set_per_layout() {
-    fn rss_bytes() -> Option<usize> {
-        let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
-        let pages: usize = statm.split_whitespace().nth(1)?.parse().ok()?;
-        Some(pages * 4096)
+    if let Ok(case) = std::env::var(ESTIMATE_CASE_ENV) {
+        // Tiến trình con: đo đúng một trường hợp.
+        let (len, count) = case.split_once(':').expect("len:count");
+        measure_estimate_case(len.parse().expect("len"), count.parse().expect("count"));
+        return;
     }
     if rss_bytes().is_none() {
-        println!("SKIPPED: cần /proc/self/statm (Linux)");
+        println!("SKIPPED: cần /proc/self/status (Linux)");
         return;
     }
     println!("| byte chuỗi | số mục | working set/mục (B) | estimated_cost (B) | tỉ lệ đo/ước |");
     println!("|---:|---:|---:|---:|---:|");
-    let style = TextStyle::new(14.0);
+    let exe = std::env::current_exe().expect("current_exe");
     for (len, count) in [(20_usize, 1500_usize), (200, 1500), (2000, 300)] {
-        // Mỗi lượt một hệ thống mới; giữ mọi bố cục sống tới khi đo xong, không qua cache.
-        let mut system = system();
-        let before = rss_bytes().unwrap();
-        let held: Vec<TextLayout> = (0..count)
-            .map(|i| {
-                let text: String = format!("{i:05} {}", "abc def ".repeat(len / 8 + 1))
-                    .chars()
-                    .take(len)
-                    .collect();
-                shaped(&mut system, &text, &style, &[], 1.0)
-            })
-            .collect();
-        let after = rss_bytes().unwrap();
-        let per_entry = after.saturating_sub(before) / count;
-        let estimate = estimated_cost(len);
-        println!(
-            "| {len} | {count} | {per_entry} | {estimate} | {:.2} |",
-            per_entry as f64 / estimate as f64
-        );
-        drop(held);
+        let out = std::process::Command::new(&exe)
+            .args([
+                "text::cache_tests::estimate_basis_working_set_per_layout",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(ESTIMATE_CASE_ENV, format!("{len}:{count}"))
+            .output()
+            .expect("chạy tiến trình con");
+        assert!(out.status.success(), "tiến trình con thất bại");
+        // Chỉ lấy dòng bảng; khung test có thể in "test ... " ngay trước nó trên cùng dòng.
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let marker = format!("| {len} | {count} |");
+        let row = stdout
+            .lines()
+            .find_map(|l| l.find(&marker).map(|i| &l[i..]));
+        println!("{}", row.expect("tiến trình con không in dòng đo"));
     }
 }

@@ -18,9 +18,11 @@ const ENTRY_OVERHEAD: usize = 6 * 1024;
 /// Bộ nhớ ước lượng mỗi byte chuỗi nguồn (glyph, từ, run đã shape), byte.
 const BYTES_PER_TEXT_BYTE: usize = 192;
 
-/// Bộ nhớ ước lượng của một bố cục từ độ dài chuỗi nguồn. Hệ số do ĐO (làm việc ở
-/// `docs/research/term-grid-bench.md`): ~10 KB cho chuỗi 20 byte, ~53 KB cho 200 byte, ~387 KB
-/// cho 2000 byte. Đếm riêng độ dài chuỗi sẽ đánh giá thấp hơn hai bậc độ lớn.
+/// Bộ nhớ ước lượng của một bố cục từ độ dài chuỗi nguồn. Hệ số lấy từ phép đo ban đầu (làm việc ở
+/// `docs/research/term-grid-bench.md`) và là bậc độ lớn, KHÔNG chính xác: đo lại từng trường hợp
+/// trong tiến trình riêng cho ~12 KB (chuỗi 20 byte), ~76 KB (200 byte), ~709 KB (2000 byte),
+/// tức thực tế cao hơn ước lượng khoảng 1,2-1,8 lần ở chuỗi dài. Chỉ đếm byte chuỗi nguồn (không có hệ số này) sẽ đánh giá
+/// thấp hơn hai bậc độ lớn.
 pub(super) const fn estimated_cost(text_len: usize) -> usize {
     ENTRY_OVERHEAD + text_len * BYTES_PER_TEXT_BYTE
 }

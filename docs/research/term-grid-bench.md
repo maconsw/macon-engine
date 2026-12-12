@@ -150,24 +150,30 @@ Hằng số ghi ở `text/cache.rs`; cần chủ dự án duyệt nếu muốn c
 
 ### Tái lập cơ sở ước lượng
 
-Test `#[ignore]` đo working set tiến trình (Linux, `/proc/self/statm`) cho mỗi độ dài chuỗi, giữ sống mọi bố cục (không qua cache)
-và in bảng so với `estimated_cost`:
+Test `#[ignore]` đo working set tiến trình (Linux, `VmRSS` ở `/proc/self/status`, đơn vị kB nên không phụ thuộc cỡ trang) cho mỗi
+độ dài chuỗi, giữ sống mọi bố cục (không qua cache) và in bảng so với `estimated_cost`. Mỗi trường hợp chạy trong MỘT TIẾN TRÌNH CON
+riêng (chính binary test), vì chạy liên tiếp trong cùng tiến trình thì bộ cấp phát giữ lại bộ nhớ của trường hợp trước và làm lệch
+trường hợp sau:
 
 ```sh
 cargo test -p macon-engine --release --lib text::cache_tests::estimate_basis -- --ignored --nocapture
 ```
 
-Một lần chạy (máy home1, Linux; chuỗi `"<số> abc def abc def ..."` cắt theo độ dài; nhiễu vài phần trăm theo cấp phát của hệ điều hành):
+Ba lần chạy (máy home1, Linux; chuỗi `"<số> abc def abc def ..."` cắt theo độ dài; ba lần cho số gần như trùng, lệch dưới 1%):
 
 | byte chuỗi | số mục | working set/mục (B) | `estimated_cost` (B) | tỉ lệ đo/ước |
 |---:|---:|---:|---:|---:|
-| 20 | 1500 | 12.039 | 9.984 | 1,21 |
-| 200 | 1500 | 64.558 | 44.544 | 1,45 |
-| 2000 | 300 | 339.722 | 390.144 | 0,87 |
+| 20 | 1500 | 12.121 | 9.984 | 1,21 |
+| 200 | 1500 | 75.658 | 44.544 | 1,70 |
+| 2000 | 300 | 709.072 | 390.144 | 1,82 |
 
-Số này lệch so với số ghi ở trên (~10 KB, ~53 KB, ~387 KB), vốn đo lần đầu không còn script (không rõ chuỗi mẫu; nội dung khác thì số glyph/từ
-khác nhau). Kết luận không đổi: hằng số đúng bậc độ lớn (đo/ước trong khoảng 0,9-1,5), không phải số chính xác; hệ số phụ thuộc
-nội dung chuỗi (số từ, số run). Giới hạn 32 MiB là trần ước lượng, không phải bảo đảm RSS; glyph đã dàn (`placed`) không tính vào.
+Bảng cũ (cùng tiến trình, ba trường hợp liên tiếp) cho 12.039 / 64.558 / 339.722 B, tức 1,21 / 1,45 / 0,87: hai dòng sau thấp hơn thật vì bộ
+cấp phát tái dùng bộ nhớ đã trả ở trường hợp trước. Đo lại tách tiến trình cho thấy hệ số theo byte chuỗi gần 350 B (không phải 192 B)
+ở chuỗi 200 và 2000 byte, và `estimated_cost` đánh giá THẤP khoảng 1,7-1,8 lần ở chuỗi dài. Ước lượng vẫn đúng bậc độ lớn (đo/ước trong
+khoảng 1,2-1,8), nhưng trần 32 MiB tương ứng khoảng 55-60 MiB bộ nhớ thật cho chuỗi dài; chưa đổi hằng số (cần chủ dự án duyệt, xem trên).
+Độ không chắc còn lại: hệ số phụ thuộc nội dung chuỗi (số từ, số run); RSS làm tròn theo trang (không đáng kể khi chia cho 300-1500 mục);
+bộ cấp phát có thể giữ chỗ thừa. Giới hạn 32 MiB là trần của bộ đếm ước lượng, không phải bảo đảm RSS; span và glyph đã dàn (`placed`)
+không tính vào.
 
 ## Đối chiếu ngưỡng nghiệm thu của kế hoạch (đường CPU, không GPU)
 
