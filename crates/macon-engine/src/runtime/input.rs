@@ -59,7 +59,82 @@ pub struct Modifiers {
 }
 
 /// Phím có tên. Phím khác tạm thời là `Key::Unidentified`; bổ sung khi có nhu cầu.
+///
+/// `#[non_exhaustive]`: sẽ còn thêm phím, nên bên ngoài crate `match` phải có nhánh `_`; thêm phím mới
+/// không phải thay đổi phá vỡ.
+///
+/// ```compile_fail,E0004
+/// // Liệt kê MỌI phím hiện có mà không có nhánh `_`: phải KHÔNG biên dịch được (enum là
+/// // `#[non_exhaustive]`), nếu không thì thêm phím mới sẽ làm vỡ mã của người dùng crate.
+/// use macon_engine::input::NamedKey;
+///
+/// fn name(key: NamedKey) -> &'static str {
+///     match key {
+///         NamedKey::Enter => "enter",
+///         NamedKey::Escape => "escape",
+///         NamedKey::Tab => "tab",
+///         NamedKey::Backspace => "backspace",
+///         NamedKey::Delete => "delete",
+///         NamedKey::Space => "space",
+///         NamedKey::ArrowUp => "up",
+///         NamedKey::ArrowDown => "down",
+///         NamedKey::ArrowLeft => "left",
+///         NamedKey::ArrowRight => "right",
+///         NamedKey::Home => "home",
+///         NamedKey::End => "end",
+///         NamedKey::PageUp => "page-up",
+///         NamedKey::PageDown => "page-down",
+///         NamedKey::Insert => "insert",
+///         NamedKey::ContextMenu => "context-menu",
+///         NamedKey::Pause => "pause",
+///         NamedKey::PrintScreen => "print-screen",
+///         NamedKey::ScrollLock => "scroll-lock",
+///         NamedKey::CapsLock => "caps-lock",
+///         NamedKey::NumLock => "num-lock",
+///         NamedKey::F1 => "f1",
+///         NamedKey::F2 => "f2",
+///         NamedKey::F3 => "f3",
+///         NamedKey::F4 => "f4",
+///         NamedKey::F5 => "f5",
+///         NamedKey::F6 => "f6",
+///         NamedKey::F7 => "f7",
+///         NamedKey::F8 => "f8",
+///         NamedKey::F9 => "f9",
+///         NamedKey::F10 => "f10",
+///         NamedKey::F11 => "f11",
+///         NamedKey::F12 => "f12",
+///         NamedKey::F13 => "f13",
+///         NamedKey::F14 => "f14",
+///         NamedKey::F15 => "f15",
+///         NamedKey::F16 => "f16",
+///         NamedKey::F17 => "f17",
+///         NamedKey::F18 => "f18",
+///         NamedKey::F19 => "f19",
+///         NamedKey::F20 => "f20",
+///         NamedKey::F21 => "f21",
+///         NamedKey::F22 => "f22",
+///         NamedKey::F23 => "f23",
+///         NamedKey::F24 => "f24",
+///     }
+/// }
+/// ```
+///
+/// Cách viết đúng: luôn có nhánh `_`.
+///
+/// ```
+/// use macon_engine::input::NamedKey;
+///
+/// fn is_enter(key: NamedKey) -> bool {
+///     match key {
+///         NamedKey::Enter => true,
+///         _ => false,
+///     }
+/// }
+/// assert!(is_enter(NamedKey::Enter));
+/// assert!(!is_enter(NamedKey::Insert));
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 #[allow(missing_docs)] // Tên phím tự giải thích.
 pub enum NamedKey {
     Enter,
@@ -76,6 +151,13 @@ pub enum NamedKey {
     End,
     PageUp,
     PageDown,
+    Insert,
+    ContextMenu,
+    Pause,
+    PrintScreen,
+    ScrollLock,
+    CapsLock,
+    NumLock,
     F1,
     F2,
     F3,
@@ -88,10 +170,54 @@ pub enum NamedKey {
     F10,
     F11,
     F12,
+    F13,
+    F14,
+    F15,
+    F16,
+    F17,
+    F18,
+    F19,
+    F20,
+    F21,
+    F22,
+    F23,
+    F24,
 }
 
 /// Phím theo nghĩa logic (đã tính bố cục bàn phím).
+///
+/// `#[non_exhaustive]`: sẽ còn thêm biến thể (vd. phím chết), nên bên ngoài crate `match` phải có
+/// nhánh `_`.
+///
+/// ```compile_fail,E0004
+/// // Liệt kê MỌI biến thể hiện có mà không có nhánh `_`: phải KHÔNG biên dịch được.
+/// use macon_engine::input::Key;
+///
+/// fn is_named(key: &Key) -> bool {
+///     match key {
+///         Key::Named(_) => true,
+///         Key::Character(_) => false,
+///         Key::Unidentified => false,
+///     }
+/// }
+/// ```
+///
+/// Cách viết đúng: luôn có nhánh `_`.
+///
+/// ```
+/// use macon_engine::input::{Key, NamedKey};
+///
+/// fn is_named(key: &Key) -> bool {
+///     match key {
+///         Key::Named(_) => true,
+///         _ => false,
+///     }
+/// }
+/// assert!(is_named(&Key::Named(NamedKey::Enter)));
+/// assert!(!is_named(&Key::Character("a".into())));
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Key {
     /// Phím có tên.
     Named(NamedKey),
@@ -102,7 +228,38 @@ pub enum Key {
 }
 
 /// Hình con trỏ chuột.
+///
+/// `#[non_exhaustive]`: sẽ còn thêm hình (vd. đổi cỡ), nên bên ngoài crate `match` phải có nhánh `_`.
+///
+/// ```compile_fail,E0004
+/// // Liệt kê MỌI hình hiện có mà không có nhánh `_`: phải KHÔNG biên dịch được.
+/// use macon_engine::input::CursorIcon;
+///
+/// fn name(icon: CursorIcon) -> &'static str {
+///     match icon {
+///         CursorIcon::Default => "default",
+///         CursorIcon::Pointer => "pointer",
+///         CursorIcon::Text => "text",
+///     }
+/// }
+/// ```
+///
+/// Cách viết đúng: luôn có nhánh `_`.
+///
+/// ```
+/// use macon_engine::input::CursorIcon;
+///
+/// fn is_text(icon: CursorIcon) -> bool {
+///     match icon {
+///         CursorIcon::Text => true,
+///         _ => false,
+///     }
+/// }
+/// assert!(is_text(CursorIcon::Text));
+/// assert!(!is_text(CursorIcon::default()));
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum CursorIcon {
     /// Mũi tên.
     #[default]
