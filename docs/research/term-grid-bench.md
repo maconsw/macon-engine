@@ -141,7 +141,7 @@ Cache cũ chứa 64 mục: 64 hàng trúng 100%, thêm MỘT hàng thì trượt
 ## Giới hạn bộ nhớ: lệch khỏi kế hoạch (4 MiB chuỗi)
 
 Kế hoạch đề xuất "4 MiB tổng byte chuỗi" và ước "vài MiB bố cục". Đo cho thấy ước lượng đó thấp hơn thực tế hai bậc độ lớn:
-bố cục đã shape (bộ đệm cosmic-text) chiếm khoảng 6 KiB cố định + khoảng 190 B cho mỗi byte chuỗi (đo bằng working set tiến
+bố cục đã shape (bộ đệm cosmic-text) chiếm khoảng 6 KiB cố định + khoảng 190 B cho mỗi byte chuỗi (mã làm tròn thành 192 B; đo bằng working set tiến
 trình khi nạp 1500 chuỗi khác nhau, cache mới, không có rò rỉ ngoài cache): chuỗi 20 byte ~10 KB/mục, 200 byte ~53 KB/mục,
 2000 byte ~387 KB/mục. Giới hạn theo "4 MiB chuỗi" sẽ cho phép gần 800 MiB bố cục. Nên giới hạn thứ hai tính BỘ NHỚ ƯỚC LƯỢNG
 (`6 KiB + 192 B x độ dài chuỗi`) và đặt 32 MiB: đủ giữ vài màn hình 100x200 (100 hàng x 53 KB = 5,3 MB mỗi màn, nhân đôi nếu
@@ -155,7 +155,7 @@ Hằng số ghi ở `text/cache.rs`; cần chủ dự án duyệt nếu muốn c
 | `steady`, chế độ `rows`/`runs` (và `spans`), 0 shape/khung sau khung khởi động, scale 1 và 1,5 | ĐẠT: 0 shape/khung ở cả hai đường (cột "shape/khung sau"), cả 60 lẫn 100 hàng |
 | `scroll`: shape/khung <= số run của một hàng | ĐẠT: `rows`/`spans` 1, `runs` 4 |
 | đổi 10% số hàng (`partial`) chỉ shape lại phần đổi | ĐẠT: 6/60 hàng (`rows`), 24/240 run (`runs`), 10/100 hàng |
-| thời gian CPU phần chữ ở `steady` giảm >= 4 lần | ĐẠT ở đường vẽ (bảng đường vẽ): `rows` 38 lần, `runs` 230 lần, `spans` 21 lần, `cells` 7 lần; ĐẠT ở đường công khai `runs` (hàng trăm lần) và `cells` (5,7 lần); KHÔNG ở đường công khai `rows`/`spans` (1,5-1,8 lần): 60 hàng vừa 64 mục nên cache cũ đã trúng, chỉ còn 6-20 us/khung, không còn gì để giảm |
+| thời gian CPU phần chữ ở `steady` giảm >= 4 lần | ĐẠT ở đường vẽ (bảng đường vẽ): `rows` 38 lần, `runs` 230 lần, `spans` 21 lần, `cells` 7 lần; ĐẠT ở đường công khai `runs` (hàng trăm lần) và `cells` (5,3-5,4 lần); KHÔNG ở đường công khai `rows`/`spans` (1,5-1,8 lần): 60 hàng vừa 64 mục nên cache cũ đã trúng, chỉ còn 6-20 us/khung, không còn gì để giảm |
 | không còn vách đá 64/65 hàng | ĐẠT (bảng trên) |
 | `churn` không tệ đi | ĐẠT: bằng trước (chi phí chỉ còn là shaping, 4,2-5,4 ms cho 60 hàng) |
 | chế độ 3 (từng ô) > 8 ms/khung thì mở E-GRID | `cells` còn 0,8 ms (đường công khai) và 0,9 ms (đường vẽ) CPU phần chữ ở 12000 ô: DƯỚI ngưỡng, không cần E-GRID về mặt chữ (chưa tính phần bộ vẽ GPU, cần PM chạy) |
