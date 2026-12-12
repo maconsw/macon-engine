@@ -1,6 +1,6 @@
 # Macon Engine `0.1.0-alpha.1`: Developer Preview (BẢN NHÁP)
 
-> **Bản nháp chuẩn bị, chưa phát hành.** Version trong `Cargo.toml` vẫn là `0.0.1`, chưa có tag, chưa có release. Tài liệu này là ghi chú phát hành để dùng khi cắt mốc theo `docs/RELEASE_ALPHA_BETA.md`; số liệu và danh sách phải được đối chiếu lại với `main` ngay trước khi cắt.
+> **Bản nháp chuẩn bị, chưa phát hành.** Version trong `Cargo.toml` đã là `0.1.0-alpha.1`, nhưng chưa có tag, chưa có release. Tài liệu này là ghi chú phát hành để dùng khi cắt mốc theo `docs/RELEASE_ALPHA_BETA.md`; số liệu và danh sách phải được đối chiếu lại với `main` ngay trước khi cắt.
 
 Đây là bản xem trước cho lập trình viên, **không phải bản đa dụng**. API chưa đóng băng và có thể đổi giữa các bản. Dự kiến chỉ phát hành mã nguồn (tag + GitHub pre-release; việc tag/release chưa được duyệt), **không** lên crates.io (`publish = false`). Mốc đa dụng cho desktop là `0.1.0-beta.1` với điều kiện riêng (mục "Chưa có" bên dưới).
 

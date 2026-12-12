@@ -5,7 +5,7 @@
 //!
 //! # Trạng thái
 //!
-//! Pre-alpha (0.0.1): API còn đổi, chưa phát hành lên crates.io (`publish = false`).
+//! Developer Preview (0.1.0-alpha.1): API còn đổi, chưa phát hành lên crates.io (`publish = false`).
 //!
 //! # Bản đồ module
 //!
