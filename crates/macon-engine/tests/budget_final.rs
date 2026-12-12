@@ -29,10 +29,7 @@ fn render_with(gpu: u64, cpu: u64) -> Result<(), Error> {
     let Some(mut r) = common::renderer(true) else {
         return Ok(());
     };
-    r.set_budget(ResourceBudget {
-        max_gpu_bytes: gpu,
-        max_cpu_bytes: cpu,
-    });
+    r.set_budget(ResourceBudget::new(gpu, cpu));
     r.render(
         &one_viewport(),
         Size::new(8.0, 8.0),

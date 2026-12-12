@@ -54,10 +54,7 @@ fn a_million_glyphs_over_a_small_budget_never_allocate_past_it() {
         return;
     };
     let (gpu_mib, cpu_mib) = (16, 8);
-    r.set_budget(ResourceBudget {
-        max_gpu_bytes: gpu_mib * MIB,
-        max_cpu_bytes: cpu_mib * MIB,
-    });
+    r.set_budget(ResourceBudget::new(gpu_mib * MIB, cpu_mib * MIB));
     // 1.000.000 glyph "W" (cùng khoá cache nên không đụng giới hạn cache; chỉ ngân sách instance).
     let mut list = DisplayList::new();
     list.push_text(TextPrimitive::new(

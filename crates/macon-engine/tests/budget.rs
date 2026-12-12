@@ -30,10 +30,7 @@ fn rect(w: f32, h: f32) -> Rect {
 }
 
 fn budget(gpu_mib: u64, cpu_mib: u64) -> ResourceBudget {
-    ResourceBudget {
-        max_gpu_bytes: gpu_mib * MIB,
-        max_cpu_bytes: cpu_mib * MIB,
-    }
+    ResourceBudget::new(gpu_mib * MIB, cpu_mib * MIB)
 }
 
 #[test]
@@ -395,10 +392,7 @@ fn gpu_out_of_memory_is_an_error_not_a_panic() {
         ));
         return;
     }
-    r.set_budget(ResourceBudget {
-        max_gpu_bytes: u64::MAX / 2,
-        max_cpu_bytes: u64::MAX / 2,
-    });
+    r.set_budget(ResourceBudget::new(u64::MAX / 2, u64::MAX / 2));
     // 48 viewport 8192x8192x4 byte = 48 x 256 MiB = 12 GiB: nhiều hơn VRAM của GPU 8 GB.
     let mut list = DisplayList::new();
     for i in 0..48 {

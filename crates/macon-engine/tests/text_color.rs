@@ -209,10 +209,7 @@ fn colour_atlas_over_budget_drops_and_counts_then_recovers() {
     let mut system = only_font(EMOJI);
     let list = scene("😀", 48.0, Color::BLACK);
     // Atlas mặt nạ 4 MiB + chỗ cho đích/đọc về, nhưng KHÔNG đủ 4 MiB nữa cho atlas màu.
-    r.set_budget(ResourceBudget {
-        max_gpu_bytes: 5 * MIB,
-        max_cpu_bytes: 64 * MIB,
-    });
+    r.set_budget(ResourceBudget::new(5 * MIB, 64 * MIB));
     // Đường offscreen có kênh lỗi: phần bị bỏ vì ngân sách là `Error::Budget`.
     let result = r.render(&list, Size::new(160.0, 64.0), 1.0, WHITE, Some(&mut system));
     assert!(
@@ -538,10 +535,7 @@ mod atlas_limits {
         };
         let mut system = only_font(EMOJI);
         let list = scene("😀", 48.0, Color::BLACK);
-        let tight = ResourceBudget {
-            max_gpu_bytes: 5 * MIB,
-            max_cpu_bytes: 64 * MIB,
-        };
+        let tight = ResourceBudget::new(5 * MIB, 64 * MIB);
         // Lặp: nới -> tạo atlas (8 MiB); siết lại dưới mức đang giữ -> không có phân bổ mới, nhưng
         // atlas đang giữ vẫn dùng được và số byte không đổi; renderer mới + ngân sách chặt -> từ chối.
         r.set_budget(ResourceBudget::default());
@@ -604,10 +598,7 @@ mod budget_total {
                 .wrapped(4000.0),
         ));
         let budget = RESERVED + 8 * MIB + slack;
-        r.set_budget(ResourceBudget {
-            max_gpu_bytes: budget,
-            max_cpu_bytes: 1 << 30,
-        });
+        r.set_budget(ResourceBudget::new(budget, 1 << 30));
         let res = r.render(&list, Size::new(64.0, 64.0), 1.0, WHITE, Some(&mut system));
         let s = r.resource_stats();
         let built = (n as u64 + 1).saturating_sub(s.diagnostics.over_budget);
@@ -641,10 +632,7 @@ mod budget_total {
     fn small(cpu: u64, gpu: u64) -> Option<(Result<Image, macon_engine::Error>, u64, u64)> {
         let mut r = common::renderer(true)?;
         let mut system = only_font(EMOJI);
-        r.set_budget(ResourceBudget {
-            max_gpu_bytes: gpu,
-            max_cpu_bytes: cpu,
-        });
+        r.set_budget(ResourceBudget::new(gpu, cpu));
         let res = r.render(
             &scene("😀", 48.0, Color::BLACK),
             Size::new(160.0, 64.0),

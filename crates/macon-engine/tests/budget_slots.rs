@@ -36,10 +36,10 @@ fn viewport_slots_stay_valid_when_the_pool_evicts_idle_textures_mid_frame() {
     let target = Size::new(64.0, 32.0);
     // Đích 64x32: 8192 B đích + 8192 B đọc về (32 hàng x 256 B) = 16384 B GPU.
     let most_in_use = 28 * 28 * 4 + 24 * 24 * 4;
-    r.set_budget(ResourceBudget {
-        max_gpu_bytes: 16384 + ATLAS + most_in_use + 5 * BLIT,
-        max_cpu_bytes: HUGE,
-    });
+    r.set_budget(ResourceBudget::new(
+        16384 + ATLAS + most_in_use + 5 * BLIT,
+        HUGE,
+    ));
     // Khung khởi động: một texture 20x20 sẽ thành "rảnh" ở khung sau, nằm ở chỉ số 0.
     let mut warm = DisplayList::new();
     warm.push_viewport(viewport_at(0.0, 20.0, 20.0, Color::BLACK));
