@@ -1464,11 +1464,9 @@ mod tests {
             .unwrap()
             .with(ms(3), PlatformEvent::FocusChanged(false))
             .unwrap();
-        // Không đặt `duration`: nếu `exit` không dừng được thì vòng lặp chờ mãi.
-        let config = HeadlessConfig {
-            time: TimeMode::Virtual,
-            ..HeadlessConfig::new(conformance::size())
-        };
+        // `duration` hữu hạn làm chốt: nếu `exit` không dừng được thì vòng lặp vẫn ngừng ở 100 ms
+        // và log có thêm sự kiện mốc 3 ms, nên assert dưới đây báo lỗi thay vì treo bộ test.
+        let config = virtual_config(ms(100));
         let r = HeadlessRunner::new(config)
             .with_script(script)
             .run(app, |_| {});
