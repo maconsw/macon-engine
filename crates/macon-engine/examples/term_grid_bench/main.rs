@@ -2,7 +2,7 @@
 //!
 //! Bốn chế độ dựng display list: `rows` (một `TextPrimitive` mỗi hàng), `runs` (4 primitive khác màu
 //! mỗi hàng, giống `Seg` của app terminal), `cells` (một primitive mỗi ô) và `spans` (một primitive
-//! mỗi hàng mang 4 span khác màu). Ba kịch bản: `steady`, `scroll`, `churn`.
+//! mỗi hàng mang 4 span khác màu). Bốn kịch bản: `steady`, `scroll`, `churn`, `partial` (đổi 10% số hàng mỗi khung).
 //!
 //! Hai phần:
 //! 1. Đường CPU (luôn chạy, không cần GPU): mỗi khung gọi `TextSystem::layout_text` cho từng
@@ -12,7 +12,7 @@
 //!    kèm `Diagnostics`. Cần adapter; thiếu adapter thì in `SKIPPED` rồi thoát bình thường.
 //!
 //! `cargo run --release --example term_grid_bench -- [--rows 60] [--cols 200] [--frames 120]
-//! [--scale 1.5] [--modes rows,runs,cells,spans] [--scenarios steady,scroll,churn] [--software]
+//! [--scale 1.5] [--modes rows,runs,cells,spans] [--scenarios steady,scroll,churn,partial] [--software]
 //! [--cpu-only] [--system-font]`
 //!
 //! Số đo là của máy chạy và bị nhiễu bởi tải nền; chạy lại vài lần. Cấp phát bộ nhớ không đo được

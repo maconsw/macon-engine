@@ -69,11 +69,19 @@ pub enum Scenario {
     Scroll,
     /// Mọi hàng đổi ở mọi khung.
     Churn,
+    /// Mỗi khung đổi 10% số hàng (hàng `r` đổi ở các khung `f` có `f % 10 == r % 10`), như màn hình
+    /// có vài dòng cập nhật; các hàng còn lại giữ nguyên.
+    Partial,
 }
 
 impl Scenario {
-    /// Cả ba kịch bản, theo thứ tự in ra.
-    pub const ALL: [Scenario; 3] = [Scenario::Steady, Scenario::Scroll, Scenario::Churn];
+    /// Cả bốn kịch bản, theo thứ tự in ra.
+    pub const ALL: [Scenario; 4] = [
+        Scenario::Steady,
+        Scenario::Scroll,
+        Scenario::Churn,
+        Scenario::Partial,
+    ];
 
     /// Tên dùng ở dòng lệnh và bảng.
     pub fn name(self) -> &'static str {
@@ -81,6 +89,7 @@ impl Scenario {
             Scenario::Steady => "steady",
             Scenario::Scroll => "scroll",
             Scenario::Churn => "churn",
+            Scenario::Partial => "partial",
         }
     }
 
@@ -90,6 +99,11 @@ impl Scenario {
             Scenario::Steady => row as u64,
             Scenario::Scroll => (frame + row) as u64,
             Scenario::Churn => (frame * rows + row) as u64,
+            Scenario::Partial => {
+                // Số lần hàng này đã đổi tới khung `frame`; mỗi phiên bản là một dòng mới.
+                let version = (frame + 10 - row % 10) / 10;
+                (row + rows * version) as u64
+            }
         }
     }
 }
