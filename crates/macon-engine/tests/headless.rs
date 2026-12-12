@@ -11,7 +11,7 @@ use common::{renderer, skip_required as skip};
 use macon_engine::Error;
 use macon_engine::display_list::{DisplayList, RectPrimitive};
 use macon_engine::geometry::{Color, Point, Rect, Size};
-use macon_engine::headless::{HeadlessConfig, TimeMode, run};
+use macon_engine::headless::{HeadlessConfig, HeadlessRunner, InputScript, TimeMode, run};
 use macon_engine::offscreen::Image;
 use macon_engine::platform::{App, Context, PlatformEvent};
 
@@ -176,4 +176,47 @@ fn waiting_headless_does_not_hold_the_gpu_lock() {
     loop_thread.join().unwrap().unwrap();
     // Sau khi vòng lặp kết thúc, `wake` trả lỗi, không panic.
     assert_eq!(proxy.wake(), Err(Error::EventLoop("closed".into())));
+}
+
+/// Vẽ một khung mỗi lần nhận `Resized` (khung đầu và khung sau `Resized` của kịch bản).
+struct DrawOnResize;
+
+impl App for DrawOnResize {
+    fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+        match event {
+            PlatformEvent::Resized { .. } => ctx.request_redraw(),
+            PlatformEvent::RedrawRequested => ctx.draw(scene(1)),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn scripted_resize_changes_the_size_of_later_frames() {
+    let _watchdog = common::watchdog!();
+    if renderer(true).is_none() {
+        return;
+    }
+    let script = InputScript::new()
+        .with(
+            Duration::from_millis(10),
+            PlatformEvent::Resized {
+                size: Size::new(32.0, 24.0),
+                scale_factor: 1.5,
+            },
+        )
+        .unwrap();
+    let mut sizes: Vec<(u32, u32)> = Vec::new();
+    let cfg = config(TimeMode::Virtual, Some(Duration::from_millis(100)));
+    match HeadlessRunner::new(cfg)
+        .with_script(script)
+        .run(DrawOnResize, |image| {
+            sizes.push((image.width, image.height))
+        }) {
+        Ok(()) => {}
+        Err(Error::NoAdapter(reason)) => return skip(&reason),
+        Err(e) => panic!("{e}"),
+    }
+    // Khung đầu ở 64x48 dp, tỉ lệ 1; khung sau `Resized` ở 32x24 dp, tỉ lệ 1,5 = 48x36 pixel.
+    assert_eq!(sizes, vec![(64, 48), (48, 36)]);
 }

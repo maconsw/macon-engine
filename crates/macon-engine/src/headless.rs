@@ -17,7 +17,7 @@ use crate::runtime::context::Context;
 use crate::runtime::event::{App, PlatformEvent};
 use crate::runtime::input::{ButtonState, Key, Modifiers, NamedKey};
 use crate::runtime::loop_state::{Commands, LoopState, due_events, settle};
-use crate::runtime::scheduler::{Proxy, TimerKind, Timers, Waker};
+use crate::runtime::scheduler::{Proxy, Timers, Waker};
 use crate::runtime::time::{Clock, ManualClock, SystemClock};
 use crate::text::TextSystem;
 
@@ -638,6 +638,7 @@ mod tests {
     use super::*;
     use crate::runtime::conformance::{self, Ticker};
     use crate::runtime::event::RedrawMode;
+    use crate::runtime::scheduler::TimerKind;
 
     fn virtual_config(duration: Duration) -> HeadlessConfig {
         HeadlessConfig {
