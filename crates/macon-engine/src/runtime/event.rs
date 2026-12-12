@@ -15,6 +15,41 @@ pub struct WindowConfig {
     pub size: Size,
 }
 
+impl WindowConfig {
+    /// Cấu hình cửa sổ với tiêu đề và kích thước vùng client ban đầu (dp).
+    ///
+    /// ```
+    /// use macon_engine::geometry::Size;
+    /// use macon_engine::platform::WindowConfig;
+    ///
+    /// let config = WindowConfig::new("Xin chào", Size::new(800.0, 600.0))
+    ///     .with_title("Tiêu đề khác")
+    ///     .with_size(Size::new(640.0, 480.0));
+    /// assert_eq!(config.title, "Tiêu đề khác");
+    /// assert_eq!(config.size, Size::new(640.0, 480.0));
+    /// ```
+    pub fn new(title: impl Into<String>, size: Size) -> Self {
+        Self {
+            title: title.into(),
+            size,
+        }
+    }
+
+    /// Đổi tiêu đề cửa sổ.
+    #[must_use]
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = title.into();
+        self
+    }
+
+    /// Đổi kích thước vùng client ban đầu (dp).
+    #[must_use]
+    pub const fn with_size(mut self, size: Size) -> Self {
+        self.size = size;
+        self
+    }
+}
+
 /// Sự kiện nền tảng, theo kiểu của Macon.
 ///
 /// Enum này sẽ còn được thêm biến thể (đã có `Woken`, `Timer` từ E3.1), nên bên ngoài crate `match` phải có
