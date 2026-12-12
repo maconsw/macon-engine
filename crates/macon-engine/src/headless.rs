@@ -1418,6 +1418,65 @@ mod tests {
         assert_eq!(*la.lock().unwrap(), conformance::expected());
     }
 
+    /// Ghi (thời gian ảo kể từ `Resized` đầu, sự kiện) bằng `ctx.now`; hẹn một `Timer` ở 10 ms.
+    struct Stamped {
+        log: Arc<Mutex<Vec<(Duration, String)>>>,
+        origin: Option<Instant>,
+    }
+    impl App for Stamped {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            let origin = *self.origin.get_or_insert(ctx.now);
+            if matches!(event, PlatformEvent::Resized { .. }) {
+                ctx.set_timer_after(ms(10)).unwrap();
+            }
+            self.log
+                .lock()
+                .unwrap()
+                .push((ctx.now - origin, format!("{event:?}")));
+        }
+    }
+
+    /// Khoá mốc ảo: mỗi sự kiện kịch bản tới đúng mốc của nó, không dồn về `duration`. Nếu vòng chờ
+    /// không tính mốc kế tiếp của kịch bản thì đồng hồ ảo nhảy thẳng tới 1 s và test này đỏ.
+    #[test]
+    fn script_events_arrive_at_their_virtual_marks() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let app = Stamped {
+            log: log.clone(),
+            origin: None,
+        };
+        let script = InputScript::new()
+            .with(ms(15), PlatformEvent::FocusChanged(false))
+            .unwrap()
+            .with(ms(5), PlatformEvent::FocusChanged(true))
+            .unwrap()
+            .with(ms(10), PlatformEvent::TextInput("b".into()))
+            .unwrap();
+        let r = HeadlessRunner::new(virtual_config(Duration::from_secs(1)))
+            .with_script(script)
+            .run(app, |_| {});
+        if font_skip(&r) {
+            return;
+        }
+        r.unwrap();
+        let log = log.lock().unwrap();
+        let stamps: Vec<(Duration, &str)> = log
+            .iter()
+            .map(|(at, text)| (*at, text.split(['(', ' ']).next().unwrap_or(text)))
+            .collect();
+        assert_eq!(
+            stamps,
+            [
+                (Duration::ZERO, "Resized"),
+                (ms(5), "FocusChanged"),
+                (ms(10), "TextInput"),
+                (ms(10), "Timer"),
+                (ms(15), "FocusChanged"),
+            ],
+            "{log:?}"
+        );
+    }
+
     fn focus() -> PlatformEvent {
         PlatformEvent::FocusChanged(true)
     }
