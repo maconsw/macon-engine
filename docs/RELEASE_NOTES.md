@@ -7,7 +7,12 @@
 **Thay đổi phá vỡ API**
 - `OffscreenConfig`, `HeadlessConfig`, `WindowConfig`, `ResourceBudget`, `ResourceStats` và `Diagnostics` là `#[non_exhaustive]`: ngoài crate không dựng được bằng struct literal, kể cả `Struct { a, ..Default::default() }` (lỗi `E0639`). Dựng bằng `new`/`with_*`/`default()` rồi gán trường công khai nếu cần; khi tách trường bằng pattern thì thêm `..`. Hướng dẫn chuyển đổi: `docs/SDK.md`, mục 1.
 
+**Thay đổi hành vi (không đổi chữ ký)**
+- `TextSystem::load_font` không còn gán font nạp đầu tiên làm `SansSerif`/`Serif`/`Monospace` khi hệ thống có font hệ thống (tạo bằng `TextSystem::new()`, và là hệ thống mà `platform::run`/`headless::run` dùng): app nạp một icon font đầu tiên không còn biến toàn bộ chữ sans-serif thành icon. Hệ thống không có font hệ thống (`TextSystem::deterministic()`, `with_font_data`) giữ nguyên hành vi cũ (font đầu tiên thành cả ba họ generic). Cách giữ hành vi cũ ở `TextSystem::new()`: gọi `set_generic(FontFamily::SansSerif | Serif | Monospace, id)` ngay sau `load_font` (đã chạy được ở bản cũ).
+
 **Thêm mới (không phá vỡ)**
+- Font qua `Context`: `load_font`, `font_by_name`, `system_font`, `is_monospace`, `set_generic`, `set_font_config` (ủy quyền cho `TextSystem` của chính vòng lặp, có hiệu lực ngay). `FontId` cấp qua `Context` dùng được trong mọi `TextStyle`/`DisplayList` của lần chạy đó.
+- `TextSystem::system_font(family_name)`: tìm font hệ điều hành theo tên họ (vd. `"Cascadia Mono"`, `"Consolas"`), không tốn ngân sách byte font, không bao giờ đổi họ generic. `TextSystem::is_monospace(id)`: face có tự khai báo đơn cách không.
 - Constructor và setter `with_*` cho các struct cấu hình: `OffscreenConfig::new`, `HeadlessConfig::with_*`, `WindowConfig::new`/`with_title`/`with_size`, `ResourceBudget::new`/`with_*`.
 
 **Tài liệu**
