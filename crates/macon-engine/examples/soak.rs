@@ -113,16 +113,15 @@ fn main() -> Result<(), Error> {
     let max_growth: f64 = arg_value(&args, "--max-growth-mib", 32.0);
     let software = args.iter().any(|a| a == "--software");
 
-    let mut renderer = match OffscreenRenderer::new(OffscreenConfig {
-        prefer_software: software,
-    }) {
-        Ok(r) => r,
-        Err(Error::NoAdapter(reason)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
-            println!("SKIPPED: no GPU adapter ({reason})");
-            return Ok(());
-        }
-        Err(e) => return Err(e),
-    };
+    let mut renderer =
+        match OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(software)) {
+            Ok(r) => r,
+            Err(Error::NoAdapter(reason)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
+                println!("SKIPPED: no GPU adapter ({reason})");
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
     let mut text = TextSystem::new()?;
     println!(
         "adapter: {}; {seconds} s, báo cáo mỗi {report} s",

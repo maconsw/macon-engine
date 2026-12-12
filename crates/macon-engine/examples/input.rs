@@ -40,10 +40,7 @@ impl App for InputApp {
 
 fn main() -> Result<(), macon_engine::Error> {
     platform::run(
-        WindowConfig {
-            title: "Macon input".into(),
-            size: Size::new(WIDTH_DP, 300.0),
-        },
+        WindowConfig::new("Macon input", Size::new(WIDTH_DP, 300.0)),
         InputApp,
     )
 }

@@ -35,7 +35,7 @@ pub fn skip_capability(reason: &str) {
 }
 
 pub fn renderer(prefer_software: bool) -> Option<OffscreenRenderer> {
-    match OffscreenRenderer::new(OffscreenConfig { prefer_software }) {
+    match OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(prefer_software)) {
         Ok(renderer) => {
             eprintln!(
                 "adapter (prefer_software={prefer_software}): {}",

@@ -67,10 +67,7 @@ impl App for RuntimeWindow {
 
 fn main() -> Result<(), macon_engine::Error> {
     platform::run(
-        WindowConfig {
-            title: "Macon runtime_window".into(),
-            size: Size::new(640.0, 360.0),
-        },
+        WindowConfig::new("Macon runtime_window", Size::new(640.0, 360.0)),
         RuntimeWindow::default(),
     )
 }

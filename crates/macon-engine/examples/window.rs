@@ -24,10 +24,7 @@ impl App for ClearApp {
 
 fn main() -> Result<(), macon_engine::Error> {
     platform::run(
-        WindowConfig {
-            title: "Macon window".into(),
-            size: Size::new(800.0, 600.0),
-        },
+        WindowConfig::new("Macon window", Size::new(800.0, 600.0)),
         ClearApp,
     )
 }

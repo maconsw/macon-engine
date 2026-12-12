@@ -80,12 +80,10 @@ fn main() -> Result<(), Error> {
         std::fs::create_dir_all(dir).map_err(|e| Error::Image(e.to_string()))?;
     }
 
-    let config = HeadlessConfig {
-        time: TimeMode::Virtual,
-        duration: Some(Duration::from_secs(1)),
-        prefer_software: software,
-        ..HeadlessConfig::new(SIZE)
-    };
+    let config = HeadlessConfig::new(SIZE)
+        .with_time(TimeMode::Virtual)
+        .with_duration(Some(Duration::from_secs(1)))
+        .with_prefer_software(software);
     let mut images: Vec<Image> = Vec::new();
     let started = std::time::Instant::now();
     let result = run(
@@ -119,9 +117,8 @@ fn main() -> Result<(), Error> {
         println!("đã ghi {} PNG vào {}", images.len(), dir.display());
     }
     if check {
-        let mut direct = OffscreenRenderer::new(OffscreenConfig {
-            prefer_software: software,
-        })?;
+        let mut direct =
+            OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(software))?;
         for (i, image) in images.iter().enumerate() {
             let expected = direct.render(&scene(i as u32 + 1), SIZE, 1.0, Color::BLACK, None)?;
             if image != &expected {

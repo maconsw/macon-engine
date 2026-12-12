@@ -55,10 +55,7 @@ impl App for Startup {
 
 fn main() -> Result<(), macon_engine::Error> {
     platform::run(
-        WindowConfig {
-            title: "Macon startup".into(),
-            size: Size::new(800.0, 600.0),
-        },
+        WindowConfig::new("Macon startup", Size::new(800.0, 600.0)),
         Startup {
             started: Instant::now(),
             resized: None,

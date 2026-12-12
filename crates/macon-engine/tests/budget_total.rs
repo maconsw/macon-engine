@@ -26,10 +26,7 @@ fn viewport(w: f32, h: f32, content: DisplayList) -> ViewportPrimitive {
 }
 
 fn budget(gpu_mib: u64, cpu_mib: u64) -> ResourceBudget {
-    ResourceBudget {
-        max_gpu_bytes: gpu_mib * MIB,
-        max_cpu_bytes: cpu_mib * MIB,
-    }
+    ResourceBudget::new(gpu_mib * MIB, cpu_mib * MIB)
 }
 
 const TARGET: Size = Size::new(64.0, 64.0);

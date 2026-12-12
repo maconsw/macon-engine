@@ -103,10 +103,7 @@ fn glyph_peak(cpu_mib: u64) -> (Result<u32, Error>, f64) {
         return (Ok(0), 0.0);
     };
     let list = glyph_scene(2_000_000);
-    r.set_budget(ResourceBudget {
-        max_gpu_bytes: 4 << 30,
-        max_cpu_bytes: cpu_mib << 20,
-    });
+    r.set_budget(ResourceBudget::new(4 << 30, cpu_mib << 20));
     let (out, peak) = with_peak(|| {
         r.render(
             &list,
@@ -165,10 +162,7 @@ fn qa_p5_2_layers_over_total_budget_error_not_oom() {
     let Some((mut r, mut ts)) = setup() else {
         return;
     };
-    r.set_budget(ResourceBudget {
-        max_gpu_bytes: 48 << 20,
-        max_cpu_bytes: 1 << 30,
-    });
+    r.set_budget(ResourceBudget::new(48 << 20, 1 << 30));
     let mut list = DisplayList::new();
     let one = RectPrimitive::new(rect(0.0, 0.0, 1.0, 1.0), Color::WHITE);
     for _ in 0..300_000 {

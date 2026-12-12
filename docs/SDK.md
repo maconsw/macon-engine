@@ -56,10 +56,7 @@ impl App for Hello {
 
 fn main() -> Result<(), macon_engine::Error> {
     platform::run(
-        WindowConfig {
-            title: "Hello".into(),
-            size: Size::new(640.0, 360.0),
-        },
+        WindowConfig::new("Hello", Size::new(640.0, 360.0)),
         Hello,
     )
 }
@@ -202,11 +199,9 @@ impl App for Still {
 }
 
 fn main() -> Result<(), Error> {
-    let config = HeadlessConfig {
-        time: TimeMode::Virtual,
-        duration: Some(Duration::from_millis(100)),
-        ..HeadlessConfig::new(Size::new(96.0, 48.0))
-    };
+    let config = HeadlessConfig::new(Size::new(96.0, 48.0))
+        .with_time(TimeMode::Virtual)
+        .with_duration(Some(Duration::from_millis(100)));
     let mut frames = 0;
     match headless::run(config, Still, |_image| frames += 1) {
         Err(Error::NoAdapter(reason)) => println!("SKIPPED: no GPU adapter ({reason})"),
@@ -217,14 +212,12 @@ fn main() -> Result<(), Error> {
 }
 ```
 
-Vẽ một display list ra ảnh, không qua `App`: `OffscreenRenderer::new(OffscreenConfig { prefer_software })?` rồi `.render(&list, size, scale_factor, clear, Option<&mut TextSystem>)` trả `Image` (RGBA 8 bit, hàng liên tục, gốc ở góc trên-trái; kích thước `ceil(size * scale_factor)` pixel). `text` có thể là `None` nếu list không có chữ; có chữ mà `None` thì `Error::Font`. `Image` có `write_png(path)`, `pixel(x, y)` (panic nếu `x >= width` hoặc `y >= height`), `max_channel_diff(&other)`; `OffscreenRenderer::adapter_name()` cho tên adapter.
+Vẽ một display list ra ảnh, không qua `App`: `OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(prefer_software))?` rồi `.render(&list, size, scale_factor, clear, Option<&mut TextSystem>)` trả `Image` (RGBA 8 bit, hàng liên tục, gốc ở góc trên-trái; kích thước `ceil(size * scale_factor)` pixel). `text` có thể là `None` nếu list không có chữ; có chữ mà `None` thì `Error::Font`. `Image` có `write_png(path)`, `pixel(x, y)` (panic nếu `x >= width` hoặc `y >= height`), `max_channel_diff(&other)`; `OffscreenRenderer::adapter_name()` cho tên adapter.
 
 Nguồn: `examples/screenshot.rs` (chạy bằng `cargo run -p macon-engine --example screenshot -- ra.png --software`):
 
 ```rust
-let mut renderer = OffscreenRenderer::new(OffscreenConfig {
-    prefer_software: software,
-})?;
+let mut renderer = OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(software))?;
 let mut text = TextSystem::new()?;
 let image = renderer.render(
     &scene(),
