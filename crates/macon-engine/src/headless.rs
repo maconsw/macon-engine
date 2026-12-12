@@ -299,13 +299,29 @@ fn is_scriptable(event: &PlatformEvent) -> bool {
     }
 }
 
+/// Ký tự có sinh `TextInput` khi gõ hay không. Không cấp phát: dùng để đếm số sự kiện trước khi
+/// dựng bất cứ `Key` nào.
+fn char_types_text(ch: char) -> bool {
+    match ch {
+        ' ' => true,
+        '\n' | '\t' => false,
+        _ => !ch.is_control(),
+    }
+}
+
+/// Số sự kiện một ký tự sinh ra khi gõ: phím nhấn, `TextInput` (nếu có), phím nhả. Không cấp phát.
+fn events_for_char(ch: char) -> usize {
+    if char_types_text(ch) { 3 } else { 2 }
+}
+
 /// Phím và có sinh `TextInput` hay không cho một ký tự khi gõ.
 fn key_for_char(ch: char) -> (Key, bool) {
+    let typed = char_types_text(ch);
     match ch {
-        ' ' => (Key::Named(NamedKey::Space), true),
-        '\n' => (Key::Named(NamedKey::Enter), false),
-        '\t' => (Key::Named(NamedKey::Tab), false),
-        _ => (Key::Character(ch.to_string()), !ch.is_control()),
+        ' ' => (Key::Named(NamedKey::Space), typed),
+        '\n' => (Key::Named(NamedKey::Enter), typed),
+        '\t' => (Key::Named(NamedKey::Tab), typed),
+        _ => (Key::Character(ch.to_string()), typed),
     }
 }
 
@@ -374,8 +390,8 @@ impl InputScript {
     pub fn type_text(mut self, at: Duration, text: &str, step: Duration) -> Result<Self, Error> {
         let mut needed = 0usize;
         for ch in text.chars() {
-            let (_, typed) = key_for_char(ch);
-            needed = needed.saturating_add(if typed { 3 } else { 2 });
+            // Chỉ đếm, không dựng `Key`: chuỗi quá lớn không cấp phát tạm cho từng ký tự.
+            needed = needed.saturating_add(events_for_char(ch));
             // Dừng đếm sớm: chuỗi khổng lồ bị từ chối sau tối đa MAX_SCRIPT_EVENTS bước.
             if needed > MAX_SCRIPT_EVENTS {
                 break;
@@ -1336,6 +1352,16 @@ mod tests {
             ["FocusChanged(true)", "FocusChanged(false)"],
             "{log:?}"
         );
+    }
+
+    #[test]
+    fn typed_event_count_matches_the_events_type_text_adds() {
+        for ch in ['a', ' ', '\n', '\t', '\u{7}', 'é', '😀'] {
+            let script = InputScript::new()
+                .type_text(Duration::ZERO, &ch.to_string(), Duration::ZERO)
+                .unwrap();
+            assert_eq!(script.len(), events_for_char(ch), "{ch:?}");
+        }
     }
 
     #[test]
