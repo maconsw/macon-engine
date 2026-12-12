@@ -137,3 +137,20 @@ fn resource_budget_default_is_one_gib_each() {
     assert_eq!(budget.max_gpu_bytes, 1 << 30);
     assert_eq!(budget.max_cpu_bytes, 1 << 30);
 }
+
+/// Bảo vệ hợp đồng `const fn`: các hàm dưới đây phải dùng được trong ngữ cảnh hằng số (nếu ai bỏ
+/// `const` thì tệp này không còn biên dịch được).
+const CONST_OFFSCREEN: OffscreenConfig = OffscreenConfig::new().with_prefer_software(true);
+const CONST_BUDGET: ResourceBudget = ResourceBudget::new(1, 2)
+    .with_max_gpu_bytes(3)
+    .with_max_cpu_bytes(4);
+
+#[test]
+fn const_builders_work_in_const_context() {
+    // Kiểm ngay lúc biên dịch: giá trị hằng phải đúng.
+    const {
+        assert!(CONST_OFFSCREEN.prefer_software);
+        assert!(CONST_BUDGET.max_gpu_bytes == 3);
+        assert!(CONST_BUDGET.max_cpu_bytes == 4);
+    }
+}

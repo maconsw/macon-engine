@@ -68,10 +68,7 @@ impl ResourceBudget {
 
 impl Default for ResourceBudget {
     fn default() -> Self {
-        Self {
-            max_gpu_bytes: 1 << 30,
-            max_cpu_bytes: 1 << 30,
-        }
+        Self::new(1 << 30, 1 << 30)
     }
 }
 

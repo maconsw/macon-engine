@@ -60,7 +60,9 @@ pub struct OffscreenConfig {
 }
 
 impl OffscreenConfig {
-    /// Cấu hình mặc định: dùng adapter phần cứng. Giống `OffscreenConfig::default()`.
+    /// Cấu hình mặc định: không ép adapter phần mềm, nên dùng chính sách chọn adapter mặc định của hệ thống
+    /// đồ họa (thường là phần cứng, nhưng không bảo đảm nếu máy chỉ có adapter phần mềm). Giống
+    /// `OffscreenConfig::default()`.
     ///
     /// ```
     /// use macon_engine::offscreen::OffscreenConfig;
