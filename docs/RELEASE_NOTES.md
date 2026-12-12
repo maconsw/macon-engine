@@ -6,9 +6,12 @@
 
 **Thay đổi phá vỡ API**
 - `OffscreenConfig`, `HeadlessConfig`, `WindowConfig`, `ResourceBudget`, `ResourceStats` và `Diagnostics` là `#[non_exhaustive]`: ngoài crate không dựng được bằng struct literal, kể cả `Struct { a, ..Default::default() }` (lỗi `E0639`). Dựng bằng `new`/`with_*`/`default()` rồi gán trường công khai nếu cần; khi tách trường bằng pattern thì thêm `..`. Hướng dẫn chuyển đổi: `docs/SDK.md`, mục 1.
+- `NamedKey`, `Key` và `CursorIcon` (module `input`) là `#[non_exhaustive]`: ngoài crate, `match` đầy đủ mà không có nhánh `_` thành lỗi `E0004`. Chuyển đổi: thêm nhánh `_ => {}`; dựng giá trị và so sánh không đổi. Bản cũ (tag `v0.1.0-alpha.1`, rev `1f6d193`) vẫn dùng được, không phải di chuyển nếu giữ ghim. Hướng dẫn: `docs/SDK.md`, mục 1.
 
 **Thêm mới (không phá vỡ)**
 - Constructor và setter `with_*` cho các struct cấu hình: `OffscreenConfig::new`, `HeadlessConfig::with_*`, `WindowConfig::new`/`with_title`/`with_size`, `ResourceBudget::new`/`with_*`.
+- Phím mở rộng: `NamedKey::{Insert, ContextMenu, Pause, PrintScreen, ScrollLock, CapsLock, NumLock, F13..F24}`. CapsLock trước đây ra `Key::Unidentified`, nay ra `Key::Named(NamedKey::CapsLock)` (đổi hành vi nhỏ).
+- `PlatformEvent::key(key, state, repeat, modifiers)`: dựng sự kiện phím từ ngoài crate, thay cho literal biến thể.
 
 **Hiệu năng**
 - Bộ nhớ đệm bố cục chữ nay là bảng băm LRU (2048 mục, 32 MiB ước lượng) thay cho danh sách 64 mục: hết "vách đá" khi màn hình có hơn 64 chuỗi, tra cứu không cấp phát, vẽ lại cùng bố cục không dàn lại glyph. Không đổi API công khai. Số đo: `docs/research/term-grid-bench.md`; ví dụ đo: `term_grid_bench`.
