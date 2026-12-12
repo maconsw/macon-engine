@@ -828,4 +828,82 @@ mod tests {
             "sau khung đầu phải thấy atlas: {seen:?}"
         );
     }
+
+    /// E-TXT2: font qua `Context`. Có hiệu lực ngay trong cùng sự kiện, và nạp font không đổi sans.
+    #[test]
+    fn app_can_load_fonts_and_set_generics_through_the_context() {
+        use crate::text::{FontConfig, FontFamily, TextStyle};
+        const MONO: &[u8] = include_bytes!("../tests/fonts/MaconTestMono.ttf");
+
+        #[derive(Default)]
+        struct Probe(Arc<Mutex<Vec<String>>>);
+        impl App for Probe {
+            fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+                if !matches!(event, PlatformEvent::Resized { .. }) {
+                    return;
+                }
+                let sans = TextStyle::new(16.0);
+                let mono = TextStyle::new(16.0).family(FontFamily::Monospace);
+                let sans_before = ctx.measure_text("iiii MMMM", &sans);
+                let id = ctx.load_font(MONO.to_vec()).expect("load mono");
+                let mut log = self.0.lock().unwrap();
+                // Nạp xong chưa đổi sans (hệ thống có font hệ thống).
+                log.push(format!(
+                    "sans_same={}",
+                    ctx.measure_text("iiii MMMM", &sans) == sans_before
+                ));
+                log.push(format!(
+                    "by_name={}",
+                    ctx.font_by_name("MaconTestMono") == Some(id)
+                ));
+                log.push(format!("is_mono={:?}", ctx.is_monospace(id)));
+                ctx.set_generic(FontFamily::Monospace, id)
+                    .expect("set generic");
+                let narrow = ctx.measure_text("iiii", &mono);
+                let wide = ctx.measure_text("MMMM", &mono);
+                log.push(format!(
+                    "mono_equal={}",
+                    narrow == wide && narrow.width > 0.0
+                ));
+                log.push(format!(
+                    "sans_still_same={}",
+                    ctx.measure_text("iiii MMMM", &sans) == sans_before
+                ));
+                log.push(format!(
+                    "config_ok={}",
+                    ctx.set_font_config(FontConfig::default().with_fallback(vec![id]))
+                        .is_ok()
+                ));
+                log.push(format!(
+                    "missing={}",
+                    ctx.system_font("No Such Family 7f3a").is_none()
+                ));
+                // Hai lần gọi cùng tên cho cùng id (nếu máy có font đó).
+                let first = ctx.system_font("Consolas");
+                log.push(format!("stable={}", first == ctx.system_font("Consolas")));
+                ctx.exit();
+            }
+        }
+
+        let log = Arc::new(Mutex::new(Vec::new()));
+        if run_or_skip(virtual_config(Duration::from_secs(1)), Probe(log.clone())).is_none() {
+            return;
+        }
+        let log = log.lock().unwrap();
+        for expected in [
+            "sans_same=true",
+            "by_name=true",
+            "is_mono=Some(true)",
+            "mono_equal=true",
+            "sans_still_same=true",
+            "config_ok=true",
+            "missing=true",
+            "stable=true",
+        ] {
+            assert!(
+                log.iter().any(|l| l == expected),
+                "{expected} not in {log:?}"
+            );
+        }
+    }
 }

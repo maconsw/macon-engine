@@ -10,7 +10,7 @@ use crate::runtime::event::RedrawMode;
 use crate::runtime::input::CursorIcon;
 use crate::runtime::loop_state::Commands;
 use crate::runtime::scheduler::{Proxy, TimerId, TimerKind, Timers};
-use crate::text::{TextStyle, TextSystem};
+use crate::text::{FontConfig, FontFamily, FontId, TextStyle, TextSystem};
 
 /// Công cụ ứng dụng dùng trong `App::event`. Các lệnh có hiệu lực sau khi `event` trả về.
 pub struct Context<'a> {
@@ -152,5 +152,66 @@ impl Context<'_> {
     /// Kích thước (dp) của `text` khi dàn theo `style`.
     pub fn measure_text(&mut self, text: &str, style: &TextStyle) -> Size {
         self.text.measure(text, style)
+    }
+
+    /// Nạp một font từ bộ nhớ (TTF/OTF/TTC) vào chính hệ thống chữ của vòng lặp: `FontId` trả về
+    /// dùng được trong mọi `TextStyle`/`DisplayList` của cùng lần chạy. Có hiệu lực ngay, như
+    /// [`Context::cancel_timer`]. Nên gọi ở sự kiện đầu: mỗi lần nạp xoá bộ nhớ đệm bố cục nên các
+    /// chuỗi phải dàn lại ở khung kế tiếp.
+    ///
+    /// Font nạp KHÔNG tự thành họ generic nào ở đường cửa sổ/headless (hệ thống có font hệ thống):
+    /// gọi [`Context::set_generic`] nếu muốn. Font không có API gỡ; sống tới hết lần chạy. Byte font
+    /// tính vào ngân sách font riêng (xem `TextSystem::set_font_byte_budget`), không vào
+    /// `ResourceBudget`. Lỗi `Error::Font` nếu dữ liệu không chứa face dùng được, `Error::Budget`
+    /// nếu vượt ngân sách hoặc số font tối đa.
+    pub fn load_font(&mut self, font_data: Vec<u8>) -> Result<FontId, Error> {
+        self.text.load_font(font_data)
+    }
+
+    /// `FontId` của font đã nạp (hoặc đã xin bằng [`Context::system_font`]) có tên họ `name`, so khớp
+    /// chính xác. Không tìm trong font hệ thống chưa xin id.
+    pub fn font_by_name(&self, name: &str) -> Option<FontId> {
+        self.text.font_by_name(name)
+    }
+
+    /// Tìm font của hệ điều hành theo tên họ (vd. `"Cascadia Mono"`, `"Consolas"`) và cấp `FontId`.
+    /// Không tốn ngân sách byte font; gọi lại cùng tên trả cùng id; không đổi họ generic. `None`
+    /// nếu máy không có font đó. Chi tiết: `TextSystem::system_font`.
+    ///
+    /// Headless dùng `TextSystem::new()` (font của máy) nên cũng tìm được font hệ thống, nhưng kết
+    /// quả phụ thuộc máy.
+    ///
+    /// ```no_run
+    /// use macon_engine::platform::Context;
+    /// use macon_engine::text::FontFamily;
+    ///
+    /// // Gọi ở sự kiện đầu: chọn font đơn cách có thật trên máy làm `Monospace`.
+    /// fn pick_monospace(ctx: &mut Context) -> Result<(), macon_engine::Error> {
+    ///     if let Some(id) = ctx.system_font("Cascadia Mono").or_else(|| ctx.system_font("Consolas")) {
+    ///         ctx.set_generic(FontFamily::Monospace, id)?;
+    ///     }
+    ///     Ok(())
+    /// }
+    /// ```
+    pub fn system_font(&mut self, family_name: &str) -> Option<FontId> {
+        self.text.system_font(family_name)
+    }
+
+    /// `Some(true)` nếu font `id` tự khai báo là đơn cách; `None` nếu `id` lạ. Chi tiết:
+    /// `TextSystem::is_monospace`.
+    pub fn is_monospace(&self, id: FontId) -> Option<bool> {
+        self.text.is_monospace(id)
+    }
+
+    /// Gán họ generic (`SansSerif`, `Serif`, `Monospace`) cho một font đã có `FontId`. Có hiệu lực
+    /// ngay và xoá bộ nhớ đệm bố cục. Lỗi nếu `family` không phải generic hoặc `font` lạ.
+    pub fn set_generic(&mut self, family: FontFamily, font: FontId) -> Result<(), Error> {
+        self.text.set_generic(family, font)
+    }
+
+    /// Đặt cấu hình font (danh sách dự phòng + chế độ). Lỗi nếu có `FontId` lạ (cấu hình cũ giữ
+    /// nguyên). Có hiệu lực ngay.
+    pub fn set_font_config(&mut self, config: FontConfig) -> Result<(), Error> {
+        self.text.set_font_config(config)
     }
 }
