@@ -148,6 +148,27 @@ trình khi nạp 1500 chuỗi khác nhau, cache mới, không có rò rỉ ngoà
 cả dp lẫn px). Với 2048 mục x 200 byte, giới hạn byte (32 MiB, khoảng 700 mục) chạm trước giới hạn số mục.
 Hằng số ghi ở `text/cache.rs`; cần chủ dự án duyệt nếu muốn con số khác. Cache cũ (64 mục) tối đa khoảng 3,4 MB cho hàng 200 ký tự.
 
+### Tái lập cơ sở ước lượng
+
+Test `#[ignore]` đo working set tiến trình (Linux, `/proc/self/statm`) cho mỗi độ dài chuỗi, giữ sống mọi bố cục (không qua cache)
+và in bảng so với `estimated_cost`:
+
+```sh
+cargo test -p macon-engine --release --lib text::cache_tests::estimate_basis -- --ignored --nocapture
+```
+
+Một lần chạy (máy home1, Linux; chuỗi `"<số> abc def abc def ..."` cắt theo độ dài; nhiễu vài phần trăm theo cấp phát của hệ điều hành):
+
+| byte chuỗi | số mục | working set/mục (B) | `estimated_cost` (B) | tỉ lệ đo/ước |
+|---:|---:|---:|---:|---:|
+| 20 | 1500 | 12.039 | 9.984 | 1,21 |
+| 200 | 1500 | 64.558 | 44.544 | 1,45 |
+| 2000 | 300 | 339.722 | 390.144 | 0,87 |
+
+Số này lệch so với số ghi ở trên (~10 KB, ~53 KB, ~387 KB), vốn đo lần đầu không còn script (không rõ chuỗi mẫu; nội dung khác thì số glyph/từ
+khác nhau). Kết luận không đổi: hằng số đúng bậc độ lớn (đo/ước trong khoảng 0,9-1,5), không phải số chính xác; hệ số phụ thuộc
+nội dung chuỗi (số từ, số run). Giới hạn 32 MiB là trần ước lượng, không phải bảo đảm RSS; glyph đã dàn (`placed`) không tính vào.
+
 ## Đối chiếu ngưỡng nghiệm thu của kế hoạch (đường CPU, không GPU)
 
 | ngưỡng | kết quả |
