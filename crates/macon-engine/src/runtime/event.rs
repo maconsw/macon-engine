@@ -200,16 +200,16 @@ impl PlatformEvent {
     ///     false,
     ///     Modifiers::default(),
     /// );
-    /// // Tương đương literal biến thể.
-    /// assert_eq!(
+    /// // Đối chiếu bằng pattern có `..`, không dựng literal đầy đủ (thêm trường sau này vẫn biên dịch).
+    /// assert!(matches!(
     ///     event,
     ///     PlatformEvent::Key {
     ///         key: Key::Named(NamedKey::Insert),
     ///         state: ButtonState::Pressed,
     ///         repeat: false,
-    ///         modifiers: Modifiers::default(),
+    ///         ..
     ///     }
-    /// );
+    /// ));
     /// ```
     #[must_use]
     pub const fn key(key: Key, state: ButtonState, repeat: bool, modifiers: Modifiers) -> Self {
