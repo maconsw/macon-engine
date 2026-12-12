@@ -26,7 +26,7 @@ Lệnh: `cargo package -p macon-engine --allow-dirty` (có bước Verify, khôn
 | `tests/` | 0 tệp (`exclude = ["tests/"]`): không có `tests/fonts` (font Be Vietnam Pro, OFL) và không có `tests/golden` |
 | Nội dung | `src/`, `examples/`, `Cargo.toml`, `Cargo.toml.orig`, `Cargo.lock`, `.cargo_vcs_info.json` |
 | `LICENSE-MIT`, `LICENSE-APACHE` | **không có** trong gói (nằm ở gốc workspace, ngoài thư mục crate; cargo chỉ tự thêm `LICENSE*` trong thư mục crate) |
-| README | **không có** (repo không có README; `Cargo.toml` không khai báo `readme`) |
+| README | **không có trong gói** (đo tại `ba245cf`, lúc repo chưa có README). Nay có `README.md` ở gốc repo, ngoài thư mục crate nên vẫn không vào gói; `Cargo.toml` không khai báo `readme` |
 | Metadata | cảnh báo `manifest has no documentation, homepage or repository` |
 | Build từ `.crate` đã giải nén (không có `tests/`) | `cargo build --lib --examples` chạy được |
 | `cargo test --lib` từ `.crate` đã giải nén | **không biên dịch được**: mã `#[cfg(test)]` trong `src/text.rs` và `src/text/caret.rs` dùng `include_bytes!("../tests/fonts/…")` |

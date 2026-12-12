@@ -1,0 +1,281 @@
+# Hướng dẫn dùng SDK: macon-engine
+
+Tài liệu cho người dùng crate `macon-engine` (pre-alpha, `0.0.1`, `publish = false`): API còn đổi. Engine không biết widget; lớp UI (`macon-ui`) nằm trên nó.
+Tên mục trong tài liệu này khớp mã trong `crates/macon-engine/src`. Rustdoc đầy đủ: `cargo doc -p macon-engine --no-deps --open`. Bản đồ module: [`CODEMAP.md`](CODEMAP.md).
+
+Mọi khối mã dưới đây lấy từ rustdoc mức crate (`crates/macon-engine/src/lib.rs`, các ví dụ ở đó là doctest, chép nguyên văn) hoặc trích từ `crates/macon-engine/examples/` (chỉ bỏ thụt lề); nguồn ghi ngay trước khối mã.
+
+## 1. Mô hình
+
+- Event-driven: ứng dụng là một `impl App` nhận từng `PlatformEvent` trong `App::event(&mut self, event, ctx)`. Không có sự kiện thì không vẽ khung nào.
+- Mọi toạ độ và kích thước là đơn vị logic (dp), gốc ở góc trên-trái. Đổi sang pixel vật lý chỉ ở ranh giới platform/renderer (`scale_factor` trong `Resized`).
+- Chế độ vẽ (`RedrawMode`, đặt bằng `ctx.set_redraw_mode`):
+  - `OnDemand` (mặc định): chỉ vẽ khi ứng dụng gọi `request_redraw` (hoặc hẹn khung) hoặc hệ điều hành yêu cầu.
+  - `Continuous`: vẽ lại sau mỗi khung theo nhịp vsync (animation, viewport). Theo thiết kế, khi cửa sổ bị che thì không xin khung mới (logic có test đơn vị); chưa đo trên cửa sổ thật bị che/minimize (xem [`research/core-acceptance-status.md`](research/core-acceptance-status.md), mục 5).
+- Hợp đồng `draw`: chỉ present trong `RedrawRequested`. `ctx.draw(list)` ở sự kiện khác không present mà tự hẹn một `RedrawRequested`. Lần gọi `draw`/`clear` cuối thắng; không gọi thì giữ khung trước.
+- `PlatformEvent` và `Error` là `#[non_exhaustive]`: `match` bên ngoài crate phải có nhánh `_`.
+
+## 2. `App` và `Context`
+
+```rust
+// Nguồn: `crates/macon-engine/src/runtime/event.rs`, bỏ doc comment.
+pub trait App {
+    fn event(&mut self, event: PlatformEvent, ctx: &mut Context);
+}
+```
+
+Các lệnh của `Context` có hiệu lực sau khi `event` trả về. Ví dụ cửa sổ tối thiểu (nguồn: doctest "Bắt đầu nhanh" ở `lib.rs`; cửa sổ thật nên chỉ biên dịch trong doctest, `no_run`):
+
+```rust
+use macon_engine::display_list::{DisplayList, RectPrimitive};
+use macon_engine::geometry::{Color, Point, Rect, Size};
+use macon_engine::platform::{self, App, Context, PlatformEvent, WindowConfig};
+
+struct Hello;
+
+impl App for Hello {
+    fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+        match event {
+            PlatformEvent::CloseRequested => ctx.exit(),
+            PlatformEvent::Resized { .. } => ctx.request_redraw(),
+            PlatformEvent::RedrawRequested => {
+                let mut list = DisplayList::new();
+                list.push_rect(
+                    RectPrimitive::new(
+                        Rect::new(Point::new(20.0, 20.0), Size::new(200.0, 120.0)),
+                        Color::rgb(0.2, 0.5, 0.9),
+                    )
+                    .rounded(12.0),
+                );
+                ctx.draw(list);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn main() -> Result<(), macon_engine::Error> {
+    platform::run(
+        WindowConfig {
+            title: "Hello".into(),
+            size: Size::new(640.0, 360.0),
+        },
+        Hello,
+    )
+}
+```
+
+Phương thức của `Context`:
+
+| Phương thức | Việc làm |
+|---|---|
+| `request_redraw()` | Yêu cầu thêm một khung `RedrawRequested`. |
+| `request_redraw_after(delay)` / `request_redraw_at(deadline)` | Hẹn một khung; trả `Result<TimerId, Error>`. |
+| `set_timer_after(delay)` / `set_timer_at(deadline)` | Hẹn một `PlatformEvent::Timer(id)` (một lần; muốn lặp thì hẹn lại); trả `Result<TimerId, Error>`. |
+| `cancel_timer(id)` | Huỷ hẹn chưa bắn; `false` nếu id lạ, đã bắn hoặc đã huỷ. |
+| `proxy()` | `Proxy` để luồng nền gọi `wake()` hoặc `request_redraw()`. |
+| `set_redraw_mode(mode)` | Đổi `OnDemand`/`Continuous`; giữ cho tới khi đổi lại. |
+| `draw(list)` / `clear(color)` | Đặt nội dung khung hiện tại (xem hợp đồng ở mục 1). |
+| `exit()` | Thoát vòng lặp. |
+| `set_cursor(icon)` | Đặt hình con trỏ chuột. |
+| `set_ime_cursor_area(rect)` | Báo vùng ô đang nhập cho IME (`Result`; headless không làm gì). |
+| `measure_text(text, &style)` | Kích thước (dp) của chữ khi dàn theo `style`. |
+| `resource_stats()` | Ảnh chụp `ResourceStats` lúc bắt đầu sự kiện. |
+| `set_budget(budget)` | Đặt `ResourceBudget` cho các khung sau. |
+
+`PlatformEvent` có các nhóm: vòng đời (`CloseRequested`, `Resized { size, scale_factor }`, `RedrawRequested`, `FocusChanged`), input (`PointerMoved`, `PointerLeft`, `PointerButton`, `Scroll`, `Key`, `ModifiersChanged`), văn bản (`TextInput`, `ImeEnabled`, `ImeDisabled`, `ImePreedit`), và `Woken`, `Timer(TimerId)`, `Frame(FrameOutcome)`. Kiểu input nằm ở `macon_engine::input`.
+
+`Frame(FrameOutcome)` chỉ phát khi khung không phải `Success { presented: true }`, và không tự gây khung mới: đừng vẽ lại vô điều kiện mỗi lần nhận nó.
+
+## 3. Hẹn giờ và luồng nền
+
+`Proxy` (`macon_engine::scheduler::Proxy`) là `Clone + Send + Sync`. Luồng nền gọi `wake()` thì ứng dụng nhận `PlatformEvent::Woken` (nhiều `wake` trước khi vòng lặp xử lý gộp thành một). `wake()` trả lỗi khi vòng lặp đã đóng: luồng nền nên dừng, không panic. Hẹn giờ (`TimerId`) nằm ở `macon_engine::scheduler::TimerId`.
+
+Nguồn: `examples/runtime_window.rs` (chạy bằng `cargo run -p macon-engine --example runtime_window`, cần màn hình):
+
+```rust
+PlatformEvent::Resized { .. } => {
+    if !self.started {
+        self.started = true;
+        let proxy = ctx.proxy();
+        std::thread::spawn(move || {
+            // `wake` lỗi nghĩa là vòng lặp đã đóng: luồng nền dừng, không panic.
+            while proxy.wake().is_ok() {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        });
+        match ctx.request_redraw_after(Duration::from_secs(1)) {
+            Ok(_) => println!("hẹn một khung sau 1 giây"),
+            Err(e) => eprintln!("không hẹn được khung: {e}"),
+        }
+    }
+    ctx.request_redraw();
+}
+```
+
+Hẹn lỗi (`Error::Budget`) khi tràn `Instant` hoặc quá nhiều hẹn đang chờ.
+
+## 4. `DisplayList`
+
+`DisplayList` là dữ liệu thuần (không cần GPU), vẽ theo thứ tự thêm vào. `Primitive` có bốn biến thể: `Rect`, `Text`, `Viewport`, `Clip` (`#[non_exhaustive]`).
+
+- Rect: `RectPrimitive::new(rect, fill)`, thêm `.rounded(r)` và `.bordered(width, color)`. Bán kính và độ dày viền được kẹp vào `[0, min(w, h) / 2]`. Struct là `#[non_exhaustive]`: dùng hàm dựng, không dùng cú pháp literal.
+- Chữ: `TextPrimitive::new(origin, text, color, TextStyle)`; `TextStyle::new(size)` (sans-serif, không xuống dòng), `.wrapped(max_width)`, `.family(FontFamily)`; cỡ không hợp lệ thì không vẽ, lớn hơn `MAX_FONT_DP` bị kẹp. Cỡ/màu theo khoảng byte: `TextPrimitive::with_spans`.
+- Viewport: `ViewportPrimitive::new(rect, background, content)` vẽ `content` (toạ độ cục bộ) vào texture riêng rồi ghép tại `rect`. Viewport lồng trong viewport bị bỏ qua.
+- Clip: `ClipGroup::new(ClipShape::Rect(rect), content)` (`Result`; `Error::InvalidClip` nếu hình không hữu hạn/rỗng hoặc lồng sâu hơn `display_list::MAX_CLIP_DEPTH` = 16); thêm bằng `push_clip`. Cạnh clip cứng theo pixel, không khử răng cưa; clip lồng nhau giao với clip cha.
+- Chưa hỗ trợ trong display list: ảnh/texture của ứng dụng, path, gradient, đổ bóng, clip bo góc/path, blur. Module `graphics` (ảnh, path, gradient) hiện chỉ là phần CPU, chưa có biến thể trong `Primitive`.
+
+Nguồn: `examples/viewport.rs` (viewport trong cảnh UI):
+
+```rust
+list.push_viewport(ViewportPrimitive::new(
+    VIEWPORT,
+    Color::rgb(0.07, 0.08, 0.11),
+    viewport_content(t, frame),
+));
+```
+
+Nguồn: `examples/screenshot.rs` (rect bo góc, viền, chữ):
+
+```rust
+list.push_rect(
+    RectPrimitive::new(rect(380.0, 20.0, 160.0, 100.0), Color::WHITE)
+        .rounded(16.0)
+        .bordered(4.0, Color::rgb(0.1, 0.3, 0.8)),
+);
+```
+
+Ví dụ dựng clip: `ClipGroup::new(ClipShape::Rect(r), content)` như trong `crates/macon-engine/tests/clip.rs` (hàm `clip`).
+
+Dựng display list không cần GPU (nguồn: doctest cuối "Bắt đầu nhanh" ở `lib.rs`):
+
+```rust
+use macon_engine::display_list::{DisplayList, RectPrimitive};
+use macon_engine::geometry::{Color, Point, Rect, Size};
+
+let mut list = DisplayList::new();
+list.push_rect(
+    RectPrimitive::new(
+        Rect::new(Point::new(8.0, 8.0), Size::new(80.0, 32.0)),
+        Color::rgb(0.2, 0.5, 0.9),
+    )
+    .rounded(6.0),
+);
+assert_eq!(list.len(), 1);
+```
+
+## 5. Headless và offscreen
+
+- `headless::run(config, app, on_frame)` chạy cùng một `App` không cửa sổ. Mỗi khung có `draw`/`clear` được vẽ bằng `OffscreenRenderer` (tạo lười ở khung đầu) và đưa cho `on_frame(&Image)`. App không bao giờ vẽ thì không cần adapter GPU. Nhưng `headless::run` tạo `TextSystem::new()?` ngay lúc khởi tạo, nên máy không có font hệ thống thì trả `Error::Font` ngay, kể cả app không vẽ gì.
+- `HeadlessConfig::new(size)` rồi ghi đè trường: `scale_factor` (mặc định 1), `time: TimeMode::{Real, Virtual}`, `duration: Option<Duration>`, `prefer_software`, `max_events` (mặc định `DEFAULT_MAX_EVENTS`; vượt thì `Error::Budget`, chặn app tự xin khung mãi).
+- `TimeMode::Virtual`: đồng hồ ảo nhảy tới hẹn kế tiếp, không ngủ; chạy trong mili-giây và xác định. `duration` tính theo đồng hồ đã chọn.
+- `prefer_software` ép dùng adapter phần mềm (WARP/lavapipe), không phụ thuộc GPU thật của máy. Nó KHÔNG bảo đảm ảnh giống hệt nhau giữa các máy: `headless::run` luôn dùng `TextSystem::new()` (font hệ thống), nên cảnh có chữ phụ thuộc font của máy, và bản thân adapter phần mềm có thể khác nhau giữa các phiên bản/nền tảng (golden đo trên lavapipe so với WARP lệch tối đa 1/255, xem [`research/offscreen-golden.md`](research/offscreen-golden.md)). Cần ảnh xác định thì dùng `OffscreenRenderer` với `TextSystem::deterministic()`/`with_font_data` (mục 6).
+
+Nguồn: doctest thứ hai "Bắt đầu nhanh" ở `lib.rs` (`no_run`, vì cần GPU):
+
+```rust
+use std::time::Duration;
+
+use macon_engine::Error;
+use macon_engine::display_list::{DisplayList, RectPrimitive};
+use macon_engine::geometry::{Color, Point, Rect, Size};
+use macon_engine::headless::{self, HeadlessConfig, TimeMode};
+use macon_engine::platform::{App, Context, PlatformEvent};
+
+struct Still;
+
+impl App for Still {
+    fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+        match event {
+            PlatformEvent::Resized { .. } => ctx.request_redraw(),
+            PlatformEvent::RedrawRequested => {
+                let mut list = DisplayList::new();
+                list.push_rect(RectPrimitive::new(
+                    Rect::new(Point::new(8.0, 8.0), Size::new(40.0, 20.0)),
+                    Color::rgb(1.0, 0.0, 0.0),
+                ));
+                ctx.draw(list);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn main() -> Result<(), Error> {
+    let config = HeadlessConfig {
+        time: TimeMode::Virtual,
+        duration: Some(Duration::from_millis(100)),
+        ..HeadlessConfig::new(Size::new(96.0, 48.0))
+    };
+    let mut frames = 0;
+    match headless::run(config, Still, |_image| frames += 1) {
+        Err(Error::NoAdapter(reason)) => println!("SKIPPED: no GPU adapter ({reason})"),
+        other => other?,
+    }
+    println!("{frames} frames");
+    Ok(())
+}
+```
+
+Vẽ một display list ra ảnh, không qua `App`: `OffscreenRenderer::new(OffscreenConfig { prefer_software })?` rồi `.render(&list, size, scale_factor, clear, Option<&mut TextSystem>)` trả `Image` (RGBA 8 bit, hàng liên tục, gốc ở góc trên-trái; kích thước `ceil(size * scale_factor)` pixel). `text` có thể là `None` nếu list không có chữ; có chữ mà `None` thì `Error::Font`. `Image` có `write_png(path)`, `pixel(x, y)` (panic nếu `x >= width` hoặc `y >= height`), `max_channel_diff(&other)`; `OffscreenRenderer::adapter_name()` cho tên adapter.
+
+Nguồn: `examples/screenshot.rs` (chạy bằng `cargo run -p macon-engine --example screenshot -- ra.png --software`):
+
+```rust
+let mut renderer = OffscreenRenderer::new(OffscreenConfig {
+    prefer_software: software,
+})?;
+let mut text = TextSystem::new()?;
+let image = renderer.render(
+    &scene(),
+    Size::new(560.0, 280.0),
+    scale,
+    Color::rgb(0.12, 0.12, 0.14),
+    Some(&mut text),
+)?;
+image.write_png(&output)?;
+```
+
+## 6. Chữ
+
+- `TextSystem::new()?` nạp font hệ thống: kết quả dàn chữ phụ thuộc máy; lỗi `Error::Font` nếu máy không có font nào.
+- `TextSystem::deterministic()` không có font nào và không đọc font hệ thống (locale cố định); phải nạp font bằng `load_font` trước khi dàn chữ. `TextSystem::with_font_data(bytes)?` = `deterministic` + nạp một font (TTF/OTF/TTC), cả `SansSerif`, `Serif`, `Monospace` đều trỏ về font đó. Golden cần xác định thì dùng `OffscreenRenderer::render` với một trong hai `TextSystem` này; `headless::run` không nhận `TextSystem` từ ngoài mà luôn dùng `TextSystem::new()` (font hệ thống), nên không dùng nó cho golden có chữ.
+- Dàn chữ và con trỏ: `layout_text` trả `Result<TextLayout, TextLayoutError>` (lỗi khi cỡ chữ không hợp lệ, span sai/rỗng/chồng nhau/lệch ranh giới UTF-8, chưa nạp font, hoặc vi phạm chế độ `Strict`; `TextLayoutError` là `#[non_exhaustive]`); `TextLayout` (có `size`, `line_count`, `caret_rect`, `hit_test`, `selection_rects`); đo nhanh bằng `measure` hoặc `Context::measure_text`. Chỉ số trong chuỗi là UTF-8 byte offset; đổi giữa byte/char/grapheme/UTF-16 bằng module `text_index`.
+- Glyph màu bitmap (CBDT, sbix) và COLR v0 vẽ được; COLR v1 và SVG không vẽ được (được đếm trong `Diagnostics::glyphs_unsupported`).
+- Headless (`headless::run`) luôn tạo `TextSystem::new()?` bên trong, nên chữ trong cảnh headless dùng font hệ thống, và máy không có font hệ thống thì `headless::run` trả `Error::Font` ngay khi khởi tạo, kể cả app không vẽ.
+
+## 7. Tài nguyên
+
+- `ResourceBudget { max_gpu_bytes, max_cpu_bytes }` (mặc định 1 GiB mỗi loại) là ƯỚC TÍNH tài nguyên mà engine tự quản lý, không phải giới hạn tuyệt đối RAM/VRAM. Đặt bằng `Context::set_budget` (cửa sổ, headless) hoặc `OffscreenRenderer::set_budget`.
+- Vượt ngân sách: `OffscreenRenderer::render` trả `Error::Budget`. Đường cửa sổ không trả lỗi từ `draw`: engine bỏ phần vượt, đếm trong `Diagnostics` và báo qua `PlatformEvent::Frame(FrameOutcome)` (`ResourceExhausted` khi bỏ phần vượt/atlas không đủ chỗ/GPU hết bộ nhớ; `GpuError(Error)` khi lỗi validation/thiết bị hoặc bề mặt hỏng liên tục; `NeedsRetry` khi cần vẽ lại). Sự kiện chỉ phát khi khung không phải `Success { presented: true }`, xem mục 2.
+- `Diagnostics` đếm cái bị bỏ vì giới hạn (không im lặng): `glyphs_dropped`, `texts_skipped`, `glyphs_unsupported`, `viewports_skipped`, `rects_dropped`, `over_budget`. Đọc qua `ResourceStats::diagnostics`, lấy từ `Context::resource_stats()` hoặc `OffscreenRenderer::resource_stats()`.
+- Cache glyph tối đa 4096 mục và atlas mặt nạ R8 2048x2048: đầy giữa khung thì phần còn lại của khung đó không được vẽ (được đếm, khung sau xoá cache). Glyph màu (CBDT, sbix, COLR v0) nằm ở atlas RGBA8 1024x1024 riêng (4 MiB), chỉ tạo khi gặp glyph màu đầu tiên và còn ngân sách; không đủ chỗ hoặc ngân sách thì glyph màu đó bị bỏ và đếm.
+
+## 8. Lỗi
+
+`macon_engine::Error` (`#[non_exhaustive]`, có `Display` và `std::error::Error`; không lộ kiểu của `wgpu`/`winit`). Các biến thể hiện có: `EventLoop`, `Window`, `Surface`, `NoAdapter`, `Device`, `Font`, `InvalidSize`, `Image`, `Budget`, `InvalidClip`, `InvalidHandle`, `InvalidPath`, `InvalidGradient`. Mỗi biến thể mang một `String` chi tiết.
+
+`Error::NoAdapter(..)` là đường "máy không có GPU phù hợp" (từ `OffscreenRenderer::new` hoặc từ `headless::run` ở khung đầu tiên có vẽ). Ứng dụng/test nên xử lý riêng: ví dụ `runtime_headless` in `SKIPPED` và thoát 0 khi không đặt `MACON_REQUIRE_GPU`, còn khi đặt biến này thì thiếu adapter là lỗi. `Error::Font` là đường "máy không có font hệ thống": `headless::run` và `platform::run` đều tạo `TextSystem::new()?` ngay lúc khởi tạo nên trả lỗi này trước cả khi vẽ.
+
+Biến môi trường của repo (không phải API): `MACON_REQUIRE_GPU` (thiếu adapter thành lỗi thay vì `SKIPPED`), `MACON_TEST_TIMEOUT_SECS` (watchdog test), `MACON_UPDATE_GOLDEN` (ghi đè ảnh golden; chỉ dùng có chủ đích).
+
+## 9. Giới hạn đã biết
+
+- `graphics::{image, path, gradient}` hiện chỉ là phần CPU (giải mã PNG, tessellation, nội suy); chưa có biến thể trong `Primitive`, nên chưa vẽ được ảnh/path/gradient qua display list.
+- Mức đã kiểm (xem [`research/core-acceptance-status.md`](research/core-acceptance-status.md), [`research/e3-runtime.md`](research/e3-runtime.md), [`research/stress-long-run.md`](research/stress-long-run.md)): đường cửa sổ mới chỉ chạy thử (probe) trên một máy Windows 11 (RTX 5060 + WARP); kiểm tay cửa sổ thật (đóng, kéo resize, DPI khác 100%, mất surface) chưa làm. Linux chỉ qua CI (lavapipe, đường headless/offscreen), chưa mở cửa sổ thật nào. macOS chưa kiểm. GPU Intel/AMD chưa kiểm.
+- Cửa sổ thật không chạy được trên CI: `runtime_window`, `runtime_animation` chỉ được biên dịch ở đó; kiểm tay trên máy có màn hình.
+- `OffscreenRenderer` tuần tự hoá mọi thao tác GPU (tạo, `render`, huỷ) bằng một khoá toàn cục trong tiến trình, vì tạo/dùng nhiều device đồng thời từng gây treo hoặc crash trên lavapipe/Windows (xem [`research/gpu-concurrency.md`](research/gpu-concurrency.md)). Hệ quả: các `OffscreenRenderer` trong cùng tiến trình không chạy song song với nhau; đừng chạy nhiều tiến trình test GPU cùng lúc.
+- Kết quả dàn chữ với `TextSystem::new()` phụ thuộc font của máy; ảnh golden dùng font nạp tường minh.
+- Chưa phục hồi device-lost cho mọi tài nguyên GPU (xem `docs/research/e6b-text.md`).
+
+## 10. Ví dụ chạy được
+
+| Ví dụ | Lệnh | Ghi chú |
+|---|---|---|
+| `runtime_headless` | `cargo run -p macon-engine --example runtime_headless -- --software --check` | Ô vuông dịch bằng thời gian ảo; 62 khung; `--check` so với ảnh dựng trực tiếp; `--out <thư mục>` ghi PNG. Chạy trên CI (lavapipe). |
+| `runtime_window` | `cargo run -p macon-engine --example runtime_window` | Cửa sổ, luồng nền `wake` mỗi 500 ms, hẹn khung. Cần màn hình; CI chỉ biên dịch. |
+| `runtime_animation` | `cargo run -p macon-engine --example runtime_animation` | Animation `OnDemand` 3 giây rồi dừng hẹn khung. Cần màn hình; CI chỉ biên dịch. |
+| `screenshot` | `cargo run -p macon-engine --example screenshot -- ra.png --software` | Cảnh mẫu ra PNG, không cần cửa sổ. |
+| `viewport` | `cargo run -p macon-engine --example viewport` | Viewport nhúng có animation riêng; `-- --png ra.png` ghi một khung. |
+
+Còn có `window`, `rects`, `input`, `frames` và các ví dụ đo đạc (`benchmark`, `soak`, `startup`, `tail_spikes`, `text_bench`, ...): xem phần `//!` đầu mỗi tệp trong `crates/macon-engine/examples/`.

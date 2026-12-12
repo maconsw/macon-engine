@@ -1,0 +1,73 @@
+# CLAUDE.md
+
+Hướng dẫn cho người và công cụ làm việc trong repo `macon-engine`. Câu ngắn, lệnh y như CI (`.github/workflows/ci.yml`).
+
+## 1. Bối cảnh
+
+- Một workspace, một crate: `crates/macon-engine` (version `0.0.1`, edition 2024, `MIT OR Apache-2.0`, `publish = false`).
+- Engine là nền tảng runtime và đồ họa 2D dùng chung (wgpu, winit, cosmic-text). Không biết widget.
+- Quan hệ một chiều: `macon-ui` phụ thuộc engine, không ngược lại.
+- `docs/CODEMAP.md` là bản đồ module (tự sinh). Cách dùng engine: `docs/SDK.md`. Số đo và nghiên cứu: `docs/research/`.
+- `docs/architecture/DEPENDENCY_RULES.md` và `docs/research/e6-spike.md` được mã và tài liệu tham chiếu nhưng KHÔNG có trong repo này. Đừng tìm hay tạo nội dung thay thế.
+
+## 2. Lệnh
+
+Job `check` (ubuntu, windows):
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo check --workspace --locked
+cargo test --workspace --locked
+```
+
+Job `boundaries`:
+
+```sh
+python -m unittest discover -s tools -p "test_*.py"
+python tools/check_boundaries.py
+python tools/generate_codemap.py --check
+```
+
+Chạy một test GPU tích hợp (tên tệp trong `crates/macon-engine/tests/`, không có `.rs`):
+
+```sh
+MACON_REQUIRE_GPU=1 cargo test -p macon-engine --test <tên>
+```
+
+Ví dụ headless như CI (adapter phần mềm, phải in `CHECK OK: 62 khung`):
+
+```sh
+cargo run -p macon-engine --locked --example runtime_headless -- --software --check --out target/runtime_headless
+```
+
+## 3. Quy ước
+
+- `unsafe_code = "forbid"`.
+- `missing_docs = "warn"` và clippy `-D warnings`: mục `pub` (kể cả module công khai) thiếu tài liệu là lỗi. `//!` đầu tệp là quy ước của repo, không bị lint ép (vd. `src/text/tests.rs` không có); tệp mới nên có.
+- `tools/check_boundaries.py` giữ các ranh giới:
+  - engine không phụ thuộc crate Macon nào;
+  - API riêng của OS chỉ nằm trong module `platform`;
+  - kiểu `wgpu`/`winit` không lộ ở API công khai;
+  - `runtime/` không import `platform`, `headless`, `gpu` hay `offscreen`, và không dùng `winit`/`wgpu`;
+  - `headless` được dùng `offscreen` (ngoại lệ có chủ đích, để dựng ảnh) nhưng không import trực tiếp `platform` hay `gpu`, và không dùng `winit`/`wgpu`;
+  - không thêm vòng phụ thuộc giữa các module.
+- `docs/CODEMAP.md` do `tools/generate_codemap.py` sinh: KHÔNG sửa tay. Đổi module, mục `pub`, `//!` hoặc test thì chạy `python tools/generate_codemap.py` rồi `python tools/generate_codemap.py --check`, và commit cả `docs/CODEMAP.md`. Dòng mô tả crate là đoạn đầu của `//!` ở `lib.rs`.
+- Thêm test GPU tích hợp thì thêm đúng một dòng (tên tệp, không `.rs`) vào `GPU_TESTS` trong `ci.yml`.
+- `PlatformEvent`, `Primitive` (và `Error`) là `#[non_exhaustive]`: bên ngoài crate `match` phải có nhánh `_`.
+- Ví dụ mở cửa sổ hoặc cần GPU trong rustdoc phải là ` ```no_run `; `cargo test --workspace` chạy doctest ở nơi không có GPU và không có màn hình.
+
+## 4. Cảnh báo
+
+- KHÔNG chạy nhiều tiến trình `cargo test` dùng GPU cùng lúc: khoá GPU chỉ có trong một tiến trình, nhiều tiến trình từng gây treo hoặc crash (xem `docs/research/gpu-concurrency.md`).
+- Không chạy hai lệnh cargo trên cùng thư mục `target/` cùng lúc.
+- Trên CI đặt `MACON_REQUIRE_GPU=1` để thiếu adapter là lỗi, không "xanh giả". Cục bộ thiếu adapter thì test in `SKIPPED`: đó không phải là qua.
+- `MACON_UPDATE_GOLDEN` ghi đè ảnh golden. Chỉ dùng có chủ đích và phải xem lại ảnh trước khi commit.
+- Ví dụ cửa sổ (`runtime_window`, `runtime_animation`) không chạy được trên CI, chỉ biên dịch.
+- Không `cargo publish`, không bỏ `publish = false` (chưa kiểm tên crate và nhãn hiệu).
+
+## 5. Ngôn ngữ
+
+- Tài liệu, comment, `//!` và `///` viết tiếng Việt có dấu.
+- Ngoại lệ: `README.md` viết tiếng Anh (bản nháp chờ chủ dự án duyệt).
+- Code, identifier và thông báo commit theo lịch sử repo (tiếng Anh).
