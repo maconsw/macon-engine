@@ -52,6 +52,14 @@ Với macon-ui: `version` của workspace, `rev` của `macon-engine` (đổi sa
 
 Thay `<tag>` bằng `v0.1.0-alpha.1` hoặc `v0.1.0-beta.1`.
 
+Trước khi tag, kiểm trên ĐÚNG commit sẽ tag:
+- Cây làm việc sạch (`git status` không còn thay đổi).
+- `version` trong `Cargo.toml` và `Cargo.lock` đồng nhất; chuỗi version cũ (`0.0.1`) không còn trong `README.md`, `docs/SDK.md`, `crates/macon-engine/src/lib.rs` (tìm bằng `git grep "0\.0\.1"`).
+- CI xanh trên chính commit đó (không chỉ trên nhánh PR).
+- `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` không cảnh báo.
+- `cargo deny` đạt ở CẢ engine và macon-ui; hạn RUSTSEC-2026-0192 chưa quá.
+- Đo lại số tệp/dung lượng gói trên commit phát hành thực tế và cập nhật mục 1.
+
 ```
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings

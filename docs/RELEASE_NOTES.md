@@ -13,7 +13,7 @@ Mọi khẳng định dưới đây có bằng chứng trong repo (test, tài li
 - Trait `App` và `Context`; chế độ vẽ `RedrawMode::OnDemand` (chỉ vẽ khi có yêu cầu) và `Continuous` (vẽ liên tục theo vsync, tạm dừng khi cửa sổ bị che theo thiết kế; chưa đo ở máy thật).
 - `Proxy` để đánh thức vòng lặp từ luồng khác; hẹn giờ và hẹn vẽ lại theo mốc thời gian (E3.1); đồng hồ giả (`ManualClock`) cho test.
 - Input thô (chuột, cuộn, phím) theo kiểu của Macon, vị trí tính bằng dp; `Context::set_ime_cursor_area` (E6a.5, test IME giả lập).
-- `PlatformEvent::Frame` báo kết quả từng khung bằng `FrameOutcome`/`RetryReason` công khai; `Context::resource_stats` và `Context::set_budget` (E4.3); lỗi hết bộ nhớ/validation được gom bằng error scope quanh từng khung, mất device chỉ được báo (E4.4).
+- `PlatformEvent::Frame(FrameOutcome)` (`FrameOutcome`/`RetryReason` công khai) chỉ được phát khi khung KHÔNG phải `Success { presented: true }`: cần thử lại, bỏ phần vượt ngân sách, lỗi GPU, hoặc không present (cửa sổ bị che/kích thước 0); khung thành công bình thường không phát sự kiện; `Context::resource_stats` và `Context::set_budget` (E4.3); lỗi hết bộ nhớ/validation được gom bằng error scope quanh từng khung, mất device chỉ được báo ở đường cửa sổ (E4.4); `OffscreenRenderer` chưa có cơ chế báo mất device riêng (E4.4).
 - `PlatformEvent` là `#[non_exhaustive]`: ngoài crate, `match` phải có nhánh `_`.
 
 ### Chạy không cửa sổ (headless)
@@ -43,7 +43,7 @@ Mọi khẳng định dưới đây có bằng chứng trong repo (test, tài li
 - Golden sinh từ WARP trên Windows; lavapipe đo được lệch tối đa 1/255 (`docs/research/offscreen-golden.md`).
 - Cửa sổ ở DPI khác 100% (máy đo chỉ có 1x), mất surface thật (đổi GPU, sleep/resume, đổi màn hình), minimize/khôi phục bằng tay: chưa kiểm tay (`docs/research/core-acceptance-status.md`).
 - Phục hồi khi mất device chưa có: engine chỉ báo mất device (E4.4), không tạo lại GPU, atlas và cache glyph.
-- Tạo nhiều GPU device đồng thời (17 luồng) từng treo, quay 100% CPU hoặc crash ngẫu nhiên; nguyên nhân gốc **chưa xác định**. Đã tránh bằng một khoá quanh `OffscreenRenderer::new` (`docs/research/gpu-concurrency.md`); ứng dụng vẫn nên tránh tạo nhiều device cùng lúc.
+- Tạo nhiều GPU device đồng thời (17 luồng) từng treo, quay 100% CPU hoặc crash ngẫu nhiên; nguyên nhân gốc **chưa xác định**. Chỉ giảm nhẹ bằng một khoá toàn tiến trình tuần tự hoá việc tạo, `render` và huỷ của `OffscreenRenderer` (`offscreen.rs`; `docs/research/gpu-concurrency.md`). Đường cửa sổ KHÔNG dùng khoá này, nên cửa sổ + offscreen hoặc nhiều cửa sổ cùng lúc chưa được bảo vệ; đây là cách tránh, không phải sửa nguyên nhân. Ứng dụng nên tránh tạo nhiều device cùng lúc.
 
 **Hiệu năng**
 - Chế độ `Continuous` đo được khoảng **32 fps** trên máy đo vì chỉ có phiên Remote Desktop (32 Hz) và không có màn hình vật lý 60/120/144 Hz; chưa đo ở phiên console, chưa đo độ trễ nhập → hiển thị, VRAM thật, cảnh lớn. Không có máy tham chiếu: số đo chỉ để ghi nhận.
