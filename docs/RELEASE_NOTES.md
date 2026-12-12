@@ -1,6 +1,17 @@
-# Macon Engine `0.1.0-alpha.1`: Developer Preview (BẢN NHÁP)
+# Macon Engine `0.1.0-alpha.1`: Developer Preview
 
-> **Bản nháp chuẩn bị, chưa phát hành.** Version trong `Cargo.toml` đã là `0.1.0-alpha.1`, nhưng chưa có tag, chưa có release. Tài liệu này là ghi chú phát hành để dùng khi cắt mốc theo `docs/RELEASE_ALPHA_BETA.md`; số liệu và danh sách phải được đối chiếu lại với `main` ngay trước khi cắt.
+> **Đã phát hành dưới dạng pre-release.** Tag `v0.1.0-alpha.1` trỏ tới commit `218c7fc`; GitHub pre-release tạo ngày 2026-12-12. Các mục "Đã có", "Giới hạn đã biết" và "Chưa có" bên dưới mô tả bản alpha.1 tại tag đó. Mọi thay đổi trên `main` sau tag nằm riêng ở mục "Chưa phát hành" ngay dưới đây, KHÔNG sửa vào nội dung của alpha.1.
+
+## Chưa phát hành (sau `v0.1.0-alpha.1`)
+
+**Thay đổi phá vỡ API**
+- `OffscreenConfig`, `HeadlessConfig`, `WindowConfig`, `ResourceBudget`, `ResourceStats` và `Diagnostics` là `#[non_exhaustive]`: ngoài crate không dựng được bằng struct literal, kể cả `Struct { a, ..Default::default() }` (lỗi `E0639`). Dựng bằng `new`/`with_*`/`default()` rồi gán trường công khai nếu cần; khi tách trường bằng pattern thì thêm `..`. Hướng dẫn chuyển đổi: `docs/SDK.md`, mục 1.
+
+**Thêm mới (không phá vỡ)**
+- Constructor và setter `with_*` cho các struct cấu hình: `OffscreenConfig::new`, `HeadlessConfig::with_*`, `WindowConfig::new`/`with_title`/`with_size`, `ResourceBudget::new`/`with_*`.
+
+**Tài liệu**
+- ADR 0014 (SharedGpu, quyền sở hữu GPU) và chỉ mục ADR: thiết kế, chưa có mã.
 
 Đây là bản xem trước cho lập trình viên, **không phải bản đa dụng**. API chưa đóng băng và có thể đổi giữa các bản. Dự kiến chỉ phát hành mã nguồn (tag + GitHub pre-release; việc tag/release chưa được duyệt), **không** lên crates.io (`publish = false`). Mốc đa dụng cho desktop là `0.1.0-beta.1` với điều kiện riêng (mục "Chưa có" bên dưới).
 
@@ -15,7 +26,6 @@ Mọi khẳng định dưới đây có bằng chứng trong repo (test, tài li
 - Input thô (chuột, cuộn, phím) theo kiểu của Macon, vị trí tính bằng dp; `Context::set_ime_cursor_area` (E6a.5, test IME giả lập).
 - `PlatformEvent::Frame(FrameOutcome)` (`FrameOutcome`/`RetryReason` công khai) chỉ được phát khi khung KHÔNG phải `Success { presented: true }`: cần thử lại, bỏ phần vượt ngân sách, lỗi GPU, hoặc không present (cửa sổ bị che/kích thước 0); khung thành công bình thường không phát sự kiện; `Context::resource_stats` và `Context::set_budget` (E4.3); lỗi hết bộ nhớ/validation được gom bằng error scope quanh từng khung, mất device chỉ được báo ở đường cửa sổ (E4.4); `OffscreenRenderer` chưa có cơ chế báo mất device riêng (E4.4).
 - `PlatformEvent` là `#[non_exhaustive]`: ngoài crate, `match` phải có nhánh `_`.
-- `OffscreenConfig`, `HeadlessConfig`, `WindowConfig`, `ResourceBudget`, `ResourceStats` và `Diagnostics` là `#[non_exhaustive]` (thay đổi phá vỡ so với bản trước khi có constructor): dựng bằng `new`/`with_*`/`default()`, không dùng struct literal.
 
 ### Chạy không cửa sổ (headless)
 - `headless::run` chạy cùng trait `App`, cùng `Context`, cùng hẹn giờ/`Proxy` như đường cửa sổ, dùng cho test animation, screenshot và CI không có màn hình. Có test đối chiếu hai đường nhận cùng một chuỗi sự kiện.
@@ -73,4 +83,4 @@ Mọi khẳng định dưới đây có bằng chứng trong repo (test, tài li
 E5 hoàn tất (ảnh, path, gradient lên màn hình, MSAA), Texture API công khai (ADR 0013), Hardware Acceptance trên phần cứng thật ngoài máy hiện có (Intel/AMD, DPI khác 100%, mất surface thật). Điều kiện đầy đủ: `docs/RELEASE_ALPHA_BETA.md` mục 0.
 
 ## Kiểm lại trước khi cắt
-Chạy các lệnh ở mục 4 của `docs/RELEASE_ALPHA_BETA.md` trên đúng commit sẽ tag, và ghi lại kết quả thật vào đó. Trước khi dùng làm nội dung release: gỡ biểu ngữ "BẢN NHÁP" ở đầu và mục này.
+Chạy các lệnh ở mục 4 của `docs/RELEASE_ALPHA_BETA.md` trên đúng commit sẽ tag, và ghi lại kết quả thật vào đó. Khi cắt bản kế tiếp: viết lại tệp theo trạng thái thật của `main`, chuyển mục "Chưa phát hành" thành nội dung của bản đó, và gỡ mục này.

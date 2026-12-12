@@ -15,6 +15,8 @@ Mọi khối mã dưới đây lấy từ rustdoc mức crate (`crates/macon-eng
 - Hợp đồng `draw`: chỉ present trong `RedrawRequested`. `ctx.draw(list)` ở sự kiện khác không present mà tự hẹn một `RedrawRequested`. Lần gọi `draw`/`clear` cuối thắng; không gọi thì giữ khung trước.
 - `PlatformEvent` và `Error` là `#[non_exhaustive]`: `match` bên ngoài crate phải có nhánh `_`.
 - `OffscreenConfig`, `HeadlessConfig`, `WindowConfig`, `ResourceBudget`, `ResourceStats` và `Diagnostics` cũng là `#[non_exhaustive]`: bên ngoài crate không dựng bằng struct literal; dùng `new`, `with_*` hoặc `default()`.
+  - Chuyển mã cũ: `Struct { a, ..Default::default() }` cũng bị chặn (`E0639`). Viết `let mut cfg = Struct::default(); cfg.a = a;` (các trường vẫn công khai) hoặc dùng `new`/`with_*`.
+  - Tách trường bằng pattern vẫn được, nhưng phải có `..`: `let ResourceStats { diagnostics, .. } = ctx.resource_stats();` (thiếu `..` là lỗi biên dịch; có `..` thì thêm trường mới sau này không làm vỡ mã).
 
 ## 2. `App` và `Context`
 
