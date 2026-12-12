@@ -15,6 +15,7 @@ Mọi khẳng định dưới đây có bằng chứng trong repo (test, tài li
 - Input thô (chuột, cuộn, phím) theo kiểu của Macon, vị trí tính bằng dp; `Context::set_ime_cursor_area` (E6a.5, test IME giả lập).
 - `PlatformEvent::Frame(FrameOutcome)` (`FrameOutcome`/`RetryReason` công khai) chỉ được phát khi khung KHÔNG phải `Success { presented: true }`: cần thử lại, bỏ phần vượt ngân sách, lỗi GPU, hoặc không present (cửa sổ bị che/kích thước 0); khung thành công bình thường không phát sự kiện; `Context::resource_stats` và `Context::set_budget` (E4.3); lỗi hết bộ nhớ/validation được gom bằng error scope quanh từng khung, mất device chỉ được báo ở đường cửa sổ (E4.4); `OffscreenRenderer` chưa có cơ chế báo mất device riêng (E4.4).
 - `PlatformEvent` là `#[non_exhaustive]`: ngoài crate, `match` phải có nhánh `_`.
+- `OffscreenConfig`, `HeadlessConfig`, `WindowConfig`, `ResourceBudget`, `ResourceStats` và `Diagnostics` là `#[non_exhaustive]` (thay đổi phá vỡ so với bản trước khi có constructor): dựng bằng `new`/`with_*`/`default()`, không dùng struct literal.
 
 ### Chạy không cửa sổ (headless)
 - `headless::run` chạy cùng trait `App`, cùng `Context`, cùng hẹn giờ/`Proxy` như đường cửa sổ, dùng cho test animation, screenshot và CI không có màn hình. Có test đối chiếu hai đường nhận cùng một chuỗi sự kiện.

@@ -14,6 +14,7 @@ Mọi khối mã dưới đây lấy từ rustdoc mức crate (`crates/macon-eng
   - `Continuous`: vẽ lại sau mỗi khung theo nhịp vsync (animation, viewport). Theo thiết kế, khi cửa sổ bị che thì không xin khung mới (logic có test đơn vị); chưa đo trên cửa sổ thật bị che/minimize (xem [`research/core-acceptance-status.md`](research/core-acceptance-status.md), mục 5).
 - Hợp đồng `draw`: chỉ present trong `RedrawRequested`. `ctx.draw(list)` ở sự kiện khác không present mà tự hẹn một `RedrawRequested`. Lần gọi `draw`/`clear` cuối thắng; không gọi thì giữ khung trước.
 - `PlatformEvent` và `Error` là `#[non_exhaustive]`: `match` bên ngoài crate phải có nhánh `_`.
+- `OffscreenConfig`, `HeadlessConfig`, `WindowConfig`, `ResourceBudget`, `ResourceStats` và `Diagnostics` cũng là `#[non_exhaustive]`: bên ngoài crate không dựng bằng struct literal; dùng `new`, `with_*` hoặc `default()`.
 
 ## 2. `App` và `Context`
 
@@ -239,7 +240,7 @@ image.write_png(&output)?;
 
 ## 7. Tài nguyên
 
-- `ResourceBudget { max_gpu_bytes, max_cpu_bytes }` (mặc định 1 GiB mỗi loại) là ƯỚC TÍNH tài nguyên mà engine tự quản lý, không phải giới hạn tuyệt đối RAM/VRAM. Đặt bằng `Context::set_budget` (cửa sổ, headless) hoặc `OffscreenRenderer::set_budget`.
+- `ResourceBudget::new(max_gpu_bytes, max_cpu_bytes)` (mặc định 1 GiB mỗi loại) là ƯỚC TÍNH tài nguyên mà engine tự quản lý, không phải giới hạn tuyệt đối RAM/VRAM. Đặt bằng `Context::set_budget` (cửa sổ, headless) hoặc `OffscreenRenderer::set_budget`.
 - Vượt ngân sách: `OffscreenRenderer::render` trả `Error::Budget`. Đường cửa sổ không trả lỗi từ `draw`: engine bỏ phần vượt, đếm trong `Diagnostics` và báo qua `PlatformEvent::Frame(FrameOutcome)` (`ResourceExhausted` khi bỏ phần vượt/atlas không đủ chỗ/GPU hết bộ nhớ; `GpuError(Error)` khi lỗi validation/thiết bị hoặc bề mặt hỏng liên tục; `NeedsRetry` khi cần vẽ lại). Sự kiện chỉ phát khi khung không phải `Success { presented: true }`, xem mục 2.
 - `Diagnostics` đếm cái bị bỏ vì giới hạn (không im lặng): `glyphs_dropped`, `texts_skipped`, `glyphs_unsupported`, `viewports_skipped`, `rects_dropped`, `over_budget`. Đọc qua `ResourceStats::diagnostics`, lấy từ `Context::resource_stats()` hoặc `OffscreenRenderer::resource_stats()`.
 - Cache glyph tối đa 4096 mục và atlas mặt nạ R8 2048x2048: đầy giữa khung thì phần còn lại của khung đó không được vẽ (được đếm, khung sau xoá cache). Glyph màu (CBDT, sbix, COLR v0) nằm ở atlas RGBA8 1024x1024 riêng (4 MiB), chỉ tạo khi gặp glyph màu đầu tiên và còn ngân sách; không đủ chỗ hoặc ngân sách thì glyph màu đó bị bỏ và đếm.
