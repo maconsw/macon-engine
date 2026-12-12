@@ -17,7 +17,8 @@ ADR đã chấp nhận không sửa lại ý nghĩa; thay đổi quyết định
 ## Quy ước số hiệu
 
 - Số tăng dần, không tái dùng, không đánh lại.
-- Số mới tiếp sau 0013. G1 (sở hữu GPU) là 0014; ADR hợp đồng tài nguyên G3 dự kiến 0015.
+- Số mới tiếp sau 0013. G1 (sở hữu GPU) là 0014; ADR hợp đồng tài nguyên G3 dự kiến 0015 (giữ chỗ); Text API (E-TXT) là 0016.
+- Số giữ chỗ không chặn số sau: 0016 được dùng khi 0015 chưa có văn bản. Số giữ chỗ không được cấp cho ADR khác.
 - Các số 0007, 0008, 0009, 0011, 0013 đã được mã và tài liệu trong repo nhắc tới (bảng dưới). Coi các số này là đã dùng, kể cả khi văn bản chưa có ở đây.
 
 ## Chỉ mục
@@ -25,6 +26,7 @@ ADR đã chấp nhận không sửa lại ý nghĩa; thay đổi quyết định
 | Số | Tên | Trạng thái | Tệp |
 |---|---|---|---|
 | 0014 | Sở hữu GPU và SharedGpu | Chấp nhận có điều kiện (2026-12-12) | [0014-gpu-ownership-sharedgpu.md](0014-gpu-ownership-sharedgpu.md) |
+| 0016 | Text API: font qua `Context`, font hệ thống, clipboard, đậm/nghiêng | Đề xuất (chờ duyệt) (2026-12-12) | [0016-text-api.md](0016-text-api.md) |
 
 ## Được tham chiếu nhưng chưa có văn bản trong repo này
 
