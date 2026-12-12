@@ -3,15 +3,15 @@
 Ví dụ: `cargo run --release --example term_grid_bench -- --cpu-only` (`crates/macon-engine/examples/term_grid_bench/`).
 Bench đường vẽ trong crate: `cargo test -p macon-engine --release --lib text::bench_draw -- --ignored --nocapture`
 (biến `BENCH_FRAMES`, `BENCH_ROWS`). Cả hai dùng chung tải `workload.rs`.
-Đây là SỐ ĐO của một máy lúc đang có tải nền, không phải ngân sách.
+Đây là SỐ ĐO của một máy; trước và sau đo bằng cùng bench, cùng máy. Không phải ngân sách.
 
 ## Máy và độ nhiễu
 
 - AMD Ryzen 7 5700X (8 nhân, 16 luồng), Windows 11, rustc 1.96.0, `--release`. Font Be Vietnam Pro nhúng
   (có sẵn trong `tests/fonts`), họ `Monospace`, 14 dp, lưới 60 hàng x 200 cột, 120 khung đo (bench trong crate: 60).
 - Các agent khác biên dịch trên cùng máy lúc đo, nên thời gian dao động tới 2-3 lần giữa các lần chạy
-  (xem cột "min .. max"). Mỗi ô chạy 3 lần; tỉ lệ so sánh dùng GIÁ TRỊ NHỎ NHẤT của trung vị khung trong 3 lần
-  (ít nhiễu nhất). Số lần shape (đếm) thì tất định, không nhiễu.
+  (xem cột "min .. max"). Mỗi ô chạy 6 lần (cả trước và sau, xen kẽ; nửa đầu của "trước" đo lúc máy bận hơn); tỉ lệ so sánh dùng GIÁ TRỊ
+  NHỎ NHẤT của trung vị khung trong các lần chạy (ít nhiễu nhất). Số lần shape (đếm) thì tất định, không nhiễu.
 - Không đo được cấp phát bộ nhớ: `unsafe_code = forbid` cấm cài bộ cấp phát đếm. Số lần shape là chỉ số thay thế.
 - Phần GPU của ví dụ (`OffscreenRenderer::render`, `Diagnostics`) chỉ biên dịch, CHƯA chạy ở đây (cổng GPU do PM giữ).
 
@@ -19,7 +19,8 @@ Bench đường vẽ trong crate: `cargo test -p macon-engine --release --lib te
 
 Bốn chế độ dựng khung: `rows` (1 primitive mỗi hàng), `runs` (4 primitive khác màu mỗi hàng, giống `Seg` của app),
 `cells` (1 primitive mỗi ô: 12000 primitive), `spans` (1 primitive mỗi hàng, 4 span khác màu).
-Ba kịch bản: `steady` (khung giống nhau), `scroll` (mỗi khung dời một hàng), `churn` (mọi hàng đổi).
+Bốn kịch bản: `steady` (khung giống nhau), `scroll` (mỗi khung dời một hàng), `churn` (mọi hàng đổi),
+`partial` (mỗi khung đổi 10% số hàng, như màn hình có vài dòng cập nhật).
 Khung 0 là khởi động, không tính vào trung vị; "khung đầu" là số lần shape của khung 0.
 Hàng gồm các từ ngẫu nhiên (tất định) từ một từ vựng nhỏ, nên các hàng khác nhau nhưng số ký tự phân biệt ở chế độ `cells`
 nhỏ (khoảng 60).
@@ -28,83 +29,138 @@ nhỏ (khoảng 60).
 
 Mỗi khung gọi `layout_text` cho từng primitive (API công khai chỉ dàn ở scale 1).
 
-| chế độ | kịch bản | primitive/khung | shape/khung trước | ms trung vị trước (min .. max) | ms p95 trước (min .. max) |
-|---|---|---:|---:|---:|---:|
-| rows | steady | 60 | 0 (khung đầu 60) | 0.011 .. 0.021 | 0.019 .. 0.023 |
-| rows | scroll | 60 | 1 (khung đầu 60) | 0.095 .. 0.183 | 0.162 .. 0.224 |
-| rows | churn | 60 | 60 (khung đầu 60) | 4.456 .. 8.239 | 6.829 .. 10.423 |
-| runs | steady | 240 | 240 (khung đầu 240) | 5.197 .. 7.557 | 6.986 .. 12.600 |
-| runs | scroll | 240 | 240 (khung đầu 240) | 5.167 .. 7.533 | 8.292 .. 14.585 |
-| runs | churn | 240 | 240 (khung đầu 240) | 5.323 .. 7.874 | 6.777 .. 12.501 |
-| cells | steady | 12000 | 463 (khung đầu 516) | 4.603 .. 11.627 | 5.439 .. 32.408 |
-| cells | scroll | 12000 | 467 (khung đầu 516) | 4.674 .. 11.701 | 6.339 .. 26.047 |
-| cells | churn | 12000 | 449 (khung đầu 516) | 4.874 .. 10.396 | 8.082 .. 31.072 |
-| spans | steady | 60 | 0 (khung đầu 60) | 0.017 .. 0.033 | 0.025 .. 0.054 |
-| spans | scroll | 60 | 1 (khung đầu 60) | 0.108 .. 0.238 | 0.166 .. 0.443 |
-| spans | churn | 60 | 60 (khung đầu 60) | 5.614 .. 11.941 | 8.939 .. 27.770 |
+| chế độ | kịch bản | primitive/khung | shape/khung trước | shape/khung sau | ms trung vị trước (min .. max) | ms trung vị sau (min .. max) | tỉ lệ min trước/sau |
+|---|---|---:|---:|---:|---:|---:|---:|
+| rows | steady | 60 | 0 (khung đầu 60) | 0 (khung đầu 60) | 0.011 .. 0.023 | 0.006 | 1.8x |
+| rows | scroll | 60 | 1 (khung đầu 60) | 1 (khung đầu 60) | 0.088 .. 0.215 | 0.090 .. 0.094 | 1.0x |
+| rows | churn | 60 | 60 (khung đầu 60) | 60 (khung đầu 60) | 4.236 .. 8.890 | 4.442 .. 4.706 | 1.0x |
+| rows | partial | 60 | 6 (khung đầu 60) | 6 (khung đầu 60) | 0.447 .. 0.529 | 0.502 .. 0.558 | 0.9x |
+| runs | steady | 240 | 240 (khung đầu 240) | 0 (khung đầu 240) | 4.985 .. 8.240 | 0.019 .. 0.021 | 262.4x |
+| runs | scroll | 240 | 240 (khung đầu 240) | 4 (khung đầu 240) | 4.934 .. 8.704 | 0.118 .. 0.130 | 41.8x |
+| runs | churn | 240 | 240 (khung đầu 240) | 240 (khung đầu 240) | 5.087 .. 10.550 | 5.360 .. 5.631 | 0.9x |
+| runs | partial | 240 | 240 (khung đầu 240) | 24 (khung đầu 240) | 5.016 .. 9.795 | 0.591 .. 0.609 | 8.5x |
+| cells | steady | 12000 | 463 (khung đầu 516) | 0 (khung đầu 72) | 4.493 .. 7.664 | 0.851 .. 0.883 | 5.3x |
+| cells | scroll | 12000 | 467 (khung đầu 516) | 0 (khung đầu 72) | 4.527 .. 5.992 | 0.845 .. 0.878 | 5.4x |
+| cells | churn | 12000 | 449 (khung đầu 516) | 0 (khung đầu 72) | 4.501 .. 8.017 | 0.836 .. 0.915 | 5.4x |
+| cells | partial | 12000 | 452 (khung đầu 501) | 0 (khung đầu 72) | 4.528 .. 8.713 | 0.841 .. 0.886 | 5.4x |
+| spans | steady | 60 | 0 (khung đầu 60) | 0 (khung đầu 60) | 0.016 .. 0.032 | 0.011 .. 0.015 | 1.5x |
+| spans | scroll | 60 | 1 (khung đầu 60) | 1 (khung đầu 60) | 0.097 .. 0.211 | 0.098 .. 0.138 | 1.0x |
+| spans | churn | 60 | 60 (khung đầu 60) | 60 (khung đầu 60) | 4.574 .. 11.413 | 4.671 .. 5.044 | 1.0x |
+| spans | partial | 60 | 6 (khung đầu 60) | 6 (khung đầu 60) | 0.484 .. 1.197 | 0.537 .. 0.571 | 0.9x |
 
 ## Đường vẽ (`spans_for_draw` + `layout_spans`, đúng như bộ vẽ GPU gọi), scale 1 và 1,5
 
 Gồm cả `placed_glyphs` (cấp phát `Vec` glyph mỗi lần) và `report_of`, nên đắt hơn `layout_text` ở trạng thái trúng cache.
 
-| scale | chế độ | kịch bản | primitive/khung | shape/khung trước | ms trung vị trước (min .. max) | ms p95 trước (min .. max) |
-|---|---|---|---:|---:|---:|---:|
-| 1 | rows | steady | 60 | 0 (khung đầu 60) | 0.285 .. 0.496 | 0.391 .. 3.151 |
-| 1 | rows | scroll | 60 | 1 (khung đầu 60) | 0.390 .. 0.594 | 0.618 .. 1.122 |
-| 1 | rows | churn | 60 | 60 (khung đầu 60) | 5.775 .. 12.536 | 8.621 .. 34.325 |
-| 1 | runs | steady | 240 | 240 (khung đầu 240) | 6.637 .. 14.593 | 11.458 .. 29.168 |
-| 1 | runs | scroll | 240 | 240 (khung đầu 240) | 6.997 .. 18.318 | 10.262 .. 48.411 |
-| 1 | runs | churn | 240 | 240 (khung đầu 240) | 6.276 .. 15.793 | 10.417 .. 61.551 |
-| 1 | cells | steady | 12000 | 463 (khung đầu 517) | 7.125 .. 17.079 | 11.925 .. 46.047 |
-| 1 | cells | scroll | 12000 | 468 (khung đầu 517) | 7.680 .. 16.579 | 11.814 .. 46.889 |
-| 1 | cells | churn | 12000 | 450 (khung đầu 517) | 6.890 .. 16.054 | 11.563 .. 28.348 |
-| 1 | spans | steady | 60 | 0 (khung đầu 60) | 0.296 .. 0.471 | 0.483 .. 0.653 |
-| 1 | spans | scroll | 60 | 1 (khung đầu 60) | 0.384 .. 0.730 | 0.472 .. 2.678 |
-| 1 | spans | churn | 60 | 60 (khung đầu 60) | 5.150 .. 13.883 | 5.985 .. 44.997 |
-| 1.5 | rows | steady | 60 | 0 (khung đầu 60) | 0.280 .. 0.459 | 0.300 .. 0.875 |
-| 1.5 | rows | scroll | 60 | 1 (khung đầu 60) | 0.377 .. 0.684 | 0.478 .. 2.780 |
-| 1.5 | rows | churn | 60 | 60 (khung đầu 60) | 5.055 .. 14.682 | 7.633 .. 54.446 |
-| 1.5 | runs | steady | 240 | 240 (khung đầu 240) | 6.043 .. 14.846 | 9.311 .. 35.669 |
-| 1.5 | runs | scroll | 240 | 240 (khung đầu 240) | 5.814 .. 15.887 | 8.309 .. 30.456 |
-| 1.5 | runs | churn | 240 | 240 (khung đầu 240) | 5.502 .. 16.367 | 8.264 .. 37.393 |
-| 1.5 | cells | steady | 12000 | 463 (khung đầu 517) | 6.712 .. 15.757 | 8.320 .. 51.138 |
-| 1.5 | cells | scroll | 12000 | 468 (khung đầu 517) | 6.743 .. 16.263 | 10.577 .. 57.834 |
-| 1.5 | cells | churn | 12000 | 450 (khung đầu 517) | 6.592 .. 14.411 | 10.373 .. 40.782 |
-| 1.5 | spans | steady | 60 | 0 (khung đầu 60) | 0.312 .. 0.513 | 0.447 .. 0.713 |
-| 1.5 | spans | scroll | 60 | 1 (khung đầu 60) | 0.410 .. 0.739 | 0.541 .. 0.871 |
-| 1.5 | spans | churn | 60 | 60 (khung đầu 60) | 5.223 .. 11.561 | 7.154 .. 15.669 |
+| scale | chế độ | kịch bản | primitive/khung | shape/khung trước | shape/khung sau | ms trung vị trước (min .. max) | ms trung vị sau (min .. max) | tỉ lệ min trước/sau |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| 1 | rows | steady | 60 | 0 (khung đầu 60) | 0 (khung đầu 60) | 0.266 .. 0.440 | 0.007 | 38.0x |
+| 1 | rows | scroll | 60 | 1 (khung đầu 60) | 1 (khung đầu 60) | 0.354 .. 0.713 | 0.102 .. 0.109 | 3.5x |
+| 1 | rows | churn | 60 | 60 (khung đầu 60) | 60 (khung đầu 60) | 4.743 .. 12.498 | 4.926 .. 5.228 | 1.0x |
+| 1 | rows | partial | 60 | 6 (khung đầu 60) | 6 (khung đầu 60) | 0.733 .. 1.791 | 0.559 .. 0.577 | 1.3x |
+| 1 | runs | steady | 240 | 240 (khung đầu 240) | 0 (khung đầu 240) | 5.398 .. 13.814 | 0.023 .. 0.024 | 234.7x |
+| 1 | runs | scroll | 240 | 240 (khung đầu 240) | 4 (khung đầu 240) | 5.441 .. 15.250 | 0.133 .. 0.142 | 40.9x |
+| 1 | runs | churn | 240 | 240 (khung đầu 240) | 240 (khung đầu 240) | 5.414 .. 13.452 | 5.835 .. 6.059 | 0.9x |
+| 1 | runs | partial | 240 | 240 (khung đầu 240) | 24 (khung đầu 240) | 5.479 .. 11.192 | 0.674 .. 0.884 | 8.1x |
+| 1 | cells | steady | 12000 | 463 (khung đầu 517) | 0 (khung đầu 73) | 6.657 .. 15.376 | 0.904 .. 0.932 | 7.4x |
+| 1 | cells | scroll | 12000 | 468 (khung đầu 517) | 0 (khung đầu 73) | 6.719 .. 14.985 | 0.901 .. 1.135 | 7.5x |
+| 1 | cells | churn | 12000 | 450 (khung đầu 517) | 0 (khung đầu 73) | 6.630 .. 15.271 | 0.902 .. 1.082 | 7.4x |
+| 1 | cells | partial | 12000 | 449 (khung đầu 502) | 0 (khung đầu 73) | 6.668 .. 15.986 | 0.903 .. 0.991 | 7.4x |
+| 1 | spans | steady | 60 | 0 (khung đầu 60) | 0 (khung đầu 60) | 0.294 .. 0.504 | 0.014 .. 0.023 | 21.0x |
+| 1 | spans | scroll | 60 | 1 (khung đầu 60) | 1 (khung đầu 60) | 0.384 .. 0.723 | 0.110 .. 0.216 | 3.5x |
+| 1 | spans | churn | 60 | 60 (khung đầu 60) | 60 (khung đầu 60) | 4.772 .. 11.801 | 5.231 .. 6.487 | 0.9x |
+| 1 | spans | partial | 60 | 6 (khung đầu 60) | 6 (khung đầu 60) | 0.784 .. 1.514 | 0.606 .. 0.827 | 1.3x |
+| 1.5 | rows | steady | 60 | 0 (khung đầu 60) | 0 (khung đầu 60) | 0.268 .. 0.299 | 0.007 .. 0.009 | 38.3x |
+| 1.5 | rows | scroll | 60 | 1 (khung đầu 60) | 1 (khung đầu 60) | 0.351 .. 0.532 | 0.097 .. 0.102 | 3.6x |
+| 1.5 | rows | churn | 60 | 60 (khung đầu 60) | 60 (khung đầu 60) | 4.427 .. 10.471 | 4.913 .. 5.968 | 0.9x |
+| 1.5 | rows | partial | 60 | 6 (khung đầu 60) | 6 (khung đầu 60) | 0.716 .. 1.583 | 0.567 .. 0.625 | 1.3x |
+| 1.5 | runs | steady | 240 | 240 (khung đầu 240) | 0 (khung đầu 240) | 5.290 .. 13.098 | 0.023 .. 0.024 | 230.0x |
+| 1.5 | runs | scroll | 240 | 240 (khung đầu 240) | 4 (khung đầu 240) | 5.591 .. 12.594 | 0.134 .. 0.159 | 41.7x |
+| 1.5 | runs | churn | 240 | 240 (khung đầu 240) | 240 (khung đầu 240) | 5.368 .. 14.046 | 5.796 .. 8.997 | 0.9x |
+| 1.5 | runs | partial | 240 | 240 (khung đầu 240) | 24 (khung đầu 240) | 5.313 .. 12.850 | 0.670 .. 1.342 | 7.9x |
+| 1.5 | cells | steady | 12000 | 463 (khung đầu 517) | 0 (khung đầu 73) | 6.722 .. 15.844 | 0.905 .. 1.201 | 7.4x |
+| 1.5 | cells | scroll | 12000 | 468 (khung đầu 517) | 0 (khung đầu 73) | 6.764 .. 14.480 | 0.903 .. 1.001 | 7.5x |
+| 1.5 | cells | churn | 12000 | 450 (khung đầu 517) | 0 (khung đầu 73) | 6.650 .. 14.864 | 0.899 .. 0.992 | 7.4x |
+| 1.5 | cells | partial | 12000 | 449 (khung đầu 502) | 0 (khung đầu 73) | 6.695 .. 14.481 | 0.897 .. 0.950 | 7.5x |
+| 1.5 | spans | steady | 60 | 0 (khung đầu 60) | 0 (khung đầu 60) | 0.298 .. 0.433 | 0.014 | 21.3x |
+| 1.5 | spans | scroll | 60 | 1 (khung đầu 60) | 1 (khung đầu 60) | 0.401 .. 0.590 | 0.111 .. 0.171 | 3.6x |
+| 1.5 | spans | churn | 60 | 60 (khung đầu 60) | 60 (khung đầu 60) | 4.773 .. 11.054 | 5.248 .. 6.839 | 0.9x |
+| 1.5 | spans | partial | 60 | 6 (khung đầu 60) | 6 (khung đầu 60) | 0.782 .. 1.789 | 0.595 .. 0.625 | 1.3x |
 
 ## 1000 chuỗi khác nhau (40 ký tự), hai lượt `measure`
 
 Lượt hai không được shape lại nếu cache đủ lớn.
 
-| lượt | shape trước | tổng ms trước (min .. max) |
-|---|---:|---:|
-| 1 | 1000 | 19.450 .. 46.690 |
-| 2 | 1000 | 18.290 .. 52.510 |
+| lượt | shape trước | tổng ms trước (min .. max) | shape sau | tổng ms sau (min .. max) | tỉ lệ min trước/sau |
+|---|---:|---:|---:|---:|---:|
+| 1 | 1000 | 18.260 .. 42.820 | 1000 | 20.910 .. 28.250 | 0.9x |
+| 2 | 1000 | 17.680 .. 48.490 | 0 | 0.120 .. 0.220 | 147.3x |
 
 ## Phụ lục: 100 hàng (vượt sức chứa 64 mục của cache cũ)
 
-| chế độ | kịch bản | primitive/khung | shape/khung trước | ms trung vị trước (min .. max) | ms p95 trước (min .. max) |
-|---|---|---:|---:|---:|---:|
-| rows | steady | 100 | 100 (khung đầu 100) | 8.644 .. 22.426 | 14.405 .. 45.847 |
-| rows | scroll | 100 | 100 (khung đầu 100) | 7.800 .. 20.293 | 16.968 .. 58.880 |
-| rows | churn | 100 | 100 (khung đầu 100) | 7.454 .. 21.369 | 9.832 .. 45.358 |
-| runs | steady | 400 | 400 (khung đầu 400) | 8.700 .. 26.636 | 9.495 .. 76.084 |
-| runs | scroll | 400 | 400 (khung đầu 400) | 9.019 .. 23.449 | 14.331 .. 39.970 |
-| runs | churn | 400 | 400 (khung đầu 400) | 9.044 .. 26.864 | 24.074 .. 235.111 |
-| cells | steady | 20000 | 770 (khung đầu 829) | 7.977 .. 19.475 | 16.657 .. 52.332 |
-| cells | scroll | 20000 | 773 (khung đầu 829) | 8.213 .. 21.299 | 19.250 .. 66.280 |
-| cells | churn | 20000 | 745 (khung đầu 829) | 7.732 .. 21.881 | 15.592 .. 59.796 |
-| spans | steady | 100 | 100 (khung đầu 100) | 7.955 .. 25.488 | 10.389 .. 59.905 |
-| spans | scroll | 100 | 100 (khung đầu 100) | 7.827 .. 24.610 | 12.240 .. 45.928 |
-| spans | churn | 100 | 100 (khung đầu 100) | 8.165 .. 21.791 | 17.530 .. 48.573 |
+| chế độ | kịch bản | primitive/khung | shape/khung trước | shape/khung sau | ms trung vị trước (min .. max) | ms trung vị sau (min .. max) | tỉ lệ min trước/sau |
+|---|---|---:|---:|---:|---:|---:|---:|
+| rows | steady | 100 | 100 (khung đầu 100) | 0 (khung đầu 100) | 6.855 .. 14.935 | 0.010 .. 0.011 | 685.5x |
+| rows | scroll | 100 | 100 (khung đầu 100) | 1 (khung đầu 100) | 6.950 .. 9.258 | 0.094 .. 0.111 | 73.9x |
+| rows | churn | 100 | 100 (khung đầu 100) | 100 (khung đầu 100) | 7.113 .. 17.163 | 7.406 .. 7.858 | 1.0x |
+| rows | partial | 100 | 100 (khung đầu 100) | 10 (khung đầu 100) | 6.993 .. 17.126 | 0.794 .. 0.837 | 8.8x |
+| runs | steady | 400 | 400 (khung đầu 400) | 0 (khung đầu 400) | 8.284 .. 21.810 | 0.035 .. 0.036 | 236.7x |
+| runs | scroll | 400 | 400 (khung đầu 400) | 4 (khung đầu 400) | 8.283 .. 21.706 | 0.129 .. 0.170 | 64.2x |
+| runs | churn | 400 | 400 (khung đầu 400) | 400 (khung đầu 400) | 8.265 .. 10.708 | 9.093 .. 9.404 | 0.9x |
+| runs | partial | 400 | 400 (khung đầu 400) | 40 (khung đầu 400) | 8.259 .. 10.775 | 0.959 .. 1.038 | 8.6x |
+| cells | steady | 20000 | 770 (khung đầu 829) | 0 (khung đầu 72) | 7.611 .. 17.552 | 1.401 .. 1.496 | 5.4x |
+| cells | scroll | 20000 | 773 (khung đầu 829) | 0 (khung đầu 72) | 7.566 .. 19.249 | 1.398 .. 1.471 | 5.4x |
+| cells | churn | 20000 | 745 (khung đầu 829) | 0 (khung đầu 72) | 7.593 .. 15.932 | 1.404 .. 1.434 | 5.4x |
+| cells | partial | 20000 | 778 (khung đầu 876) | 0 (khung đầu 72) | 7.607 .. 17.177 | 1.399 .. 1.474 | 5.4x |
+| spans | steady | 100 | 100 (khung đầu 100) | 0 (khung đầu 100) | 7.703 .. 18.087 | 0.019 .. 0.021 | 405.4x |
+| spans | scroll | 100 | 100 (khung đầu 100) | 1 (khung đầu 100) | 7.707 .. 18.668 | 0.107 .. 0.137 | 72.0x |
+| spans | churn | 100 | 100 (khung đầu 100) | 100 (khung đầu 100) | 7.447 .. 19.396 | 7.941 .. 8.245 | 0.9x |
+| spans | partial | 100 | 100 (khung đầu 100) | 10 (khung đầu 100) | 7.521 .. 20.606 | 0.856 .. 0.907 | 8.8x |
 
-## Nhận xét baseline (pha A, cache cũ: `Vec` tuyến tính, 64 mục)
+## Vách đá 64/65 hàng (chế độ `rows`, `steady`, đường công khai, 60 khung)
 
-- `rows`/`spans` ở 60 hàng vừa khít 64 mục nên `steady` đã không shape lại (0 shape/khung); vượt 64 hàng (phụ lục 100 hàng)
-  hoặc `runs` (240 khoá) thì cache bị quét vòng (LRU gặp truy cập tuần tự lặp lại): MỌI khung shape lại toàn bộ, kể cả `steady`.
-- `runs steady`: 240 shape/khung, khoảng 5-7 ms/khung ở đường công khai (130-180 µs/shape tính cả quét cache).
-- `cells`: khoảng 450-470 shape/khung dù chỉ khoảng 60 ký tự phân biệt (cache 64 mục nhỏ hơn số khoá thật gồm cả ký tự lẻ).
-- Ở trạng thái trúng cache, đường vẽ (khoảng 0,3 ms/khung ở 60 hàng) đắt gấp 15-25 lần đường `layout_text` (0,011-0,02 ms):
-  phần chênh là `spans.to_vec()`, `report_of` tính lại và `placed_glyphs` cấp phát `Vec` glyph, cộng khoá cấp phát chuỗi mỗi lần tra.
+Cache cũ chứa 64 mục: 64 hàng trúng 100%, thêm MỘT hàng thì trượt 100% (truy cập tuần tự lặp lại làm LRU loại đúng mục sắp dùng).
+
+| số hàng | ms/khung trước | shape/khung trước | ms/khung sau | shape/khung sau |
+|---:|---:|---:|---:|---:|
+| 64 | 0.022 | 0 | 0.007 | 0 |
+| 65 | 5.220 | 65 | 0.007 | 0 |
+
+## Những gì pha B đổi (không đổi API công khai)
+
+1. `text/cache.rs`: bảng băm (khoá `u64` băm Fx từ chuỗi, cỡ, họ, `max_width`, span, scale) với danh sách nhỏ mỗi ô
+   để so sánh đầy đủ khi trùng băm; LRU chính xác bằng danh sách liên kết trong bảng phẳng (tra, chạm, loại cũ nhất đều O(1)).
+   Khoá mượn chuỗi và span của người gọi và so sánh với `TextLayout` đã lưu (chuỗi, span, scale nằm sẵn trong đó):
+   MỖI LẦN TRA KHÔNG CẤP PHÁT (bản cũ sao chép chuỗi và dựng `Vec` span mỗi lần). Giới hạn kép: 2048 mục và 32 MiB bộ nhớ ước lượng.
+2. `layout_spans` dùng `layout.report` sẵn có thay vì `report_of` tính lại, và nhận `&[Span]` (bỏ `spans.to_vec()` mỗi lần vẽ).
+3. `TextLayout` giữ glyph đã dàn (`placed_glyphs`) trong `OnceLock` chia sẻ giữa các bản sao: khung sau vẽ lại cùng bố cục
+   không dàn lại từng glyph. `layout_spans` trả `Arc<[PlacedGlyph]>` thay `Vec` (kiểu nội bộ `pub(crate)`; bộ vẽ chỉ đổi dòng gọi).
+4. Không làm mục tuỳ chọn 3 của kế hoạch (tách màu span khỏi khoá): chế độ `spans` đã không cần, vì màu của span là một phần
+   khoá và các hàng giống nhau trúng cache; chỉ khi màu đổi mà chữ không đổi mới trượt (chưa có tải như vậy).
+
+## Giới hạn bộ nhớ: lệch khỏi kế hoạch (4 MiB chuỗi)
+
+Kế hoạch đề xuất "4 MiB tổng byte chuỗi" và ước "vài MiB bố cục". Đo cho thấy ước lượng đó thấp hơn thực tế hai bậc độ lớn:
+bố cục đã shape (bộ đệm cosmic-text) chiếm khoảng 6 KiB cố định + khoảng 190 B cho mỗi byte chuỗi (đo bằng working set tiến
+trình khi nạp 1500 chuỗi khác nhau, cache mới, không có rò rỉ ngoài cache): chuỗi 20 byte ~10 KB/mục, 200 byte ~53 KB/mục,
+2000 byte ~387 KB/mục. Giới hạn theo "4 MiB chuỗi" sẽ cho phép gần 800 MiB bố cục. Nên giới hạn thứ hai tính BỘ NHỚ ƯỚC LƯỢNG
+(`6 KiB + 192 B x độ dài chuỗi`) và đặt 32 MiB: đủ giữ vài màn hình 100x200 (100 hàng x 53 KB = 5,3 MB mỗi màn, nhân đôi nếu
+cả dp lẫn px). Với 2048 mục x 200 byte, giới hạn byte (32 MiB, khoảng 700 mục) chạm trước giới hạn số mục.
+Hằng số ghi ở `text/cache.rs`; cần chủ dự án duyệt nếu muốn con số khác. Cache cũ (64 mục) tối đa khoảng 3,4 MB cho hàng 200 ký tự.
+
+## Đối chiếu ngưỡng nghiệm thu của kế hoạch (đường CPU, không GPU)
+
+| ngưỡng | kết quả |
+|---|---|
+| `steady`, chế độ `rows`/`runs` (và `spans`), 0 shape/khung sau khung khởi động, scale 1 và 1,5 | ĐẠT: 0 shape/khung ở cả hai đường (cột "shape/khung sau"), cả 60 lẫn 100 hàng |
+| `scroll`: shape/khung <= số run của một hàng | ĐẠT: `rows`/`spans` 1, `runs` 4 |
+| đổi 10% số hàng (`partial`) chỉ shape lại phần đổi | ĐẠT: 6/60 hàng (`rows`), 24/240 run (`runs`), 10/100 hàng |
+| thời gian CPU phần chữ ở `steady` giảm >= 4 lần | ĐẠT ở đường vẽ (bảng đường vẽ): `rows` 38 lần, `runs` 230 lần, `spans` 21 lần, `cells` 7 lần; ĐẠT ở đường công khai `runs` (hàng trăm lần) và `cells` (5,7 lần); KHÔNG ở đường công khai `rows`/`spans` (1,5-1,8 lần): 60 hàng vừa 64 mục nên cache cũ đã trúng, chỉ còn 6-20 us/khung, không còn gì để giảm |
+| không còn vách đá 64/65 hàng | ĐẠT (bảng trên) |
+| `churn` không tệ đi | ĐẠT: bằng trước (chi phí chỉ còn là shaping, 4,2-5,4 ms cho 60 hàng) |
+| chế độ 3 (từng ô) > 8 ms/khung thì mở E-GRID | `cells` còn 0,8 ms (đường công khai) và 0,9 ms (đường vẽ) CPU phần chữ ở 12000 ô: DƯỚI ngưỡng, không cần E-GRID về mặt chữ (chưa tính phần bộ vẽ GPU, cần PM chạy) |
+
+Ghi chú từ spike T1 của app terminal (đo ở máy khác, tải khác): cache 64 mục có "vách đá" (64 hàng trúng 100% ~0,06 ms, 65 hàng
+trượt 100% ~23 ms) và dàn chữ đổi 100% mỗi khung tốn ~11,5 ms (`rows`), ~26,6 ms (`runs`), ~44,6 ms (`cells`). Bench này tái hiện đúng
+vách đá (bảng trên); phần `churn` vẫn bị chặn bởi chính shaping (khoảng 70-90 us mỗi hàng 200 ký tự, 22 us mỗi run 50 ký tự) mà
+bộ nhớ đệm không thể giảm, vì nội dung đổi hết. Muốn giảm tiếp cần cache nhỏ hơn ở mức cosmic-text hoặc đổi cách vẽ (ngoài phạm vi).

@@ -10,6 +10,9 @@
 **Thêm mới (không phá vỡ)**
 - Constructor và setter `with_*` cho các struct cấu hình: `OffscreenConfig::new`, `HeadlessConfig::with_*`, `WindowConfig::new`/`with_title`/`with_size`, `ResourceBudget::new`/`with_*`.
 
+**Hiệu năng**
+- Bộ nhớ đệm bố cục chữ nay là bảng băm LRU (2048 mục, 32 MiB ước lượng) thay cho danh sách 64 mục: hết "vách đá" khi màn hình có hơn 64 chuỗi, tra cứu không cấp phát, vẽ lại cùng bố cục không dàn lại glyph. Không đổi API công khai. Số đo: `docs/research/term-grid-bench.md`; ví dụ đo: `term_grid_bench`.
+
 **Tài liệu**
 - ADR 0014 (SharedGpu, quyền sở hữu GPU) và chỉ mục ADR: thiết kế, chưa có mã.
 
