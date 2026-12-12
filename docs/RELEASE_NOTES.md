@@ -2,7 +2,7 @@
 
 > **Bản nháp chuẩn bị, chưa phát hành.** Version trong `Cargo.toml` vẫn là `0.0.1`, chưa có tag, chưa có release. Tài liệu này là ghi chú phát hành để dùng khi cắt mốc theo `docs/RELEASE_ALPHA_BETA.md`; số liệu và danh sách phải được đối chiếu lại với `main` ngay trước khi cắt.
 
-Đây là bản xem trước cho lập trình viên, **không phải bản đa dụng**. API chưa đóng băng và có thể đổi giữa các bản. Chỉ phát hành mã nguồn (tag + GitHub pre-release), **không** lên crates.io (`publish = false`). Mốc đa dụng cho desktop là `0.1.0-beta.1` với điều kiện riêng (mục "Chưa có" bên dưới).
+Đây là bản xem trước cho lập trình viên, **không phải bản đa dụng**. API chưa đóng băng và có thể đổi giữa các bản. Dự kiến chỉ phát hành mã nguồn (tag + GitHub pre-release; việc tag/release chưa được duyệt), **không** lên crates.io (`publish = false`). Mốc đa dụng cho desktop là `0.1.0-beta.1` với điều kiện riêng (mục "Chưa có" bên dưới).
 
 Mọi khẳng định dưới đây có bằng chứng trong repo (test, tài liệu `docs/research/`, lịch sử git); chỗ nào chưa ai kiểm thì ghi "chưa kiểm".
 
@@ -10,7 +10,7 @@ Mọi khẳng định dưới đây có bằng chứng trong repo (test, tài li
 
 ### Cửa sổ và vòng lặp sự kiện
 - Mở cửa sổ, khởi tạo GPU (wgpu), vòng lặp sự kiện (winit) theo kiểu của Macon: kiểu `winit` và `wgpu` không lộ ra API công khai.
-- Trait `App` và `Context`; chế độ vẽ `RedrawMode::OnDemand` (chỉ vẽ khi có yêu cầu) và `Continuous` (vẽ liên tục theo vsync, tạm dừng khi cửa sổ bị che).
+- Trait `App` và `Context`; chế độ vẽ `RedrawMode::OnDemand` (chỉ vẽ khi có yêu cầu) và `Continuous` (vẽ liên tục theo vsync, tạm dừng khi cửa sổ bị che theo thiết kế; chưa đo ở máy thật).
 - `Proxy` để đánh thức vòng lặp từ luồng khác; hẹn giờ và hẹn vẽ lại theo mốc thời gian (E3.1); đồng hồ giả (`ManualClock`) cho test.
 - Input thô (chuột, cuộn, phím) theo kiểu của Macon, vị trí tính bằng dp; `Context::set_ime_cursor_area` (E6a.5, test IME giả lập).
 - `PlatformEvent::Frame` báo kết quả từng khung bằng `FrameOutcome`/`RetryReason` công khai; `Context::resource_stats` và `Context::set_budget` (E4.3); lỗi hết bộ nhớ/validation được gom bằng error scope quanh từng khung, mất device chỉ được báo (E4.4).
@@ -69,7 +69,7 @@ Mọi khẳng định dưới đây có bằng chứng trong repo (test, tài li
 - Không có workflow phát hành; tag và pre-release tạo thủ công.
 
 ## Chưa có (dành cho `0.1.0-beta.1`)
-E5 hoàn tất (ảnh, path, gradient lên màn hình, MSAA), Texture API công khai (ADR 0013), Hardware Acceptance trên phần cứng thật ngoài máy hiện có, README công khai và tài liệu SDK. Điều kiện đầy đủ: `docs/RELEASE_ALPHA_BETA.md` mục 0.
+E5 hoàn tất (ảnh, path, gradient lên màn hình, MSAA), Texture API công khai (ADR 0013), Hardware Acceptance trên phần cứng thật ngoài máy hiện có (Intel/AMD, DPI khác 100%, mất surface thật). Điều kiện đầy đủ: `docs/RELEASE_ALPHA_BETA.md` mục 0.
 
 ## Kiểm lại trước khi cắt
-Chạy các lệnh ở mục 4 của `docs/RELEASE_ALPHA_BETA.md` trên đúng commit sẽ tag, và ghi lại kết quả thật vào đó. Kết quả chuẩn bị gần nhất do release engineer ghi riêng, không nằm trong tài liệu này.
+Chạy các lệnh ở mục 4 của `docs/RELEASE_ALPHA_BETA.md` trên đúng commit sẽ tag, và ghi lại kết quả thật vào đó. Trước khi dùng làm nội dung release: gỡ biểu ngữ "BẢN NHÁP" ở đầu và mục này.
