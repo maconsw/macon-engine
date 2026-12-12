@@ -64,10 +64,7 @@ impl App for Hello {
 
 fn main() -> Result<(), macon_engine::Error> {
     platform::run(
-        WindowConfig {
-            title: "Hello".into(),
-            size: Size::new(640.0, 360.0),
-        },
+        WindowConfig::new("Hello", Size::new(640.0, 360.0)),
         Hello,
     )
 }
@@ -104,11 +101,9 @@ impl App for Still {
 }
 
 fn main() -> Result<(), Error> {
-    let config = HeadlessConfig {
-        time: TimeMode::Virtual,
-        duration: Some(Duration::from_millis(100)),
-        ..HeadlessConfig::new(Size::new(96.0, 48.0))
-    };
+    let config = HeadlessConfig::new(Size::new(96.0, 48.0))
+        .with_time(TimeMode::Virtual)
+        .with_duration(Some(Duration::from_millis(100)));
     let mut frames = 0;
     match headless::run(config, Still, |_image| frames += 1) {
         Err(Error::NoAdapter(reason)) => println!("SKIPPED: no GPU adapter ({reason})"),
