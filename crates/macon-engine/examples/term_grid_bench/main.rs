@@ -24,6 +24,7 @@ use std::hint::black_box;
 use std::process::ExitCode;
 use std::time::Instant;
 
+use macon_engine::Error;
 use macon_engine::display_list::{DisplayList, TextPrimitive};
 use macon_engine::geometry::{Color, Point, Size};
 use macon_engine::offscreen::{OffscreenConfig, OffscreenRenderer};
@@ -297,10 +298,12 @@ fn run_gpu(args: &Args) -> Result<(), String> {
     let mut renderer =
         match OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(args.software)) {
             Ok(r) => r,
-            Err(e) => {
+            // Chỉ thiếu adapter mới được bỏ qua; lỗi khởi tạo khác phải làm benchmark thất bại.
+            Err(e @ Error::NoAdapter(_)) => {
                 println!("\nSKIPPED đường GPU: {e}");
                 return Ok(());
             }
+            Err(e) => return Err(format!("OffscreenRenderer::new: {e}")),
         };
     println!("\nadapter: {}", renderer.adapter_name());
     print_header(&format!(
