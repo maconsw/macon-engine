@@ -17,7 +17,7 @@ use crate::runtime::context::Context;
 use crate::runtime::event::{App, PlatformEvent};
 use crate::runtime::input::{ButtonState, Key, Modifiers, NamedKey};
 use crate::runtime::loop_state::{Commands, LoopState, due_events, settle};
-use crate::runtime::scheduler::{Proxy, Timers, Waker};
+use crate::runtime::scheduler::{Proxy, TimerKind, Timers, Waker};
 use crate::runtime::time::{Clock, ManualClock, SystemClock};
 use crate::text::TextSystem;
 
@@ -1043,5 +1043,293 @@ mod tests {
             seen.last().copied().unwrap() > 0,
             "sau khung đầu phải thấy atlas: {seen:?}"
         );
+    }
+
+    /// Ghi sự kiện (dạng `Debug`), hẹn một `Timer` sau `timer_ms` ở `Resized`, thoát khi gặp
+    /// `exit_on`.
+    struct Scripted {
+        log: Arc<Mutex<Vec<String>>>,
+        timer_ms: Option<u64>,
+        exit_on: Option<&'static str>,
+    }
+    impl App for Scripted {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            let text = format!("{event:?}");
+            if matches!(event, PlatformEvent::Resized { .. }) {
+                if let Some(ms) = self.timer_ms {
+                    ctx.set_timer_after(Duration::from_millis(ms)).unwrap();
+                }
+            }
+            if self.exit_on.is_some_and(|prefix| text.starts_with(prefix)) {
+                ctx.exit();
+            }
+            self.log.lock().unwrap().push(text);
+        }
+    }
+
+    fn scripted(
+        timer_ms: Option<u64>,
+        exit_on: Option<&'static str>,
+    ) -> (Scripted, Arc<Mutex<Vec<String>>>) {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let app = Scripted {
+            log: log.clone(),
+            timer_ms,
+            exit_on,
+        };
+        (app, log)
+    }
+
+    /// Rút gọn `Timer(TimerId(n))` thành `Timer` để so sánh.
+    fn compact(log: &Mutex<Vec<String>>) -> Vec<String> {
+        log.lock()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                if e.starts_with("Timer") {
+                    "Timer".to_string()
+                } else {
+                    e.clone()
+                }
+            })
+            .collect()
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    #[test]
+    fn script_events_arrive_in_time_order_and_before_a_timer_at_the_same_mark() {
+        let (app, log) = scripted(Some(10), None);
+        // Thêm lệch thứ tự thời gian: kịch bản phải tự sắp.
+        let script = InputScript::new()
+            .with(ms(15), PlatformEvent::FocusChanged(false))
+            .unwrap()
+            .with(ms(10), PlatformEvent::TextInput("b".into()))
+            .unwrap()
+            .with(ms(5), PlatformEvent::FocusChanged(true))
+            .unwrap();
+        let runner =
+            HeadlessRunner::new(virtual_config(Duration::from_secs(1))).with_script(script);
+        match runner.run(app, |_| panic!("app này không được vẽ")) {
+            Ok(()) => {}
+            Err(Error::Font(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => return,
+            Err(e) => panic!("{e}"),
+        }
+        let log = compact(&log);
+        assert!(log[0].starts_with("Resized"), "{log:?}");
+        assert_eq!(
+            log[1..],
+            [
+                "FocusChanged(true)",
+                // Cùng mốc 10 ms: kịch bản trước hẹn giờ.
+                "TextInput(\"b\")",
+                "Timer",
+                "FocusChanged(false)",
+            ],
+            "{log:?}"
+        );
+    }
+
+    #[test]
+    fn script_events_at_the_same_mark_keep_insertion_order() {
+        let (app, log) = scripted(None, None);
+        let script = InputScript::new()
+            .with(ms(20), PlatformEvent::TextInput("b".into()))
+            .unwrap()
+            .with(ms(10), PlatformEvent::TextInput("a".into()))
+            .unwrap()
+            .with(ms(20), PlatformEvent::TextInput("c".into()))
+            .unwrap();
+        let runner = HeadlessRunner::new(virtual_config(ms(100))).with_script(script);
+        match runner.run(app, |_| {}) {
+            Ok(()) => {}
+            Err(Error::Font(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => return,
+            Err(e) => panic!("{e}"),
+        }
+        let log = log.lock().unwrap();
+        assert_eq!(
+            log[1..],
+            ["TextInput(\"a\")", "TextInput(\"b\")", "TextInput(\"c\")"],
+            "{log:?}"
+        );
+    }
+
+    #[test]
+    fn script_event_after_duration_is_not_delivered() {
+        let (app, log) = scripted(None, None);
+        let script = InputScript::new()
+            .with(ms(100), PlatformEvent::FocusChanged(true))
+            .unwrap()
+            .with(ms(101), PlatformEvent::FocusChanged(false))
+            .unwrap();
+        let runner = HeadlessRunner::new(virtual_config(ms(100))).with_script(script);
+        match runner.run(app, |_| {}) {
+            Ok(()) => {}
+            Err(Error::Font(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => return,
+            Err(e) => panic!("{e}"),
+        }
+        let log = log.lock().unwrap();
+        // Mốc đúng bằng `duration` vẫn được phát; mốc sau đó thì không.
+        assert_eq!(log[1..], ["FocusChanged(true)"], "{log:?}");
+    }
+
+    #[test]
+    fn engine_owned_events_are_rejected_by_the_script() {
+        let timer = {
+            let mut timers = Timers::default();
+            timers
+                .after(Instant::now(), Duration::ZERO, TimerKind::Notify)
+                .unwrap()
+        };
+        let owned = [
+            PlatformEvent::RedrawRequested,
+            PlatformEvent::Woken,
+            PlatformEvent::Timer(timer),
+            PlatformEvent::Frame(crate::FrameOutcome::Success { presented: true }),
+        ];
+        for event in owned {
+            let mut script = InputScript::new();
+            let r = script.push(Duration::ZERO, event.clone());
+            assert!(matches!(r, Err(Error::InvalidEvent(_))), "{event:?}: {r:?}");
+            assert!(script.is_empty());
+            assert!(matches!(
+                InputScript::new().with(Duration::ZERO, event),
+                Err(Error::InvalidEvent(_))
+            ));
+        }
+        // Sự kiện input/cửa sổ thì được.
+        let mut script = InputScript::new();
+        for event in [
+            PlatformEvent::CloseRequested,
+            PlatformEvent::Resized {
+                size: Size::new(10.0, 10.0),
+                scale_factor: 1.0,
+            },
+            PlatformEvent::ImeEnabled,
+            PlatformEvent::ModifiersChanged(Modifiers::default()),
+        ] {
+            script.push(Duration::ZERO, event).unwrap();
+        }
+        assert_eq!(script.len(), 4);
+    }
+
+    #[test]
+    fn type_text_expands_to_key_text_key_in_window_order() {
+        let script = InputScript::new().type_text(ms(10), "ấ ", ms(4));
+        let key = |k: Key, state| PlatformEvent::Key {
+            key: k,
+            state,
+            repeat: false,
+            modifiers: Modifiers::default(),
+        };
+        let a = || Key::Character("ấ".into());
+        let space = || Key::Named(NamedKey::Space);
+        assert_eq!(
+            script.events,
+            vec![
+                (ms(10), key(a(), ButtonState::Pressed)),
+                (ms(10), PlatformEvent::TextInput("ấ".into())),
+                (ms(10), key(a(), ButtonState::Released)),
+                (ms(14), key(space(), ButtonState::Pressed)),
+                (ms(14), PlatformEvent::TextInput(" ".into())),
+                (ms(14), key(space(), ButtonState::Released)),
+            ]
+        );
+        // Enter/Tab là phím điều khiển: không sinh TextInput (như đường cửa sổ).
+        let script = InputScript::new().type_text(Duration::ZERO, "\n", ms(1));
+        assert_eq!(script.len(), 2);
+        assert!(
+            script
+                .events
+                .iter()
+                .all(|(_, e)| !matches!(e, PlatformEvent::TextInput(_)))
+        );
+    }
+
+    #[test]
+    fn type_text_is_delivered_as_key_text_key() {
+        let (app, log) = scripted(None, None);
+        let script = InputScript::new().type_text(ms(1), "ấ", ms(1));
+        let runner = HeadlessRunner::new(virtual_config(ms(10))).with_script(script);
+        match runner.run(app, |_| {}) {
+            Ok(()) => {}
+            Err(Error::Font(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => return,
+            Err(e) => panic!("{e}"),
+        }
+        let log = log.lock().unwrap();
+        assert_eq!(log.len(), 4, "{log:?}");
+        assert!(
+            log[1].starts_with("Key") && log[1].contains("Pressed"),
+            "{log:?}"
+        );
+        assert_eq!(log[2], "TextInput(\"ấ\")");
+        assert!(
+            log[3].starts_with("Key") && log[3].contains("Released"),
+            "{log:?}"
+        );
+    }
+
+    #[test]
+    fn scripted_events_count_toward_max_events() {
+        let (app, log) = scripted(None, None);
+        let script = InputScript::new().type_text(ms(1), "abc", ms(1)); // 9 sự kiện
+        let config = virtual_config(ms(100)).with_max_events(4);
+        let r = HeadlessRunner::new(config)
+            .with_script(script)
+            .run(app, |_| {});
+        if font_skip(&r) {
+            return;
+        }
+        assert!(matches!(r, Err(Error::Budget(_))), "{r:?}");
+        // `Resized` ban đầu + 3 sự kiện kịch bản đã tới app; sự kiện thứ 5 bị chặn.
+        assert_eq!(log.lock().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn app_exit_in_the_middle_of_the_script_stops_immediately() {
+        let (app, log) = scripted(None, Some("TextInput"));
+        let script = InputScript::new()
+            .with(ms(1), PlatformEvent::FocusChanged(true))
+            .unwrap()
+            .with(ms(2), PlatformEvent::TextInput("x".into()))
+            .unwrap()
+            .with(ms(2), PlatformEvent::FocusChanged(false))
+            .unwrap()
+            .with(ms(3), PlatformEvent::FocusChanged(false))
+            .unwrap();
+        // Không đặt `duration`: nếu `exit` không dừng được thì vòng lặp chờ mãi.
+        let config = HeadlessConfig {
+            time: TimeMode::Virtual,
+            ..HeadlessConfig::new(conformance::size())
+        };
+        let r = HeadlessRunner::new(config)
+            .with_script(script)
+            .run(app, |_| {});
+        if font_skip(&r) {
+            return;
+        }
+        r.unwrap();
+        let log = log.lock().unwrap();
+        assert_eq!(log.len(), 3, "{log:?}");
+        assert_eq!(log[2], "TextInput(\"x\")");
+    }
+
+    #[test]
+    fn run_without_script_equals_the_empty_runner() {
+        let a = Ticker::default();
+        let b = Ticker::default();
+        let (la, lb) = (a.log.clone(), b.log.clone());
+        let config = virtual_config(Duration::from_secs(1));
+        let ra = run(config, a, |_| {});
+        let rb = HeadlessRunner::new(config).run(b, |_| {});
+        if font_skip(&ra) {
+            return;
+        }
+        ra.unwrap();
+        rb.unwrap();
+        assert_eq!(*la.lock().unwrap(), *lb.lock().unwrap());
+        assert_eq!(*la.lock().unwrap(), conformance::expected());
     }
 }
