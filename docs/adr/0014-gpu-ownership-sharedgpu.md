@@ -6,6 +6,7 @@
   - G1 là quyết định kiến trúc (chọn phương án B, A dự phòng) — mục 3, 4, 6.
   - G2 (prototype kiểm chứng) **chưa bắt đầu**; chỉ bắt đầu khi các điều kiện ở mục 6.2 được chủ dự án xác nhận.
   - G3 (Resource Registry Contract) chỉ là phác thảo nguyên tắc, **chưa freeze** — mục 5.
+  - Mục 9 — **Sửa đổi 2026-12-12 (sau tham vấn kỹ thuật)**: bổ sung và sửa thiết kế B; không đổi quyết định đã duyệt ở 6.1. Điểm ghi **[chờ xác nhận]** là đề xuất mới, chủ dự án xác nhận trước khi bắt đầu G2.
 - Số dòng mã (file:dòng) tính tại commit dd2c26a của `main`; có thể trôi theo thời gian. Đường dẫn không ghi gốc nằm trong `crates/macon-engine/src/`. Hành vi của wgpu đọc từ mã wgpu 31.0.1 (`wgpu-31.0.1`, `wgpu-types-31.0.1`), chưa thử chạy.
 - Phạm vi cấu trúc repo: engine và UI là hai repo độc lập; không tách crate; không công khai `GpuContext` hay kiểu wgpu trong G1/G2.
 
@@ -316,6 +317,14 @@ Lưu ý: `Context` đã có tiền lệ thao tác **có hiệu lực ngay** (`ca
 - **Danh sách trường `ResourceStats` mở rộng ở Alpha** (5.4).
 - **Chọn đồng bộ hay deferred** cho `Context` resource service và cách xử lý 5 chỗ vướng (5.3) — thuộc ADR 0013.
 - **Số hiệu/chỗ đặt ADR 0013** (dự kiến, chưa duyệt) và việc khôi phục các ADR được tham chiếu nhưng chưa có văn bản (mục 8).
+- **Các điểm [chờ xác nhận] của sửa đổi mục 9** (đề xuất kèm khuyến nghị; không đổi quyết định 6.1):
+  - M-1 (9.1) cơ chế `SurfaceSource` do `platform` cài và quy tắc surface dò.
+  - M-2 (9.3) chọn **từ chối nâng hồ sơ** (một hồ sơ device theo adapter; không device thứ hai cùng identity) — sửa X-K (c).
+  - M-3 (9.4) kế toán "chờ trả" (`pending_release`) và quy tắc `destroy` có hiệu lực từ khung sau.
+  - M-4 (9.5) cưỡng chế ngân sách cấp device, trần mặc định = max ngân sách GPU các bộ vẽ đang sống trên device (đổi hành vi công khai khi nhiều bộ vẽ cùng device).
+  - M-5 (9.2) mở rộng luật `check_boundaries` đã duyệt (6.1 #9): chỉ `gpu/shared.rs` gọi `set_device_lost_callback`/`on_uncaptured_error`.
+  - M-6 (9.7) G7 tối thiểu là điều kiện bắt đầu G2.
+  - M-7 (9.8) luật L7 (không chờ vô hạn dưới gate độc quyền ở giai đoạn 2).
 
 ### 6.3 Hệ quả — thay đổi public API theo quyết định
 | Hạng mục | Chữ ký công khai | Hành vi công khai | Tài liệu |
@@ -389,6 +398,124 @@ Quy ước có sẵn: `new(...)` + phương thức `with_*` nhận `self`, `#[mu
 
 ---
 
+## 9. Sửa đổi 2026-12-12 (sau tham vấn kỹ thuật)
+
+Một vòng phản biện kỹ thuật độc lập chỉ ra tám điểm thiếu hoặc mâu thuẫn trong thiết kế B; các trích dẫn mã của vòng đó đã được đối chiếu lại với cây làm việc. Mục này **bổ sung và sửa** mục 4; **không đổi** quyết định ở 6.1. Điểm ghi **[chờ xác nhận]** liệt kê ở 6.2 (M-1…M-7). Số dòng trong mục này tính tại `8fe08b1` (`main` sau G0 PR-1; mã không đổi ở các commit tài liệu sau đó), khác `dd2c26a` dùng ở mục 1–8: ví dụ `GpuHealth` nay ở `resource.rs:127-165`, `lock_gpu` của `render` ở `offscreen.rs:206`, `poll(wait_indefinitely)` ở `offscreen.rs:357-361`.
+
+### 9.1 Surface khi chọn device cho cửa sổ (sửa 4.2, 4.7) — [chờ xác nhận M-1]
+
+**Vấn đề.** Surface gắn với Instance tạo ra nó; mỗi mục registry có Instance riêng (không dùng chung Instance, 4.2 bước 3). `DeviceRequest` cũ nhận một `&Surface` nên chỉ kiểm được với **một** Instance; bước 2 (duyệt nhiều mục) không thực hiện được như đã viết. Đường cửa sổ hiện tại tạo surface trước rồi chọn adapter bằng `compatible_surface` (`gpu/surface.rs:44-52`), lấy định dạng/alpha mode từ capabilities của surface (`:58-80`).
+
+**Cơ chế chốt.**
+- `pub(crate) trait SurfaceSource { fn target(&self) -> wgpu::SurfaceTarget<'static>; }`. **Chỉ `platform` cài** (cho `Arc<Window>`, đúng như `platform/mod.rs:107` đang truyền `window.clone()`). `gpu/` không thấy kiểu winit; luật lớp hiện có không đổi (`runtime`/`headless` vẫn không dùng wgpu/winit).
+- `DeviceRequest.surface: Option<&dyn SurfaceSource>`. Registry trả `(Arc<SharedGpu>, Option<wgpu::Surface<'static>>)`: surface trả về là surface đã được kiểm, bộ vẽ cửa sổ dùng luôn, không tạo lại.
+- Bước 2: với mỗi mục ứng viên (sống, khỏe, policy/hồ sơ khớp): `entry.instance.create_surface(source.target())` ⇒ **surface dò**; kiểm `is_surface_supported`. Đạt ⇒ chọn. Không đạt ⇒ thả surface dò ngay, xét mục kế.
+- Bước 3 (tạo mới): Instance mới ⇒ `create_surface` ⇒ `request_adapter(compatible_surface: Some(&surface))` như hiện nay ⇒ trả cùng surface.
+- Quy tắc:
+  - S1 — Surface dò **không bao giờ** được `configure` (không tạo swapchain); chỉ surface được chọn mới được cấu hình.
+  - S2 — Mọi surface dò bị loại được thả **trước** khi cấu hình surface được chọn và trước khi trả về (giả định chưa kiểm chứng 13).
+  - S3 — Tạo/thả surface dò nằm dưới khóa registry; khi ≥2 device sống, coi là thao tác GPU (bảng 4.2 trường hợp 2). Thứ tự khóa L1 không đổi.
+  - S4 — Số surface dò tối đa mỗi yêu cầu = số mục sống + 1.
+  - S5 — Surface giữ một bản sao `Arc<Window>` nên không sống lâu hơn cửa sổ về mặt kiểu; `platform` phải thả surface trước khi coi cửa sổ là đã đóng hoặc đã treo (9.6).
+- Offscreen/headless không có surface ⇒ bỏ qua vị từ. Offscreen tạo trước chọn adapter không theo surface ⇒ cửa sổ tạo sau có thể không present được trên adapter đó ⇒ trường hợp 3 (đã có), nay có cơ chế cụ thể.
+- Kiểm: X-C ghi số surface dò; X-P (a).
+
+### 9.2 Thời điểm báo mất device (sửa X-E, thống nhất với X-J)
+
+- Callback mất device và lỗi uncaptured là **một ô mỗi device** (1.4) ⇒ chỉ `SharedGpu` gắn, một lần; bộ vẽ không đăng ký đè. Đề xuất [M-5] mở rộng luật `check_boundaries` đã duyệt: `set_device_lost_callback`/`on_uncaptured_error` chỉ xuất hiện trong `gpu/shared.rs`. Callback chỉ cập nhật `health` (L2).
+- Tiêu chí thống nhất cho X-E và X-J: bộ vẽ báo mất **từ thao tác đầu tiên bắt đầu sau khi `health` đã ghi nhận**. Thao tác chạy giữa lúc mất thật và lúc ghi nhận có thể `Ok`, lỗi validation hoặc hết bộ nhớ: không tính là trượt, nhưng báo cáo phải ghi kết quả và độ trễ.
+- Không giả định callback chạy đồng bộ bên trong `device.destroy()`; X-E ghi thực tế (giả định 12).
+- Error scope: theo mã wgpu đã đọc là thread-local (chưa kiểm). **Không** suy ra "mỗi bộ vẽ có scope riêng" khi hai bộ vẽ cùng luồng hoặc công việc chuyển luồng; giữ mẫu push → closure đồng bộ → pop (`gpu/scope.rs:15-31`) và giữ X-D/X-M như tiêu chí, không biến thành bảo đảm API.
+
+### 9.3 Hồ sơ device: giải xung đột X-K (c) với X-N — chọn **từ chối nâng hồ sơ** [chờ xác nhận M-2]
+
+X-K (c) cũ cho phép tạo device mới khi limits không đủ; X-N đòi "≤1 device khỏe mỗi adapter identity". Trên cùng một adapter, hai điều này mâu thuẫn.
+
+| Phương án | Mô tả | Đánh giá |
+|---|---|---|
+| (a) Từ chối nâng hồ sơ | Mỗi adapter có **đúng một hồ sơ device** do engine định, tính **chỉ từ adapter** (9.7), không từ yêu cầu của bộ vẽ tạo trước. Yêu cầu vượt hồ sơ ⇒ lỗi rõ ràng (`Error::Device`, thông điệp nêu giới hạn/feature thiếu); không tạo device thứ hai cùng identity | Giữ bất biến X-N không cần cơ chế mới; Beta chỉ có một hồ sơ chung nên thực tế không phát sinh yêu cầu vượt. **Chọn** |
+| (b) Thay device có điều phối | Tạo device hồ sơ cao hơn, chuyển dần bộ vẽ cũ sang | Trái "một bộ vẽ gắn một `DeviceId` suốt đời" (4.1); phải tạo lại tài nguyên — thực chất là G9 tự phục hồi, ngoài phạm vi |
+| (c) Nhiều hồ sơ dưới gate | Cho ≥2 device trên cùng adapter, bảo vệ bằng gate độc quyền | Đúng cấu hình đa device chưa an toàn (1.5; giả định 2, 7); bỏ bất biến X-N; tăng nguy cơ giật khung (R-2) |
+
+Hệ quả: 4.2 bước 3 và trường hợp 3 đã sửa (lỗi thay vì device thứ hai cùng identity). Khi có nhu cầu thật (vd target lớn hơn), nâng **hồ sơ engine cho mọi device** bằng ADR, không nâng theo từng yêu cầu. Device mới thay device **đã mất** (trường hợp 4) không vi phạm, vì device cũ không còn khỏe.
+
+### 9.4 Giải phóng tài nguyên: bốn khái niệm tách biệt (sửa 4.3, giả định 5, X-H, X-J; ràng buộc cho G3) [chờ xác nhận M-3]
+
+| Khái niệm | Là gì | Bộ nhớ GPU có thể được trả khi nào | Engine dùng khi nào |
+|---|---|---|---|
+| Vô hiệu handle | `destroy_*` gỡ mục khỏi bảng generational; handle cũ ⇒ `InvalidHandle` ngay | Không nói gì về bộ nhớ GPU | Luôn, đồng bộ (G3-2) |
+| Thả đối tượng wgpu (`drop`) | wgpu giữ đối tượng nội bộ tới khi hết tham chiếu (bind group, command buffer đã submit chưa xong) | Sau khi GPU xong việc và device được bảo trì (submit/poll sau đó); thời điểm không xác định | Mặc định, ngay sau vô hiệu handle |
+| Huỷ tường minh (`Texture::destroy()`/`Buffer::destroy()`) | Yêu cầu trả bộ nhớ sớm | Sớm hơn `drop`; nhưng nếu tài nguyên còn trong command đã encode **chưa submit** thì submit đó có thể lỗi (giả định 15) | Chỉ khi chứng minh được không còn encoder/command chưa submit tham chiếu (vd lúc thả cả bộ vẽ). Không dùng trong đường `destroy_*` của Beta |
+| Còn được command đã encode/submit tham chiếu | Khung đang dựng hoặc đã submit chưa xong dùng tài nguyên | Sau khi submission đó hoàn tất | Quy tắc: `destroy_*` gọi trong `App::event` **có hiệu lực từ khung sau**; khung đã encode giữ tham chiếu tới hết submit (ADR 0013 phải chốt) |
+
+- Kế toán: tách `held` (handle còn sống) và `pending_release` (đã vô hiệu, chưa có bằng chứng submission cuối tham chiếu đã xong). `pending_release` vẫn tính vào ngân sách device (9.5) tới khi engine có bằng chứng (offscreen: sau `poll` của lần `render`; cửa sổ: cơ chế báo xong submission, chỉ chạm atomic như L2 — chưa kiểm). Đơn giản hơn cho Beta nếu chủ dự án chọn: trả ngay khi `drop` và ghi sai số "tối đa một khung đang bay".
+- `Weak<SharedGpu>` chết chỉ chứng minh engine **không còn giữ `Arc`**; **không** dùng làm bằng chứng VRAM/bộ nhớ driver đã hoàn trả. X-H, X-J đo bộ nhớ bằng số đo của tiến trình/nền tảng và ghi riêng.
+- `Device::destroy()` vẫn chịu ràng buộc 1.4 (panic nếu còn `BufferView` sống).
+
+### 9.5 Ngân sách cưỡng chế cấp device (sửa 4.6) [chờ xác nhận M-4]
+
+**Vấn đề.** Quota riêng từng bộ vẽ không chặn tổng vượt VRAM của device chung; nhiều layer/MSAA/blur về sau khuếch đại (R-5). Bản gốc chỉ đo `held_bytes`.
+
+**Cơ chế.** `SharedGpu.held_bytes` thành **sổ đặt chỗ**: trước mỗi cấp phát GPU có kế toán (texture viewport, atlas, đích + buffer đọc về offscreen, ước tính surface khi `configure`, sau G3 là texture/image), bộ vẽ gọi `shared.try_reserve(bytes)` (vòng compare-and-swap trên `AtomicU64`, không khóa, L8); thất bại ⇒ cùng đường như vượt ngân sách riêng: offscreen `Error::Budget`, cửa sổ bỏ phần vượt + `Diagnostics.over_budget`. Trả bằng `release(bytes)` theo 9.4. Thứ tự kiểm: ngân sách riêng trước, rồi trần device (để lỗi chỉ ra đúng nguyên nhân; sau G0 PR-3 có thể thêm bộ đếm `Diagnostics` riêng cho trần device mà không breaking).
+
+**Trần mặc định — phương án:**
+
+| Phương án | Trần device | Hệ quả |
+|---|---|---|
+| (1) Suy từ bộ vẽ | `max(max_gpu_bytes)` của các bộ vẽ đang sống trên device | Không cần API công khai mới; một bộ vẽ một mình giữ **đúng hành vi hiện nay**; nhiều bộ vẽ chia chung trần. **Khuyến nghị** |
+| (2) Cố định | 1 GiB (bằng `ResourceBudget::default`) | Đổi hành vi với bộ vẽ đặt ngân sách > 1 GiB |
+| (3) Chỉ đo | không trần | Như bản gốc; giữ rủi ro R-5 |
+
+Hệ quả công khai của (1)/(2): một bộ vẽ có thể nhận `Error::Budget` dù chưa chạm ngân sách riêng ⇒ sửa tài liệu `ResourceBudget` (`resource.rs:10-28`) và ghi chú phát hành. Trần giảm khi bộ vẽ có ngân sách lớn nhất bị thả: không thu hồi (eviction là G10), chỉ từ chối cấp phát mới. Trần vẫn là ước tính: OOM thật vẫn bắt qua error scope (giả định 18). Kiểm: X-L.
+
+### 9.6 Vòng đời Surface tách khỏi Device (suspend/resume)
+
+**Hiện trạng.** `resumed` trả ngay nếu đã có `state` (`platform/mod.rs:219-222`); module `platform` không có handler `suspended`; `Gfx` gộp cửa sổ và `Renderer` (gồm surface và device). Cấu hình winit không bật Android (`crates/macon-engine/Cargo.toml:23`). Thiết kế dưới đây là đích cho bộ vẽ cửa sổ dùng `SharedGpu`, áp ngay cho desktop; phần Android **chưa kiểm chứng**.
+
+| Trạng thái | Giữ | Không giữ | Chuyển |
+|---|---|---|---|
+| Chưa có | — | cửa sổ, surface, device | `resumed` ⇒ tạo cửa sổ, lấy device + surface qua registry (9.1) ⇒ **Hoạt động** |
+| Hoạt động | cửa sổ, surface đã cấu hình, `Arc<SharedGpu>`, phần riêng (pipeline theo định dạng, atlas, viewport pool, sau G3: handle) | — | `suspended` ⇒ **Treo**; mất device (health) ⇒ báo như 4.3, vẫn ở Hoạt động |
+| Treo | `Arc<SharedGpu>`, phần riêng, handle G3 | surface, `SurfaceTexture` đang giữ (thả **trong** handler `suspended`) | `resumed` ⇒ tạo surface mới từ cửa sổ hiện tại bằng **Instance của device đang giữ**; `is_surface_supported` đạt ⇒ `configure`; định dạng khác trước ⇒ dựng lại pipeline theo định dạng ⇒ **Hoạt động**. Không đạt ⇒ **Hỏng surface** |
+| Hỏng surface | như Treo | surface | Bộ vẽ không đổi device (4.1) ⇒ báo `FrameOutcome::GpuError(Error::Surface(..))`, dừng tự vẽ. Tạo bộ vẽ mới trên device khác = handle G3 chết = G9, ngoài phạm vi Beta |
+
+- Trong Treo: không `get_current_texture`, không vẽ, không present; yêu cầu vẽ lại bị bỏ; bộ hẹn giờ giữ như cũ. Tạo tài nguyên qua `Context` (G3) khi Treo: đề xuất cho phép vì device còn, nhưng chưa kiểm trên GPU mobile chạy nền.
+- Mất device khi đang Treo: `health` ghi nhận; báo ở khung đầu tiên sau `resumed`.
+- Minimize trên desktop (kích thước 0) **không** phải Treo: giữ surface, bỏ qua `configure` như hiện nay (`gpu/surface.rs:98-102`).
+- Chưa kiểm chứng (giả định 14): thời điểm Android huỷ native window so với `suspended` của winit 0.30 và yêu cầu thả surface trước khi handler trả về; `Window` có dùng lại được sau `resumed` hay phải tạo lại; định dạng/alpha mode có đổi sau resume; GPU có dùng được khi ứng dụng chạy nền. ⇒ Android lifecycle prototype ngay sau G2; G2 chỉ kiểm phần desktop (X-P).
+
+### 9.7 G7 capabilities tối thiểu — làm TRƯỚC G2 [chờ xác nhận M-6]
+
+- `DeviceCapabilities` (`pub(crate)`, ghi **một lần lúc tạo device**, lưu trong `SharedGpu`), lấy từ **device đã tạo**, không từ adapter: `device.features()`, `device.limits()`, `AdapterInfo` (backend, identity). Với mỗi định dạng engine dùng — định dạng offscreen `Rgba8UnormSrgb` (`offscreen.rs:16`), atlas màu `Rgba8Unorm` (`gpu/text_render.rs:522`), atlas mặt nạ, định dạng surface đã chọn — ghi usages cho phép và cờ định dạng (lọc được, blend được, sample count MSAA hợp lệ, resolve được) từ truy vấn định dạng của adapter.
+- Capabilities của **surface** (định dạng, alpha mode, present mode, usages) ghi ở bộ vẽ cửa sổ, không ở `SharedGpu` (surface riêng mỗi cửa sổ, 4.7). Surface hiện chỉ xin `RENDER_ATTACHMENT` (`gpu/surface.rs:67`); không giả định surface đọc/sao chép được.
+- **Hồ sơ device của engine** (dùng ở 9.3): `required_features = ∅`; `optional = TIMESTAMP_QUERY` (như 4.2); `required_limits = Limits::default()` như hiện nay — **chưa chứng minh** đủ cho target lớn hay đạt được trên mobile (giả định 17). Có thể thêm "limit tùy chọn có tên" (vd `max_texture_dimension_2d`) nâng tới `min(adapter, nhu cầu engine)`: xác định theo adapter, không theo thứ tự tạo. Không lấy mọi khả năng adapter làm yêu cầu mặc định.
+- Mọi quyết định phụ thuộc phần cứng (sample count MSAA, usages của texture đích/trung gian, kích thước tối đa — `viewport_placement` đã đọc `device.limits()`, `gpu/draw.rs:212-216`) đọc từ bản ghi này.
+- Không thêm API công khai ở G7 tối thiểu; truy vấn capabilities công khai là việc sau.
+- Kiểm: X-0 (test thuần chọn hồ sơ), X-O.
+
+### 9.8 Nhiều luồng submit và chờ GPU [chờ xác nhận M-7 cho L7]
+
+- Queue dùng chung; mỗi luồng/bộ vẽ có encoder riêng (đúng với mã hiện tại: mỗi lớp tạo encoder riêng, `gpu/draw.rs:99-102`, submit ở `:158`). Spike chia sẻ Device/Queue qua `Arc` giữa luồng (`spikes/gpu-stress/src/main.rs:139-141`) chỉ chứng minh không crash trong điều kiện spike, **không** bảo đảm thứ tự logic giữa producer/consumer.
+- Thứ tự thực thi giữa submit của các luồng là thứ tự các lời gọi `submit` thực sự xảy ra. Phụ thuộc tài nguyên giữa bộ vẽ (một bên ghi, một bên đọc) cần điều phối: bên đọc chỉ submit sau khi `submit` của bên ghi **đã trả về** (quan hệ happens-before phía CPU, vd cờ "sẵn sàng" gắn handle). Beta: handle thuộc bộ vẽ (G3-1) nên không có phụ thuộc chéo công khai; quy tắc áp cho nội bộ và cho sau Beta. Không dựa vào thứ tự của `write_texture`/`write_buffer` so với submit của luồng khác khi chưa kiểm.
+- Trong một luồng, viewport được submit trước lớp cha (`gpu/draw.rs:58-60`) nên thứ tự đúng; nhưng mô hình này không đủ cho backdrop (ADR G6 riêng).
+- Chờ GPU: offscreen đọc về dùng `poll(wait_indefinitely)` (`offscreen.rs:357-361`) trong khi giữ khóa (`:206`). Trên device chung, lần chờ này có thể phải chờ cả việc GPU của bộ vẽ khác (giả định 16) và, dưới gate độc quyền, chặn khung cửa sổ (4.7, R-7). L7: giai đoạn 2 không chờ vô hạn dưới gate độc quyền; chờ theo chỉ số submit của chính mình nếu API cho phép; cửa sổ không giữ gate qua `get_current_texture`/`present` (Fifo, `gpu/surface.rs:71`). Giai đoạn 1 chấp nhận nhưng đo bằng biến thể mới của X-M, có watchdog.
+
+### 9.9 Tóm tắt thay đổi
+
+| Chỗ sửa | Trước | Sau |
+|---|---|---|
+| 4.2 `DeviceRequest.surface` | `Option<&Surface>` | `Option<&dyn SurfaceSource>` + surface dò (9.1) |
+| 4.2 bước 3, trường hợp 3 | có thể tạo device mới khi không thoả | lỗi nếu cùng identity với mục khỏe (9.3) |
+| 4.3, X-E | báo mất "ở thao tác kế tiếp" | từ thao tác đầu tiên sau khi `health` ghi nhận (9.2) |
+| 4.3, X-H, X-J, giả định 5 | `Weak` chết ≈ giải phóng | `Weak` chết ≠ VRAM trả; bốn khái niệm giải phóng (9.4) |
+| 4.5 | L1–L6 | thêm L7, L8 |
+| 4.6, X-L | device-level chỉ đo | đề xuất cưỡng chế (9.5) |
+| 4.7 | không nói về suspend | máy trạng thái Surface/Device (9.6), X-P |
+| 4.10 | X-0…X-N | G7 tối thiểu trước G2 (9.7); thêm X-O, X-P; X-M thêm biến thể chờ GPU (9.8) |
+| 4.8 | giả định 1–12 | thêm 13–18 |
+
+---
+
 ## Chưa kiểm chứng / giả định
 
 - Tài liệu này được soạn bằng đọc mã và tài liệu; không chạy `cargo`, GPU hay spike để viết nó. Mọi số đo trích từ tài liệu trong repo hoặc từ nhánh, chưa đối chiếu log gốc.
@@ -398,7 +525,9 @@ Quy ước có sẵn: `new(...)` + phương thức `with_*` nhận `self`, `#[mu
 - `GpuGate` RwLock và luật L1–L6 là đề xuất thiết kế, chưa có prototype; các ngưỡng mềm X-F/X-H/X-M/X-N là đề xuất (giả định 8, 11).
 - Giả định 1–12 ở mục 4.8.
 - Số dòng `file:dòng` của macon-ui, nhánh `chore/bump-engine-main` và `shared-device.md` (trên nhánh `origin/e4-5-shared-device-research`) không kiểm lại được trong cây làm việc này.
-- Ước tính ngân sách CI (~150 lượt) là cộng số lượt trong bảng, chưa tính thời gian mỗi lượt.
+- Ước tính ngân sách CI (~150 lượt) là cộng số lượt trong bảng, chưa tính thời gian mỗi lượt; X-O, X-P (mục 9) chưa được cộng.
+- Mục 9 được soạn bằng đọc mã và tài liệu, không chạy `cargo`/GPU; cơ chế `SurfaceSource`, sổ đặt chỗ ngân sách device, máy trạng thái Surface/Device và hồ sơ device là thiết kế chưa biên dịch thử. Giả định 13–18 (4.8).
 
 ## Lịch sử
 - 2026-12-12: chủ dự án chọn phương án B (A dự phòng), chấp nhận có điều kiện; các điều kiện của chủ dự án đã được áp dụng vào văn bản này. G2 chưa bắt đầu.
+- 2026-12-12 (sửa đổi, mục 9): bổ sung sau tham vấn kỹ thuật — cơ chế surface dò qua `platform`, tiêu chí báo mất device thống nhất X-E/X-J, giải xung đột X-K/X-N, tách bốn khái niệm giải phóng tài nguyên, đề xuất ngân sách cưỡng chế cấp device, máy trạng thái Surface/Device, G7 tối thiểu trước G2, quy tắc submit nhiều luồng và chờ GPU. Quyết định 6.1 không đổi; điểm mới chờ xác nhận (6.2, M-1…M-7).
