@@ -247,9 +247,9 @@ image.write_png(&output)?;
 ## 7. Tài nguyên
 
 - `ResourceBudget { max_gpu_bytes, max_cpu_bytes }` (mặc định 1 GiB mỗi loại) là ƯỚC TÍNH tài nguyên mà engine tự quản lý, không phải giới hạn tuyệt đối RAM/VRAM. Đặt bằng `Context::set_budget` (cửa sổ, headless) hoặc `OffscreenRenderer::set_budget`.
-- Vượt ngân sách: `OffscreenRenderer::render` trả `Error::Budget`; đường cửa sổ không có kênh lỗi theo khung nên bỏ phần vượt và đếm trong `Diagnostics`.
+- Vượt ngân sách: `OffscreenRenderer::render` trả `Error::Budget`. Đường cửa sổ không trả lỗi từ `draw`: engine bỏ phần vượt, đếm trong `Diagnostics` và báo qua `PlatformEvent::Frame(FrameOutcome)` (`ResourceExhausted` khi bỏ phần vượt/atlas không đủ chỗ/GPU hết bộ nhớ; `GpuError(Error)` khi lỗi validation/thiết bị hoặc bề mặt hỏng liên tục; `NeedsRetry` khi cần vẽ lại). Sự kiện chỉ phát khi khung không phải `Success { presented: true }`, xem mục 2.
 - `Diagnostics` đếm cái bị bỏ vì giới hạn (không im lặng): `glyphs_dropped`, `texts_skipped`, `glyphs_unsupported`, `viewports_skipped`, `rects_dropped`, `over_budget`. Đọc qua `ResourceStats::diagnostics`, lấy từ `Context::resource_stats()` hoặc `OffscreenRenderer::resource_stats()`.
-- Cache glyph tối đa 4096 mục và atlas 2048x2048: đầy giữa khung thì phần còn lại của khung đó không được vẽ (được đếm, khung sau xoá cache).
+- Cache glyph tối đa 4096 mục và atlas mặt nạ R8 2048x2048: đầy giữa khung thì phần còn lại của khung đó không được vẽ (được đếm, khung sau xoá cache). Glyph màu (CBDT, sbix, COLR v0) nằm ở atlas RGBA8 1024x1024 riêng (4 MiB), chỉ tạo khi gặp glyph màu đầu tiên và còn ngân sách; không đủ chỗ hoặc ngân sách thì glyph màu đó bị bỏ và đếm.
 
 ## 8. Lỗi
 
