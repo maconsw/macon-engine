@@ -354,7 +354,7 @@ Không có benches (`crates/macon-engine/benches` không tồn tại); `spikes/`
 **macon-ui** (đếm trong repo macon-ui, không kiểm lại ở đây): `main` `b237f2f`: **0**. Nhánh `chore/bump-engine-main` (`a588563`, ghim engine `dd2c26a`): **7** trong `crates/macon-ui/tests/engine_contract.rs` — `HeadlessConfig` ×3 (`:659` dạng `..HeadlessConfig::new(..)`, `:718` dạng `..HeadlessConfig::new(..)`, `:890` dạng `..virtual_config(..)`), `WindowConfig` `:705`, `ResourceBudget` `:922,1355`, `OffscreenConfig` `:1124`. Các nhánh khác của macon-ui: 0. Nếu nhánh đổi thì số đổi.
 
 ### 7.3 Constructor/`with_*` đề xuất từng struct (bám quy ước repo)
-Quy ước có sẵn: `new(...)` + phương thức `with_*` nhận `self`, `#[must_use]`, `const fn` khi được (`DecodeLimits::new`/`with_max_workspace_bytes`, `graphics/image.rs:71-87`; `FontConfig::with_fallback`/`with_mode`, `text/font.rs:85-99`; `StrokeStyle::with_miter_limit`, `graphics/path.rs:688`); `DecodeLimits` đã là tiền lệ `#[non_exhaustive]` + "dựng bằng `new` hoặc `default()` rồi đổi trường" (`graphics/image.rs:53-56`). **Đề xuất "Builder" = các `with_*` này, không thêm kiểu `XxxBuilder` riêng** (Còn mở, 6.2). Trường vẫn `pub`.
+Quy ước có sẵn: `new(...)` + phương thức `with_*` nhận `self`, `#[must_use]`, `const fn` khi được (`DecodeLimits::new`/`with_max_workspace_bytes`, `graphics/image.rs:71-87`; `FontConfig::with_fallback`/`with_mode`, `text/font.rs:85-99`; `StrokeStyle::with_miter_limit`, `graphics/path.rs:688`); `DecodeLimits` đã là tiền lệ `#[non_exhaustive]` + "dựng bằng `new` hoặc `default()` rồi đổi trường" (`graphics/image.rs:53-56`). **"Builder" = các `with_*` này, không thêm kiểu `XxxBuilder` riêng** (đã duyệt theo mặc định, 2026-12-12). Trường vẫn `pub`.
 
 | Struct | Mục tiêu | Đề xuất cụ thể |
 |---|---|---|
