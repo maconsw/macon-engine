@@ -53,7 +53,17 @@ impl Drop for Serialized {
 }
 
 /// Cấu hình vẽ offscreen.
+///
+/// `#[non_exhaustive]`: bên ngoài crate không dựng bằng struct literal (kể cả `..mặc định`); dùng
+/// `OffscreenConfig::new()`, để thêm trường sau này không làm hỏng mã dùng.
+///
+/// ```compile_fail,E0639
+/// use macon_engine::offscreen::OffscreenConfig;
+///
+/// let _ = OffscreenConfig { prefer_software: true };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct OffscreenConfig {
     /// Ép dùng adapter phần mềm (WARP/lavapipe) để kết quả ổn định giữa các máy.
     pub prefer_software: bool,

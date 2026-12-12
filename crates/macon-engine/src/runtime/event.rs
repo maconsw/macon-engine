@@ -7,7 +7,19 @@ use crate::runtime::input::{ButtonState, Key, Modifiers, PointerButton, ScrollDe
 use crate::runtime::scheduler::TimerId;
 
 /// Cấu hình cửa sổ.
+///
+/// `#[non_exhaustive]`: bên ngoài crate không dựng bằng struct literal (kể cả `..mặc định`); dùng
+/// `WindowConfig::new(title, size)`, để thêm trường sau này không làm hỏng mã dùng.
+///
+/// ```compile_fail,E0639
+/// use macon_engine::platform::WindowConfig;
+///
+/// let size = macon_engine::geometry::Size::new(1.0, 1.0);
+///
+/// let _ = WindowConfig { title: String::new(), size };
+/// ```
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct WindowConfig {
     /// Tiêu đề cửa sổ.
     pub title: String,

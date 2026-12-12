@@ -33,7 +33,19 @@ pub enum TimeMode {
 }
 
 /// Cấu hình chạy headless.
+///
+/// `#[non_exhaustive]`: bên ngoài crate không dựng bằng struct literal (kể cả `..mặc định`); dùng
+/// `HeadlessConfig::new(size)`, để thêm trường sau này không làm hỏng mã dùng.
+///
+/// ```compile_fail,E0639
+/// use macon_engine::headless::HeadlessConfig;
+///
+/// let size = macon_engine::geometry::Size::new(1.0, 1.0);
+///
+/// let _ = HeadlessConfig { scale_factor: 2.0, ..HeadlessConfig::new(size) };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct HeadlessConfig {
     /// Kích thước vùng vẽ (dp), gửi trong `Resized` đầu tiên.
     pub size: Size,
