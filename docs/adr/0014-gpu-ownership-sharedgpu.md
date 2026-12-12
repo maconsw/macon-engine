@@ -9,6 +9,7 @@
   - Mục 9 — **Sửa đổi 2026-12-12 (sau tham vấn kỹ thuật, ba vòng)**: bổ sung và sửa thiết kế B; không đổi quyết định đã duyệt ở 6.1. Điểm ghi **[chờ xác nhận]** là đề xuất mới, chủ dự án xác nhận trước khi bắt đầu G2.
   - Mục 9.10 — **Sửa đổi vòng 4 — nhận xét chủ dự án 2026-12-12**: khóa tương đương adapter khi định danh mơ hồ, chữ ký surface cuối cùng, quy tắc `live_devices` và huỷ device dưới gate, đo song song trên một device phần cứng (X-B), tách "không còn device sống" với "không còn entry". Không đổi quyết định 6.1.
   - Mục 9.11 — **Sửa đổi vòng 5 — nhận xét chủ dự án về bản `decd570`**: huỷ device thất bại đưa registry vào trạng thái `Poisoned` dính, `acquire` lỗi ngay, không tự phục hồi trong G2 (9.11.1); G2 tách thành sáu gói nghiệm thu G2.1–G2.6, mỗi gói một PR riêng — ADR vẫn là một quyết định, chỉ triển khai theo giai đoạn (9.11.2). Không đổi quyết định 6.1.
+  - Mục 9.12 — **Sửa đổi vòng 6 — chủ dự án: ưu tiên độ ổn định, sửa các lỗi đã biết**: chủ dự án duyệt đánh đổi chính của M-13, ba điểm con (a), (b), (c) vẫn chờ (9.12.1; ghi vào 6.1 #17).
 - Số dòng mã (file:dòng) tính tại commit dd2c26a của `main`; có thể trôi theo thời gian. Đường dẫn không ghi gốc nằm trong `crates/macon-engine/src/`. Hành vi của wgpu đọc từ mã wgpu 31.0.1 (`wgpu-31.0.1`, `wgpu-types-31.0.1`, và từ sửa đổi vòng 2: `wgpu-core-31.0.1`, `wgpu-hal-31.0.1`), chưa thử chạy.
 - Phạm vi cấu trúc repo: engine và UI là hai repo độc lập; không tách crate; không công khai `GpuContext` hay kiểu wgpu trong G1/G2.
 
@@ -249,7 +250,7 @@ Bộ vẽ (cửa sổ `Renderer`, `OffscreenRenderer` → `Gpu`) giữ `Arc<Shar
 - R-9 (9.8, vòng 3): ở một device, giai đoạn 1, acquire/render/present của cửa sổ vào gate độc quyền là mở rộng miền chặn so với hiện nay (cửa sổ chưa khóa); acquire/present không có cận do engine bảo đảm (giả định 21).
 - R-10 (9.10.1, vòng 4): khi khóa adapter mơ hồ, hai GPU cùng model bị gộp thành một lớp ⇒ engine dùng tối đa một device cho cả lớp (không tận dụng GPU thứ hai), và cửa sổ cần GPU kia để present nhận `Error::Surface` thay vì device thứ hai — thiết kế **chủ động từ chối** dù GPU còn lại có thể dùng được. Dùng lại sau khi kiểm surface trên đúng Instance có thể chọn GPU khác adapter vừa xin nhưng vẫn tương thích; khả năng present thực tế (hiệu năng, đường sao chép chéo adapter) chưa kiểm. Ngược lại, một GPU qua hai backend có thể thành hai device (giả định 25), được gate độc quyền bảo vệ.
 - R-11 (9.10.3, vòng 4): `Drop` của bộ vẽ và `SharedGpu` lấy gate ⇒ thả bộ vẽ có thể chặn chờ gate (như `Serialized` hiện nay, `offscreen.rs:48-53`); vi phạm L10 là deadlock, chỉ phát hiện bằng assert của build thử nghiệm và review.
-- R-12 (9.11.1, vòng 5): một lần huỷ device thất bại làm **mất khả năng tạo bộ vẽ mới cho cả tiến trình tới khi khởi động lại** (fail-safe có chủ đích, M-13): `OffscreenRenderer::new`, lần tạo bộ vẽ lười của headless và khởi tạo bộ vẽ cửa sổ sau đó đều nhận `Error::Device`. Bộ vẽ đang sống trên device khác tiếp tục chạy (đề xuất M-13 (b)), nhưng mục hỏng vẫn được đếm trong `live_devices` nên còn ≥1 device khác sống là chế độ nhiều device (gate độc quyền) ở mọi giai đoạn. Không tự phục hồi trong G2.
+- R-12 (9.11.1, vòng 5): một lần huỷ device thất bại làm **mất khả năng tạo bộ vẽ mới cho cả tiến trình tới khi khởi động lại** (fail-safe có chủ đích, M-13; chủ dự án chấp nhận đánh đổi này ở vòng 6, 6.1 #17): `OffscreenRenderer::new`, lần tạo bộ vẽ lười của headless và khởi tạo bộ vẽ cửa sổ sau đó đều nhận `Error::Device`. Bộ vẽ đang sống trên device khác tiếp tục chạy (đề xuất M-13 (b)), nhưng mục hỏng vẫn được đếm trong `live_devices` nên còn ≥1 device khác sống là chế độ nhiều device (gate độc quyền) ở mọi giai đoạn. Không tự phục hồi trong G2.
 
 ### 4.10 Tiêu chí chấp nhận G2 (chấp nhận có điều kiện)
 
@@ -372,6 +373,7 @@ Lưu ý: `Context` đã có tiền lệ thao tác **có hiệu lực ngay** (`ca
 | 14 | Handle/Ownership | Handle thuộc renderer ở Beta; nội bộ không cản device-level |
 | 15 | Ngân sách | `ResourceBudget` là nguồn kế toán thống nhất; dự trù device-level |
 | 16 | Cấu trúc repo | Engine/UI hai repo độc lập; không tách crate |
+| 17 | Huỷ device thất bại (M-13, đánh đổi chính; vòng 6, 9.12.1) | **Ưu tiên độ ổn định hơn khả dụng**: sau một lần huỷ device thất bại, registry `Poisoned` dính, không tạo device mới tới khi khởi động lại tiến trình, `acquire` lỗi ngay (9.11.1). Ba điểm con M-13 (a), (b), (c) **chưa** quyết (6.2) |
 
 ### 6.2 Còn mở (chờ chủ dự án)
 - **Môi trường kiểm thử console** — máy, lịch người ngồi máy, chấp nhận rủi ro TDR cho các ô "Console: có" ở 4.10. **G2 không bắt đầu khi chưa có.** Vòng 5: gói cần console là G2.3, G2.6 và phần cửa sổ của G2.1 (có thể cả G2.5); đề xuất cho phép G2.1, G2.2, G2.4 bắt đầu trước (9.11.2) — xem quyết định vòng 5 dưới.
@@ -393,7 +395,7 @@ Lưu ý: `Context` đã có tiền lệ thao tác **có hiệu lực ngay** (`ca
   - M-10 [G2.1] (9.10.1, vòng 4) `AdapterKey` = lớp tương đương (AdapterInfo đầy đủ + khả năng adapter); khóa trùng là điều kiện cần, dùng lại cần chứng minh tương thích; khóa trùng mà không tương thích ⇒ lỗi, không device thứ hai; bất biến phát biểu lại theo khóa.
   - M-11 [G2.3] (9.6, 9.10.2, vòng 4) máy trạng thái Surface/Device của 9.6 (trước đây không có thẻ) và chữ ký surface cuối (`SurfaceSource`, `Acquired`, `SharedGpu::create_surface`), surface không bao giờ đi qua Instance khác, mỗi cửa sổ một surface.
   - M-12 [G2.2] (9.10.3, vòng 4) `live_devices` tăng khi đăng ký xong, giảm khi `Drop` huỷ xong; luật L10 (`GateScoped`, thứ tự trường, danh sách thả hoãn).
-  - M-13 [G2.4] (9.11.1, vòng 5) **Đánh đổi fail-safe có chủ đích**: huỷ device thất bại ⇒ registry `Poisoned` dính, mọi `acquire` lỗi ngay tới khi khởi động lại tiến trình (mất khả năng tạo bộ vẽ mới, R-12), không tự phục hồi trong G2 (phục hồi thuộc phần tự phục hồi của G9). Kèm ba điểm con: (a) tên `RegistryHealth` thay cho `GpuHealth::Poisoned` gợi ý (trùng tên kiểu health theo device đã có); (b) bộ vẽ đang sống trên device **khác** tiếp tục chạy, không tạo device mới, không phục hồi (đề xuất; phương án khác: dừng mọi thao tác GPU, hoặc abort); (c) quan sát: nội bộ trước (`registry_health()` `pub(crate)` + bộ đếm của build thử nghiệm); trường `Diagnostics` công khai chỉ sau G0 PR-3 và chỉ khi được duyệt; truy vấn health công khai không đề xuất trong G2. Chủ dự án duyệt hoặc bác cả đánh đổi.
+  - M-13 [G2.4] (9.11.1, vòng 5) **Đánh đổi fail-safe có chủ đích**: huỷ device thất bại ⇒ registry `Poisoned` dính, mọi `acquire` lỗi ngay tới khi khởi động lại tiến trình (mất khả năng tạo bộ vẽ mới, R-12), không tự phục hồi trong G2 (phục hồi thuộc phần tự phục hồi của G9). **Vòng 6: đánh đổi chính này ĐÃ DUYỆT** (chủ dự án, 2026-12-12, "ưu tiên độ ổn định"; 6.1 #17, 9.12.1); ba điểm con dưới đây **vẫn chờ xác nhận**. Kèm ba điểm con: (a) tên `RegistryHealth` thay cho `GpuHealth::Poisoned` gợi ý (trùng tên kiểu health theo device đã có); (b) bộ vẽ đang sống trên device **khác** tiếp tục chạy, không tạo device mới, không phục hồi (đề xuất; phương án khác: dừng mọi thao tác GPU, hoặc abort); (c) quan sát: nội bộ trước (`registry_health()` `pub(crate)` + bộ đếm của build thử nghiệm); trường `Diagnostics` công khai chỉ sau G0 PR-3 và chỉ khi được duyệt; truy vấn health công khai không đề xuất trong G2. Chủ dự án duyệt hoặc bác từng điểm con (đánh đổi chính đã duyệt ở vòng 6).
 - **Quyết định mới cần chủ dự án (vòng 4):**
   - Khóa mơ hồ + cửa sổ cần present trên GPU khác cùng model (R-10): giữ `Error::Surface` (đề xuất, bảo thủ) hay cho phép một device dự phòng cửa sổ được đánh dấu riêng (nới bất biến 9.10.1).
   - X-B giai đoạn 2 trượt mà giai đoạn 1 đạt: giữ B ở giai đoạn 1 (đề xuất) hay quay về A (4.10).
@@ -403,7 +405,7 @@ Lưu ý: `Context` đã có tiền lệ thao tác **có hiệu lực ngay** (`ca
   - Nơi merge các gói G2.2–G2.5: nhánh tích hợp G2, `main` nhận sau kết luận G2 (đề xuất) hay từng gói vào `main` ở giai đoạn 1 (9.11.2).
   - Cho phép G2.1, G2.2, G2.4 (không cần console) bắt đầu trước khi có môi trường console — nới điều kiện "G2 không bắt đầu khi chưa có" ở trên (9.11.2).
   - X-L (iv) dùng bộ vẽ cửa sổ thật nhưng bảng 4.10 ghi "Console: không": xác nhận có cần console cho các ca đó (9.11.2, hàng G2.5).
-  - M-13: chấp nhận hay bác đánh đổi "mất khả năng tạo device tới khi khởi động lại" sau một lần huỷ thất bại; chọn quy tắc cho handle đang sống trên device khác (M-13 (b)); có thêm trường `Diagnostics` công khai hay không (M-13 (c)); hành vi công khai 6.3 (vi).
+  - M-13: đánh đổi "mất khả năng tạo device tới khi khởi động lại" sau một lần huỷ thất bại — **đã duyệt ở vòng 6** (6.1 #17, 9.12.1), gồm hành vi công khai 6.3 (vi). Còn chờ: tên `RegistryHealth` (M-13 (a)); quy tắc cho handle đang sống trên device khác (M-13 (b)); có thêm trường `Diagnostics` công khai hay không (M-13 (c)).
 
 ### 6.3 Hệ quả — thay đổi public API theo quyết định
 | Hạng mục | Chữ ký công khai | Hành vi công khai | Tài liệu |
@@ -488,6 +490,8 @@ Một vòng phản biện kỹ thuật độc lập chỉ ra tám điểm thiế
 **Sửa đổi vòng 4 (2026-12-12, nhận xét chủ dự án).** Năm điểm: định danh adapter không đủ tin cậy; quy trình surface chưa nhất quán khi tạo Instance mới; thời điểm tăng/giảm `live_devices` và huỷ device dưới gate; X-A không chứng minh song song trên một device; "registry rỗng" lẫn với "không còn device sống". Nội dung ở 9.10; đã sửa tại 1.6, 4.1, 4.2, 4.3, 4.5 (L3, L4, L6, thêm L10), 4.7, 4.8 (9 sửa, thêm 23–25), 4.9 (R-10, R-11), 4.10 (X-0, X-A, X-B, X-H, X-I, X-K, X-N, thêm X-Q, kết luận G2), 6.2 (M-10…M-12), 9.1, 9.3, 9.6, 9.8; chỗ sửa ghi "vòng 4". Sau đó một vòng QC độc lập; các sửa theo QC (khe `Weak` chết/`Drop` chưa lấy gate, 6.3, sổ ngân sách, build thử nghiệm, kết luận G2, nền số dòng) ở 9.10.6; năm điểm P1 của vòng phản biện thứ tư (deadline chung, sở hữu `Acquired`, finalizer khi unwind, giới hạn kết luận X-B, tiêu chí X-Q/X-N/X-I) và việc G2 tách `Serialized`/`GpuCore` ở 9.10.7. Trích dẫn wgpu đọc từ mã nguồn 31.0.1, **không chạy**. Chính sách khi huỷ thất bại mà finalizer của vòng 4 áp dụng đã được thay ở vòng 5 (9.11.1).
 
 **Sửa đổi vòng 5 (2026-12-12, nhận xét chủ dự án về bản `decd570`).** Huỷ device thất bại không còn được coi như đã huỷ: registry sang trạng thái `Poisoned` dính, `acquire` lỗi ngay, không tự phục hồi trong G2 (9.11.1, M-13). Đã sửa tại 4.1, 4.2 (thêm bước 0), 4.5 L10, 4.8 (thêm 26), 4.9 (thêm R-12), 4.10 (X-Q), 6.2 (M-13), 6.3 (vi), 9.10.3 (LD-2, I-2), 9.10.6, 9.10.7 P1-3. G2 tách thành sáu gói nghiệm thu G2.1–G2.6, mỗi hàng X-* và mỗi điểm M-* thuộc đúng một gói; ADR vẫn là một quyết định (9.11.2); đã sửa thêm phạm vi đầu văn bản, 4.10 (mở đầu, kết luận G2), 6.2. Bảng chỗ sửa vòng 5 ở 9.11.3. Không chạy, không biên dịch.
+
+**Sửa đổi vòng 6 (2026-12-12, chủ dự án: ưu tiên độ ổn định, sửa các lỗi đã biết).** Chủ dự án duyệt đánh đổi chính của M-13; ba điểm con vẫn chờ (9.12.1). Đã sửa tại phạm vi đầu văn bản, 6.1 (#17), 6.2 (M-13), tiêu đề 9.11.1. Bảng chỗ sửa vòng 6 ở 9.12.6. Chỉ đọc văn bản; không chạy, không biên dịch.
 
 ### 9.1 Surface khi chọn device cho cửa sổ (sửa 4.2, 4.7) — [chờ xác nhận M-1]
 
@@ -670,6 +674,7 @@ Hệ quả công khai của (1)/(2): một bộ vẽ có thể nhận `Error::Bu
 | 4.2 bước 3, LD-2, 9.10.2, 9.10.4, 9.10.6, R-10, X-B, X-I, X-N, X-Q, kết luận G2 (vòng 4, sau phản biện vòng 4) | chờ có hạn chưa có giá trị, không phủ toàn lời gọi; `Acquired` thả `Arc` trước surface; guard đặt cờ có thể bỏ bước giảm khi unwind; X-B được đọc như chứng minh song song; X-Q đòi số mục không đổi sau mọi lỗi | một deadline đề xuất 10 s cho toàn lời gọi, nêu phần không cắt được; surface trước `Arc`, bọc `GateScoped`; `TeardownFinalizer` (chính sách khi huỷ thất bại đã thay ở vòng 5, 9.11.1); X-B: chồng phạm vi gate + tiến độ, gỡ khóa là quyết định kỹ thuật; X-Q tách trước/sau đăng ký và prune; việc G2 tách `Serialized`/`GpuCore`; thông điệp `Error::Surface` bắt buộc (9.10.7) |
 | 4.1, 4.2, LD-2, I-2, 9.10.6, 9.10.7 P1-3, X-Q, R-12, M-13 (vòng 5) | huỷ device thất bại được coi như huỷ xong, cho tạo device mới | registry `Poisoned` dính, `acquire` lỗi ngay, không tự phục hồi; chi tiết từng chỗ ở 9.11.3 |
 | 4.10, 6.2 (vòng 5) | G2 nghiệm thu một khối | sáu gói G2.1–G2.6 merge độc lập, ánh xạ X-*/M-* (9.11.2) |
+| 6.1, 6.2, 9.11.1 (vòng 6) | M-13 chờ xác nhận toàn bộ | đánh đổi chính đã duyệt (6.1 #17); (a), (b), (c) vẫn chờ; chi tiết từng chỗ ở 9.12.6 |
 
 ### 9.10 Sửa đổi vòng 4 — nhận xét chủ dự án 2026-12-12
 
@@ -840,7 +845,7 @@ Vòng phản biện thứ tư (đọc tĩnh tại `68cb773`, không chạy) khô
 
 Chủ dự án xem bản `decd570` và yêu cầu hai thay đổi: chính sách khi huỷ device thất bại phải fail-safe (9.11.1), và G2 phải tách thành các gói nghiệm thu merge độc lập (9.11.2). Các yêu cầu được coi là đã chấp nhận; tiền đề của từng yêu cầu được đối chiếu lại với văn bản trước khi sửa. Không đổi quyết định 6.1. Điểm mới cần xác nhận: M-13 và các quyết định vòng 5 (6.2).
 
-#### 9.11.1 Huỷ device thất bại: registry `Poisoned`, fail-safe [chờ xác nhận M-13]
+#### 9.11.1 Huỷ device thất bại: registry `Poisoned`, fail-safe [M-13: đánh đổi chính đã duyệt ở vòng 6, 9.12.1; (a), (b), (c) chờ xác nhận]
 
 **Tiền đề (đã đối chiếu với `decd570`).** 9.10.7 P1-3 của bản đó coi lần huỷ thất bại (panic khi huỷ `GpuParts`, finalizer phát hiện) như đã huỷ xong: giảm `live_devices`, cho dọn mục, và assert "lần tạo kế tiếp không phải chờ". Tức là một device mới, kể cả cùng `AdapterKey`, có thể được tạo trong khi wgpu/driver có thể chưa trả device cũ — điều engine không quan sát được (giả định 26). Đó đúng là cấu hình nhiều device trên một adapter mà `SharedGpu` được lập ra để loại (1.5, I-1). Chính sách đó bị thay bằng chính sách dưới đây.
 
@@ -965,6 +970,21 @@ Chủ dự án xem bản `decd570` và yêu cầu hai thay đổi: chính sách 
 | Phạm vi đầu văn bản, 4.10 (mở đầu, kết luận G2) | kết luận và đường đi khi trượt chỉ theo hàng X-* | thêm gói của từng hàng; một gói đạt không có nghĩa G2 đạt |
 | 6.2 | điểm M không gắn gói; ngân sách CI một tổng | mỗi điểm M ghi gói; ngân sách CI chia theo gói; thêm quyết định vòng 5 (nơi merge, bắt đầu gói không cần console, console cho X-L (iv)) |
 
+### 9.12 Sửa đổi vòng 6 — chủ dự án: ưu tiên độ ổn định, sửa các lỗi đã biết
+
+Chủ dự án (2026-12-12): độ ổn định được ưu tiên hơn khả dụng; sửa các lỗi đã biết. Gói G2.x nhắc dưới đây là gói nghiệm thu của 9.11.2. Mọi kết luận của vòng này đến từ **đọc văn bản** ADR (và các trích dẫn mã đã có); không biên dịch, không chạy.
+
+#### 9.12.1 M-13: đánh đổi chính đã duyệt
+
+- **Đã duyệt** (chủ dự án, 2026-12-12, "ưu tiên độ ổn định"): sau một lần huỷ device thất bại, không tạo device mới tới khi khởi động lại tiến trình; `acquire` lỗi ngay (registry `Poisoned` dính, 9.11.1; hành vi công khai 6.3 (vi); rủi ro R-12). Ghi ở 6.1 #17.
+- **Chưa duyệt, vẫn là đề xuất** (6.2): M-13 (a) tên `RegistryHealth`; M-13 (b) bộ vẽ đang sống trên device khác tiếp tục chạy (phương án khác (b2), (b3) ở 9.11.1); M-13 (c) trường `Diagnostics` công khai. Trạng thái các điểm M-1…M-12 không đổi.
+
+#### 9.12.6 Bảng chỗ sửa vòng 6
+
+| Chỗ sửa | Trước | Sau |
+|---|---|---|
+| Phạm vi đầu văn bản, mở đầu mục 9, 4.9 R-12, 6.1 #17, 6.2 (M-13, quyết định vòng 5), tiêu đề 9.11.1, 9.9, Lịch sử | M-13 chờ xác nhận toàn bộ | đánh đổi chính đã duyệt 2026-12-12; (a), (b), (c) vẫn chờ (9.12.1) |
+
 ---
 
 ## Chưa kiểm chứng / giả định
@@ -990,3 +1010,4 @@ Chủ dự án xem bản `decd570` và yêu cầu hai thay đổi: chính sách 
 - 2026-12-12 (sửa đổi vòng 3, mục 9): bảo trì `pending_release` tự hẹn lại và tiếp quản khoản chờ (thả bộ vẽ, treo hết hạn, mất device); bỏ cận "một vsync", thêm hàng vé FIFO và luật L9 không lấy gate lồng nhau, sửa cột huỷ device khớp L3; chốt `set_budget` là lệnh hoãn; G7 kiểm feature bắt buộc của định dạng và dùng khả năng adapter đã hiệu chỉnh ở nhánh downlevel; H4 cố định "bỏ + đếm"; X-L (iv) đạt theo tiến độ, thời gian chỉ ghi số. Thêm M-8, M-9. Quyết định 6.1 không đổi.
 - 2026-12-12 (sửa đổi vòng 4, mục 9.10, theo nhận xét chủ dự án): `AdapterKey` là lớp tương đương, định danh xác định/mơ hồ, dùng lại cần chứng minh tương thích, bất biến I-1 theo khóa; chữ ký surface cuối, surface của Instance bị bỏ không dùng lại, nhiều cửa sổ, Android/iOS; `live_devices` tăng khi đăng ký xong, giảm khi huỷ xong, luật L10 và bất biến I-2; X-B đo chồng lấn thật trên một device phần cứng ở cả hai giai đoạn, gỡ khóa dựa trên X-B; tách "không còn device sống" với "không còn entry"; thêm X-Q, R-10, R-11, giả định 23–25, M-10…M-12. Sau QC độc lập (9.10.6): mục đang huỷ chiếm chỗ tới khi `Drop` xong; 6.3 đủ hệ quả công khai; bất biến sổ B-1/B-2; build thử nghiệm là feature Cargo; kết luận G2 cho mọi hàng; sửa nền số dòng H4/5.3, gate tự cài, thẻ M-9/M-11. Sau phản biện vòng 4 (9.10.7): deadline chung cho `acquire`, `Acquired` surface trước `Arc`, `TeardownFinalizer` (chính sách khi huỷ thất bại của vòng này đã thay ở vòng 5), X-B giới hạn ở chồng phạm vi gate + tiến độ, X-Q/X-N/X-I sửa tiêu chí, việc G2 tách `Serialized`/`GpuCore`, thông điệp `Error::Surface` bắt buộc. Quyết định 6.1 và G0 không đổi.
 - 2026-12-12 (sửa đổi vòng 5, mục 9.11, theo nhận xét chủ dự án về bản `decd570`): huỷ device thất bại không còn được coi như đã huỷ — registry sang `Poisoned` dính, mục `Failed` vẫn được đếm trong `live_devices`, `acquire` lỗi ngay bằng `Error::Device` có lý do/`DeviceId`/backend/adapter, không tạo device mới, không tự phục hồi trong G2 (thuộc phần tự phục hồi của G9); finalizer chọn nhánh theo cờ `completed`; thêm bước 0 của thuật toán tra/tạo, giả định 26, R-12, 6.3 (vi), M-13; X-Q thêm điểm chèn (P). G2 tách thành sáu gói nghiệm thu G2.1–G2.6 (registry/so khớp adapter; gate/vòng đời; surface; health; kế toán tài nguyên; nghiệm thu đồng thời), mỗi gói một PR với phụ thuộc, tiêu chí X-* và phần ngoài phạm vi riêng; mọi hàng X-* và điểm M-* gắn đúng một gói; thứ tự khuyến nghị và gói cần console; ADR vẫn là một quyết định. Quyết định 6.1 và G0 không đổi.
+- 2026-12-12 (sửa đổi vòng 6, mục 9.12, chủ dự án: ưu tiên độ ổn định, sửa các lỗi đã biết): chủ dự án duyệt đánh đổi chính của M-13 (không tạo device mới sau một lần huỷ thất bại tới khi khởi động lại tiến trình; 6.1 #17); M-13 (a), (b), (c) vẫn chờ.
