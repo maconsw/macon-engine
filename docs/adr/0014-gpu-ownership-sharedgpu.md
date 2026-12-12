@@ -39,7 +39,7 @@
 ### 1.4 Mất device
 - Cửa sổ: `attach_health` gắn `set_device_lost_callback` + `on_uncaptured_error` vào `GpuHealth` (`gpu/surface.rs:339-349`, `resource.rs:98-136`); chỉ báo, không tạo lại (`gpu/surface.rs:160-166`).
 - Offscreen: **không** gắn callback; lỗi qua error scope / `poll` (`offscreen.rs:183-193`).
-- Hai callback là **một ô mỗi device** (wgpu-31.0.1 `src/api/device.rs:871`, `on_uncaptured_error`).
+- Hai callback là **một ô mỗi device** (wgpu-31.0.1 `src/api/device.rs:691` `on_uncaptured_error` và `:871` `set_device_lost_callback`).
 - Mất device **không** sinh lỗi error scope khi tạo tài nguyên trên device đã destroy; phát hiện chỉ qua callback, có thể trễ một khung (`runtime/frame.rs:27-29`).
 - `Device::destroy()` **panic nếu còn `BufferView` sống** (wgpu-31.0.1 `src/api/device.rs:860-866`) — ảnh hưởng thiết kế test X-E/X-J (không destroy khi buffer đọc về đang map).
 
@@ -84,7 +84,7 @@
 Quyết định của chủ dự án: **B — SharedGpu nội bộ do engine sở hữu: CHỌN.** **A — own-device + khóa mở rộng: DỰ PHÒNG** nếu G2 không đạt.
 
 - **A. Giữ own-device mỗi bộ vẽ + khóa mở rộng.** Gom mọi chỗ tạo Instance/Adapter/Device vào một hàm giữ khóa, khóa cả `Renderer::new`/render/drop của cửa sổ, test lib dùng helper chung. Ưu: thay đổi nhỏ, không đổi chữ ký, có dữ liệu "khóa đủ" cho offscreen (`docs/research/gpu-concurrency.md`; `ci.yml:100-101`). Nhược: không chữa gốc; giữ tuần tự hoá mọi render; cửa sổ + offscreen chung khóa ⇒ một `poll(wait_indefinitely)` offscreen dài (`offscreen.rs:334`) làm **giật khung cửa sổ**; vẫn tốn ~0.2–0.4 s mỗi bộ vẽ. Chi phí: S–M.
-- **B. SharedGpu nội bộ do engine sở hữu (chọn).** Sổ đăng ký tiến trình giữ `Weak<SharedGpu>`; bộ vẽ giữ `Arc<SharedGpu>` và phần riêng. Ưu: đúng cấu hình đã đo 0/39 (shared-device); bỏ chi phí tạo device lặp; nền cho texture dùng chéo về sau; **không đổi chữ ký công khai**. Nhược: chỉ chia sẻ **Device** (shared-instance tệ hơn: crash 4/21); trộn phần cứng + phần mềm vẫn là 2 device đồng thời, chưa có số đo; đường cửa sổ cần adapter hỗ trợ surface; Instance không display handle (GLES/Wayland ngoài phạm vi phần cứng hiện có); mất device ảnh hưởng mọi bộ vẽ cùng device. Nhược điểm "khóa chung làm giật khung cửa sổ" của A **cũng áp dụng cho B** khi tiến trình có ≥2 device (mục 4.2, trường hợp 2; rủi ro R-2 ở 4.9). Chi phí: M–L.
+- **B. SharedGpu nội bộ do engine sở hữu (chọn).** Sổ đăng ký tiến trình giữ `Weak<SharedGpu>`; bộ vẽ giữ `Arc<SharedGpu>` và phần riêng. Ưu: đúng cấu hình đã đo 0/39 (shared-device; đó là spike wgpu thuần, chưa phải cài đặt trong engine); bỏ chi phí tạo device lặp; nền cho texture dùng chéo về sau; **không đổi chữ ký công khai**. Nhược: chỉ chia sẻ **Device** (shared-instance tệ hơn: crash 4/21); trộn phần cứng + phần mềm vẫn là 2 device đồng thời, chưa có số đo; đường cửa sổ cần adapter hỗ trợ surface; Instance không display handle (GLES/Wayland ngoài phạm vi phần cứng hiện có); mất device ảnh hưởng mọi bộ vẽ cùng device. Nhược điểm "khóa chung làm giật khung cửa sổ" của A **cũng áp dụng cho B** khi tiến trình có ≥2 device (mục 4.2, trường hợp 2; rủi ro R-2 ở 4.9). Chi phí: M–L.
 - **C. `GpuContext` công khai** (ứng dụng tự tạo handle mờ): **HOÃN** tới quyết định Texture API; không công khai trong G1/G2. Thêm bề mặt API phải giữ ổn định; chốt sớm khi G2 chưa có số.
 - **D. Interop wgpu ngoài** (ứng dụng đưa `wgpu::Device` vào): **NGOÀI PHẠM VI** — vi phạm ràng buộc 2, buộc semver engine vào semver wgpu; nếu cần thì làm sau Beta như tính năng tùy chọn có ADR riêng.
 
@@ -282,7 +282,7 @@ Lưu ý: `Context` đã có tiền lệ thao tác **có hiệu lực ngay** (`ca
 
 ### 5.4 Ghi chú cho G3-6
 - Sau G0, `ResourceStats` đã `#[non_exhaustive]` ⇒ thêm trường về sau **không** breaking. "Mở rộng ngay ở Alpha" vì vậy chỉ cần các trường **có nguồn dữ liệu thật** ở Alpha; trường cho texture (vd `live_handles`, `texture_bytes`) nên vào cùng gói việc Texture API để tránh trường luôn bằng 0. **Còn mở:** danh sách trường cụ thể (mục 6.2).
-- `Diagnostics` (`resource.rs:47-64`) nằm **trong** `ResourceStats` và cũng sẽ được thêm bộ đếm (vd tài nguyên bị từ chối vì ngân sách) ⇒ đề xuất đưa vào G0 (mục 7); **Còn mở:** cần chủ dự án duyệt.
+- `Diagnostics` (`resource.rs:47-64`) nằm **trong** `ResourceStats` và cũng sẽ được thêm bộ đếm (vd tài nguyên bị từ chối vì ngân sách) ⇒ đưa vào G0 (mục 7); đã duyệt theo mặc định (2026-12-12).
 
 ---
 
@@ -312,7 +312,7 @@ Lưu ý: `Context` đã có tiền lệ thao tác **có hiệu lực ngay** (`ca
 ### 6.2 Còn mở (chờ chủ dự án)
 - **Môi trường kiểm thử console** — máy, lịch người ngồi máy, chấp nhận rủi ro TDR cho các ô "Console: có" ở 4.10. **G2 không bắt đầu khi chưa có.**
 - **Ngân sách CI** — số lượt `workflow_dispatch` lavapipe (ước tính theo 4.10: X-A 30, X-G 30, X-I 30, X-J 30, X-N 30 ⇒ ~150 lượt, chưa tính chạy lại và thời gian mỗi lượt).
-- **Duyệt gói việc G0 API-hygiene** (mục 7) — thay đổi public API; gồm: (a) "Builder" = phương thức `with_*` theo quy ước repo hay kiểu `XxxBuilder` riêng; (b) có đưa `Diagnostics` vào G0 không.
+- **Gói việc G0 API-hygiene** (mục 7): đã duyệt theo mặc định (2026-12-12): "Builder" = phương thức `with_*` theo quy ước repo; `Diagnostics` nằm trong G0. G0 PR-1 đã merge (PR #80, `8fe08b1`); PR-2 và PR-3 đang thực hiện.
 - **Danh sách trường `ResourceStats` mở rộng ở Alpha** (5.4).
 - **Chọn đồng bộ hay deferred** cho `Context` resource service và cách xử lý 5 chỗ vướng (5.3) — thuộc ADR 0013.
 - **Số hiệu/chỗ đặt ADR 0013** (dự kiến, chưa duyệt) và việc khôi phục các ADR được tham chiếu nhưng chưa có văn bản (mục 8).
@@ -328,7 +328,7 @@ Lưu ý: `Context` đã có tiền lệ thao tác **có hiệu lực ngay** (`ca
 
 ## 7. Gói việc G0 API-hygiene — `#[non_exhaustive]` + constructor/`with_*`
 
-> **Thay đổi public API — cần chủ dự án duyệt TRƯỚC khi làm** (Còn mở, 6.2). Gói việc nhỏ, độc lập với G2, có thể làm trước G2.
+> **Thay đổi public API.** Đã được chủ dự án duyệt theo mặc định (2026-12-12). PR-1 (cộng thêm) đã merge (#80, `8fe08b1`); PR-2 (chuyển nơi gọi) và PR-3 (`#[non_exhaustive]`, breaking) còn lại. Gói việc nhỏ, độc lập với G2, có thể làm trước G2.
 
 ### 7.1 Vì sao phải có constructor trước
 `#[non_exhaustive]` trên struct làm mã **ngoài crate** (examples, `tests/`, doctest, benches, macon-ui) **không** dựng được bằng literal, **kể cả** `S { a, ..Default::default() }` hay `S { a, ..S::new(x) }` (functional update cũng bị chặn). Đọc trường và gán trường (`cfg.x = …`) vẫn được. Mã **trong** crate (kể cả `#[cfg(test)]` trong `src/`) không bị ảnh hưởng.
@@ -347,7 +347,7 @@ Lưu ý: `Context` đã có tiền lệ thao tác **có hiệu lực ngay** (`ca
 
 Không có benches (`crates/macon-engine/benches` không tồn tại); `spikes/` không thuộc workspace (`Cargo.toml:3`) và không dùng các kiểu này.
 
-**Bổ sung tính tại `main` hiện tại (218c7fc), sau commit `dd2c26a`:** `lib.rs` có thêm hai doctest cấp crate dựng literal — `lib.rs:61` (`WindowConfig`) và `lib.rs:104` (`HeadlessConfig`, dạng `..HeadlessConfig::new(..)`) — nên G0 PR-2 phải chuyển cả hai (tổng 37 chỗ ngoài crate khi tính doctest). Ví dụ dạng literal còn có trong văn bản `README.md:67,107` và `docs/SDK.md:59,205,225` (khối mã Markdown, không biên dịch nhưng phải cập nhật để khỏi lỗi thời); `docs/research/p1-core.md:24` nhắc dạng literal trong văn xuôi.
+**Bổ sung tính tại `main` ở commit `218c7fc` (sau `dd2c26a`):** `lib.rs` có thêm hai doctest cấp crate dựng literal — `lib.rs:61` (`WindowConfig`) và `lib.rs:104` (`HeadlessConfig`, dạng `..HeadlessConfig::new(..)`) — nên G0 PR-2 phải chuyển cả hai (tổng 37 chỗ ngoài crate khi tính doctest). Ví dụ dạng literal còn có trong văn bản `README.md:67,107` và `docs/SDK.md:59,205,225` (khối mã Markdown, không biên dịch nhưng phải cập nhật để khỏi lỗi thời); `docs/research/p1-core.md:24` nhắc dạng literal trong văn xuôi.
 
 **Trong crate (không vỡ, tuỳ chọn chuyển cho nhất quán): 16 chỗ** — `headless.rs:269` (O), `headless.rs:359,424,464,535,608,621,634,708,743` (H ×9, test), `headless.rs:691`, `platform/mod.rs:1270`, `resource.rs:212` (RB ×3), `gpu/context.rs:105` (RS), `gpu/context.rs:96,113` (Diag ×2).
 
@@ -366,7 +366,7 @@ Quy ước có sẵn: `new(...)` + phương thức `with_*` nhận `self`, `#[mu
 | `Diagnostics` (`resource.rs:47-64`) — **đề xuất thêm** | chỉ `#[non_exhaustive]` (chỉ đọc) | như `ResourceStats` |
 
 ### 7.4 Thứ tự migration (mỗi bước một PR, không gộp)
-1. **Engine PR-1 (cộng thêm, không breaking):** thêm constructor/`with_*` + doctest ví dụ cho từng struct. Merge được ngay sau duyệt.
+1. **Engine PR-1 (cộng thêm, không breaking):** thêm constructor/`with_*` + doctest ví dụ cho từng struct. Đã merge: PR #80 (`8fe08b1`).
 2. **Engine PR-2:** chuyển các chỗ ngoài crate (examples, tests, doctest cấp crate, ví dụ trong README/SDK) sang constructor/`with_*` (tuỳ chọn cả 16 chỗ trong crate). Vẫn chưa có attribute ⇒ không breaking.
 3. **macon-ui PR:** bump `rev` lên commit có PR-1/PR-2, chuyển 7 chỗ trên nhánh `chore/bump-engine-main` (hoặc nhánh kế thừa) sang constructor. Chờ PR này merge vào `main` macon-ui.
 4. **Engine PR-3 (breaking):** thêm `#[non_exhaustive]` + `compile_fail` doctest cho từng struct + ghi chú phát hành. Chỉ merge sau bước 3, nếu không job đêm `engine-compat` của macon-ui (build với engine `main` không ghim) sẽ đỏ.
