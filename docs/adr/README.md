@@ -1,0 +1,41 @@
+# Quyết định kiến trúc (ADR)
+
+Thư mục này chứa các ADR (Architecture Decision Record) chính thức của `macon-engine`: mỗi tệp ghi một quyết định kiến trúc, lý do và hệ quả, để người đến sau hiểu vì sao mã như hiện nay mà không phải đoán.
+
+## Định dạng một ADR
+
+Tên tệp: `NNNN-ten-ngan.md` (số 4 chữ số, tiếng Anh không dấu cho phần tên). Nội dung tiếng Việt có dấu, gồm:
+
+- **Trạng thái** — Đề xuất, Chấp nhận, Chấp nhận có điều kiện, Bị thay thế (kèm số ADR thay thế) hoặc Bị bỏ. Kèm ngày.
+- **Bối cảnh** — hiện trạng đã kiểm bằng mã, vấn đề và ràng buộc. Số dòng mã (`file:dòng`) ghi kèm commit mốc vì có thể trôi theo thời gian.
+- **Quyết định** — phương án chọn, phương án bị loại và lý do; tiêu chí kiểm chứng khi cần.
+- **Hệ quả** — thay đổi API công khai, rủi ro, việc phải làm theo.
+- **Còn mở** — những câu chưa quyết, ghi rõ ai quyết. Điều chưa kiểm chứng phải được đánh dấu là chưa kiểm chứng, không viết như sự thật.
+
+ADR đã chấp nhận không sửa lại ý nghĩa; thay đổi quyết định bằng một ADR mới ghi rõ nó thay thế ADR nào.
+
+## Quy ước số hiệu
+
+- Số tăng dần, không tái dùng, không đánh lại.
+- Số mới tiếp sau 0013. G1 (sở hữu GPU) là 0014; ADR hợp đồng tài nguyên G3 dự kiến 0015.
+- Các số 0007, 0008, 0009, 0011, 0013 đã được mã và tài liệu trong repo nhắc tới (bảng dưới). Coi các số này là đã dùng, kể cả khi văn bản chưa có ở đây.
+
+## Chỉ mục
+
+| Số | Tên | Trạng thái | Tệp |
+|---|---|---|---|
+| 0014 | Sở hữu GPU và SharedGpu | Chấp nhận có điều kiện (2026-12-12) | [0014-gpu-ownership-sharedgpu.md](0014-gpu-ownership-sharedgpu.md) |
+
+## Được tham chiếu nhưng chưa có văn bản trong repo này
+
+Các ADR sau được mã hoặc tài liệu nhắc tới, nhưng văn bản của chúng không nằm trong repo này. Đừng suy diễn nội dung từ chỗ tham chiếu. Danh sách nơi tham chiếu lấy bằng `git grep` trên cây hiện tại.
+
+| Số | Nơi tham chiếu |
+|---|---|
+| 0007 | `deny.toml:2` (giấy phép `MIT OR Apache-2.0`) |
+| 0008 | `crates/macon-engine/tests/offscreen.rs:522`; `docs/research/benchmark.md:1`; `docs/research/core-acceptance-status.md:1` |
+| 0009 | `deny.toml:26` (engine không phụ thuộc UI); `tools/check_boundaries.py:2,51`; `docs/research/core-acceptance-status.md:14` |
+| 0011 | `docs/research/e3-runtime.md:3` (ghi là nằm ở repo macon-ui, trạng thái Proposed/Draft v1); `docs/research/e4-texture-api-spike.md:25` |
+| 0013 | `crates/macon-engine/src/graphics/image.rs:341` (Texture API, đang Proposed); `docs/RELEASE_ALPHA_BETA.md:14`; `docs/RELEASE_NOTES.md:72`; `docs/research/e4-texture-api-spike.md:1` |
+
+ADR Texture API dự kiến mang số 0013 và chưa được duyệt. Tài liệu `docs/architecture/DEPENDENCY_RULES.md` (được `deny.toml` và `tools/check_boundaries.py` nhắc) cũng không có trong repo này.
