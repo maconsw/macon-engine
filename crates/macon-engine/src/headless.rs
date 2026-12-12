@@ -663,10 +663,12 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
             return Ok(());
         }
         loop {
+            // Sự kiện có mốc sau `end` không bao giờ được phát, kể cả khi khởi tạo, callback hay
+            // lần chờ làm đồng hồ thật vượt hạn: chỉ mốc `<= end` (đúng bằng hạn vẫn phát).
             while self
                 .script
                 .front()
-                .is_some_and(|(at, _)| *at <= self.pacer.now())
+                .is_some_and(|(at, _)| *at <= self.pacer.now() && end.is_none_or(|end| *at <= end))
             {
                 let Some((_, event)) = self.script.pop_front() else {
                     break;
@@ -1256,6 +1258,84 @@ mod tests {
         let log = log.lock().unwrap();
         // Mốc đúng bằng `duration` vẫn được phát; mốc sau đó thì không.
         assert_eq!(log[1..], ["FocusChanged(true)"], "{log:?}");
+    }
+
+    /// Pacer có đồng hồ dùng chung với app: app có thể "làm chậm" bằng cách đẩy đồng hồ đi, như
+    /// khởi tạo hay callback kéo dài ở chế độ thời gian thực. `wait` nhảy tới hẹn như thời gian ảo;
+    /// chờ mãi (không hẹn) là lỗi test thay vì treo.
+    struct SharedClockPacer {
+        base: Instant,
+        elapsed: std::rc::Rc<std::cell::Cell<Duration>>,
+    }
+
+    impl Pacer for SharedClockPacer {
+        fn now(&self) -> Instant {
+            self.base + self.elapsed.get()
+        }
+
+        fn wait(&self, until: Option<Instant>, _wake: &Wake) {
+            let until = until.expect("vòng lặp sẽ chờ mãi");
+            let jump = until.saturating_duration_since(self.now());
+            self.elapsed.set(self.elapsed.get() + jump);
+        }
+    }
+
+    /// Làm đồng hồ vượt `by` ở `Resized` đầu tiên, rồi ghi sự kiện.
+    struct SlowStart {
+        elapsed: std::rc::Rc<std::cell::Cell<Duration>>,
+        by: Duration,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl App for SlowStart {
+        fn event(&mut self, event: PlatformEvent, _ctx: &mut Context) {
+            if matches!(event, PlatformEvent::Resized { .. }) {
+                self.elapsed.set(self.elapsed.get() + self.by);
+            }
+            self.log.lock().unwrap().push(format!("{event:?}"));
+        }
+    }
+
+    #[test]
+    fn script_event_after_duration_is_not_delivered_even_when_the_clock_overruns() {
+        let elapsed = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let app = SlowStart {
+            elapsed: elapsed.clone(),
+            by: ms(500), // vượt xa `duration` ngay trong `Resized` đầu tiên
+            log: log.clone(),
+        };
+        let pacer = SharedClockPacer {
+            base: Instant::now(),
+            elapsed,
+        };
+        let script = InputScript::new()
+            .with(ms(50), PlatformEvent::FocusChanged(true))
+            .unwrap()
+            .with(ms(100), PlatformEvent::FocusChanged(false))
+            .unwrap()
+            .with(ms(101), PlatformEvent::TextInput("late".into()))
+            .unwrap()
+            .with(ms(300), PlatformEvent::TextInput("later".into()))
+            .unwrap();
+        let r = drive(
+            virtual_config(ms(100)),
+            script,
+            app,
+            |_| panic!("app này không được vẽ"),
+            &pacer,
+        );
+        if font_skip(&r) {
+            return;
+        }
+        r.unwrap();
+        let log = log.lock().unwrap();
+        // Mốc `<= duration` vẫn phát (đồng hồ đã quá hạn nhưng mốc chưa); mốc sau `duration` thì không.
+        assert_eq!(
+            log[1..],
+            ["FocusChanged(true)", "FocusChanged(false)"],
+            "{log:?}"
+        );
     }
 
     #[test]
