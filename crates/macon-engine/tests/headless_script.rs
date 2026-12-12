@@ -61,7 +61,7 @@ fn key(key: Key, state: ButtonState) -> PlatformEvent {
 #[test]
 fn typed_text_reaches_the_app_as_key_text_key_per_character() {
     let log = Arc::new(Mutex::new(Vec::new()));
-    let script = InputScript::new().type_text(ms(10), "hi!x", ms(2));
+    let script = InputScript::new().type_text(ms(10), "hi!x", ms(2)).unwrap();
     let runner = HeadlessRunner::new(config(Duration::from_secs(1))).with_script(script);
     if finish(runner.run(Log(log.clone()), |_| panic!("app này không được vẽ"))).is_none() {
         return;

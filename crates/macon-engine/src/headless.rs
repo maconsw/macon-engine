@@ -72,6 +72,13 @@ pub struct HeadlessConfig {
 /// `max_events` mặc định: đủ cho vài giờ ảo ở 60 Hz, vẫn dừng nhanh khi app lặp vô hạn.
 pub const DEFAULT_MAX_EVENTS: u64 = 1_000_000;
 
+/// Trần tổng số sự kiện của một [`InputScript`], bằng [`DEFAULT_MAX_EVENTS`]: kịch bản dài hơn
+/// mức này sẽ vượt `max_events` mặc định khi chạy nên ít có ích. [`InputScript::push`],
+/// [`InputScript::with`] và [`InputScript::type_text`] trả [`Error::Budget`] khi thêm sự kiện làm
+/// kịch bản vượt trần; `type_text` tính trước số sự kiện cần nên chuỗi quá lớn bị từ chối mà
+/// chưa cấp phát gì cho sự kiện.
+pub const MAX_SCRIPT_EVENTS: usize = 1_000_000;
+
 impl HeadlessConfig {
     /// Cấu hình mặc định: tỉ lệ 1, đồng hồ thật, không giới hạn thời lượng.
     ///
@@ -240,7 +247,9 @@ impl Pacer for VirtualPacer {
 ///
 /// Mốc tính từ lúc bắt đầu chạy, theo đồng hồ đã chọn trong [`HeadlessConfig::time`]. Sự kiện
 /// trùng mốc giữ nguyên thứ tự đã thêm. Chỉ nhận sự kiện input/cửa sổ; sự kiện do engine sở hữu
-/// bị từ chối bằng [`Error::InvalidEvent`].
+/// bị từ chối bằng [`Error::InvalidEvent`]. Kịch bản có trần [`MAX_SCRIPT_EVENTS`] sự kiện; thêm
+/// quá trần thì trả [`Error::Budget`] (với `push` kịch bản giữ nguyên; `with` và `type_text` nhận
+/// kịch bản theo giá trị nên lỗi làm kịch bản đó bị bỏ).
 ///
 /// ```
 /// use std::time::Duration;
@@ -250,7 +259,8 @@ impl Pacer for VirtualPacer {
 /// let script = InputScript::new()
 ///     .with(Duration::from_millis(10), PlatformEvent::FocusChanged(true))
 ///     .unwrap()
-///     .type_text(Duration::from_millis(20), "ấ", Duration::from_millis(5));
+///     .type_text(Duration::from_millis(20), "ấ", Duration::from_millis(5))
+///     .unwrap();
 /// // 1 sự kiện focus + (Key nhấn, TextInput, Key nhả) cho một ký tự.
 /// assert_eq!(script.len(), 4);
 ///
@@ -259,8 +269,44 @@ impl Pacer for VirtualPacer {
 /// ```
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct InputScript {
-    /// Sắp tăng dần theo mốc; chèn giữ ổn định với mốc trùng.
+    /// Sắp tăng dần theo mốc; trùng mốc giữ thứ tự thêm.
     events: Vec<(Duration, PlatformEvent)>,
+}
+
+/// Sự kiện nào được đưa vào kịch bản. Cố ý không có nhánh `_`: `PlatformEvent` là
+/// `#[non_exhaustive]` với mã ngoài crate, nhưng trong crate này thêm một biến thể mới sẽ làm hàm
+/// này không biên dịch, buộc người thêm quyết định nó có phải sự kiện do engine sở hữu hay không
+/// (không để biến thể mới mặc định lọt vào kịch bản).
+fn is_scriptable(event: &PlatformEvent) -> bool {
+    match event {
+        PlatformEvent::CloseRequested
+        | PlatformEvent::Resized { .. }
+        | PlatformEvent::PointerMoved { .. }
+        | PlatformEvent::PointerLeft
+        | PlatformEvent::PointerButton { .. }
+        | PlatformEvent::Scroll { .. }
+        | PlatformEvent::Key { .. }
+        | PlatformEvent::TextInput(_)
+        | PlatformEvent::ImeEnabled
+        | PlatformEvent::ImeDisabled
+        | PlatformEvent::ImePreedit { .. }
+        | PlatformEvent::ModifiersChanged(_)
+        | PlatformEvent::FocusChanged(_) => true,
+        PlatformEvent::RedrawRequested
+        | PlatformEvent::Woken
+        | PlatformEvent::Timer(_)
+        | PlatformEvent::Frame(_) => false,
+    }
+}
+
+/// Phím và có sinh `TextInput` hay không cho một ký tự khi gõ.
+fn key_for_char(ch: char) -> (Key, bool) {
+    match ch {
+        ' ' => (Key::Named(NamedKey::Space), true),
+        '\n' => (Key::Named(NamedKey::Enter), false),
+        '\t' => (Key::Named(NamedKey::Tab), false),
+        _ => (Key::Character(ch.to_string()), !ch.is_control()),
+    }
 }
 
 impl InputScript {
@@ -269,25 +315,41 @@ impl InputScript {
         Self::default()
     }
 
+    /// Lỗi khi thêm `extra` sự kiện làm kịch bản vượt [`MAX_SCRIPT_EVENTS`].
+    fn check_room(&self, extra: usize) -> Result<(), Error> {
+        match self.events.len().checked_add(extra) {
+            Some(total) if total <= MAX_SCRIPT_EVENTS => Ok(()),
+            _ => Err(Error::Budget(format!(
+                "input script would exceed {MAX_SCRIPT_EVENTS} events ({} present, {extra} more)",
+                self.events.len()
+            ))),
+        }
+    }
+
     /// Thêm một sự kiện tại mốc `at`.
     ///
     /// Trả [`Error::InvalidEvent`] nếu sự kiện do engine sở hữu: `RedrawRequested`, `Woken`,
-    /// `Timer` và `Frame`. Các sự kiện này do driver tự phát; đưa vào kịch bản sẽ làm sai trình tự
-    /// khung và hẹn giờ.
+    /// `Timer` và `Frame`; các sự kiện này do driver tự phát, đưa vào kịch bản sẽ làm sai trình tự
+    /// khung và hẹn giờ. Mọi sự kiện khác được nhận, kể cả `Resized` có kích thước không hợp lệ
+    /// (0, âm, NaN): `push` không kiểm, và khung vẽ sau đó làm `HeadlessRunner::run` trả
+    /// [`Error::InvalidSize`] thay vì panic. Trả [`Error::Budget`] nếu kịch bản đã đủ
+    /// [`MAX_SCRIPT_EVENTS`] sự kiện.
+    ///
+    /// Thêm theo thứ tự mốc tăng dần là O(1); thêm mốc sớm hơn sự kiện cuối thì chèn O(n).
     pub fn push(&mut self, at: Duration, event: PlatformEvent) -> Result<(), Error> {
-        if matches!(
-            event,
-            PlatformEvent::RedrawRequested
-                | PlatformEvent::Woken
-                | PlatformEvent::Timer(_)
-                | PlatformEvent::Frame(_)
-        ) {
+        if !is_scriptable(&event) {
             return Err(Error::InvalidEvent(format!(
                 "{event:?} is owned by the engine and cannot be scripted"
             )));
         }
-        let index = self.events.partition_point(|(when, _)| *when <= at);
-        self.events.insert(index, (at, event));
+        self.check_room(1)?;
+        // Đuôi trước: thường thêm theo thứ tự thời gian nên không cần tìm kiếm hay dịch chuyển.
+        if self.events.last().is_none_or(|(last, _)| *last <= at) {
+            self.events.push((at, event));
+        } else {
+            let index = self.events.partition_point(|(when, _)| *when <= at);
+            self.events.insert(index, (at, event));
+        }
         Ok(())
     }
 
@@ -303,33 +365,50 @@ impl InputScript {
     /// Phím: dấu cách là `NamedKey::Space`, `\n` là `NamedKey::Enter`, `\t` là `NamedKey::Tab`,
     /// ký tự khác là `Key::Character`. Ký tự điều khiển (`\n`, `\t`) không sinh `TextInput`,
     /// giống đường cửa sổ. Không có phím bổ trợ.
-    #[must_use]
-    pub fn type_text(mut self, at: Duration, text: &str, step: Duration) -> Self {
+    ///
+    /// Số sự kiện cần (2 hoặc 3 mỗi ký tự) được tính trước khi cấp phát; nếu kịch bản sẽ vượt
+    /// [`MAX_SCRIPT_EVENTS`] thì trả [`Error::Budget`] (kịch bản nhận theo giá trị nên bị bỏ) và không
+    /// cấp phát gì cho sự kiện. Sự kiện
+    /// mới nhập vào bằng một lần trộn ổn định (sự kiện đã có đứng trước khi trùng mốc), không
+    /// chèn từng cái.
+    pub fn type_text(mut self, at: Duration, text: &str, step: Duration) -> Result<Self, Error> {
+        let mut needed = 0usize;
+        for ch in text.chars() {
+            let (_, typed) = key_for_char(ch);
+            needed = needed.saturating_add(if typed { 3 } else { 2 });
+            // Dừng đếm sớm: chuỗi khổng lồ bị từ chối sau tối đa MAX_SCRIPT_EVENTS bước.
+            if needed > MAX_SCRIPT_EVENTS {
+                break;
+            }
+        }
+        self.check_room(needed)?;
+        let mut added = Vec::with_capacity(needed);
         for (i, ch) in text.chars().enumerate() {
             let when = at.saturating_add(step.saturating_mul(u32::try_from(i).unwrap_or(u32::MAX)));
-            let (key, typed) = match ch {
-                ' ' => (Key::Named(NamedKey::Space), true),
-                '\n' => (Key::Named(NamedKey::Enter), false),
-                '\t' => (Key::Named(NamedKey::Tab), false),
-                _ => (Key::Character(ch.to_string()), !ch.is_control()),
-            };
+            let (key, typed) = key_for_char(ch);
             let key_event = |state| PlatformEvent::Key {
                 key: key.clone(),
                 state,
                 repeat: false,
                 modifiers: Modifiers::default(),
             };
-            let mut events = vec![key_event(ButtonState::Pressed)];
+            added.push((when, key_event(ButtonState::Pressed)));
             if typed {
-                events.push(PlatformEvent::TextInput(ch.to_string()));
+                added.push((when, PlatformEvent::TextInput(ch.to_string())));
             }
-            events.push(key_event(ButtonState::Released));
-            for event in events {
-                // Key và TextInput không bao giờ là sự kiện của engine, nên không thể lỗi.
-                let _ = self.push(when, event);
-            }
+            added.push((when, key_event(ButtonState::Released)));
         }
-        self
+        // `added` đã tăng dần theo mốc. Nối vào đuôi; nếu sớm hơn sự kiện cuối thì sắp ổn định lại
+        // (hai đoạn đã sắp nên gần như O(n), sự kiện cũ vẫn đứng trước khi trùng mốc).
+        let in_order = match (self.events.last(), added.first()) {
+            (Some((last, _)), Some((first, _))) => last <= first,
+            _ => true,
+        };
+        self.events.append(&mut added);
+        if !in_order {
+            self.events.sort_by_key(|(when, _)| *when);
+        }
+        Ok(self)
     }
 
     /// Số sự kiện trong kịch bản.
@@ -371,7 +450,9 @@ impl InputScript {
 /// }
 ///
 /// let config = HeadlessConfig::new(Size::new(64.0, 48.0)).with_time(TimeMode::Virtual);
-/// let script = InputScript::new().type_text(Duration::from_millis(5), "a", Duration::ZERO);
+/// let script = InputScript::new()
+///     .type_text(Duration::from_millis(5), "a", Duration::ZERO)
+///     .unwrap();
 /// // Nhánh `Err` (máy không có font hệ thống) vẫn hợp lệ ở đây.
 /// let _ = HeadlessRunner::new(config)
 ///     .with_script(script)
@@ -1219,7 +1300,7 @@ mod tests {
 
     #[test]
     fn type_text_expands_to_key_text_key_in_window_order() {
-        let script = InputScript::new().type_text(ms(10), "ấ ", ms(4));
+        let script = InputScript::new().type_text(ms(10), "ấ ", ms(4)).unwrap();
         let key = |k: Key, state| PlatformEvent::Key {
             key: k,
             state,
@@ -1240,7 +1321,9 @@ mod tests {
             ]
         );
         // Enter/Tab là phím điều khiển: không sinh TextInput (như đường cửa sổ).
-        let script = InputScript::new().type_text(Duration::ZERO, "\n", ms(1));
+        let script = InputScript::new()
+            .type_text(Duration::ZERO, "\n", ms(1))
+            .unwrap();
         assert_eq!(script.len(), 2);
         assert!(
             script
@@ -1253,7 +1336,7 @@ mod tests {
     #[test]
     fn type_text_is_delivered_as_key_text_key() {
         let (app, log) = scripted(None, None);
-        let script = InputScript::new().type_text(ms(1), "ấ", ms(1));
+        let script = InputScript::new().type_text(ms(1), "ấ", ms(1)).unwrap();
         let runner = HeadlessRunner::new(virtual_config(ms(10))).with_script(script);
         match runner.run(app, |_| {}) {
             Ok(()) => {}
@@ -1276,7 +1359,7 @@ mod tests {
     #[test]
     fn scripted_events_count_toward_max_events() {
         let (app, log) = scripted(None, None);
-        let script = InputScript::new().type_text(ms(1), "abc", ms(1)); // 9 sự kiện
+        let script = InputScript::new().type_text(ms(1), "abc", ms(1)).unwrap(); // 9 sự kiện
         let config = virtual_config(ms(100)).with_max_events(4);
         let r = HeadlessRunner::new(config)
             .with_script(script)
@@ -1333,5 +1416,96 @@ mod tests {
         rb.unwrap();
         assert_eq!(*la.lock().unwrap(), *lb.lock().unwrap());
         assert_eq!(*la.lock().unwrap(), conformance::expected());
+    }
+
+    fn focus() -> PlatformEvent {
+        PlatformEvent::FocusChanged(true)
+    }
+
+    /// Kịch bản có đúng `n` sự kiện, thêm theo mốc tăng dần (đường đuôi O(1)).
+    fn filled(n: usize) -> InputScript {
+        let mut script = InputScript::new();
+        for i in 0..n {
+            script
+                .push(Duration::from_nanos(i as u64), focus())
+                .unwrap();
+        }
+        script
+    }
+
+    #[test]
+    fn script_at_the_cap_rejects_one_more_event() {
+        let mut script = filled(MAX_SCRIPT_EVENTS);
+        assert_eq!(script.len(), MAX_SCRIPT_EVENTS);
+        let r = script.push(Duration::ZERO, focus());
+        assert!(matches!(r, Err(Error::Budget(_))), "{r:?}");
+        assert_eq!(script.len(), MAX_SCRIPT_EVENTS);
+        let r = script.type_text(Duration::ZERO, "a", ms(1));
+        assert!(matches!(r, Err(Error::Budget(_))), "{r:?}");
+    }
+
+    #[test]
+    fn type_text_that_would_cross_the_cap_is_rejected() {
+        // Một ký tự là 3 sự kiện: vừa đủ tới trần; hai ký tự thì vượt.
+        let r = filled(MAX_SCRIPT_EVENTS - 3).type_text(ms(1), "ab", ms(1));
+        assert!(matches!(r, Err(Error::Budget(_))), "{r:?}");
+        let full = filled(MAX_SCRIPT_EVENTS - 3)
+            .type_text(ms(1), "a", ms(1))
+            .unwrap();
+        assert_eq!(full.len(), MAX_SCRIPT_EVENTS);
+    }
+
+    #[test]
+    fn huge_type_text_is_rejected_up_front() {
+        // 10 triệu ký tự sẽ thành 30 triệu sự kiện; phải bị từ chối bằng kết quả, không cấp phát.
+        let text = "a".repeat(10_000_000);
+        let r = InputScript::new().type_text(Duration::ZERO, &text, ms(1));
+        assert!(matches!(r, Err(Error::Budget(_))), "{r:?}");
+        // Ký tự điều khiển (2 sự kiện mỗi ký tự) cũng được tính.
+        let text = "\n".repeat(MAX_SCRIPT_EVENTS / 2 + 1);
+        let r = InputScript::new().type_text(Duration::ZERO, &text, ms(1));
+        assert!(matches!(r, Err(Error::Budget(_))), "{r:?}");
+        // Dưới trần thì chạy bình thường.
+        let ok = InputScript::new()
+            .type_text(Duration::ZERO, &"\n".repeat(MAX_SCRIPT_EVENTS / 2), ms(1))
+            .unwrap();
+        assert_eq!(ok.len(), MAX_SCRIPT_EVENTS);
+    }
+
+    #[test]
+    fn type_text_keeps_older_events_first_at_the_same_mark_and_time_order() {
+        let existing = [ms(2), ms(5), ms(5), ms(9)];
+        let mut script = InputScript::new();
+        for (i, at) in existing.into_iter().enumerate() {
+            script
+                .push(at, PlatformEvent::TextInput(format!("old{i}")))
+                .unwrap();
+        }
+        // Ký tự thứ hai ở mốc 5 ms, cùng mốc với hai sự kiện cũ: cũ đứng trước.
+        let script = script.type_text(ms(0), "xy", ms(5)).unwrap();
+        let marks: Vec<Duration> = script.events.iter().map(|(at, _)| *at).collect();
+        assert!(marks.is_sorted(), "{marks:?}");
+        let at_5: Vec<String> = script
+            .events
+            .iter()
+            .filter(|(at, _)| *at == ms(5))
+            .map(|(_, e)| format!("{e:?}"))
+            .collect();
+        assert!(
+            at_5[0].contains("old1") && at_5[1].contains("old2"),
+            "{at_5:?}"
+        );
+        assert!(at_5[2].starts_with("Key"), "{at_5:?}");
+        assert_eq!(script.len(), 4 + 6);
+        // Thêm sau cùng mốc đuôi: đứng sau (đường đuôi giữ thứ tự thêm).
+        let mut script = script;
+        script
+            .push(ms(9), PlatformEvent::TextInput("last".into()))
+            .unwrap();
+        assert!(
+            format!("{:?}", script.events.last().unwrap().1).contains("last"),
+            "{:?}",
+            script.events
+        );
     }
 }
