@@ -94,9 +94,8 @@ fn main() -> Result<(), macon_engine::Error> {
     let runs: usize = arg("--runs", 8);
     let frames: usize = arg("--frames", 200);
     let mut text = TextSystem::new()?;
-    let mut renderer = OffscreenRenderer::new(OffscreenConfig {
-        prefer_software: software,
-    })?;
+    let mut renderer =
+        OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(software))?;
     println!(
         "adapter {} scale {scale} runs {runs} x {frames} khung",
         renderer.adapter_name()

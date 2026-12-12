@@ -57,10 +57,7 @@ impl App for RectsApp {
 
 fn main() -> Result<(), macon_engine::Error> {
     platform::run(
-        WindowConfig {
-            title: "Macon rects".into(),
-            size: Size::new(600.0, 300.0),
-        },
+        WindowConfig::new("Macon rects", Size::new(600.0, 300.0)),
         RectsApp,
     )
 }

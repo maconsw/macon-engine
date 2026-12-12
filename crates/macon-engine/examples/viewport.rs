@@ -130,9 +130,8 @@ fn main() -> Result<(), macon_engine::Error> {
         }
     }
     if let Some(path) = png {
-        let mut renderer = OffscreenRenderer::new(OffscreenConfig {
-            prefer_software: software,
-        })?;
+        let mut renderer =
+            OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(software))?;
         let mut text = TextSystem::new()?;
         let image = renderer.render(&scene(0.35, 1), WINDOW, scale, BACKGROUND, Some(&mut text))?;
         image.write_png(&path)?;
@@ -146,10 +145,7 @@ fn main() -> Result<(), macon_engine::Error> {
     }
     let now = Instant::now();
     platform::run(
-        WindowConfig {
-            title: "Macon viewport".into(),
-            size: WINDOW,
-        },
+        WindowConfig::new("Macon viewport", WINDOW),
         ViewportApp {
             started: now,
             frame: 0,

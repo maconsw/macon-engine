@@ -80,9 +80,7 @@ fn percentile(sorted: &[Duration], percent: usize) -> f64 {
 fn main() -> Result<(), macon_engine::Error> {
     let software = std::env::args().any(|a| a == "--software");
     let frames: usize = arg("--frames", 60);
-    let config = OffscreenConfig {
-        prefer_software: software,
-    };
+    let config = OffscreenConfig::new().with_prefer_software(software);
     let list = scene();
     let mut text = TextSystem::new()?;
     let mut reference_renderer = OffscreenRenderer::new(config)?;

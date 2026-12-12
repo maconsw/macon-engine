@@ -112,10 +112,7 @@ impl App for Probe {
 }
 
 fn main() {
-    let config = WindowConfig {
-        title: "timer_probe".into(),
-        size: Size::new(320.0, 200.0),
-    };
+    let config = WindowConfig::new("timer_probe", Size::new(320.0, 200.0));
     if let Err(e) = run(config, Probe::default()) {
         eprintln!("lỗi: {e}");
         std::process::exit(1);

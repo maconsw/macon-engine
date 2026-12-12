@@ -212,7 +212,8 @@ fn main() -> Result<(), macon_engine::Error> {
 
     let list = scene();
     for (label, prefer_software) in [("GPU mặc định", false), ("WARP/phần mềm", true)] {
-        let mut renderer = OffscreenRenderer::new(OffscreenConfig { prefer_software })?;
+        let mut renderer =
+            OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(prefer_software))?;
         println!("\n== {label}: {} ==", renderer.adapter_name());
         for scale in [1.0_f32, 1.25, 1.5, 2.0] {
             let mut run = || {

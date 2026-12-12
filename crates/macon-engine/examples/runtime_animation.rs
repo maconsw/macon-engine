@@ -71,10 +71,7 @@ impl App for RuntimeAnimation {
 
 fn main() -> Result<(), macon_engine::Error> {
     platform::run(
-        WindowConfig {
-            title: "Macon runtime_animation".into(),
-            size: SIZE,
-        },
+        WindowConfig::new("Macon runtime_animation", SIZE),
         RuntimeAnimation {
             start: None,
             frames_this_second: 0,

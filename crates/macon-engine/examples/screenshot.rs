@@ -63,9 +63,8 @@ fn main() -> Result<(), macon_engine::Error> {
             path => output = path.to_owned(),
         }
     }
-    let mut renderer = OffscreenRenderer::new(OffscreenConfig {
-        prefer_software: software,
-    })?;
+    let mut renderer =
+        OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(software))?;
     let mut text = TextSystem::new()?;
     let image = renderer.render(
         &scene(),

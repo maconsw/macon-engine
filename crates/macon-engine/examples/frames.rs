@@ -47,10 +47,7 @@ impl App for Frames {
 fn main() -> Result<(), macon_engine::Error> {
     let continuous = std::env::args().any(|a| a == "--continuous");
     platform::run(
-        WindowConfig {
-            title: "Macon frames".into(),
-            size: Size::new(400.0, 300.0),
-        },
+        WindowConfig::new("Macon frames", Size::new(400.0, 300.0)),
         Frames {
             continuous,
             started: Instant::now(),
