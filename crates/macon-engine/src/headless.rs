@@ -56,6 +56,27 @@ pub const DEFAULT_MAX_EVENTS: u64 = 1_000_000;
 
 impl HeadlessConfig {
     /// Cấu hình mặc định: tỉ lệ 1, đồng hồ thật, không giới hạn thời lượng.
+    ///
+    /// Đổi từng trường bằng các hàm `with_*`:
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use macon_engine::geometry::Size;
+    /// use macon_engine::headless::{HeadlessConfig, TimeMode};
+    ///
+    /// let config = HeadlessConfig::new(Size::new(320.0, 200.0))
+    ///     .with_scale_factor(2.0)
+    ///     .with_time(TimeMode::Virtual)
+    ///     .with_duration(Some(Duration::from_secs(3)))
+    ///     .with_prefer_software(true)
+    ///     .with_max_events(500);
+    /// assert_eq!(config.size, Size::new(320.0, 200.0));
+    /// assert_eq!(config.scale_factor, 2.0);
+    /// assert_eq!(config.time, TimeMode::Virtual);
+    /// assert_eq!(config.duration, Some(Duration::from_secs(3)));
+    /// assert!(config.prefer_software);
+    /// assert_eq!(config.max_events, 500);
+    /// ```
     pub fn new(size: Size) -> Self {
         Self {
             size,
@@ -65,6 +86,41 @@ impl HeadlessConfig {
             prefer_software: false,
             max_events: DEFAULT_MAX_EVENTS,
         }
+    }
+
+    /// Đặt hệ số tỉ lệ (ảnh có `ceil(size * scale_factor)` pixel).
+    #[must_use]
+    pub const fn with_scale_factor(mut self, scale_factor: f32) -> Self {
+        self.scale_factor = scale_factor;
+        self
+    }
+
+    /// Đặt đồng hồ thật hay ảo.
+    #[must_use]
+    pub const fn with_time(mut self, time: TimeMode) -> Self {
+        self.time = time;
+        self
+    }
+
+    /// Đặt thời lượng chạy tối đa; `None` là chạy tới khi app `exit`.
+    #[must_use]
+    pub const fn with_duration(mut self, duration: Option<Duration>) -> Self {
+        self.duration = duration;
+        self
+    }
+
+    /// Đặt có ép dùng adapter phần mềm (WARP/lavapipe) hay không.
+    #[must_use]
+    pub const fn with_prefer_software(mut self, prefer_software: bool) -> Self {
+        self.prefer_software = prefer_software;
+        self
+    }
+
+    /// Đặt số sự kiện tối đa phát cho app; vượt thì `Error::Budget`.
+    #[must_use]
+    pub const fn with_max_events(mut self, max_events: u64) -> Self {
+        self.max_events = max_events;
+        self
     }
 }
 

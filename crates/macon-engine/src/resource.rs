@@ -34,12 +34,41 @@ pub struct ResourceBudget {
     pub max_cpu_bytes: u64,
 }
 
+impl ResourceBudget {
+    /// Ngân sách với `max_gpu_bytes` byte GPU và `max_cpu_bytes` byte CPU.
+    ///
+    /// ```
+    /// use macon_engine::ResourceBudget;
+    ///
+    /// let budget = ResourceBudget::new(1 << 20, 2 << 20).with_max_cpu_bytes(4 << 20);
+    /// assert_eq!(budget.max_gpu_bytes, 1 << 20);
+    /// assert_eq!(budget.max_cpu_bytes, 4 << 20);
+    /// ```
+    pub const fn new(max_gpu_bytes: u64, max_cpu_bytes: u64) -> Self {
+        Self {
+            max_gpu_bytes,
+            max_cpu_bytes,
+        }
+    }
+
+    /// Đổi tổng byte GPU tối đa.
+    #[must_use]
+    pub const fn with_max_gpu_bytes(mut self, max_gpu_bytes: u64) -> Self {
+        self.max_gpu_bytes = max_gpu_bytes;
+        self
+    }
+
+    /// Đổi tổng byte CPU tối đa.
+    #[must_use]
+    pub const fn with_max_cpu_bytes(mut self, max_cpu_bytes: u64) -> Self {
+        self.max_cpu_bytes = max_cpu_bytes;
+        self
+    }
+}
+
 impl Default for ResourceBudget {
     fn default() -> Self {
-        Self {
-            max_gpu_bytes: 1 << 30,
-            max_cpu_bytes: 1 << 30,
-        }
+        Self::new(1 << 30, 1 << 30)
     }
 }
 
