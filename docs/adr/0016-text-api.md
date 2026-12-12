@@ -40,7 +40,7 @@
 - Khoá bộ nhớ đệm `LayoutKey` không có weight/style (`text/cache.rs:16-23`); bộ nhớ đệm 64 mục, tìm tuyến tính (`text/cache.rs:6`, `:55-61`).
 - Báo cáo glyph so face của từng glyph với `primary_font(family)` (`text/report.rs:36-49`, gọi ở `text/layout.rs:242,278`); `primary_font` truy vấn fontdb với weight/style mặc định (`text/font.rs:296-310`). Chế độ `Strict` từ chối khi có glyph dự phòng (`text/layout.rs:327-339`).
 - `GlyphReport` và `TextStats` **không** `#[non_exhaustive]` (`text/report.rs:9-17`, `:20-33`): thêm trường là phá.
-- cosmic-text 0.19.0: có `Attrs::style`/`Attrs::weight` ([cosmic-text 0.19.0] `src/attrs.rs:341,347`); khoá glyph đã có `font_weight` (`src/glyph_cache.rs:31`). Cờ glyph chỉ có `FAKE_ITALIC`, `DISABLE_HINTING`, `PIXEL_FONT` (`src/glyph_cache.rs:5-15`) ⇒ **có nghiêng giả, không có đậm giả**. Nghiêng giả tự bật khi face không nghiêng mà `Attrs` đòi nghiêng ([cosmic-text 0.19.0] `src/shape.rs:616-626`); bộ rasterize swash xử lý cờ này ([cosmic-text 0.19.0] `src/swash.rs:70,117`).
+- cosmic-text 0.19.0: có `Attrs::style`/`Attrs::weight` ([cosmic-text 0.19.0] `src/attrs.rs:341,347`); khoá glyph đã có `font_weight` ([cosmic-text 0.19.0] `src/glyph_cache.rs:31`). Cờ glyph chỉ có `FAKE_ITALIC`, `DISABLE_HINTING`, `PIXEL_FONT` ([cosmic-text 0.19.0] `src/glyph_cache.rs:5-15`) ⇒ **có nghiêng giả, không có đậm giả**. Nghiêng giả tự bật khi face không nghiêng mà `Attrs` đòi nghiêng ([cosmic-text 0.19.0] `src/shape.rs:616-626`); bộ rasterize swash xử lý cờ này ([cosmic-text 0.19.0] `src/swash.rs:70,117`).
 - fontdb 0.23.0 có `FaceInfo::monospaced`, đọc từ bảng `post` ([fontdb 0.23.0] `src/lib.rs:854-855`, `:1178`).
 
 ### 1.4 Clipboard và IME
@@ -48,7 +48,7 @@
 - Engine không có clipboard. winit 0.30.13 cũng không ([winit 0.30.13] `src/event_loop.rs:622`, chỉ có ghi chú TODO).
 - `Commands` (lệnh hoãn, áp sau `App::event`) có `redraw`, `exit`, `clear`, `list`, `cursor`, `mode`, `ime_area`, `budget` (`runtime/loop_state.rs:69-80`); cửa sổ áp ở `platform/mod.rs:131-140`.
 - `PlatformEvent` đã `#[non_exhaustive]` (`runtime/event.rs:109-110`) ⇒ thêm biến thể là cộng thêm. Có `FocusChanged(bool)` (`runtime/event.rs:176-177`, phát ở `platform/mod.rs:310-311`), `Key` (`runtime/event.rs:146`), `PointerButton` (`runtime/event.rs:130`).
-- IME luôn bật: `window.set_ime_allowed(true)` (`platform/mod.rs:105`). winit ghi: khi IME được phép, trong pha preedit cửa sổ không nhận `KeyboardInput`; trên X11 bật IME tắt báo dead key; mặc định là **không** cho phép ([winit 0.30.13] `src/window.rs:1260-1283`). `ImePurpose` không hỗ trợ trên Windows/X11/macOS (`src/window.rs:1292`).
+- IME luôn bật: `window.set_ime_allowed(true)` (`platform/mod.rs:105`). winit ghi: khi IME được phép, trong pha preedit cửa sổ không nhận `KeyboardInput`; trên X11 bật IME tắt báo dead key; mặc định là **không** cho phép ([winit 0.30.13] `src/window.rs:1260-1283`). `ImePurpose` không hỗ trợ trên Windows/X11/macOS ([winit 0.30.13] `src/window.rs:1292`).
 
 ### 1.5 Ràng buộc chính sách
 
