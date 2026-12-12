@@ -8,7 +8,7 @@
   - G3 (Resource Registry Contract) chỉ là phác thảo nguyên tắc, **chưa freeze** — mục 5.
   - Mục 9 — **Sửa đổi 2026-12-12 (sau tham vấn kỹ thuật, ba vòng)**: bổ sung và sửa thiết kế B; không đổi quyết định đã duyệt ở 6.1. Điểm ghi **[chờ xác nhận]** là đề xuất mới, chủ dự án xác nhận trước khi bắt đầu G2.
   - Mục 9.10 — **Sửa đổi vòng 4 — nhận xét chủ dự án 2026-12-12**: khóa tương đương adapter khi định danh mơ hồ, chữ ký surface cuối cùng, quy tắc `live_devices` và huỷ device dưới gate, đo song song trên một device phần cứng (X-B), tách "không còn device sống" với "không còn entry". Không đổi quyết định 6.1.
-  - Mục 9.11 — **Sửa đổi vòng 5 — nhận xét chủ dự án về bản `decd570`**: huỷ device thất bại đưa registry vào trạng thái `Poisoned` dính, `acquire` lỗi ngay, không tự phục hồi trong G2 (9.11.1). Không đổi quyết định 6.1.
+  - Mục 9.11 — **Sửa đổi vòng 5 — nhận xét chủ dự án về bản `decd570`**: huỷ device thất bại đưa registry vào trạng thái `Poisoned` dính, `acquire` lỗi ngay, không tự phục hồi trong G2 (9.11.1); G2 tách thành sáu gói nghiệm thu G2.1–G2.6, mỗi gói một PR riêng — ADR vẫn là một quyết định, chỉ triển khai theo giai đoạn (9.11.2). Không đổi quyết định 6.1.
 - Số dòng mã (file:dòng) tính tại commit dd2c26a của `main`; có thể trôi theo thời gian. Đường dẫn không ghi gốc nằm trong `crates/macon-engine/src/`. Hành vi của wgpu đọc từ mã wgpu 31.0.1 (`wgpu-31.0.1`, `wgpu-types-31.0.1`, và từ sửa đổi vòng 2: `wgpu-core-31.0.1`, `wgpu-hal-31.0.1`), chưa thử chạy.
 - Phạm vi cấu trúc repo: engine và UI là hai repo độc lập; không tách crate; không công khai `GpuContext` hay kiểu wgpu trong G1/G2.
 
@@ -255,6 +255,8 @@ Bộ vẽ (cửa sổ `Renderer`, `OffscreenRenderer` → `Gpu`) giữ `Arc<Shar
 
 Prototype trên nhánh riêng, viết lại trên `main`; nhánh `e4-5-shared-device-research` chỉ để tham chiếu. An toàn chạy: tiến trình con, ngắt tiến trình ba lớp, giới hạn luồng/vòng, `CARGO_TARGET_DIR` riêng.
 
+**Gói nghiệm thu (vòng 5, 9.11.2).** G2 được triển khai và nghiệm thu theo sáu gói G2.1–G2.6, mỗi gói một PR riêng với tiêu chí lấy từ các hàng dưới đây; mỗi hàng X-* thuộc đúng một gói (X-0 xuyên suốt; điểm chèn (P) của X-Q thuộc G2.4, phần còn lại của X-Q thuộc G2.2). Thiết kế vẫn là một; không có gì phải cài đặt trong một PR.
+
 **Điều kiện bắt đầu bổ sung (sửa đổi 9.7, [chờ xác nhận]):** G7 tối thiểu (bản ghi capabilities của device đã tạo + hồ sơ device theo adapter, 9.3/9.7) có test thuần (X-0) trước khi chạy X-A…X-Q. Các hàng X-E, X-H, X-J, X-K, X-L, X-M dưới đây đã sửa theo mục 9; X-O, X-P là hàng mới. Vòng 4 (9.10): sửa X-0, X-A, X-B, X-H, X-I, X-K, X-N; thêm X-Q. Vòng 5 (9.11.1): X-Q thêm điểm chèn (P) "panic khi huỷ `GpuParts`" với tiêu chí `Poisoned`.
 
 **Build thử nghiệm (vòng 4):** mọi bộ đếm, assert, hook chèn lỗi/trễ và hook `prune` nói tới trong bảng dưới nằm sau một **feature Cargo thử nghiệm** (tên chốt trong G2, mặc định tắt, không bật ở bản phát hành), lộ ra cho `tests/` và ví dụ qua một module `#[doc(hidden)]` chỉ trả số nguyên/cờ (không lộ kiểu wgpu, giữ ràng buộc 2); `cfg(test)` chỉ dùng cho test đơn vị trong `src/`. Giai đoạn 2 (gỡ khóa render) chỉ bật **trên nhánh prototype** để đo; chỉ vào `main` sau khi G2 đạt (6.1 #3) — không có vòng tròn giữa "G2 đạt" và "giai đoạn 2".
@@ -285,16 +287,18 @@ Prototype trên nhánh riêng, viết lại trên `main`; nhánh `e4-5-shared-de
 **Lưu ý bắt buộc trong báo cáo G2:** số lần chạy sạch (vd 100/100) **chỉ là bằng chứng cho prototype trên đúng máy/driver đã chạy** (100 lần 0 lỗi ⇒ cận trên xác suất lỗi mỗi lần ~3% ở mức tin cậy 95% theo quy tắc 3/n), **không chứng minh an toàn trên mọi driver/phần cứng**. Báo cáo gồm: phiên bản driver, Windows build, console/RDP, số lần và số lỗi từng ô (kể cả ô 0 lỗi), commit thử nghiệm.
 
 **Kết luận G2:**
+- (Vòng 5) Kết luận chỉ có sau G2.6, khi mọi gói G2.1–G2.6 đã đạt nghiệm thu của mình (9.11.2); một gói đạt riêng không có nghĩa G2 đạt. Gói của từng hàng ghi trong ngoặc ở các dòng dưới.
 - Đạt khi X-0…X-Q đạt (X-F, phần trễ X-M, biến thể 2-device X-C, thời gian giữ/chờ gate của X-C/X-N và **thời gian** của X-L (iv) chỉ cần ghi số; X-P (c) không thuộc G2). Sửa vòng 3: với X-L (iv), tiêu chí đạt của G2 là **tiến độ** (về 0 không cần event, 0 khung trong lúc bảo trì, đủ các ca (iv-a)…(iv-e)); t_GPU và t_bảo trì chỉ ghi số. Ngưỡng thời gian (nếu có) là **đề xuất nghiệm thu** của tài liệu phạm vi dự án, do chủ dự án chốt, không phải bảo đảm của thiết kế này.
-- Đạt một phần (X-C trượt): B cho offscreen/headless, cửa sổ device riêng dưới gate (lai A+B) — chủ dự án duyệt lại.
-- Không đạt X-A/X-G/X-I/X-N/X-Q, hoặc X-B giai đoạn 1: quay về A.
-- (Vòng 4) X-B giai đoạn 2 không đạt (crash/treo khi nhiều bộ vẽ cùng device chạy dưới khóa đọc, hoặc không quan sát được chồng lấn) trong khi X-B giai đoạn 1 đạt: **không** gỡ khóa render; đề xuất giữ B ở giai đoạn 1 (dùng chung device, tuần tự hoá bằng gate) — chủ dự án quyết (6.2). Gỡ khóa render (6.1 #3) là quyết định kỹ thuật dựa trên X-B giai đoạn 2 (chồng lấn + tiến độ + 0 lỗi, 9.10.7 P1-4) và X-G, X-N; không dựa trên X-A; không phải chứng minh song song thực sự.
+- Đạt một phần (X-C trượt, G2.3): B cho offscreen/headless, cửa sổ device riêng dưới gate (lai A+B) — chủ dự án duyệt lại.
+- Không đạt X-A/X-G/X-I/X-N (G2.6), X-Q trừ điểm (P) (G2.2), hoặc X-B giai đoạn 1 (G2.6): quay về A.
+- (Vòng 4) X-B giai đoạn 2 (G2.6) không đạt (crash/treo khi nhiều bộ vẽ cùng device chạy dưới khóa đọc, hoặc không quan sát được chồng lấn) trong khi X-B giai đoạn 1 đạt: **không** gỡ khóa render; đề xuất giữ B ở giai đoạn 1 (dùng chung device, tuần tự hoá bằng gate) — chủ dự án quyết (6.2). Gỡ khóa render (6.1 #3) là quyết định kỹ thuật dựa trên X-B giai đoạn 2 (chồng lấn + tiến độ + 0 lỗi, 9.10.7 P1-4) và X-G, X-N; không dựa trên X-A; không phải chứng minh song song thực sự.
 - (Vòng 4, theo QC) Các hàng còn lại khi trượt — mặc định: **G2 chưa đạt, chặn kết luận**; sửa prototype và chạy lại đúng hàng đó; nếu lỗi nằm ở thiết kế (không sửa được trong B) ⇒ chủ dự án duyệt lại. Riêng:
-  - X-E, X-J (mất device), X-H (rò bộ nhớ), X-O (capabilities), X-0: chặn, sửa rồi chạy lại; không tự động về A.
-  - X-K (b) (RTX + WARP đồng thời) trượt: đề xuất cấm tổ hợp phần cứng + phần mềm trong cùng tiến trình (lỗi rõ khi tạo device thứ hai khác loại) thay vì về A; chủ dự án quyết. X-K (a), (c) trượt: chặn, sửa bộ so khớp.
-  - X-L trượt ở phần sổ device (i)–(iv): đề xuất bác M-4/M-9, giữ ngân sách chỉ đo (4.6); trượt ở phần ngân sách riêng: chặn.
-  - X-M: phần lỗi scope (0 gán nhầm) trượt ⇒ chặn; phần trễ chỉ ghi số.
-  - X-P (a2), (b) trượt: như X-C trượt (lai A+B cho cửa sổ), chủ dự án duyệt lại.
+  - X-E, X-J (mất device, G2.4), X-H (rò bộ nhớ, G2.2), X-O (capabilities, G2.1), X-0 (xuyên suốt): chặn, sửa rồi chạy lại; không tự động về A.
+  - (Vòng 5) X-Q điểm (P) (G2.4) trượt: chặn, sửa rồi chạy lại; không tự động về A (điểm này kiểm chính sách `Poisoned`, không kiểm an toàn đa device).
+  - X-K (G2.1): (b) (RTX + WARP đồng thời) trượt: đề xuất cấm tổ hợp phần cứng + phần mềm trong cùng tiến trình (lỗi rõ khi tạo device thứ hai khác loại) thay vì về A; chủ dự án quyết. X-K (a), (c) trượt: chặn, sửa bộ so khớp.
+  - X-L (G2.5) trượt ở phần sổ device (i)–(iv): đề xuất bác M-4/M-9, giữ ngân sách chỉ đo (4.6); trượt ở phần ngân sách riêng: chặn.
+  - X-M (G2.6): phần lỗi scope (0 gán nhầm) trượt ⇒ chặn; phần trễ chỉ ghi số.
+  - X-P (G2.3) (a2), (b) trượt: như X-C trượt (lai A+B cho cửa sổ), chủ dự án duyệt lại.
 - Việc điều tra treo/crash đa device (`docs/research/gpu-concurrency.md`, `docs/research/p2-perf.md`) có thể kết thúc nếu giải pháp an toàn được kiểm chứng.
 
 ---
@@ -370,32 +374,35 @@ Lưu ý: `Context` đã có tiền lệ thao tác **có hiệu lực ngay** (`ca
 | 16 | Cấu trúc repo | Engine/UI hai repo độc lập; không tách crate |
 
 ### 6.2 Còn mở (chờ chủ dự án)
-- **Môi trường kiểm thử console** — máy, lịch người ngồi máy, chấp nhận rủi ro TDR cho các ô "Console: có" ở 4.10. **G2 không bắt đầu khi chưa có.**
-- **Ngân sách CI** — số lượt `workflow_dispatch` lavapipe (ước tính theo 4.10: X-A 30, X-G 30, X-I 30, X-J 30, X-N 30 ⇒ ~150 lượt; vòng 4 thêm X-B lavapipe 30 và X-Q ~16 lượt (mỗi điểm chèn một lượt) ⇒ ~196 lượt; chưa tính chạy lại — X-B giai đoạn 2 phải chạy lại lượt không quan sát được chồng lấn — và thời gian mỗi lượt).
+- **Môi trường kiểm thử console** — máy, lịch người ngồi máy, chấp nhận rủi ro TDR cho các ô "Console: có" ở 4.10. **G2 không bắt đầu khi chưa có.** Vòng 5: gói cần console là G2.3, G2.6 và phần cửa sổ của G2.1 (có thể cả G2.5); đề xuất cho phép G2.1, G2.2, G2.4 bắt đầu trước (9.11.2) — xem quyết định vòng 5 dưới.
+- **Ngân sách CI** — số lượt `workflow_dispatch` lavapipe (ước tính theo 4.10: X-A 30, X-G 30, X-I 30, X-J 30, X-N 30 ⇒ ~150 lượt; vòng 4 thêm X-B lavapipe 30 và X-Q ~16 lượt (mỗi điểm chèn một lượt) ⇒ ~196 lượt; chưa tính chạy lại — X-B giai đoạn 2 phải chạy lại lượt không quan sát được chồng lấn — và thời gian mỗi lượt). Chia theo gói (vòng 5, 9.11.2): G2.2 ~16 (X-Q), G2.4 30 (X-J; X-E trên CI lavapipe chưa ghi số lượt), G2.6 150 (X-A, X-B, X-G, X-I, X-N mỗi hàng 30); điểm chèn (P) thêm một lượt.
 - **Gói việc G0 API-hygiene** (mục 7): đã duyệt theo mặc định (2026-12-12): "Builder" = phương thức `with_*` theo quy ước repo; `Diagnostics` nằm trong G0. G0 PR-1 đã merge (PR #80, `8fe08b1`); PR-2 và PR-3 đang thực hiện.
 - **Danh sách trường `ResourceStats` mở rộng ở Alpha** (5.4).
 - **Chọn đồng bộ hay deferred** cho `Context` resource service và cách xử lý 5 chỗ vướng (5.3) — thuộc ADR 0013; riêng chỗ vướng 2 (thứ tự `set_budget`/`create_texture`) đã chốt một ngữ nghĩa ở 5.3 (M-8).
 - **Số hiệu/chỗ đặt ADR 0013** (dự kiến, chưa duyệt) và việc khôi phục các ADR được tham chiếu nhưng chưa có văn bản (mục 8).
-- **Các điểm [chờ xác nhận] của sửa đổi mục 9** (đề xuất kèm khuyến nghị; không đổi quyết định 6.1):
-  - M-1 (9.1) cơ chế `SurfaceSource` do `platform` cài và quy tắc surface dò.
-  - M-2 (9.3) chọn **từ chối nâng hồ sơ** (một hồ sơ device theo adapter; không device thứ hai cùng identity — vòng 4: cùng `AdapterKey`, 9.10.1) — sửa X-K (c).
-  - M-3 (9.4, sửa vòng 2) kế toán "chờ trả" (`pending_release`) và quy tắc H1–H5: vô hiệu lookup ngay, công việc đã giữ tham chiếu tiếp tục, thu hồi bộ nhớ theo vòng đời riêng.
-  - M-4 (9.5, sửa vòng 2) cưỡng chế ngân sách cấp device, trần mặc định = max ngân sách GPU các bộ vẽ đang sống trên device — chính sách quota, không phải VRAM (đổi hành vi công khai khi nhiều bộ vẽ cùng device); điểm cập nhật trần, hoàn trả chỗ, hạ trần, đường bảo trì khi idle/suspend như 9.5.
-  - M-5 (9.2) mở rộng luật `check_boundaries` đã duyệt (6.1 #9): chỉ `gpu/shared.rs` gọi `set_device_lost_callback`/`on_uncaptured_error`.
-  - M-6 (9.7) G7 tối thiểu là điều kiện bắt đầu G2.
-  - M-7 (9.8, sửa vòng 2 và vòng 3) luật L7, L9: giao thức gate tách chế độ một/nhiều device (bảng 9.8); nhiều device: mọi thao tác kể cả acquire/present độc quyền; mọi chế độ: chờ GPU theo lát có `timeout`, theo chỉ số submit riêng; vòng 3: hàng vé FIFO cho mọi yêu cầu độc quyền, không lấy gate lồng nhau, không hứa cận thời gian cho acquire/present.
-  - M-8 (5.3, vòng 3) `set_budget` giữ là lệnh hoãn; kiểm ngân sách trong một event dùng ngân sách lúc event bắt đầu.
-  - M-9 (9.5, vòng 3) bảo trì nội bộ tự hẹn lại (không sinh khung) tới khi hết khoản chờ; tiếp quản khoản chờ khi thả bộ vẽ, khi chờ treo hết hạn và khi mất device.
-  - M-10 (9.10.1, vòng 4) `AdapterKey` = lớp tương đương (AdapterInfo đầy đủ + khả năng adapter); khóa trùng là điều kiện cần, dùng lại cần chứng minh tương thích; khóa trùng mà không tương thích ⇒ lỗi, không device thứ hai; bất biến phát biểu lại theo khóa.
-  - M-11 (9.6, 9.10.2, vòng 4) máy trạng thái Surface/Device của 9.6 (trước đây không có thẻ) và chữ ký surface cuối (`SurfaceSource`, `Acquired`, `SharedGpu::create_surface`), surface không bao giờ đi qua Instance khác, mỗi cửa sổ một surface.
-  - M-12 (9.10.3, vòng 4) `live_devices` tăng khi đăng ký xong, giảm khi `Drop` huỷ xong; luật L10 (`GateScoped`, thứ tự trường, danh sách thả hoãn).
-  - M-13 (9.11.1, vòng 5) **Đánh đổi fail-safe có chủ đích**: huỷ device thất bại ⇒ registry `Poisoned` dính, mọi `acquire` lỗi ngay tới khi khởi động lại tiến trình (mất khả năng tạo bộ vẽ mới, R-12), không tự phục hồi trong G2 (phục hồi thuộc phần tự phục hồi của G9). Kèm ba điểm con: (a) tên `RegistryHealth` thay cho `GpuHealth::Poisoned` gợi ý (trùng tên kiểu health theo device đã có); (b) bộ vẽ đang sống trên device **khác** tiếp tục chạy, không tạo device mới, không phục hồi (đề xuất; phương án khác: dừng mọi thao tác GPU, hoặc abort); (c) quan sát: nội bộ trước (`registry_health()` `pub(crate)` + bộ đếm của build thử nghiệm); trường `Diagnostics` công khai chỉ sau G0 PR-3 và chỉ khi được duyệt; truy vấn health công khai không đề xuất trong G2. Chủ dự án duyệt hoặc bác cả đánh đổi.
+- **Các điểm [chờ xác nhận] của sửa đổi mục 9** (đề xuất kèm khuyến nghị; không đổi quyết định 6.1; `[G2.x]` = gói nghiệm thu sở hữu điểm đó, 9.11.2):
+  - M-1 [G2.3] (9.1) cơ chế `SurfaceSource` do `platform` cài và quy tắc surface dò.
+  - M-2 [G2.1] (9.3) chọn **từ chối nâng hồ sơ** (một hồ sơ device theo adapter; không device thứ hai cùng identity — vòng 4: cùng `AdapterKey`, 9.10.1) — sửa X-K (c).
+  - M-3 [G2.5] (9.4, sửa vòng 2) kế toán "chờ trả" (`pending_release`) và quy tắc H1–H5: vô hiệu lookup ngay, công việc đã giữ tham chiếu tiếp tục, thu hồi bộ nhớ theo vòng đời riêng.
+  - M-4 [G2.5] (9.5, sửa vòng 2) cưỡng chế ngân sách cấp device, trần mặc định = max ngân sách GPU các bộ vẽ đang sống trên device — chính sách quota, không phải VRAM (đổi hành vi công khai khi nhiều bộ vẽ cùng device); điểm cập nhật trần, hoàn trả chỗ, hạ trần, đường bảo trì khi idle/suspend như 9.5.
+  - M-5 [G2.4] (9.2) mở rộng luật `check_boundaries` đã duyệt (6.1 #9): chỉ `gpu/shared.rs` gọi `set_device_lost_callback`/`on_uncaptured_error`.
+  - M-6 [G2.1] (9.7) G7 tối thiểu là điều kiện bắt đầu G2.
+  - M-7 [G2.2] (9.8, sửa vòng 2 và vòng 3) luật L7, L9: giao thức gate tách chế độ một/nhiều device (bảng 9.8); nhiều device: mọi thao tác kể cả acquire/present độc quyền; mọi chế độ: chờ GPU theo lát có `timeout`, theo chỉ số submit riêng; vòng 3: hàng vé FIFO cho mọi yêu cầu độc quyền, không lấy gate lồng nhau, không hứa cận thời gian cho acquire/present.
+  - M-8 [G2.5] (5.3, vòng 3) `set_budget` giữ là lệnh hoãn; kiểm ngân sách trong một event dùng ngân sách lúc event bắt đầu.
+  - M-9 [G2.5] (9.5, vòng 3) bảo trì nội bộ tự hẹn lại (không sinh khung) tới khi hết khoản chờ; tiếp quản khoản chờ khi thả bộ vẽ, khi chờ treo hết hạn và khi mất device.
+  - M-10 [G2.1] (9.10.1, vòng 4) `AdapterKey` = lớp tương đương (AdapterInfo đầy đủ + khả năng adapter); khóa trùng là điều kiện cần, dùng lại cần chứng minh tương thích; khóa trùng mà không tương thích ⇒ lỗi, không device thứ hai; bất biến phát biểu lại theo khóa.
+  - M-11 [G2.3] (9.6, 9.10.2, vòng 4) máy trạng thái Surface/Device của 9.6 (trước đây không có thẻ) và chữ ký surface cuối (`SurfaceSource`, `Acquired`, `SharedGpu::create_surface`), surface không bao giờ đi qua Instance khác, mỗi cửa sổ một surface.
+  - M-12 [G2.2] (9.10.3, vòng 4) `live_devices` tăng khi đăng ký xong, giảm khi `Drop` huỷ xong; luật L10 (`GateScoped`, thứ tự trường, danh sách thả hoãn).
+  - M-13 [G2.4] (9.11.1, vòng 5) **Đánh đổi fail-safe có chủ đích**: huỷ device thất bại ⇒ registry `Poisoned` dính, mọi `acquire` lỗi ngay tới khi khởi động lại tiến trình (mất khả năng tạo bộ vẽ mới, R-12), không tự phục hồi trong G2 (phục hồi thuộc phần tự phục hồi của G9). Kèm ba điểm con: (a) tên `RegistryHealth` thay cho `GpuHealth::Poisoned` gợi ý (trùng tên kiểu health theo device đã có); (b) bộ vẽ đang sống trên device **khác** tiếp tục chạy, không tạo device mới, không phục hồi (đề xuất; phương án khác: dừng mọi thao tác GPU, hoặc abort); (c) quan sát: nội bộ trước (`registry_health()` `pub(crate)` + bộ đếm của build thử nghiệm); trường `Diagnostics` công khai chỉ sau G0 PR-3 và chỉ khi được duyệt; truy vấn health công khai không đề xuất trong G2. Chủ dự án duyệt hoặc bác cả đánh đổi.
 - **Quyết định mới cần chủ dự án (vòng 4):**
   - Khóa mơ hồ + cửa sổ cần present trên GPU khác cùng model (R-10): giữ `Error::Surface` (đề xuất, bảo thủ) hay cho phép một device dự phòng cửa sổ được đánh dấu riêng (nới bất biến 9.10.1).
   - X-B giai đoạn 2 trượt mà giai đoạn 1 đạt: giữ B ở giai đoạn 1 (đề xuất) hay quay về A (4.10).
   - Đường đi khi X-K (b) trượt (đề xuất cấm trộn phần cứng + phần mềm trong một tiến trình) và khi X-L phần sổ device trượt (đề xuất bác M-4/M-9) — 4.10.
   - Chấp nhận các thay đổi hành vi công khai ở 6.3 (i)–(v) trước khi G2 bắt đầu.
 - **Quyết định mới cần chủ dự án (vòng 5):**
+  - Nơi merge các gói G2.2–G2.5: nhánh tích hợp G2, `main` nhận sau kết luận G2 (đề xuất) hay từng gói vào `main` ở giai đoạn 1 (9.11.2).
+  - Cho phép G2.1, G2.2, G2.4 (không cần console) bắt đầu trước khi có môi trường console — nới điều kiện "G2 không bắt đầu khi chưa có" ở trên (9.11.2).
+  - X-L (iv) dùng bộ vẽ cửa sổ thật nhưng bảng 4.10 ghi "Console: không": xác nhận có cần console cho các ca đó (9.11.2, hàng G2.5).
   - M-13: chấp nhận hay bác đánh đổi "mất khả năng tạo device tới khi khởi động lại" sau một lần huỷ thất bại; chọn quy tắc cho handle đang sống trên device khác (M-13 (b)); có thêm trường `Diagnostics` công khai hay không (M-13 (c)); hành vi công khai 6.3 (vi).
 
 ### 6.3 Hệ quả — thay đổi public API theo quyết định
@@ -480,7 +487,7 @@ Một vòng phản biện kỹ thuật độc lập chỉ ra tám điểm thiế
 
 **Sửa đổi vòng 4 (2026-12-12, nhận xét chủ dự án).** Năm điểm: định danh adapter không đủ tin cậy; quy trình surface chưa nhất quán khi tạo Instance mới; thời điểm tăng/giảm `live_devices` và huỷ device dưới gate; X-A không chứng minh song song trên một device; "registry rỗng" lẫn với "không còn device sống". Nội dung ở 9.10; đã sửa tại 1.6, 4.1, 4.2, 4.3, 4.5 (L3, L4, L6, thêm L10), 4.7, 4.8 (9 sửa, thêm 23–25), 4.9 (R-10, R-11), 4.10 (X-0, X-A, X-B, X-H, X-I, X-K, X-N, thêm X-Q, kết luận G2), 6.2 (M-10…M-12), 9.1, 9.3, 9.6, 9.8; chỗ sửa ghi "vòng 4". Sau đó một vòng QC độc lập; các sửa theo QC (khe `Weak` chết/`Drop` chưa lấy gate, 6.3, sổ ngân sách, build thử nghiệm, kết luận G2, nền số dòng) ở 9.10.6; năm điểm P1 của vòng phản biện thứ tư (deadline chung, sở hữu `Acquired`, finalizer khi unwind, giới hạn kết luận X-B, tiêu chí X-Q/X-N/X-I) và việc G2 tách `Serialized`/`GpuCore` ở 9.10.7. Trích dẫn wgpu đọc từ mã nguồn 31.0.1, **không chạy**. Chính sách khi huỷ thất bại mà finalizer của vòng 4 áp dụng đã được thay ở vòng 5 (9.11.1).
 
-**Sửa đổi vòng 5 (2026-12-12, nhận xét chủ dự án về bản `decd570`).** Huỷ device thất bại không còn được coi như đã huỷ: registry sang trạng thái `Poisoned` dính, `acquire` lỗi ngay, không tự phục hồi trong G2 (9.11.1, M-13). Đã sửa tại 4.1, 4.2 (thêm bước 0), 4.5 L10, 4.8 (thêm 26), 4.9 (thêm R-12), 4.10 (X-Q), 6.2 (M-13), 6.3 (vi), 9.10.3 (LD-2, I-2), 9.10.6, 9.10.7 P1-3; bảng chỗ sửa vòng 5 ở cuối mục 9.11. Không chạy, không biên dịch.
+**Sửa đổi vòng 5 (2026-12-12, nhận xét chủ dự án về bản `decd570`).** Huỷ device thất bại không còn được coi như đã huỷ: registry sang trạng thái `Poisoned` dính, `acquire` lỗi ngay, không tự phục hồi trong G2 (9.11.1, M-13). Đã sửa tại 4.1, 4.2 (thêm bước 0), 4.5 L10, 4.8 (thêm 26), 4.9 (thêm R-12), 4.10 (X-Q), 6.2 (M-13), 6.3 (vi), 9.10.3 (LD-2, I-2), 9.10.6, 9.10.7 P1-3. G2 tách thành sáu gói nghiệm thu G2.1–G2.6, mỗi hàng X-* và mỗi điểm M-* thuộc đúng một gói; ADR vẫn là một quyết định (9.11.2); đã sửa thêm phạm vi đầu văn bản, 4.10 (mở đầu, kết luận G2), 6.2. Bảng chỗ sửa vòng 5 ở 9.11.3. Không chạy, không biên dịch.
 
 ### 9.1 Surface khi chọn device cho cửa sổ (sửa 4.2, 4.7) — [chờ xác nhận M-1]
 
@@ -661,7 +668,8 @@ Hệ quả công khai của (1)/(2): một bộ vẽ có thể nhận `Error::Bu
 | 4.3, X-H, X-N (vòng 4) | "registry rỗng cuối test" | "không còn device sống" tách với "không còn entry sau một lần dọn" (9.10.5) |
 | 4.1, 4.2, L3, LD-2, I-1, I-2, 6.3, 9.5, X-I, X-L, X-Q, kết luận G2 (vòng 4, sau QC) | `Weak` chết coi như mục mất (khe tạo device thứ hai khi `Drop` chưa lấy gate); 6.3 thiếu hệ quả công khai; bất biến sổ viết ba kiểu; `cfg(test)` cho test tích hợp; kết luận G2 thiếu nhiều hàng | mục đang huỷ chiếm chỗ tới khi `Drop` đặt cờ `teardown`, tạo mới chờ; 6.3 đủ hệ quả; B-1/B-2; feature thử nghiệm; đường đi khi từng hàng trượt (9.10.6) |
 | 4.2 bước 3, LD-2, 9.10.2, 9.10.4, 9.10.6, R-10, X-B, X-I, X-N, X-Q, kết luận G2 (vòng 4, sau phản biện vòng 4) | chờ có hạn chưa có giá trị, không phủ toàn lời gọi; `Acquired` thả `Arc` trước surface; guard đặt cờ có thể bỏ bước giảm khi unwind; X-B được đọc như chứng minh song song; X-Q đòi số mục không đổi sau mọi lỗi | một deadline đề xuất 10 s cho toàn lời gọi, nêu phần không cắt được; surface trước `Arc`, bọc `GateScoped`; `TeardownFinalizer` (chính sách khi huỷ thất bại đã thay ở vòng 5, 9.11.1); X-B: chồng phạm vi gate + tiến độ, gỡ khóa là quyết định kỹ thuật; X-Q tách trước/sau đăng ký và prune; việc G2 tách `Serialized`/`GpuCore`; thông điệp `Error::Surface` bắt buộc (9.10.7) |
-| 4.1, 4.2, LD-2, I-2, 9.10.6, 9.10.7 P1-3, X-Q, R-12, M-13 (vòng 5) | huỷ device thất bại được coi như huỷ xong, cho tạo device mới | registry `Poisoned` dính, `acquire` lỗi ngay, không tự phục hồi; chi tiết từng chỗ ở bảng cuối mục 9.11 |
+| 4.1, 4.2, LD-2, I-2, 9.10.6, 9.10.7 P1-3, X-Q, R-12, M-13 (vòng 5) | huỷ device thất bại được coi như huỷ xong, cho tạo device mới | registry `Poisoned` dính, `acquire` lỗi ngay, không tự phục hồi; chi tiết từng chỗ ở 9.11.3 |
+| 4.10, 6.2 (vòng 5) | G2 nghiệm thu một khối | sáu gói G2.1–G2.6 merge độc lập, ánh xạ X-*/M-* (9.11.2) |
 
 ### 9.10 Sửa đổi vòng 4 — nhận xét chủ dự án 2026-12-12
 
@@ -830,7 +838,7 @@ Vòng phản biện thứ tư (đọc tĩnh tại `68cb773`, không chạy) khô
 
 ### 9.11 Sửa đổi vòng 5 — nhận xét chủ dự án về bản `decd570`
 
-Chủ dự án xem bản `decd570` và yêu cầu sửa; các yêu cầu được coi là đã chấp nhận, tiền đề của từng yêu cầu được đối chiếu lại với văn bản trước khi sửa. Không đổi quyết định 6.1. Điểm mới cần xác nhận: M-13 (6.2).
+Chủ dự án xem bản `decd570` và yêu cầu hai thay đổi: chính sách khi huỷ device thất bại phải fail-safe (9.11.1), và G2 phải tách thành các gói nghiệm thu merge độc lập (9.11.2). Các yêu cầu được coi là đã chấp nhận; tiền đề của từng yêu cầu được đối chiếu lại với văn bản trước khi sửa. Không đổi quyết định 6.1. Điểm mới cần xác nhận: M-13 và các quyết định vòng 5 (6.2).
 
 #### 9.11.1 Huỷ device thất bại: registry `Poisoned`, fail-safe [chờ xác nhận M-13]
 
@@ -878,7 +886,72 @@ Chủ dự án xem bản `decd570` và yêu cầu sửa; các yêu cầu đượ
 - Lượt của X-H, X-N hay hàng khác có huỷ thất bại ngoài điểm chèn (P) là lượt **trượt** (tiêu chí "không còn device sống" của 9.10.5 giả định không có mục `Failed`).
 - **Không kiểm chứng được:** đọc tĩnh và test này không cho biết wgpu có thật sự rò device sau panic hay không; hook chỉ giả lập panic ở lớp bọc của engine. Chính sách là bảo thủ và không dựa vào kết luận đó (giả định 26).
 
-#### 9.11.2 Bảng chỗ sửa vòng 5
+#### 9.11.2 Tách G2 thành gói nghiệm thu G2.1–G2.6
+
+**Tiền đề (đã đối chiếu với `decd570`).** Kết luận G2 (4.10) đòi X-0…X-Q cùng đạt, và các hàng đó phủ cùng lúc: registry và so khớp adapter (4.2, 9.3, 9.10.1), gate và vòng đời device (4.5, 9.8, 9.10.3, 9.10.6, 9.10.7), surface và vòng đời surface (9.1, 9.6, 9.10.2), mất device (4.3, 9.2), ngân sách cấp device, `pending_release` và bảo trì tự hẹn lại (9.4, 9.5), capabilities (9.7). Không có ranh giới nào để nghiệm thu từng phần.
+
+**Nguyên tắc.**
+- ADR này vẫn là **một** văn bản thiết kế cho **một** quyết định (B, A dự phòng; 6.1). Gói nghiệm thu chỉ chia việc **triển khai và nghiệm thu**; không gói nào đổi thiết kế của gói khác, và không gói nào cần làm trong cùng một PR với gói khác. Không có gì phải cài đặt trong một PR duy nhất.
+- Mỗi gói: phạm vi riêng, phụ thuộc rõ, tiêu chí nghiệm thu lấy từ các hàng X-* sẵn có (không thêm hàng mới), điều kiện merge riêng, và phần **ngoài phạm vi** ghi rõ.
+- Một gói đạt **không** có nghĩa G2 đạt. Kết luận G2 (4.10) chỉ có sau G2.6, khi mọi gói đã đạt.
+- Giai đoạn 2 (gỡ khóa render) vẫn chỉ ở nhánh prototype cho tới kết luận G2 (4.10, 6.1 #3), bất kể gói nào đã merge.
+
+| WP | Phạm vi | Phụ thuộc | Nghiệm thu (X-*) | Cần GPU / console? | PR riêng? |
+|---|---|---|---|---|---|
+| **G2.1** Device Registry / Adapter Matching | `AdapterKey`, phân loại định danh xác định/mơ hồ, bộ so khớp thuần (4.2 bước 2, 3, 3a, 3b), chứng minh tương thích, I-1 (9.10.1), `DeviceDescriptorKey`, `policy_hint`, hồ sơ device theo adapter (9.3), G7 tối thiểu `DeviceCapabilities` (9.7), thông điệp lỗi bắt buộc của 3b (9.10.7 Q3). M-2, M-6, M-10 | không (đầu chuỗi; M-6: G7 tối thiểu có trước các gói sau) | X-K, X-O. Khi merge: X-K (a) và bảng 9.10.1, phần test thuần của X-O. Phần chạy thật — X-K (b), (c), X-O phần offscreen — cần G2.2; X-K (d) có cửa sổ và X-O phần cửa sổ cần G2.3 | merge: không GPU. X-K (b): phần cứng (RTX + WARP); X-K (d): máy nhiều GPU khi có; console: X-O phần cửa sổ, X-K (d) có cửa sổ | có. Không đổi hành vi (mã `pub(crate)` chưa nối vào bộ vẽ); mã chưa được dùng ngoài test phải xử lý `dead_code` tường minh để qua clippy `-D warnings` |
+| **G2.2** GPU Gate / Lifecycle | `GpuGate` tự cài (vé FIFO, chế độ một/nhiều device; chỉ giai đoạn 1), L1–L7, L9, L10; registry tự cài có deadline (9.10.7 P1-1); `acquire`/`Acquired` (P1-2; `surface` luôn `None` tới G2.3); `TeardownState`, `TeardownFinalizer`, `live_devices` LD-1…LD-4, I-2; `GateScoped`, danh sách thả hoãn; tách `GpuCore`, `OffscreenRenderer` lên `SharedGpu`, bỏ `DEVICE_CREATION`/`lock_gpu`/`Serialized` (9.10.7 Q2 bước 1–3); test lib tự tạo device chuyển vào `gpu/shared.rs` (Q2 bước 4); build thử nghiệm (feature Cargo, hook, bộ đếm, 4.10). Nhánh thất bại của finalizer ở mức tối thiểu: đặt `Poisoned` và bước 0 trả `Error::Device` — G2.2 **không** được mang chính sách cũ. M-7, M-12 | G2.1 | X-H; X-Q trừ điểm (P). Các điểm chèn liên quan surface của X-Q chạy khi G2.3 vào | GPU: có (lavapipe CI, WARP); console: không | có |
+| **G2.3** Surface Integration | `SurfaceSource` do `platform` cài, surface dò S1–S5 (9.1), `Acquired.surface`, `SharedGpu::create_surface`, SV-1…SV-6 (9.10.2), trường hợp 3 (device dự phòng cửa sổ), bộ vẽ cửa sổ lên `SharedGpu` (surface trong `GateScoped`, thứ tự trường), máy trạng thái Surface/Device phần desktop (9.6), luật `check_boundaries` "Instance/Device chỉ tạo trong `gpu/shared.rs`" áp đủ (6.1 #9; trước G2.3, đường cửa sổ là ngoại lệ tạm có ghi chú) và `create_surface` chỉ trong `gpu/shared.rs` (SV-1). M-1, M-11 | G2.2. Với G2.4: không phụ thuộc cứng, nhưng mỗi device chỉ một nơi gắn callback (1.4): G2.3 vào trước thì cửa sổ giữ `attach_health` trên device chung và G2.4 chuyển nó vào `SharedGpu`; G2.4 vào trước thì G2.3 bỏ `attach_health` | X-C, X-P (trừ X-P (c) Android, không thuộc G2) | GPU: có; console: **có** (X-C mọi biến thể, X-P (a2), (b) minimize/restore) | có |
+| **G2.4** Device Health | Mất device tập trung ở `SharedGpu` (4.3: gắn callback một lần, offscreen kiểm `health`, registry bỏ qua device đã mất, trường hợp 4), thời điểm báo mất (9.2), luật `check_boundaries` cho callback (M-5); `RegistryHealth`/`Poisoned` đầy đủ (9.11.1: thông điệp, quan sát nội bộ, trường `Diagnostics` nếu được duyệt, chốt xử lý panic của `Creation`/`GateScoped`). M-5, M-13 | G2.2 | X-E, X-J; X-Q điểm (P) | GPU: có (phần mềm, phần cứng, CI lavapipe); console: không | có |
+| **G2.5** Resource Accounting | `pending_release` và H1–H5 (9.4) cho tài nguyên engine đang có (viewport pool, atlas, đích/đọc về; phần handle G3 thuộc ADR 0013); sổ `DeviceLedger`, B-1/B-2, L8, trần mặc định, điểm cập nhật trần, hạ trần (9.5); bảo trì `maintenance_deadline` tự hẹn lại và tiếp quản khoản chờ 9.5 (a)–(e), gồm xoá sổ khi mất device; `set_budget` lệnh hoãn (5.3, M-8; test của M-8 là test G3 trong ADR 0013). M-4 bị bác ⇒ gói chỉ còn `held_bytes` chỉ đo và M-3. M-3, M-4, M-8, M-9 | G2.2; G2.4 (9.5 (e) đọc `health`); G2.3 (hạn bảo trì của bộ vẽ cửa sổ, đặt chỗ khi `configure`) | X-L | GPU: có (lavapipe, WARP, RTX); console: bảng 4.10 ghi "không", nhưng các ca X-L (iv) mô tả bộ vẽ cửa sổ (đứng yên, treo, thả), mà quy ước cột đòi console cho mọi lượt có cửa sổ thật — có vẻ mâu thuẫn từ trước, trừ khi các ca đó chạy bằng đường nội bộ không cần cửa sổ thật; chủ dự án xác nhận | có |
+| **G2.6** Concurrency Acceptance | Các hàng đồng thời và phần cứng; đo giai đoạn 1 trên `main`/nhánh tích hợp, giai đoạn 2 trên nhánh prototype; quyết định kỹ thuật gỡ khóa render (6.1 #3, 9.10.4); assert I-1, I-2, L9 dưới tải; báo cáo theo "Lưu ý bắt buộc" (4.10) | G2.1–G2.5 (biến thể cửa sổ của X-B, X-F, X-M cần G2.3) | X-A, X-B (hai giai đoạn), X-D, X-F, X-G, X-I, X-M, X-N | GPU: phần cứng Windows + lavapipe CI; console: **có** (X-A, X-B, X-G, X-I, X-N giai đoạn 2 trên Windows phần cứng; X-B, X-F, X-M biến thể cửa sổ); X-D không cần console | có: harness/test giai đoạn 1 một PR; mã giai đoạn 2 một PR vào nhánh prototype, vào `main` chỉ sau kết luận G2 |
+
+**Ngoài phạm vi từng gói.**
+- G2.1: không tạo device thật, không nối vào bộ vẽ, không gate; không đổi hồ sơ engine (9.3).
+- G2.2: không surface (đường cửa sổ giữ nguyên tới G2.3), không gắn callback mất device (G2.4), không sổ ngân sách hay `pending_release` (G2.5), không giai đoạn 2.
+- G2.3: không Android/iOS (X-P (c)); không thêm nhiều cửa sổ vào `platform` (SV-5 chỉ là quy tắc cho sau này); không đổi bộ so khớp của G2.1.
+- G2.4: không tự phục hồi (G9); không truy vấn health công khai; trường `Diagnostics` công khai chỉ khi M-13 (c) được duyệt và sau G0 PR-3.
+- G2.5: không handle G3/Texture API, không eviction (G10); M-4 bị bác ⇒ không có sổ cưỡng chế.
+- G2.6: không thêm tính năng; mã giai đoạn 2 không vào `main` trước kết luận G2.
+
+**Ánh xạ từng hàng X-* (mỗi hàng đúng một gói hoặc "xuyên suốt"; kiểm bằng grep bảng 4.10).**
+
+| Hàng | Gói | Ghi chú |
+|---|---|---|
+| X-0 | xuyên suốt | điều kiện merge của **mọi** PR (fmt, clippy, test, `check_boundaries`); phần test thuần của bộ so khớp do G2.1 viết; luật Instance/Device áp đủ từ G2.3 |
+| X-A | G2.6 | |
+| X-B | G2.6 | hai giai đoạn |
+| X-C | G2.3 | |
+| X-D | G2.6 | |
+| X-E | G2.4 | |
+| X-F | G2.6 | phần cửa sổ cần G2.3 |
+| X-G | G2.6 | |
+| X-H | G2.2 | |
+| X-I | G2.6 | |
+| X-J | G2.4 | |
+| X-K | G2.1 | (b), (c), (d) chạy thật sau G2.2/G2.3 |
+| X-L | G2.5 | |
+| X-M | G2.6 | phần lỗi scope chặn kết luận; phần trễ chỉ ghi số |
+| X-N | G2.6 | |
+| X-O | G2.1 | phần thật sau G2.2, phần cửa sổ sau G2.3 |
+| X-P | G2.3 | (c) Android không thuộc G2 |
+| X-Q | G2.2 | **riêng điểm chèn (P)** "panic khi huỷ `GpuParts`" thuộc G2.4 (9.11.1) |
+
+**Ánh xạ từng điểm M-\* (mỗi điểm đúng một gói).** M-1 → G2.3; M-2 → G2.1; M-3 → G2.5; M-4 → G2.5; M-5 → G2.4; M-6 → G2.1; M-7 → G2.2; M-8 → G2.5; M-9 → G2.5; M-10 → G2.1; M-11 → G2.3; M-12 → G2.2; M-13 → G2.4. Không điểm M nào xuyên suốt. Các quyết định vòng 4 không đánh số (6.2): khóa mơ hồ + cửa sổ GPU khác (R-10) → G2.3 (trường hợp 3; bộ so khớp ở G2.1 không đổi); X-B giai đoạn 2 trượt → G2.6; X-K (b) trượt → G2.1; X-L phần sổ device trượt → G2.5; chấp nhận 6.3 (i)–(vi) → xuyên suốt.
+
+**Thành phần thiết kế → gói.** I-1 → G2.1 (assert dưới tải ở X-N, G2.6). L1–L7, L9, L10, LD-1…LD-4, I-2, P1-1, P1-2, Q2 → G2.2. S1–S5, SV-1…SV-6, 9.6 phần desktop → G2.3. 4.3, 9.2, 9.11.1 → G2.4. H1–H5, B-1/B-2, L8, 9.5 (a)–(e) → G2.5. Bảng 9.8 giai đoạn 2, 9.10.4 → G2.6.
+
+**Mất device và bảo trì nằm ở đâu.** Mất device (callback, `health`, báo lỗi nhất quán, registry bỏ qua device đã mất) thuộc **G2.4**, vì đó là tình trạng của device và là phần "báo lỗi có kiểm soát" của G9. Hạn bảo trì `maintenance_deadline` (9.5 (b)) thuộc **G2.5**: nó tồn tại chỉ để thu hồi `pending_release`, không có M-3/M-4 thì không có gì để hẹn. Giao của hai phần — xoá sổ khoản chờ của device đã mất (9.5 (e)) — là mã của G2.5, đọc tín hiệu `health` do G2.4 cung cấp.
+
+**Thứ tự khuyến nghị:** G2.1 → G2.2 → G2.4 → G2.3 → G2.5 → G2.6. G2.4 đặt trước G2.3 vì không cần console và để G2.3 bỏ hẳn `attach_health` thay vì chuyển hai lần. Gói **cần máy console** của chủ dự án: G2.3 (toàn bộ nghiệm thu), G2.6 (các lượt giai đoạn 2 trên Windows phần cứng và mọi biến thể cửa sổ), và phần cửa sổ của G2.1 (X-O, X-K (d)); có thể cả G2.5 (X-L (iv), chờ chủ dự án xác nhận ở trên). G2.2 và G2.4 không cần console. Văn bản này **không** khẳng định gói nào sẽ đạt.
+
+**Trạng thái giữa các gói (để chủ dự án quyết nơi merge).**
+- Sau G2.2 và trước G2.3, đường cửa sổ vẫn tự tạo device như `main` hiện nay (không khóa, không đăng ký). So với `main` không lùi, nhưng device đó không nằm trong `live_devices` nên bảo vệ của trường hợp 2 chưa đủ cho tiến trình có cửa sổ + offscreen. Bảo vệ đủ chỉ có từ G2.3.
+- G2 có thể kết thúc bằng phương án A (4.10). Vì vậy đề xuất: G2.1 có thể vào `main` (không đổi hành vi); G2.2–G2.5 mỗi gói một PR vào một **nhánh tích hợp G2** tạo từ `main`, nghiệm thu theo bảng trên, và `main` nhận G2 sau kết luận G2. Phương án khác: merge từng gói vào `main` ở giai đoạn 1. Chủ dự án chọn (6.2).
+- 6.2 đặt điều kiện "G2 không bắt đầu khi chưa có môi trường console". Với cách chia này, G2.1, G2.2, G2.4 không cần console; đề xuất cho phép bắt đầu ba gói đó trước khi có console. Đây là nới một điều kiện đã ghi, chủ dự án quyết (6.2).
+
+**Ngoài phạm vi của mọi gói G2:** Android lifecycle (X-P (c), prototype sau G2); tự phục hồi device (G9 phần tự phục hồi, 9.11.1); Texture API, handle G3 và test G3 của M-8 (ADR 0013); eviction (G10); `GpuContext` công khai (phương án C); ngân sách cấp device như ADR sau nếu M-4 bị bác.
+
+#### 9.11.3 Bảng chỗ sửa vòng 5
 
 | Chỗ sửa | Trước (`decd570`) | Sau |
 |---|---|---|
@@ -888,6 +961,9 @@ Chủ dự án xem bản `decd570` và yêu cầu sửa; các yêu cầu đượ
 | 4.10 X-Q | điểm chèn panic khi huỷ `GpuParts` chỉ ở 9.10.7, assert "lần tạo kế tiếp không phải chờ" | điểm chèn (P) trong bảng; tiêu chí 1–7 ở 9.11.1; I-2 "chưa hoàn tất thành công" |
 | 6.2, 6.3 | M-1…M-12; hệ quả công khai (i)–(v) | thêm M-13 (đánh đổi fail-safe, (a) tên, (b) handle trên device khác, (c) quan sát); 6.3 (vi) |
 | 9.9, mở đầu mục 9, Lịch sử, Chưa kiểm chứng | ghi chính sách cũ là một phần của vòng 4 | ghi chính sách cũ đã thay ở vòng 5 |
+| 9.11.2 (mới) | G2 là một khối, đạt khi X-0…X-Q cùng đạt | sáu gói G2.1–G2.6: phạm vi, phụ thuộc, nghiệm thu, nhu cầu GPU/console, PR riêng; ánh xạ mọi hàng X-* và mọi điểm M-* tới đúng một gói (hoặc xuyên suốt); thứ tự khuyến nghị; trạng thái giữa các gói; ngoài phạm vi |
+| Phạm vi đầu văn bản, 4.10 (mở đầu, kết luận G2) | kết luận và đường đi khi trượt chỉ theo hàng X-* | thêm gói của từng hàng; một gói đạt không có nghĩa G2 đạt |
+| 6.2 | điểm M không gắn gói; ngân sách CI một tổng | mỗi điểm M ghi gói; ngân sách CI chia theo gói; thêm quyết định vòng 5 (nơi merge, bắt đầu gói không cần console, console cho X-L (iv)) |
 
 ---
 
@@ -905,7 +981,7 @@ Chủ dự án xem bản `decd570` và yêu cầu sửa; các yêu cầu đượ
 - Vòng 2: các khẳng định về wgpu (ngữ nghĩa `PollType`, `submit` trả `Option`, `on_submitted_work_done` cần submit/poll kế tiếp, `describe_format_features`, `destroy` trước submit, tạo/thả surface ở DX12/Vulkan/GLES) đọc từ mã nguồn 31.0.1, **chưa chạy**; hành vi driver thật chưa kiểm. Giao thức gate theo lát, sổ ngân sách khóa lá và đường bảo trì là thiết kế chưa có prototype.
 - Vòng 3: timeout acquire 1000 ms và lời gọi `Present` trực tiếp của DX12 đọc từ mã wgpu-core/wgpu-hal 31.0.1, **chưa chạy**; việc backend tôn trọng timeout và thời gian chặn thật của present chưa kiểm (giả định 21). Hạn bảo trì tự hẹn lại, khoản chờ mồ côi, xoá sổ khi mất device, hàng vé FIFO của gate và luật L9 là thiết kế chưa biên dịch thử; chu kỳ bảo trì (16 ms → 250 ms) và T_GPU là đề xuất chưa đo. Hành vi `poll`/callback trên device đã mất chưa kiểm (giả định 22).
 - Vòng 4: cách DX12/Vulkan/GLES/Metal điền `device_pci_bus_id` và việc `Adapter`/`Instance` không so được bằng nhau đọc từ mã wgpu/wgpu-hal/wgpu-types 31.0.1, **chưa chạy**; chưa có máy hai GPU cùng model (giả định 23). `AdapterKey`, bộ so khớp, `SurfaceSource`/`Acquired`/`SharedGpu::create_surface`, `GateScoped`, thứ tự huỷ trường, danh sách thả hoãn, bất biến I-1/I-2 và hook chèn lỗi X-Q là thiết kế chưa biên dịch thử. Hành vi wgpu-core khi thả handle `Device` cuối (chờ GPU rỗi hay hoãn trả bộ nhớ) chưa kiểm (giả định 24). Vòng đời surface trên iOS chưa kiểm. Bộ đếm chồng lấn của X-B chưa có cài đặt; khả năng quan sát được `max_overlap ≥ 2` với cảnh thử nghiệm chưa biết. Sau QC: cơ chế `TeardownState` (mục đang huỷ chiếm chỗ, chờ trước khi tạo) chưa biên dịch thử và khe tranh chấp chưa được tái hiện bằng chạy; nhận định pool viewport thả ngay ở cuối khung là đọc mã tại `8fe08b1`, chưa chạy. Sau phản biện vòng 4: deadline `T_acquire` = 10 s là đề xuất chưa đo; registry/gate tự cài có hạn và rút vé, `Acquired` mới, `TeardownFinalizer`, dấu vết lời gọi của X-B là thiết kế chưa biên dịch thử; hành vi wgpu khi một trường của `GpuParts` panic lúc huỷ chưa kiểm.
-- Vòng 5: trạng thái `RegistryHealth`/`Poisoned`, finalizer hai nhánh theo cờ `completed`, mục `Failed` và tiêu chí X-Q (P) là thiết kế chưa biên dịch thử, chưa chạy. Việc wgpu/driver có còn giữ device sau một panic lúc huỷ hay không không quan sát được (giả định 26); chính sách được chọn là bảo thủ, không phải kết luận rằng wgpu rò.
+- Vòng 5: trạng thái `RegistryHealth`/`Poisoned`, finalizer hai nhánh theo cờ `completed`, mục `Failed` và tiêu chí X-Q (P) là thiết kế chưa biên dịch thử, chưa chạy. Việc wgpu/driver có còn giữ device sau một panic lúc huỷ hay không không quan sát được (giả định 26); chính sách được chọn là bảo thủ, không phải kết luận rằng wgpu rò. Cách chia gói G2.1–G2.6 (9.11.2) là kế hoạch triển khai chưa thử: phụ thuộc giữa gói suy từ đọc văn bản thiết kế, chưa có mã; khả năng merge độc lập của từng gói (vd xử lý `dead_code` của G2.1, ngoại lệ `check_boundaries` tạm của đường cửa sổ trước G2.3) chưa kiểm bằng biên dịch.
 
 ## Lịch sử
 - 2026-12-12: chủ dự án chọn phương án B (A dự phòng), chấp nhận có điều kiện; các điều kiện của chủ dự án đã được áp dụng vào văn bản này. G2 chưa bắt đầu.
@@ -913,4 +989,4 @@ Chủ dự án xem bản `decd570` và yêu cầu sửa; các yêu cầu đượ
 - 2026-12-12 (sửa đổi vòng 2, mục 9): giải mâu thuẫn L7 với chế độ nhiều device (bảng giao thức gate, chờ GPU theo chỉ số riêng và theo lát); G7 dùng khả năng định dạng được phép trên device; viết lại hợp đồng ngân sách device (trần là chính sách quota, điểm cập nhật trần, hoàn trả chỗ, hạ trần, bảo trì khi idle/suspend); quy tắc vô hiệu handle H1–H5; thu hẹp kết luận surface dò và hoàn thiện resume; sửa X-L, X-N, X-O, X-P. Quyết định 6.1 không đổi.
 - 2026-12-12 (sửa đổi vòng 3, mục 9): bảo trì `pending_release` tự hẹn lại và tiếp quản khoản chờ (thả bộ vẽ, treo hết hạn, mất device); bỏ cận "một vsync", thêm hàng vé FIFO và luật L9 không lấy gate lồng nhau, sửa cột huỷ device khớp L3; chốt `set_budget` là lệnh hoãn; G7 kiểm feature bắt buộc của định dạng và dùng khả năng adapter đã hiệu chỉnh ở nhánh downlevel; H4 cố định "bỏ + đếm"; X-L (iv) đạt theo tiến độ, thời gian chỉ ghi số. Thêm M-8, M-9. Quyết định 6.1 không đổi.
 - 2026-12-12 (sửa đổi vòng 4, mục 9.10, theo nhận xét chủ dự án): `AdapterKey` là lớp tương đương, định danh xác định/mơ hồ, dùng lại cần chứng minh tương thích, bất biến I-1 theo khóa; chữ ký surface cuối, surface của Instance bị bỏ không dùng lại, nhiều cửa sổ, Android/iOS; `live_devices` tăng khi đăng ký xong, giảm khi huỷ xong, luật L10 và bất biến I-2; X-B đo chồng lấn thật trên một device phần cứng ở cả hai giai đoạn, gỡ khóa dựa trên X-B; tách "không còn device sống" với "không còn entry"; thêm X-Q, R-10, R-11, giả định 23–25, M-10…M-12. Sau QC độc lập (9.10.6): mục đang huỷ chiếm chỗ tới khi `Drop` xong; 6.3 đủ hệ quả công khai; bất biến sổ B-1/B-2; build thử nghiệm là feature Cargo; kết luận G2 cho mọi hàng; sửa nền số dòng H4/5.3, gate tự cài, thẻ M-9/M-11. Sau phản biện vòng 4 (9.10.7): deadline chung cho `acquire`, `Acquired` surface trước `Arc`, `TeardownFinalizer` (chính sách khi huỷ thất bại của vòng này đã thay ở vòng 5), X-B giới hạn ở chồng phạm vi gate + tiến độ, X-Q/X-N/X-I sửa tiêu chí, việc G2 tách `Serialized`/`GpuCore`, thông điệp `Error::Surface` bắt buộc. Quyết định 6.1 và G0 không đổi.
-- 2026-12-12 (sửa đổi vòng 5, mục 9.11, theo nhận xét chủ dự án về bản `decd570`): huỷ device thất bại không còn được coi như đã huỷ — registry sang `Poisoned` dính, mục `Failed` vẫn được đếm trong `live_devices`, `acquire` lỗi ngay bằng `Error::Device` có lý do/`DeviceId`/backend/adapter, không tạo device mới, không tự phục hồi trong G2 (thuộc phần tự phục hồi của G9); finalizer chọn nhánh theo cờ `completed`; thêm bước 0 của thuật toán tra/tạo, giả định 26, R-12, 6.3 (vi), M-13; X-Q thêm điểm chèn (P). Quyết định 6.1 và G0 không đổi.
+- 2026-12-12 (sửa đổi vòng 5, mục 9.11, theo nhận xét chủ dự án về bản `decd570`): huỷ device thất bại không còn được coi như đã huỷ — registry sang `Poisoned` dính, mục `Failed` vẫn được đếm trong `live_devices`, `acquire` lỗi ngay bằng `Error::Device` có lý do/`DeviceId`/backend/adapter, không tạo device mới, không tự phục hồi trong G2 (thuộc phần tự phục hồi của G9); finalizer chọn nhánh theo cờ `completed`; thêm bước 0 của thuật toán tra/tạo, giả định 26, R-12, 6.3 (vi), M-13; X-Q thêm điểm chèn (P). G2 tách thành sáu gói nghiệm thu G2.1–G2.6 (registry/so khớp adapter; gate/vòng đời; surface; health; kế toán tài nguyên; nghiệm thu đồng thời), mỗi gói một PR với phụ thuộc, tiêu chí X-* và phần ngoài phạm vi riêng; mọi hàng X-* và điểm M-* gắn đúng một gói; thứ tự khuyến nghị và gói cần console; ADR vẫn là một quyết định. Quyết định 6.1 và G0 không đổi.
