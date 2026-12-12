@@ -9,6 +9,7 @@
 
 **Thêm mới (không phá vỡ)**
 - Constructor và setter `with_*` cho các struct cấu hình: `OffscreenConfig::new`, `HeadlessConfig::with_*`, `WindowConfig::new`/`with_title`/`with_size`, `ResourceBudget::new`/`with_*`.
+- Kịch bản input cho headless: `headless::InputScript` (danh sách sự kiện theo mốc thời gian, có `type_text`) và `headless::HeadlessRunner` (`new`, `with_script`, `run`); `headless::run` giữ nguyên. Thêm `Error::InvalidEvent` (đã `#[non_exhaustive]`) cho sự kiện do engine sở hữu bị đưa vào kịch bản.
 
 **Tài liệu**
 - ADR 0014 (SharedGpu, quyền sở hữu GPU) và chỉ mục ADR: thiết kế, chưa có mã.

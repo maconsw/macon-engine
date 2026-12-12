@@ -4,6 +4,9 @@
 //! Chờ bằng `Condvar` (không busy-loop) tới hẹn kế tiếp hoặc tới khi `Proxy::wake`. Ở chế độ
 //! [`TimeMode::Virtual`] đồng hồ là `ManualClock`: driver nhảy thẳng tới hẹn kế tiếp, không ngủ.
 //! Không giữ khoá GPU lúc chờ (`OffscreenRenderer::render` chỉ khoá trong lúc vẽ).
+//!
+//! Cần bơm input vào app (phím, chuột, văn bản) thì dựng [`InputScript`] và chạy bằng
+//! [`HeadlessRunner`]; [`run`] giữ nguyên cho trường hợp không có kịch bản.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
@@ -1056,10 +1059,8 @@ mod tests {
     impl App for Scripted {
         fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
             let text = format!("{event:?}");
-            if matches!(event, PlatformEvent::Resized { .. }) {
-                if let Some(ms) = self.timer_ms {
-                    ctx.set_timer_after(Duration::from_millis(ms)).unwrap();
-                }
+            if let (PlatformEvent::Resized { .. }, Some(ms)) = (&event, self.timer_ms) {
+                ctx.set_timer_after(Duration::from_millis(ms)).unwrap();
             }
             if self.exit_on.is_some_and(|prefix| text.starts_with(prefix)) {
                 ctx.exit();
