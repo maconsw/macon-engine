@@ -76,18 +76,18 @@ fn fixed_scene_stats_are_pinned() {
         return;
     };
     assert_eq!(errors, 0);
-    let expected = |buffers_created| ResourceStats {
-        glyph_cache_entries: 10,
-        viewport_textures: 1,
-        viewport_textures_created: 1,
-        buffers_created,
-        diagnostics: Diagnostics::default(),
-        gpu_bytes_held: 4_194_304 + 6_400,
+    let check = |stats: ResourceStats, buffers_created: u64| {
+        assert_eq!(stats.glyph_cache_entries, 10);
+        assert_eq!(stats.viewport_textures, 1);
+        assert_eq!(stats.viewport_textures_created, 1);
+        assert_eq!(stats.buffers_created, buffers_created);
+        assert_eq!(stats.diagnostics, Diagnostics::default());
+        assert_eq!(stats.gpu_bytes_held, 4_194_304 + 6_400);
     };
-    assert_eq!(one, expected(4));
+    check(one, 4);
     let (three, errors) = stats_after(3, None).expect("renderer");
     assert_eq!(errors, 0);
-    assert_eq!(three, expected(12));
+    check(three, 12);
 }
 
 /// Ngân sách GPU: đích 200x100 (80000 B) + đọc về (hàng đệm 1024 B x 100) + atlas 4 MiB + chỗ cho đúng
@@ -95,10 +95,7 @@ fn fixed_scene_stats_are_pinned() {
 #[test]
 fn over_budget_scene_drops_are_counted_and_reported() {
     let _wd = common::watchdog!();
-    let budget = ResourceBudget {
-        max_gpu_bytes: 80_000 + 102_400 + 4_194_304 + 2 * 64,
-        max_cpu_bytes: HUGE,
-    };
+    let budget = ResourceBudget::new(80_000 + 102_400 + 4_194_304 + 2 * 64, HUGE);
     let Some(mut renderer) = common::renderer(true) else {
         return;
     };
@@ -112,22 +109,15 @@ fn over_budget_scene_drops_are_counted_and_reported() {
             "12 primitives/glyphs/viewports dropped: scene exceeds the resource budget".into()
         ))
     );
-    assert_eq!(
-        stats,
-        ResourceStats {
-            glyph_cache_entries: 0,
-            viewport_textures: 0,
-            viewport_textures_created: 0,
-            buffers_created: 1,
-            diagnostics: Diagnostics {
-                glyphs_dropped: 10,
-                texts_skipped: 0,
-                glyphs_unsupported: 0,
-                viewports_skipped: 1,
-                rects_dropped: 1,
-                over_budget: 12,
-            },
-            gpu_bytes_held: 4_194_304,
-        }
-    );
+    assert_eq!(stats.glyph_cache_entries, 0);
+    assert_eq!(stats.viewport_textures, 0);
+    assert_eq!(stats.viewport_textures_created, 0);
+    assert_eq!(stats.buffers_created, 1);
+    assert_eq!(stats.diagnostics.glyphs_dropped, 10);
+    assert_eq!(stats.diagnostics.texts_skipped, 0);
+    assert_eq!(stats.diagnostics.glyphs_unsupported, 0);
+    assert_eq!(stats.diagnostics.viewports_skipped, 1);
+    assert_eq!(stats.diagnostics.rects_dropped, 1);
+    assert_eq!(stats.diagnostics.over_budget, 12);
+    assert_eq!(stats.gpu_bytes_held, 4_194_304);
 }
