@@ -186,6 +186,42 @@ pub enum PlatformEvent {
     Frame(FrameOutcome),
 }
 
+impl PlatformEvent {
+    /// Dựng sự kiện [`PlatformEvent::Key`] từ ngoài crate (test, kịch bản headless). Dùng hàm này thay
+    /// cho literal biến thể `Key { .. }`, để thêm trường sau này (vd. vị trí phím) không làm hỏng mã dùng.
+    ///
+    /// ```
+    /// use macon_engine::input::{ButtonState, Key, Modifiers, NamedKey};
+    /// use macon_engine::platform::PlatformEvent;
+    ///
+    /// let event = PlatformEvent::key(
+    ///     Key::Named(NamedKey::Insert),
+    ///     ButtonState::Pressed,
+    ///     false,
+    ///     Modifiers::default(),
+    /// );
+    /// // Tương đương literal biến thể.
+    /// assert_eq!(
+    ///     event,
+    ///     PlatformEvent::Key {
+    ///         key: Key::Named(NamedKey::Insert),
+    ///         state: ButtonState::Pressed,
+    ///         repeat: false,
+    ///         modifiers: Modifiers::default(),
+    ///     }
+    /// );
+    /// ```
+    #[must_use]
+    pub const fn key(key: Key, state: ButtonState, repeat: bool, modifiers: Modifiers) -> Self {
+        Self::Key {
+            key,
+            state,
+            repeat,
+            modifiers,
+        }
+    }
+}
+
 /// Ứng dụng nhận sự kiện nền tảng.
 pub trait App {
     /// Xử lý một sự kiện; dùng `ctx` để yêu cầu vẽ, xoá màu hoặc thoát.
