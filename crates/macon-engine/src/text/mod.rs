@@ -105,4 +105,6 @@ impl TextSystem {
 }
 
 #[cfg(test)]
+mod bench_draw;
+#[cfg(test)]
 mod tests;
