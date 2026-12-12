@@ -20,12 +20,10 @@ const PERIOD: Duration = Duration::from_millis(16);
 const TICKS: u32 = 62; // 62 * 16 ms = 992 ms trong 1 s ảo
 
 fn config(time: TimeMode, duration: Option<Duration>) -> HeadlessConfig {
-    HeadlessConfig {
-        time,
-        duration,
-        prefer_software: true,
-        ..HeadlessConfig::new(SIZE)
-    }
+    HeadlessConfig::new(SIZE)
+        .with_time(time)
+        .with_duration(duration)
+        .with_prefer_software(true)
 }
 
 /// Khung thứ `frame` (1-based): ô vuông đỏ dịch sang phải 1 dp mỗi khung.
