@@ -1,0 +1,404 @@
+# ADR 0014 — Sở hữu GPU và SharedGpu (kèm hợp đồng Resource Registry G3 và gói việc G0 API-hygiene)
+
+- **Trạng thái:** Chấp nhận có điều kiện (2026-12-12)
+- **Ngày:** 2026-12-12
+- **Phạm vi:**
+  - G1 là quyết định kiến trúc (chọn phương án B, A dự phòng) — mục 3, 4, 6.
+  - G2 (prototype kiểm chứng) **chưa bắt đầu**; chỉ bắt đầu khi các điều kiện ở mục 6.2 được chủ dự án xác nhận.
+  - G3 (Resource Registry Contract) chỉ là phác thảo nguyên tắc, **chưa freeze** — mục 5.
+- Số dòng mã (file:dòng) tính tại commit dd2c26a của `main`; có thể trôi theo thời gian. Đường dẫn không ghi gốc nằm trong `crates/macon-engine/src/`. Hành vi của wgpu đọc từ mã wgpu 31.0.1 (`wgpu-31.0.1`, `wgpu-types-31.0.1`), chưa thử chạy.
+- Phạm vi cấu trúc repo: engine và UI là hai repo độc lập; không tách crate; không công khai `GpuContext` hay kiểu wgpu trong G1/G2.
+
+---
+
+## 1. Bối cảnh — hiện trạng (đã đọc mã)
+
+### 1.1 Ai tạo Instance/Adapter/Device/Queue
+
+| Đường | Nơi tạo | Instance | Adapter | Device/Queue | Khóa |
+|---|---|---|---|---|---|
+| Cửa sổ | `gpu/surface.rs:40-94` `Renderer::new`, gọi từ `platform/mod.rs:107` (trong `resumed`, `platform/mod.rs:219-237`) | riêng, `new_without_display_handle()` (`gpu/surface.rs:44`) | `compatible_surface: Some(&surface)` (`:48-52`) | `request_device(&Default::default())`, không xin feature (`:53`) | **Không có** |
+| OffscreenRenderer | `offscreen.rs:121-141` | riêng (`:123`) | `force_fallback_adapter: prefer_software` (`:124-128`) | xin `TIMESTAMP_QUERY` nếu adapter có (`:131-136`) | `DEVICE_CREATION` (`:24`, `:122`) |
+| Headless | `headless.rs:266-277` tạo lười `OffscreenRenderer` ở khung đầu | qua offscreen | qua offscreen | qua offscreen | khóa offscreen; không giữ khóa lúc chờ (`headless.rs:6`) |
+| Test đơn vị lib | `gpu/scope.rs:37-54`, `gpu/surface.rs:393-417` | riêng | fallback | riêng | **Không có** |
+| Test tích hợp | `tests/common/mod.rs:37-52` → `OffscreenRenderer::new` | qua offscreen | | | khóa offscreen; thêm `SERIAL` riêng ở `tests/budget.rs:16-20` |
+| Ví dụ | `examples/present_probe.rs:85,95` tự tạo wgpu; các ví dụ khác qua `OffscreenRenderer::new` (vd `examples/offscreen_threads.rs:83-90`, nhiều luồng) | | | | probe: không |
+
+- `Gpu` = `GpuCore {device, queue, rect_pipeline}` + `TextRenderer` + `ViewportPool` + timer + `Accounting` (`gpu/context.rs:12-27`). Lưu ý: không chỉ `rect_pipeline` mà cả `TextRenderer::new(&device, format)` và `ViewportPool::new(&device, format)` phụ thuộc định dạng đích (`gpu/context.rs:35-37`). Chúng vốn là phần riêng của bộ vẽ nên vẫn ở bộ vẽ; chỉ `device/queue` (cùng instance/adapter) chuyển sang `SharedGpu`.
+- Tên `gpu/instance.rs` đã có (mã hoá instance của hình, không liên quan `wgpu::Instance`) ⇒ module mới nên đặt tên khác, đề xuất `gpu/shared.rs`.
+
+### 1.2 Khóa hiện có
+- `static DEVICE_CREATION: Mutex<()>` (`offscreen.rs:24`), `lock_gpu()` bỏ qua poison (`:26-30`); bao `new` (`:122`), `render` gồm `poll(wait_indefinitely)` (`:180`), `Drop` qua `Serialized` (`:33-53`). Tên "CREATION" sai nghĩa.
+- Đường cửa sổ **không khóa** (`gpu/surface.rs:44-54`). Test đơn vị lib tạo device không khóa (`gpu/scope.rs:38`, `gpu/surface.rs:395`).
+
+### 1.3 Vòng đời
+- Cửa sổ: tạo một lần ở `resumed` (`platform/mod.rs:219-228`), `state: Option<Gfx>` (`:88`); huỷ khi `Runner` bị bỏ sau `run_app` (`:53-58`).
+- Offscreen: ứng dụng sở hữu (`offscreen.rs:114-117`); huỷ dưới khóa (`:48-53`).
+- Headless: `Driver.renderer: Option<OffscreenRenderer>` (`headless.rs:223`), tạo lười sau `App::event` (`:265-277`); hợp đồng "app không bao giờ vẽ thì không cần adapter GPU" (`headless.rs:166-167`). macon-ui dựa vào hợp đồng này (nhánh `chore/bump-engine-main` của repo macon-ui, `crates/macon-ui/tests/engine_contract.rs:666-667`; không kiểm lại trong repo này).
+
+### 1.4 Mất device
+- Cửa sổ: `attach_health` gắn `set_device_lost_callback` + `on_uncaptured_error` vào `GpuHealth` (`gpu/surface.rs:339-349`, `resource.rs:98-136`); chỉ báo, không tạo lại (`gpu/surface.rs:160-166`).
+- Offscreen: **không** gắn callback; lỗi qua error scope / `poll` (`offscreen.rs:183-193`).
+- Hai callback là **một ô mỗi device** (wgpu-31.0.1 `src/api/device.rs:871`, `on_uncaptured_error`).
+- Mất device **không** sinh lỗi error scope khi tạo tài nguyên trên device đã destroy; phát hiện chỉ qua callback, có thể trễ một khung (`runtime/frame.rs:27-29`).
+- `Device::destroy()` **panic nếu còn `BufferView` sống** (wgpu-31.0.1 `src/api/device.rs:860-866`) — ảnh hưởng thiết kế test X-E/X-J (không destroy khi buffer đọc về đang map).
+
+### 1.5 Dữ kiện đa device (trích tài liệu trong repo, không đo lại)
+- `docs/research/p2-perf.md:14-31`: own-device + backend mặc định treo 6/21; **shared-instance crash 4/21**; **shared-device 0/39**.
+- 17 luồng own-device treo/livelock; trộn GPU + WARP 0/3 lượt qua (`docs/research/gpu-concurrency.md:14-23`).
+- lavapipe chạy song song bị SIGSEGV 4/10 (`docs/research/gpu-concurrency.md:44`) và 5/11 (`.github/workflows/ci.yml:100-101`) trước khi có khóa rộng, 20/20 lượt sạch sau khóa (`.github/workflows/ci.yml:100-103`).
+- Tạo adapter + device ~0.2 s (`shared-device.md` trên nhánh `origin/e4-5-shared-device-research`; chỉ có trên nhánh đó).
+- Đường cửa sổ với device dùng chung: **chưa đo**.
+
+### 1.6 API wgpu 31 liên quan (đọc mã, chưa thử)
+- `AdapterInfo {name, vendor, device, device_type, device_pci_bus_id, driver, driver_info, backend, …}` (wgpu-types-31.0.1 `src/adapter.rs:147-187`). Không có định danh duy nhất được bảo đảm; `device_pci_bus_id` có thể rỗng tuỳ backend (giả định chưa kiểm chứng 9, mục 4.8).
+- `Device::is_surface_supported(&Surface)` (wgpu-31.0.1 `src/api/device.rs:135`) và `Adapter::is_surface_supported` (`src/api/adapter.rs:160`): kiểm được device **đã có** với surface mới.
+- `Limits::check_limits(&allowed)` (wgpu-types-31.0.1 `src/limits.rs:913`): so giới hạn yêu cầu với giới hạn device.
+- `DeviceLostReason {Unknown, Destroyed}` (wgpu-types-31.0.1 `src/lib.rs:678-683`).
+
+---
+
+## 2. Bối cảnh — vấn đề và ràng buộc
+
+**Vấn đề.**
+- (a) Nhiều Device/Instance cùng lúc treo/crash trên Windows và lavapipe, nguyên nhân gốc chưa rõ (không nằm trong mã engine; wgpu hay driver thì chưa phân biệt được — `docs/research/p2-perf.md`).
+- (b) Khóa toàn cục chỉ bao offscreen; đường cửa sổ và test lib là lỗ hổng.
+- (c) Khóa toàn cục tuần tự hoá mọi render offscreen (không tăng tốc song song) và chuyển một treo thành treo toàn tiến trình.
+- (d) Texture API (ADR 0013, dự kiến, chưa duyệt) cần biết tài nguyên thuộc device nào trước khi chốt handle.
+
+**Ràng buộc cứng.**
+1. `unsafe_code = "forbid"` (`Cargo.toml:15`) — mọi phương án phải dùng API an toàn của wgpu.
+2. Không lộ `wgpu`/`winit` trong chữ ký `pub` (`tools/check_boundaries.py:279-332`).
+3. API OS/`raw_window_handle` chỉ trong `platform` (`tools/check_boundaries.py:33-39,58-73`). Hệ quả: Instance có display handle (cần cho GLES/Wayland) chỉ `platform` mới đưa vào được.
+4. `runtime` không import `gpu`/`offscreen`/`platform`/`headless`; `headless` chỉ đi qua `offscreen` (`tools/check_boundaries.py:338-352`). `runtime` được dùng `crate::resource` (đang dùng, `runtime/context.rs:8`). Không thêm vòng phụ thuộc module.
+5. Public API liên quan (đổi = breaking): `OffscreenRenderer::{new, render, set_budget, resource_stats, set_gpu_timing, take_gpu_time_ns, adapter_name}` (`offscreen.rs:119-201`); `OffscreenConfig { pub prefer_software }` (`offscreen.rs:55-60`); `HeadlessConfig` (`headless.rs:35-51`); `platform::run(WindowConfig, App)` (`platform/mod.rs:35`); `WindowConfig {title, size}` (`runtime/event.rs:11-16`); `Context::{resource_stats, set_budget}` (`runtime/context.rs:94-103`); `ResourceBudget`, `ResourceStats`, `Diagnostics` (`resource.rs:29-82`); `graphics::image::ImageHandle` (`graphics/image.rs:310-315`). Năm struct cấu hình/số liệu (`OffscreenConfig`, `HeadlessConfig`, `WindowConfig`, `ResourceBudget`, `ResourceStats`) và `Diagnostics` **chưa** `#[non_exhaustive]` ⇒ thêm trường nào cũng phá mã dựng bằng struct literal (xử lý ở G0, mục 7).
+6. macon-ui `main` (`b237f2f`, tại thời điểm viết) chỉ dùng `engine::geometry`; nhánh `chore/bump-engine-main` (`a588563`) đã dùng `HeadlessConfig`, `WindowConfig`, `ResourceBudget`, `OffscreenConfig` bằng literal (mục 7.2). Các số này thuộc repo macon-ui, không kiểm lại được trong repo này.
+7. Đổi backend mặc định (bỏ GL) ngoài phạm vi; cần ADR riêng.
+8. **Engine và UI là hai repo độc lập**: mọi thay đổi phá API phải đi qua bump `rev` ghim ở `macon-ui/Cargo.toml:13`; workflow `engine-compat.yml` của macon-ui build với engine **không ghim** mỗi đêm (`.github/workflows/engine-compat.yml:1-22`) ⇒ engine `main` phá API sẽ làm đỏ job này ngay.
+9. **Không tách nhiều crate**: `SharedGpu`, registry, ID nằm trong crate `macon-engine`, `pub(crate)`.
+
+---
+
+## 3. Quyết định — các phương án
+
+Quyết định của chủ dự án: **B — SharedGpu nội bộ do engine sở hữu: CHỌN.** **A — own-device + khóa mở rộng: DỰ PHÒNG** nếu G2 không đạt.
+
+- **A. Giữ own-device mỗi bộ vẽ + khóa mở rộng.** Gom mọi chỗ tạo Instance/Adapter/Device vào một hàm giữ khóa, khóa cả `Renderer::new`/render/drop của cửa sổ, test lib dùng helper chung. Ưu: thay đổi nhỏ, không đổi chữ ký, có dữ liệu "khóa đủ" cho offscreen (`docs/research/gpu-concurrency.md`; `ci.yml:100-101`). Nhược: không chữa gốc; giữ tuần tự hoá mọi render; cửa sổ + offscreen chung khóa ⇒ một `poll(wait_indefinitely)` offscreen dài (`offscreen.rs:334`) làm **giật khung cửa sổ**; vẫn tốn ~0.2–0.4 s mỗi bộ vẽ. Chi phí: S–M.
+- **B. SharedGpu nội bộ do engine sở hữu (chọn).** Sổ đăng ký tiến trình giữ `Weak<SharedGpu>`; bộ vẽ giữ `Arc<SharedGpu>` và phần riêng. Ưu: đúng cấu hình đã đo 0/39 (shared-device); bỏ chi phí tạo device lặp; nền cho texture dùng chéo về sau; **không đổi chữ ký công khai**. Nhược: chỉ chia sẻ **Device** (shared-instance tệ hơn: crash 4/21); trộn phần cứng + phần mềm vẫn là 2 device đồng thời, chưa có số đo; đường cửa sổ cần adapter hỗ trợ surface; Instance không display handle (GLES/Wayland ngoài phạm vi phần cứng hiện có); mất device ảnh hưởng mọi bộ vẽ cùng device. Nhược điểm "khóa chung làm giật khung cửa sổ" của A **cũng áp dụng cho B** khi tiến trình có ≥2 device (mục 4.2, trường hợp 2; rủi ro R-2 ở 4.9). Chi phí: M–L.
+- **C. `GpuContext` công khai** (ứng dụng tự tạo handle mờ): **HOÃN** tới quyết định Texture API; không công khai trong G1/G2. Thêm bề mặt API phải giữ ổn định; chốt sớm khi G2 chưa có số.
+- **D. Interop wgpu ngoài** (ứng dụng đưa `wgpu::Device` vào): **NGOÀI PHẠM VI** — vi phạm ràng buộc 2, buộc semver engine vào semver wgpu; nếu cần thì làm sau Beta như tính năng tùy chọn có ADR riêng.
+
+---
+
+## 4. Quyết định — thiết kế được chấp nhận (B)
+
+### 4.1 Thành phần nội bộ (tất cả `pub(crate)`, module `gpu/shared.rs`)
+
+```
+SharedGpu {                       // một wgpu::Device
+    id: DeviceId,                 // u64 tăng dần, không tái dùng
+    instance, adapter, device, queue,
+    descriptor: DeviceDescriptorKey,   // mục 4.2
+    health: GpuHealth,            // NGUỒN DUY NHẤT về tình trạng device
+    held_bytes: AtomicU64,        // tổng gpu_bytes_held của các bộ vẽ — chỉ đo, không chặn (mục 4.6)
+}
+DeviceRegistry: Mutex<Vec<RegistryEntry>>   // static, một cho cả tiến trình
+RegistryEntry { descriptor, weak: Weak<SharedGpu> }
+GpuGate                                     // bảo vệ thao tác GPU khi ≥2 device (mục 4.2, 4.5)
+```
+
+Bộ vẽ (cửa sổ `Renderer`, `OffscreenRenderer` → `Gpu`) giữ `Arc<SharedGpu>` + phần riêng (pipeline theo định dạng, atlas, viewport pool, `Accounting`, `RendererId`). Một bộ vẽ **gắn với đúng một `DeviceId` suốt đời**, không bao giờ chuyển device.
+
+### 4.2 Registry theo **khả năng tương thích**, không theo hardware/software
+
+**Mô tả device (`DeviceDescriptorKey`)** — ghi lúc tạo, dùng để so khớp:
+
+| Trường | Nguồn | Dùng để |
+|---|---|---|
+| backend | `AdapterInfo.backend` | so khớp bằng nhau |
+| adapter identity | `AdapterInfo.{vendor, device, device_type, driver, name, device_pci_bus_id}` | so khớp bằng nhau (hai GPU giống hệt nhau chỉ phân biệt được nếu `device_pci_bus_id` khác rỗng — giả định chưa kiểm chứng 9) |
+| features | `device.features()` | yêu cầu ⊆ có |
+| limits | `device.limits()` | `required.check_limits(&device_limits)` |
+| health | `SharedGpu.health` | phải "khỏe" (chưa mất, chưa destroy) |
+| surface | **vị từ**, không phải khóa: `device.is_surface_supported(&surface)` với surface tạo từ `instance` của entry | chỉ xét khi yêu cầu có surface |
+
+**Yêu cầu (`DeviceRequest`)**: `{ policy: AdapterPolicy, required_features, required_limits, surface: Option<&Surface> }`. `AdapterPolicy` = **chính sách chọn adapter**: `Default` (phần cứng ưu tiên, như hiện nay) | `Software` (`force_fallback_adapter`, từ `prefer_software`). Policy **không** là định danh: hai policy có thể ra cùng một adapter (vd CI chỉ có lavapipe), một policy có thể ra adapter khác nhau trên máy Intel+NVIDIA.
+
+**Feature**: Beta dùng một hồ sơ feature chung của engine: `required = ∅`; `optional = TIMESTAMP_QUERY` — registry **luôn** xin optional nếu adapter có, bất kể bộ vẽ nào tạo device trước. Lý do: nếu không, `set_gpu_timing` (`offscreen.rs:150-158`) sẽ phụ thuộc thứ tự tạo (cửa sổ tạo trước, không xin feature `gpu/surface.rs:53`). Hệ quả: device cửa sổ có thêm `TIMESTAMP_QUERY` khi adapter hỗ trợ — chi phí chưa đo (giả định chưa kiểm chứng 10). **Limits**: Beta dùng `Limits::default()` như hiện nay; trường để sẵn cho sau.
+
+**Thuật toán tra/tạo** (toàn bộ dưới khóa registry, mục 4.5):
+1. Dọn mục có `Weak` chết.
+2. Duyệt mục còn sống và khỏe: nếu policy của mục = policy yêu cầu, features/limits thoả, và (nếu có surface) `is_surface_supported` ⇒ **dùng lại**.
+3. Không có ⇒ tạo `Instance` mới (không dùng chung Instance giữa device: shared-instance crash 4/21), `request_adapter(policy, compatible_surface)`, đọc `AdapterInfo`. Nếu có mục sống, khỏe, **cùng adapter identity + backend** và thoả features/limits/surface ⇒ bỏ Instance/Adapter vừa tạo, **dùng lại** mục đó (tránh 2 device trên cùng adapter khi hai policy hội tụ). Ngược lại `request_device` ⇒ mục mới.
+4. Trả `Arc<SharedGpu>`; mọi `Arc` tạm tạo trong lúc duyệt được thả **sau** khi nhả khóa registry (mục 4.5, luật L3).
+
+**Bảng chính sách 4 trường hợp:**
+
+| Trường hợp | Nhận diện | Chính sách | Bảo vệ | Ghi nhận |
+|---|---|---|---|---|
+| 1. Cùng device | bước 2/3 trả mục có sẵn | dùng chung `Arc<SharedGpu>` | Giai đoạn 1: giữ tuần tự hoá render/submit/poll/destroy như hiện nay. Giai đoạn 2: cho song song **chỉ sau khi G2 đạt** (X-A giai đoạn 2, X-G, X-M, X-N) | đếm số bộ vẽ trên device |
+| 2. Hai device khác nhau cùng sống | registry có ≥2 mục sống (kể cả device đã mất chưa giải phóng, kể cả device dự phòng của cửa sổ) | cho phép, nhưng **giữ cơ chế bảo vệ** tới khi kiểm chứng riêng (X-B, X-K, X-N): mọi thao tác GPU (tạo, render, submit, poll, destroy/drop) của **mọi** device đi qua `GpuGate` chế độ độc quyền | `GpuGate` độc quyền, **kể cả đường cửa sổ** (hiện chưa khóa) | log + bộ đếm "multi-device" |
+| 3. Adapter không tương thích surface | bước 2 không có mục `is_surface_supported` | **dự phòng có kiểm soát**: tạo device riêng cho cửa sổ (Instance riêng) dưới khóa registry; từ đó tiến trình rơi vào trường hợp 2. Nếu cũng thất bại ⇒ `Error::NoAdapter`/`Error::Surface` như hiện nay | như trường hợp 2 | log + bộ đếm "surface fallback" (G2 X-C ghi số) |
+| 4. Device đang mất / đã destroy | `GpuHealth` đã ghi nhận mất (hiện qua `lost_message().is_some()`, `resource.rs:117-123`) | **không tái sử dụng**: bước 2/3 bỏ qua; bộ vẽ cũ nhận lỗi nhất quán (4.3); bộ vẽ mới nhận device mới | device cũ còn sống tới khi bộ vẽ cuối thả ⇒ đếm vào trường hợp 2 | log lý do mất |
+
+**Cơ chế `GpuGate` đề xuất** (chốt trong G2, không phải API): `RwLock<()>` + `live_devices` (chỉ đổi khi giữ khóa ghi). Thao tác của bộ vẽ lấy khóa đọc rồi kiểm `live_devices == 1`; nếu không (hoặc đang ở giai đoạn 1) thì nhả và lấy khóa ghi. Tạo/huỷ device luôn lấy khóa ghi. Rủi ro: `poll(wait_indefinitely)` dưới khóa đọc chặn tạo device; chính sách ưu tiên writer của `std::sync::RwLock` tuỳ nền tảng ⇒ G2 phải đo (X-N).
+
+### 4.3 Device lost tập trung ở `SharedGpu`
+
+- `SharedGpu` gắn **một lần** `set_device_lost_callback` + `on_uncaptured_error` lúc tạo; ghi vào `SharedGpu.health` (tái dùng `GpuHealth`, `resource.rs:101-136`). Bỏ `attach_health` riêng của cửa sổ (`gpu/surface.rs:339-349`). Không cần danh sách fan-out: mọi bộ vẽ đọc cùng một `health` qua `Arc`.
+- **Trạng thái lỗi nhất quán**: trước mỗi thao tác GPU, bộ vẽ kiểm `shared.health`. Mất ⇒ cửa sổ: `FrameOutcome::GpuError(Error::Device("device lost: …"))` + `surface_stalled` (như `gpu/surface.rs:139-143,160-166`); offscreen/headless: `Err(Error::Device("device lost: …"))` (offscreen **mới** có kiểm này). Cùng chuỗi lý do cho mọi bộ vẽ trên device (lần ghi đầu thắng, `resource.rs:108-115`).
+- **Registry không trả device đã mất** *mà nó biết là đã mất*: bước 2/3 kiểm `health`. Giới hạn: callback có thể đến trễ (`runtime/frame.rs:27-29`) ⇒ một bộ vẽ mới có thể nhận device vừa mất mà chưa được ghi nhận; lần thao tác kế tiếp sẽ báo mất. Không thể bảo đảm tuyệt đối; X-J đo cửa sổ thời gian này.
+- **Không tự phục hồi**: engine không tạo lại device cho bộ vẽ đang có, không upload lại tài nguyên (G3). Ứng dụng muốn phục hồi phải thả bộ vẽ cũ và tạo bộ vẽ mới (offscreen/headless). Đường cửa sổ hiện **không có cách** tạo lại `Renderer` ngoài chạy lại `platform::run` — giới hạn đã có, ghi rõ trong tài liệu.
+- **Kịch bản device mới khi bộ vẽ cũ còn giữ tài nguyên của device đã mất**: R1 giữ `Arc<SharedGpu(D1)>` + atlas/viewport/(sau G3: texture). D1 mất. R2 được tạo ⇒ registry bỏ qua D1, tạo D2. Lúc này D1 (đã mất, chưa giải phóng) + D2 cùng sống ⇒ trường hợp 2 (gate độc quyền). Thao tác của R1 ⇒ `Error::Device` (lost); `destroy_*` của R1 vẫn `Ok` (theo spike, `docs/research/e4-texture-api-spike.md:9-24`); handle của R1 đưa cho R2 ⇒ `Error::InvalidHandle` (khác `RendererId`). Thả R1 ⇒ `Weak` của D1 chết, mục bị dọn ở lần tra sau. Không được `destroy()` D1 khi buffer đọc về còn map (panic, mục 1.4). Kiểm bằng X-J.
+- Lỗi uncaptured: gán cho **device**, không cho bộ vẽ. Cách hiện tại (so bộ đếm trước/sau khung, `gpu/surface.rs:167-175`) có thể gán nhầm lỗi của bộ vẽ khác cùng device khi chạy song song ⇒ giới hạn ghi rõ; X-M đo.
+
+### 4.4 Định danh nội bộ tách bạch
+
+| ID | Kiểu nội bộ | Cấp ở | Ghi chú |
+|---|---|---|---|
+| `DeviceId` | `u64`, `AtomicU64` tăng dần, không tái dùng | tạo `SharedGpu` | ghi vào mỗi mục tài nguyên |
+| `RendererId` | `u64`, như trên | tạo `Gpu` | thay `next_context_id()` (`graphics/image.rs:317-322`); = trường `context` của handle công khai |
+| `ResourceId` | `(RendererId, index u32, Generation)` | bảng generational | phần công khai giữ dạng `ImageHandle {context, index, generation}` trường riêng tư (`graphics/image.rs:310-315`) |
+| `Generation` | `u32`, ô chạm `u32::MAX` bị loại | bảng | như `graphics/image.rs:337-339` |
+
+- Mục trong bảng lưu cả `DeviceId` của tài nguyên ⇒ nội bộ có đủ dữ kiện nếu sau này muốn bảng theo device (thiết kế "không cản" device-level). Handle công khai **không** mang `DeviceId` (bộ vẽ ↔ device cố định).
+- Không công khai các ID này. Có thể đưa `DeviceId` ra `Debug`/log.
+
+### 4.5 `Weak` và không tạo trùng khi truy cập đồng thời
+
+- Registry giữ `Weak<SharedGpu>`; device giải phóng khi bộ vẽ cuối thả. Hệ quả chấp nhận: tạo/thả tuần tự liên tục (vd test) sẽ tạo lại device mỗi lần (~0.2 s), không tệ hơn hiện nay.
+- **Không tạo trùng**: tra + tạo device nằm **trọn trong một khóa registry toàn cục** (giữ cả ~0.2 s tạo device). Không dùng khóa theo từng khóa-khả-năng: khóa theo khóa sẽ cho **tạo hai device khác nhau song song**, đúng cấu hình nguy hiểm nhất (giả định chưa kiểm chứng 7). Đánh đổi: tạo bộ vẽ ở luồng khác phải chờ nhau (như `DEVICE_CREATION` hiện nay); dùng lại device có sẵn chỉ giữ khóa rất ngắn.
+- **Luật chống deadlock** (bắt buộc, kiểm bằng review + X-N):
+  - L1 — Thứ tự khóa: `registry` → `GpuGate` → khóa nội bộ của `GpuHealth`. Không bao giờ lấy `registry` khi đang giữ `GpuGate`.
+  - L2 — Callback wgpu (device lost, uncaptured) **chỉ** đụng `GpuHealth` (Mutex/atomic riêng, `resource.rs:102-135`), không đụng registry hay gate. Lý do: callback có thể chạy đồng bộ bên trong `poll`/`destroy` trên luồng đang giữ gate/registry.
+  - L3 — `Drop` của `SharedGpu` **không** lấy khóa registry (registry tự dọn `Weak` chết ở lần tra sau). `Arc` tạm do `Weak::upgrade` trong lúc duyệt phải được thả **sau** khi nhả khóa registry (nếu nó là tham chiếu mạnh cuối, `Drop` sẽ lấy gate — vẫn đúng thứ tự L1 nhưng kéo dài khóa registry).
+  - L4 — Không thả `Arc<SharedGpu>`/bộ vẽ khi đang giữ `GpuGate` (khóa không tái nhập ⇒ tự deadlock khi `Drop` xin gate).
+  - L5 — "await-free": engine không có `async`; mọi future giải bằng `pollster::block_on` (vd `offscreen.rs:124,132`, `gpu/scope.rs:22-23`). Được phép `block_on` dưới khóa vì mã đồng bộ, nhưng **cấm** giữ khóa qua `.await` nếu sau này có API async; khi đó chuyển sang trạng thái "đang tạo" (in-flight + Condvar) thay vì giữ khóa.
+  - L6 — Poison: bỏ qua như `lock_gpu()` (`offscreen.rs:26-30`); chỉ chèn mục vào registry **sau** khi tạo device thành công để panic giữa chừng không để lại mục hỏng.
+
+### 4.6 Ngân sách
+
+- **`ResourceBudget` là nguồn kế toán thống nhất cho tài nguyên của một bộ vẽ**: atlas, viewport, surface ước tính, đích/đọc về, và (G3) texture/image đều cộng vào `Accounting`/`gpu_bytes_held` (`gpu/context.rs:57-64`, `resource.rs:138-204`). Không có bộ đếm thứ hai: `ImageTable.max_bytes` (`graphics/image.rs:346-353`) phải bỏ hoặc nối vào `Accounting` để không đếm hai lần.
+- **Dự trù cấp device (chưa thực thi trong Beta)**: `SharedGpu.held_bytes` = tổng `gpu_bytes_held` các bộ vẽ trên device, chỉ để đo/log. Rủi ro đã biết: tổng ngân sách riêng từng bộ vẽ có thể vượt VRAM thật của device; Beta chỉ bắt OOM thật qua error scope ⇒ `Error::Budget`/`FrameOutcome::ResourceExhausted` ở bộ vẽ đụng phải. Ngân sách cấp device là ADR sau.
+- Sửa tài liệu `resource.rs:10-28`: ngân sách theo bộ vẽ; VRAM dùng chung khi nhiều bộ vẽ cùng device.
+
+### 4.7 Đường cửa sổ
+- Surface tạo từ `instance` của mục ứng viên; kiểm `device.is_surface_supported` (wgpu `src/api/device.rs:135`). Không hỗ trợ ⇒ trường hợp 3. Tạo lại surface từ `Arc<Window>` khác Instance là được (`platform/mod.rs:107` đã truyền `window.clone()`).
+- Instance không display handle (như nay, `gpu/surface.rs:44`): đủ cho Vulkan/DX12; GLES/Wayland cần display handle, chỉ `platform` cấp được — giới hạn ghi nhận, ngoài phần cứng hiện có.
+- Khi tiến trình có ≥2 device (vd cửa sổ phần cứng + offscreen `prefer_software`), khung cửa sổ phải đi qua gate độc quyền ⇒ **có thể chờ `poll(wait_indefinitely)` của offscreen** (`offscreen.rs:334`, chạy dưới khóa lấy ở `:180`) ⇒ giật khung. X-C phải có biến thể này.
+
+### 4.8 Điều CHƯA biết — giả định chưa kiểm chứng
+1. Device chọn bằng `compatible_surface` của cửa sổ dùng tốt cho offscreen và ngược lại trên máy RTX 5060 — chưa thử.
+2. Hai device đồng thời (phần cứng + WARP) trong chế độ chia sẻ không treo — chưa đo; cấu hình trộn là tệ nhất khi chưa khóa.
+3. Device chung + render song song trên lavapipe không SIGSEGV — chưa đo (số 0/39 là Windows).
+4. Error scope thread-local đủ cô lập lỗi giữa bộ vẽ — dựa tài liệu wgpu, chưa kiểm; lỗi bất đồng bộ (OOM lúc submit, uncaptured) vẫn có thể không gán đúng bộ vẽ.
+5. Huỷ texture còn đang dùng trong submit chưa xong là an toàn (wgpu refcount) — mới có bằng chứng gián tiếp.
+6. Gỡ khóa render không làm treo quay lại trên đường engine (khác spike: có pipeline, atlas, viewport, scope).
+7. Nguyên nhân gốc có thể nằm ở bước tạo device nói chung (vd enumeration adapter); khi đó ngay cả "1 device mỗi adapter" vẫn cần khóa tạo — đã đưa vào thiết kế (4.5).
+8. Ngưỡng hiệu năng ở 4.10 là đề xuất, không phải số đo.
+9. Định danh adapter từ `AdapterInfo` đủ phân biệt adapter thật trên máy nhiều GPU (Intel+NVIDIA; hai GPU cùng model). Chưa có máy để thử (phần cứng AMD/Intel đang chờ).
+10. Xin `TIMESTAMP_QUERY` cho device cửa sổ không đổi hiệu năng/độ ổn định.
+11. `GpuGate` dạng RwLock không gây đói (starvation) tạo device khi có `poll` dài.
+12. Thời gian từ mất device tới khi callback ghi `health` đủ ngắn để X-J có ngưỡng ổn định.
+
+### 4.9 Hệ quả — rủi ro
+- R-1: Registry theo tương thích phức tạp hơn khóa theo hw/sw; lỗi logic so khớp ⇒ tạo trùng hoặc dùng sai device. Giảm bằng test thuần (không GPU) cho bộ so khớp + X-I/X-K.
+- R-2: Đường cửa sổ vào gate khi ≥2 device ⇒ giật khung cửa sổ có thể xảy ra trong B (trước đây chỉ là nhược điểm của A).
+- R-3: "Registry không trả device đã mất" chỉ đúng với mất đã được callback ghi nhận (4.3).
+- R-4: Device cũ đã mất nhưng chưa giải phóng giữ VRAM/RAM tới khi ứng dụng thả bộ vẽ cũ.
+
+### 4.10 Tiêu chí chấp nhận G2 (chấp nhận có điều kiện)
+
+Prototype trên nhánh riêng, viết lại trên `main`; nhánh `e4-5-shared-device-research` chỉ để tham chiếu. An toàn chạy: tiến trình con, ngắt tiến trình ba lớp, giới hạn luồng/vòng, `CARGO_TARGET_DIR` riêng.
+
+**Quy ước cột:** "Khóa GPU" = phải giữ khóa GPU cục bộ của máy kiểm thử (một tiến trình dùng GPU tại một thời điểm) trong suốt lượt chạy. "Console" = **người ngồi máy, phiên console vật lý, không RDP**; bắt buộc cho mọi lượt có cửa sổ thật và mọi lượt trên GPU phần cứng Windows đã **gỡ khóa render** (rủi ro TDR). Môi trường console và lịch người ngồi máy là điều kiện **Còn mở** (mục 6.2).
+
+| # | Thí nghiệm | Lần chạy | Ngưỡng đạt | Khóa GPU | Console |
+|---|---|---|---|---|---|
+| X-0 | Tĩnh: fmt, clippy `-D warnings`, test, `check_boundaries` luật mới (Instance/Device chỉ tạo trong `gpu/shared.rs`, áp cả test lib); test thuần cho bộ so khớp registry (bảng 4.2, không GPU) | 1 | xanh | không | không |
+| X-A | Stress offscreen trên đường engine: 17 luồng × 3 vòng, `Barrier`, nửa phần mềm, so pixel; giai đoạn 1 còn khóa render, giai đoạn 2 gỡ khóa (chỉ trường hợp 1) | Windows 100/giai đoạn; lavapipe CI 30 | 0 treo, 0 crash, 0 ảnh lệch | có | giai đoạn 2 trên Windows phần cứng: **có** |
+| X-B | Chỉ một policy (phần cứng) và chỉ một policy (phần mềm), 17 luồng | Windows 30 mỗi loại | 0 lỗi; X-A lỗi mà X-B sạch ⇒ lỗi do 2 device | có | không (giai đoạn 1) |
+| X-C | Cửa sổ + offscreen cùng tiến trình 5 phút; 2 thứ tự tạo; **thêm biến thể offscreen `prefer_software` (2 device, gate độc quyền)**; ghi `is_surface_supported`, số lần dự phòng | 10 mỗi biến thể (5/thứ tự) | 0 treo/crash; không `surface_stalled`; ảnh offscreen khớp; p95 khung cửa sổ không tệ hơn `main` >10% (biến thể 1 device); biến thể 2 device: **ghi số**, ngưỡng do chủ dự án quyết sau khi có số | có | **có** |
+| X-D | Cô lập error scope: luồng A gây validation error; luồng B vẽ sạch; biến thể 2 bộ vẽ cùng luồng | 1000 vòng × (WARP, RTX) | B thấy 0 lỗi; A thấy đúng số lỗi | có | không |
+| X-E | Mất device: `device.destroy()` trên device chung (không có buffer đang map) | 20 × (phần mềm, phần cứng); CI lavapipe | mọi bộ vẽ trên device báo mất ở thao tác kế tiếp, cùng lý do; registry bỏ qua mục; bộ vẽ mới nhận device mới, vẽ đúng; không treo/panic | có | không |
+| X-F | Hiệu năng: tạo bộ vẽ 2+; `examples/offscreen_threads` 1/2/4/8 luồng; khung cửa sổ p50/p95 | 3 lượt/cấu hình | tạo bộ vẽ 2+ trung vị < 50 ms (giả định chưa kiểm chứng 8); thông lượng offscreen không dưới `p2-perf.md:43-44` quá 10%; ngưỡng mềm | có | **có** (phần cửa sổ) |
+| X-G | Toàn bộ `GPU_TESTS` song song với khóa render đã gỡ | lavapipe `workflow_dispatch` 30; Windows 20 | 0 SIGSEGV/treo; watchdog không bắn | có (Windows) | Windows phần cứng: **có** |
+| X-H | Vòng đời: tạo/huỷ tuần tự 1000 lần; `Weak` chết sau bộ vẽ cuối; bộ nhớ ổn định | 3 | không tăng đơn điệu >10% sau 200 vòng đầu (giả định chưa kiểm chứng 8); registry rỗng cuối test | có | không |
+| X-I | **Không tạo trùng**: 17 luồng qua `Barrier` cùng gọi `OffscreenRenderer::new` cùng cấu hình; thêm biến thể hai policy hội tụ cùng adapter (CI lavapipe: `prefer_software` true/false) | Windows 100; lavapipe 30 | **mọi** lượt: đúng 1 `DeviceId` cho mỗi adapter identity (đếm từ bộ đếm tạo device nội bộ `cfg(test)`/feature thử nghiệm); 0 treo/crash | có | không (giai đoạn 1); giai đoạn 2 Windows phần cứng: có |
+| X-J | **Device mới khi device cũ đã mất nhưng chưa giải phóng**: R1 giữ atlas/viewport (sau G3: texture); `destroy()` D1; tạo R2 trước khi thả R1; R1 render/thao tác; thả R1; biến thể mất device trong lúc R1 đang render ở luồng khác | 20 × (phần mềm, phần cứng); CI lavapipe 30 | R2 nhận `DeviceId` ≠ D1 và vẽ đúng pixel; R1 luôn `Error::Device` (lost) — không `Ok`, không panic — từ thao tác đầu tiên **sau khi** `health` ghi nhận; handle R1 dùng ở R2 ⇒ `InvalidHandle`; sau khi thả R1, D1 được giải phóng (`Weak` chết); ghi độ trễ callback (giả định chưa kiểm chứng 12) | có | không |
+| X-K | **Adapter/backend không tương thích**: (a) test thuần bộ so khớp: bảng backend/identity/features/limits/health/surface, kể cả mô phỏng máy 2 GPU; (b) thật: RTX + WARP đồng thời 17 luồng (trường hợp 2, gate độc quyền); (c) yêu cầu limits vượt device có sẵn ⇒ device mới hoặc lỗi rõ ràng; (d) máy Intel+NVIDIA/AMD khi có | (a) 1, phủ 100% nhánh bảng 4.2; (b) Windows 30; (d) 10 khi có máy | (a) xanh; (b) 0 treo/crash, đúng 2 `DeviceId`; (c) không dùng nhầm device; (d) ghi số | (b)(d) có | (d) có cửa sổ: có |
+| X-L | **Nhiều bộ vẽ chung ngân sách GPU**: N=4 bộ vẽ cùng device, ngân sách riêng khác nhau; vượt ngân sách ở một bộ vẽ; tổng ngân sách > VRAM giả định | 1 lượt × (lavapipe, WARP, RTX) + 10 lặp trên WARP | mỗi bộ vẽ `Error::Budget` đúng ngưỡng của chính nó, không ảnh hưởng bộ vẽ khác; `SharedGpu.held_bytes` = Σ `gpu_bytes_held` **chính xác** sau mỗi khung; không đếm hai lần (sau G3: texture/image) | có | không |
+| X-M | **Cô lập lỗi và chờ GPU giữa bộ vẽ**: mở rộng X-D: R_A tải nặng + `poll(wait_indefinitely)`; R_B vẽ cảnh nhỏ; đo trễ R_B so với chạy một mình; biến thể cửa sổ + offscreen | 1000 vòng (lỗi); 3 lượt × 1 phút (trễ) | lỗi scope: 0 gán nhầm; uncaptured: ghi số (giới hạn đã biết 4.3); trễ: **ghi p50/p95**, ngưỡng mềm đề xuất p95(R_B) ≤ 2× chạy một mình (giả định chưa kiểm chứng 8) | có | biến thể cửa sổ: **có** |
+| X-N | **Tạo/huỷ đồng thời**: 17 luồng mỗi luồng 50 vòng tạo→render→thả, jitter ngẫu nhiên, trộn policy; watchdog | Windows 100; lavapipe 30 | 0 deadlock (watchdog không bắn); 0 crash; bất biến "≤1 device khỏe mỗi adapter identity" đúng ở mọi lần kiểm (assert trong build thử nghiệm); registry rỗng khi hết; không đói tạo device > 5 s (giả định chưa kiểm chứng 11) | có | giai đoạn 2 Windows phần cứng: **có** |
+
+**Lưu ý bắt buộc trong báo cáo G2:** số lần chạy sạch (vd 100/100) **chỉ là bằng chứng cho prototype trên đúng máy/driver đã chạy** (100 lần 0 lỗi ⇒ cận trên xác suất lỗi mỗi lần ~3% theo quy tắc 3/n), **không chứng minh an toàn trên mọi driver/phần cứng**. Báo cáo gồm: phiên bản driver, Windows build, console/RDP, số lần và số lỗi từng ô (kể cả ô 0 lỗi), commit thử nghiệm.
+
+**Kết luận G2:**
+- Đạt khi X-0…X-N đạt (X-F, phần trễ X-M và biến thể 2-device X-C chỉ cần ghi số).
+- Đạt một phần (X-C trượt): B cho offscreen/headless, cửa sổ device riêng dưới gate (lai A+B) — chủ dự án duyệt lại.
+- Không đạt X-A/X-G/X-I/X-N: quay về A.
+- Việc điều tra treo/crash đa device (`docs/research/gpu-concurrency.md`, `docs/research/p2-perf.md`) có thể kết thúc nếu giải pháp an toàn được kiểm chứng.
+
+---
+
+## 5. G3 — Resource Registry Contract (duyệt nguyên tắc, **CHƯA FREEZE**)
+
+> **Chưa freeze:** hợp đồng dưới đây chỉ là nguyên tắc; Texture API **không** được chốt tới khi ADR 0013 và G3 được chủ dự án duyệt. ADR 0013 chưa có văn bản trong repo này (mục 8); G3 phụ thuộc nội dung ADR 0013 khi nó được soạn hoặc khôi phục.
+
+### 5.1 Quyết định đã có của chủ dự án
+
+| Câu hỏi | Quyết định | Hệ quả thiết kế |
+|---|---|---|
+| G3-1 | Handle thuộc **bộ vẽ (renderer)** ở Beta | `context` = `RendererId`; handle bộ vẽ khác ⇒ `InvalidHandle` |
+| G3-2 | **Huỷ tường minh** | `destroy_*`; huỷ lần hai = `InvalidHandle`; không `Drop` tự huỷ; thả bộ vẽ = huỷ mọi tài nguyên của nó |
+| G3-3 | Ngân sách texture **chung `ResourceBudget`** | cộng vào `Accounting`, kiểm lúc tạo ⇒ `Error::Budget` (mục 4.6) |
+| G3-4 | **Không** giữ bản CPU mặc định; ứng dụng tạo lại | sau mất device, handle "chết"; không upload lại |
+| G3-5 | `Context` = **resource service abstraction** | mục 5.3 |
+| G3-6 | Mở rộng `ResourceStats` **ngay ở Alpha** | cần `#[non_exhaustive]` (G0) trước; xem ghi chú 5.4 |
+
+### 5.2 Hợp đồng (nguyên tắc)
+- Handle: bảng generational chung `ResourceTable<T>` (tổng quát hoá `ImageTable`, `graphics/image.rs:346`), handle mờ `Copy + Send`, trường riêng tư `(context, index, generation)`; mục lưu `DeviceId` (4.4). `TextureHandle`, `ImageHandle` dùng chung bảng; `ImageHandle` giữ chữ ký hiện có.
+- **Không được giả định** rằng nới handle sang phạm vi device về sau là nới lỏng, không phá API. Lý do cụ thể: (1) tài liệu công khai đã hứa "của bộ vẽ khác luôn là `Error::InvalidHandle`" (`graphics/image.rs:306-309`, `error.rs:53`) — đổi sang chấp nhận là đổi **hành vi được tài liệu hoá**; (2) handle theo device cần một chủ sở hữu công khai cấp device (`GpuContext`, phương án C, đang hoãn) và các phương thức tạo/huỷ trên chủ đó ⇒ thêm API, có thể đổi ngữ nghĩa huỷ khi bộ vẽ bị thả; (3) ngân sách theo bộ vẽ không còn rõ ai trả cho tài nguyên dùng chung. ⇒ Việc mở rộng sang device **có thể là breaking**, phải có ADR riêng. Thiết kế nội bộ (`DeviceId` trong mục, 4.4) chỉ bảo đảm **không cản**, không bảo đảm không breaking.
+- Mất device: mọi handle của bộ vẽ trên device đó "chết": thao tác ⇒ `Error::Device`, `destroy` vẫn `Ok`.
+- Luồng: thao tác trên luồng sở hữu bộ vẽ; luồng nền đi qua `Proxy` (`docs/research/e4-texture-api-spike.md:25-27`).
+
+### 5.3 `Context` làm resource service — kiểm bằng đọc mã: **khả thi đồng bộ, có 5 chỗ vướng**
+
+**Cách `Context` truy cập bộ vẽ hiện nay:** không truy cập. `Context<'a>` chỉ giữ `&mut TextSystem`, `&mut Timers`, `&Proxy`, `now`, ảnh chụp `ResourceStats`, `Commands` (`runtime/context.rs:16-23`); `set_budget` chỉ ghi lệnh, áp **sau** `event` (`runtime/context.rs:101-103`).
+- Cửa sổ: `Runner::dispatch` dựng `Context` bằng struct literal (`platform/mod.rs:117-124`) rồi gọi `self.app.event` (`:125`); bộ vẽ ở `self.state: Option<Gfx>` (`:88`, `:128`), trường tách rời với `self.text`/`self.timers` ⇒ **mượn `&mut gfx.renderer` song song với `&mut self.text` là hợp lệ** (mượn rời từng trường). `dispatch` chỉ được gọi khi đã có `state` (`:184-186`, `:200-202`, `:253-255`, `:228-229`).
+- Headless: `Driver::deliver` dựng `Context::new` (`headless.rs:247-252`), `renderer: Option<OffscreenRenderer>` (`:223`) là trường riêng ⇒ mượn rời được; **nhưng bộ vẽ chỉ được tạo SAU `event`, khi có khung cần vẽ** (`headless.rs:265-277`).
+- Ràng buộc lớp: `runtime` không được import `gpu`/`offscreen` (`tools/check_boundaries.py:340-343`) ⇒ phải là **trait nội bộ** (vd `pub(crate) trait ResourceService` đặt trong `resource.rs` hoặc `runtime/`), `Context` giữ `Option<&'a mut dyn ResourceService>`; `platform` cài cho `Renderer`, `headless` cài qua `offscreen` (đúng luật `headless` chỉ qua `offscreen`, `:345-349`). Không đưa `Gpu`/`Renderer` vào runtime. Không lộ wgpu.
+
+**Kết luận:** trả `Result<TextureHandle, Error>` **đồng bộ** là khả thi ở cả hai đường: tạo texture + `queue.write_texture` không cần `poll`; bắt OOM/validation đồng bộ bằng cùng mẫu error scope đang dùng mỗi khung (`gpu/scope.rs:15-31`, `pollster::block_on(pop())`). Kết luận này dựa trên đọc quan hệ mượn trường và luật lớp, chưa biên dịch thử. Chỗ vướng phải quyết khi soạn ADR 0013:
+1. **Headless tạo bộ vẽ lười** (`headless.rs:265-277`) và hứa "app không vẽ thì không cần adapter" (`headless.rs:166-167`; macon-ui dựa vào, `engine_contract.rs:666-667` trên nhánh bump). ⇒ service headless phải tạo `OffscreenRenderer` lười **ngay ở lần `create_texture` đầu tiên**; lỗi `NoAdapter` trả qua `create_texture` thay vì qua `headless::run`. Hợp đồng "không cần adapter" giữ được cho app không vẽ **và** không tạo tài nguyên.
+2. **Thứ tự ngân sách**: `set_budget` là lệnh hoãn (`runtime/context.rs:101-103`; áp ở `platform/mod.rs:131-133`, `headless.rs:259-264`), còn `create_texture` đồng bộ ⇒ trong cùng một `event`, `set_budget(b)` rồi `create_texture` sẽ kiểm theo ngân sách **cũ**. Phải chọn: áp `set_budget` ngay (đổi hành vi hiện có) hoặc ghi rõ thứ tự.
+3. **Mất device không lộ ra qua scope khi tạo tài nguyên** (`runtime/frame.rs:27-29`) ⇒ `create_texture` phải kiểm `SharedGpu.health` trước; vẫn có cửa sổ thời gian handle "sinh ra đã chết" (R-3).
+4. **Khóa**: giai đoạn 1 (và khi ≥2 device) tạo texture phải qua gate ⇒ `App::event` trên luồng UI **có thể chặn** chờ `poll` offscreen ở luồng khác. Cần đo (X-M biến thể cửa sổ).
+5. **Điểm dựng `Context`**: 6 chỗ phải cập nhật (`headless.rs:247`, `platform/mod.rs:117`, `:515`, `:722`, `:1010`, `:1268`); các test runtime/platform không có GPU ⇒ service là `None` và phương thức trả lỗi xác định (đề xuất `Error::Device("no GPU renderer in this context")`), không panic.
+
+Lưu ý: `Context` đã có tiền lệ thao tác **có hiệu lực ngay** (`cancel_timer`, `runtime/context.rs:81-84`; `set_timer_*` trả `Result` ngay), nên `create_texture` đồng bộ không phá mô hình "lệnh sau `event`" hơn mức đã có — nhưng tài liệu `runtime/context.rs:15` phải sửa.
+
+**Nếu chọn deferred** (không khuyến nghị nếu 1–5 giải được): cần thiết kế (a) trạng thái `Pending` của handle và quy tắc dùng handle pending trong `DisplayList` của cùng khung; (b) kết quả upload (thành công/thất bại) gắn handle; (c) **kênh báo lỗi riêng** — biến thể `PlatformEvent` mới (enum đã `#[non_exhaustive]`, `runtime/event.rs:61-63`) hoặc truy vấn trạng thái theo handle; **không** dùng `FrameOutcome` để báo lỗi tạo tài nguyên ngoài khung; (d) headless phát cùng kênh.
+
+### 5.4 Ghi chú cho G3-6
+- Sau G0, `ResourceStats` đã `#[non_exhaustive]` ⇒ thêm trường về sau **không** breaking. "Mở rộng ngay ở Alpha" vì vậy chỉ cần các trường **có nguồn dữ liệu thật** ở Alpha; trường cho texture (vd `live_handles`, `texture_bytes`) nên vào cùng gói việc Texture API để tránh trường luôn bằng 0. **Còn mở:** danh sách trường cụ thể (mục 6.2).
+- `Diagnostics` (`resource.rs:47-64`) nằm **trong** `ResourceStats` và cũng sẽ được thêm bộ đếm (vd tài nguyên bị từ chối vì ngân sách) ⇒ đề xuất đưa vào G0 (mục 7); **Còn mở:** cần chủ dự án duyệt.
+
+---
+
+## 6. Quyết định đã chốt, hệ quả và Còn mở
+
+### 6.1 Đã quyết (quyết định của chủ dự án, 2026-12-12)
+
+| # | Câu hỏi | Quyết định |
+|---|---|---|
+| 1 | Phương án G1 | **B**, A dự phòng |
+| 2 | Phạm vi chia sẻ | Theo **adapter tương thích**; không giới hạn cứng toàn tiến trình |
+| 3 | Gỡ khóa render | Chỉ **sau khi G2 đạt**; bảo vệ đa device giữ tới khi có kiểm chứng riêng |
+| 4 | Chính sách mất device | Báo lỗi, **chưa tự phục hồi**; quản lý tập trung ở `SharedGpu` |
+| 5 | Vòng đời device | Registry **`Weak`**, không tạo trùng khi đồng thời |
+| 6 | `#[non_exhaustive]` | Đồng ý, **kèm constructor/`with_*` + migration test**, làm sớm (mục 7) |
+| 7 | `GpuContext` công khai | **Hoãn** tới quyết định Texture API; không công khai trong G1/G2 |
+| 8 | Interop wgpu (D) | **Ngoài phạm vi** |
+| 9 | Luật `check_boundaries` mới | **Đồng ý** (Instance/Device chỉ tạo trong `gpu/shared.rs`, áp cả test lib) |
+| 10 | Tiêu chí G2 | **Đồng ý có điều kiện**: thêm X-I..X-N; số lần chạy sạch chỉ là bằng chứng cho prototype |
+| 11 | Điều tra treo/crash đa device | Có thể **kết thúc** nếu giải pháp an toàn được kiểm chứng |
+| 12 | Nơi đặt ADR | `docs/adr/` của repo engine |
+| 13 | G3 | **Duyệt nguyên tắc, chưa freeze**; câu hỏi G3-1..6 như 5.1 |
+| 14 | Handle/Ownership | Handle thuộc renderer ở Beta; nội bộ không cản device-level |
+| 15 | Ngân sách | `ResourceBudget` là nguồn kế toán thống nhất; dự trù device-level |
+| 16 | Cấu trúc repo | Engine/UI hai repo độc lập; không tách crate |
+
+### 6.2 Còn mở (chờ chủ dự án)
+- **Môi trường kiểm thử console** — máy, lịch người ngồi máy, chấp nhận rủi ro TDR cho các ô "Console: có" ở 4.10. **G2 không bắt đầu khi chưa có.**
+- **Ngân sách CI** — số lượt `workflow_dispatch` lavapipe (ước tính theo 4.10: X-A 30, X-G 30, X-I 30, X-J 30, X-N 30 ⇒ ~150 lượt, chưa tính chạy lại và thời gian mỗi lượt).
+- **Duyệt gói việc G0 API-hygiene** (mục 7) — thay đổi public API; gồm: (a) "Builder" = phương thức `with_*` theo quy ước repo hay kiểu `XxxBuilder` riêng; (b) có đưa `Diagnostics` vào G0 không.
+- **Danh sách trường `ResourceStats` mở rộng ở Alpha** (5.4).
+- **Chọn đồng bộ hay deferred** cho `Context` resource service và cách xử lý 5 chỗ vướng (5.3) — thuộc ADR 0013.
+- **Số hiệu/chỗ đặt ADR 0013** (dự kiến, chưa duyệt) và việc khôi phục các ADR được tham chiếu nhưng chưa có văn bản (mục 8).
+
+### 6.3 Hệ quả — thay đổi public API theo quyết định
+| Hạng mục | Chữ ký công khai | Hành vi công khai | Tài liệu |
+|---|---|---|---|
+| G1/G2 (B) | **không đổi** | bộ vẽ 2+ tạo nhanh; mất device lan mọi bộ vẽ cùng device, lý do giống nhau; offscreen báo mất device bằng `Error::Device`; `adapter_name`/`set_gpu_timing` theo device chung (timestamp luôn xin nếu adapter có); khi ≥2 device, cửa sổ có thể chờ offscreen | `resource.rs:10-28`, `offscreen.rs:18-24`, `docs/research/gpu-concurrency.md` |
+| G0 | thêm constructor/`with_*` (cộng thêm), rồi `#[non_exhaustive]` (**breaking** cho literal và `..x` ngoài crate) | không | hướng dẫn chuyển đổi, compile-fail doctest |
+| G3/Texture | chưa freeze | — | ADR 0013 (dự kiến) |
+
+---
+
+## 7. Gói việc G0 API-hygiene — `#[non_exhaustive]` + constructor/`with_*`
+
+> **Thay đổi public API — cần chủ dự án duyệt TRƯỚC khi làm** (Còn mở, 6.2). Gói việc nhỏ, độc lập với G2, có thể làm trước G2.
+
+### 7.1 Vì sao phải có constructor trước
+`#[non_exhaustive]` trên struct làm mã **ngoài crate** (examples, `tests/`, doctest, benches, macon-ui) **không** dựng được bằng literal, **kể cả** `S { a, ..Default::default() }` hay `S { a, ..S::new(x) }` (functional update cũng bị chặn). Đọc trường và gán trường (`cfg.x = …`) vẫn được. Mã **trong** crate (kể cả `#[cfg(test)]` trong `src/`) không bị ảnh hưởng.
+
+### 7.2 Khối lượng — đếm bằng `git grep` mẫu `Tên *\{` tại `dd2c26a` và macon-ui
+
+**Ngoài crate engine (sẽ vỡ): 35 chỗ**
+| Struct | Số | Vị trí |
+|---|---|---|
+| `OffscreenConfig` | 8 | examples: `benchmark.rs:215`, `offscreen_threads.rs:83`, `runtime_headless.rs:122`, `screenshot.rs:66`, `soak.rs:116`, `tail_spikes.rs:97`, `viewport.rs:133`; tests: `common/mod.rs:38` |
+| `WindowConfig` | 9 | examples: `frames.rs:50`, `input.rs:43`, `rects.rs:60`, `runtime_animation.rs:74`, `runtime_window.rs:70`, `startup.rs:58`, `timer_probe.rs:115`, `viewport.rs:149`, `window.rs:27` |
+| `HeadlessConfig` | 2 | `examples/runtime_headless.rs:83` và `tests/headless.rs:23` — **cả hai dùng `..HeadlessConfig::new(SIZE)`** (dạng bị chặn) |
+| `ResourceBudget` | 13 | tests: `budget.rs:33,398`, `budget_final.rs:32`, `budget_peak.rs:57`, `budget_slots.rs:39`, `budget_total.rs:29`, `qa_p5_budget.rs:106,168`, `resource_snapshot.rs:98`, `text_color.rs:212,541,607,644` |
+| `ResourceStats` | 2 | `tests/resource_snapshot.rs:79,117` (dựng giá trị kỳ vọng để `assert_eq!` cả struct ⇒ phải đổi sang so từng trường) |
+| `Diagnostics` (nếu đưa vào G0) | 1 | `tests/resource_snapshot.rs:122` |
+
+Không có benches (`crates/macon-engine/benches` không tồn tại); `spikes/` không thuộc workspace (`Cargo.toml:3`) và không dùng các kiểu này.
+
+**Bổ sung tính tại `main` hiện tại (218c7fc), sau commit `dd2c26a`:** `lib.rs` có thêm hai doctest cấp crate dựng literal — `lib.rs:61` (`WindowConfig`) và `lib.rs:104` (`HeadlessConfig`, dạng `..HeadlessConfig::new(..)`) — nên G0 PR-2 phải chuyển cả hai (tổng 37 chỗ ngoài crate khi tính doctest). Ví dụ dạng literal còn có trong văn bản `README.md:67,107` và `docs/SDK.md:59,205,225` (khối mã Markdown, không biên dịch nhưng phải cập nhật để khỏi lỗi thời); `docs/research/p1-core.md:24` nhắc dạng literal trong văn xuôi.
+
+**Trong crate (không vỡ, tuỳ chọn chuyển cho nhất quán): 16 chỗ** — `headless.rs:269` (O), `headless.rs:359,424,464,535,608,621,634,708,743` (H ×9, test), `headless.rs:691`, `platform/mod.rs:1270`, `resource.rs:212` (RB ×3), `gpu/context.rs:105` (RS), `gpu/context.rs:96,113` (Diag ×2).
+
+**macon-ui** (đếm trong repo macon-ui, không kiểm lại ở đây): `main` `b237f2f`: **0**. Nhánh `chore/bump-engine-main` (`a588563`, ghim engine `dd2c26a`): **7** trong `crates/macon-ui/tests/engine_contract.rs` — `HeadlessConfig` ×3 (`:659` dạng `..HeadlessConfig::new(..)`, `:718` dạng `..HeadlessConfig::new(..)`, `:890` dạng `..virtual_config(..)`), `WindowConfig` `:705`, `ResourceBudget` `:922,1355`, `OffscreenConfig` `:1124`. Các nhánh khác của macon-ui: 0. Nếu nhánh đổi thì số đổi.
+
+### 7.3 Constructor/`with_*` đề xuất từng struct (bám quy ước repo)
+Quy ước có sẵn: `new(...)` + phương thức `with_*` nhận `self`, `#[must_use]`, `const fn` khi được (`DecodeLimits::new`/`with_max_workspace_bytes`, `graphics/image.rs:71-87`; `FontConfig::with_fallback`/`with_mode`, `text/font.rs:85-99`; `StrokeStyle::with_miter_limit`, `graphics/path.rs:688`); `DecodeLimits` đã là tiền lệ `#[non_exhaustive]` + "dựng bằng `new` hoặc `default()` rồi đổi trường" (`graphics/image.rs:53-56`). **Đề xuất "Builder" = các `with_*` này, không thêm kiểu `XxxBuilder` riêng** (Còn mở, 6.2). Trường vẫn `pub`.
+
+| Struct | Mục tiêu | Đề xuất cụ thể |
+|---|---|---|
+| `OffscreenConfig` (`offscreen.rs:55-60`) | constructor + `Default` + `with_*` | giữ `Default` (đã derive); thêm `pub const fn new() -> Self` (= mặc định, phần cứng); `#[must_use] pub const fn with_prefer_software(self, bool) -> Self` |
+| `HeadlessConfig` (`headless.rs:36-69`) | constructor + `with_*` | giữ `pub fn new(size: Size)` (đã có, `:59-68`); thêm `with_scale_factor(f32)`, `with_time(TimeMode)`, `with_duration(Option<Duration>)`, `with_prefer_software(bool)`, `with_max_events(u64)` — đều `#[must_use]`, `const fn` |
+| `WindowConfig` (`runtime/event.rs:10-16`) | constructor + `with_*` | `pub fn new(title: impl Into<String>, size: Size) -> Self`; `with_title(impl Into<String>)`, `with_size(Size)` (không `const` vì `String`). Không thêm `Default` |
+| `ResourceBudget` (`resource.rs:29-44`) | constructor + `Default` + `with_*` | giữ `Default` (1 GiB/1 GiB); thêm `pub const fn new(max_gpu_bytes: u64, max_cpu_bytes: u64)`; `with_max_gpu_bytes(u64)`, `with_max_cpu_bytes(u64)` |
+| `ResourceStats` (`resource.rs:66-82`) | chỉ `#[non_exhaustive]` (chỉ đọc) | không constructor công khai. Test ngoài crate so từng trường |
+| `Diagnostics` (`resource.rs:47-64`) — **đề xuất thêm** | chỉ `#[non_exhaustive]` (chỉ đọc) | như `ResourceStats` |
+
+### 7.4 Thứ tự migration (mỗi bước một PR, không gộp)
+1. **Engine PR-1 (cộng thêm, không breaking):** thêm constructor/`with_*` + doctest ví dụ cho từng struct. Merge được ngay sau duyệt.
+2. **Engine PR-2:** chuyển các chỗ ngoài crate (examples, tests, doctest cấp crate, ví dụ trong README/SDK) sang constructor/`with_*` (tuỳ chọn cả 16 chỗ trong crate). Vẫn chưa có attribute ⇒ không breaking.
+3. **macon-ui PR:** bump `rev` lên commit có PR-1/PR-2, chuyển 7 chỗ trên nhánh `chore/bump-engine-main` (hoặc nhánh kế thừa) sang constructor. Chờ PR này merge vào `main` macon-ui.
+4. **Engine PR-3 (breaking):** thêm `#[non_exhaustive]` + `compile_fail` doctest cho từng struct + ghi chú phát hành. Chỉ merge sau bước 3, nếu không job đêm `engine-compat` của macon-ui (build với engine `main` không ghim) sẽ đỏ.
+5. macon-ui bump `rev` lên PR-3.
+
+### 7.5 Cách kiểm chứng
+- **Compile-fail doctest** cho từng struct (theo mẫu `runtime/event.rs:23-46`, `error.rs:9-29`): (a) literal đầy đủ trường **không** biên dịch; (b) `S { x, ..S::default()/new(..) }` **không** biên dịch. Kèm doctest dương: `S::new(..).with_*(..)` biên dịch và cho giá trị đúng.
+- **Migration test** `tests/api_hygiene.rs` (ngoài crate): dựng mỗi struct bằng constructor/`with_*`, so với giá trị mong đợi (bảo đảm `with_*` gán đúng trường; `new()` = `Default` khi có cả hai).
+- Engine: `cargo build --examples`, `cargo test --all-targets`, `cargo test --doc`, clippy `-D warnings`, `check_boundaries`.
+- macon-ui: CI thường trên nhánh bump + `engine-compat.yml` `workflow_dispatch` với `engine_ref` = nhánh PR-3 **trước** khi merge PR-3 (`.github/workflows/engine-compat.yml:10-15`).
+- Không cần GPU cho tính đúng của G0 (test GPU hiện có vẫn chạy như thường trong CI).
+
+---
+
+## 8. Nơi đặt ADR và số hiệu
+
+- ADR chính thức đặt ở `docs/adr/` của repo này (xem `docs/adr/README.md`). G1 mang số **0014**; ADR Texture API dự kiến mang số **0013** (chưa duyệt).
+- Các ADR **0007, 0008, 0009, 0011, 0013** được mã và CI nhắc tới nhưng văn bản không có trong repo này; không suy diễn nội dung của chúng. Danh sách nơi tham chiếu nằm ở `docs/adr/README.md`.
+- Việc khôi phục các văn bản đó, và việc ADR 0009 thuộc repo nào (engine hay macon-ui, vì macon-ui cũng tham chiếu), là **Còn mở** (6.2).
+
+---
+
+## Chưa kiểm chứng / giả định
+
+- Tài liệu này được soạn bằng đọc mã và tài liệu; không chạy `cargo`, GPU hay spike để viết nó. Mọi số đo trích từ tài liệu trong repo hoặc từ nhánh, chưa đối chiếu log gốc.
+- Hành vi wgpu (`Device::is_surface_supported`, `Limits::check_limits`, `AdapterInfo`, `Device::destroy` panic khi còn `BufferView`, callback một ô, error scope thread-local) đọc từ mã wgpu 31.0.1, chưa thử.
+- Số đếm literal (mục 7.2) bằng `git grep` mẫu một dòng: có thể sót trường hợp tên và `{` khác dòng hoặc dựng qua macro (đã đọc ngữ cảnh từng chỗ; không thấy macro).
+- Kết luận "khả thi đồng bộ" cho `Context` (5.3) dựa trên đọc quan hệ mượn trường và luật lớp; chưa biên dịch thử thiết kế trait.
+- `GpuGate` RwLock và luật L1–L6 là đề xuất thiết kế, chưa có prototype; các ngưỡng mềm X-F/X-H/X-M/X-N là đề xuất (giả định 8, 11).
+- Giả định 1–12 ở mục 4.8.
+- Số dòng `file:dòng` của macon-ui, nhánh `chore/bump-engine-main` và `shared-device.md` (trên nhánh `origin/e4-5-shared-device-research`) không kiểm lại được trong cây làm việc này.
+- Ước tính ngân sách CI (~150 lượt) là cộng số lượt trong bảng, chưa tính thời gian mỗi lượt.
+
+## Lịch sử
+- 2026-12-12: chủ dự án chọn phương án B (A dự phòng), chấp nhận có điều kiện; các điều kiện của chủ dự án đã được áp dụng vào văn bản này. G2 chưa bắt đầu.
