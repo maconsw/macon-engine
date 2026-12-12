@@ -203,6 +203,9 @@ fn system_cache_never_exceeds_its_entry_limit() {
     assert_eq!(oldest, 1);
 }
 
+/// Kiểm trần byte của BỘ ĐẾM ước lượng (`cache.bytes()`, tính theo độ dài chuỗi), không phải trần RAM
+/// thật: bố cục còn giữ span và glyph đã dàn (`placed`, dựng lười sau khi chèn nên không biết lúc
+/// đếm) mà ước lượng không cộng. Cơ sở của hằng số ở `estimate_basis_working_set_per_layout`.
 #[test]
 fn system_cache_respects_the_byte_limit_with_long_texts() {
     let mut system = system();

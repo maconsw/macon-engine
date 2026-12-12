@@ -23,6 +23,10 @@ const BYTES_PER_TEXT_BYTE: usize = 192;
 /// trong tiến trình riêng cho ~12 KB (chuỗi 20 byte), ~76 KB (200 byte), ~709 KB (2000 byte),
 /// tức thực tế cao hơn ước lượng khoảng 1,2-1,8 lần ở chuỗi dài. Chỉ đếm byte chuỗi nguồn (không có hệ số này) sẽ đánh giá
 /// thấp hơn hai bậc độ lớn.
+///
+/// Giới hạn: chỉ phụ thuộc độ dài chuỗi. Span của bố cục và glyph đã dàn (`placed`, dựng lười sau
+/// khi chèn, nên không đếm được lúc chèn mà không cập nhật lại bộ đếm) không được cộng; tải nhiều
+/// span có thể vượt ước lượng. Đây là trần của bộ đếm, không bảo đảm RSS.
 pub(super) const fn estimated_cost(text_len: usize) -> usize {
     ENTRY_OVERHEAD + text_len * BYTES_PER_TEXT_BYTE
 }
