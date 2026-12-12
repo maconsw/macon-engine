@@ -125,6 +125,20 @@ impl<'a> LayoutKey<'a> {
         key
     }
 
+    /// Khoá giữ nguyên mọi trường nhưng dùng giá trị băm `hash` ghi tay, để test ép nhiều khoá khác
+    /// nhau vào cùng một ô và kiểm nhánh so sánh đầy đủ.
+    #[cfg(test)]
+    pub(super) fn with_hash(mut self, hash: u64) -> Self {
+        self.hash = hash;
+        self
+    }
+
+    /// Giá trị băm hiện tại của khoá.
+    #[cfg(test)]
+    pub(super) fn hash_value(&self) -> u64 {
+        self.hash
+    }
+
     /// Băm mọi trường. `family` chỉ băm loại (không băm id font): hai `Font(id)` khác nhau rơi vào
     /// cùng ô và được phân biệt bằng so sánh đầy đủ.
     fn hash_all(&self) -> u64 {
