@@ -5,6 +5,7 @@
 //! [`TimeMode::Virtual`] đồng hồ là `ManualClock`: driver nhảy thẳng tới hẹn kế tiếp, không ngủ.
 //! Không giữ khoá GPU lúc chờ (`OffscreenRenderer::render` chỉ khoá trong lúc vẽ).
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -14,6 +15,7 @@ use crate::offscreen::{Image, OffscreenConfig, OffscreenRenderer};
 use crate::resource::ResourceBudget;
 use crate::runtime::context::Context;
 use crate::runtime::event::{App, PlatformEvent};
+use crate::runtime::input::{ButtonState, Key, Modifiers, NamedKey};
 use crate::runtime::loop_state::{Commands, LoopState, due_events, settle};
 use crate::runtime::scheduler::{Proxy, Timers, Waker};
 use crate::runtime::time::{Clock, ManualClock, SystemClock};
@@ -57,7 +59,8 @@ pub struct HeadlessConfig {
     pub duration: Option<Duration>,
     /// Ép dùng adapter phần mềm (WARP/lavapipe).
     pub prefer_software: bool,
-    /// Số sự kiện tối đa phát cho app (mỗi `Resized`/`Timer`/`Woken`/`RedrawRequested` tính một).
+    /// Số sự kiện tối đa phát cho app (mỗi `Resized`/`Timer`/`Woken`/`RedrawRequested`
+    /// và mỗi sự kiện của [`InputScript`] tính một).
     /// Vượt thì `Error::Budget` thay vì chạy mãi: chặn app tự xin khung hoặc tự hẹn `0 ms` liên
     /// tục, khi đồng hồ ảo không tiến nên `duration` không bao giờ tới.
     pub max_events: u64,
@@ -230,39 +233,230 @@ impl Pacer for VirtualPacer {
     }
 }
 
+/// Danh sách sự kiện input bơm vào app tại các mốc thời gian, dùng với [`HeadlessRunner::with_script`].
+///
+/// Mốc tính từ lúc bắt đầu chạy, theo đồng hồ đã chọn trong [`HeadlessConfig::time`]. Sự kiện
+/// trùng mốc giữ nguyên thứ tự đã thêm. Chỉ nhận sự kiện input/cửa sổ; sự kiện do engine sở hữu
+/// bị từ chối bằng [`Error::InvalidEvent`].
+///
+/// ```
+/// use std::time::Duration;
+/// use macon_engine::headless::InputScript;
+/// use macon_engine::platform::PlatformEvent;
+///
+/// let script = InputScript::new()
+///     .with(Duration::from_millis(10), PlatformEvent::FocusChanged(true))
+///     .unwrap()
+///     .type_text(Duration::from_millis(20), "ấ", Duration::from_millis(5));
+/// // 1 sự kiện focus + (Key nhấn, TextInput, Key nhả) cho một ký tự.
+/// assert_eq!(script.len(), 4);
+///
+/// // Sự kiện do engine sở hữu bị từ chối.
+/// assert!(InputScript::new().with(Duration::ZERO, PlatformEvent::Woken).is_err());
+/// ```
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct InputScript {
+    /// Sắp tăng dần theo mốc; chèn giữ ổn định với mốc trùng.
+    events: Vec<(Duration, PlatformEvent)>,
+}
+
+impl InputScript {
+    /// Kịch bản rỗng.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Thêm một sự kiện tại mốc `at`.
+    ///
+    /// Trả [`Error::InvalidEvent`] nếu sự kiện do engine sở hữu: `RedrawRequested`, `Woken`,
+    /// `Timer` và `Frame`. Các sự kiện này do driver tự phát; đưa vào kịch bản sẽ làm sai trình tự
+    /// khung và hẹn giờ.
+    pub fn push(&mut self, at: Duration, event: PlatformEvent) -> Result<(), Error> {
+        if matches!(
+            event,
+            PlatformEvent::RedrawRequested
+                | PlatformEvent::Woken
+                | PlatformEvent::Timer(_)
+                | PlatformEvent::Frame(_)
+        ) {
+            return Err(Error::InvalidEvent(format!(
+                "{event:?} is owned by the engine and cannot be scripted"
+            )));
+        }
+        let index = self.events.partition_point(|(when, _)| *when <= at);
+        self.events.insert(index, (at, event));
+        Ok(())
+    }
+
+    /// Như [`push`](Self::push) nhưng nhận và trả kịch bản để nối chuỗi.
+    pub fn with(mut self, at: Duration, event: PlatformEvent) -> Result<Self, Error> {
+        self.push(at, event)?;
+        Ok(self)
+    }
+
+    /// Gõ `text`: mỗi ký tự thành `Key` nhấn, rồi `TextInput`, rồi `Key` nhả, đúng thứ tự như
+    /// đường cửa sổ. Ký tự thứ `i` ở mốc `at + i * step`; ba sự kiện của một ký tự cùng mốc.
+    ///
+    /// Phím: dấu cách là `NamedKey::Space`, `\n` là `NamedKey::Enter`, `\t` là `NamedKey::Tab`,
+    /// ký tự khác là `Key::Character`. Ký tự điều khiển (`\n`, `\t`) không sinh `TextInput`,
+    /// giống đường cửa sổ. Không có phím bổ trợ.
+    #[must_use]
+    pub fn type_text(mut self, at: Duration, text: &str, step: Duration) -> Self {
+        for (i, ch) in text.chars().enumerate() {
+            let when = at.saturating_add(step.saturating_mul(u32::try_from(i).unwrap_or(u32::MAX)));
+            let (key, typed) = match ch {
+                ' ' => (Key::Named(NamedKey::Space), true),
+                '\n' => (Key::Named(NamedKey::Enter), false),
+                '\t' => (Key::Named(NamedKey::Tab), false),
+                _ => (Key::Character(ch.to_string()), !ch.is_control()),
+            };
+            let key_event = |state| PlatformEvent::Key {
+                key: key.clone(),
+                state,
+                repeat: false,
+                modifiers: Modifiers::default(),
+            };
+            let mut events = vec![key_event(ButtonState::Pressed)];
+            if typed {
+                events.push(PlatformEvent::TextInput(ch.to_string()));
+            }
+            events.push(key_event(ButtonState::Released));
+            for event in events {
+                // Key và TextInput không bao giờ là sự kiện của engine, nên không thể lỗi.
+                let _ = self.push(when, event);
+            }
+        }
+        self
+    }
+
+    /// Số sự kiện trong kịch bản.
+    pub fn len(&self) -> usize {
+        self.events.len()
+    }
+
+    /// `true` nếu kịch bản không có sự kiện nào.
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+}
+
+/// Chạy headless có tuỳ chọn mở rộng (kịch bản sự kiện). Khác [`HeadlessConfig`], không phải
+/// `Copy`. [`run`] tương đương `HeadlessRunner::new(config).run(app, on_frame)`.
+///
+/// Sự kiện kịch bản được phát sau `Resized` đầu tiên. Tại cùng một mốc, thứ tự là kịch bản, rồi
+/// `Woken` và hẹn giờ, rồi khung (`RedrawRequested`). Mốc kế tiếp của kịch bản được tính vào lần
+/// chờ; ở [`TimeMode::Virtual`] đồng hồ ảo nhảy tới đó nên kết quả xác định. Mỗi sự kiện kịch bản
+/// tính vào [`HeadlessConfig::max_events`]. Một `Resized` trong kịch bản đổi kích thước và hệ số
+/// tỉ lệ của các khung vẽ sau đó. Sự kiện có mốc sau `duration` không được phát.
+///
+/// Cảnh báo: hết kịch bản, không còn hẹn giờ và `duration = None` ở chế độ ảo thì vòng lặp chờ
+/// `Proxy::wake` mãi. Đặt `duration` hoặc để app gọi `exit`.
+///
+/// ```
+/// use std::time::Duration;
+/// use macon_engine::geometry::Size;
+/// use macon_engine::headless::{HeadlessConfig, HeadlessRunner, InputScript, TimeMode};
+/// use macon_engine::platform::{App, Context, PlatformEvent};
+///
+/// struct Quit;
+/// impl App for Quit {
+///     fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+///         if matches!(event, PlatformEvent::TextInput(_)) {
+///             ctx.exit();
+///         }
+///     }
+/// }
+///
+/// let config = HeadlessConfig::new(Size::new(64.0, 48.0)).with_time(TimeMode::Virtual);
+/// let script = InputScript::new().type_text(Duration::from_millis(5), "a", Duration::ZERO);
+/// // Nhánh `Err` (máy không có font hệ thống) vẫn hợp lệ ở đây.
+/// let _ = HeadlessRunner::new(config)
+///     .with_script(script)
+///     .run(Quit, |_image| {});
+/// ```
+#[must_use]
+pub struct HeadlessRunner {
+    config: HeadlessConfig,
+    script: InputScript,
+}
+
+impl HeadlessRunner {
+    /// Runner với `config` và kịch bản rỗng.
+    pub fn new(config: HeadlessConfig) -> Self {
+        Self {
+            config,
+            script: InputScript::new(),
+        }
+    }
+
+    /// Đặt kịch bản sự kiện (thay kịch bản đã đặt trước đó).
+    pub fn with_script(mut self, script: InputScript) -> Self {
+        self.script = script;
+        self
+    }
+
+    /// Chạy `app` như [`run`], kèm kịch bản đã đặt.
+    pub fn run(self, app: impl App, on_frame: impl FnMut(&Image)) -> Result<(), Error> {
+        let Self { config, script } = self;
+        match config.time {
+            TimeMode::Real => drive(config, script, app, on_frame, &RealPacer),
+            TimeMode::Virtual => drive(
+                config,
+                script,
+                app,
+                on_frame,
+                &VirtualPacer(ManualClock::new()),
+            ),
+        }
+    }
+}
+
 /// Chạy `app` không cửa sổ tới khi nó gọi `exit` hoặc hết `config.duration`. Mỗi khung có
 /// `draw`/`clear` được vẽ bằng `OffscreenRenderer` (tạo lười ở khung đầu tiên) và đưa cho
 /// `on_frame`. App chỉ không bao giờ vẽ thì không cần adapter GPU.
+///
+/// Cần bơm sự kiện input vào app thì dùng [`HeadlessRunner`] với [`InputScript`].
 pub fn run(
     config: HeadlessConfig,
     app: impl App,
     on_frame: impl FnMut(&Image),
 ) -> Result<(), Error> {
-    match config.time {
-        TimeMode::Real => drive(config, app, on_frame, &RealPacer),
-        TimeMode::Virtual => drive(config, app, on_frame, &VirtualPacer(ManualClock::new())),
-    }
+    HeadlessRunner::new(config).run(app, on_frame)
 }
 
 fn drive(
     config: HeadlessConfig,
+    script: InputScript,
     app: impl App,
     on_frame: impl FnMut(&Image),
     pacer: &impl Pacer,
 ) -> Result<(), Error> {
     let wake = Arc::new(Wake::default());
     let proxy = Proxy::new(HeadlessWaker(wake.clone()));
+    let start = pacer.now();
     let end = config
         .duration
         .map(|d| {
-            pacer
-                .now()
+            start
                 .checked_add(d)
                 .ok_or_else(|| Error::Budget("headless duration overflows Instant".into()))
         })
         .transpose()?;
+    let script = script
+        .events
+        .into_iter()
+        .map(|(at, event)| {
+            start
+                .checked_add(at)
+                .map(|when| (when, event))
+                .ok_or_else(|| Error::Budget("headless script time overflows Instant".into()))
+        })
+        .collect::<Result<VecDeque<_>, _>>()?;
     let mut driver = Driver {
         config,
+        size: config.size,
+        scale_factor: config.scale_factor,
+        script,
         app,
         on_frame,
         pacer,
@@ -283,6 +477,11 @@ fn drive(
 
 struct Driver<'p, A, F, P> {
     config: HeadlessConfig,
+    /// Kích thước (dp) và hệ số tỉ lệ hiện hành; đổi khi kịch bản phát `Resized`.
+    size: Size,
+    scale_factor: f32,
+    /// Sự kiện kịch bản chưa phát, đã đổi sang mốc `Instant`, tăng dần.
+    script: VecDeque<(Instant, PlatformEvent)>,
     app: A,
     on_frame: F,
     pacer: &'p P,
@@ -346,8 +545,8 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
             let list = commands.list.take().unwrap_or_default();
             let image = renderer.render(
                 &list,
-                self.config.size,
-                self.config.scale_factor,
+                self.size,
+                self.scale_factor,
                 commands.clear.unwrap_or(Color::BLACK),
                 Some(&mut self.text),
             )?;
@@ -380,6 +579,22 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
             return Ok(());
         }
         loop {
+            while self
+                .script
+                .front()
+                .is_some_and(|(at, _)| *at <= self.pacer.now())
+            {
+                let Some((_, event)) = self.script.pop_front() else {
+                    break;
+                };
+                if let PlatformEvent::Resized { size, scale_factor } = &event {
+                    self.size = *size;
+                    self.scale_factor = *scale_factor;
+                }
+                if self.deliver(event)? {
+                    return Ok(());
+                }
+            }
             let requests = self.proxy.take();
             self.redraw_pending |= requests.redraw;
             if requests.woken && self.deliver(PlatformEvent::Woken)? {
@@ -408,7 +623,8 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
                 return Ok(());
             }
             let pending_frame = self.redraw_pending.then_some(self.not_before).flatten();
-            let until = [self.timers.next_deadline(), pending_frame, end]
+            let next_script = self.script.front().map(|(at, _)| *at);
+            let until = [self.timers.next_deadline(), pending_frame, next_script, end]
                 .into_iter()
                 .flatten()
                 .min();
