@@ -113,6 +113,9 @@ pub struct TextLayout {
     pub(super) spans: Arc<[Span]>,
     /// Byte đầu của từng dòng (đoạn) trong chuỗi gốc.
     pub(super) line_starts: Arc<[usize]>,
+    /// Glyph đã dàn để vẽ, tính lười ở lần vẽ đầu tiên (chia sẻ giữa các bản sao): vẽ lại cùng
+    /// bố cục ở các khung sau không dàn lại từng glyph.
+    pub(super) placed: Arc<OnceLock<Arc<[PlacedGlyph]>>>,
     pub(super) scale: f32,
     pub(super) size: Size,
     pub(super) lines: usize,
@@ -136,8 +139,12 @@ impl TextLayout {
     }
 
     /// Glyph đã dàn, vị trí bút làm tròn pixel, kèm màu span.
-    pub(crate) fn placed_glyphs(&self) -> Vec<PlacedGlyph> {
-        let mut glyphs = Vec::new();
+    pub(crate) fn placed_glyphs(&self) -> Arc<[PlacedGlyph]> {
+        Arc::clone(self.placed.get_or_init(|| self.place_glyphs().into()))
+    }
+
+    fn place_glyphs(&self) -> Vec<PlacedGlyph> {
+        let mut glyphs = Vec::with_capacity(self.report.glyphs);
         for run in self.buffer.layout_runs() {
             let baseline = run.line_y.round() as i32;
             let line_start = self.line_starts.get(run.line_i).copied().unwrap_or(0);
@@ -217,14 +224,19 @@ pub(crate) fn validate_spans(text: &str, spans: &[Span]) -> Result<(), TextLayou
 impl TextSystem {
     /// Kích thước (dp) của `text` khi dàn theo `style`. Chữ rỗng cao đúng một dòng.
     pub fn measure(&mut self, text: &str, style: &TextStyle) -> Size {
-        self.build_layout(text, style, Vec::new(), 1.0)
+        self.build_layout(text, style, &[], 1.0)
             .map_or(Size::new(0.0, 0.0), |layout| layout.size())
     }
 
     /// Dàn `text` ở cỡ vật lý `style.size * scale`; glyph có vị trí bút làm tròn pixel. Đường vẽ dùng
     /// `layout_spans`; hàm này giữ cho test.
     #[cfg(test)]
-    pub(crate) fn layout(&mut self, text: &str, style: &TextStyle, scale: f32) -> Vec<PlacedGlyph> {
+    pub(crate) fn layout(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        scale: f32,
+    ) -> Arc<[PlacedGlyph]> {
         self.layout_spans(text, style, &[], scale)
     }
 
@@ -235,11 +247,12 @@ impl TextSystem {
         style: &TextStyle,
         spans: &[Span],
         scale: f32,
-    ) -> Vec<PlacedGlyph> {
-        let Some(layout) = self.build_layout(text, style, spans.to_vec(), scale) else {
-            return Vec::new();
+    ) -> Arc<[PlacedGlyph]> {
+        let Some(layout) = self.build_layout(text, style, spans, scale) else {
+            return Arc::from([]);
         };
-        let report = report_of(&layout.buffer, self.primary_font(style.family));
+        // Cùng giá trị với `report_of` tính lại: bộ nhớ đệm bị xoá khi font/cấu hình đổi.
+        let report = layout.report;
         self.stats.glyphs_missing += report.missing as u64;
         self.stats.glyphs_fallback += report.fallback as u64;
         layout.placed_glyphs()
@@ -250,19 +263,19 @@ impl TextSystem {
         &mut self,
         text: &str,
         style: &TextStyle,
-        spans: Vec<Span>,
+        spans: &[Span],
         scale: f32,
     ) -> Option<TextLayout> {
         // Văn bản rất dài không vào bộ nhớ đệm: giữ khoá + bố cục của nó tốn hơn lợi.
         if text.len() > LAYOUT_CACHE_MAX_TEXT {
             return self.shape_layout(text, style, spans, scale);
         }
-        let key = LayoutKey::new(text, style, &spans, scale);
+        let key = LayoutKey::new(text, style, spans, scale);
         if let Some(hit) = self.cache.get(&key) {
             return Some(hit);
         }
         let layout = self.shape_layout(text, style, spans, scale)?;
-        self.cache.insert(key, layout.clone());
+        self.cache.insert(&key, layout.clone());
         Some(layout)
     }
 
@@ -271,10 +284,10 @@ impl TextSystem {
         &mut self,
         text: &str,
         style: &TextStyle,
-        spans: Vec<Span>,
+        spans: &[Span],
         scale: f32,
     ) -> Option<TextLayout> {
-        let buffer = self.shape_spans(text, style, &spans, scale)?;
+        let buffer = self.shape_spans(text, style, spans, scale)?;
         let report = report_of(&buffer, self.primary_font(style.family));
         let mut width = 0.0_f32;
         let mut lines = 0_usize;
@@ -304,6 +317,7 @@ impl TextSystem {
             base_line,
             stops: Arc::new(OnceLock::new()),
             spans: spans.into(),
+            placed: Arc::new(OnceLock::new()),
             line_starts: line_starts.into(),
             scale,
             size: Size::new(width / scale, height),
@@ -329,7 +343,7 @@ impl TextSystem {
             return Err(TextLayoutError::FontUnavailable);
         }
         let layout = self
-            .build_layout(text, style, spans, 1.0)
+            .build_layout(text, style, &spans, 1.0)
             .ok_or(TextLayoutError::InvalidSize)?;
         let report = layout.report;
         if strict && (report.missing > 0 || report.fallback > 0) {
