@@ -1,6 +1,6 @@
 # Hướng dẫn dùng SDK: macon-engine
 
-Tài liệu cho người dùng crate `macon-engine` (pre-alpha, `0.0.1`, `publish = false`): API còn đổi. Engine không biết widget; lớp UI (`macon-ui`) nằm trên nó.
+Tài liệu cho người dùng crate `macon-engine` (Developer Preview, `0.1.0-alpha.1`, `publish = false`): API còn đổi. Engine không biết widget; lớp UI (`macon-ui`) nằm trên nó.
 Tên mục trong tài liệu này khớp mã trong `crates/macon-engine/src`. Rustdoc đầy đủ: `cargo doc -p macon-engine --no-deps --open`. Bản đồ module: [`CODEMAP.md`](CODEMAP.md).
 
 Mọi khối mã dưới đây lấy từ rustdoc mức crate (`crates/macon-engine/src/lib.rs`, các ví dụ ở đó là doctest, chép nguyên văn) hoặc trích từ `crates/macon-engine/examples/` (chỉ bỏ thụt lề); nguồn ghi ngay trước khối mã.

@@ -4,7 +4,7 @@ A runtime and 2D graphics engine in Rust, built on [wgpu](https://wgpu.rs), [win
 
 ## Status
 
-Pre-alpha (`0.0.1`). The API is not stable and changes without notice. It is **not published to crates.io**, and the crate name has not been checked for availability or trademark conflicts, so nothing here promises a published name.
+Developer Preview (`0.1.0-alpha.1`). The API is not stable and changes without notice. It is **not published to crates.io**, and the crate name has not been checked for availability or trademark conflicts, so nothing here promises a published name.
 
 ## Requirements
 
