@@ -26,7 +26,17 @@ pub(crate) const BYTES_PER_QUAD: usize = FLOATS_PER_QUAD * 4;
 /// offscreen bắt lỗi hết bộ nhớ của wgpu (error scope) và trả `Error::Budget`; đường cửa sổ bắt bằng
 /// scope đồng bộ quanh cấp phát/vẽ và báo `FrameOutcome::ResourceExhausted` (chưa kiểm với cửa sổ present
 /// thật).
+///
+/// `#[non_exhaustive]`: bên ngoài crate không dựng bằng struct literal (kể cả `..mặc định`); dùng
+/// `ResourceBudget::new(..)`, để thêm trường sau này không làm hỏng mã dùng.
+///
+/// ```compile_fail,E0639
+/// use macon_engine::ResourceBudget;
+///
+/// let _ = ResourceBudget { max_gpu_bytes: 1, max_cpu_bytes: 1 };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ResourceBudget {
     /// Tổng byte GPU tối đa.
     pub max_gpu_bytes: u64,
@@ -73,7 +83,17 @@ impl Default for ResourceBudget {
 }
 
 /// Bộ đếm những thứ đã bị BỎ (không vẽ) vì giới hạn, để không mất âm thầm. Cộng dồn từ khi tạo.
+///
+/// `#[non_exhaustive]`: bên ngoài crate không dựng bằng struct literal (kể cả `..mặc định`); dùng
+/// `Diagnostics::default()`, để thêm trường sau này không làm hỏng mã dùng.
+///
+/// ```compile_fail,E0639
+/// use macon_engine::Diagnostics;
+///
+/// let _ = Diagnostics { glyphs_dropped: 1, ..Diagnostics::default() };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct Diagnostics {
     /// Glyph không vẽ được: atlas đầy / cache đầy / vượt ngân sách (kể cả atlas màu RGBA 4 MiB không vừa
     /// ngân sách khi gặp glyph màu đầu tiên).
@@ -93,7 +113,17 @@ pub struct Diagnostics {
 }
 
 /// Số liệu tài nguyên GPU/cache đang giữ và đã cấp phát; để đo vòng đời, không phải API vẽ.
+///
+/// `#[non_exhaustive]`: bên ngoài crate không dựng bằng struct literal (kể cả `..mặc định`); dùng
+/// `ResourceStats::default()`, để thêm trường sau này không làm hỏng mã dùng.
+///
+/// ```compile_fail,E0639
+/// use macon_engine::ResourceStats;
+///
+/// let _ = ResourceStats { buffers_created: 1, ..ResourceStats::default() };
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct ResourceStats {
     /// Số mục trong cache glyph (kể cả glyph rỗng như khoảng trắng).
     pub glyph_cache_entries: usize,
