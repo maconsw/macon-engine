@@ -1,7 +1,7 @@
 # Phát hành: Developer Preview `0.1.0-alpha.1` và Desktop Beta `0.1.0-beta.1`
 
 Chỉ tag + GitHub pre-release, mã nguồn, **không** crates.io. Tài liệu này chứa định nghĩa hai mốc, lệnh kỹ thuật và kết quả đo; chưa bump version, chưa tạo tag, chưa tạo release, không có workflow phát hành.
-Số liệu đo trên `main` = `ba245cf` (2026-12-10); chạy lại trước khi cắt thật.
+Số liệu đo trên `main` = `ba245cf` (2026-12-10); riêng mục 1 (số tệp/dung lượng gói) và kết quả `cargo deny` ở mục 3 đo lại trên `dd2c26a` (2026-12-11). Chạy lại trước khi cắt thật.
 
 ## 0. Hai mốc
 
@@ -14,7 +14,7 @@ Số liệu đo trên `main` = `ba245cf` (2026-12-10); chạy lại trước khi
 - **E5 Graphics 2D**: clip, ảnh, path, gradient, MSAA hoàn tất; **Texture API công khai** (ADR 0013) hoàn tất.
 - **Architecture Hardening** hoàn tất: A1 gỡ vòng `resource` <-> `render`; A2 tách `text.rs`; A3 tách runtime khỏi `platform.rs`; A4 tách GPU context khỏi `render.rs`. Cổng: toàn bộ test xanh và `tools/check_boundaries.py` không còn vòng phụ thuộc (mục miễn `CYCLE_ALLOW` đã gỡ).
 - **README công khai** và tài liệu **SDK usage** có sẵn: quickstart (tạo `App`, `Context`, `DisplayList`, headless, các ví dụ `runtime_*`), rustdoc mức crate, `cargo doc` không cảnh báo.
-- **Hardware Acceptance** (kiểm trên phần cứng thật) đạt; giới hạn phần cứng hiện có (một máy NVIDIA + WARP/lavapipe, Intel/AMD chưa kiểm) nằm ở `docs/research/stress-long-run.md` khi PR chứa tài liệu đó được merge.
+- **Hardware Acceptance** (kiểm trên phần cứng thật): đã kiểm trên phần cứng hiện có (một máy NVIDIA + WARP/lavapipe); chưa kiểm Intel/AMD và các mục "chưa kiểm tay" (DPI khác 100%, mất surface thật, minimize bằng tay) thì không coi là đạt (`docs/research/core-acceptance-status.md`). Giới hạn ghi ở `docs/research/stress-long-run.md` (đã merge qua #57); mốc alpha chấp nhận giới hạn này, beta thì không.
 
 ## 1. Gói `cargo package` (crate `macon-engine`)
 
@@ -22,7 +22,7 @@ Lệnh: `cargo package -p macon-engine --allow-dirty` (có bước Verify, khôn
 
 | Kiểm | Kết quả |
 |---|---|
-| Đóng gói | 39 tệp, 432 KiB (112,6 KiB nén); bước Verify biên dịch thành công |
+| Đóng gói | 76 tệp, 703,5 KiB (180,4 KiB nén) trên `dd2c26a` (trước đó 39 tệp, 432 KiB trên `ba245cf`: mã tăng); bước Verify biên dịch thành công |
 | `tests/` | 0 tệp (`exclude = ["tests/"]`): không có `tests/fonts` (font Be Vietnam Pro, OFL) và không có `tests/golden` |
 | Nội dung | `src/`, `examples/`, `Cargo.toml`, `Cargo.toml.orig`, `Cargo.lock`, `.cargo_vcs_info.json` |
 | `LICENSE-MIT`, `LICENSE-APACHE` | **không có** trong gói (nằm ở gốc workspace, ngoài thư mục crate; cargo chỉ tự thêm `LICENSE*` trong thư mục crate) |
@@ -52,6 +52,14 @@ Với macon-ui: `version` của workspace, `rev` của `macon-engine` (đổi sa
 
 Thay `<tag>` bằng `v0.1.0-alpha.1` hoặc `v0.1.0-beta.1`.
 
+Trước khi tag, kiểm trên ĐÚNG commit sẽ tag:
+- Cây làm việc sạch (`git status` không còn thay đổi).
+- `version` trong `Cargo.toml` và `Cargo.lock` đồng nhất; chuỗi version cũ (`0.0.1`) không còn trong `README.md`, `docs/SDK.md`, `crates/macon-engine/src/lib.rs` (tìm bằng `git grep "0\.0\.1"`).
+- CI xanh trên chính commit đó (không chỉ trên nhánh PR).
+- `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps` không cảnh báo.
+- `cargo deny` đạt ở CẢ engine và macon-ui; hạn RUSTSEC-2026-0192 chưa quá.
+- Đo lại số tệp/dung lượng gói trên commit phát hành thực tế và cập nhật mục 1.
+
 ```
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
@@ -60,7 +68,9 @@ cargo deny --all-features check
 cargo package -p macon-engine --allow-dirty
 git tag -a <tag> -m "macon-engine <tag> (source only)"
 git push origin <tag>
-gh release create <tag> --repo maconsw/macon-engine --prerelease --title "<tag>" --notes-file RELEASE_NOTES.md
+gh release create <tag> --repo maconsw/macon-engine --prerelease --title "<tag>" --notes-file docs/RELEASE_NOTES.md
 ```
+
+Trước khi chạy: gỡ biểu ngữ "BẢN NHÁP" và mục "Kiểm lại trước khi cắt" khỏi `docs/RELEASE_NOTES.md` (hoặc dùng bản sao đã chỉnh), vì tệp được dùng nguyên văn làm nội dung release.
 
 Không chạy `cargo publish`.
