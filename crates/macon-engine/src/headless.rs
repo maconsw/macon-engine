@@ -1567,4 +1567,49 @@ mod tests {
             script.events
         );
     }
+
+    #[test]
+    fn script_time_that_overflows_instant_is_a_budget_error() {
+        for script in [
+            InputScript::new().with(Duration::MAX, focus()).unwrap(),
+            InputScript::new()
+                .type_text(Duration::MAX, "a", ms(1))
+                .unwrap(),
+        ] {
+            let r = HeadlessRunner::new(virtual_config(ms(10)))
+                .with_script(script)
+                .run(Recorder(Arc::default()), |_| {});
+            // Lỗi tràn được kiểm trước khi tạo `TextSystem`, nên không phụ thuộc font.
+            assert!(
+                matches!(&r, Err(Error::Budget(m)) if m.contains("script time")),
+                "{r:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn resized_with_bad_size_is_accepted_by_push_and_harmless_when_nothing_draws() {
+        let sizes = [
+            Size::new(0.0, 0.0),
+            Size::new(-5.0, 10.0),
+            Size::new(f32::NAN, 10.0),
+        ];
+        let mut script = InputScript::new();
+        for (i, size) in sizes.into_iter().enumerate() {
+            let event = PlatformEvent::Resized {
+                size,
+                scale_factor: 1.0,
+            };
+            script.push(ms(i as u64 + 1), event).unwrap();
+        }
+        let (app, log) = scripted(None, None);
+        let r = HeadlessRunner::new(virtual_config(ms(50)))
+            .with_script(script)
+            .run(app, |_| panic!("app này không được vẽ"));
+        if font_skip(&r) {
+            return;
+        }
+        r.unwrap();
+        assert_eq!(log.lock().unwrap().len(), 4);
+    }
 }

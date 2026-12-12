@@ -220,3 +220,36 @@ fn scripted_resize_changes_the_size_of_later_frames() {
     // Khung đầu ở 64x48 dp, tỉ lệ 1; khung sau `Resized` ở 32x24 dp, tỉ lệ 1,5 = 48x36 pixel.
     assert_eq!(sizes, vec![(64, 48), (48, 36)]);
 }
+
+#[test]
+fn scripted_resize_to_an_invalid_size_fails_the_next_frame_with_an_error() {
+    let _watchdog = common::watchdog!();
+    if renderer(true).is_none() {
+        return;
+    }
+    // `InputScript::push` không kiểm kích thước; khung vẽ sau đó trả `Error::InvalidSize`, không panic.
+    let bad = [
+        (Size::new(0.0, 0.0), 1.0),
+        (Size::new(-5.0, 10.0), 1.0),
+        (Size::new(f32::NAN, 10.0), 1.0),
+        (Size::new(32.0, 24.0), 0.0),
+        (Size::new(32.0, 24.0), f32::NAN),
+    ];
+    for (size, scale_factor) in bad {
+        let script = InputScript::new()
+            .with(
+                Duration::from_millis(10),
+                PlatformEvent::Resized { size, scale_factor },
+            )
+            .unwrap();
+        let cfg = config(TimeMode::Virtual, Some(Duration::from_millis(100)));
+        match HeadlessRunner::new(cfg)
+            .with_script(script)
+            .run(DrawOnResize, |_| {})
+        {
+            Err(Error::InvalidSize(_)) => {}
+            Err(Error::NoAdapter(reason)) => return skip(&reason),
+            other => panic!("{size:?} x{scale_factor}: cần Error::InvalidSize, được {other:?}"),
+        }
+    }
+}

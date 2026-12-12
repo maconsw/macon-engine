@@ -43,7 +43,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `clip.rs` (theo import; 8 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
-  - `headless.rs` (theo import; 4 test)
+  - `headless.rs` (theo import; 5 test)
   - `lifecycle.rs` (theo import; 4 test)
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 26 test)
@@ -72,7 +72,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `budget_total.rs` (theo import; 3 test)
   - `font_resolution.rs` (theo import; 24 test)
   - `hardening_repro.rs` (theo import; 16 test)
-  - `headless.rs` (theo import; 4 test)
+  - `headless.rs` (theo import; 5 test)
   - `headless_script.rs` (theo import; 4 test)
   - `image_decode.rs` (theo import; 20 test)
   - `limits.rs` (theo import; 6 test)
@@ -102,7 +102,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `font_resolution.rs` (theo import; 24 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
-  - `headless.rs` (theo import; 4 test)
+  - `headless.rs` (theo import; 5 test)
   - `headless_script.rs` (theo import; 4 test)
   - `lifecycle.rs` (theo import; 4 test)
   - `limits.rs` (theo import; 6 test)
@@ -171,9 +171,9 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): struct `HeadlessConfig`, `HeadlessRunner`, `InputScript`; enum `TimeMode`; fn `run`; const `DEFAULT_MAX_EVENTS`, `MAX_SCRIPT_EVENTS`
 - Phụ thuộc: `error`, `geometry`, `offscreen`, `resource`, `runtime`, `text`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 29
+- Test đơn vị trong module (`#[test]`): 31
 - Test tích hợp (`tests/`):
-  - `headless.rs` (theo tên; 4 test)
+  - `headless.rs` (theo tên; 5 test)
   - `headless_script.rs` (theo tên; 4 test)
   - `api_hygiene.rs` (theo import; 9 test)
 
@@ -193,7 +193,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `clip.rs` (theo import; 8 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
-  - `headless.rs` (theo import; 4 test)
+  - `headless.rs` (theo import; 5 test)
   - `lifecycle.rs` (theo import; 4 test)
   - `limits.rs` (theo import; 6 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
@@ -216,7 +216,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Test đơn vị trong module (`#[test]`): 42
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 9 test)
-  - `headless.rs` (theo import; 4 test)
+  - `headless.rs` (theo import; 5 test)
   - `headless_script.rs` (theo import; 4 test)
 
 ## resource
@@ -261,7 +261,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Được dùng bởi: `gpu`, `headless`, `platform`
 - Test đơn vị trong module (`#[test]`): 25
 - Test tích hợp (`tests/`):
-  - `headless.rs` (theo import; 4 test)
+  - `headless.rs` (theo import; 5 test)
   - `headless_script.rs` (theo import; 4 test)
 
 ## text
