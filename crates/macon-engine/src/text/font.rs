@@ -28,10 +28,12 @@ pub struct FontId {
 /// Mã hệ thống chữ kế tiếp (không bao giờ tái sử dụng trong một tiến trình).
 pub(super) static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
 
-/// Họ font: họ generic hoặc một font cụ thể đã nạp bằng [`TextSystem::load_font`].
+/// Họ font: họ generic hoặc một font cụ thể đã nạp bằng [`TextSystem::load_font`] hoặc đã tìm theo
+/// tên bằng [`TextSystem::system_font`].
 ///
-/// Tên font tuỳ ý của hệ thống chưa được hỗ trợ (font dự phòng có thể trộn glyph biểu tượng vào
-/// chữ thường, vd. Wingdings): muốn dùng font cụ thể, nạp nó từ bộ nhớ.
+/// Chỉ font có [`FontId`] mới chọn được theo tên (font dự phòng có thể trộn glyph biểu tượng vào
+/// chữ thường, vd. Wingdings, nên không nhận tên tuỳ ý trong `TextStyle`): muốn dùng font hệ thống cụ
+/// thể thì xin id bằng `system_font`, hoặc nạp font từ bộ nhớ bằng `load_font`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FontFamily {
     /// Sans-serif (mặc định; hệ thống hoặc font đã gán bằng [`TextSystem::set_generic`]).
@@ -126,10 +128,15 @@ pub(super) fn system_font_bytes(db: &fontdb::Database) -> u64 {
 }
 
 impl TextSystem {
-    /// Nạp một font từ bộ nhớ (TTF/OTF/TTC); với TTC chỉ face đầu tiên được cấp [`FontId`]. Font
-    /// đầu tiên của hệ thống [`TextSystem::deterministic`] thành sans/serif/mono mặc định; gán lại
-    /// bằng [`TextSystem::set_generic`]. Lỗi `Error::Font` nếu dữ liệu không chứa face dùng được
-    /// (font rác bị từ chối, hệ thống không đổi).
+    /// Nạp một font từ bộ nhớ (TTF/OTF/TTC); với TTC chỉ face đầu tiên được cấp [`FontId`].
+    ///
+    /// Font đầu tiên của hệ thống KHÔNG có font hệ thống ([`TextSystem::deterministic`],
+    /// [`TextSystem::with_font_data`]) thành sans/serif/mono mặc định; gán lại bằng
+    /// [`TextSystem::set_generic`]. Với hệ thống có font hệ thống ([`TextSystem::new`]) việc nạp font
+    /// KHÔNG đổi họ generic nào: muốn dùng font vừa nạp làm sans/serif/mono thì gọi `set_generic`.
+    /// (Trước đây font nạp đầu tiên luôn chiếm cả ba họ generic; xem "Thay đổi hành vi" trong
+    /// `docs/RELEASE_NOTES.md`.) Lỗi `Error::Font` nếu dữ liệu không chứa face dùng được (font rác
+    /// bị từ chối, hệ thống không đổi).
     pub fn load_font(&mut self, font_data: Vec<u8>) -> Result<FontId, Error> {
         if self.loaded.len() >= MAX_FONTS {
             return Err(Error::Budget(format!("more than {MAX_FONTS} loaded fonts")));
@@ -161,7 +168,7 @@ impl TextSystem {
         self.font_bytes += size;
         let font_id = self.mint(self.loaded.len());
         self.loaded.push(LoadedFont { id, family });
-        if self.loaded.len() == 1 {
+        if !self.has_system_fonts && self.loaded.len() == 1 {
             for generic in [
                 FontFamily::SansSerif,
                 FontFamily::Serif,
@@ -173,7 +180,49 @@ impl TextSystem {
         Ok(font_id)
     }
 
-    /// `FontId` của font đã nạp có tên họ `name` (so khớp chính xác).
+    /// Tìm trong font hệ điều hành face có tên họ `family_name` (so khớp chính xác, phân biệt hoa
+    /// thường, vd. `"Consolas"`) và cấp [`FontId`] cho nó, để dùng với [`FontFamily::Font`] hoặc
+    /// [`TextSystem::set_generic`]. Chọn face thường (weight 400, kiểu thường) của họ đó.
+    ///
+    /// Font do hệ điều hành sở hữu nên không tính vào ngân sách byte font (xem
+    /// [`TextSystem::set_font_byte_budget`]); vẫn tính vào [`MAX_FONTS`]. Gọi lại với cùng tên trả
+    /// cùng `FontId`. Hàm này KHÔNG bao giờ đổi họ generic: muốn dùng làm `Monospace` thì gọi thêm
+    /// `set_generic(FontFamily::Monospace, id)`.
+    ///
+    /// `None` nếu không có font nào mang tên đó, đã đủ [`MAX_FONTS`], hoặc hệ thống không có font hệ
+    /// thống (tạo bằng [`TextSystem::deterministic`]/[`TextSystem::with_font_data`]).
+    pub fn system_font(&mut self, family_name: &str) -> Option<FontId> {
+        if !self.has_system_fonts {
+            return None;
+        }
+        let query = fontdb::Query {
+            families: &[Family::Name(family_name)],
+            ..fontdb::Query::default()
+        };
+        let face = self.fonts.db().query(&query)?;
+        if let Some(index) = self.loaded.iter().position(|f| f.id == face) {
+            return Some(self.mint(index));
+        }
+        if self.loaded.len() >= MAX_FONTS {
+            return None;
+        }
+        self.loaded.push(LoadedFont {
+            id: face,
+            family: family_name.to_owned(),
+        });
+        Some(self.mint(self.loaded.len() - 1))
+    }
+
+    /// `Some(true)` nếu face của `id` tự khai báo là đơn cách (bảng `post` của font); `Some(false)`
+    /// nếu không; `None` nếu `id` lạ (của hệ thống khác). Font hỏng có thể khai báo sai: đây là
+    /// thông tin do font cung cấp, không phải kiểm tra bề rộng glyph.
+    pub fn is_monospace(&self, id: FontId) -> Option<bool> {
+        let face = self.font(id)?.id;
+        self.fonts.db().face(face).map(|info| info.monospaced)
+    }
+
+    /// `FontId` của font đã nạp (hoặc đã xin bằng [`TextSystem::system_font`]) có tên họ `name` (so
+    /// khớp chính xác). Không tự tìm trong font hệ thống chưa được xin id: dùng `system_font`.
     pub fn font_by_name(&self, name: &str) -> Option<FontId> {
         self.loaded
             .iter()

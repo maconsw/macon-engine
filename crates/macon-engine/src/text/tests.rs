@@ -530,3 +530,142 @@ mod color_glyphs {
         assert!(matches!(system.rasterize(placed[1].key), Raster::Empty));
     }
 }
+
+/// E-TXT2: font hệ thống theo tên, `is_monospace`, và tự gán generic chỉ khi không có font hệ thống.
+mod system_fonts {
+    use super::*;
+
+    const BEVIETNAM: &[u8] = include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf");
+    const MONO: &[u8] = include_bytes!("../../tests/fonts/MaconTestMono.ttf");
+    const BEVIETNAM_FAMILY: &str = "Be Vietnam Pro";
+
+    /// Hệ thống "giả có font hệ thống": font nằm trong db nhưng KHÔNG qua `load_font` (không tính
+    /// byte, không có `FontId`), và cờ `has_system_fonts` bật, y như `TextSystem::new()`.
+    fn fake_system(fonts: &[&[u8]]) -> TextSystem {
+        let mut system = TextSystem::deterministic();
+        for font in fonts {
+            system.fonts.db_mut().load_font_data(font.to_vec());
+        }
+        system.has_system_fonts = true;
+        system
+    }
+
+    fn generics_unset(system: &TextSystem) -> bool {
+        system.generics.iter().all(Option::is_none)
+    }
+
+    #[test]
+    fn first_loaded_font_does_not_take_generics_when_system_fonts_exist() {
+        let mut system = fake_system(&[BEVIETNAM]);
+        let id = system.load_font(TEST_PRIMARY.to_vec()).unwrap();
+        assert!(generics_unset(&system));
+        assert_eq!(system.font_by_name("Macon Test Primary"), Some(id));
+        // set_generic vẫn gán được rõ ràng (cách giữ hành vi cũ).
+        system.set_generic(FontFamily::Monospace, id).unwrap();
+        assert_eq!(system.generics[2], Some(id));
+        assert_eq!(system.generics[0], None);
+    }
+
+    #[test]
+    fn first_loaded_font_still_takes_generics_without_system_fonts() {
+        let mut system = TextSystem::deterministic();
+        let id = system.load_font(TEST_PRIMARY.to_vec()).unwrap();
+        assert_eq!(system.generics, [Some(id); 3]);
+        // Font nạp thứ hai không đổi generic.
+        system.load_font(TEST_ONE.to_vec()).unwrap();
+        assert_eq!(system.generics, [Some(id); 3]);
+        // `with_font_data` giữ hành vi cũ.
+        let system = TextSystem::with_font_data(TEST_PRIMARY.to_vec()).unwrap();
+        assert!(system.generics.iter().all(Option::is_some));
+    }
+
+    #[test]
+    fn system_font_is_none_without_system_fonts() {
+        let mut system = TextSystem::deterministic();
+        system.load_font(BEVIETNAM.to_vec()).unwrap();
+        // Font nạp bằng bytes nằm trong db nhưng không phải font hệ thống.
+        assert_eq!(system.system_font(BEVIETNAM_FAMILY), None);
+        assert_eq!(system.loaded.len(), 1);
+    }
+
+    #[test]
+    fn system_font_returns_a_stable_id_without_budget_or_generics() {
+        let mut system = fake_system(&[BEVIETNAM, MONO]);
+        let a = system.system_font(BEVIETNAM_FAMILY).expect("face present");
+        let b = system.system_font(BEVIETNAM_FAMILY).expect("face present");
+        assert_eq!(a, b);
+        assert_eq!(system.loaded.len(), 1);
+        assert_eq!(system.stats().font_bytes, 0);
+        assert!(generics_unset(&system));
+        assert_eq!(system.font_by_name(BEVIETNAM_FAMILY), Some(a));
+        // So khớp chính xác, phân biệt hoa thường; tên lạ thì None.
+        assert_eq!(system.system_font("be vietnam pro"), None);
+        assert_eq!(system.system_font("No Such Family"), None);
+        assert_eq!(system.system_font(""), None);
+        // Một họ khác được id khác.
+        let mono = system.system_font("MaconTestMono").unwrap();
+        assert_ne!(a, mono);
+        assert_eq!(system.loaded.len(), 2);
+    }
+
+    #[test]
+    fn system_font_id_is_usable_for_layout_and_strict_validation() {
+        let mut system = fake_system(&[BEVIETNAM]);
+        let id = system.system_font(BEVIETNAM_FAMILY).unwrap();
+        let style = TextStyle::new(16.0).family(FontFamily::Font(id));
+        let layout = system.layout_text("Tiếng Việt", &style, &[]).unwrap();
+        assert!(layout.size().width > 0.0);
+        let report = layout.glyph_report();
+        assert_eq!((report.missing, report.fallback), (0, 0));
+        system
+            .set_font_config(FontConfig::default().with_mode(FontMode::Strict))
+            .unwrap();
+        assert!(system.layout_text("Tiếng Việt", &style, &[]).is_ok());
+    }
+
+    #[test]
+    fn system_font_respects_max_fonts_but_returns_existing_ids() {
+        let mut system = fake_system(&[BEVIETNAM, MONO]);
+        let known = system.system_font(BEVIETNAM_FAMILY).unwrap();
+        let face = system.loaded[0].id;
+        while system.loaded.len() < MAX_FONTS {
+            system.loaded.push(LoadedFont {
+                id: face,
+                family: BEVIETNAM_FAMILY.into(),
+            });
+        }
+        assert_eq!(system.system_font("MaconTestMono"), None);
+        assert_eq!(system.system_font(BEVIETNAM_FAMILY), Some(known));
+        assert!(matches!(
+            system.load_font(TEST_PRIMARY.to_vec()),
+            Err(Error::Budget(_))
+        ));
+    }
+
+    #[test]
+    fn is_monospace_reports_the_face_flag_and_rejects_foreign_ids() {
+        let mut system = fake_system(&[BEVIETNAM, MONO]);
+        let proportional = system.system_font(BEVIETNAM_FAMILY).unwrap();
+        let mono = system.system_font("MaconTestMono").unwrap();
+        assert_eq!(system.is_monospace(proportional), Some(false));
+        assert_eq!(system.is_monospace(mono), Some(true));
+        let other = TextSystem::with_font_data(MONO.to_vec()).unwrap();
+        let foreign = other.font_by_name("MaconTestMono").unwrap();
+        assert_eq!(system.is_monospace(foreign), None);
+    }
+
+    #[test]
+    fn loaded_mono_font_measures_every_ascii_glyph_the_same() {
+        let mut system = TextSystem::with_font_data(MONO.to_vec()).unwrap();
+        let id = system.font_by_name("MaconTestMono").unwrap();
+        assert_eq!(system.is_monospace(id), Some(true));
+        let style = TextStyle::new(20.0).family(FontFamily::Monospace);
+        let narrow = system.measure("iiii", &style);
+        let wide = system.measure("MMMM", &style);
+        assert_eq!(narrow, wide);
+        // 4 ký tự x 600/1000 em x 20 dp.
+        assert!((narrow.width - 48.0).abs() < 0.5, "{}", narrow.width);
+        let report = system.validate("Hello, world! 0123", &style).unwrap();
+        assert_eq!((report.missing, report.fallback), (0, 0));
+    }
+}

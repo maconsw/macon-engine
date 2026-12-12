@@ -46,6 +46,8 @@ pub struct TextSystem {
     cache: LayoutCache,
     font_bytes: u64,
     max_font_bytes: u64,
+    /// `true` khi hệ thống đọc font của hệ điều hành ([`TextSystem::new`]).
+    has_system_fonts: bool,
 }
 
 const LOCALE: &str = "en-US";
@@ -63,6 +65,7 @@ impl TextSystem {
             cache: LayoutCache::default(),
             font_bytes: 0,
             max_font_bytes: DEFAULT_MAX_FONT_BYTES,
+            has_system_fonts: false,
         }
     }
 
@@ -74,6 +77,7 @@ impl TextSystem {
             return Err(Error::Font("no system fonts found".into()));
         }
         let mut system = Self::from_fonts(fonts);
+        system.has_system_fonts = true;
         system.stats.system_font_bytes = system_font_bytes(system.fonts.db());
         Ok(system)
     }
