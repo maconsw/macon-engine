@@ -1,6 +1,7 @@
 //! Ngữ cảnh GPU: thiết bị, hàng đợi, pipeline hình và trạng thái riêng của một bộ vẽ (atlas chữ, pool
 //! viewport, kế toán ngân sách, chẩn đoán). Việc vẽ nằm ở `draw.rs`, bề mặt cửa sổ ở `surface.rs`.
 
+use crate::memory::{CacheError, MemoryLedger};
 use crate::resource::{Accounting, Diagnostics, ResourceStats};
 
 use super::pipeline::create_rect_pipeline;
@@ -47,6 +48,16 @@ impl Gpu {
             timer,
             acct: Accounting::default(),
         }
+    }
+
+    /// Gắn pool viewport (cache `GpuLayer` của engine) vào sổ cái `ledger`.
+    pub(crate) fn attach_memory(&mut self, ledger: &MemoryLedger) -> Result<(), CacheError> {
+        self.viewports.attach(ledger)
+    }
+
+    /// Bỏ texture viewport đang giữ cho tới khi vừa hạn mức hiện tại trong sổ (hạn mức vừa giảm).
+    pub(crate) fn fit_memory(&mut self) {
+        self.viewports.fit_to_quota();
     }
 
     /// Trả texture viewport đang rảnh cho GPU (khung trước dùng, khung này chưa cần).

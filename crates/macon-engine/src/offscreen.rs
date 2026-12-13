@@ -9,6 +9,7 @@ use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::{Color, Size};
 use crate::gpu::{Gpu, checked_target_size};
+use crate::memory::MemoryLedger;
 use crate::resource::ResourceBudget;
 use crate::text::TextSystem;
 
@@ -170,10 +171,26 @@ impl OffscreenRenderer {
             ..Default::default()
         }))
         .map_err(|e| Error::Device(e.to_string()))?;
+        let mut gpu = Gpu::new(device, queue, FORMAT);
+        // Dùng độc lập: pool viewport giữ một sổ cái riêng với hồ sơ mặc định (ADR 0017 QĐ-12).
+        gpu.attach_memory(&MemoryLedger::new())
+            .map_err(|e| Error::Budget(e.to_string()))?;
         Ok(Self {
-            gpu: Serialized(Some(Gpu::new(device, queue, FORMAT))),
+            gpu: Serialized(Some(gpu)),
             adapter_name,
         })
+    }
+
+    /// Chuyển cache của bộ vẽ (pool viewport) sang sổ cái `ledger` của runner headless.
+    pub(crate) fn attach_memory(&mut self, ledger: &MemoryLedger) -> Result<(), Error> {
+        self.gpu
+            .attach_memory(ledger)
+            .map_err(|e| Error::Budget(e.to_string()))
+    }
+
+    /// Cho cache của bộ vẽ đuổi về dưới hạn mức hiện tại trong sổ.
+    pub(crate) fn fit_memory(&mut self) {
+        self.gpu.fit_memory();
     }
 
     /// Số liệu tài nguyên hiện tại (đo vòng đời cache/pool).

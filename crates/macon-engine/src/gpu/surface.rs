@@ -125,6 +125,19 @@ impl Renderer {
                 .unwrap_or(u64::MAX);
     }
 
+    /// Gắn cache của bộ vẽ (pool viewport) vào sổ cái của vòng lặp.
+    pub(crate) fn attach_memory(
+        &mut self,
+        ledger: &crate::memory::MemoryLedger,
+    ) -> Result<(), crate::memory::CacheError> {
+        self.gpu.attach_memory(ledger)
+    }
+
+    /// Cho cache của bộ vẽ đuổi về dưới hạn mức hiện tại trong sổ (gọi ngay khi hạn mức giảm).
+    pub(crate) fn fit_memory(&mut self) {
+        self.gpu.fit_memory();
+    }
+
     /// Đặt ngân sách cho các khung sau.
     pub(crate) fn set_budget(&mut self, budget: ResourceBudget) {
         self.gpu.acct.budget = budget;

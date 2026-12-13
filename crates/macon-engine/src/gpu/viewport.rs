@@ -1,6 +1,10 @@
 //! Texture của viewport nhúng: vẽ nội dung vào texture riêng, ghép lên khung như một quad 1:1.
 
 use super::pipeline::{create_textured_quad_pipeline, texture_sampler_layout};
+use crate::memory::{CacheDesc, CacheError, CacheKind, CacheLink, MemoryLedger};
+
+/// Tên của pool viewport trong sổ cái bộ nhớ (bản thể 0, loại `GpuLayer`).
+pub(crate) const VIEWPORT_POOL_NAME: &str = "macon.viewport_pool";
 
 struct Entry {
     size: (u32, u32),
@@ -9,9 +13,22 @@ struct Entry {
     view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
     in_use: bool,
+    /// Byte của texture đã được đặt trước trong sổ cái để giữ qua khung.
+    reserved: bool,
+}
+
+impl Entry {
+    fn bytes(&self) -> u64 {
+        u64::from(self.size.0) * u64::from(self.size.1) * 4
+    }
 }
 
 /// Pool texture theo kích thước, tái dùng giữa các khung.
+///
+/// Gắn sổ cái bộ nhớ ([`ViewportPool::attach`]): texture tạo trong khung là bộ nhớ làm việc của khung
+/// (trần cứng `ResourceBudget` quyết, như trước); muốn GIỮ nó qua khung thì cuối khung phải đặt trước
+/// byte của nó (loại `GpuLayer`). Bị từ chối thì texture không được giữ (ADR 0017 QĐ-12.3 bước 3).
+/// Không gắn sổ thì giữ như trước.
 pub(crate) struct ViewportPool {
     pub(crate) pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
@@ -21,6 +38,8 @@ pub(crate) struct ViewportPool {
     /// slot đã trao cho người gọi trong khung luôn trỏ đúng texture.
     entries: Vec<Option<Entry>>,
     created: u64,
+    /// Liên kết với sổ cái; `None` khi chưa gắn.
+    memory: Option<CacheLink>,
 }
 
 impl ViewportPool {
@@ -42,6 +61,70 @@ impl ViewportPool {
             format,
             entries: Vec::new(),
             created: 0,
+            memory: None,
+        }
+    }
+
+    /// Gắn pool vào `ledger` (bỏ liên kết cũ). Texture đang giữ bị bỏ (chưa được đặt trước ở sổ mới);
+    /// khung sau tạo lại.
+    pub(crate) fn attach(&mut self, ledger: &MemoryLedger) -> Result<(), CacheError> {
+        self.release_idle();
+        // Hủy đăng ký cũ TRƯỚC (cùng sổ thì tên mới không bị coi là trùng).
+        self.memory.take();
+        self.memory = Some(CacheLink::register(
+            ledger,
+            CacheDesc::new(VIEWPORT_POOL_NAME, CacheKind::GpuLayer),
+        )?);
+        Ok(())
+    }
+
+    /// Bỏ texture ở ô `slot` (phải rảnh); trả byte về sổ nếu đã đặt trước.
+    fn drop_entry(&mut self, slot: usize) {
+        if let Some(entry) = self.entries[slot].take()
+            && entry.reserved
+            && let Some(memory) = &self.memory
+        {
+            memory.release(entry.bytes());
+        }
+    }
+
+    /// Bỏ texture rảnh đã giữ (giữa hai khung: mọi texture) cho tới khi phần giữ vừa hạn mức hiện tại
+    /// trong sổ (hạn mức vừa giảm: áp lực, đổi hồ sơ). Hạn mức 0 thì bỏ hết.
+    pub(crate) fn fit_to_quota(&mut self) {
+        let Some(quota) = self.memory.as_ref().map(CacheLink::quota) else {
+            return;
+        };
+        let mut held = self.held();
+        for slot in 0..self.entries.len() {
+            if held <= quota {
+                break;
+            }
+            if let Some(entry) = &self.entries[slot]
+                && !entry.in_use
+                && entry.reserved
+            {
+                held -= entry.bytes();
+                self.drop_entry(slot);
+            }
+        }
+        self.report();
+    }
+
+    /// Byte đã đặt trước trong sổ (texture được giữ qua khung).
+    fn held(&self) -> u64 {
+        self.entries
+            .iter()
+            .flatten()
+            .filter(|e| e.reserved)
+            .map(Entry::bytes)
+            .sum()
+    }
+
+    /// Đối chiếu số thật với sổ.
+    fn report(&self) {
+        if let Some(memory) = &self.memory {
+            let entries = self.entries.iter().flatten().filter(|e| e.reserved).count();
+            memory.report(self.held(), entries as u64);
         }
     }
 
@@ -92,6 +175,7 @@ impl ViewportPool {
             view,
             bind_group,
             in_use: true,
+            reserved: false,
         });
         // Dùng lại chỗ trống nếu có (chỉ số các mục khác không đổi), không thì thêm vào cuối.
         if let Some(free) = self.entries.iter().position(Option::is_none) {
@@ -117,11 +201,7 @@ impl ViewportPool {
 
     /// Tổng byte texture đang giữ (4 byte/pixel).
     pub(crate) fn bytes(&self) -> u64 {
-        self.entries
-            .iter()
-            .flatten()
-            .map(|e| u64::from(e.size.0) * u64::from(e.size.1) * 4)
-            .sum()
+        self.entries.iter().flatten().map(Entry::bytes).sum()
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -143,20 +223,41 @@ impl ViewportPool {
     /// Giải phóng texture không dùng trong khung này (khi cần chỗ dưới ngân sách). Để lại chỗ trống,
     /// KHÔNG dồn mục: slot đang được giữ trong khung vẫn đúng.
     pub(crate) fn release_idle(&mut self) {
-        for entry in &mut self.entries {
-            if entry.as_ref().is_some_and(|e| !e.in_use) {
-                *entry = None;
+        for slot in 0..self.entries.len() {
+            if self.entries[slot].as_ref().is_some_and(|e| !e.in_use) {
+                self.drop_entry(slot);
             }
         }
     }
 
-    /// Cuối khung: giải phóng texture không dùng trong khung này (vd. sau khi đổi cỡ cửa sổ).
+    /// Cuối khung: giải phóng texture không dùng trong khung này (vd. sau khi đổi cỡ cửa sổ). Texture
+    /// đã dùng được giữ cho khung sau nếu đã đặt trước trong sổ, hoặc đặt trước được bây giờ
+    /// (`try_reserve` TRƯỚC khi giữ); bị từ chối thì bỏ.
     pub(crate) fn end_frame(&mut self) {
-        // Chỉ ở đây (cuối khung, không còn slot nào được giữ) mới dồn mục.
-        self.entries
-            .retain(|e| e.as_ref().is_some_and(|e| e.in_use));
-        for entry in self.entries.iter_mut().flatten() {
-            entry.in_use = false;
+        for slot in 0..self.entries.len() {
+            let keep = match (&self.entries[slot], &self.memory) {
+                (None, _) => continue,
+                (Some(entry), _) if !entry.in_use => false,
+                (Some(entry), Some(memory)) if !entry.reserved => {
+                    memory.try_reserve(entry.bytes()).is_granted()
+                }
+                _ => true,
+            };
+            if keep {
+                if let Some(entry) = self.entries[slot].as_mut() {
+                    entry.reserved = true;
+                    entry.in_use = false;
+                }
+            } else {
+                if let Some(entry) = self.entries[slot].as_mut() {
+                    // Chưa đặt trước thì không có gì để trả.
+                    entry.in_use = false;
+                }
+                self.drop_entry(slot);
+            }
         }
+        // Chỉ ở đây (cuối khung, không còn slot nào được giữ) mới dồn mục.
+        self.entries.retain(Option::is_some);
+        self.report();
     }
 }
