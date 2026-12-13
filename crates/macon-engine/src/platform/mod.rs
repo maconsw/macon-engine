@@ -9,12 +9,14 @@ use winit::event::{Ime, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId};
 
+mod clipboard;
 mod input;
 
 use crate::error::Error;
 use crate::geometry::{Color, Point, Size};
 use crate::gpu::Renderer;
 use crate::resource::ResourceStats;
+use crate::runtime::clipboard::{EventOrigin, apply_clipboard};
 pub use crate::runtime::context::Context;
 use crate::runtime::event::sanitize_preedit_cursor;
 pub use crate::runtime::event::{App, PlatformEvent, RedrawMode, WindowConfig};
@@ -27,6 +29,9 @@ use crate::text::TextSystem;
 
 /// IME khi mở cửa sổ: bật (giữ hành vi từ trước `Context::set_ime_allowed`).
 const DEFAULT_IME_ALLOWED: bool = true;
+
+/// Focus khi chưa nhận `WindowEvent::Focused` nào: coi là có (ADR 0016 QĐ-8), dùng cho cổng clipboard.
+const DEFAULT_FOCUSED: bool = true;
 
 /// Áp lệnh `set_ime_allowed`: trả `Some(giá trị mới)` chỉ khi khác giá trị hiện tại (và ghi nhận nó),
 /// `None` nếu không có lệnh hoặc không đổi, để không gọi winit thừa.
@@ -59,6 +64,8 @@ pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
         modifiers: Modifiers::default(),
         text_dedup: TextDedup::default(),
         ime_allowed: DEFAULT_IME_ALLOWED,
+        focused: DEFAULT_FOCUSED,
+        clipboard: clipboard::ArboardBackend::default(),
         loop_state: LoopState::default(),
         timers: Timers::default(),
         proxy,
@@ -99,6 +106,10 @@ struct Runner<A: App> {
     text_dedup: TextDedup,
     /// Trạng thái IME đã áp lên cửa sổ (khởi đầu `DEFAULT_IME_ALLOWED`).
     ime_allowed: bool,
+    /// Theo `WindowEvent::Focused` cuối cùng (khởi đầu `DEFAULT_FOCUSED`); cổng ghi/đọc clipboard.
+    focused: bool,
+    /// Clipboard của hệ điều hành; giữ suốt vòng đời cửa sổ.
+    clipboard: clipboard::ArboardBackend,
     loop_state: LoopState,
     timers: Timers,
     proxy: Proxy,
@@ -129,6 +140,7 @@ impl<A: App> Runner<A> {
 
     fn dispatch(&mut self, event_loop: &ActiveEventLoop, event: PlatformEvent) {
         let is_redraw_event = event == PlatformEvent::RedrawRequested;
+        let origin = EventOrigin::of(&event);
         let stats = self
             .state
             .as_ref()
@@ -143,6 +155,14 @@ impl<A: App> Runner<A> {
         };
         self.app.event(event, &mut ctx);
         let mut commands = ctx.commands;
+        // Ghi/đọc clipboard ngay sau `event`; kết quả đọc (nếu có) phát ở cuối hàm này.
+        let clipboard_reply = apply_clipboard(
+            &mut self.clipboard,
+            commands.clipboard_write.take(),
+            commands.clipboard_read,
+            origin,
+            self.focused,
+        );
         let render = settle(is_redraw_event, &mut commands);
         let Some(gfx) = self.state.as_mut() else {
             return;
@@ -196,9 +216,15 @@ impl<A: App> Runner<A> {
         }
         if outcome.exit {
             event_loop.exit();
-        } else if let Some(frame) = frame_report {
+            return;
+        }
+        if let Some(frame) = frame_report {
             // Báo kết quả khung SAU khi vòng lặp đã cập nhật trạng thái; `Frame` không tự vẽ (xem `settle`).
             self.dispatch(event_loop, PlatformEvent::Frame(frame));
+        }
+        if let Some(reply) = clipboard_reply {
+            // Yêu cầu đọc trong chính `ClipboardText` không có kết quả (`apply_clipboard`): không đệ quy mãi.
+            self.dispatch(event_loop, reply);
         }
     }
 }
@@ -333,6 +359,8 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 self.dispatch(event_loop, PlatformEvent::ModifiersChanged(modifiers));
             }
             WindowEvent::Focused(focused) => {
+                // Cập nhật trước khi phát: lệnh clipboard trong chính `FocusChanged` thấy trạng thái mới.
+                self.focused = focused;
                 self.dispatch(event_loop, PlatformEvent::FocusChanged(focused));
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -615,6 +643,12 @@ mod tests {
         assert_eq!(ime_change(&mut current, None), None);
         assert_eq!(ime_change(&mut current, Some(true)), Some(true));
         assert!(current);
+    }
+
+    #[test]
+    fn window_counts_as_focused_until_the_first_focus_event() {
+        // ADR 0016 QĐ-8: chưa nhận `FocusChanged` nào thì coi là có focus (cổng clipboard mở).
+        const { assert!(DEFAULT_FOCUSED) };
     }
 
     #[test]

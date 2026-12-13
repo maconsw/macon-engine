@@ -1,6 +1,7 @@
 //! Sự kiện nền tảng theo kiểu của Macon, `App` và cấu hình cửa sổ. Không biết `winit`.
 
 use crate::geometry::{Point, Size};
+use crate::runtime::clipboard::ClipboardError;
 use crate::runtime::context::Context;
 use crate::runtime::frame::FrameOutcome;
 use crate::runtime::input::{ButtonState, Key, Modifiers, PointerButton, ScrollDelta};
@@ -204,6 +205,10 @@ pub enum PlatformEvent {
     /// mới: lệnh vẽ trong lúc xử lý nó chỉ hẹn một `RedrawRequested`; đừng vẽ lại vô điều kiện mỗi lần
     /// nhận `Frame` (sẽ thành vòng lặp của chính ứng dụng).
     Frame(FrameOutcome),
+    /// Kết quả của [`Context::request_clipboard_text`], phát ngay sau sự kiện đã xin (xem hàm đó về cổng cử
+    /// chỉ người dùng + focus). Do engine sở hữu: không đưa được vào kịch bản headless. `Ok` chứa đúng từng
+    /// byte văn bản của clipboard; `Debug` của sự kiện `Ok` có in văn bản, đừng log nó.
+    ClipboardText(Result<String, ClipboardError>),
 }
 
 impl PlatformEvent {

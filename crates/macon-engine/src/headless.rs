@@ -16,6 +16,7 @@ use crate::error::Error;
 use crate::geometry::{Color, Size};
 use crate::offscreen::{Image, OffscreenConfig, OffscreenRenderer};
 use crate::resource::ResourceBudget;
+use crate::runtime::clipboard::{EventOrigin, MemoryClipboard, apply_clipboard};
 use crate::runtime::context::Context;
 use crate::runtime::event::{App, PlatformEvent, preedit_cursor_is_valid};
 use crate::runtime::input::{ButtonState, Key, Modifiers, NamedKey};
@@ -62,7 +63,7 @@ pub struct HeadlessConfig {
     pub duration: Option<Duration>,
     /// Ép dùng adapter phần mềm (WARP/lavapipe).
     pub prefer_software: bool,
-    /// Số sự kiện tối đa phát cho app (mỗi `Resized`/`Timer`/`Woken`/`RedrawRequested`
+    /// Số sự kiện tối đa phát cho app (mỗi `Resized`/`Timer`/`Woken`/`RedrawRequested`/`ClipboardText`
     /// và mỗi sự kiện của [`InputScript`] tính một).
     /// Vượt thì `Error::Budget` thay vì chạy mãi: chặn app tự xin khung hoặc tự hẹn `0 ms` liên
     /// tục, khi đồng hồ ảo không tiến nên `duration` không bao giờ tới.
@@ -295,7 +296,8 @@ fn is_scriptable(event: &PlatformEvent) -> bool {
         PlatformEvent::RedrawRequested
         | PlatformEvent::Woken
         | PlatformEvent::Timer(_)
-        | PlatformEvent::Frame(_) => false,
+        | PlatformEvent::Frame(_)
+        | PlatformEvent::ClipboardText(_) => false,
     }
 }
 
@@ -345,8 +347,8 @@ impl InputScript {
     /// Thêm một sự kiện tại mốc `at`.
     ///
     /// Trả [`Error::InvalidEvent`] nếu sự kiện do engine sở hữu: `RedrawRequested`, `Woken`,
-    /// `Timer` và `Frame`; các sự kiện này do driver tự phát, đưa vào kịch bản sẽ làm sai trình tự
-    /// khung và hẹn giờ. Cũng trả lỗi này với `ImePreedit` có `cursor` vi phạm hợp đồng của nó
+    /// `Timer`, `Frame` và `ClipboardText`; các sự kiện này do driver tự phát, đưa vào kịch bản sẽ
+    /// làm sai trình tự khung và hẹn giờ (hoặc giả kết quả clipboard). Cũng trả lỗi này với `ImePreedit` có `cursor` vi phạm hợp đồng của nó
     /// (đầu > cuối, vượt độ dài `text`, hoặc nằm giữa một ký tự UTF-8): đường cửa sổ bỏ cursor sai
     /// thành `None`, còn kịch bản từ chối để lỗi của người viết test lộ ra thay vì bị che.
     /// Mọi sự kiện khác được nhận, kể cả `Resized` có kích thước không hợp lệ
@@ -482,6 +484,11 @@ impl InputScript {
 ///   hẹn redraw đến hạn ở 5 ms đưa khung đó về 5 ms, nên với `duration` 10 ms hẹn vẫn có khung.
 ///   Khung do vẽ liên tục tự xin chỉ lấp chỗ trống: nó không kéo khung đã hẹn sớm lên, nên sự kiện
 ///   thường giữa hai khung không phá nhịp 16,667 ms.
+///
+/// - Clipboard: kết quả `Context::request_clipboard_text` (`PlatformEvent::ClipboardText`) không phải
+///   việc đang chờ: nó được phát ngay sau callback đã xin, trong cùng bước, trừ khi callback đó gọi
+///   `exit`. Clipboard là bộ nhớ của lần chạy (bắt đầu rỗng), không chạm clipboard của hệ thống; luôn
+///   coi là có focus, cổng cử chỉ vẫn áp (chỉ `Key`/`PointerButton` của kịch bản được đọc).
 ///
 /// Hệ quả khi hòa mốc: kịch bản trước hẹn giờ, hẹn giờ và khung theo thứ tự tạo. Giới hạn công bằng:
 /// khi một khung đang chờ đã tới mốc, chỉ những việc có sẵn lúc nó được xin (hoặc tạo sau nhưng có
@@ -625,6 +632,7 @@ fn drive_with(
         pacer,
         proxy: proxy.clone(),
         text: text()?,
+        clipboard: MemoryClipboard::default(),
         renderer: None,
         budget: None,
         state: LoopState::default(),
@@ -696,6 +704,8 @@ struct Driver<'p, A, F, P> {
     pacer: &'p P,
     proxy: Proxy,
     text: TextSystem,
+    /// Clipboard trong bộ nhớ của lần chạy (bắt đầu rỗng); không bao giờ chạm clipboard của hệ thống.
+    clipboard: MemoryClipboard,
     renderer: Option<OffscreenRenderer>,
     /// Ngân sách app đặt bằng `Context::set_budget`; áp cho bộ vẽ ngay khi nó có (tạo lười ở khung đầu).
     budget: Option<ResourceBudget>,
@@ -723,6 +733,7 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
             )));
         }
         let is_redraw = event == PlatformEvent::RedrawRequested;
+        let origin = EventOrigin::of(&event);
         // Lúc callback bắt đầu: `Context::now` của app và mốc của khung callback này xin.
         let now = self.pacer.now();
         let mut ctx = Context::new(&mut self.text, &mut self.timers, &self.proxy, now);
@@ -732,6 +743,14 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
         }
         self.app.event(event, &mut ctx);
         let mut commands = ctx.into_commands();
+        // Headless luôn coi là có focus (ADR 0016 QĐ-8); cổng cử chỉ vẫn áp theo loại sự kiện.
+        let clipboard_reply = apply_clipboard(
+            &mut self.clipboard,
+            commands.clipboard_write.take(),
+            commands.clipboard_read,
+            origin,
+            true,
+        );
         if let Some(budget) = commands.budget {
             self.budget = Some(budget);
             if let Some(renderer) = &mut self.renderer {
@@ -790,7 +809,15 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
                 self.frame = Some(self.pending(mark));
             }
         }
-        Ok(outcome.exit)
+        if outcome.exit {
+            return Ok(true);
+        }
+        // Kết quả đọc clipboard phát ngay, trong cùng bước, trước mọi việc đang chờ khác. Yêu cầu đọc
+        // trong chính `ClipboardText` không có kết quả (xem `apply_clipboard`), nên đệ quy sâu tối đa 1.
+        match clipboard_reply {
+            Some(reply) => self.deliver(reply),
+            None => Ok(false),
+        }
     }
 
     /// Yêu cầu khung rõ ràng có mốc `mark`. Chưa có khung chờ, hoặc `mark` sớm hơn mốc khung chờ

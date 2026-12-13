@@ -6,6 +6,7 @@ use std::time::Instant;
 use crate::display_list::DisplayList;
 use crate::geometry::{Color, Rect};
 use crate::resource::ResourceBudget;
+use crate::runtime::clipboard::PendingWrite;
 use crate::runtime::event::{PlatformEvent, RedrawMode};
 use crate::runtime::input::CursorIcon;
 use crate::runtime::scheduler::Timers;
@@ -81,6 +82,11 @@ pub(crate) struct Commands {
     pub(crate) budget: Option<ResourceBudget>,
     /// Tiêu đề cửa sổ mới, đã lọc bằng `title::sanitize_title`.
     pub(crate) title: Option<String>,
+    /// Văn bản chờ ghi vào clipboard (`Context::set_clipboard_text`, lần gọi cuối thắng, đã kiểm độ dài).
+    /// `Debug` không in nội dung.
+    pub(crate) clipboard_write: Option<PendingWrite>,
+    /// App đã gọi `Context::request_clipboard_text` trong sự kiện này.
+    pub(crate) clipboard_read: bool,
 }
 
 /// Quyết định có vẽ khung theo lệnh của ứng dụng không, và chuẩn hoá lệnh. Trả về `true` nếu phải

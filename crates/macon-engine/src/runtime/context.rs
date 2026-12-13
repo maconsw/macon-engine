@@ -6,6 +6,7 @@ use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::{Color, Rect, Size};
 use crate::resource::{ResourceBudget, ResourceStats};
+use crate::runtime::clipboard::{ClipboardError, PendingWrite, check_text_len};
 use crate::runtime::event::RedrawMode;
 use crate::runtime::input::CursorIcon;
 use crate::runtime::loop_state::Commands;
@@ -180,6 +181,77 @@ impl Context<'_> {
     /// Headless: KHÔNG làm gì (không có IME); hợp lệ để gọi.
     pub fn set_ime_allowed(&mut self, allowed: bool) {
         self.commands.ime_allowed = Some(allowed);
+    }
+
+    /// Ghi `text` vào clipboard của hệ thống sau khi `App::event` trả về (lệnh hoãn); lần gọi cuối trong
+    /// một sự kiện thắng. Chỉ áp khi cửa sổ đang focus (theo `FocusChanged` cuối cùng; chưa nhận
+    /// `FocusChanged` nào thì coi là có focus); không focus thì lệnh bị bỏ. Lỗi ghi của hệ điều hành
+    /// không được báo.
+    ///
+    /// Lỗi `ClipboardError::TooLarge` ngay (đồng bộ) nếu `text` dài hơn
+    /// [`MAX_CLIPBOARD_TEXT_BYTES`](crate::clipboard::MAX_CLIPBOARD_TEXT_BYTES) byte; khi đó lệnh ghi hợp lệ
+    /// đặt trước đó trong cùng sự kiện giữ nguyên. Ghi rồi xin đọc trong cùng sự kiện thì đọc thấy văn bản
+    /// vừa ghi. Engine không log nội dung clipboard.
+    ///
+    /// Headless: ghi vào clipboard trong bộ nhớ của lần chạy (luôn coi là có focus), không chạm clipboard
+    /// của hệ thống.
+    pub fn set_clipboard_text(&mut self, text: impl Into<String>) -> Result<(), ClipboardError> {
+        let text = text.into();
+        check_text_len(text.len())?;
+        self.commands.clipboard_write = Some(PendingWrite(text));
+        Ok(())
+    }
+
+    /// Xin đọc văn bản trong clipboard. Kết quả đến bằng `PlatformEvent::ClipboardText` ngay sau khi sự
+    /// kiện hiện tại trả về và lệnh được áp, trước mọi sự kiện input hay hẹn giờ kế tiếp (chỉ `Frame` của
+    /// chính khung đó, nếu có, đến trước). Gọi nhiều lần trong một sự kiện vẫn chỉ có một kết quả.
+    ///
+    /// Cổng quyền riêng tư: chỉ đọc khi yêu cầu được gửi trong lúc xử lý `PlatformEvent::Key` hoặc
+    /// `PlatformEvent::PointerButton` (nhấn hoặc nhả) VÀ cửa sổ đang focus; ngược lại kết quả là
+    /// `Err(ClipboardError::NotAllowed)` và clipboard không được đọc. Vd. dán bằng phím tắt hay chuột giữa
+    /// được phép; đọc từ hẹn giờ, `TextInput` hay một yêu cầu không có cử chỉ (OSC 52) bị từ chối.
+    /// Gọi trong lúc xử lý chính `ClipboardText` thì bị bỏ qua, không có kết quả (tránh vòng lặp vô hạn;
+    /// đó không phải cử chỉ nên kết quả vốn luôn là `NotAllowed`).
+    ///
+    /// Kết quả: `Ok(text)` (không rỗng, tối đa `MAX_CLIPBOARD_TEXT_BYTES` byte, đúng từng byte như clipboard
+    /// trả); `Err(NotText)` nếu clipboard không có văn bản hoặc văn bản rỗng; `Err(TooLarge { len })` nếu dài
+    /// quá giới hạn (nội dung bị bỏ); `Err(Unavailable)`/`Err(Os(..))` khi hệ điều hành lỗi. Việc đọc hiện
+    /// chạy đồng bộ trên luồng vòng lặp: clipboard rất lớn có thể làm chậm một khung.
+    ///
+    /// Headless: đọc clipboard trong bộ nhớ của lần chạy (bắt đầu rỗng: `Err(NotText)`), cùng cổng cử chỉ
+    /// (sự kiện từ `InputScript`), luôn coi là có focus.
+    ///
+    /// ```no_run
+    /// use macon_engine::input::{ButtonState, Key};
+    /// use macon_engine::platform::{App, Context, PlatformEvent};
+    ///
+    /// struct Terminal;
+    ///
+    /// impl App for Terminal {
+    ///     fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+    ///         match event {
+    ///             PlatformEvent::Key { key: Key::Character(c), state: ButtonState::Pressed, modifiers, .. }
+    ///                 if modifiers.ctrl && modifiers.shift =>
+    ///             {
+    ///                 match c.as_str() {
+    ///                     "C" | "c" => {
+    ///                         if let Err(error) = ctx.set_clipboard_text("vùng chọn") {
+    ///                             eprintln!("không chép được: {error}");
+    ///                         }
+    ///                     }
+    ///                     "V" | "v" => ctx.request_clipboard_text(),
+    ///                     _ => {}
+    ///                 }
+    ///             }
+    ///             PlatformEvent::ClipboardText(Ok(text)) => println!("dán {} byte", text.len()),
+    ///             PlatformEvent::ClipboardText(Err(error)) => eprintln!("không dán được: {error}"),
+    ///             _ => {}
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    pub fn request_clipboard_text(&mut self) {
+        self.commands.clipboard_read = true;
     }
 
     /// Kích thước (dp) của `text` khi dàn theo `style`.
