@@ -186,7 +186,6 @@ impl TextSystem {
             return Err(Error::Font("font data contains no usable face".into()));
         };
         self.app_faces.extend(added_ids);
-        self.cache.clear();
         self.font_bytes += size;
         let font_id = self.mint(self.loaded.len());
         self.loaded.push(LoadedFont {
@@ -203,6 +202,8 @@ impl TextSystem {
                 self.assign_generic(generic, font_id);
             }
         }
+        // Bộ font đổi: bố cục cũ có thể sai (face mới có thể được chọn làm dự phòng hay thắng tên).
+        self.bump_generation();
         Ok(font_id)
     }
 
@@ -355,7 +356,7 @@ impl TextSystem {
             FontFamily::Font(_) => return,
         };
         self.generics[slot] = Some(font);
-        self.cache.clear();
+        self.bump_generation();
     }
 
     /// Đặt cấu hình font (danh sách dự phòng + chế độ). Lỗi nếu có `FontId` lạ (cấu hình cũ giữ
@@ -388,8 +389,8 @@ impl TextSystem {
             },
         );
         self.swash = SwashCache::new();
-        self.cache.clear();
         self.config = config;
+        self.bump_generation();
         Ok(())
     }
 

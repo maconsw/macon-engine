@@ -3789,6 +3789,137 @@ mod tests {
         );
     }
 
+    /// E-TEXTGEN: thế hệ chữ quan sát được trong headless không cần GPU: app đọc `text_generation`
+    /// ở mỗi sự kiện của `InputScript` và ghi vào log. Nạp font và đặt cấu hình tăng; đo, đổi scale
+    /// (`Resized`), lệnh lỗi thì không; thế hệ không bao giờ giảm.
+    #[test]
+    fn text_generation_is_observable_through_an_input_script() {
+        use crate::input::{ButtonState, Key, Modifiers};
+        use crate::text::{FontConfig, FontFamily, TextStyle};
+        const MONO: &[u8] = include_bytes!("../tests/fonts/MaconTestMono.ttf");
+        struct Watch {
+            /// `(thẻ, thế hệ trước, thế hệ sau)` mỗi sự kiện.
+            log: Arc<Mutex<Vec<(String, u64, u64)>>>,
+            foreign: Option<crate::text::FontId>,
+            font: Option<crate::text::FontId>,
+        }
+        impl App for Watch {
+            fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+                let before: u64 = ctx.text_generation();
+                let tag = match &event {
+                    PlatformEvent::Resized { scale_factor, .. } => {
+                        format!("resized@{scale_factor}")
+                    }
+                    PlatformEvent::Key {
+                        key: Key::Character(c),
+                        state: ButtonState::Pressed,
+                        ..
+                    } => {
+                        match c.as_str() {
+                            "l" => self.font = Some(ctx.load_font(MONO.to_vec()).expect("load")),
+                            "j" => assert!(ctx.load_font(vec![0; 16]).is_err()),
+                            "g" => ctx
+                                .set_generic(FontFamily::Monospace, self.font.expect("đã nạp"))
+                                .expect("set generic"),
+                            "c" => ctx.set_font_config(FontConfig::default()).expect("config"),
+                            "e" => assert!(
+                                ctx.set_font_config(
+                                    FontConfig::default()
+                                        .with_fallback(vec![self.foreign.unwrap()])
+                                )
+                                .is_err()
+                            ),
+                            "m" => {
+                                ctx.measure_text("iiii MMMM", &TextStyle::new(16.0));
+                            }
+                            "s" => {
+                                // Tra font hệ thống (headless dùng font tất định nên là `None`).
+                                let _ = ctx.system_font("No Such Family 7f3a");
+                            }
+                            _ => {}
+                        }
+                        format!("key-{c}")
+                    }
+                    _ => return,
+                };
+                self.log
+                    .lock()
+                    .unwrap()
+                    .push((tag, before, ctx.text_generation()));
+            }
+        }
+
+        let key = |c: &str| {
+            PlatformEvent::key(
+                Key::Character(c.into()),
+                ButtonState::Pressed,
+                false,
+                Modifiers::default(),
+            )
+        };
+        let mut script = InputScript::new();
+        // Thứ tự: nạp, đo, scale 2, đặt generic, nạp rác, config lỗi, config ok, tra hệ thống, đo.
+        let steps = [
+            key("l"),
+            key("m"),
+            PlatformEvent::Resized {
+                size: conformance::size(),
+                scale_factor: 2.0,
+            },
+            key("g"),
+            key("j"),
+            key("e"),
+            key("c"),
+            key("s"),
+            key("m"),
+        ];
+        for (i, event) in steps.into_iter().enumerate() {
+            script = script
+                .with(Duration::from_millis(10 + i as u64), event)
+                .unwrap();
+        }
+        let mut other = TextSystem::deterministic();
+        let foreign = other.load_font(MONO.to_vec()).unwrap();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        drive_virtual(
+            virtual_config(Duration::from_millis(100)),
+            script,
+            Watch {
+                log: log.clone(),
+                foreign: Some(foreign),
+                font: None,
+            },
+        )
+        .unwrap();
+        let log = log.lock().unwrap();
+        let rows: Vec<(&str, bool)> = log
+            .iter()
+            .map(|(tag, before, after)| (tag.as_str(), after > before))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("resized@1", false),
+                ("key-l", true),
+                ("key-m", false),
+                ("resized@2", false),
+                ("key-g", true),
+                ("key-j", false),
+                ("key-e", false),
+                ("key-c", true),
+                ("key-s", false),
+                ("key-m", false),
+            ],
+            "(sự kiện, thế hệ có tăng): {log:?}"
+        );
+        // Không bao giờ giảm và liền mạch giữa các sự kiện: sau của sự kiện trước = trước của sự kiện sau.
+        for pair in log.windows(2) {
+            assert_eq!(pair[0].2, pair[1].1, "{log:?}");
+        }
+        assert!(log.iter().all(|(_, before, after)| after >= before));
+        assert_eq!(log[0].1, 0, "thế hệ bắt đầu từ 0");
+    }
+
     /// Vẽ một viewport mỗi khung; mỗi khung hẹn một `Timer` để thấy sổ SAU khung.
     struct ViewportPressure(Arc<Mutex<Vec<MemorySeen>>>);
     impl App for ViewportPressure {

@@ -386,6 +386,27 @@ impl Context<'_> {
         self.text.set_font_config(config)
     }
 
+    /// Thế hệ chữ: số đếm TĂNG ĐƠN ĐIỆU (không bao giờ giảm hay quay lại), đọc O(1), không cấp phát,
+    /// rẻ để đọc mỗi khung. Bắt đầu từ 0 mỗi lần chạy và có nghĩa trong phạm vi một lần chạy.
+    ///
+    /// UI dùng nó làm một thành phần của khoá cache bố cục/vẽ chữ (ADR 0017 QĐ-3.4, K6): nếu giá trị
+    /// khác lần đã ghi thì kết quả đo, dàn hay vẽ chữ có thể đã đổi và cache phải bỏ. CHỈ so bằng/khác,
+    /// không suy ra "đổi bao nhiêu" từ hiệu hai giá trị.
+    ///
+    /// Tăng khi: [`Context::load_font`] thành công, [`Context::set_generic`] thành công,
+    /// [`Context::set_font_config`] thành công (kể cả khi cấu hình mới bằng cấu hình cũ: tăng thừa là
+    /// an toàn, bỏ sót thì không). Lời gọi lỗi không đổi trạng thái nên không tăng. KHÔNG tăng khi:
+    /// đo hay vẽ chữ, đổi `scale_factor` (đã có khoá riêng trong `Resized`), [`Context::system_font`]
+    /// hay [`Context::font_by_name`] (không đổi kết quả dàn chữ), và khi cache bố cục bị đuổi theo
+    /// ngân sách bộ nhớ (dàn lại ra cùng kết quả). Giá trị có thể tăng dù kết quả chữ thực tế không
+    /// đổi; không bao giờ ngược lại.
+    ///
+    /// Headless: cùng giá trị như cửa sổ, app đọc ở bất kỳ sự kiện nào (kể cả sự kiện từ `InputScript`)
+    /// và ghi vào log của mình; không cần GPU.
+    pub fn text_generation(&self) -> u64 {
+        self.text.generation()
+    }
+
     // --- Sổ cái bộ nhớ (ADR 0017 QĐ-12). Có hiệu lực NGAY, trừ `set_memory_profile` (lệnh hoãn). ---
 
     /// Đăng ký một cache của app vào sổ cái của vòng lặp (xem [`MemoryLedger::register_cache`]).
