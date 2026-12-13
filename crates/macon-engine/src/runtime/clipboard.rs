@@ -173,10 +173,11 @@ impl EventOrigin {
 /// gửi trong chính `ClipboardText`).
 ///
 /// Ghi rồi đọc trong cùng sự kiện thì đọc thấy văn bản vừa ghi khi `backend` ghi thành công. Lỗi ghi bị
-/// bỏ qua, không báo (ADR 0016 Q5): khi đó (hoặc khi không focus nên không ghi) đọc trả nội dung
-/// `backend` đang giữ, có thể là nội dung cũ; engine không hứa gì hơn. Đọc bị từ chối thì không gọi
-/// `backend`. Kết quả đọc rỗng thành `NotText`, dài quá giới hạn thành `TooLarge`
-/// (nội dung bị bỏ ngay).
+/// bỏ qua, không báo (ADR 0016 Q5): khi đó, nếu đọc đủ điều kiện (`Gesture` và `focused`), đọc trả nội
+/// dung `backend` đang giữ, có thể là nội dung cũ; engine không hứa gì hơn. Không focus thì lệnh ghi bị bỏ
+/// và đọc cùng sự kiện cũng bị từ chối (`NotAllowed`, cùng cổng `Gesture && focused`), nên không thấy nội
+/// dung cũ. Đọc bị từ chối thì không gọi `backend`. Kết quả đọc rỗng thành `NotText`, dài quá giới hạn
+/// thành `TooLarge` (nội dung bị bỏ ngay).
 pub(crate) fn apply_clipboard(
     backend: &mut impl ClipboardBackend,
     write: Option<PendingWrite>,
