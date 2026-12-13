@@ -97,6 +97,14 @@ impl ViewportPool {
         self.report();
     }
 
+    /// `true` nếu phần giữ đang vượt hạn mức hiện tại, tức [`ViewportPool::fit_to_quota`] sẽ bỏ
+    /// texture. Chỉ đọc, không đụng GPU (người gọi quyết có cần khoá GPU không).
+    pub(crate) fn over_quota(&self) -> bool {
+        self.memory
+            .as_ref()
+            .is_some_and(|memory| self.held() > memory.quota())
+    }
+
     /// Phần của [`ViewportPool::fit_to_quota`] không báo sổ: bỏ texture rảnh đã đặt trước (theo thứ
     /// tự ô) cho tới khi phần giữ ≤ hạn mức hiện tại. Không gắn sổ thì không làm gì.
     fn trim_to_quota(&mut self) {

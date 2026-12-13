@@ -60,6 +60,11 @@ impl Gpu {
         self.viewports.fit_to_quota();
     }
 
+    /// `true` nếu [`Gpu::fit_memory`] sẽ bỏ texture viewport (phần giữ vượt hạn mức hiện tại).
+    pub(crate) fn memory_over_quota(&self) -> bool {
+        self.viewports.over_quota()
+    }
+
     /// Trả texture viewport đang rảnh cho GPU (khung trước dùng, khung này chưa cần).
     pub(crate) fn release_idle_viewports(&mut self) {
         self.viewports.release_idle();

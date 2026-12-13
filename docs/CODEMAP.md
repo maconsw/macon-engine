@@ -199,7 +199,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): struct `Image`, `OffscreenConfig`, `OffscreenRenderer`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `memory`, `resource`, `text`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 4
+- Test đơn vị trong module (`#[test]`): 5
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 26 test)
   - `api_hygiene.rs` (theo import; 9 test)
