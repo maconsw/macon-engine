@@ -16,6 +16,7 @@ use crate::geometry::{Color, Point, Size};
 use crate::gpu::Renderer;
 use crate::resource::ResourceStats;
 pub use crate::runtime::context::Context;
+use crate::runtime::event::sanitize_preedit_cursor;
 pub use crate::runtime::event::{App, PlatformEvent, RedrawMode, WindowConfig};
 use crate::runtime::input::{ButtonState, Modifiers, TextDedup, key_text};
 use crate::runtime::loop_state::{Commands, LoopState, due_events, settle};
@@ -374,20 +375,6 @@ fn map_ime(ime: Ime) -> Option<PlatformEvent> {
         }
         Ime::Commit(_) => None,
     }
-}
-
-/// Giữ `cursor` nếu là khoảng byte hợp lệ trong `text` (đầu ≤ cuối ≤ độ dài, cả hai ở ranh giới
-/// ký tự), ngược lại bỏ (`None`): IME gửi offset sai không được làm app cắt chuỗi giữa ký tự.
-pub(crate) fn sanitize_preedit_cursor(
-    text: &str,
-    cursor: Option<(usize, usize)>,
-) -> Option<(usize, usize)> {
-    let (start, end) = cursor?;
-    (start <= end
-        && end <= text.len()
-        && text.is_char_boundary(start)
-        && text.is_char_boundary(end))
-    .then_some((start, end))
 }
 
 #[cfg(test)]

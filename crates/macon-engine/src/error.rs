@@ -24,6 +24,7 @@ use std::fmt;
 ///         Error::InvalidHandle(_) => "handle",
 ///         Error::InvalidPath(_) => "path",
 ///         Error::InvalidGradient(_) => "gradient",
+///         Error::InvalidEvent(_) => "event",
 ///     }
 /// }
 /// ```
@@ -56,6 +57,9 @@ pub enum Error {
     InvalidPath(String),
     /// Gradient không hợp lệ (số stop, offset, màu hoặc hình học sai).
     InvalidGradient(String),
+    /// Sự kiện không được phép đưa vào kịch bản headless (sự kiện do engine sở hữu, hoặc dữ liệu
+    /// vi phạm hợp đồng của sự kiện, vd. `cursor` của `ImePreedit` sai).
+    InvalidEvent(String),
 }
 
 impl fmt::Display for Error {
@@ -74,6 +78,7 @@ impl fmt::Display for Error {
             Self::InvalidHandle(d) => ("invalid handle", d),
             Self::InvalidPath(d) => ("invalid path", d),
             Self::InvalidGradient(d) => ("invalid gradient", d),
+            Self::InvalidEvent(d) => ("invalid event", d),
         };
         write!(f, "{what}: {detail}")
     }
