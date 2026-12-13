@@ -1,0 +1,955 @@
+//! Test bộ nhớ đệm layout: tương đương hành vi bản cũ (`Vec` tuyến tính), LRU, giới hạn byte, khoá,
+//! vùng thử và bộ lọc "đã thấy" chống chuỗi dùng một lần.
+
+use std::sync::Arc;
+
+use super::cache::{
+    LAYOUT_CACHE_CAP, LAYOUT_CACHE_MAX_BYTES, LayoutCache, LayoutKey, SEEN_GENERATION,
+    ScanResistantCache, SeenFilter, estimated_cost,
+};
+use super::*;
+use crate::geometry::Color;
+
+const FONT: &[u8] = include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf");
+const OTHER_FONT: &[u8] = include_bytes!("../../tests/fonts/MaconTestPrimary.ttf");
+
+fn system() -> TextSystem {
+    TextSystem::with_font_data(FONT.to_vec()).unwrap()
+}
+
+/// Số lần shape tăng thêm khi chạy `f`.
+fn shapes_during(system: &mut TextSystem, f: impl FnOnce(&mut TextSystem)) -> u64 {
+    let before = system.stats().shapes;
+    f(system);
+    system.stats().shapes - before
+}
+
+/// Bố cục dựng sẵn (không qua cache) để đưa vào `LayoutCache` thử nghiệm.
+fn layout_of(system: &mut TextSystem, text: &str) -> TextLayout {
+    system
+        .shape_layout(text, &TextStyle::new(16.0), &[], 1.0)
+        .unwrap()
+}
+
+#[test]
+fn second_pass_over_1000_unique_strings_does_not_shape() {
+    let mut system = system();
+    let style = TextStyle::new(14.0);
+    let strings: Vec<String> = (0..1000).map(|i| format!("chuỗi số {i} Việt")).collect();
+    let first = shapes_during(&mut system, |s| {
+        for text in &strings {
+            s.measure(text, &style);
+        }
+    });
+    assert_eq!(first, 1000);
+    let second = shapes_during(&mut system, |s| {
+        for text in &strings {
+            s.measure(text, &style);
+        }
+    });
+    assert_eq!(second, 0, "lượt hai phải trúng cache hoàn toàn");
+}
+
+#[test]
+fn cache_hit_returns_the_same_shaped_buffer() {
+    let mut system = system();
+    let style = TextStyle::new(16.0);
+    let a = system.layout_text("xin chào", &style, &[]).unwrap();
+    let b = system.layout_text("xin chào", &style, &[]).unwrap();
+    assert!(Arc::ptr_eq(&a.buffer, &b.buffer));
+    assert_eq!(system.stats().shapes, 1);
+}
+
+#[test]
+fn placed_glyphs_are_computed_once_per_cached_layout() {
+    let mut system = system();
+    let style = TextStyle::new(16.0);
+    let a = system.layout("xin chào", &style, 1.5);
+    let b = system.layout("xin chào", &style, 1.5);
+    assert_eq!(a.len(), 8);
+    assert!(Arc::ptr_eq(&a, &b), "khung sau dùng lại glyph đã dàn");
+    let other_scale = system.layout("xin chào", &style, 2.0);
+    assert!(!Arc::ptr_eq(&a, &other_scale));
+}
+
+#[test]
+fn key_distinguishes_every_field() {
+    let mut system = system();
+    let base = TextStyle::new(16.0);
+    let red = Color::rgb(1.0, 0.0, 0.0);
+    let other = system.load_font(OTHER_FONT.to_vec()).unwrap();
+    let text = "abc def";
+    let span = |r: std::ops::Range<usize>| Span::new(r);
+    // (kiểu, span, scale): mỗi tổ hợp là một khoá riêng.
+    let cases: Vec<(TextStyle, Vec<Span>, f32)> = vec![
+        (base, vec![], 1.0),
+        (base, vec![], 2.0),
+        (TextStyle::new(17.0), vec![], 1.0),
+        (base.family(FontFamily::Monospace), vec![], 1.0),
+        (base.family(FontFamily::Font(other)), vec![], 1.0),
+        (base.wrapped(40.0), vec![], 1.0),
+        (base.wrapped(41.0), vec![], 1.0),
+        (base, vec![span(0..3)], 1.0),
+        (base, vec![span(0..4)], 1.0),
+        (base, vec![span(0..3).with_color(red)], 1.0),
+        (base, vec![span(0..3).with_size(20.0)], 1.0),
+        (base, vec![span(0..3).with_size(21.0)], 1.0),
+        (base, vec![span(0..3), span(4..7)], 1.0),
+    ];
+    // `load_font` xoá cache: đo SAU khi đã nạp xong.
+    let before = system.stats().shapes;
+    for (style, spans, scale) in &cases {
+        system.build_layout(text, style, spans, *scale).unwrap();
+    }
+    assert_eq!(
+        system.stats().shapes - before,
+        cases.len() as u64,
+        "mỗi khoá khác nhau phải shape riêng"
+    );
+    let again = shapes_during(&mut system, |s| {
+        for (style, spans, scale) in &cases {
+            s.build_layout(text, style, spans, *scale).unwrap();
+        }
+    });
+    assert_eq!(again, 0, "dùng lại đúng khoá thì trúng cache");
+    let other_text = shapes_during(&mut system, |s| {
+        s.build_layout("abc deg", &base, &[], 1.0).unwrap();
+    });
+    assert_eq!(other_text, 1);
+}
+
+#[test]
+fn font_changes_clear_the_cache() {
+    let mut system = system();
+    let style = TextStyle::new(16.0);
+    system.measure("abc", &style);
+    assert_eq!(system.cache.len(), 1);
+    let other = system.load_font(OTHER_FONT.to_vec()).unwrap();
+    assert_eq!(system.cache.len(), 0, "load_font xoá cache");
+    system.measure("abc", &style);
+    system.set_generic(FontFamily::Monospace, other).unwrap();
+    assert_eq!(system.cache.len(), 0, "set_generic xoá cache");
+    system.measure("abc", &style);
+    system.set_font_config(FontConfig::default()).unwrap();
+    assert_eq!(system.cache.len(), 0, "set_font_config xoá cache");
+    assert_eq!(system.cache.bytes(), 0);
+}
+
+#[test]
+fn evicts_the_least_recently_used_entry_at_the_entry_limit() {
+    let mut system = system();
+    let style = TextStyle::new(16.0);
+    let mut cache = LayoutCache::with_limits(3, usize::MAX);
+    let texts = ["a", "b", "c", "d"];
+    let layouts: Vec<TextLayout> = texts.iter().map(|t| layout_of(&mut system, t)).collect();
+    let key = |i: usize| LayoutKey::new(texts[i], &style, &[], 1.0);
+    for (i, layout) in layouts.iter().enumerate().take(3) {
+        assert!(cache.get(&key(i)).is_none());
+        cache.insert(&key(i), layout.clone());
+    }
+    // Chạm "a" làm "b" thành mục cũ nhất.
+    assert!(cache.get(&key(0)).is_some());
+    cache.insert(&key(3), layouts[3].clone());
+    assert_eq!(cache.len(), 3);
+    assert!(
+        cache.get(&key(1)).is_none(),
+        "b là mục cũ nhất phải bị loại"
+    );
+    for i in [0, 2, 3] {
+        assert!(cache.get(&key(i)).is_some(), "{} còn", texts[i]);
+    }
+}
+
+#[test]
+fn byte_limit_evicts_even_below_the_entry_limit() {
+    let mut system = system();
+    let style = TextStyle::new(16.0);
+    // Vừa đủ hai mục 4 byte (và thiếu một chút cho mục thứ ba).
+    let mut cache = LayoutCache::with_limits(100, 2 * estimated_cost(4, 0) + 1);
+    let texts = ["aaaa", "bbbb", "cccc"];
+    for text in texts {
+        let layout = layout_of(&mut system, text);
+        cache.insert(&LayoutKey::new(text, &style, &[], 1.0), layout);
+    }
+    // Mục thứ ba làm vượt giới hạn: mục đầu bị loại.
+    assert_eq!(cache.len(), 2);
+    assert_eq!(cache.bytes(), 2 * estimated_cost(4, 0));
+    assert!(
+        cache
+            .get(&LayoutKey::new("aaaa", &style, &[], 1.0))
+            .is_none()
+    );
+    assert!(
+        cache
+            .get(&LayoutKey::new("cccc", &style, &[], 1.0))
+            .is_some()
+    );
+}
+
+#[test]
+fn system_cache_never_exceeds_its_entry_limit() {
+    let mut system = system();
+    let style = TextStyle::new(12.0);
+    for i in 0..LAYOUT_CACHE_CAP + 50 {
+        system.measure(&format!("m{i}"), &style);
+    }
+    assert_eq!(system.cache.len(), LAYOUT_CACHE_CAP);
+    // Mục mới nhất còn, mục cũ nhất đã mất.
+    let newest = shapes_during(&mut system, |s| {
+        s.measure(&format!("m{}", LAYOUT_CACHE_CAP + 49), &style);
+    });
+    assert_eq!(newest, 0);
+    let oldest = shapes_during(&mut system, |s| {
+        s.measure("m0", &style);
+    });
+    assert_eq!(oldest, 1);
+}
+
+/// Kiểm trần byte của BỘ ĐẾM ước lượng (`cache.bytes()`, tính theo độ dài chuỗi và số span), không
+/// phải trần RAM thật: bố cục còn giữ glyph đã dàn (`placed`, dựng lười sau khi chèn nên không biết
+/// lúc đếm) mà ước lượng không cộng. Cơ sở của hằng số ở `estimate_basis_working_set_per_layout`.
+#[test]
+fn system_cache_respects_the_byte_limit_with_long_texts() {
+    let mut system = system();
+    let style = TextStyle::new(12.0);
+    // Mỗi chuỗi ~2000 byte tốn ~390 KB ước lượng: 32 MiB chứa chưa tới 100 chuỗi.
+    let count = LAYOUT_CACHE_MAX_BYTES / estimated_cost(2000, 0) + 20;
+    assert!(count < LAYOUT_CACHE_CAP);
+    for i in 0..count {
+        let text = format!("{i:04} {}", "abc def ".repeat(250));
+        system.measure(&text, &style);
+    }
+    assert!(system.cache.len() < count, "giới hạn byte phải loại bớt");
+    assert!(system.cache.bytes() <= LAYOUT_CACHE_MAX_BYTES);
+}
+
+/// Span của bố cục được tính vào bộ đếm (biết lúc chèn), cạnh độ dài chuỗi.
+#[test]
+fn estimated_cost_counts_spans() {
+    let mut system = system();
+    let style = TextStyle::new(16.0);
+    let spans = [Span::new(0..2), Span::new(2..4)];
+    let layout = shaped(&mut system, "abcd", &style, &spans, 1.0);
+    let mut cache = LayoutCache::with_limits(10, usize::MAX);
+    cache.insert(&LayoutKey::new("abcd", &style, &spans, 1.0), layout);
+    assert_eq!(cache.bytes(), estimated_cost(4, 2));
+    assert!(estimated_cost(4, 2) > estimated_cost(4, 0));
+}
+
+type OldSpanKey = (usize, usize, Option<u32>, Option<[u32; 4]>);
+
+/// Khoá của bản cũ (sao chép nguyên văn logic): chuỗi sở hữu, số thực theo bit.
+#[derive(Clone, PartialEq, Eq)]
+struct OldKey {
+    text: String,
+    size: u32,
+    family: FontFamily,
+    max_width: Option<u32>,
+    spans: Vec<OldSpanKey>,
+    scale: u32,
+}
+
+impl OldKey {
+    fn new(text: &str, style: &TextStyle, spans: &[Span], scale: f32) -> Self {
+        Self {
+            text: text.to_owned(),
+            size: style.size.to_bits(),
+            family: style.family,
+            max_width: style.max_width.map(f32::to_bits),
+            spans: spans
+                .iter()
+                .map(|s| {
+                    (
+                        s.range.start,
+                        s.range.end,
+                        s.size.map(f32::to_bits),
+                        s.color.map(|c| [c.r, c.g, c.b, c.a].map(f32::to_bits)),
+                    )
+                })
+                .collect(),
+            scale: scale.to_bits(),
+        }
+    }
+}
+
+/// Bản cũ: `Vec` tuyến tính, mới dùng nhất ở cuối, bỏ phần tử đầu khi đầy.
+struct OldCache {
+    cap: usize,
+    entries: Vec<(OldKey, TextLayout)>,
+}
+
+impl OldCache {
+    fn get(&mut self, key: &OldKey) -> Option<TextLayout> {
+        let i = self.entries.iter().position(|(k, _)| k == key)?;
+        let entry = self.entries.remove(i);
+        let layout = entry.1.clone();
+        self.entries.push(entry);
+        Some(layout)
+    }
+
+    fn insert(&mut self, key: OldKey, layout: TextLayout) {
+        if self.entries.len() >= self.cap {
+            self.entries.remove(0);
+        }
+        self.entries.push((key, layout));
+    }
+}
+
+#[test]
+fn behaves_like_the_old_linear_cache_for_the_same_entry_limit() {
+    old_cache_equivalence(None);
+}
+
+/// Như trên nhưng ép va chạm: mọi khoá cùng một ô.
+#[test]
+fn behaves_like_the_old_linear_cache_when_every_key_collides() {
+    old_cache_equivalence(Some(|_| 7));
+}
+
+/// Như trên nhưng các khoá cùng độ dài văn bản chung một ô (khác kiểu/span/scale vẫn va chạm).
+#[test]
+fn behaves_like_the_old_linear_cache_when_keys_collide_per_text_length() {
+    old_cache_equivalence(Some(|text| text.len() as u64));
+}
+
+/// So `LayoutCache` với bản cũ; `force_hash` (nếu có) thay giá trị băm của khoá theo văn bản.
+fn old_cache_equivalence(force_hash: Option<fn(&str) -> u64>) {
+    let mut system = system();
+    let base = TextStyle::new(16.0);
+    let red = Color::rgb(1.0, 0.0, 0.0);
+    // Nhóm khoá nhỏ, nhiều khoá chỉ khác nhau một trường.
+    let mut specs: Vec<(&str, TextStyle, Vec<Span>, f32)> = Vec::new();
+    for text in ["a", "bb", "ccc", "dddd"] {
+        specs.push((text, base, vec![], 1.0));
+        specs.push((text, base, vec![], 1.5));
+        specs.push((text, base.wrapped(30.0), vec![], 1.0));
+        specs.push((text, base.family(FontFamily::Monospace), vec![], 1.0));
+        specs.push((text, base, vec![Span::new(0..1).with_color(red)], 1.0));
+        specs.push((
+            text,
+            TextStyle::new(20.0),
+            vec![Span::new(0..1).with_size(9.0)],
+            2.0,
+        ));
+    }
+    let layouts: Vec<TextLayout> = specs
+        .iter()
+        .map(|(t, s, sp, sc)| system.shape_layout(t, s, sp, *sc).unwrap())
+        .collect();
+    for cap in [1, 2, 5, 11, 24, 100] {
+        let mut new = LayoutCache::with_limits(cap, usize::MAX);
+        let mut old = OldCache {
+            cap,
+            entries: Vec::new(),
+        };
+        // Xorshift tất định; trộn truy cập lặp lại và truy cập tuần tự.
+        let mut state = 0x1234_5678_9abc_def0_u64 ^ cap as u64;
+        let mut hits = 0;
+        for step in 0..4000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let i = if step % 7 == 0 {
+                step % specs.len()
+            } else {
+                (state % specs.len() as u64) as usize
+            };
+            let (text, style, spans, scale) = &specs[i];
+            let mut new_key = LayoutKey::new(text, style, spans, *scale);
+            if let Some(hash_of) = force_hash {
+                new_key = new_key.with_hash(hash_of(text));
+            }
+            let old_key = OldKey::new(text, style, spans, *scale);
+            let got_new = new.get(&new_key);
+            let got_old = old.get(&old_key);
+            assert_eq!(
+                got_new.is_some(),
+                got_old.is_some(),
+                "cap {cap} bước {step}"
+            );
+            match (got_new, got_old) {
+                (Some(a), Some(b)) => {
+                    hits += 1;
+                    assert!(Arc::ptr_eq(&a.buffer, &layouts[i].buffer));
+                    assert!(Arc::ptr_eq(&b.buffer, &layouts[i].buffer));
+                }
+                _ => {
+                    new.insert(&new_key, layouts[i].clone());
+                    old.insert(old_key, layouts[i].clone());
+                }
+            }
+            assert_eq!(new.len(), old.entries.len(), "cap {cap} bước {step}");
+        }
+        assert!(hits > 0 || cap < 5, "cap {cap}: phải có trúng cache");
+    }
+}
+
+/// Giá trị băm ép chung cho các khoá của test va chạm.
+const FORCED: u64 = 0xC011_1DE5;
+
+/// Bố cục thật của một khoá (qua shaping, không qua cache).
+fn shaped(
+    system: &mut TextSystem,
+    text: &str,
+    style: &TextStyle,
+    spans: &[Span],
+    scale: f32,
+) -> TextLayout {
+    system.shape_layout(text, style, spans, scale).unwrap()
+}
+
+/// Khoá với giá trị băm ép `FORCED`: mọi khoá dựng bằng hàm này nằm chung một ô.
+fn forced<'a>(text: &'a str, style: &TextStyle, spans: &'a [Span], scale: f32) -> LayoutKey<'a> {
+    LayoutKey::new(text, style, spans, scale).with_hash(FORCED)
+}
+
+/// `hash_all` chỉ băm loại của `FontFamily`: hai `Font(id)` luôn cùng ô, chỉ so sánh đầy đủ phân biệt.
+#[test]
+fn font_ids_share_a_hash_but_never_share_an_entry() {
+    let mut system = system();
+    let a = system.load_font(FONT.to_vec()).unwrap();
+    let b = system.load_font(OTHER_FONT.to_vec()).unwrap();
+    assert_ne!(a, b);
+    let style_a = TextStyle::new(16.0).family(FontFamily::Font(a));
+    let style_b = TextStyle::new(16.0).family(FontFamily::Font(b));
+    // Băm tự nhiên (không ép) đã trùng: đây chính là lý do `matches` phải so `family`.
+    assert_eq!(
+        LayoutKey::new("abc", &style_a, &[], 1.0).hash_value(),
+        LayoutKey::new("abc", &style_b, &[], 1.0).hash_value()
+    );
+    let la = shaped(&mut system, "abc", &style_a, &[], 1.0);
+    let lb = shaped(&mut system, "abc", &style_b, &[], 1.0);
+    assert!(!Arc::ptr_eq(&la.buffer, &lb.buffer));
+    let key_a = || LayoutKey::new("abc", &style_a, &[], 1.0);
+    let key_b = || LayoutKey::new("abc", &style_b, &[], 1.0);
+    let mut cache = LayoutCache::with_limits(10, usize::MAX);
+    cache.insert(&key_a(), la.clone());
+    assert!(
+        cache.get(&key_b()).is_none(),
+        "Font(b) không được nhận bố cục của Font(a)"
+    );
+    cache.insert(&key_b(), lb.clone());
+    assert_eq!(cache.len(), 2);
+    let got_a = cache.get(&key_a()).unwrap();
+    let got_b = cache.get(&key_b()).unwrap();
+    assert!(Arc::ptr_eq(&got_a.buffer, &la.buffer));
+    assert!(Arc::ptr_eq(&got_b.buffer, &lb.buffer));
+}
+
+/// Khoá thử: (tên trường khác khoá gốc, văn bản, kiểu, span, scale).
+type Variant = (&'static str, &'static str, TextStyle, Vec<Span>, f32);
+
+/// Khoá gốc và các biến thể khác nó đúng một trường.
+fn variants(font: FontId) -> (Variant, Vec<Variant>) {
+    let style = TextStyle::new(16.0);
+    let red = Color::rgb(1.0, 0.0, 0.0);
+    let green = Color::rgb(0.0, 1.0, 0.0);
+    let base_spans = vec![Span::new(0..3).with_size(20.0).with_color(red)];
+    let base: Variant = ("base", "abc def", style, base_spans.clone(), 1.0);
+    let with_spans = |name, spans: Vec<Span>| -> Variant { (name, "abc def", style, spans, 1.0) };
+    let others: Vec<Variant> = vec![
+        ("text", "abc deg", style, base_spans.clone(), 1.0),
+        (
+            "size",
+            "abc def",
+            TextStyle::new(17.0),
+            base_spans.clone(),
+            1.0,
+        ),
+        (
+            "family",
+            "abc def",
+            style.family(FontFamily::Font(font)),
+            base_spans.clone(),
+            1.0,
+        ),
+        (
+            "max_width",
+            "abc def",
+            style.wrapped(40.0),
+            base_spans.clone(),
+            1.0,
+        ),
+        ("scale", "abc def", style, base_spans, 2.0),
+        with_spans(
+            "span range start",
+            vec![Span::new(1..3).with_size(20.0).with_color(red)],
+        ),
+        with_spans(
+            "span range end",
+            vec![Span::new(0..4).with_size(20.0).with_color(red)],
+        ),
+        with_spans(
+            "span size",
+            vec![Span::new(0..3).with_size(21.0).with_color(red)],
+        ),
+        with_spans("span size none", vec![Span::new(0..3).with_color(red)]),
+        with_spans(
+            "span color",
+            vec![Span::new(0..3).with_size(20.0).with_color(green)],
+        ),
+        with_spans("span color none", vec![Span::new(0..3).with_size(20.0)]),
+        with_spans(
+            "extra span",
+            vec![
+                Span::new(0..3).with_size(20.0).with_color(red),
+                Span::new(4..7),
+            ],
+        ),
+        with_spans("no spans", vec![]),
+    ];
+    (base, others)
+}
+
+/// Khoá khác khoá đã lưu đúng một trường, dù CÙNG giá trị băm, không được nhận bố cục của khoá kia.
+#[test]
+fn a_key_differing_in_one_field_never_hits_a_colliding_entry() {
+    let mut system = system();
+    let font = system.load_font(OTHER_FONT.to_vec()).unwrap();
+    let (base, others) = variants(font);
+    let (_, b_text, b_style, b_spans, b_scale) = &base;
+    let base_layout = shaped(&mut system, b_text, b_style, b_spans, *b_scale);
+    for (name, text, style, spans, scale) in &others {
+        let mut cache = LayoutCache::with_limits(10, usize::MAX);
+        cache.insert(
+            &forced(b_text, b_style, b_spans, *b_scale),
+            base_layout.clone(),
+        );
+        assert!(
+            cache.get(&forced(text, style, spans, *scale)).is_none(),
+            "khác ở `{name}` mà vẫn trúng mục của khoá gốc"
+        );
+        // Đối xứng: mục của biến thể không trả cho khoá gốc.
+        let layout = shaped(&mut system, text, style, spans, *scale);
+        let mut cache = LayoutCache::with_limits(10, usize::MAX);
+        cache.insert(&forced(text, style, spans, *scale), layout);
+        assert!(
+            cache
+                .get(&forced(b_text, b_style, b_spans, *b_scale))
+                .is_none(),
+            "khoá gốc trúng mục của biến thể `{name}`"
+        );
+    }
+    // Khoá gốc vẫn trúng chính nó.
+    let mut cache = LayoutCache::with_limits(10, usize::MAX);
+    cache.insert(
+        &forced(b_text, b_style, b_spans, *b_scale),
+        base_layout.clone(),
+    );
+    let hit = cache
+        .get(&forced(b_text, b_style, b_spans, *b_scale))
+        .unwrap();
+    assert!(Arc::ptr_eq(&hit.buffer, &base_layout.buffer));
+}
+
+/// Mọi biến thể chung một ô: mỗi khoá lấy lại đúng bố cục của chính nó.
+#[test]
+fn colliding_keys_each_return_their_own_layout() {
+    let mut system = system();
+    let font = system.load_font(OTHER_FONT.to_vec()).unwrap();
+    let (base, others) = variants(font);
+    let all: Vec<&Variant> = std::iter::once(&base).chain(&others).collect();
+    let layouts: Vec<TextLayout> = all
+        .iter()
+        .map(|(_, t, st, sp, sc)| shaped(&mut system, t, st, sp, *sc))
+        .collect();
+    let mut cache = LayoutCache::with_limits(100, usize::MAX);
+    for ((_, t, st, sp, sc), layout) in all.iter().zip(&layouts) {
+        assert!(cache.get(&forced(t, st, sp, *sc)).is_none());
+        cache.insert(&forced(t, st, sp, *sc), layout.clone());
+    }
+    assert_eq!(cache.len(), all.len());
+    // Duyệt ngược để không trùng thứ tự chèn.
+    for ((name, t, st, sp, sc), layout) in all.iter().zip(&layouts).rev() {
+        let hit = cache
+            .get(&forced(t, st, sp, *sc))
+            .unwrap_or_else(|| panic!("`{name}` mất mục"));
+        assert!(
+            Arc::ptr_eq(&hit.buffer, &layout.buffer),
+            "`{name}` nhận nhầm bố cục"
+        );
+    }
+}
+
+/// LRU đúng khi nhiều mục chung ô: loại đúng mục cũ nhất, các mục còn lại vẫn tra được.
+#[test]
+fn lru_is_exact_when_entries_share_a_slot() {
+    let mut system = system();
+    let style = TextStyle::new(16.0);
+    let texts = ["a", "b", "c", "d", "e"];
+    let layouts: Vec<TextLayout> = texts
+        .iter()
+        .map(|t| shaped(&mut system, t, &style, &[], 1.0))
+        .collect();
+    let key = |i: usize| forced(texts[i], &style, &[], 1.0);
+    let mut cache = LayoutCache::with_limits(3, usize::MAX);
+    for (i, layout) in layouts.iter().enumerate().take(3) {
+        cache.insert(&key(i), layout.clone());
+    }
+    // Thứ tự mới -> cũ: c, b, a. Chạm a: a, c, b. Chèn d loại b (mục giữa của ô).
+    assert!(cache.get(&key(0)).is_some());
+    cache.insert(&key(3), layouts[3].clone());
+    assert_eq!(cache.len(), 3);
+    assert!(cache.get(&key(1)).is_none(), "b cũ nhất phải bị loại");
+    // Thứ tự: d, a, c. Chạm c: c, d, a. Chèn e loại a.
+    assert!(cache.get(&key(2)).is_some());
+    cache.insert(&key(4), layouts[4].clone());
+    assert_eq!(cache.len(), 3);
+    assert!(cache.get(&key(0)).is_none(), "a cũ nhất phải bị loại");
+    for i in [2, 3, 4] {
+        let hit = cache
+            .get(&key(i))
+            .unwrap_or_else(|| panic!("{} còn", texts[i]));
+        assert!(Arc::ptr_eq(&hit.buffer, &layouts[i].buffer));
+    }
+}
+
+/// Đếm byte đúng khi nhiều mục chung ô: cộng khi chèn, trừ khi loại, về 0 khi xoá.
+#[test]
+fn byte_accounting_is_exact_when_entries_share_a_slot() {
+    let mut system = system();
+    let style = TextStyle::new(16.0);
+    let texts = ["aaaa", "bbbbbb", "cc", "dddddddd"];
+    let layouts: Vec<TextLayout> = texts
+        .iter()
+        .map(|t| shaped(&mut system, t, &style, &[], 1.0))
+        .collect();
+    let cost = |i: usize| estimated_cost(texts[i].len(), 0);
+    let key = |i: usize| forced(texts[i], &style, &[], 1.0);
+    // Vừa đúng a + b + c; chèn d (lớn hơn a) phải loại a rồi cả b mới vừa.
+    let limit = cost(0) + cost(1) + cost(2);
+    let mut cache = LayoutCache::with_limits(100, limit);
+    for (i, layout) in layouts.iter().enumerate().take(3) {
+        cache.insert(&key(i), layout.clone());
+    }
+    assert_eq!((cache.len(), cache.bytes()), (3, limit));
+    cache.insert(&key(3), layouts[3].clone());
+    assert_eq!(cache.len(), 2);
+    assert_eq!(cache.bytes(), cost(2) + cost(3));
+    for i in [0, 1] {
+        assert!(cache.get(&key(i)).is_none(), "{} phải bị loại", texts[i]);
+    }
+    for i in [2, 3] {
+        let hit = cache
+            .get(&key(i))
+            .unwrap_or_else(|| panic!("{} còn", texts[i]));
+        assert!(Arc::ptr_eq(&hit.buffer, &layouts[i].buffer));
+    }
+    cache.clear();
+    assert_eq!((cache.len(), cache.bytes()), (0, 0));
+    assert!(cache.get(&key(2)).is_none());
+}
+
+/// Khoá thường (văn bản `text`, cỡ 16, không span, scale 1), khớp với `layout_of`.
+fn plain(text: &str) -> LayoutKey<'_> {
+    LayoutKey::new(text, &TextStyle::new(16.0), &[], 1.0)
+}
+
+/// `ScanResistantCache` đã đầy `fill` (mỗi chuỗi một mục, vào vùng chính vì còn chỗ).
+fn filled(system: &mut TextSystem, fill: &[String], probation: usize) -> ScanResistantCache {
+    let mut cache = ScanResistantCache::with_limits(fill.len(), usize::MAX, probation, usize::MAX);
+    for text in fill {
+        assert!(cache.get(&plain(text)).is_none());
+        cache.insert(&plain(text), layout_of(system, text));
+    }
+    assert_eq!((cache.len(), cache.probation_len()), (fill.len(), 0));
+    cache
+}
+
+/// Trượt rồi chèn `text` như `build_layout` (giả định trượt).
+fn miss_and_insert(cache: &mut ScanResistantCache, system: &mut TextSystem, text: &str) {
+    assert!(cache.get(&plain(text)).is_none(), "{text} phải trượt");
+    cache.insert(&plain(text), layout_of(system, text));
+}
+
+/// Chuỗi chỉ dùng một lần (`churn`) khi cache đã đầy chỉ xoay vòng trong vùng thử: vùng chính
+/// chỉ nhường đúng số chỗ của vùng thử (mục cũ nhất), phần còn lại vẫn trúng.
+#[test]
+fn single_use_texts_on_a_full_cache_only_cycle_the_probation_region() {
+    let mut system = system();
+    let fill: Vec<String> = (0..8).map(|i| format!("giữ {i}")).collect();
+    let mut cache = filled(&mut system, &fill, 2);
+    for i in 0..100 {
+        miss_and_insert(&mut cache, &mut system, &format!("một lần {i}"));
+        assert_eq!(cache.len(), 8);
+        assert!(cache.probation_len() <= 2);
+    }
+    assert_eq!(cache.probation_len(), 2);
+    for (i, text) in fill.iter().enumerate() {
+        assert_eq!(
+            cache.get(&plain(text)).is_some(),
+            i >= 2,
+            "{text}: chỉ hai mục cũ nhất nhường chỗ cho vùng thử"
+        );
+    }
+    // Hai chuỗi dùng một lần mới nhất còn ở vùng thử.
+    assert!(cache.get(&plain("một lần 99")).is_some());
+    assert!(cache.get(&plain("một lần 97")).is_none());
+}
+
+/// Trúng ở vùng thử (dùng lần hai, vd. hàng mới cuộn vào màn hình ở khung sau) thì lên vùng chính
+/// và không bị dòng chuỗi dùng một lần sau đó đẩy ra.
+#[test]
+fn a_hit_in_probation_promotes_the_entry_to_the_main_region() {
+    let mut system = system();
+    let fill: Vec<String> = (0..4).map(|i| format!("giữ {i}")).collect();
+    let mut cache = filled(&mut system, &fill, 2);
+    miss_and_insert(&mut cache, &mut system, "hàng mới");
+    assert_eq!(cache.probation_len(), 1);
+    let first = cache.get(&plain("hàng mới")).expect("trúng ở vùng thử");
+    assert_eq!((cache.len(), cache.probation_len()), (4, 0));
+    for i in 0..20 {
+        miss_and_insert(&mut cache, &mut system, &format!("một lần {i}"));
+    }
+    let again = cache.get(&plain("hàng mới")).expect("đã lên vùng chính");
+    assert!(Arc::ptr_eq(&first.buffer, &again.buffer));
+}
+
+/// Khoá đã thấy nhưng bị đẩy khỏi vùng thử trước khi dùng lại (màn hình mới nhiều chuỗi hơn vùng
+/// thử) thì lần trượt sau vào thẳng vùng chính: không có vách đá ở cỡ vùng thử.
+#[test]
+fn a_seen_key_pushed_out_of_probation_is_admitted_to_the_main_region() {
+    let mut system = system();
+    let fill: Vec<String> = (0..6).map(|i| format!("giữ {i}")).collect();
+    let mut cache = filled(&mut system, &fill, 2);
+    // Một "màn hình" 3 chuỗi > vùng thử 2 mục, vẽ hai lần.
+    let screen = ["hàng 0", "hàng 1", "hàng 2"];
+    for text in screen {
+        miss_and_insert(&mut cache, &mut system, text);
+    }
+    assert!(
+        cache.get(&plain("hàng 0")).is_none(),
+        "bị đẩy khỏi vùng thử"
+    );
+    cache.insert(&plain("hàng 0"), layout_of(&mut system, "hàng 0"));
+    assert_eq!(cache.probation_len(), 2, "đã thấy: vào vùng chính");
+    for text in &screen[1..] {
+        assert!(cache.get(&plain(text)).is_some(), "{text} trúng ở vùng thử");
+    }
+    // Lần vẽ thứ ba: cả màn hình trúng, kể cả sau một dòng chuỗi dùng một lần.
+    for i in 0..20 {
+        miss_and_insert(&mut cache, &mut system, &format!("một lần {i}"));
+    }
+    for text in screen {
+        assert!(cache.get(&plain(text)).is_some(), "{text} còn ở vùng chính");
+    }
+    assert_eq!(cache.len(), 6);
+}
+
+/// Giới hạn mục và byte áp cho TỔNG hai vùng, với truy cập ngẫu nhiên tất định trộn chuỗi dài ngắn;
+/// mọi lần trúng trả đúng bố cục của khoá.
+#[test]
+fn limits_hold_for_both_regions_together() {
+    let mut system = system();
+    let texts: Vec<String> = (0..40)
+        .map(|i| format!("{i}{}", "x".repeat(i % 7 * 3)))
+        .collect();
+    let layouts: Vec<TextLayout> = texts.iter().map(|t| layout_of(&mut system, t)).collect();
+    let max_bytes = 5 * estimated_cost(8, 0);
+    let probation_bytes = 2 * estimated_cost(8, 0);
+    let mut cache = ScanResistantCache::with_limits(7, max_bytes, 3, probation_bytes);
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut hits = 0;
+    for step in 0..5000 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        // Phần lớn truy cập rơi vào 4 chuỗi đầu (tập làm việc, vừa giới hạn), phần còn lại rải đều.
+        let i = if state.is_multiple_of(3) {
+            (state >> 8) as usize % texts.len()
+        } else {
+            (state >> 8) as usize % 4
+        };
+        match cache.get(&plain(&texts[i])) {
+            Some(hit) => {
+                hits += 1;
+                assert!(Arc::ptr_eq(&hit.buffer, &layouts[i].buffer), "bước {step}");
+            }
+            None => cache.insert(&plain(&texts[i]), layouts[i].clone()),
+        }
+        assert!(cache.len() <= 7, "bước {step}: {} mục", cache.len());
+        assert!(
+            cache.bytes() <= max_bytes,
+            "bước {step}: {} byte",
+            cache.bytes()
+        );
+        assert!(cache.probation_len() <= 3, "bước {step}");
+    }
+    assert!(hits > 1000, "tập làm việc phải trúng: {hits}");
+    cache.clear();
+    assert_eq!(
+        (cache.len(), cache.bytes(), cache.probation_len()),
+        (0, 0, 0)
+    );
+}
+
+/// Bộ lọc "đã thấy" nhớ một khoá qua ít nhất một thế hệ đầy, quên nó sau hai lần sang thế hệ,
+/// và báo nhầm ít.
+#[test]
+fn seen_filter_remembers_one_full_generation_then_forgets() {
+    let hash = |i: usize| plain(&format!("khoá {i}")).hash_value();
+    let mut filter = SeenFilter::new();
+    assert!(!filter.contains(hash(0)));
+    filter.mark(hash(0));
+    assert!(filter.contains(hash(0)));
+    // Hết thế hệ đầu, rồi trọn thế hệ thứ hai: vẫn nhớ (ở thế hệ trước).
+    for i in 1..2 * SEEN_GENERATION {
+        filter.mark(hash(i));
+    }
+    assert!(filter.contains(hash(0)), "còn trong thế hệ trước");
+    // Sang thế hệ thứ ba: thế hệ chứa khoá 0 bị bỏ.
+    filter.mark(hash(2 * SEEN_GENERATION));
+    assert!(!filter.contains(hash(0)), "đã quên sau hai lần sang thế hệ");
+    for i in SEEN_GENERATION..=2 * SEEN_GENERATION {
+        assert!(filter.contains(hash(i)), "khoá {i} vừa đánh dấu");
+    }
+    let false_positives = (0..10_000)
+        .filter(|i| filter.contains(hash(1_000_000 + i)))
+        .count();
+    assert!(false_positives < 500, "báo nhầm {false_positives}/10000");
+}
+
+/// Tỉ lệ báo nhầm "đã thấy" khớp con số trong tài liệu (`SDK.md` mục 7, rustdoc của `SeenFilter`):
+/// khoảng 1,4% khi một thế hệ đầy (lý thuyết 1,38%), tối đa khoảng 2,7% khi cả hai thế hệ đầy (lý
+/// thuyết 2,74%). Tất định: khoá và băm cố định, nên kết quả cố định giữa các lần chạy.
+#[test]
+fn seen_filter_false_positive_rate_matches_the_documented_bound() {
+    const PROBES: usize = 100_000;
+    let hash = |i: usize| plain(&format!("khoá {i}")).hash_value();
+    // Khoá thăm dò không trùng khoá nào đã đánh dấu (chỉ số khác hẳn).
+    let false_positives = |filter: &SeenFilter| {
+        (0..PROBES)
+            .filter(|i| filter.contains(hash(10_000_000 + i)))
+            .count()
+    };
+    let mut filter = SeenFilter::new();
+    for i in 0..SEEN_GENERATION {
+        filter.mark(hash(i));
+    }
+    // Một thế hệ đầy, thế hệ trước còn rỗng: lý thuyết 1,38% (1380 trên 100000).
+    let one_generation = false_positives(&filter);
+    assert!(
+        (1_000..1_800).contains(&one_generation),
+        "một thế hệ đầy: báo nhầm {one_generation}/{PROBES}"
+    );
+    for i in SEEN_GENERATION..2 * SEEN_GENERATION {
+        filter.mark(hash(i));
+    }
+    // Cả hai thế hệ đầy (xấu nhất): lý thuyết 2,74% (2740 trên 100000).
+    let both_generations = false_positives(&filter);
+    assert!(
+        (2_200..3_300).contains(&both_generations),
+        "hai thế hệ đầy: báo nhầm {both_generations}/{PROBES}"
+    );
+}
+
+/// Khi cache đã đầy, khoá đã thấy mà trượt (đường vào thẳng vùng chính, cũng là đường của một báo
+/// nhầm của bộ lọc) loại đúng MỘT mục cũ nhất của vùng chính, không hơn: các mục còn lại vẫn trúng.
+#[test]
+fn admitting_a_seen_key_to_a_full_cache_evicts_exactly_one_oldest_main_entry() {
+    let mut system = system();
+    let fill: Vec<String> = (0..8).map(|i| format!("giữ {i}")).collect();
+    let mut cache = filled(&mut system, &fill, 2);
+    // Vùng thử lớn lên tới 2 mục: nhường chỗ của "giữ 0" và "giữ 1" (một lần); mục thứ ba vào
+    // vùng thử đã đủ cỡ nên chỉ đẩy "hàng 0" ra khỏi vùng thử, vùng chính không mất thêm.
+    for text in ["hàng 0", "hàng 1", "hàng 2"] {
+        miss_and_insert(&mut cache, &mut system, text);
+    }
+    assert_eq!((cache.len(), cache.probation_len()), (8, 2));
+    // "hàng 0" đã thấy nhưng bị đẩy khỏi vùng thử: vào thẳng vùng chính, loại thêm "giữ 2".
+    miss_and_insert(&mut cache, &mut system, "hàng 0");
+    assert_eq!((cache.len(), cache.probation_len()), (8, 2));
+    assert!(cache.get(&plain("giữ 2")).is_none(), "mục cũ nhất bị loại");
+    for text in &fill[3..] {
+        assert!(
+            cache.get(&plain(text)).is_some(),
+            "{text} không bị loại thêm"
+        );
+    }
+    assert!(cache.get(&plain("hàng 0")).is_some());
+}
+
+/// Biến môi trường chọn một trường hợp `len:count` cho tiến trình con của `estimate_basis_*`.
+const ESTIMATE_CASE_ENV: &str = "MACON_ESTIMATE_CASE";
+
+/// Working set (RSS) hiện tại của tiến trình, byte, đọc từ `VmRSS` ở `/proc/self/status` (đơn vị
+/// kB, nên không phụ thuộc cỡ trang của nhân). `None` nếu không phải Linux.
+fn rss_bytes() -> Option<usize> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = status.lines().find(|l| l.starts_with("VmRSS:"))?;
+    let kb: usize = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kb * 1024)
+}
+
+/// Dàn `count` chuỗi dài `len` byte, giữ mọi bố cục sống (không qua cache) và in một dòng bảng.
+fn measure_estimate_case(len: usize, count: usize) {
+    let style = TextStyle::new(14.0);
+    let mut system = system();
+    let before = rss_bytes().expect("cần /proc/self/status");
+    let held: Vec<TextLayout> = (0..count)
+        .map(|i| {
+            let text: String = format!("{i:05} {}", "abc def ".repeat(len / 8 + 1))
+                .chars()
+                .take(len)
+                .collect();
+            shaped(&mut system, &text, &style, &[], 1.0)
+        })
+        .collect();
+    let after = rss_bytes().expect("cần /proc/self/status");
+    let per_entry = after.saturating_sub(before) / count;
+    let estimate = estimated_cost(len, 0);
+    println!(
+        "| {len} | {count} | {per_entry} | {estimate} | {:.2} |",
+        per_entry as f64 / estimate as f64
+    );
+    drop(held);
+}
+
+/// Đo working set tiến trình để tái lập cơ sở của `estimated_cost` (6 KiB + 192 B mỗi byte chuỗi).
+/// Chỉ chạy tay, cần Linux (`/proc/self/status`); in bảng markdown:
+/// `cargo test -p macon-engine --release --lib text::cache_tests::estimate_basis -- --ignored --nocapture`.
+///
+/// Mỗi trường hợp chạy trong MỘT TIẾN TRÌNH CON riêng (chính binary test này, chọn bằng
+/// `MACON_ESTIMATE_CASE=len:count`), nên bộ nhớ bộ cấp phát giữ lại từ trường hợp trước không làm
+/// lệch trường hợp sau. Độ không chắc còn lại: RSS tính theo trang nên làm tròn tới 4 KiB cho mỗi
+/// lần đo (chia cho 300-1500 mục thì không đáng kể); nội dung chuỗi (số từ, số run) ảnh hưởng hệ số;
+/// bộ cấp phát có thể giữ chỗ thừa. Số đo vì thế chỉ so được với `estimated_cost` ở bậc độ lớn
+/// (nhiễu vài chục phần trăm), không phải test hồi quy.
+#[test]
+#[ignore = "đo thủ công, in bảng; cần Linux"]
+fn estimate_basis_working_set_per_layout() {
+    if let Ok(case) = std::env::var(ESTIMATE_CASE_ENV) {
+        // Tiến trình con: đo đúng một trường hợp.
+        let (len, count) = case.split_once(':').expect("len:count");
+        measure_estimate_case(len.parse().expect("len"), count.parse().expect("count"));
+        return;
+    }
+    if rss_bytes().is_none() {
+        println!("SKIPPED: cần /proc/self/status (Linux)");
+        return;
+    }
+    println!("| byte chuỗi | số mục | working set/mục (B) | estimated_cost (B) | tỉ lệ đo/ước |");
+    println!("|---:|---:|---:|---:|---:|");
+    let exe = std::env::current_exe().expect("current_exe");
+    for (len, count) in [(20_usize, 1500_usize), (200, 1500), (2000, 300)] {
+        let out = std::process::Command::new(&exe)
+            .args([
+                "text::cache_tests::estimate_basis_working_set_per_layout",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(ESTIMATE_CASE_ENV, format!("{len}:{count}"))
+            .output()
+            .expect("chạy tiến trình con");
+        assert!(out.status.success(), "tiến trình con thất bại");
+        // Chỉ lấy dòng bảng; khung test có thể in "test ... " ngay trước nó trên cùng dòng.
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let marker = format!("| {len} | {count} |");
+        let row = stdout
+            .lines()
+            .find_map(|l| l.find(&marker).map(|i| &l[i..]));
+        println!("{}", row.expect("tiến trình con không in dòng đo"));
+    }
+}

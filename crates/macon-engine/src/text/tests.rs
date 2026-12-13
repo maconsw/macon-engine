@@ -380,7 +380,7 @@ fn span_colours_follow_glyphs_across_lines() {
     // "ab\ncd": dòng 2 bắt đầu ở byte 3; span 3..5 phủ "cd".
     let spans = checked_spans("ab\ncd", &[Span::new(3..5).with_color(red)]).unwrap();
     let layout = system
-        .build_layout("ab\ncd", &TextStyle::new(16.0), spans, 1.0)
+        .build_layout("ab\ncd", &TextStyle::new(16.0), &spans, 1.0)
         .unwrap();
     let colors: Vec<_> = layout.placed_glyphs().iter().map(|g| g.color).collect();
     assert_eq!(colors, vec![None, None, Some(red), Some(red)]);
@@ -394,12 +394,12 @@ fn layout_box_is_stable_across_scales_for_rich_text() {
     let style = TextStyle::new(14.0);
     let spans = vec![Span::new(6..9).with_size(28.0)];
     let one = system
-        .build_layout(text, &style, spans.clone(), 1.0)
+        .build_layout(text, &style, &spans, 1.0)
         .unwrap()
         .size();
     for scale in [1.25_f32, 1.5, 2.0] {
         let at = system
-            .build_layout(text, &style, spans.clone(), scale)
+            .build_layout(text, &style, &spans, scale)
             .unwrap()
             .size();
         assert!(
@@ -433,12 +433,10 @@ fn caret_rects_in_dp_do_not_depend_on_scale() {
     let mut system = TextSystem::with_font_data(font).unwrap();
     let text = "Việt Nam có nhiều dấu: ặ ữ ế";
     let style = TextStyle::new(14.0).with_max_width(120.0);
-    let one = system.build_layout(text, &style, Vec::new(), 1.0).unwrap();
+    let one = system.build_layout(text, &style, &[], 1.0).unwrap();
     let boundaries: Vec<usize> = crate::text_index::grapheme_to_byte_all(text);
     for scale in [1.25_f32, 1.5, 2.0] {
-        let at = system
-            .build_layout(text, &style, Vec::new(), scale)
-            .unwrap();
+        let at = system.build_layout(text, &style, &[], scale).unwrap();
         for &i in &boundaries {
             let a = one.caret_rect(i, Affinity::Downstream).unwrap();
             let b = at.caret_rect(i, Affinity::Downstream).unwrap();
