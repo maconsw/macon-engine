@@ -386,6 +386,42 @@ image.write_png(&output)?;
 - Bộ nhớ đệm bố cục chữ (`TextSystem`, dùng chung cho `measure`, `layout_text` và vẽ) giữ tối đa 2048 bố cục và tối đa 32 MiB bộ nhớ ước lượng (tính cho cả hai vùng bên dưới); văn bản dài hơn 16 KiB không vào cache. Còn chỗ thì mục mới vào vùng chính (LRU). Đã đầy thì chuỗi thấy lần đầu vào vùng thử (LRU, tối đa 64 mục và 4 MiB ước lượng, lấy chỗ của mục cũ nhất vùng chính) và được ghi vào bộ lọc bit "đã thấy" cố định 16 KiB (nhớ khoảng 4096-8192 lần ghi gần nhất); trúng ở vùng thử thì lên vùng chính; chuỗi đã thấy mà trượt thì vào thẳng vùng chính. Nhờ vậy chữ đổi mỗi khung (chỉ dùng một lần) chủ yếu xoay vòng trong vùng thử và không làm dàn chữ chậm hơn cache 64 mục cũ (số đo ở `docs/research/term-grid-bench.md`). Nhưng vùng chính KHÔNG được bảo đảm nguyên vẹn khi cache đã đầy: (a) một lần, lúc vùng thử lớn lên, nó lấy chỗ của tối đa 64 mục cũ nhất của vùng chính (hoặc phần tương ứng của 4 MiB ước lượng nếu giới hạn byte chặn trước); (b) mỗi chuỗi vào thẳng vùng chính (chuỗi đã thấy mà bị đẩy khỏi vùng thử, hoặc chuỗi chưa từng thấy mà bộ lọc báo nhầm "đã thấy") loại thêm một mục cũ nhất của vùng chính. Xác suất báo nhầm cho chuỗi chưa từng thấy là khoảng 1,4% khi một thế hệ của bộ lọc đầy và tối đa khoảng 2,7% khi cả hai thế hệ đầy, nên churn kéo dài loại trung bình 1,4-2,7 mục cũ nhất của vùng chính cho mỗi 100 chuỗi mới, và mục không được tra lại trong thời gian dài (vd. màn hình cũ không vẽ nữa) dần bị thay thế; mục được vẽ mỗi khung luôn ở đầu LRU nên không bị loại theo đường này. Hằng nội bộ, chưa cấu hình được. Chi phí ước lượng của một mục = 6 KiB + 192 B x L + `size_of::<Span>()` x S (L = độ dài chuỗi nguồn theo byte, S = số span của mục). Cache giữ mục cho đến khi 2048 mục hoặc tổng chi phí 32 MiB, cái nào chạm trước. Sức chứa thực tế = min(2048, 32 MiB / chi phí một mục) với các mục có cùng chi phí; với S = 0 là khoảng 1500 mục cho chuỗi 80 byte, 750 cho 200 byte, 86 cho 2000 byte, 10 cho chuỗi 16 KiB (mỗi span trừ thêm một chút; tập chuỗi dài ngắn lẫn nhau thì tính bằng tổng chi phí, không bằng một con số). Điều kiện: (1) các con số trên chỉ đúng cho độ dài chuỗi điển hình đã nêu, tập chuỗi dài hơn thì sức chứa nhỏ hơn; (2) mỗi tổ hợp khác nhau của chuỗi, span, cỡ, họ font, `max_width` và scale là một mục riêng, nên cùng một chuỗi dàn ở hai chiều rộng chiếm hai mục; (3) tập làm việc được duyệt tuần tự theo vòng mà lớn hơn sức chứa thì không có bảo đảm trúng: có thể trúng một phần ở vài vòng đầu nhưng về lâu dài có thể shape lại gần như mọi lần, như LRU; (4) khi cache đã đầy, một màn hình mới có hơn 64 chuỗi khác nhau (hoặc hơn 4 MiB ước lượng) shape thêm một lần ở lần vẽ thứ hai cho phần không vừa vùng thử, rồi trúng từ lần vẽ thứ ba; màn hình mới vừa vùng thử (vd. cuộn vài hàng mỗi khung) chỉ shape một lần. Hệ quả: màn hình tĩnh có tập primitive chữ khác nhau nằm trong sức chứa đó (chuỗi cỡ một hàng terminal, vài trăm mục) vẽ lại mà không shape lại (`TextStats::shapes` không tăng). Ước lượng tính theo độ dài chuỗi và số span, không cộng glyph đã dàn (dựng lười sau khi chèn), nên chỉ là trần của bộ đếm, không phải trần RSS: đo thực tế ở chuỗi dài cao hơn ước lượng khoảng 1,8 lần, tức 32 MiB ước lượng tương ứng khoảng 55-60 MiB thật; số đo ở `docs/research/term-grid-bench.md`.
 - Cache glyph tối đa 4096 mục và atlas mặt nạ R8 2048x2048: đầy giữa khung thì phần còn lại của khung đó không được vẽ (được đếm, khung sau xoá cache). Glyph màu (CBDT, sbix, COLR v0) nằm ở atlas RGBA8 1024x1024 riêng (4 MiB), chỉ tạo khi gặp glyph màu đầu tiên và còn ngân sách; không đủ chỗ hoặc ngân sách thì glyph màu đó bị bỏ và đếm.
 
+### Profiler khung (ADR 0017 QĐ-14, QĐ-14.1, QĐ-15)
+
+Module `profile`. Engine ghi số đo của MỖI lần thử khung vào một `FrameStats` (`#[non_exhaustive]`, `Copy`) và không giữ lịch sử: công cụ tự gom rồi tổng hợp.
+
+- **Lần thử và id.** Mỗi `RedrawRequested` (cửa sổ, headless) và mỗi lần gọi `OffscreenRenderer::render` là MỘT lần thử. `frame_attempt_id` tăng đúng một mỗi lần thử (từ 1), kể cả lần thử bị bỏ, lỗi hay thử lại; `presented_frame_id` là `Some(id)` chỉ khi CHÍNH lần thử đó present (offscreen: `render` trả `Ok`), id present đếm riêng từ 1. `outcome: FrameAttemptOutcome` nói vì sao: `Presented`, `PresentedNeedsRetry` (atlas tràn, khung sau thử lại), `PresentedWithError` (lỗi scope sau present), `NotDrawn` (app không gọi `draw`/`clear`), `SkippedHidden` (bị che hoặc cỡ 0), `SurfaceLost`/`SurfaceOutdated`/`SurfaceTimeout`, `Failed` (lỗi trước present; offscreen: mọi `Err`). `SkippedNoDamage` dành cho đường damage sau này, hiện không sinh ra. `FrameOutcome` của `PlatformEvent::Frame` không đổi.
+- **Đọc.** `Context::frame_stats()` là lần thử gần nhất ĐÃ KẾT THÚC, chụp lúc sự kiện bắt đầu (trong `RedrawRequested` là lần thử trước lần đang chạy). `Context::frame_attempt_id()` là `Some(id)` chỉ trong `RedrawRequested` (lần thử bắt đầu trước khi app được gọi): UI ghi đúng số này, không tự `+ 1` từ `frame_stats()`. Offscreen: `OffscreenRenderer::last_frame_stats()`.
+- **Mức đo `ProfileLevel`.** `Context::set_profile_level(level)` (lệnh hoãn, áp từ lần thử KẾ TIẾP), `OffscreenConfig::with_profile_level`, `OffscreenRenderer::set_profile_level`. `Off`: chỉ id và `outcome`. `Counters` (mặc định): thêm bộ đếm tất định (`primitives`, `batches`, `passes`, `instance_bytes`, `bytes_uploaded`, `buffers_created` (chỉ buffer INSTANCE, cùng bộ đếm với `ResourceStats::buffers_created`; không gồm buffer đọc ảnh offscreen hay buffer của profiler), `shapes`, `layout_cache_hits`), không gọi `Instant::now`. `Timings`: thêm thời gian CPU (`frame_ns`, `encode_ns`, `upload_ns`, `acquire_ns`, `present_ns`, `present_interval_ns`; `acquire`/`present` chỉ có ở cửa sổ). `GpuTimings`: thêm `gpu: Option<GpuSample>` bằng timestamp query khi device có `TIMESTAMP_QUERY`. Bộ đếm bằng 0 ở `Off` nghĩa là "không đo" (`FrameStats::level` cho biết mức). Mẫu GPU chỉ được công bố ở `GpuTimings`: hạ mức khi còn mẫu đang bay thì engine vẫn thu mẫu về (không rò vòng query) nhưng `FrameStats` ở mức thấp hơn có `gpu` là `None`, `gpu_samples_dropped` bằng 0 (mẫu đó mất, không hoãn sang lần sau).
+- **Số GPU về trễ.** Ở cửa sổ, engine KHÔNG BAO GIỜ chờ GPU: timestamp ghi vào một vòng 3 bộ query, đọc về bằng `device.poll` không chặn ở các lần thử sau. Mẫu được gắn vào `FrameStats::gpu` của lần thử đang kết thúc lúc số về, còn `GpuSample::attempt_id` là lần thử ĐÃ submit: ghép theo `attempt_id`, không theo vị trí. Nhiều mẫu về cùng lúc thì giữ mẫu mới nhất, mẫu cũ hơn đếm ở `gpu_samples_dropped`; pass không đo được (quá 16 pass mỗi lần thử, hoặc cả vòng đang bận) đếm ở `gpu_passes_untimed`. `FrameReport` ghép số này theo lần thử gốc của mẫu: mẫu của lần thử có pass không đo vẫn vào `gpu_ns` nhưng được đếm ở `gpu_partial`/`gpu_passes_untimed` và bảng đánh dấu hàng GPU "một phần" (thời gian đó thấp hơn thời gian khung thật). Lần thử có pass không đo mà không có mẫu nào (vd. cả vòng query bận) không vào `gpu_ns`; chúng được đếm riêng ở `gpu_unsampled`/`gpu_unsampled_passes_untimed` và bảng in dòng "GPU BỎ ĐO". Offscreen có mẫu ngay trong `FrameStats` của chính lần `render` (nó vốn chờ GPU lúc đọc ảnh về). Cửa sổ xin `TIMESTAMP_QUERY` khi adapter có (ADR 0017 Q4, hồ sơ device của ADR 0014). Timer đồng bộ cũ `OffscreenRenderer::set_gpu_timing`/`take_gpu_time_ns` giữ nguyên; khi nó bật thì vòng của profiler nhường (`gpu` là `None`).
+- **Tổng hợp.** `FrameReport::from_stats(&[FrameStats])` bỏ bản ghi trùng id (đọc `frame_stats()` ở nhiều sự kiện là bình thường), đếm id thiếu (`missing_attempts`, không nội suy), đếm theo `outcome`, tính `Percentiles` (p50/p95/p99 theo hạng gần nhất, và max) cho thời gian CPU trên các lần thử đã present và cho GPU theo `GpuSample::attempt_id`; `Display` in bảng Markdown. Ví dụ `frame_report` (mục 10).
+- **Không dùng thời gian làm cổng CI** (ADR 0017 QĐ-16): test chỉ so bộ đếm và id.
+
+```rust
+use macon_engine::platform::{App, Context, PlatformEvent};
+use macon_engine::profile::{FrameReport, FrameStats, ProfileLevel};
+
+struct Probe {
+    stats: Vec<FrameStats>,
+}
+
+impl App for Probe {
+    fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+        if let PlatformEvent::Resized { .. } = event {
+            ctx.set_profile_level(ProfileLevel::Timings);
+        }
+        self.stats.push(ctx.frame_stats()); // trùng id được FrameReport bỏ
+        // ... phần còn lại của app ...
+    }
+}
+
+impl Probe {
+    fn report(&self) -> String {
+        FrameReport::from_stats(&self.stats).to_string()
+    }
+}
+```
+
 ## 8. Lỗi
 
 `macon_engine::Error` (`#[non_exhaustive]`, có `Display` và `std::error::Error`; không lộ kiểu của `wgpu`/`winit`). Các biến thể hiện có: `EventLoop`, `Window`, `Surface`, `NoAdapter`, `Device`, `Font`, `InvalidSize`, `Image`, `Budget`, `InvalidClip`, `InvalidHandle`, `InvalidPath`, `InvalidGradient`. Mỗi biến thể mang một `String` chi tiết.
@@ -406,6 +442,8 @@ Biến môi trường của repo (không phải API): `MACON_REQUIRE_GPU` (thi�
 ### Cần kiểm tay
 
 Việc dưới đây cần người ngồi trước máy có màn hình; test tự động (CPU) không thay được. Chưa làm nghĩa là chưa kiểm, không phải đã đạt.
+
+- **Profiler trên cửa sổ thật (R0-PROFILE)**, Windows 11 + RTX 5060: `cargo run --release -p macon-engine --example frame_report -- window --seconds 10 --level gpu`. Đã chạy một lượt mỗi kiểu (cửa sổ ở trên cùng; thu nhỏ 3 s giữa chừng), kết quả ở `docs/research/r0-profile.md` mục 5.1: có mẫu GPU, `không ghép được 0`, `id thiếu 0`, thu nhỏ cho một `SkippedHidden` mà id không nhảy cóc. Còn chưa kiểm: lỗi surface `Lost`/`Outdated` thật, nguyên nhân mất 23–25 % mẫu GPU, nhịp khung khác nhau giữa hai lượt, phạm vi mà timestamp GPU bao trùm, nhiều màn hình và tần số quét khác.
 
 - **`Context::set_ime_allowed` (E-TXT5, ADR 0016 QĐ-13), Windows 11 + bộ gõ Telex**, qua một ví dụ cửa sổ có ô nhập:
   - `set_ime_allowed(false)`, gõ `aa`: phải ra `Key` rồi `TextInput("a")` hai lần, không có `ImePreedit`.
@@ -436,5 +474,6 @@ Việc dưới đây cần người ngồi trước máy có màn hình; test t�
 | `clipboard_probe` | `cargo run -p macon-engine --example clipboard_probe` | Kiểm tay clipboard: `C` chép chuỗi Việt NFD, `L` chép 10 MiB, `V`/nhả chuột giữa dán (in độ dài, thời gian, kết quả so khớp; KHÔNG in nội dung, trừ khi chạy với `--hex` hoặc `MACON_PROBE_HEX=1` thì in thêm hex 64 byte đầu, tức nội dung clipboard), `T` đọc từ hẹn giờ (phải `NotAllowed`), `W` ghi từ hẹn giờ 8 s (chuyển focus trước khi đến hạn: clipboard không đổi). Cần màn hình; CI chỉ biên dịch. |
 | `screenshot` | `cargo run -p macon-engine --example screenshot -- ra.png --software` | Cảnh mẫu ra PNG, không cần cửa sổ. |
 | `viewport` | `cargo run -p macon-engine --example viewport` | Viewport nhúng có animation riêng; `-- --png ra.png` ghi một khung. |
+| `frame_report` | `cargo run --release -p macon-engine --example frame_report -- [overhead\|copy\|window]` | Profiler khung: chi phí từng `ProfileLevel` trên lưới terminal 12.000 ô (offscreen), chi phí chép cả khung (1080p, 4K), hoặc `FrameReport` của cửa sổ thật (`window`, cần màn hình; CI chỉ biên dịch). Số đo: `docs/research/r0-profile.md`. |
 
 Còn có `window`, `rects`, `input`, `frames` và các ví dụ đo đạc (`benchmark`, `soak`, `startup`, `tail_spikes`, `text_bench`, ...): xem phần `//!` đầu mỗi tệp trong `crates/macon-engine/examples/`.

@@ -1,8 +1,13 @@
 //! Ngữ cảnh GPU: thiết bị, hàng đợi, pipeline hình và trạng thái riêng của một bộ vẽ (atlas chữ, pool
 //! viewport, kế toán ngân sách, chẩn đoán). Việc vẽ nằm ở `draw.rs`, bề mặt cửa sổ ở `surface.rs`.
 
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+
+use crate::profile::{FrameWork, ProfileLevel, add_ns};
 use crate::resource::{Accounting, Diagnostics, ResourceStats};
 
+use super::frame_timer::FrameTimer;
 use super::pipeline::create_rect_pipeline;
 use super::text_render::TextRenderer;
 use super::viewport::ViewportPool;
@@ -21,9 +26,19 @@ pub(crate) struct Gpu {
     pub(crate) core: GpuCore,
     pub(super) text: TextRenderer,
     pub(super) viewports: ViewportPool,
-    /// Đo thời gian GPU (chỉ benchmark); `None` nếu device không hỗ trợ.
+    /// Timer GPU đồng bộ cũ (chỉ benchmark offscreen, `OffscreenRenderer::set_gpu_timing`); chỉ
+    /// `OffscreenRenderer` tạo nó. Cửa sổ luôn `None`: đường cửa sổ không bao giờ chặn chờ GPU (QĐ-15).
     pub(crate) timer: Option<super::timer::GpuTimer>,
     pub(crate) acct: Accounting,
+    /// Vòng timestamp không chặn của profiler; tạo lười ở lần thử đầu có `GpuTimings`.
+    frame_timer: Option<FrameTimer>,
+    /// Mức đo của lần thử đang chạy.
+    pub(super) attempt_level: ProfileLevel,
+    /// Bộ đếm và thời gian của lần thử đang chạy.
+    pub(super) work: FrameWork,
+    /// `buffers_created` và byte atlas đã ghi lúc lần thử bắt đầu.
+    buffers_mark: u64,
+    atlas_mark: u64,
 }
 
 impl Gpu {
@@ -35,7 +50,6 @@ impl Gpu {
         let rect_pipeline = create_rect_pipeline(&device, format);
         let text = TextRenderer::new(&device, format);
         let viewports = ViewportPool::new(&device, format);
-        let timer = super::timer::GpuTimer::new(&device, &queue);
         Self {
             core: GpuCore {
                 device,
@@ -44,9 +58,114 @@ impl Gpu {
             },
             text,
             viewports,
-            timer,
+            timer: None,
             acct: Accounting::default(),
+            frame_timer: None,
+            attempt_level: ProfileLevel::default(),
+            work: FrameWork::default(),
+            buffers_mark: 0,
+            atlas_mark: 0,
         }
+    }
+
+    /// Tạo timer GPU đồng bộ cũ (`OffscreenRenderer::set_gpu_timing`); chỉ `OffscreenRenderer` gọi. Không
+    /// có tác dụng nếu device không có `TIMESTAMP_QUERY`.
+    pub(crate) fn create_benchmark_timer(&mut self) {
+        self.timer = super::timer::GpuTimer::new(&self.core.device, &self.core.queue);
+    }
+
+    /// Bắt đầu lần thử `attempt` ở mức `level`: đặt lại bộ đếm; với `GpuTimings` (và device có
+    /// `TIMESTAMP_QUERY`, timer đồng bộ cũ không bật) nhận một bộ của vòng timestamp.
+    pub(crate) fn begin_attempt(&mut self, attempt: u64, level: ProfileLevel) {
+        self.attempt_level = level;
+        self.work = FrameWork::default();
+        self.buffers_mark = self.acct.buffers_created.load(Ordering::Relaxed);
+        self.atlas_mark = self.text.uploaded_bytes();
+        let legacy = self.timer.as_ref().is_some_and(|t| t.enabled);
+        if level.gpu_times() && !legacy {
+            if self.frame_timer.is_none() {
+                self.frame_timer = FrameTimer::new(&self.core.device, &self.core.queue);
+            }
+            if let Some(timer) = &mut self.frame_timer {
+                timer.begin(attempt);
+            }
+        }
+    }
+
+    /// Có đo thời gian CPU ở lần thử này không.
+    pub(super) fn times(&self) -> bool {
+        self.attempt_level.times()
+    }
+
+    /// Chỗ ghi timestamp cho render pass kế tiếp (vòng của profiler); `None` nếu không đo.
+    pub(super) fn next_timed_pass(&mut self) -> Option<u32> {
+        // Timer đồng bộ cũ đang bật thì nó đo pass này; vòng của profiler không đếm pass là "không đo".
+        let legacy = self.timer.as_ref().is_some_and(|t| t.enabled);
+        if !self.attempt_level.gpu_times() || legacy {
+            return None;
+        }
+        self.frame_timer.as_mut().and_then(FrameTimer::next_pass)
+    }
+
+    /// Mô tả ghi timestamp cho một render pass: timer đồng bộ cũ nếu bật, nếu không thì chỗ `pass` của
+    /// vòng profiler.
+    pub(super) fn pass_timestamps(
+        &self,
+        pass: Option<u32>,
+    ) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+        self.timer
+            .as_ref()
+            .and_then(|t| t.pass_writes())
+            .or_else(|| pass.and_then(|p| self.frame_timer.as_ref().and_then(|t| t.writes(p))))
+    }
+
+    /// Submit phần resolve timestamp của lần thử (gọi sau lần submit vẽ cuối, trước present). Không chờ.
+    pub(crate) fn submit_frame_timing(&mut self) {
+        if let Some(timer) = &mut self.frame_timer {
+            timer.submit(&self.core.device, &self.core.queue);
+        }
+    }
+
+    /// Đo thời gian CPU của `f` vào `field` nếu lần thử có đo thời gian.
+    pub(super) fn timed<T>(
+        &mut self,
+        field: fn(&mut FrameWork) -> &mut Option<u64>,
+        f: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let started = self.times().then(Instant::now);
+        let out = f(self);
+        if let Some(started) = started {
+            add_ns(field(&mut self.work), started.elapsed());
+        }
+        out
+    }
+
+    /// Kết thúc lần thử: submit timestamp còn treo, thu mẫu GPU đã sẵn sàng (KHÔNG chờ) và trả bộ đếm.
+    pub(crate) fn end_attempt(&mut self) -> FrameWork {
+        self.submit_frame_timing();
+        let mut work = self.work;
+        if let Some(timer) = &mut self.frame_timer {
+            // Chỉ lần thử ở `GpuTimings` có pass "không đo"; mức thấp hơn không đếm gì.
+            let untimed = timer.take_untimed();
+            if self.attempt_level.gpu_times() {
+                work.gpu_passes_untimed = untimed;
+            }
+            // Luôn thu mẫu đã sẵn sàng, kể cả sau khi hạ mức (vòng query không rò); `FrameProfiler::finish`
+            // quyết định mức nào được công bố chúng.
+            let harvest = timer.harvest(&self.core.device);
+            work.gpu = harvest.newest;
+            work.gpu_samples_dropped = harvest.dropped;
+        }
+        work.buffers_created = self
+            .acct
+            .buffers_created
+            .load(Ordering::Relaxed)
+            .saturating_sub(self.buffers_mark);
+        work.bytes_uploaded = work
+            .instance_bytes
+            .saturating_add(self.text.uploaded_bytes().saturating_sub(self.atlas_mark));
+        self.work = FrameWork::default();
+        work
     }
 
     /// Trả texture viewport đang rảnh cho GPU (khung trước dùng, khung này chưa cần).
@@ -118,5 +237,46 @@ impl Gpu {
             },
             gpu_bytes_held: self.gpu_bytes_held(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// QĐ-15: bộ vẽ dựng bằng `Gpu::new` (đường cửa sổ dùng đúng hàm này) không có timer đồng bộ cũ,
+    /// nên `GpuTimer::collect` (chờ GPU) không bao giờ chạy trên đường cửa sổ; profiler chỉ dùng vòng không
+    /// chặn, kể cả ở `GpuTimings`.
+    #[test]
+    fn window_gpu_has_no_blocking_timer() {
+        // Khoá GPU toàn cục + watchdog (khai báo trước nên huỷ sau cùng, sau cả device): xem `gpu::lock`.
+        let _gpu = crate::gpu::test_gpu();
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                force_fallback_adapter: true,
+                ..Default::default()
+            }))
+        else {
+            assert!(
+                std::env::var_os("MACON_REQUIRE_GPU").is_none(),
+                "MACON_REQUIRE_GPU set but no software adapter"
+            );
+            eprintln!("SKIPPED: no software adapter");
+            return;
+        };
+        let timestamps = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: timestamps,
+            ..Default::default()
+        }))
+        .expect("device");
+        let mut gpu = Gpu::new(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb);
+        assert!(gpu.timer.is_none(), "Gpu::new không được tạo timer đồng bộ");
+        gpu.begin_attempt(1, ProfileLevel::GpuTimings);
+        let work = gpu.end_attempt();
+        assert!(gpu.timer.is_none());
+        assert_eq!(work.passes, 0);
+        assert_eq!(work.gpu, None, "lần thử không vẽ gì thì không có mẫu");
     }
 }

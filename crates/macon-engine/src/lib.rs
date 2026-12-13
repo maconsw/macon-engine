@@ -16,6 +16,8 @@
 //! - [`geometry`]: `Point`, `Size`, `Rect`, `Color` theo dp.
 //! - [`text`]: đo và dàn chữ (`TextSystem`, `TextStyle`).
 //! - [`text_index`]: đổi chỉ số giữa byte, ký tự, grapheme và UTF-16.
+//! - [`profile`]: số đo mỗi lần thử khung (`FrameStats`), mức đo (`ProfileLevel`) và bảng p50/p95/p99
+//!   (`FrameReport`).
 //! - [`graphics`]: phần CPU của đồ họa 2D (giải mã ảnh, path, gradient); chưa có trong `Primitive`
 //!   nên chưa vẽ được qua display list.
 //! - [`scheduler`]: hẹn giờ và `Proxy` để luồng nền đánh thức vòng lặp.
@@ -150,6 +152,7 @@ pub mod graphics;
 pub mod headless;
 pub mod offscreen;
 pub mod platform;
+pub mod profile;
 mod runtime;
 pub use runtime::{clipboard, input, scheduler, time};
 

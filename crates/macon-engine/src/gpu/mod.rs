@@ -3,7 +3,9 @@
 //! - `context`: thiết bị, hàng đợi và trạng thái riêng của một bộ vẽ (`Gpu`); `draw`: dựng và submit một lớp.
 //! - `surface`: bề mặt cửa sổ (`Renderer`); `recovery`: phản ứng khi mất khung; `frame`: kết quả một khung.
 //! - `pipeline`, `batch`, `instance`, `target`, `clip`: pipeline dùng chung, gộp lượt vẽ, mã hoá instance, kích thước đích, vùng clip (scissor).
-//! - `text_render`, `viewport`, `timer`: atlas glyph, pool texture viewport, đo thời gian GPU.
+//! - `text_render`, `viewport`, `timer`: atlas glyph, pool texture viewport, đo thời gian GPU đồng bộ (benchmark
+//!   offscreen); `frame_timer`: vòng timestamp không chặn của profiler (ADR 0017 QĐ-15).
+//! - `lock`: khoá toàn cục tuần tự hoá vòng đời device (offscreen và test đơn vị tạo device).
 //!
 //! Module riêng tư: bên ngoài chỉ dùng các tên `pub(crate)` re-export ở đây. Phụ thuộc trong module đi một
 //! chiều từ `surface`/`draw` xuống các module lá (`instance`, `target`, `recovery`, `pipeline`, `batch`).
@@ -13,7 +15,9 @@ mod clip;
 mod context;
 mod draw;
 mod frame;
+mod frame_timer;
 mod instance;
+mod lock;
 mod pipeline;
 mod recovery;
 mod scope;
@@ -25,6 +29,13 @@ mod viewport;
 
 pub(crate) use context::Gpu;
 pub(crate) use frame::{drawn_outcome, offscreen_result};
+#[cfg(test)]
+pub(crate) use frame::{
+    presented_attempt_outcome, surface_attempt_outcome, surface_failure_outcome,
+};
+pub(crate) use lock::lock_gpu;
+#[cfg(test)]
+pub(crate) use lock::test_gpu;
 // Chỉ test của `platform` dùng hai tên này (logic phục hồi nằm trong `Renderer`).
 #[cfg(test)]
 pub(crate) use recovery::{MAX_FRAME_RETRIES, recovery_after};

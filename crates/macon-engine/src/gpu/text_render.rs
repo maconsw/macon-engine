@@ -128,6 +128,8 @@ pub(crate) struct TextRenderer {
     glyphs_dropped: u64,
     /// Primitive chữ bỏ qua nguyên khối vì cache glyph đã đầy (không dàn chữ).
     texts_skipped: u64,
+    /// Byte texel đã ghi vào atlas (R8 và RGBA) từ khi tạo; profiler đọc hiệu hai thời điểm.
+    uploaded_bytes: u64,
     /// Glyph màu gặp phải (chưa hỗ trợ), tính mỗi lần xuất hiện.
     glyphs_unsupported: u64,
     /// Khoá glyph màu đã biết (để khỏi rasterize lại); xoá cùng `slots`.
@@ -196,6 +198,7 @@ impl TextRenderer {
             atlas_full: false,
             glyphs_dropped: 0,
             texts_skipped: 0,
+            uploaded_bytes: 0,
             glyphs_unsupported: 0,
             unsupported: std::collections::HashSet::new(),
         }
@@ -229,6 +232,11 @@ impl TextRenderer {
 
     pub(crate) fn texts_skipped(&self) -> u64 {
         self.texts_skipped
+    }
+
+    /// Byte texel đã ghi vào atlas từ khi tạo (cộng dồn).
+    pub(crate) fn uploaded_bytes(&self) -> u64 {
+        self.uploaded_bytes
     }
 
     pub(crate) fn set_counters(&mut self, dropped: u64, unsupported: u64, skipped: u64) {
@@ -461,6 +469,7 @@ impl TextRenderer {
             self.glyphs_dropped += 1;
             return None;
         };
+        self.uploaded_bytes = self.uploaded_bytes.saturating_add(bitmap.data.len() as u64);
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture,

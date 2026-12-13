@@ -14,6 +14,7 @@ use macon_engine::geometry::{Color, Point, Rect, Size};
 use macon_engine::headless::{HeadlessConfig, HeadlessRunner, InputScript, TimeMode, run};
 use macon_engine::offscreen::Image;
 use macon_engine::platform::{App, Context, PlatformEvent};
+use macon_engine::profile::{FrameAttemptOutcome, FrameReport, FrameStats};
 
 const SIZE: Size = Size::new(64.0, 48.0);
 const PERIOD: Duration = Duration::from_millis(16);
@@ -252,4 +253,87 @@ fn scripted_resize_to_an_invalid_size_fails_the_next_frame_with_an_error() {
             other => panic!("{size:?} x{scale_factor}: cần Error::InvalidSize, được {other:?}"),
         }
     }
+}
+
+/// Nhật ký mỗi `RedrawRequested`: id app nhận và `frame_stats()` app thấy.
+type FrameLog = Arc<Mutex<Vec<(Option<u64>, FrameStats)>>>;
+
+/// Vẽ ở lần thử lẻ, bỏ ở lần thử chẵn; ghi id app nhận và `frame_stats()` ở mỗi `RedrawRequested`.
+struct AlternateDraw {
+    frames: u32,
+    log: FrameLog,
+}
+
+impl App for AlternateDraw {
+    fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+        match event {
+            PlatformEvent::RedrawRequested => {
+                self.frames += 1;
+                self.log
+                    .lock()
+                    .unwrap()
+                    .push((ctx.frame_attempt_id(), ctx.frame_stats()));
+                if self.frames % 2 == 1 {
+                    ctx.draw(scene(self.frames));
+                }
+                if self.frames == 7 {
+                    ctx.exit();
+                } else {
+                    ctx.request_redraw();
+                }
+            }
+            PlatformEvent::Resized { .. } => ctx.request_redraw(),
+            _ => {}
+        }
+    }
+}
+
+/// ADR 0017 QĐ-14.1 qua `HeadlessRunner` có vẽ thật: id lần thử tăng mỗi `RedrawRequested`, id present
+/// chỉ tăng ở lần vẽ, app nhận đúng id do engine cấp.
+#[test]
+fn headless_frame_ids_with_real_drawing() {
+    let _watchdog = common::watchdog!();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let app = AlternateDraw {
+        frames: 0,
+        log: log.clone(),
+    };
+    let mut images = 0;
+    match run(
+        config(TimeMode::Virtual, Some(Duration::from_secs(1))),
+        app,
+        |_| images += 1,
+    ) {
+        Ok(()) => {}
+        Err(Error::NoAdapter(reason)) => return skip(&reason),
+        Err(e) => panic!("{e}"),
+    }
+    assert_eq!(images, 4);
+    let log = log.lock().unwrap();
+    assert_eq!(log.len(), 7);
+    // Lần thử k thấy `frame_stats()` của lần thử k − 1.
+    let finished: Vec<FrameStats> = log[1..].iter().map(|(_, s)| *s).collect();
+    for (k, (id, last)) in log.iter().enumerate() {
+        assert_eq!(*id, Some(k as u64 + 1));
+        assert_eq!(last.frame_attempt_id, k as u64);
+    }
+    let got: Vec<_> = finished
+        .iter()
+        .map(|s| (s.outcome, s.presented_frame_id))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (FrameAttemptOutcome::Presented, Some(1)),
+            (FrameAttemptOutcome::NotDrawn, None),
+            (FrameAttemptOutcome::Presented, Some(2)),
+            (FrameAttemptOutcome::NotDrawn, None),
+            (FrameAttemptOutcome::Presented, Some(3)),
+            (FrameAttemptOutcome::NotDrawn, None),
+        ]
+    );
+    assert!(finished[0].primitives == 1 && finished[0].passes == 1);
+    assert_eq!(finished[1].passes, 0, "không vẽ thì không có pass");
+    let report = FrameReport::from_stats(&finished);
+    assert_eq!((report.attempts, report.presented), (6, 3));
 }

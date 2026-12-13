@@ -15,6 +15,7 @@ mod input;
 use crate::error::Error;
 use crate::geometry::{Color, Point, Size};
 use crate::gpu::Renderer;
+use crate::profile::{FrameAttemptOutcome, FrameProfiler, TextCounters};
 use crate::resource::ResourceStats;
 use crate::runtime::clipboard::{ClipboardBackend, EventOrigin, apply_clipboard};
 pub use crate::runtime::context::Context;
@@ -140,6 +141,7 @@ pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
         loop_state: LoopState::default(),
         timers: Timers::default(),
         proxy,
+        profiler: FrameProfiler::default(),
         state: None,
         error: None,
     };
@@ -186,6 +188,8 @@ struct Runner<A: App> {
     proxy: Proxy,
     /// Tiêu đề đã áp lên cửa sổ gần nhất (ban đầu là `config.title`); chỉ gọi hệ điều hành khi đổi.
     last_title: Option<String>,
+    /// Id khung và `FrameStats` của cửa sổ (ADR 0017 QĐ-14.1).
+    profiler: FrameProfiler,
     state: Option<Gfx>,
     error: Option<Error>,
 }
@@ -223,18 +227,34 @@ impl<A: App> Runner<A> {
             .state
             .as_ref()
             .map_or_else(ResourceStats::default, |gfx| gfx.renderer.stats());
-        let ctx = Context {
-            text: &mut self.text,
-            timers: &mut self.timers,
-            proxy: &self.proxy,
-            now: SystemClock.now(),
-            stats,
-            commands: Commands::default(),
+        // Lần thử khung bắt đầu ở đầu dispatch `RedrawRequested`, TRƯỚC khi app được gọi (QĐ-14.1).
+        let attempt = match self.state.as_mut() {
+            Some(gfx) if is_redraw_event => {
+                let level = self.profiler.level();
+                let id = self
+                    .profiler
+                    .begin(Instant::now, TextCounters::read(Some(&self.text), level));
+                gfx.renderer.begin_attempt(id, level);
+                Some(id)
+            }
+            _ => None,
         };
+        let mut ctx = Context::new(
+            &mut self.text,
+            &mut self.timers,
+            &self.proxy,
+            SystemClock.now(),
+        );
+        ctx.stats = stats;
+        ctx.frame_stats = self.profiler.last();
+        ctx.frame_attempt = attempt;
         // Ghi/đọc clipboard ngay sau `event`; kết quả đọc (nếu có) phát sau (xem `dispatch_follow_ups`).
         let (mut commands, clipboard_reply) =
             deliver_to_app(&mut self.app, event, ctx, &mut self.clipboard, self.focused);
         let render = settle(is_redraw_event, &mut commands);
+        if let Some(level) = commands.profile_level {
+            self.profiler.set_level(level);
+        }
         let Some(gfx) = self.state.as_mut() else {
             return false;
         };
@@ -257,18 +277,27 @@ impl<A: App> Runner<A> {
         let physical = gfx.window.inner_size();
         let mut needs_redraw = false;
         let mut frame_report = None;
+        let mut attempt_outcome = FrameAttemptOutcome::NotDrawn;
         if render {
-            let frame = gfx.renderer.render(
+            let (frame, outcome) = gfx.renderer.render(
                 commands.clear.unwrap_or(Color::BLACK),
                 &commands.list.unwrap_or_default(),
                 &mut self.text,
                 gfx.window.scale_factor() as f32,
                 (physical.width, physical.height),
             );
+            attempt_outcome = outcome;
             needs_redraw = frame.wants_redraw();
             if frame.should_report() {
                 frame_report = Some(frame);
             }
+        }
+        if attempt.is_some() {
+            let work = gfx.renderer.end_attempt();
+            let level = self.profiler.attempt_level();
+            let text = TextCounters::read(Some(&self.text), level);
+            self.profiler
+                .finish(attempt_outcome, work, text, Instant::now);
         }
         let drawable = physical.width > 0 && physical.height > 0;
         self.loop_state
@@ -826,14 +855,12 @@ mod tests {
         /// Như `Runner::dispatch_event`. Trả `true` nếu app đã thoát.
         fn dispatch(&mut self, event: PlatformEvent) -> bool {
             let is_redraw = event == PlatformEvent::RedrawRequested;
-            let ctx = Context {
-                text: &mut self.text,
-                timers: &mut self.timers,
-                proxy: &self.proxy,
-                now: Instant::now(),
-                stats: ResourceStats::default(),
-                commands: Commands::default(),
-            };
+            let ctx = Context::new(
+                &mut self.text,
+                &mut self.timers,
+                &self.proxy,
+                Instant::now(),
+            );
             let (mut commands, reply) =
                 deliver_to_app(&mut self.app, event, ctx, &mut self.clipboard, self.focused);
             settle(is_redraw, &mut commands);
@@ -1021,14 +1048,7 @@ mod tests {
             text: "cũ".into(),
             gets: 0,
         };
-        let ctx = Context {
-            text: &mut text,
-            timers: &mut timers,
-            proxy: &proxy,
-            now: Instant::now(),
-            stats: ResourceStats::default(),
-            commands: Commands::default(),
-        };
+        let ctx = Context::new(&mut text, &mut timers, &proxy, Instant::now());
         let (_, reply) = deliver_to_app(&mut WriteExit, key_press(), ctx, &mut backend, true);
         assert!(reply.is_none());
         assert_eq!(backend.gets, 0);
@@ -1272,14 +1292,7 @@ mod tests {
             if is_redraw {
                 frames += 1;
             }
-            let mut ctx = Context {
-                text: &mut text,
-                timers: &mut timers,
-                proxy: &proxy,
-                now: clock.now(),
-                stats: ResourceStats::default(),
-                commands: Commands::default(),
-            };
+            let mut ctx = Context::new(&mut text, &mut timers, &proxy, clock.now());
             app.event(event, &mut ctx);
             let mut commands = ctx.commands;
             if settle(is_redraw, &mut commands) {
@@ -1560,14 +1573,12 @@ mod tests {
             if let PlatformEvent::Timer(id) = event {
                 self.timer_events.push(id);
             }
-            let mut ctx = Context {
-                text: &mut self.text,
-                timers: &mut self.timers,
-                proxy: &self.proxy,
-                now: self.clock.now(),
-                stats: ResourceStats::default(),
-                commands: Commands::default(),
-            };
+            let mut ctx = Context::new(
+                &mut self.text,
+                &mut self.timers,
+                &self.proxy,
+                self.clock.now(),
+            );
             self.app.event(event, &mut ctx);
             let mut commands = ctx.commands;
             settle(is_redraw, &mut commands);
@@ -1833,6 +1844,230 @@ mod tests {
         );
     }
 
+    // --- Định danh khung (ADR 0017 QĐ-14.1): mô hình tham chiếu, đồng hồ giả, không GPU. ---
+
+    /// Bề mặt/bộ vẽ giả cho MỘT `RedrawRequested`.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Surface {
+        /// Lấy được texture, vẽ, present.
+        Present,
+        /// Present nhưng atlas glyph tràn: `NeedsRetry(AtlasReset)`.
+        AtlasOverflow,
+        /// Lấy texture lỗi.
+        Fails(SurfaceFailure),
+        /// App không gọi `draw`/`clear` ở khung này.
+        AppSkips,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum SurfaceFailure {
+        Lost,
+        Outdated,
+        Timeout,
+        Occluded,
+    }
+
+    impl SurfaceFailure {
+        fn texture(self) -> wgpu::CurrentSurfaceTexture {
+            match self {
+                Self::Lost => wgpu::CurrentSurfaceTexture::Lost,
+                Self::Outdated => wgpu::CurrentSurfaceTexture::Outdated,
+                Self::Timeout => wgpu::CurrentSurfaceTexture::Timeout,
+                Self::Occluded => wgpu::CurrentSurfaceTexture::Occluded,
+            }
+        }
+    }
+
+    /// Kết quả của bộ vẽ giả, tính bằng ĐÚNG các hàm ánh xạ mà `Renderer::render` dùng.
+    fn fake_render(
+        surface: Surface,
+        failed_before: u32,
+    ) -> (FrameOutcome, crate::profile::FrameAttemptOutcome) {
+        use crate::gpu::{
+            drawn_outcome, presented_attempt_outcome, surface_attempt_outcome,
+            surface_failure_outcome,
+        };
+        match surface {
+            Surface::Present | Surface::AtlasOverflow => {
+                let overflow = surface == Surface::AtlasOverflow;
+                let outcome = drawn_outcome(overflow, overflow, 0);
+                let attempt = presented_attempt_outcome(&outcome);
+                (outcome, attempt)
+            }
+            Surface::Fails(failure) => {
+                let texture = failure.texture();
+                (
+                    surface_failure_outcome(&texture, failed_before),
+                    surface_attempt_outcome(&texture),
+                )
+            }
+            Surface::AppSkips => unreachable!("app không vẽ thì không gọi bộ vẽ"),
+        }
+    }
+
+    /// "FakeHost": ghi id do engine cấp ở mỗi sự kiện và `frame_stats()` thấy được; vẽ trừ khi kịch bản
+    /// bảo bỏ. Luôn xin khung kế tiếp cho tới hết kịch bản.
+    #[derive(Default)]
+    struct IdRecorder {
+        /// Kịch bản còn lại (theo thứ tự `RedrawRequested`).
+        script: std::collections::VecDeque<Surface>,
+        /// Bản ghi mỗi `RedrawRequested`: (id app nhận, `frame_stats().frame_attempt_id` lúc đó).
+        redraws: Vec<(Option<u64>, u64)>,
+        /// Id thấy ở sự kiện KHÁC `RedrawRequested`.
+        other_ids: Vec<Option<u64>>,
+        current: Option<Surface>,
+    }
+
+    impl App for IdRecorder {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            if event != PlatformEvent::RedrawRequested {
+                self.other_ids.push(ctx.frame_attempt_id());
+                ctx.request_redraw();
+                return;
+            }
+            self.redraws
+                .push((ctx.frame_attempt_id(), ctx.frame_stats().frame_attempt_id));
+            self.current = self.script.pop_front();
+            if self.current != Some(Surface::AppSkips) {
+                ctx.draw(DisplayList::new());
+            }
+            if !self.script.is_empty() {
+                ctx.request_redraw();
+            }
+        }
+    }
+
+    /// Chạy `script` qua vòng lặp mô phỏng giống `Runner::dispatch`: lần thử bắt đầu trước app, kết thúc sau
+    /// bộ vẽ; `NeedsRetry` xin thêm khung qua `LoopState`. Trả `FrameStats` của từng lần thử và app.
+    fn run_attempts(script: &[Surface]) -> (Vec<crate::profile::FrameStats>, IdRecorder) {
+        use crate::profile::{FrameProfiler, FrameWork, ProfileLevel, TextCounters};
+        let mut text = TextSystem::deterministic();
+        let clock = crate::runtime::time::ManualClock::new();
+        let mut timers = Timers::default();
+        let proxy = Proxy::new(NoWaker);
+        let mut state = LoopState::default();
+        let mut profiler = FrameProfiler::new(ProfileLevel::Timings);
+        let mut app = IdRecorder {
+            script: script.iter().copied().collect(),
+            ..IdRecorder::default()
+        };
+        let mut all = Vec::new();
+        let mut failed = 0;
+        let mut pending = std::collections::VecDeque::from([PlatformEvent::FocusChanged(true)]);
+        let mut redraw = false;
+        while all.len() < 50 {
+            let event = if let Some(event) = pending.pop_front() {
+                event
+            } else if std::mem::take(&mut redraw) {
+                PlatformEvent::RedrawRequested
+            } else {
+                break;
+            };
+            let is_redraw = event == PlatformEvent::RedrawRequested;
+            let attempt =
+                is_redraw.then(|| profiler.begin(|| clock.now(), TextCounters::default()));
+            let mut ctx = Context::new(&mut text, &mut timers, &proxy, clock.now());
+            ctx.frame_stats = profiler.last();
+            ctx.frame_attempt = attempt;
+            app.event(event, &mut ctx);
+            let mut commands = ctx.into_commands();
+            let render = settle(is_redraw, &mut commands);
+            let mut needs_redraw = false;
+            if attempt.is_some() {
+                let outcome = if render {
+                    let surface = app.current.expect("kịch bản còn bước");
+                    let (frame, outcome) = fake_render(surface, failed);
+                    failed = if matches!(surface, Surface::Fails(_)) {
+                        failed + 1
+                    } else {
+                        0
+                    };
+                    needs_redraw = frame.wants_redraw();
+                    outcome
+                } else {
+                    crate::profile::FrameAttemptOutcome::NotDrawn
+                };
+                clock.advance(Duration::from_millis(16));
+                let work = FrameWork {
+                    passes: u32::from(outcome.presented()),
+                    ..FrameWork::default()
+                };
+                all.push(profiler.finish(outcome, work, TextCounters::default(), || clock.now()));
+            }
+            redraw |= state.apply(&commands, true, needs_redraw).request_redraw;
+        }
+        (all, app)
+    }
+
+    #[test]
+    fn frame_ids_follow_attempts_not_presents() {
+        use crate::profile::FrameAttemptOutcome as A;
+        use Surface::*;
+        use SurfaceFailure as F;
+        let script = [
+            Present,
+            Fails(F::Lost),
+            Present,
+            Fails(F::Outdated),
+            Fails(F::Timeout),
+            Present,
+            Fails(F::Occluded),
+            AtlasOverflow,
+            Present, // khung thử lại sau atlas tràn là một RedrawRequested MỚI
+            AppSkips,
+            Present,
+        ];
+        let (all, app) = run_attempts(&script);
+        let want = [
+            (A::Presented, Some(1)),
+            (A::SurfaceLost, None),
+            (A::Presented, Some(2)),
+            (A::SurfaceOutdated, None),
+            (A::SurfaceTimeout, None),
+            (A::Presented, Some(3)),
+            (A::SkippedHidden, None),
+            (A::PresentedNeedsRetry, Some(4)),
+            (A::Presented, Some(5)),
+            (A::NotDrawn, None),
+            (A::Presented, Some(6)),
+        ];
+        let got: Vec<_> = all
+            .iter()
+            .map(|s| (s.outcome, s.presented_frame_id))
+            .collect();
+        assert_eq!(got, want);
+        // `frame_attempt_id` tăng đúng 1 mỗi lần thử, kể cả bị bỏ/lỗi/thử lại.
+        let ids: Vec<u64> = all.iter().map(|s| s.frame_attempt_id).collect();
+        assert_eq!(ids, (1..=script.len() as u64).collect::<Vec<_>>());
+        // App (FakeHost) nhận đúng id của lần thử đang chạy, và `frame_stats()` là lần thử trước đó.
+        let seen: Vec<_> = app.redraws.iter().map(|(id, _)| *id).collect();
+        assert_eq!(seen, ids.iter().map(|&id| Some(id)).collect::<Vec<_>>());
+        let previous: Vec<u64> = app.redraws.iter().map(|(_, last)| *last).collect();
+        assert_eq!(previous, (0..script.len() as u64).collect::<Vec<_>>());
+        // Ngoài `RedrawRequested` không có id.
+        assert!(app.other_ids.iter().all(Option::is_none));
+        assert!(!app.other_ids.is_empty());
+        // Khoảng present chỉ có ở lần present có lần present đo được trước đó, bỏ qua lần thử không present.
+        assert_eq!(all[0].present_interval_ns, None);
+        assert_eq!(all[2].present_interval_ns, Some(32_000_000));
+        assert!(all[1].present_interval_ns.is_none());
+    }
+
+    #[test]
+    fn report_of_the_simulated_run_counts_outcomes_and_presents() {
+        use crate::profile::{FrameAttemptOutcome as A, FrameReport};
+        use Surface::*;
+        let (all, _) = run_attempts(&[Present, Fails(SurfaceFailure::Lost), AppSkips, Present]);
+        let report = FrameReport::from_stats(&all);
+        assert_eq!((report.attempts, report.presented), (4, 2));
+        assert_eq!(report.missing_attempts, 0);
+        assert_eq!(
+            report.outcomes,
+            vec![(A::Presented, 2), (A::NotDrawn, 1), (A::SurfaceLost, 1)]
+        );
+        assert_eq!(report.frame_ns.map(|p| p.count), Some(2));
+    }
+
     /// Ghi lại mọi sự kiện mà ứng dụng nhận được.
     #[derive(Default)]
     struct Recorder(Vec<PlatformEvent>);
@@ -1849,14 +2084,7 @@ mod tests {
         let proxy = Proxy::new(NoWaker);
         let clock = crate::runtime::time::ManualClock::new();
         for event in events {
-            let mut ctx = Context {
-                text: &mut text,
-                timers: &mut timers,
-                proxy: &proxy,
-                now: clock.now(),
-                stats: ResourceStats::default(),
-                commands: Commands::default(),
-            };
+            let mut ctx = Context::new(&mut text, &mut timers, &proxy, clock.now());
             app.event(event, &mut ctx);
         }
     }
