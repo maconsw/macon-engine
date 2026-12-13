@@ -249,7 +249,7 @@ fn qa_hr_c9_text_extreme_font_size_does_not_panic() {
     for w in [0.0_f32, -1.0, f32::NAN, f32::INFINITY] {
         let r = guarded(60, move || {
             let mut ts = TextSystem::new().unwrap();
-            ts.measure("Hello world", &TextStyle::new(16.0).wrapped(w))
+            ts.measure("Hello world", &TextStyle::new(16.0).with_max_width(w))
         });
         if let Err(why) = r {
             failures.push(format!(

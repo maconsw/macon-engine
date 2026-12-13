@@ -1413,7 +1413,7 @@ mod tests {
                     return;
                 }
                 let sans = TextStyle::new(16.0);
-                let mono = TextStyle::new(16.0).family(FontFamily::Monospace);
+                let mono = TextStyle::new(16.0).with_family(FontFamily::Monospace);
                 let sans_before = ctx.measure_text("iiii MMMM", &sans);
                 let id = ctx.load_font(MONO.to_vec()).expect("load mono");
                 let mut log = self.0.lock().unwrap();
@@ -1444,8 +1444,8 @@ mod tests {
                 // đặt Fallback One làm dự phòng; sau đó phải đúng bằng chính font One.
                 let primary = ctx.load_font(PRIMARY.to_vec()).expect("load primary");
                 let one = ctx.load_font(ONE.to_vec()).expect("load one");
-                let in_primary = TextStyle::new(16.0).family(FontFamily::Font(primary));
-                let in_one = TextStyle::new(16.0).family(FontFamily::Font(one));
+                let in_primary = TextStyle::new(16.0).with_family(FontFamily::Font(primary));
+                let in_one = TextStyle::new(16.0).with_family(FontFamily::Font(one));
                 let before = ctx.measure_text("nnnn", &in_primary);
                 let config = FontConfig::default().with_fallback(vec![one]);
                 log.push(format!("config_ok={}", ctx.set_font_config(config).is_ok()));
@@ -1539,7 +1539,7 @@ mod tests {
                 match event {
                     PlatformEvent::Resized { .. } => {
                         let id = ctx.load_font(MONO.to_vec()).expect("load mono");
-                        let style = TextStyle::new(20.0).family(FontFamily::Font(id));
+                        let style = TextStyle::new(20.0).with_family(FontFamily::Font(id));
                         let mut list = DisplayList::new();
                         for (y, text) in [(10.0, "iiii"), (60.0, "MMMM")] {
                             list.push_text(TextPrimitive::new(

@@ -126,9 +126,9 @@ fn measure_of_embedded_font_is_pinned() {
     let font = include_bytes!("fonts/BeVietnamPro-Regular.ttf").to_vec();
     let mut system = TextSystem::with_font_data(font).expect("embedded font");
     for c in CASES {
-        let mut style = TextStyle::new(c.size).family(c.family);
+        let mut style = TextStyle::new(c.size).with_family(c.family);
         if let Some(w) = c.max_width {
-            style = style.wrapped(w);
+            style = style.with_max_width(w);
         }
         let size = system.measure(c.text, &style);
         assert!(

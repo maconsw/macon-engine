@@ -12,7 +12,7 @@ use macon_engine::text::{FontFamily, TextStyle, TextSystem};
 const MONO: &[u8] = include_bytes!("fonts/MaconTestMono.ttf");
 
 fn mono_style() -> TextStyle {
-    TextStyle::new(16.0).family(FontFamily::Monospace)
+    TextStyle::new(16.0).with_family(FontFamily::Monospace)
 }
 
 /// Hệ thống chữ thật của máy; `None` (có in `SKIPPED`) nếu máy không có font nào.
