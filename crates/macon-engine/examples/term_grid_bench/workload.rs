@@ -216,7 +216,9 @@ impl Rng {
 }
 
 /// Dòng nội dung thứ `index`: đúng `cols` ký tự (không tính ký tự nhiều byte là nhiều cột), các từ
-/// cách nhau một dấu cách. Cùng `index` luôn ra cùng chuỗi; `index` khác nhau ra chuỗi khác nhau.
+/// cách nhau một dấu cách. Cùng `index` luôn ra cùng chuỗi. `index` khác nhau thường ra chuỗi khác nhau (hạt giống khác
+/// nhau, từ chọn ngẫu nhiên), nhưng không bảo đảm: lưới hẹp có ít chuỗi khả dĩ (với `cols = 1` chỉ còn một ký tự trong tập
+/// từ vựng, nên chắc chắn trùng). Kết quả shape/cache chỉ có ý nghĩa với lưới đủ rộng, như mặc định 200 cột.
 pub fn line(index: u64, cols: usize) -> String {
     let mut rng = Rng(index.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xDEAD_BEEF_CAFE_F00D | 1);
     let mut out = String::new();
