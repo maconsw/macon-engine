@@ -642,8 +642,12 @@ mod tests {
         ]
     };
 
-    /// Mọi `KeyCode` còn lại của winit 0.30 (chưa có tên trong `PhysicalKey`). Cùng `NAMED_CODES`
-    /// là đủ 194 biến thể của `KeyCode` ở winit 0.30.13.
+    /// Mọi `KeyCode` còn lại của winit (chưa có tên trong `PhysicalKey`). Cùng `NAMED_CODES` là các
+    /// biến thể của `KeyCode` ở phiên bản winit ghi trong `Cargo.lock`
+    /// (`key_code_tables_were_written_for_the_locked_winit`).
+    ///
+    /// Giới hạn: `KeyCode` là `#[non_exhaustive]` và winit không cho liệt kê biến thể lúc chạy, nên
+    /// KHÔNG có cách tự động phát hiện biến thể mới; chỉ bắt được việc nâng phiên bản winit.
     const UNNAMED_CODES: &[KeyCode] = &[
         KeyCode::Convert,
         KeyCode::KanaMode,
@@ -743,16 +747,52 @@ mod tests {
         }
     }
 
+    /// Phiên bản winit trong `Cargo.lock` (tệp khoá ở gốc workspace).
+    fn locked_winit_version() -> String {
+        let lock = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"));
+        let mut lines = lock.lines();
+        while let Some(line) = lines.next() {
+            if line.trim() == "name = \"winit\"" {
+                let version = lines.next().expect("dòng version sau name");
+                return version
+                    .trim()
+                    .strip_prefix("version = \"")
+                    .and_then(|v| v.strip_suffix('"'))
+                    .expect("version = \"..\"")
+                    .to_owned();
+            }
+        }
+        panic!("Cargo.lock không có winit");
+    }
+
     #[test]
-    fn physical_mapping_is_injective_over_every_winit_code() {
-        // Hai phím khác nhau không bao giờ ra cùng `PhysicalKey`: ghép nhấn/nhả không nhầm phím.
+    fn key_code_tables_were_written_for_the_locked_winit() {
+        // `KeyCode` là `#[non_exhaustive]`, không liệt kê được lúc chạy: bảng `NAMED_CODES`,
+        // `UNNAMED_CODES`, `map_code` và `unnamed_index` được viết tay theo đúng phiên bản này.
+        // Test này chỉ bắt việc nâng winit; khi nó đỏ, đối chiếu `KeyCode` của bản mới với các
+        // bảng đó (biến thể mới sẽ ra `Unidentified(0)` cho tới khi được thêm vào).
+        assert_eq!(
+            locked_winit_version(),
+            "0.30.13",
+            "winit đổi phiên bản: rà lại biến thể `KeyCode` mới rồi cập nhật bảng và hằng này"
+        );
+    }
+
+    #[test]
+    fn physical_mapping_is_injective_over_the_listed_winit_codes() {
+        // Hai phím khác nhau (trong các bảng liệt kê) không bao giờ ra cùng `PhysicalKey`: ghép
+        // nhấn/nhả không nhầm phím. Không có phím nào rơi về `Unidentified` (tức là thiếu bảng).
         let all: Vec<PhysicalKey> = NAMED_CODES
             .iter()
             .map(|&(code, _)| code)
             .chain(UNNAMED_CODES.iter().copied())
             .map(|code| map_physical(WinitPhysical::Code(code)))
             .collect();
-        assert_eq!(all.len(), 194);
+        assert_eq!(all.len(), NAMED_CODES.len() + UNNAMED_CODES.len());
+        assert!(
+            all.iter()
+                .all(|key| !matches!(key, PhysicalKey::Unidentified(_)))
+        );
         let distinct: std::collections::HashSet<PhysicalKey> = all.iter().copied().collect();
         assert_eq!(distinct.len(), all.len());
     }

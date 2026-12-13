@@ -92,7 +92,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Được dùng bởi: `display_list`, `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `runtime`, `text`
 - Test đơn vị trong module (`#[test]`): 2
 - Test tích hợp (`tests/`):
-  - `api_hygiene.rs` (theo import; 9 test)
+  - `api_hygiene.rs` (theo import; 11 test)
   - `budget.rs` (theo import; 10 test)
   - `budget_final.rs` (theo import; 4 test)
   - `budget_peak.rs` (theo import; 1 test)
@@ -175,7 +175,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Test tích hợp (`tests/`):
   - `headless.rs` (theo tên; 5 test)
   - `headless_script.rs` (theo tên; 7 test)
-  - `api_hygiene.rs` (theo import; 9 test)
+  - `api_hygiene.rs` (theo import; 11 test)
 
 ## offscreen
 
@@ -188,7 +188,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Test đơn vị trong module (`#[test]`): 4
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 26 test)
-  - `api_hygiene.rs` (theo import; 9 test)
+  - `api_hygiene.rs` (theo import; 11 test)
   - `budget.rs` (theo import; 10 test)
   - `clip.rs` (theo import; 8 test)
   - `hardening_repro.rs` (theo import; 16 test)
@@ -213,9 +213,9 @@ Không có: mọi module và tệp con đều có `//!`.
 - `pub use` ở tệp gốc: `App`, `Context`, `PlatformEvent`, `RedrawMode`, `WindowConfig`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `resource`, `runtime`, `text`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 52
+- Test đơn vị trong module (`#[test]`): 53
 - Test tích hợp (`tests/`):
-  - `api_hygiene.rs` (theo import; 9 test)
+  - `api_hygiene.rs` (theo import; 11 test)
   - `headless.rs` (theo import; 5 test)
   - `headless_script.rs` (theo import; 7 test)
 
@@ -231,7 +231,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Test đơn vị trong module (`#[test]`): 9
 - Test tích hợp (`tests/`):
   - `resource_snapshot.rs` (theo tên; 2 test)
-  - `api_hygiene.rs` (theo import; 9 test)
+  - `api_hygiene.rs` (theo import; 11 test)
   - `budget.rs` (theo import; 10 test)
   - `budget_final.rs` (theo import; 4 test)
   - `budget_peak.rs` (theo import; 1 test)
@@ -262,6 +262,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Được dùng bởi: `gpu`, `headless`, `platform`
 - Test đơn vị trong module (`#[test]`): 42
 - Test tích hợp (`tests/`):
+  - `api_hygiene.rs` (theo import; 11 test)
   - `headless.rs` (theo import; 5 test)
   - `headless_script.rs` (theo import; 7 test)
 

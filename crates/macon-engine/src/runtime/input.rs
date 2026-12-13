@@ -286,6 +286,11 @@ pub enum Key {
 /// Phím nay là `Unnamed(thứ tự)` hay `Unidentified(mã)` có thể có tên riêng ở bản sau; ghép nhấn/nhả
 /// bằng `==` trong cùng một lần chạy không bị ảnh hưởng.
 ///
+/// Ví dụ dưới chỉ minh hoạ lỗi khi thiếu `_` (nó cũng lỗi nếu chỉ vì thiếu biến thể khác). Bằng
+/// chứng rằng enum đúng là `#[non_exhaustive]` nằm ở `tests/api_hygiene.rs`
+/// (`physical_key_is_non_exhaustive_for_other_crates`): test đó liệt kê MỌI biến thể và không
+/// biên dịch được nếu bỏ thuộc tính.
+///
 /// ```compile_fail,E0004
 /// // Thiếu nhánh `_`: phải KHÔNG biên dịch được (enum là `#[non_exhaustive]`).
 /// use macon_engine::input::PhysicalKey;
