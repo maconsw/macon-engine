@@ -1,8 +1,11 @@
 //! Vẽ một lớp: dựng instance từ display list (hình, chữ, viewport lồng nhau), gộp lượt vẽ, ghi buffer
 //! và submit. Dùng chung cho bề mặt cửa sổ và vẽ offscreen.
 
+use std::time::Instant;
+
 use crate::display_list::{ClipShape, DisplayList, Primitive};
 use crate::geometry::Color;
+use crate::profile::add_ns;
 use crate::resource::BYTES_PER_QUAD;
 use crate::text::TextSystem;
 
@@ -40,6 +43,9 @@ impl LayerBuild<'_> {
 impl Gpu {
     /// Xoá `target` bằng `color` rồi vẽ `list` (dp, nhân `scale` ra pixel vật lý `physical`) và
     /// submit. Trả về `true` nếu atlas glyph hết chỗ trong khung này (khung thiếu glyph, cần vẽ lại).
+    ///
+    /// Profiler (QĐ-14): bộ đếm cộng vào `self.work` của lần thử đang chạy; ở mức `Timings` trở lên,
+    /// `encode_ns` nhận thời gian cả lời gọi trừ phần `upload_ns` phát sinh trong nó.
     pub(crate) fn draw(
         &mut self,
         target: &wgpu::TextureView,
@@ -49,9 +55,23 @@ impl Gpu {
         scale: f32,
         physical: (u32, u32),
     ) -> bool {
+        let started = self.times().then(Instant::now);
+        let upload_before = self.work.upload_ns.unwrap_or(0);
         self.text.reset_if_overflowed();
         self.draw_layer(target, color, list, text_system, scale, physical, true);
         self.viewports.end_frame();
+        if let Some(started) = started {
+            let upload = self
+                .work
+                .upload_ns
+                .unwrap_or(0)
+                .saturating_sub(upload_before);
+            let total = started.elapsed();
+            add_ns(
+                &mut self.work.encode_ns,
+                total.saturating_sub(std::time::Duration::from_nanos(upload)),
+            );
+        }
         self.text.overflowed()
     }
 
@@ -91,10 +111,22 @@ impl Gpu {
             plan,
             ..
         } = build;
-        let rect_buffer = self.instance_buffers("rect instances", &rect_bytes);
-        let glyph_buffer = self.instance_buffers("glyph instances", &glyph_bytes);
-        let color_buffer = self.instance_buffers("color glyph instances", &color_bytes);
-        let blit_buffer = self.instance_buffers("viewport instances", &blit_bytes);
+        self.work.passes += 1;
+        self.work.batches += plan.batches.len() as u64;
+        self.work.instance_bytes +=
+            (rect_bytes.len() + glyph_bytes.len() + color_bytes.len() + blit_bytes.len()) as u64;
+        let (rect_buffer, glyph_buffer, color_buffer, blit_buffer) = self.timed(
+            |work| &mut work.upload_ns,
+            |gpu| {
+                (
+                    gpu.instance_buffers("rect instances", &rect_bytes),
+                    gpu.instance_buffers("glyph instances", &glyph_bytes),
+                    gpu.instance_buffers("color glyph instances", &color_bytes),
+                    gpu.instance_buffers("viewport instances", &blit_bytes),
+                )
+            },
+        );
+        let timed_pass = self.next_timed_pass();
 
         let mut encoder = self
             .core
@@ -112,7 +144,7 @@ impl Gpu {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
-                timestamp_writes: self.timer.as_ref().and_then(|t| t.pass_writes()),
+                timestamp_writes: self.pass_timestamps(timed_pass),
                 ..Default::default()
             });
             let mut next_viewport = 0;
@@ -165,6 +197,7 @@ impl Gpu {
     /// nằm trong đích). Nhóm clip đệ quy với vùng giao nhỏ hơn.
     fn add_list(&mut self, build: &mut LayerBuild<'_>, list: &DisplayList, clip: PixelRect) {
         for primitive in list.iter() {
+            self.work.primitives += 1;
             match primitive {
                 Primitive::Rect(rect) => {
                     let here = build.used();

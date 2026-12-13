@@ -1,0 +1,336 @@
+//! Đo thời gian GPU mỗi lần thử khung KHÔNG CHẶN (ADR 0017 QĐ-15), dùng cho cả cửa sổ lẫn offscreen ở
+//! mức `ProfileLevel::GpuTimings`.
+//!
+//! Một vòng `FRAME_TIMER_SETS` bộ (query set, buffer resolve, buffer đọc về). Mỗi lần thử lấy một bộ
+//! rảnh, ghi timestamp đầu/cuối của từng render pass vào đó, rồi sau lần submit cuối của lần thử thì
+//! resolve, chép sang buffer đọc về và gọi `map_async`. Các lần thử sau gọi `device.poll(Poll)` (không
+//! chờ) và đọc những bộ đã map xong. Module này KHÔNG BAO GIỜ chờ GPU (không `PollType::Wait`):
+//! offscreen có số cùng lần thử chỉ vì bản thân nó đã chờ lúc đọc ảnh về. Cả vòng bận (GPU chậm hơn CPU
+//! nhiều khung) thì lần thử đó không được đo và pass của nó đếm vào `gpu_passes_untimed`.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use crate::profile::GpuSample;
+
+/// Số bộ trong vòng: `desired_maximum_frame_latency` của bề mặt (2, `surface.rs`) cộng một.
+pub(super) const FRAME_TIMER_SETS: usize = super::surface::FRAME_LATENCY as usize + 1;
+
+/// Số render pass tối đa được đo mỗi lần thử (một pass chính và tối đa 15 pass viewport). Pass vượt
+/// trần không được đo và được đếm.
+pub(super) const MAX_TIMED_PASSES: u32 = 16;
+
+/// Byte mỗi timestamp.
+const TIMESTAMP_BYTES: u64 = 8;
+
+const MAP_PENDING: u8 = 0;
+const MAP_OK: u8 = 1;
+const MAP_FAILED: u8 = 2;
+
+/// Trạng thái một bộ của vòng.
+#[derive(Debug)]
+enum SetState {
+    Free,
+    /// Đang được lần thử `attempt` ghi; `used` pass đã nhận chỗ.
+    Recording {
+        attempt: u64,
+        used: u32,
+    },
+    /// Đã submit resolve và `map_async`; `status` do callback map đặt.
+    InFlight {
+        attempt: u64,
+        used: u32,
+        status: Arc<AtomicU8>,
+    },
+}
+
+struct QuerySlot {
+    query_set: wgpu::QuerySet,
+    resolve: wgpu::Buffer,
+    readback: wgpu::Buffer,
+    state: SetState,
+}
+
+/// Mẫu thu được trong một lần `harvest`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Harvest {
+    /// Mẫu mới nhất (attempt id lớn nhất).
+    pub(crate) newest: Option<GpuSample>,
+    /// Mẫu cũ hơn về cùng lúc, cộng bộ map lỗi.
+    pub(crate) dropped: u32,
+}
+
+/// Vòng query timestamp của một bộ vẽ.
+pub(crate) struct FrameTimer {
+    sets: Vec<QuerySlot>,
+    /// Bộ đang được lần thử hiện tại ghi.
+    recording: Option<usize>,
+    /// Nano giây mỗi tick của queue.
+    period: f32,
+    /// Pass của lần thử hiện tại không được đo.
+    untimed: u32,
+}
+
+impl FrameTimer {
+    /// `None` nếu device không có `TIMESTAMP_QUERY`.
+    pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Self> {
+        if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            return None;
+        }
+        let queries = MAX_TIMED_PASSES * 2;
+        let bytes = u64::from(queries) * TIMESTAMP_BYTES;
+        let sets = (0..FRAME_TIMER_SETS)
+            .map(|_| QuerySlot {
+                query_set: device.create_query_set(&wgpu::QuerySetDescriptor {
+                    label: Some("frame timer"),
+                    ty: wgpu::QueryType::Timestamp,
+                    count: queries,
+                }),
+                resolve: device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("frame timer resolve"),
+                    size: bytes,
+                    usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                    mapped_at_creation: false,
+                }),
+                readback: device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("frame timer readback"),
+                    size: bytes,
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }),
+                state: SetState::Free,
+            })
+            .collect();
+        Some(Self {
+            sets,
+            recording: None,
+            period: queue.get_timestamp_period(),
+            untimed: 0,
+        })
+    }
+
+    /// Bắt đầu đo lần thử `attempt`: nhận một bộ rảnh. `false` nếu cả vòng đang bận (lần thử này không
+    /// được đo). Bộ của lần thử trước chưa submit (không xảy ra nếu người gọi luôn gọi `submit`) được trả
+    /// về rảnh.
+    pub(crate) fn begin(&mut self, attempt: u64) -> bool {
+        self.untimed = 0;
+        if let Some(index) = self.recording.take() {
+            self.sets[index].state = SetState::Free;
+        }
+        let Some(index) = self
+            .sets
+            .iter()
+            .position(|s| matches!(s.state, SetState::Free))
+        else {
+            return false;
+        };
+        self.sets[index].state = SetState::Recording { attempt, used: 0 };
+        self.recording = Some(index);
+        true
+    }
+
+    /// Chỗ ghi cho render pass kế tiếp của lần thử hiện tại (chỉ số cặp timestamp). `None` nếu không
+    /// đo lần thử này hoặc đã hết chỗ (pass đó được đếm là không đo).
+    pub(crate) fn next_pass(&mut self) -> Option<u32> {
+        let Some(index) = self.recording else {
+            self.untimed += 1;
+            return None;
+        };
+        match &mut self.sets[index].state {
+            SetState::Recording { used, .. } if *used < MAX_TIMED_PASSES => {
+                *used += 1;
+                Some(*used - 1)
+            }
+            _ => {
+                self.untimed += 1;
+                None
+            }
+        }
+    }
+
+    /// Mô tả ghi timestamp cho pass nhận chỗ `pass` (từ `next_pass`) của lần thử hiện tại.
+    pub(crate) fn writes(&self, pass: u32) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+        let set = &self.sets[self.recording?];
+        Some(wgpu::RenderPassTimestampWrites {
+            query_set: &set.query_set,
+            beginning_of_pass_write_index: Some(pass * 2),
+            end_of_pass_write_index: Some(pass * 2 + 1),
+        })
+    }
+
+    /// Sau lần submit cuối của lần thử: resolve, chép sang buffer đọc về, submit rồi `map_async` (không
+    /// chờ). Lần thử không có pass nào thì trả bộ về rảnh. Gọi lại khi không còn bộ đang ghi thì không làm gì.
+    pub(crate) fn submit(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let Some(index) = self.recording.take() else {
+            return;
+        };
+        let set = &mut self.sets[index];
+        let SetState::Recording { attempt, used } = set.state else {
+            set.state = SetState::Free;
+            return;
+        };
+        if used == 0 {
+            set.state = SetState::Free;
+            return;
+        }
+        let bytes = u64::from(used) * 2 * TIMESTAMP_BYTES;
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("frame timer resolve"),
+        });
+        encoder.resolve_query_set(&set.query_set, 0..used * 2, &set.resolve, 0);
+        encoder.copy_buffer_to_buffer(&set.resolve, 0, &set.readback, 0, bytes);
+        queue.submit([encoder.finish()]);
+        let status = Arc::new(AtomicU8::new(MAP_PENDING));
+        let callback_status = status.clone();
+        set.readback
+            .slice(..bytes)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let value = if result.is_ok() { MAP_OK } else { MAP_FAILED };
+                callback_status.store(value, Ordering::Release);
+            });
+        set.state = SetState::InFlight {
+            attempt,
+            used,
+            status,
+        };
+    }
+
+    /// Số pass của lần thử hiện tại không được đo (đặt lại ở `begin`).
+    pub(crate) fn untimed(&self) -> u32 {
+        self.untimed
+    }
+
+    /// Có bộ nào đang chờ GPU không.
+    fn in_flight(&self) -> bool {
+        self.sets
+            .iter()
+            .any(|s| matches!(s.state, SetState::InFlight { .. }))
+    }
+
+    /// Thu mẫu đã sẵn sàng: `device.poll(Poll)` KHÔNG chờ, rồi đọc các bộ đã map xong và trả chúng về
+    /// rảnh. Không có bộ nào đang chờ thì không gọi `poll`.
+    pub(crate) fn harvest(&mut self, device: &wgpu::Device) -> Harvest {
+        if !self.in_flight() {
+            return Harvest::default();
+        }
+        let _ = device.poll(wgpu::PollType::Poll);
+        let mut ready = Vec::new();
+        let mut failed = 0;
+        for set in &mut self.sets {
+            let SetState::InFlight {
+                attempt,
+                used,
+                ref status,
+            } = set.state
+            else {
+                continue;
+            };
+            match status.load(Ordering::Acquire) {
+                MAP_PENDING => continue,
+                MAP_OK => {
+                    let bytes = u64::from(used) * 2 * TIMESTAMP_BYTES;
+                    if let Ok(view) = set.readback.slice(..bytes).get_mapped_range() {
+                        ready.push(GpuSample {
+                            attempt_id: attempt,
+                            ns: pass_ns(&view, self.period),
+                        });
+                    } else {
+                        failed += 1;
+                    }
+                    set.readback.unmap();
+                }
+                _ => failed += 1,
+            }
+            set.state = SetState::Free;
+        }
+        newest_sample(ready, failed)
+    }
+}
+
+/// Tổng (cuối − đầu) của từng cặp timestamp trong `data` (u64 little-endian), đổi sang ns.
+fn pass_ns(data: &[u8], period: f32) -> u64 {
+    let (pairs, _) = data.as_chunks::<16>();
+    let ticks: u64 = pairs
+        .iter()
+        .map(|pair| {
+            let (begin, end) = pair.split_at(8);
+            let read = |bytes: &[u8]| u64::from_le_bytes(bytes.try_into().unwrap_or([0; 8]));
+            read(end).saturating_sub(read(begin))
+        })
+        .fold(0, u64::saturating_add);
+    (ticks as f64 * f64::from(period)).round() as u64
+}
+
+/// Giữ mẫu có `attempt_id` lớn nhất; mẫu còn lại và bộ lỗi được đếm là bỏ.
+fn newest_sample(ready: Vec<GpuSample>, failed: u32) -> Harvest {
+    let count = u32::try_from(ready.len()).unwrap_or(u32::MAX);
+    let newest = ready.into_iter().max_by_key(|s| s.attempt_id);
+    Harvest {
+        newest,
+        dropped: failed.saturating_add(count.saturating_sub(1)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pair(begin: u64, end: u64) -> Vec<u8> {
+        [begin.to_le_bytes(), end.to_le_bytes()].concat()
+    }
+
+    #[test]
+    fn pass_ns_sums_each_pass_and_scales_by_the_period() {
+        let data = [pair(100, 160), pair(200, 210)].concat();
+        assert_eq!(pass_ns(&data, 1.0), 70);
+        assert_eq!(pass_ns(&data, 2.5), 175);
+        // Timestamp lùi (driver lỗi) không làm tràn số.
+        assert_eq!(pass_ns(&pair(50, 10), 1.0), 0);
+    }
+
+    #[test]
+    fn harvest_keeps_the_newest_sample_and_counts_the_rest() {
+        let s = |attempt_id, ns| GpuSample { attempt_id, ns };
+        assert_eq!(newest_sample(Vec::new(), 0), Harvest::default());
+        let h = newest_sample(vec![s(3, 30), s(5, 50), s(4, 40)], 1);
+        assert_eq!(h.newest, Some(s(5, 50)));
+        assert_eq!(h.dropped, 3);
+        assert_eq!(
+            newest_sample(vec![s(7, 1)], 0),
+            Harvest {
+                newest: Some(s(7, 1)),
+                dropped: 0
+            }
+        );
+    }
+
+    /// QĐ-15: đường cửa sổ không bao giờ chặn chờ GPU. Phần không phải test của các tệp trên đường vẽ cửa
+    /// sổ không được gọi `wait_indefinitely` hay `PollType::Wait`. Chờ đồng bộ chỉ còn ở `offscreen.rs`
+    /// (đọc ảnh về) và ở timer cũ `GpuTimer` (`timer.rs`), mà chỉ `OffscreenRenderer` tạo (xem
+    /// `window_gpu_has_no_blocking_timer` ở `context.rs`).
+    #[test]
+    fn window_path_sources_never_wait_for_the_gpu() {
+        for (name, source) in [
+            ("frame_timer.rs", include_str!("frame_timer.rs")),
+            ("surface.rs", include_str!("surface.rs")),
+            ("draw.rs", include_str!("draw.rs")),
+            ("context.rs", include_str!("context.rs")),
+            ("frame.rs", include_str!("frame.rs")),
+        ] {
+            let code = source
+                .split("#[cfg(test)]")
+                .next()
+                .expect("split luôn có phần đầu");
+            let forbidden = ["wait_indefinitely", concat!("PollType::", "Wait")];
+            for word in forbidden {
+                assert!(
+                    !code.lines().any(|line| {
+                        let line = line.trim_start();
+                        !line.starts_with("//") && line.contains(word)
+                    }),
+                    "{name} gọi {word} trên đường cửa sổ"
+                );
+            }
+        }
+    }
+}

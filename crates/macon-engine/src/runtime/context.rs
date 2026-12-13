@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::{Color, Rect, Size};
+use crate::profile::{FrameStats, ProfileLevel};
 use crate::resource::{ResourceBudget, ResourceStats};
 use crate::runtime::event::RedrawMode;
 use crate::runtime::input::CursorIcon;
@@ -20,6 +21,10 @@ pub struct Context<'a> {
     pub(crate) proxy: &'a Proxy,
     pub(crate) now: Instant,
     pub(crate) stats: ResourceStats,
+    /// `FrameStats` của lần thử khung gần nhất đã kết thúc, chụp lúc sự kiện bắt đầu.
+    pub(crate) frame_stats: FrameStats,
+    /// Id của lần thử khung đang chạy: `Some` chỉ trong dispatch `RedrawRequested`.
+    pub(crate) frame_attempt: Option<u64>,
     pub(crate) commands: Commands,
 }
 
@@ -37,6 +42,8 @@ impl<'a> Context<'a> {
             proxy,
             now,
             stats: ResourceStats::default(),
+            frame_stats: FrameStats::default(),
+            frame_attempt: None,
             commands: Commands::default(),
         }
     }
@@ -101,6 +108,30 @@ impl Context<'_> {
     /// vẽ trả `Error::Budget`).
     pub fn set_budget(&mut self, budget: ResourceBudget) {
         self.commands.budget = Some(budget);
+    }
+
+    /// Số đo của lần thử khung GẦN NHẤT ĐÃ KẾT THÚC (ảnh chụp lúc sự kiện này bắt đầu; xem
+    /// [`FrameStats`]). Trong `RedrawRequested` đó là lần thử trước lần đang chạy. Chưa có lần thử nào thì
+    /// là `FrameStats::default()` (`frame_attempt_id == 0`). Engine không giữ lịch sử: muốn p50/p95/p99
+    /// thì đọc ở mỗi sự kiện, gom lại rồi dùng [`crate::profile::FrameReport`] (bản ghi trùng id được bỏ).
+    ///
+    /// Cửa sổ, headless: mỗi `RedrawRequested` là một lần thử.
+    pub fn frame_stats(&self) -> FrameStats {
+        self.frame_stats
+    }
+
+    /// Id của lần thử khung đang chạy: `Some` CHỈ trong `RedrawRequested` (lần thử bắt đầu trước khi app
+    /// được gọi), `None` ở mọi sự kiện khác. UI ghi đúng số này để ghép số của mình với `FrameStats` của
+    /// engine; không tự suy ra id (không `+ 1` từ `frame_stats()`), vì lần thử có thể bị bỏ, lỗi hay thử
+    /// lại mà không present (ADR 0017 QĐ-14.1).
+    pub fn frame_attempt_id(&self) -> Option<u64> {
+        self.frame_attempt
+    }
+
+    /// Đặt mức đo của profiler (xem [`ProfileLevel`]). Lệnh hoãn: áp từ lần thử khung KẾ TIẾP; lần gọi
+    /// cuối trong một sự kiện thắng. Mặc định `ProfileLevel::Counters`.
+    pub fn set_profile_level(&mut self, level: ProfileLevel) {
+        self.commands.profile_level = Some(level);
     }
 
     /// Thoát vòng lặp.

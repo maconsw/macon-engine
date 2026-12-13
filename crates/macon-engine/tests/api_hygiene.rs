@@ -8,6 +8,7 @@ use macon_engine::geometry::Size;
 use macon_engine::headless::{DEFAULT_MAX_EVENTS, HeadlessConfig, TimeMode};
 use macon_engine::offscreen::OffscreenConfig;
 use macon_engine::platform::WindowConfig;
+use macon_engine::profile::ProfileLevel;
 
 const SIZE: Size = Size::new(320.0, 200.0);
 
@@ -27,6 +28,21 @@ fn offscreen_config_with_prefer_software() {
     let config = OffscreenConfig::new().with_prefer_software(true);
     assert!(config.prefer_software);
     assert!(!config.with_prefer_software(false).prefer_software);
+}
+
+#[test]
+fn offscreen_config_with_profile_level() {
+    assert_eq!(OffscreenConfig::new().profile_level, ProfileLevel::Counters);
+    assert_eq!(ProfileLevel::default(), ProfileLevel::Counters);
+    let config = OffscreenConfig::new()
+        .with_prefer_software(true)
+        .with_profile_level(ProfileLevel::GpuTimings);
+    assert_eq!(config.profile_level, ProfileLevel::GpuTimings);
+    assert!(config.prefer_software, "setter khác giữ nguyên");
+    assert_eq!(
+        config.with_profile_level(ProfileLevel::Off).profile_level,
+        ProfileLevel::Off
+    );
 }
 
 #[test]

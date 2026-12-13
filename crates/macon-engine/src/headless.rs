@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use crate::error::Error;
 use crate::geometry::{Color, Size};
 use crate::offscreen::{Image, OffscreenConfig, OffscreenRenderer};
+use crate::profile::{FrameAttemptOutcome, FrameProfiler, FrameWork, TextCounters};
 use crate::resource::ResourceBudget;
 use crate::runtime::context::Context;
 use crate::runtime::event::{App, PlatformEvent, preedit_cursor_is_valid};
@@ -627,6 +628,7 @@ fn drive_with(
         text: text()?,
         renderer: None,
         budget: None,
+        profiler: FrameProfiler::default(),
         state: LoopState::default(),
         timers: Timers::default(),
         frame: None,
@@ -699,6 +701,8 @@ struct Driver<'p, A, F, P> {
     renderer: Option<OffscreenRenderer>,
     /// Ngân sách app đặt bằng `Context::set_budget`; áp cho bộ vẽ ngay khi nó có (tạo lười ở khung đầu).
     budget: Option<ResourceBudget>,
+    /// Id khung và `FrameStats` (ADR 0017 QĐ-14.1): mỗi `RedrawRequested` là một lần thử, như cửa sổ.
+    profiler: FrameProfiler,
     state: LoopState,
     timers: Timers,
     /// Khung `RedrawRequested` đang chờ (nhiều yêu cầu gộp thành một).
@@ -725,7 +729,17 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
         let is_redraw = event == PlatformEvent::RedrawRequested;
         // Lúc callback bắt đầu: `Context::now` của app và mốc của khung callback này xin.
         let now = self.pacer.now();
+        // Lần thử khung bắt đầu trước khi app được gọi (QĐ-14.1). Thời gian đo bằng đồng hồ thật kể cả ở
+        // `TimeMode::Virtual`: đó là chi phí CPU thật.
+        let attempt = is_redraw.then(|| {
+            let level = self.profiler.level();
+            self.profiler
+                .begin(Instant::now, TextCounters::read(Some(&self.text), level))
+        });
+        let frame_stats = self.profiler.last();
         let mut ctx = Context::new(&mut self.text, &mut self.timers, &self.proxy, now);
+        ctx.frame_stats = frame_stats;
+        ctx.frame_attempt = attempt;
         // Số liệu thật của bộ vẽ offscreen (0 khi chưa vẽ khung nào: bộ vẽ tạo lười).
         if let Some(renderer) = &self.renderer {
             ctx.stats = renderer.resource_stats();
@@ -741,27 +755,27 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
         let settled_draw = settle(is_redraw, &mut commands);
         // Yêu cầu khung rõ ràng (khác khung tự xin vì đang vẽ liên tục): được kéo khung chờ sớm lên.
         let explicit_redraw = commands.redraw && !commands.exit;
-        if settled_draw {
-            let renderer = match &mut self.renderer {
-                Some(renderer) => renderer,
-                none => {
-                    let mut created = OffscreenRenderer::new(OffscreenConfig {
-                        prefer_software: self.config.prefer_software,
-                    })?;
-                    if let Some(budget) = self.budget {
-                        created.set_budget(budget);
-                    }
-                    none.insert(created)
-                }
+        let (drawn, work) = if settled_draw {
+            self.draw_frame(attempt, &mut commands)
+        } else {
+            (Ok(None), FrameWork::default())
+        };
+        if let Some(id) = attempt {
+            let outcome = match &drawn {
+                Ok(Some(_)) => FrameAttemptOutcome::Presented,
+                Ok(None) => FrameAttemptOutcome::NotDrawn,
+                Err(_) => FrameAttemptOutcome::Failed,
             };
-            let list = commands.list.take().unwrap_or_default();
-            let image = renderer.render(
-                &list,
-                self.size,
-                self.scale_factor,
-                commands.clear.unwrap_or(Color::BLACK),
-                Some(&mut self.text),
-            )?;
+            debug_assert_eq!(self.profiler.current(), Some(id));
+            let level = self.profiler.attempt_level();
+            let text = TextCounters::read(Some(&self.text), level);
+            self.profiler.finish(outcome, work, text, Instant::now);
+        }
+        // Áp mức đo SAU khi lần thử này kết thúc: lệnh hoãn, có hiệu lực từ lần thử kế tiếp.
+        if let Some(level) = commands.profile_level {
+            self.profiler.set_level(level);
+        }
+        if let Some(image) = drawn? {
             (self.on_frame)(&image);
         }
         let outcome = self.state.apply(
@@ -791,6 +805,45 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
             }
         }
         Ok(outcome.exit)
+    }
+
+    /// Vẽ khung của lần thử `attempt` bằng `OffscreenRenderer` (tạo lười ở khung đầu); trả kèm bộ đếm của
+    /// lần thử. `Ok(None)` nếu không có lần thử (không xảy ra: `settle` chỉ cho vẽ trong `RedrawRequested`).
+    fn draw_frame(
+        &mut self,
+        attempt: Option<u64>,
+        commands: &mut Commands,
+    ) -> (Result<Option<Image>, Error>, FrameWork) {
+        let Some(attempt) = attempt else {
+            return (Ok(None), FrameWork::default());
+        };
+        let renderer = match &mut self.renderer {
+            Some(renderer) => renderer,
+            none => {
+                let config = OffscreenConfig::new()
+                    .with_prefer_software(self.config.prefer_software)
+                    .with_profile_level(self.profiler.level());
+                let mut created = match OffscreenRenderer::new(config) {
+                    Ok(created) => created,
+                    Err(e) => return (Err(e), FrameWork::default()),
+                };
+                if let Some(budget) = self.budget {
+                    created.set_budget(budget);
+                }
+                none.insert(created)
+            }
+        };
+        let list = commands.list.take().unwrap_or_default();
+        let (result, work) = renderer.render_attempt(
+            attempt,
+            self.profiler.attempt_level(),
+            &list,
+            self.size,
+            self.scale_factor,
+            commands.clear.unwrap_or(Color::BLACK),
+            Some(&mut self.text),
+        );
+        (result.map(Some), work)
     }
 
     /// Yêu cầu khung rõ ràng có mốc `mark`. Chưa có khung chờ, hoặc `mark` sớm hơn mốc khung chờ
@@ -3233,5 +3286,75 @@ mod tests {
         assert!(total.ties >= 300, "{total:?}");
         assert!(continuous >= 100, "{continuous}");
         assert!(total.pulled_frames >= 300, "{total:?}");
+    }
+
+    /// Một dòng nhật ký: (là `RedrawRequested`, id app nhận, `frame_stats()` app thấy).
+    type AttemptEntry = (bool, Option<u64>, crate::profile::FrameStats);
+
+    /// Xin khung liên tục, không bao giờ vẽ; ghi id lần thử và `frame_stats()` thấy ở mỗi sự kiện.
+    struct AttemptLog {
+        log: Arc<Mutex<Vec<AttemptEntry>>>,
+        frames: u32,
+    }
+
+    impl App for AttemptLog {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            let redraw = event == PlatformEvent::RedrawRequested;
+            self.log
+                .lock()
+                .unwrap()
+                .push((redraw, ctx.frame_attempt_id(), ctx.frame_stats()));
+            if redraw {
+                self.frames += 1;
+                if self.frames == 2 {
+                    ctx.set_profile_level(crate::profile::ProfileLevel::Off);
+                }
+                if self.frames == 4 {
+                    ctx.exit();
+                    return;
+                }
+            }
+            ctx.request_redraw();
+        }
+    }
+
+    /// ADR 0017 QĐ-14.1 ở headless: mỗi `RedrawRequested` là một lần thử (id tăng 1, có trước khi app được
+    /// gọi), app không vẽ thì `NotDrawn` và không có `presented_frame_id`; `set_profile_level` áp từ lần thử
+    /// sau. Không vẽ nên không cần GPU.
+    #[test]
+    fn headless_assigns_one_attempt_id_per_redraw_and_none_elsewhere() {
+        use crate::profile::{FrameAttemptOutcome, ProfileLevel};
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let app = AttemptLog {
+            log: log.clone(),
+            frames: 0,
+        };
+        drive_virtual(
+            virtual_config(Duration::from_secs(1)),
+            InputScript::new(),
+            app,
+        )
+        .expect("run");
+        let log = log.lock().unwrap();
+        let redraws: Vec<_> = log.iter().filter(|(redraw, ..)| *redraw).collect();
+        assert_eq!(redraws.len(), 4);
+        for (i, (_, id, last)) in redraws.iter().enumerate() {
+            let i = i as u64;
+            assert_eq!(*id, Some(i + 1), "id của lần thử đang chạy");
+            assert_eq!(last.frame_attempt_id, i, "frame_stats() là lần thử trước");
+            if i > 0 {
+                assert_eq!(last.outcome, FrameAttemptOutcome::NotDrawn);
+                assert_eq!(last.presented_frame_id, None);
+            }
+        }
+        // Lần thử 2 đặt `Off`: chính nó vẫn `Counters`, lần thử 3 là `Off`.
+        assert_eq!(redraws[2].2.level, ProfileLevel::Counters);
+        assert_eq!(redraws[3].2.level, ProfileLevel::Off);
+        assert!(
+            log.iter()
+                .filter(|(redraw, ..)| !*redraw)
+                .all(|(_, id, _)| id.is_none()),
+            "ngoài RedrawRequested không có id"
+        );
     }
 }
