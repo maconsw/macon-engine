@@ -2584,8 +2584,8 @@ mod tests {
         }
     }
 
-    /// Kịch bản Shift+1 (thả Shift trước, kèm phím lặp) đến app nguyên vẹn từng trường: cả bốn
-    /// phím có phím vật lý CỤ THỂ (không phải `Unidentified(0)`), nhấn và nhả `Digit1` cùng phím
+    /// Kịch bản Shift+1 (thả Shift TRƯỚC, rồi phím 1 lặp, rồi nhả) đến app nguyên vẹn từng
+    /// trường: mọi sự kiện có phím vật lý CỤ THỂ (không phải `Unidentified(0)`), nhấn và nhả `Digit1` cùng phím
     /// vật lý dù phím logic khác nhau. Không cần font (`TextSystem::deterministic`).
     #[test]
     fn shift_digit_script_reaches_the_app_with_exact_physical_keys() {
@@ -2613,18 +2613,18 @@ mod tests {
                 shift,
             ),
             ev(
-                Key::Character("1".into()),
-                PhysicalKey::Digit1,
-                ButtonState::Pressed,
-                true,
-                none,
-            ),
-            ev(
                 Key::Unidentified,
                 PhysicalKey::ShiftLeft,
                 ButtonState::Released,
                 false,
                 shift,
+            ),
+            ev(
+                Key::Character("1".into()),
+                PhysicalKey::Digit1,
+                ButtonState::Pressed,
+                true,
+                none,
             ),
             ev(
                 Key::Character("1".into()),
