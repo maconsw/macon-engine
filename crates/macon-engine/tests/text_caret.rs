@@ -127,14 +127,14 @@ fn non_finite_points_are_errors() {
 const WRAPPED: &str = "aaaa bbbb cccc";
 
 fn wrapped_layout() -> TextLayout {
-    layout(WRAPPED, &TextStyle::new(16.0).wrapped(70.0))
+    layout(WRAPPED, &TextStyle::new(16.0).with_max_width(70.0))
 }
 
 /// Từ dài bị bẻ giữa từ: cuối dòng trên và đầu dòng dưới là CÙNG một offset.
 const LONG_WORD: &str = "abcdefghijklmnopqrstuvwxyz";
 
 fn long_word_layout() -> TextLayout {
-    layout(LONG_WORD, &TextStyle::new(16.0).wrapped(60.0))
+    layout(LONG_WORD, &TextStyle::new(16.0).with_max_width(60.0))
 }
 
 #[test]
@@ -316,7 +316,7 @@ fn no_index_or_point_panics_on_awkward_text() {
         "\u{0645}\u{0631}\u{062D}\u{0628}\u{0627}",
         "Tiếng Việt có dấu rất nhiều trong một đoạn văn dài",
     ];
-    let wrapped = TextStyle::new(16.0).wrapped(60.0);
+    let wrapped = TextStyle::new(16.0).with_max_width(60.0);
     for text in samples {
         for style in [&STYLE, &wrapped] {
             let l = layout(text, style);
