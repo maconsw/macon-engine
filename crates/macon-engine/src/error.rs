@@ -57,7 +57,8 @@ pub enum Error {
     InvalidPath(String),
     /// Gradient không hợp lệ (số stop, offset, màu hoặc hình học sai).
     InvalidGradient(String),
-    /// Sự kiện không được phép đưa vào kịch bản headless (sự kiện do engine sở hữu).
+    /// Sự kiện không được phép đưa vào kịch bản headless (sự kiện do engine sở hữu, hoặc dữ liệu
+    /// vi phạm hợp đồng của sự kiện, vd. `cursor` của `ImePreedit` sai).
     InvalidEvent(String),
 }
 

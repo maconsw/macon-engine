@@ -17,7 +17,7 @@ use crate::geometry::{Color, Size};
 use crate::offscreen::{Image, OffscreenConfig, OffscreenRenderer};
 use crate::resource::ResourceBudget;
 use crate::runtime::context::Context;
-use crate::runtime::event::{App, PlatformEvent};
+use crate::runtime::event::{App, PlatformEvent, preedit_cursor_is_valid};
 use crate::runtime::input::{ButtonState, Key, Modifiers, NamedKey};
 use crate::runtime::loop_state::{Commands, LoopState, due_events, settle};
 use crate::runtime::scheduler::{Proxy, Timers, Waker};
@@ -346,7 +346,10 @@ impl InputScript {
     ///
     /// Trả [`Error::InvalidEvent`] nếu sự kiện do engine sở hữu: `RedrawRequested`, `Woken`,
     /// `Timer` và `Frame`; các sự kiện này do driver tự phát, đưa vào kịch bản sẽ làm sai trình tự
-    /// khung và hẹn giờ. Mọi sự kiện khác được nhận, kể cả `Resized` có kích thước không hợp lệ
+    /// khung và hẹn giờ. Cũng trả lỗi này với `ImePreedit` có `cursor` vi phạm hợp đồng của nó
+    /// (đầu > cuối, vượt độ dài `text`, hoặc nằm giữa một ký tự UTF-8): đường cửa sổ bỏ cursor sai
+    /// thành `None`, còn kịch bản từ chối để lỗi của người viết test lộ ra thay vì bị che.
+    /// Mọi sự kiện khác được nhận, kể cả `Resized` có kích thước không hợp lệ
     /// (0, âm, NaN): `push` không kiểm, và khung vẽ sau đó làm `HeadlessRunner::run` trả
     /// [`Error::InvalidSize`] thay vì panic. Trả [`Error::Budget`] nếu kịch bản đã đủ
     /// [`MAX_SCRIPT_EVENTS`] sự kiện.
@@ -356,6 +359,15 @@ impl InputScript {
         if !is_scriptable(&event) {
             return Err(Error::InvalidEvent(format!(
                 "{event:?} is owned by the engine and cannot be scripted"
+            )));
+        }
+        if let PlatformEvent::ImePreedit { text, cursor } = &event
+            && !preedit_cursor_is_valid(text, *cursor)
+        {
+            return Err(Error::InvalidEvent(format!(
+                "ImePreedit cursor {cursor:?} is not a valid char-boundary byte range of a \
+                 {}-byte text",
+                text.len()
             )));
         }
         self.check_room(1)?;

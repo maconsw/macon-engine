@@ -73,7 +73,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `font_resolution.rs` (theo import; 24 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `headless.rs` (theo import; 5 test)
-  - `headless_script.rs` (theo import; 4 test)
+  - `headless_script.rs` (theo import; 6 test)
   - `image_decode.rs` (theo import; 20 test)
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 26 test)
@@ -103,7 +103,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
   - `headless.rs` (theo import; 5 test)
-  - `headless_script.rs` (theo import; 4 test)
+  - `headless_script.rs` (theo import; 6 test)
   - `lifecycle.rs` (theo import; 4 test)
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 26 test)
@@ -174,7 +174,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Test đơn vị trong module (`#[test]`): 33
 - Test tích hợp (`tests/`):
   - `headless.rs` (theo tên; 5 test)
-  - `headless_script.rs` (theo tên; 4 test)
+  - `headless_script.rs` (theo tên; 6 test)
   - `api_hygiene.rs` (theo import; 9 test)
 
 ## offscreen
@@ -217,7 +217,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 9 test)
   - `headless.rs` (theo import; 5 test)
-  - `headless_script.rs` (theo import; 4 test)
+  - `headless_script.rs` (theo import; 6 test)
 
 ## resource
 
@@ -262,7 +262,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Test đơn vị trong module (`#[test]`): 25
 - Test tích hợp (`tests/`):
   - `headless.rs` (theo import; 5 test)
-  - `headless_script.rs` (theo import; 4 test)
+  - `headless_script.rs` (theo import; 6 test)
 
 ## text
 

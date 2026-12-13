@@ -123,3 +123,52 @@ fn headless_run_and_an_empty_runner_see_the_same_events() {
     finish(HeadlessRunner::new(config(ms(50))).run(Log(b.clone()), |_| {})).unwrap();
     assert_eq!(*a.lock().unwrap(), *b.lock().unwrap());
 }
+
+fn preedit(text: &str, cursor: Option<(usize, usize)>) -> PlatformEvent {
+    PlatformEvent::ImePreedit {
+        text: text.into(),
+        cursor,
+    }
+}
+
+#[test]
+fn preedit_with_an_invalid_cursor_is_rejected_by_the_script() {
+    // "aêb": a(0) ê(1..3) b(3..4), độ dài 4 byte.
+    for (text, cursor) in [
+        ("é", (1, 2)),   // đầu ở giữa ký tự (é là 2 byte)
+        ("é", (0, 1)),   // cuối ở giữa ký tự
+        ("aêb", (2, 2)), // cả hai ở giữa ê
+        ("abc", (0, 4)), // vượt độ dài
+        ("abc", (4, 4)), // vượt độ dài, rỗng
+        ("abc", (2, 1)), // đầu > cuối
+        ("", (0, 1)),    // chuỗi rỗng, vượt độ dài
+    ] {
+        let event = preedit(text, Some(cursor));
+        let r = InputScript::new().with(Duration::ZERO, event.clone());
+        assert!(matches!(r, Err(Error::InvalidEvent(_))), "{event:?}: {r:?}");
+        let mut script = InputScript::new();
+        assert!(script.push(Duration::ZERO, event).is_err());
+        assert!(script.is_empty(), "kịch bản phải giữ nguyên khi bị từ chối");
+    }
+}
+
+#[test]
+fn preedit_with_a_valid_cursor_is_delivered_unchanged() {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let cases = [
+        preedit("aêb", None),
+        preedit("aêb", Some((0, 0))), // đầu chuỗi
+        preedit("aêb", Some((1, 3))), // bao trọn ê
+        preedit("aêb", Some((4, 4))), // cuối chuỗi
+        preedit("", Some((0, 0))),    // hết soạn
+    ];
+    let mut script = InputScript::new();
+    for (i, event) in cases.iter().enumerate() {
+        script.push(ms(1 + i as u64), event.clone()).unwrap();
+    }
+    let runner = HeadlessRunner::new(config(ms(100))).with_script(script);
+    if finish(runner.run(Log(log.clone()), |_| {})).is_none() {
+        return;
+    }
+    assert_eq!(log.lock().unwrap()[1..], cases);
+}
