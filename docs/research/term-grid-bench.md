@@ -144,8 +144,8 @@ Kế hoạch đề xuất "4 MiB tổng byte chuỗi" và ước "vài MiB bố 
 bố cục đã shape (bộ đệm cosmic-text) chiếm khoảng 6 KiB cố định + khoảng 190 B cho mỗi byte chuỗi (mã làm tròn thành 192 B; đo bằng working set tiến
 trình khi nạp 1500 chuỗi khác nhau, cache mới, không có rò rỉ ngoài cache): chuỗi 20 byte ~10 KB/mục, 200 byte ~53 KB/mục,
 2000 byte ~387 KB/mục. Giới hạn theo "4 MiB chuỗi" sẽ cho phép gần 800 MiB bố cục. Nên giới hạn thứ hai tính BỘ NHỚ ƯỚC LƯỢNG
-(`6 KiB + 192 B x độ dài chuỗi`) và đặt 32 MiB: đủ giữ vài màn hình 100x200 (100 hàng x 53 KB = 5,3 MB mỗi màn, nhân đôi nếu
-cả dp lẫn px). Với 2048 mục x 200 byte, giới hạn byte (32 MiB, khoảng 700 mục) chạm trước giới hạn số mục.
+(`6 KiB + 192 B x độ dài chuỗi + size_of::<Span>() x số span`) và đặt 32 MiB: đủ giữ vài màn hình 100x200 (100 hàng x 53 KB = 5,3 MB mỗi màn, nhân đôi nếu
+cả dp lẫn px). Với 2048 mục x 200 byte (không span), giới hạn byte (32 MiB, khoảng 750 mục) chạm trước giới hạn số mục.
 Hằng số ghi ở `text/cache.rs`; cần chủ dự án duyệt nếu muốn con số khác. Cache cũ (64 mục) tối đa khoảng 3,4 MB cho hàng 200 ký tự.
 
 ### Tái lập cơ sở ước lượng

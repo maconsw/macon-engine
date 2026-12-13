@@ -12,6 +12,14 @@ pub(super) const LAYOUT_CACHE_CAP: usize = 2048;
 /// tính bằng [`estimated_cost`]. Là trần của BỘ ĐẾM ước lượng, không phải trần RSS: đo thực tế ở
 /// chuỗi dài cao hơn ước lượng khoảng 1,8 lần (xem `estimated_cost`), nên 32 MiB tương ứng khoảng
 /// 55-60 MiB thật, chưa kể glyph đã dàn.
+///
+/// Sức chứa thực tế = min([`LAYOUT_CACHE_CAP`], `LAYOUT_CACHE_MAX_BYTES` / chi phí một mục), với chi
+/// phí một mục = [`estimated_cost`] (6 KiB + 192 B x byte chuỗi + `size_of::<Span>()` x số span).
+/// Với chuỗi không span: khoảng 1500 mục ở 80 byte, 750 ở 200 byte, 86 ở 2000 byte, 10 ở 16 KiB.
+/// Điều kiện: các số này chỉ đúng cho độ dài chuỗi điển hình đó (tập lẫn dài ngắn thì tính bằng tổng
+/// chi phí); mỗi tổ hợp chuỗi, span, cỡ, họ font, `max_width` và scale là một mục riêng; tập làm việc
+/// duyệt tuần tự theo vòng mà vượt sức chứa thì LRU loại đúng mục sắp cần và mọi lần tra đều trượt
+/// (vách LRU, không suy giảm êm).
 pub(super) const LAYOUT_CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
 
 /// Bộ nhớ cố định ước lượng của một mục (bộ đệm cosmic-text, bảng dòng, `Arc`), byte.
