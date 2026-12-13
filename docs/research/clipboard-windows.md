@@ -2,7 +2,7 @@
 
 - **Trạng thái: CẦN KIỂM TAY.** Chưa ai chạy thủ tục dưới đây trên cửa sổ thật. Chưa làm nghĩa là chưa kiểm, không phải đã đạt.
 - Hợp đồng: ADR 0016 QĐ-8 (API, cổng cử chỉ + focus, giới hạn 16 MiB) và QĐ-9 (`arboard` 3.7, ngoại lệ BSL-1.0 cho `clipboard-win`, `error-code`).
-- Test tự động (CPU, mọi nền, không chạm clipboard hệ thống): logic thuần ở `crates/macon-engine/src/runtime/clipboard.rs` (cổng cử chỉ/focus, lần cuối thắng, `TooLarge`, chuẩn hoá rỗng/quá lớn, `Debug` không lộ nội dung), đổi lỗi `arboard` ở `src/platform/clipboard.rs` (không tạo `arboard::Clipboard`), và `tests/headless_clipboard.rs` (clipboard bộ nhớ của headless). Lời gọi `arboard` thật trong `Runner::dispatch` chỉ kiểm được bằng tay.
+- Test tự động (CPU, mọi nền, không chạm clipboard hệ thống): logic thuần ở `crates/macon-engine/src/runtime/clipboard.rs` (cổng cử chỉ/focus, lần cuối thắng, `TooLarge`, chuẩn hoá rỗng/quá lớn, `Debug` không lộ nội dung), đổi lỗi `arboard` ở `src/platform/clipboard.rs` (không tạo `arboard::Clipboard`), `tests/headless_clipboard.rs` (clipboard bộ nhớ của headless), và vòng lặp cửa sổ mô phỏng ở `src/platform/mod.rs` (dùng đúng `deliver_to_app` và `dispatch_follow_ups` của `Runner::dispatch` với clipboard giả: thứ tự phản hồi khi cả `RedrawRequested` và `Frame` cùng xin đọc, `exit`, và cổng focus của đọc qua `FocusChanged(false/true)`). Lời gọi `arboard` thật trong `Runner::dispatch` chỉ kiểm được bằng tay.
 
 ## Thủ tục
 
@@ -25,7 +25,7 @@ Phím trong cửa sổ `Macon clipboard probe` (xem `//!` của `examples/clipbo
 | 7 | Nhả chuột giữa trong cửa sổ | Như `V`: in nội dung clipboard | Cần kiểm tay |
 | 8 | Clipboard đang chứa ảnh (chụp màn hình bằng Win+Shift+S), nhấn `V` | In `NotText` | Cần kiểm tay |
 | 9 | Clipboard rỗng/chuỗi rỗng, nhấn `V` | In `NotText` | Cần kiểm tay |
-| 10 | Nhấn `T`, chuyển focus sang cửa sổ khác trước 1 s | In `focus: false` rồi `NotAllowed` | Cần kiểm tay |
+| 10 | Nhấn `T`, chuyển focus sang cửa sổ khác trước 1 s | In `focus: false` rồi `NotAllowed`. Lưu ý: bước này kiểm cổng "không phải cử chỉ" (đọc từ hẹn giờ bị từ chối cả khi có focus), KHÔNG chứng minh cổng focus của đọc; cổng đó do test tự động qua `FocusChanged(false/true)` kiểm (cửa sổ không focus không nhận được phím hay chuột thật để thử tay) | Cần kiểm tay |
 | 11 | Nhấn `C` (clipboard = chuỗi NFD), nhấn `W`, giữ focus ở probe 8 s | In `ghi từ hẹn giờ khi focus=true`; dán vào Notepad ra `GHI-TU-HEN-GIO` (ghi không cần cử chỉ, chỉ cần focus) | Cần kiểm tay |
 | 12 | Nhấn `C`, nhấn `W`, bấm sang Notepad ngay (trước 8 s), chờ quá 8 s | Probe in `focus: false` rồi `ghi từ hẹn giờ khi focus=false`; dán vào Notepad vẫn ra chuỗi NFD của `C`, KHÔNG phải `GHI-TU-HEN-GIO` (lệnh ghi lúc không focus bị bỏ) | Cần kiểm tay |
 

@@ -894,7 +894,38 @@ mod tests {
     #[test]
     fn window_counts_as_focused_until_the_first_focus_event() {
         // ADR 0016 QĐ-8: chưa nhận `FocusChanged` nào thì coi là có focus (cổng clipboard mở).
-        const { assert!(DEFAULT_FOCUSED) };
+        let app = ClipApp::new(&["Key"], &[]);
+        let mut sim = ClipboardSim::new(app, "dán");
+        sim.dispatch(key_press());
+        assert_eq!(sim.replies(), [Ok("dán".to_string())]);
+        assert_eq!(sim.clipboard.gets, 1);
+    }
+
+    #[test]
+    fn lost_focus_blocks_gesture_reads_without_touching_the_clipboard() {
+        let app = ClipApp::new(&["Key", "Button"], &[]);
+        let mut sim = ClipboardSim::new(app, "bí mật");
+        sim.focus(false);
+        sim.dispatch(key_press());
+        sim.dispatch(middle_release());
+        assert_eq!(
+            sim.replies(),
+            [
+                Err(ClipboardError::NotAllowed),
+                Err(ClipboardError::NotAllowed)
+            ],
+            "mất focus: cả phím lẫn chuột đều bị từ chối"
+        );
+        assert_eq!(sim.clipboard.gets, 0, "backend không được gọi");
+        // Có focus lại: cùng cử chỉ đọc được.
+        sim.focus(true);
+        sim.dispatch(key_press());
+        sim.dispatch(middle_release());
+        assert_eq!(sim.clipboard.gets, 2);
+        assert_eq!(
+            &sim.replies()[2..],
+            [Ok("bí mật".to_string()), Ok("bí mật".to_string())]
+        );
     }
 
     #[test]
