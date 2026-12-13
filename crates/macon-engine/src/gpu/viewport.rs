@@ -80,6 +80,10 @@ impl ViewportPool {
 
     /// Bỏ texture ở ô `slot` (phải rảnh); trả byte về sổ nếu đã đặt trước.
     fn drop_entry(&mut self, slot: usize) {
+        #[cfg(test)]
+        if self.entries[slot].is_some() {
+            super::lock::before_destroy();
+        }
         if let Some(entry) = self.entries[slot].take()
             && entry.reserved
             && let Some(memory) = &self.memory

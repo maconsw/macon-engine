@@ -561,14 +561,20 @@ mod tests {
     enum Step {
         /// `f` sắp lấy khoá GPU.
         Locking,
+        /// Pool viewport sắp huỷ một texture (hook đặt tại chính thao tác huỷ); `holds_lock` là luồng
+        /// thử có đang giữ khoá GPU lúc đó không.
+        Destroying { holds_lock: bool },
         /// `f` đã xong.
         Done,
     }
 
     /// Chạy `f` trên `renderer` ở luồng khác TRONG LÚC luồng này giữ khoá GPU. Xác định, không dựa vào
-    /// thời gian chờ: điểm quan sát ở `lock_gpu` báo `Locking` khi `f` sắp lấy khoá. Việc đầu tiên
-    /// của luồng thử phải là `Locking` (`f` không lấy khoá thì `Done` tới trước và test hỏng). Khi đó
-    /// khoá đang bị luồng này giữ nên `f` không thể xong trước khi thả; sau khi thả thì phải xong.
+    /// thời gian chờ. Hai điểm quan sát ở luồng thử: `Locking` ngay trước khi `f` lấy khoá, và
+    /// `Destroying` ngay trước thao tác huỷ texture của pool (ghi lại luồng có đang giữ khoá không).
+    /// Phải thấy: `Locking` trước mọi việc khác (huỷ texture trước khi lấy khoá thì `Destroying` tới
+    /// trước); khi khoá còn bị luồng này giữ thì `f` không làm gì thêm; mọi `Destroying` đều
+    /// `holds_lock: true` (lấy khoá rồi thả trước khi huỷ cũng hỏng); và có ít nhất một `Destroying`
+    /// (không thì test không chứng minh được gì).
     fn waits_for_the_gpu_lock(
         renderer: OffscreenRenderer,
         what: &str,
@@ -582,17 +588,23 @@ mod tests {
             crate::gpu::set_lock_hook(Some(Box::new(move || {
                 let _ = locking.send(Step::Locking);
             })));
+            let destroying = steps.clone();
+            crate::gpu::set_destroy_hook(Some(Box::new(move |holds_lock| {
+                let _ = destroying.send(Step::Destroying { holds_lock });
+            })));
             let mut renderer = renderer;
             f(&mut renderer);
             crate::gpu::set_lock_hook(None);
+            crate::gpu::set_destroy_hook(None);
             let _ = steps.send(Step::Done);
             renderer
         });
         // Chờ dài chỉ để test không treo mãi nếu luồng thử chết; kết quả không phụ thuộc vào nó.
         let wait = Duration::from_secs(60);
-        let first = seen.recv_timeout(wait).ok();
+        let mut log: Vec<Step> = Vec::new();
+        log.extend(seen.recv_timeout(wait).ok());
         // Lần lấy khoá đầu xảy ra khi khoá đang bị giữ: không việc nào khác tới được trước khi thả.
-        let early = if first == Some(Step::Locking) {
+        let early = if log.first() == Some(&Step::Locking) {
             seen.try_recv().ok()
         } else {
             None
@@ -600,22 +612,32 @@ mod tests {
         // Thả khoá và đợi luồng thử xong TRƯỚC khi kiểm: test hỏng thì hỏng gọn, không để luồng thử
         // còn chạy (giữ bộ vẽ GPU) trong lúc luồng này unwind.
         drop(guard);
-        let mut done = first == Some(Step::Done) || early == Some(Step::Done);
-        while !done {
+        let early_seen = early.is_some();
+        log.extend(early);
+        while !log.contains(&Step::Done) {
             match seen.recv_timeout(wait) {
-                Ok(Step::Done) => done = true,
-                // Các lần lấy khoá sau lần đầu (khoá đã thả): bỏ qua.
-                Ok(Step::Locking) => {}
-                Err(_) => panic!("{what} không xong sau khi thả khoá GPU"),
+                Ok(step) => log.push(step),
+                Err(_) => panic!("{what} không xong sau khi thả khoá GPU: {log:?}"),
             }
         }
         let renderer = worker.join().expect("luồng thử không panic");
         assert_eq!(
-            first,
-            Some(Step::Locking),
-            "{what} phải lấy khoá GPU trước khi xong"
+            log.first(),
+            Some(&Step::Locking),
+            "{what} phải lấy khoá GPU trước mọi việc khác: {log:?}"
         );
-        assert_eq!(early, None, "{what} chạy xong khi khoá GPU đang bị giữ");
+        assert!(
+            !early_seen,
+            "{what} làm việc khi khoá GPU đang bị giữ: {log:?}"
+        );
+        assert!(
+            !log.contains(&Step::Destroying { holds_lock: false }),
+            "{what} huỷ texture khi chưa giữ khoá GPU: {log:?}"
+        );
+        assert!(
+            log.contains(&Step::Destroying { holds_lock: true }),
+            "{what} phải huỷ một texture (có điểm quan sát): {log:?}"
+        );
         renderer
     }
 

@@ -11,20 +11,79 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 /// giữ khoá này suốt vòng đời device (kể cả lúc huỷ).
 static DEVICE_CREATION: Mutex<()> = Mutex::new(());
 
+/// Khoá GPU đang giữ. Bản build thường là chính `MutexGuard`; bản test bọc thêm bộ đếm theo luồng để
+/// điểm quan sát huỷ texture biết luồng có đang giữ khoá không.
+#[cfg(not(test))]
+pub(crate) type GpuLock = MutexGuard<'static, ()>;
+
+/// Khoá GPU đang giữ (bản test): thả khoá thì bộ đếm của luồng giảm một.
+#[cfg(test)]
+pub(crate) struct GpuLock {
+    _guard: MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl Drop for GpuLock {
+    fn drop(&mut self) {
+        HELD.with(|held| held.set(held.get() - 1));
+    }
+}
+
 /// Lấy khoá GPU toàn cục; bỏ qua poison (một luồng panic không được làm hỏng mọi test sau).
-pub(crate) fn lock_gpu() -> MutexGuard<'static, ()> {
+pub(crate) fn lock_gpu() -> GpuLock {
     #[cfg(test)]
     before_lock();
-    DEVICE_CREATION
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+    wrap(
+        DEVICE_CREATION
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner),
+    )
 }
+
+#[cfg(not(test))]
+fn wrap(guard: MutexGuard<'static, ()>) -> GpuLock {
+    guard
+}
+
+#[cfg(test)]
+fn wrap(guard: MutexGuard<'static, ()>) -> GpuLock {
+    HELD.with(|held| held.set(held.get() + 1));
+    GpuLock { _guard: guard }
+}
+
+/// Điểm quan sát huỷ texture: nhận "luồng có đang giữ khoá GPU không".
+#[cfg(test)]
+type DestroyHook = Box<dyn Fn(bool)>;
 
 #[cfg(test)]
 thread_local! {
     /// Điểm quan sát cho test: chạy mỗi lần luồng này sắp lấy khoá GPU (`lock_gpu`), trước khi chờ.
     static ON_LOCK: std::cell::RefCell<Option<Box<dyn Fn()>>> =
         const { std::cell::RefCell::new(None) };
+    /// Điểm quan sát cho test: chạy ngay trước khi pool viewport huỷ một texture; tham số là luồng này
+    /// có đang giữ khoá GPU không.
+    static ON_DESTROY: std::cell::RefCell<Option<DestroyHook>> =
+        const { std::cell::RefCell::new(None) };
+    /// Số khoá GPU luồng này đang giữ (`lock_gpu` chưa thả).
+    static HELD: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Gọi ngay trước thao tác huỷ texture viewport (đặt tại chính thao tác, không ở người gọi), để test
+/// kiểm thao tác chỉ bắt đầu khi đã giữ khoá GPU.
+#[cfg(test)]
+pub(crate) fn before_destroy() {
+    let held = HELD.with(|held| held.get()) > 0;
+    ON_DESTROY.with(|hook| {
+        if let Some(hook) = hook.borrow().as_ref() {
+            hook(held);
+        }
+    });
+}
+
+/// Đặt (`Some`) hoặc bỏ (`None`) điểm quan sát huỷ texture của luồng hiện tại (xem [`before_destroy`]).
+#[cfg(test)]
+pub(crate) fn set_destroy_hook(hook: Option<DestroyHook>) {
+    ON_DESTROY.with(|slot| *slot.borrow_mut() = hook);
 }
 
 #[cfg(test)]
@@ -118,7 +177,7 @@ pub(crate) struct Guarded<L> {
 /// [`LOCK_WAIT_SECS`] hoặc test chạy quá [`TEST_DEADLINE_SECS`], để CI báo lỗi sớm thay vì chờ timeout
 /// của job (như `tests/common`).
 #[cfg(test)]
-pub(crate) type TestGpu = Guarded<MutexGuard<'static, ()>>;
+pub(crate) type TestGpu = Guarded<GpuLock>;
 
 /// Giữ khoá GPU và bật watchdog cho test hiện tại (xem [`TestGpu`]). Watchdog bắt đầu trước khi chờ
 /// khoá.
