@@ -149,6 +149,22 @@ impl Context<'_> {
         Ok(())
     }
 
+    /// Bật hoặc tắt IME (bộ gõ) của cửa sổ. Lệnh hoãn: có hiệu lực sau khi `App::event` trả về, lần
+    /// gọi cuối trong một sự kiện thắng, và engine chỉ báo cho hệ điều hành khi giá trị thật sự đổi.
+    /// Không gọi thì giữ nguyên.
+    ///
+    /// Mặc định khi mở cửa sổ là `true` (IME bật). Tắt IME khi không có ô nhập để phím tắt không bị
+    /// bộ gõ nuốt; bật lại khi ô nhập nhận focus. Khi IME tắt, phím ký tự về app qua
+    /// `PlatformEvent::Key` và `PlatformEvent::TextInput`, không có `ImePreedit`.
+    ///
+    /// Hành vi khi tắt IME giữa lúc đang soạn (có phát `ImeDisabled` không, có commit dở không) là
+    /// chưa kiểm; xem mục "Cần kiểm tay" trong `docs/SDK.md`.
+    ///
+    /// Headless: KHÔNG làm gì (không có IME); hợp lệ để gọi.
+    pub fn set_ime_allowed(&mut self, allowed: bool) {
+        self.commands.ime_allowed = Some(allowed);
+    }
+
     /// Kích thước (dp) của `text` khi dàn theo `style`.
     pub fn measure_text(&mut self, text: &str, style: &TextStyle) -> Size {
         self.text.measure(text, style)

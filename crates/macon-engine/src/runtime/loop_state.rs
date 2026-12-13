@@ -76,6 +76,8 @@ pub(crate) struct Commands {
     pub(crate) cursor: Option<CursorIcon>,
     pub(crate) mode: Option<RedrawMode>,
     pub(crate) ime_area: Option<Rect>,
+    /// Bật/tắt IME theo lệnh `Context::set_ime_allowed` (lần gọi cuối thắng); `None` là không đổi.
+    pub(crate) ime_allowed: Option<bool>,
     pub(crate) budget: Option<ResourceBudget>,
 }
 
