@@ -29,7 +29,7 @@ pub use layout::{Span, TextLayout, TextLayoutError};
 pub(crate) use layout::{spans_for_draw, validate_spans};
 pub(crate) use raster::{PlacedGlyph, Raster};
 pub use report::{GlyphReport, TextStats};
-pub use style::{MAX_FONT_DP, TextStyle};
+pub use style::{FontStyle, FontWeight, MAX_FONT_DP, TextStyle};
 
 /// Hệ thống chữ: font hệ thống + bộ rasterize glyph.
 ///

@@ -300,10 +300,10 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/text/style.rs`: Kiểu chữ và quy đổi cỡ chữ (dp).
   - `src/text/tests.rs`: (test đơn vị)
 - Điểm vào (mục `pub` cấp tệp gốc): struct `TextSystem`
-- `pub use` ở tệp gốc: `Affinity`, `CaretPosition`, `DEFAULT_MAX_FONT_BYTES`, `FontConfig`, `FontFamily`, `FontId`, `FontMode`, `GlyphReport`, `MAX_FONTS`, `MAX_FONT_DP`, `PlacedGlyph`, `Raster`, `Span`, `TextLayout`, `TextLayoutError`, `TextStats`, `TextStyle`, `spans_for_draw`, `validate_spans`
+- `pub use` ở tệp gốc: `Affinity`, `CaretPosition`, `DEFAULT_MAX_FONT_BYTES`, `FontConfig`, `FontFamily`, `FontId`, `FontMode`, `FontStyle`, `FontWeight`, `GlyphReport`, `MAX_FONTS`, `MAX_FONT_DP`, `PlacedGlyph`, `Raster`, `Span`, `TextLayout`, `TextLayoutError`, `TextStats`, `TextStyle`, `spans_for_draw`, `validate_spans`
 - Phụ thuộc: `error`, `geometry`, `memory`, `text_index`
 - Được dùng bởi: `display_list`, `gpu`, `headless`, `offscreen`, `platform`, `runtime`
-- Test đơn vị trong module (`#[test]`): 77
+- Test đơn vị trong module (`#[test]`): 81
 - Test tích hợp (`tests/`):
   - `text_bidi.rs` (theo tên; 12 test)
   - `text_bidi_marks.rs` (theo tên; 4 test)

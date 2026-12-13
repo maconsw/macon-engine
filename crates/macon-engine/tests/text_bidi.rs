@@ -20,7 +20,7 @@ fn setup(font: &[u8]) -> Setup {
     let system = TextSystem::with_font_data(font.to_vec()).expect("font");
     Setup {
         system,
-        style: TextStyle::new(20.0).family(FontFamily::SansSerif),
+        style: TextStyle::new(20.0).with_family(FontFamily::SansSerif),
     }
 }
 
@@ -245,7 +245,7 @@ fn arabic_joining_letters_share_a_glyph_but_still_have_a_caret_between_them() {
 fn wrapped_rtl_paragraph_keeps_affinity_at_the_soft_wrap() {
     let mut s = setup(HEBREW);
     let text = "שלוםשלוםשלוםשלוםשלוםשלום"; // một từ dài: xuống dòng giữa từ
-    let style = TextStyle::new(20.0).wrapped(90.0);
+    let style = TextStyle::new(20.0).with_max_width(90.0);
     let l = s.system.layout_text(text, &style, &[]).unwrap();
     assert!(l.line_count() > 1);
     let b = boundaries(text);
