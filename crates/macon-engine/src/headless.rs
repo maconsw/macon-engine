@@ -274,11 +274,14 @@ pub struct InputScript {
     events: Vec<(Duration, PlatformEvent)>,
 }
 
-/// Sự kiện nào được đưa vào kịch bản. Cố ý không có nhánh `_`: `PlatformEvent` là
-/// `#[non_exhaustive]` với mã ngoài crate, nhưng trong crate này thêm một biến thể mới sẽ làm hàm
-/// này không biên dịch, buộc người thêm quyết định nó có phải sự kiện do engine sở hữu hay không
-/// (không để biến thể mới mặc định lọt vào kịch bản).
-fn is_scriptable(event: &PlatformEvent) -> bool {
+/// Tên biến thể nếu sự kiện do engine sở hữu (không được đưa vào kịch bản), `None` nếu được. Cố ý không
+/// có nhánh `_`: `PlatformEvent` là `#[non_exhaustive]` với mã ngoài crate, nhưng trong crate này thêm một
+/// biến thể mới sẽ làm hàm này không biên dịch, buộc người thêm quyết định nó có phải sự kiện do engine
+/// sở hữu hay không (không để biến thể mới mặc định lọt vào kịch bản).
+///
+/// Trả tên cố định thay vì `Debug` của sự kiện: lỗi không được mang dữ liệu của sự kiện (`ClipboardText(Ok)`
+/// chứa toàn bộ văn bản clipboard, có thể rất lớn và riêng tư).
+fn engine_owned_name(event: &PlatformEvent) -> Option<&'static str> {
     match event {
         PlatformEvent::CloseRequested
         | PlatformEvent::Resized { .. }
@@ -292,12 +295,12 @@ fn is_scriptable(event: &PlatformEvent) -> bool {
         | PlatformEvent::ImeDisabled
         | PlatformEvent::ImePreedit { .. }
         | PlatformEvent::ModifiersChanged(_)
-        | PlatformEvent::FocusChanged(_) => true,
-        PlatformEvent::RedrawRequested
-        | PlatformEvent::Woken
-        | PlatformEvent::Timer(_)
-        | PlatformEvent::Frame(_)
-        | PlatformEvent::ClipboardText(_) => false,
+        | PlatformEvent::FocusChanged(_) => None,
+        PlatformEvent::RedrawRequested => Some("RedrawRequested"),
+        PlatformEvent::Woken => Some("Woken"),
+        PlatformEvent::Timer(_) => Some("Timer"),
+        PlatformEvent::Frame(_) => Some("Frame"),
+        PlatformEvent::ClipboardText(_) => Some("ClipboardText"),
     }
 }
 
@@ -358,9 +361,9 @@ impl InputScript {
     ///
     /// Thêm theo thứ tự mốc tăng dần là O(1); thêm mốc sớm hơn sự kiện cuối thì chèn O(n).
     pub fn push(&mut self, at: Duration, event: PlatformEvent) -> Result<(), Error> {
-        if !is_scriptable(&event) {
+        if let Some(name) = engine_owned_name(&event) {
             return Err(Error::InvalidEvent(format!(
-                "{event:?} is owned by the engine and cannot be scripted"
+                "{name} is owned by the engine and cannot be scripted"
             )));
         }
         if let PlatformEvent::ImePreedit { text, cursor } = &event
@@ -2168,6 +2171,21 @@ mod tests {
                 InputScript::new().with(Duration::ZERO, event),
                 Err(Error::InvalidEvent(_))
             ));
+        }
+        // Lỗi chỉ nêu tên biến thể, không mang dữ liệu của sự kiện (văn bản clipboard).
+        let secret = "mật-khẩu-bí-mật-42";
+        let huge = format!("{secret}{}", "x".repeat(1 << 20));
+        for text in [secret.to_string(), huge] {
+            let message = InputScript::new()
+                .push(Duration::ZERO, PlatformEvent::ClipboardText(Ok(text)))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                !message.contains("mật") && !message.contains(secret),
+                "{message}"
+            );
+            assert!(message.len() < 200, "{} byte", message.len());
+            assert!(message.contains("ClipboardText"), "{message}");
         }
         // Sự kiện input/cửa sổ thì được.
         let mut script = InputScript::new();
