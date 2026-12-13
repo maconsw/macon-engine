@@ -3,7 +3,7 @@
 use crate::geometry::{Point, Size};
 use crate::runtime::context::Context;
 use crate::runtime::frame::FrameOutcome;
-use crate::runtime::input::{ButtonState, Key, Modifiers, PointerButton, ScrollDelta};
+use crate::runtime::input::{ButtonState, Key, Modifiers, PhysicalKey, PointerButton, ScrollDelta};
 use crate::runtime::scheduler::TimerId;
 
 /// `true` nếu `cursor` là `None` hoặc khoảng byte hợp lệ trong `text` (đầu ≤ cuối ≤ độ dài, cả hai
@@ -163,9 +163,33 @@ pub enum PlatformEvent {
         position: Point,
     },
     /// Nhấn hoặc nhả phím.
+    ///
+    /// Biến thể là `#[non_exhaustive]`: bên ngoài crate dựng bằng [`PlatformEvent::key`] hoặc
+    /// [`PlatformEvent::key_with_physical`] (literal `Key { .. }` là lỗi `E0639`), và pattern phải
+    /// có `..`, để thêm trường sau này không làm hỏng mã dùng.
+    ///
+    /// Ghép lần nhấn với lần nhả bằng `physical`, KHÔNG bằng `key`: phím logic của lần nhả có thể
+    /// khác lần nhấn (nhấn Shift+1 ra `"!"`, thả Shift rồi nhả 1 ra `"1"`).
+    ///
+    /// ```compile_fail,E0639
+    /// use macon_engine::input::{ButtonState, Key, Modifiers, NamedKey, PhysicalKey};
+    /// use macon_engine::platform::PlatformEvent;
+    ///
+    /// let _ = PlatformEvent::Key {
+    ///     key: Key::Named(NamedKey::Enter),
+    ///     physical: PhysicalKey::Enter,
+    ///     state: ButtonState::Pressed,
+    ///     repeat: false,
+    ///     modifiers: Modifiers::default(),
+    /// };
+    /// ```
+    #[non_exhaustive]
     Key {
-        /// Phím logic.
+        /// Phím logic (đã tính Shift, bố cục): dùng cho văn bản và phím tắt theo chữ.
         key: Key,
+        /// Phím vật lý (vị trí trên bàn phím, không đổi theo Shift hay bố cục): dùng để ghép
+        /// nhấn/nhả và phím tắt theo vị trí. Xem [`PhysicalKey`].
+        physical: PhysicalKey,
         /// Nhấn hay nhả.
         state: ButtonState,
         /// Sự kiện do giữ phím lặp lại.
@@ -207,8 +231,26 @@ pub enum PlatformEvent {
 }
 
 impl PlatformEvent {
-    /// Dựng sự kiện [`PlatformEvent::Key`] từ ngoài crate (test, kịch bản headless). Dùng hàm này thay
-    /// cho literal biến thể `Key { .. }`, để thêm trường sau này (vd. vị trí phím) không làm hỏng mã dùng.
+    /// Dựng sự kiện [`PlatformEvent::Key`] từ ngoài crate (test, kịch bản headless).
+    ///
+    /// Phím vật lý được ĐOÁN từ `key` theo bố cục US: phím có tên ra phím cùng tên (vd.
+    /// `NamedKey::Enter` là `PhysicalKey::Enter`), ký tự ASCII ra phím gõ ra nó có hoặc không Shift
+    /// (`"a"` và `"A"` là `KeyA`, `"!"` là `Digit1`), còn lại `PhysicalKey::Unidentified(0)`. Cần
+    /// phím vật lý cụ thể (vd. mô phỏng nhả `"1"` sau khi nhấn `"!"`, hay bố cục khác US) thì dùng
+    /// [`key_with_physical`](Self::key_with_physical).
+    ///
+    /// ```
+    /// use macon_engine::input::{ButtonState, Key, Modifiers, PhysicalKey};
+    /// use macon_engine::platform::PlatformEvent;
+    ///
+    /// let event = PlatformEvent::key(
+    ///     Key::Character("!".into()),
+    ///     ButtonState::Pressed,
+    ///     false,
+    ///     Modifiers::default(),
+    /// );
+    /// assert!(matches!(event, PlatformEvent::Key { physical: PhysicalKey::Digit1, .. }));
+    /// ```
     ///
     /// ```
     /// use macon_engine::input::{ButtonState, Key, Modifiers, NamedKey};
@@ -233,8 +275,49 @@ impl PlatformEvent {
     /// ```
     #[must_use]
     pub const fn key(key: Key, state: ButtonState, repeat: bool, modifiers: Modifiers) -> Self {
+        let physical = PhysicalKey::guess_from_logical(&key);
+        Self::key_with_physical(key, physical, state, repeat, modifiers)
+    }
+
+    /// Như [`key`](Self::key) nhưng đặt phím vật lý tường minh.
+    ///
+    /// ```
+    /// use macon_engine::input::{ButtonState, Key, Modifiers, PhysicalKey};
+    /// use macon_engine::platform::PlatformEvent;
+    ///
+    /// // Nhấn Shift+1 ra "!", thả Shift trước, rồi nhả phím 1 ra "1": cùng phím vật lý.
+    /// let shift = Modifiers { shift: true, ..Modifiers::default() };
+    /// let press = PlatformEvent::key_with_physical(
+    ///     Key::Character("!".into()),
+    ///     PhysicalKey::Digit1,
+    ///     ButtonState::Pressed,
+    ///     false,
+    ///     shift,
+    /// );
+    /// let release = PlatformEvent::key_with_physical(
+    ///     Key::Character("1".into()),
+    ///     PhysicalKey::Digit1,
+    ///     ButtonState::Released,
+    ///     false,
+    ///     Modifiers::default(),
+    /// );
+    /// let physical = |event: &PlatformEvent| match event {
+    ///     PlatformEvent::Key { physical, .. } => Some(*physical),
+    ///     _ => None,
+    /// };
+    /// assert_eq!(physical(&press), physical(&release));
+    /// ```
+    #[must_use]
+    pub const fn key_with_physical(
+        key: Key,
+        physical: PhysicalKey,
+        state: ButtonState,
+        repeat: bool,
+        modifiers: Modifiers,
+    ) -> Self {
         Self::Key {
             key,
+            physical,
             state,
             repeat,
             modifiers,
