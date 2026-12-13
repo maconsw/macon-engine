@@ -103,7 +103,7 @@ Nếu mỗi dòng được cài riêng, engine sẽ có ít nhất ba pool textu
 | `LayerCache` | Lớp giữ lại của E-C1; kết quả hiệu ứng cache (FX15) | Bền, theo `LayerKey`, LRU | Tuỳ chọn | Không cache: vẽ lại mỗi khung |
 | `ViewportTarget` | Nội dung viewport | Tạm trong khung (như nay); bền theo danh tính ở E-C2 | Bắt buộc trong khung | Bỏ viewport, đếm `viewports_skipped` (như nay) |
 | `EffectTransient` | Ping-pong blur, bản chép backdrop, lớp nhóm opacity | Tạm trong khung | Bắt buộc trong khung, **hạ được** | Hạ độ phân giải, rồi bỏ hiệu ứng có phương án lùi, đếm |
-| `MsaaAttachment` | Attachment nhiều mẫu khi bật MSAA | Tạm trong khung, mỗi target vẽ hình | Bắt buộc khi MSAA bật | Như `EffectTransient`; khung chính không bao giờ bị bỏ vì thế này mà rơi về 1 mẫu và đếm |
+| `MsaaAttachment` | Attachment nhiều mẫu khi bật MSAA | Tạm trong khung, mỗi target vẽ hình | Bắt buộc khi MSAA bật | Khung đó vẽ 1 mẫu (không khử răng cưa bằng MSAA) và đếm `effects_degraded`; khung không bị bỏ |
 | `Readback` | Buffer đọc về offscreen | Tạm trong `render` | Bắt buộc | `Error::Budget` (như nay, `offscreen.rs:272-285`) |
 | `Atlas` | Atlas glyph R8, atlas màu | Cố định | Bắt buộc | Như nay |
 
