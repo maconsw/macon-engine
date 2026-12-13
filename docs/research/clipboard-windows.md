@@ -1,6 +1,6 @@
 # Clipboard văn bản trên Windows 11 — kiểm tay (E-TXT4)
 
-- **Trạng thái: CẦN KIỂM TAY.** Chưa ai chạy thủ tục dưới đây trên cửa sổ thật. Chưa làm nghĩa là chưa kiểm, không phải đã đạt.
+- **Trạng thái: ĐÃ CHẠY 10/12 bước bằng điều khiển tự động trên Windows 11 (2026-12-13, mã `07961a3`), 2 bước chưa kiểm (7 và 10).** Script Python của PM (theo cho phép của chủ dự án) gửi phím vào cửa sổ probe và đóng vai 'ứng dụng khác' qua clipboard THẬT của Windows (đọc/ghi `CF_UNICODETEXT`, `CF_DIB`); Notepad thật chỉ dùng làm cửa sổ đoạt focus ở bước 12. **Chưa ai nhìn Notepad hiển thị dấu bằng mắt, chưa kéo cửa sổ bằng tay, chưa nhả chuột giữa.** Phần còn lại ghi 'Chưa kiểm' trong cột kết quả.
 - Hợp đồng: ADR 0016 QĐ-8 (API, cổng cử chỉ + focus, giới hạn 16 MiB) và QĐ-9 (`arboard` 3.7, ngoại lệ BSL-1.0 cho `clipboard-win`, `error-code`).
 - Test tự động (CPU, mọi nền, không chạm clipboard hệ thống): logic thuần ở `crates/macon-engine/src/runtime/clipboard.rs` (cổng cử chỉ/focus, lần cuối thắng, `TooLarge`, chuẩn hoá rỗng/quá lớn, `Debug` không lộ nội dung), đổi lỗi `arboard` ở `src/platform/clipboard.rs` (không tạo `arboard::Clipboard`), `tests/headless_clipboard.rs` (clipboard bộ nhớ của headless), và vòng lặp cửa sổ mô phỏng ở `src/platform/mod.rs` (dùng đúng `deliver_to_app` và `dispatch_follow_ups` của `Runner::dispatch` với clipboard giả: thứ tự phản hồi khi cả `RedrawRequested` và `Frame` cùng xin đọc, `exit`, và cổng focus của đọc qua `FocusChanged(false/true)`). Lời gọi `arboard` thật trong `Runner::dispatch` chỉ kiểm được bằng tay.
 
@@ -18,18 +18,18 @@ Phím trong cửa sổ `Macon clipboard probe` (xem `//!` của `examples/clipbo
 
 | # | Bước | Kỳ vọng | Kết quả |
 |---|---|---|---|
-| 1 | Nhấn `C`, dán vào Notepad | Notepad hiện "Tiếng Việt tổ hợp" đúng dấu | Cần kiểm tay |
-| 2 | Trong Notepad gõ/chép lại đúng chuỗi ở bước 1 (chép từ chính Notepad), về cửa sổ probe nhấn `V` | In `đúng chuỗi NFD đã chép: true` (so khớp từng byte, nên Windows không chuẩn hoá sang NFC; nếu `false` và muốn xem byte, chạy lại với `--hex` trên clipboard chỉ chứa chuỗi thử: hex đúng bắt đầu `54 69 65 cc 82 cc 81`) | Cần kiểm tay |
-| 3 | Chép một đoạn tiếng Việt dựng sẵn (NFC) từ Notepad, nhấn `V` | In đúng độ dài byte UTF-8 của đoạn đó | Cần kiểm tay |
-| 4 | Nhấn `L` rồi `V` | In `dán 10485760 byte sau …`; thời gian < 1 s; cửa sổ không treo (kéo được ngay sau đó) | Cần kiểm tay |
-| 5 | Nhấn `L`, dán vào Notepad | Notepad nhận 10 MiB (có thể chậm do Notepad) | Cần kiểm tay |
-| 6 | Nhấn `T`, chờ 1 s | In `NotAllowed` (hẹn giờ không phải cử chỉ) | Cần kiểm tay |
-| 7 | Nhả chuột giữa trong cửa sổ | Như `V`: in nội dung clipboard | Cần kiểm tay |
-| 8 | Clipboard đang chứa ảnh (chụp màn hình bằng Win+Shift+S), nhấn `V` | In `NotText` | Cần kiểm tay |
-| 9 | Clipboard rỗng/chuỗi rỗng, nhấn `V` | In `NotText` | Cần kiểm tay |
-| 10 | Nhấn `T`, chuyển focus sang cửa sổ khác trước 1 s | In `focus: false` rồi `NotAllowed`. Lưu ý: bước này kiểm cổng "không phải cử chỉ" (đọc từ hẹn giờ bị từ chối cả khi có focus), KHÔNG chứng minh cổng focus của đọc; cổng đó do test tự động qua `FocusChanged(false/true)` kiểm (cửa sổ không focus không nhận được phím hay chuột thật để thử tay) | Cần kiểm tay |
-| 11 | Nhấn `C` (clipboard = chuỗi NFD), nhấn `W`, giữ focus ở probe 8 s | In `ghi từ hẹn giờ khi focus=true`; dán vào Notepad ra `GHI-TU-HEN-GIO` (ghi không cần cử chỉ, chỉ cần focus) | Cần kiểm tay |
-| 12 | Nhấn `C`, nhấn `W`, bấm sang Notepad ngay (trước 8 s), chờ quá 8 s | Probe in `focus: false` rồi `ghi từ hẹn giờ khi focus=false`; dán vào Notepad vẫn ra chuỗi NFD của `C`, KHÔNG phải `GHI-TU-HEN-GIO` (lệnh ghi lúc không focus bị bỏ) | Cần kiểm tay |
+| 1 | Nhấn `C`, dán vào Notepad | Notepad hiện "Tiếng Việt tổ hợp" đúng dấu | Đạt (tự động): clipboard Windows chứa đúng chuỗi NFD sau `C`; chưa nhìn Notepad |
+| 2 | Trong Notepad gõ/chép lại đúng chuỗi ở bước 1 (chép từ chính Notepad), về cửa sổ probe nhấn `V` | In `đúng chuỗi NFD đã chép: true` (so khớp từng byte, nên Windows không chuẩn hoá sang NFC; nếu `false` và muốn xem byte, chạy lại với `--hex` trên clipboard chỉ chứa chuỗi thử: hex đúng bắt đầu `54 69 65 cc 82 cc 81`) | Đạt (tự động): tiến trình Python ghi NFD, probe đọc `true` sau 4,0 ms (thay Notepad bằng Python) |
+| 3 | Chép một đoạn tiếng Việt dựng sẵn (NFC) từ Notepad, nhấn `V` | In đúng độ dài byte UTF-8 của đoạn đó | Đạt (tự động): NFC, probe báo 25 byte đúng độ dài UTF-8 |
+| 4 | Nhấn `L` rồi `V` | In `dán 10485760 byte sau …`; thời gian < 1 s; cửa sổ không treo (kéo được ngay sau đó) | Đạt (tự động): đọc 10485760 byte sau 158 ms; cửa sổ vẫn phản hồi (`WM_NULL`); chưa kéo cửa sổ bằng tay |
+| 5 | Nhấn `L`, dán vào Notepad | Notepad nhận 10 MiB (có thể chậm do Notepad) | Đạt (tự động): tiến trình khác đọc đủ 10485760 byte; chưa thử Notepad |
+| 6 | Nhấn `T`, chờ 1 s | In `NotAllowed` (hẹn giờ không phải cử chỉ) | Đạt (tự động): `NotAllowed` sau 9,2 µs |
+| 7 | Nhả chuột giữa trong cửa sổ | Như `V`: in nội dung clipboard | Chưa kiểm (không gửi được nhả chuột giữa) |
+| 8 | Clipboard đang chứa ảnh (chụp màn hình bằng Win+Shift+S), nhấn `V` | In `NotText` | Đạt (tự động): `NotText` với ảnh `CF_DIB` do script đặt (không phải Win+Shift+S thật) |
+| 9 | Clipboard rỗng/chuỗi rỗng, nhấn `V` | In `NotText` | Đạt (tự động): `NotText` với clipboard rỗng |
+| 10 | Nhấn `T`, chuyển focus sang cửa sổ khác trước 1 s | In `focus: false` rồi `NotAllowed`. Lưu ý: bước này kiểm cổng "không phải cử chỉ" (đọc từ hẹn giờ bị từ chối cả khi có focus), KHÔNG chứng minh cổng focus của đọc; cổng đó do test tự động qua `FocusChanged(false/true)` kiểm (cửa sổ không focus không nhận được phím hay chuột thật để thử tay) | Chưa kiểm riêng (bước 12 kiểm đường mất focus của lệnh ghi; đường đọc khi mất focus chưa có bước tự động) |
+| 11 | Nhấn `C` (clipboard = chuỗi NFD), nhấn `W`, giữ focus ở probe 8 s | In `ghi từ hẹn giờ khi focus=true`; dán vào Notepad ra `GHI-TU-HEN-GIO` (ghi không cần cử chỉ, chỉ cần focus) | Đạt (tự động): clipboard thành `GHI-TU-HEN-GIO` khi giữ focus |
+| 12 | Nhấn `C`, nhấn `W`, bấm sang Notepad ngay (trước 8 s), chờ quá 8 s | Probe in `focus: false` rồi `ghi từ hẹn giờ khi focus=false`; dán vào Notepad vẫn ra chuỗi NFD của `C`, KHÔNG phải `GHI-TU-HEN-GIO` (lệnh ghi lúc không focus bị bỏ) | Đạt (tự động): Notepad thật đoạt focus; sau 8 s clipboard vẫn là chuỗi NFD; log in `focus=false` |
 
 Ghi kết quả vào cột cuối (kèm ngày, bản Windows, commit). Nếu khác kỳ vọng, dán dòng in của probe (mặc định chỉ có độ dài, thời gian, kết quả so khớp, không chứa nội dung clipboard); đừng dán dòng hex khi chưa chắc clipboard chỉ chứa chuỗi thử.
 
