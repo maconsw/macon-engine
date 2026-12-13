@@ -2,6 +2,10 @@
 //! `PlatformEvent::ClipboardText`, cổng cử chỉ người dùng. Chỉ dùng CPU (app không vẽ) và clipboard trong bộ
 //! nhớ của headless: KHÔNG chạm clipboard của hệ thống. Máy không có font hệ thống thì `HeadlessRunner::run`
 //! trả `Error::Font`: test in `SKIPPED` và qua, trừ khi đặt `MACON_REQUIRE_GPU`.
+//!
+//! Các test ở đây kiểm điểm vào công khai (`HeadlessRunner`) nên có thể bị bỏ qua như trên. Hành vi của
+//! driver chạy trên MỌI máy ở các test `clipboard_*` trong `src/headless.rs` (`TextSystem::deterministic`,
+//! clipboard đếm lời gọi): chỉ ở đó mới kiểm được "đã thoát thì backend không bị đọc".
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -210,6 +214,7 @@ fn exit_in_the_same_event_drops_the_reply() {
         return;
     };
     assert!(replies(&log).is_empty(), "{log:?}");
+    // Backend là chi tiết nội bộ: việc "không đọc" được kiểm ở `src/headless.rs` bằng backend đếm lời gọi.
 }
 
 #[test]
