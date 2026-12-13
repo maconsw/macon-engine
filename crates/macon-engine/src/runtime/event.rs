@@ -410,8 +410,10 @@ impl PlatformEvent {
     /// cho sự kiện tổng hợp (test, kịch bản headless). Sự kiện không phải `Key` được trả nguyên.
     ///
     /// Engine chỉ đặt `text` ở lần nhấn, với chuỗi không rỗng và không có ký tự điều khiển, và luôn
-    /// phát `TextInput` cùng chuỗi ngay sau; kịch bản headless từ chối `Key` trái điều đó
-    /// (`InputScript::push`).
+    /// phát `TextInput` cùng chuỗi ngay sau. Kịch bản headless (`InputScript::push`) chỉ từ chối
+    /// `Key` vi phạm phần đầu (`text` ở lần nhả, chuỗi rỗng, có ký tự điều khiển); nó KHÔNG kiểm
+    /// `TextInput` có theo sau hay không, nên người dựng kịch bản bằng tay phải tự thêm
+    /// `TextInput(text)` ngay sau lần nhấn (`InputScript::type_text` làm sẵn việc này).
     ///
     /// ```
     /// use macon_engine::input::{ButtonState, Key, Modifiers};

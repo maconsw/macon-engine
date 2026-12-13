@@ -356,7 +356,9 @@ impl InputScript {
     /// (đầu > cuối, vượt độ dài `text`, hoặc nằm giữa một ký tự UTF-8): đường cửa sổ bỏ cursor sai
     /// thành `None`, còn kịch bản từ chối để lỗi của người viết test lộ ra thay vì bị che. Cũng
     /// trả lỗi này với `Key` có `text` mà đường cửa sổ không bao giờ phát: `text` ở lần nhả, chuỗi
-    /// rỗng, hay có ký tự điều khiển (xem [`PlatformEvent::with_text`]).
+    /// rỗng, hay có ký tự điều khiển (xem [`PlatformEvent::with_text`]). `push` KHÔNG kiểm
+    /// `Key` có `text` đã có `TextInput` cùng chuỗi theo sau hay chưa (hai sự kiện có thể được thêm
+    /// riêng, theo bất kỳ thứ tự thêm nào); giữ quy tắc đó là việc của người viết kịch bản.
     /// Mọi sự kiện khác được nhận, kể cả `Resized` có kích thước không hợp lệ
     /// (0, âm, NaN): `push` không kiểm, và khung vẽ sau đó làm `HeadlessRunner::run` trả
     /// [`Error::InvalidSize`] thay vì panic. Trả [`Error::Budget`] nếu kịch bản đã đủ
