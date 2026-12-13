@@ -12,7 +12,7 @@ Máy Windows 11 có màn hình. Chạy:
 cargo run -p macon-engine --example clipboard_probe
 ```
 
-Phím trong cửa sổ `Macon clipboard probe` (xem `//!` của `examples/clipboard_probe.rs`): `C` chép chuỗi Việt NFD, `L` chép 10 MiB, `V` hoặc nhả chuột giữa để dán, `T` đọc từ hẹn giờ 1 s, `W` chép chuỗi `GHI-TU-HEN-GIO` từ hẹn giờ 8 s (để chuyển focus trước khi đến hạn), `Esc` thoát.
+Phím trong cửa sổ `Macon clipboard probe` (xem `//!` của `examples/clipboard_probe.rs`): `C` chép chuỗi Việt NFD, `L` chép 10 MiB, `V` hoặc nhả chuột giữa để dán, `T` đọc từ hẹn giờ 1 s, `W` chép chuỗi `GHI-TU-HEN-GIO` từ hẹn giờ 8 s (để chuyển focus trước khi đến hạn), `Esc` thoát. Kết quả mỗi phím hiện trong cửa sổ probe (dòng phím ở trên, 12 dòng kết quả, chuỗi vừa đọc ở dưới) và được in ra console như cũ; cột "Kỳ vọng" dưới đây dùng đúng các dòng đó.
 
 | # | Bước | Kỳ vọng | Kết quả |
 |---|---|---|---|
@@ -33,7 +33,7 @@ Ghi kết quả vào cột cuối (kèm ngày, bản Windows, commit), dán nguy
 
 ## Danh sách rút gọn (~5 phút)
 
-Dành cho chủ dự án chạy một lần trên Windows 11 có màn hình, cùng Notepad. Chạy `cargo run -p macon-engine --example clipboard_probe` (lần đầu biên dịch lâu, không tính vào 5 phút); xem dòng in trong cửa sổ terminal chạy lệnh. Ghi `Đạt`/`Không đạt` (kèm dòng in nếu không đạt) vào cột kết quả của bảng trên, theo số bước ở đây.
+Dành cho chủ dự án chạy một lần trên Windows 11 có màn hình, cùng Notepad. Chạy `cargo run -p macon-engine --example clipboard_probe` (lần đầu biên dịch lâu, không tính vào 5 phút); kết quả hiện ngay trong cửa sổ probe (12 dòng mới nhất, xanh = đạt, đỏ = sai/lỗi, xám = thông tin; bên dưới là chuỗi clipboard vừa đọc để xem dấu tiếng Việt) và vẫn in ra terminal chạy lệnh (kèm hex đầu). Màu là gợi ý theo kỳ vọng của từng bước, không thay cho việc ghi bảng. Ghi `Đạt`/`Không đạt` (kèm dòng in nếu không đạt) vào cột kết quả của bảng trên, theo số bước ở đây.
 
 | Phút | Việc | Đạt khi | Bước đầy đủ |
 |---|---|---|---|
