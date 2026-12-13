@@ -186,7 +186,8 @@ pub struct FrameStats {
     pub instance_bytes: u64,
     /// Byte tải lên GPU: dữ liệu instance cộng byte texel ghi vào atlas glyph.
     pub bytes_uploaded: u64,
-    /// Số buffer GPU tạo trong lần thử.
+    /// Số buffer INSTANCE GPU tạo trong lần thử (cùng bộ đếm với `ResourceStats::buffers_created`, tính
+    /// hiệu trong lần thử). Không gồm buffer đọc ảnh về của offscreen và buffer của chính profiler.
     pub buffers_created: u64,
     /// Số lần shaping chữ thật trong lần thử (gồm `Context::measure_text` của app trong
     /// `RedrawRequested` và đường vẽ; bố cục lấy từ bộ nhớ đệm không tính).

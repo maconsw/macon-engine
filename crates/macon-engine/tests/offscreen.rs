@@ -828,3 +828,29 @@ fn gpu_sample_matches_the_attempt_that_submitted_it() {
         common::skip_capability("adapter has no TIMESTAMP_QUERY: GpuSample not checked");
     }
 }
+
+/// `FrameStats::buffers_created` cùng nghĩa với `ResourceStats::buffers_created` (buffer INSTANCE): bằng
+/// hiệu của nó trong lần `render`, nên không tính buffer đọc ảnh về của offscreen và buffer của profiler
+/// (vòng timestamp ở `GpuTimings`).
+#[test]
+fn frame_buffers_created_counts_instance_buffers_only() {
+    let _watchdog = common::watchdog!();
+    for level in [ProfileLevel::Counters, ProfileLevel::GpuTimings] {
+        let Some(mut r) = profiled_renderer(level) else {
+            return;
+        };
+        let mut text = test_text_system();
+        for _ in 0..3 {
+            let before = r.resource_stats().buffers_created;
+            r.render(&profile_scene(), SIZE, 1.0, BACKGROUND, Some(&mut text))
+                .expect("render");
+            let created = r.resource_stats().buffers_created - before;
+            let stats = r.last_frame_stats();
+            assert!(
+                created > 0,
+                "{level:?}: cảnh có hình phải tạo buffer instance"
+            );
+            assert_eq!(stats.buffers_created, created, "{level:?}");
+        }
+    }
+}
