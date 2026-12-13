@@ -176,4 +176,5 @@ cargo test -p macon-engine --release --lib text::bench_draw::memory_profile_benc
 - Kịch bản R0 của UI (Settings 1 000 widget, danh sách lớn): thuộc R0-BENCH ở macon-ui; bảng mục 3 chỉ có
   cache chữ thật và một cache UI mô phỏng.
 - `ε` của cache UI (U-P1/U-L1): chưa có cache UI thật.
-- Q8 "ẩn lâu": engine hạ GPU Layer về 0 NGAY khi cửa sổ bị che hoặc thu nhỏ, không có ngưỡng thời gian.
+- Q8 "ẩn lâu": ngưỡng `HIDDEN_LONG` = 30 giây ẩn liên tục (`runtime/loop_state.rs`) là đề xuất của PM, CHƯA đo
+  (chưa có số về tần suất/thời lượng che thoáng qua, chưa đo chi phí dựng lại `R` khi hiện lại).

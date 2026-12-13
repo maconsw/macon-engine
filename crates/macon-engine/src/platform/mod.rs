@@ -146,10 +146,15 @@ impl<A: App> Runner<A> {
         }
     }
 
-    /// Áp mức áp lực theo trạng thái hiển thị của cửa sổ. Đổi mức thì cache của engine đuổi ngay, rồi
-    /// app nhận `PlatformEvent::MemoryPressure` trong cùng lần xử lý sự kiện cửa sổ.
-    fn update_pressure(&mut self, event_loop: &ActiveEventLoop) {
-        if let Some(level) = apply_pressure(&mut self.memory, self.loop_state.memory_pressure()) {
+    /// Áp mức áp lực theo trạng thái hiển thị của cửa sổ lúc `now` (`Hidden` chỉ sau khi ẩn liên tục
+    /// `HIDDEN_LONG`). Đổi mức thì cache của engine đuổi ngay, rồi app nhận
+    /// `PlatformEvent::MemoryPressure` trong cùng lần xử lý.
+    fn update_pressure(&mut self, event_loop: &ActiveEventLoop, now: Instant) {
+        if self.state.is_none() {
+            return;
+        }
+        if let Some(level) = apply_pressure(&mut self.memory, self.loop_state.memory_pressure(now))
+        {
             self.fit_engine_caches();
             self.dispatch(event_loop, PlatformEvent::MemoryPressure(level));
         }
@@ -310,10 +315,17 @@ impl<A: App> ApplicationHandler for Runner<A> {
 
     fn new_events(&mut self, event_loop: &ActiveEventLoop, _cause: StartCause) {
         self.fire_due_timers(event_loop);
+        // Cửa sổ vừa ẩn đủ `HIDDEN_LONG` (vòng lặp thức dậy ở mốc `hidden_deadline`): áp `Hidden`.
+        self.update_pressure(event_loop, SystemClock.now());
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        event_loop.set_control_flow(control_flow(self.timers.next_deadline()));
+        let hidden = self.loop_state.hidden_deadline(SystemClock.now());
+        let next = match (self.timers.next_deadline(), hidden) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        event_loop.set_control_flow(control_flow(next));
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -327,9 +339,10 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 let scale = gfx.window.scale_factor();
                 let size = physical_to_logical(physical, scale);
                 let scale_factor = scale as f32;
+                let now = SystemClock.now();
                 self.loop_state
-                    .set_minimized(physical.width == 0 || physical.height == 0);
-                self.update_pressure(event_loop);
+                    .set_minimized(physical.width == 0 || physical.height == 0, now);
+                self.update_pressure(event_loop, now);
                 self.dispatch(event_loop, PlatformEvent::Resized { size, scale_factor });
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
@@ -347,10 +360,11 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 self.dispatch(event_loop, PlatformEvent::RedrawRequested)
             }
             WindowEvent::Occluded(occluded) => {
-                if self.loop_state.set_occluded(occluded) {
+                let now = SystemClock.now();
+                if self.loop_state.set_occluded(occluded, now) {
                     gfx.window.request_redraw();
                 }
-                self.update_pressure(event_loop);
+                self.update_pressure(event_loop, now);
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer = input::physical_to_dp(position, gfx.window.scale_factor());
@@ -762,13 +776,14 @@ mod tests {
                 .apply(&Commands::default(), false, false)
                 .request_redraw
         ); // size 0
-        assert!(!state.set_occluded(true));
+        let now = Instant::now();
+        assert!(!state.set_occluded(true, now));
         assert!(
             !state
                 .apply(&Commands::default(), true, false)
                 .request_redraw
         ); // bị che
-        assert!(state.set_occluded(false)); // hiện lại → đá lại vòng vẽ
+        assert!(state.set_occluded(false, now)); // hiện lại → đá lại vòng vẽ
         assert!(
             state
                 .apply(&Commands::default(), true, false)
@@ -1394,12 +1409,15 @@ mod tests {
         assert_eq!(sim.app.frames_seen, 1);
     }
 
-    /// 7.1 R0-MEM (3): bị che hoặc thu nhỏ ⇒ áp lực `Hidden` (một lần), hạn mức hạ (GPU Layer về 0) và
-    /// cache của engine về dưới hạn mức trong cùng lần xử lý; hiện lại ⇒ `Normal`.
+    /// 7.1 R0-MEM (3), Q8 "ẩn lâu": bị che hoặc thu nhỏ LIÊN TỤC `HIDDEN_LONG` ⇒ áp lực `Hidden` (một
+    /// lần), hạn mức hạ (GPU Layer về 0) và cache của engine về dưới hạn mức trong cùng lần xử lý; hiện
+    /// lại ⇒ `Normal`. Thời gian ảo (`ManualClock`), không ngủ.
     #[test]
     fn occlusion_and_minimize_raise_memory_pressure_once() {
         use crate::memory::{CacheDesc, CacheKind, MemoryPressure};
+        use crate::runtime::loop_state::HIDDEN_LONG;
         use crate::text::TextStyle;
+        let clock = crate::runtime::time::ManualClock::new();
         let mut memory = MemoryLedger::new();
         let mut text = TextSystem::with_font_data(
             include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf").to_vec(),
@@ -1415,11 +1433,28 @@ mod tests {
             .unwrap();
         assert!(memory.try_reserve(&layer, 1 << 20).is_granted());
         let mut state = LoopState::default();
-        assert_eq!(apply_pressure(&mut memory, state.memory_pressure()), None);
-
-        state.set_occluded(true);
         assert_eq!(
-            apply_pressure(&mut memory, state.memory_pressure()),
+            apply_pressure(&mut memory, state.memory_pressure(clock.now())),
+            None
+        );
+        assert_eq!(state.hidden_deadline(clock.now()), None);
+
+        state.set_occluded(true, clock.now());
+        let deadline = clock.now() + HIDDEN_LONG;
+        assert_eq!(state.hidden_deadline(clock.now()), Some(deadline));
+        // Chưa đủ "ẩn lâu": chưa đổi mức, cache GPU còn nguyên.
+        clock.advance(HIDDEN_LONG - Duration::from_millis(1));
+        assert_eq!(
+            apply_pressure(&mut memory, state.memory_pressure(clock.now())),
+            None
+        );
+        assert_eq!(memory.cache_quota(&layer), 64 << 20);
+        // Vòng lặp thức dậy đúng mốc: áp `Hidden`.
+        clock.advance(Duration::from_millis(1));
+        assert_eq!(clock.now(), deadline);
+        assert_eq!(state.hidden_deadline(clock.now()), None, "đã qua mốc");
+        assert_eq!(
+            apply_pressure(&mut memory, state.memory_pressure(clock.now())),
             Some(MemoryPressure::Hidden)
         );
         assert_eq!(memory.kind_limit(CacheKind::GpuLayer), Some(0));
@@ -1429,17 +1464,64 @@ mod tests {
         let kind = stats.kind(CacheKind::TextLayout).unwrap();
         assert!(kind.held <= kind.limit.unwrap(), "cache chữ ≤ L_k");
         // Thu nhỏ khi đang bị che: không đổi mức, không phát lại.
-        state.set_minimized(true);
-        assert_eq!(apply_pressure(&mut memory, state.memory_pressure()), None);
-        state.set_occluded(false);
-        assert_eq!(apply_pressure(&mut memory, state.memory_pressure()), None);
-        state.set_minimized(false);
+        state.set_minimized(true, clock.now());
         assert_eq!(
-            apply_pressure(&mut memory, state.memory_pressure()),
+            apply_pressure(&mut memory, state.memory_pressure(clock.now())),
+            None
+        );
+        state.set_occluded(false, clock.now());
+        assert_eq!(
+            apply_pressure(&mut memory, state.memory_pressure(clock.now())),
+            None
+        );
+        state.set_minimized(false, clock.now());
+        assert_eq!(
+            apply_pressure(&mut memory, state.memory_pressure(clock.now())),
             Some(MemoryPressure::Normal)
         );
         assert_eq!(memory.kind_limit(CacheKind::GpuLayer), Some(64 << 20));
         memory.unregister_cache(layer).unwrap();
+    }
+
+    /// Q8 "ẩn lâu": che thoáng qua (hiện lại trước `HIDDEN_LONG`) không bao giờ thành `Hidden` và huỷ
+    /// đếm; ẩn lại thì đếm từ đầu. Chuyển giữa "bị che" và "thu nhỏ" mà không hiện lại vẫn là ẩn liên
+    /// tục, tính từ lần ẩn đầu. Thời gian ảo.
+    #[test]
+    fn brief_hiding_never_raises_hidden_pressure_and_showing_resets_the_count() {
+        use crate::memory::MemoryPressure;
+        use crate::runtime::loop_state::HIDDEN_LONG;
+        let clock = crate::runtime::time::ManualClock::new();
+        let almost = HIDDEN_LONG - Duration::from_millis(1);
+        let mut state = LoopState::default();
+        // Che gần đủ ngưỡng rồi hiện lại: không áp lực, không còn mốc chờ.
+        state.set_occluded(true, clock.now());
+        clock.advance(almost);
+        assert_eq!(state.memory_pressure(clock.now()), MemoryPressure::Normal);
+        state.set_occluded(false, clock.now());
+        assert_eq!(state.hidden_deadline(clock.now()), None);
+        clock.advance(HIDDEN_LONG);
+        assert_eq!(state.memory_pressure(clock.now()), MemoryPressure::Normal);
+        // Che lại: đếm từ lúc che lại, không cộng dồn lần trước.
+        state.set_occluded(true, clock.now());
+        let restart = clock.now();
+        clock.advance(almost);
+        assert_eq!(state.memory_pressure(clock.now()), MemoryPressure::Normal);
+        assert_eq!(
+            state.hidden_deadline(clock.now()),
+            Some(restart + HIDDEN_LONG)
+        );
+        // Thu nhỏ rồi hết bị che (vẫn thu nhỏ): vẫn ẩn liên tục từ `restart`.
+        state.set_minimized(true, clock.now());
+        state.set_occluded(false, clock.now());
+        assert_eq!(
+            state.hidden_deadline(clock.now()),
+            Some(restart + HIDDEN_LONG)
+        );
+        clock.advance(Duration::from_millis(1));
+        assert_eq!(state.memory_pressure(clock.now()), MemoryPressure::Hidden);
+        // Hiện lại: `Normal` ngay.
+        state.set_minimized(false, clock.now());
+        assert_eq!(state.memory_pressure(clock.now()), MemoryPressure::Normal);
     }
 
     #[test]

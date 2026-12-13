@@ -103,8 +103,8 @@ pub enum MemoryPressure {
     /// Bình thường: hạn mức theo hồ sơ.
     #[default]
     Normal,
-    /// Cửa sổ bị che (`Occluded`) hoặc thu nhỏ: hạn mức tạm hạ về hàng `LowMemory` và hạn mức
-    /// [`CacheKind::GpuLayer`] về 0 (ADR 0017 Q8).
+    /// Cửa sổ bị che (`Occluded`) hoặc thu nhỏ liên tục đủ lâu ("ẩn lâu", 30 giây): hạn mức tạm hạ
+    /// về hàng `LowMemory` và hạn mức [`CacheKind::GpuLayer`] về 0 (ADR 0017 Q8).
     Hidden,
     /// Hệ thống thiếu bộ nhớ: hạn mức tạm hạ về hàng `LowMemory` (GPU Layer giữ mức `LowMemory`).
     Low,

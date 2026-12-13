@@ -234,9 +234,10 @@ pub enum PlatformEvent {
     /// mức TRƯỚC khi phát sự kiện này; app cắt cache của mình ngay trong lần xử lý này (chậm nhất ở
     /// cuối `RedrawRequested` kế tiếp). Engine không bao giờ giải phóng bộ nhớ của app.
     ///
-    /// Cửa sổ: phát `Hidden` khi cửa sổ bị che (`Occluded`) hoặc thu nhỏ (kích thước 0), `Normal`
-    /// khi hiện lại; chỉ phát khi mức thật sự đổi. Headless: không có cửa sổ, nên chỉ có khi kịch bản
-    /// đưa vào; driver áp mức đó vào sổ trước khi phát.
+    /// Cửa sổ: phát `Hidden` khi cửa sổ bị che (`Occluded`) hoặc thu nhỏ (kích thước 0) LIÊN TỤC 30
+    /// giây ("ẩn lâu", ADR 0017 Q8; ngưỡng chưa đo, có thể đổi), `Normal` khi hiện lại; hiện lại
+    /// trước ngưỡng thì huỷ đếm và không phát gì. Chỉ phát khi mức thật sự đổi. Headless: không có
+    /// cửa sổ, nên chỉ có khi kịch bản đưa vào; driver áp mức đó vào sổ trước khi phát.
     MemoryPressure(MemoryPressure),
 }
 

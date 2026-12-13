@@ -1,7 +1,7 @@
 //! Trạng thái vòng lặp (khi nào xin khung mới), lệnh của ứng dụng và hẹn giờ đến hạn. Không biết `winit`:
 //! test bằng bộ đếm khung mà không cần cửa sổ.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::display_list::DisplayList;
 use crate::geometry::{Color, Rect};
@@ -11,6 +11,12 @@ use crate::runtime::event::{PlatformEvent, RedrawMode};
 use crate::runtime::input::CursorIcon;
 use crate::runtime::scheduler::Timers;
 
+/// Thời gian cửa sổ phải ẩn (bị che hoặc thu nhỏ) LIÊN TỤC trước khi engine áp
+/// `MemoryPressure::Hidden` (ADR 0017 Q8: GPU Layer về 0 khi cửa sổ "ẩn lâu"). Che thoáng qua (đổi
+/// cửa sổ, Alt+Tab) ngắn hơn thì không thả cache. 30 giây là đề xuất của PM, CHƯA đo; chủ dự án có thể
+/// đổi.
+pub(crate) const HIDDEN_LONG: Duration = Duration::from_secs(30);
+
 /// Trạng thái quyết định có yêu cầu khung tiếp theo hay không. Tách khỏi winit để test bằng bộ
 /// đếm khung mà không cần cửa sổ.
 #[derive(Debug, Default)]
@@ -19,6 +25,9 @@ pub(crate) struct LoopState {
     occluded: bool,
     /// Cửa sổ thu nhỏ (kích thước vật lý 0).
     minimized: bool,
+    /// Lúc cửa sổ bắt đầu ẩn liên tục (bị che hoặc thu nhỏ); `None` khi đang hiện. Hiện lại thì huỷ
+    /// đếm; chuyển giữa "bị che" và "thu nhỏ" mà không hiện lại thì vẫn tính từ lần ẩn đầu.
+    hidden_since: Option<Instant>,
     /// Bề mặt đã lỗi liên tiếp quá `MAX_FRAME_RETRIES` lần: ngừng tự vẽ liên tục cho tới khi một
     /// sự kiện bên ngoài (resize, input...) gây ra khung mới và nó thành công.
     surface_stalled: bool,
@@ -62,24 +71,43 @@ impl LoopState {
         self.surface_stalled = stalled;
     }
 
-    /// Ghi nhận cửa sổ bị che/hiện lại. Trả về `true` nếu cần đá lại vòng vẽ liên tục.
-    pub(crate) fn set_occluded(&mut self, occluded: bool) -> bool {
+    /// Ghi nhận cửa sổ bị che/hiện lại lúc `now`. Trả về `true` nếu cần đá lại vòng vẽ liên tục.
+    pub(crate) fn set_occluded(&mut self, occluded: bool, now: Instant) -> bool {
         self.occluded = occluded;
+        self.track_hidden(now);
         !occluded && self.mode == RedrawMode::Continuous
     }
 
-    /// Ghi nhận cửa sổ thu nhỏ (kích thước 0) hay không.
-    pub(crate) fn set_minimized(&mut self, minimized: bool) {
+    /// Ghi nhận cửa sổ thu nhỏ (kích thước 0) hay không, lúc `now`.
+    pub(crate) fn set_minimized(&mut self, minimized: bool, now: Instant) {
         self.minimized = minimized;
+        self.track_hidden(now);
     }
 
-    /// Mức áp lực bộ nhớ theo trạng thái hiển thị: bị che hoặc thu nhỏ ⇒ `Hidden` (ADR 0017 QĐ-12, Q8).
-    pub(crate) fn memory_pressure(&self) -> MemoryPressure {
+    fn track_hidden(&mut self, now: Instant) {
         if self.occluded || self.minimized {
-            MemoryPressure::Hidden
+            self.hidden_since.get_or_insert(now);
         } else {
-            MemoryPressure::Normal
+            self.hidden_since = None;
         }
+    }
+
+    /// Mức áp lực bộ nhớ theo trạng thái hiển thị lúc `now`: ẩn liên tục ít nhất [`HIDDEN_LONG`] ⇒
+    /// `Hidden` (ADR 0017 QĐ-12, Q8); chưa đủ, hoặc đang hiện ⇒ `Normal`.
+    pub(crate) fn memory_pressure(&self, now: Instant) -> MemoryPressure {
+        match self.hidden_since {
+            Some(since) if now.saturating_duration_since(since) >= HIDDEN_LONG => {
+                MemoryPressure::Hidden
+            }
+            _ => MemoryPressure::Normal,
+        }
+    }
+
+    /// Lúc cửa sổ đang ẩn sẽ thành "ẩn lâu", nếu mốc đó còn ở sau `now`: vòng lặp phải thức dậy lúc
+    /// đó để áp `Hidden` dù không có sự kiện nào. `None` khi đang hiện hoặc đã qua mốc.
+    pub(crate) fn hidden_deadline(&self, now: Instant) -> Option<Instant> {
+        let deadline = self.hidden_since?.checked_add(HIDDEN_LONG)?;
+        (deadline > now).then_some(deadline)
     }
 }
 
