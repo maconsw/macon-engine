@@ -906,4 +906,108 @@ mod tests {
             );
         }
     }
+
+    /// E-TXT2: `FontId` do `Context::load_font` cấp vẽ được qua `Context::draw`, và chữ thật sự dùng
+    /// font đó (không rơi sang font dự phòng) mà bộ vẽ không bỏ glyph nào.
+    ///
+    /// `Context` không có kênh `GlyphReport`, nên "không dùng dự phòng" được kiểm bằng ảnh: font thử
+    /// nghiệm có advance 600 cho mọi ký tự nhưng hình `i` hẹp hơn hình `M`, nên bề rộng mực của
+    /// "iiii" và "MMMM" chỉ ra đúng các giá trị dưới đây khi dùng đúng font; font sans hệ thống
+    /// (dự phòng) cho "iiii" hẹp hơn nhiều so với "MMMM".
+    #[test]
+    fn font_loaded_through_the_context_draws_with_that_font() {
+        use crate::display_list::{DisplayList, TextPrimitive};
+        use crate::geometry::Point;
+        use crate::text::{FontFamily, TextStyle};
+        const MONO: &[u8] = include_bytes!("../tests/fonts/MaconTestMono.ttf");
+
+        struct Draws {
+            list: Option<DisplayList>,
+            diagnostics: Arc<Mutex<Vec<crate::Diagnostics>>>,
+        }
+        impl App for Draws {
+            fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+                match event {
+                    PlatformEvent::Resized { .. } => {
+                        let id = ctx.load_font(MONO.to_vec()).expect("load mono");
+                        let style = TextStyle::new(20.0).family(FontFamily::Font(id));
+                        let mut list = DisplayList::new();
+                        for (y, text) in [(10.0, "iiii"), (60.0, "MMMM")] {
+                            list.push_text(TextPrimitive::new(
+                                Point::new(10.0, y),
+                                text,
+                                Color::WHITE,
+                                style,
+                            ));
+                        }
+                        self.list = Some(list);
+                        ctx.request_redraw();
+                    }
+                    PlatformEvent::RedrawRequested => {
+                        let mut log = self.diagnostics.lock().unwrap();
+                        log.push(ctx.resource_stats().diagnostics);
+                        ctx.draw(self.list.clone().expect("list built on Resized"));
+                        // Khung thứ hai để đọc `Diagnostics` sau khi khung đầu đã vẽ chữ.
+                        if log.len() < 2 {
+                            ctx.request_redraw();
+                        } else {
+                            ctx.exit();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let diagnostics = Arc::new(Mutex::new(Vec::new()));
+        let app = Draws {
+            list: None,
+            diagnostics: diagnostics.clone(),
+        };
+        let mut images = Vec::new();
+        let config = HeadlessConfig {
+            prefer_software: true,
+            ..virtual_config(Duration::from_secs(1))
+        };
+        match run(config, app, |image| images.push(image.clone())) {
+            Ok(()) => {}
+            Err(Error::Font(_)) | Err(Error::NoAdapter(_))
+                if std::env::var_os("MACON_REQUIRE_GPU").is_none() =>
+            {
+                eprintln!("SKIPPED: no GPU adapter or system fonts");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        }
+        assert!(!images.is_empty(), "app phải vẽ ít nhất một khung");
+        let image = &images[0];
+        // Bề rộng mực (pixel) của các điểm sáng trong dải hàng [y0, y1).
+        let ink_width = |y0: u32, y1: u32| {
+            let mut range: Option<(u32, u32)> = None;
+            for y in y0..y1.min(image.height) {
+                for x in 0..image.width {
+                    if image.pixel(x, y)[0] > 64 {
+                        range = Some(range.map_or((x, x), |(a, b)| (a.min(x), b.max(x))));
+                    }
+                }
+            }
+            range.map_or(0, |(a, b)| b - a + 1)
+        };
+        // 20 dp, advance 12 px: "iiii" = 3 x 12 + 160/1000 x 20 = 39,2; "MMMM" = 3 x 12 + 8 = 44.
+        let narrow = ink_width(0, 50);
+        let wide = ink_width(50, 100);
+        assert!((38..=41).contains(&narrow), "ink của iiii = {narrow}");
+        assert!((43..=46).contains(&wide), "ink của MMMM = {wide}");
+        let seen = diagnostics.lock().unwrap();
+        let last = seen.last().expect("đã đọc Diagnostics");
+        assert_eq!(
+            (
+                last.glyphs_dropped,
+                last.glyphs_unsupported,
+                last.texts_skipped
+            ),
+            (0, 0, 0),
+            "bộ vẽ không được bỏ glyph nào: {last:?}"
+        );
+    }
 }
