@@ -228,6 +228,11 @@ impl Context<'_> {
     /// quá giới hạn (nội dung bị bỏ); `Err(Unavailable)`/`Err(Os(..))` khi hệ điều hành lỗi. Việc đọc hiện
     /// chạy đồng bộ trên luồng vòng lặp: clipboard rất lớn có thể làm chậm một khung.
     ///
+    /// Phạm vi của giới hạn: [`MAX_CLIPBOARD_TEXT_BYTES`](crate::clipboard::MAX_CLIPBOARD_TEXT_BYTES) chỉ
+    /// giới hạn dữ liệu TRẢ CHO ỨNG DỤNG. Nó không giới hạn lượng backend hệ điều hành đọc hay cấp phát: engine
+    /// nhận trọn chuỗi từ backend rồi mới so độ dài và bỏ nếu quá. Chi phí đọc và cấp phát của backend (trên
+    /// Windows qua `arboard`) với clipboard lớn hơn giới hạn chưa đo.
+    ///
     /// Headless: đọc clipboard trong bộ nhớ của lần chạy (bắt đầu rỗng: `Err(NotText)`), cùng cổng cử chỉ
     /// (sự kiện từ `InputScript`), luôn coi là có focus.
     ///

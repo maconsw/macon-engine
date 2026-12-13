@@ -23,6 +23,9 @@ impl ArboardBackend {
 }
 
 impl ClipboardBackend for ArboardBackend {
+    /// `arboard` trả trọn chuỗi; trần 16 MiB (`MAX_CLIPBOARD_TEXT_BYTES`) chỉ áp SAU đó, ở `read_text`. Nó
+    /// giới hạn dữ liệu trả cho ứng dụng, không giới hạn lượng `arboard` đọc hay cấp phát; chưa đo chi phí đọc
+    /// của backend với clipboard lớn.
     fn get_text(&mut self) -> Result<String, ClipboardError> {
         self.clipboard()?.get_text().map_err(map_error)
     }

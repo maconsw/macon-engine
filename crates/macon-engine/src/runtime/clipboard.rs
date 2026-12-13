@@ -18,6 +18,10 @@ use std::fmt;
 use crate::runtime::event::PlatformEvent;
 
 /// Số byte UTF-8 tối đa của văn bản clipboard, áp cho cả ghi lẫn đọc: 16 MiB (ADR 0016 QĐ-8, chủ dự án chốt).
+///
+/// Phạm vi khi đọc: giới hạn dữ liệu trả cho ứng dụng, không phải lượng backend hệ điều hành đọc hay cấp
+/// phát. Engine nhận trọn chuỗi từ backend rồi mới so độ dài (`TooLarge`, bỏ nội dung); chi phí đọc của
+/// backend với clipboard lớn hơn giới hạn chưa đo.
 pub const MAX_CLIPBOARD_TEXT_BYTES: usize = 16 * 1024 * 1024;
 
 /// Lỗi clipboard, nhận trong `PlatformEvent::ClipboardText` hoặc từ `Context::set_clipboard_text`.
@@ -64,7 +68,8 @@ pub enum ClipboardError {
     NotAllowed,
     /// Clipboard không có văn bản (kể cả văn bản rỗng).
     NotText,
-    /// Văn bản dài hơn [`MAX_CLIPBOARD_TEXT_BYTES`].
+    /// Văn bản dài hơn [`MAX_CLIPBOARD_TEXT_BYTES`]. Khi đọc, nội dung đã được backend trả về trọn vẹn rồi mới
+    /// bị bỏ: trần giới hạn dữ liệu trả cho ứng dụng, không giới hạn lượng backend đọc.
     TooLarge {
         /// Độ dài thật (byte UTF-8).
         len: usize,
@@ -103,7 +108,9 @@ pub(crate) fn check_text_len(len: usize) -> Result<(), ClipboardError> {
 
 /// Clipboard thật (hệ điều hành, ở `platform`) hoặc giả (bộ nhớ, ở headless và test).
 pub(crate) trait ClipboardBackend {
-    /// Đọc văn bản. Có thể trả chuỗi rỗng hoặc dài quá giới hạn: [`apply_clipboard`] chuẩn hoá.
+    /// Đọc văn bản. Có thể trả chuỗi rỗng hoặc dài quá giới hạn: [`apply_clipboard`] chuẩn hoá. Trần
+    /// [`MAX_CLIPBOARD_TEXT_BYTES`] chỉ áp SAU khi backend đã trả trọn chuỗi, nên không chặn lượng backend
+    /// đọc hay cấp phát (chưa đo chi phí đó).
     fn get_text(&mut self) -> Result<String, ClipboardError>;
     /// Ghi văn bản (đã kiểm độ dài).
     fn set_text(&mut self, text: String) -> Result<(), ClipboardError>;
