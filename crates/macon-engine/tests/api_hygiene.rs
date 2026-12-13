@@ -6,6 +6,7 @@ use std::time::Duration;
 use macon_engine::ResourceBudget;
 use macon_engine::geometry::Size;
 use macon_engine::headless::{DEFAULT_MAX_EVENTS, HeadlessConfig, TimeMode};
+use macon_engine::input::PhysicalKey;
 use macon_engine::offscreen::OffscreenConfig;
 use macon_engine::platform::WindowConfig;
 
@@ -153,4 +154,194 @@ fn const_builders_work_in_const_context() {
         assert!(CONST_BUDGET.max_gpu_bytes == 3);
         assert!(CONST_BUDGET.max_cpu_bytes == 4);
     }
+}
+
+/// Danh sách MỌI biến thể không mang dữ liệu của `PhysicalKey` (hai biến thể mang mã là `Unnamed` và
+/// `Unidentified`). Một nguồn duy nhất cho hằng, tên và `classify` bên dưới.
+macro_rules! physical_key_variants {
+    ($($variant:ident),* $(,)?) => {
+        const UNIT_PHYSICAL_KEYS: &[PhysicalKey] = &[$(PhysicalKey::$variant),*];
+        const UNIT_PHYSICAL_NAMES: &[&str] = &[$(stringify!($variant)),*];
+
+        /// Liệt kê đủ biến thể rồi vẫn có `_`: với enum `#[non_exhaustive]` từ NGOÀI crate thì `_`
+        /// luôn tới được. Bỏ `#[non_exhaustive]` thì `_` thành mẫu không tới được và
+        /// `deny(unreachable_patterns)` làm tệp test này không biên dịch được.
+        #[deny(unreachable_patterns)]
+        fn classify(key: PhysicalKey) -> &'static str {
+            match key {
+                $(PhysicalKey::$variant => stringify!($variant),)*
+                PhysicalKey::Unnamed(_) => "Unnamed",
+                PhysicalKey::Unidentified(_) => "Unidentified",
+                _ => "future",
+            }
+        }
+    };
+}
+
+physical_key_variants!(
+    KeyA,
+    KeyB,
+    KeyC,
+    KeyD,
+    KeyE,
+    KeyF,
+    KeyG,
+    KeyH,
+    KeyI,
+    KeyJ,
+    KeyK,
+    KeyL,
+    KeyM,
+    KeyN,
+    KeyO,
+    KeyP,
+    KeyQ,
+    KeyR,
+    KeyS,
+    KeyT,
+    KeyU,
+    KeyV,
+    KeyW,
+    KeyX,
+    KeyY,
+    KeyZ,
+    Digit0,
+    Digit1,
+    Digit2,
+    Digit3,
+    Digit4,
+    Digit5,
+    Digit6,
+    Digit7,
+    Digit8,
+    Digit9,
+    Backquote,
+    Minus,
+    Equal,
+    BracketLeft,
+    BracketRight,
+    Backslash,
+    Semicolon,
+    Quote,
+    Comma,
+    Period,
+    Slash,
+    IntlBackslash,
+    IntlRo,
+    IntlYen,
+    Space,
+    Enter,
+    Tab,
+    Backspace,
+    Escape,
+    CapsLock,
+    ContextMenu,
+    ShiftLeft,
+    ShiftRight,
+    ControlLeft,
+    ControlRight,
+    AltLeft,
+    AltRight,
+    SuperLeft,
+    SuperRight,
+    Insert,
+    Delete,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    ArrowUp,
+    ArrowDown,
+    ArrowLeft,
+    ArrowRight,
+    PrintScreen,
+    ScrollLock,
+    Pause,
+    NumLock,
+    Numpad0,
+    Numpad1,
+    Numpad2,
+    Numpad3,
+    Numpad4,
+    Numpad5,
+    Numpad6,
+    Numpad7,
+    Numpad8,
+    Numpad9,
+    NumpadAdd,
+    NumpadSubtract,
+    NumpadMultiply,
+    NumpadDivide,
+    NumpadDecimal,
+    NumpadComma,
+    NumpadEnter,
+    NumpadEqual,
+    F1,
+    F2,
+    F3,
+    F4,
+    F5,
+    F6,
+    F7,
+    F8,
+    F9,
+    F10,
+    F11,
+    F12,
+    F13,
+    F14,
+    F15,
+    F16,
+    F17,
+    F18,
+    F19,
+    F20,
+    F21,
+    F22,
+    F23,
+    F24,
+);
+
+/// Tên biến thể của `enum PhysicalKey` đọc từ mã nguồn, theo thứ tự khai báo.
+fn declared_physical_key_variants() -> Vec<String> {
+    let source = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/runtime/input.rs"));
+    let start = source
+        .find("pub enum PhysicalKey {")
+        .expect("không thấy enum PhysicalKey");
+    let body = &source[start..];
+    let body = &body[..body.find("\n}").expect("enum không đóng")];
+    body.lines()
+        .skip(1)
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("//") && !line.starts_with('#'))
+        .map(|line| {
+            let name = line.trim_end_matches(',');
+            name.split('(').next().unwrap().to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn physical_key_variant_list_matches_the_declaration() {
+    // Danh sách tay phải đủ, nếu không `classify` không còn chứng minh được `#[non_exhaustive]`.
+    let mut listed: Vec<String> = UNIT_PHYSICAL_NAMES
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    listed.extend(["Unnamed".to_owned(), "Unidentified".to_owned()]);
+    assert_eq!(
+        listed,
+        declared_physical_key_variants(),
+        "thêm/bớt biến thể PhysicalKey: cập nhật `physical_key_variants!`"
+    );
+}
+
+#[test]
+fn physical_key_is_non_exhaustive_for_other_crates() {
+    // Việc biên dịch được tệp này đã là bằng chứng (xem `classify`); ở đây kiểm thêm lúc chạy.
+    for (key, name) in UNIT_PHYSICAL_KEYS.iter().zip(UNIT_PHYSICAL_NAMES) {
+        assert_eq!(classify(*key), *name);
+    }
+    assert_eq!(classify(PhysicalKey::Unnamed(1)), "Unnamed");
+    assert_eq!(classify(PhysicalKey::Unidentified(0)), "Unidentified");
 }
