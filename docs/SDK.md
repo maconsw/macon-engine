@@ -81,6 +81,7 @@ Phương thức của `Context`:
 | `draw(list)` / `clear(color)` | Đặt nội dung khung hiện tại (xem hợp đồng ở mục 1). |
 | `exit()` | Thoát vòng lặp. |
 | `set_cursor(icon)` | Đặt hình con trỏ chuột. |
+| `set_title(title)` | Đổi tiêu đề cửa sổ sau khi `event` trả về (`impl AsRef<str>`); lần gọi cuối thắng; chỉ gọi hệ điều hành khi tiêu đề đổi. Lọc ký tự điều khiển, cắt ở 1024 ký tự và chỉ duyệt 8192 ký tự đầu vào (xem dưới); headless không làm gì. |
 | `set_ime_cursor_area(rect)` | Báo vùng ô đang nhập cho IME (`Result`; headless không làm gì). |
 | `set_ime_allowed(bool)` | Bật/tắt IME của cửa sổ; lệnh hoãn, lần gọi cuối thắng, chỉ áp khi giá trị đổi; mặc định `true`; headless hợp lệ và không làm gì. |
 | `measure_text(text, &style)` | Kích thước (dp) của chữ khi dàn theo `style`. |
@@ -118,6 +119,8 @@ PlatformEvent::Resized { .. } => {
 ```
 
 Hẹn lỗi (`Error::Budget`) khi tràn `Instant` hoặc quá nhiều hẹn đang chờ.
+
+**Tiêu đề cửa sổ.** `ctx.set_title(impl AsRef<str>)` có hiệu lực sau khi `event` trả về; gọi nhiều lần trong một sự kiện thì lần cuối thắng. Engine nhớ tiêu đề đã áp (ban đầu là `WindowConfig::title`) và chỉ gọi hệ điều hành khi chuỗi đổi, nên có thể gọi mỗi sự kiện mà không gọi hệ điều hành thừa. Vì tiêu đề thường đến từ dữ liệu không tin cậy (vd. chuỗi OSC của chương trình chạy trong terminal), engine lọc trước khi áp: BỎ ký tự điều khiển C0/C1 (gồm `\x1b`, `\n`, `\r`, `\t`, DEL), U+2028/2029 và các ký tự định dạng hai chiều (U+061C, U+200E, U+200F, U+202A..202E, U+2066..2069); rồi cắt còn tối đa 1024 ký tự Unicode ở ranh giới grapheme (cụm bị cắt ngang thì bỏ nguyên cụm). Ký tự bị bỏ, không thay bằng khoảng trắng. Chi phí lọc mỗi lần gọi bị chặn: chỉ duyệt tối đa 8192 ký tự đầu vào đầu tiên (kể cả ký tự bị lọc; phần sau bị bỏ) và chuỗi không bị sao chép. Chữ Việt có dấu, emoji và ZWJ được giữ nguyên. Headless: hợp lệ, không làm gì. Cần kiểm tay: tiêu đề tiếng Việt hiển thị đúng trên cửa sổ thật (xem `runtime_window`: nhấn phím để đổi tiêu đề).
 
 ## 4. `DisplayList`
 
@@ -172,7 +175,12 @@ assert_eq!(list.len(), 1);
 
 - `headless::run(config, app, on_frame)` chạy cùng một `App` không cửa sổ. Mỗi khung có `draw`/`clear` được vẽ bằng `OffscreenRenderer` (tạo lười ở khung đầu) và đưa cho `on_frame(&Image)`. App không bao giờ vẽ thì không cần adapter GPU. Nhưng `headless::run` tạo `TextSystem::new()?` ngay lúc khởi tạo, nên máy không có font hệ thống thì trả `Error::Font` ngay, kể cả app không vẽ gì.
 - `HeadlessConfig::new(size)` rồi ghi đè trường: `scale_factor` (mặc định 1), `time: TimeMode::{Real, Virtual}`, `duration: Option<Duration>`, `prefer_software`, `max_events` (mặc định `DEFAULT_MAX_EVENTS`; vượt thì `Error::Budget`, chặn app tự xin khung mãi).
-- `TimeMode::Virtual`: đồng hồ ảo nhảy tới hẹn kế tiếp, không ngủ; chạy trong mili-giây và xác định. `duration` tính theo đồng hồ đã chọn.
+- Kịch bản input: `HeadlessRunner::new(config).with_script(script).run(app, on_frame)` bơm sự kiện input vào app tại các mốc thời gian (tính từ lúc bắt đầu chạy, theo đồng hồ đã chọn). `headless::run(config, app, on_frame)` giữ nguyên và bằng `HeadlessRunner::new(config).run(app, on_frame)`.
+  - `InputScript::new()`, `push(at, event)` hoặc `with(at, event)` (nối chuỗi) thêm một sự kiện; trả `Error::InvalidEvent` nếu là sự kiện do engine sở hữu (`RedrawRequested`, `Woken`, `Timer`, `Frame`), hoặc là `ImePreedit` có `cursor` sai hợp đồng (đầu > cuối, vượt độ dài `text`, hay nằm giữa một ký tự UTF-8; đường cửa sổ đổi cursor sai thành `None`, còn kịch bản từ chối để lỗi của test lộ ra). Sự kiện trùng mốc giữ thứ tự đã thêm. `len`, `is_empty`. Kịch bản có trần `headless::MAX_SCRIPT_EVENTS` (1 000 000, bằng `DEFAULT_MAX_EVENTS`): thêm quá trần thì `push`/`with`/`type_text` trả `Error::Budget`. `push` thêm theo mốc tăng dần là O(1). Ngoài hai trường hợp trên, `push` nhận mọi sự kiện, kể cả `Resized` có kích thước 0/âm/NaN (khung vẽ sau đó làm `run` trả `Error::InvalidSize`, không panic); biến thể `PlatformEvent` mới phải được quyết định rõ trong `is_scriptable` mới biên dịch được, không tự lọt vào kịch bản.
+  - `type_text(at, text, step)` (trả `Result`) gõ từng ký tự: `Key` nhấn, `TextInput`, `Key` nhả, đúng thứ tự như đường cửa sổ, cách nhau `step`. Dấu cách là `NamedKey::Space`; `\n`/`\t` là `Enter`/`Tab` và không sinh `TextInput`. Số sự kiện (2 hoặc 3 mỗi ký tự) được tính trước khi cấp phát; vượt `MAX_SCRIPT_EVENTS` thì `Error::Budget`, không cấp phát gì cho chuỗi đó.
+  - Ngữ nghĩa: sự kiện kịch bản phát sau `Resized` đầu tiên. Mỗi bước driver phát đúng một việc (sự kiện kịch bản, hẹn giờ, `Woken` hoặc khung): việc đã đến hạn có cặp (mốc, thứ tự tạo) nhỏ nhất, đọc lại mọi nguồn sau mỗi callback, kể cả khi đồng hồ thật vượt nhiều mốc. Hòa mốc: kịch bản trước, rồi hẹn giờ và khung theo thứ tự tạo (khung xin trong callback được tạo khi callback trả về). Nhờ vậy hẹn tự đặt lại `0 ms` không bỏ đói khung đang chờ. Quy tắc đầy đủ ở mục "Thứ tự phát" trong rustdoc của `HeadlessRunner`. Mỗi sự kiện kịch bản tính vào `max_events`. Một `Resized` trong kịch bản đổi kích thước/tỉ lệ của các khung sau. Khung chờ luôn ở `min(mốc khung chờ, mốc yêu cầu)`: yêu cầu khung rõ ràng (`request_redraw`, hẹn redraw, `Proxy::request_redraw`) sớm hơn khung đang chờ thì đặt lại khung sớm hơn (vd. `Continuous`: hẹn redraw 5 ms đưa khung chờ 16,667 ms về 5 ms); không sớm hơn thì gộp. Việc có mốc sau `duration` không được phát, kể cả khi đồng hồ thật đã vượt `duration`. Ở `TimeMode::Virtual` kết quả xác định với kịch bản không có `Proxy` gọi từ luồng khác; yêu cầu `Proxy` từ luồng khác được nhận ở đầu mỗi bước và lúc nó tới do lịch chạy luồng quyết định, nên chỉ xác định nếu luồng đó tự đồng bộ với driver.
+  - Lưu ý: hết kịch bản, không còn hẹn giờ và `duration = None` ở chế độ ảo thì vòng lặp chờ `Proxy::wake` mãi; đặt `duration` hoặc để app gọi `exit`.
+- `TimeMode::Virtual`: đồng hồ ảo nhảy tới hẹn kế tiếp, không ngủ; chạy trong mili-giây và xác định (với điều kiện nêu ở trên về `Proxy` từ luồng khác). `duration` tính theo đồng hồ đã chọn.
 - `prefer_software` ép dùng adapter phần mềm (WARP/lavapipe), không phụ thuộc GPU thật của máy. Nó KHÔNG bảo đảm ảnh giống hệt nhau giữa các máy: `headless::run` luôn dùng `TextSystem::new()` (font hệ thống), nên cảnh có chữ phụ thuộc font của máy, và bản thân adapter phần mềm có thể khác nhau giữa các phiên bản/nền tảng (golden đo trên lavapipe so với WARP lệch tối đa 1/255, xem [`research/offscreen-golden.md`](research/offscreen-golden.md)). Cần ảnh xác định thì dùng `OffscreenRenderer` với `TextSystem::deterministic()`/`with_font_data` (mục 6).
 
 Nguồn: doctest thứ hai "Bắt đầu nhanh" ở `lib.rs` (`no_run`, vì cần GPU):
@@ -279,13 +287,14 @@ Việc dưới đây cần người ngồi trước máy có màn hình; test t�
   - Tắt IME GIỮA lúc đang soạn (đã có preedit, chưa commit): ghi lại hành vi thật (có `ImeDisabled` không, có commit dở không, có commit trùng không). Hiện chưa kiểm; phải không có `TextInput` trùng.
   - Cửa sổ ở scale 1,5: cửa sổ gợi ý IME nằm cạnh caret khi dùng `caret_rect` từ `Context::layout_text` (khi API này có) cho `set_ime_cursor_area`.
   - Mặc định (không gọi gì): IME vẫn bật như trước (gõ `aa` ra preedit).
+- **`Context::set_title` (E-WIN), cửa sổ thật** (Windows 11; Linux/macOS nếu có máy), qua `cargo run -p macon-engine --example runtime_window`: nhấn phím thì thanh tiêu đề đổi thành "Macon runtime_window — đã nhấn phím N lần (Tiếng Việt: ệ ữ ơ)" và hiển thị đúng dấu tiếng Việt. Chưa kiểm: tiêu đề dài 1024 ký tự và chuỗi có `\x1b`/ký tự hai chiều trên cửa sổ thật (đã có test tự động cho phần lọc, cắt, chặn chi phí duyệt và quyết định "đổi thì áp" qua bộ ghi lời gọi; lời gọi `Window::set_title` thật trong `Runner::dispatch` và phần hiển thị của hệ điều hành chỉ kiểm tay).
 
 ## 10. Ví dụ chạy được
 
 | Ví dụ | Lệnh | Ghi chú |
 |---|---|---|
 | `runtime_headless` | `cargo run -p macon-engine --example runtime_headless -- --software --check` | Ô vuông dịch bằng thời gian ảo; 62 khung; `--check` so với ảnh dựng trực tiếp; `--out <thư mục>` ghi PNG. Chạy trên CI (lavapipe). |
-| `runtime_window` | `cargo run -p macon-engine --example runtime_window` | Cửa sổ, luồng nền `wake` mỗi 500 ms, hẹn khung. Cần màn hình; CI chỉ biên dịch. |
+| `runtime_window` | `cargo run -p macon-engine --example runtime_window` | Cửa sổ, luồng nền `wake` mỗi 500 ms, hẹn khung; nhấn phím đổi tiêu đề (`set_title`, chữ Việt). Cần màn hình; CI chỉ biên dịch. |
 | `runtime_animation` | `cargo run -p macon-engine --example runtime_animation` | Animation `OnDemand` 3 giây rồi dừng hẹn khung. Cần màn hình; CI chỉ biên dịch. |
 | `screenshot` | `cargo run -p macon-engine --example screenshot -- ra.png --software` | Cảnh mẫu ra PNG, không cần cửa sổ. |
 | `viewport` | `cargo run -p macon-engine --example viewport` | Viewport nhúng có animation riêng; `-- --png ra.png` ghi một khung. |

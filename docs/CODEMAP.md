@@ -43,7 +43,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `clip.rs` (theo import; 8 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
-  - `headless.rs` (theo import; 3 test)
+  - `headless.rs` (theo import; 5 test)
   - `lifecycle.rs` (theo import; 4 test)
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 26 test)
@@ -72,7 +72,8 @@ Không có: mọi module và tệp con đều có `//!`.
   - `budget_total.rs` (theo import; 3 test)
   - `font_resolution.rs` (theo import; 24 test)
   - `hardening_repro.rs` (theo import; 16 test)
-  - `headless.rs` (theo import; 3 test)
+  - `headless.rs` (theo import; 5 test)
+  - `headless_script.rs` (theo import; 6 test)
   - `image_decode.rs` (theo import; 20 test)
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 26 test)
@@ -101,7 +102,8 @@ Không có: mọi module và tệp con đều có `//!`.
   - `font_resolution.rs` (theo import; 24 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
-  - `headless.rs` (theo import; 3 test)
+  - `headless.rs` (theo import; 5 test)
+  - `headless_script.rs` (theo import; 6 test)
   - `lifecycle.rs` (theo import; 4 test)
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 26 test)
@@ -166,12 +168,13 @@ Không có: mọi module và tệp con đều có `//!`.
 - Hiển thị: `pub mod`
 - Trách nhiệm: Chạy một `App` không cửa sổ: cùng trait `App`, cùng `Context`, cùng `LoopState`/hẹn giờ/`Proxy` với đường cửa sổ. Dùng cho test animation, screenshot và CI không có màn hình.
 - Tệp: `src/headless.rs`
-- Điểm vào (mục `pub` cấp tệp gốc): struct `HeadlessConfig`; enum `TimeMode`; fn `run`; const `DEFAULT_MAX_EVENTS`
+- Điểm vào (mục `pub` cấp tệp gốc): struct `HeadlessConfig`, `HeadlessRunner`, `InputScript`; enum `TimeMode`; fn `run`; const `DEFAULT_MAX_EVENTS`, `MAX_SCRIPT_EVENTS`
 - Phụ thuộc: `error`, `geometry`, `offscreen`, `resource`, `runtime`, `text`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 16
+- Test đơn vị trong module (`#[test]`): 49
 - Test tích hợp (`tests/`):
-  - `headless.rs` (theo tên; 3 test)
+  - `headless.rs` (theo tên; 5 test)
+  - `headless_script.rs` (theo tên; 6 test)
   - `api_hygiene.rs` (theo import; 9 test)
 
 ## offscreen
@@ -190,7 +193,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `clip.rs` (theo import; 8 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
-  - `headless.rs` (theo import; 3 test)
+  - `headless.rs` (theo import; 5 test)
   - `lifecycle.rs` (theo import; 4 test)
   - `limits.rs` (theo import; 6 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
@@ -210,10 +213,11 @@ Không có: mọi module và tệp con đều có `//!`.
 - `pub use` ở tệp gốc: `App`, `Context`, `PlatformEvent`, `RedrawMode`, `WindowConfig`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `resource`, `runtime`, `text`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 44
+- Test đơn vị trong module (`#[test]`): 46
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 9 test)
-  - `headless.rs` (theo import; 3 test)
+  - `headless.rs` (theo import; 5 test)
+  - `headless_script.rs` (theo import; 6 test)
 
 ## resource
 
@@ -251,13 +255,15 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/runtime/mod.rs`: (gốc module, mô tả ở trên)
   - `src/runtime/scheduler.rs`: Hẹn giờ một lần theo deadline. Thuần `std`, không biết winit; chỉ dùng trong luồng vòng lặp.
   - `src/runtime/time.rs`: Đồng hồ cho vòng lặp và scheduler. Thuần `std`, không biết winit.
-- Điểm vào (mục `pub` cấp tệp gốc): mod `conformance`, `context`, `event`, `frame`, `input`, `loop_state`, `scheduler`, `time`
+  - `src/runtime/title.rs`: Tiêu đề cửa sổ: lọc chuỗi không tin cậy và quyết định "đổi thì áp". Hàm thuần, không biết `winit`, nên test không cần cửa sổ.
+- Điểm vào (mục `pub` cấp tệp gốc): mod `conformance`, `context`, `event`, `frame`, `input`, `loop_state`, `scheduler`, `time`, `title`
 - Re-export ở lib.rs: `FrameOutcome`, `RetryReason`, `input`, `scheduler`, `time`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `resource`, `text`
 - Được dùng bởi: `gpu`, `headless`, `platform`
-- Test đơn vị trong module (`#[test]`): 25
+- Test đơn vị trong module (`#[test]`): 39
 - Test tích hợp (`tests/`):
-  - `headless.rs` (theo import; 3 test)
+  - `headless.rs` (theo import; 5 test)
+  - `headless_script.rs` (theo import; 6 test)
 
 ## text
 

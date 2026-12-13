@@ -6,10 +6,13 @@
 //! - Luồng nền gọi `wake` mỗi 500 ms (nhiều `wake` gộp thành một `Woken`): mỗi `Woken` đổi màu nền.
 //! - Sau 1 giây kể từ khi cửa sổ có kích thước, một hẹn `request_redraw_after` vẽ thêm một khung.
 //! - Không có sự kiện thì không vẽ khung nào (`OnDemand`).
+//! - Mỗi lần nhấn phím (không tính sự kiện lặp khi giữ phím), tiêu đề cửa sổ đổi bằng `Context::set_title` (có chữ Việt có dấu). Cần kiểm tay:
+//!   xác nhận tiêu đề hiển thị đúng trên cửa sổ thật (CI không có màn hình).
 
 use std::time::Duration;
 
 use macon_engine::geometry::{Color, Size};
+use macon_engine::input::ButtonState;
 use macon_engine::platform::{self, App, Context, PlatformEvent, WindowConfig};
 
 #[derive(Default)]
@@ -17,6 +20,7 @@ struct RuntimeWindow {
     started: bool,
     wakes: u32,
     frames: u32,
+    key_presses: u32,
 }
 
 impl RuntimeWindow {
@@ -49,6 +53,17 @@ impl App for RuntimeWindow {
                     }
                 }
                 ctx.request_redraw();
+            }
+            PlatformEvent::Key {
+                state: ButtonState::Pressed,
+                repeat: false,
+                ..
+            } => {
+                self.key_presses += 1;
+                ctx.set_title(format!(
+                    "Macon runtime_window — đã nhấn phím {} lần (Tiếng Việt: ệ ữ ơ)",
+                    self.key_presses
+                ));
             }
             PlatformEvent::Woken => {
                 self.wakes += 1;
