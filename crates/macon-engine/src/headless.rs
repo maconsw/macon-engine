@@ -271,10 +271,97 @@ impl Pacer for VirtualPacer {
 /// // Sự kiện do engine sở hữu bị từ chối.
 /// assert!(InputScript::new().with(Duration::ZERO, PlatformEvent::Woken).is_err());
 /// ```
+///
+/// # Văn bản
+///
+/// Kịch bản là NGUYÊN VĂN những gì app nhận: headless không sửa, không bỏ, không gán nguồn cho sự
+/// kiện nào, và không mô phỏng khử trùng của IME. Thay vào đó [`HeadlessRunner::run`] kiểm rằng
+/// đường cửa sổ thật sự có thể phát chuỗi `Key`/`TextInput` của kịch bản, và trả
+/// [`Error::InvalidEvent`] nêu vị trí sự kiện (đếm từ 0 theo thứ tự phát) nếu không. Kiểm sau khi
+/// mọi mốc đã được đổi sang `Instant` (mốc tràn vẫn là [`Error::Budget`]) và trước khi phát sự kiện
+/// nào. Quy tắc:
+///
+/// - **(a)** `Key` nhấn có `text: Some(t)` phải được theo NGAY bởi `TextInput(t)` thêm bằng
+///   [`with`](Self::with)/[`push`](Self::push) (không phải [`with_ime_commit`](Self::with_ime_commit)),
+///   cùng mốc, không sự kiện kịch bản nào chen giữa. Đó là chữ của phím; driver phát hai sự kiện
+///   trong cùng một bước, nên không hẹn giờ hay khung nào chen giữa (như đường cửa sổ).
+/// - **(b)** Commit IME ([`with_ime_commit`](Self::with_ime_commit)) mà đường cửa sổ sẽ nuốt (cùng
+///   chuỗi với chữ của phím vừa tới, chưa qua lần nhả) bị từ chối: bỏ commit, hoặc đổi thứ tự hay chuỗi.
+///   Mỗi sự kiện kịch bản là MỘT sự kiện nền tảng mà app nhận, và kịch bản không ngầm chứa commit bị
+///   nuốt (app không nhận nó). Nên `Key{text a}`, `TextInput(a)`, commit `a` bị từ chối dù đường cửa
+///   sổ phát được đúng chuỗi đó khi IME commit `a` HAI lần (lần đầu bị nuốt): người viết kịch bản đó
+///   gần như chắc chắn tưởng commit duy nhất của mình được phát.
+/// - **(c)** `Key::text` phải qua bộ lọc chữ của đường cửa sổ (kiểm ngay ở [`push`](Self::push)).
+/// - **(d)** Chạy lại khử trùng của đường cửa sổ như một bộ KIỂM: chữ mà kịch bản khai là có (lần
+///   nhấn có `text`, `TextInput` độc lập) nhưng đường cửa sổ sẽ nuốt thì lỗi. `TextInput` không phải
+///   chữ của phím (commit, hay `TextInput` trần không ngay sau `Key` báo nó) được kiểm như commit IME.
+///   Lần nhấn có `text: None` có thể là phím không chữ hay phím có chữ đã bị khử trùng: kịch bản hợp
+///   lệ nếu một trong hai cách khớp. Lặp phím cùng chữ luôn hợp lệ.
+///
+/// | Kịch bản (cùng mốc) | Đường cửa sổ | Headless |
+/// |---|---|---|
+/// | `Key{text a}`, `TextInput(a)` | phím `a` rồi `Commit(a)` (commit bị nuốt) | hợp lệ |
+/// | `Key{text a}`, `TextInput(a)`, commit `a` | không thể | lỗi (b) |
+/// | `Key{text a}`, commit `a` | không thể | lỗi (b) |
+/// | commit `a`, `Key{text None}` | `Commit(a)` rồi phím `a` | hợp lệ |
+/// | commit `a`, `Key{text a}`, `TextInput(a)` | không thể | lỗi (d) |
+/// | `Key{text a}`, `TextInput(a)`, commit `ấ` | phím `a` rồi `Commit(ấ)` | hợp lệ |
+/// | `Key{text a}`, `TextInput(a)`, `Key{lặp, text a}`, `TextInput(a)` | giữ phím `a` | hợp lệ |
+/// | `Key{lặp, text a}`, `TextInput(a)`, commit `a` | không thể (commit bị nuốt) | lỗi (b) |
+/// | commit `a`, `Key{text None}`, `Key{lặp, text a}`, `TextInput(a)` | `Commit(a)`, phím `a` (chữ bị bỏ), lặp `a` | hợp lệ |
+/// | như hàng trên, thêm commit `a` | không thể (commit bị nuốt) | lỗi (b) |
+/// | `Key{text a}` 10 ms, `TextInput(a)` 20 ms | không thể (cùng callback) | lỗi (a) |
+/// | `Key{text a}`, sự kiện khác, `TextInput(a)` | không thể (cùng callback) | lỗi (a) |
+/// | `Key{Ctrl, text c}` | `Ctrl+C` không có `TextInput` | lỗi (c), ở `push` |
+/// | `Key{text a}`, `TextInput(a)`, commit `a` ở `Duration::MAX` | | [`Error::Budget`] (mốc kiểm trước) |
+/// | [`type_text`](Self::type_text) | gõ không IME | hợp lệ |
+///
+/// ```
+/// use std::time::Duration;
+/// use macon_engine::Error;
+/// use macon_engine::geometry::Size;
+/// use macon_engine::headless::{HeadlessConfig, HeadlessRunner, InputScript, TimeMode};
+/// use macon_engine::input::{ButtonState, Key, Modifiers};
+/// use macon_engine::platform::{App, Context, PlatformEvent};
+///
+/// struct Idle;
+/// impl App for Idle {
+///     fn event(&mut self, _: PlatformEvent, _: &mut Context) {}
+/// }
+///
+/// let ms = Duration::from_millis;
+/// let press = PlatformEvent::key(Key::Character("a".into()), ButtonState::Pressed, false, Modifiers::default())
+///     .with_text("a");
+/// // Commit "a" ngay sau chữ "a" của phím: đường cửa sổ nuốt nó, nên kịch bản bị từ chối.
+/// let script = InputScript::new()
+///     .with(ms(10), press)
+///     .unwrap()
+///     .with(ms(10), PlatformEvent::TextInput("a".into()))
+///     .unwrap()
+///     .with_ime_commit(ms(10), "a")
+///     .unwrap();
+/// let config = HeadlessConfig::new(Size::new(64.0, 48.0))
+///     .with_time(TimeMode::Virtual)
+///     .with_duration(Some(ms(20)));
+/// let r = HeadlessRunner::new(config).with_script(script).run(Idle, |_| {});
+/// assert!(matches!(r, Err(Error::InvalidEvent(_))));
+/// ```
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct InputScript {
     /// Sắp tăng dần theo mốc; trùng mốc giữ thứ tự thêm.
-    events: Vec<(Duration, PlatformEvent)>,
+    events: Vec<Scripted>,
+}
+
+/// Một sự kiện của kịch bản.
+#[derive(Debug, Clone, PartialEq)]
+struct Scripted {
+    /// Mốc, tính từ lúc bắt đầu chạy.
+    at: Duration,
+    /// Sự kiện app nhận, nguyên văn.
+    event: PlatformEvent,
+    /// `true` nếu thêm bằng [`InputScript::with_ime_commit`]: `TextInput` là commit IME, không bao
+    /// giờ là chữ của phím. Chỉ dùng để kiểm kịch bản; app nhận `TextInput` như mọi `TextInput`.
+    ime_commit: bool,
 }
 
 /// Tên biến thể nếu sự kiện do engine sở hữu (không được đưa vào kịch bản), `None` nếu được. Cố ý không
@@ -400,13 +487,28 @@ impl InputScript {
                 text.len()
             )));
         }
+        self.insert(at, event, false)
+    }
+
+    /// Thêm một sự kiện đã kiểm (xem [`push`](Self::push)) tại mốc `at`, sau các sự kiện cùng mốc.
+    fn insert(
+        &mut self,
+        at: Duration,
+        event: PlatformEvent,
+        ime_commit: bool,
+    ) -> Result<(), Error> {
         self.check_room(1)?;
+        let entry = Scripted {
+            at,
+            event,
+            ime_commit,
+        };
         // Đuôi trước: thường thêm theo thứ tự thời gian nên không cần tìm kiếm hay dịch chuyển.
-        if self.events.last().is_none_or(|(last, _)| *last <= at) {
-            self.events.push((at, event));
+        if self.events.last().is_none_or(|last| last.at <= at) {
+            self.events.push(entry);
         } else {
-            let index = self.events.partition_point(|(when, _)| *when <= at);
-            self.events.insert(index, (at, event));
+            let index = self.events.partition_point(|e| e.at <= at);
+            self.events.insert(index, entry);
         }
         Ok(())
     }
@@ -462,28 +564,32 @@ impl InputScript {
                     Modifiers::default(),
                 )
             };
+            let mut add = |event| {
+                added.push(Scripted {
+                    at: when,
+                    event,
+                    ime_commit: false,
+                });
+            };
             if typed {
                 // Như đường cửa sổ: lần nhấn báo trước chữ của nó (`Key::text`), rồi `TextInput`.
                 let text = ch.to_string();
-                added.push((
-                    when,
-                    key_event(ButtonState::Pressed).with_text(text.clone()),
-                ));
-                added.push((when, PlatformEvent::TextInput(text)));
+                add(key_event(ButtonState::Pressed).with_text(text.clone()));
+                add(PlatformEvent::TextInput(text));
             } else {
-                added.push((when, key_event(ButtonState::Pressed)));
+                add(key_event(ButtonState::Pressed));
             }
-            added.push((when, key_event(ButtonState::Released)));
+            add(key_event(ButtonState::Released));
         }
         // `added` đã tăng dần theo mốc. Nối vào đuôi; nếu sớm hơn sự kiện cuối thì sắp ổn định lại
         // (hai đoạn đã sắp nên `sort_by_key` gần như O(n); sự kiện cũ vẫn đứng trước khi trùng mốc).
         let in_order = match (self.events.last(), added.first()) {
-            (Some((last, _)), Some((first, _))) => last <= first,
+            (Some(last), Some(first)) => last.at <= first.at,
             _ => true,
         };
         self.events.append(&mut added);
         if !in_order {
-            self.events.sort_by_key(|(when, _)| *when);
+            self.events.sort_by_key(|e| e.at);
         }
         Ok(self)
     }
@@ -523,22 +629,21 @@ impl InputScript {
         )
     }
 
-    /// Mô phỏng IME chốt chữ (`Ime::Commit`) tại mốc `at`: thêm `TextInput(text)` là văn bản
-    /// **độc lập**, như [`with`](Self::with) với `PlatformEvent::TextInput`.
+    /// Commit của IME (`Ime::Commit`) tại mốc `at`: app nhận `TextInput(text)` nguyên văn, và
+    /// kịch bản đánh dấu NỘI BỘ sự kiện này là commit (văn bản **độc lập**, không bao giờ là chữ của
+    /// phím). Cùng kiểm tra như [`push`](Self::push) với `PlatformEvent::TextInput`.
     ///
-    /// Khi chạy, headless khử trùng như đường cửa sổ (`TextDedup`): commit mang đúng chuỗi mà lần
-    /// nhấn ngay trước nó vừa báo qua `Key::text` (chưa có lần nhả nào ở giữa) thì BỊ BỎ, vì đường
-    /// cửa sổ cũng nuốt nó; chữ đó đã tới dưới dạng chữ của phím. Cùng mốc hay khác mốc đều vậy:
-    /// chỉ thứ tự trong kịch bản và lần nhả phím quyết định. Chuỗi khác, hay commit tới sau lần
-    /// nhả, vẫn là văn bản độc lập và được phát. Sự kiện bị bỏ vẫn tính vào [`len`](Self::len) nhưng
-    /// không tính vào [`HeadlessConfig::max_events`].
+    /// Headless không mô phỏng IME và không bỏ commit nào. Commit mà đường cửa sổ sẽ nuốt (cùng chuỗi
+    /// với chữ mà lần nhấn vừa báo qua `Key::text`, chưa có lần nhả ở giữa) làm
+    /// [`HeadlessRunner::run`] trả [`Error::InvalidEvent`] (quy tắc (b), mục "Văn bản" ở
+    /// [`InputScript`]): bỏ commit đó khỏi kịch bản, hoặc đổi thứ tự hay chuỗi.
     ///
     /// Nguồn đúng theo quy tắc ở [`PlatformEvent::TextInput`]: không `Key` nào báo trước chuỗi này,
-    /// kể cả khi nó tới ngay sau một lần nhấn. Mô phỏng hai thứ tự mà Windows có thể sinh (thứ tự
-    /// thật chưa kiểm trên máy thật):
+    /// kể cả khi nó tới ngay sau một lần nhấn. Hai thứ tự mà Windows có thể sinh (thứ tự thật chưa
+    /// kiểm trên máy thật):
     ///
     /// - phím chốt chữ (IME xử lý, không chữ: `Key::Unidentified`, `text: None`) rồi commit;
-    /// - commit rồi phím có cùng chữ: engine đã bỏ chữ trùng của phím, nên lần nhấn có
+    /// - commit rồi phím có cùng chữ: đường cửa sổ bỏ chữ trùng của phím, nên lần nhấn có
     ///   `text: None` (dùng [`with_key`](Self::with_key), không dùng [`type_text`](Self::type_text)).
     ///
     /// ```
@@ -558,8 +663,119 @@ impl InputScript {
     ///     .unwrap();
     /// assert_eq!(script.len(), 3);
     /// ```
-    pub fn with_ime_commit(self, at: Duration, text: impl Into<String>) -> Result<Self, Error> {
-        self.with(at, PlatformEvent::TextInput(text.into()))
+    pub fn with_ime_commit(mut self, at: Duration, text: impl Into<String>) -> Result<Self, Error> {
+        // `TextInput` không do engine sở hữu và không có điều kiện riêng ở `push`: chỉ còn trần.
+        self.insert(at, PlatformEvent::TextInput(text.into()), true)?;
+        Ok(self)
+    }
+
+    /// Kiểm các quy tắc văn bản (a), (b), (d) của mục "Văn bản" ở [`InputScript`] trên toàn kịch
+    /// bản; (c) đã kiểm ở [`push`](Self::push). Không sửa kịch bản. Lỗi nêu vị trí sự kiện (đếm từ
+    /// 0 theo thứ tự phát), không chứa văn bản.
+    ///
+    /// Khử trùng chạy lại [`TextDedup`] của đường cửa sổ như một bộ kiểm. Lần nhấn có `text: None`
+    /// không cho biết nền tảng có báo chữ hay không: nếu có và chữ đó trùng commit vừa tới thì
+    /// `TextDedup` đã về rỗng, nếu không thì giữ nguyên. Bộ kiểm giữ mọi trạng thái còn khả dĩ (tối
+    /// đa hai: rỗng và một trạng thái khác, vì chỉ lần nhấn `text: None` thêm trạng thái và nó chỉ
+    /// thêm trạng thái rỗng) và chỉ báo lỗi khi không trạng thái nào khớp.
+    pub(crate) fn check_text(&self) -> Result<(), Error> {
+        let invalid = |index: usize, rule: &str| {
+            Err(Error::InvalidEvent(format!(
+                "input script event {index}: {rule}"
+            )))
+        };
+        let mut possible = vec![TextDedup::default()];
+        let mut index = 0;
+        while let Some(entry) = self.events.get(index) {
+            match &entry.event {
+                PlatformEvent::Key {
+                    state: ButtonState::Pressed,
+                    text: Some(text),
+                    ..
+                } => {
+                    let paired = self.events.get(index + 1);
+                    match paired {
+                        Some(next)
+                            if !next.ime_commit
+                                && next.at == entry.at
+                                && matches!(&next.event, PlatformEvent::TextInput(t) if t == text) =>
+                            {}
+                        Some(next)
+                            if next.ime_commit
+                                && matches!(&next.event, PlatformEvent::TextInput(t) if t == text) =>
+                        {
+                            return invalid(
+                                index + 1,
+                                "an IME commit repeating the text the key press just before it \
+                                 reported is swallowed by the window path; drop the commit or \
+                                 change its order or text (rule b)",
+                            );
+                        }
+                        _ => {
+                            return invalid(
+                                index,
+                                "a key press with text must be followed, at the same time and \
+                                 with nothing in between, by TextInput with that text added with \
+                                 `with` or `push` (rule a)",
+                            );
+                        }
+                    }
+                    possible.retain_mut(|dedup| dedup.accept_key(text.clone()).is_some());
+                    possible.dedup();
+                    if possible.is_empty() {
+                        return invalid(
+                            index,
+                            "the window path drops the text of this key press because an IME \
+                             commit of the same text just arrived (no key release since); give the \
+                             key `text: None` and drop its TextInput (rule d)",
+                        );
+                    }
+                    // Đã xét cả `TextInput` của phím: nó không qua `accept_ime`.
+                    index += 2;
+                    continue;
+                }
+                PlatformEvent::Key {
+                    state: ButtonState::Pressed,
+                    text: None,
+                    ..
+                } => {
+                    // Phím không chữ (hay chữ bị bộ lọc chữ loại): trạng thái giữ nguyên. Hoặc phím có
+                    // chữ mà `TextDedup` bỏ, chỉ khi chữ cuối là commit IME: trạng thái về rỗng.
+                    let reset = TextDedup::default();
+                    if possible.iter().any(TextDedup::may_drop_key_text)
+                        && !possible.contains(&reset)
+                    {
+                        possible.push(reset);
+                    }
+                }
+                PlatformEvent::Key {
+                    state: ButtonState::Released,
+                    ..
+                } => possible = vec![TextDedup::default()],
+                PlatformEvent::TextInput(text) => {
+                    // Không ngay sau `Key` báo nó (cặp đã bị nhảy qua ở trên): văn bản độc lập, mà trên
+                    // đường cửa sổ chỉ có thể là commit IME.
+                    possible.retain_mut(|dedup| dedup.accept_ime(text.clone()).is_some());
+                    if possible.is_empty() {
+                        let rule = if entry.ime_commit {
+                            "an IME commit repeating the text of the key press just before it (no \
+                             key release since) is swallowed by the window path; drop the commit \
+                             or change its order or text (rule b)"
+                        } else {
+                            "this TextInput is not the text of the key press right before it, so \
+                             it is independent text, and the window path swallows independent \
+                             text that repeats the key text just before it (no key release \
+                             since) (rule d)"
+                        };
+                        return invalid(index, rule);
+                    }
+                    possible.dedup();
+                }
+                _ => {}
+            }
+            index += 1;
+        }
+        Ok(())
     }
 
     /// Số sự kiện trong kịch bản.
@@ -605,6 +821,12 @@ impl InputScript {
 ///   hẹn redraw đến hạn ở 5 ms đưa khung đó về 5 ms, nên với `duration` 10 ms hẹn vẫn có khung.
 ///   Khung do vẽ liên tục tự xin chỉ lấp chỗ trống: nó không kéo khung đã hẹn sớm lên, nên sự kiện
 ///   thường giữa hai khung không phá nhịp 16,667 ms.
+///
+/// - Cặp phím/chữ: `Key` nhấn có `text` và `TextInput` đứng liền sau nó (cùng mốc, bắt buộc bởi mục
+///   "Văn bản" ở [`InputScript`]) là MỘT việc: phát trong cùng bước, như đường cửa sổ phát cả hai
+///   trong một callback winit. Không hẹn giờ hay khung nào chen giữa, kể cả hẹn vào quá khứ do
+///   callback của phím đặt; phím làm app thoát thì `TextInput` không được phát. Mỗi sự kiện của cặp
+///   vẫn tính riêng vào [`HeadlessConfig::max_events`].
 ///
 /// - Clipboard: kết quả `Context::request_clipboard_text` (`PlatformEvent::ClipboardText`) không phải
 ///   việc đang chờ: nó được phát ngay sau callback đã xin, trong cùng bước, trừ khi callback đó gọi
@@ -712,47 +934,7 @@ fn drive(
     drive_with(config, script, app, on_frame, pacer, TextSystem::new)
 }
 
-/// Bỏ khỏi kịch bản (đã sắp theo mốc) các `TextInput` mà đường cửa sổ cũng không phát: chạy lại
-/// `TextDedup` của nền tảng thật theo đúng thứ tự phát. `Key` nhấn có `text` là chữ từ phím
-/// (`accept_key`), lần nhả là lần gõ mới (`key_released`), còn `TextInput` không phải chữ của
-/// phím (quy tắc ở [`PlatformEvent::TextInput`]: không ngay sau `Key` báo đúng chuỗi đó) là commit
-/// IME (`accept_ime`), bị bỏ khi trùng chữ của phím vừa tới. `TextInput` là chữ của phím thì giữ
-/// nguyên (không qua `accept_ime`: nó đã được tính ở `Key`). Kịch bản không có commit trùng thì
-/// không đổi.
-fn drop_deduplicated_commits(events: &mut Vec<(Duration, PlatformEvent)>) {
-    let mut dedup = TextDedup::default();
-    // Chữ mà lần nhấn ngay trước báo; sự kiện nào khác chen vào thì quên.
-    let mut announced: Option<String> = None;
-    events.retain(|(_, event)| match event {
-        PlatformEvent::Key { state, text, .. } => {
-            announced = None;
-            match state {
-                ButtonState::Pressed => {
-                    if let Some(text) = text {
-                        // Kịch bản đã nói lần nhấn này sinh chữ: ghi nhận nguồn. Kết quả không dùng,
-                        // vì `Key` do người viết dựng và headless không sửa nó.
-                        let _ = dedup.accept_key(text.clone());
-                        announced = Some(text.clone());
-                    }
-                }
-                ButtonState::Released => dedup.key_released(),
-            }
-            true
-        }
-        PlatformEvent::TextInput(text) => {
-            if announced.take().as_ref() == Some(text) {
-                return true;
-            }
-            dedup.accept_ime(text.clone()).is_some()
-        }
-        _ => {
-            announced = None;
-            true
-        }
-    });
-}
-
-/// Như [`drive`] nhưng `text` dựng `TextSystem` (gọi sau khi kiểm tràn mốc): test dùng
+/// Như [`drive`] nhưng `text` dựng `TextSystem` (gọi sau khi kiểm kịch bản): test dùng
 /// `TextSystem::deterministic` để không phụ thuộc font hệ thống.
 fn drive_with(
     config: HeadlessConfig,
@@ -794,17 +976,23 @@ fn drive_with_clipboard(
                 .ok_or_else(|| Error::Budget("headless duration overflows Instant".into()))
         })
         .transpose()?;
-    let mut events = script.events;
-    drop_deduplicated_commits(&mut events);
-    let script = events
-        .into_iter()
-        .map(|(at, event)| {
+    // Mọi mốc qua `checked_add` trước (mốc tràn là `Error::Budget`), rồi mới kiểm văn bản; kịch bản
+    // không bị sửa: mỗi sự kiện của nó được phát nguyên văn.
+    let marks = script
+        .events
+        .iter()
+        .map(|entry| {
             start
-                .checked_add(at)
-                .map(|when| (when, event))
+                .checked_add(entry.at)
                 .ok_or_else(|| Error::Budget("headless script time overflows Instant".into()))
         })
-        .collect::<Result<VecDeque<_>, _>>()?;
+        .collect::<Result<Vec<_>, _>>()?;
+    script.check_text()?;
+    let script = marks
+        .into_iter()
+        .zip(script.events)
+        .map(|(when, entry)| (when, entry.event))
+        .collect::<VecDeque<_>>();
     let mut driver = Driver {
         config,
         size: config.size,
@@ -1122,7 +1310,31 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
                     self.size = *size;
                     self.scale_factor = *scale_factor;
                 }
-                self.deliver(event)
+                // Chữ của phím (`InputScript::check_text` bảo đảm `TextInput` đứng ngay sau, cùng
+                // mốc): như đường cửa sổ (`dispatch_in_order`), phát trong CÙNG bước, nên không hẹn
+                // giờ hay khung nào chen giữa, kể cả hẹn vào quá khứ do callback của phím đặt.
+                // Phím làm app thoát thì không phát `TextInput`.
+                let paired = matches!(
+                    &event,
+                    PlatformEvent::Key {
+                        state: ButtonState::Pressed,
+                        text: Some(_),
+                        ..
+                    }
+                );
+                if self.deliver(event)? {
+                    return Ok(true);
+                }
+                if paired
+                    && self
+                        .script
+                        .front()
+                        .is_some_and(|(_, next)| matches!(next, PlatformEvent::TextInput(_)))
+                    && let Some((_, text)) = self.script.pop_front()
+                {
+                    return self.deliver(text);
+                }
+                Ok(false)
             }
             Source::Timer => match self.timers.pop_next() {
                 Some((id, TimerKind::Notify)) => self.deliver(PlatformEvent::Timer(id)),
@@ -2403,7 +2615,7 @@ mod tests {
         // 'ấ' ngoài bố cục US: phím vật lý không biết (`Unidentified(0)`), nhưng nhấn/nhả vẫn cùng giá trị.
         let unknown = PhysicalKey::Unidentified(0);
         assert_eq!(
-            script.events,
+            timed(&script),
             vec![
                 (
                     ms(10),
@@ -2428,10 +2640,19 @@ mod tests {
             .type_text(Duration::ZERO, "\n", ms(1))
             .unwrap();
         assert_eq!(script.len(), 2);
-        assert!(script.events.iter().all(|(_, e)| !matches!(
+        assert!(timed(&script).iter().all(|(_, e)| !matches!(
             e,
             PlatformEvent::TextInput(_) | PlatformEvent::Key { text: Some(_), .. }
         )));
+    }
+
+    /// Sự kiện của kịch bản kèm mốc, như app sẽ nhận (bỏ cờ nội bộ).
+    fn timed(script: &InputScript) -> Vec<(Duration, PlatformEvent)> {
+        script
+            .events
+            .iter()
+            .map(|e| (e.at, e.event.clone()))
+            .collect()
     }
 
     #[test]
@@ -2512,26 +2733,25 @@ mod tests {
     }
 
     #[test]
-    fn with_ime_commit_adds_a_bare_text_input() {
+    fn with_ime_commit_adds_a_bare_text_input_marked_as_a_commit() {
         let script = InputScript::new()
             .with_ime_commit(ms(5), "ấ")
             .unwrap()
             .with_ime_commit(ms(5), String::from("ơ"))
+            .unwrap()
+            .with(ms(5), PlatformEvent::TextInput("ư".into()))
             .unwrap();
+        // App nhận `TextInput` trần; chỉ cờ nội bộ phân biệt commit với `with`.
         assert_eq!(
-            script.events,
+            timed(&script),
             [
                 (ms(5), PlatformEvent::TextInput("ấ".into())),
                 (ms(5), PlatformEvent::TextInput("ơ".into())),
+                (ms(5), PlatformEvent::TextInput("ư".into())),
             ]
         );
-    }
-
-    /// Chạy `drop_deduplicated_commits` trên kịch bản rồi trả các sự kiện còn lại.
-    fn after_dedup(script: InputScript) -> Vec<PlatformEvent> {
-        let mut events = script.events;
-        drop_deduplicated_commits(&mut events);
-        events.into_iter().map(|(_, event)| event).collect()
+        let flags: Vec<bool> = script.events.iter().map(|e| e.ime_commit).collect();
+        assert_eq!(flags, [true, true, false]);
     }
 
     fn a_key(state: ButtonState) -> PlatformEvent {
@@ -2543,81 +2763,472 @@ mod tests {
         )
     }
 
-    #[test]
-    fn a_commit_of_the_text_just_announced_by_a_key_is_dropped() {
-        let press = a_key(ButtonState::Pressed).with_text("a");
-        let text = PlatformEvent::TextInput("a".into());
-        let release = a_key(ButtonState::Released);
-        // Cùng mốc và khác mốc; thêm commit thứ hai cùng chuỗi: chỉ commit đầu trùng với phím.
-        for commit_at in [ms(1), ms(2)] {
-            let script = InputScript::new()
-                .with(ms(1), press.clone())
-                .unwrap()
-                .with(ms(1), text.clone())
-                .unwrap()
-                .with_ime_commit(commit_at, "a")
-                .unwrap()
-                .with_ime_commit(commit_at, "a")
-                .unwrap()
-                .with(ms(3), release.clone())
-                .unwrap();
-            assert_eq!(
-                after_dedup(script),
-                [press.clone(), text.clone(), text.clone(), release.clone()],
-                "commit tại {commit_at:?}"
-            );
+    /// Một bước của kịch bản văn bản trong các test dưới (phím luôn là "a" để chỉ `text` quyết định).
+    #[derive(Debug, Clone, Copy)]
+    enum TextStep {
+        /// Lần nhấn có `text`.
+        Press(&'static str),
+        /// Lần nhấn lặp (giữ phím) có `text`.
+        Repeat(&'static str),
+        /// Lần nhấn `text: None` (phím không chữ, hoặc chữ đã bị khử trùng).
+        Bare,
+        /// Lần nhả.
+        Release,
+        /// `TextInput` thêm bằng `with`.
+        Text(&'static str),
+        /// Commit IME (`with_ime_commit`).
+        Commit(&'static str),
+        /// Một sự kiện không phải văn bản.
+        Pointer,
+    }
+
+    /// Các bước của một kịch bản văn bản, kèm mốc (ms).
+    type TextSteps = &'static [(u64, TextStep)];
+
+    fn text_script(steps: &[(u64, TextStep)]) -> InputScript {
+        let mut script = InputScript::new();
+        for &(at, step) in steps {
+            let at = ms(at);
+            let repeat = || {
+                PlatformEvent::key(
+                    Key::Character("a".into()),
+                    ButtonState::Pressed,
+                    true,
+                    Modifiers::default(),
+                )
+            };
+            script = match step {
+                TextStep::Press(t) => script.with(at, a_key(ButtonState::Pressed).with_text(t)),
+                TextStep::Repeat(t) => script.with(at, repeat().with_text(t)),
+                TextStep::Bare => script.with(at, a_key(ButtonState::Pressed)),
+                TextStep::Release => script.with(at, a_key(ButtonState::Released)),
+                TextStep::Text(t) => script.with(at, PlatformEvent::TextInput(t.into())),
+                TextStep::Commit(t) => script.with_ime_commit(at, t),
+                TextStep::Pointer => script.with(at, PlatformEvent::PointerLeft),
+            }
+            .unwrap();
+        }
+        script
+    }
+
+    /// `Ok` nếu `check_text` nhận kịch bản, `Err(vị trí)` nếu từ chối (vị trí đọc từ lỗi).
+    fn text_verdict(script: &InputScript) -> Result<(), usize> {
+        match script.check_text() {
+            Ok(()) => Ok(()),
+            Err(Error::InvalidEvent(message)) => {
+                let index = message
+                    .strip_prefix("input script event ")
+                    .and_then(|rest| rest.split(':').next())
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or_else(|| panic!("lỗi không nêu vị trí: {message}"));
+                assert!(message.contains("(rule "), "{message}");
+                Err(index)
+            }
+            Err(e) => panic!("{e}"),
         }
     }
 
+    /// Các hàng của bảng "chuỗi kịch bản -> đường cửa sổ -> headless" (rustdoc của [`InputScript`],
+    /// `docs/research/e-textsrc.md`). Đối chiếu với đường cửa sổ thật ở
+    /// `platform::tests::headless_text_checks_accept_exactly_what_the_window_path_emits`.
     #[test]
-    fn a_commit_is_kept_after_a_release_or_with_other_text_or_without_a_key() {
-        let press = a_key(ButtonState::Pressed).with_text("a");
-        let text = PlatformEvent::TextInput("a".into());
-        let release = a_key(ButtonState::Released);
-        let after_release = InputScript::new()
-            .with(ms(1), press.clone())
+    fn text_rules_accept_only_sequences_the_window_path_can_emit() {
+        use TextStep::*;
+        let rows: &[(&str, TextSteps, Result<(), usize>)] = &[
+            (
+                "Key a + chữ a",
+                &[(10, Press("a")), (10, Text("a"))],
+                Ok(()),
+            ),
+            (
+                "Key a + chữ a + commit a",
+                &[(10, Press("a")), (10, Text("a")), (10, Commit("a"))],
+                Err(2),
+            ),
+            (
+                "Key a + chữ a + commit a ở mốc sau",
+                &[(10, Press("a")), (10, Text("a")), (11, Commit("a"))],
+                Err(2),
+            ),
+            (
+                "Key a + commit a (commit nhận nhầm là chữ của phím)",
+                &[(10, Press("a")), (10, Commit("a"))],
+                Err(1),
+            ),
+            (
+                "commit a + Key None",
+                &[(10, Commit("a")), (10, Bare)],
+                Ok(()),
+            ),
+            (
+                "commit a + Key a + chữ a",
+                &[(10, Commit("a")), (10, Press("a")), (10, Text("a"))],
+                Err(1),
+            ),
+            (
+                "Key a + chữ a + commit ấ",
+                &[(10, Press("a")), (10, Text("a")), (10, Commit("ấ"))],
+                Ok(()),
+            ),
+            (
+                "Key a + chữ a + lặp a + chữ a",
+                &[
+                    (10, Press("a")),
+                    (10, Text("a")),
+                    (11, Repeat("a")),
+                    (11, Text("a")),
+                ],
+                Ok(()),
+            ),
+            (
+                "Key a (lặp) + chữ a + commit a",
+                &[(10, Repeat("a")), (10, Text("a")), (10, Commit("a"))],
+                Err(2),
+            ),
+            (
+                "commit a, Key None, lặp a + chữ a, commit a (r2 mục 2)",
+                &[
+                    (10, Commit("a")),
+                    (10, Bare),
+                    (11, Repeat("a")),
+                    (11, Text("a")),
+                    (12, Commit("a")),
+                ],
+                Err(4),
+            ),
+            (
+                "commit a, Key None, lặp a + chữ a",
+                &[
+                    (10, Commit("a")),
+                    (10, Bare),
+                    (11, Repeat("a")),
+                    (11, Text("a")),
+                ],
+                Ok(()),
+            ),
+            (
+                "Key a + chữ a, Key None (Shift), commit a",
+                &[
+                    (10, Press("a")),
+                    (10, Text("a")),
+                    (10, Bare),
+                    (10, Commit("a")),
+                ],
+                Err(3),
+            ),
+            (
+                "Key a + chữ a, nhả, commit a",
+                &[
+                    (10, Press("a")),
+                    (10, Text("a")),
+                    (10, Release),
+                    (10, Commit("a")),
+                ],
+                Ok(()),
+            ),
+            (
+                "Key a 10 ms, chữ a 20 ms",
+                &[(10, Press("a")), (20, Text("a"))],
+                Err(0),
+            ),
+            (
+                "Key a, sự kiện khác, chữ a (cùng mốc)",
+                &[(10, Press("a")), (10, Pointer), (10, Text("a"))],
+                Err(0),
+            ),
+            ("Key a không có chữ theo sau", &[(10, Press("a"))], Err(0)),
+            (
+                "Key a + chữ b",
+                &[(10, Press("a")), (10, Text("b"))],
+                Err(0),
+            ),
+            (
+                "Key a + chữ a + TextInput a trần (độc lập)",
+                &[(10, Press("a")), (10, Text("a")), (10, Text("a"))],
+                Err(2),
+            ),
+            (
+                "Key a + chữ a, sự kiện khác, commit a (chưa nhả)",
+                &[
+                    (10, Press("a")),
+                    (10, Text("a")),
+                    (10, Pointer),
+                    (10, Commit("a")),
+                ],
+                Err(3),
+            ),
+            (
+                "commit a + commit a (cùng nguồn)",
+                &[(10, Commit("a")), (10, Commit("a"))],
+                Ok(()),
+            ),
+            (
+                "Key a + chữ a + lặp a + chữ a + commit a",
+                &[
+                    (10, Press("a")),
+                    (10, Text("a")),
+                    (11, Repeat("a")),
+                    (11, Text("a")),
+                    (12, Commit("a")),
+                ],
+                Err(4),
+            ),
+            (
+                "Key None 10 ms, commit a 20 ms",
+                &[(10, Bare), (20, Commit("a"))],
+                Ok(()),
+            ),
+            (
+                "Key None + commit ấ + nhả",
+                &[(10, Bare), (10, Commit("ấ")), (10, Release)],
+                Ok(()),
+            ),
+            ("TextInput trần một mình", &[(10, Text("a"))], Ok(())),
+        ];
+        for (name, steps, expected) in rows {
+            let script = text_script(steps);
+            assert_eq!(text_verdict(&script), *expected, "{name}");
+        }
+        // `type_text` luôn hợp lệ, kể cả theo sau là commit cùng chữ (đã qua lần nhả).
+        let typed = InputScript::new()
+            .type_text(ms(10), "aa ấ", ms(1))
             .unwrap()
-            .with(ms(1), text.clone())
-            .unwrap()
-            .with(ms(1), release.clone())
-            .unwrap()
-            .with_ime_commit(ms(1), "a")
+            .with_ime_commit(ms(20), "a")
             .unwrap();
-        assert_eq!(
-            after_dedup(after_release),
-            [press.clone(), text.clone(), release, text.clone()]
-        );
-        let other = InputScript::new()
-            .with(ms(1), press.clone())
+        assert_eq!(text_verdict(&typed), Ok(()));
+        // Commit "a" rồi `type_text` "a" trước lần nhả nào: đường cửa sổ bỏ chữ của phím (quy tắc d).
+        let typed_after_commit = InputScript::new()
+            .with_ime_commit(ms(10), "a")
             .unwrap()
-            .with(ms(1), text.clone())
-            .unwrap()
-            .with_ime_commit(ms(1), "b")
+            .type_text(ms(10), "a", ms(1))
             .unwrap();
-        assert_eq!(
-            after_dedup(other),
-            [press, text.clone(), PlatformEvent::TextInput("b".into())]
-        );
-        let alone = InputScript::new().with_ime_commit(ms(1), "a").unwrap();
-        assert_eq!(after_dedup(alone), [text]);
+        assert_eq!(text_verdict(&typed_after_commit), Err(1));
     }
 
+    /// Phản ứng của [`TextLog`] với lần nhấn có chữ.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum OnKeyText {
+        Nothing,
+        /// Đặt một hẹn vào quá khứ (`set_timer_at(now - 1 ms)`): mốc sớm hơn `TextInput` của phím.
+        PastTimer,
+        Exit,
+    }
+
+    /// Ghi mọi sự kiện app nhận.
+    struct TextLog {
+        log: Arc<Mutex<Vec<PlatformEvent>>>,
+        on_key_text: OnKeyText,
+    }
+
+    impl App for TextLog {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            if matches!(event, PlatformEvent::Key { text: Some(_), .. }) {
+                match self.on_key_text {
+                    OnKeyText::Nothing => {}
+                    OnKeyText::PastTimer => {
+                        ctx.set_timer_at(ctx.now.checked_sub(ms(1)).unwrap())
+                            .unwrap();
+                    }
+                    OnKeyText::Exit => ctx.exit(),
+                }
+            }
+            self.log.lock().unwrap().push(event);
+        }
+    }
+
+    /// Chạy `script` qua driver (không cần font hay GPU), trả kết quả và mọi sự kiện app nhận.
+    fn drive_text(
+        script: InputScript,
+        max_events: u64,
+        on_key_text: OnKeyText,
+    ) -> (Result<(), Error>, Vec<PlatformEvent>) {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let app = TextLog {
+            log: log.clone(),
+            on_key_text,
+        };
+        let config = virtual_config(ms(30)).with_max_events(max_events);
+        let result = drive_virtual(config, script, app);
+        let events = log.lock().unwrap().clone();
+        (result, events)
+    }
+
+    /// Nguồn của từng `TextInput` theo quy tắc ở [`PlatformEvent::TextInput`], đọc từ sự kiện app
+    /// nhận: `true` nếu là chữ của phím (ngay sau `Key` có `text` bằng nó), `false` nếu độc lập.
+    fn text_sources(events: &[PlatformEvent]) -> Vec<(String, bool)> {
+        let mut announced: Option<String> = None;
+        let mut sources = Vec::new();
+        for event in events {
+            match event {
+                PlatformEvent::Key { text, .. } => announced.clone_from(text),
+                PlatformEvent::TextInput(text) => {
+                    let from_key = announced.take().as_ref() == Some(text);
+                    sources.push((text.clone(), from_key));
+                }
+                _ => announced = None,
+            }
+        }
+        sources
+    }
+
+    /// Kịch bản hợp lệ đến app NGUYÊN VĂN: không sự kiện nào bị bỏ, sửa hay thêm, và nguồn mà app
+    /// suy ra khớp ý người viết. Các ca hồi quy IME (trước ở `tests/headless_script.rs`, bị bỏ qua khi
+    /// thiếu font) chạy ở đây trên mọi máy.
     #[test]
-    fn an_unrelated_event_between_the_key_and_a_text_input_makes_it_independent() {
-        // Quy tắc nguồn: `TextInput` chỉ là chữ của phím khi tới NGAY SAU `Key` báo nó. Ở giữa có
-        // sự kiện khác thì nó là commit, và vẫn bị bỏ vì trùng chữ của phím (dedup chưa qua lần nhả).
-        let press = a_key(ButtonState::Pressed).with_text("a");
-        let script = InputScript::new()
-            .with(ms(1), press.clone())
-            .unwrap()
-            .with(ms(1), PlatformEvent::FocusChanged(true))
-            .unwrap()
-            .with(ms(1), PlatformEvent::TextInput("a".into()))
-            .unwrap();
-        assert_eq!(
-            after_dedup(script),
-            [press, PlatformEvent::FocusChanged(true)]
-        );
+    fn valid_text_scripts_reach_the_app_verbatim() {
+        use TextStep::*;
+        let ime = |t: &str| (t.to_owned(), false);
+        let typed = |t: &str| (t.to_owned(), true);
+        let cases: Vec<(TextSteps, Vec<(String, bool)>)> = vec![
+            // Phím chốt chữ do IME xử lý (không chữ) rồi commit ngay sau (u6-r4).
+            (
+                &[(10, Bare), (10, Commit("ấ")), (10, Release)],
+                vec![ime("ấ")],
+            ),
+            // Chữ của phím rồi commit chuỗi khác: chữ của phím không mất.
+            (
+                &[
+                    (10, Press("a")),
+                    (10, Text("a")),
+                    (10, Commit("ấ")),
+                    (10, Release),
+                ],
+                vec![typed("a"), ime("ấ")],
+            ),
+            // Commit trước, phím cùng chữ sau: đường cửa sổ đã bỏ chữ của phím (`text: None`).
+            (
+                &[(10, Commit("ê")), (10, Bare), (10, Release)],
+                vec![ime("ê")],
+            ),
+            // Commit cùng chữ sau lần nhả: lần gõ mới, văn bản độc lập.
+            (
+                &[
+                    (10, Press("a")),
+                    (10, Text("a")),
+                    (10, Release),
+                    (10, Commit("a")),
+                ],
+                vec![typed("a"), ime("a")],
+            ),
+            // Hai commit cùng chuỗi liên tiếp: cùng nguồn, không trùng.
+            (
+                &[
+                    (10, Press("a")),
+                    (10, Text("a")),
+                    (10, Commit("ấ")),
+                    (10, Commit("ấ")),
+                    (11, Release),
+                ],
+                vec![typed("a"), ime("ấ"), ime("ấ")],
+            ),
+            // Giữ phím: lặp cùng chữ.
+            (
+                &[
+                    (10, Press("a")),
+                    (10, Text("a")),
+                    (11, Repeat("a")),
+                    (11, Text("a")),
+                    (12, Release),
+                ],
+                vec![typed("a"), typed("a")],
+            ),
+        ];
+        for (steps, sources) in cases {
+            let script = text_script(steps);
+            let expected: Vec<PlatformEvent> = timed(&script).into_iter().map(|(_, e)| e).collect();
+            let (result, events) = drive_text(script, 100, OnKeyText::Nothing);
+            result.unwrap();
+            assert!(
+                matches!(events[0], PlatformEvent::Resized { .. }),
+                "{events:?}"
+            );
+            assert_eq!(events[1..], expected, "{steps:?}");
+            assert_eq!(text_sources(&events), sources, "{steps:?}");
+        }
+    }
+
+    /// Kịch bản không hợp lệ bị từ chối TRƯỚC khi app nhận bất cứ sự kiện nào (kể cả `Resized`).
+    #[test]
+    fn invalid_text_scripts_fail_before_any_event_is_delivered() {
+        use TextStep::*;
+        let rows: [&[(u64, TextStep)]; 4] = [
+            &[(10, Press("a")), (10, Text("a")), (10, Commit("a"))],
+            &[(10, Press("a")), (10, Commit("a"))],
+            &[(10, Commit("a")), (10, Press("a")), (10, Text("a"))],
+            &[(10, Press("a")), (20, Text("a"))],
+        ];
+        for steps in rows {
+            let (result, events) = drive_text(text_script(steps), 100, OnKeyText::Nothing);
+            assert!(
+                matches!(result, Err(Error::InvalidEvent(_))),
+                "{steps:?}: {result:?}"
+            );
+            assert!(events.is_empty(), "{events:?}");
+        }
+    }
+
+    /// r2 mục 3: mốc tràn vẫn là `Error::Budget`, kể cả ở commit mà đường cửa sổ sẽ nuốt (trước đây
+    /// bị lọc bỏ trước khi mốc được kiểm). Mốc được kiểm trước văn bản.
+    #[test]
+    fn an_overflowing_mark_is_a_budget_error_even_on_a_swallowed_commit() {
+        use TextStep::*;
+        let base = text_script(&[(10, Press("a")), (10, Text("a"))]);
+        for script in [
+            base.clone().with_ime_commit(Duration::MAX, "a").unwrap(),
+            base.with_ime_commit(Duration::MAX, "ấ").unwrap(),
+        ] {
+            let (result, events) = drive_text(script, 100, OnKeyText::Nothing);
+            assert!(matches!(result, Err(Error::Budget(_))), "{result:?}");
+            assert!(events.is_empty(), "{events:?}");
+        }
+    }
+
+    /// Chữ của phím và `TextInput` của nó được phát trong CÙNG bước, như `dispatch_in_order` của
+    /// đường cửa sổ: hẹn mà callback của phím đặt vào quá khứ (mốc sớm hơn `TextInput`) vẫn tới sau
+    /// `TextInput`. Phím làm app thoát thì không có `TextInput`.
+    #[test]
+    fn key_text_and_its_text_input_are_delivered_in_one_step() {
+        use TextStep::*;
+        let steps = [(10, Press("a")), (10, Text("a")), (20, Release)];
+        let (result, events) = drive_text(text_script(&steps), 100, OnKeyText::PastTimer);
+        result.unwrap();
+        let kinds: Vec<&str> = events
+            .iter()
+            .map(|e| match e {
+                PlatformEvent::Resized { .. } => "Resized",
+                PlatformEvent::Key {
+                    state: ButtonState::Pressed,
+                    ..
+                } => "Press",
+                PlatformEvent::Key { .. } => "Release",
+                PlatformEvent::TextInput(_) => "Text",
+                PlatformEvent::Timer(_) => "Timer",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(kinds, ["Resized", "Press", "Text", "Timer", "Release"]);
+
+        let (result, events) = drive_text(text_script(&steps), 100, OnKeyText::Exit);
+        result.unwrap();
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert!(matches!(events[1], PlatformEvent::Key { .. }), "{events:?}");
+    }
+
+    /// Không sự kiện nào bị lọc: mỗi sự kiện kịch bản tính vào `max_events` (cộng `Resized` đầu).
+    #[test]
+    fn every_script_event_counts_toward_max_events() {
+        use TextStep::*;
+        let steps = [
+            (10, Press("a")),
+            (10, Text("a")),
+            (10, Commit("ấ")),
+            (10, Release),
+        ];
+        let (result, events) = drive_text(text_script(&steps), 5, OnKeyText::Nothing);
+        result.unwrap();
+        assert_eq!(events.len(), 5);
+        let (result, _) = drive_text(text_script(&steps), 4, OnKeyText::Nothing);
+        assert!(matches!(result, Err(Error::Budget(_))), "{result:?}");
     }
 
     #[test]
@@ -2627,10 +3238,10 @@ mod tests {
             .unwrap();
         let mut pressed = Vec::new();
         let mut released = Vec::new();
-        for (_, event) in &script.events {
+        for entry in &script.events {
             if let PlatformEvent::Key {
                 physical, state, ..
-            } = event
+            } = &entry.event
             {
                 match state {
                     ButtonState::Pressed => pressed.push(*physical),
@@ -2676,7 +3287,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            script.events,
+            timed(&script),
             vec![
                 (
                     ms(1),
@@ -2909,11 +3520,10 @@ mod tests {
         }
         // Ký tự thứ hai ở mốc 5 ms, cùng mốc với hai sự kiện cũ: cũ đứng trước.
         let script = script.type_text(ms(0), "xy", ms(5)).unwrap();
-        let marks: Vec<Duration> = script.events.iter().map(|(at, _)| *at).collect();
+        let marks: Vec<Duration> = script.events.iter().map(|e| e.at).collect();
         assert!(marks.is_sorted(), "{marks:?}");
-        let at_5: Vec<String> = script
-            .events
-            .iter()
+        let at_5: Vec<String> = timed(&script)
+            .into_iter()
             .filter(|(at, _)| *at == ms(5))
             .map(|(_, e)| format!("{e:?}"))
             .collect();
@@ -2929,7 +3539,7 @@ mod tests {
             .push(ms(9), PlatformEvent::TextInput("last".into()))
             .unwrap();
         assert!(
-            format!("{:?}", script.events.last().unwrap().1).contains("last"),
+            format!("{:?}", script.events.last().unwrap().event).contains("last"),
             "{:?}",
             script.events
         );

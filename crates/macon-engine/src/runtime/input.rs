@@ -713,8 +713,9 @@ enum TextSource {
 /// Chỉ chặn khi hai nguồn *khác nhau* báo cùng chuỗi liên tiếp, nên gõ "aa" bằng phím vẫn ra hai.
 /// Thứ tự thật giữa hai nguồn trên Windows CHƯA kiểm; bộ lọc xử lý cả hai thứ tự. Kết quả của
 /// `accept_key` chính là `PlatformEvent::Key::text` (nguồn của `TextInput` mà app đọc), nên chữ của
-/// phím bị bỏ vì trùng commit làm lần nhấn có `text: None`.
-#[derive(Debug, Default)]
+/// phím bị bỏ vì trùng commit làm lần nhấn có `text: None`. Headless chạy lại đúng bộ lọc này để
+/// KIỂM kịch bản (`InputScript::check_text`), không để sửa nó.
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct TextDedup {
     last: Option<(TextSource, String)>,
 }
@@ -731,6 +732,13 @@ impl TextDedup {
     /// Một lần nhấn phím kết thúc: lần sau là lần gõ mới.
     pub(crate) fn key_released(&mut self) {
         self.last = None;
+    }
+
+    /// `true` nếu chữ của một lần nhấn có thể bị bỏ ngay lúc này (`accept_key` trả `None` với chuỗi
+    /// nào đó): chữ cuối cùng đến từ commit IME. Headless dùng để biết lần nhấn `text: None` có thể
+    /// là phím có chữ đã bị khử trùng hay chỉ là phím không chữ.
+    pub(crate) fn may_drop_key_text(&self) -> bool {
+        matches!(self.last, Some((TextSource::Ime, _)))
     }
 
     fn accept(&mut self, source: TextSource, text: String) -> Option<String> {
