@@ -169,7 +169,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): struct `HeadlessConfig`; enum `TimeMode`; fn `run`; const `DEFAULT_MAX_EVENTS`
 - Phụ thuộc: `error`, `geometry`, `offscreen`, `resource`, `runtime`, `text`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 16
+- Test đơn vị trong module (`#[test]`): 17
 - Test tích hợp (`tests/`):
   - `headless.rs` (theo tên; 3 test)
   - `api_hygiene.rs` (theo import; 9 test)
@@ -210,7 +210,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - `pub use` ở tệp gốc: `App`, `Context`, `PlatformEvent`, `RedrawMode`, `WindowConfig`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `resource`, `runtime`, `text`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 44
+- Test đơn vị trong module (`#[test]`): 46
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 9 test)
   - `headless.rs` (theo import; 3 test)

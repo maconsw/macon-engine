@@ -83,6 +83,7 @@ Phương thức của `Context`:
 | `set_cursor(icon)` | Đặt hình con trỏ chuột. |
 | `set_title(title)` | Đổi tiêu đề cửa sổ sau khi `event` trả về; lần gọi cuối thắng; chỉ gọi hệ điều hành khi tiêu đề đổi. Lọc ký tự điều khiển và cắt ở 1024 ký tự (xem dưới); headless không làm gì. |
 | `set_ime_cursor_area(rect)` | Báo vùng ô đang nhập cho IME (`Result`; headless không làm gì). |
+| `set_ime_allowed(bool)` | Bật/tắt IME của cửa sổ; lệnh hoãn, lần gọi cuối thắng, chỉ áp khi giá trị đổi; mặc định `true`; headless hợp lệ và không làm gì. |
 | `measure_text(text, &style)` | Kích thước (dp) của chữ khi dàn theo `style`. |
 | `resource_stats()` | Ảnh chụp `ResourceStats` lúc bắt đầu sự kiện. |
 | `set_budget(budget)` | Đặt `ResourceBudget` cho các khung sau. |
@@ -269,6 +270,18 @@ Biến môi trường của repo (không phải API): `MACON_REQUIRE_GPU` (thi�
 - `OffscreenRenderer` tuần tự hoá mọi thao tác GPU (tạo, `render`, huỷ) bằng một khoá toàn cục trong tiến trình, vì tạo/dùng nhiều device đồng thời từng gây treo hoặc crash trên lavapipe/Windows (xem [`research/gpu-concurrency.md`](research/gpu-concurrency.md)). Hệ quả: các `OffscreenRenderer` trong cùng tiến trình không chạy song song với nhau; đừng chạy nhiều tiến trình test GPU cùng lúc.
 - Kết quả dàn chữ với `TextSystem::new()` phụ thuộc font của máy; ảnh golden dùng font nạp tường minh.
 - Chưa phục hồi device-lost cho mọi tài nguyên GPU (xem `docs/research/e6b-text.md`).
+
+### Cần kiểm tay
+
+Việc dưới đây cần người ngồi trước máy có màn hình; test tự động (CPU) không thay được. Chưa làm nghĩa là chưa kiểm, không phải đã đạt.
+
+- **`Context::set_ime_allowed` (E-TXT5, ADR 0016 QĐ-13), Windows 11 + bộ gõ Telex**, qua một ví dụ cửa sổ có ô nhập:
+  - `set_ime_allowed(false)`, gõ `aa`: phải ra `Key` rồi `TextInput("a")` hai lần, không có `ImePreedit`.
+  - `set_ime_allowed(true)`, gõ `aa`: phải ra `ImePreedit` rồi đúng một `TextInput("â")`.
+  - Tắt IME GIỮA lúc đang soạn (đã có preedit, chưa commit): ghi lại hành vi thật (có `ImeDisabled` không, có commit dở không, có commit trùng không). Hiện chưa kiểm; phải không có `TextInput` trùng.
+  - Cửa sổ ở scale 1,5: cửa sổ gợi ý IME nằm cạnh caret khi dùng `caret_rect` từ `Context::layout_text` (khi API này có) cho `set_ime_cursor_area`.
+  - Mặc định (không gọi gì): IME vẫn bật như trước (gõ `aa` ra preedit).
+- **`Context::set_title` (E-WIN), cửa sổ thật** (Windows 11; Linux/macOS nếu có máy), qua `cargo run -p macon-engine --example runtime_window`: nhấn phím thì thanh tiêu đề đổi thành "Macon runtime_window — đã nhấn phím N lần (Tiếng Việt: ệ ữ ơ)" và hiển thị đúng dấu tiếng Việt. Chưa kiểm: tiêu đề dài 1024 ký tự và chuỗi có `\x1b`/ký tự hai chiều trên cửa sổ thật (đã có test tự động cho phần lọc và cắt, không có cho phần hiển thị của hệ điều hành).
 
 ## 10. Ví dụ chạy được
 

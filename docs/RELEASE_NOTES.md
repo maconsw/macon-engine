@@ -13,6 +13,7 @@
 - Phím mở rộng: `NamedKey::{Insert, ContextMenu, Pause, PrintScreen, ScrollLock, CapsLock, NumLock, F13..F24}`. CapsLock trước đây ra `Key::Unidentified`, nay ra `Key::Named(NamedKey::CapsLock)` (đổi hành vi nhỏ).
 - `PlatformEvent::key(key, state, repeat, modifiers)`: dựng sự kiện phím từ ngoài crate, thay cho literal biến thể.
 - `Context::set_title(title)`: đổi tiêu đề cửa sổ sau khi `event` trả về (lần gọi cuối thắng; chỉ gọi hệ điều hành khi đổi). Lọc ký tự điều khiển, ký tự định dạng hai chiều và cắt ở 1024 ký tự vì tiêu đề có thể là dữ liệu không tin cậy; headless không làm gì. Cần kiểm tay: tiêu đề tiếng Việt trên cửa sổ thật (`runtime_window`, nhấn phím).
+- `Context::set_ime_allowed(bool)` (E-TXT5, ADR 0016 QĐ-13): bật/tắt IME của cửa sổ; lệnh hoãn, lần gọi cuối thắng, chỉ báo hệ điều hành khi giá trị đổi. Mặc định giữ `true` như trước, nên không đổi hành vi nếu không gọi; headless hợp lệ và không làm gì. Hành vi tắt IME giữa lúc đang soạn trên Windows chưa kiểm tay (`docs/SDK.md`, mục "Cần kiểm tay").
 
 **Tài liệu**
 - ADR 0014 (SharedGpu, quyền sở hữu GPU) và chỉ mục ADR: thiết kế, chưa có mã.
