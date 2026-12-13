@@ -458,6 +458,10 @@ impl Percentiles {
 /// - Thời gian CPU chỉ tính trên lần thử có `presented_frame_id`; lần thử khác đếm riêng theo `outcome`.
 /// - Thời gian GPU ghép theo `GpuSample::attempt_id`: mẫu của lần thử đã present có trong chuỗi vào
 ///   `gpu_ns`, mẫu còn lại đếm ở `gpu_samples_unmatched`.
+/// - Mẫu GPU chỉ phủ các pass được đo (tối đa 16 mỗi lần thử). Số pass không đo nằm ở
+///   `gpu_passes_untimed` của lần thử gốc (không phải của lần thử mang mẫu về trễ); mẫu của lần thử
+///   có pass không đo vẫn vào `gpu_ns` nhưng được đếm ở `gpu_partial` và `gpu_passes_untimed` để người
+///   đọc biết `gpu_ns` ở đó là một phần.
 ///
 /// ```
 /// use macon_engine::profile::{FrameReport, FrameStats};
@@ -497,6 +501,12 @@ pub struct FrameReport {
     pub gpu_samples_unmatched: u64,
     /// Tổng `gpu_samples_dropped` của chuỗi.
     pub gpu_samples_dropped: u64,
+    /// Số mẫu trong `gpu_ns` mà lần thử gốc có pass không được đo GPU: `gpu_ns` của chúng chỉ là thời
+    /// gian một phần của khung, không so thẳng được với mẫu đủ pass.
+    pub gpu_partial: u64,
+    /// Tổng số pass không được đo (`FrameStats::gpu_passes_untimed`) của các lần thử gốc đếm ở
+    /// `gpu_partial`.
+    pub gpu_passes_untimed: u64,
 }
 
 impl FrameReport {
@@ -526,9 +536,18 @@ impl FrameReport {
         };
         let mut gpu = Vec::new();
         let mut unmatched = 0;
+        let mut gpu_partial = 0;
+        let mut gpu_passes_untimed = 0;
         for (attempt, ns) in &samples {
             match seen.get(attempt) {
-                Some(s) if s.presented_frame_id.is_some() => gpu.push(*ns),
+                Some(s) if s.presented_frame_id.is_some() => {
+                    gpu.push(*ns);
+                    // Số pass không đo thuộc lần thử gốc `attempt`, không thuộc bản ghi mang mẫu về.
+                    if s.gpu_passes_untimed > 0 {
+                        gpu_partial += 1;
+                        gpu_passes_untimed += u64::from(s.gpu_passes_untimed);
+                    }
+                }
                 _ => unmatched += 1,
             }
         }
@@ -554,6 +573,8 @@ impl FrameReport {
                 .iter()
                 .map(|s| u64::from(s.gpu_samples_dropped))
                 .sum(),
+            gpu_partial,
+            gpu_passes_untimed,
         }
     }
 }
@@ -583,6 +604,14 @@ impl fmt::Display for FrameReport {
             "mẫu GPU {}, không ghép được {}, bị bỏ {}",
             self.gpu_samples, self.gpu_samples_unmatched, self.gpu_samples_dropped
         )?;
+        if self.gpu_partial > 0 {
+            writeln!(
+                f,
+                "GPU đo MỘT PHẦN: {} mẫu thiếu pass (tổng {} pass không đo); số GPU của các mẫu đó \
+                 thấp hơn thời gian thật của khung",
+                self.gpu_partial, self.gpu_passes_untimed
+            )?;
+        }
         writeln!(f)?;
         writeln!(f, "| pha | n | p50 ms | p95 ms | p99 ms | max ms |")?;
         writeln!(f, "|---|---:|---:|---:|---:|---:|")?;
@@ -597,6 +626,15 @@ impl fmt::Display for FrameReport {
         ];
         let ms = |ns: u64| ns as f64 / 1e6;
         for (name, p) in rows {
+            let name = if name == "GPU" && self.gpu_partial > 0 {
+                format!(
+                    "GPU (một phần: {}/{})",
+                    self.gpu_partial,
+                    self.gpu_ns.map_or(0, |g| g.count)
+                )
+            } else {
+                name.to_string()
+            };
             match p {
                 Some(p) => writeln!(
                     f,
@@ -897,6 +935,38 @@ mod tests {
         assert!(text.contains("| khung (CPU) | 2 | 1.000 |"), "{text}");
         assert!(text.contains("| acquire | 0 | — |"), "{text}");
         assert!(text.contains("SurfaceLost 1"), "{text}");
+    }
+
+    #[test]
+    fn report_flags_gpu_samples_whose_origin_attempt_had_untimed_passes() {
+        use FrameAttemptOutcome as O;
+        // Lần thử 1 có 20 pass: 16 được đo, 4 không. Mẫu của nó về trễ ở lần thử 2 (bản ghi 2 không có
+        // pass nào bị bỏ): số pass không đo phải lấy từ lần thử gốc 1, không từ bản ghi mang mẫu.
+        let mut s1 = stats(1, Some(1), O::Presented);
+        s1.gpu_passes_untimed = 4;
+        let mut s2 = stats(2, Some(2), O::Presented);
+        s2.gpu = Some(GpuSample {
+            attempt_id: 1,
+            ns: 100,
+        });
+        let mut s3 = stats(3, Some(3), O::Presented);
+        s3.gpu = Some(GpuSample {
+            attempt_id: 2,
+            ns: 300,
+        });
+        let report = FrameReport::from_stats(&[s1, s2, s3]);
+        assert_eq!(report.gpu_ns.unwrap().count, 2);
+        assert_eq!((report.gpu_partial, report.gpu_passes_untimed), (1, 4));
+        let text = report.to_string();
+        assert!(text.contains("GPU đo MỘT PHẦN: 1 mẫu"), "{text}");
+        assert!(text.contains("tổng 4 pass không đo"), "{text}");
+        assert!(text.contains("| GPU (một phần: 1/2) | 2 |"), "{text}");
+        // Mọi pass được đo thì không có cờ và hàng giữ tên cũ.
+        let full = FrameReport::from_stats(&[stats(1, Some(1), O::Presented), s2]);
+        assert_eq!((full.gpu_partial, full.gpu_passes_untimed), (0, 0));
+        let text = full.to_string();
+        assert!(!text.contains("MỘT PHẦN"), "{text}");
+        assert!(text.contains("| GPU | 1 |"), "{text}");
     }
 
     #[test]
