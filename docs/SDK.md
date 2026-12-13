@@ -102,37 +102,53 @@ Phương thức của `Context`:
 GHÉP nhấn với nhả bằng `physical`, không bằng `key`. Ví dụ: nhấn Shift+1 ra `key = "!"`, thả Shift trước rồi nhả phím 1 thì lần nhả có `key = "1"`; ghép theo `key` không tìm thấy lần nhấn của `"!"` và ứng dụng tưởng phím còn giữ (kẹt phím). Cả hai sự kiện có `physical = Digit1`:
 
 ```rust
-use std::collections::HashMap;
 use macon_engine::input::{ButtonState, Key, PhysicalKey};
 use macon_engine::platform::PlatformEvent;
 
 #[derive(Default)]
 struct HeldKeys {
-    /// Phím đang giữ, theo vị trí; giá trị là phím logic lúc NHẤN.
-    held: HashMap<PhysicalKey, Key>,
+    /// Phím đang giữ: (vị trí, phím logic lúc NHẤN).
+    held: Vec<(PhysicalKey, Key)>,
 }
 
 impl HeldKeys {
+    /// Mục của phím này. `Unidentified(0)` không phân biệt phím nên so thêm phím logic;
+    /// các vị trí khác chỉ so vị trí.
+    fn find(&self, physical: PhysicalKey, key: &Key) -> Option<usize> {
+        let unknown = PhysicalKey::Unidentified(0);
+        self.held.iter().position(|(p, k)| *p == physical && (physical != unknown || k == key))
+    }
+
     /// Trả phím logic lúc nhấn khi ghép được lần nhả.
     fn on_event(&mut self, event: &PlatformEvent) -> Option<Key> {
-        let PlatformEvent::Key { key, physical, state, .. } = event else {
-            return None;
-        };
-        match state {
-            ButtonState::Pressed => {
-                // Giữ phím logic của lần nhấn ĐẦU: sự kiện lặp (`repeat`) có thể mang phím
-                // logic khác (đã thả Shift) và không được ghi đè.
-                self.held.entry(*physical).or_insert_with(|| key.clone());
+        match event {
+            // Mất focus: hệ điều hành có thể không gửi lần nhả, nên bỏ hết phím đang giữ.
+            PlatformEvent::FocusChanged(false) => {
+                self.held.clear();
                 None
             }
-            // Nhả "1" sau khi nhấn "!" (kể cả khi có lần lặp "1" ở giữa): tìm thấy theo `Digit1`, trả "!".
-            ButtonState::Released => self.held.remove(physical),
+            PlatformEvent::Key { key, physical, state, .. } => match state {
+                ButtonState::Pressed => {
+                    // Giữ phím logic của lần nhấn ĐẦU: sự kiện lặp (`repeat`) có thể mang phím
+                    // logic khác (đã thả Shift) và không được ghi đè.
+                    if self.find(*physical, key).is_none() {
+                        self.held.push((*physical, key.clone()));
+                    }
+                    None
+                }
+                // Nhả "1" sau khi nhấn "!" (kể cả khi có lần lặp "1" ở giữa): tìm thấy theo `Digit1`, trả "!".
+                ButtonState::Released => {
+                    let index = self.find(*physical, key)?;
+                    Some(self.held.remove(index).1)
+                }
+            },
+            _ => None,
         }
     }
 }
 ```
 
-`Unidentified(0)` không phân biệt phím (vd. hệ điều hành không báo mã, hoặc sự kiện tổng hợp với ký tự ngoài bố cục US): nếu cần ghép chính xác cho trường hợp này, ghép thêm theo phím logic. Mất focus (`FocusChanged(false)`) thì hệ điều hành có thể không gửi lần nhả: xoá tập phím đang giữ khi mất focus.
+`Unidentified(0)` không phân biệt phím (vd. hệ điều hành không báo mã, hoặc sự kiện tổng hợp với ký tự ngoài bố cục US): ví dụ trên khoá riêng cho trường hợp này theo cặp (`physical`, phím logic lúc nhấn), nên hai phím logic khác nhau cùng mang `Unidentified(0)` không dùng chung một mục và nhả phím này không xoá mục của phím kia. Giới hạn: với `Unidentified(0)` phím logic của lần nhả phải trùng lần nhấn (thả Shift giữa chừng sẽ không ghép được), vì không còn thông tin nào khác để ghép. Mất focus (`FocusChanged(false)`) thì hệ điều hành có thể không gửi lần nhả: ví dụ xoá tập phím đang giữ khi mất focus.
 
 Sự kiện tổng hợp (test, kịch bản): `PlatformEvent::key(..)` đoán `physical` theo bố cục US (phím có tên ra phím cùng tên; ký tự ASCII ra phím gõ ra nó, `"!"` là `Digit1`, `"A"` là `KeyA`; còn lại `Unidentified(0)`); cần giá trị cụ thể thì dùng `PlatformEvent::key_with_physical(..)`.
 

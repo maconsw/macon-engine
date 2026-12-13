@@ -242,44 +242,77 @@ pub enum Key {
 /// `Copy`, so sánh và băm được (dùng làm khoá `HashMap`/`HashSet`):
 ///
 /// ```
-/// use std::collections::HashMap;
 /// use macon_engine::input::{ButtonState, Key, Modifiers, PhysicalKey};
 /// use macon_engine::platform::PlatformEvent;
 ///
-/// /// Phím đang giữ theo vị trí; giá trị là phím logic lúc NHẤN.
 /// #[derive(Default)]
-/// struct HeldKeys(HashMap<PhysicalKey, Key>);
+/// struct HeldKeys {
+///     /// Phím đang giữ: (vị trí, phím logic lúc NHẤN).
+///     held: Vec<(PhysicalKey, Key)>,
+/// }
 ///
 /// impl HeldKeys {
+///     /// Mục của phím này. `Unidentified(0)` không phân biệt phím (xem [`PhysicalKey::Unidentified`])
+///     /// nên so thêm phím logic; các vị trí khác chỉ so vị trí.
+///     fn find(&self, physical: PhysicalKey, key: &Key) -> Option<usize> {
+///         let unknown = PhysicalKey::Unidentified(0);
+///         self.held.iter().position(|(p, k)| *p == physical && (physical != unknown || k == key))
+///     }
+///
 ///     /// Trả phím logic lúc nhấn khi ghép được lần nhả.
 ///     fn on_event(&mut self, event: &PlatformEvent) -> Option<Key> {
-///         let PlatformEvent::Key { key, physical, state, .. } = event else {
-///             return None;
-///         };
-///         match state {
-///             ButtonState::Pressed => {
-///                 // Giữ phím logic của lần nhấn ĐẦU: sự kiện lặp (`repeat`) có thể mang phím logic
-///                 // khác (đã thả Shift) và không được ghi đè.
-///                 self.0.entry(*physical).or_insert_with(|| key.clone());
+///         match event {
+///             // Mất focus: hệ điều hành có thể không gửi lần nhả, nên bỏ hết phím đang giữ.
+///             PlatformEvent::FocusChanged(false) => {
+///                 self.held.clear();
 ///                 None
 ///             }
-///             ButtonState::Released => self.0.remove(physical),
+///             PlatformEvent::Key { key, physical, state, .. } => match state {
+///                 ButtonState::Pressed => {
+///                     // Giữ phím logic của lần nhấn ĐẦU: sự kiện lặp (`repeat`) có thể mang phím
+///                     // logic khác (đã thả Shift) và không được ghi đè.
+///                     if self.find(*physical, key).is_none() {
+///                         self.held.push((*physical, key.clone()));
+///                     }
+///                     None
+///                 }
+///                 ButtonState::Released => {
+///                     let index = self.find(*physical, key)?;
+///                     Some(self.held.remove(index).1)
+///                 }
+///             },
+///             _ => None,
 ///         }
 ///     }
 /// }
 ///
 /// let shift = Modifiers { shift: true, ..Modifiers::default() };
-/// let mut held = HeldKeys::default();
+/// let none = Modifiers::default();
+/// let mut keys = HeldKeys::default();
 /// let bang = Key::Character("!".into());
 /// let one = Key::Character("1".into());
 /// let digit1 = PhysicalKey::Digit1;
-/// held.on_event(&PlatformEvent::key_with_physical(bang.clone(), digit1, ButtonState::Pressed, false, shift));
+/// keys.on_event(&PlatformEvent::key_with_physical(bang.clone(), digit1, ButtonState::Pressed, false, shift));
 /// // Shift đã thả trước: phím lặp (`repeat = true`) ra "1", nhưng vẫn giữ "!" của lần nhấn đầu.
-/// held.on_event(&PlatformEvent::key_with_physical(one.clone(), digit1, ButtonState::Pressed, true, Modifiers::default()));
+/// keys.on_event(&PlatformEvent::key_with_physical(one.clone(), digit1, ButtonState::Pressed, true, none));
 /// // Lần nhả cũng ra "1", vẫn ghép được với lần nhấn "!".
-/// let released = held.on_event(&PlatformEvent::key_with_physical(one, digit1, ButtonState::Released, false, Modifiers::default()));
+/// let released = keys.on_event(&PlatformEvent::key_with_physical(one, digit1, ButtonState::Released, false, none));
 /// assert_eq!(released, Some(bang));
-/// assert!(held.0.is_empty());
+/// assert!(keys.held.is_empty());
+///
+/// // Hai phím logic khác nhau cùng `Unidentified(0)` không dùng chung mục: nhả "x" không xoá "y".
+/// let unknown = PhysicalKey::Unidentified(0);
+/// let x = Key::Character("x".into());
+/// let y = Key::Character("y".into());
+/// keys.on_event(&PlatformEvent::key_with_physical(x.clone(), unknown, ButtonState::Pressed, false, none));
+/// keys.on_event(&PlatformEvent::key_with_physical(y.clone(), unknown, ButtonState::Pressed, false, none));
+/// let released = keys.on_event(&PlatformEvent::key_with_physical(x.clone(), unknown, ButtonState::Released, false, none));
+/// assert_eq!(released, Some(x));
+/// assert_eq!(keys.held.len(), 1);
+///
+/// // Mất focus: bỏ hết, kể cả phím "y" chưa được nhả.
+/// keys.on_event(&PlatformEvent::FocusChanged(false));
+/// assert!(keys.held.is_empty());
 /// ```
 ///
 /// `#[non_exhaustive]`: sẽ còn thêm phím có tên, nên bên ngoài crate `match` phải có nhánh `_`.
