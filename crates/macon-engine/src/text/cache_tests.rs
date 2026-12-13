@@ -1382,10 +1382,14 @@ fn attached_cache_reports_caret_stops_at_the_next_operation() {
 }
 
 /// Codex r0-mem-r3 (chặn): một luồng dựng phần lười của bố cục đã lưu đúng lúc cache đối chiếu. Lịch
-/// xen kẽ được ép bằng `Barrier` (không ngủ): luồng dựng dừng ở móc NGAY TRƯỚC khi `get_or_init` công
+/// xen kẽ được ép bằng kênh (không ngủ): luồng dựng dừng ở móc NGAY TRƯỚC khi `get_or_init` công
 /// bố giá trị (`lazy_hook`), cache thao tác (trúng mục, `sync_lazy`) và đối chiếu (`reconcile`) lúc đó,
 /// rồi luồng dựng mới công bố. Mô hình tham chiếu: sau thao tác kế tiếp, tổng byte bằng
 /// `entry_bytes` của bố cục tính lại từ đầu, tức phần lười không bị bỏ sót.
+///
+/// Lỗi không làm treo test: luồng chính chờ móc có giới hạn (`HOOK_TIMEOUT`; luồng dựng panic hoặc
+/// không gọi móc thì kênh đóng và test hỏng ngay), còn luồng dựng được giải phóng khi đầu gửi
+/// `resume` bị drop, kể cả khi một assertion của luồng chính panic giữa chừng.
 ///
 /// Đột biến kiểm: bật cờ bên trong closure của `get_or_init` (trước móc, như bản cũ) thì lần đối
 /// chiếu xen giữa hạ cờ mà chưa thấy giá trị, và test này hỏng ở `assert_eq!` cuối.
@@ -1395,7 +1399,11 @@ fn lazy_part_published_during_reconcile_is_counted(
     built: fn(&TextLayout) -> Option<usize>,
 ) {
     use super::layout::lazy_hook;
-    use std::sync::Barrier;
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::Duration;
+
+    /// Giới hạn chờ luồng dựng tới móc; chỉ là lưới an toàn, bình thường tới ngay.
+    const HOOK_TIMEOUT: Duration = Duration::from_secs(30);
 
     let style = TextStyle::new(14.0);
     let text = "phần lười dựng ở luồng khác, chữ Việt";
@@ -1403,21 +1411,33 @@ fn lazy_part_published_during_reconcile_is_counted(
     let layout = system.layout_text(text, &style, &[]).unwrap();
     let before = system.cache.bytes();
     assert_eq!(before, entry_bytes(&layout), "{what}: chưa có phần lười");
-    let reached = Arc::new(Barrier::new(2));
-    let resume = Arc::new(Barrier::new(2));
+    let (reached_tx, reached_rx) = mpsc::channel::<()>();
+    // Đầu gửi `resume` là guard: luồng dựng chờ tới khi nó bị drop (bình thường là `drop` bên dưới;
+    // khi assertion panic thì do unwind), nên luồng dựng không bao giờ bị bỏ lại chờ mãi.
+    let (resume, resume_rx) = mpsc::channel::<()>();
     let builder = {
         let layout = layout.clone();
-        let (reached, resume) = (Arc::clone(&reached), Arc::clone(&resume));
         std::thread::spawn(move || {
             lazy_hook::set_before_publish(move || {
-                reached.wait();
-                resume.wait();
+                // Luồng chính đã bỏ cuộc (đóng kênh) thì vẫn chạy tiếp tới hết.
+                let _ = reached_tx.send(());
+                let _ = resume_rx.recv();
             });
             build(&layout);
         })
     };
     // Luồng dựng đã dựng xong nhưng CHƯA công bố: thao tác của cache xen vào đúng lúc này.
-    reached.wait();
+    match reached_rx.recv_timeout(HOOK_TIMEOUT) {
+        Ok(()) => {}
+        // Móc bị drop mà chưa gọi: luồng dựng đã kết thúc (panic hoặc không qua móc).
+        Err(RecvTimeoutError::Disconnected) => {
+            let panicked = builder.join().is_err();
+            panic!("{what}: luồng dựng kết thúc mà không tới móc (panic: {panicked})");
+        }
+        Err(RecvTimeoutError::Timeout) => {
+            panic!("{what}: luồng dựng không tới móc sau {HOOK_TIMEOUT:?}")
+        }
+    }
     assert!(built(&layout).is_none(), "{what}: chưa công bố");
     let shapes = shapes_during(&mut system, |s| {
         s.measure(text, &style);
@@ -1429,7 +1449,7 @@ fn lazy_part_published_during_reconcile_is_counted(
         before,
         "{what}: chưa công bố thì chưa cộng"
     );
-    resume.wait();
+    drop(resume);
     builder.join().expect("luồng dựng không panic");
     let part = built(&layout).expect("đã công bố");
     // Thao tác kế tiếp của cache (không có lần đối chiếu mỗi khung) phải cộng phần vừa công bố.
