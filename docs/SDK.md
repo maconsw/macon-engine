@@ -321,7 +321,7 @@ Biến môi trường của repo (không phải API): `MACON_REQUIRE_GPU` (thi�
 
 Việc dưới đây cần người ngồi trước máy có màn hình; test tự động (CPU) không thay được. Chưa làm nghĩa là chưa kiểm, không phải đã đạt.
 
-- **Profiler trên cửa sổ thật (R0-PROFILE)**, Windows 11 + RTX 5060: `cargo run --release -p macon-engine --example frame_report -- window --seconds 10 --level gpu`. Ghi bảng in ra vào `docs/research/r0-profile.md`. Cần thấy: `present` gần bằng số lần thử, `khoảng present` p50 quanh chu kỳ vsync, có mẫu GPU (`mẫu GPU` > 0) và `không ghép được` nhỏ; che cửa sổ hoặc thu nhỏ thì xuất hiện `SkippedHidden` mà id không nhảy cóc. Chưa kiểm.
+- **Profiler trên cửa sổ thật (R0-PROFILE)**, Windows 11 + RTX 5060: `cargo run --release -p macon-engine --example frame_report -- window --seconds 10 --level gpu`. Đã chạy một lượt mỗi kiểu (cửa sổ ở trên cùng; thu nhỏ 3 s giữa chừng), kết quả ở `docs/research/r0-profile.md` mục 5.1: có mẫu GPU, `không ghép được 0`, `id thiếu 0`, thu nhỏ cho một `SkippedHidden` mà id không nhảy cóc. Còn chưa kiểm: lỗi surface `Lost`/`Outdated` thật, nguyên nhân mất 23–25 % mẫu GPU, nhịp khung khác nhau giữa hai lượt, phạm vi mà timestamp GPU bao trùm, nhiều màn hình và tần số quét khác.
 
 - **`Context::set_ime_allowed` (E-TXT5, ADR 0016 QĐ-13), Windows 11 + bộ gõ Telex**, qua một ví dụ cửa sổ có ô nhập:
   - `set_ime_allowed(false)`, gõ `aa`: phải ra `Key` rồi `TextInput("a")` hai lần, không có `ImePreedit`.

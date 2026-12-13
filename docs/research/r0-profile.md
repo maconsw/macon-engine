@@ -28,7 +28,7 @@ gian là đồng hồ tường của cả `render` (gồm đọc ảnh về CPU)
 - `Counters` và `Timings` nằm trong khoảng ±1 % so với `Off` (p50 và trung bình). `Timings` không chậm hơn `Counters` một
   cách đo được: vài lần `Instant::now` mỗi khung nhỏ hơn nhiễu.
 - `GpuTimings` thêm khoảng 2,5–2,9 %: một submit resolve và một `map_async` mỗi lần thử, và vì offscreen chờ GPU lúc đọc
-  ảnh nên phần này nằm trên đường găng. Ở cửa sổ phần đọc về không chặn; chưa đo trên cửa sổ thật (mục 5).
+  ảnh nên phần này nằm trên đường găng. Ở cửa sổ phần đọc về không chặn; số đo trên cửa sổ thật ở mục 5.1.
 - Bộ đếm ở mọi mức là phép cộng số nguyên trên đường vẽ (kể cả `Off`, chỉ không công bố), nên `Off` so với `Counters`
   chỉ khác ở việc đọc `TextSystem::stats` hai lần mỗi lần thử.
 
@@ -127,10 +127,11 @@ và chạy lại, 2026-12-13 18:03–18:10, HEAD `d3180df` cộng bản sửa `f
 - Test chỉ so bộ đếm và id (QĐ-16): `frame_counters_are_equal_across_two_runs_of_the_same_scene` (hai lần chạy cùng cảnh
   trên adapter phần mềm cho bộ đếm bằng nhau), test id khung (`platform`, `headless`, `tests/headless.rs`).
 
-## 5. Chưa đo
+## 5. Chưa đo / chưa xác minh
 
-- Ánh xạ `FrameAttemptOutcome` với `Lost`/`Outdated` thật: chưa tái hiện được lỗi surface thật trong lượt đo (mục 5.1). Phần còn lại của
-  phép đo cửa sổ thật đã chạy, xem mục 5.1.
+- Đã đo: cửa sổ thật trên RTX 5060, hai lượt (mục 5.1).
+- Chưa xác minh: ánh xạ `FrameAttemptOutcome` với `Lost`/`Outdated` thật (chưa tái hiện được lỗi surface thật trong lượt
+  đo); nguyên nhân mất 23–25 % mẫu GPU; vì sao nhịp khung khác nhau giữa hai lượt; phạm vi mà timestamp GPU bao trùm.
 - So `Off` với bản trước ở độ phân giải 1 % giữa các tiến trình (mục 2).
 
 ### 5.1 Kết quả `frame_report window` trên cửa sổ thật (2026-12-13)
@@ -182,4 +183,6 @@ cargo run --release -p macon-engine --example frame_report -- window --seconds 1
    "GPU đo MỘT PHẦN" (lưới này chỉ dùng vài pass, ít hơn trần 16 pass mỗi lần thử).
 4. Ghi lại cả điều không đạt; không sửa số cho đẹp.
 
-Trạng thái: CHƯA đo (PR giữ mở tới khi có hai bảng này).
+Trạng thái: đã đo một lượt mỗi kiểu trên RTX 5060 (mục 5.1, chưa lặp). Còn chưa xác minh: `Lost`/`Outdated` thật, nguyên
+nhân mất 23–25 % mẫu GPU, nhịp khung khác nhau giữa hai lượt và phạm vi timestamp GPU (xem mục 5); cột GPU chưa nên dùng làm
+ngân sách tới khi xong các việc đó.
