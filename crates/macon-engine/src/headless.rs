@@ -957,6 +957,23 @@ mod tests {
         assert_eq!(pacer.now(), deadline);
     }
 
+    /// Gọi `set_ime_allowed` ở mọi sự kiện (cả hai giá trị) rồi thoát ở sự kiện đầu.
+    struct TogglesIme;
+    impl App for TogglesIme {
+        fn event(&mut self, _event: PlatformEvent, ctx: &mut Context) {
+            ctx.set_ime_allowed(false);
+            ctx.set_ime_allowed(true);
+            ctx.set_ime_allowed(false);
+            ctx.exit();
+        }
+    }
+
+    #[test]
+    fn set_ime_allowed_is_accepted_and_ignored_in_headless() {
+        // Không vẽ (`run_or_skip` panic nếu có khung) và không lỗi: lệnh IME bị bỏ qua.
+        run_or_skip(virtual_config(Duration::from_secs(1)), TogglesIme);
+    }
+
     struct Recorder(Arc<Mutex<Vec<String>>>);
     impl App for Recorder {
         fn event(&mut self, event: PlatformEvent, _ctx: &mut Context) {
