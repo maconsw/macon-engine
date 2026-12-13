@@ -47,7 +47,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `headless.rs` (theo import; 6 test)
   - `lifecycle.rs` (theo import; 4 test)
   - `limits.rs` (theo import; 6 test)
-  - `offscreen.rs` (theo import; 29 test)
+  - `offscreen.rs` (theo import; 30 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
   - `resource_snapshot.rs` (theo import; 2 test)
   - `text_color.rs` (theo import; 18 test)
@@ -77,7 +77,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `headless_script.rs` (theo import; 6 test)
   - `image_decode.rs` (theo import; 20 test)
   - `limits.rs` (theo import; 6 test)
-  - `offscreen.rs` (theo import; 29 test)
+  - `offscreen.rs` (theo import; 30 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
   - `resource_snapshot.rs` (theo import; 2 test)
   - `text_color.rs` (theo import; 18 test)
@@ -107,7 +107,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `headless_script.rs` (theo import; 6 test)
   - `lifecycle.rs` (theo import; 4 test)
   - `limits.rs` (theo import; 6 test)
-  - `offscreen.rs` (theo import; 29 test)
+  - `offscreen.rs` (theo import; 30 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
   - `resource_snapshot.rs` (theo import; 2 test)
   - `text_bidi.rs` (theo import; 12 test)
@@ -132,6 +132,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/gpu/frame.rs`: Kết quả của MỘT khung vẽ, thống nhất cho đường cửa sổ và đường offscreen. Chỉ chứa phép ánh xạ thuần (không gọi GPU) để test trực tiếp; nơi vẽ ở `gpu/surface.rs` và `offscreen.rs`.
   - `src/gpu/frame_timer.rs`: Đo thời gian GPU mỗi lần thử khung KHÔNG CHẶN (ADR 0017 QĐ-15), dùng cho cả cửa sổ lẫn offscreen ở mức `ProfileLevel::GpuTimings`.
   - `src/gpu/instance.rs`: Dữ liệu gửi lên GPU: đổi màu sRGB sang tuyến tính và mã hoá instance (16 f32) của hình chữ nhật.
+  - `src/gpu/lock.rs`: Khóa toàn cục tuần tự hoá vòng đời GPU (tạo/dùng/huỷ device) trong một tiến trình.
   - `src/gpu/mod.rs`: (gốc module, mô tả ở trên)
   - `src/gpu/pipeline.rs`: Pipeline render dùng chung: hình chữ nhật, và quad có texture (atlas glyph, viewport).
   - `src/gpu/recovery.rs`: Phục hồi khi không lấy được khung từ bề mặt, và giới hạn vẽ lại (bề mặt, atlas glyph).
@@ -142,7 +143,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/gpu/timer.rs`: Đo thời gian GPU của các lớp vẽ bằng timestamp query. Chỉ để benchmark: mặc định tắt, và chỉ có khi adapter hỗ trợ `TIMESTAMP_QUERY`. Bật thì mỗi lớp vẽ phải chờ GPU xong (đồng bộ) nên làm chậm khung; đừng bật trong ứng dụng thật.
   - `src/gpu/viewport.rs`: Texture của viewport nhúng: vẽ nội dung vào texture riêng, ghép lên khung như một quad 1:1.
 - Điểm vào (mục `pub` cấp tệp gốc): (không có)
-- `pub use` ở tệp gốc: `Gpu`, `MAX_FRAME_RETRIES`, `Renderer`, `checked_target_size`, `drawn_outcome`, `offscreen_result`, `presented_attempt_outcome`, `recovery_after`, `surface_attempt_outcome`, `surface_failure_outcome`
+- `pub use` ở tệp gốc: `Gpu`, `MAX_FRAME_RETRIES`, `Renderer`, `checked_target_size`, `drawn_outcome`, `lock_gpu`, `offscreen_result`, `presented_attempt_outcome`, `recovery_after`, `surface_attempt_outcome`, `surface_failure_outcome`, `test_gpu`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `profile`, `resource`, `runtime`, `text`
 - Được dùng bởi: `offscreen`, `platform`
 - Test đơn vị trong module (`#[test]`): 59
@@ -189,7 +190,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Được dùng bởi: `headless`
 - Test đơn vị trong module (`#[test]`): 4
 - Test tích hợp (`tests/`):
-  - `offscreen.rs` (theo tên; 29 test)
+  - `offscreen.rs` (theo tên; 30 test)
   - `api_hygiene.rs` (theo import; 10 test)
   - `budget.rs` (theo import; 10 test)
   - `clip.rs` (theo import; 8 test)
@@ -229,11 +230,11 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): struct `FrameReport`, `FrameStats`, `GpuSample`, `Percentiles`; enum `FrameAttemptOutcome`, `ProfileLevel`
 - Phụ thuộc: `text`
 - Được dùng bởi: `gpu`, `headless`, `offscreen`, `platform`, `runtime`
-- Test đơn vị trong module (`#[test]`): 9
+- Test đơn vị trong module (`#[test]`): 10
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 10 test)
   - `headless.rs` (theo import; 6 test)
-  - `offscreen.rs` (theo import; 29 test)
+  - `offscreen.rs` (theo import; 30 test)
 
 ## resource
 
@@ -325,7 +326,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `hardening_repro2.rs` (theo import; 10 test)
   - `lifecycle.rs` (theo import; 4 test)
   - `limits.rs` (theo import; 6 test)
-  - `offscreen.rs` (theo import; 29 test)
+  - `offscreen.rs` (theo import; 30 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
   - `resource_snapshot.rs` (theo import; 2 test)
   - `viewport_text.rs` (theo import; 4 test)
