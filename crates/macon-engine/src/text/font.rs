@@ -151,19 +151,24 @@ impl TextSystem {
         }
         let before: HashSet<fontdb::ID> = self.fonts.db().faces().map(|f| f.id).collect();
         self.fonts.db_mut().load_font_data(font_data);
-        let new = self
+        // Mọi face vừa thêm (kể cả các face sau của TTC) là của app, không phải của hệ điều hành:
+        // `system_font` phải bỏ qua chúng dù trùng tên họ.
+        let added: Vec<&fontdb::FaceInfo> = self
             .fonts
             .db()
             .faces()
-            .find(|face| !before.contains(&face.id))
-            .and_then(|face| {
-                face.families
-                    .first()
-                    .map(|(name, _)| (face.id, name.clone()))
-            });
+            .filter(|face| !before.contains(&face.id))
+            .collect();
+        let new = added.first().and_then(|face| {
+            face.families
+                .first()
+                .map(|(name, _)| (face.id, name.clone()))
+        });
+        let added_ids: Vec<fontdb::ID> = added.iter().map(|face| face.id).collect();
         let Some((id, family)) = new else {
             return Err(Error::Font("font data contains no usable face".into()));
         };
+        self.app_faces.extend(added_ids);
         self.cache.clear();
         self.font_bytes += size;
         let font_id = self.mint(self.loaded.len());
@@ -184,6 +189,9 @@ impl TextSystem {
     /// thường, vd. `"Consolas"`) và cấp [`FontId`] cho nó, để dùng với [`FontFamily::Font`] hoặc
     /// [`TextSystem::set_generic`]. Chọn face thường (weight 400, kiểu thường) của họ đó.
     ///
+    /// Chỉ xét font của hệ điều hành: font app nạp bằng [`TextSystem::load_font`] bị bỏ qua dù trùng
+    /// tên họ (họ chỉ có ở font app thì kết quả là `None`).
+    ///
     /// Font do hệ điều hành sở hữu nên không tính vào ngân sách byte font (xem
     /// [`TextSystem::set_font_byte_budget`]); vẫn tính vào [`MAX_FONTS`]. Gọi lại với cùng tên trả
     /// cùng `FontId`. Hàm này KHÔNG bao giờ đổi họ generic: muốn dùng làm `Monospace` thì gọi thêm
@@ -195,11 +203,7 @@ impl TextSystem {
         if !self.has_system_fonts {
             return None;
         }
-        let query = fontdb::Query {
-            families: &[Family::Name(family_name)],
-            ..fontdb::Query::default()
-        };
-        let face = self.fonts.db().query(&query)?;
+        let face = self.system_face(family_name)?;
         if let Some(index) = self.loaded.iter().position(|f| f.id == face) {
             return Some(self.mint(index));
         }
@@ -211,6 +215,25 @@ impl TextSystem {
             family: family_name.to_owned(),
         });
         Some(self.mint(self.loaded.len() - 1))
+    }
+
+    /// Face HỆ ĐIỀU HÀNH thường nhất (weight 400, kiểu và độ giãn thường; gần nhất nếu họ không có
+    /// face đó) của họ `family_name`. Không dùng `fontdb::Database::query`: nó lọc theo tên họ trên
+    /// mọi face, kể cả font app nạp bằng `load_font` cùng tên, nên có thể trả nhầm font của app.
+    fn system_face(&self, family_name: &str) -> Option<fontdb::ID> {
+        self.fonts
+            .db()
+            .faces()
+            .filter(|face| !self.app_faces.contains(&face.id))
+            .filter(|face| face.families.iter().any(|(name, _)| name == family_name))
+            .min_by_key(|face| {
+                (
+                    face.style != fontdb::Style::Normal,
+                    face.stretch != fontdb::Stretch::Normal,
+                    face.weight.0.abs_diff(400),
+                )
+            })
+            .map(|face| face.id)
     }
 
     /// `Some(true)` nếu face của `id` tự khai báo là đơn cách (bảng `post` của font); `Some(false)`

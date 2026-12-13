@@ -1,5 +1,6 @@
 //! Đo và dàn chữ bằng cosmic-text. Kiểu của cosmic-text không lộ ra ngoài module này và `render`.
 
+use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 
 use cosmic_text::fontdb;
@@ -37,6 +38,8 @@ pub struct TextSystem {
     fonts: FontSystem,
     swash: SwashCache,
     loaded: Vec<LoadedFont>,
+    /// Face do app nạp bằng `load_font` (không phải font hệ điều hành); `system_font` bỏ qua chúng.
+    app_faces: HashSet<fontdb::ID>,
     /// Mã của hệ thống này, ghi vào mọi [`FontId`] nó cấp.
     owner: u64,
     config: FontConfig,
@@ -58,6 +61,7 @@ impl TextSystem {
             fonts,
             swash: SwashCache::new(),
             loaded: Vec::new(),
+            app_faces: HashSet::new(),
             owner: NEXT_OWNER.fetch_add(1, Ordering::Relaxed),
             config: FontConfig::default(),
             generics: [None; 3],

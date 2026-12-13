@@ -623,6 +623,35 @@ mod system_fonts {
         assert!(system.layout_text("Tiếng Việt", &style, &[]).is_ok());
     }
 
+    /// QĐ-3: `system_font` chỉ trả font hệ điều hành, không bao giờ font app nạp bằng `load_font`.
+    #[test]
+    fn system_font_never_returns_an_app_loaded_font() {
+        // Họ chỉ có ở font app nạp: không phải font hệ thống.
+        let mut system = fake_system(&[BEVIETNAM]);
+        let app = system.load_font(MONO.to_vec()).unwrap();
+        assert_eq!(system.font_by_name("MaconTestMono"), Some(app));
+        assert_eq!(system.system_font("MaconTestMono"), None);
+        assert_eq!(system.loaded.len(), 1, "không cấp thêm FontId nào");
+
+        // Họ trùng tên ở cả hai nguồn: trả face hệ thống, không phải bản app nạp sau.
+        let mut system = fake_system(&[BEVIETNAM]);
+        let system_face = system
+            .fonts
+            .db()
+            .faces()
+            .find(|f| f.families.iter().any(|(n, _)| n == BEVIETNAM_FAMILY))
+            .unwrap()
+            .id;
+        let app = system.load_font(BEVIETNAM.to_vec()).unwrap();
+        let app_face = system.font(app).unwrap().id;
+        assert_ne!(system_face, app_face);
+        let found = system.system_font(BEVIETNAM_FAMILY).unwrap();
+        assert_ne!(found, app);
+        assert_eq!(system.font(found).unwrap().id, system_face);
+        assert_eq!(system.system_font(BEVIETNAM_FAMILY), Some(found));
+        assert_eq!(system.stats().font_bytes, BEVIETNAM.len() as u64);
+    }
+
     #[test]
     fn system_font_respects_max_fonts_but_returns_existing_ids() {
         let mut system = fake_system(&[BEVIETNAM, MONO]);
