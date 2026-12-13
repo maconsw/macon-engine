@@ -1,8 +1,9 @@
 //! E-TXT2: font hệ thống theo tên (`TextSystem::system_font`), `is_monospace`, và nạp font không còn
 //! chiếm họ generic khi hệ thống có font hệ thống. CPU thuần, không cần GPU hay cửa sổ.
 //!
-//! Phần dùng font thật của máy (Consolas) chỉ chạy trên Windows; thiếu font thì in `SKIPPED`
-//! (đặt `MACON_REQUIRE_GPU` thì thiếu font là lỗi).
+//! Phần dùng font thật của máy chỉ chạy trên Windows. Ca riêng Consolas thiếu font thì in `SKIPPED`
+//! (kể cả khi đặt `MACON_REQUIRE_GPU`); ca QĐ-5 chấp nhận Cascadia Mono hoặc Consolas, và đặt
+//! `MACON_REQUIRE_GPU` thì thiếu cả hai là lỗi.
 
 use macon_engine::text::{FontFamily, TextStyle, TextSystem};
 
@@ -62,11 +63,9 @@ fn unknown_system_font_is_none_and_loading_a_font_keeps_sans() {
 #[test]
 fn consolas_by_name_becomes_the_monospace_generic() {
     let Some(mut text) = system() else { return };
+    // Thiếu riêng Consolas không phải lỗi (ADR 0016 §6 E-TXT2 (5): in `SKIPPED`), kể cả khi đặt
+    // `MACON_REQUIRE_GPU`: máy chỉ có Cascadia Mono vẫn thoả QĐ-5, ca đó do test bên dưới kiểm.
     let Some(id) = text.system_font("Consolas") else {
-        assert!(
-            std::env::var_os("MACON_REQUIRE_GPU").is_none(),
-            "MACON_REQUIRE_GPU set but Consolas is not installed"
-        );
         eprintln!("SKIPPED: Consolas is not installed");
         return;
     };
