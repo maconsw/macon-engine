@@ -191,7 +191,10 @@ pub(crate) fn map_physical(key: WinitPhysical) -> PhysicalKey {
     }
 }
 
-/// Mã quét gốc, không đổi; `0` khi hệ điều hành không báo mã.
+/// Mã quét gốc, không đổi. `0` là mã dành cho "thiếu mã hoặc mã 0 của nguồn": hệ điều hành không
+/// báo mã (`NativeKeyCode::Unidentified`) ra `0`, và mã gốc đúng bằng `0` (vd. `Xkb(0)`) cũng ra
+/// `0`; hai trường hợp này không phân biệt được. Phân biệt chỉ có giá trị với mã khác `0` trong
+/// cùng một nguồn.
 fn native_code(native: NativeKeyCode) -> u32 {
     match native {
         NativeKeyCode::Unidentified => 0,

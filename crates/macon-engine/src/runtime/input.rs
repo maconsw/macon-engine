@@ -501,11 +501,14 @@ pub enum PhysicalKey {
     /// XKB/macOS/Android), giữ nguyên giá trị hệ điều hành báo. Không bao giờ trùng với
     /// [`PhysicalKey::Unnamed`] vì hai biến thể khác nhau.
     ///
-    /// Hai sự kiện của CÙNG một phím có cùng mã, nên ghép nhấn/nhả được bằng `==`. Riêng
-    /// `Unidentified(0)` nghĩa là KHÔNG biết mã (hệ điều hành không báo, hoặc kịch bản headless gõ
-    /// ký tự ngoài bố cục US): mọi phím như vậy trùng nhau, nên ghép nhấn/nhả bằng nó không tin
-    /// được; khi đó dùng thêm phím logic. Mã chỉ có nghĩa trên máy báo nó (khác nhau giữa các hệ
-    /// điều hành), không phải hợp đồng.
+    /// Hai sự kiện của CÙNG một phím có cùng mã, nên ghép nhấn/nhả được bằng `==`; hai phím khác
+    /// nhau được phân biệt khi cả hai có mã hữu dụng (khác `0`) trong cùng một nguồn (cùng hệ điều
+    /// hành). `0` là mã dành cho "thiếu mã HOẶC mã 0 của nguồn": hệ điều hành không báo mã
+    /// (`NativeKeyCode::Unidentified`), mã gốc báo đúng `0` (vd. `Xkb(0)`), hoặc kịch bản headless
+    /// gõ ký tự ngoài bố cục US đều ra `Unidentified(0)` và KHÔNG phân biệt được với nhau. Mọi
+    /// phím như vậy trùng nhau, nên ghép nhấn/nhả bằng nó không tin được; khi đó dùng thêm phím
+    /// logic. Mã chỉ có nghĩa trên máy báo nó (khác nhau giữa các hệ điều hành), không phải hợp
+    /// đồng.
     Unidentified(u32),
 }
 
