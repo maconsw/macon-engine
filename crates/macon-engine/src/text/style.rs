@@ -31,19 +31,99 @@ impl TextStyle {
         }
     }
 
-    /// Đặt chiều rộng tối đa (dp).
+    /// Đặt chiều rộng tối đa (dp) trước khi xuống dòng.
     #[must_use]
-    pub const fn wrapped(mut self, max_width: f32) -> Self {
+    pub const fn with_max_width(mut self, max_width: f32) -> Self {
         self.max_width = Some(max_width);
         self
     }
 
     /// Đặt họ font.
     #[must_use]
-    pub const fn family(mut self, family: FontFamily) -> Self {
+    pub const fn with_family(mut self, family: FontFamily) -> Self {
         self.family = family;
         self
     }
+
+    /// Đặt chiều rộng tối đa (dp). Tên cũ của [`TextStyle::with_max_width`]: còn dùng được, sẽ bị
+    /// đánh dấu `#[deprecated]` ở bước phá API của chuỗi E-TXT3+ (ADR 0016, QĐ-12).
+    #[must_use]
+    pub const fn wrapped(self, max_width: f32) -> Self {
+        self.with_max_width(max_width)
+    }
+
+    /// Đặt họ font. Tên cũ của [`TextStyle::with_family`]: còn dùng được, sẽ bị đánh dấu
+    /// `#[deprecated]` ở bước phá API của chuỗi E-TXT3+ (ADR 0016, QĐ-12).
+    #[must_use]
+    pub const fn family(self, family: FontFamily) -> Self {
+        self.with_family(family)
+    }
+}
+
+/// Độ đậm của chữ theo thang OpenType `wght` (1..=1000; 400 là thường, 700 là đậm).
+///
+/// Kiểu của engine, không lộ kiểu của `fontdb`. CHƯA nối vào [`TextStyle`]: `TextStyle` chưa có
+/// trường độ đậm và dàn chữ chưa dùng giá trị này (sẽ nối ở bước phá API của chuỗi E-TXT3+,
+/// ADR 0016, QĐ-10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FontWeight(u16);
+
+impl FontWeight {
+    /// Giá trị nhỏ nhất hợp lệ.
+    const MIN: u16 = 1;
+    /// Giá trị lớn nhất hợp lệ.
+    const MAX: u16 = 1000;
+
+    /// Mảnh (100).
+    pub const THIN: Self = Self(100);
+    /// Rất nhẹ (200).
+    pub const EXTRA_LIGHT: Self = Self(200);
+    /// Nhẹ (300).
+    pub const LIGHT: Self = Self(300);
+    /// Thường (400).
+    pub const NORMAL: Self = Self(400);
+    /// Vừa (500).
+    pub const MEDIUM: Self = Self(500);
+    /// Bán đậm (600).
+    pub const SEMIBOLD: Self = Self(600);
+    /// Đậm (700).
+    pub const BOLD: Self = Self(700);
+    /// Rất đậm (800).
+    pub const EXTRA_BOLD: Self = Self(800);
+    /// Đen (900).
+    pub const BLACK: Self = Self(900);
+
+    /// Độ đậm `value`, kẹp vào 1..=1000.
+    pub const fn new(value: u16) -> Self {
+        if value < Self::MIN {
+            Self(Self::MIN)
+        } else if value > Self::MAX {
+            Self(Self::MAX)
+        } else {
+            Self(value)
+        }
+    }
+
+    /// Giá trị số (1..=1000).
+    pub const fn value(self) -> u16 {
+        self.0
+    }
+}
+
+/// Kiểu nghiêng của chữ.
+///
+/// CHƯA nối vào [`TextStyle`] (xem [`FontWeight`]; ADR 0016, QĐ-11). `#[non_exhaustive]`: ngoài
+/// crate, `match` phải có nhánh `_`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum FontStyle {
+    /// Thẳng.
+    #[default]
+    Normal,
+    /// Nghiêng theo face nghiêng của họ font.
+    Italic,
+    /// Nghiêng cơ học (xiên) của face thẳng.
+    Oblique,
 }
 
 /// Cỡ chữ tối đa (dp). Kẹp theo dp TRƯỚC khi nhân scale để `measure` (scale 1) và vẽ (mọi scale)

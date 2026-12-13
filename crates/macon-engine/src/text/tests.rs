@@ -60,7 +60,7 @@ fn wrapping_stays_within_max_width() {
     let Some(mut system) = system() else { return };
     let text = "Nguyễn Thị Ánh Tuyết đang học tiếng Việt ở thành phố Hồ Chí Minh";
     let single = system.measure(text, &STYLE);
-    let wrapped = system.measure(text, &STYLE.wrapped(150.0));
+    let wrapped = system.measure(text, &STYLE.with_max_width(150.0));
     assert!(wrapped.width <= 150.0, "{}", wrapped.width);
     assert!(wrapped.height > single.height);
 }
@@ -95,10 +95,63 @@ fn embedded_font_has_no_notdef_and_rejects_garbage() {
 #[test]
 fn style_builders() {
     let style = TextStyle::new(12.0)
-        .wrapped(80.0)
-        .family(FontFamily::Monospace);
+        .with_max_width(80.0)
+        .with_family(FontFamily::Monospace);
     assert_eq!(style.max_width, Some(80.0));
     assert_eq!(style.family, FontFamily::Monospace);
+}
+
+/// Tên cũ (`wrapped`, `family`) còn dùng được và cho đúng kết quả của tên `with_*`.
+#[test]
+fn old_style_builder_names_match_the_with_builders() {
+    assert_eq!(
+        TextStyle::new(12.0)
+            .wrapped(80.0)
+            .family(FontFamily::Monospace),
+        TextStyle::new(12.0)
+            .with_max_width(80.0)
+            .with_family(FontFamily::Monospace)
+    );
+}
+
+/// Hai builder mới dùng được trong ngữ cảnh `const`.
+#[test]
+fn style_with_builders_are_const() {
+    const STYLE: TextStyle = TextStyle::new(10.0)
+        .with_family(FontFamily::Serif)
+        .with_max_width(33.0);
+    assert_eq!(STYLE.family, FontFamily::Serif);
+    assert_eq!(STYLE.max_width, Some(33.0));
+}
+
+#[test]
+fn font_weight_clamps_and_has_standard_constants() {
+    assert_eq!(FontWeight::new(0).value(), 1);
+    assert_eq!(FontWeight::new(1).value(), 1);
+    assert_eq!(FontWeight::new(400), FontWeight::NORMAL);
+    assert_eq!(FontWeight::new(1000).value(), 1000);
+    assert_eq!(FontWeight::new(u16::MAX).value(), 1000);
+    let named = [
+        (FontWeight::THIN, 100),
+        (FontWeight::EXTRA_LIGHT, 200),
+        (FontWeight::LIGHT, 300),
+        (FontWeight::NORMAL, 400),
+        (FontWeight::MEDIUM, 500),
+        (FontWeight::SEMIBOLD, 600),
+        (FontWeight::BOLD, 700),
+        (FontWeight::EXTRA_BOLD, 800),
+        (FontWeight::BLACK, 900),
+    ];
+    for (weight, value) in named {
+        assert_eq!(weight.value(), value);
+    }
+    assert!(FontWeight::NORMAL < FontWeight::BOLD);
+}
+
+#[test]
+fn font_style_defaults_to_normal() {
+    assert_eq!(FontStyle::default(), FontStyle::Normal);
+    assert_ne!(FontStyle::Italic, FontStyle::Oblique);
 }
 
 const VIETNAMESE_LETTERS: &str = "aàáảãạăằắẳẵặâầấẩẫậbcdđeèéẻẽẹêềếểễệghiìíỉĩịklmnoòóỏõọôồốổỗộơờớởỡợpqrstuùúủũụưừứửữựvxyỳýỷỹỵAÀÁẢÃẠĂẰẮẲẴẶÂẦẤẨẪẬBCDĐEÈÉẺẼẸÊỀẾỂỄỆGHIÌÍỈĨỊKLMNOÒÓỎÕỌÔỒỐỔỖỘƠỜỚỞỠỢPQRSTUÙÚỦŨỤƯỪỨỬỮỰVXYỲÝỶỸỴ";
@@ -155,7 +208,7 @@ fn fallback_order_is_the_apps_order() {
     let primary = system.load_font(TEST_PRIMARY.to_vec()).unwrap();
     let one = system.load_font(TEST_ONE.to_vec()).unwrap();
     let two = system.load_font(TEST_TWO.to_vec()).unwrap();
-    let style = TextStyle::new(16.0).family(FontFamily::Font(primary));
+    let style = TextStyle::new(16.0).with_family(FontFamily::Font(primary));
     // "x" có trong cả One và Two (Primary không có): font đứng trước trong danh sách thắng.
     system
         .set_font_config(FontConfig::default().with_fallback(vec![one, two]))
@@ -201,7 +254,7 @@ fn draw_path_in_strict_mode_still_draws_and_counts() {
     system
         .set_font_config(FontConfig::default().with_mode(FontMode::Strict))
         .unwrap();
-    let style = TextStyle::new(16.0).family(FontFamily::Font(primary));
+    let style = TextStyle::new(16.0).with_family(FontFamily::Font(primary));
     let glyphs = system.layout("a\u{416}", &style, 1.0);
     assert_eq!(glyphs.len(), 2);
     assert_eq!(system.stats().glyphs_missing, 1);
@@ -212,7 +265,7 @@ fn layout_counts_missing_and_fallback_into_stats() {
     let mut system = TextSystem::deterministic();
     let primary = system.load_font(TEST_PRIMARY.to_vec()).unwrap();
     let one = system.load_font(TEST_ONE.to_vec()).unwrap();
-    let style = TextStyle::new(16.0).family(FontFamily::Font(primary));
+    let style = TextStyle::new(16.0).with_family(FontFamily::Font(primary));
     let start = system.stats();
     assert_eq!(
         (start.glyphs_missing, start.glyphs_fallback, start.shapes),
@@ -379,7 +432,7 @@ fn caret_rects_in_dp_do_not_depend_on_scale() {
     let font = include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf").to_vec();
     let mut system = TextSystem::with_font_data(font).unwrap();
     let text = "Việt Nam có nhiều dấu: ặ ữ ế";
-    let style = TextStyle::new(14.0).wrapped(120.0);
+    let style = TextStyle::new(14.0).with_max_width(120.0);
     let one = system.build_layout(text, &style, Vec::new(), 1.0).unwrap();
     let boundaries: Vec<usize> = crate::text_index::grapheme_to_byte_all(text);
     for scale in [1.25_f32, 1.5, 2.0] {
@@ -612,7 +665,7 @@ mod system_fonts {
     fn system_font_id_is_usable_for_layout_and_strict_validation() {
         let mut system = fake_system(&[BEVIETNAM]);
         let id = system.system_font(BEVIETNAM_FAMILY).unwrap();
-        let style = TextStyle::new(16.0).family(FontFamily::Font(id));
+        let style = TextStyle::new(16.0).with_family(FontFamily::Font(id));
         let layout = system.layout_text("Tiếng Việt", &style, &[]).unwrap();
         assert!(layout.size().width > 0.0);
         let report = layout.glyph_report();
@@ -690,7 +743,7 @@ mod system_fonts {
         assert_eq!(system.generics[2], system.font_by_name("MaconTestMono"));
         // Font hệ thống không tốn byte; mono giờ đo đều như font đơn cách.
         assert_eq!(system.stats().font_bytes, 0);
-        let style = TextStyle::new(20.0).family(FontFamily::Monospace);
+        let style = TextStyle::new(20.0).with_family(FontFamily::Monospace);
         assert_eq!(
             system.measure("iiii", &style),
             system.measure("MMMM", &style)
@@ -729,7 +782,7 @@ mod system_fonts {
 
     /// Face mà từng glyph của `text` thực sự dùng khi dàn chữ.
     fn shaped_faces(system: &mut TextSystem, text: &str, family: FontFamily) -> Vec<fontdb::ID> {
-        let style = TextStyle::new(16.0).family(family);
+        let style = TextStyle::new(16.0).with_family(family);
         let buffer = system.shape(text, &style, 1.0).expect("dàn được");
         buffer
             .layout_runs()
@@ -868,7 +921,7 @@ mod system_fonts {
             assert!(used.iter().all(|f| *f == used[0]), "{used:?}");
             assert_eq!(system.primary_font(family), Some(used[0]));
             let report = system
-                .validate("abc", &TextStyle::new(16.0).family(family))
+                .validate("abc", &TextStyle::new(16.0).with_family(family))
                 .unwrap();
             assert_eq!((report.missing, report.fallback), (0, 0), "{id:?}");
         }
@@ -891,7 +944,7 @@ mod system_fonts {
         let mut system = TextSystem::with_font_data(MONO.to_vec()).unwrap();
         let id = system.font_by_name("MaconTestMono").unwrap();
         assert_eq!(system.is_monospace(id), Some(true));
-        let style = TextStyle::new(20.0).family(FontFamily::Monospace);
+        let style = TextStyle::new(20.0).with_family(FontFamily::Monospace);
         let narrow = system.measure("iiii", &style);
         let wide = system.measure("MMMM", &style);
         assert_eq!(narrow, wide);
