@@ -230,7 +230,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): struct `FrameReport`, `FrameStats`, `GpuSample`, `Percentiles`; enum `FrameAttemptOutcome`, `ProfileLevel`
 - Phụ thuộc: `text`
 - Được dùng bởi: `gpu`, `headless`, `offscreen`, `platform`, `runtime`
-- Test đơn vị trong module (`#[test]`): 11
+- Test đơn vị trong module (`#[test]`): 12
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 10 test)
   - `headless.rs` (theo import; 6 test)

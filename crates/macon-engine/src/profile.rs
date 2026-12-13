@@ -462,6 +462,9 @@ impl Percentiles {
 ///   `gpu_passes_untimed` của lần thử gốc (không phải của lần thử mang mẫu về trễ); mẫu của lần thử
 ///   có pass không đo vẫn vào `gpu_ns` nhưng được đếm ở `gpu_partial` và `gpu_passes_untimed` để người
 ///   đọc biết `gpu_ns` ở đó là một phần.
+/// - Lần thử có pass không đo mà KHÔNG có mẫu GPU nào trong chuỗi (vd. cả vòng query bận nên không pass
+///   nào được đo, hoặc mẫu bị bỏ hay chưa về) không vào `gpu_ns`; chúng được tổng hợp riêng ở
+///   `gpu_unsampled` và `gpu_unsampled_passes_untimed`, để số pass bỏ đo không biến mất khỏi báo cáo.
 ///
 /// ```
 /// use macon_engine::profile::{FrameReport, FrameStats};
@@ -507,6 +510,12 @@ pub struct FrameReport {
     /// Tổng số pass không được đo (`FrameStats::gpu_passes_untimed`) của các lần thử gốc đếm ở
     /// `gpu_partial`.
     pub gpu_passes_untimed: u64,
+    /// Số lần thử (mọi `outcome`) có pass không được đo GPU mà không có mẫu GPU nào mang `attempt_id` của
+    /// chúng trong chuỗi: cả vòng query bận nên không pass nào được đo, hoặc mẫu bị bỏ hay chưa về kịp
+    /// lúc chuỗi kết thúc. Khác `gpu_partial` (lần thử CÓ mẫu nhưng chỉ phủ một phần pass).
+    pub gpu_unsampled: u64,
+    /// Tổng `FrameStats::gpu_passes_untimed` của các lần thử đếm ở `gpu_unsampled`.
+    pub gpu_unsampled_passes_untimed: u64,
 }
 
 impl FrameReport {
@@ -551,6 +560,14 @@ impl FrameReport {
                 _ => unmatched += 1,
             }
         }
+        let (mut gpu_unsampled, mut gpu_unsampled_passes_untimed) = (0, 0);
+        for s in unique
+            .iter()
+            .filter(|s| s.gpu_passes_untimed > 0 && !samples.contains_key(&s.frame_attempt_id))
+        {
+            gpu_unsampled += 1;
+            gpu_unsampled_passes_untimed += u64::from(s.gpu_passes_untimed);
+        }
         Self {
             attempts: unique.len() as u64,
             presented: presented.len() as u64,
@@ -575,6 +592,8 @@ impl FrameReport {
                 .sum(),
             gpu_partial,
             gpu_passes_untimed,
+            gpu_unsampled,
+            gpu_unsampled_passes_untimed,
         }
     }
 }
@@ -610,6 +629,14 @@ impl fmt::Display for FrameReport {
                 "GPU đo MỘT PHẦN: {} mẫu thiếu pass (tổng {} pass không đo); số GPU của các mẫu đó \
                  thấp hơn thời gian thật của khung",
                 self.gpu_partial, self.gpu_passes_untimed
+            )?;
+        }
+        if self.gpu_unsampled > 0 {
+            writeln!(
+                f,
+                "GPU BỎ ĐO: {} lần thử có pass không đo mà không có mẫu GPU (tổng {} pass không đo); \
+                 các lần thử đó không có mặt trong hàng GPU",
+                self.gpu_unsampled, self.gpu_unsampled_passes_untimed
             )?;
         }
         writeln!(f)?;
@@ -967,6 +994,51 @@ mod tests {
         let text = full.to_string();
         assert!(!text.contains("MỘT PHẦN"), "{text}");
         assert!(text.contains("| GPU | 1 |"), "{text}");
+    }
+
+    /// Cả vòng query bận: `FrameTimer::begin` trả `false`, mọi pass của lần thử đếm vào
+    /// `gpu_passes_untimed` và không có mẫu nào mang id của nó. Số này không được biến mất khỏi báo cáo.
+    #[test]
+    fn report_counts_untimed_passes_of_attempts_that_have_no_gpu_sample() {
+        use FrameAttemptOutcome as O;
+        let mut s1 = stats(1, Some(1), O::Presented);
+        s1.gpu_passes_untimed = 3; // vòng đầy: không mẫu nào của lần thử 1
+        let mut s2 = stats(2, Some(2), O::Presented);
+        s2.gpu_passes_untimed = 2; // cũng không mẫu
+        let mut s3 = stats(3, Some(3), O::Presented);
+        s3.gpu_passes_untimed = 4; // có mẫu về trễ ở lần thử 4 và chỉ phủ một phần
+        let mut s4 = stats(4, Some(4), O::Presented);
+        s4.gpu = Some(GpuSample {
+            attempt_id: 3,
+            ns: 50,
+        });
+        let report = FrameReport::from_stats(&[s1, s2, s3, s4]);
+        assert!(report.gpu_ns.is_some());
+        assert_eq!((report.gpu_partial, report.gpu_passes_untimed), (1, 4));
+        assert_eq!(
+            (report.gpu_unsampled, report.gpu_unsampled_passes_untimed),
+            (2, 5),
+            "lần thử 1 và 2 không có mẫu; lần thử 3 đã có mẫu một phần nên không đếm lại"
+        );
+        let text = report.to_string();
+        assert!(text.contains("GPU BỎ ĐO: 2 lần thử"), "{text}");
+        assert!(text.contains("tổng 5 pass không đo"), "{text}");
+        // Không mẫu GPU nào trong cả chuỗi: hàng GPU rỗng nhưng số pass bỏ đo vẫn hiện.
+        let only = FrameReport::from_stats(&[s1, s2]);
+        assert!(only.gpu_ns.is_none());
+        assert_eq!(
+            (
+                only.gpu_partial,
+                only.gpu_unsampled,
+                only.gpu_unsampled_passes_untimed
+            ),
+            (0, 2, 5)
+        );
+        assert!(only.to_string().contains("| GPU | 0 | —"));
+        // Không có pass bỏ đo thì không có dòng cảnh báo.
+        let clean = FrameReport::from_stats(&[stats(1, Some(1), O::Presented)]);
+        assert_eq!(clean.gpu_unsampled, 0);
+        assert!(!clean.to_string().contains("BỎ ĐO"));
     }
 
     #[test]
