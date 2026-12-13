@@ -6,6 +6,10 @@
 //! - `V` hoặc nhả chuột giữa: xin đọc clipboard; in độ dài, thời gian từ lúc xin tới lúc nhận, và hex của
 //!   tối đa 64 byte đầu (để so byte với chuỗi đã chép từ Notepad).
 //! - `T`: xin đọc từ hẹn giờ 1 s sau (không phải cử chỉ): phải in `NotAllowed`.
+//! - `W`: hẹn giờ 8 s rồi chép chuỗi `GHI-TU-HEN-GIO` (không phải cử chỉ, nhưng ghi không cần cử chỉ).
+//!   Nhấn `W`, chuyển sang cửa sổ khác trước 8 s, đến hạn thì probe in `ghi từ hẹn giờ khi focus=false`
+//!   và clipboard KHÔNG đổi (lệnh ghi lúc không focus bị bỏ); giữ focus thì clipboard thành
+//!   `GHI-TU-HEN-GIO`.
 //! - `Esc` hoặc đóng cửa sổ: thoát.
 //!
 //! Chạy: `cargo run -p macon-engine --example clipboard_probe`. Kết quả ghi vào
@@ -16,6 +20,7 @@ use std::time::{Duration, Instant};
 use macon_engine::geometry::{Color, Size};
 use macon_engine::input::{ButtonState, Key, NamedKey, PointerButton};
 use macon_engine::platform::{self, App, Context, PlatformEvent, WindowConfig};
+use macon_engine::scheduler::TimerId;
 
 /// "Tiếng Việt tổ hợp" dạng NFD: chữ cơ sở + dấu tổ hợp.
 const NFD: &str = "Tie\u{302}\u{301}ng Vie\u{323}\u{302}t to\u{302}\u{309} ho\u{31b}\u{323}p";
@@ -23,9 +28,20 @@ const NFD: &str = "Tie\u{302}\u{301}ng Vie\u{323}\u{302}t to\u{302}\u{309} ho\u{
 /// Kích thước chuỗi lớn để đo dán (10 MiB, dưới giới hạn 16 MiB).
 const LARGE_BYTES: usize = 10 * 1024 * 1024;
 
+/// Chuỗi ghi từ hẹn giờ (phím `W`); khác `NFD` để thấy clipboard có đổi hay không.
+const TIMER_MARK: &str = "GHI-TU-HEN-GIO";
+
+/// Độ trễ của phím `W`: đủ để người dùng chuyển focus sang cửa sổ khác.
+const WRITE_DELAY: Duration = Duration::from_secs(8);
+
 #[derive(Default)]
 struct Probe {
     requested_at: Option<Instant>,
+    /// Hẹn giờ của `T` (đọc) và của `W` (ghi); `Timer` nào đến thì làm việc tương ứng.
+    read_timer: Option<TimerId>,
+    write_timer: Option<TimerId>,
+    /// `FocusChanged` cuối cùng; chưa nhận thì coi là có focus (như engine).
+    focused: Option<bool>,
 }
 
 impl Probe {
@@ -49,7 +65,10 @@ impl App for Probe {
             PlatformEvent::CloseRequested => ctx.exit(),
             PlatformEvent::Resized { .. } => ctx.request_redraw(),
             PlatformEvent::RedrawRequested => ctx.clear(Color::rgb(0.12, 0.12, 0.14)),
-            PlatformEvent::FocusChanged(focused) => println!("focus: {focused}"),
+            PlatformEvent::FocusChanged(focused) => {
+                self.focused = Some(focused);
+                println!("focus: {focused}");
+            }
             PlatformEvent::Key {
                 key,
                 state: ButtonState::Pressed,
@@ -60,11 +79,20 @@ impl App for Probe {
                     "c" => Self::copy(ctx, NFD.to_string()),
                     "l" => Self::copy(ctx, "a".repeat(LARGE_BYTES)),
                     "v" => self.request(ctx),
-                    "t" => {
-                        if let Err(error) = ctx.set_timer_after(Duration::from_secs(1)) {
-                            println!("không hẹn được: {error}");
+                    "t" => match ctx.set_timer_after(Duration::from_secs(1)) {
+                        Ok(id) => self.read_timer = Some(id),
+                        Err(error) => println!("không hẹn được: {error}"),
+                    },
+                    "w" => match ctx.set_timer_after(WRITE_DELAY) {
+                        Ok(id) => {
+                            self.write_timer = Some(id);
+                            println!(
+                                "hẹn chép {TIMER_MARK:?} sau {}s: chuyển focus sang cửa sổ khác ngay",
+                                WRITE_DELAY.as_secs()
+                            );
                         }
-                    }
+                        Err(error) => println!("không hẹn được: {error}"),
+                    },
                     _ => {}
                 },
                 _ => {}
@@ -74,7 +102,15 @@ impl App for Probe {
                 state: ButtonState::Released,
                 ..
             } => self.request(ctx),
-            PlatformEvent::Timer(_) => self.request(ctx),
+            PlatformEvent::Timer(id) if self.write_timer == Some(id) => {
+                self.write_timer = None;
+                println!("ghi từ hẹn giờ khi focus={}", self.focused.unwrap_or(true));
+                Self::copy(ctx, TIMER_MARK.to_string());
+            }
+            PlatformEvent::Timer(id) if self.read_timer == Some(id) => {
+                self.read_timer = None;
+                self.request(ctx);
+            }
             PlatformEvent::ClipboardText(result) => {
                 let elapsed = self.requested_at.take().map(|at| at.elapsed());
                 match result {
@@ -86,9 +122,10 @@ impl App for Probe {
                             .map(|b| format!("{b:02x}"))
                             .collect();
                         println!(
-                            "dán {} byte sau {elapsed:?}; đúng chuỗi NFD đã chép: {}; hex đầu: {}",
+                            "dán {} byte sau {elapsed:?}; đúng chuỗi NFD đã chép: {}; đúng chuỗi hẹn giờ: {}; hex đầu: {}",
                             text.len(),
                             text == NFD,
+                            text == TIMER_MARK,
                             head.join(" ")
                         );
                     }

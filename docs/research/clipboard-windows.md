@@ -12,7 +12,7 @@ Máy Windows 11 có màn hình. Chạy:
 cargo run -p macon-engine --example clipboard_probe
 ```
 
-Phím trong cửa sổ `Macon clipboard probe` (xem `//!` của `examples/clipboard_probe.rs`): `C` chép chuỗi Việt NFD, `L` chép 10 MiB, `V` hoặc nhả chuột giữa để dán, `T` đọc từ hẹn giờ 1 s, `Esc` thoát.
+Phím trong cửa sổ `Macon clipboard probe` (xem `//!` của `examples/clipboard_probe.rs`): `C` chép chuỗi Việt NFD, `L` chép 10 MiB, `V` hoặc nhả chuột giữa để dán, `T` đọc từ hẹn giờ 1 s, `W` chép chuỗi `GHI-TU-HEN-GIO` từ hẹn giờ 8 s (để chuyển focus trước khi đến hạn), `Esc` thoát.
 
 | # | Bước | Kỳ vọng | Kết quả |
 |---|---|---|---|
@@ -26,8 +26,25 @@ Phím trong cửa sổ `Macon clipboard probe` (xem `//!` của `examples/clipbo
 | 8 | Clipboard đang chứa ảnh (chụp màn hình bằng Win+Shift+S), nhấn `V` | In `NotText` | Cần kiểm tay |
 | 9 | Clipboard rỗng/chuỗi rỗng, nhấn `V` | In `NotText` | Cần kiểm tay |
 | 10 | Nhấn `T`, chuyển focus sang cửa sổ khác trước 1 s | In `focus: false` rồi `NotAllowed` | Cần kiểm tay |
+| 11 | Nhấn `C` (clipboard = chuỗi NFD), nhấn `W`, giữ focus ở probe 8 s | In `ghi từ hẹn giờ khi focus=true`; dán vào Notepad ra `GHI-TU-HEN-GIO` (ghi không cần cử chỉ, chỉ cần focus) | Cần kiểm tay |
+| 12 | Nhấn `C`, nhấn `W`, bấm sang Notepad ngay (trước 8 s), chờ quá 8 s | Probe in `focus: false` rồi `ghi từ hẹn giờ khi focus=false`; dán vào Notepad vẫn ra chuỗi NFD của `C`, KHÔNG phải `GHI-TU-HEN-GIO` (lệnh ghi lúc không focus bị bỏ) | Cần kiểm tay |
 
 Ghi kết quả vào cột cuối (kèm ngày, bản Windows, commit), dán nguyên văn dòng in của probe nếu khác kỳ vọng.
+
+## Danh sách rút gọn (~5 phút)
+
+Dành cho chủ dự án chạy một lần trên Windows 11 có màn hình, cùng Notepad. Chạy `cargo run -p macon-engine --example clipboard_probe` (lần đầu biên dịch lâu, không tính vào 5 phút); xem dòng in trong cửa sổ terminal chạy lệnh. Ghi `Đạt`/`Không đạt` (kèm dòng in nếu không đạt) vào cột kết quả của bảng trên, theo số bước ở đây.
+
+| Phút | Việc | Đạt khi | Bước đầy đủ |
+|---|---|---|---|
+| ~1 | Trong probe nhấn `C`, mở Notepad, dán (Ctrl+V) | Notepad hiện "Tiếng Việt tổ hợp" đúng dấu | 1 |
+| ~1 | Trong Notepad chọn hết, chép (Ctrl+C), về probe nhấn `V` | In `đúng chuỗi NFD đã chép: true` | 2 |
+| ~1 | Nhấn `L`, nhấn `V`; kéo thử cửa sổ probe | `dán 10485760 byte sau …` dưới 1 s; cửa sổ không treo | 4 |
+| ~0,5 | Nhấn `T`, chờ 1 s | In `NotAllowed` | 6 |
+| ~1 | Nhấn `C`, nhấn `W`, bấm sang Notepad ngay, chờ hơn 8 s, dán vào Notepad | Probe in `ghi từ hẹn giờ khi focus=false`; Notepad ra chuỗi NFD, không phải `GHI-TU-HEN-GIO` | 12 |
+| ~0,5 | Chụp màn hình bằng Win+Shift+S rồi về probe nhấn `V` | In `NotText` | 8 |
+
+Hai việc đầu cho tiêu chí "trao đổi NFD với Notepad" và việc thứ ba cho "dán 10 MiB dưới 1 giây" của E-TXT4 (ADR 0016); ba việc còn lại kiểm cổng cử chỉ/focus và loại nội dung. Chưa chạy xong cả sáu thì tiêu chí chưa đạt.
 
 ## Điều chưa kiểm
 
