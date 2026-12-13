@@ -2957,4 +2957,204 @@ mod tests {
         assert_eq!(checked, 1555);
         assert!(accepted > 100 && checked - accepted > 100, "{accepted}");
     }
+
+    /// Như `headless_text_checks_accept_exactly_what_the_window_path_emits` nhưng với phím bổ trợ và
+    /// loại phím: lần nhấn `text: None` chỉ có thể đưa `TextDedup` về rỗng nếu chữ của nó qua được bộ lọc
+    /// chữ (đường cửa sổ gọi `accept_key` SAU bộ lọc). Ctrl+C, Logo và mũi tên giữ trạng thái; AltGr
+    /// (Ctrl+Alt) và phím thường có chữ bị bỏ thì làm trạng thái về rỗng; phím nhả luôn làm về rỗng.
+    #[test]
+    fn headless_text_checks_follow_the_window_path_through_shortcuts_and_non_text_keys() {
+        use crate::headless::InputScript;
+        use crate::runtime::input::NamedKey;
+        use std::collections::HashSet;
+        use std::time::Duration;
+        use winit::event::ElementState::{Pressed, Released};
+        use winit::keyboard::{
+            Key as WinitKey, KeyCode, NamedKey as WinitNamed, PhysicalKey as WinitPhysical,
+        };
+
+        /// Một sự kiện (hay cặp `Key` có chữ + `TextInput`) mà app nhận.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        enum Tok {
+            /// Nhấn "a" không phím bổ trợ, có chữ (cặp).
+            KeyA,
+            /// Nhấn "a" không phím bổ trợ, `text: None`.
+            NoneA,
+            /// Ctrl+C, `text: None`.
+            CtrlC,
+            /// Logo+"a", `text: None`.
+            LogoA,
+            /// AltGr (Ctrl+Alt) + "a", có chữ (cặp).
+            AltGrA,
+            /// AltGr + "a", `text: None`.
+            AltGrNone,
+            /// Mũi tên trái, `text: None`.
+            Arrow,
+            Release,
+            /// `TextInput("a")` từ commit.
+            CommitA,
+        }
+        const ALL: [Tok; 9] = [
+            Tok::KeyA,
+            Tok::NoneA,
+            Tok::CtrlC,
+            Tok::LogoA,
+            Tok::AltGrA,
+            Tok::AltGrNone,
+            Tok::Arrow,
+            Tok::Release,
+            Tok::CommitA,
+        ];
+        const MAX: usize = 4;
+        let none = Modifiers::default();
+        let ctrl = Modifiers { ctrl: true, ..none };
+        let logo = Modifiers { logo: true, ..none };
+        let altgr = Modifiers { alt: true, ..ctrl };
+
+        // Đường cửa sổ: chín bước winit, mỗi bước ra đúng một `Tok` (hoặc commit bị nuốt).
+        let mut emitted: HashSet<Vec<Tok>> = HashSet::new();
+        let steps = 9usize;
+        for len in 0..=MAX as u32 {
+            'sequence: for code in 0..steps.pow(len) {
+                let mut dedup = TextDedup::default();
+                let mut out = Vec::new();
+                let mut rest = code;
+                for _ in 0..len {
+                    let step = rest % steps;
+                    rest /= steps;
+                    let a = || WinitKey::Character("a".into());
+                    let (state, logical, text, modifiers) = match step {
+                        0 => (Pressed, a(), Some("a"), none),
+                        1 => (Pressed, a(), None, none),
+                        2 => (Pressed, WinitKey::Character("c".into()), Some("c"), ctrl),
+                        3 => (Pressed, a(), Some("a"), logo),
+                        4 => (Pressed, a(), Some("a"), altgr),
+                        5 => (Pressed, a(), None, altgr),
+                        6 => (Pressed, WinitKey::Named(WinitNamed::ArrowLeft), None, none),
+                        7 => (Released, a(), None, none),
+                        _ => {
+                            let Some(event) = ime_commit_event(&mut dedup, "a".to_owned()) else {
+                                continue 'sequence;
+                            };
+                            assert_eq!(event, PlatformEvent::TextInput("a".into()));
+                            out.push(Tok::CommitA);
+                            continue;
+                        }
+                    };
+                    let (key, input) = input::keyboard_events(
+                        state,
+                        &logical,
+                        WinitPhysical::Code(KeyCode::KeyA),
+                        text,
+                        false,
+                        modifiers,
+                        &mut dedup,
+                    );
+                    let PlatformEvent::Key {
+                        key: logical,
+                        state,
+                        modifiers,
+                        text,
+                        ..
+                    } = key
+                    else {
+                        panic!("{key:?}");
+                    };
+                    assert_eq!(
+                        input,
+                        text.as_ref().map(|t| PlatformEvent::TextInput(t.clone()))
+                    );
+                    out.push(match (state, logical, modifiers, text.is_some()) {
+                        (ButtonState::Released, ..) => Tok::Release,
+                        (_, Key::Named(NamedKey::ArrowLeft), ..) => Tok::Arrow,
+                        (_, _, m, _) if m == logo => Tok::LogoA,
+                        (_, _, m, _) if m == ctrl => Tok::CtrlC,
+                        (_, _, m, true) if m == altgr => Tok::AltGrA,
+                        (_, _, m, false) if m == altgr => Tok::AltGrNone,
+                        (_, _, _, true) => Tok::KeyA,
+                        (_, _, _, false) => Tok::NoneA,
+                    });
+                }
+                emitted.insert(out);
+            }
+        }
+
+        let script_of = |toks: &[Tok]| {
+            let mut script = InputScript::new();
+            let press = |key: Key, modifiers| {
+                PlatformEvent::key(key, ButtonState::Pressed, false, modifiers)
+            };
+            let character = |c: &str| Key::Character(c.into());
+            let at = Duration::ZERO;
+            for tok in toks {
+                script = match tok {
+                    Tok::KeyA | Tok::AltGrA => {
+                        let modifiers = if *tok == Tok::KeyA { none } else { altgr };
+                        script
+                            .with(at, press(character("a"), modifiers).with_text("a"))
+                            .and_then(|s| s.with(at, PlatformEvent::TextInput("a".into())))
+                    }
+                    Tok::NoneA => script.with(at, press(character("a"), none)),
+                    Tok::CtrlC => script.with(at, press(character("c"), ctrl)),
+                    Tok::LogoA => script.with(at, press(character("a"), logo)),
+                    Tok::AltGrNone => script.with(at, press(character("a"), altgr)),
+                    Tok::Arrow => script.with(at, press(Key::Named(NamedKey::ArrowLeft), none)),
+                    Tok::Release => script.with(
+                        at,
+                        PlatformEvent::key(character("a"), ButtonState::Released, false, none),
+                    ),
+                    Tok::CommitA => script.with_ime_commit(at, "a"),
+                }
+                .unwrap();
+            }
+            script
+        };
+
+        let mut candidates: Vec<Vec<Tok>> = vec![Vec::new()];
+        let mut frontier = candidates.clone();
+        for _ in 0..MAX {
+            frontier = frontier
+                .iter()
+                .flat_map(|c| {
+                    ALL.iter().map(move |t| {
+                        let mut next = c.clone();
+                        next.push(*t);
+                        next
+                    })
+                })
+                .collect();
+            candidates.extend(frontier.iter().cloned());
+        }
+        let mut accepted = 0;
+        for toks in &candidates {
+            let ok = script_of(toks).check_text().is_ok();
+            let possible = emitted.contains(toks);
+            assert_eq!(
+                ok, possible,
+                "kịch bản {toks:?}: headless nhận = {ok}, đường cửa sổ phát được = {possible}"
+            );
+            accepted += usize::from(ok);
+        }
+        assert_eq!(candidates.len(), 1 + 9 + 81 + 729 + 6561);
+        assert!(
+            accepted > 1000 && candidates.len() - accepted > 1000,
+            "{accepted}"
+        );
+
+        // Ca báo cáo: commit "a", một lần nhấn `text: None`, rồi "a" có chữ.
+        let after_commit = |between: Tok| {
+            script_of(&[Tok::CommitA, between, Tok::KeyA])
+                .check_text()
+                .is_ok()
+        };
+        for kept in [Tok::CtrlC, Tok::LogoA, Tok::Arrow] {
+            assert!(
+                !after_commit(kept),
+                "{kept:?} giữ trạng thái: chữ 'a' bị bỏ"
+            );
+        }
+        for reset in [Tok::AltGrNone, Tok::NoneA, Tok::Release] {
+            assert!(after_commit(reset), "{reset:?} đưa trạng thái về rỗng");
+        }
+    }
 }

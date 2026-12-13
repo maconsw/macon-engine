@@ -407,6 +407,16 @@ fn char_types_text(ch: char) -> bool {
     }
 }
 
+/// Lần nhấn có `text: None` này CÓ THỂ là phím có chữ mà `TextDedup` đã bỏ không? Chỉ khi chữ đó
+/// qua được bộ lọc chữ chung của đường cửa sổ (`key_text_allowed`, thử bằng một chuỗi in được bất kỳ:
+/// kết quả chỉ phụ thuộc phím bổ trợ) với phím bổ trợ của chính lần nhấn, vì `accept_key` chỉ chạy
+/// sau bộ lọc đó. Phím có tên khác `Space` không sinh chữ in được (`Enter`/`Tab`/`Backspace`/
+/// `Escape`/`Delete` ra ký tự điều khiển, còn lại không có chữ), nên cũng không đổi `TextDedup`.
+fn press_may_carry_text(key: &Key, modifiers: Modifiers) -> bool {
+    key_text_allowed("a", modifiers)
+        && !matches!(key, Key::Named(named) if *named != NamedKey::Space)
+}
+
 /// Số sự kiện một ký tự sinh ra khi gõ: phím nhấn, `TextInput` (nếu có), phím nhả. Không cấp phát.
 fn events_for_char(ch: char) -> usize {
     if char_types_text(ch) { 3 } else { 2 }
@@ -680,9 +690,11 @@ impl InputScript {
     ///
     /// Khử trùng chạy lại [`TextDedup`] của đường cửa sổ như một bộ kiểm. Lần nhấn có `text: None`
     /// không cho biết nền tảng có báo chữ hay không: nếu có và chữ đó trùng commit vừa tới thì
-    /// `TextDedup` đã về rỗng, nếu không thì giữ nguyên. Bộ kiểm giữ mọi trạng thái còn khả dĩ (tối
-    /// đa hai: rỗng và một trạng thái khác, vì chỉ lần nhấn `text: None` thêm trạng thái và nó chỉ
-    /// thêm trạng thái rỗng) và chỉ báo lỗi khi không trạng thái nào khớp.
+    /// `TextDedup` đã về rỗng, nếu không thì giữ nguyên. Chỉ lần nhấn mà chữ CÓ THỂ qua bộ lọc chữ
+    /// của đường cửa sổ (không phải phím tắt Ctrl/Logo, không phải phím có tên khác `Space`) mới
+    /// thêm khả năng đó; phím tắt hay mũi tên giữ nguyên trạng thái. Bộ kiểm giữ mọi trạng thái còn
+    /// khả dĩ (tối đa hai: rỗng và một trạng thái khác, vì chỉ lần nhấn `text: None` thêm trạng thái
+    /// và nó chỉ thêm trạng thái rỗng) và chỉ báo lỗi khi không trạng thái nào khớp.
     pub(crate) fn check_text(&self) -> Result<(), Error> {
         let invalid = |index: usize, rule: &str| {
             Err(Error::InvalidEvent(format!(
@@ -741,13 +753,17 @@ impl InputScript {
                 }
                 PlatformEvent::Key {
                     state: ButtonState::Pressed,
+                    key,
+                    modifiers,
                     text: None,
                     ..
                 } => {
-                    // Phím không chữ (hay chữ bị bộ lọc chữ loại): trạng thái giữ nguyên. Hoặc phím có
-                    // chữ mà `TextDedup` bỏ, chỉ khi chữ cuối là commit IME: trạng thái về rỗng.
+                    // Phím không chữ (hay chữ bị bộ lọc chữ loại): trạng thái giữ nguyên, vì đường
+                    // cửa sổ chỉ gọi `accept_key` SAU bộ lọc chữ. Chỉ khi lần nhấn này CÓ THỂ là phím
+                    // có chữ mà `TextDedup` bỏ (chữ cuối là commit IME) thì trạng thái về rỗng.
                     let reset = TextDedup::default();
-                    if possible.iter().any(TextDedup::may_drop_key_text)
+                    if press_may_carry_text(key, *modifiers)
+                        && possible.iter().any(TextDedup::may_drop_key_text)
                         && !possible.contains(&reset)
                     {
                         possible.push(reset);
