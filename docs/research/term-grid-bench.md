@@ -13,7 +13,7 @@ Bench đường vẽ trong crate: `cargo test -p macon-engine --release --lib te
   (xem cột "min .. max"). Mỗi ô chạy 6 lần (cả trước và sau, xen kẽ; nửa đầu của "trước" đo lúc máy bận hơn); tỉ lệ so sánh dùng GIÁ TRỊ
   NHỎ NHẤT của trung vị khung trong các lần chạy (ít nhiễu nhất). Số lần shape (đếm) thì tất định, không nhiễu.
 - Không đo được cấp phát bộ nhớ: `unsafe_code = forbid` cấm cài bộ cấp phát đếm. Số lần shape là chỉ số thay thế.
-- Phần GPU của ví dụ (`OffscreenRenderer::render`, `Diagnostics`) chỉ biên dịch, CHƯA chạy ở đây (cổng GPU do PM giữ).
+- Phần GPU của ví dụ (`OffscreenRenderer::render`, `Diagnostics`) không chạy ở các bảng đo CPU trên đây; số đo GPU thật nằm ở mục "Đo chính thức `churn` trên GPU thật".
 
 ## Tải
 
@@ -186,8 +186,40 @@ vẽ: với những tải đó RSS thật có thể vượt thêm so với 55-60
 | đổi 10% số hàng (`partial`) chỉ shape lại phần đổi | ĐẠT: 6/60 hàng (`rows`), 24/240 run (`runs`), 10/100 hàng |
 | thời gian CPU phần chữ ở `steady` giảm >= 4 lần | ĐẠT ở đường vẽ (bảng đường vẽ): `rows` 38 lần, `runs` 230 lần, `spans` 21 lần, `cells` 7 lần; ĐẠT ở đường công khai `runs` (hàng trăm lần) và `cells` (5,3-5,4 lần); KHÔNG ở đường công khai `rows`/`spans` (1,5-1,8 lần): 60 hàng vừa 64 mục nên cache cũ đã trúng, chỉ còn 6-20 us/khung, không còn gì để giảm |
 | không còn vách đá 64/65 hàng | ĐẠT cho đúng kịch bản 64/65 hàng ở chuỗi cỡ hàng terminal (bảng trên). Vách đá chỉ dời lên sức chứa mới (khoảng 750 mục cho chuỗi 200 byte, khoảng 10 cho chuỗi gần 16 KiB; `docs/SDK.md` mục 7): tập làm việc duyệt tuần tự vượt sức chứa vẫn shape lại mọi lần |
-| `churn` không tệ đi | CHƯA KẾT LUẬN CHẶT, nhưng đo lại không thấy hồi quy. Số đo ở máy chính (bảng trên) cho `runs`/`spans` 0,9x theo giá trị nhỏ nhất (đường vẽ scale 1: `runs` 5,414 so với 5,835 ms, `spans` 4,772 so với 5,231; phụ lục 100 hàng: `runs` 8,265 so với 9,093), nhưng lần đo "trước" nhiễu 2-3 lần (ví dụ 5,414 .. 13,452). Đo lại trên máy khác (home1, 16 luồng, đường công khai `layout_text`, scale 1, lưới 60x200, 120 khung, mã "trước" = cây hiện tại với mô-đun `text` và `gpu/text_render.rs` lấy lại từ commit trước khi đổi cache; hai bản biên dịch `--release` và chạy xen kẽ 15 lần mỗi bản): trung vị của trung vị khung trước/sau là `rows` 9,906/9,869 ms, `runs` 11,568/11,711, `spans` 10,674/10,676 (tỉ lệ 1,00/0,99/1,00); theo giá trị nhỏ nhất 0,97/1,02/0,88 (`spans`: 8,587 so với 9,753, một lần chạy nhanh bất thường ở bản trước). Máy này chậm khoảng 2 lần máy chính và nhiễu hai pha (khoảng 18-22 ms ở 2-4 trên 15 lần mỗi bản, cả hai bản), nên chỉ loại được chênh lệch cỡ vài phần trăm ở trung vị, không loại được 5-10% ở mức nhỏ nhất. Kết luận hợp lý: không thấy `churn` chậm đi ở trung vị, nhưng số đo máy chính (0,9x) và máy này không khớp hẳn, và chưa có ngưỡng chấp nhận được chủ dự án duyệt. Phần chi phí còn lại của `churn` là shaping (4,2-5,4 ms cho 60 hàng) cộng việc quản lý cache mà cache cũ không có |
+| `churn` không tệ đi | KHÔNG ĐẠT, HỒI QUY: đo chính thức trên GPU thật (mục dưới) cho `churn` sau/trước theo trung vị là 1,05-1,09 ở scale 1, 1,04-1,06 ở scale 1,5 (đường vẽ GPU, 9 lần chạy xen kẽ mỗi bên), và 1,11-1,14 ở đường CPU công khai: vượt ngưỡng 5% ở trung vị. Ở scale 2 trong nhiễu (0,996-1,011). Các số đo trước đó (máy chính 0,9x theo giá trị nhỏ nhất, đường vẽ CPU; home1 1,00 ở trung vị) nhiễu hơn hoặc ở máy khác và không còn dùng làm kết luận. Chưa tìm nguyên nhân; cần PM quyết định chấp nhận hay sửa |
 | chế độ 3 (từng ô) > 8 ms/khung thì mở E-GRID | `cells` còn 0,8 ms (đường công khai) và 0,9 ms (đường vẽ) CPU phần chữ ở 12000 ô: DƯỚI ngưỡng, không cần E-GRID về mặt chữ (chưa tính phần bộ vẽ GPU, cần PM chạy) |
+
+## Đo chính thức `churn` trên GPU thật (trước/sau)
+
+Đo ngày 2026-12-13 bằng `gpu-run.sh` (giữ `gpu.lock`, `CARGO_BUILD_JOBS=2`, `--release`). Máy dev: AMD Ryzen 7 5700X, Windows 11, adapter
+NVIDIA GeForce RTX 5060 (wgpu, driver 32.0.16.1088), rustc 1.96.0. Log thô: `pm/macon-engine/results/gpu-eperf-churn.log`.
+- "Trước" = cây của nhánh này nhưng mô-đun `text` và `gpu/text_render.rs` lấy lại từ commit `0d18227` (cache cũ 64 mục); "sau" = nhánh này. Cùng
+  mã ví dụ `term_grid_bench`, hai bản `--release` dựng riêng và giữ nguyên.
+- Mỗi lượt: `--modes rows,runs,spans --scenarios churn --scale S` (lưới 60x200, 120 khung đo, font nhúng), S = 1, 1,5, 2. 9 lượt, xen kẽ trước/sau
+  (lượt lẻ trước rồi sau, lượt chẵn ngược lại). Mỗi số bên dưới là trung vị khung của một lượt; cột là min / trung vị / p95 qua 9 lượt.
+- "Sau" có 1-2 lượt nhiễu cao không rõ nguyên nhân (p95 qua lượt tới 14-27 ms ở đường GPU, 8-9 ms ở đường CPU), "trước" gần như không; kết luận dựa
+  vào trung vị qua lượt và giá trị nhỏ nhất, không dựa vào p95. Đường CPU lấy từ lượt scale 1 (không phụ thuộc scale).
+- Quy ước kết luận: sau chậm hơn trước quá 5% ở trung vị qua lượt thì ghi là HỒI QUY; trong 5% thì "không phân biệt được ở ngưỡng 5%".
+
+| đường | scale | chế độ | trước min / trung vị / p95 (ms) | sau min / trung vị / p95 (ms) | sau/trước (trung vị) | sau/trước (min) | kết luận |
+|---|---|---|---|---|---:|---:|---|
+| GPU | 1 | rows | 8,841 / 9,259 / 9,776 | 9,242 / 9,768 / 14,719 | 1,055 | 1,045 | hồi quy |
+| GPU | 1 | runs | 9,871 / 9,924 / 10,752 | 10,245 / 10,817 / 15,313 | 1,090 | 1,038 | hồi quy |
+| GPU | 1 | spans | 9,488 / 9,562 / 10,571 | 9,827 / 10,214 / 14,582 | 1,068 | 1,036 | hồi quy |
+| GPU | 1,5 | rows | 11,182 / 11,476 / 13,845 | 11,357 / 11,945 / 17,031 | 1,041 | 1,016 | không phân biệt được ở ngưỡng 5% |
+| GPU | 1,5 | runs | 12,005 / 12,215 / 13,001 | 12,447 / 12,910 / 19,639 | 1,057 | 1,037 | hồi quy |
+| GPU | 1,5 | spans | 11,691 / 11,840 / 16,522 | 11,951 / 12,472 / 18,583 | 1,053 | 1,022 | hồi quy |
+| GPU | 2 | rows | 18,350 / 19,193 / 21,165 | 18,728 / 19,125 / 23,813 | 0,996 | 1,021 | không phân biệt được ở ngưỡng 5% |
+| GPU | 2 | runs | 19,420 / 19,926 / 22,120 | 19,643 / 20,059 / 26,691 | 1,007 | 1,011 | không phân biệt được ở ngưỡng 5% |
+| GPU | 2 | spans | 19,021 / 19,794 / 20,965 | 19,202 / 20,006 / 24,594 | 1,011 | 1,010 | không phân biệt được ở ngưỡng 5% |
+| CPU (`layout_text`) | - | rows | 4,055 / 4,103 / 4,282 | 4,450 / 4,569 / 4,842 | 1,114 | 1,097 | hồi quy |
+| CPU (`layout_text`) | - | runs | 4,923 / 4,946 / 5,132 | 5,287 / 5,638 / 8,355 | 1,140 | 1,074 | hồi quy |
+| CPU (`layout_text`) | - | spans | 4,329 / 4,434 / 4,518 | 4,700 / 4,936 / 8,808 | 1,113 | 1,086 | hồi quy |
+
+Cùng các lượt: `shape/khung` là 60 (`rows`, `spans`) và 240 (`runs`) ở cả hai bên (đúng như kỳ vọng với `churn`), nên chênh lệch không đến từ số lần
+shape mà từ việc quản lý cache và bộ nhớ ở mỗi lần chèn/loại; chưa đo cụ thể thành phần nào. Chênh lệch tuyệt đối khoảng 0,4-0,9 ms mỗi khung ở
+scale 1 (tức 5-9%). Phép đo 1000 chuỗi khác nhau hai lượt (CPU): lượt 2 trước 17,2 ms/1000 shape, sau 0,16 ms/0 shape (trúng cache); lượt 1 trước
+17,8 ms, sau 21,9 ms (trung vị qua 27 lần chạy, +23% ở lượt đầu khi chỉ có chèn). Ở scale 2 việc dựng ảnh chiếm phần lớn khung nên chênh lệch chìm trong nhiễu.
 
 Ghi chú từ spike T1 của app terminal (đo ở máy khác, tải khác): cache 64 mục có "vách đá" (64 hàng trúng 100% ~0,06 ms, 65 hàng
 trượt 100% ~23 ms) và dàn chữ đổi 100% mỗi khung tốn ~11,5 ms (`rows`), ~26,6 ms (`runs`), ~44,6 ms (`cells`). Bench này tái hiện đúng
