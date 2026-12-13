@@ -453,8 +453,10 @@ impl InputScript {
 /// Chạy headless có tuỳ chọn mở rộng (kịch bản sự kiện). Khác [`HeadlessConfig`], không phải
 /// `Copy`. [`run`] tương đương `HeadlessRunner::new(config).run(app, on_frame)`.
 ///
-/// Sự kiện kịch bản được phát sau `Resized` đầu tiên. Tại cùng một mốc, thứ tự là kịch bản, rồi
-/// `Woken` và hẹn giờ, rồi khung (`RedrawRequested`). Mốc kế tiếp của kịch bản được tính vào lần
+/// Sự kiện kịch bản được phát sau `Resized` đầu tiên. Kịch bản và hẹn giờ đi theo thứ tự mốc, kể cả
+/// khi đồng hồ thật vượt qua nhiều mốc cùng lúc (vd. một callback chạy lâu): hẹn 10 ms luôn tới
+/// trước sự kiện kịch bản 20 ms. Tại cùng một mốc, thứ tự là kịch bản, rồi `Woken` và hẹn giờ,
+/// rồi khung (`RedrawRequested`). Mốc kế tiếp của kịch bản được tính vào lần
 /// chờ; ở [`TimeMode::Virtual`] đồng hồ ảo nhảy tới đó nên kết quả xác định. Mỗi sự kiện kịch bản
 /// tính vào [`HeadlessConfig::max_events`]. Một `Resized` trong kịch bản đổi kích thước và hệ số
 /// tỉ lệ của các khung vẽ sau đó. Sự kiện có mốc sau `duration` không được phát.
@@ -682,6 +684,18 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
         Ok(outcome.exit)
     }
 
+    /// Phát các hẹn "báo" đến hạn tại `now` và gom yêu cầu khung. Trả `true` nếu app yêu cầu thoát.
+    fn deliver_due_timers(&mut self, now: Instant) -> Result<bool, Error> {
+        let (events, redraw) = due_events(&mut self.timers, now);
+        for event in events {
+            if self.deliver(event)? {
+                return Ok(true);
+            }
+        }
+        self.redraw_pending |= redraw;
+        Ok(false)
+    }
+
     fn run(&mut self, wake: &Wake, end: Option<Instant>) -> Result<(), Error> {
         let initial = PlatformEvent::Resized {
             size: self.config.size,
@@ -698,9 +712,16 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
                 .front()
                 .is_some_and(|(at, _)| *at <= self.pacer.now() && end.is_none_or(|end| *at <= end))
             {
-                let Some((_, event)) = self.script.pop_front() else {
+                let Some((at, event)) = self.script.pop_front() else {
                     break;
                 };
+                // Đồng hồ có thể đã vượt nhiều mốc (callback chậm, khởi tạo lâu): phát trước các hẹn
+                // có mốc sớm hơn `at` để thứ tự theo mốc vẫn đúng. Hẹn trùng mốc `at` đứng sau kịch bản.
+                if let Some(before) = at.checked_sub(Duration::from_nanos(1))
+                    && self.deliver_due_timers(before)?
+                {
+                    return Ok(());
+                }
                 if let PlatformEvent::Resized { size, scale_factor } = &event {
                     self.size = *size;
                     self.scale_factor = *scale_factor;
@@ -714,13 +735,9 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
             if requests.woken && self.deliver(PlatformEvent::Woken)? {
                 return Ok(());
             }
-            let (events, redraw) = due_events(&mut self.timers, self.pacer.now());
-            for event in events {
-                if self.deliver(event)? {
-                    return Ok(());
-                }
+            if self.deliver_due_timers(self.pacer.now())? {
+                return Ok(());
             }
-            self.redraw_pending |= redraw;
             let frame_ready = self.not_before.is_none_or(|t| self.pacer.now() >= t);
             // Khung xin đúng lúc hết hạn vẫn vẽ; sau hạn thì dừng, kể cả khi app xin khung liên tục
             // (nếu không, nhánh `continue` dưới đây không bao giờ tới kiểm tra hạn).
@@ -1364,6 +1381,112 @@ mod tests {
             ["FocusChanged(true)", "FocusChanged(false)"],
             "{log:?}"
         );
+    }
+
+    /// Hẹn `timer_ms` ở `Resized` rồi làm đồng hồ vượt `by` ngay trong callback đó; hẹn được tính
+    /// từ lúc trước callback nên mốc của nó là `timer_ms` tính từ đầu chạy.
+    struct SlowStartWithTimer {
+        elapsed: std::rc::Rc<std::cell::Cell<Duration>>,
+        by: Duration,
+        timer_ms: u64,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl App for SlowStartWithTimer {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            if matches!(event, PlatformEvent::Resized { .. }) {
+                ctx.set_timer_after(ms(self.timer_ms)).unwrap();
+                self.elapsed.set(self.elapsed.get() + self.by);
+            }
+            let text = format!("{event:?}");
+            self.log.lock().unwrap().push(if text.starts_with("Timer") {
+                "Timer".to_string()
+            } else {
+                text
+            });
+        }
+    }
+
+    #[test]
+    fn timers_and_script_stay_in_mark_order_when_the_clock_jumps_past_several_marks() {
+        let elapsed = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+        let log = Arc::new(Mutex::new(Vec::new()));
+        // Đồng hồ nhảy tới 25 ms trong `Resized`: timer 10 ms và cả hai sự kiện 5/20 ms đều quá hạn.
+        let app = SlowStartWithTimer {
+            elapsed: elapsed.clone(),
+            by: ms(25),
+            timer_ms: 10,
+            log: log.clone(),
+        };
+        let pacer = SharedClockPacer {
+            base: Instant::now(),
+            elapsed,
+        };
+        let script = InputScript::new()
+            .with(ms(20), PlatformEvent::FocusChanged(false))
+            .unwrap()
+            .with(ms(5), PlatformEvent::FocusChanged(true))
+            .unwrap()
+            // Cùng mốc 10 ms với hẹn giờ: kịch bản đứng trước.
+            .with(ms(10), PlatformEvent::TextInput("tie".into()))
+            .unwrap()
+            .with(ms(30), PlatformEvent::TextInput("last".into()))
+            .unwrap();
+        let r = drive(
+            virtual_config(ms(100)),
+            script,
+            app,
+            |_| panic!("app này không được vẽ"),
+            &pacer,
+        );
+        if font_skip(&r) {
+            return;
+        }
+        r.unwrap();
+        let log = log.lock().unwrap();
+        assert_eq!(
+            log[1..],
+            [
+                "FocusChanged(true)",
+                "TextInput(\"tie\")",
+                "Timer",
+                "FocusChanged(false)",
+                "TextInput(\"last\")",
+            ],
+            "{log:?}"
+        );
+    }
+
+    #[test]
+    fn a_timer_before_a_script_mark_fires_first_even_when_the_clock_jumps_past_both() {
+        // Không có sự kiện trùng mốc: hẹn 10 ms phải đứng trước sự kiện 20 ms dù cả hai đã quá hạn.
+        let elapsed = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let app = SlowStartWithTimer {
+            elapsed: elapsed.clone(),
+            by: ms(50),
+            timer_ms: 10,
+            log: log.clone(),
+        };
+        let pacer = SharedClockPacer {
+            base: Instant::now(),
+            elapsed,
+        };
+        let script = InputScript::new()
+            .with(ms(20), PlatformEvent::FocusChanged(true))
+            .unwrap();
+        let r = drive(
+            virtual_config(ms(100)),
+            script,
+            app,
+            |_| panic!("app này không được vẽ"),
+            &pacer,
+        );
+        if font_skip(&r) {
+            return;
+        }
+        r.unwrap();
+        assert_eq!(log.lock().unwrap()[1..], ["Timer", "FocusChanged(true)"]);
     }
 
     #[test]
