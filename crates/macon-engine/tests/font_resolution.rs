@@ -32,7 +32,7 @@ fn fonts() -> Fonts {
 }
 
 fn style(id: FontId) -> TextStyle {
-    TextStyle::new(16.0).family(FontFamily::Font(id))
+    TextStyle::new(16.0).with_family(FontFamily::Font(id))
 }
 
 fn report(f: &mut Fonts, text: &str, id: FontId) -> GlyphReport {
@@ -165,7 +165,7 @@ fn unknown_font_id_is_an_error_in_strict_and_safe_in_fallback_mode() {
     other.load_font(ONE.to_vec()).unwrap();
     let foreign = other.load_font(TWO.to_vec()).unwrap(); // id 2
     let mut system = TextSystem::with_font_data(PRIMARY.to_vec()).unwrap(); // chỉ id 0
-    let foreign_style = TextStyle::new(16.0).family(FontFamily::Font(foreign));
+    let foreign_style = TextStyle::new(16.0).with_family(FontFamily::Font(foreign));
     // Fallback: không panic, dùng generic.
     assert!(system.validate("abc", &foreign_style).is_ok());
     assert!(system.measure("abc", &foreign_style).width > 0.0);
@@ -200,7 +200,7 @@ fn deterministic_system_ignores_machine_fonts_and_generics_map_to_loaded_font() 
     let sans = a.measure("abc", &TextStyle::new(16.0));
     for family in [FontFamily::Serif, FontFamily::Monospace] {
         assert_eq!(
-            a.measure("abc", &TextStyle::new(16.0).family(family)),
+            a.measure("abc", &TextStyle::new(16.0).with_family(family)),
             sans,
             "{family:?}"
         );
@@ -215,7 +215,7 @@ fn set_generic_reassigns_a_family_and_rejects_bad_input() {
     let (p, one) = (f.primary, f.one);
     // Serif mặc định = Primary (font nạp đầu): "n" phải lấy từ font khác (dự phòng). Gán Serif = One
     // thì "n" đến thẳng từ font yêu cầu.
-    let serif = TextStyle::new(16.0).family(FontFamily::Serif);
+    let serif = TextStyle::new(16.0).with_family(FontFamily::Serif);
     assert_eq!(f.system.validate("n", &serif).unwrap().fallback, 1);
     f.system.set_generic(FontFamily::Serif, one).unwrap();
     let r = f.system.validate("n", &serif).unwrap();
@@ -227,7 +227,7 @@ fn set_generic_reassigns_a_family_and_rejects_bad_input() {
 fn invalid_size_validates_to_an_empty_report() {
     let mut f = fonts();
     let p = f.primary;
-    let bad = TextStyle::new(f32::NAN).family(FontFamily::Font(p));
+    let bad = TextStyle::new(f32::NAN).with_family(FontFamily::Font(p));
     assert_eq!(f.system.validate("abc", &bad), Ok(GlyphReport::default()));
 }
 
@@ -248,10 +248,10 @@ fn font_id_from_another_system_is_rejected_even_when_its_index_exists_here() {
     a.set_font_config(FontConfig::default().with_mode(FontMode::Strict))
         .unwrap();
     // "a" có trong font của A: nếu id lạ bị dùng nhầm thành font 0 thì Strict sẽ cho qua.
-    let st = TextStyle::new(16.0).family(FontFamily::Font(foreign));
+    let st = TextStyle::new(16.0).with_family(FontFamily::Font(foreign));
     assert!(matches!(a.validate("a", &st), Err(Error::Font(_))));
     // Id của chính hệ thống vẫn dùng được.
-    let ok = TextStyle::new(16.0).family(FontFamily::Font(own));
+    let ok = TextStyle::new(16.0).with_family(FontFamily::Font(own));
     assert_eq!(a.validate("a", &ok).unwrap().glyphs, 1);
 }
 
@@ -260,7 +260,7 @@ fn foreign_font_id_in_fallback_mode_uses_the_generic_not_the_other_font() {
     let mut a = TextSystem::with_font_data(PRIMARY.to_vec()).unwrap();
     let b = TextSystem::with_font_data(ONE.to_vec()).unwrap();
     let foreign = b.font_by_name("Macon Test Fallback One").unwrap();
-    let st = TextStyle::new(16.0).family(FontFamily::Font(foreign));
+    let st = TextStyle::new(16.0).with_family(FontFamily::Font(foreign));
     // Không có font yêu cầu: mọi glyph tính là dự phòng so với "không có font chính", không panic.
     let r = a.validate("a", &st).unwrap();
     assert_eq!((r.glyphs, r.missing), (1, 0));
@@ -282,7 +282,7 @@ fn font_count_is_bounded() {
     assert!(loaded >= 256, "limit too small to be useful: {loaded}");
     // Hệ thống vẫn dùng được sau khi chạm trần.
     let id = system.font_by_name("Macon Test Fallback Two").unwrap();
-    let st = TextStyle::new(16.0).family(FontFamily::Font(id));
+    let st = TextStyle::new(16.0).with_family(FontFamily::Font(id));
     assert_eq!(system.validate("x", &st).unwrap().glyphs, 1);
 }
 
@@ -346,7 +346,7 @@ fn strict_and_fallback_contract_table() {
             (_, Some(id)) => FontFamily::Font(id),
             _ => FontFamily::SansSerif,
         };
-        let st = TextStyle::new(16.0).family(family);
+        let st = TextStyle::new(16.0).with_family(family);
         for (mode, want) in [
             (FontMode::Fallback, want_fallback),
             (FontMode::Strict, want_strict),
@@ -390,7 +390,7 @@ fn every_entry_point_follows_the_same_contract() {
         ("foreign id", FontFamily::Font(foreign), "abc"),
     ];
     for (name, family, text) in cases {
-        let st = TextStyle::new(16.0).family(family);
+        let st = TextStyle::new(16.0).with_family(family);
         for mode in [FontMode::Fallback, FontMode::Strict] {
             f.system
                 .set_font_config(
