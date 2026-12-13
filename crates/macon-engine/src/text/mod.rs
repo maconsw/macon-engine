@@ -18,7 +18,7 @@ mod raster;
 mod report;
 mod shaping;
 mod style;
-use cache::LayoutCache;
+use cache::ScanResistantCache;
 pub use caret::{Affinity, CaretPosition};
 use fallback::AppFallback;
 pub use font::{DEFAULT_MAX_FONT_BYTES, FontConfig, FontFamily, FontId, FontMode, MAX_FONTS};
@@ -46,7 +46,7 @@ pub struct TextSystem {
     /// Họ generic đã gán rõ (sans, serif, mono).
     generics: [Option<FontId>; 3],
     stats: TextStats,
-    cache: LayoutCache,
+    cache: ScanResistantCache,
     font_bytes: u64,
     max_font_bytes: u64,
     /// `true` khi hệ thống đọc font của hệ điều hành ([`TextSystem::new`]).
@@ -66,7 +66,7 @@ impl TextSystem {
             config: FontConfig::default(),
             generics: [None; 3],
             stats: TextStats::default(),
-            cache: LayoutCache::default(),
+            cache: ScanResistantCache::default(),
             font_bytes: 0,
             max_font_bytes: DEFAULT_MAX_FONT_BYTES,
             has_system_fonts: false,
@@ -118,5 +118,9 @@ impl TextSystem {
     }
 }
 
+#[cfg(test)]
+mod bench_draw;
+#[cfg(test)]
+mod cache_tests;
 #[cfg(test)]
 mod tests;
