@@ -1,5 +1,6 @@
 //! Runtime dùng chung cho mọi backend (cửa sổ winit, headless): hẹn giờ, đồng hồ. Không biết `winit`/`wgpu`.
 
+pub mod clipboard;
 #[cfg(test)]
 pub(crate) mod conformance;
 pub mod context;

@@ -16,6 +16,7 @@ use crate::error::Error;
 use crate::geometry::{Color, Size};
 use crate::offscreen::{Image, OffscreenConfig, OffscreenRenderer};
 use crate::resource::ResourceBudget;
+use crate::runtime::clipboard::{ClipboardBackend, EventOrigin, MemoryClipboard, apply_clipboard};
 use crate::runtime::context::Context;
 use crate::runtime::event::{App, PlatformEvent, preedit_cursor_is_valid};
 use crate::runtime::input::{ButtonState, Key, Modifiers, NamedKey, PhysicalKey};
@@ -62,7 +63,7 @@ pub struct HeadlessConfig {
     pub duration: Option<Duration>,
     /// Ép dùng adapter phần mềm (WARP/lavapipe).
     pub prefer_software: bool,
-    /// Số sự kiện tối đa phát cho app (mỗi `Resized`/`Timer`/`Woken`/`RedrawRequested`
+    /// Số sự kiện tối đa phát cho app (mỗi `Resized`/`Timer`/`Woken`/`RedrawRequested`/`ClipboardText`
     /// và mỗi sự kiện của [`InputScript`] tính một).
     /// Vượt thì `Error::Budget` thay vì chạy mãi: chặn app tự xin khung hoặc tự hẹn `0 ms` liên
     /// tục, khi đồng hồ ảo không tiến nên `duration` không bao giờ tới.
@@ -273,11 +274,14 @@ pub struct InputScript {
     events: Vec<(Duration, PlatformEvent)>,
 }
 
-/// Sự kiện nào được đưa vào kịch bản. Cố ý không có nhánh `_`: `PlatformEvent` là
-/// `#[non_exhaustive]` với mã ngoài crate, nhưng trong crate này thêm một biến thể mới sẽ làm hàm
-/// này không biên dịch, buộc người thêm quyết định nó có phải sự kiện do engine sở hữu hay không
-/// (không để biến thể mới mặc định lọt vào kịch bản).
-fn is_scriptable(event: &PlatformEvent) -> bool {
+/// Tên biến thể nếu sự kiện do engine sở hữu (không được đưa vào kịch bản), `None` nếu được. Cố ý không
+/// có nhánh `_`: `PlatformEvent` là `#[non_exhaustive]` với mã ngoài crate, nhưng trong crate này thêm một
+/// biến thể mới sẽ làm hàm này không biên dịch, buộc người thêm quyết định nó có phải sự kiện do engine
+/// sở hữu hay không (không để biến thể mới mặc định lọt vào kịch bản).
+///
+/// Trả tên cố định thay vì `Debug` của sự kiện: lỗi không được mang dữ liệu của sự kiện (`ClipboardText(Ok)`
+/// chứa toàn bộ văn bản clipboard, có thể rất lớn và riêng tư).
+fn engine_owned_name(event: &PlatformEvent) -> Option<&'static str> {
     match event {
         PlatformEvent::CloseRequested
         | PlatformEvent::Resized { .. }
@@ -291,11 +295,12 @@ fn is_scriptable(event: &PlatformEvent) -> bool {
         | PlatformEvent::ImeDisabled
         | PlatformEvent::ImePreedit { .. }
         | PlatformEvent::ModifiersChanged(_)
-        | PlatformEvent::FocusChanged(_) => true,
-        PlatformEvent::RedrawRequested
-        | PlatformEvent::Woken
-        | PlatformEvent::Timer(_)
-        | PlatformEvent::Frame(_) => false,
+        | PlatformEvent::FocusChanged(_) => None,
+        PlatformEvent::RedrawRequested => Some("RedrawRequested"),
+        PlatformEvent::Woken => Some("Woken"),
+        PlatformEvent::Timer(_) => Some("Timer"),
+        PlatformEvent::Frame(_) => Some("Frame"),
+        PlatformEvent::ClipboardText(_) => Some("ClipboardText"),
     }
 }
 
@@ -345,8 +350,8 @@ impl InputScript {
     /// Thêm một sự kiện tại mốc `at`.
     ///
     /// Trả [`Error::InvalidEvent`] nếu sự kiện do engine sở hữu: `RedrawRequested`, `Woken`,
-    /// `Timer` và `Frame`; các sự kiện này do driver tự phát, đưa vào kịch bản sẽ làm sai trình tự
-    /// khung và hẹn giờ. Cũng trả lỗi này với `ImePreedit` có `cursor` vi phạm hợp đồng của nó
+    /// `Timer`, `Frame` và `ClipboardText`; các sự kiện này do driver tự phát, đưa vào kịch bản sẽ
+    /// làm sai trình tự khung và hẹn giờ (hoặc giả kết quả clipboard). Cũng trả lỗi này với `ImePreedit` có `cursor` vi phạm hợp đồng của nó
     /// (đầu > cuối, vượt độ dài `text`, hoặc nằm giữa một ký tự UTF-8): đường cửa sổ bỏ cursor sai
     /// thành `None`, còn kịch bản từ chối để lỗi của người viết test lộ ra thay vì bị che.
     /// Mọi sự kiện khác được nhận, kể cả `Resized` có kích thước không hợp lệ
@@ -356,9 +361,9 @@ impl InputScript {
     ///
     /// Thêm theo thứ tự mốc tăng dần là O(1); thêm mốc sớm hơn sự kiện cuối thì chèn O(n).
     pub fn push(&mut self, at: Duration, event: PlatformEvent) -> Result<(), Error> {
-        if !is_scriptable(&event) {
+        if let Some(name) = engine_owned_name(&event) {
             return Err(Error::InvalidEvent(format!(
-                "{event:?} is owned by the engine and cannot be scripted"
+                "{name} is owned by the engine and cannot be scripted"
             )));
         }
         if let PlatformEvent::ImePreedit { text, cursor } = &event
@@ -527,6 +532,11 @@ impl InputScript {
 ///   Khung do vẽ liên tục tự xin chỉ lấp chỗ trống: nó không kéo khung đã hẹn sớm lên, nên sự kiện
 ///   thường giữa hai khung không phá nhịp 16,667 ms.
 ///
+/// - Clipboard: kết quả `Context::request_clipboard_text` (`PlatformEvent::ClipboardText`) không phải
+///   việc đang chờ: nó được phát ngay sau callback đã xin, trong cùng bước, trừ khi callback đó gọi
+///   `exit`. Clipboard là bộ nhớ của lần chạy (bắt đầu rỗng), không chạm clipboard của hệ thống; luôn
+///   coi là có focus, cổng cử chỉ vẫn áp (chỉ `Key`/`PointerButton` của kịch bản được đọc).
+///
 /// Hệ quả khi hòa mốc: kịch bản trước hẹn giờ, hẹn giờ và khung theo thứ tự tạo. Giới hạn công bằng:
 /// khi một khung đang chờ đã tới mốc, chỉ những việc có sẵn lúc nó được xin (hoặc tạo sau nhưng có
 /// mốc sớm hơn hẳn, chỉ có được bằng `set_timer_at` vào quá khứ) mới đi trước nó; hẹn mới đặt bằng
@@ -638,6 +648,27 @@ fn drive_with(
     pacer: &impl Pacer,
     text: impl FnOnce() -> Result<TextSystem, Error>,
 ) -> Result<(), Error> {
+    drive_with_clipboard(
+        config,
+        script,
+        app,
+        on_frame,
+        pacer,
+        text,
+        MemoryClipboard::default(),
+    )
+}
+
+/// Như [`drive_with`] nhưng có thể thay clipboard (test dùng bản đếm lời gọi để kiểm backend có bị chạm).
+fn drive_with_clipboard(
+    config: HeadlessConfig,
+    script: InputScript,
+    app: impl App,
+    on_frame: impl FnMut(&Image),
+    pacer: &impl Pacer,
+    text: impl FnOnce() -> Result<TextSystem, Error>,
+    clipboard: impl ClipboardBackend,
+) -> Result<(), Error> {
     let wake = Arc::new(Wake::default());
     let proxy = Proxy::new(HeadlessWaker(wake.clone()));
     let start = pacer.now();
@@ -669,6 +700,7 @@ fn drive_with(
         pacer,
         proxy: proxy.clone(),
         text: text()?,
+        clipboard,
         renderer: None,
         budget: None,
         state: LoopState::default(),
@@ -728,7 +760,7 @@ enum Source {
     Frame,
 }
 
-struct Driver<'p, A, F, P> {
+struct Driver<'p, A, F, P, C> {
     config: HeadlessConfig,
     /// Kích thước (dp) và hệ số tỉ lệ hiện hành; đổi khi kịch bản phát `Resized`.
     size: Size,
@@ -740,6 +772,8 @@ struct Driver<'p, A, F, P> {
     pacer: &'p P,
     proxy: Proxy,
     text: TextSystem,
+    /// Clipboard trong bộ nhớ của lần chạy (bắt đầu rỗng); không bao giờ chạm clipboard của hệ thống.
+    clipboard: C,
     renderer: Option<OffscreenRenderer>,
     /// Ngân sách app đặt bằng `Context::set_budget`; áp cho bộ vẽ ngay khi nó có (tạo lười ở khung đầu).
     budget: Option<ResourceBudget>,
@@ -755,7 +789,7 @@ struct Driver<'p, A, F, P> {
     events: u64,
 }
 
-impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
+impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P, C> {
     /// Phát một sự kiện cho app và áp lệnh. Trả `true` nếu app yêu cầu thoát.
     fn deliver(&mut self, event: PlatformEvent) -> Result<bool, Error> {
         self.events += 1;
@@ -767,6 +801,7 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
             )));
         }
         let is_redraw = event == PlatformEvent::RedrawRequested;
+        let origin = EventOrigin::of(&event);
         // Lúc callback bắt đầu: `Context::now` của app và mốc của khung callback này xin.
         let now = self.pacer.now();
         let mut ctx = Context::new(&mut self.text, &mut self.timers, &self.proxy, now);
@@ -776,6 +811,15 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
         }
         self.app.event(event, &mut ctx);
         let mut commands = ctx.into_commands();
+        // Headless luôn coi là có focus (ADR 0016 QĐ-8); cổng cử chỉ vẫn áp theo loại sự kiện. App đã gọi
+        // `exit` thì vẫn ghi nhưng không đọc: phản hồi sẽ bị bỏ, nên không chạm backend vô ích.
+        let clipboard_reply = apply_clipboard(
+            &mut self.clipboard,
+            commands.clipboard_write.take(),
+            commands.clipboard_read && !commands.exit,
+            origin,
+            true,
+        );
         if let Some(budget) = commands.budget {
             self.budget = Some(budget);
             if let Some(renderer) = &mut self.renderer {
@@ -834,7 +878,15 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
                 self.frame = Some(self.pending(mark));
             }
         }
-        Ok(outcome.exit)
+        if outcome.exit {
+            return Ok(true);
+        }
+        // Kết quả đọc clipboard phát ngay, trong cùng bước, trước mọi việc đang chờ khác. Yêu cầu đọc
+        // trong chính `ClipboardText` không có kết quả (xem `apply_clipboard`), nên đệ quy sâu tối đa 1.
+        match clipboard_reply {
+            Some(reply) => self.deliver(reply),
+            None => Ok(false),
+        }
     }
 
     /// Yêu cầu khung rõ ràng có mốc `mark`. Chưa có khung chờ, hoặc `mark` sớm hơn mốc khung chờ
@@ -2129,6 +2181,8 @@ mod tests {
             PlatformEvent::Woken,
             PlatformEvent::Timer(timer),
             PlatformEvent::Frame(crate::FrameOutcome::Success { presented: true }),
+            PlatformEvent::ClipboardText(Ok("dán".into())),
+            PlatformEvent::ClipboardText(Err(crate::clipboard::ClipboardError::NotText)),
         ];
         for event in owned {
             let mut script = InputScript::new();
@@ -2139,6 +2193,21 @@ mod tests {
                 InputScript::new().with(Duration::ZERO, event),
                 Err(Error::InvalidEvent(_))
             ));
+        }
+        // Lỗi chỉ nêu tên biến thể, không mang dữ liệu của sự kiện (văn bản clipboard).
+        let secret = "mật-khẩu-bí-mật-42";
+        let huge = format!("{secret}{}", "x".repeat(1 << 20));
+        for text in [secret.to_string(), huge] {
+            let message = InputScript::new()
+                .push(Duration::ZERO, PlatformEvent::ClipboardText(Ok(text)))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                !message.contains("mật") && !message.contains(secret),
+                "{message}"
+            );
+            assert!(message.len() < 200, "{} byte", message.len());
+            assert!(message.contains("ClipboardText"), "{message}");
         }
         // Sự kiện input/cửa sổ thì được.
         let mut script = InputScript::new();
@@ -2572,6 +2641,256 @@ mod tests {
             &VirtualPacer(ManualClock::new()),
             || Ok(TextSystem::deterministic()),
         )
+    }
+
+    // --- Clipboard qua driver, không phụ thuộc font hệ thống (`TextSystem::deterministic`). ---
+    // `tests/headless_clipboard.rs` chạy cùng các ca qua API công khai (`HeadlessRunner`) nhưng bị bỏ qua
+    // trên máy không có font; các ca dưới đây chạy trên mọi máy.
+
+    /// Clipboard trong bộ nhớ có đếm số lần đọc/ghi, để kiểm backend có bị chạm hay không.
+    #[derive(Clone, Default)]
+    struct CountedMemory {
+        text: Arc<Mutex<String>>,
+        gets: Arc<Mutex<usize>>,
+    }
+
+    impl ClipboardBackend for CountedMemory {
+        fn get_text(&mut self) -> Result<String, crate::clipboard::ClipboardError> {
+            *self.gets.lock().unwrap() += 1;
+            Ok(self.text.lock().unwrap().clone())
+        }
+
+        fn set_text(&mut self, text: String) -> Result<(), crate::clipboard::ClipboardError> {
+            *self.text.lock().unwrap() = text;
+            Ok(())
+        }
+    }
+
+    type ClipHandler = Box<dyn FnMut(&PlatformEvent, &mut Context)>;
+
+    /// Ghi lại mọi sự kiện rồi giao cho `handler`.
+    struct ClipRecorder {
+        log: Arc<Mutex<Vec<PlatformEvent>>>,
+        handler: ClipHandler,
+    }
+
+    impl App for ClipRecorder {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            (self.handler)(&event, ctx);
+            self.log.lock().unwrap().push(event);
+        }
+    }
+
+    /// Chạy `script` 1 s ảo với `handler` trên clipboard đếm lời gọi. Trả nhật ký sự kiện và clipboard.
+    /// Trần sự kiện cho `run_clip`: dư cho mọi ca hợp lệ, thấp để vòng lặp xin đọc dừng ngay.
+    const MAX_CLIP_EVENTS: u64 = 32;
+
+    fn run_clip(
+        script: InputScript,
+        handler: impl FnMut(&PlatformEvent, &mut Context) + 'static,
+    ) -> (Vec<PlatformEvent>, CountedMemory) {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let app = ClipRecorder {
+            log: log.clone(),
+            handler: Box::new(handler),
+        };
+        let clipboard = CountedMemory::default();
+        // Chuỗi hợp lệ của các ca này dưới 10 sự kiện. Ngưỡng thấp để app xin đọc lặp mà engine lỡ phát tiếp
+        // dừng bằng `Error::Budget` (`unwrap` bên dưới hỏng test) trước khi `Driver::deliver` đệ quy tràn stack.
+        let config = virtual_config(Duration::from_secs(1)).with_max_events(MAX_CLIP_EVENTS);
+        drive_with_clipboard(
+            config,
+            script,
+            app,
+            |_| panic!("app này không được vẽ"),
+            &VirtualPacer(ManualClock::new()),
+            || Ok(TextSystem::deterministic()),
+            clipboard.clone(),
+        )
+        .unwrap();
+        let log = log.lock().unwrap().clone();
+        (log, clipboard)
+    }
+
+    fn clip_key(state: ButtonState) -> PlatformEvent {
+        PlatformEvent::key(
+            Key::Named(NamedKey::Insert),
+            state,
+            false,
+            Modifiers::default(),
+        )
+    }
+
+    fn clip_middle(state: ButtonState) -> PlatformEvent {
+        PlatformEvent::PointerButton {
+            button: crate::runtime::input::PointerButton::Middle,
+            state,
+            position: crate::geometry::Point::new(3.0, 4.0),
+        }
+    }
+
+    fn clip_replies(
+        log: &[PlatformEvent],
+    ) -> Vec<Result<String, crate::clipboard::ClipboardError>> {
+        log.iter()
+            .filter_map(|event| match event {
+                PlatformEvent::ClipboardText(result) => Some(result.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn is_key(event: &PlatformEvent) -> bool {
+        matches!(event, PlatformEvent::Key { .. })
+    }
+
+    #[test]
+    fn clipboard_write_then_read_in_a_key_gesture_keeps_nfd_bytes_and_arrives_right_after() {
+        const NFD: &str =
+            "Tie\u{302}\u{301}ng Vie\u{323}\u{302}t to\u{302}\u{309} ho\u{31b}\u{323}p";
+        let script = InputScript::new()
+            .with(ms(10), clip_key(ButtonState::Pressed))
+            .unwrap();
+        let (log, clipboard) = run_clip(script, |event, ctx| {
+            if is_key(event) {
+                ctx.set_clipboard_text(NFD).unwrap();
+                ctx.request_clipboard_text();
+            }
+        });
+        let index = log.iter().position(is_key).unwrap();
+        match &log[index + 1] {
+            PlatformEvent::ClipboardText(Ok(text)) => assert_eq!(text.as_bytes(), NFD.as_bytes()),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(clip_replies(&log).len(), 1, "{log:?}");
+        assert_eq!(*clipboard.gets.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn clipboard_empty_read_gives_not_text() {
+        let script = InputScript::new()
+            .with(ms(5), clip_key(ButtonState::Released))
+            .unwrap();
+        let (log, _) = run_clip(script, |event, ctx| {
+            if is_key(event) {
+                ctx.request_clipboard_text();
+            }
+        });
+        assert_eq!(
+            clip_replies(&log),
+            [Err(crate::clipboard::ClipboardError::NotText)]
+        );
+    }
+
+    #[test]
+    fn clipboard_reads_outside_a_gesture_are_refused_without_touching_the_backend() {
+        use crate::clipboard::ClipboardError::NotAllowed;
+        // Hẹn giờ (5 ms) ghi rồi xin đọc; `TextInput` (10 ms) xin đọc: cả hai không phải cử chỉ. Nhả chuột
+        // giữa (20 ms) là cử chỉ nên đọc được văn bản hẹn giờ đã ghi.
+        let script = InputScript::new()
+            .with(ms(10), PlatformEvent::TextInput("v".into()))
+            .unwrap()
+            .with(ms(20), clip_middle(ButtonState::Released))
+            .unwrap();
+        let (log, clipboard) = run_clip(script, |event, ctx| match event {
+            PlatformEvent::Resized { .. } => {
+                ctx.set_timer_after(ms(5)).unwrap();
+            }
+            PlatformEvent::Timer(_) => {
+                ctx.set_clipboard_text("từ hẹn giờ").unwrap();
+                ctx.request_clipboard_text();
+            }
+            PlatformEvent::TextInput(_) | PlatformEvent::PointerButton { .. } => {
+                ctx.request_clipboard_text();
+            }
+            _ => {}
+        });
+        assert_eq!(
+            clip_replies(&log),
+            [
+                Err(NotAllowed),
+                Err(NotAllowed),
+                Ok("từ hẹn giờ".to_string())
+            ],
+            "{log:?}"
+        );
+        assert_eq!(*clipboard.gets.lock().unwrap(), 1, "chỉ cử chỉ mới đọc");
+    }
+
+    #[test]
+    fn clipboard_read_requested_inside_clipboard_text_gets_no_reply() {
+        let script = InputScript::new()
+            .with(ms(5), clip_key(ButtonState::Pressed))
+            .unwrap()
+            .with(ms(6), clip_key(ButtonState::Released))
+            .unwrap();
+        // App sai: xin đọc lại mỗi lần nhận kết quả. Không được thành vòng lặp tới `max_events`.
+        let (log, clipboard) = run_clip(script, |event, ctx| {
+            if is_key(event) || matches!(event, PlatformEvent::ClipboardText(_)) {
+                ctx.request_clipboard_text();
+            }
+        });
+        assert_eq!(
+            clip_replies(&log),
+            [
+                Err(crate::clipboard::ClipboardError::NotText),
+                Err(crate::clipboard::ClipboardError::NotText)
+            ],
+            "một kết quả cho mỗi phím"
+        );
+        assert_eq!(*clipboard.gets.lock().unwrap(), 2, "không đọc thêm");
+    }
+
+    #[test]
+    fn clipboard_exit_in_the_same_event_drops_the_reply_and_never_reads() {
+        let script = InputScript::new()
+            .with(ms(5), clip_key(ButtonState::Pressed))
+            .unwrap();
+        let (log, clipboard) = run_clip(script, |event, ctx| {
+            if is_key(event) {
+                ctx.set_clipboard_text("ghi khi thoát").unwrap();
+                ctx.request_clipboard_text();
+                ctx.exit();
+            }
+        });
+        assert!(clip_replies(&log).is_empty(), "{log:?}");
+        assert_eq!(
+            *clipboard.gets.lock().unwrap(),
+            0,
+            "đã thoát: backend không được đọc"
+        );
+        assert_eq!(
+            *clipboard.text.lock().unwrap(),
+            "ghi khi thoát",
+            "ghi vẫn áp khi thoát"
+        );
+    }
+
+    #[test]
+    fn clipboard_too_large_write_is_rejected_synchronously_and_keeps_the_previous_command() {
+        use crate::clipboard::{ClipboardError, MAX_CLIPBOARD_TEXT_BYTES};
+        let script = InputScript::new()
+            .with(ms(5), clip_key(ButtonState::Pressed))
+            .unwrap();
+        let errors = Arc::new(Mutex::new(Vec::new()));
+        let seen = errors.clone();
+        let (log, _) = run_clip(script, move |event, ctx| {
+            if is_key(event) {
+                ctx.set_clipboard_text("giữ lại").unwrap();
+                let len = MAX_CLIPBOARD_TEXT_BYTES + 1;
+                seen.lock()
+                    .unwrap()
+                    .push(ctx.set_clipboard_text("x".repeat(len)));
+                ctx.request_clipboard_text();
+            }
+        });
+        assert_eq!(
+            *errors.lock().unwrap(),
+            [Err(ClipboardError::TooLarge {
+                len: MAX_CLIPBOARD_TEXT_BYTES + 1
+            })]
+        );
+        assert_eq!(clip_replies(&log), [Ok("giữ lại".to_string())]);
     }
 
     /// Ghi lại các sự kiện phím app nhận.
