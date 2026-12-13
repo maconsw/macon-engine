@@ -77,6 +77,22 @@ fn dispatch_in_order(
     events.into_iter().any(dispatch)
 }
 
+/// Phát sự kiện đầu của một callback (`first` trả `true` nếu app đã thoát) rồi mới chạy việc nối tiếp
+/// `then` (vd. xử lý `wake` đang chờ ở `resumed`). App đã thoát thì `then` KHÔNG chạy, để "app gọi `exit` thì
+/// không nhận thêm sự kiện" đúng cả với `Woken`. Trả `true` nếu app đã thoát.
+/// `target` được truyền vào cả hai bước để chúng cùng mượn được một đối tượng (vòng lặp).
+fn dispatch_then<T>(
+    target: &mut T,
+    first: impl FnOnce(&mut T) -> bool,
+    then: impl FnOnce(&mut T),
+) -> bool {
+    let exited = first(target);
+    if !exited {
+        then(target);
+    }
+    exited
+}
+
 /// Phát các sự kiện do engine sinh ra NGAY SAU một sự kiện, theo thứ tự cố định: phản hồi clipboard của
 /// chính sự kiện đó, rồi `Frame` của khung vừa vẽ (nếu có). Mỗi sự kiện được phát đầy đủ (kể cả phản hồi
 /// của riêng nó) trước sự kiện kế tiếp, nên các phản hồi clipboard luôn đến theo đúng thứ tự yêu cầu: phản
@@ -193,7 +209,8 @@ impl<A: App> Runner<A> {
         Ok(Gfx { window, renderer })
     }
 
-    /// Phát một sự kiện rồi áp lệnh của app (kết quả thoát được báo cho `dispatch_event`).
+    /// Như `dispatch_event` nhưng bỏ kết quả thoát: CHỈ dùng khi sự kiện là việc cuối của callback winit
+    /// (không còn gì để bỏ qua sau `exit`). Còn việc nối tiếp thì dùng `dispatch_event` và `dispatch_then`.
     fn dispatch(&mut self, event_loop: &ActiveEventLoop, event: PlatformEvent) {
         self.dispatch_event(event_loop, event);
     }
@@ -329,9 +346,18 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 let scale_factor = gfx.window.scale_factor() as f32;
                 gfx.window.request_redraw();
                 self.state = Some(gfx);
-                self.dispatch(event_loop, PlatformEvent::Resized { size, scale_factor });
-                // `wake` đến trước khi có cửa sổ được giữ lại; xử lý ngay bây giờ.
-                self.drain_proxy(event_loop);
+                // `wake` đến trước khi có cửa sổ được giữ lại; xử lý ngay sau `Resized`, trừ khi app
+                // đã `exit` ở chính `Resized` (khi đó không phát `Woken`).
+                dispatch_then(
+                    self,
+                    |runner| {
+                        runner.dispatch_event(
+                            event_loop,
+                            PlatformEvent::Resized { size, scale_factor },
+                        )
+                    },
+                    |runner| runner.drain_proxy(event_loop),
+                );
             }
             Err(e) => {
                 self.error = Some(e);
@@ -740,6 +766,8 @@ mod tests {
             PlatformEvent::PointerButton { .. } => "Button",
             PlatformEvent::FocusChanged(_) => "Focus",
             PlatformEvent::TextInput(_) => "Text",
+            PlatformEvent::Resized { .. } => "Resized",
+            PlatformEvent::Woken => "Woken",
             _ => "Other",
         }
     }
@@ -816,6 +844,24 @@ mod tests {
         fn key_with_text(&mut self, key: PlatformEvent, text: &str) -> bool {
             let events = [key, PlatformEvent::TextInput(text.into())];
             dispatch_in_order(events, |event| self.dispatch(event))
+        }
+
+        /// Như `Runner::resumed` (sau khi có cửa sổ): `Resized`, rồi xử lý `wake` đang chờ bằng cùng
+        /// `dispatch_then` với `Runner::drain_proxy`. Trả `true` nếu app đã thoát.
+        fn resume(&mut self) -> bool {
+            let resized = PlatformEvent::Resized {
+                size: Size::new(100.0, 100.0),
+                scale_factor: 1.0,
+            };
+            dispatch_then(
+                self,
+                |sim| sim.dispatch(resized),
+                |sim| {
+                    if sim.proxy.take().woken {
+                        sim.dispatch(PlatformEvent::Woken);
+                    }
+                },
+            )
         }
 
         /// Như nhánh `WindowEvent::Focused`: ghi nhận focus TRƯỚC khi phát.
@@ -931,6 +977,24 @@ mod tests {
         let mut sim = ClipboardSim::new(app, "dán");
         assert!(!sim.key_with_text(key_press(), "v"));
         assert_eq!(sim.kinds(), ["Key", "Clipboard", "Text"]);
+    }
+
+    #[test]
+    fn pending_wake_is_delivered_after_resized_when_the_app_stays() {
+        // Đối chứng: `wake` đến trước khi có cửa sổ được xử lý ngay sau `Resized`.
+        let mut sim = ClipboardSim::new(ClipApp::new(&[], &[]), "x");
+        sim.proxy.wake().unwrap();
+        assert!(!sim.resume());
+        assert_eq!(sim.kinds(), ["Resized", "Woken"]);
+    }
+
+    #[test]
+    fn exit_in_resized_drops_the_pending_wake() {
+        // `wake` đang chờ + `exit` ở `Resized` của `resumed`: không phát `Woken` (app đã thoát).
+        let mut sim = ClipboardSim::new(ClipApp::new(&[], &["Resized"]), "x");
+        sim.proxy.wake().unwrap();
+        assert!(sim.resume(), "app đã thoát");
+        assert_eq!(sim.kinds(), ["Resized"], "không phát Woken sau exit");
     }
 
     #[test]
