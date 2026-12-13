@@ -851,6 +851,19 @@ mod tests {
     fn app_can_load_fonts_and_set_generics_through_the_context() {
         use crate::text::{FontConfig, FontFamily, TextStyle};
         const MONO: &[u8] = include_bytes!("../tests/fonts/MaconTestMono.ttf");
+        // Primary phủ `a-m`, Fallback One phủ `n-z`: "nnnn" chỉ vẽ đúng khi One là dự phòng.
+        const PRIMARY: &[u8] = include_bytes!("../tests/fonts/MaconTestPrimary.ttf");
+        const ONE: &[u8] = include_bytes!("../tests/fonts/MaconTestFallbackOne.ttf");
+        // Họ có sẵn trên máy dev/CI thường gặp; chỉ dùng để thử `system_font` qua `Context`.
+        const KNOWN_FAMILIES: &[&str] = &[
+            "Segoe UI",
+            "Consolas",
+            "Arial",
+            "DejaVu Sans",
+            "Liberation Sans",
+            "Noto Sans",
+            "Helvetica",
+        ];
 
         #[derive(Default)]
         struct Probe(Arc<Mutex<Vec<String>>>);
@@ -886,18 +899,43 @@ mod tests {
                     "sans_still_same={}",
                     ctx.measure_text("iiii MMMM", &sans) == sans_before
                 ));
+                // `set_font_config` phải đổi kết quả thấy được: glyph thiếu ở font yêu cầu lấy từ
+                // font dự phòng của app. Đo "nnnn" ở font Primary (không có `n`) trước và sau khi
+                // đặt Fallback One làm dự phòng; sau đó phải đúng bằng chính font One.
+                let primary = ctx.load_font(PRIMARY.to_vec()).expect("load primary");
+                let one = ctx.load_font(ONE.to_vec()).expect("load one");
+                let in_primary = TextStyle::new(16.0).family(FontFamily::Font(primary));
+                let in_one = TextStyle::new(16.0).family(FontFamily::Font(one));
+                let before = ctx.measure_text("nnnn", &in_primary);
+                let config = FontConfig::default().with_fallback(vec![one]);
+                log.push(format!("config_ok={}", ctx.set_font_config(config).is_ok()));
+                let after = ctx.measure_text("nnnn", &in_primary);
+                log.push(format!("fallback_changes={}", before != after));
                 log.push(format!(
-                    "config_ok={}",
-                    ctx.set_font_config(FontConfig::default().with_fallback(vec![id]))
-                        .is_ok()
+                    "fallback_is_one={}",
+                    after == ctx.measure_text("nnnn", &in_one) && after.width > 0.0
                 ));
                 log.push(format!(
                     "missing={}",
                     ctx.system_font("No Such Family 7f3a").is_none()
                 ));
-                // Hai lần gọi cùng tên cho cùng id (nếu máy có font đó).
-                let first = ctx.system_font("Consolas");
-                log.push(format!("stable={}", first == ctx.system_font("Consolas")));
+                // Ca có font: ít nhất một họ quen thuộc cho `Some(id)`, ổn định, `font_by_name`
+                // khớp và `is_monospace` trả `Some`.
+                let found = KNOWN_FAMILIES
+                    .iter()
+                    .find_map(|name| ctx.system_font(name).map(|id| (*name, id)));
+                match found {
+                    Some((name, id)) => {
+                        log.push("known_family=found".to_owned());
+                        log.push(format!(
+                            "system_font_stable={}",
+                            ctx.system_font(name) == Some(id)
+                                && ctx.font_by_name(name) == Some(id)
+                                && ctx.is_monospace(id).is_some()
+                        ));
+                    }
+                    None => log.push("known_family=none".to_owned()),
+                }
                 ctx.exit();
             }
         }
@@ -914,13 +952,27 @@ mod tests {
             "mono_equal=true",
             "sans_still_same=true",
             "config_ok=true",
+            "fallback_changes=true",
+            "fallback_is_one=true",
             "missing=true",
-            "stable=true",
         ] {
             assert!(
                 log.iter().any(|l| l == expected),
                 "{expected} not in {log:?}"
             );
+        }
+        // Ca thiếu font tách riêng: máy không có họ quen thuộc nào thì không kiểm `Some(id)`.
+        // Windows luôn có Segoe UI nên ở đó thiếu là lỗi; nơi khác thì chỉ báo.
+        if log.iter().any(|l| l == "known_family=found") {
+            assert!(
+                log.iter().any(|l| l == "system_font_stable=true"),
+                "system_font không ổn định: {log:?}"
+            );
+        } else {
+            if cfg!(windows) {
+                panic!("Windows phải có ít nhất một họ quen thuộc: {log:?}");
+            }
+            eprintln!("known_family=none: máy không có họ quen thuộc nào, bỏ qua kiểm Some(id)");
         }
     }
 
