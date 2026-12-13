@@ -1,6 +1,6 @@
 # ADR 0017 — Retained UI và Incremental Rendering
 
-- **Trạng thái:** Đề xuất (chờ duyệt)
+- **Trạng thái:** Chấp nhận (2026-12-13, chủ dự án trả lời Q1-Q13; xem 9.1)
 - **Ngày:** 2026-12-13
 - **Phạm vi:**
   - Hợp đồng retained ở macon-ui: kiểu `Invalidation`, phân loại thuộc tính, quy tắc lan truyền, định danh, quan hệ với mô hình Elm và memoization (mục 3, nhóm A). Phần này phải chốt **trước** khi các WP widget (U6, U7, U-CANVAS, U-LIST…) vào `main`.
@@ -1218,6 +1218,26 @@ E-C1 cây lớp giữ lại; E-C2 pool texture gắn danh tính (cả viewport);
 11. **Q11** Profile mặc định `Balanced`; trần cache chữ giữ 32 MiB tới khi R0-MEM có kế toán thật (QĐ-13) — đồng ý?
 12. **Q12** Lịch dùng máy dev RTX 5060 cho các phép đo có giám sát (R0-PROFILE, E-D4, R0-BENCH, R0-MEM): ai chạy, khi nào?
 13. **Q13** Số hiệu 0017 cho ADR này; 0015 vẫn giữ chỗ cho G3 (`docs/adr/README.md`).
+
+### 9.1 Quyết định của chủ dự án (2026-12-13)
+
+Chủ dự án trả lời Q1-Q13 bằng một bảng rút gọn. Cột "PM diễn giải" ghi cách PM hiểu; chủ dự án có thể đổi bất cứ dòng nào.
+
+| Q | Trả lời của chủ dự án | PM diễn giải |
+|---|---|---|
+| Q1 | Duyệt hợp đồng sau khi sửa các P1. Cho U-R2a đi trước U6/U7 | QĐ-1..QĐ-6 được duyệt; điều kiện "sửa các P1" đã thực hiện (QĐ-12: kiểm ngân sách và đuổi trước cấp phát, lùi về vẽ toàn khung); U-R2a merge trước U6/U7 |
+| Q2 | Damage rỗng vẫn present khi có `RedrawRequested` | Phương án (a): vẫn chép `R` và present |
+| Q3 | Tích hợp `UiFrameStats` vào R0-BENCH | Không tách WP U-STATS |
+| Q4 | Xin `TIMESTAMP_QUERY` nếu adapter hỗ trợ và phù hợp chính sách SharedGpu | Xin khi adapter có và chính sách SharedGpu (ADR 0014) cho phép; không bật khi chính sách cấm |
+| Q5 | Đồng ý `Primitive::Segment`, nhưng iterator phải bảo toàn ngữ nghĩa clip | `iter_flat` có trước; tiêu chí nghiệm thu E-D1 gồm bất biến clip (so với danh sách phẳng cũ) |
+| Q6 | Xem lại sau benchmark | Quy tắc "mọi sự kiện đều đặt `dirty`" giữ nguyên tới khi R0-BENCH có số `view_calls` |
+| Q7 | Chưa thêm dependency | Phương án (a): xorshift tự viết, đo RSS, không đổi `Cargo.toml`/`deny.toml` |
+| Q8 | Cho phép GPU Layer Cache về 0 khi cửa sổ ẩn lâu | Hạn mức GPU Layer về 0 khi ẩn lâu; hiện lại thì vẽ toàn khung rồi dựng lại `R` |
+| Q9 | Alpha opt-in; Beta chỉ bật mặc định sau kiểm chứng | Như đề xuất; số đo RTX 5060 là điều kiện bật mặc định |
+| Q10 | PM quyết dựa trên benchmark và báo cáo | PM quyết D1 theo số R0 và báo lại chủ dự án |
+| Q11 | Balanced mặc định, giữ text cache 32 MiB tạm thời | Như đề xuất |
+| Q12 | Benchmark trên RTX 5060 thật, chạy tuần tự | PM và agent tự chạy qua `pm/tools/gpu-run.sh` (khoá `gpu.lock`, một lượt mỗi lần); phần cần người xem bằng mắt vẫn do chủ dự án |
+| Q13 | Đồng ý ADR 0017 | Trạng thái "Chấp nhận" |
 
 ---
 
