@@ -335,8 +335,142 @@ fn generation_is_only_comparable_reads_are_stable_and_loads_increase() {
     }
 }
 
-/// Lỗi không đổi trạng thái thì không tăng: font rác, vượt ngân sách byte, vượt `MAX_FONTS`,
-/// `FontId` lạ, họ không phải generic.
+/// TTC tối thiểu hợp lệ dựng từ các TTF có sẵn (repo không có TTC): header `ttcf` v1.0, bảng offset,
+/// rồi từng TTF nguyên vẹn đặt cách nhau 4 byte; offset bảng trong mỗi bảng thư mục được dời theo gốc
+/// của font đó (offset bảng trong TTC tính từ đầu tệp).
+fn make_ttc(fonts: &[&[u8]]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"ttcf");
+    out.extend_from_slice(&1u16.to_be_bytes());
+    out.extend_from_slice(&0u16.to_be_bytes());
+    out.extend_from_slice(&(fonts.len() as u32).to_be_bytes());
+    let mut bases = Vec::new();
+    let mut end = 12 + 4 * fonts.len();
+    for font in fonts {
+        end = (end + 3) & !3;
+        bases.push(end);
+        end += font.len();
+    }
+    for base in &bases {
+        out.extend_from_slice(&(*base as u32).to_be_bytes());
+    }
+    for (font, base) in fonts.iter().zip(&bases) {
+        out.resize(*base, 0);
+        out.extend_from_slice(font);
+        let tables = u16::from_be_bytes([font[4], font[5]]) as usize;
+        for i in 0..tables {
+            let at = base + 12 + 16 * i + 8;
+            let old = u32::from_be_bytes(out[at..at + 4].try_into().unwrap());
+            out[at..at + 4].copy_from_slice(&(old + *base as u32).to_be_bytes());
+        }
+    }
+    out
+}
+
+/// Face mà từng glyph của `text` thực sự dùng (họ `family`).
+fn used_faces(system: &mut TextSystem, text: &str, family: FontFamily) -> Vec<fontdb::ID> {
+    let style = TextStyle::new(16.0).with_family(family);
+    let buffer = system.shape(text, &style, 1.0).expect("dàn được");
+    buffer
+        .layout_runs()
+        .flat_map(|run| run.glyphs.iter().map(|g| g.font_id).collect::<Vec<_>>())
+        .collect()
+}
+
+/// Nạp một TTC nhiều face: thế hệ tăng ĐÚNG MỘT lần cho một lần nạp (không phải một lần mỗi face; đây
+/// là kiểm hành vi nội bộ, hợp đồng công khai chỉ đòi "có tăng"), cache bị xoá, mọi face vào cơ sở font
+/// và là face của app. Riêng một hệ thống chỉ có TTC, face thứ hai dùng được thật (glyph chỉ có ở
+/// face đó dàn bằng đúng face đó).
+#[test]
+fn loading_a_multi_face_collection_bumps_once_and_every_face_is_usable() {
+    // `PRIMARY` phủ a-m, `ONE` phủ n-z (xem PROBES): glyph `n` chỉ có ở face thứ hai.
+    let ttc = make_ttc(&[PRIMARY, ONE]);
+    let mut system = system();
+    let known: HashSet<fontdb::ID> = system.fonts.db().faces().map(|f| f.id).collect();
+    system.measure("abc", &TextStyle::new(16.0));
+    assert_eq!(system.cache.len(), 1);
+    let before = system.generation();
+    let id = system.load_font(ttc).unwrap();
+    assert_eq!(
+        system.generation(),
+        before + 1,
+        "một lần nạp TTC tăng một lần, không phải một lần mỗi face"
+    );
+    assert_eq!(system.cache.len(), 0, "nạp font xoá cache");
+    let added: Vec<fontdb::ID> = system
+        .fonts
+        .db()
+        .faces()
+        .map(|f| f.id)
+        .filter(|face| !known.contains(face))
+        .collect();
+    assert_eq!(added.len(), 2, "cả hai face của TTC vào cơ sở font");
+    assert!(added.iter().all(|face| system.app_faces.contains(face)));
+    assert_eq!(system.loaded.len(), 2, "chỉ face đầu được cấp FontId");
+    let first_face = system.font(id).unwrap().id;
+    assert!(added.contains(&first_face));
+    // Face thứ hai dùng được thật: hệ thống chỉ có TTC (không có BASE phủ `n` làm dự phòng), glyph chỉ có
+    // ở face thứ hai phải dàn bằng đúng face đó.
+    let mut only = TextSystem::with_font_data(make_ttc(&[PRIMARY, ONE])).unwrap();
+    let faces: Vec<fontdb::ID> = only.fonts.db().faces().map(|f| f.id).collect();
+    assert_eq!(faces.len(), 2);
+    let family = FontFamily::Font(only.mint(0));
+    let first = only.loaded[0].id;
+    let second = *faces.iter().find(|face| **face != first).unwrap();
+    assert_eq!(used_faces(&mut only, "abc", family), [first; 3]);
+    assert_eq!(
+        used_faces(&mut only, "nnn", family),
+        [second; 3],
+        "glyph chỉ có ở face thứ hai phải dàn bằng face thứ hai của TTC"
+    );
+}
+
+/// Nạp tới `MAX_FONTS` rồi nạp thêm một: lỗi `Budget`, trạng thái font không đổi (cơ sở font, danh
+/// sách font, byte, cache, generic, cấu hình) và thế hệ KHÔNG đổi. Bump ở nhánh lỗi sẽ làm test đỏ.
+#[test]
+fn loading_past_max_fonts_fails_without_changing_any_state() {
+    let mut system = system();
+    while system.loaded.len() < MAX_FONTS {
+        system.load_font(MONO.to_vec()).unwrap();
+    }
+    assert_eq!(system.loaded.len(), MAX_FONTS);
+    system.measure("abc", &TextStyle::new(16.0));
+    assert_eq!(system.cache.len(), 1);
+    let faces = system.fonts.db().faces().count();
+    let snapshot = (
+        system.generation(),
+        system.loaded.len(),
+        system.font_bytes,
+        system.app_faces.len(),
+        system.cache.len(),
+        system.generics,
+        system.config.clone(),
+    );
+    for data in [PRIMARY.to_vec(), make_ttc(&[PRIMARY, ONE])] {
+        let err = system.load_font(data).unwrap_err();
+        assert!(
+            matches!(&err, Error::Budget(m) if m.contains("loaded fonts")),
+            "phải là lỗi Budget vượt MAX_FONTS: {err:?}"
+        );
+    }
+    assert_eq!(system.fonts.db().faces().count(), faces, "không face mới");
+    assert_eq!(
+        snapshot,
+        (
+            system.generation(),
+            system.loaded.len(),
+            system.font_bytes,
+            system.app_faces.len(),
+            system.cache.len(),
+            system.generics,
+            system.config.clone(),
+        ),
+        "lỗi vượt MAX_FONTS không được đổi gì, kể cả thế hệ và cache"
+    );
+}
+
+/// Lỗi không đổi trạng thái thì không tăng: font rác, vượt ngân sách BYTE, `FontId` lạ, họ không phải
+/// generic. Vượt `MAX_FONTS` có test riêng (`loading_past_max_fonts_fails_without_changing_any_state`).
 #[test]
 fn failed_operations_do_not_bump() {
     let mut system = system();
