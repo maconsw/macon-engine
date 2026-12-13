@@ -65,15 +65,22 @@ fn sanitize_chars(chars: impl Iterator<Item = char>) -> String {
     kept
 }
 
-/// Quyết định có áp tiêu đề mới lên cửa sổ không. `last` là tiêu đề đã áp lần gần nhất; `requested` là lệnh
-/// của ứng dụng sau sự kiện (đã lọc). Trả về tiêu đề cần áp (và ghi nhớ vào `last`), hoặc `None` nếu không
-/// có lệnh hay tiêu đề trùng `last` (tránh gọi hệ điều hành vô ích).
-pub(crate) fn title_to_apply(last: &mut Option<String>, requested: Option<String>) -> Option<&str> {
-    let title = requested?;
+/// Chuyển lệnh đổi tiêu đề của ứng dụng sang cửa sổ: gọi `set` đúng một lần với tiêu đề mới nếu có lệnh và
+/// tiêu đề khác `last` (tiêu đề đã áp lần gần nhất, được cập nhật), ngược lại không gọi (tránh gọi hệ điều
+/// hành vô ích). `requested` là lệnh sau sự kiện (đã lọc). `set` là chỗ gọi cửa sổ thật; test thay bằng bộ
+/// ghi lời gọi.
+pub(crate) fn apply_title(
+    last: &mut Option<String>,
+    requested: Option<String>,
+    set: impl FnOnce(&str),
+) {
+    let Some(title) = requested else {
+        return;
+    };
     if last.as_deref() == Some(title.as_str()) {
-        return None;
+        return;
     }
-    Some(last.insert(title).as_str())
+    set(last.insert(title).as_str());
 }
 
 #[cfg(test)]
@@ -193,26 +200,33 @@ mod tests {
         assert_eq!(sanitize_title(&s), "");
     }
 
+    /// Bộ ghi lời gọi thay cho `Window::set_title`.
+    fn apply_recording(last: &mut Option<String>, requested: Option<String>) -> Vec<String> {
+        let mut calls = Vec::new();
+        apply_title(last, requested, |t| calls.push(t.to_string()));
+        calls
+    }
+
     #[test]
     fn apply_only_when_the_title_changes() {
         let mut last = Some("a".to_string());
-        // Không có lệnh: không áp, `last` giữ nguyên.
-        assert_eq!(title_to_apply(&mut last, None), None);
+        // Không có lệnh: không gọi, `last` giữ nguyên.
+        assert!(apply_recording(&mut last, None).is_empty());
         assert_eq!(last.as_deref(), Some("a"));
-        // Trùng: không áp.
-        assert_eq!(title_to_apply(&mut last, Some("a".into())), None);
-        // Khác: áp và ghi nhớ.
-        assert_eq!(title_to_apply(&mut last, Some("b".into())), Some("b"));
+        // Trùng: không gọi.
+        assert!(apply_recording(&mut last, Some("a".into())).is_empty());
+        // Khác: gọi một lần và ghi nhớ.
+        assert_eq!(apply_recording(&mut last, Some("b".into())), ["b"]);
         assert_eq!(last.as_deref(), Some("b"));
-        assert_eq!(title_to_apply(&mut last, Some("b".into())), None);
+        assert!(apply_recording(&mut last, Some("b".into())).is_empty());
         // Quay lại giá trị cũ vẫn là một thay đổi.
-        assert_eq!(title_to_apply(&mut last, Some("a".into())), Some("a"));
+        assert_eq!(apply_recording(&mut last, Some("a".into())), ["a"]);
     }
 
     #[test]
     fn first_title_applies_when_nothing_was_applied_before() {
         let mut last = None;
-        assert_eq!(title_to_apply(&mut last, Some(String::new())), Some(""));
-        assert_eq!(title_to_apply(&mut last, Some(String::new())), None);
+        assert_eq!(apply_recording(&mut last, Some(String::new())), [""]);
+        assert!(apply_recording(&mut last, Some(String::new())).is_empty());
     }
 }

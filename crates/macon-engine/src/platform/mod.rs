@@ -21,7 +21,7 @@ use crate::runtime::input::{ButtonState, Modifiers, TextDedup, key_text};
 use crate::runtime::loop_state::{Commands, LoopState, due_events, settle};
 use crate::runtime::scheduler::{Proxy, Timers, Waker};
 use crate::runtime::time::{Clock, SystemClock};
-use crate::runtime::title::title_to_apply;
+use crate::runtime::title::apply_title;
 use crate::text::TextSystem;
 
 /// IME khi mở cửa sổ: bật (giữ hành vi từ trước `Context::set_ime_allowed`).
@@ -152,9 +152,9 @@ impl<A: App> Runner<A> {
         if let Some(icon) = commands.cursor {
             gfx.window.set_cursor(input::map_cursor(icon));
         }
-        if let Some(title) = title_to_apply(&mut self.last_title, commands.title.take()) {
+        apply_title(&mut self.last_title, commands.title.take(), |title| {
             gfx.window.set_title(title);
-        }
+        });
         if let Some(allowed) = ime_change(&mut self.ime_allowed, commands.ime_allowed) {
             gfx.window.set_ime_allowed(allowed);
         }
@@ -574,7 +574,7 @@ mod tests {
 
     #[test]
     fn set_title_commands_apply_only_on_change() {
-        use crate::runtime::title::title_to_apply;
+        use crate::runtime::title::apply_title;
         let mut text = TextSystem::deterministic();
         let mut timers = Timers::default();
         let proxy = Proxy::new(NoWake);
@@ -584,9 +584,9 @@ mod tests {
             let mut ctx = Context::new(&mut text, &mut timers, &proxy, Instant::now());
             ctx.set_title(title);
             let mut commands = ctx.into_commands();
-            if let Some(t) = title_to_apply(&mut last, commands.title.take()) {
+            apply_title(&mut last, commands.title.take(), |t| {
                 applied.push(t.to_string());
-            }
+            });
         }
         assert_eq!(applied, ["Tiếng Việt", "Macon"]);
     }
