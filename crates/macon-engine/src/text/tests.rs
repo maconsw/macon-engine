@@ -530,3 +530,374 @@ mod color_glyphs {
         assert!(matches!(system.rasterize(placed[1].key), Raster::Empty));
     }
 }
+
+/// E-TXT2: font hệ thống theo tên, `is_monospace`, và tự gán generic chỉ khi không có font hệ thống.
+mod system_fonts {
+    use super::*;
+
+    const BEVIETNAM: &[u8] = include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf");
+    const MONO: &[u8] = include_bytes!("../../tests/fonts/MaconTestMono.ttf");
+    const BEVIETNAM_FAMILY: &str = "Be Vietnam Pro";
+
+    /// Hệ thống "giả có font hệ thống": font nằm trong db nhưng KHÔNG qua `load_font` (không tính
+    /// byte, không có `FontId`), và cờ `has_system_fonts` bật, y như `TextSystem::new()`.
+    fn fake_system(fonts: &[&[u8]]) -> TextSystem {
+        let mut system = TextSystem::deterministic();
+        for font in fonts {
+            system.fonts.db_mut().load_font_data(font.to_vec());
+        }
+        system.has_system_fonts = true;
+        system
+    }
+
+    fn generics_unset(system: &TextSystem) -> bool {
+        system.generics.iter().all(Option::is_none)
+    }
+
+    #[test]
+    fn first_loaded_font_does_not_take_generics_when_system_fonts_exist() {
+        let mut system = fake_system(&[BEVIETNAM]);
+        let id = system.load_font(TEST_PRIMARY.to_vec()).unwrap();
+        assert!(generics_unset(&system));
+        assert_eq!(system.font_by_name("Macon Test Primary"), Some(id));
+        // set_generic vẫn gán được rõ ràng (cách giữ hành vi cũ).
+        system.set_generic(FontFamily::Monospace, id).unwrap();
+        assert_eq!(system.generics[2], Some(id));
+        assert_eq!(system.generics[0], None);
+    }
+
+    #[test]
+    fn first_loaded_font_still_takes_generics_without_system_fonts() {
+        let mut system = TextSystem::deterministic();
+        let id = system.load_font(TEST_PRIMARY.to_vec()).unwrap();
+        assert_eq!(system.generics, [Some(id); 3]);
+        // Font nạp thứ hai không đổi generic.
+        system.load_font(TEST_ONE.to_vec()).unwrap();
+        assert_eq!(system.generics, [Some(id); 3]);
+        // `with_font_data` giữ hành vi cũ.
+        let system = TextSystem::with_font_data(TEST_PRIMARY.to_vec()).unwrap();
+        assert!(system.generics.iter().all(Option::is_some));
+    }
+
+    #[test]
+    fn system_font_is_none_without_system_fonts() {
+        let mut system = TextSystem::deterministic();
+        system.load_font(BEVIETNAM.to_vec()).unwrap();
+        // Font nạp bằng bytes nằm trong db nhưng không phải font hệ thống.
+        assert_eq!(system.system_font(BEVIETNAM_FAMILY), None);
+        assert_eq!(system.loaded.len(), 1);
+    }
+
+    #[test]
+    fn system_font_returns_a_stable_id_without_budget_or_generics() {
+        let mut system = fake_system(&[BEVIETNAM, MONO]);
+        let a = system.system_font(BEVIETNAM_FAMILY).expect("face present");
+        let b = system.system_font(BEVIETNAM_FAMILY).expect("face present");
+        assert_eq!(a, b);
+        assert_eq!(system.loaded.len(), 1);
+        assert_eq!(system.stats().font_bytes, 0);
+        assert!(generics_unset(&system));
+        assert_eq!(system.font_by_name(BEVIETNAM_FAMILY), Some(a));
+        // So khớp chính xác, phân biệt hoa thường; tên lạ thì None.
+        assert_eq!(system.system_font("be vietnam pro"), None);
+        assert_eq!(system.system_font("No Such Family"), None);
+        assert_eq!(system.system_font(""), None);
+        // Một họ khác được id khác.
+        let mono = system.system_font("MaconTestMono").unwrap();
+        assert_ne!(a, mono);
+        assert_eq!(system.loaded.len(), 2);
+    }
+
+    #[test]
+    fn system_font_id_is_usable_for_layout_and_strict_validation() {
+        let mut system = fake_system(&[BEVIETNAM]);
+        let id = system.system_font(BEVIETNAM_FAMILY).unwrap();
+        let style = TextStyle::new(16.0).family(FontFamily::Font(id));
+        let layout = system.layout_text("Tiếng Việt", &style, &[]).unwrap();
+        assert!(layout.size().width > 0.0);
+        let report = layout.glyph_report();
+        assert_eq!((report.missing, report.fallback), (0, 0));
+        system
+            .set_font_config(FontConfig::default().with_mode(FontMode::Strict))
+            .unwrap();
+        assert!(system.layout_text("Tiếng Việt", &style, &[]).is_ok());
+    }
+
+    /// QĐ-3: `system_font` chỉ trả font hệ điều hành, không bao giờ font app nạp bằng `load_font`.
+    #[test]
+    fn system_font_never_returns_an_app_loaded_font() {
+        // Họ chỉ có ở font app nạp: không phải font hệ thống.
+        let mut system = fake_system(&[BEVIETNAM]);
+        let app = system.load_font(MONO.to_vec()).unwrap();
+        assert_eq!(system.font_by_name("MaconTestMono"), Some(app));
+        assert_eq!(system.system_font("MaconTestMono"), None);
+        assert_eq!(system.loaded.len(), 1, "không cấp thêm FontId nào");
+
+        // Họ trùng tên ở cả hai nguồn: trả face hệ thống, không phải bản app nạp sau.
+        let mut system = fake_system(&[BEVIETNAM]);
+        let system_face = system
+            .fonts
+            .db()
+            .faces()
+            .find(|f| f.families.iter().any(|(n, _)| n == BEVIETNAM_FAMILY))
+            .unwrap()
+            .id;
+        let app = system.load_font(BEVIETNAM.to_vec()).unwrap();
+        let app_face = system.font(app).unwrap().id;
+        assert_ne!(system_face, app_face);
+        let found = system.system_font(BEVIETNAM_FAMILY).unwrap();
+        assert_ne!(found, app);
+        assert_eq!(system.font(found).unwrap().id, system_face);
+        assert_eq!(system.system_font(BEVIETNAM_FAMILY), Some(found));
+        assert_eq!(system.stats().font_bytes, BEVIETNAM.len() as u64);
+        // Trùng tên: `font_by_name` trả font app, `system_font` trả id hệ thống riêng.
+        assert_eq!(system.font_by_name(BEVIETNAM_FAMILY), Some(app));
+
+        // Thứ tự ngược lại (xin font hệ thống trước, nạp font app sau): app vẫn thắng.
+        let mut system = fake_system(&[BEVIETNAM]);
+        let found = system.system_font(BEVIETNAM_FAMILY).unwrap();
+        assert_eq!(
+            system.font_by_name(BEVIETNAM_FAMILY),
+            Some(found),
+            "chưa có font app cùng tên thì trả id hệ thống đã xin"
+        );
+        let app = system.load_font(BEVIETNAM.to_vec()).unwrap();
+        assert_ne!(found, app);
+        assert_eq!(system.font_by_name(BEVIETNAM_FAMILY), Some(app));
+        assert_eq!(system.system_font(BEVIETNAM_FAMILY), Some(found));
+        assert_eq!(system.font_by_name(BEVIETNAM_FAMILY), Some(app));
+    }
+
+    /// QĐ-5: generic mặc định lấy họ ứng viên đầu tiên có thật; không có thì không đặt.
+    #[test]
+    fn default_generics_pick_the_first_present_candidate() {
+        let mut system = fake_system(&[BEVIETNAM, MONO]);
+        system.apply_default_generics(&[
+            (FontFamily::SansSerif, &["Not Installed", BEVIETNAM_FAMILY]),
+            (FontFamily::Monospace, &["Also Missing", "MaconTestMono"]),
+            (FontFamily::Serif, &["Not Installed"]),
+        ]);
+        let sans = system.font_by_name(BEVIETNAM_FAMILY);
+        let mono = system.font_by_name("MaconTestMono");
+        assert!(sans.is_some() && mono.is_some());
+        assert_eq!(system.generics, [sans, None, mono]);
+        // Ứng viên đứng trước thắng khi cả hai có.
+        let mut system = fake_system(&[BEVIETNAM, MONO]);
+        system.apply_default_generics(&[(
+            FontFamily::Monospace,
+            &["MaconTestMono", BEVIETNAM_FAMILY],
+        )]);
+        assert_eq!(system.generics[2], system.font_by_name("MaconTestMono"));
+        // Font hệ thống không tốn byte; mono giờ đo đều như font đơn cách.
+        assert_eq!(system.stats().font_bytes, 0);
+        let style = TextStyle::new(20.0).family(FontFamily::Monospace);
+        assert_eq!(
+            system.measure("iiii", &style),
+            system.measure("MMMM", &style)
+        );
+    }
+
+    #[test]
+    fn windows_default_generics_table_lists_real_windows_families() {
+        let table = super::super::font::WINDOWS_DEFAULT_GENERICS;
+        let names = |generic: FontFamily| {
+            table
+                .iter()
+                .find(|(g, _)| *g == generic)
+                .map(|(_, names)| *names)
+        };
+        assert_eq!(names(FontFamily::SansSerif), Some(&["Segoe UI"][..]));
+        assert_eq!(names(FontFamily::Serif), Some(&["Times New Roman"][..]));
+        assert_eq!(
+            names(FontFamily::Monospace),
+            Some(&["Cascadia Mono", "Consolas"][..])
+        );
+    }
+
+    /// Bản sao của `font` với `usWeightClass` (bảng OS/2) đặt thành `weight`: cùng họ, khác weight.
+    fn with_weight(font: &[u8], weight: u16) -> Vec<u8> {
+        let mut data = font.to_vec();
+        let tables = u16::from_be_bytes([data[4], data[5]]) as usize;
+        let os2 = (0..tables)
+            .map(|i| 12 + i * 16)
+            .find(|&at| &data[at..at + 4] == b"OS/2")
+            .expect("bảng OS/2");
+        let offset = u32::from_be_bytes(data[os2 + 8..os2 + 12].try_into().unwrap()) as usize;
+        data[offset + 4..offset + 6].copy_from_slice(&weight.to_be_bytes());
+        data
+    }
+
+    /// Face mà từng glyph của `text` thực sự dùng khi dàn chữ.
+    fn shaped_faces(system: &mut TextSystem, text: &str, family: FontFamily) -> Vec<fontdb::ID> {
+        let style = TextStyle::new(16.0).family(family);
+        let buffer = system.shape(text, &style, 1.0).expect("dàn được");
+        buffer
+            .layout_runs()
+            .flat_map(|run| run.glyphs.iter().map(|g| g.font_id).collect::<Vec<_>>())
+            .collect()
+    }
+
+    /// Hai face cùng họ (khác weight): họ generic dàn chữ bằng đúng face của `FontId` đã gán.
+    #[test]
+    fn generic_assignment_uses_the_assigned_face_among_same_family_faces() {
+        let mut system = fake_system(&[BEVIETNAM]);
+        let regular = system.system_font(BEVIETNAM_FAMILY).unwrap();
+        let bold = system
+            .load_font(with_weight(BEVIETNAM, 700))
+            .expect("font đậm cùng họ");
+        let regular_face = system.font(regular).unwrap().id;
+        let bold_face = system.font(bold).unwrap().id;
+        assert_ne!(regular_face, bold_face);
+        assert_eq!(system.fonts.db().face(bold_face).unwrap().weight.0, 700);
+        assert_eq!(system.fonts.db().face(regular_face).unwrap().weight.0, 400);
+
+        for (assigned, face) in [
+            (bold, bold_face),
+            (regular, regular_face),
+            (bold, bold_face),
+        ] {
+            system.set_generic(FontFamily::SansSerif, assigned).unwrap();
+            assert_eq!(system.primary_font(FontFamily::SansSerif), Some(face));
+            let faces = shaped_faces(&mut system, "Hello", FontFamily::SansSerif);
+            assert!(!faces.is_empty());
+            assert!(faces.iter().all(|f| *f == face), "{faces:?} != {face:?}");
+            let report = system
+                .layout_text("Hello", &TextStyle::new(16.0), &[])
+                .unwrap()
+                .glyph_report();
+            assert_eq!((report.missing, report.fallback), (0, 0));
+        }
+        // `FontFamily::Font(id)` cũng ghim đúng face, không chỉ theo tên họ.
+        let faces = shaped_faces(&mut system, "Hello", FontFamily::Font(bold));
+        assert!(faces.iter().all(|f| *f == bold_face));
+        let faces = shaped_faces(&mut system, "Hello", FontFamily::Font(regular));
+        assert!(faces.iter().all(|f| *f == regular_face));
+    }
+
+    /// Một face mang hai tên họ: tra bằng tên nào cũng ra cùng `FontId`, và `font_by_name` khớp cả hai.
+    #[test]
+    fn one_face_with_two_family_names_is_found_by_either_name() {
+        let mut system = fake_system(&[BEVIETNAM]);
+        let mut info = system
+            .fonts
+            .db()
+            .faces()
+            .find(|f| f.families.iter().any(|(n, _)| n == BEVIETNAM_FAMILY))
+            .unwrap()
+            .clone();
+        let language = info.families[0].1;
+        info.families = vec![
+            ("Macon Alias One".to_owned(), language),
+            ("Macon Alias Two".to_owned(), language),
+        ];
+        system.fonts.db_mut().push_face_info(info);
+
+        assert_eq!(system.font_by_name("Macon Alias Two"), None, "chưa xin id");
+        let first = system.system_font("Macon Alias One").unwrap();
+        let second = system.system_font("Macon Alias Two").unwrap();
+        assert_eq!(first, second);
+        assert_eq!(system.loaded.len(), 1);
+        assert_eq!(system.font_by_name("Macon Alias One"), Some(first));
+        assert_eq!(system.font_by_name("Macon Alias Two"), Some(first));
+        assert_eq!(system.font_by_name("Macon Alias Three"), None);
+        // Gọi lại không nhân đôi tên.
+        system.system_font("Macon Alias Two").unwrap();
+        assert_eq!(system.loaded[0].aliases, ["Macon Alias Two"]);
+    }
+
+    #[test]
+    fn system_font_respects_max_fonts_but_returns_existing_ids() {
+        let mut system = fake_system(&[BEVIETNAM, MONO]);
+        let known = system.system_font(BEVIETNAM_FAMILY).unwrap();
+        let face = system.loaded[0].id;
+        while system.loaded.len() < MAX_FONTS {
+            system.loaded.push(LoadedFont {
+                id: face,
+                family: BEVIETNAM_FAMILY.into(),
+                aliases: Vec::new(),
+            });
+        }
+        assert_eq!(system.system_font("MaconTestMono"), None);
+        assert_eq!(system.system_font(BEVIETNAM_FAMILY), Some(known));
+        assert!(matches!(
+            system.load_font(TEST_PRIMARY.to_vec()),
+            Err(Error::Budget(_))
+        ));
+    }
+
+    /// Đủ `MAX_FONTS`: face đã có id vẫn tra lại được qua một tên họ khác của chính face đó.
+    #[test]
+    fn system_font_at_max_fonts_finds_a_known_face_by_another_family_name() {
+        let mut system = fake_system(&[BEVIETNAM]);
+        let mut info = system.fonts.db().faces().next().unwrap().clone();
+        let filler_face = info.id;
+        let language = info.families[0].1;
+        info.families = vec![
+            ("Macon Alias One".to_owned(), language),
+            ("Macon Alias Two".to_owned(), language),
+        ];
+        system.fonts.db_mut().push_face_info(info);
+        let known = system.system_font("Macon Alias One").unwrap();
+        while system.loaded.len() < MAX_FONTS {
+            system.loaded.push(LoadedFont {
+                id: filler_face,
+                family: "Filler".into(),
+                aliases: Vec::new(),
+            });
+        }
+        assert_eq!(system.system_font("Macon Alias Two"), Some(known));
+        assert_eq!(system.font_by_name("Macon Alias Two"), Some(known));
+        assert_eq!(system.loaded.len(), MAX_FONTS, "không cấp thêm FontId nào");
+    }
+
+    /// Hai face trùng họ, weight, kiểu và độ giãn: engine không chọn được face theo id, nên báo cáo
+    /// phải theo face mà `shape_spans` thực sự dùng (không đếm glyph của face đó là dự phòng).
+    #[test]
+    fn glyph_report_follows_the_face_used_for_shaping_when_two_faces_collide() {
+        let mut system = TextSystem::deterministic();
+        let first = system.load_font(TEST_PRIMARY.to_vec()).unwrap();
+        let second = system.load_font(TEST_PRIMARY.to_vec()).unwrap();
+        assert_ne!(
+            system.font(first).unwrap().id,
+            system.font(second).unwrap().id
+        );
+        for id in [first, second] {
+            let family = FontFamily::Font(id);
+            let used = shaped_faces(&mut system, "abc", family);
+            assert_eq!(used.len(), 3);
+            assert!(used.iter().all(|f| *f == used[0]), "{used:?}");
+            assert_eq!(system.primary_font(family), Some(used[0]));
+            let report = system
+                .validate("abc", &TextStyle::new(16.0).family(family))
+                .unwrap();
+            assert_eq!((report.missing, report.fallback), (0, 0), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn is_monospace_reports_the_face_flag_and_rejects_foreign_ids() {
+        let mut system = fake_system(&[BEVIETNAM, MONO]);
+        let proportional = system.system_font(BEVIETNAM_FAMILY).unwrap();
+        let mono = system.system_font("MaconTestMono").unwrap();
+        assert_eq!(system.is_monospace(proportional), Some(false));
+        assert_eq!(system.is_monospace(mono), Some(true));
+        let other = TextSystem::with_font_data(MONO.to_vec()).unwrap();
+        let foreign = other.font_by_name("MaconTestMono").unwrap();
+        assert_eq!(system.is_monospace(foreign), None);
+    }
+
+    #[test]
+    fn loaded_mono_font_measures_every_ascii_glyph_the_same() {
+        let mut system = TextSystem::with_font_data(MONO.to_vec()).unwrap();
+        let id = system.font_by_name("MaconTestMono").unwrap();
+        assert_eq!(system.is_monospace(id), Some(true));
+        let style = TextStyle::new(20.0).family(FontFamily::Monospace);
+        let narrow = system.measure("iiii", &style);
+        let wide = system.measure("MMMM", &style);
+        assert_eq!(narrow, wide);
+        // 4 ký tự x 600/1000 em x 20 dp.
+        assert!((narrow.width - 48.0).abs() < 0.5, "{}", narrow.width);
+        let report = system.validate("Hello, world! 0123", &style).unwrap();
+        assert_eq!((report.missing, report.fallback), (0, 0));
+    }
+}

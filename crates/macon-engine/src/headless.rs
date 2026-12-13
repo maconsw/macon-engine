@@ -1386,6 +1386,247 @@ mod tests {
         );
     }
 
+    /// E-TXT2: font qua `Context`. Có hiệu lực ngay trong cùng sự kiện, và nạp font không đổi sans.
+    #[test]
+    fn app_can_load_fonts_and_set_generics_through_the_context() {
+        use crate::text::{FontConfig, FontFamily, TextStyle};
+        const MONO: &[u8] = include_bytes!("../tests/fonts/MaconTestMono.ttf");
+        // Primary phủ `a-m`, Fallback One phủ `n-z`: "nnnn" chỉ vẽ đúng khi One là dự phòng.
+        const PRIMARY: &[u8] = include_bytes!("../tests/fonts/MaconTestPrimary.ttf");
+        const ONE: &[u8] = include_bytes!("../tests/fonts/MaconTestFallbackOne.ttf");
+        // Họ có sẵn trên máy dev/CI thường gặp; chỉ dùng để thử `system_font` qua `Context`.
+        const KNOWN_FAMILIES: &[&str] = &[
+            "Segoe UI",
+            "Consolas",
+            "Arial",
+            "DejaVu Sans",
+            "Liberation Sans",
+            "Noto Sans",
+            "Helvetica",
+        ];
+
+        #[derive(Default)]
+        struct Probe(Arc<Mutex<Vec<String>>>);
+        impl App for Probe {
+            fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+                if !matches!(event, PlatformEvent::Resized { .. }) {
+                    return;
+                }
+                let sans = TextStyle::new(16.0);
+                let mono = TextStyle::new(16.0).family(FontFamily::Monospace);
+                let sans_before = ctx.measure_text("iiii MMMM", &sans);
+                let id = ctx.load_font(MONO.to_vec()).expect("load mono");
+                let mut log = self.0.lock().unwrap();
+                // Nạp xong chưa đổi sans (hệ thống có font hệ thống).
+                log.push(format!(
+                    "sans_same={}",
+                    ctx.measure_text("iiii MMMM", &sans) == sans_before
+                ));
+                log.push(format!(
+                    "by_name={}",
+                    ctx.font_by_name("MaconTestMono") == Some(id)
+                ));
+                log.push(format!("is_mono={:?}", ctx.is_monospace(id)));
+                ctx.set_generic(FontFamily::Monospace, id)
+                    .expect("set generic");
+                let narrow = ctx.measure_text("iiii", &mono);
+                let wide = ctx.measure_text("MMMM", &mono);
+                log.push(format!(
+                    "mono_equal={}",
+                    narrow == wide && narrow.width > 0.0
+                ));
+                log.push(format!(
+                    "sans_still_same={}",
+                    ctx.measure_text("iiii MMMM", &sans) == sans_before
+                ));
+                // `set_font_config` phải đổi kết quả thấy được: glyph thiếu ở font yêu cầu lấy từ
+                // font dự phòng của app. Đo "nnnn" ở font Primary (không có `n`) trước và sau khi
+                // đặt Fallback One làm dự phòng; sau đó phải đúng bằng chính font One.
+                let primary = ctx.load_font(PRIMARY.to_vec()).expect("load primary");
+                let one = ctx.load_font(ONE.to_vec()).expect("load one");
+                let in_primary = TextStyle::new(16.0).family(FontFamily::Font(primary));
+                let in_one = TextStyle::new(16.0).family(FontFamily::Font(one));
+                let before = ctx.measure_text("nnnn", &in_primary);
+                let config = FontConfig::default().with_fallback(vec![one]);
+                log.push(format!("config_ok={}", ctx.set_font_config(config).is_ok()));
+                let after = ctx.measure_text("nnnn", &in_primary);
+                log.push(format!("fallback_changes={}", before != after));
+                log.push(format!(
+                    "fallback_is_one={}",
+                    after == ctx.measure_text("nnnn", &in_one) && after.width > 0.0
+                ));
+                log.push(format!(
+                    "missing={}",
+                    ctx.system_font("No Such Family 7f3a").is_none()
+                ));
+                // Ca có font: ít nhất một họ quen thuộc cho `Some(id)`, ổn định, `font_by_name`
+                // khớp và `is_monospace` trả `Some`.
+                let found = KNOWN_FAMILIES
+                    .iter()
+                    .find_map(|name| ctx.system_font(name).map(|id| (*name, id)));
+                match found {
+                    Some((name, id)) => {
+                        log.push("known_family=found".to_owned());
+                        log.push(format!(
+                            "system_font_stable={}",
+                            ctx.system_font(name) == Some(id)
+                                && ctx.font_by_name(name) == Some(id)
+                                && ctx.is_monospace(id).is_some()
+                        ));
+                    }
+                    None => log.push("known_family=none".to_owned()),
+                }
+                ctx.exit();
+            }
+        }
+
+        let log = Arc::new(Mutex::new(Vec::new()));
+        if run_or_skip(virtual_config(Duration::from_secs(1)), Probe(log.clone())).is_none() {
+            return;
+        }
+        let log = log.lock().unwrap();
+        for expected in [
+            "sans_same=true",
+            "by_name=true",
+            "is_mono=Some(true)",
+            "mono_equal=true",
+            "sans_still_same=true",
+            "config_ok=true",
+            "fallback_changes=true",
+            "fallback_is_one=true",
+            "missing=true",
+        ] {
+            assert!(
+                log.iter().any(|l| l == expected),
+                "{expected} not in {log:?}"
+            );
+        }
+        // Ca thiếu font tách riêng: máy không có họ quen thuộc nào thì không kiểm `Some(id)`.
+        // Windows luôn có Segoe UI nên ở đó thiếu là lỗi; nơi khác thì chỉ báo.
+        if log.iter().any(|l| l == "known_family=found") {
+            assert!(
+                log.iter().any(|l| l == "system_font_stable=true"),
+                "system_font không ổn định: {log:?}"
+            );
+        } else {
+            if cfg!(windows) {
+                panic!("Windows phải có ít nhất một họ quen thuộc: {log:?}");
+            }
+            eprintln!("known_family=none: máy không có họ quen thuộc nào, bỏ qua kiểm Some(id)");
+        }
+    }
+
+    /// E-TXT2: `FontId` do `Context::load_font` cấp vẽ được qua `Context::draw`, và chữ thật sự dùng
+    /// font đó (không rơi sang font dự phòng) mà bộ vẽ không bỏ glyph nào.
+    ///
+    /// `Context` không có kênh `GlyphReport`, nên "không dùng dự phòng" được kiểm bằng ảnh: font thử
+    /// nghiệm có advance 600 cho mọi ký tự nhưng hình `i` hẹp hơn hình `M`, nên bề rộng mực của
+    /// "iiii" và "MMMM" chỉ ra đúng các giá trị dưới đây khi dùng đúng font; font sans hệ thống
+    /// (dự phòng) cho "iiii" hẹp hơn nhiều so với "MMMM".
+    #[test]
+    fn font_loaded_through_the_context_draws_with_that_font() {
+        use crate::display_list::{DisplayList, TextPrimitive};
+        use crate::geometry::Point;
+        use crate::text::{FontFamily, TextStyle};
+        const MONO: &[u8] = include_bytes!("../tests/fonts/MaconTestMono.ttf");
+
+        struct Draws {
+            list: Option<DisplayList>,
+            diagnostics: Arc<Mutex<Vec<crate::Diagnostics>>>,
+        }
+        impl App for Draws {
+            fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+                match event {
+                    PlatformEvent::Resized { .. } => {
+                        let id = ctx.load_font(MONO.to_vec()).expect("load mono");
+                        let style = TextStyle::new(20.0).family(FontFamily::Font(id));
+                        let mut list = DisplayList::new();
+                        for (y, text) in [(10.0, "iiii"), (60.0, "MMMM")] {
+                            list.push_text(TextPrimitive::new(
+                                Point::new(10.0, y),
+                                text,
+                                Color::WHITE,
+                                style,
+                            ));
+                        }
+                        self.list = Some(list);
+                        ctx.request_redraw();
+                    }
+                    PlatformEvent::RedrawRequested => {
+                        let mut log = self.diagnostics.lock().unwrap();
+                        log.push(ctx.resource_stats().diagnostics);
+                        ctx.draw(self.list.clone().expect("list built on Resized"));
+                        // Khung thứ hai để đọc `Diagnostics` sau khi khung đầu đã vẽ chữ.
+                        if log.len() < 2 {
+                            ctx.request_redraw();
+                        } else {
+                            ctx.exit();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let diagnostics = Arc::new(Mutex::new(Vec::new()));
+        let app = Draws {
+            list: None,
+            diagnostics: diagnostics.clone(),
+        };
+        let mut images = Vec::new();
+        let config = HeadlessConfig {
+            prefer_software: true,
+            ..virtual_config(Duration::from_secs(1))
+        };
+        match run(config, app, |image| images.push(image.clone())) {
+            Ok(()) => {}
+            Err(Error::Font(_)) | Err(Error::NoAdapter(_))
+                if std::env::var_os("MACON_REQUIRE_GPU").is_none() =>
+            {
+                eprintln!("SKIPPED: no GPU adapter or system fonts");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        }
+        assert!(!images.is_empty(), "app phải vẽ ít nhất một khung");
+        let image = &images[0];
+        // Bề rộng mực (pixel) của các điểm sáng trong dải hàng [y0, y1).
+        let ink_width = |y0: u32, y1: u32| {
+            let mut range: Option<(u32, u32)> = None;
+            for y in y0..y1.min(image.height) {
+                for x in 0..image.width {
+                    if image.pixel(x, y)[0] > 64 {
+                        range = Some(range.map_or((x, x), |(a, b)| (a.min(x), b.max(x))));
+                    }
+                }
+            }
+            range.map_or(0, |(a, b)| b - a + 1)
+        };
+        // 20 dp, advance 12 px: "iiii" = 3 x 12 + 160/1000 x 20 = 39,2; "MMMM" = 3 x 12 + 8 = 44.
+        let narrow = ink_width(0, 50);
+        let wide = ink_width(50, 100);
+        assert!((38..=41).contains(&narrow), "ink của iiii = {narrow}");
+        assert!((43..=46).contains(&wide), "ink của MMMM = {wide}");
+        // Mẫu đầu lấy trước `ctx.draw` của khung đầu (bộ vẽ chưa tồn tại, bộ đếm mặc định bằng 0) nên
+        // không có giá trị chứng minh: phải có callback `RedrawRequested` thứ hai, mẫu của nó lấy sau
+        // khi khung đầu đã vẽ chữ.
+        let seen = diagnostics.lock().unwrap();
+        assert!(
+            seen.len() >= 2,
+            "cần callback RedrawRequested thứ hai để đọc Diagnostics của khung đầu: {seen:?}"
+        );
+        let after_first = &seen[1];
+        assert_eq!(
+            (
+                after_first.glyphs_dropped,
+                after_first.glyphs_unsupported,
+                after_first.texts_skipped
+            ),
+            (0, 0, 0),
+            "bộ vẽ không được bỏ glyph nào: {after_first:?}"
+        );
+    }
+
     /// Ghi sự kiện (dạng `Debug`), hẹn một `Timer` sau `timer_ms` ở `Resized`, thoát khi gặp
     /// `exit_on`.
     struct Scripted {
