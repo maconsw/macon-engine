@@ -5,6 +5,8 @@
 
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::footprint::{ALLOC_OVERHEAD, base_bytes, placed_built, placed_bytes, stops_built};
 use super::{FontFamily, Span, TextLayout, TextStyle};
@@ -604,6 +606,11 @@ pub(super) struct ScanResistantCache {
     link: Option<CacheLink>,
     /// Byte đang giữ theo sổ (bằng `bytes()` sau mỗi thao tác, trừ phần lười chưa đối chiếu).
     reserved: usize,
+    /// Cờ dùng chung với mọi bố cục cache đã lưu (`TextLayout::lazy_built`): bật khi app dựng phần
+    /// lười ngoài đường đặt trước (vd. `caret_rect` dựng điểm dừng). Thao tác kế tiếp của cache thấy
+    /// cờ thì đối chiếu ngay ([`ScanResistantCache::reconcile`]), nên giới hạn byte tính cả phần này
+    /// cả khi `TextSystem` dùng độc lập.
+    lazy_built: Arc<AtomicBool>,
 }
 
 /// Số mục tối đa của vùng thử.
@@ -639,6 +646,20 @@ impl ScanResistantCache {
             max_bytes,
             link: None,
             reserved: 0,
+            lazy_built: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Cờ "phần lười vừa dựng" để gắn vào bố cục sắp lưu (xem `TextLayout::lazy_built`).
+    pub(super) fn lazy_signal(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.lazy_built)
+    }
+
+    /// Có phần lười dựng ngoài đường đặt trước từ lần trước thì đối chiếu ngay (cộng byte, báo sổ,
+    /// đuổi về giới hạn). Không có thì O(1): một lần đọc nguyên tử.
+    fn sync_lazy(&mut self) {
+        if self.lazy_built.load(Ordering::Relaxed) {
+            self.reconcile();
         }
     }
 
@@ -717,6 +738,7 @@ impl ScanResistantCache {
 
     /// Bố cục đã lưu cho `key`, không cấp phát. Trúng ở vùng thử thì mục lên vùng chính.
     pub(super) fn get(&mut self, key: &LayoutKey<'_>) -> Option<TextLayout> {
+        self.sync_lazy();
         if let Some(hit) = self.main.get(key) {
             return Some(hit);
         }
@@ -732,6 +754,7 @@ impl ScanResistantCache {
     /// Lưu `layout` cho `key` (giả định `get` vừa trượt) theo quy tắc ở tài liệu kiểu: loại mục cũ
     /// cho tới khi mục mới vừa các giới hạn, đặt trước byte của nó, rồi mới lưu.
     pub(super) fn insert(&mut self, key: &LayoutKey<'_>, layout: TextLayout) {
+        self.sync_lazy();
         let entry = Entry::new(key, layout);
         let incoming = entry.bytes;
         let limit = self.byte_limit();
@@ -772,6 +795,7 @@ impl ScanResistantCache {
     /// hoặc đặt trước được (có thể sau khi đuổi mục khác). `false`: không đủ hạn mức, người gọi dựng
     /// glyph tạm cho khung này mà không giữ.
     pub(super) fn grow_placed(&mut self, key: &LayoutKey<'_>, glyphs: usize) -> bool {
+        self.sync_lazy();
         let extra = placed_bytes(glyphs);
         let (in_main, index) = match (self.main.find(key), self.probation.find(key)) {
             (Some(i), _) => (true, i),
@@ -819,16 +843,19 @@ impl ScanResistantCache {
         granted
     }
 
-    /// Đối chiếu với sổ (mỗi khung): tính phần lười dựng ngoài đường đặt trước (điểm dừng caret do
-    /// app hỏi, glyph đã dàn), báo số thật bằng `report_cache`, rồi tự đuổi về dưới hạn mức nếu vượt.
+    /// Đối chiếu (runner gọi mỗi khung; thao tác kế tiếp của cache tự gọi khi có phần lười mới, xem
+    /// `sync_lazy`): tính phần lười dựng ngoài đường đặt trước (điểm dừng caret do app hỏi, glyph đã
+    /// dàn), báo số thật bằng `report_cache` nếu gắn sổ, rồi tự đuổi về dưới giới hạn byte nếu vượt
+    /// (cả khi dùng độc lập). O(số mục).
     pub(super) fn reconcile(&mut self) {
+        // Hạ cờ TRƯỚC khi đếm: phần dựng xen giữa (luồng khác) bật lại cờ, không bị bỏ sót.
+        self.lazy_built.store(false, Ordering::Relaxed);
         self.main.count_lazy();
         self.probation.count_lazy();
-        let Some(link) = &self.link else {
-            return;
-        };
-        link.report(self.bytes() as u64, self.len() as u64);
-        self.reserved = self.bytes();
+        if let Some(link) = &self.link {
+            link.report(self.bytes() as u64, self.len() as u64);
+            self.reserved = self.bytes();
+        }
         self.fit();
     }
 

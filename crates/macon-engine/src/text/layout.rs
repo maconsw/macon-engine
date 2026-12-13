@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use cosmic_text::Buffer;
@@ -118,6 +119,10 @@ pub struct TextLayout {
     /// Bộ đếm byte của bộ nhớ đệm tính phần này khi nó được dựng: đường vẽ đặt trước byte của nó
     /// TRƯỚC khi dựng (ADR 0017 QĐ-12.3); dựng ở nơi khác thì được cộng ở lần đối chiếu mỗi khung.
     pub(super) placed: Arc<OnceLock<Arc<[PlacedGlyph]>>>,
+    /// Cờ dùng chung với bộ nhớ đệm đã lưu bố cục này (`None` nếu bố cục không qua bộ nhớ đệm):
+    /// bật khi một phần lười (điểm dừng caret, glyph đã dàn) vừa được dựng, để bộ nhớ đệm cộng byte
+    /// của nó ở thao tác kế tiếp, kể cả khi `TextSystem` dùng độc lập (không có lần đối chiếu mỗi khung).
+    pub(super) lazy_built: Option<Arc<AtomicBool>>,
     pub(super) scale: f32,
     pub(super) size: Size,
     pub(super) lines: usize,
@@ -142,7 +147,18 @@ impl TextLayout {
 
     /// Glyph đã dàn, vị trí bút làm tròn pixel, kèm màu span.
     pub(crate) fn placed_glyphs(&self) -> Arc<[PlacedGlyph]> {
-        Arc::clone(self.placed.get_or_init(|| self.place_glyphs().into()))
+        Arc::clone(self.placed.get_or_init(|| {
+            let placed = self.place_glyphs().into();
+            self.mark_lazy_built();
+            placed
+        }))
+    }
+
+    /// Báo cho bộ nhớ đệm đã lưu bố cục này (nếu có) rằng một phần lười vừa được dựng.
+    pub(super) fn mark_lazy_built(&self) {
+        if let Some(flag) = &self.lazy_built {
+            flag.store(true, Ordering::Relaxed);
+        }
     }
 
     fn place_glyphs(&self) -> Vec<PlacedGlyph> {
@@ -286,7 +302,8 @@ impl TextSystem {
         if let Some(hit) = self.cache.get(&key) {
             return Some(hit);
         }
-        let layout = self.shape_layout(text, style, spans, scale)?;
+        let mut layout = self.shape_layout(text, style, spans, scale)?;
+        layout.lazy_built = Some(self.cache.lazy_signal());
         self.cache.insert(&key, layout.clone());
         Some(layout)
     }
@@ -330,6 +347,7 @@ impl TextSystem {
             stops: Arc::new(OnceLock::new()),
             spans: spans.into(),
             placed: Arc::new(OnceLock::new()),
+            lazy_built: None,
             line_starts: line_starts.into(),
             scale,
             size: Size::new(width / scale, height),

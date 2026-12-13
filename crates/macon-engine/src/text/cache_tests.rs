@@ -7,6 +7,7 @@ use super::cache::{
     LAYOUT_CACHE_CAP, LAYOUT_CACHE_MAX_BYTES, LayoutCache, LayoutKey, SEEN_GENERATION,
     ScanResistantCache, SeenFilter, TEXT_CACHE_NAME, entry_bytes,
 };
+use super::footprint::stops_built;
 use super::*;
 use crate::geometry::Color;
 use crate::memory::{CacheDesc, CacheKind, MemoryLedger, MemoryProfile};
@@ -1211,4 +1212,88 @@ fn text_cache_fits_a_lowered_quota() {
     assert_eq!(ledger_held(&ledger), system.cache.bytes() as u64);
     drop(system);
     ledger.unregister_cache(ui);
+}
+
+/// Mục `text` (cỡ `style`, không span, scale 1) có trong cache không. Trúng thì mục lên đầu LRU.
+fn cached(system: &mut TextSystem, text: &str, style: &TextStyle) -> bool {
+    system
+        .cache
+        .get(&LayoutKey::new(text, style, &[], 1.0))
+        .is_some()
+}
+
+/// Codex r0-mem-r1 (nên sửa): `TextSystem` dùng độc lập (không sổ, không runner gọi
+/// `reconcile_memory`): điểm dừng caret app dựng trên bố cục lấy từ `layout_text` được cộng ở thao
+/// tác kế tiếp của cache, và cache đuổi LRU về dưới giới hạn byte.
+#[test]
+fn standalone_cache_counts_caret_stops_and_evicts_back_under_its_byte_limit() {
+    let style = TextStyle::new(14.0);
+    let texts: Vec<String> = (0..10)
+        .map(|i| format!("{i:02} dòng có caret, chữ Việt đủ dài"))
+        .collect();
+    // Chi phí một mục chưa có / phần điểm dừng, đo trên một hệ thống riêng.
+    let mut probe = system();
+    let probed = probe.layout_text(&texts[0], &style, &[]).unwrap();
+    let base = probe.cache.bytes();
+    let _ = probed.caret_rect(0, Affinity::Downstream);
+    let stops = stops_built(&probed).expect("điểm dừng đã dựng");
+    // Vừa 10 mục chưa có điểm dừng, không vừa 10 mục đã có.
+    let limit = 10 * base + 5 * stops;
+    let mut system = system();
+    system.cache = ScanResistantCache::with_limits(LAYOUT_CACHE_CAP, limit, 64, limit);
+    let layouts: Vec<TextLayout> = texts
+        .iter()
+        .map(|t| system.layout_text(t, &style, &[]).unwrap())
+        .collect();
+    assert_eq!(system.cache.len(), 10);
+    let filled = system.cache.bytes();
+    assert!(filled <= limit);
+    for layout in &layouts {
+        let _ = layout.caret_rect(0, Affinity::Downstream);
+    }
+    assert_eq!(system.cache.bytes(), filled, "chưa thao tác thì chưa cộng");
+    // Thao tác kế tiếp (trúng mục mới nhất) đối chiếu: cộng điểm dừng rồi đuổi.
+    let shapes = shapes_during(&mut system, |s| {
+        s.measure(&texts[9], &style);
+    });
+    assert_eq!(shapes, 0, "mục mới nhất còn");
+    let bytes = system.cache.bytes();
+    assert!(bytes <= limit, "{bytes} ≤ {limit}");
+    assert!(system.cache.len() < 10, "đã đuổi");
+    // Bộ đếm bằng đúng chi phí thật (kể cả điểm dừng) của các mục còn lại; mục cũ nhất bị đuổi.
+    let mut expected = 0;
+    for (text, layout) in texts.iter().zip(&layouts) {
+        if cached(&mut system, text, &style) {
+            expected += entry_bytes(layout);
+        }
+    }
+    assert_eq!(bytes, expected);
+    assert!(!cached(&mut system, &texts[0], &style));
+    // Không có phần lười mới thì thao tác kế tiếp không đổi gì.
+    system.measure(&texts[9], &style);
+    assert_eq!(system.cache.bytes(), bytes);
+}
+
+/// Như trên nhưng gắn sổ: điểm dừng caret được báo vào sổ ở thao tác kế tiếp, không chờ khung.
+#[test]
+fn attached_cache_reports_caret_stops_at_the_next_operation() {
+    let ledger = MemoryLedger::new();
+    let mut system = system();
+    system.attach_memory(&ledger).unwrap();
+    let style = TextStyle::new(14.0);
+    let layout = system
+        .layout_text("caret ngoài khung", &style, &[])
+        .unwrap();
+    let before = system.cache.bytes();
+    assert_eq!(ledger_held(&ledger), before as u64);
+    let _ = layout.caret_rect(0, Affinity::Downstream);
+    let stops = stops_built(&layout).expect("điểm dừng đã dựng");
+    // Thao tác kế tiếp trúng cache (không thêm mục): tổng tăng đúng bằng phần điểm dừng.
+    let shapes = shapes_during(&mut system, |s| {
+        s.measure("caret ngoài khung", &style);
+    });
+    assert_eq!(shapes, 0);
+    assert_eq!(system.cache.bytes(), before + stops, "đã cộng điểm dừng");
+    assert_eq!(ledger_held(&ledger), (before + stops) as u64);
+    assert_eq!(text_denied(&ledger), 0);
 }
