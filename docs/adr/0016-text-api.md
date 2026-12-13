@@ -1,6 +1,6 @@
 # ADR 0016 — Text API: font qua `Context`, font hệ thống, clipboard, đậm/nghiêng
 
-- **Trạng thái:** Đề xuất (chờ duyệt) — 2026-12-12
+- **Trạng thái:** Chấp nhận — 2026-12-13 (chủ dự án duyệt toàn bộ; xem mục 9.1)
 - **Ngày:** 2026-12-12
 - **Phạm vi:**
   - Quyết định kiến trúc cho API chữ mà lớp UI (macon-ui) và ứng dụng terminal (macon-term) cần từ engine: dàn chữ qua `Context`, font tuỳ ứng dụng và font hệ thống ở đường cửa sổ, clipboard văn bản, chữ đậm và nghiêng, bật/tắt IME. Mục 3.
@@ -448,7 +448,34 @@ Mọi WP: lệnh CI của repo xanh (`cargo fmt --check`; `cargo clippy --worksp
 
 ---
 
-## 9. Còn mở (chủ dự án quyết, trừ khi ghi khác)
+## 9. Quyết định của chủ dự án (2026-12-13)
+
+### 9.1 Kết quả
+
+Chủ dự án duyệt toàn bộ ADR này, kể cả quyết định giấy phép clipboard (QĐ-9) và chữ nghiêng (QĐ-11), theo các khuyến nghị đã ghi ở mục 3. Cụ thể từng câu hỏi dưới đây. Ở các dòng đánh dấu *(PM diễn giải)*, câu hỏi để mở mà chủ dự án không nêu riêng; PM ghi lại cách hiểu "duyệt hết = theo khuyến nghị của ADR" để người đọc kiểm tra và có thể đảo.
+
+| Câu hỏi | Quyết định |
+|---|---|
+| Q1 QĐ-1..QĐ-4 (gồm đổi hành vi QĐ-4) | Duyệt. E-TXT2 được phép merge. |
+| Q2 QĐ-5 generic theo font có thật trên Windows | Có *(PM diễn giải)*. |
+| Q3 Phạm vi clipboard | Duyệt QĐ-8 và làm ngay (macon-term cần), không chờ Beta *(PM diễn giải)*. |
+| Q4 QĐ-9 giấy phép | **(A)** `arboard` + ngoại lệ BSL-1.0 CHỈ cho `clipboard-win` và `error-code` trong `deny.toml` (không thêm BSL-1.0 vào `allow` chung). `wayland-data-control` KHÔNG bật *(PM diễn giải: không bật nên không cần kiểm giấy phép `wl-clipboard-rs`)*. |
+| Q5 Giới hạn clipboard | `MAX_CLIPBOARD_TEXT_BYTES` = 16 MiB; lỗi ghi của OS không báo ở E-TXT4 *(PM diễn giải: theo đề xuất)*. |
+| Q6 `system_font` | Trả `Option`. |
+| Q7 QĐ-10 và chuỗi di chuyển 5.3 | Duyệt (phá một lần ở PR-T3c, theo kế hoạch di chuyển). |
+| Q8 QĐ-11 nghiêng | Đồng ý mở rộng phạm vi. |
+| Q9 `GlyphReport`/`TextStats` vào G0 | Có, gộp vào PR-T3c *(PM diễn giải)*. |
+| Q10 QĐ-12 và QĐ-13 | (A) đổi tên `with_*` (tên cũ `#[deprecated]`); IME mặc định giữ `true` *(PM diễn giải)*. |
+| Q11 Tag mốc trước PR-T3c | Chưa tạo. Tạo tag cần lời riêng của chủ dự án; PM chỉ ghi commit trong ghi chú phát hành *(PM diễn giải)*. |
+| Q12 `HeadlessRunner::with_text_system` | Có *(PM diễn giải)*. |
+| Q13 Số hiệu 0016 | Giữ 0016. |
+
+### 9.2 Việc tiếp theo
+
+Thứ tự merge theo mục 7. Mỗi WP vẫn qua cổng chuẩn (CI, QC, Codex); thay đổi `deny.toml` của E-TXT4 chỉ gồm hai ngoại lệ ở Q4, kèm lý do theo `deny.toml:8`.
+
+### 9.3 Các câu hỏi gốc (lưu để tra cứu)
+
 
 1. **Q1** Duyệt QĐ-1, QĐ-2, QĐ-3, QĐ-4 (điều kiện merge E-TXT2), gồm đổi hành vi QĐ-4.
 2. **Q2** QĐ-5: generic theo font có thật trên Windows — có/không.

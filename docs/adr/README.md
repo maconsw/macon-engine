@@ -26,7 +26,7 @@ ADR đã chấp nhận không sửa lại ý nghĩa; thay đổi quyết định
 | Số | Tên | Trạng thái | Tệp |
 |---|---|---|---|
 | 0014 | Sở hữu GPU và SharedGpu | Chấp nhận có điều kiện (2026-12-12) | [0014-gpu-ownership-sharedgpu.md](0014-gpu-ownership-sharedgpu.md) |
-| 0016 | Text API: font qua `Context`, font hệ thống, clipboard, đậm/nghiêng | Đề xuất (chờ duyệt) (2026-12-12) | [0016-text-api.md](0016-text-api.md) |
+| 0016 | Text API: font qua `Context`, font hệ thống, clipboard, đậm/nghiêng | Chấp nhận (2026-12-13) | [0016-text-api.md](0016-text-api.md) |
 
 ## Được tham chiếu nhưng chưa có văn bản trong repo này
 
