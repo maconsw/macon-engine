@@ -84,7 +84,7 @@ fn consolas_by_name_becomes_the_monospace_generic() {
         .unwrap();
     assert_eq!(layout.glyph_report().fallback, 0);
     // Chế độ Strict cũng chấp nhận ASCII ở font này.
-    text.set_font_config(macon_engine::text::FontConfig::default().with_mode(FontMode::Strict))
+    text.set_font_config(macon_engine::text::FontConfig::default().with_mode(macon_engine::text::FontMode::Strict))
         .unwrap();
     assert!(text.layout_text("fn main() {}", &style, &[]).is_ok());
 }
