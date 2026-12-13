@@ -176,21 +176,32 @@ impl Context<'_> {
 
     /// Tìm font của hệ điều hành theo tên họ (vd. `"Cascadia Mono"`, `"Consolas"`) và cấp `FontId`.
     /// Không tốn ngân sách byte font; gọi lại cùng tên trả cùng id; không đổi họ generic. `None`
-    /// nếu máy không có font đó. Chi tiết: `TextSystem::system_font`.
+    /// nếu máy không có font đó, hoặc đã đủ [`MAX_FONTS`](crate::text::MAX_FONTS) font (khi đó chỉ
+    /// font đã có `FontId` mới tra lại được). Chi tiết: `TextSystem::system_font`.
     ///
     /// Headless dùng `TextSystem::new()` (font của máy) nên cũng tìm được font hệ thống, nhưng kết
     /// quả phụ thuộc máy.
     ///
+    /// `App::event` trả `()` nên không dùng được `?` trực tiếp: đặt phần có thể lỗi vào hàm trợ giúp
+    /// trả `Result` rồi xử lý lỗi ở callback.
+    ///
     /// ```no_run
-    /// use macon_engine::platform::Context;
+    /// use macon_engine::platform::{Context, PlatformEvent};
     /// use macon_engine::text::FontFamily;
     ///
-    /// // Gọi ở sự kiện đầu: chọn font đơn cách có thật trên máy làm `Monospace`.
+    /// // Chọn font đơn cách có thật trên máy làm `Monospace`.
     /// fn pick_monospace(ctx: &mut Context) -> Result<(), macon_engine::Error> {
     ///     if let Some(id) = ctx.system_font("Cascadia Mono").or_else(|| ctx.system_font("Consolas")) {
     ///         ctx.set_generic(FontFamily::Monospace, id)?;
     ///     }
     ///     Ok(())
+    /// }
+    ///
+    /// // Gọi ở sự kiện đầu của `App::event` (trả `()`): lỗi được xử lý tại đây.
+    /// fn on_first_event(_event: PlatformEvent, ctx: &mut Context) {
+    ///     if let Err(error) = pick_monospace(ctx) {
+    ///         eprintln!("không đặt được font đơn cách: {error}");
+    ///     }
     /// }
     /// ```
     pub fn system_font(&mut self, family_name: &str) -> Option<FontId> {
