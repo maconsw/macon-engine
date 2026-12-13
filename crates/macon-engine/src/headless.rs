@@ -469,21 +469,39 @@ mod tests {
         assert_eq!(log.lock().unwrap().len(), conformance::expected().len());
     }
 
-    /// `set_title` hợp lệ trong headless: không lỗi, không đổi chuỗi sự kiện (không có cửa sổ để áp).
-    #[test]
-    fn set_title_is_accepted_and_ignored_in_headless() {
-        struct Titler(u32);
-        impl App for Titler {
-            fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
-                ctx.set_title(format!("Tiếng Việt\x1b {}", self.0));
-                self.0 += 1;
-                if matches!(event, PlatformEvent::Resized { .. }) {
-                    ctx.exit();
-                }
-            }
+    /// Ticker gọi `set_title` (đổi mỗi sự kiện, có ký tự cần lọc) ở MỌI sự kiện rồi giao cho `Ticker`.
+    struct TitledTicker(Ticker, u32);
+    impl App for TitledTicker {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            ctx.set_title(format!("Tiếng Việt\x1b {}", self.1));
+            self.1 += 1;
+            self.0.event(event, ctx);
         }
-        // `run_or_skip` panic nếu có lỗi khác ngoài thiếu font; `None` (thiếu font) là bỏ qua.
-        let _ = run_or_skip(virtual_config(Duration::from_secs(1)), Titler(0));
+    }
+
+    /// `set_title` hợp lệ trong headless: không lỗi, không đổi chuỗi sự kiện (không có cửa sổ để áp). Chạy
+    /// hết chuỗi chuẩn (62 nhịp hẹn giờ ảo) hai lần, có và không gọi `set_title`, rồi so hai chuỗi.
+    #[test]
+    fn set_title_is_accepted_and_does_not_change_the_event_sequence_in_headless() {
+        let plain = Ticker::default();
+        let plain_log = plain.log.clone();
+        if run_or_skip(virtual_config(Duration::from_secs(1)), plain).is_none() {
+            // Thiếu font (chỉ được phép khi không đặt MACON_REQUIRE_GPU): `run_or_skip` đã in SKIPPED.
+            eprintln!(
+                "SKIPPED: set_title_is_accepted_and_does_not_change_the_event_sequence_in_headless"
+            );
+            return;
+        }
+        let titled = Ticker::default();
+        let titled_log = titled.log.clone();
+        run_or_skip(
+            virtual_config(Duration::from_secs(1)),
+            TitledTicker(titled, 0),
+        )
+        .expect("lần chạy thứ nhất có font thì lần này cũng có");
+        let with_title = titled_log.lock().unwrap().clone();
+        assert_eq!(with_title, *plain_log.lock().unwrap());
+        assert_eq!(with_title, conformance::expected());
     }
 
     /// Chứng minh "thời gian ảo không ngủ" bằng đồng hồ ảo, không bằng đồng hồ tường: chờ 10 s ảo
