@@ -9,6 +9,7 @@ use winit::keyboard::{
 use winit::window::CursorIcon as WinitCursor;
 
 use crate::geometry::{Point, Rect};
+use crate::runtime::event::PlatformEvent;
 use crate::runtime::input::{
     ButtonState, CursorIcon, Key, Modifiers, NamedKey, PhysicalKey, PointerButton, ScrollDelta,
 };
@@ -72,6 +73,25 @@ pub(crate) fn map_modifiers(state: ModifiersState) -> Modifiers {
         ctrl: state.control_key(),
         alt: state.alt_key(),
         logo: state.super_key(),
+    }
+}
+
+/// Các trường của `winit::event::KeyEvent` sang `PlatformEvent::Key`: chỗ DUY NHẤT ghép phím
+/// logic, phím vật lý và trạng thái của một lần gõ (`KeyEvent` có trường riêng nên không dựng
+/// được ngoài winit; hàm nhận thẳng các trường để test được bằng dữ liệu giả).
+pub(crate) fn map_key_event(
+    state: ElementState,
+    logical_key: &WinitKey,
+    physical_key: WinitPhysical,
+    repeat: bool,
+    modifiers: Modifiers,
+) -> PlatformEvent {
+    PlatformEvent::Key {
+        key: map_key(logical_key),
+        physical: map_physical(physical_key),
+        state: map_state(state),
+        repeat,
+        modifiers,
     }
 }
 
@@ -776,6 +796,100 @@ mod tests {
         assert_eq!(
             native(NativeKeyCode::Unidentified),
             PhysicalKey::Unidentified(0)
+        );
+    }
+
+    #[test]
+    fn key_event_translation_keeps_each_field_in_its_own_slot() {
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        let none = Modifiers::default();
+        let bang = WinitKey::Character("!".into());
+        let one = WinitKey::Character("1".into());
+        let digit1 = || WinitPhysical::Code(KeyCode::Digit1);
+        // Shift+1: nhấn ra "!", rồi nhả sau khi thả Shift ra "1"; cùng phím vật lý `Digit1`.
+        assert_eq!(
+            map_key_event(ElementState::Pressed, &bang, digit1(), false, shift),
+            PlatformEvent::Key {
+                key: Key::Character("!".into()),
+                physical: PhysicalKey::Digit1,
+                state: ButtonState::Pressed,
+                repeat: false,
+                modifiers: shift,
+            }
+        );
+        assert_eq!(
+            map_key_event(ElementState::Released, &one, digit1(), false, none),
+            PlatformEvent::Key {
+                key: Key::Character("1".into()),
+                physical: PhysicalKey::Digit1,
+                state: ButtonState::Released,
+                repeat: false,
+                modifiers: none,
+            }
+        );
+        // `repeat` đi thẳng, phím lặp vẫn có phím vật lý.
+        assert_eq!(
+            map_key_event(ElementState::Pressed, &one, digit1(), true, none),
+            PlatformEvent::Key {
+                key: Key::Character("1".into()),
+                physical: PhysicalKey::Digit1,
+                state: ButtonState::Pressed,
+                repeat: true,
+                modifiers: none,
+            }
+        );
+        // AZERTY: phím ở vị trí Q của US ra "a" logic, `KeyQ` vật lý (không suy từ phím logic).
+        assert_eq!(
+            map_key_event(
+                ElementState::Pressed,
+                &WinitKey::Character("a".into()),
+                WinitPhysical::Code(KeyCode::KeyQ),
+                false,
+                none
+            ),
+            PlatformEvent::Key {
+                key: Key::Character("a".into()),
+                physical: PhysicalKey::KeyQ,
+                state: ButtonState::Pressed,
+                repeat: false,
+                modifiers: none,
+            }
+        );
+        // Phím logic không nhận ra nhưng vật lý có tên, và ngược lại (mã quét gốc).
+        assert_eq!(
+            map_key_event(
+                ElementState::Pressed,
+                &WinitKey::Named(WinitNamed::Shift),
+                WinitPhysical::Code(KeyCode::ShiftLeft),
+                false,
+                none
+            ),
+            PlatformEvent::Key {
+                key: Key::Unidentified,
+                physical: PhysicalKey::ShiftLeft,
+                state: ButtonState::Pressed,
+                repeat: false,
+                modifiers: none,
+            }
+        );
+        assert_eq!(
+            map_key_event(
+                ElementState::Released,
+                &WinitKey::Named(WinitNamed::Enter),
+                WinitPhysical::Unidentified(NativeKeyCode::Windows(0xE05F)),
+                false,
+                none
+            ),
+            PlatformEvent::Key {
+                key: Key::Named(NamedKey::Enter),
+                physical: PhysicalKey::Unidentified(0xE05F),
+                state: ButtonState::Released,
+                repeat: false,
+                modifiers: none,
+            }
         );
     }
 

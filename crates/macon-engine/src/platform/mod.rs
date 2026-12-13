@@ -344,13 +344,13 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 if state == ButtonState::Released {
                     self.text_dedup.key_released();
                 }
-                let key_event = PlatformEvent::Key {
-                    key: input::map_key(&event.logical_key),
-                    physical: input::map_physical(event.physical_key),
-                    state,
-                    repeat: event.repeat,
-                    modifiers: self.modifiers,
-                };
+                let key_event = input::map_key_event(
+                    event.state,
+                    &event.logical_key,
+                    event.physical_key,
+                    event.repeat,
+                    self.modifiers,
+                );
                 self.dispatch(event_loop, key_event);
                 if let Some(text) = text {
                     self.dispatch(event_loop, PlatformEvent::TextInput(text));

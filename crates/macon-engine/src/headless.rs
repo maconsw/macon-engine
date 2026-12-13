@@ -2574,6 +2574,83 @@ mod tests {
         )
     }
 
+    /// Ghi lại các sự kiện phím app nhận.
+    struct KeyLog(Arc<Mutex<Vec<PlatformEvent>>>);
+    impl App for KeyLog {
+        fn event(&mut self, event: PlatformEvent, _ctx: &mut Context) {
+            if matches!(event, PlatformEvent::Key { .. }) {
+                self.0.lock().unwrap().push(event);
+            }
+        }
+    }
+
+    /// Kịch bản Shift+1 (thả Shift trước, kèm phím lặp) đến app nguyên vẹn từng trường: cả bốn
+    /// phím có phím vật lý CỤ THỂ (không phải `Unidentified(0)`), nhấn và nhả `Digit1` cùng phím
+    /// vật lý dù phím logic khác nhau. Không cần font (`TextSystem::deterministic`).
+    #[test]
+    fn shift_digit_script_reaches_the_app_with_exact_physical_keys() {
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        let none = Modifiers::default();
+        let ev = |key: Key, physical, state, repeat, modifiers| {
+            PlatformEvent::key_with_physical(key, physical, state, repeat, modifiers)
+        };
+        let expected = vec![
+            ev(
+                Key::Unidentified,
+                PhysicalKey::ShiftLeft,
+                ButtonState::Pressed,
+                false,
+                none,
+            ),
+            ev(
+                Key::Character("!".into()),
+                PhysicalKey::Digit1,
+                ButtonState::Pressed,
+                false,
+                shift,
+            ),
+            ev(
+                Key::Character("1".into()),
+                PhysicalKey::Digit1,
+                ButtonState::Pressed,
+                true,
+                none,
+            ),
+            ev(
+                Key::Unidentified,
+                PhysicalKey::ShiftLeft,
+                ButtonState::Released,
+                false,
+                shift,
+            ),
+            ev(
+                Key::Character("1".into()),
+                PhysicalKey::Digit1,
+                ButtonState::Released,
+                false,
+                none,
+            ),
+        ];
+        let mut script = InputScript::new();
+        for (i, event) in expected.iter().enumerate() {
+            script.push(ms(1 + i as u64), event.clone()).unwrap();
+        }
+        let log = Arc::new(Mutex::new(Vec::new()));
+        drive_virtual(virtual_config(ms(20)), script, KeyLog(log.clone())).unwrap();
+        let log = log.lock().unwrap();
+        assert_eq!(*log, expected);
+        assert!(log.iter().all(|event| !matches!(
+            event,
+            PlatformEvent::Key {
+                physical: PhysicalKey::Unidentified(_),
+                ..
+            }
+        )));
+    }
+
     /// Hẹn lại `0 ms` và xin khung ở mỗi lần hẹn nổ; thoát ở khung thứ `stop`.
     struct ZeroTimerWithFrames {
         log: Arc<Mutex<Vec<String>>>,

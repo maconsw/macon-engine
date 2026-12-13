@@ -118,6 +118,8 @@ struct Held {
     by_physical: HashSet<PhysicalKey>,
     /// `Key` không băm được: danh sách nhỏ là đủ.
     by_logical: Vec<Key>,
+    /// Mọi sự kiện phím theo thứ tự nhận: `(phím logic, phím vật lý, trạng thái)`.
+    seen: Vec<(Key, PhysicalKey, ButtonState)>,
 }
 
 struct TrackHeld(Arc<Mutex<Held>>);
@@ -132,6 +134,7 @@ impl App for TrackHeld {
         } = event
         {
             let mut held = self.0.lock().unwrap();
+            held.seen.push((key.clone(), physical, state));
             match state {
                 ButtonState::Pressed => {
                     held.by_physical.insert(physical);
@@ -197,6 +200,32 @@ fn shift_released_first_still_pairs_press_and_release_by_physical_key() {
         return;
     }
     let held = held.lock().unwrap();
+    // Từng sự kiện đến app với đúng phím vật lý (không phải `Unidentified(0)` cho cả bốn).
+    assert_eq!(
+        held.seen,
+        [
+            (
+                Key::Unidentified,
+                PhysicalKey::ShiftLeft,
+                ButtonState::Pressed
+            ),
+            (
+                Key::Character("!".into()),
+                PhysicalKey::Digit1,
+                ButtonState::Pressed
+            ),
+            (
+                Key::Unidentified,
+                PhysicalKey::ShiftLeft,
+                ButtonState::Released
+            ),
+            (
+                Key::Character("1".into()),
+                PhysicalKey::Digit1,
+                ButtonState::Released
+            ),
+        ]
+    );
     assert!(held.by_physical.is_empty(), "{:?}", held.by_physical);
     // Ghép theo phím logic thì "!" kẹt lại: đây là lỗi mà phím vật lý sửa.
     assert!(held.by_logical.contains(&Key::Character("!".into())));
