@@ -333,10 +333,10 @@ impl Context<'_> {
         self.memory.register_cache(desc)
     }
 
-    /// Hủy cache (tiêu thụ handle); byte của nó trả về loại ngay. Xem
-    /// [`MemoryLedger::unregister_cache`].
-    pub fn unregister_cache(&mut self, cache: CacheHandle) {
-        self.memory.unregister_cache(cache);
+    /// Hủy cache (tiêu thụ handle); byte của nó trả về loại ngay. Handle không thuộc sổ này thì
+    /// không đổi gì và được trả lại trong `Err`. Xem [`MemoryLedger::unregister_cache`].
+    pub fn unregister_cache(&mut self, cache: CacheHandle) -> Result<(), CacheHandle> {
+        self.memory.unregister_cache(cache)
     }
 
     /// Đổi trọng số của cache khi chia hạn mức trong loại; cache của engine cùng loại cắt về hạn

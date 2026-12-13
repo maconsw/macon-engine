@@ -1137,7 +1137,7 @@ fn denied_text_cache_evicts_its_lru_then_asks_again() {
     });
     assert_eq!(oldest, 1);
     drop(system);
-    ledger.unregister_cache(ui);
+    ledger.unregister_cache(ui).unwrap();
     assert_eq!(
         ledger.memory_stats().caches.len(),
         0,
@@ -1183,7 +1183,7 @@ fn still_denied_text_is_not_stored_but_measures_correctly() {
     assert_eq!(system.cache.len(), 1);
     assert_eq!(ledger_held(&ledger), system.cache.bytes() as u64);
     drop(system);
-    ledger.unregister_cache(ui);
+    ledger.unregister_cache(ui).unwrap();
 }
 
 /// Hạn mức giảm (cache cùng loại đăng ký với trọng số lớn) ⇒ cache chữ tự đuổi về dưới hạn mức.
@@ -1211,7 +1211,7 @@ fn text_cache_fits_a_lowered_quota() {
     assert!(system.cache.bytes() as u64 <= quota);
     assert_eq!(ledger_held(&ledger), system.cache.bytes() as u64);
     drop(system);
-    ledger.unregister_cache(ui);
+    ledger.unregister_cache(ui).unwrap();
 }
 
 /// Mục `text` (cỡ `style`, không span, scale 1) có trong cache không. Trúng thì mục lên đầu LRU.

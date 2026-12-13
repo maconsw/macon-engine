@@ -539,7 +539,7 @@ mod tests {
         let mut renderer = waits_for_the_gpu_lock(renderer, "fit_memory", |r| r.fit_memory());
         assert_eq!(renderer.resource_stats().viewport_textures, 0);
         // Hạn mức trở lại: giữ texture qua khung, rồi đổi sổ (bỏ texture đang giữ) cũng phải chờ khoá.
-        ledger.unregister_cache(app);
+        ledger.unregister_cache(app).unwrap();
         renderer
             .render(&viewport_list(), size, 1.0, Color::BLACK, None)
             .unwrap();

@@ -2832,7 +2832,7 @@ mod tests {
         frame(&mut renderer, 32.0, 16.0);
         assert_eq!(pool_row(&ledger.memory_stats()), Some((texture, 32 << 20)));
         // Sàn của cache app chừa đúng 3000 byte cho cả loại: hạn mức pool 1500 < texture.
-        ledger.unregister_cache(app);
+        ledger.unregister_cache(app).unwrap();
         let app = ledger
             .register_cache(
                 CacheDesc::new("app.layers", CacheKind::GpuLayer).with_min_bytes((64 << 20) - 3000),
@@ -2843,7 +2843,7 @@ mod tests {
         // Texture nhỏ hơn hạn mức thì giữ.
         frame(&mut renderer, 16.0, 8.0);
         assert_eq!(pool_row(&ledger.memory_stats()), Some((16 * 8 * 4, 1500)));
-        ledger.unregister_cache(app);
+        ledger.unregister_cache(app).unwrap();
     }
 
     /// Mọi nơi hạn mức pool đổi và ai cắt lại (mô hình dưới đây kiểm từng dòng):
@@ -2945,7 +2945,7 @@ mod tests {
                     2 if !self.caches.is_empty() => {
                         let i = self.rng.below(self.caches.len() as u64) as usize;
                         let (handle, ..) = self.caches.remove(i);
-                        ctx.unregister_cache(handle.unwrap());
+                        ctx.unregister_cache(handle.unwrap()).unwrap();
                     }
                     3 if !self.caches.is_empty() => {
                         // Drop không hủy: vẫn tính tới lần quét ở đầu sự kiện kế tiếp.

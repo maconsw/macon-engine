@@ -200,7 +200,7 @@ fn memory_case(run: &str, scenario: Scenario) {
         hwm,
     );
     drop(blocks);
-    ledger.unregister_cache(ui);
+    ledger.unregister_cache(ui).unwrap();
 }
 
 /// Bench R0-MEM (ADR 0017 QĐ-12.4, mục 7.1 (8)): đỉnh `H_k` theo loại và RSS đỉnh (VmHWM) dưới ba hồ

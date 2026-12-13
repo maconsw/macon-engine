@@ -104,8 +104,8 @@ fn duplicate_name_and_instance_is_rejected_but_another_instance_is_ok() {
             .caches,
         2
     );
-    ledger.unregister_cache(a);
-    ledger.unregister_cache(b);
+    ledger.unregister_cache(a).unwrap();
+    ledger.unregister_cache(b).unwrap();
 }
 
 /// Codex r0-mem-r2 (nên sửa): tên tiền tố `"macon."` dành cho engine; app bị từ chối với mọi bản
@@ -129,7 +129,7 @@ fn engine_prefix_is_reserved_for_engine_caches() {
     let engine = CacheLink::register(&ledger, desc("macon.viewport_pool")).unwrap();
     assert_eq!(ledger.memory_stats().caches.len(), 2);
     drop(engine);
-    ledger.unregister_cache(app);
+    ledger.unregister_cache(app).unwrap();
 }
 
 #[test]
@@ -138,7 +138,7 @@ fn unregister_then_register_again_reuses_the_slot_with_a_new_generation() {
     let a = ledger.register_cache(desc("ui")).unwrap();
     let (slot, generation) = (a.slot, a.generation);
     assert_eq!(ledger.try_reserve(&a, 100), Reservation::Granted);
-    ledger.unregister_cache(a);
+    ledger.unregister_cache(a).unwrap();
     assert_eq!(
         kind_held(&ledger, CacheKind::UiLayout),
         0,
@@ -148,7 +148,7 @@ fn unregister_then_register_again_reuses_the_slot_with_a_new_generation() {
     assert_eq!(again.slot, slot, "slot được dùng lại");
     assert_eq!(again.generation, generation + 1, "thế hệ tăng");
     assert_eq!(ledger.cache_quota(&again), L_UI);
-    ledger.unregister_cache(again);
+    ledger.unregister_cache(again).unwrap();
 }
 
 #[test]
@@ -173,13 +173,23 @@ fn a_handle_from_another_ledger_is_denied_and_counted() {
     mine.report_cache(&foreign, 1, 1);
     mine.set_cache_weight(&foreign, 9);
     assert_eq!(mine.cache_quota(&foreign), 0);
-    mine.unregister_cache(foreign);
+    // Hủy nhầm sổ: handle được trả lại nguyên vẹn (Codex r0-mem-r2).
+    let foreign = mine.unregister_cache(foreign).unwrap_err();
     let stats = mine.memory_stats();
     assert_eq!(stats.invalid_handle_uses, 5);
     assert_eq!(stats.caches.len(), 1);
     assert_eq!(stats.cache("ui", 0).unwrap().weight, 1);
-    mine.unregister_cache(own);
-    assert_eq!(other.memory_stats().caches.len(), 1, "sổ kia không bị gỡ");
+    mine.unregister_cache(own).unwrap();
+    // Sổ gốc quét SAU lời gọi sai: handle còn sống nên đăng ký và byte vẫn giữ.
+    assert!(other.try_reserve(&foreign, 64).is_granted());
+    assert_eq!(other.sweep_orphans(), 0, "không bị coi là mồ côi");
+    let stats = other.memory_stats();
+    assert_eq!(stats.caches_orphaned, 0);
+    assert_eq!(stats.cache("ui", 0).unwrap().held, 64, "sổ kia không bị gỡ");
+    // Handle trả lại vẫn hủy được ở đúng sổ.
+    other.unregister_cache(foreign).unwrap();
+    assert!(other.memory_stats().caches.is_empty());
+    assert_eq!(other.memory_stats().invalid_handle_uses, 0);
 }
 
 #[test]
@@ -193,7 +203,7 @@ fn a_stale_generation_is_denied_and_counted() {
         generation: a.generation,
         _alive: Arc::new(()),
     };
-    ledger.unregister_cache(a);
+    ledger.unregister_cache(a).unwrap();
     let b = ledger.register_cache(desc("other")).unwrap();
     assert_eq!(b.slot, stale.slot);
     assert_eq!(
@@ -202,7 +212,7 @@ fn a_stale_generation_is_denied_and_counted() {
     );
     assert_eq!(ledger.memory_stats().invalid_handle_uses, 1);
     assert_eq!(ledger.memory_stats().cache("other", 0).unwrap().held, 0);
-    ledger.unregister_cache(b);
+    ledger.unregister_cache(b).unwrap();
 }
 
 #[test]
@@ -226,8 +236,8 @@ fn dropping_without_unregister_is_swept_returns_bytes_and_redistributes() {
     drop(lost2);
     let again = ledger.register_cache(desc("lost2")).unwrap();
     assert_eq!(ledger.memory_stats().caches_orphaned, 2);
-    ledger.unregister_cache(again);
-    ledger.unregister_cache(keep);
+    ledger.unregister_cache(again).unwrap();
+    ledger.unregister_cache(keep).unwrap();
 }
 
 #[test]
@@ -238,8 +248,8 @@ fn weight_zero_is_raised_to_one() {
     assert_eq!(ledger.cache_quota(&a), ledger.cache_quota(&b));
     ledger.set_cache_weight(&a, 0);
     assert_eq!(ledger.memory_stats().cache("a", 0).unwrap().weight, 1);
-    ledger.unregister_cache(a);
-    ledger.unregister_cache(b);
+    ledger.unregister_cache(a).unwrap();
+    ledger.unregister_cache(b).unwrap();
 }
 
 // ---------------------------------------------------------------- chia hạn mức (7.1 R0-MEM (6))
@@ -259,7 +269,7 @@ fn weights_one_one_two_split_a_quarter_a_quarter_and_a_half() {
     let total: u64 = [&a, &b, &c].iter().map(|h| ledger.cache_quota(h)).sum();
     assert!(total <= 16 * MIB && 16 * MIB - total < 3, "{total}");
     for h in [a, b, c] {
-        ledger.unregister_cache(h);
+        ledger.unregister_cache(h).unwrap();
     }
 }
 
@@ -280,8 +290,8 @@ fn floors_that_fit_are_given_first_and_the_rest_is_split_by_weight() {
             .unwrap()
             .floors_unmet
     );
-    ledger.unregister_cache(a);
-    ledger.unregister_cache(b);
+    ledger.unregister_cache(a).unwrap();
+    ledger.unregister_cache(b).unwrap();
 }
 
 #[test]
@@ -305,7 +315,7 @@ fn floors_over_the_limit_shrink_proportionally_and_are_flagged() {
             .unwrap()
             .floors_unmet
     );
-    ledger.unregister_cache(b);
+    ledger.unregister_cache(b).unwrap();
     assert!(
         !ledger
             .memory_stats()
@@ -314,7 +324,7 @@ fn floors_over_the_limit_shrink_proportionally_and_are_flagged() {
             .floors_unmet
     );
     for h in [a, c] {
-        ledger.unregister_cache(h);
+        ledger.unregister_cache(h).unwrap();
     }
 }
 
@@ -360,8 +370,8 @@ fn a_new_cache_is_denied_until_the_old_one_releases_and_the_kind_never_exceeds_i
     let stats = ledger.memory_stats();
     assert_eq!(stats.cache("new", 0).unwrap().reserve_denied, 2);
     assert_eq!(stats.cache("old", 0).unwrap().reserve_denied, 1);
-    ledger.unregister_cache(old);
-    ledger.unregister_cache(new);
+    ledger.unregister_cache(old).unwrap();
+    ledger.unregister_cache(new).unwrap();
 }
 
 #[test]
@@ -371,11 +381,11 @@ fn removing_a_cache_raises_the_remaining_quotas() {
     let b = ledger.register_cache(desc("b")).unwrap();
     let c = ledger.register_cache(desc("c")).unwrap();
     assert_eq!(ledger.cache_quota(&a), L_UI / 3);
-    ledger.unregister_cache(c);
+    ledger.unregister_cache(c).unwrap();
     assert_eq!(ledger.cache_quota(&a), L_UI / 2);
     assert_eq!(ledger.cache_quota(&b), L_UI / 2);
-    ledger.unregister_cache(a);
-    ledger.unregister_cache(b);
+    ledger.unregister_cache(a).unwrap();
+    ledger.unregister_cache(b).unwrap();
 }
 
 #[test]
@@ -389,7 +399,7 @@ fn unlimited_kinds_always_grant_and_only_record() {
     assert_eq!(ledger.try_reserve(&atlas, 8 * MIB), Reservation::Granted);
     assert_eq!(kind_held(&ledger, CacheKind::Atlas), 8 * MIB);
     assert_eq!(ledger.kind_limit(CacheKind::Atlas), None);
-    ledger.unregister_cache(atlas);
+    ledger.unregister_cache(atlas).unwrap();
 }
 
 #[test]
@@ -418,7 +428,7 @@ fn report_sets_held_and_counts_reports_over_quota() {
     assert!(!ledger.try_reserve(&a, 0).is_granted());
     ledger.release(&a, u64::MAX);
     assert_eq!(kind_held(&ledger, CacheKind::UiLayout), 0);
-    ledger.unregister_cache(a);
+    ledger.unregister_cache(a).unwrap();
 }
 
 #[test]
@@ -441,7 +451,7 @@ fn lowering_the_limit_bounds_the_excess_and_blocks_growth_until_owners_evict() {
     assert_eq!(kind_held(&ledger, CacheKind::GpuLayer), 0);
     ledger.set_memory_pressure(MemoryPressure::Normal);
     assert_eq!(ledger.try_reserve(&gpu, 16 * MIB), Reservation::Granted);
-    ledger.unregister_cache(gpu);
+    ledger.unregister_cache(gpu).unwrap();
 }
 
 #[test]
@@ -718,7 +728,7 @@ fn run_scenario(seed: u64, steps: usize) {
                     handles.swap_remove(rng.below(handles.len() as u64) as usize);
                 let i = model.find(name, instance);
                 model.caches.remove(i);
-                ledger.unregister_cache(handle);
+                ledger.unregister_cache(handle).unwrap();
             }
             3 if !handles.is_empty() => {
                 // Drop không hủy: mô hình vẫn giữ tới lần quét.
@@ -875,9 +885,9 @@ fn run_scenario(seed: u64, steps: usize) {
         }
     }
     for (handle, _, _) in handles {
-        ledger.unregister_cache(handle);
+        ledger.unregister_cache(handle).unwrap();
     }
-    foreign_ledger.unregister_cache(foreign);
+    foreign_ledger.unregister_cache(foreign).unwrap();
 }
 
 #[test]
@@ -939,6 +949,6 @@ fn hot_path_cost() {
     println!("| report_cache | {report:.1} |");
     println!("| cache_quota | {quota:.1} |");
     for h in handles {
-        ledger.unregister_cache(h);
+        ledger.unregister_cache(h).unwrap();
     }
 }

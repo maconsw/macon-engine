@@ -21,7 +21,7 @@
 //! assert_eq!(ledger.cache_quota(&cache), 16 << 20);
 //! assert_eq!(ledger.try_reserve(&cache, 4096), Reservation::Granted);
 //! ledger.release(&cache, 4096);
-//! ledger.unregister_cache(cache);
+//! ledger.unregister_cache(cache).unwrap();
 //! ```
 
 use std::fmt;
@@ -243,7 +243,8 @@ impl CacheDesc {
 }
 
 /// Tay cầm của MỘT cache đã đăng ký. Chủ cache giữ duy nhất một handle và không đưa ra ngoài; hủy
-/// bằng [`MemoryLedger::unregister_cache`] (tiêu thụ handle). Drop mà không hủy thì sổ quét ra ở
+/// bằng [`MemoryLedger::unregister_cache`] (tiêu thụ handle; nhầm sổ thì handle được trả lại trong
+/// `Err`). Drop mà không hủy thì sổ quét ra ở
 /// lần [`MemoryLedger::sweep_orphans`] kế tiếp (đường cửa sổ và headless quét đầu mỗi sự kiện), trả
 /// byte về loại và tăng [`MemoryStats::caches_orphaned`].
 ///
@@ -805,9 +806,9 @@ impl MemoryLedger {
     ///     .register_cache(CacheDesc::new("tab", CacheKind::UiLayout).with_instance(1))
     ///     .unwrap();
     /// assert_eq!(ledger.cache_quota(&a), 4 << 20); // 8 MiB chia đôi
-    /// ledger.unregister_cache(b);
+    /// ledger.unregister_cache(b).unwrap();
     /// assert_eq!(ledger.cache_quota(&a), 8 << 20);
-    /// # ledger.unregister_cache(a);
+    /// # ledger.unregister_cache(a).unwrap();
     /// ```
     pub fn register_cache(&mut self, desc: CacheDesc) -> Result<CacheHandle, CacheError> {
         // Cache của engine đăng ký qua `CacheLink::register`, không qua đây.
@@ -817,10 +818,32 @@ impl MemoryLedger {
         self.state().register(desc)
     }
 
-    /// Hủy cache: byte của nó trả về loại ngay và hạn mức trong loại được chia lại. Handle của sổ
-    /// khác thì không đổi gì và tăng [`MemoryStats::invalid_handle_uses`].
-    pub fn unregister_cache(&mut self, cache: CacheHandle) {
-        self.state().unregister(&cache);
+    /// Hủy cache (tiêu thụ handle): byte của nó trả về loại ngay và hạn mức trong loại được chia lại.
+    ///
+    /// Handle không hợp lệ ở sổ này (của sổ khác, hoặc thế hệ cũ) thì không đổi gì, tăng
+    /// [`MemoryStats::invalid_handle_uses`] và trả lại NGUYÊN handle trong `Err`: cache ở sổ gốc
+    /// vẫn đăng ký (chủ cache hủy đúng sổ sau). Bỏ handle trả lại thì như drop handle: sổ gốc quét
+    /// nó ra ở lần [`MemoryLedger::sweep_orphans`] kế tiếp.
+    ///
+    /// ```
+    /// use macon_engine::memory::{CacheDesc, CacheKind, MemoryLedger};
+    ///
+    /// let mut mine = MemoryLedger::new();
+    /// let mut other = MemoryLedger::new();
+    /// let cache = other.register_cache(CacheDesc::new("rows", CacheKind::Other)).unwrap();
+    /// let cache = mine.unregister_cache(cache).unwrap_err(); // nhầm sổ: trả lại handle
+    /// assert_eq!(other.sweep_orphans(), 0);
+    /// other.unregister_cache(cache).unwrap();
+    /// ```
+    pub fn unregister_cache(&mut self, cache: CacheHandle) -> Result<(), CacheHandle> {
+        let mut state = self.state();
+        match state.checked(&cache) {
+            Some(index) => {
+                state.remove(index);
+                Ok(())
+            }
+            None => Err(cache),
+        }
     }
 
     /// Đổi trọng số (0 thành 1) và chia lại hạn mức trong loại.

@@ -1444,7 +1444,7 @@ mod tests {
             Some(MemoryPressure::Normal)
         );
         assert_eq!(memory.kind_limit(CacheKind::GpuLayer), Some(64 << 20));
-        memory.unregister_cache(layer);
+        memory.unregister_cache(layer).unwrap();
     }
 
     #[test]
