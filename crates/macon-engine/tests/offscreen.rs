@@ -302,7 +302,7 @@ fn atlas_flood_scene() -> DisplayList {
         Point::new(0.0, 0.0),
         chars,
         Color::WHITE,
-        TextStyle::new(160.0).wrapped(780.0),
+        TextStyle::new(160.0).with_max_width(780.0),
     ));
     list
 }
@@ -584,7 +584,7 @@ fn scene_with_text(content: &'static str) -> DisplayList {
         Point::new(10.0, 10.0),
         content,
         Color::WHITE,
-        TextStyle::new(18.0).wrapped(180.0),
+        TextStyle::new(18.0).with_max_width(180.0),
     ));
     list
 }

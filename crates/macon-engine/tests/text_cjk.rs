@@ -96,7 +96,7 @@ fn cjk_wraps_between_characters_and_keeps_closing_punctuation_off_line_start() {
     let expected = [(48.0, 8), (72.0, 5), (96.0, 4), (150.0, 3), (400.0, 1)];
     for (max_width, lines) in expected {
         let layout = system
-            .layout_text(text, &style().wrapped(max_width), &[])
+            .layout_text(text, &style().with_max_width(max_width), &[])
             .unwrap();
         assert_eq!(layout.line_count(), lines, "max_width {max_width}");
         assert!(layout.size().width <= max_width, "max_width {max_width}");
@@ -115,7 +115,7 @@ fn wrapped_cjk_height_is_lines_times_line_height() {
     let text = "你好，世界。我们的测试文本。";
     let one = system.measure(text, &style()).height;
     let wrapped = system
-        .layout_text(text, &style().wrapped(72.0), &[])
+        .layout_text(text, &style().with_max_width(72.0), &[])
         .unwrap();
     assert_eq!(wrapped.size().height, one * wrapped.line_count() as f32);
 }

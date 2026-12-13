@@ -183,7 +183,7 @@ fn latin_text_keeps_its_colour_next_to_a_fallback_emoji() {
     system
         .set_font_config(FontConfig::default().with_fallback(vec![emoji]))
         .expect("config");
-    let style = TextStyle::new(40.0).family(FontFamily::Font(latin));
+    let style = TextStyle::new(40.0).with_family(FontFamily::Font(latin));
     let mut list = DisplayList::new();
     list.push_text(TextPrimitive::new(
         Point::new(4.0, 4.0),
@@ -266,7 +266,10 @@ mod order {
         system
             .set_font_config(FontConfig::default().with_fallback(vec![emoji]))
             .expect("config");
-        (system, TextStyle::new(56.0).family(FontFamily::Font(latin)))
+        (
+            system,
+            TextStyle::new(56.0).with_family(FontFamily::Font(latin)),
+        )
     }
 
     fn text(s: &str, style: TextStyle, color: Color) -> TextPrimitive {
@@ -594,8 +597,8 @@ mod budget_total {
             text,
             Color::BLACK,
             TextStyle::new(8.0)
-                .family(FontFamily::Font(latin))
-                .wrapped(4000.0),
+                .with_family(FontFamily::Font(latin))
+                .with_max_width(4000.0),
         ));
         let budget = RESERVED + 8 * MIB + slack;
         r.set_budget(ResourceBudget::new(budget, 1 << 30));

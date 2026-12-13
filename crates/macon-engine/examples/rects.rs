@@ -38,7 +38,7 @@ impl App for RectsApp {
                     )
                     .rounded(60.0),
                 );
-                let style = TextStyle::new(20.0).wrapped(120.0);
+                let style = TextStyle::new(20.0).with_max_width(120.0);
                 list.push_text(TextPrimitive::new(
                     Point::new(160.0, 150.0),
                     "Tiếng Việt: Ặ ữ Đ đ — Nguyễn Thị Ánh Tuyết",

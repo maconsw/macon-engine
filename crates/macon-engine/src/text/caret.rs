@@ -441,7 +441,7 @@ mod tests {
         for (chars, wrapped) in [(6_000usize, false), (24_000, false), (24_000, true)] {
             let text: String = unit.chars().cycle().take(chars).collect();
             let style = if wrapped {
-                TextStyle::new(16.0).wrapped(300.0)
+                TextStyle::new(16.0).with_max_width(300.0)
             } else {
                 TextStyle::new(16.0)
             };
