@@ -77,6 +77,8 @@ pub(crate) struct Commands {
     pub(crate) mode: Option<RedrawMode>,
     pub(crate) ime_area: Option<Rect>,
     pub(crate) budget: Option<ResourceBudget>,
+    /// Tiêu đề cửa sổ mới, đã lọc bằng `title::sanitize_title`.
+    pub(crate) title: Option<String>,
 }
 
 /// Quyết định có vẽ khung theo lệnh của ứng dụng không, và chuẩn hoá lệnh. Trả về `true` nếu phải

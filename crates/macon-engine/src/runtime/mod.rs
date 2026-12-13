@@ -9,3 +9,4 @@ pub mod input;
 pub mod loop_state;
 pub mod scheduler;
 pub mod time;
+pub(crate) mod title;

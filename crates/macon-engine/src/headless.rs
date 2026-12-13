@@ -469,6 +469,23 @@ mod tests {
         assert_eq!(log.lock().unwrap().len(), conformance::expected().len());
     }
 
+    /// `set_title` hợp lệ trong headless: không lỗi, không đổi chuỗi sự kiện (không có cửa sổ để áp).
+    #[test]
+    fn set_title_is_accepted_and_ignored_in_headless() {
+        struct Titler(u32);
+        impl App for Titler {
+            fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+                ctx.set_title(format!("Tiếng Việt\x1b {}", self.0));
+                self.0 += 1;
+                if matches!(event, PlatformEvent::Resized { .. }) {
+                    ctx.exit();
+                }
+            }
+        }
+        // `run_or_skip` panic nếu có lỗi khác ngoài thiếu font; `None` (thiếu font) là bỏ qua.
+        let _ = run_or_skip(virtual_config(Duration::from_secs(1)), Titler(0));
+    }
+
     /// Chứng minh "thời gian ảo không ngủ" bằng đồng hồ ảo, không bằng đồng hồ tường: chờ 10 s ảo
     /// chỉ đẩy đồng hồ tới hẹn và trả về ngay.
     #[test]

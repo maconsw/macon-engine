@@ -10,6 +10,7 @@ use crate::runtime::event::RedrawMode;
 use crate::runtime::input::CursorIcon;
 use crate::runtime::loop_state::Commands;
 use crate::runtime::scheduler::{Proxy, TimerId, TimerKind, Timers};
+use crate::runtime::title::sanitize_title;
 use crate::text::{TextStyle, TextSystem};
 
 /// Công cụ ứng dụng dùng trong `App::event`. Các lệnh có hiệu lực sau khi `event` trả về.
@@ -123,6 +124,20 @@ impl Context<'_> {
     /// Đặt hình con trỏ chuột.
     pub fn set_cursor(&mut self, icon: CursorIcon) {
         self.commands.cursor = Some(icon);
+    }
+
+    /// Đổi tiêu đề cửa sổ sau khi `event` trả về; lần gọi cuối trong một sự kiện thắng. Engine chỉ gọi hệ
+    /// điều hành khi tiêu đề khác lần đã áp trước đó, nên gọi lặp lại cùng một chuỗi là rẻ.
+    ///
+    /// Tiêu đề có thể đến từ nguồn không tin cậy (vd. chuỗi OSC của chương trình chạy trong terminal), nên
+    /// engine lọc trước khi áp: BỎ mọi ký tự điều khiển (C0 và C1, gồm `\x1b`, `\n`, `\r`, `\t`, DEL), dấu
+    /// phân tách dòng/đoạn U+2028/2029 và các ký tự định dạng hai chiều (U+061C, U+200E, U+200F,
+    /// U+202A..202E, U+2066..2069); rồi cắt còn tối đa 1024 ký tự Unicode ở ranh giới grapheme (cụm bị cắt
+    /// ngang thì bỏ nguyên cụm). Chuỗi Việt có dấu, emoji và ZWJ được giữ nguyên.
+    ///
+    /// Headless: KHÔNG làm gì (không có cửa sổ); hợp lệ để gọi.
+    pub fn set_title(&mut self, title: impl Into<String>) {
+        self.commands.title = Some(sanitize_title(&title.into()));
     }
 
     /// Báo vùng (dp, gốc ở góc trên-trái cửa sổ) của con trỏ/ô đang nhập để hệ điều hành đặt cửa

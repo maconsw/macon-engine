@@ -21,6 +21,7 @@ use crate::runtime::input::{ButtonState, Modifiers, TextDedup, key_text};
 use crate::runtime::loop_state::{Commands, LoopState, due_events, settle};
 use crate::runtime::scheduler::{Proxy, Timers, Waker};
 use crate::runtime::time::{Clock, SystemClock};
+use crate::runtime::title::title_to_apply;
 use crate::text::TextSystem;
 
 /// Đổi kích thước vật lý sang dp.
@@ -38,6 +39,7 @@ pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
     let text = TextSystem::new()?;
     let proxy = Proxy::new(WinitWaker(Mutex::new(event_loop.create_proxy())));
     let mut runner = Runner {
+        last_title: Some(config.title.clone()),
         config,
         app,
         text,
@@ -85,6 +87,8 @@ struct Runner<A: App> {
     loop_state: LoopState,
     timers: Timers,
     proxy: Proxy,
+    /// Tiêu đề đã áp lên cửa sổ gần nhất (ban đầu là `config.title`); chỉ gọi hệ điều hành khi đổi.
+    last_title: Option<String>,
     state: Option<Gfx>,
     error: Option<Error>,
 }
@@ -133,6 +137,9 @@ impl<A: App> Runner<A> {
         }
         if let Some(icon) = commands.cursor {
             gfx.window.set_cursor(input::map_cursor(icon));
+        }
+        if let Some(title) = title_to_apply(&mut self.last_title, commands.title.take()) {
+            gfx.window.set_title(title);
         }
         if let Some(area) = commands.ime_area {
             let (position, size) = input::ime_area_to_physical(area, gfx.window.scale_factor());
@@ -528,6 +535,43 @@ mod tests {
         }
         // Lỗi không xoá vùng hợp lệ đã đặt.
         assert_eq!(ctx.into_commands().ime_area, Some(ok));
+    }
+
+    #[test]
+    fn set_title_last_call_wins_and_is_sanitized() {
+        let mut text = TextSystem::deterministic();
+        let mut timers = Timers::default();
+        let proxy = Proxy::new(NoWake);
+        let mut ctx = Context::new(&mut text, &mut timers, &proxy, Instant::now());
+        ctx.set_title("đầu tiên");
+        ctx.set_title(String::from("cuối\x1b[0m\ncùng"));
+        assert_eq!(
+            ctx.into_commands().title.as_deref(),
+            Some("cuối[0mcùng"),
+            "lần gọi cuối thắng và đã được lọc"
+        );
+        // Không gọi thì không có lệnh.
+        let ctx = Context::new(&mut text, &mut timers, &proxy, Instant::now());
+        assert_eq!(ctx.into_commands().title, None);
+    }
+
+    #[test]
+    fn set_title_commands_apply_only_on_change() {
+        use crate::runtime::title::title_to_apply;
+        let mut text = TextSystem::deterministic();
+        let mut timers = Timers::default();
+        let proxy = Proxy::new(NoWake);
+        let mut last = Some("Macon".to_string());
+        let mut applied = Vec::new();
+        for title in ["Macon", "Tiếng Việt", "Tiếng Việt", "Macon"] {
+            let mut ctx = Context::new(&mut text, &mut timers, &proxy, Instant::now());
+            ctx.set_title(title);
+            let mut commands = ctx.into_commands();
+            if let Some(t) = title_to_apply(&mut last, commands.title.take()) {
+                applied.push(t.to_string());
+            }
+        }
+        assert_eq!(applied, ["Tiếng Việt", "Macon"]);
     }
 
     #[test]
