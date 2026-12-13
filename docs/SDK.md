@@ -120,10 +120,12 @@ impl HeldKeys {
         };
         match state {
             ButtonState::Pressed => {
-                self.held.insert(*physical, key.clone());
+                // Giữ phím logic của lần nhấn ĐẦU: sự kiện lặp (`repeat`) có thể mang phím
+                // logic khác (đã thả Shift) và không được ghi đè.
+                self.held.entry(*physical).or_insert_with(|| key.clone());
                 None
             }
-            // Nhả "1" sau khi nhấn "!": tìm thấy theo `Digit1`, trả "!".
+            // Nhả "1" sau khi nhấn "!" (kể cả khi có lần lặp "1" ở giữa): tìm thấy theo `Digit1`, trả "!".
             ButtonState::Released => self.held.remove(physical),
         }
     }

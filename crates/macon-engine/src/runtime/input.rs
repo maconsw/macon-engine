@@ -262,7 +262,9 @@ pub(crate) const ENGINE_CODE_TAG: u32 = 0x8000_0000;
 ///         };
 ///         match state {
 ///             ButtonState::Pressed => {
-///                 self.0.insert(*physical, key.clone());
+///                 // Giữ phím logic của lần nhấn ĐẦU: sự kiện lặp (`repeat`) có thể mang phím logic
+///                 // khác (đã thả Shift) và không được ghi đè.
+///                 self.0.entry(*physical).or_insert_with(|| key.clone());
 ///                 None
 ///             }
 ///             ButtonState::Released => self.0.remove(physical),
@@ -276,7 +278,9 @@ pub(crate) const ENGINE_CODE_TAG: u32 = 0x8000_0000;
 /// let one = Key::Character("1".into());
 /// let digit1 = PhysicalKey::Digit1;
 /// held.on_event(&PlatformEvent::key_with_physical(bang.clone(), digit1, ButtonState::Pressed, false, shift));
-/// // Shift đã thả trước: lần nhả ra "1", vẫn ghép được với lần nhấn "!".
+/// // Shift đã thả trước: phím lặp (`repeat = true`) ra "1", nhưng vẫn giữ "!" của lần nhấn đầu.
+/// held.on_event(&PlatformEvent::key_with_physical(one.clone(), digit1, ButtonState::Pressed, true, Modifiers::default()));
+/// // Lần nhả cũng ra "1", vẫn ghép được với lần nhấn "!".
 /// let released = held.on_event(&PlatformEvent::key_with_physical(one, digit1, ButtonState::Released, false, Modifiers::default()));
 /// assert_eq!(released, Some(bang));
 /// assert!(held.0.is_empty());
