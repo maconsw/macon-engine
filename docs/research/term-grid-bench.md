@@ -137,7 +137,7 @@ Cache cũ chứa 64 mục: 64 hàng trúng 100%, thêm MỘT hàng thì trượt
    không dàn lại từng glyph. `layout_spans` trả `Arc<[PlacedGlyph]>` thay `Vec` (kiểu nội bộ `pub(crate)`; bộ vẽ chỉ đổi dòng gọi).
 4. Không làm mục tuỳ chọn 3 của kế hoạch (tách màu span khỏi khoá): chế độ `spans` đã không cần, vì màu của span là một phần
    khoá và các hàng giống nhau trúng cache; chỉ khi màu đổi mà chữ không đổi mới trượt (chưa có tải như vậy).
-5. Sau đo chính thức: vùng thử 64 mục / 4 MiB và bộ lọc "đã thấy" (mục "Sửa hồi quy `churn`") để chữ dùng một lần không xáo vùng chính;
+5. Sau đo chính thức: vùng thử 64 mục / 4 MiB và bộ lọc "đã thấy" (mục "Sửa hồi quy `churn`") để chữ dùng một lần chủ yếu xoay vòng ở vùng thử thay vì xáo vùng chính (vùng chính không được bảo đảm nguyên vẹn, điều kiện ở mục "Cách sửa");
    giới hạn tổng không đổi.
 
 ## Giới hạn bộ nhớ: lệch khỏi kế hoạch (4 MiB chuỗi)
@@ -257,7 +257,15 @@ nhiễu của từng ô còn lớn; kết luận dựa trên việc cả ba ch�
 - Đã đầy: chuỗi thấy lần đầu vào vùng thử (LRU, 64 mục, 4 MiB ước lượng, lấy chỗ của mục cũ nhất vùng chính) và được ghi vào bộ lọc bit cố định
   (Bloom hai bit, hai thế hệ 8 KiB, mỗi thế hệ 4096 lần ghi, cấp phát một lần). Trúng ở vùng thử thì lên vùng chính; chuỗi đã thấy mà trượt
   thì vào thẳng vùng chính. Giới hạn 2048 mục / 32 MiB áp cho tổng hai vùng (không đổi). Tất định.
-- Với `churn`, sau khi đầy chỉ vùng thử 64 mục xoay vòng (giống cache cũ), vùng chính không bị chạm.
+- Với `churn`, sau khi đầy chủ yếu vùng thử 64 mục xoay vòng (giống cache cũ). Vùng chính KHÔNG được bảo đảm không bị chạm:
+  (a) một lần, lúc vùng thử lớn lên, nó lấy chỗ của tối đa 64 mục cũ nhất của vùng chính (hoặc phần tương ứng của 4 MiB ước lượng nếu giới hạn byte
+  chặn trước), sau đó vùng thử tự loại mục của nó; (b) mỗi chuỗi vào thẳng vùng chính khi đã đầy (chuỗi đã thấy mà bị đẩy khỏi vùng thử, hoặc chuỗi
+  chưa từng thấy mà bộ lọc báo nhầm "đã thấy") loại thêm một mục cũ nhất của vùng chính. Xác suất báo nhầm của bộ lọc với khoá chưa từng thấy là
+  `(1 - e^(-k n / m))^k` với k = 2 bit, m = 65536 bit, n = 4096 khoá mỗi thế hệ: 1,38% khi một thế hệ đầy, 2,74% khi cả hai thế hệ đầy (`contains`
+  hỏi cả hai); test `seen_filter_false_positive_rate_matches_the_documented_bound` kiểm hai con số này với băm thật. Vậy `churn` kéo dài loại
+  trung bình 1,4-2,7 mục cũ nhất của vùng chính cho mỗi 100 chuỗi mới (120 khung x 60 chuỗi của lượt đo ở trên: khoảng 100-200 mục), và mục không
+  được tra lại trong thời gian dài dần bị thay. Mục được tra mỗi khung luôn ở đầu LRU nên không bị loại theo đường này. Số đo ở các mục bên dưới
+  (không chậm hơn cache cũ) đã bao gồm hiệu ứng này, nhưng không đo riêng nó.
 - Cái giá: khi đã đầy, màn hình mới có hơn 64 chuỗi khác nhau shape thêm một lần ở lần vẽ thứ hai cho phần không vừa vùng thử (lần vẽ thứ
   ba trúng hết). Cuộn (vài hàng mới mỗi khung) không tốn thêm. Các phương án khác trong đề bài không được chọn vì số đo: băm một lần, không
   sao chép khoá, giảm kế toán đều chỉ đụng phần sổ sách mà A64 cho thấy không đáng kể; nhận vào cache chỉ từ lần thấy thứ hai (cả khi còn chỗ)

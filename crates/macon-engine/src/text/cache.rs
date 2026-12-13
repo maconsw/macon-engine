@@ -429,9 +429,12 @@ pub(super) const SEEN_GENERATION: usize = 4096;
 
 /// Bộ lọc bit "khoá đã thấy" kiểu Bloom (hai bit mỗi khoá, lấy từ giá trị băm), hai thế hệ cố
 /// định cấp phát một lần (16 KiB), không cấp phát theo khung. Nhớ các khoá được đánh dấu trong
-/// `SEEN_GENERATION` đến `2 x SEEN_GENERATION` lần đánh dấu gần nhất. Có thể báo nhầm "đã thấy"
-/// (khoảng 1,4% mỗi thế hệ đầy) nhưng không bao giờ báo nhầm "chưa thấy" trong khoảng nhớ đó; báo
-/// nhầm chỉ làm một mục được nhận thẳng vào vùng chính, không làm sai kết quả.
+/// `SEEN_GENERATION` đến `2 x SEEN_GENERATION` lần đánh dấu gần nhất. Không bao giờ báo nhầm "chưa
+/// thấy" trong khoảng nhớ đó, nhưng có thể báo nhầm "đã thấy" cho khoá chưa từng đánh dấu: với `k` = 2
+/// bit, `m` = 65536 bit và `n` = 4096 khoá mỗi thế hệ, xác suất là `(1 - e^(-k n / m))^k` = khoảng
+/// 1,4% khi chỉ một thế hệ đầy (vừa sang thế hệ mới), tối đa khoảng 2,7% khi cả hai thế hệ đầy
+/// (`contains` hỏi cả hai). Báo nhầm không làm sai kết quả, nhưng khoá đó được nhận thẳng vào vùng
+/// chính và (khi cache đã đầy) loại thêm một mục cũ nhất của vùng chính, xem [`ScanResistantCache`].
 pub(super) struct SeenFilter {
     current: Box<[u64]>,
     previous: Box<[u64]>,
@@ -481,8 +484,8 @@ impl SeenFilter {
     }
 }
 
-/// Bộ nhớ đệm bố cục của [`TextSystem`](super::TextSystem): vùng chính LRU cộng vùng thử nhỏ, chống
-/// "quét" (chuỗi chỉ dùng một lần) làm xáo vùng chính.
+/// Bộ nhớ đệm bố cục của [`TextSystem`](super::TextSystem): vùng chính LRU cộng vùng thử nhỏ, giảm
+/// (KHÔNG loại bỏ hoàn toàn) việc "quét" (chuỗi chỉ dùng một lần) làm xáo vùng chính.
 ///
 /// - Còn chỗ (tổng hai vùng dưới `max_entries` mục và `max_bytes` byte ước lượng): mục mới vào
 ///   thẳng vùng chính, như LRU thường.
@@ -494,8 +497,19 @@ impl SeenFilter {
 ///
 /// Lý do (đo ở `docs/research/term-grid-bench.md`): khi chữ đổi mỗi khung, LRU thường loại mỗi lần
 /// một bố cục đã nguội từ hàng chục MiB trước, và bộ cấp phát dùng lại vùng nhớ nguội đó; dàn chữ
-/// chậm thêm 7-14%. Ở đây chữ dùng một lần chỉ xoay vòng trong vùng thử nhỏ (vùng nhớ còn nóng),
-/// vùng chính giữ nguyên.
+/// chậm thêm 7-14%. Ở đây chữ dùng một lần chủ yếu xoay vòng trong vùng thử nhỏ (vùng nhớ còn nóng).
+///
+/// Vùng chính KHÔNG được bảo đảm giữ nguyên khi cache đã đầy; mức mất tối đa:
+/// - Lúc vùng thử lớn lên (một lần, tới [`PROBATION_CAP`] mục hoặc [`PROBATION_MAX_BYTES`] byte),
+///   `fit` loại mục cũ nhất của vùng chính để nhường chỗ: tối đa [`PROBATION_CAP`] mục
+///   (nếu giới hạn mục chặn trước) hoặc phần byte tương ứng, tối đa [`PROBATION_MAX_BYTES`] byte (nếu
+///   giới hạn byte chặn trước). Vùng thử đã đủ cỡ thì tự loại mục của nó, vùng chính không mất thêm.
+/// - Mỗi khoá vào thẳng vùng chính khi đã đầy (khoá thật sự đã thấy mà bị đẩy khỏi vùng thử, hoặc
+///   khoá chưa từng thấy mà [`SeenFilter`] báo nhầm) loại thêm đúng một mục cũ nhất của vùng chính
+///   (nhiều hơn nếu mục mới lớn hơn mục bị loại, vì giới hạn byte). Với khoá chưa từng thấy, xác suất
+///   này là khoảng 1,4-2,7% mỗi lần chèn mới (xem [`SeenFilter`]): churn kéo dài thì cứ 100 chuỗi
+///   mới loại trung bình 1,4-2,7 mục cũ của vùng chính, và về lâu dài mọi mục không được tra lại
+///   đều bị thay dần. Mục được tra mỗi khung luôn ở đầu LRU nên không bị loại theo đường này.
 ///
 /// Giới hạn `max_entries`/`max_bytes` áp cho TỔNG hai vùng. Tất định: không phụ thuộc thời gian
 /// hay địa chỉ bộ nhớ.

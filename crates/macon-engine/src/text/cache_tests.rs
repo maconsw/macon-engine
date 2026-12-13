@@ -809,6 +809,66 @@ fn seen_filter_remembers_one_full_generation_then_forgets() {
     assert!(false_positives < 500, "báo nhầm {false_positives}/10000");
 }
 
+/// Tỉ lệ báo nhầm "đã thấy" khớp con số trong tài liệu (`SDK.md` mục 7, rustdoc của `SeenFilter`):
+/// khoảng 1,4% khi một thế hệ đầy (lý thuyết 1,38%), tối đa khoảng 2,7% khi cả hai thế hệ đầy (lý
+/// thuyết 2,74%). Tất định: khoá và băm cố định, nên kết quả cố định giữa các lần chạy.
+#[test]
+fn seen_filter_false_positive_rate_matches_the_documented_bound() {
+    const PROBES: usize = 100_000;
+    let hash = |i: usize| plain(&format!("khoá {i}")).hash_value();
+    // Khoá thăm dò không trùng khoá nào đã đánh dấu (chỉ số khác hẳn).
+    let false_positives = |filter: &SeenFilter| {
+        (0..PROBES)
+            .filter(|i| filter.contains(hash(10_000_000 + i)))
+            .count()
+    };
+    let mut filter = SeenFilter::new();
+    for i in 0..SEEN_GENERATION {
+        filter.mark(hash(i));
+    }
+    // Một thế hệ đầy, thế hệ trước còn rỗng: lý thuyết 1,38% (1380 trên 100000).
+    let one_generation = false_positives(&filter);
+    assert!(
+        (1_000..1_800).contains(&one_generation),
+        "một thế hệ đầy: báo nhầm {one_generation}/{PROBES}"
+    );
+    for i in SEEN_GENERATION..2 * SEEN_GENERATION {
+        filter.mark(hash(i));
+    }
+    // Cả hai thế hệ đầy (xấu nhất): lý thuyết 2,74% (2740 trên 100000).
+    let both_generations = false_positives(&filter);
+    assert!(
+        (2_200..3_300).contains(&both_generations),
+        "hai thế hệ đầy: báo nhầm {both_generations}/{PROBES}"
+    );
+}
+
+/// Khi cache đã đầy, khoá đã thấy mà trượt (đường vào thẳng vùng chính, cũng là đường của một báo
+/// nhầm của bộ lọc) loại đúng MỘT mục cũ nhất của vùng chính, không hơn: các mục còn lại vẫn trúng.
+#[test]
+fn admitting_a_seen_key_to_a_full_cache_evicts_exactly_one_oldest_main_entry() {
+    let mut system = system();
+    let fill: Vec<String> = (0..8).map(|i| format!("giữ {i}")).collect();
+    let mut cache = filled(&mut system, &fill, 2);
+    // Vùng thử lớn lên tới 2 mục: nhường chỗ của "giữ 0" và "giữ 1" (một lần); mục thứ ba vào
+    // vùng thử đã đủ cỡ nên chỉ đẩy "hàng 0" ra khỏi vùng thử, vùng chính không mất thêm.
+    for text in ["hàng 0", "hàng 1", "hàng 2"] {
+        miss_and_insert(&mut cache, &mut system, text);
+    }
+    assert_eq!((cache.len(), cache.probation_len()), (8, 2));
+    // "hàng 0" đã thấy nhưng bị đẩy khỏi vùng thử: vào thẳng vùng chính, loại thêm "giữ 2".
+    miss_and_insert(&mut cache, &mut system, "hàng 0");
+    assert_eq!((cache.len(), cache.probation_len()), (8, 2));
+    assert!(cache.get(&plain("giữ 2")).is_none(), "mục cũ nhất bị loại");
+    for text in &fill[3..] {
+        assert!(
+            cache.get(&plain(text)).is_some(),
+            "{text} không bị loại thêm"
+        );
+    }
+    assert!(cache.get(&plain("hàng 0")).is_some());
+}
+
 /// Biến môi trường chọn một trường hợp `len:count` cho tiến trình con của `estimate_basis_*`.
 const ESTIMATE_CASE_ENV: &str = "MACON_ESTIMATE_CASE";
 
