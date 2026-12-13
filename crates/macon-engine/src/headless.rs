@@ -2112,6 +2112,8 @@ mod tests {
             PlatformEvent::Woken,
             PlatformEvent::Timer(timer),
             PlatformEvent::Frame(crate::FrameOutcome::Success { presented: true }),
+            PlatformEvent::ClipboardText(Ok("dán".into())),
+            PlatformEvent::ClipboardText(Err(crate::clipboard::ClipboardError::NotText)),
         ];
         for event in owned {
             let mut script = InputScript::new();
