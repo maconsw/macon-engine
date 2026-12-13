@@ -84,6 +84,8 @@ Phương thức của `Context`:
 | `set_title(title)` | Đổi tiêu đề cửa sổ sau khi `event` trả về (`impl AsRef<str>`); lần gọi cuối thắng; chỉ gọi hệ điều hành khi tiêu đề đổi. Lọc ký tự điều khiển, cắt ở 1024 ký tự và chỉ duyệt 8192 ký tự đầu vào (xem dưới); headless không làm gì. |
 | `set_ime_cursor_area(rect)` | Báo vùng ô đang nhập cho IME (`Result`; headless không làm gì). |
 | `set_ime_allowed(bool)` | Bật/tắt IME của cửa sổ; lệnh hoãn, lần gọi cuối thắng, chỉ áp khi giá trị đổi; mặc định `true`; headless hợp lệ và không làm gì. |
+| `set_clipboard_text(text)` | Ghi văn bản vào clipboard sau khi `event` trả về; lần gọi cuối thắng; chỉ áp khi cửa sổ có focus; `Err(ClipboardError::TooLarge)` ngay nếu quá 16 MiB. Xem "Clipboard" dưới. |
+| `request_clipboard_text()` | Xin đọc clipboard; kết quả đến bằng `PlatformEvent::ClipboardText` ngay sau sự kiện này; chỉ đọc khi đang xử lý `Key`/`PointerButton` và cửa sổ có focus. |
 | `measure_text(text, &style)` | Kích thước (dp) của chữ khi dàn theo `style`. |
 | `load_font(bytes)` / `font_by_name(name)` | Nạp font từ bộ nhớ vào hệ thống chữ của vòng lặp, có hiệu lực ngay; tìm lại theo tên họ. Nên gọi ở sự kiện đầu (mỗi lần nạp xoá cache bố cục). |
 | `system_font(family)` / `is_monospace(id)` | Xin `FontId` cho font của hệ điều hành theo tên họ (vd. `"Consolas"`); face có tự khai báo đơn cách không. |
@@ -91,9 +93,35 @@ Phương thức của `Context`:
 | `resource_stats()` | Ảnh chụp `ResourceStats` lúc bắt đầu sự kiện. |
 | `set_budget(budget)` | Đặt `ResourceBudget` cho các khung sau. |
 
-`PlatformEvent` có các nhóm: vòng đời (`CloseRequested`, `Resized { size, scale_factor }`, `RedrawRequested`, `FocusChanged`), input (`PointerMoved`, `PointerLeft`, `PointerButton`, `Scroll`, `Key`, `ModifiersChanged`), văn bản (`TextInput`, `ImeEnabled`, `ImeDisabled`, `ImePreedit`), và `Woken`, `Timer(TimerId)`, `Frame(FrameOutcome)`. Kiểu input nằm ở `macon_engine::input`. `NamedKey` gồm Enter, Escape, Tab, Backspace, Delete, Space, bốn mũi tên, Home/End, PageUp/PageDown, Insert, ContextMenu, Pause, PrintScreen, ScrollLock, CapsLock, NumLock và F1-F24; phím ký tự là `Key::Character(text)`; phím có tên mà engine chưa hỗ trợ là `Key::Unidentified`.
+`PlatformEvent` có các nhóm: vòng đời (`CloseRequested`, `Resized { size, scale_factor }`, `RedrawRequested`, `FocusChanged`), input (`PointerMoved`, `PointerLeft`, `PointerButton`, `Scroll`, `Key`, `ModifiersChanged`), văn bản (`TextInput`, `ImeEnabled`, `ImeDisabled`, `ImePreedit`), và `Woken`, `Timer(TimerId)`, `Frame(FrameOutcome)`, `ClipboardText(Result<String, ClipboardError>)`. Kiểu input nằm ở `macon_engine::input`. `NamedKey` gồm Enter, Escape, Tab, Backspace, Delete, Space, bốn mũi tên, Home/End, PageUp/PageDown, Insert, ContextMenu, Pause, PrintScreen, ScrollLock, CapsLock, NumLock và F1-F24; phím ký tự là `Key::Character(text)`; phím có tên mà engine chưa hỗ trợ là `Key::Unidentified`.
 
 `Frame(FrameOutcome)` chỉ phát khi khung không phải `Success { presented: true }`, và không tự gây khung mới: đừng vẽ lại vô điều kiện mỗi lần nhận nó.
+
+### Clipboard (ADR 0016 QĐ-8, QĐ-9)
+
+Chỉ văn bản UTF-8 (không ảnh, HTML, primary selection X11). Kiểu ở `macon_engine::clipboard`: `ClipboardError` (`#[non_exhaustive]`: `Unavailable`, `NotAllowed`, `NotText`, `TooLarge { len }`, `Os(String)`) và `MAX_CLIPBOARD_TEXT_BYTES` = 16 MiB (cho cả ghi và đọc).
+
+- **Ghi** là lệnh hoãn: `ctx.set_clipboard_text(text)` kiểm độ dài ngay (`Err(TooLarge)`, lệnh trước đó giữ nguyên), áp sau `event`, lần gọi cuối thắng, chỉ áp khi cửa sổ có focus (theo `FocusChanged` cuối cùng; chưa nhận `FocusChanged` nào thì coi là có). Lỗi ghi của hệ điều hành KHÔNG được báo.
+- **Đọc** là yêu cầu: `ctx.request_clipboard_text()`, rồi nhận `PlatformEvent::ClipboardText(result)` ngay sau sự kiện đã xin (trước mọi sự kiện input/hẹn giờ kế tiếp; chỉ `Frame` của chính khung đó, nếu có, đến trước). Gọi `exit` trong cùng sự kiện thì không có kết quả.
+- **Cổng cử chỉ + focus:** chỉ đọc khi yêu cầu được gửi trong lúc xử lý `Key` hoặc `PointerButton` (nhấn hoặc nhả) và cửa sổ có focus; ngược lại `Err(NotAllowed)` và clipboard không bị đọc. Dán bằng phím tắt hay chuột giữa được phép; đọc từ hẹn giờ, `TextInput` hay yêu cầu không có cử chỉ (vd. OSC 52 trong terminal) bị từ chối. Yêu cầu gửi trong chính `ClipboardText` bị bỏ qua (không có kết quả) để không thành vòng lặp.
+- **Kết quả đọc:** `Ok(text)` đúng từng byte, không rỗng; `Err(NotText)` khi không có văn bản hoặc văn bản rỗng; `Err(TooLarge { len })` khi quá 16 MiB (nội dung bị bỏ); `Err(Unavailable)` khi không mở được clipboard (vd. Linux không có display); `Err(Os(..))` cho lỗi khác (vd. tiến trình khác đang giữ clipboard). Đọc chạy đồng bộ trên luồng vòng lặp: clipboard rất lớn có thể làm chậm một khung.
+- **Quyền riêng tư:** engine không log nội dung; `Debug`/`Display` của `ClipboardError` không chứa nội dung. `Debug` của sự kiện `ClipboardText(Ok(..))` thì có in văn bản: app đừng log nó.
+- **Headless:** clipboard trong bộ nhớ của lần chạy, bắt đầu rỗng (đọc ngay thì `Err(NotText)`), không chạm clipboard của hệ thống; luôn coi là có focus; cổng cử chỉ vẫn áp với sự kiện của `InputScript`. `ClipboardText` không đưa được vào kịch bản (`Error::InvalidEvent`).
+- **Cài đặt:** đường cửa sổ dùng `arboard` 3.7 (`default-features = false`, không bật `wayland-data-control`), giữ một đối tượng clipboard suốt vòng đời cửa sổ. Linux: X11 (Wayland thuần chỉ qua XWayland, chưa kiểm); trên X11 nội dung đã chép có thể mất khi app thoát nếu không có clipboard manager.
+
+```rust
+// Trong `App::event` (đầy đủ ở doctest của `Context::request_clipboard_text`).
+match event {
+    PlatformEvent::Key { key: Key::Character(c), state: ButtonState::Pressed, modifiers, .. }
+        if modifiers.ctrl && modifiers.shift && c.eq_ignore_ascii_case("v") =>
+    {
+        ctx.request_clipboard_text();
+    }
+    PlatformEvent::ClipboardText(Ok(text)) => { /* dán `text` */ }
+    PlatformEvent::ClipboardText(Err(error)) => eprintln!("không dán được: {error}"),
+    _ => {}
+}
+```
 
 ## 3. Hẹn giờ và luồng nền
 
@@ -275,7 +303,7 @@ Biến môi trường của repo (không phải API): `MACON_REQUIRE_GPU` (thi�
 
 - `graphics::{image, path, gradient}` hiện chỉ là phần CPU (giải mã PNG, tessellation, nội suy); chưa có biến thể trong `Primitive`, nên chưa vẽ được ảnh/path/gradient qua display list.
 - Mức đã kiểm (xem [`research/core-acceptance-status.md`](research/core-acceptance-status.md), [`research/e3-runtime.md`](research/e3-runtime.md), [`research/stress-long-run.md`](research/stress-long-run.md)): đường cửa sổ mới chỉ chạy thử (probe) trên một máy Windows 11 (RTX 5060 + WARP); kiểm tay cửa sổ thật (đóng, kéo resize, DPI khác 100%, mất surface) chưa làm. Linux chỉ qua CI (lavapipe, đường headless/offscreen), chưa mở cửa sổ thật nào. macOS chưa kiểm. GPU Intel/AMD chưa kiểm.
-- Cửa sổ thật không chạy được trên CI: `runtime_window`, `runtime_animation` chỉ được biên dịch ở đó; kiểm tay trên máy có màn hình.
+- Cửa sổ thật không chạy được trên CI: `runtime_window`, `runtime_animation`, `clipboard_probe` chỉ được biên dịch ở đó; kiểm tay trên máy có màn hình.
 - `OffscreenRenderer` tuần tự hoá mọi thao tác GPU (tạo, `render`, huỷ) bằng một khoá toàn cục trong tiến trình, vì tạo/dùng nhiều device đồng thời từng gây treo hoặc crash trên lavapipe/Windows (xem [`research/gpu-concurrency.md`](research/gpu-concurrency.md)). Hệ quả: các `OffscreenRenderer` trong cùng tiến trình không chạy song song với nhau; đừng chạy nhiều tiến trình test GPU cùng lúc.
 - Kết quả dàn chữ với `TextSystem::new()` phụ thuộc font của máy; ảnh golden dùng font nạp tường minh.
 - Chưa phục hồi device-lost cho mọi tài nguyên GPU (xem `docs/research/e6b-text.md`).
@@ -290,6 +318,7 @@ Việc dưới đây cần người ngồi trước máy có màn hình; test t�
   - Tắt IME GIỮA lúc đang soạn (đã có preedit, chưa commit): ghi lại hành vi thật (có `ImeDisabled` không, có commit dở không, có commit trùng không). Hiện chưa kiểm; phải không có `TextInput` trùng.
   - Cửa sổ ở scale 1,5: cửa sổ gợi ý IME nằm cạnh caret khi dùng `caret_rect` từ `Context::layout_text` (khi API này có) cho `set_ime_cursor_area`.
   - Mặc định (không gọi gì): IME vẫn bật như trước (gõ `aa` ra preedit).
+- **Clipboard (E-TXT4, ADR 0016 QĐ-8), Windows 11**, qua `cargo run -p macon-engine --example clipboard_probe` (thủ tục và kết quả: [`research/clipboard-windows.md`](research/clipboard-windows.md)): chép chuỗi Việt tổ hợp (NFD) sang Notepad và ngược lại, byte giữ nguyên (so hex); dán 10 MiB không treo UI quá 1 s; đọc từ hẹn giờ ra `NotAllowed`; mất focus thì lệnh ghi bị bỏ. Chưa kiểm: Linux X11/XWayland, macOS. Test tự động chỉ dùng clipboard trong bộ nhớ (headless) và logic thuần; lời gọi `arboard` thật chỉ kiểm tay.
 - **`Context::set_title` (E-WIN), cửa sổ thật** (Windows 11; Linux/macOS nếu có máy), qua `cargo run -p macon-engine --example runtime_window`: nhấn phím thì thanh tiêu đề đổi thành "Macon runtime_window — đã nhấn phím N lần (Tiếng Việt: ệ ữ ơ)" và hiển thị đúng dấu tiếng Việt. Chưa kiểm: tiêu đề dài 1024 ký tự và chuỗi có `\x1b`/ký tự hai chiều trên cửa sổ thật (đã có test tự động cho phần lọc, cắt, chặn chi phí duyệt và quyết định "đổi thì áp" qua bộ ghi lời gọi; lời gọi `Window::set_title` thật trong `Runner::dispatch` và phần hiển thị của hệ điều hành chỉ kiểm tay).
 
 ## 10. Ví dụ chạy được
@@ -299,6 +328,7 @@ Việc dưới đây cần người ngồi trước máy có màn hình; test t�
 | `runtime_headless` | `cargo run -p macon-engine --example runtime_headless -- --software --check` | Ô vuông dịch bằng thời gian ảo; 62 khung; `--check` so với ảnh dựng trực tiếp; `--out <thư mục>` ghi PNG. Chạy trên CI (lavapipe). |
 | `runtime_window` | `cargo run -p macon-engine --example runtime_window` | Cửa sổ, luồng nền `wake` mỗi 500 ms, hẹn khung; nhấn phím đổi tiêu đề (`set_title`, chữ Việt). Cần màn hình; CI chỉ biên dịch. |
 | `runtime_animation` | `cargo run -p macon-engine --example runtime_animation` | Animation `OnDemand` 3 giây rồi dừng hẹn khung. Cần màn hình; CI chỉ biên dịch. |
+| `clipboard_probe` | `cargo run -p macon-engine --example clipboard_probe` | Kiểm tay clipboard: `C` chép chuỗi Việt NFD, `L` chép 10 MiB, `V`/nhả chuột giữa dán (in độ dài, thời gian, hex), `T` đọc từ hẹn giờ (phải `NotAllowed`). Cần màn hình; CI chỉ biên dịch. |
 | `screenshot` | `cargo run -p macon-engine --example screenshot -- ra.png --software` | Cảnh mẫu ra PNG, không cần cửa sổ. |
 | `viewport` | `cargo run -p macon-engine --example viewport` | Viewport nhúng có animation riêng; `-- --png ra.png` ghi một khung. |
 
