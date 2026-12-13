@@ -43,8 +43,9 @@ fn ime_change(current: &mut bool, requested: Option<bool>) -> Option<bool> {
 }
 
 /// Đưa `event` cho `app` qua `ctx` rồi áp lệnh clipboard của nó (ghi, rồi đọc theo cổng cử chỉ + focus).
-/// Trả các lệnh còn lại và phản hồi `ClipboardText` phải phát sau sự kiện này. Dùng chung với vòng lặp mô
-/// phỏng trong test, nên cổng clipboard và thứ tự phát được test trên chính mã này.
+/// Trả các lệnh còn lại và phản hồi `ClipboardText` phải phát sau sự kiện này. App đã gọi `exit` thì vẫn ghi
+/// (hợp đồng đã chọn) nhưng KHÔNG đọc: phản hồi sẽ bị bỏ, nên không chạm backend vô ích. Dùng chung với vòng
+/// lặp mô phỏng trong test, nên cổng clipboard và thứ tự phát được test trên chính mã này.
 fn deliver_to_app(
     app: &mut impl App,
     event: PlatformEvent,
@@ -58,11 +59,22 @@ fn deliver_to_app(
     let reply = apply_clipboard(
         clipboard,
         commands.clipboard_write.take(),
-        commands.clipboard_read,
+        commands.clipboard_read && !commands.exit,
         origin,
         focused,
     );
     (commands, reply)
+}
+
+/// Phát lần lượt `events`, dừng ngay sau sự kiện đầu tiên làm app thoát (`dispatch` trả `true`): các sự
+/// kiện còn lại không được phát. Trả `true` nếu app đã thoát. Dùng cho mọi chuỗi sự kiện sinh ra từ một
+/// lần đánh thức của winit (phím rồi `TextInput`, nhiều hẹn đến hạn cùng lúc) để "app gọi `exit` thì không
+/// nhận thêm sự kiện" đúng cả giữa các sự kiện của chuỗi.
+fn dispatch_in_order(
+    events: impl IntoIterator<Item = PlatformEvent>,
+    dispatch: impl FnMut(PlatformEvent) -> bool,
+) -> bool {
+    events.into_iter().any(dispatch)
 }
 
 /// Phát các sự kiện do engine sinh ra NGAY SAU một sự kiện, theo thứ tự cố định: phản hồi clipboard của
@@ -76,10 +88,12 @@ fn dispatch_follow_ups(
     frame: Option<FrameOutcome>,
     dispatch: impl FnMut(PlatformEvent) -> bool,
 ) -> bool {
-    clipboard_reply
-        .into_iter()
-        .chain(frame.map(PlatformEvent::Frame))
-        .any(dispatch)
+    dispatch_in_order(
+        clipboard_reply
+            .into_iter()
+            .chain(frame.map(PlatformEvent::Frame)),
+        dispatch,
+    )
 }
 
 /// Đổi kích thước vật lý sang dp.
@@ -288,10 +302,12 @@ impl<A: App> Runner<A> {
             return;
         }
         let (events, redraw) = due_events(&mut self.timers, SystemClock.now());
-        for event in events {
-            self.dispatch(event_loop, event);
-        }
-        if redraw && let Some(gfx) = self.state.as_ref() {
+        // Một hẹn làm app thoát thì các hẹn cùng đến hạn còn lại không được phát.
+        let exited = dispatch_in_order(events, |event| self.dispatch_event(event_loop, event));
+        if !exited
+            && redraw
+            && let Some(gfx) = self.state.as_ref()
+        {
             gfx.window.request_redraw();
         }
     }
@@ -409,10 +425,9 @@ impl<A: App> ApplicationHandler for Runner<A> {
                     self.modifiers,
                     &mut self.text_dedup,
                 );
-                self.dispatch(event_loop, key_event);
-                if let Some(text) = text {
-                    self.dispatch(event_loop, text);
-                }
+                // `exit` ở `Key` (hoặc ở phản hồi `ClipboardText` của nó) thì không phát `TextInput`.
+                let events = std::iter::once(key_event).chain(text);
+                dispatch_in_order(events, |event| self.dispatch_event(event_loop, event));
             }
             WindowEvent::Ime(Ime::Commit(text)) => {
                 if let Some(text) = self.text_dedup.accept_ime(text) {
@@ -724,6 +739,7 @@ mod tests {
             PlatformEvent::Key { .. } => "Key",
             PlatformEvent::PointerButton { .. } => "Button",
             PlatformEvent::FocusChanged(_) => "Focus",
+            PlatformEvent::TextInput(_) => "Text",
             _ => "Other",
         }
     }
@@ -793,6 +809,13 @@ mod tests {
             let frame = if is_redraw { self.frame.clone() } else { None };
             // Tách mượn: `dispatch_follow_ups` gọi lại `self.dispatch`.
             dispatch_follow_ups(reply, frame, |event| self.dispatch(event))
+        }
+
+        /// Như nhánh `WindowEvent::KeyboardInput`: `Key` rồi `TextInput` (nếu phím sinh ra văn bản), dùng
+        /// cùng `dispatch_in_order`. Trả `true` nếu app đã thoát.
+        fn key_with_text(&mut self, key: PlatformEvent, text: &str) -> bool {
+            let events = [key, PlatformEvent::TextInput(text.into())];
+            dispatch_in_order(events, |event| self.dispatch(event))
         }
 
         /// Như nhánh `WindowEvent::Focused`: ghi nhận focus TRƯỚC khi phát.
@@ -878,6 +901,68 @@ mod tests {
             ["Redraw", "Clipboard"],
             "không phát Frame sau khi thoát"
         );
+    }
+
+    #[test]
+    fn exit_in_key_skips_the_text_input_and_the_read() {
+        // `Key` vừa xin đọc vừa thoát: không phát `TextInput` của cùng phím, và lượt đọc đồng bộ không chạy
+        // (phản hồi sẽ bị bỏ nên không chạm backend).
+        let app = ClipApp::new(&["Key"], &["Key"]);
+        let mut sim = ClipboardSim::new(app, "bí mật");
+        assert!(sim.key_with_text(key_press(), "v"), "app đã thoát");
+        assert_eq!(sim.kinds(), ["Key"]);
+        assert_eq!(sim.clipboard.gets, 0, "đã thoát: không đọc clipboard");
+    }
+
+    #[test]
+    fn exit_in_the_clipboard_reply_skips_the_text_input() {
+        // `Key` xin đọc, phản hồi `ClipboardText` thoát: `TextInput` của cùng phím không được phát.
+        let app = ClipApp::new(&["Key"], &["Clipboard"]);
+        let mut sim = ClipboardSim::new(app, "dán");
+        assert!(sim.key_with_text(key_press(), "v"), "app đã thoát");
+        assert_eq!(sim.kinds(), ["Key", "Clipboard"]);
+        assert_eq!(sim.clipboard.gets, 1);
+    }
+
+    #[test]
+    fn key_then_text_input_both_arrive_when_the_app_stays() {
+        // Đối chứng: không thoát thì chuỗi phát đủ, phản hồi đến giữa `Key` và `TextInput`.
+        let app = ClipApp::new(&["Key"], &[]);
+        let mut sim = ClipboardSim::new(app, "dán");
+        assert!(!sim.key_with_text(key_press(), "v"));
+        assert_eq!(sim.kinds(), ["Key", "Clipboard", "Text"]);
+    }
+
+    #[test]
+    fn exit_still_writes_but_does_not_read() {
+        // Hợp đồng đã chọn: ghi khi thoát vẫn áp; chỉ lượt đọc bị bỏ qua.
+        struct WriteExit;
+        impl App for WriteExit {
+            fn event(&mut self, _event: PlatformEvent, ctx: &mut Context) {
+                ctx.set_clipboard_text("ghi").unwrap();
+                ctx.request_clipboard_text();
+                ctx.exit();
+            }
+        }
+        let mut text = TextSystem::deterministic();
+        let mut timers = Timers::default();
+        let proxy = Proxy::new(NoWaker);
+        let mut backend = CountingClipboard {
+            text: "cũ".into(),
+            gets: 0,
+        };
+        let ctx = Context {
+            text: &mut text,
+            timers: &mut timers,
+            proxy: &proxy,
+            now: Instant::now(),
+            stats: ResourceStats::default(),
+            commands: Commands::default(),
+        };
+        let (_, reply) = deliver_to_app(&mut WriteExit, key_press(), ctx, &mut backend, true);
+        assert!(reply.is_none());
+        assert_eq!(backend.gets, 0);
+        assert_eq!(backend.text, "ghi");
     }
 
     #[test]
