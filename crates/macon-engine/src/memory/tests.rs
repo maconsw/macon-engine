@@ -897,6 +897,108 @@ fn ledger_matches_the_reference_model_on_random_operation_sequences() {
     }
 }
 
+// ------------------------------------------- ví dụ cache của app (`Context::register_cache`)
+
+/// Chi phí thực một hàng như ví dụ ở rustdoc của `Context::register_cache`.
+fn example_cost(row: &[u8]) -> u64 {
+    (row.len() + size_of::<Box<[u8]>>() + 2 * size_of::<usize>()) as u64
+}
+
+/// Bản sao logic `store`/`trim` của ví dụ, chạy trên sổ cái (không cần `Context`).
+struct ExampleRows {
+    rows: std::collections::LinkedList<Box<[u8]>>,
+    held: u64,
+}
+
+impl ExampleRows {
+    fn trim(&mut self, ledger: &mut MemoryLedger, cache: &CacheHandle) {
+        let quota = ledger.cache_quota(cache);
+        while self.held > quota {
+            let Some(row) = self.rows.pop_front() else {
+                break;
+            };
+            let freed = example_cost(&row);
+            ledger.release(cache, freed);
+            self.held -= freed;
+        }
+    }
+
+    fn store(&mut self, ledger: &mut MemoryLedger, cache: &CacheHandle, row: Vec<u8>) {
+        let row = row.into_boxed_slice();
+        let bytes = example_cost(&row);
+        if let Reservation::Denied { shortfall } = ledger.try_reserve(cache, bytes) {
+            let mut freed = 0;
+            while freed < shortfall {
+                let Some(old) = self.rows.pop_front() else {
+                    break;
+                };
+                freed += example_cost(&old);
+            }
+            ledger.release(cache, freed);
+            self.held -= freed;
+            if !ledger.try_reserve(cache, bytes).is_granted() {
+                return;
+            }
+        }
+        self.held += bytes;
+        self.rows.push_back(row);
+    }
+
+    /// Byte app thực sự giữ, đo lại từ dữ liệu (không dùng `held`).
+    fn measured(&self) -> u64 {
+        self.rows.iter().map(|row| example_cost(row)).sum()
+    }
+}
+
+#[test]
+fn example_app_cache_reserves_the_bytes_it_really_holds() {
+    // Vec có capacity lớn hơn len: đặt trước theo `len` sẽ thiếu.
+    let mut spare = Vec::with_capacity(4096);
+    spare.extend_from_slice(&[7; 10]);
+    assert!(spare.capacity() >= 4096 && spare.len() == 10);
+    let empty_with_capacity: Vec<u8> = Vec::with_capacity(4096);
+    assert_eq!(empty_with_capacity.len(), 0, "đặt trước theo len là 0 byte");
+    let boxed = spare.into_boxed_slice();
+    assert_eq!(boxed.len(), 10, "into_boxed_slice bỏ phần dư");
+    assert_eq!(boxed.into_vec().capacity(), 10, "len == capacity");
+
+    let mut ledger = MemoryLedger::new();
+    let cache = ledger
+        .register_cache(CacheDesc::new("app.rows", CacheKind::DisplayList))
+        .unwrap();
+    let mut app = ExampleRows {
+        rows: Default::default(),
+        held: 0,
+    };
+    // Hàng 1 MiB với capacity gấp đôi: đủ nhiều để chạm trần loại (16 MiB ở Balanced) và đuổi.
+    let mut evicted = false;
+    for i in 0..40_usize {
+        let mut row = Vec::with_capacity(2 * 1024 * 1024);
+        row.resize(1024 * 1024 + i, 0);
+        let before = app.rows.len();
+        app.store(&mut ledger, &cache, row);
+        evicted |= app.rows.len() <= before;
+        let stats = ledger.memory_stats();
+        let held = stats.cache("app.rows", 0).unwrap().held;
+        assert_eq!(held, app.held, "sổ khớp phần app đặt trước (bước {i})");
+        assert_eq!(held, app.measured(), "đặt trước = byte thực giữ (bước {i})");
+        assert!(held <= ledger.cache_quota(&cache), "bước {i}");
+    }
+    assert!(evicted, "phải chạm hạn mức và đuổi");
+    // Hạ hồ sơ: hạn mức giảm, `trim` đầu sự kiện kế tiếp đưa phần giữ về dưới hạn mức mới.
+    ledger.set_memory_profile(MemoryProfile::LowMemory);
+    app.trim(&mut ledger, &cache);
+    let held = ledger.memory_stats().cache("app.rows", 0).unwrap().held;
+    assert_eq!(held, app.measured());
+    assert!(held <= ledger.cache_quota(&cache));
+    // Hàng rỗng nhưng capacity lớn: chi phí chỉ là nút, không phải 0 và không phải 4096.
+    let node = example_cost(&[]);
+    let before = app.held;
+    app.store(&mut ledger, &cache, Vec::with_capacity(4096));
+    assert_eq!(app.held - before, node);
+    assert_eq!(app.held, app.measured());
+}
+
 // ---------------------------------------------------------------- chi phí đường nóng
 
 /// Chi phí `try_reserve` + `release` và `report_cache` (qua API công khai, gồm khoá `Mutex` không

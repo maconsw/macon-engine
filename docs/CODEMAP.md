@@ -194,7 +194,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): struct `CacheDesc`, `CacheHandle`, `CacheStats`, `KindStats`, `MemoryLedger`, `MemoryStats`; enum `CacheError`, `CacheKind`, `MemoryPressure`, `MemoryProfile`, `Reservation`; fn `limit_for`; const `TEXT_LAYOUT_INTERIM_LIMIT`
 - Phụ thuộc: (không module nào trong crate)
 - Được dùng bởi: `gpu`, `headless`, `offscreen`, `platform`, `runtime`, `text`
-- Test đơn vị trong module (`#[test]`): 20
+- Test đơn vị trong module (`#[test]`): 21
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## offscreen

@@ -400,15 +400,30 @@ impl Context<'_> {
     /// hành ở ĐẦU mỗi sự kiện (một phép so `u64` khi không vượt), không chỉ khi nhận `MemoryPressure`:
     /// thay đổi trong một lần xử lý được cắt chậm nhất ở đầu sự kiện kế tiếp.
     ///
+    /// Số byte đặt trước phải là bộ nhớ app THỰC SỰ giữ, không phải độ dài nội dung: `Vec<u8>` có thể
+    /// có `capacity()` lớn hơn `len()` (`Vec::with_capacity(4096)` rỗng đặt trước 0 byte vẫn giữ 4096
+    /// byte), và `Vec` chứa các hàng cũng tăng dung lượng ngầm. Ví dụ dưới đây giữ mỗi hàng dưới dạng
+    /// `Box<[u8]>` (`into_boxed_slice` bỏ phần dư nên `len() == capacity()`) trong một `LinkedList` (mỗi
+    /// nút đúng một lần cấp phát, không có dung lượng dư), và tính chi phí = độ dài hàng + kích thước
+    /// nút. Đó là số byte app đo được; phần làm tròn của bộ cấp phát thì không đo được.
+    ///
     /// ```
+    /// use std::collections::LinkedList;
+    ///
     /// use macon_engine::memory::{CacheDesc, CacheHandle, CacheKind, MemoryProfile, Reservation};
     /// use macon_engine::platform::{App, Context, PlatformEvent};
+    ///
+    /// /// Byte THỰC một hàng giữ: vùng nội dung (`Box<[u8]>` nên `len == capacity`) cộng nút danh sách
+    /// /// (hộp con trỏ + hai liên kết). Không dùng `Vec::len` của hàng chưa thu nhỏ.
+    /// fn cost(row: &[u8]) -> u64 {
+    ///     (row.len() + size_of::<Box<[u8]>>() + 2 * size_of::<usize>()) as u64
+    /// }
     ///
     /// /// Cache dòng đã dựng của app: đặt trước, tự đuổi LRU, rơi về đường không cache.
     /// struct Rows {
     ///     cache: Option<CacheHandle>,
-    ///     rows: Vec<Vec<u8>>, // mục cũ nhất ở đầu
-    ///     held: u64,          // byte đang giữ (đã đặt trước)
+    ///     rows: LinkedList<Box<[u8]>>, // mục cũ nhất ở đầu
+    ///     held: u64,                   // tổng `cost` đang giữ (đã đặt trước)
     /// }
     ///
     /// impl Rows {
@@ -416,8 +431,9 @@ impl Context<'_> {
     ///     fn trim(&mut self, ctx: &mut Context) {
     ///         let Some(cache) = &self.cache else { return };
     ///         let quota = ctx.cache_quota(cache);
-    ///         while self.held > quota && !self.rows.is_empty() {
-    ///             let freed = self.rows.remove(0).len() as u64;
+    ///         while self.held > quota {
+    ///             let Some(row) = self.rows.pop_front() else { break };
+    ///             let freed = cost(&row);
     ///             ctx.release(cache, freed);
     ///             self.held -= freed;
     ///         }
@@ -425,11 +441,13 @@ impl Context<'_> {
     ///
     ///     fn store(&mut self, ctx: &mut Context, row: Vec<u8>) {
     ///         let Some(cache) = &self.cache else { return };
-    ///         let bytes = row.len() as u64;
+    ///         let row = row.into_boxed_slice(); // bỏ phần dư của Vec trước khi tính
+    ///         let bytes = cost(&row);
     ///         if let Reservation::Denied { shortfall } = ctx.try_reserve(cache, bytes) {
     ///             let mut freed = 0;
-    ///             while freed < shortfall && !self.rows.is_empty() {
-    ///                 freed += self.rows.remove(0).len() as u64;
+    ///             while freed < shortfall {
+    ///                 let Some(old) = self.rows.pop_front() else { break };
+    ///                 freed += cost(&old);
     ///             }
     ///             ctx.release(cache, freed);
     ///             self.held -= freed;
@@ -438,7 +456,7 @@ impl Context<'_> {
     ///             }
     ///         }
     ///         self.held += bytes;
-    ///         self.rows.push(row);
+    ///         self.rows.push_back(row);
     ///     }
     /// }
     ///
