@@ -50,14 +50,55 @@ Với lớp UI: ô văn bản chỉ nạp khi lần nhấn có `text.is_some()` 
 ### Giới hạn của (b)
 
 - Nguồn suy ra theo vị trí (`TextInput` ngay sau `Key` báo trước), không nằm trong chính `TextInput`. App phải nhớ chữ được báo trước như doctest của `TextInput`; engine bảo đảm điều kiện "ngay sau" trên đường cửa sổ (cùng callback winit, chỉ `ClipboardText` của chính `Key` chen giữa).
-- Ở headless, kịch bản do người viết test quyết định: `type_text` đặt `text` đúng như đường cửa sổ, còn kịch bản tự dựng thì phải tự giữ quy tắc (dùng `PlatformEvent::with_text`). `InputScript::push` từ chối `Key` có `text` mà đường cửa sổ không bao giờ phát (lần nhả, chuỗi rỗng, ký tự điều khiển), nhưng không kiểm `TextInput` có theo sau hay không.
+- Ở headless, kịch bản do người viết test quyết định và được phát nguyên văn: `type_text` đặt `text` đúng như đường cửa sổ; kịch bản tự dựng (`PlatformEvent::with_text`) mà đường cửa sổ không thể phát thì bị từ chối bằng lỗi (mục "Headless", "Quy tắc hợp lệ"), không bị sửa.
 - Đổi hành vi nhỏ cho test so sánh: lần nhấn do `InputScript::type_text` sinh có `text: Some(..)`, nên không còn `==` với `PlatformEvent::key(..)` (có `None`); so với `PlatformEvent::key(..).with_text(..)`.
 
 ## Headless
 
-- `InputScript::type_text`: lần nhấn sinh chữ có `text: Some(ký tự)`, rồi `TextInput`, rồi lần nhả (`text: None`).
-- `InputScript::with_ime_commit(at, text)`: thêm `TextInput(text)` độc lập (không `Key` nào báo trước). Headless không có IME nhưng khử trùng như đường cửa sổ (`TextDedup`, một lượt khi nạp kịch bản vào bộ phát): commit cùng chuỗi với chữ của lần nhấn ngay trước, chưa qua lần nhả (cùng mốc hay khác mốc), bị bỏ; commit khác chuỗi hay sau lần nhả thì được phát. Hai thứ tự mô phỏng được (test `tests/headless_script.rs`): phím không chữ (`with_key`, `text: None`) rồi commit ngay sau, cùng mốc; và commit rồi phím có cùng chữ với `text: None` (như đường cửa sổ sau `TextDedup`).
+Nguyên tắc: kịch bản là NGUYÊN VĂN những gì app nhận. Headless không sửa, không bỏ, không gán nguồn cho sự kiện nào. Thay vào đó nó KIỂM: kịch bản chỉ hợp lệ khi chuỗi sự kiện của nó là chuỗi mà đường cửa sổ thật sự có thể phát; ngược lại `HeadlessRunner::run` trả `Error::InvalidEvent` nêu vị trí sự kiện (đếm từ 0 theo thứ tự phát của kịch bản), không bỏ gì im lặng. Kiểm sau khi mọi mốc đã qua `checked_add`, nên kịch bản có mốc tràn vẫn là `Error::Budget` như trước; kiểm trước khi dựng `TextSystem`, nên không phụ thuộc font.
+
+(Bản sửa trước, `drop_deduplicated_commits`, chạy lại `TextDedup` để BỎ commit trùng khỏi kịch bản. Nó phải đoán nguồn của từng `TextInput` từ kịch bản và lệch đường cửa sổ theo nhiều cách: commit IME ngay sau phím bị nhận là chữ của phím, chuỗi commit-phím-lặp-commit, bỏ qua lỗi tràn mốc, nhận `Ctrl+C` có `text`, và `Timer` chen giữa `Key` và `TextInput` (Codex textsrc-r2). Đã bỏ.)
+
+- `InputScript::type_text`: lần nhấn sinh chữ có `text: Some(ký tự)`, rồi `TextInput`, rồi lần nhả (`text: None`), cùng mốc.
+- `InputScript::with_ime_commit(at, text)`: thêm `TextInput(text)` và đánh dấu NỘI BỘ là commit IME (cờ trong dữ liệu của `InputScript`; app vẫn nhận `PlatformEvent::TextInput` trần). Dấu này chỉ dùng để kiểm: commit không bao giờ là chữ của phím.
 - `PlatformEvent::with_text(text)`: đặt `text` cho `Key` tổng hợp; sự kiện khác trả nguyên.
+
+### Quy tắc hợp lệ
+
+- **(a) Cặp phím/chữ.** `Key` nhấn có `text: Some(t)` phải được theo NGAY bởi `TextInput(t)` thêm bằng `with`/`push` (không phải `with_ime_commit`), cùng mốc, không sự kiện kịch bản nào chen giữa. `TextInput` đó là chữ của phím.
+- **(b) Commit bị nuốt.** Commit IME (`with_ime_commit`) mà `TextDedup` của đường cửa sổ sẽ bỏ (cùng chuỗi với chữ của phím vừa tới, chưa qua lần nhả) bị TỪ CHỐI: bỏ commit, hoặc đổi thứ tự hay chuỗi.
+- **(c) Bộ lọc chữ của phím.** `Key` chỉ được có `text` khi qua đúng bộ lọc của đường cửa sổ (`runtime::input::key_text_allowed`, dùng chung cho `platform/input.rs` và `InputScript::push`): lần nhấn, chuỗi không rỗng, không ký tự điều khiển, không phải phím tắt (Ctrl không kèm Alt, hay Logo); Ctrl+Alt giữ chữ vì AltGr được báo như vậy. `push` từ chối ngay.
+- **(d) Khử trùng.** Kiểm bằng cách chạy LẠI `TextDedup` của đường cửa sổ như bộ KIỂM, so với `text` đã khai, không sửa kịch bản: lần nhấn có `text` là `accept_key`, `TextInput` không phải chữ của phím (commit, hay `TextInput` trần không ngay sau `Key` báo nó) là `accept_ime`, lần nhả là `key_released`. `TextDedup` sẽ nuốt chữ mà kịch bản khai là có (`text: Some` hay `TextInput` độc lập) thì lỗi. Lần nhấn `text: None` là mơ hồ: nền tảng có thể không có chữ (trạng thái giữ nguyên) hoặc chữ đã bị khử trùng (trạng thái về rỗng); bộ kiểm giữ cả hai khả năng (tối đa hai trạng thái) và chỉ báo lỗi khi KHÔNG khả năng nào khớp. Lặp phím cùng chữ (cùng nguồn) luôn hợp lệ.
+
+Driver: `Key` có `text` và `TextInput` của nó được phát trong CÙNG một bước (như `dispatch_in_order` của đường cửa sổ): chỉ phản hồi `ClipboardText` của chính `Key` chen giữa; app gọi `exit` thì `TextInput` không được phát. Kiểm chứng (đọc `Driver::next`): trước bản này, hai sự kiện kịch bản cùng mốc liền kề KHÔNG được bảo đảm liền nhau: hẹn `set_timer_at`/`request_redraw_at` vào quá khứ đặt trong callback của `Key` có mốc nhỏ hơn mốc của `TextInput`, nên `Timer`/`RedrawRequested` được phát giữa hai sự kiện. Nay cặp phím/chữ không thể bị chen; các sự kiện kịch bản khác cùng mốc vẫn theo "Thứ tự phát" (mỗi bước một việc). Người viết vẫn có thể đặt sự kiện khác vào giữa một `Key` KHÔNG chữ và một `TextInput` (vd. `with_ime_commit` ở mốc sau, hẹn giờ của app tới trước): `TextInput` đó là văn bản độc lập, đúng như quy tắc nguồn.
+
+### Bảng: chuỗi kịch bản -> đường cửa sổ -> headless
+
+"Cửa sổ" là những gì app nhận khi winit phát chuỗi tương ứng (`KeyboardInput` có `KeyEvent.text`, `Ime::Commit`), chạy qua đúng `input::keyboard_events` và `ime_commit_event`. `K(a, t)` là `Key` nhấn phím `a` có `text: t`; `K↑` là lần nhả; `TI` là `TextInput` trần; `C` là `with_ime_commit`. Cùng mốc trừ khi ghi khác.
+
+| # | Đường cửa sổ (winit) | App nhận trên cửa sổ | Kịch bản headless | Headless | Test |
+|---|---|---|---|---|---|
+| 1 | phím `a` (text `a`), `Commit(a)` | `K(a, a)`, `TI(a)` (commit bị nuốt) | `K(a, a)`, `TI(a)` | hợp lệ | `platform`: `key_text_then_the_same_ime_commit_arrives_once_from_the_key`, `window_path_output_is_a_valid_headless_script`; `headless`: `text_check_follows_the_table` |
+| 1' | (không có) | | `K(a, a)`, `TI(a)`, `C(a)` | Error (b), chỉ số 2 | `headless`: `text_check_follows_the_table`, `driver_rejects_a_swallowed_commit_before_building_text` |
+| 1'' | (không có) | | `K(a, a)`, `C(a)` (r2 mục 1) | Error (b), chỉ số 1 | `headless`: `text_check_follows_the_table` |
+| 2 | `Commit(a)`, phím `a` (text `a`) | `TI(a)`, `K(a, None)` | `C(a)`, `K(a, None)`, `K↑` | hợp lệ | `platform`: `ime_commit_then_the_same_key_text_arrives_once_as_independent_text`, `window_path_output_is_a_valid_headless_script`; `headless`: `scripted_ime_orders_reach_the_app_unchanged` |
+| 2' | (không có) | | `C(a)`, `K(a, a)`, `TI(a)` | Error (d), chỉ số 1 | `headless`: `text_check_follows_the_table` |
+| 3 | phím `a` (text `a`), `Commit(ấ)` | `K(a, a)`, `TI(a)`, `TI(ấ)` | `K(a, a)`, `TI(a)`, `C(ấ)` | hợp lệ | `platform`: `a_different_ime_commit_right_after_key_text_is_independent_text`; `headless`: `scripted_ime_orders_reach_the_app_unchanged` |
+| 3' | phím chốt chữ (`Process`, không text), `Commit(ấ)` | `K(Unidentified, None)`, `TI(ấ)` | `K(Unidentified, None)`, `C(ấ)`, `K↑` | hợp lệ, `TI(ấ)` độc lập | `platform`: `ime_commit_right_after_a_textless_ime_key_is_independent_text`; `headless`: `scripted_ime_orders_reach_the_app_unchanged` |
+| 4 | phím `a` (text `a`), lặp `a` (text `a`), `Commit(a)` | `K(a, a)`, `TI(a)`, `K(a lặp, a)`, `TI(a)` | như cột trước | hợp lệ (lặp cùng nguồn) | `platform`: `repeated_key_text_then_the_same_commit_keeps_both_keys_and_drops_the_commit`; `headless`: `text_check_follows_the_table` |
+| 4' | (không có) | | 4 thêm `C(a)` cuối | Error (b), chỉ số 4 | `headless`: `text_check_follows_the_table` |
+| 4'' | `Commit(a)`, phím `a` (text `a`), lặp `a` (text `a`), `Commit(a)` (r2 mục 2) | `TI(a)`, `K(a, None)`, `K(a lặp, a)`, `TI(a)` | như cột trước | hợp lệ (lần nhấn `None` có thể đã bị khử trùng) | `platform`: `window_path_output_is_a_valid_headless_script`; `headless`: `text_check_follows_the_table` |
+| 4''' | (không có) | | 4'' thêm `C(a)` cuối | Error (b), chỉ số 4 | `headless`: `text_check_follows_the_table` |
+| 5 | phím `a` (text `a`) rồi `Timer`: `TI(a)` không thể đi sau `Timer` (cùng callback winit) | `K(a, a)`, `TI(a)`, `Timer` | `K(a, a)` 10 ms, `TI(a)` 10 ms; app hẹn `set_timer_at`/`request_redraw_at` vào quá khứ trong `Key` | hợp lệ; app nhận `K`, `TI`, rồi `Timer`/`RedrawRequested` | `headless`: `a_key_and_its_text_input_are_delivered_in_one_step` |
+| 5' | (không có) | | `K(a, a)` 10 ms, `TI(a)` 20 ms (hẹn giờ 15 ms của app) | Error (a), chỉ số 0 | `headless`: `text_check_follows_the_table` |
+| 5'' | phím không chữ rồi `Commit(a)` sau một `Timer` | `K(a, None)`, `Timer`, `TI(a)` | `K(a, None)` 10 ms, `C(a)` 20 ms | hợp lệ; `TI(a)` độc lập | `headless`: `scripted_ime_orders_reach_the_app_unchanged` |
+| 6 | `Ctrl+C` (text `c`) | `K(c, None)` (không `TI`) | `K(c, Ctrl)` `.with_text("c")` | `push`: Error (c) | `platform`: `shortcut_text_never_reaches_the_app`; `runtime::input`: `key_text_filters_controls_and_shortcuts`; `headless`: `key_text_the_window_path_never_emits_is_rejected` |
+| 6' | Logo+a (text `a`); Ctrl+Alt+e (AltGr, text `€`) | `K(a, None)`; `K(e, €)`, `TI(€)` | `.with_text` tương ứng | Logo: Error (c); Ctrl+Alt: hợp lệ | như hàng 6 |
+| 7 | (không có) | | `K(a, a)`, `TI(a)` 10 ms, `C(a)` ở `Duration::MAX` | `Error::Budget` (tràn mốc), không phải Error (b) | `headless`: `an_overflowing_mark_is_a_budget_error_even_on_an_invalid_script` |
+| 8 | gõ `ab` không IME | `K(a, a)`, `TI(a)`, `K↑`, `K(b, b)`, `TI(b)`, `K↑` | `type_text(.., "ab", ..)` | hợp lệ | `platform`: `keyboard_input_reaches_the_app_with_the_winit_physical_key`; `headless`: `text_check_follows_the_table`, `type_text_is_delivered_as_key_text_key` |
+| 8' | (không có) | | `C(a)`, rồi `type_text(.., "a", ..)` trước lần nhả nào | Error (d), chỉ số 1 | `headless`: `text_check_follows_the_table` |
+
+Hàng "(không có)": đường cửa sổ không thể phát chuỗi đó, nên headless từ chối. `window_path_output_is_a_valid_headless_script` (trong `platform`) chạy các chuỗi winit qua đường cửa sổ, dựng kịch bản từ đúng những gì app nhận (chữ của phím bằng `with`, commit bằng `with_ime_commit`) và kiểm rằng bộ kiểm của headless nhận mọi kịch bản đó.
 
 ## Chưa kiểm
 
