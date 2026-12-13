@@ -12,6 +12,7 @@ use crate::geometry::{Point, Rect};
 use crate::runtime::event::PlatformEvent;
 use crate::runtime::input::{
     ButtonState, CursorIcon, Key, Modifiers, NamedKey, PhysicalKey, PointerButton, ScrollDelta,
+    TextDedup, key_text,
 };
 
 pub(crate) fn physical_to_dp(position: PhysicalPosition<f64>, scale_factor: f64) -> Point {
@@ -93,6 +94,31 @@ pub(crate) fn map_key_event(
         repeat,
         modifiers,
     }
+}
+
+/// Một lần gõ của winit (các trường của `KeyEvent`) sang các sự kiện gửi ứng dụng, theo thứ tự:
+/// `Key`, rồi `TextInput` nếu lần gõ sinh văn bản chưa trùng với IME. Nhánh `KeyboardInput` của
+/// `Runner::window_event` chỉ chuyển các trường vào đây, nên test hàm này phủ cả việc phím vật lý
+/// đi thẳng từ winit (không đoán lại từ phím logic).
+pub(crate) fn keyboard_events(
+    state: ElementState,
+    logical_key: &WinitKey,
+    physical_key: WinitPhysical,
+    text: Option<&str>,
+    repeat: bool,
+    modifiers: Modifiers,
+    dedup: &mut TextDedup,
+) -> (PlatformEvent, Option<PlatformEvent>) {
+    let mapped = map_state(state);
+    let text = (mapped == ButtonState::Pressed)
+        .then(|| key_text(text, modifiers))
+        .flatten()
+        .and_then(|text| dedup.accept_key(text));
+    if mapped == ButtonState::Released {
+        dedup.key_released();
+    }
+    let key = map_key_event(state, logical_key, physical_key, repeat, modifiers);
+    (key, text.map(PlatformEvent::TextInput))
 }
 
 pub(crate) fn map_key(key: &WinitKey) -> Key {
