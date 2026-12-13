@@ -6,6 +6,26 @@ use crate::runtime::frame::FrameOutcome;
 use crate::runtime::input::{ButtonState, Key, Modifiers, PointerButton, ScrollDelta};
 use crate::runtime::scheduler::TimerId;
 
+/// `true` nếu `cursor` là `None` hoặc khoảng byte hợp lệ trong `text` (đầu ≤ cuối ≤ độ dài, cả hai
+/// ở ranh giới ký tự): điều kiện hợp đồng của [`PlatformEvent::ImePreedit`].
+pub(crate) fn preedit_cursor_is_valid(text: &str, cursor: Option<(usize, usize)>) -> bool {
+    cursor.is_none_or(|(start, end)| {
+        start <= end
+            && end <= text.len()
+            && text.is_char_boundary(start)
+            && text.is_char_boundary(end)
+    })
+}
+
+/// Giữ `cursor` nếu hợp lệ (xem [`preedit_cursor_is_valid`]), ngược lại bỏ (`None`): IME gửi
+/// offset sai không được làm app cắt chuỗi giữa ký tự.
+pub(crate) fn sanitize_preedit_cursor(
+    text: &str,
+    cursor: Option<(usize, usize)>,
+) -> Option<(usize, usize)> {
+    cursor.filter(|_| preedit_cursor_is_valid(text, cursor))
+}
+
 /// Cấu hình cửa sổ.
 ///
 /// `#[non_exhaustive]`: bên ngoài crate không dựng bằng struct literal (kể cả `..mặc định`); dùng

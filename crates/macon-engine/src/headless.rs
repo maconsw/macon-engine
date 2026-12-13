@@ -4,7 +4,11 @@
 //! Chờ bằng `Condvar` (không busy-loop) tới hẹn kế tiếp hoặc tới khi `Proxy::wake`. Ở chế độ
 //! [`TimeMode::Virtual`] đồng hồ là `ManualClock`: driver nhảy thẳng tới hẹn kế tiếp, không ngủ.
 //! Không giữ khoá GPU lúc chờ (`OffscreenRenderer::render` chỉ khoá trong lúc vẽ).
+//!
+//! Cần bơm input vào app (phím, chuột, văn bản) thì dựng [`InputScript`] và chạy bằng
+//! [`HeadlessRunner`]; [`run`] giữ nguyên cho trường hợp không có kịch bản.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -13,9 +17,10 @@ use crate::geometry::{Color, Size};
 use crate::offscreen::{Image, OffscreenConfig, OffscreenRenderer};
 use crate::resource::ResourceBudget;
 use crate::runtime::context::Context;
-use crate::runtime::event::{App, PlatformEvent};
-use crate::runtime::loop_state::{Commands, LoopState, due_events, settle};
-use crate::runtime::scheduler::{Proxy, Timers, Waker};
+use crate::runtime::event::{App, PlatformEvent, preedit_cursor_is_valid};
+use crate::runtime::input::{ButtonState, Key, Modifiers, NamedKey};
+use crate::runtime::loop_state::{Commands, LoopState, settle};
+use crate::runtime::scheduler::{Proxy, TimerKind, Timers, Waker};
 use crate::runtime::time::{Clock, ManualClock, SystemClock};
 use crate::text::TextSystem;
 
@@ -57,7 +62,8 @@ pub struct HeadlessConfig {
     pub duration: Option<Duration>,
     /// Ép dùng adapter phần mềm (WARP/lavapipe).
     pub prefer_software: bool,
-    /// Số sự kiện tối đa phát cho app (mỗi `Resized`/`Timer`/`Woken`/`RedrawRequested` tính một).
+    /// Số sự kiện tối đa phát cho app (mỗi `Resized`/`Timer`/`Woken`/`RedrawRequested`
+    /// và mỗi sự kiện của [`InputScript`] tính một).
     /// Vượt thì `Error::Budget` thay vì chạy mãi: chặn app tự xin khung hoặc tự hẹn `0 ms` liên
     /// tục, khi đồng hồ ảo không tiến nên `duration` không bao giờ tới.
     pub max_events: u64,
@@ -65,6 +71,13 @@ pub struct HeadlessConfig {
 
 /// `max_events` mặc định: đủ cho vài giờ ảo ở 60 Hz, vẫn dừng nhanh khi app lặp vô hạn.
 pub const DEFAULT_MAX_EVENTS: u64 = 1_000_000;
+
+/// Trần tổng số sự kiện của một [`InputScript`], bằng [`DEFAULT_MAX_EVENTS`]: kịch bản dài hơn
+/// mức này sẽ vượt `max_events` mặc định khi chạy nên ít có ích. [`InputScript::push`],
+/// [`InputScript::with`] và [`InputScript::type_text`] trả [`Error::Budget`] khi thêm sự kiện làm
+/// kịch bản vượt trần; `type_text` tính trước số sự kiện cần nên chuỗi quá lớn bị từ chối mà
+/// chưa cấp phát gì cho sự kiện.
+pub const MAX_SCRIPT_EVENTS: usize = 1_000_000;
 
 impl HeadlessConfig {
     /// Cấu hình mặc định: tỉ lệ 1, đồng hồ thật, không giới hạn thời lượng.
@@ -230,50 +243,395 @@ impl Pacer for VirtualPacer {
     }
 }
 
+/// Danh sách sự kiện input bơm vào app tại các mốc thời gian, dùng với [`HeadlessRunner::with_script`].
+///
+/// Mốc tính từ lúc bắt đầu chạy, theo đồng hồ đã chọn trong [`HeadlessConfig::time`]. Sự kiện
+/// trùng mốc giữ nguyên thứ tự đã thêm. Chỉ nhận sự kiện input/cửa sổ; sự kiện do engine sở hữu
+/// bị từ chối bằng [`Error::InvalidEvent`]. Kịch bản có trần [`MAX_SCRIPT_EVENTS`] sự kiện; thêm
+/// quá trần thì trả [`Error::Budget`] (với `push` kịch bản giữ nguyên; `with` và `type_text` nhận
+/// kịch bản theo giá trị nên lỗi làm kịch bản đó bị bỏ).
+///
+/// ```
+/// use std::time::Duration;
+/// use macon_engine::headless::InputScript;
+/// use macon_engine::platform::PlatformEvent;
+///
+/// let script = InputScript::new()
+///     .with(Duration::from_millis(10), PlatformEvent::FocusChanged(true))
+///     .unwrap()
+///     .type_text(Duration::from_millis(20), "ấ", Duration::from_millis(5))
+///     .unwrap();
+/// // 1 sự kiện focus + (Key nhấn, TextInput, Key nhả) cho một ký tự.
+/// assert_eq!(script.len(), 4);
+///
+/// // Sự kiện do engine sở hữu bị từ chối.
+/// assert!(InputScript::new().with(Duration::ZERO, PlatformEvent::Woken).is_err());
+/// ```
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct InputScript {
+    /// Sắp tăng dần theo mốc; trùng mốc giữ thứ tự thêm.
+    events: Vec<(Duration, PlatformEvent)>,
+}
+
+/// Sự kiện nào được đưa vào kịch bản. Cố ý không có nhánh `_`: `PlatformEvent` là
+/// `#[non_exhaustive]` với mã ngoài crate, nhưng trong crate này thêm một biến thể mới sẽ làm hàm
+/// này không biên dịch, buộc người thêm quyết định nó có phải sự kiện do engine sở hữu hay không
+/// (không để biến thể mới mặc định lọt vào kịch bản).
+fn is_scriptable(event: &PlatformEvent) -> bool {
+    match event {
+        PlatformEvent::CloseRequested
+        | PlatformEvent::Resized { .. }
+        | PlatformEvent::PointerMoved { .. }
+        | PlatformEvent::PointerLeft
+        | PlatformEvent::PointerButton { .. }
+        | PlatformEvent::Scroll { .. }
+        | PlatformEvent::Key { .. }
+        | PlatformEvent::TextInput(_)
+        | PlatformEvent::ImeEnabled
+        | PlatformEvent::ImeDisabled
+        | PlatformEvent::ImePreedit { .. }
+        | PlatformEvent::ModifiersChanged(_)
+        | PlatformEvent::FocusChanged(_) => true,
+        PlatformEvent::RedrawRequested
+        | PlatformEvent::Woken
+        | PlatformEvent::Timer(_)
+        | PlatformEvent::Frame(_) => false,
+    }
+}
+
+/// Ký tự có sinh `TextInput` khi gõ hay không. Không cấp phát: dùng để đếm số sự kiện trước khi
+/// dựng bất cứ `Key` nào.
+fn char_types_text(ch: char) -> bool {
+    match ch {
+        ' ' => true,
+        '\n' | '\t' => false,
+        _ => !ch.is_control(),
+    }
+}
+
+/// Số sự kiện một ký tự sinh ra khi gõ: phím nhấn, `TextInput` (nếu có), phím nhả. Không cấp phát.
+fn events_for_char(ch: char) -> usize {
+    if char_types_text(ch) { 3 } else { 2 }
+}
+
+/// Phím và có sinh `TextInput` hay không cho một ký tự khi gõ.
+fn key_for_char(ch: char) -> (Key, bool) {
+    let typed = char_types_text(ch);
+    match ch {
+        ' ' => (Key::Named(NamedKey::Space), typed),
+        '\n' => (Key::Named(NamedKey::Enter), typed),
+        '\t' => (Key::Named(NamedKey::Tab), typed),
+        _ => (Key::Character(ch.to_string()), typed),
+    }
+}
+
+impl InputScript {
+    /// Kịch bản rỗng.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Lỗi khi thêm `extra` sự kiện làm kịch bản vượt [`MAX_SCRIPT_EVENTS`].
+    fn check_room(&self, extra: usize) -> Result<(), Error> {
+        match self.events.len().checked_add(extra) {
+            Some(total) if total <= MAX_SCRIPT_EVENTS => Ok(()),
+            _ => Err(Error::Budget(format!(
+                "input script would exceed {MAX_SCRIPT_EVENTS} events ({} present, {extra} more)",
+                self.events.len()
+            ))),
+        }
+    }
+
+    /// Thêm một sự kiện tại mốc `at`.
+    ///
+    /// Trả [`Error::InvalidEvent`] nếu sự kiện do engine sở hữu: `RedrawRequested`, `Woken`,
+    /// `Timer` và `Frame`; các sự kiện này do driver tự phát, đưa vào kịch bản sẽ làm sai trình tự
+    /// khung và hẹn giờ. Cũng trả lỗi này với `ImePreedit` có `cursor` vi phạm hợp đồng của nó
+    /// (đầu > cuối, vượt độ dài `text`, hoặc nằm giữa một ký tự UTF-8): đường cửa sổ bỏ cursor sai
+    /// thành `None`, còn kịch bản từ chối để lỗi của người viết test lộ ra thay vì bị che.
+    /// Mọi sự kiện khác được nhận, kể cả `Resized` có kích thước không hợp lệ
+    /// (0, âm, NaN): `push` không kiểm, và khung vẽ sau đó làm `HeadlessRunner::run` trả
+    /// [`Error::InvalidSize`] thay vì panic. Trả [`Error::Budget`] nếu kịch bản đã đủ
+    /// [`MAX_SCRIPT_EVENTS`] sự kiện.
+    ///
+    /// Thêm theo thứ tự mốc tăng dần là O(1); thêm mốc sớm hơn sự kiện cuối thì chèn O(n).
+    pub fn push(&mut self, at: Duration, event: PlatformEvent) -> Result<(), Error> {
+        if !is_scriptable(&event) {
+            return Err(Error::InvalidEvent(format!(
+                "{event:?} is owned by the engine and cannot be scripted"
+            )));
+        }
+        if let PlatformEvent::ImePreedit { text, cursor } = &event
+            && !preedit_cursor_is_valid(text, *cursor)
+        {
+            return Err(Error::InvalidEvent(format!(
+                "ImePreedit cursor {cursor:?} is not a valid char-boundary byte range of a \
+                 {}-byte text",
+                text.len()
+            )));
+        }
+        self.check_room(1)?;
+        // Đuôi trước: thường thêm theo thứ tự thời gian nên không cần tìm kiếm hay dịch chuyển.
+        if self.events.last().is_none_or(|(last, _)| *last <= at) {
+            self.events.push((at, event));
+        } else {
+            let index = self.events.partition_point(|(when, _)| *when <= at);
+            self.events.insert(index, (at, event));
+        }
+        Ok(())
+    }
+
+    /// Như [`push`](Self::push) nhưng nhận và trả kịch bản để nối chuỗi.
+    pub fn with(mut self, at: Duration, event: PlatformEvent) -> Result<Self, Error> {
+        self.push(at, event)?;
+        Ok(self)
+    }
+
+    /// Gõ `text`: mỗi ký tự thành `Key` nhấn, rồi `TextInput`, rồi `Key` nhả, đúng thứ tự như
+    /// đường cửa sổ. Ký tự thứ `i` ở mốc `at + i * step`; ba sự kiện của một ký tự cùng mốc.
+    ///
+    /// Phím: dấu cách là `NamedKey::Space`, `\n` là `NamedKey::Enter`, `\t` là `NamedKey::Tab`,
+    /// ký tự khác là `Key::Character`. Ký tự điều khiển (`\n`, `\t`) không sinh `TextInput`,
+    /// giống đường cửa sổ. Không có phím bổ trợ.
+    ///
+    /// Số sự kiện cần (2 hoặc 3 mỗi ký tự) được tính trước khi cấp phát; nếu kịch bản sẽ vượt
+    /// [`MAX_SCRIPT_EVENTS`] thì trả [`Error::Budget`] (kịch bản nhận theo giá trị nên bị bỏ) và không
+    /// cấp phát gì cho sự kiện. Sự kiện mới được nối vào đuôi; chỉ khi mốc đầu của chúng sớm hơn sự
+    /// kiện cuối đã có thì cả kịch bản được sắp lại bằng `sort_by_key` (ổn định: sự kiện đã có đứng
+    /// trước khi trùng mốc), không chèn từng cái.
+    pub fn type_text(mut self, at: Duration, text: &str, step: Duration) -> Result<Self, Error> {
+        let mut needed = 0usize;
+        for ch in text.chars() {
+            // Chỉ đếm, không dựng `Key`: chuỗi quá lớn không cấp phát tạm cho từng ký tự.
+            needed = needed.saturating_add(events_for_char(ch));
+            // Dừng đếm sớm: chuỗi khổng lồ bị từ chối sau tối đa MAX_SCRIPT_EVENTS bước.
+            if needed > MAX_SCRIPT_EVENTS {
+                break;
+            }
+        }
+        self.check_room(needed)?;
+        let mut added = Vec::with_capacity(needed);
+        for (i, ch) in text.chars().enumerate() {
+            let when = at.saturating_add(step.saturating_mul(u32::try_from(i).unwrap_or(u32::MAX)));
+            let (key, typed) = key_for_char(ch);
+            let key_event = |state| PlatformEvent::Key {
+                key: key.clone(),
+                state,
+                repeat: false,
+                modifiers: Modifiers::default(),
+            };
+            added.push((when, key_event(ButtonState::Pressed)));
+            if typed {
+                added.push((when, PlatformEvent::TextInput(ch.to_string())));
+            }
+            added.push((when, key_event(ButtonState::Released)));
+        }
+        // `added` đã tăng dần theo mốc. Nối vào đuôi; nếu sớm hơn sự kiện cuối thì sắp ổn định lại
+        // (hai đoạn đã sắp nên `sort_by_key` gần như O(n); sự kiện cũ vẫn đứng trước khi trùng mốc).
+        let in_order = match (self.events.last(), added.first()) {
+            (Some((last, _)), Some((first, _))) => last <= first,
+            _ => true,
+        };
+        self.events.append(&mut added);
+        if !in_order {
+            self.events.sort_by_key(|(when, _)| *when);
+        }
+        Ok(self)
+    }
+
+    /// Số sự kiện trong kịch bản.
+    pub fn len(&self) -> usize {
+        self.events.len()
+    }
+
+    /// `true` nếu kịch bản không có sự kiện nào.
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+}
+
+/// Chạy headless có tuỳ chọn mở rộng (kịch bản sự kiện). Khác [`HeadlessConfig`], không phải
+/// `Copy`. [`run`] tương đương `HeadlessRunner::new(config).run(app, on_frame)`.
+///
+/// Sự kiện kịch bản được phát sau `Resized` đầu tiên. Mỗi sự kiện kịch bản tính vào
+/// [`HeadlessConfig::max_events`]. Một `Resized` trong kịch bản đổi kích thước và hệ số tỉ lệ của
+/// các khung vẽ sau đó.
+///
+/// # Thứ tự phát
+///
+/// Mọi việc đang chờ (sự kiện kịch bản, hẹn giờ, `Woken`, khung `RedrawRequested`) có một **mốc**
+/// và một **dấu tạo**. Mỗi bước, driver đọc lại đồng hồ và mọi nguồn rồi phát đúng MỘT việc: việc
+/// có cặp `(mốc, dấu tạo)` nhỏ nhất trong các việc có mốc `<= bây giờ` và `<= duration`. Thứ tự này
+/// giữ cả khi đồng hồ thật vượt qua nhiều mốc cùng lúc (vd. một callback chạy lâu): hẹn 10 ms luôn
+/// tới trước sự kiện kịch bản 20 ms, và hẹn do một callback vừa tạo được xếp đúng chỗ ngay ở bước
+/// sau.
+///
+/// - Mốc: sự kiện kịch bản là mốc của nó; hẹn giờ là deadline. Khung xin trong một callback có mốc
+///   là lúc callback đó bắt đầu (đồng hồ đọc ngay trước callback); khung do
+///   `request_redraw_after`/`request_redraw_at` có mốc là deadline của hẹn; khung và `Woken` xin
+///   qua `Proxy` có mốc là lúc driver nhận yêu cầu (đầu mỗi bước). Ở `RedrawMode::Continuous`,
+///   khung xin trong `RedrawRequested` có mốc không sớm hơn lúc đó cộng một nhịp (khoảng 16,7 ms).
+/// - Dấu tạo là thứ tự được tạo: mọi sự kiện kịch bản có trước khi chạy (giữ thứ tự đã thêm), rồi
+///   hẹn giờ, khung và `Woken` theo lúc chúng được tạo. Khung xin trong một callback được tạo khi
+///   callback trả về, tức sau các hẹn chính callback đó đặt. Một `Woken` đang chờ gộp mọi
+///   `Proxy::wake` tới sau, cho tới khi được phát.
+/// - Gộp khung: chỉ có một khung chờ. Yêu cầu khung rõ ràng (`request_redraw`, hẹn redraw,
+///   `Proxy::request_redraw`) có mốc không sớm hơn mốc khung chờ thì gộp vào đó; sớm hơn thì khung
+///   được ĐẶT LẠI tại mốc của yêu cầu (khung chờ luôn ở `min(mốc khung chờ, mốc yêu cầu)`, dấu tạo
+///   là của yêu cầu này). Vd. ở `RedrawMode::Continuous`, sau khung 0 ms khung kế chờ tới 16,667 ms;
+///   hẹn redraw đến hạn ở 5 ms đưa khung đó về 5 ms, nên với `duration` 10 ms hẹn vẫn có khung.
+///   Khung do vẽ liên tục tự xin chỉ lấp chỗ trống: nó không kéo khung đã hẹn sớm lên, nên sự kiện
+///   thường giữa hai khung không phá nhịp 16,667 ms.
+///
+/// Hệ quả khi hòa mốc: kịch bản trước hẹn giờ, hẹn giờ và khung theo thứ tự tạo. Giới hạn công bằng:
+/// khi một khung đang chờ đã tới mốc, chỉ những việc có sẵn lúc nó được xin (hoặc tạo sau nhưng có
+/// mốc sớm hơn hẳn, chỉ có được bằng `set_timer_at` vào quá khứ) mới đi trước nó; hẹn mới đặt bằng
+/// `set_timer_after` (kể cả `0 ms`) luôn đi sau. Vì vậy app tự hẹn lại `0 ms` và xin khung ở mỗi
+/// lần hẹn vẫn nhận khung (sau mỗi hai hẹn), không chạy tới `Error::Budget` mà không có khung nào.
+///
+/// Việc có mốc sau `duration` không bao giờ được phát, kể cả khi đồng hồ thật đã vượt `duration`.
+/// Chạy dừng khi không còn việc nào phát được và đồng hồ đã tới `duration`. Không có việc nào đến
+/// hạn thì driver chờ tới mốc nhỏ nhất (hoặc `duration`); ở [`TimeMode::Virtual`] đồng hồ ảo nhảy
+/// thẳng tới đó, nên kịch bản chỉ gồm sự kiện kịch bản, hẹn giờ và `Proxy` gọi trong callback của
+/// app cho kết quả xác định. Yêu cầu `Proxy` từ luồng khác được nhận ở đầu mỗi bước, và lúc nó tới
+/// so với các bước của driver do lịch chạy luồng quyết định, không do đồng hồ ảo: kết quả chỉ xác
+/// định nếu luồng đó tự đồng bộ với driver (vd. chỉ gọi sau khi nhận một sự kiện đã phát).
+///
+/// Cảnh báo: hết kịch bản, không còn hẹn giờ và `duration = None` ở chế độ ảo thì vòng lặp chờ
+/// `Proxy::wake` mãi. Đặt `duration` hoặc để app gọi `exit`.
+///
+/// ```
+/// use std::time::Duration;
+/// use macon_engine::geometry::Size;
+/// use macon_engine::headless::{HeadlessConfig, HeadlessRunner, InputScript, TimeMode};
+/// use macon_engine::platform::{App, Context, PlatformEvent};
+///
+/// struct Quit;
+/// impl App for Quit {
+///     fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+///         if matches!(event, PlatformEvent::TextInput(_)) {
+///             ctx.exit();
+///         }
+///     }
+/// }
+///
+/// let config = HeadlessConfig::new(Size::new(64.0, 48.0)).with_time(TimeMode::Virtual);
+/// let script = InputScript::new()
+///     .type_text(Duration::from_millis(5), "a", Duration::ZERO)
+///     .unwrap();
+/// // Nhánh `Err` (máy không có font hệ thống) vẫn hợp lệ ở đây.
+/// let _ = HeadlessRunner::new(config)
+///     .with_script(script)
+///     .run(Quit, |_image| {});
+/// ```
+#[must_use]
+pub struct HeadlessRunner {
+    config: HeadlessConfig,
+    script: InputScript,
+}
+
+impl HeadlessRunner {
+    /// Runner với `config` và kịch bản rỗng.
+    pub fn new(config: HeadlessConfig) -> Self {
+        Self {
+            config,
+            script: InputScript::new(),
+        }
+    }
+
+    /// Đặt kịch bản sự kiện (thay kịch bản đã đặt trước đó).
+    pub fn with_script(mut self, script: InputScript) -> Self {
+        self.script = script;
+        self
+    }
+
+    /// Chạy `app` như [`run`], kèm kịch bản đã đặt.
+    pub fn run(self, app: impl App, on_frame: impl FnMut(&Image)) -> Result<(), Error> {
+        let Self { config, script } = self;
+        match config.time {
+            TimeMode::Real => drive(config, script, app, on_frame, &RealPacer),
+            TimeMode::Virtual => drive(
+                config,
+                script,
+                app,
+                on_frame,
+                &VirtualPacer(ManualClock::new()),
+            ),
+        }
+    }
+}
+
 /// Chạy `app` không cửa sổ tới khi nó gọi `exit` hoặc hết `config.duration`. Mỗi khung có
 /// `draw`/`clear` được vẽ bằng `OffscreenRenderer` (tạo lười ở khung đầu tiên) và đưa cho
 /// `on_frame`. App chỉ không bao giờ vẽ thì không cần adapter GPU.
+///
+/// Cần bơm sự kiện input vào app thì dùng [`HeadlessRunner`] với [`InputScript`].
 pub fn run(
     config: HeadlessConfig,
     app: impl App,
     on_frame: impl FnMut(&Image),
 ) -> Result<(), Error> {
-    match config.time {
-        TimeMode::Real => drive(config, app, on_frame, &RealPacer),
-        TimeMode::Virtual => drive(config, app, on_frame, &VirtualPacer(ManualClock::new())),
-    }
+    HeadlessRunner::new(config).run(app, on_frame)
 }
 
 fn drive(
     config: HeadlessConfig,
+    script: InputScript,
     app: impl App,
     on_frame: impl FnMut(&Image),
     pacer: &impl Pacer,
 ) -> Result<(), Error> {
+    drive_with(config, script, app, on_frame, pacer, TextSystem::new)
+}
+
+/// Như [`drive`] nhưng `text` dựng `TextSystem` (gọi sau khi kiểm tràn mốc): test dùng
+/// `TextSystem::deterministic` để không phụ thuộc font hệ thống.
+fn drive_with(
+    config: HeadlessConfig,
+    script: InputScript,
+    app: impl App,
+    on_frame: impl FnMut(&Image),
+    pacer: &impl Pacer,
+    text: impl FnOnce() -> Result<TextSystem, Error>,
+) -> Result<(), Error> {
     let wake = Arc::new(Wake::default());
     let proxy = Proxy::new(HeadlessWaker(wake.clone()));
+    let start = pacer.now();
     let end = config
         .duration
         .map(|d| {
-            pacer
-                .now()
+            start
                 .checked_add(d)
                 .ok_or_else(|| Error::Budget("headless duration overflows Instant".into()))
         })
         .transpose()?;
+    let script = script
+        .events
+        .into_iter()
+        .map(|(at, event)| {
+            start
+                .checked_add(at)
+                .map(|when| (when, event))
+                .ok_or_else(|| Error::Budget("headless script time overflows Instant".into()))
+        })
+        .collect::<Result<VecDeque<_>, _>>()?;
     let mut driver = Driver {
         config,
+        size: config.size,
+        scale_factor: config.scale_factor,
+        script,
         app,
         on_frame,
         pacer,
         proxy: proxy.clone(),
-        text: TextSystem::new()?,
+        text: text()?,
         renderer: None,
         budget: None,
         state: LoopState::default(),
         timers: Timers::default(),
-        redraw_pending: false,
-        not_before: None,
+        frame: None,
+        woken: None,
+        created: 0,
         events: 0,
     };
     let result = driver.run(&wake, end);
@@ -281,8 +639,58 @@ fn drive(
     result
 }
 
+/// Dấu tạo của một việc đang chờ (xem "Thứ tự phát" ở [`HeadlessRunner`]); so sánh theo thứ tự
+/// được tạo. `timers` là số hẹn đã cấp tính tới lúc tạo, `local` đếm khung và `Woken` của driver.
+///
+/// - Sự kiện kịch bản: `(0, 0)`, trước mọi thứ khác (thứ tự giữa chúng là thứ tự hàng đợi).
+/// - Hẹn có số thứ tự tạo `k`: `(k + 1, 0)`.
+/// - Khung/`Woken` tạo khi đã cấp `w` hẹn: `(w, l)` với `l >= 1` tăng dần.
+///
+/// Hẹn `k` tạo trước khung `(w, l)` khi và chỉ khi `k < w`, tức `(k + 1, 0) < (w, l)`; tạo sau
+/// khi `k >= w`, tức `(k + 1, 0) > (w, l)`. Nên so cặp này đúng là so thứ tự tạo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Stamp {
+    timers: u64,
+    local: u64,
+}
+
+impl Stamp {
+    const SCRIPT: Self = Self {
+        timers: 0,
+        local: 0,
+    };
+
+    fn timer(seq: u64) -> Self {
+        Self {
+            timers: seq.saturating_add(1),
+            local: 0,
+        }
+    }
+}
+
+/// Khung hoặc `Woken` đang chờ: mốc và dấu tạo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Pending {
+    mark: Instant,
+    stamp: Stamp,
+}
+
+/// Nguồn của việc được chọn ở một bước.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Script,
+    Timer,
+    Woken,
+    Frame,
+}
+
 struct Driver<'p, A, F, P> {
     config: HeadlessConfig,
+    /// Kích thước (dp) và hệ số tỉ lệ hiện hành; đổi khi kịch bản phát `Resized`.
+    size: Size,
+    scale_factor: f32,
+    /// Sự kiện kịch bản chưa phát, đã đổi sang mốc `Instant`, tăng dần.
+    script: VecDeque<(Instant, PlatformEvent)>,
     app: A,
     on_frame: F,
     pacer: &'p P,
@@ -293,9 +701,12 @@ struct Driver<'p, A, F, P> {
     budget: Option<ResourceBudget>,
     state: LoopState,
     timers: Timers,
-    redraw_pending: bool,
-    /// Khung liên tục kế tiếp không được sớm hơn mốc này.
-    not_before: Option<Instant>,
+    /// Khung `RedrawRequested` đang chờ (nhiều yêu cầu gộp thành một).
+    frame: Option<Pending>,
+    /// `Woken` đang chờ (nhiều `Proxy::wake` gộp thành một).
+    woken: Option<Pending>,
+    /// Số khung và `Woken` đã tạo: phần `local` của [`Stamp`].
+    created: u64,
     /// Số sự kiện đã phát (so với `config.max_events`).
     events: u64,
 }
@@ -312,12 +723,9 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
             )));
         }
         let is_redraw = event == PlatformEvent::RedrawRequested;
-        let mut ctx = Context::new(
-            &mut self.text,
-            &mut self.timers,
-            &self.proxy,
-            self.pacer.now(),
-        );
+        // Lúc callback bắt đầu: `Context::now` của app và mốc của khung callback này xin.
+        let now = self.pacer.now();
+        let mut ctx = Context::new(&mut self.text, &mut self.timers, &self.proxy, now);
         // Số liệu thật của bộ vẽ offscreen (0 khi chưa vẽ khung nào: bộ vẽ tạo lười).
         if let Some(renderer) = &self.renderer {
             ctx.stats = renderer.resource_stats();
@@ -330,7 +738,10 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
                 renderer.set_budget(budget);
             }
         }
-        if settle(is_redraw, &mut commands) {
+        let settled_draw = settle(is_redraw, &mut commands);
+        // Yêu cầu khung rõ ràng (khác khung tự xin vì đang vẽ liên tục): được kéo khung chờ sớm lên.
+        let explicit_redraw = commands.redraw && !commands.exit;
+        if settled_draw {
             let renderer = match &mut self.renderer {
                 Some(renderer) => renderer,
                 none => {
@@ -346,8 +757,8 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
             let list = commands.list.take().unwrap_or_default();
             let image = renderer.render(
                 &list,
-                self.config.size,
-                self.config.scale_factor,
+                self.size,
+                self.scale_factor,
                 commands.clear.unwrap_or(Color::BLACK),
                 Some(&mut self.text),
             )?;
@@ -363,14 +774,120 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
             false,
         );
         if outcome.request_redraw {
-            self.redraw_pending = true;
-            if is_redraw && self.state.is_continuous() {
-                self.not_before = self.pacer.now().checked_add(CONTINUOUS_INTERVAL);
+            let mut mark = now;
+            // Vẽ liên tục: khung kế tiếp không sớm hơn một nhịp sau khung này.
+            if is_redraw
+                && self.state.is_continuous()
+                && let Some(paced) = self.pacer.now().checked_add(CONTINUOUS_INTERVAL)
+            {
+                mark = mark.max(paced);
+            }
+            if explicit_redraw {
+                self.request_frame(mark);
+            } else if self.frame.is_none() {
+                // Khung tự xin vì đang vẽ liên tục chỉ lấp chỗ trống, không kéo khung đã hẹn sớm lên:
+                // nếu không, mọi sự kiện thường giữa hai khung sẽ phá nhịp.
+                self.frame = Some(self.pending(mark));
             }
         }
         Ok(outcome.exit)
     }
 
+    /// Yêu cầu khung rõ ràng có mốc `mark`. Chưa có khung chờ, hoặc `mark` sớm hơn mốc khung chờ
+    /// thì khung được (đặt lại) tại `mark`; ngược lại gộp vào khung chờ. Kết quả: khung chờ luôn ở
+    /// `min(mốc khung chờ, mốc yêu cầu)`. Khung đặt lại lấy dấu tạo mới (mốc của nó đến từ yêu
+    /// cầu này).
+    fn request_frame(&mut self, mark: Instant) {
+        if self.frame.is_none_or(|f| mark < f.mark) {
+            self.frame = Some(self.pending(mark));
+        }
+    }
+
+    /// Một khung hoặc `Woken` mới có mốc `mark`, dấu tạo lấy ngay lúc này (xem [`Stamp`]).
+    fn pending(&mut self, mark: Instant) -> Pending {
+        self.created += 1;
+        Pending {
+            mark,
+            stamp: Stamp {
+                timers: self.timers.issued(),
+                local: self.created,
+            },
+        }
+    }
+
+    /// Nhận yêu cầu từ `Proxy` (luồng khác, hoặc app gọi `Proxy` trong callback): `Woken` rồi khung,
+    /// cả hai có mốc `now`. Yêu cầu gộp vào việc cùng loại đang chờ, nếu có.
+    fn take_proxy_requests(&mut self, now: Instant) {
+        let requests = self.proxy.take();
+        if requests.woken && self.woken.is_none() {
+            self.woken = Some(self.pending(now));
+        }
+        if requests.redraw {
+            self.request_frame(now);
+        }
+    }
+
+    /// Việc kế tiếp theo `(mốc, dấu tạo)` trong cả bốn nguồn, chưa xét đã đến hạn hay chưa. Đọc lại
+    /// nguồn mỗi lần gọi, nên thấy cả việc callback trước vừa tạo.
+    fn next(&mut self) -> Option<(Instant, Source)> {
+        let script = self
+            .script
+            .front()
+            .map(|(at, _)| (*at, Stamp::SCRIPT, Source::Script));
+        let timer = self
+            .timers
+            .peek()
+            .map(|(at, seq)| (at, Stamp::timer(seq), Source::Timer));
+        let woken = self.woken.map(|w| (w.mark, w.stamp, Source::Woken));
+        let frame = self.frame.map(|f| (f.mark, f.stamp, Source::Frame));
+        [script, timer, woken, frame]
+            .into_iter()
+            .flatten()
+            .min_by_key(|(mark, stamp, _)| (*mark, *stamp))
+            .map(|(mark, _, source)| (mark, source))
+    }
+
+    /// Phát đúng một việc từ `source` (đã chọn bởi [`next`](Self::next)). Trả `true` nếu app yêu
+    /// cầu thoát. Hẹn redraw không phát gì cho app: nó chỉ tạo khung (mốc là deadline của hẹn).
+    fn step(&mut self, mark: Instant, source: Source) -> Result<bool, Error> {
+        match source {
+            Source::Script => {
+                let Some((_, event)) = self.script.pop_front() else {
+                    return Ok(false);
+                };
+                if let PlatformEvent::Resized { size, scale_factor } = &event {
+                    self.size = *size;
+                    self.scale_factor = *scale_factor;
+                }
+                self.deliver(event)
+            }
+            Source::Timer => match self.timers.pop_next() {
+                Some((id, TimerKind::Notify)) => self.deliver(PlatformEvent::Timer(id)),
+                Some((_, TimerKind::Redraw)) => {
+                    self.request_frame(mark);
+                    Ok(false)
+                }
+                None => Ok(false),
+            },
+            Source::Woken => {
+                self.woken = None;
+                self.deliver(PlatformEvent::Woken)
+            }
+            Source::Frame => {
+                // Gỡ trước khi phát: khung xin trong chính `RedrawRequested` là một khung mới.
+                self.frame = None;
+                self.deliver(PlatformEvent::RedrawRequested)
+            }
+        }
+    }
+
+    /// Vòng phát duy nhất. Mỗi bước: nhận yêu cầu `Proxy`, đọc lại đồng hồ, chọn việc kế tiếp theo
+    /// [`next`](Self::next); nếu nó đã đến hạn (mốc `<= now` và `<= end`) thì phát đúng việc đó rồi
+    /// quay lại đầu vòng. Không có gì đến hạn: đồng hồ đã tới `end` thì dừng, chưa thì chờ tới mốc
+    /// của việc kế tiếp (hoặc `end`). Quy tắc đầy đủ ở "Thứ tự phát" của [`HeadlessRunner`].
+    ///
+    /// Việc có mốc nhỏ nhất mà chưa đến hạn thì không việc nào đến hạn (mọi mốc khác lớn hơn hoặc
+    /// bằng), nên chỉ cần xét việc kế tiếp.
     fn run(&mut self, wake: &Wake, end: Option<Instant>) -> Result<(), Error> {
         let initial = PlatformEvent::Resized {
             size: self.config.size,
@@ -380,35 +897,22 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
             return Ok(());
         }
         loop {
-            let requests = self.proxy.take();
-            self.redraw_pending |= requests.redraw;
-            if requests.woken && self.deliver(PlatformEvent::Woken)? {
-                return Ok(());
-            }
-            let (events, redraw) = due_events(&mut self.timers, self.pacer.now());
-            for event in events {
-                if self.deliver(event)? {
-                    return Ok(());
-                }
-            }
-            self.redraw_pending |= redraw;
-            let frame_ready = self.not_before.is_none_or(|t| self.pacer.now() >= t);
-            // Khung xin đúng lúc hết hạn vẫn vẽ; sau hạn thì dừng, kể cả khi app xin khung liên tục
-            // (nếu không, nhánh `continue` dưới đây không bao giờ tới kiểm tra hạn).
-            let past_end = end.is_some_and(|end| self.pacer.now() > end);
-            if self.redraw_pending && frame_ready && !past_end {
-                self.redraw_pending = false;
-                self.not_before = None;
-                if self.deliver(PlatformEvent::RedrawRequested)? {
+            let now = self.pacer.now();
+            self.take_proxy_requests(now);
+            let next = self.next();
+            if let Some((mark, source)) = next
+                && mark <= now
+                && end.is_none_or(|end| mark <= end)
+            {
+                if self.step(mark, source)? {
                     return Ok(());
                 }
                 continue;
             }
-            if end.is_some_and(|end| self.pacer.now() >= end) {
+            if end.is_some_and(|end| now >= end) {
                 return Ok(());
             }
-            let pending_frame = self.redraw_pending.then_some(self.not_before).flatten();
-            let until = [self.timers.next_deadline(), pending_frame, end]
+            let until = [next.map(|(mark, _)| mark), end]
                 .into_iter()
                 .flatten()
                 .min();
@@ -422,6 +926,7 @@ mod tests {
     use super::*;
     use crate::runtime::conformance::{self, Ticker};
     use crate::runtime::event::RedrawMode;
+    use crate::runtime::scheduler::TimerKind;
 
     fn virtual_config(duration: Duration) -> HeadlessConfig {
         HeadlessConfig {
@@ -467,6 +972,41 @@ mod tests {
         }
         // Ticker tự dừng hẹn sau TICKS nhịp; 10 s ảo vẫn kết thúc đúng hạn.
         assert_eq!(log.lock().unwrap().len(), conformance::expected().len());
+    }
+
+    /// Ticker gọi `set_title` (đổi mỗi sự kiện, có ký tự cần lọc) ở MỌI sự kiện rồi giao cho `Ticker`.
+    struct TitledTicker(Ticker, u32);
+    impl App for TitledTicker {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            ctx.set_title(format!("Tiếng Việt\x1b {}", self.1));
+            self.1 += 1;
+            self.0.event(event, ctx);
+        }
+    }
+
+    /// `set_title` hợp lệ trong headless: không lỗi, không đổi chuỗi sự kiện (không có cửa sổ để áp). Chạy
+    /// hết chuỗi chuẩn (62 nhịp hẹn giờ ảo) hai lần, có và không gọi `set_title`, rồi so hai chuỗi.
+    #[test]
+    fn set_title_is_accepted_and_does_not_change_the_event_sequence_in_headless() {
+        let plain = Ticker::default();
+        let plain_log = plain.log.clone();
+        if run_or_skip(virtual_config(Duration::from_secs(1)), plain).is_none() {
+            // Thiếu font (chỉ được phép khi không đặt MACON_REQUIRE_GPU): `run_or_skip` đã in SKIPPED.
+            eprintln!(
+                "SKIPPED: set_title_is_accepted_and_does_not_change_the_event_sequence_in_headless"
+            );
+            return;
+        }
+        let titled = Ticker::default();
+        let titled_log = titled.log.clone();
+        run_or_skip(
+            virtual_config(Duration::from_secs(1)),
+            TitledTicker(titled, 0),
+        )
+        .expect("lần chạy thứ nhất có font thì lần này cũng có");
+        let with_title = titled_log.lock().unwrap().clone();
+        assert_eq!(with_title, *plain_log.lock().unwrap());
+        assert_eq!(with_title, conformance::expected());
     }
 
     /// Chứng minh "thời gian ảo không ngủ" bằng đồng hồ ảo, không bằng đồng hồ tường: chờ 10 s ảo
@@ -844,5 +1384,1854 @@ mod tests {
             seen.last().copied().unwrap() > 0,
             "sau khung đầu phải thấy atlas: {seen:?}"
         );
+    }
+
+    /// E-TXT2: font qua `Context`. Có hiệu lực ngay trong cùng sự kiện, và nạp font không đổi sans.
+    #[test]
+    fn app_can_load_fonts_and_set_generics_through_the_context() {
+        use crate::text::{FontConfig, FontFamily, TextStyle};
+        const MONO: &[u8] = include_bytes!("../tests/fonts/MaconTestMono.ttf");
+        // Primary phủ `a-m`, Fallback One phủ `n-z`: "nnnn" chỉ vẽ đúng khi One là dự phòng.
+        const PRIMARY: &[u8] = include_bytes!("../tests/fonts/MaconTestPrimary.ttf");
+        const ONE: &[u8] = include_bytes!("../tests/fonts/MaconTestFallbackOne.ttf");
+        // Họ có sẵn trên máy dev/CI thường gặp; chỉ dùng để thử `system_font` qua `Context`.
+        const KNOWN_FAMILIES: &[&str] = &[
+            "Segoe UI",
+            "Consolas",
+            "Arial",
+            "DejaVu Sans",
+            "Liberation Sans",
+            "Noto Sans",
+            "Helvetica",
+        ];
+
+        #[derive(Default)]
+        struct Probe(Arc<Mutex<Vec<String>>>);
+        impl App for Probe {
+            fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+                if !matches!(event, PlatformEvent::Resized { .. }) {
+                    return;
+                }
+                let sans = TextStyle::new(16.0);
+                let mono = TextStyle::new(16.0).family(FontFamily::Monospace);
+                let sans_before = ctx.measure_text("iiii MMMM", &sans);
+                let id = ctx.load_font(MONO.to_vec()).expect("load mono");
+                let mut log = self.0.lock().unwrap();
+                // Nạp xong chưa đổi sans (hệ thống có font hệ thống).
+                log.push(format!(
+                    "sans_same={}",
+                    ctx.measure_text("iiii MMMM", &sans) == sans_before
+                ));
+                log.push(format!(
+                    "by_name={}",
+                    ctx.font_by_name("MaconTestMono") == Some(id)
+                ));
+                log.push(format!("is_mono={:?}", ctx.is_monospace(id)));
+                ctx.set_generic(FontFamily::Monospace, id)
+                    .expect("set generic");
+                let narrow = ctx.measure_text("iiii", &mono);
+                let wide = ctx.measure_text("MMMM", &mono);
+                log.push(format!(
+                    "mono_equal={}",
+                    narrow == wide && narrow.width > 0.0
+                ));
+                log.push(format!(
+                    "sans_still_same={}",
+                    ctx.measure_text("iiii MMMM", &sans) == sans_before
+                ));
+                // `set_font_config` phải đổi kết quả thấy được: glyph thiếu ở font yêu cầu lấy từ
+                // font dự phòng của app. Đo "nnnn" ở font Primary (không có `n`) trước và sau khi
+                // đặt Fallback One làm dự phòng; sau đó phải đúng bằng chính font One.
+                let primary = ctx.load_font(PRIMARY.to_vec()).expect("load primary");
+                let one = ctx.load_font(ONE.to_vec()).expect("load one");
+                let in_primary = TextStyle::new(16.0).family(FontFamily::Font(primary));
+                let in_one = TextStyle::new(16.0).family(FontFamily::Font(one));
+                let before = ctx.measure_text("nnnn", &in_primary);
+                let config = FontConfig::default().with_fallback(vec![one]);
+                log.push(format!("config_ok={}", ctx.set_font_config(config).is_ok()));
+                let after = ctx.measure_text("nnnn", &in_primary);
+                log.push(format!("fallback_changes={}", before != after));
+                log.push(format!(
+                    "fallback_is_one={}",
+                    after == ctx.measure_text("nnnn", &in_one) && after.width > 0.0
+                ));
+                log.push(format!(
+                    "missing={}",
+                    ctx.system_font("No Such Family 7f3a").is_none()
+                ));
+                // Ca có font: ít nhất một họ quen thuộc cho `Some(id)`, ổn định, `font_by_name`
+                // khớp và `is_monospace` trả `Some`.
+                let found = KNOWN_FAMILIES
+                    .iter()
+                    .find_map(|name| ctx.system_font(name).map(|id| (*name, id)));
+                match found {
+                    Some((name, id)) => {
+                        log.push("known_family=found".to_owned());
+                        log.push(format!(
+                            "system_font_stable={}",
+                            ctx.system_font(name) == Some(id)
+                                && ctx.font_by_name(name) == Some(id)
+                                && ctx.is_monospace(id).is_some()
+                        ));
+                    }
+                    None => log.push("known_family=none".to_owned()),
+                }
+                ctx.exit();
+            }
+        }
+
+        let log = Arc::new(Mutex::new(Vec::new()));
+        if run_or_skip(virtual_config(Duration::from_secs(1)), Probe(log.clone())).is_none() {
+            return;
+        }
+        let log = log.lock().unwrap();
+        for expected in [
+            "sans_same=true",
+            "by_name=true",
+            "is_mono=Some(true)",
+            "mono_equal=true",
+            "sans_still_same=true",
+            "config_ok=true",
+            "fallback_changes=true",
+            "fallback_is_one=true",
+            "missing=true",
+        ] {
+            assert!(
+                log.iter().any(|l| l == expected),
+                "{expected} not in {log:?}"
+            );
+        }
+        // Ca thiếu font tách riêng: máy không có họ quen thuộc nào thì không kiểm `Some(id)`.
+        // Windows luôn có Segoe UI nên ở đó thiếu là lỗi; nơi khác thì chỉ báo.
+        if log.iter().any(|l| l == "known_family=found") {
+            assert!(
+                log.iter().any(|l| l == "system_font_stable=true"),
+                "system_font không ổn định: {log:?}"
+            );
+        } else {
+            if cfg!(windows) {
+                panic!("Windows phải có ít nhất một họ quen thuộc: {log:?}");
+            }
+            eprintln!("known_family=none: máy không có họ quen thuộc nào, bỏ qua kiểm Some(id)");
+        }
+    }
+
+    /// E-TXT2: `FontId` do `Context::load_font` cấp vẽ được qua `Context::draw`, và chữ thật sự dùng
+    /// font đó (không rơi sang font dự phòng) mà bộ vẽ không bỏ glyph nào.
+    ///
+    /// `Context` không có kênh `GlyphReport`, nên "không dùng dự phòng" được kiểm bằng ảnh: font thử
+    /// nghiệm có advance 600 cho mọi ký tự nhưng hình `i` hẹp hơn hình `M`, nên bề rộng mực của
+    /// "iiii" và "MMMM" chỉ ra đúng các giá trị dưới đây khi dùng đúng font; font sans hệ thống
+    /// (dự phòng) cho "iiii" hẹp hơn nhiều so với "MMMM".
+    #[test]
+    fn font_loaded_through_the_context_draws_with_that_font() {
+        use crate::display_list::{DisplayList, TextPrimitive};
+        use crate::geometry::Point;
+        use crate::text::{FontFamily, TextStyle};
+        const MONO: &[u8] = include_bytes!("../tests/fonts/MaconTestMono.ttf");
+
+        struct Draws {
+            list: Option<DisplayList>,
+            diagnostics: Arc<Mutex<Vec<crate::Diagnostics>>>,
+        }
+        impl App for Draws {
+            fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+                match event {
+                    PlatformEvent::Resized { .. } => {
+                        let id = ctx.load_font(MONO.to_vec()).expect("load mono");
+                        let style = TextStyle::new(20.0).family(FontFamily::Font(id));
+                        let mut list = DisplayList::new();
+                        for (y, text) in [(10.0, "iiii"), (60.0, "MMMM")] {
+                            list.push_text(TextPrimitive::new(
+                                Point::new(10.0, y),
+                                text,
+                                Color::WHITE,
+                                style,
+                            ));
+                        }
+                        self.list = Some(list);
+                        ctx.request_redraw();
+                    }
+                    PlatformEvent::RedrawRequested => {
+                        let mut log = self.diagnostics.lock().unwrap();
+                        log.push(ctx.resource_stats().diagnostics);
+                        ctx.draw(self.list.clone().expect("list built on Resized"));
+                        // Khung thứ hai để đọc `Diagnostics` sau khi khung đầu đã vẽ chữ.
+                        if log.len() < 2 {
+                            ctx.request_redraw();
+                        } else {
+                            ctx.exit();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let diagnostics = Arc::new(Mutex::new(Vec::new()));
+        let app = Draws {
+            list: None,
+            diagnostics: diagnostics.clone(),
+        };
+        let mut images = Vec::new();
+        let config = HeadlessConfig {
+            prefer_software: true,
+            ..virtual_config(Duration::from_secs(1))
+        };
+        match run(config, app, |image| images.push(image.clone())) {
+            Ok(()) => {}
+            Err(Error::Font(_)) | Err(Error::NoAdapter(_))
+                if std::env::var_os("MACON_REQUIRE_GPU").is_none() =>
+            {
+                eprintln!("SKIPPED: no GPU adapter or system fonts");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        }
+        assert!(!images.is_empty(), "app phải vẽ ít nhất một khung");
+        let image = &images[0];
+        // Bề rộng mực (pixel) của các điểm sáng trong dải hàng [y0, y1).
+        let ink_width = |y0: u32, y1: u32| {
+            let mut range: Option<(u32, u32)> = None;
+            for y in y0..y1.min(image.height) {
+                for x in 0..image.width {
+                    if image.pixel(x, y)[0] > 64 {
+                        range = Some(range.map_or((x, x), |(a, b)| (a.min(x), b.max(x))));
+                    }
+                }
+            }
+            range.map_or(0, |(a, b)| b - a + 1)
+        };
+        // 20 dp, advance 12 px: "iiii" = 3 x 12 + 160/1000 x 20 = 39,2; "MMMM" = 3 x 12 + 8 = 44.
+        let narrow = ink_width(0, 50);
+        let wide = ink_width(50, 100);
+        assert!((38..=41).contains(&narrow), "ink của iiii = {narrow}");
+        assert!((43..=46).contains(&wide), "ink của MMMM = {wide}");
+        // Mẫu đầu lấy trước `ctx.draw` của khung đầu (bộ vẽ chưa tồn tại, bộ đếm mặc định bằng 0) nên
+        // không có giá trị chứng minh: phải có callback `RedrawRequested` thứ hai, mẫu của nó lấy sau
+        // khi khung đầu đã vẽ chữ.
+        let seen = diagnostics.lock().unwrap();
+        assert!(
+            seen.len() >= 2,
+            "cần callback RedrawRequested thứ hai để đọc Diagnostics của khung đầu: {seen:?}"
+        );
+        let after_first = &seen[1];
+        assert_eq!(
+            (
+                after_first.glyphs_dropped,
+                after_first.glyphs_unsupported,
+                after_first.texts_skipped
+            ),
+            (0, 0, 0),
+            "bộ vẽ không được bỏ glyph nào: {after_first:?}"
+        );
+    }
+
+    /// Ghi sự kiện (dạng `Debug`), hẹn một `Timer` sau `timer_ms` ở `Resized`, thoát khi gặp
+    /// `exit_on`.
+    struct Scripted {
+        log: Arc<Mutex<Vec<String>>>,
+        timer_ms: Option<u64>,
+        exit_on: Option<&'static str>,
+    }
+    impl App for Scripted {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            let text = format!("{event:?}");
+            if let (PlatformEvent::Resized { .. }, Some(ms)) = (&event, self.timer_ms) {
+                ctx.set_timer_after(Duration::from_millis(ms)).unwrap();
+            }
+            if self.exit_on.is_some_and(|prefix| text.starts_with(prefix)) {
+                ctx.exit();
+            }
+            self.log.lock().unwrap().push(text);
+        }
+    }
+
+    fn scripted(
+        timer_ms: Option<u64>,
+        exit_on: Option<&'static str>,
+    ) -> (Scripted, Arc<Mutex<Vec<String>>>) {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let app = Scripted {
+            log: log.clone(),
+            timer_ms,
+            exit_on,
+        };
+        (app, log)
+    }
+
+    /// Rút gọn `Timer(TimerId(n))` thành `Timer` để so sánh.
+    fn compact(log: &Mutex<Vec<String>>) -> Vec<String> {
+        log.lock()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                if e.starts_with("Timer") {
+                    "Timer".to_string()
+                } else {
+                    e.clone()
+                }
+            })
+            .collect()
+    }
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    #[test]
+    fn script_events_arrive_in_time_order_and_before_a_timer_at_the_same_mark() {
+        let (app, log) = scripted(Some(10), None);
+        // Thêm lệch thứ tự thời gian: kịch bản phải tự sắp.
+        let script = InputScript::new()
+            .with(ms(15), PlatformEvent::FocusChanged(false))
+            .unwrap()
+            .with(ms(10), PlatformEvent::TextInput("b".into()))
+            .unwrap()
+            .with(ms(5), PlatformEvent::FocusChanged(true))
+            .unwrap();
+        let runner =
+            HeadlessRunner::new(virtual_config(Duration::from_secs(1))).with_script(script);
+        match runner.run(app, |_| panic!("app này không được vẽ")) {
+            Ok(()) => {}
+            Err(Error::Font(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => return,
+            Err(e) => panic!("{e}"),
+        }
+        let log = compact(&log);
+        assert!(log[0].starts_with("Resized"), "{log:?}");
+        assert_eq!(
+            log[1..],
+            [
+                "FocusChanged(true)",
+                // Cùng mốc 10 ms: kịch bản trước hẹn giờ.
+                "TextInput(\"b\")",
+                "Timer",
+                "FocusChanged(false)",
+            ],
+            "{log:?}"
+        );
+    }
+
+    #[test]
+    fn script_events_at_the_same_mark_keep_insertion_order() {
+        let (app, log) = scripted(None, None);
+        let script = InputScript::new()
+            .with(ms(20), PlatformEvent::TextInput("b".into()))
+            .unwrap()
+            .with(ms(10), PlatformEvent::TextInput("a".into()))
+            .unwrap()
+            .with(ms(20), PlatformEvent::TextInput("c".into()))
+            .unwrap();
+        let runner = HeadlessRunner::new(virtual_config(ms(100))).with_script(script);
+        match runner.run(app, |_| {}) {
+            Ok(()) => {}
+            Err(Error::Font(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => return,
+            Err(e) => panic!("{e}"),
+        }
+        let log = log.lock().unwrap();
+        assert_eq!(
+            log[1..],
+            ["TextInput(\"a\")", "TextInput(\"b\")", "TextInput(\"c\")"],
+            "{log:?}"
+        );
+    }
+
+    #[test]
+    fn script_event_after_duration_is_not_delivered() {
+        let (app, log) = scripted(None, None);
+        let script = InputScript::new()
+            .with(ms(100), PlatformEvent::FocusChanged(true))
+            .unwrap()
+            .with(ms(101), PlatformEvent::FocusChanged(false))
+            .unwrap();
+        let runner = HeadlessRunner::new(virtual_config(ms(100))).with_script(script);
+        match runner.run(app, |_| {}) {
+            Ok(()) => {}
+            Err(Error::Font(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => return,
+            Err(e) => panic!("{e}"),
+        }
+        let log = log.lock().unwrap();
+        // Mốc đúng bằng `duration` vẫn được phát; mốc sau đó thì không.
+        assert_eq!(log[1..], ["FocusChanged(true)"], "{log:?}");
+    }
+
+    /// Pacer có đồng hồ dùng chung với app: app có thể "làm chậm" bằng cách đẩy đồng hồ đi, như
+    /// khởi tạo hay callback kéo dài ở chế độ thời gian thực. `wait` nhảy tới hẹn như thời gian ảo;
+    /// chờ mãi (không hẹn) là lỗi test thay vì treo.
+    struct SharedClockPacer {
+        base: Instant,
+        elapsed: std::rc::Rc<std::cell::Cell<Duration>>,
+    }
+
+    impl Pacer for SharedClockPacer {
+        fn now(&self) -> Instant {
+            self.base + self.elapsed.get()
+        }
+
+        fn wait(&self, until: Option<Instant>, _wake: &Wake) {
+            let until = until.expect("vòng lặp sẽ chờ mãi");
+            let jump = until.saturating_duration_since(self.now());
+            self.elapsed.set(self.elapsed.get() + jump);
+        }
+    }
+
+    /// Làm đồng hồ vượt `by` ở `Resized` đầu tiên, rồi ghi sự kiện.
+    struct SlowStart {
+        elapsed: std::rc::Rc<std::cell::Cell<Duration>>,
+        by: Duration,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl App for SlowStart {
+        fn event(&mut self, event: PlatformEvent, _ctx: &mut Context) {
+            if matches!(event, PlatformEvent::Resized { .. }) {
+                self.elapsed.set(self.elapsed.get() + self.by);
+            }
+            self.log.lock().unwrap().push(format!("{event:?}"));
+        }
+    }
+
+    #[test]
+    fn script_event_after_duration_is_not_delivered_even_when_the_clock_overruns() {
+        let elapsed = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let app = SlowStart {
+            elapsed: elapsed.clone(),
+            by: ms(500), // vượt xa `duration` ngay trong `Resized` đầu tiên
+            log: log.clone(),
+        };
+        let pacer = SharedClockPacer {
+            base: Instant::now(),
+            elapsed,
+        };
+        let script = InputScript::new()
+            .with(ms(50), PlatformEvent::FocusChanged(true))
+            .unwrap()
+            .with(ms(100), PlatformEvent::FocusChanged(false))
+            .unwrap()
+            .with(ms(101), PlatformEvent::TextInput("late".into()))
+            .unwrap()
+            .with(ms(300), PlatformEvent::TextInput("later".into()))
+            .unwrap();
+        let r = drive(
+            virtual_config(ms(100)),
+            script,
+            app,
+            |_| panic!("app này không được vẽ"),
+            &pacer,
+        );
+        if font_skip(&r) {
+            return;
+        }
+        r.unwrap();
+        let log = log.lock().unwrap();
+        // Mốc `<= duration` vẫn phát (đồng hồ đã quá hạn nhưng mốc chưa); mốc sau `duration` thì không.
+        assert_eq!(
+            log[1..],
+            ["FocusChanged(true)", "FocusChanged(false)"],
+            "{log:?}"
+        );
+    }
+
+    /// Hẹn `timer_ms` ở `Resized` rồi làm đồng hồ vượt `by` ngay trong callback đó; hẹn được tính
+    /// từ lúc trước callback nên mốc của nó là `timer_ms` tính từ đầu chạy.
+    struct SlowStartWithTimer {
+        elapsed: std::rc::Rc<std::cell::Cell<Duration>>,
+        by: Duration,
+        timer_ms: u64,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl App for SlowStartWithTimer {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            if matches!(event, PlatformEvent::Resized { .. }) {
+                ctx.set_timer_after(ms(self.timer_ms)).unwrap();
+                self.elapsed.set(self.elapsed.get() + self.by);
+            }
+            let text = format!("{event:?}");
+            self.log.lock().unwrap().push(if text.starts_with("Timer") {
+                "Timer".to_string()
+            } else {
+                text
+            });
+        }
+    }
+
+    #[test]
+    fn timers_and_script_stay_in_mark_order_when_the_clock_jumps_past_several_marks() {
+        let elapsed = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+        let log = Arc::new(Mutex::new(Vec::new()));
+        // Đồng hồ nhảy tới 25 ms trong `Resized`: timer 10 ms và cả hai sự kiện 5/20 ms đều quá hạn.
+        let app = SlowStartWithTimer {
+            elapsed: elapsed.clone(),
+            by: ms(25),
+            timer_ms: 10,
+            log: log.clone(),
+        };
+        let pacer = SharedClockPacer {
+            base: Instant::now(),
+            elapsed,
+        };
+        let script = InputScript::new()
+            .with(ms(20), PlatformEvent::FocusChanged(false))
+            .unwrap()
+            .with(ms(5), PlatformEvent::FocusChanged(true))
+            .unwrap()
+            // Cùng mốc 10 ms với hẹn giờ: kịch bản đứng trước.
+            .with(ms(10), PlatformEvent::TextInput("tie".into()))
+            .unwrap()
+            .with(ms(30), PlatformEvent::TextInput("last".into()))
+            .unwrap();
+        let r = drive(
+            virtual_config(ms(100)),
+            script,
+            app,
+            |_| panic!("app này không được vẽ"),
+            &pacer,
+        );
+        if font_skip(&r) {
+            return;
+        }
+        r.unwrap();
+        let log = log.lock().unwrap();
+        assert_eq!(
+            log[1..],
+            [
+                "FocusChanged(true)",
+                "TextInput(\"tie\")",
+                "Timer",
+                "FocusChanged(false)",
+                "TextInput(\"last\")",
+            ],
+            "{log:?}"
+        );
+    }
+
+    #[test]
+    fn a_timer_before_a_script_mark_fires_first_even_when_the_clock_jumps_past_both() {
+        // Không có sự kiện trùng mốc: hẹn 10 ms phải đứng trước sự kiện 20 ms dù cả hai đã quá hạn.
+        let elapsed = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let app = SlowStartWithTimer {
+            elapsed: elapsed.clone(),
+            by: ms(50),
+            timer_ms: 10,
+            log: log.clone(),
+        };
+        let pacer = SharedClockPacer {
+            base: Instant::now(),
+            elapsed,
+        };
+        let script = InputScript::new()
+            .with(ms(20), PlatformEvent::FocusChanged(true))
+            .unwrap();
+        let r = drive(
+            virtual_config(ms(100)),
+            script,
+            app,
+            |_| panic!("app này không được vẽ"),
+            &pacer,
+        );
+        if font_skip(&r) {
+            return;
+        }
+        r.unwrap();
+        assert_eq!(log.lock().unwrap()[1..], ["Timer", "FocusChanged(true)"]);
+    }
+
+    /// Hẹn `first` ms ở `Resized` rồi làm đồng hồ vượt `jump`. Khi hẹn đầu nổ, đặt thêm hẹn `then`
+    /// (mốc tuyệt đối, ms từ đầu chạy) bằng `set_timer_at`: hẹn này không có trong lô đã lấy.
+    /// Mỗi `Timer` được ghi là `T<mốc ms>` để phân biệt.
+    struct TimerChain {
+        elapsed: std::rc::Rc<std::cell::Cell<Duration>>,
+        base: Instant,
+        jump: Duration,
+        first: u64,
+        then: Option<u64>,
+        names: std::collections::HashMap<crate::runtime::scheduler::TimerId, u64>,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl App for TimerChain {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            let text = match &event {
+                PlatformEvent::Resized { .. } => {
+                    let id = ctx.set_timer_after(ms(self.first)).unwrap();
+                    self.names.insert(id, self.first);
+                    self.elapsed.set(self.elapsed.get() + self.jump);
+                    "Resized".to_string()
+                }
+                PlatformEvent::Timer(id) => {
+                    if let Some(at) = self.then.take() {
+                        let id = ctx.set_timer_at(self.base + ms(at)).unwrap();
+                        self.names.insert(id, at);
+                    }
+                    format!("T{}", self.names[id])
+                }
+                other => format!("{other:?}"),
+            };
+            self.log.lock().unwrap().push(text);
+        }
+    }
+
+    /// Chạy `TimerChain` với đồng hồ giả nhảy `jump` ở `Resized`; `None` nếu máy không có font.
+    fn run_chain(
+        first: u64,
+        then: Option<u64>,
+        script: &[(u64, &str)],
+        jump: u64,
+        duration: u64,
+    ) -> Option<Vec<String>> {
+        let elapsed = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let base = Instant::now();
+        let app = TimerChain {
+            elapsed: elapsed.clone(),
+            base,
+            jump: ms(jump),
+            first,
+            then,
+            names: std::collections::HashMap::new(),
+            log: log.clone(),
+        };
+        let pacer = SharedClockPacer { base, elapsed };
+        let mut input = InputScript::new();
+        for (at, name) in script {
+            input
+                .push(ms(*at), PlatformEvent::TextInput((*name).into()))
+                .unwrap();
+        }
+        let r = drive(
+            virtual_config(ms(duration)),
+            input,
+            app,
+            |_| panic!("app này không được vẽ"),
+            &pacer,
+        );
+        if font_skip(&r) {
+            return None;
+        }
+        r.unwrap();
+        let log = log.lock().unwrap();
+        assert_eq!(log[0], "Resized");
+        Some(log[1..].to_vec())
+    }
+
+    #[test]
+    fn two_script_events_and_a_timer_fire_in_mark_order_when_the_clock_jumps_past_all() {
+        // Hẹn 10 ms, kịch bản 20 ms (thêm trước) và 15 ms; đồng hồ nhảy vượt 100 ms.
+        let Some(log) = run_chain(10, None, &[(20, "s20"), (15, "s15")], 150, 200) else {
+            return;
+        };
+        assert_eq!(log, ["T10", "TextInput(\"s15\")", "TextInput(\"s20\")"]);
+    }
+
+    #[test]
+    fn a_timer_created_by_a_timer_callback_still_precedes_a_later_script_mark() {
+        // Callback hẹn 10 ms đặt hẹn 15 ms (không có trong lô đã lấy); kịch bản 20 ms phải đứng sau.
+        let Some(log) = run_chain(10, Some(15), &[(20, "s20")], 150, 200) else {
+            return;
+        };
+        assert_eq!(log, ["T10", "T15", "TextInput(\"s20\")"]);
+    }
+
+    #[test]
+    fn a_timer_created_at_a_script_mark_fires_after_that_script_event() {
+        // Hòa mốc 20 ms giữa kịch bản và hẹn do callback tạo: kịch bản trước.
+        let Some(log) = run_chain(10, Some(20), &[(20, "s20")], 150, 200) else {
+            return;
+        };
+        assert_eq!(log, ["T10", "TextInput(\"s20\")", "T20"]);
+        // Hẹn tạo ở 15 ms, kịch bản ở 15 ms và 20 ms: kịch bản 15 trước hẹn 15, hẹn 15 trước kịch bản 20.
+        let Some(log) = run_chain(10, Some(15), &[(15, "s15"), (20, "s20")], 150, 200) else {
+            return;
+        };
+        assert_eq!(
+            log,
+            ["T10", "TextInput(\"s15\")", "T15", "TextInput(\"s20\")"]
+        );
+    }
+
+    #[test]
+    fn timers_after_the_duration_are_not_delivered_even_when_the_clock_overruns() {
+        // Đồng hồ nhảy 500 ms, `duration` 100 ms: hẹn 10 ms và 50 ms (tạo trong callback) phát;
+        // hẹn 150 ms và sự kiện 120 ms thì không.
+        let Some(log) = run_chain(10, Some(150), &[(120, "s120"), (60, "s60")], 500, 100) else {
+            return;
+        };
+        assert_eq!(log, ["T10", "TextInput(\"s60\")"]);
+    }
+
+    #[test]
+    fn typed_event_count_matches_the_events_type_text_adds() {
+        for ch in ['a', ' ', '\n', '\t', '\u{7}', 'é', '😀'] {
+            let script = InputScript::new()
+                .type_text(Duration::ZERO, &ch.to_string(), Duration::ZERO)
+                .unwrap();
+            assert_eq!(script.len(), events_for_char(ch), "{ch:?}");
+        }
+    }
+
+    #[test]
+    fn engine_owned_events_are_rejected_by_the_script() {
+        let timer = {
+            let mut timers = Timers::default();
+            timers
+                .after(Instant::now(), Duration::ZERO, TimerKind::Notify)
+                .unwrap()
+        };
+        let owned = [
+            PlatformEvent::RedrawRequested,
+            PlatformEvent::Woken,
+            PlatformEvent::Timer(timer),
+            PlatformEvent::Frame(crate::FrameOutcome::Success { presented: true }),
+        ];
+        for event in owned {
+            let mut script = InputScript::new();
+            let r = script.push(Duration::ZERO, event.clone());
+            assert!(matches!(r, Err(Error::InvalidEvent(_))), "{event:?}: {r:?}");
+            assert!(script.is_empty());
+            assert!(matches!(
+                InputScript::new().with(Duration::ZERO, event),
+                Err(Error::InvalidEvent(_))
+            ));
+        }
+        // Sự kiện input/cửa sổ thì được.
+        let mut script = InputScript::new();
+        for event in [
+            PlatformEvent::CloseRequested,
+            PlatformEvent::Resized {
+                size: Size::new(10.0, 10.0),
+                scale_factor: 1.0,
+            },
+            PlatformEvent::ImeEnabled,
+            PlatformEvent::ModifiersChanged(Modifiers::default()),
+        ] {
+            script.push(Duration::ZERO, event).unwrap();
+        }
+        assert_eq!(script.len(), 4);
+    }
+
+    #[test]
+    fn type_text_expands_to_key_text_key_in_window_order() {
+        let script = InputScript::new().type_text(ms(10), "ấ ", ms(4)).unwrap();
+        let key = |k: Key, state| PlatformEvent::Key {
+            key: k,
+            state,
+            repeat: false,
+            modifiers: Modifiers::default(),
+        };
+        let a = || Key::Character("ấ".into());
+        let space = || Key::Named(NamedKey::Space);
+        assert_eq!(
+            script.events,
+            vec![
+                (ms(10), key(a(), ButtonState::Pressed)),
+                (ms(10), PlatformEvent::TextInput("ấ".into())),
+                (ms(10), key(a(), ButtonState::Released)),
+                (ms(14), key(space(), ButtonState::Pressed)),
+                (ms(14), PlatformEvent::TextInput(" ".into())),
+                (ms(14), key(space(), ButtonState::Released)),
+            ]
+        );
+        // Enter/Tab là phím điều khiển: không sinh TextInput (như đường cửa sổ).
+        let script = InputScript::new()
+            .type_text(Duration::ZERO, "\n", ms(1))
+            .unwrap();
+        assert_eq!(script.len(), 2);
+        assert!(
+            script
+                .events
+                .iter()
+                .all(|(_, e)| !matches!(e, PlatformEvent::TextInput(_)))
+        );
+    }
+
+    #[test]
+    fn type_text_is_delivered_as_key_text_key() {
+        let (app, log) = scripted(None, None);
+        let script = InputScript::new().type_text(ms(1), "ấ", ms(1)).unwrap();
+        let runner = HeadlessRunner::new(virtual_config(ms(10))).with_script(script);
+        match runner.run(app, |_| {}) {
+            Ok(()) => {}
+            Err(Error::Font(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => return,
+            Err(e) => panic!("{e}"),
+        }
+        let log = log.lock().unwrap();
+        assert_eq!(log.len(), 4, "{log:?}");
+        assert!(
+            log[1].starts_with("Key") && log[1].contains("Pressed"),
+            "{log:?}"
+        );
+        assert_eq!(log[2], "TextInput(\"ấ\")");
+        assert!(
+            log[3].starts_with("Key") && log[3].contains("Released"),
+            "{log:?}"
+        );
+    }
+
+    #[test]
+    fn scripted_events_count_toward_max_events() {
+        let (app, log) = scripted(None, None);
+        let script = InputScript::new().type_text(ms(1), "abc", ms(1)).unwrap(); // 9 sự kiện
+        let config = virtual_config(ms(100)).with_max_events(4);
+        let r = HeadlessRunner::new(config)
+            .with_script(script)
+            .run(app, |_| {});
+        if font_skip(&r) {
+            return;
+        }
+        assert!(matches!(r, Err(Error::Budget(_))), "{r:?}");
+        // `Resized` ban đầu + 3 sự kiện kịch bản đã tới app; sự kiện thứ 5 bị chặn.
+        assert_eq!(log.lock().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn app_exit_in_the_middle_of_the_script_stops_immediately() {
+        let (app, log) = scripted(None, Some("TextInput"));
+        let script = InputScript::new()
+            .with(ms(1), PlatformEvent::FocusChanged(true))
+            .unwrap()
+            .with(ms(2), PlatformEvent::TextInput("x".into()))
+            .unwrap()
+            .with(ms(2), PlatformEvent::FocusChanged(false))
+            .unwrap()
+            .with(ms(3), PlatformEvent::FocusChanged(false))
+            .unwrap();
+        // `duration` hữu hạn làm chốt: nếu `exit` không dừng được thì vòng lặp vẫn ngừng ở 100 ms
+        // và log có thêm sự kiện mốc 3 ms, nên assert dưới đây báo lỗi thay vì treo bộ test.
+        let config = virtual_config(ms(100));
+        let r = HeadlessRunner::new(config)
+            .with_script(script)
+            .run(app, |_| {});
+        if font_skip(&r) {
+            return;
+        }
+        r.unwrap();
+        let log = log.lock().unwrap();
+        assert_eq!(log.len(), 3, "{log:?}");
+        assert_eq!(log[2], "TextInput(\"x\")");
+    }
+
+    #[test]
+    fn run_without_script_equals_the_empty_runner() {
+        let a = Ticker::default();
+        let b = Ticker::default();
+        let (la, lb) = (a.log.clone(), b.log.clone());
+        let config = virtual_config(Duration::from_secs(1));
+        let ra = run(config, a, |_| {});
+        let rb = HeadlessRunner::new(config).run(b, |_| {});
+        if font_skip(&ra) {
+            return;
+        }
+        ra.unwrap();
+        rb.unwrap();
+        assert_eq!(*la.lock().unwrap(), *lb.lock().unwrap());
+        assert_eq!(*la.lock().unwrap(), conformance::expected());
+    }
+
+    /// Ghi (thời gian ảo kể từ `Resized` đầu, sự kiện) bằng `ctx.now`; hẹn một `Timer` ở 10 ms.
+    struct Stamped {
+        log: Arc<Mutex<Vec<(Duration, String)>>>,
+        origin: Option<Instant>,
+    }
+    impl App for Stamped {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            let origin = *self.origin.get_or_insert(ctx.now);
+            if matches!(event, PlatformEvent::Resized { .. }) {
+                ctx.set_timer_after(ms(10)).unwrap();
+            }
+            self.log
+                .lock()
+                .unwrap()
+                .push((ctx.now - origin, format!("{event:?}")));
+        }
+    }
+
+    /// Khoá mốc ảo: mỗi sự kiện kịch bản tới đúng mốc của nó, không dồn về `duration`. Nếu vòng chờ
+    /// không tính mốc kế tiếp của kịch bản thì đồng hồ ảo nhảy thẳng tới 1 s và test này đỏ.
+    #[test]
+    fn script_events_arrive_at_their_virtual_marks() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let app = Stamped {
+            log: log.clone(),
+            origin: None,
+        };
+        let script = InputScript::new()
+            .with(ms(15), PlatformEvent::FocusChanged(false))
+            .unwrap()
+            .with(ms(5), PlatformEvent::FocusChanged(true))
+            .unwrap()
+            .with(ms(10), PlatformEvent::TextInput("b".into()))
+            .unwrap();
+        let r = HeadlessRunner::new(virtual_config(Duration::from_secs(1)))
+            .with_script(script)
+            .run(app, |_| {});
+        if font_skip(&r) {
+            return;
+        }
+        r.unwrap();
+        let log = log.lock().unwrap();
+        let stamps: Vec<(Duration, &str)> = log
+            .iter()
+            .map(|(at, text)| (*at, text.split(['(', ' ']).next().unwrap_or(text)))
+            .collect();
+        assert_eq!(
+            stamps,
+            [
+                (Duration::ZERO, "Resized"),
+                (ms(5), "FocusChanged"),
+                (ms(10), "TextInput"),
+                (ms(10), "Timer"),
+                (ms(15), "FocusChanged"),
+            ],
+            "{log:?}"
+        );
+    }
+
+    fn focus() -> PlatformEvent {
+        PlatformEvent::FocusChanged(true)
+    }
+
+    /// Kịch bản có đúng `n` sự kiện, thêm theo mốc tăng dần (đường đuôi O(1)).
+    fn filled(n: usize) -> InputScript {
+        let mut script = InputScript::new();
+        for i in 0..n {
+            script
+                .push(Duration::from_nanos(i as u64), focus())
+                .unwrap();
+        }
+        script
+    }
+
+    #[test]
+    fn script_at_the_cap_rejects_one_more_event() {
+        let mut script = filled(MAX_SCRIPT_EVENTS);
+        assert_eq!(script.len(), MAX_SCRIPT_EVENTS);
+        let r = script.push(Duration::ZERO, focus());
+        assert!(matches!(r, Err(Error::Budget(_))), "{r:?}");
+        assert_eq!(script.len(), MAX_SCRIPT_EVENTS);
+        let r = script.type_text(Duration::ZERO, "a", ms(1));
+        assert!(matches!(r, Err(Error::Budget(_))), "{r:?}");
+    }
+
+    #[test]
+    fn type_text_that_would_cross_the_cap_is_rejected() {
+        // Một ký tự là 3 sự kiện: vừa đủ tới trần; hai ký tự thì vượt.
+        let r = filled(MAX_SCRIPT_EVENTS - 3).type_text(ms(1), "ab", ms(1));
+        assert!(matches!(r, Err(Error::Budget(_))), "{r:?}");
+        let full = filled(MAX_SCRIPT_EVENTS - 3)
+            .type_text(ms(1), "a", ms(1))
+            .unwrap();
+        assert_eq!(full.len(), MAX_SCRIPT_EVENTS);
+    }
+
+    #[test]
+    fn huge_type_text_is_rejected_up_front() {
+        // 10 triệu ký tự sẽ thành 30 triệu sự kiện; phải bị từ chối bằng kết quả, không cấp phát.
+        let text = "a".repeat(10_000_000);
+        let r = InputScript::new().type_text(Duration::ZERO, &text, ms(1));
+        assert!(matches!(r, Err(Error::Budget(_))), "{r:?}");
+        // Ký tự điều khiển (2 sự kiện mỗi ký tự) cũng được tính.
+        let text = "\n".repeat(MAX_SCRIPT_EVENTS / 2 + 1);
+        let r = InputScript::new().type_text(Duration::ZERO, &text, ms(1));
+        assert!(matches!(r, Err(Error::Budget(_))), "{r:?}");
+        // Dưới trần thì chạy bình thường.
+        let ok = InputScript::new()
+            .type_text(Duration::ZERO, &"\n".repeat(MAX_SCRIPT_EVENTS / 2), ms(1))
+            .unwrap();
+        assert_eq!(ok.len(), MAX_SCRIPT_EVENTS);
+    }
+
+    #[test]
+    fn type_text_keeps_older_events_first_at_the_same_mark_and_time_order() {
+        let existing = [ms(2), ms(5), ms(5), ms(9)];
+        let mut script = InputScript::new();
+        for (i, at) in existing.into_iter().enumerate() {
+            script
+                .push(at, PlatformEvent::TextInput(format!("old{i}")))
+                .unwrap();
+        }
+        // Ký tự thứ hai ở mốc 5 ms, cùng mốc với hai sự kiện cũ: cũ đứng trước.
+        let script = script.type_text(ms(0), "xy", ms(5)).unwrap();
+        let marks: Vec<Duration> = script.events.iter().map(|(at, _)| *at).collect();
+        assert!(marks.is_sorted(), "{marks:?}");
+        let at_5: Vec<String> = script
+            .events
+            .iter()
+            .filter(|(at, _)| *at == ms(5))
+            .map(|(_, e)| format!("{e:?}"))
+            .collect();
+        assert!(
+            at_5[0].contains("old1") && at_5[1].contains("old2"),
+            "{at_5:?}"
+        );
+        assert!(at_5[2].starts_with("Key"), "{at_5:?}");
+        assert_eq!(script.len(), 4 + 6);
+        // Thêm sau cùng mốc đuôi: đứng sau (đường đuôi giữ thứ tự thêm).
+        let mut script = script;
+        script
+            .push(ms(9), PlatformEvent::TextInput("last".into()))
+            .unwrap();
+        assert!(
+            format!("{:?}", script.events.last().unwrap().1).contains("last"),
+            "{:?}",
+            script.events
+        );
+    }
+
+    #[test]
+    fn script_time_that_overflows_instant_is_a_budget_error() {
+        for script in [
+            InputScript::new().with(Duration::MAX, focus()).unwrap(),
+            InputScript::new()
+                .type_text(Duration::MAX, "a", ms(1))
+                .unwrap(),
+        ] {
+            let r = HeadlessRunner::new(virtual_config(ms(10)))
+                .with_script(script)
+                .run(Recorder(Arc::default()), |_| {});
+            // Lỗi tràn được kiểm trước khi tạo `TextSystem`, nên không phụ thuộc font.
+            assert!(
+                matches!(&r, Err(Error::Budget(m)) if m.contains("script time")),
+                "{r:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn resized_with_bad_size_is_accepted_by_push_and_harmless_when_nothing_draws() {
+        let sizes = [
+            Size::new(0.0, 0.0),
+            Size::new(-5.0, 10.0),
+            Size::new(f32::NAN, 10.0),
+        ];
+        let mut script = InputScript::new();
+        for (i, size) in sizes.into_iter().enumerate() {
+            let event = PlatformEvent::Resized {
+                size,
+                scale_factor: 1.0,
+            };
+            script.push(ms(i as u64 + 1), event).unwrap();
+        }
+        let (app, log) = scripted(None, None);
+        let r = HeadlessRunner::new(virtual_config(ms(50)))
+            .with_script(script)
+            .run(app, |_| panic!("app này không được vẽ"));
+        if font_skip(&r) {
+            return;
+        }
+        r.unwrap();
+        assert_eq!(log.lock().unwrap().len(), 4);
+    }
+
+    // --- Thứ tự phát: các trường hợp Codex nêu ở vòng r4, và mô hình tham chiếu. ---
+
+    /// Chạy với đồng hồ ảo thật (`VirtualPacer`) và `TextSystem::deterministic`: không cần font.
+    fn drive_virtual(
+        config: HeadlessConfig,
+        script: InputScript,
+        app: impl App,
+    ) -> Result<(), Error> {
+        drive_with(
+            config,
+            script,
+            app,
+            |_| panic!("app này không được vẽ"),
+            &VirtualPacer(ManualClock::new()),
+            || Ok(TextSystem::deterministic()),
+        )
+    }
+
+    /// Hẹn lại `0 ms` và xin khung ở mỗi lần hẹn nổ; thoát ở khung thứ `stop`.
+    struct ZeroTimerWithFrames {
+        log: Arc<Mutex<Vec<String>>>,
+        frames: u32,
+        stop: u32,
+    }
+    impl App for ZeroTimerWithFrames {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            let text = match event {
+                PlatformEvent::Resized { .. } => {
+                    ctx.set_timer_after(Duration::ZERO).unwrap();
+                    "Resized"
+                }
+                PlatformEvent::Timer(_) => {
+                    ctx.set_timer_after(Duration::ZERO).unwrap();
+                    ctx.request_redraw();
+                    "Timer"
+                }
+                PlatformEvent::RedrawRequested => {
+                    self.frames += 1;
+                    if self.frames == self.stop {
+                        ctx.exit();
+                    }
+                    "Redraw"
+                }
+                _ => "other",
+            };
+            self.log.lock().unwrap().push(text.to_string());
+        }
+    }
+
+    /// Codex r4 (chặn): hẹn tự đặt lại `0 ms` kèm `request_redraw` không được bỏ đói khung. Trước
+    /// đây mọi hẹn đến hạn được phát trước khi xét khung, nên app chạy tới `Error::Budget` mà không
+    /// nhận khung nào.
+    #[test]
+    fn a_zero_delay_timer_loop_that_requests_frames_still_gets_frames() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let app = ZeroTimerWithFrames {
+            log: log.clone(),
+            frames: 0,
+            stop: 3,
+        };
+        let config = virtual_config(Duration::from_secs(1)).with_max_events(1_000);
+        drive_virtual(config, InputScript::new(), app).unwrap();
+        // Hẹn tạo trong callback có trước khung callback đó xin; hẹn tạo sau khi khung đã chờ thì
+        // đi sau khung: một khung sau mỗi hai hẹn.
+        let cycle = ["Timer", "Timer", "Redraw"];
+        let expected: Vec<&str> = std::iter::once("Resized")
+            .chain(cycle.iter().copied().cycle().take(9))
+            .collect();
+        assert_eq!(*log.lock().unwrap(), expected);
+    }
+
+    /// Ở `Resized` đặt hai hẹn cùng mốc 10 ms (`a`, `b`); khi `a` nổ, đặt `c` tại mốc 5 ms (đã qua).
+    struct SameMarkBatch {
+        origin: Option<Instant>,
+        names: std::collections::HashMap<crate::runtime::scheduler::TimerId, &'static str>,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+    impl App for SameMarkBatch {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            let origin = *self.origin.get_or_insert(ctx.now);
+            match event {
+                PlatformEvent::Resized { .. } => {
+                    for name in ["a", "b"] {
+                        let id = ctx.set_timer_after(ms(10)).unwrap();
+                        self.names.insert(id, name);
+                    }
+                }
+                PlatformEvent::Timer(id) => {
+                    let name = self.names[&id];
+                    if name == "a" {
+                        let id = ctx.set_timer_at(origin + ms(5)).unwrap();
+                        self.names.insert(id, "c");
+                    }
+                    self.log.lock().unwrap().push(name.to_string());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Codex r4 (nên sửa): hẹn được lấy từng cái một, không cả lô cùng deadline; hẹn `c` mốc 5 ms
+    /// tạo trong callback của `a` đi trước `b` mốc 10 ms.
+    #[test]
+    fn a_timer_created_with_an_earlier_mark_overtakes_the_rest_of_a_same_deadline_batch() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let app = SameMarkBatch {
+            origin: None,
+            names: std::collections::HashMap::new(),
+            log: log.clone(),
+        };
+        drive_virtual(virtual_config(ms(100)), InputScript::new(), app).unwrap();
+        assert_eq!(*log.lock().unwrap(), ["a", "c", "b"]);
+    }
+
+    /// Bật vẽ liên tục ở `Resized`, rồi ghi `(nhãn, thời điểm tính từ lúc bắt đầu)` của khung và hẹn.
+    /// `redraw_after`: `request_redraw_after` ở `Resized`; `notify_after`: một hẹn `Timer` ở
+    /// `Resized`, và `redraw_on_timer` cho hẹn đó gọi `request_redraw` khi nổ.
+    struct ContinuousProbe {
+        origin: Option<Instant>,
+        redraw_after: Option<Duration>,
+        notify_after: Option<Duration>,
+        redraw_on_timer: bool,
+        log: Arc<Mutex<Vec<(&'static str, Duration)>>>,
+    }
+
+    impl ContinuousProbe {
+        fn new(log: &Arc<Mutex<Vec<(&'static str, Duration)>>>) -> Self {
+            Self {
+                origin: None,
+                redraw_after: None,
+                notify_after: None,
+                redraw_on_timer: false,
+                log: log.clone(),
+            }
+        }
+    }
+
+    impl App for ContinuousProbe {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            let origin = *self.origin.get_or_insert(ctx.now);
+            let at = ctx.now.duration_since(origin);
+            match event {
+                PlatformEvent::Resized { .. } => {
+                    ctx.set_redraw_mode(RedrawMode::Continuous);
+                    if let Some(after) = self.redraw_after {
+                        ctx.request_redraw_after(after).unwrap();
+                    }
+                    if let Some(after) = self.notify_after {
+                        ctx.set_timer_after(after).unwrap();
+                    }
+                }
+                PlatformEvent::Timer(_) => {
+                    if self.redraw_on_timer {
+                        ctx.request_redraw();
+                    }
+                    self.log.lock().unwrap().push(("timer", at));
+                }
+                PlatformEvent::RedrawRequested => self.log.lock().unwrap().push(("frame", at)),
+                _ => {}
+            }
+        }
+    }
+
+    fn frames_of(log: &Arc<Mutex<Vec<(&'static str, Duration)>>>) -> Vec<Duration> {
+        let log = log.lock().unwrap();
+        log.iter()
+            .filter(|(what, _)| *what == "frame")
+            .map(|(_, at)| *at)
+            .collect()
+    }
+
+    /// Codex r5 (nên sửa): ở `Continuous`, sau khung 0 ms khung kế tiếp chờ tới 16,667 ms; hẹn redraw
+    /// đến hạn ở 5 ms từng bị gộp vào khung đó nên `duration = 10 ms` không có khung nào cho hẹn.
+    /// Yêu cầu khung rõ ràng đến hạn sớm hơn khung đang chờ thì khung được đặt lại sớm hơn.
+    #[test]
+    fn a_redraw_timer_due_before_the_paced_frame_moves_the_frame_earlier() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut app = ContinuousProbe::new(&log);
+        app.redraw_after = Some(ms(5));
+        drive_virtual(virtual_config(ms(10)), InputScript::new(), app).unwrap();
+        assert_eq!(frames_of(&log), [Duration::ZERO, ms(5)]);
+    }
+
+    /// Cùng quy tắc cho `request_redraw` gọi trong một callback không phải khung.
+    #[test]
+    fn request_redraw_in_a_callback_before_the_paced_frame_moves_the_frame_earlier() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut app = ContinuousProbe::new(&log);
+        app.notify_after = Some(ms(5));
+        app.redraw_on_timer = true;
+        drive_virtual(virtual_config(ms(10)), InputScript::new(), app).unwrap();
+        assert_eq!(frames_of(&log), [Duration::ZERO, ms(5)]);
+    }
+
+    /// Khung tự xin vì đang vẽ liên tục không kéo khung đang chờ sớm lên: nhịp 16,667 ms được giữ
+    /// dù có hẹn `Timer` thường nổ giữa hai khung.
+    #[test]
+    fn continuous_pacing_is_kept_when_an_ordinary_event_arrives_between_frames() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut app = ContinuousProbe::new(&log);
+        app.notify_after = Some(ms(5));
+        drive_virtual(virtual_config(ms(30)), InputScript::new(), app).unwrap();
+        assert_eq!(
+            frames_of(&log),
+            [Duration::ZERO, Duration::from_micros(16_667)]
+        );
+    }
+
+    /// Yêu cầu có mốc đúng bằng khung đang chờ thì gộp: không thêm khung.
+    #[test]
+    fn a_redraw_timer_due_at_the_paced_frame_mark_is_merged() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut app = ContinuousProbe::new(&log);
+        app.redraw_after = Some(Duration::from_micros(16_667));
+        drive_virtual(virtual_config(ms(30)), InputScript::new(), app).unwrap();
+        assert_eq!(
+            frames_of(&log),
+            [Duration::ZERO, Duration::from_micros(16_667)]
+        );
+    }
+
+    /// Khung đang chờ ở 33,334 ms (sau khung 16,667 ms) bị hẹn redraw 20 ms kéo về 20 ms.
+    #[test]
+    fn a_redraw_timer_after_a_frame_moves_the_next_paced_frame_earlier() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut app = ContinuousProbe::new(&log);
+        app.redraw_after = Some(ms(20));
+        drive_virtual(virtual_config(ms(30)), InputScript::new(), app).unwrap();
+        assert_eq!(
+            frames_of(&log),
+            [Duration::ZERO, Duration::from_micros(16_667), ms(20)]
+        );
+    }
+
+    /// PRNG SplitMix64: xác định theo hạt giống, không thêm crate.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+
+        fn pick(&mut self, items: &[u64]) -> u64 {
+            items[(self.next() % items.len() as u64) as usize]
+        }
+    }
+
+    /// Hành vi của một hẹn `Timer` khi nổ.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Behavior {
+        /// Hành động ngẫu nhiên; `depth` chặn độ sâu cây hẹn nên kịch bản hữu hạn.
+        Random { depth: u32 },
+        /// Tự hẹn lại sau `delay` ms (còn `left` lần), có hoặc không xin khung.
+        Reset { delay: u64, left: u64, redraw: bool },
+    }
+
+    /// Ai nhận sự kiện; cùng một hàm [`plan`] quyết định hành động cho app thật và cho mô hình.
+    #[derive(Debug, Clone, Copy)]
+    enum Who {
+        Resized,
+        Script(u64),
+        Timer(u64, Behavior),
+        Frame(u64),
+        Woken(u64),
+    }
+
+    /// Một hành động của app trong callback. Mốc và độ trễ tính bằng ms.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Act {
+        /// `set_timer_after`.
+        TimerAfter(u64, Behavior),
+        /// `set_timer_at` tại mốc tuyệt đối (tính từ đầu chạy; có thể đã qua).
+        TimerAt(u64, Behavior),
+        /// `request_redraw_after`.
+        RedrawAfter(u64),
+        /// `request_redraw`.
+        Redraw,
+        /// `Proxy::wake` gọi ngay trong callback.
+        Wake,
+        /// `Proxy::request_redraw` gọi ngay trong callback.
+        ProxyRedraw,
+        /// Đồng hồ nhảy (callback chạy lâu).
+        Jump(u64),
+        /// `set_redraw_mode(Continuous)`.
+        Continuous,
+    }
+
+    const MAX_DEPTH: u32 = 3;
+
+    /// Mô hình tính bằng micro-giây để biểu diễn đúng nhịp `CONTINUOUS_INTERVAL` (16 667 µs).
+    const US: u64 = 1_000;
+    const INTERVAL_US: u64 = 16_667;
+
+    fn random_acts(rng: &mut Rng, depth: u32, out: &mut Vec<Act>) {
+        let child = Behavior::Random { depth: depth + 1 };
+        let spawn = depth < MAX_DEPTH;
+        for _ in 0..rng.below(4) {
+            let act = match rng.below(100) {
+                0..25 if spawn => Act::TimerAfter(rng.pick(&[0, 0, 1, 2, 5, 10, 25]), child),
+                25..35 if spawn => Act::TimerAt(rng.below(80), child),
+                35..45 => Act::RedrawAfter(rng.pick(&[0, 1, 5, 20])),
+                45..65 => Act::Redraw,
+                65..70 => Act::Wake,
+                70..75 => Act::ProxyRedraw,
+                75..85 => Act::Jump(rng.pick(&[1, 3, 17, 40, 150])),
+                85..92 if spawn => {
+                    let delay = rng.pick(&[0, 0, 4]);
+                    let left = rng.below(15);
+                    let redraw = rng.below(2) == 0;
+                    Act::TimerAfter(
+                        delay,
+                        Behavior::Reset {
+                            delay,
+                            left,
+                            redraw,
+                        },
+                    )
+                }
+                _ => continue,
+            };
+            out.push(act);
+        }
+    }
+
+    /// Hành động khi `who` nhận sự kiện: chỉ phụ thuộc hạt giống và danh tính, không phụ thuộc thứ
+    /// tự phát, nên app thật và mô hình làm y như nhau.
+    fn plan(seed: u64, who: Who) -> Vec<Act> {
+        let code = match who {
+            Who::Resized => 1 << 60,
+            Who::Script(i) => (2 << 60) | i,
+            Who::Timer(n, _) => (3 << 60) | n,
+            Who::Frame(k) => (4 << 60) | k,
+            Who::Woken(k) => (5 << 60) | k,
+        };
+        let mut rng = Rng(seed ^ Rng(code).next());
+        let mut acts = Vec::new();
+        match who {
+            Who::Resized | Who::Script(_) => random_acts(&mut rng, 0, &mut acts),
+            Who::Timer(_, Behavior::Random { depth }) => random_acts(&mut rng, depth, &mut acts),
+            Who::Timer(
+                _,
+                Behavior::Reset {
+                    delay,
+                    left,
+                    redraw,
+                },
+            ) => {
+                if left > 0 {
+                    let again = Behavior::Reset {
+                        delay,
+                        left: left - 1,
+                        redraw,
+                    };
+                    acts.push(Act::TimerAfter(delay, again));
+                }
+                if redraw {
+                    acts.push(Act::Redraw);
+                }
+            }
+            // Khung và `Woken` chỉ hành động vài lần đầu: chặn chuỗi khung/đánh thức vô hạn.
+            Who::Frame(k) if k < 6 => random_acts(&mut rng, MAX_DEPTH - 1, &mut acts),
+            Who::Woken(k) if k < 3 => random_acts(&mut rng, MAX_DEPTH - 1, &mut acts),
+            Who::Frame(_) | Who::Woken(_) => {}
+        }
+        acts
+    }
+
+    #[derive(Debug)]
+    struct Scenario {
+        seed: u64,
+        /// Mốc (ms) của sự kiện kịch bản `s0`, `s1`, ... theo thứ tự thêm (không cần tăng dần).
+        script: Vec<u64>,
+        duration: u64,
+        /// `Resized` khởi động một hẹn tự đặt lại `0 ms` vô hạn, kèm `request_redraw`.
+        starver: bool,
+        /// Thoát ở khung thứ mấy (đếm từ 1).
+        exit_after_frames: Option<u64>,
+        /// `Resized` bật `RedrawMode::Continuous`: khung chờ có mốc tương lai (nhịp 16,667 ms).
+        continuous: bool,
+    }
+
+    fn scenario(index: u64) -> Scenario {
+        let mut rng = Rng(0x00C0_FFEE ^ index.wrapping_mul(0x2545_F491_4F6C_DD1D));
+        let seed = rng.next();
+        let script = (0..rng.below(13)).map(|_| rng.below(70)).collect();
+        let duration = rng.pick(&[30, 60, 100]);
+        let starver = rng.below(6) == 0;
+        let exit_after_frames = (starver || rng.below(4) == 0).then(|| 1 + rng.below(3));
+        let continuous = rng.below(3) == 0;
+        Scenario {
+            seed,
+            script,
+            duration,
+            starver,
+            exit_after_frames,
+            continuous,
+        }
+    }
+
+    fn acts_for(sc: &Scenario, who: Who) -> Vec<Act> {
+        let mut acts = plan(sc.seed, who);
+        if sc.starver && matches!(who, Who::Resized) {
+            let forever = Behavior::Reset {
+                delay: 0,
+                left: u64::MAX,
+                redraw: true,
+            };
+            acts.push(Act::TimerAfter(0, forever));
+        }
+        if sc.continuous && matches!(who, Who::Resized) {
+            acts.push(Act::Continuous);
+        }
+        acts
+    }
+
+    /// Kết thúc một lần chạy.
+    #[derive(Debug, PartialEq)]
+    enum Finish {
+        Ok,
+        Budget,
+    }
+
+    /// Việc trong mô hình.
+    #[derive(Debug, Clone, Copy)]
+    enum Job {
+        Script(u64),
+        Timer(u64, Behavior),
+        RedrawTimer,
+    }
+
+    /// Mô hình tham chiếu: một danh sách phẳng, mỗi bước lấy việc đến hạn có `(mốc, dấu tạo)` nhỏ
+    /// nhất. Dấu tạo là MỘT bộ đếm chung tăng theo thứ tự tạo: sự kiện kịch bản (đã sắp ổn định
+    /// theo mốc) lấy các số đầu, rồi hẹn giờ, khung và `Woken` lấy số khi được tạo. Khung xin trong
+    /// callback được tạo khi callback xong, với mốc là đồng hồ lúc callback bắt đầu; khung từ hẹn
+    /// redraw có mốc là deadline; khung và `Woken` từ `Proxy` có mốc là lúc nhận ở đầu bước. Yêu
+    /// cầu khung rõ ràng sớm hơn khung chờ thì đặt lại khung về mốc đó; ở `Continuous`, khung tự xin
+    /// sau một khung có mốc không sớm hơn đồng hồ lúc xong khung cộng một nhịp, và chỉ lấp chỗ trống.
+    /// Mốc tính bằng micro-giây.
+    struct Model<'s> {
+        sc: &'s Scenario,
+        end: u64,
+        max_events: u64,
+        clock: u64,
+        /// (mốc, dấu tạo, việc)
+        jobs: Vec<(u64, u64, Job)>,
+        frame: Option<(u64, u64)>,
+        woken: Option<(u64, u64)>,
+        proxy_wake: bool,
+        proxy_redraw: bool,
+        continuous: bool,
+        stamps: u64,
+        timers_made: u64,
+        frames: u64,
+        wokens: u64,
+        events: u64,
+        log: Vec<String>,
+        stats: Stats,
+        last_mark: u64,
+    }
+
+    /// Số liệu phủ của bộ sinh: chứng minh các trường hợp khó thật sự xảy ra.
+    #[derive(Debug, Default, Clone, Copy)]
+    struct Stats {
+        /// Đồng hồ nhảy qua `duration` trong một callback.
+        jumps_past_end: u64,
+        /// Việc phát có mốc sớm hơn việc phát ngay trước (tạo muộn với mốc đã qua).
+        earlier_marks: u64,
+        /// Việc phát cùng mốc với việc ngay trước.
+        ties: u64,
+        /// Yêu cầu khung rõ ràng đặt lại khung chờ về mốc sớm hơn.
+        pulled_frames: u64,
+    }
+
+    impl Model<'_> {
+        fn stamp(&mut self) -> u64 {
+            self.stamps += 1;
+            self.stamps
+        }
+
+        /// Một callback. `Err` nếu vượt `max_events`; `Ok(true)` nếu app thoát.
+        fn react(&mut self, who: Who, label: String) -> Result<bool, Finish> {
+            self.events += 1;
+            if self.events > self.max_events {
+                return Err(Finish::Budget);
+            }
+            self.log.push(label);
+            let now = self.clock;
+            let mut redraw = false;
+            for act in acts_for(self.sc, who) {
+                match act {
+                    Act::TimerAfter(delay, behavior) => {
+                        self.add_timer(now + delay * US, behavior);
+                    }
+                    Act::TimerAt(at, behavior) => self.add_timer(at * US, behavior),
+                    Act::RedrawAfter(delay) => {
+                        let stamp = self.stamp();
+                        self.jobs.push((now + delay * US, stamp, Job::RedrawTimer));
+                        self.timers_made += 1;
+                    }
+                    Act::Redraw => redraw = true,
+                    Act::Wake => self.proxy_wake = true,
+                    Act::ProxyRedraw => self.proxy_redraw = true,
+                    Act::Jump(by) => {
+                        if self.clock <= self.end && self.clock + by * US > self.end {
+                            self.stats.jumps_past_end += 1;
+                        }
+                        self.clock += by * US;
+                    }
+                    Act::Continuous => self.continuous = true,
+                }
+            }
+            if let Who::Frame(k) = who
+                && self.sc.exit_after_frames == Some(k + 1)
+            {
+                return Ok(true);
+            }
+            if redraw || self.continuous {
+                let mut mark = now;
+                if matches!(who, Who::Frame(_)) && self.continuous {
+                    mark = mark.max(self.clock + INTERVAL_US);
+                }
+                if redraw {
+                    self.request_frame(mark);
+                } else if self.frame.is_none() {
+                    self.frame = Some((mark, self.stamp()));
+                }
+            }
+            Ok(false)
+        }
+
+        /// Yêu cầu khung rõ ràng: khung chờ ở `min(mốc khung chờ, mark)`.
+        fn request_frame(&mut self, mark: u64) {
+            match self.frame {
+                Some((at, _)) if at <= mark => {}
+                existing => {
+                    if existing.is_some() {
+                        self.stats.pulled_frames += 1;
+                    }
+                    self.frame = Some((mark, self.stamp()));
+                }
+            }
+        }
+
+        fn add_timer(&mut self, mark: u64, behavior: Behavior) {
+            let stamp = self.stamp();
+            self.jobs
+                .push((mark, stamp, Job::Timer(self.timers_made, behavior)));
+            self.timers_made += 1;
+        }
+
+        fn run(mut self) -> (Vec<String>, Finish, Stats) {
+            let finish = self.run_inner().err().unwrap_or(Finish::Ok);
+            (self.log, finish, self.stats)
+        }
+
+        fn run_inner(&mut self) -> Result<(), Finish> {
+            let mut order: Vec<(u64, u64)> = self.sc.script.iter().copied().zip(0..).collect();
+            order.sort_by_key(|(at, _)| *at); // ổn định: trùng mốc giữ thứ tự thêm
+            for (at, i) in order {
+                let stamp = self.stamp();
+                self.jobs.push((at * US, stamp, Job::Script(i)));
+            }
+            if self.react(Who::Resized, "R".into())? {
+                return Ok(());
+            }
+            loop {
+                if std::mem::take(&mut self.proxy_wake) && self.woken.is_none() {
+                    self.woken = Some((self.clock, self.stamp()));
+                }
+                if std::mem::take(&mut self.proxy_redraw) {
+                    self.request_frame(self.clock);
+                }
+                // `None`: khung; `Some(usize::MAX)`: `Woken`; còn lại: chỉ số trong `jobs`.
+                let mut best: Option<(u64, u64, Option<usize>)> = None;
+                let mut consider = |mark: u64, stamp: u64, which: Option<usize>| {
+                    if best.is_none_or(|(m, s, _)| (mark, stamp) < (m, s)) {
+                        best = Some((mark, stamp, which));
+                    }
+                };
+                for (i, (mark, stamp, _)) in self.jobs.iter().enumerate() {
+                    consider(*mark, *stamp, Some(i));
+                }
+                if let Some((mark, stamp)) = self.woken {
+                    consider(mark, stamp, Some(usize::MAX));
+                }
+                if let Some((mark, stamp)) = self.frame {
+                    consider(mark, stamp, None);
+                }
+                match best {
+                    Some((mark, _, which)) if mark <= self.clock && mark <= self.end => {
+                        match mark.cmp(&self.last_mark) {
+                            std::cmp::Ordering::Less => self.stats.earlier_marks += 1,
+                            std::cmp::Ordering::Equal => self.stats.ties += 1,
+                            std::cmp::Ordering::Greater => {}
+                        }
+                        self.last_mark = mark;
+                        let exit = match which {
+                            None => {
+                                self.frame = None;
+                                let k = self.frames;
+                                self.frames += 1;
+                                self.react(Who::Frame(k), "F".into())?
+                            }
+                            Some(usize::MAX) => {
+                                self.woken = None;
+                                let k = self.wokens;
+                                self.wokens += 1;
+                                self.react(Who::Woken(k), "W".into())?
+                            }
+                            Some(i) => match self.jobs.remove(i).2 {
+                                Job::Script(i) => self.react(Who::Script(i), format!("s{i}"))?,
+                                Job::Timer(n, behavior) => {
+                                    self.react(Who::Timer(n, behavior), format!("t{n}"))?
+                                }
+                                Job::RedrawTimer => {
+                                    self.request_frame(mark);
+                                    false
+                                }
+                            },
+                        };
+                        if exit {
+                            return Ok(());
+                        }
+                    }
+                    _ if self.clock >= self.end => return Ok(()),
+                    _ => {
+                        let next = best.map_or(self.end, |(mark, _, _)| mark);
+                        self.clock = next.min(self.end);
+                    }
+                }
+            }
+        }
+    }
+
+    fn model(sc: &Scenario, max_events: u64) -> (Vec<String>, Finish, Stats) {
+        Model {
+            sc,
+            end: sc.duration * US,
+            max_events,
+            clock: 0,
+            jobs: Vec::new(),
+            frame: None,
+            woken: None,
+            proxy_wake: false,
+            proxy_redraw: false,
+            continuous: false,
+            stamps: 0,
+            timers_made: 0,
+            frames: 0,
+            wokens: 0,
+            events: 0,
+            log: Vec::new(),
+            stats: Stats::default(),
+            last_mark: 0,
+        }
+        .run()
+    }
+
+    /// App thật làm theo [`acts_for`] và ghi nhãn giống mô hình (`R`, `s<i>`, `t<n>`, `F`, `W`).
+    struct Planned<'s> {
+        sc: &'s Scenario,
+        base: Instant,
+        elapsed: std::rc::Rc<std::cell::Cell<Duration>>,
+        names: std::collections::HashMap<crate::runtime::scheduler::TimerId, (u64, Behavior)>,
+        made: u64,
+        frames: u64,
+        wokens: u64,
+        log: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    }
+
+    impl App for Planned<'_> {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            let (who, label) = match &event {
+                PlatformEvent::Resized { .. } => (Who::Resized, "R".to_string()),
+                PlatformEvent::TextInput(name) => {
+                    (Who::Script(name[1..].parse().unwrap()), name.clone())
+                }
+                PlatformEvent::Timer(id) => {
+                    let (n, behavior) = self.names[id];
+                    (Who::Timer(n, behavior), format!("t{n}"))
+                }
+                PlatformEvent::RedrawRequested => {
+                    self.frames += 1;
+                    (Who::Frame(self.frames - 1), "F".to_string())
+                }
+                PlatformEvent::Woken => {
+                    self.wokens += 1;
+                    (Who::Woken(self.wokens - 1), "W".to_string())
+                }
+                other => panic!("sự kiện ngoài kịch bản: {other:?}"),
+            };
+            self.log.borrow_mut().push(label);
+            for act in acts_for(self.sc, who) {
+                match act {
+                    Act::TimerAfter(delay, behavior) => {
+                        let id = ctx.set_timer_after(ms(delay)).unwrap();
+                        self.names.insert(id, (self.made, behavior));
+                        self.made += 1;
+                    }
+                    Act::TimerAt(at, behavior) => {
+                        let id = ctx.set_timer_at(self.base + ms(at)).unwrap();
+                        self.names.insert(id, (self.made, behavior));
+                        self.made += 1;
+                    }
+                    Act::RedrawAfter(delay) => {
+                        ctx.request_redraw_after(ms(delay)).unwrap();
+                        self.made += 1;
+                    }
+                    Act::Redraw => ctx.request_redraw(),
+                    Act::Wake => ctx.proxy().wake().unwrap(),
+                    Act::ProxyRedraw => ctx.proxy().request_redraw().unwrap(),
+                    Act::Jump(by) => self.elapsed.set(self.elapsed.get() + ms(by)),
+                    Act::Continuous => ctx.set_redraw_mode(RedrawMode::Continuous),
+                }
+            }
+            if let Who::Frame(k) = who
+                && self.sc.exit_after_frames == Some(k + 1)
+            {
+                ctx.exit();
+            }
+        }
+    }
+
+    fn run_planned(sc: &Scenario, max_events: u64) -> (Vec<String>, Finish) {
+        let elapsed = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+        let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let base = Instant::now();
+        let app = Planned {
+            sc,
+            base,
+            elapsed: elapsed.clone(),
+            names: std::collections::HashMap::new(),
+            made: 0,
+            frames: 0,
+            wokens: 0,
+            log: log.clone(),
+        };
+        let mut input = InputScript::new();
+        for (i, at) in sc.script.iter().enumerate() {
+            input
+                .push(ms(*at), PlatformEvent::TextInput(format!("s{i}")))
+                .unwrap();
+        }
+        let config = virtual_config(ms(sc.duration)).with_max_events(max_events);
+        let r = drive_with(
+            config,
+            input,
+            app,
+            |_| panic!("app này không được vẽ"),
+            &SharedClockPacer { base, elapsed },
+            || Ok(TextSystem::deterministic()),
+        );
+        let finish = match r {
+            Ok(()) => Finish::Ok,
+            Err(Error::Budget(_)) => Finish::Budget,
+            Err(e) => panic!("{e}"),
+        };
+        (log.take(), finish)
+    }
+
+    /// Thứ tự phát thật khớp mô hình tham chiếu trên 600 kịch bản ngẫu nhiên (hạt giống cố định):
+    /// hẹn giờ, hẹn tự đặt lại `0 ms` và `> 0`, hẹn vào quá khứ, sự kiện kịch bản trùng mốc, khung
+    /// (`request_redraw`, hẹn redraw, `Proxy`), `Woken`, đồng hồ nhảy xa (kể cả quá `duration`), và
+    /// vẽ liên tục (khung chờ có mốc tương lai, bị yêu cầu rõ ràng sớm hơn đặt lại).
+    /// Mọi kịch bản hữu hạn hoặc thoát ở một khung, nên `Error::Budget` là sai: khung không được
+    /// bỏ đói, kể cả bởi hẹn `0 ms` vô hạn.
+    #[test]
+    fn delivery_order_matches_the_reference_model_on_random_scenarios() {
+        const SCENARIOS: u64 = 600;
+        const MAX_EVENTS: u64 = 20_000;
+        let mut total = Stats::default();
+        let (mut starvers, mut frames, mut events, mut continuous) = (0, 0, 0, 0);
+        for index in 0..SCENARIOS {
+            let sc = scenario(index);
+            let (log, finish, stats) = model(&sc, MAX_EVENTS);
+            let actual = run_planned(&sc, MAX_EVENTS);
+            assert_eq!(actual, (log, finish), "kịch bản {index}: {sc:?}");
+            assert_eq!(
+                actual.1,
+                Finish::Ok,
+                "kịch bản {index} chạy tới Error::Budget: {sc:?}"
+            );
+            starvers += u64::from(sc.starver);
+            frames += actual.0.iter().filter(|e| *e == "F").count();
+            events += actual.0.len();
+            total.jumps_past_end += stats.jumps_past_end;
+            total.earlier_marks += stats.earlier_marks;
+            total.ties += stats.ties;
+            total.pulled_frames += stats.pulled_frames;
+            continuous += u64::from(sc.continuous);
+        }
+        // Bộ sinh thật sự phủ các trường hợp khó (không chỉ chạy rỗng).
+        assert!(starvers >= 50, "{starvers}");
+        assert!(frames >= 600, "{frames}");
+        assert!(events >= 6_000, "{events}");
+        assert!(total.jumps_past_end >= 30, "{total:?}");
+        assert!(total.earlier_marks >= 30, "{total:?}");
+        assert!(total.ties >= 300, "{total:?}");
+        assert!(continuous >= 100, "{continuous}");
+        assert!(total.pulled_frames >= 300, "{total:?}");
     }
 }

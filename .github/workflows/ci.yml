@@ -63,6 +63,7 @@ jobs:
         limits
         lifecycle
         headless
+        headless_script
         viewport_text
         text_spans_render
         budget
