@@ -3,8 +3,9 @@
 //! Phím (khi cửa sổ có focus):
 //! - `C`: chép chuỗi Việt tổ hợp (NFD) vào clipboard; dán sang Notepad để xem.
 //! - `L`: chép chuỗi 10 MiB (ASCII).
-//! - `V` hoặc nhả chuột giữa: xin đọc clipboard; in độ dài, thời gian từ lúc xin tới lúc nhận, và hex của
-//!   tối đa 64 byte đầu (để so byte với chuỗi đã chép từ Notepad).
+//! - `V` hoặc nhả chuột giữa: xin đọc clipboard; in độ dài, thời gian từ lúc xin tới lúc nhận và kết quả
+//!   so khớp từng byte với chuỗi NFD / chuỗi hẹn giờ của probe. KHÔNG in nội dung clipboard (nó có thể là
+//!   dữ liệu riêng tư không liên quan tới probe); xem phần "Quyền riêng tư" dưới.
 //! - `T`: xin đọc từ hẹn giờ 1 s sau (không phải cử chỉ): phải in `NotAllowed`.
 //! - `W`: hẹn giờ 8 s rồi chép chuỗi `GHI-TU-HEN-GIO` (không phải cử chỉ, nhưng ghi không cần cử chỉ).
 //!   Nhấn `W`, chuyển sang cửa sổ khác trước 8 s, đến hạn thì probe in `ghi từ hẹn giờ khi focus=false`
@@ -12,10 +13,16 @@
 //!   `GHI-TU-HEN-GIO`.
 //! - `Esc` hoặc đóng cửa sổ: thoát.
 //!
-//! Kết quả hiện ngay trong cửa sổ (và vẫn in ra console như cũ): dòng phím ở trên cùng, 12 dòng kết quả
-//! mới nhất (dòng mới ở dưới; xanh = đạt, đỏ = sai/lỗi, xám = thông tin) và chuỗi clipboard vừa đọc (tối
-//! đa 120 ký tự, cắt có `…`) để thấy dấu tiếng Việt. Màu chỉ là gợi ý theo kỳ vọng của từng bước; tiêu chí
-//! đạt vẫn là bảng trong `docs/research/clipboard-windows.md`.
+//! Kết quả hiện ngay trong cửa sổ (và vẫn in ra console): dòng phím ở trên cùng, 12 dòng kết quả mới nhất
+//! (dòng mới ở dưới; xanh = đạt, đỏ = sai/lỗi, xám = thông tin) và chuỗi clipboard vừa đọc (tối đa 120 ký
+//! tự, cắt có `…`) để thấy dấu tiếng Việt. Màu chỉ là gợi ý theo kỳ vọng của từng bước; tiêu chí đạt vẫn là
+//! bảng trong `docs/research/clipboard-windows.md`.
+//!
+//! Quyền riêng tư: clipboard có thể chứa bất cứ thứ gì người dùng vừa chép. Probe chỉ hiện nội dung trong
+//! cửa sổ khi nó đúng là chuỗi mẫu của probe (NFD hoặc `GHI-TU-HEN-GIO`); nội dung khác chỉ hiện độ dài
+//! ("nội dung khác"). Console chỉ in độ dài, thời gian và kết quả so khớp. Hex 64 byte đầu chỉ được in khi
+//! người chạy bật rõ ràng bằng đối số `--hex` hoặc biến môi trường `MACON_PROBE_HEX=1`: chế độ đó IN NỘI
+//! DUNG CLIPBOARD ra terminal, đừng dùng khi clipboard có dữ liệu riêng tư và đừng dán dòng đó vào tài liệu.
 //!
 //! Chạy: `cargo run -p macon-engine --example clipboard_probe`. Kết quả ghi vào
 //! `docs/research/clipboard-windows.md`.
@@ -124,8 +131,39 @@ struct Probe {
     last_write: Option<Written>,
     /// Các dòng kết quả mới nhất, dòng mới ở cuối.
     log: VecDeque<(Tone, String)>,
-    /// Chuỗi clipboard vừa đọc, đã cắt để vẽ.
+    /// Chuỗi clipboard vừa đọc để vẽ: chỉ khi là chuỗi mẫu của probe (xem `displayable`).
     last_read: Option<String>,
+    /// Bật bằng `--hex` hoặc `MACON_PROBE_HEX=1`: in hex 64 byte đầu của clipboard ra console.
+    hex: bool,
+}
+
+/// Bật chế độ hex? Chỉ khi người chạy đưa `--hex` hoặc đặt `MACON_PROBE_HEX=1` (chính xác `1`).
+fn hex_enabled(args: impl IntoIterator<Item = String>, env: Option<&str>) -> bool {
+    env == Some("1") || args.into_iter().any(|arg| arg == "--hex")
+}
+
+/// Hex của tối đa 64 byte đầu của `text`, cách nhau dấu cách.
+fn hex_head(text: &str) -> String {
+    let head: Vec<String> = text
+        .as_bytes()
+        .iter()
+        .take(64)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    head.join(" ")
+}
+
+/// Dòng hiển thị trong cửa sổ cho văn bản vừa đọc: nội dung chỉ khi nó là chuỗi mẫu của probe, còn lại chỉ
+/// độ dài. Trả `(nội dung hoặc mô tả, có phải nội dung thật không)`.
+fn displayable(text: &str) -> (String, bool) {
+    if text == NFD || text == TIMER_MARK {
+        (shorten(text, SHOWN_CHARS), true)
+    } else {
+        (
+            format!("(nội dung khác, {} byte, không hiển thị)", text.len()),
+            false,
+        )
+    }
 }
 
 impl Probe {
@@ -185,21 +223,16 @@ impl Probe {
         );
         match result {
             Ok(text) => {
-                let head: Vec<String> = text
-                    .as_bytes()
-                    .iter()
-                    .take(64)
-                    .map(|b| format!("{b:02x}"))
-                    .collect();
                 let is_nfd = text == NFD;
                 let is_timer = text == TIMER_MARK;
                 println!(
-                    "dán {} byte sau {elapsed:?}; đúng chuỗi NFD đã chép: {}; đúng chuỗi hẹn giờ: {}; hex đầu: {}",
+                    "dán {} byte sau {elapsed:?}; đúng chuỗi NFD đã chép: {is_nfd}; đúng chuỗi hẹn giờ: {is_timer}",
                     text.len(),
-                    is_nfd,
-                    is_timer,
-                    head.join(" ")
                 );
+                if self.hex {
+                    // Chỉ khi người chạy bật `--hex`/`MACON_PROBE_HEX=1`: đây là nội dung clipboard.
+                    println!("hex đầu (nội dung clipboard): {}", hex_head(&text));
+                }
                 // Dán chuỗi 10 MiB phải dưới 1 s (tiêu chí E-TXT4); chuỗi khác chỉ là thông tin.
                 let size_tone = match (text.len() == LARGE_BYTES, elapsed) {
                     (true, Some(e)) if e < Duration::from_secs(1) => Tone::Pass,
@@ -220,7 +253,7 @@ impl Probe {
                         "đọc từ hẹn giờ mà được: kỳ vọng NotAllowed",
                     );
                 }
-                self.last_read = Some(shorten(&text, SHOWN_CHARS));
+                self.last_read = Some(displayable(&text).0);
             }
             Err(error) => {
                 println!("không dán được sau {elapsed:?}: {error:?}");
@@ -405,8 +438,20 @@ impl App for Probe {
 }
 
 fn main() -> Result<(), macon_engine::Error> {
+    let hex = hex_enabled(
+        std::env::args().skip(1),
+        std::env::var("MACON_PROBE_HEX").ok().as_deref(),
+    );
+    if hex {
+        println!(
+            "CẢNH BÁO: chế độ hex bật, probe sẽ in 64 byte đầu của clipboard ra terminal này."
+        );
+    }
     platform::run(
         WindowConfig::new("Macon clipboard probe", WINDOW),
-        Probe::default(),
+        Probe {
+            hex,
+            ..Probe::default()
+        },
     )
 }

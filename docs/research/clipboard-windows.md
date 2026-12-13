@@ -12,12 +12,14 @@ Máy Windows 11 có màn hình. Chạy:
 cargo run -p macon-engine --example clipboard_probe
 ```
 
-Phím trong cửa sổ `Macon clipboard probe` (xem `//!` của `examples/clipboard_probe.rs`): `C` chép chuỗi Việt NFD, `L` chép 10 MiB, `V` hoặc nhả chuột giữa để dán, `T` đọc từ hẹn giờ 1 s, `W` chép chuỗi `GHI-TU-HEN-GIO` từ hẹn giờ 8 s (để chuyển focus trước khi đến hạn), `Esc` thoát. Kết quả mỗi phím hiện trong cửa sổ probe (dòng phím ở trên, 12 dòng kết quả, chuỗi vừa đọc ở dưới) và được in ra console như cũ; cột "Kỳ vọng" dưới đây dùng đúng các dòng đó.
+Phím trong cửa sổ `Macon clipboard probe` (xem `//!` của `examples/clipboard_probe.rs`): `C` chép chuỗi Việt NFD, `L` chép 10 MiB, `V` hoặc nhả chuột giữa để dán, `T` đọc từ hẹn giờ 1 s, `W` chép chuỗi `GHI-TU-HEN-GIO` từ hẹn giờ 8 s (để chuyển focus trước khi đến hạn), `Esc` thoát. Kết quả mỗi phím hiện trong cửa sổ probe (dòng phím ở trên, 12 dòng kết quả, chuỗi vừa đọc ở dưới) và được in ra console; cột "Kỳ vọng" dưới đây dùng đúng các dòng đó.
+
+**Quyền riêng tư:** clipboard có thể chứa dữ liệu riêng tư không liên quan tới probe. Mặc định probe chỉ in độ dài, thời gian và kết quả so khớp (đúng chuỗi NFD / đúng chuỗi hẹn giờ); cửa sổ chỉ hiện nội dung khi nó là chuỗi mẫu của probe, còn lại chỉ hiện độ dài ("nội dung khác"). Hex 64 byte đầu chỉ in khi chạy với `--hex` (hoặc `MACON_PROBE_HEX=1`); chế độ đó IN NỘI DUNG CLIPBOARD ra terminal, chỉ dùng khi clipboard chỉ chứa chuỗi thử, và đừng dán dòng hex vào tài liệu này khi chưa chắc nội dung. Các bước dưới đây không cần `--hex`: so khớp từng byte do probe làm (`text == NFD`).
 
 | # | Bước | Kỳ vọng | Kết quả |
 |---|---|---|---|
 | 1 | Nhấn `C`, dán vào Notepad | Notepad hiện "Tiếng Việt tổ hợp" đúng dấu | Cần kiểm tay |
-| 2 | Trong Notepad gõ/chép lại đúng chuỗi ở bước 1 (chép từ chính Notepad), về cửa sổ probe nhấn `V` | In `đúng chuỗi NFD đã chép: true`; hex đầu bắt đầu `54 69 65 cc 82 cc 81` (byte giữ nguyên, Windows không chuẩn hoá sang NFC) | Cần kiểm tay |
+| 2 | Trong Notepad gõ/chép lại đúng chuỗi ở bước 1 (chép từ chính Notepad), về cửa sổ probe nhấn `V` | In `đúng chuỗi NFD đã chép: true` (so khớp từng byte, nên Windows không chuẩn hoá sang NFC; nếu `false` và muốn xem byte, chạy lại với `--hex` trên clipboard chỉ chứa chuỗi thử: hex đúng bắt đầu `54 69 65 cc 82 cc 81`) | Cần kiểm tay |
 | 3 | Chép một đoạn tiếng Việt dựng sẵn (NFC) từ Notepad, nhấn `V` | In đúng độ dài byte UTF-8 của đoạn đó | Cần kiểm tay |
 | 4 | Nhấn `L` rồi `V` | In `dán 10485760 byte sau …`; thời gian < 1 s; cửa sổ không treo (kéo được ngay sau đó) | Cần kiểm tay |
 | 5 | Nhấn `L`, dán vào Notepad | Notepad nhận 10 MiB (có thể chậm do Notepad) | Cần kiểm tay |
@@ -29,11 +31,11 @@ Phím trong cửa sổ `Macon clipboard probe` (xem `//!` của `examples/clipbo
 | 11 | Nhấn `C` (clipboard = chuỗi NFD), nhấn `W`, giữ focus ở probe 8 s | In `ghi từ hẹn giờ khi focus=true`; dán vào Notepad ra `GHI-TU-HEN-GIO` (ghi không cần cử chỉ, chỉ cần focus) | Cần kiểm tay |
 | 12 | Nhấn `C`, nhấn `W`, bấm sang Notepad ngay (trước 8 s), chờ quá 8 s | Probe in `focus: false` rồi `ghi từ hẹn giờ khi focus=false`; dán vào Notepad vẫn ra chuỗi NFD của `C`, KHÔNG phải `GHI-TU-HEN-GIO` (lệnh ghi lúc không focus bị bỏ) | Cần kiểm tay |
 
-Ghi kết quả vào cột cuối (kèm ngày, bản Windows, commit), dán nguyên văn dòng in của probe nếu khác kỳ vọng.
+Ghi kết quả vào cột cuối (kèm ngày, bản Windows, commit). Nếu khác kỳ vọng, dán dòng in của probe (mặc định chỉ có độ dài, thời gian, kết quả so khớp, không chứa nội dung clipboard); đừng dán dòng hex khi chưa chắc clipboard chỉ chứa chuỗi thử.
 
 ## Danh sách rút gọn (~5 phút)
 
-Dành cho chủ dự án chạy một lần trên Windows 11 có màn hình, cùng Notepad. Chạy `cargo run -p macon-engine --example clipboard_probe` (lần đầu biên dịch lâu, không tính vào 5 phút); kết quả hiện ngay trong cửa sổ probe (12 dòng mới nhất, xanh = đạt, đỏ = sai/lỗi, xám = thông tin; bên dưới là chuỗi clipboard vừa đọc để xem dấu tiếng Việt) và vẫn in ra terminal chạy lệnh (kèm hex đầu). Màu là gợi ý theo kỳ vọng của từng bước, không thay cho việc ghi bảng. Ghi `Đạt`/`Không đạt` (kèm dòng in nếu không đạt) vào cột kết quả của bảng trên, theo số bước ở đây.
+Dành cho chủ dự án chạy một lần trên Windows 11 có màn hình, cùng Notepad. Chạy `cargo run -p macon-engine --example clipboard_probe` (lần đầu biên dịch lâu, không tính vào 5 phút); kết quả hiện ngay trong cửa sổ probe (12 dòng mới nhất, xanh = đạt, đỏ = sai/lỗi, xám = thông tin; bên dưới là chuỗi clipboard vừa đọc để xem dấu tiếng Việt) và vẫn in ra terminal chạy lệnh (độ dài, thời gian, kết quả so khớp; không in nội dung). Màu là gợi ý theo kỳ vọng của từng bước, không thay cho việc ghi bảng. Ghi `Đạt`/`Không đạt` (kèm dòng in nếu không đạt) vào cột kết quả của bảng trên, theo số bước ở đây.
 
 | Phút | Việc | Đạt khi | Bước đầy đủ |
 |---|---|---|---|
