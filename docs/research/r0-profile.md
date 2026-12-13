@@ -118,10 +118,40 @@ và chạy lại, 2026-12-13 18:03–18:10, HEAD `d3180df` cộng bản sửa `f
 
 ## 5. Chưa đo
 
-- `frame_report window` trên cửa sổ thật (RTX 5060): cần người ngồi máy (`docs/SDK.md`, mục "Cần kiểm tay"). Chưa có số
-  acquire/present/khoảng present ở cửa sổ, chưa kiểm vòng timestamp không chặn trên driver thật, chưa kiểm ánh xạ
-  `FrameAttemptOutcome` với `Lost`/`Outdated` thật.
+- Ánh xạ `FrameAttemptOutcome` với `Lost`/`Outdated` thật: chưa tái hiện được lỗi surface thật trong lượt đo (mục 5.1). Phần còn lại của
+  phép đo cửa sổ thật đã chạy, xem mục 5.1.
 - So `Off` với bản trước ở độ phân giải 1 % giữa các tiến trình (mục 2).
+
+### 5.1 Kết quả `frame_report window` trên cửa sổ thật (2026-12-13)
+
+Máy: Windows 11, RTX 5060, `--release`, commit `833235a`, lệnh `window --seconds 10 --level gpu`, chạy qua `pm/tools/gpu-run.sh`
+(khoá GPU). Cửa sổ do script Python của PM điều khiển theo lệnh của chủ dự án: đưa cửa sổ lên trên cùng; lượt 2 thu nhỏ
+cửa sổ 3 giây rồi hiện lại. Máy không chạy việc nặng khác trong lúc đo. Mỗi lượt chỉ một lần chạy, chưa lặp.
+
+| | Lượt 1 (cửa sổ ở trên cùng) | Lượt 2 (thu nhỏ 3 s ở giữa) |
+|---|---|---|
+| thời gian tường | 10,8 s | 11,0 s |
+| khung vẽ / present | 685 / 685 | 1342 / 1341 |
+| kết quả | `Presented` 685 | `Presented` 1341, `SkippedHidden` 1 |
+| khung (CPU) p50 / p99 | 16,05 / 51,25 ms | 4,82 / 6,03 ms |
+| khoảng present p50 / max | 16,55 / 100,5 ms | 4,99 / 3013 ms |
+| acquire p50 | 14,52 ms | 3,34 ms |
+| GPU (timestamp) p50 | 0,023 ms | 0,023 ms |
+| mẫu GPU ghép được / bị bỏ | 528 / 156 | 998 / 342 |
+
+Đọc kết quả, theo thứ tự chắc chắn giảm dần:
+
+- Vòng timestamp không chặn chạy được trên driver thật: có mẫu GPU ở cả hai lượt, `không ghép được 0`, `id thiếu 0`.
+- Khi thu nhỏ cửa sổ: lần present kế tiếp cách 3013 ms (đúng 3 s thu nhỏ), một lần thử `SkippedHidden`, đo vẫn kết thúc đúng giờ
+  nhờ hẹn giờ độc lập redraw (không treo).
+- 23–25 % mẫu GPU bị bỏ (156/684, 342/1340): chưa điều tra; nghi hàng chờ đọc mẫu đầy. Việc cần làm trước khi dùng cột GPU làm
+  ngân sách (chưa làm).
+- Nhịp khung khác hẳn giữa hai lượt (khoảng 16,5 ms so với 5,0 ms): chưa giải thích được (có thể màn hình/tần số quét hoặc
+  chế độ đồng bộ dọc thay đổi giữa hai lượt). Không so sánh hai cột này như cùng điều kiện.
+- GPU p50 0,023 ms cho lưới 60×200 rất nhỏ so với pha `encode` 1,1 ms: nên đối chiếu phạm vi mà timestamp bao trùm (mọi pass hay
+  chỉ một phần) trước khi dùng con số.
+- Câu "Ít khung so với 10 s..." in ra ở cả hai lượt là câu giải thích cố định của công cụ, không phải cảnh báo thực.
+- Chưa kiểm: ánh xạ lỗi surface `Lost`/`Outdated` thật (không tái hiện được), nhiều màn hình, tần số quét khác.
 
 ### Cách chạy phép đo cửa sổ thật (~3 phút, cần người ngồi máy)
 
