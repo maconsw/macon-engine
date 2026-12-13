@@ -303,6 +303,11 @@ impl TextSystem {
     pub(super) fn assign_generic(&mut self, family: FontFamily, font: FontId) {
         let Some(name) = self.font(font).map(|f| f.family.clone()) else {
             return;
+    ///
+    /// Chữ được dàn bằng đúng face của `font` khi face đó phân biệt được với các face cùng họ bằng
+    /// weight, kiểu hoặc độ giãn (vd. font app cùng họ với font hệ thống nhưng đậm hơn). Hai face
+    /// trùng cả họ lẫn ba thuộc tính đó thì engine không phân biệt được (cosmic-text chọn face theo
+    /// họ và thuộc tính, không theo id): lấy face nào trong hai do cơ sở font quyết định.
         };
         let slot = match family {
             FontFamily::SansSerif => {
@@ -385,7 +390,9 @@ impl TextSystem {
     /// font hệ thống phù hợp).
     pub(super) fn primary_font(&self, family: FontFamily) -> Option<fontdb::ID> {
         let generic = |f: Family<'_>| {
-            let query = fontdb::Query {
+            // Cùng truy vấn với lúc dàn chữ (xem `shape_spans`): họ generic cộng thuộc tính của
+            // face đã gán, nên hai face cùng họ khác weight/kiểu/độ giãn được phân biệt.
+            let mut query = fontdb::Query {
                 families: &[f],
                 ..fontdb::Query::default()
             };
@@ -395,7 +402,25 @@ impl TextSystem {
             FontFamily::SansSerif => generic(Family::SansSerif),
             FontFamily::Serif => generic(Family::Serif),
             FontFamily::Monospace => generic(Family::Monospace),
+    /// Face mà `family` ghim: font cụ thể, hoặc font đã gán cho họ generic bằng `set_generic`
+    /// (`None` nếu generic chưa gán). Dùng để dàn chữ và báo cáo theo đúng face đó, không chỉ theo
+    /// tên họ.
+    pub(super) fn pinned_face(&self, family: FontFamily) -> Option<&fontdb::FaceInfo> {
+        let id = match family {
+            FontFamily::Font(id) => Some(id),
+            FontFamily::SansSerif => self.generics[0],
+            FontFamily::Serif => self.generics[1],
+            FontFamily::Monospace => self.generics[2],
+        }?;
+        self.fonts.db().face(self.font(id)?.id)
+    }
+
             FontFamily::Font(id) => self.font(id).map(|f| f.id),
         }
     }
 }
+            if let Some(face) = self.pinned_face(family) {
+                query.weight = face.weight;
+                query.style = face.style;
+                query.stretch = face.stretch;
+            }

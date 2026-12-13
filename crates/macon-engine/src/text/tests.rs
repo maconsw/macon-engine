@@ -698,6 +698,66 @@ mod system_fonts {
         );
     }
 
+    /// Bản sao của `font` với `usWeightClass` (bảng OS/2) đặt thành `weight`: cùng họ, khác weight.
+    fn with_weight(font: &[u8], weight: u16) -> Vec<u8> {
+        let mut data = font.to_vec();
+        let tables = u16::from_be_bytes([data[4], data[5]]) as usize;
+        let os2 = (0..tables)
+            .map(|i| 12 + i * 16)
+            .find(|&at| &data[at..at + 4] == b"OS/2")
+            .expect("bảng OS/2");
+        let offset = u32::from_be_bytes(data[os2 + 8..os2 + 12].try_into().unwrap()) as usize;
+        data[offset + 4..offset + 6].copy_from_slice(&weight.to_be_bytes());
+        data
+    }
+
+    /// Face mà từng glyph của `text` thực sự dùng khi dàn chữ.
+    fn shaped_faces(system: &mut TextSystem, text: &str, family: FontFamily) -> Vec<fontdb::ID> {
+        let style = TextStyle::new(16.0).family(family);
+        let buffer = system.shape(text, &style, 1.0).expect("dàn được");
+        buffer
+            .layout_runs()
+            .flat_map(|run| run.glyphs.iter().map(|g| g.font_id).collect::<Vec<_>>())
+            .collect()
+    }
+
+    /// Hai face cùng họ (khác weight): họ generic dàn chữ bằng đúng face của `FontId` đã gán.
+    #[test]
+    fn generic_assignment_uses_the_assigned_face_among_same_family_faces() {
+        let mut system = fake_system(&[BEVIETNAM]);
+        let regular = system.system_font(BEVIETNAM_FAMILY).unwrap();
+        let bold = system
+            .load_font(with_weight(BEVIETNAM, 700))
+            .expect("font đậm cùng họ");
+        let regular_face = system.font(regular).unwrap().id;
+        let bold_face = system.font(bold).unwrap().id;
+        assert_ne!(regular_face, bold_face);
+        assert_eq!(system.fonts.db().face(bold_face).unwrap().weight.0, 700);
+        assert_eq!(system.fonts.db().face(regular_face).unwrap().weight.0, 400);
+
+        for (assigned, face) in [
+            (bold, bold_face),
+            (regular, regular_face),
+            (bold, bold_face),
+        ] {
+            system.set_generic(FontFamily::SansSerif, assigned).unwrap();
+            assert_eq!(system.primary_font(FontFamily::SansSerif), Some(face));
+            let faces = shaped_faces(&mut system, "Hello", FontFamily::SansSerif);
+            assert!(!faces.is_empty());
+            assert!(faces.iter().all(|f| *f == face), "{faces:?} != {face:?}");
+            let report = system
+                .layout_text("Hello", &TextStyle::new(16.0), &[])
+                .unwrap()
+                .glyph_report();
+            assert_eq!((report.missing, report.fallback), (0, 0));
+        }
+        // `FontFamily::Font(id)` cũng ghim đúng face, không chỉ theo tên họ.
+        let faces = shaped_faces(&mut system, "Hello", FontFamily::Font(bold));
+        assert!(faces.iter().all(|f| *f == bold_face));
+        let faces = shaped_faces(&mut system, "Hello", FontFamily::Font(regular));
+        assert!(faces.iter().all(|f| *f == regular_face));
+    }
+
     #[test]
     fn system_font_respects_max_fonts_but_returns_existing_ids() {
         let mut system = fake_system(&[BEVIETNAM, MONO]);
