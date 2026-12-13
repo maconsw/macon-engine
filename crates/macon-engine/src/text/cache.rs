@@ -589,8 +589,10 @@ pub(crate) const TEXT_CACHE_NAME: &str = "macon.text_layout";
 ///   mới loại trung bình 1,4-2,7 mục cũ của vùng chính, và về lâu dài mọi mục không được tra lại
 ///   đều bị thay dần. Mục được tra mỗi khung luôn ở đầu LRU nên không bị loại theo đường này.
 ///
-/// Giới hạn `max_entries`/byte áp cho TỔNG hai vùng. Tất định: không phụ thuộc thời gian hay địa chỉ
-/// bộ nhớ.
+/// Giới hạn `max_entries`/byte áp cho TỔNG hai vùng, gắn sổ hay không, cả khi glyph đã dàn của một
+/// mục được tính thêm ([`ScanResistantCache::grow_placed`]). Mục mới một mình vượt giới hạn byte thì
+/// không lưu; glyph đã dàn không vừa (sau khi đuổi mục khác) thì chỉ dựng tạm, không giữ. Tất định:
+/// không phụ thuộc thời gian hay địa chỉ bộ nhớ.
 ///
 /// Gắn sổ cái ([`ScanResistantCache::attach`]): giới hạn byte là min(`max_bytes`, hạn mức trong sổ);
 /// mọi mục mới được đặt trước (`try_reserve`) TRƯỚC khi lưu; bị từ chối thì đuổi mục cũ nhất của
@@ -710,10 +712,17 @@ impl ScanResistantCache {
         }
     }
 
-    /// Đặt trước `bytes` byte trong sổ (không có sổ thì luôn được). Bị từ chối thì loại mục cũ nhất
-    /// cho tới khi trả đủ phần thiếu (`evict` chọn mục loại, trả `false` khi hết mục), rồi hỏi lại
-    /// đúng một lần.
+    /// Dành chỗ cho `bytes` byte nữa: trước hết theo giới hạn byte riêng ([`Self::byte_limit`], áp
+    /// cả khi KHÔNG gắn sổ), loại mục cũ nhất (`evict` chọn mục loại, trả `false` khi hết mục có thể
+    /// loại) cho tới khi vừa; vẫn không vừa thì `false`. Rồi đặt trước trong sổ nếu có: bị từ chối
+    /// thì loại cho tới khi trả đủ phần thiếu và hỏi lại đúng một lần.
     fn reserve_with(&mut self, bytes: usize, mut evict: impl FnMut(&mut Self) -> bool) -> bool {
+        let limit = self.byte_limit();
+        while self.bytes().saturating_add(bytes) > limit && evict(self) {}
+        self.release_freed();
+        if self.bytes().saturating_add(bytes) > limit {
+            return false;
+        }
         let Some(first) = self.link.as_ref().map(|l| l.try_reserve(bytes as u64)) else {
             return true;
         };
@@ -758,6 +767,11 @@ impl ScanResistantCache {
         let entry = Entry::new(key, layout);
         let incoming = entry.bytes;
         let limit = self.byte_limit();
+        // Mục một mình đã vượt giới hạn byte: không lưu (người gọi dùng bố cục cho lần này) và không
+        // đuổi mục nào vì nó.
+        if incoming > limit {
+            return;
+        }
         let room = self.len() < self.max_entries && self.bytes() + incoming <= limit;
         let to_main = room || self.seen.contains(key.hash);
         if to_main {
@@ -792,8 +806,9 @@ impl ScanResistantCache {
 
     /// Đặt trước byte glyph đã dàn (`glyphs` glyph) cho mục của `key` TRƯỚC khi dựng. `true` nếu được
     /// dựng và giữ trong bố cục đã lưu: mục không có trong cache (bố cục không được giữ), đã tính rồi,
-    /// hoặc đặt trước được (có thể sau khi đuổi mục khác). `false`: không đủ hạn mức, người gọi dựng
-    /// glyph tạm cho khung này mà không giữ.
+    /// hoặc đặt trước được (có thể sau khi đuổi mục khác). `false`: không vừa giới hạn byte riêng
+    /// (cả khi dùng độc lập) hoặc không đủ hạn mức trong sổ, người gọi dựng glyph tạm cho khung này
+    /// mà không giữ.
     pub(super) fn grow_placed(&mut self, key: &LayoutKey<'_>, glyphs: usize) -> bool {
         self.sync_lazy();
         let extra = placed_bytes(glyphs);
@@ -803,12 +818,15 @@ impl ScanResistantCache {
             (None, None) => return true,
         };
         let region = if in_main { &self.main } else { &self.probation };
-        let counted = region.slots[index as usize]
-            .entry
-            .as_ref()
-            .is_none_or(|e| e.placed_counted);
-        if counted {
+        let Some(own) = region.slots[index as usize].entry.as_ref() else {
             return true;
+        };
+        if own.placed_counted {
+            return true;
+        }
+        // Mục cùng glyph đã dàn một mình đã vượt giới hạn byte: dựng tạm, không đuổi mục nào vì nó.
+        if own.bytes.saturating_add(extra) > self.byte_limit() {
+            return false;
         }
         let granted = self.reserve_with(extra, |cache| {
             // Vùng thử trước, rồi vùng chính; không loại chính mục đang được dàn.

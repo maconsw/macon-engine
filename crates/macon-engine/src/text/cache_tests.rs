@@ -1274,6 +1274,89 @@ fn standalone_cache_counts_caret_stops_and_evicts_back_under_its_byte_limit() {
     assert_eq!(system.cache.bytes(), bytes);
 }
 
+/// Byte một mục (chưa có phần lười) của `text` và phần glyph đã dàn của nó, đo trên hệ thống riêng.
+fn base_and_placed(text: &str, style: &TextStyle) -> (usize, usize) {
+    let mut probe = system();
+    probe.measure(text, style);
+    let base = probe.cache.bytes();
+    let _ = probe.layout_spans(text, style, &[], 1.0);
+    (base, probe.cache.bytes() - base)
+}
+
+/// Codex r0-mem-r2 (nên sửa): `TextSystem` độc lập (không sổ): mục một mình lớn hơn giới hạn byte
+/// không được lưu, không đuổi mục khác vì nó, và cache không vượt giới hạn; chữ vẫn đo đúng.
+#[test]
+fn standalone_cache_does_not_store_an_entry_larger_than_its_byte_limit() {
+    let style = TextStyle::new(14.0);
+    let small: Vec<String> = (0..3).map(|i| format!("ngắn {i}")).collect();
+    let long = "dòng chữ Việt rất dài ".repeat(150);
+    let (long_bytes, _) = base_and_placed(&long, &style);
+    let limit = long_bytes - 1;
+    let mut system = system();
+    system.cache = ScanResistantCache::with_limits(LAYOUT_CACHE_CAP, limit, 64, limit);
+    for text in &small {
+        system.measure(text, &style);
+    }
+    assert_eq!(system.cache.len(), 3);
+    let small_bytes = system.cache.bytes();
+    assert!(small_bytes <= limit);
+    let mut fresh = self::system();
+    for round in 0..2 {
+        let shapes = shapes_during(&mut system, |s| {
+            assert_eq!(s.measure(&long, &style), fresh.measure(&long, &style));
+        });
+        assert_eq!(shapes, 1, "vòng {round}: không lưu nên shape lại");
+        assert_eq!(system.cache.len(), 3, "vòng {round}: không đuổi mục nào");
+        assert_eq!(system.cache.bytes(), small_bytes);
+    }
+    for text in &small {
+        assert!(cached(&mut system, text, &style), "{text} còn trong cache");
+    }
+}
+
+/// Codex r0-mem-r2 (nên sửa): `TextSystem` độc lập: glyph đã dàn cũng theo giới hạn byte. Không vừa
+/// sau khi đuổi mục khác thì dựng tạm (không giữ); vừa sau khi đuổi thì đuổi mục cũ nhất rồi giữ.
+#[test]
+fn standalone_cache_keeps_placed_glyphs_within_its_byte_limit() {
+    let style = TextStyle::new(14.0);
+    let (a, b) = ("mục cũ hơn, chữ Việt", "mục mới hơn, chữ Việt");
+    let (base_a, _) = base_and_placed(a, &style);
+    let (base_b, placed_b) = base_and_placed(b, &style);
+    let mut fresh = self::system();
+    let expected = fresh.layout_spans(b, &style, &[], 1.0);
+
+    // Một mình mục cùng glyph đã dàn đã vượt giới hạn: dựng tạm, mục giữ nguyên byte.
+    let limit = base_b + placed_b - 1;
+    let mut system = system();
+    system.cache = ScanResistantCache::with_limits(LAYOUT_CACHE_CAP, limit, 64, limit);
+    system.measure(b, &style);
+    for round in 0..2 {
+        let drawn = system.layout_spans(b, &style, &[], 1.0);
+        assert_eq!(drawn.len(), expected.len(), "vòng {round}");
+        assert_eq!(
+            system.cache.bytes(),
+            base_b,
+            "vòng {round}: glyph không được giữ"
+        );
+        assert!(cached(&mut system, b, &style));
+    }
+
+    // Vừa sau khi đuổi mục cũ nhất: đuổi `a`, giữ glyph của `b`, tổng không vượt giới hạn.
+    let limit = base_a + base_b + placed_b - 1;
+    let mut system = self::system();
+    system.cache = ScanResistantCache::with_limits(LAYOUT_CACHE_CAP, limit, 64, limit);
+    system.measure(a, &style);
+    system.measure(b, &style);
+    assert_eq!(system.cache.bytes(), base_a + base_b);
+    let drawn = system.layout_spans(b, &style, &[], 1.0);
+    assert_eq!(drawn.len(), expected.len());
+    let bytes = system.cache.bytes();
+    assert!(bytes <= limit, "{bytes} ≤ {limit}");
+    assert_eq!(bytes, base_b + placed_b, "glyph của b được giữ");
+    assert!(!cached(&mut system, a, &style), "a bị đuổi");
+    assert!(cached(&mut system, b, &style));
+}
+
 /// Như trên nhưng gắn sổ: điểm dừng caret được báo vào sổ ở thao tác kế tiếp, không chờ khung.
 #[test]
 fn attached_cache_reports_caret_stops_at_the_next_operation() {
