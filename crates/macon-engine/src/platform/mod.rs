@@ -18,7 +18,7 @@ use crate::resource::ResourceStats;
 pub use crate::runtime::context::Context;
 use crate::runtime::event::sanitize_preedit_cursor;
 pub use crate::runtime::event::{App, PlatformEvent, RedrawMode, WindowConfig};
-use crate::runtime::input::{ButtonState, Modifiers, TextDedup, key_text};
+use crate::runtime::input::{Modifiers, TextDedup};
 use crate::runtime::loop_state::{Commands, LoopState, due_events, settle};
 use crate::runtime::scheduler::{Proxy, Timers, Waker};
 use crate::runtime::time::{Clock, SystemClock};
@@ -336,23 +336,18 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 self.dispatch(event_loop, PlatformEvent::FocusChanged(focused));
             }
             WindowEvent::KeyboardInput { event, .. } => {
-                let state = input::map_state(event.state);
-                let text = (state == ButtonState::Pressed)
-                    .then(|| key_text(event.text.as_deref(), self.modifiers))
-                    .flatten()
-                    .and_then(|text| self.text_dedup.accept_key(text));
-                if state == ButtonState::Released {
-                    self.text_dedup.key_released();
-                }
-                let key_event = PlatformEvent::Key {
-                    key: input::map_key(&event.logical_key),
-                    state,
-                    repeat: event.repeat,
-                    modifiers: self.modifiers,
-                };
+                let (key_event, text) = input::keyboard_events(
+                    event.state,
+                    &event.logical_key,
+                    event.physical_key,
+                    event.text.as_deref(),
+                    event.repeat,
+                    self.modifiers,
+                    &mut self.text_dedup,
+                );
                 self.dispatch(event_loop, key_event);
                 if let Some(text) = text {
-                    self.dispatch(event_loop, PlatformEvent::TextInput(text));
+                    self.dispatch(event_loop, text);
                 }
             }
             WindowEvent::Ime(Ime::Commit(text)) => {
@@ -754,7 +749,7 @@ mod tests {
 
     // --- Đếm khung bằng vòng lặp mô phỏng, dùng đúng `LoopState` của vòng lặp thật. ---
 
-    use crate::runtime::input::{ButtonState, Key, NamedKey, PointerButton};
+    use crate::runtime::input::{ButtonState, Key, NamedKey, PhysicalKey, PointerButton};
 
     struct NoWaker;
     impl Waker for NoWaker {
@@ -839,12 +834,12 @@ mod tests {
                     state: ButtonState::Pressed,
                     position: Point::default(),
                 },
-                2 => PlatformEvent::Key {
-                    key: Key::Named(NamedKey::Tab),
-                    state: ButtonState::Pressed,
-                    repeat: false,
-                    modifiers: Modifiers::default(),
-                },
+                2 => PlatformEvent::key(
+                    Key::Named(NamedKey::Tab),
+                    ButtonState::Pressed,
+                    false,
+                    Modifiers::default(),
+                ),
                 3 => PlatformEvent::TextInput("ữ".into()),
                 _ => PlatformEvent::FocusChanged(i % 2 == 0),
             })
@@ -1364,6 +1359,76 @@ mod tests {
             ctx.into_commands().budget,
             Some(budget),
             "lần gọi cuối thắng"
+        );
+    }
+
+    /// Ghi lại mọi sự kiện mà ứng dụng nhận được.
+    #[derive(Default)]
+    struct Recorder(Vec<PlatformEvent>);
+    impl App for Recorder {
+        fn event(&mut self, event: PlatformEvent, _ctx: &mut Context) {
+            self.0.push(event);
+        }
+    }
+
+    /// Đưa từng sự kiện vào `app` qua `App::event`, như `Runner::dispatch` làm, không cần cửa sổ.
+    fn deliver(app: &mut impl App, events: impl IntoIterator<Item = PlatformEvent>) {
+        let mut text = TextSystem::deterministic();
+        let mut timers = Timers::default();
+        let proxy = Proxy::new(NoWaker);
+        let clock = crate::runtime::time::ManualClock::new();
+        for event in events {
+            let mut ctx = Context {
+                text: &mut text,
+                timers: &mut timers,
+                proxy: &proxy,
+                now: clock.now(),
+                stats: ResourceStats::default(),
+                commands: Commands::default(),
+            };
+            app.event(event, &mut ctx);
+        }
+    }
+
+    #[test]
+    fn keyboard_input_reaches_the_app_with_the_winit_physical_key() {
+        use winit::event::ElementState;
+        use winit::keyboard::{Key as WinitKey, KeyCode, PhysicalKey as WinitPhysical};
+
+        // AZERTY: phím ở vị trí Q của US ra "a" logic. Nếu nhánh `KeyboardInput` dựng sự kiện bằng
+        // `PlatformEvent::key(..)` (đoán theo bố cục US) thì `physical` sẽ là `KeyA`, không phải `KeyQ`.
+        let a = WinitKey::Character("a".into());
+        let mut dedup = TextDedup::default();
+        let mut app = Recorder::default();
+        for (state, text) in [
+            (ElementState::Pressed, Some("a")),
+            (ElementState::Released, None),
+        ] {
+            let (key, text) = input::keyboard_events(
+                state,
+                &a,
+                WinitPhysical::Code(KeyCode::KeyQ),
+                text,
+                false,
+                Modifiers::default(),
+                &mut dedup,
+            );
+            deliver(&mut app, std::iter::once(key).chain(text));
+        }
+        let key = |state| PlatformEvent::Key {
+            key: Key::Character("a".into()),
+            physical: PhysicalKey::KeyQ,
+            state,
+            repeat: false,
+            modifiers: Modifiers::default(),
+        };
+        assert_eq!(
+            app.0,
+            [
+                key(ButtonState::Pressed),
+                PlatformEvent::TextInput("a".into()),
+                key(ButtonState::Released),
+            ]
         );
     }
 }

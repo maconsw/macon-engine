@@ -73,7 +73,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `font_resolution.rs` (theo import; 24 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `headless.rs` (theo import; 5 test)
-  - `headless_script.rs` (theo import; 6 test)
+  - `headless_script.rs` (theo import; 7 test)
   - `image_decode.rs` (theo import; 20 test)
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 26 test)
@@ -92,7 +92,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Được dùng bởi: `display_list`, `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `runtime`, `text`
 - Test đơn vị trong module (`#[test]`): 2
 - Test tích hợp (`tests/`):
-  - `api_hygiene.rs` (theo import; 9 test)
+  - `api_hygiene.rs` (theo import; 11 test)
   - `budget.rs` (theo import; 10 test)
   - `budget_final.rs` (theo import; 4 test)
   - `budget_peak.rs` (theo import; 1 test)
@@ -103,7 +103,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
   - `headless.rs` (theo import; 5 test)
-  - `headless_script.rs` (theo import; 6 test)
+  - `headless_script.rs` (theo import; 7 test)
   - `lifecycle.rs` (theo import; 4 test)
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 26 test)
@@ -171,11 +171,11 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): struct `HeadlessConfig`, `HeadlessRunner`, `InputScript`; enum `TimeMode`; fn `run`; const `DEFAULT_MAX_EVENTS`, `MAX_SCRIPT_EVENTS`
 - Phụ thuộc: `error`, `geometry`, `offscreen`, `resource`, `runtime`, `text`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 51
+- Test đơn vị trong module (`#[test]`): 54
 - Test tích hợp (`tests/`):
   - `headless.rs` (theo tên; 5 test)
-  - `headless_script.rs` (theo tên; 6 test)
-  - `api_hygiene.rs` (theo import; 9 test)
+  - `headless_script.rs` (theo tên; 7 test)
+  - `api_hygiene.rs` (theo import; 11 test)
 
 ## offscreen
 
@@ -188,7 +188,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Test đơn vị trong module (`#[test]`): 4
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 26 test)
-  - `api_hygiene.rs` (theo import; 9 test)
+  - `api_hygiene.rs` (theo import; 11 test)
   - `budget.rs` (theo import; 10 test)
   - `clip.rs` (theo import; 8 test)
   - `hardening_repro.rs` (theo import; 16 test)
@@ -213,11 +213,11 @@ Không có: mọi module và tệp con đều có `//!`.
 - `pub use` ở tệp gốc: `App`, `Context`, `PlatformEvent`, `RedrawMode`, `WindowConfig`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `resource`, `runtime`, `text`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 46
+- Test đơn vị trong module (`#[test]`): 54
 - Test tích hợp (`tests/`):
-  - `api_hygiene.rs` (theo import; 9 test)
+  - `api_hygiene.rs` (theo import; 11 test)
   - `headless.rs` (theo import; 5 test)
-  - `headless_script.rs` (theo import; 6 test)
+  - `headless_script.rs` (theo import; 7 test)
 
 ## resource
 
@@ -231,7 +231,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Test đơn vị trong module (`#[test]`): 9
 - Test tích hợp (`tests/`):
   - `resource_snapshot.rs` (theo tên; 2 test)
-  - `api_hygiene.rs` (theo import; 9 test)
+  - `api_hygiene.rs` (theo import; 11 test)
   - `budget.rs` (theo import; 10 test)
   - `budget_final.rs` (theo import; 4 test)
   - `budget_peak.rs` (theo import; 1 test)
@@ -260,10 +260,11 @@ Không có: mọi module và tệp con đều có `//!`.
 - Re-export ở lib.rs: `FrameOutcome`, `RetryReason`, `input`, `scheduler`, `time`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `resource`, `text`
 - Được dùng bởi: `gpu`, `headless`, `platform`
-- Test đơn vị trong module (`#[test]`): 39
+- Test đơn vị trong module (`#[test]`): 42
 - Test tích hợp (`tests/`):
+  - `api_hygiene.rs` (theo import; 11 test)
   - `headless.rs` (theo import; 5 test)
-  - `headless_script.rs` (theo import; 6 test)
+  - `headless_script.rs` (theo import; 7 test)
 
 ## text
 
