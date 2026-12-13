@@ -33,6 +33,7 @@ use macon_engine::geometry::{Color, Point, Size};
 use macon_engine::offscreen::{OffscreenConfig, OffscreenRenderer};
 use macon_engine::platform::{self, App, Context, PlatformEvent, RedrawMode, WindowConfig};
 use macon_engine::profile::{FrameReport, FrameStats, Percentiles, ProfileLevel};
+use macon_engine::scheduler::TimerId;
 use macon_engine::text::{FontFamily, TextStyle, TextSystem};
 use workload::{Mode, Scenario, frame_lines, pieces};
 
@@ -599,6 +600,14 @@ struct WindowProbe {
     level: ProfileLevel,
     started: Option<Instant>,
     duration: Duration,
+    /// Hẹn giờ kết thúc phép đo. Độc lập với redraw: cửa sổ bị che hoặc thu nhỏ thì engine ngừng vẽ
+    /// liên tục (`wants_continuous_frame` trả `false`), nhưng hẹn giờ vẫn tới hạn và gọi `exit`.
+    deadline: Option<TimerId>,
+    /// Lỗi đặt hẹn giờ, để `run_window` báo thay vì treo.
+    timer_error: Arc<Mutex<Option<String>>>,
+    /// Số khung app đã vẽ (`RedrawRequested` đã xử lý): ít hơn nhiều so với thời gian nghĩa là cửa sổ
+    /// bị che hoặc thu nhỏ một phần phép đo.
+    drawn: Arc<Mutex<usize>>,
     frame: usize,
     stats: Arc<Mutex<Vec<FrameStats>>>,
 }
@@ -609,17 +618,28 @@ impl App for WindowProbe {
         match event {
             PlatformEvent::Resized { .. } if self.started.is_none() => {
                 self.started = Some(Instant::now());
+                match ctx.set_timer_after(self.duration) {
+                    Ok(id) => self.deadline = Some(id),
+                    Err(e) => {
+                        *self.timer_error.lock().unwrap() = Some(e.to_string());
+                        ctx.exit();
+                        return;
+                    }
+                }
                 ctx.set_profile_level(self.level);
                 ctx.set_redraw_mode(RedrawMode::Continuous);
                 ctx.request_redraw();
             }
             PlatformEvent::CloseRequested => ctx.exit(),
+            PlatformEvent::Timer(id) if Some(id) == self.deadline => ctx.exit(),
             PlatformEvent::RedrawRequested => {
+                // Dự phòng: hẹn giờ là đường thoát chính, nhưng hết hạn thì không vẽ thêm.
                 if self.started.is_some_and(|s| s.elapsed() >= self.duration) {
                     ctx.exit();
                     return;
                 }
                 self.frame += 1;
+                *self.drawn.lock().unwrap() = self.frame;
                 let (list, _) = grid(&mut self.text, self.rows, self.cols, self.frame);
                 ctx.draw(list);
             }
@@ -630,6 +650,8 @@ impl App for WindowProbe {
 
 fn run_window(args: &Args) -> Result<(), String> {
     let stats = Arc::new(Mutex::new(Vec::new()));
+    let timer_error = Arc::new(Mutex::new(None));
+    let drawn = Arc::new(Mutex::new(0));
     let mut text = text_system()?;
     let (_, size) = grid(&mut text, args.rows, args.cols, 0);
     let probe = WindowProbe {
@@ -639,14 +661,30 @@ fn run_window(args: &Args) -> Result<(), String> {
         level: args.level,
         started: None,
         duration: Duration::from_secs(args.seconds),
+        deadline: None,
+        timer_error: timer_error.clone(),
+        drawn: drawn.clone(),
         frame: 0,
         stats: stats.clone(),
     };
+    let began = Instant::now();
     platform::run(WindowConfig::new("frame_report", size), probe).map_err(|e| e.to_string())?;
+    let wall = began.elapsed();
+    if let Some(e) = timer_error.lock().unwrap().take() {
+        return Err(format!("không đặt được hẹn giờ kết thúc phép đo: {e}"));
+    }
     let stats = stats.lock().unwrap();
     println!(
         "## window: lưới {}x{}, {} s, mức {:?}\n",
         args.rows, args.cols, args.seconds, args.level
+    );
+    println!(
+        "thời gian tường {:.1} s (đặt {} s), app vẽ {} khung. Ít khung so với {} s nghĩa là cửa sổ bị che \
+         hoặc thu nhỏ: số đo đó không đại diện, chạy lại với cửa sổ hiện ở trên cùng.\n",
+        wall.as_secs_f64(),
+        args.seconds,
+        drawn.lock().unwrap(),
+        args.seconds
     );
     print!("{}", FrameReport::from_stats(&stats));
     Ok(())

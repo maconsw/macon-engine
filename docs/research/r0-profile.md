@@ -122,3 +122,23 @@ và chạy lại, 2026-12-13 18:03–18:10, HEAD `d3180df` cộng bản sửa `f
   acquire/present/khoảng present ở cửa sổ, chưa kiểm vòng timestamp không chặn trên driver thật, chưa kiểm ánh xạ
   `FrameAttemptOutcome` với `Lost`/`Outdated` thật.
 - So `Off` với bản trước ở độ phân giải 1 % giữa các tiến trình (mục 2).
+
+### Cách chạy phép đo cửa sổ thật (~3 phút, cần người ngồi máy)
+
+Một lệnh (Windows 11, máy có GPU và màn hình; không chạy trên CI, không chạy qua SSH):
+
+```sh
+cargo run --release -p macon-engine --example frame_report -- window --seconds 10 --level gpu
+```
+
+1. Cửa sổ mở, vẽ liên tục lưới 60×200 trong 10 giây rồi tự đóng và in bảng. Hết giờ do một hẹn giờ của
+   engine (`Context::set_timer_after`), độc lập với redraw, nên che hoặc thu nhỏ cửa sổ cũng không làm lệnh treo.
+2. Lượt 1: để cửa sổ hiện ở trên cùng, không đụng chuột. Lượt 2 (cùng lệnh): giữa chừng thu nhỏ cửa sổ hoặc
+   che bằng cửa sổ khác vài giây rồi hiện lại. Dòng "thời gian tường … app vẽ N khung" cho biết phép đo có bị
+   che không (lượt 1 phải thấy N cỡ 600 ở 60 Hz).
+3. Dán hai bảng vào mục này và đối chiếu: `present` gần bằng số lần thử; `khoảng present` p50 quanh chu kỳ vsync;
+   `mẫu GPU` > 0 và `không ghép được` nhỏ; lượt che có thể có `SkippedHidden`, và `id thiếu` vẫn 0; không có dòng
+   "GPU đo MỘT PHẦN" (lưới này chỉ dùng vài pass, ít hơn trần 16 pass mỗi lần thử).
+4. Ghi lại cả điều không đạt; không sửa số cho đẹp.
+
+Trạng thái: CHƯA đo (PR giữ mở tới khi có hai bảng này).
