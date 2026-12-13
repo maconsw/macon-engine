@@ -6,7 +6,7 @@
 //! - Luồng nền gọi `wake` mỗi 500 ms (nhiều `wake` gộp thành một `Woken`): mỗi `Woken` đổi màu nền.
 //! - Sau 1 giây kể từ khi cửa sổ có kích thước, một hẹn `request_redraw_after` vẽ thêm một khung.
 //! - Không có sự kiện thì không vẽ khung nào (`OnDemand`).
-//! - Mỗi lần nhấn phím, tiêu đề cửa sổ đổi bằng `Context::set_title` (có chữ Việt có dấu). Cần kiểm tay:
+//! - Mỗi lần nhấn phím (không tính sự kiện lặp khi giữ phím), tiêu đề cửa sổ đổi bằng `Context::set_title` (có chữ Việt có dấu). Cần kiểm tay:
 //!   xác nhận tiêu đề hiển thị đúng trên cửa sổ thật (CI không có màn hình).
 
 use std::time::Duration;
@@ -56,6 +56,7 @@ impl App for RuntimeWindow {
             }
             PlatformEvent::Key {
                 state: ButtonState::Pressed,
+                repeat: false,
                 ..
             } => {
                 self.key_presses += 1;
