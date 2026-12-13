@@ -156,8 +156,11 @@ cửa sổ 3 giây rồi hiện lại. Máy không chạy việc nặng khác tr
 - Vòng timestamp không chặn chạy được trên driver thật: có mẫu GPU ở cả hai lượt, `không ghép được 0`, `id thiếu 0`.
 - Khi thu nhỏ cửa sổ: lần present kế tiếp cách 3013 ms (đúng 3 s thu nhỏ), một lần thử `SkippedHidden`, đo vẫn kết thúc đúng giờ
   nhờ hẹn giờ độc lập redraw (không treo).
-- 23–25 % mẫu GPU bị bỏ (156/684, 342/1340): chưa điều tra; nghi hàng chờ đọc mẫu đầy. Việc cần làm trước khi dùng cột GPU làm
-  ngân sách (chưa làm).
+- 23–25 % mẫu GPU bị bỏ (156/684, 342/1340): chưa điều tra nguyên nhân. Theo mã, `gpu_samples_dropped` chỉ đếm hai loại: mẫu
+  đọc về lỗi (map lỗi hoặc không lấy được vùng nhớ), và mẫu cũ hơn bị loại khi nhiều mẫu cùng sẵn sàng trong một lần thu (chỉ
+  giữ mẫu mới nhất). Vòng query đầy KHÔNG vào số này: khi đó pass không được đo và đếm ở `gpu_passes_untimed`, một cơ chế khác. Hai
+  loại trong `gpu_samples_dropped` hiện chưa tách bộ đếm nên chưa biết tỷ lệ của từng loại. Việc cần làm trước khi dùng cột GPU làm
+  ngân sách (chưa làm): tách hai bộ đếm đó rồi đo lại.
 - Nhịp khung khác hẳn giữa hai lượt (khoảng 16,5 ms so với 5,0 ms): chưa giải thích được (có thể màn hình/tần số quét hoặc
   chế độ đồng bộ dọc thay đổi giữa hai lượt). Không so sánh hai cột này như cùng điều kiện.
 - GPU p50 0,023 ms cho lưới 60×200 rất nhỏ so với pha `encode` 1,1 ms: nên đối chiếu phạm vi mà timestamp bao trùm (mọi pass hay

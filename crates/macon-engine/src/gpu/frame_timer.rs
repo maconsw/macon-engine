@@ -56,7 +56,8 @@ struct QuerySlot {
 pub(crate) struct Harvest {
     /// Mẫu mới nhất (attempt id lớn nhất).
     pub(crate) newest: Option<GpuSample>,
-    /// Mẫu cũ hơn về cùng lúc, cộng bộ map lỗi.
+    /// Mẫu cũ hơn về cùng lúc (chỉ giữ mẫu mới nhất), cộng bộ đọc lỗi. Không gồm pass không có slot
+    /// để đo (vòng đầy): những pass đó đếm ở `gpu_passes_untimed`.
     pub(crate) dropped: u32,
 }
 

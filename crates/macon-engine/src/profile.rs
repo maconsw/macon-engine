@@ -211,7 +211,10 @@ pub struct FrameStats {
     /// Mẫu GPU MỚI NHẤT về trong lần thử này (có thể của một lần thử trước, xem [`GpuSample`]). Chỉ có
     /// ở mức `GpuTimings`: mẫu về trễ sau khi hạ xuống mức thấp hơn được thu nhưng không công bố.
     pub gpu: Option<GpuSample>,
-    /// Số mẫu GPU cũ hơn về cùng lúc với `gpu` nên bị bỏ, cộng mẫu đọc về lỗi. Chỉ đếm ở `GpuTimings`.
+    /// Số mẫu GPU đã submit nhưng không công bố ở lần thử này: mẫu cũ hơn về cùng lúc với `gpu` (chỉ
+    /// giữ mẫu mới nhất) cộng mẫu đọc về lỗi (map lỗi hoặc không lấy được vùng nhớ). Hai loại chưa tách
+    /// bộ đếm. KHÔNG gồm pass không được đo vì vòng query đầy hay vượt số pass tối đa: những pass đó
+    /// không có mẫu và đếm ở `gpu_passes_untimed`. Chỉ đếm ở `GpuTimings`.
     pub gpu_samples_dropped: u32,
     /// Số pass của lần thử này không được đo GPU vì vượt số pass tối đa mỗi lần thử, hoặc vì cả vòng
     /// query còn bận (GPU chậm hơn CPU nhiều khung).
