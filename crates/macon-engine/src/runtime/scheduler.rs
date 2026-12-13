@@ -75,25 +75,40 @@ impl Scheduler {
 
     /// Deadline sớm nhất còn hiệu lực.
     pub fn next_deadline(&mut self) -> Option<Instant> {
+        self.peek().map(|(deadline, _)| deadline)
+    }
+
+    /// Hẹn kế tiếp còn hiệu lực (deadline sớm nhất, rồi tạo trước), không gỡ. Dọn hẹn đã huỷ ở
+    /// đỉnh heap.
+    pub(crate) fn peek(&mut self) -> Option<(Instant, TimerId)> {
         while let Some(Reverse((deadline, id))) = self.heap.peek().copied() {
             if self.live.contains(&id) {
-                return Some(deadline);
+                return Some((deadline, TimerId(id)));
             }
             self.heap.pop();
         }
         None
     }
 
+    /// Gỡ đúng một hẹn: hẹn mà [`peek`](Self::peek) trả về.
+    pub(crate) fn pop_next(&mut self) -> Option<TimerId> {
+        let (_, id) = self.peek()?;
+        self.heap.pop();
+        self.live.remove(&id.0);
+        Some(id)
+    }
+
+    /// Số hẹn đã cấp từ đầu (cũng là số thứ tự tạo của hẹn kế tiếp).
+    pub(crate) fn issued(&self) -> u64 {
+        self.next_id
+    }
+
     /// Lấy (và gỡ) mọi hẹn có deadline `<= now`, theo deadline rồi thứ tự tạo.
     pub fn take_due(&mut self, now: Instant) -> Vec<TimerId> {
         let mut due = Vec::new();
-        while let Some(deadline) = self.next_deadline() {
-            if deadline > now {
-                break;
-            }
-            if let Some(Reverse((_, id))) = self.heap.pop() {
-                self.live.remove(&id);
-                due.push(TimerId(id));
+        while self.next_deadline().is_some_and(|deadline| deadline <= now) {
+            if let Some(id) = self.pop_next() {
+                due.push(id);
             }
         }
         due
@@ -164,6 +179,22 @@ impl Timers {
 
     pub fn next_deadline(&mut self) -> Option<Instant> {
         self.scheduler.next_deadline()
+    }
+
+    /// Hẹn kế tiếp (deadline, số thứ tự tạo), không gỡ; cùng thứ tự với `take_due`.
+    pub(crate) fn peek(&mut self) -> Option<(Instant, u64)> {
+        self.scheduler.peek().map(|(deadline, id)| (deadline, id.0))
+    }
+
+    /// Gỡ đúng hẹn mà [`peek`](Self::peek) trả về, kèm loại của nó.
+    pub(crate) fn pop_next(&mut self) -> Option<(TimerId, TimerKind)> {
+        let id = self.scheduler.pop_next()?;
+        self.kinds.remove(&id).map(|kind| (id, kind))
+    }
+
+    /// Số hẹn đã cấp từ đầu: hẹn tạo sau lời gọi này có số thứ tự tạo `>=` giá trị trả về.
+    pub(crate) fn issued(&self) -> u64 {
+        self.scheduler.issued()
     }
 
     pub fn take_due(&mut self, now: Instant) -> Due {
