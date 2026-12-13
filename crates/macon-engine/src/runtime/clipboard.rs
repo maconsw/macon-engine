@@ -163,8 +163,10 @@ impl EventOrigin {
 /// `ClipboardText` phải phát ngay sau sự kiện này, hoặc `None` nếu không có yêu cầu đọc (hoặc yêu cầu
 /// gửi trong chính `ClipboardText`).
 ///
-/// Ghi rồi đọc trong cùng sự kiện thì đọc thấy văn bản vừa ghi. Lỗi ghi bị bỏ qua (ADR 0016 Q5). Đọc bị
-/// từ chối thì không gọi `backend`. Kết quả đọc rỗng thành `NotText`, dài quá giới hạn thành `TooLarge`
+/// Ghi rồi đọc trong cùng sự kiện thì đọc thấy văn bản vừa ghi khi `backend` ghi thành công. Lỗi ghi bị
+/// bỏ qua, không báo (ADR 0016 Q5): khi đó (hoặc khi không focus nên không ghi) đọc trả nội dung
+/// `backend` đang giữ, có thể là nội dung cũ; engine không hứa gì hơn. Đọc bị từ chối thì không gọi
+/// `backend`. Kết quả đọc rỗng thành `NotText`, dài quá giới hạn thành `TooLarge`
 /// (nội dung bị bỏ ngay).
 pub(crate) fn apply_clipboard(
     backend: &mut impl ClipboardBackend,
@@ -389,6 +391,57 @@ mod tests {
             true,
         );
         assert_eq!(reply(got), Ok("mới".to_string()));
+    }
+
+    /// Clipboard từ chối ghi và giữ nguyên nội dung cũ (vd. tiến trình khác đang giữ clipboard).
+    struct RejectsWrites {
+        stored: String,
+    }
+
+    impl ClipboardBackend for RejectsWrites {
+        fn get_text(&mut self) -> Result<String, ClipboardError> {
+            Ok(self.stored.clone())
+        }
+
+        fn set_text(&mut self, _text: String) -> Result<(), ClipboardError> {
+            Err(ClipboardError::Os("bận".into()))
+        }
+    }
+
+    #[test]
+    fn write_then_read_after_a_rejected_write_returns_the_old_text_without_reporting_the_write_error()
+     {
+        let mut backend = RejectsWrites {
+            stored: "cũ".into(),
+        };
+        let got = apply_clipboard(
+            &mut backend,
+            Some(PendingWrite("mới".into())),
+            true,
+            EventOrigin::Gesture,
+            true,
+        );
+        // Hợp đồng chỉ hứa "thấy văn bản vừa ghi" khi ghi thành công; ở đây đọc thấy nội dung cũ và
+        // không có lỗi ghi nào (ADR 0016 Q5).
+        assert_eq!(reply(got), Ok("cũ".to_string()));
+    }
+
+    #[test]
+    fn write_then_read_without_focus_drops_the_write_and_is_not_allowed() {
+        let mut fake = Fake {
+            stored: Some("cũ".into()),
+            ..Fake::default()
+        };
+        let got = apply_clipboard(
+            &mut fake,
+            Some(PendingWrite("mới".into())),
+            true,
+            EventOrigin::Gesture,
+            false,
+        );
+        assert_eq!(reply(got), Err(ClipboardError::NotAllowed));
+        assert_eq!((fake.sets, fake.gets), (0, 0));
+        assert_eq!(fake.stored.as_deref(), Some("cũ"));
     }
 
     #[test]
