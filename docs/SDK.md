@@ -17,6 +17,9 @@ Mọi khối mã dưới đây lấy từ rustdoc mức crate (`crates/macon-eng
 - `OffscreenConfig`, `HeadlessConfig`, `WindowConfig`, `ResourceBudget`, `ResourceStats` và `Diagnostics` cũng là `#[non_exhaustive]`: bên ngoài crate không dựng bằng struct literal; dùng `new`, `with_*` hoặc `default()`.
   - Chuyển mã cũ: `Struct { a, ..Default::default() }` cũng bị chặn (`E0639`). Viết `let mut cfg = Struct::default(); cfg.a = a;` (các trường vẫn công khai) hoặc dùng `new`/`with_*`.
   - Tách trường bằng pattern vẫn được, nhưng phải có `..`: `let ResourceStats { diagnostics, .. } = ctx.resource_stats();` (thiếu `..` là lỗi biên dịch; có `..` thì thêm trường mới sau này không làm vỡ mã).
+- `NamedKey`, `Key` và `CursorIcon` (module `input`) cũng là `#[non_exhaustive]`: `match` đầy đủ bên ngoài crate mà không có nhánh `_` là lỗi `E0004`. Dựng giá trị và so sánh (`==`, `matches!`) vẫn được.
+  - Chuyển mã cũ: thêm nhánh `_`. Trước: `match k { NamedKey::Enter => a(), NamedKey::Escape => b(), /* ...đủ các phím... */ }`. Sau: `match k { NamedKey::Enter => a(), NamedKey::Escape => b(), _ => {} }`. Ai ghim bản cũ (tag `v0.1.0-alpha.1` hoặc rev `1f6d193`) không bị ảnh hưởng.
+  - Dựng sự kiện phím từ ngoài crate (test, kịch bản): dùng `PlatformEvent::key(key, state, repeat, modifiers)` thay cho literal `PlatformEvent::Key { .. }`. Literal vẫn biên dịch được, nhưng sau này biến thể `Key` có thể thêm trường (vị trí phím); khi đó literal sẽ vỡ và pattern phải có `..`.
 
 ## 2. `App` và `Context`
 
@@ -86,7 +89,7 @@ Phương thức của `Context`:
 | `resource_stats()` | Ảnh chụp `ResourceStats` lúc bắt đầu sự kiện. |
 | `set_budget(budget)` | Đặt `ResourceBudget` cho các khung sau. |
 
-`PlatformEvent` có các nhóm: vòng đời (`CloseRequested`, `Resized { size, scale_factor }`, `RedrawRequested`, `FocusChanged`), input (`PointerMoved`, `PointerLeft`, `PointerButton`, `Scroll`, `Key`, `ModifiersChanged`), văn bản (`TextInput`, `ImeEnabled`, `ImeDisabled`, `ImePreedit`), và `Woken`, `Timer(TimerId)`, `Frame(FrameOutcome)`. Kiểu input nằm ở `macon_engine::input`.
+`PlatformEvent` có các nhóm: vòng đời (`CloseRequested`, `Resized { size, scale_factor }`, `RedrawRequested`, `FocusChanged`), input (`PointerMoved`, `PointerLeft`, `PointerButton`, `Scroll`, `Key`, `ModifiersChanged`), văn bản (`TextInput`, `ImeEnabled`, `ImeDisabled`, `ImePreedit`), và `Woken`, `Timer(TimerId)`, `Frame(FrameOutcome)`. Kiểu input nằm ở `macon_engine::input`. `NamedKey` gồm Enter, Escape, Tab, Backspace, Delete, Space, bốn mũi tên, Home/End, PageUp/PageDown, Insert, ContextMenu, Pause, PrintScreen, ScrollLock, CapsLock, NumLock và F1-F24; phím ký tự là `Key::Character(text)`; phím có tên mà engine chưa hỗ trợ là `Key::Unidentified`.
 
 `Frame(FrameOutcome)` chỉ phát khi khung không phải `Success { presented: true }`, và không tự gây khung mới: đừng vẽ lại vô điều kiện mỗi lần nhận nó.
 

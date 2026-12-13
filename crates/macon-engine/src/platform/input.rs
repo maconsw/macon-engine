@@ -96,6 +96,13 @@ fn map_named(key: WinitNamed) -> Option<NamedKey> {
         WinitNamed::End => NamedKey::End,
         WinitNamed::PageUp => NamedKey::PageUp,
         WinitNamed::PageDown => NamedKey::PageDown,
+        WinitNamed::Insert => NamedKey::Insert,
+        WinitNamed::ContextMenu => NamedKey::ContextMenu,
+        WinitNamed::Pause => NamedKey::Pause,
+        WinitNamed::PrintScreen => NamedKey::PrintScreen,
+        WinitNamed::ScrollLock => NamedKey::ScrollLock,
+        WinitNamed::CapsLock => NamedKey::CapsLock,
+        WinitNamed::NumLock => NamedKey::NumLock,
         WinitNamed::F1 => NamedKey::F1,
         WinitNamed::F2 => NamedKey::F2,
         WinitNamed::F3 => NamedKey::F3,
@@ -108,6 +115,18 @@ fn map_named(key: WinitNamed) -> Option<NamedKey> {
         WinitNamed::F10 => NamedKey::F10,
         WinitNamed::F11 => NamedKey::F11,
         WinitNamed::F12 => NamedKey::F12,
+        WinitNamed::F13 => NamedKey::F13,
+        WinitNamed::F14 => NamedKey::F14,
+        WinitNamed::F15 => NamedKey::F15,
+        WinitNamed::F16 => NamedKey::F16,
+        WinitNamed::F17 => NamedKey::F17,
+        WinitNamed::F18 => NamedKey::F18,
+        WinitNamed::F19 => NamedKey::F19,
+        WinitNamed::F20 => NamedKey::F20,
+        WinitNamed::F21 => NamedKey::F21,
+        WinitNamed::F22 => NamedKey::F22,
+        WinitNamed::F23 => NamedKey::F23,
+        WinitNamed::F24 => NamedKey::F24,
         _ => return None,
     })
 }
@@ -199,8 +218,37 @@ mod tests {
             map_key(&WinitKey::Named(WinitNamed::F12)),
             Key::Named(NamedKey::F12)
         );
+        // Phím mở rộng (E-KEY): không còn rơi về `Unidentified`.
+        for (winit, expected) in [
+            (WinitNamed::Insert, NamedKey::Insert),
+            (WinitNamed::ContextMenu, NamedKey::ContextMenu),
+            (WinitNamed::Pause, NamedKey::Pause),
+            (WinitNamed::PrintScreen, NamedKey::PrintScreen),
+            (WinitNamed::ScrollLock, NamedKey::ScrollLock),
+            (WinitNamed::CapsLock, NamedKey::CapsLock),
+            (WinitNamed::NumLock, NamedKey::NumLock),
+            (WinitNamed::F13, NamedKey::F13),
+            (WinitNamed::F14, NamedKey::F14),
+            (WinitNamed::F15, NamedKey::F15),
+            (WinitNamed::F16, NamedKey::F16),
+            (WinitNamed::F17, NamedKey::F17),
+            (WinitNamed::F18, NamedKey::F18),
+            (WinitNamed::F19, NamedKey::F19),
+            (WinitNamed::F20, NamedKey::F20),
+            (WinitNamed::F21, NamedKey::F21),
+            (WinitNamed::F22, NamedKey::F22),
+            (WinitNamed::F23, NamedKey::F23),
+            (WinitNamed::F24, NamedKey::F24),
+        ] {
+            assert_eq!(
+                map_key(&WinitKey::Named(winit)),
+                Key::Named(expected),
+                "{winit:?}"
+            );
+        }
+        // Phím có tên nhưng engine chưa hỗ trợ vẫn là `Unidentified`.
         assert_eq!(
-            map_key(&WinitKey::Named(WinitNamed::CapsLock)),
+            map_key(&WinitKey::Named(WinitNamed::Shift)),
             Key::Unidentified
         );
         assert_eq!(

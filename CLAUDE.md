@@ -54,7 +54,7 @@ cargo run -p macon-engine --locked --example runtime_headless -- --software --ch
   - không thêm vòng phụ thuộc giữa các module.
 - `docs/CODEMAP.md` do `tools/generate_codemap.py` sinh: KHÔNG sửa tay. Đổi module, mục `pub`, `//!` hoặc test thì chạy `python tools/generate_codemap.py` rồi `python tools/generate_codemap.py --check`, và commit cả `docs/CODEMAP.md`. Dòng mô tả crate là đoạn đầu của `//!` ở `lib.rs`.
 - Thêm test GPU tích hợp thì thêm đúng một dòng (tên tệp, không `.rs`) vào `GPU_TESTS` trong `ci.yml`.
-- `PlatformEvent`, `Primitive` (và `Error`) là `#[non_exhaustive]`: bên ngoài crate `match` phải có nhánh `_`.
+- `PlatformEvent`, `Primitive`, `NamedKey`, `Key`, `CursorIcon` (và `Error`) là `#[non_exhaustive]`: bên ngoài crate `match` phải có nhánh `_`. Dựng sự kiện phím bằng `PlatformEvent::key(..)`.
 - `OffscreenConfig`, `HeadlessConfig`, `WindowConfig`, `ResourceBudget`, `ResourceStats`, `Diagnostics` là `#[non_exhaustive]`: ngoài crate dựng bằng `new`/`with_*`/`default()`, không dùng struct literal.
 - Ví dụ mở cửa sổ hoặc cần GPU trong rustdoc phải là ` ```no_run `; `cargo test --workspace` chạy doctest ở nơi không có GPU và không có màn hình.
 
