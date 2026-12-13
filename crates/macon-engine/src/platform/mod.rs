@@ -23,6 +23,17 @@ use crate::runtime::scheduler::{Proxy, Timers, Waker};
 use crate::runtime::time::{Clock, SystemClock};
 use crate::text::TextSystem;
 
+/// IME khi mở cửa sổ: bật (giữ hành vi từ trước `Context::set_ime_allowed`).
+const DEFAULT_IME_ALLOWED: bool = true;
+
+/// Áp lệnh `set_ime_allowed`: trả `Some(giá trị mới)` chỉ khi khác giá trị hiện tại (và ghi nhận nó),
+/// `None` nếu không có lệnh hoặc không đổi, để không gọi winit thừa.
+fn ime_change(current: &mut bool, requested: Option<bool>) -> Option<bool> {
+    let allowed = requested.filter(|allowed| allowed != current)?;
+    *current = allowed;
+    Some(allowed)
+}
+
 /// Đổi kích thước vật lý sang dp.
 fn physical_to_logical(physical: PhysicalSize<u32>, scale_factor: f64) -> Size {
     Size::new(
@@ -44,6 +55,7 @@ pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
         pointer: Point::default(),
         modifiers: Modifiers::default(),
         text_dedup: TextDedup::default(),
+        ime_allowed: DEFAULT_IME_ALLOWED,
         loop_state: LoopState::default(),
         timers: Timers::default(),
         proxy,
@@ -82,6 +94,8 @@ struct Runner<A: App> {
     pointer: Point,
     modifiers: Modifiers,
     text_dedup: TextDedup,
+    /// Trạng thái IME đã áp lên cửa sổ (khởi đầu `DEFAULT_IME_ALLOWED`).
+    ime_allowed: bool,
     loop_state: LoopState,
     timers: Timers,
     proxy: Proxy,
@@ -102,7 +116,7 @@ impl<A: App> Runner<A> {
                 .create_window(attributes)
                 .map_err(|e| Error::Window(e.to_string()))?,
         );
-        window.set_ime_allowed(true);
+        window.set_ime_allowed(DEFAULT_IME_ALLOWED);
         let size = window.inner_size();
         let renderer = Renderer::new(window.clone(), (size.width, size.height))?;
         Ok(Gfx { window, renderer })
@@ -133,6 +147,9 @@ impl<A: App> Runner<A> {
         }
         if let Some(icon) = commands.cursor {
             gfx.window.set_cursor(input::map_cursor(icon));
+        }
+        if let Some(allowed) = ime_change(&mut self.ime_allowed, commands.ime_allowed) {
+            gfx.window.set_ime_allowed(allowed);
         }
         if let Some(area) = commands.ime_area {
             let (position, size) = input::ime_area_to_physical(area, gfx.window.scale_factor());
@@ -528,6 +545,45 @@ mod tests {
         }
         // Lỗi không xoá vùng hợp lệ đã đặt.
         assert_eq!(ctx.into_commands().ime_area, Some(ok));
+    }
+
+    #[test]
+    fn set_ime_allowed_records_the_last_call_and_is_absent_by_default() {
+        let mut text = TextSystem::deterministic();
+        let mut timers = Timers::default();
+        let proxy = Proxy::new(NoWake);
+        let ctx = Context::new(&mut text, &mut timers, &proxy, Instant::now());
+        assert_eq!(
+            ctx.into_commands().ime_allowed,
+            None,
+            "không gọi: không có lệnh"
+        );
+
+        let mut ctx = Context::new(&mut text, &mut timers, &proxy, Instant::now());
+        ctx.set_ime_allowed(false);
+        assert_eq!(ctx.commands.ime_allowed, Some(false));
+        ctx.set_ime_allowed(true);
+        ctx.set_ime_allowed(false);
+        ctx.set_ime_allowed(true);
+        assert_eq!(
+            ctx.into_commands().ime_allowed,
+            Some(true),
+            "lần cuối thắng"
+        );
+    }
+
+    #[test]
+    fn ime_allowed_is_applied_only_when_the_value_changes() {
+        const { assert!(DEFAULT_IME_ALLOWED, "mặc định giữ IME bật") };
+        let mut current = DEFAULT_IME_ALLOWED;
+        assert_eq!(ime_change(&mut current, None), None, "không gọi: không đổi");
+        assert_eq!(ime_change(&mut current, Some(true)), None, "trùng mặc định");
+        assert_eq!(ime_change(&mut current, Some(false)), Some(false));
+        assert!(!current);
+        assert_eq!(ime_change(&mut current, Some(false)), None, "đã tắt rồi");
+        assert_eq!(ime_change(&mut current, None), None);
+        assert_eq!(ime_change(&mut current, Some(true)), Some(true));
+        assert!(current);
     }
 
     #[test]
