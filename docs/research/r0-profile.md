@@ -83,7 +83,18 @@ khung khởi động). `D` là đường vẽ thẳng: engine vẽ lưới termi
 `copy_texture_to_texture` (đo giữa hai pass đánh dấu rỗng trên đích, nên gồm chi phí hai pass rỗng) và một pass blit 1:1
 toàn khung (`textureLoad`, không trộn). Damage 100 %.
 
-Phạm vi CPU của cả ba đường là như nhau: dựng/ghi lệnh + `queue.submit`, KHÔNG gồm chờ GPU. (Bản đầu của phép đo này lấy
+Phạm vi CPU của ba đường KHÔNG hoàn toàn như nhau; cả ba đều không gồm chờ GPU:
+
+- D = `encode_ns + upload_ns` của engine: dựng instance, ghi atlas glyph, tạo và ghi buffer, ghi lệnh vẽ và `queue.submit`
+  của lệnh vẽ (`draw.rs`). KHÔNG gồm encoder và `queue.submit` của phần resolve timestamp: chúng chạy sau đó, trong
+  `submit_frame_timing` (`offscreen.rs`).
+- Hai đường chép (ví dụ `frame_report`): tạo encoder, ghi lệnh, `resolve_query_set` + `copy_buffer_to_buffer` và MỘT
+  `queue.submit` gồm cả resolve. Nên CPU của đường chép tính CAO hơn D một phần resolve (chưa đo riêng phần này), còn D có
+  thêm việc dựng instance và tải lên mà đường chép không có.
+- Giới hạn: so CPU giữa D và chép chỉ đáng tin ở bậc độ lớn (chép nhỏ hơn D hàng chục lần), không so sát từng chữ số. Chưa
+  chạy lại phép đo với phạm vi thống nhất. Cột GPU không bị ảnh hưởng (timestamp quanh pass hoặc quanh lệnh chép).
+
+(Bản đầu của phép đo này lấy
 mốc CPU của hai đường chép TRƯỚC `queue.submit`, nên báo 0,002–0,003 ms thấp hơn thật; đã sửa ví dụ để đo sau submit
 và chạy lại, 2026-12-13 18:03–18:10, HEAD `d3180df` cộng bản sửa `frame_report`; log gốc
 `pm/macon-engine/results/gpu-r0-profile-copy-r1.log`, ngoài repo.)
@@ -98,7 +109,7 @@ và chạy lại, 2026-12-13 18:03–18:10, HEAD `d3180df` cộng bản sửa `f
 | 3840x2160 | chép bằng pass blit | 0.064 | 0.064 | 0.064 | 0.079 | 0.100 | 0.117 |
 
 - F (vẽ lên `R` + chép) ≈ D + chép. Với cảnh terminal này: GPU 1080p 0,019 → khoảng 0,038 ms, 4K 0,065 → khoảng
-  0,128 ms (gần gấp đôi GPU của D), nhưng tuyệt đối dưới 0,13 ms. CPU của chép (ghi lệnh + submit) là 0,08–0,11 ms,
+  0,128 ms (gần gấp đôi GPU của D), nhưng tuyệt đối dưới 0,13 ms. CPU của chép (ghi lệnh + submit, gồm resolve) là 0,08–0,11 ms,
   vẫn nhỏ so với CPU encode + upload của D (1,5 ms ở 1080p, 4,8 ms ở 4K, p50). CPU của D dao động giữa hai lượt chạy
   (1080p p50 0,82 → 1,47 ms) vì tải nền của máy dev (p95/p99 1080p ở lượt này là 7,0/12,6 ms): đọc là bậc độ lớn, không
   phải số chặt. Chép bằng blit và bằng `copy_texture_to_texture` ngang nhau trên RTX 5060.

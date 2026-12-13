@@ -9,7 +9,8 @@
 //! - `copy`: chi phí chép cả khung (đường F/P/C của QĐ-9 so với đường D), bằng wgpu trực tiếp trên
 //!   cùng loại adapter: `copy_texture_to_texture` và một pass blit 1:1, ở 1920×1080 và 3840×2160, thời gian
 //!   GPU (timestamp) và CPU (ghi lệnh + submit). Đường D là thời gian GPU vẽ lưới terminal bằng engine ở
-//!   cùng độ phân giải; F ≈ D + chép.
+//!   cùng độ phân giải; F ≈ D + chép. Phạm vi CPU của D và của hai đường chép KHÔNG như nhau (xem ghi chú
+//!   in cuối bảng).
 //! - `window`: mở cửa sổ thật, vẽ liên tục lưới terminal trong `--seconds` giây ở mức `--level`, gom
 //!   `Context::frame_stats` mỗi sự kiện rồi in `FrameReport`. Cần màn hình; không chạy trên CI.
 //!
@@ -516,7 +517,8 @@ impl CopyBench {
                 pass.set_bind_group(0, &bind_group, &[]);
                 pass.draw(0..3, 0..1);
             }
-            // CPU = ghi lệnh + resolve + `queue.submit`, đo TRƯỚC khi chờ GPU.
+            // CPU = tạo encoder + ghi lệnh + resolve timestamp + `queue.submit`, đo TRƯỚC khi chờ GPU. Đường D
+            // (`encode_ns + upload_ns`) thì kết thúc trước lần submit resolve của chính nó: xem ghi chú in cuối.
             self.submit(encoder);
             let recorded = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
             let ns = self.wait()?;
@@ -586,7 +588,12 @@ fn run_copy(args: &Args) -> Result<(), String> {
     }
     println!(
         "\nGhi chú: `copy` đo giữa hai pass đánh dấu rỗng trên đích (gồm chi phí hai pass rỗng); `blit` là \
-         thời gian của chính pass blit. F ≈ D + chép; CPU của D là encode + upload của engine."
+         thời gian của chính pass blit. F ≈ D + chép.\n\
+         Phạm vi CPU KHÔNG như nhau: D = `encode_ns + upload_ns` của engine (dựng instance, ghi atlas, tạo buffer, \
+         ghi lệnh vẽ và `queue.submit` của lệnh vẽ; KHÔNG gồm encoder và submit resolve timestamp, chạy sau \
+         đó); hai đường chép = tạo encoder, ghi lệnh, resolve timestamp và `queue.submit` (gồm resolve). \
+         Vì vậy CPU của đường chép bị tính CAO hơn một phần resolve so với D (chưa đo phần đó), còn D có thêm \
+         việc dựng instance mà đường chép không có; chỉ so bậc độ lớn, không so sát từng chữ số."
     );
     Ok(())
 }
