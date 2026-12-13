@@ -103,12 +103,63 @@ impl LoopState {
         }
     }
 
-    /// Lúc cửa sổ đang ẩn sẽ thành "ẩn lâu", nếu mốc đó còn ở sau `now`: vòng lặp phải thức dậy lúc
-    /// đó để áp `Hidden` dù không có sự kiện nào. `None` khi đang hiện hoặc đã qua mốc.
-    pub(crate) fn hidden_deadline(&self, now: Instant) -> Option<Instant> {
-        let deadline = self.hidden_since?.checked_add(HIDDEN_LONG)?;
-        (deadline > now).then_some(deadline)
+    /// Lúc vòng lặp phải thức để áp `Hidden`, biết sổ đang ở mức `applied`: mốc "ẩn lâu" khi cửa sổ
+    /// đang ẩn mà `Hidden` chưa được áp, KỂ CẢ khi mốc đã qua (ngủ tới một lúc đã qua là thức ngay).
+    /// `None` khi đang hiện hoặc `Hidden` đã được áp. Không lọc theo `now`: "quá hạn mà chưa áp" không
+    /// bao giờ đi kèm "không có lịch thức".
+    pub(crate) fn hidden_wakeup(&self, applied: MemoryPressure) -> Option<Instant> {
+        if applied == MemoryPressure::Hidden {
+            return None;
+        }
+        // Tràn `Instant` (không xảy ra với 30 giây) thì mốc là "không bao giờ" như `memory_pressure`.
+        self.hidden_since?.checked_add(HIDDEN_LONG)
     }
+
+    /// Đồng bộ bộ hẹn giờ "ẩn lâu" với sổ lúc `now`. Mọi callback của vòng lặp chạm tới trạng thái
+    /// hiển thị (`new_events`, sự kiện che/thu nhỏ, `about_to_wait`) gọi hàm này; `about_to_wait` dùng
+    /// thêm `wake_at` để quyết định ngủ tới đâu.
+    ///
+    /// Bảng trạng thái (`t` là lúc bắt đầu ẩn liên tục, `H` = [`HIDDEN_LONG`]):
+    ///
+    /// | Trạng thái                  | `hidden_since` | Mức trong sổ | `wake_at` sau hàm này |
+    /// |-----------------------------|----------------|--------------|-----------------------|
+    /// | A. Đang hiện                | `None`         | `Normal`     | `None`                |
+    /// | B. Ẩn từ `t`, chưa tới hạn  | `Some(t)`      | `Normal`     | `Some(t + H)`, > now  |
+    /// | C. Ẩn, quá hạn, chưa áp     | `Some(t)`      | `Normal`     | (không còn: thành D)  |
+    /// | D. Ẩn, đã áp `Hidden`       | `Some(t)`      | `Hidden`     | `None`                |
+    /// | E. Vừa hiện lại sau khi áp  | `None`         | `Hidden`     | (không còn: thành A)  |
+    ///
+    /// Chuyển trạng thái:
+    /// - A → B: bị che hoặc thu nhỏ (`t` = lúc đó).
+    /// - B → B: đổi giữa "bị che" và "thu nhỏ" mà không hiện lại (`t` giữ nguyên).
+    /// - B → A: hiện lại trước hạn; huỷ đếm, không phát gì.
+    /// - B → C: thời gian trôi qua `t + H`, kể cả GIỮA hai callback (vd. sau `new_events`, trước
+    ///   `about_to_wait`). C chỉ tồn tại giữa hai lần gọi hàm này.
+    /// - C → D: lần gọi kế tiếp (bất kỳ callback nào, kể cả `about_to_wait`) áp `Hidden`, trả
+    ///   `changed = Some(Hidden)`.
+    /// - C → A: hiện lại trước lần gọi kế tiếp; `Hidden` chưa từng được áp nên không phát gì.
+    /// - D → D: đổi giữa "bị che" và "thu nhỏ"; không phát lại.
+    /// - D → E → A: hiện lại; lần gọi trong cùng callback áp `Normal`, trả `changed = Some(Normal)`.
+    ///
+    /// Bất biến: sau hàm này, nếu cửa sổ đang ẩn mà sổ chưa ở `Hidden` thì `wake_at` là `Some(t + H)`
+    /// với `t + H > now`; vòng lặp ngủ theo `wake_at` luôn thức đúng mốc.
+    pub(crate) fn sync_hidden(&self, memory: &mut MemoryLedger, now: Instant) -> HiddenSync {
+        let changed = apply_pressure(memory, self.memory_pressure(now));
+        HiddenSync {
+            changed,
+            wake_at: self.hidden_wakeup(memory.memory_pressure()),
+        }
+    }
+}
+
+/// Kết quả của [`LoopState::sync_hidden`].
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct HiddenSync {
+    /// Mức áp lực mới nếu vừa đổi: người gọi cho cache của engine đuổi về dưới hạn mức mới rồi phát
+    /// `PlatformEvent::MemoryPressure(level)`.
+    pub(crate) changed: Option<MemoryPressure>,
+    /// Lúc vòng lặp phải thức để áp `Hidden` (xem [`LoopState::hidden_wakeup`]).
+    pub(crate) wake_at: Option<Instant>,
 }
 
 /// Áp mức áp lực `level` vào sổ. `Some(level)` nếu mức thật sự đổi: người gọi cho cache của engine

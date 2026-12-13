@@ -227,7 +227,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - `pub use` ở tệp gốc: `App`, `Context`, `PlatformEvent`, `RedrawMode`, `WindowConfig`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `resource`, `runtime`, `text`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 56
+- Test đơn vị trong module (`#[test]`): 58
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 11 test)
   - `headless.rs` (theo import; 5 test)
