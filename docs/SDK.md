@@ -19,7 +19,8 @@ Mọi khối mã dưới đây lấy từ rustdoc mức crate (`crates/macon-eng
   - Tách trường bằng pattern vẫn được, nhưng phải có `..`: `let ResourceStats { diagnostics, .. } = ctx.resource_stats();` (thiếu `..` là lỗi biên dịch; có `..` thì thêm trường mới sau này không làm vỡ mã).
 - `NamedKey`, `Key` và `CursorIcon` (module `input`) cũng là `#[non_exhaustive]`: `match` đầy đủ bên ngoài crate mà không có nhánh `_` là lỗi `E0004`. Dựng giá trị và so sánh (`==`, `matches!`) vẫn được.
   - Chuyển mã cũ: thêm nhánh `_`. Trước: `match k { NamedKey::Enter => a(), NamedKey::Escape => b(), /* ...đủ các phím... */ }`. Sau: `match k { NamedKey::Enter => a(), NamedKey::Escape => b(), _ => {} }`. Ai ghim bản cũ (tag `v0.1.0-alpha.1` hoặc rev `1f6d193`) không bị ảnh hưởng.
-  - Dựng sự kiện phím từ ngoài crate (test, kịch bản): dùng `PlatformEvent::key(key, state, repeat, modifiers)` thay cho literal `PlatformEvent::Key { .. }`. Literal vẫn biên dịch được, nhưng sau này biến thể `Key` có thể thêm trường (vị trí phím); khi đó literal sẽ vỡ và pattern phải có `..`.
+  - Biến thể `PlatformEvent::Key` có thêm trường `physical: PhysicalKey` và bản thân biến thể là `#[non_exhaustive]` (E-KEY-PHYS). Bên ngoài crate: literal `PlatformEvent::Key { .. }` là lỗi `E0639`, pattern liệt kê trường mà thiếu `..` là lỗi. Đây là thay đổi phá vỡ cho mã còn dùng literal hoặc pattern không có `..`; mã đã theo hướng dẫn cũ (dựng bằng `PlatformEvent::key`, pattern có `..`) không phải sửa.
+  - Chuyển mã cũ: dựng bằng `PlatformEvent::key(key, state, repeat, modifiers)` (chữ ký giữ nguyên; phím vật lý được đoán theo bố cục US) hoặc `PlatformEvent::key_with_physical(key, physical, state, repeat, modifiers)`; pattern thêm `..`. Trước: `PlatformEvent::Key { key, state, repeat, modifiers } => ..`. Sau: `PlatformEvent::Key { key, state, repeat, modifiers, .. } => ..`. Thêm trường sau này không làm vỡ mã đã chuyển.
 
 ## 2. `App` và `Context`
 
@@ -92,6 +93,46 @@ Phương thức của `Context`:
 | `set_budget(budget)` | Đặt `ResourceBudget` cho các khung sau. |
 
 `PlatformEvent` có các nhóm: vòng đời (`CloseRequested`, `Resized { size, scale_factor }`, `RedrawRequested`, `FocusChanged`), input (`PointerMoved`, `PointerLeft`, `PointerButton`, `Scroll`, `Key`, `ModifiersChanged`), văn bản (`TextInput`, `ImeEnabled`, `ImeDisabled`, `ImePreedit`), và `Woken`, `Timer(TimerId)`, `Frame(FrameOutcome)`. Kiểu input nằm ở `macon_engine::input`. `NamedKey` gồm Enter, Escape, Tab, Backspace, Delete, Space, bốn mũi tên, Home/End, PageUp/PageDown, Insert, ContextMenu, Pause, PrintScreen, ScrollLock, CapsLock, NumLock và F1-F24; phím ký tự là `Key::Character(text)`; phím có tên mà engine chưa hỗ trợ là `Key::Unidentified`.
+
+**Phím logic và phím vật lý.** `PlatformEvent::Key { key, physical, state, repeat, modifiers, .. }` có hai định danh:
+
+- `key: Key` là phím LOGIC, đã tính Shift và bố cục (`"1"`, `"!"`, `"a"` trên AZERTY ở vị trí Q của US). Dùng cho văn bản (thật ra văn bản đến qua `TextInput`) và phím tắt theo chữ (`Ctrl+C`).
+- `physical: PhysicalKey` là VỊ TRÍ phím, không đổi theo Shift, Caps Lock, bố cục hay IME. Tên theo bàn phím US (chuẩn `KeyboardEvent.code` của W3C): chữ `KeyA`..`KeyZ`, số `Digit0`..`Digit9`, dấu câu (`Minus`, `Equal`, `BracketLeft`, `Semicolon`, `Quote`, `Comma`, `Period`, `Slash`, `Backquote`, `Backslash`, `IntlBackslash`, `IntlRo`, `IntlYen`), `Space`/`Enter`/`Tab`/`Backspace`/`Escape`/`CapsLock`/`ContextMenu`, phím bổ trợ trái/phải (`ShiftLeft`, `ControlRight`, `AltLeft`, `SuperRight`, ...), điều hướng, `PrintScreen`/`ScrollLock`/`Pause`, bàn số (`NumLock`, `Numpad0`..`Numpad9`, `NumpadAdd`, `NumpadEnter`, ...) và `F1`..`F24`. Phím khác là `PhysicalKey::Unidentified(mã)`: mã ổn định trong một lần chạy, khác nhau giữa các phím, chỉ để so sánh (không phải hợp đồng); riêng `Unidentified(0)` là không biết mã. `PhysicalKey` là `Copy + Eq + Hash`, `#[non_exhaustive]`; ánh xạ từ hệ điều hành là một `match`, không cấp phát.
+
+GHÉP nhấn với nhả bằng `physical`, không bằng `key`. Ví dụ: nhấn Shift+1 ra `key = "!"`, thả Shift trước rồi nhả phím 1 thì lần nhả có `key = "1"`; ghép theo `key` không tìm thấy lần nhấn của `"!"` và ứng dụng tưởng phím còn giữ (kẹt phím). Cả hai sự kiện có `physical = Digit1`:
+
+```rust
+use std::collections::HashMap;
+use macon_engine::input::{ButtonState, Key, PhysicalKey};
+use macon_engine::platform::PlatformEvent;
+
+#[derive(Default)]
+struct HeldKeys {
+    /// Phím đang giữ, theo vị trí; giá trị là phím logic lúc NHẤN.
+    held: HashMap<PhysicalKey, Key>,
+}
+
+impl HeldKeys {
+    /// Trả phím logic lúc nhấn khi ghép được lần nhả.
+    fn on_event(&mut self, event: &PlatformEvent) -> Option<Key> {
+        let PlatformEvent::Key { key, physical, state, .. } = event else {
+            return None;
+        };
+        match state {
+            ButtonState::Pressed => {
+                self.held.insert(*physical, key.clone());
+                None
+            }
+            // Nhả "1" sau khi nhấn "!": tìm thấy theo `Digit1`, trả "!".
+            ButtonState::Released => self.held.remove(physical),
+        }
+    }
+}
+```
+
+`Unidentified(0)` không phân biệt phím (vd. hệ điều hành không báo mã, hoặc sự kiện tổng hợp với ký tự ngoài bố cục US): nếu cần ghép chính xác cho trường hợp này, ghép thêm theo phím logic. Mất focus (`FocusChanged(false)`) thì hệ điều hành có thể không gửi lần nhả: xoá tập phím đang giữ khi mất focus.
+
+Sự kiện tổng hợp (test, kịch bản): `PlatformEvent::key(..)` đoán `physical` theo bố cục US (phím có tên ra phím cùng tên; ký tự ASCII ra phím gõ ra nó, `"!"` là `Digit1`, `"A"` là `KeyA`; còn lại `Unidentified(0)`); cần giá trị cụ thể thì dùng `PlatformEvent::key_with_physical(..)`.
 
 `Frame(FrameOutcome)` chỉ phát khi khung không phải `Success { presented: true }`, và không tự gây khung mới: đừng vẽ lại vô điều kiện mỗi lần nhận nó.
 
@@ -180,7 +221,8 @@ assert_eq!(list.len(), 1);
 - `HeadlessConfig::new(size)` rồi ghi đè trường: `scale_factor` (mặc định 1), `time: TimeMode::{Real, Virtual}`, `duration: Option<Duration>`, `prefer_software`, `max_events` (mặc định `DEFAULT_MAX_EVENTS`; vượt thì `Error::Budget`, chặn app tự xin khung mãi).
 - Kịch bản input: `HeadlessRunner::new(config).with_script(script).run(app, on_frame)` bơm sự kiện input vào app tại các mốc thời gian (tính từ lúc bắt đầu chạy, theo đồng hồ đã chọn). `headless::run(config, app, on_frame)` giữ nguyên và bằng `HeadlessRunner::new(config).run(app, on_frame)`.
   - `InputScript::new()`, `push(at, event)` hoặc `with(at, event)` (nối chuỗi) thêm một sự kiện; trả `Error::InvalidEvent` nếu là sự kiện do engine sở hữu (`RedrawRequested`, `Woken`, `Timer`, `Frame`), hoặc là `ImePreedit` có `cursor` sai hợp đồng (đầu > cuối, vượt độ dài `text`, hay nằm giữa một ký tự UTF-8; đường cửa sổ đổi cursor sai thành `None`, còn kịch bản từ chối để lỗi của test lộ ra). Sự kiện trùng mốc giữ thứ tự đã thêm. `len`, `is_empty`. Kịch bản có trần `headless::MAX_SCRIPT_EVENTS` (1 000 000, bằng `DEFAULT_MAX_EVENTS`): thêm quá trần thì `push`/`with`/`type_text` trả `Error::Budget`. `push` thêm theo mốc tăng dần là O(1). Ngoài hai trường hợp trên, `push` nhận mọi sự kiện, kể cả `Resized` có kích thước 0/âm/NaN (khung vẽ sau đó làm `run` trả `Error::InvalidSize`, không panic); biến thể `PlatformEvent` mới phải được quyết định rõ trong `is_scriptable` mới biên dịch được, không tự lọt vào kịch bản.
-  - `type_text(at, text, step)` (trả `Result`) gõ từng ký tự: `Key` nhấn, `TextInput`, `Key` nhả, đúng thứ tự như đường cửa sổ, cách nhau `step`. Dấu cách là `NamedKey::Space`; `\n`/`\t` là `Enter`/`Tab` và không sinh `TextInput`. Số sự kiện (2 hoặc 3 mỗi ký tự) được tính trước khi cấp phát; vượt `MAX_SCRIPT_EVENTS` thì `Error::Budget`, không cấp phát gì cho chuỗi đó.
+  - `type_text(at, text, step)` (trả `Result`) gõ từng ký tự: `Key` nhấn, `TextInput`, `Key` nhả, đúng thứ tự như đường cửa sổ, cách nhau `step`. Dấu cách là `NamedKey::Space`; `\n`/`\t` là `Enter`/`Tab` và không sinh `TextInput`. Phím vật lý theo bố cục US, giống nhau ở lần nhấn và lần nhả của một ký tự (`'a'`/`'A'` là `KeyA`, `'!'` là `Digit1`, ký tự ngoài bố cục US như `'ấ'` là `Unidentified(0)`); không có phím bổ trợ. Số sự kiện (2 hoặc 3 mỗi ký tự) được tính trước khi cấp phát; vượt `MAX_SCRIPT_EVENTS` thì `Error::Budget`, không cấp phát gì cho chuỗi đó.
+  - `with_key(at, key, physical, state, modifiers)` thêm một sự kiện phím (không lặp) với phím vật lý tường minh, vd. mô phỏng nhấn Shift+1 (`"!"`, `Digit1`), `ModifiersChanged` thả Shift, rồi nhả phím 1 (`"1"`, `Digit1`).
   - Ngữ nghĩa: sự kiện kịch bản phát sau `Resized` đầu tiên. Mỗi bước driver phát đúng một việc (sự kiện kịch bản, hẹn giờ, `Woken` hoặc khung): việc đã đến hạn có cặp (mốc, thứ tự tạo) nhỏ nhất, đọc lại mọi nguồn sau mỗi callback, kể cả khi đồng hồ thật vượt nhiều mốc. Hòa mốc: kịch bản trước, rồi hẹn giờ và khung theo thứ tự tạo (khung xin trong callback được tạo khi callback trả về). Nhờ vậy hẹn tự đặt lại `0 ms` không bỏ đói khung đang chờ. Quy tắc đầy đủ ở mục "Thứ tự phát" trong rustdoc của `HeadlessRunner`. Mỗi sự kiện kịch bản tính vào `max_events`. Một `Resized` trong kịch bản đổi kích thước/tỉ lệ của các khung sau. Khung chờ luôn ở `min(mốc khung chờ, mốc yêu cầu)`: yêu cầu khung rõ ràng (`request_redraw`, hẹn redraw, `Proxy::request_redraw`) sớm hơn khung đang chờ thì đặt lại khung sớm hơn (vd. `Continuous`: hẹn redraw 5 ms đưa khung chờ 16,667 ms về 5 ms); không sớm hơn thì gộp. Việc có mốc sau `duration` không được phát, kể cả khi đồng hồ thật đã vượt `duration`. Ở `TimeMode::Virtual` kết quả xác định với kịch bản không có `Proxy` gọi từ luồng khác; yêu cầu `Proxy` từ luồng khác được nhận ở đầu mỗi bước và lúc nó tới do lịch chạy luồng quyết định, nên chỉ xác định nếu luồng đó tự đồng bộ với driver.
   - Lưu ý: hết kịch bản, không còn hẹn giờ và `duration = None` ở chế độ ảo thì vòng lặp chờ `Proxy::wake` mãi; đặt `duration` hoặc để app gọi `exit`.
 - `TimeMode::Virtual`: đồng hồ ảo nhảy tới hẹn kế tiếp, không ngủ; chạy trong mili-giây và xác định (với điều kiện nêu ở trên về `Proxy` từ luồng khác). `duration` tính theo đồng hồ đã chọn.
@@ -291,6 +333,12 @@ Việc dưới đây cần người ngồi trước máy có màn hình; test t�
   - Tắt IME GIỮA lúc đang soạn (đã có preedit, chưa commit): ghi lại hành vi thật (có `ImeDisabled` không, có commit dở không, có commit trùng không). Hiện chưa kiểm; phải không có `TextInput` trùng.
   - Cửa sổ ở scale 1,5: cửa sổ gợi ý IME nằm cạnh caret khi dùng `caret_rect` từ `Context::layout_text` (khi API này có) cho `set_ime_cursor_area`.
   - Mặc định (không gọi gì): IME vẫn bật như trước (gõ `aa` ra preedit).
+- **Phím vật lý `PlatformEvent::Key::physical` (E-KEY-PHYS), cửa sổ thật** (Windows 11; Linux/macOS nếu có máy), qua `cargo run -p macon-engine --example input` (in mọi sự kiện ra console):
+  - Nhấn Shift (trái), nhấn 1, THẢ Shift trước, rồi nhả 1: lần nhấn 1 có `key: Character("!")`, lần nhả có `key: Character("1")`, CẢ HAI có `physical: Digit1`; Shift có `physical: ShiftLeft` ở cả nhấn và nhả.
+  - Shift phải, Ctrl/Alt trái và phải, AltGr (bố cục có AltGr): `physical` phân biệt trái/phải.
+  - Đổi bố cục (vd. AZERTY hoặc bộ gõ tiếng Việt): phím ở vị trí Q của US vẫn ra `physical: KeyQ`; bàn số với NumLock bật và tắt vẫn ra `Numpad*`.
+  - Một phím media hoặc phím lạ: ra `Unidentified(mã)` với mã khác 0, cùng mã ở nhấn và nhả.
+  - Chưa kiểm: mọi điều trên. Test tự động chỉ phủ bảng ánh xạ winit → `PhysicalKey` và kịch bản headless; giá trị winit thật của từng hệ điều hành chỉ kiểm tay.
 - **`Context::set_title` (E-WIN), cửa sổ thật** (Windows 11; Linux/macOS nếu có máy), qua `cargo run -p macon-engine --example runtime_window`: nhấn phím thì thanh tiêu đề đổi thành "Macon runtime_window — đã nhấn phím N lần (Tiếng Việt: ệ ữ ơ)" và hiển thị đúng dấu tiếng Việt. Chưa kiểm: tiêu đề dài 1024 ký tự và chuỗi có `\x1b`/ký tự hai chiều trên cửa sổ thật (đã có test tự động cho phần lọc, cắt, chặn chi phí duyệt và quyết định "đổi thì áp" qua bộ ghi lời gọi; lời gọi `Window::set_title` thật trong `Runner::dispatch` và phần hiển thị của hệ điều hành chỉ kiểm tay).
 
 ## 10. Ví dụ chạy được
