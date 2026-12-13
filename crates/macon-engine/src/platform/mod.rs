@@ -15,6 +15,7 @@ mod input;
 use crate::error::Error;
 use crate::geometry::{Color, Point, Size};
 use crate::gpu::Renderer;
+use crate::memory::MemoryLedger;
 use crate::profile::{FrameAttemptOutcome, FrameProfiler, TextCounters};
 use crate::resource::ResourceStats;
 use crate::runtime::clipboard::{ClipboardBackend, EventOrigin, apply_clipboard};
@@ -125,13 +126,18 @@ fn physical_to_logical(physical: PhysicalSize<u32>, scale_factor: f64) -> Size {
 pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
     let event_loop = EventLoop::new().map_err(|e| Error::EventLoop(e.to_string()))?;
     event_loop.set_control_flow(ControlFlow::Wait);
-    let text = TextSystem::new()?;
+    let mut text = TextSystem::new()?;
+    // Sổ cái bộ nhớ của vòng lặp (ADR 0017 QĐ-12): cache chữ đăng ký ngay, pool viewport khi có bộ vẽ.
+    let memory = MemoryLedger::new();
+    text.attach_memory(&memory)
+        .map_err(|e| Error::Budget(e.to_string()))?;
     let proxy = Proxy::new(WinitWaker(Mutex::new(event_loop.create_proxy())));
     let mut runner = Runner {
         last_title: Some(config.title.clone()),
         config,
         app,
         text,
+        memory,
         pointer: Point::default(),
         modifiers: Modifiers::default(),
         text_dedup: TextDedup::default(),
@@ -174,6 +180,8 @@ struct Runner<A: App> {
     config: WindowConfig,
     app: A,
     text: TextSystem,
+    /// Sổ cái bộ nhớ của vòng lặp; `Context` mượn nó, cache của engine đăng ký vào nó.
+    memory: MemoryLedger,
     pointer: Point,
     modifiers: Modifiers,
     text_dedup: TextDedup,
@@ -209,8 +217,40 @@ impl<A: App> Runner<A> {
         );
         window.set_ime_allowed(DEFAULT_IME_ALLOWED);
         let size = window.inner_size();
-        let renderer = Renderer::new(window.clone(), (size.width, size.height))?;
+        let mut renderer = Renderer::new(window.clone(), (size.width, size.height))?;
+        renderer
+            .attach_memory(&self.memory)
+            .map_err(|e| Error::Budget(e.to_string()))?;
         Ok(Gfx { window, renderer })
+    }
+
+    /// Cho cache của engine (chữ, pool viewport) đuổi về dưới hạn mức hiện tại của sổ, đồng bộ.
+    fn fit_engine_caches(&mut self) {
+        self.text.fit_memory();
+        if let Some(gfx) = self.state.as_mut() {
+            gfx.renderer.fit_memory();
+        }
+    }
+
+    /// Áp mức áp lực theo trạng thái hiển thị của cửa sổ lúc `now` (`Hidden` chỉ sau khi ẩn liên tục
+    /// `HIDDEN_LONG`; bảng trạng thái ở `LoopState::sync_hidden`). Đổi mức thì cache của engine đuổi
+    /// ngay, rồi app nhận `PlatformEvent::MemoryPressure` trong cùng lần xử lý. Trả về lúc vòng lặp
+    /// phải thức để áp `Hidden` (`None` khi chưa có cửa sổ: chưa có cửa sổ thì không theo dõi ẩn/hiện).
+    /// App đã thoát (`exit`, kể cả ngay trong `MemoryPressure` này) thì không phát gì và trả `None`:
+    /// app gọi `exit` thì không nhận thêm sự kiện.
+    fn update_pressure(&mut self, event_loop: &ActiveEventLoop, now: Instant) -> Option<Instant> {
+        self.state.as_ref()?;
+        if event_loop.exiting() {
+            return None;
+        }
+        let sync = self.loop_state.sync_hidden(&mut self.memory, now);
+        if let Some(level) = sync.changed {
+            self.fit_engine_caches();
+            if self.dispatch_event(event_loop, PlatformEvent::MemoryPressure(level)) {
+                return None;
+            }
+        }
+        sync.wake_at
     }
 
     /// Như `dispatch_event` nhưng bỏ kết quả thoát: CHỈ dùng khi sự kiện là việc cuối của callback winit
@@ -223,6 +263,8 @@ impl<A: App> Runner<A> {
     /// Trả `true` nếu app đã yêu cầu thoát (khi đó không phát gì thêm).
     fn dispatch_event(&mut self, event_loop: &ActiveEventLoop, event: PlatformEvent) -> bool {
         let is_redraw_event = event == PlatformEvent::RedrawRequested;
+        // Cache bị drop mà chưa hủy đăng ký: trả hạn mức trước khi app chạy.
+        self.memory.sweep_orphans();
         let stats = self
             .state
             .as_ref()
@@ -241,6 +283,7 @@ impl<A: App> Runner<A> {
         };
         let mut ctx = Context::new(
             &mut self.text,
+            &mut self.memory,
             &mut self.timers,
             &self.proxy,
             SystemClock.now(),
@@ -252,6 +295,15 @@ impl<A: App> Runner<A> {
         let (mut commands, clipboard_reply) =
             deliver_to_app(&mut self.app, event, ctx, &mut self.clipboard, self.focused);
         let render = settle(is_redraw_event, &mut commands);
+        if let Some(profile) = commands.memory_profile.take()
+            && profile != self.memory.memory_profile()
+        {
+            self.memory.set_memory_profile(profile);
+        }
+        // Hạn mức có thể vừa giảm trong callback (app đăng ký cache cùng loại, đổi trọng số, đổi hồ
+        // sơ): cache của engine cắt về hạn mức mới ngay, trước khung kế tiếp. Không vượt thì gần như
+        // không tốn gì.
+        self.fit_engine_caches();
         if let Some(level) = commands.profile_level {
             self.profiler.set_level(level);
         }
@@ -291,6 +343,8 @@ impl<A: App> Runner<A> {
             if frame.should_report() {
                 frame_report = Some(frame);
             }
+            // Đối chiếu cache chữ với sổ mỗi khung (phần dựng lười).
+            self.text.reconcile_memory();
         }
         if attempt.is_some() {
             let work = gfx.renderer.end_attempt();
@@ -401,10 +455,20 @@ impl<A: App> ApplicationHandler for Runner<A> {
 
     fn new_events(&mut self, event_loop: &ActiveEventLoop, _cause: StartCause) {
         self.fire_due_timers(event_loop);
+        // Cửa sổ vừa ẩn đủ `HIDDEN_LONG` (vòng lặp thức dậy ở mốc `hidden_wakeup`): áp `Hidden`.
+        self.update_pressure(event_loop, SystemClock.now());
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        event_loop.set_control_flow(control_flow(self.timers.next_deadline()));
+        // Mốc "ẩn lâu" có thể đã qua GIỮA `new_events` và lúc này (app xử lý lâu): áp `Hidden` ngay
+        // trước khi ngủ, không để "quá hạn mà chưa áp" đi kèm "không có lịch thức". Đọc hẹn giờ SAU
+        // bước này vì app có thể hẹn giờ khi nhận `MemoryPressure`.
+        let hidden = self.update_pressure(event_loop, SystemClock.now());
+        let next = match (self.timers.next_deadline(), hidden) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        event_loop.set_control_flow(control_flow(next));
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -418,7 +482,14 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 let scale = gfx.window.scale_factor();
                 let size = physical_to_logical(physical, scale);
                 let scale_factor = scale as f32;
-                self.dispatch(event_loop, PlatformEvent::Resized { size, scale_factor });
+                let now = SystemClock.now();
+                self.loop_state
+                    .set_minimized(physical.width == 0 || physical.height == 0, now);
+                self.update_pressure(event_loop, now);
+                // `exit` ở `MemoryPressure` vừa phát thì không phát `Resized`.
+                if !event_loop.exiting() {
+                    self.dispatch(event_loop, PlatformEvent::Resized { size, scale_factor });
+                }
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 let physical = gfx.window.inner_size();
@@ -435,9 +506,11 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 self.dispatch(event_loop, PlatformEvent::RedrawRequested)
             }
             WindowEvent::Occluded(occluded) => {
-                if self.loop_state.set_occluded(occluded) {
+                let now = SystemClock.now();
+                if self.loop_state.set_occluded(occluded, now) {
                     gfx.window.request_redraw();
                 }
+                self.update_pressure(event_loop, now);
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer = input::physical_to_dp(position, gfx.window.scale_factor());
@@ -521,7 +594,7 @@ mod tests {
     use crate::display_list::DisplayList;
     use crate::resource::ResourceBudget;
     use crate::runtime::frame::FrameOutcome;
-    use crate::runtime::loop_state::Outcome;
+    use crate::runtime::loop_state::{HiddenSync, Outcome};
     use crate::runtime::scheduler::TimerId;
 
     fn preedit(text: &str, cursor: Option<(usize, usize)>) -> Option<PlatformEvent> {
@@ -650,9 +723,10 @@ mod tests {
     fn set_ime_cursor_area_validates_and_records_the_last_call() {
         use crate::geometry::Rect;
         let mut text = TextSystem::deterministic();
+        let mut memory = MemoryLedger::new();
         let mut timers = Timers::default();
         let proxy = Proxy::new(NoWake);
-        let mut ctx = Context::new(&mut text, &mut timers, &proxy, Instant::now());
+        let mut ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, Instant::now());
         let ok = Rect::new(Point::new(5.0, 6.0), Size::new(0.0, 18.0)); // caret rộng 0
         assert!(ctx.set_ime_cursor_area(ok).is_ok());
         for bad in [
@@ -673,9 +747,10 @@ mod tests {
     #[test]
     fn set_title_last_call_wins_and_is_sanitized() {
         let mut text = TextSystem::deterministic();
+        let mut memory = MemoryLedger::new();
         let mut timers = Timers::default();
         let proxy = Proxy::new(NoWake);
-        let mut ctx = Context::new(&mut text, &mut timers, &proxy, Instant::now());
+        let mut ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, Instant::now());
         ctx.set_title("đầu tiên");
         ctx.set_title(String::from("cuối\x1b[0m\ncùng"));
         assert_eq!(
@@ -684,7 +759,7 @@ mod tests {
             "lần gọi cuối thắng và đã được lọc"
         );
         // Không gọi thì không có lệnh.
-        let ctx = Context::new(&mut text, &mut timers, &proxy, Instant::now());
+        let ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, Instant::now());
         assert_eq!(ctx.into_commands().title, None);
     }
 
@@ -692,12 +767,13 @@ mod tests {
     fn set_title_commands_apply_only_on_change() {
         use crate::runtime::title::apply_title;
         let mut text = TextSystem::deterministic();
+        let mut memory = MemoryLedger::new();
         let mut timers = Timers::default();
         let proxy = Proxy::new(NoWake);
         let mut last = Some("Macon".to_string());
         let mut applied = Vec::new();
         for title in ["Macon", "Tiếng Việt", "Tiếng Việt", "Macon"] {
-            let mut ctx = Context::new(&mut text, &mut timers, &proxy, Instant::now());
+            let mut ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, Instant::now());
             ctx.set_title(title);
             let mut commands = ctx.into_commands();
             apply_title(&mut last, commands.title.take(), |t| {
@@ -710,16 +786,17 @@ mod tests {
     #[test]
     fn set_ime_allowed_records_the_last_call_and_is_absent_by_default() {
         let mut text = TextSystem::deterministic();
+        let mut memory = MemoryLedger::new();
         let mut timers = Timers::default();
         let proxy = Proxy::new(NoWake);
-        let ctx = Context::new(&mut text, &mut timers, &proxy, Instant::now());
+        let ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, Instant::now());
         assert_eq!(
             ctx.into_commands().ime_allowed,
             None,
             "không gọi: không có lệnh"
         );
 
-        let mut ctx = Context::new(&mut text, &mut timers, &proxy, Instant::now());
+        let mut ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, Instant::now());
         ctx.set_ime_allowed(false);
         assert_eq!(ctx.commands.ime_allowed, Some(false));
         ctx.set_ime_allowed(true);
@@ -819,6 +896,7 @@ mod tests {
     struct ClipboardSim {
         app: ClipApp,
         text: TextSystem,
+        memory: MemoryLedger,
         timers: Timers,
         proxy: Proxy,
         loop_state: LoopState,
@@ -834,6 +912,7 @@ mod tests {
             Self {
                 app,
                 text: TextSystem::deterministic(),
+                memory: MemoryLedger::new(),
                 timers: Timers::default(),
                 proxy: Proxy::new(NoWaker),
                 loop_state: LoopState::default(),
@@ -851,6 +930,7 @@ mod tests {
             let is_redraw = event == PlatformEvent::RedrawRequested;
             let ctx = Context::new(
                 &mut self.text,
+                &mut self.memory,
                 &mut self.timers,
                 &self.proxy,
                 Instant::now(),
@@ -1042,7 +1122,8 @@ mod tests {
             text: "cũ".into(),
             gets: 0,
         };
-        let ctx = Context::new(&mut text, &mut timers, &proxy, Instant::now());
+        let mut memory = MemoryLedger::new();
+        let ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, Instant::now());
         let (_, reply) = deliver_to_app(&mut WriteExit, key_press(), ctx, &mut backend, true);
         assert!(reply.is_none());
         assert_eq!(backend.gets, 0);
@@ -1197,13 +1278,14 @@ mod tests {
                 .apply(&Commands::default(), false, false)
                 .request_redraw
         ); // size 0
-        assert!(!state.set_occluded(true));
+        let now = Instant::now();
+        assert!(!state.set_occluded(true, now));
         assert!(
             !state
                 .apply(&Commands::default(), true, false)
                 .request_redraw
         ); // bị che
-        assert!(state.set_occluded(false)); // hiện lại → đá lại vòng vẽ
+        assert!(state.set_occluded(false, now)); // hiện lại → đá lại vòng vẽ
         assert!(
             state
                 .apply(&Commands::default(), true, false)
@@ -1267,6 +1349,7 @@ mod tests {
                 return None;
             }
         };
+        let mut memory = MemoryLedger::new();
         let mut state = LoopState::default();
         let clock = crate::runtime::time::ManualClock::new();
         let mut timers = Timers::default();
@@ -1286,7 +1369,7 @@ mod tests {
             if is_redraw {
                 frames += 1;
             }
-            let mut ctx = Context::new(&mut text, &mut timers, &proxy, clock.now());
+            let mut ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, clock.now());
             app.event(event, &mut ctx);
             let mut commands = ctx.commands;
             if settle(is_redraw, &mut commands) {
@@ -1524,6 +1607,7 @@ mod tests {
     struct TimedSim<A: App> {
         app: A,
         text: TextSystem,
+        memory: MemoryLedger,
         state: LoopState,
         clock: crate::runtime::time::ManualClock,
         timers: Timers,
@@ -1549,6 +1633,7 @@ mod tests {
             Some(Self {
                 app,
                 text,
+                memory: MemoryLedger::new(),
                 state: LoopState::default(),
                 clock: crate::runtime::time::ManualClock::new(),
                 timers: Timers::default(),
@@ -1569,6 +1654,7 @@ mod tests {
             }
             let mut ctx = Context::new(
                 &mut self.text,
+                &mut self.memory,
                 &mut self.timers,
                 &self.proxy,
                 self.clock.now(),
@@ -1815,15 +1901,343 @@ mod tests {
         assert_eq!(sim.app.frames_seen, 1);
     }
 
+    /// 7.1 R0-MEM (3), Q8 "ẩn lâu": bị che hoặc thu nhỏ LIÊN TỤC `HIDDEN_LONG` ⇒ áp lực `Hidden` (một
+    /// lần), hạn mức hạ (GPU Layer về 0) và cache của engine về dưới hạn mức trong cùng lần xử lý; hiện
+    /// lại ⇒ `Normal`. Thời gian ảo (`ManualClock`), không ngủ.
+    #[test]
+    fn occlusion_and_minimize_raise_memory_pressure_once() {
+        use crate::memory::{CacheDesc, CacheKind, MemoryPressure};
+        use crate::runtime::loop_state::HIDDEN_LONG;
+        use crate::text::TextStyle;
+        let clock = crate::runtime::time::ManualClock::new();
+        let mut memory = MemoryLedger::new();
+        let mut text = TextSystem::with_font_data(
+            include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf").to_vec(),
+        )
+        .unwrap();
+        text.attach_memory(&memory).unwrap();
+        for i in 0..20 {
+            text.measure(&format!("dòng {i}"), &TextStyle::new(14.0));
+        }
+        // Một cache GPU Layer đang giữ byte (như pool viewport hay `R`).
+        let layer = memory
+            .register_cache(CacheDesc::new("layer", CacheKind::GpuLayer))
+            .unwrap();
+        assert!(memory.try_reserve(&layer, 1 << 20).is_granted());
+        let mut state = LoopState::default();
+        let none = HiddenSync {
+            changed: None,
+            wake_at: None,
+        };
+        assert_eq!(state.sync_hidden(&mut memory, clock.now()), none);
+
+        state.set_occluded(true, clock.now());
+        let deadline = clock.now() + HIDDEN_LONG;
+        assert_eq!(
+            state.hidden_wakeup(memory.memory_pressure()),
+            Some(deadline)
+        );
+        // Chưa đủ "ẩn lâu": chưa đổi mức, cache GPU còn nguyên, vẫn hẹn thức đúng mốc.
+        clock.advance(HIDDEN_LONG - Duration::from_millis(1));
+        assert_eq!(
+            state.sync_hidden(&mut memory, clock.now()),
+            HiddenSync {
+                changed: None,
+                wake_at: Some(deadline),
+            }
+        );
+        assert_eq!(memory.cache_quota(&layer), 64 << 20);
+        // Đã qua mốc mà chưa đồng bộ: mốc thức VẪN còn (thức ngay), không bị bỏ vì "đã qua".
+        clock.advance(Duration::from_millis(1));
+        assert_eq!(clock.now(), deadline);
+        assert_eq!(
+            state.hidden_wakeup(memory.memory_pressure()),
+            Some(deadline)
+        );
+        // Vòng lặp thức dậy: áp `Hidden`, hết mốc chờ.
+        assert_eq!(
+            state.sync_hidden(&mut memory, clock.now()),
+            HiddenSync {
+                changed: Some(MemoryPressure::Hidden),
+                wake_at: None,
+            }
+        );
+        assert_eq!(memory.kind_limit(CacheKind::GpuLayer), Some(0));
+        assert_eq!(memory.cache_quota(&layer), 0);
+        text.fit_memory();
+        let stats = memory.memory_stats();
+        let kind = stats.kind(CacheKind::TextLayout).unwrap();
+        assert!(kind.held <= kind.limit.unwrap(), "cache chữ ≤ L_k");
+        // Thu nhỏ khi đang bị che: không đổi mức, không phát lại.
+        state.set_minimized(true, clock.now());
+        assert_eq!(state.sync_hidden(&mut memory, clock.now()), none);
+        state.set_occluded(false, clock.now());
+        assert_eq!(state.sync_hidden(&mut memory, clock.now()), none);
+        state.set_minimized(false, clock.now());
+        assert_eq!(
+            state.sync_hidden(&mut memory, clock.now()),
+            HiddenSync {
+                changed: Some(MemoryPressure::Normal),
+                wake_at: None,
+            }
+        );
+        assert_eq!(memory.kind_limit(CacheKind::GpuLayer), Some(64 << 20));
+        memory.unregister_cache(layer).unwrap();
+    }
+
+    /// Q8 "ẩn lâu": che thoáng qua (hiện lại trước `HIDDEN_LONG`) không bao giờ thành `Hidden` và huỷ
+    /// đếm; ẩn lại thì đếm từ đầu. Chuyển giữa "bị che" và "thu nhỏ" mà không hiện lại vẫn là ẩn liên
+    /// tục, tính từ lần ẩn đầu. Thời gian ảo.
+    #[test]
+    fn brief_hiding_never_raises_hidden_pressure_and_showing_resets_the_count() {
+        use crate::memory::MemoryPressure;
+        use crate::runtime::loop_state::HIDDEN_LONG;
+        let clock = crate::runtime::time::ManualClock::new();
+        let almost = HIDDEN_LONG - Duration::from_millis(1);
+        let mut state = LoopState::default();
+        // Che gần đủ ngưỡng rồi hiện lại: không áp lực, không còn mốc chờ.
+        state.set_occluded(true, clock.now());
+        clock.advance(almost);
+        assert_eq!(state.memory_pressure(clock.now()), MemoryPressure::Normal);
+        state.set_occluded(false, clock.now());
+        assert_eq!(state.hidden_wakeup(MemoryPressure::Normal), None);
+        clock.advance(HIDDEN_LONG);
+        assert_eq!(state.memory_pressure(clock.now()), MemoryPressure::Normal);
+        // Che lại: đếm từ lúc che lại, không cộng dồn lần trước.
+        state.set_occluded(true, clock.now());
+        let restart = clock.now();
+        clock.advance(almost);
+        assert_eq!(state.memory_pressure(clock.now()), MemoryPressure::Normal);
+        assert_eq!(
+            state.hidden_wakeup(MemoryPressure::Normal),
+            Some(restart + HIDDEN_LONG)
+        );
+        // Thu nhỏ rồi hết bị che (vẫn thu nhỏ): vẫn ẩn liên tục từ `restart`.
+        state.set_minimized(true, clock.now());
+        state.set_occluded(false, clock.now());
+        assert_eq!(
+            state.hidden_wakeup(MemoryPressure::Normal),
+            Some(restart + HIDDEN_LONG)
+        );
+        clock.advance(Duration::from_millis(1));
+        assert_eq!(state.memory_pressure(clock.now()), MemoryPressure::Hidden);
+        // Hiện lại: `Normal` ngay.
+        state.set_minimized(false, clock.now());
+        assert_eq!(state.memory_pressure(clock.now()), MemoryPressure::Normal);
+    }
+
+    /// splitmix64 tự viết, hạt giống cố định (mô hình "ẩn lâu").
+    struct HiddenRng(u64);
+
+    impl HiddenRng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    /// Việc của `about_to_wait` với bộ hẹn giờ "ẩn lâu": trả về mốc thức của nó.
+    type BeforeSleep = fn(&LoopState, &mut MemoryLedger, Instant) -> Option<Instant>;
+
+    /// `about_to_wait` thật (`Runner::update_pressure`): đồng bộ (áp nếu đã quá hạn) rồi lấy mốc thức.
+    fn real_before_sleep(
+        state: &LoopState,
+        memory: &mut MemoryLedger,
+        now: Instant,
+    ) -> Option<Instant> {
+        state.sync_hidden(memory, now).wake_at
+    }
+
+    /// Đột biến tái hiện lỗi cũ: không áp trước khi ngủ, bỏ mốc khi mốc đã qua `now`.
+    fn old_before_sleep(
+        state: &LoopState,
+        memory: &mut MemoryLedger,
+        now: Instant,
+    ) -> Option<Instant> {
+        state
+            .hidden_wakeup(memory.memory_pressure())
+            .filter(|&at| at > now)
+    }
+
+    /// Độ phủ của một lần chạy mô hình, để chắc chuỗi ngẫu nhiên thật sự đi qua các nhánh khó.
+    #[derive(Debug, Default)]
+    struct HiddenCoverage {
+        /// Số lần `Hidden` được áp.
+        applied: u32,
+        /// Số lần chính `about_to_wait` áp `Hidden` (mốc trôi qua giữa hai callback).
+        applied_before_sleep: u32,
+        /// Số lần hiện lại khi đang ẩn mà chưa áp.
+        shown_before_expiry: u32,
+    }
+
+    /// Mô hình tham chiếu cho bộ hẹn giờ "ẩn lâu" với thời gian ảo: chuỗi ngẫu nhiên (hạt `seed`) gồm sự
+    /// kiện che/thu nhỏ, `new_events` do sự kiện khác, `about_to_wait` và bước thời gian (kể cả khi
+    /// vòng lặp đang thức, như app xử lý lâu), theo đúng thứ tự callback của `Runner`. Đang ngủ thì
+    /// "hệ điều hành" thức vòng lặp ở mốc nó hẹn. Bất biến sau mọi bước, so với trạng thái ẩn tham
+    /// chiếu (tính độc lập với `LoopState`):
+    /// - vòng lặp đang ngủ, cửa sổ ẩn liên tục từ `t` mà `Hidden` chưa áp ⇒ có lịch thức
+    ///   `≤ now + phần dư` (phần dư = `t + HIDDEN_LONG - now`, 0 nếu đã quá hạn);
+    /// - `Hidden` đang áp ⇒ cửa sổ đã ẩn liên tục ít nhất `HIDDEN_LONG` (không áp sớm, không giữ sau
+    ///   khi hiện lại);
+    /// - vòng lặp không thức liên tục (lịch thức đã qua ngay sau khi vừa thức vì nó).
+    ///
+    /// `Err` mô tả bước vi phạm đầu tiên.
+    fn run_hidden_model(
+        seed: u64,
+        steps: u32,
+        before_sleep: BeforeSleep,
+    ) -> Result<HiddenCoverage, String> {
+        use crate::memory::MemoryPressure;
+        use crate::runtime::loop_state::HIDDEN_LONG;
+        let clock = crate::runtime::time::ManualClock::new();
+        let mut memory = MemoryLedger::new();
+        let mut state = LoopState::default();
+        let mut rng = HiddenRng(seed);
+        let mut coverage = HiddenCoverage::default();
+        let (mut occluded, mut minimized) = (false, false);
+        // Lúc bắt đầu ẩn liên tục theo mô hình tham chiếu.
+        let mut ref_since: Option<Instant> = None;
+        // `Some(wake)`: vòng lặp đang ngủ tới `wake` (`None` bên trong = ngủ hẳn). `None`: đang thức.
+        let mut asleep: Option<Option<Instant>> = None;
+        let sync = |state: &LoopState, memory: &mut MemoryLedger, coverage: &mut HiddenCoverage| {
+            let changed = state.sync_hidden(memory, clock.now()).changed;
+            if changed == Some(MemoryPressure::Hidden) {
+                coverage.applied += 1;
+            }
+        };
+        for step in 0..steps {
+            match rng.below(8) {
+                kind @ (0 | 1) => {
+                    // Che/thu nhỏ đổi: winit thức vòng lặp (`new_events`) rồi phát `window_event`.
+                    if asleep.take().is_some() {
+                        sync(&state, &mut memory, &mut coverage);
+                    }
+                    let value = rng.below(2) == 0;
+                    let now = clock.now();
+                    if kind == 0 {
+                        occluded = value;
+                        state.set_occluded(value, now);
+                    } else {
+                        minimized = value;
+                        state.set_minimized(value, now);
+                    }
+                    if occluded || minimized {
+                        ref_since.get_or_insert(now);
+                    } else {
+                        if ref_since.is_some() && memory.memory_pressure() != MemoryPressure::Hidden
+                        {
+                            coverage.shown_before_expiry += 1;
+                        }
+                        ref_since = None;
+                    }
+                    sync(&state, &mut memory, &mut coverage);
+                }
+                2 => {
+                    // Sự kiện khác (input, `wake`...): chỉ `new_events`.
+                    if asleep.take().is_some() {
+                        sync(&state, &mut memory, &mut coverage);
+                    }
+                }
+                3 | 4 => {
+                    // `about_to_wait` (chỉ khi đang thức): quyết định ngủ tới đâu.
+                    if asleep.is_none() {
+                        let before = memory.memory_pressure();
+                        asleep = Some(before_sleep(&state, &mut memory, clock.now()));
+                        if before != MemoryPressure::Hidden
+                            && memory.memory_pressure() == MemoryPressure::Hidden
+                        {
+                            coverage.applied += 1;
+                            coverage.applied_before_sleep += 1;
+                        }
+                    }
+                }
+                _ => {
+                    // Thời gian trôi; nhiều bước quanh mốc `HIDDEN_LONG` để chạm biên.
+                    let millis = [1, 1_000, 10_000, 29_999, 30_000, 30_001, 45_000];
+                    let by = Duration::from_millis(millis[rng.below(7) as usize]);
+                    let target = clock.now() + by;
+                    let mut wakes = 0;
+                    while let Some(Some(wake)) = asleep
+                        && wake <= target
+                    {
+                        // Hệ điều hành thức vòng lặp ở mốc: `new_events` rồi `about_to_wait`.
+                        let now = clock.now().max(wake);
+                        clock.advance(now - clock.now());
+                        sync(&state, &mut memory, &mut coverage);
+                        asleep = Some(before_sleep(&state, &mut memory, now));
+                        wakes += 1;
+                        if wakes > 2 {
+                            return Err(format!("seed {seed} bước {step}: vòng lặp thức liên tục"));
+                        }
+                    }
+                    clock.advance(target - clock.now());
+                }
+            }
+            let now = clock.now();
+            let applied = memory.memory_pressure() == MemoryPressure::Hidden;
+            if let (Some(since), Some(wake), false) = (ref_since, asleep, applied) {
+                let remaining = (since + HIDDEN_LONG).saturating_duration_since(now);
+                if !wake.is_some_and(|at| at <= now + remaining) {
+                    return Err(format!(
+                        "seed {seed} bước {step}: ẩn {:?} (phần dư {remaining:?}) mà chưa áp \
+                         `Hidden` và lịch thức là {:?}",
+                        now - since,
+                        wake.map(|at| at.saturating_duration_since(now)),
+                    ));
+                }
+            }
+            if applied && !ref_since.is_some_and(|since| now - since >= HIDDEN_LONG) {
+                return Err(format!(
+                    "seed {seed} bước {step}: `Hidden` đang áp mà chưa ẩn đủ lâu"
+                ));
+            }
+        }
+        Ok(coverage)
+    }
+
+    /// Q8 "ẩn lâu", mô hình tham chiếu ngẫu nhiên: mọi thứ tự callback và bước thời gian (kể cả mốc
+    /// trôi qua giữa `new_events` và `about_to_wait`) giữ bất biến của `run_hidden_model`.
+    #[test]
+    fn hidden_timer_never_leaves_an_expired_deadline_without_a_wakeup() {
+        let mut total = HiddenCoverage::default();
+        for seed in 0..64 {
+            let coverage = run_hidden_model(seed, 2_000, real_before_sleep).unwrap();
+            total.applied += coverage.applied;
+            total.applied_before_sleep += coverage.applied_before_sleep;
+            total.shown_before_expiry += coverage.shown_before_expiry;
+        }
+        assert!(total.applied > 0, "{total:?}");
+        assert!(
+            total.applied_before_sleep > 0,
+            "chưa chạm mốc giữa hai callback: {total:?}"
+        );
+        assert!(total.shown_before_expiry > 0, "{total:?}");
+    }
+
+    /// Đột biến: `about_to_wait` cũ (không áp, bỏ mốc đã qua) phải bị mô hình bắt.
+    #[test]
+    fn hidden_timer_model_catches_the_old_about_to_wait() {
+        let caught = (0..64).any(|seed| run_hidden_model(seed, 2_000, old_before_sleep).is_err());
+        assert!(caught, "mô hình không bắt được lỗi cũ");
+    }
+
     #[test]
     fn set_budget_is_recorded_as_a_command_and_stats_are_readable() {
         let mut text = match TextSystem::new() {
             Ok(text) => text,
             Err(_) => return,
         };
+        let mut memory = MemoryLedger::new();
         let mut timers = Timers::default();
         let proxy = Proxy::new(NoWaker);
-        let mut ctx = Context::new(&mut text, &mut timers, &proxy, Instant::now());
+        let mut ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, Instant::now());
         assert_eq!(ctx.resource_stats(), ResourceStats::default());
         let budget = ResourceBudget {
             max_gpu_bytes: 123,
@@ -1936,6 +2350,7 @@ mod tests {
     fn run_attempts(script: &[Surface]) -> (Vec<crate::profile::FrameStats>, IdRecorder) {
         use crate::profile::{FrameProfiler, FrameWork, ProfileLevel, TextCounters};
         let mut text = TextSystem::deterministic();
+        let mut memory = MemoryLedger::new();
         let clock = crate::runtime::time::ManualClock::new();
         let mut timers = Timers::default();
         let proxy = Proxy::new(NoWaker);
@@ -1960,7 +2375,7 @@ mod tests {
             let is_redraw = event == PlatformEvent::RedrawRequested;
             let attempt =
                 is_redraw.then(|| profiler.begin(|| clock.now(), TextCounters::default()));
-            let mut ctx = Context::new(&mut text, &mut timers, &proxy, clock.now());
+            let mut ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, clock.now());
             ctx.frame_stats = profiler.last();
             ctx.frame_attempt = attempt;
             app.event(event, &mut ctx);
@@ -2074,11 +2489,12 @@ mod tests {
     /// Đưa từng sự kiện vào `app` qua `App::event`, như `Runner::dispatch` làm, không cần cửa sổ.
     fn deliver(app: &mut impl App, events: impl IntoIterator<Item = PlatformEvent>) {
         let mut text = TextSystem::deterministic();
+        let mut memory = MemoryLedger::new();
         let mut timers = Timers::default();
         let proxy = Proxy::new(NoWaker);
         let clock = crate::runtime::time::ManualClock::new();
         for event in events {
-            let mut ctx = Context::new(&mut text, &mut timers, &proxy, clock.now());
+            let mut ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, clock.now());
             app.event(event, &mut ctx);
         }
     }

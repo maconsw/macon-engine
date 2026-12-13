@@ -635,7 +635,7 @@ nếu a = 0                                      → C, hoặc bỏ present nế
 
   Mỗi hàng là hạn mức **loại** `L_k`, chia cho mọi cache cùng loại theo QĐ-12.2. Hàng "Tổng cache CPU" là tổng ba hàng CPU, chỉ để đọc. Hàng "Text Layout" chỉ có hiệu lực sau QĐ-13; trước đó `L_TextLayout` = 32 MiB (trần ước lượng của #87) ở mọi profile.
 - **Áp lực:**
-  - `Occluded(true)` hoặc cửa sổ thu nhỏ ⇒ hạn mức tạm hạ về LowMemory (GPU Layer về 0 nếu chủ dự án đồng ý, Q8). Phần vượt trong lúc chuyển có cận ở QĐ-12.4 (I2).
+  - `Occluded(true)` hoặc cửa sổ thu nhỏ ⇒ hạn mức tạm hạ về LowMemory (GPU Layer về 0 nếu chủ dự án đồng ý, Q8). Theo trả lời Q8 ("ẩn lâu"), mức này chỉ áp sau khi cửa sổ ẩn liên tục `HIDDEN_LONG` (30 giây, đề xuất của PM, chưa đo; hiện lại trước đó thì huỷ đếm). Phần vượt trong lúc chuyển có cận ở QĐ-12.4 (I2).
   - Engine phát `PlatformEvent::MemoryPressure(level)` (cộng thêm) để UI cắt cache.
   - Hết hạn mức GPU Layer ⇒ khung đi đường D, định nghĩa ở QĐ-12.3 bước 3 ([kế hoạch] Phase 6 "fallback full render").
 - **Quan hệ với `ResourceBudget`:**

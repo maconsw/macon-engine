@@ -10,6 +10,7 @@ use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::{Color, Size};
 use crate::gpu::{Gpu, checked_target_size, lock_gpu};
+use crate::memory::MemoryLedger;
 use crate::profile::{
     FrameAttemptOutcome, FrameProfiler, FrameStats, FrameWork, ProfileLevel, TextCounters,
 };
@@ -185,12 +186,34 @@ impl OffscreenRenderer {
         }))
         .map_err(|e| Error::Device(e.to_string()))?;
         let mut gpu = Gpu::new(device, queue, FORMAT);
+        // Dùng độc lập: pool viewport giữ một sổ cái riêng với hồ sơ mặc định (ADR 0017 QĐ-12).
+        gpu.attach_memory(&MemoryLedger::new())
+            .map_err(|e| Error::Budget(e.to_string()))?;
         gpu.create_benchmark_timer();
         Ok(Self {
             gpu: Serialized(Some(gpu)),
             adapter_name,
             profiler: FrameProfiler::new(config.profile_level),
         })
+    }
+
+    /// Chuyển cache của bộ vẽ (pool viewport) sang sổ cái `ledger` của runner headless. Đổi sổ bỏ
+    /// texture viewport đang giữ (huỷ tài nguyên GPU) nên giữ khoá GPU như `render`.
+    pub(crate) fn attach_memory(&mut self, ledger: &MemoryLedger) -> Result<(), Error> {
+        let _gpu = lock_gpu();
+        self.gpu
+            .attach_memory(ledger)
+            .map_err(|e| Error::Budget(e.to_string()))
+    }
+
+    /// Cho cache của bộ vẽ đuổi về dưới hạn mức hiện tại trong sổ. Cắt pool bỏ texture (huỷ tài
+    /// nguyên GPU) nên giữ khoá GPU như `render`; không có gì để cắt thì không chờ khoá (runner gọi
+    /// sau mỗi sự kiện, không nên chờ bộ vẽ ở luồng khác).
+    pub(crate) fn fit_memory(&mut self) {
+        if self.gpu.memory_over_quota() {
+            let _gpu = lock_gpu();
+            self.gpu.fit_memory();
+        }
     }
 
     /// Đổi mức đo của profiler cho các lần `render` sau (như [`OffscreenConfig::with_profile_level`]).
@@ -513,6 +536,149 @@ mod tests {
         assert_eq!(a.max_channel_diff(&a), Some(0));
         let wide = image(vec![0; 8], 2, 1);
         assert_eq!(a.max_channel_diff(&wide), None);
+    }
+
+    /// Danh sách vẽ: một viewport 32x16 dp chứa một hình chữ nhật (pool viewport giữ một texture).
+    fn viewport_list() -> DisplayList {
+        use crate::display_list::{RectPrimitive, ViewportPrimitive};
+        use crate::geometry::{Point, Rect};
+        let mut content = DisplayList::new();
+        content.push_rect(RectPrimitive::new(
+            Rect::new(Point::new(2.0, 2.0), Size::new(4.0, 4.0)),
+            Color::rgb(1.0, 0.0, 0.0),
+        ));
+        let mut list = DisplayList::new();
+        list.push_viewport(ViewportPrimitive::new(
+            Rect::new(Point::new(4.0, 4.0), Size::new(32.0, 16.0)),
+            Color::BLACK,
+            content,
+        ));
+        list
+    }
+
+    /// Việc của luồng thử, theo đúng thứ tự xảy ra.
+    #[derive(Debug, PartialEq)]
+    enum Step {
+        /// `f` sắp lấy khoá GPU.
+        Locking,
+        /// Pool viewport sắp huỷ một texture (hook đặt tại chính thao tác huỷ); `holds_lock` là luồng
+        /// thử có đang giữ khoá GPU lúc đó không.
+        Destroying { holds_lock: bool },
+        /// `f` đã xong.
+        Done,
+    }
+
+    /// Chạy `f` trên `renderer` ở luồng khác TRONG LÚC luồng này giữ khoá GPU. Xác định, không dựa vào
+    /// thời gian chờ. Hai điểm quan sát ở luồng thử: `Locking` ngay trước khi `f` lấy khoá, và
+    /// `Destroying` ngay trước thao tác huỷ texture của pool (ghi lại luồng có đang giữ khoá không).
+    /// Phải thấy: `Locking` trước mọi việc khác (huỷ texture trước khi lấy khoá thì `Destroying` tới
+    /// trước); khi khoá còn bị luồng này giữ thì `f` không làm gì thêm; mọi `Destroying` đều
+    /// `holds_lock: true` (lấy khoá rồi thả trước khi huỷ cũng hỏng); và có ít nhất một `Destroying`
+    /// (không thì test không chứng minh được gì).
+    fn waits_for_the_gpu_lock(
+        renderer: OffscreenRenderer,
+        what: &str,
+        f: impl FnOnce(&mut OffscreenRenderer) + Send + 'static,
+    ) -> OffscreenRenderer {
+        use std::time::Duration;
+        let guard = lock_gpu();
+        let (steps, seen) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let locking = steps.clone();
+            crate::gpu::set_lock_hook(Some(Box::new(move || {
+                let _ = locking.send(Step::Locking);
+            })));
+            let destroying = steps.clone();
+            crate::gpu::set_destroy_hook(Some(Box::new(move |holds_lock| {
+                let _ = destroying.send(Step::Destroying { holds_lock });
+            })));
+            let mut renderer = renderer;
+            f(&mut renderer);
+            crate::gpu::set_lock_hook(None);
+            crate::gpu::set_destroy_hook(None);
+            let _ = steps.send(Step::Done);
+            renderer
+        });
+        // Chờ dài chỉ để test không treo mãi nếu luồng thử chết; kết quả không phụ thuộc vào nó.
+        let wait = Duration::from_secs(60);
+        let mut log: Vec<Step> = Vec::new();
+        log.extend(seen.recv_timeout(wait).ok());
+        // Lần lấy khoá đầu xảy ra khi khoá đang bị giữ: không việc nào khác tới được trước khi thả.
+        let early = if log.first() == Some(&Step::Locking) {
+            seen.try_recv().ok()
+        } else {
+            None
+        };
+        // Thả khoá và đợi luồng thử xong TRƯỚC khi kiểm: test hỏng thì hỏng gọn, không để luồng thử
+        // còn chạy (giữ bộ vẽ GPU) trong lúc luồng này unwind.
+        drop(guard);
+        let early_seen = early.is_some();
+        log.extend(early);
+        while !log.contains(&Step::Done) {
+            match seen.recv_timeout(wait) {
+                Ok(step) => log.push(step),
+                Err(_) => panic!("{what} không xong sau khi thả khoá GPU: {log:?}"),
+            }
+        }
+        let renderer = worker.join().expect("luồng thử không panic");
+        assert_eq!(
+            log.first(),
+            Some(&Step::Locking),
+            "{what} phải lấy khoá GPU trước mọi việc khác: {log:?}"
+        );
+        assert!(
+            !early_seen,
+            "{what} làm việc khi khoá GPU đang bị giữ: {log:?}"
+        );
+        assert!(
+            !log.contains(&Step::Destroying { holds_lock: false }),
+            "{what} huỷ texture khi chưa giữ khoá GPU: {log:?}"
+        );
+        assert!(
+            log.contains(&Step::Destroying { holds_lock: true }),
+            "{what} phải huỷ một texture (có điểm quan sát): {log:?}"
+        );
+        renderer
+    }
+
+    /// Codex r0-mem-r2 (chặn): cắt pool viewport theo hạn mức (`fit_memory`) và đổi sổ
+    /// (`attach_memory`) huỷ texture GPU nên phải tuần tự hoá bằng cùng khoá với `render`.
+    #[test]
+    fn trimming_or_reattaching_the_viewport_pool_holds_the_gpu_lock() {
+        use crate::memory::{CacheDesc, CacheKind};
+        let mut renderer =
+            match OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(true)) {
+                Ok(renderer) => renderer,
+                Err(e @ Error::NoAdapter(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
+                    eprintln!("SKIPPED: {e}");
+                    return;
+                }
+                Err(e) => panic!("{e}"),
+            };
+        let mut ledger = MemoryLedger::new();
+        renderer.attach_memory(&ledger).unwrap();
+        let size = Size::new(64.0, 32.0);
+        renderer
+            .render(&viewport_list(), size, 1.0, Color::BLACK, None)
+            .unwrap();
+        assert_eq!(renderer.resource_stats().viewport_textures, 1);
+        // Hạn mức pool về 0: `fit_memory` phải bỏ texture, và chỉ khi đã có khoá.
+        let app = ledger
+            .register_cache(CacheDesc::new("app.layers", CacheKind::GpuLayer).with_weight(u32::MAX))
+            .unwrap();
+        let mut renderer = waits_for_the_gpu_lock(renderer, "fit_memory", |r| r.fit_memory());
+        assert_eq!(renderer.resource_stats().viewport_textures, 0);
+        // Hạn mức trở lại: giữ texture qua khung, rồi đổi sổ (bỏ texture đang giữ) cũng phải chờ khoá.
+        ledger.unregister_cache(app).unwrap();
+        renderer
+            .render(&viewport_list(), size, 1.0, Color::BLACK, None)
+            .unwrap();
+        assert_eq!(renderer.resource_stats().viewport_textures, 1);
+        let other = MemoryLedger::new();
+        let renderer = waits_for_the_gpu_lock(renderer, "attach_memory", move |r| {
+            r.attach_memory(&other).unwrap();
+        });
+        assert_eq!(renderer.resource_stats().viewport_textures, 0);
     }
 
     #[test]

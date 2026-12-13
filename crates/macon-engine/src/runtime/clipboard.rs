@@ -218,6 +218,7 @@ mod tests {
 
     use super::*;
     use crate::geometry::Point;
+    use crate::memory::MemoryLedger;
     use crate::runtime::context::Context;
     use crate::runtime::input::{ButtonState, Key, Modifiers, NamedKey, PointerButton};
     use crate::runtime::scheduler::{Proxy, TimerKind, Timers, Waker};
@@ -569,9 +570,10 @@ mod tests {
     #[test]
     fn context_last_write_wins_and_too_large_is_rejected_synchronously() {
         let mut text = TextSystem::deterministic();
+        let mut memory = MemoryLedger::new();
         let mut timers = Timers::default();
         let proxy = Proxy::new(NoWake);
-        let mut ctx = Context::new(&mut text, &mut timers, &proxy, Instant::now());
+        let mut ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, Instant::now());
         assert_eq!(ctx.set_clipboard_text("đầu"), Ok(()));
         assert_eq!(ctx.set_clipboard_text(String::from("cuối")), Ok(()));
         // Quá giới hạn: lỗi ngay, lệnh hợp lệ trước đó giữ nguyên.
@@ -585,7 +587,7 @@ mod tests {
             Some(PendingWrite("cuối".into()))
         );
         // Đúng giới hạn: nhận.
-        let mut ctx = Context::new(&mut text, &mut timers, &proxy, Instant::now());
+        let mut ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, Instant::now());
         assert_eq!(
             ctx.set_clipboard_text("b".repeat(MAX_CLIPBOARD_TEXT_BYTES)),
             Ok(())
@@ -599,16 +601,17 @@ mod tests {
     #[test]
     fn context_records_last_write_and_read_request() {
         let mut text = TextSystem::deterministic();
+        let mut memory = MemoryLedger::new();
         let mut timers = Timers::default();
         let proxy = Proxy::new(NoWake);
-        let ctx = Context::new(&mut text, &mut timers, &proxy, Instant::now());
+        let ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, Instant::now());
         let commands = ctx.into_commands();
         assert_eq!(
             (commands.clipboard_write, commands.clipboard_read),
             (None, false)
         );
 
-        let mut ctx = Context::new(&mut text, &mut timers, &proxy, Instant::now());
+        let mut ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, Instant::now());
         ctx.set_clipboard_text("một").unwrap();
         ctx.set_clipboard_text("hai").unwrap();
         ctx.request_clipboard_text();

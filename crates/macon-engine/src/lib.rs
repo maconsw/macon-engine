@@ -16,6 +16,7 @@
 //! - [`geometry`]: `Point`, `Size`, `Rect`, `Color` theo dp.
 //! - [`text`]: đo và dàn chữ (`TextSystem`, `TextStyle`).
 //! - [`text_index`]: đổi chỉ số giữa byte, ký tự, grapheme và UTF-16.
+//! - [`memory`]: sổ cái bộ nhớ cache dùng chung (`MemoryLedger`, hồ sơ, áp lực, hạn mức theo loại).
 //! - [`profile`]: số đo mỗi lần thử khung (`FrameStats`), mức đo (`ProfileLevel`) và bảng p50/p95/p99
 //!   (`FrameReport`).
 //! - [`graphics`]: phần CPU của đồ họa 2D (giải mã ảnh, path, gradient); chưa có trong `Primitive`
@@ -150,6 +151,7 @@ mod gpu;
 pub use runtime::frame::{FrameOutcome, RetryReason};
 pub mod graphics;
 pub mod headless;
+pub mod memory;
 pub mod offscreen;
 pub mod platform;
 pub mod profile;

@@ -70,6 +70,16 @@ pub(super) struct LineStops {
     soft_end: bool,
 }
 
+impl LineStops {
+    /// Dung lượng (phần tử) bộ đệm điểm dừng của dòng, cho kế toán bộ nhớ của cache chữ.
+    pub(super) fn stops_capacity(&self) -> usize {
+        self.stops.capacity()
+    }
+
+    /// Cỡ một điểm dừng (byte).
+    pub(super) const STOP_SIZE: usize = std::mem::size_of::<Stop>();
+}
+
 /// Cạnh đầu/cuối của một glyph theo hướng đọc.
 fn edges(glyph: &cosmic_text::LayoutGlyph) -> (f32, f32) {
     if glyph.level.is_rtl() {
@@ -273,7 +283,7 @@ impl TextLayout {
     }
 
     fn lines(&self) -> &[LineStops] {
-        self.stops.get_or_init(|| self.compute_lines())
+        self.init_lazy(&self.stops, || self.compute_lines())
     }
 
     /// Hình chữ nhật caret của `index` (dp): rộng 0, cao bằng dòng; UI tự vẽ bề dày. `index` phải là

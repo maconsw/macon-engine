@@ -5,10 +5,12 @@ use std::sync::Arc;
 
 use super::cache::{
     LAYOUT_CACHE_CAP, LAYOUT_CACHE_MAX_BYTES, LayoutCache, LayoutKey, SEEN_GENERATION,
-    ScanResistantCache, SeenFilter, estimated_cost,
+    ScanResistantCache, SeenFilter, TEXT_CACHE_NAME, entry_bytes,
 };
+use super::footprint::{placed_built, stops_built};
 use super::*;
 use crate::geometry::Color;
+use crate::memory::{CacheDesc, CacheKind, MemoryLedger, MemoryProfile};
 
 const FONT: &[u8] = include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf");
 const OTHER_FONT: &[u8] = include_bytes!("../../tests/fonts/MaconTestPrimary.ttf");
@@ -164,16 +166,18 @@ fn evicts_the_least_recently_used_entry_at_the_entry_limit() {
 fn byte_limit_evicts_even_below_the_entry_limit() {
     let mut system = system();
     let style = TextStyle::new(16.0);
-    // Vừa đủ hai mục 4 byte (và thiếu một chút cho mục thứ ba).
-    let mut cache = LayoutCache::with_limits(100, 2 * estimated_cost(4, 0) + 1);
     let texts = ["aaaa", "bbbb", "cccc"];
-    for text in texts {
-        let layout = layout_of(&mut system, text);
+    let layouts: Vec<TextLayout> = texts.iter().map(|t| layout_of(&mut system, t)).collect();
+    let cost: Vec<usize> = layouts.iter().map(entry_bytes).collect();
+    // Vừa đủ hai mục sau (và thiếu cho cả ba).
+    let mut cache = LayoutCache::with_limits(100, cost[1] + cost[2]);
+    assert!(cost[0] + cost[1] + cost[2] > cost[1] + cost[2]);
+    for (text, layout) in texts.iter().zip(layouts) {
         cache.insert(&LayoutKey::new(text, &style, &[], 1.0), layout);
     }
     // Mục thứ ba làm vượt giới hạn: mục đầu bị loại.
     assert_eq!(cache.len(), 2);
-    assert_eq!(cache.bytes(), 2 * estimated_cost(4, 0));
+    assert_eq!(cache.bytes(), cost[1] + cost[2]);
     assert!(
         cache
             .get(&LayoutKey::new("aaaa", &style, &[], 1.0))
@@ -205,15 +209,15 @@ fn system_cache_never_exceeds_its_entry_limit() {
     assert_eq!(oldest, 1);
 }
 
-/// Kiểm trần byte của BỘ ĐẾM ước lượng (`cache.bytes()`, tính theo độ dài chuỗi và số span), không
-/// phải trần RAM thật: bố cục còn giữ glyph đã dàn (`placed`, dựng lười sau khi chèn nên không biết
-/// lúc đếm) mà ước lượng không cộng. Cơ sở của hằng số ở `estimate_basis_working_set_per_layout`.
+/// Kiểm trần byte của bộ đếm (`cache.bytes()`, kế toán thật theo cấu trúc của `footprint`). Sai số
+/// so với RSS đo ở `real_counter_vs_working_set`.
 #[test]
 fn system_cache_respects_the_byte_limit_with_long_texts() {
     let mut system = system();
     let style = TextStyle::new(12.0);
-    // Mỗi chuỗi ~2000 byte tốn ~390 KB ước lượng: 32 MiB chứa chưa tới 100 chuỗi.
-    let count = LAYOUT_CACHE_MAX_BYTES / estimated_cost(2000, 0) + 20;
+    let sample = format!("{:04} {}", 0, "abc def ".repeat(250));
+    let per_entry = entry_bytes(&shaped(&mut system, &sample, &style, &[], 1.0));
+    let count = LAYOUT_CACHE_MAX_BYTES / per_entry + 20;
     assert!(count < LAYOUT_CACHE_CAP);
     for i in 0..count {
         let text = format!("{i:04} {}", "abc def ".repeat(250));
@@ -223,17 +227,34 @@ fn system_cache_respects_the_byte_limit_with_long_texts() {
     assert!(system.cache.bytes() <= LAYOUT_CACHE_MAX_BYTES);
 }
 
-/// Span của bố cục được tính vào bộ đếm (biết lúc chèn), cạnh độ dài chuỗi.
+/// Span của bố cục được tính vào bộ đếm (biết lúc chèn), cạnh glyph đã shape.
 #[test]
-fn estimated_cost_counts_spans() {
+fn entry_bytes_count_spans() {
     let mut system = system();
     let style = TextStyle::new(16.0);
     let spans = [Span::new(0..2), Span::new(2..4)];
     let layout = shaped(&mut system, "abcd", &style, &spans, 1.0);
+    let plain = shaped(&mut system, "abcd", &style, &[], 1.0);
     let mut cache = LayoutCache::with_limits(10, usize::MAX);
-    cache.insert(&LayoutKey::new("abcd", &style, &spans, 1.0), layout);
-    assert_eq!(cache.bytes(), estimated_cost(4, 2));
-    assert!(estimated_cost(4, 2) > estimated_cost(4, 0));
+    cache.insert(&LayoutKey::new("abcd", &style, &spans, 1.0), layout.clone());
+    assert_eq!(cache.bytes(), entry_bytes(&layout));
+    assert!(entry_bytes(&layout) > entry_bytes(&plain));
+}
+
+/// Chuỗi dài hơn giữ nhiều byte hơn; phần lười (glyph đã dàn, điểm dừng caret) cộng thêm khi dựng.
+#[test]
+fn entry_bytes_grow_with_text_and_lazy_parts() {
+    let mut system = system();
+    let style = TextStyle::new(16.0);
+    let short = shaped(&mut system, "ab", &style, &[], 1.0);
+    let long = shaped(&mut system, &"ab ".repeat(100), &style, &[], 1.0);
+    assert!(entry_bytes(&long) > entry_bytes(&short));
+    let before = entry_bytes(&long);
+    let _ = long.placed_glyphs();
+    let placed = entry_bytes(&long);
+    assert!(placed > before, "glyph đã dàn: {before} -> {placed}");
+    let _ = long.caret_rect(0, Affinity::Downstream);
+    assert!(entry_bytes(&long) > placed, "điểm dừng caret");
 }
 
 type OldSpanKey = (usize, usize, Option<u32>, Option<[u32; 4]>);
@@ -614,8 +635,10 @@ fn byte_accounting_is_exact_when_entries_share_a_slot() {
         .iter()
         .map(|t| shaped(&mut system, t, &style, &[], 1.0))
         .collect();
-    let cost = |i: usize| estimated_cost(texts[i].len(), 0);
+    let costs: Vec<usize> = layouts.iter().map(entry_bytes).collect();
+    let cost = |i: usize| costs[i];
     let key = |i: usize| forced(texts[i], &style, &[], 1.0);
+    assert!(cost(3) > cost(0), "d lớn hơn a");
     // Vừa đúng a + b + c; chèn d (lớn hơn a) phải loại a rồi cả b mới vừa.
     let limit = cost(0) + cost(1) + cost(2);
     let mut cache = LayoutCache::with_limits(100, limit);
@@ -745,8 +768,9 @@ fn limits_hold_for_both_regions_together() {
         .map(|i| format!("{i}{}", "x".repeat(i % 7 * 3)))
         .collect();
     let layouts: Vec<TextLayout> = texts.iter().map(|t| layout_of(&mut system, t)).collect();
-    let max_bytes = 5 * estimated_cost(8, 0);
-    let probation_bytes = 2 * estimated_cost(8, 0);
+    let unit = entry_bytes(&layout_of(&mut system, "8 byte!!"));
+    let max_bytes = 5 * unit;
+    let probation_bytes = 2 * unit;
     let mut cache = ScanResistantCache::with_limits(7, max_bytes, 3, probation_bytes);
     let mut state = 0x9e37_79b9_7f4a_7c15_u64;
     let mut hits = 0;
@@ -869,8 +893,9 @@ fn admitting_a_seen_key_to_a_full_cache_evicts_exactly_one_oldest_main_entry() {
     assert!(cache.get(&plain("hàng 0")).is_some());
 }
 
-/// Biến môi trường chọn một trường hợp `len:count` cho tiến trình con của `estimate_basis_*`.
-const ESTIMATE_CASE_ENV: &str = "MACON_ESTIMATE_CASE";
+/// Biến môi trường chọn một trường hợp `script:len:count` cho tiến trình con của
+/// `real_counter_vs_working_set`.
+const MEASURE_CASE_ENV: &str = "MACON_TEXT_MEM_CASE";
 
 /// Working set (RSS) hiện tại của tiến trình, byte, đọc từ `VmRSS` ở `/proc/self/status` (đơn vị
 /// kB, nên không phụ thuộc cỡ trang của nhân). `None` nếu không phải Linux.
@@ -881,75 +906,580 @@ fn rss_bytes() -> Option<usize> {
     Some(kb * 1024)
 }
 
-/// Dàn `count` chuỗi dài `len` byte, giữ mọi bố cục sống (không qua cache) và in một dòng bảng.
-fn measure_estimate_case(len: usize, count: usize) {
-    let style = TextStyle::new(14.0);
-    let mut system = system();
-    let before = rss_bytes().expect("cần /proc/self/status");
-    let held: Vec<TextLayout> = (0..count)
-        .map(|i| {
-            let text: String = format!("{i:05} {}", "abc def ".repeat(len / 8 + 1))
-                .chars()
-                .take(len)
-                .collect();
-            shaped(&mut system, &text, &style, &[], 1.0)
-        })
-        .collect();
-    let after = rss_bytes().expect("cần /proc/self/status");
-    let per_entry = after.saturating_sub(before) / count;
-    let estimate = estimated_cost(len, 0);
-    println!(
-        "| {len} | {count} | {per_entry} | {estimate} | {:.2} |",
-        per_entry as f64 / estimate as f64
-    );
-    drop(held);
+/// Bộ chuỗi cố định của QĐ-13: mẫu lặp theo hệ chữ (glyph CJK và emoji có trong font test).
+const SCRIPTS: [(&str, &str); 4] = [
+    ("viet", "Tiếng Việt có dấu: ắ ằ ẳ ẵ ặ, ở đây nhé. "),
+    ("latin", "The quick brown fox jumps over 13 lazy dogs. "),
+    ("cjk", "你好，世界。我们的测试文本。日本語のテスト。"),
+    ("emoji", "😀 😂 😍 👍 🔥 ⭐ "),
+];
+
+/// Chuỗi thứ `i` của hệ chữ `sample`, dài tối đa `len` byte (cắt ở ranh giới ký tự), khác nhau nhờ
+/// tiền tố số.
+fn fixed_text(sample: &str, i: usize, len: usize) -> String {
+    let mut text = format!("{i:05} ");
+    while text.len() < len {
+        for ch in sample.chars() {
+            if text.len() + ch.len_utf8() > len {
+                return text;
+            }
+            text.push(ch);
+        }
+    }
+    text
 }
 
-/// Đo working set tiến trình để tái lập cơ sở của `estimated_cost` (6 KiB + 192 B mỗi byte chuỗi).
-/// Chỉ chạy tay, cần Linux (`/proc/self/status`); in bảng markdown:
-/// `cargo test -p macon-engine --release --lib text::cache_tests::estimate_basis -- --ignored --nocapture`.
+/// Ước lượng cũ của #87 (6 KiB + 192 B mỗi byte chuỗi), chỉ để so sánh trong bảng.
+const fn old_estimate(len: usize) -> usize {
+    6 * 1024 + 192 * len
+}
+
+/// Hệ thống chữ cho phép đo: Be Vietnam Pro, dự phòng CJK và emoji của bộ font test.
+fn measured_system() -> TextSystem {
+    let mut system = system();
+    let cjk = system
+        .load_font(include_bytes!("../../tests/fonts/MaconTestCjk.ttf").to_vec())
+        .unwrap();
+    let emoji = system
+        .load_font(include_bytes!("../../tests/fonts/MaconTestEmoji.ttf").to_vec())
+        .unwrap();
+    system
+        .set_font_config(FontConfig::default().with_fallback(vec![cjk, emoji]))
+        .unwrap();
+    system
+}
+
+/// Đưa `count` chuỗi vào cache của hệ thống chữ qua đúng đường vẽ (glyph đã dàn) và đường caret
+/// (điểm dừng), giữ hết (giới hạn cache bỏ), rồi in một dòng bảng: RSS tăng thêm so với bộ đếm.
+fn measure_case(script: &str, len: usize, count: usize) {
+    let sample = SCRIPTS.iter().find(|(name, _)| *name == script).unwrap().1;
+    let style = TextStyle::new(14.0);
+    let mut system = measured_system();
+    system.cache = ScanResistantCache::with_limits(usize::MAX, usize::MAX, 0, 0);
+    // Khởi động bộ đệm của font/shaping bằng một chuỗi rồi mới đo.
+    let warm = fixed_text(sample, count, len);
+    let _ = system.layout_spans(&warm, &style, &[], 1.0);
+    system.reconcile_memory();
+    let (rss_before, counter_before) = (
+        rss_bytes().expect("cần /proc/self/status"),
+        system.cache.bytes(),
+    );
+    for i in 0..count {
+        let text = fixed_text(sample, i, len);
+        let _ = system.layout_spans(&text, &style, &[], 1.0);
+        let layout = system.layout_text(&text, &style, &[]).unwrap();
+        let _ = layout.caret_rect(0, Affinity::Downstream);
+    }
+    system.reconcile_memory();
+    let rss = rss_bytes().unwrap().saturating_sub(rss_before) / count;
+    let counter = (system.cache.bytes() - counter_before) / count;
+    println!(
+        "| {script} | {len} | {count} | {rss} | {counter} | {:.3} | {} |",
+        rss as f64 / counter as f64,
+        old_estimate(len)
+    );
+}
+
+/// Sai số của bộ đếm thật (`entry_bytes`: glyph đã shape, dòng, glyph đã dàn, điểm dừng caret, phần
+/// cố định của cache) so với working set đo độc lập (ADR 0017 QĐ-13 bước 2-3). Chỉ chạy tay, cần
+/// Linux (`/proc/self/status`); in bảng markdown:
+/// `cargo test -p macon-engine --release --lib text::cache_tests::real_counter_vs_working_set -- --ignored --nocapture`.
 ///
 /// Mỗi trường hợp chạy trong MỘT TIẾN TRÌNH CON riêng (chính binary test này, chọn bằng
-/// `MACON_ESTIMATE_CASE=len:count`), nên bộ nhớ bộ cấp phát giữ lại từ trường hợp trước không làm
-/// lệch trường hợp sau. Độ không chắc còn lại: RSS tính theo trang nên làm tròn tới 4 KiB cho mỗi
-/// lần đo (chia cho 300-1500 mục thì không đáng kể); nội dung chuỗi (số từ, số run) ảnh hưởng hệ số;
-/// bộ cấp phát có thể giữ chỗ thừa. Số đo vì thế chỉ so được với `estimated_cost` ở bậc độ lớn
-/// (nhiễu vài chục phần trăm), không phải test hồi quy.
+/// `MACON_TEXT_MEM_CASE=script:len:count`), nên bộ nhớ bộ cấp phát giữ lại từ trường hợp trước không
+/// làm lệch trường hợp sau. Độ không chắc còn lại: RSS tính theo trang (chia cho 300-1500 mục thì
+/// không đáng kể); bộ cấp phát có thể giữ chỗ thừa hoặc dùng lại chỗ trống của bộ đệm tạm lúc shape;
+/// bộ nhớ đệm của font/glyph lớn lên cùng số chuỗi mới (nằm ngoài cache bố cục). Đây là đo, không
+/// phải test hồi quy.
 #[test]
 #[ignore = "đo thủ công, in bảng; cần Linux"]
-fn estimate_basis_working_set_per_layout() {
-    if let Ok(case) = std::env::var(ESTIMATE_CASE_ENV) {
+fn real_counter_vs_working_set() {
+    if let Ok(case) = std::env::var(MEASURE_CASE_ENV) {
         // Tiến trình con: đo đúng một trường hợp.
-        let (len, count) = case.split_once(':').expect("len:count");
-        measure_estimate_case(len.parse().expect("len"), count.parse().expect("count"));
+        let mut parts = case.split(':');
+        let script = parts.next().expect("script");
+        let len = parts.next().expect("len").parse().expect("len");
+        let count = parts.next().expect("count").parse().expect("count");
+        measure_case(script, len, count);
         return;
     }
     if rss_bytes().is_none() {
         println!("SKIPPED: cần /proc/self/status (Linux)");
         return;
     }
-    println!("| byte chuỗi | số mục | working set/mục (B) | estimated_cost (B) | tỉ lệ đo/ước |");
-    println!("|---:|---:|---:|---:|---:|");
+    println!(
+        "| hệ chữ | byte chuỗi | số mục | RSS/mục (B) | bộ đếm/mục (B) | RSS/bộ đếm | ước lượng #87 (B) |"
+    );
+    println!("|---|---:|---:|---:|---:|---:|---:|");
     let exe = std::env::current_exe().expect("current_exe");
-    for (len, count) in [(20_usize, 1500_usize), (200, 1500), (2000, 300)] {
-        let out = std::process::Command::new(&exe)
-            .args([
-                "text::cache_tests::estimate_basis_working_set_per_layout",
-                "--exact",
-                "--ignored",
-                "--nocapture",
-                "--test-threads=1",
-            ])
-            .env(ESTIMATE_CASE_ENV, format!("{len}:{count}"))
-            .output()
-            .expect("chạy tiến trình con");
-        assert!(out.status.success(), "tiến trình con thất bại");
-        // Chỉ lấy dòng bảng; khung test có thể in "test ... " ngay trước nó trên cùng dòng.
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let marker = format!("| {len} | {count} |");
-        let row = stdout
-            .lines()
-            .find_map(|l| l.find(&marker).map(|i| &l[i..]));
-        println!("{}", row.expect("tiến trình con không in dòng đo"));
+    for (script, _) in SCRIPTS {
+        for (len, count) in [(20_usize, 1500_usize), (200, 1500), (2000, 300)] {
+            let out = std::process::Command::new(&exe)
+                .args([
+                    "text::cache_tests::real_counter_vs_working_set",
+                    "--exact",
+                    "--ignored",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(MEASURE_CASE_ENV, format!("{script}:{len}:{count}"))
+                .output()
+                .expect("chạy tiến trình con");
+            assert!(out.status.success(), "tiến trình con thất bại");
+            // Chỉ lấy dòng bảng; khung test có thể in "test ... " ngay trước nó trên cùng dòng.
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let marker = format!("| {script} | {len} | {count} |");
+            let row = stdout
+                .lines()
+                .find_map(|l| l.find(&marker).map(|i| &l[i..]));
+            println!("{}", row.expect("tiến trình con không in dòng đo"));
+        }
     }
+}
+
+// ---------------------------------------------------------------- sổ cái bộ nhớ (ADR 0017 QĐ-12, QĐ-13)
+
+const MIB: u64 = 1024 * 1024;
+
+/// Byte đang giữ của cache chữ theo sổ.
+fn ledger_held(ledger: &MemoryLedger) -> u64 {
+    ledger
+        .memory_stats()
+        .cache(TEXT_CACHE_NAME, 0)
+        .expect("cache chữ đã đăng ký")
+        .held
+}
+
+fn text_denied(ledger: &MemoryLedger) -> u64 {
+    ledger
+        .memory_stats()
+        .cache(TEXT_CACHE_NAME, 0)
+        .unwrap()
+        .reserve_denied
+}
+
+#[test]
+fn attached_cache_reserves_every_entry_and_releases_on_eviction_and_clear() {
+    let ledger = MemoryLedger::new();
+    let mut system = system();
+    system.attach_memory(&ledger).unwrap();
+    let style = TextStyle::new(14.0);
+    for i in 0..50 {
+        system.measure(&format!("dòng {i}"), &style);
+        assert_eq!(
+            ledger_held(&ledger),
+            system.cache.bytes() as u64,
+            "bước {i}"
+        );
+    }
+    // Đường vẽ: glyph đã dàn được đặt trước rồi mới dựng.
+    let before = system.cache.bytes();
+    let _ = system.layout_spans("dòng 3", &style, &[], 1.0);
+    assert!(system.cache.bytes() > before);
+    assert_eq!(ledger_held(&ledger), system.cache.bytes() as u64);
+    // Phần lười dựng ngoài đường đặt trước (điểm dừng caret do app hỏi) được đối chiếu mỗi khung.
+    let layout = system.layout_text("dòng 4", &style, &[]).unwrap();
+    let _ = layout.caret_rect(0, Affinity::Downstream);
+    let before = system.cache.bytes();
+    system.reconcile_memory();
+    assert!(system.cache.bytes() > before);
+    let stats = ledger.memory_stats();
+    let cache = stats.cache(TEXT_CACHE_NAME, 0).unwrap();
+    assert_eq!(
+        (cache.held, cache.entries),
+        (system.cache.bytes() as u64, 50)
+    );
+    assert_eq!(cache.over_quota_reports, 0);
+    // Xoá cache (đổi font) trả hết byte.
+    system.set_font_config(FontConfig::default()).unwrap();
+    assert_eq!(ledger_held(&ledger), 0);
+    assert_eq!(text_denied(&ledger), 0);
+}
+
+/// 7.1 R0-MEM (7): bị từ chối thì đuổi LRU rồi hỏi lại; kết quả chữ vẫn đúng.
+#[test]
+fn denied_text_cache_evicts_its_lru_then_asks_again() {
+    let mut ledger = MemoryLedger::new();
+    let ui = ledger
+        .register_cache(CacheDesc::new("ui.text", CacheKind::TextLayout))
+        .unwrap();
+    // UI giữ gần hết 32 MiB trước khi cache chữ đăng ký: còn đúng 256 KiB cho loại.
+    assert!(ledger.try_reserve(&ui, 32 * MIB - 256 * 1024).is_granted());
+    let mut system = system();
+    system.attach_memory(&ledger).unwrap();
+    let mut fresh = self::system();
+    let style = TextStyle::new(14.0);
+    let texts: Vec<String> = (0..200)
+        .map(|i| format!("chuỗi tiếng Việt số {i}"))
+        .collect();
+    for text in &texts {
+        assert_eq!(system.measure(text, &style), fresh.measure(text, &style));
+        let held = ledger
+            .memory_stats()
+            .kind(CacheKind::TextLayout)
+            .unwrap()
+            .held;
+        assert!(held <= 32 * MIB, "H_k ≤ L_k");
+        assert_eq!(ledger_held(&ledger), system.cache.bytes() as u64);
+    }
+    assert!(text_denied(&ledger) > 0, "đã bị từ chối ít nhất một lần");
+    assert!(
+        system.cache.len() > 0,
+        "đuổi LRU rồi được cấp: vẫn giữ mục mới"
+    );
+    // Mục mới nhất còn (LRU), mục cũ nhất đã bị đuổi.
+    let newest = shapes_during(&mut system, |s| {
+        s.measure(&texts[199], &style);
+    });
+    assert_eq!(newest, 0);
+    let oldest = shapes_during(&mut system, |s| {
+        s.measure(&texts[0], &style);
+    });
+    assert_eq!(oldest, 1);
+    drop(system);
+    ledger.unregister_cache(ui).unwrap();
+    assert_eq!(
+        ledger.memory_stats().caches.len(),
+        0,
+        "drop TextSystem hủy đăng ký"
+    );
+    assert_eq!(ledger.memory_stats().caches_orphaned, 0);
+}
+
+/// 7.1 R0-MEM (7): vẫn bị từ chối sau khi đuổi ⇒ không lưu, `reserve_denied` tăng, chữ vẫn đúng.
+#[test]
+fn still_denied_text_is_not_stored_but_measures_correctly() {
+    let mut ledger = MemoryLedger::new();
+    let ui = ledger
+        .register_cache(CacheDesc::new("ui.text", CacheKind::TextLayout))
+        .unwrap();
+    assert!(ledger.try_reserve(&ui, 32 * MIB).is_granted());
+    let mut system = system();
+    system.attach_memory(&ledger).unwrap();
+    let mut fresh = self::system();
+    let style = TextStyle::new(14.0);
+    for round in 0..3 {
+        let shapes = shapes_during(&mut system, |s| {
+            assert_eq!(
+                s.measure("không lưu", &style),
+                fresh.measure("không lưu", &style)
+            );
+        });
+        assert_eq!(shapes, 1, "vòng {round}: không có mục nên shape lại");
+        assert_eq!(system.cache.len(), 0);
+        assert_eq!(
+            text_denied(&ledger),
+            2 * (round + 1),
+            "hỏi, đuổi (không có gì), hỏi lại"
+        );
+    }
+    // Đường vẽ cũng đúng khi không giữ được glyph đã dàn.
+    let drawn = system.layout_spans("vẽ", &style, &[], 1.0);
+    let expected = fresh.layout_spans("vẽ", &style, &[], 1.0);
+    assert_eq!(drawn.len(), expected.len());
+    // UI trả bớt: lần chèn sau tự thử lại và được lưu.
+    ledger.release(&ui, MIB);
+    system.measure("không lưu", &style);
+    assert_eq!(system.cache.len(), 1);
+    assert_eq!(ledger_held(&ledger), system.cache.bytes() as u64);
+    drop(system);
+    ledger.unregister_cache(ui).unwrap();
+}
+
+/// Hạn mức giảm (cache cùng loại đăng ký với trọng số lớn) ⇒ cache chữ tự đuổi về dưới hạn mức.
+#[test]
+fn text_cache_fits_a_lowered_quota() {
+    let mut ledger = MemoryLedger::with_profile(MemoryProfile::LowMemory);
+    let mut system = system();
+    system.attach_memory(&ledger).unwrap();
+    let style = TextStyle::new(14.0);
+    for i in 0..300 {
+        system.measure(&format!("{i:04} {}", "abc def ".repeat(30)), &style);
+    }
+    let before = system.cache.bytes();
+    assert!(before > 0);
+    let ui = ledger
+        .register_cache(CacheDesc::new("ui.text", CacheKind::TextLayout).with_weight(255))
+        .unwrap();
+    let quota = ledger
+        .memory_stats()
+        .cache(TEXT_CACHE_NAME, 0)
+        .unwrap()
+        .quota;
+    assert!((quota as usize) < before, "quota {quota} < {before}");
+    system.fit_memory();
+    assert!(system.cache.bytes() as u64 <= quota);
+    assert_eq!(ledger_held(&ledger), system.cache.bytes() as u64);
+    drop(system);
+    ledger.unregister_cache(ui).unwrap();
+}
+
+/// Mục `text` (cỡ `style`, không span, scale 1) có trong cache không. Trúng thì mục lên đầu LRU.
+fn cached(system: &mut TextSystem, text: &str, style: &TextStyle) -> bool {
+    system
+        .cache
+        .get(&LayoutKey::new(text, style, &[], 1.0))
+        .is_some()
+}
+
+/// Codex r0-mem-r1 (nên sửa): `TextSystem` dùng độc lập (không sổ, không runner gọi
+/// `reconcile_memory`): điểm dừng caret app dựng trên bố cục lấy từ `layout_text` được cộng ở thao
+/// tác kế tiếp của cache, và cache đuổi LRU về dưới giới hạn byte.
+#[test]
+fn standalone_cache_counts_caret_stops_and_evicts_back_under_its_byte_limit() {
+    let style = TextStyle::new(14.0);
+    let texts: Vec<String> = (0..10)
+        .map(|i| format!("{i:02} dòng có caret, chữ Việt đủ dài"))
+        .collect();
+    // Chi phí một mục chưa có / phần điểm dừng, đo trên một hệ thống riêng.
+    let mut probe = system();
+    let probed = probe.layout_text(&texts[0], &style, &[]).unwrap();
+    let base = probe.cache.bytes();
+    let _ = probed.caret_rect(0, Affinity::Downstream);
+    let stops = stops_built(&probed).expect("điểm dừng đã dựng");
+    // Vừa 10 mục chưa có điểm dừng, không vừa 10 mục đã có.
+    let limit = 10 * base + 5 * stops;
+    let mut system = system();
+    system.cache = ScanResistantCache::with_limits(LAYOUT_CACHE_CAP, limit, 64, limit);
+    let layouts: Vec<TextLayout> = texts
+        .iter()
+        .map(|t| system.layout_text(t, &style, &[]).unwrap())
+        .collect();
+    assert_eq!(system.cache.len(), 10);
+    let filled = system.cache.bytes();
+    assert!(filled <= limit);
+    for layout in &layouts {
+        let _ = layout.caret_rect(0, Affinity::Downstream);
+    }
+    assert_eq!(system.cache.bytes(), filled, "chưa thao tác thì chưa cộng");
+    // Thao tác kế tiếp (trúng mục mới nhất) đối chiếu: cộng điểm dừng rồi đuổi.
+    let shapes = shapes_during(&mut system, |s| {
+        s.measure(&texts[9], &style);
+    });
+    assert_eq!(shapes, 0, "mục mới nhất còn");
+    let bytes = system.cache.bytes();
+    assert!(bytes <= limit, "{bytes} ≤ {limit}");
+    assert!(system.cache.len() < 10, "đã đuổi");
+    // Bộ đếm bằng đúng chi phí thật (kể cả điểm dừng) của các mục còn lại; mục cũ nhất bị đuổi.
+    let mut expected = 0;
+    for (text, layout) in texts.iter().zip(&layouts) {
+        if cached(&mut system, text, &style) {
+            expected += entry_bytes(layout);
+        }
+    }
+    assert_eq!(bytes, expected);
+    assert!(!cached(&mut system, &texts[0], &style));
+    // Không có phần lười mới thì thao tác kế tiếp không đổi gì.
+    system.measure(&texts[9], &style);
+    assert_eq!(system.cache.bytes(), bytes);
+}
+
+/// Byte một mục (chưa có phần lười) của `text` và phần glyph đã dàn của nó, đo trên hệ thống riêng.
+fn base_and_placed(text: &str, style: &TextStyle) -> (usize, usize) {
+    let mut probe = system();
+    probe.measure(text, style);
+    let base = probe.cache.bytes();
+    let _ = probe.layout_spans(text, style, &[], 1.0);
+    (base, probe.cache.bytes() - base)
+}
+
+/// Codex r0-mem-r2 (nên sửa): `TextSystem` độc lập (không sổ): mục một mình lớn hơn giới hạn byte
+/// không được lưu, không đuổi mục khác vì nó, và cache không vượt giới hạn; chữ vẫn đo đúng.
+#[test]
+fn standalone_cache_does_not_store_an_entry_larger_than_its_byte_limit() {
+    let style = TextStyle::new(14.0);
+    let small: Vec<String> = (0..3).map(|i| format!("ngắn {i}")).collect();
+    let long = "dòng chữ Việt rất dài ".repeat(150);
+    let (long_bytes, _) = base_and_placed(&long, &style);
+    let limit = long_bytes - 1;
+    let mut system = system();
+    system.cache = ScanResistantCache::with_limits(LAYOUT_CACHE_CAP, limit, 64, limit);
+    for text in &small {
+        system.measure(text, &style);
+    }
+    assert_eq!(system.cache.len(), 3);
+    let small_bytes = system.cache.bytes();
+    assert!(small_bytes <= limit);
+    let mut fresh = self::system();
+    for round in 0..2 {
+        let shapes = shapes_during(&mut system, |s| {
+            assert_eq!(s.measure(&long, &style), fresh.measure(&long, &style));
+        });
+        assert_eq!(shapes, 1, "vòng {round}: không lưu nên shape lại");
+        assert_eq!(system.cache.len(), 3, "vòng {round}: không đuổi mục nào");
+        assert_eq!(system.cache.bytes(), small_bytes);
+    }
+    for text in &small {
+        assert!(cached(&mut system, text, &style), "{text} còn trong cache");
+    }
+}
+
+/// Codex r0-mem-r2 (nên sửa): `TextSystem` độc lập: glyph đã dàn cũng theo giới hạn byte. Không vừa
+/// sau khi đuổi mục khác thì dựng tạm (không giữ); vừa sau khi đuổi thì đuổi mục cũ nhất rồi giữ.
+#[test]
+fn standalone_cache_keeps_placed_glyphs_within_its_byte_limit() {
+    let style = TextStyle::new(14.0);
+    let (a, b) = ("mục cũ hơn, chữ Việt", "mục mới hơn, chữ Việt");
+    let (base_a, _) = base_and_placed(a, &style);
+    let (base_b, placed_b) = base_and_placed(b, &style);
+    let mut fresh = self::system();
+    let expected = fresh.layout_spans(b, &style, &[], 1.0);
+
+    // Một mình mục cùng glyph đã dàn đã vượt giới hạn: dựng tạm, mục giữ nguyên byte.
+    let limit = base_b + placed_b - 1;
+    let mut system = system();
+    system.cache = ScanResistantCache::with_limits(LAYOUT_CACHE_CAP, limit, 64, limit);
+    system.measure(b, &style);
+    for round in 0..2 {
+        let drawn = system.layout_spans(b, &style, &[], 1.0);
+        assert_eq!(drawn.len(), expected.len(), "vòng {round}");
+        assert_eq!(
+            system.cache.bytes(),
+            base_b,
+            "vòng {round}: glyph không được giữ"
+        );
+        assert!(cached(&mut system, b, &style));
+    }
+
+    // Vừa sau khi đuổi mục cũ nhất: đuổi `a`, giữ glyph của `b`, tổng không vượt giới hạn.
+    let limit = base_a + base_b + placed_b - 1;
+    let mut system = self::system();
+    system.cache = ScanResistantCache::with_limits(LAYOUT_CACHE_CAP, limit, 64, limit);
+    system.measure(a, &style);
+    system.measure(b, &style);
+    assert_eq!(system.cache.bytes(), base_a + base_b);
+    let drawn = system.layout_spans(b, &style, &[], 1.0);
+    assert_eq!(drawn.len(), expected.len());
+    let bytes = system.cache.bytes();
+    assert!(bytes <= limit, "{bytes} ≤ {limit}");
+    assert_eq!(bytes, base_b + placed_b, "glyph của b được giữ");
+    assert!(!cached(&mut system, a, &style), "a bị đuổi");
+    assert!(cached(&mut system, b, &style));
+}
+
+/// Như trên nhưng gắn sổ: điểm dừng caret được báo vào sổ ở thao tác kế tiếp, không chờ khung.
+#[test]
+fn attached_cache_reports_caret_stops_at_the_next_operation() {
+    let ledger = MemoryLedger::new();
+    let mut system = system();
+    system.attach_memory(&ledger).unwrap();
+    let style = TextStyle::new(14.0);
+    let layout = system
+        .layout_text("caret ngoài khung", &style, &[])
+        .unwrap();
+    let before = system.cache.bytes();
+    assert_eq!(ledger_held(&ledger), before as u64);
+    let _ = layout.caret_rect(0, Affinity::Downstream);
+    let stops = stops_built(&layout).expect("điểm dừng đã dựng");
+    // Thao tác kế tiếp trúng cache (không thêm mục): tổng tăng đúng bằng phần điểm dừng.
+    let shapes = shapes_during(&mut system, |s| {
+        s.measure("caret ngoài khung", &style);
+    });
+    assert_eq!(shapes, 0);
+    assert_eq!(system.cache.bytes(), before + stops, "đã cộng điểm dừng");
+    assert_eq!(ledger_held(&ledger), (before + stops) as u64);
+    assert_eq!(text_denied(&ledger), 0);
+}
+
+/// Codex r0-mem-r3 (chặn): một luồng dựng phần lười của bố cục đã lưu đúng lúc cache đối chiếu. Lịch
+/// xen kẽ được ép bằng kênh (không ngủ): luồng dựng dừng ở móc NGAY TRƯỚC khi `get_or_init` công
+/// bố giá trị (`lazy_hook`), cache thao tác (trúng mục, `sync_lazy`) và đối chiếu (`reconcile`) lúc đó,
+/// rồi luồng dựng mới công bố. Mô hình tham chiếu: sau thao tác kế tiếp, tổng byte bằng
+/// `entry_bytes` của bố cục tính lại từ đầu, tức phần lười không bị bỏ sót.
+///
+/// Lỗi không làm treo test: luồng chính chờ móc có giới hạn (`HOOK_TIMEOUT`; luồng dựng panic hoặc
+/// không gọi móc thì kênh đóng và test hỏng ngay), còn luồng dựng được giải phóng khi đầu gửi
+/// `resume` bị drop, kể cả khi một assertion của luồng chính panic giữa chừng.
+///
+/// Đột biến kiểm: bật cờ bên trong closure của `get_or_init` (trước móc, như bản cũ) thì lần đối
+/// chiếu xen giữa hạ cờ mà chưa thấy giá trị, và test này hỏng ở `assert_eq!` cuối.
+fn lazy_part_published_during_reconcile_is_counted(
+    what: &str,
+    build: fn(&TextLayout),
+    built: fn(&TextLayout) -> Option<usize>,
+) {
+    use super::layout::lazy_hook;
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::Duration;
+
+    /// Giới hạn chờ luồng dựng tới móc; chỉ là lưới an toàn, bình thường tới ngay.
+    const HOOK_TIMEOUT: Duration = Duration::from_secs(30);
+
+    let style = TextStyle::new(14.0);
+    let text = "phần lười dựng ở luồng khác, chữ Việt";
+    let mut system = system();
+    let layout = system.layout_text(text, &style, &[]).unwrap();
+    let before = system.cache.bytes();
+    assert_eq!(before, entry_bytes(&layout), "{what}: chưa có phần lười");
+    let (reached_tx, reached_rx) = mpsc::channel::<()>();
+    // Đầu gửi `resume` là guard: luồng dựng chờ tới khi nó bị drop (bình thường là `drop` bên dưới;
+    // khi assertion panic thì do unwind), nên luồng dựng không bao giờ bị bỏ lại chờ mãi.
+    let (resume, resume_rx) = mpsc::channel::<()>();
+    let builder = {
+        let layout = layout.clone();
+        std::thread::spawn(move || {
+            lazy_hook::set_before_publish(move || {
+                // Luồng chính đã bỏ cuộc (đóng kênh) thì vẫn chạy tiếp tới hết.
+                let _ = reached_tx.send(());
+                let _ = resume_rx.recv();
+            });
+            build(&layout);
+        })
+    };
+    // Luồng dựng đã dựng xong nhưng CHƯA công bố: thao tác của cache xen vào đúng lúc này.
+    match reached_rx.recv_timeout(HOOK_TIMEOUT) {
+        Ok(()) => {}
+        // Móc bị drop mà chưa gọi: luồng dựng đã kết thúc (panic hoặc không qua móc).
+        Err(RecvTimeoutError::Disconnected) => {
+            let panicked = builder.join().is_err();
+            panic!("{what}: luồng dựng kết thúc mà không tới móc (panic: {panicked})");
+        }
+        Err(RecvTimeoutError::Timeout) => {
+            panic!("{what}: luồng dựng không tới móc sau {HOOK_TIMEOUT:?}")
+        }
+    }
+    assert!(built(&layout).is_none(), "{what}: chưa công bố");
+    let shapes = shapes_during(&mut system, |s| {
+        s.measure(text, &style);
+    });
+    assert_eq!(shapes, 0, "{what}: trúng mục");
+    system.reconcile_memory();
+    assert_eq!(
+        system.cache.bytes(),
+        before,
+        "{what}: chưa công bố thì chưa cộng"
+    );
+    drop(resume);
+    builder.join().expect("luồng dựng không panic");
+    let part = built(&layout).expect("đã công bố");
+    // Thao tác kế tiếp của cache (không có lần đối chiếu mỗi khung) phải cộng phần vừa công bố.
+    system.measure(text, &style);
+    assert_eq!(
+        system.cache.bytes(),
+        entry_bytes(&layout),
+        "{what}: bộ đếm khớp mô hình tham chiếu"
+    );
+    assert_eq!(system.cache.bytes(), before + part);
+}
+
+#[test]
+fn caret_stops_published_during_reconcile_are_counted_at_the_next_operation() {
+    lazy_part_published_during_reconcile_is_counted(
+        "điểm dừng caret",
+        |layout| {
+            let _ = layout.caret_rect(0, Affinity::Downstream);
+        },
+        stops_built,
+    );
+}
+
+#[test]
+fn placed_glyphs_published_during_reconcile_are_counted_at_the_next_operation() {
+    lazy_part_published_during_reconcile_is_counted(
+        "glyph đã dàn",
+        |layout| {
+            let _ = layout.placed_glyphs();
+        },
+        placed_built,
+    );
 }
