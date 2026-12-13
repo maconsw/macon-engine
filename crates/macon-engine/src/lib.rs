@@ -23,6 +23,8 @@
 //! - [`scheduler`]: hẹn giờ và `Proxy` để luồng nền đánh thức vòng lặp.
 //! - [`time`]: đồng hồ của vòng lặp.
 //! - [`input`]: kiểu input thô (phím, chuột, cuộn).
+//! - [`clipboard`]: lỗi và giới hạn của clipboard văn bản (`Context::set_clipboard_text`,
+//!   `Context::request_clipboard_text`).
 //! - [`Error`]: lỗi chung của engine.
 //!
 //! # Bắt đầu nhanh
@@ -152,7 +154,7 @@ pub mod offscreen;
 pub mod platform;
 pub mod profile;
 mod runtime;
-pub use runtime::{input, scheduler, time};
+pub use runtime::{clipboard, input, scheduler, time};
 
 mod resource;
 pub use resource::{Diagnostics, ResourceBudget, ResourceStats};

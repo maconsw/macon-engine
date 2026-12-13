@@ -74,6 +74,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `font_resolution.rs` (theo import; 24 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `headless.rs` (theo import; 6 test)
+  - `headless_clipboard.rs` (theo import; 7 test)
   - `headless_script.rs` (theo import; 7 test)
   - `image_decode.rs` (theo import; 20 test)
   - `limits.rs` (theo import; 6 test)
@@ -104,6 +105,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
   - `headless.rs` (theo import; 6 test)
+  - `headless_clipboard.rs` (theo import; 7 test)
   - `headless_script.rs` (theo import; 7 test)
   - `lifecycle.rs` (theo import; 4 test)
   - `limits.rs` (theo import; 6 test)
@@ -174,9 +176,10 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): struct `HeadlessConfig`, `HeadlessRunner`, `InputScript`; enum `TimeMode`; fn `run`; const `DEFAULT_MAX_EVENTS`, `MAX_SCRIPT_EVENTS`
 - Phụ thuộc: `error`, `geometry`, `offscreen`, `profile`, `resource`, `runtime`, `text`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 55
+- Test đơn vị trong module (`#[test]`): 61
 - Test tích hợp (`tests/`):
   - `headless.rs` (theo tên; 6 test)
+  - `headless_clipboard.rs` (theo tên; 7 test)
   - `headless_script.rs` (theo tên; 7 test)
   - `api_hygiene.rs` (theo import; 12 test)
 
@@ -210,16 +213,18 @@ Không có: mọi module và tệp con đều có `//!`.
 - Hiển thị: `pub mod`
 - Trách nhiệm: Cửa sổ và vòng lặp sự kiện. Event-driven: chỉ vẽ khi có `RedrawRequested`.
 - Tệp:
+  - `src/platform/clipboard.rs`: Clipboard văn bản của hệ điều hành qua `arboard` (ADR 0016 QĐ-9, phương án A). Chỉ đường cửa sổ dùng; quy tắc (cử chỉ, focus, giới hạn byte, chuẩn hoá kết quả) nằm ở `runtime::clipboard`, ở đây chỉ gọi OS và đổi lỗi.
   - `src/platform/input.rs`: Ánh xạ input của winit sang kiểu của Macon (chỗ DUY NHẤT đổi kiểu winit thành input của engine).
   - `src/platform/mod.rs`: (gốc module, mô tả ở trên)
 - Điểm vào (mục `pub` cấp tệp gốc): fn `run`
 - `pub use` ở tệp gốc: `App`, `Context`, `PlatformEvent`, `RedrawMode`, `WindowConfig`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `profile`, `resource`, `runtime`, `text`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 56
+- Test đơn vị trong module (`#[test]`): 69
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 12 test)
   - `headless.rs` (theo import; 6 test)
+  - `headless_clipboard.rs` (theo import; 7 test)
   - `headless_script.rs` (theo import; 7 test)
 
 ## profile
@@ -263,6 +268,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Hiển thị: `mod` (nội bộ)
 - Trách nhiệm: Runtime dùng chung cho mọi backend (cửa sổ winit, headless): hẹn giờ, đồng hồ. Không biết `winit`/`wgpu`.
 - Tệp:
+  - `src/runtime/clipboard.rs`: Clipboard văn bản (ADR 0016 QĐ-8): kiểu lỗi, giới hạn byte, cổng cử chỉ người dùng + focus và logic áp lệnh sau `App::event`. Hàm thuần, không biết `winit` hay clipboard của hệ điều hành: phần gọi OS nằm ở `platform`, headless dùng clipboard trong bộ nhớ, nên mọi quy tắc test được trên mọi nền.
   - `src/runtime/conformance.rs`: App và chuỗi sự kiện chuẩn dùng chung cho test "đường cửa sổ mô phỏng" và "headless" nhận cùng một chuỗi sự kiện.
   - `src/runtime/context.rs`: `Context`: công cụ ứng dụng dùng trong `App::event`. Không biết `winit`.
   - `src/runtime/event.rs`: Sự kiện nền tảng theo kiểu của Macon, `App` và cấu hình cửa sổ. Không biết `winit`.
@@ -273,14 +279,15 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/runtime/scheduler.rs`: Hẹn giờ một lần theo deadline. Thuần `std`, không biết winit; chỉ dùng trong luồng vòng lặp.
   - `src/runtime/time.rs`: Đồng hồ cho vòng lặp và scheduler. Thuần `std`, không biết winit.
   - `src/runtime/title.rs`: Tiêu đề cửa sổ: lọc chuỗi không tin cậy và quyết định "đổi thì áp". Hàm thuần, không biết `winit`, nên test không cần cửa sổ.
-- Điểm vào (mục `pub` cấp tệp gốc): mod `conformance`, `context`, `event`, `frame`, `input`, `loop_state`, `scheduler`, `time`, `title`
-- Re-export ở lib.rs: `FrameOutcome`, `RetryReason`, `input`, `scheduler`, `time`
+- Điểm vào (mục `pub` cấp tệp gốc): mod `clipboard`, `conformance`, `context`, `event`, `frame`, `input`, `loop_state`, `scheduler`, `time`, `title`
+- Re-export ở lib.rs: `FrameOutcome`, `RetryReason`, `clipboard`, `input`, `scheduler`, `time`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `profile`, `resource`, `text`
 - Được dùng bởi: `gpu`, `headless`, `platform`
-- Test đơn vị trong module (`#[test]`): 42
+- Test đơn vị trong module (`#[test]`): 56
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 12 test)
   - `headless.rs` (theo import; 6 test)
+  - `headless_clipboard.rs` (theo import; 7 test)
   - `headless_script.rs` (theo import; 7 test)
 
 ## text
