@@ -536,25 +536,33 @@ mod tests {
         });
         // Chờ dài chỉ để test không treo mãi nếu luồng thử chết; kết quả không phụ thuộc vào nó.
         let wait = Duration::from_secs(60);
-        assert_eq!(
-            seen.recv_timeout(wait).ok(),
-            Some(Step::Locking),
-            "{what} phải lấy khoá GPU trước khi xong"
-        );
-        assert!(
-            seen.try_recv().is_err(),
-            "{what} chạy xong khi khoá GPU đang bị giữ"
-        );
+        let first = seen.recv_timeout(wait).ok();
+        // Lần lấy khoá đầu xảy ra khi khoá đang bị giữ: không việc nào khác tới được trước khi thả.
+        let early = if first == Some(Step::Locking) {
+            seen.try_recv().ok()
+        } else {
+            None
+        };
+        // Thả khoá và đợi luồng thử xong TRƯỚC khi kiểm: test hỏng thì hỏng gọn, không để luồng thử
+        // còn chạy (giữ bộ vẽ GPU) trong lúc luồng này unwind.
         drop(guard);
-        loop {
+        let mut done = first == Some(Step::Done) || early == Some(Step::Done);
+        while !done {
             match seen.recv_timeout(wait) {
-                Ok(Step::Done) => break,
+                Ok(Step::Done) => done = true,
                 // Các lần lấy khoá sau lần đầu (khoá đã thả): bỏ qua.
                 Ok(Step::Locking) => {}
                 Err(_) => panic!("{what} không xong sau khi thả khoá GPU"),
             }
         }
-        worker.join().expect("luồng thử không panic")
+        let renderer = worker.join().expect("luồng thử không panic");
+        assert_eq!(
+            first,
+            Some(Step::Locking),
+            "{what} phải lấy khoá GPU trước khi xong"
+        );
+        assert_eq!(early, None, "{what} chạy xong khi khoá GPU đang bị giữ");
+        renderer
     }
 
     /// Codex r0-mem-r2 (chặn): cắt pool viewport theo hạn mức (`fit_memory`) và đổi sổ
