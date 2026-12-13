@@ -276,17 +276,35 @@ impl Context<'_> {
     /// cả khi bộ vẽ chưa tạo) nên luôn `Err(CacheError::ReservedName)`. Thêm cache chia lại hạn mức
     /// của loại: cache của engine cùng loại cắt về hạn mức mới ngay sau khi `App::event` trả về.
     ///
+    /// Hạn mức của cache app ([`Context::cache_quota`]) có thể giảm mà KHÔNG có
+    /// `PlatformEvent::MemoryPressure`: cache khác cùng loại đăng ký, đổi trọng số, đổi hồ sơ
+    /// ([`Context::set_memory_profile`] áp sau khi `App::event` trả về). Vì vậy cắt theo hạn mức hiện
+    /// hành ở ĐẦU mỗi sự kiện (một phép so `u64` khi không vượt), không chỉ khi nhận `MemoryPressure`:
+    /// thay đổi trong một lần xử lý được cắt chậm nhất ở đầu sự kiện kế tiếp.
+    ///
     /// ```
-    /// use macon_engine::memory::{CacheDesc, CacheHandle, CacheKind, Reservation};
+    /// use macon_engine::memory::{CacheDesc, CacheHandle, CacheKind, MemoryProfile, Reservation};
     /// use macon_engine::platform::{App, Context, PlatformEvent};
     ///
     /// /// Cache dòng đã dựng của app: đặt trước, tự đuổi LRU, rơi về đường không cache.
     /// struct Rows {
     ///     cache: Option<CacheHandle>,
     ///     rows: Vec<Vec<u8>>, // mục cũ nhất ở đầu
+    ///     held: u64,          // byte đang giữ (đã đặt trước)
     /// }
     ///
     /// impl Rows {
+    ///     /// Đuổi mục cũ nhất cho tới khi bộ nhớ giữ không vượt hạn mức hiện hành.
+    ///     fn trim(&mut self, ctx: &mut Context) {
+    ///         let Some(cache) = &self.cache else { return };
+    ///         let quota = ctx.cache_quota(cache);
+    ///         while self.held > quota && !self.rows.is_empty() {
+    ///             let freed = self.rows.remove(0).len() as u64;
+    ///             ctx.release(cache, freed);
+    ///             self.held -= freed;
+    ///         }
+    ///     }
+    ///
     ///     fn store(&mut self, ctx: &mut Context, row: Vec<u8>) {
     ///         let Some(cache) = &self.cache else { return };
     ///         let bytes = row.len() as u64;
@@ -296,10 +314,12 @@ impl Context<'_> {
     ///                 freed += self.rows.remove(0).len() as u64;
     ///             }
     ///             ctx.release(cache, freed);
+    ///             self.held -= freed;
     ///             if !ctx.try_reserve(cache, bytes).is_granted() {
     ///                 return; // không lưu: lần sau tính lại
     ///             }
     ///         }
+    ///         self.held += bytes;
     ///         self.rows.push(row);
     ///     }
     /// }
@@ -311,19 +331,15 @@ impl Context<'_> {
     ///                 .register_cache(CacheDesc::new("app.rows", CacheKind::DisplayList))
     ///                 .ok();
     ///         }
+    ///         // Mọi sự kiện, kể cả `MemoryPressure`: cắt về hạn mức HIỆN HÀNH (có thể đã giảm
+    ///         // vì đăng ký cache cùng loại, đổi trọng số hay hồ sơ mà không có sự kiện nào báo).
+    ///         self.trim(ctx);
     ///         match event {
-    ///             PlatformEvent::MemoryPressure(_) => {
-    ///                 // Cắt về dưới hạn mức mới ngay trong lần xử lý này.
-    ///                 let Some(cache) = &self.cache else { return };
-    ///                 let quota = ctx.cache_quota(cache);
-    ///                 let mut held: u64 = self.rows.iter().map(|r| r.len() as u64).sum();
-    ///                 while held > quota && !self.rows.is_empty() {
-    ///                     let freed = self.rows.remove(0).len() as u64;
-    ///                     ctx.release(cache, freed);
-    ///                     held -= freed;
-    ///                 }
-    ///             }
     ///             PlatformEvent::RedrawRequested => self.store(ctx, vec![0; 256]),
+    ///             // App tự đổi hồ sơ: hạn mức mới áp sau khi `event` trả về, cắt ở sự kiện kế tiếp.
+    ///             PlatformEvent::FocusChanged(false) => {
+    ///                 ctx.set_memory_profile(MemoryProfile::LowMemory);
+    ///             }
     ///             _ => {}
     ///         }
     ///     }
@@ -371,8 +387,9 @@ impl Context<'_> {
     }
 
     /// Đổi hồ sơ bộ nhớ. Lệnh hoãn: áp sau khi `App::event` trả về (lần gọi cuối thắng), rồi cache
-    /// của engine đuổi về dưới hạn mức mới ngay; cache của app tự cắt theo [`Context::cache_quota`].
-    /// Không phát `PlatformEvent::MemoryPressure` (app tự đổi thì app đã biết).
+    /// của engine đuổi về dưới hạn mức mới ngay. Không phát `PlatformEvent::MemoryPressure` (app tự
+    /// đổi thì app đã biết): cache của app cắt theo [`Context::cache_quota`] ở đầu sự kiện kế tiếp,
+    /// như mọi lần hạn mức đổi (ví dụ ở [`Context::register_cache`]).
     pub fn set_memory_profile(&mut self, profile: MemoryProfile) {
         self.commands.memory_profile = Some(profile);
     }
