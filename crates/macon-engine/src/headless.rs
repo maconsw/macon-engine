@@ -998,16 +998,23 @@ mod tests {
         let wide = ink_width(50, 100);
         assert!((38..=41).contains(&narrow), "ink của iiii = {narrow}");
         assert!((43..=46).contains(&wide), "ink của MMMM = {wide}");
+        // Mẫu đầu lấy trước `ctx.draw` của khung đầu (bộ vẽ chưa tồn tại, bộ đếm mặc định bằng 0) nên
+        // không có giá trị chứng minh: phải có callback `RedrawRequested` thứ hai, mẫu của nó lấy sau
+        // khi khung đầu đã vẽ chữ.
         let seen = diagnostics.lock().unwrap();
-        let last = seen.last().expect("đã đọc Diagnostics");
+        assert!(
+            seen.len() >= 2,
+            "cần callback RedrawRequested thứ hai để đọc Diagnostics của khung đầu: {seen:?}"
+        );
+        let after_first = &seen[1];
         assert_eq!(
             (
-                last.glyphs_dropped,
-                last.glyphs_unsupported,
-                last.texts_skipped
+                after_first.glyphs_dropped,
+                after_first.glyphs_unsupported,
+                after_first.texts_skipped
             ),
             (0, 0, 0),
-            "bộ vẽ không được bỏ glyph nào: {last:?}"
+            "bộ vẽ không được bỏ glyph nào: {after_first:?}"
         );
     }
 }
