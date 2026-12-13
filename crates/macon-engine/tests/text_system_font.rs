@@ -4,7 +4,7 @@
 //! Phần dùng font thật của máy (Consolas) chỉ chạy trên Windows; thiếu font thì in `SKIPPED`
 //! (đặt `MACON_REQUIRE_GPU` thì thiếu font là lỗi).
 
-use macon_engine::text::{FontFamily, FontMode, TextStyle, TextSystem};
+use macon_engine::text::{FontFamily, TextStyle, TextSystem};
 
 const MONO: &[u8] = include_bytes!("fonts/MaconTestMono.ttf");
 
