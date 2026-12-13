@@ -171,7 +171,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): struct `HeadlessConfig`, `HeadlessRunner`, `InputScript`; enum `TimeMode`; fn `run`; const `DEFAULT_MAX_EVENTS`, `MAX_SCRIPT_EVENTS`
 - Phụ thuộc: `error`, `geometry`, `offscreen`, `resource`, `runtime`, `text`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 48
+- Test đơn vị trong module (`#[test]`): 49
 - Test tích hợp (`tests/`):
   - `headless.rs` (theo tên; 5 test)
   - `headless_script.rs` (theo tên; 6 test)
@@ -213,7 +213,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - `pub use` ở tệp gốc: `App`, `Context`, `PlatformEvent`, `RedrawMode`, `WindowConfig`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `resource`, `runtime`, `text`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 44
+- Test đơn vị trong module (`#[test]`): 46
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 9 test)
   - `headless.rs` (theo import; 5 test)
@@ -255,11 +255,12 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/runtime/mod.rs`: (gốc module, mô tả ở trên)
   - `src/runtime/scheduler.rs`: Hẹn giờ một lần theo deadline. Thuần `std`, không biết winit; chỉ dùng trong luồng vòng lặp.
   - `src/runtime/time.rs`: Đồng hồ cho vòng lặp và scheduler. Thuần `std`, không biết winit.
-- Điểm vào (mục `pub` cấp tệp gốc): mod `conformance`, `context`, `event`, `frame`, `input`, `loop_state`, `scheduler`, `time`
+  - `src/runtime/title.rs`: Tiêu đề cửa sổ: lọc chuỗi không tin cậy và quyết định "đổi thì áp". Hàm thuần, không biết `winit`, nên test không cần cửa sổ.
+- Điểm vào (mục `pub` cấp tệp gốc): mod `conformance`, `context`, `event`, `frame`, `input`, `loop_state`, `scheduler`, `time`, `title`
 - Re-export ở lib.rs: `FrameOutcome`, `RetryReason`, `input`, `scheduler`, `time`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `resource`, `text`
 - Được dùng bởi: `gpu`, `headless`, `platform`
-- Test đơn vị trong module (`#[test]`): 25
+- Test đơn vị trong module (`#[test]`): 39
 - Test tích hợp (`tests/`):
   - `headless.rs` (theo import; 5 test)
   - `headless_script.rs` (theo import; 6 test)
