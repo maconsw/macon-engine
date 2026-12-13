@@ -128,18 +128,21 @@ mod tests {
     const SHORT: Duration = Duration::from_millis(60);
     const LONG: Duration = Duration::from_secs(30);
 
-    /// Không cần GPU: `acquire` giả là một lời gọi kẹt lâu hơn hạn chờ.
+    /// Không cần GPU: `acquire` giả kẹt cho đến khi chính callback của watchdog báo hết hạn chờ khoá,
+    /// nên kết quả không phụ thuộc lịch luồng hay độ dài giấc ngủ: `acquire` chỉ trả về sau khi
+    /// watchdog đã chạy và báo `Hang::Lock`. Nếu watchdog không được bật trước `acquire` thì
+    /// `acquire` quá hạn 10 s và test thất bại.
     #[test]
     fn watchdog_is_armed_before_waiting_for_the_lock() {
         let (tx, rx) = mpsc::channel();
+        let mut seen = None;
         let _guard = guarded(
-            || std::thread::sleep(Duration::from_millis(400)),
+            || seen = rx.recv_timeout(Duration::from_secs(10)).ok(),
             SHORT,
             LONG,
             move |hang| tx.send(hang).unwrap(),
         );
-        // Báo hết hạn chờ khoá đến trong lúc `acquire` còn đang kẹt, tức watchdog đã chạy từ trước.
-        assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(Hang::Lock));
+        assert_eq!(seen, Some(Hang::Lock));
     }
 
     #[test]
