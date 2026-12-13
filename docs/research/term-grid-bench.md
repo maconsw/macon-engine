@@ -152,6 +152,10 @@ Hằng số ghi ở `text/cache.rs`; cần chủ dự án duyệt nếu muốn c
 
 ### Tái lập cơ sở ước lượng
 
+> Từ R0-MEM (ADR 0017 QĐ-13), bộ đếm của cache tính byte thật theo cấu trúc thay cho `estimated_cost`, và test
+> `estimate_basis_working_set_per_layout` được thay bằng `real_counter_vs_working_set` (so bộ đếm mới với RSS trên bộ
+> chuỗi Việt/Latin/CJK/emoji). Số đo mới: `docs/research/r0-mem.md`. Phần dưới giữ làm lịch sử.
+
 Test `#[ignore]` đo working set tiến trình (Linux, `VmRSS` ở `/proc/self/status`, đơn vị kB nên không phụ thuộc cỡ trang) cho mỗi
 độ dài chuỗi, giữ sống mọi bố cục (không qua cache) và in bảng so với `estimated_cost`. Mỗi trường hợp chạy trong MỘT TIẾN TRÌNH CON
 riêng (chính binary test), vì chạy liên tiếp trong cùng tiến trình thì bộ cấp phát giữ lại bộ nhớ của trường hợp trước và làm lệch

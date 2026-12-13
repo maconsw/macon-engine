@@ -14,6 +14,7 @@ Nguồn: `crates/macon-engine/src` và `crates/macon-engine/tests` (không gồm
 - [`gpu`](#gpu): `mod` (nội bộ)
 - [`graphics`](#graphics): `pub mod`
 - [`headless`](#headless): `pub mod`
+- [`memory`](#memory): `pub mod`
 - [`offscreen`](#offscreen): `pub mod`
 - [`platform`](#platform): `pub mod`
 - [`resource`](#resource): `mod` (nội bộ)
@@ -141,7 +142,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/gpu/viewport.rs`: Texture của viewport nhúng: vẽ nội dung vào texture riêng, ghép lên khung như một quad 1:1.
 - Điểm vào (mục `pub` cấp tệp gốc): (không có)
 - `pub use` ở tệp gốc: `Gpu`, `MAX_FRAME_RETRIES`, `Renderer`, `checked_target_size`, `drawn_outcome`, `offscreen_result`, `recovery_after`
-- Phụ thuộc: `display_list`, `error`, `geometry`, `resource`, `runtime`, `text`
+- Phụ thuộc: `display_list`, `error`, `geometry`, `memory`, `resource`, `runtime`, `text`
 - Được dùng bởi: `offscreen`, `platform`
 - Test đơn vị trong module (`#[test]`): 53
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
@@ -169,13 +170,26 @@ Không có: mọi module và tệp con đều có `//!`.
 - Trách nhiệm: Chạy một `App` không cửa sổ: cùng trait `App`, cùng `Context`, cùng `LoopState`/hẹn giờ/`Proxy` với đường cửa sổ. Dùng cho test animation, screenshot và CI không có màn hình.
 - Tệp: `src/headless.rs`
 - Điểm vào (mục `pub` cấp tệp gốc): struct `HeadlessConfig`, `HeadlessRunner`, `InputScript`; enum `TimeMode`; fn `run`; const `DEFAULT_MAX_EVENTS`, `MAX_SCRIPT_EVENTS`
-- Phụ thuộc: `error`, `geometry`, `offscreen`, `resource`, `runtime`, `text`
+- Phụ thuộc: `error`, `geometry`, `memory`, `offscreen`, `resource`, `runtime`, `text`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 51
+- Test đơn vị trong module (`#[test]`): 53
 - Test tích hợp (`tests/`):
   - `headless.rs` (theo tên; 5 test)
   - `headless_script.rs` (theo tên; 6 test)
   - `api_hygiene.rs` (theo import; 9 test)
+
+## memory
+
+- Hiển thị: `pub mod`
+- Trách nhiệm: Sổ cái bộ nhớ cache dùng chung (ADR 0017 QĐ-12, QĐ-12.1–12.4): đăng ký cache, đặt trước byte trước khi cấp phát, chia hạn mức theo loại, hồ sơ bộ nhớ và mức áp lực. Dữ liệu thuần, không gọi `wgpu`/`winit`.
+- Tệp:
+  - `src/memory/mod.rs`: (gốc module, mô tả ở trên)
+  - `src/memory/tests.rs`: (test đơn vị)
+- Điểm vào (mục `pub` cấp tệp gốc): struct `CacheDesc`, `CacheHandle`, `CacheStats`, `KindStats`, `MemoryLedger`, `MemoryStats`; enum `CacheError`, `CacheKind`, `MemoryPressure`, `MemoryProfile`, `Reservation`; fn `limit_for`; const `TEXT_LAYOUT_INTERIM_LIMIT`
+- Phụ thuộc: (không module nào trong crate)
+- Được dùng bởi: `gpu`, `headless`, `offscreen`, `platform`, `runtime`, `text`
+- Test đơn vị trong module (`#[test]`): 19
+- Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## offscreen
 
@@ -183,7 +197,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Trách nhiệm: Vẽ display list ra ảnh RGBA không cần cửa sổ (screenshot, ảnh golden).
 - Tệp: `src/offscreen.rs`
 - Điểm vào (mục `pub` cấp tệp gốc): struct `Image`, `OffscreenConfig`, `OffscreenRenderer`
-- Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `resource`, `text`
+- Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `memory`, `resource`, `text`
 - Được dùng bởi: `headless`
 - Test đơn vị trong module (`#[test]`): 4
 - Test tích hợp (`tests/`):
@@ -211,9 +225,9 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/platform/mod.rs`: (gốc module, mô tả ở trên)
 - Điểm vào (mục `pub` cấp tệp gốc): fn `run`
 - `pub use` ở tệp gốc: `App`, `Context`, `PlatformEvent`, `RedrawMode`, `WindowConfig`
-- Phụ thuộc: `error`, `geometry`, `gpu`, `resource`, `runtime`, `text`
+- Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `resource`, `runtime`, `text`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 46
+- Test đơn vị trong module (`#[test]`): 47
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 9 test)
   - `headless.rs` (theo import; 5 test)
@@ -258,7 +272,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/runtime/title.rs`: Tiêu đề cửa sổ: lọc chuỗi không tin cậy và quyết định "đổi thì áp". Hàm thuần, không biết `winit`, nên test không cần cửa sổ.
 - Điểm vào (mục `pub` cấp tệp gốc): mod `conformance`, `context`, `event`, `frame`, `input`, `loop_state`, `scheduler`, `time`, `title`
 - Re-export ở lib.rs: `FrameOutcome`, `RetryReason`, `input`, `scheduler`, `time`
-- Phụ thuộc: `display_list`, `error`, `geometry`, `resource`, `text`
+- Phụ thuộc: `display_list`, `error`, `geometry`, `memory`, `resource`, `text`
 - Được dùng bởi: `gpu`, `headless`, `platform`
 - Test đơn vị trong module (`#[test]`): 39
 - Test tích hợp (`tests/`):
@@ -271,12 +285,13 @@ Không có: mọi module và tệp con đều có `//!`.
 - Trách nhiệm: Đo và dàn chữ bằng cosmic-text. Kiểu của cosmic-text không lộ ra ngoài module này và `render`.
 - Tệp:
   - `src/text/bench_draw.rs`: Bench CPU của đường VẼ chữ (`spans_for_draw` + `layout_spans`, đúng như bộ vẽ GPU gọi) trên tải lưới terminal của ví dụ `term_grid_bench`, ở scale tuỳ ý (API công khai chỉ dàn ở scale 1).
-  - `src/text/cache.rs`: Bộ nhớ đệm các bố cục đã shape: LRU bảng băm (vùng chính) cộng vùng thử nhỏ cho chuỗi thấy lần đầu khi đã đầy; giới hạn tổng theo số mục và theo byte; tra cứu không cấp phát.
+  - `src/text/cache.rs`: Bộ nhớ đệm các bố cục đã shape: LRU bảng băm (vùng chính) cộng vùng thử nhỏ cho chuỗi thấy lần đầu khi đã đầy; giới hạn tổng theo số mục và theo byte thật; tra cứu không cấp phát. Gắn sổ cái bộ nhớ (ADR 0017 QĐ-12) thì đặt trước byte trước khi lưu mục, tự đuổi LRU khi bị từ chối, và vẫn bị từ chối thì không lưu.
   - `src/text/cache_tests.rs`: Test bộ nhớ đệm layout: tương đương hành vi bản cũ (`Vec` tuyến tính), LRU, giới hạn byte, khoá, vùng thử và bộ lọc "đã thấy" chống chuỗi dùng một lần.
   - `src/text/caret.rs`: Caret, hit test và vùng chọn tính từ glyph đã dàn của một `TextLayout` (cosmic-text không có caret theo affinity dùng được, xem `docs/research/e6-spike.md`).
   - `src/text/color.rs`: Nhận biết glyph màu mà backend (swash) KHÔNG vẽ được: COLR v1 và SVG. Swash chỉ hỗ trợ COLR v0, CBDT/sbix (bitmap); với COLR v1/SVG nó trả ảnh mặt nạ của glyph nền (hoặc rỗng), tức là một hình đơn sắc sai, im lặng. Ta tự đọc hai bảng (chỉ đọc, kiểm biên, không `unsafe`) để biết glyph có thuộc COLR v1 / SVG không, và đếm chúng là "không hỗ trợ" thay vì vẽ sai.
   - `src/text/fallback.rs`: Danh sách font dự phòng của app và bảng tên họ font dùng chung.
   - `src/text/font.rs`: Nạp font, họ generic, cấu hình font và ngân sách byte font.
+  - `src/text/footprint.rs`: Kế toán bộ nhớ THẬT của một bố cục chữ (ADR 0017 QĐ-13): cộng dung lượng các vùng nhớ bố cục giữ, đọc từ chính dữ liệu (dung lượng `Vec` của dòng, glyph đã shape, glyph đã dàn, điểm dừng caret, độ dài chuỗi), cộng phần đầu `Arc` và một phụ phí cố định mỗi khối cấp phát.
   - `src/text/layout.rs`: Bố cục chữ: span, lỗi, `TextLayout` và các đường đo/dàn (có bộ nhớ đệm).
   - `src/text/mod.rs`: (gốc module, mô tả ở trên)
   - `src/text/raster.rs`: Glyph đã dàn và rasterize glyph (swash).
@@ -286,9 +301,9 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/text/tests.rs`: (test đơn vị)
 - Điểm vào (mục `pub` cấp tệp gốc): struct `TextSystem`
 - `pub use` ở tệp gốc: `Affinity`, `CaretPosition`, `DEFAULT_MAX_FONT_BYTES`, `FontConfig`, `FontFamily`, `FontId`, `FontMode`, `GlyphReport`, `MAX_FONTS`, `MAX_FONT_DP`, `PlacedGlyph`, `Raster`, `Span`, `TextLayout`, `TextLayoutError`, `TextStats`, `TextStyle`, `spans_for_draw`, `validate_spans`
-- Phụ thuộc: `error`, `geometry`, `text_index`
+- Phụ thuộc: `error`, `geometry`, `memory`, `text_index`
 - Được dùng bởi: `display_list`, `gpu`, `headless`, `offscreen`, `platform`, `runtime`
-- Test đơn vị trong module (`#[test]`): 71
+- Test đơn vị trong module (`#[test]`): 77
 - Test tích hợp (`tests/`):
   - `text_bidi.rs` (theo tên; 12 test)
   - `text_bidi_marks.rs` (theo tên; 4 test)
