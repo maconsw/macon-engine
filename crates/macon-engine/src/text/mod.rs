@@ -56,6 +56,15 @@ pub struct TextSystem {
     /// Số lần bố cục lấy từ bộ nhớ đệm (cộng dồn; profiler đọc hiệu hai thời điểm). Không nằm trong
     /// `TextStats` vì struct đó chưa `#[non_exhaustive]` (ADR 0017 mục 1.3).
     layout_cache_hits: u64,
+    /// Thế hệ chữ: tăng đơn điệu mỗi khi bộ font/generic/dự phòng đổi (xem `bump_generation`).
+    generation: u64,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Chỉ test: bật thì `bump_generation` vẫn xoá cache nhưng KHÔNG tăng thế hệ, để chứng minh
+    /// bằng đột biến rằng test thế hệ bắt được một điểm đổi font quên tăng (xem `generation_tests`).
+    pub(super) static SUPPRESS_BUMP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 const LOCALE: &str = "en-US";
@@ -76,6 +85,7 @@ impl TextSystem {
             max_font_bytes: DEFAULT_MAX_FONT_BYTES,
             has_system_fonts: false,
             layout_cache_hits: 0,
+            generation: 0,
         }
     }
 
@@ -123,6 +133,31 @@ impl TextSystem {
         Ok(system)
     }
 
+    /// Thế hệ chữ hiện tại: giá trị KHÔNG TRONG SUỐT chỉ để so bằng/khác, không bao giờ giảm, O(1),
+    /// không cấp phát. KHÔNG hứa giá trị đầu bằng 0: dựng hệ thống chữ có thể đã tăng nó (Windows:
+    /// `new` gán generic mặc định; `with_font_data`: font đầu tiên gán generic). Đổi khi kết quả
+    /// đo/dàn/vẽ chữ CÓ THỂ đổi (bộ font, họ generic, cấu hình dự phòng); không đổi khi chỉ đo/vẽ hay
+    /// khi cache bị đuổi theo ngân sách (kết quả không đổi). Xem `Context::text_generation`.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// ĐIỂM DUY NHẤT làm bộ nhớ đệm bố cục vô hiệu vì font đổi: xoá cache và tăng thế hệ chữ. Hai việc
+    /// luôn đi cùng nhau để một chỗ đổi font không thể xoá cache mà quên báo cho người giữ cache bên
+    /// ngoài (`macon-ui`); không chỗ nào khác gọi `cache.clear()` (test `generation_tests` canh điều
+    /// này). Gọi SAU khi đã đổi trạng thái font, và chỉ khi việc đổi đã thành công.
+    pub(super) fn bump_generation(&mut self) {
+        self.cache.clear();
+        #[cfg(test)]
+        if SUPPRESS_BUMP.with(std::cell::Cell::get) {
+            return;
+        }
+        // Bão hoà thay vì quay vòng: không bao giờ trả lại giá trị cũ. Tại `u64::MAX` (cần 2^64 lần đổi,
+        // không đạt được trong thực tế) một lần đổi không còn làm giá trị khác đi: ngoại lệ đã ghi trong
+        // hợp đồng của `Context::text_generation`.
+        self.generation = self.generation.saturating_add(1);
+    }
+
     /// Gắn bộ nhớ đệm bố cục vào sổ cái `ledger` (cache `"macon.text_layout"`, loại `TextLayout`):
     /// từ đây mọi mục được đặt trước trong sổ trước khi lưu (ADR 0017 QĐ-12.3, QĐ-13). Runner của
     /// engine gọi lúc khởi tạo; `TextSystem` dùng độc lập thì không gắn và chỉ theo giới hạn riêng.
@@ -145,5 +180,7 @@ impl TextSystem {
 mod bench_draw;
 #[cfg(test)]
 mod cache_tests;
+#[cfg(test)]
+mod generation_tests;
 #[cfg(test)]
 mod tests;
