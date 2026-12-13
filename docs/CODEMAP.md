@@ -172,7 +172,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): struct `HeadlessConfig`, `HeadlessRunner`, `InputScript`; enum `TimeMode`; fn `run`; const `DEFAULT_MAX_EVENTS`, `MAX_SCRIPT_EVENTS`
 - Phụ thuộc: `error`, `geometry`, `memory`, `offscreen`, `resource`, `runtime`, `text`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 55
+- Test đơn vị trong module (`#[test]`): 56
 - Test tích hợp (`tests/`):
   - `headless.rs` (theo tên; 5 test)
   - `headless_script.rs` (theo tên; 6 test)
@@ -188,7 +188,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): struct `CacheDesc`, `CacheHandle`, `CacheStats`, `KindStats`, `MemoryLedger`, `MemoryStats`; enum `CacheError`, `CacheKind`, `MemoryPressure`, `MemoryProfile`, `Reservation`; fn `limit_for`; const `TEXT_LAYOUT_INTERIM_LIMIT`
 - Phụ thuộc: (không module nào trong crate)
 - Được dùng bởi: `gpu`, `headless`, `offscreen`, `platform`, `runtime`, `text`
-- Test đơn vị trong module (`#[test]`): 19
+- Test đơn vị trong module (`#[test]`): 20
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## offscreen

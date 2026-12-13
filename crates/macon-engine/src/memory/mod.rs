@@ -267,6 +267,11 @@ pub struct CacheHandle {
     _alive: Arc<()>,
 }
 
+/// Tiền tố tên dành cho cache của engine (`"macon.text_layout"`, `"macon.viewport_pool"`...): app
+/// không đăng ký được tên bắt đầu bằng tiền tố này, kể cả khi cache của engine chưa đăng ký (bộ vẽ
+/// tạo lười), nên engine luôn đăng ký được cache của nó.
+const ENGINE_PREFIX: &str = "macon.";
+
 /// Lỗi đăng ký cache.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -278,6 +283,11 @@ pub enum CacheError {
         /// Bản thể bị trùng.
         instance: u64,
     },
+    /// Tên bắt đầu bằng `"macon."`: dành cho cache của engine.
+    ReservedName {
+        /// Tên bị từ chối.
+        name: &'static str,
+    },
 }
 
 impl fmt::Display for CacheError {
@@ -287,6 +297,12 @@ impl fmt::Display for CacheError {
                 write!(
                     f,
                     "cache `{name}` instance {instance} is already registered"
+                )
+            }
+            Self::ReservedName { name } => {
+                write!(
+                    f,
+                    "cache name `{name}` uses the `{ENGINE_PREFIX}` prefix reserved for the engine"
                 )
             }
         }
@@ -767,8 +783,10 @@ impl MemoryLedger {
     }
 
     /// Đăng ký một cache. Trùng `(name, instance)` với cache đang sống thì
-    /// `Err(CacheError::DuplicateName)`. Thêm cache làm hạn mức của các cache cùng loại giảm ngay
-    /// (QĐ-12.2); cache nào giữ quá hạn mức mới bị từ chối đặt trước cho tới khi tự trả về dưới mức.
+    /// `Err(CacheError::DuplicateName)`; tên bắt đầu bằng `"macon."` (dành cho cache của engine, kể
+    /// cả khi cache đó chưa đăng ký) thì `Err(CacheError::ReservedName)`. Thêm cache làm hạn mức của
+    /// các cache cùng loại giảm ngay (QĐ-12.2); cache nào giữ quá hạn mức mới bị từ chối đặt trước
+    /// cho tới khi tự trả về dưới mức.
     ///
     /// ```
     /// use macon_engine::memory::{CacheDesc, CacheError, CacheKind, MemoryLedger};
@@ -779,6 +797,10 @@ impl MemoryLedger {
     ///     ledger.register_cache(CacheDesc::new("tab", CacheKind::UiLayout)),
     ///     Err(CacheError::DuplicateName { name: "tab", instance: 0 })
     /// ));
+    /// assert!(matches!(
+    ///     ledger.register_cache(CacheDesc::new("macon.viewport_pool", CacheKind::GpuLayer)),
+    ///     Err(CacheError::ReservedName { name: "macon.viewport_pool" })
+    /// ));
     /// let b = ledger
     ///     .register_cache(CacheDesc::new("tab", CacheKind::UiLayout).with_instance(1))
     ///     .unwrap();
@@ -788,6 +810,10 @@ impl MemoryLedger {
     /// # ledger.unregister_cache(a);
     /// ```
     pub fn register_cache(&mut self, desc: CacheDesc) -> Result<CacheHandle, CacheError> {
+        // Cache của engine đăng ký qua `CacheLink::register`, không qua đây.
+        if desc.name.starts_with(ENGINE_PREFIX) {
+            return Err(CacheError::ReservedName { name: desc.name });
+        }
         self.state().register(desc)
     }
 

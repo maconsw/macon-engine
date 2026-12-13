@@ -108,6 +108,30 @@ fn duplicate_name_and_instance_is_rejected_but_another_instance_is_ok() {
     ledger.unregister_cache(b);
 }
 
+/// Codex r0-mem-r2 (nên sửa): tên tiền tố `"macon."` dành cho engine; app bị từ chối với mọi bản
+/// thể (không cấp slot nào), còn cache của engine vẫn đăng ký được tên đó sau.
+#[test]
+fn engine_prefix_is_reserved_for_engine_caches() {
+    let mut ledger = MemoryLedger::new();
+    for instance in [0, 7] {
+        assert_eq!(
+            ledger
+                .register_cache(desc("macon.viewport_pool").with_instance(instance))
+                .unwrap_err(),
+            CacheError::ReservedName {
+                name: "macon.viewport_pool"
+            }
+        );
+    }
+    assert!(ledger.memory_stats().caches.is_empty());
+    // Chỉ đúng tiền tố có dấu chấm.
+    let app = ledger.register_cache(desc("maconsw.rows")).unwrap();
+    let engine = CacheLink::register(&ledger, desc("macon.viewport_pool")).unwrap();
+    assert_eq!(ledger.memory_stats().caches.len(), 2);
+    drop(engine);
+    ledger.unregister_cache(app);
+}
+
 #[test]
 fn unregister_then_register_again_reuses_the_slot_with_a_new_generation() {
     let mut ledger = MemoryLedger::new();
@@ -686,6 +710,7 @@ fn run_scenario(seed: u64, steps: usize) {
                     Err(CacheError::DuplicateName { .. }) => {
                         assert!(duplicate, "seed {seed} bước {step}")
                     }
+                    Err(e) => panic!("seed {seed} bước {step}: {e}"),
                 }
             }
             2 if !handles.is_empty() => {

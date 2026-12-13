@@ -271,8 +271,9 @@ impl Context<'_> {
     // --- Sổ cái bộ nhớ (ADR 0017 QĐ-12). Có hiệu lực NGAY, trừ `set_memory_profile` (lệnh hoãn). ---
 
     /// Đăng ký một cache của app vào sổ cái của vòng lặp (xem [`MemoryLedger::register_cache`]).
-    /// Trùng `(name, instance)` với cache đang sống (kể cả cache của engine: `"macon.text_layout"`,
-    /// `"macon.viewport_pool"`) thì `Err(CacheError::DuplicateName)`. Thêm cache chia lại hạn mức
+    /// Trùng `(name, instance)` với cache đang sống thì `Err(CacheError::DuplicateName)`. Tên bắt đầu
+    /// bằng `"macon."` dành cho cache của engine (`"macon.text_layout"`, `"macon.viewport_pool"`, kể
+    /// cả khi bộ vẽ chưa tạo) nên luôn `Err(CacheError::ReservedName)`. Thêm cache chia lại hạn mức
     /// của loại: cache của engine cùng loại cắt về hạn mức mới ngay sau khi `App::event` trả về.
     ///
     /// ```

@@ -2694,6 +2694,75 @@ mod tests {
         );
     }
 
+    /// Thử chiếm tên của pool viewport TRƯỚC khung đầu (bộ vẽ tạo lười), rồi vẽ một viewport.
+    struct ClaimsEngineName {
+        rejected: Arc<Mutex<Option<crate::memory::CacheError>>>,
+        pool_after_frame: Arc<Mutex<bool>>,
+    }
+    impl App for ClaimsEngineName {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            use crate::memory::{CacheDesc, CacheKind};
+            match event {
+                PlatformEvent::Resized { .. } => {
+                    assert!(pool_row(&ctx.memory_stats()).is_none(), "bộ vẽ chưa tạo");
+                    let claimed = ctx
+                        .register_cache(CacheDesc::new("macon.viewport_pool", CacheKind::GpuLayer));
+                    *self.rejected.lock().unwrap() = claimed.err();
+                    ctx.request_redraw();
+                }
+                PlatformEvent::RedrawRequested => {
+                    ctx.draw(viewport_list(32.0, 16.0));
+                    ctx.set_timer_after(Duration::from_millis(1)).unwrap();
+                }
+                PlatformEvent::Timer(_) => {
+                    *self.pool_after_frame.lock().unwrap() =
+                        pool_row(&ctx.memory_stats()).is_some();
+                    ctx.exit();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Codex r0-mem-r2 (nên sửa): app đăng ký `("macon.viewport_pool", 0)` trước khung đầu bị từ
+    /// chối ngay (`ReservedName`), nên bộ vẽ tạo lười vẫn đăng ký được pool và `run` không lỗi.
+    #[test]
+    fn app_cannot_claim_the_viewport_pool_name_before_the_first_frame() {
+        let rejected = Arc::new(Mutex::new(None));
+        let pool_after_frame = Arc::new(Mutex::new(false));
+        let config = HeadlessConfig {
+            prefer_software: true,
+            ..virtual_config(Duration::from_millis(50))
+        };
+        let result = HeadlessRunner::new(config).run(
+            ClaimsEngineName {
+                rejected: rejected.clone(),
+                pool_after_frame: pool_after_frame.clone(),
+            },
+            |_| {},
+        );
+        match result {
+            Ok(()) => {}
+            Err(Error::NoAdapter(_) | Error::Font(_))
+                if std::env::var_os("MACON_REQUIRE_GPU").is_none() =>
+            {
+                eprintln!("SKIPPED: {result:?}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        }
+        assert_eq!(
+            *rejected.lock().unwrap(),
+            Some(crate::memory::CacheError::ReservedName {
+                name: "macon.viewport_pool"
+            })
+        );
+        assert!(
+            *pool_after_frame.lock().unwrap(),
+            "pool đã đăng ký sau khung đầu"
+        );
+    }
+
     /// Danh sách vẽ: một viewport `w`x`h` dp tại (4, 4) chứa một hình chữ nhật.
     fn viewport_list(w: f32, h: f32) -> crate::display_list::DisplayList {
         use crate::display_list::{DisplayList, RectPrimitive, ViewportPrimitive};
