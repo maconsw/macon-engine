@@ -1,6 +1,6 @@
 # ADR 0013 — Texture API công khai
 
-- **Trạng thái:** Đề xuất (2026-12-13), chờ chủ dự án duyệt.
+- **Trạng thái:** Đề xuất (2026-12-13), chờ chủ dự án duyệt. Đã sửa theo review của chủ dự án trên PR #92 (2026-12-13, review commit `ee79942`); phần không sửa và lý do ghi ở ADR 0015 mục "Phản biện review" (một mục chung cho cả hai ADR).
 - **Ngày:** 2026-12-13
 - **Phạm vi:**
   - API công khai cho texture của ứng dụng: handle, tạo, cập nhật, huỷ, tra cứu; dùng texture trong `DisplayList` (`Primitive::Image`); định dạng, lấy mẫu, quy ước màu và alpha của ảnh; lỗi; đường cửa sổ, headless và offscreen.
@@ -8,8 +8,8 @@
   - Texture làm **đích vẽ** của ứng dụng (render texture) chỉ được phác hình dạng ở mục 4.3 để handle không phải đổi về sau. Phần đó **không** thuộc đợt Beta của ADR này.
   - **Không** có chữ ký nào được freeze. Chữ ký ở mục 4 là đề xuất.
 - **Thay thế:** bản nháp ngoài repo của PM (`ADR-0013-texture-api-DRAFT.md`, 2026-12-12). Bản này giữ hầu hết khuyến nghị của bản nháp, sửa ba chỗ: (1) `set_budget` theo ADR 0014 M-8 (lệnh hoãn), không "áp ngay" như Q6 của bản nháp; (2) vẽ bằng handle chết theo ADR 0014 9.4 H4 (bỏ + đếm, khung vẫn `Ok`) ở **mọi** đường, kể cả offscreen; (3) `ResourceStats`/`Diagnostics` đã `#[non_exhaustive]` trên `main` nên thêm trường không còn chờ G0.
-- **Liên quan:** ADR 0014 (sở hữu GPU; mục 5 G3; 9.4 giải phóng; 9.5 ngân sách device), ADR 0015 (hợp đồng tài nguyên G3 và hạ tầng đích vẽ dùng chung), ADR 0017 (đang đề xuất ở PR nháp #90: render target bền vững `R`, `MemoryLedger`).
-- **Mốc mã đã đọc:** `main` tại `5aa0779`. Đường dẫn không ghi gốc nằm trong `crates/macon-engine/src/`. Hành vi wgpu đọc từ mã nguồn `wgpu-types-31.0.1` trong registry cục bộ, chưa chạy thử. Spike cũ đọc qua `docs/research/e4-texture-api-spike.md`.
+- **Liên quan:** ADR 0014 (Chấp nhận có điều kiện; mục 5 G3; 9.4 giải phóng; 9.5 ngân sách device; M-3, M-4, M-9 còn chờ xác nhận), ADR 0015 (hợp đồng tài nguyên G3 và hạ tầng đích vẽ dùng chung; mục 1.6 ghi trạng thái các phụ thuộc và thứ tự triển khai), ADR 0017 (**Chấp nhận** 2026-12-13: damage QĐ-8, render target bền vững `R` QĐ-9, `MemoryLedger` QĐ-12).
+- **Mốc mã đã đọc:** `main` tại `ca8b31a` (bản đầu đọc ở `5aa0779`; số dòng bị trôi trong `headless.rs`, `gpu/text_render.rs` đã sửa). Đường dẫn không ghi gốc nằm trong `crates/macon-engine/src/`. Hành vi wgpu đọc từ mã nguồn `wgpu-types-31.0.1` trong registry cục bộ, chưa chạy thử. Spike cũ đọc qua `docs/research/e4-texture-api-spike.md`.
 - Người viết không chạy cargo, GPU hay test nào để soạn ADR. Mọi khẳng định hành vi là đọc mã. Điều chưa kiểm chứng ghi ở mục "Chưa kiểm chứng".
 
 ---
@@ -38,7 +38,7 @@
 | Đích offscreen | `Rgba8UnormSrgb` | `RENDER_ATTACHMENT \| COPY_SRC` | 1 | `offscreen.rs:16`, `:291-305` |
 | Texture viewport | định dạng đích của bộ vẽ | `RENDER_ATTACHMENT \| TEXTURE_BINDING` | 1 | `gpu/viewport.rs:59-73` |
 | Atlas glyph | `R8Unorm` 2048² (4 MiB) | — | 1 | `gpu/text_render.rs:16-18`, `:149` |
-| Atlas màu | `Rgba8Unorm` 1024² (4 MiB), đã nhân alpha trong sRGB mã hoá | — | 1 | `gpu/text_render.rs:21-23`, `:522`; `gpu/text_color.wgsl:1` |
+| Atlas màu | `Rgba8Unorm` 1024² (4 MiB), đã nhân alpha trong sRGB mã hoá | — | 1 | `gpu/text_render.rs:21-23`, `:523`; `gpu/text_color.wgsl:1` |
 
 - Sampler của viewport và atlas là `SamplerDescriptor::default()` (`gpu/viewport.rs:37`, `gpu/text_render.rs:155`), tức lọc gần nhất, kẹp cạnh. Viewport ghép 1:1 nên lọc không ảnh hưởng (`gpu/viewport.rs:36`).
 - `Rgba8UnormSrgb` được wgpu bảo đảm dùng làm attachment, lấy mẫu, chép, MSAA 4x và resolve ([wgpu-types 31.0.1] `src/texture/format.rs:930-941`, `:989`). Định dạng này **không** có storage.
@@ -59,7 +59,7 @@
 
 - `Context` không chạm bộ vẽ. Nó giữ `TextSystem`, `Timers`, `Proxy`, ảnh chụp `ResourceStats` và `Commands` (`runtime/context.rs:17-24`). Tài liệu struct: "Các lệnh có hiệu lực sau khi `event` trả về" (`runtime/context.rs:16`).
 - `set_budget` là lệnh hoãn "cho các khung SAU" (`runtime/context.rs:98-104`). ADR 0014 5.3 chỗ vướng 2 (M-8) đã chốt giữ ngữ nghĩa này.
-- Cửa sổ dựng `Context` bằng struct literal trong `Runner::dispatch` (`platform/mod.rs:130-136`). Headless giữ `renderer: Option<OffscreenRenderer>` tạo lười (`headless.rs:699`, `:730-737`).
+- Cửa sổ dựng `Context` bằng struct literal trong `Runner::dispatch` (`platform/mod.rs:130-136`). Headless giữ `renderer: Option<OffscreenRenderer>` tạo lười (`headless.rs:743`, `:789-798`).
 
 ### 1.6 Spike và bản nháp
 
@@ -170,13 +170,14 @@ Mỗi QĐ ghi phương án, khuyến nghị và lý do.
   - Lưu ý bất đối xứng có sẵn: offscreen trả `Error::Budget` khi có primitive bị bỏ **vì ngân sách** (`offscreen.rs:323-325`). Handle chết không phải lỗi ngân sách nên không đi đường này.
 - `destroy` trong cùng `event` với `ctx.draw(list)` dùng handle đó: `draw` áp sau `event`, `destroy` có hiệu lực ngay ⇒ khung đó bỏ primitive và đếm (H4). Thứ tự gọi trong `event` không đổi kết quả. Ghi tài liệu.
 - Quên huỷ: texture sống tới khi bộ vẽ bị thả. `ResourceStats::textures` và `texture_bytes` cho thấy số đang giữ.
+- **Đổi nội dung mà giữ handle.** `update_texture` (và `render_to_texture` về sau, 4.3) đổi pixel nhưng giữ nguyên `TextureHandle`; ứng dụng có thể giữ nguyên cả `Arc<DisplayList>`. Engine **phải** hiện nội dung mới ở khung kế tiếp trên mọi đường vẽ (D/F/P/C của ADR 0017 QĐ-9) và không trả cache cũ. Cơ chế (nội bộ): mỗi texture có `content_revision`, tăng sau mỗi `update_texture`, `render_to_texture` hay `destroy_texture` thành công; damage của khung cộng biên các quad ảnh có revision đổi, và cache lớp so tập phụ thuộc `(handle, revision)` (ADR 0015 QĐ-13, QĐ-11). Ứng dụng không phải đổi display list hay handle. Không có API công khai mới cho việc này.
 
 ### QĐ-7 — `Primitive::Image`
 
 - Biến thể mới `Primitive::Image(ImagePrimitive)` (tên khớp ROADMAP WP-IMG và spike). Thêm biến thể vào enum `#[non_exhaustive]` là cộng thêm ra ngoài crate.
 - `ImagePrimitive` `#[non_exhaustive]`, dựng bằng `ImagePrimitive::new(texture, rect)` và các `with_*`:
   - `rect: Rect` (dp, đích);
-  - `source: Option<PixelRegion>` (vùng nguồn theo pixel của texture, `None` = cả texture). Có ngay ở Beta vì sprite sheet và atlas ảnh là nhu cầu cơ bản và chi phí cài đặt chỉ là toạ độ UV;
+  - `source: Option<PixelRegion>` (vùng nguồn theo pixel của texture, `None` = cả texture). Có ngay ở Beta vì sprite sheet và atlas ảnh là nhu cầu cơ bản. Chi phí cài đặt là toạ độ UV **cộng kẹp theo vùng**: lọc `Linear` ở mép vùng lấy trung bình với texel ngay ngoài vùng, tức màu của sprite bên cạnh trong atlas. Quy tắc: shader kẹp toạ độ lấy mẫu vào `[x + 0,5; x + width − 0,5] × [y + 0,5; y + height − 0,5]` (texel, tâm texel mép vùng) trước khi lấy mẫu, cho cả `Linear` và `Nearest`. Vì không có mipmap ở Beta (QĐ-4), kẹp nửa texel là đủ để không bao giờ đọc ngoài vùng. Hệ quả: hàng/cột texel mép được kéo giãn ra nửa texel cuối, như kẹp cạnh của cả texture. Ứng dụng không cần chừa gutter giữa các sprite. Khi có mipmap (ADR khác), gutter hoặc kẹp theo mức mip phải xét lại;
   - `sampling: ImageSampling` (QĐ-4);
   - `opacity: f32` trong `[0, 1]` (nhân vào RGBA premultiplied; rẻ, và các hiệu ứng về sau cần);
   - `corner_radius` **không** có ở Beta (ảnh bo góc cần clip bo góc hoặc mặt nạ SDF; quyết cùng E5.2).
@@ -291,7 +292,7 @@ impl DisplayList { pub fn push_image(&mut self, image: ImagePrimitive); }
 // Diagnostics   { …, images_skipped: u64 }
 ```
 
-- `update_texture` thay vùng kích thước bằng ảnh vào tại `origin` (pixel). Vùng phải nằm trọn trong texture (kiểm bằng `checked_add`). Không đổi kích thước texture; muốn đổi thì huỷ rồi tạo.
+- `update_texture` thay vùng kích thước bằng ảnh vào tại `origin` (pixel). Vùng phải nằm trọn trong texture (kiểm bằng `checked_add`). Không đổi kích thước texture; muốn đổi thì huỷ rồi tạo. Thành công thì tăng `content_revision` của texture; khung kế tiếp hiện nội dung mới dù display list và handle không đổi (QĐ-6, ADR 0015 QĐ-13). Thất bại thì texture và revision không đổi.
 - `source` ngoài texture: kẹp vào texture khi vẽ và đếm `images_skipped` nếu vùng sau kẹp rỗng. Không lỗi khung (H4 cùng tinh thần).
 
 ### 4.2 Không có ở Beta (cộng thêm về sau)
@@ -313,6 +314,7 @@ pub fn render_to_texture(&mut self, texture: TextureHandle, list: DisplayList, s
 
 - Cài trên hạ tầng đích vẽ dùng chung của ADR 0015 QĐ-7 (một target bền thuộc sở hữu ứng dụng), **không** phải đường riêng.
 - Lệnh `render_to_texture` ở cửa sổ là lệnh hoãn vào kế hoạch pass của khung kế tiếp, vì vẽ cần encoder của khung. Chốt khi có ADR hiệu ứng công khai (ENGINE-FX-PLAN của PM gọi là ADR 0018).
+- `content_revision` tăng khi pass ghi texture vào kế hoạch pass của khung; kế hoạch bảo đảm pass ghi chạy trước mọi pass đọc texture đó trong cùng khung (ADR 0015 QĐ-7, QĐ-13).
 
 ---
 
@@ -376,9 +378,10 @@ Test GPU chạy adapter phần mềm (WARP cục bộ, lavapipe trên CI) với 
 | V8 | Headless: tạo texture ở sự kiện đầu, trước mọi khung ⇒ `Ok`; app không vẽ và không tạo tài nguyên vẫn chạy khi không có adapter (giữ test hiện có) | GPU lavapipe + CPU | WP-T3 |
 | V9 | `Context` không có bộ vẽ ⇒ `Err(Device)` xác định | CPU | WP-T3 |
 | V10 | Cửa sổ: ví dụ chạy tay tạo/huỷ texture và đọc `resource_stats` | Cửa sổ thật, người xem | WP-T3 |
-| V11 | Golden **mới** ảnh: 1x/1,25x/1,5x/2x, ảnh có alpha, vùng nguồn, cả hai chế độ lấy mẫu, opacity; dung sai 3/255 trên WARP và lavapipe (cùng dung sai các golden hiện có, `docs/research/offscreen-golden.md`) | GPU lavapipe | WP-IMG |
+| V11 | Golden **mới** ảnh: 1x/1,25x/1,5x/2x, ảnh có alpha, vùng nguồn, cả hai chế độ lấy mẫu, opacity; dung sai 3/255 trên WARP và lavapipe (cùng dung sai các golden hiện có, `docs/research/offscreen-golden.md`). Ca bắt buộc **atlas không rò**: atlas hai sprite sát nhau, màu tương phản (đỏ/xanh), không gutter; vẽ sprite đỏ bằng `Linear` ở 1,5x và 2x, vị trí lẻ pixel ⇒ không pixel nào của ảnh có kênh xanh vượt dung sai | GPU lavapipe | WP-IMG |
 | V12 | Vẽ handle đã huỷ: `images_skipped` tăng đúng số primitive bị bỏ; khung `Ok`; pixel vị trí đó là nền (không mang tài nguyên khác) — ở cả offscreen, headless | GPU lavapipe | WP-IMG |
 | V13 | Golden hiện có **không đổi** sau WP-T và WP-IMG | GPU lavapipe | WP-T2, WP-IMG |
+| V14 | **Cập nhật texture nhưng giữ nguyên `DisplayList`:** cùng `TextureHandle`, cùng `Arc<DisplayList>` giữa hai khung, chỉ gọi `update_texture` ⇒ khung sau hiện ảnh mới, bằng oracle vẽ toàn khung. Trên đường D (hôm nay) test khoá hành vi; khi E-D3 có `with_retained_target`, chạy lại với đường F và P ép bằng móc test và kiểm bộ chọn đường không chọn C (ADR 0015 T-revision). Như trên với `destroy_texture` (pixel về nền) | GPU lavapipe | WP-IMG; mở rộng ở E-D3 |
 
 ---
 
@@ -395,24 +398,28 @@ Test GPU chạy adapter phần mềm (WARP cục bộ, lavapipe trên CI) với 
 
 ## 9. Quyết định cần chủ dự án
 
-| # | Câu hỏi | Khuyến nghị |
-|---|---|---|
-| Q1 | Quan hệ `TextureHandle`/`ImageHandle` | (c): một handle `TextureHandle`; `ImageHandle` giữ nguyên, không dùng trong API mới; số phận quyết sau Beta |
-| Q2 | `GpuContext` công khai (ADR 0014 6.1 #7) | Tiếp tục hoãn sau Beta |
-| Q3 | Định dạng Beta và cách lưu | Chỉ RGBA8 sRGB alpha thẳng, nhận `&DecodedImage`; lưu `Rgba8UnormSrgb` premultiplied, CPU nhân alpha lúc tải (QĐ-3 (b)) |
-| Q4 | Cập nhật nhận `&DecodedImage` hay `&[u8]` | `&DecodedImage` ở Beta; biến thể slice cộng thêm khi có nhu cầu (video) |
-| Q5 | Trần cạnh 8192 do giới hạn device mặc định | Giữ ở Beta; công khai `max_texture_dimension`; nâng là việc của G7 (ADR 0014 9.7) |
-| Q6 | Đồng bộ hay hoãn cho `Context` | Đồng bộ (QĐ-5 (a)) |
-| Q7 | Vẽ handle chết ở offscreen | Bỏ + đếm, khung `Ok`, như cửa sổ và headless (QĐ-6, theo ADR 0014 H4) |
-| Q8 | Headless tạo bộ vẽ lười ở lời gọi tài nguyên đầu; `max_texture_dimension()` không tạo lười | Đồng ý; sửa hợp đồng "không cần adapter" như QĐ-5 mục 1 |
-| Q9 | Vùng nguồn và opacity có ngay trong `ImagePrimitive` ở Beta | Có (QĐ-7); bo góc ảnh quyết cùng E5.2 |
-| Q10 | `Error::Unsupported` | Chưa thêm ở Beta; xét khi có định dạng thứ hai |
-| Q11 | Trường mới `ResourceStats` (`textures`, `texture_bytes`, `pending_release_bytes`) và `Diagnostics::images_skipped` | Đồng ý; đáp G3-6 của ADR 0014 |
-| Q12 | WP-T thêm `Primitive::Image` hay để WP-IMG | WP-IMG (WP-T không đụng làn mã E5) |
-| Q13 | Không mipmap ở Beta (thu nhỏ > 2 lần răng cưa, có tài liệu) | Đồng ý |
-| Q14 | Duyệt ADR này **cùng** ADR 0015 (một gói) | Đồng ý: 0013 dựa vào bảng, sổ và vòng đời của 0015 |
+Cột "Ý kiến reviewer" chép khuyến nghị trả lời mà chủ dự án dán kèm review PR #92 (2026-12-13). Đó là ý kiến, **chưa** phải quyết định; chủ dự án quyết từng câu.
 
-**Điều kiện trước khi mở mã:** ADR 0013 và ADR 0015 được duyệt; G2 không cần xong để mở WP-T1, WP-T2, nhưng merge WP-T3 (đường cửa sổ) cần kết luận G2 về gate (ADR 0014 4.7) và nơi đặt health.
+| # | Câu hỏi | Khuyến nghị của người soạn | Ý kiến reviewer (2026-12-13, chưa quyết) |
+|---|---|---|---|
+| Q1 | Quan hệ `TextureHandle`/`ImageHandle` | (c): một handle `TextureHandle`; `ImageHandle` giữ nguyên, không dùng trong API mới; số phận quyết sau Beta | Duyệt |
+| Q2 | `GpuContext` công khai (ADR 0014 6.1 #7) | Tiếp tục hoãn sau Beta | Duyệt |
+| Q3 | Định dạng Beta và cách lưu | Chỉ RGBA8 sRGB alpha thẳng, nhận `&DecodedImage`; lưu `Rgba8UnormSrgb` premultiplied, CPU nhân alpha lúc tải (QĐ-3 (b)) | Duyệt |
+| Q4 | Cập nhật nhận `&DecodedImage` hay `&[u8]` | `&DecodedImage` ở Beta; biến thể slice cộng thêm khi có nhu cầu (video) | Duyệt |
+| Q5 | Trần cạnh 8192 do giới hạn device mặc định | Giữ ở Beta; công khai `max_texture_dimension`; nâng là việc của G7 (ADR 0014 9.7) | Duyệt |
+| Q6 | Đồng bộ hay hoãn cho `Context` | Đồng bộ (QĐ-5 (a)) | Duyệt có điều kiện benchmark độ trễ (latency) |
+| Q7 | Vẽ handle chết ở offscreen | Bỏ + đếm, khung `Ok`, như cửa sổ và headless (QĐ-6, theo ADR 0014 H4) | Duyệt, bổ sung vô hiệu theo tài nguyên (resource invalidation) |
+| Q8 | Headless tạo bộ vẽ lười ở lời gọi tài nguyên đầu; `max_texture_dimension()` không tạo lười | Đồng ý; sửa hợp đồng "không cần adapter" như QĐ-5 mục 1 | Như Q7 |
+| Q9 | Vùng nguồn và opacity có ngay trong `ImagePrimitive` ở Beta (vùng nguồn kẹp nửa texel, QĐ-7) | Có (QĐ-7); bo góc ảnh quyết cùng E5.2 | Như Q7 |
+| Q10 | `Error::Unsupported` | Chưa thêm ở Beta; xét khi có định dạng thứ hai | Như Q7 |
+| Q11 | Trường mới `ResourceStats` (`textures`, `texture_bytes`, `pending_release_bytes`) và `Diagnostics::images_skipped` | Đồng ý; đáp G3-6 của ADR 0014 | Như Q7 |
+| Q12 | WP-T thêm `Primitive::Image` hay để WP-IMG | WP-IMG (WP-T không đụng làn mã E5) | Như Q7 |
+| Q13 | Không mipmap ở Beta (thu nhỏ > 2 lần răng cưa, có tài liệu) | Đồng ý | Như Q7 |
+| Q14 | Duyệt ADR này **cùng** ADR 0015 (một gói) | Đồng ý: 0013 dựa vào bảng, sổ và vòng đời của 0015 | Như Q7 |
+
+"Như Q7" nghĩa là reviewer gộp Q7–Q14 vào một khuyến nghị: duyệt, bổ sung vô hiệu theo tài nguyên. Phần vô hiệu đã thêm ở QĐ-6, 4.1, 4.3, V14 và ADR 0015 QĐ-13.
+
+**Điều kiện trước khi mở mã:** ADR 0013 và ADR 0015 được duyệt; G2 không cần xong để mở WP-T1, WP-T2, nhưng merge WP-T3 (đường cửa sổ) cần kết luận G2 về gate (ADR 0014 4.7) và nơi đặt health. Phần `pending_release` của QĐ-6 phụ thuộc M-3 (G2.5). Thứ tự với R0-MEM (PR #97), R0-PROFILE (PR #96), G2.5 và G3: ADR 0015 mục 1.6.
 
 ---
 
@@ -424,7 +431,9 @@ Test GPU chạy adapter phần mềm (WARP cục bộ, lavapipe trên CI) với 
 - Kết luận "đồng bộ khả thi ở cả hai đường" lặp lại ADR 0014 5.3; chưa biên dịch thử trait `ResourceService`.
 - Hành vi lọc song tuyến trên `Rgba8UnormSrgb` (giải mã trước khi lọc) là yêu cầu của đặc tả WebGPU; chưa kiểm trên WARP, lavapipe, RTX 5060.
 - Không có người dùng `ImageHandle` ngoài hai repo: chỉ kiểm được trong hai repo.
+- Kẹp nửa texel theo vùng nguồn đủ để không rò màu sprite bên cạnh trên WARP, lavapipe, RTX 5060 (độ chính xác nội suy của phần cứng): suy từ đặc tả lọc song tuyến, chưa chạy. V11 kiểm.
 
 ## Lịch sử
 
 - 2026-12-13: Đề xuất. Soạn trên `main` `5aa0779`, thay bản nháp ngoài repo của PM (2026-12-12); hợp nhất với ADR 0014 (M-8, 9.4 H4) và ADR 0015.
+- 2026-12-13 (sửa 1): theo review của chủ dự án trên PR #92 (review commit `ee79942`). Mốc đổi sang `main` `ca8b31a` và ADR 0017 đã chấp nhận; sửa số dòng bị trôi. P1-1: đổi nội dung mà giữ handle phải hiện ở khung sau (QĐ-6, 4.1, 4.3; cơ chế ở ADR 0015 QĐ-13); thêm V14. P2 (a): vùng nguồn kẹp nửa texel, không rò sprite bên cạnh (QĐ-7, V11). Bảng câu hỏi thêm cột ý kiến reviewer (chưa phải quyết định).
