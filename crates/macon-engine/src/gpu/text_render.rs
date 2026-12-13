@@ -322,7 +322,8 @@ impl TextRenderer {
         };
         let start = out.len() + color_out.len();
         let spans = crate::text::spans_for_draw(source, &text.spans);
-        for glyph in system.layout_spans(source, &text.style, &spans, scale) {
+        let placed = system.layout_spans(source, &text.style, &spans, scale);
+        for glyph in placed.iter() {
             let color = glyph.color.map_or(color, linear_rgba);
             if (out.len() + color_out.len() - start + BYTES_PER_QUAD) as u64 > room.instances() {
                 over_budget += 1;
