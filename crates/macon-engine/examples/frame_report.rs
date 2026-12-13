@@ -412,11 +412,15 @@ impl CopyBench {
         });
     }
 
-    /// Submit `encoder` (đã ghi hai timestamp), chờ GPU (bench, không phải đường cửa sổ) và trả ns GPU.
-    fn finish(&self, mut encoder: wgpu::CommandEncoder) -> Result<u64, String> {
+    /// Ghi resolve timestamp vào `encoder` (đã ghi hai timestamp) rồi submit. Không chờ GPU.
+    fn submit(&self, mut encoder: wgpu::CommandEncoder) {
         encoder.resolve_query_set(&self.queries, 0..2, &self.resolve, 0);
         encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.readback, 0, 16);
         self.queue.submit([encoder.finish()]);
+    }
+
+    /// Chờ GPU xong lần `submit` trước (bench, không phải đường cửa sổ) và trả ns GPU.
+    fn wait(&self) -> Result<u64, String> {
         let (sender, receiver) = mpsc::channel();
         self.readback
             .slice(..)
@@ -511,8 +515,10 @@ impl CopyBench {
                 pass.set_bind_group(0, &bind_group, &[]);
                 pass.draw(0..3, 0..1);
             }
+            // CPU = ghi lệnh + resolve + `queue.submit`, đo TRƯỚC khi chờ GPU.
+            self.submit(encoder);
             let recorded = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
-            let ns = self.finish(encoder)?;
+            let ns = self.wait()?;
             if i >= 10 {
                 gpu.push(ns);
                 cpu.push(recorded);

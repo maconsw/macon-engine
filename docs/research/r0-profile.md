@@ -79,22 +79,29 @@ Ba lượt, xen kẽ trước/sau trong mỗi lượt. Ô là trung vị ms/khun
 
 `cargo run --release -p macon-engine --example frame_report -- copy --frames 50 --rounds 4`: 200 khung mỗi ô (bỏ 10
 khung khởi động). `D` là đường vẽ thẳng: engine vẽ lưới terminal phủ cả khung (`OffscreenRenderer`, `GpuTimings`; GPU là
-`FrameStats::gpu`, CPU là `encode_ns + upload_ns`). Chép đo bằng wgpu trực tiếp, cùng adapter, `Rgba8UnormSrgb`:
+`FrameStats::gpu`, CPU là `encode_ns + upload_ns`, gồm submit). Chép đo bằng wgpu trực tiếp, cùng adapter, `Rgba8UnormSrgb`:
 `copy_texture_to_texture` (đo giữa hai pass đánh dấu rỗng trên đích, nên gồm chi phí hai pass rỗng) và một pass blit 1:1
 toàn khung (`textureLoad`, không trộn). Damage 100 %.
 
+Phạm vi CPU của cả ba đường là như nhau: dựng/ghi lệnh + `queue.submit`, KHÔNG gồm chờ GPU. (Bản đầu của phép đo này lấy
+mốc CPU của hai đường chép TRƯỚC `queue.submit`, nên báo 0,002–0,003 ms thấp hơn thật; đã sửa ví dụ để đo sau submit
+và chạy lại, 2026-12-13 18:03–18:10, HEAD `d3180df` cộng bản sửa `frame_report`; log gốc
+`pm/macon-engine/results/gpu-r0-profile-copy-r1.log`, ngoài repo.)
+
 | độ phân giải | đường | GPU p50 ms | GPU p95 ms | GPU p99 ms | CPU p50 ms | CPU p95 ms | CPU p99 ms |
 |---|---|---:|---:|---:|---:|---:|---:|
-| 1920x1080 | D: vẽ lưới 62x161 | 0.021 | 0.021 | 0.021 | 0.823 | 1.150 | 1.191 |
-| 1920x1080 | chép `copy_texture_to_texture` | 0.019 | 0.019 | 0.019 | 0.003 | 0.004 | 0.004 |
-| 1920x1080 | chép bằng pass blit | 0.017 | 0.017 | 0.017 | 0.002 | 0.003 | 0.003 |
-| 3840x2160 | D: vẽ lưới 124x322 | 0.064 | 0.066 | 0.067 | 3.582 | 4.454 | 4.731 |
-| 3840x2160 | chép `copy_texture_to_texture` | 0.063 | 0.063 | 0.063 | 0.003 | 0.003 | 0.004 |
-| 3840x2160 | chép bằng pass blit | 0.063 | 0.064 | 0.064 | 0.002 | 0.003 | 0.003 |
+| 1920x1080 | D: vẽ lưới 62x161 | 0.019 | 0.021 | 0.022 | 1.466 | 7.049 | 12.636 |
+| 1920x1080 | chép `copy_texture_to_texture` | 0.019 | 0.019 | 0.020 | 0.112 | 0.236 | 0.384 |
+| 1920x1080 | chép bằng pass blit | 0.017 | 0.017 | 0.018 | 0.079 | 0.101 | 0.150 |
+| 3840x2160 | D: vẽ lưới 124x322 | 0.065 | 0.065 | 0.067 | 4.762 | 5.917 | 6.651 |
+| 3840x2160 | chép `copy_texture_to_texture` | 0.063 | 0.064 | 0.210 | 0.097 | 0.110 | 0.128 |
+| 3840x2160 | chép bằng pass blit | 0.064 | 0.064 | 0.064 | 0.079 | 0.100 | 0.117 |
 
-- F (vẽ lên `R` + chép) ≈ D + chép. Với cảnh terminal này: GPU 1080p 0,021 → khoảng 0,040 ms, 4K 0,064 → khoảng
-  0,127 ms (gần gấp đôi GPU của D), nhưng tuyệt đối dưới 0,13 ms, rất nhỏ so với CPU encode + upload của D (0,8 ms ở
-  1080p, 3,6 ms ở 4K). Chép bằng blit và bằng `copy_texture_to_texture` ngang nhau trên RTX 5060.
+- F (vẽ lên `R` + chép) ≈ D + chép. Với cảnh terminal này: GPU 1080p 0,019 → khoảng 0,038 ms, 4K 0,065 → khoảng
+  0,128 ms (gần gấp đôi GPU của D), nhưng tuyệt đối dưới 0,13 ms. CPU của chép (ghi lệnh + submit) là 0,08–0,11 ms,
+  vẫn nhỏ so với CPU encode + upload của D (1,5 ms ở 1080p, 4,8 ms ở 4K, p50). CPU của D dao động giữa hai lượt chạy
+  (1080p p50 0,82 → 1,47 ms) vì tải nền của máy dev (p95/p99 1080p ở lượt này là 7,0/12,6 ms): đọc là bậc độ lớn, không
+  phải số chặt. Chép bằng blit và bằng `copy_texture_to_texture` ngang nhau trên RTX 5060.
 - Chi phí chép không phụ thuộc cảnh (chỉ phụ thuộc số pixel); GPU của D thì có. Cảnh nặng hơn về GPU (nhiều lớp, viewport)
   thì tỉ lệ chép/D nhỏ hơn.
 - Chưa đo: P (vẽ một phần), các tỷ lệ 1/5/25/50 % và cảnh Settings (thuộc E-D4); swapchain thật có `COPY_DST` hay không
