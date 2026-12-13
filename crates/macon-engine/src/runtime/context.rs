@@ -5,6 +5,10 @@ use std::time::{Duration, Instant};
 use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::{Color, Rect, Size};
+use crate::memory::{
+    CacheDesc, CacheError, CacheHandle, MemoryLedger, MemoryPressure, MemoryProfile, MemoryStats,
+    Reservation,
+};
 use crate::profile::{FrameStats, ProfileLevel};
 use crate::resource::{ResourceBudget, ResourceStats};
 use crate::runtime::clipboard::{ClipboardError, PendingWrite, check_text_len};
@@ -18,6 +22,7 @@ use crate::text::{FontConfig, FontFamily, FontId, TextStyle, TextSystem};
 /// Công cụ ứng dụng dùng trong `App::event`. Các lệnh có hiệu lực sau khi `event` trả về.
 pub struct Context<'a> {
     pub(crate) text: &'a mut TextSystem,
+    pub(crate) memory: &'a mut MemoryLedger,
     pub(crate) timers: &'a mut Timers,
     pub(crate) proxy: &'a Proxy,
     pub(crate) now: Instant,
@@ -33,12 +38,14 @@ impl<'a> Context<'a> {
     /// Dựng `Context` cho một lần `App::event` (dùng chung với đường headless).
     pub(crate) fn new(
         text: &'a mut TextSystem,
+        memory: &'a mut MemoryLedger,
         timers: &'a mut Timers,
         proxy: &'a Proxy,
         now: Instant,
     ) -> Self {
         Self {
             text,
+            memory,
             timers,
             proxy,
             now,
@@ -377,5 +384,159 @@ impl Context<'_> {
     /// nguyên). Có hiệu lực ngay.
     pub fn set_font_config(&mut self, config: FontConfig) -> Result<(), Error> {
         self.text.set_font_config(config)
+    }
+
+    // --- Sổ cái bộ nhớ (ADR 0017 QĐ-12). Có hiệu lực NGAY, trừ `set_memory_profile` (lệnh hoãn). ---
+
+    /// Đăng ký một cache của app vào sổ cái của vòng lặp (xem [`MemoryLedger::register_cache`]).
+    /// Trùng `(name, instance)` với cache đang sống thì `Err(CacheError::DuplicateName)`. Tên bắt đầu
+    /// bằng `"macon."` dành cho cache của engine (`"macon.text_layout"`, `"macon.viewport_pool"`, kể
+    /// cả khi bộ vẽ chưa tạo) nên luôn `Err(CacheError::ReservedName)`. Thêm cache chia lại hạn mức
+    /// của loại: cache của engine cùng loại cắt về hạn mức mới ngay sau khi `App::event` trả về.
+    ///
+    /// Hạn mức của cache app ([`Context::cache_quota`]) có thể giảm mà KHÔNG có
+    /// `PlatformEvent::MemoryPressure`: cache khác cùng loại đăng ký, đổi trọng số, đổi hồ sơ
+    /// ([`Context::set_memory_profile`] áp sau khi `App::event` trả về). Vì vậy cắt theo hạn mức hiện
+    /// hành ở ĐẦU mỗi sự kiện (một phép so `u64` khi không vượt), không chỉ khi nhận `MemoryPressure`:
+    /// thay đổi trong một lần xử lý được cắt chậm nhất ở đầu sự kiện kế tiếp.
+    ///
+    /// Số byte đặt trước phải là bộ nhớ app THỰC SỰ giữ, không phải độ dài nội dung: `Vec<u8>` có thể
+    /// có `capacity()` lớn hơn `len()` (`Vec::with_capacity(4096)` rỗng đặt trước 0 byte vẫn giữ 4096
+    /// byte), và `Vec` chứa các hàng cũng tăng dung lượng ngầm. Ví dụ dưới đây giữ mỗi hàng dưới dạng
+    /// `Box<[u8]>` (`into_boxed_slice` bỏ phần dư nên `len() == capacity()`) trong một `LinkedList` (mỗi
+    /// nút đúng một lần cấp phát, không có dung lượng dư), và tính chi phí = độ dài hàng + kích thước
+    /// nút. Đó là số byte app đo được; phần làm tròn của bộ cấp phát thì không đo được.
+    ///
+    /// ```
+    /// use std::collections::LinkedList;
+    ///
+    /// use macon_engine::memory::{CacheDesc, CacheHandle, CacheKind, MemoryProfile, Reservation};
+    /// use macon_engine::platform::{App, Context, PlatformEvent};
+    ///
+    /// /// Byte THỰC một hàng giữ: vùng nội dung (`Box<[u8]>` nên `len == capacity`) cộng nút danh sách
+    /// /// (hộp con trỏ + hai liên kết). Không dùng `Vec::len` của hàng chưa thu nhỏ.
+    /// fn cost(row: &[u8]) -> u64 {
+    ///     (row.len() + size_of::<Box<[u8]>>() + 2 * size_of::<usize>()) as u64
+    /// }
+    ///
+    /// /// Cache dòng đã dựng của app: đặt trước, tự đuổi LRU, rơi về đường không cache.
+    /// struct Rows {
+    ///     cache: Option<CacheHandle>,
+    ///     rows: LinkedList<Box<[u8]>>, // mục cũ nhất ở đầu
+    ///     held: u64,                   // tổng `cost` đang giữ (đã đặt trước)
+    /// }
+    ///
+    /// impl Rows {
+    ///     /// Đuổi mục cũ nhất cho tới khi bộ nhớ giữ không vượt hạn mức hiện hành.
+    ///     fn trim(&mut self, ctx: &mut Context) {
+    ///         let Some(cache) = &self.cache else { return };
+    ///         let quota = ctx.cache_quota(cache);
+    ///         while self.held > quota {
+    ///             let Some(row) = self.rows.pop_front() else { break };
+    ///             let freed = cost(&row);
+    ///             ctx.release(cache, freed);
+    ///             self.held -= freed;
+    ///         }
+    ///     }
+    ///
+    ///     fn store(&mut self, ctx: &mut Context, row: Vec<u8>) {
+    ///         let Some(cache) = &self.cache else { return };
+    ///         let row = row.into_boxed_slice(); // bỏ phần dư của Vec trước khi tính
+    ///         let bytes = cost(&row);
+    ///         if let Reservation::Denied { shortfall } = ctx.try_reserve(cache, bytes) {
+    ///             let mut freed = 0;
+    ///             while freed < shortfall {
+    ///                 let Some(old) = self.rows.pop_front() else { break };
+    ///                 freed += cost(&old);
+    ///             }
+    ///             ctx.release(cache, freed);
+    ///             self.held -= freed;
+    ///             if !ctx.try_reserve(cache, bytes).is_granted() {
+    ///                 return; // không lưu: lần sau tính lại
+    ///             }
+    ///         }
+    ///         self.held += bytes;
+    ///         self.rows.push_back(row);
+    ///     }
+    /// }
+    ///
+    /// impl App for Rows {
+    ///     fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+    ///         if self.cache.is_none() {
+    ///             self.cache = ctx
+    ///                 .register_cache(CacheDesc::new("app.rows", CacheKind::DisplayList))
+    ///                 .ok();
+    ///         }
+    ///         // Mọi sự kiện, kể cả `MemoryPressure`: cắt về hạn mức HIỆN HÀNH (có thể đã giảm
+    ///         // vì đăng ký cache cùng loại, đổi trọng số hay hồ sơ mà không có sự kiện nào báo).
+    ///         self.trim(ctx);
+    ///         match event {
+    ///             PlatformEvent::RedrawRequested => self.store(ctx, vec![0; 256]),
+    ///             // App tự đổi hồ sơ: hạn mức mới áp sau khi `event` trả về, cắt ở sự kiện kế tiếp.
+    ///             PlatformEvent::FocusChanged(false) => {
+    ///                 ctx.set_memory_profile(MemoryProfile::LowMemory);
+    ///             }
+    ///             _ => {}
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    pub fn register_cache(&mut self, desc: CacheDesc) -> Result<CacheHandle, CacheError> {
+        self.memory.register_cache(desc)
+    }
+
+    /// Hủy cache (tiêu thụ handle); byte của nó trả về loại ngay. Handle không thuộc sổ này thì
+    /// không đổi gì và được trả lại trong `Err`. Xem [`MemoryLedger::unregister_cache`].
+    pub fn unregister_cache(&mut self, cache: CacheHandle) -> Result<(), CacheHandle> {
+        self.memory.unregister_cache(cache)
+    }
+
+    /// Đổi trọng số của cache khi chia hạn mức trong loại; cache của engine cùng loại cắt về hạn
+    /// mức mới ngay sau khi `App::event` trả về. Xem [`MemoryLedger::set_cache_weight`].
+    pub fn set_cache_weight(&mut self, cache: &CacheHandle, weight: u32) {
+        self.memory.set_cache_weight(cache, weight);
+    }
+
+    /// Đặt trước `bytes` byte TRƯỚC khi cache tăng bộ nhớ giữ lại. Xem [`MemoryLedger::try_reserve`].
+    pub fn try_reserve(&mut self, cache: &CacheHandle, bytes: u64) -> Reservation {
+        self.memory.try_reserve(cache, bytes)
+    }
+
+    /// Trả byte khi đuổi hoặc thu nhỏ. Xem [`MemoryLedger::release`].
+    pub fn release(&mut self, cache: &CacheHandle, bytes: u64) {
+        self.memory.release(cache, bytes);
+    }
+
+    /// Đối chiếu số thật của cache (mỗi khung). Xem [`MemoryLedger::report_cache`].
+    pub fn report_cache(&mut self, cache: &CacheHandle, bytes: u64, entries: u64) {
+        self.memory.report_cache(cache, bytes, entries);
+    }
+
+    /// Hạn mức hiện tại của cache. Xem [`MemoryLedger::cache_quota`].
+    pub fn cache_quota(&self, cache: &CacheHandle) -> u64 {
+        self.memory.cache_quota(cache)
+    }
+
+    /// Hồ sơ bộ nhớ đang áp (mặc định [`MemoryProfile::Balanced`]).
+    pub fn memory_profile(&self) -> MemoryProfile {
+        self.memory.memory_profile()
+    }
+
+    /// Đổi hồ sơ bộ nhớ. Lệnh hoãn: áp sau khi `App::event` trả về (lần gọi cuối thắng), rồi cache
+    /// của engine đuổi về dưới hạn mức mới ngay. Không phát `PlatformEvent::MemoryPressure` (app tự
+    /// đổi thì app đã biết): cache của app cắt theo [`Context::cache_quota`] ở đầu sự kiện kế tiếp,
+    /// như mọi lần hạn mức đổi (ví dụ ở [`Context::register_cache`]).
+    pub fn set_memory_profile(&mut self, profile: MemoryProfile) {
+        self.commands.memory_profile = Some(profile);
+    }
+
+    /// Mức áp lực bộ nhớ hiện tại (xem `PlatformEvent::MemoryPressure`).
+    pub fn memory_pressure(&self) -> MemoryPressure {
+        self.memory.memory_pressure()
+    }
+
+    /// Ảnh chụp sổ cái: hồ sơ, áp lực, từng cache (kể cả cache của engine) và từng loại.
+    pub fn memory_stats(&self) -> MemoryStats {
+        self.memory.memory_stats()
     }
 }

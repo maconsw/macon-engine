@@ -2,6 +2,7 @@
 
 use std::fmt;
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use cosmic_text::Buffer;
@@ -115,9 +116,14 @@ pub struct TextLayout {
     pub(super) line_starts: Arc<[usize]>,
     /// Glyph đã dàn để vẽ, tính lười ở lần vẽ đầu tiên (chia sẻ giữa các bản sao): vẽ lại cùng
     /// bố cục ở các khung sau không dàn lại từng glyph.
-    /// Không được bộ đếm byte của bộ nhớ đệm tính (dựng sau khi bố cục đã được chèn), nên bố cục đã
-    /// vẽ chiếm nhiều hơn ước lượng của `estimated_cost`.
+    /// Bộ đếm byte của bộ nhớ đệm tính phần này khi nó được dựng: đường vẽ đặt trước byte của nó
+    /// TRƯỚC khi dựng (ADR 0017 QĐ-12.3); dựng ở nơi khác thì được cộng ở lần đối chiếu mỗi khung.
     pub(super) placed: Arc<OnceLock<Arc<[PlacedGlyph]>>>,
+    /// Cờ dùng chung với bộ nhớ đệm đã lưu bố cục này (`None` nếu bố cục không qua bộ nhớ đệm):
+    /// bật khi một phần lười (điểm dừng caret, glyph đã dàn) vừa được dựng VÀ công bố (sau
+    /// `get_or_init`, xem [`TextLayout::init_lazy`]), để bộ nhớ đệm cộng byte
+    /// của nó ở thao tác kế tiếp, kể cả khi `TextSystem` dùng độc lập (không có lần đối chiếu mỗi khung).
+    pub(super) lazy_built: Option<Arc<AtomicBool>>,
     pub(super) scale: f32,
     pub(super) size: Size,
     pub(super) lines: usize,
@@ -142,7 +148,40 @@ impl TextLayout {
 
     /// Glyph đã dàn, vị trí bút làm tròn pixel, kèm màu span.
     pub(crate) fn placed_glyphs(&self) -> Arc<[PlacedGlyph]> {
-        Arc::clone(self.placed.get_or_init(|| self.place_glyphs().into()))
+        Arc::clone(self.init_lazy(&self.placed, || self.place_glyphs().into()))
+    }
+
+    /// Giá trị của phần lười `cell`, dựng bằng `build` nếu chưa có, rồi báo bộ nhớ đệm đã lưu bố cục
+    /// này (nếu có). Thứ tự công bố (bảng ở `docs/research/r0-mem.md` mục 2.1): `get_or_init` trả về
+    /// (giá trị đã công bố, mọi luồng `get` thấy nó) RỒI mới bật cờ, và chỉ luồng thực sự dựng bật.
+    /// Bật cờ bên trong closure (trước khi công bố) thì một lần đối chiếu xen giữa hạ cờ mà chưa thấy
+    /// giá trị, và phần này bị bỏ sót.
+    pub(super) fn init_lazy<'a, T>(
+        &self,
+        cell: &'a OnceLock<T>,
+        build: impl FnOnce() -> T,
+    ) -> &'a T {
+        let mut built = false;
+        let value = cell.get_or_init(|| {
+            let value = build();
+            #[cfg(test)]
+            lazy_hook::before_publish();
+            built = true;
+            value
+        });
+        if built {
+            self.mark_lazy_built();
+        }
+        value
+    }
+
+    /// Báo cho bộ nhớ đệm đã lưu bố cục này (nếu có) rằng một phần lười vừa được dựng VÀ đã công bố.
+    /// `swap` (đọc-sửa-ghi) với `Release`: nằm trong chuỗi release của mọi lần bật trước, nên lần
+    /// đối chiếu nào đọc được cờ bật (`Acquire`) cũng thấy mọi phần đã công bố trước các lần bật đó.
+    fn mark_lazy_built(&self) {
+        if let Some(flag) = &self.lazy_built {
+            flag.swap(true, Ordering::Release);
+        }
     }
 
     fn place_glyphs(&self) -> Vec<PlacedGlyph> {
@@ -262,6 +301,16 @@ impl TextSystem {
         let report = layout.report;
         self.stats.glyphs_missing += report.missing as u64;
         self.stats.glyphs_fallback += report.fallback as u64;
+        // Glyph đã dàn là phần lười của bố cục đã lưu: đặt trước byte của nó TRƯỚC khi dựng. Không đủ
+        // hạn mức thì dựng tạm cho khung này mà không giữ trong bố cục đã lưu (QĐ-12.3 bước 3).
+        if layout.placed.get().is_none()
+            && text.len() <= LAYOUT_CACHE_MAX_TEXT
+            && !self
+                .cache
+                .grow_placed(&LayoutKey::new(text, style, spans, scale), report.glyphs)
+        {
+            return layout.place_glyphs().into();
+        }
         layout.placed_glyphs()
     }
 
@@ -282,7 +331,8 @@ impl TextSystem {
             self.layout_cache_hits += 1;
             return Some(hit);
         }
-        let layout = self.shape_layout(text, style, spans, scale)?;
+        let mut layout = self.shape_layout(text, style, spans, scale)?;
+        layout.lazy_built = Some(self.cache.lazy_signal());
         self.cache.insert(&key, layout.clone());
         Some(layout)
     }
@@ -326,6 +376,7 @@ impl TextSystem {
             stops: Arc::new(OnceLock::new()),
             spans: spans.into(),
             placed: Arc::new(OnceLock::new()),
+            lazy_built: None,
             line_starts: line_starts.into(),
             scale,
             size: Size::new(width / scale, height),
@@ -361,5 +412,27 @@ impl TextSystem {
             });
         }
         Ok(layout)
+    }
+}
+
+/// Điểm quan sát cho test xen kẽ luồng: móc chạy MỘT lần trên luồng đã đặt nó, ngay sau khi phần lười
+/// được dựng và TRƯỚC khi `get_or_init` công bố giá trị (xem `TextLayout::init_lazy`).
+#[cfg(test)]
+pub(super) mod lazy_hook {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static BEFORE_PUBLISH: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    /// Đặt móc cho lần dựng phần lười kế tiếp trên luồng này.
+    pub(in crate::text) fn set_before_publish(hook: impl FnOnce() + 'static) {
+        BEFORE_PUBLISH.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(super) fn before_publish() {
+        if let Some(hook) = BEFORE_PUBLISH.with(|slot| slot.borrow_mut().take()) {
+            hook();
+        }
     }
 }

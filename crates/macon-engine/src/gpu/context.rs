@@ -4,6 +4,7 @@
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
+use crate::memory::{CacheError, MemoryLedger};
 use crate::profile::{FrameWork, ProfileLevel, add_ns};
 use crate::resource::{Accounting, Diagnostics, ResourceStats};
 
@@ -166,6 +167,21 @@ impl Gpu {
             .saturating_add(self.text.uploaded_bytes().saturating_sub(self.atlas_mark));
         self.work = FrameWork::default();
         work
+    }
+
+    /// Gắn pool viewport (cache `GpuLayer` của engine) vào sổ cái `ledger`.
+    pub(crate) fn attach_memory(&mut self, ledger: &MemoryLedger) -> Result<(), CacheError> {
+        self.viewports.attach(ledger)
+    }
+
+    /// Bỏ texture viewport đang giữ cho tới khi vừa hạn mức hiện tại trong sổ (hạn mức vừa giảm).
+    pub(crate) fn fit_memory(&mut self) {
+        self.viewports.fit_to_quota();
+    }
+
+    /// `true` nếu [`Gpu::fit_memory`] sẽ bỏ texture viewport (phần giữ vượt hạn mức hiện tại).
+    pub(crate) fn memory_over_quota(&self) -> bool {
+        self.viewports.over_quota()
     }
 
     /// Trả texture viewport đang rảnh cho GPU (khung trước dùng, khung này chưa cần).

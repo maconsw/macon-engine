@@ -1,10 +1,11 @@
 //! Trạng thái vòng lặp (khi nào xin khung mới), lệnh của ứng dụng và hẹn giờ đến hạn. Không biết `winit`:
 //! test bằng bộ đếm khung mà không cần cửa sổ.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::display_list::DisplayList;
 use crate::geometry::{Color, Rect};
+use crate::memory::{MemoryLedger, MemoryPressure, MemoryProfile};
 use crate::profile::ProfileLevel;
 use crate::resource::ResourceBudget;
 use crate::runtime::clipboard::PendingWrite;
@@ -12,12 +13,23 @@ use crate::runtime::event::{PlatformEvent, RedrawMode};
 use crate::runtime::input::CursorIcon;
 use crate::runtime::scheduler::Timers;
 
+/// Thời gian cửa sổ phải ẩn (bị che hoặc thu nhỏ) LIÊN TỤC trước khi engine áp
+/// `MemoryPressure::Hidden` (ADR 0017 Q8: GPU Layer về 0 khi cửa sổ "ẩn lâu"). Che thoáng qua (đổi
+/// cửa sổ, Alt+Tab) ngắn hơn thì không thả cache. 30 giây là đề xuất của PM, CHƯA đo; chủ dự án có thể
+/// đổi.
+pub(crate) const HIDDEN_LONG: Duration = Duration::from_secs(30);
+
 /// Trạng thái quyết định có yêu cầu khung tiếp theo hay không. Tách khỏi winit để test bằng bộ
 /// đếm khung mà không cần cửa sổ.
 #[derive(Debug, Default)]
 pub(crate) struct LoopState {
     mode: RedrawMode,
     occluded: bool,
+    /// Cửa sổ thu nhỏ (kích thước vật lý 0).
+    minimized: bool,
+    /// Lúc cửa sổ bắt đầu ẩn liên tục (bị che hoặc thu nhỏ); `None` khi đang hiện. Hiện lại thì huỷ
+    /// đếm; chuyển giữa "bị che" và "thu nhỏ" mà không hiện lại thì vẫn tính từ lần ẩn đầu.
+    hidden_since: Option<Instant>,
     /// Bề mặt đã lỗi liên tiếp quá `MAX_FRAME_RETRIES` lần: ngừng tự vẽ liên tục cho tới khi một
     /// sự kiện bên ngoài (resize, input...) gây ra khung mới và nó thành công.
     surface_stalled: bool,
@@ -61,11 +73,107 @@ impl LoopState {
         self.surface_stalled = stalled;
     }
 
-    /// Ghi nhận cửa sổ bị che/hiện lại. Trả về `true` nếu cần đá lại vòng vẽ liên tục.
-    pub(crate) fn set_occluded(&mut self, occluded: bool) -> bool {
+    /// Ghi nhận cửa sổ bị che/hiện lại lúc `now`. Trả về `true` nếu cần đá lại vòng vẽ liên tục.
+    pub(crate) fn set_occluded(&mut self, occluded: bool, now: Instant) -> bool {
         self.occluded = occluded;
+        self.track_hidden(now);
         !occluded && self.mode == RedrawMode::Continuous
     }
+
+    /// Ghi nhận cửa sổ thu nhỏ (kích thước 0) hay không, lúc `now`.
+    pub(crate) fn set_minimized(&mut self, minimized: bool, now: Instant) {
+        self.minimized = minimized;
+        self.track_hidden(now);
+    }
+
+    fn track_hidden(&mut self, now: Instant) {
+        if self.occluded || self.minimized {
+            self.hidden_since.get_or_insert(now);
+        } else {
+            self.hidden_since = None;
+        }
+    }
+
+    /// Mức áp lực bộ nhớ theo trạng thái hiển thị lúc `now`: ẩn liên tục ít nhất [`HIDDEN_LONG`] ⇒
+    /// `Hidden` (ADR 0017 QĐ-12, Q8); chưa đủ, hoặc đang hiện ⇒ `Normal`.
+    pub(crate) fn memory_pressure(&self, now: Instant) -> MemoryPressure {
+        match self.hidden_since {
+            Some(since) if now.saturating_duration_since(since) >= HIDDEN_LONG => {
+                MemoryPressure::Hidden
+            }
+            _ => MemoryPressure::Normal,
+        }
+    }
+
+    /// Lúc vòng lặp phải thức để áp `Hidden`, biết sổ đang ở mức `applied`: mốc "ẩn lâu" khi cửa sổ
+    /// đang ẩn mà `Hidden` chưa được áp, KỂ CẢ khi mốc đã qua (ngủ tới một lúc đã qua là thức ngay).
+    /// `None` khi đang hiện hoặc `Hidden` đã được áp. Không lọc theo `now`: "quá hạn mà chưa áp" không
+    /// bao giờ đi kèm "không có lịch thức".
+    pub(crate) fn hidden_wakeup(&self, applied: MemoryPressure) -> Option<Instant> {
+        if applied == MemoryPressure::Hidden {
+            return None;
+        }
+        // Tràn `Instant` (không xảy ra với 30 giây) thì mốc là "không bao giờ" như `memory_pressure`.
+        self.hidden_since?.checked_add(HIDDEN_LONG)
+    }
+
+    /// Đồng bộ bộ hẹn giờ "ẩn lâu" với sổ lúc `now`. Mọi callback của vòng lặp chạm tới trạng thái
+    /// hiển thị (`new_events`, sự kiện che/thu nhỏ, `about_to_wait`) gọi hàm này; `about_to_wait` dùng
+    /// thêm `wake_at` để quyết định ngủ tới đâu.
+    ///
+    /// Bảng trạng thái (`t` là lúc bắt đầu ẩn liên tục, `H` = [`HIDDEN_LONG`]):
+    ///
+    /// | Trạng thái                  | `hidden_since` | Mức trong sổ | `wake_at` sau hàm này |
+    /// |-----------------------------|----------------|--------------|-----------------------|
+    /// | A. Đang hiện                | `None`         | `Normal`     | `None`                |
+    /// | B. Ẩn từ `t`, chưa tới hạn  | `Some(t)`      | `Normal`     | `Some(t + H)`, > now  |
+    /// | C. Ẩn, quá hạn, chưa áp     | `Some(t)`      | `Normal`     | (không còn: thành D)  |
+    /// | D. Ẩn, đã áp `Hidden`       | `Some(t)`      | `Hidden`     | `None`                |
+    /// | E. Vừa hiện lại sau khi áp  | `None`         | `Hidden`     | (không còn: thành A)  |
+    ///
+    /// Chuyển trạng thái:
+    /// - A → B: bị che hoặc thu nhỏ (`t` = lúc đó).
+    /// - B → B: đổi giữa "bị che" và "thu nhỏ" mà không hiện lại (`t` giữ nguyên).
+    /// - B → A: hiện lại trước hạn; huỷ đếm, không phát gì.
+    /// - B → C: thời gian trôi qua `t + H`, kể cả GIỮA hai callback (vd. sau `new_events`, trước
+    ///   `about_to_wait`). C chỉ tồn tại giữa hai lần gọi hàm này.
+    /// - C → D: lần gọi kế tiếp (bất kỳ callback nào, kể cả `about_to_wait`) áp `Hidden`, trả
+    ///   `changed = Some(Hidden)`.
+    /// - C → A: hiện lại trước lần gọi kế tiếp; `Hidden` chưa từng được áp nên không phát gì.
+    /// - D → D: đổi giữa "bị che" và "thu nhỏ"; không phát lại.
+    /// - D → E → A: hiện lại; lần gọi trong cùng callback áp `Normal`, trả `changed = Some(Normal)`.
+    ///
+    /// Bất biến: sau hàm này, nếu cửa sổ đang ẩn mà sổ chưa ở `Hidden` thì `wake_at` là `Some(t + H)`
+    /// với `t + H > now`; vòng lặp ngủ theo `wake_at` luôn thức đúng mốc.
+    pub(crate) fn sync_hidden(&self, memory: &mut MemoryLedger, now: Instant) -> HiddenSync {
+        let changed = apply_pressure(memory, self.memory_pressure(now));
+        HiddenSync {
+            changed,
+            wake_at: self.hidden_wakeup(memory.memory_pressure()),
+        }
+    }
+}
+
+/// Kết quả của [`LoopState::sync_hidden`].
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct HiddenSync {
+    /// Mức áp lực mới nếu vừa đổi: người gọi cho cache của engine đuổi về dưới hạn mức mới rồi phát
+    /// `PlatformEvent::MemoryPressure(level)`.
+    pub(crate) changed: Option<MemoryPressure>,
+    /// Lúc vòng lặp phải thức để áp `Hidden` (xem [`LoopState::hidden_wakeup`]).
+    pub(crate) wake_at: Option<Instant>,
+}
+
+/// Áp mức áp lực `level` vào sổ. `Some(level)` nếu mức thật sự đổi: người gọi cho cache của engine
+/// đuổi về dưới hạn mức mới rồi phát `PlatformEvent::MemoryPressure(level)`.
+pub(crate) fn apply_pressure(
+    memory: &mut MemoryLedger,
+    level: MemoryPressure,
+) -> Option<MemoryPressure> {
+    (memory.memory_pressure() != level).then(|| {
+        memory.set_memory_pressure(level);
+        level
+    })
 }
 
 /// Các lệnh ứng dụng ghi lại trong `App::event`.
@@ -83,6 +191,8 @@ pub(crate) struct Commands {
     pub(crate) budget: Option<ResourceBudget>,
     /// Tiêu đề cửa sổ mới, đã lọc bằng `title::sanitize_title`.
     pub(crate) title: Option<String>,
+    /// Hồ sơ bộ nhớ mới theo `Context::set_memory_profile` (lần gọi cuối thắng).
+    pub(crate) memory_profile: Option<MemoryProfile>,
     /// Mức đo mới của profiler (`Context::set_profile_level`), áp từ lần thử khung kế tiếp.
     pub(crate) profile_level: Option<ProfileLevel>,
     /// Văn bản chờ ghi vào clipboard (`Context::set_clipboard_text`, lần gọi cuối thắng, đã kiểm độ dài).
