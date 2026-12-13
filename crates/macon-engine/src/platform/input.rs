@@ -2,12 +2,16 @@
 
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton as WinitButton, MouseScrollDelta};
-use winit::keyboard::{Key as WinitKey, ModifiersState, NamedKey as WinitNamed};
+use winit::keyboard::{
+    Key as WinitKey, KeyCode, ModifiersState, NamedKey as WinitNamed, NativeKeyCode,
+    PhysicalKey as WinitPhysical,
+};
 use winit::window::CursorIcon as WinitCursor;
 
 use crate::geometry::{Point, Rect};
 use crate::runtime::input::{
-    ButtonState, CursorIcon, Key, Modifiers, NamedKey, PointerButton, ScrollDelta,
+    ButtonState, CursorIcon, ENGINE_CODE_TAG, Key, Modifiers, NamedKey, PhysicalKey, PointerButton,
+    ScrollDelta,
 };
 
 pub(crate) fn physical_to_dp(position: PhysicalPosition<f64>, scale_factor: f64) -> Point {
@@ -129,6 +133,237 @@ fn map_named(key: WinitNamed) -> Option<NamedKey> {
         WinitNamed::F24 => NamedKey::F24,
         _ => return None,
     })
+}
+
+/// Phím vật lý của winit sang [`PhysicalKey`]. Một `match` (O(1)), không cấp phát.
+///
+/// Phím winit có tên mà engine chưa đặt tên ra `Unidentified(ENGINE_CODE_TAG | thứ tự)`; phím
+/// winit không nhận ra ra `Unidentified(mã quét gốc)`, xoá bit cao để không trùng mã engine cấp.
+pub(crate) fn map_physical(key: WinitPhysical) -> PhysicalKey {
+    match key {
+        WinitPhysical::Code(code) => map_code(code),
+        WinitPhysical::Unidentified(native) => PhysicalKey::Unidentified(native_code(native)),
+    }
+}
+
+/// Mã quét gốc, không có bit [`ENGINE_CODE_TAG`]; `0` khi hệ điều hành không báo mã.
+fn native_code(native: NativeKeyCode) -> u32 {
+    match native {
+        NativeKeyCode::Unidentified => 0,
+        NativeKeyCode::Windows(code) | NativeKeyCode::MacOS(code) => u32::from(code),
+        NativeKeyCode::Xkb(code) | NativeKeyCode::Android(code) => code & !ENGINE_CODE_TAG,
+    }
+}
+
+fn map_code(code: KeyCode) -> PhysicalKey {
+    use PhysicalKey as P;
+    match code {
+        KeyCode::KeyA => P::KeyA,
+        KeyCode::KeyB => P::KeyB,
+        KeyCode::KeyC => P::KeyC,
+        KeyCode::KeyD => P::KeyD,
+        KeyCode::KeyE => P::KeyE,
+        KeyCode::KeyF => P::KeyF,
+        KeyCode::KeyG => P::KeyG,
+        KeyCode::KeyH => P::KeyH,
+        KeyCode::KeyI => P::KeyI,
+        KeyCode::KeyJ => P::KeyJ,
+        KeyCode::KeyK => P::KeyK,
+        KeyCode::KeyL => P::KeyL,
+        KeyCode::KeyM => P::KeyM,
+        KeyCode::KeyN => P::KeyN,
+        KeyCode::KeyO => P::KeyO,
+        KeyCode::KeyP => P::KeyP,
+        KeyCode::KeyQ => P::KeyQ,
+        KeyCode::KeyR => P::KeyR,
+        KeyCode::KeyS => P::KeyS,
+        KeyCode::KeyT => P::KeyT,
+        KeyCode::KeyU => P::KeyU,
+        KeyCode::KeyV => P::KeyV,
+        KeyCode::KeyW => P::KeyW,
+        KeyCode::KeyX => P::KeyX,
+        KeyCode::KeyY => P::KeyY,
+        KeyCode::KeyZ => P::KeyZ,
+        KeyCode::Digit0 => P::Digit0,
+        KeyCode::Digit1 => P::Digit1,
+        KeyCode::Digit2 => P::Digit2,
+        KeyCode::Digit3 => P::Digit3,
+        KeyCode::Digit4 => P::Digit4,
+        KeyCode::Digit5 => P::Digit5,
+        KeyCode::Digit6 => P::Digit6,
+        KeyCode::Digit7 => P::Digit7,
+        KeyCode::Digit8 => P::Digit8,
+        KeyCode::Digit9 => P::Digit9,
+        KeyCode::Backquote => P::Backquote,
+        KeyCode::Minus => P::Minus,
+        KeyCode::Equal => P::Equal,
+        KeyCode::BracketLeft => P::BracketLeft,
+        KeyCode::BracketRight => P::BracketRight,
+        KeyCode::Backslash => P::Backslash,
+        KeyCode::Semicolon => P::Semicolon,
+        KeyCode::Quote => P::Quote,
+        KeyCode::Comma => P::Comma,
+        KeyCode::Period => P::Period,
+        KeyCode::Slash => P::Slash,
+        KeyCode::IntlBackslash => P::IntlBackslash,
+        KeyCode::IntlRo => P::IntlRo,
+        KeyCode::IntlYen => P::IntlYen,
+        KeyCode::Space => P::Space,
+        KeyCode::Enter => P::Enter,
+        KeyCode::Tab => P::Tab,
+        KeyCode::Backspace => P::Backspace,
+        KeyCode::Escape => P::Escape,
+        KeyCode::CapsLock => P::CapsLock,
+        KeyCode::ContextMenu => P::ContextMenu,
+        KeyCode::ShiftLeft => P::ShiftLeft,
+        KeyCode::ShiftRight => P::ShiftRight,
+        KeyCode::ControlLeft => P::ControlLeft,
+        KeyCode::ControlRight => P::ControlRight,
+        KeyCode::AltLeft => P::AltLeft,
+        KeyCode::AltRight => P::AltRight,
+        KeyCode::SuperLeft => P::SuperLeft,
+        KeyCode::SuperRight => P::SuperRight,
+        KeyCode::Insert => P::Insert,
+        KeyCode::Delete => P::Delete,
+        KeyCode::Home => P::Home,
+        KeyCode::End => P::End,
+        KeyCode::PageUp => P::PageUp,
+        KeyCode::PageDown => P::PageDown,
+        KeyCode::ArrowUp => P::ArrowUp,
+        KeyCode::ArrowDown => P::ArrowDown,
+        KeyCode::ArrowLeft => P::ArrowLeft,
+        KeyCode::ArrowRight => P::ArrowRight,
+        KeyCode::PrintScreen => P::PrintScreen,
+        KeyCode::ScrollLock => P::ScrollLock,
+        KeyCode::Pause => P::Pause,
+        KeyCode::NumLock => P::NumLock,
+        KeyCode::Numpad0 => P::Numpad0,
+        KeyCode::Numpad1 => P::Numpad1,
+        KeyCode::Numpad2 => P::Numpad2,
+        KeyCode::Numpad3 => P::Numpad3,
+        KeyCode::Numpad4 => P::Numpad4,
+        KeyCode::Numpad5 => P::Numpad5,
+        KeyCode::Numpad6 => P::Numpad6,
+        KeyCode::Numpad7 => P::Numpad7,
+        KeyCode::Numpad8 => P::Numpad8,
+        KeyCode::Numpad9 => P::Numpad9,
+        KeyCode::NumpadAdd => P::NumpadAdd,
+        KeyCode::NumpadSubtract => P::NumpadSubtract,
+        KeyCode::NumpadMultiply => P::NumpadMultiply,
+        KeyCode::NumpadDivide => P::NumpadDivide,
+        KeyCode::NumpadDecimal => P::NumpadDecimal,
+        KeyCode::NumpadComma => P::NumpadComma,
+        KeyCode::NumpadEnter => P::NumpadEnter,
+        KeyCode::NumpadEqual => P::NumpadEqual,
+        KeyCode::F1 => P::F1,
+        KeyCode::F2 => P::F2,
+        KeyCode::F3 => P::F3,
+        KeyCode::F4 => P::F4,
+        KeyCode::F5 => P::F5,
+        KeyCode::F6 => P::F6,
+        KeyCode::F7 => P::F7,
+        KeyCode::F8 => P::F8,
+        KeyCode::F9 => P::F9,
+        KeyCode::F10 => P::F10,
+        KeyCode::F11 => P::F11,
+        KeyCode::F12 => P::F12,
+        KeyCode::F13 => P::F13,
+        KeyCode::F14 => P::F14,
+        KeyCode::F15 => P::F15,
+        KeyCode::F16 => P::F16,
+        KeyCode::F17 => P::F17,
+        KeyCode::F18 => P::F18,
+        KeyCode::F19 => P::F19,
+        KeyCode::F20 => P::F20,
+        KeyCode::F21 => P::F21,
+        KeyCode::F22 => P::F22,
+        KeyCode::F23 => P::F23,
+        KeyCode::F24 => P::F24,
+        other => P::Unidentified(unnamed_code(other)),
+    }
+}
+
+/// Mã engine cấp cho phím winit có tên nhưng chưa có tên trong [`PhysicalKey`]: bit
+/// [`ENGINE_CODE_TAG`] cộng thứ tự cố định (khác nhau từng phím). Phím winit thêm ở bản sau (enum
+/// `#[non_exhaustive]`) ra `0` (không biết mã) cho tới khi được thêm vào bảng.
+fn unnamed_code(code: KeyCode) -> u32 {
+    let index = match code {
+        KeyCode::Convert => 1,
+        KeyCode::KanaMode => 2,
+        KeyCode::Lang1 => 3,
+        KeyCode::Lang2 => 4,
+        KeyCode::Lang3 => 5,
+        KeyCode::Lang4 => 6,
+        KeyCode::Lang5 => 7,
+        KeyCode::NonConvert => 8,
+        KeyCode::Help => 9,
+        KeyCode::NumpadBackspace => 10,
+        KeyCode::NumpadClear => 11,
+        KeyCode::NumpadClearEntry => 12,
+        KeyCode::NumpadHash => 13,
+        KeyCode::NumpadMemoryAdd => 14,
+        KeyCode::NumpadMemoryClear => 15,
+        KeyCode::NumpadMemoryRecall => 16,
+        KeyCode::NumpadMemoryStore => 17,
+        KeyCode::NumpadMemorySubtract => 18,
+        KeyCode::NumpadParenLeft => 19,
+        KeyCode::NumpadParenRight => 20,
+        KeyCode::NumpadStar => 21,
+        KeyCode::Fn => 22,
+        KeyCode::FnLock => 23,
+        KeyCode::BrowserBack => 24,
+        KeyCode::BrowserFavorites => 25,
+        KeyCode::BrowserForward => 26,
+        KeyCode::BrowserHome => 27,
+        KeyCode::BrowserRefresh => 28,
+        KeyCode::BrowserSearch => 29,
+        KeyCode::BrowserStop => 30,
+        KeyCode::Eject => 31,
+        KeyCode::LaunchApp1 => 32,
+        KeyCode::LaunchApp2 => 33,
+        KeyCode::LaunchMail => 34,
+        KeyCode::MediaPlayPause => 35,
+        KeyCode::MediaSelect => 36,
+        KeyCode::MediaStop => 37,
+        KeyCode::MediaTrackNext => 38,
+        KeyCode::MediaTrackPrevious => 39,
+        KeyCode::Power => 40,
+        KeyCode::Sleep => 41,
+        KeyCode::AudioVolumeDown => 42,
+        KeyCode::AudioVolumeMute => 43,
+        KeyCode::AudioVolumeUp => 44,
+        KeyCode::WakeUp => 45,
+        KeyCode::Meta => 46,
+        KeyCode::Hyper => 47,
+        KeyCode::Turbo => 48,
+        KeyCode::Abort => 49,
+        KeyCode::Resume => 50,
+        KeyCode::Suspend => 51,
+        KeyCode::Again => 52,
+        KeyCode::Copy => 53,
+        KeyCode::Cut => 54,
+        KeyCode::Find => 55,
+        KeyCode::Open => 56,
+        KeyCode::Paste => 57,
+        KeyCode::Props => 58,
+        KeyCode::Select => 59,
+        KeyCode::Undo => 60,
+        KeyCode::Hiragana => 61,
+        KeyCode::Katakana => 62,
+        KeyCode::F25 => 63,
+        KeyCode::F26 => 64,
+        KeyCode::F27 => 65,
+        KeyCode::F28 => 66,
+        KeyCode::F29 => 67,
+        KeyCode::F30 => 68,
+        KeyCode::F31 => 69,
+        KeyCode::F32 => 70,
+        KeyCode::F33 => 71,
+        KeyCode::F34 => 72,
+        KeyCode::F35 => 73,
+        _ => return 0,
+    };
+    ENGINE_CODE_TAG | index
 }
 
 pub(crate) fn map_cursor(icon: CursorIcon) -> WinitCursor {
@@ -256,6 +491,305 @@ mod tests {
             Key::Character("Đ".into())
         );
         assert_eq!(map_key(&WinitKey::Dead(None)), Key::Unidentified);
+    }
+
+    /// Mọi `KeyCode` có tên trong `PhysicalKey`, theo đúng thứ tự khai báo của `PhysicalKey`.
+    const NAMED_CODES: &[(KeyCode, PhysicalKey)] = {
+        use PhysicalKey as P;
+        &[
+            (KeyCode::KeyA, P::KeyA),
+            (KeyCode::KeyB, P::KeyB),
+            (KeyCode::KeyC, P::KeyC),
+            (KeyCode::KeyD, P::KeyD),
+            (KeyCode::KeyE, P::KeyE),
+            (KeyCode::KeyF, P::KeyF),
+            (KeyCode::KeyG, P::KeyG),
+            (KeyCode::KeyH, P::KeyH),
+            (KeyCode::KeyI, P::KeyI),
+            (KeyCode::KeyJ, P::KeyJ),
+            (KeyCode::KeyK, P::KeyK),
+            (KeyCode::KeyL, P::KeyL),
+            (KeyCode::KeyM, P::KeyM),
+            (KeyCode::KeyN, P::KeyN),
+            (KeyCode::KeyO, P::KeyO),
+            (KeyCode::KeyP, P::KeyP),
+            (KeyCode::KeyQ, P::KeyQ),
+            (KeyCode::KeyR, P::KeyR),
+            (KeyCode::KeyS, P::KeyS),
+            (KeyCode::KeyT, P::KeyT),
+            (KeyCode::KeyU, P::KeyU),
+            (KeyCode::KeyV, P::KeyV),
+            (KeyCode::KeyW, P::KeyW),
+            (KeyCode::KeyX, P::KeyX),
+            (KeyCode::KeyY, P::KeyY),
+            (KeyCode::KeyZ, P::KeyZ),
+            (KeyCode::Digit0, P::Digit0),
+            (KeyCode::Digit1, P::Digit1),
+            (KeyCode::Digit2, P::Digit2),
+            (KeyCode::Digit3, P::Digit3),
+            (KeyCode::Digit4, P::Digit4),
+            (KeyCode::Digit5, P::Digit5),
+            (KeyCode::Digit6, P::Digit6),
+            (KeyCode::Digit7, P::Digit7),
+            (KeyCode::Digit8, P::Digit8),
+            (KeyCode::Digit9, P::Digit9),
+            (KeyCode::Backquote, P::Backquote),
+            (KeyCode::Minus, P::Minus),
+            (KeyCode::Equal, P::Equal),
+            (KeyCode::BracketLeft, P::BracketLeft),
+            (KeyCode::BracketRight, P::BracketRight),
+            (KeyCode::Backslash, P::Backslash),
+            (KeyCode::Semicolon, P::Semicolon),
+            (KeyCode::Quote, P::Quote),
+            (KeyCode::Comma, P::Comma),
+            (KeyCode::Period, P::Period),
+            (KeyCode::Slash, P::Slash),
+            (KeyCode::IntlBackslash, P::IntlBackslash),
+            (KeyCode::IntlRo, P::IntlRo),
+            (KeyCode::IntlYen, P::IntlYen),
+            (KeyCode::Space, P::Space),
+            (KeyCode::Enter, P::Enter),
+            (KeyCode::Tab, P::Tab),
+            (KeyCode::Backspace, P::Backspace),
+            (KeyCode::Escape, P::Escape),
+            (KeyCode::CapsLock, P::CapsLock),
+            (KeyCode::ContextMenu, P::ContextMenu),
+            (KeyCode::ShiftLeft, P::ShiftLeft),
+            (KeyCode::ShiftRight, P::ShiftRight),
+            (KeyCode::ControlLeft, P::ControlLeft),
+            (KeyCode::ControlRight, P::ControlRight),
+            (KeyCode::AltLeft, P::AltLeft),
+            (KeyCode::AltRight, P::AltRight),
+            (KeyCode::SuperLeft, P::SuperLeft),
+            (KeyCode::SuperRight, P::SuperRight),
+            (KeyCode::Insert, P::Insert),
+            (KeyCode::Delete, P::Delete),
+            (KeyCode::Home, P::Home),
+            (KeyCode::End, P::End),
+            (KeyCode::PageUp, P::PageUp),
+            (KeyCode::PageDown, P::PageDown),
+            (KeyCode::ArrowUp, P::ArrowUp),
+            (KeyCode::ArrowDown, P::ArrowDown),
+            (KeyCode::ArrowLeft, P::ArrowLeft),
+            (KeyCode::ArrowRight, P::ArrowRight),
+            (KeyCode::PrintScreen, P::PrintScreen),
+            (KeyCode::ScrollLock, P::ScrollLock),
+            (KeyCode::Pause, P::Pause),
+            (KeyCode::NumLock, P::NumLock),
+            (KeyCode::Numpad0, P::Numpad0),
+            (KeyCode::Numpad1, P::Numpad1),
+            (KeyCode::Numpad2, P::Numpad2),
+            (KeyCode::Numpad3, P::Numpad3),
+            (KeyCode::Numpad4, P::Numpad4),
+            (KeyCode::Numpad5, P::Numpad5),
+            (KeyCode::Numpad6, P::Numpad6),
+            (KeyCode::Numpad7, P::Numpad7),
+            (KeyCode::Numpad8, P::Numpad8),
+            (KeyCode::Numpad9, P::Numpad9),
+            (KeyCode::NumpadAdd, P::NumpadAdd),
+            (KeyCode::NumpadSubtract, P::NumpadSubtract),
+            (KeyCode::NumpadMultiply, P::NumpadMultiply),
+            (KeyCode::NumpadDivide, P::NumpadDivide),
+            (KeyCode::NumpadDecimal, P::NumpadDecimal),
+            (KeyCode::NumpadComma, P::NumpadComma),
+            (KeyCode::NumpadEnter, P::NumpadEnter),
+            (KeyCode::NumpadEqual, P::NumpadEqual),
+            (KeyCode::F1, P::F1),
+            (KeyCode::F2, P::F2),
+            (KeyCode::F3, P::F3),
+            (KeyCode::F4, P::F4),
+            (KeyCode::F5, P::F5),
+            (KeyCode::F6, P::F6),
+            (KeyCode::F7, P::F7),
+            (KeyCode::F8, P::F8),
+            (KeyCode::F9, P::F9),
+            (KeyCode::F10, P::F10),
+            (KeyCode::F11, P::F11),
+            (KeyCode::F12, P::F12),
+            (KeyCode::F13, P::F13),
+            (KeyCode::F14, P::F14),
+            (KeyCode::F15, P::F15),
+            (KeyCode::F16, P::F16),
+            (KeyCode::F17, P::F17),
+            (KeyCode::F18, P::F18),
+            (KeyCode::F19, P::F19),
+            (KeyCode::F20, P::F20),
+            (KeyCode::F21, P::F21),
+            (KeyCode::F22, P::F22),
+            (KeyCode::F23, P::F23),
+            (KeyCode::F24, P::F24),
+        ]
+    };
+
+    /// Mọi `KeyCode` còn lại của winit 0.30 (chưa có tên trong `PhysicalKey`). Cùng `NAMED_CODES`
+    /// là đủ 194 biến thể của `KeyCode` ở winit 0.30.13.
+    const UNNAMED_CODES: &[KeyCode] = &[
+        KeyCode::Convert,
+        KeyCode::KanaMode,
+        KeyCode::Lang1,
+        KeyCode::Lang2,
+        KeyCode::Lang3,
+        KeyCode::Lang4,
+        KeyCode::Lang5,
+        KeyCode::NonConvert,
+        KeyCode::Help,
+        KeyCode::NumpadBackspace,
+        KeyCode::NumpadClear,
+        KeyCode::NumpadClearEntry,
+        KeyCode::NumpadHash,
+        KeyCode::NumpadMemoryAdd,
+        KeyCode::NumpadMemoryClear,
+        KeyCode::NumpadMemoryRecall,
+        KeyCode::NumpadMemoryStore,
+        KeyCode::NumpadMemorySubtract,
+        KeyCode::NumpadParenLeft,
+        KeyCode::NumpadParenRight,
+        KeyCode::NumpadStar,
+        KeyCode::Fn,
+        KeyCode::FnLock,
+        KeyCode::BrowserBack,
+        KeyCode::BrowserFavorites,
+        KeyCode::BrowserForward,
+        KeyCode::BrowserHome,
+        KeyCode::BrowserRefresh,
+        KeyCode::BrowserSearch,
+        KeyCode::BrowserStop,
+        KeyCode::Eject,
+        KeyCode::LaunchApp1,
+        KeyCode::LaunchApp2,
+        KeyCode::LaunchMail,
+        KeyCode::MediaPlayPause,
+        KeyCode::MediaSelect,
+        KeyCode::MediaStop,
+        KeyCode::MediaTrackNext,
+        KeyCode::MediaTrackPrevious,
+        KeyCode::Power,
+        KeyCode::Sleep,
+        KeyCode::AudioVolumeDown,
+        KeyCode::AudioVolumeMute,
+        KeyCode::AudioVolumeUp,
+        KeyCode::WakeUp,
+        KeyCode::Meta,
+        KeyCode::Hyper,
+        KeyCode::Turbo,
+        KeyCode::Abort,
+        KeyCode::Resume,
+        KeyCode::Suspend,
+        KeyCode::Again,
+        KeyCode::Copy,
+        KeyCode::Cut,
+        KeyCode::Find,
+        KeyCode::Open,
+        KeyCode::Paste,
+        KeyCode::Props,
+        KeyCode::Select,
+        KeyCode::Undo,
+        KeyCode::Hiragana,
+        KeyCode::Katakana,
+        KeyCode::F25,
+        KeyCode::F26,
+        KeyCode::F27,
+        KeyCode::F28,
+        KeyCode::F29,
+        KeyCode::F30,
+        KeyCode::F31,
+        KeyCode::F32,
+        KeyCode::F33,
+        KeyCode::F34,
+        KeyCode::F35,
+    ];
+
+    #[test]
+    fn physical_named_codes_map_one_to_one() {
+        assert_eq!(NAMED_CODES.len(), 121);
+        for &(code, expected) in NAMED_CODES {
+            assert_eq!(
+                map_physical(WinitPhysical::Code(code)),
+                expected,
+                "{code:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn physical_unnamed_codes_get_distinct_engine_codes() {
+        assert_eq!(UNNAMED_CODES.len(), 73);
+        for &code in UNNAMED_CODES {
+            let PhysicalKey::Unidentified(raw) = map_physical(WinitPhysical::Code(code)) else {
+                panic!("{code:?} phải là Unidentified");
+            };
+            assert_ne!(raw & ENGINE_CODE_TAG, 0, "{code:?}: thiếu bit mã engine");
+            assert_ne!(
+                raw & !ENGINE_CODE_TAG,
+                0,
+                "{code:?}: thiếu trong bảng unnamed_code"
+            );
+        }
+    }
+
+    #[test]
+    fn physical_mapping_is_injective_over_every_winit_code() {
+        // Hai phím khác nhau không bao giờ ra cùng `PhysicalKey`: ghép nhấn/nhả không nhầm phím.
+        let all: Vec<PhysicalKey> = NAMED_CODES
+            .iter()
+            .map(|&(code, _)| code)
+            .chain(UNNAMED_CODES.iter().copied())
+            .map(|code| map_physical(WinitPhysical::Code(code)))
+            .collect();
+        assert_eq!(all.len(), 194);
+        let distinct: std::collections::HashSet<PhysicalKey> = all.iter().copied().collect();
+        assert_eq!(distinct.len(), all.len());
+    }
+
+    #[test]
+    fn physical_native_codes_pass_through_without_the_engine_bit() {
+        let native = |code| map_physical(WinitPhysical::Unidentified(code));
+        assert_eq!(
+            native(NativeKeyCode::Windows(0xE05F)),
+            PhysicalKey::Unidentified(0xE05F)
+        );
+        assert_eq!(
+            native(NativeKeyCode::MacOS(0x7F)),
+            PhysicalKey::Unidentified(0x7F)
+        );
+        assert_eq!(
+            native(NativeKeyCode::Xkb(300)),
+            PhysicalKey::Unidentified(300)
+        );
+        assert_eq!(
+            native(NativeKeyCode::Android(42)),
+            PhysicalKey::Unidentified(42)
+        );
+        // Mã gốc có bit cao (không gặp thực tế) bị xoá bit để không trùng mã engine cấp.
+        assert_eq!(
+            native(NativeKeyCode::Xkb(ENGINE_CODE_TAG | 5)),
+            PhysicalKey::Unidentified(5)
+        );
+        assert_eq!(
+            native(NativeKeyCode::Unidentified),
+            PhysicalKey::Unidentified(0)
+        );
+    }
+
+    #[test]
+    fn physical_ignores_shift_and_layout() {
+        // Cùng vị trí phím, phím logic khác nhau (Shift, AZERTY): phím vật lý như nhau.
+        assert_eq!(
+            map_physical(WinitPhysical::Code(KeyCode::Digit1)),
+            PhysicalKey::Digit1
+        );
+        assert_eq!(
+            map_key(&WinitKey::Character("!".into())),
+            Key::Character("!".into())
+        );
+        assert_eq!(
+            map_key(&WinitKey::Character("1".into())),
+            Key::Character("1".into())
+        );
+        assert_eq!(
+            map_physical(WinitPhysical::Code(KeyCode::KeyQ)),
+            PhysicalKey::KeyQ
+        );
     }
 
     #[test]

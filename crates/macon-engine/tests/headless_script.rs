@@ -8,7 +8,9 @@ use std::time::Duration;
 use macon_engine::Error;
 use macon_engine::geometry::{Point, Size};
 use macon_engine::headless::{HeadlessConfig, HeadlessRunner, InputScript, TimeMode, run};
-use macon_engine::input::{ButtonState, Key, Modifiers, NamedKey, PointerButton};
+use std::collections::HashSet;
+
+use macon_engine::input::{ButtonState, Key, Modifiers, NamedKey, PhysicalKey, PointerButton};
 use macon_engine::platform::{App, Context, PlatformEvent};
 
 fn ms(n: u64) -> Duration {
@@ -50,12 +52,7 @@ fn finish(result: Result<(), Error>) -> Option<()> {
 }
 
 fn key(key: Key, state: ButtonState) -> PlatformEvent {
-    PlatformEvent::Key {
-        key,
-        state,
-        repeat: false,
-        modifiers: Modifiers::default(),
-    }
+    PlatformEvent::key(key, state, false, Modifiers::default())
 }
 
 #[test]
@@ -113,6 +110,96 @@ fn scripted_keys_and_pointer_events_are_delivered_unchanged() {
         return;
     }
     assert_eq!(log.lock().unwrap()[1..], [focus, moved, click, enter]);
+}
+
+/// Ghép nhấn/nhả như một ứng dụng: theo phím vật lý và (để đối chiếu) theo phím logic.
+#[derive(Default)]
+struct Held {
+    by_physical: HashSet<PhysicalKey>,
+    /// `Key` không băm được: danh sách nhỏ là đủ.
+    by_logical: Vec<Key>,
+}
+
+struct TrackHeld(Arc<Mutex<Held>>);
+
+impl App for TrackHeld {
+    fn event(&mut self, event: PlatformEvent, _ctx: &mut Context) {
+        if let PlatformEvent::Key {
+            key,
+            physical,
+            state,
+            ..
+        } = event
+        {
+            let mut held = self.0.lock().unwrap();
+            match state {
+                ButtonState::Pressed => {
+                    held.by_physical.insert(physical);
+                    held.by_logical.push(key);
+                }
+                ButtonState::Released => {
+                    held.by_physical.remove(&physical);
+                    held.by_logical.retain(|k| *k != key);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn shift_released_first_still_pairs_press_and_release_by_physical_key() {
+    // Nhấn Shift+1 ("!"), thả Shift trước, rồi nhả phím 1 ("1"): kịch bản kẹt phím của u6-r3.
+    let shift = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    let none = Modifiers::default();
+    let script = InputScript::new()
+        .with_key(
+            ms(1),
+            Key::Unidentified,
+            PhysicalKey::ShiftLeft,
+            ButtonState::Pressed,
+            none,
+        )
+        .unwrap()
+        .with(ms(1), PlatformEvent::ModifiersChanged(shift))
+        .unwrap()
+        .with_key(
+            ms(2),
+            Key::Character("!".into()),
+            PhysicalKey::Digit1,
+            ButtonState::Pressed,
+            shift,
+        )
+        .unwrap()
+        .with_key(
+            ms(3),
+            Key::Unidentified,
+            PhysicalKey::ShiftLeft,
+            ButtonState::Released,
+            shift,
+        )
+        .unwrap()
+        .with(ms(3), PlatformEvent::ModifiersChanged(none))
+        .unwrap()
+        .with_key(
+            ms(4),
+            Key::Character("1".into()),
+            PhysicalKey::Digit1,
+            ButtonState::Released,
+            none,
+        )
+        .unwrap();
+    let held = Arc::new(Mutex::new(Held::default()));
+    let runner = HeadlessRunner::new(config(ms(20))).with_script(script);
+    if finish(runner.run(TrackHeld(held.clone()), |_| {})).is_none() {
+        return;
+    }
+    let held = held.lock().unwrap();
+    assert!(held.by_physical.is_empty(), "{:?}", held.by_physical);
+    // Ghép theo phím logic thì "!" kẹt lại: đây là lỗi mà phím vật lý sửa.
+    assert!(held.by_logical.contains(&Key::Character("!".into())));
 }
 
 #[test]

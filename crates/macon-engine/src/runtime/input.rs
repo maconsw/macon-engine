@@ -227,6 +227,376 @@ pub enum Key {
     Unidentified,
 }
 
+/// Bit cao của [`PhysicalKey::Unidentified`] đánh dấu mã do engine cấp (phím nền tảng nhận ra
+/// nhưng engine chưa đặt tên); không có bit này là mã quét gốc của hệ điều hành.
+pub(crate) const ENGINE_CODE_TAG: u32 = 0x8000_0000;
+
+/// Phím vật lý: VỊ TRÍ của phím trên bàn phím, không đổi theo Shift, Caps Lock, bố cục hay IME.
+///
+/// Tên theo vị trí trên bàn phím US (chuẩn `KeyboardEvent.code` của W3C): nhấn phím ở vị trí
+/// <kbd>Q</kbd> của bàn phím US luôn ra [`PhysicalKey::KeyQ`], kể cả khi bố cục là AZERTY (phím
+/// logic `"a"`). Dùng để GHÉP lần nhấn với lần nhả của cùng một phím, và cho phím tắt theo vị trí
+/// (vd. WASD). Văn bản và phím tắt theo chữ thì dùng phím logic [`Key`] và `TextInput`.
+///
+/// Vì sao cần: phím logic của lần nhả có thể khác lần nhấn. Nhấn <kbd>Shift</kbd>+<kbd>1</kbd>
+/// ra `Key::Character("!")`, thả Shift trước rồi nhả <kbd>1</kbd> thì lần nhả là
+/// `Key::Character("1")`; ghép theo phím logic sẽ không tìm thấy lần nhấn và phím "kẹt". Cả hai
+/// sự kiện đều có `physical: PhysicalKey::Digit1`.
+///
+/// `Copy`, so sánh và băm được (dùng làm khoá `HashMap`/`HashSet`):
+///
+/// ```
+/// use std::collections::HashMap;
+/// use macon_engine::input::{ButtonState, Key, Modifiers, PhysicalKey};
+/// use macon_engine::platform::PlatformEvent;
+///
+/// /// Phím đang giữ theo vị trí; giá trị là phím logic lúc NHẤN.
+/// #[derive(Default)]
+/// struct HeldKeys(HashMap<PhysicalKey, Key>);
+///
+/// impl HeldKeys {
+///     /// Trả phím logic lúc nhấn khi ghép được lần nhả.
+///     fn on_event(&mut self, event: &PlatformEvent) -> Option<Key> {
+///         let PlatformEvent::Key { key, physical, state, .. } = event else {
+///             return None;
+///         };
+///         match state {
+///             ButtonState::Pressed => {
+///                 self.0.insert(*physical, key.clone());
+///                 None
+///             }
+///             ButtonState::Released => self.0.remove(physical),
+///         }
+///     }
+/// }
+///
+/// let shift = Modifiers { shift: true, ..Modifiers::default() };
+/// let mut held = HeldKeys::default();
+/// let bang = Key::Character("!".into());
+/// let one = Key::Character("1".into());
+/// let digit1 = PhysicalKey::Digit1;
+/// held.on_event(&PlatformEvent::key_with_physical(bang.clone(), digit1, ButtonState::Pressed, false, shift));
+/// // Shift đã thả trước: lần nhả ra "1", vẫn ghép được với lần nhấn "!".
+/// let released = held.on_event(&PlatformEvent::key_with_physical(one, digit1, ButtonState::Released, false, Modifiers::default()));
+/// assert_eq!(released, Some(bang));
+/// assert!(held.0.is_empty());
+/// ```
+///
+/// `#[non_exhaustive]`: sẽ còn thêm phím có tên, nên bên ngoài crate `match` phải có nhánh `_`.
+/// Phím nay là `Unidentified(mã)` có thể có tên riêng ở bản sau; ghép nhấn/nhả bằng `==` trong
+/// cùng một lần chạy không bị ảnh hưởng.
+///
+/// ```compile_fail,E0004
+/// // Thiếu nhánh `_`: phải KHÔNG biên dịch được (enum là `#[non_exhaustive]`).
+/// use macon_engine::input::PhysicalKey;
+///
+/// fn is_digit_one(key: PhysicalKey) -> bool {
+///     match key {
+///         PhysicalKey::Digit1 => true,
+///         PhysicalKey::Unidentified(_) => false,
+///     }
+/// }
+/// ```
+///
+/// Cách viết đúng: luôn có nhánh `_`.
+///
+/// ```
+/// use macon_engine::input::PhysicalKey;
+///
+/// fn is_wasd(key: PhysicalKey) -> bool {
+///     match key {
+///         PhysicalKey::KeyW | PhysicalKey::KeyA | PhysicalKey::KeyS | PhysicalKey::KeyD => true,
+///         _ => false,
+///     }
+/// }
+/// assert!(is_wasd(PhysicalKey::KeyA));
+/// assert!(!is_wasd(PhysicalKey::Unidentified(0)));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+#[allow(missing_docs)] // Tên phím theo `KeyboardEvent.code` của W3C, tự giải thích; mục lạ có tài liệu riêng.
+pub enum PhysicalKey {
+    // Chữ và số hàng trên.
+    KeyA,
+    KeyB,
+    KeyC,
+    KeyD,
+    KeyE,
+    KeyF,
+    KeyG,
+    KeyH,
+    KeyI,
+    KeyJ,
+    KeyK,
+    KeyL,
+    KeyM,
+    KeyN,
+    KeyO,
+    KeyP,
+    KeyQ,
+    KeyR,
+    KeyS,
+    KeyT,
+    KeyU,
+    KeyV,
+    KeyW,
+    KeyX,
+    KeyY,
+    KeyZ,
+    Digit0,
+    Digit1,
+    Digit2,
+    Digit3,
+    Digit4,
+    Digit5,
+    Digit6,
+    Digit7,
+    Digit8,
+    Digit9,
+    // Dấu câu (tên theo ký tự in trên bàn phím US).
+    /// <kbd>`</kbd> trên bàn phím US (phím 半角/全角 trên bàn phím Nhật).
+    Backquote,
+    Minus,
+    Equal,
+    BracketLeft,
+    BracketRight,
+    /// <kbd>\\</kbd> trên bàn phím US (101 phím); <kbd>#</kbd> trên bàn phím UK.
+    Backslash,
+    Semicolon,
+    Quote,
+    Comma,
+    Period,
+    Slash,
+    /// Phím thêm cạnh Shift trái trên bàn phím 102 phím (ISO), vd. <kbd>\\</kbd> trên bàn phím UK.
+    IntlBackslash,
+    /// Phím <kbd>ろ</kbd> trên bàn phím Nhật (cạnh Shift phải).
+    IntlRo,
+    /// Phím <kbd>¥</kbd> trên bàn phím Nhật.
+    IntlYen,
+    // Phím chức năng chung.
+    Space,
+    Enter,
+    Tab,
+    Backspace,
+    Escape,
+    CapsLock,
+    ContextMenu,
+    // Phím bổ trợ, phân biệt trái/phải.
+    ShiftLeft,
+    ShiftRight,
+    ControlLeft,
+    ControlRight,
+    AltLeft,
+    AltRight,
+    /// Phím logo trái (Windows, Command).
+    SuperLeft,
+    /// Phím logo phải (Windows, Command).
+    SuperRight,
+    // Điều hướng.
+    Insert,
+    Delete,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    ArrowUp,
+    ArrowDown,
+    ArrowLeft,
+    ArrowRight,
+    // Khối hệ thống.
+    PrintScreen,
+    ScrollLock,
+    Pause,
+    // Bàn số.
+    NumLock,
+    Numpad0,
+    Numpad1,
+    Numpad2,
+    Numpad3,
+    Numpad4,
+    Numpad5,
+    Numpad6,
+    Numpad7,
+    Numpad8,
+    Numpad9,
+    NumpadAdd,
+    NumpadSubtract,
+    NumpadMultiply,
+    NumpadDivide,
+    NumpadDecimal,
+    NumpadComma,
+    NumpadEnter,
+    NumpadEqual,
+    // Phím F.
+    F1,
+    F2,
+    F3,
+    F4,
+    F5,
+    F6,
+    F7,
+    F8,
+    F9,
+    F10,
+    F11,
+    F12,
+    F13,
+    F14,
+    F15,
+    F16,
+    F17,
+    F18,
+    F19,
+    F20,
+    F21,
+    F22,
+    F23,
+    F24,
+    /// Phím chưa có tên ở đây (vd. phím media, F25+), kèm mã thô ổn định trong một lần chạy.
+    ///
+    /// Hai sự kiện của CÙNG một phím có cùng mã, hai phím khác nhau có mã khác nhau, nên vẫn ghép
+    /// nhấn/nhả được bằng `==`. Riêng `Unidentified(0)` nghĩa là KHÔNG biết mã (hệ điều hành không
+    /// báo, hoặc kịch bản headless gõ ký tự ngoài bố cục US): mọi phím như vậy trùng nhau, nên ghép
+    /// nhấn/nhả bằng nó không tin được; khi đó dùng thêm phím logic.
+    ///
+    /// Giá trị chỉ để so sánh, KHÔNG phải hợp đồng: mã dưới `0x8000_0000` là mã quét gốc của hệ
+    /// điều hành (scancode Windows, keycode XKB/macOS/Android), mã có bit cao là mã engine cấp cho
+    /// phím mà nền tảng nhận ra nhưng engine chưa đặt tên. Mã có thể đổi giữa các bản và giữa các máy.
+    Unidentified(u32),
+}
+
+impl PhysicalKey {
+    /// Phím vật lý ở bố cục US gõ ra ký tự `ch` (có hoặc không Shift), hoặc `Unidentified(0)` nếu
+    /// không có. Chữ hoa và thường cùng phím; `'!'` là [`PhysicalKey::Digit1`]; `'\n'`/`'\r'` là
+    /// `Enter`, `'\t'` là `Tab`. Dùng để đoán phím vật lý cho sự kiện tổng hợp (headless, test).
+    pub(crate) const fn us_layout_for_char(ch: char) -> Self {
+        use PhysicalKey as P;
+        match ch.to_ascii_lowercase() {
+            'a' => P::KeyA,
+            'b' => P::KeyB,
+            'c' => P::KeyC,
+            'd' => P::KeyD,
+            'e' => P::KeyE,
+            'f' => P::KeyF,
+            'g' => P::KeyG,
+            'h' => P::KeyH,
+            'i' => P::KeyI,
+            'j' => P::KeyJ,
+            'k' => P::KeyK,
+            'l' => P::KeyL,
+            'm' => P::KeyM,
+            'n' => P::KeyN,
+            'o' => P::KeyO,
+            'p' => P::KeyP,
+            'q' => P::KeyQ,
+            'r' => P::KeyR,
+            's' => P::KeyS,
+            't' => P::KeyT,
+            'u' => P::KeyU,
+            'v' => P::KeyV,
+            'w' => P::KeyW,
+            'x' => P::KeyX,
+            'y' => P::KeyY,
+            'z' => P::KeyZ,
+            '0' | ')' => P::Digit0,
+            '1' | '!' => P::Digit1,
+            '2' | '@' => P::Digit2,
+            '3' | '#' => P::Digit3,
+            '4' | '$' => P::Digit4,
+            '5' | '%' => P::Digit5,
+            '6' | '^' => P::Digit6,
+            '7' | '&' => P::Digit7,
+            '8' | '*' => P::Digit8,
+            '9' | '(' => P::Digit9,
+            '`' | '~' => P::Backquote,
+            '-' | '_' => P::Minus,
+            '=' | '+' => P::Equal,
+            '[' | '{' => P::BracketLeft,
+            ']' | '}' => P::BracketRight,
+            '\\' | '|' => P::Backslash,
+            ';' | ':' => P::Semicolon,
+            '\'' | '"' => P::Quote,
+            ',' | '<' => P::Comma,
+            '.' | '>' => P::Period,
+            '/' | '?' => P::Slash,
+            ' ' => P::Space,
+            '\n' | '\r' => P::Enter,
+            '\t' => P::Tab,
+            '\u{8}' => P::Backspace,
+            '\u{1b}' => P::Escape,
+            '\u{7f}' => P::Delete,
+            _ => P::Unidentified(0),
+        }
+    }
+
+    /// Phím vật lý thường sinh ra phím có tên `key` (vd. `NamedKey::Enter` là [`PhysicalKey::Enter`]).
+    pub(crate) const fn for_named(key: NamedKey) -> Self {
+        use PhysicalKey as P;
+        // Cố ý không có nhánh `_`: thêm `NamedKey` mới buộc chọn phím vật lý cho nó.
+        match key {
+            NamedKey::Enter => P::Enter,
+            NamedKey::Escape => P::Escape,
+            NamedKey::Tab => P::Tab,
+            NamedKey::Backspace => P::Backspace,
+            NamedKey::Delete => P::Delete,
+            NamedKey::Space => P::Space,
+            NamedKey::ArrowUp => P::ArrowUp,
+            NamedKey::ArrowDown => P::ArrowDown,
+            NamedKey::ArrowLeft => P::ArrowLeft,
+            NamedKey::ArrowRight => P::ArrowRight,
+            NamedKey::Home => P::Home,
+            NamedKey::End => P::End,
+            NamedKey::PageUp => P::PageUp,
+            NamedKey::PageDown => P::PageDown,
+            NamedKey::Insert => P::Insert,
+            NamedKey::ContextMenu => P::ContextMenu,
+            NamedKey::Pause => P::Pause,
+            NamedKey::PrintScreen => P::PrintScreen,
+            NamedKey::ScrollLock => P::ScrollLock,
+            NamedKey::CapsLock => P::CapsLock,
+            NamedKey::NumLock => P::NumLock,
+            NamedKey::F1 => P::F1,
+            NamedKey::F2 => P::F2,
+            NamedKey::F3 => P::F3,
+            NamedKey::F4 => P::F4,
+            NamedKey::F5 => P::F5,
+            NamedKey::F6 => P::F6,
+            NamedKey::F7 => P::F7,
+            NamedKey::F8 => P::F8,
+            NamedKey::F9 => P::F9,
+            NamedKey::F10 => P::F10,
+            NamedKey::F11 => P::F11,
+            NamedKey::F12 => P::F12,
+            NamedKey::F13 => P::F13,
+            NamedKey::F14 => P::F14,
+            NamedKey::F15 => P::F15,
+            NamedKey::F16 => P::F16,
+            NamedKey::F17 => P::F17,
+            NamedKey::F18 => P::F18,
+            NamedKey::F19 => P::F19,
+            NamedKey::F20 => P::F20,
+            NamedKey::F21 => P::F21,
+            NamedKey::F22 => P::F22,
+            NamedKey::F23 => P::F23,
+            NamedKey::F24 => P::F24,
+        }
+    }
+
+    /// Đoán phím vật lý của phím logic `key` theo bố cục US: phím có tên theo [`for_named`](Self::for_named),
+    /// ký tự ASCII một byte theo [`us_layout_for_char`](Self::us_layout_for_char), còn lại
+    /// `Unidentified(0)`. Không cấp phát.
+    pub(crate) const fn guess_from_logical(key: &Key) -> Self {
+        match key {
+            Key::Named(named) => Self::for_named(*named),
+            Key::Character(text) => match text.as_bytes() {
+                [byte] if byte.is_ascii() => Self::us_layout_for_char(*byte as char),
+                _ => Self::Unidentified(0),
+            },
+            Key::Unidentified => Self::Unidentified(0),
+        }
+    }
+}
+
 /// Hình con trỏ chuột.
 ///
 /// `#[non_exhaustive]`: sẽ còn thêm hình (vd. đổi cỡ), nên bên ngoài crate `match` phải có nhánh `_`.
@@ -325,6 +695,135 @@ impl TextDedup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn us_layout_char_maps_both_shift_levels_to_one_key() {
+        for (chars, expected) in [
+            ("aA", PhysicalKey::KeyA),
+            ("zZ", PhysicalKey::KeyZ),
+            ("1!", PhysicalKey::Digit1),
+            ("2@", PhysicalKey::Digit2),
+            ("0)", PhysicalKey::Digit0),
+            ("`~", PhysicalKey::Backquote),
+            ("-_", PhysicalKey::Minus),
+            ("=+", PhysicalKey::Equal),
+            ("[{", PhysicalKey::BracketLeft),
+            ("]}", PhysicalKey::BracketRight),
+            ("\\|", PhysicalKey::Backslash),
+            (";:", PhysicalKey::Semicolon),
+            ("'\"", PhysicalKey::Quote),
+            (",<", PhysicalKey::Comma),
+            (".>", PhysicalKey::Period),
+            ("/?", PhysicalKey::Slash),
+            (" ", PhysicalKey::Space),
+            ("\n\r", PhysicalKey::Enter),
+            ("\t", PhysicalKey::Tab),
+            ("\u{8}", PhysicalKey::Backspace),
+            ("\u{1b}", PhysicalKey::Escape),
+            ("\u{7f}", PhysicalKey::Delete),
+        ] {
+            for ch in chars.chars() {
+                assert_eq!(PhysicalKey::us_layout_for_char(ch), expected, "{ch:?}");
+            }
+        }
+        for ch in ['ấ', 'Đ', '€', '😀', '\u{7}'] {
+            assert_eq!(
+                PhysicalKey::us_layout_for_char(ch),
+                PhysicalKey::Unidentified(0),
+                "{ch:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn guess_from_logical_uses_named_keys_and_single_ascii_chars() {
+        let guess = |key: Key| PhysicalKey::guess_from_logical(&key);
+        assert_eq!(guess(Key::Named(NamedKey::Enter)), PhysicalKey::Enter);
+        assert_eq!(
+            guess(Key::Named(NamedKey::ArrowLeft)),
+            PhysicalKey::ArrowLeft
+        );
+        assert_eq!(guess(Key::Named(NamedKey::F24)), PhysicalKey::F24);
+        assert_eq!(guess(Key::Named(NamedKey::NumLock)), PhysicalKey::NumLock);
+        assert_eq!(guess(Key::Character("!".into())), PhysicalKey::Digit1);
+        assert_eq!(guess(Key::Character("Q".into())), PhysicalKey::KeyQ);
+        // Nhiều ký tự hoặc ngoài ASCII: không đoán.
+        assert_eq!(
+            guess(Key::Character("ab".into())),
+            PhysicalKey::Unidentified(0)
+        );
+        assert_eq!(
+            guess(Key::Character("ấ".into())),
+            PhysicalKey::Unidentified(0)
+        );
+        assert_eq!(
+            guess(Key::Character(String::new())),
+            PhysicalKey::Unidentified(0)
+        );
+        assert_eq!(guess(Key::Unidentified), PhysicalKey::Unidentified(0));
+    }
+
+    #[test]
+    fn named_keys_have_distinct_physical_keys() {
+        use std::collections::HashSet;
+        let named = [
+            NamedKey::Enter,
+            NamedKey::Escape,
+            NamedKey::Tab,
+            NamedKey::Backspace,
+            NamedKey::Delete,
+            NamedKey::Space,
+            NamedKey::ArrowUp,
+            NamedKey::ArrowDown,
+            NamedKey::ArrowLeft,
+            NamedKey::ArrowRight,
+            NamedKey::Home,
+            NamedKey::End,
+            NamedKey::PageUp,
+            NamedKey::PageDown,
+            NamedKey::Insert,
+            NamedKey::ContextMenu,
+            NamedKey::Pause,
+            NamedKey::PrintScreen,
+            NamedKey::ScrollLock,
+            NamedKey::CapsLock,
+            NamedKey::NumLock,
+            NamedKey::F1,
+            NamedKey::F2,
+            NamedKey::F3,
+            NamedKey::F4,
+            NamedKey::F5,
+            NamedKey::F6,
+            NamedKey::F7,
+            NamedKey::F8,
+            NamedKey::F9,
+            NamedKey::F10,
+            NamedKey::F11,
+            NamedKey::F12,
+            NamedKey::F13,
+            NamedKey::F14,
+            NamedKey::F15,
+            NamedKey::F16,
+            NamedKey::F17,
+            NamedKey::F18,
+            NamedKey::F19,
+            NamedKey::F20,
+            NamedKey::F21,
+            NamedKey::F22,
+            NamedKey::F23,
+            NamedKey::F24,
+        ];
+        let physical: HashSet<PhysicalKey> = named
+            .iter()
+            .map(|&key| PhysicalKey::for_named(key))
+            .collect();
+        assert_eq!(physical.len(), named.len());
+        assert!(
+            !physical
+                .iter()
+                .any(|key| matches!(key, PhysicalKey::Unidentified(_)))
+        );
+    }
 
     #[test]
     fn key_text_filters_controls_and_shortcuts() {

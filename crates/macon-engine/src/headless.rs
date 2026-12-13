@@ -18,7 +18,7 @@ use crate::offscreen::{Image, OffscreenConfig, OffscreenRenderer};
 use crate::resource::ResourceBudget;
 use crate::runtime::context::Context;
 use crate::runtime::event::{App, PlatformEvent, preedit_cursor_is_valid};
-use crate::runtime::input::{ButtonState, Key, Modifiers, NamedKey};
+use crate::runtime::input::{ButtonState, Key, Modifiers, NamedKey, PhysicalKey};
 use crate::runtime::loop_state::{Commands, LoopState, settle};
 use crate::runtime::scheduler::{Proxy, TimerKind, Timers, Waker};
 use crate::runtime::time::{Clock, ManualClock, SystemClock};
@@ -394,6 +394,11 @@ impl InputScript {
     /// ký tự khác là `Key::Character`. Ký tự điều khiển (`\n`, `\t`) không sinh `TextInput`,
     /// giống đường cửa sổ. Không có phím bổ trợ.
     ///
+    /// Phím vật lý theo bố cục US, cùng giá trị cho lần nhấn và lần nhả của một ký tự: chữ hoa và
+    /// thường là `KeyA`..`KeyZ`, ký tự cần Shift là phím gõ ra nó (`'!'` là `Digit1`, `'?'` là
+    /// `Slash`), dấu cách/`\n`/`\t` là `Space`/`Enter`/`Tab`; ký tự ngoài bố cục US (vd. `'ấ'`) là
+    /// `PhysicalKey::Unidentified(0)`. Cần phím vật lý khác thì dùng [`with_key`](Self::with_key).
+    ///
     /// Số sự kiện cần (2 hoặc 3 mỗi ký tự) được tính trước khi cấp phát; nếu kịch bản sẽ vượt
     /// [`MAX_SCRIPT_EVENTS`] thì trả [`Error::Budget`] (kịch bản nhận theo giá trị nên bị bỏ) và không
     /// cấp phát gì cho sự kiện. Sự kiện mới được nối vào đuôi; chỉ khi mốc đầu của chúng sớm hơn sự
@@ -414,11 +419,15 @@ impl InputScript {
         for (i, ch) in text.chars().enumerate() {
             let when = at.saturating_add(step.saturating_mul(u32::try_from(i).unwrap_or(u32::MAX)));
             let (key, typed) = key_for_char(ch);
-            let key_event = |state| PlatformEvent::Key {
-                key: key.clone(),
-                state,
-                repeat: false,
-                modifiers: Modifiers::default(),
+            let physical = PhysicalKey::us_layout_for_char(ch);
+            let key_event = |state| {
+                PlatformEvent::key_with_physical(
+                    key.clone(),
+                    physical,
+                    state,
+                    false,
+                    Modifiers::default(),
+                )
             };
             added.push((when, key_event(ButtonState::Pressed)));
             if typed {
@@ -437,6 +446,41 @@ impl InputScript {
             self.events.sort_by_key(|(when, _)| *when);
         }
         Ok(self)
+    }
+
+    /// Thêm một sự kiện phím (không lặp) với phím logic và phím vật lý tường minh tại mốc `at`; như
+    /// [`with`](Self::with) với [`PlatformEvent::key_with_physical`]. Dùng khi phím vật lý không
+    /// suy được từ phím logic, vd. nhấn Shift+1 (`"!"`), thả Shift, rồi nhả phím 1 (`"1"`).
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use macon_engine::headless::InputScript;
+    /// use macon_engine::input::{ButtonState, Key, Modifiers, PhysicalKey};
+    /// use macon_engine::platform::PlatformEvent;
+    ///
+    /// let shift = Modifiers { shift: true, ..Modifiers::default() };
+    /// let none = Modifiers::default();
+    /// let script = InputScript::new()
+    ///     .with_key(Duration::ZERO, Key::Character("!".into()), PhysicalKey::Digit1, ButtonState::Pressed, shift)
+    ///     .unwrap()
+    ///     .with(Duration::from_millis(5), PlatformEvent::ModifiersChanged(none))
+    ///     .unwrap()
+    ///     .with_key(Duration::from_millis(10), Key::Character("1".into()), PhysicalKey::Digit1, ButtonState::Released, none)
+    ///     .unwrap();
+    /// assert_eq!(script.len(), 3);
+    /// ```
+    pub fn with_key(
+        self,
+        at: Duration,
+        key: Key,
+        physical: PhysicalKey,
+        state: ButtonState,
+        modifiers: Modifiers,
+    ) -> Result<Self, Error> {
+        self.with(
+            at,
+            PlatformEvent::key_with_physical(key, physical, state, false, modifiers),
+        )
     }
 
     /// Số sự kiện trong kịch bản.
@@ -2115,23 +2159,28 @@ mod tests {
     #[test]
     fn type_text_expands_to_key_text_key_in_window_order() {
         let script = InputScript::new().type_text(ms(10), "ấ ", ms(4)).unwrap();
-        let key = |k: Key, state| PlatformEvent::Key {
-            key: k,
-            state,
-            repeat: false,
-            modifiers: Modifiers::default(),
+        let key = |k: Key, physical, state| {
+            PlatformEvent::key_with_physical(k, physical, state, false, Modifiers::default())
         };
         let a = || Key::Character("ấ".into());
         let space = || Key::Named(NamedKey::Space);
+        // 'ấ' ngoài bố cục US: phím vật lý không biết (`Unidentified(0)`), nhưng nhấn/nhả vẫn cùng giá trị.
+        let unknown = PhysicalKey::Unidentified(0);
         assert_eq!(
             script.events,
             vec![
-                (ms(10), key(a(), ButtonState::Pressed)),
+                (ms(10), key(a(), unknown, ButtonState::Pressed)),
                 (ms(10), PlatformEvent::TextInput("ấ".into())),
-                (ms(10), key(a(), ButtonState::Released)),
-                (ms(14), key(space(), ButtonState::Pressed)),
+                (ms(10), key(a(), unknown, ButtonState::Released)),
+                (
+                    ms(14),
+                    key(space(), PhysicalKey::Space, ButtonState::Pressed)
+                ),
                 (ms(14), PlatformEvent::TextInput(" ".into())),
-                (ms(14), key(space(), ButtonState::Released)),
+                (
+                    ms(14),
+                    key(space(), PhysicalKey::Space, ButtonState::Released)
+                ),
             ]
         );
         // Enter/Tab là phím điều khiển: không sinh TextInput (như đường cửa sổ).
@@ -2144,6 +2193,88 @@ mod tests {
                 .events
                 .iter()
                 .all(|(_, e)| !matches!(e, PlatformEvent::TextInput(_)))
+        );
+    }
+
+    #[test]
+    fn type_text_gives_us_layout_physical_keys_matching_press_and_release() {
+        let script = InputScript::new()
+            .type_text(Duration::ZERO, "aA!1?\n\té", Duration::ZERO)
+            .unwrap();
+        let mut pressed = Vec::new();
+        let mut released = Vec::new();
+        for (_, event) in &script.events {
+            if let PlatformEvent::Key {
+                physical, state, ..
+            } = event
+            {
+                match state {
+                    ButtonState::Pressed => pressed.push(*physical),
+                    ButtonState::Released => released.push(*physical),
+                }
+            }
+        }
+        let expected = [
+            PhysicalKey::KeyA,
+            PhysicalKey::KeyA,
+            PhysicalKey::Digit1,
+            PhysicalKey::Digit1,
+            PhysicalKey::Slash,
+            PhysicalKey::Enter,
+            PhysicalKey::Tab,
+            PhysicalKey::Unidentified(0),
+        ];
+        assert_eq!(pressed, expected);
+        assert_eq!(released, expected);
+    }
+
+    #[test]
+    fn with_key_sets_the_physical_key_explicitly() {
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        let script = InputScript::new()
+            .with_key(
+                ms(1),
+                Key::Character("!".into()),
+                PhysicalKey::Digit1,
+                ButtonState::Pressed,
+                shift,
+            )
+            .unwrap()
+            .with_key(
+                ms(2),
+                Key::Character("1".into()),
+                PhysicalKey::Digit1,
+                ButtonState::Released,
+                Modifiers::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            script.events,
+            vec![
+                (
+                    ms(1),
+                    PlatformEvent::key_with_physical(
+                        Key::Character("!".into()),
+                        PhysicalKey::Digit1,
+                        ButtonState::Pressed,
+                        false,
+                        shift,
+                    )
+                ),
+                (
+                    ms(2),
+                    PlatformEvent::key_with_physical(
+                        Key::Character("1".into()),
+                        PhysicalKey::Digit1,
+                        ButtonState::Released,
+                        false,
+                        Modifiers::default(),
+                    )
+                ),
+            ]
         );
     }
 

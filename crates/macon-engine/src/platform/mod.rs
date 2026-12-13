@@ -346,6 +346,7 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 }
                 let key_event = PlatformEvent::Key {
                     key: input::map_key(&event.logical_key),
+                    physical: input::map_physical(event.physical_key),
                     state,
                     repeat: event.repeat,
                     modifiers: self.modifiers,
@@ -839,12 +840,12 @@ mod tests {
                     state: ButtonState::Pressed,
                     position: Point::default(),
                 },
-                2 => PlatformEvent::Key {
-                    key: Key::Named(NamedKey::Tab),
-                    state: ButtonState::Pressed,
-                    repeat: false,
-                    modifiers: Modifiers::default(),
-                },
+                2 => PlatformEvent::key(
+                    Key::Named(NamedKey::Tab),
+                    ButtonState::Pressed,
+                    false,
+                    Modifiers::default(),
+                ),
                 3 => PlatformEvent::TextInput("ữ".into()),
                 _ => PlatformEvent::FocusChanged(i % 2 == 0),
             })
