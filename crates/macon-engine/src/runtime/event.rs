@@ -2,6 +2,7 @@
 
 use crate::geometry::{Point, Size};
 use crate::memory::MemoryPressure;
+use crate::runtime::clipboard::ClipboardError;
 use crate::runtime::context::Context;
 use crate::runtime::frame::FrameOutcome;
 use crate::runtime::input::{ButtonState, Key, Modifiers, PhysicalKey, PointerButton, ScrollDelta};
@@ -239,6 +240,10 @@ pub enum PlatformEvent {
     /// trước ngưỡng thì huỷ đếm và không phát gì. Chỉ phát khi mức thật sự đổi. Headless: không có
     /// cửa sổ, nên chỉ có khi kịch bản đưa vào; driver áp mức đó vào sổ trước khi phát.
     MemoryPressure(MemoryPressure),
+    /// Kết quả của [`Context::request_clipboard_text`], phát ngay sau sự kiện đã xin (xem hàm đó về cổng cử
+    /// chỉ người dùng + focus). Do engine sở hữu: không đưa được vào kịch bản headless. `Ok` chứa đúng từng
+    /// byte văn bản của clipboard; `Debug` của sự kiện `Ok` có in văn bản, đừng log nó.
+    ClipboardText(Result<String, ClipboardError>),
 }
 
 impl PlatformEvent {

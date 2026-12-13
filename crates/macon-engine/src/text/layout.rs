@@ -263,6 +263,11 @@ pub(crate) fn validate_spans(text: &str, spans: &[Span]) -> Result<(), TextLayou
 }
 
 impl TextSystem {
+    /// Số lần bố cục lấy từ bộ nhớ đệm từ khi tạo (cộng dồn; profiler đọc hiệu hai thời điểm).
+    pub(crate) fn layout_cache_hits(&self) -> u64 {
+        self.layout_cache_hits
+    }
+
     /// Kích thước (dp) của `text` khi dàn theo `style`. Chữ rỗng cao đúng một dòng.
     pub fn measure(&mut self, text: &str, style: &TextStyle) -> Size {
         self.build_layout(text, style, &[], 1.0)
@@ -323,6 +328,7 @@ impl TextSystem {
         }
         let key = LayoutKey::new(text, style, spans, scale);
         if let Some(hit) = self.cache.get(&key) {
+            self.layout_cache_hits += 1;
             return Some(hit);
         }
         let mut layout = self.shape_layout(text, style, spans, scale)?;

@@ -17,6 +17,7 @@ Nguồn: `crates/macon-engine/src` và `crates/macon-engine/tests` (không gồm
 - [`memory`](#memory): `pub mod`
 - [`offscreen`](#offscreen): `pub mod`
 - [`platform`](#platform): `pub mod`
+- [`profile`](#profile): `pub mod`
 - [`resource`](#resource): `mod` (nội bộ)
 - [`runtime`](#runtime): `mod` (nội bộ)
 - [`text`](#text): `pub mod`
@@ -44,10 +45,10 @@ Không có: mọi module và tệp con đều có `//!`.
   - `clip.rs` (theo import; 8 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
-  - `headless.rs` (theo import; 5 test)
+  - `headless.rs` (theo import; 6 test)
   - `lifecycle.rs` (theo import; 4 test)
   - `limits.rs` (theo import; 6 test)
-  - `offscreen.rs` (theo import; 26 test)
+  - `offscreen.rs` (theo import; 30 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
   - `resource_snapshot.rs` (theo import; 2 test)
   - `text_color.rs` (theo import; 18 test)
@@ -73,11 +74,12 @@ Không có: mọi module và tệp con đều có `//!`.
   - `budget_total.rs` (theo import; 3 test)
   - `font_resolution.rs` (theo import; 24 test)
   - `hardening_repro.rs` (theo import; 16 test)
-  - `headless.rs` (theo import; 5 test)
+  - `headless.rs` (theo import; 6 test)
+  - `headless_clipboard.rs` (theo import; 7 test)
   - `headless_script.rs` (theo import; 7 test)
   - `image_decode.rs` (theo import; 20 test)
   - `limits.rs` (theo import; 6 test)
-  - `offscreen.rs` (theo import; 26 test)
+  - `offscreen.rs` (theo import; 30 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
   - `resource_snapshot.rs` (theo import; 2 test)
   - `text_color.rs` (theo import; 18 test)
@@ -93,7 +95,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Được dùng bởi: `display_list`, `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `runtime`, `text`
 - Test đơn vị trong module (`#[test]`): 2
 - Test tích hợp (`tests/`):
-  - `api_hygiene.rs` (theo import; 11 test)
+  - `api_hygiene.rs` (theo import; 12 test)
   - `budget.rs` (theo import; 10 test)
   - `budget_final.rs` (theo import; 4 test)
   - `budget_peak.rs` (theo import; 1 test)
@@ -103,11 +105,12 @@ Không có: mọi module và tệp con đều có `//!`.
   - `font_resolution.rs` (theo import; 24 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
-  - `headless.rs` (theo import; 5 test)
+  - `headless.rs` (theo import; 6 test)
+  - `headless_clipboard.rs` (theo import; 7 test)
   - `headless_script.rs` (theo import; 7 test)
   - `lifecycle.rs` (theo import; 4 test)
   - `limits.rs` (theo import; 6 test)
-  - `offscreen.rs` (theo import; 26 test)
+  - `offscreen.rs` (theo import; 30 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
   - `resource_snapshot.rs` (theo import; 2 test)
   - `text_bidi.rs` (theo import; 12 test)
@@ -130,7 +133,9 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/gpu/context.rs`: Ngữ cảnh GPU: thiết bị, hàng đợi, pipeline hình và trạng thái riêng của một bộ vẽ (atlas chữ, pool viewport, kế toán ngân sách, chẩn đoán). Việc vẽ nằm ở `draw.rs`, bề mặt cửa sổ ở `surface.rs`.
   - `src/gpu/draw.rs`: Vẽ một lớp: dựng instance từ display list (hình, chữ, viewport lồng nhau), gộp lượt vẽ, ghi buffer và submit. Dùng chung cho bề mặt cửa sổ và vẽ offscreen.
   - `src/gpu/frame.rs`: Kết quả của MỘT khung vẽ, thống nhất cho đường cửa sổ và đường offscreen. Chỉ chứa phép ánh xạ thuần (không gọi GPU) để test trực tiếp; nơi vẽ ở `gpu/surface.rs` và `offscreen.rs`.
+  - `src/gpu/frame_timer.rs`: Đo thời gian GPU mỗi lần thử khung KHÔNG CHẶN (ADR 0017 QĐ-15), dùng cho cả cửa sổ lẫn offscreen ở mức `ProfileLevel::GpuTimings`.
   - `src/gpu/instance.rs`: Dữ liệu gửi lên GPU: đổi màu sRGB sang tuyến tính và mã hoá instance (16 f32) của hình chữ nhật.
+  - `src/gpu/lock.rs`: Khóa toàn cục tuần tự hoá vòng đời GPU (tạo/dùng/huỷ device) trong một tiến trình.
   - `src/gpu/mod.rs`: (gốc module, mô tả ở trên)
   - `src/gpu/pipeline.rs`: Pipeline render dùng chung: hình chữ nhật, và quad có texture (atlas glyph, viewport).
   - `src/gpu/recovery.rs`: Phục hồi khi không lấy được khung từ bề mặt, và giới hạn vẽ lại (bề mặt, atlas glyph).
@@ -141,10 +146,10 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/gpu/timer.rs`: Đo thời gian GPU của các lớp vẽ bằng timestamp query. Chỉ để benchmark: mặc định tắt, và chỉ có khi adapter hỗ trợ `TIMESTAMP_QUERY`. Bật thì mỗi lớp vẽ phải chờ GPU xong (đồng bộ) nên làm chậm khung; đừng bật trong ứng dụng thật.
   - `src/gpu/viewport.rs`: Texture của viewport nhúng: vẽ nội dung vào texture riêng, ghép lên khung như một quad 1:1.
 - Điểm vào (mục `pub` cấp tệp gốc): (không có)
-- `pub use` ở tệp gốc: `Gpu`, `MAX_FRAME_RETRIES`, `Renderer`, `checked_target_size`, `drawn_outcome`, `offscreen_result`, `recovery_after`
-- Phụ thuộc: `display_list`, `error`, `geometry`, `memory`, `resource`, `runtime`, `text`
+- `pub use` ở tệp gốc: `Gpu`, `MAX_FRAME_RETRIES`, `Renderer`, `checked_target_size`, `drawn_outcome`, `lock_gpu`, `offscreen_result`, `presented_attempt_outcome`, `recovery_after`, `set_lock_hook`, `surface_attempt_outcome`, `surface_failure_outcome`, `test_gpu`
+- Phụ thuộc: `display_list`, `error`, `geometry`, `memory`, `profile`, `resource`, `runtime`, `text`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 53
+- Test đơn vị trong module (`#[test]`): 63
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -170,13 +175,14 @@ Không có: mọi module và tệp con đều có `//!`.
 - Trách nhiệm: Chạy một `App` không cửa sổ: cùng trait `App`, cùng `Context`, cùng `LoopState`/hẹn giờ/`Proxy` với đường cửa sổ. Dùng cho test animation, screenshot và CI không có màn hình.
 - Tệp: `src/headless.rs`
 - Điểm vào (mục `pub` cấp tệp gốc): struct `HeadlessConfig`, `HeadlessRunner`, `InputScript`; enum `TimeMode`; fn `run`; const `DEFAULT_MAX_EVENTS`, `MAX_SCRIPT_EVENTS`
-- Phụ thuộc: `error`, `geometry`, `memory`, `offscreen`, `resource`, `runtime`, `text`
+- Phụ thuộc: `error`, `geometry`, `memory`, `offscreen`, `profile`, `resource`, `runtime`, `text`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 59
+- Test đơn vị trong module (`#[test]`): 66
 - Test tích hợp (`tests/`):
-  - `headless.rs` (theo tên; 5 test)
+  - `headless.rs` (theo tên; 6 test)
+  - `headless_clipboard.rs` (theo tên; 7 test)
   - `headless_script.rs` (theo tên; 7 test)
-  - `api_hygiene.rs` (theo import; 11 test)
+  - `api_hygiene.rs` (theo import; 12 test)
 
 ## memory
 
@@ -197,17 +203,17 @@ Không có: mọi module và tệp con đều có `//!`.
 - Trách nhiệm: Vẽ display list ra ảnh RGBA không cần cửa sổ (screenshot, ảnh golden).
 - Tệp: `src/offscreen.rs`
 - Điểm vào (mục `pub` cấp tệp gốc): struct `Image`, `OffscreenConfig`, `OffscreenRenderer`
-- Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `memory`, `resource`, `text`
+- Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `text`
 - Được dùng bởi: `headless`
 - Test đơn vị trong module (`#[test]`): 5
 - Test tích hợp (`tests/`):
-  - `offscreen.rs` (theo tên; 26 test)
-  - `api_hygiene.rs` (theo import; 11 test)
+  - `offscreen.rs` (theo tên; 30 test)
+  - `api_hygiene.rs` (theo import; 12 test)
   - `budget.rs` (theo import; 10 test)
   - `clip.rs` (theo import; 8 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
-  - `headless.rs` (theo import; 5 test)
+  - `headless.rs` (theo import; 6 test)
   - `lifecycle.rs` (theo import; 4 test)
   - `limits.rs` (theo import; 6 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
@@ -221,17 +227,33 @@ Không có: mọi module và tệp con đều có `//!`.
 - Hiển thị: `pub mod`
 - Trách nhiệm: Cửa sổ và vòng lặp sự kiện. Event-driven: chỉ vẽ khi có `RedrawRequested`.
 - Tệp:
+  - `src/platform/clipboard.rs`: Clipboard văn bản của hệ điều hành qua `arboard` (ADR 0016 QĐ-9, phương án A). Chỉ đường cửa sổ dùng; quy tắc (cử chỉ, focus, giới hạn byte, chuẩn hoá kết quả) nằm ở `runtime::clipboard`, ở đây chỉ gọi OS và đổi lỗi.
   - `src/platform/input.rs`: Ánh xạ input của winit sang kiểu của Macon (chỗ DUY NHẤT đổi kiểu winit thành input của engine).
   - `src/platform/mod.rs`: (gốc module, mô tả ở trên)
 - Điểm vào (mục `pub` cấp tệp gốc): fn `run`
 - `pub use` ở tệp gốc: `App`, `Context`, `PlatformEvent`, `RedrawMode`, `WindowConfig`
-- Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `resource`, `runtime`, `text`
+- Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `runtime`, `text`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 58
+- Test đơn vị trong module (`#[test]`): 73
 - Test tích hợp (`tests/`):
-  - `api_hygiene.rs` (theo import; 11 test)
-  - `headless.rs` (theo import; 5 test)
+  - `api_hygiene.rs` (theo import; 12 test)
+  - `headless.rs` (theo import; 6 test)
+  - `headless_clipboard.rs` (theo import; 7 test)
   - `headless_script.rs` (theo import; 7 test)
+
+## profile
+
+- Hiển thị: `pub mod`
+- Trách nhiệm: Profiler khung (ADR 0017 QĐ-14, QĐ-14.1, QĐ-15): số đo của MỘT lần thử khung ([`FrameStats`]), mức đo ([`ProfileLevel`]) và bảng p50/p95/p99 dựng từ một chuỗi `FrameStats` ([`FrameReport`]).
+- Tệp: `src/profile.rs`
+- Điểm vào (mục `pub` cấp tệp gốc): struct `FrameReport`, `FrameStats`, `GpuSample`, `Percentiles`; enum `FrameAttemptOutcome`, `ProfileLevel`
+- Phụ thuộc: `text`
+- Được dùng bởi: `gpu`, `headless`, `offscreen`, `platform`, `runtime`
+- Test đơn vị trong module (`#[test]`): 12
+- Test tích hợp (`tests/`):
+  - `api_hygiene.rs` (theo import; 12 test)
+  - `headless.rs` (theo import; 6 test)
+  - `offscreen.rs` (theo import; 30 test)
 
 ## resource
 
@@ -245,7 +267,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Test đơn vị trong module (`#[test]`): 9
 - Test tích hợp (`tests/`):
   - `resource_snapshot.rs` (theo tên; 2 test)
-  - `api_hygiene.rs` (theo import; 11 test)
+  - `api_hygiene.rs` (theo import; 12 test)
   - `budget.rs` (theo import; 10 test)
   - `budget_final.rs` (theo import; 4 test)
   - `budget_peak.rs` (theo import; 1 test)
@@ -260,6 +282,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Hiển thị: `mod` (nội bộ)
 - Trách nhiệm: Runtime dùng chung cho mọi backend (cửa sổ winit, headless): hẹn giờ, đồng hồ. Không biết `winit`/`wgpu`.
 - Tệp:
+  - `src/runtime/clipboard.rs`: Clipboard văn bản (ADR 0016 QĐ-8): kiểu lỗi, giới hạn byte, cổng cử chỉ người dùng + focus và logic áp lệnh sau `App::event`. Hàm thuần, không biết `winit` hay clipboard của hệ điều hành: phần gọi OS nằm ở `platform`, headless dùng clipboard trong bộ nhớ, nên mọi quy tắc test được trên mọi nền.
   - `src/runtime/conformance.rs`: App và chuỗi sự kiện chuẩn dùng chung cho test "đường cửa sổ mô phỏng" và "headless" nhận cùng một chuỗi sự kiện.
   - `src/runtime/context.rs`: `Context`: công cụ ứng dụng dùng trong `App::event`. Không biết `winit`.
   - `src/runtime/event.rs`: Sự kiện nền tảng theo kiểu của Macon, `App` và cấu hình cửa sổ. Không biết `winit`.
@@ -270,14 +293,15 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/runtime/scheduler.rs`: Hẹn giờ một lần theo deadline. Thuần `std`, không biết winit; chỉ dùng trong luồng vòng lặp.
   - `src/runtime/time.rs`: Đồng hồ cho vòng lặp và scheduler. Thuần `std`, không biết winit.
   - `src/runtime/title.rs`: Tiêu đề cửa sổ: lọc chuỗi không tin cậy và quyết định "đổi thì áp". Hàm thuần, không biết `winit`, nên test không cần cửa sổ.
-- Điểm vào (mục `pub` cấp tệp gốc): mod `conformance`, `context`, `event`, `frame`, `input`, `loop_state`, `scheduler`, `time`, `title`
-- Re-export ở lib.rs: `FrameOutcome`, `RetryReason`, `input`, `scheduler`, `time`
-- Phụ thuộc: `display_list`, `error`, `geometry`, `memory`, `resource`, `text`
+- Điểm vào (mục `pub` cấp tệp gốc): mod `clipboard`, `conformance`, `context`, `event`, `frame`, `input`, `loop_state`, `scheduler`, `time`, `title`
+- Re-export ở lib.rs: `FrameOutcome`, `RetryReason`, `clipboard`, `input`, `scheduler`, `time`
+- Phụ thuộc: `display_list`, `error`, `geometry`, `memory`, `profile`, `resource`, `text`
 - Được dùng bởi: `gpu`, `headless`, `platform`
-- Test đơn vị trong module (`#[test]`): 42
+- Test đơn vị trong module (`#[test]`): 56
 - Test tích hợp (`tests/`):
-  - `api_hygiene.rs` (theo import; 11 test)
-  - `headless.rs` (theo import; 5 test)
+  - `api_hygiene.rs` (theo import; 12 test)
+  - `headless.rs` (theo import; 6 test)
+  - `headless_clipboard.rs` (theo import; 7 test)
   - `headless_script.rs` (theo import; 7 test)
 
 ## text
@@ -303,7 +327,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): struct `TextSystem`
 - `pub use` ở tệp gốc: `Affinity`, `CaretPosition`, `DEFAULT_MAX_FONT_BYTES`, `FontConfig`, `FontFamily`, `FontId`, `FontMode`, `FontStyle`, `FontWeight`, `GlyphReport`, `MAX_FONTS`, `MAX_FONT_DP`, `PlacedGlyph`, `Raster`, `Span`, `TextLayout`, `TextLayoutError`, `TextStats`, `TextStyle`, `spans_for_draw`, `validate_spans`
 - Phụ thuộc: `error`, `geometry`, `memory`, `text_index`
-- Được dùng bởi: `display_list`, `gpu`, `headless`, `offscreen`, `platform`, `runtime`
+- Được dùng bởi: `display_list`, `gpu`, `headless`, `offscreen`, `platform`, `profile`, `runtime`
 - Test đơn vị trong module (`#[test]`): 87
 - Test tích hợp (`tests/`):
   - `text_bidi.rs` (theo tên; 12 test)
@@ -325,7 +349,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `hardening_repro2.rs` (theo import; 10 test)
   - `lifecycle.rs` (theo import; 4 test)
   - `limits.rs` (theo import; 6 test)
-  - `offscreen.rs` (theo import; 26 test)
+  - `offscreen.rs` (theo import; 30 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
   - `resource_snapshot.rs` (theo import; 2 test)
   - `viewport_text.rs` (theo import; 4 test)

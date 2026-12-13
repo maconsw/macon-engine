@@ -9,16 +9,20 @@ use winit::event::{Ime, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId};
 
+mod clipboard;
 mod input;
 
 use crate::error::Error;
 use crate::geometry::{Color, Point, Size};
 use crate::gpu::Renderer;
 use crate::memory::MemoryLedger;
+use crate::profile::{FrameAttemptOutcome, FrameProfiler, TextCounters};
 use crate::resource::ResourceStats;
+use crate::runtime::clipboard::{ClipboardBackend, EventOrigin, apply_clipboard};
 pub use crate::runtime::context::Context;
 use crate::runtime::event::sanitize_preedit_cursor;
 pub use crate::runtime::event::{App, PlatformEvent, RedrawMode, WindowConfig};
+use crate::runtime::frame::FrameOutcome;
 use crate::runtime::input::{Modifiers, TextDedup};
 use crate::runtime::loop_state::{Commands, LoopState, due_events, settle};
 use crate::runtime::scheduler::{Proxy, Timers, Waker};
@@ -29,12 +33,85 @@ use crate::text::TextSystem;
 /// IME khi mở cửa sổ: bật (giữ hành vi từ trước `Context::set_ime_allowed`).
 const DEFAULT_IME_ALLOWED: bool = true;
 
+/// Focus khi chưa nhận `WindowEvent::Focused` nào: coi là có (ADR 0016 QĐ-8), dùng cho cổng clipboard.
+const DEFAULT_FOCUSED: bool = true;
+
 /// Áp lệnh `set_ime_allowed`: trả `Some(giá trị mới)` chỉ khi khác giá trị hiện tại (và ghi nhận nó),
 /// `None` nếu không có lệnh hoặc không đổi, để không gọi winit thừa.
 fn ime_change(current: &mut bool, requested: Option<bool>) -> Option<bool> {
     let allowed = requested.filter(|allowed| allowed != current)?;
     *current = allowed;
     Some(allowed)
+}
+
+/// Đưa `event` cho `app` qua `ctx` rồi áp lệnh clipboard của nó (ghi, rồi đọc theo cổng cử chỉ + focus).
+/// Trả các lệnh còn lại và phản hồi `ClipboardText` phải phát sau sự kiện này. App đã gọi `exit` thì vẫn ghi
+/// (hợp đồng đã chọn) nhưng KHÔNG đọc: phản hồi sẽ bị bỏ, nên không chạm backend vô ích. Dùng chung với vòng
+/// lặp mô phỏng trong test, nên cổng clipboard và thứ tự phát được test trên chính mã này.
+fn deliver_to_app(
+    app: &mut impl App,
+    event: PlatformEvent,
+    mut ctx: Context<'_>,
+    clipboard: &mut impl ClipboardBackend,
+    focused: bool,
+) -> (Commands, Option<PlatformEvent>) {
+    let origin = EventOrigin::of(&event);
+    app.event(event, &mut ctx);
+    let mut commands = ctx.commands;
+    let reply = apply_clipboard(
+        clipboard,
+        commands.clipboard_write.take(),
+        commands.clipboard_read && !commands.exit,
+        origin,
+        focused,
+    );
+    (commands, reply)
+}
+
+/// Phát lần lượt `events`, dừng ngay sau sự kiện đầu tiên làm app thoát (`dispatch` trả `true`): các sự
+/// kiện còn lại không được phát. Trả `true` nếu app đã thoát. Dùng cho mọi chuỗi sự kiện sinh ra từ một
+/// lần đánh thức của winit (phím rồi `TextInput`, nhiều hẹn đến hạn cùng lúc) để "app gọi `exit` thì không
+/// nhận thêm sự kiện" đúng cả giữa các sự kiện của chuỗi.
+fn dispatch_in_order(
+    events: impl IntoIterator<Item = PlatformEvent>,
+    dispatch: impl FnMut(PlatformEvent) -> bool,
+) -> bool {
+    events.into_iter().any(dispatch)
+}
+
+/// Phát sự kiện đầu của một callback (`first` trả `true` nếu app đã thoát) rồi mới chạy việc nối tiếp
+/// `then` (vd. xử lý `wake` đang chờ ở `resumed`). App đã thoát thì `then` KHÔNG chạy, để "app gọi `exit` thì
+/// không nhận thêm sự kiện" đúng cả với `Woken`. Trả `true` nếu app đã thoát.
+/// `target` được truyền vào cả hai bước để chúng cùng mượn được một đối tượng (vòng lặp).
+fn dispatch_then<T>(
+    target: &mut T,
+    first: impl FnOnce(&mut T) -> bool,
+    then: impl FnOnce(&mut T),
+) -> bool {
+    let exited = first(target);
+    if !exited {
+        then(target);
+    }
+    exited
+}
+
+/// Phát các sự kiện do engine sinh ra NGAY SAU một sự kiện, theo thứ tự cố định: phản hồi clipboard của
+/// chính sự kiện đó, rồi `Frame` của khung vừa vẽ (nếu có). Mỗi sự kiện được phát đầy đủ (kể cả phản hồi
+/// của riêng nó) trước sự kiện kế tiếp, nên các phản hồi clipboard luôn đến theo đúng thứ tự yêu cầu: phản
+/// hồi của callback `RedrawRequested` đến trước `Frame`, phản hồi của callback `Frame` đến sau nó. Sự kiện
+/// không mang mã yêu cầu, nên thứ tự này là thứ duy nhất phân biệt các phản hồi. `dispatch` trả `true` khi
+/// ứng dụng đã thoát; khi đó dừng ngay, không phát gì thêm, và hàm trả `true`.
+fn dispatch_follow_ups(
+    clipboard_reply: Option<PlatformEvent>,
+    frame: Option<FrameOutcome>,
+    dispatch: impl FnMut(PlatformEvent) -> bool,
+) -> bool {
+    dispatch_in_order(
+        clipboard_reply
+            .into_iter()
+            .chain(frame.map(PlatformEvent::Frame)),
+        dispatch,
+    )
 }
 
 /// Đổi kích thước vật lý sang dp.
@@ -65,9 +142,12 @@ pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
         modifiers: Modifiers::default(),
         text_dedup: TextDedup::default(),
         ime_allowed: DEFAULT_IME_ALLOWED,
+        focused: DEFAULT_FOCUSED,
+        clipboard: clipboard::ArboardBackend::default(),
         loop_state: LoopState::default(),
         timers: Timers::default(),
         proxy,
+        profiler: FrameProfiler::default(),
         state: None,
         error: None,
     };
@@ -107,11 +187,17 @@ struct Runner<A: App> {
     text_dedup: TextDedup,
     /// Trạng thái IME đã áp lên cửa sổ (khởi đầu `DEFAULT_IME_ALLOWED`).
     ime_allowed: bool,
+    /// Theo `WindowEvent::Focused` cuối cùng (khởi đầu `DEFAULT_FOCUSED`); cổng ghi/đọc clipboard.
+    focused: bool,
+    /// Clipboard của hệ điều hành; giữ suốt vòng đời cửa sổ.
+    clipboard: clipboard::ArboardBackend,
     loop_state: LoopState,
     timers: Timers,
     proxy: Proxy,
     /// Tiêu đề đã áp lên cửa sổ gần nhất (ban đầu là `config.title`); chỉ gọi hệ điều hành khi đổi.
     last_title: Option<String>,
+    /// Id khung và `FrameStats` của cửa sổ (ADR 0017 QĐ-14.1).
+    profiler: FrameProfiler,
     state: Option<Gfx>,
     error: Option<Error>,
 }
@@ -150,17 +236,32 @@ impl<A: App> Runner<A> {
     /// `HIDDEN_LONG`; bảng trạng thái ở `LoopState::sync_hidden`). Đổi mức thì cache của engine đuổi
     /// ngay, rồi app nhận `PlatformEvent::MemoryPressure` trong cùng lần xử lý. Trả về lúc vòng lặp
     /// phải thức để áp `Hidden` (`None` khi chưa có cửa sổ: chưa có cửa sổ thì không theo dõi ẩn/hiện).
+    /// App đã thoát (`exit`, kể cả ngay trong `MemoryPressure` này) thì không phát gì và trả `None`:
+    /// app gọi `exit` thì không nhận thêm sự kiện.
     fn update_pressure(&mut self, event_loop: &ActiveEventLoop, now: Instant) -> Option<Instant> {
         self.state.as_ref()?;
+        if event_loop.exiting() {
+            return None;
+        }
         let sync = self.loop_state.sync_hidden(&mut self.memory, now);
         if let Some(level) = sync.changed {
             self.fit_engine_caches();
-            self.dispatch(event_loop, PlatformEvent::MemoryPressure(level));
+            if self.dispatch_event(event_loop, PlatformEvent::MemoryPressure(level)) {
+                return None;
+            }
         }
         sync.wake_at
     }
 
+    /// Như `dispatch_event` nhưng bỏ kết quả thoát: CHỈ dùng khi sự kiện là việc cuối của callback winit
+    /// (không còn gì để bỏ qua sau `exit`). Còn việc nối tiếp thì dùng `dispatch_event` và `dispatch_then`.
     fn dispatch(&mut self, event_loop: &ActiveEventLoop, event: PlatformEvent) {
+        self.dispatch_event(event_loop, event);
+    }
+
+    /// Phát một sự kiện, áp lệnh của app, rồi phát các sự kiện theo sau (xem `dispatch_follow_ups`).
+    /// Trả `true` nếu app đã yêu cầu thoát (khi đó không phát gì thêm).
+    fn dispatch_event(&mut self, event_loop: &ActiveEventLoop, event: PlatformEvent) -> bool {
         let is_redraw_event = event == PlatformEvent::RedrawRequested;
         // Cache bị drop mà chưa hủy đăng ký: trả hạn mức trước khi app chạy.
         self.memory.sweep_orphans();
@@ -168,17 +269,31 @@ impl<A: App> Runner<A> {
             .state
             .as_ref()
             .map_or_else(ResourceStats::default, |gfx| gfx.renderer.stats());
-        let mut ctx = Context {
-            text: &mut self.text,
-            memory: &mut self.memory,
-            timers: &mut self.timers,
-            proxy: &self.proxy,
-            now: SystemClock.now(),
-            stats,
-            commands: Commands::default(),
+        // Lần thử khung bắt đầu ở đầu dispatch `RedrawRequested`, TRƯỚC khi app được gọi (QĐ-14.1).
+        let attempt = match self.state.as_mut() {
+            Some(gfx) if is_redraw_event => {
+                let level = self.profiler.level();
+                let id = self
+                    .profiler
+                    .begin(Instant::now, TextCounters::read(Some(&self.text), level));
+                gfx.renderer.begin_attempt(id, level);
+                Some(id)
+            }
+            _ => None,
         };
-        self.app.event(event, &mut ctx);
-        let mut commands = ctx.commands;
+        let mut ctx = Context::new(
+            &mut self.text,
+            &mut self.memory,
+            &mut self.timers,
+            &self.proxy,
+            SystemClock.now(),
+        );
+        ctx.stats = stats;
+        ctx.frame_stats = self.profiler.last();
+        ctx.frame_attempt = attempt;
+        // Ghi/đọc clipboard ngay sau `event`; kết quả đọc (nếu có) phát sau (xem `dispatch_follow_ups`).
+        let (mut commands, clipboard_reply) =
+            deliver_to_app(&mut self.app, event, ctx, &mut self.clipboard, self.focused);
         let render = settle(is_redraw_event, &mut commands);
         if let Some(profile) = commands.memory_profile.take()
             && profile != self.memory.memory_profile()
@@ -189,8 +304,11 @@ impl<A: App> Runner<A> {
         // sơ): cache của engine cắt về hạn mức mới ngay, trước khung kế tiếp. Không vượt thì gần như
         // không tốn gì.
         self.fit_engine_caches();
+        if let Some(level) = commands.profile_level {
+            self.profiler.set_level(level);
+        }
         let Some(gfx) = self.state.as_mut() else {
-            return;
+            return false;
         };
         if let Some(budget) = commands.budget {
             gfx.renderer.set_budget(budget);
@@ -211,20 +329,29 @@ impl<A: App> Runner<A> {
         let physical = gfx.window.inner_size();
         let mut needs_redraw = false;
         let mut frame_report = None;
+        let mut attempt_outcome = FrameAttemptOutcome::NotDrawn;
         if render {
-            let frame = gfx.renderer.render(
+            let (frame, outcome) = gfx.renderer.render(
                 commands.clear.unwrap_or(Color::BLACK),
                 &commands.list.unwrap_or_default(),
                 &mut self.text,
                 gfx.window.scale_factor() as f32,
                 (physical.width, physical.height),
             );
+            attempt_outcome = outcome;
             needs_redraw = frame.wants_redraw();
             if frame.should_report() {
                 frame_report = Some(frame);
             }
             // Đối chiếu cache chữ với sổ mỗi khung (phần dựng lười).
             self.text.reconcile_memory();
+        }
+        if attempt.is_some() {
+            let work = gfx.renderer.end_attempt();
+            let level = self.profiler.attempt_level();
+            let text = TextCounters::read(Some(&self.text), level);
+            self.profiler
+                .finish(attempt_outcome, work, text, Instant::now);
         }
         let drawable = physical.width > 0 && physical.height > 0;
         self.loop_state
@@ -243,10 +370,12 @@ impl<A: App> Runner<A> {
         }
         if outcome.exit {
             event_loop.exit();
-        } else if let Some(frame) = frame_report {
-            // Báo kết quả khung SAU khi vòng lặp đã cập nhật trạng thái; `Frame` không tự vẽ (xem `settle`).
-            self.dispatch(event_loop, PlatformEvent::Frame(frame));
+            return true;
         }
+        // Báo kết quả khung SAU khi vòng lặp đã cập nhật trạng thái; `Frame` không tự vẽ (xem `settle`).
+        dispatch_follow_ups(clipboard_reply, frame_report, |event| {
+            self.dispatch_event(event_loop, event)
+        })
     }
 }
 
@@ -273,10 +402,12 @@ impl<A: App> Runner<A> {
             return;
         }
         let (events, redraw) = due_events(&mut self.timers, SystemClock.now());
-        for event in events {
-            self.dispatch(event_loop, event);
-        }
-        if redraw && let Some(gfx) = self.state.as_ref() {
+        // Một hẹn làm app thoát thì các hẹn cùng đến hạn còn lại không được phát.
+        let exited = dispatch_in_order(events, |event| self.dispatch_event(event_loop, event));
+        if !exited
+            && redraw
+            && let Some(gfx) = self.state.as_ref()
+        {
             gfx.window.request_redraw();
         }
     }
@@ -298,9 +429,18 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 let scale_factor = gfx.window.scale_factor() as f32;
                 gfx.window.request_redraw();
                 self.state = Some(gfx);
-                self.dispatch(event_loop, PlatformEvent::Resized { size, scale_factor });
-                // `wake` đến trước khi có cửa sổ được giữ lại; xử lý ngay bây giờ.
-                self.drain_proxy(event_loop);
+                // `wake` đến trước khi có cửa sổ được giữ lại; xử lý ngay sau `Resized`, trừ khi app
+                // đã `exit` ở chính `Resized` (khi đó không phát `Woken`).
+                dispatch_then(
+                    self,
+                    |runner| {
+                        runner.dispatch_event(
+                            event_loop,
+                            PlatformEvent::Resized { size, scale_factor },
+                        )
+                    },
+                    |runner| runner.drain_proxy(event_loop),
+                );
             }
             Err(e) => {
                 self.error = Some(e);
@@ -346,7 +486,10 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 self.loop_state
                     .set_minimized(physical.width == 0 || physical.height == 0, now);
                 self.update_pressure(event_loop, now);
-                self.dispatch(event_loop, PlatformEvent::Resized { size, scale_factor });
+                // `exit` ở `MemoryPressure` vừa phát thì không phát `Resized`.
+                if !event_loop.exiting() {
+                    self.dispatch(event_loop, PlatformEvent::Resized { size, scale_factor });
+                }
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 let physical = gfx.window.inner_size();
@@ -396,6 +539,8 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 self.dispatch(event_loop, PlatformEvent::ModifiersChanged(modifiers));
             }
             WindowEvent::Focused(focused) => {
+                // Cập nhật trước khi phát: lệnh clipboard trong chính `FocusChanged` thấy trạng thái mới.
+                self.focused = focused;
                 self.dispatch(event_loop, PlatformEvent::FocusChanged(focused));
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -408,10 +553,9 @@ impl<A: App> ApplicationHandler for Runner<A> {
                     self.modifiers,
                     &mut self.text_dedup,
                 );
-                self.dispatch(event_loop, key_event);
-                if let Some(text) = text {
-                    self.dispatch(event_loop, text);
-                }
+                // `exit` ở `Key` (hoặc ở phản hồi `ClipboardText` của nó) thì không phát `TextInput`.
+                let events = std::iter::once(key_event).chain(text);
+                dispatch_in_order(events, |event| self.dispatch_event(event_loop, event));
             }
             WindowEvent::Ime(Ime::Commit(text)) => {
                 if let Some(text) = self.text_dedup.accept_ime(text) {
@@ -679,6 +823,361 @@ mod tests {
         assert!(current);
     }
 
+    // --- Clipboard qua vòng lặp mô phỏng: dùng đúng `deliver_to_app` và `dispatch_follow_ups` của cửa sổ. ---
+
+    use crate::runtime::clipboard::ClipboardError;
+
+    /// Clipboard giả có đếm số lần đọc.
+    struct CountingClipboard {
+        text: String,
+        gets: usize,
+    }
+
+    impl ClipboardBackend for CountingClipboard {
+        fn get_text(&mut self) -> Result<String, ClipboardError> {
+            self.gets += 1;
+            Ok(self.text.clone())
+        }
+
+        fn set_text(&mut self, text: String) -> Result<(), ClipboardError> {
+            self.text = text;
+            Ok(())
+        }
+    }
+
+    /// Ứng dụng xin đọc clipboard ở các sự kiện thuộc `requests` (so theo tên biến thể); `exit_on` là các
+    /// sự kiện mà nó gọi `exit`. Ghi lại mọi sự kiện đã nhận.
+    struct ClipApp {
+        requests: &'static [&'static str],
+        exit_on: &'static [&'static str],
+        seen: Vec<PlatformEvent>,
+    }
+
+    impl ClipApp {
+        fn new(requests: &'static [&'static str], exit_on: &'static [&'static str]) -> Self {
+            Self {
+                requests,
+                exit_on,
+                seen: Vec::new(),
+            }
+        }
+    }
+
+    fn kind(event: &PlatformEvent) -> &'static str {
+        match event {
+            PlatformEvent::RedrawRequested => "Redraw",
+            PlatformEvent::Frame(_) => "Frame",
+            PlatformEvent::ClipboardText(_) => "Clipboard",
+            PlatformEvent::Key { .. } => "Key",
+            PlatformEvent::PointerButton { .. } => "Button",
+            PlatformEvent::FocusChanged(_) => "Focus",
+            PlatformEvent::TextInput(_) => "Text",
+            PlatformEvent::Resized { .. } => "Resized",
+            PlatformEvent::Woken => "Woken",
+            _ => "Other",
+        }
+    }
+
+    impl App for ClipApp {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            let name = kind(&event);
+            if self.requests.contains(&name) {
+                ctx.request_clipboard_text();
+            }
+            if self.exit_on.contains(&name) {
+                ctx.exit();
+            }
+            self.seen.push(event);
+        }
+    }
+
+    /// Vòng lặp mô phỏng cửa sổ cho clipboard: cùng `deliver_to_app`/`dispatch_follow_ups` với
+    /// `Runner::dispatch`, chỉ thay GPU bằng kết quả khung đặt trước.
+    struct ClipboardSim {
+        app: ClipApp,
+        text: TextSystem,
+        memory: MemoryLedger,
+        timers: Timers,
+        proxy: Proxy,
+        loop_state: LoopState,
+        clipboard: CountingClipboard,
+        /// Như `Runner::focused`: khởi đầu `DEFAULT_FOCUSED`.
+        focused: bool,
+        /// Kết quả khung mà "bộ vẽ" báo sau mỗi `RedrawRequested`.
+        frame: Option<FrameOutcome>,
+    }
+
+    impl ClipboardSim {
+        fn new(app: ClipApp, clipboard_text: &str) -> Self {
+            Self {
+                app,
+                text: TextSystem::deterministic(),
+                memory: MemoryLedger::new(),
+                timers: Timers::default(),
+                proxy: Proxy::new(NoWaker),
+                loop_state: LoopState::default(),
+                clipboard: CountingClipboard {
+                    text: clipboard_text.into(),
+                    gets: 0,
+                },
+                focused: DEFAULT_FOCUSED,
+                frame: None,
+            }
+        }
+
+        /// Như `Runner::dispatch_event`. Trả `true` nếu app đã thoát.
+        fn dispatch(&mut self, event: PlatformEvent) -> bool {
+            let is_redraw = event == PlatformEvent::RedrawRequested;
+            let ctx = Context::new(
+                &mut self.text,
+                &mut self.memory,
+                &mut self.timers,
+                &self.proxy,
+                Instant::now(),
+            );
+            let (mut commands, reply) =
+                deliver_to_app(&mut self.app, event, ctx, &mut self.clipboard, self.focused);
+            settle(is_redraw, &mut commands);
+            if self.loop_state.apply(&commands, true, false).exit {
+                return true;
+            }
+            let frame = if is_redraw { self.frame.clone() } else { None };
+            // Tách mượn: `dispatch_follow_ups` gọi lại `self.dispatch`.
+            dispatch_follow_ups(reply, frame, |event| self.dispatch(event))
+        }
+
+        /// Như nhánh `WindowEvent::KeyboardInput`: `Key` rồi `TextInput` (nếu phím sinh ra văn bản), dùng
+        /// cùng `dispatch_in_order`. Trả `true` nếu app đã thoát.
+        fn key_with_text(&mut self, key: PlatformEvent, text: &str) -> bool {
+            let events = [key, PlatformEvent::TextInput(text.into())];
+            dispatch_in_order(events, |event| self.dispatch(event))
+        }
+
+        /// Như `Runner::resumed` (sau khi có cửa sổ): `Resized`, rồi xử lý `wake` đang chờ bằng cùng
+        /// `dispatch_then` với `Runner::drain_proxy`. Trả `true` nếu app đã thoát.
+        fn resume(&mut self) -> bool {
+            let resized = PlatformEvent::Resized {
+                size: Size::new(100.0, 100.0),
+                scale_factor: 1.0,
+            };
+            dispatch_then(
+                self,
+                |sim| sim.dispatch(resized),
+                |sim| {
+                    if sim.proxy.take().woken {
+                        sim.dispatch(PlatformEvent::Woken);
+                    }
+                },
+            )
+        }
+
+        /// Như nhánh `WindowEvent::Focused`: ghi nhận focus TRƯỚC khi phát.
+        fn focus(&mut self, focused: bool) {
+            self.focused = focused;
+            self.dispatch(PlatformEvent::FocusChanged(focused));
+        }
+
+        fn kinds(&self) -> Vec<&'static str> {
+            self.app.seen.iter().map(kind).collect()
+        }
+
+        fn replies(&self) -> Vec<Result<String, ClipboardError>> {
+            self.app
+                .seen
+                .iter()
+                .filter_map(|event| match event {
+                    PlatformEvent::ClipboardText(result) => Some(result.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+    }
+
+    fn key_press() -> PlatformEvent {
+        PlatformEvent::key(
+            Key::Named(NamedKey::Insert),
+            ButtonState::Pressed,
+            false,
+            Modifiers::default(),
+        )
+    }
+
+    fn middle_release() -> PlatformEvent {
+        PlatformEvent::PointerButton {
+            button: PointerButton::Middle,
+            state: ButtonState::Released,
+            position: Point::default(),
+        }
+    }
+
+    #[test]
+    fn clipboard_replies_follow_request_order_when_redraw_and_frame_both_ask() {
+        // Cả callback `RedrawRequested` lẫn callback `Frame` xin đọc (cả hai là `NotAllowed`, sự kiện không
+        // có mã yêu cầu): phản hồi của `RedrawRequested` phải đến TRƯỚC `Frame`, của `Frame` đến sau nó.
+        let app = ClipApp::new(&["Redraw", "Frame"], &[]);
+        let mut sim = ClipboardSim::new(app, "bí mật");
+        sim.frame = Some(FrameOutcome::ResourceExhausted);
+        assert!(!sim.dispatch(PlatformEvent::RedrawRequested));
+        assert_eq!(sim.kinds(), ["Redraw", "Clipboard", "Frame", "Clipboard"]);
+        assert_eq!(
+            sim.replies(),
+            [
+                Err(ClipboardError::NotAllowed),
+                Err(ClipboardError::NotAllowed)
+            ]
+        );
+        assert_eq!(
+            sim.clipboard.gets, 0,
+            "không phải cử chỉ: không đọc clipboard"
+        );
+    }
+
+    #[test]
+    fn clipboard_reply_of_redraw_still_arrives_when_frame_exits() {
+        // Callback `Frame` xin đọc rồi thoát: phản hồi của `RedrawRequested` đã đến trước `Frame`; yêu cầu của
+        // chính `Frame` không có phản hồi vì app đã thoát.
+        let app = ClipApp::new(&["Redraw", "Frame"], &["Frame"]);
+        let mut sim = ClipboardSim::new(app, "x");
+        sim.frame = Some(FrameOutcome::ResourceExhausted);
+        assert!(sim.dispatch(PlatformEvent::RedrawRequested), "app đã thoát");
+        assert_eq!(sim.kinds(), ["Redraw", "Clipboard", "Frame"]);
+    }
+
+    #[test]
+    fn exit_in_the_clipboard_reply_stops_before_frame() {
+        let app = ClipApp::new(&["Redraw"], &["Clipboard"]);
+        let mut sim = ClipboardSim::new(app, "x");
+        sim.frame = Some(FrameOutcome::ResourceExhausted);
+        assert!(sim.dispatch(PlatformEvent::RedrawRequested));
+        assert_eq!(
+            sim.kinds(),
+            ["Redraw", "Clipboard"],
+            "không phát Frame sau khi thoát"
+        );
+    }
+
+    #[test]
+    fn exit_in_key_skips_the_text_input_and_the_read() {
+        // `Key` vừa xin đọc vừa thoát: không phát `TextInput` của cùng phím, và lượt đọc đồng bộ không chạy
+        // (phản hồi sẽ bị bỏ nên không chạm backend).
+        let app = ClipApp::new(&["Key"], &["Key"]);
+        let mut sim = ClipboardSim::new(app, "bí mật");
+        assert!(sim.key_with_text(key_press(), "v"), "app đã thoát");
+        assert_eq!(sim.kinds(), ["Key"]);
+        assert_eq!(sim.clipboard.gets, 0, "đã thoát: không đọc clipboard");
+    }
+
+    #[test]
+    fn exit_in_the_clipboard_reply_skips_the_text_input() {
+        // `Key` xin đọc, phản hồi `ClipboardText` thoát: `TextInput` của cùng phím không được phát.
+        let app = ClipApp::new(&["Key"], &["Clipboard"]);
+        let mut sim = ClipboardSim::new(app, "dán");
+        assert!(sim.key_with_text(key_press(), "v"), "app đã thoát");
+        assert_eq!(sim.kinds(), ["Key", "Clipboard"]);
+        assert_eq!(sim.clipboard.gets, 1);
+    }
+
+    #[test]
+    fn key_then_text_input_both_arrive_when_the_app_stays() {
+        // Đối chứng: không thoát thì chuỗi phát đủ, phản hồi đến giữa `Key` và `TextInput`.
+        let app = ClipApp::new(&["Key"], &[]);
+        let mut sim = ClipboardSim::new(app, "dán");
+        assert!(!sim.key_with_text(key_press(), "v"));
+        assert_eq!(sim.kinds(), ["Key", "Clipboard", "Text"]);
+    }
+
+    #[test]
+    fn pending_wake_is_delivered_after_resized_when_the_app_stays() {
+        // Đối chứng: `wake` đến trước khi có cửa sổ được xử lý ngay sau `Resized`.
+        let mut sim = ClipboardSim::new(ClipApp::new(&[], &[]), "x");
+        sim.proxy.wake().unwrap();
+        assert!(!sim.resume());
+        assert_eq!(sim.kinds(), ["Resized", "Woken"]);
+    }
+
+    #[test]
+    fn exit_in_resized_drops_the_pending_wake() {
+        // `wake` đang chờ + `exit` ở `Resized` của `resumed`: không phát `Woken` (app đã thoát).
+        let mut sim = ClipboardSim::new(ClipApp::new(&[], &["Resized"]), "x");
+        sim.proxy.wake().unwrap();
+        assert!(sim.resume(), "app đã thoát");
+        assert_eq!(sim.kinds(), ["Resized"], "không phát Woken sau exit");
+    }
+
+    #[test]
+    fn exit_still_writes_but_does_not_read() {
+        // Hợp đồng đã chọn: ghi khi thoát vẫn áp; chỉ lượt đọc bị bỏ qua.
+        struct WriteExit;
+        impl App for WriteExit {
+            fn event(&mut self, _event: PlatformEvent, ctx: &mut Context) {
+                ctx.set_clipboard_text("ghi").unwrap();
+                ctx.request_clipboard_text();
+                ctx.exit();
+            }
+        }
+        let mut text = TextSystem::deterministic();
+        let mut timers = Timers::default();
+        let proxy = Proxy::new(NoWaker);
+        let mut backend = CountingClipboard {
+            text: "cũ".into(),
+            gets: 0,
+        };
+        let mut memory = MemoryLedger::new();
+        let ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, Instant::now());
+        let (_, reply) = deliver_to_app(&mut WriteExit, key_press(), ctx, &mut backend, true);
+        assert!(reply.is_none());
+        assert_eq!(backend.gets, 0);
+        assert_eq!(backend.text, "ghi");
+    }
+
+    #[test]
+    fn clipboard_reply_alone_is_not_followed_by_frame_without_one() {
+        // Không phải `RedrawRequested` thì không có `Frame`; chỉ có phản hồi.
+        let app = ClipApp::new(&["Key"], &[]);
+        let mut sim = ClipboardSim::new(app, "Tiếng Việt");
+        sim.frame = Some(FrameOutcome::ResourceExhausted);
+        sim.dispatch(key_press());
+        assert_eq!(sim.kinds(), ["Key", "Clipboard"]);
+        assert_eq!(sim.replies(), [Ok("Tiếng Việt".to_string())]);
+    }
+
+    #[test]
+    fn window_counts_as_focused_until_the_first_focus_event() {
+        // ADR 0016 QĐ-8: chưa nhận `FocusChanged` nào thì coi là có focus (cổng clipboard mở).
+        let app = ClipApp::new(&["Key"], &[]);
+        let mut sim = ClipboardSim::new(app, "dán");
+        sim.dispatch(key_press());
+        assert_eq!(sim.replies(), [Ok("dán".to_string())]);
+        assert_eq!(sim.clipboard.gets, 1);
+    }
+
+    #[test]
+    fn lost_focus_blocks_gesture_reads_without_touching_the_clipboard() {
+        let app = ClipApp::new(&["Key", "Button"], &[]);
+        let mut sim = ClipboardSim::new(app, "bí mật");
+        sim.focus(false);
+        sim.dispatch(key_press());
+        sim.dispatch(middle_release());
+        assert_eq!(
+            sim.replies(),
+            [
+                Err(ClipboardError::NotAllowed),
+                Err(ClipboardError::NotAllowed)
+            ],
+            "mất focus: cả phím lẫn chuột đều bị từ chối"
+        );
+        assert_eq!(sim.clipboard.gets, 0, "backend không được gọi");
+        // Có focus lại: cùng cử chỉ đọc được.
+        sim.focus(true);
+        sim.dispatch(key_press());
+        sim.dispatch(middle_release());
+        assert_eq!(sim.clipboard.gets, 2);
+        assert_eq!(
+            &sim.replies()[2..],
+            [Ok("bí mật".to_string()), Ok("bí mật".to_string())]
+        );
+    }
+
     #[test]
     fn ime_enabled_and_disabled_map_to_events() {
         assert_eq!(map_ime(Ime::Enabled), Some(PlatformEvent::ImeEnabled));
@@ -870,15 +1369,7 @@ mod tests {
             if is_redraw {
                 frames += 1;
             }
-            let mut ctx = Context {
-                text: &mut text,
-                memory: &mut memory,
-                timers: &mut timers,
-                proxy: &proxy,
-                now: clock.now(),
-                stats: ResourceStats::default(),
-                commands: Commands::default(),
-            };
+            let mut ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, clock.now());
             app.event(event, &mut ctx);
             let mut commands = ctx.commands;
             if settle(is_redraw, &mut commands) {
@@ -1161,15 +1652,13 @@ mod tests {
             if let PlatformEvent::Timer(id) = event {
                 self.timer_events.push(id);
             }
-            let mut ctx = Context {
-                text: &mut self.text,
-                memory: &mut self.memory,
-                timers: &mut self.timers,
-                proxy: &self.proxy,
-                now: self.clock.now(),
-                stats: ResourceStats::default(),
-                commands: Commands::default(),
-            };
+            let mut ctx = Context::new(
+                &mut self.text,
+                &mut self.memory,
+                &mut self.timers,
+                &self.proxy,
+                self.clock.now(),
+            );
             self.app.event(event, &mut ctx);
             let mut commands = ctx.commands;
             settle(is_redraw, &mut commands);
@@ -1763,6 +2252,231 @@ mod tests {
         );
     }
 
+    // --- Định danh khung (ADR 0017 QĐ-14.1): mô hình tham chiếu, đồng hồ giả, không GPU. ---
+
+    /// Bề mặt/bộ vẽ giả cho MỘT `RedrawRequested`.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Surface {
+        /// Lấy được texture, vẽ, present.
+        Present,
+        /// Present nhưng atlas glyph tràn: `NeedsRetry(AtlasReset)`.
+        AtlasOverflow,
+        /// Lấy texture lỗi.
+        Fails(SurfaceFailure),
+        /// App không gọi `draw`/`clear` ở khung này.
+        AppSkips,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum SurfaceFailure {
+        Lost,
+        Outdated,
+        Timeout,
+        Occluded,
+    }
+
+    impl SurfaceFailure {
+        fn texture(self) -> wgpu::CurrentSurfaceTexture {
+            match self {
+                Self::Lost => wgpu::CurrentSurfaceTexture::Lost,
+                Self::Outdated => wgpu::CurrentSurfaceTexture::Outdated,
+                Self::Timeout => wgpu::CurrentSurfaceTexture::Timeout,
+                Self::Occluded => wgpu::CurrentSurfaceTexture::Occluded,
+            }
+        }
+    }
+
+    /// Kết quả của bộ vẽ giả, tính bằng ĐÚNG các hàm ánh xạ mà `Renderer::render` dùng.
+    fn fake_render(
+        surface: Surface,
+        failed_before: u32,
+    ) -> (FrameOutcome, crate::profile::FrameAttemptOutcome) {
+        use crate::gpu::{
+            drawn_outcome, presented_attempt_outcome, surface_attempt_outcome,
+            surface_failure_outcome,
+        };
+        match surface {
+            Surface::Present | Surface::AtlasOverflow => {
+                let overflow = surface == Surface::AtlasOverflow;
+                let outcome = drawn_outcome(overflow, overflow, 0);
+                let attempt = presented_attempt_outcome(&outcome);
+                (outcome, attempt)
+            }
+            Surface::Fails(failure) => {
+                let texture = failure.texture();
+                (
+                    surface_failure_outcome(&texture, failed_before),
+                    surface_attempt_outcome(&texture),
+                )
+            }
+            Surface::AppSkips => unreachable!("app không vẽ thì không gọi bộ vẽ"),
+        }
+    }
+
+    /// "FakeHost": ghi id do engine cấp ở mỗi sự kiện và `frame_stats()` thấy được; vẽ trừ khi kịch bản
+    /// bảo bỏ. Luôn xin khung kế tiếp cho tới hết kịch bản.
+    #[derive(Default)]
+    struct IdRecorder {
+        /// Kịch bản còn lại (theo thứ tự `RedrawRequested`).
+        script: std::collections::VecDeque<Surface>,
+        /// Bản ghi mỗi `RedrawRequested`: (id app nhận, `frame_stats().frame_attempt_id` lúc đó).
+        redraws: Vec<(Option<u64>, u64)>,
+        /// Id thấy ở sự kiện KHÁC `RedrawRequested`.
+        other_ids: Vec<Option<u64>>,
+        current: Option<Surface>,
+    }
+
+    impl App for IdRecorder {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            if event != PlatformEvent::RedrawRequested {
+                self.other_ids.push(ctx.frame_attempt_id());
+                ctx.request_redraw();
+                return;
+            }
+            self.redraws
+                .push((ctx.frame_attempt_id(), ctx.frame_stats().frame_attempt_id));
+            self.current = self.script.pop_front();
+            if self.current != Some(Surface::AppSkips) {
+                ctx.draw(DisplayList::new());
+            }
+            if !self.script.is_empty() {
+                ctx.request_redraw();
+            }
+        }
+    }
+
+    /// Chạy `script` qua vòng lặp mô phỏng giống `Runner::dispatch`: lần thử bắt đầu trước app, kết thúc sau
+    /// bộ vẽ; `NeedsRetry` xin thêm khung qua `LoopState`. Trả `FrameStats` của từng lần thử và app.
+    fn run_attempts(script: &[Surface]) -> (Vec<crate::profile::FrameStats>, IdRecorder) {
+        use crate::profile::{FrameProfiler, FrameWork, ProfileLevel, TextCounters};
+        let mut text = TextSystem::deterministic();
+        let mut memory = MemoryLedger::new();
+        let clock = crate::runtime::time::ManualClock::new();
+        let mut timers = Timers::default();
+        let proxy = Proxy::new(NoWaker);
+        let mut state = LoopState::default();
+        let mut profiler = FrameProfiler::new(ProfileLevel::Timings);
+        let mut app = IdRecorder {
+            script: script.iter().copied().collect(),
+            ..IdRecorder::default()
+        };
+        let mut all = Vec::new();
+        let mut failed = 0;
+        let mut pending = std::collections::VecDeque::from([PlatformEvent::FocusChanged(true)]);
+        let mut redraw = false;
+        while all.len() < 50 {
+            let event = if let Some(event) = pending.pop_front() {
+                event
+            } else if std::mem::take(&mut redraw) {
+                PlatformEvent::RedrawRequested
+            } else {
+                break;
+            };
+            let is_redraw = event == PlatformEvent::RedrawRequested;
+            let attempt =
+                is_redraw.then(|| profiler.begin(|| clock.now(), TextCounters::default()));
+            let mut ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, clock.now());
+            ctx.frame_stats = profiler.last();
+            ctx.frame_attempt = attempt;
+            app.event(event, &mut ctx);
+            let mut commands = ctx.into_commands();
+            let render = settle(is_redraw, &mut commands);
+            let mut needs_redraw = false;
+            if attempt.is_some() {
+                let outcome = if render {
+                    let surface = app.current.expect("kịch bản còn bước");
+                    let (frame, outcome) = fake_render(surface, failed);
+                    failed = if matches!(surface, Surface::Fails(_)) {
+                        failed + 1
+                    } else {
+                        0
+                    };
+                    needs_redraw = frame.wants_redraw();
+                    outcome
+                } else {
+                    crate::profile::FrameAttemptOutcome::NotDrawn
+                };
+                clock.advance(Duration::from_millis(16));
+                let work = FrameWork {
+                    passes: u32::from(outcome.presented()),
+                    ..FrameWork::default()
+                };
+                all.push(profiler.finish(outcome, work, TextCounters::default(), || clock.now()));
+            }
+            redraw |= state.apply(&commands, true, needs_redraw).request_redraw;
+        }
+        (all, app)
+    }
+
+    #[test]
+    fn frame_ids_follow_attempts_not_presents() {
+        use crate::profile::FrameAttemptOutcome as A;
+        use Surface::*;
+        use SurfaceFailure as F;
+        let script = [
+            Present,
+            Fails(F::Lost),
+            Present,
+            Fails(F::Outdated),
+            Fails(F::Timeout),
+            Present,
+            Fails(F::Occluded),
+            AtlasOverflow,
+            Present, // khung thử lại sau atlas tràn là một RedrawRequested MỚI
+            AppSkips,
+            Present,
+        ];
+        let (all, app) = run_attempts(&script);
+        let want = [
+            (A::Presented, Some(1)),
+            (A::SurfaceLost, None),
+            (A::Presented, Some(2)),
+            (A::SurfaceOutdated, None),
+            (A::SurfaceTimeout, None),
+            (A::Presented, Some(3)),
+            (A::SkippedHidden, None),
+            (A::PresentedNeedsRetry, Some(4)),
+            (A::Presented, Some(5)),
+            (A::NotDrawn, None),
+            (A::Presented, Some(6)),
+        ];
+        let got: Vec<_> = all
+            .iter()
+            .map(|s| (s.outcome, s.presented_frame_id))
+            .collect();
+        assert_eq!(got, want);
+        // `frame_attempt_id` tăng đúng 1 mỗi lần thử, kể cả bị bỏ/lỗi/thử lại.
+        let ids: Vec<u64> = all.iter().map(|s| s.frame_attempt_id).collect();
+        assert_eq!(ids, (1..=script.len() as u64).collect::<Vec<_>>());
+        // App (FakeHost) nhận đúng id của lần thử đang chạy, và `frame_stats()` là lần thử trước đó.
+        let seen: Vec<_> = app.redraws.iter().map(|(id, _)| *id).collect();
+        assert_eq!(seen, ids.iter().map(|&id| Some(id)).collect::<Vec<_>>());
+        let previous: Vec<u64> = app.redraws.iter().map(|(_, last)| *last).collect();
+        assert_eq!(previous, (0..script.len() as u64).collect::<Vec<_>>());
+        // Ngoài `RedrawRequested` không có id.
+        assert!(app.other_ids.iter().all(Option::is_none));
+        assert!(!app.other_ids.is_empty());
+        // Khoảng present chỉ có ở lần present có lần present đo được trước đó, bỏ qua lần thử không present.
+        assert_eq!(all[0].present_interval_ns, None);
+        assert_eq!(all[2].present_interval_ns, Some(32_000_000));
+        assert!(all[1].present_interval_ns.is_none());
+    }
+
+    #[test]
+    fn report_of_the_simulated_run_counts_outcomes_and_presents() {
+        use crate::profile::{FrameAttemptOutcome as A, FrameReport};
+        use Surface::*;
+        let (all, _) = run_attempts(&[Present, Fails(SurfaceFailure::Lost), AppSkips, Present]);
+        let report = FrameReport::from_stats(&all);
+        assert_eq!((report.attempts, report.presented), (4, 2));
+        assert_eq!(report.missing_attempts, 0);
+        assert_eq!(
+            report.outcomes,
+            vec![(A::Presented, 2), (A::NotDrawn, 1), (A::SurfaceLost, 1)]
+        );
+        assert_eq!(report.frame_ns.map(|p| p.count), Some(2));
+    }
+
     /// Ghi lại mọi sự kiện mà ứng dụng nhận được.
     #[derive(Default)]
     struct Recorder(Vec<PlatformEvent>);
@@ -1780,15 +2494,7 @@ mod tests {
         let proxy = Proxy::new(NoWaker);
         let clock = crate::runtime::time::ManualClock::new();
         for event in events {
-            let mut ctx = Context {
-                text: &mut text,
-                memory: &mut memory,
-                timers: &mut timers,
-                proxy: &proxy,
-                now: clock.now(),
-                stats: ResourceStats::default(),
-                commands: Commands::default(),
-            };
+            let mut ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, clock.now());
             app.event(event, &mut ctx);
         }
     }

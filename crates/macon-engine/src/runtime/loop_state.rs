@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 use crate::display_list::DisplayList;
 use crate::geometry::{Color, Rect};
 use crate::memory::{MemoryLedger, MemoryPressure, MemoryProfile};
+use crate::profile::ProfileLevel;
 use crate::resource::ResourceBudget;
+use crate::runtime::clipboard::PendingWrite;
 use crate::runtime::event::{PlatformEvent, RedrawMode};
 use crate::runtime::input::CursorIcon;
 use crate::runtime::scheduler::Timers;
@@ -191,6 +193,13 @@ pub(crate) struct Commands {
     pub(crate) title: Option<String>,
     /// Hồ sơ bộ nhớ mới theo `Context::set_memory_profile` (lần gọi cuối thắng).
     pub(crate) memory_profile: Option<MemoryProfile>,
+    /// Mức đo mới của profiler (`Context::set_profile_level`), áp từ lần thử khung kế tiếp.
+    pub(crate) profile_level: Option<ProfileLevel>,
+    /// Văn bản chờ ghi vào clipboard (`Context::set_clipboard_text`, lần gọi cuối thắng, đã kiểm độ dài).
+    /// `Debug` không in nội dung.
+    pub(crate) clipboard_write: Option<PendingWrite>,
+    /// App đã gọi `Context::request_clipboard_text` trong sự kiện này.
+    pub(crate) clipboard_read: bool,
 }
 
 /// Quyết định có vẽ khung theo lệnh của ứng dụng không, và chuẩn hoá lệnh. Trả về `true` nếu phải

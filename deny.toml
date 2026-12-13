@@ -17,6 +17,13 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.9
+# Ngoại lệ THEO TÊN CRATE, không thêm BSL-1.0 vào `allow` chung (ADR 0016 QĐ-9 và mục 9.1, chủ dự án duyệt 2026-12-13).
+# Lý do: `arboard` (MIT OR Apache-2.0, clipboard văn bản) kéo hai crate BSL-1.0 trên Windows. BSL-1.0 được OSI duyệt,
+# dễ dãi, không bắt ghi công trong bản nhị phân. Bản sau của hai crate đổi giấy phép thì `cargo deny` vẫn báo.
+exceptions = [
+    { name = "clipboard-win", allow = ["BSL-1.0"] },
+    { name = "error-code", allow = ["BSL-1.0"] },
+]
 
 [bans]
 multiple-versions = "warn"

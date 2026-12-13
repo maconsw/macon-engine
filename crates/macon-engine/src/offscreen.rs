@@ -3,34 +3,22 @@
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
-use std::sync::{Mutex, PoisonError, mpsc};
+use std::sync::mpsc;
+use std::time::Instant;
 
 use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::{Color, Size};
-use crate::gpu::{Gpu, checked_target_size};
+use crate::gpu::{Gpu, checked_target_size, lock_gpu};
 use crate::memory::MemoryLedger;
+use crate::profile::{
+    FrameAttemptOutcome, FrameProfiler, FrameStats, FrameWork, ProfileLevel, TextCounters,
+};
 use crate::resource::ResourceBudget;
 use crate::text::TextSystem;
 
 /// Định dạng đích: sRGB 8 bit, cùng đường chuyển tuyến tính→sRGB như bề mặt cửa sổ.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
-
-/// Tuần tự hoá MỌI thao tác GPU của `OffscreenRenderer`: tạo, `render` và huỷ. Ban đầu chỉ khoá lúc
-/// tạo; trên lavapipe (CI Linux) chạy song song vẫn SIGSEGV 4/10 lần nên khoá được mở rộng. Tuần tự
-/// hoá việc tạo instance/adapter/device. Tạo nhiều device đồng thời từ nhiều luồng (17
-/// luồng trên máy đo: RTX 5060 + WARP, Windows) làm một luồng quay 100% CPU hoặc treo, hiếm khi
-/// crash (xem `docs/research/gpu-concurrency.md`); nguyên nhân gốc chưa xác định (wgpu hay
-/// driver). Đây là cách tránh, không phải sửa nguyên nhân.
-static DEVICE_CREATION: Mutex<()> = Mutex::new(());
-
-fn lock_gpu() -> std::sync::MutexGuard<'static, ()> {
-    #[cfg(test)]
-    tests::before_gpu_lock();
-    DEVICE_CREATION
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-}
 
 /// Giữ `Gpu` và đảm bảo nó bị huỷ khi đang giữ khoá toàn cục.
 struct Serialized(Option<Gpu>);
@@ -70,6 +58,9 @@ impl Drop for Serialized {
 pub struct OffscreenConfig {
     /// Ép dùng adapter phần mềm (WARP/lavapipe) để kết quả ổn định giữa các máy.
     pub prefer_software: bool,
+    /// Mức đo của profiler cho mọi lần `render` (xem [`OffscreenRenderer::last_frame_stats`]). Mặc định
+    /// `ProfileLevel::Counters`.
+    pub profile_level: ProfileLevel,
 }
 
 impl OffscreenConfig {
@@ -87,6 +78,7 @@ impl OffscreenConfig {
     pub const fn new() -> Self {
         Self {
             prefer_software: false,
+            profile_level: ProfileLevel::Counters,
         }
     }
 
@@ -94,6 +86,24 @@ impl OffscreenConfig {
     #[must_use]
     pub const fn with_prefer_software(mut self, prefer_software: bool) -> Self {
         self.prefer_software = prefer_software;
+        self
+    }
+
+    /// Đặt mức đo của profiler (ADR 0017 QĐ-14). Ở `GpuTimings`, thời gian GPU của một lần `render` có
+    /// ngay trong `FrameStats` của chính lần đó (offscreen vốn chờ GPU lúc đọc ảnh về), nếu adapter có
+    /// `TIMESTAMP_QUERY` và [`OffscreenRenderer::set_gpu_timing`] không bật.
+    ///
+    /// ```
+    /// use macon_engine::offscreen::OffscreenConfig;
+    /// use macon_engine::profile::ProfileLevel;
+    ///
+    /// let config = OffscreenConfig::new().with_profile_level(ProfileLevel::Off);
+    /// assert_eq!(config.profile_level, ProfileLevel::Off);
+    /// assert_eq!(OffscreenConfig::new().profile_level, ProfileLevel::Counters);
+    /// ```
+    #[must_use]
+    pub const fn with_profile_level(mut self, level: ProfileLevel) -> Self {
+        self.profile_level = level;
         self
     }
 }
@@ -153,6 +163,8 @@ impl Image {
 pub struct OffscreenRenderer {
     gpu: Serialized,
     adapter_name: String,
+    /// Id và `FrameStats` của các lần `render` công khai (mỗi lần gọi là một lần thử).
+    profiler: FrameProfiler,
 }
 
 impl OffscreenRenderer {
@@ -177,9 +189,11 @@ impl OffscreenRenderer {
         // Dùng độc lập: pool viewport giữ một sổ cái riêng với hồ sơ mặc định (ADR 0017 QĐ-12).
         gpu.attach_memory(&MemoryLedger::new())
             .map_err(|e| Error::Budget(e.to_string()))?;
+        gpu.create_benchmark_timer();
         Ok(Self {
             gpu: Serialized(Some(gpu)),
             adapter_name,
+            profiler: FrameProfiler::new(config.profile_level),
         })
     }
 
@@ -200,6 +214,18 @@ impl OffscreenRenderer {
             let _gpu = lock_gpu();
             self.gpu.fit_memory();
         }
+    }
+
+    /// Đổi mức đo của profiler cho các lần `render` sau (như [`OffscreenConfig::with_profile_level`]).
+    pub fn set_profile_level(&mut self, level: ProfileLevel) {
+        self.profiler.set_level(level);
+    }
+
+    /// `FrameStats` của lần `render` gần nhất (`FrameStats::default()` nếu chưa gọi). Mỗi lần gọi
+    /// `render` là một lần thử (`frame_attempt_id` tăng một, kể cả khi lỗi); `presented_frame_id` chỉ tăng
+    /// khi `render` trả ảnh `Ok` (`outcome` `Presented`, ngược lại `Failed`).
+    pub fn last_frame_stats(&self) -> FrameStats {
+        self.profiler.last()
     }
 
     /// Số liệu tài nguyên hiện tại (đo vòng đời cache/pool).
@@ -237,15 +263,54 @@ impl OffscreenRenderer {
         size: Size,
         scale_factor: f32,
         clear: Color,
-        text: Option<&mut TextSystem>,
+        mut text: Option<&mut TextSystem>,
     ) -> Result<Image, Error> {
+        let level = self.profiler.level();
+        let attempt = self
+            .profiler
+            .begin(Instant::now, TextCounters::read(text.as_deref(), level));
+        let (result, work) = self.render_attempt(
+            attempt,
+            level,
+            list,
+            size,
+            scale_factor,
+            clear,
+            text.as_deref_mut(),
+        );
+        let outcome = if result.is_ok() {
+            FrameAttemptOutcome::Presented
+        } else {
+            FrameAttemptOutcome::Failed
+        };
+        let text = TextCounters::read(text.as_deref(), level);
+        self.profiler.finish(outcome, work, text, Instant::now);
+        result
+    }
+
+    /// Một lần thử khung có id `attempt` do người gọi cấp (headless dùng id của vòng lặp, QĐ-14.1): vẽ như
+    /// `render` và trả kèm bộ đếm/thời gian của lần thử. Không đụng tới `last_frame_stats`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn render_attempt(
+        &mut self,
+        attempt: u64,
+        level: ProfileLevel,
+        list: &DisplayList,
+        size: Size,
+        scale_factor: f32,
+        clear: Color,
+        text: Option<&mut TextSystem>,
+    ) -> (Result<Image, Error>, FrameWork) {
         let _gpu = lock_gpu();
+        self.gpu.begin_attempt(attempt, level);
         // `ResourceBudget` không biết VRAM thật: bắt lỗi hết bộ nhớ (và lỗi validation đi kèm do tài
         // nguyên không tạo được) của GPU thành `Error` thay vì để wgpu panic.
         let device = self.gpu.core.device.clone();
         let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let memory_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let result = self.render_locked(list, size, scale_factor, clear, text);
+        // Trong scope: phần resolve timestamp còn treo (lần thử lỗi trước khi đọc ảnh) cũng được bắt lỗi.
+        let mut work = self.gpu.end_attempt();
         let out_of_memory = pollster::block_on(memory_scope.pop());
         let validation = pollster::block_on(validation_scope.pop());
         let result = match (out_of_memory, validation) {
@@ -254,7 +319,10 @@ impl OffscreenRenderer {
             (None, None) => result,
         };
         self.gpu.acct.clear_reservations();
-        result
+        if result.is_ok() && level.times() {
+            work.presented_at = Some(Instant::now());
+        }
+        (result, work)
     }
 
     /// Đặt ngân sách tài nguyên TỔNG (xem [`ResourceBudget`]) cho các lần `render` sau.
@@ -349,6 +417,8 @@ impl OffscreenRenderer {
         let dropped = self.gpu.stats().diagnostics.over_budget - over_before;
         let outcome = crate::gpu::drawn_outcome(false, needs_redraw, dropped);
         crate::gpu::offscreen_result(outcome, dropped)?;
+        // Resolve timestamp của profiler trước lần chờ đọc ảnh, để mẫu GPU của lần thử này về ngay.
+        self.gpu.submit_frame_timing();
         self.read_back(&texture, width, height)
     }
 
@@ -486,20 +556,6 @@ mod tests {
         list
     }
 
-    thread_local! {
-        /// Điểm quan sát: chạy mỗi lần luồng này sắp lấy khoá GPU (`lock_gpu`), trước khi chờ.
-        static ON_GPU_LOCK: std::cell::RefCell<Option<Box<dyn Fn()>>> =
-            const { std::cell::RefCell::new(None) };
-    }
-
-    pub(super) fn before_gpu_lock() {
-        ON_GPU_LOCK.with(|hook| {
-            if let Some(hook) = hook.borrow().as_ref() {
-                hook();
-            }
-        });
-    }
-
     /// Việc của luồng thử, theo đúng thứ tự xảy ra.
     #[derive(Debug, PartialEq)]
     enum Step {
@@ -523,14 +579,12 @@ mod tests {
         let (steps, seen) = mpsc::channel();
         let worker = std::thread::spawn(move || {
             let locking = steps.clone();
-            ON_GPU_LOCK.with(|hook| {
-                *hook.borrow_mut() = Some(Box::new(move || {
-                    let _ = locking.send(Step::Locking);
-                }));
-            });
+            crate::gpu::set_lock_hook(Some(Box::new(move || {
+                let _ = locking.send(Step::Locking);
+            })));
             let mut renderer = renderer;
             f(&mut renderer);
-            ON_GPU_LOCK.with(|hook| hook.borrow_mut().take());
+            crate::gpu::set_lock_hook(None);
             let _ = steps.send(Step::Done);
             renderer
         });

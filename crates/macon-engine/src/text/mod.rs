@@ -53,6 +53,9 @@ pub struct TextSystem {
     max_font_bytes: u64,
     /// `true` khi hệ thống đọc font của hệ điều hành ([`TextSystem::new`]).
     has_system_fonts: bool,
+    /// Số lần bố cục lấy từ bộ nhớ đệm (cộng dồn; profiler đọc hiệu hai thời điểm). Không nằm trong
+    /// `TextStats` vì struct đó chưa `#[non_exhaustive]` (ADR 0017 mục 1.3).
+    layout_cache_hits: u64,
 }
 
 const LOCALE: &str = "en-US";
@@ -72,6 +75,7 @@ impl TextSystem {
             font_bytes: 0,
             max_font_bytes: DEFAULT_MAX_FONT_BYTES,
             has_system_fonts: false,
+            layout_cache_hits: 0,
         }
     }
 
