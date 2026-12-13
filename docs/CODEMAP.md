@@ -74,7 +74,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `hardening_repro.rs` (theo import; 16 test)
   - `headless.rs` (theo import; 5 test)
   - `headless_clipboard.rs` (theo import; 7 test)
-  - `headless_script.rs` (theo import; 7 test)
+  - `headless_script.rs` (theo import; 10 test)
   - `image_decode.rs` (theo import; 20 test)
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 26 test)
@@ -105,7 +105,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `hardening_repro2.rs` (theo import; 10 test)
   - `headless.rs` (theo import; 5 test)
   - `headless_clipboard.rs` (theo import; 7 test)
-  - `headless_script.rs` (theo import; 7 test)
+  - `headless_script.rs` (theo import; 10 test)
   - `lifecycle.rs` (theo import; 4 test)
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 26 test)
@@ -173,11 +173,11 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): struct `HeadlessConfig`, `HeadlessRunner`, `InputScript`; enum `TimeMode`; fn `run`; const `DEFAULT_MAX_EVENTS`, `MAX_SCRIPT_EVENTS`
 - Phụ thuộc: `error`, `geometry`, `offscreen`, `resource`, `runtime`, `text`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 60
+- Test đơn vị trong module (`#[test]`): 62
 - Test tích hợp (`tests/`):
   - `headless.rs` (theo tên; 5 test)
   - `headless_clipboard.rs` (theo tên; 7 test)
-  - `headless_script.rs` (theo tên; 7 test)
+  - `headless_script.rs` (theo tên; 10 test)
   - `api_hygiene.rs` (theo import; 11 test)
 
 ## offscreen
@@ -217,12 +217,12 @@ Không có: mọi module và tệp con đều có `//!`.
 - `pub use` ở tệp gốc: `App`, `Context`, `PlatformEvent`, `RedrawMode`, `WindowConfig`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `resource`, `runtime`, `text`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 67
+- Test đơn vị trong module (`#[test]`): 71
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 11 test)
   - `headless.rs` (theo import; 5 test)
   - `headless_clipboard.rs` (theo import; 7 test)
-  - `headless_script.rs` (theo import; 7 test)
+  - `headless_script.rs` (theo import; 10 test)
 
 ## resource
 
@@ -271,7 +271,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `api_hygiene.rs` (theo import; 11 test)
   - `headless.rs` (theo import; 5 test)
   - `headless_clipboard.rs` (theo import; 7 test)
-  - `headless_script.rs` (theo import; 7 test)
+  - `headless_script.rs` (theo import; 10 test)
 
 ## text
 

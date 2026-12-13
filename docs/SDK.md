@@ -152,7 +152,40 @@ impl HeldKeys {
 
 `Unidentified(0)` không phân biệt phím (vd. hệ điều hành không báo mã, mã gốc đúng bằng `0`, hoặc sự kiện tổng hợp với ký tự ngoài bố cục US): ví dụ trên khoá riêng cho trường hợp này theo cặp (`physical`, phím logic lúc nhấn), nên hai phím logic khác nhau cùng mang `Unidentified(0)` không dùng chung một mục và nhả phím này không xoá mục của phím kia. Giới hạn: với `Unidentified(0)` phím logic của lần nhả phải trùng lần nhấn (thả Shift giữa chừng sẽ không ghép được), vì không còn thông tin nào khác để ghép. Mất focus (`FocusChanged(false)`) thì hệ điều hành có thể không gửi lần nhả: ví dụ xoá tập phím đang giữ khi mất focus.
 
-Sự kiện tổng hợp (test, kịch bản): `PlatformEvent::key(..)` đoán `physical` theo bố cục US (phím có tên ra phím cùng tên; ký tự ASCII ra phím gõ ra nó, `"!"` là `Digit1`, `"A"` là `KeyA`; còn lại `Unidentified(0)`); cần giá trị cụ thể thì dùng `PlatformEvent::key_with_physical(..)`.
+Sự kiện tổng hợp (test, kịch bản): `PlatformEvent::key(..)` đoán `physical` theo bố cục US (phím có tên ra phím cùng tên; ký tự ASCII ra phím gõ ra nó, `"!"` là `Digit1`, `"A"` là `KeyA`; còn lại `Unidentified(0)`); cần giá trị cụ thể thì dùng `PlatformEvent::key_with_physical(..)`. Cả hai có `text: None`; lần nhấn sinh chữ thì thêm `.with_text("a")` (xem dưới).
+
+**Nguồn của `TextInput` (E-TEXTSRC).** Chữ tới từ hai nguồn: `KeyEvent.text` của một lần nhấn phím, và commit của IME. Cả hai là cùng biến thể `TextInput(String)`; mỗi lần gõ chỉ tới một lần (khi phím và IME báo cùng một chuỗi liên tiếp, engine chỉ phát chuỗi tới trước). Nguồn đọc từ trường `text: Option<String>` của `PlatformEvent::Key`:
+
+- `Some(t)`: lần nhấn này sinh chữ; engine phát `TextInput(t)` NGAY SAU `Key` đó (chỉ phản hồi `ClipboardText` của chính `Key` đó có thể chen giữa; app gọi `exit` thì không phát).
+- `None`: không có `TextInput` nào thuộc lần nhấn này: lần nhả (luôn `None`), phím không sinh chữ (Enter, Tab, mũi tên, `Ctrl+C`...), phím mà IME đang xử lý (trên Windows là `Key::Unidentified`, `VK_PROCESSKEY`), hay phím có chữ trùng một commit IME vừa tới (chữ đó đã tới trước, dưới dạng độc lập).
+
+Quy tắc: `TextInput(t)` là chữ của phím khi và chỉ khi nó tới ngay sau một `Key` nhấn có `text == Some(t)` (không tính `ClipboardText`); mọi `TextInput` khác là văn bản ĐỘC LẬP (IME commit, hoặc `TextInput` mà kịch bản headless đưa thẳng vào). Ví dụ: lớp UI nuốt lần nhấn Space của một nút thì cũng nuốt `TextInput(" ")` theo sau (chữ của phím), nhưng phím chốt chữ của IME (`text: None`) bị nuốt thì commit tới ngay sau vẫn là độc lập và tới widget đang focus. Mẫu cài đặt (doctest ở tài liệu `PlatformEvent::TextInput`):
+
+```rust
+use macon_engine::platform::PlatformEvent;
+
+/// Chữ mà lần nhấn vừa rồi báo trước.
+#[derive(Default)]
+struct TextSource {
+    announced: Option<String>,
+}
+
+impl TextSource {
+    /// `Some(true)`: chữ của phím; `Some(false)`: văn bản độc lập; `None`: không phải `TextInput`.
+    fn on_event(&mut self, event: &PlatformEvent) -> Option<bool> {
+        match event {
+            PlatformEvent::Key { text, .. } => self.announced = text.clone(),
+            PlatformEvent::TextInput(text) => return Some(self.announced.take().as_ref() == Some(text)),
+            // Phản hồi clipboard của chính `Key` có thể chen giữa: giữ nguyên.
+            PlatformEvent::ClipboardText(_) => {}
+            _ => self.announced = None,
+        }
+        None
+    }
+}
+```
+
+Trường `text` là cộng thêm (biến thể `Key` đã `#[non_exhaustive]`): mã dựng bằng constructor và pattern có `..` không phải sửa, và luồng sự kiện không đổi (cùng `Key`, cùng `TextInput`, cùng thứ tự). Thứ tự thật giữa commit và phím chốt chữ trên Windows chưa kiểm (quy tắc đúng với mọi thứ tự); lý do chọn thiết kế và các phương án đã loại: `docs/research/e-textsrc.md`.
 
 `Frame(FrameOutcome)` chỉ phát khi khung không phải `Success { presented: true }`, và không tự gây khung mới: đừng vẽ lại vô điều kiện mỗi lần nhận nó.
 
@@ -266,9 +299,10 @@ assert_eq!(list.len(), 1);
 - `headless::run(config, app, on_frame)` chạy cùng một `App` không cửa sổ. Mỗi khung có `draw`/`clear` được vẽ bằng `OffscreenRenderer` (tạo lười ở khung đầu) và đưa cho `on_frame(&Image)`. App không bao giờ vẽ thì không cần adapter GPU. Nhưng `headless::run` tạo `TextSystem::new()?` ngay lúc khởi tạo, nên máy không có font hệ thống thì trả `Error::Font` ngay, kể cả app không vẽ gì.
 - `HeadlessConfig::new(size)` rồi ghi đè trường: `scale_factor` (mặc định 1), `time: TimeMode::{Real, Virtual}`, `duration: Option<Duration>`, `prefer_software`, `max_events` (mặc định `DEFAULT_MAX_EVENTS`; vượt thì `Error::Budget`, chặn app tự xin khung mãi).
 - Kịch bản input: `HeadlessRunner::new(config).with_script(script).run(app, on_frame)` bơm sự kiện input vào app tại các mốc thời gian (tính từ lúc bắt đầu chạy, theo đồng hồ đã chọn). `headless::run(config, app, on_frame)` giữ nguyên và bằng `HeadlessRunner::new(config).run(app, on_frame)`.
-  - `InputScript::new()`, `push(at, event)` hoặc `with(at, event)` (nối chuỗi) thêm một sự kiện; trả `Error::InvalidEvent` nếu là sự kiện do engine sở hữu (`RedrawRequested`, `Woken`, `Timer`, `Frame`, `ClipboardText`; thông báo lỗi chỉ nêu tên biến thể, không chứa dữ liệu của sự kiện), hoặc là `ImePreedit` có `cursor` sai hợp đồng (đầu > cuối, vượt độ dài `text`, hay nằm giữa một ký tự UTF-8; đường cửa sổ đổi cursor sai thành `None`, còn kịch bản từ chối để lỗi của test lộ ra). Sự kiện trùng mốc giữ thứ tự đã thêm. `len`, `is_empty`. Kịch bản có trần `headless::MAX_SCRIPT_EVENTS` (1 000 000, bằng `DEFAULT_MAX_EVENTS`): thêm quá trần thì `push`/`with`/`type_text` trả `Error::Budget`. `push` thêm theo mốc tăng dần là O(1). Ngoài hai trường hợp trên, `push` nhận mọi sự kiện, kể cả `Resized` có kích thước 0/âm/NaN (khung vẽ sau đó làm `run` trả `Error::InvalidSize`, không panic); biến thể `PlatformEvent` mới phải được quyết định rõ trong `engine_owned_name` mới biên dịch được, không tự lọt vào kịch bản.
-  - `type_text(at, text, step)` (trả `Result`) gõ từng ký tự: `Key` nhấn, `TextInput`, `Key` nhả, đúng thứ tự như đường cửa sổ, cách nhau `step`. Dấu cách là `NamedKey::Space`; `\n`/`\t` là `Enter`/`Tab` và không sinh `TextInput`. Phím vật lý theo bố cục US, giống nhau ở lần nhấn và lần nhả của một ký tự (`'a'`/`'A'` là `KeyA`, `'!'` là `Digit1`, ký tự ngoài bố cục US như `'ấ'` là `Unidentified(0)`); không có phím bổ trợ. Số sự kiện (2 hoặc 3 mỗi ký tự) được tính trước khi cấp phát; vượt `MAX_SCRIPT_EVENTS` thì `Error::Budget`, không cấp phát gì cho chuỗi đó.
-  - `with_key(at, key, physical, state, modifiers)` thêm một sự kiện phím (không lặp) với phím vật lý tường minh, vd. mô phỏng nhấn Shift+1 (`"!"`, `Digit1`), `ModifiersChanged` thả Shift, rồi nhả phím 1 (`"1"`, `Digit1`).
+  - `InputScript::new()`, `push(at, event)` hoặc `with(at, event)` (nối chuỗi) thêm một sự kiện; trả `Error::InvalidEvent` nếu là sự kiện do engine sở hữu (`RedrawRequested`, `Woken`, `Timer`, `Frame`, `ClipboardText`; thông báo lỗi chỉ nêu tên biến thể, không chứa dữ liệu của sự kiện), hoặc là `ImePreedit` có `cursor` sai hợp đồng (đầu > cuối, vượt độ dài `text`, hay nằm giữa một ký tự UTF-8; đường cửa sổ đổi cursor sai thành `None`, còn kịch bản từ chối để lỗi của test lộ ra), hoặc là `Key` có `text` mà đường cửa sổ không bao giờ phát (`text` ở lần nhả, chuỗi rỗng, có ký tự điều khiển; thông báo lỗi không chứa chuỗi). Sự kiện trùng mốc giữ thứ tự đã thêm. `len`, `is_empty`. Kịch bản có trần `headless::MAX_SCRIPT_EVENTS` (1 000 000, bằng `DEFAULT_MAX_EVENTS`): thêm quá trần thì `push`/`with`/`type_text` trả `Error::Budget`. `push` thêm theo mốc tăng dần là O(1). Ngoài các trường hợp trên, `push` nhận mọi sự kiện, kể cả `Resized` có kích thước 0/âm/NaN (khung vẽ sau đó làm `run` trả `Error::InvalidSize`, không panic); biến thể `PlatformEvent` mới phải được quyết định rõ trong `engine_owned_name` mới biên dịch được, không tự lọt vào kịch bản.
+  - `type_text(at, text, step)` (trả `Result`) gõ từng ký tự: `Key` nhấn, `TextInput`, `Key` nhả, đúng thứ tự như đường cửa sổ, cách nhau `step`. Lần nhấn sinh chữ có `text: Some(ký tự)` (chữ có nguồn là phím, xem mục 2, "Nguồn của `TextInput`"); lần nhả và phím không sinh chữ có `text: None`. Dấu cách là `NamedKey::Space`; `\n`/`\t` là `Enter`/`Tab` và không sinh `TextInput`. Phím vật lý theo bố cục US, giống nhau ở lần nhấn và lần nhả của một ký tự (`'a'`/`'A'` là `KeyA`, `'!'` là `Digit1`, ký tự ngoài bố cục US như `'ấ'` là `Unidentified(0)`); không có phím bổ trợ. Số sự kiện (2 hoặc 3 mỗi ký tự) được tính trước khi cấp phát; vượt `MAX_SCRIPT_EVENTS` thì `Error::Budget`, không cấp phát gì cho chuỗi đó.
+  - `with_key(at, key, physical, state, modifiers)` thêm một sự kiện phím (không lặp) với phím vật lý tường minh, vd. mô phỏng nhấn Shift+1 (`"!"`, `Digit1`), `ModifiersChanged` thả Shift, rồi nhả phím 1 (`"1"`, `Digit1`). Lần nhấn có `text: None`.
+  - `with_ime_commit(at, text)` mô phỏng IME chốt chữ: thêm `TextInput(text)` độc lập (không `Key` nào báo trước nó). Headless không có IME và không khử trùng, nên kịch bản ghi đúng chuỗi app nhận. Hai thứ tự mà Windows có thể sinh: phím chốt chữ không chữ (`with_key(.., Key::Unidentified, ..)`) rồi `with_ime_commit` cùng mốc; hoặc `with_ime_commit` rồi phím có cùng chữ với `text: None` (đường cửa sổ đã bỏ chữ trùng của phím). Kịch bản tự dựng lần nhấn có chữ thì dùng `PlatformEvent::key(..).with_text(..)` rồi `TextInput` cùng chuỗi.
   - Ngữ nghĩa: sự kiện kịch bản phát sau `Resized` đầu tiên. Mỗi bước driver phát đúng một việc (sự kiện kịch bản, hẹn giờ, `Woken` hoặc khung): việc đã đến hạn có cặp (mốc, thứ tự tạo) nhỏ nhất, đọc lại mọi nguồn sau mỗi callback, kể cả khi đồng hồ thật vượt nhiều mốc. Hòa mốc: kịch bản trước, rồi hẹn giờ và khung theo thứ tự tạo (khung xin trong callback được tạo khi callback trả về). Nhờ vậy hẹn tự đặt lại `0 ms` không bỏ đói khung đang chờ. Quy tắc đầy đủ ở mục "Thứ tự phát" trong rustdoc của `HeadlessRunner`. Mỗi sự kiện kịch bản tính vào `max_events`. Một `Resized` trong kịch bản đổi kích thước/tỉ lệ của các khung sau. Khung chờ luôn ở `min(mốc khung chờ, mốc yêu cầu)`: yêu cầu khung rõ ràng (`request_redraw`, hẹn redraw, `Proxy::request_redraw`) sớm hơn khung đang chờ thì đặt lại khung sớm hơn (vd. `Continuous`: hẹn redraw 5 ms đưa khung chờ 16,667 ms về 5 ms); không sớm hơn thì gộp. Việc có mốc sau `duration` không được phát, kể cả khi đồng hồ thật đã vượt `duration`. Ở `TimeMode::Virtual` kết quả xác định với kịch bản không có `Proxy` gọi từ luồng khác; yêu cầu `Proxy` từ luồng khác được nhận ở đầu mỗi bước và lúc nó tới do lịch chạy luồng quyết định, nên chỉ xác định nếu luồng đó tự đồng bộ với driver.
   - Lưu ý: hết kịch bản, không còn hẹn giờ và `duration = None` ở chế độ ảo thì vòng lặp chờ `Proxy::wake` mãi; đặt `duration` hoặc để app gọi `exit`.
 - `TimeMode::Virtual`: đồng hồ ảo nhảy tới hẹn kế tiếp, không ngủ; chạy trong mili-giây và xác định (với điều kiện nêu ở trên về `Proxy` từ luồng khác). `duration` tính theo đồng hồ đã chọn.
@@ -386,6 +420,10 @@ Việc dưới đây cần người ngồi trước máy có màn hình; test t�
   - Đổi bố cục (vd. AZERTY hoặc bộ gõ tiếng Việt): phím ở vị trí Q của US vẫn ra `physical: KeyQ`; bàn số với NumLock bật và tắt vẫn ra `Numpad*`.
   - Một phím media: ra `Unnamed(thứ tự)` khác 0; một phím lạ không có tên: ra `Unidentified(mã)` với mã khác 0. Cùng giá trị ở nhấn và nhả.
   - Chưa kiểm: mọi điều trên. Test tự động chỉ phủ bảng ánh xạ winit → `PhysicalKey` và kịch bản headless; giá trị winit thật của từng hệ điều hành chỉ kiểm tay.
+- **Nguồn của `TextInput` `PlatformEvent::Key::text` (E-TEXTSRC), Windows 11 + IME thật** (bộ gõ tiếng Việt Telex của Windows; IME Nhật nếu có), qua `cargo run -p macon-engine --example input`:
+  - Gõ `a` không IME: `Key { .. text: Some("a") }` rồi `TextInput("a")`; lần nhả có `text: None`.
+  - Gõ `aas` rồi phím chốt chữ (Space hoặc phím kế) với IME bật: ghi lại THỨ TỰ thật giữa `TextInput("ấ")` (commit) và `Key` của phím chốt chữ, và `key`/`text` của `Key` đó (dự kiến `Key::Unidentified`, `text: None` nếu IME xử lý phím). Dù thứ tự nào, mỗi lần gõ chỉ ra MỘT `TextInput`, và `TextInput` của commit không đi ngay sau một `Key` có `text` bằng nó.
+  - Chưa kiểm: mọi điều trên. Test tự động phủ mọi thứ tự qua đúng hàm của nhánh `KeyboardInput`/`Ime::Commit` (dữ liệu giả, không IME thật) và kịch bản headless; thứ tự thật của Windows chỉ kiểm tay (`docs/research/e-textsrc.md`).
 - **`Context::set_title` (E-WIN), cửa sổ thật** (Windows 11; Linux/macOS nếu có máy), qua `cargo run -p macon-engine --example runtime_window`: nhấn phím thì thanh tiêu đề đổi thành "Macon runtime_window — đã nhấn phím N lần (Tiếng Việt: ệ ữ ơ)" và hiển thị đúng dấu tiếng Việt. Chưa kiểm: tiêu đề dài 1024 ký tự và chuỗi có `\x1b`/ký tự hai chiều trên cửa sổ thật (đã có test tự động cho phần lọc, cắt, chặn chi phí duyệt và quyết định "đổi thì áp" qua bộ ghi lời gọi; lời gọi `Window::set_title` thật trong `Runner::dispatch` và phần hiển thị của hệ điều hành chỉ kiểm tay).
 
 ## 10. Ví dụ chạy được
