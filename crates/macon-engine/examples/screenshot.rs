@@ -38,13 +38,13 @@ fn scene() -> DisplayList {
         Point::new(160.0, 140.0),
         "Tiếng Việt: Ặ ữ Đ đ — Nguyễn Thị Ánh Tuyết",
         Color::WHITE,
-        body.wrapped(380.0),
+        body.with_max_width(380.0),
     ));
     list.push_text(TextPrimitive::new(
         Point::new(160.0, 210.0),
         "Monospace: fn main() { 0xFF }",
         Color::rgb(0.8, 0.9, 1.0),
-        TextStyle::new(16.0).family(FontFamily::Monospace),
+        TextStyle::new(16.0).with_family(FontFamily::Monospace),
     ));
     list
 }

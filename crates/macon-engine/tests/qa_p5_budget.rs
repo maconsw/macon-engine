@@ -89,7 +89,7 @@ fn glyph_scene(chars: usize) -> DisplayList {
         Point::new(0.0, 0.0),
         "W".repeat(chars),
         Color::WHITE,
-        TextStyle::new(8.0).wrapped(4000.0),
+        TextStyle::new(8.0).with_max_width(4000.0),
     ));
     l
 }
