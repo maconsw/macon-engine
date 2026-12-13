@@ -208,9 +208,10 @@ pub struct FrameStats {
     /// Khoảng (ns) giữa lần present này và lần present trước (cùng bộ vẽ); `None` nếu lần thử không
     /// present, là lần present đầu, hoặc lần present trước không được đo thời gian.
     pub present_interval_ns: Option<u64>,
-    /// Mẫu GPU MỚI NHẤT về trong lần thử này (có thể của một lần thử trước, xem [`GpuSample`]).
+    /// Mẫu GPU MỚI NHẤT về trong lần thử này (có thể của một lần thử trước, xem [`GpuSample`]). Chỉ có
+    /// ở mức `GpuTimings`: mẫu về trễ sau khi hạ xuống mức thấp hơn được thu nhưng không công bố.
     pub gpu: Option<GpuSample>,
-    /// Số mẫu GPU cũ hơn về cùng lúc với `gpu` nên bị bỏ, cộng mẫu đọc về lỗi.
+    /// Số mẫu GPU cũ hơn về cùng lúc với `gpu` nên bị bỏ, cộng mẫu đọc về lỗi. Chỉ đếm ở `GpuTimings`.
     pub gpu_samples_dropped: u32,
     /// Số pass của lần thử này không được đo GPU vì vượt số pass tối đa mỗi lần thử, hoặc vì cả vòng
     /// query còn bận (GPU chậm hơn CPU nhiều khung).
@@ -382,8 +383,14 @@ impl FrameProfiler {
             acquire_ns: work.acquire_ns.filter(|_| level.times()),
             present_ns: work.present_ns.filter(|_| level.times()),
             present_interval_ns,
-            gpu: work.gpu,
-            gpu_samples_dropped: work.gpu_samples_dropped,
+            // Mẫu GPU chỉ được công bố ở `GpuTimings`. Hạ mức khi còn mẫu đang bay thì bộ vẽ vẫn thu mẫu
+            // về (vòng query không rò) nhưng bản ghi mức thấp hơn không mang chúng (`Off`: chỉ id và outcome).
+            gpu: work.gpu.filter(|_| level.gpu_times()),
+            gpu_samples_dropped: if level.gpu_times() {
+                work.gpu_samples_dropped
+            } else {
+                0
+            },
             gpu_passes_untimed: work.gpu_passes_untimed,
         };
         self.last = stats;
@@ -745,6 +752,51 @@ mod tests {
             Instant::now,
         );
         assert_eq!(s.level, ProfileLevel::Off);
+    }
+
+    /// Mẫu GPU về trễ sau khi hạ mức: chỉ `GpuTimings` công bố; mức thấp hơn (nhất là `Off`: chỉ id và
+    /// outcome) không mang mẫu hay số mẫu bị bỏ.
+    #[test]
+    fn a_late_gpu_sample_is_only_published_at_gpu_timings() {
+        let late = FrameWork {
+            gpu: Some(GpuSample {
+                attempt_id: 1,
+                ns: 500,
+            }),
+            gpu_samples_dropped: 2,
+            ..FrameWork::default()
+        };
+        for (level, published) in [
+            (ProfileLevel::Off, false),
+            (ProfileLevel::Counters, false),
+            (ProfileLevel::Timings, false),
+            (ProfileLevel::GpuTimings, true),
+        ] {
+            let mut p = FrameProfiler::new(ProfileLevel::GpuTimings);
+            p.begin(Instant::now, TextCounters::default());
+            p.set_level(level);
+            // Lần thử 1 bắt đầu ở `GpuTimings`; đổi mức chỉ áp từ lần thử kế tiếp.
+            p.finish(
+                FrameAttemptOutcome::NotDrawn,
+                FrameWork::default(),
+                TextCounters::default(),
+                Instant::now,
+            );
+            p.begin(Instant::now, TextCounters::default());
+            let s = p.finish(
+                FrameAttemptOutcome::NotDrawn,
+                late,
+                TextCounters::default(),
+                Instant::now,
+            );
+            assert_eq!(s.level, level);
+            assert_eq!(s.gpu.is_some(), published, "{level:?}");
+            assert_eq!(
+                s.gpu_samples_dropped,
+                if published { 2 } else { 0 },
+                "{level:?}"
+            );
+        }
     }
 
     #[test]

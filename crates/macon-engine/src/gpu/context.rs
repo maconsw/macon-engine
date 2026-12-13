@@ -150,6 +150,8 @@ impl Gpu {
             if self.attempt_level.gpu_times() {
                 work.gpu_passes_untimed = untimed;
             }
+            // Luôn thu mẫu đã sẵn sàng, kể cả sau khi hạ mức (vòng query không rò); `FrameProfiler::finish`
+            // quyết định mức nào được công bố chúng.
             let harvest = timer.harvest(&self.core.device);
             work.gpu = harvest.newest;
             work.gpu_samples_dropped = harvest.dropped;
