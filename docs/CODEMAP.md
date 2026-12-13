@@ -75,7 +75,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `hardening_repro.rs` (theo import; 16 test)
   - `headless.rs` (theo import; 6 test)
   - `headless_clipboard.rs` (theo import; 7 test)
-  - `headless_script.rs` (theo import; 10 test)
+  - `headless_script.rs` (theo import; 13 test)
   - `image_decode.rs` (theo import; 20 test)
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 30 test)
@@ -106,7 +106,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `hardening_repro2.rs` (theo import; 10 test)
   - `headless.rs` (theo import; 6 test)
   - `headless_clipboard.rs` (theo import; 7 test)
-  - `headless_script.rs` (theo import; 10 test)
+  - `headless_script.rs` (theo import; 13 test)
   - `lifecycle.rs` (theo import; 4 test)
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 30 test)
@@ -176,11 +176,11 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): struct `HeadlessConfig`, `HeadlessRunner`, `InputScript`; enum `TimeMode`; fn `run`; const `DEFAULT_MAX_EVENTS`, `MAX_SCRIPT_EVENTS`
 - Phụ thuộc: `error`, `geometry`, `offscreen`, `profile`, `resource`, `runtime`, `text`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 63
+- Test đơn vị trong module (`#[test]`): 66
 - Test tích hợp (`tests/`):
   - `headless.rs` (theo tên; 6 test)
   - `headless_clipboard.rs` (theo tên; 7 test)
-  - `headless_script.rs` (theo tên; 10 test)
+  - `headless_script.rs` (theo tên; 13 test)
   - `api_hygiene.rs` (theo import; 12 test)
 
 ## offscreen
@@ -225,7 +225,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `api_hygiene.rs` (theo import; 12 test)
   - `headless.rs` (theo import; 6 test)
   - `headless_clipboard.rs` (theo import; 7 test)
-  - `headless_script.rs` (theo import; 10 test)
+  - `headless_script.rs` (theo import; 13 test)
 
 ## profile
 
@@ -288,7 +288,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `api_hygiene.rs` (theo import; 12 test)
   - `headless.rs` (theo import; 6 test)
   - `headless_clipboard.rs` (theo import; 7 test)
-  - `headless_script.rs` (theo import; 10 test)
+  - `headless_script.rs` (theo import; 13 test)
 
 ## text
 

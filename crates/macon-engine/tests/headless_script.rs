@@ -206,6 +206,103 @@ fn an_ime_commit_right_before_the_key_of_the_same_text_is_independent_text() {
     assert_eq!(text_sources(&events), [("ê".to_owned(), false)]);
 }
 
+/// Chữ "a" của một lần nhấn: nhấn có `text`, `TextInput("a")` theo sau, và lần nhả.
+fn a_press_text_release() -> (PlatformEvent, PlatformEvent, PlatformEvent) {
+    let c = Key::Character("a".into());
+    (
+        key_at(PhysicalKey::KeyA, c.clone(), ButtonState::Pressed).with_text("a"),
+        PlatformEvent::TextInput("a".into()),
+        key_at(PhysicalKey::KeyA, c, ButtonState::Released),
+    )
+}
+
+#[test]
+fn an_ime_commit_of_the_key_text_right_after_the_key_is_swallowed_like_the_window_path() {
+    // Đường cửa sổ: `KeyEvent.text = "a"` tới trước, `Ime::Commit("a")` ngay sau: commit bị `TextDedup`
+    // bỏ. Headless làm y vậy, cùng mốc hay khác mốc, chừng nào chưa có lần nhả ở giữa.
+    for commit_at in [ms(10), ms(11)] {
+        let (press, text, release) = a_press_text_release();
+        let script = InputScript::new()
+            .with(ms(10), press.clone())
+            .unwrap()
+            .with(ms(10), text.clone())
+            .unwrap()
+            .with_ime_commit(commit_at, "a")
+            .unwrap()
+            .with(ms(12), release.clone())
+            .unwrap();
+        assert_eq!(script.len(), 4);
+        let Some(events) = delivered(script) else {
+            return;
+        };
+        assert_eq!(events, [press, text, release], "commit tại {commit_at:?}");
+        assert_eq!(text_sources(&events), [("a".to_owned(), true)]);
+    }
+}
+
+#[test]
+fn an_ime_commit_of_the_key_text_after_the_release_is_independent_text() {
+    // Lần nhả bắt đầu lần gõ mới (`key_released`): commit "a" tới sau đó là văn bản độc lập, cả
+    // khi nó cùng mốc với lần nhả (thứ tự thêm quyết định) và khi `type_text` sinh sẵn lần nhả.
+    let (press, text, release) = a_press_text_release();
+    let script = InputScript::new()
+        .with(ms(10), press.clone())
+        .unwrap()
+        .with(ms(10), text.clone())
+        .unwrap()
+        .with(ms(10), release.clone())
+        .unwrap()
+        .with_ime_commit(ms(10), "a")
+        .unwrap();
+    let Some(events) = delivered(script) else {
+        return;
+    };
+    assert_eq!(
+        events,
+        [press, text, release, PlatformEvent::TextInput("a".into())]
+    );
+    assert_eq!(
+        text_sources(&events),
+        [("a".to_owned(), true), ("a".to_owned(), false)]
+    );
+
+    let Some(typed) = delivered(
+        InputScript::new()
+            .type_text(ms(10), "a", ms(1))
+            .unwrap()
+            .with_ime_commit(ms(10), "a")
+            .unwrap(),
+    ) else {
+        return;
+    };
+    assert_eq!(
+        text_sources(&typed),
+        [("a".to_owned(), true), ("a".to_owned(), false)]
+    );
+}
+
+#[test]
+fn an_ime_commit_of_other_text_after_key_text_and_repeated_commits_are_all_delivered() {
+    // Khác chuỗi: không trùng. Hai commit liên tiếp cùng chuỗi (cùng nguồn IME): không trùng.
+    let (press, text, release) = a_press_text_release();
+    let script = InputScript::new()
+        .with(ms(10), press.clone())
+        .unwrap()
+        .with(ms(10), text.clone())
+        .unwrap()
+        .with_ime_commit(ms(10), "ấ")
+        .unwrap()
+        .with_ime_commit(ms(10), "ấ")
+        .unwrap()
+        .with(ms(11), release.clone())
+        .unwrap();
+    let Some(events) = delivered(script) else {
+        return;
+    };
+    let commit = PlatformEvent::TextInput("ấ".into());
+    assert_eq!(events, [press, text, commit.clone(), commit, release]);
+}
+
 #[test]
 fn scripted_keys_and_pointer_events_are_delivered_unchanged() {
     let log = Arc::new(Mutex::new(Vec::new()));

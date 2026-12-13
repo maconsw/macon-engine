@@ -224,7 +224,8 @@ pub enum PlatformEvent {
     /// đó không tính là chen giữa). Mọi `TextInput` khác là văn bản **độc lập**: commit của IME,
     /// hay `TextInput` mà kịch bản headless đưa thẳng vào. Mỗi lần gõ chỉ tới một lần: khi cả
     /// `KeyEvent.text` lẫn commit IME báo cùng một chuỗi liên tiếp, engine chỉ phát chuỗi tới
-    /// trước, với nguồn của nó.
+    /// trước, với nguồn của nó. Headless làm y vậy với kịch bản: commit (`with_ime_commit`) cùng
+    /// chuỗi ngay sau chữ của phím, chưa qua lần nhả, bị bỏ.
     ///
     /// ```
     /// use macon_engine::input::{ButtonState, Key, Modifiers};

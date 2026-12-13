@@ -56,7 +56,7 @@ Với lớp UI: ô văn bản chỉ nạp khi lần nhấn có `text.is_some()` 
 ## Headless
 
 - `InputScript::type_text`: lần nhấn sinh chữ có `text: Some(ký tự)`, rồi `TextInput`, rồi lần nhả (`text: None`).
-- `InputScript::with_ime_commit(at, text)`: thêm `TextInput(text)` độc lập (không `Key` nào báo trước). Headless không có IME và không khử trùng: kịch bản ghi đúng chuỗi app nhận. Hai thứ tự mô phỏng được (test `tests/headless_script.rs`): phím không chữ (`with_key`, `text: None`) rồi commit ngay sau, cùng mốc; và commit rồi phím có cùng chữ với `text: None` (như đường cửa sổ sau `TextDedup`).
+- `InputScript::with_ime_commit(at, text)`: thêm `TextInput(text)` độc lập (không `Key` nào báo trước). Headless không có IME nhưng khử trùng như đường cửa sổ (`TextDedup`, một lượt khi nạp kịch bản vào bộ phát): commit cùng chuỗi với chữ của lần nhấn ngay trước, chưa qua lần nhả (cùng mốc hay khác mốc), bị bỏ; commit khác chuỗi hay sau lần nhả thì được phát. Hai thứ tự mô phỏng được (test `tests/headless_script.rs`): phím không chữ (`with_key`, `text: None`) rồi commit ngay sau, cùng mốc; và commit rồi phím có cùng chữ với `text: None` (như đường cửa sổ sau `TextDedup`).
 - `PlatformEvent::with_text(text)`: đặt `text` cho `Key` tổng hợp; sự kiện khác trả nguyên.
 
 ## Chưa kiểm

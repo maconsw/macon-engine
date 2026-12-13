@@ -20,7 +20,7 @@ use crate::resource::ResourceBudget;
 use crate::runtime::clipboard::{ClipboardBackend, EventOrigin, MemoryClipboard, apply_clipboard};
 use crate::runtime::context::Context;
 use crate::runtime::event::{App, PlatformEvent, preedit_cursor_is_valid};
-use crate::runtime::input::{ButtonState, Key, Modifiers, NamedKey, PhysicalKey};
+use crate::runtime::input::{ButtonState, Key, Modifiers, NamedKey, PhysicalKey, TextDedup};
 use crate::runtime::loop_state::{Commands, LoopState, settle};
 use crate::runtime::scheduler::{Proxy, TimerKind, Timers, Waker};
 use crate::runtime::time::{Clock, ManualClock, SystemClock};
@@ -520,8 +520,14 @@ impl InputScript {
     }
 
     /// Mô phỏng IME chốt chữ (`Ime::Commit`) tại mốc `at`: thêm `TextInput(text)` là văn bản
-    /// **độc lập**, như [`with`](Self::with) với `PlatformEvent::TextInput`. Headless không có IME
-    /// và không khử trùng: kịch bản ghi đúng chuỗi mà app nhận.
+    /// **độc lập**, như [`with`](Self::with) với `PlatformEvent::TextInput`.
+    ///
+    /// Khi chạy, headless khử trùng như đường cửa sổ (`TextDedup`): commit mang đúng chuỗi mà lần
+    /// nhấn ngay trước nó vừa báo qua `Key::text` (chưa có lần nhả nào ở giữa) thì BỊ BỎ, vì đường
+    /// cửa sổ cũng nuốt nó; chữ đó đã tới dưới dạng chữ của phím. Cùng mốc hay khác mốc đều vậy:
+    /// chỉ thứ tự trong kịch bản và lần nhả phím quyết định. Chuỗi khác, hay commit tới sau lần
+    /// nhả, vẫn là văn bản độc lập và được phát. Sự kiện bị bỏ vẫn tính vào [`len`](Self::len) nhưng
+    /// không tính vào [`HeadlessConfig::max_events`].
     ///
     /// Nguồn đúng theo quy tắc ở [`PlatformEvent::TextInput`]: không `Key` nào báo trước chuỗi này,
     /// kể cả khi nó tới ngay sau một lần nhấn. Mô phỏng hai thứ tự mà Windows có thể sinh (thứ tự
@@ -702,6 +708,46 @@ fn drive(
     drive_with(config, script, app, on_frame, pacer, TextSystem::new)
 }
 
+/// Bỏ khỏi kịch bản (đã sắp theo mốc) các `TextInput` mà đường cửa sổ cũng không phát: chạy lại
+/// `TextDedup` của nền tảng thật theo đúng thứ tự phát. `Key` nhấn có `text` là chữ từ phím
+/// (`accept_key`), lần nhả là lần gõ mới (`key_released`), còn `TextInput` không phải chữ của
+/// phím (quy tắc ở [`PlatformEvent::TextInput`]: không ngay sau `Key` báo đúng chuỗi đó) là commit
+/// IME (`accept_ime`), bị bỏ khi trùng chữ của phím vừa tới. `TextInput` là chữ của phím thì giữ
+/// nguyên (không qua `accept_ime`: nó đã được tính ở `Key`). Kịch bản không có commit trùng thì
+/// không đổi.
+fn drop_deduplicated_commits(events: &mut Vec<(Duration, PlatformEvent)>) {
+    let mut dedup = TextDedup::default();
+    // Chữ mà lần nhấn ngay trước báo; sự kiện nào khác chen vào thì quên.
+    let mut announced: Option<String> = None;
+    events.retain(|(_, event)| match event {
+        PlatformEvent::Key { state, text, .. } => {
+            announced = None;
+            match state {
+                ButtonState::Pressed => {
+                    if let Some(text) = text {
+                        // Kịch bản đã nói lần nhấn này sinh chữ: ghi nhận nguồn. Kết quả không dùng,
+                        // vì `Key` do người viết dựng và headless không sửa nó.
+                        let _ = dedup.accept_key(text.clone());
+                        announced = Some(text.clone());
+                    }
+                }
+                ButtonState::Released => dedup.key_released(),
+            }
+            true
+        }
+        PlatformEvent::TextInput(text) => {
+            if announced.take().as_ref() == Some(text) {
+                return true;
+            }
+            dedup.accept_ime(text.clone()).is_some()
+        }
+        _ => {
+            announced = None;
+            true
+        }
+    });
+}
+
 /// Như [`drive`] nhưng `text` dựng `TextSystem` (gọi sau khi kiểm tràn mốc): test dùng
 /// `TextSystem::deterministic` để không phụ thuộc font hệ thống.
 fn drive_with(
@@ -744,8 +790,9 @@ fn drive_with_clipboard(
                 .ok_or_else(|| Error::Budget("headless duration overflows Instant".into()))
         })
         .transpose()?;
-    let script = script
-        .events
+    let mut events = script.events;
+    drop_deduplicated_commits(&mut events);
+    let script = events
         .into_iter()
         .map(|(at, event)| {
             start
@@ -2435,6 +2482,99 @@ mod tests {
                 (ms(5), PlatformEvent::TextInput("ấ".into())),
                 (ms(5), PlatformEvent::TextInput("ơ".into())),
             ]
+        );
+    }
+
+    /// Chạy `drop_deduplicated_commits` trên kịch bản rồi trả các sự kiện còn lại.
+    fn after_dedup(script: InputScript) -> Vec<PlatformEvent> {
+        let mut events = script.events;
+        drop_deduplicated_commits(&mut events);
+        events.into_iter().map(|(_, event)| event).collect()
+    }
+
+    fn a_key(state: ButtonState) -> PlatformEvent {
+        PlatformEvent::key(
+            Key::Character("a".into()),
+            state,
+            false,
+            Modifiers::default(),
+        )
+    }
+
+    #[test]
+    fn a_commit_of_the_text_just_announced_by_a_key_is_dropped() {
+        let press = a_key(ButtonState::Pressed).with_text("a");
+        let text = PlatformEvent::TextInput("a".into());
+        let release = a_key(ButtonState::Released);
+        // Cùng mốc và khác mốc; thêm commit thứ hai cùng chuỗi: chỉ commit đầu trùng với phím.
+        for commit_at in [ms(1), ms(2)] {
+            let script = InputScript::new()
+                .with(ms(1), press.clone())
+                .unwrap()
+                .with(ms(1), text.clone())
+                .unwrap()
+                .with_ime_commit(commit_at, "a")
+                .unwrap()
+                .with_ime_commit(commit_at, "a")
+                .unwrap()
+                .with(ms(3), release.clone())
+                .unwrap();
+            assert_eq!(
+                after_dedup(script),
+                [press.clone(), text.clone(), text.clone(), release.clone()],
+                "commit tại {commit_at:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_commit_is_kept_after_a_release_or_with_other_text_or_without_a_key() {
+        let press = a_key(ButtonState::Pressed).with_text("a");
+        let text = PlatformEvent::TextInput("a".into());
+        let release = a_key(ButtonState::Released);
+        let after_release = InputScript::new()
+            .with(ms(1), press.clone())
+            .unwrap()
+            .with(ms(1), text.clone())
+            .unwrap()
+            .with(ms(1), release.clone())
+            .unwrap()
+            .with_ime_commit(ms(1), "a")
+            .unwrap();
+        assert_eq!(
+            after_dedup(after_release),
+            [press.clone(), text.clone(), release, text.clone()]
+        );
+        let other = InputScript::new()
+            .with(ms(1), press.clone())
+            .unwrap()
+            .with(ms(1), text.clone())
+            .unwrap()
+            .with_ime_commit(ms(1), "b")
+            .unwrap();
+        assert_eq!(
+            after_dedup(other),
+            [press, text.clone(), PlatformEvent::TextInput("b".into())]
+        );
+        let alone = InputScript::new().with_ime_commit(ms(1), "a").unwrap();
+        assert_eq!(after_dedup(alone), [text]);
+    }
+
+    #[test]
+    fn an_unrelated_event_between_the_key_and_a_text_input_makes_it_independent() {
+        // Quy tắc nguồn: `TextInput` chỉ là chữ của phím khi tới NGAY SAU `Key` báo nó. Ở giữa có
+        // sự kiện khác thì nó là commit, và vẫn bị bỏ vì trùng chữ của phím (dedup chưa qua lần nhả).
+        let press = a_key(ButtonState::Pressed).with_text("a");
+        let script = InputScript::new()
+            .with(ms(1), press.clone())
+            .unwrap()
+            .with(ms(1), PlatformEvent::FocusChanged(true))
+            .unwrap()
+            .with(ms(1), PlatformEvent::TextInput("a".into()))
+            .unwrap();
+        assert_eq!(
+            after_dedup(script),
+            [press, PlatformEvent::FocusChanged(true)]
         );
     }
 
