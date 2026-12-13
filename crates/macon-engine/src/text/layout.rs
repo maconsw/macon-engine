@@ -115,8 +115,8 @@ pub struct TextLayout {
     pub(super) line_starts: Arc<[usize]>,
     /// Glyph đã dàn để vẽ, tính lười ở lần vẽ đầu tiên (chia sẻ giữa các bản sao): vẽ lại cùng
     /// bố cục ở các khung sau không dàn lại từng glyph.
-    /// Không được bộ đếm byte của bộ nhớ đệm tính (dựng sau khi bố cục đã được chèn), nên bố cục đã
-    /// vẽ chiếm nhiều hơn ước lượng của `estimated_cost`.
+    /// Bộ đếm byte của bộ nhớ đệm tính phần này khi nó được dựng: đường vẽ đặt trước byte của nó
+    /// TRƯỚC khi dựng (ADR 0017 QĐ-12.3); dựng ở nơi khác thì được cộng ở lần đối chiếu mỗi khung.
     pub(super) placed: Arc<OnceLock<Arc<[PlacedGlyph]>>>,
     pub(super) scale: f32,
     pub(super) size: Size,
@@ -257,6 +257,16 @@ impl TextSystem {
         let report = layout.report;
         self.stats.glyphs_missing += report.missing as u64;
         self.stats.glyphs_fallback += report.fallback as u64;
+        // Glyph đã dàn là phần lười của bố cục đã lưu: đặt trước byte của nó TRƯỚC khi dựng. Không đủ
+        // hạn mức thì dựng tạm cho khung này mà không giữ trong bố cục đã lưu (QĐ-12.3 bước 3).
+        if layout.placed.get().is_none()
+            && text.len() <= LAYOUT_CACHE_MAX_TEXT
+            && !self
+                .cache
+                .grow_placed(&LayoutKey::new(text, style, spans, scale), report.glyphs)
+        {
+            return layout.place_glyphs().into();
+        }
         layout.placed_glyphs()
     }
 

@@ -7,12 +7,14 @@ use cosmic_text::fontdb;
 use cosmic_text::{FontSystem, PlatformFallback, SwashCache};
 
 use crate::error::Error;
+use crate::memory::{CacheError, MemoryLedger};
 
 mod cache;
 mod caret;
 mod color;
 mod fallback;
 mod font;
+mod footprint;
 mod layout;
 mod raster;
 mod report;
@@ -115,6 +117,23 @@ impl TextSystem {
         let mut system = Self::deterministic();
         system.load_font(font_data)?;
         Ok(system)
+    }
+
+    /// Gắn bộ nhớ đệm bố cục vào sổ cái `ledger` (cache `"macon.text_layout"`, loại `TextLayout`):
+    /// từ đây mọi mục được đặt trước trong sổ trước khi lưu (ADR 0017 QĐ-12.3, QĐ-13). Runner của
+    /// engine gọi lúc khởi tạo; `TextSystem` dùng độc lập thì không gắn và chỉ theo giới hạn riêng.
+    pub(crate) fn attach_memory(&mut self, ledger: &MemoryLedger) -> Result<(), CacheError> {
+        self.cache.attach(ledger)
+    }
+
+    /// Đuổi bố cục cũ nhất cho tới khi vừa hạn mức hiện tại trong sổ (gọi ngay sau khi hạn mức giảm).
+    pub(crate) fn fit_memory(&mut self) {
+        self.cache.fit();
+    }
+
+    /// Đối chiếu bộ nhớ của cache với sổ (mỗi khung): tính phần dựng lười, báo số thật, tự đuổi nếu vượt.
+    pub(crate) fn reconcile_memory(&mut self) {
+        self.cache.reconcile();
     }
 }
 
