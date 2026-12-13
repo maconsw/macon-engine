@@ -188,15 +188,15 @@ vẽ: với những tải đó RSS thật có thể vượt thêm so với 55-60
 | đổi 10% số hàng (`partial`) chỉ shape lại phần đổi | ĐẠT: 6/60 hàng (`rows`), 24/240 run (`runs`), 10/100 hàng |
 | thời gian CPU phần chữ ở `steady` giảm >= 4 lần | ĐẠT ở đường vẽ (bảng đường vẽ): `rows` 38 lần, `runs` 230 lần, `spans` 21 lần, `cells` 7 lần; ĐẠT ở đường công khai `runs` (hàng trăm lần) và `cells` (5,3-5,4 lần); KHÔNG ở đường công khai `rows`/`spans` (1,5-1,8 lần): 60 hàng vừa 64 mục nên cache cũ đã trúng, chỉ còn 6-20 us/khung, không còn gì để giảm |
 | không còn vách đá 64/65 hàng | ĐẠT cho đúng kịch bản 64/65 hàng ở chuỗi cỡ hàng terminal (bảng trên). Giới hạn chỉ dời lên sức chứa mới (khoảng 750 mục cho chuỗi 200 byte, khoảng 10 cho chuỗi gần 16 KiB; `docs/SDK.md` mục 7): tập làm việc duyệt tuần tự vượt sức chứa không có bảo đảm trúng và về lâu dài có thể shape lại gần như mọi lần |
-| `churn` không tệ đi | ĐẠT sau khi sửa (vùng thử, mục "Sửa hồi quy `churn`"): sau/trước theo trung vị qua lượt là 0,98-1,02 ở đường GPU scale 1 và 1,5, 1,00-1,02 ở scale 2 (15 lượt), 0,99-1,03 ở đường CPU công khai: không phân biệt được ở ngưỡng 5%. Bản trước khi sửa HỒI QUY 5-14% (mục "Đo chính thức `churn` trên GPU thật", giữ làm lịch sử) |
+| `churn` không tệ đi | ĐẠT sau khi sửa (vùng thử, mục "Sửa hồi quy `churn`"): sau/trước theo trung vị qua lượt là 0,98-1,02 ở đường GPU scale 1 và 1,5, 1,00-1,02 ở scale 2 (15 lượt), 0,99-1,03 ở đường CPU công khai: không phân biệt được ở ngưỡng 5%. Bản trước khi sửa HỒI QUY 5-14% (mục "Đo chính thức `churn` trên GPU thật", giữ làm lịch sử). Số thô từng lượt, lệnh, commit hai bên và máy đo: [term-grid-bench-raw.md](term-grid-bench-raw.md) (mục 1 và 2 cho bản sửa, mục 3 cho bản trước khi sửa) |
 | chế độ 3 (từng ô) > 8 ms/khung thì mở E-GRID | `cells` còn 0,8 ms (đường công khai) và 0,9 ms (đường vẽ) CPU phần chữ ở 12000 ô: DƯỚI ngưỡng, không cần E-GRID về mặt chữ (chưa tính phần bộ vẽ GPU, cần PM chạy) |
 
 ## Đo chính thức `churn` trên GPU thật (trước/sau)
 
 Mục này là số đo của bản TRƯỚC KHI SỬA (commit `1c31595`, LRU một vùng), giữ làm lịch sử; nguyên nhân và số đo sau khi sửa ở mục "Sửa hồi quy `churn`" bên dưới.
 
-Đo ngày 2026-12-13 bằng `gpu-run.sh` (giữ `gpu.lock`, `CARGO_BUILD_JOBS=2`, `--release`). Máy dev: AMD Ryzen 7 5700X, Windows 11, adapter
-NVIDIA GeForce RTX 5060 (wgpu, driver 32.0.16.1088), rustc 1.96.0. Log thô: `pm/macon-engine/results/gpu-eperf-churn.log`.
+Đo ngày 2026-12-13 bằng script chạy GPU của chủ dự án (một tiến trình mỗi lần, `CARGO_BUILD_JOBS=2`, `--release`; script và log biên dịch nằm ngoài repo, số liệu thô và cách tái tạo ở [term-grid-bench-raw.md](term-grid-bench-raw.md)). Máy dev: AMD Ryzen 7 5700X, Windows 11, adapter
+NVIDIA GeForce RTX 5060 (wgpu, driver 32.0.16.1088), rustc 1.96.0. Số thô từng lượt: [term-grid-bench-raw.md](term-grid-bench-raw.md), mục 3.
 - "Trước" = cây của nhánh này nhưng mô-đun `text` và `gpu/text_render.rs` lấy lại từ commit `0d18227` (cache cũ 64 mục); "sau" = nhánh này. Cùng
   mã ví dụ `term_grid_bench`, hai bản `--release` dựng riêng và giữ nguyên.
 - Mỗi lượt: `--modes rows,runs,spans --scenarios churn --scale S` (lưới 60x200, 120 khung đo, font nhúng), S = 1, 1,5, 2. 9 lượt, xen kẽ trước/sau
@@ -227,9 +227,9 @@ scale 1 (tức 5-9%). Phép đo 1000 chuỗi khác nhau hai lượt (CPU): lư�
 
 ## Sửa hồi quy `churn`: nguyên nhân đo được và vùng thử
 
-Đo ngày 2026-12-13, cùng máy và cách chạy như mục trên (`gpu-run.sh`, `--release`, hai bản dựng riêng, thư mục target riêng cho mỗi bản, kiểm
+Đo ngày 2026-12-13, cùng máy và cách chạy như mục trên (script chạy GPU, `--release`, hai bản dựng riêng, thư mục target riêng cho mỗi bản, kiểm
 hai binary khác nhau trước khi đo). "Trước" (B) luôn là cây của nhánh với `crates/macon-engine/src` của `origin/main` (`9b9349a`, cache 64 mục cũ).
-Log thô: `pm/macon-engine/results/gpu-eperf-exp2.log`, `gpu-eperf-exp3.log`, `gpu-eperf-official.log`, `gpu-eperf-scale2.log`.
+Số thô từng lượt của các phép đo dưới đây: [term-grid-bench-raw.md](term-grid-bench-raw.md) (mục 4 cho hai đợt thí nghiệm CPU, mục 1 cho đo chính thức, mục 2 cho đo lại scale 2).
 
 ### Phân tích gốc (đường CPU công khai, `churn`, 9 lượt xen kẽ)
 
@@ -271,7 +271,7 @@ nhiễu của từng ô còn lớn; kết luận dựa trên việc cả ba ch�
   sao chép khoá, giảm kế toán đều chỉ đụng phần sổ sách mà A64 cho thấy không đáng kể; nhận vào cache chỉ từ lần thấy thứ hai (cả khi còn chỗ)
   sẽ làm lượt hai của 1000 chuỗi shape lại hết.
 
-### Sau khi sửa: đường CPU, cả kịch bản trúng cache (9 lượt xen kẽ, `gpu-eperf-exp3.log`)
+### Sau khi sửa: đường CPU, cả kịch bản trúng cache (9 lượt xen kẽ, số thô ở [term-grid-bench-raw.md](term-grid-bench-raw.md), mục 4.2)
 
 | chế độ | `churn` A/B | `churn` N/B | `steady` N/A | `scroll` N/A | `partial` N/A |
 |---|---:|---:|---:|---:|---:|
@@ -282,7 +282,7 @@ nhiễu của từng ô còn lớn; kết luận dựa trên việc cả ba ch�
 N = bản sửa. Số lần shape mỗi khung của N bằng A ở mọi ô (`steady` 0, `scroll` 1/4/1, `partial` 6/24/6); tỉ lệ thời gian của `steady` là trên
 mức 6-22 us/khung nên dao động lớn. Phép đo 1000 chuỗi: lượt 2 vẫn 0,2 ms, 0 shape.
 
-### Sau khi sửa: đo chính thức `churn` trên GPU thật (`gpu-eperf-official.log`, HEAD `f2f6404`)
+### Sau khi sửa: đo chính thức `churn` trên GPU thật (HEAD `f2f6404`, số thô ở [term-grid-bench-raw.md](term-grid-bench-raw.md), mục 1)
 
 Cùng thiết lập như mục "Đo chính thức" ở trên: `--modes rows,runs,spans --scenarios churn --scale S`, S = 1, 1,5, 2, 9 lượt xen kẽ (lượt lẻ
 trước rồi sau, lượt chẵn ngược lại); mỗi số là trung vị khung của một lượt, cột là min / trung vị / p95 qua lượt. Máy bận hơn lúc đo bản cũ
@@ -305,7 +305,7 @@ trước rồi sau, lượt chẵn ngược lại); mỗi số là trung vị kh
 
 Ở scale 2 của lượt này, tỉ lệ sau/trước của từng cặp cùng lượt dao động 0,80-1,19 (B tự dao động 18,5-29,3 ms), lớn hơn mọi chênh lệch cần
 phân biệt, trong khi ở scale 1 (phần chữ chiếm tỉ trọng lớn nhất của khung) sau không chậm hơn. Nên đo lại riêng scale 2, 15 lượt xen kẽ
-(`gpu-eperf-scale2.log`, máy yên hơn):
+(số thô ở [term-grid-bench-raw.md](term-grid-bench-raw.md), mục 2; máy yên hơn):
 
 | đường | scale | chế độ | trước min / trung vị / p95 (ms) | sau min / trung vị / p95 (ms) | sau/trước (trung vị) | sau/trước (min) | kết luận |
 |---|---|---|---|---|---:|---:|---|
@@ -314,7 +314,7 @@ phân biệt, trong khi ở scale 1 (phần chữ chiếm tỉ trọng lớn nh�
 | GPU | 2 | spans | 22,632 / 23,071 / 23,924 | 22,672 / 23,456 / 24,452 | 1,017 | 1,002 | không phân biệt được ở ngưỡng 5% |
 
 Còn lại, KHÔNG phải `churn`: lượt 1 của phép đo 1000 chuỗi khác nhau (cache đang lớn dần, chưa loại gì) vẫn chậm hơn bản cũ: trung vị 30,6 ms
-so với 26,1 ms (1,17; min 1,39) ở lượt chính thức, 1,15 ở `gpu-eperf-exp3.log`. Đây là chi phí bộ nhớ MỚI (trang lần đầu chạm) của 1000 bố cục
+so với 26,1 ms (1,17; min 1,39) ở lượt chính thức, 1,15 ở đợt thí nghiệm CPU thứ ba (số thô ở [term-grid-bench-raw.md](term-grid-bench-raw.md), mục 1.4 và 4.2). Đây là chi phí bộ nhớ MỚI (trang lần đầu chạm) của 1000 bố cục
 mà cache giữ lại, đổi lấy lượt 2 trúng hết (0,3 ms so với 22,3 ms). Bản cũ giữ 64 mục nên dùng lại vùng nhớ vừa trả. Chi phí chỉ có khi cache
 lớn lên lần đầu, tối đa tới giới hạn 32 MiB ước lượng; không tránh được mà vẫn giữ lợi ích lượt 2, trừ khi đổi giới hạn bộ nhớ (cần chủ dự án quyết).
 
