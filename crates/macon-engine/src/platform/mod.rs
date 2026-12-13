@@ -179,8 +179,11 @@ impl<A: App> Runner<A> {
             && profile != self.memory.memory_profile()
         {
             self.memory.set_memory_profile(profile);
-            self.fit_engine_caches();
         }
+        // Hạn mức có thể vừa giảm trong callback (app đăng ký cache cùng loại, đổi trọng số, đổi hồ
+        // sơ): cache của engine cắt về hạn mức mới ngay, trước khung kế tiếp. Không vượt thì gần như
+        // không tốn gì.
+        self.fit_engine_caches();
         let Some(gfx) = self.state.as_mut() else {
             return;
         };

@@ -272,7 +272,8 @@ impl Context<'_> {
 
     /// Đăng ký một cache của app vào sổ cái của vòng lặp (xem [`MemoryLedger::register_cache`]).
     /// Trùng `(name, instance)` với cache đang sống (kể cả cache của engine: `"macon.text_layout"`,
-    /// `"macon.viewport_pool"`) thì `Err(CacheError::DuplicateName)`.
+    /// `"macon.viewport_pool"`) thì `Err(CacheError::DuplicateName)`. Thêm cache chia lại hạn mức
+    /// của loại: cache của engine cùng loại cắt về hạn mức mới ngay sau khi `App::event` trả về.
     ///
     /// ```
     /// use macon_engine::memory::{CacheDesc, CacheHandle, CacheKind, Reservation};
@@ -337,7 +338,8 @@ impl Context<'_> {
         self.memory.unregister_cache(cache);
     }
 
-    /// Đổi trọng số của cache khi chia hạn mức trong loại. Xem [`MemoryLedger::set_cache_weight`].
+    /// Đổi trọng số của cache khi chia hạn mức trong loại; cache của engine cùng loại cắt về hạn
+    /// mức mới ngay sau khi `App::event` trả về. Xem [`MemoryLedger::set_cache_weight`].
     pub fn set_cache_weight(&mut self, cache: &CacheHandle, weight: u32) {
         self.memory.set_cache_weight(cache, weight);
     }

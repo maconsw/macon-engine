@@ -769,8 +769,10 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
             && profile != self.memory.memory_profile()
         {
             self.memory.set_memory_profile(profile);
-            self.fit_engine_caches();
         }
+        // Hạn mức có thể vừa giảm trong callback (app đăng ký cache cùng loại, đổi trọng số, đổi hồ
+        // sơ): cache của engine cắt về hạn mức mới ngay, trước khung kế tiếp.
+        self.fit_engine_caches();
         let settled_draw = settle(is_redraw, &mut commands);
         // Yêu cầu khung rõ ràng (khác khung tự xin vì đang vẽ liên tục): được kéo khung chờ sớm lên.
         let explicit_redraw = commands.redraw && !commands.exit;
@@ -2690,6 +2692,295 @@ mod tests {
                 ("timer", gpu, texture, Some(1)),
             ]
         );
+    }
+
+    /// Danh sách vẽ: một viewport `w`x`h` dp tại (4, 4) chứa một hình chữ nhật.
+    fn viewport_list(w: f32, h: f32) -> crate::display_list::DisplayList {
+        use crate::display_list::{DisplayList, RectPrimitive, ViewportPrimitive};
+        use crate::geometry::{Point, Rect};
+        let mut content = DisplayList::new();
+        content.push_rect(RectPrimitive::new(
+            Rect::new(Point::new(2.0, 2.0), Size::new(4.0, 4.0)),
+            Color::rgb(1.0, 0.0, 0.0),
+        ));
+        let mut list = DisplayList::new();
+        list.push_viewport(ViewportPrimitive::new(
+            Rect::new(Point::new(4.0, 4.0), Size::new(w, h)),
+            Color::BLACK,
+            content,
+        ));
+        list
+    }
+
+    /// `(held, quota)` của pool viewport trong `stats`; `None` nếu pool chưa đăng ký.
+    fn pool_row(stats: &crate::memory::MemoryStats) -> Option<(u64, u64)> {
+        stats
+            .cache("macon.viewport_pool", 0)
+            .map(|c| (c.held, c.quota))
+    }
+
+    /// Codex r0-mem-r1 (chặn): hạn mức của pool giảm GIỮA hai khung mà không ai gọi `fit` (cache
+    /// cùng loại đăng ký hoặc đổi trọng số thẳng trên sổ). Texture đã đặt trước và được dùng lại ở
+    /// khung sau vẫn phải bị cắt theo hạn mức mới ở cuối khung đó.
+    #[test]
+    fn viewport_pool_trims_reserved_textures_to_a_quota_lowered_between_frames() {
+        use crate::memory::{CacheDesc, CacheKind};
+        let mut renderer = match OffscreenRenderer::new(OffscreenConfig {
+            prefer_software: true,
+        }) {
+            Ok(renderer) => renderer,
+            Err(e @ Error::NoAdapter(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
+                eprintln!("SKIPPED: {e}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let mut ledger = MemoryLedger::new();
+        renderer.attach_memory(&ledger).unwrap();
+        let size = conformance::size();
+        let frame = |renderer: &mut OffscreenRenderer, w: f32, h: f32| {
+            renderer
+                .render(&viewport_list(w, h), size, 1.0, Color::BLACK, None)
+                .unwrap();
+        };
+        let texture = 32 * 16 * 4;
+        frame(&mut renderer, 32.0, 16.0);
+        assert_eq!(pool_row(&ledger.memory_stats()), Some((texture, 64 << 20)));
+        // Cache cùng loại, trọng số rất lớn: hạn mức pool về 0. Không ai gọi `fit`.
+        let app = ledger
+            .register_cache(CacheDesc::new("app.layers", CacheKind::GpuLayer).with_weight(u32::MAX))
+            .unwrap();
+        assert_eq!(
+            pool_row(&ledger.memory_stats()),
+            Some((texture, 0)),
+            "chưa ai cắt"
+        );
+        // Khung sau dùng lại đúng texture đã đặt trước: cuối khung bị cắt.
+        frame(&mut renderer, 32.0, 16.0);
+        assert_eq!(pool_row(&ledger.memory_stats()), Some((0, 0)));
+        // Trọng số về 1: hạn mức 32 MiB, giữ lại được.
+        ledger.set_cache_weight(&app, 1);
+        frame(&mut renderer, 32.0, 16.0);
+        assert_eq!(pool_row(&ledger.memory_stats()), Some((texture, 32 << 20)));
+        // Sàn của cache app chừa đúng 3000 byte cho cả loại: hạn mức pool 1500 < texture.
+        ledger.unregister_cache(app);
+        let app = ledger
+            .register_cache(
+                CacheDesc::new("app.layers", CacheKind::GpuLayer).with_min_bytes((64 << 20) - 3000),
+            )
+            .unwrap();
+        frame(&mut renderer, 32.0, 16.0);
+        assert_eq!(pool_row(&ledger.memory_stats()), Some((0, 1500)));
+        // Texture nhỏ hơn hạn mức thì giữ.
+        frame(&mut renderer, 16.0, 8.0);
+        assert_eq!(pool_row(&ledger.memory_stats()), Some((16 * 8 * 4, 1500)));
+        ledger.unregister_cache(app);
+    }
+
+    /// Mọi nơi hạn mức pool đổi và ai cắt lại (mô hình dưới đây kiểm từng dòng):
+    ///
+    /// | Hạn mức đổi ở đâu | Ai cắt pool |
+    /// |---|---|
+    /// | app `register_cache` cùng loại (giảm) | runner `fit_engine_caches` sau callback; `end_frame` |
+    /// | app `set_cache_weight` (giảm hoặc tăng) | như trên |
+    /// | app `unregister_cache`, quét mồ côi (tăng) | không cần cắt |
+    /// | `set_memory_profile` (lệnh hoãn) | runner sau callback; `end_frame` |
+    /// | áp lực (`MemoryPressure`) | runner TRƯỚC khi app nhận sự kiện |
+    /// | sổ đổi thẳng giữa hai khung (không qua runner) | `end_frame` |
+    struct PoolModel {
+        rng: Rng,
+        steps: u32,
+        rendered: bool,
+        /// Cache của app: handle (`None` = đã drop, chờ quét), trọng số, sàn.
+        caches: Vec<(Option<crate::memory::CacheHandle>, u32, u64)>,
+        /// Bản thể của cache app kế tiếp (tên chung `"app.model"`).
+        next_instance: u64,
+        /// Byte pool phải giữ theo mô hình.
+        held: u64,
+    }
+
+    impl PoolModel {
+        /// Hạn mức pool (trọng số 1, sàn 0) tính độc lập theo QĐ-12.2.
+        fn quota(
+            &self,
+            profile: crate::memory::MemoryProfile,
+            pressure: crate::memory::MemoryPressure,
+        ) -> u64 {
+            use crate::memory::{CacheKind, limit_for};
+            let limit = u128::from(limit_for(CacheKind::GpuLayer, profile, pressure).unwrap());
+            let floors: u128 = self.caches.iter().map(|c| u128::from(c.2)).sum();
+            let weights: u128 = 1 + self.caches.iter().map(|c| u128::from(c.1)).sum::<u128>();
+            if floors > limit {
+                0
+            } else {
+                u64::try_from((limit - floors) / weights).unwrap()
+            }
+        }
+
+        /// Cắt theo hạn mức `quota`: pool giữ tối đa một texture nên giữ hết hoặc bỏ hết.
+        fn fit(&mut self, quota: u64) {
+            if self.held > quota {
+                self.held = 0;
+            }
+        }
+    }
+
+    impl App for PoolModel {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            use crate::memory::{CacheDesc, CacheKind, MemoryProfile};
+            // Đầu sự kiện: runner đã quét mồ côi và (nếu áp lực đổi) đã cắt.
+            self.caches.retain(|c| c.0.is_some());
+            let (profile, pressure) = (ctx.memory_profile(), ctx.memory_pressure());
+            let quota = self.quota(profile, pressure);
+            self.fit(quota);
+            let stats = ctx.memory_stats();
+            let step = self.steps;
+            match pool_row(&stats) {
+                Some((held, actual_quota)) => {
+                    assert_eq!(actual_quota, quota, "bước {step}: hạn mức pool");
+                    assert_eq!(held, self.held, "bước {step}: byte pool giữ");
+                    assert!(held <= actual_quota, "bước {step}: pool vượt hạn mức");
+                }
+                None => assert!(!self.rendered && self.held == 0),
+            }
+            if self.steps == 0 {
+                ctx.exit();
+                return;
+            }
+            self.steps -= 1;
+            let mut requested = None;
+            // Một thao tác ngẫu nhiên lên sổ (sau khung đầu: bộ vẽ đã có, pool đã đăng ký).
+            if self.rendered {
+                match self.rng.below(8) {
+                    0 | 1 if self.caches.len() < 3 => {
+                        let weight = self.rng.pick(&[1, 2, 1000, u64::from(u32::MAX)]) as u32;
+                        let floor = self.rng.pick(&[
+                            0,
+                            0,
+                            (16 << 20) - 3000,
+                            (64 << 20) - 3000,
+                            (64 << 20) - 1000,
+                            (128 << 20) - 5000,
+                        ]);
+                        self.next_instance += 1;
+                        let handle = ctx
+                            .register_cache(
+                                CacheDesc::new("app.model", CacheKind::GpuLayer)
+                                    .with_instance(self.next_instance)
+                                    .with_weight(weight)
+                                    .with_min_bytes(floor),
+                            )
+                            .unwrap();
+                        self.caches.push((Some(handle), weight, floor));
+                    }
+                    2 if !self.caches.is_empty() => {
+                        let i = self.rng.below(self.caches.len() as u64) as usize;
+                        let (handle, ..) = self.caches.remove(i);
+                        ctx.unregister_cache(handle.unwrap());
+                    }
+                    3 if !self.caches.is_empty() => {
+                        // Drop không hủy: vẫn tính tới lần quét ở đầu sự kiện kế tiếp.
+                        let i = self.rng.below(self.caches.len() as u64) as usize;
+                        self.caches[i].0 = None;
+                    }
+                    4 | 5 if !self.caches.is_empty() => {
+                        let i = self.rng.below(self.caches.len() as u64) as usize;
+                        let weight = self.rng.pick(&[1, 3, 1000, u64::from(u32::MAX)]) as u32;
+                        ctx.set_cache_weight(self.caches[i].0.as_ref().unwrap(), weight);
+                        self.caches[i].1 = weight;
+                    }
+                    6 => {
+                        let next = [
+                            MemoryProfile::LowMemory,
+                            MemoryProfile::Balanced,
+                            MemoryProfile::Performance,
+                        ][self.rng.below(3) as usize];
+                        ctx.set_memory_profile(next);
+                        requested = Some(next);
+                    }
+                    _ => {}
+                }
+            }
+            // Sau callback: hồ sơ hoãn được áp, runner cắt theo hạn mức mới, rồi (nếu vẽ) khung.
+            let quota = self.quota(requested.unwrap_or(profile), pressure);
+            self.fit(quota);
+            if event == PlatformEvent::RedrawRequested {
+                let sizes = [(16.0, 8.0), (16.0, 16.0), (32.0, 16.0), (32.0, 32.0)];
+                let drawn = match self.rng.below(5) {
+                    0 => None,
+                    i => Some(sizes[i as usize - 1]),
+                };
+                match drawn {
+                    Some((w, h)) => {
+                        ctx.draw(viewport_list(w, h));
+                        let bytes = (w * h * 4.0) as u64;
+                        self.held = if bytes <= quota { bytes } else { 0 };
+                    }
+                    None => {
+                        ctx.draw(crate::display_list::DisplayList::new());
+                        self.held = 0;
+                    }
+                }
+                self.rendered = true;
+            }
+            if self.rng.below(2) == 0 {
+                ctx.request_redraw();
+            } else {
+                ctx.set_timer_after(Duration::from_millis(1)).unwrap();
+            }
+        }
+    }
+
+    /// Mô hình tham chiếu ngẫu nhiên (hạt cố định) cho pool viewport qua runner headless: đăng ký,
+    /// hủy, bỏ rơi, đổi trọng số cache cùng loại, đổi hồ sơ, áp lực theo kịch bản và khung có/không
+    /// viewport. Đầu mỗi sự kiện: hạn mức và byte pool giữ khớp mô hình, và byte giữ ≤ hạn mức.
+    #[test]
+    fn viewport_pool_follows_every_quota_change_reference_model() {
+        use crate::memory::MemoryPressure;
+        for seed in [1_u64, 7, 42] {
+            let mut rng = Rng(seed);
+            let mut script = InputScript::new();
+            let mut at = 0;
+            for _ in 0..6 {
+                at += 5 + rng.below(40);
+                let level = [
+                    MemoryPressure::Normal,
+                    MemoryPressure::Hidden,
+                    MemoryPressure::Low,
+                ][rng.below(3) as usize];
+                script = script
+                    .with(
+                        Duration::from_millis(at),
+                        PlatformEvent::MemoryPressure(level),
+                    )
+                    .unwrap();
+            }
+            let config = HeadlessConfig {
+                prefer_software: true,
+                ..virtual_config(Duration::from_secs(10))
+            };
+            let model = PoolModel {
+                rng,
+                steps: 150,
+                rendered: false,
+                caches: Vec::new(),
+                next_instance: 0,
+                held: 0,
+            };
+            let result = HeadlessRunner::new(config)
+                .with_script(script)
+                .run(model, |_| {});
+            match result {
+                Ok(()) => {}
+                Err(Error::NoAdapter(_) | Error::Font(_))
+                    if std::env::var_os("MACON_REQUIRE_GPU").is_none() =>
+                {
+                    eprintln!("SKIPPED: {result:?}");
+                    return;
+                }
+                Err(e) => panic!("seed {seed}: {e}"),
+            }
+        }
     }
 
     /// Hẹn lại `0 ms` và xin khung ở mỗi lần hẹn nổ; thoát ở khung thứ `stop`.

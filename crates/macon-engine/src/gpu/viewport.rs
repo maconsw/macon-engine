@@ -89,8 +89,17 @@ impl ViewportPool {
     }
 
     /// Bỏ texture rảnh đã giữ (giữa hai khung: mọi texture) cho tới khi phần giữ vừa hạn mức hiện tại
-    /// trong sổ (hạn mức vừa giảm: áp lực, đổi hồ sơ). Hạn mức 0 thì bỏ hết.
+    /// trong sổ. Hạn mức đổi ở mọi lần sổ chia lại (đăng ký/hủy cache cùng loại, đổi trọng số, đổi hồ
+    /// sơ, áp lực); runner gọi sau mỗi lần app xử lý sự kiện và khi áp lực đổi, `end_frame` tự cắt
+    /// cuối mỗi khung. Hạn mức 0 thì bỏ hết.
     pub(crate) fn fit_to_quota(&mut self) {
+        self.trim_to_quota();
+        self.report();
+    }
+
+    /// Phần của [`ViewportPool::fit_to_quota`] không báo sổ: bỏ texture rảnh đã đặt trước (theo thứ
+    /// tự ô) cho tới khi phần giữ ≤ hạn mức hiện tại. Không gắn sổ thì không làm gì.
+    fn trim_to_quota(&mut self) {
         let Some(quota) = self.memory.as_ref().map(CacheLink::quota) else {
             return;
         };
@@ -107,7 +116,6 @@ impl ViewportPool {
                 self.drop_entry(slot);
             }
         }
-        self.report();
     }
 
     /// Byte đã đặt trước trong sổ (texture được giữ qua khung).
@@ -230,18 +238,34 @@ impl ViewportPool {
         }
     }
 
-    /// Cuối khung: giải phóng texture không dùng trong khung này (vd. sau khi đổi cỡ cửa sổ). Texture
-    /// đã dùng được giữ cho khung sau nếu đã đặt trước trong sổ, hoặc đặt trước được bây giờ
-    /// (`try_reserve` TRƯỚC khi giữ); bị từ chối thì bỏ.
+    /// Cuối khung, theo ba bước:
+    /// 1. giải phóng texture không dùng trong khung này (vd. sau khi đổi cỡ cửa sổ);
+    /// 2. texture đã đặt trước từ khung cũ được cắt theo hạn mức HIỆN TẠI (hạn mức có thể đã giảm từ
+    ///    lúc đặt trước: cache khác cùng loại đăng ký, đổi trọng số...), như `fit_to_quota`;
+    /// 3. texture mới của khung được giữ cho khung sau chỉ khi đặt trước được bây giờ (`try_reserve`
+    ///    TRƯỚC khi giữ); bị từ chối thì bỏ.
+    ///
+    /// Sau bước này phần giữ ≤ hạn mức hiện tại (khi gắn sổ).
     pub(crate) fn end_frame(&mut self) {
         for slot in 0..self.entries.len() {
+            if self.entries[slot].as_ref().is_some_and(|e| !e.in_use) {
+                self.drop_entry(slot);
+            }
+        }
+        for entry in self.entries.iter_mut().flatten() {
+            if entry.reserved {
+                entry.in_use = false;
+            }
+        }
+        self.trim_to_quota();
+        for slot in 0..self.entries.len() {
             let keep = match (&self.entries[slot], &self.memory) {
-                (None, _) => continue,
-                (Some(entry), _) if !entry.in_use => false,
-                (Some(entry), Some(memory)) if !entry.reserved => {
+                (Some(entry), Some(memory)) if entry.in_use => {
                     memory.try_reserve(entry.bytes()).is_granted()
                 }
-                _ => true,
+                (Some(entry), None) if entry.in_use => true,
+                // Ô trống, hoặc texture đã đặt trước còn lại sau bước 2.
+                _ => continue,
             };
             if keep {
                 if let Some(entry) = self.entries[slot].as_mut() {
