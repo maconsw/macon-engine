@@ -152,6 +152,9 @@ impl TextSystem {
         if SUPPRESS_BUMP.with(std::cell::Cell::get) {
             return;
         }
+        // Bão hoà thay vì quay vòng: không bao giờ trả lại giá trị cũ. Tại `u64::MAX` (cần 2^64 lần đổi,
+        // không đạt được trong thực tế) một lần đổi không còn làm giá trị khác đi: ngoại lệ đã ghi trong
+        // hợp đồng của `Context::text_generation`.
         self.generation = self.generation.saturating_add(1);
     }
 

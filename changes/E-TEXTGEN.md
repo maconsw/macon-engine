@@ -17,6 +17,9 @@ impl Context<'_> {
   đầu app thấy khác nhau giữa nền tảng. Không suy ra "đổi bao nhiêu/mấy lần" từ hiệu hai giá trị; đừng
   lưu xuống đĩa.
 - Không bao giờ giảm, đọc O(1): một phép đọc trường `u64` qua `&self`, không cấp phát.
+- Ngoại lệ bão hoà: tăng bằng `saturating_add` nên ở `u64::MAX` một lần đổi không còn làm giá trị khác
+  đi. Cần 2^64 lần đổi font, không đạt được trong thực tế; chọn bão hoà thay vì quay vòng để giá trị cũ
+  không bao giờ xuất hiện lại. Ghi ở doc của `Context::text_generation` và chú thích tại `saturating_add`.
 - Mã: bộ đếm nằm ở `TextSystem` (`generation`, `pub(crate)`); `Context` chỉ đọc. Không thêm API công
   khai nào khác (kể cả trên `TextSystem`).
 

@@ -405,6 +405,10 @@ impl Context<'_> {
     /// ngân sách bộ nhớ (dàn lại ra cùng kết quả). Giá trị có thể tăng dù kết quả chữ thực tế không
     /// đổi; không bao giờ ngược lại.
     ///
+    /// Ngoại lệ duy nhất: bộ đếm `u64` bão hoà ở `u64::MAX` (dùng `saturating_add`, không quay vòng) nên
+    /// ở đó một lần đổi không còn làm giá trị khác đi. Cần 2^64 lần đổi font nên không đạt được trong
+    /// thực tế; chọn bão hoà thay vì quay vòng để giá trị cũ không bao giờ xuất hiện lại.
+    ///
     /// Headless: cùng ngữ nghĩa như cửa sổ, app đọc ở bất kỳ sự kiện nào (kể cả sự kiện từ `InputScript`)
     /// và ghi vào log của mình; không cần GPU.
     pub fn text_generation(&self) -> u64 {
