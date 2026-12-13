@@ -492,7 +492,10 @@ impl InputScript {
 /// Việc có mốc sau `duration` không bao giờ được phát, kể cả khi đồng hồ thật đã vượt `duration`.
 /// Chạy dừng khi không còn việc nào phát được và đồng hồ đã tới `duration`. Không có việc nào đến
 /// hạn thì driver chờ tới mốc nhỏ nhất (hoặc `duration`); ở [`TimeMode::Virtual`] đồng hồ ảo nhảy
-/// thẳng tới đó nên kết quả xác định.
+/// thẳng tới đó, nên kịch bản chỉ gồm sự kiện kịch bản, hẹn giờ và `Proxy` gọi trong callback của
+/// app cho kết quả xác định. Yêu cầu `Proxy` từ luồng khác được nhận ở đầu mỗi bước, và lúc nó tới
+/// so với các bước của driver do lịch chạy luồng quyết định, không do đồng hồ ảo: kết quả chỉ xác
+/// định nếu luồng đó tự đồng bộ với driver (vd. chỉ gọi sau khi nhận một sự kiện đã phát).
 ///
 /// Cảnh báo: hết kịch bản, không còn hẹn giờ và `duration = None` ở chế độ ảo thì vòng lặp chờ
 /// `Proxy::wake` mãi. Đặt `duration` hoặc để app gọi `exit`.
