@@ -1,4 +1,5 @@
-//! Bộ nhớ đệm LRU các bố cục đã shape: bảng băm, giới hạn theo số mục và theo byte; tra cứu không cấp phát.
+//! Bộ nhớ đệm các bố cục đã shape: LRU bảng băm (vùng chính) cộng vùng thử nhỏ cho chuỗi thấy lần
+//! đầu khi đã đầy; giới hạn tổng theo số mục và theo byte; tra cứu không cấp phát.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
@@ -17,9 +18,10 @@ pub(super) const LAYOUT_CACHE_CAP: usize = 2048;
 /// phí một mục = [`estimated_cost`] (6 KiB + 192 B x byte chuỗi + `size_of::<Span>()` x số span).
 /// Với chuỗi không span: khoảng 1500 mục ở 80 byte, 750 ở 200 byte, 86 ở 2000 byte, 10 ở 16 KiB.
 /// Điều kiện: các số này chỉ đúng cho độ dài chuỗi điển hình đó (tập lẫn dài ngắn thì tính bằng tổng
-/// chi phí); mỗi tổ hợp chuỗi, span, cỡ, họ font, `max_width` và scale là một mục riêng; tập làm việc
-/// duyệt tuần tự theo vòng mà vượt sức chứa thì LRU loại đúng mục sắp cần và mọi lần tra đều trượt
-/// (vách LRU, không suy giảm êm).
+/// chi phí); mỗi tổ hợp chuỗi, span, cỡ, họ font, `max_width` và scale là một mục riêng; vùng thử
+/// ([`PROBATION_CAP`] mục) nằm TRONG các giới hạn này. Tập làm việc duyệt tuần tự theo vòng mà vượt
+/// sức chứa thì không có bảo đảm trúng: có thể trúng một phần ở vài vòng đầu nhưng về lâu dài có
+/// thể trượt gần như mọi lần, như LRU.
 pub(super) const LAYOUT_CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
 
 /// Bộ nhớ cố định ước lượng của một mục (bộ đệm cosmic-text, bảng dòng, `Arc`), byte.
@@ -240,8 +242,8 @@ struct Slot {
 /// Bộ nhớ đệm LRU các bố cục đã shape. Các mục nằm trong một bảng phẳng nối thành danh sách theo
 /// thứ tự dùng (mới nhất ở đầu), bảng băm ánh xạ giá trị băm của khoá tới các chỉ số ô (mỗi ô băm
 /// một danh sách nhỏ để so sánh đầy đủ khi trùng băm). Trúng cache không cấp phát; tra, chạm và
-/// loại mục cũ nhất đều O(1). Hết chỗ (quá `LAYOUT_CACHE_CAP` mục hoặc quá
-/// `LAYOUT_CACHE_MAX_BYTES` byte ước lượng) thì loại mục dùng lâu nhất.
+/// loại mục cũ nhất đều O(1). Hết chỗ (quá `max_entries` mục hoặc quá `max_bytes` byte ước lượng)
+/// thì loại mục dùng lâu nhất. Là một vùng của [`ScanResistantCache`] (vùng chính hoặc vùng thử).
 pub(super) struct LayoutCache {
     map: HashMap<u64, Vec<u32>, BuildHasherDefault<PassThrough>>,
     slots: Vec<Slot>,
@@ -254,8 +256,9 @@ pub(super) struct LayoutCache {
     max_bytes: usize,
 }
 
-impl Default for LayoutCache {
-    fn default() -> Self {
+impl LayoutCache {
+    /// Cache LRU với giới hạn số mục và byte ước lượng cho trước.
+    pub(super) fn with_limits(max_entries: usize, max_bytes: usize) -> Self {
         Self {
             map: HashMap::default(),
             slots: Vec::new(),
@@ -264,32 +267,31 @@ impl Default for LayoutCache {
             tail: NIL,
             len: 0,
             bytes: 0,
-            max_entries: LAYOUT_CACHE_CAP,
-            max_bytes: LAYOUT_CACHE_MAX_BYTES,
-        }
-    }
-}
-
-impl LayoutCache {
-    /// Cache với giới hạn tuỳ ý, để test không phải dựng hàng nghìn bố cục.
-    #[cfg(test)]
-    pub(super) fn with_limits(max_entries: usize, max_bytes: usize) -> Self {
-        Self {
             max_entries,
             max_bytes,
-            ..Self::default()
         }
     }
 
-    /// Bố cục đã lưu cho `key` (đánh dấu vừa dùng), không cấp phát.
-    pub(super) fn get(&mut self, key: &LayoutKey<'_>) -> Option<TextLayout> {
+    /// Chỉ số ô chứa `key`, không cấp phát.
+    fn find(&self, key: &LayoutKey<'_>) -> Option<u32> {
         let slots = &self.slots;
-        let index = *self.map.get(&key.hash)?.iter().find(|&&i| {
+        self.map.get(&key.hash)?.iter().copied().find(|&i| {
             slots[i as usize]
                 .entry
                 .as_ref()
                 .is_some_and(|e| e.matches(key))
-        })?;
+        })
+    }
+
+    /// Lấy bố cục của `key` ra khỏi cache (mục bị xoá), không cấp phát.
+    pub(super) fn take(&mut self, key: &LayoutKey<'_>) -> Option<TextLayout> {
+        let index = self.find(key)?;
+        self.detach(index).map(|entry| entry.layout)
+    }
+
+    /// Bố cục đã lưu cho `key` (đánh dấu vừa dùng), không cấp phát.
+    pub(super) fn get(&mut self, key: &LayoutKey<'_>) -> Option<TextLayout> {
+        let index = self.find(key)?;
         self.unlink(index);
         self.link_front(index);
         self.slots[index as usize]
@@ -371,14 +373,18 @@ impl LayoutCache {
 
     /// Loại mục dùng lâu nhất (đuôi danh sách).
     fn evict_oldest(&mut self) {
-        let index = self.tail;
-        if index == NIL {
-            return;
+        if self.tail != NIL {
+            drop(self.detach(self.tail));
         }
+    }
+
+    /// Tháo ô `index` (đang dùng) khỏi danh sách, bảng băm và bộ đếm; trả mục của nó.
+    fn detach(&mut self, index: u32) -> Option<Entry> {
         self.unlink(index);
         let slot = &mut self.slots[index as usize];
         let hash = slot.hash;
-        if let Some(entry) = slot.entry.take() {
+        let entry = slot.entry.take();
+        if let Some(entry) = &entry {
             self.bytes -= entry.bytes();
         }
         if let Some(bucket) = self.map.get_mut(&hash) {
@@ -391,6 +397,7 @@ impl LayoutCache {
         }
         self.free.push(index);
         self.len -= 1;
+        entry
     }
 
     pub(super) fn clear(&mut self) {
@@ -404,14 +411,198 @@ impl LayoutCache {
     }
 
     /// Số mục đang giữ.
-    #[cfg(test)]
     pub(super) fn len(&self) -> usize {
         self.len
     }
 
     /// Tổng bộ nhớ ước lượng đang giữ.
-    #[cfg(test)]
     pub(super) fn bytes(&self) -> usize {
         self.bytes
+    }
+}
+
+/// Số bit của một thế hệ bộ lọc "đã thấy" (8 KiB).
+const SEEN_BITS: usize = 1 << 16;
+
+/// Số lần đánh dấu của một thế hệ; hết thì thế hệ cũ bị bỏ và bắt đầu thế hệ mới.
+pub(super) const SEEN_GENERATION: usize = 4096;
+
+/// Bộ lọc bit "khoá đã thấy" kiểu Bloom (hai bit mỗi khoá, lấy từ giá trị băm), hai thế hệ cố
+/// định cấp phát một lần (16 KiB), không cấp phát theo khung. Nhớ các khoá được đánh dấu trong
+/// `SEEN_GENERATION` đến `2 x SEEN_GENERATION` lần đánh dấu gần nhất. Có thể báo nhầm "đã thấy"
+/// (khoảng 1,4% mỗi thế hệ đầy) nhưng không bao giờ báo nhầm "chưa thấy" trong khoảng nhớ đó; báo
+/// nhầm chỉ làm một mục được nhận thẳng vào vùng chính, không làm sai kết quả.
+pub(super) struct SeenFilter {
+    current: Box<[u64]>,
+    previous: Box<[u64]>,
+    marks: usize,
+}
+
+impl SeenFilter {
+    pub(super) fn new() -> Self {
+        Self {
+            current: vec![0; SEEN_BITS / 64].into_boxed_slice(),
+            previous: vec![0; SEEN_BITS / 64].into_boxed_slice(),
+            marks: 0,
+        }
+    }
+
+    /// Hai vị trí bit của khoá: nửa thấp và nửa cao của giá trị băm.
+    fn bits(hash: u64) -> [usize; 2] {
+        [hash as usize % SEEN_BITS, (hash >> 32) as usize % SEEN_BITS]
+    }
+
+    fn has(words: &[u64], hash: u64) -> bool {
+        Self::bits(hash)
+            .iter()
+            .all(|&b| words[b / 64] & (1 << (b % 64)) != 0)
+    }
+
+    pub(super) fn contains(&self, hash: u64) -> bool {
+        Self::has(&self.current, hash) || Self::has(&self.previous, hash)
+    }
+
+    pub(super) fn mark(&mut self, hash: u64) {
+        if self.marks == SEEN_GENERATION {
+            std::mem::swap(&mut self.current, &mut self.previous);
+            self.current.fill(0);
+            self.marks = 0;
+        }
+        for b in Self::bits(hash) {
+            self.current[b / 64] |= 1 << (b % 64);
+        }
+        self.marks += 1;
+    }
+
+    fn clear(&mut self) {
+        self.current.fill(0);
+        self.previous.fill(0);
+        self.marks = 0;
+    }
+}
+
+/// Bộ nhớ đệm bố cục của [`TextSystem`](super::TextSystem): vùng chính LRU cộng vùng thử nhỏ, chống
+/// "quét" (chuỗi chỉ dùng một lần) làm xáo vùng chính.
+///
+/// - Còn chỗ (tổng hai vùng dưới `max_entries` mục và `max_bytes` byte ước lượng): mục mới vào
+///   thẳng vùng chính, như LRU thường.
+/// - Đã đầy: khoá thấy lần đầu (theo [`SeenFilter`]) vào vùng thử (LRU, tối đa
+///   [`PROBATION_CAP`] mục và [`PROBATION_MAX_BYTES`] byte) và được đánh dấu; vùng thử lớn lên thì
+///   lấy chỗ của mục cũ nhất vùng chính, đủ cỡ thì tự loại mục cũ nhất của nó. Trúng ở vùng thử thì
+///   mục lên vùng chính. Khoá đã thấy mà trượt (bị đẩy khỏi vùng thử trước khi dùng lại, vd. màn
+///   hình mới nhiều chuỗi hơn vùng thử) vào thẳng vùng chính.
+///
+/// Lý do (đo ở `docs/research/term-grid-bench.md`): khi chữ đổi mỗi khung, LRU thường loại mỗi lần
+/// một bố cục đã nguội từ hàng chục MiB trước, và bộ cấp phát dùng lại vùng nhớ nguội đó; dàn chữ
+/// chậm thêm 7-14%. Ở đây chữ dùng một lần chỉ xoay vòng trong vùng thử nhỏ (vùng nhớ còn nóng),
+/// vùng chính giữ nguyên.
+///
+/// Giới hạn `max_entries`/`max_bytes` áp cho TỔNG hai vùng. Tất định: không phụ thuộc thời gian
+/// hay địa chỉ bộ nhớ.
+pub(super) struct ScanResistantCache {
+    main: LayoutCache,
+    probation: LayoutCache,
+    seen: SeenFilter,
+    max_entries: usize,
+    max_bytes: usize,
+}
+
+/// Số mục tối đa của vùng thử.
+pub(super) const PROBATION_CAP: usize = 64;
+
+/// Bộ nhớ ước lượng tối đa của vùng thử (tính bằng [`estimated_cost`]).
+pub(super) const PROBATION_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+impl Default for ScanResistantCache {
+    fn default() -> Self {
+        Self::with_limits(
+            LAYOUT_CACHE_CAP,
+            LAYOUT_CACHE_MAX_BYTES,
+            PROBATION_CAP,
+            PROBATION_MAX_BYTES,
+        )
+    }
+}
+
+impl ScanResistantCache {
+    /// Cache với giới hạn tổng và giới hạn vùng thử cho trước (test dùng giới hạn nhỏ).
+    pub(super) fn with_limits(
+        max_entries: usize,
+        max_bytes: usize,
+        probation_entries: usize,
+        probation_bytes: usize,
+    ) -> Self {
+        Self {
+            main: LayoutCache::with_limits(max_entries, max_bytes),
+            probation: LayoutCache::with_limits(probation_entries, probation_bytes),
+            seen: SeenFilter::new(),
+            max_entries,
+            max_bytes,
+        }
+    }
+
+    /// Bố cục đã lưu cho `key`, không cấp phát. Trúng ở vùng thử thì mục lên vùng chính.
+    pub(super) fn get(&mut self, key: &LayoutKey<'_>) -> Option<TextLayout> {
+        if let Some(hit) = self.main.get(key) {
+            return Some(hit);
+        }
+        let layout = self.probation.take(key)?;
+        // Mục chuyển vùng: tổng không đổi và vùng chính còn ít hơn tổng, nên không loại gì.
+        self.main.insert(key, layout.clone());
+        Some(layout)
+    }
+
+    /// Lưu `layout` cho `key` (giả định `get` vừa trượt) theo quy tắc ở tài liệu kiểu, rồi loại
+    /// mục cũ cho đến khi tổng vừa cả hai giới hạn.
+    pub(super) fn insert(&mut self, key: &LayoutKey<'_>, layout: TextLayout) {
+        let incoming = estimated_cost(layout.text.len(), layout.spans.len());
+        let room = self.len() < self.max_entries && self.bytes() + incoming <= self.max_bytes;
+        if room || self.seen.contains(key.hash) {
+            self.main.insert(key, layout);
+            self.fit(true);
+        } else {
+            self.seen.mark(key.hash);
+            self.probation.insert(key, layout);
+            self.fit(false);
+        }
+    }
+
+    /// Loại mục cũ nhất của vùng chính, rồi của vùng thử, cho đến khi tổng vừa giới hạn; không
+    /// loại mục vừa chèn (ở vùng chính nếu `new_in_main`, ngược lại ở vùng thử).
+    fn fit(&mut self, new_in_main: bool) {
+        let keep = usize::from(new_in_main);
+        while self.over() && self.main.len() > keep {
+            self.main.evict_oldest();
+        }
+        let keep = usize::from(!new_in_main);
+        while self.over() && self.probation.len() > keep {
+            self.probation.evict_oldest();
+        }
+    }
+
+    fn over(&self) -> bool {
+        self.len() > self.max_entries || self.bytes() > self.max_bytes
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.main.clear();
+        self.probation.clear();
+        self.seen.clear();
+    }
+
+    /// Số mục đang giữ (hai vùng).
+    pub(super) fn len(&self) -> usize {
+        self.main.len() + self.probation.len()
+    }
+
+    /// Tổng bộ nhớ ước lượng đang giữ (hai vùng).
+    pub(super) fn bytes(&self) -> usize {
+        self.main.bytes() + self.probation.bytes()
+    }
+
+    /// Số mục ở vùng thử.
+    #[cfg(test)]
+    pub(super) fn probation_len(&self) -> usize {
+        self.probation.len()
     }
 }

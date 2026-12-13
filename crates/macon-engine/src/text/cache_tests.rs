@@ -1,9 +1,11 @@
-//! Test bộ nhớ đệm layout: tương đương hành vi bản cũ (`Vec` tuyến tính), LRU, giới hạn byte, khoá.
+//! Test bộ nhớ đệm layout: tương đương hành vi bản cũ (`Vec` tuyến tính), LRU, giới hạn byte, khoá,
+//! vùng thử và bộ lọc "đã thấy" chống chuỗi dùng một lần.
 
 use std::sync::Arc;
 
 use super::cache::{
-    LAYOUT_CACHE_CAP, LAYOUT_CACHE_MAX_BYTES, LayoutCache, LayoutKey, estimated_cost,
+    LAYOUT_CACHE_CAP, LAYOUT_CACHE_MAX_BYTES, LayoutCache, LayoutKey, SEEN_GENERATION,
+    ScanResistantCache, SeenFilter, estimated_cost,
 };
 use super::*;
 use crate::geometry::Color;
@@ -636,6 +638,175 @@ fn byte_accounting_is_exact_when_entries_share_a_slot() {
     cache.clear();
     assert_eq!((cache.len(), cache.bytes()), (0, 0));
     assert!(cache.get(&key(2)).is_none());
+}
+
+/// Khoá thường (văn bản `text`, cỡ 16, không span, scale 1), khớp với `layout_of`.
+fn plain(text: &str) -> LayoutKey<'_> {
+    LayoutKey::new(text, &TextStyle::new(16.0), &[], 1.0)
+}
+
+/// `ScanResistantCache` đã đầy `fill` (mỗi chuỗi một mục, vào vùng chính vì còn chỗ).
+fn filled(system: &mut TextSystem, fill: &[String], probation: usize) -> ScanResistantCache {
+    let mut cache = ScanResistantCache::with_limits(fill.len(), usize::MAX, probation, usize::MAX);
+    for text in fill {
+        assert!(cache.get(&plain(text)).is_none());
+        cache.insert(&plain(text), layout_of(system, text));
+    }
+    assert_eq!((cache.len(), cache.probation_len()), (fill.len(), 0));
+    cache
+}
+
+/// Trượt rồi chèn `text` như `build_layout` (giả định trượt).
+fn miss_and_insert(cache: &mut ScanResistantCache, system: &mut TextSystem, text: &str) {
+    assert!(cache.get(&plain(text)).is_none(), "{text} phải trượt");
+    cache.insert(&plain(text), layout_of(system, text));
+}
+
+/// Chuỗi chỉ dùng một lần (`churn`) khi cache đã đầy chỉ xoay vòng trong vùng thử: vùng chính
+/// chỉ nhường đúng số chỗ của vùng thử (mục cũ nhất), phần còn lại vẫn trúng.
+#[test]
+fn single_use_texts_on_a_full_cache_only_cycle_the_probation_region() {
+    let mut system = system();
+    let fill: Vec<String> = (0..8).map(|i| format!("giữ {i}")).collect();
+    let mut cache = filled(&mut system, &fill, 2);
+    for i in 0..100 {
+        miss_and_insert(&mut cache, &mut system, &format!("một lần {i}"));
+        assert_eq!(cache.len(), 8);
+        assert!(cache.probation_len() <= 2);
+    }
+    assert_eq!(cache.probation_len(), 2);
+    for (i, text) in fill.iter().enumerate() {
+        assert_eq!(
+            cache.get(&plain(text)).is_some(),
+            i >= 2,
+            "{text}: chỉ hai mục cũ nhất nhường chỗ cho vùng thử"
+        );
+    }
+    // Hai chuỗi dùng một lần mới nhất còn ở vùng thử.
+    assert!(cache.get(&plain("một lần 99")).is_some());
+    assert!(cache.get(&plain("một lần 97")).is_none());
+}
+
+/// Trúng ở vùng thử (dùng lần hai, vd. hàng mới cuộn vào màn hình ở khung sau) thì lên vùng chính
+/// và không bị dòng chuỗi dùng một lần sau đó đẩy ra.
+#[test]
+fn a_hit_in_probation_promotes_the_entry_to_the_main_region() {
+    let mut system = system();
+    let fill: Vec<String> = (0..4).map(|i| format!("giữ {i}")).collect();
+    let mut cache = filled(&mut system, &fill, 2);
+    miss_and_insert(&mut cache, &mut system, "hàng mới");
+    assert_eq!(cache.probation_len(), 1);
+    let first = cache.get(&plain("hàng mới")).expect("trúng ở vùng thử");
+    assert_eq!((cache.len(), cache.probation_len()), (4, 0));
+    for i in 0..20 {
+        miss_and_insert(&mut cache, &mut system, &format!("một lần {i}"));
+    }
+    let again = cache.get(&plain("hàng mới")).expect("đã lên vùng chính");
+    assert!(Arc::ptr_eq(&first.buffer, &again.buffer));
+}
+
+/// Khoá đã thấy nhưng bị đẩy khỏi vùng thử trước khi dùng lại (màn hình mới nhiều chuỗi hơn vùng
+/// thử) thì lần trượt sau vào thẳng vùng chính: không có vách đá ở cỡ vùng thử.
+#[test]
+fn a_seen_key_pushed_out_of_probation_is_admitted_to_the_main_region() {
+    let mut system = system();
+    let fill: Vec<String> = (0..6).map(|i| format!("giữ {i}")).collect();
+    let mut cache = filled(&mut system, &fill, 2);
+    // Một "màn hình" 3 chuỗi > vùng thử 2 mục, vẽ hai lần.
+    let screen = ["hàng 0", "hàng 1", "hàng 2"];
+    for text in screen {
+        miss_and_insert(&mut cache, &mut system, text);
+    }
+    assert!(
+        cache.get(&plain("hàng 0")).is_none(),
+        "bị đẩy khỏi vùng thử"
+    );
+    cache.insert(&plain("hàng 0"), layout_of(&mut system, "hàng 0"));
+    assert_eq!(cache.probation_len(), 2, "đã thấy: vào vùng chính");
+    for text in &screen[1..] {
+        assert!(cache.get(&plain(text)).is_some(), "{text} trúng ở vùng thử");
+    }
+    // Lần vẽ thứ ba: cả màn hình trúng, kể cả sau một dòng chuỗi dùng một lần.
+    for i in 0..20 {
+        miss_and_insert(&mut cache, &mut system, &format!("một lần {i}"));
+    }
+    for text in screen {
+        assert!(cache.get(&plain(text)).is_some(), "{text} còn ở vùng chính");
+    }
+    assert_eq!(cache.len(), 6);
+}
+
+/// Giới hạn mục và byte áp cho TỔNG hai vùng, với truy cập ngẫu nhiên tất định trộn chuỗi dài ngắn;
+/// mọi lần trúng trả đúng bố cục của khoá.
+#[test]
+fn limits_hold_for_both_regions_together() {
+    let mut system = system();
+    let texts: Vec<String> = (0..40)
+        .map(|i| format!("{i}{}", "x".repeat(i % 7 * 3)))
+        .collect();
+    let layouts: Vec<TextLayout> = texts.iter().map(|t| layout_of(&mut system, t)).collect();
+    let max_bytes = 5 * estimated_cost(8, 0);
+    let probation_bytes = 2 * estimated_cost(8, 0);
+    let mut cache = ScanResistantCache::with_limits(7, max_bytes, 3, probation_bytes);
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut hits = 0;
+    for step in 0..5000 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        // Phần lớn truy cập rơi vào 4 chuỗi đầu (tập làm việc, vừa giới hạn), phần còn lại rải đều.
+        let i = if state.is_multiple_of(3) {
+            (state >> 8) as usize % texts.len()
+        } else {
+            (state >> 8) as usize % 4
+        };
+        match cache.get(&plain(&texts[i])) {
+            Some(hit) => {
+                hits += 1;
+                assert!(Arc::ptr_eq(&hit.buffer, &layouts[i].buffer), "bước {step}");
+            }
+            None => cache.insert(&plain(&texts[i]), layouts[i].clone()),
+        }
+        assert!(cache.len() <= 7, "bước {step}: {} mục", cache.len());
+        assert!(
+            cache.bytes() <= max_bytes,
+            "bước {step}: {} byte",
+            cache.bytes()
+        );
+        assert!(cache.probation_len() <= 3, "bước {step}");
+    }
+    assert!(hits > 1000, "tập làm việc phải trúng: {hits}");
+    cache.clear();
+    assert_eq!(
+        (cache.len(), cache.bytes(), cache.probation_len()),
+        (0, 0, 0)
+    );
+}
+
+/// Bộ lọc "đã thấy" nhớ một khoá qua ít nhất một thế hệ đầy, quên nó sau hai lần sang thế hệ,
+/// và báo nhầm ít.
+#[test]
+fn seen_filter_remembers_one_full_generation_then_forgets() {
+    let hash = |i: usize| plain(&format!("khoá {i}")).hash_value();
+    let mut filter = SeenFilter::new();
+    assert!(!filter.contains(hash(0)));
+    filter.mark(hash(0));
+    assert!(filter.contains(hash(0)));
+    // Hết thế hệ đầu, rồi trọn thế hệ thứ hai: vẫn nhớ (ở thế hệ trước).
+    for i in 1..2 * SEEN_GENERATION {
+        filter.mark(hash(i));
+    }
+    assert!(filter.contains(hash(0)), "còn trong thế hệ trước");
+    // Sang thế hệ thứ ba: thế hệ chứa khoá 0 bị bỏ.
+    filter.mark(hash(2 * SEEN_GENERATION));
+    assert!(!filter.contains(hash(0)), "đã quên sau hai lần sang thế hệ");
+    for i in SEEN_GENERATION..=2 * SEEN_GENERATION {
+        assert!(filter.contains(hash(i)), "khoá {i} vừa đánh dấu");
+    }
+    let false_positives = (0..10_000)
+        .filter(|i| filter.contains(hash(1_000_000 + i)))
+        .count();
+    assert!(false_positives < 500, "báo nhầm {false_positives}/10000");
 }
 
 /// Biến môi trường chọn một trường hợp `len:count` cho tiến trình con của `estimate_basis_*`.
