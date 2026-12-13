@@ -172,6 +172,8 @@ pub enum PlatformEvent {
     /// Ghép lần nhấn với lần nhả bằng `physical`, KHÔNG bằng `key`: phím logic của lần nhả có thể
     /// khác lần nhấn (nhấn Shift+1 ra `"!"`, thả Shift rồi nhả 1 ra `"1"`).
     ///
+    /// Nguồn của [`TextInput`](PlatformEvent::TextInput) đọc từ `text` (xem trường đó).
+    ///
     /// ```compile_fail,E0639
     /// use macon_engine::input::{ButtonState, Key, Modifiers, NamedKey, PhysicalKey};
     /// use macon_engine::platform::PlatformEvent;
@@ -182,6 +184,7 @@ pub enum PlatformEvent {
     ///     state: ButtonState::Pressed,
     ///     repeat: false,
     ///     modifiers: Modifiers::default(),
+    ///     text: None,
     /// };
     /// ```
     #[non_exhaustive]
@@ -197,8 +200,81 @@ pub enum PlatformEvent {
         repeat: bool,
         /// Phím bổ trợ đang giữ.
         modifiers: Modifiers,
+        /// Văn bản mà CHÍNH lần nhấn này sinh ra (đã bỏ ký tự điều khiển, phím tắt và chữ trùng
+        /// với commit IME), tức nguồn của [`TextInput`](PlatformEvent::TextInput) kế tiếp:
+        ///
+        /// - `Some(t)`: engine phát `TextInput(t)` ngay sau sự kiện này. Chỉ phản hồi
+        ///   `ClipboardText` của chính sự kiện này có thể chen giữa; app gọi `exit` khi nhận sự
+        ///   kiện này (hay phản hồi đó) thì `TextInput` không được phát.
+        /// - `None`: không có `TextInput` nào thuộc lần nhấn này. Gồm lần nhả (luôn `None`), phím
+        ///   không sinh chữ (Enter, Tab, mũi tên, `Ctrl+C`...), phím mà IME đang xử lý (trên
+        ///   Windows là `Key::Unidentified`, `VK_PROCESSKEY`), và phím có chữ trùng một commit
+        ///   IME vừa tới (chữ đó đã tới dưới dạng `TextInput` độc lập, engine không phát lại).
+        ///
+        /// Sự kiện tổng hợp dựng bằng [`PlatformEvent::key`] hay
+        /// [`key_with_physical`](PlatformEvent::key_with_physical) có `None`; đặt bằng
+        /// [`PlatformEvent::with_text`].
+        text: Option<String>,
     },
-    /// Văn bản được gõ (từ phím sinh ký tự hoặc IME commit). Văn bản đang soạn là `ImePreedit`.
+    /// Văn bản được gõ: từ phím sinh ký tự hoặc từ IME commit (hay dán, nếu app tự phát). Văn bản
+    /// đang soạn là `ImePreedit`.
+    ///
+    /// **Nguồn**: `TextInput(t)` là chữ của phím khi và chỉ khi nó tới ngay sau một
+    /// [`Key`](PlatformEvent::Key) nhấn có `text == Some(t)` (phản hồi `ClipboardText` của `Key`
+    /// đó không tính là chen giữa). Mọi `TextInput` khác là văn bản **độc lập**: commit của IME,
+    /// hay `TextInput` mà kịch bản headless đưa thẳng vào. Mỗi lần gõ chỉ tới một lần: khi cả
+    /// `KeyEvent.text` lẫn commit IME báo cùng một chuỗi liên tiếp, engine chỉ phát chuỗi tới
+    /// trước, với nguồn của nó.
+    ///
+    /// ```
+    /// use macon_engine::input::{ButtonState, Key, Modifiers};
+    /// use macon_engine::platform::PlatformEvent;
+    ///
+    /// #[derive(Debug, PartialEq)]
+    /// enum Source {
+    ///     Key,
+    ///     Independent,
+    /// }
+    ///
+    /// /// Nhớ chữ mà lần nhấn vừa rồi báo trước.
+    /// #[derive(Default)]
+    /// struct TextSource {
+    ///     announced: Option<String>,
+    /// }
+    ///
+    /// impl TextSource {
+    ///     fn on_event(&mut self, event: &PlatformEvent) -> Option<Source> {
+    ///         match event {
+    ///             PlatformEvent::Key { text, .. } => self.announced = text.clone(),
+    ///             PlatformEvent::TextInput(text) => {
+    ///                 let from_key = self.announced.take().as_ref() == Some(text);
+    ///                 return Some(if from_key { Source::Key } else { Source::Independent });
+    ///             }
+    ///             // Phản hồi clipboard của chính `Key` có thể chen giữa: giữ nguyên.
+    ///             PlatformEvent::ClipboardText(_) => {}
+    ///             _ => self.announced = None,
+    ///         }
+    ///         None
+    ///     }
+    /// }
+    ///
+    /// let none = Modifiers::default();
+    /// let mut source = TextSource::default();
+    ///
+    /// // Phím sinh chữ: `text` báo trước, `TextInput` theo sau là chữ của phím.
+    /// let a = PlatformEvent::key(Key::Character("a".into()), ButtonState::Pressed, false, none)
+    ///     .with_text("a");
+    /// source.on_event(&a);
+    /// assert_eq!(source.on_event(&PlatformEvent::TextInput("a".into())), Some(Source::Key));
+    ///
+    /// // Phím mà IME xử lý (không chữ), rồi commit tới NGAY SAU: vẫn là văn bản độc lập.
+    /// let ime_key = PlatformEvent::key(Key::Unidentified, ButtonState::Pressed, false, none);
+    /// source.on_event(&ime_key);
+    /// assert_eq!(
+    ///     source.on_event(&PlatformEvent::TextInput("ấ".into())),
+    ///     Some(Source::Independent)
+    /// );
+    /// ```
     TextInput(String),
     /// IME bật cho cửa sổ (vd. bắt đầu một phiên gõ Telex).
     ImeEnabled,
@@ -326,7 +402,34 @@ impl PlatformEvent {
             state,
             repeat,
             modifiers,
+            text: None,
         }
+    }
+
+    /// Đặt `text` của sự kiện [`PlatformEvent::Key`] (văn bản mà lần nhấn sinh ra, xem trường đó)
+    /// cho sự kiện tổng hợp (test, kịch bản headless). Sự kiện không phải `Key` được trả nguyên.
+    ///
+    /// Engine chỉ đặt `text` ở lần nhấn, với chuỗi không rỗng và không có ký tự điều khiển, và luôn
+    /// phát `TextInput` cùng chuỗi ngay sau; kịch bản headless từ chối `Key` trái điều đó
+    /// (`InputScript::push`).
+    ///
+    /// ```
+    /// use macon_engine::input::{ButtonState, Key, Modifiers};
+    /// use macon_engine::platform::PlatformEvent;
+    ///
+    /// let press = PlatformEvent::key(Key::Character("a".into()), ButtonState::Pressed, false, Modifiers::default())
+    ///     .with_text("a");
+    /// assert!(matches!(&press, PlatformEvent::Key { text: Some(t), .. } if t == "a"));
+    ///
+    /// // Sự kiện khác giữ nguyên.
+    /// assert_eq!(PlatformEvent::PointerLeft.with_text("a"), PlatformEvent::PointerLeft);
+    /// ```
+    #[must_use]
+    pub fn with_text(mut self, text: impl Into<String>) -> Self {
+        if let Self::Key { text: slot, .. } = &mut self {
+            *slot = Some(text.into());
+        }
+        self
     }
 }
 

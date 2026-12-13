@@ -456,8 +456,8 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 dispatch_in_order(events, |event| self.dispatch_event(event_loop, event));
             }
             WindowEvent::Ime(Ime::Commit(text)) => {
-                if let Some(text) = self.text_dedup.accept_ime(text) {
-                    self.dispatch(event_loop, PlatformEvent::TextInput(text));
+                if let Some(event) = ime_commit_event(&mut self.text_dedup, text) {
+                    self.dispatch(event_loop, event);
                 }
             }
             WindowEvent::Ime(ime) => {
@@ -470,8 +470,14 @@ impl<A: App> ApplicationHandler for Runner<A> {
     }
 }
 
+/// `Ime::Commit(text)` sang `TextInput` độc lập (không `Key` nào báo trước nó), qua `TextDedup`:
+/// `None` nếu đúng chuỗi đó vừa tới từ `KeyEvent.text` (khi đó nó đã tới dưới dạng chữ của phím).
+fn ime_commit_event(dedup: &mut TextDedup, text: String) -> Option<PlatformEvent> {
+    dedup.accept_ime(text).map(PlatformEvent::TextInput)
+}
+
 /// Đổi sự kiện IME của winit sang `PlatformEvent`. `Commit` trả `None`: nó đi qua `TextDedup`
-/// để không trùng với `KeyEvent.text` (xem `WindowEvent::Ime(Ime::Commit)` ở `window_event`).
+/// để không trùng với `KeyEvent.text` (xem `ime_commit_event`).
 fn map_ime(ime: Ime) -> Option<PlatformEvent> {
     match ime {
         Ime::Enabled => Some(PlatformEvent::ImeEnabled),
@@ -554,7 +560,7 @@ mod tests {
             events.extend(map_ime(ime));
         }
         let committed = match Ime::Commit("ấ".into()) {
-            Ime::Commit(text) => dedup.accept_ime(text),
+            Ime::Commit(text) => ime_commit_event(&mut dedup, text),
             _ => unreachable!(),
         };
         assert_eq!(
@@ -579,7 +585,7 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(committed.as_deref(), Some("ấ"));
+        assert_eq!(committed, Some(PlatformEvent::TextInput("ấ".into())));
     }
 
     #[test]
@@ -1880,20 +1886,179 @@ mod tests {
             );
             deliver(&mut app, std::iter::once(key).chain(text));
         }
-        let key = |state| PlatformEvent::Key {
+        let key = |state, text: Option<&str>| PlatformEvent::Key {
             key: Key::Character("a".into()),
             physical: PhysicalKey::KeyQ,
             state,
             repeat: false,
             modifiers: Modifiers::default(),
+            text: text.map(str::to_owned),
         };
         assert_eq!(
             app.0,
             [
-                key(ButtonState::Pressed),
+                key(ButtonState::Pressed, Some("a")),
                 PlatformEvent::TextInput("a".into()),
-                key(ButtonState::Released),
+                key(ButtonState::Released, None),
             ]
+        );
+    }
+
+    /// Một bước của đường cửa sổ: một `KeyboardInput` (trạng thái, phím logic, `KeyEvent.text`) hoặc
+    /// một `Ime::Commit`.
+    enum WinitStep {
+        Key(
+            winit::event::ElementState,
+            winit::keyboard::Key,
+            Option<&'static str>,
+        ),
+        Commit(&'static str),
+    }
+
+    /// Chạy `steps` qua ĐÚNG hai hàm mà `Runner::window_event` dùng (`input::keyboard_events`,
+    /// `ime_commit_event`) với một `TextDedup` chung, giao cho app; trả các sự kiện app nhận.
+    fn window_path(steps: Vec<WinitStep>) -> Vec<PlatformEvent> {
+        use winit::keyboard::{KeyCode, PhysicalKey as WinitPhysical};
+        let mut dedup = TextDedup::default();
+        let mut app = Recorder::default();
+        for step in steps {
+            let events: Vec<PlatformEvent> = match step {
+                WinitStep::Key(state, logical, text) => {
+                    let (key, text) = input::keyboard_events(
+                        state,
+                        &logical,
+                        WinitPhysical::Code(KeyCode::KeyE),
+                        text,
+                        false,
+                        Modifiers::default(),
+                        &mut dedup,
+                    );
+                    std::iter::once(key).chain(text).collect()
+                }
+                WinitStep::Commit(text) => ime_commit_event(&mut dedup, text.to_owned())
+                    .into_iter()
+                    .collect(),
+            };
+            deliver(&mut app, events);
+        }
+        app.0
+    }
+
+    /// Nguồn của từng `TextInput` theo quy tắc ở tài liệu `PlatformEvent::TextInput`: `true` nếu là
+    /// chữ của phím (ngay sau `Key` có `text` bằng nó), `false` nếu độc lập.
+    fn text_sources(events: &[PlatformEvent]) -> Vec<(String, bool)> {
+        let mut announced: Option<String> = None;
+        let mut out = Vec::new();
+        for event in events {
+            match event {
+                PlatformEvent::Key { text, .. } => announced.clone_from(text),
+                PlatformEvent::TextInput(text) => {
+                    let from_key = announced.take().as_ref() == Some(text);
+                    out.push((text.clone(), from_key));
+                }
+                _ => announced = None,
+            }
+        }
+        out
+    }
+
+    fn winit_key_event(logical: &Key, state: ButtonState, text: Option<&str>) -> PlatformEvent {
+        let event = PlatformEvent::key_with_physical(
+            logical.clone(),
+            PhysicalKey::KeyE,
+            state,
+            false,
+            Modifiers::default(),
+        );
+        match text {
+            Some(text) => event.with_text(text),
+            None => event,
+        }
+    }
+
+    #[test]
+    fn ime_commit_right_after_a_textless_ime_key_is_independent_text() {
+        use winit::event::ElementState::{Pressed, Released};
+        use winit::keyboard::{Key as WinitKey, NamedKey as WinitNamed};
+        // Kịch bản của Codex u6-r4: phím chốt chữ tới dưới dạng `VK_PROCESSKEY` (không chữ), rồi
+        // `Ime::Commit("ấ")` tới NGAY SAU. Lần nhấn báo `text: None`, nên commit là văn bản độc lập.
+        let process = || WinitKey::Named(WinitNamed::Process);
+        let events = window_path(vec![
+            WinitStep::Key(Pressed, process(), None),
+            WinitStep::Commit("ấ"),
+            WinitStep::Key(Released, process(), None),
+        ]);
+        assert_eq!(
+            events,
+            [
+                winit_key_event(&Key::Unidentified, ButtonState::Pressed, None),
+                PlatformEvent::TextInput("ấ".into()),
+                winit_key_event(&Key::Unidentified, ButtonState::Released, None),
+            ]
+        );
+        assert_eq!(text_sources(&events), [("ấ".to_owned(), false)]);
+    }
+
+    #[test]
+    fn key_text_then_the_same_ime_commit_arrives_once_from_the_key() {
+        use winit::event::ElementState::{Pressed, Released};
+        use winit::keyboard::Key as WinitKey;
+        let e = || WinitKey::Character("ê".into());
+        let ch = Key::Character("ê".into());
+        // `KeyEvent.text` tới trước, commit cùng chuỗi ngay sau: commit bị bỏ (TextDedup), chữ có
+        // nguồn là phím.
+        let events = window_path(vec![
+            WinitStep::Key(Pressed, e(), Some("ê")),
+            WinitStep::Commit("ê"),
+            WinitStep::Key(Released, e(), None),
+        ]);
+        assert_eq!(
+            events,
+            [
+                winit_key_event(&ch, ButtonState::Pressed, Some("ê")),
+                PlatformEvent::TextInput("ê".into()),
+                winit_key_event(&ch, ButtonState::Released, None),
+            ]
+        );
+        assert_eq!(text_sources(&events), [("ê".to_owned(), true)]);
+    }
+
+    #[test]
+    fn ime_commit_then_the_same_key_text_arrives_once_as_independent_text() {
+        use winit::event::ElementState::{Pressed, Released};
+        use winit::keyboard::Key as WinitKey;
+        let e = || WinitKey::Character("ê".into());
+        let ch = Key::Character("ê".into());
+        // Thứ tự ngược: commit tới trước, `KeyEvent.text` cùng chuỗi ngay sau bị bỏ, và lần nhấn báo
+        // `text: None` (không có `TextInput` nào của nó), nên chữ duy nhất là văn bản độc lập.
+        let events = window_path(vec![
+            WinitStep::Commit("ê"),
+            WinitStep::Key(Pressed, e(), Some("ê")),
+            WinitStep::Key(Released, e(), None),
+        ]);
+        assert_eq!(
+            events,
+            [
+                PlatformEvent::TextInput("ê".into()),
+                winit_key_event(&ch, ButtonState::Pressed, None),
+                winit_key_event(&ch, ButtonState::Released, None),
+            ]
+        );
+        assert_eq!(text_sources(&events), [("ê".to_owned(), false)]);
+    }
+
+    #[test]
+    fn a_different_ime_commit_right_after_key_text_is_independent_text() {
+        use winit::event::ElementState::Pressed;
+        use winit::keyboard::Key as WinitKey;
+        // Chuỗi khác nhau thì không phải trùng: cả hai tới, chữ của phím rồi commit độc lập.
+        let events = window_path(vec![
+            WinitStep::Key(Pressed, WinitKey::Character("a".into()), Some("a")),
+            WinitStep::Commit("ấ"),
+        ]);
+        assert_eq!(
+            text_sources(&events),
+            [("a".to_owned(), true), ("ấ".to_owned(), false)]
         );
     }
 }

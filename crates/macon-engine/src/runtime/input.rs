@@ -706,7 +706,9 @@ enum TextSource {
 
 /// Chặn `TextInput` trùng khi cùng một lần gõ tới cả từ `KeyEvent.text` lẫn `Ime::Commit`.
 /// Chỉ chặn khi hai nguồn *khác nhau* báo cùng chuỗi liên tiếp, nên gõ "aa" bằng phím vẫn ra hai.
-/// Thứ tự thật giữa hai nguồn trên Windows CHƯA kiểm; bộ lọc xử lý cả hai thứ tự.
+/// Thứ tự thật giữa hai nguồn trên Windows CHƯA kiểm; bộ lọc xử lý cả hai thứ tự. Kết quả của
+/// `accept_key` chính là `PlatformEvent::Key::text` (nguồn của `TextInput` mà app đọc), nên chữ của
+/// phím bị bỏ vì trùng commit làm lần nhấn có `text: None`.
 #[derive(Debug, Default)]
 pub(crate) struct TextDedup {
     last: Option<(TextSource, String)>,
