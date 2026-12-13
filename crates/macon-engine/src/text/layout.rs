@@ -115,6 +115,8 @@ pub struct TextLayout {
     pub(super) line_starts: Arc<[usize]>,
     /// Glyph đã dàn để vẽ, tính lười ở lần vẽ đầu tiên (chia sẻ giữa các bản sao): vẽ lại cùng
     /// bố cục ở các khung sau không dàn lại từng glyph.
+    /// Không được bộ đếm byte của bộ nhớ đệm tính (dựng sau khi bố cục đã được chèn), nên bố cục đã
+    /// vẽ chiếm nhiều hơn ước lượng của `estimated_cost`.
     pub(super) placed: Arc<OnceLock<Arc<[PlacedGlyph]>>>,
     pub(super) scale: f32,
     pub(super) size: Size,

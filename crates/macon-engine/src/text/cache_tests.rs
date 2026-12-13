@@ -163,7 +163,7 @@ fn byte_limit_evicts_even_below_the_entry_limit() {
     let mut system = system();
     let style = TextStyle::new(16.0);
     // Vừa đủ hai mục 4 byte (và thiếu một chút cho mục thứ ba).
-    let mut cache = LayoutCache::with_limits(100, 2 * estimated_cost(4) + 1);
+    let mut cache = LayoutCache::with_limits(100, 2 * estimated_cost(4, 0) + 1);
     let texts = ["aaaa", "bbbb", "cccc"];
     for text in texts {
         let layout = layout_of(&mut system, text);
@@ -171,7 +171,7 @@ fn byte_limit_evicts_even_below_the_entry_limit() {
     }
     // Mục thứ ba làm vượt giới hạn: mục đầu bị loại.
     assert_eq!(cache.len(), 2);
-    assert_eq!(cache.bytes(), 2 * estimated_cost(4));
+    assert_eq!(cache.bytes(), 2 * estimated_cost(4, 0));
     assert!(
         cache
             .get(&LayoutKey::new("aaaa", &style, &[], 1.0))
@@ -203,15 +203,15 @@ fn system_cache_never_exceeds_its_entry_limit() {
     assert_eq!(oldest, 1);
 }
 
-/// Kiểm trần byte của BỘ ĐẾM ước lượng (`cache.bytes()`, tính theo độ dài chuỗi), không phải trần RAM
-/// thật: bố cục còn giữ span và glyph đã dàn (`placed`, dựng lười sau khi chèn nên không biết lúc
-/// đếm) mà ước lượng không cộng. Cơ sở của hằng số ở `estimate_basis_working_set_per_layout`.
+/// Kiểm trần byte của BỘ ĐẾM ước lượng (`cache.bytes()`, tính theo độ dài chuỗi và số span), không
+/// phải trần RAM thật: bố cục còn giữ glyph đã dàn (`placed`, dựng lười sau khi chèn nên không biết
+/// lúc đếm) mà ước lượng không cộng. Cơ sở của hằng số ở `estimate_basis_working_set_per_layout`.
 #[test]
 fn system_cache_respects_the_byte_limit_with_long_texts() {
     let mut system = system();
     let style = TextStyle::new(12.0);
     // Mỗi chuỗi ~2000 byte tốn ~390 KB ước lượng: 32 MiB chứa chưa tới 100 chuỗi.
-    let count = LAYOUT_CACHE_MAX_BYTES / estimated_cost(2000) + 20;
+    let count = LAYOUT_CACHE_MAX_BYTES / estimated_cost(2000, 0) + 20;
     assert!(count < LAYOUT_CACHE_CAP);
     for i in 0..count {
         let text = format!("{i:04} {}", "abc def ".repeat(250));
@@ -219,6 +219,19 @@ fn system_cache_respects_the_byte_limit_with_long_texts() {
     }
     assert!(system.cache.len() < count, "giới hạn byte phải loại bớt");
     assert!(system.cache.bytes() <= LAYOUT_CACHE_MAX_BYTES);
+}
+
+/// Span của bố cục được tính vào bộ đếm (biết lúc chèn), cạnh độ dài chuỗi.
+#[test]
+fn estimated_cost_counts_spans() {
+    let mut system = system();
+    let style = TextStyle::new(16.0);
+    let spans = [Span::new(0..2), Span::new(2..4)];
+    let layout = shaped(&mut system, "abcd", &style, &spans, 1.0);
+    let mut cache = LayoutCache::with_limits(10, usize::MAX);
+    cache.insert(&LayoutKey::new("abcd", &style, &spans, 1.0), layout);
+    assert_eq!(cache.bytes(), estimated_cost(4, 2));
+    assert!(estimated_cost(4, 2) > estimated_cost(4, 0));
 }
 
 type OldSpanKey = (usize, usize, Option<u32>, Option<[u32; 4]>);
@@ -599,7 +612,7 @@ fn byte_accounting_is_exact_when_entries_share_a_slot() {
         .iter()
         .map(|t| shaped(&mut system, t, &style, &[], 1.0))
         .collect();
-    let cost = |i: usize| estimated_cost(texts[i].len());
+    let cost = |i: usize| estimated_cost(texts[i].len(), 0);
     let key = |i: usize| forced(texts[i], &style, &[], 1.0);
     // Vừa đúng a + b + c; chèn d (lớn hơn a) phải loại a rồi cả b mới vừa.
     let limit = cost(0) + cost(1) + cost(2);
@@ -653,7 +666,7 @@ fn measure_estimate_case(len: usize, count: usize) {
         .collect();
     let after = rss_bytes().expect("cần /proc/self/status");
     let per_entry = after.saturating_sub(before) / count;
-    let estimate = estimated_cost(len);
+    let estimate = estimated_cost(len, 0);
     println!(
         "| {len} | {count} | {per_entry} | {estimate} | {:.2} |",
         per_entry as f64 / estimate as f64

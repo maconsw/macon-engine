@@ -9,7 +9,9 @@ use super::{FontFamily, Span, TextLayout, TextStyle};
 pub(super) const LAYOUT_CACHE_CAP: usize = 2048;
 
 /// Tổng bộ nhớ ƯỚC LƯỢNG tối đa của các bố cục trong bộ nhớ đệm (giới hạn thứ hai, cạnh số mục);
-/// tính bằng [`estimated_cost`].
+/// tính bằng [`estimated_cost`]. Là trần của BỘ ĐẾM ước lượng, không phải trần RSS: đo thực tế ở
+/// chuỗi dài cao hơn ước lượng khoảng 1,8 lần (xem `estimated_cost`), nên 32 MiB tương ứng khoảng
+/// 55-60 MiB thật, chưa kể glyph đã dàn.
 pub(super) const LAYOUT_CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
 
 /// Bộ nhớ cố định ước lượng của một mục (bộ đệm cosmic-text, bảng dòng, `Arc`), byte.
@@ -18,17 +20,19 @@ const ENTRY_OVERHEAD: usize = 6 * 1024;
 /// Bộ nhớ ước lượng mỗi byte chuỗi nguồn (glyph, từ, run đã shape), byte.
 const BYTES_PER_TEXT_BYTE: usize = 192;
 
-/// Bộ nhớ ước lượng của một bố cục từ độ dài chuỗi nguồn. Hệ số lấy từ phép đo ban đầu (làm việc ở
-/// `docs/research/term-grid-bench.md`) và là bậc độ lớn, KHÔNG chính xác: đo lại từng trường hợp
-/// trong tiến trình riêng cho ~12 KB (chuỗi 20 byte), ~76 KB (200 byte), ~709 KB (2000 byte),
-/// tức thực tế cao hơn ước lượng khoảng 1,2-1,8 lần ở chuỗi dài. Chỉ đếm byte chuỗi nguồn (không có hệ số này) sẽ đánh giá
-/// thấp hơn hai bậc độ lớn.
+/// Bộ nhớ ước lượng của một bố cục từ độ dài chuỗi nguồn và số span. Hệ số lấy từ phép đo ban đầu
+/// (làm việc ở `docs/research/term-grid-bench.md`) và là bậc độ lớn, KHÔNG chính xác: đo lại từng
+/// trường hợp trong tiến trình riêng (không span) cho ~12 KB (chuỗi 20 byte), ~76 KB (200 byte),
+/// ~709 KB (2000 byte), tức thực tế cao hơn ước lượng khoảng 1,2-1,8 lần ở chuỗi dài. Chỉ đếm byte
+/// chuỗi nguồn (không có hệ số này) sẽ đánh giá thấp hơn hai bậc độ lớn.
 ///
-/// Giới hạn: chỉ phụ thuộc độ dài chuỗi. Span của bố cục và glyph đã dàn (`placed`, dựng lười sau
-/// khi chèn, nên không đếm được lúc chèn mà không cập nhật lại bộ đếm) không được cộng; tải nhiều
-/// span có thể vượt ước lượng. Đây là trần của bộ đếm, không bảo đảm RSS.
-pub(super) const fn estimated_cost(text_len: usize) -> usize {
-    ENTRY_OVERHEAD + text_len * BYTES_PER_TEXT_BYTE
+/// Mỗi span cộng thêm `size_of::<Span>()` (mảng span của bố cục, biết ngay lúc chèn). Glyph đã
+/// dàn (`placed`, dựng lười ở lần vẽ đầu, sau khi chèn) và điểm dừng caret (`stops`, lười) KHÔNG
+/// được cộng: đếm chúng phải cập nhật lại bộ đếm sau khi chèn. Vì vậy đây là ước lượng của phần
+/// bố cục đã shape cộng span, KHÔNG phải trần bộ nhớ thật (RSS) và có thể thấp hơn thực tế, nhất
+/// là với bố cục đã vẽ.
+pub(super) const fn estimated_cost(text_len: usize, span_count: usize) -> usize {
+    ENTRY_OVERHEAD + text_len * BYTES_PER_TEXT_BYTE + span_count * std::mem::size_of::<Span>()
 }
 
 /// Văn bản dài hơn (byte) thì không đưa vào bộ nhớ đệm.
@@ -208,7 +212,7 @@ impl Entry {
 
     /// Bộ nhớ ước lượng tính vào giới hạn thứ hai.
     fn bytes(&self) -> usize {
-        estimated_cost(self.layout.text.len())
+        estimated_cost(self.layout.text.len(), self.layout.spans.len())
     }
 }
 
@@ -289,7 +293,7 @@ impl LayoutCache {
     /// Lưu `layout` cho `key` (giả định `get` vừa trượt), loại các mục cũ nhất cho đến khi vừa cả
     /// hai giới hạn.
     pub(super) fn insert(&mut self, key: &LayoutKey<'_>, layout: TextLayout) {
-        let incoming = estimated_cost(layout.text.len());
+        let incoming = estimated_cost(layout.text.len(), layout.spans.len());
         while self.len > 0
             && (self.len >= self.max_entries || self.bytes + incoming > self.max_bytes)
         {
