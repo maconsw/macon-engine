@@ -191,8 +191,10 @@ impl Context<'_> {
     /// Lỗi `ClipboardError::TooLarge` ngay (đồng bộ) nếu `text` dài hơn
     /// [`MAX_CLIPBOARD_TEXT_BYTES`](crate::clipboard::MAX_CLIPBOARD_TEXT_BYTES) byte; khi đó lệnh ghi hợp lệ
     /// đặt trước đó trong cùng sự kiện giữ nguyên. Ghi rồi xin đọc trong cùng sự kiện thì đọc thấy văn bản
-    /// vừa ghi CHỈ KHI hệ điều hành ghi thành công; nếu lệnh ghi bị bỏ (không focus) hoặc hệ điều hành
-    /// từ chối ghi (lỗi không được báo), đọc trả nội dung clipboard lúc đó, có thể là nội dung cũ.
+    /// vừa ghi CHỈ KHI hệ điều hành ghi thành công. Nếu hệ điều hành từ chối ghi (lỗi không được báo) mà yêu
+    /// cầu đọc đủ điều kiện (cử chỉ `Key`/`PointerButton` và cửa sổ có focus), đọc trả nội dung clipboard lúc
+    /// đó, có thể là nội dung cũ. Lệnh ghi bị bỏ vì không focus thì yêu cầu đọc cùng sự kiện cũng không đủ
+    /// điều kiện (cùng cổng focus): kết quả là `Err(NotAllowed)`, không thấy nội dung cũ.
     /// Engine không log nội dung clipboard.
     ///
     /// Headless: ghi vào clipboard trong bộ nhớ của lần chạy (luôn coi là có focus), không chạm clipboard
