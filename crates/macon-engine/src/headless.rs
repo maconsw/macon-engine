@@ -20,7 +20,9 @@ use crate::resource::ResourceBudget;
 use crate::runtime::clipboard::{ClipboardBackend, EventOrigin, MemoryClipboard, apply_clipboard};
 use crate::runtime::context::Context;
 use crate::runtime::event::{App, PlatformEvent, preedit_cursor_is_valid};
-use crate::runtime::input::{ButtonState, Key, Modifiers, NamedKey, PhysicalKey, TextDedup};
+use crate::runtime::input::{
+    ButtonState, Key, Modifiers, NamedKey, PhysicalKey, TextDedup, key_text_allowed,
+};
 use crate::runtime::loop_state::{Commands, LoopState, settle};
 use crate::runtime::scheduler::{Proxy, TimerKind, Timers, Waker};
 use crate::runtime::time::{Clock, ManualClock, SystemClock};
@@ -355,10 +357,12 @@ impl InputScript {
     /// làm sai trình tự khung và hẹn giờ (hoặc giả kết quả clipboard). Cũng trả lỗi này với `ImePreedit` có `cursor` vi phạm hợp đồng của nó
     /// (đầu > cuối, vượt độ dài `text`, hoặc nằm giữa một ký tự UTF-8): đường cửa sổ bỏ cursor sai
     /// thành `None`, còn kịch bản từ chối để lỗi của người viết test lộ ra thay vì bị che. Cũng
-    /// trả lỗi này với `Key` có `text` mà đường cửa sổ không bao giờ phát: `text` ở lần nhả, chuỗi
-    /// rỗng, hay có ký tự điều khiển (xem [`PlatformEvent::with_text`]). `push` KHÔNG kiểm
-    /// `Key` có `text` đã có `TextInput` cùng chuỗi theo sau hay chưa (hai sự kiện có thể được thêm
-    /// riêng, theo bất kỳ thứ tự thêm nào); giữ quy tắc đó là việc của người viết kịch bản.
+    /// trả lỗi này với `Key` có `text` mà bộ lọc chữ của đường cửa sổ không bao giờ cho qua (cùng
+    /// một hàm cho hai đường): `text` ở lần nhả, chuỗi rỗng, có ký tự điều khiển, hay phím tắt (Ctrl
+    /// không kèm Alt, hoặc Logo; Ctrl+Alt là AltGr nên được) (xem [`PlatformEvent::with_text`]).
+    /// Quy tắc nối nhiều sự kiện (`TextInput` theo sau `Key` có `text`, commit bị khử trùng) không
+    /// kiểm ở đây vì sự kiện có thể được thêm theo bất kỳ thứ tự nào; [`HeadlessRunner::run`] kiểm
+    /// cả kịch bản (mục "Văn bản" ở [`InputScript`]).
     /// Mọi sự kiện khác được nhận, kể cả `Resized` có kích thước không hợp lệ
     /// (0, âm, NaN): `push` không kiểm, và khung vẽ sau đó làm `HeadlessRunner::run` trả
     /// [`Error::InvalidSize`] thay vì panic. Trả [`Error::Budget`] nếu kịch bản đã đủ
@@ -382,17 +386,17 @@ impl InputScript {
         }
         if let PlatformEvent::Key {
             state,
+            modifiers,
             text: Some(text),
             ..
         } = &event
-            && (*state == ButtonState::Released
-                || text.is_empty()
-                || text.chars().any(char::is_control))
+            && (*state == ButtonState::Released || !key_text_allowed(text, *modifiers))
         {
-            // Không đưa chuỗi vào lỗi (có thể lớn); trạng thái là đủ để tìm.
+            // Không đưa chuỗi vào lỗi (có thể lớn); trạng thái và phím bổ trợ là đủ để tìm.
             return Err(Error::InvalidEvent(format!(
-                "Key text is only set on a press, non-empty and without control characters \
-                 (got a {state:?} key with a {}-byte text)",
+                "Key text is only set on a press, non-empty, without control characters and \
+                 not on a shortcut (Ctrl without Alt, or Logo) (got a {state:?} key with \
+                 {modifiers:?} and a {}-byte text)",
                 text.len()
             )));
         }
@@ -2445,17 +2449,55 @@ mod tests {
             false,
             none,
         );
+        let with = |modifiers: Modifiers, text: &str| {
+            PlatformEvent::key(
+                Key::Character("c".into()),
+                ButtonState::Pressed,
+                false,
+                modifiers,
+            )
+            .with_text(text)
+        };
+        let ctrl = Modifiers { ctrl: true, ..none };
+        let logo = Modifiers { logo: true, ..none };
+        let altgr = Modifiers { alt: true, ..ctrl };
         for bad in [
             release.clone().with_text("a"), // chữ ở lần nhả
             press.clone().with_text(""),    // chuỗi rỗng
             press.clone().with_text("\r"),  // ký tự điều khiển
             press.clone().with_text("a\u{8}"),
+            with(ctrl, "c"), // Ctrl+C: phím tắt, đường cửa sổ bỏ chữ
+            with(logo, "c"), // Logo+C
+            with(
+                Modifiers {
+                    logo: true,
+                    ..altgr
+                },
+                "€",
+            ),
         ] {
             let mut script = InputScript::new();
             let r = script.push(Duration::ZERO, bad.clone());
             assert!(matches!(r, Err(Error::InvalidEvent(_))), "{bad:?}: {r:?}");
             assert!(script.is_empty());
+            // Cùng quyết định với bộ lọc của đường cửa sổ.
+            if let PlatformEvent::Key {
+                state: ButtonState::Pressed,
+                modifiers,
+                text: Some(text),
+                ..
+            } = &bad
+            {
+                assert_eq!(
+                    crate::runtime::input::key_text(Some(text), *modifiers),
+                    None
+                );
+            }
         }
+        // Ctrl+Alt là AltGr: chữ được giữ, như đường cửa sổ.
+        InputScript::new()
+            .with(Duration::ZERO, with(altgr, "€"))
+            .unwrap();
         // Lần nhấn (kể cả lặp) có chữ hợp lệ, và lần nhả không chữ, thì được.
         let repeat =
             PlatformEvent::key(Key::Character("a".into()), ButtonState::Pressed, true, none);

@@ -687,15 +687,20 @@ pub enum CursorIcon {
     Text,
 }
 
-/// Văn bản nhập từ một lần nhấn phím, hoặc `None` nếu đó là phím điều khiển/tổ hợp phím tắt.
-/// Ctrl (không kèm Alt) và logo là phím tắt; Ctrl+Alt giữ lại vì AltGr được báo như vậy.
+/// Văn bản nhập từ một lần nhấn phím, hoặc `None` nếu đó là phím điều khiển/tổ hợp phím tắt (bộ
+/// lọc [`key_text_allowed`]).
 pub(crate) fn key_text(text: Option<&str>, modifiers: Modifiers) -> Option<String> {
     let text = text?;
+    key_text_allowed(text, modifiers).then(|| text.to_owned())
+}
+
+/// Bộ lọc chữ của một lần nhấn, dùng CHUNG cho đường cửa sổ ([`key_text`]) và kịch bản headless
+/// (`InputScript::push` từ chối `Key::text` không qua bộ lọc này): `false` với chuỗi rỗng, có ký tự
+/// điều khiển, hay phím tắt. Ctrl (không kèm Alt) và logo là phím tắt; Ctrl+Alt giữ lại vì AltGr
+/// được báo như vậy.
+pub(crate) fn key_text_allowed(text: &str, modifiers: Modifiers) -> bool {
     let is_shortcut = (modifiers.ctrl && !modifiers.alt) || modifiers.logo;
-    if is_shortcut || text.is_empty() || text.chars().any(char::is_control) {
-        return None;
-    }
-    Some(text.to_owned())
+    !is_shortcut && !text.is_empty() && !text.chars().any(char::is_control)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -889,6 +894,21 @@ mod tests {
             ..none
         };
         assert_eq!(key_text(Some("€"), altgr), Some("€".into()));
+        let logo = Modifiers { logo: true, ..none };
+        assert_eq!(key_text(Some("a"), logo), None);
+        // Logo thắng cả Ctrl+Alt: vẫn là phím tắt.
+        let altgr_logo = Modifiers {
+            logo: true,
+            ..altgr
+        };
+        assert_eq!(key_text(Some("€"), altgr_logo), None);
+        // Shift/Alt một mình không phải phím tắt.
+        let shift_alt = Modifiers {
+            shift: true,
+            alt: true,
+            ..none
+        };
+        assert_eq!(key_text(Some("A"), shift_alt), Some("A".into()));
     }
 
     #[test]
