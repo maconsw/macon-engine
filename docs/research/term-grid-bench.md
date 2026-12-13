@@ -137,6 +137,8 @@ Cache cũ chứa 64 mục: 64 hàng trúng 100%, thêm MỘT hàng thì trượt
    không dàn lại từng glyph. `layout_spans` trả `Arc<[PlacedGlyph]>` thay `Vec` (kiểu nội bộ `pub(crate)`; bộ vẽ chỉ đổi dòng gọi).
 4. Không làm mục tuỳ chọn 3 của kế hoạch (tách màu span khỏi khoá): chế độ `spans` đã không cần, vì màu của span là một phần
    khoá và các hàng giống nhau trúng cache; chỉ khi màu đổi mà chữ không đổi mới trượt (chưa có tải như vậy).
+5. Sau đo chính thức: vùng thử 64 mục / 4 MiB và bộ lọc "đã thấy" (mục "Sửa hồi quy `churn`") để chữ dùng một lần không xáo vùng chính;
+   giới hạn tổng không đổi.
 
 ## Giới hạn bộ nhớ: lệch khỏi kế hoạch (4 MiB chuỗi)
 
@@ -185,11 +187,13 @@ vẽ: với những tải đó RSS thật có thể vượt thêm so với 55-60
 | `scroll`: shape/khung <= số run của một hàng | ĐẠT: `rows`/`spans` 1, `runs` 4 |
 | đổi 10% số hàng (`partial`) chỉ shape lại phần đổi | ĐẠT: 6/60 hàng (`rows`), 24/240 run (`runs`), 10/100 hàng |
 | thời gian CPU phần chữ ở `steady` giảm >= 4 lần | ĐẠT ở đường vẽ (bảng đường vẽ): `rows` 38 lần, `runs` 230 lần, `spans` 21 lần, `cells` 7 lần; ĐẠT ở đường công khai `runs` (hàng trăm lần) và `cells` (5,3-5,4 lần); KHÔNG ở đường công khai `rows`/`spans` (1,5-1,8 lần): 60 hàng vừa 64 mục nên cache cũ đã trúng, chỉ còn 6-20 us/khung, không còn gì để giảm |
-| không còn vách đá 64/65 hàng | ĐẠT cho đúng kịch bản 64/65 hàng ở chuỗi cỡ hàng terminal (bảng trên). Vách đá chỉ dời lên sức chứa mới (khoảng 750 mục cho chuỗi 200 byte, khoảng 10 cho chuỗi gần 16 KiB; `docs/SDK.md` mục 7): tập làm việc duyệt tuần tự vượt sức chứa vẫn shape lại mọi lần |
-| `churn` không tệ đi | KHÔNG ĐẠT, HỒI QUY: đo chính thức trên GPU thật (mục dưới) cho `churn` sau/trước theo trung vị là 1,05-1,09 ở scale 1, 1,04-1,06 ở scale 1,5 (đường vẽ GPU, 9 lần chạy xen kẽ mỗi bên), và 1,11-1,14 ở đường CPU công khai: vượt ngưỡng 5% ở trung vị. Ở scale 2 trong nhiễu (0,996-1,011). Các số đo trước đó (máy chính 0,9x theo giá trị nhỏ nhất, đường vẽ CPU; home1 1,00 ở trung vị) nhiễu hơn hoặc ở máy khác và không còn dùng làm kết luận. Chưa tìm nguyên nhân; cần PM quyết định chấp nhận hay sửa |
+| không còn vách đá 64/65 hàng | ĐẠT cho đúng kịch bản 64/65 hàng ở chuỗi cỡ hàng terminal (bảng trên). Giới hạn chỉ dời lên sức chứa mới (khoảng 750 mục cho chuỗi 200 byte, khoảng 10 cho chuỗi gần 16 KiB; `docs/SDK.md` mục 7): tập làm việc duyệt tuần tự vượt sức chứa không có bảo đảm trúng và về lâu dài có thể shape lại gần như mọi lần |
+| `churn` không tệ đi | ĐẠT sau khi sửa (vùng thử, mục "Sửa hồi quy `churn`"): sau/trước theo trung vị qua lượt là 0,98-1,02 ở đường GPU scale 1 và 1,5, 1,00-1,02 ở scale 2 (15 lượt), 0,99-1,03 ở đường CPU công khai: không phân biệt được ở ngưỡng 5%. Bản trước khi sửa HỒI QUY 5-14% (mục "Đo chính thức `churn` trên GPU thật", giữ làm lịch sử) |
 | chế độ 3 (từng ô) > 8 ms/khung thì mở E-GRID | `cells` còn 0,8 ms (đường công khai) và 0,9 ms (đường vẽ) CPU phần chữ ở 12000 ô: DƯỚI ngưỡng, không cần E-GRID về mặt chữ (chưa tính phần bộ vẽ GPU, cần PM chạy) |
 
 ## Đo chính thức `churn` trên GPU thật (trước/sau)
+
+Mục này là số đo của bản TRƯỚC KHI SỬA (commit `1c31595`, LRU một vùng), giữ làm lịch sử; nguyên nhân và số đo sau khi sửa ở mục "Sửa hồi quy `churn`" bên dưới.
 
 Đo ngày 2026-12-13 bằng `gpu-run.sh` (giữ `gpu.lock`, `CARGO_BUILD_JOBS=2`, `--release`). Máy dev: AMD Ryzen 7 5700X, Windows 11, adapter
 NVIDIA GeForce RTX 5060 (wgpu, driver 32.0.16.1088), rustc 1.96.0. Log thô: `pm/macon-engine/results/gpu-eperf-churn.log`.
@@ -217,9 +221,94 @@ NVIDIA GeForce RTX 5060 (wgpu, driver 32.0.16.1088), rustc 1.96.0. Log thô: `pm
 | CPU (`layout_text`) | - | spans | 4,329 / 4,434 / 4,518 | 4,700 / 4,936 / 8,808 | 1,113 | 1,086 | hồi quy |
 
 Cùng các lượt: `shape/khung` là 60 (`rows`, `spans`) và 240 (`runs`) ở cả hai bên (đúng như kỳ vọng với `churn`), nên chênh lệch không đến từ số lần
-shape mà từ việc quản lý cache và bộ nhớ ở mỗi lần chèn/loại; chưa đo cụ thể thành phần nào. Chênh lệch tuyệt đối khoảng 0,4-0,9 ms mỗi khung ở
+shape mà từ bộ nhớ mà cache giữ lại (đo ở mục "Sửa hồi quy `churn`", không phải sổ sách của bảng băm). Chênh lệch tuyệt đối khoảng 0,4-0,9 ms mỗi khung ở
 scale 1 (tức 5-9%). Phép đo 1000 chuỗi khác nhau hai lượt (CPU): lượt 2 trước 17,2 ms/1000 shape, sau 0,16 ms/0 shape (trúng cache); lượt 1 trước
 17,8 ms, sau 21,9 ms (trung vị qua 27 lần chạy, +23% ở lượt đầu khi chỉ có chèn). Ở scale 2 việc dựng ảnh chiếm phần lớn khung nên chênh lệch chìm trong nhiễu.
+
+## Sửa hồi quy `churn`: nguyên nhân đo được và vùng thử
+
+Đo ngày 2026-12-13, cùng máy và cách chạy như mục trên (`gpu-run.sh`, `--release`, hai bản dựng riêng, thư mục target riêng cho mỗi bản, kiểm
+hai binary khác nhau trước khi đo). "Trước" (B) luôn là cây của nhánh với `crates/macon-engine/src` của `origin/main` (`9b9349a`, cache 64 mục cũ).
+Log thô: `pm/macon-engine/results/gpu-eperf-exp2.log`, `gpu-eperf-exp3.log`, `gpu-eperf-official.log`, `gpu-eperf-scale2.log`.
+
+### Phân tích gốc (đường CPU công khai, `churn`, 9 lượt xen kẽ)
+
+Một bản dựng thí nghiệm (không commit) của nhánh trước khi sửa đọc giới hạn cache từ biến môi trường, để đổi MỘT biến mỗi lần với cùng mã:
+A = nhánh như cũ (sức chứa 750-2048 mục), A64 = cùng mã nhưng tối đa 64 mục, A256 = 256 mục, AN = cùng mã nhưng không chèn (chỉ băm và tra).
+Một lượt trước đó vô tình đo B với chính nó (bản "after" không được dựng lại vì dùng chung thư mục target): sau/trước 0,995-1,023, tức nhiễu
+trung vị khoảng ±2%.
+
+| chế độ | A/B | A64/B | A256/B | AN/B |
+|---|---:|---:|---:|---:|
+| rows | 1,076 | 0,997 | 1,101 | 1,062 |
+| runs | 1,075 | 0,979 | 1,079 | 0,915 |
+| spans | 1,068 | 0,983 | 1,028 | 0,973 |
+
+(trung vị qua lượt của trung vị khung). A64 có ĐÚNG mã của A (băm khoá, tra bảng, chèn, loại, kế toán byte) nhưng không chậm hơn B: chi phí
+sổ sách của bảng băm không phải nguyên nhân. Chậm đi theo sức chứa: với `churn`, cache 750-2048 mục giữ khoảng 40-55 MB bố cục không bao giờ
+dùng lại; mỗi lần chèn loại một bố cục đã chèn từ hơn 10 khung trước (đã ra khỏi bộ nhớ đệm L3 32 MB của CPU) và bộ cấp phát dùng lại đúng vùng
+nhớ nguội đó cho lần shape sau. Cache cũ 64 mục chỉ xoay vòng khoảng 3 MB vẫn còn nóng. Đây là giải thích phù hợp nhất với số đo
+(chậm theo sức chứa, không theo mã), không phải số đo trực tiếp: không đếm được số lần trượt bộ nhớ đệm CPU trên máy này. AN dao động (rows 1,06 so với runs 0,92) cho thấy
+nhiễu của từng ô còn lớn; kết luận dựa trên việc cả ba chế độ cùng chiều.
+
+### Cách sửa: vùng thử và bộ lọc "đã thấy" (`text/cache.rs`, `ScanResistantCache`)
+
+- Còn chỗ: mục mới vào vùng chính (LRU như cũ), nên lượt hai của 1000 chuỗi và màn hình tĩnh trong sức chứa vẫn trúng hết.
+- Đã đầy: chuỗi thấy lần đầu vào vùng thử (LRU, 64 mục, 4 MiB ước lượng, lấy chỗ của mục cũ nhất vùng chính) và được ghi vào bộ lọc bit cố định
+  (Bloom hai bit, hai thế hệ 8 KiB, mỗi thế hệ 4096 lần ghi, cấp phát một lần). Trúng ở vùng thử thì lên vùng chính; chuỗi đã thấy mà trượt
+  thì vào thẳng vùng chính. Giới hạn 2048 mục / 32 MiB áp cho tổng hai vùng (không đổi). Tất định.
+- Với `churn`, sau khi đầy chỉ vùng thử 64 mục xoay vòng (giống cache cũ), vùng chính không bị chạm.
+- Cái giá: khi đã đầy, màn hình mới có hơn 64 chuỗi khác nhau shape thêm một lần ở lần vẽ thứ hai cho phần không vừa vùng thử (lần vẽ thứ
+  ba trúng hết). Cuộn (vài hàng mới mỗi khung) không tốn thêm. Các phương án khác trong đề bài không được chọn vì số đo: băm một lần, không
+  sao chép khoá, giảm kế toán đều chỉ đụng phần sổ sách mà A64 cho thấy không đáng kể; nhận vào cache chỉ từ lần thấy thứ hai (cả khi còn chỗ)
+  sẽ làm lượt hai của 1000 chuỗi shape lại hết.
+
+### Sau khi sửa: đường CPU, cả kịch bản trúng cache (9 lượt xen kẽ, `gpu-eperf-exp3.log`)
+
+| chế độ | `churn` A/B | `churn` N/B | `steady` N/A | `scroll` N/A | `partial` N/A |
+|---|---:|---:|---:|---:|---:|
+| rows | 1,036 | 1,007 | 0,875 | 0,757 | 1,027 |
+| runs | 1,105 | 1,003 | 1,048 | 0,979 | 1,018 |
+| spans | 1,045 | 1,019 | 1,083 | 0,977 | 0,991 |
+
+N = bản sửa. Số lần shape mỗi khung của N bằng A ở mọi ô (`steady` 0, `scroll` 1/4/1, `partial` 6/24/6); tỉ lệ thời gian của `steady` là trên
+mức 6-22 us/khung nên dao động lớn. Phép đo 1000 chuỗi: lượt 2 vẫn 0,2 ms, 0 shape.
+
+### Sau khi sửa: đo chính thức `churn` trên GPU thật (`gpu-eperf-official.log`, HEAD `f2f6404`)
+
+Cùng thiết lập như mục "Đo chính thức" ở trên: `--modes rows,runs,spans --scenarios churn --scale S`, S = 1, 1,5, 2, 9 lượt xen kẽ (lượt lẻ
+trước rồi sau, lượt chẵn ngược lại); mỗi số là trung vị khung của một lượt, cột là min / trung vị / p95 qua lượt. Máy bận hơn lúc đo bản cũ
+(trung vị của B chậm hơn 18-40% so với bảng trên), nên chỉ so trong cùng bảng.
+
+| đường | scale | chế độ | trước min / trung vị / p95 (ms) | sau min / trung vị / p95 (ms) | sau/trước (trung vị) | sau/trước (min) | kết luận |
+|---|---|---|---|---|---:|---:|---|
+| GPU | 1 | rows | 11,973 / 12,248 / 13,088 | 11,780 / 12,223 / 12,941 | 0,998 | 0,984 | không phân biệt được ở ngưỡng 5% |
+| GPU | 1 | runs | 13,395 / 13,618 / 15,510 | 12,755 / 13,383 / 14,847 | 0,983 | 0,952 | không phân biệt được ở ngưỡng 5% |
+| GPU | 1 | spans | 12,540 / 12,879 / 13,937 | 12,837 / 13,121 / 13,891 | 1,019 | 1,024 | không phân biệt được ở ngưỡng 5% |
+| GPU | 1,5 | rows | 12,772 / 15,044 / 16,246 | 11,085 / 14,923 / 22,760 | 0,992 | 0,868 | không phân biệt được ở ngưỡng 5% |
+| GPU | 1,5 | runs | 12,149 / 16,127 / 19,128 | 11,853 / 16,159 / 21,266 | 1,002 | 0,976 | không phân biệt được ở ngưỡng 5% |
+| GPU | 1,5 | spans | 11,642 / 15,627 / 17,995 | 11,688 / 15,814 / 18,729 | 1,012 | 1,004 | không phân biệt được ở ngưỡng 5% |
+| GPU | 2 | rows | 18,475 / 22,586 / 26,426 | 18,502 / 24,313 / 26,159 | 1,076 | 1,001 | xem lượt đo lại bên dưới |
+| GPU | 2 | runs | 19,727 / 23,944 / 29,324 | 19,196 / 24,888 / 26,468 | 1,039 | 0,973 | xem lượt đo lại bên dưới |
+| GPU | 2 | spans | 19,467 / 23,245 / 27,382 | 19,583 / 24,236 / 26,891 | 1,043 | 1,006 | xem lượt đo lại bên dưới |
+| CPU (`layout_text`) | - | rows | 5,597 / 5,764 / 7,261 | 4,392 / 5,936 / 8,759 | 1,030 | 0,785 | không phân biệt được ở ngưỡng 5% |
+| CPU (`layout_text`) | - | runs | 6,512 / 6,964 / 9,127 | 5,195 / 6,862 / 9,777 | 0,985 | 0,798 | không phân biệt được ở ngưỡng 5% |
+| CPU (`layout_text`) | - | spans | 5,931 / 6,488 / 9,051 | 6,137 / 6,526 / 7,409 | 1,006 | 1,035 | không phân biệt được ở ngưỡng 5% |
+
+Ở scale 2 của lượt này, tỉ lệ sau/trước của từng cặp cùng lượt dao động 0,80-1,19 (B tự dao động 18,5-29,3 ms), lớn hơn mọi chênh lệch cần
+phân biệt, trong khi ở scale 1 (phần chữ chiếm tỉ trọng lớn nhất của khung) sau không chậm hơn. Nên đo lại riêng scale 2, 15 lượt xen kẽ
+(`gpu-eperf-scale2.log`, máy yên hơn):
+
+| đường | scale | chế độ | trước min / trung vị / p95 (ms) | sau min / trung vị / p95 (ms) | sau/trước (trung vị) | sau/trước (min) | kết luận |
+|---|---|---|---|---|---:|---:|---|
+| GPU | 2 | rows | 21,866 / 22,539 / 23,776 | 21,227 / 22,562 / 24,229 | 1,001 | 0,971 | không phân biệt được ở ngưỡng 5% |
+| GPU | 2 | runs | 23,109 / 23,648 / 24,872 | 21,790 / 24,045 / 24,879 | 1,017 | 0,943 | không phân biệt được ở ngưỡng 5% |
+| GPU | 2 | spans | 22,632 / 23,071 / 23,924 | 22,672 / 23,456 / 24,452 | 1,017 | 1,002 | không phân biệt được ở ngưỡng 5% |
+
+Còn lại, KHÔNG phải `churn`: lượt 1 của phép đo 1000 chuỗi khác nhau (cache đang lớn dần, chưa loại gì) vẫn chậm hơn bản cũ: trung vị 30,6 ms
+so với 26,1 ms (1,17; min 1,39) ở lượt chính thức, 1,15 ở `gpu-eperf-exp3.log`. Đây là chi phí bộ nhớ MỚI (trang lần đầu chạm) của 1000 bố cục
+mà cache giữ lại, đổi lấy lượt 2 trúng hết (0,3 ms so với 22,3 ms). Bản cũ giữ 64 mục nên dùng lại vùng nhớ vừa trả. Chi phí chỉ có khi cache
+lớn lên lần đầu, tối đa tới giới hạn 32 MiB ước lượng; không tránh được mà vẫn giữ lợi ích lượt 2, trừ khi đổi giới hạn bộ nhớ (cần chủ dự án quyết).
 
 Ghi chú từ spike T1 của app terminal (đo ở máy khác, tải khác): cache 64 mục có "vách đá" (64 hàng trúng 100% ~0,06 ms, 65 hàng
 trượt 100% ~23 ms) và dàn chữ đổi 100% mỗi khung tốn ~11,5 ms (`rows`), ~26,6 ms (`runs`), ~44,6 ms (`cells`). Bench này tái hiện đúng
