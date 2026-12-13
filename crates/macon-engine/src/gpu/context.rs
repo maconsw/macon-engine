@@ -99,7 +99,9 @@ impl Gpu {
 
     /// Chỗ ghi timestamp cho render pass kế tiếp (vòng của profiler); `None` nếu không đo.
     pub(super) fn next_timed_pass(&mut self) -> Option<u32> {
-        if !self.attempt_level.gpu_times() {
+        // Timer đồng bộ cũ đang bật thì nó đo pass này; vòng của profiler không đếm pass là "không đo".
+        let legacy = self.timer.as_ref().is_some_and(|t| t.enabled);
+        if !self.attempt_level.gpu_times() || legacy {
             return None;
         }
         self.frame_timer.as_mut().and_then(FrameTimer::next_pass)
@@ -143,7 +145,11 @@ impl Gpu {
         self.submit_frame_timing();
         let mut work = self.work;
         if let Some(timer) = &mut self.frame_timer {
-            work.gpu_passes_untimed = timer.untimed();
+            // Chỉ lần thử ở `GpuTimings` có pass "không đo"; mức thấp hơn không đếm gì.
+            let untimed = timer.take_untimed();
+            if self.attempt_level.gpu_times() {
+                work.gpu_passes_untimed = untimed;
+            }
             let harvest = timer.harvest(&self.core.device);
             work.gpu = harvest.newest;
             work.gpu_samples_dropped = harvest.dropped;

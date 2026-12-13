@@ -195,9 +195,9 @@ impl FrameTimer {
         };
     }
 
-    /// Số pass của lần thử hiện tại không được đo (đặt lại ở `begin`).
-    pub(crate) fn untimed(&self) -> u32 {
-        self.untimed
+    /// Lấy và đặt lại số pass của lần thử hiện tại không được đo.
+    pub(crate) fn take_untimed(&mut self) -> u32 {
+        std::mem::take(&mut self.untimed)
     }
 
     /// Có bộ nào đang chờ GPU không.
