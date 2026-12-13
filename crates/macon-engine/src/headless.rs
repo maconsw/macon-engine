@@ -2218,4 +2218,532 @@ mod tests {
         drive_virtual(virtual_config(ms(100)), InputScript::new(), app).unwrap();
         assert_eq!(*log.lock().unwrap(), ["a", "c", "b"]);
     }
+
+    /// PRNG SplitMix64: xác định theo hạt giống, không thêm crate.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+
+        fn pick(&mut self, items: &[u64]) -> u64 {
+            items[(self.next() % items.len() as u64) as usize]
+        }
+    }
+
+    /// Hành vi của một hẹn `Timer` khi nổ.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Behavior {
+        /// Hành động ngẫu nhiên; `depth` chặn độ sâu cây hẹn nên kịch bản hữu hạn.
+        Random { depth: u32 },
+        /// Tự hẹn lại sau `delay` ms (còn `left` lần), có hoặc không xin khung.
+        Reset { delay: u64, left: u64, redraw: bool },
+    }
+
+    /// Ai nhận sự kiện; cùng một hàm [`plan`] quyết định hành động cho app thật và cho mô hình.
+    #[derive(Debug, Clone, Copy)]
+    enum Who {
+        Resized,
+        Script(u64),
+        Timer(u64, Behavior),
+        Frame(u64),
+        Woken(u64),
+    }
+
+    /// Một hành động của app trong callback. Mốc và độ trễ tính bằng ms.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Act {
+        /// `set_timer_after`.
+        TimerAfter(u64, Behavior),
+        /// `set_timer_at` tại mốc tuyệt đối (tính từ đầu chạy; có thể đã qua).
+        TimerAt(u64, Behavior),
+        /// `request_redraw_after`.
+        RedrawAfter(u64),
+        /// `request_redraw`.
+        Redraw,
+        /// `Proxy::wake` gọi ngay trong callback.
+        Wake,
+        /// `Proxy::request_redraw` gọi ngay trong callback.
+        ProxyRedraw,
+        /// Đồng hồ nhảy (callback chạy lâu).
+        Jump(u64),
+    }
+
+    const MAX_DEPTH: u32 = 3;
+
+    fn random_acts(rng: &mut Rng, depth: u32, out: &mut Vec<Act>) {
+        let child = Behavior::Random { depth: depth + 1 };
+        let spawn = depth < MAX_DEPTH;
+        for _ in 0..rng.below(4) {
+            let act = match rng.below(100) {
+                0..25 if spawn => Act::TimerAfter(rng.pick(&[0, 0, 1, 2, 5, 10, 25]), child),
+                25..35 if spawn => Act::TimerAt(rng.below(80), child),
+                35..45 => Act::RedrawAfter(rng.pick(&[0, 1, 5, 20])),
+                45..65 => Act::Redraw,
+                65..70 => Act::Wake,
+                70..75 => Act::ProxyRedraw,
+                75..85 => Act::Jump(rng.pick(&[1, 3, 17, 40, 150])),
+                85..92 if spawn => {
+                    let delay = rng.pick(&[0, 0, 4]);
+                    let left = rng.below(15);
+                    let redraw = rng.below(2) == 0;
+                    Act::TimerAfter(
+                        delay,
+                        Behavior::Reset {
+                            delay,
+                            left,
+                            redraw,
+                        },
+                    )
+                }
+                _ => continue,
+            };
+            out.push(act);
+        }
+    }
+
+    /// Hành động khi `who` nhận sự kiện: chỉ phụ thuộc hạt giống và danh tính, không phụ thuộc thứ
+    /// tự phát, nên app thật và mô hình làm y như nhau.
+    fn plan(seed: u64, who: Who) -> Vec<Act> {
+        let code = match who {
+            Who::Resized => 1 << 60,
+            Who::Script(i) => (2 << 60) | i,
+            Who::Timer(n, _) => (3 << 60) | n,
+            Who::Frame(k) => (4 << 60) | k,
+            Who::Woken(k) => (5 << 60) | k,
+        };
+        let mut rng = Rng(seed ^ Rng(code).next());
+        let mut acts = Vec::new();
+        match who {
+            Who::Resized | Who::Script(_) => random_acts(&mut rng, 0, &mut acts),
+            Who::Timer(_, Behavior::Random { depth }) => random_acts(&mut rng, depth, &mut acts),
+            Who::Timer(
+                _,
+                Behavior::Reset {
+                    delay,
+                    left,
+                    redraw,
+                },
+            ) => {
+                if left > 0 {
+                    let again = Behavior::Reset {
+                        delay,
+                        left: left - 1,
+                        redraw,
+                    };
+                    acts.push(Act::TimerAfter(delay, again));
+                }
+                if redraw {
+                    acts.push(Act::Redraw);
+                }
+            }
+            // Khung và `Woken` chỉ hành động vài lần đầu: chặn chuỗi khung/đánh thức vô hạn.
+            Who::Frame(k) if k < 6 => random_acts(&mut rng, MAX_DEPTH - 1, &mut acts),
+            Who::Woken(k) if k < 3 => random_acts(&mut rng, MAX_DEPTH - 1, &mut acts),
+            Who::Frame(_) | Who::Woken(_) => {}
+        }
+        acts
+    }
+
+    #[derive(Debug)]
+    struct Scenario {
+        seed: u64,
+        /// Mốc (ms) của sự kiện kịch bản `s0`, `s1`, ... theo thứ tự thêm (không cần tăng dần).
+        script: Vec<u64>,
+        duration: u64,
+        /// `Resized` khởi động một hẹn tự đặt lại `0 ms` vô hạn, kèm `request_redraw`.
+        starver: bool,
+        /// Thoát ở khung thứ mấy (đếm từ 1).
+        exit_after_frames: Option<u64>,
+    }
+
+    fn scenario(index: u64) -> Scenario {
+        let mut rng = Rng(0x00C0_FFEE ^ index.wrapping_mul(0x2545_F491_4F6C_DD1D));
+        let seed = rng.next();
+        let script = (0..rng.below(13)).map(|_| rng.below(70)).collect();
+        let duration = rng.pick(&[30, 60, 100]);
+        let starver = rng.below(6) == 0;
+        let exit_after_frames = (starver || rng.below(4) == 0).then(|| 1 + rng.below(3));
+        Scenario {
+            seed,
+            script,
+            duration,
+            starver,
+            exit_after_frames,
+        }
+    }
+
+    fn acts_for(sc: &Scenario, who: Who) -> Vec<Act> {
+        let mut acts = plan(sc.seed, who);
+        if sc.starver && matches!(who, Who::Resized) {
+            let forever = Behavior::Reset {
+                delay: 0,
+                left: u64::MAX,
+                redraw: true,
+            };
+            acts.push(Act::TimerAfter(0, forever));
+        }
+        acts
+    }
+
+    /// Kết thúc một lần chạy.
+    #[derive(Debug, PartialEq)]
+    enum Finish {
+        Ok,
+        Budget,
+    }
+
+    /// Việc trong mô hình.
+    #[derive(Debug, Clone, Copy)]
+    enum Job {
+        Script(u64),
+        Timer(u64, Behavior),
+        RedrawTimer,
+    }
+
+    /// Mô hình tham chiếu: một danh sách phẳng, mỗi bước lấy việc đến hạn có `(mốc, dấu tạo)` nhỏ
+    /// nhất. Dấu tạo là MỘT bộ đếm chung tăng theo thứ tự tạo: sự kiện kịch bản (đã sắp ổn định
+    /// theo mốc) lấy các số đầu, rồi hẹn giờ, khung và `Woken` lấy số khi được tạo. Khung xin trong
+    /// callback được tạo khi callback xong, với mốc là đồng hồ lúc callback bắt đầu; khung từ hẹn
+    /// redraw có mốc là deadline; khung và `Woken` từ `Proxy` có mốc là lúc nhận ở đầu bước.
+    struct Model<'s> {
+        sc: &'s Scenario,
+        end: u64,
+        max_events: u64,
+        clock: u64,
+        /// (mốc, dấu tạo, việc)
+        jobs: Vec<(u64, u64, Job)>,
+        frame: Option<(u64, u64)>,
+        woken: Option<(u64, u64)>,
+        proxy_wake: bool,
+        proxy_redraw: bool,
+        stamps: u64,
+        timers_made: u64,
+        frames: u64,
+        wokens: u64,
+        events: u64,
+        log: Vec<String>,
+        stats: Stats,
+        last_mark: u64,
+    }
+
+    /// Số liệu phủ của bộ sinh: chứng minh các trường hợp khó thật sự xảy ra.
+    #[derive(Debug, Default, Clone, Copy)]
+    struct Stats {
+        /// Đồng hồ nhảy qua `duration` trong một callback.
+        jumps_past_end: u64,
+        /// Việc phát có mốc sớm hơn việc phát ngay trước (tạo muộn với mốc đã qua).
+        earlier_marks: u64,
+        /// Việc phát cùng mốc với việc ngay trước.
+        ties: u64,
+    }
+
+    impl Model<'_> {
+        fn stamp(&mut self) -> u64 {
+            self.stamps += 1;
+            self.stamps
+        }
+
+        /// Một callback. `Err` nếu vượt `max_events`; `Ok(true)` nếu app thoát.
+        fn react(&mut self, who: Who, label: String) -> Result<bool, Finish> {
+            self.events += 1;
+            if self.events > self.max_events {
+                return Err(Finish::Budget);
+            }
+            self.log.push(label);
+            let now = self.clock;
+            let mut redraw = false;
+            for act in acts_for(self.sc, who) {
+                match act {
+                    Act::TimerAfter(delay, behavior) => self.add_timer(now + delay, behavior),
+                    Act::TimerAt(at, behavior) => self.add_timer(at, behavior),
+                    Act::RedrawAfter(delay) => {
+                        let stamp = self.stamp();
+                        self.jobs.push((now + delay, stamp, Job::RedrawTimer));
+                        self.timers_made += 1;
+                    }
+                    Act::Redraw => redraw = true,
+                    Act::Wake => self.proxy_wake = true,
+                    Act::ProxyRedraw => self.proxy_redraw = true,
+                    Act::Jump(by) => {
+                        if self.clock <= self.end && self.clock + by > self.end {
+                            self.stats.jumps_past_end += 1;
+                        }
+                        self.clock += by;
+                    }
+                }
+            }
+            if let Who::Frame(k) = who
+                && self.sc.exit_after_frames == Some(k + 1)
+            {
+                return Ok(true);
+            }
+            if redraw && self.frame.is_none() {
+                self.frame = Some((now, self.stamp()));
+            }
+            Ok(false)
+        }
+
+        fn add_timer(&mut self, mark: u64, behavior: Behavior) {
+            let stamp = self.stamp();
+            self.jobs
+                .push((mark, stamp, Job::Timer(self.timers_made, behavior)));
+            self.timers_made += 1;
+        }
+
+        fn run(mut self) -> (Vec<String>, Finish, Stats) {
+            let finish = self.run_inner().err().unwrap_or(Finish::Ok);
+            (self.log, finish, self.stats)
+        }
+
+        fn run_inner(&mut self) -> Result<(), Finish> {
+            let mut order: Vec<(u64, u64)> = self.sc.script.iter().copied().zip(0..).collect();
+            order.sort_by_key(|(at, _)| *at); // ổn định: trùng mốc giữ thứ tự thêm
+            for (at, i) in order {
+                let stamp = self.stamp();
+                self.jobs.push((at, stamp, Job::Script(i)));
+            }
+            if self.react(Who::Resized, "R".into())? {
+                return Ok(());
+            }
+            loop {
+                if std::mem::take(&mut self.proxy_wake) && self.woken.is_none() {
+                    self.woken = Some((self.clock, self.stamp()));
+                }
+                if std::mem::take(&mut self.proxy_redraw) && self.frame.is_none() {
+                    self.frame = Some((self.clock, self.stamp()));
+                }
+                // `None`: khung; `Some(usize::MAX)`: `Woken`; còn lại: chỉ số trong `jobs`.
+                let mut best: Option<(u64, u64, Option<usize>)> = None;
+                let mut consider = |mark: u64, stamp: u64, which: Option<usize>| {
+                    if best.is_none_or(|(m, s, _)| (mark, stamp) < (m, s)) {
+                        best = Some((mark, stamp, which));
+                    }
+                };
+                for (i, (mark, stamp, _)) in self.jobs.iter().enumerate() {
+                    consider(*mark, *stamp, Some(i));
+                }
+                if let Some((mark, stamp)) = self.woken {
+                    consider(mark, stamp, Some(usize::MAX));
+                }
+                if let Some((mark, stamp)) = self.frame {
+                    consider(mark, stamp, None);
+                }
+                match best {
+                    Some((mark, _, which)) if mark <= self.clock && mark <= self.end => {
+                        match mark.cmp(&self.last_mark) {
+                            std::cmp::Ordering::Less => self.stats.earlier_marks += 1,
+                            std::cmp::Ordering::Equal => self.stats.ties += 1,
+                            std::cmp::Ordering::Greater => {}
+                        }
+                        self.last_mark = mark;
+                        let exit = match which {
+                            None => {
+                                self.frame = None;
+                                let k = self.frames;
+                                self.frames += 1;
+                                self.react(Who::Frame(k), "F".into())?
+                            }
+                            Some(usize::MAX) => {
+                                self.woken = None;
+                                let k = self.wokens;
+                                self.wokens += 1;
+                                self.react(Who::Woken(k), "W".into())?
+                            }
+                            Some(i) => match self.jobs.remove(i).2 {
+                                Job::Script(i) => self.react(Who::Script(i), format!("s{i}"))?,
+                                Job::Timer(n, behavior) => {
+                                    self.react(Who::Timer(n, behavior), format!("t{n}"))?
+                                }
+                                Job::RedrawTimer => {
+                                    if self.frame.is_none() {
+                                        self.frame = Some((mark, self.stamp()));
+                                    }
+                                    false
+                                }
+                            },
+                        };
+                        if exit {
+                            return Ok(());
+                        }
+                    }
+                    _ if self.clock >= self.end => return Ok(()),
+                    _ => {
+                        let next = best.map_or(self.end, |(mark, _, _)| mark);
+                        self.clock = next.min(self.end);
+                    }
+                }
+            }
+        }
+    }
+
+    fn model(sc: &Scenario, max_events: u64) -> (Vec<String>, Finish, Stats) {
+        Model {
+            sc,
+            end: sc.duration,
+            max_events,
+            clock: 0,
+            jobs: Vec::new(),
+            frame: None,
+            woken: None,
+            proxy_wake: false,
+            proxy_redraw: false,
+            stamps: 0,
+            timers_made: 0,
+            frames: 0,
+            wokens: 0,
+            events: 0,
+            log: Vec::new(),
+            stats: Stats::default(),
+            last_mark: 0,
+        }
+        .run()
+    }
+
+    /// App thật làm theo [`acts_for`] và ghi nhãn giống mô hình (`R`, `s<i>`, `t<n>`, `F`, `W`).
+    struct Planned<'s> {
+        sc: &'s Scenario,
+        base: Instant,
+        elapsed: std::rc::Rc<std::cell::Cell<Duration>>,
+        names: std::collections::HashMap<crate::runtime::scheduler::TimerId, (u64, Behavior)>,
+        made: u64,
+        frames: u64,
+        wokens: u64,
+        log: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    }
+
+    impl App for Planned<'_> {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            let (who, label) = match &event {
+                PlatformEvent::Resized { .. } => (Who::Resized, "R".to_string()),
+                PlatformEvent::TextInput(name) => {
+                    (Who::Script(name[1..].parse().unwrap()), name.clone())
+                }
+                PlatformEvent::Timer(id) => {
+                    let (n, behavior) = self.names[id];
+                    (Who::Timer(n, behavior), format!("t{n}"))
+                }
+                PlatformEvent::RedrawRequested => {
+                    self.frames += 1;
+                    (Who::Frame(self.frames - 1), "F".to_string())
+                }
+                PlatformEvent::Woken => {
+                    self.wokens += 1;
+                    (Who::Woken(self.wokens - 1), "W".to_string())
+                }
+                other => panic!("sự kiện ngoài kịch bản: {other:?}"),
+            };
+            self.log.borrow_mut().push(label);
+            for act in acts_for(self.sc, who) {
+                match act {
+                    Act::TimerAfter(delay, behavior) => {
+                        let id = ctx.set_timer_after(ms(delay)).unwrap();
+                        self.names.insert(id, (self.made, behavior));
+                        self.made += 1;
+                    }
+                    Act::TimerAt(at, behavior) => {
+                        let id = ctx.set_timer_at(self.base + ms(at)).unwrap();
+                        self.names.insert(id, (self.made, behavior));
+                        self.made += 1;
+                    }
+                    Act::RedrawAfter(delay) => {
+                        ctx.request_redraw_after(ms(delay)).unwrap();
+                        self.made += 1;
+                    }
+                    Act::Redraw => ctx.request_redraw(),
+                    Act::Wake => ctx.proxy().wake().unwrap(),
+                    Act::ProxyRedraw => ctx.proxy().request_redraw().unwrap(),
+                    Act::Jump(by) => self.elapsed.set(self.elapsed.get() + ms(by)),
+                }
+            }
+            if let Who::Frame(k) = who
+                && self.sc.exit_after_frames == Some(k + 1)
+            {
+                ctx.exit();
+            }
+        }
+    }
+
+    fn run_planned(sc: &Scenario, max_events: u64) -> (Vec<String>, Finish) {
+        let elapsed = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+        let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let base = Instant::now();
+        let app = Planned {
+            sc,
+            base,
+            elapsed: elapsed.clone(),
+            names: std::collections::HashMap::new(),
+            made: 0,
+            frames: 0,
+            wokens: 0,
+            log: log.clone(),
+        };
+        let mut input = InputScript::new();
+        for (i, at) in sc.script.iter().enumerate() {
+            input
+                .push(ms(*at), PlatformEvent::TextInput(format!("s{i}")))
+                .unwrap();
+        }
+        let config = virtual_config(ms(sc.duration)).with_max_events(max_events);
+        let r = drive_with(
+            config,
+            input,
+            app,
+            |_| panic!("app này không được vẽ"),
+            &SharedClockPacer { base, elapsed },
+            || Ok(TextSystem::deterministic()),
+        );
+        let finish = match r {
+            Ok(()) => Finish::Ok,
+            Err(Error::Budget(_)) => Finish::Budget,
+            Err(e) => panic!("{e}"),
+        };
+        (log.take(), finish)
+    }
+
+    /// Thứ tự phát thật khớp mô hình tham chiếu trên 600 kịch bản ngẫu nhiên (hạt giống cố định):
+    /// hẹn giờ, hẹn tự đặt lại `0 ms` và `> 0`, hẹn vào quá khứ, sự kiện kịch bản trùng mốc, khung
+    /// (`request_redraw`, hẹn redraw, `Proxy`), `Woken`, đồng hồ nhảy xa (kể cả quá `duration`).
+    /// Mọi kịch bản hữu hạn hoặc thoát ở một khung, nên `Error::Budget` là sai: khung không được
+    /// bỏ đói, kể cả bởi hẹn `0 ms` vô hạn.
+    #[test]
+    fn delivery_order_matches_the_reference_model_on_random_scenarios() {
+        const SCENARIOS: u64 = 600;
+        const MAX_EVENTS: u64 = 20_000;
+        let mut total = Stats::default();
+        let (mut starvers, mut frames, mut events) = (0, 0, 0);
+        for index in 0..SCENARIOS {
+            let sc = scenario(index);
+            let (log, finish, stats) = model(&sc, MAX_EVENTS);
+            let actual = run_planned(&sc, MAX_EVENTS);
+            assert_eq!(actual, (log, finish), "kịch bản {index}: {sc:?}");
+            assert_eq!(
+                actual.1,
+                Finish::Ok,
+                "kịch bản {index} chạy tới Error::Budget: {sc:?}"
+            );
+            starvers += u64::from(sc.starver);
+            frames += actual.0.iter().filter(|e| *e == "F").count();
+            events += actual.0.len();
+            total.jumps_past_end += stats.jumps_past_end;
+            total.earlier_marks += stats.earlier_marks;
+            total.ties += stats.ties;
+        }
+        // Bộ sinh thật sự phủ các trường hợp khó (không chỉ chạy rỗng).
+        assert!(starvers >= 50, "{starvers}");
+        assert!(frames >= 600, "{frames}");
+        assert!(events >= 6_000, "{events}");
+        assert!(total.jumps_past_end >= 30, "{total:?}");
+        assert!(total.earlier_marks >= 30, "{total:?}");
+        assert!(total.ties >= 300, "{total:?}");
+    }
 }
