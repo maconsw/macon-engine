@@ -6,9 +6,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use macon_engine::Error;
-use macon_engine::geometry::Size;
+use macon_engine::geometry::{Point, Size};
 use macon_engine::headless::{HeadlessConfig, HeadlessRunner, InputScript, TimeMode, run};
-use macon_engine::input::{ButtonState, Key, Modifiers, NamedKey};
+use macon_engine::input::{ButtonState, Key, Modifiers, NamedKey, PointerButton};
 use macon_engine::platform::{App, Context, PlatformEvent};
 
 fn ms(n: u64) -> Duration {
@@ -90,8 +90,21 @@ fn scripted_keys_and_pointer_events_are_delivered_unchanged() {
     let log = Arc::new(Mutex::new(Vec::new()));
     let enter = key(Key::Named(NamedKey::Enter), ButtonState::Pressed);
     let focus = PlatformEvent::FocusChanged(true);
+    let moved = PlatformEvent::PointerMoved {
+        position: Point::new(12.5, 7.0),
+    };
+    let click = PlatformEvent::PointerButton {
+        button: PointerButton::Secondary,
+        state: ButtonState::Pressed,
+        position: Point::new(12.5, 7.0),
+    };
+    // Thêm lệch thứ tự mốc: kịch bản tự sắp, nội dung từng sự kiện giữ nguyên.
     let script = InputScript::new()
         .with(ms(30), enter.clone())
+        .unwrap()
+        .with(ms(20), click.clone())
+        .unwrap()
+        .with(ms(10), moved.clone())
         .unwrap()
         .with(ms(5), focus.clone())
         .unwrap();
@@ -99,7 +112,7 @@ fn scripted_keys_and_pointer_events_are_delivered_unchanged() {
     if finish(runner.run(Log(log.clone()), |_| {})).is_none() {
         return;
     }
-    assert_eq!(log.lock().unwrap()[1..], [focus, enter]);
+    assert_eq!(log.lock().unwrap()[1..], [focus, moved, click, enter]);
 }
 
 #[test]
