@@ -11,10 +11,12 @@ impl Context<'_> {
 }
 ```
 
-- Tăng đơn điệu (không giảm, không quay lại), bắt đầu từ 0 mỗi lần chạy, đọc O(1): một phép đọc trường
-  `u64` qua `&self`, không cấp phát. Tăng bằng `saturating_add`, nên kể cả khi tràn (không thể xảy ra
-  trong thực tế) cũng không quay về giá trị cũ.
-- Chỉ so bằng/khác. Không suy ra "đổi bao nhiêu" từ hiệu hai giá trị.
+- Giá trị KHÔNG TRONG SUỐT, chỉ để so bằng/khác với giá trị đã đọc trước đó của cùng một lần chạy.
+  KHÔNG hứa giá trị đầu bằng 0 hay một mốc tuyệt đối: dựng hệ thống chữ có thể đã tăng nó (Windows:
+  `TextSystem::new` gán họ generic mặc định; `with_font_data`: font đầu tiên gán generic), nên giá trị
+  đầu app thấy khác nhau giữa nền tảng. Không suy ra "đổi bao nhiêu/mấy lần" từ hiệu hai giá trị; đừng
+  lưu xuống đĩa.
+- Không bao giờ giảm, đọc O(1): một phép đọc trường `u64` qua `&self`, không cấp phát.
 - Mã: bộ đếm nằm ở `TextSystem` (`generation`, `pub(crate)`); `Context` chỉ đọc. Không thêm API công
   khai nào khác (kể cả trên `TextSystem`).
 
@@ -36,12 +38,12 @@ impl Context<'_> {
 
 | Điểm đổi font | Tăng? | Lý do | Test |
 |---|---|---|---|
-| `TextSystem::load_font` thành công (cả TTC nhiều face) | Có | Face mới vào cơ sở font: có thể thành dự phòng hoặc thắng tên | `every_font_change_point_bumps_and_clears_the_cache`, mô hình ngẫu nhiên (`Op::LoadFont`), `generation_starts_at_zero_and_construction_loads_count` |
+| `TextSystem::load_font` thành công (cả TTC nhiều face) | Có | Face mới vào cơ sở font: có thể thành dự phòng hoặc thắng tên | `every_font_change_point_bumps_and_clears_the_cache`, mô hình ngẫu nhiên (`Op::LoadFont`), `generation_is_only_comparable_reads_are_stable_and_loads_increase` |
 | `load_font` lỗi (dữ liệu rác/rỗng, vượt ngân sách byte, vượt `MAX_FONTS`) | Không | Trạng thái không đổi: lỗi `Budget` trả trước khi chạm cơ sở font; dữ liệu rác không thêm face nào (fontdb `parse_names` trả `None` khi không có họ nên face không vào cơ sở) | `failed_operations_do_not_bump`, mô hình (`Op::LoadGarbage`, `Op::Budget`) |
-| Font đầu tiên của hệ thống không có font hệ thống tự thành sans/serif/mono (`assign_generic` trong `load_font`, đường `with_font_data`) | Có | Đã tăng ở `load_font`; `assign_generic` tăng thêm (thừa an toàn) | `generation_starts_at_zero_and_construction_loads_count` |
+| Font đầu tiên của hệ thống không có font hệ thống tự thành sans/serif/mono (`assign_generic` trong `load_font`, đường `with_font_data`) | Có | Đã tăng ở `load_font`; `assign_generic` tăng thêm (thừa an toàn) | `generation_is_only_comparable_reads_are_stable_and_loads_increase` (chỉ kiểm không đổi khi đọc, tăng khi nạp: không hứa giá trị đầu) |
 | `TextSystem::set_generic` thành công | Có (qua `assign_generic`) | Họ generic đổi sang font khác | `every_font_change_point_...`, mô hình (`Op::SetGenericOk`) |
 | `set_generic` lỗi (`FontId` lạ, họ không phải generic) | Không | `assign_generic` không chạy | `failed_operations_do_not_bump`, mô hình (`Op::SetGenericErr`) |
-| `assign_generic` ở `apply_default_generics` (`TextSystem::new` trên Windows) | Có | Họ generic mặc định theo bảng Windows; chạy lúc dựng nên chỉ làm giá trị khởi đầu > 0 | dùng chung `assign_generic` (không test riêng: cần Windows) |
+| `assign_generic` ở `apply_default_generics` (`TextSystem::new` trên Windows) | Có | Họ generic mặc định theo bảng Windows; chạy lúc dựng nên giá trị đầu app thấy có thể > 0 (hợp đồng không hứa giá trị đầu) | dùng chung `assign_generic` (không test riêng: cần Windows) |
 | `TextSystem::set_font_config` thành công | Có | Dựng lại `FontSystem` với danh sách dự phòng mới và `SwashCache` mới | `every_font_change_point_...`, mô hình (`Op::SetConfigOk`) |
 | `set_font_config` lỗi (`FontId` lạ, tên họ không intern được, nhánh này không có test riêng) | Không | Mọi kiểm tra chạy TRƯỚC khi chạm `FontSystem`; cấu hình cũ giữ nguyên | `failed_operations_do_not_bump`, mô hình (`Op::SetConfigErr`) |
 | `system_font`, `font_by_name`, `is_monospace` | Không | Chỉ cấp/tra `FontId` cho face đã có trong cơ sở font, không đổi kết quả dàn chữ và không đổi họ generic | `looking_up_system_fonts_does_not_bump` (cần font hệ thống) |
@@ -95,7 +97,7 @@ thế hệ liền mạch giữa các sự kiện, không giảm.
 ## 6. Báo PM
 
 - ADR 0017: không đổi gì (tên, chữ ký, ngữ nghĩa khớp; hàng K6 và QĐ-3.4 giữ nguyên).
-- macon-ui: giá trị bắt đầu từ 0 mỗi lần chạy, có nghĩa trong một lần chạy; đừng lưu xuống đĩa. Tăng
+- macon-ui: giá trị là không trong suốt, chỉ so bằng/khác với giá trị lần trước của cùng một lần chạy; không dựa vào giá trị đầu hay mốc nào, đừng lưu xuống đĩa. Tăng
   thừa là có chủ ý (xem bảng quyết định): khoá cache sẽ vô hiệu thêm vài lần không cần thiết khi app
   gọi `set_font_config` với cấu hình cũ, không bao giờ để sót.
 - Golden không đổi; không đổi Cargo.toml, Cargo.lock, deny.toml, `.github`.

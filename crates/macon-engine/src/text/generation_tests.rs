@@ -315,16 +315,24 @@ fn mutating_away_a_bump_turns_the_model_red() {
     }
 }
 
-/// Nạp font TTC lần đầu và font thứ nhất của hệ thống không có font hệ thống cũng tăng (đường
-/// `load_font` gọi `assign_generic`): thế hệ bắt đầu 0 rồi tăng.
+/// Hợp đồng "chỉ so": giá trị đầu KHÔNG được hứa bằng 0 (dựng hệ thống chữ có thể đã tăng nó), nên test
+/// chỉ kiểm: đọc không làm đổi, không giảm, tăng khi bộ font đổi. Không đặt chân lý nào vào giá trị tuyệt đối.
 #[test]
-fn generation_starts_at_zero_and_construction_loads_count() {
-    assert_eq!(TextSystem::deterministic().generation(), 0);
-    let system = TextSystem::with_font_data(BASE.to_vec()).unwrap();
-    assert!(
-        system.generation() > 0,
-        "font nạp đầu tiên phải tăng thế hệ"
-    );
+fn generation_is_only_comparable_reads_are_stable_and_loads_increase() {
+    for mut system in [
+        TextSystem::deterministic(),
+        TextSystem::with_font_data(BASE.to_vec()).unwrap(),
+    ] {
+        let first = system.generation();
+        assert_eq!(system.generation(), first, "đọc không làm đổi giá trị");
+        system.measure("abc", &TextStyle::new(16.0));
+        assert_eq!(system.generation(), first, "đo không đổi giá trị");
+        system.load_font(PRIMARY.to_vec()).unwrap();
+        let second = system.generation();
+        assert!(second > first, "nạp font phải tăng: {first} -> {second}");
+        system.set_font_config(FontConfig::default()).unwrap();
+        assert!(system.generation() > second, "set_font_config phải tăng");
+    }
 }
 
 /// Lỗi không đổi trạng thái thì không tăng: font rác, vượt ngân sách byte, vượt `MAX_FONTS`,

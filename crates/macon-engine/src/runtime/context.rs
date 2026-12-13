@@ -386,12 +386,16 @@ impl Context<'_> {
         self.text.set_font_config(config)
     }
 
-    /// Thế hệ chữ: số đếm TĂNG ĐƠN ĐIỆU (không bao giờ giảm hay quay lại), đọc O(1), không cấp phát,
-    /// rẻ để đọc mỗi khung. Bắt đầu từ 0 mỗi lần chạy và có nghĩa trong phạm vi một lần chạy.
+    /// Thế hệ chữ: giá trị KHÔNG TRONG SUỐT chỉ để so bằng/khác, không bao giờ giảm. Đọc O(1), không
+    /// cấp phát, rẻ để đọc mỗi khung. Chỉ có nghĩa khi so với giá trị đã đọc trước đó từ CÙNG một hệ
+    /// thống chữ (cùng một lần chạy). KHÔNG hứa giá trị đầu tiên bằng 0 hay bằng bất kỳ mốc nào: việc
+    /// dựng hệ thống chữ có thể đã tăng nó (vd. trên Windows `TextSystem::new` gán họ generic mặc định
+    /// theo font hệ thống; `with_font_data` gán generic cho font đầu tiên), nên giá trị đầu app thấy
+    /// có thể khác nhau giữa nền tảng. Đừng lưu xuống đĩa, đừng so giữa hai lần chạy hay hai hệ thống.
     ///
     /// UI dùng nó làm một thành phần của khoá cache bố cục/vẽ chữ (ADR 0017 QĐ-3.4, K6): nếu giá trị
     /// khác lần đã ghi thì kết quả đo, dàn hay vẽ chữ có thể đã đổi và cache phải bỏ. CHỈ so bằng/khác,
-    /// không suy ra "đổi bao nhiêu" từ hiệu hai giá trị.
+    /// không suy ra "đổi bao nhiêu" từ hiệu hai giá trị, không suy ra "đổi mấy lần".
     ///
     /// Tăng khi: [`Context::load_font`] thành công, [`Context::set_generic`] thành công,
     /// [`Context::set_font_config`] thành công (kể cả khi cấu hình mới bằng cấu hình cũ: tăng thừa là
@@ -401,7 +405,7 @@ impl Context<'_> {
     /// ngân sách bộ nhớ (dàn lại ra cùng kết quả). Giá trị có thể tăng dù kết quả chữ thực tế không
     /// đổi; không bao giờ ngược lại.
     ///
-    /// Headless: cùng giá trị như cửa sổ, app đọc ở bất kỳ sự kiện nào (kể cả sự kiện từ `InputScript`)
+    /// Headless: cùng ngữ nghĩa như cửa sổ, app đọc ở bất kỳ sự kiện nào (kể cả sự kiện từ `InputScript`)
     /// và ghi vào log của mình; không cần GPU.
     pub fn text_generation(&self) -> u64 {
         self.text.generation()

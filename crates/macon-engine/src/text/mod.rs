@@ -133,9 +133,11 @@ impl TextSystem {
         Ok(system)
     }
 
-    /// Thế hệ chữ hiện tại: bắt đầu từ 0, chỉ tăng, O(1), không cấp phát. Đổi đúng khi kết quả đo/dàn/vẽ
-    /// chữ CÓ THỂ đổi (bộ font, họ generic, cấu hình dự phòng); không đổi khi chỉ đo/vẽ hay khi cache
-    /// bị đuổi theo ngân sách (kết quả không đổi). Xem `Context::text_generation`.
+    /// Thế hệ chữ hiện tại: giá trị KHÔNG TRONG SUỐT chỉ để so bằng/khác, không bao giờ giảm, O(1),
+    /// không cấp phát. KHÔNG hứa giá trị đầu bằng 0: dựng hệ thống chữ có thể đã tăng nó (Windows:
+    /// `new` gán generic mặc định; `with_font_data`: font đầu tiên gán generic). Đổi khi kết quả
+    /// đo/dàn/vẽ chữ CÓ THỂ đổi (bộ font, họ generic, cấu hình dự phòng); không đổi khi chỉ đo/vẽ hay
+    /// khi cache bị đuổi theo ngân sách (kết quả không đổi). Xem `Context::text_generation`.
     pub(crate) fn generation(&self) -> u64 {
         self.generation
     }
