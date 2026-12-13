@@ -6,6 +6,11 @@ use unicode_segmentation::UnicodeSegmentation;
 /// Số ký tự Unicode (scalar value) tối đa của một tiêu đề sau khi lọc.
 pub(crate) const MAX_TITLE_CHARS: usize = 1024;
 
+/// Số ký tự đầu vào tối đa được DUYỆT (kể cả ký tự sẽ bị lọc). Chuỗi toàn ký tự bị cấm không bao giờ chạm
+/// ngưỡng [`MAX_TITLE_CHARS`], nên cần giới hạn riêng để chi phí không tăng theo độ dài đầu vào. Phần đầu vào
+/// sau ngưỡng này bị bỏ.
+pub(crate) const MAX_TITLE_SCAN_CHARS: usize = 8 * MAX_TITLE_CHARS;
+
 /// Ký tự bị loại khỏi tiêu đề: điều khiển C0/C1 (gồm `\x1b`, `\n`, `\r`, `\t`, DEL), dấu phân tách dòng và
 /// đoạn U+2028/2029, và các ký tự định dạng hai chiều (U+061C, U+200E, U+200F, U+202A..202E, U+2066..2069)
 /// vốn có thể đảo thứ tự hiển thị để giả mạo tiêu đề.
@@ -26,12 +31,21 @@ fn is_forbidden(c: char) -> bool {
 /// Lọc tiêu đề từ nguồn không tin cậy (vd. OSC 0/2 của chương trình chạy trong terminal): bỏ ký tự bị cấm
 /// (xem [`is_forbidden`]; ký tự bị bỏ, không thay bằng khoảng trắng), rồi cắt còn tối đa
 /// [`MAX_TITLE_CHARS`] ký tự Unicode. Chỗ cắt luôn là ranh giới grapheme: một cụm bị cắt ngang thì bỏ
-/// nguyên cụm, nên không còn dấu tổ hợp hay nửa chuỗi emoji lẻ ở cuối. Chỉ đọc tối đa
-/// `MAX_TITLE_CHARS + 1` ký tự đã lọc, nên chi phí không tăng theo độ dài đầu vào.
+/// nguyên cụm, nên không còn dấu tổ hợp hay nửa chuỗi emoji lẻ ở cuối. Chi phí bị chặn: duyệt tối đa
+/// [`MAX_TITLE_SCAN_CHARS`] ký tự đầu vào (kể cả ký tự bị lọc) và dừng ngay khi đã giữ
+/// `MAX_TITLE_CHARS + 1` ký tự; phần đầu vào còn lại không được đọc.
 pub(crate) fn sanitize_title(title: &str) -> String {
+    sanitize_chars(title.chars())
+}
+
+/// Lõi của [`sanitize_title`] trên một iterator ký tự, để test đếm được số ký tự thật sự bị kéo ra.
+fn sanitize_chars(chars: impl Iterator<Item = char>) -> String {
     let mut kept: String = String::new();
     let mut count = 0usize;
-    for c in title.chars().filter(|&c| !is_forbidden(c)) {
+    for c in chars
+        .take(MAX_TITLE_SCAN_CHARS)
+        .filter(|&c| !is_forbidden(c))
+    {
         kept.push(c);
         count += 1;
         if count > MAX_TITLE_CHARS {
@@ -140,16 +154,43 @@ mod tests {
         assert_eq!(out, "a".repeat(MAX_TITLE_CHARS - 2));
     }
 
+    /// Chạy `sanitize_chars` trên `source` và trả về (kết quả, số ký tự đã bị kéo ra khỏi nguồn).
+    fn sanitize_counting(source: impl Iterator<Item = char>) -> (String, usize) {
+        let mut pulled = 0usize;
+        let out = sanitize_chars(source.inspect(|_| pulled += 1));
+        (out, pulled)
+    }
+
     #[test]
-    fn forbidden_characters_do_not_count_toward_the_limit() {
+    fn huge_valid_input_stops_right_after_the_limit() {
+        let (out, pulled) = sanitize_counting(std::iter::repeat_n('x', 10_000_000));
+        assert_eq!(out.chars().count(), MAX_TITLE_CHARS);
+        assert_eq!(
+            pulled,
+            MAX_TITLE_CHARS + 1,
+            "chỉ đọc một ký tự quá giới hạn"
+        );
+    }
+
+    #[test]
+    fn huge_all_forbidden_input_is_scan_bounded() {
+        // Không ký tự nào được giữ nên không bao giờ chạm MAX_TITLE_CHARS: chỉ ngưỡng duyệt chặn được.
+        let (out, pulled) = sanitize_counting(std::iter::repeat_n('\x1b', 10_000_000));
+        assert_eq!(out, "");
+        assert_eq!(pulled, MAX_TITLE_SCAN_CHARS);
+    }
+
+    #[test]
+    fn scan_bound_leaves_room_for_a_long_run_of_forbidden_characters() {
         let s = format!("{}{}", "\x1b".repeat(5000), "b".repeat(MAX_TITLE_CHARS));
+        const { assert!(5000 + MAX_TITLE_CHARS <= MAX_TITLE_SCAN_CHARS) };
         assert_eq!(sanitize_title(&s), "b".repeat(MAX_TITLE_CHARS));
     }
 
     #[test]
-    fn huge_input_is_cut_without_scanning_everything() {
-        let s = "x".repeat(1_000_000);
-        assert_eq!(sanitize_title(&s).chars().count(), MAX_TITLE_CHARS);
+    fn input_beyond_the_scan_budget_is_ignored() {
+        let s = format!("{}tail", "\x1b".repeat(MAX_TITLE_SCAN_CHARS));
+        assert_eq!(sanitize_title(&s), "");
     }
 
     #[test]

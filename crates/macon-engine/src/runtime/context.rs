@@ -127,17 +127,19 @@ impl Context<'_> {
     }
 
     /// Đổi tiêu đề cửa sổ sau khi `event` trả về; lần gọi cuối trong một sự kiện thắng. Engine chỉ gọi hệ
-    /// điều hành khi tiêu đề khác lần đã áp trước đó, nên gọi lặp lại cùng một chuỗi là rẻ.
+    /// điều hành khi tiêu đề khác lần đã áp trước đó, nên gọi lặp lại cùng một chuỗi không gọi hệ điều hành
+    /// thêm lần nào; chi phí lọc mỗi lần gọi bị chặn (xem dưới), không tăng theo độ dài chuỗi.
     ///
     /// Tiêu đề có thể đến từ nguồn không tin cậy (vd. chuỗi OSC của chương trình chạy trong terminal), nên
     /// engine lọc trước khi áp: BỎ mọi ký tự điều khiển (C0 và C1, gồm `\x1b`, `\n`, `\r`, `\t`, DEL), dấu
     /// phân tách dòng/đoạn U+2028/2029 và các ký tự định dạng hai chiều (U+061C, U+200E, U+200F,
     /// U+202A..202E, U+2066..2069); rồi cắt còn tối đa 1024 ký tự Unicode ở ranh giới grapheme (cụm bị cắt
-    /// ngang thì bỏ nguyên cụm). Chuỗi Việt có dấu, emoji và ZWJ được giữ nguyên.
+    /// ngang thì bỏ nguyên cụm). Chuỗi Việt có dấu, emoji và ZWJ được giữ nguyên. Chi phí bị chặn: chỉ duyệt
+    /// tối đa 8192 ký tự đầu vào đầu tiên (kể cả ký tự bị lọc), phần sau bị bỏ; chuỗi không bị sao chép.
     ///
     /// Headless: KHÔNG làm gì (không có cửa sổ); hợp lệ để gọi.
-    pub fn set_title(&mut self, title: impl Into<String>) {
-        self.commands.title = Some(sanitize_title(&title.into()));
+    pub fn set_title(&mut self, title: impl AsRef<str>) {
+        self.commands.title = Some(sanitize_title(title.as_ref()));
     }
 
     /// Báo vùng (dp, gốc ở góc trên-trái cửa sổ) của con trỏ/ô đang nhập để hệ điều hành đặt cửa

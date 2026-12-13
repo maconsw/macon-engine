@@ -256,7 +256,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Re-export ở lib.rs: `FrameOutcome`, `RetryReason`, `input`, `scheduler`, `time`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `resource`, `text`
 - Được dùng bởi: `gpu`, `headless`, `platform`
-- Test đơn vị trong module (`#[test]`): 37
+- Test đơn vị trong module (`#[test]`): 39
 - Test tích hợp (`tests/`):
   - `headless.rs` (theo import; 3 test)
 
