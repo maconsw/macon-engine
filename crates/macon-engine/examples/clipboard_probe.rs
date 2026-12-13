@@ -2,9 +2,10 @@
 //!
 //! Phím (khi cửa sổ có focus):
 //! - `C`: chép chuỗi Việt tổ hợp (NFD) vào clipboard; dán sang Notepad để xem.
-//! - `L`: chép chuỗi 10 MiB (ASCII).
+//! - `L`: chép chuỗi 10 MiB (ASCII, chữ `a` lặp).
 //! - `V` hoặc nhả chuột giữa: xin đọc clipboard; in độ dài, thời gian từ lúc xin tới lúc nhận và kết quả
-//!   so khớp từng byte với chuỗi NFD / chuỗi hẹn giờ của probe. KHÔNG in nội dung clipboard (nó có thể là
+//!   so khớp từng byte với chuỗi NFD / chuỗi hẹn giờ / mẫu 10 MiB của probe (thời gian ghi riêng khỏi
+//!   dòng đối chiếu mẫu 10 MiB). KHÔNG in nội dung clipboard (nó có thể là
 //!   dữ liệu riêng tư không liên quan tới probe); xem phần "Quyền riêng tư" dưới.
 //! - `T`: xin đọc từ hẹn giờ 1 s sau (không phải cử chỉ): phải in `NotAllowed`.
 //! - `W`: hẹn giờ 8 s rồi chép chuỗi `GHI-TU-HEN-GIO` (không phải cử chỉ, nhưng ghi không cần cử chỉ).
@@ -43,6 +44,11 @@ const NFD: &str = "Tie\u{302}\u{301}ng Vie\u{323}\u{302}t to\u{302}\u{309} ho\u{
 
 /// Kích thước chuỗi lớn để đo dán (10 MiB, dưới giới hạn 16 MiB).
 const LARGE_BYTES: usize = 10 * 1024 * 1024;
+
+/// `text` có đúng là mẫu 10 MiB mà phím `L` chép (`LARGE_BYTES` chữ `a`) không? Không cấp phát thêm 10 MiB.
+fn is_large_sample(text: &str) -> bool {
+    text.len() == LARGE_BYTES && text.bytes().all(|b| b == b'a')
+}
 
 /// Chuỗi ghi từ hẹn giờ (phím `W`); khác `NFD` để thấy clipboard có đổi hay không.
 const TIMER_MARK: &str = "GHI-TU-HEN-GIO";
@@ -233,14 +239,20 @@ impl Probe {
                     // Chỉ khi người chạy bật `--hex`/`MACON_PROBE_HEX=1`: đây là nội dung clipboard.
                     println!("hex đầu (nội dung clipboard): {}", hex_head(&text));
                 }
-                // Dán chuỗi 10 MiB phải dưới 1 s (tiêu chí E-TXT4); chuỗi khác chỉ là thông tin.
-                let size_tone = match (text.len() == LARGE_BYTES, elapsed) {
+                // Thời gian đọc ghi RIÊNG khỏi việc đối chiếu nội dung. Dán 10 MiB phải dưới 1 s (tiêu chí
+                // E-TXT4); chỉ tính khi nội dung ĐÚNG là mẫu 10 MiB của `L`, chuỗi khác chỉ là thông tin.
+                let is_large = is_large_sample(&text);
+                let time_tone = match (is_large, elapsed) {
                     (true, Some(e)) if e < Duration::from_secs(1) => Tone::Pass,
                     (true, _) => Tone::Fail,
-                    (false, _) if self.last_write == Some(Written::Large) => Tone::Fail,
                     (false, _) => Tone::Info,
                 };
-                self.push(ctx, size_tone, format!("dán {} byte sau {ms}", text.len()));
+                self.push(ctx, time_tone, format!("dán {} byte sau {ms}", text.len()));
+                if is_large || self.last_write == Some(Written::Large) {
+                    println!("đúng mẫu 10 MiB đã chép: {is_large}");
+                    let tone = self.match_tone(is_large, Written::Large);
+                    self.push(ctx, tone, format!("đúng mẫu 10 MiB đã chép: {is_large}"));
+                }
                 let tone = self.match_tone(is_nfd, Written::Nfd);
                 self.push(ctx, tone, format!("đúng chuỗi NFD đã chép: {is_nfd}"));
                 let tone = self.match_tone(is_timer, Written::Timer);
