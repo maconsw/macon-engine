@@ -43,7 +43,15 @@ impl TextSystem {
                 .font(id)
                 .map_or(Family::SansSerif, |f| Family::Name(&f.family)),
         };
-        let base = Attrs::new().family(family);
+        let mut base = Attrs::new().family(family);
+        // Ghim đúng face đã gán/đã xin: cosmic-text chọn face theo họ và weight/kiểu/độ giãn nên
+        // truyền thuộc tính của chính face đó để hai face cùng họ không bị lẫn.
+        if let Some(face) = self.pinned_face(style.family) {
+            base = base
+                .weight(face.weight)
+                .style(face.style)
+                .stretch(face.stretch);
+        }
         if spans.is_empty() {
             buffer.set_text(text, &base, Shaping::Advanced, None);
         } else {
