@@ -109,7 +109,10 @@ pub(super) const WINDOWS_DEFAULT_GENERICS: &[(FontFamily, &[&str])] = &[
 
 pub(super) struct LoadedFont {
     pub(super) id: fontdb::ID,
+    /// Tên họ dùng để dàn chữ và đặt họ generic (tên đầu tiên được ghi nhận).
     pub(super) family: String,
+    /// Các tên họ khác của cùng face mà `system_font` đã tra thành công; `font_by_name` cũng khớp.
+    pub(super) aliases: Vec<String>,
 }
 
 /// Ước lượng tổng byte font của `db`: kích thước tệp (mỗi đường dẫn một lần) hoặc dữ liệu nhị phân.
@@ -179,7 +182,11 @@ impl TextSystem {
         self.cache.clear();
         self.font_bytes += size;
         let font_id = self.mint(self.loaded.len());
-        self.loaded.push(LoadedFont { id, family });
+        self.loaded.push(LoadedFont {
+            id,
+            family,
+            aliases: Vec::new(),
+        });
         if !self.has_system_fonts && self.loaded.len() == 1 {
             for generic in [
                 FontFamily::SansSerif,
@@ -212,6 +219,11 @@ impl TextSystem {
         }
         let face = self.system_face(family_name)?;
         if let Some(index) = self.loaded.iter().position(|f| f.id == face) {
+            // Một face có thể mang nhiều tên họ: nhớ cả tên vừa tra để `font_by_name` khớp.
+            let font = &mut self.loaded[index];
+            if font.family != family_name && !font.aliases.iter().any(|a| a == family_name) {
+                font.aliases.push(family_name.to_owned());
+            }
             return Some(self.mint(index));
         }
         if self.loaded.len() >= MAX_FONTS {
@@ -220,6 +232,7 @@ impl TextSystem {
         self.loaded.push(LoadedFont {
             id: face,
             family: family_name.to_owned(),
+            aliases: Vec::new(),
         });
         Some(self.mint(self.loaded.len() - 1))
     }
@@ -263,11 +276,12 @@ impl TextSystem {
     }
 
     /// `FontId` của font đã nạp (hoặc đã xin bằng [`TextSystem::system_font`]) có tên họ `name` (so
-    /// khớp chính xác). Không tự tìm trong font hệ thống chưa được xin id: dùng `system_font`.
+    /// khớp chính xác; với font hệ thống, mọi tên họ đã tra thành công bằng `system_font` đều khớp).
+    /// Không tự tìm trong font hệ thống chưa được xin id: dùng `system_font`.
     pub fn font_by_name(&self, name: &str) -> Option<FontId> {
         self.loaded
             .iter()
-            .position(|f| f.family == name)
+            .position(|f| f.family == name || f.aliases.iter().any(|a| a == name))
             .map(|i| self.mint(i))
     }
 
@@ -289,6 +303,11 @@ impl TextSystem {
 
     /// Gán họ generic (`SansSerif`, `Serif`, `Monospace`) cho một font đã nạp. Lỗi nếu `family` không
     /// phải generic hoặc `font` lạ.
+    ///
+    /// Chữ được dàn bằng đúng face của `font` khi face đó phân biệt được với các face cùng họ bằng
+    /// weight, kiểu hoặc độ giãn (vd. font app cùng họ với font hệ thống nhưng đậm hơn). Hai face
+    /// trùng cả họ lẫn ba thuộc tính đó thì engine không phân biệt được (cosmic-text chọn face theo
+    /// họ và thuộc tính, không theo id): lấy face nào trong hai do cơ sở font quyết định.
     pub fn set_generic(&mut self, family: FontFamily, font: FontId) -> Result<(), Error> {
         if self.font(font).is_none() {
             return Err(Error::Font("unknown font id".into()));
@@ -303,11 +322,6 @@ impl TextSystem {
     pub(super) fn assign_generic(&mut self, family: FontFamily, font: FontId) {
         let Some(name) = self.font(font).map(|f| f.family.clone()) else {
             return;
-    ///
-    /// Chữ được dàn bằng đúng face của `font` khi face đó phân biệt được với các face cùng họ bằng
-    /// weight, kiểu hoặc độ giãn (vd. font app cùng họ với font hệ thống nhưng đậm hơn). Hai face
-    /// trùng cả họ lẫn ba thuộc tính đó thì engine không phân biệt được (cosmic-text chọn face theo
-    /// họ và thuộc tính, không theo id): lấy face nào trong hai do cơ sở font quyết định.
         };
         let slot = match family {
             FontFamily::SansSerif => {
@@ -386,22 +400,6 @@ impl TextSystem {
         self.max_font_bytes
     }
 
-    /// Face font mà `family` yêu cầu; `None` nếu không có (id lạ, hoặc generic chưa gán và không có
-    /// font hệ thống phù hợp).
-    pub(super) fn primary_font(&self, family: FontFamily) -> Option<fontdb::ID> {
-        let generic = |f: Family<'_>| {
-            // Cùng truy vấn với lúc dàn chữ (xem `shape_spans`): họ generic cộng thuộc tính của
-            // face đã gán, nên hai face cùng họ khác weight/kiểu/độ giãn được phân biệt.
-            let mut query = fontdb::Query {
-                families: &[f],
-                ..fontdb::Query::default()
-            };
-            self.fonts.db().query(&query)
-        };
-        match family {
-            FontFamily::SansSerif => generic(Family::SansSerif),
-            FontFamily::Serif => generic(Family::Serif),
-            FontFamily::Monospace => generic(Family::Monospace),
     /// Face mà `family` ghim: font cụ thể, hoặc font đã gán cho họ generic bằng `set_generic`
     /// (`None` nếu generic chưa gán). Dùng để dàn chữ và báo cáo theo đúng face đó, không chỉ theo
     /// tên họ.
@@ -415,12 +413,28 @@ impl TextSystem {
         self.fonts.db().face(self.font(id)?.id)
     }
 
-            FontFamily::Font(id) => self.font(id).map(|f| f.id),
-        }
-    }
-}
+    /// Face font mà `family` yêu cầu; `None` nếu không có (id lạ, hoặc generic chưa gán và không có
+    /// font hệ thống phù hợp).
+    pub(super) fn primary_font(&self, family: FontFamily) -> Option<fontdb::ID> {
+        let generic = |f: Family<'_>| {
+            // Cùng truy vấn với lúc dàn chữ (xem `shape_spans`): họ generic cộng thuộc tính của
+            // face đã gán, nên hai face cùng họ khác weight/kiểu/độ giãn được phân biệt.
+            let mut query = fontdb::Query {
+                families: &[f],
+                ..fontdb::Query::default()
+            };
             if let Some(face) = self.pinned_face(family) {
                 query.weight = face.weight;
                 query.style = face.style;
                 query.stretch = face.stretch;
             }
+            self.fonts.db().query(&query)
+        };
+        match family {
+            FontFamily::SansSerif => generic(Family::SansSerif),
+            FontFamily::Serif => generic(Family::Serif),
+            FontFamily::Monospace => generic(Family::Monospace),
+            FontFamily::Font(id) => self.font(id).map(|f| f.id),
+        }
+    }
+}

@@ -758,6 +758,37 @@ mod system_fonts {
         assert!(faces.iter().all(|f| *f == regular_face));
     }
 
+    /// Một face mang hai tên họ: tra bằng tên nào cũng ra cùng `FontId`, và `font_by_name` khớp cả hai.
+    #[test]
+    fn one_face_with_two_family_names_is_found_by_either_name() {
+        let mut system = fake_system(&[BEVIETNAM]);
+        let mut info = system
+            .fonts
+            .db()
+            .faces()
+            .find(|f| f.families.iter().any(|(n, _)| n == BEVIETNAM_FAMILY))
+            .unwrap()
+            .clone();
+        let language = info.families[0].1;
+        info.families = vec![
+            ("Macon Alias One".to_owned(), language),
+            ("Macon Alias Two".to_owned(), language),
+        ];
+        system.fonts.db_mut().push_face_info(info);
+
+        assert_eq!(system.font_by_name("Macon Alias Two"), None, "chưa xin id");
+        let first = system.system_font("Macon Alias One").unwrap();
+        let second = system.system_font("Macon Alias Two").unwrap();
+        assert_eq!(first, second);
+        assert_eq!(system.loaded.len(), 1);
+        assert_eq!(system.font_by_name("Macon Alias One"), Some(first));
+        assert_eq!(system.font_by_name("Macon Alias Two"), Some(first));
+        assert_eq!(system.font_by_name("Macon Alias Three"), None);
+        // Gọi lại không nhân đôi tên.
+        system.system_font("Macon Alias Two").unwrap();
+        assert_eq!(system.loaded[0].aliases, ["Macon Alias Two"]);
+    }
+
     #[test]
     fn system_font_respects_max_fonts_but_returns_existing_ids() {
         let mut system = fake_system(&[BEVIETNAM, MONO]);
@@ -767,6 +798,7 @@ mod system_fonts {
             system.loaded.push(LoadedFont {
                 id: face,
                 family: BEVIETNAM_FAMILY.into(),
+                aliases: Vec::new(),
             });
         }
         assert_eq!(system.system_font("MaconTestMono"), None);
