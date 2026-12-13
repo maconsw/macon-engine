@@ -3,6 +3,7 @@
 
 use super::recovery::recovery_after;
 use crate::error::Error;
+use crate::profile::FrameAttemptOutcome;
 use crate::runtime::frame::{FrameOutcome, RetryReason};
 
 /// Kết quả khi không lấy được texture của bề mặt; `failures_before` là số lần thất bại liên tiếp trước
@@ -35,6 +36,33 @@ fn surface_failure_name(result: &wgpu::CurrentSurfaceTexture) -> &'static str {
         T::Timeout => "timeout",
         T::Validation => "validation error",
         _ => "unavailable",
+    }
+}
+
+/// Kết quả lần thử (profiler, QĐ-14.1) khi KHÔNG lấy được texture của bề mặt. Giữ nguyên tên kể cả khi
+/// đã hết lượt thử lại (`FrameOutcome::GpuError`): công cụ cần biết bề mặt mất hay lỗi thời, không chỉ
+/// "lỗi". Device mất hoặc error scope báo lỗi trong cùng bước thì người gọi (`Renderer::render`) đổi
+/// thành `Failed`.
+pub(crate) fn surface_attempt_outcome(result: &wgpu::CurrentSurfaceTexture) -> FrameAttemptOutcome {
+    use wgpu::CurrentSurfaceTexture as T;
+    match result {
+        T::Lost => FrameAttemptOutcome::SurfaceLost,
+        T::Outdated => FrameAttemptOutcome::SurfaceOutdated,
+        T::Timeout => FrameAttemptOutcome::SurfaceTimeout,
+        T::Occluded => FrameAttemptOutcome::SkippedHidden,
+        _ => FrameAttemptOutcome::Failed,
+    }
+}
+
+/// Kết quả lần thử (profiler) khi ĐÃ gọi present: `outcome` là kết quả cuối báo cho app (sau khi gộp lỗi
+/// hoãn của resize).
+pub(crate) fn presented_attempt_outcome(outcome: &FrameOutcome) -> FrameAttemptOutcome {
+    match outcome {
+        FrameOutcome::NeedsRetry(_) => FrameAttemptOutcome::PresentedNeedsRetry,
+        FrameOutcome::GpuError(_) | FrameOutcome::ResourceExhausted => {
+            FrameAttemptOutcome::PresentedWithError
+        }
+        FrameOutcome::Success { .. } => FrameAttemptOutcome::Presented,
     }
 }
 
@@ -208,6 +236,42 @@ mod tests {
             offscreen_result(FrameOutcome::GpuError(e.clone()), 0),
             Err(e)
         );
+    }
+
+    #[test]
+    fn surface_failures_map_to_their_attempt_outcome() {
+        use FrameAttemptOutcome as A;
+        for (result, want) in [
+            (T::Lost, A::SurfaceLost),
+            (T::Outdated, A::SurfaceOutdated),
+            (T::Timeout, A::SurfaceTimeout),
+            (T::Occluded, A::SkippedHidden),
+            (T::Validation, A::Failed),
+        ] {
+            assert_eq!(surface_attempt_outcome(&result), want);
+            assert!(!want.presented());
+        }
+    }
+
+    #[test]
+    fn presented_frames_keep_a_present_id_whatever_the_error() {
+        use FrameAttemptOutcome as A;
+        for (outcome, want) in [
+            (FrameOutcome::Success { presented: true }, A::Presented),
+            (
+                FrameOutcome::NeedsRetry(RetryReason::AtlasReset),
+                A::PresentedNeedsRetry,
+            ),
+            (FrameOutcome::ResourceExhausted, A::PresentedWithError),
+            (
+                FrameOutcome::GpuError(Error::Device("x".into())),
+                A::PresentedWithError,
+            ),
+        ] {
+            let got = presented_attempt_outcome(&outcome);
+            assert_eq!(got, want);
+            assert!(got.presented());
+        }
     }
 
     fn clean<'a>() -> DrawReport<'a> {

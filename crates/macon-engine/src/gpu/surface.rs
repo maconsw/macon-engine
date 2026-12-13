@@ -1,19 +1,28 @@
 //! Bề mặt cửa sổ wgpu: khởi tạo, cấu hình lại khi resize hoặc mất bề mặt, present.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::Color;
+use crate::profile::{FrameAttemptOutcome, FrameWork, ProfileLevel};
 use crate::resource::{GpuHealth, ResourceBudget, ResourceStats, surface_bytes_estimate};
 use crate::text::TextSystem;
 
 use super::context::Gpu;
-use super::frame::{DrawReport, frame_after_draw, surface_failure_outcome};
+use super::frame::{
+    DrawReport, frame_after_draw, presented_attempt_outcome, surface_attempt_outcome,
+    surface_failure_outcome,
+};
 use super::recovery::{MAX_FRAME_RETRIES, recovery_after, should_retry};
 use super::scope::with_frame_scopes;
 use super::target::is_drawable;
 use crate::runtime::frame::FrameOutcome;
+
+/// `desired_maximum_frame_latency` của bề mặt; vòng timestamp của profiler có thêm một bộ
+/// (`frame_timer::FRAME_TIMER_SETS`).
+pub(super) const FRAME_LATENCY: u32 = 2;
 
 /// Bề mặt của một cửa sổ cộng `Gpu` vẽ lên nó.
 pub(crate) struct Renderer {
@@ -50,8 +59,14 @@ impl Renderer {
             ..Default::default()
         }))
         .map_err(|e| Error::NoAdapter(e.to_string()))?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
-            .map_err(|e| Error::Device(e.to_string()))?;
+        // Profiler (ADR 0017 Q4): xin `TIMESTAMP_QUERY` khi adapter có, như offscreen; hồ sơ device của
+        // ADR 0014 (mục 9.7) coi nó là feature tuỳ chọn. Không có thì `FrameStats::gpu` luôn `None`.
+        let timestamps = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: timestamps,
+            ..Default::default()
+        }))
+        .map_err(|e| Error::Device(e.to_string()))?;
 
         let health = Arc::new(GpuHealth::default());
         attach_health(&device, &health);
@@ -69,7 +84,7 @@ impl Renderer {
             width: size.0.max(1),
             height: size.1.max(1),
             present_mode: wgpu::PresentMode::Fifo,
-            desired_maximum_frame_latency: 2,
+            desired_maximum_frame_latency: FRAME_LATENCY,
             alpha_mode: caps
                 .alpha_modes
                 .first()
@@ -135,6 +150,16 @@ impl Renderer {
         self.gpu.stats()
     }
 
+    /// Bắt đầu lần thử khung `attempt` ở mức đo `level` (profiler, QĐ-14.1).
+    pub(crate) fn begin_attempt(&mut self, attempt: u64, level: ProfileLevel) {
+        self.gpu.begin_attempt(attempt, level);
+    }
+
+    /// Kết thúc lần thử: bộ đếm, thời gian các pha và mẫu GPU đã sẵn sàng. Không chờ GPU.
+    pub(crate) fn end_attempt(&mut self) -> FrameWork {
+        self.gpu.end_attempt()
+    }
+
     /// Bề mặt đã lỗi liên tiếp tới giới hạn thử lại: vòng lặp không được tự vẽ tiếp.
     pub(crate) fn surface_stalled(&self) -> bool {
         self.failed_frames >= MAX_FRAME_RETRIES
@@ -146,6 +171,8 @@ impl Renderer {
     /// mất/lỗi thời thì cấu hình lại và bỏ khung này. Trả về `FrameOutcome` (`NeedsRetry` khi cần vẽ lại khung nữa:
     /// atlas glyph hết chỗ giữa khung nên khung thiếu glyph; khung sau xoá atlas và dựng lại). Chỉ
     /// thử lại một lần liên tiếp: cảnh lớn hơn cả atlas thì thiếu glyph chứ không vẽ lặp mãi.
+    ///
+    /// Trả kèm kết quả lần thử cho profiler (`FrameAttemptOutcome`, QĐ-14.1).
     pub(crate) fn render(
         &mut self,
         color: Color,
@@ -153,16 +180,20 @@ impl Renderer {
         text_system: &mut TextSystem,
         scale: f32,
         physical: (u32, u32),
-    ) -> FrameOutcome {
+    ) -> (FrameOutcome, FrameAttemptOutcome) {
         if !is_drawable(physical) {
-            return FrameOutcome::Success { presented: false };
+            return (
+                FrameOutcome::Success { presented: false },
+                FrameAttemptOutcome::SkippedHidden,
+            );
         }
         if let Some(lost) = self.health.lost_message() {
             // Mất device: chỉ báo, không tự tạo lại và không quay vòng thử lại (Q3).
-            return frame_after_draw(DrawReport {
+            let outcome = frame_after_draw(DrawReport {
                 lost: Some(&lost),
                 ..DrawReport::default()
             });
+            return (outcome, FrameAttemptOutcome::Failed);
         }
         let uncaptured_before = self.health.uncaptured_count();
         let device = self.gpu.core.device.clone();
@@ -174,15 +205,34 @@ impl Renderer {
         let uncaptured_message =
             (uncaptured > 0).then(|| format!("{uncaptured} uncaptured GPU error(s)"));
         let validation = errors.validation.or(uncaptured_message);
+        let presented = step.is_ok();
+        let mut early_attempt = FrameAttemptOutcome::Failed;
         let outcome = match step {
-            Err(early) => early_outcome(
-                self.health.lost_message().as_deref(),
-                errors.out_of_memory,
-                validation.as_deref(),
-                early,
-            ),
+            Err((early, surface)) => {
+                let lost = self.health.lost_message();
+                // Device mất hoặc scope báo lỗi thì lần thử là `Failed`, dù bề mặt báo gì.
+                let scope_failed = errors.out_of_memory || validation.is_some();
+                early_attempt = if lost.is_some() || scope_failed {
+                    FrameAttemptOutcome::Failed
+                } else {
+                    surface
+                };
+                early_outcome(
+                    lost.as_deref(),
+                    errors.out_of_memory,
+                    validation.as_deref(),
+                    early,
+                )
+            }
             Ok(drawn) => {
+                let started = self.gpu.times().then(Instant::now);
                 self.gpu.core.queue.present(drawn.frame);
+                if let Some(started) = started {
+                    let now = Instant::now();
+                    self.gpu.work.present_ns =
+                        Some(u64::try_from((now - started).as_nanos()).unwrap_or(u64::MAX));
+                    self.gpu.work.presented_at = Some(now);
+                }
                 let retry = should_retry(self.last_frame_overflowed, drawn.overflowed);
                 self.last_frame_overflowed = drawn.overflowed;
                 let lost = self.health.lost_message();
@@ -206,11 +256,16 @@ impl Renderer {
         // Lỗi lúc resize (ngoài khung) thay thế một khung present bình thường; khung NeedsRetry/ẩn giữ nó lại.
         let (outcome, remaining) = merge_deferred(self.deferred.take(), outcome);
         self.deferred = remaining;
-        outcome
+        let attempt = if presented {
+            presented_attempt_outcome(&outcome)
+        } else {
+            early_attempt
+        };
+        (outcome, attempt)
     }
 
     /// Phần của khung chạy trong error scope: cấu hình lại bề mặt nếu cần, lấy texture, vẽ. `Err` là kết
-    /// quả sớm (bề mặt chưa dùng được).
+    /// quả sớm (bề mặt chưa dùng được) kèm kết quả lấy texture (cho profiler).
     fn prepare_and_draw(
         &mut self,
         color: Color,
@@ -218,12 +273,17 @@ impl Renderer {
         text_system: &mut TextSystem,
         scale: f32,
         physical: (u32, u32),
-    ) -> Result<Drawn, FrameOutcome> {
+    ) -> Result<Drawn, (FrameOutcome, FrameAttemptOutcome)> {
         // Bề mặt có thể chưa từng được cấu hình hoặc lệch kích thước (vd. sự kiện resize đến muộn).
         if needs_configure(self.configured, physical) {
             self.apply_config(physical.0, physical.1);
         }
-        let frame = match self.surface.get_current_texture() {
+        let surface = &self.surface;
+        let acquired = self.gpu.timed(
+            |work| &mut work.acquire_ns,
+            |_| surface.get_current_texture(),
+        );
+        let frame = match acquired {
             wgpu::CurrentSurfaceTexture::Success(frame)
             | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
             other => {
@@ -233,7 +293,7 @@ impl Renderer {
                 }
                 let outcome = surface_failure_outcome(&other, self.failed_frames);
                 self.failed_frames += 1;
-                return Err(outcome);
+                return Err((outcome, surface_attempt_outcome(&other)));
             }
         };
         self.failed_frames = 0;
@@ -245,6 +305,8 @@ impl Renderer {
             .gpu
             .draw(&view, color, list, Some(text_system), scale, physical);
         let dropped = self.gpu.acct.diagnostics.over_budget - over_before;
+        // Resolve timestamp của profiler trong cùng error scope, trước present (không chờ GPU).
+        self.gpu.submit_frame_timing();
         Ok(Drawn {
             frame,
             overflowed,
@@ -392,6 +454,7 @@ mod tests {
 
     #[test]
     fn destroyed_device_is_recorded_as_lost() {
+        let _gpu = crate::gpu::test_gpu();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let Ok(adapter) =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {

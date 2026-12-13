@@ -13,7 +13,10 @@
 //!
 //! `cargo run --release --example term_grid_bench -- [--rows 60] [--cols 200] [--frames 120]
 //! [--scale 1.5] [--modes rows,runs,cells,spans] [--scenarios steady,scroll,churn,partial] [--software]
-//! [--cpu-only] [--system-font]`
+//! [--cpu-only] [--system-font] [--profile off|counters|timings|gpu]`
+//!
+//! `--profile` đặt mức đo của profiler (ADR 0017 R0-PROFILE) cho `OffscreenRenderer` ở đường GPU; không
+//! đặt thì dùng mặc định của engine (`Counters`). Dùng để so chi phí profiler với bản trước khi có nó.
 //!
 //! Số đo là của máy chạy và bị nhiễu bởi tải nền; chạy lại vài lần. Cấp phát bộ nhớ không đo được
 //! ở đây (`unsafe_code = forbid` cấm cài bộ cấp phát đếm); số lần shape là chỉ số thay thế.
@@ -28,6 +31,7 @@ use macon_engine::Error;
 use macon_engine::display_list::{DisplayList, TextPrimitive};
 use macon_engine::geometry::{Color, Point, Size};
 use macon_engine::offscreen::{OffscreenConfig, OffscreenRenderer};
+use macon_engine::profile::ProfileLevel;
 use macon_engine::text::{FontFamily, Span, TextStyle, TextSystem};
 use workload::{Mode, RUNS, Scenario, frame_lines, line, median_p95, pieces};
 
@@ -53,6 +57,7 @@ struct Args {
     software: bool,
     cpu_only: bool,
     system_font: bool,
+    profile: Option<ProfileLevel>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -66,6 +71,7 @@ fn parse_args() -> Result<Args, String> {
         software: false,
         cpu_only: false,
         system_font: false,
+        profile: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -116,6 +122,15 @@ fn parse_args() -> Result<Args, String> {
             "--software" => args.software = true,
             "--cpu-only" => args.cpu_only = true,
             "--system-font" => args.system_font = true,
+            "--profile" => {
+                args.profile = Some(match value("--profile")?.as_str() {
+                    "off" => ProfileLevel::Off,
+                    "counters" => ProfileLevel::Counters,
+                    "timings" => ProfileLevel::Timings,
+                    "gpu" => ProfileLevel::GpuTimings,
+                    other => return Err(format!("mức đo lạ: {other}")),
+                });
+            }
             other => return Err(format!("đối số lạ: {other}")),
         }
     }
@@ -295,7 +310,11 @@ fn run_unique(args: &Args) -> Result<(), String> {
 
 /// Dựng một `OffscreenRenderer` sạch (bộ nhớ đệm glyph rỗng). `Ok(None)` khi không có adapter.
 fn new_renderer(args: &Args) -> Result<Option<OffscreenRenderer>, String> {
-    match OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(args.software)) {
+    let mut config = OffscreenConfig::new().with_prefer_software(args.software);
+    if let Some(level) = args.profile {
+        config = config.with_profile_level(level);
+    }
+    match OffscreenRenderer::new(config) {
         Ok(r) => Ok(Some(r)),
         // Chỉ thiếu adapter mới được bỏ qua; lỗi khởi tạo khác phải làm benchmark thất bại.
         Err(e @ Error::NoAdapter(_)) => {
@@ -317,7 +336,12 @@ fn run_gpu(args: &Args) -> Result<(), String> {
     let Some(probe) = new_renderer(args)? else {
         return Ok(());
     };
-    println!("\nadapter: {}", probe.adapter_name());
+    println!(
+        "\nadapter: {}, profiler: {}",
+        probe.adapter_name(),
+        args.profile
+            .map_or("mặc định".to_string(), |level| format!("{level:?}"))
+    );
     drop(probe);
     print_header(&format!(
         "Đường GPU (OffscreenRenderer::render, gồm đọc ngược), scale {}, lưới {}x{}, {} khung đo",

@@ -8,7 +8,8 @@ use common::{renderer, skip_required as skip};
 use macon_engine::Error;
 use macon_engine::display_list::{DisplayList, RectPrimitive, TextPrimitive, ViewportPrimitive};
 use macon_engine::geometry::{Color, Point, Rect, Size};
-use macon_engine::offscreen::{Image, OffscreenRenderer};
+use macon_engine::offscreen::{Image, OffscreenConfig, OffscreenRenderer};
+use macon_engine::profile::{FrameAttemptOutcome, FrameStats, ProfileLevel};
 use macon_engine::text::{TextStyle, TextSystem};
 
 const BACKGROUND: Color = Color::rgb(0.1, 0.1, 0.1);
@@ -657,4 +658,199 @@ fn nfd_text_matches_nfc_golden_at_1_5x() {
 fn nfd_text_matches_nfc_golden_at_2x() {
     let _watchdog = common::watchdog!();
     check_nfd_matches_nfc_golden("text_2x.png", 2.0);
+}
+
+// --- Profiler (ADR 0017 R0-PROFILE): bộ đếm tất định, id lần thử, mẫu GPU ghép theo lần thử. ---
+
+/// Bộ vẽ phần mềm (ổn định giữa các máy) ở mức đo `level`.
+fn profiled_renderer(level: ProfileLevel) -> Option<OffscreenRenderer> {
+    let config = OffscreenConfig::new()
+        .with_prefer_software(true)
+        .with_profile_level(level);
+    match OffscreenRenderer::new(config) {
+        Ok(renderer) => Some(renderer),
+        Err(Error::NoAdapter(reason)) => {
+            skip(&format!("no GPU adapter ({reason})"));
+            None
+        }
+        Err(other) => panic!("unexpected error: {other}"),
+    }
+}
+
+/// Hình, một dòng chữ và một viewport chứa hai hình: 5 primitive, 2 pass.
+fn profile_scene() -> DisplayList {
+    let mut list = viewport_scene();
+    list.push_text(TextPrimitive::new(
+        Point::new(4.0, 40.0),
+        "Xin chào",
+        Color::WHITE,
+        TextStyle::new(14.0),
+    ));
+    list
+}
+
+/// Phần tất định của `FrameStats` (bỏ thời gian).
+fn counters(s: &FrameStats) -> [u64; 11] {
+    [
+        s.frame_attempt_id,
+        s.presented_frame_id.unwrap_or(0),
+        s.primitives,
+        s.batches,
+        u64::from(s.passes),
+        s.instance_bytes,
+        s.bytes_uploaded,
+        s.buffers_created,
+        s.shapes,
+        s.layout_cache_hits,
+        u64::from(s.outcome == FrameAttemptOutcome::Presented),
+    ]
+}
+
+/// R0-PROFILE (1): hai lần chạy cùng cảnh trên adapter phần mềm cho bộ đếm bằng nhau.
+#[test]
+fn frame_counters_are_equal_across_two_runs_of_the_same_scene() {
+    let _watchdog = common::watchdog!();
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        let Some(mut r) = profiled_renderer(ProfileLevel::Counters) else {
+            return;
+        };
+        let mut text = test_text_system();
+        assert_eq!(r.last_frame_stats(), FrameStats::default());
+        let mut frames = Vec::new();
+        for _ in 0..3 {
+            r.render(&profile_scene(), SIZE, 1.0, BACKGROUND, Some(&mut text))
+                .expect("render");
+            frames.push(counters(&r.last_frame_stats()));
+        }
+        runs.push(frames);
+    }
+    assert_eq!(runs[0], runs[1], "bộ đếm phải tất định");
+    let [first, second, third] = [&runs[0][0], &runs[0][1], &runs[0][2]];
+    assert_eq!(first[0..2], [1, 1], "id lần thử và id present từ 1");
+    assert_eq!(third[0..2], [3, 3]);
+    assert_eq!(
+        first[2], 5,
+        "5 primitive: viewport + 2 hình trong nó + hình + chữ"
+    );
+    assert_eq!(first[4], 2, "pass chính + pass viewport");
+    assert!(first[6] > first[5], "khung đầu tải glyph lên atlas");
+    assert_eq!(
+        second[6], second[5],
+        "khung sau glyph đã có: chỉ tải instance"
+    );
+    assert!(first[8] > 0 && second[8] == 0, "khung sau không shape lại");
+    assert!(second[9] > 0, "khung sau lấy bố cục từ bộ nhớ đệm");
+    let stats = profiled_renderer(ProfileLevel::Counters).map(|mut r| {
+        let mut text = test_text_system();
+        r.render(&profile_scene(), SIZE, 1.0, BACKGROUND, Some(&mut text))
+            .expect("render");
+        r.last_frame_stats()
+    });
+    if let Some(stats) = stats {
+        assert_eq!(stats.level, ProfileLevel::Counters);
+        assert_eq!(stats.frame_ns, None, "Counters không đo thời gian");
+        assert_eq!(stats.gpu, None);
+    }
+}
+
+/// QĐ-14.1 offscreen: mỗi `render` là một lần thử, kể cả khi lỗi; chỉ `Ok` mới có id present.
+#[test]
+fn failed_render_is_an_attempt_without_a_present_id() {
+    let _watchdog = common::watchdog!();
+    let Some(mut r) = profiled_renderer(ProfileLevel::Off) else {
+        return;
+    };
+    render_list(&mut r, &shapes_scene(), 1.0);
+    let ok = r.last_frame_stats();
+    assert_eq!((ok.frame_attempt_id, ok.presented_frame_id), (1, Some(1)));
+    assert_eq!(ok.outcome, FrameAttemptOutcome::Presented);
+    assert_eq!(
+        (ok.level, ok.primitives, ok.frame_ns),
+        (ProfileLevel::Off, 0, None)
+    );
+    let mut with_text = DisplayList::new();
+    with_text.push_text(TextPrimitive::new(
+        Point::new(0.0, 0.0),
+        "chữ",
+        Color::WHITE,
+        TextStyle::new(12.0),
+    ));
+    assert!(r.render(&with_text, SIZE, 1.0, BACKGROUND, None).is_err());
+    let failed = r.last_frame_stats();
+    assert_eq!(
+        (failed.frame_attempt_id, failed.presented_frame_id),
+        (2, None)
+    );
+    assert_eq!(failed.outcome, FrameAttemptOutcome::Failed);
+    render_list(&mut r, &shapes_scene(), 1.0);
+    let again = r.last_frame_stats();
+    assert_eq!(
+        (again.frame_attempt_id, again.presented_frame_id),
+        (3, Some(2))
+    );
+}
+
+/// R0-PROFILE (6): ở `GpuTimings`, `GpuSample::attempt_id` là lần thử đã submit (offscreen: chính lần
+/// `render` đó, vì nó chờ GPU lúc đọc ảnh về). Thời gian CPU các pha có ở mức này.
+#[test]
+fn gpu_sample_matches_the_attempt_that_submitted_it() {
+    let _watchdog = common::watchdog!();
+    let Some(mut r) = profiled_renderer(ProfileLevel::GpuTimings) else {
+        return;
+    };
+    // `set_gpu_timing` báo adapter có `TIMESTAMP_QUERY` không; tắt lại ngay để vòng profiler được dùng.
+    let supported = r.set_gpu_timing(false);
+    let mut text = test_text_system();
+    for attempt in 1..=4 {
+        r.render(&profile_scene(), SIZE, 1.0, BACKGROUND, Some(&mut text))
+            .expect("render");
+        let stats = r.last_frame_stats();
+        assert_eq!(stats.frame_attempt_id, attempt);
+        assert!(stats.frame_ns.is_some() && stats.encode_ns.is_some());
+        assert!(stats.upload_ns.is_some());
+        assert_eq!(
+            (stats.acquire_ns, stats.present_ns),
+            (None, None),
+            "không có ở offscreen"
+        );
+        assert_eq!(stats.present_interval_ns.is_some(), attempt > 1);
+        if !supported {
+            assert_eq!(stats.gpu, None);
+            continue;
+        }
+        let sample = stats.gpu.expect("mẫu GPU của chính lần render");
+        assert_eq!(sample.attempt_id, attempt);
+        assert_eq!(stats.gpu_samples_dropped, 0);
+        assert_eq!(stats.gpu_passes_untimed, 0);
+    }
+    if !supported {
+        common::skip_capability("adapter has no TIMESTAMP_QUERY: GpuSample not checked");
+    }
+}
+
+/// `FrameStats::buffers_created` cùng nghĩa với `ResourceStats::buffers_created` (buffer INSTANCE): bằng
+/// hiệu của nó trong lần `render`, nên không tính buffer đọc ảnh về của offscreen và buffer của profiler
+/// (vòng timestamp ở `GpuTimings`).
+#[test]
+fn frame_buffers_created_counts_instance_buffers_only() {
+    let _watchdog = common::watchdog!();
+    for level in [ProfileLevel::Counters, ProfileLevel::GpuTimings] {
+        let Some(mut r) = profiled_renderer(level) else {
+            return;
+        };
+        let mut text = test_text_system();
+        for _ in 0..3 {
+            let before = r.resource_stats().buffers_created;
+            r.render(&profile_scene(), SIZE, 1.0, BACKGROUND, Some(&mut text))
+                .expect("render");
+            let created = r.resource_stats().buffers_created - before;
+            let stats = r.last_frame_stats();
+            assert!(
+                created > 0,
+                "{level:?}: cảnh có hình phải tạo buffer instance"
+            );
+            assert_eq!(stats.buffers_created, created, "{level:?}");
+        }
+    }
 }
