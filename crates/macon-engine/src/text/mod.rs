@@ -22,7 +22,7 @@ use cache::LayoutCache;
 pub use caret::{Affinity, CaretPosition};
 use fallback::AppFallback;
 pub use font::{DEFAULT_MAX_FONT_BYTES, FontConfig, FontFamily, FontId, FontMode, MAX_FONTS};
-use font::{LoadedFont, NEXT_OWNER, system_font_bytes};
+use font::{LoadedFont, NEXT_OWNER, WINDOWS_DEFAULT_GENERICS, system_font_bytes};
 pub use layout::{Span, TextLayout, TextLayoutError};
 pub(crate) use layout::{spans_for_draw, validate_spans};
 pub(crate) use raster::{PlacedGlyph, Raster};
@@ -73,7 +73,10 @@ impl TextSystem {
         }
     }
 
-    /// Nạp font hệ thống. Lỗi nếu hệ thống không có font nào. Kết quả dàn chữ phụ thuộc máy; dùng
+    /// Nạp font hệ thống. Lỗi nếu hệ thống không có font nào. Trên Windows, họ generic được đặt theo
+    /// font có thật: `SansSerif` = Segoe UI, `Serif` = Times New Roman, `Monospace` = Cascadia Mono
+    /// (không có thì Consolas); họ nào không có font thì giữ mặc định của cosmic-text. Nền tảng khác
+    /// giữ mặc định của cosmic-text. Kết quả dàn chữ phụ thuộc máy; dùng
     /// [`TextSystem::deterministic`] cho golden/headless.
     pub fn new() -> Result<Self, Error> {
         let fonts = FontSystem::new();
@@ -83,6 +86,9 @@ impl TextSystem {
         let mut system = Self::from_fonts(fonts);
         system.has_system_fonts = true;
         system.stats.system_font_bytes = system_font_bytes(system.fonts.db());
+        if cfg!(windows) {
+            system.apply_default_generics(WINDOWS_DEFAULT_GENERICS);
+        }
         Ok(system)
     }
 

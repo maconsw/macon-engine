@@ -100,6 +100,13 @@ impl FontConfig {
     }
 }
 
+/// Họ generic mặc định trên Windows (QĐ-5, ADR 0016): mỗi generic lấy họ đầu tiên có thật.
+pub(super) const WINDOWS_DEFAULT_GENERICS: &[(FontFamily, &[&str])] = &[
+    (FontFamily::SansSerif, &["Segoe UI"]),
+    (FontFamily::Serif, &["Times New Roman"]),
+    (FontFamily::Monospace, &["Cascadia Mono", "Consolas"]),
+];
+
 pub(super) struct LoadedFont {
     pub(super) id: fontdb::ID,
     pub(super) family: String,
@@ -234,6 +241,17 @@ impl TextSystem {
                 )
             })
             .map(|face| face.id)
+    }
+
+    /// Đặt họ generic mặc định theo bảng `defaults` (generic, danh sách họ ứng viên theo thứ tự ưu
+    /// tiên): mỗi generic lấy họ hệ điều hành đầu tiên có trong cơ sở font, không có ứng viên nào thì
+    /// để nguyên mặc định của cosmic-text. Chỉ dùng ở [`TextSystem::new`] (QĐ-5 của ADR 0016).
+    pub(super) fn apply_default_generics(&mut self, defaults: &[(FontFamily, &[&str])]) {
+        for (generic, candidates) in defaults {
+            if let Some(id) = candidates.iter().find_map(|name| self.system_font(name)) {
+                self.assign_generic(*generic, id);
+            }
+        }
     }
 
     /// `Some(true)` nếu face của `id` tự khai báo là đơn cách (bảng `post` của font); `Some(false)`

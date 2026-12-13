@@ -10,6 +10,7 @@
 
 **Thay đổi hành vi (không đổi chữ ký)**
 - `TextSystem::load_font` không còn gán font nạp đầu tiên làm `SansSerif`/`Serif`/`Monospace` khi hệ thống có font hệ thống (tạo bằng `TextSystem::new()`, và là hệ thống mà `platform::run`/`headless::run` dùng): app nạp một icon font đầu tiên không còn biến toàn bộ chữ sans-serif thành icon. Hệ thống không có font hệ thống (`TextSystem::deterministic()`, `with_font_data`) giữ nguyên hành vi cũ (font đầu tiên thành cả ba họ generic). Cách giữ hành vi cũ ở `TextSystem::new()`: gọi `set_generic(FontFamily::SansSerif | Serif | Monospace, id)` ngay sau `load_font` (đã chạy được ở bản cũ).
+- Windows: `TextSystem::new()` đặt sẵn họ generic theo font có thật: `SansSerif` = Segoe UI, `Serif` = Times New Roman, `Monospace` = Cascadia Mono (không có thì Consolas); họ nào không có font thì giữ mặc định của cosmic-text. Trước đây `Monospace` rơi về Segoe UI (tỉ lệ) nên chữ "đơn cách" không đều bề rộng; nay đơn cách thật, nên app cửa sổ dùng `Monospace`/`Serif` trên Windows đổi hình ảnh (chưa có golden cửa sổ để so). Linux/macOS không đổi; golden dùng `deterministic()` nên không ảnh hưởng. Cách giữ hành vi cũ: `set_generic(FontFamily::Monospace, id)` với `id` của `system_font("Segoe UI")` (tương tự cho Serif/SansSerif).
 
 **Thêm mới (không phá vỡ)**
 - Font qua `Context`: `load_font`, `font_by_name`, `system_font`, `is_monospace`, `set_generic`, `set_font_config` (ủy quyền cho `TextSystem` của chính vòng lặp, có hiệu lực ngay). `FontId` cấp qua `Context` dùng được trong mọi `TextStyle`/`DisplayList` của lần chạy đó.

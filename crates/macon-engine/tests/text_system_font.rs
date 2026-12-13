@@ -90,3 +90,31 @@ fn consolas_by_name_becomes_the_monospace_generic() {
     .unwrap();
     assert!(text.layout_text("fn main() {}", &style, &[]).is_ok());
 }
+
+/// QĐ-5: trên Windows `TextSystem::new()` tự đặt `Monospace` đơn cách (Cascadia Mono hoặc Consolas)
+/// mà app không gọi `set_generic`; `Strict` cũng dùng được vì họ generic có font thật.
+#[cfg(windows)]
+#[test]
+fn windows_default_monospace_is_monospaced_without_set_generic() {
+    let Some(mut text) = system() else { return };
+    if text.system_font("Cascadia Mono").is_none() && text.system_font("Consolas").is_none() {
+        assert!(
+            std::env::var_os("MACON_REQUIRE_GPU").is_none(),
+            "MACON_REQUIRE_GPU set but neither Cascadia Mono nor Consolas is installed"
+        );
+        eprintln!("SKIPPED: neither Cascadia Mono nor Consolas is installed");
+        return;
+    }
+    let style = mono_style();
+    assert_eq!(text.measure("iiii", &style), text.measure("MMMM", &style));
+    assert!(text.measure("iiii", &style).width > 0.0);
+    let layout = text
+        .layout_text("The quick brown fox 0123456789", &style, &[])
+        .unwrap();
+    assert_eq!(layout.glyph_report().fallback, 0);
+    text.set_font_config(
+        macon_engine::text::FontConfig::default().with_mode(macon_engine::text::FontMode::Strict),
+    )
+    .unwrap();
+    assert!(text.layout_text("fn main() {}", &style, &[]).is_ok());
+}

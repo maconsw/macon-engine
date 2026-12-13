@@ -144,6 +144,7 @@ Mỗi QĐ ghi: phương án, phương án được **khuyến nghị**, có phá
   - Đổi hành vi: `Monospace` đổi từ Segoe UI (dự phòng, tỉ lệ) sang Cascadia Mono/Consolas — đây là sửa lỗi; `SansSerif` gần như không đổi (vốn ra Segoe UI qua dự phòng); `layout_text`/`validate` ở `Strict` với generic trước đây trả lỗi `FontUnavailable`, sau có thể `Ok`. Không ảnh hưởng golden (golden dùng `deterministic()`).
 - (B) Không làm; app tự `set_generic(Monospace, system_font("Consolas")?)`. Rẻ, nhưng mọi app phải tự biết.
 - Chưa có golden cửa sổ để so ảnh trước/sau; kiểm bằng test CPU (đo `"iiii"` = `"MMMM"`) trên Windows.
+- **Đã làm ở PR E-TXT2** (chủ dự án duyệt Q2, mục 9.1): `TextSystem::new()` trên Windows gọi `apply_default_generics` với bảng `WINDOWS_DEFAULT_GENERICS` (`text/font.rs`); logic chọn ứng viên được test trên mọi nền bằng danh sách họ giả, phần dùng font thật là test `#[cfg(windows)]` trong `tests/text_system_font.rs`.
 
 ### QĐ-6 — Headless tất định có chữ (E-HEADLESS-INPUT)
 

@@ -652,6 +652,52 @@ mod system_fonts {
         assert_eq!(system.stats().font_bytes, BEVIETNAM.len() as u64);
     }
 
+    /// QĐ-5: generic mặc định lấy họ ứng viên đầu tiên có thật; không có thì không đặt.
+    #[test]
+    fn default_generics_pick_the_first_present_candidate() {
+        let mut system = fake_system(&[BEVIETNAM, MONO]);
+        system.apply_default_generics(&[
+            (FontFamily::SansSerif, &["Not Installed", BEVIETNAM_FAMILY]),
+            (FontFamily::Monospace, &["Also Missing", "MaconTestMono"]),
+            (FontFamily::Serif, &["Not Installed"]),
+        ]);
+        let sans = system.font_by_name(BEVIETNAM_FAMILY);
+        let mono = system.font_by_name("MaconTestMono");
+        assert!(sans.is_some() && mono.is_some());
+        assert_eq!(system.generics, [sans, None, mono]);
+        // Ứng viên đứng trước thắng khi cả hai có.
+        let mut system = fake_system(&[BEVIETNAM, MONO]);
+        system.apply_default_generics(&[(
+            FontFamily::Monospace,
+            &["MaconTestMono", BEVIETNAM_FAMILY],
+        )]);
+        assert_eq!(system.generics[2], system.font_by_name("MaconTestMono"));
+        // Font hệ thống không tốn byte; mono giờ đo đều như font đơn cách.
+        assert_eq!(system.stats().font_bytes, 0);
+        let style = TextStyle::new(20.0).family(FontFamily::Monospace);
+        assert_eq!(
+            system.measure("iiii", &style),
+            system.measure("MMMM", &style)
+        );
+    }
+
+    #[test]
+    fn windows_default_generics_table_lists_real_windows_families() {
+        let table = super::super::font::WINDOWS_DEFAULT_GENERICS;
+        let names = |generic: FontFamily| {
+            table
+                .iter()
+                .find(|(g, _)| *g == generic)
+                .map(|(_, names)| *names)
+        };
+        assert_eq!(names(FontFamily::SansSerif), Some(&["Segoe UI"][..]));
+        assert_eq!(names(FontFamily::Serif), Some(&["Times New Roman"][..]));
+        assert_eq!(
+            names(FontFamily::Monospace),
+            Some(&["Cascadia Mono", "Consolas"][..])
+        );
+    }
+
     #[test]
     fn system_font_respects_max_fonts_but_returns_existing_ids() {
         let mut system = fake_system(&[BEVIETNAM, MONO]);
