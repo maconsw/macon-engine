@@ -205,8 +205,14 @@ impl Context<'_> {
     }
 
     /// Xin đọc văn bản trong clipboard. Kết quả đến bằng `PlatformEvent::ClipboardText` ngay sau khi sự
-    /// kiện hiện tại trả về và lệnh được áp, trước mọi sự kiện input hay hẹn giờ kế tiếp (chỉ `Frame` của
-    /// chính khung đó, nếu có, đến trước). Gọi nhiều lần trong một sự kiện vẫn chỉ có một kết quả.
+    /// kiện hiện tại trả về và lệnh được áp, trước mọi sự kiện input hay hẹn giờ kế tiếp, và (khi sự kiện
+    /// hiện tại là `RedrawRequested` có `Frame`) TRƯỚC `Frame` của chính khung đó. Gọi nhiều lần trong một
+    /// sự kiện vẫn chỉ có một kết quả.
+    ///
+    /// Thứ tự: phản hồi luôn đến theo đúng thứ tự yêu cầu. Phản hồi không mang mã yêu cầu, nên app chỉ dựa
+    /// vào thứ tự này: nếu cả callback `RedrawRequested` và callback `Frame` cùng xin đọc thì nhận lần lượt
+    /// `ClipboardText` (của `RedrawRequested`), `Frame`, `ClipboardText` (của `Frame`). App gọi `exit` thì
+    /// không nhận thêm sự kiện nào, kể cả phản hồi đang chờ.
     ///
     /// Cổng quyền riêng tư: chỉ đọc khi yêu cầu được gửi trong lúc xử lý `PlatformEvent::Key` hoặc
     /// `PlatformEvent::PointerButton` (nhấn hoặc nhả) VÀ cửa sổ đang focus; ngược lại kết quả là

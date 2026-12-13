@@ -16,10 +16,11 @@ use crate::error::Error;
 use crate::geometry::{Color, Point, Size};
 use crate::gpu::Renderer;
 use crate::resource::ResourceStats;
-use crate::runtime::clipboard::{EventOrigin, apply_clipboard};
+use crate::runtime::clipboard::{ClipboardBackend, EventOrigin, apply_clipboard};
 pub use crate::runtime::context::Context;
 use crate::runtime::event::sanitize_preedit_cursor;
 pub use crate::runtime::event::{App, PlatformEvent, RedrawMode, WindowConfig};
+use crate::runtime::frame::FrameOutcome;
 use crate::runtime::input::{Modifiers, TextDedup};
 use crate::runtime::loop_state::{Commands, LoopState, due_events, settle};
 use crate::runtime::scheduler::{Proxy, Timers, Waker};
@@ -39,6 +40,46 @@ fn ime_change(current: &mut bool, requested: Option<bool>) -> Option<bool> {
     let allowed = requested.filter(|allowed| allowed != current)?;
     *current = allowed;
     Some(allowed)
+}
+
+/// Đưa `event` cho `app` qua `ctx` rồi áp lệnh clipboard của nó (ghi, rồi đọc theo cổng cử chỉ + focus).
+/// Trả các lệnh còn lại và phản hồi `ClipboardText` phải phát sau sự kiện này. Dùng chung với vòng lặp mô
+/// phỏng trong test, nên cổng clipboard và thứ tự phát được test trên chính mã này.
+fn deliver_to_app(
+    app: &mut impl App,
+    event: PlatformEvent,
+    mut ctx: Context<'_>,
+    clipboard: &mut impl ClipboardBackend,
+    focused: bool,
+) -> (Commands, Option<PlatformEvent>) {
+    let origin = EventOrigin::of(&event);
+    app.event(event, &mut ctx);
+    let mut commands = ctx.commands;
+    let reply = apply_clipboard(
+        clipboard,
+        commands.clipboard_write.take(),
+        commands.clipboard_read,
+        origin,
+        focused,
+    );
+    (commands, reply)
+}
+
+/// Phát các sự kiện do engine sinh ra NGAY SAU một sự kiện, theo thứ tự cố định: phản hồi clipboard của
+/// chính sự kiện đó, rồi `Frame` của khung vừa vẽ (nếu có). Mỗi sự kiện được phát đầy đủ (kể cả phản hồi
+/// của riêng nó) trước sự kiện kế tiếp, nên các phản hồi clipboard luôn đến theo đúng thứ tự yêu cầu: phản
+/// hồi của callback `RedrawRequested` đến trước `Frame`, phản hồi của callback `Frame` đến sau nó. Sự kiện
+/// không mang mã yêu cầu, nên thứ tự này là thứ duy nhất phân biệt các phản hồi. `dispatch` trả `true` khi
+/// ứng dụng đã thoát; khi đó dừng ngay, không phát gì thêm, và hàm trả `true`.
+fn dispatch_follow_ups(
+    clipboard_reply: Option<PlatformEvent>,
+    frame: Option<FrameOutcome>,
+    dispatch: impl FnMut(PlatformEvent) -> bool,
+) -> bool {
+    clipboard_reply
+        .into_iter()
+        .chain(frame.map(PlatformEvent::Frame))
+        .any(dispatch)
 }
 
 /// Đổi kích thước vật lý sang dp.
@@ -138,14 +179,20 @@ impl<A: App> Runner<A> {
         Ok(Gfx { window, renderer })
     }
 
+    /// Phát một sự kiện rồi áp lệnh của app (kết quả thoát được báo cho `dispatch_event`).
     fn dispatch(&mut self, event_loop: &ActiveEventLoop, event: PlatformEvent) {
+        self.dispatch_event(event_loop, event);
+    }
+
+    /// Phát một sự kiện, áp lệnh của app, rồi phát các sự kiện theo sau (xem `dispatch_follow_ups`).
+    /// Trả `true` nếu app đã yêu cầu thoát (khi đó không phát gì thêm).
+    fn dispatch_event(&mut self, event_loop: &ActiveEventLoop, event: PlatformEvent) -> bool {
         let is_redraw_event = event == PlatformEvent::RedrawRequested;
-        let origin = EventOrigin::of(&event);
         let stats = self
             .state
             .as_ref()
             .map_or_else(ResourceStats::default, |gfx| gfx.renderer.stats());
-        let mut ctx = Context {
+        let ctx = Context {
             text: &mut self.text,
             timers: &mut self.timers,
             proxy: &self.proxy,
@@ -153,19 +200,12 @@ impl<A: App> Runner<A> {
             stats,
             commands: Commands::default(),
         };
-        self.app.event(event, &mut ctx);
-        let mut commands = ctx.commands;
-        // Ghi/đọc clipboard ngay sau `event`; kết quả đọc (nếu có) phát ở cuối hàm này.
-        let clipboard_reply = apply_clipboard(
-            &mut self.clipboard,
-            commands.clipboard_write.take(),
-            commands.clipboard_read,
-            origin,
-            self.focused,
-        );
+        // Ghi/đọc clipboard ngay sau `event`; kết quả đọc (nếu có) phát sau (xem `dispatch_follow_ups`).
+        let (mut commands, clipboard_reply) =
+            deliver_to_app(&mut self.app, event, ctx, &mut self.clipboard, self.focused);
         let render = settle(is_redraw_event, &mut commands);
         let Some(gfx) = self.state.as_mut() else {
-            return;
+            return false;
         };
         if let Some(budget) = commands.budget {
             gfx.renderer.set_budget(budget);
@@ -216,16 +256,12 @@ impl<A: App> Runner<A> {
         }
         if outcome.exit {
             event_loop.exit();
-            return;
+            return true;
         }
-        if let Some(frame) = frame_report {
-            // Báo kết quả khung SAU khi vòng lặp đã cập nhật trạng thái; `Frame` không tự vẽ (xem `settle`).
-            self.dispatch(event_loop, PlatformEvent::Frame(frame));
-        }
-        if let Some(reply) = clipboard_reply {
-            // Yêu cầu đọc trong chính `ClipboardText` không có kết quả (`apply_clipboard`): không đệ quy mãi.
-            self.dispatch(event_loop, reply);
-        }
+        // Báo kết quả khung SAU khi vòng lặp đã cập nhật trạng thái; `Frame` không tự vẽ (xem `settle`).
+        dispatch_follow_ups(clipboard_reply, frame_report, |event| {
+            self.dispatch_event(event_loop, event)
+        })
     }
 }
 
@@ -638,6 +674,221 @@ mod tests {
         assert_eq!(ime_change(&mut current, None), None);
         assert_eq!(ime_change(&mut current, Some(true)), Some(true));
         assert!(current);
+    }
+
+    // --- Clipboard qua vòng lặp mô phỏng: dùng đúng `deliver_to_app` và `dispatch_follow_ups` của cửa sổ. ---
+
+    use crate::runtime::clipboard::ClipboardError;
+
+    /// Clipboard giả có đếm số lần đọc.
+    struct CountingClipboard {
+        text: String,
+        gets: usize,
+    }
+
+    impl ClipboardBackend for CountingClipboard {
+        fn get_text(&mut self) -> Result<String, ClipboardError> {
+            self.gets += 1;
+            Ok(self.text.clone())
+        }
+
+        fn set_text(&mut self, text: String) -> Result<(), ClipboardError> {
+            self.text = text;
+            Ok(())
+        }
+    }
+
+    /// Ứng dụng xin đọc clipboard ở các sự kiện thuộc `requests` (so theo tên biến thể); `exit_on` là các
+    /// sự kiện mà nó gọi `exit`. Ghi lại mọi sự kiện đã nhận.
+    struct ClipApp {
+        requests: &'static [&'static str],
+        exit_on: &'static [&'static str],
+        seen: Vec<PlatformEvent>,
+    }
+
+    impl ClipApp {
+        fn new(requests: &'static [&'static str], exit_on: &'static [&'static str]) -> Self {
+            Self {
+                requests,
+                exit_on,
+                seen: Vec::new(),
+            }
+        }
+    }
+
+    fn kind(event: &PlatformEvent) -> &'static str {
+        match event {
+            PlatformEvent::RedrawRequested => "Redraw",
+            PlatformEvent::Frame(_) => "Frame",
+            PlatformEvent::ClipboardText(_) => "Clipboard",
+            PlatformEvent::Key { .. } => "Key",
+            PlatformEvent::PointerButton { .. } => "Button",
+            PlatformEvent::FocusChanged(_) => "Focus",
+            _ => "Other",
+        }
+    }
+
+    impl App for ClipApp {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            let name = kind(&event);
+            if self.requests.contains(&name) {
+                ctx.request_clipboard_text();
+            }
+            if self.exit_on.contains(&name) {
+                ctx.exit();
+            }
+            self.seen.push(event);
+        }
+    }
+
+    /// Vòng lặp mô phỏng cửa sổ cho clipboard: cùng `deliver_to_app`/`dispatch_follow_ups` với
+    /// `Runner::dispatch`, chỉ thay GPU bằng kết quả khung đặt trước.
+    struct ClipboardSim {
+        app: ClipApp,
+        text: TextSystem,
+        timers: Timers,
+        proxy: Proxy,
+        loop_state: LoopState,
+        clipboard: CountingClipboard,
+        /// Như `Runner::focused`: khởi đầu `DEFAULT_FOCUSED`.
+        focused: bool,
+        /// Kết quả khung mà "bộ vẽ" báo sau mỗi `RedrawRequested`.
+        frame: Option<FrameOutcome>,
+    }
+
+    impl ClipboardSim {
+        fn new(app: ClipApp, clipboard_text: &str) -> Self {
+            Self {
+                app,
+                text: TextSystem::deterministic(),
+                timers: Timers::default(),
+                proxy: Proxy::new(NoWaker),
+                loop_state: LoopState::default(),
+                clipboard: CountingClipboard {
+                    text: clipboard_text.into(),
+                    gets: 0,
+                },
+                focused: DEFAULT_FOCUSED,
+                frame: None,
+            }
+        }
+
+        /// Như `Runner::dispatch_event`. Trả `true` nếu app đã thoát.
+        fn dispatch(&mut self, event: PlatformEvent) -> bool {
+            let is_redraw = event == PlatformEvent::RedrawRequested;
+            let ctx = Context {
+                text: &mut self.text,
+                timers: &mut self.timers,
+                proxy: &self.proxy,
+                now: Instant::now(),
+                stats: ResourceStats::default(),
+                commands: Commands::default(),
+            };
+            let (mut commands, reply) =
+                deliver_to_app(&mut self.app, event, ctx, &mut self.clipboard, self.focused);
+            settle(is_redraw, &mut commands);
+            if self.loop_state.apply(&commands, true, false).exit {
+                return true;
+            }
+            let frame = if is_redraw { self.frame.clone() } else { None };
+            // Tách mượn: `dispatch_follow_ups` gọi lại `self.dispatch`.
+            dispatch_follow_ups(reply, frame, |event| self.dispatch(event))
+        }
+
+        /// Như nhánh `WindowEvent::Focused`: ghi nhận focus TRƯỚC khi phát.
+        fn focus(&mut self, focused: bool) {
+            self.focused = focused;
+            self.dispatch(PlatformEvent::FocusChanged(focused));
+        }
+
+        fn kinds(&self) -> Vec<&'static str> {
+            self.app.seen.iter().map(kind).collect()
+        }
+
+        fn replies(&self) -> Vec<Result<String, ClipboardError>> {
+            self.app
+                .seen
+                .iter()
+                .filter_map(|event| match event {
+                    PlatformEvent::ClipboardText(result) => Some(result.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+    }
+
+    fn key_press() -> PlatformEvent {
+        PlatformEvent::key(
+            Key::Named(NamedKey::Insert),
+            ButtonState::Pressed,
+            false,
+            Modifiers::default(),
+        )
+    }
+
+    fn middle_release() -> PlatformEvent {
+        PlatformEvent::PointerButton {
+            button: PointerButton::Middle,
+            state: ButtonState::Released,
+            position: Point::default(),
+        }
+    }
+
+    #[test]
+    fn clipboard_replies_follow_request_order_when_redraw_and_frame_both_ask() {
+        // Cả callback `RedrawRequested` lẫn callback `Frame` xin đọc (cả hai là `NotAllowed`, sự kiện không
+        // có mã yêu cầu): phản hồi của `RedrawRequested` phải đến TRƯỚC `Frame`, của `Frame` đến sau nó.
+        let app = ClipApp::new(&["Redraw", "Frame"], &[]);
+        let mut sim = ClipboardSim::new(app, "bí mật");
+        sim.frame = Some(FrameOutcome::ResourceExhausted);
+        assert!(!sim.dispatch(PlatformEvent::RedrawRequested));
+        assert_eq!(sim.kinds(), ["Redraw", "Clipboard", "Frame", "Clipboard"]);
+        assert_eq!(
+            sim.replies(),
+            [
+                Err(ClipboardError::NotAllowed),
+                Err(ClipboardError::NotAllowed)
+            ]
+        );
+        assert_eq!(
+            sim.clipboard.gets, 0,
+            "không phải cử chỉ: không đọc clipboard"
+        );
+    }
+
+    #[test]
+    fn clipboard_reply_of_redraw_still_arrives_when_frame_exits() {
+        // Callback `Frame` xin đọc rồi thoát: phản hồi của `RedrawRequested` đã đến trước `Frame`; yêu cầu của
+        // chính `Frame` không có phản hồi vì app đã thoát.
+        let app = ClipApp::new(&["Redraw", "Frame"], &["Frame"]);
+        let mut sim = ClipboardSim::new(app, "x");
+        sim.frame = Some(FrameOutcome::ResourceExhausted);
+        assert!(sim.dispatch(PlatformEvent::RedrawRequested), "app đã thoát");
+        assert_eq!(sim.kinds(), ["Redraw", "Clipboard", "Frame"]);
+    }
+
+    #[test]
+    fn exit_in_the_clipboard_reply_stops_before_frame() {
+        let app = ClipApp::new(&["Redraw"], &["Clipboard"]);
+        let mut sim = ClipboardSim::new(app, "x");
+        sim.frame = Some(FrameOutcome::ResourceExhausted);
+        assert!(sim.dispatch(PlatformEvent::RedrawRequested));
+        assert_eq!(
+            sim.kinds(),
+            ["Redraw", "Clipboard"],
+            "không phát Frame sau khi thoát"
+        );
+    }
+
+    #[test]
+    fn clipboard_reply_alone_is_not_followed_by_frame_without_one() {
+        // Không phải `RedrawRequested` thì không có `Frame`; chỉ có phản hồi.
+        let app = ClipApp::new(&["Key"], &[]);
+        let mut sim = ClipboardSim::new(app, "Tiếng Việt");
+        sim.frame = Some(FrameOutcome::ResourceExhausted);
+        sim.dispatch(key_press());
+        assert_eq!(sim.kinds(), ["Key", "Clipboard"]);
+        assert_eq!(sim.replies(), [Ok("Tiếng Việt".to_string())]);
     }
 
     #[test]

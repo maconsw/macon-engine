@@ -9,6 +9,8 @@
 //!   ngay sau sự kiện hiện tại. Chỉ phục vụ khi yêu cầu được gửi trong lúc xử lý `Key` hoặc `PointerButton`
 //!   (nhấn hoặc nhả) VÀ cửa sổ đang focus; ngược lại `Err(ClipboardError::NotAllowed)` mà không chạm
 //!   clipboard.
+//! - Phản hồi đọc đến theo thứ tự yêu cầu (xem `platform::dispatch_follow_ups`): sau sự kiện đã xin và trước
+//!   `Frame` của khung đó.
 //! - Không log nội dung; `Debug` của lỗi và của lệnh đang chờ không chứa nội dung.
 
 use std::fmt;
