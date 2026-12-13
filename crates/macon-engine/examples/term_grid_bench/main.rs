@@ -293,19 +293,32 @@ fn run_unique(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
+/// Dựng một `OffscreenRenderer` sạch (bộ nhớ đệm glyph rỗng). `Ok(None)` khi không có adapter.
+fn new_renderer(args: &Args) -> Result<Option<OffscreenRenderer>, String> {
+    match OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(args.software)) {
+        Ok(r) => Ok(Some(r)),
+        // Chỉ thiếu adapter mới được bỏ qua; lỗi khởi tạo khác phải làm benchmark thất bại.
+        Err(e @ Error::NoAdapter(_)) => {
+            println!("\nSKIPPED đường GPU: {e}");
+            Ok(None)
+        }
+        Err(e) => Err(format!("OffscreenRenderer::new: {e}")),
+    }
+}
+
 /// Đường GPU: vẽ offscreen cùng tải ở `args.scale`.
+///
+/// Mỗi tổ hợp (chế độ, kịch bản) dùng một `TextSystem` VÀ một `OffscreenRenderer` mới, nên bộ nhớ
+/// đệm glyph của renderer không bị kế thừa từ tổ hợp trước và kết quả không phụ thuộc thứ tự chạy.
+/// Mỗi tổ hợp đo từ trạng thái nguội (khung 0 là khởi động); đây là cố ý, không đo trạng thái ấm
+/// qua nhiều tổ hợp.
 fn run_gpu(args: &Args) -> Result<(), String> {
-    let mut renderer =
-        match OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(args.software)) {
-            Ok(r) => r,
-            // Chỉ thiếu adapter mới được bỏ qua; lỗi khởi tạo khác phải làm benchmark thất bại.
-            Err(e @ Error::NoAdapter(_)) => {
-                println!("\nSKIPPED đường GPU: {e}");
-                return Ok(());
-            }
-            Err(e) => return Err(format!("OffscreenRenderer::new: {e}")),
-        };
-    println!("\nadapter: {}", renderer.adapter_name());
+    // Renderer thăm dò chỉ để in tên adapter và phát hiện thiếu adapter; bỏ trước vòng lặp.
+    let Some(probe) = new_renderer(args)? else {
+        return Ok(());
+    };
+    println!("\nadapter: {}", probe.adapter_name());
+    drop(probe);
     print_header(&format!(
         "Đường GPU (OffscreenRenderer::render, gồm đọc ngược), scale {}, lưới {}x{}, {} khung đo",
         args.scale, args.rows, args.cols, args.frames
@@ -313,6 +326,9 @@ fn run_gpu(args: &Args) -> Result<(), String> {
     let style = style();
     for &mode in &args.modes {
         for &scenario in &args.scenarios {
+            let Some(mut renderer) = new_renderer(args)? else {
+                return Ok(());
+            };
             let mut text = text_system(args.system_font)?;
             let cell_w = text.measure("M", &style).width;
             let row_h = text.measure("M", &style).height;
