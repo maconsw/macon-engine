@@ -19,8 +19,8 @@ use crate::resource::ResourceBudget;
 use crate::runtime::context::Context;
 use crate::runtime::event::{App, PlatformEvent, preedit_cursor_is_valid};
 use crate::runtime::input::{ButtonState, Key, Modifiers, NamedKey};
-use crate::runtime::loop_state::{Commands, LoopState, due_events, settle};
-use crate::runtime::scheduler::{Proxy, Timers, Waker};
+use crate::runtime::loop_state::{Commands, LoopState, settle};
+use crate::runtime::scheduler::{Proxy, TimerKind, Timers, Waker};
 use crate::runtime::time::{Clock, ManualClock, SystemClock};
 use crate::text::TextSystem;
 
@@ -453,14 +453,39 @@ impl InputScript {
 /// Chạy headless có tuỳ chọn mở rộng (kịch bản sự kiện). Khác [`HeadlessConfig`], không phải
 /// `Copy`. [`run`] tương đương `HeadlessRunner::new(config).run(app, on_frame)`.
 ///
-/// Sự kiện kịch bản được phát sau `Resized` đầu tiên. Kịch bản và hẹn giờ đi theo thứ tự mốc, kể cả
-/// khi đồng hồ thật vượt qua nhiều mốc cùng lúc (vd. một callback chạy lâu): hẹn 10 ms luôn tới
-/// trước sự kiện kịch bản 20 ms. Tại cùng một mốc, thứ tự là kịch bản, rồi `Woken` và hẹn giờ,
-/// rồi khung (`RedrawRequested`). Mốc kế tiếp của kịch bản được tính vào lần
-/// chờ; ở [`TimeMode::Virtual`] đồng hồ ảo nhảy tới đó nên kết quả xác định. Mỗi sự kiện kịch bản
-/// tính vào [`HeadlessConfig::max_events`]. Một `Resized` trong kịch bản đổi kích thước và hệ số
-/// tỉ lệ của các khung vẽ sau đó. Sự kiện kịch bản và hẹn giờ có mốc sau `duration` không được
-/// phát, kể cả khi đồng hồ thật đã vượt `duration`.
+/// Sự kiện kịch bản được phát sau `Resized` đầu tiên. Mỗi sự kiện kịch bản tính vào
+/// [`HeadlessConfig::max_events`]. Một `Resized` trong kịch bản đổi kích thước và hệ số tỉ lệ của
+/// các khung vẽ sau đó.
+///
+/// # Thứ tự phát
+///
+/// Mọi việc đang chờ (sự kiện kịch bản, hẹn giờ, `Woken`, khung `RedrawRequested`) có một **mốc**
+/// và một **dấu tạo**. Mỗi bước, driver đọc lại đồng hồ và mọi nguồn rồi phát đúng MỘT việc: việc
+/// có cặp `(mốc, dấu tạo)` nhỏ nhất trong các việc có mốc `<= bây giờ` và `<= duration`. Thứ tự này
+/// giữ cả khi đồng hồ thật vượt qua nhiều mốc cùng lúc (vd. một callback chạy lâu): hẹn 10 ms luôn
+/// tới trước sự kiện kịch bản 20 ms, và hẹn do một callback vừa tạo được xếp đúng chỗ ngay ở bước
+/// sau.
+///
+/// - Mốc: sự kiện kịch bản là mốc của nó; hẹn giờ là deadline. Khung xin trong một callback có mốc
+///   là lúc callback đó bắt đầu (đồng hồ đọc ngay trước callback); khung do
+///   `request_redraw_after`/`request_redraw_at` có mốc là deadline của hẹn; khung và `Woken` xin
+///   qua `Proxy` có mốc là lúc driver nhận yêu cầu (đầu mỗi bước). Ở `RedrawMode::Continuous`,
+///   khung xin trong `RedrawRequested` có mốc không sớm hơn lúc đó cộng một nhịp (khoảng 16,7 ms).
+/// - Dấu tạo là thứ tự được tạo: mọi sự kiện kịch bản có trước khi chạy (giữ thứ tự đã thêm), rồi
+///   hẹn giờ, khung và `Woken` theo lúc chúng được tạo. Khung xin trong một callback được tạo khi
+///   callback trả về, tức sau các hẹn chính callback đó đặt. Một khung hay `Woken` đang chờ gộp mọi
+///   yêu cầu cùng loại tới sau, cho tới khi được phát.
+///
+/// Hệ quả khi hòa mốc: kịch bản trước hẹn giờ, hẹn giờ và khung theo thứ tự tạo. Giới hạn công bằng:
+/// khi một khung đang chờ đã tới mốc, chỉ những việc có sẵn lúc nó được xin (hoặc tạo sau nhưng có
+/// mốc sớm hơn hẳn, chỉ có được bằng `set_timer_at` vào quá khứ) mới đi trước nó; hẹn mới đặt bằng
+/// `set_timer_after` (kể cả `0 ms`) luôn đi sau. Vì vậy app tự hẹn lại `0 ms` và xin khung ở mỗi
+/// lần hẹn vẫn nhận khung (sau mỗi hai hẹn), không chạy tới `Error::Budget` mà không có khung nào.
+///
+/// Việc có mốc sau `duration` không bao giờ được phát, kể cả khi đồng hồ thật đã vượt `duration`.
+/// Chạy dừng khi không còn việc nào phát được và đồng hồ đã tới `duration`. Không có việc nào đến
+/// hạn thì driver chờ tới mốc nhỏ nhất (hoặc `duration`); ở [`TimeMode::Virtual`] đồng hồ ảo nhảy
+/// thẳng tới đó nên kết quả xác định.
 ///
 /// Cảnh báo: hết kịch bản, không còn hẹn giờ và `duration = None` ở chế độ ảo thì vòng lặp chờ
 /// `Proxy::wake` mãi. Đặt `duration` hoặc để app gọi `exit`.
@@ -546,6 +571,19 @@ fn drive(
     on_frame: impl FnMut(&Image),
     pacer: &impl Pacer,
 ) -> Result<(), Error> {
+    drive_with(config, script, app, on_frame, pacer, TextSystem::new)
+}
+
+/// Như [`drive`] nhưng `text` dựng `TextSystem` (gọi sau khi kiểm tràn mốc): test dùng
+/// `TextSystem::deterministic` để không phụ thuộc font hệ thống.
+fn drive_with(
+    config: HeadlessConfig,
+    script: InputScript,
+    app: impl App,
+    on_frame: impl FnMut(&Image),
+    pacer: &impl Pacer,
+    text: impl FnOnce() -> Result<TextSystem, Error>,
+) -> Result<(), Error> {
     let wake = Arc::new(Wake::default());
     let proxy = Proxy::new(HeadlessWaker(wake.clone()));
     let start = pacer.now();
@@ -576,13 +614,14 @@ fn drive(
         on_frame,
         pacer,
         proxy: proxy.clone(),
-        text: TextSystem::new()?,
+        text: text()?,
         renderer: None,
         budget: None,
         state: LoopState::default(),
         timers: Timers::default(),
-        redraw_pending: false,
-        not_before: None,
+        frame: None,
+        woken: None,
+        created: 0,
         events: 0,
     };
     let result = driver.run(&wake, end);
@@ -590,13 +629,49 @@ fn drive(
     result
 }
 
-/// Hẹn giờ nào được `Driver::deliver_due` phát cùng kịch bản.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TimerScope {
-    /// Chỉ hẹn có mốc đứng trước sự kiện kịch bản đang đến hạn.
-    BeforeScript,
-    /// Mọi hẹn đã đến hạn.
-    AllDue,
+/// Dấu tạo của một việc đang chờ (xem "Thứ tự phát" ở [`HeadlessRunner`]); so sánh theo thứ tự
+/// được tạo. `timers` là số hẹn đã cấp tính tới lúc tạo, `local` đếm khung và `Woken` của driver.
+///
+/// - Sự kiện kịch bản: `(0, 0)`, trước mọi thứ khác (thứ tự giữa chúng là thứ tự hàng đợi).
+/// - Hẹn có số thứ tự tạo `k`: `(k + 1, 0)`.
+/// - Khung/`Woken` tạo khi đã cấp `w` hẹn: `(w, l)` với `l >= 1` tăng dần.
+///
+/// Hẹn `k` tạo trước khung `(w, l)` khi và chỉ khi `k < w`, tức `(k + 1, 0) < (w, l)`; tạo sau
+/// khi `k >= w`, tức `(k + 1, 0) > (w, l)`. Nên so cặp này đúng là so thứ tự tạo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Stamp {
+    timers: u64,
+    local: u64,
+}
+
+impl Stamp {
+    const SCRIPT: Self = Self {
+        timers: 0,
+        local: 0,
+    };
+
+    fn timer(seq: u64) -> Self {
+        Self {
+            timers: seq.saturating_add(1),
+            local: 0,
+        }
+    }
+}
+
+/// Khung hoặc `Woken` đang chờ: mốc và dấu tạo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Pending {
+    mark: Instant,
+    stamp: Stamp,
+}
+
+/// Nguồn của việc được chọn ở một bước.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Script,
+    Timer,
+    Woken,
+    Frame,
 }
 
 struct Driver<'p, A, F, P> {
@@ -616,9 +691,12 @@ struct Driver<'p, A, F, P> {
     budget: Option<ResourceBudget>,
     state: LoopState,
     timers: Timers,
-    redraw_pending: bool,
-    /// Khung liên tục kế tiếp không được sớm hơn mốc này.
-    not_before: Option<Instant>,
+    /// Khung `RedrawRequested` đang chờ (nhiều yêu cầu gộp thành một).
+    frame: Option<Pending>,
+    /// `Woken` đang chờ (nhiều `Proxy::wake` gộp thành một).
+    woken: Option<Pending>,
+    /// Số khung và `Woken` đã tạo: phần `local` của [`Stamp`].
+    created: u64,
     /// Số sự kiện đã phát (so với `config.max_events`).
     events: u64,
 }
@@ -635,12 +713,9 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
             )));
         }
         let is_redraw = event == PlatformEvent::RedrawRequested;
-        let mut ctx = Context::new(
-            &mut self.text,
-            &mut self.timers,
-            &self.proxy,
-            self.pacer.now(),
-        );
+        // Lúc callback bắt đầu: `Context::now` của app và mốc của khung callback này xin.
+        let now = self.pacer.now();
+        let mut ctx = Context::new(&mut self.text, &mut self.timers, &self.proxy, now);
         // Số liệu thật của bộ vẽ offscreen (0 khi chưa vẽ khung nào: bộ vẽ tạo lười).
         if let Some(renderer) = &self.renderer {
             ctx.stats = renderer.resource_stats();
@@ -685,60 +760,107 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
             true,
             false,
         );
-        if outcome.request_redraw {
-            self.redraw_pending = true;
-            if is_redraw && self.state.is_continuous() {
-                self.not_before = self.pacer.now().checked_add(CONTINUOUS_INTERVAL);
+        if outcome.request_redraw && self.frame.is_none() {
+            let mut mark = now;
+            // Vẽ liên tục: khung kế tiếp không sớm hơn một nhịp sau khung này.
+            if is_redraw
+                && self.state.is_continuous()
+                && let Some(paced) = self.pacer.now().checked_add(CONTINUOUS_INTERVAL)
+            {
+                mark = mark.max(paced);
             }
+            self.frame = Some(self.pending(mark));
         }
         Ok(outcome.exit)
     }
 
-    /// Phát mọi thứ đã đến hạn theo thứ tự mốc, bằng MỘT vòng chọn mốc nhỏ nhất giữa hai nguồn:
-    /// hẹn giờ kế tiếp và sự kiện kịch bản kế tiếp. Mỗi vòng đọc lại cả hai nguồn sau khi callback
-    /// trước chạy xong, nên hẹn mới do callback tạo (`set_timer_at` vào quá khứ) cũng được xếp
-    /// đúng chỗ. Hai nguồn hòa mốc thì kịch bản đi trước; các hẹn cùng mốc phát thành một lô.
-    ///
-    /// Chỉ phát thứ có mốc `<= now` (đọc lại mỗi vòng) và `<= end`: thứ có mốc sau `end` không bao
-    /// giờ được phát, kể cả khi đồng hồ thật đã vượt `end`. Với [`TimerScope::BeforeScript`], hẹn
-    /// chỉ được phát khi mốc của nó đứng trước một sự kiện kịch bản đang đến hạn (hẹn còn lại để
-    /// sau `Woken`). Trả `true` nếu app yêu cầu thoát.
-    fn deliver_due(&mut self, end: Option<Instant>, scope: TimerScope) -> Result<bool, Error> {
-        loop {
-            let now = self.pacer.now();
-            let due = |at: Instant| at <= now && end.is_none_or(|end| at <= end);
-            let script_at = self.script.front().map(|(at, _)| *at).filter(|at| due(*at));
-            let timer_at = self.timers.next_deadline().filter(|at| match scope {
-                TimerScope::AllDue => due(*at),
-                TimerScope::BeforeScript => script_at.is_some_and(|script| *at < script),
-            });
-            match (script_at, timer_at) {
-                (None, None) => return Ok(false),
-                (script, Some(timer)) if script.is_none_or(|script| timer < script) => {
-                    let (events, redraw) = due_events(&mut self.timers, timer);
-                    self.redraw_pending |= redraw;
-                    for event in events {
-                        if self.deliver(event)? {
-                            return Ok(true);
-                        }
-                    }
+    /// Một khung hoặc `Woken` mới có mốc `mark`, dấu tạo lấy ngay lúc này (xem [`Stamp`]).
+    fn pending(&mut self, mark: Instant) -> Pending {
+        self.created += 1;
+        Pending {
+            mark,
+            stamp: Stamp {
+                timers: self.timers.issued(),
+                local: self.created,
+            },
+        }
+    }
+
+    /// Nhận yêu cầu từ `Proxy` (luồng khác, hoặc app gọi `Proxy` trong callback): `Woken` rồi khung,
+    /// cả hai có mốc `now`. Yêu cầu gộp vào việc cùng loại đang chờ, nếu có.
+    fn take_proxy_requests(&mut self, now: Instant) {
+        let requests = self.proxy.take();
+        if requests.woken && self.woken.is_none() {
+            self.woken = Some(self.pending(now));
+        }
+        if requests.redraw && self.frame.is_none() {
+            self.frame = Some(self.pending(now));
+        }
+    }
+
+    /// Việc kế tiếp theo `(mốc, dấu tạo)` trong cả bốn nguồn, chưa xét đã đến hạn hay chưa. Đọc lại
+    /// nguồn mỗi lần gọi, nên thấy cả việc callback trước vừa tạo.
+    fn next(&mut self) -> Option<(Instant, Source)> {
+        let script = self
+            .script
+            .front()
+            .map(|(at, _)| (*at, Stamp::SCRIPT, Source::Script));
+        let timer = self
+            .timers
+            .peek()
+            .map(|(at, seq)| (at, Stamp::timer(seq), Source::Timer));
+        let woken = self.woken.map(|w| (w.mark, w.stamp, Source::Woken));
+        let frame = self.frame.map(|f| (f.mark, f.stamp, Source::Frame));
+        [script, timer, woken, frame]
+            .into_iter()
+            .flatten()
+            .min_by_key(|(mark, stamp, _)| (*mark, *stamp))
+            .map(|(mark, _, source)| (mark, source))
+    }
+
+    /// Phát đúng một việc từ `source` (đã chọn bởi [`next`](Self::next)). Trả `true` nếu app yêu
+    /// cầu thoát. Hẹn redraw không phát gì cho app: nó chỉ tạo khung (mốc là deadline của hẹn).
+    fn step(&mut self, mark: Instant, source: Source) -> Result<bool, Error> {
+        match source {
+            Source::Script => {
+                let Some((_, event)) = self.script.pop_front() else {
+                    return Ok(false);
+                };
+                if let PlatformEvent::Resized { size, scale_factor } = &event {
+                    self.size = *size;
+                    self.scale_factor = *scale_factor;
                 }
-                _ => {
-                    let Some((_, event)) = self.script.pop_front() else {
-                        return Ok(false);
-                    };
-                    if let PlatformEvent::Resized { size, scale_factor } = &event {
-                        self.size = *size;
-                        self.scale_factor = *scale_factor;
+                self.deliver(event)
+            }
+            Source::Timer => match self.timers.pop_next() {
+                Some((id, TimerKind::Notify)) => self.deliver(PlatformEvent::Timer(id)),
+                Some((_, TimerKind::Redraw)) => {
+                    if self.frame.is_none() {
+                        self.frame = Some(self.pending(mark));
                     }
-                    if self.deliver(event)? {
-                        return Ok(true);
-                    }
+                    Ok(false)
                 }
+                None => Ok(false),
+            },
+            Source::Woken => {
+                self.woken = None;
+                self.deliver(PlatformEvent::Woken)
+            }
+            Source::Frame => {
+                // Gỡ trước khi phát: khung xin trong chính `RedrawRequested` là một khung mới.
+                self.frame = None;
+                self.deliver(PlatformEvent::RedrawRequested)
             }
         }
     }
 
+    /// Vòng phát duy nhất. Mỗi bước: nhận yêu cầu `Proxy`, đọc lại đồng hồ, chọn việc kế tiếp theo
+    /// [`next`](Self::next); nếu nó đã đến hạn (mốc `<= now` và `<= end`) thì phát đúng việc đó rồi
+    /// quay lại đầu vòng. Không có gì đến hạn: đồng hồ đã tới `end` thì dừng, chưa thì chờ tới mốc
+    /// của việc kế tiếp (hoặc `end`). Quy tắc đầy đủ ở "Thứ tự phát" của [`HeadlessRunner`].
+    ///
+    /// Việc có mốc nhỏ nhất mà chưa đến hạn thì không việc nào đến hạn (mọi mốc khác lớn hơn hoặc
+    /// bằng), nên chỉ cần xét việc kế tiếp.
     fn run(&mut self, wake: &Wake, end: Option<Instant>) -> Result<(), Error> {
         let initial = PlatformEvent::Resized {
             size: self.config.size,
@@ -748,37 +870,22 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
             return Ok(());
         }
         loop {
-            // Kịch bản đến hạn đi cùng các hẹn có mốc sớm hơn nó, theo thứ tự mốc (xem `deliver_due`);
-            // sự kiện có mốc sau `end` không bao giờ được phát.
-            if self.deliver_due(end, TimerScope::BeforeScript)? {
-                return Ok(());
-            }
-            let requests = self.proxy.take();
-            self.redraw_pending |= requests.redraw;
-            if requests.woken && self.deliver(PlatformEvent::Woken)? {
-                return Ok(());
-            }
-            if self.deliver_due(end, TimerScope::AllDue)? {
-                return Ok(());
-            }
-            let frame_ready = self.not_before.is_none_or(|t| self.pacer.now() >= t);
-            // Khung xin đúng lúc hết hạn vẫn vẽ; sau hạn thì dừng, kể cả khi app xin khung liên tục
-            // (nếu không, nhánh `continue` dưới đây không bao giờ tới kiểm tra hạn).
-            let past_end = end.is_some_and(|end| self.pacer.now() > end);
-            if self.redraw_pending && frame_ready && !past_end {
-                self.redraw_pending = false;
-                self.not_before = None;
-                if self.deliver(PlatformEvent::RedrawRequested)? {
+            let now = self.pacer.now();
+            self.take_proxy_requests(now);
+            let next = self.next();
+            if let Some((mark, source)) = next
+                && mark <= now
+                && end.is_none_or(|end| mark <= end)
+            {
+                if self.step(mark, source)? {
                     return Ok(());
                 }
                 continue;
             }
-            if end.is_some_and(|end| self.pacer.now() >= end) {
+            if end.is_some_and(|end| now >= end) {
                 return Ok(());
             }
-            let pending_frame = self.redraw_pending.then_some(self.not_before).flatten();
-            let next_script = self.script.front().map(|(at, _)| *at);
-            let until = [self.timers.next_deadline(), pending_frame, next_script, end]
+            let until = [next.map(|(mark, _)| mark), end]
                 .into_iter()
                 .flatten()
                 .min();
@@ -1996,5 +2103,119 @@ mod tests {
         }
         r.unwrap();
         assert_eq!(log.lock().unwrap().len(), 4);
+    }
+
+    // --- Thứ tự phát: các trường hợp Codex nêu ở vòng r4, và mô hình tham chiếu. ---
+
+    /// Chạy với đồng hồ ảo thật (`VirtualPacer`) và `TextSystem::deterministic`: không cần font.
+    fn drive_virtual(
+        config: HeadlessConfig,
+        script: InputScript,
+        app: impl App,
+    ) -> Result<(), Error> {
+        drive_with(
+            config,
+            script,
+            app,
+            |_| panic!("app này không được vẽ"),
+            &VirtualPacer(ManualClock::new()),
+            || Ok(TextSystem::deterministic()),
+        )
+    }
+
+    /// Hẹn lại `0 ms` và xin khung ở mỗi lần hẹn nổ; thoát ở khung thứ `stop`.
+    struct ZeroTimerWithFrames {
+        log: Arc<Mutex<Vec<String>>>,
+        frames: u32,
+        stop: u32,
+    }
+    impl App for ZeroTimerWithFrames {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            let text = match event {
+                PlatformEvent::Resized { .. } => {
+                    ctx.set_timer_after(Duration::ZERO).unwrap();
+                    "Resized"
+                }
+                PlatformEvent::Timer(_) => {
+                    ctx.set_timer_after(Duration::ZERO).unwrap();
+                    ctx.request_redraw();
+                    "Timer"
+                }
+                PlatformEvent::RedrawRequested => {
+                    self.frames += 1;
+                    if self.frames == self.stop {
+                        ctx.exit();
+                    }
+                    "Redraw"
+                }
+                _ => "other",
+            };
+            self.log.lock().unwrap().push(text.to_string());
+        }
+    }
+
+    /// Codex r4 (chặn): hẹn tự đặt lại `0 ms` kèm `request_redraw` không được bỏ đói khung. Trước
+    /// đây mọi hẹn đến hạn được phát trước khi xét khung, nên app chạy tới `Error::Budget` mà không
+    /// nhận khung nào.
+    #[test]
+    fn a_zero_delay_timer_loop_that_requests_frames_still_gets_frames() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let app = ZeroTimerWithFrames {
+            log: log.clone(),
+            frames: 0,
+            stop: 3,
+        };
+        let config = virtual_config(Duration::from_secs(1)).with_max_events(1_000);
+        drive_virtual(config, InputScript::new(), app).unwrap();
+        // Hẹn tạo trong callback có trước khung callback đó xin; hẹn tạo sau khi khung đã chờ thì
+        // đi sau khung: một khung sau mỗi hai hẹn.
+        let cycle = ["Timer", "Timer", "Redraw"];
+        let expected: Vec<&str> = std::iter::once("Resized")
+            .chain(cycle.iter().copied().cycle().take(9))
+            .collect();
+        assert_eq!(*log.lock().unwrap(), expected);
+    }
+
+    /// Ở `Resized` đặt hai hẹn cùng mốc 10 ms (`a`, `b`); khi `a` nổ, đặt `c` tại mốc 5 ms (đã qua).
+    struct SameMarkBatch {
+        origin: Option<Instant>,
+        names: std::collections::HashMap<crate::runtime::scheduler::TimerId, &'static str>,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+    impl App for SameMarkBatch {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            let origin = *self.origin.get_or_insert(ctx.now);
+            match event {
+                PlatformEvent::Resized { .. } => {
+                    for name in ["a", "b"] {
+                        let id = ctx.set_timer_after(ms(10)).unwrap();
+                        self.names.insert(id, name);
+                    }
+                }
+                PlatformEvent::Timer(id) => {
+                    let name = self.names[&id];
+                    if name == "a" {
+                        let id = ctx.set_timer_at(origin + ms(5)).unwrap();
+                        self.names.insert(id, "c");
+                    }
+                    self.log.lock().unwrap().push(name.to_string());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Codex r4 (nên sửa): hẹn được lấy từng cái một, không cả lô cùng deadline; hẹn `c` mốc 5 ms
+    /// tạo trong callback của `a` đi trước `b` mốc 10 ms.
+    #[test]
+    fn a_timer_created_with_an_earlier_mark_overtakes_the_rest_of_a_same_deadline_batch() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let app = SameMarkBatch {
+            origin: None,
+            names: std::collections::HashMap::new(),
+            log: log.clone(),
+        };
+        drive_virtual(virtual_config(ms(100)), InputScript::new(), app).unwrap();
+        assert_eq!(*log.lock().unwrap(), ["a", "c", "b"]);
     }
 }
