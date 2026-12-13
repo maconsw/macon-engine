@@ -650,6 +650,22 @@ mod system_fonts {
         assert_eq!(system.font(found).unwrap().id, system_face);
         assert_eq!(system.system_font(BEVIETNAM_FAMILY), Some(found));
         assert_eq!(system.stats().font_bytes, BEVIETNAM.len() as u64);
+        // Trùng tên: `font_by_name` trả font app, `system_font` trả id hệ thống riêng.
+        assert_eq!(system.font_by_name(BEVIETNAM_FAMILY), Some(app));
+
+        // Thứ tự ngược lại (xin font hệ thống trước, nạp font app sau): app vẫn thắng.
+        let mut system = fake_system(&[BEVIETNAM]);
+        let found = system.system_font(BEVIETNAM_FAMILY).unwrap();
+        assert_eq!(
+            system.font_by_name(BEVIETNAM_FAMILY),
+            Some(found),
+            "chưa có font app cùng tên thì trả id hệ thống đã xin"
+        );
+        let app = system.load_font(BEVIETNAM.to_vec()).unwrap();
+        assert_ne!(found, app);
+        assert_eq!(system.font_by_name(BEVIETNAM_FAMILY), Some(app));
+        assert_eq!(system.system_font(BEVIETNAM_FAMILY), Some(found));
+        assert_eq!(system.font_by_name(BEVIETNAM_FAMILY), Some(app));
     }
 
     /// QĐ-5: generic mặc định lấy họ ứng viên đầu tiên có thật; không có thì không đặt.
@@ -807,6 +823,55 @@ mod system_fonts {
             system.load_font(TEST_PRIMARY.to_vec()),
             Err(Error::Budget(_))
         ));
+    }
+
+    /// Đủ `MAX_FONTS`: face đã có id vẫn tra lại được qua một tên họ khác của chính face đó.
+    #[test]
+    fn system_font_at_max_fonts_finds_a_known_face_by_another_family_name() {
+        let mut system = fake_system(&[BEVIETNAM]);
+        let mut info = system.fonts.db().faces().next().unwrap().clone();
+        let filler_face = info.id;
+        let language = info.families[0].1;
+        info.families = vec![
+            ("Macon Alias One".to_owned(), language),
+            ("Macon Alias Two".to_owned(), language),
+        ];
+        system.fonts.db_mut().push_face_info(info);
+        let known = system.system_font("Macon Alias One").unwrap();
+        while system.loaded.len() < MAX_FONTS {
+            system.loaded.push(LoadedFont {
+                id: filler_face,
+                family: "Filler".into(),
+                aliases: Vec::new(),
+            });
+        }
+        assert_eq!(system.system_font("Macon Alias Two"), Some(known));
+        assert_eq!(system.font_by_name("Macon Alias Two"), Some(known));
+        assert_eq!(system.loaded.len(), MAX_FONTS, "không cấp thêm FontId nào");
+    }
+
+    /// Hai face trùng họ, weight, kiểu và độ giãn: engine không chọn được face theo id, nên báo cáo
+    /// phải theo face mà `shape_spans` thực sự dùng (không đếm glyph của face đó là dự phòng).
+    #[test]
+    fn glyph_report_follows_the_face_used_for_shaping_when_two_faces_collide() {
+        let mut system = TextSystem::deterministic();
+        let first = system.load_font(TEST_PRIMARY.to_vec()).unwrap();
+        let second = system.load_font(TEST_PRIMARY.to_vec()).unwrap();
+        assert_ne!(
+            system.font(first).unwrap().id,
+            system.font(second).unwrap().id
+        );
+        for id in [first, second] {
+            let family = FontFamily::Font(id);
+            let used = shaped_faces(&mut system, "abc", family);
+            assert_eq!(used.len(), 3);
+            assert!(used.iter().all(|f| *f == used[0]), "{used:?}");
+            assert_eq!(system.primary_font(family), Some(used[0]));
+            let report = system
+                .validate("abc", &TextStyle::new(16.0).family(family))
+                .unwrap();
+            assert_eq!((report.missing, report.fallback), (0, 0), "{id:?}");
+        }
     }
 
     #[test]

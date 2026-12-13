@@ -34,6 +34,13 @@ pub(super) static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
 /// Chỉ font có [`FontId`] mới chọn được theo tên (font dự phòng có thể trộn glyph biểu tượng vào
 /// chữ thường, vd. Wingdings, nên không nhận tên tuỳ ý trong `TextStyle`): muốn dùng font hệ thống cụ
 /// thể thì xin id bằng `system_font`, hoặc nạp font từ bộ nhớ bằng `load_font`.
+///
+/// `Font(id)` chọn font theo danh tính face của `id` khi face đó phân biệt được với các face cùng họ
+/// bằng weight, kiểu hoặc độ giãn. GIỚI HẠN: cosmic-text chọn face theo họ và các thuộc tính đó,
+/// không theo id; hai face trùng cả họ lẫn ba thuộc tính thì engine không phân biệt được, và chữ
+/// được dàn bằng face nào trong hai do cơ sở font quyết định. [`TextSystem::validate`] và bộ đếm
+/// glyph dự phòng theo đúng face được dùng để dàn, nên không đếm nhầm glyph vẽ bằng face kia là dự
+/// phòng.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FontFamily {
     /// Sans-serif (mặc định; hệ thống hoặc font đã gán bằng [`TextSystem::set_generic`]).
@@ -43,7 +50,7 @@ pub enum FontFamily {
     Serif,
     /// Chữ đơn cách.
     Monospace,
-    /// Một font đã nạp.
+    /// Một font đã nạp hoặc đã xin id (xem giới hạn chọn face ở [`FontFamily`]).
     Font(FontId),
 }
 
@@ -211,8 +218,9 @@ impl TextSystem {
     /// cùng `FontId`. Hàm này KHÔNG bao giờ đổi họ generic: muốn dùng làm `Monospace` thì gọi thêm
     /// `set_generic(FontFamily::Monospace, id)`.
     ///
-    /// `None` nếu không có font nào mang tên đó, đã đủ [`MAX_FONTS`], hoặc hệ thống không có font hệ
-    /// thống (tạo bằng [`TextSystem::deterministic`]/[`TextSystem::with_font_data`]).
+    /// `None` nếu không có font nào mang tên đó, đã đủ `MAX_FONTS` mà face chưa có id, hoặc hệ thống
+    /// không có font hệ thống (tạo bằng [`TextSystem::deterministic`]/[`TextSystem::with_font_data`]).
+    /// Khi đã đủ `MAX_FONTS`, vẫn tra lại được face đã có id, kể cả qua một tên họ khác của face đó.
     pub fn system_font(&mut self, family_name: &str) -> Option<FontId> {
         if !self.has_system_fonts {
             return None;
@@ -278,11 +286,18 @@ impl TextSystem {
     /// `FontId` của font đã nạp (hoặc đã xin bằng [`TextSystem::system_font`]) có tên họ `name` (so
     /// khớp chính xác; với font hệ thống, mọi tên họ đã tra thành công bằng `system_font` đều khớp).
     /// Không tự tìm trong font hệ thống chưa được xin id: dùng `system_font`.
+    ///
+    /// Trùng tên giữa hai nguồn thì font ỨNG DỤNG nạp bằng [`TextSystem::load_font`] thắng, bất kể
+    /// nạp trước hay sau khi xin font hệ thống; `system_font(name)` vẫn trả id hệ thống riêng. Cùng
+    /// nguồn thì font có id đến trước thắng.
     pub fn font_by_name(&self, name: &str) -> Option<FontId> {
-        self.loaded
-            .iter()
-            .position(|f| f.family == name || f.aliases.iter().any(|a| a == name))
-            .map(|i| self.mint(i))
+        let find = |from_app: bool| {
+            self.loaded.iter().position(|f| {
+                (f.family == name || f.aliases.iter().any(|a| a == name))
+                    && self.app_faces.contains(&f.id) == from_app
+            })
+        };
+        find(true).or_else(|| find(false)).map(|i| self.mint(i))
     }
 
     /// `FontId` của font thứ `index` của hệ thống này (`index < MAX_FONTS` nên vừa `u32`).
@@ -307,7 +322,8 @@ impl TextSystem {
     /// Chữ được dàn bằng đúng face của `font` khi face đó phân biệt được với các face cùng họ bằng
     /// weight, kiểu hoặc độ giãn (vd. font app cùng họ với font hệ thống nhưng đậm hơn). Hai face
     /// trùng cả họ lẫn ba thuộc tính đó thì engine không phân biệt được (cosmic-text chọn face theo
-    /// họ và thuộc tính, không theo id): lấy face nào trong hai do cơ sở font quyết định.
+    /// họ và thuộc tính, không theo id): lấy face nào trong hai do cơ sở font quyết định. Giới hạn này
+    /// cũng áp dụng cho [`FontFamily::Font`].
     pub fn set_generic(&mut self, family: FontFamily, font: FontId) -> Result<(), Error> {
         if self.font(font).is_none() {
             return Err(Error::Font("unknown font id".into()));
@@ -415,10 +431,15 @@ impl TextSystem {
 
     /// Face font mà `family` yêu cầu; `None` nếu không có (id lạ, hoặc generic chưa gán và không có
     /// font hệ thống phù hợp).
+    ///
+    /// Với `FontFamily::Font(id)` đây là face mà `shape_spans` thực sự chọn (cùng truy vấn: họ của
+    /// font cộng weight/kiểu/độ giãn của face), không phải `id` một cách máy móc: cosmic-text không
+    /// chọn face theo id, nên với hai face trùng cả họ lẫn ba thuộc tính đó thì báo cáo phải theo
+    /// face được dùng để dàn, nếu không glyph vẽ bằng face kia bị đếm nhầm là dự phòng.
     pub(super) fn primary_font(&self, family: FontFamily) -> Option<fontdb::ID> {
-        let generic = |f: Family<'_>| {
-            // Cùng truy vấn với lúc dàn chữ (xem `shape_spans`): họ generic cộng thuộc tính của
-            // face đã gán, nên hai face cùng họ khác weight/kiểu/độ giãn được phân biệt.
+        let query = |f: Family<'_>| {
+            // Cùng truy vấn với lúc dàn chữ (xem `shape_spans`): họ cộng thuộc tính của face đã
+            // gán/đã xin, nên hai face cùng họ khác weight/kiểu/độ giãn được phân biệt.
             let mut query = fontdb::Query {
                 families: &[f],
                 ..fontdb::Query::default()
@@ -431,10 +452,13 @@ impl TextSystem {
             self.fonts.db().query(&query)
         };
         match family {
-            FontFamily::SansSerif => generic(Family::SansSerif),
-            FontFamily::Serif => generic(Family::Serif),
-            FontFamily::Monospace => generic(Family::Monospace),
-            FontFamily::Font(id) => self.font(id).map(|f| f.id),
+            FontFamily::SansSerif => query(Family::SansSerif),
+            FontFamily::Serif => query(Family::Serif),
+            FontFamily::Monospace => query(Family::Monospace),
+            FontFamily::Font(id) => {
+                let font = self.font(id)?;
+                query(Family::Name(&font.family)).or(Some(font.id))
+            }
         }
     }
 }

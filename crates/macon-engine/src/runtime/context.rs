@@ -185,15 +185,17 @@ impl Context<'_> {
     }
 
     /// `FontId` của font đã nạp (hoặc đã xin bằng [`Context::system_font`]) có tên họ `name`, so khớp
-    /// chính xác. Không tìm trong font hệ thống chưa xin id.
+    /// chính xác. Không tìm trong font hệ thống chưa xin id. Trùng tên giữa font app nạp và font hệ
+    /// thống thì font app thắng (xem `TextSystem::font_by_name`).
     pub fn font_by_name(&self, name: &str) -> Option<FontId> {
         self.text.font_by_name(name)
     }
 
     /// Tìm font của hệ điều hành theo tên họ (vd. `"Cascadia Mono"`, `"Consolas"`) và cấp `FontId`.
     /// Không tốn ngân sách byte font; gọi lại cùng tên trả cùng id; không đổi họ generic. `None`
-    /// nếu máy không có font đó, hoặc đã đủ [`MAX_FONTS`](crate::text::MAX_FONTS) font (khi đó chỉ
-    /// font đã có `FontId` mới tra lại được). Chi tiết: `TextSystem::system_font`.
+    /// nếu máy không có font đó, hoặc đã đủ `MAX_FONTS` mà face chưa có id. Khi đã đủ `MAX_FONTS`,
+    /// vẫn tra lại được face đã có id, kể cả qua một tên họ khác của face đó. Chi tiết:
+    /// `TextSystem::system_font`.
     ///
     /// Headless dùng `TextSystem::new()` (font của máy) nên cũng tìm được font hệ thống, nhưng kết
     /// quả phụ thuộc máy.
