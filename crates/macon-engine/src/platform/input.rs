@@ -10,8 +10,7 @@ use winit::window::CursorIcon as WinitCursor;
 
 use crate::geometry::{Point, Rect};
 use crate::runtime::input::{
-    ButtonState, CursorIcon, ENGINE_CODE_TAG, Key, Modifiers, NamedKey, PhysicalKey, PointerButton,
-    ScrollDelta,
+    ButtonState, CursorIcon, Key, Modifiers, NamedKey, PhysicalKey, PointerButton, ScrollDelta,
 };
 
 pub(crate) fn physical_to_dp(position: PhysicalPosition<f64>, scale_factor: f64) -> Point {
@@ -137,8 +136,8 @@ fn map_named(key: WinitNamed) -> Option<NamedKey> {
 
 /// Phím vật lý của winit sang [`PhysicalKey`]. Một `match` (O(1)), không cấp phát.
 ///
-/// Phím winit có tên mà engine chưa đặt tên ra `Unidentified(ENGINE_CODE_TAG | thứ tự)`; phím
-/// winit không nhận ra ra `Unidentified(mã quét gốc)`, xoá bit cao để không trùng mã engine cấp.
+/// Phím winit có tên mà engine chưa đặt tên ra `Unnamed(thứ tự)`; phím winit không nhận ra ra
+/// `Unidentified(mã quét gốc)`, giữ nguyên mã (không bao giờ trùng `Unnamed`: hai biến thể riêng).
 pub(crate) fn map_physical(key: WinitPhysical) -> PhysicalKey {
     match key {
         WinitPhysical::Code(code) => map_code(code),
@@ -146,12 +145,12 @@ pub(crate) fn map_physical(key: WinitPhysical) -> PhysicalKey {
     }
 }
 
-/// Mã quét gốc, không có bit [`ENGINE_CODE_TAG`]; `0` khi hệ điều hành không báo mã.
+/// Mã quét gốc, không đổi; `0` khi hệ điều hành không báo mã.
 fn native_code(native: NativeKeyCode) -> u32 {
     match native {
         NativeKeyCode::Unidentified => 0,
         NativeKeyCode::Windows(code) | NativeKeyCode::MacOS(code) => u32::from(code),
-        NativeKeyCode::Xkb(code) | NativeKeyCode::Android(code) => code & !ENGINE_CODE_TAG,
+        NativeKeyCode::Xkb(code) | NativeKeyCode::Android(code) => code,
     }
 }
 
@@ -279,15 +278,18 @@ fn map_code(code: KeyCode) -> PhysicalKey {
         KeyCode::F22 => P::F22,
         KeyCode::F23 => P::F23,
         KeyCode::F24 => P::F24,
-        other => P::Unidentified(unnamed_code(other)),
+        other => match unnamed_index(other) {
+            0 => P::Unidentified(0),
+            index => P::Unnamed(index),
+        },
     }
 }
 
-/// Mã engine cấp cho phím winit có tên nhưng chưa có tên trong [`PhysicalKey`]: bit
-/// [`ENGINE_CODE_TAG`] cộng thứ tự cố định (khác nhau từng phím). Phím winit thêm ở bản sau (enum
-/// `#[non_exhaustive]`) ra `0` (không biết mã) cho tới khi được thêm vào bảng.
-fn unnamed_code(code: KeyCode) -> u32 {
-    let index = match code {
+/// Thứ tự engine cấp cho phím winit có tên nhưng chưa có tên trong [`PhysicalKey`]: cố định, khác
+/// nhau từng phím, từ `1`. Phím winit thêm ở bản sau (enum `#[non_exhaustive]`) ra `0` (không có
+/// trong bảng; thành `Unidentified(0)`) cho tới khi được thêm vào bảng.
+fn unnamed_index(code: KeyCode) -> u32 {
+    match code {
         KeyCode::Convert => 1,
         KeyCode::KanaMode => 2,
         KeyCode::Lang1 => 3,
@@ -361,9 +363,8 @@ fn unnamed_code(code: KeyCode) -> u32 {
         KeyCode::F33 => 71,
         KeyCode::F34 => 72,
         KeyCode::F35 => 73,
-        _ => return 0,
-    };
-    ENGINE_CODE_TAG | index
+        _ => 0,
+    }
 }
 
 pub(crate) fn map_cursor(icon: CursorIcon) -> WinitCursor {
@@ -712,18 +713,13 @@ mod tests {
     }
 
     #[test]
-    fn physical_unnamed_codes_get_distinct_engine_codes() {
+    fn physical_unnamed_codes_get_distinct_engine_indexes() {
         assert_eq!(UNNAMED_CODES.len(), 73);
         for &code in UNNAMED_CODES {
-            let PhysicalKey::Unidentified(raw) = map_physical(WinitPhysical::Code(code)) else {
-                panic!("{code:?} phải là Unidentified");
+            let PhysicalKey::Unnamed(index) = map_physical(WinitPhysical::Code(code)) else {
+                panic!("{code:?} phải là Unnamed");
             };
-            assert_ne!(raw & ENGINE_CODE_TAG, 0, "{code:?}: thiếu bit mã engine");
-            assert_ne!(
-                raw & !ENGINE_CODE_TAG,
-                0,
-                "{code:?}: thiếu trong bảng unnamed_code"
-            );
+            assert_ne!(index, 0, "{code:?}: thiếu trong bảng unnamed_index");
         }
     }
 
@@ -760,10 +756,22 @@ mod tests {
             native(NativeKeyCode::Android(42)),
             PhysicalKey::Unidentified(42)
         );
-        // Mã gốc có bit cao (không gặp thực tế) bị xoá bit để không trùng mã engine cấp.
+        // Mã gốc giữ nguyên kể cả bit cao: không va chạm với mã khác và không với `Unnamed`.
         assert_eq!(
-            native(NativeKeyCode::Xkb(ENGINE_CODE_TAG | 5)),
-            PhysicalKey::Unidentified(5)
+            native(NativeKeyCode::Xkb(0x8000_0005)),
+            PhysicalKey::Unidentified(0x8000_0005)
+        );
+        assert_ne!(
+            native(NativeKeyCode::Xkb(5)),
+            native(NativeKeyCode::Xkb(0x8000_0005))
+        );
+        assert_eq!(
+            native(NativeKeyCode::Android(u32::MAX)),
+            PhysicalKey::Unidentified(u32::MAX)
+        );
+        assert_ne!(
+            native(NativeKeyCode::Xkb(5)),
+            map_physical(WinitPhysical::Code(KeyCode::Lang3)) // Unnamed(5)
         );
         assert_eq!(
             native(NativeKeyCode::Unidentified),

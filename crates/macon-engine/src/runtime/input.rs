@@ -227,10 +227,6 @@ pub enum Key {
     Unidentified,
 }
 
-/// Bit cao của [`PhysicalKey::Unidentified`] đánh dấu mã do engine cấp (phím nền tảng nhận ra
-/// nhưng engine chưa đặt tên); không có bit này là mã quét gốc của hệ điều hành.
-pub(crate) const ENGINE_CODE_TAG: u32 = 0x8000_0000;
-
 /// Phím vật lý: VỊ TRÍ của phím trên bàn phím, không đổi theo Shift, Caps Lock, bố cục hay IME.
 ///
 /// Tên theo vị trí trên bàn phím US (chuẩn `KeyboardEvent.code` của W3C): nhấn phím ở vị trí
@@ -287,8 +283,8 @@ pub(crate) const ENGINE_CODE_TAG: u32 = 0x8000_0000;
 /// ```
 ///
 /// `#[non_exhaustive]`: sẽ còn thêm phím có tên, nên bên ngoài crate `match` phải có nhánh `_`.
-/// Phím nay là `Unidentified(mã)` có thể có tên riêng ở bản sau; ghép nhấn/nhả bằng `==` trong
-/// cùng một lần chạy không bị ảnh hưởng.
+/// Phím nay là `Unnamed(thứ tự)` hay `Unidentified(mã)` có thể có tên riêng ở bản sau; ghép nhấn/nhả
+/// bằng `==` trong cùng một lần chạy không bị ảnh hưởng.
 ///
 /// ```compile_fail,E0004
 /// // Thiếu nhánh `_`: phải KHÔNG biên dịch được (enum là `#[non_exhaustive]`).
@@ -456,16 +452,22 @@ pub enum PhysicalKey {
     F22,
     F23,
     F24,
-    /// Phím chưa có tên ở đây (vd. phím media, F25+), kèm mã thô ổn định trong một lần chạy.
+    /// Phím mà nền tảng nhận ra và đặt tên nhưng engine chưa đặt tên ở đây (vd. phím media, `F25`+,
+    /// `Lang1`), kèm thứ tự do engine cấp, khác `0`.
     ///
-    /// Hai sự kiện của CÙNG một phím có cùng mã, hai phím khác nhau có mã khác nhau, nên vẫn ghép
-    /// nhấn/nhả được bằng `==`. Riêng `Unidentified(0)` nghĩa là KHÔNG biết mã (hệ điều hành không
-    /// báo, hoặc kịch bản headless gõ ký tự ngoài bố cục US): mọi phím như vậy trùng nhau, nên ghép
-    /// nhấn/nhả bằng nó không tin được; khi đó dùng thêm phím logic.
+    /// Hai sự kiện của CÙNG một phím có cùng thứ tự, hai phím khác nhau có thứ tự khác nhau, nên
+    /// ghép nhấn/nhả được bằng `==`. Thứ tự chỉ để so sánh, KHÔNG phải hợp đồng: có thể đổi giữa
+    /// các bản khi engine đặt tên thêm phím (khi đó phím chuyển sang biến thể có tên).
+    Unnamed(u32),
+    /// Phím nền tảng không đặt tên, kèm mã quét gốc của hệ điều hành (scancode Windows, keycode
+    /// XKB/macOS/Android), giữ nguyên giá trị hệ điều hành báo. Không bao giờ trùng với
+    /// [`PhysicalKey::Unnamed`] vì hai biến thể khác nhau.
     ///
-    /// Giá trị chỉ để so sánh, KHÔNG phải hợp đồng: mã dưới `0x8000_0000` là mã quét gốc của hệ
-    /// điều hành (scancode Windows, keycode XKB/macOS/Android), mã có bit cao là mã engine cấp cho
-    /// phím mà nền tảng nhận ra nhưng engine chưa đặt tên. Mã có thể đổi giữa các bản và giữa các máy.
+    /// Hai sự kiện của CÙNG một phím có cùng mã, nên ghép nhấn/nhả được bằng `==`. Riêng
+    /// `Unidentified(0)` nghĩa là KHÔNG biết mã (hệ điều hành không báo, hoặc kịch bản headless gõ
+    /// ký tự ngoài bố cục US): mọi phím như vậy trùng nhau, nên ghép nhấn/nhả bằng nó không tin
+    /// được; khi đó dùng thêm phím logic. Mã chỉ có nghĩa trên máy báo nó (khác nhau giữa các hệ
+    /// điều hành), không phải hợp đồng.
     Unidentified(u32),
 }
 
