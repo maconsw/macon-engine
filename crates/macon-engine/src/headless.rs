@@ -353,7 +353,9 @@ impl InputScript {
     /// `Timer`, `Frame` và `ClipboardText`; các sự kiện này do driver tự phát, đưa vào kịch bản sẽ
     /// làm sai trình tự khung và hẹn giờ (hoặc giả kết quả clipboard). Cũng trả lỗi này với `ImePreedit` có `cursor` vi phạm hợp đồng của nó
     /// (đầu > cuối, vượt độ dài `text`, hoặc nằm giữa một ký tự UTF-8): đường cửa sổ bỏ cursor sai
-    /// thành `None`, còn kịch bản từ chối để lỗi của người viết test lộ ra thay vì bị che.
+    /// thành `None`, còn kịch bản từ chối để lỗi của người viết test lộ ra thay vì bị che. Cũng
+    /// trả lỗi này với `Key` có `text` mà đường cửa sổ không bao giờ phát: `text` ở lần nhả, chuỗi
+    /// rỗng, hay có ký tự điều khiển (xem [`PlatformEvent::with_text`]).
     /// Mọi sự kiện khác được nhận, kể cả `Resized` có kích thước không hợp lệ
     /// (0, âm, NaN): `push` không kiểm, và khung vẽ sau đó làm `HeadlessRunner::run` trả
     /// [`Error::InvalidSize`] thay vì panic. Trả [`Error::Budget`] nếu kịch bản đã đủ
@@ -375,6 +377,22 @@ impl InputScript {
                 text.len()
             )));
         }
+        if let PlatformEvent::Key {
+            state,
+            text: Some(text),
+            ..
+        } = &event
+            && (*state == ButtonState::Released
+                || text.is_empty()
+                || text.chars().any(char::is_control))
+        {
+            // Không đưa chuỗi vào lỗi (có thể lớn); trạng thái là đủ để tìm.
+            return Err(Error::InvalidEvent(format!(
+                "Key text is only set on a press, non-empty and without control characters \
+                 (got a {state:?} key with a {}-byte text)",
+                text.len()
+            )));
+        }
         self.check_room(1)?;
         // Đuôi trước: thường thêm theo thứ tự thời gian nên không cần tìm kiếm hay dịch chuyển.
         if self.events.last().is_none_or(|(last, _)| *last <= at) {
@@ -393,7 +411,10 @@ impl InputScript {
     }
 
     /// Gõ `text`: mỗi ký tự thành `Key` nhấn, rồi `TextInput`, rồi `Key` nhả, đúng thứ tự như
-    /// đường cửa sổ. Ký tự thứ `i` ở mốc `at + i * step`; ba sự kiện của một ký tự cùng mốc.
+    /// đường cửa sổ. Ký tự thứ `i` ở mốc `at + i * step`; ba sự kiện của một ký tự cùng mốc. Lần nhấn
+    /// sinh chữ có `text: Some(ký tự)` nên `TextInput` theo sau có nguồn là phím (xem
+    /// [`PlatformEvent::TextInput`]); chữ độc lập của IME thì dùng
+    /// [`with_ime_commit`](Self::with_ime_commit).
     ///
     /// Phím: dấu cách là `NamedKey::Space`, `\n` là `NamedKey::Enter`, `\t` là `NamedKey::Tab`,
     /// ký tự khác là `Key::Character`. Ký tự điều khiển (`\n`, `\t`) không sinh `TextInput`,
@@ -434,9 +455,16 @@ impl InputScript {
                     Modifiers::default(),
                 )
             };
-            added.push((when, key_event(ButtonState::Pressed)));
             if typed {
-                added.push((when, PlatformEvent::TextInput(ch.to_string())));
+                // Như đường cửa sổ: lần nhấn báo trước chữ của nó (`Key::text`), rồi `TextInput`.
+                let text = ch.to_string();
+                added.push((
+                    when,
+                    key_event(ButtonState::Pressed).with_text(text.clone()),
+                ));
+                added.push((when, PlatformEvent::TextInput(text)));
+            } else {
+                added.push((when, key_event(ButtonState::Pressed)));
             }
             added.push((when, key_event(ButtonState::Released)));
         }
@@ -486,6 +514,39 @@ impl InputScript {
             at,
             PlatformEvent::key_with_physical(key, physical, state, false, modifiers),
         )
+    }
+
+    /// Mô phỏng IME chốt chữ (`Ime::Commit`) tại mốc `at`: thêm `TextInput(text)` là văn bản
+    /// **độc lập**, như [`with`](Self::with) với `PlatformEvent::TextInput`. Headless không có IME
+    /// và không khử trùng: kịch bản ghi đúng chuỗi mà app nhận.
+    ///
+    /// Nguồn đúng theo quy tắc ở [`PlatformEvent::TextInput`]: không `Key` nào báo trước chuỗi này,
+    /// kể cả khi nó tới ngay sau một lần nhấn. Mô phỏng hai thứ tự mà Windows có thể sinh (thứ tự
+    /// thật chưa kiểm trên máy thật):
+    ///
+    /// - phím chốt chữ (IME xử lý, không chữ: `Key::Unidentified`, `text: None`) rồi commit;
+    /// - commit rồi phím có cùng chữ: engine đã bỏ chữ trùng của phím, nên lần nhấn có
+    ///   `text: None` (dùng [`with_key`](Self::with_key), không dùng [`type_text`](Self::type_text)).
+    ///
+    /// ```
+    /// use std::time::Duration;
+    /// use macon_engine::headless::InputScript;
+    /// use macon_engine::input::{ButtonState, Key, Modifiers, PhysicalKey};
+    ///
+    /// let none = Modifiers::default();
+    /// let ms = Duration::from_millis;
+    /// // Phím chốt chữ (IME đang xử lý) rồi commit "ấ" ngay sau, cùng mốc.
+    /// let script = InputScript::new()
+    ///     .with_key(ms(10), Key::Unidentified, PhysicalKey::KeyS, ButtonState::Pressed, none)
+    ///     .unwrap()
+    ///     .with_ime_commit(ms(10), "ấ")
+    ///     .unwrap()
+    ///     .with_key(ms(11), Key::Unidentified, PhysicalKey::KeyS, ButtonState::Released, none)
+    ///     .unwrap();
+    /// assert_eq!(script.len(), 3);
+    /// ```
+    pub fn with_ime_commit(self, at: Duration, text: impl Into<String>) -> Result<Self, Error> {
+        self.with(at, PlatformEvent::TextInput(text.into()))
     }
 
     /// Số sự kiện trong kịch bản.
@@ -2238,12 +2299,15 @@ mod tests {
         assert_eq!(
             script.events,
             vec![
-                (ms(10), key(a(), unknown, ButtonState::Pressed)),
+                (
+                    ms(10),
+                    key(a(), unknown, ButtonState::Pressed).with_text("ấ")
+                ),
                 (ms(10), PlatformEvent::TextInput("ấ".into())),
                 (ms(10), key(a(), unknown, ButtonState::Released)),
                 (
                     ms(14),
-                    key(space(), PhysicalKey::Space, ButtonState::Pressed)
+                    key(space(), PhysicalKey::Space, ButtonState::Pressed).with_text(" ")
                 ),
                 (ms(14), PlatformEvent::TextInput(" ".into())),
                 (
@@ -2252,16 +2316,70 @@ mod tests {
                 ),
             ]
         );
-        // Enter/Tab là phím điều khiển: không sinh TextInput (như đường cửa sổ).
+        // Enter/Tab là phím điều khiển: không sinh TextInput (như đường cửa sổ), và lần nhấn không
+        // báo chữ.
         let script = InputScript::new()
             .type_text(Duration::ZERO, "\n", ms(1))
             .unwrap();
         assert_eq!(script.len(), 2);
-        assert!(
-            script
-                .events
-                .iter()
-                .all(|(_, e)| !matches!(e, PlatformEvent::TextInput(_)))
+        assert!(script.events.iter().all(|(_, e)| !matches!(
+            e,
+            PlatformEvent::TextInput(_) | PlatformEvent::Key { text: Some(_), .. }
+        )));
+    }
+
+    #[test]
+    fn key_text_the_window_path_never_emits_is_rejected() {
+        let none = Modifiers::default();
+        let press = PlatformEvent::key(
+            Key::Character("a".into()),
+            ButtonState::Pressed,
+            false,
+            none,
+        );
+        let release = PlatformEvent::key(
+            Key::Character("a".into()),
+            ButtonState::Released,
+            false,
+            none,
+        );
+        for bad in [
+            release.clone().with_text("a"), // chữ ở lần nhả
+            press.clone().with_text(""),    // chuỗi rỗng
+            press.clone().with_text("\r"),  // ký tự điều khiển
+            press.clone().with_text("a\u{8}"),
+        ] {
+            let mut script = InputScript::new();
+            let r = script.push(Duration::ZERO, bad.clone());
+            assert!(matches!(r, Err(Error::InvalidEvent(_))), "{bad:?}: {r:?}");
+            assert!(script.is_empty());
+        }
+        // Lần nhấn (kể cả lặp) có chữ hợp lệ, và lần nhả không chữ, thì được.
+        let repeat =
+            PlatformEvent::key(Key::Character("a".into()), ButtonState::Pressed, true, none);
+        let script = InputScript::new()
+            .with(ms(1), press.with_text("ấ"))
+            .unwrap()
+            .with(ms(2), repeat.with_text("a"))
+            .unwrap()
+            .with(ms(3), release)
+            .unwrap();
+        assert_eq!(script.len(), 3);
+    }
+
+    #[test]
+    fn with_ime_commit_adds_a_bare_text_input() {
+        let script = InputScript::new()
+            .with_ime_commit(ms(5), "ấ")
+            .unwrap()
+            .with_ime_commit(ms(5), String::from("ơ"))
+            .unwrap();
+        assert_eq!(
+            script.events,
+            [
+                (ms(5), PlatformEvent::TextInput("ấ".into())),
+                (ms(5), PlatformEvent::TextInput("ơ".into())),
+            ]
         );
     }
 

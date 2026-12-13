@@ -65,21 +65,145 @@ fn typed_text_reaches_the_app_as_key_text_key_per_character() {
     }
     let log = log.lock().unwrap();
     let c = |s: &str| Key::Character(s.into());
+    // Lần nhấn báo trước chữ của nó (`text`), như đường cửa sổ.
+    let press = |s: &str| key(c(s), ButtonState::Pressed).with_text(s);
     // Dấu '!' làm app thoát nên 'x' không tới.
     assert_eq!(
         log[1..],
         [
-            key(c("h"), ButtonState::Pressed),
+            press("h"),
             PlatformEvent::TextInput("h".into()),
             key(c("h"), ButtonState::Released),
-            key(c("i"), ButtonState::Pressed),
+            press("i"),
             PlatformEvent::TextInput("i".into()),
             key(c("i"), ButtonState::Released),
-            key(c("!"), ButtonState::Pressed),
+            press("!"),
             PlatformEvent::TextInput("!".into()),
         ]
     );
     assert!(matches!(log[0], PlatformEvent::Resized { .. }));
+    assert_eq!(
+        text_sources(&log),
+        [
+            ("h".to_owned(), true),
+            ("i".to_owned(), true),
+            ("!".to_owned(), true)
+        ]
+    );
+}
+
+/// Nguồn của từng `TextInput` theo quy tắc ở tài liệu `PlatformEvent::TextInput`, đọc từ sự kiện
+/// app đã nhận: `true` nếu là chữ của phím (tới ngay sau `Key` có `text` bằng nó), `false` nếu
+/// độc lập (IME commit).
+fn text_sources(events: &[PlatformEvent]) -> Vec<(String, bool)> {
+    let mut announced: Option<String> = None;
+    let mut sources = Vec::new();
+    for event in events {
+        match event {
+            PlatformEvent::Key { text, .. } => announced.clone_from(text),
+            PlatformEvent::TextInput(text) => {
+                let from_key = announced.take().as_ref() == Some(text);
+                sources.push((text.clone(), from_key));
+            }
+            PlatformEvent::ClipboardText(_) => {}
+            _ => announced = None,
+        }
+    }
+    sources
+}
+
+/// Chạy `script` và trả các sự kiện app nhận sau `Resized` đầu tiên; `None` nếu thiếu font.
+fn delivered(script: InputScript) -> Option<Vec<PlatformEvent>> {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let runner = HeadlessRunner::new(config(ms(100))).with_script(script);
+    finish(runner.run(Log(log.clone()), |_| {}))?;
+    let log = log.lock().unwrap();
+    assert!(matches!(log[0], PlatformEvent::Resized { .. }), "{log:?}");
+    Some(log[1..].to_vec())
+}
+
+fn key_at(physical: PhysicalKey, key: Key, state: ButtonState) -> PlatformEvent {
+    PlatformEvent::key_with_physical(key, physical, state, false, Modifiers::default())
+}
+
+#[test]
+fn an_ime_commit_right_after_a_textless_key_press_is_independent_text() {
+    // Kịch bản của Codex u6-r4: phím chốt chữ do IME xử lý (`Key::Unidentified`, không chữ), rồi
+    // commit "ấ" NGAY SAU, cùng mốc, trước lần nhả.
+    let press = key_at(PhysicalKey::KeyS, Key::Unidentified, ButtonState::Pressed);
+    let release = key_at(PhysicalKey::KeyS, Key::Unidentified, ButtonState::Released);
+    let script = InputScript::new()
+        .with(ms(10), press.clone())
+        .unwrap()
+        .with_ime_commit(ms(10), "ấ")
+        .unwrap()
+        .with(ms(10), release.clone())
+        .unwrap();
+    let Some(events) = delivered(script) else {
+        return;
+    };
+    assert_eq!(
+        events,
+        [press, PlatformEvent::TextInput("ấ".into()), release]
+    );
+    assert_eq!(text_sources(&events), [("ấ".to_owned(), false)]);
+}
+
+#[test]
+fn an_ime_commit_right_after_key_text_is_independent_and_the_key_text_is_not_lost() {
+    // Phím sinh chữ "a" (báo trước, rồi `TextInput("a")`), rồi commit "ấ" ngay sau, trước lần nhả.
+    let c = |s: &str| Key::Character(s.into());
+    let press = key_at(PhysicalKey::KeyA, c("a"), ButtonState::Pressed).with_text("a");
+    let release = key_at(PhysicalKey::KeyA, c("a"), ButtonState::Released);
+    let script = InputScript::new()
+        .with(ms(10), press.clone())
+        .unwrap()
+        .with(ms(10), PlatformEvent::TextInput("a".into()))
+        .unwrap()
+        .with_ime_commit(ms(10), "ấ")
+        .unwrap()
+        .with(ms(10), release.clone())
+        .unwrap();
+    let Some(events) = delivered(script) else {
+        return;
+    };
+    assert_eq!(
+        events,
+        [
+            press,
+            PlatformEvent::TextInput("a".into()),
+            PlatformEvent::TextInput("ấ".into()),
+            release,
+        ]
+    );
+    assert_eq!(
+        text_sources(&events),
+        [("a".to_owned(), true), ("ấ".to_owned(), false)]
+    );
+}
+
+#[test]
+fn an_ime_commit_right_before_the_key_of_the_same_text_is_independent_text() {
+    // Thứ tự ngược: commit "ê" tới TRƯỚC, rồi phím có cùng chữ. Đường cửa sổ bỏ chữ trùng của phím
+    // (`TextDedup`), nên lần nhấn có `text: None` và không có `TextInput` thứ hai.
+    let c = |s: &str| Key::Character(s.into());
+    let press = key_at(PhysicalKey::KeyE, c("ê"), ButtonState::Pressed);
+    let release = key_at(PhysicalKey::KeyE, c("ê"), ButtonState::Released);
+    let script = InputScript::new()
+        .with_ime_commit(ms(10), "ê")
+        .unwrap()
+        .with(ms(10), press.clone())
+        .unwrap()
+        .with(ms(10), release.clone())
+        .unwrap();
+    let Some(events) = delivered(script) else {
+        return;
+    };
+    assert_eq!(
+        events,
+        [PlatformEvent::TextInput("ê".into()), press, release]
+    );
+    assert_eq!(text_sources(&events), [("ê".to_owned(), false)]);
 }
 
 #[test]
