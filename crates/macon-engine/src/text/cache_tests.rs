@@ -7,7 +7,7 @@ use super::cache::{
     LAYOUT_CACHE_CAP, LAYOUT_CACHE_MAX_BYTES, LayoutCache, LayoutKey, SEEN_GENERATION,
     ScanResistantCache, SeenFilter, TEXT_CACHE_NAME, entry_bytes,
 };
-use super::footprint::stops_built;
+use super::footprint::{placed_built, stops_built};
 use super::*;
 use crate::geometry::Color;
 use crate::memory::{CacheDesc, CacheKind, MemoryLedger, MemoryProfile};
@@ -1379,4 +1379,87 @@ fn attached_cache_reports_caret_stops_at_the_next_operation() {
     assert_eq!(system.cache.bytes(), before + stops, "đã cộng điểm dừng");
     assert_eq!(ledger_held(&ledger), (before + stops) as u64);
     assert_eq!(text_denied(&ledger), 0);
+}
+
+/// Codex r0-mem-r3 (chặn): một luồng dựng phần lười của bố cục đã lưu đúng lúc cache đối chiếu. Lịch
+/// xen kẽ được ép bằng `Barrier` (không ngủ): luồng dựng dừng ở móc NGAY TRƯỚC khi `get_or_init` công
+/// bố giá trị (`lazy_hook`), cache thao tác (trúng mục, `sync_lazy`) và đối chiếu (`reconcile`) lúc đó,
+/// rồi luồng dựng mới công bố. Mô hình tham chiếu: sau thao tác kế tiếp, tổng byte bằng
+/// `entry_bytes` của bố cục tính lại từ đầu, tức phần lười không bị bỏ sót.
+///
+/// Đột biến kiểm: bật cờ bên trong closure của `get_or_init` (trước móc, như bản cũ) thì lần đối
+/// chiếu xen giữa hạ cờ mà chưa thấy giá trị, và test này hỏng ở `assert_eq!` cuối.
+fn lazy_part_published_during_reconcile_is_counted(
+    what: &str,
+    build: fn(&TextLayout),
+    built: fn(&TextLayout) -> Option<usize>,
+) {
+    use super::layout::lazy_hook;
+    use std::sync::Barrier;
+
+    let style = TextStyle::new(14.0);
+    let text = "phần lười dựng ở luồng khác, chữ Việt";
+    let mut system = system();
+    let layout = system.layout_text(text, &style, &[]).unwrap();
+    let before = system.cache.bytes();
+    assert_eq!(before, entry_bytes(&layout), "{what}: chưa có phần lười");
+    let reached = Arc::new(Barrier::new(2));
+    let resume = Arc::new(Barrier::new(2));
+    let builder = {
+        let layout = layout.clone();
+        let (reached, resume) = (Arc::clone(&reached), Arc::clone(&resume));
+        std::thread::spawn(move || {
+            lazy_hook::set_before_publish(move || {
+                reached.wait();
+                resume.wait();
+            });
+            build(&layout);
+        })
+    };
+    // Luồng dựng đã dựng xong nhưng CHƯA công bố: thao tác của cache xen vào đúng lúc này.
+    reached.wait();
+    assert!(built(&layout).is_none(), "{what}: chưa công bố");
+    let shapes = shapes_during(&mut system, |s| {
+        s.measure(text, &style);
+    });
+    assert_eq!(shapes, 0, "{what}: trúng mục");
+    system.reconcile_memory();
+    assert_eq!(
+        system.cache.bytes(),
+        before,
+        "{what}: chưa công bố thì chưa cộng"
+    );
+    resume.wait();
+    builder.join().expect("luồng dựng không panic");
+    let part = built(&layout).expect("đã công bố");
+    // Thao tác kế tiếp của cache (không có lần đối chiếu mỗi khung) phải cộng phần vừa công bố.
+    system.measure(text, &style);
+    assert_eq!(
+        system.cache.bytes(),
+        entry_bytes(&layout),
+        "{what}: bộ đếm khớp mô hình tham chiếu"
+    );
+    assert_eq!(system.cache.bytes(), before + part);
+}
+
+#[test]
+fn caret_stops_published_during_reconcile_are_counted_at_the_next_operation() {
+    lazy_part_published_during_reconcile_is_counted(
+        "điểm dừng caret",
+        |layout| {
+            let _ = layout.caret_rect(0, Affinity::Downstream);
+        },
+        stops_built,
+    );
+}
+
+#[test]
+fn placed_glyphs_published_during_reconcile_are_counted_at_the_next_operation() {
+    lazy_part_published_during_reconcile_is_counted(
+        "glyph đã dàn",
+        |layout| {
+            let _ = layout.placed_glyphs();
+        },
+        placed_built,
+    );
 }

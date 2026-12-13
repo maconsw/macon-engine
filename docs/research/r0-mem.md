@@ -45,7 +45,7 @@ sổ) cũng cho số cùng bậc, cùng số shape (bảng đầy đủ không c
 
 ## 2. Sai số bộ đếm cache chữ so với RSS (QĐ-13 bước 2-3)
 
-Bộ đếm mới (`text/footprint.rs`, `entry_bytes` ở `text/cache.rs`) cộng dung lượng thật của các vùng nhớ mà
+Bộ đếm mới (`text/footprint.rs`, `entry_bytes_of` ở `text/cache.rs`) cộng dung lượng thật của các vùng nhớ mà
 bố cục giữ: `Vec` dòng, span/từ/glyph đã shape, dòng và glyph đã dàn của cosmic-text, chuỗi, span, đầu
 dòng, glyph đã dàn (`placed`) và điểm dừng caret (`stops`) khi đã dựng, phần đầu `Arc`, phần cố định của
 cache, và 16 byte mỗi khối cấp phát. Phần lười được cộng lại: glyph đã dàn được ĐẶT TRƯỚC rồi mới dựng (đường
@@ -90,6 +90,42 @@ ngắn) đến −13% (bộ đếm cao hơn RSS, chuỗi 2000 byte). Ước lư�
 Hệ quả cho trần: cùng con số 32 MiB nay tính bằng byte thật, nên cache chứa ít mục hơn trước khoảng bằng tỉ
 lệ "thật / ước lượng #87" (khoảng 1,0–2,0 lần tuỳ độ dài và việc bố cục đã vẽ hay chưa). Trần 32 MiB KHÔNG đổi
 (ADR 0017 Q11, mục 7.1 (4)). QĐ-13 bước 4 (đường cong tỉ lệ trúng ở 16/24/32 MiB, R0-BENCH) vẫn chưa làm.
+
+### 2.1. Kế toán phần lười: ai cộng byte ở đâu, cờ nào hạ khi nào, thứ tự công bố
+
+Phần lười (`placed`, `stops`) nằm trong `OnceLock` dùng chung giữa mọi bản sao của một `TextLayout`, nên có
+thể được dựng ở luồng khác với luồng giữ `TextSystem` (bản sao gửi sang luồng khác). Bộ đếm của cache
+(`ScanResistantCache`, `&mut`) chỉ đổi ở luồng giữ `TextSystem`; luồng dựng chỉ bật một cờ nguyên tử.
+
+| Phần | Dựng ở đâu | Ai cộng byte, ở đâu | Đánh dấu "đã tính" |
+|---|---|---|---|
+| Phần đã shape, phần cố định | `shape_layout` (trượt cache) | `Entry::new` rồi đặt trước (`reserve_with`) TRƯỚC khi lưu | (không lười) |
+| Phần lười đã có lúc chèn | trước khi chèn | `Entry::new`: byte và cờ "đã tính" từ CÙNG một lần đọc `OnceLock::get` | `placed_counted`/`stops_counted` = `true` |
+| Glyph đã dàn, đường vẽ | `layout_spans` → `placed_glyphs` | `grow_placed`: đặt trước `placed_bytes(glyphs)` TRƯỚC khi dựng | `placed_counted` = `true` khi được cấp, trước khi dựng |
+| Glyph đã dàn, ngoài đường vẽ | `placed_glyphs` trên bản sao (mọi luồng) | `reconcile` → `count_lazy` → `newly_built_lazy` | cùng lần đọc với lần cộng |
+| Điểm dừng caret | API caret của `TextLayout` (mọi luồng) | `reconcile` → `count_lazy` → `newly_built_lazy` | cùng lần đọc với lần cộng |
+
+Cờ `lazy_built` (một `AtomicBool`, `Arc` dùng chung giữa cache và mọi bố cục nó đã lưu):
+
+| Việc | Ở đâu | Khi nào | Thứ tự bộ nhớ |
+|---|---|---|---|
+| Bật | `TextLayout::init_lazy` | SAU khi `get_or_init` trả về (giá trị đã công bố), chỉ ở luồng thực sự dựng | `swap(true, Release)` (đọc-sửa-ghi) |
+| Đọc | `sync_lazy`, đầu `get`/`insert`/`grow_placed` | mỗi thao tác của cache; bật thì gọi `reconcile` | `load(Acquire)` |
+| Hạ | `reconcile` (cả lần đối chiếu mỗi khung của runner) | TRƯỚC khi đếm `count_lazy` | `swap(false, Acquire)` |
+
+Cờ "đã tính" của từng mục chỉ đổi dưới `&mut` của cache và không bao giờ hạ (mục bị loại thì mất cùng mục).
+
+Vì sao không bỏ sót: gọi P là lần công bố của luồng dựng, M là lần bật cờ ngay sau P, R là lần hạ cờ của
+một lần đối chiếu. (a) R đọc được M (hoặc một lần bật sau M; mọi lần bật là đọc-sửa-ghi nên nằm trong chuỗi
+release của M) thì R đồng bộ với M, nên `count_lazy` ngay sau R thấy giá trị P và cộng nó. (b) R đứng trước M
+trong thứ tự sửa đổi của cờ thì sau R cờ vẫn bật, nên thao tác kế tiếp (hoặc khung kế tiếp) đối chiếu lại và
+cộng. Không có trường hợp thứ ba. Bản trước bật cờ BÊN TRONG closure của `get_or_init` (M trước P): R xen
+giữa M và P hạ cờ mà `count_lazy` chưa thấy giá trị, phần đó bị bỏ sót tới lần dựng lười kế tiếp hoặc lần đối
+chiếu mỗi khung (không có khi `TextSystem` dùng độc lập).
+
+Test mô hình tham chiếu: `text::cache_tests::*_published_during_reconcile_are_counted_at_the_next_operation`
+ép lịch (b) bằng `Barrier` và móc `lazy_hook` ngay trước khi công bố (không ngủ), rồi so bộ đếm với
+`entry_bytes` tính lại từ đầu. Đột biến "bật cờ trong closure" làm hai test này hỏng.
 
 ## 3. Đỉnh `H_k` và RSS theo hồ sơ, lần chuyển Balanced → LowMemory (QĐ-12.4)
 

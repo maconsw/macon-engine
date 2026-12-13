@@ -15,7 +15,7 @@ use crate::memory::{CacheDesc, CacheError, CacheKind, CacheLink, MemoryLedger, R
 /// Số bố cục tối đa giữ trong bộ nhớ đệm của một [`TextSystem`].
 pub(super) const LAYOUT_CACHE_CAP: usize = 2048;
 
-/// Tổng bộ nhớ tối đa (byte, theo kế toán thật của [`entry_bytes`]) của các bố cục trong bộ nhớ đệm
+/// Tổng bộ nhớ tối đa (byte, theo kế toán thật của [`entry_bytes_of`]) của các bố cục trong bộ nhớ đệm
 /// khi KHÔNG gắn sổ cái (giới hạn thứ hai, cạnh số mục). Gắn sổ cái (đường cửa sổ và headless) thì
 /// giới hạn là hạn mức của cache trong sổ nếu nhỏ hơn: loại `TextLayout` có 32 MiB ở mọi hồ sơ cho
 /// tới khi QĐ-13 xong (ADR 0017 Q11), nên mặc định hai giới hạn bằng nhau.
@@ -39,13 +39,16 @@ const ENTRY_OVERHEAD: usize = std::mem::size_of::<Slot>()
     + 4 * std::mem::size_of::<u32>()
     + ALLOC_OVERHEAD;
 
-/// Byte thật (theo cấu trúc) của một mục giữ `layout`: phần đã shape, phần lười đã dựng (glyph đã
-/// dàn, điểm dừng caret) và phần cố định của cache.
+/// Byte thật (theo cấu trúc) của một mục giữ `layout`: phần đã shape, phần lười đã dựng (`placed`:
+/// glyph đã dàn, `stops`: điểm dừng caret; `None` là chưa dựng) và phần cố định của cache.
+fn entry_bytes_of(layout: &TextLayout, placed: Option<usize>, stops: Option<usize>) -> usize {
+    ENTRY_OVERHEAD + base_bytes(layout) + placed.unwrap_or(0) + stops.unwrap_or(0)
+}
+
+/// [`entry_bytes_of`] với phần lười đọc từ chính `layout` (mô hình tham chiếu của test).
+#[cfg(test)]
 pub(super) fn entry_bytes(layout: &TextLayout) -> usize {
-    ENTRY_OVERHEAD
-        + base_bytes(layout)
-        + placed_built(layout).unwrap_or(0)
-        + stops_built(layout).unwrap_or(0)
+    entry_bytes_of(layout, placed_built(layout), stops_built(layout))
 }
 
 /// Văn bản dài hơn (byte) thì không đưa vào bộ nhớ đệm.
@@ -221,13 +224,17 @@ struct Entry {
 
 impl Entry {
     fn new(key: &LayoutKey<'_>, layout: TextLayout) -> Self {
+        // Byte và cờ "đã tính" lấy từ CÙNG một lần đọc mỗi phần lười: phần công bố giữa hai lần đọc
+        // không thể bị đánh dấu đã tính mà chưa cộng.
+        let placed = placed_built(&layout);
+        let stops = stops_built(&layout);
         Self {
             size: key.size,
             family: key.family,
             max_width: key.max_width,
-            bytes: entry_bytes(&layout),
-            placed_counted: layout.placed.get().is_some(),
-            stops_counted: layout.stops.get().is_some(),
+            bytes: entry_bytes_of(&layout, placed, stops),
+            placed_counted: placed.is_some(),
+            stops_counted: stops.is_some(),
             layout,
         }
     }
@@ -618,7 +625,7 @@ pub(super) struct ScanResistantCache {
 /// Số mục tối đa của vùng thử.
 pub(super) const PROBATION_CAP: usize = 64;
 
-/// Bộ nhớ tối đa của vùng thử (byte, tính bằng [`entry_bytes`]).
+/// Bộ nhớ tối đa của vùng thử (byte, tính bằng [`entry_bytes_of`]).
 pub(super) const PROBATION_MAX_BYTES: usize = 4 * 1024 * 1024;
 
 impl Default for ScanResistantCache {
@@ -660,7 +667,7 @@ impl ScanResistantCache {
     /// Có phần lười dựng ngoài đường đặt trước từ lần trước thì đối chiếu ngay (cộng byte, báo sổ,
     /// đuổi về giới hạn). Không có thì O(1): một lần đọc nguyên tử.
     fn sync_lazy(&mut self) {
-        if self.lazy_built.load(Ordering::Relaxed) {
+        if self.lazy_built.load(Ordering::Acquire) {
             self.reconcile();
         }
     }
@@ -866,8 +873,10 @@ impl ScanResistantCache {
     /// dàn), báo số thật bằng `report_cache` nếu gắn sổ, rồi tự đuổi về dưới giới hạn byte nếu vượt
     /// (cả khi dùng độc lập). O(số mục).
     pub(super) fn reconcile(&mut self) {
-        // Hạ cờ TRƯỚC khi đếm: phần dựng xen giữa (luồng khác) bật lại cờ, không bị bỏ sót.
-        self.lazy_built.store(false, Ordering::Relaxed);
+        // Hạ cờ TRƯỚC khi đếm, bằng `swap` `Acquire`: đọc được lần bật nào thì thấy mọi phần đã công
+        // bố trước nó (bố cục bật cờ SAU khi công bố, `TextLayout::init_lazy`). Phần công bố sau lần
+        // hạ này bật lại cờ, nên thao tác kế tiếp đếm nó: không có lịch xen kẽ nào hạ cờ rồi bỏ sót.
+        self.lazy_built.swap(false, Ordering::Acquire);
         self.main.count_lazy();
         self.probation.count_lazy();
         if let Some(link) = &self.link {

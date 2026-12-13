@@ -283,11 +283,7 @@ impl TextLayout {
     }
 
     fn lines(&self) -> &[LineStops] {
-        self.stops.get_or_init(|| {
-            let lines = self.compute_lines();
-            self.mark_lazy_built();
-            lines
-        })
+        self.init_lazy(&self.stops, || self.compute_lines())
     }
 
     /// Hình chữ nhật caret của `index` (dp): rộng 0, cao bằng dòng; UI tự vẽ bề dày. `index` phải là
