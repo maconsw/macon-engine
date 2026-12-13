@@ -473,8 +473,15 @@ impl InputScript {
 ///   khung xin trong `RedrawRequested` có mốc không sớm hơn lúc đó cộng một nhịp (khoảng 16,7 ms).
 /// - Dấu tạo là thứ tự được tạo: mọi sự kiện kịch bản có trước khi chạy (giữ thứ tự đã thêm), rồi
 ///   hẹn giờ, khung và `Woken` theo lúc chúng được tạo. Khung xin trong một callback được tạo khi
-///   callback trả về, tức sau các hẹn chính callback đó đặt. Một khung hay `Woken` đang chờ gộp mọi
-///   yêu cầu cùng loại tới sau, cho tới khi được phát.
+///   callback trả về, tức sau các hẹn chính callback đó đặt. Một `Woken` đang chờ gộp mọi
+///   `Proxy::wake` tới sau, cho tới khi được phát.
+/// - Gộp khung: chỉ có một khung chờ. Yêu cầu khung rõ ràng (`request_redraw`, hẹn redraw,
+///   `Proxy::request_redraw`) có mốc không sớm hơn mốc khung chờ thì gộp vào đó; sớm hơn thì khung
+///   được ĐẶT LẠI tại mốc của yêu cầu (khung chờ luôn ở `min(mốc khung chờ, mốc yêu cầu)`, dấu tạo
+///   là của yêu cầu này). Vd. ở `RedrawMode::Continuous`, sau khung 0 ms khung kế chờ tới 16,667 ms;
+///   hẹn redraw đến hạn ở 5 ms đưa khung đó về 5 ms, nên với `duration` 10 ms hẹn vẫn có khung.
+///   Khung do vẽ liên tục tự xin chỉ lấp chỗ trống: nó không kéo khung đã hẹn sớm lên, nên sự kiện
+///   thường giữa hai khung không phá nhịp 16,667 ms.
 ///
 /// Hệ quả khi hòa mốc: kịch bản trước hẹn giờ, hẹn giờ và khung theo thứ tự tạo. Giới hạn công bằng:
 /// khi một khung đang chờ đã tới mốc, chỉ những việc có sẵn lúc nó được xin (hoặc tạo sau nhưng có
@@ -728,7 +735,10 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
                 renderer.set_budget(budget);
             }
         }
-        if settle(is_redraw, &mut commands) {
+        let settled_draw = settle(is_redraw, &mut commands);
+        // Yêu cầu khung rõ ràng (khác khung tự xin vì đang vẽ liên tục): được kéo khung chờ sớm lên.
+        let explicit_redraw = commands.redraw && !commands.exit;
+        if settled_draw {
             let renderer = match &mut self.renderer {
                 Some(renderer) => renderer,
                 none => {
@@ -760,7 +770,7 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
             true,
             false,
         );
-        if outcome.request_redraw && self.frame.is_none() {
+        if outcome.request_redraw {
             let mut mark = now;
             // Vẽ liên tục: khung kế tiếp không sớm hơn một nhịp sau khung này.
             if is_redraw
@@ -769,9 +779,25 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
             {
                 mark = mark.max(paced);
             }
-            self.frame = Some(self.pending(mark));
+            if explicit_redraw {
+                self.request_frame(mark);
+            } else if self.frame.is_none() {
+                // Khung tự xin vì đang vẽ liên tục chỉ lấp chỗ trống, không kéo khung đã hẹn sớm lên:
+                // nếu không, mọi sự kiện thường giữa hai khung sẽ phá nhịp.
+                self.frame = Some(self.pending(mark));
+            }
         }
         Ok(outcome.exit)
+    }
+
+    /// Yêu cầu khung rõ ràng có mốc `mark`. Chưa có khung chờ, hoặc `mark` sớm hơn mốc khung chờ
+    /// thì khung được (đặt lại) tại `mark`; ngược lại gộp vào khung chờ. Kết quả: khung chờ luôn ở
+    /// `min(mốc khung chờ, mốc yêu cầu)`. Khung đặt lại lấy dấu tạo mới (mốc của nó đến từ yêu
+    /// cầu này).
+    fn request_frame(&mut self, mark: Instant) {
+        if self.frame.is_none_or(|f| mark < f.mark) {
+            self.frame = Some(self.pending(mark));
+        }
     }
 
     /// Một khung hoặc `Woken` mới có mốc `mark`, dấu tạo lấy ngay lúc này (xem [`Stamp`]).
@@ -793,8 +819,8 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
         if requests.woken && self.woken.is_none() {
             self.woken = Some(self.pending(now));
         }
-        if requests.redraw && self.frame.is_none() {
-            self.frame = Some(self.pending(now));
+        if requests.redraw {
+            self.request_frame(now);
         }
     }
 
@@ -835,9 +861,7 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
             Source::Timer => match self.timers.pop_next() {
                 Some((id, TimerKind::Notify)) => self.deliver(PlatformEvent::Timer(id)),
                 Some((_, TimerKind::Redraw)) => {
-                    if self.frame.is_none() {
-                        self.frame = Some(self.pending(mark));
-                    }
+                    self.request_frame(mark);
                     Ok(false)
                 }
                 None => Ok(false),
@@ -2236,6 +2260,126 @@ mod tests {
         assert_eq!(*log.lock().unwrap(), ["a", "c", "b"]);
     }
 
+    /// Bật vẽ liên tục ở `Resized`, rồi ghi `(nhãn, thời điểm tính từ lúc bắt đầu)` của khung và hẹn.
+    /// `redraw_after`: `request_redraw_after` ở `Resized`; `notify_after`: một hẹn `Timer` ở
+    /// `Resized`, và `redraw_on_timer` cho hẹn đó gọi `request_redraw` khi nổ.
+    struct ContinuousProbe {
+        origin: Option<Instant>,
+        redraw_after: Option<Duration>,
+        notify_after: Option<Duration>,
+        redraw_on_timer: bool,
+        log: Arc<Mutex<Vec<(&'static str, Duration)>>>,
+    }
+
+    impl ContinuousProbe {
+        fn new(log: &Arc<Mutex<Vec<(&'static str, Duration)>>>) -> Self {
+            Self {
+                origin: None,
+                redraw_after: None,
+                notify_after: None,
+                redraw_on_timer: false,
+                log: log.clone(),
+            }
+        }
+    }
+
+    impl App for ContinuousProbe {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            let origin = *self.origin.get_or_insert(ctx.now);
+            let at = ctx.now.duration_since(origin);
+            match event {
+                PlatformEvent::Resized { .. } => {
+                    ctx.set_redraw_mode(RedrawMode::Continuous);
+                    if let Some(after) = self.redraw_after {
+                        ctx.request_redraw_after(after).unwrap();
+                    }
+                    if let Some(after) = self.notify_after {
+                        ctx.set_timer_after(after).unwrap();
+                    }
+                }
+                PlatformEvent::Timer(_) => {
+                    if self.redraw_on_timer {
+                        ctx.request_redraw();
+                    }
+                    self.log.lock().unwrap().push(("timer", at));
+                }
+                PlatformEvent::RedrawRequested => self.log.lock().unwrap().push(("frame", at)),
+                _ => {}
+            }
+        }
+    }
+
+    fn frames_of(log: &Arc<Mutex<Vec<(&'static str, Duration)>>>) -> Vec<Duration> {
+        let log = log.lock().unwrap();
+        log.iter()
+            .filter(|(what, _)| *what == "frame")
+            .map(|(_, at)| *at)
+            .collect()
+    }
+
+    /// Codex r5 (nên sửa): ở `Continuous`, sau khung 0 ms khung kế tiếp chờ tới 16,667 ms; hẹn redraw
+    /// đến hạn ở 5 ms từng bị gộp vào khung đó nên `duration = 10 ms` không có khung nào cho hẹn.
+    /// Yêu cầu khung rõ ràng đến hạn sớm hơn khung đang chờ thì khung được đặt lại sớm hơn.
+    #[test]
+    fn a_redraw_timer_due_before_the_paced_frame_moves_the_frame_earlier() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut app = ContinuousProbe::new(&log);
+        app.redraw_after = Some(ms(5));
+        drive_virtual(virtual_config(ms(10)), InputScript::new(), app).unwrap();
+        assert_eq!(frames_of(&log), [Duration::ZERO, ms(5)]);
+    }
+
+    /// Cùng quy tắc cho `request_redraw` gọi trong một callback không phải khung.
+    #[test]
+    fn request_redraw_in_a_callback_before_the_paced_frame_moves_the_frame_earlier() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut app = ContinuousProbe::new(&log);
+        app.notify_after = Some(ms(5));
+        app.redraw_on_timer = true;
+        drive_virtual(virtual_config(ms(10)), InputScript::new(), app).unwrap();
+        assert_eq!(frames_of(&log), [Duration::ZERO, ms(5)]);
+    }
+
+    /// Khung tự xin vì đang vẽ liên tục không kéo khung đang chờ sớm lên: nhịp 16,667 ms được giữ
+    /// dù có hẹn `Timer` thường nổ giữa hai khung.
+    #[test]
+    fn continuous_pacing_is_kept_when_an_ordinary_event_arrives_between_frames() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut app = ContinuousProbe::new(&log);
+        app.notify_after = Some(ms(5));
+        drive_virtual(virtual_config(ms(30)), InputScript::new(), app).unwrap();
+        assert_eq!(
+            frames_of(&log),
+            [Duration::ZERO, Duration::from_micros(16_667)]
+        );
+    }
+
+    /// Yêu cầu có mốc đúng bằng khung đang chờ thì gộp: không thêm khung.
+    #[test]
+    fn a_redraw_timer_due_at_the_paced_frame_mark_is_merged() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut app = ContinuousProbe::new(&log);
+        app.redraw_after = Some(Duration::from_micros(16_667));
+        drive_virtual(virtual_config(ms(30)), InputScript::new(), app).unwrap();
+        assert_eq!(
+            frames_of(&log),
+            [Duration::ZERO, Duration::from_micros(16_667)]
+        );
+    }
+
+    /// Khung đang chờ ở 33,334 ms (sau khung 16,667 ms) bị hẹn redraw 20 ms kéo về 20 ms.
+    #[test]
+    fn a_redraw_timer_after_a_frame_moves_the_next_paced_frame_earlier() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let mut app = ContinuousProbe::new(&log);
+        app.redraw_after = Some(ms(20));
+        drive_virtual(virtual_config(ms(30)), InputScript::new(), app).unwrap();
+        assert_eq!(
+            frames_of(&log),
+            [Duration::ZERO, Duration::from_micros(16_667), ms(20)]
+        );
+    }
+
     /// PRNG SplitMix64: xác định theo hạt giống, không thêm crate.
     struct Rng(u64);
 
@@ -2293,9 +2437,15 @@ mod tests {
         ProxyRedraw,
         /// Đồng hồ nhảy (callback chạy lâu).
         Jump(u64),
+        /// `set_redraw_mode(Continuous)`.
+        Continuous,
     }
 
     const MAX_DEPTH: u32 = 3;
+
+    /// Mô hình tính bằng micro-giây để biểu diễn đúng nhịp `CONTINUOUS_INTERVAL` (16 667 µs).
+    const US: u64 = 1_000;
+    const INTERVAL_US: u64 = 16_667;
 
     fn random_acts(rng: &mut Rng, depth: u32, out: &mut Vec<Act>) {
         let child = Behavior::Random { depth: depth + 1 };
@@ -2381,6 +2531,8 @@ mod tests {
         starver: bool,
         /// Thoát ở khung thứ mấy (đếm từ 1).
         exit_after_frames: Option<u64>,
+        /// `Resized` bật `RedrawMode::Continuous`: khung chờ có mốc tương lai (nhịp 16,667 ms).
+        continuous: bool,
     }
 
     fn scenario(index: u64) -> Scenario {
@@ -2390,12 +2542,14 @@ mod tests {
         let duration = rng.pick(&[30, 60, 100]);
         let starver = rng.below(6) == 0;
         let exit_after_frames = (starver || rng.below(4) == 0).then(|| 1 + rng.below(3));
+        let continuous = rng.below(3) == 0;
         Scenario {
             seed,
             script,
             duration,
             starver,
             exit_after_frames,
+            continuous,
         }
     }
 
@@ -2408,6 +2562,9 @@ mod tests {
                 redraw: true,
             };
             acts.push(Act::TimerAfter(0, forever));
+        }
+        if sc.continuous && matches!(who, Who::Resized) {
+            acts.push(Act::Continuous);
         }
         acts
     }
@@ -2431,7 +2588,10 @@ mod tests {
     /// nhất. Dấu tạo là MỘT bộ đếm chung tăng theo thứ tự tạo: sự kiện kịch bản (đã sắp ổn định
     /// theo mốc) lấy các số đầu, rồi hẹn giờ, khung và `Woken` lấy số khi được tạo. Khung xin trong
     /// callback được tạo khi callback xong, với mốc là đồng hồ lúc callback bắt đầu; khung từ hẹn
-    /// redraw có mốc là deadline; khung và `Woken` từ `Proxy` có mốc là lúc nhận ở đầu bước.
+    /// redraw có mốc là deadline; khung và `Woken` từ `Proxy` có mốc là lúc nhận ở đầu bước. Yêu
+    /// cầu khung rõ ràng sớm hơn khung chờ thì đặt lại khung về mốc đó; ở `Continuous`, khung tự xin
+    /// sau một khung có mốc không sớm hơn đồng hồ lúc xong khung cộng một nhịp, và chỉ lấp chỗ trống.
+    /// Mốc tính bằng micro-giây.
     struct Model<'s> {
         sc: &'s Scenario,
         end: u64,
@@ -2443,6 +2603,7 @@ mod tests {
         woken: Option<(u64, u64)>,
         proxy_wake: bool,
         proxy_redraw: bool,
+        continuous: bool,
         stamps: u64,
         timers_made: u64,
         frames: u64,
@@ -2462,6 +2623,8 @@ mod tests {
         earlier_marks: u64,
         /// Việc phát cùng mốc với việc ngay trước.
         ties: u64,
+        /// Yêu cầu khung rõ ràng đặt lại khung chờ về mốc sớm hơn.
+        pulled_frames: u64,
     }
 
     impl Model<'_> {
@@ -2481,22 +2644,25 @@ mod tests {
             let mut redraw = false;
             for act in acts_for(self.sc, who) {
                 match act {
-                    Act::TimerAfter(delay, behavior) => self.add_timer(now + delay, behavior),
-                    Act::TimerAt(at, behavior) => self.add_timer(at, behavior),
+                    Act::TimerAfter(delay, behavior) => {
+                        self.add_timer(now + delay * US, behavior);
+                    }
+                    Act::TimerAt(at, behavior) => self.add_timer(at * US, behavior),
                     Act::RedrawAfter(delay) => {
                         let stamp = self.stamp();
-                        self.jobs.push((now + delay, stamp, Job::RedrawTimer));
+                        self.jobs.push((now + delay * US, stamp, Job::RedrawTimer));
                         self.timers_made += 1;
                     }
                     Act::Redraw => redraw = true,
                     Act::Wake => self.proxy_wake = true,
                     Act::ProxyRedraw => self.proxy_redraw = true,
                     Act::Jump(by) => {
-                        if self.clock <= self.end && self.clock + by > self.end {
+                        if self.clock <= self.end && self.clock + by * US > self.end {
                             self.stats.jumps_past_end += 1;
                         }
-                        self.clock += by;
+                        self.clock += by * US;
                     }
+                    Act::Continuous => self.continuous = true,
                 }
             }
             if let Who::Frame(k) = who
@@ -2504,10 +2670,31 @@ mod tests {
             {
                 return Ok(true);
             }
-            if redraw && self.frame.is_none() {
-                self.frame = Some((now, self.stamp()));
+            if redraw || self.continuous {
+                let mut mark = now;
+                if matches!(who, Who::Frame(_)) && self.continuous {
+                    mark = mark.max(self.clock + INTERVAL_US);
+                }
+                if redraw {
+                    self.request_frame(mark);
+                } else if self.frame.is_none() {
+                    self.frame = Some((mark, self.stamp()));
+                }
             }
             Ok(false)
+        }
+
+        /// Yêu cầu khung rõ ràng: khung chờ ở `min(mốc khung chờ, mark)`.
+        fn request_frame(&mut self, mark: u64) {
+            match self.frame {
+                Some((at, _)) if at <= mark => {}
+                existing => {
+                    if existing.is_some() {
+                        self.stats.pulled_frames += 1;
+                    }
+                    self.frame = Some((mark, self.stamp()));
+                }
+            }
         }
 
         fn add_timer(&mut self, mark: u64, behavior: Behavior) {
@@ -2527,7 +2714,7 @@ mod tests {
             order.sort_by_key(|(at, _)| *at); // ổn định: trùng mốc giữ thứ tự thêm
             for (at, i) in order {
                 let stamp = self.stamp();
-                self.jobs.push((at, stamp, Job::Script(i)));
+                self.jobs.push((at * US, stamp, Job::Script(i)));
             }
             if self.react(Who::Resized, "R".into())? {
                 return Ok(());
@@ -2536,8 +2723,8 @@ mod tests {
                 if std::mem::take(&mut self.proxy_wake) && self.woken.is_none() {
                     self.woken = Some((self.clock, self.stamp()));
                 }
-                if std::mem::take(&mut self.proxy_redraw) && self.frame.is_none() {
-                    self.frame = Some((self.clock, self.stamp()));
+                if std::mem::take(&mut self.proxy_redraw) {
+                    self.request_frame(self.clock);
                 }
                 // `None`: khung; `Some(usize::MAX)`: `Woken`; còn lại: chỉ số trong `jobs`.
                 let mut best: Option<(u64, u64, Option<usize>)> = None;
@@ -2582,9 +2769,7 @@ mod tests {
                                     self.react(Who::Timer(n, behavior), format!("t{n}"))?
                                 }
                                 Job::RedrawTimer => {
-                                    if self.frame.is_none() {
-                                        self.frame = Some((mark, self.stamp()));
-                                    }
+                                    self.request_frame(mark);
                                     false
                                 }
                             },
@@ -2606,7 +2791,7 @@ mod tests {
     fn model(sc: &Scenario, max_events: u64) -> (Vec<String>, Finish, Stats) {
         Model {
             sc,
-            end: sc.duration,
+            end: sc.duration * US,
             max_events,
             clock: 0,
             jobs: Vec::new(),
@@ -2614,6 +2799,7 @@ mod tests {
             woken: None,
             proxy_wake: false,
             proxy_redraw: false,
+            continuous: false,
             stamps: 0,
             timers_made: 0,
             frames: 0,
@@ -2680,6 +2866,7 @@ mod tests {
                     Act::Wake => ctx.proxy().wake().unwrap(),
                     Act::ProxyRedraw => ctx.proxy().request_redraw().unwrap(),
                     Act::Jump(by) => self.elapsed.set(self.elapsed.get() + ms(by)),
+                    Act::Continuous => ctx.set_redraw_mode(RedrawMode::Continuous),
                 }
             }
             if let Who::Frame(k) = who
@@ -2729,7 +2916,8 @@ mod tests {
 
     /// Thứ tự phát thật khớp mô hình tham chiếu trên 600 kịch bản ngẫu nhiên (hạt giống cố định):
     /// hẹn giờ, hẹn tự đặt lại `0 ms` và `> 0`, hẹn vào quá khứ, sự kiện kịch bản trùng mốc, khung
-    /// (`request_redraw`, hẹn redraw, `Proxy`), `Woken`, đồng hồ nhảy xa (kể cả quá `duration`).
+    /// (`request_redraw`, hẹn redraw, `Proxy`), `Woken`, đồng hồ nhảy xa (kể cả quá `duration`), và
+    /// vẽ liên tục (khung chờ có mốc tương lai, bị yêu cầu rõ ràng sớm hơn đặt lại).
     /// Mọi kịch bản hữu hạn hoặc thoát ở một khung, nên `Error::Budget` là sai: khung không được
     /// bỏ đói, kể cả bởi hẹn `0 ms` vô hạn.
     #[test]
@@ -2737,7 +2925,7 @@ mod tests {
         const SCENARIOS: u64 = 600;
         const MAX_EVENTS: u64 = 20_000;
         let mut total = Stats::default();
-        let (mut starvers, mut frames, mut events) = (0, 0, 0);
+        let (mut starvers, mut frames, mut events, mut continuous) = (0, 0, 0, 0);
         for index in 0..SCENARIOS {
             let sc = scenario(index);
             let (log, finish, stats) = model(&sc, MAX_EVENTS);
@@ -2754,6 +2942,8 @@ mod tests {
             total.jumps_past_end += stats.jumps_past_end;
             total.earlier_marks += stats.earlier_marks;
             total.ties += stats.ties;
+            total.pulled_frames += stats.pulled_frames;
+            continuous += u64::from(sc.continuous);
         }
         // Bộ sinh thật sự phủ các trường hợp khó (không chỉ chạy rỗng).
         assert!(starvers >= 50, "{starvers}");
@@ -2762,5 +2952,7 @@ mod tests {
         assert!(total.jumps_past_end >= 30, "{total:?}");
         assert!(total.earlier_marks >= 30, "{total:?}");
         assert!(total.ties >= 300, "{total:?}");
+        assert!(continuous >= 100, "{continuous}");
+        assert!(total.pulled_frames >= 300, "{total:?}");
     }
 }
