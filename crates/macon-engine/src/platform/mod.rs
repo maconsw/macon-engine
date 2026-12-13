@@ -2289,4 +2289,256 @@ mod tests {
             [("a".to_owned(), true), ("ấ".to_owned(), false)]
         );
     }
+
+    #[test]
+    fn repeated_key_text_then_the_same_commit_keeps_both_keys_and_drops_the_commit() {
+        use winit::event::ElementState::Pressed;
+        use winit::keyboard::{Key as WinitKey, KeyCode, PhysicalKey as WinitPhysical};
+        // Giữ phím "a" (lặp cùng nguồn: không trùng), rồi commit "a": commit bị bỏ.
+        let mut dedup = TextDedup::default();
+        let a = WinitKey::Character("a".into());
+        let mut events = Vec::new();
+        for repeat in [false, true] {
+            let (key, text) = input::keyboard_events(
+                Pressed,
+                &a,
+                WinitPhysical::Code(KeyCode::KeyA),
+                Some("a"),
+                repeat,
+                Modifiers::default(),
+                &mut dedup,
+            );
+            events.push(key);
+            events.extend(text);
+        }
+        events.extend(ime_commit_event(&mut dedup, "a".into()));
+        assert_eq!(
+            text_sources(&events),
+            [("a".to_owned(), true), ("a".to_owned(), true)]
+        );
+        assert_eq!(events.len(), 4, "{events:?}");
+    }
+
+    #[test]
+    fn shortcut_text_never_reaches_the_app() {
+        use winit::event::ElementState::Pressed;
+        use winit::keyboard::{Key as WinitKey, KeyCode, PhysicalKey as WinitPhysical};
+        // Ctrl và Logo là phím tắt: lần nhấn `text: None`, không `TextInput`. Ctrl+Alt là AltGr: giữ chữ.
+        // Cùng bộ lọc mà `InputScript::push` dùng (`key_text_allowed`).
+        let none = Modifiers::default();
+        let ctrl = Modifiers { ctrl: true, ..none };
+        let logo = Modifiers { logo: true, ..none };
+        let altgr = Modifiers { alt: true, ..ctrl };
+        for (modifiers, text, expected) in [
+            (ctrl, "c", None),
+            (logo, "a", None),
+            (altgr, "€", Some("€")),
+            (none, "a", Some("a")),
+        ] {
+            let mut dedup = TextDedup::default();
+            let (key, input) = input::keyboard_events(
+                Pressed,
+                &WinitKey::Character(text.into()),
+                WinitPhysical::Code(KeyCode::KeyC),
+                Some(text),
+                false,
+                modifiers,
+                &mut dedup,
+            );
+            let PlatformEvent::Key { text: reported, .. } = &key else {
+                panic!("{key:?}");
+            };
+            assert_eq!(reported.as_deref(), expected, "{modifiers:?}");
+            assert_eq!(
+                input,
+                expected.map(|t| PlatformEvent::TextInput(t.into())),
+                "{modifiers:?}"
+            );
+            assert_eq!(
+                crate::runtime::input::key_text_allowed(text, modifiers),
+                expected.is_some()
+            );
+        }
+    }
+
+    /// Bộ kiểm văn bản của headless (`InputScript::check_text`) nhận ĐÚNG những chuỗi mà đường cửa
+    /// sổ có thể phát, không hơn không kém. Vét cạn mọi chuỗi winit tới 6 bước (nhấn "a" có chữ, phím
+    /// IME không chữ, nhả, commit "a", commit "ấ") qua đúng hai hàm của `Runner::window_event`, rồi
+    /// mọi kịch bản tới 4 sự kiện cùng mốc.
+    ///
+    /// Mỗi sự kiện kịch bản là MỘT sự kiện nền tảng mà app nhận; commit bị nuốt không tới app nên
+    /// không có trong kịch bản, và kịch bản không ngầm chứa nó. Vì vậy chỉ đối chiếu các chuỗi winit
+    /// không có commit bị nuốt. Không có nó, mỗi bước phát ít nhất một sự kiện, nên 4 bước là đủ cho
+    /// kịch bản 4 sự kiện. (Có nó thì `K(a, a)`, `TI(a)`, `C(a)` phát được khi IME commit "a" hai
+    /// lần, lần đầu bị nuốt; headless từ chối kịch bản đó theo quy tắc (b): người viết tưởng commit
+    /// đầu được phát.)
+    #[test]
+    fn headless_text_checks_accept_exactly_what_the_window_path_emits() {
+        use crate::headless::InputScript;
+        use std::collections::HashSet;
+        use std::time::Duration;
+        use winit::event::ElementState::{Pressed, Released};
+        use winit::keyboard::{
+            Key as WinitKey, KeyCode, NamedKey as WinitNamed, PhysicalKey as WinitPhysical,
+        };
+
+        /// Một sự kiện app nhận, kèm nguồn thật (chữ của phím hay commit).
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        enum Tok {
+            /// Nhấn có `text: Some("a")`.
+            KeyA,
+            /// Nhấn có `text: None`.
+            KeyNone,
+            Release,
+            /// `TextInput("a")` là chữ của phím (trong kịch bản: thêm bằng `with`).
+            TextA,
+            /// `TextInput("a")` từ commit (trong kịch bản: `with_ime_commit`).
+            CommitA,
+            /// `TextInput("ấ")` từ commit.
+            CommitB,
+        }
+        const ALL: [Tok; 6] = [
+            Tok::KeyA,
+            Tok::KeyNone,
+            Tok::Release,
+            Tok::TextA,
+            Tok::CommitA,
+            Tok::CommitB,
+        ];
+        const MAX_SCRIPT: usize = 4;
+
+        let mut emitted: HashSet<Vec<Tok>> = HashSet::new();
+        for len in 0..=MAX_SCRIPT as u32 {
+            'sequence: for code in 0..5usize.pow(len) {
+                let mut dedup = TextDedup::default();
+                let mut out = Vec::new();
+                let mut rest = code;
+                for _ in 0..len {
+                    let step = rest % 5;
+                    rest /= 5;
+                    let (state, logical, text) = match step {
+                        0 => (Pressed, WinitKey::Character("a".into()), Some("a")),
+                        1 => (Pressed, WinitKey::Named(WinitNamed::Process), None),
+                        2 => (Released, WinitKey::Character("a".into()), None),
+                        _ => {
+                            let commit = if step == 3 { "a" } else { "ấ" };
+                            let Some(event) = ime_commit_event(&mut dedup, commit.to_owned())
+                            else {
+                                // Commit bị nuốt: không có sự kiện kịch bản nào ứng với nó.
+                                continue 'sequence;
+                            };
+                            assert_eq!(event, PlatformEvent::TextInput(commit.into()));
+                            out.push(if step == 3 {
+                                Tok::CommitA
+                            } else {
+                                Tok::CommitB
+                            });
+                            continue;
+                        }
+                    };
+                    let (key, text) = input::keyboard_events(
+                        state,
+                        &logical,
+                        WinitPhysical::Code(KeyCode::KeyA),
+                        text,
+                        false,
+                        Modifiers::default(),
+                        &mut dedup,
+                    );
+                    out.push(match key {
+                        PlatformEvent::Key {
+                            state: ButtonState::Released,
+                            ..
+                        } => Tok::Release,
+                        PlatformEvent::Key { text: Some(t), .. } => {
+                            assert_eq!(t, "a");
+                            Tok::KeyA
+                        }
+                        PlatformEvent::Key { text: None, .. } => Tok::KeyNone,
+                        other => panic!("{other:?}"),
+                    });
+                    if let Some(text) = text {
+                        assert_eq!(text, PlatformEvent::TextInput("a".into()));
+                        out.push(Tok::TextA);
+                    }
+                }
+                if out.len() <= MAX_SCRIPT {
+                    emitted.insert(out);
+                }
+            }
+        }
+
+        // Kịch bản cùng mốc từ một chuỗi ký hiệu. `TextInput` trần không ngay sau lần nhấn báo nó là
+        // văn bản độc lập: trên đường cửa sổ chỉ có thể là commit, nên đối chiếu như `CommitA`.
+        let script_of = |toks: &[Tok]| {
+            let mut script = InputScript::new();
+            let key = |state| {
+                PlatformEvent::key(
+                    Key::Character("a".into()),
+                    state,
+                    false,
+                    Modifiers::default(),
+                )
+            };
+            for tok in toks {
+                script = match tok {
+                    Tok::KeyA => {
+                        script.with(Duration::ZERO, key(ButtonState::Pressed).with_text("a"))
+                    }
+                    Tok::KeyNone => script.with(Duration::ZERO, key(ButtonState::Pressed)),
+                    Tok::Release => script.with(Duration::ZERO, key(ButtonState::Released)),
+                    Tok::TextA => script.with(Duration::ZERO, PlatformEvent::TextInput("a".into())),
+                    Tok::CommitA => script.with_ime_commit(Duration::ZERO, "a"),
+                    Tok::CommitB => script.with_ime_commit(Duration::ZERO, "ấ"),
+                }
+                .unwrap();
+            }
+            script
+        };
+        let as_emitted = |toks: &[Tok]| {
+            let mut out = Vec::new();
+            let mut i = 0;
+            while let Some(&tok) = toks.get(i) {
+                if tok == Tok::KeyA && toks.get(i + 1) == Some(&Tok::TextA) {
+                    out.extend([Tok::KeyA, Tok::TextA]);
+                    i += 2;
+                    continue;
+                }
+                out.push(if tok == Tok::TextA { Tok::CommitA } else { tok });
+                i += 1;
+            }
+            out
+        };
+        let mut checked = 0;
+        let mut accepted = 0;
+        let mut candidates: Vec<Vec<Tok>> = vec![Vec::new()];
+        for _ in 0..MAX_SCRIPT {
+            let longer: Vec<Vec<Tok>> = candidates
+                .iter()
+                .filter(|c| c.len() == candidates.last().map_or(0, Vec::len))
+                .flat_map(|c| {
+                    ALL.iter().map(move |t| {
+                        let mut next = c.clone();
+                        next.push(*t);
+                        next
+                    })
+                })
+                .collect();
+            candidates.extend(longer);
+        }
+        for toks in &candidates {
+            let ok = script_of(toks).check_text().is_ok();
+            let possible = emitted.contains(&as_emitted(toks));
+            assert_eq!(
+                ok, possible,
+                "kịch bản {toks:?}: headless nhận = {ok}, đường cửa sổ phát được = {possible}"
+            );
+            checked += 1;
+            accepted += usize::from(ok);
+        }
+        // 1 + 6 + 36 + 216 + 1296 kịch bản; cả hai phía đều không tầm thường (riêng các chuỗi chỉ
+        // gồm nhấn không chữ, nhả và commit "ấ" đã là 121 kịch bản hợp lệ).
+        assert_eq!(checked, 1555);
+        assert!(accepted > 100 && checked - accepted > 100, "{accepted}");
+    }
 }
