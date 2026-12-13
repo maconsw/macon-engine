@@ -14,12 +14,13 @@ use std::time::{Duration, Instant};
 
 use crate::error::Error;
 use crate::geometry::{Color, Size};
+use crate::memory::MemoryLedger;
 use crate::offscreen::{Image, OffscreenConfig, OffscreenRenderer};
 use crate::resource::ResourceBudget;
 use crate::runtime::context::Context;
 use crate::runtime::event::{App, PlatformEvent, preedit_cursor_is_valid};
 use crate::runtime::input::{ButtonState, Key, Modifiers, NamedKey};
-use crate::runtime::loop_state::{Commands, LoopState, settle};
+use crate::runtime::loop_state::{Commands, LoopState, apply_pressure, settle};
 use crate::runtime::scheduler::{Proxy, TimerKind, Timers, Waker};
 use crate::runtime::time::{Clock, ManualClock, SystemClock};
 use crate::text::TextSystem;
@@ -291,7 +292,9 @@ fn is_scriptable(event: &PlatformEvent) -> bool {
         | PlatformEvent::ImeDisabled
         | PlatformEvent::ImePreedit { .. }
         | PlatformEvent::ModifiersChanged(_)
-        | PlatformEvent::FocusChanged(_) => true,
+        | PlatformEvent::FocusChanged(_)
+        // Không có cửa sổ nên không có nguồn áp lực: kịch bản đưa vào, driver áp mức vào sổ trước.
+        | PlatformEvent::MemoryPressure(_) => true,
         PlatformEvent::RedrawRequested
         | PlatformEvent::Woken
         | PlatformEvent::Timer(_)
@@ -349,6 +352,8 @@ impl InputScript {
     /// khung và hẹn giờ. Cũng trả lỗi này với `ImePreedit` có `cursor` vi phạm hợp đồng của nó
     /// (đầu > cuối, vượt độ dài `text`, hoặc nằm giữa một ký tự UTF-8): đường cửa sổ bỏ cursor sai
     /// thành `None`, còn kịch bản từ chối để lỗi của người viết test lộ ra thay vì bị che.
+    /// `MemoryPressure` được nhận (headless không có cửa sổ nên không tự sinh áp lực): driver áp mức
+    /// đó vào sổ cái bộ nhớ và cho cache của engine đuổi trước khi phát cho app.
     /// Mọi sự kiện khác được nhận, kể cả `Resized` có kích thước không hợp lệ
     /// (0, âm, NaN): `push` không kiểm, và khung vẽ sau đó làm `HeadlessRunner::run` trả
     /// [`Error::InvalidSize`] thay vì panic. Trả [`Error::Budget`] nếu kịch bản đã đủ
@@ -615,6 +620,11 @@ fn drive_with(
                 .ok_or_else(|| Error::Budget("headless script time overflows Instant".into()))
         })
         .collect::<Result<VecDeque<_>, _>>()?;
+    let mut text = text()?;
+    // Sổ cái bộ nhớ của runner (ADR 0017 QĐ-12): cache chữ đăng ký ngay, pool viewport khi có bộ vẽ.
+    let memory = MemoryLedger::new();
+    text.attach_memory(&memory)
+        .map_err(|e| Error::Budget(e.to_string()))?;
     let mut driver = Driver {
         config,
         size: config.size,
@@ -624,7 +634,8 @@ fn drive_with(
         on_frame,
         pacer,
         proxy: proxy.clone(),
-        text: text()?,
+        text,
+        memory,
         renderer: None,
         budget: None,
         state: LoopState::default(),
@@ -696,6 +707,8 @@ struct Driver<'p, A, F, P> {
     pacer: &'p P,
     proxy: Proxy,
     text: TextSystem,
+    /// Sổ cái bộ nhớ của runner; `Context` mượn nó, cache chữ và pool viewport đăng ký vào nó.
+    memory: MemoryLedger,
     renderer: Option<OffscreenRenderer>,
     /// Ngân sách app đặt bằng `Context::set_budget`; áp cho bộ vẽ ngay khi nó có (tạo lười ở khung đầu).
     budget: Option<ResourceBudget>,
@@ -723,9 +736,23 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
             )));
         }
         let is_redraw = event == PlatformEvent::RedrawRequested;
+        // Cache bị drop mà chưa hủy đăng ký: trả hạn mức trước khi app chạy.
+        self.memory.sweep_orphans();
+        // Áp lực do kịch bản đưa vào: hạ hạn mức và cho cache của engine đuổi TRƯỚC khi app nhận.
+        if let PlatformEvent::MemoryPressure(level) = &event
+            && apply_pressure(&mut self.memory, *level).is_some()
+        {
+            self.fit_engine_caches();
+        }
         // Lúc callback bắt đầu: `Context::now` của app và mốc của khung callback này xin.
         let now = self.pacer.now();
-        let mut ctx = Context::new(&mut self.text, &mut self.timers, &self.proxy, now);
+        let mut ctx = Context::new(
+            &mut self.text,
+            &mut self.memory,
+            &mut self.timers,
+            &self.proxy,
+            now,
+        );
         // Số liệu thật của bộ vẽ offscreen (0 khi chưa vẽ khung nào: bộ vẽ tạo lười).
         if let Some(renderer) = &self.renderer {
             ctx.stats = renderer.resource_stats();
@@ -737,6 +764,12 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
             if let Some(renderer) = &mut self.renderer {
                 renderer.set_budget(budget);
             }
+        }
+        if let Some(profile) = commands.memory_profile.take()
+            && profile != self.memory.memory_profile()
+        {
+            self.memory.set_memory_profile(profile);
+            self.fit_engine_caches();
         }
         let settled_draw = settle(is_redraw, &mut commands);
         // Yêu cầu khung rõ ràng (khác khung tự xin vì đang vẽ liên tục): được kéo khung chờ sớm lên.
@@ -751,6 +784,7 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
                     if let Some(budget) = self.budget {
                         created.set_budget(budget);
                     }
+                    created.attach_memory(&self.memory)?;
                     none.insert(created)
                 }
             };
@@ -762,6 +796,8 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
                 commands.clear.unwrap_or(Color::BLACK),
                 Some(&mut self.text),
             )?;
+            // Đối chiếu cache chữ với sổ mỗi khung (phần dựng lười).
+            self.text.reconcile_memory();
             (self.on_frame)(&image);
         }
         let outcome = self.state.apply(
@@ -791,6 +827,14 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
             }
         }
         Ok(outcome.exit)
+    }
+
+    /// Cho cache của engine (chữ, pool viewport) đuổi về dưới hạn mức hiện tại của sổ, đồng bộ.
+    fn fit_engine_caches(&mut self) {
+        self.text.fit_memory();
+        if let Some(renderer) = &mut self.renderer {
+            renderer.fit_memory();
+        }
     }
 
     /// Yêu cầu khung rõ ràng có mốc `mark`. Chưa có khung chờ, hoặc `mark` sớm hơn mốc khung chờ
@@ -2441,6 +2485,211 @@ mod tests {
             &VirtualPacer(ManualClock::new()),
             || Ok(TextSystem::deterministic()),
         )
+    }
+
+    /// Một dòng nhật ký sổ cái mà app thấy ở đầu mỗi sự kiện.
+    #[derive(Debug, Clone, PartialEq)]
+    struct MemorySeen {
+        event: &'static str,
+        pressure: crate::memory::MemoryPressure,
+        profile: crate::memory::MemoryProfile,
+        gpu_limit: Option<u64>,
+        gpu_held: u64,
+        pool_denied: Option<u64>,
+        text_cache: bool,
+        orphaned: u64,
+    }
+
+    fn memory_seen(event: &PlatformEvent, ctx: &Context) -> MemorySeen {
+        use crate::memory::CacheKind;
+        let stats = ctx.memory_stats();
+        let gpu = stats.kind(CacheKind::GpuLayer).unwrap();
+        MemorySeen {
+            event: match event {
+                PlatformEvent::Resized { .. } => "resized",
+                PlatformEvent::RedrawRequested => "redraw",
+                PlatformEvent::MemoryPressure(_) => "pressure",
+                PlatformEvent::Timer(_) => "timer",
+                _ => "other",
+            },
+            pressure: ctx.memory_pressure(),
+            profile: ctx.memory_profile(),
+            gpu_limit: gpu.limit,
+            gpu_held: gpu.held,
+            pool_denied: stats
+                .cache("macon.viewport_pool", 0)
+                .map(|c| c.reserve_denied),
+            text_cache: stats.cache("macon.text_layout", 0).is_some(),
+            orphaned: stats.caches_orphaned,
+        }
+    }
+
+    /// Ghi sổ cái thấy ở mỗi sự kiện; đặt hồ sơ, đăng ký rồi bỏ rơi một cache, không vẽ.
+    struct MemoryWatcher(Arc<Mutex<Vec<MemorySeen>>>);
+    impl App for MemoryWatcher {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            use crate::memory::{CacheDesc, CacheKind, MemoryProfile};
+            self.0.lock().unwrap().push(memory_seen(&event, ctx));
+            if matches!(event, PlatformEvent::Resized { .. }) {
+                ctx.set_memory_profile(MemoryProfile::LowMemory);
+                // Quên hủy đăng ký: sổ quét ra ở đầu sự kiện kế tiếp.
+                let lost = ctx
+                    .register_cache(CacheDesc::new("app.lost", CacheKind::DisplayList))
+                    .unwrap();
+                assert!(ctx.try_reserve(&lost, 1024).is_granted());
+                drop(lost);
+            }
+        }
+    }
+
+    /// 7.1 R0-MEM (3), (5): áp lực đưa vào kịch bản tới app SAU khi sổ đã hạ hạn mức; hồ sơ là lệnh
+    /// hoãn; cache bỏ rơi được quét đầu sự kiện kế tiếp; cache chữ của engine đã đăng ký.
+    #[test]
+    fn scripted_memory_pressure_lowers_limits_before_the_app_sees_it() {
+        use crate::memory::{MemoryPressure, MemoryProfile};
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let script = InputScript::new()
+            .with(
+                Duration::from_millis(10),
+                PlatformEvent::MemoryPressure(MemoryPressure::Hidden),
+            )
+            .unwrap()
+            .with(
+                Duration::from_millis(20),
+                PlatformEvent::MemoryPressure(MemoryPressure::Normal),
+            )
+            .unwrap();
+        drive_virtual(
+            virtual_config(Duration::from_millis(50)),
+            script,
+            MemoryWatcher(seen.clone()),
+        )
+        .unwrap();
+        let seen = seen.lock().unwrap();
+        let rows: Vec<_> = seen
+            .iter()
+            .map(|s| (s.event, s.pressure, s.profile, s.gpu_limit, s.orphaned))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (
+                    "resized",
+                    MemoryPressure::Normal,
+                    MemoryProfile::Balanced,
+                    Some(64 << 20),
+                    0
+                ),
+                (
+                    "pressure",
+                    MemoryPressure::Hidden,
+                    MemoryProfile::LowMemory,
+                    Some(0),
+                    1
+                ),
+                (
+                    "pressure",
+                    MemoryPressure::Normal,
+                    MemoryProfile::LowMemory,
+                    Some(16 << 20),
+                    1
+                ),
+            ]
+        );
+        assert!(
+            seen.iter().all(|s| s.text_cache),
+            "cache chữ của engine đã đăng ký"
+        );
+    }
+
+    /// Vẽ một viewport mỗi khung; mỗi khung hẹn một `Timer` để thấy sổ SAU khung.
+    struct ViewportPressure(Arc<Mutex<Vec<MemorySeen>>>);
+    impl App for ViewportPressure {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            use crate::display_list::{DisplayList, RectPrimitive, ViewportPrimitive};
+            use crate::geometry::{Point, Rect};
+            self.0.lock().unwrap().push(memory_seen(&event, ctx));
+            match event {
+                PlatformEvent::Resized { .. } | PlatformEvent::MemoryPressure(_) => {
+                    ctx.request_redraw();
+                }
+                PlatformEvent::RedrawRequested => {
+                    let mut content = DisplayList::new();
+                    content.push_rect(RectPrimitive::new(
+                        Rect::new(Point::new(2.0, 2.0), Size::new(8.0, 8.0)),
+                        Color::rgb(1.0, 0.0, 0.0),
+                    ));
+                    let mut list = DisplayList::new();
+                    list.push_viewport(ViewportPrimitive::new(
+                        Rect::new(Point::new(4.0, 4.0), Size::new(32.0, 16.0)),
+                        Color::BLACK,
+                        content,
+                    ));
+                    ctx.draw(list);
+                    ctx.set_timer_after(Duration::from_millis(1)).unwrap();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// 7.1 R0-MEM (3) với GPU: pool viewport giữ texture qua khung khi được đặt trước; `Hidden` (Q8)
+    /// đưa GPU Layer về 0 và pool về 0 byte trước khi app nhận sự kiện; khung khi ẩn vẫn vẽ viewport
+    /// nhưng không giữ texture (bị từ chối); `Normal` lại thì giữ lại được.
+    #[test]
+    fn hidden_pressure_empties_the_viewport_pool_and_normal_lets_it_keep_textures() {
+        use crate::memory::MemoryPressure;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let script = InputScript::new()
+            .with(
+                Duration::from_millis(10),
+                PlatformEvent::MemoryPressure(MemoryPressure::Hidden),
+            )
+            .unwrap()
+            .with(
+                Duration::from_millis(20),
+                PlatformEvent::MemoryPressure(MemoryPressure::Normal),
+            )
+            .unwrap();
+        let config = HeadlessConfig {
+            prefer_software: true,
+            ..virtual_config(Duration::from_millis(50))
+        };
+        let result = HeadlessRunner::new(config)
+            .with_script(script)
+            .run(ViewportPressure(seen.clone()), |_| {});
+        match result {
+            Ok(()) => {}
+            Err(Error::NoAdapter(_) | Error::Font(_))
+                if std::env::var_os("MACON_REQUIRE_GPU").is_none() =>
+            {
+                eprintln!("SKIPPED: {result:?}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        }
+        let texture = 32 * 16 * 4;
+        let rows: Vec<_> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|s| (s.event, s.gpu_limit, s.gpu_held, s.pool_denied))
+            .collect();
+        let gpu = Some(64_u64 << 20);
+        assert_eq!(
+            rows,
+            [
+                ("resized", gpu, 0, None),
+                ("redraw", gpu, 0, None),
+                ("timer", gpu, texture, Some(0)),
+                ("pressure", Some(0), 0, Some(0)),
+                ("redraw", Some(0), 0, Some(0)),
+                ("timer", Some(0), 0, Some(1)),
+                ("pressure", gpu, 0, Some(1)),
+                ("redraw", gpu, 0, Some(1)),
+                ("timer", gpu, texture, Some(1)),
+            ]
+        );
     }
 
     /// Hẹn lại `0 ms` và xin khung ở mỗi lần hẹn nổ; thoát ở khung thứ `stop`.

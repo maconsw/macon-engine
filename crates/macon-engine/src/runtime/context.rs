@@ -5,6 +5,10 @@ use std::time::{Duration, Instant};
 use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::{Color, Rect, Size};
+use crate::memory::{
+    CacheDesc, CacheError, CacheHandle, MemoryLedger, MemoryPressure, MemoryProfile, MemoryStats,
+    Reservation,
+};
 use crate::resource::{ResourceBudget, ResourceStats};
 use crate::runtime::event::RedrawMode;
 use crate::runtime::input::CursorIcon;
@@ -16,6 +20,7 @@ use crate::text::{FontConfig, FontFamily, FontId, TextStyle, TextSystem};
 /// Công cụ ứng dụng dùng trong `App::event`. Các lệnh có hiệu lực sau khi `event` trả về.
 pub struct Context<'a> {
     pub(crate) text: &'a mut TextSystem,
+    pub(crate) memory: &'a mut MemoryLedger,
     pub(crate) timers: &'a mut Timers,
     pub(crate) proxy: &'a Proxy,
     pub(crate) now: Instant,
@@ -27,12 +32,14 @@ impl<'a> Context<'a> {
     /// Dựng `Context` cho một lần `App::event` (dùng chung với đường headless).
     pub(crate) fn new(
         text: &'a mut TextSystem,
+        memory: &'a mut MemoryLedger,
         timers: &'a mut Timers,
         proxy: &'a Proxy,
         now: Instant,
     ) -> Self {
         Self {
             text,
+            memory,
             timers,
             proxy,
             now,
@@ -259,5 +266,121 @@ impl Context<'_> {
     /// nguyên). Có hiệu lực ngay.
     pub fn set_font_config(&mut self, config: FontConfig) -> Result<(), Error> {
         self.text.set_font_config(config)
+    }
+
+    // --- Sổ cái bộ nhớ (ADR 0017 QĐ-12). Có hiệu lực NGAY, trừ `set_memory_profile` (lệnh hoãn). ---
+
+    /// Đăng ký một cache của app vào sổ cái của vòng lặp (xem [`MemoryLedger::register_cache`]).
+    /// Trùng `(name, instance)` với cache đang sống (kể cả cache của engine: `"macon.text_layout"`,
+    /// `"macon.viewport_pool"`) thì `Err(CacheError::DuplicateName)`.
+    ///
+    /// ```
+    /// use macon_engine::memory::{CacheDesc, CacheHandle, CacheKind, Reservation};
+    /// use macon_engine::platform::{App, Context, PlatformEvent};
+    ///
+    /// /// Cache dòng đã dựng của app: đặt trước, tự đuổi LRU, rơi về đường không cache.
+    /// struct Rows {
+    ///     cache: Option<CacheHandle>,
+    ///     rows: Vec<Vec<u8>>, // mục cũ nhất ở đầu
+    /// }
+    ///
+    /// impl Rows {
+    ///     fn store(&mut self, ctx: &mut Context, row: Vec<u8>) {
+    ///         let Some(cache) = &self.cache else { return };
+    ///         let bytes = row.len() as u64;
+    ///         if let Reservation::Denied { shortfall } = ctx.try_reserve(cache, bytes) {
+    ///             let mut freed = 0;
+    ///             while freed < shortfall && !self.rows.is_empty() {
+    ///                 freed += self.rows.remove(0).len() as u64;
+    ///             }
+    ///             ctx.release(cache, freed);
+    ///             if !ctx.try_reserve(cache, bytes).is_granted() {
+    ///                 return; // không lưu: lần sau tính lại
+    ///             }
+    ///         }
+    ///         self.rows.push(row);
+    ///     }
+    /// }
+    ///
+    /// impl App for Rows {
+    ///     fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+    ///         if self.cache.is_none() {
+    ///             self.cache = ctx
+    ///                 .register_cache(CacheDesc::new("app.rows", CacheKind::DisplayList))
+    ///                 .ok();
+    ///         }
+    ///         match event {
+    ///             PlatformEvent::MemoryPressure(_) => {
+    ///                 // Cắt về dưới hạn mức mới ngay trong lần xử lý này.
+    ///                 let Some(cache) = &self.cache else { return };
+    ///                 let quota = ctx.cache_quota(cache);
+    ///                 let mut held: u64 = self.rows.iter().map(|r| r.len() as u64).sum();
+    ///                 while held > quota && !self.rows.is_empty() {
+    ///                     let freed = self.rows.remove(0).len() as u64;
+    ///                     ctx.release(cache, freed);
+    ///                     held -= freed;
+    ///                 }
+    ///             }
+    ///             PlatformEvent::RedrawRequested => self.store(ctx, vec![0; 256]),
+    ///             _ => {}
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    pub fn register_cache(&mut self, desc: CacheDesc) -> Result<CacheHandle, CacheError> {
+        self.memory.register_cache(desc)
+    }
+
+    /// Hủy cache (tiêu thụ handle); byte của nó trả về loại ngay. Xem
+    /// [`MemoryLedger::unregister_cache`].
+    pub fn unregister_cache(&mut self, cache: CacheHandle) {
+        self.memory.unregister_cache(cache);
+    }
+
+    /// Đổi trọng số của cache khi chia hạn mức trong loại. Xem [`MemoryLedger::set_cache_weight`].
+    pub fn set_cache_weight(&mut self, cache: &CacheHandle, weight: u32) {
+        self.memory.set_cache_weight(cache, weight);
+    }
+
+    /// Đặt trước `bytes` byte TRƯỚC khi cache tăng bộ nhớ giữ lại. Xem [`MemoryLedger::try_reserve`].
+    pub fn try_reserve(&mut self, cache: &CacheHandle, bytes: u64) -> Reservation {
+        self.memory.try_reserve(cache, bytes)
+    }
+
+    /// Trả byte khi đuổi hoặc thu nhỏ. Xem [`MemoryLedger::release`].
+    pub fn release(&mut self, cache: &CacheHandle, bytes: u64) {
+        self.memory.release(cache, bytes);
+    }
+
+    /// Đối chiếu số thật của cache (mỗi khung). Xem [`MemoryLedger::report_cache`].
+    pub fn report_cache(&mut self, cache: &CacheHandle, bytes: u64, entries: u64) {
+        self.memory.report_cache(cache, bytes, entries);
+    }
+
+    /// Hạn mức hiện tại của cache. Xem [`MemoryLedger::cache_quota`].
+    pub fn cache_quota(&self, cache: &CacheHandle) -> u64 {
+        self.memory.cache_quota(cache)
+    }
+
+    /// Hồ sơ bộ nhớ đang áp (mặc định [`MemoryProfile::Balanced`]).
+    pub fn memory_profile(&self) -> MemoryProfile {
+        self.memory.memory_profile()
+    }
+
+    /// Đổi hồ sơ bộ nhớ. Lệnh hoãn: áp sau khi `App::event` trả về (lần gọi cuối thắng), rồi cache
+    /// của engine đuổi về dưới hạn mức mới ngay; cache của app tự cắt theo [`Context::cache_quota`].
+    /// Không phát `PlatformEvent::MemoryPressure` (app tự đổi thì app đã biết).
+    pub fn set_memory_profile(&mut self, profile: MemoryProfile) {
+        self.commands.memory_profile = Some(profile);
+    }
+
+    /// Mức áp lực bộ nhớ hiện tại (xem `PlatformEvent::MemoryPressure`).
+    pub fn memory_pressure(&self) -> MemoryPressure {
+        self.memory.memory_pressure()
+    }
+
+    /// Ảnh chụp sổ cái: hồ sơ, áp lực, từng cache (kể cả cache của engine) và từng loại.
+    pub fn memory_stats(&self) -> MemoryStats {
+        self.memory.memory_stats()
     }
 }

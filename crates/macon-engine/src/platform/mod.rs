@@ -14,12 +14,13 @@ mod input;
 use crate::error::Error;
 use crate::geometry::{Color, Point, Size};
 use crate::gpu::Renderer;
+use crate::memory::MemoryLedger;
 use crate::resource::ResourceStats;
 pub use crate::runtime::context::Context;
 use crate::runtime::event::sanitize_preedit_cursor;
 pub use crate::runtime::event::{App, PlatformEvent, RedrawMode, WindowConfig};
 use crate::runtime::input::{ButtonState, Modifiers, TextDedup, key_text};
-use crate::runtime::loop_state::{Commands, LoopState, due_events, settle};
+use crate::runtime::loop_state::{Commands, LoopState, apply_pressure, due_events, settle};
 use crate::runtime::scheduler::{Proxy, Timers, Waker};
 use crate::runtime::time::{Clock, SystemClock};
 use crate::runtime::title::apply_title;
@@ -48,13 +49,18 @@ fn physical_to_logical(physical: PhysicalSize<u32>, scale_factor: f64) -> Size {
 pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
     let event_loop = EventLoop::new().map_err(|e| Error::EventLoop(e.to_string()))?;
     event_loop.set_control_flow(ControlFlow::Wait);
-    let text = TextSystem::new()?;
+    let mut text = TextSystem::new()?;
+    // Sổ cái bộ nhớ của vòng lặp (ADR 0017 QĐ-12): cache chữ đăng ký ngay, pool viewport khi có bộ vẽ.
+    let memory = MemoryLedger::new();
+    text.attach_memory(&memory)
+        .map_err(|e| Error::Budget(e.to_string()))?;
     let proxy = Proxy::new(WinitWaker(Mutex::new(event_loop.create_proxy())));
     let mut runner = Runner {
         last_title: Some(config.title.clone()),
         config,
         app,
         text,
+        memory,
         pointer: Point::default(),
         modifiers: Modifiers::default(),
         text_dedup: TextDedup::default(),
@@ -94,6 +100,8 @@ struct Runner<A: App> {
     config: WindowConfig,
     app: A,
     text: TextSystem,
+    /// Sổ cái bộ nhớ của vòng lặp; `Context` mượn nó, cache của engine đăng ký vào nó.
+    memory: MemoryLedger,
     pointer: Point,
     modifiers: Modifiers,
     text_dedup: TextDedup,
@@ -123,18 +131,41 @@ impl<A: App> Runner<A> {
         );
         window.set_ime_allowed(DEFAULT_IME_ALLOWED);
         let size = window.inner_size();
-        let renderer = Renderer::new(window.clone(), (size.width, size.height))?;
+        let mut renderer = Renderer::new(window.clone(), (size.width, size.height))?;
+        renderer
+            .attach_memory(&self.memory)
+            .map_err(|e| Error::Budget(e.to_string()))?;
         Ok(Gfx { window, renderer })
+    }
+
+    /// Cho cache của engine (chữ, pool viewport) đuổi về dưới hạn mức hiện tại của sổ, đồng bộ.
+    fn fit_engine_caches(&mut self) {
+        self.text.fit_memory();
+        if let Some(gfx) = self.state.as_mut() {
+            gfx.renderer.fit_memory();
+        }
+    }
+
+    /// Áp mức áp lực theo trạng thái hiển thị của cửa sổ. Đổi mức thì cache của engine đuổi ngay, rồi
+    /// app nhận `PlatformEvent::MemoryPressure` trong cùng lần xử lý sự kiện cửa sổ.
+    fn update_pressure(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(level) = apply_pressure(&mut self.memory, self.loop_state.memory_pressure()) {
+            self.fit_engine_caches();
+            self.dispatch(event_loop, PlatformEvent::MemoryPressure(level));
+        }
     }
 
     fn dispatch(&mut self, event_loop: &ActiveEventLoop, event: PlatformEvent) {
         let is_redraw_event = event == PlatformEvent::RedrawRequested;
+        // Cache bị drop mà chưa hủy đăng ký: trả hạn mức trước khi app chạy.
+        self.memory.sweep_orphans();
         let stats = self
             .state
             .as_ref()
             .map_or_else(ResourceStats::default, |gfx| gfx.renderer.stats());
         let mut ctx = Context {
             text: &mut self.text,
+            memory: &mut self.memory,
             timers: &mut self.timers,
             proxy: &self.proxy,
             now: SystemClock.now(),
@@ -144,6 +175,12 @@ impl<A: App> Runner<A> {
         self.app.event(event, &mut ctx);
         let mut commands = ctx.commands;
         let render = settle(is_redraw_event, &mut commands);
+        if let Some(profile) = commands.memory_profile.take()
+            && profile != self.memory.memory_profile()
+        {
+            self.memory.set_memory_profile(profile);
+            self.fit_engine_caches();
+        }
         let Some(gfx) = self.state.as_mut() else {
             return;
         };
@@ -178,6 +215,8 @@ impl<A: App> Runner<A> {
             if frame.should_report() {
                 frame_report = Some(frame);
             }
+            // Đối chiếu cache chữ với sổ mỗi khung (phần dựng lười).
+            self.text.reconcile_memory();
         }
         let drawable = physical.width > 0 && physical.height > 0;
         self.loop_state
@@ -285,6 +324,9 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 let scale = gfx.window.scale_factor();
                 let size = physical_to_logical(physical, scale);
                 let scale_factor = scale as f32;
+                self.loop_state
+                    .set_minimized(physical.width == 0 || physical.height == 0);
+                self.update_pressure(event_loop);
                 self.dispatch(event_loop, PlatformEvent::Resized { size, scale_factor });
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
@@ -305,6 +347,7 @@ impl<A: App> ApplicationHandler for Runner<A> {
                 if self.loop_state.set_occluded(occluded) {
                     gfx.window.request_redraw();
                 }
+                self.update_pressure(event_loop);
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.pointer = input::physical_to_dp(position, gfx.window.scale_factor());
@@ -521,9 +564,10 @@ mod tests {
     fn set_ime_cursor_area_validates_and_records_the_last_call() {
         use crate::geometry::Rect;
         let mut text = TextSystem::deterministic();
+        let mut memory = MemoryLedger::new();
         let mut timers = Timers::default();
         let proxy = Proxy::new(NoWake);
-        let mut ctx = Context::new(&mut text, &mut timers, &proxy, Instant::now());
+        let mut ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, Instant::now());
         let ok = Rect::new(Point::new(5.0, 6.0), Size::new(0.0, 18.0)); // caret rộng 0
         assert!(ctx.set_ime_cursor_area(ok).is_ok());
         for bad in [
@@ -544,9 +588,10 @@ mod tests {
     #[test]
     fn set_title_last_call_wins_and_is_sanitized() {
         let mut text = TextSystem::deterministic();
+        let mut memory = MemoryLedger::new();
         let mut timers = Timers::default();
         let proxy = Proxy::new(NoWake);
-        let mut ctx = Context::new(&mut text, &mut timers, &proxy, Instant::now());
+        let mut ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, Instant::now());
         ctx.set_title("đầu tiên");
         ctx.set_title(String::from("cuối\x1b[0m\ncùng"));
         assert_eq!(
@@ -555,7 +600,7 @@ mod tests {
             "lần gọi cuối thắng và đã được lọc"
         );
         // Không gọi thì không có lệnh.
-        let ctx = Context::new(&mut text, &mut timers, &proxy, Instant::now());
+        let ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, Instant::now());
         assert_eq!(ctx.into_commands().title, None);
     }
 
@@ -563,12 +608,13 @@ mod tests {
     fn set_title_commands_apply_only_on_change() {
         use crate::runtime::title::apply_title;
         let mut text = TextSystem::deterministic();
+        let mut memory = MemoryLedger::new();
         let mut timers = Timers::default();
         let proxy = Proxy::new(NoWake);
         let mut last = Some("Macon".to_string());
         let mut applied = Vec::new();
         for title in ["Macon", "Tiếng Việt", "Tiếng Việt", "Macon"] {
-            let mut ctx = Context::new(&mut text, &mut timers, &proxy, Instant::now());
+            let mut ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, Instant::now());
             ctx.set_title(title);
             let mut commands = ctx.into_commands();
             apply_title(&mut last, commands.title.take(), |t| {
@@ -581,16 +627,17 @@ mod tests {
     #[test]
     fn set_ime_allowed_records_the_last_call_and_is_absent_by_default() {
         let mut text = TextSystem::deterministic();
+        let mut memory = MemoryLedger::new();
         let mut timers = Timers::default();
         let proxy = Proxy::new(NoWake);
-        let ctx = Context::new(&mut text, &mut timers, &proxy, Instant::now());
+        let ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, Instant::now());
         assert_eq!(
             ctx.into_commands().ime_allowed,
             None,
             "không gọi: không có lệnh"
         );
 
-        let mut ctx = Context::new(&mut text, &mut timers, &proxy, Instant::now());
+        let mut ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, Instant::now());
         ctx.set_ime_allowed(false);
         assert_eq!(ctx.commands.ime_allowed, Some(false));
         ctx.set_ime_allowed(true);
@@ -787,6 +834,7 @@ mod tests {
                 return None;
             }
         };
+        let mut memory = MemoryLedger::new();
         let mut state = LoopState::default();
         let clock = crate::runtime::time::ManualClock::new();
         let mut timers = Timers::default();
@@ -808,6 +856,7 @@ mod tests {
             }
             let mut ctx = Context {
                 text: &mut text,
+                memory: &mut memory,
                 timers: &mut timers,
                 proxy: &proxy,
                 now: clock.now(),
@@ -1051,6 +1100,7 @@ mod tests {
     struct TimedSim<A: App> {
         app: A,
         text: TextSystem,
+        memory: MemoryLedger,
         state: LoopState,
         clock: crate::runtime::time::ManualClock,
         timers: Timers,
@@ -1076,6 +1126,7 @@ mod tests {
             Some(Self {
                 app,
                 text,
+                memory: MemoryLedger::new(),
                 state: LoopState::default(),
                 clock: crate::runtime::time::ManualClock::new(),
                 timers: Timers::default(),
@@ -1096,6 +1147,7 @@ mod tests {
             }
             let mut ctx = Context {
                 text: &mut self.text,
+                memory: &mut self.memory,
                 timers: &mut self.timers,
                 proxy: &self.proxy,
                 now: self.clock.now(),
@@ -1344,15 +1396,64 @@ mod tests {
         assert_eq!(sim.app.frames_seen, 1);
     }
 
+    /// 7.1 R0-MEM (3): bị che hoặc thu nhỏ ⇒ áp lực `Hidden` (một lần), hạn mức hạ (GPU Layer về 0) và
+    /// cache của engine về dưới hạn mức trong cùng lần xử lý; hiện lại ⇒ `Normal`.
+    #[test]
+    fn occlusion_and_minimize_raise_memory_pressure_once() {
+        use crate::memory::{CacheDesc, CacheKind, MemoryPressure};
+        use crate::text::TextStyle;
+        let mut memory = MemoryLedger::new();
+        let mut text = TextSystem::with_font_data(
+            include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf").to_vec(),
+        )
+        .unwrap();
+        text.attach_memory(&memory).unwrap();
+        for i in 0..20 {
+            text.measure(&format!("dòng {i}"), &TextStyle::new(14.0));
+        }
+        // Một cache GPU Layer đang giữ byte (như pool viewport hay `R`).
+        let layer = memory
+            .register_cache(CacheDesc::new("layer", CacheKind::GpuLayer))
+            .unwrap();
+        assert!(memory.try_reserve(&layer, 1 << 20).is_granted());
+        let mut state = LoopState::default();
+        assert_eq!(apply_pressure(&mut memory, state.memory_pressure()), None);
+
+        state.set_occluded(true);
+        assert_eq!(
+            apply_pressure(&mut memory, state.memory_pressure()),
+            Some(MemoryPressure::Hidden)
+        );
+        assert_eq!(memory.kind_limit(CacheKind::GpuLayer), Some(0));
+        assert_eq!(memory.cache_quota(&layer), 0);
+        text.fit_memory();
+        let stats = memory.memory_stats();
+        let kind = stats.kind(CacheKind::TextLayout).unwrap();
+        assert!(kind.held <= kind.limit.unwrap(), "cache chữ ≤ L_k");
+        // Thu nhỏ khi đang bị che: không đổi mức, không phát lại.
+        state.set_minimized(true);
+        assert_eq!(apply_pressure(&mut memory, state.memory_pressure()), None);
+        state.set_occluded(false);
+        assert_eq!(apply_pressure(&mut memory, state.memory_pressure()), None);
+        state.set_minimized(false);
+        assert_eq!(
+            apply_pressure(&mut memory, state.memory_pressure()),
+            Some(MemoryPressure::Normal)
+        );
+        assert_eq!(memory.kind_limit(CacheKind::GpuLayer), Some(64 << 20));
+        memory.unregister_cache(layer);
+    }
+
     #[test]
     fn set_budget_is_recorded_as_a_command_and_stats_are_readable() {
         let mut text = match TextSystem::new() {
             Ok(text) => text,
             Err(_) => return,
         };
+        let mut memory = MemoryLedger::new();
         let mut timers = Timers::default();
         let proxy = Proxy::new(NoWaker);
-        let mut ctx = Context::new(&mut text, &mut timers, &proxy, Instant::now());
+        let mut ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, Instant::now());
         assert_eq!(ctx.resource_stats(), ResourceStats::default());
         let budget = ResourceBudget {
             max_gpu_bytes: 123,

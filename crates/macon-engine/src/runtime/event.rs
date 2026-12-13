@@ -1,6 +1,7 @@
 //! Sự kiện nền tảng theo kiểu của Macon, `App` và cấu hình cửa sổ. Không biết `winit`.
 
 use crate::geometry::{Point, Size};
+use crate::memory::MemoryPressure;
 use crate::runtime::context::Context;
 use crate::runtime::frame::FrameOutcome;
 use crate::runtime::input::{ButtonState, Key, Modifiers, PointerButton, ScrollDelta};
@@ -204,6 +205,15 @@ pub enum PlatformEvent {
     /// mới: lệnh vẽ trong lúc xử lý nó chỉ hẹn một `RedrawRequested`; đừng vẽ lại vô điều kiện mỗi lần
     /// nhận `Frame` (sẽ thành vòng lặp của chính ứng dụng).
     Frame(FrameOutcome),
+    /// Mức áp lực bộ nhớ đổi (ADR 0017 QĐ-12). Engine đã hạ/nâng hạn mức của sổ cái
+    /// (`Context::memory_stats`) và đã cho cache của chính nó (chữ, pool viewport) đuổi về dưới hạn
+    /// mức TRƯỚC khi phát sự kiện này; app cắt cache của mình ngay trong lần xử lý này (chậm nhất ở
+    /// cuối `RedrawRequested` kế tiếp). Engine không bao giờ giải phóng bộ nhớ của app.
+    ///
+    /// Cửa sổ: phát `Hidden` khi cửa sổ bị che (`Occluded`) hoặc thu nhỏ (kích thước 0), `Normal`
+    /// khi hiện lại; chỉ phát khi mức thật sự đổi. Headless: không có cửa sổ, nên chỉ có khi kịch bản
+    /// đưa vào; driver áp mức đó vào sổ trước khi phát.
+    MemoryPressure(MemoryPressure),
 }
 
 impl PlatformEvent {
