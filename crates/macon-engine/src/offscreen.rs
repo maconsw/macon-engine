@@ -25,6 +25,8 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 static DEVICE_CREATION: Mutex<()> = Mutex::new(());
 
 fn lock_gpu() -> std::sync::MutexGuard<'static, ()> {
+    #[cfg(test)]
+    tests::before_gpu_lock();
     DEVICE_CREATION
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -484,8 +486,33 @@ mod tests {
         list
     }
 
-    /// Chạy `f` trên `renderer` ở luồng khác TRONG LÚC luồng này giữ khoá GPU: `f` không được xong
-    /// khi khoá còn bị giữ, và phải xong (có giới hạn thời gian) sau khi khoá được thả.
+    thread_local! {
+        /// Điểm quan sát: chạy mỗi lần luồng này sắp lấy khoá GPU (`lock_gpu`), trước khi chờ.
+        static ON_GPU_LOCK: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn before_gpu_lock() {
+        ON_GPU_LOCK.with(|hook| {
+            if let Some(hook) = hook.borrow().as_ref() {
+                hook();
+            }
+        });
+    }
+
+    /// Việc của luồng thử, theo đúng thứ tự xảy ra.
+    #[derive(Debug, PartialEq)]
+    enum Step {
+        /// `f` sắp lấy khoá GPU.
+        Locking,
+        /// `f` đã xong.
+        Done,
+    }
+
+    /// Chạy `f` trên `renderer` ở luồng khác TRONG LÚC luồng này giữ khoá GPU. Xác định, không dựa vào
+    /// thời gian chờ: điểm quan sát ở `lock_gpu` báo `Locking` khi `f` sắp lấy khoá. Việc đầu tiên
+    /// của luồng thử phải là `Locking` (`f` không lấy khoá thì `Done` tới trước và test hỏng). Khi đó
+    /// khoá đang bị luồng này giữ nên `f` không thể xong trước khi thả; sau khi thả thì phải xong.
     fn waits_for_the_gpu_lock(
         renderer: OffscreenRenderer,
         what: &str,
@@ -493,21 +520,40 @@ mod tests {
     ) -> OffscreenRenderer {
         use std::time::Duration;
         let guard = lock_gpu();
-        let (done, finished) = mpsc::channel();
+        let (steps, seen) = mpsc::channel();
         let worker = std::thread::spawn(move || {
+            let locking = steps.clone();
+            ON_GPU_LOCK.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    let _ = locking.send(Step::Locking);
+                }));
+            });
             let mut renderer = renderer;
             f(&mut renderer);
-            let _ = done.send(());
+            ON_GPU_LOCK.with(|hook| hook.borrow_mut().take());
+            let _ = steps.send(Step::Done);
             renderer
         });
+        // Chờ dài chỉ để test không treo mãi nếu luồng thử chết; kết quả không phụ thuộc vào nó.
+        let wait = Duration::from_secs(60);
+        assert_eq!(
+            seen.recv_timeout(wait).ok(),
+            Some(Step::Locking),
+            "{what} phải lấy khoá GPU trước khi xong"
+        );
         assert!(
-            finished.recv_timeout(Duration::from_millis(300)).is_err(),
+            seen.try_recv().is_err(),
             "{what} chạy xong khi khoá GPU đang bị giữ"
         );
         drop(guard);
-        finished
-            .recv_timeout(Duration::from_secs(60))
-            .unwrap_or_else(|_| panic!("{what} không xong sau khi thả khoá GPU"));
+        loop {
+            match seen.recv_timeout(wait) {
+                Ok(Step::Done) => break,
+                // Các lần lấy khoá sau lần đầu (khoá đã thả): bỏ qua.
+                Ok(Step::Locking) => {}
+                Err(_) => panic!("{what} không xong sau khi thả khoá GPU"),
+            }
+        }
         worker.join().expect("luồng thử không panic")
     }
 
