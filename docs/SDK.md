@@ -81,6 +81,7 @@ Phương thức của `Context`:
 | `draw(list)` / `clear(color)` | Đặt nội dung khung hiện tại (xem hợp đồng ở mục 1). |
 | `exit()` | Thoát vòng lặp. |
 | `set_cursor(icon)` | Đặt hình con trỏ chuột. |
+| `set_title(title)` | Đổi tiêu đề cửa sổ sau khi `event` trả về (`impl AsRef<str>`); lần gọi cuối thắng; chỉ gọi hệ điều hành khi tiêu đề đổi. Lọc ký tự điều khiển, cắt ở 1024 ký tự và chỉ duyệt 8192 ký tự đầu vào (xem dưới); headless không làm gì. |
 | `set_ime_cursor_area(rect)` | Báo vùng ô đang nhập cho IME (`Result`; headless không làm gì). |
 | `set_ime_allowed(bool)` | Bật/tắt IME của cửa sổ; lệnh hoãn, lần gọi cuối thắng, chỉ áp khi giá trị đổi; mặc định `true`; headless hợp lệ và không làm gì. |
 | `measure_text(text, &style)` | Kích thước (dp) của chữ khi dàn theo `style`. |
@@ -121,6 +122,8 @@ PlatformEvent::Resized { .. } => {
 ```
 
 Hẹn lỗi (`Error::Budget`) khi tràn `Instant` hoặc quá nhiều hẹn đang chờ.
+
+**Tiêu đề cửa sổ.** `ctx.set_title(impl AsRef<str>)` có hiệu lực sau khi `event` trả về; gọi nhiều lần trong một sự kiện thì lần cuối thắng. Engine nhớ tiêu đề đã áp (ban đầu là `WindowConfig::title`) và chỉ gọi hệ điều hành khi chuỗi đổi, nên có thể gọi mỗi sự kiện mà không gọi hệ điều hành thừa. Vì tiêu đề thường đến từ dữ liệu không tin cậy (vd. chuỗi OSC của chương trình chạy trong terminal), engine lọc trước khi áp: BỎ ký tự điều khiển C0/C1 (gồm `\x1b`, `\n`, `\r`, `\t`, DEL), U+2028/2029 và các ký tự định dạng hai chiều (U+061C, U+200E, U+200F, U+202A..202E, U+2066..2069); rồi cắt còn tối đa 1024 ký tự Unicode ở ranh giới grapheme (cụm bị cắt ngang thì bỏ nguyên cụm). Ký tự bị bỏ, không thay bằng khoảng trắng. Chi phí lọc mỗi lần gọi bị chặn: chỉ duyệt tối đa 8192 ký tự đầu vào đầu tiên (kể cả ký tự bị lọc; phần sau bị bỏ) và chuỗi không bị sao chép. Chữ Việt có dấu, emoji và ZWJ được giữ nguyên. Headless: hợp lệ, không làm gì. Cần kiểm tay: tiêu đề tiếng Việt hiển thị đúng trên cửa sổ thật (xem `runtime_window`: nhấn phím để đổi tiêu đề).
 
 ## 4. `DisplayList`
 
@@ -287,13 +290,14 @@ Việc dưới đây cần người ngồi trước máy có màn hình; test t�
   - Tắt IME GIỮA lúc đang soạn (đã có preedit, chưa commit): ghi lại hành vi thật (có `ImeDisabled` không, có commit dở không, có commit trùng không). Hiện chưa kiểm; phải không có `TextInput` trùng.
   - Cửa sổ ở scale 1,5: cửa sổ gợi ý IME nằm cạnh caret khi dùng `caret_rect` từ `Context::layout_text` (khi API này có) cho `set_ime_cursor_area`.
   - Mặc định (không gọi gì): IME vẫn bật như trước (gõ `aa` ra preedit).
+- **`Context::set_title` (E-WIN), cửa sổ thật** (Windows 11; Linux/macOS nếu có máy), qua `cargo run -p macon-engine --example runtime_window`: nhấn phím thì thanh tiêu đề đổi thành "Macon runtime_window — đã nhấn phím N lần (Tiếng Việt: ệ ữ ơ)" và hiển thị đúng dấu tiếng Việt. Chưa kiểm: tiêu đề dài 1024 ký tự và chuỗi có `\x1b`/ký tự hai chiều trên cửa sổ thật (đã có test tự động cho phần lọc, cắt, chặn chi phí duyệt và quyết định "đổi thì áp" qua bộ ghi lời gọi; lời gọi `Window::set_title` thật trong `Runner::dispatch` và phần hiển thị của hệ điều hành chỉ kiểm tay).
 
 ## 10. Ví dụ chạy được
 
 | Ví dụ | Lệnh | Ghi chú |
 |---|---|---|
 | `runtime_headless` | `cargo run -p macon-engine --example runtime_headless -- --software --check` | Ô vuông dịch bằng thời gian ảo; 62 khung; `--check` so với ảnh dựng trực tiếp; `--out <thư mục>` ghi PNG. Chạy trên CI (lavapipe). |
-| `runtime_window` | `cargo run -p macon-engine --example runtime_window` | Cửa sổ, luồng nền `wake` mỗi 500 ms, hẹn khung. Cần màn hình; CI chỉ biên dịch. |
+| `runtime_window` | `cargo run -p macon-engine --example runtime_window` | Cửa sổ, luồng nền `wake` mỗi 500 ms, hẹn khung; nhấn phím đổi tiêu đề (`set_title`, chữ Việt). Cần màn hình; CI chỉ biên dịch. |
 | `runtime_animation` | `cargo run -p macon-engine --example runtime_animation` | Animation `OnDemand` 3 giây rồi dừng hẹn khung. Cần màn hình; CI chỉ biên dịch. |
 | `screenshot` | `cargo run -p macon-engine --example screenshot -- ra.png --software` | Cảnh mẫu ra PNG, không cần cửa sổ. |
 | `viewport` | `cargo run -p macon-engine --example viewport` | Viewport nhúng có animation riêng; `-- --png ra.png` ghi một khung. |
