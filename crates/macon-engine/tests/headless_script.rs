@@ -65,21 +65,114 @@ fn typed_text_reaches_the_app_as_key_text_key_per_character() {
     }
     let log = log.lock().unwrap();
     let c = |s: &str| Key::Character(s.into());
+    // Lần nhấn báo trước chữ của nó (`text`), như đường cửa sổ.
+    let press = |s: &str| key(c(s), ButtonState::Pressed).with_text(s);
     // Dấu '!' làm app thoát nên 'x' không tới.
     assert_eq!(
         log[1..],
         [
-            key(c("h"), ButtonState::Pressed),
+            press("h"),
             PlatformEvent::TextInput("h".into()),
             key(c("h"), ButtonState::Released),
-            key(c("i"), ButtonState::Pressed),
+            press("i"),
             PlatformEvent::TextInput("i".into()),
             key(c("i"), ButtonState::Released),
-            key(c("!"), ButtonState::Pressed),
+            press("!"),
             PlatformEvent::TextInput("!".into()),
         ]
     );
     assert!(matches!(log[0], PlatformEvent::Resized { .. }));
+    assert_eq!(
+        text_sources(&log),
+        [
+            ("h".to_owned(), true),
+            ("i".to_owned(), true),
+            ("!".to_owned(), true)
+        ]
+    );
+}
+
+/// Nguồn của từng `TextInput` theo quy tắc ở tài liệu `PlatformEvent::TextInput`, đọc từ sự kiện
+/// app đã nhận: `true` nếu là chữ của phím (tới ngay sau `Key` có `text` bằng nó), `false` nếu
+/// độc lập (IME commit).
+fn text_sources(events: &[PlatformEvent]) -> Vec<(String, bool)> {
+    let mut announced: Option<String> = None;
+    let mut sources = Vec::new();
+    for event in events {
+        match event {
+            PlatformEvent::Key { text, .. } => announced.clone_from(text),
+            PlatformEvent::TextInput(text) => {
+                let from_key = announced.take().as_ref() == Some(text);
+                sources.push((text.clone(), from_key));
+            }
+            PlatformEvent::ClipboardText(_) => {}
+            _ => announced = None,
+        }
+    }
+    sources
+}
+
+fn key_at(physical: PhysicalKey, key: Key, state: ButtonState) -> PlatformEvent {
+    PlatformEvent::key_with_physical(key, physical, state, false, Modifiers::default())
+}
+
+/// Kịch bản mà đường cửa sổ không thể phát bị từ chối bằng `Error::InvalidEvent` trước khi app nhận
+/// bất cứ gì. Kiểm tra chạy trước khi dựng hệ thống chữ, nên test này chạy cả trên máy không có font.
+/// Các ca hợp lệ (phát nguyên văn qua driver) ở unit test của `headless`, dùng
+/// `TextSystem::deterministic` để luôn chạy.
+#[test]
+fn scripts_the_window_path_cannot_emit_are_rejected_before_any_event() {
+    let c = |s: &str| Key::Character(s.into());
+    let press = key_at(PhysicalKey::KeyA, c("a"), ButtonState::Pressed).with_text("a");
+    let text = PlatformEvent::TextInput("a".into());
+    let scripts = [
+        // Commit "a" ngay sau chữ "a" của phím: đường cửa sổ nuốt nó (quy tắc b).
+        InputScript::new()
+            .with(ms(10), press.clone())
+            .unwrap()
+            .with(ms(10), text.clone())
+            .unwrap()
+            .with_ime_commit(ms(10), "a")
+            .unwrap(),
+        // Commit đứng ngay sau lần nhấn báo chữ: không thể là chữ của phím (quy tắc b).
+        InputScript::new()
+            .with(ms(10), press.clone())
+            .unwrap()
+            .with_ime_commit(ms(10), "a")
+            .unwrap(),
+        // Commit "a" rồi phím báo chữ "a": đường cửa sổ đã bỏ chữ của phím (quy tắc d).
+        InputScript::new()
+            .with_ime_commit(ms(10), "a")
+            .unwrap()
+            .with(ms(10), press.clone())
+            .unwrap()
+            .with(ms(10), text.clone())
+            .unwrap(),
+        // Chữ của phím ở mốc khác lần nhấn (quy tắc a).
+        InputScript::new()
+            .with(ms(10), press.clone())
+            .unwrap()
+            .with(ms(20), text.clone())
+            .unwrap(),
+    ];
+    for script in scripts {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let r = HeadlessRunner::new(config(ms(100)))
+            .with_script(script)
+            .run(Log(log.clone()), |_| {});
+        assert!(matches!(r, Err(Error::InvalidEvent(_))), "{r:?}");
+        assert!(log.lock().unwrap().is_empty());
+    }
+    // Ctrl+C với chữ bị từ chối ngay khi thêm (quy tắc c, bộ lọc chung với đường cửa sổ).
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Modifiers::default()
+    };
+    let ctrl_c = PlatformEvent::key(c("c"), ButtonState::Pressed, false, ctrl).with_text("c");
+    assert!(matches!(
+        InputScript::new().with(ms(10), ctrl_c),
+        Err(Error::InvalidEvent(_))
+    ));
 }
 
 #[test]

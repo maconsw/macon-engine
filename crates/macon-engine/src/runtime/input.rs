@@ -687,15 +687,20 @@ pub enum CursorIcon {
     Text,
 }
 
-/// Văn bản nhập từ một lần nhấn phím, hoặc `None` nếu đó là phím điều khiển/tổ hợp phím tắt.
-/// Ctrl (không kèm Alt) và logo là phím tắt; Ctrl+Alt giữ lại vì AltGr được báo như vậy.
+/// Văn bản nhập từ một lần nhấn phím, hoặc `None` nếu đó là phím điều khiển/tổ hợp phím tắt (bộ
+/// lọc [`key_text_allowed`]).
 pub(crate) fn key_text(text: Option<&str>, modifiers: Modifiers) -> Option<String> {
     let text = text?;
+    key_text_allowed(text, modifiers).then(|| text.to_owned())
+}
+
+/// Bộ lọc chữ của một lần nhấn, dùng CHUNG cho đường cửa sổ ([`key_text`]) và kịch bản headless
+/// (`InputScript::push` từ chối `Key::text` không qua bộ lọc này): `false` với chuỗi rỗng, có ký tự
+/// điều khiển, hay phím tắt. Ctrl (không kèm Alt) và logo là phím tắt; Ctrl+Alt giữ lại vì AltGr
+/// được báo như vậy.
+pub(crate) fn key_text_allowed(text: &str, modifiers: Modifiers) -> bool {
     let is_shortcut = (modifiers.ctrl && !modifiers.alt) || modifiers.logo;
-    if is_shortcut || text.is_empty() || text.chars().any(char::is_control) {
-        return None;
-    }
-    Some(text.to_owned())
+    !is_shortcut && !text.is_empty() && !text.chars().any(char::is_control)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -706,8 +711,11 @@ enum TextSource {
 
 /// Chặn `TextInput` trùng khi cùng một lần gõ tới cả từ `KeyEvent.text` lẫn `Ime::Commit`.
 /// Chỉ chặn khi hai nguồn *khác nhau* báo cùng chuỗi liên tiếp, nên gõ "aa" bằng phím vẫn ra hai.
-/// Thứ tự thật giữa hai nguồn trên Windows CHƯA kiểm; bộ lọc xử lý cả hai thứ tự.
-#[derive(Debug, Default)]
+/// Thứ tự thật giữa hai nguồn trên Windows CHƯA kiểm; bộ lọc xử lý cả hai thứ tự. Kết quả của
+/// `accept_key` chính là `PlatformEvent::Key::text` (nguồn của `TextInput` mà app đọc), nên chữ của
+/// phím bị bỏ vì trùng commit làm lần nhấn có `text: None`. Headless chạy lại đúng bộ lọc này để
+/// KIỂM kịch bản (`InputScript::check_text`), không để sửa nó.
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct TextDedup {
     last: Option<(TextSource, String)>,
 }
@@ -724,6 +732,13 @@ impl TextDedup {
     /// Một lần nhấn phím kết thúc: lần sau là lần gõ mới.
     pub(crate) fn key_released(&mut self) {
         self.last = None;
+    }
+
+    /// `true` nếu chữ của một lần nhấn có thể bị bỏ ngay lúc này (`accept_key` trả `None` với chuỗi
+    /// nào đó): chữ cuối cùng đến từ commit IME. Headless dùng để biết lần nhấn `text: None` có thể
+    /// là phím có chữ đã bị khử trùng hay chỉ là phím không chữ.
+    pub(crate) fn may_drop_key_text(&self) -> bool {
+        matches!(self.last, Some((TextSource::Ime, _)))
     }
 
     fn accept(&mut self, source: TextSource, text: String) -> Option<String> {
@@ -887,6 +902,21 @@ mod tests {
             ..none
         };
         assert_eq!(key_text(Some("€"), altgr), Some("€".into()));
+        let logo = Modifiers { logo: true, ..none };
+        assert_eq!(key_text(Some("a"), logo), None);
+        // Logo thắng cả Ctrl+Alt: vẫn là phím tắt.
+        let altgr_logo = Modifiers {
+            logo: true,
+            ..altgr
+        };
+        assert_eq!(key_text(Some("€"), altgr_logo), None);
+        // Shift/Alt một mình không phải phím tắt.
+        let shift_alt = Modifiers {
+            shift: true,
+            alt: true,
+            ..none
+        };
+        assert_eq!(key_text(Some("A"), shift_alt), Some("A".into()));
     }
 
     #[test]

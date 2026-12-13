@@ -93,13 +93,16 @@ pub(crate) fn map_key_event(
         state: map_state(state),
         repeat,
         modifiers,
+        // `keyboard_events` đặt chữ (sau `TextDedup`); riêng hàm này không biết lần gõ có chữ không.
+        text: None,
     }
 }
 
 /// Một lần gõ của winit (các trường của `KeyEvent`) sang các sự kiện gửi ứng dụng, theo thứ tự:
-/// `Key`, rồi `TextInput` nếu lần gõ sinh văn bản chưa trùng với IME. Nhánh `KeyboardInput` của
-/// `Runner::window_event` chỉ chuyển các trường vào đây, nên test hàm này phủ cả việc phím vật lý
-/// đi thẳng từ winit (không đoán lại từ phím logic).
+/// `Key`, rồi `TextInput` nếu lần gõ sinh văn bản chưa trùng với IME. `Key::text` là đúng chuỗi của
+/// `TextInput` đó (sau `TextDedup`), `None` nếu không có: đó là nguồn của `TextInput` mà app đọc.
+/// Nhánh `KeyboardInput` của `Runner::window_event` chỉ chuyển các trường vào đây, nên test hàm này
+/// phủ cả việc phím vật lý đi thẳng từ winit (không đoán lại từ phím logic).
 pub(crate) fn keyboard_events(
     state: ElementState,
     logical_key: &WinitKey,
@@ -118,7 +121,13 @@ pub(crate) fn keyboard_events(
         dedup.key_released();
     }
     let key = map_key_event(state, logical_key, physical_key, repeat, modifiers);
-    (key, text.map(PlatformEvent::TextInput))
+    match text {
+        Some(text) => (
+            key.with_text(text.clone()),
+            Some(PlatformEvent::TextInput(text)),
+        ),
+        None => (key, None),
+    }
 }
 
 pub(crate) fn map_key(key: &WinitKey) -> Key {
@@ -887,6 +896,7 @@ mod tests {
                 state: ButtonState::Pressed,
                 repeat: false,
                 modifiers: shift,
+                text: None,
             }
         );
         assert_eq!(
@@ -897,6 +907,7 @@ mod tests {
                 state: ButtonState::Released,
                 repeat: false,
                 modifiers: none,
+                text: None,
             }
         );
         // `repeat` đi thẳng, phím lặp vẫn có phím vật lý.
@@ -908,6 +919,7 @@ mod tests {
                 state: ButtonState::Pressed,
                 repeat: true,
                 modifiers: none,
+                text: None,
             }
         );
         // AZERTY: phím ở vị trí Q của US ra "a" logic, `KeyQ` vật lý (không suy từ phím logic).
@@ -925,6 +937,7 @@ mod tests {
                 state: ButtonState::Pressed,
                 repeat: false,
                 modifiers: none,
+                text: None,
             }
         );
         // Phím logic không nhận ra nhưng vật lý có tên, và ngược lại (mã quét gốc).
@@ -942,6 +955,7 @@ mod tests {
                 state: ButtonState::Pressed,
                 repeat: false,
                 modifiers: none,
+                text: None,
             }
         );
         assert_eq!(
@@ -958,6 +972,7 @@ mod tests {
                 state: ButtonState::Released,
                 repeat: false,
                 modifiers: none,
+                text: None,
             }
         );
     }
