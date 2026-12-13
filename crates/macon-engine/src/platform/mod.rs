@@ -1478,12 +1478,14 @@ mod tests {
     /// Đưa từng sự kiện vào `app` qua `App::event`, như `Runner::dispatch` làm, không cần cửa sổ.
     fn deliver(app: &mut impl App, events: impl IntoIterator<Item = PlatformEvent>) {
         let mut text = TextSystem::deterministic();
+        let mut memory = MemoryLedger::new();
         let mut timers = Timers::default();
         let proxy = Proxy::new(NoWaker);
         let clock = crate::runtime::time::ManualClock::new();
         for event in events {
             let mut ctx = Context {
                 text: &mut text,
+                memory: &mut memory,
                 timers: &mut timers,
                 proxy: &proxy,
                 now: clock.now(),
