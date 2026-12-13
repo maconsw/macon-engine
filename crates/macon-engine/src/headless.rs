@@ -2682,6 +2682,9 @@ mod tests {
     }
 
     /// Chạy `script` 1 s ảo với `handler` trên clipboard đếm lời gọi. Trả nhật ký sự kiện và clipboard.
+    /// Trần sự kiện cho `run_clip`: dư cho mọi ca hợp lệ, thấp để vòng lặp xin đọc dừng ngay.
+    const MAX_CLIP_EVENTS: u64 = 32;
+
     fn run_clip(
         script: InputScript,
         handler: impl FnMut(&PlatformEvent, &mut Context) + 'static,
@@ -2692,8 +2695,11 @@ mod tests {
             handler: Box::new(handler),
         };
         let clipboard = CountedMemory::default();
+        // Chuỗi hợp lệ của các ca này dưới 10 sự kiện. Ngưỡng thấp để app xin đọc lặp mà engine lỡ phát tiếp
+        // dừng bằng `Error::Budget` (`unwrap` bên dưới hỏng test) trước khi `Driver::deliver` đệ quy tràn stack.
+        let config = virtual_config(Duration::from_secs(1)).with_max_events(MAX_CLIP_EVENTS);
         drive_with_clipboard(
-            virtual_config(Duration::from_secs(1)),
+            config,
             script,
             app,
             |_| panic!("app này không được vẽ"),
