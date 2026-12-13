@@ -454,6 +454,7 @@ mod tests {
 
     #[test]
     fn destroyed_device_is_recorded_as_lost() {
+        let _gpu = crate::gpu::test_gpu();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let Ok(adapter) =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {

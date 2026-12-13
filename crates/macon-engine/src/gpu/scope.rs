@@ -74,6 +74,7 @@ mod tests {
 
     #[test]
     fn validation_error_inside_the_closure_is_captured() {
+        let _gpu = crate::gpu::test_gpu();
         let Some(device) = software_device() else {
             return;
         };
@@ -84,6 +85,7 @@ mod tests {
 
     #[test]
     fn clean_closure_reports_no_errors_and_returns_its_value() {
+        let _gpu = crate::gpu::test_gpu();
         let Some(device) = software_device() else {
             return;
         };

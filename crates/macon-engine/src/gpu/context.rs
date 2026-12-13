@@ -247,6 +247,8 @@ mod tests {
     /// chặn, kể cả ở `GpuTimings`.
     #[test]
     fn window_gpu_has_no_blocking_timer() {
+        // Khoá GPU toàn cục + watchdog (khai báo trước nên huỷ sau cùng, sau cả device): xem `gpu::lock`.
+        let _gpu = crate::gpu::test_gpu();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let Ok(adapter) =
             pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {

@@ -3,13 +3,13 @@
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
-use std::sync::{Mutex, PoisonError, mpsc};
+use std::sync::mpsc;
 use std::time::Instant;
 
 use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::{Color, Size};
-use crate::gpu::{Gpu, checked_target_size};
+use crate::gpu::{Gpu, checked_target_size, lock_gpu};
 use crate::profile::{
     FrameAttemptOutcome, FrameProfiler, FrameStats, FrameWork, ProfileLevel, TextCounters,
 };
@@ -18,20 +18,6 @@ use crate::text::TextSystem;
 
 /// Định dạng đích: sRGB 8 bit, cùng đường chuyển tuyến tính→sRGB như bề mặt cửa sổ.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
-
-/// Tuần tự hoá MỌI thao tác GPU của `OffscreenRenderer`: tạo, `render` và huỷ. Ban đầu chỉ khoá lúc
-/// tạo; trên lavapipe (CI Linux) chạy song song vẫn SIGSEGV 4/10 lần nên khoá được mở rộng. Tuần tự
-/// hoá việc tạo instance/adapter/device. Tạo nhiều device đồng thời từ nhiều luồng (17
-/// luồng trên máy đo: RTX 5060 + WARP, Windows) làm một luồng quay 100% CPU hoặc treo, hiếm khi
-/// crash (xem `docs/research/gpu-concurrency.md`); nguyên nhân gốc chưa xác định (wgpu hay
-/// driver). Đây là cách tránh, không phải sửa nguyên nhân.
-static DEVICE_CREATION: Mutex<()> = Mutex::new(());
-
-fn lock_gpu() -> std::sync::MutexGuard<'static, ()> {
-    DEVICE_CREATION
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-}
 
 /// Giữ `Gpu` và đảm bảo nó bị huỷ khi đang giữ khoá toàn cục.
 struct Serialized(Option<Gpu>);
