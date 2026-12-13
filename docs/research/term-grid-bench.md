@@ -50,7 +50,7 @@ Mỗi khung gọi `layout_text` cho từng primitive (API công khai chỉ dàn 
 
 ## Đường vẽ (`spans_for_draw` + `layout_spans`, đúng như bộ vẽ GPU gọi), scale 1 và 1,5
 
-Gồm cả `placed_glyphs` (cấp phát `Vec` glyph mỗi lần) và `report_of`, nên đắt hơn `layout_text` ở trạng thái trúng cache.
+Gồm cả việc lấy glyph đã dàn (`placed_glyphs`) và báo cáo glyph, nên khác `layout_text`. Cột "trước" là mã cũ: `placed_glyphs` cấp phát một `Vec` glyph mới mỗi lần và `layout_spans` gọi lại `report_of` mỗi lần, kể cả khi bố cục trúng cache. Cột "sau" là mã mới: glyph được dựng một lần (`OnceLock`, lười) rồi dùng lại qua `Arc`, và báo cáo lấy từ `layout.report` đã tính lúc chèn; trúng cache thì không cấp phát `Vec` và không tính lại báo cáo (lần đầu của mỗi bố cục vẫn dựng glyph). Vì vậy tỉ lệ `steady` ở bảng này cao hơn bảng đường công khai.
 
 | scale | chế độ | kịch bản | primitive/khung | shape/khung trước | shape/khung sau | ms trung vị trước (min .. max) | ms trung vị sau (min .. max) | tỉ lệ min trước/sau |
 |---|---|---|---:|---:|---:|---:|---:|---:|
