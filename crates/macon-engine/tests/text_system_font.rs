@@ -1,9 +1,11 @@
 //! E-TXT2: font hệ thống theo tên (`TextSystem::system_font`), `is_monospace`, và nạp font không còn
 //! chiếm họ generic khi hệ thống có font hệ thống. CPU thuần, không cần GPU hay cửa sổ.
 //!
-//! Phần dùng font thật của máy chỉ chạy trên Windows. Ca riêng Consolas thiếu font thì in `SKIPPED`
-//! (kể cả khi đặt `MACON_REQUIRE_GPU`); ca QĐ-5 chấp nhận Cascadia Mono hoặc Consolas, và đặt
-//! `MACON_REQUIRE_GPU` thì thiếu cả hai là lỗi.
+//! Chỉ hai ca kiểm font cụ thể (Consolas, Cascadia Mono) bị giới hạn ở Windows. Các ca còn lại chạy
+//! mọi nền tảng (ca dùng `TextSystem::new()` cần máy có font hệ thống, không thì in
+//! `SKIPPED`). Ca riêng Consolas thiếu font thì in `SKIPPED` (kể cả khi đặt `MACON_REQUIRE_GPU`);
+//! ca QĐ-5 chấp nhận Cascadia Mono hoặc Consolas, và đặt `MACON_REQUIRE_GPU` thì thiếu cả hai là
+//! lỗi.
 
 use macon_engine::text::{FontFamily, TextStyle, TextSystem};
 
