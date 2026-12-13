@@ -459,7 +459,8 @@ impl InputScript {
 /// rồi khung (`RedrawRequested`). Mốc kế tiếp của kịch bản được tính vào lần
 /// chờ; ở [`TimeMode::Virtual`] đồng hồ ảo nhảy tới đó nên kết quả xác định. Mỗi sự kiện kịch bản
 /// tính vào [`HeadlessConfig::max_events`]. Một `Resized` trong kịch bản đổi kích thước và hệ số
-/// tỉ lệ của các khung vẽ sau đó. Sự kiện có mốc sau `duration` không được phát.
+/// tỉ lệ của các khung vẽ sau đó. Sự kiện kịch bản và hẹn giờ có mốc sau `duration` không được
+/// phát, kể cả khi đồng hồ thật đã vượt `duration`.
 ///
 /// Cảnh báo: hết kịch bản, không còn hẹn giờ và `duration = None` ở chế độ ảo thì vòng lặp chờ
 /// `Proxy::wake` mãi. Đặt `duration` hoặc để app gọi `exit`.
@@ -589,6 +590,15 @@ fn drive(
     result
 }
 
+/// Hẹn giờ nào được `Driver::deliver_due` phát cùng kịch bản.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TimerScope {
+    /// Chỉ hẹn có mốc đứng trước sự kiện kịch bản đang đến hạn.
+    BeforeScript,
+    /// Mọi hẹn đã đến hạn.
+    AllDue,
+}
+
 struct Driver<'p, A, F, P> {
     config: HeadlessConfig,
     /// Kích thước (dp) và hệ số tỉ lệ hiện hành; đổi khi kịch bản phát `Resized`.
@@ -684,16 +694,49 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
         Ok(outcome.exit)
     }
 
-    /// Phát các hẹn "báo" đến hạn tại `now` và gom yêu cầu khung. Trả `true` nếu app yêu cầu thoát.
-    fn deliver_due_timers(&mut self, now: Instant) -> Result<bool, Error> {
-        let (events, redraw) = due_events(&mut self.timers, now);
-        for event in events {
-            if self.deliver(event)? {
-                return Ok(true);
+    /// Phát mọi thứ đã đến hạn theo thứ tự mốc, bằng MỘT vòng chọn mốc nhỏ nhất giữa hai nguồn:
+    /// hẹn giờ kế tiếp và sự kiện kịch bản kế tiếp. Mỗi vòng đọc lại cả hai nguồn sau khi callback
+    /// trước chạy xong, nên hẹn mới do callback tạo (`set_timer_at` vào quá khứ) cũng được xếp
+    /// đúng chỗ. Hai nguồn hòa mốc thì kịch bản đi trước; các hẹn cùng mốc phát thành một lô.
+    ///
+    /// Chỉ phát thứ có mốc `<= now` (đọc lại mỗi vòng) và `<= end`: thứ có mốc sau `end` không bao
+    /// giờ được phát, kể cả khi đồng hồ thật đã vượt `end`. Với [`TimerScope::BeforeScript`], hẹn
+    /// chỉ được phát khi mốc của nó đứng trước một sự kiện kịch bản đang đến hạn (hẹn còn lại để
+    /// sau `Woken`). Trả `true` nếu app yêu cầu thoát.
+    fn deliver_due(&mut self, end: Option<Instant>, scope: TimerScope) -> Result<bool, Error> {
+        loop {
+            let now = self.pacer.now();
+            let due = |at: Instant| at <= now && end.is_none_or(|end| at <= end);
+            let script_at = self.script.front().map(|(at, _)| *at).filter(|at| due(*at));
+            let timer_at = self.timers.next_deadline().filter(|at| match scope {
+                TimerScope::AllDue => due(*at),
+                TimerScope::BeforeScript => script_at.is_some_and(|script| *at < script),
+            });
+            match (script_at, timer_at) {
+                (None, None) => return Ok(false),
+                (script, Some(timer)) if script.is_none_or(|script| timer < script) => {
+                    let (events, redraw) = due_events(&mut self.timers, timer);
+                    self.redraw_pending |= redraw;
+                    for event in events {
+                        if self.deliver(event)? {
+                            return Ok(true);
+                        }
+                    }
+                }
+                _ => {
+                    let Some((_, event)) = self.script.pop_front() else {
+                        return Ok(false);
+                    };
+                    if let PlatformEvent::Resized { size, scale_factor } = &event {
+                        self.size = *size;
+                        self.scale_factor = *scale_factor;
+                    }
+                    if self.deliver(event)? {
+                        return Ok(true);
+                    }
+                }
             }
         }
-        self.redraw_pending |= redraw;
-        Ok(false)
     }
 
     fn run(&mut self, wake: &Wake, end: Option<Instant>) -> Result<(), Error> {
@@ -705,37 +748,17 @@ impl<A: App, F: FnMut(&Image), P: Pacer> Driver<'_, A, F, P> {
             return Ok(());
         }
         loop {
-            // Sự kiện có mốc sau `end` không bao giờ được phát, kể cả khi khởi tạo, callback hay
-            // lần chờ làm đồng hồ thật vượt hạn: chỉ mốc `<= end` (đúng bằng hạn vẫn phát).
-            while self
-                .script
-                .front()
-                .is_some_and(|(at, _)| *at <= self.pacer.now() && end.is_none_or(|end| *at <= end))
-            {
-                let Some((at, event)) = self.script.pop_front() else {
-                    break;
-                };
-                // Đồng hồ có thể đã vượt nhiều mốc (callback chậm, khởi tạo lâu): phát trước các hẹn
-                // có mốc sớm hơn `at` để thứ tự theo mốc vẫn đúng. Hẹn trùng mốc `at` đứng sau kịch bản.
-                if let Some(before) = at.checked_sub(Duration::from_nanos(1))
-                    && self.deliver_due_timers(before)?
-                {
-                    return Ok(());
-                }
-                if let PlatformEvent::Resized { size, scale_factor } = &event {
-                    self.size = *size;
-                    self.scale_factor = *scale_factor;
-                }
-                if self.deliver(event)? {
-                    return Ok(());
-                }
+            // Kịch bản đến hạn đi cùng các hẹn có mốc sớm hơn nó, theo thứ tự mốc (xem `deliver_due`);
+            // sự kiện có mốc sau `end` không bao giờ được phát.
+            if self.deliver_due(end, TimerScope::BeforeScript)? {
+                return Ok(());
             }
             let requests = self.proxy.take();
             self.redraw_pending |= requests.redraw;
             if requests.woken && self.deliver(PlatformEvent::Woken)? {
                 return Ok(());
             }
-            if self.deliver_due_timers(self.pacer.now())? {
+            if self.deliver_due(end, TimerScope::AllDue)? {
                 return Ok(());
             }
             let frame_ready = self.not_before.is_none_or(|t| self.pacer.now() >= t);
@@ -1487,6 +1510,129 @@ mod tests {
         }
         r.unwrap();
         assert_eq!(log.lock().unwrap()[1..], ["Timer", "FocusChanged(true)"]);
+    }
+
+    /// Hẹn `first` ms ở `Resized` rồi làm đồng hồ vượt `jump`. Khi hẹn đầu nổ, đặt thêm hẹn `then`
+    /// (mốc tuyệt đối, ms từ đầu chạy) bằng `set_timer_at`: hẹn này không có trong lô đã lấy.
+    /// Mỗi `Timer` được ghi là `T<mốc ms>` để phân biệt.
+    struct TimerChain {
+        elapsed: std::rc::Rc<std::cell::Cell<Duration>>,
+        base: Instant,
+        jump: Duration,
+        first: u64,
+        then: Option<u64>,
+        names: std::collections::HashMap<crate::runtime::scheduler::TimerId, u64>,
+        log: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl App for TimerChain {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            let text = match &event {
+                PlatformEvent::Resized { .. } => {
+                    let id = ctx.set_timer_after(ms(self.first)).unwrap();
+                    self.names.insert(id, self.first);
+                    self.elapsed.set(self.elapsed.get() + self.jump);
+                    "Resized".to_string()
+                }
+                PlatformEvent::Timer(id) => {
+                    if let Some(at) = self.then.take() {
+                        let id = ctx.set_timer_at(self.base + ms(at)).unwrap();
+                        self.names.insert(id, at);
+                    }
+                    format!("T{}", self.names[id])
+                }
+                other => format!("{other:?}"),
+            };
+            self.log.lock().unwrap().push(text);
+        }
+    }
+
+    /// Chạy `TimerChain` với đồng hồ giả nhảy `jump` ở `Resized`; `None` nếu máy không có font.
+    fn run_chain(
+        first: u64,
+        then: Option<u64>,
+        script: &[(u64, &str)],
+        jump: u64,
+        duration: u64,
+    ) -> Option<Vec<String>> {
+        let elapsed = std::rc::Rc::new(std::cell::Cell::new(Duration::ZERO));
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let base = Instant::now();
+        let app = TimerChain {
+            elapsed: elapsed.clone(),
+            base,
+            jump: ms(jump),
+            first,
+            then,
+            names: std::collections::HashMap::new(),
+            log: log.clone(),
+        };
+        let pacer = SharedClockPacer { base, elapsed };
+        let mut input = InputScript::new();
+        for (at, name) in script {
+            input
+                .push(ms(*at), PlatformEvent::TextInput((*name).into()))
+                .unwrap();
+        }
+        let r = drive(
+            virtual_config(ms(duration)),
+            input,
+            app,
+            |_| panic!("app này không được vẽ"),
+            &pacer,
+        );
+        if font_skip(&r) {
+            return None;
+        }
+        r.unwrap();
+        let log = log.lock().unwrap();
+        assert_eq!(log[0], "Resized");
+        Some(log[1..].to_vec())
+    }
+
+    #[test]
+    fn two_script_events_and_a_timer_fire_in_mark_order_when_the_clock_jumps_past_all() {
+        // Hẹn 10 ms, kịch bản 20 ms (thêm trước) và 15 ms; đồng hồ nhảy vượt 100 ms.
+        let Some(log) = run_chain(10, None, &[(20, "s20"), (15, "s15")], 150, 200) else {
+            return;
+        };
+        assert_eq!(log, ["T10", "TextInput(\"s15\")", "TextInput(\"s20\")"]);
+    }
+
+    #[test]
+    fn a_timer_created_by_a_timer_callback_still_precedes_a_later_script_mark() {
+        // Callback hẹn 10 ms đặt hẹn 15 ms (không có trong lô đã lấy); kịch bản 20 ms phải đứng sau.
+        let Some(log) = run_chain(10, Some(15), &[(20, "s20")], 150, 200) else {
+            return;
+        };
+        assert_eq!(log, ["T10", "T15", "TextInput(\"s20\")"]);
+    }
+
+    #[test]
+    fn a_timer_created_at_a_script_mark_fires_after_that_script_event() {
+        // Hòa mốc 20 ms giữa kịch bản và hẹn do callback tạo: kịch bản trước.
+        let Some(log) = run_chain(10, Some(20), &[(20, "s20")], 150, 200) else {
+            return;
+        };
+        assert_eq!(log, ["T10", "TextInput(\"s20\")", "T20"]);
+        // Hẹn tạo ở 15 ms, kịch bản ở 15 ms và 20 ms: kịch bản 15 trước hẹn 15, hẹn 15 trước kịch bản 20.
+        let Some(log) = run_chain(10, Some(15), &[(15, "s15"), (20, "s20")], 150, 200) else {
+            return;
+        };
+        assert_eq!(
+            log,
+            ["T10", "TextInput(\"s15\")", "T15", "TextInput(\"s20\")"]
+        );
+    }
+
+    #[test]
+    fn timers_after_the_duration_are_not_delivered_even_when_the_clock_overruns() {
+        // Đồng hồ nhảy 500 ms, `duration` 100 ms: hẹn 10 ms và 50 ms (tạo trong callback) phát;
+        // hẹn 150 ms và sự kiện 120 ms thì không.
+        let Some(log) = run_chain(10, Some(150), &[(120, "s120"), (60, "s60")], 500, 100) else {
+            return;
+        };
+        assert_eq!(log, ["T10", "TextInput(\"s60\")"]);
     }
 
     #[test]
