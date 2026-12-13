@@ -43,7 +43,7 @@ fn main() {
                 let mut s = TextSystem::with_font_data(font.clone()).unwrap();
                 let text = corpus(kind, chars);
                 let style = if wrap {
-                    TextStyle::new(16.0).wrapped(480.0)
+                    TextStyle::new(16.0).with_max_width(480.0)
                 } else {
                     TextStyle::new(16.0)
                 };

@@ -32,7 +32,7 @@ fn no_spans_matches_measure_exactly() {
 #[test]
 fn wrapped_layout_matches_measure_exactly() {
     let mut s = system();
-    let style = TextStyle::new(15.0).wrapped(90.0);
+    let style = TextStyle::new(15.0).with_max_width(90.0);
     let text = "Tiếng Việt có dấu rất nhiều trong một đoạn văn dài";
     let layout = s.layout_text(text, &style, &[]).unwrap();
     assert_eq!(layout.size(), s.measure(text, &style));
@@ -197,11 +197,7 @@ fn measure_and_layout_of_the_same_text_shape_once() {
     assert_eq!(s.stats().shapes, 2);
     let _ = s.measure(text, &TextStyle::new(17.0));
     assert_eq!(s.stats().shapes, 3);
-    let spans = [Span {
-        range: 0..3,
-        size: None,
-        color: Some(RED),
-    }];
+    let spans = [Span::new(0..3).with_color(RED)];
     let _ = s.layout_text(text, &STYLE, &spans).unwrap();
     assert_eq!(s.stats().shapes, 4);
 }
