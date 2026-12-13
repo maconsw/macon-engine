@@ -396,9 +396,9 @@ impl InputScript {
     ///
     /// Số sự kiện cần (2 hoặc 3 mỗi ký tự) được tính trước khi cấp phát; nếu kịch bản sẽ vượt
     /// [`MAX_SCRIPT_EVENTS`] thì trả [`Error::Budget`] (kịch bản nhận theo giá trị nên bị bỏ) và không
-    /// cấp phát gì cho sự kiện. Sự kiện
-    /// mới nhập vào bằng một lần trộn ổn định (sự kiện đã có đứng trước khi trùng mốc), không
-    /// chèn từng cái.
+    /// cấp phát gì cho sự kiện. Sự kiện mới được nối vào đuôi; chỉ khi mốc đầu của chúng sớm hơn sự
+    /// kiện cuối đã có thì cả kịch bản được sắp lại bằng `sort_by_key` (ổn định: sự kiện đã có đứng
+    /// trước khi trùng mốc), không chèn từng cái.
     pub fn type_text(mut self, at: Duration, text: &str, step: Duration) -> Result<Self, Error> {
         let mut needed = 0usize;
         for ch in text.chars() {
@@ -427,7 +427,7 @@ impl InputScript {
             added.push((when, key_event(ButtonState::Released)));
         }
         // `added` đã tăng dần theo mốc. Nối vào đuôi; nếu sớm hơn sự kiện cuối thì sắp ổn định lại
-        // (hai đoạn đã sắp nên gần như O(n), sự kiện cũ vẫn đứng trước khi trùng mốc).
+        // (hai đoạn đã sắp nên `sort_by_key` gần như O(n); sự kiện cũ vẫn đứng trước khi trùng mốc).
         let in_order = match (self.events.last(), added.first()) {
             (Some((last, _)), Some((first, _))) => last <= first,
             _ => true,
