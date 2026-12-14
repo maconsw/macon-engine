@@ -1,0 +1,516 @@
+//! Texture của ứng dụng, phần thuần CPU (ADR 0013; WP-T1): tay cầm, trạng thái, kiểm kích thước và
+//! vùng cập nhật, nhân alpha CPU, và bảng trạng thái/`content_revision` của ADR 0013 QĐ-5 trên
+//! `ResourceTable` và `ResourceLedger` (ADR 0015 QĐ-2, QĐ-4, QĐ-13).
+//!
+//! Mọi kiểu ở đây là `pub(crate)`: API công khai (`Context::create_texture`...) thuộc WP-T3, kho
+//! texture trong `Gpu` thuộc WP-T2. Phần GPU được truyền vào dưới dạng closure (`make`) và kết
+//! quả GPU bất đồng bộ báo bằng [`Textures::resolve`], nên mọi quy tắc trạng thái test được không
+//! cần GPU.
+//!
+//! # Lưu trữ (ADR 0013 QĐ-3 (b))
+//! Đầu vào là `DecodedImage`: RGBA8, mã hoá sRGB, alpha thẳng. Texture lưu `Rgba8UnormSrgb`
+//! **premultiplied tuyến tính**: với mỗi texel, giải mã sRGB → tuyến tính, nhân alpha, mã hoá sRGB
+//! lại. Texel đục (`α = 255`) giữ nguyên byte; `α = 0` thành 0. Ảnh đục hoàn toàn tải thẳng, không
+//! cấp bộ đệm tạm. Giải mã dùng bảng 256 mục (tuyến tính 16 bit); mã hoá dùng bảng 65 536 mục
+//! (64 KiB, dựng một lần mỗi tiến trình) đánh chỉ số bằng giá trị tuyến tính 16 bit: khứ hồi 8 bit ở
+//! `α = 255` bằng tuyệt đối, sai số so công thức `f64` ≤ 1/255 (test V2).
+
+use std::sync::OnceLock;
+
+use crate::error::Error;
+use crate::graphics::image::DecodedImage;
+use crate::resource::ledger::{
+    Evictable, ReserveRequest, ResourceGrant, ResourceId, ResourceKind, ResourceLedger, Retention,
+};
+use crate::resource::table::{RawHandle, ResourceTable};
+
+/// Byte mỗi texel (RGBA8).
+pub(crate) const BYTES_PER_TEXEL: u64 = 4;
+
+/// Tay cầm tới một texture do bộ vẽ sở hữu. `Copy`, không giữ dữ liệu (ADR 0013 QĐ-1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct TextureHandle(RawHandle);
+
+/// Trạng thái kết quả GPU của thao tác gần nhất trên texture (ADR 0013 QĐ-5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextureStatus {
+    /// Đã nhận, chưa có kết quả GPU. Vẽ được bình thường.
+    Pending,
+    /// GPU đã xác nhận.
+    Ready,
+    /// GPU báo lỗi: texture bị bỏ khi vẽ; ứng dụng nên huỷ để trả slot.
+    Failed(TextureFailure),
+}
+
+/// Loại lỗi GPU bất đồng bộ (ADR 0013 QĐ-9 (B)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextureFailure {
+    /// OOM bắt qua error scope.
+    OutOfMemory,
+    /// Lỗi validation của wgpu (lỗi cài đặt).
+    Validation,
+    /// Mất device sau khi thao tác đã được nhận.
+    DeviceLost,
+}
+
+/// Thông tin một texture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TextureInfo {
+    /// Rộng (pixel).
+    pub(crate) width: u32,
+    /// Cao (pixel).
+    pub(crate) height: u32,
+    /// Byte GPU tính vào `ResourceBudget`.
+    pub(crate) bytes: u64,
+    pub(crate) status: TextureStatus,
+}
+
+/// Vùng chữ nhật theo pixel của texture: `[x, x + width) × [y, y + height)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct PixelRegion {
+    pub(crate) x: u32,
+    pub(crate) y: u32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+/// Byte GPU của texture `width × height` (RGBA8), sau khi kiểm mỗi cạnh trong
+/// `1..=max_dimension` (ADR 0013 QĐ-8). Cạnh 0 hoặc vượt giới hạn ⇒ `InvalidSize`; tràn số ⇒
+/// `Budget`.
+pub(crate) fn texture_bytes(width: u32, height: u32, max_dimension: u32) -> Result<u64, Error> {
+    if width == 0 || height == 0 || width > max_dimension || height > max_dimension {
+        return Err(Error::InvalidSize(format!(
+            "texture is {width}x{height}; each side must be 1..={max_dimension} pixels (the GPU \
+             limit, which can be below DecodeLimits::max_dimension)"
+        )));
+    }
+    u64::from(width)
+        .checked_mul(u64::from(height))
+        .and_then(|texels| texels.checked_mul(BYTES_PER_TEXEL))
+        .ok_or_else(|| Error::Budget(format!("{width}x{height} texture size overflows")))
+}
+
+/// Vùng mà một lần cập nhật ảnh `size` tại `origin` ghi vào texture `texture` (cùng đơn vị pixel).
+/// Vùng phải nằm trọn trong texture (kiểm bằng `checked_add`), kích thước khác 0; sai ⇒
+/// `InvalidSize`.
+pub(crate) fn update_region(
+    texture: (u32, u32),
+    origin: (u32, u32),
+    size: (u32, u32),
+) -> Result<PixelRegion, Error> {
+    let inside = |start: u32, len: u32, limit: u32| {
+        len > 0 && start.checked_add(len).is_some_and(|end| end <= limit)
+    };
+    if !(inside(origin.0, size.0, texture.0) && inside(origin.1, size.1, texture.1)) {
+        return Err(Error::InvalidSize(format!(
+            "update of {}x{} at ({}, {}) does not fit inside the {}x{} texture",
+            size.0, size.1, origin.0, origin.1, texture.0, texture.1
+        )));
+    }
+    Ok(PixelRegion {
+        x: origin.0,
+        y: origin.1,
+        width: size.0,
+        height: size.1,
+    })
+}
+
+/// Hai bảng tra của phép nhân alpha, dựng một lần mỗi tiến trình.
+struct Luts {
+    /// sRGB 8 bit → tuyến tính 16 bit (`round(linear × 65535)`), công thức chuẩn sRGB.
+    decode: [u16; 256],
+    /// Tuyến tính 16 bit → sRGB 8 bit (`round(srgb(i / 65535) × 255)`), 65 536 mục (64 KiB).
+    encode: Box<[u8; 65_536]>,
+}
+
+fn luts() -> &'static Luts {
+    static LUTS: OnceLock<Luts> = OnceLock::new();
+    LUTS.get_or_init(|| {
+        let mut decode = [0u16; 256];
+        for (code, slot) in decode.iter_mut().enumerate() {
+            *slot = (srgb_to_linear(code as f64 / 255.0) * 65535.0).round() as u16;
+        }
+        let mut encode = Box::new([0u8; 65_536]);
+        for (i, slot) in encode.iter_mut().enumerate() {
+            *slot = (linear_to_srgb(i as f64 / 65535.0) * 255.0).round() as u8;
+        }
+        Luts { decode, encode }
+    })
+}
+
+impl Luts {
+    /// Nhân alpha một texel (xem [`premultiply_texel`]).
+    #[inline]
+    fn premultiply(&self, texel: [u8; 4]) -> [u8; 4] {
+        match texel[3] {
+            255 => texel,
+            0 => [0; 4],
+            alpha => {
+                let a = u32::from(alpha);
+                let channel = |c: u8| {
+                    // `decode ≤ 65535` và `a ≤ 254` nên kết quả `≤ 65535`: ép `u16` không mất gì,
+                    // và chỉ số luôn trong bảng 65 536 mục (không cần kiểm biên).
+                    let premultiplied = (u32::from(self.decode[usize::from(c)]) * a + 127) / 255;
+                    self.encode[usize::from(premultiplied as u16)]
+                };
+                [
+                    channel(texel[0]),
+                    channel(texel[1]),
+                    channel(texel[2]),
+                    alpha,
+                ]
+            }
+        }
+    }
+}
+
+/// Giải mã sRGB (giá trị `[0, 1]`) sang tuyến tính.
+pub(crate) fn srgb_to_linear(c: f64) -> f64 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Mã hoá tuyến tính (giá trị `[0, 1]`) sang sRGB.
+pub(crate) fn linear_to_srgb(l: f64) -> f64 {
+    if l <= 0.003_130_8 {
+        l * 12.92
+    } else {
+        1.055 * l.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// Nhân alpha một texel sRGB alpha thẳng, trả sRGB premultiplied tuyến tính (alpha giữ nguyên).
+pub(crate) fn premultiply_texel(texel: [u8; 4]) -> [u8; 4] {
+    luts().premultiply(texel)
+}
+
+/// Byte CPU tạm cần để tải `image`: 0 nếu mọi texel đục (tải thẳng), ngược lại cả ảnh.
+pub(crate) fn scratch_bytes(image: &DecodedImage) -> u64 {
+    if image
+        .rgba()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .all(|texel| texel[3] == 255)
+    {
+        0
+    } else {
+        image.rgba().len() as u64
+    }
+}
+
+/// Dữ liệu sẵn sàng tải lên GPU.
+#[derive(Debug)]
+pub(crate) enum UploadPixels<'a> {
+    /// Ảnh đục: chính dữ liệu của `DecodedImage`.
+    Borrowed(&'a [u8]),
+    /// Ảnh có alpha: bộ đệm tạm đã nhân alpha.
+    Owned(Vec<u8>),
+}
+
+impl UploadPixels<'_> {
+    /// Byte RGBA8 premultiplied, hàng liên tục.
+    pub(crate) fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Borrowed(bytes) => bytes,
+            Self::Owned(bytes) => bytes,
+        }
+    }
+}
+
+/// Dữ liệu tải lên của `image` (ADR 0013 QĐ-3 (b)). Bộ đệm tạm cấp bằng `try_reserve_exact`: không
+/// cấp được ⇒ `Budget`, không abort.
+pub(crate) fn upload_pixels(image: &DecodedImage) -> Result<UploadPixels<'_>, Error> {
+    let rgba = image.rgba();
+    if scratch_bytes(image) == 0 {
+        return Ok(UploadPixels::Borrowed(rgba));
+    }
+    let mut out = Vec::new();
+    out.try_reserve_exact(rgba.len()).map_err(|_| {
+        Error::Budget(format!(
+            "cannot allocate {} bytes to premultiply a {}x{} texture",
+            rgba.len(),
+            image.width(),
+            image.height()
+        ))
+    })?;
+    // `try_reserve_exact` đã cấp đủ: `resize` không cấp lại.
+    out.resize(rgba.len(), 0);
+    let luts = luts();
+    for (dst, src) in out
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(rgba.as_chunks::<4>().0)
+    {
+        *dst = luts.premultiply(*src);
+    }
+    Ok(UploadPixels::Owned(out))
+}
+
+/// Một texture trong bảng.
+struct TextureEntry<G> {
+    width: u32,
+    height: u32,
+    bytes: u64,
+    status: TextureStatus,
+    /// Thao tác đã nhận, chưa có kết quả GPU (thao tác trong lúc `Pending` gộp).
+    outstanding: u32,
+    /// Lỗi GPU đầu tiên trong đợt thao tác đang chờ.
+    failure: Option<TextureFailure>,
+    /// Chỗ đã cấp lúc tạo, commit khi GPU xác nhận lần tạo.
+    grant: Option<ResourceGrant>,
+    /// Id trong sổ sau khi commit.
+    resource: Option<ResourceId>,
+    gpu: G,
+}
+
+/// Một lần chuyển trạng thái cần báo cho ứng dụng (một `PlatformEvent::TextureStatus`, WP-T3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StatusChange {
+    pub(crate) texture: TextureHandle,
+    pub(crate) status: TextureStatus,
+    /// `content_revision` sau chuyển (`Ready`: không đổi; `Failed`: +1).
+    pub(crate) revision: u64,
+}
+
+/// Texture vừa huỷ: dữ liệu GPU (chủ giữ tới khi submit cuối xong, H2) và revision của lần huỷ.
+#[derive(Debug)]
+pub(crate) struct Destroyed<G> {
+    pub(crate) gpu: G,
+    pub(crate) revision: u64,
+}
+
+/// Kho texture thuần CPU của một bộ vẽ: bảng tay cầm, trạng thái, revision; byte qua sổ.
+pub(crate) struct Textures<G> {
+    table: ResourceTable<TextureEntry<G>>,
+    max_dimension: u32,
+}
+
+impl<G> Textures<G> {
+    /// Kho rỗng của bộ vẽ `renderer`, cạnh tối đa `max_dimension` (giới hạn device).
+    pub(crate) fn new(renderer: u64, max_dimension: u32) -> Self {
+        Self {
+            table: ResourceTable::new(renderer),
+            max_dimension,
+        }
+    }
+
+    /// Cạnh tối đa của texture.
+    pub(crate) fn max_dimension(&self) -> u32 {
+        self.max_dimension
+    }
+
+    /// Số texture sống.
+    pub(crate) fn len(&self) -> usize {
+        self.table.len()
+    }
+
+    /// Số ô của bảng (để kiểm bảng không phình).
+    pub(crate) fn slot_count(&self) -> usize {
+        self.table.slot_count()
+    }
+
+    /// `content_revision` lớn nhất đã cấp.
+    pub(crate) fn last_revision(&self) -> u64 {
+        self.table.last_revision()
+    }
+
+    /// Tạo texture từ `image`. Kiểm CPU đồng bộ (kích thước, chỗ trong bảng, ngân sách GPU và CPU
+    /// tạm), nhân alpha, rồi gọi `make` với byte premultiplied để tạo và ghi phần GPU. Mọi lỗi trả
+    /// `Err` và **không đổi gì**: bảng, sổ và revision giữ nguyên (grant bị thả là hoàn trả). Thành
+    /// công ⇒ texture `Pending` với revision mới; kết quả GPU báo sau bằng [`resolve`](Self::resolve).
+    pub(crate) fn create(
+        &mut self,
+        ledger: &mut ResourceLedger,
+        pins: &dyn Evictable,
+        image: &DecodedImage,
+        make: impl FnOnce(&[u8]) -> Result<G, Error>,
+    ) -> Result<TextureHandle, Error> {
+        let (width, height) = (image.width(), image.height());
+        let bytes = texture_bytes(width, height, self.max_dimension)?;
+        if !self.table.can_insert() {
+            return Err(Error::Budget("too many textures".into()));
+        }
+        let request = ReserveRequest::new(ResourceKind::AppTexture, Retention::Explicit, bytes)
+            .with_cpu_scratch(scratch_bytes(image));
+        let mut grant = ledger
+            .try_reserve(request, pins)
+            .map_err(|refusal| refusal.to_error(ResourceKind::AppTexture, bytes))?;
+        let pixels = upload_pixels(image)?;
+        let gpu = make(pixels.bytes())?;
+        drop(pixels);
+        grant.release_scratch();
+        let handle = self.table.insert(TextureEntry {
+            width,
+            height,
+            bytes,
+            status: TextureStatus::Pending,
+            outstanding: 1,
+            failure: None,
+            grant: Some(grant),
+            resource: None,
+            gpu,
+        })?;
+        Ok(TextureHandle(handle))
+    }
+
+    /// Thay vùng kích thước `image` tại `origin` (ADR 0013 4.1). Kiểm CPU (tay cầm, trạng thái, vùng,
+    /// CPU tạm) rồi gọi `make` với phần GPU, vùng và byte premultiplied. Lỗi ⇒ `Err`, texture, trạng
+    /// thái và revision giữ nguyên. Thành công ⇒ `Pending`, revision +1. Texture `Failed` không cập
+    /// nhật được (`InvalidHandle`): nội dung đã mất, ứng dụng huỷ rồi tạo lại.
+    pub(crate) fn update(
+        &mut self,
+        ledger: &mut ResourceLedger,
+        pins: &dyn Evictable,
+        texture: TextureHandle,
+        origin: (u32, u32),
+        image: &DecodedImage,
+        make: impl FnOnce(&mut G, PixelRegion, &[u8]) -> Result<(), Error>,
+    ) -> Result<u64, Error> {
+        let entry = self.table.get(texture.0)?;
+        if let TextureStatus::Failed(failure) = entry.status {
+            return Err(Error::InvalidHandle(format!(
+                "texture failed on the GPU ({failure:?}); destroy it and create a new one"
+            )));
+        }
+        let region = update_region(
+            (entry.width, entry.height),
+            origin,
+            (image.width(), image.height()),
+        )?;
+        let scratch = scratch_bytes(image);
+        let grant = if scratch > 0 {
+            let request = ReserveRequest::new(ResourceKind::AppTexture, Retention::Frame, 0)
+                .with_cpu_scratch(scratch);
+            Some(
+                ledger
+                    .try_reserve(request, pins)
+                    .map_err(|refusal| refusal.to_error(ResourceKind::AppTexture, 0))?,
+            )
+        } else {
+            None
+        };
+        let pixels = upload_pixels(image)?;
+        make(
+            &mut self.table.get_mut(texture.0)?.gpu,
+            region,
+            pixels.bytes(),
+        )?;
+        drop(pixels);
+        // Bộ đệm tạm đã thả: grant chỉ có phần CPU, thả là hoàn trả.
+        drop(grant);
+        let revision = self.table.bump_revision(texture.0)?;
+        let entry = self.table.get_mut(texture.0)?;
+        entry.status = TextureStatus::Pending;
+        entry.outstanding += 1;
+        Ok(revision)
+    }
+
+    /// Huỷ `texture` ở mọi trạng thái (H1: tay cầm chết ngay). Byte GPU chuyển sang khoản chờ của sổ
+    /// tới khi submit `last_submit` xong (H3); phần GPU trả cho chủ để giữ tới lúc đó (H2). Lần hai
+    /// ⇒ `InvalidHandle`.
+    pub(crate) fn destroy(
+        &mut self,
+        ledger: &mut ResourceLedger,
+        texture: TextureHandle,
+        last_submit: u64,
+    ) -> Result<Destroyed<G>, Error> {
+        let removed = self.table.remove(texture.0)?;
+        let mut entry = removed.value;
+        // Đang chờ lần tạo: GPU có thể đã cấp bộ nhớ, nên byte đi qua khoản chờ như texture đã xác
+        // nhận. Device đã mất thì commit trả `Err` và đã hoàn trả: không còn gì để thả.
+        let resource = match entry.grant.take() {
+            Some(grant) => grant.commit().ok(),
+            None => entry.resource,
+        };
+        if let Some(id) = resource {
+            ledger.begin_release(id, last_submit)?;
+        }
+        Ok(Destroyed {
+            gpu: entry.gpu,
+            revision: removed.revision,
+        })
+    }
+
+    /// Kết quả GPU của **một** thao tác đã nhận trên `texture`. Trả lần chuyển trạng thái cần báo:
+    /// chỉ khi mọi thao tác đang chờ đã có kết quả (gộp), `Ready` nếu không có lỗi (revision không
+    /// đổi, grant của lần tạo được commit), `Failed` nếu có (revision +1, grant chưa commit được hoàn
+    /// trả). Texture đã huỷ hoặc không có thao tác chờ ⇒ `None`.
+    pub(crate) fn resolve(
+        &mut self,
+        texture: TextureHandle,
+        result: Result<(), TextureFailure>,
+    ) -> Option<StatusChange> {
+        let entry = self.table.get_mut(texture.0).ok()?;
+        if entry.outstanding == 0 {
+            return None;
+        }
+        entry.outstanding -= 1;
+        if let Err(failure) = result {
+            entry.failure.get_or_insert(failure);
+        }
+        if entry.outstanding > 0 {
+            return None;
+        }
+        let mut failure = entry.failure.take();
+        if failure.is_none()
+            && let Some(grant) = entry.grant.take()
+        {
+            match grant.commit() {
+                Ok(id) => entry.resource = Some(id),
+                Err(_) => failure = Some(TextureFailure::DeviceLost),
+            }
+        }
+        let status = match failure {
+            None => TextureStatus::Ready,
+            Some(failure) => {
+                // Lần tạo thất bại: byte chưa từng được giữ, hoàn trả.
+                drop(entry.grant.take());
+                TextureStatus::Failed(failure)
+            }
+        };
+        entry.status = status;
+        let revision = match status {
+            TextureStatus::Failed(_) => self.table.bump_revision(texture.0).ok()?,
+            _ => self.table.revision(texture.0).ok()?,
+        };
+        Some(StatusChange {
+            texture,
+            status,
+            revision,
+        })
+    }
+
+    /// Thông tin của `texture`.
+    pub(crate) fn info(&self, texture: TextureHandle) -> Result<TextureInfo, Error> {
+        let entry = self.table.get(texture.0)?;
+        Ok(TextureInfo {
+            width: entry.width,
+            height: entry.height,
+            bytes: entry.bytes,
+            status: entry.status,
+        })
+    }
+
+    /// Trạng thái của `texture`.
+    pub(crate) fn status(&self, texture: TextureHandle) -> Result<TextureStatus, Error> {
+        self.table.get(texture.0).map(|entry| entry.status)
+    }
+
+    /// `content_revision` của `texture` (ADR 0015 QĐ-13).
+    pub(crate) fn revision(&self, texture: TextureHandle) -> Result<u64, Error> {
+        self.table.revision(texture.0)
+    }
+
+    /// Phần GPU của `texture` (để vẽ; `Failed` vẫn trả, bộ vẽ tự bỏ theo trạng thái).
+    pub(crate) fn gpu(&self, texture: TextureHandle) -> Result<&G, Error> {
+        self.table.get(texture.0).map(|entry| &entry.gpu)
+    }
+}
+
+#[cfg(test)]
+mod tests;
