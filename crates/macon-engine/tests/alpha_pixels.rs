@@ -18,9 +18,22 @@
 //! - `current`: hành vi của mã HÔM NAY (đang xanh);
 //! - `qd8`: hợp đồng premultiplied tuyến tính của ADR 0015 QĐ-8 (WP-ALPHA sẽ làm đúng).
 //!
-//! Chỗ hai hợp đồng cho cùng một kết quả thì hai giá trị bằng nhau. **WP-ALPHA chuyển** bằng cách đổi DUY NHẤT
-//! hằng [`ACTIVE`] sang [`Contract::Qd8`] (không phải viết lại công thức); đổi thì mọi probe `current != qd8` phải xanh
-//! theo kỳ vọng mới, probe nào còn đỏ là chỗ shader chưa theo hợp đồng.
+//! Chỗ hai hợp đồng cho cùng một kết quả thì hai giá trị bằng nhau. **WP-ALPHA chuyển** bằng cách đổi hằng
+//! [`ACTIVE`] sang [`Contract::Qd8`] (không phải viết lại công thức); đổi thì mọi probe `current != qd8` phải xanh
+//! theo kỳ vọng mới. Probe nào còn đỏ sau đó chưa chắc là shader: phải xét theo từng đường xử lý (dưới đây).
+//!
+//! # Đường đọc về
+//!
+//! Ca 1-3 đo màu trộn trên nền cha đục (`α = 1` ở đích), nên chỉ phụ thuộc shader và blend state. Ca 5 và 6 đo
+//! chính giá trị đọc về với `α < 1`, nên kết quả phụ thuộc cả đường đọc về `OffscreenRenderer` → `Image` (chép
+//! nguyên byte từ target `Rgba8UnormSrgb`) và phép đổi CPU mà QĐ-8 đặt ở biên đó (giải mã sRGB, chia alpha, mã hoá
+//! sRGB). Vì vậy tên test của hai ca này nêu phép đo (`..._readback`), không nêu hợp đồng, và đổi [`ACTIVE`]
+//! sang [`Contract::Qd8`] chưa đủ để chúng xanh, và chúng không chỉ đo shader:
+//!
+//! - ca 5 (`clear alpha 0`): xanh theo QĐ-8 khi giá trị xoá được nhân alpha ở phía GPU HOẶC biên `Image` ép
+//!   `α = 0 ⇒ RGB = 0` trên CPU; probe này không phân biệt hai đường đó;
+//! - ca 6: texture HIỆN TẠI đã chứa giá trị đã nhân (ca 6 chỉ vẽ hình `α = 0,5` lên nền `(0,0,0,0)`), nên probe chỉ
+//!   xanh theo QĐ-8 khi biên `Image` đổi trên CPU (chia alpha); đổi shader không làm nó xanh.
 //!
 //! # Ký hiệu
 //!
@@ -482,7 +495,10 @@ fn case3_color_glyph_direct_and_in_viewport() {
 // ---------------------------------------------------------------------------------------------
 // Ca 4.
 
-/// (4) Tint alpha của blit < 1.
+/// (4) Tint alpha của blit < 1: **CHƯA ĐƯỢC TEST**. Ca ADR 0015 mục 7 đòi đo tint `< 1`, nhưng test này chỉ
+/// khẳng định tint đơn vị; một shader bỏ qua tint vẫn qua test này. Không thêm được ca `0 < t < 1` ở cấp pipeline
+/// mà không sửa mã sản phẩm: tint ghi cứng trong `gpu/draw.rs` và mọi pipeline/instance của blit là riêng tư
+/// trong crate (xem dưới), nên chỉ WP đưa opacity vào mới làm được.
 ///
 /// KHÔNG quan sát được bằng pixel qua API công khai hôm nay: instance blit của viewport ghi tint cố định
 /// `(1, 1, 1, 1)` (`gpu/draw.rs`, `write_floats` của `Primitive::Viewport`) và không có API nào đặt opacity cho
@@ -561,6 +577,7 @@ fn case5_zero_alpha_readback() {
 // Ca 6.
 
 /// (6) `Image` đọc về là alpha THẲNG như `offscreen.rs:98` hứa (`Image`: "alpha thẳng, không nhân trước").
+/// Phép đo gồm đường đọc về và biên CPU của `Image`, không chỉ shader (xem phần "Đường đọc về" đầu tệp).
 ///
 /// Hình `C`, `a = 0,5` vẽ lên nền trong suốt `(0,0,0,0)`: `ALPHA_BLENDING` ghi `(lin(C)·a, a)` vào target sRGB,
 /// và `read_back` chép nguyên byte. Hiện tại `Image` chứa `(enc(lin(C)·a), a·255)`: đã nhân trước (mã tối hơn `C`),
@@ -570,7 +587,7 @@ fn case5_zero_alpha_readback() {
 /// `1/a = 2` lần: làm tròn 0,5 mã trên màu đã nhân ≈ 0,7 mã sau khi chia, alpha 8 bit ≈ 0,4 mã, làm tròn cuối
 /// 0,5 mã; tổng ≈ 2,2).
 #[test]
-fn case6_image_is_straight_alpha() {
+fn case6_half_alpha_readback() {
     let _watchdog = common::watchdog!();
     let Some(mut r) = renderer() else { return };
     let a = 0.5_f64;
