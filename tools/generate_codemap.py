@@ -33,7 +33,8 @@ thấy (trừ `$crate::x` viết sẵn); `use crate::x::*` tính là cạnh tớ
 Dùng:  python tools/generate_codemap.py [--root .] [--out docs/CODEMAP.md]       # ghi .md và .json cùng tên
        python tools/generate_codemap.py --check                                  # so cả hai với tệp đã commit
 Thoát 0 nếu ghi xong / khớp, 1 nếu --check lệch, 2 nếu không chạy được (thiếu src, thiếu tệp khi --check, `--out`
-trùng đường dẫn JSON, vd. `--out map.json`: kiểm trước khi đọc hay ghi).
+trùng đường dẫn JSON, vd. `--out map.json`: kiểm trước khi đọc hay ghi; đích là thư mục hay không ghi được: hai tệp
+được ghi như một khối qua tệp tạm + `os.replace`, lỗi thì giữ nguyên cả hai, xem `write_pair`).
 """
 import argparse
 import difflib
@@ -41,6 +42,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -556,12 +558,52 @@ def main(argv=None):
             return 1
         print("CODEMAP: khớp mã (" + ", ".join(p.as_posix() for p, _, _ in targets) + ")")
         return 0
-    out_md.parent.mkdir(parents=True, exist_ok=True)
-    for p, text, _ in targets:
-        with open(p, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
+    problem = write_pair([(p, text) for p, text, _ in targets])
+    if problem:
+        print(f"Không chạy được: {problem}", file=sys.stderr)
+        return 2
+    for p, _, _ in targets:
         print(f"Đã ghi {p.as_posix()}")
     return 0
+
+
+def write_pair(outputs):
+    """Ghi các cặp `(đường dẫn, nội dung)` như một khối: kiểm MỌI đích trước (không phải thư mục, thư mục cha có hoặc
+    tạo được), ghi nội dung vào tệp tạm cùng thư mục rồi `os.replace` lần lượt. Lỗi trước bước thay thì không đích nào
+    đổi; lỗi khi thay (hiếm: vd. đích bị khoá giữa chừng) thì khôi phục các đích đã thay từ bản sao. Trả chuỗi lỗi
+    (rỗng nếu xong), không ném `OSError`."""
+    for p, _ in outputs:
+        if p.is_dir():
+            return f"đích {p.as_posix()} là thư mục"
+        if p.parent.exists() and not p.parent.is_dir():
+            return f"thư mục cha của {p.as_posix()} không phải thư mục"
+    temps, backups, done = [], {}, []
+    try:
+        for p, text in outputs:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(prefix=f".{p.name}.", suffix=".tmp", dir=p.parent)
+            temps.append(tmp)
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+            backups[p] = p.read_bytes() if p.is_file() else None
+        for (p, _), tmp in zip(outputs, temps):
+            os.replace(tmp, p)
+            done.append(p)
+    except OSError as e:
+        try:
+            for p in done:
+                if backups[p] is None:
+                    p.unlink(missing_ok=True)
+                else:
+                    p.write_bytes(backups[p])
+        except OSError as e2:
+            return f"không ghi được cặp đầu ra ({e}) và không khôi phục được {p.as_posix()} ({e2})"
+        return f"không ghi được cặp đầu ra ({e}); " + ("đã khôi phục các tệp đã thay" if done else "không tệp nào bị đổi")
+    finally:
+        for tmp in temps:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+    return ""
 
 
 if __name__ == "__main__":

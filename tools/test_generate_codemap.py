@@ -1,11 +1,13 @@
 """Test cho tools/generate_codemap.py (cây giả trong thư mục tạm; không cần cargo)."""
 import json
+import os
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import generate_codemap as gc  # noqa: E402
@@ -646,6 +648,40 @@ class CheckMode(unittest.TestCase):
             code, text = self.run_cli(d, "--out", str(Path(d) / "map.md"))
             self.assertEqual(code, 0, text)
             self.assertTrue((Path(d) / "map.md").is_file() and (Path(d) / "map.json").is_file())
+
+    def test_json_target_that_is_a_directory_keeps_the_old_markdown(self):
+        # hồi quy Codex codemap-r3: Markdown từng bị ghi trước khi mở đích JSON ném OSError (cặp lệch + traceback)
+        with tempfile.TemporaryDirectory() as d:
+            make(d, BASE)
+            md = Path(d) / "map.md"
+            md.write_text("# bản cũ\n", encoding="utf-8")
+            (Path(d) / "map.json").mkdir()
+            code, text = self.run_cli(d, "--out", str(md))
+            self.assertEqual(code, 2, text)
+            self.assertIn("là thư mục", text)
+            self.assertNotIn("Traceback", text)
+            self.assertEqual(md.read_text(encoding="utf-8"), "# bản cũ\n")
+            self.assertEqual(sorted(p.name for p in Path(d).iterdir() if p.name.startswith(".map")), [])  # không tệp tạm
+
+    def test_failed_replace_restores_the_files_already_replaced(self):
+        with tempfile.TemporaryDirectory() as d:
+            md, js = Path(d) / "map.md", Path(d) / "map.json"
+            md.write_text("cũ md\n", encoding="utf-8")
+            real = os.replace
+            calls = []
+
+            def flaky(src, dst):
+                calls.append(dst)
+                if len(calls) == 2:
+                    raise PermissionError("đích bị khoá")
+                real(src, dst)
+
+            with mock.patch.object(gc.os, "replace", flaky):
+                problem = gc.write_pair([(md, "mới md\n"), (js, "mới json\n")])
+            self.assertIn("đã khôi phục", problem)
+            self.assertEqual(md.read_text(encoding="utf-8"), "cũ md\n")
+            self.assertFalse(js.exists())
+            self.assertEqual(sorted(p.name for p in Path(d).iterdir()), ["map.md"])
 
     def test_wrong_root_is_error_2_with_message(self):
         with tempfile.TemporaryDirectory() as d:
