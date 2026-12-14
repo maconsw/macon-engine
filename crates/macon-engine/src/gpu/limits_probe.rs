@@ -84,8 +84,9 @@ fn assert_fits(what: &str, l: &wgpu::Limits) {
     );
 }
 
-/// Dựng buffer paint cỡ lớn nhất và pipeline có một storage buffer chỉ đọc ở fragment; mọi lỗi
-/// validation hay hết bộ nhớ là test hỏng.
+/// Dựng buffer paint cỡ lớn nhất, pipeline có một storage buffer chỉ đọc ở fragment và bind group của chúng;
+/// mọi lỗi validation hay hết bộ nhớ là test hỏng. Chỉ TẠO tài nguyên: không submit lượt vẽ và không kiểm
+/// layout dữ liệu gradient, nên chưa chứng minh shader gradient chạy đúng.
 fn build_probe_pipeline(device: &wgpu::Device) {
     let ((), errors) = with_frame_scopes(device, || {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -182,21 +183,25 @@ fn paint_buffer_design_fits_default_limits() {
 
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     for software in [true, false] {
-        let Ok(adapter) =
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        let adapter =
+            match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                 force_fallback_adapter: software,
                 ..Default::default()
-            }))
-        else {
-            if software {
-                assert!(
-                    std::env::var_os("MACON_REQUIRE_GPU").is_none(),
-                    "MACON_REQUIRE_GPU set but no software adapter"
-                );
-                eprintln!("SKIPPED: no software adapter");
-            }
-            continue;
-        };
+            })) {
+                Ok(adapter) => adapter,
+                Err(e) => {
+                    let kind = if software { "software" } else { "default" };
+                    eprintln!("request_adapter (software={software}) failed: {e}");
+                    if software {
+                        assert!(
+                            std::env::var_os("MACON_REQUIRE_GPU").is_none(),
+                            "MACON_REQUIRE_GPU set but no software adapter: {e}"
+                        );
+                    }
+                    eprintln!("SKIPPED: no {kind} adapter");
+                    continue;
+                }
+            };
         let info = adapter.get_info();
         let name = format!(
             "{} / {:?} / {:?}",
@@ -211,7 +216,7 @@ fn paint_buffer_design_fits_default_limits() {
                 required_features: timestamps,
                 ..Default::default()
             }))
-            .expect("device");
+            .unwrap_or_else(|e| panic!("request_device on [{name}] failed: {e}"));
         let limits = device.limits();
         report(&name, "device.limits()", &limits);
         assert_fits(&name, &limits);
