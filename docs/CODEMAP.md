@@ -62,7 +62,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 30 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
-  - `resource_snapshot.rs` (theo import; 2 test)
+  - `resource_snapshot.rs` (theo import; 3 test)
   - `text_color.rs` (theo import; 18 test)
   - `text_layout.rs` (theo import; 12 test)
   - `text_rtl_golden.rs` (theo import; 2 test)
@@ -93,7 +93,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 30 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
-  - `resource_snapshot.rs` (theo import; 2 test)
+  - `resource_snapshot.rs` (theo import; 3 test)
   - `text_color.rs` (theo import; 18 test)
   - `viewport_text.rs` (theo import; 4 test)
 
@@ -124,7 +124,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 30 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
-  - `resource_snapshot.rs` (theo import; 2 test)
+  - `resource_snapshot.rs` (theo import; 3 test)
   - `text_bidi.rs` (theo import; 12 test)
   - `text_bidi_marks.rs` (theo import; 4 test)
   - `text_caret.rs` (theo import; 15 test)
@@ -279,7 +279,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Được dùng bởi: `gpu`, `headless`, `offscreen`, `platform`, `runtime`
 - Test đơn vị trong module (`#[test]`): 9
 - Test tích hợp (`tests/`):
-  - `resource_snapshot.rs` (theo tên; 2 test)
+  - `resource_snapshot.rs` (theo tên; 3 test)
   - `api_hygiene.rs` (theo import; 12 test)
   - `budget.rs` (theo import; 10 test)
   - `budget_final.rs` (theo import; 4 test)
@@ -365,7 +365,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 30 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
-  - `resource_snapshot.rs` (theo import; 2 test)
+  - `resource_snapshot.rs` (theo import; 3 test)
   - `viewport_text.rs` (theo import; 4 test)
 
 ## text_index
