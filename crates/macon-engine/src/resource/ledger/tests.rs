@@ -2024,6 +2024,51 @@ fn eviction_filter_that_drops_an_open_grant_does_not_deadlock_trim() {
     });
 }
 
+/// D26, ca cố định cho N9 (r5: mô hình sở hữu chỉ bắt N9 khi chuỗi ngẫu nhiên tình cờ dựng được ca
+/// này; r5 đổi chuỗi và N9 sống): mục commit **trong lúc** bộ lọc chạy không có trong tập id đã hỏi,
+/// nên không bị đuổi ở lời gọi đó, kể cả khi cache vẫn vượt hạn mức. Phần của nó là nợ.
+#[test]
+fn an_entry_committed_inside_the_filter_is_not_evicted_by_that_call() {
+    within_deadline("committed inside the filter", || {
+        let mut mem = MemoryLedger::new();
+        let cache = engine_cache(&mem, 0);
+        let mut l = ledger(1 << 40, 1 << 40);
+        let layer = || {
+            request(
+                ResourceKind::LayerCache,
+                Retention::Retained(cache.clone()),
+                8 * MIB,
+            )
+        };
+        let old = commit(&mut l, layer());
+        let held = std::cell::RefCell::new(Some(
+            l.try_reserve(layer(), &NoPins)
+                .expect("fits")
+                .object_created(),
+        ));
+        let committed = std::cell::Cell::new(None);
+        let filter = |_: ResourceId| {
+            if let Some(grant) = held.borrow_mut().take() {
+                committed.set(Some(grant.commit()));
+            }
+            true
+        };
+        mem.set_memory_pressure(MemoryPressure::Hidden); // GpuLayer về 0.
+        assert_eq!(cache.quota(), 0);
+        assert_eq!(
+            l.trim_cache(&cache, &filter),
+            TrimOutcome {
+                evicted: 8 * MIB,
+                pinned_over_quota: 8 * MIB
+            },
+            "only the entry that was asked is evicted"
+        );
+        assert_eq!(release_evicted(&mut l), vec![(old, EvictionStep::Trim)]);
+        assert!(committed.get().is_some());
+        assert_eq!(l.held_cache(&cache), 8 * MIB);
+    });
+}
+
 /// Kiểm kê r4 (`changes/WP-T1.md` mục 3.4, dòng L15, L16): `HeldGrant` (đối tượng đã tồn tại) hay
 /// phiếu giải phóng bị bỏ mà không gọi gì thì byte **không bao giờ** rời sổ, kể cả sau khi GPU xong,
 /// mất device và bảo trì: đếm thừa, không bao giờ thiếu.
