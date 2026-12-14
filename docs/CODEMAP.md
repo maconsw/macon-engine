@@ -49,7 +49,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Được dùng bởi: `damage`, `gpu`, `offscreen`, `runtime`
 - Test đơn vị trong module (`#[test]`): 19
 - Test tích hợp (`tests/`):
-  - `alpha_pixels.rs` (theo import; 7 test)
+  - `alpha_pixels.rs` (theo import; 11 test)
   - `budget.rs` (theo import; 10 test)
   - `budget_final.rs` (theo import; 4 test)
   - `budget_peak.rs` (theo import; 1 test)
@@ -81,6 +81,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Được dùng bởi: `display_list`, `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `runtime`, `text`
 - Test đơn vị trong module (`#[test]`): 1
 - Test tích hợp (`tests/`):
+  - `alpha_pixels.rs` (theo import; 11 test)
   - `budget.rs` (theo import; 10 test)
   - `budget_final.rs` (theo import; 4 test)
   - `budget_peak.rs` (theo import; 1 test)
@@ -108,7 +109,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Được dùng bởi: `damage`, `display_list`, `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `runtime`, `text`
 - Test đơn vị trong module (`#[test]`): 2
 - Test tích hợp (`tests/`):
-  - `alpha_pixels.rs` (theo import; 7 test)
+  - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 12 test)
   - `budget.rs` (theo import; 10 test)
   - `budget_final.rs` (theo import; 4 test)
@@ -161,10 +162,10 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/gpu/timer.rs`: Đo thời gian GPU của các lớp vẽ bằng timestamp query. Chỉ để benchmark: mặc định tắt, và chỉ có khi adapter hỗ trợ `TIMESTAMP_QUERY`. Bật thì mỗi lớp vẽ phải chờ GPU xong (đồng bộ) nên làm chậm khung; đừng bật trong ứng dụng thật.
   - `src/gpu/viewport.rs`: Texture của viewport nhúng: vẽ nội dung vào texture riêng, ghép lên khung như một quad 1:1.
 - Điểm vào (mục `pub` cấp tệp gốc): mod `damage_tests`
-- `pub use` ở tệp gốc: `Gpu`, `MAX_FRAME_RETRIES`, `Renderer`, `checked_target_size`, `drawn_outcome`, `lock_gpu`, `offscreen_result`, `presented_attempt_outcome`, `recovery_after`, `set_destroy_hook`, `set_lock_hook`, `surface_attempt_outcome`, `surface_failure_outcome`, `test_gpu`, `test_watchdog`
+- `pub use` ở tệp gốc: `Gpu`, `MAX_FRAME_RETRIES`, `Renderer`, `checked_target_size`, `drawn_outcome`, `lock_gpu`, `offscreen_result`, `presented_attempt_outcome`, `recovery_after`, `set_destroy_hook`, `set_lock_hook`, `set_test_blit_tint`, `surface_attempt_outcome`, `surface_failure_outcome`, `test_gpu`, `test_watchdog`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `memory`, `profile`, `resource`, `runtime`, `text`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 79
+- Test đơn vị trong module (`#[test]`): 80
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -197,6 +198,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `headless.rs` (theo tên; 6 test)
   - `headless_clipboard.rs` (theo tên; 7 test)
   - `headless_script.rs` (theo tên; 8 test)
+  - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 12 test)
 
 ## memory
@@ -220,10 +222,10 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): struct `Image`, `OffscreenConfig`, `OffscreenRenderer`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `text`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 14
+- Test đơn vị trong module (`#[test]`): 20
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
-  - `alpha_pixels.rs` (theo import; 7 test)
+  - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 12 test)
   - `budget.rs` (theo import; 10 test)
   - `clip.rs` (theo import; 8 test)
@@ -252,6 +254,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Được dùng bởi: (không module nào trong crate)
 - Test đơn vị trong module (`#[test]`): 81
 - Test tích hợp (`tests/`):
+  - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 12 test)
   - `headless.rs` (theo import; 6 test)
   - `headless_clipboard.rs` (theo import; 7 test)
@@ -358,7 +361,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `text_scripts.rs` (theo tên; 7 test)
   - `text_spans_render.rs` (theo tên; 1 test)
   - `text_system_font.rs` (theo tên; 4 test)
-  - `alpha_pixels.rs` (theo import; 7 test)
+  - `alpha_pixels.rs` (theo import; 11 test)
   - `budget.rs` (theo import; 10 test)
   - `budget_peak.rs` (theo import; 1 test)
   - `clip.rs` (theo import; 8 test)
