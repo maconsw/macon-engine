@@ -139,7 +139,7 @@ nguyên: biên 24x24 = 576 px.
 | Atlas glyph bị xoá đầu khung / đầy giữa khung | toàn khung `Atlas` | `renderer_reported_events_…` (mức tracker) |
 | Khung này bỏ primitive (ngân sách) | toàn khung `Dropped` | `offscreen_damage_dropped_primitives_force_full_frames` (GPU), `renderer_reported_events_…` |
 | Khung trước bỏ primitive hoặc atlas đầy | toàn khung `PreviousDropped` | như trên |
-| Khoá trùng khi dãy khoá đổi | toàn khung `DuplicateKeys`, đếm `duplicate_segment_keys` (khoá trùng của khung này) | `duplicate_keys_force_a_full_frame_when_keys_change` |
+| Còn khoá trùng trong một mức (dãy khoá đổi hay không, cả trong nhánh không đổi) | toàn khung `DuplicateKeys` ở MỌI khung còn khoá trùng, đếm `duplicate_segment_keys` (khoá trùng của khung này) | `duplicate_keys_force_a_full_frame_when_keys_change`, `duplicate_keys_force_full_frames_even_when_the_key_sequence_is_unchanged` |
 | Nhiều điều kiện cùng lúc | lý do theo thứ tự ưu tiên của `FullReason` | `environment_changes_…` hai hàng "ưu tiên", `renderer_reported_events_…` |
 | Mất device | chưa áp dụng (E-D3/E-D4) | — |
 

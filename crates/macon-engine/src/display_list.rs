@@ -280,8 +280,10 @@ pub struct SegmentKey(pub u64);
 /// nhau), cùng vùng clip, cùng vị trí so với các lệnh không thuộc segment của mức, và không đổi thứ tự
 /// so với các segment anh em thì cả nhánh không có damage. Khoá chỉ cần duy nhất trong cùng một mức: các
 /// segment con của cùng một segment (hoặc của gốc list), kể cả những segment nằm trong nhóm clip của mức
-/// đó. Khoá trùng trong một mức mà dãy khoá của mức đổi so với khung trước thì khung đó là toàn khung. Hiện engine CHỈ BÁO damage qua
-/// `FrameStats` (`full_redraw`, `damage_rects`, `damage_px`); mọi khung vẫn được vẽ toàn bộ.
+/// đó. Còn khoá trùng trong một mức thì MỌI khung vẽ list đó là toàn khung, kể cả khi dãy khoá không đổi
+/// so với khung trước và khi khoá trùng nằm trong nhánh không đổi (số khoá trùng ở
+/// `FrameStats::duplicate_segment_keys`). Hiện engine CHỈ BÁO damage qua `FrameStats` (`full_redraw`,
+/// `damage_rects`, `damage_px`); mọi khung vẫn được vẽ toàn bộ.
 ///
 /// # So sánh
 /// Hai segment bằng nhau khi cùng khoá và cùng con trỏ `Arc` hoặc nội dung bằng nhau (`==`). Cùng con trỏ
