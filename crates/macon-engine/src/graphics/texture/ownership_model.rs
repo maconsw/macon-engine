@@ -29,6 +29,14 @@
 //! chạy xen giữa lúc có grant mở và khoản chờ giải phóng; độ phủ của các tình huống đó được đếm và
 //! khẳng định khác 0.
 //!
+//! Đường cập nhật (WP-T2, tiêu chí (a)–(c) của `changes/WP-T1.md` mục 8): cập nhật ở mọi trạng thái
+//! với vùng đúng/sai, sổ sai, `prepare` lỗi hoặc panic, `apply` panic **sau khi** đã ghi; kết quả
+//! GPU gắn với **từng** thao tác (tạo, cập nhật, cả thao tác bị bỏ vì `apply` panic), giao theo thứ
+//! tự ngẫu nhiên, có khi trùng, có khi định danh giả. Mô hình giữ trạng thái của từng texture từ bảng
+//! ADR 0013 QĐ-5 (thao tác chờ, lỗi đầu tiên) và số lần ghi **thật** vào từng đối tượng GPU giả; sau
+//! mỗi bước nó kiểm: trạng thái và sự kiện đúng mô hình; nội dung quan sát được (lần ghi, `Failed`,
+//! tạo, huỷ) đổi ⇔ revision tăng ⇔ bản ghi damage của kho (`take_damage`) có đúng mục đó.
+//!
 //! Tiêm lỗi tại mọi điểm: `make` trả lỗi hoặc panic (bắt unwind), kết quả tạo `Ok`/`OutOfMemory`/
 //! `Validation`/`DeviceLost` (mất device báo trước, sau hoặc không báo cho sổ), tạo và huỷ với sổ
 //! sai, huỷ ở mọi trạng thái, thả nhầm sổ, grant bỏ trước khi có đối tượng, đối tượng tạo
@@ -37,8 +45,8 @@
 //! điệu). Cả lần chạy nằm trên một luồng có hạn giờ: bộ lọc tái nhập mà sổ còn giữ khoá thì deadlock
 //! và test thất bại.
 
-use std::cell::RefCell;
-use std::collections::HashSet;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::rc::Rc;
 
@@ -83,6 +91,8 @@ struct Obj {
     confirmed: bool,
     /// Đã trả theo tiến độ **đã báo** ở một lần bảo trì tường minh (dùng cho cận trên).
     freed: bool,
+    /// Số lần `apply` đã ghi vào đối tượng (nội dung quan sát được, sự thật vật lý).
+    writes: u64,
 }
 
 /// Thế giới chung giữa bộ chạy, đối tượng giả và bộ lọc.
@@ -113,6 +123,7 @@ fn new_object(world: &Rc<World>, bytes: u64, epoch: u64) -> Gpu {
         held: true,
         confirmed: false,
         freed: false,
+        writes: 0,
     });
     Gpu {
         key: objects.len() - 1,
@@ -174,6 +185,97 @@ struct Coverage {
     trim_debt: u64,
     trim_evicted: u64,
     failed_after_eviction: u64,
+    updates_accepted: u64,
+    prepare_failed: u64,
+    prepare_panicked: u64,
+    apply_panicked: u64,
+    failed_refused_update: u64,
+    abandoned_result_ignored: u64,
+    late_result_ignored: u64,
+    failed_after_update: u64,
+}
+
+impl Coverage {
+    fn add(&mut self, c: &Self) {
+        let mine = self.all_mut();
+        for (total, n) in mine.into_iter().zip(c.all()) {
+            *total += n;
+        }
+    }
+
+    fn all(&self) -> [u64; 17] {
+        [
+            self.budget_lowered,
+            self.budget_raised,
+            self.budget_below_used,
+            self.budget_with_open_grants,
+            self.budget_with_pending_release,
+            self.trim_with_open_tier3,
+            self.trim_debt,
+            self.trim_evicted,
+            self.failed_after_eviction,
+            self.updates_accepted,
+            self.prepare_failed,
+            self.prepare_panicked,
+            self.apply_panicked,
+            self.failed_refused_update,
+            self.abandoned_result_ignored,
+            self.late_result_ignored,
+            self.failed_after_update,
+        ]
+    }
+
+    fn all_mut(&mut self) -> [&mut u64; 17] {
+        [
+            &mut self.budget_lowered,
+            &mut self.budget_raised,
+            &mut self.budget_below_used,
+            &mut self.budget_with_open_grants,
+            &mut self.budget_with_pending_release,
+            &mut self.trim_with_open_tier3,
+            &mut self.trim_debt,
+            &mut self.trim_evicted,
+            &mut self.failed_after_eviction,
+            &mut self.updates_accepted,
+            &mut self.prepare_failed,
+            &mut self.prepare_panicked,
+            &mut self.apply_panicked,
+            &mut self.failed_refused_update,
+            &mut self.abandoned_result_ignored,
+            &mut self.late_result_ignored,
+            &mut self.failed_after_update,
+        ]
+    }
+}
+
+/// Một texture sống theo mô hình (từ bảng ADR 0013 QĐ-5 và `changes/WP-T2.md` mục 1, không từ
+/// `TextureEntry`).
+struct MTex {
+    handle: TextureHandle,
+    bytes: u64,
+    size: (u32, u32),
+    /// Đối tượng GPU giả của texture (chỉ số trong `World::objects`).
+    key: usize,
+    /// Định danh lần tạo.
+    created: TextureOp,
+    /// Kết quả của lần tạo đã tới (grant đã commit).
+    creation_settled: bool,
+    /// Thao tác đã nhận còn chờ kết quả GPU.
+    outstanding: Vec<TextureOp>,
+    /// Lỗi GPU đầu tiên đã nhận.
+    failure: Option<TextureFailure>,
+    /// Số lần ghi mô hình chờ đợi (so với `Obj::writes`).
+    writes: u64,
+}
+
+impl MTex {
+    fn status(&self) -> TextureStatus {
+        match (self.outstanding.is_empty(), self.failure) {
+            (false, _) => TextureStatus::Pending,
+            (true, Some(failure)) => TextureStatus::Failed(failure),
+            (true, None) => TextureStatus::Ready,
+        }
+    }
 }
 
 /// Phần bộ lọc đuổi được chạm (tách khỏi sổ và kho để bộ lọc mượn được cùng lúc với `&mut` sổ).
@@ -241,7 +343,16 @@ struct Run {
     mem: MemoryLedger,
     caches: Vec<EngineCache>,
     store: Textures<Gpu>,
-    textures: Vec<TextureHandle>,
+    textures: Vec<MTex>,
+    /// Kết quả GPU đang trên đường về: của thao tác còn chờ, của thao tác đã bỏ (`apply` panic), của
+    /// texture đã huỷ; có thể giao trùng.
+    results: Vec<(TextureOp, Result<(), TextureFailure>)>,
+    /// Thao tác bị bỏ vì `apply` panic: kết quả của chúng không bao giờ được nhận.
+    abandoned: HashSet<TextureOp>,
+    /// Texture mà mô hình chờ nội dung quan sát được đổi trong bước này, theo thứ tự.
+    changes: Vec<TextureHandle>,
+    /// Revision cuối mà bản ghi damage báo cho mỗi texture.
+    revisions: HashMap<TextureHandle, u64>,
     destroyed: Vec<Destroyed<Gpu>>,
     tickets: Vec<(ReleaseTicket, Gpu)>,
     /// Tiến độ thật và mốc đã báo của mỗi device; device hiện tại là phần tử cuối.
@@ -290,6 +401,10 @@ impl Run {
             caches,
             store,
             textures: Vec::new(),
+            results: Vec::new(),
+            abandoned: HashSet::new(),
+            changes: Vec::new(),
+            revisions: HashMap::new(),
             destroyed: Vec::new(),
             tickets: Vec::new(),
             truth: vec![0],
@@ -436,9 +551,8 @@ impl Run {
             + self
                 .textures
                 .iter()
-                .filter_map(|h| self.store.table.get(h.0).ok())
-                .filter(|e| matches!(e.creation, Creation::Pending(_)))
-                .map(|e| e.bytes)
+                .filter(|m| !m.creation_settled)
+                .map(|m| m.bytes)
                 .sum::<u64>();
         assert_eq!(s.reserved, open, "{context}: L2c reserved = Σ open grants");
         assert_eq!(s.budget, self.budget, "{context}: M-8 effective budget");
@@ -667,27 +781,34 @@ impl Run {
             "{context}: open grants"
         );
         assert_eq!(self.store.len(), self.textures.len(), "{context}: textures");
+        for m in &self.textures {
+            assert_eq!(
+                self.store.status(m.handle),
+                Ok(m.status()),
+                "{context}: status"
+            );
+            assert_eq!(
+                objects[m.key].writes, m.writes,
+                "{context}: writes into the GPU object"
+            );
+            assert!(
+                objects[m.key].held,
+                "{context}: a live texture keeps its object"
+            );
+        }
         drop(owner);
         drop(objects);
         self.check_l2c_cache_held(context);
         self.check_l2c_reserved_and_budget(&s, context);
     }
 
-    /// Số texture còn chờ kết quả tạo (grant của chúng còn mở).
+    /// Số texture còn chờ kết quả tạo (grant của chúng còn mở), theo mô hình.
     fn pending_textures(&self) -> usize {
-        self.textures
-            .iter()
-            .filter(|h| {
-                matches!(
-                    self.store.table.get(h.0).map(|e| &e.creation),
-                    Ok(Creation::Pending(_))
-                )
-            })
-            .count()
+        self.textures.iter().filter(|m| !m.creation_settled).count()
     }
 
     fn step(&mut self, step: usize) {
-        let op = self.below(110);
+        let op = self.below(125);
         let context = format!("seed {} step {step} op {op}", self.seed);
         match op {
             // Tạo texture: `make` thành công, lỗi, hoặc panic (bắt unwind).
@@ -716,10 +837,25 @@ impl Run {
                     })
                 }));
                 let own = match result {
-                    Ok(Ok(handle)) => {
+                    Ok(Ok(op)) => {
                         let s = self.ledger.snapshot();
                         assert!(s.used <= self.budget.max_gpu_bytes, "{context}: L1");
-                        self.textures.push(handle);
+                        let handle = op.texture();
+                        let key = self.store.gpu(handle).expect("live").key;
+                        self.textures.push(MTex {
+                            handle,
+                            bytes,
+                            size: (w, h),
+                            key,
+                            created: op,
+                            creation_settled: false,
+                            outstanding: vec![op],
+                            failure: None,
+                            writes: 0,
+                        });
+                        self.changes.push(handle);
+                        let result = self.gpu_result();
+                        self.results.push((op, result));
                         (bytes, 1)
                     }
                     Ok(Err(_)) | Err(_) => {
@@ -737,32 +873,16 @@ impl Run {
                     self.coverage.failed_after_eviction += 1;
                 }
             }
-            // Kết quả tạo (mọi loại lỗi; mất device báo trước, sau, hoặc không báo).
-            12..=21 | 28..=31 if !self.textures.is_empty() => {
-                let handle = self.textures[self.below(self.textures.len() as u64) as usize];
-                let result = match self.below(4) {
-                    0 => Ok(()),
-                    1 => Err(TextureFailure::OutOfMemory),
-                    2 => Err(TextureFailure::Validation),
-                    _ => Err(TextureFailure::DeviceLost),
-                };
-                let lose = result == Err(TextureFailure::DeviceLost) && self.chance(60);
-                let before = self.chance(50);
-                if lose && before {
-                    self.device_lost();
-                }
-                self.store.resolve(handle, result);
-                if lose && !before {
-                    self.device_lost();
-                }
-            }
+            // Một kết quả GPU về (mọi loại lỗi; mất device báo trước, sau, hoặc không báo).
+            12..=21 | 28..=31 if !self.results.is_empty() => self.deliver(&context),
             // Huỷ texture ở mọi trạng thái: đối tượng vẫn ở tay chủ (trong `Destroyed`).
             32..=37 if !self.textures.is_empty() => {
                 let i = self.below(self.textures.len() as u64) as usize;
-                let handle = self.textures.swap_remove(i);
+                let handle = self.textures.swap_remove(i).handle;
                 if self.chance(20) {
                     self.wrong_ledger_destroy(handle, &context);
                 }
+                self.changes.push(handle);
                 let destroyed = self
                     .store
                     .destroy(&mut self.ledger, handle, self.submit)
@@ -1011,9 +1131,265 @@ impl Run {
                 let c = self.below(2) as usize;
                 self.trim(c, &context);
             }
+            110..=124 if !self.textures.is_empty() => self.update(&context),
             _ => {}
         }
+        self.check_damage(&context);
         self.check(&context);
+    }
+
+    /// Kết quả GPU ngẫu nhiên của một thao tác.
+    fn gpu_result(&self) -> Result<(), TextureFailure> {
+        match self.below(8) {
+            0 => Err(TextureFailure::OutOfMemory),
+            1 => Err(TextureFailure::Validation),
+            2 => Err(TextureFailure::DeviceLost),
+            _ => Ok(()),
+        }
+    }
+
+    /// Giao một kết quả GPU (20%: giữ lại để giao trùng; 5%: định danh giả của cùng texture). Mô
+    /// hình nhận kết quả khi và chỉ khi định danh còn trong danh sách chờ **của mô hình**.
+    fn deliver(&mut self, context: &str) {
+        let i = self.below(self.results.len() as u64) as usize;
+        let (mut op, result) = if self.chance(20) {
+            self.results[i]
+        } else {
+            self.results.swap_remove(i)
+        };
+        if self.chance(5) {
+            op.op = op.op.wrapping_add(1 + self.below(3));
+        }
+        let lose = result == Err(TextureFailure::DeviceLost) && self.chance(60);
+        let lose_before = self.chance(50);
+        if lose && lose_before {
+            self.device_lost();
+        }
+        let change = self.store.resolve(op, result);
+        if lose && !lose_before {
+            self.device_lost();
+        }
+        let Some(m) = self
+            .textures
+            .iter_mut()
+            .find(|m| m.handle == op.texture())
+            .filter(|m| m.outstanding.contains(&op))
+        else {
+            assert_eq!(change, None, "{context}: a result of no waiting operation");
+            if self.abandoned.contains(&op) {
+                self.coverage.abandoned_result_ignored += 1;
+            } else {
+                self.coverage.late_result_ignored += 1;
+            }
+            return;
+        };
+        m.outstanding.retain(|&o| o != op);
+        if op == m.created {
+            m.creation_settled = true;
+        }
+        if let Err(failure) = result {
+            m.failure.get_or_insert(failure);
+        }
+        if !m.outstanding.is_empty() {
+            assert_eq!(change, None, "{context}: one event once every result is in");
+            return;
+        }
+        let status = m.status();
+        let change = change.expect("an event once every result is in");
+        assert_eq!(
+            (change.texture, change.status),
+            (m.handle, status),
+            "{context}: event"
+        );
+        if let TextureStatus::Failed(_) = status {
+            self.changes.push(m.handle);
+            if m.writes > 0 {
+                self.coverage.failed_after_update += 1;
+            }
+        }
+    }
+
+    /// Cập nhật một texture sống: sổ sai (10%), vùng đúng/sai, ảnh đục hoặc có alpha, `prepare`
+    /// trả lỗi/panic, `apply` panic sau khi ghi. Kết cục mong đợi suy từ mô hình.
+    fn update(&mut self, context: &str) {
+        let i = self.below(self.textures.len() as u64) as usize;
+        let (handle, (w, h)) = (self.textures[i].handle, self.textures[i].size);
+        if self.chance(10) {
+            self.wrong_ledger_update(handle, context);
+        }
+        let size = (1 + self.below(4) as u32, 1 + self.below(4) as u32);
+        let origin = if self.chance(5) {
+            (u32::MAX, 0)
+        } else {
+            (
+                self.below(u64::from(w) + 1) as u32,
+                self.below(u64::from(h) + 1) as u32,
+            )
+        };
+        let fits = u64::from(origin.0) + u64::from(size.0) <= u64::from(w)
+            && u64::from(origin.1) + u64::from(size.1) <= u64::from(h);
+        let alpha = if self.chance(50) { 255 } else { 90 };
+        let img = image(size.0, size.1, alpha);
+        let prepare_outcome = self.below(10);
+        let apply_panics = self.chance(10);
+        let failed = matches!(self.textures[i].status(), TextureStatus::Failed(_));
+        let observed = self.observe();
+        let maintainable = self.maintainable();
+        let world = Rc::clone(&self.shared.world);
+        let seen: RefCell<Option<(PixelRegion, Vec<u8>)>> = RefCell::new(None);
+        let applied = Cell::new(false);
+        let filter = |id: ResourceId| self.shared.filter(id);
+        let ledger = &mut self.ledger;
+        let store = &mut self.store;
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            store.update(
+                ledger,
+                &filter,
+                handle,
+                origin,
+                &img,
+                |region, bytes| {
+                    *seen.borrow_mut() = Some((region, bytes.to_vec()));
+                    match prepare_outcome {
+                        0 => Err(Error::Device("injected".into())),
+                        1 => resume_unwind(Box::new("prepare panicked")),
+                        _ => Ok(()),
+                    }
+                },
+                |gpu, _, _, ()| {
+                    world.objects.borrow_mut()[gpu.key].writes += 1;
+                    applied.set(true);
+                    if apply_panics {
+                        resume_unwind(Box::new("apply panicked after writing"));
+                    }
+                },
+            )
+        }));
+        let log = self.collect_evictions(context);
+        self.check_call(&observed, &log, (0, 0), maintainable, context);
+        if log.evicted > 0 && !matches!(result, Ok(Ok(_))) {
+            self.coverage.failed_after_eviction += 1;
+        }
+        let seen = seen.into_inner();
+        if failed {
+            assert!(
+                matches!(result, Ok(Err(Error::InvalidHandle(_)))),
+                "{context}: D8 a failed texture refuses updates"
+            );
+            assert!(seen.is_none(), "{context}: prepare ran on a failed texture");
+            self.coverage.failed_refused_update += 1;
+            return;
+        }
+        if !fits {
+            assert!(
+                matches!(result, Ok(Err(Error::InvalidSize(_)))),
+                "{context}: the region does not fit"
+            );
+            assert!(seen.is_none(), "{context}: prepare ran for a bad region");
+            return;
+        }
+        if let Ok(Err(Error::Budget(_))) = result {
+            assert_ne!(alpha, 255, "{context}: an opaque update needs no scratch");
+            assert!(seen.is_none(), "{context}: prepare ran after a refusal");
+            return;
+        }
+        let (region, bytes) = seen.expect("prepare runs once the CPU checks pass");
+        assert_eq!(
+            region,
+            PixelRegion {
+                x: origin.0,
+                y: origin.1,
+                width: size.0,
+                height: size.1
+            },
+            "{context}: region"
+        );
+        assert_eq!(
+            bytes,
+            premultiply_texel([7, 8, 9, alpha]).repeat((size.0 * size.1) as usize),
+            "{context}: prepare and apply get premultiplied bytes"
+        );
+        match prepare_outcome {
+            0 => {
+                assert!(
+                    matches!(result, Ok(Err(Error::Device(_)))),
+                    "{context}: prepare error"
+                );
+                assert!(!applied.get(), "{context}: apply after a prepare error");
+                self.coverage.prepare_failed += 1;
+                return;
+            }
+            1 => {
+                assert!(
+                    result.is_err(),
+                    "{context}: a prepare panic keeps unwinding"
+                );
+                assert!(!applied.get(), "{context}: apply after a prepare panic");
+                self.coverage.prepare_panicked += 1;
+                return;
+            }
+            _ => {}
+        }
+        assert!(
+            applied.get(),
+            "{context}: apply runs once prepare succeeded"
+        );
+        let m = &mut self.textures[i];
+        m.writes += 1;
+        self.changes.push(handle);
+        if apply_panics {
+            assert!(result.is_err(), "{context}: an apply panic keeps unwinding");
+            // Định danh mà kho đã cấp cho cập nhật bị bỏ (revision của nó): GPU vẫn có thể báo kết
+            // quả cho nó; kết quả đó phải bị bỏ.
+            let abandoned = TextureOp {
+                texture: handle,
+                op: self.store.revision(handle).expect("live"),
+            };
+            let result = self.gpu_result();
+            self.results.push((abandoned, result));
+            self.abandoned.insert(abandoned);
+            self.coverage.apply_panicked += 1;
+            return;
+        }
+        let op = match result {
+            Ok(Ok(op)) => op,
+            other => panic!("{context}: the update was not accepted: {other:?}"),
+        };
+        assert_eq!(op.texture(), handle, "{context}: the operation's texture");
+        m.outstanding.push(op);
+        let result = self.gpu_result();
+        self.results.push((op, result));
+        self.coverage.updates_accepted += 1;
+    }
+
+    /// Tiêu chí (c) ở chỗ damage được ghi thật: bản ghi damage của bước (`take_damage`) liệt kê đúng
+    /// các texture mà mô hình chờ đổi nội dung quan sát được, theo thứ tự; revision của mỗi mục tăng
+    /// ngặt; revision của texture sống bằng revision cuối mà damage báo (revision không đổi ngoài
+    /// damage).
+    fn check_damage(&mut self, context: &str) {
+        let damage = self.store.take_damage();
+        let changes = std::mem::take(&mut self.changes);
+        assert_eq!(
+            damage.iter().map(|d| d.texture).collect::<Vec<_>>(),
+            changes,
+            "{context}: observable change <=> damage"
+        );
+        for d in &damage {
+            let last = self.revisions.entry(d.texture).or_insert(0);
+            assert!(
+                d.revision > *last,
+                "{context}: damage without a new revision ({} <= {last})",
+                d.revision
+            );
+            *last = d.revision;
+        }
+        for m in &self.textures {
+            assert_eq!(
+                self.store.revision(m.handle).ok(),
+                self.revisions.get(&m.handle).copied(),
+                "{context}: the revision moved without damage"
+            );
+        }
     }
 
     /// Mọi thứ quan sát được của kho và **hai** sổ (sổ của kho và sổ sai), để khẳng định một lời gọi
@@ -1022,15 +1398,15 @@ impl Run {
         let textures: Vec<_> = self
             .textures
             .iter()
-            .map(|&h| (self.store.info(h), self.store.revision(h)))
+            .map(|m| (self.store.info(m.handle), self.store.revision(m.handle)))
             .collect();
-        let objects: Vec<(bool, bool)> = self
+        let objects: Vec<(bool, bool, u64)> = self
             .shared
             .world
             .objects
             .borrow()
             .iter()
-            .map(|o| (o.held, o.confirmed))
+            .map(|o| (o.held, o.confirmed, o.writes))
             .collect();
         (
             (
@@ -1063,6 +1439,32 @@ impl Run {
         assert!(matches!(result, Err(Error::InvalidHandle(_))), "{context}");
         assert!(!called, "{context}: make ran with the wrong ledger");
         assert_eq!(self.everything(), before, "{context}: wrong-ledger create");
+    }
+
+    /// D33: cập nhật với sổ sai, ở mọi trạng thái và cả ảnh đục ⇒ `InvalidHandle`, không closure nào
+    /// chạy, bộ lọc không được hỏi, kho và hai sổ không đổi.
+    fn wrong_ledger_update(&mut self, handle: TextureHandle, context: &str) {
+        let before = self.everything();
+        let called = Cell::new(false);
+        let alpha = if self.chance(50) { 255 } else { 90 };
+        let result = self.store.update(
+            &mut self.other,
+            &Self::never_asked,
+            handle,
+            (0, 0),
+            &image(1, 1, alpha),
+            |_, _| {
+                called.set(true);
+                Ok(())
+            },
+            |_, _, _, ()| called.set(true),
+        );
+        assert!(matches!(result, Err(Error::InvalidHandle(_))), "{context}");
+        assert!(
+            !called.get(),
+            "{context}: a closure ran with the wrong ledger"
+        );
+        assert_eq!(self.everything(), before, "{context}: wrong-ledger update");
     }
 
     /// r6 #2: huỷ với sổ sai, ở mọi trạng thái (kể cả `Pending`) ⇒ `InvalidHandle`, kho và hai sổ
@@ -1126,6 +1528,11 @@ impl Run {
     }
 
     fn device_lost(&mut self) {
+        for i in 0..self.results.len() {
+            if self.chance(50) {
+                self.results[i].1 = Err(TextureFailure::DeviceLost);
+            }
+        }
         self.ledger.device_lost();
         self.truth.push(0);
         self.reported.push(0);
@@ -1148,10 +1555,10 @@ impl Run {
                 gpu,
             ));
         }
-        for handle in std::mem::take(&mut self.textures) {
+        for m in std::mem::take(&mut self.textures) {
             self.destroyed.push(
                 self.store
-                    .destroy(&mut self.ledger, handle, self.submit)
+                    .destroy(&mut self.ledger, m.handle, self.submit)
                     .expect("destroy"),
             );
         }
@@ -1203,34 +1610,12 @@ fn ownership_model_with_fault_injection_and_reentrant_filters() {
     std::thread::spawn(move || {
         let mut total = Coverage::default();
         for seed in [3, 17, 99, 0xABCD, 0x0015_0004, 0xFEED_F00D, 0x0015_0005] {
-            let c = run(seed, 3_000);
-            total.budget_lowered += c.budget_lowered;
-            total.budget_raised += c.budget_raised;
-            total.budget_below_used += c.budget_below_used;
-            total.budget_with_open_grants += c.budget_with_open_grants;
-            total.budget_with_pending_release += c.budget_with_pending_release;
-            total.trim_with_open_tier3 += c.trim_with_open_tier3;
-            total.trim_debt += c.trim_debt;
-            total.trim_evicted += c.trim_evicted;
-            total.failed_after_eviction += c.failed_after_eviction;
+            total.add(&run(seed, 3_000));
         }
         let _ = done.send(total);
     });
     match wait.recv_timeout(std::time::Duration::from_secs(120)) {
-        Ok(c) => {
-            let covered = [
-                c.budget_lowered,
-                c.budget_raised,
-                c.budget_below_used,
-                c.budget_with_open_grants,
-                c.budget_with_pending_release,
-                c.trim_with_open_tier3,
-                c.trim_debt,
-                c.trim_evicted,
-                c.failed_after_eviction,
-            ];
-            assert!(covered.iter().all(|&n| n > 0), "coverage: {c:?}");
-        }
+        Ok(c) => assert!(c.all().iter().all(|&n| n > 0), "coverage: {c:?}"),
         Err(RecvTimeoutError::Timeout) => panic!("deadlock: the model did not finish in 120 s"),
         Err(RecvTimeoutError::Disconnected) => panic!("the model panicked"),
     }
