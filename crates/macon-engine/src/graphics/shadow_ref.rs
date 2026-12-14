@@ -97,8 +97,9 @@ pub(crate) const MAX_GRID_SAMPLES: u64 = 1 << 24;
 /// chính xác trong `f64` và vừa `i64`, nên ép kiểu không bão hoà và hiệu hai chỉ số không tràn.
 pub(crate) const MAX_SAMPLE_INDEX: f64 = 9_007_199_254_740_992.0;
 /// Ngân sách công việc của một lần chập (đơn vị [`WORK`]: mẫu mặt nạ mịn cộng số tích của hai lượt), ước
-/// lượng là cận trên TRƯỚC khi cấp bộ đệm và chập ([`plan_convolution`]); vượt ⇒ `TooLarge`. Chọn để một
-/// lần chập sát ngân sách chạy dưới 1 s ở bản debug của test (số đo: `changes/CPU-REF-SHADOW.md`).
+/// lượng là cận trên TRƯỚC khi cấp bộ đệm và chập ([`plan_convolution`]); vượt ⇒ `TooLarge`. 2²⁶: bản
+/// debug của test làm ~5,6e7 đơn vị/s trên home1, nên lần chập sát ngân sách mất ~1,2 s và ca nửa ngân sách
+/// ~0,6 s (số đo: `changes/CPU-REF-SHADOW.md`); lần chập 1,7e10 tích của review bị từ chối trong vài µs.
 pub(crate) const MAX_CONVOLUTION_WORK: u64 = 1 << 26;
 /// Dung sai mặc định khi so ảnh GPU với tham chiếu, đơn vị 1/255 mỗi kênh.
 pub(crate) const DEFAULT_GPU_TOLERANCE: u8 = 3;
