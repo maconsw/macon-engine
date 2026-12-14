@@ -33,11 +33,14 @@ impl Drop for GpuLock {
 pub(crate) fn lock_gpu() -> GpuLock {
     #[cfg(test)]
     before_lock();
-    wrap(
-        DEVICE_CREATION
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner),
-    )
+    #[cfg(test)]
+    report(Phase::Waiting);
+    let guard = DEVICE_CREATION
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    #[cfg(test)]
+    report(Phase::Running);
+    wrap(guard)
 }
 
 #[cfg(not(test))]
@@ -106,43 +109,112 @@ pub(crate) fn set_lock_hook(hook: Option<Box<dyn Fn()>>) {
 #[cfg(test)]
 const TEST_DEADLINE_SECS: u64 = 120;
 
-/// Hạn (giây) chờ khoá GPU của một test. Rộng hơn [`TEST_DEADLINE_SECS`] vì test xếp hàng sau nhau
-/// (mỗi test giữ khoá tối đa `TEST_DEADLINE_SECS`); chỉ chạm hạn này khi một luồng giữ khoá bị kẹt mà
+/// Hạn (giây) của MỘT lần chờ khoá GPU trong test. Rộng hơn [`TEST_DEADLINE_SECS`] vì test xếp hàng sau
+/// nhau (mỗi test giữ khoá tối đa `TEST_DEADLINE_SECS`); chỉ chạm hạn này khi một luồng giữ khoá bị kẹt mà
 /// không có watchdog của nó (vd. `OffscreenRenderer` dùng `lock_gpu` trực tiếp).
 #[cfg(test)]
 const LOCK_WAIT_SECS: u64 = 300;
+
+/// Hạn (giây) chạy của test dùng [`test_watchdog`], KHÔNG tính thời gian chờ khoá GPU (mỗi lần chờ có hạn
+/// riêng [`LOCK_WAIT_SECS`]): test xếp hàng lâu sau test GPU khác không bị abort oan.
+#[cfg(test)]
+const RENDER_DEADLINE_SECS: u64 = 300;
 
 /// Pha nào của test bị treo quá hạn.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Hang {
-    /// Chờ khoá GPU quá [`LOCK_WAIT_SECS`].
+    /// Một lần chờ khoá GPU quá hạn chờ.
     Lock,
-    /// Đã giữ khoá nhưng test chạy quá [`TEST_DEADLINE_SECS`].
+    /// Thời gian chạy (không tính lúc chờ khoá) quá hạn chạy.
     Test,
 }
 
-/// Vòng canh của watchdog: chờ tín hiệu "đã giữ được khoá" trong `wait`, rồi chờ người gửi bị huỷ
-/// (test xong) trong `run`. `Some` nếu hết hạn ở pha nào; `None` là đường bình thường.
+/// Pha của luồng test mà watchdog canh; luồng báo mỗi lần đổi pha.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// Đang chờ khoá GPU: đo bằng hạn chờ (mỗi lần chờ một hạn), không tính vào hạn chạy.
+    Waiting,
+    /// Đang chạy (đã giữ khoá, hoặc không chờ khoá nào): cộng vào hạn chạy.
+    Running,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Watchdog của test đang chạy trên luồng này ([`test_watchdog`]): `lock_gpu` báo khi bắt đầu và khi
+    /// thôi chờ khoá, để thời gian chờ không tính vào hạn chạy.
+    static WATCHDOG: std::cell::RefCell<Option<std::sync::mpsc::Sender<Phase>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Báo pha mới cho watchdog của luồng này (nếu có). Lỗi gửi chỉ xảy ra khi watchdog đã thoát: bỏ qua.
+#[cfg(test)]
+fn report(phase: Phase) {
+    WATCHDOG.with(|slot| {
+        if let Some(events) = slot.borrow().as_ref() {
+            let _ = events.send(phase);
+        }
+    });
+}
+
+/// Vòng canh của watchdog, bắt đầu ở pha `start`. Mỗi lần chờ khoá có hạn `wait`; tổng thời gian ở pha
+/// `Running` có hạn `run` (đồng hồ dừng trong lúc chờ khoá). Kết thúc khi mọi người gửi bị huỷ (test
+/// xong): `None`. `Some` nếu một hạn hết trước đó.
 #[cfg(test)]
 fn watch(
-    done: &std::sync::mpsc::Receiver<()>,
+    events: &std::sync::mpsc::Receiver<Phase>,
+    start: Phase,
     wait: std::time::Duration,
     run: std::time::Duration,
 ) -> Option<Hang> {
     use std::sync::mpsc::RecvTimeoutError::{Disconnected, Timeout};
-    match done.recv_timeout(wait) {
-        Err(Timeout) => return Some(Hang::Lock),
-        // Người gửi huỷ trước khi báo giữ được khoá (acquire panic): không còn gì để canh.
-        Err(Disconnected) => return None,
-        Ok(()) => {}
+    let mut phase = start;
+    let mut run_left = run;
+    loop {
+        let limit = match phase {
+            Phase::Waiting => wait,
+            Phase::Running => run_left,
+        };
+        let since = std::time::Instant::now();
+        match events.recv_timeout(limit) {
+            Err(Timeout) => {
+                return Some(match phase {
+                    Phase::Waiting => Hang::Lock,
+                    Phase::Running => Hang::Test,
+                });
+            }
+            // Người gửi bị huỷ (test xong, hoặc `acquire` panic): không còn gì để canh.
+            Err(Disconnected) => return None,
+            Ok(next) => {
+                if phase == Phase::Running {
+                    run_left = run_left.saturating_sub(since.elapsed());
+                }
+                phase = next;
+            }
+        }
     }
-    // `Disconnected` (người gửi bị huỷ khi test xong) là đường bình thường; chỉ hết hạn mới báo.
-    matches!(done.recv_timeout(run), Err(Timeout)).then_some(Hang::Test)
 }
 
-/// Watchdog cộng thứ giữ được (`acquire`) cho test: bật watchdog TRƯỚC khi chờ `acquire` để hạn bao
-/// cả thời gian chờ khoá; `on_hang` chạy trên luồng watchdog nếu một pha hết hạn.
+/// Chạy [`watch`] trên một luồng riêng; `on_hang` chạy trên luồng đó nếu một hạn hết. Trả người gửi pha.
+#[cfg(test)]
+fn spawn_watch(
+    start: Phase,
+    wait: std::time::Duration,
+    run: std::time::Duration,
+    on_hang: impl FnOnce(Hang) + Send + 'static,
+) -> std::sync::mpsc::Sender<Phase> {
+    let (events, seen) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        if let Some(hang) = watch(&seen, start, wait, run) {
+            on_hang(hang);
+        }
+    });
+    events
+}
+
+/// Watchdog cộng thứ giữ được (`acquire`) cho test: bật watchdog ở pha chờ TRƯỚC khi gọi `acquire` (nên
+/// lần chờ đó có hạn `wait`), rồi chuyển sang pha chạy (hạn `run`) khi đã giữ được.
 #[cfg(test)]
 fn guarded<L>(
     acquire: impl FnOnce() -> L,
@@ -150,17 +222,12 @@ fn guarded<L>(
     run: std::time::Duration,
     on_hang: impl FnOnce(Hang) + Send + 'static,
 ) -> Guarded<L> {
-    let (done, finished) = std::sync::mpsc::channel::<()>();
-    std::thread::spawn(move || {
-        if let Some(hang) = watch(&finished, wait, run) {
-            on_hang(hang);
-        }
-    });
+    let events = spawn_watch(Phase::Waiting, wait, run, on_hang);
     let held = acquire();
     // Lỗi gửi chỉ xảy ra khi watchdog đã thoát (đã báo hết hạn): bỏ qua.
-    let _ = done.send(());
+    let _ = events.send(Phase::Running);
     Guarded {
-        _watchdog: done,
+        _watchdog: events,
         _held: held,
     }
 }
@@ -168,14 +235,14 @@ fn guarded<L>(
 /// Giá trị giữ được cộng người gửi của watchdog; xem [`guarded`].
 #[cfg(test)]
 pub(crate) struct Guarded<L> {
-    _watchdog: std::sync::mpsc::Sender<()>,
+    _watchdog: std::sync::mpsc::Sender<Phase>,
     _held: L,
 }
 
 /// Khoá GPU cộng watchdog cho test đơn vị tạo device trực tiếp: giữ khoá suốt test (khai báo biến này
 /// TRƯỚC device để device huỷ trước khi nhả khoá) và `abort()` kèm thông báo `HANG:` nếu chờ khoá quá
-/// [`LOCK_WAIT_SECS`] hoặc test chạy quá [`TEST_DEADLINE_SECS`], để CI báo lỗi sớm thay vì chờ timeout
-/// của job (như `tests/common`).
+/// [`LOCK_WAIT_SECS`] hoặc test chạy quá [`TEST_DEADLINE_SECS`] kể từ khi giữ khoá, để CI báo lỗi sớm thay
+/// vì chờ timeout của job (như `tests/common`).
 #[cfg(test)]
 pub(crate) type TestGpu = Guarded<GpuLock>;
 
@@ -202,21 +269,59 @@ pub(crate) fn test_gpu() -> TestGpu {
     )
 }
 
-/// Watchdog KHÔNG giữ khoá cho test đơn vị gọi `OffscreenRenderer::render` (tự lấy khoá GPU mỗi lần, và
-/// đường đọc ảnh chờ GPU không hạn): `abort()` kèm thông báo `HANG:` nếu test chạy quá
-/// [`LOCK_WAIT_SECS`] (gồm cả thời gian xếp hàng chờ khoá sau test khác), để test treo trong driver
-/// báo lỗi rõ thay vì chờ timeout của job. Không đổi hành vi sản phẩm. Giữ giá trị trả về tới cuối test.
+/// Watchdog của luồng test (xem [`test_watchdog`]): khi bị huỷ thì gỡ khỏi luồng (trả watchdog trước đó,
+/// nếu có) rồi huỷ người gửi, nên luồng watchdog thoát không báo gì.
 #[cfg(test)]
-pub(crate) fn test_watchdog() -> Guarded<()> {
+pub(crate) struct Watchdog {
+    previous: Option<std::sync::mpsc::Sender<Phase>>,
+    _events: std::sync::mpsc::Sender<Phase>,
+}
+
+#[cfg(test)]
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        WATCHDOG.with(|slot| *slot.borrow_mut() = previous);
+    }
+}
+
+/// Bật watchdog ở pha chạy và gắn nó vào luồng này, để mọi `lock_gpu` trên luồng báo lúc chờ khoá; xem
+/// [`watch`] về hạn.
+#[cfg(test)]
+fn watched(
+    wait: std::time::Duration,
+    run: std::time::Duration,
+    on_hang: impl FnOnce(Hang) + Send + 'static,
+) -> Watchdog {
+    let events = spawn_watch(Phase::Running, wait, run, on_hang);
+    let previous = WATCHDOG.with(|slot| slot.replace(Some(events.clone())));
+    Watchdog {
+        previous,
+        _events: events,
+    }
+}
+
+/// Watchdog KHÔNG giữ khoá cho test đơn vị gọi `OffscreenRenderer::render` (tự lấy khoá GPU mỗi lần, và
+/// đường đọc ảnh chờ GPU không hạn): `abort()` kèm thông báo `HANG:` nếu test CHẠY quá
+/// [`RENDER_DEADLINE_SECS`] hoặc một lần chờ khoá GPU quá [`LOCK_WAIT_SECS`], để test treo trong driver báo
+/// lỗi rõ thay vì chờ timeout của job. Thời gian `lock_gpu` của chính luồng test chờ khoá (xếp hàng sau
+/// test GPU khác) không tính vào hạn chạy; việc chờ khoá ở luồng khác thì vẫn tính. Không đổi hành vi
+/// sản phẩm. Giữ giá trị trả về tới cuối test.
+#[cfg(test)]
+pub(crate) fn test_watchdog() -> Watchdog {
     let name = std::thread::current().name().unwrap_or("?").to_owned();
-    guarded(
-        || (),
+    watched(
         std::time::Duration::from_secs(LOCK_WAIT_SECS),
-        std::time::Duration::from_secs(LOCK_WAIT_SECS),
-        move |_| {
-            eprintln!(
-                "HANG: test GPU `{name}` quá {LOCK_WAIT_SECS} s (render hoặc đọc ảnh treo), abort"
-            );
+        std::time::Duration::from_secs(RENDER_DEADLINE_SECS),
+        move |hang| {
+            match hang {
+                Hang::Lock => eprintln!(
+                    "HANG: test GPU `{name}` chờ khoá GPU quá {LOCK_WAIT_SECS} s (một lần chờ), abort"
+                ),
+                Hang::Test => eprintln!(
+                    "HANG: test GPU `{name}` chạy quá {RENDER_DEADLINE_SECS} s, không tính lúc chờ khoá (render hoặc đọc ảnh treo), abort"
+                ),
+            }
             std::process::abort();
         },
     )
@@ -269,8 +374,77 @@ mod tests {
 
     #[test]
     fn watch_returns_none_when_the_sender_vanishes_before_the_lock_is_held() {
-        let (tx, rx) = mpsc::channel::<()>();
+        let (tx, rx) = mpsc::channel::<Phase>();
         drop(tx);
-        assert_eq!(watch(&rx, LONG, LONG), None);
+        assert_eq!(watch(&rx, Phase::Waiting, LONG, LONG), None);
+    }
+
+    /// Codex e-d1-r3: thời gian chờ khoá (xếp hàng sau test GPU khác) không tính vào hạn chạy. Luồng "test"
+    /// báo chờ khoá ngay từ đầu (đã nằm sẵn trong kênh), chờ GẤP BA hạn chạy rồi chạy tiếp và xong: không
+    /// được báo treo. Trước khi sửa, hạn tính cả lúc chờ khoá nên test này báo `Hang::Test`.
+    #[test]
+    fn lock_waits_do_not_count_against_the_run_deadline() {
+        let run = Duration::from_millis(500);
+        let (tx, rx) = mpsc::channel();
+        tx.send(Phase::Waiting).unwrap();
+        let test = std::thread::spawn(move || {
+            std::thread::sleep(run * 3);
+            tx.send(Phase::Running).unwrap();
+            // `tx` bị huỷ ở đây: test xong.
+        });
+        assert_eq!(watch(&rx, Phase::Running, LONG, run), None);
+        test.join().unwrap();
+    }
+
+    /// Hạn chạy cộng dồn qua các lần chờ khoá (đồng hồ chỉ dừng, không đặt lại), và một lần chờ khoá quá
+    /// hạn chờ vẫn bị báo.
+    #[test]
+    fn watch_still_flags_overruns_and_stuck_lock_waits() {
+        let (tx, rx) = mpsc::channel();
+        for phase in [
+            Phase::Waiting,
+            Phase::Running,
+            Phase::Waiting,
+            Phase::Running,
+        ] {
+            tx.send(phase).unwrap();
+        }
+        assert_eq!(
+            watch(&rx, Phase::Running, LONG, SHORT),
+            Some(Hang::Test),
+            "chạy quá hạn"
+        );
+        let (tx, rx) = mpsc::channel();
+        tx.send(Phase::Waiting).unwrap();
+        assert_eq!(
+            watch(&rx, Phase::Running, SHORT, LONG),
+            Some(Hang::Lock),
+            "kẹt chờ khoá"
+        );
+        drop(tx);
+    }
+
+    /// `lock_gpu` báo watchdog của luồng (do `test_watchdog` gắn) lúc bắt đầu chờ khoá và lúc giữ được, và
+    /// watchdog gỡ khỏi luồng khi bị huỷ (luồng watchdog thoát không báo gì).
+    #[test]
+    fn lock_gpu_reports_its_wait_to_the_thread_watchdog() {
+        let (tx, rx) = mpsc::channel();
+        let previous = WATCHDOG.with(|slot| slot.replace(Some(tx)));
+        drop(lock_gpu());
+        WATCHDOG.with(|slot| *slot.borrow_mut() = previous);
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            [Phase::Waiting, Phase::Running]
+        );
+
+        let (hangs, seen) = mpsc::channel();
+        let watchdog = watched(LONG, LONG, move |hang| hangs.send(hang).unwrap());
+        assert!(WATCHDOG.with(|slot| slot.borrow().is_some()));
+        drop(watchdog);
+        assert!(WATCHDOG.with(|slot| slot.borrow().is_none()));
+        assert_eq!(
+            seen.recv_timeout(Duration::from_secs(10)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
     }
 }
