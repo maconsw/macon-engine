@@ -366,8 +366,10 @@ fn update_bumps_the_revision_when_accepted() {
     );
 }
 
+/// Lỗi tạo: revision +1, trạng thái `Failed` là cuối; byte vẫn giữ (kho còn giữ đối tượng GPU, Codex
+/// wp-t1-r4 #1) tới khi huỷ, thả và bảo trì.
 #[test]
-fn failure_bumps_the_revision_and_refunds_the_creation_grant() {
+fn failure_bumps_the_revision_and_keeps_the_creation_bytes() {
     let mut l = ledger(1 << 20, 1 << 20);
     let mut t = textures();
     let handle = create(&mut t, &mut l, &image(2, 2, [5; 4])).expect("create");
@@ -381,7 +383,11 @@ fn failure_bumps_the_revision_and_refunds_the_creation_grant() {
     );
     assert!(change.revision > created);
     assert_eq!(t.revision(handle), Ok(change.revision));
-    assert_eq!(l.used(), 0, "a failed creation never held bytes");
+    assert_eq!(
+        (l.used(), l.held(ResourceKind::AppTexture), l.reserved()),
+        (16, 16, 0),
+        "the store still holds the object of the failed creation"
+    );
     // Failed là trạng thái cuối: cập nhật bị từ chối, không đổi gì.
     let before = (t.revision(handle), t.status(handle));
     assert!(matches!(
@@ -392,11 +398,10 @@ fn failure_bumps_the_revision_and_refunds_the_creation_grant() {
     // Vẫn huỷ được để trả slot; huỷ là một lần đổi nội dung nữa.
     let destroyed = t.destroy(&mut l, handle, 0).expect("destroy");
     assert!(destroyed.revision() > change.revision);
-    assert_eq!(l.used(), 0);
+    assert_eq!((l.used(), l.snapshot().releasing), (16, 16));
     assert_eq!(t.len(), 0);
-    destroyed
-        .release(&mut l)
-        .expect("nothing to confirm is still Ok");
+    destroyed.release(&mut l).expect("confirm");
+    assert_eq!(l.maintain(), 16);
     assert_eq!(l.used(), 0);
 }
 
@@ -542,12 +547,18 @@ fn accounted(l: &ResourceLedger) -> u64 {
 }
 
 /// Codex wp-t1-r1 #2: tạo và cập nhật cùng `Pending`, kết quả tới theo mọi thứ tự và mọi tổ hợp
-/// thành công/lỗi. Sau mỗi bước: byte trong sổ bằng byte của đối tượng GPU còn sống (16 nếu lần tạo
-/// chưa lỗi, 0 nếu lỗi); đúng một sự kiện cho kết quả cuối; tạo thành công thì byte giữ tới khi huỷ.
+/// thành công/lỗi (lỗi tạo: OOM, validation, mất device). Sau mỗi bước: byte trong sổ bằng byte của
+/// đối tượng GPU kho còn giữ (luôn 16: kể cả khi lần tạo lỗi, Codex wp-t1-r4 #1); đúng một sự kiện
+/// cho kết quả cuối; byte giữ tới khi huỷ.
 #[test]
 fn create_and_update_results_resolve_in_any_order_with_exact_accounting() {
     const BYTES: u64 = 16;
-    let outcomes = [Ok(()), Err(TextureFailure::OutOfMemory)];
+    let outcomes = [
+        Ok(()),
+        Err(TextureFailure::OutOfMemory),
+        Err(TextureFailure::Validation),
+        Err(TextureFailure::DeviceLost),
+    ];
     let update_outcomes = [Ok(()), Err(TextureFailure::Validation)];
     for order in [
         [TextureOp::Create, TextureOp::Update],
@@ -564,7 +575,6 @@ fn create_and_update_results_resolve_in_any_order_with_exact_accounting() {
                     .expect("update");
                 assert_eq!(t.status(handle), Ok(TextureStatus::Pending), "{case}");
                 assert_eq!(accounted(&l), BYTES, "{case}: accepted");
-                let mut creation_failed = false;
                 let mut events = Vec::new();
                 for op in order {
                     let result = match op {
@@ -573,12 +583,10 @@ fn create_and_update_results_resolve_in_any_order_with_exact_accounting() {
                     };
                     events.extend(t.resolve(handle, op, result));
                     if op == TextureOp::Create {
-                        creation_failed = create_result.is_err();
                         // Kết quả tạo vào kế toán ngay, không chờ cập nhật.
                         assert_eq!(l.reserved(), 0, "{case}: create settled");
                     }
-                    let live = if creation_failed { 0 } else { BYTES };
-                    assert_eq!(accounted(&l), live, "{case}: after {op:?}");
+                    assert_eq!(accounted(&l), BYTES, "{case}: after {op:?}");
                 }
                 let expected = match (create_result, update_result) {
                     (Err(failure), _) | (Ok(()), Err(failure)) => TextureStatus::Failed(failure),
@@ -595,12 +603,11 @@ fn create_and_update_results_resolve_in_any_order_with_exact_accounting() {
                 for op in [TextureOp::Create, TextureOp::Update] {
                     assert_eq!(t.resolve(handle, op, Ok(())), None, "{case}: settled");
                 }
-                let live = if create_result.is_ok() { BYTES } else { 0 };
-                assert_eq!(l.held(ResourceKind::AppTexture), live, "{case}: held");
+                assert_eq!(l.held(ResourceKind::AppTexture), BYTES, "{case}: held");
                 let destroyed = t.destroy(&mut l, handle, 1).expect("destroy");
                 assert_eq!(
                     (l.held(ResourceKind::AppTexture), l.pending_release()),
-                    (0, live),
+                    (0, BYTES),
                     "{case}: destroy"
                 );
                 destroyed.release(&mut l).expect("confirm");
@@ -772,6 +779,11 @@ fn revision_saturation_never_blocks_failure_events_or_destroy() {
         .expect("destroy at exhaustion");
     assert_eq!(destroyed.revision(), SATURATED_REVISION);
     destroyed.release(&mut l).expect("confirm");
+    assert_eq!(
+        l.maintain(),
+        16,
+        "the failed creation kept its bytes until released"
+    );
     assert_eq!((t.len(), l.used()), (0, 0));
 
     // Sát cạn, cập nhật; rồi tại cạn: cập nhật lỗi trên GPU vẫn phát `Failed`, huỷ vẫn trả byte.
@@ -976,6 +988,55 @@ fn destroy_and_release_with_the_wrong_ledger_stay_recoverable() {
     assert_eq!(l.complete_up_to(0, 2), 16);
 }
 
+/// Codex wp-t1-r4 #1: lần tạo đã gọi `make` (đối tượng GPU nằm trong kho) rồi GPU báo lỗi. Mất
+/// device không chứng minh GPU chưa cấp bộ nhớ, và kho vẫn giữ đối tượng: byte phải ở lại `used` tới
+/// khi chủ huỷ, thả đối tượng và nộp phiếu, với **mọi** loại lỗi tạo, dù mất device được báo trước
+/// hay sau kết quả tạo.
+#[test]
+fn every_creation_failure_keeps_the_bytes_until_the_owner_drops_the_object() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    for failure in [
+        TextureFailure::DeviceLost,
+        TextureFailure::OutOfMemory,
+        TextureFailure::Validation,
+    ] {
+        for device_lost_first in [false, true] {
+            let case = format!("{failure:?}, device lost first: {device_lost_first}");
+            let mut l = ledger(1 << 20, 1 << 20);
+            let mut t = Textures::<FakeGpu>::new(next_renderer_id(), MAX_DIM);
+            let alive = Rc::new(Cell::new(true));
+            let object = Rc::clone(&alive);
+            let handle = t
+                .create(&mut l, &NoPins, &image(2, 2, [5; 4]), move |_| {
+                    Ok(FakeGpu(object))
+                })
+                .expect("create");
+            if device_lost_first {
+                l.device_lost();
+            }
+            let change = t
+                .resolve(handle, TextureOp::Create, Err(failure))
+                .expect("event");
+            assert_eq!(change.status, TextureStatus::Failed(failure), "{case}");
+            assert!(alive.get(), "{case}: the store still holds the object");
+            l.device_lost();
+            l.complete_up_to(l.epoch(), u64::MAX);
+            assert_eq!(l.maintain(), 0, "{case}");
+            assert_eq!(l.used(), 16, "{case}: the held object is counted");
+            let destroyed = t.destroy(&mut l, handle, 1).expect("destroy");
+            assert_eq!(l.maintain(), 0, "{case}");
+            assert_eq!(l.used(), 16, "{case}: the owner still holds the object");
+            destroyed.release(&mut l).expect("release");
+            assert!(!alive.get(), "{case}");
+            l.maintain();
+            let s = l.snapshot();
+            assert_eq!((s.used, s.open_grants, s.live), (0, 0, 0), "{case}: closed");
+        }
+    }
+}
+
 /// Codex wp-t1-r4 #4: `make` panic và bên gọi bắt unwind. Ô đã dành của kho texture và của sổ phải
 /// được trả (không có đối tượng GPU nào còn sống); kho dùng lại được với đúng số ô cũ.
 #[test]
@@ -1007,6 +1068,28 @@ fn a_panic_in_make_returns_the_texture_slot_and_the_grant() {
     assert_eq!(t.slot_count(), 2);
 }
 
+/// Kiểm kê r4 (`changes/WP-T1.md` mục 3.4, dòng X15): thả cả kho texture (vd. dựng lại bộ vẽ) không
+/// hoàn trả byte nào của texture đã tạo, ở mọi trạng thái (`Pending`, `Ready`, tạo lỗi): kho không
+/// biết GPU đã xong với các đối tượng đó chưa. Byte nằm lại (đếm thừa, không bao giờ thiếu). Ở r3,
+/// texture `Pending` mang `ResourceGrant` nên thả kho là hoàn trả.
+#[test]
+fn dropping_the_store_never_refunds_created_textures() {
+    let mut l = ledger(1 << 20, 1 << 20);
+    let mut t = textures();
+    let _pending = create(&mut t, &mut l, &image(2, 2, [5; 4])).expect("create");
+    let ready = create(&mut t, &mut l, &image(2, 2, [5; 4])).expect("create");
+    t.resolve(ready, TextureOp::Create, Ok(()));
+    let failed = create(&mut t, &mut l, &image(2, 2, [5; 4])).expect("create");
+    t.resolve(failed, TextureOp::Create, Err(TextureFailure::DeviceLost));
+    assert_eq!(l.used(), 48);
+    drop(t);
+    l.complete_up_to(0, u64::MAX);
+    l.device_lost();
+    l.maintain();
+    let s = l.snapshot();
+    assert_eq!((s.used, s.reserved, s.held_total), (48, 16, 32));
+}
+
 /// xorshift64* cho mô hình kho texture (seed cố định).
 struct TexRng(u64);
 
@@ -1028,8 +1111,10 @@ impl TexRng {
 struct MTexture {
     handle: TextureHandle,
     bytes: u64,
-    /// `None`: chờ kết quả tạo; `Some(true)`: tạo xong; `Some(false)`: tạo lỗi (GPU không giữ bộ nhớ).
+    /// `None`: chờ kết quả tạo; `Some(true)`: tạo xong; `Some(false)`: tạo lỗi (kho vẫn giữ đối tượng).
     created: Option<bool>,
+    /// Lỗi đã báo của lần tạo (khi `created == Some(false)`).
+    create_failure: TextureFailure,
     updates: u32,
     update_failed: bool,
     epoch: u64,
@@ -1043,13 +1128,10 @@ impl MTexture {
             && (self.created == Some(false) || self.update_failed)
     }
 
-    /// Byte GPU texture đang giữ (tạo lỗi ⇒ 0).
+    /// Byte GPU texture đang giữ: luôn đủ, kể cả khi lần tạo lỗi (kho vẫn giữ đối tượng, Codex
+    /// wp-t1-r4 #1).
     fn held(&self) -> u64 {
-        if self.created == Some(false) {
-            0
-        } else {
-            self.bytes
-        }
+        self.bytes
     }
 }
 
@@ -1105,7 +1187,7 @@ fn run_texture_model(seed: u64, steps: usize) {
                 + held.iter().map(|h| h.1.bytes).sum::<u64>()
                 + awaiting.iter().map(|a| a.bytes).sum::<u64>()
         };
-        let ledger_occupied = live.iter().filter(|m| m.created != Some(false)).count();
+        let ledger_occupied = live.len();
         match rng.below(100) {
             // Tạo: mọi điểm lỗi (bảng texture, CPU tạm, bảng sổ, ngân sách, `make`).
             0..=24 => {
@@ -1147,6 +1229,7 @@ fn run_texture_model(seed: u64, steps: usize) {
                         handle,
                         bytes,
                         created: None,
+                        create_failure: TextureFailure::OutOfMemory,
                         updates: 0,
                         update_failed: false,
                         epoch: current,
@@ -1160,14 +1243,16 @@ fn run_texture_model(seed: u64, steps: usize) {
                 let m = &mut live[i];
                 let ok = rng.chance(75);
                 if rng.chance(50) {
-                    let result = if ok {
-                        Ok(())
-                    } else {
-                        Err(TextureFailure::OutOfMemory)
-                    };
+                    let failure = [
+                        TextureFailure::OutOfMemory,
+                        TextureFailure::Validation,
+                        TextureFailure::DeviceLost,
+                    ][rng.below(3) as usize];
+                    let result = if ok { Ok(()) } else { Err(failure) };
                     t.resolve(m.handle, TextureOp::Create, result);
                     if m.created.is_none() {
                         m.created = Some(ok);
+                        m.create_failure = failure;
                     }
                 } else {
                     let result = if ok {
@@ -1310,7 +1395,7 @@ fn run_texture_model(seed: u64, steps: usize) {
                 TextureStatus::Pending
             } else if m.failed() {
                 TextureStatus::Failed(if m.created == Some(false) {
-                    TextureFailure::OutOfMemory
+                    m.create_failure
                 } else {
                     TextureFailure::Validation
                 })

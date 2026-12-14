@@ -373,13 +373,54 @@ struct Object {
     dropped: bool,
 }
 
+/// Grant mở của bộ chạy: chưa có đối tượng (hoàn trả được) hoặc đối tượng đã tồn tại (Codex
+/// wp-t1-r4 #1: không còn đường hoàn trả, chỉ commit hoặc giải phóng).
+enum Open {
+    Pending(ResourceGrant),
+    Held(HeldGrant),
+}
+
+impl Open {
+    fn gpu_bytes(&self) -> u64 {
+        match self {
+            Self::Pending(g) => g.gpu_bytes(),
+            Self::Held(g) => g.gpu_bytes(),
+        }
+    }
+    fn cpu_scratch_bytes(&self) -> u64 {
+        match self {
+            Self::Pending(g) => g.cpu_scratch_bytes(),
+            Self::Held(g) => g.cpu_scratch_bytes(),
+        }
+    }
+    fn soft_quota_bytes(&self) -> u64 {
+        match self {
+            Self::Pending(g) => g.soft_quota_bytes(),
+            Self::Held(g) => g.soft_quota_bytes(),
+        }
+    }
+    fn release_scratch(&mut self) {
+        match self {
+            Self::Pending(g) => g.release_scratch(),
+            Self::Held(g) => g.release_scratch(),
+        }
+    }
+    /// Đối tượng tồn tại (nếu chưa): token đổi sang `HeldGrant`.
+    fn into_held(self) -> HeldGrant {
+        match self {
+            Self::Pending(g) => g.object_created(),
+            Self::Held(g) => g,
+        }
+    }
+}
+
 /// Bộ chạy: cài đặt, mô hình, các grant mở song song (cùng chỉ số), các sổ phụ, phía chủ tài nguyên
 /// (đối tượng GPU, phiếu chưa nộp) và phía GPU thật (tiến độ thật của mỗi device).
 struct Harness {
     ledger: ResourceLedger,
     /// Sổ khác, có khoản Releasing riêng: đích của phiếu nộp nhầm.
     other: ResourceLedger,
-    grants: Vec<ResourceGrant>,
+    grants: Vec<Open>,
     /// Device lúc cấp của mỗi grant mở (ghi chép của chủ, cùng chỉ số với `grants`).
     grant_epochs: Vec<u64>,
     model: Model,
@@ -413,6 +454,7 @@ impl Harness {
             let id = other
                 .try_reserve(frame(MIB), &NoPins)
                 .expect("fits")
+                .object_created()
                 .commit();
             // Phiếu bị bỏ: khoản nằm lại ở Releasing của sổ khác suốt lần chạy.
             let _ = other.begin_release(id, 0).expect("live");
@@ -530,14 +572,10 @@ impl Harness {
         assert_eq!(s.budget, m.budget, "{context}: budget");
         assert_eq!(s.held_total, m.held(), "{context}: held total");
         // L2c: reserved = Σ grant mở tier1 (tính từ grant của cài đặt lẫn mô hình).
-        let open: u64 = self.grants.iter().map(ResourceGrant::gpu_bytes).sum();
+        let open: u64 = self.grants.iter().map(Open::gpu_bytes).sum();
         assert_eq!(s.reserved, open, "{context}: reserved vs open grants");
         assert_eq!(s.reserved, m.reserved(), "{context}: reserved");
-        let open_cpu: u64 = self
-            .grants
-            .iter()
-            .map(ResourceGrant::cpu_scratch_bytes)
-            .sum();
+        let open_cpu: u64 = self.grants.iter().map(Open::cpu_scratch_bytes).sum();
         assert_eq!(s.cpu_reserved, open_cpu, "{context}: cpu reserved");
         assert_eq!(
             s.cpu_reserved,
@@ -584,7 +622,14 @@ impl Harness {
             "{context}: tickets"
         );
         // Byte trong sổ không bao giờ ít hơn bộ nhớ GPU còn bị giữ (Codex wp-t1-r1 #1, r2 #1, r3).
-        let alive: u64 = self.objects.iter().map(|o| o.gpu).sum();
+        // Đối tượng của grant đã đổi sang `HeldGrant` đã tồn tại: chủ giữ nó, byte phải còn.
+        let held_grants: u64 = self
+            .grants
+            .iter()
+            .filter(|g| matches!(g, Open::Held(_)))
+            .map(Open::gpu_bytes)
+            .sum();
+        let alive: u64 = self.objects.iter().map(|o| o.gpu).sum::<u64>() + held_grants;
         assert!(
             s.used >= alive,
             "{context}: used {} < live GPU objects {alive}",
@@ -654,7 +699,7 @@ impl Harness {
                     before.reserved + gpu,
                     "grant adds only itself"
                 );
-                self.grants.push(grant);
+                self.grants.push(Open::Pending(grant));
                 self.grant_epochs.push(self.epoch());
             }
             Err(refusal) => {
@@ -683,7 +728,8 @@ impl Harness {
     /// Đối tượng đã tồn tại, GPU báo tạo thành công: commit không thể lỗi, kể cả khi bảng của sổ
     /// đang đầy (ô đã dành lúc cấp) và sau mất device.
     fn commit(&mut self, index: usize) -> ResourceId {
-        let grant = self.grants.remove(index);
+        self.object_created(index);
+        let grant = self.grants.remove(index).into_held();
         let epoch = self.grant_epochs.remove(index);
         let gpu = grant.gpu_bytes();
         let id = grant.commit();
@@ -698,14 +744,33 @@ impl Harness {
         id
     }
 
-    /// Đối tượng đã tạo, chưa có kết quả GPU, bị huỷ: `ResourceGrant::release` (cùng vòng đời),
+    /// Đối tượng của grant thứ `index` vừa tồn tại (trên device **hiện tại**): token đổi sang
+    /// `HeldGrant`, byte trong sổ không đổi; thế hệ device của mục là thế hệ lúc tạo đối tượng.
+    fn object_created(&mut self, index: usize) {
+        if !matches!(self.grants[index], Open::Pending(_)) {
+            return;
+        }
+        let before = self.ledger.snapshot();
+        let open = self.grants.remove(index);
+        self.grants.insert(index, Open::Held(open.into_held()));
+        self.grant_epochs[index] = self.epoch();
+        self.model.grants[index].epoch = self.model.epoch();
+        assert_eq!(
+            self.ledger.snapshot(),
+            before,
+            "object_created changes no bytes"
+        );
+    }
+
+    /// Đối tượng đã tạo, chưa có kết quả GPU, bị huỷ: `HeldGrant::begin_release` (cùng vòng đời),
     /// không thể lỗi.
     fn release_grant(&mut self, index: usize) {
         let submit = self.submit;
-        let grant = self.grants.remove(index);
+        self.object_created(index);
+        let grant = self.grants.remove(index).into_held();
         let epoch = self.grant_epochs.remove(index);
         let gpu = grant.gpu_bytes();
-        let ticket = grant.release(submit);
+        let ticket = grant.begin_release(submit);
         let id = ticket.id();
         self.model.commit(index, id);
         self.model.leave_live(id, submit);
@@ -719,11 +784,13 @@ impl Harness {
         self.tickets.push(ticket);
     }
 
-    /// Thả grant chưa commit (tiêm lỗi cấp phát sau khi cấp: đối tượng chưa có). L2b: chỉ trừ phần
-    /// của nó.
+    /// Thả grant chưa có đối tượng (tiêm lỗi cấp phát sau khi cấp). L2b: chỉ trừ phần của nó. Grant
+    /// đã có đối tượng (`HeldGrant`) không có đường này.
     fn drop_grant(&mut self, index: usize) {
         let before = self.ledger.snapshot();
-        let grant = self.grants.remove(index);
+        let Open::Pending(grant) = self.grants.remove(index) else {
+            panic!("only a grant without an object can be refunded");
+        };
         self.grant_epochs.remove(index);
         let (gpu, cpu) = (grant.gpu_bytes(), grant.cpu_scratch_bytes());
         drop(grant);
@@ -797,11 +864,20 @@ fn run_model(seed: u64, steps: usize) {
             }
             45..=50 if !h.grants.is_empty() => {
                 let i = rng.below(h.grants.len() as u64) as usize;
-                h.drop_grant(i);
+                if matches!(h.grants[i], Open::Pending(_)) {
+                    h.drop_grant(i);
+                } else {
+                    // Đối tượng đã tồn tại: không hoàn trả được, chủ bỏ nó qua vòng đời giải phóng.
+                    h.release_grant(i);
+                }
             }
             51..=52 if !h.grants.is_empty() => {
                 let i = rng.below(h.grants.len() as u64) as usize;
                 h.release_grant(i);
+            }
+            115..=119 if !h.grants.is_empty() => {
+                let i = rng.below(h.grants.len() as u64) as usize;
+                h.object_created(i);
             }
             53..=55 if !h.grants.is_empty() => {
                 let i = rng.below(h.grants.len() as u64) as usize;
@@ -935,7 +1011,11 @@ fn run_model(seed: u64, steps: usize) {
     // Đóng sổ: thả mọi grant, chủ thả mọi đối tượng có phiếu, huỷ mọi mục rồi thả, GPU hiện tại
     // xong mọi submit ⇒ sổ về 0 (L3).
     while !h.grants.is_empty() {
-        h.drop_grant(0);
+        if matches!(h.grants[0], Open::Pending(_)) {
+            h.drop_grant(0);
+        } else {
+            h.release_grant(0);
+        }
     }
     while !h.tickets.is_empty() {
         h.owner_releases(0, false);
@@ -980,7 +1060,11 @@ fn frame(gpu: u64) -> ReserveRequest {
 }
 
 fn commit(ledger: &mut ResourceLedger, request: ReserveRequest) -> ResourceId {
-    ledger.try_reserve(request, &NoPins).expect("fits").commit()
+    ledger
+        .try_reserve(request, &NoPins)
+        .expect("fits")
+        .object_created()
+        .commit()
 }
 
 /// Phía chủ: huỷ `id`, thả đối tượng ngay, nộp phiếu.
@@ -1052,7 +1136,7 @@ fn two_open_grants_cannot_jointly_exceed_the_budget() {
         40,
         "dropping one grant refunds only its share"
     );
-    b.commit();
+    b.object_created().commit();
     assert_eq!(
         (l.reserved(), l.held(ResourceKind::EffectTransient)),
         (0, 40)
@@ -1452,7 +1536,7 @@ fn device_loss_does_not_skip_the_owner_confirmation() {
     assert_eq!(l.maintain(), 0, "the owner still holds two objects");
     assert_eq!(cache_held(&mem, 0).0, 100, "the live entry keeps its quota");
     // Grant mở trước mất device commit bình thường: đối tượng có thật, chủ giữ nó.
-    let committed = open.commit();
+    let committed = open.object_created().commit();
     assert_eq!(l.held(ResourceKind::EffectTransient), 50);
     // Chủ thả từng đối tượng rồi nộp phiếu: về ngay ở lần bảo trì, không chờ submit 7.
     l.confirm_released(releasing_ticket).expect("releasing");
@@ -1476,7 +1560,7 @@ fn device_loss_does_not_skip_the_owner_confirmation() {
     destroy(&mut l, fresh, 0);
 }
 
-/// `ResourceGrant::release` (đối tượng đã tạo, chưa có kết quả GPU, bị huỷ) đi qua cùng vòng đời:
+/// `HeldGrant::begin_release` (đối tượng đã tạo, chưa có kết quả GPU, bị huỷ) đi qua cùng vòng đời:
 /// byte không hoàn trả thẳng mà vào Releasing tới khi chủ nộp phiếu, rồi chờ GPU.
 #[test]
 fn releasing_an_open_grant_waits_for_the_owner_and_the_gpu() {
@@ -1494,7 +1578,7 @@ fn releasing_an_open_grant_waits_for_the_owner_and_the_gpu() {
             &NoPins,
         )
         .expect("fits");
-    let ticket = grant.release(4);
+    let ticket = grant.object_created().begin_release(4);
     let s = l.snapshot();
     assert_eq!(
         (s.reserved, s.cpu_reserved, s.open_grants, s.live),
@@ -1614,8 +1698,8 @@ fn table_slots_are_reserved_with_the_grant_so_commit_cannot_fail() {
     assert_eq!(l.snapshot(), before, "a full table changes nothing");
     // Đối tượng của hai grant đã tồn tại: commit và release thành công dù bảng đầy, byte giữ nguyên
     // trong `used`.
-    let id = open.commit();
-    let ticket = pending.release(5);
+    let id = open.object_created().commit();
+    let ticket = pending.object_created().begin_release(5);
     let s = l.snapshot();
     assert_eq!(
         (s.used, s.held_total, s.releasing, s.reserved),
@@ -1745,7 +1829,11 @@ fn eviction_filter_that_drops_an_open_grant_does_not_deadlock_the_ladder() {
             Retention::Retained(cache),
             2 * MIB,
         );
-        let _victim = l.try_reserve(layer, &NoPins).expect("fits").commit();
+        let _victim = l
+            .try_reserve(layer, &NoPins)
+            .expect("fits")
+            .object_created()
+            .commit();
         let open = std::cell::RefCell::new(Some(l.try_reserve(frame(MIB), &NoPins).expect("fits")));
         let filter = |_: ResourceId| {
             drop(open.borrow_mut().take());
@@ -1781,6 +1869,7 @@ fn eviction_filter_that_drops_an_open_grant_does_not_deadlock_the_soft_quota() {
         let old = l
             .try_reserve(layer(quota / 2), &NoPins)
             .expect("fits")
+            .object_created()
             .commit();
         let open = std::cell::RefCell::new(Some(l.try_reserve(frame(MIB), &NoPins).expect("fits")));
         let filter = |_: ResourceId| {
@@ -1814,10 +1903,12 @@ fn eviction_filter_that_drops_an_open_grant_does_not_deadlock_trim() {
         let a = l
             .try_reserve(layer(quota / 2), &NoPins)
             .expect("fits")
+            .object_created()
             .commit();
         let _b = l
             .try_reserve(layer(quota / 2), &NoPins)
             .expect("fits")
+            .object_created()
             .commit();
         let open = std::cell::RefCell::new(Some(l.try_reserve(frame(MIB), &NoPins).expect("fits")));
         let filter = |_: ResourceId| {
@@ -1831,4 +1922,48 @@ fn eviction_filter_that_drops_an_open_grant_does_not_deadlock_trim() {
         assert_eq!(evicted.first(), Some(&a), "LRU first");
         assert!(open.borrow().is_none());
     });
+}
+
+/// Kiểm kê r4 (`changes/WP-T1.md` mục 3.4, dòng L15, L16): `HeldGrant` (đối tượng đã tồn tại) hay
+/// phiếu giải phóng bị bỏ mà không gọi gì thì byte **không bao giờ** rời sổ, kể cả sau khi GPU xong,
+/// mất device và bảo trì: đếm thừa, không bao giờ thiếu.
+#[test]
+fn abandoned_held_grants_and_tickets_never_return_bytes() {
+    let mut l = ledger(1000, 1000);
+    let held = l
+        .try_reserve(frame(100), &NoPins)
+        .expect("fits")
+        .object_created();
+    drop(held);
+    let id = commit(&mut l, frame(50));
+    let ticket = l.begin_release(id, 0).expect("live");
+    drop(ticket);
+    l.complete_up_to(0, u64::MAX);
+    l.device_lost();
+    l.maintain();
+    let s = l.snapshot();
+    assert_eq!((s.used, s.reserved, s.releasing), (150, 100, 50));
+    // Ô của grant bị bỏ cũng nằm lại (bảng nhỏ đi một ô, không bao giờ cấp trùng).
+    assert_eq!(s.open_grants, 1);
+    l.set_max_entries(1);
+    assert_eq!(
+        l.try_reserve(frame(1), &NoPins).err(),
+        Some(Refusal::TableFull)
+    );
+}
+
+/// Kiểm kê r4, dòng L11 (thế hệ device của mục): device mất giữa lúc cấp và lúc tạo đối tượng. Đối
+/// tượng thuộc device **mới**, nên byte chờ submit của device mới, không được coi là "device đã mất".
+#[test]
+fn an_object_created_after_device_loss_waits_for_the_new_device() {
+    let mut l = ledger(1000, 1000);
+    let grant = l.try_reserve(frame(100), &NoPins).expect("fits");
+    l.device_lost();
+    let id = grant.object_created().commit();
+    l.touch(id, 5).expect("live");
+    let ticket = l.begin_release(id, 5).expect("live");
+    l.confirm_released(ticket).expect("releasing");
+    assert_eq!(l.maintain(), 0, "submit 5 of the new device is not done");
+    assert_eq!(l.complete_up_to(l.epoch(), 5), 100);
+    assert_eq!(l.used(), 0);
 }

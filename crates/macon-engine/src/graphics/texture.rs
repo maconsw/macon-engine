@@ -14,13 +14,20 @@
 //! cấp bộ đệm tạm. Giải mã dùng bảng 256 mục (tuyến tính 16 bit); mã hoá dùng bảng 65 536 mục
 //! (64 KiB, dựng một lần mỗi tiến trình) đánh chỉ số bằng giá trị tuyến tính 16 bit: khứ hồi 8 bit ở
 //! `α = 255` bằng tuyệt đối, sai số so công thức `f64` ≤ 1/255 (test V2).
+//!
+//! # Byte của texture trong sổ (Codex wp-t1-r4 #1)
+//! Đối tượng GPU tồn tại từ lúc `make` trả về nó; ngay lúc đó grant đổi sang `HeldGrant` (không hoàn
+//! trả được). Mọi texture trong kho đều giữ đối tượng GPU, nên **mọi** kết quả GPU của lần tạo (thành
+//! công, OOM, validation, mất device) giữ byte trong sổ: mất device không chứng minh GPU chưa cấp
+//! bộ nhớ, và kho vẫn giữ đối tượng tới khi huỷ. Byte chỉ rời sổ khi chủ huỷ texture, thả phần GPU
+//! ([`Destroyed::release`]) và GPU đã xong. Lỗi tạo chỉ đổi trạng thái công khai (`Failed`).
 
 use std::sync::OnceLock;
 
 use crate::error::Error;
 use crate::graphics::image::DecodedImage;
 use crate::resource::ledger::{
-    Evictable, Rejected, ReleaseTicket, ReserveRequest, ResourceGrant, ResourceId, ResourceKind,
+    Evictable, HeldGrant, Rejected, ReleaseTicket, ReserveRequest, ResourceId, ResourceKind,
     ResourceLedger, Retention,
 };
 use crate::resource::table::{RawHandle, ResourceTable};
@@ -262,14 +269,12 @@ pub(crate) enum TextureOp {
     Update,
 }
 
-/// Kết quả lần tạo, kèm kế toán byte của texture.
+/// Kế toán byte của texture. Cả hai trạng thái giữ byte trong sổ: texture luôn giữ đối tượng GPU.
 enum Creation {
-    /// Chưa có kết quả GPU: byte nằm ở `reserved` của grant.
-    Pending(ResourceGrant),
-    /// GPU xác nhận: byte `held` trong sổ tới khi huỷ, **kể cả** khi một cập nhật sau đó lỗi.
+    /// Chưa có kết quả GPU: byte nằm ở `reserved` của grant (đối tượng đã tồn tại).
+    Pending(HeldGrant),
+    /// Đã có kết quả GPU (thành công **hoặc** lỗi): byte `held` trong sổ tới khi huỷ.
     Committed(ResourceId),
-    /// GPU báo lỗi khi tạo: grant đã hoàn trả, texture không giữ bộ nhớ GPU.
-    Failed(TextureFailure),
 }
 
 /// Một texture trong bảng. Kết quả tạo và kết quả cập nhật được theo dõi **riêng**; trạng thái công
@@ -281,6 +286,8 @@ struct TextureEntry<G> {
     /// Trạng thái đã báo gần nhất.
     status: TextureStatus,
     creation: Creation,
+    /// Lỗi GPU của lần tạo (chỉ đổi trạng thái công khai; byte vẫn giữ).
+    creation_failure: Option<TextureFailure>,
     /// Số cập nhật đã nhận, chưa có kết quả GPU.
     updates: u32,
     /// Lỗi GPU đầu tiên của các cập nhật trong đợt chờ.
@@ -295,8 +302,7 @@ impl<G> TextureEntry<G> {
     fn settled_status(&self) -> TextureStatus {
         match (&self.creation, self.updates) {
             (Creation::Pending(_), _) | (_, 1..) => TextureStatus::Pending,
-            (Creation::Failed(failure), 0) => TextureStatus::Failed(*failure),
-            (Creation::Committed(_), 0) => match self.update_failure {
+            (Creation::Committed(_), 0) => match self.creation_failure.or(self.update_failure) {
                 Some(failure) => TextureStatus::Failed(failure),
                 None => TextureStatus::Ready,
             },
@@ -324,8 +330,7 @@ pub(crate) struct StatusChange {
 pub(crate) struct Destroyed<G> {
     gpu: G,
     revision: u64,
-    /// `None`: lần tạo đã lỗi trên GPU, texture không giữ byte nào trong sổ.
-    ticket: Option<ReleaseTicket>,
+    ticket: ReleaseTicket,
 }
 
 impl<G> Destroyed<G> {
@@ -347,9 +352,7 @@ impl<G> Destroyed<G> {
     /// còn nộp được ở sổ đúng). Sau lần kiểm đó, nộp phiếu không thể bị từ chối: lời gọi giữ
     /// `&mut ledger` suốt từ lúc kiểm tới lúc nộp.
     pub(crate) fn release(self, ledger: &mut ResourceLedger) -> Result<(), Rejected<Self>> {
-        if let Some(ticket) = &self.ticket
-            && !ledger.accepts(ticket)
-        {
+        if !ledger.accepts(&self.ticket) {
             return Err(Rejected {
                 error: Error::InvalidHandle(
                     "the texture was released to a ledger that does not hold it".into(),
@@ -359,11 +362,9 @@ impl<G> Destroyed<G> {
         }
         let Self { gpu, ticket, .. } = self;
         drop(gpu);
-        if let Some(ticket) = ticket {
-            // Đã kiểm ở trên trong cùng lời gọi giữ `&mut ledger`: không bị từ chối. Nếu bị (lỗi lập
-            // trình), phiếu bị bỏ và byte nằm lại trong sổ: đếm thừa, không bao giờ đếm thiếu.
-            let _ = ledger.confirm_released(ticket);
-        }
+        // Đã kiểm ở trên trong cùng lời gọi giữ `&mut ledger`: không bị từ chối. Nếu bị (lỗi lập
+        // trình), phiếu bị bỏ và byte nằm lại trong sổ: đếm thừa, không bao giờ đếm thiếu.
+        let _ = ledger.confirm_released(ticket);
         Ok(())
     }
 }
@@ -407,9 +408,11 @@ impl<G> Textures<G> {
     /// bảng texture rồi byte và ô trong sổ (một grant), nhân alpha, rồi gọi `make` với byte
     /// premultiplied để tạo và ghi phần GPU. Mọi lỗi trả `Err` và **không đổi gì**: bảng, sổ và
     /// revision giữ nguyên (ô dành được trả, grant bị thả là hoàn trả); lỗi CPU không bao giờ tới sau
-    /// `make`; `make` panic thì ô và grant cũng được trả khi unwind (`ReservedSlot`, `ResourceGrant`).
-    /// Sau `make`, việc ghi texture vào bảng **không thể lỗi** (ô đã dành). Thành công ⇒
-    /// texture `Pending` với revision mới; kết quả GPU báo sau bằng [`resolve`](Self::resolve).
+    /// `make`. `make` panic thì cả hai ô và grant cũng được trả khi unwind (`ReservedSlot`,
+    /// `ResourceGrant`). Hợp đồng của `make`: trả `Err` hoặc panic thì không để lại đối tượng GPU
+    /// nào. `make` trả đối tượng ⇒ grant đổi ngay sang `HeldGrant`, rồi việc ghi texture vào bảng
+    /// **không thể lỗi** (ô đã dành). Thành công ⇒ texture `Pending` với revision mới; kết quả GPU báo
+    /// sau bằng [`resolve`](Self::resolve).
     pub(crate) fn create(
         &mut self,
         ledger: &mut ResourceLedger,
@@ -425,28 +428,27 @@ impl<G> Textures<G> {
             .table
             .reserve_guarded()
             .map_err(|_| Error::Budget("too many textures".into()))?;
-        // Mọi bước có thể thất bại còn lại, trước và gồm cả `make`. Lỗi ⇒ `slot` trả ô, grant (nếu
-        // đã có) bị thả là hoàn trả; đối tượng GPU chưa tồn tại.
-        let made = (|| -> Result<(ResourceGrant, G), Error> {
-            let request = ReserveRequest::new(ResourceKind::AppTexture, Retention::Explicit, bytes)
-                .with_cpu_scratch(scratch_bytes(image));
-            let mut grant = ledger
-                .try_reserve(request, pins)
-                .map_err(|refusal| refusal.to_error(ResourceKind::AppTexture, bytes))?;
-            let pixels = upload_pixels(image)?;
-            let gpu = make(pixels.bytes())?;
-            drop(pixels);
-            grant.release_scratch();
-            Ok((grant, gpu))
-        })();
-        let (grant, gpu) = made?;
-        // Đối tượng GPU đã tồn tại: từ đây không còn bước nào có thể lỗi.
+        // Mọi bước có thể thất bại còn lại, trước và gồm cả `make`. Lỗi ⇒ `slot` trả ô, grant bị thả
+        // là hoàn trả: đối tượng GPU chưa tồn tại.
+        let request = ReserveRequest::new(ResourceKind::AppTexture, Retention::Explicit, bytes)
+            .with_cpu_scratch(scratch_bytes(image));
+        let grant = ledger
+            .try_reserve(request, pins)
+            .map_err(|refusal| refusal.to_error(ResourceKind::AppTexture, bytes))?;
+        let pixels = upload_pixels(image)?;
+        let gpu = make(pixels.bytes())?;
+        // Đối tượng GPU vừa tồn tại: đổi token ngay, trước mọi việc khác. Từ đây byte không bao giờ
+        // được hoàn trả, và không còn bước nào có thể lỗi.
+        let mut held = grant.object_created();
+        drop(pixels);
+        held.release_scratch();
         let handle = slot.insert(TextureEntry {
             width,
             height,
             bytes,
             status: TextureStatus::Pending,
-            creation: Creation::Pending(grant),
+            creation: Creation::Pending(held),
+            creation_failure: None,
             updates: 0,
             update_failure: None,
             gpu,
@@ -499,8 +501,11 @@ impl<G> Textures<G> {
             pixels.bytes(),
         )?;
         drop(pixels);
-        // Bộ đệm tạm đã thả: grant chỉ có phần CPU, thả là hoàn trả.
-        drop(grant);
+        // Bộ đệm tạm đã thả. Grant này chỉ có phần CPU, không có đối tượng GPU nào của riêng nó (byte
+        // GPU của texture nằm ở grant của lần tạo): hoàn trả trước đối tượng là đúng.
+        if let Some(grant) = grant {
+            grant.abort_before_object();
+        }
         // Không lỗi: tay cầm đã kiểm và `reserve_revision` bảo đảm còn revision.
         let revision = self.table.bump_revision(texture.0)?;
         let entry = self.table.get_mut(texture.0)?;
@@ -517,7 +522,7 @@ impl<G> Textures<G> {
     ///
     /// Thứ tự: bước duy nhất có thể bị sổ từ chối (`begin_release` của texture đã xác nhận, khi
     /// `ledger` không phải sổ đã cấp nó) chạy **trước** khi thu hồi ô, nên bị từ chối thì texture còn
-    /// nguyên. Texture còn `Pending` đi qua [`ResourceGrant::release`], không thể lỗi.
+    /// nguyên. Texture còn `Pending` đi qua [`HeldGrant::begin_release`], không thể lỗi.
     pub(crate) fn destroy(
         &mut self,
         ledger: &mut ResourceLedger,
@@ -526,18 +531,20 @@ impl<G> Textures<G> {
     ) -> Result<Destroyed<G>, Error> {
         let committed = match self.table.get(texture.0)?.creation {
             Creation::Committed(id) => Some(ledger.begin_release(id, last_submit)?),
-            Creation::Pending(_) | Creation::Failed(_) => None,
+            Creation::Pending(_) => None,
         };
         // Tay cầm vừa kiểm trong cùng `&mut self`: không lỗi. Nếu lỗi (lỗi lập trình), phiếu bị bỏ
         // và byte nằm lại trong sổ: đếm thừa, không bao giờ đếm thiếu.
         let removed = self.table.remove(texture.0)?;
         let entry = removed.value;
-        let ticket = match entry.creation {
-            // Đang chờ lần tạo: GPU có thể đã cấp bộ nhớ, nên byte đi qua cùng vòng đời giải phóng
-            // như texture đã xác nhận, không hoàn trả thẳng.
-            Creation::Pending(grant) => Some(grant.release(last_submit)),
-            Creation::Committed(_) => committed,
-            Creation::Failed(_) => None,
+        let ticket = match (entry.creation, committed) {
+            // Đang chờ lần tạo: đối tượng đã tồn tại, nên byte đi qua cùng vòng đời giải phóng như
+            // texture đã xác nhận, không hoàn trả thẳng.
+            (Creation::Pending(held), _) => held.begin_release(last_submit),
+            (Creation::Committed(_), Some(ticket)) => ticket,
+            (Creation::Committed(_), None) => {
+                unreachable!("a committed texture got its ticket before the slot was released")
+            }
         };
         Ok(Destroyed {
             gpu: entry.gpu,
@@ -547,8 +554,9 @@ impl<G> Textures<G> {
     }
 
     /// Kết quả GPU của **một** thao tác `op` đã nhận trên `texture`, theo bất kỳ thứ tự nào. Kết quả
-    /// tạo được áp ngay vào kế toán: thành công ⇒ grant commit, không thể lỗi (byte giữ tới khi huỷ,
-    /// kể cả khi một cập nhật sau đó lỗi); lỗi ⇒ grant hoàn trả (GPU không giữ bộ nhớ). Trả lần
+    /// tạo được áp ngay vào kế toán: grant commit với **mọi** kết quả, không thể lỗi (kho vẫn giữ đối
+    /// tượng GPU, mất device không chứng minh GPU chưa cấp bộ nhớ); byte giữ tới khi huỷ. Lỗi tạo chỉ
+    /// được ghi để suy trạng thái `Failed`. Trả lần
     /// chuyển trạng thái cần báo: chỉ khi mọi thao tác đang chờ đã có kết quả (gộp), `Ready`
     /// (revision không đổi) hoặc `Failed` (revision +1) theo [`TextureEntry::settled_status`].
     /// Texture đã huỷ, hoặc không có thao tác `op` đang chờ ⇒ `None`, không đổi gì.
@@ -561,20 +569,17 @@ impl<G> Textures<G> {
         let entry = self.table.get_mut(texture.0).ok()?;
         match op {
             TextureOp::Create => {
-                // Chỗ giữ tạm trong lúc lấy grant ra; luôn bị ghi đè ngay dưới đây.
-                let placeholder = Creation::Failed(TextureFailure::DeviceLost);
-                entry.creation = match std::mem::replace(&mut entry.creation, placeholder) {
-                    Creation::Pending(grant) => match result {
-                        // Đối tượng GPU tồn tại: commit không thể lỗi (ô của sổ dành lúc cấp).
-                        Ok(()) => Creation::Committed(grant.commit()),
-                        // Lần tạo thất bại: GPU không giữ bộ nhớ, thả grant là hoàn trả.
-                        Err(failure) => Creation::Failed(failure),
-                    },
-                    settled => {
-                        entry.creation = settled;
-                        return None;
-                    }
+                let Creation::Pending(_) = entry.creation else {
+                    return None;
                 };
+                // Chỗ giữ tạm trong lúc lấy grant ra; bị ghi đè ngay dưới đây bằng id thật.
+                let placeholder = Creation::Committed(ResourceId::placeholder());
+                if let Creation::Pending(held) = std::mem::replace(&mut entry.creation, placeholder)
+                {
+                    // Đối tượng tồn tại với mọi kết quả: commit (không thể lỗi), lỗi chỉ được ghi.
+                    entry.creation = Creation::Committed(held.commit());
+                    entry.creation_failure = result.err();
+                }
             }
             TextureOp::Update => {
                 if entry.updates == 0 {

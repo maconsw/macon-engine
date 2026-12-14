@@ -16,8 +16,8 @@
 //!
 //! Cấp là tất cả hoặc không có gì cho phần đặt trước của chính yêu cầu: tầng 3 từ chối thì tầng 1
 //! được hoàn trả trong cùng lời gọi. Việc **đuổi** đã làm hợp lệ trong lúc đi thang từ chối không
-//! được hoàn tác (L2d). [`ResourceGrant`] bị thả mà chưa [`commit`](ResourceGrant::commit) thì hoàn
-//! trả mọi tầng (L2b), kể cả khi unwind vì panic.
+//! được hoàn tác (L2d). [`ResourceGrant`] (chưa có đối tượng GPU) bị thả thì hoàn trả mọi tầng (L2b),
+//! kể cả khi unwind vì panic; [`HeldGrant`] (đối tượng đã tồn tại) không bao giờ hoàn trả.
 //!
 //! # Thang từ chối (trần cứng thiếu chỗ)
 //! 1. đuổi mục rảnh của pool (`ViewportTarget`, `EffectTransient`, `MsaaAttachment` ở nhóm Giữ lại);
@@ -45,9 +45,25 @@
 //! # Dành trước mọi thứ không đảo ngược (Codex wp-t1-r3 #1)
 //! [`ResourceLedger::try_reserve`] dành **cùng lúc** byte (tầng 1, tầng 3, CPU tạm) và ô của mục
 //! trong bảng của sổ. Đó là bước cuối có thể thất bại trước khi đối tượng GPU được tạo. Sau khi đối
-//! tượng tồn tại, [`ResourceGrant::commit`] và [`ResourceGrant::release`] **không thể lỗi** (kiểu
-//! trả về không có `Err`): không còn đường hoàn trả byte nào sau khi đối tượng đã tồn tại. Chủ muốn
-//! bỏ đối tượng đã tạo thì đi qua vòng đời giải phóng dưới đây.
+//! tượng tồn tại, [`HeldGrant::commit`] và [`HeldGrant::begin_release`] **không thể lỗi** (kiểu trả
+//! về không có `Err`).
+//!
+//! # Quy tắc kiểu: byte rời sổ ở đâu (Codex wp-t1-r4 #1)
+//! Byte của một grant chỉ rời sổ qua **đúng hai** đường:
+//! 1. **Hoàn trả trước đối tượng**: [`ResourceGrant::abort_before_object`] (hoặc `Drop` của
+//!    [`ResourceGrant`], cho unwind). [`ResourceGrant`] là token "chưa từng có đối tượng GPU": người
+//!    gọi gọi [`ResourceGrant::object_created`] **ngay** khi đối tượng tồn tại (vd. ngay khi closure
+//!    tạo trả về đối tượng), hàm tiêu thụ token và trả [`HeldGrant`]. Không có đường từ
+//!    [`HeldGrant`] quay lại [`ResourceGrant`].
+//! 2. **Vòng đời giải phóng có xác nhận của chủ**: [`HeldGrant`] không có `Drop`, không có hoàn trả;
+//!    nó chỉ [`commit`](HeldGrant::commit) (byte sang `held`) hoặc
+//!    [`begin_release`](HeldGrant::begin_release) (byte sang Releasing). Từ đó byte chỉ rời `used` ở
+//!    `State::maintain`, sau khi chủ nộp phiếu (đã thả đối tượng) và GPU đã xong.
+//!
+//! Kết quả GPU của lần tạo (thành công, OOM, validation, mất device) **không** đổi điều đó: đối tượng
+//! tồn tại từ lúc closure tạo trả về nó, mất device không chứng minh GPU chưa cấp bộ nhớ, và chủ vẫn
+//! giữ đối tượng tới khi huỷ. Chủ commit (hoặc giải phóng) [`HeldGrant`] với mọi kết quả; bỏ một
+//! [`HeldGrant`] mà không gọi gì thì byte nằm lại trong `reserved` (đếm thừa, không bao giờ thiếu).
 //!
 //! # Vòng đời giải phóng
 //! Mọi đường giải phóng (huỷ, đuổi, huỷ texture còn chờ kết quả tạo, mất device) đi qua cùng một
@@ -56,7 +72,7 @@
 //! | Trạng thái | Byte ở | Rời trạng thái bằng |
 //! |---|---|---|
 //! | Live | `held` | huỷ ([`ResourceLedger::begin_release`]) hoặc đuổi ⇒ Releasing, trả [`ReleaseTicket`] |
-//! | (grant mở, đối tượng đã tạo) | `reserved` | [`ResourceGrant::release`] ⇒ Releasing, trả [`ReleaseTicket`] |
+//! | [`HeldGrant`] (đối tượng đã tạo, chưa commit) | `reserved` | [`HeldGrant::commit`] ⇒ Live; [`HeldGrant::begin_release`] ⇒ Releasing, trả [`ReleaseTicket`] |
 //! | Releasing | `pending_release` | [`ResourceLedger::confirm_released`] với phiếu, khi chủ thả đối tượng GPU ⇒ AwaitingGpu |
 //! | AwaitingGpu | `pending_release` | `State::maintain` khi GPU đã xong submit cuối của mục, hoặc device của mục đã mất ⇒ Freed |
 //! | Freed | không còn | — |
@@ -86,9 +102,9 @@
 //! device cũ (GPU không còn chạm chúng), rồi bảo trì trả các khoản AwaitingGpu. Mục sống vẫn sống;
 //! khoản Releasing vẫn chờ chủ nộp phiếu.
 //!
-//! **Thả grant** chưa commit (`Drop`) là hoàn trả L2b, không phải giải phóng: đối tượng chưa được
-//! tạo, hoặc GPU báo tạo thất bại (wgpu không cấp bộ nhớ cho đối tượng lỗi). Grant mà đối tượng đã
-//! được tạo nhưng chưa có kết quả GPU (huỷ texture còn `Pending`) đi qua [`ResourceGrant::release`].
+//! **Thả [`ResourceGrant`]** là hoàn trả L2b, không phải giải phóng, và chỉ có nghĩa khi đối tượng
+//! chưa từng tồn tại (lỗi trước hoặc trong closure tạo, panic khi unwind). Đối tượng đã tồn tại thì
+//! người gọi đã đổi token sang [`HeldGrant`].
 
 use std::collections::HashSet;
 use std::fmt;
@@ -245,6 +261,19 @@ impl Retention {
 /// của cùng sổ, kể cả sau khi mục đã giải phóng.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct ResourceId(RawHandle);
+
+impl ResourceId {
+    /// Id không thuộc sổ nào (id sổ bắt đầu từ 1): mọi thao tác với nó là `InvalidHandle`. Chỉ làm
+    /// chỗ giữ tạm trong lúc chủ đổi trạng thái của chính mục mình (vd. lấy [`HeldGrant`] ra để
+    /// commit), bị ghi đè ngay sau đó.
+    pub(crate) const fn placeholder() -> Self {
+        Self(RawHandle {
+            context: 0,
+            index: 0,
+            generation: 0,
+        })
+    }
+}
 
 /// Bộ lọc của mọi đường đuổi: chỉ mục `can_evict == true` được chọn. Chỗ gắn `FramePins` (ADR 0015
 /// QĐ-14) mà không đổi chữ ký các hàm đuổi.
@@ -768,10 +797,11 @@ impl State {
         Ok(tier3)
     }
 
-    /// Thả grant chưa commit (L2b): đối tượng chưa tồn tại, hoặc GPU báo tạo thất bại. Hoàn trả mọi
-    /// tầng và trả ô đã dành. Chỉ `Drop` của [`ResourceGrant`] gọi.
-    fn refund(&mut self, grant: &ResourceGrant, slot: SlotReservation<LiveEntry>) {
-        self.entries.cancel_reservation(slot);
+    /// Hoàn trả grant mà đối tượng GPU **chưa từng tồn tại** (L2b): mọi tầng và ô đã dành. Đường
+    /// duy nhất byte rời sổ không qua xác nhận của chủ; chỉ [`ResourceGrant`] (token "chưa có đối
+    /// tượng") gọi, từ `abort_before_object` hoặc `Drop`.
+    fn refund(&mut self, grant: Grant) {
+        self.entries.cancel_reservation(grant.slot);
         self.reserved -= grant.gpu;
         self.cpu_reserved -= grant.cpu;
         if let Some(cache) = grant.retention.cache()
@@ -784,7 +814,7 @@ impl State {
 
     /// Gỡ grant khỏi phần đặt trước (tầng 1, CPU tạm, số grant mở); tầng 3 giữ nguyên vì nó đi theo
     /// mục. Dùng khi đối tượng đã tồn tại (commit, release).
-    fn settle(&mut self, grant: &ResourceGrant) -> LiveEntry {
+    fn settle(&mut self, grant: &Grant) -> LiveEntry {
         self.reserved -= grant.gpu;
         self.cpu_reserved -= grant.cpu;
         self.open_grants -= 1;
@@ -800,24 +830,19 @@ impl State {
     }
 
     /// Đối tượng đã tồn tại: `reserved → held` trong ô đã dành. **Không thể lỗi.**
-    fn commit(&mut self, grant: &ResourceGrant, slot: SlotReservation<LiveEntry>) -> ResourceId {
-        let entry = self.settle(grant);
+    fn commit(&mut self, grant: Grant) -> ResourceId {
+        let entry = self.settle(&grant);
         self.held[entry.kind.index()] += entry.gpu;
         self.held_total += entry.gpu;
-        ResourceId(self.entries.insert_reserved(slot, entry))
+        ResourceId(self.entries.insert_reserved(grant.slot, entry))
     }
 
     /// Đối tượng đã tồn tại mà chưa có kết quả GPU, chủ bỏ nó: `reserved → pending_release` ở
     /// Releasing, qua cùng `enter_releasing`. Ô đã dành làm id của khoản chờ rồi được thu hồi ngay
     /// (mục không bao giờ sống). **Không thể lỗi.**
-    fn release_grant(
-        &mut self,
-        grant: &ResourceGrant,
-        slot: SlotReservation<LiveEntry>,
-        last_submit: u64,
-    ) -> ReleaseTicket {
-        let entry = self.settle(grant);
-        let id = ResourceId(self.entries.retire_reserved(slot));
+    fn release_grant(&mut self, grant: Grant, last_submit: u64) -> ReleaseTicket {
+        let entry = self.settle(&grant);
+        let id = ResourceId(self.entries.retire_reserved(grant.slot));
         self.enter_releasing(id, entry, last_submit).0
     }
 
@@ -962,14 +987,16 @@ impl ResourceLedger {
         let allowed = Allowed::ask(ids, pins);
         let parts = self.state().reserve(&request, &allowed)?;
         Ok(ResourceGrant {
-            shared: Arc::clone(&self.shared),
-            kind: request.kind,
-            retention: request.retention,
-            gpu: request.gpu,
-            cpu: request.cpu_scratch,
-            tier3: parts.tier3,
-            epoch: parts.epoch,
-            slot: Some(parts.slot),
+            grant: Some(Grant {
+                shared: Arc::clone(&self.shared),
+                kind: request.kind,
+                retention: request.retention,
+                gpu: request.gpu,
+                cpu: request.cpu_scratch,
+                tier3: parts.tier3,
+                epoch: parts.epoch,
+                slot: parts.slot,
+            }),
         })
     }
 
@@ -1132,12 +1159,9 @@ impl ResourceLedger {
     }
 }
 
-/// Chỗ đã dành ở mọi tầng **và** ô của mục trong bảng của sổ, cho một yêu cầu. Sau khi đối tượng
-/// GPU tồn tại: [`commit`](Self::commit) (tạo thành công) hoặc [`release`](Self::release) (chủ bỏ
-/// đối tượng trước khi có kết quả); cả hai **không thể lỗi**. Bị thả mà chưa commit (đối tượng chưa
-/// có, GPU báo tạo thất bại, panic khi unwind) thì hoàn trả mọi tầng và ô.
-#[must_use = "dropping a grant refunds it; commit it once the resource exists"]
-pub(crate) struct ResourceGrant {
+/// Phần đã dành của một grant: byte ở mọi tầng và ô của mục trong bảng của sổ. Không `Drop`: hai
+/// token bọc nó ([`ResourceGrant`], [`HeldGrant`]) quyết định phần này rời sổ bằng đường nào.
+struct Grant {
     shared: Arc<Mutex<State>>,
     kind: ResourceKind,
     retention: Retention,
@@ -1145,14 +1169,19 @@ pub(crate) struct ResourceGrant {
     cpu: u64,
     tier3: u64,
     epoch: u64,
-    /// Ô đã dành trong bảng của sổ. `None` chỉ sau khi grant đã được giải quyết (`commit`,
-    /// `release`, `Drop`), tức khi giá trị đang bị tiêu thụ.
-    slot: Option<SlotReservation<LiveEntry>>,
+    slot: SlotReservation<LiveEntry>,
 }
 
-impl fmt::Debug for ResourceGrant {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ResourceGrant")
+impl Grant {
+    fn release_scratch(&mut self) {
+        if self.cpu > 0 {
+            lock(&self.shared).cpu_reserved -= self.cpu;
+            self.cpu = 0;
+        }
+    }
+
+    fn debug(&self, name: &str, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct(name)
             .field("kind", &self.kind)
             .field("gpu", &self.gpu)
             .field("cpu", &self.cpu)
@@ -1161,61 +1190,139 @@ impl fmt::Debug for ResourceGrant {
     }
 }
 
+/// Chỗ đã dành ở mọi tầng **và** ô của mục, cho một yêu cầu mà **đối tượng GPU chưa từng tồn tại**
+/// (token "chưa có đối tượng", xem mục "Quy tắc kiểu" của module). Hai lối ra:
+/// - đối tượng vừa tồn tại ⇒ [`object_created`](Self::object_created) **ngay**, đổi sang [`HeldGrant`];
+/// - bỏ việc trước khi có đối tượng ⇒ [`abort_before_object`](Self::abort_before_object), hoặc thả
+///   giá trị (kể cả khi unwind): hoàn trả mọi tầng và ô (L2b).
+#[must_use = "dropping a grant refunds it; call `object_created` as soon as the GPU object exists"]
+pub(crate) struct ResourceGrant {
+    /// `None` chỉ trong lúc giá trị đang bị tiêu thụ (`object_created`, `abort_before_object`, `Drop`).
+    grant: Option<Grant>,
+}
+
+impl fmt::Debug for ResourceGrant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.parts().debug("ResourceGrant", f)
+    }
+}
+
 impl ResourceGrant {
+    fn parts(&self) -> &Grant {
+        match &self.grant {
+            Some(grant) => grant,
+            None => unreachable!("a grant is emptied only while it is consumed"),
+        }
+    }
+
+    fn take(&mut self) -> Grant {
+        match self.grant.take() {
+            Some(grant) => grant,
+            None => unreachable!("a grant is emptied only while it is consumed"),
+        }
+    }
+
     /// Byte GPU đã cấp.
     pub(crate) fn gpu_bytes(&self) -> u64 {
-        self.gpu
+        self.parts().gpu
     }
 
     /// Byte CPU tạm còn giữ.
     pub(crate) fn cpu_scratch_bytes(&self) -> u64 {
-        self.cpu
+        self.parts().cpu
     }
 
     /// Phần đã đặt ở tầng 3 (hạn mức mềm).
     pub(crate) fn soft_quota_bytes(&self) -> u64 {
-        self.tier3
+        self.parts().tier3
     }
 
-    /// Trả phần CPU tạm sớm (bộ đệm tạm đã thả), giữ phần GPU tới khi commit.
+    /// Trả phần CPU tạm sớm (bộ đệm tạm đã thả), giữ phần GPU.
     pub(crate) fn release_scratch(&mut self) {
-        if self.cpu > 0 {
-            lock(&self.shared).cpu_reserved -= self.cpu;
-            self.cpu = 0;
+        if let Some(grant) = &mut self.grant {
+            grant.release_scratch();
         }
     }
 
-    /// Lấy ô đã dành. Chỉ gọi từ hàm tiêu thụ `self`, nên ô luôn còn: `commit`, `release` và `Drop`
-    /// loại trừ nhau và mỗi hàm chạy đúng một lần trên một grant.
-    fn take_slot(&mut self) -> SlotReservation<LiveEntry> {
-        match self.slot.take() {
-            Some(slot) => slot,
-            None => unreachable!("a grant is settled only while it is consumed"),
-        }
+    /// Đối tượng GPU vừa tồn tại: tiêu thụ token "chưa có đối tượng" và trả [`HeldGrant`]. Từ đây
+    /// byte không bao giờ được hoàn trả, chỉ rời sổ qua vòng đời giải phóng. Gọi **ngay** khi đối
+    /// tượng tồn tại, trước mọi việc khác (kể cả việc có thể panic). Byte trong sổ không đổi.
+    ///
+    /// Thế hệ device của mục là thế hệ **lúc đối tượng được tạo**, không phải lúc cấp: device mất
+    /// giữa lúc cấp và lúc tạo thì đối tượng thuộc device mới và phải chờ submit của device mới.
+    pub(crate) fn object_created(mut self) -> HeldGrant {
+        let mut grant = self.take();
+        grant.epoch = lock(&grant.shared).progress.epoch;
+        HeldGrant { grant }
     }
 
-    /// Xác nhận sau khi đối tượng GPU đã tồn tại: tầng 1 `reserved → held` trong ô đã dành lúc cấp,
-    /// tầng 3 giữ nguyên, CPU tạm trả. Trả id của tài nguyên trong sổ. **Không thể lỗi**: mọi thứ
-    /// có thể thiếu (byte, ô) đã được dành ở [`ResourceLedger::try_reserve`].
-    pub(crate) fn commit(mut self) -> ResourceId {
-        let slot = self.take_slot();
-        lock(&self.shared).commit(&self, slot)
-    }
-
-    /// Chủ bỏ đối tượng GPU đã được tạo nhưng chưa có kết quả GPU (huỷ texture còn `Pending`): byte
-    /// vào Releasing qua cùng hàm với huỷ và đuổi, trả phiếu. GPU có thể đã cấp bộ nhớ, nên byte
-    /// không được hoàn trả thẳng như khi thả grant. **Không thể lỗi.**
-    pub(crate) fn release(mut self, last_submit: u64) -> ReleaseTicket {
-        let slot = self.take_slot();
-        lock(&self.shared).release_grant(&self, slot, last_submit)
+    /// Bỏ việc trước khi đối tượng GPU tồn tại: hoàn trả mọi tầng và ô (L2b). Như thả giá trị, viết ra
+    /// cho rõ ở nơi gọi.
+    pub(crate) fn abort_before_object(mut self) {
+        let grant = self.take();
+        let shared = Arc::clone(&grant.shared);
+        lock(&shared).refund(grant);
     }
 }
 
 impl Drop for ResourceGrant {
     fn drop(&mut self) {
-        if let Some(slot) = self.slot.take() {
-            lock(&self.shared).refund(self, slot);
+        if let Some(grant) = self.grant.take() {
+            let shared = Arc::clone(&grant.shared);
+            lock(&shared).refund(grant);
         }
+    }
+}
+
+/// Grant mà **đối tượng GPU đã tồn tại** (từ [`ResourceGrant::object_created`]). Không `Drop`, không
+/// hoàn trả: chỉ [`commit`](Self::commit) hoặc [`begin_release`](Self::begin_release), cả hai **không
+/// thể lỗi**. Bỏ giá trị mà không gọi gì thì byte nằm lại trong `reserved` và ô nằm lại (đếm thừa,
+/// không bao giờ đếm thiếu).
+#[must_use = "a held grant keeps its bytes until it is committed or released"]
+pub(crate) struct HeldGrant {
+    grant: Grant,
+}
+
+impl fmt::Debug for HeldGrant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.grant.debug("HeldGrant", f)
+    }
+}
+
+impl HeldGrant {
+    /// Byte GPU đã cấp.
+    pub(crate) fn gpu_bytes(&self) -> u64 {
+        self.grant.gpu
+    }
+
+    /// Byte CPU tạm còn giữ.
+    pub(crate) fn cpu_scratch_bytes(&self) -> u64 {
+        self.grant.cpu
+    }
+
+    /// Phần đã đặt ở tầng 3 (hạn mức mềm).
+    pub(crate) fn soft_quota_bytes(&self) -> u64 {
+        self.grant.tier3
+    }
+
+    /// Trả phần **CPU** tạm (bộ đệm tạm đã thả). Byte GPU không đổi.
+    pub(crate) fn release_scratch(&mut self) {
+        self.grant.release_scratch();
+    }
+
+    /// Đối tượng sống tiếp dưới chủ: tầng 1 `reserved → held` trong ô đã dành lúc cấp, tầng 3 giữ
+    /// nguyên, CPU tạm trả. Dùng cho **mọi** kết quả GPU của lần tạo (kể cả lỗi): chủ còn giữ đối
+    /// tượng tới khi huỷ. Trả id của tài nguyên. **Không thể lỗi**.
+    pub(crate) fn commit(self) -> ResourceId {
+        let shared = Arc::clone(&self.grant.shared);
+        lock(&shared).commit(self.grant)
+    }
+
+    /// Chủ bỏ đối tượng trước khi commit (huỷ texture còn `Pending`): byte vào Releasing qua cùng
+    /// hàm với huỷ và đuổi, trả phiếu. **Không thể lỗi.**
+    pub(crate) fn begin_release(self, last_submit: u64) -> ReleaseTicket {
+        let shared = Arc::clone(&self.grant.shared);
+        lock(&shared).release_grant(self.grant, last_submit)
     }
 }
 
