@@ -18,6 +18,7 @@ ADR đã chấp nhận không sửa lại ý nghĩa; thay đổi quyết định
 
 - Số tăng dần, không tái dùng, không đánh lại.
 - Số mới tiếp sau 0013. G1 (sở hữu GPU) là 0014; ADR hợp đồng tài nguyên G3 dự kiến 0015 (giữ chỗ); Text API (E-TXT) là 0016; Retained UI và Incremental Rendering (R0-ADR) là 0017.
+- Số 0018 là Web platform (đề xuất, PR #100). **Số 0019 giữ chỗ cho ADR API hiệu ứng công khai** (ADR-FX trong kế hoạch hiệu ứng); ADR 0013 và 0015 nhắc "ADR hiệu ứng" không kèm số.
 - Số giữ chỗ không chặn số sau: 0016 được dùng khi 0015 chưa có văn bản. Số giữ chỗ không được cấp cho ADR khác.
 - Các số 0007, 0008, 0009, 0011, 0013 đã được mã và tài liệu trong repo nhắc tới (bảng dưới). Coi các số này là đã dùng, kể cả khi văn bản chưa có ở đây.
 
