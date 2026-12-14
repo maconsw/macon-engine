@@ -406,11 +406,15 @@ impl<G> Textures<G> {
 
     /// Tạo texture từ `image`. Kiểm CPU đồng bộ (kích thước, revision còn cấp được), **dành** ô trong
     /// bảng texture rồi byte và ô trong sổ (một grant), nhân alpha, rồi gọi `make` với byte
-    /// premultiplied để tạo và ghi phần GPU. Mọi lỗi trả `Err` và **không đổi gì**: bảng, sổ và
-    /// revision giữ nguyên (ô dành được trả, grant bị thả là hoàn trả); lỗi CPU không bao giờ tới sau
-    /// `make`. `make` panic thì cả hai ô và grant cũng được trả khi unwind (`ReservedSlot`,
-    /// `ResourceGrant`). Hợp đồng của `make`: trả `Err` hoặc panic thì không để lại đối tượng GPU
-    /// nào. `make` trả đối tượng ⇒ grant đổi ngay sang `HeldGrant`, rồi việc ghi texture vào bảng
+    /// premultiplied để tạo và ghi phần GPU. Mọi lỗi trả `Err`; bảng texture và revision giữ nguyên
+    /// (ô dành được trả), sổ không còn grant hay reservation nào của lời gọi (grant bị thả là hoàn
+    /// trả, L2a) và `used` không tăng (L2e). Ngoại lệ có chủ đích (ADR 0015 L2d): thang từ chối của
+    /// sổ có thể đã **đuổi** mục cache Giữ lại (byte sang `pending_release`, hạn mức mềm trả, danh
+    /// sách ở [`ResourceLedger::take_evictions`]) và bảo trì có thể đã trả khoản chờ, rồi vẫn từ chối;
+    /// việc đuổi không được hoàn tác. Lỗi CPU không bao giờ tới sau `make`. `make` panic thì cả hai
+    /// ô và grant cũng được trả khi unwind (`ReservedSlot`, `ResourceGrant`). Hợp đồng của `make`:
+    /// trả `Err` hoặc panic thì không để lại đối tượng GPU nào. `make` trả đối tượng ⇒ grant đổi
+    /// ngay sang `HeldGrant`, rồi việc ghi texture vào bảng
     /// **không thể lỗi** (ô đã dành). Thành công ⇒ texture `Pending` với revision mới; kết quả GPU báo
     /// sau bằng [`resolve`](Self::resolve).
     pub(crate) fn create(

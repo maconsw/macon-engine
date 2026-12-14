@@ -206,6 +206,82 @@ fn gpu_budget_is_exact_and_refusal_changes_nothing() {
     assert_eq!(t.status(handle), Ok(TextureStatus::Pending));
 }
 
+/// Codex wp-t1-r5 #2: `create` bị từ chối **sau khi** thang đã đuổi cache (ADR 0015 L2d (1), L2e).
+/// Bảng texture và revision nguyên vẹn; sổ không có grant hay reservation mới, `used` không tăng,
+/// nhưng mục cache đã bị đuổi (byte sang `pending_release`, hạn mức mềm trả) và không được hoàn
+/// tác. Chủ thả mục bị đuổi, nộp phiếu, lời thử lại được cấp.
+#[test]
+fn creation_refused_after_eviction_keeps_the_table_and_reports_the_eviction() {
+    use crate::memory::{CacheDesc, CacheKind, CacheLink, MemoryLedger};
+    use crate::resource::ledger::{EngineCache, EvictionStep, ReserveRequest, Retention};
+    let mem = MemoryLedger::new();
+    let link = CacheLink::register(
+        &mem,
+        CacheDesc::new("macon.test_layer", CacheKind::GpuLayer),
+    )
+    .expect("register");
+    let cache = EngineCache::new(link);
+    let held_of_cache = || {
+        mem.memory_stats()
+            .cache("macon.test_layer", 0)
+            .expect("cache")
+            .held
+    };
+    let mut l = ledger(100, 0);
+    let layer = l
+        .try_reserve(
+            // Giữ `cache`: bản cuối của liên kết bị thả thì cache bị huỷ đăng ký.
+            ReserveRequest::new(
+                ResourceKind::LayerCache,
+                Retention::Retained(cache.clone()),
+                40,
+            ),
+            &NoPins,
+        )
+        .expect("fits")
+        .object_created()
+        .commit();
+    let mut t = textures();
+    let img = image(4, 4, [1, 2, 3, 255]); // 64 byte: 40 + 64 > 100.
+    let (texture_before, ledger_before) =
+        ((t.len(), t.slot_count(), t.last_revision()), l.snapshot());
+    assert!(matches!(
+        create(&mut t, &mut l, &img),
+        Err(Error::Budget(_))
+    ));
+    assert_eq!(
+        (t.len(), t.slot_count(), t.last_revision()),
+        texture_before,
+        "the texture table and the revision are untouched"
+    );
+    let after = l.snapshot();
+    assert_eq!(
+        (after.reserved, after.cpu_reserved, after.open_grants),
+        (0, 0, 0),
+        "L2a: no grant and no reservation"
+    );
+    assert_eq!(after.used, ledger_before.used, "L2e: used does not grow");
+    assert_eq!(
+        (
+            after.held[ResourceKind::LayerCache.index()],
+            after.pending_release
+        ),
+        (0, 40),
+        "L2d (1): the cache entry was evicted and is not restored"
+    );
+    assert_eq!(after.evictions, 1);
+    assert_eq!(held_of_cache(), 0, "the soft quota is returned on eviction");
+    let evicted = l.take_evictions();
+    assert_eq!(
+        evicted.iter().map(|e| (e.id(), e.step)).collect::<Vec<_>>(),
+        vec![(layer, EvictionStep::LayerCache)]
+    );
+    for eviction in evicted {
+        l.confirm_released(eviction.ticket).expect("releasing");
+    }
+    create(&mut t, &mut l, &img).expect("the retry fits once the owner confirmed");
+}
+
 #[test]
 fn cpu_scratch_budget_is_exact_and_refusal_changes_nothing() {
     let img = image(4, 4, [1, 2, 3, 128]); // 64 byte, cần 64 byte CPU tạm.
