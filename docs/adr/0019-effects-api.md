@@ -1,0 +1,643 @@
+# ADR 0019 — API hiệu ứng công khai: paint, bóng, lớp và hiệu ứng lớp
+
+- **Trạng thái:** Đề xuất — 2026-12-14. Chưa có mã. **Không** chữ ký nào được freeze: mọi chữ ký Rust trong ADR này là **đề xuất**.
+- **Ngày:** 2026-12-14
+- **Phạm vi:**
+  - API công khai để ứng dụng (và macon-ui) yêu cầu: tô gradient cho hình chữ nhật, bóng ngoài/bóng trong giải tích của hình chữ nhật bo góc, lớp (`Primitive::Layer`) với độ mờ cả nhóm và danh sách hiệu ứng (`Blur`, `DropShadow`, `Backdrop`, `ColorMatrix`, `Noise`, `Refraction`), preset kính `BackdropFilter::glass(..)`.
+  - Với mỗi kiểu: chữ ký đề xuất, ngữ nghĩa (đơn vị dp, quy ước σ), giới hạn, lỗi, **phương án lùi bắt buộc** (ADR 0015 QĐ-6, QĐ-10, QĐ-15), bộ đếm, nhóm API theo ADR 0018 QĐ-13, ví dụ dùng.
+  - **Ngoài phạm vi:** cài đặt GPU (pass, shader, pool, kế hoạch pass: ADR 0015 QĐ-7..QĐ-15 và các WP của `ENGINE-FX-PLAN`), `render_to_texture` (ADR 0013 4.3, xem Q21), clip bo góc/path cho `ClipGroup`, biến đổi hình học (transform), hiệu ứng tuỳ biến do ứng dụng viết shader.
+- **Liên quan:** ADR 0013 (Texture API, **Chấp nhận** 2026-12-14), ADR 0015 (hợp đồng tài nguyên GPU và hạ tầng đích vẽ dùng chung, **Chấp nhận** 2026-12-14), ADR 0017 (Retained UI và Incremental Rendering, **Chấp nhận** 2026-12-13), ADR 0018 (Web platform, **Chấp nhận** 2026-12-14 theo văn bản trên nhánh `origin/adr/0018-web-platform` `9c2e8f5`; **chưa merge vào `main`** lúc soạn).
+- **Số hiệu:** 0019. ADR 0015 (phạm vi, dòng "API hiệu ứng công khai là ADR sau (kế hoạch PM gọi là ADR 0018)") và ADR 0013 mục 4.3 ("ENGINE-FX-PLAN của PM gọi là ADR 0018") nhắc ADR này bằng số cũ 0018; số 0018 đã cấp cho ADR Web platform (PR #100), bản ADR 0018 ghi số 0019 giữ cho ADR này. Xem mục 11, mâu thuẫn M-1.
+- **Nguồn kế hoạch:** `ENGINE-FX-PLAN.md` của PM (ngoài repo, 2026-12-13): hàng ADR-FX (mục 4.0), mục 4.1–4.8, 5, 6, 8 (D-1..D-12).
+- **Mốc mã đã đọc:** `main` tại `2e8abfa`. Đường dẫn không ghi gốc nằm trong `crates/macon-engine/src/`. macon-ui đọc ở `origin/main` `275cdd8` của repo macon-ui (chỉ đọc bằng `git show`/`git grep`, không biên dịch).
+- Người viết **không** chạy cargo, GPU hay test nào để soạn ADR. Mọi khẳng định về hành vi là đọc mã. Mọi số ms/MiB ở đây là **ngân sách đề xuất** hoặc **số tính**, không phải số đo. Điều chưa kiểm ghi ở mục "Chưa kiểm".
+
+---
+
+## 1. Bối cảnh — hiện trạng (đã đọc mã ở `2e8abfa`)
+
+### 1.1 Display list
+
+- `Primitive` là `#[non_exhaustive]` với bốn biến thể `Rect`, `Text`, `Viewport`, `Clip` (`display_list.rs:290-301`). Tài liệu mô-đun ghi rõ "CHƯA hỗ trợ: … gradient, đổ bóng, clip bo góc/path, blur, độ trong suốt cho cả nhóm" (`display_list.rs:9-10`).
+- `RectPrimitive` derive `Clone, Copy, PartialEq` và `#[non_exhaustive]` (`display_list.rs:53-54`), trường công khai `rect`, `fill: Color`, `corner_radius`, `border: Option<Border>` (`:55-64`). Hàm dựng `new`, `rounded`, `bordered` nhận và trả `self` theo giá trị (`:66-89`). Giá trị hiệu dụng được **kẹp**, NaN thành 0, không lỗi (`effective_corner_radius`, `effective_border_width`, `:96-105`).
+- Tài liệu `RectPrimitive` hứa: "để thêm trường sau này (vd. `Paint` ở E5.6) không phá mã người dùng" (`display_list.rs:38-40`). Lời hứa này **chỉ đúng khi trường mới là `Copy`** (mục 1.2).
+- `ClipGroup` dựng bằng `ClipGroup::new(shape, content) -> Result<Self, Error>`, kiểm hình và độ sâu lồng ngay khi dựng (`display_list.rs:215-246`), trần `MAX_CLIP_DEPTH = 16` (`:24`). Trường riêng tư, đọc bằng getter (`:207-213`, `:248-256`). `ClipShape` chỉ có `Rect`, cạnh cứng bằng scissor (`:188-194`).
+- `DisplayList` derive `Clone, Default, PartialEq` (`display_list.rs:308`). Toạ độ trong `ClipGroup` là toạ độ của cha; toạ độ trong `ViewportPrimitive::content` là cục bộ (`:173`).
+- Trong crate có `match` đầy đủ trên `Primitive` (vd. `DisplayList::has_text`, `display_list.rs:358-365`; `Gpu::add_list`, `gpu/draw.rs:196-206`): thêm biến thể phải sửa các chỗ này.
+- Không có transform trong display list: dp đổi sang pixel vật lý bằng cách nhân `scale` (`gpu/instance.rs:36-40`; `gpu/target.rs:5-7` làm tròn lên kích thước).
+- `Primitive::Segment` (ADR 0017 QĐ-7) và `Primitive::Image` (ADR 0013 QĐ-7) **chưa** có trên `main`.
+
+### 1.2 Paint và gradient
+
+- `Paint` là enum công khai `#[non_exhaustive]` `{ Solid(Color), Linear(LinearGradient), Radial(RadialGradient) }`, derive `Clone, PartialEq`, **không `Copy`** (`graphics/gradient.rs:325-335`). Chưa primitive nào dùng.
+- `LinearGradient`/`RadialGradient` derive `Clone, PartialEq` (`graphics/gradient.rs:174`, `:251`); bảng stop dùng `Arc<[..]>` (`:69-74`), nên `clone` rẻ (tăng bộ đếm tham chiếu, không cấp phát) nhưng **không** `Copy` được.
+- Dựng gradient trả `Result<_, Error::InvalidGradient>` (`graphics/gradient.rs:184-209`, `:261-286`). Toạ độ gradient là dp (`:173`, `:250`). Trần `MAX_GRADIENT_STOPS = 32` (`:31`). Nội suy trong Linear RGB premultiplied (`:3-6`), có bộ nội suy chuẩn CPU `sample` (`:240-247`, `:317-322`).
+- `Color` là sRGB, alpha thẳng, `Copy` (`geometry.rs:59-71`). `Point`, `Size`, `Rect` là `Copy` (`geometry.rs:4-23`).
+
+### 1.3 Lỗi, chẩn đoán, số đo
+
+- `Error` là `#[non_exhaustive]` (`error.rs:31-33`), có `InvalidClip` (`:53`), `InvalidGradient` (`:59`), `InvalidSize` (`:47`); **không** có biến thể cho hiệu ứng.
+- `Diagnostics` là bộ đếm **cộng dồn từ khi tạo** (`resource.rs:84`), `Copy`, `#[non_exhaustive]` (`resource.rs:95-113`); hình bị bỏ vì ngân sách instance đếm `rects_dropped` và `over_budget` (`gpu/draw.rs:202-206`).
+- `FrameStats` là số của **một** lần thử khung, `Copy`, `#[non_exhaustive]` (`profile.rs:157-168`), đã có `passes: u32` (`profile.rs:184`) và tiền lệ một bộ đếm có ở cả hai nơi với nghĩa "tính hiệu trong lần thử" (`buffers_created`, `profile.rs:189-191`). Đọc bằng `Context::frame_stats` (`runtime/context.rs:127`) và `OffscreenRenderer::last_frame_stats` (`offscreen.rs:227`).
+- Đồng hồ: `runtime/time.rs` đã có trait `Clock` tách khỏi `Instant::now()` (`runtime/time.rs:4-17`); ADR 0018 QĐ-2 đặt `Instant` dùng chung ở đó.
+
+### 1.4 Người dùng bên ngoài đang dựa vào `RectPrimitive: Copy`
+
+- macon-ui `origin/main` `275cdd8`, `crates/macon-ui/tests/engine_contract.rs:177-185`: gọi `plain.rounded(6.0)` (lấy `self` theo giá trị) rồi vẫn dùng `plain`, kèm chú thích "`RectPrimitive` là `Copy`: giá trị gốc không đổi". Bỏ `Copy` làm test này không biên dịch. Các chỗ khác trong `src/` của macon-ui (`paint.rs:171`, `:331`, `:374`, `:397`; `icons.rs:260`) **chưa kiểm** có dựa vào `Copy` hay không (cần biên dịch thử).
+
+### 1.5 Ràng buộc kế thừa (không bàn lại)
+
+| # | Ràng buộc | Nguồn |
+|---|---|---|
+| K1 | Một hạ tầng đích vẽ (`TargetPool` + `FramePlan`); mọi pass hiệu ứng đi qua nó, không đường vẽ riêng | ADR 0015 QĐ-7 |
+| K2 | Bên trong engine: màu tuyến tính, alpha premultiplied, blend premultiplied | ADR 0015 QĐ-8 |
+| K3 | Không hiệu ứng nào làm khung lỗi; thiếu tài nguyên thì hạ chất lượng, rồi phương án lùi, và đếm `effects_degraded`/`effects_skipped` | ADR 0015 nguyên tắc 4, QĐ-6, QĐ-10 |
+| K4 | Phương án lùi tối thiểu: shadow ⇒ không bóng; blur lớp ⇒ nội dung không mờ; backdrop/glass ⇒ nền tint đặc cùng hình; refraction ⇒ glass không khúc xạ | ADR 0015 QĐ-6 |
+| K5 | Bậc hạ chất lượng blur `1 → 1/2 → 1/4 → 1/8`; chất lượng thực tế ghi vào bản ghi khung và khoá cache; thử lại khi đến hạn | ADR 0015 QĐ-10, QĐ-15 |
+| K6 | Backdrop đọc texture cảnh `R`; khung có backdrop và `a > 0` vẽ toàn khung | ADR 0015 QĐ-9 |
+| K7 | Không compute shader cho hiệu ứng ở giai đoạn này | ADR 0015 QĐ-10, Q11 |
+| K8 | Kiểu `wgpu`/`winit` không lộ ở API công khai; `runtime` không import `gpu` | CLAUDE.md mục 3; `tools/check_boundaries.py` |
+| K9 | Mọi API công khai mới được xếp vào một nhóm (đồng bộ / bất đồng bộ / chỉ native); thứ liên quan kết quả GPU có hình dạng bất đồng bộ ngay từ đầu | ADR 0018 QĐ-13 |
+| K10 | Mã mới không thêm `Instant::now`, `SystemTime`, `std::thread`, `pollster`, `std::fs`, `std::env`, `std::process` ngoài seam tương ứng; thời gian lấy từ `runtime::time` | ADR 0018 mục 3, QĐ-2 |
+| K11 | Cổng CI chỉ dùng bộ đếm tất định; thời gian chỉ đo trên máy dev có giám sát | ADR 0017 QĐ-16 |
+| K12 | Struct/enum công khai mới là `#[non_exhaustive]`, dựng bằng `new`/`with_*`; thêm biến thể/trường là cộng thêm; phá API đi theo chuỗi G0 | CLAUDE.md mục 3; ADR 0013 K12 |
+| K13 | Texture của ứng dụng là `TextureHandle` với trạng thái `Pending/Ready/Failed`; `Failed` hay handle chết thì bỏ khi vẽ, không lỗi khung | ADR 0013 QĐ-5, QĐ-6 |
+
+---
+
+## 2. Nguyên tắc
+
+1. **Dữ liệu thuần, dựng đồng bộ.** Mọi kiểu ở đây là dữ liệu trong `DisplayList`; không có lời gọi nào chờ GPU. Lỗi chỉ ở bước dựng (dữ liệu sai về cấu trúc); giá trị số ngoài miền được **kẹp**, như `RectPrimitive` hôm nay.
+2. **Một đơn vị: dp. Một quy ước độ mờ: σ.** Mọi khoảng cách là dp trong cùng hệ toạ độ của primitive; mọi độ mờ lưu bằng độ lệch chuẩn σ (dp). Quy đổi sang "bán kính blur" kiểu CSS chỉ ở hàm dựng có tên rõ (`css`).
+3. **Mỗi hiệu ứng có phương án lùi xác định, có tài liệu, có test.** Phương án lùi là một phần của API, không phải chi tiết cài đặt.
+4. **Không lộ cài đặt.** Không kiểu `wgpu`, không định dạng texture, không số pass, không tham số kernel trong API.
+5. **Tất định.** Cùng display list, cùng scale, cùng ngân sách ⇒ cùng ảnh (trong dung sai của WP) và cùng bộ đếm. Nhiễu không dùng đồng hồ hay số ngẫu nhiên của hệ thống.
+
+---
+
+## 3. Quyết định
+
+### QĐ-1 — Đơn vị, toạ độ, σ
+
+- **Khoảng cách** (offset, spread, bevel, thickness, bán kính): dp, cùng hệ toạ độ với primitive chứa nó (toạ độ của cha với `RectPrimitive` và nội dung `Layer`; cục bộ trong viewport như hôm nay). Đổi sang pixel vật lý bằng `× scale`, **không làm tròn** (hình và bóng vẽ bằng SDF nên vị trí lẻ pixel hợp lệ, như `gpu/instance.rs:36-40`).
+- **σ** (độ lệch chuẩn Gaussian): dp. `σ_px = σ_dp × scale`.
+  - `σ_px < SIGMA_IDENTITY_PX` (đề xuất 0,25 px, chốt ở WP-BLUR bằng golden) ⇒ hiệu ứng là phép đồng nhất: không tạo pass, không đếm `effects_skipped`. Bóng giải tích với σ đó vẽ như bóng sắc.
+  - σ kẹp vào `[0, MAX_EFFECT_SIGMA_DP]` (đề xuất 64 dp, Q17); NaN ⇒ 0.
+  - Bán kính ảnh hưởng (để mở rộng biên) là `3σ`.
+- **Quy đổi CSS**, chỉ trong hàm dựng tên `css`: `box-shadow` và `drop-shadow()` dùng "blur radius" `b` với `σ = b / 2`; `filter: blur(r)` và `backdrop-filter: blur(r)` dùng `σ = r`. Hai quy ước khác nhau của CSS là lý do lưu σ thay vì "bán kính".
+- **Gradient:** toạ độ `start`/`end`/`center`/`radius` là dp **cùng hệ toạ độ với `rect`** (tuyệt đối trong list), như `LinearGradient::sample` đang định nghĩa (`graphics/gradient.rs:236-247`), nên golden CPU hiện có dùng lại được. Phương án "tương đối với `rect`" để ở Q19.
+- **Màu:** `Color` sRGB alpha thẳng ở API; bên trong tuyến tính premultiplied (K2).
+
+### QĐ-2 — `RectPrimitive`: paint, bóng ngoài, bóng trong
+
+**Vấn đề:** `Paint` không `Copy` (1.2) nhưng `RectPrimitive` là `Copy` và macon-ui dựa vào đó (1.4). Thêm trường `Paint` là **phá API**, trái lời hứa ở `display_list.rs:38-40`.
+
+| | **(A) `RectPrimitive` bỏ `Copy`, thêm `paint: Option<Paint>`** | (B) Giữ `RectPrimitive: Copy`; gradient ở biến thể mới `Primitive::Fill(FillPrimitive)` | (C) Paint "intern": `PaintId` `Copy` tham chiếu bảng paint của list |
+|---|---|---|---|
+| API | Một kiểu hình chữ nhật; `with_paint` đúng tên kế hoạch | Hai cách vẽ cùng một hình; bóng/viền phải lặp lại ở kiểu mới | Thêm bảng paint, vòng đời id, lỗi id sai |
+| Phá API | **Có**: mất `Copy` (sửa: thêm `.clone()`; test macon-ui 1.4) | Không | Không |
+| Chi phí | `clone` rẻ (`Arc`, 1.2); kích thước `Primitive` có thể tăng (**chưa kiểm** `size_of`) | Không | Phức tạp nhất |
+
+**Khuyến nghị (A)** (Q12), đi theo chuỗi G0 (thêm → chuyển người gọi → phá → bump `rev`; ADR 0013 K12) **trước Beta**, khi số người dùng còn là hai repo. Lý do: một kiểu duy nhất cho hình chữ nhật, bóng và viền gắn với hình; `clone` không cấp phát. (B) là phương án lùi nếu chủ dự án không muốn phá trước Beta.
+
+Ngữ nghĩa:
+- **`fill` giữ nguyên tên và kiểu** (`Color`). Khi `paint` là `None`, hình tô `fill` như hôm nay. Khi có `paint`, `fill` **không** được vẽ mà là **màu lùi** của paint (QĐ-8). `with_paint(Paint::Solid(c))` chuẩn hoá thành `fill = c`, `paint = None`, nên chỉ có một cách biểu diễn màu đặc.
+- **Paint chỉ áp cho nền**; viền vẫn là `Border { width, color }`.
+- **Bóng ngoài** (`shadow`): ngữ nghĩa CSS `box-shadow` không `inset`. Hình bóng là rect bo góc dịch `offset`, nới `spread` mỗi cạnh (âm thì co), bán kính `max(0, r + spread)` (CSS có công thức riêng khi `r < |spread|`; khác biệt này **chưa so**, ghi vào tài liệu), mờ Gaussian σ, màu `color`. Bóng **bị cắt bỏ trong vùng của chính hình** (không vẽ dưới hình), như CSS, nên hình nền trong suốt vẫn không thấy bóng của chính nó. Vẽ ngay trước nền của hình, cùng vị trí trong thứ tự vẽ.
+- **Bóng trong** (`inner_shadow`): ngữ nghĩa CSS `inset`. Vẽ trên nền, dưới viền; chỉ trong hình; hình "lỗ" là rect co `spread`, bán kính `max(0, r − spread)`, dịch `offset`.
+- **Một bóng ngoài và một bóng trong mỗi hình** ở bản đầu (Q14). Nhiều bóng: thêm hình trong suốt chỉ mang bóng (ví dụ ở mục 5), hoặc `with_shadows` cộng thêm về sau.
+- Tính **giải tích** trong shader, không texture (kế hoạch WP-SHADOW); không cần `Layer`.
+
+### QĐ-3 — `Primitive::Layer(LayerPrimitive)`
+
+- **Lớp** là một nhóm lệnh được vẽ như **một ảnh**, rồi ghép vào cha **một lần** với `opacity` (FX2, FX3). Lớp mang hình (`shape`, tuỳ chọn), danh sách hiệu ứng và gợi ý cache.
+- **Nội dung:** `Arc<DisplayList>` (như `SegmentPrimitive` của ADR 0017 QĐ-7: dùng lại giữa các khung không clone, nhận "không đổi" bằng `Arc::ptr_eq` rồi `PartialEq`). Toạ độ nội dung là toạ độ của cha (như `ClipGroup`, khác viewport).
+- **Hình (`shape`):** `LayerShape::RoundedRect { rect, radius }` (`#[non_exhaustive]`, về sau thêm squircle/path). Có hình thì: (1) nội dung bị cắt theo hình **có khử răng cưa** (mặt nạ SDF lúc ghép, khác `ClipShape::Rect` cạnh cứng); (2) hình là vùng của backdrop/refraction (QĐ-5, QĐ-7). Không có hình thì vùng của lớp là **biên nội dung** (engine tính, hình chữ nhật, không bo) và nội dung không bị cắt.
+- **Thứ tự dựng ảnh của lớp** (cố định, không phụ thuộc thứ tự trong danh sách hiệu ứng ngoài bước 3):
+  1. **Tầng nền (backdrop):** nếu lớp có `Backdrop` (và tuỳ chọn `Refraction`): lấy mẫu những gì đã vẽ **phía sau** lớp trong cùng gốc backdrop (QĐ-5), áp `BackdropFilter`/`Refraction`, cắt theo hình.
+  2. **Nội dung** vẽ lên trên tầng nền, cắt theo hình nếu có.
+  3. **Bộ lọc nội dung** (`Blur`, `ColorMatrix`, `DropShadow`, `Noise`) áp lần lượt **theo thứ tự danh sách** lên ảnh của bước 2 (vd. `[Blur, DropShadow]` là bóng của nội dung đã mờ). Bộ lọc nội dung **không** áp lên tầng nền.
+  4. **Ghép:** ảnh lớp × `opacity` (nhân cả RGBA premultiplied, ADR 0015 QĐ-8), blend premultiplied vào cha, cắt theo clip của tổ tiên.
+- **Clip của tổ tiên** chỉ áp ở bước 4 (như CSS: nội dung ngoài clip vẫn góp vào blur ở mép). Vùng target của lớp = (biên nội dung ∪ hình) mở rộng theo lề hiệu ứng, **giao** với (clip tổ tiên ∩ đích) mở rộng cùng lề; nên một danh sách cuộn dài trong lớp mờ không tạo target lớn hơn vùng thấy cộng lề.
+- **Lề hiệu ứng** (để tính biên, damage và vùng thu): `Blur`: `3σ`; `DropShadow`: `3σ + |offset|`; `Backdrop`: vùng thu = hình + `3σ` (kẹp vào đích); `Refraction`: thêm `MAX_REFRACTION_OFFSET_DP` (QĐ-7).
+- **Lớp không cần target** (vẽ thẳng vào cha, kết quả như vẽ nội dung trực tiếp) khi và chỉ khi `opacity == 1`, không hiệu ứng, và không có hình hoặc hình là chữ nhật bán kính 0 trùng lưới pixel (đổi thành scissor). Quy tắc tất định, nên `targets_created` dự đoán được.
+- **`opacity == 0`** ⇒ lớp không vẽ, không pass, không đếm `effects_skipped` (không phải lùi). Lớp rỗng hoặc ngoài đích ⇒ không target (bộ đếm `layers_culled`).
+- **Lồng:** lớp trong lớp được, trần `MAX_LAYER_DEPTH` (đề xuất 8, Q17), kiểm khi dựng như `MAX_CLIP_DEPTH` (`display_list.rs:235-240`), đếm qua `Clip` và `Layer` (không qua viewport: viewport có target và đếm riêng). Lớp trong nội dung viewport được.
+- **Damage (ADR 0017 QĐ-8):** lớp là **khối nguyên** như viewport (ADR 0017 QĐ-10, ADR 0015 QĐ-13): mọi thay đổi trong nội dung, tham số hiệu ứng hay `opacity` làm hỏng **cả** biên đã mở rộng của lớp, cũ ∪ mới. Đây là đề xuất bổ sung cho ADR 0017 QĐ-8 (mục 11, M-9).
+
+### QĐ-4 — Gợi ý cache: `CacheHint`
+
+- `CacheHint::None` (mặc định): engine không giữ kết quả lớp sang khung sau.
+- `CacheHint::Retain(LayerId)`: ứng dụng báo lớp này ổn định và có định danh `LayerId(u64)` do ứng dụng chọn. Engine **có thể** giữ kết quả theo `LayerKey` của ADR 0015 QĐ-11 (id + so đủ trường: nội dung, tham số hiệu ứng, scale, chất lượng thực tế QĐ-15, tập phụ thuộc texture). Chỉ là gợi ý: hết hạn mức `GpuLayer` thì không cache, không lỗi.
+- WP-LAYER chỉ lưu trường; WP-FXCACHE mới dùng (kế hoạch 4.4, 4.8).
+- `LayerId` có thể hợp nhất với `SegmentKey` của ADR 0017 QĐ-7 khi cả hai có trên `main` (Q18).
+
+### QĐ-5 — Backdrop và gốc backdrop
+
+- **`Effect::Backdrop(BackdropFilter)`**: tầng nền của lớp là ảnh **những gì đã vẽ phía sau** lớp, mờ σ, áp ma trận màu (bão hoà, độ sáng), phủ `tint`, cộng nhiễu hạt, viền sáng trong (tuỳ chọn), cắt theo hình (QĐ-3).
+- **Gốc backdrop** (theo ngữ nghĩa "Backdrop Root" của CSS Filter Effects 2): backdrop chỉ thấy nội dung đã vẽ trước nó **trong gốc gần nhất**. Gốc là: danh sách cấp cao nhất của khung (đọc `R`, ADR 0015 QĐ-9); **mỗi lớp tổ tiên cần target** (QĐ-3); **mỗi viewport** (đọc target của viewport). Hệ quả có tài liệu: một bảng kính nằm trong lớp có `opacity < 1` chỉ thấy nội dung của lớp đó, không thấy nền trang (như CSS). Muốn làm mờ dần một bảng kính, đặt `opacity` lên **chính** lớp có `Backdrop`.
+- **Backdrop chồng backdrop** thấy bảng phía dưới (đã vẽ trước trong cùng gốc), như CSS.
+- **Đọc gốc không phải `R`** (lớp, viewport): kế hoạch pass chép vùng thu sang target tạm trước khi lấy mẫu (`PassWork::Copy`, ADR 0015 QĐ-7, vì không pass nào vừa đọc vừa ghi cùng target). Backdrop lồng **không** cần `R`.
+- **Trần:** `MAX_BACKDROPS` (đề xuất 8 mỗi khung, D-9 → Q9), đếm mọi backdrop chạy thật trong khung (mọi gốc). Backdrop thứ 9 trở đi theo thứ tự vẽ dùng phương án lùi, đếm `effects_skipped`. Thứ tự vẽ là tất định nên tập bị lùi tất định.
+- **Damage:** ADR 0015 QĐ-9 áp nguyên: khung có ít nhất một backdrop và `a > 0` vẽ toàn khung (kể cả backdrop lồng, để thận trọng).
+
+### QĐ-6 — Bộ lọc nội dung: `Blur`, `DropShadow`, `ColorMatrix`, `Noise`
+
+- **`Blur`**: Gaussian σ trên ảnh nội dung (premultiplied, kẹp cạnh trong vùng target). Biên mở rộng `3σ`. Cài đặt (kế hoạch WP-BLUR): tách hai pass, hạ độ phân giải `d` theo σ; API không lộ `d`.
+- **`DropShadow`**: lấy kênh alpha của ảnh hiện tại, mờ σ, dịch `offset`, nhân `color` (cả alpha), ghép **dưới** ảnh. Không có `spread` (nới alpha của nội dung bất kỳ cần phép giãn hình thái, ngoài phạm vi; bóng có spread của hình chữ nhật dùng QĐ-2).
+- **`ColorMatrix`**: ma trận 4×5 hàng chính (như `feColorMatrix`), áp lên **RGBA không nhân alpha, tuyến tính**, rồi kẹp `[0, 1]` và nhân alpha lại. Hàm dựng: `identity`, `saturate(s)`, `brightness(b)`, `contrast(c)`, `grayscale(g)`, `then(other)` (ghép). Phần tử không hữu hạn ⇒ ma trận đồng nhất. Gộp vào pass ghép, không thêm pass (kế hoạch WP-GLASS).
+- **`Noise`**: hạt đơn sắc trung bình 0, biên độ `amount ∈ [0, 1]`, cộng vào RGB premultiplied theo tỷ lệ alpha (không đổi alpha, không tô vùng trong suốt). Giá trị hạt là hàm băm của `(toạ độ pixel vật lý tương đối với góc trên-trái của vùng lớp đã làm tròn về pixel nguyên, seed)`: tất định, không đồng hồ, không RNG hệ thống (K10); hạt đi cùng lớp khi lớp di chuyển nguyên pixel, đứng yên khi nội dung phía sau cuộn (Q16). Gộp vào pass ghép.
+- Tối đa `MAX_EFFECTS_PER_LAYER` bộ lọc nội dung (đề xuất 4, Q17); vượt ⇒ lỗi khi dựng (QĐ-9).
+
+### QĐ-7 — `Refraction` (khúc xạ)
+
+- **Tên công khai:** `Refraction` (D-6 → Q6). Tài liệu công khai **không** dùng cụm "Liquid Glass"; "liquid glass" chỉ được dùng như mô tả trong tài liệu nội bộ của PM.
+- **Mô hình** (kế hoạch 4.7, chốt ở đây): hình lớp là SDF; hồ sơ độ cao tấm kính lồi `h(d)` phẳng ở giữa, cong trong dải viền rộng `bevel` (`d` = khoảng cách tới mép); pháp tuyến từ `∇h`; tia nhìn vuông góc màn hình khúc xạ một lần qua lớp dày `thickness`, chiết suất `ior` (Snell, xấp xỉ mỏng); độ lệch UV `Δ` dùng để lấy mẫu **tầng nền đã mờ** của `Backdrop` cùng lớp. `dispersion > 0` ⇒ ba lần lấy mẫu với chiết suất khác nhau cho R, G, B. `specular` = cường độ phản xạ gương (Fresnel Schlick + đèn hướng cố định).
+- **Bắt buộc có `Backdrop` trong cùng lớp** (khúc xạ là cách lấy mẫu tầng nền); thiếu ⇒ lỗi khi dựng (QĐ-9). Tối đa một `Refraction` mỗi lớp.
+- **Bản đồ dịch chuyển** (FX12, tuỳ chọn): `with_displacement(TextureHandle)`: kênh R/G của texture (ADR 0013) cho `Δ` thay vì SDF, ánh xạ lên vùng hình. Texture `Pending` dùng bình thường (ADR 0013 QĐ-5); handle chết hoặc `Failed` ⇒ phương án lùi của refraction (QĐ-8), đếm `effects_skipped`; mục cache lớp đưa `(handle, content_revision)` vào tập phụ thuộc (ADR 0015 QĐ-11).
+- **Giới hạn (ghi vào rustdoc):** chỉ khúc xạ nội dung **đã vẽ phía sau** trong cùng gốc backdrop, cùng khung; không thấy nội dung vẽ sau, không thấy ngoài đích; `|Δ| ≤ MAX_REFRACTION_OFFSET_DP` (đề xuất 64 dp), ngoài vùng thu thì kẹp cạnh (kéo màu); một lần khúc xạ, không phản xạ trong, không bóng đổ thật, không phải dò tia 3D; hoạt ảnh do ứng dụng đổi tham số mỗi khung, mỗi khung có refraction tốn như một khung có backdrop.
+
+### QĐ-8 — Phương án lùi bắt buộc
+
+| Hiệu ứng | Phương án lùi (ảnh khi không chạy được) | Khi nào lùi | Đếm |
+|---|---|---|---|
+| `RectPrimitive` paint gradient | Tô `fill` (màu lùi) cùng hình, cùng viền | Buffer paint của khung vượt trần (`MAX_FRAME_PAINT_STOPS`, đề xuất 65.536 stop, chưa đo) hoặc ngân sách. Quad của chính hình không vừa thì bỏ hình như hôm nay (`rects_dropped`, `gpu/draw.rs:202-206`) | `effects_skipped` (Q20: đếm paint chung với hiệu ứng) |
+| Bóng ngoài/trong của hình | Không bóng; hình vẫn vẽ | Ngân sách instance cho quad bóng | `effects_skipped` |
+| `Layer` (chỉ opacity/hình, không hiệu ứng) | Vẽ nội dung thẳng vào cha; `opacity` nhân vào **từng** primitive (sai ở chỗ chồng nhau, có tài liệu); hình chữ nhật bo góc ⇒ cắt bằng scissor theo hình bao | Không cấp được target lớp sau thang hạ (ADR 0015 QĐ-4) | `effects_skipped` (1 cho lớp) |
+| `Blur` | Nội dung không mờ | Sau bậc `1/8` vẫn thiếu (ADR 0015 QĐ-10) | `effects_degraded` mỗi bậc; `effects_skipped` khi lùi |
+| `DropShadow` | Không bóng | Như `Blur` | như `Blur` |
+| `ColorMatrix` | Nội dung không đổi màu | Chỉ khi cả lớp lùi (gộp trong pass ghép) | `effects_skipped` |
+| `Noise` | Không hạt | Như `ColorMatrix` | `effects_skipped` |
+| `Backdrop` (gồm preset `glass`) | Hình tô **màu lùi đặc** (`fallback`, mặc định `tint` với alpha 1), cùng hình, cùng mặt nạ SDF; nội dung lớp vẫn vẽ | Không có `R` (đường D, ADR 0015 QĐ-9); vượt `MAX_BACKDROPS`; thiếu tài nguyên sau bậc `1/8` | `effects_skipped`; bậc hạ: `effects_degraded` |
+| `Refraction` | Backdrop không khúc xạ (glass thường) | Thiếu tài nguyên cho vùng thu mở rộng; bản đồ dịch chuyển chết/`Failed`; backdrop của lớp đã lùi (khi đó cả hai lùi về màu đặc) | `effects_skipped` |
+
+- Mỗi hàng có test "thiếu ngân sách ⇒ ảnh phương án lùi, khung `Ok`" (kế hoạch mục 6 cổng 5): so với ảnh tham chiếu CPU của phương án lùi.
+- Thứ tự hạ cho một lớp: hạ độ phân giải blur/backdrop trước (ADR 0015 QĐ-10), rồi lùi **từng hiệu ứng** theo thứ tự ngược độ tốn (Refraction → Backdrop → bộ lọc nội dung), cuối cùng mới lùi cả lớp.
+- **Chất lượng `Full` của blur** là độ phân giải `d_σ` mà bộ lập kế hoạch chọn theo σ (kế hoạch WP-BLUR: `d ∈ {1,2,4,8}`, `σ/d ≤ 8 px`), **không** phải luôn `d = 1`. `Reduced(k)` = `d_σ × 2^k`, trần `1/8`. Khi `d_σ = 8` thì không còn bậc hạ: thiếu nữa là lùi. Đây là cách đọc ADR 0015 QĐ-10/QĐ-15 cho blur (mục 11, M-5).
+- Phần tử đã lùi hoặc hạ được ghi `quality_used` và thử lại theo ADR 0015 QĐ-15. Hạn thử lại dùng đồng hồ của `runtime::time` (K10).
+
+### QĐ-9 — Lỗi
+
+Một biến thể mới, cộng thêm: **`Error::InvalidEffect(String)`** (Q13). Lỗi chỉ ở bước dựng; không có lỗi lúc vẽ (K3).
+
+| Tình huống | Kết quả |
+|---|---|
+| Số thực không hữu hạn hoặc ngoài miền trong tham số (σ, offset, spread, opacity, amount, ior, …) | **Kẹp**, NaN ⇒ giá trị trung tính (σ 0, opacity 0, ior 1, amount 0); **không lỗi** (như `RectPrimitive::effective_*`, `display_list.rs:96-105`, và `ImagePrimitive::with_opacity` của ADR 0013) |
+| Phần tử ma trận màu không hữu hạn | Ma trận đồng nhất; không lỗi |
+| Hơn `MAX_EFFECTS_PER_LAYER` bộ lọc nội dung; hơn một `Backdrop` hoặc một `Refraction`; `Refraction` không có `Backdrop` | `Error::InvalidEffect` từ `LayerPrimitive::with_effects` |
+| Lồng lớp vượt `MAX_LAYER_DEPTH` | `Error::InvalidEffect` từ `LayerPrimitive::new` |
+| Hình lớp không hữu hạn, rộng/cao `<= 0` | `Error::InvalidEffect` từ `LayerShape::rounded_rect` |
+| Gradient sai | `Error::InvalidGradient` (đã có, `error.rs:59`) |
+| Vượt ngân sách lúc vẽ, thiếu `R`, vượt `MAX_BACKDROPS`, texture dịch chuyển chết | **Không lỗi**: phương án lùi + đếm (QĐ-8). Offscreen cũng **không** trả `Error::Budget` vì hiệu ứng lùi (khác primitive bị bỏ vì ngân sách hôm nay: `over_budget` tăng thì `render` trả lỗi, `offscreen.rs:417-419`): hiệu ứng lùi vẫn cho ảnh hợp lệ, nên **không** cộng `Diagnostics::over_budget` |
+
+- Vì sao không dùng `InvalidClip`/`InvalidGradient` cho lớp: thông điệp và nhánh `match` của ứng dụng nên phân biệt được nguồn lỗi; thêm biến thể vào enum `#[non_exhaustive]` là cộng thêm.
+
+### QĐ-10 — Bộ đếm
+
+- **`Diagnostics`** (cộng dồn, `resource.rs:84`): `effects_degraded`, `effects_skipped` như ADR 0015 QĐ-6/4.2; **không** thêm trường nào khác.
+- **`FrameStats`** (một lần thử): các trường của ADR 0015 QĐ-12/QĐ-15 (`passes` đã có, `targets_created`, `transient_peak_bytes`, `effect_passes`, `effects_cached`, `backdrop_full_redraws`, `effects_deficient`, `effects_retried`, `plan_rebuilds`, `resource_damage_rects`), cộng đề xuất của ADR này (Q20):
+  - `effects_degraded`, `effects_skipped`: cùng nghĩa với `Diagnostics`, **tính trong lần thử** (tiền lệ `buffers_created`, `profile.rs:189-191`), để test đặt kỳ vọng mỗi khung mà không trừ hai ảnh chụp;
+  - `layers` (lớp được ghép qua target), `layers_flattened` (lớp vẽ thẳng theo QĐ-3), `layers_culled` (rỗng/ngoài đích/`opacity == 0`);
+  - `backdrops` (backdrop chạy thật), `shadows` (bóng giải tích đã vẽ, ngoài + trong).
+- Mọi bộ đếm là tất định với cùng cảnh, cùng scale, cùng ngân sách: dùng làm cổng CI (K11, kế hoạch mục 6 cổng 3).
+
+### QĐ-11 — Nhóm API (ADR 0018 QĐ-13) và quy tắc web
+
+- **Mọi kiểu và hàm của ADR này thuộc nhóm Đồng bộ** ("dựng `DisplayList`"): dữ liệu thuần, không chờ GPU, như nhau trên native và web.
+- **Không có API nào trả kết quả GPU.** Kết quả của hiệu ứng (chạy đủ, hạ, lùi) chỉ thấy qua bộ đếm. Bộ đếm của QĐ-10 sinh ở bước lập kế hoạch trên CPU nên có cùng lúc với các bộ đếm khác của `FrameStats`; lỗi GPU của khung (OOM thật, validation) đi theo `FrameAttemptOutcome` như mọi khung, và trên web tới bất đồng bộ (ADR 0018 QĐ-9). Không có bản `*_blocking` nào.
+- Texture dịch chuyển dùng hợp đồng bất đồng bộ của ADR 0013 (QĐ-7 ở trên).
+- **Không thêm API Native-only.**
+- Mã cài đặt tuân K10: không `Instant::now` (hạn thử lại lấy từ `Clock` của `runtime::time`), nhiễu không dùng RNG hệ thống, không luồng, không đọc tệp.
+- Shader WGSL phải hợp lệ trên WebGPU (ADR 0018 QĐ-7). Gradient đọc stop từ storage buffer chỉ đọc trong fragment (kế hoạch WP-GRAD): giới hạn storage buffer mỗi stage của WebGPU **chưa kiểm** so với `Limits::default()` của wgpu.
+
+---
+
+## 4. API Rust đề xuất — **ĐỀ XUẤT, CHƯA FREEZE**
+
+Vị trí: `graphics/effect.rs` mới (`pub mod effect;` trong `graphics/mod.rs`, cạnh `gradient`, `path`) cho tham số hiệu ứng và bóng; `display_list.rs` cho `RectPrimitive`, `LayerPrimitive`, `LayerShape`, `CacheHint`, `LayerId`. Không kiểu nào chứa hay nhắc kiểu `wgpu`/`winit`. Mọi struct tham số là `Copy` (trừ khi ghi khác), `#[non_exhaustive]`, trường công khai chỉ để đọc; dựng bằng `new`/`css`/`with_*`. Giá trị được kẹp ở hàm dựng **và** lại ở lúc vẽ (vì trường công khai có thể bị gán thẳng), như `effective_*` của `RectPrimitive`.
+
+### 4.1 Hằng
+
+```rust
+// graphics/effect.rs
+pub const MAX_EFFECT_SIGMA_DP: f32 = 64.0;        // đề xuất, Q17
+pub const MAX_EFFECTS_PER_LAYER: usize = 4;       // bộ lọc nội dung; đề xuất, Q17
+pub const MAX_BACKDROPS: usize = 8;               // mỗi khung, mọi gốc; đề xuất, Q9 (D-9)
+pub const MAX_REFRACTION_OFFSET_DP: f32 = 64.0;   // trần |Δ|; đề xuất, Q17
+// display_list.rs
+pub const MAX_LAYER_DEPTH: usize = 8;             // đề xuất, Q17
+```
+`SIGMA_IDENTITY_PX` và `MAX_FRAME_PAINT_STOPS` là hằng **nội bộ** (chốt ở WP-BLUR/WP-GRAD), không công khai.
+
+### 4.2 `RectPrimitive` (mở rộng; phá `Copy`, Q12)
+
+```rust
+#[derive(Debug, Clone, PartialEq)]          // bỏ Copy (QĐ-2 (A))
+#[non_exhaustive]
+pub struct RectPrimitive {
+    pub rect: Rect,
+    /// Màu nền khi `paint` là `None`; khi có `paint`, là màu lùi (QĐ-8).
+    pub fill: Color,
+    pub corner_radius: f32,
+    pub border: Option<Border>,
+    /// Gradient của nền. `None`: tô `fill`. Không bao giờ là `Paint::Solid` (đã chuẩn hoá vào `fill`).
+    pub paint: Option<Paint>,
+    pub shadow: Option<BoxShadow>,
+    pub inner_shadow: Option<BoxShadow>,
+}
+impl RectPrimitive {
+    // new, rounded, bordered, effective_* giữ nguyên chữ ký.
+    /// Tô nền bằng `paint`. `Paint::Solid(c)` ⇒ `fill = c`, `paint = None`.
+    #[must_use] pub fn with_paint(self, paint: impl Into<Paint>) -> Self;
+    /// Bóng ngoài (ngữ nghĩa CSS box-shadow, QĐ-2).
+    #[must_use] pub const fn with_shadow(self, shadow: BoxShadow) -> Self;
+    /// Bóng trong (ngữ nghĩa CSS inset, QĐ-2).
+    #[must_use] pub const fn with_inner_shadow(self, shadow: BoxShadow) -> Self;
+}
+
+// graphics/effect.rs
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct BoxShadow {
+    pub offset: Point,   // vectơ dịch (dx, dy), dp
+    pub sigma: f32,      // dp, kẹp [0, MAX_EFFECT_SIGMA_DP]
+    pub spread: f32,     // dp, âm được; kẹp sao cho hình bóng không âm
+    pub color: Color,
+}
+impl BoxShadow {
+    pub fn new(offset: Point, sigma: f32, color: Color) -> Self;            // spread 0
+    /// Tham số như CSS: `blur` là "blur radius", σ = blur / 2.
+    pub fn css(offset_x: f32, offset_y: f32, blur: f32, spread: f32, color: Color) -> Self;
+    #[must_use] pub fn with_spread(self, spread: f32) -> Self;
+}
+```
+- Giới hạn: một bóng ngoài, một bóng trong mỗi hình (Q14). Bóng không có diện tích (σ = 0, spread làm hình rỗng, alpha 0) ⇒ không vẽ, không đếm.
+- Lỗi: không (kẹp). Gradient sai đã bị chặn ở `LinearGradient::new`/`RadialGradient::new`.
+
+### 4.3 `LayerPrimitive`, `LayerShape`, `CacheHint`
+
+```rust
+// display_list.rs
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum LayerShape {
+    /// Hình chữ nhật bo góc (dp); bán kính kẹp [0, min(w, h)/2]. Mặt nạ SDF có khử răng cưa.
+    RoundedRect { rect: Rect, radius: f32 },
+}
+impl LayerShape {
+    /// Lỗi `InvalidEffect`: rect không hữu hạn hoặc rộng/cao <= 0.
+    pub fn rounded_rect(rect: Rect, radius: f32) -> Result<Self, Error>;
+}
+
+/// Định danh lớp do ứng dụng chọn, ổn định giữa các khung (QĐ-4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LayerId(pub u64);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum CacheHint { #[default] None, Retain(LayerId) }
+
+/// Nhóm lệnh vẽ thành một ảnh rồi ghép một lần (QĐ-3). Trường riêng tư, đọc bằng getter
+/// (bất biến đã kiểm khi dựng, như `ClipGroup`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerPrimitive { /* content: Arc<DisplayList>, shape: Option<LayerShape>, opacity: f32,
+                               effects: SmallVec/Vec<Effect>, cache_hint: CacheHint, depth: usize */ }
+impl LayerPrimitive {
+    /// Lỗi `InvalidEffect`: độ sâu lồng lớp vượt `MAX_LAYER_DEPTH`.
+    pub fn new(content: impl Into<Arc<DisplayList>>) -> Result<Self, Error>;
+    #[must_use] pub fn with_shape(self, shape: LayerShape) -> Self;
+    /// Kẹp [0, 1]; NaN ⇒ 0.
+    #[must_use] pub fn with_opacity(self, opacity: f32) -> Self;
+    /// Thay danh sách hiệu ứng. Lỗi `InvalidEffect` theo QĐ-9.
+    pub fn with_effects(self, effects: impl IntoIterator<Item = Effect>) -> Result<Self, Error>;
+    #[must_use] pub fn with_cache_hint(self, hint: CacheHint) -> Self;
+    pub fn content(&self) -> &Arc<DisplayList>;
+    pub fn shape(&self) -> Option<&LayerShape>;
+    pub fn opacity(&self) -> f32;
+    pub fn effects(&self) -> &[Effect];
+    pub fn cache_hint(&self) -> CacheHint;
+}
+// enum Primitive { …, Layer(LayerPrimitive) }
+impl DisplayList { pub fn push_layer(&mut self, layer: LayerPrimitive); }
+```
+- Kiểu phần tử của `effects` bên trong (`Vec` hay `SmallVec`) là chi tiết cài đặt; API chỉ lộ `&[Effect]`. `SmallVec` cần phụ thuộc mới (ADR 0017 Q7 "chưa thêm dependency") nên mặc định là `Vec` hoặc mảng cố định `MAX_EFFECTS_PER_LAYER + 2`.
+- Lớp **không** `Copy` (chứa `Arc`), như `ClipGroup`.
+
+### 4.4 `Effect` và tham số
+
+```rust
+// graphics/effect.rs
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub enum Effect {
+    Blur(Blur),
+    DropShadow(DropShadow),
+    Backdrop(BackdropFilter),
+    ColorMatrix(ColorMatrix),
+    Noise(Noise),
+    Refraction(Refraction),
+}
+// From<Blur> for Effect, From<DropShadow> for Effect, … (mỗi kiểu một impl)
+
+#[derive(Debug, Clone, Copy, PartialEq)] #[non_exhaustive]
+pub struct Blur { pub sigma: f32 }
+impl Blur {
+    pub fn new(sigma: f32) -> Self;          // dp
+    pub fn css(radius: f32) -> Self;         // filter: blur(r): σ = r
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)] #[non_exhaustive]
+pub struct DropShadow { pub offset: Point, pub sigma: f32, pub color: Color }
+impl DropShadow {
+    pub fn new(offset: Point, sigma: f32, color: Color) -> Self;
+    pub fn css(offset_x: f32, offset_y: f32, blur: f32, color: Color) -> Self; // σ = blur / 2
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)] #[non_exhaustive]
+pub struct ColorMatrix { pub m: [f32; 20] }  // 4×5 hàng chính, áp lên RGBA thẳng tuyến tính
+impl ColorMatrix {
+    pub const IDENTITY: Self;
+    pub fn new(m: [f32; 20]) -> Self;        // phần tử không hữu hạn ⇒ IDENTITY
+    pub fn saturate(s: f32) -> Self;         // 1 = không đổi, 0 = xám
+    pub fn brightness(b: f32) -> Self;       // 1 = không đổi
+    pub fn contrast(c: f32) -> Self;         // 1 = không đổi
+    pub fn grayscale(g: f32) -> Self;        // [0, 1]
+    #[must_use] pub fn then(self, next: Self) -> Self; // áp self rồi next
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)] #[non_exhaustive]
+pub struct Noise { pub amount: f32, pub seed: u32 }
+impl Noise { pub fn new(amount: f32) -> Self; #[must_use] pub fn with_seed(self, seed: u32) -> Self; }
+
+#[derive(Debug, Clone, Copy, PartialEq)] #[non_exhaustive]
+pub struct BackdropFilter {
+    pub sigma: f32,          // dp
+    pub saturation: f32,     // 1 = không đổi
+    pub brightness: f32,     // 1 = không đổi
+    pub tint: Color,         // phủ lên nền đã mờ (premultiplied over)
+    pub noise: f32,          // biên độ hạt [0, 1]
+    pub highlight: f32,      // độ sáng viền trong [0, 1]; 0 = không viền
+    pub fallback: Color,     // màu lùi đặc (QĐ-8); mặc định tint với alpha 1
+}
+impl BackdropFilter {
+    pub fn new(sigma: f32) -> Self;          // saturation 1, brightness 1, tint trong suốt, noise 0, highlight 0
+    pub fn css(radius: f32) -> Self;         // backdrop-filter: blur(r): σ = r
+    /// Preset kính (FX9 + FX10): blur + bão hoà + tint + hạt + viền sáng. Giá trị mặc định
+    /// là ĐỀ XUẤT, chủ dự án chốt ở mốc M-V3.
+    pub fn glass(tint: Color) -> Self;
+    #[must_use] pub fn with_saturation(self, s: f32) -> Self;
+    #[must_use] pub fn with_brightness(self, b: f32) -> Self;
+    #[must_use] pub fn with_tint(self, tint: Color) -> Self;        // không đổi `fallback` nếu đã đặt riêng
+    #[must_use] pub fn with_noise(self, amount: f32) -> Self;
+    #[must_use] pub fn with_highlight(self, amount: f32) -> Self;
+    #[must_use] pub fn with_fallback(self, color: Color) -> Self;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)] #[non_exhaustive]
+pub struct Refraction {
+    pub thickness: f32,      // dp, >= 0; 0 ⇒ không khúc xạ (khớp backdrop trần)
+    pub ior: f32,            // chiết suất, kẹp [1, 3]; 1 ⇒ không khúc xạ
+    pub bevel: f32,          // dp, độ rộng dải viền cong
+    pub dispersion: f32,     // [0, 1]; 0 ⇒ ba kênh cùng Δ
+    pub specular: f32,       // [0, 1]
+    pub displacement: Option<TextureHandle>, // ADR 0013; RG = Δ
+}
+impl Refraction {
+    pub fn new(thickness: f32, ior: f32, bevel: f32) -> Self;      // dispersion 0, specular 0
+    #[must_use] pub fn with_dispersion(self, d: f32) -> Self;
+    #[must_use] pub fn with_specular(self, s: f32) -> Self;
+    #[must_use] pub fn with_displacement(self, texture: TextureHandle) -> Self;
+}
+```
+- **Giá trị đề xuất của `glass(tint)`** (chưa xem bằng mắt, chốt ở M-V3): `sigma` 20 dp, `saturation` 1,8, `brightness` 1,0, `noise` 0,03, `highlight` 0,35, `fallback` = `tint` với alpha 1. Bóng ngoài của bảng kính **không** nằm trong preset: dùng `RectPrimitive::with_shadow` (ví dụ 5.3), vì bóng ngoài nằm ngoài hình và không là một phần của tầng nền.
+- `Refraction` phụ thuộc `TextureHandle` của ADR 0013 (`graphics/texture.rs`, WP-T1). Nếu WP-REFRACT tới trước khi `TextureHandle` công khai, trường `displacement` và `with_displacement` thêm sau (cộng thêm nhờ `#[non_exhaustive]`).
+- Bất biến số dùng làm test (kế hoạch WP-REFRACT): `thickness = 0` hoặc `ior = 1` ⇒ ảnh khớp backdrop trần ≤ 1/255; hình đối xứng ⇒ trường dịch chuyển đối xứng; `dispersion = 0` ⇒ ba kênh cùng `Δ`.
+
+### 4.5 Thống kê (cộng thêm, struct đã `#[non_exhaustive]`)
+
+```rust
+// resource.rs — như ADR 0015 4.2, không thêm gì
+// Diagnostics { …, effects_degraded: u64, effects_skipped: u64 }
+// profile.rs — FrameStats { …(ADR 0015 QĐ-12, QĐ-15)…,
+//     effects_degraded: u64, effects_skipped: u64,              // trong lần thử
+//     layers: u32, layers_flattened: u32, layers_culled: u32,
+//     backdrops: u32, shadows: u32 }
+// error.rs — Error::InvalidEffect(String)
+```
+
+---
+
+## 5. Ví dụ dùng (đề xuất; chưa biên dịch)
+
+### 5.1 Thẻ có gradient và bóng
+
+```rust
+use macon_engine::display_list::{DisplayList, RectPrimitive};
+use macon_engine::geometry::{Color, Point, Rect, Size};
+use macon_engine::graphics::effect::BoxShadow;
+use macon_engine::graphics::gradient::{GradientStop, LinearGradient, Spread};
+
+let card = Rect::new(Point::new(24.0, 24.0), Size::new(300.0, 200.0));
+let top = Color::rgb(0.20, 0.40, 0.95);
+let bottom = Color::rgb(0.10, 0.20, 0.60);
+let gradient = LinearGradient::new(
+    Point::new(0.0, 24.0), Point::new(0.0, 224.0),     // dp, cùng hệ toạ độ với `card`
+    vec![GradientStop::new(0.0, top), GradientStop::new(1.0, bottom)],
+    Spread::Clamp,
+)?;
+let mut list = DisplayList::new();
+list.push_rect(
+    RectPrimitive::new(card, top)                       // `top` là màu lùi của gradient
+        .rounded(12.0)
+        .with_paint(gradient)
+        .with_shadow(BoxShadow::css(0.0, 8.0, 24.0, 0.0, Color::new(0.0, 0.0, 0.0, 0.30)))
+        .with_inner_shadow(BoxShadow::new(Point::new(0.0, 1.0), 0.5, Color::new(1.0, 1.0, 1.0, 0.25))),
+);
+```
+
+### 5.2 Nhóm mờ dần và bóng cho icon
+
+```rust
+use std::sync::Arc;
+use macon_engine::display_list::LayerPrimitive;
+use macon_engine::graphics::effect::{DropShadow, Effect};
+
+let icon: Arc<DisplayList> = Arc::new(icon_list);       // dùng lại giữa các khung
+let faded = LayerPrimitive::new(Arc::clone(&icon))?
+    .with_opacity(0.5)                                  // một lần cho cả nhóm, không cộng dồn ở chỗ chồng
+    .with_effects([Effect::from(DropShadow::css(0.0, 2.0, 6.0, Color::new(0.0, 0.0, 0.0, 0.4)))])?;
+list.push_layer(faded);
+```
+
+### 5.3 Bảng kính (backdrop + glass) và khúc xạ
+
+```rust
+use macon_engine::display_list::{LayerPrimitive, LayerShape};
+use macon_engine::graphics::effect::{BackdropFilter, Effect, Refraction};
+
+let panel = Rect::new(Point::new(40.0, 40.0), Size::new(320.0, 200.0));
+// Bóng ngoài: hình trong suốt chỉ mang bóng (bóng bị cắt trong vùng hình, nên kính không thấy nó).
+list.push_rect(
+    RectPrimitive::new(panel, Color::new(0.0, 0.0, 0.0, 0.0))
+        .rounded(16.0)
+        .with_shadow(BoxShadow::css(0.0, 12.0, 32.0, 0.0, Color::new(0.0, 0.0, 0.0, 0.25))),
+);
+let glass = LayerPrimitive::new(panel_content)?
+    .with_shape(LayerShape::rounded_rect(panel, 16.0)?)
+    .with_effects([
+        Effect::from(BackdropFilter::glass(Color::new(1.0, 1.0, 1.0, 0.12))),
+        Effect::from(Refraction::new(12.0, 1.5, 18.0).with_specular(0.3)), // bỏ dòng này: glass thường
+    ])?;
+list.push_layer(glass);
+// Đọc kết quả sau khung: ctx.frame_stats().effects_skipped / .backdrops (QĐ-10).
+```
+
+---
+
+## 6. Ngân sách (ĐỀ XUẤT từ `ENGINE-FX-PLAN` mục 4; **chưa đo**)
+
+Thời gian GPU timestamp trên RTX 5060, p95 của 200 khung sau 5 khung khởi động (quy ước kế hoạch 4). Số MiB là số tính, không phải VRAM driver cấp. Thiếu số đo thì WP merge với nhãn "ngân sách chưa nghiệm thu" (kế hoạch mục 6 cổng 4). iGPU: ước đoán, chờ Q8.
+
+| Hiệu ứng | Kịch bản | GPU 1080p / 1440p | Bộ nhớ | WP |
+|---|---|---|---|---|
+| Gradient | 1 gradient toàn màn hình | ≤ 0,05 / ≤ 0,08 ms | buffer paint ≤ 20 B/stop + 16 B/gradient (1.000 × 8 stop ≈ 0,17 MiB/khung) | WP-GRAD |
+| Gradient | 1.000 rect, 8 stop | ≤ 0,25 / ≤ 0,4 ms | như trên | WP-GRAD |
+| Bóng | 100 thẻ 300×200 dp, σ = 16 dp | ≤ 0,3 / ≤ 0,5 ms | 0 texture, +1 instance/bóng | WP-SHADOW |
+| Bóng | 1 bóng toàn màn hình | ≤ 0,1 / ≤ 0,15 ms | như trên | WP-SHADOW |
+| Lớp | 20 lớp 400×300 dp ở 1,5x | ≤ 0,3 ms (1080p) | đỉnh tạm = Σ biên lớp lồng sâu nhất (`transient_peak_bytes`) | WP-LAYER |
+| Blur | toàn màn hình, σ ≤ 8 px | ≤ 0,6 / ≤ 1,0 ms | `d=1`: 15,82 / 28,13 MiB | WP-BLUR |
+| Blur | toàn màn hình, 8 < σ ≤ 64 px | ≤ 0,5 / ≤ 0,9 ms | `d=2`: 3,96 / 7,03; `d=4`: 0,99 / 1,76 MiB | WP-BLUR |
+| DropShadow | chữ 1 dòng, σ = 4 dp | ≤ 0,1 ms | — | WP-BLUR |
+| Backdrop | 4 bảng × 25% màn hình, σ = 24 px, gồm chép `R` | ≤ 1,5 / ≤ 2,5 ms | tạm ≤ 2 MiB (1080p, `d = 4`) ngoài `R` (7,91 / 14,06 MiB) | WP-SCENE, WP-BACKDROP |
+| Glass | thêm so với backdrop trần | ≤ 0,1 / ≤ 0,15 ms | 0 thêm | WP-GLASS |
+| Glass | scene "Glass Dashboard" 1440p | ≤ 1,7 ms | — | WP-GLASS (M-V3) |
+| Refraction | thêm mỗi phần tử 25% màn hình so với glass (1080p) | ≤ 0,3 ms | như backdrop + bản đồ dịch chuyển (`AppTexture`) | WP-REFRACT |
+| Refraction | 3 điều khiển 1440p | ≤ 2 ms tổng | — | WP-REFRACT (M-V4) |
+| Cache | khung trúng cache, 4 bảng | ≤ 0,1 ms | mỗi bảng = biên × 4 B | WP-FXCACHE |
+
+- Dung sai golden (kế hoạch, chờ Q3, Q4): gradient ≤ 3/255; bóng rect sắc ≤ 3/255, rect bo góc ≤ 6/255; blur `d = 1` ≤ 3/255, `d > 1` max ≤ 8/255 và trung bình ≤ 1/255; glass/refraction: golden khoá hồi quy GPU-vs-GPU ≤ 3/255 + bất biến số.
+- Giới hạn của ADR này (`MAX_*`) cũng là **đề xuất chưa đo**; số chốt sau mốc thị giác (Q9, Q17).
+
+---
+
+## 7. Phá API và di chuyển
+
+**Phá (chỉ nếu Q12 chọn (A)):** `RectPrimitive` mất `Copy`. Thủ tục: G0 (ADR 0013 K12; ADR 0017 mục 5): (1) PR thêm `with_paint`/`with_shadow`/`with_inner_shadow` khi `RectPrimitive` vẫn `Copy`, gradient chưa vẽ được (`paint` chưa có trường); (2) macon-ui bỏ dựa vào `Copy` (`engine_contract.rs:177-185` và chỗ trình biên dịch báo); (3) PR thêm trường `paint`, bỏ `Copy`, ghi `docs/RELEASE_NOTES.md`; (4) macon-ui bump `rev`, chạy `engine-compat`. Cách sắp này là đề xuất; PM lập lịch.
+
+**Cộng thêm:** `Primitive::Layer`, `LayerPrimitive`, `LayerShape`, `CacheHint`, `LayerId`, `DisplayList::push_layer`, mô-đun `graphics::effect`, `Error::InvalidEffect`, trường mới của `RectPrimitive`, `Diagnostics`, `FrameStats`.
+
+**Đổi hành vi:**
+1. Mã ngoài crate duyệt `DisplayList` (dump golden của macon-ui) gặp `Primitive::Layer` qua nhánh `_` và bỏ qua nội dung, như với `Segment` (ADR 0017 QĐ-7). `iter_flat` của ADR 0017 (Q5: bảo toàn ngữ nghĩa clip) **không thể** trải phẳng một lớp mà giữ được opacity/hiệu ứng; đề xuất: `iter_flat` trả chính `Primitive::Layer` như một nút đục, không đi vào nội dung (mục 11, M-10).
+2. Tài liệu mô-đun `display_list.rs:5-11` và `RectPrimitive` (`:36-40`) sửa theo tính năng mới.
+
+---
+
+## 8. Kiểm chứng (tối thiểu cho từng WP; WP thêm theo kế hoạch)
+
+| # | Test | Loại | WP |
+|---|---|---|---|
+| X1 | Hàm dựng kẹp: σ/opacity/amount/ior NaN, âm, vô cực, quá trần ⇒ giá trị trung tính hoặc trần; `with_paint(Solid)` chuẩn hoá | CPU | WP-GRAD, WP-SHADOW, WP-LAYER |
+| X2 | `with_effects` lỗi đúng: 5 bộ lọc nội dung; 2 `Backdrop`; 2 `Refraction`; `Refraction` không `Backdrop`; lồng `MAX_LAYER_DEPTH + 1` (qua `Clip` và `Layer`) | CPU | WP-LAYER |
+| X3 | `css` ⇔ `new`: `BoxShadow::css(.., blur, ..)` có σ = blur/2; `Blur::css(r)` có σ = r | CPU | WP-SHADOW, WP-BLUR |
+| X4 | Mỗi hàng của bảng QĐ-8: ép thiếu ngân sách / không `R` / vượt `MAX_BACKDROPS` / texture dịch chuyển chết ⇒ ảnh bằng tham chiếu CPU của phương án lùi, khung `Ok`, offscreen **không** `Err`, `effects_skipped` đúng giá trị | GPU lavapipe + CPU | mỗi WP |
+| X5 | Group opacity: hai hình chồng nhau trong lớp opacity 0,5 khác hẳn opacity từng hình ở điểm chồng; khớp tham chiếu CPU ≤ 3/255 | GPU lavapipe | WP-LAYER |
+| X6 | Gốc backdrop: bảng kính trong lớp opacity < 1 chỉ thấy nội dung lớp; bảng chồng bảng thấy bảng dưới; backdrop lồng không tạo `R` | GPU lavapipe + bộ đếm | WP-BACKDROP |
+| X7 | Bộ đếm `FrameStats` của QĐ-10 có giá trị kỳ vọng chính xác cho cảnh mẫu (lớp phẳng hoá, lớp rỗng, 9 backdrop) | GPU lavapipe | WP-LAYER, WP-BACKDROP |
+| X8 | Nhiễu tất định: hai lần chạy bằng tuyệt đối; dịch lớp nguyên pixel ⇒ hạt đi theo | GPU lavapipe | WP-GLASS |
+| X9 | Bất biến refraction (4.4) | GPU lavapipe | WP-REFRACT |
+| X10 | Damage: đổi tham số hiệu ứng ⇒ vùng hỏng = biên mở rộng cũ ∪ mới; ảnh có `R` (P) bằng vẽ toàn khung (`max_channel_diff == Some(0)`) | GPU lavapipe | WP-LAYER sau E-D3 |
+
+Mỗi tệp test GPU mới thêm đúng một dòng `GPU_TESTS`. Test GPU chạy tuần tự.
+
+---
+
+## 9. Hệ quả
+
+- **API:** như mục 7. Không kiểu `wgpu`/`winit` nào lộ ra; `check_boundaries` không cần luật mới (kiểu mới ở `graphics/` và `display_list.rs`, dữ liệu thuần).
+- **Làn mã:** phần API (`display_list.rs`, `graphics/effect.rs`, `error.rs`) chạm cùng tệp với WP-GRAD/WP-SHADOW (làn L-DRAW của kế hoạch). Đề xuất: mỗi WP thêm đúng phần API nó vẽ được (WP-GRAD: `paint`; WP-SHADOW: `BoxShadow`; WP-LAYER: `Layer`, `Blur`/`DropShadow` khai báo nhưng chưa có thì lùi …). **Không** công khai kiểu mà engine chưa vẽ được, trừ khi phương án lùi của nó đã cài và có test (để API không hứa điều chưa làm).
+- **Rủi ro:**
+  - R-1 Bỏ `Copy` của `RectPrimitive` làm vỡ mã macon-ui ngoài chỗ đã thấy (chưa biên dịch thử).
+  - R-2 Kích thước `Primitive` tăng khi `RectPrimitive` mang `Option<Paint>` và hai bóng; list lớn tốn bộ nhớ hơn (chưa đo `size_of`). Giảm: đo ở WP-GRAD; nếu đáng kể, đổi `paint` sang `Option<Box<Paint>>` trước khi freeze.
+  - R-3 Ngữ nghĩa gốc backdrop (QĐ-5) làm người dùng ngạc nhiên khi bọc kính trong lớp mờ dần. Giảm: rustdoc, ví dụ 5.3, test X6.
+  - R-4 Hiệu ứng thẩm mỹ (glass, refraction) cần vài vòng chỉnh; tham số preset đổi sau khi đã công khai. Giảm: preset ghi rõ "giá trị có thể đổi giữa các bản 0.x"; tham số tường minh (`new` + `with_*`) là hợp đồng, preset thì không.
+  - R-5 `MAX_*` chọn trước khi có số đo. Giảm: số trong hằng, có test biên, đổi là cộng thêm/nới (nới trần không phá mã).
+
+---
+
+## 10. Câu hỏi cho chủ dự án
+
+D-1..D-11 của `ENGINE-FX-PLAN` mục 8 chuyển thành Q1–Q11 (giữ nội dung, khuyến nghị cập nhật theo ADR này). D-12 (duyệt ADR 0013/0015) đã xong (Chấp nhận 2026-12-14), không lặp lại.
+
+| # | Câu hỏi | Khuyến nghị |
+|---|---|---|
+| Q1 (D-1) | Thứ tự trên làn L-DRAW: MSAA + Path (Beta) trước chuỗi blur/backdrop, hay chuỗi hiệu ứng trước? | Gradient + bóng trước (không cần RTT). Sau WP-RT1: WP-LAYER → WP-BLUR trước MSAA/PATH **nếu** chấp nhận Beta trễ tương ứng; ngược lại giữ MSAA/PATH trước. ADR này không phụ thuộc lựa chọn đó |
+| Q2 (D-2) | Hiệu ứng thuộc Beta hay 0.2.x? | Gradient + bóng giải tích vào Beta; lớp/blur/backdrop/glass/refraction 0.2.x nhưng bắt đầu ngay. Công khai kiểu theo nhịp WP (mục 9) |
+| Q3 (D-3) | Dung sai bóng góc bo ≤ 6/255 (xấp xỉ giải tích) thay vì 3/255 | Chấp nhận; tích phân số trong shader đắt hơn khoảng 4–8 lần (ước tính của kế hoạch, chưa đo) |
+| Q4 (D-4) | Dung sai blur hạ độ phân giải: max ≤ 8/255, trung bình ≤ 1/255 | Chấp nhận cho `d > 1`; `d = 1` giữ 3/255 |
+| Q5 (D-5) | ADR API hiệu ứng riêng chặn phần API của WP-GRAD/WP-SHADOW và WP-LAYER trở đi | Duyệt ADR này (số 0019) làm cổng đó |
+| Q6 (D-6) | Tên công khai cho khúc xạ | `Refraction` (QĐ-7); không "Liquid Glass" ở API/tài liệu công khai. `LensMaterial` để dành nếu sau này có kiểu vật liệu gộp nhiều hiệu ứng |
+| Q7 (D-7) | Lịch dùng RTX 5060 cho số ms | Gom đo theo đợt sau mỗi mốc M-V*; agent chuẩn bị lệnh, chủ dự án hoặc người được chỉ định chạy |
+| Q8 (D-8) | Ngân sách iGPU "ước đoán ×6" tới khi có máy Intel/AMD | Chấp nhận có ghi rõ; Hardware Acceptance vẫn là điều kiện Beta |
+| Q9 (D-9) | `MAX_BACKDROPS = 8` mỗi khung (mọi gốc), vượt thì màu lùi đặc | Chấp nhận; số chốt sau M-V3 |
+| Q10 (D-10) | `Rgba16Float` cho chuỗi blur | Chỉ khi M-V2/M-V3 thấy dải màu (ADR 0015 Q4). Không ảnh hưởng API |
+| Q11 (D-11) | Demo M-V3 dùng bố cục demo glass của macon-studio | Đồng ý; chỉ chép bố cục/tham số, không chép mã |
+| Q12 | `RectPrimitive` bỏ `Copy` để mang `Paint` (QĐ-2 (A), phá API theo G0) hay giữ `Copy` và thêm biến thể `Primitive::Fill` (B)? | (A), trước Beta, theo thủ tục mục 7 |
+| Q13 | Thêm `Error::InvalidEffect(String)` | Đồng ý (cộng thêm) |
+| Q14 | Một bóng ngoài + một bóng trong mỗi hình ở bản đầu | Đồng ý; nhiều bóng bằng hình phụ hoặc `with_shadows` cộng thêm khi có nhu cầu |
+| Q15 | Ngữ nghĩa gốc backdrop như CSS (lớp cần target và viewport là gốc; QĐ-5) | Đồng ý; phương án "luôn đọc `R` + ghép lớp tổ tiên" tốn hơn và khác trình duyệt |
+| Q16 | Toạ độ hạt nhiễu: tương đối với góc vùng lớp (QĐ-6) hay pixel màn hình (kế hoạch WP-GLASS ghi "toạ độ pixel vật lý")? | Tương đối với góc lớp (hạt không trượt trên bảng khi bảng di chuyển); chốt bằng mắt ở M-V3 |
+| Q17 | Trần: `MAX_EFFECT_SIGMA_DP = 64`, `MAX_EFFECTS_PER_LAYER = 4`, `MAX_LAYER_DEPTH = 8`, `MAX_REFRACTION_OFFSET_DP = 64` | Chấp nhận làm số đầu; chốt bằng số đo ở WP tương ứng |
+| Q18 | `LayerId` riêng hay dùng `SegmentKey` (ADR 0017 QĐ-7) | Dùng chung một kiểu khi cả hai có trên `main`; nếu WP-LAYER tới trước E-D1 thì `LayerId` tạm, hợp nhất trước Beta (phá nhỏ, G0) |
+| Q19 | Toạ độ gradient tuyệt đối (hệ của list, khớp `sample` và golden CPU) hay tương đối với `rect` | Tuyệt đối; thêm hàm dựng tương đối (`LinearGradient::vertical_in(rect, ..)`) là cộng thêm |
+| Q20 | Danh sách bộ đếm `FrameStats` của QĐ-10 (gồm đếm paint gradient lùi vào `effects_skipped`) | Đồng ý |
+| Q21 | ADR 0013 4.3 ghi `render_to_texture` "chốt khi có ADR hiệu ứng công khai". ADR này **không** chốt nó | Để ADR riêng khi có người dùng render texture (sau Beta); ADR này chỉ xác nhận nó sẽ đi qua `FramePlan` như mọi target |
+| Q22 | `ColorMatrix` áp lên RGBA thẳng tuyến tính (như `feColorMatrix` với `linearRGB`) | Đồng ý; áp lên premultiplied cho kết quả khác ở alpha < 1 |
+
+---
+
+## 11. Tự rà soát: mâu thuẫn và chỗ lệch với ADR 0013, 0015, 0017, 0018 (và kế hoạch)
+
+Mỗi mục: chỗ, nội dung lệch, cách ADR này xử lý. Không mục nào sửa văn bản ADR đã chấp nhận; chỗ cần sửa ghi thành đề xuất để chủ dự án quyết (hình thức như ADR 0015 Q13).
+
+| # | ADR | Chỗ | Lệch | Xử lý |
+|---|---|---|---|---|
+| M-1 | 0015, 0013 | 0015 phạm vi ("kế hoạch PM gọi là ADR 0018"); 0013 mục 4.3 ("ENGINE-FX-PLAN của PM gọi là ADR 0018") | Số ADR hiệu ứng nay là 0019; 0018 là Web platform | Ghi ở phần đầu ADR này. Không sửa 0013/0015 (đã chấp nhận); chủ dự án có thể cho thêm dòng trỏ |
+| M-2 | 0013 | 4.3 "chốt khi có ADR hiệu ứng công khai" cho cơ chế `render_to_texture` ở cửa sổ | ADR này không chốt `render_to_texture` | Q21; ghi rõ ngoài phạm vi |
+| M-3 | 0015 | QĐ-7 `LayerDesc { bounds, clip: ClipShape, opacity, effects: SmallVec<[Effect; 2]>, cache: Option<LayerKey> }` | (a) ADR này dùng `LayerShape` (mặt nạ SDF) chứ không `ClipShape` (scissor); (b) `Effect` công khai có 6 biến thể, có `Noise`; (c) `SmallVec` cần phụ thuộc mới (ADR 0017 Q7); (d) `cache: Option<LayerKey>` là khoá nội bộ, `CacheHint::Retain(LayerId)` là gợi ý công khai | `LayerDesc` là dạng nội bộ dựng từ `LayerPrimitive`; WP-LAYER cập nhật chữ ký nội bộ (QĐ-7 của 0015 là `pub(crate)`, chưa freeze). Không mâu thuẫn hợp đồng |
+| M-4 | 0015 | QĐ-6 danh sách phương án lùi (shadow, blur lớp, backdrop/glass, refraction) | ADR này thêm phương án lùi cho `DropShadow`, `ColorMatrix`, `Noise`, lớp không hiệu ứng, và paint gradient; đếm paint lùi vào `effects_skipped` mở rộng nghĩa "hiệu ứng bị bỏ" của QĐ-6 | Cộng thêm, cùng nguyên tắc; nghĩa mở rộng nêu ở Q20 |
+| M-5 | 0015 | QĐ-10 "độ phân giải xử lý blur `1 → 1/2 → 1/4 → 1/8`" là bậc hạ; QĐ-15 `Reduced(bậc)` so với `Full` | Kế hoạch WP-BLUR chọn `d` theo σ ngay ở chất lượng đầy đủ, nên `Full` của σ lớn đã là `1/4` hay `1/8`; đọc QĐ-10 theo chữ thì đó đã là "hạ" | QĐ-8: `Full` = `d_σ`; `Reduced(k)` = `d_σ × 2^k`, trần `1/8`. Đây là cách đọc, cần chủ dự án xác nhận khi duyệt ADR này |
+| M-6 | 0015 | QĐ-9: `R` muốn có khi "khung có pass đọc cảnh"; backdrop đọc `R` | ADR này: backdrop lồng trong lớp/viewport đọc target của gốc, không đọc `R` | Làm rõ: "pass đọc cảnh" chỉ là backdrop ở gốc cấp cao nhất. Quy tắc vẽ toàn khung khi có backdrop (QĐ-9) vẫn áp cho mọi backdrop |
+| M-7 | 0015 | QĐ-6 bảng lỗi: offscreen "OOM thật ⇒ `Error::Budget`"; hôm nay primitive bị bỏ vì ngân sách (`over_budget` tăng) làm offscreen trả lỗi (`offscreen.rs:417-419`; ADR 0013 QĐ-6 cũng ghi bất đối xứng này) | ADR này: hiệu ứng lùi **không** làm offscreen trả `Err` | Khớp QĐ-6 ("Hiệu ứng bị bỏ … khung `Ok`"); khác hành vi của hình bị bỏ, có chủ đích (ảnh lùi vẫn hợp lệ). Hệ quả cài đặt: hiệu ứng lùi **không** cộng `Diagnostics::over_budget`. Ghi ở QĐ-9 |
+| M-8 | 0013 | QĐ-5/QĐ-6: texture `Failed` hay handle chết ⇒ **bỏ primitive**, đếm `images_skipped` (H4) | Texture dịch chuyển chết: ADR này **không** bỏ lớp, chỉ lùi refraction, đếm `effects_skipped` (không `images_skipped`, vì không có primitive ảnh bị bỏ) | Cùng tinh thần H4 (không lỗi khung, không mang tài nguyên khác); khác bộ đếm có chủ đích |
+| M-9 | 0017 | QĐ-8 "biên là biên của quad thật"; danh sách "vẽ toàn khung khi" | 0017 không biết `Primitive::Layer`: lớp cần biên mở rộng theo lề hiệu ứng và là khối nguyên (QĐ-3 ở trên) | Đề xuất bổ sung QĐ-8 của 0017 (như ADR 0015 mục 9.2). Chưa có hiệu lực tới khi chủ dự án duyệt |
+| M-10 | 0017 | Q5 (9.1): `iter_flat` phải bảo toàn ngữ nghĩa clip | Lớp không trải phẳng được mà giữ opacity/hiệu ứng | Đề xuất `iter_flat` trả `Primitive::Layer` như nút đục (mục 7). Cần thống nhất với E-D1 (`iter_flat` chưa có trên `main`) |
+| M-11 | 0017 | QĐ-7: nội dung segment `Arc<DisplayList>`; QĐ-11 của 0015: `LayerKey` dùng "SegmentKey hoặc id lớp do UI cấp" | ADR này thêm `LayerId` riêng | Q18 (hợp nhất) |
+| M-12 | 0017 | QĐ-14: `FrameStats` là `Copy`, bộ đếm tất định | Thêm 7 trường `u32`/`u64`, vẫn `Copy` | Không mâu thuẫn |
+| M-13 | 0018 | QĐ-13: mọi API mới xếp nhóm; kết quả GPU có hình dạng bất đồng bộ | Không API nào của ADR này trả kết quả GPU; nhóm Đồng bộ (QĐ-11) | Không mâu thuẫn |
+| M-14 | 0018 | Mục 3 quy tắc 1, QĐ-2 (`Instant` từ `runtime::time`) | ADR 0015 QĐ-15 ghi `T_RETRY` "theo đồng hồ thật" mà không nói nguồn; ADR 0018 tới sau | ADR này buộc lấy từ `Clock` của `runtime::time` (QĐ-8, QĐ-11). Không sửa 0015 |
+| M-15 | 0018 | QĐ-7 chỉ WebGPU; shader dùng chung | Gradient dùng storage buffer trong fragment; giới hạn WebGPU so với `Limits::default()` chưa kiểm | Ghi "chưa kiểm" (QĐ-11); WP-GRAD kiểm khi E-W1 có |
+| M-16 | 0018 | QĐ-9 mục 7: mỗi thao tác tài nguyên có cặp scope riêng, trần `MAX_OP_SCOPES_PER_FRAME = 64` | Hiệu ứng không tạo tài nguyên của ứng dụng; target hiệu ứng là bộ nhớ khung, lỗi của chúng là lỗi khung | Không mâu thuẫn; không dùng scope theo thao tác cho target hiệu ứng |
+| M-17 | Mã | `display_list.rs:38-40` hứa thêm `Paint` không phá mã người dùng | Sai nếu `Paint` vào `RectPrimitive` (mất `Copy`) | Q12; sửa tài liệu cùng PR phá |
+| M-18 | Kế hoạch | 4.5 `Effect::Backdrop{σ, tint, saturation}`; 4.6 "nhiễu" là phần của glass; 4.0 liệt kê `Effect::Noise` riêng | ADR này: `BackdropFilter` struct (có `brightness`, `noise`, `highlight`, `fallback`) + `Effect::Noise` là bộ lọc nội dung | Chữ ký ở ADR này thay chữ ký phác của kế hoạch |
+| M-19 | Kế hoạch | 4.6 "hạt cố định theo toạ độ pixel vật lý" | ADR này: tương đối với góc lớp | Q16 |
+| M-20 | Kế hoạch | 4.1 WP-GRAD "tính vào ngân sách instance", không nêu phương án lùi | ADR này: lùi về `fill`, đếm `effects_skipped` | Q20 |
+
+Không thấy mâu thuẫn nào khác khi đối chiếu các QĐ của ADR 0013 (QĐ-1..QĐ-12), ADR 0015 (QĐ-1..QĐ-15), ADR 0017 (QĐ-7..QĐ-12, QĐ-14..QĐ-16) và ADR 0018 (QĐ-2, QĐ-3, QĐ-7, QĐ-9, QĐ-13, mục 3) mà ADR này chạm tới. Các QĐ còn lại của bốn ADR đó (UI retained, clipboard, IME, vòng đời web, kế toán chữ) không giao với API hiệu ứng.
+
+---
+
+## Chưa kiểm
+
+- Mọi số ms/MiB ở mục 6 và mọi `MAX_*`, `SIGMA_IDENTITY_PX`, `MAX_FRAME_PAINT_STOPS`, giá trị preset `glass`: đề xuất, chưa đo, chưa xem bằng mắt.
+- `size_of::<Primitive>()` trước và sau khi `RectPrimitive` mang `Option<Paint>` và hai `Option<BoxShadow>`: chưa đo.
+- macon-ui ngoài `tests/engine_contract.rs:177-185` có dựa vào `RectPrimitive: Copy` hay không: chưa biên dịch thử.
+- Bán kính bóng khi `spread ≠ 0` khác công thức CSS ở `r < |spread|`: chưa so với trình duyệt.
+- Lớp vẽ thẳng (QĐ-3) cho ảnh bằng lớp qua target trong dung sai 8 bit: suy từ đại số blend premultiplied, chưa chạy.
+- Ngữ nghĩa gốc backdrop của CSS Filter Effects 2 được mô tả theo hiểu biết của người viết, chưa đối chiếu từng chữ với đặc tả.
+- Giới hạn storage buffer trong fragment trên WebGPU so với `Limits::default()` của wgpu 31: chưa kiểm.
+- Mọi ví dụ ở mục 5 chưa biên dịch (chữ ký là đề xuất).
+- ADR 0018 đọc từ nhánh `origin/adr/0018-web-platform` (`9c2e8f5`), chưa có trên `main`; nếu bản merge khác thì mục 11 phải đối chiếu lại.
+
+## Lịch sử
+
+- 2026-12-14: Đề xuất. Soạn trên `main` `2e8abfa` sau khi ADR 0013 và ADR 0015 được chấp nhận (PR #92); ADR 0018 đọc ở `9c2e8f5`; macon-ui đọc ở `275cdd8`.

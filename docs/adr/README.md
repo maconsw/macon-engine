@@ -30,6 +30,7 @@ ADR đã chấp nhận không sửa lại ý nghĩa; thay đổi quyết định
 | 0015 | Hợp đồng tài nguyên GPU (G3) và hạ tầng đích vẽ dùng chung | Chấp nhận (2026-12-14) | [0015-gpu-resource-contract.md](0015-gpu-resource-contract.md) |
 | 0016 | Text API: font qua `Context`, font hệ thống, clipboard, đậm/nghiêng | Chấp nhận (2026-12-13) | [0016-text-api.md](0016-text-api.md) |
 | 0017 | Retained UI và Incremental Rendering | Chấp nhận (2026-12-13) | [0017-retained-ui-incremental-rendering.md](0017-retained-ui-incremental-rendering.md) |
+| 0019 | API hiệu ứng công khai: paint, bóng, lớp và hiệu ứng lớp | Đề xuất (2026-12-14) | [0019-effects-api.md](0019-effects-api.md) |
 
 ## Được tham chiếu nhưng chưa có văn bản trong repo này
 
