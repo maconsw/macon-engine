@@ -53,13 +53,38 @@ pub full_redraw: bool, pub damage_rects: u32, pub damage_px: u64, pub duplicate_
 - **Phần rời.** Phần rời của một mức (mọi lệnh không thuộc segment con, kể cả cấu trúc clip) so bằng
   `==` (`loose_eq`, bỏ segment ở mọi tầng clip). Khác thì damage = biên phần rời cũ ∪ mới. Biên phần rời
   của một mức là MỘT hộp bao (thô, xem giới hạn).
-- **Ghép segment.** Cùng dãy khoá theo đúng thứ tự: ghép theo vị trí (đúng cả khi khoá trùng). Khác: ghép
-  theo khoá (bảng băm), segment ngoài dãy con tăng dài nhất của vị trí cũ tính là "đổi thứ tự". Cặp cùng
-  khoá: khác clip, dời vị trí so với phần rời (chỉ xét khi phần rời bằng nhau), hoặc đổi thứ tự thì
-  damage = biên cũ ∪ mới cả segment; cùng con trỏ hoặc `==` thì không; còn lại so tiếp bên trong.
+- **Ghép segment.** Cùng dãy khoá theo đúng thứ tự: ghép theo vị trí. Khác: ghép theo khoá (bảng băm),
+  segment ngoài dãy con tăng dài nhất của vị trí cũ tính là "đổi thứ tự". Cặp cùng khoá: khác clip, dời
+  vị trí so với phần rời (chỉ xét khi phần rời bằng nhau), hoặc đổi thứ tự thì damage = biên cũ ∪ mới cả
+  segment; cùng con trỏ hoặc `==` thì không; còn lại so tiếp bên trong. Cả hai cách ghép đều một-một
+  (mỗi segment cũ ghép nhiều nhất một segment mới; khoá trùng: segment cùng khoá đến sau coi như chỉ có
+  ở một khung), nên damage vẫn phủ pixel đổi cả khi khoá trùng; toàn khung vì khoá trùng do mục dưới quyết.
+- **Khoá trùng (sửa Codex e-d1-r2).** Đúng hợp đồng QĐ-8: còn khoá trùng trong một mức thì khung đó toàn
+  khung `DuplicateKeys` và đếm vào `duplicate_segment_keys`, ở MỌI khung, kể cả khi dãy khoá không đổi
+  (trước đây đường ghép theo vị trí che mất) và khi khoá trùng nằm trong nhánh dùng lại. Một định nghĩa:
+  `damage::duplicate_keys` (số segment của một mức có khoá đã gặp ở segment đứng trước nó trong cùng mức).
+  Đếm lúc ghi, mỗi mức một lần khi đóng mức; mức giữ nguyên dãy khoá dùng lại số của khung trước (số này
+  là hàm của riêng dãy khoá); nhánh dùng lại mang số của cả nhánh trong mục `Child`. `finish` cộng lại và
+  quyết toàn khung ở một chỗ, trước khi dùng kết quả so. `duplicate_segment_keys` nay là số khoá trùng
+  của list lần này (trước: chỉ khi phải ghép theo khoá, cộng cả khung trước), báo ở mọi khung có ghi.
+  Không gồm segment trong nội dung viewport (khối nguyên, QĐ-10) và trong nhóm clip nằm hẳn ngoài đích
+  (bộ vẽ bỏ qua, không vẽ gì).
 - **Bản ghi.** Kho node dùng lại giữa các khung (`Node`: `Arc` nội dung giữ sống để so con trỏ an
-  toàn, clip, biên phần rời, biên nhánh, danh sách con) + mỗi mức một danh sách `Child` (khoá, chỉ số
-  node, vị trí so với phần rời, cờ "đã dùng lại") + bộ khung phần rời của gốc.
+  toàn, biên phần rời, biên nhánh, số khoá trùng của mức, danh sách con) + mảng tem "đã dùng lại ở khung
+  N" song song với kho + mỗi mức một danh sách `Child` 48 B (khoá, địa chỉ nội dung, clip nén `[u32; 4]`,
+  chỉ số node, vị trí so với phần rời, số khoá trùng của nhánh) + bộ khung phần rời của gốc.
+- **Đường nhanh của gốc (sửa Codex e-d1-r2, mục 5).** Phép thử dùng lại chỉ ĐỌC mục `Child` cũ (địa chỉ
+  nội dung và clip nằm ở đó, dấu "đã dùng lại" ghi vào mảng tem riêng), không đọc node, không làm bẩn bản
+  ghi cũ. Mục gốc dùng lại đúng chỉ số và đúng vị trí cũ giống hệt mục cũ, nên gốc ghi "lười": chưa chép
+  gì cho tới mục đầu tiên khác; gốc không đổi thì bản ghi mới GIỮ NGUYÊN danh sách cũ. `enter` ghi chỉ số
+  các mục gốc không như vậy (`displaced`); `finish` chỉ so các mục đó khi gốc giữ độ dài (mục khác chắc
+  chắn không damage, không phải trả node; bản debug kiểm điều này ở mọi khung), nên khung gốc không đổi
+  không đọc lại hai danh sách gốc. Gốc không có lệnh rời ở cả hai khung thì khỏi quét list để so phần
+  rời: bộ vẽ đã báo mọi lá (`leaf`) và nay báo cả mỗi nhóm clip (`clip_group`, gọi cả khi vùng giao rỗng)
+  của mức đang ghi; bản debug kiểm điều này với chính list ở mọi khung. (Bản đầu của bước này đếm trong
+  `DisplayList`, nhưng trường thêm làm mỗi nội dung segment lớn thêm 8 B và lượt duyệt KHÔNG ghi chậm
+  thêm khoảng 0,027 ms ở 10 000 segment, cả ở mức `Off`; đã bỏ, xem mục 5.) Clip không nén được (toạ độ âm hoặc vượt
+  `u32`; bộ vẽ không sinh) không bao giờ coi là bằng: không dùng lại, so như khác clip (thận trọng).
 - **Dùng lại nhánh không đổi (sửa Codex e-d1-r1).** Lúc `enter`, segment cùng khoá, cùng con trỏ `Arc`
   và cùng clip với segment cũ ở cùng vị trí (mức cũ tương ứng, xét 2 segment kế tiếp) thì cả nhánh node
   cũ được chuyển sang bản ghi mới: không ghi lại lệnh nào bên trong, không tính biên, không chép node,
@@ -103,7 +128,7 @@ nguyên: biên 24x24 = 576 px.
 | Phần rời đổi | hộp bao phần rời của mức, cũ ∪ mới (3 456) | `diff_table_…` "phần rời đổi" |
 | Viewport (kể cả segment bên trong) đổi | quad blit cũ ∪ mới (704) | `diff_table_…` "segment trong viewport" |
 | Segment trong clip nằm ngoài khung | 0 | `diff_table_…` "segment trong clip ngoài khung" |
-| Khoá trùng, dãy khoá giữ nguyên | ghép vị trí, damage thường (576) | `diff_table_…` "khoá trùng…" |
+| Khoá trùng, dãy khoá giữ nguyên (ở gốc, trong mức con ghi lại, trong nhánh dùng lại) | toàn khung `DuplicateKeys` ở mọi khung còn trùng, đếm 1; hết trùng thì diff thường | `duplicate_keys_force_full_frames_even_when_the_key_sequence_is_unchanged` (kèm đột biến bỏ điều kiện) |
 | Chữ | hợp quad glyph đã phát; chữ toàn khoảng trắng: 0 | `text_damage_is_the_glyph_ink` |
 | Khung đầu; lần ghi đầu sau `Off` | toàn khung `First` | `renderer_reported_events_force_full_frames` (`damage/tests.rs`), `offscreen_damage_dropped_…` |
 | Đổi cỡ đích | toàn khung `Resized` | `environment_changes_…`, mô hình ngẫu nhiên |
@@ -114,7 +139,7 @@ nguyên: biên 24x24 = 576 px.
 | Atlas glyph bị xoá đầu khung / đầy giữa khung | toàn khung `Atlas` | `renderer_reported_events_…` (mức tracker) |
 | Khung này bỏ primitive (ngân sách) | toàn khung `Dropped` | `offscreen_damage_dropped_primitives_force_full_frames` (GPU), `renderer_reported_events_…` |
 | Khung trước bỏ primitive hoặc atlas đầy | toàn khung `PreviousDropped` | như trên |
-| Khoá trùng khi dãy khoá đổi | toàn khung `DuplicateKeys`, đếm `duplicate_segment_keys` | `duplicate_keys_force_a_full_frame_…` |
+| Khoá trùng khi dãy khoá đổi | toàn khung `DuplicateKeys`, đếm `duplicate_segment_keys` (khoá trùng của khung này) | `duplicate_keys_force_a_full_frame_when_keys_change` |
 | Nhiều điều kiện cùng lúc | lý do theo thứ tự ưu tiên của `FullReason` | `environment_changes_…` hai hàng "ưu tiên", `renderer_reported_events_…` |
 | Mất device | chưa áp dụng (E-D3/E-D4) | — |
 
@@ -141,9 +166,11 @@ nguyên: biên 24x24 = 576 px.
 - **Dùng lại nhánh so với không dùng lại.** Cùng test chạy song song một mô hình thứ hai trên bản sao
   `fresh_arcs` của mỗi list (mọi segment, kể cả trong clip và segment lồng, có `Arc` nội dung mới bằng
   `==`, nên không nhánh nào dùng lại được và damage đi đường ghi/so đầy đủ): damage (lý do, từng hình,
-  `px`, số khoá trùng) bằng nhau ở MỌI khung; mô hình thứ hai không dùng lại nhánh nào. Có 1 255 nhánh
-  được dùng lại, trong đó nhánh chứa chữ 409, clip 440, viewport 379 (viewport có viewport lồng 103),
-  segment lồng 379; test đòi mỗi loại > 0. Trên GPU, `offscreen_damage_covers_changed_pixels` đòi bộ vẽ
+  `px`, số khoá trùng) bằng nhau ở MỌI khung; mô hình thứ hai không dùng lại nhánh nào. Có 1 251 nhánh
+  được dùng lại, trong đó nhánh chứa chữ 408, clip 439, viewport 378 (viewport có viewport lồng 102),
+  segment lồng 377; test đòi mỗi loại > 0. (Bản trước ghi 1 255/409/440/379/103/379 là số cũ: chạy lại
+  test ở f54e12d, trước vòng sửa e-d1-r2, cũng ra 1 251/408/439/378/102/377; HEAD của vòng này ra đúng
+  như vậy.) Trên GPU, `offscreen_damage_covers_changed_pixels` đòi bộ vẽ
   có dùng lại nhánh và số nhánh dùng lại bằng đúng của mô hình (ngoài damage bằng nhau ở mọi khung).
 - **Đột biến** (hook `cfg(test)` theo luồng trong `damage.rs`), mỗi cái làm oracle đỏ:
 
@@ -156,58 +183,102 @@ nguyên: biên 24x24 = 576 px.
 | Bỏ `Clear` | `environment_changes_…` | hạt 0 bước 6: pixel (0, 0) |
 | Bỏ `TextGeneration` | `environment_changes_…` (hệ thống khác và `load_font`) | hạt 0 bước 25: pixel (98, 34) |
 | Bỏ `Atlas`, bỏ `Dropped` | `ignoring_a_full_condition_is_visible` (mức tracker: khung không còn toàn khung; oracle không mô hình hoá việc bỏ primitive) | — |
+| Bỏ `DuplicateKeys` | `duplicate_keys_force_full_frames_even_when_the_key_sequence_is_unchanged` (khung có khoá trùng không còn toàn khung) | — (cảnh ngẫu nhiên không sinh khoá trùng) |
 | Dùng lại nhánh vô điều kiện (cả khi môi trường đổi hoặc khung trước bỏ primitive) | `branches_recorded_in_a_dropped_frame_…` (biên thiếu lọt sang khung sau: damage chỉ còn biên mới) | hạt 15 bước 5 (xoá): pixel (185, 29) |
 | Dùng lại nhánh dù clip đổi | `reusing_a_branch_requires_the_same_clip` (oracle đỏ) | KHÔNG bắt được trong 48 hạt × 30 bước (ca hiếm), nên kiểm bằng bảng tất định |
 
 ## 5. Đo
 
-`damage_bench` (`#[ignore]`), home1 (Linux), `cargo test --release -p macon-engine --lib --locked
-damage_bench -- --ignored --nocapture`, 5 lần chạy (5 tiến trình), mỗi lần 201 khung đo sau 10 khung khởi
-động, một luồng. Mỗi segment một hình 8x8 trên đích 1920x1080, root dựng lại mỗi khung ngoài phần đo.
-"Phần damage" = (lượt duyệt có ghi + `finish`) − lượt duyệt không ghi trên cùng list, phân vị của hiệu
-từng khung. Hai cách đo trong cùng lần chạy, mỗi cách một tracker: **lạnh** (cách của lần đo đầu: list
-vừa chép, lượt có ghi chạy trước) và **nóng** (sau đó, hai lượt đổi thứ tự luân phiên). Hai cách cho
-cùng số ở bản mới (lệch < 0,005 ms), nên chênh lệch không đến từ cache của list. "Trước" là commit
-`7b45f36` chạy CÙNG hàm bench (chép vào bản sao chỉ để đo, không commit), cùng máy, ngay trước "sau".
-Đơn vị ms; khoảng là min–max của 5 lần chạy.
+`damage_bench` (`#[ignore]`, hàm bench KHÔNG đổi trong vòng này), home1 (Linux, Xeon E5-2660 v4 2,0 GHz,
+L2 256 KB mỗi nhân), `cargo test --release -p macon-engine --lib --locked damage_bench -- --ignored
+--nocapture`. Mỗi lần chạy 201 khung đo sau 10 khung khởi động, một luồng. Mỗi segment một hình 8x8 trên
+đích 1920x1080, root dựng lại mỗi khung ngoài phần đo. "Phần damage" = (lượt duyệt có ghi + `finish`) −
+lượt duyệt không ghi trên cùng list, phân vị của hiệu từng khung; **nóng** (hai lượt đổi thứ tự luân
+phiên) và **lạnh** (list vừa chép, lượt có ghi chạy trước), mỗi cách một tracker. Đơn vị ms.
 
-| Segment | Khung | Trước: damage p50 (nóng) | Sau: damage p50 (nóng) | Sau: p95 (nóng) | Sau: p50 (lạnh) | Sau: `finish` p50 | Sau: byte bản ghi/segment |
+**Cách so từng bước (sửa Codex e-d1-r2).** Mỗi bước là một commit; mỗi commit được build thành một tệp
+chạy riêng (md5 khác nhau) trong CÙNG một phiên trên home1, rồi chạy xen kẽ v0, v1, …, v7, v0, … đủ 5 lần
+(5 tiến trình) mỗi biến thể, nên mọi biến thể chịu cùng tải máy. Phiên cuối 05:11–05:18 (load average 8,1
+lúc đầu, 1,1 lúc cuối). Ô: min–max của 5 lần chạy (trung vị; độ lệch chuẩn σ của 5 lần). (Lần đo đầu của
+vòng này dùng chung một thư mục `target` cho mọi biến thể nên cargo coi là một gói và mọi "biến thể" chạy
+cùng một tệp; số của lần đó bị bỏ, kịch bản sửa bằng cách chép tệp chạy của từng biến thể ra riêng.)
+
+| Bước | Commit | Thay đổi |
+|---|---|---|
+| v0 | `f54e12d` | trước vòng này |
+| v1 (a) | `f265d13` | bỏ quét phần rời của gốc khi cả hai khung không có lệnh rời ở gốc |
+| v2 (b) | `1a55f52` | địa chỉ nội dung và clip vào mục `Child`, `enter` ở gốc không đọc node |
+| v3 (c) | `48fa609` | gom node gốc không dùng lại ngay trong lượt so gốc (bỏ một lượt đọc) |
+| v4 (d) | `a59b15e` | khoá trùng đúng QĐ-8 (mục 2; sửa đúng hợp đồng, không phải tối ưu) |
+| v5 (e) | `7566d6e` | `finish` chỉ so các mục gốc `displaced` |
+| v6 (f) | `194ebbe` | `Child` 48 B (clip nén), tem "đã dùng lại" tách khỏi bản ghi cũ, gốc ghi lười |
+| v7 (g) | `43b2aac` | đường nhanh ở đầu `enter` cho mục gốc dùng lại tại chỗ |
+| v8 (h) | `b53f56b` | bỏ trường đếm trong `DisplayList` của (a); bộ vẽ báo nhóm clip (bản cuối) |
+
+10 000 segment:
+
+| Khung | Bước | p50 nóng | p95 nóng | p50 lạnh | `finish` p50 | byte/segment |
+|---|---|---:|---:|---:|---:|---:|
+| không đổi | v0 | 0,2414–0,2441 (0,2417; σ 0,0012) | 0,2474–0,3226 (0,2621; σ 0,0268) | 0,2423–0,2447 | 0,0661–0,0668 | 314 |
+| không đổi | v1 | 0,2218–0,2286 (0,2221; σ 0,0026) | 0,2283–0,3476 (0,2618; σ 0,0452) | 0,2231–0,2282 | 0,0419–0,0421 | 314 |
+| không đổi | v2 | 0,2221–0,2286 (0,2224; σ 0,0025) | 0,2315–0,3357 (0,2710; σ 0,0366) | 0,2232–0,2381 | 0,0838–0,0843 | 393 |
+| không đổi | v3 | 0,2051–0,2296 (0,2074; σ 0,0104) | 0,2578–0,3307 (0,2624; σ 0,0326) | 0,2088–0,2350 | 0,0687–0,0720 | 393 |
+| không đổi | v4 | 0,2347–0,2370 (0,2356; σ 0,0008) | 0,2427–0,3633 (0,3477; σ 0,0532) | 0,2368–0,2394 | 0,0855–0,0863 | 432 |
+| không đổi | v5 | 0,2254–0,2308 (0,2265; σ 0,0019) | 0,2378–0,3488 (0,2841; σ 0,0379) | 0,2278–0,2341 | 0,0002 | 432 |
+| không đổi | v6 | 0,1680–0,1819 (0,1782; σ 0,0050) | 0,1902–0,2566 (0,1966; σ 0,0255) | 0,1700–0,1820 | 0,0003 | 288 |
+| không đổi | **v7** | **0,0887–0,1140 (0,1136; σ 0,0100)** | 0,1293–0,2170 (0,1919; σ 0,0378) | 0,0907–0,1156 | 0,0003 | 288 |
+| đổi 1 | v0 | 0,2436–0,2462 (0,2441; σ 0,0011) | 0,2518–0,3727 (0,2807; σ 0,0495) | 0,2447–0,2485 | 0,0677–0,0684 | 314 |
+| đổi 1 | v6 | 0,1873–0,2152 (0,2148; σ 0,0110) | 0,2270–0,3413 (0,3072; σ 0,0482) | 0,1945–0,2188 | 0,0011 | 367 |
+| đổi 1 | v7 | 0,1925–0,2298 (0,2281; σ 0,0145) | 0,2010–0,3487 (0,2823; σ 0,0547) | 0,1972–0,2338 | 0,0011 | 367 |
+| đổi 10% | v0 | 0,5655–0,5695 (0,5688; σ 0,0014) | 0,5757–0,7111 (0,7021; σ 0,0552) | 0,5637–0,5667 | 0,3334–0,3354 | 314 |
+| đổi 10% | v7 | 0,5507–0,5636 (0,5614; σ 0,0047) | 0,5985–0,6856 (0,6390; σ 0,0290) | 0,5512–0,5632 | 0,2713–0,2943 | 367 |
+
+**Bản cuối v8**, phiên riêng 05:22–05:26 (load average 2,4–2,8), xen kẽ v0, v7, v8, 5 lần mỗi biến thể:
+
+| Segment | Khung | v0 p50 nóng | v8 p50 nóng | v0 p95 nóng | v8 p95 nóng | v8 `finish` p50 | byte/segment v0 → v8 |
 |---:|---|---:|---:|---:|---:|---:|---:|
-| 100 | không đổi | 0,0090–0,0100 | 0,0038–0,0042 | 0,0041–0,0069 | 0,0038–0,0043 | 0,0009–0,0010 | 245 |
-| 100 | đổi 1 | 0,0076–0,0105 | 0,0041–0,0056 | 0,0044–0,0057 | 0,0037–0,0052 | 0,0012–0,0018 | 245 |
-| 100 | đổi 10% | 0,0078–0,0120 | 0,0050–0,0078 | 0,0053–0,0081 | 0,0050–0,0078 | 0,0021–0,0037 | 245 |
-| 1 000 | không đổi | 0,0755–0,0787 | 0,0245–0,0256 | 0,0388–0,0424 | 0,0252–0,0257 | 0,0065–0,0067 | 196 |
-| 1 000 | đổi 1 | 0,0755–0,0773 | 0,0247–0,0264 | 0,0272–0,0610 | 0,0249–0,0269 | 0,0070–0,0074 | 196 |
-| 1 000 | đổi 10% | 0,0873–0,0915 | 0,0436–0,0474 | 0,0591–0,0676 | 0,0438–0,0477 | 0,0202–0,0233 | 344 |
-| 10 000 | không đổi | 0,8027–0,8208 | **0,2417–0,2562** | 0,2987–0,3336 | 0,2420–0,2573 | 0,0668–0,0695 | 314 |
-| 10 000 | đổi 1 | 0,7977–0,8180 | 0,2442–0,2475 | 0,3224–0,3931 | 0,2453–0,2481 | 0,0684–0,0687 | 314 |
-| 10 000 | đổi 10% | 1,0368–1,0643 | 0,5680–0,5767 | 0,6480–0,7670 | 0,5685–0,5877 | 0,3355–0,3360 | 314 |
+| 100 | không đổi | 0,0036–0,0042 | 0,0010–0,0017 | 0,0039–0,0050 | 0,0012–0,0022 | 0,0001–0,0002 | 245 → 225 |
+| 100 | đổi 1 | 0,0041–0,0054 | 0,0026–0,0043 | 0,0044–0,0055 | 0,0032–0,0045 | 0,0004–0,0007 | 245 → 286 |
+| 100 | đổi 10% | 0,0050–0,0052 | 0,0043–0,0070 | 0,0053–0,0056 | 0,0045–0,0072 | 0,0016–0,0024 | 245 → 286 |
+| 1 000 | không đổi | 0,0245–0,0250 | 0,0086–0,0102 | 0,0261–0,0436 | 0,0092–0,0107 | 0,0002 | 196 → 180 |
+| 1 000 | đổi 1 | 0,0250–0,0259 | 0,0185–0,0239 | 0,0269–0,0305 | 0,0198–0,0539 | 0,0009–0,0010 | 196 → 229 |
+| 1 000 | đổi 10% | 0,0436–0,0488 | 0,0418–0,0439 | 0,0461–0,0844 | 0,0436–0,0671 | 0,0151–0,0170 | 344 → 360 |
+| 10 000 | không đổi | 0,2419–0,2559 (0,2466; σ 0,0060) | **0,0950–0,0974 (0,0969; σ 0,0008)** | 0,2951–0,3473 | 0,1029–0,1888 (0,1285; σ 0,0296) | 0,0003 | 314 → 288 |
+| 10 000 | đổi 1 | 0,2442–0,2472 | 0,2200–0,2219 | 0,2555–0,3486 | 0,2373–0,3436 | 0,0011–0,0012 | 314 → 367 |
+| 10 000 | đổi 10% | 0,5675–0,5833 | 0,5565–0,5621 | 0,5780–0,7226 | 0,5772–0,6966 | 0,2716–0,2729 | 314 → 367 |
 
-- Trước, cách lạnh (cách của số 0,96 ms trong bản báo cáo đầu): 10 000 segment không đổi 0,833–0,910 ms
-  (lần chạy bench cũ khác: 0,890–1,016 ms). Sau, cách lạnh: 0,242–0,257 ms. Giảm khoảng 3,3 lần.
-- "Chỉ duyệt" (lượt duyệt không ghi) ở bản mới nhỏ hơn bản cũ (10 000 segment: 0,94–1,11 ms so với
-  1,13–1,27 ms) vì lượt không ghi nay không còn tính biên quad (mục 2, "Mức đo"); với khung không đổi bản
-  mới không tính biên nào, nên so "phần damage" giữa hai bản là công bằng cho hàng "không đổi".
-- **Ngân sách 0,2 ms p50 (10 000 segment, khung không đổi, mức `Counters`): VẪN KHÔNG ĐẠT.** Sau tối ưu:
-  0,242–0,256 ms p50 (p95 0,299–0,334 ms), khoảng 24 ns mỗi segment. Ngân sách không được nới.
-- **Nguyên nhân còn lại** (ước lượng từ các cột, chưa chạy profiler): khoảng 0,067 ms là `finish` (một lượt
-  ghép theo vị trí trên 10 000 cặp mục `Child`, một lượt trên danh sách cũ để trả node về kho, `loose_eq`
-  của gốc vẫn quét 10 000 primitive của gốc để so phần rời, đổi Vec); khoảng 0,175 ms (khoảng 17 ns mỗi
-  segment) nằm trong lượt duyệt, ở `enter` của mỗi segment: tìm segment cũ cùng vị trí, đọc node trong kho
-  (144 B: con trỏ nội dung, clip, biên), đánh dấu mục cũ, đẩy mục `Child` 24 B mới, gộp biên vào mức cha.
-  Chi phí tuyến tính theo số segment ở MỨC GỐC dù không nhánh nào đổi, vì gốc được dựng lại mỗi khung
-  nên mỗi segment con của gốc vẫn phải được ghép một lần. Các hướng chưa làm: thu nhỏ node/mục (toạ độ
-  `i32`, đặt con trỏ nội dung, clip, biên ngay trong mục `Child` để khỏi đọc kho), bỏ lượt `loose_eq` của
-  gốc khi gốc không có lệnh rời; ước lượng mỗi hướng bớt vài ns mỗi segment, chưa chắc đủ về 0,2 ms.
-- Đã thử trong WP này: đánh dấu "đã dùng lại" trên mục `Child` thay vì trên node và gộp lượt kiểm khoá
-  với lượt ghép: `finish` 0,106 → 0,067 ms, tổng chỉ bớt khoảng 0,01–0,02 ms (lượt duyệt tăng nhẹ vì ghi
-  cờ vào danh sách cũ).
-- **Mức `Off`:** không tính biên nào (mục 2); phần còn lại là `forget()` mỗi khung: 19–36 ns p50 (cột
-  "Off: forget" của bench), cộng một phép kiểm cờ mỗi lệnh.
-- **Bộ nhớ:** O(số segment). Một `Node` 144 B trong kho, một mục `Child` 24 B ở danh sách của mức cha (gốc
-  có hai danh sách luân phiên: bản ghi và bản đang dựng); số byte/segment ở bảng gồm phần dư dung lượng
-  của các `Vec` (tối đa gấp đôi), nên lớn hơn bản trước (10 000 segment: 314 so với 235). Test:
-  `record_memory_is_linear_in_segments` (1 000 và 10 000 segment, byte/segment lệch không quá 2 lần).
+- **Mục tiêu 0,2 ms p50 (10 000 segment, khung không đổi, mức `Counters`; con số PM đặt trong brief, không
+  nằm trong ADR 0017): ĐẠT.** Bản cuối v8: 0,0950–0,0974 ms p50 (5/5 lần chạy), p95 0,103–0,189 ms; khoảng
+  10 ns mỗi segment (v0 cùng phiên 0,242–0,256 ms). v7 ở phiên từng bước: 0,089–0,114 ms p50, p95
+  0,129–0,217 ms (một lần chạy có p95 trên 0,2); ở một phiên ồn hơn (load average 4,9–6,9, v0 cùng phiên
+  0,241–0,344 ms): 0,113–0,159 ms p50, p95 0,169–0,568 ms.
+- **Chi phí ngoài "phần damage" mà bước (a) bản đầu gây ra, đã gỡ ở (h):** cột "chỉ duyệt" (lượt duyệt
+  không ghi, như mức `Off`) ở 10 000 segment là 0,937–0,942 ms ở v0 nhưng 0,964–0,99 ms ở v1–v5: trường
+  đếm thêm vào `DisplayList` làm mỗi nội dung segment lớn thêm 8 B (cấp phát `Arc<DisplayList>` 40 → 48
+  B). Bỏ trường đó (v8): 0,956–0,962 ms (v7 cùng phiên 0,986–0,987). Phần lệch còn lại khoảng 0,02 ms so
+  với v0 nằm trong lượt duyệt tham chiếu của bench (mã test, `tracker = None`, không gọi gì của damage;
+  mã của nó chỉ đổi ở nhánh `Clip`, bench không có clip), nên nhiều khả năng do sinh mã của tệp test;
+  CHƯA chứng minh được và chưa đo được đường `Off` của bộ vẽ GPU thật ở mức này.
+- **Vì sao các bước cho kết quả như vậy** (không có profiler trên home1: không có `perf`/`valgrind`,
+  `perf_event_paranoid` = 4; kết luận từ các cột): chi phí bị chặn bởi số byte phải chạm mỗi segment. Bằng
+  chứng: (b) làm lượt duyệt nhanh hơn nhưng `finish` chậm hơn đúng phần đó vì `Child` lớn lên (24 → 72 B),
+  tổng không đổi; (e) đưa `finish` về 0,0002 ms nhưng tổng gần như không đổi (chi phí dời sang `enter`,
+  nơi giờ phải tự đọc dòng cache mà `finish` từng đọc); chỉ (f), bớt byte thật sự (mục 48 B, không ghi
+  vào bản ghi cũ, gốc không đổi thì không chép), mới giảm tổng (−0,05 ms); (g) bớt lệnh ở đường nóng
+  (−0,065 ms). (d) là sửa đúng hợp đồng khoá trùng, tốn +0,03 ms ở bố cục của bước đó (thêm trường và sổ
+  sách mỗi mục); (f) và (g) đã trả lại phần đó.
+- **Khung có đổi:** "đổi 1" v8 0,220–0,222 ms p50 (v0 cùng phiên 0,244–0,247): segment đổi là segment đầu gốc, nên gốc
+  phải chép từ mục đầu và 9 999 mục sau đi đường thường. "đổi 10%" gần như không đổi (v8 0,557–0,562 so với
+  0,568–0,583): phần lớn là ghi lại 1 000 nhánh đổi. Hai ca này không có mục tiêu; hướng còn lại nếu cần:
+  cho gốc lười chịu được mục thay thế cùng chỉ số (giữ danh sách cũ, vá từng mục) để "đổi 1" gần bằng
+  "không đổi".
+- Lạnh và nóng lệch < 0,005 ms ở mọi bước.
+- **Mức `Off`:** không tính biên nào (mục 2); phần còn lại là `forget()` mỗi khung: 19–32 ns p50 (cột
+  "Off: forget", v0 và v7 như nhau), cộng một phép kiểm cờ mỗi lệnh.
+- **Bộ nhớ:** O(số segment). Một `Node` 120 B trong kho cộng tem 8 B, một mục `Child` 48 B ở danh sách của
+  mức cha (gốc có hai danh sách luân phiên: bản ghi và bản đang dựng; gốc không đổi thì bản đang dựng rỗng);
+  số byte/segment ở bảng gồm phần dư dung lượng của các `Vec`. Test: `record_memory_is_linear_in_segments`
+  (1 000 và 10 000 segment, byte/segment lệch không quá 2 lần).
 
 ## 6. Giới hạn
 
@@ -215,14 +286,17 @@ cùng số ở bản mới (lệch < 0,005 ms), nên chênh lệch không đến
   mức (bảng: 3 456 px cho một hình 576 px). Ứng dụng muốn damage hẹp thì bọc phần hay đổi vào segment.
 - Hình damage chưa gộp, có thể chồng nhau (`damage_rects` lớn hơn cần); `damage_px` đếm hợp nên không
   đếm trùng.
-- Khoá trùng chỉ phát hiện khi phải ghép theo khoá; ghép theo khoá dùng bảng băm (cấp phát) và dãy con
-  tăng dài nhất O(n log n).
+- Ghép theo khoá dùng bảng băm (cấp phát) và dãy con tăng dài nhất O(n log n). Đếm khoá trùng của một mức
+  có dãy khoá mới (không tăng ngặt) sắp xếp một bản sao các khoá, O(n log n).
 - So `==` nội dung khi `Arc` khác nhau là so sâu: lớp UI nên giữ nguyên `Arc` của nhánh không đổi
   (cũng là điều kiện để nhánh được dùng lại).
 - Dùng lại nhánh tìm segment cũ theo vị trí, xét 2 segment kế tiếp: chèn ở giữa hoặc xoá 1 segment vẫn
   dùng lại được phần sau; xoá nhiều segment liền nhau hay đổi thứ tự thì phần sau của mức đó không được
   dùng lại (damage vẫn đúng, chỉ chậm hơn). Sau khung đổi môi trường hoặc khung bỏ primitive, khung kế
   tiếp ghi lại toàn bộ (không dùng lại).
+- Đường nhanh (gốc lười, chỉ so mục `displaced`) chỉ có ở MỨC GỐC: mức con được ghi lại thì ghi mọi mục
+  như trước. Ở gốc, mục đầu tiên không dùng lại tại chỗ buộc chép phần đầu và các mục sau đi đường thường
+  (mục 5, "đổi 1").
 - Lồng segment rất sâu (hàng nghìn tầng) có thể tràn stack khi vẽ, so, chép hay huỷ list (ghi ở doc
   `SegmentPrimitive`).
 - Oracle mô hình hoá điều kiện môi trường và nội dung list, KHÔNG mô hình hoá việc bỏ primitive vì ngân
@@ -230,15 +304,16 @@ cùng số ở bản mới (lệch < 0,005 ms), nên chênh lệch không đến
 
 ## 7. Đã chạy / chưa kiểm
 
-- home1 (Linux, lavapipe), sau sửa Codex e-d1-r1: `cargo fmt --check && cargo clippy --workspace
-  --all-targets --locked -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
-  --locked && cargo test --workspace --locked -- --skip fixed_scene_stats_are_pinned && python3
-  tools/check_boundaries.py`: xanh (lib 540 test qua, 5 bỏ qua có chủ đích; mọi tệp test tích hợp xanh;
-  ranh giới OK). `fixed_scene_stats_are_pinned` vẫn lỗi sẵn trên Linux (cả trên `main`) ở
-  `glyph_cache_entries` (9 thay vì 10, font hệ thống). Assert `viewports_skipped` đã tách khỏi nó sang
-  test riêng không có chữ `nested_viewport_is_counted_once_per_frame` (`tests/resource_snapshot.rs`):
-  xanh trên home1 với `MACON_REQUIRE_GPU=1`; `fixed_scene_stats_are_pinned` chỉ còn ghim "ngoài viewport
-  lồng không gì bị bỏ".
+- home1 (Linux, lavapipe), sau sửa Codex e-d1-r2 (HEAD của vòng này): `cargo fmt --check && cargo clippy
+  --workspace --all-targets --locked -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --workspace
+  --no-deps --locked && MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --skip
+  fixed_scene_stats_are_pinned && python3 tools/check_boundaries.py`: xanh (`REMOTE_EXIT=0`); lib 542
+  qua, 5 bỏ qua (`#[ignore]`); 37 dòng `test result: ok`, không có `FAILED`, `panicked`, `SKIPPED`
+  hay `HANG`; gồm các test `offscreen_*` damage trên lavapipe; ranh giới OK. Cục bộ:
+  `python tools/generate_codemap.py --check` khớp. `fixed_scene_stats_are_pinned` vẫn lỗi sẵn trên Linux
+  (cả trên `main`) ở `glyph_cache_entries` (9 thay vì 10, font hệ thống). Assert `viewports_skipped` đã
+  tách khỏi nó sang test riêng không có chữ `nested_viewport_is_counted_once_per_frame`
+  (`tests/resource_snapshot.rs`).
 - home1, `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- offscreen_`: xanh, gồm
   `offscreen_damage_covers_changed_pixels`, `offscreen_damage_dropped_primitives_force_full_frames`,
   `offscreen_segments_render_like_flat_list`, `offscreen_profile_off_computes_no_damage_geometry`.
@@ -258,14 +333,13 @@ cùng số ở bản mới (lệch < 0,005 ms), nên chênh lệch không đến
 
 ## 8. Báo PM
 
-- Ngân sách hiệu năng 10 000 segment VẪN CHƯA ĐẠT sau khi làm hướng PM chọn (dùng lại nhánh không đổi, ở
-  E-D1): 0,242–0,256 ms p50, p95 0,299–0,334 ms (trước 0,80–0,82 ms cùng cách đo), so với 0,2 ms. Ngân sách
-  không nới; số thật và nguyên nhân còn lại ở mục 5. Cần chủ dự án quyết định.
+- Mục tiêu hiệu năng 10 000 segment không đổi (0,2 ms p50, mức `Counters`, con số của brief) ĐẠT sau vòng
+  tối ưu thêm (sửa Codex e-d1-r2): bản cuối 0,095–0,097 ms p50, p95 0,103–0,189 ms (trước vòng này
+  0,242–0,256 ms cùng phiên). Số từng bước, cách đo và những bước không có lợi ở mục 5. Mục tiêu không bị
+  nới. Khung có đổi không có mục tiêu: "đổi 1" 0,220–0,222 ms, "đổi 10%" 0,557–0,562 ms.
+- Khoá trùng nay đúng hợp đồng QĐ-8 ở mọi khung (mục 2); `duplicate_segment_keys` đổi nghĩa (số khoá
+  trùng của list lần này, không chỉ khi phải ghép theo khoá).
 - Thêm điều kiện toàn khung `Dropped` ngoài bảng ADR (mục 2).
 - Biên phần rời theo hộp bao mỗi mức (mục 6): E-D2 có thể tách theo lệnh nếu số đo cho thấy cần.
-
-## Quyết định của PM về ngân sách (2026-12-14, sau Codex e-d1-r1 và e-d1-fix1)
-
-- Ngân sách 0,2 ms p50 cho 10 000 segment không đổi là **con số PM đặt trong brief**, không nằm trong ADR 0017 (Codex đã chỉ ra). Sau tối ưu, đo trên home1: **0,242–0,256 ms p50** (trước 0,80–0,82 ms, nhanh gấp ba), p95 0,299–0,334 ms.
-- **Kết luận: chưa đạt 0,2 ms, và PM KHÔNG sửa con số cho khớp.** Phần còn lại (khoảng 17 ns mỗi segment ở `enter` cộng khoảng 0,067 ms ở `finish`) là chi phí ghép mỗi segment ở GỐC: gốc `DisplayList` được dựng lại mỗi khung nên mỗi segment ở gốc vẫn phải được ghép một lần; đây là sàn của thiết kế E-D1 chỉ đọc danh sách phẳng.
-- **Đề xuất chấp nhận mức 0,25 ms cho E-D1** (1,5% của khung 16,6 ms, chỉ ở mức `Counters`, không ảnh hưởng `Off`) vì: (a) ca đo là 10 000 segment ở một gốc, trường hợp xấu nhất; UI thật (U-P1) phát segment theo node và cache `Arc<DisplayList>` nên gốc nhỏ; (b) ở E-D3 (vẽ một phần) nhánh không đổi không cần duyệt để vẽ. **Chờ chủ dự án xác nhận chấp nhận hoặc yêu cầu thêm một vòng tối ưu** (các hướng còn lại ở mục 5: bỏ ghép gốc khi gốc không có lệnh rời, chia sẻ bản ghi gốc giữa các khung).
+- Mục "Quyết định của PM về ngân sách" của vòng trước (đề xuất chấp nhận 0,25 ms, chờ chủ dự án) không
+  còn cần: số đo mới đạt mục tiêu ban đầu, nên đã bỏ mục đó.
