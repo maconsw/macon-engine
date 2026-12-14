@@ -372,6 +372,10 @@ pub(crate) struct DamageTracker {
     stack: Vec<Open>,
     /// Chỗ tạm khi trả node về kho (không đệ quy).
     pending: Vec<usize>,
+    /// Chỉ số (trong `root`) các mục gốc của khung đang ghi KHÔNG phải nhánh dùng lại nguyên ở đúng chỉ
+    /// số và đúng vị trí so với phần rời như ở gốc cũ. Mục khác chắc chắn không damage và không phải trả
+    /// node, nên `finish` chỉ so các mục này khi gốc giữ độ dài (khỏi đọc lại cả hai danh sách gốc).
+    displaced: Vec<usize>,
     /// Số nhánh được dùng lại từ khi tạo (chỉ test).
     #[cfg(test)]
     pub(crate) reused: u64,
@@ -394,6 +398,7 @@ impl DamageTracker {
         let reuse = reuse || (self.prev.is_some() && mutated(Mutation::ReuseUnconditionally));
         self.env = Some(env);
         self.root.clear();
+        self.displaced.clear();
         self.stack.clear();
         self.stack.push(Open {
             old: reuse.then_some(OldLevel::Root),
@@ -432,6 +437,10 @@ impl DamageTracker {
                         if let Some(prev) = self.prev.as_mut() {
                             prev.root[at].kept = true;
                         }
+                        let index = self.root.len();
+                        if at != index || old.slot != child.slot {
+                            self.displaced.push(index);
+                        }
                     }
                     OldLevel::Node(parent) => self.nodes[parent].children[at].kept = true,
                 }
@@ -452,6 +461,9 @@ impl DamageTracker {
             }
         }
         child.node = self.alloc(segment.content());
+        if self.stack[depth].node.is_none() {
+            self.displaced.push(self.root.len());
+        }
         self.push_child(depth, child);
         self.stack.push(Open {
             node: Some(child.node),
@@ -573,6 +585,7 @@ impl DamageTracker {
         self.nodes.clear();
         self.free.clear();
         self.root.clear();
+        self.displaced.clear();
         self.stack.clear();
     }
 
@@ -616,11 +629,12 @@ impl DamageTracker {
             rects: Vec::new(),
         };
         let root_keys_same = match (&prev, reason) {
-            (Some(p), None) => diff.level(
+            (Some(p), None) => diff.root(
                 (&p.root, p.root_loose),
                 (&self.root, root_loose),
+                &self.displaced,
                 root_same,
-                Some(&mut pending),
+                &mut pending,
             ),
             (Some(p), Some(_)) => {
                 pending.extend(unkept(&p.root));
@@ -755,6 +769,55 @@ impl Diff<'_> {
         if b != a {
             self.rects.extend(b);
         }
+    }
+
+    /// So mức gốc; trả `true` nếu hai gốc có cùng dãy khoá theo đúng thứ tự. Gốc giữ độ dài thì chỉ so
+    /// các mục `displaced` ([`DamageTracker::displaced`]): mục khác là nhánh dùng lại nguyên ở đúng chỉ số
+    /// và đúng vị trí so với phần rời (cùng khoá, cùng node, mục cũ đã đánh dấu `kept`), nên phép so
+    /// theo vị trí của mọi mức ([`Self::level`]) cũng không damage và không trả node gì cho chúng. Gặp
+    /// khoá khác thì so cả gốc như mọi mức. Node của mục cũ không được dùng lại gom vào `release`.
+    fn root(
+        &mut self,
+        old: LevelRef<'_>,
+        new: LevelRef<'_>,
+        displaced: &[usize],
+        loose_same: bool,
+        release: &mut Vec<usize>,
+    ) -> bool {
+        let ((old_children, old_loose), (new_children, new_loose)) = (old, new);
+        if old_children.len() == new_children.len() {
+            #[cfg(debug_assertions)]
+            for (index, (a, b)) in old_children.iter().zip(new_children).enumerate() {
+                if displaced.binary_search(&index).is_err() {
+                    debug_assert!(
+                        a.node == b.node && a.slot == b.slot && a.kept,
+                        "mục gốc {index} không có trong `displaced` nhưng không phải nhánh dùng lại tại chỗ"
+                    );
+                }
+            }
+            let (mark, released) = (self.rects.len(), release.len());
+            if !loose_same {
+                self.push(old_loose, new_loose);
+            }
+            let mut same = true;
+            for &index in displaced {
+                let (a, b) = (old_children[index], new_children[index]);
+                if a.key != b.key {
+                    same = false;
+                    break;
+                }
+                if !a.kept {
+                    release.push(a.node);
+                }
+                self.pair(a, b, loose_same, false);
+            }
+            if same {
+                return true;
+            }
+            self.rects.truncate(mark);
+            release.truncate(released);
+        }
+        self.level(old, new, loose_same, Some(release))
     }
 
     /// So một mức; trả `true` nếu hai mức có cùng dãy khoá theo đúng thứ tự. `loose_same`: phần rời của
