@@ -30,10 +30,15 @@
 //! thể thiếu biên của phần bị bỏ). Nhánh dùng lại là CÙNG node ở hai bản ghi, nên phép so coi nó không
 //! đổi (trừ khi dời vị trí hoặc đổi thứ tự: vẫn tính biên cũ ∪ mới).
 //!
+//! # Khoá trùng
+//! Khoá trùng trong một mức ([`duplicate_keys`], ĐIỂM DUY NHẤT định nghĩa) được đếm lúc ghi, mỗi mức một
+//! lần khi đóng mức; mức giữ nguyên dãy khoá dùng lại số của khung trước, nhánh dùng lại mang số của cả
+//! nhánh. `finish` cộng lại cho cả khung và quyết toàn khung [`FullReason::DuplicateKeys`] ở một chỗ,
+//! trước khi dùng kết quả so: đường ghép theo vị trí hay nhánh dùng lại không che được khoá trùng.
+//!
 //! Các điều kiện toàn khung: [`FullReason`].
 
-use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::display_list::{DisplayList, Primitive, SegmentKey, SegmentPrimitive};
@@ -192,7 +197,8 @@ pub(crate) enum FullReason {
     /// Khung NÀY có primitive bị bỏ (ngân sách): việc bỏ phụ thuộc trạng thái ngoài list (ngân sách,
     /// byte đang giữ), nên phần không đổi của list vẫn có thể vẽ khác.
     Dropped,
-    /// Khoá segment trùng trong một mức, khi cần ghép theo khoá (dãy khoá của mức đó đổi).
+    /// Khoá segment trùng trong một mức của khung này ([`duplicate_keys`]), dù dãy khoá có đổi so với
+    /// khung trước hay không.
     DuplicateKeys,
 }
 
@@ -245,7 +251,8 @@ pub(crate) struct Damage {
     pub(crate) rects: Vec<PixelBox>,
     /// Số pixel của hợp các hình (mỗi pixel đếm một lần).
     pub(crate) px: u64,
-    /// Số khoá segment trùng đã phát hiện (chỉ khi phải ghép theo khoá).
+    /// Số khoá segment trùng của cả khung ([`duplicate_keys`] cộng mọi mức), ở mọi khung (kể cả khung
+    /// toàn khung vì lý do khác).
     pub(crate) duplicate_keys: u32,
 }
 
@@ -277,6 +284,9 @@ struct Node {
     loose: Option<PixelBox>,
     /// Biên cả nhánh (lệnh rời của nó và mọi segment con cháu).
     bounds: Option<PixelBox>,
+    /// Số khoá trùng của riêng mức này (không gồm mức con cháu): khung sau có cùng dãy khoá ở mức tương
+    /// ứng thì dùng lại số này.
+    duplicates: u32,
     /// Segment con trực tiếp, theo thứ tự vẽ.
     children: Vec<Child>,
 }
@@ -294,6 +304,9 @@ struct Child {
     node: usize,
     /// Số lệnh rời của mức cha đứng trước segment này (vị trí so với phần rời).
     slot: u32,
+    /// Số khoá trùng ([`duplicate_keys`]) của cả nhánh: mức của chính segment này và mọi mức con cháu.
+    /// Nhánh dùng lại mang nguyên số này sang khung sau, nên khoá trùng trong nhánh không bị bỏ sót.
+    duplicates: u32,
     /// Chỉ ở bản ghi khung trước: nhánh này đã được khung đang ghi dùng lại (không trả về kho). Đặt ngay
     /// trên mục của mức cha để lượt trả node về kho không phải đọc kho node.
     kept: bool,
@@ -323,6 +336,8 @@ struct Open {
     old: Option<OldLevel>,
     /// Segment con kế tiếp của `old` chưa được ghép.
     cursor: usize,
+    /// Tổng số khoá trùng của các nhánh con đã đóng (`Child::duplicates`).
+    duplicates: u32,
 }
 
 /// Bản ghi khung trước đủ để tính damage của khung sau.
@@ -332,6 +347,8 @@ struct Record {
     dropped: bool,
     /// Segment con trực tiếp của gốc list.
     root: Vec<Child>,
+    /// Số khoá trùng của riêng mức gốc.
+    root_duplicates: u32,
     /// Biên phần rời của gốc.
     root_loose: Option<PixelBox>,
     /// Phần rời của gốc list khung trước (bỏ segment, giữ cấu trúc clip): để so `==` với gốc khung sau.
@@ -398,6 +415,7 @@ impl DamageTracker {
             clip,
             node: usize::MAX,
             slot: self.stack[depth].loose_count,
+            duplicates: 0,
             kept: false,
         };
         let old = self.candidate(depth, child.key);
@@ -418,12 +436,13 @@ impl DamageTracker {
                     OldLevel::Node(parent) => self.nodes[parent].children[at].kept = true,
                 }
                 child.node = old.node;
+                child.duplicates = old.duplicates;
                 self.push_child(depth, child);
+                let open = &mut self.stack[depth];
+                open.duplicates = open.duplicates.saturating_add(old.duplicates);
                 // Gốc không cần biên cả mức: khỏi đọc node.
-                if self.stack[depth].node.is_some() {
-                    let bounds = self.nodes[old.node].bounds;
-                    let open = &mut self.stack[depth];
-                    open.bounds = union_opt(open.bounds, bounds);
+                if open.node.is_some() {
+                    open.bounds = union_opt(open.bounds, self.nodes[old.node].bounds);
                 }
                 #[cfg(test)]
                 {
@@ -469,6 +488,7 @@ impl DamageTracker {
             content: Some(Arc::clone(content)),
             loose: None,
             bounds: None,
+            duplicates: 0,
             children: Vec::new(),
         };
         match self.free.pop() {
@@ -515,11 +535,34 @@ impl DamageTracker {
             self.stack.push(open);
             return;
         };
+        let children = &self.nodes[index].children;
+        let own = match open.old {
+            // Cùng dãy khoá với mức cũ tương ứng: cùng số khoá trùng.
+            Some(OldLevel::Node(old)) if same_keys(&self.nodes[old].children, children) => {
+                self.nodes[old].duplicates
+            }
+            _ => duplicate_keys(children),
+        };
+        let branch = own.saturating_add(open.duplicates);
         let node = &mut self.nodes[index];
         node.loose = open.loose;
         node.bounds = open.bounds;
+        node.duplicates = own;
         if let Some(parent) = self.stack.last_mut() {
             parent.bounds = union_opt(parent.bounds, open.bounds);
+            parent.duplicates = parent.duplicates.saturating_add(branch);
+            // Mục của segment này là mục cuối của mức cha (mọi mục ghi sau `enter` nằm ở mức con).
+            let siblings = match parent.node {
+                Some(parent) => &mut self.nodes[parent].children,
+                None => &mut self.root,
+            };
+            if let Some(entry) = siblings.last_mut() {
+                debug_assert_eq!(
+                    entry.node, index,
+                    "mục cuối của mức cha không phải segment này"
+                );
+                entry.duplicates = branch;
+            }
         }
     }
 
@@ -568,31 +611,39 @@ impl DamageTracker {
         // Node con trực tiếp của gốc cũ không được dùng lại: gom ngay trong lượt so gốc (khỏi một lượt
         // đọc riêng danh sách cũ), rồi trả về kho sau phép so.
         let mut pending = std::mem::take(&mut self.pending);
-        let damage = match (&prev, reason) {
-            (Some(p), None) => {
-                let mut diff = Diff {
-                    nodes: &self.nodes,
-                    rects: Vec::new(),
-                    duplicates: 0,
-                };
-                diff.level(
-                    (&p.root, p.root_loose),
-                    (&self.root, root_loose),
-                    root_same,
-                    Some(&mut pending),
-                );
-                if diff.duplicates > 0 {
-                    Damage::full(FullReason::DuplicateKeys, physical, diff.duplicates)
-                } else {
-                    diff.into_damage(physical)
-                }
+        let mut diff = Diff {
+            nodes: &self.nodes,
+            rects: Vec::new(),
+        };
+        let root_keys_same = match (&prev, reason) {
+            (Some(p), None) => diff.level(
+                (&p.root, p.root_loose),
+                (&self.root, root_loose),
+                root_same,
+                Some(&mut pending),
+            ),
+            (Some(p), Some(_)) => {
+                pending.extend(unkept(&p.root));
+                same_keys(&p.root, &self.root)
             }
-            (prev, reason) => {
-                if let Some(p) = prev {
-                    pending.extend(unkept(&p.root));
-                }
-                Damage::full(reason.unwrap_or(FullReason::First), physical, 0)
+            (None, _) => false,
+        };
+        // Khoá trùng của cả khung: mức gốc (cùng dãy khoá với gốc cũ thì cùng số) cộng mọi nhánh con,
+        // gồm cả nhánh dùng lại (mang số của mình). Một chỗ quyết định, không phụ thuộc đường ghép.
+        let root_duplicates = match &prev {
+            Some(p) if root_keys_same => p.root_duplicates,
+            _ => duplicate_keys(&self.root),
+        };
+        let duplicates = root_duplicates.saturating_add(root.duplicates);
+        let duplicate_reason = (duplicates > 0).then_some(FullReason::DuplicateKeys);
+        #[cfg(test)]
+        let duplicate_reason = duplicate_reason.filter(|&r| !mutated(Mutation::IgnoreFull(r)));
+        let damage = match reason.or(duplicate_reason) {
+            Some(reason) => {
+                drop(diff);
+                Damage::full(reason, physical, duplicates)
             }
+            None => diff.into_damage(physical, duplicates),
         };
         self.pending = pending;
         let (root_skeleton, mut spare) = match prev {
@@ -614,6 +665,7 @@ impl DamageTracker {
             env,
             dropped: events.dropped || events.atlas,
             root,
+            root_duplicates,
             root_loose,
             root_skeleton,
         });
@@ -685,10 +737,11 @@ fn unkept(children: &[Child]) -> impl Iterator<Item = usize> + '_ {
 /// Một mức đang so: các segment con của mức và biên phần rời của mức.
 type LevelRef<'a> = (&'a [Child], Option<PixelBox>);
 
+/// Phép so hai bản ghi. Không quyết toàn khung vì khoá trùng (việc của `finish`); khi khoá trùng thì
+/// vẫn ghép một-một (mỗi mục cũ nhiều nhất một mục mới), nên damage vẫn phủ pixel đổi.
 struct Diff<'a> {
     nodes: &'a [Node],
     rects: Vec<PixelBox>,
-    duplicates: u32,
 }
 
 impl Diff<'_> {
@@ -704,25 +757,27 @@ impl Diff<'_> {
         }
     }
 
-    /// So một mức. `loose_same`: phần rời của hai mức bằng nhau. `release`: nơi gom node của các mục cũ
-    /// không được dùng lại (chỉ mức gốc, trong cùng lượt đọc danh sách cũ).
+    /// So một mức; trả `true` nếu hai mức có cùng dãy khoá theo đúng thứ tự. `loose_same`: phần rời của
+    /// hai mức bằng nhau. `release`: nơi gom node của các mục cũ không được dùng lại (chỉ mức gốc, trong
+    /// cùng lượt đọc danh sách cũ).
     fn level(
         &mut self,
         old: LevelRef<'_>,
         new: LevelRef<'_>,
         loose_same: bool,
         mut release: Option<&mut Vec<usize>>,
-    ) {
+    ) -> bool {
         let ((old, old_loose), (new, new_loose)) = (old, new);
         if !loose_same {
             self.push(old_loose, new_loose);
         }
         // Số mục cũ đầu dãy đã gom vào `release`.
         let mut released = 0;
-        // Đường nhanh: cùng dãy khoá theo đúng thứ tự thì ghép theo vị trí (đúng cả khi khoá trùng).
-        // Ghép ngay trong lượt kiểm khoá; gặp khoá khác thì bỏ phần đã ghép và ghép lại theo khoá.
+        // Đường nhanh: cùng dãy khoá theo đúng thứ tự thì ghép theo vị trí (ghép một-một, nên damage
+        // đúng cả khi khoá trùng; toàn khung vì khoá trùng do `finish` quyết). Ghép ngay trong lượt kiểm
+        // khoá; gặp khoá khác thì bỏ phần đã ghép và ghép lại theo khoá.
         if old.len() == new.len() {
-            let mark = (self.rects.len(), self.duplicates);
+            let mark = self.rects.len();
             let mut positional = true;
             for (&a, &b) in old.iter().zip(new) {
                 if a.key != b.key {
@@ -738,43 +793,30 @@ impl Diff<'_> {
                 self.pair(a, b, loose_same, false);
             }
             if positional {
-                return;
+                return true;
             }
-            self.rects.truncate(mark.0);
-            self.duplicates = mark.1;
+            self.rects.truncate(mark);
         }
         if let Some(release) = release {
             release.extend(unkept(&old[released..]));
         }
-        // Ghép theo khoá.
+        // Ghép theo khoá. Khoá trùng: mục cũ đầu tiên của khoá; mục mới cùng khoá đến sau (mục cũ đã
+        // ghép) coi như chỉ có ở khung này, mục cũ cùng khoá đến sau coi như chỉ có ở khung trước.
         let mut by_key: HashMap<SegmentKey, usize> = HashMap::new();
         for (ordinal, child) in old.iter().enumerate() {
-            match by_key.entry(child.key) {
-                Entry::Vacant(slot) => {
-                    slot.insert(ordinal);
-                }
-                Entry::Occupied(_) => self.duplicates += 1,
-            }
+            by_key.entry(child.key).or_insert(ordinal);
         }
-        let mut seen: HashSet<SegmentKey> = HashSet::new();
         let mut matched_old = vec![false; old.len()];
         // (vị trí trong dãy cũ, segment mới) theo thứ tự mới.
         let mut pairs = Vec::new();
         for &child in new {
-            if !seen.insert(child.key) {
-                self.duplicates += 1;
-                continue;
-            }
             match by_key.get(&child.key) {
-                Some(&ordinal) => {
+                Some(&ordinal) if !matched_old[ordinal] => {
                     matched_old[ordinal] = true;
                     pairs.push((ordinal, child));
                 }
-                None => self.push(None, self.nodes[child.node].bounds),
+                _ => self.push(None, self.nodes[child.node].bounds),
             }
-        }
-        if self.duplicates > 0 {
-            return; // khung sẽ là toàn khung
         }
         for (child, matched) in old.iter().zip(&matched_old) {
             if !matched {
@@ -786,6 +828,7 @@ impl Diff<'_> {
         for (&(ordinal, child), stays) in pairs.iter().zip(stays) {
             self.pair(old[ordinal], child, loose_same, !stays);
         }
+        false
     }
 
     /// So segment cũ `a` với segment mới `b` cùng khoá.
@@ -817,7 +860,9 @@ impl Diff<'_> {
         self.level((&x.children, x.loose), (&y.children, y.loose), same, None);
     }
 
-    fn into_damage(self, physical: (u32, u32)) -> Damage {
+    /// Damage từng phần; `duplicate_keys`: số khoá trùng của khung (chỉ khác 0 dưới đột biến test bỏ
+    /// điều kiện `DuplicateKeys`).
+    fn into_damage(self, physical: (u32, u32), duplicate_keys: u32) -> Damage {
         let Some(frame) = PixelBox::full(physical) else {
             return Damage::default();
         };
@@ -833,9 +878,30 @@ impl Diff<'_> {
             full: None,
             rects,
             px,
-            duplicate_keys: 0,
+            duplicate_keys,
         }
     }
+}
+
+/// Hai mức có cùng dãy khoá theo đúng thứ tự.
+fn same_keys(a: &[Child], b: &[Child]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.key == y.key)
+}
+
+/// ĐIỂM DUY NHẤT định nghĩa khoá trùng (ADR 0017 QĐ-8, "khoá trùng trong một mức"): số segment của một
+/// mức có khoá đã gặp ở một segment đứng trước nó trong cùng mức (bằng số segment trừ số khoá khác
+/// nhau). Mức là gốc list hoặc nội dung một segment; segment trong nhóm clip thuộc mức chứa nhóm đó. Chỉ
+/// gồm segment bộ vẽ ghi (không có nội dung viewport, không có nhóm clip nằm ngoài đích mà bộ vẽ bỏ qua).
+/// Là hàm của riêng dãy khoá: cùng dãy khoá thì cùng số, nên mức giữ nguyên dãy khoá dùng lại số đã đếm.
+fn duplicate_keys(children: &[Child]) -> u32 {
+    // Dãy khoá tăng ngặt (thường gặp: khoá theo thứ tự dựng) thì không trùng, khỏi cấp phát.
+    if children.windows(2).all(|w| w[0].key < w[1].key) {
+        return 0;
+    }
+    let mut keys: Vec<SegmentKey> = children.iter().map(|c| c.key).collect();
+    keys.sort_unstable();
+    let repeats = keys.windows(2).filter(|w| w[0] == w[1]).count();
+    u32::try_from(repeats).unwrap_or(u32::MAX)
 }
 
 /// Đánh dấu một dãy con tăng dài nhất của `seq` (các giá trị khác nhau): `true` là phần tử nằm trong dãy

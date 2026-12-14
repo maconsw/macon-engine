@@ -556,12 +556,6 @@ fn diff_table() -> Vec<(&'static str, DisplayList, DisplayList, u64)> {
             vec![seg(1, vec![rect(200.0, 200.0, 5.0, 5.0, c)])],
         )])
     };
-    let twins = |c: Color| {
-        list(vec![
-            seg(9, vec![a()]),
-            seg(9, vec![rect(50.0, 10.0, 20.0, 20.0, c)]),
-        ])
-    };
     vec![
         ("không đổi (cùng Arc)", base.clone(), base.clone(), 0),
         (
@@ -629,12 +623,6 @@ fn diff_table() -> Vec<(&'static str, DisplayList, DisplayList, u64)> {
             hidden(GREEN),
             0,
         ),
-        (
-            "khoá trùng, dãy khoá giữ nguyên: ghép vị trí",
-            twins(BLUE),
-            twins(GREEN),
-            576,
-        ),
     ]
 }
 
@@ -662,9 +650,9 @@ fn text_damage_is_the_glyph_ink() {
     assert_eq!(damage.px, 0);
 }
 
-/// Khoá trùng khi dãy khoá đổi: toàn khung, đếm khoá trùng ở cả khung trước lẫn khung này.
+/// Khoá trùng khi dãy khoá đổi: toàn khung, đếm khoá trùng của khung này.
 #[test]
-fn duplicate_keys_force_a_full_frame_when_keys_must_be_matched() {
+fn duplicate_keys_force_a_full_frame_when_keys_change() {
     let a = || rect(10.0, 10.0, 20.0, 20.0, RED);
     let before = list(vec![seg(9, vec![a()]), seg(9, vec![a()])]);
     let after = list(vec![
@@ -674,7 +662,7 @@ fn duplicate_keys_force_a_full_frame_when_keys_must_be_matched() {
     ]);
     let damage = two_frames(&before, &after, None).expect("oracle");
     assert_eq!(damage.full, Some(FullReason::DuplicateKeys));
-    assert_eq!((damage.px, damage.duplicate_keys), (10_000, 2));
+    assert_eq!((damage.px, damage.duplicate_keys), (10_000, 1));
     // Cảnh ngẫu nhiên có khoá trùng (cùng đường dựng như mô hình ngẫu nhiên).
     let mut rng = Rng::new(5);
     let mut scene = Scene::random(&mut rng, Size::new(100.0, 100.0), false);
@@ -685,6 +673,68 @@ fn duplicate_keys_force_a_full_frame_when_keys_must_be_matched() {
     let (damage, _) = model.frame(&scene.list(), None, TARGET, none);
     assert_eq!(damage.full, Some(FullReason::DuplicateKeys));
     assert_eq!(damage.duplicate_keys, 1);
+}
+
+/// Khoá trùng trong một mức với dãy khoá KHÔNG đổi giữa các khung (ADR 0017 QĐ-8): vẫn toàn khung
+/// `DuplicateKeys` và đếm ở mọi khung còn khoá trùng, dù đường so ghép được theo vị trí. Ba chỗ: ở gốc,
+/// trong mức con được ghi lại (dãy khoá của nó không đổi), và trong nhánh dùng lại nguyên (cùng `Arc`,
+/// không ghi lại bên trong). Hết khoá trùng thì khung sau đi đường diff thường và damage phủ pixel đổi.
+/// Đột biến bỏ điều kiện này thì các khung đó không còn toàn khung (test bắt được).
+#[test]
+fn duplicate_keys_force_full_frames_even_when_the_key_sequence_is_unchanged() {
+    let a = || rect(10.0, 10.0, 20.0, 20.0, RED);
+    let b = |c: Color| rect(50.0, 10.0, 20.0, 20.0, c);
+    let twins = |c: Color| vec![seg(9, vec![a()]), seg(9, vec![b(c)])];
+    let shared = Arc::new(list(twins(BLUE)));
+    let shared_seg =
+        || Primitive::Segment(SegmentPrimitive::new(SegmentKey(1), Arc::clone(&shared)));
+    let other = |c: Color| seg(2, vec![rect(10.0, 60.0, 20.0, 20.0, c)]);
+    type Build<'a> = Box<dyn Fn(Color) -> DisplayList + 'a>;
+    // (tên, list theo màu, nhánh dùng lại phải có)
+    let cases: Vec<(&str, Build<'_>, bool)> = vec![
+        ("ở gốc", Box::new(|c| list(twins(c))), false),
+        (
+            "trong mức con ghi lại",
+            Box::new(|c| list(vec![seg(1, twins(c)), other(c)])),
+            false,
+        ),
+        (
+            "trong nhánh dùng lại",
+            Box::new(|c| list(vec![shared_seg(), other(c)])),
+            true,
+        ),
+    ];
+    let unique = |c: Color| list(vec![seg(9, vec![a()]), seg(8, vec![b(c)])]);
+    let none = FrameEvents::default();
+    for (name, build, reuses) in &cases {
+        let mut model = Model::default();
+        let (first, _) = model.frame(&build(BLUE), None, TARGET, none);
+        assert_eq!(
+            (first.full, first.duplicate_keys),
+            (Some(FullReason::First), 1),
+            "{name}"
+        );
+        for c in [BLUE, GREEN, GREEN] {
+            let (d, _) = model.frame(&build(c), None, TARGET, none);
+            assert_eq!(
+                (d.full, d.duplicate_keys, d.px),
+                (Some(FullReason::DuplicateKeys), 1, 10_000),
+                "{name}"
+            );
+        }
+        assert_eq!(model.reused.branches > 0, *reuses, "{name}: nhánh dùng lại");
+        // Hết khoá trùng: diff thường, damage phủ pixel đổi.
+        let (_, before) = model.frame(&build(GREEN), None, TARGET, none);
+        let (d, now) = model.frame(&unique(GREEN), None, TARGET, none);
+        assert_eq!((d.full, d.duplicate_keys), (None, 0), "{name}");
+        check(&before, &now, &d).unwrap_or_else(|e| panic!("{name}: {e}"));
+        // Đột biến bỏ điều kiện `DuplicateKeys`: khung có khoá trùng không còn toàn khung.
+        let _m = Mutated::set(Mutation::IgnoreFull(FullReason::DuplicateKeys));
+        let mut model = Model::default();
+        model.frame(&build(BLUE), None, TARGET, none);
+        let (d, _) = model.frame(&build(GREEN), None, TARGET, none);
+        assert_eq!(d.full, None, "{name}: đột biến không lộ");
+    }
 }
 
 /// Bảng toàn khung (QĐ-8) cho điều kiện thuộc môi trường khung: đổi cỡ, scale, màu xoá, hệ thống chữ,

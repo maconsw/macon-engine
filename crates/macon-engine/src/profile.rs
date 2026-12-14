@@ -229,13 +229,12 @@ pub struct FrameStats {
     pub damage_rects: u32,
     /// Số pixel vật lý trong HỢP các hình damage (mỗi pixel đếm một lần). Toàn khung: rộng × cao.
     pub damage_px: u64,
-    /// Số khoá segment trùng trong cùng một mức phát hiện được ở lần thử này (khi đó `full_redraw`): mỗi
-    /// lần một khoá lặp lại trong một mức đếm một, ở cả list của lần vẽ trước lẫn list lần này (cùng một
-    /// cặp trùng có mặt ở hai khung thì đếm hai). Chỉ phát hiện khi phải ghép segment theo khoá, tức dãy
-    /// khoá của mức đó khác khung trước; mức giữ nguyên dãy khoá được ghép theo vị trí nên khoá trùng ở đó
-    /// không làm sai damage và không được đếm. Mức có khoá trùng không được so tiếp xuống các segment con
-    /// của nó (khung đã là toàn khung), nên khoá trùng ở các mức đó có thể không được đếm: số này là số
-    /// tối thiểu, không phải tổng số khoá trùng.
+    /// Số khoá segment trùng trong list của lần thử này (ADR 0017 QĐ-8): ở mỗi mức (gốc list hoặc nội
+    /// dung một segment; segment trong nhóm clip thuộc mức chứa nhóm đó), mỗi segment có khoá đã gặp ở một
+    /// segment đứng trước nó trong cùng mức đếm một; cộng mọi mức. Khác 0 thì damage là toàn khung
+    /// (`full_redraw`), ở MỌI lần thử còn khoá trùng, kể cả khi dãy khoá không đổi so với lần trước và khi
+    /// khoá trùng nằm trong nhánh không đổi. Không gồm segment trong nội dung viewport (khối nguyên) và
+    /// segment trong nhóm clip nằm hẳn ngoài đích (bộ vẽ bỏ qua, không vẽ gì). Chỉ tính ở mức đo khác `Off`.
     pub duplicate_segment_keys: u32,
 }
 
