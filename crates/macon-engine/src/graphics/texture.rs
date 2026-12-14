@@ -640,4 +640,6 @@ impl<G> Textures<G> {
 }
 
 #[cfg(test)]
+mod ownership_model;
+#[cfg(test)]
 mod tests;
