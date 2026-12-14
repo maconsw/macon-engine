@@ -484,6 +484,8 @@ sâu. Cùng cách đo như trên: `46b1913` (đầu vòng, "trước") và cây 
   (cả trên `main`) ở `glyph_cache_entries` (9 thay vì 10, font hệ thống). Assert `viewports_skipped` đã
   tách khỏi nó sang test riêng không có chữ `nested_viewport_is_counted_once_per_frame`
   (`tests/resource_snapshot.rs`).
+  (Cập nhật: issue #113 đã sửa test này sang font nhúng; gate không còn `--skip`. Xem
+  `changes/ISSUE-113.md`.)
 - home1, sau sửa Codex e-d1-r3 (HEAD `bba9778`), cùng lệnh gate trên: xanh (`REMOTE_EXIT=0`); lib 549 qua,
   5 bỏ qua (`#[ignore]`); 37 dòng `test result: ok`, không có `FAILED`, `panicked`, `SKIPPED` hay `HANG`;
   ranh giới OK. Cục bộ: `python tools/generate_codemap.py --check` khớp. Test mới của vòng này đã chạy
