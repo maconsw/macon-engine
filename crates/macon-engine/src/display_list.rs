@@ -3,12 +3,14 @@
 //! Không phụ thuộc `wgpu`/`winit`; renderer đổi sang pixel vật lý khi vẽ.
 //!
 //! # Primitive được hỗ trợ và giới hạn
-//! [`Primitive::Rect`] (bo góc, viền), [`Primitive::Text`], [`Primitive::Viewport`] và
-//! [`Primitive::Clip`] (nhóm clip hình chữ nhật, lồng nhau). Glyph màu bitmap/COLR v0 (emoji CBDT, sbix)
+//! [`Primitive::Rect`] (bo góc, viền), [`Primitive::Text`], [`Primitive::Viewport`],
+//! [`Primitive::Clip`] (nhóm clip hình chữ nhật, lồng nhau) và [`Primitive::Segment`] (nhóm lệnh có
+//! khoá, dùng lại được giữa các khung; vẽ y như nội dung đặt tại chỗ). Glyph màu bitmap/COLR v0 (emoji CBDT, sbix)
 //! được vẽ bằng atlas RGBA; COLR v1 và SVG KHÔNG vẽ được (không vẽ, được đếm trong
 //! `Diagnostics::glyphs_unsupported`). CHƯA hỗ trợ: ảnh/texture của ứng dụng, đường (path), gradient,
 //! đổ bóng, clip bo góc/path, blur, độ trong suốt cho cả nhóm, vẽ wgpu thô. Viewport lồng trong viewport bị bỏ qua
-//! (chỉ một tầng). Thứ tự vẽ là thứ tự thêm vào list.
+//! (chỉ một tầng) và được đếm ở `Diagnostics::viewports_skipped`. Thứ tự vẽ là thứ tự thêm vào list.
+//! Độ sâu lồng (segment, nhóm clip, viewport tính chung) bị kẹp lúc dựng ở [`MAX_SEGMENT_DEPTH`].
 //!
 //! # Cái bị bỏ thì đi đâu
 //! Không có primitive nào bị bỏ im lặng: glyph/viewport/hình bị bỏ vì giới hạn được đếm trong
@@ -16,12 +18,53 @@
 //! [`crate::Error`] khi vượt ngân sách hoặc mất glyph. Đường cửa sổ không có kênh lỗi theo khung nên
 //! chỉ đếm; nó chưa lộ `Diagnostics` ra `Context` (giới hạn đã biết).
 
+use std::sync::Arc;
+
 use crate::error::Error;
 use crate::geometry::{Color, Point, Rect};
 use crate::text::{Span, TextLayoutError, TextStyle};
 
 /// Độ sâu lồng tối đa của [`ClipGroup`] (đề xuất ban đầu, chưa đo). Nhóm sâu hơn bị từ chối khi dựng.
 pub const MAX_CLIP_DEPTH: usize = 16;
+
+/// Độ sâu lồng tối đa của MỌI [`DisplayList`]. "Lệnh lồng" là lệnh có nội dung là một list khác:
+/// [`SegmentPrimitive`], [`ClipGroup`] và [`ViewportPrimitive`], ba loại TÍNH CHUNG một độ sâu. Lệnh lồng
+/// nằm thẳng trong list có độ sâu 1; lệnh lồng trong nội dung một lệnh lồng độ sâu `d` có độ sâu `d + 1`
+/// (nội dung viewport KHÔNG tính lại từ 0). Độ sâu của list là độ sâu lớn nhất của các lệnh lồng trong
+/// nó ([`DisplayList::depth`]; 0 nếu không có lệnh lồng).
+///
+/// # Bất biến lúc dựng
+/// Không list nào sâu hơn trần: [`DisplayList::push`] (mọi `push_*` đi qua nó; đây là đường DUY NHẤT thêm
+/// lệnh vào list) KẸP lệnh vừa thêm. Nếu lệnh đó làm list sâu hơn trần thì mọi lệnh lồng trong nó nằm ở
+/// độ sâu vượt trần (tính từ list đang dựng) bị bỏ cùng nội dung của chúng; không panic, không lỗi. Mỗi
+/// lệnh bị bỏ (lệnh ngoài cùng vượt trần, không tính các tầng bên trong nó) được ghi vào list trực tiếp
+/// chứa nó, và mỗi lần vẽ, bộ vẽ cộng số này của phần được vẽ vào `Diagnostics::nested_too_deep`. List
+/// dựng từ dưới lên, và lệnh sâu hơn trần tính từ một list con thì cũng sâu hơn trần tính từ mọi list chứa
+/// nó, nên kết quả đúng bằng "bỏ mọi lệnh lồng sâu hơn trần tính từ list được vẽ". Segment có nội dung bị
+/// kẹp nhận `Arc` nội dung mới khi `Arc` cũ đang được chia sẻ (chỗ khác dùng cùng `Arc` không bị đổi), nên
+/// nhánh đó mất phần dùng lại của damage; chỉ xảy ra ở list chạm trần.
+///
+/// Vì bất biến này, mọi phép duyệt đệ quy trên list (`Clone`, `Debug`, bộ vẽ, damage) có độ sâu đệ quy
+/// không quá trần cộng một; huỷ và so sánh (`==`) vẫn không đệ quy.
+///
+/// Lý do chọn 64: bộ vẽ duyệt lệnh lồng bằng đệ quy (mỗi tầng một khung `add_list`, cộng một khung so
+/// damage khi nhánh đổi), nên stack cần tăng tuyến tính theo độ sâu: đo được khoảng 2,8 KiB mỗi tầng ở bản
+/// debug và 0,7 KiB ở bản release (Linux x86-64). Vẽ không trần thì tràn stack 1 MiB (cỡ luồng chính
+/// Windows) từ khoảng 357 tầng ở debug và 1 365 tầng ở release; 64 tầng dùng khoảng 180 KiB ở debug. Cách
+/// đo: `changes/E-D1.md`. Cây widget thật hiếm khi sâu quá vài chục tầng.
+///
+/// ```
+/// use macon_engine::display_list::{DisplayList, MAX_SEGMENT_DEPTH, SegmentKey, SegmentPrimitive};
+///
+/// let mut list = DisplayList::new();
+/// for key in 0..1_000 {
+///     let mut outer = DisplayList::new();
+///     outer.push_segment(SegmentPrimitive::new(SegmentKey(key), list));
+///     list = outer;
+/// }
+/// assert_eq!(list.depth(), MAX_SEGMENT_DEPTH);
+/// ```
+pub const MAX_SEGMENT_DEPTH: usize = 64;
 
 /// Viền hình chữ nhật, nằm bên trong cạnh của `rect`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -156,8 +199,11 @@ impl TextPrimitive {
 
 /// Viewport nhúng: một display list vẽ vào texture riêng rồi ghép vào UI tại `rect`.
 ///
-/// Giới hạn: viewport lồng trong viewport bị bỏ qua; chỉ cắt theo `rect` (không bo góc); nội dung
-/// được vẽ lại mỗi khung; chuyển sự kiện chuột/phím vào nội dung do lớp UI làm.
+/// Giới hạn: viewport lồng trong viewport bị bỏ qua (mỗi lần bỏ cộng một vào
+/// `Diagnostics::viewports_skipped`); chỉ cắt theo `rect` (không bo góc); nội dung được vẽ lại mỗi
+/// khung; chuyển sự kiện chuột/phím vào nội dung do lớp UI làm. Viewport là một tầng lồng: độ sâu trong
+/// nội dung của nó cộng tiếp độ sâu bên ngoài (xem [`MAX_SEGMENT_DEPTH`]); `content` sửa trực tiếp được
+/// trước khi thêm vào list, phần sâu quá trần bị kẹp lúc [`DisplayList::push`].
 ///
 /// Viewport rỗng (không hữu hạn, kích thước 0) hoặc có cạnh vật lý lớn hơn giới hạn texture của GPU
 /// bị BỎ QUA có chủ ý, phần còn lại của khung vẫn vẽ bình thường. Lý do: đường cửa sổ không có kênh
@@ -256,6 +302,103 @@ impl ClipGroup {
     }
 }
 
+/// Khoá của một [`SegmentPrimitive`]: định danh do lớp UI cấp, ổn định giữa các khung (ADR 0017 QĐ-4:
+/// băm 64 bit của `WidgetId` cộng vai trò). Engine chỉ so bằng/khác để ghép segment của khung này với
+/// segment cùng khoá của khung trước khi tính damage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SegmentKey(pub u64);
+
+/// Segment: một nhóm lệnh có khoá, nội dung nằm sau `Arc` để dùng lại nguyên giữa các khung mà không
+/// chép (ADR 0017 QĐ-7).
+///
+/// # Ngữ nghĩa vẽ
+/// Segment vẽ ĐÚNG NHƯ các lệnh của `content` đặt tại chỗ: cùng toạ độ, cùng thứ tự, chịu clip của các
+/// nhóm clip bao nó. Segment không tạo clip, không tạo lớp, không đổi toạ độ. Segment lồng được trong
+/// segment, nằm được trong [`ClipGroup`] và trong nội dung viewport, và chứa được `ClipGroup`. Duyệt
+/// list như thể không có segment: [`DisplayList::iter_flat`].
+///
+/// # Damage (ADR 0017 QĐ-8)
+/// Engine so segment với segment cùng khoá của khung trước: cùng con trỏ `Arc` (hoặc nội dung bằng
+/// nhau), cùng vùng clip, cùng vị trí so với các lệnh không thuộc segment của mức, và không đổi thứ tự
+/// so với các segment anh em thì cả nhánh không có damage. Khoá chỉ cần duy nhất trong cùng một mức: các
+/// segment con của cùng một segment (hoặc của gốc list), kể cả những segment nằm trong nhóm clip của mức
+/// đó. Còn khoá trùng trong một mức thì MỌI khung vẽ list đó là toàn khung, kể cả khi dãy khoá không đổi
+/// so với khung trước và khi khoá trùng nằm trong nhánh không đổi (số khoá trùng ở
+/// `FrameStats::duplicate_segment_keys`). Hiện engine CHỈ BÁO damage qua `FrameStats` (`full_redraw`,
+/// `damage_rects`, `damage_px`); mọi khung vẫn được vẽ toàn bộ.
+///
+/// # So sánh
+/// Hai segment bằng nhau khi cùng khoá và cùng con trỏ `Arc` hoặc nội dung bằng nhau (`==`). Cùng con trỏ
+/// thì bằng nhau mà không so nội dung, kể cả khi nội dung có `NaN` (khác với so nội dung).
+///
+/// # Độ sâu lồng
+/// Segment là một tầng lồng (tính chung với nhóm clip và viewport). List không bao giờ sâu hơn
+/// [`MAX_SEGMENT_DEPTH`]: phần sâu hơn bị kẹp lúc thêm vào list ([`DisplayList::push`]) và được đếm ở
+/// `Diagnostics::nested_too_deep` mỗi lần vẽ. Chép một segment chỉ chép `Arc`, không chép nội dung.
+///
+/// ```
+/// use std::sync::Arc;
+///
+/// use macon_engine::display_list::{DisplayList, RectPrimitive, SegmentKey, SegmentPrimitive};
+/// use macon_engine::geometry::{Color, Point, Rect, Size};
+///
+/// let mut row = DisplayList::new();
+/// row.push_rect(RectPrimitive::new(
+///     Rect::new(Point::new(0.0, 0.0), Size::new(80.0, 16.0)),
+///     Color::rgb(0.2, 0.5, 0.9),
+/// ));
+/// let row = Arc::new(row);
+/// let mut list = DisplayList::new();
+/// list.push_segment(SegmentPrimitive::new(SegmentKey(7), Arc::clone(&row)));
+/// assert_eq!(list.iter_flat().count(), 1);
+/// assert!(Arc::ptr_eq(
+///     match list.iter().next() {
+///         Some(macon_engine::display_list::Primitive::Segment(s)) => s.content(),
+///         _ => unreachable!(),
+///     },
+///     &row
+/// ));
+/// ```
+#[derive(Debug, Clone)]
+pub struct SegmentPrimitive {
+    key: SegmentKey,
+    content: Arc<DisplayList>,
+    /// Độ sâu lồng clip lớn nhất của `content` (đi xuyên segment lồng), tính một lần lúc dựng; `content`
+    /// không đổi được sau đó (chỉ lộ qua `&Arc`).
+    clip_depth: usize,
+}
+
+impl SegmentPrimitive {
+    /// Segment khoá `key` với nội dung `content` (một `DisplayList` hoặc một `Arc<DisplayList>` dùng
+    /// lại từ khung trước).
+    pub fn new(key: SegmentKey, content: impl Into<Arc<DisplayList>>) -> Self {
+        let content = content.into();
+        let clip_depth = content.max_clip_depth();
+        Self {
+            key,
+            content,
+            clip_depth,
+        }
+    }
+
+    /// Khoá.
+    pub fn key(&self) -> SegmentKey {
+        self.key
+    }
+
+    /// Nội dung.
+    pub fn content(&self) -> &Arc<DisplayList> {
+        &self.content
+    }
+}
+
+impl PartialEq for SegmentPrimitive {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+            && (Arc::ptr_eq(&self.content, &other.content) || self.content == other.content)
+    }
+}
+
 /// Một lệnh vẽ.
 ///
 /// `#[non_exhaustive]`: sẽ thêm biến thể (clip, ảnh, path...), nên bên ngoài crate `match` phải có
@@ -298,6 +441,58 @@ pub enum Primitive {
     Viewport(ViewportPrimitive),
     /// Nhóm clip chứa các lệnh khác.
     Clip(ClipGroup),
+    /// Nhóm lệnh có khoá (xem [`SegmentPrimitive`]). Mã duyệt list mà muốn thấy mọi lệnh như trước khi
+    /// có segment thì dùng [`DisplayList::iter_flat`].
+    Segment(SegmentPrimitive),
+}
+
+impl Primitive {
+    /// Nội dung lồng (segment, nhóm clip, viewport); `None` cho lệnh lá.
+    fn nested(&self) -> Option<&DisplayList> {
+        match self {
+            Primitive::Segment(segment) => Some(&segment.content),
+            Primitive::Clip(group) => Some(&group.content),
+            Primitive::Viewport(viewport) => Some(&viewport.content),
+            Primitive::Rect(_) | Primitive::Text(_) => None,
+        }
+    }
+
+    /// ĐIỂM DUY NHẤT của quy tắc đếm độ sâu ([`MAX_SEGMENT_DEPTH`]): độ sâu mà lệnh này chiếm khi nằm
+    /// thẳng trong một list. Lệnh lá: 0; lệnh lồng (mọi loại): 1 cộng độ sâu nội dung.
+    fn nesting(&self) -> usize {
+        #[cfg(test)]
+        match self {
+            Primitive::Viewport(_) if depth_mutated(DepthMutation::ViewportCountedApart) => {
+                return 1;
+            }
+            Primitive::Clip(group) if depth_mutated(DepthMutation::ClipNotCounted) => {
+                return group.content.depth;
+            }
+            _ => {}
+        }
+        self.nested().map_or(0, |content| 1 + content.depth)
+    }
+
+    /// Kẹp nội dung của lệnh lồng này về độ sâu `budget` ([`DisplayList::limit_depth`]); lệnh lá: không
+    /// làm gì. Độ sâu clip lưu sẵn (segment, nhóm clip) được tính lại vì nội dung có thể mất nhóm clip.
+    fn limit_content(&mut self, budget: usize) {
+        match self {
+            Primitive::Segment(segment) => {
+                if segment.content.depth > budget {
+                    // Nội dung đang được chia sẻ thì chép (một tầng; nội dung lồng của nó có độ sâu bị
+                    // chặn) rồi kẹp bản chép: chỗ khác dùng cùng `Arc` không bị đổi.
+                    Arc::make_mut(&mut segment.content).limit_depth(budget);
+                    segment.clip_depth = segment.content.max_clip_depth();
+                }
+            }
+            Primitive::Clip(group) => {
+                group.content.limit_depth(budget);
+                group.depth = 1 + group.content.max_clip_depth();
+            }
+            Primitive::Viewport(viewport) => viewport.content.limit_depth(budget),
+            Primitive::Rect(_) | Primitive::Text(_) => {}
+        }
+    }
 }
 
 /// Danh sách lệnh vẽ theo thứ tự từ dưới lên trên.
@@ -305,9 +500,92 @@ pub enum Primitive {
 /// Vượt giới hạn (ngân sách tài nguyên, cache glyph 4096 mục, atlas) thì phần vượt bị bỏ và được đếm
 /// trong [`crate::Diagnostics`], không im lặng; xem [`TextPrimitive`] và [`crate::ResourceBudget`].
 /// Ứng dụng phải tự đọc Diagnostics để biết cảnh có bị cắt hay không.
-#[derive(Debug, Clone, Default, PartialEq)]
+///
+/// Độ sâu lồng (segment, nhóm clip, viewport tính chung) không bao giờ vượt [`MAX_SEGMENT_DEPTH`]: phần
+/// sâu hơn bị kẹp lúc thêm vào list ([`DisplayList::push`]). Vì vậy chép (`Clone`), in (`Debug`), vẽ và
+/// tính damage đệ quy không quá trần đó; huỷ và so sánh (`==`) không đệ quy.
+#[derive(Debug, Clone, Default)]
 pub struct DisplayList {
     primitives: Vec<Primitive>,
+    /// Độ sâu lồng lớn nhất của các lệnh trong list ([`Primitive::nesting`]), luôn `<= MAX_SEGMENT_DEPTH`.
+    depth: usize,
+    /// Số lệnh lồng bị bỏ khỏi CHÍNH list này (không gồm list con) vì sâu hơn trần ([`Self::limit_depth`]).
+    /// Không tham gia `==` (không đổi ảnh vẽ); bộ vẽ cộng vào `Diagnostics::nested_too_deep`.
+    too_deep: usize,
+}
+
+impl Drop for DisplayList {
+    /// Huỷ bằng ngăn xếp tự quản thay vì đệ quy: nội dung lồng mà list này giữ ref cuối (segment có `Arc`
+    /// không còn ai giữ, nhóm clip, viewport) được dời lên ngăn xếp rồi huỷ từng lệnh, nên huỷ list lồng
+    /// sâu bất kỳ không tràn stack. List không có nội dung lồng (thường gặp) huỷ như `Vec` thường.
+    fn drop(&mut self) {
+        if self.primitives.iter().all(|p| p.nested().is_none()) {
+            return;
+        }
+        let mut pending = std::mem::take(&mut self.primitives);
+        while let Some(primitive) = pending.pop() {
+            let inner = match primitive {
+                Primitive::Segment(SegmentPrimitive { content, .. }) => Arc::into_inner(content),
+                Primitive::Clip(ClipGroup { content, .. }) => Some(*content),
+                Primitive::Viewport(ViewportPrimitive { content, .. }) => Some(*content),
+                Primitive::Rect(_) | Primitive::Text(_) => None,
+            };
+            // `inner` rỗng sau khi dời: huỷ nó không đi vào nhánh này nữa.
+            if let Some(mut inner) = inner {
+                pending.append(&mut inner.primitives);
+            }
+        }
+    }
+}
+
+impl PartialEq for DisplayList {
+    /// So từng lệnh theo thứ tự, như `derive(PartialEq)` (segment: cùng khoá và cùng con trỏ `Arc` hoặc
+    /// nội dung bằng nhau; nhóm clip, viewport: so cả nội dung), nhưng đi vào nội dung lồng bằng ngăn xếp
+    /// tự quản thay vì đệ quy, nên so list lồng sâu bất kỳ không tràn stack.
+    fn eq(&self, other: &Self) -> bool {
+        let mut pending: Vec<(&[Primitive], &[Primitive])> =
+            vec![(&self.primitives, &other.primitives)];
+        while let Some((left, right)) = pending.pop() {
+            if left.len() != right.len() {
+                return false;
+            }
+            for (a, b) in left.iter().zip(right) {
+                let same = match a {
+                    Primitive::Rect(a) => matches!(b, Primitive::Rect(b) if a == b),
+                    Primitive::Text(a) => matches!(b, Primitive::Text(b) if a == b),
+                    Primitive::Viewport(a) => match b {
+                        Primitive::Viewport(b)
+                            if a.rect == b.rect && a.background == b.background =>
+                        {
+                            pending.push((&a.content.primitives, &b.content.primitives));
+                            true
+                        }
+                        _ => false,
+                    },
+                    Primitive::Clip(a) => match b {
+                        Primitive::Clip(b) if a.shape == b.shape && a.depth == b.depth => {
+                            pending.push((&a.content.primitives, &b.content.primitives));
+                            true
+                        }
+                        _ => false,
+                    },
+                    Primitive::Segment(a) => match b {
+                        Primitive::Segment(b) if a.key == b.key => {
+                            if !Arc::ptr_eq(&a.content, &b.content) {
+                                pending.push((&a.content.primitives, &b.content.primitives));
+                            }
+                            true
+                        }
+                        _ => false,
+                    },
+                };
+                if !same {
+                    return false;
+                }
+            }
+        }
+        true
+    }
 }
 
 impl DisplayList {
@@ -317,7 +595,20 @@ impl DisplayList {
     }
 
     /// Thêm một lệnh vẽ lên trên cùng.
-    pub fn push(&mut self, primitive: Primitive) {
+    ///
+    /// Đường DUY NHẤT thêm lệnh vào list (mọi `push_*` gọi nó). Nếu lệnh là lệnh lồng làm list sâu hơn
+    /// [`MAX_SEGMENT_DEPTH`] thì các lệnh lồng bên trong nó nằm sâu hơn trần bị bỏ (kẹp, xem hằng đó);
+    /// phần còn lại thêm như thường.
+    pub fn push(&mut self, mut primitive: Primitive) {
+        let clamp = primitive.nesting() > MAX_SEGMENT_DEPTH;
+        #[cfg(test)]
+        let clamp = clamp
+            && !(matches!(primitive, Primitive::Viewport(_))
+                && depth_mutated(DepthMutation::ViewportNotClamped));
+        if clamp {
+            primitive.limit_content(MAX_SEGMENT_DEPTH - 1);
+        }
+        self.depth = self.depth.max(primitive.nesting());
         self.primitives.push(primitive);
     }
 
@@ -341,32 +632,163 @@ impl DisplayList {
         self.push(Primitive::Clip(clip));
     }
 
-    /// Độ sâu lồng clip lớn nhất của danh sách này (0 nếu không có clip). Không đi vào viewport:
-    /// nội dung viewport có clip stack riêng.
+    /// Thêm một segment lên trên cùng.
+    pub fn push_segment(&mut self, segment: SegmentPrimitive) {
+        #[cfg(test)]
+        if depth_mutated(DepthMutation::SegmentBypassesPush) {
+            let primitive = Primitive::Segment(segment);
+            self.depth = self.depth.max(primitive.nesting());
+            self.primitives.push(primitive);
+            return;
+        }
+        self.push(Primitive::Segment(segment));
+    }
+
+    /// Độ sâu lồng của list: độ sâu lớn nhất của các lệnh lồng (segment, nhóm clip, viewport tính chung)
+    /// trong nó, 0 nếu không có. Luôn `<= MAX_SEGMENT_DEPTH` (xem [`MAX_SEGMENT_DEPTH`]).
+    pub fn depth(&self) -> usize {
+        self.depth
+    }
+
+    /// Số lệnh lồng bị kẹp khỏi chính list này (không gồm list con).
+    pub(crate) fn too_deep(&self) -> usize {
+        self.too_deep
+    }
+
+    /// Kẹp: bỏ mọi lệnh lồng nằm ở độ sâu lớn hơn `budget` tính từ list này (lệnh lồng nằm thẳng trong
+    /// list có độ sâu 1), cùng nội dung của chúng; mỗi lệnh bị bỏ cộng một vào `too_deep` của list trực
+    /// tiếp chứa nó. Chỉ đi vào nhánh có `depth` lưu sẵn lớn hơn phần còn lại của `budget`; đệ quy tối
+    /// đa `budget + 1` tầng (`budget < MAX_SEGMENT_DEPTH`).
+    fn limit_depth(&mut self, budget: usize) {
+        if self.depth <= budget {
+            return;
+        }
+        if budget == 0 {
+            let before = self.primitives.len();
+            // Lệnh bị bỏ huỷ ngay tại đây; `Drop` của nội dung của nó không đệ quy.
+            self.primitives.retain(|p| p.nested().is_none());
+            self.too_deep = self.too_deep.saturating_add(before - self.primitives.len());
+        } else {
+            for primitive in &mut self.primitives {
+                primitive.limit_content(budget - 1);
+            }
+        }
+        self.depth = self
+            .primitives
+            .iter()
+            .map(Primitive::nesting)
+            .max()
+            .unwrap_or(0);
+    }
+
+    /// Độ sâu lồng clip lớn nhất của danh sách này (0 nếu không có clip), đi xuyên segment (segment
+    /// không tạo clip nên clip bên trong nó tính như clip đặt tại chỗ). Không đi vào viewport: nội
+    /// dung viewport có clip stack riêng.
     fn max_clip_depth(&self) -> usize {
         self.primitives
             .iter()
             .map(|p| match p {
                 Primitive::Clip(group) => group.depth,
+                Primitive::Segment(segment) => segment.clip_depth,
                 _ => 0,
             })
             .max()
             .unwrap_or(0)
     }
 
-    /// Có chữ ở bất kỳ tầng nào, kể cả trong viewport và nhóm clip (lồng nhau).
+    /// Có chữ ở bất kỳ tầng nào, kể cả trong viewport (cả viewport lồng viewport, bộ vẽ không vẽ nhưng vẫn
+    /// đòi `TextSystem`: hợp đồng của `tests/viewport_text.rs`), nhóm clip và segment. Phần sâu hơn
+    /// [`MAX_SEGMENT_DEPTH`] đã bị kẹp lúc dựng nên không còn trong list: chữ chỉ nằm ở đó không được tính.
+    /// Không đệ quy.
     pub(crate) fn has_text(&self) -> bool {
-        self.primitives.iter().any(|p| match p {
-            Primitive::Text(_) => true,
-            Primitive::Viewport(viewport) => viewport.content.has_text(),
-            Primitive::Clip(group) => group.content.has_text(),
-            Primitive::Rect(_) => false,
-        })
+        let mut pending: Vec<&DisplayList> = vec![self];
+        while let Some(list) = pending.pop() {
+            for primitive in &list.primitives {
+                match primitive {
+                    Primitive::Text(_) => return true,
+                    _ => pending.extend(primitive.nested()),
+                }
+            }
+        }
+        false
     }
 
-    /// Duyệt các lệnh theo thứ tự vẽ.
+    /// Duyệt các lệnh theo thứ tự vẽ, đúng như đã thêm (segment trả về nguyên khối, không đi vào).
     pub fn iter(&self) -> impl Iterator<Item = &Primitive> {
         self.primitives.iter()
+    }
+
+    /// Duyệt các lệnh theo thứ tự vẽ, đi XUYÊN mọi [`Primitive::Segment`] (kể cả lồng nhau) như thể nội
+    /// dung segment nằm tại chỗ: không bao giờ trả `Segment`.
+    ///
+    /// Giữ ngữ nghĩa clip: [`Primitive::Clip`] và [`Primitive::Viewport`] được trả NGUYÊN KHỐI, không đi
+    /// vào nội dung của chúng, nên lệnh bên trong một nhóm clip vẫn chỉ thấy được qua nhóm đó. Mã duyệt
+    /// sâu (vd. bộ dump golden) gọi `iter_flat` trên `content()` của nhóm clip/viewport. Nội dung của
+    /// chúng có thể chứa segment.
+    ///
+    /// ```
+    /// use macon_engine::display_list::{
+    ///     ClipGroup, ClipShape, DisplayList, Primitive, RectPrimitive, SegmentKey, SegmentPrimitive,
+    /// };
+    /// use macon_engine::geometry::{Color, Point, Rect, Size};
+    ///
+    /// let rect = |x: f32| {
+    ///     RectPrimitive::new(Rect::new(Point::new(x, 0.0), Size::new(4.0, 4.0)), Color::BLACK)
+    /// };
+    /// let mut inner = DisplayList::new();
+    /// inner.push_rect(rect(1.0));
+    /// let mut outer = DisplayList::new();
+    /// outer.push_segment(SegmentPrimitive::new(SegmentKey(2), inner));
+    /// outer.push_rect(rect(2.0));
+    /// let mut list = DisplayList::new();
+    /// list.push_rect(rect(0.0));
+    /// list.push_segment(SegmentPrimitive::new(SegmentKey(1), outer));
+    /// let clip = ClipGroup::new(
+    ///     ClipShape::Rect(Rect::new(Point::new(0.0, 0.0), Size::new(8.0, 8.0))),
+    ///     DisplayList::new(),
+    /// )
+    /// .unwrap();
+    /// list.push_clip(clip);
+    ///
+    /// let xs: Vec<String> = list
+    ///     .iter_flat()
+    ///     .map(|p| match p {
+    ///         Primitive::Rect(r) => r.rect.origin.x.to_string(),
+    ///         Primitive::Clip(_) => "clip".to_string(),
+    ///         _ => "other".to_string(),
+    ///     })
+    ///     .collect();
+    /// assert_eq!(xs, ["0", "1", "2", "clip"]);
+    /// ```
+    pub fn iter_flat(&self) -> impl Iterator<Item = &Primitive> {
+        FlatIter {
+            stack: vec![self.primitives.iter()],
+        }
+    }
+
+    /// Bản sao chỉ gồm phần KHÔNG thuộc segment nào: bỏ mọi `Segment` (cả trong nhóm clip), giữ nguyên
+    /// thứ tự và cấu trúc clip; viewport giữ nguyên khối. Damage dùng để so phần lệnh rời của gốc list
+    /// giữa hai khung mà không giữ bản sao các segment. Đệ quy qua nhóm clip, chép viewport bằng `Clone`:
+    /// cả hai bị chặn bởi độ sâu của list (`<= MAX_SEGMENT_DEPTH`); bản sao không sâu hơn list gốc nên
+    /// `push` không kẹp gì.
+    pub(crate) fn loose_skeleton(&self) -> DisplayList {
+        let mut skeleton = DisplayList::new();
+        for primitive in &self.primitives {
+            match primitive {
+                Primitive::Segment(_) => {}
+                Primitive::Clip(group) => {
+                    let content = group.content.loose_skeleton();
+                    let depth = 1 + content.max_clip_depth();
+                    skeleton.push(Primitive::Clip(ClipGroup {
+                        shape: group.shape,
+                        content: Box::new(content),
+                        depth,
+                    }));
+                }
+                other => skeleton.push(other.clone()),
+            }
+        }
+        skeleton
     }
 
     /// Số lệnh.
@@ -382,11 +804,66 @@ impl DisplayList {
     /// Xoá hết lệnh.
     pub fn clear(&mut self) {
         self.primitives.clear();
+        self.depth = 0;
+        self.too_deep = 0;
+    }
+}
+
+/// Chỉ test: đột biến có chủ đích của quy tắc độ sâu (theo luồng), để chứng minh test thuộc tính đỏ khi
+/// bất biến bị phá (cùng cách với `damage::Mutation`).
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DepthMutation {
+    None,
+    /// `push` không kẹp viewport.
+    ViewportNotClamped,
+    /// Viewport đếm riêng: nội dung viewport tính lại từ 0 (quy tắc r3).
+    ViewportCountedApart,
+    /// `push_segment` thêm thẳng vào list, bỏ qua `push` (một đường xây không qua kẹp).
+    SegmentBypassesPush,
+    /// Nhóm clip không tăng độ sâu (một tầng lồng đệ quy mà không được đếm).
+    ClipNotCounted,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static DEPTH_MUTATION: std::cell::Cell<DepthMutation> =
+        const { std::cell::Cell::new(DepthMutation::None) };
+}
+
+#[cfg(test)]
+fn depth_mutated(m: DepthMutation) -> bool {
+    DEPTH_MUTATION.with(std::cell::Cell::get) == m
+}
+
+/// Bộ duyệt của [`DisplayList::iter_flat`]: stack các bộ duyệt con (một tầng mỗi segment đang mở), nên
+/// bản thân việc duyệt không đệ quy.
+struct FlatIter<'a> {
+    stack: Vec<std::slice::Iter<'a, Primitive>>,
+}
+
+impl<'a> Iterator for FlatIter<'a> {
+    type Item = &'a Primitive;
+
+    fn next(&mut self) -> Option<&'a Primitive> {
+        loop {
+            let top = self.stack.last_mut()?;
+            match top.next() {
+                None => {
+                    self.stack.pop();
+                }
+                Some(Primitive::Segment(segment)) => {
+                    self.stack.push(segment.content.primitives.iter())
+                }
+                Some(other) => return Some(other),
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::deep::too_deep_total;
     use super::*;
     use crate::geometry::{Point, Size};
 
@@ -516,6 +993,361 @@ mod tests {
         assert!(clip_of(outer).is_ok());
     }
 
+    fn seg(key: u64, content: DisplayList) -> SegmentPrimitive {
+        SegmentPrimitive::new(SegmentKey(key), content)
+    }
+
+    fn rect_at(x: f32) -> RectPrimitive {
+        RectPrimitive::new(
+            Rect::new(Point::new(x, 0.0), Size::new(4.0, 4.0)),
+            Color::BLACK,
+        )
+    }
+
+    /// `iter_flat` không bao giờ trả `Segment`, giữ thứ tự vẽ qua segment lồng, và trả clip/viewport nguyên
+    /// khối (không đi vào nội dung của chúng, kể cả khi nội dung có segment).
+    #[test]
+    fn iter_flat_walks_through_nested_segments_but_not_into_clips() {
+        let mut deep = DisplayList::new();
+        deep.push_rect(rect_at(2.0));
+        let mut mid = DisplayList::new();
+        mid.push_rect(rect_at(1.0));
+        mid.push_segment(seg(2, deep));
+        mid.push_segment(seg(3, DisplayList::new()));
+        mid.push_rect(rect_at(3.0));
+        let mut in_clip = DisplayList::new();
+        in_clip.push_segment(seg(9, {
+            let mut l = DisplayList::new();
+            l.push_rect(rect_at(99.0));
+            l
+        }));
+        let mut list = DisplayList::new();
+        list.push_rect(rect_at(0.0));
+        list.push_segment(seg(1, mid));
+        list.push_clip(clip_of(in_clip).expect("clip"));
+        list.push_rect(rect_at(4.0));
+        let got: Vec<String> = list
+            .iter_flat()
+            .map(|p| match p {
+                Primitive::Rect(r) => format!("{}", r.rect.origin.x),
+                Primitive::Clip(_) => "clip".into(),
+                Primitive::Segment(_) => "segment".into(),
+                _ => "other".into(),
+            })
+            .collect();
+        assert_eq!(got, ["0", "1", "2", "3", "clip", "4"]);
+        let Some(Primitive::Clip(group)) = list.iter_flat().nth(4) else {
+            panic!("clip giữ nguyên khối");
+        };
+        let inner: Vec<_> = group.content().iter_flat().collect();
+        assert_eq!(
+            inner.len(),
+            1,
+            "nội dung clip duyệt bằng iter_flat của chính nó"
+        );
+        // Lồng sâu: mỗi tầng một hình và segment chứa tầng trong; kẹp ở trần nên còn hình của gốc và của
+        // nội dung MAX_SEGMENT_DEPTH segment.
+        let mut chain = DisplayList::new();
+        chain.push_rect(rect_at(7.0));
+        for key in 0..2_000 {
+            let mut next = DisplayList::new();
+            next.push_rect(rect_at(7.0));
+            next.push_segment(seg(key, chain));
+            chain = next;
+        }
+        assert_eq!(chain.depth(), MAX_SEGMENT_DEPTH);
+        assert_eq!(chain.iter_flat().count(), MAX_SEGMENT_DEPTH + 1);
+        drop(chain);
+    }
+
+    /// Chuỗi `depth` segment lồng nhau dựng qua `push_segment`, segment trong cùng chứa `leaf`.
+    fn segment_chain(depth: usize, leaf: DisplayList) -> DisplayList {
+        let mut chain = leaf;
+        for key in 0..depth {
+            let mut next = DisplayList::new();
+            next.push_segment(seg(key as u64, chain));
+            chain = next;
+        }
+        chain
+    }
+
+    fn text_leaf() -> DisplayList {
+        let mut leaf = DisplayList::new();
+        leaf.push_text(TextPrimitive::new(
+            Point::new(0.0, 0.0),
+            "a",
+            Color::BLACK,
+            TextStyle::new(12.0),
+        ));
+        leaf
+    }
+
+    /// Codex e-d1-r4: độ sâu bị kẹp LÚC DỰNG, segment, nhóm clip và viewport tính chung. Chuỗi đúng trần
+    /// giữ nguyên; trần + 1 và 10 000 tầng còn đúng trần, chữ ở lá bị bỏ cùng tầng vượt trần, và list chứa
+    /// tầng bị bỏ ghi đúng một (lệnh ngoài cùng vượt trần). Mọi thao tác chạy trên luồng test (stack mặc
+    /// định). Trước khi sửa, `loose_skeleton` (và `clone`) chuỗi viewport 200 000 tầng tràn stack 2 MiB.
+    #[test]
+    fn nesting_depth_is_clamped_when_the_list_is_built() {
+        for (depth, kept) in [
+            (MAX_SEGMENT_DEPTH - 1, true),
+            (MAX_SEGMENT_DEPTH, true),
+            (MAX_SEGMENT_DEPTH + 1, false),
+            (10_000, false),
+        ] {
+            let a = segment_chain(depth, text_leaf());
+            assert_eq!(a.depth(), depth.min(MAX_SEGMENT_DEPTH), "độ sâu {depth}");
+            assert_eq!(a.has_text(), kept, "độ sâu {depth}: chữ ở lá");
+            assert_eq!(too_deep_total(&a), usize::from(!kept), "độ sâu {depth}");
+            let b = a.clone();
+            assert!(a == b);
+            assert_eq!(a.loose_skeleton().depth(), 0);
+            assert!(!format!("{a:?}").is_empty());
+        }
+        // Viewport và nhóm clip là tầng lồng như segment: chuỗi trộn ba loại cũng dừng ở trần, kể cả
+        // chuỗi viewport thuần (bộ vẽ chỉ vẽ một tầng viewport, nhưng list vẫn dựng được).
+        let viewports = |n: usize| {
+            let mut list = text_leaf();
+            for _ in 0..n {
+                let mut next = DisplayList::new();
+                next.push_viewport(ViewportPrimitive::new(rect(10.0, 10.0), Color::BLACK, list));
+                list = next;
+            }
+            list
+        };
+        for n in [MAX_SEGMENT_DEPTH, MAX_SEGMENT_DEPTH + 1, 200_000] {
+            let list = viewports(n);
+            assert_eq!(list.depth(), MAX_SEGMENT_DEPTH);
+            assert_eq!(too_deep_total(&list), usize::from(n > MAX_SEGMENT_DEPTH));
+            let skeleton = list.loose_skeleton();
+            assert!(skeleton == list && skeleton.clone() == list);
+        }
+        let mut mixed = text_leaf();
+        for level in 0..3 * MAX_SEGMENT_DEPTH {
+            let mut next = DisplayList::new();
+            match level % 3 {
+                0 => next.push_viewport(ViewportPrimitive::new(
+                    rect(10.0, 10.0),
+                    Color::BLACK,
+                    mixed,
+                )),
+                1 => next.push_clip(clip_of(mixed).expect("độ sâu clip 1 trong mỗi viewport")),
+                _ => next.push_segment(seg(level as u64, mixed)),
+            }
+            mixed = next;
+        }
+        assert_eq!(mixed.depth(), MAX_SEGMENT_DEPTH);
+        assert!(!mixed.has_text());
+        // Segment 32 tầng chứa viewport chứa chuỗi segment: tính chung, viewport không tính lại từ 0.
+        let mut outer = DisplayList::new();
+        outer.push_viewport(ViewportPrimitive::new(
+            rect(10.0, 10.0),
+            Color::BLACK,
+            segment_chain(MAX_SEGMENT_DEPTH, text_leaf()),
+        ));
+        let outer = segment_chain(MAX_SEGMENT_DEPTH / 2, outer);
+        assert_eq!(outer.depth(), MAX_SEGMENT_DEPTH);
+        assert!(!outer.has_text());
+        assert_eq!(too_deep_total(&outer), 1);
+    }
+
+    /// Kẹp một `Arc` dùng chung không đổi chỗ khác dùng cùng `Arc`: chỗ nông giữ nguyên nội dung, chỗ sâu
+    /// nhận bản chép đã kẹp.
+    #[test]
+    fn clamping_a_shared_segment_leaves_other_uses_intact() {
+        let shared = Arc::new(segment_chain(MAX_SEGMENT_DEPTH - 1, text_leaf()));
+        let mut shallow = DisplayList::new();
+        shallow.push_segment(SegmentPrimitive::new(SegmentKey(1), Arc::clone(&shared)));
+        let deep = segment_chain(5, shallow.clone());
+        assert!(shallow.has_text() && !deep.has_text());
+        assert_eq!(
+            (shallow.depth(), deep.depth()),
+            (MAX_SEGMENT_DEPTH, MAX_SEGMENT_DEPTH)
+        );
+        assert!(shared.has_text());
+        let Some(Primitive::Segment(s)) = shallow.iter().next() else {
+            panic!("segment");
+        };
+        assert!(
+            Arc::ptr_eq(s.content(), &shared),
+            "chỗ nông vẫn dùng đúng `Arc` cũ"
+        );
+    }
+
+    /// Đặt một đột biến độ sâu cho luồng này; khi bị huỷ (kể cả khi test panic) đặt lại `None`.
+    struct MutationGuard;
+
+    impl MutationGuard {
+        fn set(m: DepthMutation) -> Self {
+            DEPTH_MUTATION.with(|c| c.set(m));
+            Self
+        }
+    }
+
+    impl Drop for MutationGuard {
+        fn drop(&mut self) {
+            DEPTH_MUTATION.with(|c| c.set(DepthMutation::None));
+        }
+    }
+
+    /// Số độ sâu tầng bọc của các list ngẫu nhiên: quanh trần và rất sâu.
+    const LEVELS: [usize; 8] = [0, 1, 7, 63, 64, 65, 300, 3_000];
+
+    /// Codex e-d1-r4 (C), test thuộc tính: list ngẫu nhiên lồng sâu bất kỳ, dựng qua mọi đường công khai
+    /// (`push`, mọi `push_*`, `Primitive` dựng sẵn, `ViewportPrimitive::content` sửa sau `new`, `Arc` nội
+    /// dung dùng chung ghép vào nhiều chỗ, bản chép của list con) luôn có độ sâu thật (đo lại không đệ
+    /// quy) `<= MAX_SEGMENT_DEPTH` và khớp `depth` lưu sẵn ở mọi list con; nội dung giữ lại và số lệnh bị bỏ
+    /// đúng như mô hình tham chiếu không kẹp; và chép, so, in, huỷ, `has_text`, `loose_skeleton`,
+    /// `iter_flat`, ghi và so damage (bộ vẽ CPU tham chiếu) đều chạy trên luồng test, stack mặc định.
+    #[test]
+    fn random_lists_of_any_depth_keep_the_depth_invariant() {
+        use crate::damage::FrameEvents;
+        use crate::gpu::damage_tests::{Model, Target, fresh_arcs};
+        let target = Target {
+            physical: (64, 48),
+            scale: 1.0,
+            clear: Color::BLACK,
+        };
+        for seed in 0..48_u64 {
+            let levels = LEVELS[seed as usize % LEVELS.len()];
+            let built = deep::random(9_400 + seed, levels);
+            if let Err(e) = built.check() {
+                panic!("hạt {seed}, {levels} tầng: {e}");
+            }
+            let list = &built.list;
+            let copy = list.clone();
+            assert!(copy == *list, "hạt {seed}");
+            drop(copy);
+            assert!(!format!("{list:?}").is_empty());
+            let skeleton = list.loose_skeleton();
+            deep::measured_depth(&skeleton).expect("bộ khung giữ bất biến");
+            assert!(skeleton.iter().all(|p| !matches!(p, Primitive::Segment(_))));
+            assert!(list.iter_flat().count() >= skeleton.iter_flat().count());
+            let mut model = Model::default();
+            let none = FrameEvents::default();
+            model.frame(list, None, target, none);
+            model.frame(&fresh_arcs(list), None, target, none);
+            model.frame(list, None, target, none);
+        }
+    }
+
+    /// Codex e-d1-r4 (D): mỗi đột biến của quy tắc độ sâu (bỏ kẹp ở viewport, đếm viewport riêng, một
+    /// đường xây không qua kẹp, một tầng lồng không được đếm) làm phép kiểm của test thuộc tính đỏ ở ít
+    /// nhất một hạt, trong khi mọi hạt đó qua khi không đột biến. Chỉ dựng và đo (không đệ quy), số tầng
+    /// vừa phải để list đột biến vẫn huỷ an toàn.
+    #[test]
+    fn depth_mutations_are_caught_by_the_property_check() {
+        for seed in 0..64_u64 {
+            if let Err(e) = deep::random(7_100 + seed, 150).check() {
+                panic!("hạt {seed} đỏ cả khi không đột biến: {e}");
+            }
+        }
+        for mutation in [
+            DepthMutation::ViewportNotClamped,
+            DepthMutation::ViewportCountedApart,
+            DepthMutation::SegmentBypassesPush,
+            DepthMutation::ClipNotCounted,
+        ] {
+            let _mutation = MutationGuard::set(mutation);
+            let caught = (0..64_u64).find_map(|seed| {
+                deep::random(7_100 + seed, 150)
+                    .check()
+                    .err()
+                    .map(|e| (seed, e))
+            });
+            let Some((seed, error)) = caught else {
+                panic!("{mutation:?}: không hạt nào bắt được");
+            };
+            eprintln!("MUTATION {mutation:?}: hạt {seed}: {error}");
+        }
+    }
+
+    /// Segment không tạo clip: clip bên trong segment tính độ sâu như clip đặt tại chỗ, nên giới hạn
+    /// `MAX_CLIP_DEPTH` vẫn giữ khi segment nằm giữa các nhóm clip.
+    #[test]
+    fn clip_depth_counts_through_segments() {
+        let mut group = clip_of(DisplayList::new()).expect("depth 1");
+        for _ in 2..MAX_CLIP_DEPTH {
+            let mut list = DisplayList::new();
+            list.push_clip(group);
+            group = clip_of(list).expect("clip");
+        }
+        // Độ sâu MAX - 1 bọc trong hai tầng segment.
+        let mut inner = DisplayList::new();
+        inner.push_clip(group);
+        let mut outer = DisplayList::new();
+        outer.push_segment(seg(1, inner));
+        let mut list = DisplayList::new();
+        list.push_segment(seg(2, outer));
+        let at_limit = clip_of(list).expect("đúng MAX_CLIP_DEPTH");
+        assert_eq!(at_limit.depth, MAX_CLIP_DEPTH);
+        let mut list = DisplayList::new();
+        list.push_segment(seg(3, {
+            let mut l = DisplayList::new();
+            l.push_clip(at_limit);
+            l
+        }));
+        assert!(matches!(clip_of(list), Err(Error::InvalidClip(_))));
+    }
+
+    #[test]
+    fn segment_equality_is_key_and_pointer_or_content() {
+        let mut nan = DisplayList::new();
+        nan.push_rect(RectPrimitive::new(
+            Rect::new(Point::new(f32::NAN, 0.0), Size::new(1.0, 1.0)),
+            Color::BLACK,
+        ));
+        let shared = Arc::new(nan.clone());
+        let a = SegmentPrimitive::new(SegmentKey(1), Arc::clone(&shared));
+        let b = SegmentPrimitive::new(SegmentKey(1), Arc::clone(&shared));
+        assert_eq!(a, b, "cùng con trỏ thì bằng, kể cả nội dung có NaN");
+        assert_ne!(
+            a,
+            SegmentPrimitive::new(SegmentKey(1), nan),
+            "NaN khác con trỏ thì khác"
+        );
+        assert_ne!(a, SegmentPrimitive::new(SegmentKey(2), Arc::clone(&shared)));
+        let mut one = DisplayList::new();
+        one.push_rect(rect_at(1.0));
+        assert_eq!(
+            seg(5, one.clone()),
+            seg(5, one),
+            "khác con trỏ, nội dung bằng nhau"
+        );
+    }
+
+    #[test]
+    fn has_text_sees_through_segments() {
+        let mut content = DisplayList::new();
+        content.push_text(TextPrimitive::new(
+            Point::new(0.0, 0.0),
+            "a",
+            Color::BLACK,
+            TextStyle::new(12.0),
+        ));
+        let mut list = DisplayList::new();
+        list.push_segment(seg(1, content));
+        assert!(list.has_text());
+    }
+
+    /// Phần rời của gốc: bỏ segment ở mọi tầng clip, giữ cấu trúc clip và thứ tự.
+    #[test]
+    fn loose_skeleton_drops_segments_and_keeps_clips() {
+        let mut in_clip = DisplayList::new();
+        in_clip.push_segment(seg(1, DisplayList::new()));
+        in_clip.push_rect(rect_at(1.0));
+        let mut list = DisplayList::new();
+        list.push_segment(seg(2, DisplayList::new()));
+        list.push_rect(rect_at(0.0));
+        list.push_clip(clip_of(in_clip).expect("clip"));
+        let skeleton = list.loose_skeleton();
+        let mut want_clip = DisplayList::new();
+        want_clip.push_rect(rect_at(1.0));
+        let mut want = DisplayList::new();
+        want.push_rect(rect_at(0.0));
+        want.push_clip(clip_of(want_clip).expect("clip"));
+        assert_eq!(skeleton, want);
+    }
+
     #[test]
     fn has_text_sees_through_clip_groups() {
         let mut content = DisplayList::new();
@@ -528,5 +1360,379 @@ mod tests {
         let mut list = DisplayList::new();
         list.push_clip(clip_of(content).expect("clip"));
         assert!(list.has_text());
+    }
+}
+
+/// Chỉ test: sinh list ngẫu nhiên lồng sâu tuỳ ý qua mọi đường dựng công khai, kèm mô hình tham chiếu
+/// KHÔNG kẹp, để kiểm bất biến độ sâu (test thuộc tính, Codex e-d1-r4). Mọi phép duyệt ở đây không đệ quy.
+#[cfg(test)]
+pub(crate) mod deep {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::geometry::{Point, Size};
+    use crate::text::TextStyle;
+
+    /// splitmix64 (như `damage::model::Rng`, chép lại để `display_list` không phụ thuộc `damage`).
+    struct Rng(u64);
+
+    impl Rng {
+        fn next_u64(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        /// Số nguyên trong `[0, n)`; `n = 0` cho 0.
+        fn below(&mut self, n: usize) -> usize {
+            if n == 0 {
+                0
+            } else {
+                (self.next_u64() % n as u64) as usize
+            }
+        }
+
+        /// `true` với xác suất `num / den`.
+        fn chance(&mut self, num: u64, den: u64) -> bool {
+            self.next_u64() % den < num
+        }
+    }
+
+    /// Loại một nút của mô hình tham chiếu; lá mang mã riêng (ghi trong toạ độ hình hoặc nội dung chữ).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Kind {
+        Rect(u32),
+        Text(u32),
+        Segment,
+        Clip,
+        Viewport,
+    }
+
+    /// Một mục của chữ ký duyệt theo thứ tự vẽ: lá, mở lệnh lồng, đóng lệnh lồng.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Token {
+        Leaf(Kind),
+        Open(Kind),
+        Close,
+    }
+
+    /// Mô hình tham chiếu dạng kho (huỷ không đệ quy): `lists[i]` là các nút của list `i` theo thứ tự vẽ;
+    /// nút là `(loại, list nội dung)` (`usize::MAX` cho lá). List con ghép vào nhiều chỗ là cùng chỉ số.
+    #[derive(Default)]
+    struct Reference {
+        nodes: Vec<(Kind, usize)>,
+        lists: Vec<Vec<usize>>,
+    }
+
+    /// List đã dựng, cùng mô hình tham chiếu và chỉ số list gốc trong mô hình.
+    pub(crate) struct Built {
+        pub(crate) list: DisplayList,
+        reference: Reference,
+        root: usize,
+    }
+
+    /// Kết quả mong đợi của mô hình (bỏ mọi nút sâu hơn trần tính từ gốc).
+    pub(crate) struct Expected {
+        tokens: Vec<Token>,
+        /// Số nút lồng ở đúng độ sâu trần + 1 (lệnh ngoài cùng vượt trần) trong cả cây.
+        pub(crate) too_deep: usize,
+        /// Như trên nhưng chỉ phần bộ vẽ duyệt (list có không quá một viewport tổ tiên).
+        pub(crate) drawn_too_deep: usize,
+        /// Có chữ trong phần giữ lại (kể cả viewport lồng viewport, như `DisplayList::has_text`).
+        pub(crate) has_text: bool,
+    }
+
+    impl Built {
+        /// Kết quả mong đợi theo mô hình tham chiếu.
+        pub(crate) fn expected(&self) -> Expected {
+            let r = &self.reference;
+            let mut out = Expected {
+                tokens: Vec::new(),
+                too_deep: 0,
+                drawn_too_deep: 0,
+                has_text: false,
+            };
+            // (list, vị trí kế tiếp, độ sâu của list, số viewport tổ tiên)
+            let mut stack = vec![(self.root, 0_usize, 0_usize, 0_usize)];
+            while let Some(top) = stack.last_mut() {
+                let (list, at, depth, viewports) = *top;
+                let Some(&node) = r.lists[list].get(at) else {
+                    stack.pop();
+                    out.tokens.push(Token::Close);
+                    continue;
+                };
+                top.1 += 1;
+                let (kind, content) = r.nodes[node];
+                let drawn = viewports <= 1;
+                match kind {
+                    Kind::Rect(_) | Kind::Text(_) => {
+                        out.tokens.push(Token::Leaf(kind));
+                        out.has_text |= matches!(kind, Kind::Text(_));
+                    }
+                    _ if depth + 1 > MAX_SEGMENT_DEPTH => {
+                        out.too_deep += 1;
+                        out.drawn_too_deep += usize::from(drawn);
+                    }
+                    _ => {
+                        out.tokens.push(Token::Open(kind));
+                        let inside = viewports + usize::from(kind == Kind::Viewport);
+                        stack.push((content, 0, depth + 1, inside));
+                    }
+                }
+            }
+            out
+        }
+
+        /// Kiểm list theo bất biến và theo mô hình: độ sâu thật (đo lại) `<= MAX_SEGMENT_DEPTH` và khớp
+        /// `depth` lưu sẵn ở mọi list con; nội dung giữ lại, tổng số lệnh bị kẹp và `has_text` khớp mô hình.
+        pub(crate) fn check(&self) -> Result<(), String> {
+            measured_depth(&self.list)?;
+            let expected = self.expected();
+            if tokens(&self.list) != expected.tokens {
+                return Err("nội dung giữ lại khác mô hình (bỏ nút sâu hơn trần từ gốc)".into());
+            }
+            let too_deep = too_deep_total(&self.list);
+            if too_deep != expected.too_deep {
+                return Err(format!(
+                    "số lệnh bị kẹp {too_deep}, mô hình {}",
+                    expected.too_deep
+                ));
+            }
+            if self.list.has_text() != expected.has_text {
+                return Err(format!("has_text khác mô hình ({})", expected.has_text));
+            }
+            Ok(())
+        }
+    }
+
+    /// Nội dung lồng của một lệnh, đọc thẳng trường (không qua `Primitive::nested`).
+    fn content_of(primitive: &Primitive) -> Option<(Kind, &DisplayList)> {
+        match primitive {
+            Primitive::Segment(s) => Some((Kind::Segment, &*s.content)),
+            Primitive::Clip(g) => Some((Kind::Clip, &*g.content)),
+            Primitive::Viewport(v) => Some((Kind::Viewport, &*v.content)),
+            Primitive::Rect(_) | Primitive::Text(_) => None,
+        }
+    }
+
+    /// Độ sâu lồng thật của `list` (mọi lệnh lồng tính một tầng), đo bằng duyệt không đệ quy và không
+    /// đọc `depth` lưu sẵn; lỗi nếu vượt trần hoặc `depth` lưu sẵn của một list con khác quy tắc đếm.
+    pub(crate) fn measured_depth(list: &DisplayList) -> Result<usize, String> {
+        let mut deepest = 0;
+        let mut pending = vec![(list, 0_usize)];
+        while let Some((list, depth)) = pending.pop() {
+            let mut local = 0;
+            for (_, content) in list.primitives.iter().filter_map(content_of) {
+                deepest = deepest.max(depth + 1);
+                local = local.max(1 + content.depth);
+                pending.push((content, depth + 1));
+            }
+            if local != list.depth {
+                return Err(format!(
+                    "depth lưu sẵn {} khác quy tắc đếm {local} ở độ sâu {depth}",
+                    list.depth
+                ));
+            }
+        }
+        if deepest > MAX_SEGMENT_DEPTH {
+            return Err(format!(
+                "độ sâu thật {deepest} vượt trần {MAX_SEGMENT_DEPTH}"
+            ));
+        }
+        Ok(deepest)
+    }
+
+    /// Tổng `too_deep` của list và mọi list con (kể cả nội dung viewport lồng).
+    pub(crate) fn too_deep_total(list: &DisplayList) -> usize {
+        let mut total = 0;
+        let mut pending = vec![list];
+        while let Some(list) = pending.pop() {
+            total += list.too_deep;
+            pending.extend(
+                list.primitives
+                    .iter()
+                    .filter_map(|p| content_of(p).map(|c| c.1)),
+            );
+        }
+        total
+    }
+
+    /// Chữ ký của list theo thứ tự vẽ (như `Built::expected`).
+    fn tokens(list: &DisplayList) -> Vec<Token> {
+        let mut out = Vec::new();
+        let mut stack = vec![list.primitives.iter()];
+        while let Some(top) = stack.last_mut() {
+            let Some(primitive) = top.next() else {
+                stack.pop();
+                out.push(Token::Close);
+                continue;
+            };
+            match (primitive, content_of(primitive)) {
+                (_, Some((kind, content))) => {
+                    out.push(Token::Open(kind));
+                    stack.push(content.primitives.iter());
+                }
+                (Primitive::Rect(r), None) => {
+                    out.push(Token::Leaf(Kind::Rect(r.rect.origin.x as u32)))
+                }
+                (Primitive::Text(t), None) => {
+                    let id = t.text.trim_start_matches('t').parse().unwrap_or(u32::MAX);
+                    out.push(Token::Leaf(Kind::Text(id)));
+                }
+                _ => unreachable!("lệnh lá chỉ có hình và chữ"),
+            }
+        }
+        out
+    }
+
+    /// Một list đang dựng và chỉ số list tương ứng trong mô hình.
+    type Pair = (DisplayList, usize);
+
+    struct Gen {
+        rng: Rng,
+        reference: Reference,
+        next_id: u32,
+    }
+
+    impl Gen {
+        fn list(&mut self) -> Pair {
+            self.reference.lists.push(Vec::new());
+            (DisplayList::new(), self.reference.lists.len() - 1)
+        }
+
+        fn record(&mut self, outer: &Pair, kind: Kind, content: usize) {
+            self.reference.nodes.push((kind, content));
+            let node = self.reference.nodes.len() - 1;
+            self.reference.lists[outer.1].push(node);
+        }
+
+        /// Không, một hoặc hai lá (hình, hoặc chữ với xác suất 1/4).
+        fn leaves(&mut self, outer: &mut Pair) {
+            for _ in 0..self.rng.below(3) {
+                self.next_id += 1;
+                let id = self.next_id;
+                let kind = if self.rng.chance(1, 4) {
+                    outer.0.push_text(TextPrimitive::new(
+                        Point::new(1.0, 1.0),
+                        format!("t{id}"),
+                        Color::WHITE,
+                        TextStyle::new(10.0),
+                    ));
+                    Kind::Text(id)
+                } else {
+                    outer.0.push_rect(RectPrimitive::new(
+                        Rect::new(Point::new(id as f32, 1.0), Size::new(1.0, 1.0)),
+                        Color::WHITE,
+                    ));
+                    Kind::Rect(id)
+                };
+                self.record(outer, kind, usize::MAX);
+            }
+        }
+
+        /// Bọc `inner` vào `outer` bằng một lệnh lồng, qua một đường dựng chọn ngẫu nhiên.
+        fn wrap(&mut self, outer: &mut Pair, inner: Pair) {
+            let (list, at) = inner;
+            let key = SegmentKey(self.rng.next_u64());
+            let area = Rect::new(Point::new(0.0, 0.0), Size::new(16.0, 16.0));
+            // Clip phủ cả đích: bộ vẽ luôn đi vào nội dung nhóm.
+            let clip =
+                ClipShape::Rect(Rect::new(Point::new(0.0, 0.0), Size::new(4_096.0, 4_096.0)));
+            let kind = match self.rng.below(7) {
+                0 => {
+                    outer.0.push_segment(SegmentPrimitive::new(key, list));
+                    Kind::Segment
+                }
+                1 => {
+                    let segment = SegmentPrimitive::new(key, Arc::new(list));
+                    outer.0.push(Primitive::Segment(segment));
+                    Kind::Segment
+                }
+                2 => {
+                    outer
+                        .0
+                        .push_viewport(ViewportPrimitive::new(area, Color::BLACK, list));
+                    Kind::Viewport
+                }
+                3 => {
+                    // Trường công khai `content` sửa sau `new`, rồi thêm qua `push`.
+                    let mut viewport =
+                        ViewportPrimitive::new(area, Color::BLACK, DisplayList::new());
+                    viewport.content = Box::new(list);
+                    outer.0.push(Primitive::Viewport(viewport));
+                    Kind::Viewport
+                }
+                _ if list.max_clip_depth() < MAX_CLIP_DEPTH => {
+                    let group = ClipGroup::new(clip, list).expect("độ sâu clip trong giới hạn");
+                    if self.rng.chance(1, 2) {
+                        outer.0.push_clip(group);
+                    } else {
+                        outer.0.push(Primitive::Clip(group));
+                    }
+                    Kind::Clip
+                }
+                _ => {
+                    outer.0.push_segment(SegmentPrimitive::new(key, list));
+                    Kind::Segment
+                }
+            };
+            self.record(outer, kind, at);
+        }
+
+        /// Chuỗi `levels` tầng bọc quanh lá ngẫu nhiên; mỗi tầng có thể thêm lá, ghép một list con dùng
+        /// chung (`Arc` chung trong segment, hoặc bản chép trong viewport) từ `shared`.
+        fn chain(&mut self, levels: usize, shared: &[(Arc<DisplayList>, usize)]) -> Pair {
+            let mut inner = self.list();
+            self.leaves(&mut inner);
+            for _ in 0..levels {
+                let mut outer = self.list();
+                self.leaves(&mut outer);
+                if !shared.is_empty() && self.rng.chance(1, 5) {
+                    let (content, at) = &shared[self.rng.below(shared.len())];
+                    let key = SegmentKey(self.rng.next_u64());
+                    if self.rng.chance(1, 3) {
+                        let area = Rect::new(Point::new(0.0, 0.0), Size::new(8.0, 8.0));
+                        let copy = DisplayList::clone(content);
+                        outer
+                            .0
+                            .push_viewport(ViewportPrimitive::new(area, Color::BLACK, copy));
+                        self.record(&outer, Kind::Viewport, *at);
+                    } else {
+                        outer
+                            .0
+                            .push_segment(SegmentPrimitive::new(key, Arc::clone(content)));
+                        self.record(&outer, Kind::Segment, *at);
+                    }
+                }
+                self.wrap(&mut outer, inner);
+                self.leaves(&mut outer);
+                inner = outer;
+            }
+            inner
+        }
+    }
+
+    /// List ngẫu nhiên (hạt `seed`): chuỗi `levels` tầng bọc (segment, nhóm clip, viewport trộn ngẫu
+    /// nhiên), ghép thêm tối đa ba list con dùng chung (mỗi list tới 90 tầng, tự nó cũng có thể chạm trần).
+    pub(crate) fn random(seed: u64, levels: usize) -> Built {
+        let mut generator = Gen {
+            rng: Rng(seed),
+            reference: Reference::default(),
+            next_id: 0,
+        };
+        let mut shared = Vec::new();
+        for _ in 0..generator.rng.below(4) {
+            let depth = generator.rng.below(91);
+            let (list, at) = generator.chain(depth, &[]);
+            shared.push((Arc::new(list), at));
+        }
+        let (list, root) = generator.chain(levels, &shared);
+        Built {
+            list,
+            reference: generator.reference,
+            root,
+        }
     }
 }

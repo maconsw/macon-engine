@@ -478,10 +478,14 @@ fn nested_viewport_is_ignored_and_repeated_frames_reuse_textures() {
         [0, 0, 255],
         "nested viewport ignored (no yellow)",
     );
+    // ADR 0017 QĐ-10: mỗi lần bỏ viewport lồng được đếm (không bỏ im lặng).
+    assert_eq!(r.resource_stats().diagnostics.viewports_skipped, 1);
     for _ in 0..20 {
         let again = render_list(&mut r, &list, 1.0);
         assert_eq!(again.max_channel_diff(&first), Some(0));
     }
+    assert_eq!(r.resource_stats().diagnostics.viewports_skipped, 21);
+    assert_eq!(r.resource_stats().diagnostics.over_budget, 0);
 }
 
 #[test]

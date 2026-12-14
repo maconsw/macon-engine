@@ -144,6 +144,7 @@
 //! - `runtime_animation.rs`: ô vuông chạy ngang trong 3 giây ở chế độ `OnDemand`, hết thời lượng thì
 //!   dừng hẹn khung (`cargo run -p macon-engine --example runtime_animation`; cần màn hình).
 
+mod damage;
 pub mod display_list;
 pub mod error;
 pub mod geometry;
