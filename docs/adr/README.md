@@ -25,9 +25,9 @@ ADR đã chấp nhận không sửa lại ý nghĩa; thay đổi quyết định
 
 | Số | Tên | Trạng thái | Tệp |
 |---|---|---|---|
-| 0013 | Texture API công khai | Đề xuất (2026-12-13) | [0013-texture-api.md](0013-texture-api.md) |
+| 0013 | Texture API công khai | Chấp nhận (2026-12-14) | [0013-texture-api.md](0013-texture-api.md) |
 | 0014 | Sở hữu GPU và SharedGpu | Chấp nhận có điều kiện (2026-12-12) | [0014-gpu-ownership-sharedgpu.md](0014-gpu-ownership-sharedgpu.md) |
-| 0015 | Hợp đồng tài nguyên GPU (G3) và hạ tầng đích vẽ dùng chung | Đề xuất (2026-12-13) | [0015-gpu-resource-contract.md](0015-gpu-resource-contract.md) |
+| 0015 | Hợp đồng tài nguyên GPU (G3) và hạ tầng đích vẽ dùng chung | Chấp nhận (2026-12-14) | [0015-gpu-resource-contract.md](0015-gpu-resource-contract.md) |
 | 0016 | Text API: font qua `Context`, font hệ thống, clipboard, đậm/nghiêng | Chấp nhận (2026-12-13) | [0016-text-api.md](0016-text-api.md) |
 | 0017 | Retained UI và Incremental Rendering | Chấp nhận (2026-12-13) | [0017-retained-ui-incremental-rendering.md](0017-retained-ui-incremental-rendering.md) |
 
@@ -42,4 +42,4 @@ Các ADR sau được mã hoặc tài liệu nhắc tới, nhưng văn bản c�
 | 0009 | `deny.toml:26` (engine không phụ thuộc UI); `tools/check_boundaries.py:2,51`; `docs/research/core-acceptance-status.md:14` |
 | 0011 | `docs/research/e3-runtime.md:3` (ghi là nằm ở repo macon-ui, trạng thái Proposed/Draft v1); `docs/research/e4-texture-api-spike.md:25` |
 
-ADR 0013 (Texture API) đã có văn bản ở thư mục này, trạng thái Đề xuất; các chỗ tham chiếu cũ (`crates/macon-engine/src/graphics/image.rs:341`, `docs/RELEASE_ALPHA_BETA.md:14`, `docs/RELEASE_NOTES.md:72`, `docs/research/e4-texture-api-spike.md:1`) trỏ tới nó. Tài liệu `docs/architecture/DEPENDENCY_RULES.md` (được `deny.toml` và `tools/check_boundaries.py` nhắc) không có trong repo này.
+ADR 0013 (Texture API) đã có văn bản ở thư mục này, trạng thái Chấp nhận (2026-12-14); các chỗ tham chiếu cũ (`crates/macon-engine/src/graphics/image.rs:341`, `docs/RELEASE_ALPHA_BETA.md:14`, `docs/RELEASE_NOTES.md:72`, `docs/research/e4-texture-api-spike.md:1`) trỏ tới nó. Tài liệu `docs/architecture/DEPENDENCY_RULES.md` (được `deny.toml` và `tools/check_boundaries.py` nhắc) không có trong repo này.

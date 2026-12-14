@@ -1,6 +1,6 @@
 # ADR 0013 — Texture API công khai
 
-- **Trạng thái:** Đề xuất (2026-12-13), chờ chủ dự án duyệt. Đã sửa theo review của chủ dự án trên PR #92 (2026-12-13, review commit `ee79942`); phần không sửa và lý do ghi ở ADR 0015 mục "Phản biện review" (một mục chung cho cả hai ADR).
+- **Trạng thái:** **Chấp nhận — 2026-12-14** (chủ dự án duyệt PR #92: "oke rồi, merge"; duyệt cả văn bản như đã đẩy, gồm các câu hỏi chủ dự án với khuyến nghị đi kèm). Trước đó: Đề xuất (2026-12-13). Đã sửa theo review của chủ dự án trên PR #92 (2026-12-13, review commit `ee79942`); phần không sửa và lý do ghi ở ADR 0015 mục "Phản biện review" (một mục chung cho cả hai ADR).
 - **Ngày:** 2026-12-13
 - **Phạm vi:**
   - API công khai cho texture của ứng dụng: handle, tạo, cập nhật, huỷ, tra cứu; dùng texture trong `DisplayList` (`Primitive::Image`); định dạng, lấy mẫu, quy ước màu và alpha của ảnh; lỗi; đường cửa sổ, headless và offscreen.

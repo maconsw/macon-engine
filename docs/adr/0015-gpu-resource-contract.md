@@ -1,6 +1,6 @@
 # ADR 0015 — Hợp đồng tài nguyên GPU (G3) và hạ tầng đích vẽ dùng chung
 
-- **Trạng thái:** Đề xuất (2026-12-13), chờ chủ dự án duyệt. Đã sửa theo review của chủ dự án trên PR #92 (2026-12-13, review commit `ee79942`, kết luận Request Changes); mục "Phản biện review" ở cuối ghi các điểm không sửa và lý do.
+- **Trạng thái:** **Chấp nhận — 2026-12-14** (chủ dự án duyệt PR #92: "oke rồi, merge"; duyệt cả văn bản như đã đẩy, gồm các câu hỏi chủ dự án với khuyến nghị đi kèm). Trước đó: Đề xuất (2026-12-13). Đã sửa theo review của chủ dự án trên PR #92 (2026-12-13, review commit `ee79942`, kết luận Request Changes); mục "Phản biện review" ở cuối ghi các điểm không sửa và lý do.
 - **Ngày:** 2026-12-13
 - **Phạm vi:**
   - **G3 — Resource Registry Contract** mà ADR 0014 mục 5 mới duyệt nguyên tắc ("chưa freeze"): sở hữu, handle có thế hệ, phân loại tài nguyên, **một** sổ ngân sách, vòng đời và giải phóng chờ, lỗi. ADR này đề nghị **freeze** phần nguyên tắc đó.
