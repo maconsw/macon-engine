@@ -16,15 +16,16 @@ impl SegmentPrimitive {
     pub fn content(&self) -> &Arc<DisplayList>;
 }
 pub enum Primitive { .., Segment(SegmentPrimitive) }   // enum đã #[non_exhaustive]
-pub const MAX_SEGMENT_DEPTH: usize = 64;                // sửa Codex e-d1-r3
+pub const MAX_SEGMENT_DEPTH: usize = 64;                // r3; r4: trần độ sâu lồng chung, kẹp lúc dựng
 impl DisplayList {
     pub fn push_segment(&mut self, segment: SegmentPrimitive);
     pub fn iter_flat(&self) -> impl Iterator<Item = &Primitive>;
+    pub fn depth(&self) -> usize;                       // sửa Codex e-d1-r4
 }
 // profile::FrameStats (struct đã #[non_exhaustive])
 pub full_redraw: bool, pub damage_rects: u32, pub damage_px: u64, pub duplicate_segment_keys: u32,
-// resource::Diagnostics (struct đã #[non_exhaustive]), sửa Codex e-d1-r3
-pub segments_too_deep: u64,
+// resource::Diagnostics (struct đã #[non_exhaustive]); r3 `segments_too_deep`, r4 đổi tên
+pub nested_too_deep: u64,
 ```
 
 - Bậc ổn định: repo không có quy ước bậc ổn định; như E-TEXTGEN, không đánh dấu.
@@ -97,20 +98,77 @@ pub segments_too_deep: u64,
   bản ghi của khung bỏ primitive có thể thiếu biên phần bị bỏ nên không bao giờ được dùng lại. Nhánh dùng
   lại là CÙNG node ở hai bản ghi, nên phép so cuối khung coi nó không đổi (trừ khi dời vị trí hay đổi thứ
   tự: vẫn cũ ∪ mới). Cuối khung, node cũ không được dùng lại trả về kho (giảm đếm `Arc`).
-- **Trần độ sâu segment (sửa Codex e-d1-r3, quyết định PM).** Bộ vẽ duyệt segment bằng đệ quy
-  (`add_list`, và `Diff::level`/`pair` khi so nhánh đổi), nên list hợp lệ lồng hàng nghìn tầng từng làm
-  tiến trình tràn stack (test cũ phải huỷ chuỗi 2 000 tầng trên luồng 64 MiB). Nay: hằng công khai
-  `display_list::MAX_SEGMENT_DEPTH` = 64 (segment ở gốc hay trong nhóm clip của gốc: độ sâu 1; nhóm clip
-  không tăng độ sâu; nội dung viewport tính lại từ 0, như độ sâu clip). Segment sâu hơn trần không được
-  vẽ (cả nhánh, không đệ quy tiếp), không panic; mỗi segment ngoài cùng vượt trần cộng một vào
-  `Diagnostics::segments_too_deep` mỗi lần vẽ. Bộ đếm này không vào `drop_mark` (tất định theo list như
-  viewport lồng, không làm khung thành `Dropped`); damage không thấy nhánh bị bỏ (nó không phủ pixel nào).
-  `push_segment` KHÔNG chặn: thay vào đó mọi thao tác trên list an toàn ở độ sâu bất kỳ: `Drop` của
-  `DisplayList` dời nội dung lồng mà nó giữ ref cuối (segment có `Arc` không ai giữ, nhóm clip, viewport)
-  lên ngăn xếp tự quản; `PartialEq` của `DisplayList` viết tay, so như `derive` nhưng bằng ngăn xếp;
-  `has_text` không đệ quy; `iter_flat` vốn không đệ quy; `Clone` chỉ chép `Arc` của segment. Riêng
-  `Debug` vẫn đệ quy (ghi ở doc). Mô hình tham chiếu `Walk` (test) áp cùng trần. Lý do 64 và số đo stack:
-  mục 5.
+- **Trần độ sâu lồng, kẹp LÚC DỰNG (sửa Codex e-d1-r3, thiết kế lại ở r4 theo quy định PM).** r3 đặt
+  trần `MAX_SEGMENT_DEPTH` = 64 ở BỘ VẼ (chỉ đếm segment, viewport tính lại từ 0) và vá từng phép duyệt
+  (`Drop`, `PartialEq`, `has_text` không đệ quy); r4 tìm ra cùng lớp lỗi qua đường khác: `loose_skeleton`
+  chép viewport bằng `derive(Clone)` đệ quy qua `Box<DisplayList>`, nên chuỗi viewport lồng sâu (hợp lệ,
+  bộ vẽ chỉ vẽ một tầng) tràn stack ngay ở khung ghi damage đầu (tái hiện trên home1: chuỗi 200 000
+  viewport, `loose_skeleton()` và `render(..)` ở mức mặc định đều "has overflowed its stack", SIGABRT).
+  Nay là BẤT BIẾN CẤU TRÚC thay vì vá từng đường:
+  - Một hằng, một quy tắc đếm: segment, nhóm clip và viewport đều là "lệnh lồng", TÍNH CHUNG; lệnh lồng
+    nằm thẳng trong list có độ sâu 1, trong nội dung lệnh lồng độ sâu `d` có độ sâu `d + 1`; viewport KHÔNG
+    tính lại từ 0. Điểm duy nhất định nghĩa: `Primitive::nesting`. Nhóm clip cũng được đếm (ngoài quy định
+    PM "segment và viewport") vì `Clone`/`Debug`/`loose_skeleton`/`add_list` cũng đệ quy qua nhóm clip; nếu
+    không đếm, đệ quy qua clip chỉ bị chặn bởi `MAX_CLIP_DEPTH` mỗi lớp viewport (16 × 65 tầng). Giới hạn
+    riêng `MAX_CLIP_DEPTH` (từ chối khi dựng) giữ nguyên.
+  - Mỗi `DisplayList` lưu `depth` (độ sâu lớn nhất, luôn `<= MAX_SEGMENT_DEPTH`) và `too_deep` (số lệnh bị
+    kẹp khỏi chính list đó). `DisplayList::push` là đường DUY NHẤT thêm lệnh (mọi `push_*` gọi nó; không có
+    `Extend`/`FromIterator`/`From`/deserialize; nội dung segment là `Arc` bất biến, nội dung clip riêng tư,
+    nội dung viewport công khai nhưng mọi `DisplayList` đều giữ bất biến và chỉ vào list qua `push`). Lệnh
+    vừa thêm làm list sâu hơn trần thì `limit_depth` bỏ mọi lệnh lồng bên trong nó ở độ sâu vượt trần (tính
+    từ list đang dựng), cùng nội dung; mỗi lệnh bị bỏ cộng một vào `too_deep` của list chứa nó. List dựng
+    từ dưới lên và "sâu hơn trần tính từ list con" kéo theo "sâu hơn trần tính từ mọi list chứa nó", nên kết
+    quả đúng bằng "bỏ mọi lệnh lồng sâu hơn trần tính từ list được vẽ" (hành vi kẹp của r3, nay với quy tắc
+    đếm chung), và tổng `too_deep` đúng bằng số lệnh lồng ngoài cùng vượt trần (lệnh bị bỏ trước đó nằm
+    trong nhánh bị bỏ sau, số của nó mất theo). Kiểm bằng mô hình tham chiếu không kẹp (mục 4).
+  - Segment có nội dung cần kẹp: `Arc::make_mut` (chép một tầng nếu `Arc` đang chia sẻ; chỗ khác dùng cùng
+    `Arc` không đổi), nên nhánh chạm trần mất phần dùng lại của damage. Chi phí kẹp: chỉ đi vào nhánh có
+    `depth` lưu sẵn lớn hơn phần còn lại của trần, đệ quy tối đa 64 tầng; list dưới trần chỉ thêm một phép
+    so và một phép `max` mỗi `push`.
+  - Bộ vẽ không còn kiểm độ sâu: `add_list` cộng `too_deep` của mỗi list nó duyệt vào
+    `Diagnostics::nested_too_deep` (đổi tên từ `segments_too_deep` của r3, vì nay đếm cả nhóm clip và
+    viewport), mỗi lần vẽ; viewport lồng trong viewport (bộ vẽ bỏ qua) không được đếm. Bộ đếm không vào
+    `drop_mark` (tất định theo list, như r3). Mô hình `Walk` (test) bỏ kiểm độ sâu theo bộ vẽ.
+  - `has_text` (kiểm "list có chữ mà thiếu `TextSystem`" của offscreen) không còn thấy chữ sâu hơn trần:
+    phần đó đã bị kẹp khỏi list, nên bộ vẽ và `has_text` cùng thấy một list (sửa Codex e-d1-r4 (3); trước
+    đó chữ chỉ nằm dưới trần làm `render(.., None)` trả `Error::Font` mà không vẽ gì và không đếm, tái hiện
+    trên home1). Một khác biệt CÓ CHỦ ĐÍCH còn lại: chữ chỉ trong viewport lồng viewport (bộ vẽ bỏ qua)
+    vẫn đòi `TextSystem`, theo hợp đồng có từ trước `tests/viewport_text.rs`
+    `text_inside_nested_viewport_without_text_system_is_an_error` ("thiếu `TextSystem` phải báo lỗi ở mọi
+    tầng"). Bản đầu của vòng này có bỏ qua cả phần đó; gate làm test này đỏ nên đã bỏ thay đổi ấy, chờ PM
+    quyết nếu muốn đổi hợp đồng.
+  - `Drop`/`PartialEq` viết tay (không đệ quy) của r3 giữ nguyên: không còn bắt buộc, nhưng rẻ và giữ huỷ
+    list lớn không phụ thuộc trần.
+  Lý do 64 và số đo stack: mục 5.
+
+### Kiểm kê phép duyệt đệ quy trên `DisplayList` (sửa Codex e-d1-r4)
+
+Mọi hàm duyệt/chép/so/huỷ/in đi vào nội dung lồng trong crate (`grep` `DisplayList`/`Primitive::` trên
+`src/`; `profile`, `headless`, `runtime`, `platform`, `gpu/surface.rs` chỉ chuyển list, không duyệt; không
+có hàm "encode" riêng, `encode_ns` là thời gian của `draw_layer`/`add_list`). "Bất biến" = độ sâu list
+`<= MAX_SEGMENT_DEPTH` (kẹp lúc dựng), nên độ sâu đệ quy `<= 65` khung.
+
+| Hàm | Đệ quy qua | Bị chặn bởi |
+|---|---|---|
+| `derive(Clone)` của `DisplayList`, `Primitive`, `ViewportPrimitive`, `ClipGroup` | viewport, nhóm clip (segment chỉ chép `Arc`) | bất biến |
+| `derive(Debug)` của `DisplayList`, `Primitive`, `ViewportPrimitive`, `ClipGroup`, `SegmentPrimitive` | cả ba | bất biến |
+| `Drop for DisplayList` | không đệ quy (ngăn xếp tự quản; `Arc` còn người giữ chỉ giảm đếm) | — |
+| `PartialEq for DisplayList` | không đệ quy (ngăn xếp); `derive(PartialEq)` của `Primitive`/`ViewportPrimitive`/`ClipGroup` và `SegmentPrimitive::eq` gọi nó đúng một tầng | — |
+| `DisplayList::has_text`, `iter_flat` (`FlatIter`) | không đệ quy (ngăn xếp) | — |
+| `max_clip_depth`, `ClipGroup::new`, `SegmentPrimitive::new` | không (đọc độ sâu clip lưu sẵn) | — |
+| `DisplayList::push` → `Primitive::limit_content` → `DisplayList::limit_depth` | cả ba, chỉ khi kẹp | tham số `budget` (`< MAX_SEGMENT_DEPTH`) |
+| `DisplayList::loose_skeleton` | nhóm clip; chép viewport bằng `Clone` | bất biến |
+| `damage::loose_eq` | nhóm clip (viewport so bằng `==`, không đệ quy) | bất biến (và `MAX_CLIP_DEPTH`) |
+| `DamageTracker::enter`/`leave`/`leaf`/`release_pending` | không (ngăn xếp `stack`/`pending` tự quản) | — |
+| `damage::Diff::level` ↔ `Diff::pair` | segment (theo node bản ghi, tức segment bộ vẽ đã duyệt) | bất biến |
+| `Gpu::add_list` | nhóm clip, segment; viewport qua `draw_layer` (một lớp, viewport lồng bỏ qua) | bất biến |
+| `OffscreenRenderer::render_locked` | `has_text` (không đệ quy) | — |
+| Chỉ test: `damage::model::flatten`, `gpu::damage_tests::{Walk::list, fresh_arcs, Reused::add}` | nhóm clip, segment, viewport | bất biến |
+
+Đường xây: chỉ `DisplayList::push` (và `push_rect/text/viewport/clip/segment`, `loose_skeleton` cũng dựng
+qua `push`). Test thuộc tính (mục 4) dựng qua mọi đường công khai, kể cả `Primitive` dựng sẵn, sửa
+`ViewportPrimitive::content` sau `new`, `Arc` nội dung dùng chung ghép nhiều chỗ, bản chép list con.
+
 - **Vẽ lại khi atlas đầy (sửa Codex e-d1-r3).** Offscreen vẽ CÙNG list lần hai khi atlas glyph đầy giữa
   khung; `FrameWork::add_damage` từng CỘNG `duplicate_segment_keys` của hai lần vẽ nên khoá trùng bị đếm
   gấp đôi. Nay ghi đè bằng số của lần vẽ sau (cùng list), đúng hợp đồng "số khoá trùng trong list của lần
@@ -163,7 +221,8 @@ nguyên: biên 24x24 = 576 px.
 | Còn khoá trùng trong một mức (dãy khoá đổi hay không, cả trong nhánh không đổi) | toàn khung `DuplicateKeys` ở MỌI khung còn khoá trùng, đếm `duplicate_segment_keys` (khoá trùng của khung này) | `duplicate_keys_force_a_full_frame_when_keys_change`, `duplicate_keys_force_full_frames_even_when_the_key_sequence_is_unchanged` |
 | Nhiều điều kiện cùng lúc | lý do theo thứ tự ưu tiên của `FullReason` | `environment_changes_…` hai hàng "ưu tiên", `renderer_reported_events_…` |
 | Atlas đầy giữa khung, offscreen vẽ lại cùng list | toàn khung `Atlas`, `duplicate_segment_keys` bằng số khoá trùng của list (không gấp đôi) | `offscreen_atlas_retry_counts_duplicate_keys_once` (GPU; đỏ trên mã cũ: 4 thay vì 2) |
-| Segment sâu hơn `MAX_SEGMENT_DEPTH` | không vẽ, không damage, `segments_too_deep` +1 mỗi lần vẽ | `offscreen_segments_deeper_than_the_cap_are_skipped_and_counted` (trần, trần + 1, 10 000 tầng; viewport tính lại từ 0), `offscreen_segment_depth_fits_a_one_mib_stack` |
+| Lệnh lồng (segment, nhóm clip, viewport) sâu hơn `MAX_SEGMENT_DEPTH` | kẹp lúc dựng: không còn trong list, không vẽ, không damage; `nested_too_deep` +1 mỗi lần vẽ cho mỗi lệnh ngoài cùng vượt trần trong phần được vẽ | `offscreen_nesting_deeper_than_the_cap_is_clamped_and_counted` (trần, trần + 1, 10 000 tầng; viewport tính chung; chuỗi 200 000 viewport), `offscreen_random_deep_lists_render_within_the_cap`, `offscreen_segment_depth_fits_a_one_mib_stack`, `nesting_depth_is_clamped_when_the_list_is_built` |
+| Chữ chỉ ở phần bị kẹp, vẽ không có `TextSystem` | vẽ phần còn lại, không lỗi, `nested_too_deep` +1; chữ ở đúng trần: `Error::Font` | `offscreen_text_check_matches_the_drawn_part` |
 | Mất device | chưa áp dụng (E-D3/E-D4) | — |
 
 `FrameStats` báo đúng damage của bộ vẽ: `offscreen_damage_covers_changed_pixels` so `full_redraw`,
@@ -209,6 +268,32 @@ nguyên: biên 24x24 = 576 px.
 | Bỏ `DuplicateKeys` | `duplicate_keys_force_full_frames_even_when_the_key_sequence_is_unchanged` (khung có khoá trùng không còn toàn khung) | — (cảnh ngẫu nhiên không sinh khoá trùng) |
 | Dùng lại nhánh vô điều kiện (cả khi môi trường đổi hoặc khung trước bỏ primitive) | `branches_recorded_in_a_dropped_frame_…` (biên thiếu lọt sang khung sau: damage chỉ còn biên mới) | hạt 15 bước 5 (xoá): pixel (185, 29) |
 | Dùng lại nhánh dù clip đổi | `reusing_a_branch_requires_the_same_clip` (oracle đỏ) | KHÔNG bắt được trong 48 hạt × 30 bước (ca hiếm), nên kiểm bằng bảng tất định |
+
+- **Bất biến độ sâu (sửa Codex e-d1-r4).** `display_list::deep` (chỉ test) sinh list ngẫu nhiên: chuỗi
+  `levels` tầng bọc (0, 1, 7, 63, 64, 65, 300, 3 000), mỗi tầng chọn ngẫu nhiên một đường dựng: `push_segment`,
+  `push(Primitive::Segment(..))` với `Arc`, `push_viewport`, `ViewportPrimitive::new` rồi sửa trường
+  `content` và `push(Primitive::Viewport(..))`, `push_clip`/`push(Primitive::Clip(..))` (độ sâu clip đầy
+  thì segment); thêm lá (hình, chữ) và ghép tối đa ba list con dùng chung (mỗi list tới 90 tầng, tự chạm
+  trần) bằng `Arc` chung trong segment hoặc bản chép trong viewport. Song song dựng mô hình tham chiếu
+  KHÔNG kẹp (kho nút, không đệ quy). Phép kiểm (`Built::check`): độ sâu thật đo lại không đệ quy
+  `<= MAX_SEGMENT_DEPTH` và `depth` lưu sẵn đúng quy tắc ở MỌI list con; chữ ký nội dung giữ lại bằng
+  chữ ký mô hình sau khi bỏ mọi nút sâu hơn trần tính từ gốc; tổng `too_deep` bằng số nút lồng ở độ sâu
+  trần + 1 của mô hình; `has_text` bằng mô hình (chữ trong phần giữ lại). Test:
+  `random_lists_of_any_depth_keep_the_depth_invariant` (48 hạt; thêm chép, `==`, `{:?}`, huỷ,
+  `loose_skeleton`, `iter_flat`, ba khung damage của bộ vẽ CPU tham chiếu, gồm một khung `fresh_arcs`) và
+  `offscreen_random_deep_lists_render_within_the_cap` (GPU, 12 hạt, ba khung mỗi hạt ở mức mặc định:
+  `nested_too_deep` tăng đúng số mô hình cho phần được vẽ). Cả hai chạy trên luồng test với stack MẶC
+  ĐỊNH (không luồng 64 MiB).
+- **Đột biến độ sâu** (hook `cfg(test)` theo luồng `DEPTH_MUTATION` trong `display_list.rs`), mỗi cái làm
+  phép kiểm đỏ ở ít nhất một trong 64 hạt × 150 tầng (`depth_mutations_are_caught_by_the_property_check`;
+  chỉ dựng và đo không đệ quy, nên list đột biến vẫn huỷ an toàn):
+
+| Đột biến | Bắt bởi |
+|---|---|
+| `push` không kẹp viewport (`ViewportNotClamped`) | `depth_mutations_…` |
+| Viewport đếm riêng, nội dung tính lại từ 0 như r3 (`ViewportCountedApart`) | `depth_mutations_…` |
+| `push_segment` thêm thẳng vào list, không qua `push` (`SegmentBypassesPush`) | `depth_mutations_…` |
+| Nhóm clip không tăng độ sâu: một tầng đệ quy không được đếm (`ClipNotCounted`) | `depth_mutations_…` |
 
 ## 5. Đo
 
@@ -337,6 +422,30 @@ chạy hỏng ngay trước đó lúc 06:06 ghi 5,8). 10 000 segment, ms, min–
   đúng cảnh đó (mỗi lớp lồng tiếp tới 10 000 tầng, có chữ ở tầng sâu nhất được vẽ) trên luồng 1 MiB ở bản
   debug: không tràn, `segments_too_deep` = 4 sau hai khung. Chưa đo trên Windows/MSVC (khung có thể khác).
 
+**Đo lại sau sửa Codex e-d1-r4.** Mã damage không đổi; đổi liên quan: `DisplayList` thêm hai trường
+(`depth`, `too_deep`; 24 → 40 B), `push` thêm một phép so và một `max`, `Walk`/`add_list` bỏ phép kiểm độ
+sâu. Cùng cách đo như trên: `46b1913` (đầu vòng, "trước") và cây r4 ("sau") build thành hai tệp chạy riêng
+(md5 khác nhau), chạy xen kẽ trước/sau 5 lần mỗi bản, home1, phiên 07:26–07:27 UTC. Máy BẬN: load average
+13,2 lúc bắt đầu, 14,7 lúc kết thúc (r3 đo ở khoảng 4); cột "chỉ duyệt" vì vậy 1,0–2,0 ms (r3: 0,96–1,03).
+10 000 segment, "không đổi", ms, min–max (trung vị):
+
+| | p50 nóng | p95 nóng | p50 lạnh |
+|---|---:|---:|---:|
+| trước (`46b1913`) | 0,0818–0,2498 (0,1108) | 0,141–0,876 | 0,0789–0,1579 |
+| sau (r4) | **0,0931–0,1420 (0,1277)** | 0,153–0,755 | 0,0940–0,1318 |
+
+- **Mục tiêu 0,2 ms p50: vẫn ĐẠT** ở 5/5 lần chạy của bản sau (tối đa 0,142 ms). Bản trước có một lần
+  0,250 ms trong cùng phiên, nên dao động ở phiên này là do tải máy. Trung vị sau cao hơn trước khoảng
+  0,017 ms (4/5 cặp liền nhau sau chậm hơn ở p50 lạnh); với tải này không kết luận được đó là do mã
+  (phần damage không đổi; nghi vấn duy nhất là bố cục bộ nhớ của `DisplayList` lớn hơn). Chưa đo lại lúc
+  máy rảnh. Một lần chạy riêng bản sau trước đó (07:22, load 15,3–16,5) cho p50 nóng 0,279 / 0,133 /
+  0,127 / 0,124 / 0,107 ms (lần đầu vượt 0,2 ms trong lúc tải cao nhất).
+- Stack (`offscreen_segment_depth_fits_a_one_mib_stack`, dòng `MEASURED`, home1): debug 12 488 B ở độ sâu
+  1, 189 896 B ở độ sâu 64, **2 816 B mỗi tầng**; release 4 904 B, 45 224 B, **640 B mỗi tầng**. Từ r4 độ
+  sâu tính chung nên cảnh xấu nhất trong trần là 64 tầng TỔNG (không còn 64 ở gốc cộng 64 trong viewport):
+  khoảng 190 KB ở debug trên stack 1 MiB. Test vẽ cảnh đó (gốc và viewport đều kẹp đúng trần, có chữ ở
+  tầng sâu nhất được vẽ) trên luồng 1 MiB: không tràn, `nested_too_deep` = 4 sau hai khung.
+
 ## 6. Giới hạn
 
 - Biên phần rời của một mức là một hộp bao: đổi một hình rời có thể báo cả vùng bao mọi hình rời của
@@ -354,11 +463,11 @@ chạy hỏng ngay trước đó lúc 06:06 ghi 5,8). 10 000 segment, ms, min–
 - Đường nhanh (gốc lười, chỉ so mục `displaced`) chỉ có ở MỨC GỐC: mức con được ghi lại thì ghi mọi mục
   như trước. Ở gốc, mục đầu tiên không dùng lại tại chỗ buộc chép phần đầu và các mục sau đi đường thường
   (mục 5, "đổi 1").
-- Segment sâu hơn `MAX_SEGMENT_DEPTH` (64) không được vẽ (đếm ở `segments_too_deep`). Huỷ, so `==`,
-  chép, `iter_flat` an toàn ở mọi độ sâu (test `deep_lists_drop_compare_and_scan_without_recursion`:
-  10 000 tầng segment, và 10 000 tầng viewport/clip/segment xen nhau, trên luồng test 2 MiB); `{:?}` vẫn
-  đệ quy. Viewport lồng viewport (có từ trước E-D1) nay cũng huỷ và so không đệ quy, nhưng `Clone` của
-  nó vẫn chép sâu đệ quy (không đổi ở vòng này).
+- Lệnh lồng sâu hơn `MAX_SEGMENT_DEPTH` (64, segment/nhóm clip/viewport tính chung) bị kẹp lúc dựng
+  (đếm ở `nested_too_deep` mỗi lần vẽ). Đây là ĐỔI HÀNH VI so với r3 ở hai chỗ: nhóm clip nay tính một
+  tầng, và nội dung viewport không tính lại từ 0; một list hợp lệ ở r3 (vd. 64 segment trong viewport
+  trong 64 segment) nay mất phần sâu hơn 64. List chạm trần trả chi phí kẹp mỗi lần `push` ở tầng ngoài
+  (đi dọc nhánh sâu nhất, tối đa 64 tầng) và mất dùng lại damage ở nhánh bị chép.
 - Oracle mô hình hoá điều kiện môi trường và nội dung list, KHÔNG mô hình hoá việc bỏ primitive vì ngân
   sách hay atlas đầy (hai đường này kiểm ở mức tracker và bằng một test GPU cho `Dropped`).
 
@@ -397,6 +506,20 @@ chạy hỏng ngay trước đó lúc 06:06 ghi 5,8). 10 000 segment, ms, min–
 - Golden và ví dụ headless không đổi: không có ảnh golden nào được ghi lại; các test golden trong lượt
   test workspace ở trên vẫn xanh; `cargo run -p macon-engine --locked --example runtime_headless --
   --software --check` in `CHECK OK: 62 khung khớp ảnh dựng trực tiếp`.
+- home1, sau sửa Codex e-d1-r4 (cây trước khi commit, cùng nội dung các commit r4), cùng lệnh gate trên
+  (thêm `set -o pipefail` để mã thoát của `cargo test` không bị `grep` che): xanh (`REMOTE_EXIT=0`); lib
+  555 qua, 5 bỏ qua (`#[ignore]`); 37 dòng `test result: ok`, không có `FAILED`, `panicked`, `SKIPPED` hay
+  `HANG`; ranh giới OK; `runtime_headless --software --check` in `CHECK OK: 62 khung khớp ảnh dựng trực
+  tiếp`. Cục bộ: `python tools/generate_codemap.py --check` khớp, `python tools/check_boundaries.py` OK.
+  Lần gate đầu của vòng này ĐỎ ở `tests/viewport_text.rs`
+  `text_inside_nested_viewport_without_text_system_is_an_error` (bản đầu cho `has_text` bỏ qua viewport lồng
+  viewport); đã bỏ thay đổi đó (mục 2), lần gate thứ hai xanh như trên. Đột biến (in `MUTATION`):
+  `ViewportNotClamped` hạt 4 "độ sâu thật 65 vượt trần 64"; `ViewportCountedApart` hạt 0 "depth lưu sẵn 1
+  khác quy tắc đếm 6"; `SegmentBypassesPush` hạt 7 "độ sâu thật 66"; `ClipNotCounted` hạt 0 "depth lưu
+  sẵn 59 khác quy tắc đếm 60". Tái hiện trước khi sửa (test tạm, không commit, ở `46b1913`): chuỗi 200 000
+  viewport, `loose_skeleton()` trên luồng test và `render(.., None)` ở mức mặc định đều "has overflowed its
+  stack" (SIGABRT); chữ chỉ ở segment độ sâu 65, `render(.., None)` trả `Error::Font`, `segments_too_deep`
+  tăng 0.
 - **Chờ chạy:** đường cửa sổ thật (`gpu/surface.rs` gọi cùng `Gpu::draw`, nên `Context::frame_stats()`
   có damage, nhưng chưa chạy trên cửa sổ thật); Windows và GPU phần cứng; atlas đầy trên GPU thật
   (`Atlas` chỉ kiểm ở mức tracker).
@@ -418,6 +541,16 @@ chạy hỏng ngay trước đó lúc 06:06 ghi 5,8). 10 000 segment, ms, min–
   `Diagnostics::segments_too_deep`, huỷ/so list an toàn ở mọi độ sâu, bỏ luồng 64 MiB trong test; số đo
   stack và ngưỡng tràn thật ở mục 5; ngân sách damage đo lại 0,077–0,081 ms p50 (vẫn đạt); (3) watchdog
   test không tính thời gian chờ khoá GPU vào hạn chạy; (4) rustdoc khoá trùng đồng bộ với hợp đồng.
+- Vòng sửa Codex e-d1-r4: (1, chặn) thiết kế lại trần độ sâu thành bất biến lúc dựng: segment, nhóm clip
+  và viewport tính chung một độ sâu, `DisplayList::push` kẹp, mọi phép duyệt đệ quy (kể cả `derive(Clone)`,
+  `derive(Debug)`) bị chặn theo cấu trúc; bảng kiểm kê ở mục 2, test thuộc tính và đột biến ở mục 4.
+  `Diagnostics::segments_too_deep` đổi tên `nested_too_deep`, thêm `DisplayList::depth()`. Đổi hành vi so
+  với r3 (mục 6): nhóm clip tính một tầng, viewport không tính lại từ 0. (2) watchdog của test 1 MiB tạo
+  trong luồng vẽ; test mới chứng minh watchdog ở luồng cha báo oan và watchdog ở luồng chờ khoá thì không.
+  (3) chữ sâu hơn trần không còn gây `Error::Font`. CẦN PM QUYẾT: chữ chỉ trong viewport lồng viewport
+  (bộ vẽ không vẽ) vẫn đòi `TextSystem` theo hợp đồng có từ trước (`tests/viewport_text.rs`); muốn đồng
+  nhất hẳn với bộ vẽ thì phải đổi hợp đồng đó. Ngân sách damage đo lại khi máy bận: 0,093–0,142 ms p50
+  (vẫn đạt, mục 5).
 - Biên phần rời theo hộp bao mỗi mức (mục 6): E-D2 có thể tách theo lệnh nếu số đo cho thấy cần.
 - Mục "Quyết định của PM về ngân sách" của vòng trước (đề xuất chấp nhận 0,25 ms, chờ chủ dự án) không
   còn cần: số đo mới đạt mục tiêu ban đầu, nên đã bỏ mục đó.
