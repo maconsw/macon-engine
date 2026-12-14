@@ -1104,7 +1104,7 @@ fn check_scaled_results() -> Result<(), String> {
         RRect::sharp(1.0, 0.0, 2.0, 1.0),
         RRect::sharp(0.0, 1.0, 1.0, 2.0),
         RRect::sharp(-2.0, 0.0, -1.0, 1.0),
-        RRect::new(0.0, 0.0, 0.0, 0.0, 1.0),
+        RRect::new(0.0, 0.0, 0.0, 0.0, 2.0),
     ];
     for shape in cases {
         let got = shape.scaled(f64::MAX);
