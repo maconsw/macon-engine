@@ -23,7 +23,7 @@
 - Tài liệu `RectPrimitive` hứa: "để thêm trường sau này (vd. `Paint` ở E5.6) không phá mã người dùng" (`display_list.rs:38-40`). Lời hứa này **chỉ đúng khi trường mới là `Copy`** (mục 1.2).
 - `ClipGroup` dựng bằng `ClipGroup::new(shape, content) -> Result<Self, Error>`, kiểm hình và độ sâu lồng ngay khi dựng (`display_list.rs:215-246`), trần `MAX_CLIP_DEPTH = 16` (`:24`). Trường riêng tư, đọc bằng getter (`:207-213`, `:248-256`). `ClipShape` chỉ có `Rect`, cạnh cứng bằng scissor (`:188-194`).
 - `DisplayList` derive `Clone, Default, PartialEq` (`display_list.rs:308`). Toạ độ trong `ClipGroup` là toạ độ của cha; toạ độ trong `ViewportPrimitive::content` là cục bộ (`:173`).
-- Trong crate có `match` đầy đủ trên `Primitive` (vd. `DisplayList::has_text`, `display_list.rs:358-365`; `Gpu::add_list`, `gpu/draw.rs:196-206`): thêm biến thể phải sửa các chỗ này.
+- Trong crate có `match` đầy đủ trên `Primitive` (vd. `DisplayList::has_text`, `display_list.rs:358-365`; `Gpu::add_list`, `gpu/draw.rs:198-322`): thêm biến thể phải sửa các chỗ này. `max_clip_depth` chỉ nhìn `Primitive::Clip`, các biến thể khác cho 0 (`display_list.rs:346-355`).
 - Không có transform trong display list: dp đổi sang pixel vật lý bằng cách nhân `scale` (`gpu/instance.rs:36-40`; `gpu/target.rs:5-7` làm tròn lên kích thước).
 - `Primitive::Segment` (ADR 0017 QĐ-7) và `Primitive::Image` (ADR 0013 QĐ-7) **chưa** có trên `main`.
 
@@ -43,7 +43,12 @@
 
 ### 1.4 Người dùng bên ngoài đang dựa vào `RectPrimitive: Copy`
 
-- macon-ui `origin/main` `275cdd8`, `crates/macon-ui/tests/engine_contract.rs:177-185`: gọi `plain.rounded(6.0)` (lấy `self` theo giá trị) rồi vẫn dùng `plain`, kèm chú thích "`RectPrimitive` là `Copy`: giá trị gốc không đổi". Bỏ `Copy` làm test này không biên dịch. Các chỗ khác trong `src/` của macon-ui (`paint.rs:171`, `:331`, `:374`, `:397`; `icons.rs:260`) **chưa kiểm** có dựa vào `Copy` hay không (cần biên dịch thử).
+- macon-ui `origin/main` `275cdd8`:
+  - `crates/macon-ui/tests/engine_contract.rs:177-185`: gọi `plain.rounded(6.0)` (lấy `self` theo giá trị) rồi vẫn dùng `plain`, kèm chú thích "`RectPrimitive` là `Copy`: giá trị gốc không đổi"; `:190-211` dùng lại `base` nhiều lần.
+  - Mã thư viện: `crates/macon-ui/src/widgets/tabs.rs:1130` `Primitive::Rect(r) => painter.rect(*r)` (chép ra khỏi tham chiếu).
+  - Test: `crates/macon-ui/tests/canvas.rs:209`, `tests/scroll.rs:1351`, `tests/tabs.rs:348` (`Primitive::Rect(r) => … *r`).
+- Trong engine: `tests/hardening_repro.rs:177-179`, `tests/hardening_repro2.rs:168-170`, `tests/qa_p5_budget.rs:167-169` đẩy cùng một `RectPrimitive` trong vòng lặp.
+- Bỏ `Copy` làm các chỗ trên không biên dịch. Danh sách đầy đủ chỉ có khi biên dịch thử (**chưa kiểm**).
 
 ### 1.5 Ràng buộc kế thừa (không bàn lại)
 
@@ -81,7 +86,7 @@
 
 - **Khoảng cách** (offset, spread, bevel, thickness, bán kính): dp, cùng hệ toạ độ với primitive chứa nó (toạ độ của cha với `RectPrimitive` và nội dung `Layer`; cục bộ trong viewport như hôm nay). Đổi sang pixel vật lý bằng `× scale`, **không làm tròn** (hình và bóng vẽ bằng SDF nên vị trí lẻ pixel hợp lệ, như `gpu/instance.rs:36-40`).
 - **σ** (độ lệch chuẩn Gaussian): dp. `σ_px = σ_dp × scale`.
-  - `σ_px < SIGMA_IDENTITY_PX` (đề xuất 0,25 px, chốt ở WP-BLUR bằng golden) ⇒ hiệu ứng là phép đồng nhất: không tạo pass, không đếm `effects_skipped`. Bóng giải tích với σ đó vẽ như bóng sắc.
+  - `σ_px < SIGMA_IDENTITY_PX` (đề xuất 0,25 px, chốt ở WP-BLUR bằng golden) ⇒ **bước làm mờ** bị bỏ (không pass mờ, không đếm `effects_skipped`). Chỉ `Blur` khi đó là phép đồng nhất hoàn toàn. Các hiệu ứng khác giữ phần còn lại: `DropShadow` vẫn là bóng sắc dịch `offset`; `Backdrop` vẫn áp bão hoà, độ sáng, tint, hạt; `BoxShadow` vẽ như bóng sắc.
   - σ kẹp vào `[0, MAX_EFFECT_SIGMA_DP]` (đề xuất 64 dp, Q17); NaN ⇒ 0.
   - Bán kính ảnh hưởng (để mở rộng biên) là `3σ`.
 - **Quy đổi CSS**, chỉ trong hàm dựng tên `css`: `box-shadow` và `drop-shadow()` dùng "blur radius" `b` với `σ = b / 2`; `filter: blur(r)` và `backdrop-filter: blur(r)` dùng `σ = r`. Hai quy ước khác nhau của CSS là lý do lưu σ thay vì "bán kính".
@@ -112,7 +117,7 @@ Ngữ nghĩa:
 
 - **Lớp** là một nhóm lệnh được vẽ như **một ảnh**, rồi ghép vào cha **một lần** với `opacity` (FX2, FX3). Lớp mang hình (`shape`, tuỳ chọn), danh sách hiệu ứng và gợi ý cache.
 - **Nội dung:** `Arc<DisplayList>` (như `SegmentPrimitive` của ADR 0017 QĐ-7: dùng lại giữa các khung không clone, nhận "không đổi" bằng `Arc::ptr_eq` rồi `PartialEq`). Toạ độ nội dung là toạ độ của cha (như `ClipGroup`, khác viewport).
-- **Hình (`shape`):** `LayerShape::RoundedRect { rect, radius }` (`#[non_exhaustive]`, về sau thêm squircle/path). Có hình thì: (1) nội dung bị cắt theo hình **có khử răng cưa** (mặt nạ SDF lúc ghép, khác `ClipShape::Rect` cạnh cứng); (2) hình là vùng của backdrop/refraction (QĐ-5, QĐ-7). Không có hình thì vùng của lớp là **biên nội dung** (engine tính, hình chữ nhật, không bo) và nội dung không bị cắt.
+- **Hình (`shape`):** `LayerShape::RoundedRect { rect, radius }` (`#[non_exhaustive]`, về sau thêm squircle/path). Có hình thì: (1) nội dung bị cắt theo hình **có khử răng cưa** (mặt nạ SDF lúc ghép, khác `ClipShape::Rect` cạnh cứng); (2) hình là vùng của backdrop/refraction (QĐ-5, QĐ-7). Không có hình thì vùng của lớp là **biên nội dung** (engine tính, hình chữ nhật, không bo) và nội dung không bị cắt. **`Backdrop` và `Refraction` bắt buộc có hình** (lỗi khi dựng, QĐ-9), như kế hoạch 4.5 ("trên lớp có hình"): vùng nền của chúng không được phụ thuộc vào nội dung.
 - **Thứ tự dựng ảnh của lớp** (cố định, không phụ thuộc thứ tự trong danh sách hiệu ứng ngoài bước 3):
   1. **Tầng nền (backdrop):** nếu lớp có `Backdrop` (và tuỳ chọn `Refraction`): lấy mẫu những gì đã vẽ **phía sau** lớp trong cùng gốc backdrop (QĐ-5), áp `BackdropFilter`/`Refraction`, cắt theo hình.
   2. **Nội dung** vẽ lên trên tầng nền, cắt theo hình nếu có.
@@ -121,8 +126,8 @@ Ngữ nghĩa:
 - **Clip của tổ tiên** chỉ áp ở bước 4 (như CSS: nội dung ngoài clip vẫn góp vào blur ở mép). Vùng target của lớp = (biên nội dung ∪ hình) mở rộng theo lề hiệu ứng, **giao** với (clip tổ tiên ∩ đích) mở rộng cùng lề; nên một danh sách cuộn dài trong lớp mờ không tạo target lớn hơn vùng thấy cộng lề.
 - **Lề hiệu ứng** (để tính biên, damage và vùng thu): `Blur`: `3σ`; `DropShadow`: `3σ + |offset|`; `Backdrop`: vùng thu = hình + `3σ` (kẹp vào đích); `Refraction`: thêm `MAX_REFRACTION_OFFSET_DP` (QĐ-7).
 - **Lớp không cần target** (vẽ thẳng vào cha, kết quả như vẽ nội dung trực tiếp) khi và chỉ khi `opacity == 1`, không hiệu ứng, và không có hình hoặc hình là chữ nhật bán kính 0 trùng lưới pixel (đổi thành scissor). Quy tắc tất định, nên `targets_created` dự đoán được.
-- **`opacity == 0`** ⇒ lớp không vẽ, không pass, không đếm `effects_skipped` (không phải lùi). Lớp rỗng hoặc ngoài đích ⇒ không target (bộ đếm `layers_culled`).
-- **Lồng:** lớp trong lớp được, trần `MAX_LAYER_DEPTH` (đề xuất 8, Q17), kiểm khi dựng như `MAX_CLIP_DEPTH` (`display_list.rs:235-240`), đếm qua `Clip` và `Layer` (không qua viewport: viewport có target và đếm riêng). Lớp trong nội dung viewport được.
+- **`opacity == 0`** ⇒ lớp không vẽ, không pass, không đếm `effects_skipped` (không phải lùi). Lớp **rỗng** (không nội dung **và** không hình) hoặc có vùng (sau lề hiệu ứng) nằm ngoài đích ⇒ không target (bộ đếm `layers_culled`). Lớp có hình mà không có nội dung (tấm kính trơn) **không** rỗng.
+- **Lồng:** lớp trong lớp được, trần `MAX_LAYER_DEPTH` (đề xuất 8, Q17), kiểm khi dựng như `MAX_CLIP_DEPTH` (`display_list.rs:235-240`). **Độ sâu lớp** đếm số `Layer` lồng nhau, đi **xuyên** qua `Clip` (clip không tính là một mức lớp), không đi vào viewport (viewport có target và đếm riêng). **Độ sâu clip** (`MAX_CLIP_DEPTH`) phải đi xuyên qua `Layer` (toạ độ và chồng clip của nội dung lớp là của cha), nên `max_clip_depth` (`display_list.rs:346-355`, hôm nay chỉ nhìn `Clip`) được mở rộng cho `Layer`. Lớp trong nội dung viewport được.
 - **Damage (ADR 0017 QĐ-8):** lớp là **khối nguyên** như viewport (ADR 0017 QĐ-10, ADR 0015 QĐ-13): mọi thay đổi trong nội dung, tham số hiệu ứng hay `opacity` làm hỏng **cả** biên đã mở rộng của lớp, cũ ∪ mới. Đây là đề xuất bổ sung cho ADR 0017 QĐ-8 (mục 11, M-9).
 
 ### QĐ-4 — Gợi ý cache: `CacheHint`
@@ -137,7 +142,9 @@ Ngữ nghĩa:
 - **`Effect::Backdrop(BackdropFilter)`**: tầng nền của lớp là ảnh **những gì đã vẽ phía sau** lớp, mờ σ, áp ma trận màu (bão hoà, độ sáng), phủ `tint`, cộng nhiễu hạt, viền sáng trong (tuỳ chọn), cắt theo hình (QĐ-3).
 - **Gốc backdrop** (theo ngữ nghĩa "Backdrop Root" của CSS Filter Effects 2): backdrop chỉ thấy nội dung đã vẽ trước nó **trong gốc gần nhất**. Gốc là: danh sách cấp cao nhất của khung (đọc `R`, ADR 0015 QĐ-9); **mỗi lớp tổ tiên cần target** (QĐ-3); **mỗi viewport** (đọc target của viewport). Hệ quả có tài liệu: một bảng kính nằm trong lớp có `opacity < 1` chỉ thấy nội dung của lớp đó, không thấy nền trang (như CSS). Muốn làm mờ dần một bảng kính, đặt `opacity` lên **chính** lớp có `Backdrop`.
 - **Backdrop chồng backdrop** thấy bảng phía dưới (đã vẽ trước trong cùng gốc), như CSS.
-- **Đọc gốc không phải `R`** (lớp, viewport): kế hoạch pass chép vùng thu sang target tạm trước khi lấy mẫu (`PassWork::Copy`, ADR 0015 QĐ-7, vì không pass nào vừa đọc vừa ghi cùng target). Backdrop lồng **không** cần `R`.
+- **Đọc gốc không phải `R`** (lớp, viewport): kế hoạch pass chép vùng thu sang target tạm trước khi lấy mẫu (`PassWork::Copy`, ADR 0015 QĐ-7, vì không pass nào vừa đọc vừa ghi cùng target). Backdrop lồng **không đọc** `R`.
+- **Chọn đường và `R` (giữ nguyên ADR 0015 QĐ-9):** mọi backdrop, ở gốc hay lồng, được tính là "pass đọc cảnh" cho quy tắc tồn tại `R` và cho bộ chọn đường. Khung có backdrop vì vậy đi F (hoặc C khi `a = 0`), không đi D, trừ khi `R` không có vì ngân sách. Làm thế để không thêm ngoại lệ vào QĐ-9 (cái giá: `R` có thể được cấp dù chỉ có backdrop lồng; đếm được qua `backdrops` và `ResourceStats`). Khi `R` không có (đường D, phương án lùi của QĐ-9): backdrop ở **gốc cấp cao nhất** lùi; backdrop **lồng** vẫn chạy được vì gốc của nó là target lớp/viewport.
+- **Gốc bị lùi:** nếu lớp tổ tiên là gốc của một backdrop lồng mà chính lớp đó lùi (không có target, QĐ-8), backdrop lồng lùi theo (màu đặc), vì không còn gốc để đọc.
 - **Trần:** `MAX_BACKDROPS` (đề xuất 8 mỗi khung, D-9 → Q9), đếm mọi backdrop chạy thật trong khung (mọi gốc). Backdrop thứ 9 trở đi theo thứ tự vẽ dùng phương án lùi, đếm `effects_skipped`. Thứ tự vẽ là tất định nên tập bị lùi tất định.
 - **Damage:** ADR 0015 QĐ-9 áp nguyên: khung có ít nhất một backdrop và `a > 0` vẽ toàn khung (kể cả backdrop lồng, để thận trọng).
 
@@ -145,8 +152,9 @@ Ngữ nghĩa:
 
 - **`Blur`**: Gaussian σ trên ảnh nội dung (premultiplied, kẹp cạnh trong vùng target). Biên mở rộng `3σ`. Cài đặt (kế hoạch WP-BLUR): tách hai pass, hạ độ phân giải `d` theo σ; API không lộ `d`.
 - **`DropShadow`**: lấy kênh alpha của ảnh hiện tại, mờ σ, dịch `offset`, nhân `color` (cả alpha), ghép **dưới** ảnh. Không có `spread` (nới alpha của nội dung bất kỳ cần phép giãn hình thái, ngoài phạm vi; bóng có spread của hình chữ nhật dùng QĐ-2).
-- **`ColorMatrix`**: ma trận 4×5 hàng chính (như `feColorMatrix`), áp lên **RGBA không nhân alpha, tuyến tính**, rồi kẹp `[0, 1]` và nhân alpha lại. Hàm dựng: `identity`, `saturate(s)`, `brightness(b)`, `contrast(c)`, `grayscale(g)`, `then(other)` (ghép). Phần tử không hữu hạn ⇒ ma trận đồng nhất. Gộp vào pass ghép, không thêm pass (kế hoạch WP-GLASS).
-- **`Noise`**: hạt đơn sắc trung bình 0, biên độ `amount ∈ [0, 1]`, cộng vào RGB premultiplied theo tỷ lệ alpha (không đổi alpha, không tô vùng trong suốt). Giá trị hạt là hàm băm của `(toạ độ pixel vật lý tương đối với góc trên-trái của vùng lớp đã làm tròn về pixel nguyên, seed)`: tất định, không đồng hồ, không RNG hệ thống (K10); hạt đi cùng lớp khi lớp di chuyển nguyên pixel, đứng yên khi nội dung phía sau cuộn (Q16). Gộp vào pass ghép.
+- **`ColorMatrix`**: ma trận 4×5 hàng chính (như `feColorMatrix`), áp lên **RGBA không nhân alpha, tuyến tính**, rồi kẹp `[0, 1]` và nhân alpha lại. Hàm dựng: `identity`, `saturate(s)`, `brightness(b)`, `contrast(c)`, `grayscale(g)`, `then(other)` (ghép). Phần tử không hữu hạn ⇒ ma trận đồng nhất.
+- **`Noise`**: hạt đơn sắc trung bình 0, biên độ `amount ∈ [0, 1]`, cộng vào RGB premultiplied theo tỷ lệ alpha (không đổi alpha, không tô vùng trong suốt). Giá trị hạt là hàm băm của `(toạ độ pixel vật lý tương đối với một gốc neo, seed)`. **Gốc neo** là góc trên-trái của hình lớp (nếu có) hoặc của biên nội dung **chưa cắt** theo clip tổ tiên, làm tròn về pixel nguyên; không phải góc của vùng target (vùng target bị clip tổ tiên cắt, nên hạt sẽ trượt khi bảng cuộn qua mép clip). Tất định, không đồng hồ, không RNG hệ thống (K10); hạt đi cùng lớp khi lớp di chuyển nguyên pixel, đứng yên khi nội dung phía sau cuộn (Q16).
+- **Gộp pass:** `ColorMatrix` và `Noise` nằm **cuối** danh sách (sau mọi `Blur`/`DropShadow`) được gộp vào pass ghép, không thêm pass (kế hoạch WP-GLASS). Đứng trước một `Blur`/`DropShadow` thì chạy thành pass riêng (đếm `effect_passes`), để thứ tự danh sách luôn đúng nghĩa; khi đó chúng có phương án lùi riêng (QĐ-8).
 - Tối đa `MAX_EFFECTS_PER_LAYER` bộ lọc nội dung (đề xuất 4, Q17); vượt ⇒ lỗi khi dựng (QĐ-9).
 
 ### QĐ-7 — `Refraction` (khúc xạ)
@@ -154,7 +162,10 @@ Ngữ nghĩa:
 - **Tên công khai:** `Refraction` (D-6 → Q6). Tài liệu công khai **không** dùng cụm "Liquid Glass"; "liquid glass" chỉ được dùng như mô tả trong tài liệu nội bộ của PM.
 - **Mô hình** (kế hoạch 4.7, chốt ở đây): hình lớp là SDF; hồ sơ độ cao tấm kính lồi `h(d)` phẳng ở giữa, cong trong dải viền rộng `bevel` (`d` = khoảng cách tới mép); pháp tuyến từ `∇h`; tia nhìn vuông góc màn hình khúc xạ một lần qua lớp dày `thickness`, chiết suất `ior` (Snell, xấp xỉ mỏng); độ lệch UV `Δ` dùng để lấy mẫu **tầng nền đã mờ** của `Backdrop` cùng lớp. `dispersion > 0` ⇒ ba lần lấy mẫu với chiết suất khác nhau cho R, G, B. `specular` = cường độ phản xạ gương (Fresnel Schlick + đèn hướng cố định).
 - **Bắt buộc có `Backdrop` trong cùng lớp** (khúc xạ là cách lấy mẫu tầng nền); thiếu ⇒ lỗi khi dựng (QĐ-9). Tối đa một `Refraction` mỗi lớp.
-- **Bản đồ dịch chuyển** (FX12, tuỳ chọn): `with_displacement(TextureHandle)`: kênh R/G của texture (ADR 0013) cho `Δ` thay vì SDF, ánh xạ lên vùng hình. Texture `Pending` dùng bình thường (ADR 0013 QĐ-5); handle chết hoặc `Failed` ⇒ phương án lùi của refraction (QĐ-8), đếm `effects_skipped`; mục cache lớp đưa `(handle, content_revision)` vào tập phụ thuộc (ADR 0015 QĐ-11).
+- **Bản đồ dịch chuyển** (FX12, tuỳ chọn): `with_displacement(TextureHandle)`: kênh R/G của texture (ADR 0013) cho `Δ` thay vì SDF, ánh xạ lên vùng hình. Texture `Pending` dùng bình thường (ADR 0013 QĐ-5); handle chết hoặc `Failed` ⇒ phương án lùi của refraction (QĐ-8), đếm `effects_skipped`.
+  - **Đổi nội dung bản đồ phải hiện ở khung kế** (ADR 0013 QĐ-6 và bảng 4.1), kể cả khi `Arc<DisplayList>` không đổi. Damage do tài nguyên của ADR 0015 QĐ-13 hiện chỉ ghi **quad ảnh**. ADR này mở rộng: bản ghi khung lưu thêm `(TextureHandle, content_revision, biên đã mở rộng của lớp)` cho mỗi bản đồ dịch chuyển đã dùng, vào cùng chỉ mục ngược `handle → các biên`. Revision đổi (nhận `update_texture`, `Failed`, `destroy_texture`) ⇒ biên của lớp vào damage. Khi `Failed`/huỷ, engine **yêu cầu một khung** nếu lớp đang hiển thị, như hàng `Failed` của bảng ADR 0013 4.1.
+  - Mục cache lớp đưa `(handle, content_revision)` vào tập phụ thuộc (ADR 0015 QĐ-11).
+  - Đây là đề xuất bổ sung ADR 0015 QĐ-13 (mục 11, M-21).
 - **Giới hạn (ghi vào rustdoc):** chỉ khúc xạ nội dung **đã vẽ phía sau** trong cùng gốc backdrop, cùng khung; không thấy nội dung vẽ sau, không thấy ngoài đích; `|Δ| ≤ MAX_REFRACTION_OFFSET_DP` (đề xuất 64 dp), ngoài vùng thu thì kẹp cạnh (kéo màu); một lần khúc xạ, không phản xạ trong, không bóng đổ thật, không phải dò tia 3D; hoạt ảnh do ứng dụng đổi tham số mỗi khung, mỗi khung có refraction tốn như một khung có backdrop.
 
 ### QĐ-8 — Phương án lùi bắt buộc
@@ -163,13 +174,15 @@ Ngữ nghĩa:
 |---|---|---|---|
 | `RectPrimitive` paint gradient | Tô `fill` (màu lùi) cùng hình, cùng viền | Buffer paint của khung vượt trần (`MAX_FRAME_PAINT_STOPS`, đề xuất 65.536 stop, chưa đo) hoặc ngân sách. Quad của chính hình không vừa thì bỏ hình như hôm nay (`rects_dropped`, `gpu/draw.rs:202-206`) | `effects_skipped` (Q20: đếm paint chung với hiệu ứng) |
 | Bóng ngoài/trong của hình | Không bóng; hình vẫn vẽ | Ngân sách instance cho quad bóng | `effects_skipped` |
-| `Layer` (chỉ opacity/hình, không hiệu ứng) | Vẽ nội dung thẳng vào cha; `opacity` nhân vào **từng** primitive (sai ở chỗ chồng nhau, có tài liệu); hình chữ nhật bo góc ⇒ cắt bằng scissor theo hình bao | Không cấp được target lớp sau thang hạ (ADR 0015 QĐ-4) | `effects_skipped` (1 cho lớp) |
+| Cả `Layer` (không cấp được target lớp) | Vẽ nội dung thẳng vào cha; `opacity` nhân vào **từng** primitive (sai ở chỗ chồng nhau, có tài liệu); hình bo góc ⇒ cắt bằng scissor theo hình bao. Mọi bộ lọc nội dung của lớp bị bỏ (như hàng của chúng); `Backdrop` ⇒ màu lùi đặc trong hình (không cần target); `Refraction` lùi cùng | Không cấp được target lớp sau thang hạ (ADR 0015 QĐ-4) | 1 cho lớp **cộng** 1 cho mỗi hiệu ứng của lớp không chạy đủ (quy tắc đếm bên dưới) |
 | `Blur` | Nội dung không mờ | Sau bậc `1/8` vẫn thiếu (ADR 0015 QĐ-10) | `effects_degraded` mỗi bậc; `effects_skipped` khi lùi |
 | `DropShadow` | Không bóng | Như `Blur` | như `Blur` |
-| `ColorMatrix` | Nội dung không đổi màu | Chỉ khi cả lớp lùi (gộp trong pass ghép) | `effects_skipped` |
+| `ColorMatrix` | Nội dung không đổi màu | Gộp trong pass ghép: chỉ khi cả lớp lùi. Pass riêng (QĐ-6): không cấp được target của pass đó | `effects_skipped` |
 | `Noise` | Không hạt | Như `ColorMatrix` | `effects_skipped` |
-| `Backdrop` (gồm preset `glass`) | Hình tô **màu lùi đặc** (`fallback`, mặc định `tint` với alpha 1), cùng hình, cùng mặt nạ SDF; nội dung lớp vẫn vẽ | Không có `R` (đường D, ADR 0015 QĐ-9); vượt `MAX_BACKDROPS`; thiếu tài nguyên sau bậc `1/8` | `effects_skipped`; bậc hạ: `effects_degraded` |
+| `Backdrop` (gồm preset `glass`) | Hình tô **màu lùi đặc** (`fallback`, mặc định `tint` với alpha 1), cùng hình, cùng mặt nạ SDF; nội dung lớp vẫn vẽ | **Ở gốc cấp cao nhất:** không có `R` (đường D, ADR 0015 QĐ-9). **Lồng:** lớp/viewport gốc của nó lùi hoặc không có target (QĐ-5). **Mọi backdrop:** vượt `MAX_BACKDROPS`; thiếu tài nguyên sau bậc `1/8` | `effects_skipped`; bậc hạ: `effects_degraded` |
 | `Refraction` | Backdrop không khúc xạ (glass thường) | Thiếu tài nguyên cho vùng thu mở rộng; bản đồ dịch chuyển chết/`Failed`; backdrop của lớp đã lùi (khi đó cả hai lùi về màu đặc) | `effects_skipped` |
+
+- **Quy tắc đếm `effects_skipped`** (để test đặt giá trị chính xác): +1 cho **mỗi** hiệu ứng (phần tử của danh sách, bóng của hình, paint gradient) không chạy ở dạng đầy đủ hay hạ mà dùng phương án lùi, **và** +1 cho lớp khi chính lớp lùi. Ví dụ: lớp có `Backdrop` + `Refraction` mà backdrop lùi ⇒ +2; lớp có `Blur` không cấp được target ⇒ +2 (lớp và `Blur`). Hiệu ứng bị bỏ vì là phép đồng nhất (QĐ-1) hoặc `opacity == 0` không đếm.
 
 - Mỗi hàng có test "thiếu ngân sách ⇒ ảnh phương án lùi, khung `Ok`" (kế hoạch mục 6 cổng 5): so với ảnh tham chiếu CPU của phương án lùi.
 - Thứ tự hạ cho một lớp: hạ độ phân giải blur/backdrop trước (ADR 0015 QĐ-10), rồi lùi **từng hiệu ứng** theo thứ tự ngược độ tốn (Refraction → Backdrop → bộ lọc nội dung), cuối cùng mới lùi cả lớp.
@@ -184,11 +197,11 @@ Một biến thể mới, cộng thêm: **`Error::InvalidEffect(String)`** (Q13)
 |---|---|
 | Số thực không hữu hạn hoặc ngoài miền trong tham số (σ, offset, spread, opacity, amount, ior, …) | **Kẹp**, NaN ⇒ giá trị trung tính (σ 0, opacity 0, ior 1, amount 0); **không lỗi** (như `RectPrimitive::effective_*`, `display_list.rs:96-105`, và `ImagePrimitive::with_opacity` của ADR 0013) |
 | Phần tử ma trận màu không hữu hạn | Ma trận đồng nhất; không lỗi |
-| Hơn `MAX_EFFECTS_PER_LAYER` bộ lọc nội dung; hơn một `Backdrop` hoặc một `Refraction`; `Refraction` không có `Backdrop` | `Error::InvalidEffect` từ `LayerPrimitive::with_effects` |
+| Hơn `MAX_EFFECTS_PER_LAYER` bộ lọc nội dung; hơn một `Backdrop` hoặc một `Refraction`; `Refraction` không có `Backdrop`; `Backdrop`/`Refraction` trên lớp không có hình | `Error::InvalidEffect` từ `LayerPrimitive::with_effects` (hình phải đặt bằng `with_shape` **trước**; `with_shape` không bỏ được hình, nên bất biến giữ được) |
 | Lồng lớp vượt `MAX_LAYER_DEPTH` | `Error::InvalidEffect` từ `LayerPrimitive::new` |
 | Hình lớp không hữu hạn, rộng/cao `<= 0` | `Error::InvalidEffect` từ `LayerShape::rounded_rect` |
 | Gradient sai | `Error::InvalidGradient` (đã có, `error.rs:59`) |
-| Vượt ngân sách lúc vẽ, thiếu `R`, vượt `MAX_BACKDROPS`, texture dịch chuyển chết | **Không lỗi**: phương án lùi + đếm (QĐ-8). Offscreen cũng **không** trả `Error::Budget` vì hiệu ứng lùi (khác primitive bị bỏ vì ngân sách hôm nay: `over_budget` tăng thì `render` trả lỗi, `offscreen.rs:417-419`): hiệu ứng lùi vẫn cho ảnh hợp lệ, nên **không** cộng `Diagnostics::over_budget` |
+| Vượt ngân sách lúc vẽ, thiếu `R`, vượt `MAX_BACKDROPS`, texture dịch chuyển chết | **Không lỗi**: phương án lùi + đếm (QĐ-8). Offscreen cũng **không** trả `Error::Budget` vì hiệu ứng lùi (khác primitive bị bỏ vì ngân sách hôm nay: `over_budget` tăng thì `render` trả lỗi, `offscreen.rs:417-419`): hiệu ứng lùi vẫn cho ảnh hợp lệ, nên **không** cộng `Diagnostics::over_budget`. Đây là ngoại lệ có chủ đích của ADR 0015 QĐ-4 bước 6 ("tài nguyên nhóm Khung ⇒ … `Error::Budget` (offscreen)"), áp riêng cho target hiệu ứng có phương án lùi (mục 11, M-7). Tài liệu `over_budget` (`resource.rs:111`, "Trong các mục bị bỏ ở trên") sửa thành "trong `glyphs_dropped`…`rects_dropped`", và hai trường mới đặt **sau** nó |
 
 - Vì sao không dùng `InvalidClip`/`InvalidGradient` cho lớp: thông điệp và nhánh `match` của ứng dụng nên phân biệt được nguồn lỗi; thêm biến thể vào enum `#[non_exhaustive]` là cộng thêm.
 
@@ -199,7 +212,8 @@ Một biến thể mới, cộng thêm: **`Error::InvalidEffect(String)`** (Q13)
   - `effects_degraded`, `effects_skipped`: cùng nghĩa với `Diagnostics`, **tính trong lần thử** (tiền lệ `buffers_created`, `profile.rs:189-191`), để test đặt kỳ vọng mỗi khung mà không trừ hai ảnh chụp;
   - `layers` (lớp được ghép qua target), `layers_flattened` (lớp vẽ thẳng theo QĐ-3), `layers_culled` (rỗng/ngoài đích/`opacity == 0`);
   - `backdrops` (backdrop chạy thật), `shadows` (bóng giải tích đã vẽ, ngoài + trong).
-- Mọi bộ đếm là tất định với cùng cảnh, cùng scale, cùng ngân sách: dùng làm cổng CI (K11, kế hoạch mục 6 cổng 3).
+- Mọi bộ đếm là tất định khi **mọi** đầu vào sau giống nhau: cảnh, scale, ngân sách và hạn mức `GpuLayer`, trạng thái pool/sổ/cache lớp từ các khung trước (như `FrameStats` đã ghi "cùng trạng thái cache", `profile.rs:160`), trạng thái `TextureStatus` của texture được tham chiếu, và đồng hồ dùng cho lịch thử lại (ADR 0015 QĐ-15). Test dùng đồng hồ giả và chuỗi khung cố định; dùng làm cổng CI (K11, kế hoạch mục 6 cổng 3).
+- `pinned_over_quota_bytes` (ADR 0015 QĐ-14) cũng ở `FrameStats`; ADR này không đổi nó.
 
 ### QĐ-11 — Nhóm API (ADR 0018 QĐ-13) và quy tắc web
 
@@ -240,7 +254,9 @@ pub struct RectPrimitive {
     pub fill: Color,
     pub corner_radius: f32,
     pub border: Option<Border>,
-    /// Gradient của nền. `None`: tô `fill`. Không bao giờ là `Paint::Solid` (đã chuẩn hoá vào `fill`).
+    /// Gradient của nền. `None`: tô `fill`. `with_paint` không bao giờ đặt `Paint::Solid` (chuẩn hoá
+    /// vào `fill`); trường công khai vẫn gán thẳng được, nên lúc vẽ `Some(Paint::Solid(c))` được xử lý
+    /// như `fill = c` (chuẩn hoá lại, không lỗi).
     pub paint: Option<Paint>,
     pub shadow: Option<BoxShadow>,
     pub inner_shadow: Option<BoxShadow>,
@@ -282,6 +298,9 @@ impl BoxShadow {
 #[non_exhaustive]
 pub enum LayerShape {
     /// Hình chữ nhật bo góc (dp); bán kính kẹp [0, min(w, h)/2]. Mặt nạ SDF có khử răng cưa.
+    /// Biến thể `#[non_exhaustive]`: ngoài crate không dựng bằng literal, phải qua `rounded_rect`
+    /// (nơi kiểm lỗi). `#[non_exhaustive]` trên enum không chặn việc dựng biến thể.
+    #[non_exhaustive]
     RoundedRect { rect: Rect, radius: f32 },
 }
 impl LayerShape {
@@ -411,7 +430,7 @@ impl Refraction {
 ```
 - **Giá trị đề xuất của `glass(tint)`** (chưa xem bằng mắt, chốt ở M-V3): `sigma` 20 dp, `saturation` 1,8, `brightness` 1,0, `noise` 0,03, `highlight` 0,35, `fallback` = `tint` với alpha 1. Bóng ngoài của bảng kính **không** nằm trong preset: dùng `RectPrimitive::with_shadow` (ví dụ 5.3), vì bóng ngoài nằm ngoài hình và không là một phần của tầng nền.
 - `Refraction` phụ thuộc `TextureHandle` của ADR 0013 (`graphics/texture.rs`, WP-T1). Nếu WP-REFRACT tới trước khi `TextureHandle` công khai, trường `displacement` và `with_displacement` thêm sau (cộng thêm nhờ `#[non_exhaustive]`).
-- Bất biến số dùng làm test (kế hoạch WP-REFRACT): `thickness = 0` hoặc `ior = 1` ⇒ ảnh khớp backdrop trần ≤ 1/255; hình đối xứng ⇒ trường dịch chuyển đối xứng; `dispersion = 0` ⇒ ba kênh cùng `Δ`.
+- Bất biến số dùng làm test (kế hoạch WP-REFRACT): `thickness = 0` **và** `specular = 0` ⇒ ảnh khớp backdrop trần ≤ 1/255 (với `specular > 0` số hạng Fresnel vẫn cộng sáng, nên không khớp); hình đối xứng ⇒ trường dịch chuyển đối xứng; `dispersion = 0` ⇒ ba kênh cùng `Δ`. `ior = 1` cho `Δ = 0` theo mô hình nhưng không là bất biến test (Fresnel ở `ior = 1` phụ thuộc cách cài).
 
 ### 4.5 Thống kê (cộng thêm, struct đã `#[non_exhaustive]`)
 
@@ -509,7 +528,7 @@ Thời gian GPU timestamp trên RTX 5060, p95 của 200 khung sau 5 khung khởi
 | Blur | toàn màn hình, 8 < σ ≤ 64 px | ≤ 0,5 / ≤ 0,9 ms | `d=2`: 3,96 / 7,03; `d=4`: 0,99 / 1,76 MiB | WP-BLUR |
 | DropShadow | chữ 1 dòng, σ = 4 dp | ≤ 0,1 ms | — | WP-BLUR |
 | Backdrop | 4 bảng × 25% màn hình, σ = 24 px, gồm chép `R` | ≤ 1,5 / ≤ 2,5 ms | tạm ≤ 2 MiB (1080p, `d = 4`) ngoài `R` (7,91 / 14,06 MiB) | WP-SCENE, WP-BACKDROP |
-| Glass | thêm so với backdrop trần | ≤ 0,1 / ≤ 0,15 ms | 0 thêm | WP-GLASS |
+| Glass | thêm so với backdrop trần | ≤ 0,1 / ≤ 0,15 ms | — (kế hoạch không nêu; suy ra từ "một pass `Composite`", chưa kiểm) | WP-GLASS |
 | Glass | scene "Glass Dashboard" 1440p | ≤ 1,7 ms | — | WP-GLASS (M-V3) |
 | Refraction | thêm mỗi phần tử 25% màn hình so với glass (1080p) | ≤ 0,3 ms | như backdrop + bản đồ dịch chuyển (`AppTexture`) | WP-REFRACT |
 | Refraction | 3 điều khiển 1440p | ≤ 2 ms tổng | — | WP-REFRACT (M-V4) |
@@ -522,7 +541,7 @@ Thời gian GPU timestamp trên RTX 5060, p95 của 200 khung sau 5 khung khởi
 
 ## 7. Phá API và di chuyển
 
-**Phá (chỉ nếu Q12 chọn (A)):** `RectPrimitive` mất `Copy`. Thủ tục: G0 (ADR 0013 K12; ADR 0017 mục 5): (1) PR thêm `with_paint`/`with_shadow`/`with_inner_shadow` khi `RectPrimitive` vẫn `Copy`, gradient chưa vẽ được (`paint` chưa có trường); (2) macon-ui bỏ dựa vào `Copy` (`engine_contract.rs:177-185` và chỗ trình biên dịch báo); (3) PR thêm trường `paint`, bỏ `Copy`, ghi `docs/RELEASE_NOTES.md`; (4) macon-ui bump `rev`, chạy `engine-compat`. Cách sắp này là đề xuất; PM lập lịch.
+**Phá (chỉ nếu Q12 chọn (A)):** `RectPrimitive` mất `Copy`. Thủ tục: G0 (ADR 0013 K12; ADR 0017 mục 5), theo thứ tự WP của kế hoạch (WP-GRAD rồi WP-SHADOW): (1) **trước** WP-GRAD: macon-ui và test của engine bỏ dựa vào `Copy` (các chỗ ở mục 1.4 và chỗ trình biên dịch báo; thêm `.clone()` là đủ), không đổi API engine; (2) WP-GRAD thêm trường `paint` **cùng** `with_paint`, bỏ `Copy`, cùng lúc vẽ được gradient (không công khai `with_paint` trước khi vẽ được, mục 9), ghi `docs/RELEASE_NOTES.md`; macon-ui bump `rev`, chạy `engine-compat`; (3) WP-SHADOW thêm `shadow`/`inner_shadow` và `with_shadow`/`with_inner_shadow` (cộng thêm, `BoxShadow` là `Copy`). Cách sắp này là đề xuất; PM lập lịch.
 
 **Cộng thêm:** `Primitive::Layer`, `LayerPrimitive`, `LayerShape`, `CacheHint`, `LayerId`, `DisplayList::push_layer`, mô-đun `graphics::effect`, `Error::InvalidEffect`, trường mới của `RectPrimitive`, `Diagnostics`, `FrameStats`.
 
@@ -537,11 +556,11 @@ Thời gian GPU timestamp trên RTX 5060, p95 của 200 khung sau 5 khung khởi
 | # | Test | Loại | WP |
 |---|---|---|---|
 | X1 | Hàm dựng kẹp: σ/opacity/amount/ior NaN, âm, vô cực, quá trần ⇒ giá trị trung tính hoặc trần; `with_paint(Solid)` chuẩn hoá | CPU | WP-GRAD, WP-SHADOW, WP-LAYER |
-| X2 | `with_effects` lỗi đúng: 5 bộ lọc nội dung; 2 `Backdrop`; 2 `Refraction`; `Refraction` không `Backdrop`; lồng `MAX_LAYER_DEPTH + 1` (qua `Clip` và `Layer`) | CPU | WP-LAYER |
+| X2 | `with_effects` lỗi đúng: 5 bộ lọc nội dung; 2 `Backdrop`; 2 `Refraction`; `Refraction` không `Backdrop`; `Backdrop` trên lớp không hình; lồng `MAX_LAYER_DEPTH + 1` (xuyên `Clip`); độ sâu clip vượt `MAX_CLIP_DEPTH` xuyên `Layer` | CPU | WP-LAYER |
 | X3 | `css` ⇔ `new`: `BoxShadow::css(.., blur, ..)` có σ = blur/2; `Blur::css(r)` có σ = r | CPU | WP-SHADOW, WP-BLUR |
 | X4 | Mỗi hàng của bảng QĐ-8: ép thiếu ngân sách / không `R` / vượt `MAX_BACKDROPS` / texture dịch chuyển chết ⇒ ảnh bằng tham chiếu CPU của phương án lùi, khung `Ok`, offscreen **không** `Err`, `effects_skipped` đúng giá trị | GPU lavapipe + CPU | mỗi WP |
 | X5 | Group opacity: hai hình chồng nhau trong lớp opacity 0,5 khác hẳn opacity từng hình ở điểm chồng; khớp tham chiếu CPU ≤ 3/255 | GPU lavapipe | WP-LAYER |
-| X6 | Gốc backdrop: bảng kính trong lớp opacity < 1 chỉ thấy nội dung lớp; bảng chồng bảng thấy bảng dưới; backdrop lồng không tạo `R` | GPU lavapipe + bộ đếm | WP-BACKDROP |
+| X6 | Gốc backdrop: bảng kính trong lớp opacity < 1 chỉ thấy nội dung lớp; bảng chồng bảng thấy bảng dưới; khung chỉ có backdrop lồng vẫn đi F (không D); ép thiếu `R` ⇒ backdrop ở gốc lùi, backdrop lồng vẫn chạy; lớp gốc lùi ⇒ backdrop lồng lùi | GPU lavapipe + bộ đếm | WP-BACKDROP |
 | X7 | Bộ đếm `FrameStats` của QĐ-10 có giá trị kỳ vọng chính xác cho cảnh mẫu (lớp phẳng hoá, lớp rỗng, 9 backdrop) | GPU lavapipe | WP-LAYER, WP-BACKDROP |
 | X8 | Nhiễu tất định: hai lần chạy bằng tuyệt đối; dịch lớp nguyên pixel ⇒ hạt đi theo | GPU lavapipe | WP-GLASS |
 | X9 | Bất biến refraction (4.4) | GPU lavapipe | WP-REFRACT |
@@ -556,7 +575,7 @@ Mỗi tệp test GPU mới thêm đúng một dòng `GPU_TESTS`. Test GPU chạy
 - **API:** như mục 7. Không kiểu `wgpu`/`winit` nào lộ ra; `check_boundaries` không cần luật mới (kiểu mới ở `graphics/` và `display_list.rs`, dữ liệu thuần).
 - **Làn mã:** phần API (`display_list.rs`, `graphics/effect.rs`, `error.rs`) chạm cùng tệp với WP-GRAD/WP-SHADOW (làn L-DRAW của kế hoạch). Đề xuất: mỗi WP thêm đúng phần API nó vẽ được (WP-GRAD: `paint`; WP-SHADOW: `BoxShadow`; WP-LAYER: `Layer`, `Blur`/`DropShadow` khai báo nhưng chưa có thì lùi …). **Không** công khai kiểu mà engine chưa vẽ được, trừ khi phương án lùi của nó đã cài và có test (để API không hứa điều chưa làm).
 - **Rủi ro:**
-  - R-1 Bỏ `Copy` của `RectPrimitive` làm vỡ mã macon-ui ngoài chỗ đã thấy (chưa biên dịch thử).
+  - R-1 Bỏ `Copy` của `RectPrimitive` làm vỡ mã macon-ui (gồm mã thư viện `widgets/tabs.rs:1130`) và test của engine (mục 1.4), có thể cả chỗ chưa thấy (chưa biên dịch thử).
   - R-2 Kích thước `Primitive` tăng khi `RectPrimitive` mang `Option<Paint>` và hai bóng; list lớn tốn bộ nhớ hơn (chưa đo `size_of`). Giảm: đo ở WP-GRAD; nếu đáng kể, đổi `paint` sang `Option<Box<Paint>>` trước khi freeze.
   - R-3 Ngữ nghĩa gốc backdrop (QĐ-5) làm người dùng ngạc nhiên khi bọc kính trong lớp mờ dần. Giảm: rustdoc, ví dụ 5.3, test X6.
   - R-4 Hiệu ứng thẩm mỹ (glass, refraction) cần vài vòng chỉnh; tham số preset đổi sau khi đã công khai. Giảm: preset ghi rõ "giá trị có thể đổi giữa các bản 0.x"; tham số tường minh (`new` + `with_*`) là hợp đồng, preset thì không.
@@ -601,13 +620,13 @@ Mỗi mục: chỗ, nội dung lệch, cách ADR này xử lý. Không mục nà
 
 | # | ADR | Chỗ | Lệch | Xử lý |
 |---|---|---|---|---|
-| M-1 | 0015, 0013 | 0015 phạm vi ("kế hoạch PM gọi là ADR 0018"); 0013 mục 4.3 ("ENGINE-FX-PLAN của PM gọi là ADR 0018") | Số ADR hiệu ứng nay là 0019; 0018 là Web platform | Ghi ở phần đầu ADR này. Không sửa 0013/0015 (đã chấp nhận); chủ dự án có thể cho thêm dòng trỏ |
+| M-1 | 0015, 0013 | 0015 phạm vi ("kế hoạch PM gọi là ADR 0018"); 0013 mục 4.3 ("ENGINE-FX-PLAN của PM gọi là ADR 0018") | Số ADR hiệu ứng nay là 0019; 0018 là Web platform. Thêm: dòng README mà nhánh ADR 0018 (`9c2e8f5`) thêm vào ghi "ADR 0013 và 0015 nhắc 'ADR hiệu ứng' không kèm số", **sai** với hai chỗ trích ở cột trước | Ghi ở phần đầu ADR này. Không sửa 0013/0015 (đã chấp nhận); chủ dự án có thể cho thêm dòng trỏ. Dòng README của nhánh 0018 nên sửa khi merge (dòng chỉ mục 0019 của nhánh này cũng sẽ xung đột với dòng 0018 ở cùng chỗ trong bảng; PM giải khi rebase) |
 | M-2 | 0013 | 4.3 "chốt khi có ADR hiệu ứng công khai" cho cơ chế `render_to_texture` ở cửa sổ | ADR này không chốt `render_to_texture` | Q21; ghi rõ ngoài phạm vi |
 | M-3 | 0015 | QĐ-7 `LayerDesc { bounds, clip: ClipShape, opacity, effects: SmallVec<[Effect; 2]>, cache: Option<LayerKey> }` | (a) ADR này dùng `LayerShape` (mặt nạ SDF) chứ không `ClipShape` (scissor); (b) `Effect` công khai có 6 biến thể, có `Noise`; (c) `SmallVec` cần phụ thuộc mới (ADR 0017 Q7); (d) `cache: Option<LayerKey>` là khoá nội bộ, `CacheHint::Retain(LayerId)` là gợi ý công khai | `LayerDesc` là dạng nội bộ dựng từ `LayerPrimitive`; WP-LAYER cập nhật chữ ký nội bộ (QĐ-7 của 0015 là `pub(crate)`, chưa freeze). Không mâu thuẫn hợp đồng |
 | M-4 | 0015 | QĐ-6 danh sách phương án lùi (shadow, blur lớp, backdrop/glass, refraction) | ADR này thêm phương án lùi cho `DropShadow`, `ColorMatrix`, `Noise`, lớp không hiệu ứng, và paint gradient; đếm paint lùi vào `effects_skipped` mở rộng nghĩa "hiệu ứng bị bỏ" của QĐ-6 | Cộng thêm, cùng nguyên tắc; nghĩa mở rộng nêu ở Q20 |
 | M-5 | 0015 | QĐ-10 "độ phân giải xử lý blur `1 → 1/2 → 1/4 → 1/8`" là bậc hạ; QĐ-15 `Reduced(bậc)` so với `Full` | Kế hoạch WP-BLUR chọn `d` theo σ ngay ở chất lượng đầy đủ, nên `Full` của σ lớn đã là `1/4` hay `1/8`; đọc QĐ-10 theo chữ thì đó đã là "hạ" | QĐ-8: `Full` = `d_σ`; `Reduced(k)` = `d_σ × 2^k`, trần `1/8`. Đây là cách đọc, cần chủ dự án xác nhận khi duyệt ADR này |
-| M-6 | 0015 | QĐ-9: `R` muốn có khi "khung có pass đọc cảnh"; backdrop đọc `R` | ADR này: backdrop lồng trong lớp/viewport đọc target của gốc, không đọc `R` | Làm rõ: "pass đọc cảnh" chỉ là backdrop ở gốc cấp cao nhất. Quy tắc vẽ toàn khung khi có backdrop (QĐ-9) vẫn áp cho mọi backdrop |
-| M-7 | 0015 | QĐ-6 bảng lỗi: offscreen "OOM thật ⇒ `Error::Budget`"; hôm nay primitive bị bỏ vì ngân sách (`over_budget` tăng) làm offscreen trả lỗi (`offscreen.rs:417-419`; ADR 0013 QĐ-6 cũng ghi bất đối xứng này) | ADR này: hiệu ứng lùi **không** làm offscreen trả `Err` | Khớp QĐ-6 ("Hiệu ứng bị bỏ … khung `Ok`"); khác hành vi của hình bị bỏ, có chủ đích (ảnh lùi vẫn hợp lệ). Hệ quả cài đặt: hiệu ứng lùi **không** cộng `Diagnostics::over_budget`. Ghi ở QĐ-9 |
+| M-6 | 0015 | QĐ-9: `R` muốn có khi "khung có pass đọc cảnh"; "khung có backdrop không đi đường D … trường hợp duy nhất là phương án lùi khi không có `R`" | ADR này: backdrop lồng trong lớp/viewport đọc target của gốc, không đọc `R`. Nếu coi backdrop lồng không phải "pass đọc cảnh" thì khung chỉ có backdrop lồng sẽ đi D, trái câu trích | QĐ-5 giữ nguyên 0015: **mọi** backdrop là "pass đọc cảnh" cho tồn tại `R` và chọn đường (F/C, không D trừ khi thiếu `R`). Khác biệt duy nhất: khi đi D vì thiếu `R`, backdrop lồng vẫn chạy (không cần `R`), chỉ backdrop ở gốc lùi. Đây là chi tiết thêm vào QĐ-9, không đổi quy tắc chọn đường |
+| M-7 | 0015 | QĐ-6 bảng lỗi ("Hiệu ứng bị bỏ … khung `Ok`") **và** QĐ-4 bước 6 ("tài nguyên nhóm Khung ⇒ bỏ phần đó, đếm `Diagnostics` (cửa sổ) hoặc `Error::Budget` (offscreen, như nay)"); target lớp là `EffectTransient`, nhóm Khung (QĐ-3). Hôm nay primitive bị bỏ vì ngân sách làm offscreen trả lỗi (`offscreen.rs:417-419`) | Hai câu của 0015 cho hai kết quả khác nhau ở offscreen khi target hiệu ứng bị từ chối. ADR này chọn: hiệu ứng lùi **không** làm offscreen trả `Err` | Theo QĐ-6 (cụ thể hơn cho hiệu ứng) và nguyên tắc 4 của 0015; QĐ-4 bước 6 hiểu là áp cho tài nguyên nhóm Khung **không có** phương án lùi (đọc về, MSAA đã hạ hết). Hiệu ứng lùi **không** cộng `Diagnostics::over_budget`; sửa tài liệu `over_budget` (`resource.rs:111`) như QĐ-9. Cần chủ dự án xác nhận cách đọc khi duyệt ADR này |
 | M-8 | 0013 | QĐ-5/QĐ-6: texture `Failed` hay handle chết ⇒ **bỏ primitive**, đếm `images_skipped` (H4) | Texture dịch chuyển chết: ADR này **không** bỏ lớp, chỉ lùi refraction, đếm `effects_skipped` (không `images_skipped`, vì không có primitive ảnh bị bỏ) | Cùng tinh thần H4 (không lỗi khung, không mang tài nguyên khác); khác bộ đếm có chủ đích |
 | M-9 | 0017 | QĐ-8 "biên là biên của quad thật"; danh sách "vẽ toàn khung khi" | 0017 không biết `Primitive::Layer`: lớp cần biên mở rộng theo lề hiệu ứng và là khối nguyên (QĐ-3 ở trên) | Đề xuất bổ sung QĐ-8 của 0017 (như ADR 0015 mục 9.2). Chưa có hiệu lực tới khi chủ dự án duyệt |
 | M-10 | 0017 | Q5 (9.1): `iter_flat` phải bảo toàn ngữ nghĩa clip | Lớp không trải phẳng được mà giữ opacity/hiệu ứng | Đề xuất `iter_flat` trả `Primitive::Layer` như nút đục (mục 7). Cần thống nhất với E-D1 (`iter_flat` chưa có trên `main`) |
@@ -621,6 +640,9 @@ Mỗi mục: chỗ, nội dung lệch, cách ADR này xử lý. Không mục nà
 | M-18 | Kế hoạch | 4.5 `Effect::Backdrop{σ, tint, saturation}`; 4.6 "nhiễu" là phần của glass; 4.0 liệt kê `Effect::Noise` riêng | ADR này: `BackdropFilter` struct (có `brightness`, `noise`, `highlight`, `fallback`) + `Effect::Noise` là bộ lọc nội dung | Chữ ký ở ADR này thay chữ ký phác của kế hoạch |
 | M-19 | Kế hoạch | 4.6 "hạt cố định theo toạ độ pixel vật lý" | ADR này: tương đối với góc lớp | Q16 |
 | M-20 | Kế hoạch | 4.1 WP-GRAD "tính vào ngân sách instance", không nêu phương án lùi | ADR này: lùi về `fill`, đếm `effects_skipped` | Q20 |
+| M-21 | 0015, 0013 | 0015 QĐ-13: damage do tài nguyên chỉ ghi "mỗi quad ảnh đã phát"; 0013 QĐ-6 và bảng 4.1: nội dung mới hiện ở khung kế trên mọi đường, `Failed` yêu cầu một khung | Bản đồ dịch chuyển (`Refraction::with_displacement`) không phải quad ảnh: chỉ theo QĐ-13 thì `update_texture` trên bản đồ với `Arc<DisplayList>` không đổi cho `a = 0`, đường C, khúc xạ cũ | QĐ-7: bản ghi khung thêm `(handle, revision, biên lớp)` cho bản đồ dịch chuyển, cùng chỉ mục ngược; `Failed`/huỷ yêu cầu một khung. Đề xuất bổ sung QĐ-13 của 0015, chưa có hiệu lực |
+| M-22 | Kế hoạch | 4.6 WP-GLASS: "glass" gồm cả bóng ngoài (WP-SHADOW) | ADR này: `BackdropFilter::glass` **không** gồm bóng ngoài; bóng ngoài là `RectPrimitive::with_shadow` | Lý do ở 4.4 (bóng nằm ngoài hình, không thuộc tầng nền); ví dụ 5.3 |
+| M-23 | Kế hoạch | 4.5 `MAX_BACKDROPS` "vượt ⇒ phương án lùi (tint đặc)" | ADR này đếm mọi backdrop (gốc và lồng) vào trần | Q9 |
 
 Không thấy mâu thuẫn nào khác khi đối chiếu các QĐ của ADR 0013 (QĐ-1..QĐ-12), ADR 0015 (QĐ-1..QĐ-15), ADR 0017 (QĐ-7..QĐ-12, QĐ-14..QĐ-16) và ADR 0018 (QĐ-2, QĐ-3, QĐ-7, QĐ-9, QĐ-13, mục 3) mà ADR này chạm tới. Các QĐ còn lại của bốn ADR đó (UI retained, clipboard, IME, vòng đời web, kế toán chữ) không giao với API hiệu ứng.
 
@@ -641,3 +663,4 @@ Không thấy mâu thuẫn nào khác khi đối chiếu các QĐ của ADR 0013
 ## Lịch sử
 
 - 2026-12-14: Đề xuất. Soạn trên `main` `2e8abfa` sau khi ADR 0013 và ADR 0015 được chấp nhận (PR #92); ADR 0018 đọc ở `9c2e8f5`; macon-ui đọc ở `275cdd8`.
+- 2026-12-14 (sửa 1): theo review độc lập (opus-review, chỉ đọc). Sửa: damage cho bản đồ dịch chuyển (QĐ-7, M-21); backdrop lồng vẫn theo quy tắc chọn đường của ADR 0015 QĐ-9 (QĐ-5, M-6); M-7 thêm ADR 0015 QĐ-4 bước 6 và tài liệu `over_budget`; thứ tự bộ lọc khi `ColorMatrix`/`Noise` không ở cuối (QĐ-6); `Backdrop`/`Refraction` bắt buộc có hình, định nghĩa lớp rỗng (QĐ-3, QĐ-9); gốc neo của nhiễu; quy tắc đếm `effects_skipped`; bất biến refraction cần `specular = 0`; quy tắc σ đồng nhất chỉ cho bước làm mờ; thứ tự di chuyển G0; độ sâu lớp/clip; điều kiện tất định của bộ đếm; `#[non_exhaustive]` trên biến thể `LayerShape`; chuẩn hoá `Paint::Solid` lúc vẽ; mở rộng danh sách chỗ dựa vào `Copy`; M-22, M-23. Bác một điểm: `resource.rs:84` đúng là dòng "Cộng dồn từ khi tạo" (review cho là `:85`).
