@@ -1,4 +1,6 @@
-//! Runtime dùng chung cho mọi backend (cửa sổ winit, headless): hẹn giờ, đồng hồ. Không biết `winit`/`wgpu`.
+//! Runtime dùng chung cho mọi backend (cửa sổ winit, headless): hẹn giờ, vòng lặp, input. Không biết
+//! `winit`/`wgpu`. Đồng hồ và `Instant` nằm ở module lá `crate::time` (ADR 0018 QĐ-2) để `profile`, mà runtime
+//! dùng, cũng lấy được mà không tạo vòng phụ thuộc.
 
 pub mod clipboard;
 #[cfg(test)]
@@ -9,5 +11,4 @@ pub mod frame;
 pub mod input;
 pub mod loop_state;
 pub mod scheduler;
-pub mod time;
 pub(crate) mod title;

@@ -1,7 +1,6 @@
 //! Bề mặt cửa sổ wgpu: khởi tạo, cấu hình lại khi resize hoặc mất bề mặt, present.
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use crate::display_list::DisplayList;
 use crate::error::Error;
@@ -9,6 +8,7 @@ use crate::geometry::Color;
 use crate::profile::{FrameAttemptOutcome, FrameWork, ProfileLevel};
 use crate::resource::{GpuHealth, ResourceBudget, ResourceStats, surface_bytes_estimate};
 use crate::text::TextSystem;
+use crate::time::Instant;
 
 use super::context::Gpu;
 use super::frame::{
@@ -53,6 +53,10 @@ impl Renderer {
         window: impl Into<wgpu::SurfaceTarget<'static>>,
         size: (u32, u32),
     ) -> Result<Self, Error> {
+        // Xin adapter/device bằng `block_on` không chạy được trên web (ADR 0018, E-W1): báo lỗi thay vì panic.
+        if cfg!(target_arch = "wasm32") {
+            return Err(Error::NoAdapter(crate::error::WEB_UNSUPPORTED.into()));
+        }
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance
             .create_surface(window)

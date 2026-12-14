@@ -928,6 +928,7 @@ dependencies = [
  "swash",
  "unicode-script",
  "unicode-segmentation",
+ "web-time",
  "wgpu",
  "winit",
 ]

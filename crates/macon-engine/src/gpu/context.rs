@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Instant;
 
 #[cfg(test)]
 use crate::damage::Damage;
@@ -14,6 +13,7 @@ use crate::graphics::texture::{TextureHandle, TextureInfo};
 use crate::memory::{CacheError, MemoryLedger};
 use crate::profile::{FrameWork, ProfileLevel, add_ns};
 use crate::resource::{Accounting, Diagnostics, GpuHealth, ResourceBudget, ResourceStats};
+use crate::time::Instant;
 
 use super::frame_timer::FrameTimer;
 use super::pipeline::create_rect_pipeline;

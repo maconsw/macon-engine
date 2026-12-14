@@ -5,14 +5,13 @@
 //! cho `DamageTracker` (qua `damage::quad_box`); cuối khung `Gpu::draw` tính damage so với khung trước
 //! và ghi vào `FrameStats`. Chỉ báo: cách vẽ không đổi.
 
-use std::time::Instant;
-
 use crate::damage::{FrameEnv, FrameEvents, PixelBox, quad_box, rect_raster_quad};
 use crate::display_list::{ClipShape, DisplayList, Primitive};
 use crate::geometry::Color;
 use crate::profile::add_ns;
 use crate::resource::BYTES_PER_QUAD;
 use crate::text::TextSystem;
+use crate::time::Instant;
 
 use super::batch::{BatchKind, BatchPlan, InstanceBuffers};
 use super::clip::PixelRect;
