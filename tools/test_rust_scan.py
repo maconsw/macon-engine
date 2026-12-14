@@ -211,6 +211,40 @@ class UseTree(unittest.TestCase):
     def test_pub_crate_visibility_is_not_a_path(self):
         self.assertEqual(self.paths("pub(crate) fn f() {}\npub(super) struct S;\n"), [])
 
+    def test_raw_identifiers_are_normalised_everywhere(self):
+        # hồi quy Codex codemap-r3 (chặn): tokenizer dừng ở `#` của `r#Error` nên bỏ mất nhánh `gpu` sau dấu phẩy
+        got = self.paths("use crate::{error::r#Error, r#gpu::Gpu as r#ref}; fn f() { crate::r#text::r#type(); }")
+        self.assertEqual(got, [
+            (["crate", "error", "Error"], None), (["crate", "gpu", "Gpu"], "ref"), (["crate", "text", "type"], None),
+        ])
+
+    def test_leading_colons_underscore_alias_metavariables_and_unicode(self):
+        got = self.paths("use {::std::fmt, crate::a::X as _}; use $crate::{$t, b::Ảnh};")
+        self.assertEqual(got, [
+            (["std", "fmt"], None), (["crate", "a", "X"], "_"), (["$crate", "$t"], None), (["$crate", "b", "Ảnh"], None),
+        ])
+
+    def test_comments_and_newlines_between_tokens_of_a_group(self):
+        got = self.paths("use crate::{\n    a::X, // x\n    /* y */ b /* z */ :: {Y,\n Z},\n};")
+        self.assertEqual(got, [(["crate", "a", "X"], None), (["crate", "b", "Y"], None), (["crate", "b", "Z"], None)])
+
+    def test_well_formed_statements_are_read_whole(self):
+        for text in ("use a::{b, c::{d, e,},};", "pub(in crate::x) use self::y as _;", "use ::std::{self, *};", "use {a, {b, c}};"):
+            with self.subTest(text=text):
+                self.assertTrue(all(s.ok for s in rs.use_statements(rs.mask(text))))
+
+    def test_unknown_token_or_broken_group_marks_the_statement_and_keeps_reading(self):
+        for text, leaf in (
+            ("use crate::{a::X, @ b::Y};", ["crate", "b", "Y"]),
+            ("use crate::{a::{X, b::Y};", ["crate", "a", "b", "Y"]),
+            ("use crate::a as;", ["crate", "a"]),
+            ("use crate::a::X", ["crate", "a", "X"]),
+        ):
+            with self.subTest(text=text):
+                (st,) = rs.use_statements(rs.mask(text))
+                self.assertFalse(st.ok)
+                self.assertIn(leaf, [segs for segs, _, _ in st.leaves])
+
 
 def crate(files):
     d = tempfile.TemporaryDirectory()

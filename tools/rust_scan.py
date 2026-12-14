@@ -6,7 +6,10 @@ Không phải parser Rust: quét văn bản đã che comment/chuỗi, theo luậ
     ký tự (`'{'`) bằng dấu cách; giữ độ dài và xuống dòng nên vị trí và số dòng không đổi. Lifetime `'a` giữ nguyên.
   - `cfg_test_spans` / `strip_cfg_test` / `file_is_cfg_test`: phạm vi của `cfg(test)` theo bảng "Phạm vi `cfg(test)`"
     dưới đây; `strip_cfg_test` xoá (thành khoảng trắng) các phạm vi đó.
-  - `paths_in`: mọi đường dẫn: lá của cây `use` (nhóm `{}`, `as`, `*`, `self`) và `a::b` trong biểu thức.
+  - `use_statements` / `paths_in`: câu `use` theo ngữ pháp Rust (`_UseParser`: nhóm `{}` lồng, `as x`/`as _`, `*`,
+    `self`, `::` đầu, `r#tên` chuẩn hoá về `tên`, `$crate`, biến macro `$x`, comment/xuống dòng giữa token) và mọi
+    đường dẫn: lá của cây `use` và `a::b` trong biểu thức. Token không nhận ra hay cấu trúc sai không làm dừng im
+    lặng: câu bị đánh dấu lỗi (`ok = False`), lá đọc được vẫn giữ, phần còn lại đi đường bảo thủ (xem dưới).
   - `Crate`: cây module dựng từ khai báo `mod x;` bắt đầu ở `lib.rs`: `foo.rs` + thư mục `foo/` (không cần
     `foo/mod.rs`), `foo/mod.rs`, `mod x;` lồng trong `mod m { }`, `#[path = ".."]` (cả ra ngoài `src/`), và
     `mod m { }` nội tuyến ở gốc `lib.rs` (module cấp cao; `mod` lồng bên trong theo thư mục `m/`). Một tệp có thể được
@@ -19,8 +22,12 @@ Không phải parser Rust: quét văn bản đã che comment/chuỗi, theo luậ
     `pub use` re-export, tên re-export ở `lib.rs` (`crate::Error` -> module của `Error`), `$crate::b` viết sẵn trong
     `macro_rules!`, tệp nạp bằng `#[path]` (tính cho module khai báo nó), mã trong `mod b { }` nội tuyến ở `lib.rs`.
     Tệp nạp nhiều lần sinh cạnh cho từng ngữ cảnh production. `use crate::b::*` tính là cạnh tới `b`.
-    `conservative=True` (cổng kiến trúc): thêm module theo đường dẫn tệp và tên theo chữ sau `crate::` để không bao
-    giờ ít cạnh hơn bộ quét theo đường dẫn + `crate::x` cũ.
+    `conservative=True` (cổng kiến trúc): hợp hai đường độc lập. (1) Parser chính xác ở trên, thêm module theo
+    đường dẫn tệp và tên theo chữ sau `crate::`. (2) Đường bản cũ (`legacy_refs`): bộ quét `crate::x` + đầu mục nhóm
+    `crate::{..}` của `check_boundaries.py` cũ nguyên văn, cộng biến thể cho khoảng trắng/comment và `r#x`; cộng mọi
+    định danh là module trong câu `use` lỗi (`malformed_refs`). Nên đồ thị bảo thủ không bao giờ ít cạnh hơn bộ quét
+    cũ; chỉ bớt phần chứng minh được không phải mã production (comment, chuỗi, phạm vi `cfg(test)`). Mô hình tham
+    chiếu ngẫu nhiên kiểm điều này: `tools/test_use_model.py`.
   - `scan_file_items`: mục `pub` cấp tệp (kèm dòng, hiển thị) và khối `impl` cấp tệp (`impl Type` và
     `impl Trait for Type` tách riêng) với phương thức, mỗi mục có nhãn `production` | `test-only` | `experimental`.
 
@@ -47,7 +54,9 @@ production; không chắc thì coi là production: có thể báo cạnh thừa,
 Giới hạn còn lại: đường dẫn do macro ghép (ngoài `$crate::x` viết sẵn) và mục do macro sinh không thấy; bí danh có
 hiệu lực cả tệp (không theo phạm vi khối hay `mod { }`); `#[path]` gắn trên `mod m { }` nội tuyến không đổi thư mục
 của tệp con bên trong; `cfg` khác `#[cfg(test)]` (vd. theo feature, `cfg_attr`) không được đánh giá; `impl` lồng trong
-hàm hay `mod { }` không được liệt kê; `#[test]` trong chuỗi/comment không được đếm (đã che).
+hàm hay `mod { }` không được `scan_file_items` liệt kê (`generate_codemap.py` gọi nó trên thân của `mod m { }` nội
+tuyến cấp cao ở `lib.rs`, nên `impl` trực tiếp trong thân đó có); `#[test]` trong chuỗi/comment không được đếm (đã
+che); mã không biên dịch được (ngoặc lệch, token lạ) chỉ được xử lý bảo thủ ở câu `use` (xem `malformed_refs`).
 """
 import bisect
 import os
@@ -343,10 +352,23 @@ class RPath:
         return f"RPath({'::'.join(self.segments)}{' as ' + self.alias if self.alias else ''} @{self.pos})"
 
 
+# Từ vựng của đường dẫn (Rust reference, "Identifiers"/"Paths"): định danh bắt đầu bằng chữ (cả Unicode) hoặc `_`;
+# định danh thô `r#tên` là CÙNG tên với `tên` (chuẩn hoá bằng `_unraw` trước khi phân giải); `$crate` và biến macro
+# `$x` (trong `macro_rules!`) đứng ở vị trí đoạn đường dẫn. Comment/chuỗi đã thành khoảng trắng (`mask`).
+_ID = r"(?:r#)?[^\W\d]\w*"
 _USE = re.compile(r"(?<![\w$#])(?:(" + _VIS + r")\s+)?use\b(?!\s*<)")
-_USE_TOKEN = re.compile(r"\s*(\$crate\b|[A-Za-z_]\w*|::|[{},*;])")
-_EXPR_PATH = re.compile(r"(?<![\w$])(?<!::)(\$crate|[A-Za-z_]\w*)((?:\s*::\s*[A-Za-z_]\w*)+)")
-_IDENT = re.compile(r"[A-Za-z_]\w*")
+# Token của thân `use`: `id` (định danh, `r#x`, `$crate`, `$x`), `p` (dấu câu của cây `use`), `x` (mọi ký tự khác:
+# không nhận ra, câu bị đánh dấu lỗi, KHÔNG dừng im lặng).
+_USE_TOKEN = re.compile(
+    r"\s*(?:(?P<id>\$crate\b|\$[^\W\d]\w*|r#[^\W\d]\w*|[^\W\d]\w*)|(?P<p>::|[{},*;])|(?P<x>\S))"
+)
+_EXPR_PATH = re.compile(r"(?<![\w$#])(?<!::)(\$crate\b|" + _ID + r")((?:\s*::\s*" + _ID + r")+)")
+_IDENT = re.compile(_ID)
+
+
+def _unraw(name):
+    """`r#tên` -> `tên` (định danh thô là cùng một tên)."""
+    return name[2:] if name.startswith("r#") else name
 
 
 def _norm_vis(v):
@@ -356,75 +378,147 @@ def _norm_vis(v):
     return re.sub(r"\s*([()])\s*", r"\1", v).rstrip()
 
 
-def _use_tree(toks, k, prefix, leaves):
-    segs, pos, n = [], None, len(toks)
-    if k < n and toks[k][0] == "::":
-        k += 1
-    while k < n:
-        tok, p = toks[k]
-        if tok == "{":
-            return _use_list(toks, k + 1, prefix + segs, leaves)
-        if tok == "*":
-            leaves.append((prefix + segs + ["*"], None, p if pos is None else pos))
-            return k + 1
-        if tok in ("}", ",", ";", "::"):
-            break
-        segs.append(tok)
-        pos = p if pos is None else pos
-        k += 1
-        if k < n and toks[k][0] == "::":
-            k += 1
-            continue
-        break
-    if not segs:
-        return k
-    alias = None
-    if k + 1 < n and toks[k][0] == "as":
-        alias, k = toks[k + 1][0], k + 2
-    leaves.append((prefix + segs, alias, pos))
-    return k
-
-
-def _use_list(toks, k, prefix, leaves):
-    n = len(toks)
-    while k < n:
-        tok = toks[k][0]
-        if tok == "}":
-            return k + 1
-        if tok == ";":
-            return k
-        if tok == ",":
-            k += 1
-            continue
-        k2 = _use_tree(toks, k, prefix, leaves)
-        k = k2 if k2 > k else k + 1
-    return k
-
-
-def _parse_use(text, start):
-    """Lá của câu `use` có thân bắt đầu tại `start`: ([(segments, alias, pos)], vị trí sau `;`)."""
+def _use_tokens(text, start):
+    """Token của thân `use` từ `start` tới `;` đầu tiên (gồm nó) hoặc cuối văn bản: [(chữ, vị trí, loại)], vị trí sau
+    token cuối. Định danh đã chuẩn hoá (`r#x` -> `x`)."""
     toks, j = [], start
     while True:
         m = _USE_TOKEN.match(text, j)
         if not m:
-            break
-        toks.append((m.group(1), m.start(1)))
+            return toks, j
+        kind = m.lastgroup
+        tok = m.group(kind)
+        toks.append((_unraw(tok) if kind == "id" else tok, m.start(kind), kind))
         j = m.end()
-        if m.group(1) == ";":
+        if tok == ";":
+            return toks, j
+
+
+class _UseParser:
+    """Phân tích đệ quy cây `use` theo ngữ pháp Rust:
+
+        UseTree := (SimplePath? `::`)? (`*` | `{` (UseTree (`,` UseTree)* `,`?)? `}`) | SimplePath (`as` (IDENT | `_`))?
+        SimplePath := `::`? đoạn (`::` đoạn)*
+
+    `leaves`: [(segments, alias, pos)]. `ok = False` khi gặp token không nhận ra hoặc cấu trúc sai (thiếu `}`/`;`, dư
+    token, `as` không có tên...): khi đó vẫn lấy hết lá đọc được (bỏ qua token lỗi rồi đọc tiếp, không dừng) và
+    người gọi dùng đường bảo thủ (`malformed_refs`)."""
+
+    def __init__(self, toks):
+        self.toks, self.k, self.ok, self.leaves = toks, 0, True, []
+
+    def _peek(self):
+        return self.toks[self.k] if self.k < len(self.toks) else (None, None, None)
+
+    def tree(self, prefix):
+        segs, pos = [], None
+        if self._peek()[0] == "::":  # `::` đầu
+            self.k += 1
+        while True:
+            tok, p, kind = self._peek()
+            if tok == "{":
+                self.k += 1
+                self.list(prefix + segs)
+                return
+            if tok == "*":
+                self.leaves.append((prefix + segs + ["*"], None, p if pos is None else pos))
+                self.k += 1
+                return
+            if kind != "id":
+                self.ok = False
+                break
+            segs.append(tok)
+            pos = p if pos is None else pos
+            self.k += 1
+            if self._peek()[0] == "::":
+                self.k += 1
+                continue
             break
-    leaves = []
-    _use_list(toks, 0, [], leaves)
-    return leaves, j
+        if not segs:
+            return
+        alias = None
+        if self._peek()[0] == "as":
+            self.k += 1
+            tok, _, kind = self._peek()
+            if kind == "id":
+                alias = tok
+                self.k += 1
+            else:
+                self.ok = False
+        self.leaves.append((prefix + segs, alias, pos))
+
+    def list(self, prefix):
+        """Sau `{`: các cây con cách nhau bởi `,` tới `}`."""
+        while True:
+            tok = self._peek()[0]
+            if tok == "}":
+                self.k += 1
+                return
+            if tok is None or tok == ";":
+                self.ok = False  # thiếu `}`
+                return
+            start = self.k
+            self.tree(prefix)
+            if self.k == start:  # token không bắt đầu được cây con: bỏ qua nó, đọc tiếp
+                self.ok = False
+                self.k += 1
+                continue
+            tok = self._peek()[0]
+            if tok == ",":
+                self.k += 1
+            elif tok != "}":
+                self.ok = False
+
+    def parse(self):
+        self.tree([])
+        while self._peek()[0] not in (None, ";"):  # dư token sau cây: đọc tiếp như cây khác
+            self.ok = False
+            start = self.k
+            self.tree([])
+            if self.k == start:
+                self.k += 1
+        if self._peek()[0] is None:
+            self.ok = False  # không có `;`
+        return self
 
 
-def paths_in(code):
-    """Mọi đường dẫn trong `code` (đã `mask`), theo vị trí: lá của `use` và `a::b` ngoài `use` (bỏ `Self::`)."""
-    out, spans = [], []
+class UseStmt:
+    """Một câu `use`: `start` (đầu `pub`/`use`), `end` (sau `;`), `leaves`, `ok`, `vis`, `idents` [(tên, vị trí)]
+    mọi định danh trong thân (đã chuẩn hoá)."""
+
+    __slots__ = ("start", "end", "leaves", "ok", "vis", "idents")
+
+    def __init__(self, start, end, leaves, ok, vis, idents):
+        self.start, self.end, self.leaves, self.ok, self.vis, self.idents = start, end, leaves, ok, vis, idents
+
+
+def _parse_use(text, start):
+    """Câu `use` có thân bắt đầu tại `start`: ([(segments, alias, pos)], vị trí sau `;`, ok)."""
+    toks, end = _use_tokens(text, start)
+    p = _UseParser(toks).parse()
+    return p.leaves, end, p.ok
+
+
+def use_statements(code):
+    """Mọi câu `use` trong `code` (đã `mask`), theo vị trí (`UseStmt`)."""
+    out = []
     for m in _USE.finditer(code):
-        leaves, end = _parse_use(code, m.end())
-        vis = _norm_vis(m.group(1))
-        out += [RPath(segs, alias, pos, True, vis) for segs, alias, pos in leaves]
-        spans.append((m.start(), end))
+        toks, end = _use_tokens(code, m.end())
+        p = _UseParser(toks).parse()
+        idents = [(t, pos) for t, pos, kind in toks if kind == "id"]
+        out.append(UseStmt(m.start(), end, p.leaves, p.ok, _norm_vis(m.group(1)), idents))
+    return out
+
+
+def paths_in(code, stmts=None):
+    """Mọi đường dẫn trong `code` (đã `mask`), theo vị trí: lá của `use` và `a::b` ngoài `use` (bỏ `Self::`). Câu
+    `use` lỗi (`ok = False`) không che phần biểu thức: đường dẫn trong nó vẫn được quét như biểu thức."""
+    stmts = use_statements(code) if stmts is None else stmts
+    out, spans = [], []
+    for st in stmts:
+        out += [RPath(segs, alias, pos, True, st.vis) for segs, alias, pos in st.leaves]
+        if st.ok:
+            spans.append((st.start, st.end))
     starts = [s for s, _ in spans]
     for m in _EXPR_PATH.finditer(code):
         k = bisect.bisect_right(starts, m.start()) - 1
@@ -432,9 +526,57 @@ def paths_in(code):
             continue
         if m.group(1) == "Self":
             continue
-        out.append(RPath([m.group(1)] + _IDENT.findall(m.group(2)), None, m.start(), False))
+        out.append(RPath([_unraw(m.group(1))] + [_unraw(s) for s in _IDENT.findall(m.group(2))], None, m.start(), False))
     out.sort(key=lambda p: p.pos)
     return out
+
+
+# Đường bảo thủ của cổng kiến trúc (fail-safe theo cấu trúc, không theo ca): bộ quét cũ của `check_boundaries.py`
+# (origin/main trước R0-CODEMAP-HARDEN) NGUYÊN VĂN, chạy trên mã đã che comment/chuỗi và bỏ phạm vi `cfg(test)`, cộng
+# biến thể chấp nhận khoảng trắng/comment giữa `crate`, `::`, `{` và tên thô `r#x`. Hợp với kết quả parser chính xác
+# nên đồ thị bảo thủ luôn ⊇ đồ thị bộ quét cũ, trừ phần chứng minh được là không phải mã production.
+_LEGACY_REF = re.compile(r"\bcrate::(\w+)")
+_LEGACY_GROUP = re.compile(r"\bcrate::\{")
+_CRATE_REF = re.compile(r"\bcrate\s*::\s*(?:r#)?(\w+)")
+_CRATE_GROUP = re.compile(r"\bcrate\s*::\s*\{")
+
+
+def _group_heads(text, start):
+    """Bản cũ, nguyên văn (trừ chuẩn hoá `r#`): phần tử đầu của từng mục trong nhóm `{a::x, b::{y, z}}` mở tại `start`
+    (ngay sau `{`). Mục bắt đầu bằng `r#x` cho cả `r` (như bản cũ) và `x`."""
+    heads, depth, token, j = [], 1, "", start
+    while j < len(text) and depth:
+        c = text[j]
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+        if depth == 1 and c in ",}" or depth == 0:
+            m = re.match(r"\s*(\w+)(?:#(\w+))?", token)
+            if m:
+                heads += [h for h in m.groups() if h]
+            token = ""
+        elif depth == 1:
+            token += c
+        j += 1
+    return heads
+
+
+def legacy_refs(code):
+    """[(tên, vị trí)] theo chữ, như bộ quét cũ: `crate::x` (cả `$crate::x`, `crate :: x`, `crate::r#x`) và đầu mục
+    của nhóm `crate::{..}` ở mức nhóm (vị trí = đầu `crate`, như bản cũ). Tên có thể không phải module."""
+    out = set()
+    for rx in (_LEGACY_REF, _CRATE_REF):
+        out |= {(m.group(1), m.start()) for m in rx.finditer(code)}
+    for rx in (_LEGACY_GROUP, _CRATE_GROUP):
+        out |= {(h, m.start()) for m in rx.finditer(code) for h in _group_heads(code, m.end())}
+    return sorted((n, p) for n, p in out if n not in ("self", "super", "crate"))
+
+
+def malformed_refs(stmts):
+    """[(tên, vị trí)] mọi định danh trong câu `use` lỗi (`ok = False`): người gọi giữ tên là module (hay tên re-export
+    ở `lib.rs`), vì không chắc nhánh nào của câu được đọc đúng."""
+    return [(n, p) for st in stmts if not st.ok for n, p in st.idents]
 
 
 class _Lines:
@@ -517,12 +659,27 @@ def classify(attrs, test_only=False, experimental=False):
 _MOD_DECL = re.compile(r"(?<![\w$#])(?:(" + _VIS + r")\s+)?mod\s+([A-Za-z_]\w*)\s*([;{])")
 
 
+def _use_brace_free(masked):
+    """`masked` với `{`/`}` nằm trong câu `use` (có `;`) thành dấu cách: ngoặc của cây `use` không bao giờ mở hay đóng
+    khối, nên câu `use` hỏng thiếu `}` không kéo `mod m { }` bao nó tới cuối tệp."""
+    out, last = [], 0
+    for m in _USE.finditer(masked):
+        toks, end = _use_tokens(masked, m.end())
+        if m.start() < last or not toks or toks[-1][0] != ";":
+            continue
+        out += [masked[last:m.start()], re.sub(r"[{}]", " ", masked[m.start():end])]
+        last = end
+    out.append(masked[last:])
+    return "".join(out)
+
+
 def _inline_mods(masked):
     """`mod m { .. }` nội tuyến: [(vị trí `{`, vị trí `}`, tên, vị trí đầu khai báo)]."""
     spans = []
-    for m in _MOD_DECL.finditer(masked):
+    text = _use_brace_free(masked)
+    for m in _MOD_DECL.finditer(text):
         if m.group(3) == "{":
-            spans.append((m.end() - 1, _match_brace(masked, m.end() - 1), m.group(2), m.start()))
+            spans.append((m.end() - 1, _match_brace(text, m.end() - 1), m.group(2), m.start()))
     return spans
 
 
@@ -898,7 +1055,15 @@ def module_edges(crate, include_tests=False, conservative=False):
         code = f.masked if include_tests else f.code
         spans = _inline_mods(code)
         lines = _Lines(code)
-        paths = paths_in(code)
+        stmts = use_statements(code)
+        paths = paths_in(code, stmts)
+        literal = []  # bảo thủ: (đích theo chữ, vị trí) từ đường bản cũ và câu `use` lỗi
+        if conservative:
+            literal = legacy_refs(code)
+            for name, pos in malformed_refs(stmts):
+                t = name if name in crate.modules else crate.lib_reexports.get(name)
+                if t:
+                    literal.append((t, pos))
         for ctx in ctxs:
 
             def scope(pos, ctx=ctx):
@@ -923,6 +1088,11 @@ def module_edges(crate, include_tests=False, conservative=False):
                 for target in _targets(p.segments, _resolve(p.segments, sc, bindings), crate, conservative):
                     if target != source:
                         edges.setdefault((source, target), set()).add((f.path.as_posix(), lines.line(p.pos)))
+            for target, pos in literal:
+                sc = scope(pos)
+                source = sc[0] if sc else None
+                if _source_ok(crate, f, source, conservative) and target != source:
+                    edges.setdefault((source, target), set()).add((f.path.as_posix(), lines.line(pos)))
     return {k: sorted(v) for k, v in sorted(edges.items())}
 
 
@@ -1025,7 +1195,7 @@ def scan_file_items(text, file_test_only=False, file_experimental=False, masked=
         vis = _norm_vis(m.group("vis"))
         cls = classify(_attr_texts(text, masked, m.start()), file_test_only or in_spans(spans, m.start()), file_experimental)
         if m.group("kind") == "use":
-            leaves, _ = _parse_use(masked, m.end("kind"))
+            leaves, _, _ = _parse_use(masked, m.end("kind"))
             for segs, alias, pos in leaves:
                 if segs[-1] == "*":
                     name = "::".join(segs)

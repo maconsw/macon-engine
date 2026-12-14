@@ -1,5 +1,6 @@
 import contextlib
 import io
+import re
 import subprocess
 import sys
 import tempfile
@@ -464,6 +465,26 @@ class LayerRules(unittest.TestCase):
     def test_grouped_and_inline_crate_paths_are_caught(self):
         errs = self.check({**self.CLEAN, "runtime/x.rs": "use crate::{error::Error, gpu::Gpu};\nfn f() { crate::platform::run(); }\n"})
         self.assertEqual(len(errs), 2, errs)
+
+    def test_forbidden_branch_after_a_raw_identifier_or_unknown_token_is_caught_at_its_line(self):
+        # hồi quy Codex codemap-r3 (chặn): `r#Error` làm tokenizer dừng ở `#`, nhánh `gpu` sau dấu phẩy bị bỏ sót.
+        # Dòng: parser báo dòng của lá; đường bản cũ báo dòng mở nhóm `crate::{` (cả hai đều được báo).
+        cases = {
+            "use crate::{error::r#Error, gpu::Gpu};\n": {1},
+            "use crate::{r#error::Error, r#gpu::Gpu};\n": {1},
+            "use crate::{error::{r#Error, r#type}, gpu::{self}};\n": {1},
+            "use crate::{\n    error::r#Error, // x\n    /* y */ gpu::Gpu,\n};\n": {1, 3},
+            "use super::super::{error::r#Error, gpu::Gpu};\n": {1},
+            "use crate::{error::Error, @ gpu::Gpu};\n": {1},  # token lạ: không dừng im lặng
+            "use crate @ ::{\n    gpu::Gpu};\n": {2},  # parser không đọc được: tên module trong câu lỗi vẫn là cạnh
+            "macro_rules! m {\n    ($t:ident) => { use $crate::{$t, gpu::Gpu}; };\n}\n": {2},
+        }
+        for stmt, lines in cases.items():
+            with self.subTest(stmt=stmt):
+                errs = self.check({**self.CLEAN, "runtime/x.rs": stmt})
+                self.assertTrue(errs, stmt)
+                self.assertTrue(all("lớp `runtime` import `crate::gpu`" in e for e in errs), errs)
+                self.assertEqual({int(re.search(r"x\.rs:(\d+):", e).group(1)) for e in errs}, lines, errs)
 
     def test_super_alias_and_reexport_paths_are_caught(self):
         # đồ thị dùng chung (rust_scan): `super::super::x`, bí danh của gốc crate, tên re-export ở lib.rs

@@ -20,8 +20,10 @@ nhóm `use crate::{a, b::c}`, `super::`/`self::` quy về module cấp cao, bí 
 `cfg(test)` (bảng ở đầu `tools/rust_scan.py`: `#![cfg(test)]` trong `mod x { }` chỉ bỏ khối đó) và tệp chỉ nạp trong
 phạm vi `cfg(test)` (tệp nạp cả trong test lẫn production vẫn tính). `use crate::x::*` tính là cạnh tới
 `x`. Không thấy đường dẫn do macro ghép. Đồ thị dùng chế độ bảo thủ (`conservative=True`): một tệp còn thuộc module
-theo đường dẫn dưới `src/` (như bộ quét cũ) và `crate::x` luôn là cạnh tới tên `x` theo chữ, kể cả khi `x` không phải
-module khai báo; nên không ít cạnh hơn bộ quét cũ, trừ mã test-only, comment và chuỗi. Phần "crate ngoài" của kiểm
+theo đường dẫn dưới `src/` (như bộ quét cũ), `crate::x` luôn là cạnh tới tên `x` theo chữ, kể cả khi `x` không phải
+module khai báo, và kết quả parser `use` được hợp với bộ quét cũ nguyên văn (`rust_scan.legacy_refs`) cùng mọi tên
+module trong câu `use` mà parser không đọc trọn (`rust_scan.malformed_refs`); nên không ít cạnh hơn bộ quét cũ, trừ
+mã test-only, comment và chuỗi. Phần "crate ngoài" của kiểm
 tra 5 quét mọi tệp của module (mọi ngữ cảnh nạp, kể cả test-only), chỉ bỏ comment, chuỗi và phần `#[cfg(test)]`.
 Kiểm tra 4 (kiểm tra văn bản) chỉ xét mục `pub` trong module `pub mod` của `lib.rs` và các tên được `pub use` ở `lib.rs`;
 không thấy kiểu lộ qua alias/`impl Trait` trả về từ macro, hay `pub` trong module riêng tư không được re-export.
