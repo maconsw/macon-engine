@@ -108,7 +108,8 @@ impl OffscreenConfig {
     }
 }
 
-/// Ảnh 8 bit sRGB, alpha thẳng (không nhân trước), hàng liên tục không đệm, gốc ở góc trên-trái.
+/// Ảnh 8 bit sRGB, alpha thẳng (không nhân trước), hàng liên tục không đệm, gốc ở góc trên-trái. Pixel
+/// có alpha 0 luôn có RGB 0.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Image {
     /// Chiều rộng (pixel).
@@ -475,7 +476,7 @@ impl OffscreenRenderer {
             .recv()
             .map_err(|e| Error::Device(e.to_string()))?
             .map_err(|e| Error::Device(e.to_string()))?;
-        let rgba = {
+        let mut rgba = {
             let view = buffer
                 .slice(..)
                 .get_mapped_range()
@@ -483,12 +484,57 @@ impl OffscreenRenderer {
             unpad_rows(&view, width, height, padded)
         };
         buffer.unmap();
+        // Biên hợp đồng màu: bên trong premultiplied tuyến tính, `Image` hứa alpha thẳng.
+        premultiplied_to_straight(&mut rgba);
         Ok(Image {
             width,
             height,
             rgba,
         })
     }
+}
+
+/// Đổi pixel đọc về từ target `Rgba8UnormSrgb` sang hợp đồng của [`Image`] (sRGB, alpha THẲNG).
+///
+/// Bên trong engine mọi đích chứa màu tuyến tính đã nhân alpha, mã hoá sRGB khi ghi: byte RGB là
+/// `enc(lin(C)·a)`, byte A là `a`. Mỗi pixel: giải mã sRGB → chia alpha (trong không gian tuyến tính) →
+/// mã hoá sRGB. `α = 0` ⇒ RGB = 0 (không chia cho 0). `α = 255` giữ nguyên byte (phép đổi là đồng nhất),
+/// nên ảnh nền đục không đổi và không tốn phép tính dấu phẩy động. Kết quả chia kẹp ở 1 (lượng tử hoá có
+/// thể cho `lin(c) > a` chút ít).
+fn premultiplied_to_straight(rgba: &mut [u8]) {
+    for p in rgba.as_chunks_mut::<4>().0 {
+        match p[3] {
+            255 => {}
+            0 => p[..3].fill(0),
+            alpha => {
+                let a = f32::from(alpha) / 255.0;
+                for c in &mut p[..3] {
+                    *c = linear_to_srgb8((srgb8_to_linear(*c) / a).min(1.0));
+                }
+            }
+        }
+    }
+}
+
+/// Giải mã một byte sRGB sang tuyến tính (IEC 61966-2-1).
+fn srgb8_to_linear(code: u8) -> f32 {
+    let c = f32::from(code) / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Mã hoá giá trị tuyến tính `[0, 1]` thành byte sRGB, làm tròn tới mã gần nhất.
+fn linear_to_srgb8(l: f32) -> u8 {
+    let l = l.clamp(0.0, 1.0);
+    let c = if l <= 0.003_130_8 {
+        l * 12.92
+    } else {
+        1.055 * l.powf(1.0 / 2.4) - 0.055
+    };
+    (c * 255.0).round() as u8
 }
 
 /// Số byte mỗi hàng khi copy texture→buffer: bội của `COPY_BYTES_PER_ROW_ALIGNMENT` (256).
@@ -1289,5 +1335,114 @@ mod tests {
     fn pixel_reads_row_major() {
         let img = image(vec![1, 1, 1, 1, 2, 2, 2, 2], 2, 1);
         assert_eq!(img.pixel(1, 0), [2, 2, 2, 2]);
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Biên đọc về (hợp đồng màu): mô hình tham chiếu ĐỘC LẬP, f64, viết thẳng từ định nghĩa sRGB
+    // (IEC 61966-2-1) và hợp đồng "giải mã sRGB → chia alpha → mã hoá sRGB; α = 0 ⇒ RGB = 0".
+
+    fn ref_lin(code: u8) -> f64 {
+        let c = f64::from(code) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    /// Mã sRGB THỰC (chưa làm tròn) của giá trị tuyến tính `l` (kẹp vào `[0, 1]`).
+    fn ref_enc(l: f64) -> f64 {
+        let l = l.clamp(0.0, 1.0);
+        255.0
+            * if l <= 0.003_130_8 {
+                l * 12.92
+            } else {
+                1.055 * l.powf(1.0 / 2.4) - 0.055
+            }
+    }
+
+    /// Mã thực (chưa làm tròn) mà mô hình cho một kênh: premultiplied `code` với alpha `alpha` > 0.
+    fn ref_straight(code: u8, alpha: u8) -> f64 {
+        ref_enc(ref_lin(code) / (f64::from(alpha) / 255.0))
+    }
+
+    /// Byte mà target `Rgba8UnormSrgb` lưu cho màu thẳng `code` với alpha `alpha`: `round(enc(lin(C)·a))`.
+    fn gpu_store(code: u8, alpha: u8) -> u8 {
+        ref_enc(ref_lin(code) * f64::from(alpha) / 255.0).round() as u8
+    }
+
+    fn converted(p: [u8; 4]) -> [u8; 4] {
+        let mut v = p.to_vec();
+        premultiplied_to_straight(&mut v);
+        [v[0], v[1], v[2], v[3]]
+    }
+
+    /// `α = 0` ⇒ RGB = 0 với MỌI giá trị RGB đọc về (kể cả RGB khác 0, vốn không hợp lệ ở premultiplied).
+    #[test]
+    fn readback_alpha_zero_gives_zero_rgb() {
+        for c in 0..=255_u8 {
+            assert_eq!(converted([c, 255 - c, c / 2, 0]), [0; 4], "c = {c}");
+        }
+    }
+
+    /// `α = 255`: byte giữ nguyên (đổi là đồng nhất), nên ảnh nền đục không đổi qua biên.
+    #[test]
+    fn readback_opaque_is_unchanged() {
+        for c in 0..=255_u8 {
+            let p = [c, 255 - c, c / 3, 255];
+            assert_eq!(converted(p), p);
+        }
+    }
+
+    /// Mọi `(mã, α)` với `0 < α < 255` (65 024 cặp) khớp mô hình f64 từng mã. Chỉ cho lệch 1 mã ở chỗ giá trị
+    /// thực của mô hình cách `x,5` dưới 0,01 mã (làm tròn f32 với f64 có thể chọn khác nhau); alpha giữ nguyên.
+    #[test]
+    fn readback_matches_the_reference_model_for_every_code_and_alpha() {
+        for alpha in 1..=254_u8 {
+            for code in 0..=255_u8 {
+                let got = converted([code, code, code, alpha]);
+                let want = ref_straight(code, alpha);
+                let near_tie = (want.fract() - 0.5).abs() < 0.01;
+                let diff = (f64::from(got[0]) - want.round()).abs();
+                assert!(
+                    diff == 0.0 || (near_tie && diff <= 1.0),
+                    "mã {code}, α {alpha}: được {}, mô hình {want:.3}",
+                    got[0]
+                );
+                assert_eq!(got[3], alpha);
+            }
+        }
+    }
+
+    /// Giá trị tính tay (mã /255), alpha 128 (`a` = 0,50196):
+    /// - `(93, 128)`: `lin(93)` = 0,10948, chia `a` = 0,21810, `enc` = 128,6 ⇒ 129. (93 là byte mà GPU lưu cho
+    ///   màu thẳng 128 ở `α = 128`: `enc(lin(128)·a)` = 92,55 ⇒ 93.) Chia SAI không gian (mã/`a`) cho 185.
+    /// - `(188, 128)`: `lin(188)` = 0,50290, chia `a` = 1,0019, kẹp 1 ⇒ 255 (lượng tử hoá vượt 1 chút: kẹp).
+    /// - `(255, 1)`: `lin(255)/(1/255)` = 255, kẹp 1 ⇒ 255: chia cho alpha rất nhỏ không tràn, không NaN.
+    /// - `(1, 1)`: `lin(1)` = 0,000304, chia `1/255` = 0,0774, `enc` = 79,3 ⇒ 79.
+    #[test]
+    fn readback_hand_computed_values() {
+        assert_eq!(converted([93, 188, 0, 128]), [129, 255, 0, 128]);
+        assert_eq!(converted([255, 1, 0, 1]), [255, 79, 0, 1]);
+        assert_eq!(gpu_store(128, 128), 93);
+    }
+
+    /// Khứ hồi: màu thẳng `C` → byte GPU lưu (`gpu_store`) → biên đọc về cho lại `C` trong
+    /// `⌈0,5 · 255 / α⌉` mã: byte lưu lệch tối đa 0,5 mã trên giá trị đã nhân, phép chia khuếch đại tối đa
+    /// `1/a` lần. Kiểm mọi `C`, mọi `0 < α < 255`. Mã hoá sRGB hai lần, hay chia trong không gian mã, vượt
+    /// ngưỡng này ở α 128 (vd. `C` = 128: đúng 129, sai không gian 185).
+    #[test]
+    fn readback_round_trips_straight_colours_within_the_quantisation_bound() {
+        for alpha in 1..=254_u8 {
+            let bound = (0.5 * 255.0 / f64::from(alpha)).ceil();
+            for c in 0..=255_u8 {
+                let stored = gpu_store(c, alpha);
+                let got = converted([stored, stored, stored, alpha])[0];
+                assert!(
+                    (f64::from(got) - f64::from(c)).abs() <= bound,
+                    "C {c}, α {alpha}: byte lưu {stored}, đọc về {got}, ngưỡng {bound}"
+                );
+            }
+        }
     }
 }
