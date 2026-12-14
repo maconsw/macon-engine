@@ -701,27 +701,107 @@ mod tests {
     /// texture lỗi vẫn trong sổ tới khi huỷ; huỷ trả hết. Phần trống dưới ngưỡng phụ thuộc bộ nhớ
     /// máy lúc chạy, nên texture hỏng có thể là texture nào trong dãy (kể cả texture 4×4).
     ///
-    /// Codex wpt2-r2 #3: không đạt OOM thật (không device nào dưới ngưỡng, hay 17 texture mà adapter
-    /// chưa báo OOM) thì test **không phải bằng chứng**: mặc định in `NOT EVIDENCE` kèm tên test tất
-    /// định thay thế (`offscreen_texture_injected_out_of_memory_fails_only_its_texture`, chạy trên mọi
-    /// adapter); với `MACON_REQUIRE_REAL_OOM=1` (lượt kiểm OOM thật) thì thất bại.
+    /// Codex wpt2-r2 #3 và wpt2-r3 #1: không đạt OOM thật (không có software adapter, không device
+    /// nào dưới ngưỡng, hay 17 texture mà adapter chưa báo OOM) thì test **không phải bằng chứng**.
+    /// Mọi đường đó đi qua [`conclude_real_oom`]: thất bại khi đặt `MACON_REQUIRE_GPU` hoặc
+    /// `MACON_REQUIRE_REAL_OOM`; không đặt biến nào thì in `NOT EVIDENCE` kèm tên test tất định thay
+    /// thế (`offscreen_texture_injected_out_of_memory_fails_only_its_texture`, chạy trên mọi adapter).
     #[test]
     fn texture_out_of_memory_fails_the_texture() {
+        let _gpu = crate::gpu::test_gpu();
+        let concluded = conclude_real_oom(
+            real_out_of_memory(),
+            std::env::var_os("MACON_REQUIRE_GPU").is_some(),
+            std::env::var_os("MACON_REQUIRE_REAL_OOM").is_some(),
+        );
+        match concluded {
+            Ok(line) => eprintln!("{line}"),
+            Err(failure) => panic!("{failure}"),
+        }
+    }
+
+    /// Kết luận của test OOM thật từ kết quả lượt chạy (`Ok(bằng chứng)` hay `Err(lý do không có)`)
+    /// và hai biến môi trường: `Ok(dòng để in)` hay `Err(thông điệp thất bại)`. Không có bằng chứng
+    /// thì thất bại khi lượt bắt buộc GPU (`require_gpu`) hoặc bắt buộc OOM thật
+    /// (`require_real_oom`); có bằng chứng thì không bao giờ thất bại.
+    fn conclude_real_oom(
+        run: Result<String, String>,
+        require_gpu: bool,
+        require_real_oom: bool,
+    ) -> Result<String, String> {
+        match run {
+            Ok(evidence) => Ok(evidence),
+            Err(why) if require_gpu || require_real_oom => {
+                let set: Vec<&str> = [
+                    (require_gpu, "MACON_REQUIRE_GPU"),
+                    (require_real_oom, "MACON_REQUIRE_REAL_OOM"),
+                ]
+                .into_iter()
+                .filter_map(|(on, name)| on.then_some(name))
+                .collect();
+                Err(format!(
+                    "{} set but no real out-of-memory: {why}",
+                    set.join(" and ")
+                ))
+            }
+            Err(why) => Ok(format!(
+                "NOT EVIDENCE: no real out-of-memory ({why}); deterministic evidence: \
+                 offscreen_texture_injected_out_of_memory_fails_only_its_texture"
+            )),
+        }
+    }
+
+    /// Bảng 2×2×2 của [`conclude_real_oom`] theo (`MACON_REQUIRE_GPU`, `MACON_REQUIRE_REAL_OOM`, có
+    /// bằng chứng): thất bại đúng khi không có bằng chứng và một trong hai biến được đặt; thông điệp
+    /// thất bại nêu lý do và biến đã đặt; không đặt biến nào thì in `NOT EVIDENCE` kèm lý do.
+    #[test]
+    fn real_oom_conclusion_fails_without_evidence_when_required() {
+        const EVIDENCE: &str = "REAL OUT OF MEMORY at texture 3";
+        const WHY: &str = "no software adapter";
+        for require_gpu in [false, true] {
+            for require_real_oom in [false, true] {
+                for evidence in [false, true] {
+                    let case = (require_gpu, require_real_oom, evidence);
+                    let run = if evidence {
+                        Ok(EVIDENCE.to_owned())
+                    } else {
+                        Err(WHY.to_owned())
+                    };
+                    let concluded = conclude_real_oom(run, require_gpu, require_real_oom);
+                    let fails = !evidence && (require_gpu || require_real_oom);
+                    assert_eq!(concluded.is_err(), fails, "{case:?}: {concluded:?}");
+                    match concluded {
+                        Ok(line) if evidence => assert_eq!(line, EVIDENCE, "{case:?}"),
+                        Ok(line) => {
+                            assert!(line.starts_with("NOT EVIDENCE"), "{case:?}: {line}");
+                            assert!(line.contains(WHY), "{case:?}: {line}");
+                        }
+                        Err(failure) => {
+                            assert!(failure.contains(WHY), "{case:?}: {failure}");
+                            assert_eq!(
+                                failure.contains("MACON_REQUIRE_GPU"),
+                                require_gpu,
+                                "{case:?}: {failure}"
+                            );
+                            assert_eq!(
+                                failure.contains("MACON_REQUIRE_REAL_OOM"),
+                                require_real_oom,
+                                "{case:?}: {failure}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Lượt OOM thật của [`texture_out_of_memory_fails_the_texture`]: `Ok(dòng bằng chứng)` khi một
+    /// lần tạo hết bộ nhớ thật; `Err(lý do)` ở MỌI đường không có bằng chứng (không return nào khác).
+    fn real_out_of_memory() -> Result<String, String> {
         use crate::graphics::texture::TextureStatus;
         const SIDE: u32 = 4096;
         const BYTES: u64 = SIDE as u64 * SIDE as u64 * 4;
 
-        let _gpu = crate::gpu::test_gpu();
-        let not_evidence = |why: String| {
-            assert!(
-                std::env::var_os("MACON_REQUIRE_REAL_OOM").is_none(),
-                "MACON_REQUIRE_REAL_OOM set but no real out-of-memory: {why}"
-            );
-            eprintln!(
-                "NOT EVIDENCE: no real out-of-memory ({why}); deterministic evidence: \
-                 offscreen_texture_injected_out_of_memory_fails_only_its_texture"
-            );
-        };
         let mut found = None;
         // Ngưỡng nhỏ nhất (bước 1%) mà device tạo được: phần còn trống dưới ngưỡng nhỏ hơn 1% ngân
         // sách, nên 16 × 64 MiB vượt nó trên mọi máy có ngân sách dưới 100 GiB.
@@ -735,12 +815,7 @@ mod tests {
                     ..Default::default()
                 }))
             else {
-                assert!(
-                    std::env::var_os("MACON_REQUIRE_GPU").is_none(),
-                    "MACON_REQUIRE_GPU set but no software adapter"
-                );
-                eprintln!("SKIPPED: no software adapter");
-                return;
+                return Err("no software adapter".into());
             };
             if let Ok((device, queue)) =
                 pollster::block_on(adapter.request_device(&Default::default()))
@@ -750,8 +825,7 @@ mod tests {
             }
         }
         let Some((percent, name, device, queue)) = found else {
-            not_evidence("no device under any memory threshold".into());
-            return;
+            return Err("no device under any memory threshold".into());
         };
         device.on_uncaptured_error(Arc::new(|error: wgpu::Error| {
             eprintln!("uncaptured: {error}");
@@ -787,23 +861,24 @@ mod tests {
             }
         }
         let count = created.len();
-        if failed {
+        let run = if failed {
             for &texture in &created[..count - 1] {
                 assert_eq!(store.status(texture), Ok(TextureStatus::Ready));
             }
             assert_eq!(store.bytes(), held, "kept until destroyed");
-            eprintln!(
+            Ok(format!(
                 "REAL OUT OF MEMORY at texture {count} (the first is 4x4, then 64 MiB each) under a {percent}% threshold on {name}"
-            );
+            ))
         } else {
-            not_evidence(format!(
+            Err(format!(
                 "{name} reported none for {count} textures under a {percent}% threshold"
-            ));
-        }
+            ))
+        };
         for texture in created {
             store.destroy(texture).expect("destroy");
         }
         store.gpu_idle();
         assert_eq!(store.bytes(), 0);
+        run
     }
 }
