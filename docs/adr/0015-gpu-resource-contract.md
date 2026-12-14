@@ -54,9 +54,9 @@ Nếu mỗi dòng được cài riêng, engine sẽ có ít nhất ba pool textu
 
 ### 1.4 Ngân sách
 
-- `Accounting` một bộ vẽ: `budget`, `reserved_gpu/cpu` (đích offscreen), `pending_instance`, `surface_bytes`, `diagnostics` (`resource.rs:199-212`). `headroom`, `viewport_fits`, `gpu_over_budget` là phép tính thuần (`resource.rs:218-256`).
+- `Accounting` một bộ vẽ: `budget`, `reserved_gpu/cpu` (đích offscreen), `pending_instance`, `surface_bytes`, `diagnostics` (`resource/mod.rs:210-223`; ở mốc `ca8b31a` là `resource.rs:199-212`). `headroom`, `viewport_fits`, `gpu_over_budget` là phép tính thuần (`resource/mod.rs:229-267`; mốc: `resource.rs:218-256`).
 - `gpu_bytes_held` = atlas + atlas màu + viewport + ước tính surface (`gpu/context.rs:57-64`).
-- `ResourceStats` và `Diagnostics` đã `#[non_exhaustive]` (`resource.rs:96`, `:126`).
+- `ResourceStats` và `Diagnostics` đã `#[non_exhaustive]` (`resource/mod.rs:107`, `:137`; mốc: `resource.rs:96`, `:126`).
 
 ### 1.5 Định dạng được bảo đảm
 
@@ -78,9 +78,9 @@ Mốc: `main` `ca8b31a`, ngày 2026-12-13.
 **Thứ tự triển khai đề xuất** (PM lập lịch; chủ dự án có thể đổi):
 1. **R0-MEM** (PR #97) **đã merge**. `ResourceLedger` của ADR này dựa trên `MemoryLedger` đã có, không thay nó.
 2. **R0-PROFILE** (PR #96) **đã merge**. Làn mã `gpu/draw.rs` của ADR 0017 7.7 bắt đầu từ đây.
-3. **WP-T1** (ADR 0013: `ResourceTable`, nhân alpha CPU) và phần thuần CPU của `ResourceLedger` (tầng 1 và tầng 3, chưa có `pending_release`, chưa có tầng 2) chạy song song được với các bước khác sau khi ADR 0013/0015 được duyệt. Không đụng `gpu/draw.rs`.
-4. **G2.5** (ADR 0014) khi M-3, M-4, M-9 có kết luận: `pending_release`, bảo trì, `DeviceLedger`. Bác M-3 thì dùng phương án lùi của QĐ-5; bác M-4 thì bỏ tầng 2 của QĐ-4.
-5. **G3**: phần còn lại của QĐ-1..QĐ-6 (nối `pending_release` vào sổ, WP-T2/T3 của ADR 0013) sau G2.5.
+3. **WP-T1** (ADR 0013: `ResourceTable`, nhân alpha CPU) và phần thuần CPU của `ResourceLedger` (tầng 1 và tầng 3, cùng `pending_release` thuần CPU với xác nhận của chủ và bảo trì theo tiến độ báo vào sổ; chưa có tầng 2) chạy song song được với các bước khác sau khi ADR 0013/0015 được duyệt. Không đụng `gpu/draw.rs`. `pending_release` ở trong WP-T1 theo quyết định phạm vi của PM (`changes/WP-T1.md`, đoạn "Phạm vi"): nó là điều kiện đúng đắn của bất biến "`used` không nhỏ hơn byte của đối tượng GPU chủ còn giữ" (QĐ-5), còn M-3 nói về cận thời điểm VRAM thật được trả.
+4. **G2.5** (ADR 0014) khi M-3, M-4, M-9 có kết luận (còn chờ duyệt): H1–H5 và cận thời điểm trả VRAM thật (M-3), `DeviceLedger` và tầng 2 (M-4), bảo trì tự hẹn lại 9.5 (b)–(e) (M-9). Bác M-3 thì dùng phương án lùi của QĐ-5 (trả byte ngay khi thả đối tượng wgpu, thay vòng đời chờ của WP-T1); bác M-4 thì bỏ tầng 2 của QĐ-4.
+5. **G3**: phần còn lại của QĐ-1..QĐ-6 (nối `pending_release` của sổ vào submit và callback hoàn tất thật của `Gpu`, WP-T2/T3 của ADR 0013) sau G2.5.
 6. **WP-RT1** (`TargetPool` + `FramePlan`, QĐ-7) trong làn `gpu/draw.rs`, **trước** E-D3 để `R` sinh ra đã là `SceneTarget` của pool (QĐ-9). Nếu PM xếp E-D3 trước WP-RT1 thì E-D3 phải quay lại ADR này trước khi mở PR (QĐ-7 "Ràng buộc với các WP").
 7. E-D3, rồi WP-ALPHA, WP-IMG, các WP hiệu ứng.
 
@@ -188,7 +188,7 @@ Hai nhóm vòng đời quyết định ngân sách:
   - Nhóm **Khung** **không** báo vào `MemoryLedger`. Báo chúng vào `GpuLayer` (như bản trước đề nghị) sẽ làm `held` của cache vượt `q_i` ở mọi khung có hiệu ứng, tăng `over_quota_reports` vô nghĩa và chặn `R` hay cache lớp (ADR 0017 QĐ-12.3).
   - Atlas: `CacheKind::Atlas`, chỉ ghi nhận, như ADR 0017 QĐ-12.
   - `AppTexture`: **không** vào `MemoryLedger`. Byte của nó đã thấy qua `ResourceStats::texture_bytes` (ADR 0013 QĐ-11). Bản trước đề nghị thêm `CacheKind::AppTexture`; đề nghị đó **rút lại**, nên ADR 0017 mục 4 không phải đổi vì điểm này.
-- `ResourceBudget` vẫn là **trần cứng** (ADR 0017 QĐ-12 giữ nguyên). Sổ này là cách cài trần đó cho mọi loại, thay cho các phép cộng rời trong `gpu_bytes_held` (`gpu/context.rs:57-64`). `Accounting::headroom`/`viewport_fits` (`resource.rs:218-250`) chuyển thành phép kiểm trên sổ, cùng công thức.
+- `ResourceBudget` vẫn là **trần cứng** (ADR 0017 QĐ-12 giữ nguyên). Sổ này là cách cài trần đó cho mọi loại, thay cho các phép cộng rời trong `gpu_bytes_held` (`gpu/context.rs:57-64`). `Accounting::headroom`/`viewport_fits` (`resource/mod.rs:229-261`) chuyển thành phép kiểm trên sổ, cùng công thức.
 
 ### QĐ-5 — Vòng đời và giải phóng chờ
 
@@ -511,7 +511,7 @@ pub(crate) struct TargetPool { /* mục theo (size, format, samples, usage) + m�
 ### 4.2 Công khai (cộng thêm)
 
 ```rust
-// resource.rs — struct đã #[non_exhaustive]
+// resource/mod.rs — struct đã #[non_exhaustive]
 // ResourceStats { …,
 //     textures: u64, texture_bytes: u64,          // ADR 0013 QĐ-11
 //     pending_release_bytes: u64,                 // QĐ-5
@@ -522,7 +522,7 @@ pub(crate) struct TargetPool { /* mục theo (size, format, samples, usage) + m�
 // Không thêm biến thể CacheKind (bản trước đề nghị CacheKind::AppTexture; đã rút, QĐ-4).
 ```
 
-- `viewport_textures` và `viewport_textures_created` của `ResourceStats` (`resource.rs:130-133`) giữ nguyên nghĩa (đếm target loại `ViewportTarget`).
+- `viewport_textures` và `viewport_textures_created` của `ResourceStats` (`resource/mod.rs:141-144`) giữ nguyên nghĩa (đếm target loại `ViewportTarget`).
 
 ---
 
@@ -688,6 +688,7 @@ Cột "Ý kiến reviewer" chép khuyến nghị trả lời mà chủ dự án 
 - 2026-12-14 (sửa 5): nội dung texture khi `Pending` thống nhất với ADR 0013 (bảng QĐ-5 là nguồn duy nhất; không cam kết pixel cũ); QĐ-13 tham chiếu bảng; T-revision thêm ca Pending → Ready/Failed.
 - 2026-12-14 (sửa 6): **đồng bộ theo cài đặt WP-T1 r3** (PR macon-engine #106; PM quyết sửa trong PR đó, chờ chủ dự án xem). Chỉ sửa ba chỗ văn bản lệch cài đặt đã chốt; không đổi phạm vi, không thêm quyết định. (1) Vòng đời giải phóng có xác nhận của chủ: QĐ-4 L2c (định nghĩa `pending_release`), L2d (bảo trì chỉ trả khoản chủ đã xác nhận; lời gọi đã phải đuổi bị từ chối), QĐ-5 (sơ đồ, gạch "Xác nhận của chủ"), 4.1 (`begin_release`, `confirm_released`). (2) Mất device giữ mục và byte tới khi chủ thả, thay "Dead (xoá sổ ở lần bảo trì kế tiếp)": QĐ-5 (sơ đồ, gạch "Mất device", chỉ số submit "trong một device"), 4.1 (`device_lost`, `complete_up_to` có thế hệ device). (3) Revision bão hoà khi cạn: QĐ-13. Chi tiết và lý do: `changes/WP-T1.md` D15, D19, D20, D21, D22 của PR #106.
 - 2026-12-14 (sửa 7): **đồng bộ theo cài đặt WP-T1 r4** (PR macon-engine #106; PM cho phép đồng bộ ADR 0015 theo cài đặt, không đổi phạm vi; chờ chủ dự án xem). (1) QĐ-4, gạch `ResourceGrant` và L2b: grant tách thành token "chưa có đối tượng" (`ResourceGrant`, hoàn trả được) và "đối tượng đã tồn tại" (`HeldGrant`, không hoàn trả); kết quả GPU lỗi của lần tạo (OOM, validation, mất device) không còn hoàn trả, vì chủ vẫn giữ đối tượng và mất device không chứng minh GPU chưa cấp bộ nhớ (Codex wp-t1-r4 #1). (2) 4.1, phần `resource/`: chữ ký theo mã (`remove -> Removed<T>`, `try_reserve(ReserveRequest, &dyn Evictable)`, `HeldGrant::commit -> ResourceId`, `Refusal` không có `DeviceBudget` cho tới G2.5, các hàm dành ô). Chi tiết: `changes/WP-T1.md` D25–D29 của PR #106.
+- 2026-12-14 (sửa 8): **đồng bộ theo cài đặt WP-T1 r5** (PR macon-engine #106, Codex wp-t1-r5; không đổi phạm vi, chờ chủ dự án xem). (1) 1.6, thứ tự triển khai bước 3–5: WP-T1 có `pending_release` thuần CPU (quyết định phạm vi ghi ở `changes/WP-T1.md`); G2.5 giữ phần còn chờ duyệt (M-3: H1–H5 và cận thời điểm trả VRAM thật; M-4: `DeviceLedger`; M-9: bảo trì tự hẹn lại); G3 nối `pending_release` vào submit thật. (2) Đường dẫn `resource.rs` đổi thành `resource/mod.rs` với số dòng hiện tại (1.4, QĐ-4, 4.2); 1.4 giữ thêm số dòng ở mốc `ca8b31a`.
 
 ## Phản biện review
 
