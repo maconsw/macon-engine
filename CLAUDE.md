@@ -7,7 +7,7 @@ Hướng dẫn cho người và công cụ làm việc trong repo `macon-engine`
 - Một workspace, một crate: `crates/macon-engine` (version `0.1.0-alpha.1`, edition 2024, `MIT OR Apache-2.0`, `publish = false`).
 - Engine là nền tảng runtime và đồ họa 2D dùng chung (wgpu, winit, cosmic-text). Không biết widget.
 - Quan hệ một chiều: `macon-ui` phụ thuộc engine, không ngược lại.
-- `docs/CODEMAP.md` là bản đồ module (tự sinh). Cách dùng engine: `docs/SDK.md`. Số đo và nghiên cứu: `docs/research/`.
+- `docs/CODEMAP.md` là bản đồ module (tự sinh, kèm `docs/CODEMAP.json` máy đọc). Cách dùng engine: `docs/SDK.md`. Số đo và nghiên cứu: `docs/research/`.
 - `docs/architecture/DEPENDENCY_RULES.md` và `docs/research/e6-spike.md` được mã và tài liệu tham chiếu nhưng KHÔNG có trong repo này. Đừng tìm hay tạo nội dung thay thế.
 
 ## 2. Lệnh
@@ -52,7 +52,7 @@ cargo run -p macon-engine --locked --example runtime_headless -- --software --ch
   - `runtime/` không import `platform`, `headless`, `gpu` hay `offscreen`, và không dùng `winit`/`wgpu`;
   - `headless` được dùng `offscreen` (ngoại lệ có chủ đích, để dựng ảnh) nhưng không import trực tiếp `platform` hay `gpu`, và không dùng `winit`/`wgpu`;
   - không thêm vòng phụ thuộc giữa các module.
-- `docs/CODEMAP.md` do `tools/generate_codemap.py` sinh: KHÔNG sửa tay. Đổi module, mục `pub`, `//!` hoặc test thì chạy `python tools/generate_codemap.py` rồi `python tools/generate_codemap.py --check`, và commit cả `docs/CODEMAP.md`. Dòng mô tả crate là đoạn đầu của `//!` ở `lib.rs`.
+- `docs/CODEMAP.md` và `docs/CODEMAP.json` (bản máy đọc, schema mô tả ở đầu `CODEMAP.md`) do `tools/generate_codemap.py` sinh cùng lúc: KHÔNG sửa tay. Đổi module, mục `pub`, phương thức trong `impl`, `//!` hoặc test thì chạy `python tools/generate_codemap.py` rồi `python tools/generate_codemap.py --check`, và commit cả hai tệp. Dòng mô tả crate là đoạn đầu của `//!` ở `lib.rs`. Bộ quét văn bản Rust dùng chung với `check_boundaries.py` nằm ở `tools/rust_scan.py`.
 - Thêm test GPU tích hợp thì thêm đúng một dòng (tên tệp, không `.rs`) vào `GPU_TESTS` trong `ci.yml`.
 - `PlatformEvent`, `Primitive`, `NamedKey`, `Key`, `PhysicalKey`, `CursorIcon` (và `Error`) là `#[non_exhaustive]`: bên ngoài crate `match` phải có nhánh `_`. Biến thể `PlatformEvent::Key` cũng `#[non_exhaustive]`: dựng bằng `PlatformEvent::key(..)`/`key_with_physical(..)`, pattern phải có `..`.
 - `OffscreenConfig`, `HeadlessConfig`, `WindowConfig`, `ResourceBudget`, `ResourceStats`, `Diagnostics` là `#[non_exhaustive]`: ngoài crate dựng bằng `new`/`with_*`/`default()`, không dùng struct literal.

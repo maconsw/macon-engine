@@ -1,10 +1,28 @@
 # CODEMAP: macon-engine
 
-<!-- Sinh tự động bởi `tools/generate_codemap.py`: KHÔNG sửa tay. Sinh lại: `python tools/generate_codemap.py`; CI chạy `--check` và đỏ nếu tệp này lệch mã. -->
+<!-- Sinh tự động bởi `tools/generate_codemap.py` cùng `docs/CODEMAP.json`: KHÔNG sửa tay. Sinh lại: `python tools/generate_codemap.py`; CI chạy `--check` và đỏ nếu một trong hai tệp lệch mã. -->
 
 Macon Engine: nền tảng runtime và đồ họa dùng chung.
 
-Nguồn: `crates/macon-engine/src` và `crates/macon-engine/tests` (không gồm `target/` hay dependency ngoài). Phụ thuộc lấy từ `crate::x` viết tường minh (bỏ `#[cfg(test)]`); API chỉ liệt kê mục `pub` cấp tệp gốc của module (module nội bộ: cả `pub(crate)`) và tên `pub use`, không gồm phương thức trong `impl`.
+Nguồn: cây module của `crates/macon-engine/src` (theo `mod x;` từ `lib.rs`: `foo.rs` cùng thư mục `foo/`, `foo/mod.rs`, tệp nạp bằng `#[path]`) và `crates/macon-engine/tests/*.rs`; không gồm `target/` hay dependency ngoài. Đường dẫn tương đối thư mục crate.
+
+Cách đọc:
+
+- Nhãn: tệp, mục hay phương thức không ghi nhãn là `production`; `test-only` là phạm vi của `cfg(test)`: mục sau `#[cfg(test)]`, thân khối có `#![cfg(test)]` ở đầu khối, cả tệp khi `#![cfg(test)]` ở đầu tệp, và mọi tệp con của module khai báo trong các phạm vi đó; tệp nạp ở nhiều module có mặt ở từng module, nhãn theo ngữ cảnh nạp của module đó; `experimental` là `#[doc(hidden)]` hoặc dòng `//! Trạng thái: experimental` đầu tệp. Không có nhãn `planned` (mã chưa có quy ước TODO/ADR liên kết để suy ra).
+- API: mục `pub` cấp tệp gốc của module (module nội bộ: mọi `pub(..)`) và lá `pub use`, kèm dòng (`L12`).
+- Phương thức: `impl Type` liệt kê phương thức hiển thị như API; `impl Trait for Type` liệt kê mọi `fn`. Chỉ khối `impl` cấp tệp trong tệp không phải test-only (với module nội tuyến `mod m { }` ở `lib.rs`: khối `impl` trực tiếp trong thân khối).
+- Phụ thuộc: cạnh `a -> b` khi mã không phải test của `a` nhắc tới `b` qua `crate::b` (cả trong biểu thức), nhóm `use crate::{..}`, `super::`/`self::`, bí danh `use .. as x`, tên re-export ở `lib.rs`, `$crate::b`, `pub use`. `tools/check_boundaries.py` dùng chung bộ quét này nhưng ở chế độ bảo thủ (thêm module theo vị trí tệp và tên viết sau `crate::`), nên đồ thị của cổng kiến trúc có thể có thêm cạnh không có ở đây.
+- Test đơn vị: số `#[test]` trong mọi tệp của module (kể cả test-only); test tích hợp ghép theo tên tệp hoặc theo import `macon_engine::x`.
+
+Giới hạn (quét văn bản, không phải parser Rust): mục và đường dẫn do macro sinh không thấy (trừ `$crate::x` viết sẵn); `use crate::x::*` tính là cạnh tới `x`; bí danh có hiệu lực cả tệp; `cfg` khác `#[cfg(test)]` không được đánh giá; `impl` lồng trong hàm hay `mod { }` không được liệt kê, trừ `impl` trực tiếp trong thân module nội tuyến cấp cao `mod m { }` ở `lib.rs`; không xét hiển thị của kiểu khi liệt kê phương thức; test ghép theo import chỉ cho biết có dùng, không phải bao phủ.
+
+## Dữ liệu máy đọc (`docs/CODEMAP.json`)
+
+Sinh cùng lúc và từ cùng mô hình dữ liệu với tệp này; khoá sắp xếp, LF, không dấu thời gian. `schema_version` 1:
+
+- gốc: `schema_version` (int), `crate`, `doc` (str), `modules` (list), `missing_docs` (list str), `unmatched_integration_tests` (list `{file, tests}`).
+- `modules[]`: `name`, `visibility` (`pub` | `private` | `undeclared`), `doc` (đoạn đầu `//!` của tệp gốc, rỗng nếu thiếu), `root` (tệp gốc), `files[]` `{path, class, doc, declared}`, `api[]` `{kind, name, path, line, class, vis}`, `methods[]` `{impl (inherent | trait), type, trait (str | null), path, line, class, methods[] {name, line, class, vis}}`, `reexported_at_crate_root` (list str), `depends_on`, `used_by` (list str), `tests` `{unit (int), integration[] {file, tests, match (name | import)}}`.
+- `class`: `production` | `test-only` | `experimental`. Bỏ hay đổi kiểu một khoá thì tăng `schema_version`.
 
 ## Mục lục
 
@@ -26,17 +44,35 @@ Nguồn: `crates/macon-engine/src` và `crates/macon-engine/tests` (không gồm
 
 ## Thiếu tài liệu module
 
-Không có: mọi module và tệp con đều có `//!`.
+Tệp được kiểm: mọi tệp của các module dưới `src/`. Ngoại lệ (không kiểm): tệp tên `tests.rs` (test đơn vị; `//!` là quy ước, không bị lint ép, xem CLAUDE.md) và tệp ngoài `src/` nạp bằng `#[path]`.
+
+Không thiếu `//!` trong các tệp được kiểm.
 
 ## damage
 
 - Hiển thị: `mod` (nội bộ)
 - Trách nhiệm: Damage phía CPU (ADR 0017 QĐ-8, QĐ-10; WP E-D1, E-D2): biên pixel của quad đã phát, bản ghi khung trước, diff theo segment, các điều kiện rơi về toàn khung và gộp vùng ([`merge`]).
-- Tệp: `src/damage.rs`
-- Điểm vào (mục `pub` cấp tệp gốc): struct `Damage`, `DamageTracker`, `FrameEnv`, `FrameEvents`, `PixelBox`; enum `FullReason`, `Mutation`; fn `add_glyph_ink`, `quad_box`, `rect_raster_quad`, `union_area`, `union_opt`; const `RECT_AA_PX`; mod `merge`, `model`, `stack_probe`
-- Phụ thuộc: `display_list`, `geometry`, `text`
-- Được dùng bởi: `gpu`, `offscreen`
-- Test đơn vị trong module (`#[test]`): 0
+- Tệp:
+  - `src/damage.rs`: (gốc module, mô tả ở trên)
+  - `src/damage/merge.rs`: Gộp vùng damage (ADR 0017 QĐ-8 "Gộp vùng"; WP E-D2): biến danh sách hình chữ nhật hỏng (pixel vật lý, đã là cũ ∪ mới) thành nhiều nhất K hình. Chỉ phía CPU, không đổi cách vẽ.
+  - `src/damage/merge/tests.rs` (test-only): (test đơn vị)
+  - `src/damage/model.rs` (test-only): Cảnh ngẫu nhiên có thể đột biến cho test damage (chỉ test): PRNG tự viết (splitmix64, hạt cố định), cây lệnh gồm hình, chữ, viewport, nhóm clip và segment lồng; mỗi segment giữ `Arc<DisplayList>` của lần dựng trước cho tới khi nhánh của nó bị sửa, nên khung sau dùng lại đúng con trỏ như lớp UI có cache (U-P1). Dùng chung cho mô hình CPU (`gpu/damage_tests.rs`) và test GPU (`offscreen.rs`).
+  - `src/damage/tests.rs` (test-only): (test đơn vị)
+- API (mục `pub` cấp tệp gốc `src/damage.rs`):
+  - struct: `Damage` L255, `DamageTracker` L419, `FrameEnv` L215, `FrameEvents` L246, `PixelBox` L57
+  - enum: `FullReason` L190, `Mutation` L1271 (test-only)
+  - fn: `add_glyph_ink` L167, `quad_box` L145, `rect_raster_quad` L177, `union_area` L1203, `union_opt` L122
+  - const: `RECT_AA_PX` L136
+  - mod: `merge` L1313, `model` L1315 (test-only), `stack_probe` L923 (test-only)
+- Phương thức (`impl Type`):
+  - `PixelBox` (`src/damage.rs:64`): `new` L74, `full` L83, `intersect` L88, `union` L98, `area` L108, `contains` L116 (test-only)
+  - `FrameEnv` (`src/damage.rs:223`): `new` L224
+  - `DamageTracker` (`src/damage.rs:453`): `begin` L457, `enter` L484, `leaf` L664, `clip_group` L674, `leave` L681, `forget` L723, `finish` L738, `recorded` L877 (test-only)
+- `impl Trait for Type`:
+  - `Default for MergeConfig` (`src/damage/merge.rs:75`): `default`
+- Phụ thuộc: `display_list`, `geometry`
+- Được dùng bởi: `gpu`
+- Test đơn vị trong module (`#[test]`): 17
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## display_list
@@ -44,7 +80,22 @@ Không có: mọi module và tệp con đều có `//!`.
 - Hiển thị: `pub mod`
 - Trách nhiệm: Display list: dữ liệu thuần mô tả những gì cần vẽ, theo đơn vị logic (dp).
 - Tệp: `src/display_list.rs`
-- Điểm vào (mục `pub` cấp tệp gốc): struct `Border`, `ClipGroup`, `DisplayList`, `RectPrimitive`, `SegmentKey`, `SegmentPrimitive`, `TextPrimitive`, `ViewportPrimitive`; enum `ClipShape`, `Primitive`; const `MAX_CLIP_DEPTH`, `MAX_SEGMENT_DEPTH`
+- API (mục `pub` cấp tệp gốc `src/display_list.rs`):
+  - struct: `Border` L72, `ClipGroup` L254, `DisplayList` L508, `RectPrimitive` L98, `SegmentKey` L309, `SegmentPrimitive` L363, `TextPrimitive` L164, `ViewportPrimitive` L214
+  - enum: `ClipShape` L237, `Primitive` L435
+  - const: `MAX_CLIP_DEPTH` L28, `MAX_SEGMENT_DEPTH` L67
+- Phương thức (`impl Type`):
+  - `RectPrimitive` (`src/display_list.rs:109`): `new` L111, `rounded` L122, `bordered` L129, `effective_corner_radius` L140, `effective_border_width` L145
+  - `TextPrimitive` (`src/display_list.rs:179`): `new` L181, `with_spans` L193
+  - `ViewportPrimitive` (`src/display_list.rs:223`): `new` L225
+  - `ClipGroup` (`src/display_list.rs:261`): `new` L266, `shape` L295, `content` L300
+  - `SegmentPrimitive` (`src/display_list.rs:371`): `new` L374, `key` L385, `content` L390
+  - `DisplayList` (`src/display_list.rs:591`): `new` L593, `push` L602, `push_rect` L616, `push_text` L621, `push_viewport` L626, `push_clip` L631, `push_segment` L636, `depth` L649, `iter` L717, `iter_flat` L763, `len` L795, `is_empty` L800, `clear` L805
+- `impl Trait for Type`:
+  - `PartialEq for SegmentPrimitive` (`src/display_list.rs:395`): `eq`
+  - `Drop for DisplayList` (`src/display_list.rs:517`): `drop`
+  - `PartialEq for DisplayList` (`src/display_list.rs:541`): `eq`
+  - `Iterator for FlatIter` (`src/display_list.rs:845`): `next`
 - Phụ thuộc: `error`, `geometry`, `text`
 - Được dùng bởi: `damage`, `gpu`, `offscreen`, `runtime`
 - Test đơn vị trong module (`#[test]`): 19
@@ -75,8 +126,12 @@ Không có: mọi module và tệp con đều có `//!`.
 - Hiển thị: `pub mod`
 - Trách nhiệm: Lỗi của engine. Không để lộ kiểu của `winit` hay `wgpu`.
 - Tệp: `src/error.rs`
-- Điểm vào (mục `pub` cấp tệp gốc): enum `Error`
+- API (mục `pub` cấp tệp gốc `src/error.rs`):
+  - enum: `Error` L33
 - Re-export ở lib.rs: `Error`
+- `impl Trait for Type`:
+  - `fmt::Display for Error` (`src/error.rs:65`): `fmt`
+  - `std::error::Error for Error` (`src/error.rs:87`): (không có `fn`)
 - Phụ thuộc: (không module nào trong crate)
 - Được dùng bởi: `display_list`, `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `resource`, `runtime`, `text`
 - Test đơn vị trong module (`#[test]`): 1
@@ -104,7 +159,13 @@ Không có: mọi module và tệp con đều có `//!`.
 - Hiển thị: `pub mod`
 - Trách nhiệm: Kiểu hình học theo đơn vị logic (dp).
 - Tệp: `src/geometry.rs`
-- Điểm vào (mục `pub` cấp tệp gốc): struct `Color`, `Point`, `Rect`, `Size`
+- API (mục `pub` cấp tệp gốc `src/geometry.rs`):
+  - struct: `Color` L61, `Point` L5, `Rect` L23, `Size` L14
+- Phương thức (`impl Type`):
+  - `Point` (`src/geometry.rs:30`): `new` L32
+  - `Size` (`src/geometry.rs:37`): `new` L39
+  - `Rect` (`src/geometry.rs:44`): `new` L46, `contains` L51
+  - `Color` (`src/geometry.rs:72`): `new` L79, `rgb` L84
 - Phụ thuộc: (không module nào trong crate)
 - Được dùng bởi: `damage`, `display_list`, `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `runtime`, `text`
 - Test đơn vị trong module (`#[test]`): 2
@@ -146,7 +207,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/gpu/batch.rs`: Gộp lệnh vẽ liên tiếp cùng loại thành lượt vẽ (giữ thứ tự lớp) và chia instance thành các buffer không vượt giới hạn của device.
   - `src/gpu/clip.rs`: Vùng clip theo pixel vật lý cho scissor (E5.1).
   - `src/gpu/context.rs`: Ngữ cảnh GPU: thiết bị, hàng đợi, pipeline hình và trạng thái riêng của một bộ vẽ (atlas chữ, pool viewport, kế toán ngân sách, chẩn đoán). Việc vẽ nằm ở `draw.rs`, bề mặt cửa sổ ở `surface.rs`.
-  - `src/gpu/damage_tests.rs`: Mô hình CPU tham chiếu của damage (chỉ test; ADR 0017 QĐ-8, WP E-D1).
+  - `src/gpu/damage_tests.rs` (test-only): Mô hình CPU tham chiếu của damage (chỉ test; ADR 0017 QĐ-8, WP E-D1).
   - `src/gpu/draw.rs`: Vẽ một lớp: dựng instance từ display list (hình, chữ, viewport lồng nhau), gộp lượt vẽ, ghi buffer và submit. Dùng chung cho bề mặt cửa sổ và vẽ offscreen.
   - `src/gpu/frame.rs`: Kết quả của MỘT khung vẽ, thống nhất cho đường cửa sổ và đường offscreen. Chỉ chứa phép ánh xạ thuần (không gọi GPU) để test trực tiếp; nơi vẽ ở `gpu/surface.rs` và `offscreen.rs`.
   - `src/gpu/frame_timer.rs`: Đo thời gian GPU mỗi lần thử khung KHÔNG CHẶN (ADR 0017 QĐ-15), dùng cho cả cửa sổ lẫn offscreen ở mức `ProfileLevel::GpuTimings`.
@@ -162,8 +223,25 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/gpu/timer.rs`: Đo thời gian GPU của các lớp vẽ bằng timestamp query. Chỉ để benchmark: mặc định tắt, và chỉ có khi adapter hỗ trợ `TIMESTAMP_QUERY`. Bật thì mỗi lớp vẽ phải chờ GPU xong (đồng bộ) nên làm chậm khung; đừng bật trong ứng dụng thật.
   - `src/gpu/unpremultiply.rs`: Đầu ra cho bề mặt `PostMultiplied` (ADR 0015 QĐ-8, "Surface — alpha mode"): trình ghép tự nhân alpha nên bề mặt phải chứa alpha THẲNG, còn mọi pipeline ghi premultiplied tuyến tính. Khung được vẽ vào một đích trung gian cỡ bề mặt, cùng định dạng (pipeline dựng cho định dạng đó), rồi pass cuối (`unpremultiply.wgsl`) chia RGB cho alpha trong không gian tuyến tính khi chép lên bề mặt. Chỉ bề mặt `PostMultiplied` dùng module này; mode khác vẽ thẳng lên bề mặt như trước.
   - `src/gpu/viewport.rs`: Texture của viewport nhúng: vẽ nội dung vào texture riêng, ghép lên khung như một quad 1:1.
-- Điểm vào (mục `pub` cấp tệp gốc): mod `damage_tests`
-- `pub use` ở tệp gốc: `Gpu`, `MAX_FRAME_RETRIES`, `Renderer`, `checked_target_size`, `drawn_outcome`, `lock_gpu`, `offscreen_result`, `presented_attempt_outcome`, `recovery_after`, `set_destroy_hook`, `set_lock_hook`, `set_test_blit_tint`, `surface_attempt_outcome`, `surface_failure_outcome`, `test_gpu`, `test_watchdog`
+- API (mục `pub` cấp tệp gốc `src/gpu/mod.rs`):
+  - mod: `damage_tests` L19 (test-only)
+  - `pub use`: `Gpu` L35, `MAX_FRAME_RETRIES` L48 (test-only), `Renderer` L49, `checked_target_size` L50, `drawn_outcome` L38, `lock_gpu` L43, `offscreen_result` L38, `presented_attempt_outcome` L41 (test-only), `recovery_after` L48 (test-only), `set_destroy_hook` L45 (test-only), `set_lock_hook` L45 (test-only), `set_test_blit_tint` L37 (test-only), `surface_attempt_outcome` L41 (test-only), `surface_failure_outcome` L41 (test-only), `test_gpu` L45 (test-only), `test_watchdog` L45 (test-only)
+- Phương thức (`impl Type`):
+  - `BatchPlan` (`src/gpu/batch.rs:41`): `push` L42
+  - `InstanceBuffers` (`src/gpu/batch.rs:101`): `create` L104, `draw` L128
+  - `PixelRect` (`src/gpu/clip.rs:16`): `new` L18 (test-only), `full` L23, `from_clip` L34, `pixel_box` L48, `intersect` L58, `scissor` L67
+  - `Gpu` (`src/gpu/context.rs:54`): `new` L55, `create_benchmark_timer` L86, `begin_attempt` L92, `times` L109, `next_timed_pass` L114, `pass_timestamps` L125, `submit_frame_timing` L136, `timed` L143, `end_attempt` L157, `attach_memory` L185, `fit_memory` L190, `memory_over_quota` L195, `release_idle_viewports` L200, `gpu_bytes_held` L206, `color_atlas_fits` L216, `headroom` L227, `damage_reused` L233 (test-only), `fill_glyph_atlas` L239 (test-only), `headroom_split` L244, `drop_mark` L251, `restore_diagnostics` L262, `stats` L276
+  - `Gpu` (`src/gpu/draw.rs:67`): `draw` L73
+  - `FrameTimer` (`src/gpu/frame_timer.rs:75`): `new` L77, `begin` L116, `next_pass` L135, `writes` L153, `submit` L164, `take_untimed` L200, `harvest` L213
+  - `Renderer` (`src/gpu/surface.rs:50`): `new` L52, `resize` L116, `attach_memory` L142, `fit_memory` L150, `set_budget` L155, `stats` L160, `begin_attempt` L165, `end_attempt` L170, `surface_stalled` L175, `render` L187
+  - `ShelfPacker` (`src/gpu/text_render.rs:39`): `new` L40, `allocate` L49, `reset` L73
+  - `TextRenderer` (`src/gpu/text_render.rs:172`): `new` L173, `color_atlas_bytes` L241, `has_color_atlas` L250, `color_bind_group` L254, `glyphs_dropped` L258, `glyphs_unsupported` L262, `texts_skipped` L266, `uploaded_bytes` L271, `set_counters` L275, `cache_entries` L281, `reset_if_overflowed` L286, `overflowed` L304, `fill_atlas` L311 (test-only), `queue_text` L321
+  - `GpuTimer` (`src/gpu/timer.rs:17`): `new` L19, `pass_writes` L51, `resolve` L60, `collect` L68, `take_total_ns` L96
+  - `PostMultipliedOutput` (`src/gpu/unpremultiply.rs:51`): `new` L53, `held_bytes` L116, `resized` L125, `settle` L140, `draw` L204, `resolve` L232
+  - `ViewportPool` (`src/gpu/viewport.rs:45`): `new` L46, `attach` L70, `fit_to_quota` L99, `over_quota` L106, `acquire` L152, `bytes` L223, `len` L227, `created` L231, `view` L235, `bind_group` L239, `release_idle` L245, `end_frame` L261
+- `impl Trait for Type`:
+  - `Drop for GpuLock` (`src/gpu/lock.rs:26`) (test-only): `drop`
+  - `Drop for Watchdog` (`src/gpu/lock.rs:290`) (test-only): `drop`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `memory`, `profile`, `resource`, `runtime`, `text`
 - Được dùng bởi: `offscreen`, `platform`
 - Test đơn vị trong module (`#[test]`): 88
@@ -174,18 +252,37 @@ Không có: mọi module và tệp con đều có `//!`.
 - Hiển thị: `pub mod`
 - Trách nhiệm: Graphics 2D (E5): logic vẽ riêng từng tính năng, tách khỏi `gpu/`.
 - Tệp:
-  - `src/graphics/golden_cpu.rs`: Ảnh tham chiếu sinh bằng CPU cho gradient và path (chỉ test). Tất định, không cần GPU, chạy ở mọi job CI. Ảnh nằm trong `tests/golden/cpu/` và là đích so sánh (dung sai 3/255 mỗi kênh, như golden hiện có) cho bộ vẽ GPU khi phần GPU của E5.4/E5.6 xong; hiện test này chỉ khoá bộ nội suy gradient và bộ tessellation path khỏi thay đổi ngoài ý muốn (dung sai CPU với CPU là 1/255 cho khác biệt `powf` giữa nền tảng).
+  - `src/graphics/golden_cpu.rs` (test-only): Ảnh tham chiếu sinh bằng CPU cho gradient và path (chỉ test). Tất định, không cần GPU, chạy ở mọi job CI. Ảnh nằm trong `tests/golden/cpu/` và là đích so sánh (dung sai 3/255 mỗi kênh, như golden hiện có) cho bộ vẽ GPU khi phần GPU của E5.4/E5.6 xong; hiện test này chỉ khoá bộ nội suy gradient và bộ tessellation path khỏi thay đổi ngoài ý muốn (dung sai CPU với CPU là 1/255 cho khác biệt `powf` giữa nền tảng).
   - `src/graphics/gradient.rs`: Gradient (E5.6), phần thuần CPU: kiểu, kiểm tra dữ liệu và bộ nội suy chuẩn trên CPU.
   - `src/graphics/image.rs`: Ảnh làm nguồn vẽ (E5.3), phần thuần CPU: giải mã PNG có giới hạn và tay cầm có generation.
   - `src/graphics/mod.rs`: (gốc module, mô tả ở trên)
   - `src/graphics/path.rs`: Path 2D (E5.4), phần thuần CPU: dựng path có kiểm tra và tessellation bằng `lyon_tessellation`.
-  - `src/graphics/shadow_ref/tests.rs`: (test đơn vị)
-  - `src/graphics/shadow_ref.rs`: Tham chiếu CPU cho bóng đổ của hình chữ nhật bo góc (chỉ test, không thuộc API công khai, không đổi hành vi sản phẩm). Tất định, tính bằng `f64`, không cần GPU, không thêm phụ thuộc. Là đích so sánh cho bóng giải tích của bộ vẽ GPU (bóng ngoài/bóng trong của hình chữ nhật bo góc) và cho các test biên của chuỗi hiệu ứng.
-  - `src/graphics/texture/ownership_model.rs`: Mô hình sở hữu ngẫu nhiên (Codex wp-t1-r4, kiểm chứng độc lập): viết từ các bất biến của ADR 0015 (QĐ-4, QĐ-5) và ADR 0013 (QĐ-5), **không** từ cấu trúc của `ResourceLedger` hay `Textures`.
-  - `src/graphics/texture/tests.rs`: (test đơn vị)
+  - `src/graphics/shadow_ref.rs` (test-only): Tham chiếu CPU cho bóng đổ của hình chữ nhật bo góc (chỉ test, không thuộc API công khai, không đổi hành vi sản phẩm). Tất định, tính bằng `f64`, không cần GPU, không thêm phụ thuộc. Là đích so sánh cho bóng giải tích của bộ vẽ GPU (bóng ngoài/bóng trong của hình chữ nhật bo góc) và cho các test biên của chuỗi hiệu ứng.
+  - `src/graphics/shadow_ref/tests.rs` (test-only): (test đơn vị)
   - `src/graphics/texture.rs`: Texture của ứng dụng, phần thuần CPU (ADR 0013; WP-T1): tay cầm, trạng thái, kiểm kích thước, nhân alpha CPU, và vòng đời tạo/huỷ với trạng thái và `content_revision` của ADR 0013 QĐ-5 trên `ResourceTable` và `ResourceLedger` (ADR 0015 QĐ-2, QĐ-4, QĐ-13).
-- Điểm vào (mục `pub` cấp tệp gốc): mod `gradient`, `image`, `path`
-- Phụ thuộc: `error`, `geometry`, `memory`, `resource`
+  - `src/graphics/texture/ownership_model.rs` (test-only): Mô hình sở hữu ngẫu nhiên (Codex wp-t1-r4, kiểm chứng độc lập): viết từ các bất biến của ADR 0015 (QĐ-4, QĐ-5) và ADR 0013 (QĐ-5), **không** từ cấu trúc của `ResourceLedger` hay `Textures`.
+  - `src/graphics/texture/tests.rs` (test-only): (test đơn vị)
+- API (mục `pub` cấp tệp gốc `src/graphics/mod.rs`):
+  - mod: `gradient` L3, `image` L4, `path` L5
+- Phương thức (`impl Type`):
+  - `GradientStop` (`src/graphics/gradient.rs:42`): `new` L44
+  - `LinearGradient` (`src/graphics/gradient.rs:183`): `new` L186, `start` L212, `end` L217, `stops` L222, `spread` L227, `interpolation` L232, `sample` L240
+  - `RadialGradient` (`src/graphics/gradient.rs:260`): `new` L263, `center` L289, `radius` L294, `stops` L299, `spread` L304, `interpolation` L309, `sample` L317
+  - `DecodeLimits` (`src/graphics/image.rs:73`): `new` L76, `with_max_workspace_bytes` L86, `total_budget_bytes` L93
+  - `DecodedImage` (`src/graphics/image.rs:116`): `from_rgba8` L119, `width` L135, `height` L140, `rgba` L145
+  - `PathBuilder` (`src/graphics/path.rs:97`): `new` L99, `move_to` L145, `line_to` L171, `quad_to` L179, `cubic_to` L190, `close` L201, `finish` L211
+  - `Path` (`src/graphics/path.rs:277`): `segment_count` L279
+  - `StrokeStyle` (`src/graphics/path.rs:655`): `new` L659, `with_join` L675, `with_cap` L682, `with_miter_limit` L688
+- `impl Trait for Type`:
+  - `From<Color> for Paint` (`src/graphics/gradient.rs:337`): `from`
+  - `From<LinearGradient> for Paint` (`src/graphics/gradient.rs:343`): `from`
+  - `From<RadialGradient> for Paint` (`src/graphics/gradient.rs:349`): `from`
+  - `Default for DecodeLimits` (`src/graphics/image.rs:99`): `default`
+  - `Default for Bounds` (`src/graphics/path.rs:467`): `default`
+  - `GeometryBuilder for Collector` (`src/graphics/path.rs:753`): `add_triangle`
+  - `FillGeometryBuilder for Collector` (`src/graphics/path.rs:766`): `add_fill_vertex`
+  - `StrokeGeometryBuilder for Collector` (`src/graphics/path.rs:775`): `add_stroke_vertex`
+- Phụ thuộc: `error`, `geometry`, `resource`
 - Được dùng bởi: (không module nào trong crate)
 - Test đơn vị trong module (`#[test]`): 138
 - Test tích hợp (`tests/`):
@@ -196,7 +293,19 @@ Không có: mọi module và tệp con đều có `//!`.
 - Hiển thị: `pub mod`
 - Trách nhiệm: Chạy một `App` không cửa sổ: cùng trait `App`, cùng `Context`, cùng `LoopState`/hẹn giờ/`Proxy` với đường cửa sổ. Dùng cho test animation, screenshot và CI không có màn hình.
 - Tệp: `src/headless.rs`
-- Điểm vào (mục `pub` cấp tệp gốc): struct `HeadlessConfig`, `HeadlessRunner`, `InputScript`; enum `TimeMode`; fn `run`; const `DEFAULT_MAX_EVENTS`, `MAX_SCRIPT_EVENTS`
+- API (mục `pub` cấp tệp gốc `src/headless.rs`):
+  - struct: `HeadlessConfig` L59, `HeadlessRunner` L899, `InputScript` L351
+  - enum: `TimeMode` L37
+  - fn: `run` L940
+  - const: `DEFAULT_MAX_EVENTS` L78, `MAX_SCRIPT_EVENTS` L85
+- Phương thức (`impl Type`):
+  - `HeadlessConfig` (`src/headless.rs:87`): `new` L110, `with_scale_factor` L123, `with_time` L130, `with_duration` L137, `with_prefer_software` L144, `with_max_events` L151
+  - `InputScript` (`src/headless.rs:436`): `new` L438, `push` L474, `with` L532, `type_text` L557, `with_key` L633, `with_ime_commit` L681, `len` L803, `is_empty` L808
+  - `HeadlessRunner` (`src/headless.rs:904`): `new` L906, `with_script` L914, `run` L920
+- `impl Trait for Type`:
+  - `Waker for HeadlessWaker` (`src/headless.rs:166`): `wake`
+  - `Pacer for RealPacer` (`src/headless.rs:187`): `now`, `wait`
+  - `Pacer for VirtualPacer` (`src/headless.rs:222`): `now`, `wait`
 - Phụ thuộc: `error`, `geometry`, `memory`, `offscreen`, `profile`, `resource`, `runtime`, `text`
 - Được dùng bởi: (không module nào trong crate)
 - Test đơn vị trong module (`#[test]`): 75
@@ -213,10 +322,25 @@ Không có: mọi module và tệp con đều có `//!`.
 - Trách nhiệm: Sổ cái bộ nhớ cache dùng chung (ADR 0017 QĐ-12, QĐ-12.1–12.4): đăng ký cache, đặt trước byte trước khi cấp phát, chia hạn mức theo loại, hồ sơ bộ nhớ và mức áp lực. Dữ liệu thuần, không gọi `wgpu`/`winit`.
 - Tệp:
   - `src/memory/mod.rs`: (gốc module, mô tả ở trên)
-  - `src/memory/tests.rs`: (test đơn vị)
-- Điểm vào (mục `pub` cấp tệp gốc): struct `CacheDesc`, `CacheHandle`, `CacheStats`, `KindStats`, `MemoryLedger`, `MemoryStats`; enum `CacheError`, `CacheKind`, `MemoryPressure`, `MemoryProfile`, `Reservation`; fn `limit_for`; const `TEXT_LAYOUT_INTERIM_LIMIT`
+  - `src/memory/tests.rs` (test-only): (test đơn vị)
+- API (mục `pub` cấp tệp gốc `src/memory/mod.rs`):
+  - struct: `CacheDesc` L198, `CacheHandle` L264, `CacheStats` L339, `KindStats` L365, `MemoryLedger` L760, `MemoryStats` L382
+  - enum: `CacheError` L279, `CacheKind` L61, `MemoryPressure` L102, `MemoryProfile` L48, `Reservation` L318
+  - fn: `limit_for` L158
+  - const: `TEXT_LAYOUT_INTERIM_LIMIT` L39
+- Phương thức (`impl Type`):
+  - `CacheDesc` (`src/memory/mod.rs:211`): `new` L213, `with_instance` L225, `with_weight` L232, `with_min_bytes` L239
+  - `Reservation` (`src/memory/mod.rs:329`): `is_granted` L331
+  - `MemoryStats` (`src/memory/mod.rs:397`): `cache` L399, `kind` L406
+  - `MemoryLedger` (`src/memory/mod.rs:784`): `new` L786, `with_profile` L791, `register_cache` L835, `unregister_cache` L860, `set_cache_weight` L872, `try_reserve` L882, `release` L887, `report_cache` L893, `cache_quota` L898, `memory_profile` L903, `set_memory_profile` L910, `memory_pressure` L919, `set_memory_pressure` L925, `kind_limit` L934, `sweep_orphans` L940, `memory_stats` L945
+- `impl Trait for Type`:
+  - `fmt::Display for CacheError` (`src/memory/mod.rs:294`): `fmt`
+  - `std::error::Error for CacheError` (`src/memory/mod.rs:313`): (không có `fn`)
+  - `fmt::Debug for MemoryLedger` (`src/memory/mod.rs:764`): `fmt`
+  - `Default for MemoryLedger` (`src/memory/mod.rs:778`): `default`
+  - `Drop for CacheLink` (`src/memory/mod.rs:1006`): `drop`
 - Phụ thuộc: (không module nào trong crate)
-- Được dùng bởi: `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `resource`, `runtime`, `text`
+- Được dùng bởi: `gpu`, `headless`, `offscreen`, `platform`, `resource`, `runtime`, `text`
 - Test đơn vị trong module (`#[test]`): 22
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
@@ -225,8 +349,17 @@ Không có: mọi module và tệp con đều có `//!`.
 - Hiển thị: `pub mod`
 - Trách nhiệm: Vẽ display list ra ảnh RGBA không cần cửa sổ (screenshot, ảnh golden).
 - Tệp: `src/offscreen.rs`
-- Điểm vào (mục `pub` cấp tệp gốc): struct `Image`, `OffscreenConfig`, `OffscreenRenderer`
-- Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `text`
+- API (mục `pub` cấp tệp gốc `src/offscreen.rs`):
+  - struct: `Image` L115, `OffscreenConfig` L58, `OffscreenRenderer` L165
+- Phương thức (`impl Type`):
+  - `OffscreenConfig` (`src/offscreen.rs:66`): `new` L78, `with_prefer_software` L87, `with_profile_level` L105
+  - `Image` (`src/offscreen.rs:124`): `pixel` L126, `max_channel_diff` L141, `write_png` L153
+  - `OffscreenRenderer` (`src/offscreen.rs:172`): `new` L174, `set_profile_level` L222, `last_frame_stats` L229, `resource_stats` L234, `set_gpu_timing` L240, `take_gpu_time_ns` L251, `adapter_name` L256, `render` L262, `set_budget` L337
+- `impl Trait for Type`:
+  - `std::ops::Deref for Serialized` (`src/offscreen.rs:26`): `deref`
+  - `std::ops::DerefMut for Serialized` (`src/offscreen.rs:33`): `deref_mut`
+  - `Drop for Serialized` (`src/offscreen.rs:39`): `drop`
+- Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `text`
 - Được dùng bởi: `headless`
 - Test đơn vị trong module (`#[test]`): 21
 - Test tích hợp (`tests/`):
@@ -254,8 +387,13 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/platform/clipboard.rs`: Clipboard văn bản của hệ điều hành qua `arboard` (ADR 0016 QĐ-9, phương án A). Chỉ đường cửa sổ dùng; quy tắc (cử chỉ, focus, giới hạn byte, chuẩn hoá kết quả) nằm ở `runtime::clipboard`, ở đây chỉ gọi OS và đổi lỗi.
   - `src/platform/input.rs`: Ánh xạ input của winit sang kiểu của Macon (chỗ DUY NHẤT đổi kiểu winit thành input của engine).
   - `src/platform/mod.rs`: (gốc module, mô tả ở trên)
-- Điểm vào (mục `pub` cấp tệp gốc): fn `run`
-- `pub use` ở tệp gốc: `App`, `Context`, `PlatformEvent`, `RedrawMode`, `WindowConfig`
+- API (mục `pub` cấp tệp gốc `src/platform/mod.rs`):
+  - fn: `run` L126
+  - `pub use`: `App` L24, `Context` L22, `PlatformEvent` L24, `RedrawMode` L24, `WindowConfig` L24
+- `impl Trait for Type`:
+  - `ClipboardBackend for ArboardBackend` (`src/platform/clipboard.rs:25`): `get_text`, `set_text`
+  - `Waker for WinitWaker` (`src/platform/mod.rs:165`): `wake`
+  - `ApplicationHandler for Runner` (`src/platform/mod.rs:421`): `resumed`, `user_event`, `new_events`, `about_to_wait`, `window_event`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `runtime`, `text`
 - Được dùng bởi: (không module nào trong crate)
 - Test đơn vị trong module (`#[test]`): 81
@@ -271,7 +409,15 @@ Không có: mọi module và tệp con đều có `//!`.
 - Hiển thị: `pub mod`
 - Trách nhiệm: Profiler khung (ADR 0017 QĐ-14, QĐ-14.1, QĐ-15): số đo của MỘT lần thử khung ([`FrameStats`]), mức đo ([`ProfileLevel`]) và bảng p50/p95/p99 dựng từ một chuỗi `FrameStats` ([`FrameReport`]).
 - Tệp: `src/profile.rs`
-- Điểm vào (mục `pub` cấp tệp gốc): struct `FrameReport`, `FrameStats`, `GpuSample`, `Percentiles`; enum `FrameAttemptOutcome`, `ProfileLevel`
+- API (mục `pub` cấp tệp gốc `src/profile.rs`):
+  - struct: `FrameReport` L549, `FrameStats` L168, `GpuSample` L149, `Percentiles` L484
+  - enum: `FrameAttemptOutcome` L69, `ProfileLevel` L33
+- Phương thức (`impl Type`):
+  - `FrameAttemptOutcome` (`src/profile.rs:97`): `presented` L120, `as_str` L128
+  - `Percentiles` (`src/profile.rs:497`): `of` L507
+  - `FrameReport` (`src/profile.rs:592`): `from_stats` L594
+- `impl Trait for Type`:
+  - `fmt::Display for FrameReport` (`src/profile.rs:673`): `fmt`
 - Phụ thuộc: `text`
 - Được dùng bởi: `gpu`, `headless`, `offscreen`, `platform`, `runtime`
 - Test đơn vị trong module (`#[test]`): 12
@@ -285,13 +431,43 @@ Không có: mọi module và tệp con đều có `//!`.
 - Hiển thị: `mod` (nội bộ)
 - Trách nhiệm: Kế toán tài nguyên GPU/CPU của một bộ vẽ: ngân sách, bộ đếm bỏ/chẩn đoán, số liệu công khai. Chỉ chứa dữ liệu và phép tính thuần (không gọi wgpu), để test trực tiếp; đồ họa ở `gpu/`.
 - Tệp:
-  - `src/resource/ledger/tests.rs`: (test đơn vị)
   - `src/resource/ledger.rs`: Sổ byte duy nhất của một bộ vẽ (ADR 0015 QĐ-4): tầng 1 và tầng 3, một đường cấp, chỗ tạm RAII, một vòng đời giải phóng.
+  - `src/resource/ledger/tests.rs` (test-only): (test đơn vị)
   - `src/resource/mod.rs`: (gốc module, mô tả ở trên)
-  - `src/resource/table/tests.rs`: (test đơn vị)
   - `src/resource/table.rs`: Bảng tay cầm có thế hệ dùng chung cho tài nguyên của một bộ vẽ (ADR 0015 QĐ-2).
-- Điểm vào (mục `pub` cấp tệp gốc): struct `Accounting`, `Diagnostics`, `GpuHealth`, `ResourceBudget`, `ResourceStats`; fn `surface_bytes_estimate`; const `BYTES_PER_QUAD`, `FLOATS_PER_QUAD`; mod `ledger`, `table`
+  - `src/resource/table/tests.rs` (test-only): (test đơn vị)
+- API (mục `pub` cấp tệp gốc `src/resource/mod.rs`):
+  - struct: `Accounting` L219, `Diagnostics` L111, `GpuHealth` L180, `ResourceBudget` L54, `ResourceStats` L146
+  - fn: `surface_bytes_estimate` L164
+  - const: `BYTES_PER_QUAD` L19, `FLOATS_PER_QUAD` L17
+  - mod: `ledger` L11, `table` L13
 - Re-export ở lib.rs: `Diagnostics`, `ResourceBudget`, `ResourceStats`
+- Phương thức (`impl Type`):
+  - `ResourceKind` (`src/resource/ledger.rs:179`): `index` L193, `ladder_step` L208
+  - `EngineCache` (`src/resource/ledger.rs:225`): `new` L227, `same` L232, `quota` L237
+  - `ResourceId` (`src/resource/ledger.rs:278`): `placeholder` L282
+  - `Refusal` (`src/resource/ledger.rs:341`): `to_error` L343
+  - `ReserveRequest` (`src/resource/ledger.rs:372`): `new` L374, `with_cpu_scratch` L385
+  - `ReleaseTicket` (`src/resource/ledger.rs:402`): `id` L404
+  - `Eviction` (`src/resource/ledger.rs:425`): `id` L427
+  - `ResourceLedger` (`src/resource/ledger.rs:1010`): `new` L1013, `id` L1046, `budget` L1051, `set_budget` L1057, `apply_budget` L1063, `try_reserve` L1074, `epoch` L1099, `touch` L1104, `begin_release` L1118, `confirm_released` L1132, `accepts` L1140, `note_completed` L1146, `complete_up_to` L1151, `maintain` L1158, `trim_cache` L1168, `held_cache` L1189, `device_lost` L1198, `set_max_entries` L1209 (test-only), `take_evictions` L1215, `held` L1220, `reserved` L1225, `pending_release` L1230, `used` L1235, `snapshot` L1240
+  - `ResourceGrant` (`src/resource/ledger.rs:1308`): `gpu_bytes` L1324, `cpu_scratch_bytes` L1329, `soft_quota_bytes` L1334, `release_scratch` L1339, `object_created` L1351, `abort_before_object` L1359
+  - `HeldGrant` (`src/resource/ledger.rs:1390`): `gpu_bytes` L1392, `cpu_scratch_bytes` L1397, `soft_quota_bytes` L1402, `release_scratch` L1407, `commit` L1414, `begin_release` L1421
+  - `ResourceBudget` (`src/resource/mod.rs:61`): `new` L71, `with_max_gpu_bytes` L80, `with_max_cpu_bytes` L87
+  - `GpuHealth` (`src/resource/mod.rs:185`): `record_lost` L187, `lost_message` L196, `record_uncaptured` L204, `uncaptured_count` L211
+  - `Accounting` (`src/resource/mod.rs:236`): `headroom` L240, `headroom_split` L247, `viewport_fits` L260, `gpu_over_budget` L276, `clear_reservations` L281
+  - `ResourceTable` (`src/resource/table.rs:116`): `new` L118, `set_max_occupied` L133 (test-only), `context` L138, `len` L143, `is_empty` L148, `slot_count` L153, `last_revision` L158, `reserve_revision` L172, `set_last_revision` L183 (test-only), `is_full` L189, `reserve_slot` L195, `reserve_guarded` L221, `insert_reserved` L246, `cancel_reservation` L266, `retire_reserved` L282, `insert` L301, `get` L333, `get_mut` L338, `revision` L343, `bump_revision` L349, `remove` L361, `iter` L380
+  - `ReservedSlot` (`src/resource/table.rs:406`): `insert` L408
+- `impl Trait for Type`:
+  - `fmt::Debug for EngineCache` (`src/resource/ledger.rs:242`): `fmt`
+  - `Evictable for NoPins` (`src/resource/ledger.rs:302`): `can_evict`
+  - `Evictable for F` (`src/resource/ledger.rs:308`): `can_evict`
+  - `fmt::Debug for ResourceLedger` (`src/resource/ledger.rs:998`): `fmt`
+  - `fmt::Debug for ResourceGrant` (`src/resource/ledger.rs:1302`): `fmt`
+  - `Drop for ResourceGrant` (`src/resource/ledger.rs:1366`): `drop`
+  - `fmt::Debug for HeldGrant` (`src/resource/ledger.rs:1384`): `fmt`
+  - `Default for ResourceBudget` (`src/resource/mod.rs:93`): `default`
+  - `Drop for ReservedSlot` (`src/resource/table.rs:416`): `drop`
 - Phụ thuộc: `error`, `memory`
 - Được dùng bởi: `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `runtime`
 - Test đơn vị trong module (`#[test]`): 56
@@ -313,7 +489,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Trách nhiệm: Runtime dùng chung cho mọi backend (cửa sổ winit, headless): hẹn giờ, đồng hồ. Không biết `winit`/`wgpu`.
 - Tệp:
   - `src/runtime/clipboard.rs`: Clipboard văn bản (ADR 0016 QĐ-8): kiểu lỗi, giới hạn byte, cổng cử chỉ người dùng + focus và logic áp lệnh sau `App::event`. Hàm thuần, không biết `winit` hay clipboard của hệ điều hành: phần gọi OS nằm ở `platform`, headless dùng clipboard trong bộ nhớ, nên mọi quy tắc test được trên mọi nền.
-  - `src/runtime/conformance.rs`: App và chuỗi sự kiện chuẩn dùng chung cho test "đường cửa sổ mô phỏng" và "headless" nhận cùng một chuỗi sự kiện.
+  - `src/runtime/conformance.rs` (test-only): App và chuỗi sự kiện chuẩn dùng chung cho test "đường cửa sổ mô phỏng" và "headless" nhận cùng một chuỗi sự kiện.
   - `src/runtime/context.rs`: `Context`: công cụ ứng dụng dùng trong `App::event`. Không biết `winit`.
   - `src/runtime/event.rs`: Sự kiện nền tảng theo kiểu của Macon, `App` và cấu hình cửa sổ. Không biết `winit`.
   - `src/runtime/frame.rs`: Kết quả của MỘT khung vẽ (kiểu dữ liệu thuần, không biết wgpu): runtime báo cho ứng dụng bằng `PlatformEvent::Frame`; phép ánh xạ từ kết quả GPU nằm ở `gpu/frame.rs`.
@@ -323,8 +499,32 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/runtime/scheduler.rs`: Hẹn giờ một lần theo deadline. Thuần `std`, không biết winit; chỉ dùng trong luồng vòng lặp.
   - `src/runtime/time.rs`: Đồng hồ cho vòng lặp và scheduler. Thuần `std`, không biết winit.
   - `src/runtime/title.rs`: Tiêu đề cửa sổ: lọc chuỗi không tin cậy và quyết định "đổi thì áp". Hàm thuần, không biết `winit`, nên test không cần cửa sổ.
-- Điểm vào (mục `pub` cấp tệp gốc): mod `clipboard`, `conformance`, `context`, `event`, `frame`, `input`, `loop_state`, `scheduler`, `time`, `title`
+- API (mục `pub` cấp tệp gốc `src/runtime/mod.rs`):
+  - mod: `clipboard` L3, `conformance` L5 (test-only), `context` L6, `event` L7, `frame` L8, `input` L9, `loop_state` L10, `scheduler` L11, `time` L12, `title` L13
 - Re-export ở lib.rs: `FrameOutcome`, `RetryReason`, `clipboard`, `input`, `scheduler`, `time`
+- Phương thức (`impl Type`):
+  - `EventOrigin` (`src/runtime/clipboard.rs:160`): `of` L162
+  - `Context` (`src/runtime/context.rs:37`): `new` L39, `into_commands` L60
+  - `Context` (`src/runtime/context.rs:65`): `request_redraw` L67, `proxy` L72, `request_redraw_after` L78, `request_redraw_at` L83, `set_timer_after` L88, `set_timer_at` L93, `cancel_timer` L98, `set_redraw_mode` L103, `resource_stats` L110, `set_budget` L117, `frame_stats` L127, `frame_attempt_id` L135, `set_profile_level` L141, `exit` L146, `draw` L154, `clear` L159, `set_cursor` L164, `set_title` L180, `set_ime_cursor_area` L190, `set_ime_allowed` L220, `set_clipboard_text` L240, `request_clipboard_text` L306, `measure_text` L311, `load_font` L325, `font_by_name` L332, `system_font` L367, `is_monospace` L373, `set_generic` L379, `set_font_config` L385, `text_generation` L414, `register_cache` L513, `unregister_cache` L519, `set_cache_weight` L525, `try_reserve` L530, `release` L535, `report_cache` L540, `cache_quota` L545, `memory_profile` L550, `set_memory_profile` L558, `memory_pressure` L563, `memory_stats` L568
+  - `WindowConfig` (`src/runtime/event.rs:52`): `new` L65, `with_title` L74, `with_size` L81
+  - `PlatformEvent` (`src/runtime/event.rs:328`): `key` L372, `key_with_physical` L406, `with_text` L445
+  - `FrameOutcome` (`src/runtime/frame.rs:47`): `wants_redraw` L49, `into_failure` L54, `should_report` L59
+  - `PhysicalKey` (`src/runtime/input.rs:515`): `us_layout_for_char` L519, `for_named` L580, `guess_from_logical` L635
+  - `TextDedup` (`src/runtime/input.rs:723`): `accept_key` L724, `accept_ime` L728, `key_released` L733, `may_drop_key_text` L740
+  - `LoopState` (`src/runtime/loop_state.rs:45`): `apply` L48, `is_continuous` L64, `wants_continuous_frame` L68, `set_surface_stalled` L72, `set_occluded` L77, `set_minimized` L84, `memory_pressure` L99, `hidden_wakeup` L112, `sync_hidden` L148
+  - `Scheduler` (`src/runtime/scheduler.rs:29`): `new` L31, `after` L36, `at` L44, `cancel` L58, `next_deadline` L77, `peek` L83, `pop_next` L94, `issued` L102, `take_due` L107, `len` L124, `is_empty` L129
+  - `Timers` (`src/runtime/scheduler.rs:157`): `after` L158, `at` L169, `cancel` L175, `next_deadline` L180, `peek` L185, `pop_next` L190, `issued` L196, `take_due` L200
+  - `Proxy` (`src/runtime/scheduler.rs:249`): `new` L250, `wake` L275, `request_redraw` L280, `take` L285, `close` L294
+  - `ManualClock` (`src/runtime/time.rs:29`): `new` L31, `advance` L39
+- `impl Trait for Type`:
+  - `fmt::Display for ClipboardError` (`src/runtime/clipboard.rs:81`): `fmt`
+  - `std::error::Error for ClipboardError` (`src/runtime/clipboard.rs:99`): (không có `fn`)
+  - `ClipboardBackend for MemoryClipboard` (`src/runtime/clipboard.rs:125`): `get_text`, `set_text`
+  - `fmt::Debug for PendingWrite` (`src/runtime/clipboard.rs:140`): `fmt`
+  - `std::fmt::Debug for Proxy` (`src/runtime/scheduler.rs:236`): `fmt`
+  - `Clock for SystemClock` (`src/runtime/time.rs:16`): `now`
+  - `Default for ManualClock` (`src/runtime/time.rs:44`): `default`
+  - `Clock for ManualClock` (`src/runtime/time.rs:50`): `now`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `memory`, `profile`, `resource`, `text`
 - Được dùng bởi: `gpu`, `headless`, `platform`
 - Test đơn vị trong module (`#[test]`): 56
@@ -339,26 +539,46 @@ Không có: mọi module và tệp con đều có `//!`.
 - Hiển thị: `pub mod`
 - Trách nhiệm: Đo và dàn chữ bằng cosmic-text. Kiểu của cosmic-text không lộ ra ngoài module này và `render`.
 - Tệp:
-  - `src/text/bench_draw.rs`: Bench CPU của đường VẼ chữ (`spans_for_draw` + `layout_spans`, đúng như bộ vẽ GPU gọi) trên tải lưới terminal của ví dụ `term_grid_bench`, ở scale tuỳ ý (API công khai chỉ dàn ở scale 1).
+  - `examples/term_grid_bench/workload.rs` (test-only): Tải giả lập lưới terminal cho `term_grid_bench`: chỉ dùng `std`, tất định (không ngẫu nhiên thật).
+  - `src/text/bench_draw.rs` (test-only): Bench CPU của đường VẼ chữ (`spans_for_draw` + `layout_spans`, đúng như bộ vẽ GPU gọi) trên tải lưới terminal của ví dụ `term_grid_bench`, ở scale tuỳ ý (API công khai chỉ dàn ở scale 1).
   - `src/text/cache.rs`: Bộ nhớ đệm các bố cục đã shape: LRU bảng băm (vùng chính) cộng vùng thử nhỏ cho chuỗi thấy lần đầu khi đã đầy; giới hạn tổng theo số mục và theo byte thật; tra cứu không cấp phát. Gắn sổ cái bộ nhớ (ADR 0017 QĐ-12) thì đặt trước byte trước khi lưu mục, tự đuổi LRU khi bị từ chối, và vẫn bị từ chối thì không lưu.
-  - `src/text/cache_tests.rs`: Test bộ nhớ đệm layout: tương đương hành vi bản cũ (`Vec` tuyến tính), LRU, giới hạn byte, khoá, vùng thử và bộ lọc "đã thấy" chống chuỗi dùng một lần.
+  - `src/text/cache_tests.rs` (test-only): Test bộ nhớ đệm layout: tương đương hành vi bản cũ (`Vec` tuyến tính), LRU, giới hạn byte, khoá, vùng thử và bộ lọc "đã thấy" chống chuỗi dùng một lần.
   - `src/text/caret.rs`: Caret, hit test và vùng chọn tính từ glyph đã dàn của một `TextLayout` (cosmic-text không có caret theo affinity dùng được, xem `docs/research/e6-spike.md`).
   - `src/text/color.rs`: Nhận biết glyph màu mà backend (swash) KHÔNG vẽ được: COLR v1 và SVG. Swash chỉ hỗ trợ COLR v0, CBDT/sbix (bitmap); với COLR v1/SVG nó trả ảnh mặt nạ của glyph nền (hoặc rỗng), tức là một hình đơn sắc sai, im lặng. Ta tự đọc hai bảng (chỉ đọc, kiểm biên, không `unsafe`) để biết glyph có thuộc COLR v1 / SVG không, và đếm chúng là "không hỗ trợ" thay vì vẽ sai.
   - `src/text/fallback.rs`: Danh sách font dự phòng của app và bảng tên họ font dùng chung.
   - `src/text/font.rs`: Nạp font, họ generic, cấu hình font và ngân sách byte font.
   - `src/text/footprint.rs`: Kế toán bộ nhớ THẬT của một bố cục chữ (ADR 0017 QĐ-13): cộng dung lượng các vùng nhớ bố cục giữ, đọc từ chính dữ liệu (dung lượng `Vec` của dòng, glyph đã shape, glyph đã dàn, điểm dừng caret, độ dài chuỗi), cộng phần đầu `Arc` và một phụ phí cố định mỗi khối cấp phát.
-  - `src/text/generation_tests.rs`: Test thế hệ chữ (`TextSystem::generation`, E-TEXTGEN): tăng đơn điệu, tăng đúng ở các điểm đổi font, không tăng khi chỉ đo/vẽ/đổi scale/đuổi cache, và đột biến (bỏ một điểm tăng) làm test đỏ.
+  - `src/text/generation_tests.rs` (test-only): Test thế hệ chữ (`TextSystem::generation`, E-TEXTGEN): tăng đơn điệu, tăng đúng ở các điểm đổi font, không tăng khi chỉ đo/vẽ/đổi scale/đuổi cache, và đột biến (bỏ một điểm tăng) làm test đỏ.
   - `src/text/layout.rs`: Bố cục chữ: span, lỗi, `TextLayout` và các đường đo/dàn (có bộ nhớ đệm).
   - `src/text/mod.rs`: (gốc module, mô tả ở trên)
   - `src/text/raster.rs`: Glyph đã dàn và rasterize glyph (swash).
   - `src/text/report.rs`: Báo cáo glyph (thiếu/dự phòng) và bộ đếm của hệ thống chữ.
   - `src/text/shaping.rs`: Shaping (cosmic-text): dựng `Buffer` từ văn bản, kiểu và span.
   - `src/text/style.rs`: Kiểu chữ và quy đổi cỡ chữ (dp).
-  - `src/text/tests.rs`: (test đơn vị)
-- Điểm vào (mục `pub` cấp tệp gốc): struct `TextSystem`
-- `pub use` ở tệp gốc: `Affinity`, `CaretPosition`, `DEFAULT_MAX_FONT_BYTES`, `FontConfig`, `FontFamily`, `FontId`, `FontMode`, `FontStyle`, `FontWeight`, `GlyphReport`, `MAX_FONTS`, `MAX_FONT_DP`, `PlacedGlyph`, `Raster`, `Span`, `TextLayout`, `TextLayoutError`, `TextStats`, `TextStyle`, `spans_for_draw`, `validate_spans`
+  - `src/text/tests.rs` (test-only): (test đơn vị)
+- API (mục `pub` cấp tệp gốc `src/text/mod.rs`):
+  - struct: `TextSystem` L39
+  - `pub use`: `Affinity` L24, `CaretPosition` L24, `DEFAULT_MAX_FONT_BYTES` L26, `FontConfig` L26, `FontFamily` L26, `FontId` L26, `FontMode` L26, `FontStyle` L32, `FontWeight` L32, `GlyphReport` L31, `MAX_FONTS` L26, `MAX_FONT_DP` L32, `Span` L28, `TextLayout` L28, `TextLayoutError` L28, `TextStats` L31, `TextStyle` L32
+- Phương thức (`impl Type`):
+  - `TextLayout` (`src/text/caret.rs:228`): `caret_rect` L292, `hit_test` L326, `selection_rects` L387
+  - `FontConfig` (`src/text/font.rs:94`): `with_fallback` L97, `with_mode` L104
+  - `TextSystem` (`src/text/font.rs:147`): `load_font` L157, `system_font` L225, `is_monospace` L282, `font_by_name` L294, `set_generic` L328, `set_font_config` L364, `font_config` L398, `set_font_byte_budget` L404, `font_byte_budget` L416
+  - `Span` (`src/text/layout.rs:30`): `new` L32, `with_size` L42, `with_color` L49
+  - `TextLayout` (`src/text/layout.rs:133`): `glyph_report` L135, `size` L140, `line_count` L145
+  - `TextSystem` (`src/text/layout.rs:265`): `measure` L272, `layout_text` L390
+  - `TextSystem` (`src/text/mod.rs:72`): `new` L97, `deterministic` L114, `with_font_data` L130
+  - `TextSystem` (`src/text/report.rs:51`): `stats` L53, `validate` L63
+  - `TextStyle` (`src/text/style.rs:24`): `new` L26, `with_max_width` L36, `with_family` L43, `wrapped` L51, `family` L58
+  - `FontWeight` (`src/text/style.rs:71`): `new` L97, `value` L108
+- `impl Trait for Type`:
+  - `Hasher for FxHasher` (`src/text/cache.rs:70`): `write`, `write_u8`, `write_u32`, `write_u64`, `write_usize`, `finish`
+  - `Hasher for PassThrough` (`src/text/cache.rs:111`): `write`, `write_u64`, `finish`
+  - `Default for ScanResistantCache` (`src/text/cache.rs:631`): `default`
+  - `Fallback for AppFallback` (`src/text/fallback.rs:22`): `common_fallback`, `forbidden_fallback`, `script_fallback`
+  - `fmt::Display for TextLayoutError` (`src/text/layout.rs:82`): `fmt`
+  - `std::error::Error for TextLayoutError` (`src/text/layout.rs:97`): (không có `fn`)
 - Phụ thuộc: `error`, `geometry`, `memory`, `text_index`
-- Được dùng bởi: `damage`, `display_list`, `gpu`, `headless`, `offscreen`, `platform`, `profile`, `runtime`
+- Được dùng bởi: `display_list`, `gpu`, `headless`, `offscreen`, `platform`, `profile`, `runtime`
 - Test đơn vị trong module (`#[test]`): 98
 - Test tích hợp (`tests/`):
   - `text_bidi.rs` (theo tên; 12 test)
@@ -391,7 +611,12 @@ Không có: mọi module và tệp con đều có `//!`.
 - Hiển thị: `pub mod`
 - Trách nhiệm: Chỉ số trong chuỗi: UTF-8 byte offset là chỉ số chuẩn (chuỗi do UI giữ); các hàm ở đây kiểm ranh giới ký tự/grapheme (UAX #29) và đổi qua lại giữa byte, char, grapheme và UTF-16.
 - Tệp: `src/text_index.rs`
-- Điểm vào (mục `pub` cấp tệp gốc): enum `Direction`, `TextIndexError`; fn `byte_to_char`, `byte_to_grapheme`, `byte_to_utf16`, `char_to_byte`, `check_char_boundary`, `check_grapheme_boundary`, `grapheme_count`, `grapheme_to_byte`, `is_grapheme_boundary`, `next_grapheme`, `prev_grapheme`, `utf16_to_byte`, `word_boundary`
+- API (mục `pub` cấp tệp gốc `src/text_index.rs`):
+  - enum: `Direction` L40, `TextIndexError` L14
+  - fn: `byte_to_char` L132, `byte_to_grapheme` L150, `byte_to_utf16` L168, `char_to_byte` L138, `check_char_boundary` L48, `check_grapheme_boundary` L59, `grapheme_count` L127, `grapheme_to_byte` L156, `is_grapheme_boundary` L73, `next_grapheme` L83, `prev_grapheme` L94, `utf16_to_byte` L174, `word_boundary` L105
+- `impl Trait for Type`:
+  - `fmt::Display for TextIndexError` (`src/text_index.rs:25`): `fmt`
+  - `std::error::Error for TextIndexError` (`src/text_index.rs:36`): (không có `fn`)
 - Phụ thuộc: (không module nào trong crate)
 - Được dùng bởi: `text`
 - Test đơn vị trong module (`#[test]`): 0
