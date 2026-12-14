@@ -356,17 +356,53 @@ def check_layers(src, rules=None):
 # Seam thời gian (ADR 0018 QĐ-2): tệp DUY NHẤT được nêu `std::time::Instant` (tương đối `src/`). Trên wasm32
 # `std::time::Instant::now()` panic; mọi chỗ khác lấy `Instant` từ `crate::time`.
 TIME_SEAM = "time.rs"
-# `std::time::Instant`, `std::time::{.., Instant, ..}`, `std::time::*`, và cùng các dạng đó trong nhóm
-# `std::{.., time::Instant, ..}` (một câu `use`, không qua `;`).
-_STD_TIME_ITEM = r"time\s*::\s*(?:Instant\b|\{[^}]*\bInstant\b|\*)"
-_STD_INSTANT = re.compile(r"\bstd\s*::\s*" + _STD_TIME_ITEM + r"|\bstd\s*::\s*\{[^;]*?\b" + _STD_TIME_ITEM)
+_STD_TIME = ["std", "time"]
+
+
+def _names_std_instant(segments):
+    """Đường dẫn đầy đủ (đã chuẩn hoá `r#`, bỏ `::` đầu) chỉ tới `std::time::Instant` (hay mục bên trong nó), hoặc là
+    glob `std::time::*` (đưa `Instant` vào phạm vi). Bí danh không liên quan: `Duration as Instant` không vi phạm,
+    `Instant as I` vi phạm."""
+    return segments[:3] == _STD_TIME + ["Instant"] or segments == _STD_TIME + ["*"]
+
+
+def _blank_leading_colons(code):
+    """Thay `::` mở đầu đường dẫn (ký tự không trắng ngay trước không phải định danh hay `>`) bằng khoảng trắng, giữ
+    độ dài: `::std::time::Instant::now()` thành đường dẫn `std::..` mà `rust_scan.paths_in` đọc được (bộ quét biểu
+    thức không bắt đầu một đường dẫn ngay sau `::`). Bảo thủ: `<T>::std::..` cũng thành đường dẫn `std::..`."""
+    out = list(code)
+    for m in re.finditer(r"::", code):
+        k = m.start() - 1
+        while k >= 0 and code[k].isspace():
+            k -= 1
+        if k < 0 or not (code[k].isalnum() or code[k] in "_$>"):
+            out[m.start()] = out[m.start() + 1] = " "
+    return "".join(out)
+
+
+def std_instant_refs(code):
+    """Vị trí (đã sắp, không trùng) của mọi chỗ nêu `std::time::Instant` trong `code` (đã che comment/chuỗi). Dùng
+    bộ quét chung `rust_scan`: câu `use` qua parser theo ngữ pháp (nhóm lồng, `self`, `::` đầu, `r#`, bí danh), báo
+    tại đầu câu; đường dẫn trong biểu thức/kiểu, báo tại đoạn đầu. Fail-safe: câu `use` parser không phân tích trọn
+    (`ok = False`) mà có định danh `Instant` bị báo (bảo thủ)."""
+    code = _blank_leading_colons(code)
+    stmts = rs.use_statements(code)
+    found = set()
+    for st in stmts:
+        if any(_names_std_instant(segs) for segs, _alias, _pos in st.leaves) or (
+            not st.ok and any(name == "Instant" for name, _pos in st.idents)
+        ):
+            found.add(st.start)
+    found |= {p.pos for p in rs.paths_in(code, stmts) if not p.in_use and _names_std_instant(p.segments)}
+    return sorted(found)
 
 
 def check_std_instant(src):
-    """Cấm `std::time::Instant` ngoài seam `TIME_SEAM` (ADR 0018 QĐ-2). Bỏ comment, chuỗi, phạm vi `cfg(test)` và
-    tệp chỉ nạp trong test (test chỉ chạy native, giữ `std`). Giới hạn: kiểm văn bản; không thấy bí danh
-    (`use std::time as t; t::Instant`, `use std::time; time::Instant`), đường dẫn do macro ghép, hay `core`/`alloc`
-    (không có `Instant`). Chỉ quét `src/`: ví dụ và test tích hợp là chương trình native."""
+    """Cấm `std::time::Instant` ngoài seam `TIME_SEAM` (ADR 0018 QĐ-2), theo đường dẫn đầy đủ (`std_instant_refs`).
+    Bỏ comment, chuỗi, phạm vi `cfg(test)` và tệp chỉ nạp trong test (test chỉ chạy native, giữ `std`). Giới hạn:
+    không phân giải tên; không thấy bí danh của module (`use std::time as t; t::Instant`,
+    `use std::time; time::Instant`), đường dẫn do macro ghép, hay `core`/`alloc` (không có `Instant`). Chỉ quét
+    `src/`: ví dụ và test tích hợp là chương trình native."""
     src = Path(src)
     if not src.is_dir():
         return [f"không thấy thư mục {src}"]
@@ -377,8 +413,8 @@ def check_std_instant(src):
         if rel == TIME_SEAM or f.test_only:
             continue
         text = f.code
-        for m in _STD_INSTANT.finditer(text):
-            line = text.count("\n", 0, m.start()) + 1
+        for pos in std_instant_refs(text):
+            line = text.count("\n", 0, pos) + 1
             errors.append(
                 f"{f.path.as_posix()}:{line}: `std::time::Instant` chỉ được nêu trong `{TIME_SEAM}` "
                 "(seam thời gian, ADR 0018 QĐ-2): dùng `crate::time::Instant`"

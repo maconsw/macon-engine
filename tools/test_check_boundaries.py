@@ -680,6 +680,24 @@ class StdInstant(unittest.TestCase):
             "use std::{time::{Duration, Instant}};",
             "fn f() { let _ = std::time::Instant::now(); }",
             "fn f() -> std :: time :: Instant { todo!() }",
+            # Hồi quy Codex ew0-r1: định danh thô là cùng tên.
+            "use std::time::r#Instant;",
+            "use r#std::r#time::{r#Instant};",
+            "fn f() { let _ = std::time::r#Instant::now(); }",
+            # Bí danh không đổi mục được nhập.
+            "use std::time::Instant as I;",
+            "use std::time::{Duration as D, Instant as I};",
+            "use std::time::{self, Instant};",
+            "use std::{time::Instant};",
+            "use ::std::time::Instant;",
+            "use ::std::{time::{self as t, Instant}};",
+            "pub(crate) use std::time::Instant;",
+            "fn f() { let _ = ::std::time::Instant::now(); }",
+            "fn f() -> Option<::std::time::Instant> { None }",
+            # Fail-safe: câu `use` parser không phân tích trọn mà có `Instant` bị báo.
+            # (`%` làm hỏng bí danh; parser đọc tiếp `Instant` thành lá riêng, không còn là `std::time::Instant`.)
+            "use std::time::Duration as % Instant;",
+            "use std::time::{Duration, Instant",
         ):
             with self.subTest(stmt=stmt):
                 errs = self.check({"lib.rs": "pub mod time;\nmod gpu;", "time.rs": self.SEAM, "gpu.rs": "\n" + stmt})
@@ -702,6 +720,22 @@ class StdInstant(unittest.TestCase):
             self.check({"lib.rs": "mod a;", "a.rs": "use std::time::Duration;\nuse std::time::{Duration as D, SystemTime};\nuse crate::time::Instant;"}),
             [],
         )
+
+    def test_alias_named_instant_is_not_std_instant(self):
+        # Hồi quy Codex ew0-r1: mục được nhập là `Duration`, `Instant` chỉ là tên bí danh.
+        for stmt in (
+            "use std::time::{Duration as Instant};",
+            "use std::time::Duration as Instant;",
+            "use std::{time::{Duration as Instant, SystemTime}};",
+            "use crate::time::{self as t, Instant};\nfn f() -> t::Instant { todo!() }",
+            "fn f() -> other::std::time::Instant { todo!() }",
+        ):
+            with self.subTest(stmt=stmt):
+                self.assertEqual(self.check({"lib.rs": "mod a;", "a.rs": stmt}), [])
+
+    def test_two_statements_two_errors(self):
+        errs = self.check({"lib.rs": "mod a;", "a.rs": "use std::time::Instant;\nuse std::time::r#Instant as I;\n"})
+        self.assertEqual([e.split(": ")[0].rsplit("/", 1)[-1] for e in errs], ["a.rs:1", "a.rs:2"], errs)
 
     def test_similar_identifiers_are_fine(self):
         self.assertEqual(self.check({"lib.rs": "mod a;", "a.rs": "use std::time::InstantLike;\nuse mystd::time::Instant;"}), [])
