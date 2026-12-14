@@ -1,4 +1,6 @@
 """Test cho tools/generate_codemap.py (cây giả trong thư mục tạm; không cần cargo)."""
+import contextlib
+import io
 import json
 import os
 import re
@@ -682,6 +684,55 @@ class CheckMode(unittest.TestCase):
             self.assertEqual(md.read_text(encoding="utf-8"), "cũ md\n")
             self.assertFalse(js.exists())
             self.assertEqual(sorted(p.name for p in Path(d).iterdir()), ["map.md"])
+
+    def test_failed_restore_is_reported_and_exits_2_without_temp_files(self):
+        # Codex codemap-r4: khôi phục bằng `write_bytes` cũng có thể lỗi; báo rõ tệp chưa khôi phục, thoát 2
+        with tempfile.TemporaryDirectory() as d:
+            make(d, BASE)
+            md, js = Path(d) / "map.md", Path(d) / "map.json"
+            md.write_text("cũ md\n", encoding="utf-8")
+            real = os.replace
+            calls = []
+
+            def flaky(src, dst):
+                calls.append(dst)
+                if len(calls) == 2:
+                    raise PermissionError("đích bị khoá")
+                real(src, dst)
+
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(gc.os, "replace", flaky))
+                stack.enter_context(mock.patch.object(gc.Path, "write_bytes", side_effect=PermissionError("không ghi được bản sao")))
+                stack.enter_context(contextlib.redirect_stdout(out))
+                stack.enter_context(contextlib.redirect_stderr(err))
+                code = gc.main(["--root", d, "--out", str(md)])
+            self.assertEqual(code, 2, err.getvalue())
+            self.assertIn("không khôi phục được", err.getvalue())
+            self.assertIn("map.md", err.getvalue())
+            self.assertIn("chạy lại", err.getvalue())
+            self.assertNotIn("Đã ghi", out.getvalue())
+            self.assertFalse(js.exists())
+            self.assertEqual(sorted(p.name for p in Path(d).iterdir() if p.name.startswith(".map")), [])  # không tệp tạm
+
+    def test_failure_before_replace_changes_nothing_and_removes_temp_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            md, js = Path(d) / "map.md", Path(d) / "map.json"
+            md.write_text("cũ md\n", encoding="utf-8")
+            js.write_text("cũ json\n", encoding="utf-8")
+            real = Path.read_bytes
+
+            def flaky(self):
+                if self.name == "map.json":
+                    raise PermissionError("không đọc được bản sao")
+                return real(self)
+
+            with mock.patch.object(gc.Path, "read_bytes", flaky):
+                problem = gc.write_pair([(md, "mới md\n"), (js, "mới json\n")])
+            self.assertIn("không tệp nào bị đổi", problem)
+            self.assertEqual(md.read_text(encoding="utf-8"), "cũ md\n")
+            self.assertEqual(js.read_text(encoding="utf-8"), "cũ json\n")
+            self.assertEqual(sorted(p.name for p in Path(d).iterdir()), ["map.json", "map.md"])
 
     def test_wrong_root_is_error_2_with_message(self):
         with tempfile.TemporaryDirectory() as d:

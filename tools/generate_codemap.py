@@ -34,8 +34,10 @@ của module đó); không xét hiển thị của KIỂU khi liệt kê phươn
 Dùng:  python tools/generate_codemap.py [--root .] [--out docs/CODEMAP.md]       # ghi .md và .json cùng tên
        python tools/generate_codemap.py --check                                  # so cả hai với tệp đã commit
 Thoát 0 nếu ghi xong / khớp, 1 nếu --check lệch, 2 nếu không chạy được (thiếu src, thiếu tệp khi --check, `--out`
-trùng đường dẫn JSON, vd. `--out map.json`: kiểm trước khi đọc hay ghi; đích là thư mục hay không ghi được: hai tệp
-được ghi như một khối qua tệp tạm + `os.replace`, lỗi thì giữ nguyên cả hai, xem `write_pair`).
+trùng đường dẫn JSON, vd. `--out map.json`: kiểm trước khi đọc hay ghi; đích là thư mục hay không ghi được, xem
+`write_pair`). Ghi cặp là nguyên tử theo TỪNG tệp (tệp tạm + `os.replace`), KHÔNG nguyên tử giữa hai tệp: lỗi ghi
+được khôi phục cố gắng hết sức; tiến trình bị dừng giữa hai lần thay có thể để cặp lệch, khi đó chạy lại
+`python tools/generate_codemap.py`, và `--check` phát hiện cặp lệch.
 """
 import argparse
 import difflib
@@ -569,10 +571,13 @@ def main(argv=None):
 
 
 def write_pair(outputs):
-    """Ghi các cặp `(đường dẫn, nội dung)` như một khối: kiểm MỌI đích trước (không phải thư mục, thư mục cha có hoặc
-    tạo được), ghi nội dung vào tệp tạm cùng thư mục rồi `os.replace` lần lượt. Lỗi trước bước thay thì không đích nào
-    đổi; lỗi khi thay (hiếm: vd. đích bị khoá giữa chừng) thì khôi phục các đích đã thay từ bản sao. Trả chuỗi lỗi
-    (rỗng nếu xong), không ném `OSError`."""
+    """Ghi các cặp `(đường dẫn, nội dung)`: kiểm MỌI đích trước (không phải thư mục, thư mục cha có hoặc tạo được),
+    ghi nội dung vào tệp tạm cùng thư mục rồi `os.replace` lần lượt. Nguyên tử theo TỪNG tệp, KHÔNG nguyên tử giữa
+    các tệp. Lỗi trước bước thay thì không đích nào đổi; lỗi khi thay (hiếm: vd. đích bị khoá giữa chừng) thì khôi
+    phục cố gắng hết sức các đích đã thay từ bản sao; khôi phục cũng lỗi thì thông báo nêu tệp chưa khôi phục được
+    (cặp có thể lệch). Tiến trình bị dừng giữa hai lần thay cũng có thể để cặp lệch: chạy lại script (`--check` phát
+    hiện lệch). Tệp tạm được dọn trong mọi trường hợp (cố gắng hết sức). Trả chuỗi lỗi (rỗng nếu xong), không ném
+    `OSError`."""
     for p, _ in outputs:
         if p.is_dir():
             return f"đích {p.as_posix()} là thư mục"
@@ -598,12 +603,17 @@ def write_pair(outputs):
                 else:
                     p.write_bytes(backups[p])
         except OSError as e2:
-            return f"không ghi được cặp đầu ra ({e}) và không khôi phục được {p.as_posix()} ({e2})"
+            return (
+                f"không ghi được cặp đầu ra ({e}) và không khôi phục được {p.as_posix()} ({e2}); cặp có thể lệch: "
+                "chạy lại `python tools/generate_codemap.py`"
+            )
         return f"không ghi được cặp đầu ra ({e}); " + ("đã khôi phục các tệp đã thay" if done else "không tệp nào bị đổi")
     finally:
         for tmp in temps:
-            if os.path.exists(tmp):
+            try:
                 os.unlink(tmp)
+            except OSError:  # đã thay (không còn) hoặc không xoá được: không che lỗi chính
+                pass
     return ""
 
 
