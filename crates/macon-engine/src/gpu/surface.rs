@@ -1,7 +1,6 @@
 //! Bề mặt cửa sổ wgpu: khởi tạo, cấu hình lại khi resize hoặc mất bề mặt, present.
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use crate::display_list::DisplayList;
 use crate::error::Error;
@@ -9,6 +8,7 @@ use crate::geometry::Color;
 use crate::profile::{FrameAttemptOutcome, FrameWork, ProfileLevel};
 use crate::resource::{GpuHealth, ResourceBudget, ResourceStats, surface_bytes_estimate};
 use crate::text::TextSystem;
+use crate::time::Instant;
 
 use super::context::Gpu;
 use super::frame::{

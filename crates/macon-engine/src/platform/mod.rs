@@ -1,7 +1,6 @@
 //! Cửa sổ và vòng lặp sự kiện. Event-driven: chỉ vẽ khi có `RedrawRequested`.
 
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalSize};
@@ -26,9 +25,9 @@ use crate::runtime::frame::FrameOutcome;
 use crate::runtime::input::{Modifiers, TextDedup};
 use crate::runtime::loop_state::{Commands, LoopState, due_events, settle};
 use crate::runtime::scheduler::{Proxy, Timers, Waker};
-use crate::runtime::time::{Clock, SystemClock};
 use crate::runtime::title::apply_title;
 use crate::text::TextSystem;
+use crate::time::{Clock, Instant, SystemClock};
 
 /// IME khi mở cửa sổ: bật (giữ hành vi từ trước `Context::set_ime_allowed`).
 const DEFAULT_IME_ALLOWED: bool = true;
@@ -1357,7 +1356,7 @@ mod tests {
         };
         let mut memory = MemoryLedger::new();
         let mut state = LoopState::default();
-        let clock = crate::runtime::time::ManualClock::new();
+        let clock = crate::time::ManualClock::new();
         let mut timers = Timers::default();
         let proxy = Proxy::new(NoWaker);
         let mut queue: std::collections::VecDeque<_> = script.into();
@@ -1615,7 +1614,7 @@ mod tests {
         text: TextSystem,
         memory: MemoryLedger,
         state: LoopState,
-        clock: crate::runtime::time::ManualClock,
+        clock: crate::time::ManualClock,
         timers: Timers,
         proxy: Proxy,
         frames: u32,
@@ -1641,7 +1640,7 @@ mod tests {
                 text,
                 memory: MemoryLedger::new(),
                 state: LoopState::default(),
-                clock: crate::runtime::time::ManualClock::new(),
+                clock: crate::time::ManualClock::new(),
                 timers: Timers::default(),
                 proxy: Proxy::new(NoWaker),
                 frames: 0,
@@ -1828,7 +1827,7 @@ mod tests {
 
     #[test]
     fn idle_loop_sleeps_until_next_deadline_or_forever() {
-        let clock = crate::runtime::time::ManualClock::new();
+        let clock = crate::time::ManualClock::new();
         assert!(matches!(control_flow(None), ControlFlow::Wait));
         let deadline = clock.now() + Duration::from_millis(7);
         assert!(matches!(
@@ -1915,7 +1914,7 @@ mod tests {
         use crate::memory::{CacheDesc, CacheKind, MemoryPressure};
         use crate::runtime::loop_state::HIDDEN_LONG;
         use crate::text::TextStyle;
-        let clock = crate::runtime::time::ManualClock::new();
+        let clock = crate::time::ManualClock::new();
         let mut memory = MemoryLedger::new();
         let mut text = TextSystem::with_font_data(
             include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf").to_vec(),
@@ -1998,7 +1997,7 @@ mod tests {
     fn brief_hiding_never_raises_hidden_pressure_and_showing_resets_the_count() {
         use crate::memory::MemoryPressure;
         use crate::runtime::loop_state::HIDDEN_LONG;
-        let clock = crate::runtime::time::ManualClock::new();
+        let clock = crate::time::ManualClock::new();
         let almost = HIDDEN_LONG - Duration::from_millis(1);
         let mut state = LoopState::default();
         // Che gần đủ ngưỡng rồi hiện lại: không áp lực, không còn mốc chờ.
@@ -2102,7 +2101,7 @@ mod tests {
     ) -> Result<HiddenCoverage, String> {
         use crate::memory::MemoryPressure;
         use crate::runtime::loop_state::HIDDEN_LONG;
-        let clock = crate::runtime::time::ManualClock::new();
+        let clock = crate::time::ManualClock::new();
         let mut memory = MemoryLedger::new();
         let mut state = LoopState::default();
         let mut rng = HiddenRng(seed);
@@ -2357,7 +2356,7 @@ mod tests {
         use crate::profile::{FrameProfiler, FrameWork, ProfileLevel, TextCounters};
         let mut text = TextSystem::deterministic();
         let mut memory = MemoryLedger::new();
-        let clock = crate::runtime::time::ManualClock::new();
+        let clock = crate::time::ManualClock::new();
         let mut timers = Timers::default();
         let proxy = Proxy::new(NoWaker);
         let mut state = LoopState::default();
@@ -2498,7 +2497,7 @@ mod tests {
         let mut memory = MemoryLedger::new();
         let mut timers = Timers::default();
         let proxy = Proxy::new(NoWaker);
-        let clock = crate::runtime::time::ManualClock::new();
+        let clock = crate::time::ManualClock::new();
         for event in events {
             let mut ctx = Context::new(&mut text, &mut memory, &mut timers, &proxy, clock.now());
             app.event(event, &mut ctx);

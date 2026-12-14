@@ -4,7 +4,6 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
 use std::sync::{OnceLock, mpsc};
-use std::time::Instant;
 
 use crate::display_list::DisplayList;
 use crate::error::Error;
@@ -16,6 +15,7 @@ use crate::profile::{
 };
 use crate::resource::ResourceBudget;
 use crate::text::TextSystem;
+use crate::time::Instant;
 
 /// Định dạng đích: sRGB 8 bit, cùng đường chuyển tuyến tính→sRGB như bề mặt cửa sổ.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;

@@ -13,9 +13,10 @@
 //! thử nào kết thúc.
 
 use std::fmt;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::text::TextSystem;
+use crate::time::Instant;
 
 /// Mức đo của profiler. Đặt bằng `Context::set_profile_level` (lệnh hoãn, áp từ lần thử KẾ TIẾP) hoặc
 /// `OffscreenConfig::with_profile_level`. Mặc định [`ProfileLevel::Counters`].

@@ -2,7 +2,6 @@
 //! viewport, kế toán ngân sách, chẩn đoán). Việc vẽ nằm ở `draw.rs`, bề mặt cửa sổ ở `surface.rs`.
 
 use std::sync::atomic::Ordering;
-use std::time::Instant;
 
 #[cfg(test)]
 use crate::damage::Damage;
@@ -10,6 +9,7 @@ use crate::damage::DamageTracker;
 use crate::memory::{CacheError, MemoryLedger};
 use crate::profile::{FrameWork, ProfileLevel, add_ns};
 use crate::resource::{Accounting, Diagnostics, ResourceStats};
+use crate::time::Instant;
 
 use super::frame_timer::FrameTimer;
 use super::pipeline::create_rect_pipeline;

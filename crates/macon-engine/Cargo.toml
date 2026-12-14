@@ -25,3 +25,8 @@ lyon_tessellation = "1"
 # Clipboard văn bản (ADR 0016 QĐ-9, phương án A). Tắt `image-data` (kéo `image`); KHÔNG bật `wayland-data-control`.
 # Trên Windows kéo `clipboard-win` và `error-code` (BSL-1.0): ngoại lệ theo tên crate trong `deny.toml`.
 arboard = { version = "3.7", default-features = false }
+
+# Chỉ wasm32 (ADR 0018 QĐ-2): `crate::time::Instant` là `web_time::Instant` (std `Instant::now()` panic trên
+# wasm32-unknown-unknown; `winit` nền web nhận kiểu này). Cùng bản 1.x mà `winit` đã kéo trên web (MIT OR Apache-2.0).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-time = "1.1"

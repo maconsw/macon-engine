@@ -1,7 +1,23 @@
-//! Đồng hồ cho vòng lặp và scheduler. Thuần `std`, không biết winit.
+//! Đồng hồ cho vòng lặp và scheduler. Thuần `std` (cộng `web-time` trên `wasm32`), không biết winit.
+//!
+//! Cũng là seam thời gian duy nhất của engine (ADR 0018 QĐ-2): mọi mã ngoài test lấy [`Instant`] từ đây, không
+//! dùng `std::time::Instant` trực tiếp (`tools/check_boundaries.py` kiểm). Module lá (không import module nào
+//! của crate) để mọi module, kể cả `profile` mà `runtime` dùng, lấy thời gian từ đây không tạo vòng phụ thuộc;
+//! trước E-W0 tệp này là `runtime/time.rs`, đường dẫn công khai `macon_engine::time` không đổi.
 
 use std::cell::Cell;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+/// Thời điểm đơn điệu dùng trong toàn engine (ADR 0018 QĐ-2). Trên native là chính `std::time::Instant`
+/// (cùng kiểu, không có lớp bọc, nên không tốn thêm gì); trên `wasm32` là `web_time::Instant`, vì
+/// `std::time::Instant::now()` panic trên `wasm32-unknown-unknown` và `winit` nền web nhận kiểu này. Mọi host
+/// (cửa sổ, headless, `macon-ui`) nhận cùng một kiểu qua `macon_engine::time::Instant`.
+#[cfg(not(target_arch = "wasm32"))]
+pub use std::time::Instant;
+/// Thời điểm đơn điệu dùng trong toàn engine (ADR 0018 QĐ-2); bản `wasm32` (`web_time::Instant`, đọc
+/// `performance.now()` của trình duyệt). Xem bản native.
+#[cfg(target_arch = "wasm32")]
+pub use web_time::Instant;
 
 /// Nguồn thời gian. Tách khỏi `Instant::now()` để test không phải ngủ.
 pub trait Clock {

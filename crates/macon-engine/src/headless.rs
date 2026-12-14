@@ -10,7 +10,7 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::error::Error;
 use crate::geometry::{Color, Size};
@@ -26,8 +26,8 @@ use crate::runtime::input::{
 };
 use crate::runtime::loop_state::{Commands, LoopState, apply_pressure, settle};
 use crate::runtime::scheduler::{Proxy, TimerKind, Timers, Waker};
-use crate::runtime::time::{Clock, ManualClock, SystemClock};
 use crate::text::TextSystem;
+use crate::time::{Clock, Instant, ManualClock, SystemClock};
 
 /// Nhịp tối thiểu giữa hai khung khi app dùng `RedrawMode::Continuous` (danh nghĩa 60 Hz).
 const CONTINUOUS_INTERVAL: Duration = Duration::from_micros(16_667);
