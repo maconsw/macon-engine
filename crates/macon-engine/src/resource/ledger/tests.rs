@@ -331,14 +331,27 @@ impl Model {
         e.last_submit = e.last_submit.max(submit);
     }
 
-    fn trim(&mut self, c: usize, pins: &HashSet<ResourceId>) {
-        let quota = self.links[c].quota();
-        let mut held: u64 = self
+    /// ADR 0015 L2c: `held` của cache `c` = Σ byte mục sống Giữ lại của `c` + Σ tầng 3 của grant mở
+    /// của `c`.
+    fn held_cache(&self, c: usize) -> u64 {
+        let live: u64 = self
             .entries
             .iter()
             .filter(|e| e.cache == Some(c))
             .map(|e| e.gpu)
             .sum();
+        let open: u64 = self
+            .grants
+            .iter()
+            .filter(|g| g.cache == Some(c))
+            .map(|g| g.tier3)
+            .sum();
+        live + open
+    }
+
+    /// Cắt cache `c` về hạn mức theo `held` L2c; trả nợ còn vượt (mục bị pin, grant mở; QĐ-14).
+    fn trim(&mut self, c: usize, pins: &HashSet<ResourceId>) -> u64 {
+        let quota = self.links[c].quota();
         let mut candidates: Vec<(u64, ResourceId)> = self
             .entries
             .iter()
@@ -347,11 +360,12 @@ impl Model {
             .collect();
         candidates.sort_by_key(|c| c.0);
         for (_, id) in candidates {
-            if held <= quota {
+            if self.held_cache(c) <= quota {
                 break;
             }
-            held -= self.evict(id, EvictionStep::Trim);
+            self.evict(id, EvictionStep::Trim);
         }
+        self.held_cache(c).saturating_sub(quota)
     }
 
     /// Mất device: một device mới (chưa báo submit nào); mục của device cũ không còn chờ GPU.
@@ -644,19 +658,12 @@ impl Harness {
                 cache_held(&self.model_mem, c as u64),
                 "{context}: cache {c}"
             );
-            let live: u64 = m
-                .entries
-                .iter()
-                .filter(|e| e.cache == Some(c))
-                .map(|e| e.gpu)
-                .sum();
-            let open: u64 = m
-                .grants
-                .iter()
-                .filter(|g| g.cache == Some(c))
-                .map(|g| g.tier3)
-                .sum();
-            assert_eq!(real.0, live + open, "{context}: L2c cache {c}");
+            assert_eq!(real.0, m.held_cache(c), "{context}: L2c cache {c}");
+            assert_eq!(
+                self.ledger.held_cache(&self.caches[c]),
+                m.held_cache(c),
+                "{context}: L2c held of cache {c} (ledger)"
+            );
         }
         // L3.
         if self.grants.is_empty() {
@@ -954,8 +961,9 @@ fn run_model(seed: u64, steps: usize) {
                 }
                 let c = rng.below(CACHES as u64) as usize;
                 let filter = |id: ResourceId| !pins.contains(&id);
-                h.ledger.trim_cache(&h.caches[c], &filter);
-                h.model.trim(c, &pins);
+                let outcome = h.ledger.trim_cache(&h.caches[c], &filter);
+                let debt = h.model.trim(c, &pins);
+                assert_eq!(outcome.pinned_over_quota, debt, "{context}: trim debt");
             }
             97..=98 => {
                 // Mất device: đối tượng chủ còn giữ vẫn sống (vẫn phải tính); đối tượng đã thả về.
@@ -1612,13 +1620,105 @@ fn trim_evicts_lru_unpinned_entries_down_to_the_quota() {
     mem.set_memory_profile(MemoryProfile::LowMemory); // GpuLayer 16 MiB.
     assert_eq!(cache.quota(), 16 * MIB);
     let pins = |id: ResourceId| id != ids[0];
-    let evicted = l.trim_cache(&cache, &pins);
-    assert_eq!(evicted, 16 * MIB);
+    let outcome = l.trim_cache(&cache, &pins);
+    assert_eq!(
+        outcome,
+        TrimOutcome {
+            evicted: 16 * MIB,
+            pinned_over_quota: 0
+        }
+    );
     assert_eq!(
         release_evicted(&mut l),
         vec![(ids[1], EvictionStep::Trim), (ids[2], EvictionStep::Trim)]
     );
     assert_eq!(cache_held(&mem, 0).0, 16 * MIB);
+}
+
+/// Codex wp-t1-r5 #1 (ví dụ của Codex, thu nhỏ theo hạn mức `LowMemory`): `held` của cache gồm cả
+/// tầng 3 của grant mở (ADR 0015 L2c). Mục sống 12 MiB + grant mở 12 MiB, hạn mức hạ xuống 16 MiB:
+/// cắt phải đuổi mục sống, nếu không tổng giữ 24 MiB vượt hạn mức và vẫn vượt sau khi grant commit.
+#[test]
+fn trim_counts_open_grants_toward_the_quota() {
+    let mut mem = MemoryLedger::new();
+    let cache = engine_cache(&mem, 0);
+    let mut l = ledger(1 << 40, 1 << 40);
+    let layer = || {
+        request(
+            ResourceKind::LayerCache,
+            Retention::Retained(cache.clone()),
+            12 * MIB,
+        )
+    };
+    let live = commit(&mut l, layer());
+    let open = l.try_reserve(layer(), &NoPins).expect("fits the quota");
+    assert_eq!(cache_held(&mem, 0).0, 24 * MIB, "L2c: live + open grant");
+    mem.set_memory_profile(MemoryProfile::LowMemory);
+    assert_eq!(cache.quota(), 16 * MIB);
+    let outcome = l.trim_cache(&cache, &NoPins);
+    assert_eq!(
+        outcome,
+        TrimOutcome {
+            evicted: 12 * MIB,
+            pinned_over_quota: 0
+        },
+        "the open grant counts toward the quota"
+    );
+    assert_eq!(release_evicted(&mut l), vec![(live, EvictionStep::Trim)]);
+    assert_eq!(cache_held(&mem, 0).0, 12 * MIB);
+    assert_eq!(l.held_cache(&cache), 12 * MIB, "L2c: the open grant alone");
+    let _id = open.object_created().commit();
+    assert!(
+        cache_held(&mem, 0).0 <= cache.quota(),
+        "still within the quota after the commit"
+    );
+}
+
+/// Hạn mức giảm khi phần vượt nằm ở grant mở hoặc mục bị pin (ADR 0015 QĐ-14): không đuổi được,
+/// phần vượt báo thành nợ `pinned_over_quota`. Sau khi grant commit và pin nhả, lần cắt kế tiếp trả
+/// hết nợ.
+#[test]
+fn trim_reports_open_grants_and_pins_as_over_quota_debt() {
+    let mut mem = MemoryLedger::new();
+    let cache = engine_cache(&mem, 0);
+    let mut l = ledger(1 << 40, 1 << 40);
+    let layer = |gpu| {
+        request(
+            ResourceKind::LayerCache,
+            Retention::Retained(cache.clone()),
+            gpu,
+        )
+    };
+    let pinned = commit(&mut l, layer(8 * MIB));
+    let open = l
+        .try_reserve(layer(16 * MIB), &NoPins)
+        .expect("fits the quota");
+    mem.set_memory_profile(MemoryProfile::LowMemory);
+    assert_eq!(cache.quota(), 16 * MIB);
+    let pins = |id: ResourceId| id != pinned;
+    assert_eq!(
+        l.trim_cache(&cache, &pins),
+        TrimOutcome {
+            evicted: 0,
+            pinned_over_quota: 8 * MIB
+        },
+        "nothing can be evicted: the debt is the whole excess"
+    );
+    assert_eq!(l.held_cache(&cache), 24 * MIB);
+    assert_eq!(cache_held(&mem, 0).0, 24 * MIB);
+    let committed = open.object_created().commit();
+    // Pin nhả: mục cũ nhất (LRU) bị đuổi trước, nợ về 0.
+    assert_eq!(
+        l.trim_cache(&cache, &NoPins),
+        TrimOutcome {
+            evicted: 8 * MIB,
+            pinned_over_quota: 0
+        }
+    );
+    assert_eq!(release_evicted(&mut l), vec![(pinned, EvictionStep::Trim)]);
+    assert_eq!(l.held_cache(&cache), 16 * MIB);
+    destroy(&mut l, committed, 0);
+    assert_eq!((l.held_cache(&cache), cache_held(&mem, 0).0), (0, 0));
 }
 
 #[test]
@@ -1917,7 +2017,7 @@ fn eviction_filter_that_drops_an_open_grant_does_not_deadlock_trim() {
         };
         let mut mem = mem;
         mem.set_memory_profile(MemoryProfile::LowMemory);
-        assert!(l.trim_cache(&cache, &filter) > 0);
+        assert!(l.trim_cache(&cache, &filter).evicted > 0);
         let evicted: Vec<_> = release_evicted(&mut l).iter().map(|e| e.0).collect();
         assert_eq!(evicted.first(), Some(&a), "LRU first");
         assert!(open.borrow().is_none());

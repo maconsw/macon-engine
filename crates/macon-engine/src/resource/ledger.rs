@@ -42,6 +42,13 @@
 //! tập nên không bị đuổi ở lời gọi này (sai về phía an toàn). Theo kiểu: các hàm của `State` (chạy
 //! dưới khoá) chỉ nhận tập `Allowed` (dữ liệu thuần), không bao giờ nhận `&dyn Evictable`.
 //!
+//! # `held` của một cache: một định nghĩa (Codex wp-t1-r5 #1)
+//! `held` của cache = Σ tầng 3 của mục sống của cache + Σ tầng 3 của grant mở của cache (L2c của ADR
+//! 0015 QĐ-4: `MemoryLedger` tính byte ngay khi `Granted`, trước `commit`). Giá trị đó tính ở đúng một
+//! hàm, `State::held_cache_bytes`; [`ResourceLedger::trim_cache`] và [`ResourceLedger::held_cache`]
+//! chỉ đọc qua nó. Cắt đuổi mục sống không bị lọc tới khi `held ≤` hạn mức; phần còn vượt (mục bị
+//! lọc, grant mở: không đuổi được) là nợ [`TrimOutcome::pinned_over_quota`] (QĐ-14).
+//!
 //! # Dành trước mọi thứ không đảo ngược (Codex wp-t1-r3 #1)
 //! [`ResourceLedger::try_reserve`] dành **cùng lúc** byte (tầng 1, tầng 3, CPU tạm) và ô của mục
 //! trong bảng của sổ. Đó là bước cuối có thể thất bại trước khi đối tượng GPU được tạo. Sau khi đối
@@ -416,6 +423,17 @@ impl Eviction {
     }
 }
 
+/// Kết quả của [`ResourceLedger::trim_cache`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TrimOutcome {
+    /// Byte GPU đã đuổi (sang `pending_release`).
+    pub(crate) evicted: u64,
+    /// Nợ vượt hạn mức sau khi cắt (`pinned_over_quota_bytes` của ADR 0015 QĐ-14): phần `held` của
+    /// cache (L2c) còn trên hạn mức vì nằm ở mục bị bộ lọc giữ (pin) hoặc ở grant đang mở. 0 khi
+    /// cache đã về hạn mức. Đếm vào `FrameStats` là việc của WP-RT1.
+    pub(crate) pinned_over_quota: u64,
+}
+
 /// Ảnh chụp số liệu của sổ (để đối chiếu trong test và báo cáo).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LedgerSnapshot {
@@ -501,6 +519,9 @@ struct State {
     /// submit cuối đã xong của thế hệ đó.
     progress: GpuProgress,
     open_grants: usize,
+    /// Σ tầng 3 của grant mở, theo cache (mỗi cache tối đa một phần tử, không có phần tử 0 byte để
+    /// không giữ liên kết cache sống thay chủ). Chỉ `held_cache_bytes` đọc.
+    open_soft: Vec<(EngineCache, u64)>,
     evictions: u64,
     evicted: Vec<Eviction>,
 }
@@ -534,6 +555,49 @@ impl State {
     fn tick(&mut self) -> u64 {
         self.clock += 1;
         self.clock
+    }
+
+    /// `held` của `cache` theo **định nghĩa duy nhất** L2c (ADR 0015 QĐ-4): Σ tầng 3 của mục sống
+    /// của cache + Σ tầng 3 của grant mở của cache (`MemoryLedger` tính byte ngay khi `Granted`,
+    /// trước `commit`). Mọi phép so `held` của một cache với hạn mức trong sổ đi qua hàm này; tầng 3
+    /// của [`ResourceLedger::try_reserve`] so ở `MemoryLedger::try_reserve`, nơi `held` bằng đúng
+    /// giá trị này (đẳng thức kiểm sau mọi bước của hai mô hình tham chiếu).
+    fn held_cache_bytes(&self, cache: &EngineCache) -> u64 {
+        let live = self
+            .entries
+            .iter()
+            .filter(|(_, e)| e.retention.cache().is_some_and(|c| c.same(cache)))
+            .fold(0u64, |sum, (_, e)| sum.saturating_add(e.tier3));
+        let open = self
+            .open_soft
+            .iter()
+            .find(|(c, _)| c.same(cache))
+            .map_or(0, |&(_, bytes)| bytes);
+        live.saturating_add(open)
+    }
+
+    /// Một grant vừa mở với `bytes` byte tầng 3 ở `retention`.
+    fn open_soft_add(&mut self, retention: &Retention, bytes: u64) {
+        let Some(cache) = retention.cache().filter(|_| bytes > 0) else {
+            return;
+        };
+        match self.open_soft.iter_mut().find(|(c, _)| c.same(cache)) {
+            Some((_, held)) => *held += bytes,
+            None => self.open_soft.push((cache.clone(), bytes)),
+        }
+    }
+
+    /// Một grant rời trạng thái mở (hoàn trả, commit, giải phóng) với `bytes` byte tầng 3.
+    fn open_soft_sub(&mut self, retention: &Retention, bytes: u64) {
+        let Some(cache) = retention.cache().filter(|_| bytes > 0) else {
+            return;
+        };
+        if let Some(at) = self.open_soft.iter().position(|(c, _)| c.same(cache)) {
+            self.open_soft[at].1 -= bytes;
+            if self.open_soft[at].1 == 0 {
+                self.open_soft.swap_remove(at);
+            }
+        }
     }
 
     fn fits_renderer(&self, gpu: u64) -> bool {
@@ -752,6 +816,7 @@ impl State {
         match self.reserve_bytes(request, cpu_total, allowed) {
             Ok(tier3) => {
                 self.open_grants += 1;
+                self.open_soft_add(&request.retention, tier3);
                 Ok(Parts {
                     tier3,
                     epoch: self.progress.epoch,
@@ -809,15 +874,18 @@ impl State {
         {
             cache.0.release(grant.tier3);
         }
+        self.open_soft_sub(&grant.retention, grant.tier3);
         self.open_grants -= 1;
     }
 
-    /// Gỡ grant khỏi phần đặt trước (tầng 1, CPU tạm, số grant mở); tầng 3 giữ nguyên vì nó đi theo
-    /// mục. Dùng khi đối tượng đã tồn tại (commit, release).
+    /// Gỡ grant khỏi phần đặt trước (tầng 1, CPU tạm, số grant mở); tầng 3 trong `MemoryLedger` giữ
+    /// nguyên vì nó đi theo mục (chỉ chuyển từ "grant mở" sang mục trả về, L2c). Dùng khi đối tượng
+    /// đã tồn tại (commit, release).
     fn settle(&mut self, grant: &Grant) -> LiveEntry {
         self.reserved -= grant.gpu;
         self.cpu_reserved -= grant.cpu;
         self.open_grants -= 1;
+        self.open_soft_sub(&grant.retention, grant.tier3);
         LiveEntry {
             kind: grant.kind,
             retention: grant.retention.clone(),
@@ -943,6 +1011,7 @@ impl ResourceLedger {
                     completed: 0,
                 },
                 open_grants: 0,
+                open_soft: Vec::new(),
                 evictions: 0,
                 evicted: Vec::new(),
             })),
@@ -1066,30 +1135,34 @@ impl ResourceLedger {
     }
 
     /// Cắt `cache` về hạn mức hiện hành (hạn mức giảm, áp lực, cuối khung): đuổi LRU các mục sống của
-    /// nó không bị lọc tới khi phần sổ này giữ cho cache `≤` hạn mức. Trả số byte đã đuổi.
+    /// nó không bị lọc tới khi `held` của cache **theo L2c** (mục sống + tầng 3 của grant mở,
+    /// `State::held_cache_bytes`) `≤` hạn mức. Grant mở không đuổi được (đối tượng chưa commit) và
+    /// mục bị lọc không bao giờ bị đuổi (QĐ-14): phần còn vượt là nợ
+    /// [`TrimOutcome::pinned_over_quota`], trả ở lần cắt sau khi pin nhả hoặc grant đã commit.
     /// `pins` được gọi khi sổ không giữ khoá (như [`try_reserve`](Self::try_reserve)).
-    pub(crate) fn trim_cache(&mut self, cache: &EngineCache, pins: &dyn Evictable) -> u64 {
+    pub(crate) fn trim_cache(&mut self, cache: &EngineCache, pins: &dyn Evictable) -> TrimOutcome {
         // (1) Dưới khoá: id của cache. (2) Ngoài khoá: hỏi bộ lọc. (3) Dưới khoá: cắt.
         let ids = self.state().cache_ids(cache);
         let allowed = Allowed::ask(ids, pins);
         let mut s = self.state();
         let quota = cache.quota();
-        let mut held: u64 = s
-            .entries
-            .iter()
-            .filter(|(_, e)| e.retention.cache().is_some_and(|c| c.same(cache)))
-            .map(|(_, e)| e.tier3)
-            .sum();
         let mut evicted = 0u64;
         for (id, _) in s.cache_candidates(cache, &allowed) {
-            if held <= quota {
+            if s.held_cache_bytes(cache) <= quota {
                 break;
             }
-            let bytes = s.evict(id, EvictionStep::Trim);
-            held = held.saturating_sub(bytes);
-            evicted += bytes;
+            evicted += s.evict(id, EvictionStep::Trim);
         }
-        evicted
+        TrimOutcome {
+            evicted,
+            pinned_over_quota: s.held_cache_bytes(cache).saturating_sub(quota),
+        }
+    }
+
+    /// `held` của `cache` theo L2c (mục sống + tầng 3 của grant mở), cùng hàm mà
+    /// [`trim_cache`](Self::trim_cache) so với hạn mức (số liệu, test).
+    pub(crate) fn held_cache(&self, cache: &EngineCache) -> u64 {
+        self.state().held_cache_bytes(cache)
     }
 
     /// Mất device: mọi mục và submit của device cũ không còn chờ GPU (không chờ callback, ADR 0014
