@@ -1207,6 +1207,101 @@ fn zero_sized_images_return_empty_results_without_work() {
     assert_eq!(encode_srgb8(&image, None), Ok(Vec::new()));
 }
 
+/// Ngân sách chập: vượt ⇒ `TooLarge` trước mọi công việc; đúng bằng ngân sách ⇒ chạy, công việc thật
+/// không vượt ước lượng.
+fn check_work_budget() -> Result<(), String> {
+    let shape = RRect::new(3.0, 3.0, 21.0, 17.0, 2.0);
+    let s = subsamples(2.0);
+    let plan = plan_convolution(&shape, 2.0, 24, 20, s)
+        .map_err(err_text)?
+        .ok_or("kế hoạch rỗng")?;
+    let (got, work) = work_of(|| convolve_with_budget(&shape, 2.0, 24, 20, s, plan.work - 1));
+    if got != Err(RefError::TooLarge) || work != 0 {
+        return Err(format!(
+            "ngân sách {} < ước lượng {}: {:?}, {work} đơn vị việc",
+            plan.work - 1,
+            plan.work,
+            got.map(|f| f.sum())
+        ));
+    }
+    let (got, work) = work_of(|| convolve_with_budget(&shape, 2.0, 24, 20, s, plan.work));
+    if got.is_err() || work > plan.work {
+        return Err(format!(
+            "ngân sách = ước lượng {}: {work} đơn vị việc",
+            plan.work
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn convolution_work_is_bounded_before_convolving() {
+    check_work_budget().unwrap();
+    // Ví dụ của review: rect 2048², ảnh 2048², σ 512 ⇒ ~1,7e10 tích; và rect 512², ảnh 512², σ 32
+    // (~1,35e8, trước đây chạy ~7 s ở debug). Cả hai: `TooLarge` tức thì, không đơn vị việc nào.
+    for (n, sigma) in [(2048, MAX_SIGMA_PX), (512, 32.0)] {
+        let shape = RRect::sharp(0.0, 0.0, f64::from(n), f64::from(n));
+        let plan = plan_convolution(&shape, sigma, n, n, subsamples(sigma))
+            .unwrap()
+            .unwrap();
+        let start = std::time::Instant::now();
+        let (got, work) = work_of(|| shadow_mask_numeric(&shape, sigma, n, n));
+        eprintln!(
+            "ngân sách chập: rect/ảnh {n}², σ {sigma}: ước lượng {} đơn vị > {MAX_CONVOLUTION_WORK} ⇒ \
+             {got:?} sau {:?}",
+            plan.work,
+            start.elapsed()
+        );
+        assert!(plan.work > MAX_CONVOLUTION_WORK);
+        assert_eq!((got.map(|f| f.width), work), (Err(RefError::TooLarge), 0));
+    }
+    // Dưới ngân sách: rect vuông n, ảnh n², σ = n / 3; n nhỏ nhất có ước lượng vượt nửa ngân sách.
+    let (n, sigma, shape, plan) = (16u32..)
+        .step_by(4)
+        .find_map(|n| {
+            let sigma = f64::from(n) / 3.0;
+            let shape = RRect::sharp(0.0, 0.0, f64::from(n), f64::from(n));
+            let plan = plan_convolution(&shape, sigma, n, n, subsamples(sigma))
+                .unwrap()
+                .unwrap();
+            (plan.work > MAX_CONVOLUTION_WORK / 2).then_some((n, sigma, shape, plan))
+        })
+        .unwrap();
+    assert!(plan.work <= MAX_CONVOLUTION_WORK, "{}", plan.work);
+    let start = std::time::Instant::now();
+    let (field, work) = work_of(|| shadow_mask_numeric(&shape, sigma, n, n).unwrap());
+    let elapsed = start.elapsed();
+    eprintln!(
+        "ngân sách chập: rect/ảnh {n}², σ {sigma:.2}: ước lượng {} đơn vị, thật {work}, {elapsed:?}",
+        plan.work
+    );
+    assert!(work <= plan.work);
+    let closed = sharp_rect_closed_form(&shape, sigma, n, n).unwrap();
+    assert!(max_abs_diff(&field, &closed).0 <= LEVEL);
+    // Ước lượng là cận trên trên các hình khác: bo góc, nằm một phần ngoài ảnh, σ nhỏ (s lớn), σ lớn.
+    for (shape, sigma, w, h) in [
+        (RRect::new(3.3, 2.6, 13.1, 10.9, 3.0), 1.0, 17, 14),
+        (RRect::new(-5.0, 4.0, 30.0, 9.0, 2.0), 0.5, 20, 16),
+        (
+            RRect::sharp(10.25, -3.0, 12.0, 40.0),
+            MIN_NUMERIC_SIGMA_PX,
+            24,
+            24,
+        ),
+        (RRect::sharp(0.0, 0.0, 3.0, 2.0), MAX_SIGMA_PX, 9, 7),
+    ] {
+        let plan = plan_convolution(&shape, sigma, w, h, subsamples(sigma))
+            .unwrap()
+            .unwrap();
+        let (_, work) = work_of(|| shadow_mask_numeric(&shape, sigma, w, h).unwrap());
+        assert!(
+            work <= plan.work,
+            "{shape:?} σ {sigma}: {work} > {}",
+            plan.work
+        );
+    }
+}
+
 #[test]
 fn degenerate_inputs_are_well_defined() {
     let color = Color::new(0.2, 0.4, 0.6, 0.9);
@@ -1485,7 +1580,7 @@ type Check = fn() -> Result<(), String>;
 
 /// Các phép kiểm nhanh; trả tên phép kiểm đỏ.
 fn mutation_suite() -> Vec<&'static str> {
-    let checks: [(&'static str, Check); 9] = [
+    let checks: [(&'static str, Check); 10] = [
         ("lời giải đóng tính tay", check_closed_form_hand),
         ("bảng sai số rút gọn", || {
             check_table(&[0.5, 2.0], &[0.0, 0.5], &[(13.0, 9.0)], false).map(|_| ())
@@ -1499,6 +1594,7 @@ fn mutation_suite() -> Vec<&'static str> {
         ("pixel ảnh tham chiếu", check_invalid_reference_pixels),
         ("diện tích mịn, toạ độ xa", check_fine_area_far_coordinates),
         ("ảnh rỗng không tính", || check_empty_images(1 << 16)),
+        ("ngân sách chập", check_work_budget),
     ];
     checks
         .iter()
@@ -1524,6 +1620,7 @@ fn mutations_are_caught() {
         Mutation::ImagePixelsUnchecked,
         Mutation::FineAreaCastBeforeCheck,
         Mutation::EmptyImageNotShortCircuited,
+        Mutation::WorkBudgetIgnored,
     ] {
         let caught = {
             let _guard = MutationGuard::set(mutation);

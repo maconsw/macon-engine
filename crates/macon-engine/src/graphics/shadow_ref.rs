@@ -77,6 +77,10 @@ pub(crate) const MAX_GRID_SAMPLES: u64 = 1 << 24;
 /// `|chỉ số mẫu mịn|` lớn nhất mà [`fine_mask_area`] chấp nhận (2⁵³): mọi số nguyên tới đó biểu diễn
 /// chính xác trong `f64` và vừa `i64`, nên ép kiểu không bão hoà và hiệu hai chỉ số không tràn.
 pub(crate) const MAX_SAMPLE_INDEX: f64 = 9_007_199_254_740_992.0;
+/// Ngân sách công việc của một lần chập (đơn vị [`WORK`]: mẫu mặt nạ mịn cộng số tích của hai lượt), ước
+/// lượng là cận trên TRƯỚC khi cấp bộ đệm và chập ([`plan_convolution`]); vượt ⇒ `TooLarge`. Chọn để một
+/// lần chập sát ngân sách chạy dưới 1 s ở bản debug của test (số đo: `changes/CPU-REF-SHADOW.md`).
+pub(crate) const MAX_CONVOLUTION_WORK: u64 = 1 << 26;
 /// Dung sai mặc định khi so ảnh GPU với tham chiếu, đơn vị 1/255 mỗi kênh.
 pub(crate) const DEFAULT_GPU_TOLERANCE: u8 = 3;
 /// Sai khác làm tròn mà [`encode_srgb8`] chấp nhận ở pixel của ảnh tham chiếu: độ phủ là tổng các tích
@@ -94,7 +98,8 @@ pub(crate) enum RefError {
     InvalidColor,
     /// Hệ số scale không hữu hạn hoặc `<= 0`.
     InvalidScale,
-    /// Ảnh vượt `MAX_IMAGE_PIXELS` hoặc lưới mịn vượt `MAX_GRID_SAMPLES`.
+    /// Ảnh vượt `MAX_IMAGE_PIXELS`, lưới mịn vượt `MAX_GRID_SAMPLES`, hoặc công việc chập ước lượng vượt
+    /// `MAX_CONVOLUTION_WORK`.
     TooLarge,
     /// Đầu vào hợp lệ nhưng ngoài miền mà tham chiếu cam kết tính đúng: toạ độ quá xa gốc để chỉ số mẫu
     /// mịn của [`fine_mask_area`] nằm trong `±MAX_SAMPLE_INDEX`.
@@ -138,14 +143,17 @@ pub(crate) enum Mutation {
     FineAreaCastBeforeCheck,
     /// Ảnh có một chiều bằng 0 không trả trường rỗng ngay mà vẫn đi qua chiều còn lại.
     EmptyImageNotShortCircuited,
+    /// Phép chập bỏ qua ngân sách công việc.
+    WorkBudgetIgnored,
 }
 
 thread_local! {
     /// Đột biến đang bật trong luồng này (mặc định `Mutation::None`).
     pub(crate) static MUTATION: Cell<Mutation> = const { Cell::new(Mutation::None) };
     /// Công việc đã làm trong luồng này: số giá trị trung gian đã tính (hàng và pixel của mặt nạ pixel,
-    /// hệ số trục và tích của lời giải đóng, mẫu của diện tích mịn). Test đọc nó để chứng minh đường tắt:
-    /// ảnh rỗng và lỗi trần trả về trước khi tính.
+    /// hệ số trục và tích của lời giải đóng, mẫu của diện tích mịn, mẫu mặt nạ và tích của phép chập).
+    /// Test đọc nó để chứng minh đường tắt (ảnh rỗng, lỗi trần trả về trước khi tính) và để kiểm ước
+    /// lượng công việc của phép chập là cận trên.
     pub(crate) static WORK: Cell<u64> = const { Cell::new(0) };
 }
 
@@ -569,11 +577,42 @@ pub(crate) fn shadow_mask_numeric(
     convolve(shape, sigma, width, height, subsamples(sigma))
 }
 
-/// Chập hai trục trên lưới mịn `h = 1 / s`. Mẫu mịn `m` ở `x = 0,5 + m·h`; pixel `i` có tâm ở `m = i·s`.
-fn convolve(shape: &RRect, sigma: f64, width: u32, height: u32, s: u32) -> Result<Field, RefError> {
-    let mut field = Field::zeros(width, height);
+/// Kế hoạch một lần chập: lưới mịn, đoạn chỉ số mẫu mịn có thể khác 0, công việc ước lượng.
+struct ConvolutionPlan {
+    /// Bước lưới mịn `h = 1 / s`.
+    h: f64,
+    /// Số mẫu mịn mỗi pixel mỗi trục.
+    s: usize,
+    /// Số tap mỗi phía của nhân (nhân có `2k + 1` hệ số).
+    k: usize,
+    /// Số mẫu mịn của một hàng: phủ mọi tap của mọi tâm pixel.
+    cols: usize,
+    /// Số hàng mịn.
+    rows: usize,
+    /// Đoạn cột mịn `[đầu, cuối]` có thể khác 0.
+    c: (usize, usize),
+    /// Đoạn hàng mịn `[đầu, cuối]` có thể khác 0.
+    r: (usize, usize),
+    /// Cận trên của công việc (đơn vị [`WORK`]): mẫu mặt nạ + tích của lượt 1 + tích của lượt 2.
+    work: u64,
+}
+
+/// Lập kế hoạch chập trên lưới mịn `h = 1 / s`, KHÔNG tính gì. `None` khi kết quả chắc chắn bằng 0 (ảnh
+/// rỗng, hình rỗng, hình ngoài lưới). Số mẫu mặt nạ hoặc ô bộ đệm vượt `MAX_GRID_SAMPLES` ⇒ `TooLarge`.
+///
+/// Công việc ước lượng: lượt 1 tính `nc × nr` mẫu (đoạn cột × đoạn hàng có thể khác 0), rồi với mỗi hàng
+/// trong `nr` và mỗi cột pixel cộng một cửa sổ dài tối đa `min(2k + 1, nc)` (cửa sổ nhân giao đoạn khác 0);
+/// lượt 2, mỗi pixel cộng một cửa sổ dài tối đa `min(2k + 1, nr)`. Tổng
+/// `nc·nr + nr·W·min(2k + 1, nc) + H·W·min(2k + 1, nr)` là cận trên của số tích thật.
+fn plan_convolution(
+    shape: &RRect,
+    sigma: f64,
+    width: u32,
+    height: u32,
+    s: u32,
+) -> Result<Option<ConvolutionPlan>, RefError> {
     if width == 0 || height == 0 || shape.is_empty() {
-        return Ok(field);
+        return Ok(None);
     }
     let h = 1.0 / f64::from(s);
     let cut = if mutated(Mutation::KernelCutOneSigma) {
@@ -586,26 +625,78 @@ fn convolve(shape: &RRect, sigma: f64, width: u32, height: u32, s: u32) -> Resul
     let (w, ht) = (width as usize, height as usize);
     let cols = (w - 1) * s + 2 * k + 1;
     let rows = (ht - 1) * s + 2 * k + 1;
-    let fine = |index: usize| 0.5 + (index as f64 - k as f64) * h;
     // Chỉ số mẫu mịn có thể khác 0: mẫu khác 0 khi d > −h/2, nên nằm trong (a − h/2, b + h/2); lấy rộng
-    // hơn một mẫu, mẫu thừa cho đúng 0.
+    // hơn một mẫu, mẫu thừa cho đúng 0. Kẹp bằng `f64` trước khi ép kiểu.
     let index_range = |a: f64, b: f64, n: usize| -> Option<(usize, usize)> {
         let lo = ((a - h - 0.5) / h + k as f64).floor().max(0.0);
         let hi = ((b + h - 0.5) / h + k as f64).ceil().min((n - 1) as f64);
         (lo <= hi).then_some((lo as usize, hi as usize))
     };
-    let (Some((c_lo, c_hi)), Some((r_lo, r_hi))) = (
+    let (Some(c), Some(r)) = (
         index_range(shape.x0, shape.x1, cols),
         index_range(shape.y0, shape.y1, rows),
     ) else {
-        return Ok(field);
+        return Ok(None);
     };
-    let mask_samples = ((c_hi - c_lo + 1) as u64).saturating_mul((r_hi - r_lo + 1) as u64);
+    let (nc, nr) = ((c.1 - c.0 + 1) as u64, (r.1 - r.0 + 1) as u64);
+    let mask_samples = nc.saturating_mul(nr);
     if mask_samples > MAX_GRID_SAMPLES || (rows as u64).saturating_mul(w as u64) > MAX_GRID_SAMPLES
     {
         return Err(RefError::TooLarge);
     }
+    let taps = (2 * k + 1) as u64;
+    let (w64, ht64) = (w as u64, ht as u64);
+    let work = mask_samples
+        .saturating_add(nr.saturating_mul(w64).saturating_mul(taps.min(nc)))
+        .saturating_add(ht64.saturating_mul(w64).saturating_mul(taps.min(nr)));
+    Ok(Some(ConvolutionPlan {
+        h,
+        s,
+        k,
+        cols,
+        rows,
+        c,
+        r,
+        work,
+    }))
+}
+
+/// Chập hai trục trên lưới mịn `h = 1 / s` với ngân sách [`MAX_CONVOLUTION_WORK`].
+fn convolve(shape: &RRect, sigma: f64, width: u32, height: u32, s: u32) -> Result<Field, RefError> {
+    convolve_with_budget(shape, sigma, width, height, s, MAX_CONVOLUTION_WORK)
+}
+
+/// Chập hai trục trên lưới mịn `h = 1 / s`. Mẫu mịn `m` ở `x = 0,5 + m·h`; pixel `i` có tâm ở `m = i·s`.
+/// Công việc ước lượng ([`plan_convolution`]) vượt `budget` ⇒ `TooLarge` trước khi cấp bộ đệm hay tính.
+fn convolve_with_budget(
+    shape: &RRect,
+    sigma: f64,
+    width: u32,
+    height: u32,
+    s: u32,
+    budget: u64,
+) -> Result<Field, RefError> {
+    let mut field = Field::zeros(width, height);
+    let Some(plan) = plan_convolution(shape, sigma, width, height, s)? else {
+        return Ok(field);
+    };
+    if plan.work > budget && !mutated(Mutation::WorkBudgetIgnored) {
+        return Err(RefError::TooLarge);
+    }
+    let ConvolutionPlan {
+        h,
+        s,
+        k,
+        cols,
+        rows,
+        c: (c_lo, c_hi),
+        r: (r_lo, r_hi),
+        ..
+    } = plan;
+    let (w, ht) = (width as usize, height as usize);
+    let fine = |index: usize| 0.5 + (index as f64 - k as f64) * h;
     let weights = kernel(sigma, h, k);
+    let mut work = 0u64;
 
     // Lượt 1: mỗi hàng mịn, chập theo x tại tâm các cột pixel. Bỏ qua phần mặt nạ bằng 0 (cộng số 0
     // không đổi kết quả).
@@ -621,41 +712,43 @@ fn convolve(shape: &RRect, sigma: f64, width: u32, height: u32, s: u32) -> Resul
                 span = Some(span.map_or((c, c), |(lo, _)| (lo, c)));
             }
         }
+        work += (c_hi - c_lo + 1) as u64;
         let Some((lo, hi)) = span else { continue };
         nonzero_rows = Some(nonzero_rows.map_or((r, r), |(first, _)| (first, r)));
         for (i, out) in horizontal[r * w..(r + 1) * w].iter_mut().enumerate() {
             let a = i * s; // chỉ số mẫu mịn của tap −k
             let (from, to) = (a.max(lo), (a + 2 * k).min(hi));
             if from <= to {
-                *out = row[from..=to]
-                    .iter()
-                    .zip(&weights[from - a..=to - a])
-                    .map(|(m, wt)| m * wt)
-                    .sum();
+                let mut acc = 0.0;
+                for (m, wt) in row[from..=to].iter().zip(&weights[from - a..=to - a]) {
+                    acc += m * wt;
+                }
+                *out = acc;
+                work += (to - from + 1) as u64;
             }
         }
     }
 
-    // Lượt 2: chập theo y tại tâm các hàng pixel.
-    let Some((first, last)) = nonzero_rows else {
-        return Ok(field);
-    };
-    for j in 0..ht {
-        let a = j * s;
-        let (from, to) = (a.max(first), (a + 2 * k).min(last));
-        if from > to {
-            continue;
-        }
-        for (i, out) in field.values[j * w..(j + 1) * w].iter_mut().enumerate() {
-            *out = horizontal[from * w + i..]
-                .iter()
-                .step_by(w)
-                .take(to - from + 1)
-                .zip(&weights[from - a..=to - a])
-                .map(|(v, wt)| v * wt)
-                .sum();
+    // Lượt 2: chập theo y tại tâm các hàng pixel; cộng từng hàng mịn theo thứ tự tăng (mỗi pixel vẫn
+    // cộng các tap theo thứ tự tăng, như một tích vô hướng).
+    if let Some((first, last)) = nonzero_rows {
+        for j in 0..ht {
+            let a = j * s;
+            let (from, to) = (a.max(first), (a + 2 * k).min(last));
+            if from > to {
+                continue;
+            }
+            let out = &mut field.values[j * w..(j + 1) * w];
+            for t in from..=to {
+                let wt = weights[t - a];
+                for (o, v) in out.iter_mut().zip(&horizontal[t * w..(t + 1) * w]) {
+                    *o += v * wt;
+                }
+            }
+            work += (w * (to - from + 1)) as u64;
         }
     }
+    charge(work);
     Ok(field)
 }
 
