@@ -33,11 +33,17 @@ CPU, **CHƯA CHỐT**: E-D4 chốt cùng bench đường vẽ GPU.
 
 - **Hợp đồng** (`damage/merge.rs`, đầu module): bao phủ (mọi pixel đầu vào trong khung nằm trong đầu ra;
   bất biến cứng), số hình `<= max(K, 1)`, mỗi hình không rỗng, trong khung, là hình bao của một nhóm hình
-  đầu vào; kẹp hình vào khung, bỏ hình rỗng/âm; tất định theo TẬP đầu vào (sắp theo thứ tự toàn phần rồi
-  khử trùng trước khi gộp, hoà khoá theo chỉ số trong dãy đã sắp; không bảng băm); đầu ra đã sắp.
+  đầu vào; kẹp hình vào khung, bỏ hình rỗng/âm; tất định theo TẬP đầu vào (khử trùng TRƯỚC mọi phép
+  đếm, kể cả phép so trần, rồi sắp theo thứ tự toàn phần trước khi gộp; hoà khoá theo chỉ số trong dãy
+  đã sắp; không bảng băm); đầu ra đã sắp.
 - **Phần thừa** của cặp = `diện_tích(hình_bao) − diện_tích(a ∪ b)`, mỗi nhóm coi là hình bao đặc của nó.
-  Vì vậy ngưỡng là ngưỡng của MỖI BƯỚC gộp, không phải trần phần thừa tổng: gộp dây chuyền có thể vượt
-  ngưỡng (bench "vài vùng gần": ngưỡng 25 % ra 1 hình thừa 30,7 %).
+  Vì vậy ngưỡng là ngưỡng của MỖI BƯỚC gộp, không phải trần phần thừa tổng: khoảng trống đã lấp ở bước
+  trước được tính như pixel của nhóm, nên gộp dây chuyền có thể vượt ngưỡng. Ví dụ (test bảng "pha ngưỡng:
+  gộp dây chuyền", ngưỡng 5 %): ba ô 10x10 xếp dọc cách nhau 1 px, `[0, 10)`, `[11, 21)`, `[22, 32)`
+  theo `y`. Bước 1 gộp hai ô đầu: hình bao 10x21 = 210, hợp 200, thừa 10 (4,8 % <= 5 %). Bước 2 gộp nhóm
+  (coi là cả 210 pixel) với ô thứ ba: hình bao 10x32 = 320, hợp 210 + 100 = 310, thừa 10 (3,1 % <= 5 %).
+  Kết quả là một hình 320 pixel cho 300 pixel hỏng: thừa thật 20 = 6,25 % hình bao, vượt ngưỡng 5 % dù
+  từng bước đều đạt. Bench "vài vùng gần": ngưỡng 25 % ra 1 hình thừa 30,7 %.
 - **Hai pha.** (1) Ngưỡng: lặp gộp cặp có TỶ LỆ thừa (`thừa / hình_bao`) nhỏ nhất khi
   `thừa × 100 <= ngưỡng × hình_bao`. Theo tỷ lệ vì theo số tuyệt đối thì cặp nhỏ (thừa ít pixel nhưng tỷ
   lệ cao) chặn cặp lớn (thừa nhiều pixel nhưng tỷ lệ thấp) (test bảng "theo tỷ lệ, không theo số tuyệt
@@ -46,8 +52,12 @@ CPU, **CHƯA CHỐT**: E-D4 chốt cùng bench đường vẽ GPU.
   hình chứa nhau hay hai hình ghép khít thành một hình (thừa 0). Với `<=`, ngưỡng 0 % gộp đúng các cặp
   không thừa. Test bảng "ngưỡng đúng bằng tỷ lệ thừa: gộp" (20 % với ngưỡng 20) và "ngưỡng dưới tỷ lệ
   thừa: giữ" (ngưỡng 19) chốt biên này. PM có thể đổi lại `<` nếu muốn đúng câu chữ.
-- **Trần đầu vào `N_MAX_REGIONS` = 32** (đếm hình hợp lệ sau kẹp, kể cả hình lặp): nhiều hơn thì kết quả
-  là MỘT hình bao của mọi hình đầu vào, O(n), không cấp phát ngoài đầu ra. Chọn hình bao, KHÔNG chọn vẽ
+- **Trần đầu vào `N_MAX_REGIONS` = 32** (đếm hình hợp lệ KHÁC NHAU sau kẹp; bản lặp không đếm): nhiều
+  hơn thì kết quả là MỘT hình bao của mọi hình đầu vào. Khử trùng làm TRƯỚC khi so trần trong cùng lượt
+  kẹp: so tuyến tính với các hình khác nhau đã gom, dừng gom ở hình khác nhau thứ 33, nên O(n × 32) phép
+  so khi đầu vào lặp nhiều, O(n + 32²) khi các hình đều khác nhau, một cấp phát cỡ 32 (dùng lại làm đầu
+  ra khi vượt trần). Bản r0 đếm hình TRƯỚC khử trùng: 32 hình rời cộng một bản lặp thành 33 và ra một
+  hình bao, trái hợp đồng "chỉ phụ thuộc tập hình" (review r1, mục 7). Chọn hình bao, KHÔNG chọn vẽ
   toàn khung: bảng "Vẽ toàn khung khi" của QĐ-8 không có điều kiện "nhiều vùng", thêm một `FullReason` là
   đổi hợp đồng QĐ-8; hình bao là kết quả của chính phép gộp với K = 1 nên giữ mọi bất biến; hình bao lớn sẽ
   bị `a >= T_partial` (QĐ-9.2, E-D4) đưa về vẽ toàn khung. `full_redraw` vì vậy không đổi nghĩa.
@@ -60,7 +70,7 @@ CPU, **CHƯA CHỐT**: E-D4 chốt cùng bench đường vẽ GPU.
 - **Không dùng trần 64.** Bench (mục 4, bảng 2): phép gộp tham lam ở n = 64 tốn 77–168 µs p50 (đầu vào
   ngẫu nhiên tốn nhất trong 300: 152–168 µs), vượt ngân sách 0,1 ms cho <= 64 vùng; n = 48 tốn 94–109 µs.
   n = 32: 27–30 µs (tốn nhất), nên trần 32 giữ ngân sách với biên khoảng 3 lần trên máy ồn. 33–64 vùng đi
-  đường hình bao (< 1,1 µs).
+  đường hình bao (< 1,1 µs; sau r1 < 1,8 µs, mục 7).
 - **`damage_px` giữ diện tích trước gộp** (theo brief); `damage_px_merged` mới cho diện tích sau gộp.
   **Lưu ý cho E-D4 / PM:** QĐ-9 định nghĩa `a = damage_px / (rộng × cao)` "tính sau khi gộp vùng (E-D2)".
   Theo nghĩa đó `a` phải dùng `damage_px_merged` (phần thật sự sẽ vẽ), không phải `damage_px` như tên
@@ -81,10 +91,12 @@ Test ở `src/damage/merge/tests.rs` (trừ khi ghi khác). Chạy `cargo test -
 
 | Yêu cầu | Test |
 |---|---|
-| Bảng ví dụ cố định (21 dòng): rỗng, một hình, tràn khung (kẹp), ngoài khung/chạm biên (bỏ), rỗng/âm (bỏ), ghép khít và chứa nhau ở 0 %, trùng lặp, hai hình xa (giữ / K = 1 hình bao), K = 0 như 1, biên ngưỡng `<=` (20 % / 19 %), ngưỡng > 100 %, pha K chọn thừa tuyệt đối nhỏ nhất, gộp dây chuyền, pha ngưỡng theo tỷ lệ, khung lệch gốc, đúng trần (gộp thường), trên trần (hình bao, kể cả do hình lặp); mỗi dòng chạy cả với đầu vào đảo thứ tự | `merge_table_matches_expected_regions` |
-| Mô hình tham chiếu ngẫu nhiên ĐỘC LẬP (bitmap trên lưới 6–25 × 4–19, 4 000 hạt; K ∈ {0,1,2,3,4,8,16,1000}, ngưỡng ∈ {0,5,10,25,50,100,150}; 0–40 hình hoặc 32–95 hình, có tràn khung, rỗng, âm): số hình <= max(K,1); hình không rỗng, trong khung; đầu ra đã sắp, không lặp; BAO PHỦ pixel; đầu vào rỗng ⇒ đầu ra rỗng; mỗi hình chứa pixel đầu vào và nằm trong hình bao pixel đầu vào; hoán vị + bản lặp + rác (rỗng, âm, ngoài khung) ⇒ cùng đầu ra; vượt trần ⇒ đúng hình bao; đầu ra < K hình ⇒ mọi cặp có tỷ lệ thừa (đếm pixel) TRÊN ngưỡng; ngưỡng 0 % ⇒ hợp đầu ra = hợp đầu vào. Độ phủ nhánh (đòi > 0): kẹp 3 290, rỗng/âm 2 551, vượt trần 146, pha K chạy 1 182, pha K không chạy 2 081, có gộp 2 635 | `random_regions_match_the_bitmap_reference_model` |
+| Bảng ví dụ cố định (21 dòng): rỗng, một hình, tràn khung (kẹp), ngoài khung/chạm biên (bỏ), rỗng/âm (bỏ), ghép khít và chứa nhau ở 0 %, trùng lặp, hai hình xa (giữ / K = 1 hình bao), K = 0 như 1, biên ngưỡng `<=` (20 % / 19 %), ngưỡng > 100 %, pha K chọn thừa TUYỆT ĐỐI nhỏ nhất dù tỷ lệ cao hơn (K = 3, ngưỡng 0 %: cặp nhỏ thừa 1 px, tỷ lệ 1/3, thắng cặp lớn thừa 60 px, tỷ lệ 60/3 660), gộp dây chuyền, pha ngưỡng theo tỷ lệ, khung lệch gốc, đúng trần (gộp thường), trên trần (hình bao), đúng trần + bản lặp (như đúng trần); mỗi dòng chạy cả với đầu vào đảo thứ tự | `merge_table_matches_expected_regions` |
+| 32 hình rời + một bản lặp ở mọi vị trí (đếm thô 33) ⇒ giống hệt 32 hình (K 1 000, ngưỡng 0 %); thêm một hình KHÁC ⇒ hình bao | `duplicates_do_not_push_the_input_over_the_cap` |
+| Đột biến "pha K chọn theo tỷ lệ" (`MergeCountByRatio`) làm bảng đỏ ở dòng pha K (dòng pha K cũ của r0, một cặp có cả thừa tuyệt đối lẫn tỷ lệ nhỏ nhất, không bắt được) | `table_catches_count_phase_by_ratio` |
+| Mô hình tham chiếu ngẫu nhiên ĐỘC LẬP (bitmap trên lưới 6–25 × 4–19, 4 000 hạt; K ∈ {0,1,2,3,4,8,16,1000}, ngưỡng ∈ {0,5,10,25,50,100,150}; 0–40 hình hoặc 32–95 hình, có tràn khung, rỗng, âm; 10 % ca SÁT TRẦN: 31, 32 hoặc 33 hình khác nhau trong khung + 1–3 bản lặp + 0–2 hình ngẫu nhiên): số hình <= max(K,1); hình không rỗng, trong khung; đầu ra đã sắp, không lặp; BAO PHỦ pixel; đầu vào rỗng ⇒ đầu ra rỗng; mỗi hình chứa pixel đầu vào và nằm trong hình bao pixel đầu vào; hoán vị + bản lặp + rác (rỗng, âm, ngoài khung) ⇒ cùng đầu ra (không còn ngoại lệ "bản lặp đẩy qua trần"); đầu ra = kết quả trên TẬP hình khác nhau sau kẹp (kẹp bằng tay); hơn 32 hình KHÁC NHAU ⇒ đúng hình bao; đầu ra < K hình ⇒ mọi cặp có tỷ lệ thừa (đếm pixel) TRÊN ngưỡng; ngưỡng 0 % ⇒ hợp đầu ra = hợp đầu vào. Độ phủ nhánh (đòi > 0): kẹp 2 992, rỗng/âm 2 222, vượt trần 318, đúng trần hoặc trần + 1 hình khác nhau 280, bản lặp đẩy số thô qua trần còn số khác nhau thì không 200, pha K chạy 1 114, pha K không chạy 1 978, có gộp 2 475 | `random_regions_match_the_bitmap_reference_model` |
 | Khối lượng việc tất định: vượt trần không tính khoá nào (10 000 hình: 0 lần); ở trần dưới trần cấu trúc | `merge_work_is_bounded_by_the_input_cap` |
-| Tích hợp damage: 12 segment rời cùng đổi ⇒ 12 hình trước gộp, `px` = 12 × 196, `rects` <= K, `px_merged >= px`; K = 1 / ngưỡng 100 % ⇒ đúng hình bao; ngưỡng 0 %, K = 16 ⇒ không gộp | `damage_rects_are_merged_but_px_stays_the_true_union` (`gpu/damage_tests.rs`) |
+| Tích hợp damage: 12 segment rời cùng đổi ⇒ 12 hình trước gộp, `px` = 12 × 196, `rects` <= K, `px_merged >= px`; K = 1 / ngưỡng 100 % ⇒ đúng hình bao; K = 4, ngưỡng 0 % ⇒ 4 hình tính TAY trong test (hàng 0, hàng 1, ba ô đầu hàng 2, ô cuối hàng 2; r0 chép kỳ vọng từ chính kết quả); ngưỡng 0 %, K = 16 ⇒ không gộp | `damage_rects_are_merged_but_px_stays_the_true_union` (`gpu/damage_tests.rs`) |
 | Oracle damage của E-D1 nay kiểm thêm: mọi pixel trước gộp nằm trong hình đã gộp, `px` = số pixel hợp trước gộp (đếm từng pixel), `px_merged` = số pixel hợp sau gộp, hình không rỗng, trong đích; mô hình ngẫu nhiên E-D1 (1 440 khung) kiểm thêm `rects` <= K | `damage_mask`/`check`, `random_scenes_damage_covers_every_changed_cell` (`gpu/damage_tests.rs`) |
 | `FrameStats` báo đúng số sau gộp và cả hai diện tích (GPU, lavapipe) | `offscreen_damage_covers_changed_pixels` (`offscreen.rs`) |
 
@@ -92,16 +104,20 @@ Mô hình ngẫu nhiên E-D1 sau gộp: `damage_px` cộng mọi khung GIỐNG H
 có 606 hình trước gộp → 495 hình sau gộp.
 
 **Đột biến** (hook `cfg(test)` theo luồng, `damage::Mutation::Merge*`, đọc một lần mỗi lời gọi), mỗi cái
-làm mô hình ngẫu nhiên đỏ (`random_regions_catch_every_merge_mutation`):
+làm mô hình ngẫu nhiên đỏ (`random_regions_catch_every_merge_mutation`), trừ `MergeCountByRatio` do bảng
+bắt (`table_catches_count_phase_by_ratio`). Lỗi đầu tiên theo mô hình r1 (thêm ca sát trần nên hạt khác
+r0):
 
 | Đột biến | Lỗi đầu tiên |
 |---|---|
 | Bỏ cột pixel biên của hình đầu ra đầu tiên (`MergeDropsEdge`) | hạt 0: pixel (12, 1) của đầu vào nằm ngoài đầu ra; cả mô hình damage E-D1 (`random_scenes_catch_every_mutation`): hạt 0 bước 0, pixel (135, 30) hỏng trước gộp nằm ngoài hình đã gộp |
-| Bỏ pha K (`MergeIgnoresK`) | hạt 0: 6 hình, quá K = 1 |
-| Không sắp/khử trùng đầu vào: phụ thuộc thứ tự (`MergeKeepsInputOrder`) | hạt 30: hoán vị đầu vào cho kết quả khác |
+| Bỏ pha K (`MergeIgnoresK`) | hạt 1: 16 hình, quá K = 1 |
+| Không sắp đầu vào: phụ thuộc thứ tự (`MergeKeepsInputOrder`) | hạt 7: hoán vị + bản lặp + rác cho kết quả khác |
 | Không kẹp vào khung (`MergeNoClamp`) | hạt 0: hình (-4, -4, 21, 26) ra ngoài khung |
-| Không bỏ hình rỗng/âm (`MergeKeepsInvalid`) | hạt 1: hình (0, 0, 0, 3) rỗng |
-| Đảo dấu so ngưỡng (`MergeThresholdInverted`) | hạt 1: cặp thừa 0/12 đạt ngưỡng mà không gộp |
+| Không bỏ hình rỗng/âm (`MergeKeepsInvalid`) | hạt 2: hình (0, 3, 21, 19) ra ngoài hình bao đầu vào |
+| Đảo dấu so ngưỡng (`MergeThresholdInverted`) | hạt 3: cặp thừa 3/12 đạt ngưỡng mà không gộp |
+| So trần với số hình TRƯỚC khử trùng (`MergeCountsDuplicates`, lỗi của r0) | hạt 7: 35 hình hợp lệ, 32 hình khác nhau: đầu vào cho 1 hình bao, tập hình cho 4 hình |
+| Pha K chọn theo tỷ lệ (`MergeCountByRatio`) | bảng, dòng "pha K: cặp thừa tuyệt đối nhỏ nhất, không theo tỷ lệ" |
 
 ## 4. Đo
 
@@ -225,6 +241,36 @@ E-D2 0,088–0,120 ms p50 nóng: vẫn đạt.
 
 ## 6. Đã chạy
 
+Vòng r1 (sau review r1, HEAD mã `5472b51`; các commit sau chỉ đổi tài liệu):
+
+- home1, gate của brief, KHÔNG lọc (mã thoát là của chính chuỗi lệnh): `cargo fmt --check && cargo
+  clippy --workspace --all-targets --locked -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc
+  --workspace --no-deps --locked && MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --skip
+  fixed_scene_stats_are_pinned && python3 tools/check_boundaries.py`: `REMOTE_EXIT=0`; lib 563 qua, 6 bỏ
+  qua (`#[ignore]`); 37 dòng `test result: ok`; log không có `FAILED`, `panicked`, `SKIPPED` (đếm SAU khi
+  chạy, trên log đã lưu); ranh giới OK.
+- **Ngoại lệ `fixed_scene_stats_are_pinned`**, cùng home1 (Linux 5.15.0-204, cargo 1.100.1, adapter
+  llvmpipe LLVM 15.0.7), hai lần chạy liền nhau, lệnh duy nhất là `MACON_REQUIRE_GPU=1 cargo test -p
+  macon-engine --locked --test resource_snapshot` (không `grep`, không `;`):
+  - `origin/main` `4254b50` (worktree tạm tách tại `origin/main`, đã xoá): `fixed_scene_stats_are_pinned`
+    FAILED tại `tests/resource_snapshot.rs:88` (`glyph_cache_entries`: 9, kỳ vọng 10), 2 test còn lại
+    qua; cargo thoát 101 (`REMOTE_EXIT=101`).
+  - HEAD `5472b51`: giống hệt (cùng dòng 88, 9 ≠ 10, 2 qua 1 đỏ), cargo thoát 101.
+  - Vậy lỗi có sẵn trên `main`, không do E-D2. Nguyên nhân font hệ thống là suy luận từ chính test (cảnh
+    dùng `TextSystem::new()`, font của máy; chú thích ở `resource_snapshot.rs:105` nói test ghim số glyph
+    theo font của máy CI), chưa xác minh bằng cách đổi font.
+- Bản r0 dưới đây ghi `REMOTE_EXIT=0` cho lệnh gate của PM có `grep`: đó là mã thoát của `grep`, không
+  phải của `cargo test`. Không dùng con số đó làm bằng chứng.
+- Cục bộ: `python tools/generate_codemap.py` rồi `--check` (khớp), `python tools/check_user_docs.py` (OK),
+  `cargo fmt --all`.
+- Đỏ trước khi sửa (home1, `cargo test -p macon-engine --lib --locked -- merge`, `REMOTE_EXIT=101`): 4 đỏ:
+  bảng (dòng "đúng N_MAX hình khác nhau + bản lặp" ra một hình bao `(0, 0, 46, 4)`),
+  `duplicates_do_not_push_the_input_over_the_cap`, mô hình ngẫu nhiên (hạt 7: 35 hình hợp lệ, 32 khác
+  nhau, ra hình bao thay vì 4 hình), `table_catches_count_phase_by_ratio` (khi chưa có hook đột biến). Ca
+  tích hợp K = 4 với kỳ vọng tính tay qua ngay (kỳ vọng đúng). Sau khi sửa: 11 qua, `REMOTE_EXIT=0`.
+
+Vòng r0:
+
 - home1, gate của brief (không lọc bằng `grep`): `cargo fmt --check && cargo clippy --workspace
   --all-targets --locked -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
   --locked && MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --skip fixed_scene_stats_are_pinned
@@ -238,3 +284,38 @@ E-D2 0,088–0,120 ms p50 nóng: vẫn đạt.
 - Cục bộ: `python tools/generate_codemap.py` rồi `--check` (khớp), `python tools/check_user_docs.py` (OK),
   `cargo fmt --all`.
 - Bench: `merge_bench` ba lần (08:40 mã đầu, 08:55 và 09:07 mã cuối), `damage_bench` A/B với `main` (mục 4).
+
+## 7. Sửa sau review r1
+
+- **Trần đếm tập hình** (`damage/merge.rs`): khử trùng trước khi so trần (mục 2). `Diff::into_damage` vốn
+  đã sắp và khử trùng trước khi gọi (`damage.rs`), nên damage thật không đổi; lỗi chỉ ở hợp đồng của hàm
+  gộp. Đột biến mới `MergeCountsDuplicates` giữ lỗi cũ.
+- **Test pha K** (`merge/tests.rs`, `gpu/damage_tests.rs`): dòng pha K dùng hai cặp có thứ tự theo thừa
+  tuyệt đối và theo tỷ lệ NGƯỢC nhau; đột biến `MergeCountByRatio`; ca tích hợp K = 4 so với 4 hình tính tay.
+- **SDK**: phần thừa mô tả theo từng bước gộp, dẫn tới ví dụ gộp dây chuyền ở mục 2.
+
+**Đo lại** (`merge_bench`, home1, cùng lệnh mục 4; bảng 1 có thêm hình dạng "lưới 8x4 rải lặp 312 lần
+(9 984)": 32 hình khác nhau lặp lại, ca tốn nhất của phép khử trùng tuyến tính, vẫn ở trần nên đi phép gộp
+tham lam). Ba lần chạy: C 09:45 (load 4,8 → 9,0), D 09:49 (load 13,9 → 10,9), F 10:06 (load 5,8 → 3,9,
+đúng mã cuối; C và D khác mã cuối ở một dòng không đáng kể: kiểm "có hình hợp lệ" bằng cờ thay vì so với
+giá trị trung hoà). Phần thừa và số hình đầu ra của các hình dạng cũ không đổi (kiểm từng hàng K = 8).
+
+| Hình dạng | p50 (25 cấu hình) C / D / F µs | p95 tối đa C / D / F µs |
+|---|---:|---:|
+| tới 32 vùng (mọi hình dạng ở trần) | <= 43,2 / <= 50,5 / <= 24,0 | 49,2 / 52,7 / 26,4 |
+| lưới 100x100 rải (10 000, vượt trần) | 44,4–50,7 / 59,3–59,7 / 44,3–50,7 | 79,1 / 120,0 / 67,5 |
+| vượt trần 48–64 hình (lưới 8x8, chứa 63, 48 hàng chữ) | 0,65–1,03 / 0,84–1,75 / 0,58–0,92 | 1,66 / 1,91 / 1,14 |
+| lưới 8x4 rải lặp 312 lần (9 984) | 135,6–138,8 / 181,8–188,1 / 135,6–147,1 | 166,0 / 357,6 / 225,0 |
+
+- **Ngân sách <= 0,1 ms p50 cho <= 32 vùng: ĐẠT** (tối đa 50,5 µs, lần D máy ồn).
+- **Ngân sách <= 0,3 ms p50 cho 10 000 vùng nhỏ không chồng: ĐẠT**, 44–60 µs p50 (p95 tối đa 0,12 ms).
+  Thấp hơn r0 (121–162 µs) nhưng r0 cũng có lần 66 µs ở phiên ít tải: không kết luận mã mới nhanh hơn.
+  Khử trùng dừng ở hình khác nhau thứ 33, phần còn lại chỉ kẹp và lấy hình bao.
+- Ca lặp 9 984 hình (ngoài ngân sách đã đặt): p50 136–188 µs; p95 tới 0,36 ms ở lần D (load 13,9), vượt
+  0,3 ms ở p95. Damage thật không gặp ca này (`into_damage` khử trùng trước, nên đầu vào ở đây không có
+  bản lặp).
+- Đã thử và BỎ: giữ tập hình đã sắp và tìm nhị phân (lần 09:54, load 10,0 → 6,7): ca lặp chậm hơn rõ,
+  435–456 µs p50 (p95 472), các ca khác tương đương. So sánh thứ tự từ điển trên 4 `i64` rẽ nhánh khó
+  đoán, còn `contains` so bằng dừng sớm. Giữ so tuyến tính.
+- Bảng 2 (bỏ trần, lần F): n = 32 tốn nhất 26,3 µs p50; n = 64 tốn nhất 152,7 µs: kết luận trần 32 không
+  đổi.
