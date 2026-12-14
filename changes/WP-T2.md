@@ -73,11 +73,15 @@ Giới hạn đã biết: `apply` panic **trước** khi ghi cũng tăng revisio
 | `create_texture` | cạnh 0 / vượt giới hạn ⇒ `InvalidSize`; tay cầm giả/chết/bộ vẽ khác ⇒ `InvalidHandle` | `offscreen_texture_invalid_handles_and_sizes` (V5) |
 | `create_texture` | vượt `max_gpu_bytes` ⇒ `Budget`, không gì đổi | `offscreen_texture_budget_is_exact` |
 | `create_texture` | lỗi validation trong `make` (tiêm) ⇒ `Ok(handle)`, `Failed(Validation)` ở lần `render` kế, đúng texture | `offscreen_texture_injected_errors_are_attributed_to_their_operation` |
-| `create_texture` | OOM thật (instance với ngưỡng bộ nhớ nhỏ nhất còn tạo được device) ⇒ `Failed(OutOfMemory)` đúng texture, các texture trước vẫn `Ready` | `gpu::textures::tests::texture_out_of_memory_fails_the_texture` (in `SKIPPED` nếu adapter không báo OOM) |
+| `create_texture`, `update_texture` | OOM **tất định** (tiêm "hết bộ nhớ" vào kết quả scope của đúng một thao tác, `cfg(test)`) ⇒ `Failed(OutOfMemory)` đúng texture, đúng một sự kiện, các texture khác `Ready`, byte giữ tới khi huỷ (Codex wpt2-r2 #3) | `offscreen_texture_injected_out_of_memory_fails_only_its_texture` |
+| `create_texture` | OOM thật (instance với ngưỡng bộ nhớ nhỏ nhất còn tạo được device) ⇒ `Failed(OutOfMemory)` đúng texture, các texture trước vẫn `Ready`. Không đạt OOM thật ⇒ in `NOT EVIDENCE` (không phải bằng chứng); với `MACON_REQUIRE_REAL_OOM=1` ⇒ thất bại | `gpu::textures::tests::texture_out_of_memory_fails_the_texture` |
+| `create_texture` | thiếu ngân sách: chỉ chờ GPU lấy lại byte của texture đã huỷ khi chính chúng đủ bù phần thiếu GPU và CPU tạm vừa; ngược lại `Budget` không chờ, không đổi gì (Codex wpt2-r2 #1) | `offscreen_texture_reclaim_waits_only_when_it_can_help` |
+| `update_texture` | 1.024 lần ghi toàn vùng không vẽ ⇒ byte upload chờ submit ≤ 64 MiB sau mọi lời gọi, nội dung cuối đúng (Codex wpt2-r2 #2) | `offscreen_texture_update_storm_keeps_pending_uploads_capped` |
 | `create_texture` | `make` panic sau khi tạo đối tượng (tiêm) ⇒ unwind; không còn texture, ô hay byte; không gì được submit | `offscreen_texture_make_panic_leaves_nothing` |
 | `update_texture` | như 1.1, với `prepare`/`apply` thật; kịch bản A/B với GPU thật | `offscreen_texture_update_a_pending_b_panics` |
 | mọi thao tác | sau `device.destroy()`: `create`/`update`/`texture_info` ⇒ `Error::Device`; `destroy_texture` ⇒ `Ok`; 0 panic | `offscreen_texture_device_loss_contract` (V6) |
 | `destroy_texture` | 1.000 vòng tạo/huỷ ⇒ sổ về 0 byte sau `render` | `offscreen_texture_create_destroy_cycles_return_every_byte` |
+| `destroy_texture` | huỷ hàng loạt N texture trong một khung (đã công bố, hoặc sinh trong khung) ⇒ O(1) khấu hao mỗi lần huỷ (Codex wpt2-r2 #4) | `mass_destroy_in_one_frame_records_each_published_texture_once` (đúng damage); bench `offscreen_texture_mass_destroy_timing` (thời gian, mục 5) |
 | `destroy_texture` | 100.000 vòng tạo/huỷ (1/3 kèm cập nhật) **không** `render` ⇒ kết quả chờ công bố và damage không lớn theo số vòng, byte trong ngân sách; lần công bố sau đó đúng (Codex wpt2-r1 #1) | `offscreen_texture_create_destroy_without_render_keeps_metadata_bounded`; CPU: `create_destroy_cycles_without_taking_damage_keep_the_record_bounded`; mô hình (cửa sổ không lấy damage) |
 
 ## 2. Đã làm
@@ -119,9 +123,19 @@ Giới hạn đã biết: `apply` panic **trước** khi ghi cũng tăng revisio
   cho mỗi texture sống hoặc sống ở lần lấy trước, cộng một mục cho mỗi cập nhật có `apply` panic;
   số texture sống đã bị ngân sách và bảng giới hạn. Ngoại lệ này của tiêu chí (c) ghi trong `//!` của
   `graphics/texture.rs`.
-- Tiêu chí (b) của `changes/WP-T1.md` mục 8 (không bản sao tay cầm GPU ngoài chủ sở hữu): kiểu
-  không chặn được `Clone` của `wgpu::Texture`, nên test `the_store_never_copies_a_gpu_handle` quét mã
-  nguồn phần không-test của `gpu/textures.rs`: không `clone(` nào ngoài `Arc::clone(`.
+- Tiêu chí (b) của `changes/WP-T1.md` mục 8 (không bản sao tay cầm GPU ngoài chủ sở hữu). Trước r2:
+  test `the_store_never_copies_a_gpu_handle` đếm chuỗi `clone(` trong mã nguồn (`texture.clone ()`
+  lọt qua). Sau r2 (Codex wpt2-r2 #6): `wgpu::Texture` nằm trong `GpuTexture`, kín trong module con
+  `sealed` của `gpu/textures.rs` (trường riêng; ngoài `cfg(test)` không phương thức nào trả
+  `&wgpu::Texture`), và một phép kiểm lúc biên dịch (cách của `assert_not_impl_any!`) chứng minh
+  `GpuTexture` không `Clone`. Đã bỏ phép đếm văn bản. Giới hạn: bên trong module con (`make`, `write`,
+  khoảng 80 dòng kể cả tài liệu) `self.0.clone()` vẫn biên dịch được; phần đó giữ bằng review. Không dùng doctest
+  `compile_fail`: `GpuTexture` là `pub(crate)`, doctest không thấy nó nên sẽ "không biên dịch" vì lý
+  do sai.
+- **Sửa Codex wpt2-r2** theo bất biến mục 8: thu hồi chỉ khi giúp được (#1), trần upload chờ submit
+  (#2), OOM tất định và chế độ bắt buộc OOM thật (#3), huỷ O(1) khấu hao (`ByTexture`, `born`, không
+  bảo trì sổ mỗi lần huỷ) (#4), tài liệu `update_texture`/`create_texture`/SDK (#5), niêm phong tay cầm
+  GPU (#6).
 
 ## 3. Kiểm chứng
 
@@ -190,9 +204,29 @@ BASELINE xanh. 22/22 bị giết; U2 không biên dịch (đúng: rào chắn ki
 | M23 | huỷ không bỏ kết quả chờ của texture (metadata không thu hồi) | `offscreen_texture_create_destroy_without_render_keeps_metadata_bounded` |
 | M24 | huỷ giữ damage của texture tạo sau lần lấy trước | `create_destroy_cycles_without_taking_damage_…`, mô hình, `offscreen_texture_create_destroy_without_render_…` |
 | M25 | băng không dựng được luồng làm lại ở sai chỗ | `banded_premultiply_without_threads_matches_texel_by_texel` |
+| M26 | không trần byte upload chờ submit (r2 #2) | `offscreen_texture_update_storm_keeps_pending_uploads_capped` |
+| M27 | `create_texture` chờ GPU ở mọi lần bị từ chối khi còn byte chờ (hành vi r1, r2 #1) | `offscreen_texture_reclaim_waits_only_when_it_can_help` |
+| M28 | thu hồi bỏ qua thiếu CPU tạm (r2 #1) | `offscreen_texture_reclaim_waits_only_when_it_can_help` |
+| M29 | huỷ bảo trì sổ mỗi lần (quét tuyến tính hàng chờ GPU, r2 #4) | bench `offscreen_texture_mass_destroy_timing` (release) |
+| M30 | `ByTexture` nén ở mỗi lần bỏ (quét tuyến tính mỗi lần huỷ, r2 #4) | bench `offscreen_texture_mass_destroy_timing` (release): tiến trình thoát lỗi, không có dòng `FAILED` (nhiều khả năng watchdog `abort()` vì chạy bậc hai; chưa xác minh) |
+| M31 | OOM tiêm không tới kết quả scope (r2 #3) | `offscreen_texture_injected_out_of_memory_fails_only_its_texture` |
+| M32 | lượt OOM thật không đạt OOM (bỏ ngưỡng) phải thất bại, không im lặng qua (r2 #3) | `texture_out_of_memory_fails_the_texture` với `MACON_REQUIRE_REAL_OOM=1` |
 | U2 | `prepare` nhận phần GPU | không biên dịch |
 
+Sau sửa Codex wpt2-r2 (lượt `wpt2r2-m1`; bộ đột biến `run_r2.py` gửi kèm lệnh dạng base64): neo của
+M5, M11, M19, M23, M24 đổi theo mã mới; thêm M26–M32. Đột biến có lệnh riêng: M29, M30 chạy bench
+release; M32 chạy test OOM thật với `MACON_REQUIRE_REAL_OOM=1`. Ba BASELINE (test `texture`, bench,
+OOM thật bắt buộc) xanh; **32/32 bị giết**, U2 không biên dịch. M10 giờ bị giết cả bởi test OOM tất
+định (không còn phụ thuộc adapter có báo OOM theo ngưỡng). Đột biến "`GpuTexture` derive `Clone`" (r2
+#6) là rào chắn biên dịch, như U2; không chạy trong bộ.
+
 ## 5. Số đo (E)
+
+Sau sửa Codex wpt2-r2 (lượt `wpt2r2-m1`, hai lần, cùng cách đo như dưới): đục lời gọi p50/p95
+0,86 / **1,00** ms và 0,91 / **0,99** ms (cả chép GPU p95 1,81 và 1,75 ms); có alpha 2,00 / **2,77** ms
+và 2,02 / **2,82** ms (cả chép GPU p95 3,67 và 3,44 ms). Đạt cả hai ngân sách ở cột "lời gọi", không
+nới. Đường tạo thêm phép so trần upload (không chờ: lần tạo đầu sau một lần vẽ có 0 byte chờ).
+
 
 home1, `--release`, lavapipe (llvmpipe, LLVM 15.0.7, 256 bit). **Đây KHÔNG phải số RTX**; số RTX
 do chủ dự án đo sau (issue #116). Test `offscreen_texture_upload_timing` (bỏ qua mặc định, chạy
@@ -228,6 +262,33 @@ Phân tích (`premultiply_report`, bỏ qua mặc định): lượt tra bảng t
 nên chia băng là cách còn lại không đổi kết quả. Sai số so công thức `f64` vẫn ≤ 1/255 (255 trên
 65.536 cặp lệch 1).
 
+### 5.1 Huỷ hàng loạt (Codex wpt2-r2 #4)
+
+Bench `offscreen_texture_mass_destroy_timing` (release, lavapipe, home1; bỏ qua mặc định): huỷ N
+texture 1×1 trong một khung qua `destroy_texture`; (a) texture đã công bố (một `render` sau khi tạo),
+(b) sinh và huỷ trong cùng khung. Tiêu chí: tỉ lệ 100k/10k ≤ 14 (O(1) khấu hao); ngân sách đề xuất
+100k ≤ 50 ms.
+
+| Lượt | Mã | (a) 1k / 10k / 100k | (b) 1k / 10k / 100k | Tỉ lệ (a) / (b) |
+|---|---|---|---|---|
+| `wpt2r2-red1` | trước sửa (r1) | 2,4 / 112 / **8.799** ms | 2,9 / 246 / **22.028** ms | **78,6 / 89,4** |
+| `wpt2r2-g3` | `ByTexture` có bảng băm đếm | 1,8 / 26,4 / 260,0 ms | 0,95 / 14,7 / 180,3 ms | 9,83 / 12,29 |
+| `wpt2r2-b2` | đếm từ mục của texture | 2,2 / 24,6 / 239,6 ms | 1,4 / 10,1 / 135,0 ms | 9,73 / 13,42 |
+| `wpt2r2-b3` lần 1 (nhỏ nhất của 3) | như trên | 2,0 / 25,1 / 240,3 ms | 1,3 / 10,7 / 130,4 ms | 9,58 / 12,23 |
+| `wpt2r2-b3` lần 2 | như trên | 1,3 / 19,9 / 243,5 ms | 0,8 / 9,8 / 120,3 ms | 12,21 / 12,27 |
+
+Phân rã 100k (`wpt2r2-b3`, hai lần): khoá GPU của **bản test** (`lock_gpu` báo pha cho watchdog qua
+kênh) 15,0–15,7 ms khi gọi riêng, nhưng qua API thì cách biệt với gọi thẳng kho dưới một lần giữ
+khoá là ≈ 85–88 ms; gọi thẳng kho 152,8–155,4 ms; trong đó wgpu thả 100k `wgpu::Texture` thô (đã ghi
+và submit) 98,9–111,3 ms; phần CPU của kho (`Textures` + sổ, phần GPU rỗng) 18,9–19,2 ms (trước khi
+bỏ bảng băm đếm: 34,4 ms, `wpt2r2-b1`).
+
+**Ngân sách 50 ms cho cả đường API: KHÔNG đạt** (240–244 ms). Riêng wgpu-core + lavapipe thả 100k
+texture đã ≈ 100 ms, lớn hơn cả ngân sách; phần đó ngoài kho. Đã tối ưu phần của kho (bỏ băm mỗi
+lần ghi: 34 → 19 ms) và bench kiểm ngân sách 50 ms trên phần đó; kết quả cả đường API được in
+(`NOT MET`), không giấu. Không nới. Chưa đo trên GPU thật (RTX) và chưa đo bản không-test (không
+có watchdog trong `lock_gpu`).
+
 ## 6. Lệnh đã chạy (home1, `remote-check.sh`, mỗi lượt một tên)
 
 - `wpt2-g3`, cổng đầy đủ trên commit cuối (lượt `wpt2-g2` trước đó, trên cùng mã trừ `//!` và tài
@@ -261,6 +322,27 @@ nên chia băng là cách còn lại không đổi kết quả. Sai số so côn
 - Cục bộ: `cargo fmt --all`, `python tools/generate_codemap.py` rồi `--check`,
   `python tools/check_boundaries.py`, `python tools/check_user_docs.py` (OK).
 
+- Sửa Codex wpt2-r2 (home1, `remote-check.sh`, mỗi lượt một tên):
+  - `wpt2r2-red1`: test đỏ trên mã r1, trước khi sửa: `offscreen_texture_reclaim_waits_only_when_it_can_help`
+    (`held` giảm 64 byte, `completed` 1 → 2 dù lỗi là thiếu CPU tạm),
+    `offscreen_texture_update_storm_keeps_pending_uploads_capped` (byte upload chờ vượt trần), bench
+    huỷ hàng loạt (tỉ lệ 78,6 / 89,4): `REMOTE_EXIT=101`.
+  - `wpt2r2-g1`: clippy xanh; test #1 hỏng vì test so cả `budget` của sổ (đặt lại ở mỗi lời gọi):
+    sửa test, không sửa mã.
+  - `wpt2r2-g2`: clippy `needless_maybe_sized` ở phép kiểm không-`Clone` ⇒ `REMOTE_EXIT=101`, sửa.
+  - `wpt2r2-g3`: clippy xanh, 68 test `texture` qua, OOM thật với `MACON_REQUIRE_REAL_OOM=1` (hết
+    bộ nhớ ở texture thứ 5, ngưỡng 6%), bench tuyến tính nhưng 260 ms > 50 ms ⇒ `REMOTE_EXIT=101`.
+  - `wpt2r2-b1`, `wpt2r2-b2`, `wpt2r2-b3`: bench có phân rã, rồi bỏ bảng băm đếm (mục 5.1).
+  - `wpt2r2-g4`, cổng đầy đủ trên commit cuối của mã: `cargo fmt --check && cargo clippy --workspace
+    --all-targets --locked -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+    --locked && MACON_REQUIRE_GPU=1 cargo test --workspace --locked && python3 tools/check_boundaries.py
+    && python3 tools/generate_codemap.py --check`: `REMOTE_EXIT=0`; lib 710 qua, 0 hỏng, 11 bỏ qua;
+    37 khối test/doctest `ok`; "Ranh giới kiến trúc: OK"; "CODEMAP: khớp mã". Cảnh báo duy nhất: "unused
+    workspace dependency `macon-engine`" (có sẵn).
+  - `wpt2r2-m1`: hai lượt `offscreen_texture_upload_timing` (mục 5) rồi bộ đột biến (mục 4).
+- Cục bộ: `cargo fmt --all`, `python tools/generate_codemap.py` rồi `--check`,
+  `python tools/check_boundaries.py`, `python tools/check_user_docs.py` (OK).
+
 ## 7. Chưa kiểm, giới hạn
 
 - Số RTX chưa đo (issue #116). Số lavapipe ở mục 5 không thay được số RTX.
@@ -278,9 +360,60 @@ nên chia băng là cách còn lại không đổi kết quả. Sai số so côn
   của wgpu, nên không thêm trần riêng.
 - Hàng phiếu giải phóng của sổ (texture đã huỷ chờ GPU rảnh) bị chặn theo **byte** (ngân sách: tạo
   thiếu chỗ thì kho chờ GPU rồi trả), không theo số mục; ngân sách rất lớn với texture rất nhỏ cho
-  nhiều mục chờ tới lần `render` kế tiếp.
+  nhiều mục chờ tới lần `render` kế tiếp. Từ r2 việc huỷ không quét hàng này nữa (bảo trì một lần ở
+  mốc GPU rảnh), nên số mục chỉ tốn bộ nhớ, không tốn thời gian bậc hai.
+- Byte upload chờ submit (staging của wgpu) **không** nằm trong `ResourceBudget`: chúng bị chặn riêng
+  (64 MiB cộng một lần ghi). Mức staging thật của wgpu-core chưa đo; trần dựa trên hành vi đã biết
+  (staging giữ tới khi submission chứa nó xong) và việc `poll` có chờ trả nó.
+- Đường từ chối vì ngân sách của sổ dùng chung (thang đuổi, WP-T1) quét mục của sổ: ngoại lệ B2 ở mục
+  8.2, không phải đường nóng.
+- `GPU_WAIT_LIMIT` (10 s) chọn theo cảm tính cho lavapipe và GPU thật; ca hết hạn không tái hiện được
+  trong test (cần GPU treo), chỉ có đường mã.
+- Bench huỷ hàng loạt (mục 5) bỏ qua mặc định, chạy tay ở bản release; cổng CI không đo thời gian.
 - Hạ ngân sách xuống dưới byte đang dùng: cập nhật cần CPU tạm vẫn có thể bị `Budget`; chưa có
   chính sách đuổi texture (WP sau).
 - Bản ghi damage chưa có bên đọc (WP-T3/WP-IMG): kho thật lấy và xoá nó ở `publish`; tiêu chí (c)
   kiểm ở chính chỗ ghi.
 - Đường cửa sổ có kho nhưng chưa có API dùng (WP-T3); chỉ `OffscreenRenderer` dùng.
+
+## 8. Bất biến tài nguyên của kho (Codex wpt2-r2)
+
+Hai vòng review liên tiếp cùng một lớp lỗi: thứ đang chờ không được tính hay không có trần (r1:
+metadata kết quả và damage lớn theo số vòng tạo/huỷ; r2: byte upload chờ submit không được tính,
+huỷ quét tuyến tính). Vì vậy r2 sửa theo **một bất biến cho cả kho**, không vá từng ca:
+
+> **B1.** Mọi thứ kho còn giữ giữa hai lần `render`/submit (byte GPU, byte CPU tạm, byte upload chờ
+> submit, số mục metadata) đều được **một sổ** tính và có **trần**; bảng dưới nói sổ nào, trần nào,
+> ai giải phóng.
+>
+> **B2.** Mọi thao tác của kho là O(1) khấu hao theo số texture N (không quét toàn bộ damage, kết quả
+> chờ hay hàng chờ GPU của sổ), trừ các ngoại lệ ghi rõ ở bảng thứ hai.
+>
+> **B3.** Lời gọi trả `Err` không đổi gì; ngoại lệ có chủ đích duy nhất là lần lấy lại byte của
+> texture đã huỷ trước lần thử lại của `create_texture` (bảng thứ nhất, hàng 2), ghi trong rustdoc.
+> Mọi lần kho chờ GPU có hạn (`GPU_WAIT_LIMIT` = 10 s); hết hạn ⇒ `Budget`, không đổi gì.
+
+### 8.1 Thứ được giữ → sổ → trần → ai giải phóng
+
+| Thứ được giữ | Sổ tính | Trần | Ai giải phóng | Test |
+|---|---|---|---|---|
+| Byte GPU của texture sống và texture chờ kết quả tạo | `ResourceLedger` của kho: `held` (đã có kết quả GPU) + `reserved` (`HeldGrant`, chờ kết quả); vào `gpu_bytes_held` | `max_gpu_bytes` trừ byte GPU ngoài texture, đặt lại ở mỗi lời gọi | huỷ ⇒ `Destroyed::release` ⇒ hàng 2 | `offscreen_texture_budget_is_exact`, `offscreen_texture_create_destroy_cycles_return_every_byte` |
+| Byte GPU của texture đã huỷ mà GPU có thể chưa xong | sổ: `pending_release` (nằm trong `used`, nên trong `gpu_bytes_held`) | cùng trần hàng 1 | mốc GPU rảnh (`gpu_idle`/`note_idle`): `render` thành công; `reclaim` của `render` khi thiếu chỗ; `create_texture` **chỉ** khi thiếu GPU, byte chờ đủ bù và CPU tạm vừa (r2 #1); lần đẩy upload (hàng 4). Mất device: ngay | `offscreen_texture_reclaim_waits_only_when_it_can_help` |
+| CPU tạm của bộ đệm nhân alpha | sổ: `cpu_reserved` (grant, ở cập nhật là grant chỉ CPU) | `max_cpu_bytes` | trong chính lời gọi, ở mọi kết cục (kể cả panic) | `offscreen_texture_budget_is_exact`, `update_cpu_errors_change_nothing` |
+| Byte upload chờ submit (bản sao staging của `write_texture`, giữ tới khi GPU chép xong) | `TextureStore::upload_pending` (**không** thuộc `ResourceBudget`) | `MAX_PENDING_UPLOAD_BYTES` = 64 MiB (một texture 4096²), cộng một lần ghi nếu riêng lần đó lớn hơn | trước lần ghi sẽ vượt trần: submit rồi chờ GPU có hạn (`make_room_for_upload`, r2 #2); mọi mốc GPU rảnh | `offscreen_texture_update_storm_keeps_pending_uploads_capped` |
+| Kết quả GPU chờ công bố (`results`) | `ByTexture` (sống / vật lý) | sống ≤ `MAX_OUTSTANDING_OPS` × texture sống; vật lý < 2 × sống (hoặc 0) | `publish` ở `render`; huỷ bỏ mọi kết quả của texture (bia mộ, nén khấu hao) | `offscreen_texture_create_destroy_without_render_keeps_metadata_bounded`, `by_texture_removes_a_texture_and_stays_compact` |
+| Bản ghi damage | `ByTexture` (sống / vật lý) | sống ≤ (1 + `MAX_OUTSTANDING_OPS`) × (texture sống hoặc sống ở lần lấy trước) + số cập nhật có `apply` panic; vật lý < 2 × sống (hoặc 0) | `take_damage` ở `publish`; huỷ texture sinh sau lần lấy trước bỏ mọi mục của nó | `create_destroy_cycles_without_taking_damage_keep_the_record_bounded`, `mass_destroy_in_one_frame_records_each_published_texture_once`, mô hình (`damage_footprint`) |
+| Thao tác chờ kết quả của một texture (`outstanding`) | `TextureEntry::outstanding` | `MAX_OUTSTANDING_OPS` = 1024 (đạt trần ⇒ `Budget` trước mọi việc GPU) | `resolve` ở `publish`; huỷ | `outstanding_cap_refuses_before_the_gpu` |
+| Mục chờ GPU của sổ (`awaiting_gpu`) | sổ (byte trong `pending_release`) | ≤ `used` / 4 mục (mỗi texture ≥ 4 byte) | bảo trì ở mốc GPU rảnh (một lần quét mỗi khung); mất device | `offscreen_texture_mass_destroy_timing` |
+| Ô bảng texture, bia mộ của `ByTexture` | `ResourceTable` (ô tái dùng); `dead`/`counts` | ô ≤ số texture sống lớn nhất; bia mộ ≤ phần tử vật lý | huỷ (ô vào danh sách rảnh); nén, `take` | `a_thousand_create_destroy_cycles_do_not_leak`, `by_texture_removes_a_texture_and_stays_compact` |
+
+### 8.2 Chi phí theo số texture N
+
+| Thao tác | Chi phí | Ghi chú |
+|---|---|---|
+| `create_texture` vừa ngân sách | O(1) khấu hao (+ O(byte ảnh)) | sổ không quét khi vừa trần; `ByTexture::push` |
+| `create_texture` bị từ chối vì ngân sách | O(số mục của sổ) (+ tối đa một lần chờ GPU) | **ngoại lệ B2**: thang đuổi của sổ dùng chung (WP-T1) quét mục khi thiếu trần; đường lỗi, không phải đường nóng. `reclaim_would_fit` O(1) cộng một lần quét alpha của ảnh |
+| `update_texture` | O(1) (+ O(byte vùng)) | trần 1024 thao tác chờ |
+| `destroy_texture` | O(1) khấu hao | `ByTexture::remove`; không bảo trì sổ khi device còn sống (r2 #4: trước đó mỗi lần huỷ quét `awaiting_gpu`); `accepts`/`confirm_released` quét `releasing`, ở kho này luôn ≤ 1 mục (huỷ nộp phiếu ngay) |
+| `publish` (đầu `render`) | O(kết quả + damage) = O(1) khấu hao mỗi thao tác đã ghi | `resolve` tìm trong `outstanding` (≤ 1024) |
+| mốc GPU rảnh | O(mục chờ GPU) = O(1) khấu hao mỗi lần huỷ | |
