@@ -6,7 +6,7 @@
   - API công khai để ứng dụng (và macon-ui) yêu cầu: tô gradient cho hình chữ nhật, bóng ngoài/bóng trong giải tích của hình chữ nhật bo góc, lớp (`Primitive::Layer`) với độ mờ cả nhóm và danh sách hiệu ứng (`Blur`, `DropShadow`, `Backdrop`, `ColorMatrix`, `Noise`, `Refraction`), preset kính `BackdropFilter::glass(..)`.
   - Với mỗi kiểu: chữ ký đề xuất, ngữ nghĩa (đơn vị dp, quy ước σ), giới hạn, lỗi, **phương án lùi bắt buộc** (ADR 0015 QĐ-6, QĐ-10, QĐ-15), bộ đếm, nhóm API theo ADR 0018 QĐ-13, ví dụ dùng.
   - **Ngoài phạm vi:** cài đặt GPU (pass, shader, pool, kế hoạch pass: ADR 0015 QĐ-7..QĐ-15 và các WP của `ENGINE-FX-PLAN`), `render_to_texture` (ADR 0013 4.3, xem Q21), clip bo góc/path cho `ClipGroup`, biến đổi hình học (transform), hiệu ứng tuỳ biến do ứng dụng viết shader.
-- **Liên quan:** ADR 0013 (Texture API, **Chấp nhận** 2026-12-14), ADR 0015 (hợp đồng tài nguyên GPU và hạ tầng đích vẽ dùng chung, **Chấp nhận** 2026-12-14), ADR 0017 (Retained UI và Incremental Rendering, **Chấp nhận** 2026-12-13), ADR 0018 (Web platform, **Chấp nhận** 2026-12-14 theo văn bản trên nhánh `origin/adr/0018-web-platform` `9c2e8f5`; **chưa merge vào `main`** lúc soạn).
+- **Liên quan:** ADR 0013 (Texture API, **Chấp nhận** 2026-12-14), ADR 0015 (hợp đồng tài nguyên GPU và hạ tầng đích vẽ dùng chung, **Chấp nhận** 2026-12-14), ADR 0017 (Retained UI và Incremental Rendering, **Chấp nhận** 2026-12-13), ADR 0018 (Web platform, **Chấp nhận** 2026-12-14; đã merge vào `main` qua PR #100 ở `0ca9067`, văn bản trùng bản `9c2e8f5` đã đọc lúc soạn).
 - **Số hiệu:** 0019. ADR 0015 (phạm vi, dòng "API hiệu ứng công khai là ADR sau (kế hoạch PM gọi là ADR 0018)") và ADR 0013 mục 4.3 ("ENGINE-FX-PLAN của PM gọi là ADR 0018") nhắc ADR này bằng số cũ 0018; số 0018 đã cấp cho ADR Web platform (PR #100), bản ADR 0018 ghi số 0019 giữ cho ADR này. Xem mục 11, mâu thuẫn M-1.
 - **Nguồn kế hoạch:** `ENGINE-FX-PLAN.md` của PM (ngoài repo, 2026-12-13): hàng ADR-FX (mục 4.0), mục 4.1–4.8, 5, 6, 8 (D-1..D-12).
 - **Mốc mã đã đọc:** `main` tại `2e8abfa`. Đường dẫn không ghi gốc nằm trong `crates/macon-engine/src/`. macon-ui đọc ở `origin/main` `275cdd8` của repo macon-ui (chỉ đọc bằng `git show`/`git grep`, không biên dịch).
@@ -635,7 +635,7 @@ Mỗi mục: chỗ, nội dung lệch, cách ADR này xử lý. Không mục nà
 
 | # | ADR | Chỗ | Lệch | Xử lý |
 |---|---|---|---|---|
-| M-1 | 0015, 0013 | 0015 phạm vi ("kế hoạch PM gọi là ADR 0018"); 0013 mục 4.3 ("ENGINE-FX-PLAN của PM gọi là ADR 0018") | Số ADR hiệu ứng nay là 0019; 0018 là Web platform. Thêm: dòng README mà nhánh ADR 0018 (`9c2e8f5`) thêm vào ghi "ADR 0013 và 0015 nhắc 'ADR hiệu ứng' không kèm số", **sai** với hai chỗ trích ở cột trước | Ghi ở phần đầu ADR này. Không sửa 0013/0015 (đã chấp nhận); chủ dự án có thể cho thêm dòng trỏ. Dòng README của nhánh 0018 nên sửa khi merge (dòng chỉ mục 0019 của nhánh này cũng sẽ xung đột với dòng 0018 ở cùng chỗ trong bảng; PM giải khi rebase) |
+| M-1 | 0015, 0013 | 0015 phạm vi ("kế hoạch PM gọi là ADR 0018"); 0013 mục 4.3 ("ENGINE-FX-PLAN của PM gọi là ADR 0018") | Số ADR hiệu ứng nay là 0019; 0018 là Web platform. Thêm: dòng "Quy ước số hiệu" mà PR #100 đưa vào `docs/adr/README.md` (nay trên `main`) ghi "ADR 0013 và 0015 nhắc 'ADR hiệu ứng' không kèm số", **sai** với hai chỗ trích ở cột trước | Ghi ở phần đầu ADR này. Không sửa 0013/0015 (đã chấp nhận); chủ dự án có thể cho thêm dòng trỏ. Dòng README đã sửa trong PR này (nói rõ hai chỗ nhắc số cũ 0018). Xung đột chỉ mục giữa dòng 0018 và 0019 đã giải ở lần merge `main` vào nhánh này (`45d1afe`): bảng có 0018 rồi 0019 |
 | M-2 | 0013 | 4.3 "chốt khi có ADR hiệu ứng công khai" cho cơ chế `render_to_texture` ở cửa sổ | ADR này không chốt `render_to_texture` | Q21; ghi rõ ngoài phạm vi |
 | M-3 | 0015 | QĐ-7 `LayerDesc { bounds, clip: ClipShape, opacity, effects: SmallVec<[Effect; 2]>, cache: Option<LayerKey> }` | (a) ADR này dùng `LayerShape` (mặt nạ SDF) chứ không `ClipShape` (scissor); (b) `Effect` công khai có 6 biến thể, có `Noise`; (c) `SmallVec` cần phụ thuộc mới (ADR 0017 Q7); (d) `cache: Option<LayerKey>` là khoá nội bộ, `CacheHint::Retain(LayerId)` là gợi ý công khai | `LayerDesc` là dạng nội bộ dựng từ `LayerPrimitive`; WP-LAYER cập nhật chữ ký nội bộ (QĐ-7 của 0015 là `pub(crate)`, chưa freeze). Không mâu thuẫn hợp đồng |
 | M-4 | 0015 | QĐ-6 danh sách phương án lùi (shadow, blur lớp, backdrop/glass, refraction) | ADR này thêm phương án lùi cho `DropShadow`, `ColorMatrix`, `Noise`, lớp không hiệu ứng, và paint gradient; đếm paint lùi vào `effects_skipped` mở rộng nghĩa "hiệu ứng bị bỏ" của QĐ-6 | Cộng thêm, cùng nguyên tắc; nghĩa mở rộng nêu ở Q20 |
@@ -675,7 +675,6 @@ Không thấy mâu thuẫn nào khác khi đối chiếu các QĐ của ADR 0013
 - Ngữ nghĩa gốc backdrop của CSS Filter Effects 2 được mô tả theo hiểu biết của người viết, chưa đối chiếu từng chữ với đặc tả.
 - Giới hạn storage buffer trong fragment trên WebGPU so với `Limits::default()` của wgpu 31: chưa kiểm.
 - Mọi ví dụ ở mục 5 chưa biên dịch (chữ ký là đề xuất).
-- ADR 0018 đọc từ nhánh `origin/adr/0018-web-platform` (`9c2e8f5`), chưa có trên `main`; nếu bản merge khác thì mục 11 phải đối chiếu lại.
 
 ## Lịch sử
 
