@@ -251,21 +251,56 @@ pub(crate) fn upload_pixels(image: &DecodedImage) -> Result<UploadPixels<'_>, Er
     Ok(UploadPixels::Owned(out))
 }
 
-/// Một texture trong bảng.
+/// Thao tác GPU mà một kết quả thuộc về. Phía GPU (WP-T2) biết điều này từ error scope của chính
+/// thao tác; kết quả của tạo và của cập nhật có thể tới theo bất kỳ thứ tự nào.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextureOp {
+    /// Lần tạo texture.
+    Create,
+    /// Một lần cập nhật vùng.
+    Update,
+}
+
+/// Kết quả lần tạo, kèm kế toán byte của texture.
+enum Creation {
+    /// Chưa có kết quả GPU: byte nằm ở `reserved` của grant.
+    Pending(ResourceGrant),
+    /// GPU xác nhận: byte `held` trong sổ tới khi huỷ, **kể cả** khi một cập nhật sau đó lỗi.
+    Committed(ResourceId),
+    /// GPU báo lỗi khi tạo: grant đã hoàn trả, texture không giữ bộ nhớ GPU.
+    Failed(TextureFailure),
+}
+
+/// Một texture trong bảng. Kết quả tạo và kết quả cập nhật được theo dõi **riêng**; trạng thái công
+/// khai chỉ suy ra từ hai phần đó bằng [`TextureEntry::settled_status`].
 struct TextureEntry<G> {
     width: u32,
     height: u32,
     bytes: u64,
+    /// Trạng thái đã báo gần nhất.
     status: TextureStatus,
-    /// Thao tác đã nhận, chưa có kết quả GPU (thao tác trong lúc `Pending` gộp).
-    outstanding: u32,
-    /// Lỗi GPU đầu tiên trong đợt thao tác đang chờ.
-    failure: Option<TextureFailure>,
-    /// Chỗ đã cấp lúc tạo, commit khi GPU xác nhận lần tạo.
-    grant: Option<ResourceGrant>,
-    /// Id trong sổ sau khi commit.
-    resource: Option<ResourceId>,
+    creation: Creation,
+    /// Số cập nhật đã nhận, chưa có kết quả GPU.
+    updates: u32,
+    /// Lỗi GPU đầu tiên của các cập nhật trong đợt chờ.
+    update_failure: Option<TextureFailure>,
     gpu: G,
+}
+
+impl<G> TextureEntry<G> {
+    /// Hàm chuyển trạng thái duy nhất (bảng ADR 0013 QĐ-5): còn kết quả nào chờ ⇒ `Pending` (thao
+    /// tác trong lúc `Pending` gộp); tạo lỗi ⇒ `Failed` theo lỗi tạo; tạo xong mà một cập nhật lỗi
+    /// ⇒ `Failed` theo lỗi cập nhật; còn lại ⇒ `Ready`.
+    fn settled_status(&self) -> TextureStatus {
+        match (&self.creation, self.updates) {
+            (Creation::Pending(_), _) | (_, 1..) => TextureStatus::Pending,
+            (Creation::Failed(failure), 0) => TextureStatus::Failed(*failure),
+            (Creation::Committed(_), 0) => match self.update_failure {
+                Some(failure) => TextureStatus::Failed(failure),
+                None => TextureStatus::Ready,
+            },
+        }
+    }
 }
 
 /// Một lần chuyển trạng thái cần báo cho ứng dụng (một `PlatformEvent::TextureStatus`, WP-T3).
@@ -349,10 +384,9 @@ impl<G> Textures<G> {
             height,
             bytes,
             status: TextureStatus::Pending,
-            outstanding: 1,
-            failure: None,
-            grant: Some(grant),
-            resource: None,
+            creation: Creation::Pending(grant),
+            updates: 0,
+            update_failure: None,
             gpu,
         })?;
         Ok(TextureHandle(handle))
@@ -405,8 +439,8 @@ impl<G> Textures<G> {
         drop(grant);
         let revision = self.table.bump_revision(texture.0)?;
         let entry = self.table.get_mut(texture.0)?;
-        entry.status = TextureStatus::Pending;
-        entry.outstanding += 1;
+        entry.updates += 1;
+        entry.status = entry.settled_status();
         Ok(revision)
     }
 
@@ -420,12 +454,13 @@ impl<G> Textures<G> {
         last_submit: u64,
     ) -> Result<Destroyed<G>, Error> {
         let removed = self.table.remove(texture.0)?;
-        let mut entry = removed.value;
-        // Đang chờ lần tạo: GPU có thể đã cấp bộ nhớ, nên byte đi qua khoản chờ như texture đã xác
-        // nhận. Device đã mất thì commit trả `Err` và đã hoàn trả: không còn gì để thả.
-        let resource = match entry.grant.take() {
-            Some(grant) => grant.commit().ok(),
-            None => entry.resource,
+        let entry = removed.value;
+        let resource = match entry.creation {
+            // Đang chờ lần tạo: GPU có thể đã cấp bộ nhớ, nên byte đi qua khoản chờ như texture đã
+            // xác nhận. Device đã mất thì commit trả `Err` và đã hoàn trả: không còn gì để thả.
+            Creation::Pending(grant) => grant.commit().ok(),
+            Creation::Committed(id) => Some(id),
+            Creation::Failed(_) => None,
         };
         if let Some(id) = resource {
             ledger.begin_release(id, last_submit)?;
@@ -436,43 +471,54 @@ impl<G> Textures<G> {
         })
     }
 
-    /// Kết quả GPU của **một** thao tác đã nhận trên `texture`. Trả lần chuyển trạng thái cần báo:
-    /// chỉ khi mọi thao tác đang chờ đã có kết quả (gộp), `Ready` nếu không có lỗi (revision không
-    /// đổi, grant của lần tạo được commit), `Failed` nếu có (revision +1, grant chưa commit được hoàn
-    /// trả). Texture đã huỷ hoặc không có thao tác chờ ⇒ `None`.
+    /// Kết quả GPU của **một** thao tác `op` đã nhận trên `texture`, theo bất kỳ thứ tự nào. Kết quả
+    /// tạo được áp ngay vào kế toán: thành công ⇒ grant commit (byte giữ tới khi huỷ, kể cả khi một
+    /// cập nhật sau đó lỗi); lỗi ⇒ grant hoàn trả. Trả lần chuyển trạng thái cần báo: chỉ khi mọi
+    /// thao tác đang chờ đã có kết quả (gộp), `Ready` (revision không đổi) hoặc `Failed` (revision
+    /// +1) theo [`TextureEntry::settled_status`]. Texture đã huỷ, hoặc không có thao tác `op` đang chờ
+    /// ⇒ `None`, không đổi gì.
     pub(crate) fn resolve(
         &mut self,
         texture: TextureHandle,
+        op: TextureOp,
         result: Result<(), TextureFailure>,
     ) -> Option<StatusChange> {
         let entry = self.table.get_mut(texture.0).ok()?;
-        if entry.outstanding == 0 {
-            return None;
-        }
-        entry.outstanding -= 1;
-        if let Err(failure) = result {
-            entry.failure.get_or_insert(failure);
-        }
-        if entry.outstanding > 0 {
-            return None;
-        }
-        let mut failure = entry.failure.take();
-        if failure.is_none()
-            && let Some(grant) = entry.grant.take()
-        {
-            match grant.commit() {
-                Ok(id) => entry.resource = Some(id),
-                Err(_) => failure = Some(TextureFailure::DeviceLost),
+        match op {
+            TextureOp::Create => {
+                // Chỗ giữ tạm trong lúc lấy grant ra; luôn bị ghi đè ngay dưới đây.
+                let placeholder = Creation::Failed(TextureFailure::DeviceLost);
+                entry.creation = match std::mem::replace(&mut entry.creation, placeholder) {
+                    Creation::Pending(grant) => match result {
+                        Ok(()) => match grant.commit() {
+                            Ok(id) => Creation::Committed(id),
+                            // Device mất từ lúc cấp: commit đã hoàn trả.
+                            Err(_) => Creation::Failed(TextureFailure::DeviceLost),
+                        },
+                        // Lần tạo thất bại: GPU không giữ bộ nhớ, thả grant là hoàn trả.
+                        Err(failure) => Creation::Failed(failure),
+                    },
+                    settled => {
+                        entry.creation = settled;
+                        return None;
+                    }
+                };
+            }
+            TextureOp::Update => {
+                if entry.updates == 0 {
+                    return None;
+                }
+                entry.updates -= 1;
+                if let Err(failure) = result {
+                    entry.update_failure.get_or_insert(failure);
+                }
             }
         }
-        let status = match failure {
-            None => TextureStatus::Ready,
-            Some(failure) => {
-                // Lần tạo thất bại: byte chưa từng được giữ, hoàn trả.
-                drop(entry.grant.take());
-                TextureStatus::Failed(failure)
-            }
-        };
+        let status = entry.settled_status();
+        if status == entry.status {
+            // Còn kết quả chờ: gộp, chưa báo.
+            return None;
+        }
         entry.status = status;
         let revision = match status {
             TextureStatus::Failed(_) => self.table.bump_revision(texture.0).ok()?,

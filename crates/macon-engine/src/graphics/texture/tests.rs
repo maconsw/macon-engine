@@ -308,7 +308,9 @@ fn accepted_then_ready_keeps_the_revision_and_reports_once() {
     let created = t.revision(handle).expect("live");
     assert_eq!(t.status(handle), Ok(TextureStatus::Pending));
     assert_eq!((l.reserved(), l.held(ResourceKind::AppTexture)), (16, 0));
-    let change = t.resolve(handle, Ok(())).expect("one event");
+    let change = t
+        .resolve(handle, TextureOp::Create, Ok(()))
+        .expect("one event");
     assert_eq!(
         change,
         StatusChange {
@@ -323,7 +325,16 @@ fn accepted_then_ready_keeps_the_revision_and_reports_once() {
         "Ready does not change the revision"
     );
     assert_eq!((l.reserved(), l.held(ResourceKind::AppTexture)), (0, 16));
-    assert_eq!(t.resolve(handle, Ok(())), None, "no spurious second event");
+    assert_eq!(
+        t.resolve(handle, TextureOp::Create, Ok(())),
+        None,
+        "no spurious second event"
+    );
+    assert_eq!(
+        t.resolve(handle, TextureOp::Update, Ok(())),
+        None,
+        "no update is outstanding"
+    );
     assert_eq!(
         t.info(handle),
         Ok(TextureInfo {
@@ -340,7 +351,7 @@ fn update_bumps_the_revision_when_accepted() {
     let mut l = ledger(1 << 20, 1 << 20);
     let mut t = textures();
     let handle = create(&mut t, &mut l, &image(2, 2, [5; 4])).expect("create");
-    t.resolve(handle, Ok(()));
+    t.resolve(handle, TextureOp::Create, Ok(()));
     let ready = t.revision(handle).expect("live");
     let revision = t
         .update(&mut l, &NoPins, handle, (1, 1), &image(1, 1, [7; 4]), write)
@@ -348,7 +359,7 @@ fn update_bumps_the_revision_when_accepted() {
     assert!(revision > ready);
     assert_eq!(t.revision(handle), Ok(revision));
     assert_eq!(t.status(handle), Ok(TextureStatus::Pending));
-    let change = t.resolve(handle, Ok(())).expect("event");
+    let change = t.resolve(handle, TextureOp::Update, Ok(())).expect("event");
     assert_eq!(
         (change.status, change.revision),
         (TextureStatus::Ready, revision)
@@ -362,7 +373,7 @@ fn failure_bumps_the_revision_and_refunds_the_creation_grant() {
     let handle = create(&mut t, &mut l, &image(2, 2, [5; 4])).expect("create");
     let created = t.revision(handle).expect("live");
     let change = t
-        .resolve(handle, Err(TextureFailure::OutOfMemory))
+        .resolve(handle, TextureOp::Create, Err(TextureFailure::OutOfMemory))
         .expect("event");
     assert_eq!(
         change.status,
@@ -393,9 +404,13 @@ fn operations_while_pending_coalesce_into_one_event() {
     let second = t
         .update(&mut l, &NoPins, handle, (0, 0), &image(1, 1, [1; 4]), write)
         .expect("update");
-    assert_eq!(t.resolve(handle, Ok(())), None, "first result is merged");
+    assert_eq!(
+        t.resolve(handle, TextureOp::Create, Ok(())),
+        None,
+        "first result is merged"
+    );
     let change = t
-        .resolve(handle, Ok(()))
+        .resolve(handle, TextureOp::Update, Ok(()))
         .expect("one event for the final result");
     assert_eq!(
         (change.status, change.revision),
@@ -406,8 +421,13 @@ fn operations_while_pending_coalesce_into_one_event() {
         .expect("update");
     t.update(&mut l, &NoPins, handle, (0, 0), &image(1, 1, [3; 4]), write)
         .expect("update");
-    assert_eq!(t.resolve(handle, Err(TextureFailure::Validation)), None);
-    let change = t.resolve(handle, Ok(())).expect("one event");
+    assert_eq!(
+        t.resolve(handle, TextureOp::Update, Err(TextureFailure::Validation)),
+        None
+    );
+    let change = t
+        .resolve(handle, TextureOp::Update, Ok(()))
+        .expect("one event");
     assert_eq!(
         change.status,
         TextureStatus::Failed(TextureFailure::Validation)
@@ -428,7 +448,11 @@ fn destroy_works_in_every_state_and_releases_through_the_pending_queue() {
     // Phần GPU trả cho chủ để giữ tới khi submit 3 xong (H2).
     assert_eq!(destroyed.gpu, premultiply_texel([5; 4]).repeat(4));
     assert_eq!((l.reserved(), l.pending_release()), (0, 16));
-    assert_eq!(t.resolve(pending, Ok(())), None, "no event after destroy");
+    assert_eq!(
+        t.resolve(pending, TextureOp::Create, Ok(())),
+        None,
+        "no event after destroy"
+    );
     assert!(matches!(
         t.destroy(&mut l, pending, 3),
         Err(Error::InvalidHandle(_))
@@ -436,7 +460,7 @@ fn destroy_works_in_every_state_and_releases_through_the_pending_queue() {
     assert!(matches!(t.info(pending), Err(Error::InvalidHandle(_))));
     // Ready.
     let ready = create(&mut t, &mut l, &image(2, 2, [5; 4])).expect("create");
-    t.resolve(ready, Ok(()));
+    t.resolve(ready, TextureOp::Create, Ok(()));
     t.destroy(&mut l, ready, 4).expect("destroy");
     assert_eq!(
         (l.held(ResourceKind::AppTexture), l.pending_release()),
@@ -448,6 +472,105 @@ fn destroy_works_in_every_state_and_releases_through_the_pending_queue() {
     assert_eq!(l.used(), 0);
 }
 
+/// Byte của texture trong sổ (`reserved` của grant tạo + `held`).
+fn accounted(l: &ResourceLedger) -> u64 {
+    l.reserved() + l.held(ResourceKind::AppTexture)
+}
+
+/// Codex wp-t1-r1 #2: tạo và cập nhật cùng `Pending`, kết quả tới theo mọi thứ tự và mọi tổ hợp
+/// thành công/lỗi. Sau mỗi bước: byte trong sổ bằng byte của đối tượng GPU còn sống (16 nếu lần tạo
+/// chưa lỗi, 0 nếu lỗi); đúng một sự kiện cho kết quả cuối; tạo thành công thì byte giữ tới khi huỷ.
+#[test]
+fn create_and_update_results_resolve_in_any_order_with_exact_accounting() {
+    const BYTES: u64 = 16;
+    let outcomes = [Ok(()), Err(TextureFailure::OutOfMemory)];
+    let update_outcomes = [Ok(()), Err(TextureFailure::Validation)];
+    for order in [
+        [TextureOp::Create, TextureOp::Update],
+        [TextureOp::Update, TextureOp::Create],
+    ] {
+        for create_result in outcomes {
+            for update_result in update_outcomes {
+                let case = format!("{order:?} create {create_result:?} update {update_result:?}");
+                let mut l = ledger(1 << 20, 1 << 20);
+                let mut t = textures();
+                let handle = create(&mut t, &mut l, &image(2, 2, [5; 4])).expect("create");
+                let updated = t
+                    .update(&mut l, &NoPins, handle, (0, 0), &image(1, 1, [1; 4]), write)
+                    .expect("update");
+                assert_eq!(t.status(handle), Ok(TextureStatus::Pending), "{case}");
+                assert_eq!(accounted(&l), BYTES, "{case}: accepted");
+                let mut creation_failed = false;
+                let mut events = Vec::new();
+                for op in order {
+                    let result = match op {
+                        TextureOp::Create => create_result,
+                        TextureOp::Update => update_result,
+                    };
+                    events.extend(t.resolve(handle, op, result));
+                    if op == TextureOp::Create {
+                        creation_failed = create_result.is_err();
+                        // Kết quả tạo vào kế toán ngay, không chờ cập nhật.
+                        assert_eq!(l.reserved(), 0, "{case}: create settled");
+                    }
+                    let live = if creation_failed { 0 } else { BYTES };
+                    assert_eq!(accounted(&l), live, "{case}: after {op:?}");
+                }
+                let expected = match (create_result, update_result) {
+                    (Err(failure), _) | (Ok(()), Err(failure)) => TextureStatus::Failed(failure),
+                    (Ok(()), Ok(())) => TextureStatus::Ready,
+                };
+                assert_eq!(events.len(), 1, "{case}: one event");
+                assert_eq!(events[0].status, expected, "{case}");
+                assert_eq!(t.status(handle), Ok(expected), "{case}");
+                if expected == TextureStatus::Ready {
+                    assert_eq!(events[0].revision, updated, "{case}: Ready keeps it");
+                } else {
+                    assert!(events[0].revision > updated, "{case}: Failed bumps it");
+                }
+                for op in [TextureOp::Create, TextureOp::Update] {
+                    assert_eq!(t.resolve(handle, op, Ok(())), None, "{case}: settled");
+                }
+                let live = if create_result.is_ok() { BYTES } else { 0 };
+                assert_eq!(l.held(ResourceKind::AppTexture), live, "{case}: held");
+                t.destroy(&mut l, handle, 1).expect("destroy");
+                assert_eq!(
+                    (l.held(ResourceKind::AppTexture), l.pending_release()),
+                    (0, live),
+                    "{case}: destroy"
+                );
+                l.complete_up_to(1);
+                assert_eq!(l.used(), 0, "{case}: closed");
+            }
+        }
+    }
+}
+
+/// Đúng kịch bản của Codex: tạo xong, cập nhật lỗi trong cùng đợt `Pending` ⇒ `Failed` nhưng byte
+/// vẫn giữ (đối tượng GPU còn sống tới khi huỷ).
+#[test]
+fn update_failure_after_a_successful_create_keeps_the_creation_bytes() {
+    let mut l = ledger(1 << 20, 1 << 20);
+    let mut t = textures();
+    let handle = create(&mut t, &mut l, &image(2, 2, [5; 4])).expect("create");
+    t.update(&mut l, &NoPins, handle, (0, 0), &image(1, 1, [1; 4]), write)
+        .expect("update");
+    assert_eq!(t.resolve(handle, TextureOp::Create, Ok(())), None);
+    let change = t
+        .resolve(handle, TextureOp::Update, Err(TextureFailure::OutOfMemory))
+        .expect("event");
+    assert_eq!(
+        change.status,
+        TextureStatus::Failed(TextureFailure::OutOfMemory)
+    );
+    assert_eq!(
+        (l.reserved(), l.held(ResourceKind::AppTexture), l.used()),
+        (0, 16, 16)
+    );
+    t.destroy(&mut l, handle, 0).expect("destroy");
+    assert_eq!(l.pending_release(), 16);
+}
+
 #[test]
 fn a_thousand_create_destroy_cycles_do_not_leak() {
     let mut l = ledger(1 << 20, 1 << 20);
@@ -456,7 +579,7 @@ fn a_thousand_create_destroy_cycles_do_not_leak() {
         let handle =
             create(&mut t, &mut l, &image(8, 8, [1, 2, 3, (cycle % 256) as u8])).expect("create");
         if cycle % 3 != 0 {
-            t.resolve(handle, Ok(()));
+            t.resolve(handle, TextureOp::Create, Ok(()));
         }
         t.destroy(&mut l, handle, cycle).expect("destroy");
         if cycle % 10 == 0 {
