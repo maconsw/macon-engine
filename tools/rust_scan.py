@@ -1,0 +1,765 @@
+#!/usr/bin/env python3
+"""Bộ quét văn bản Rust dùng chung cho `tools/check_boundaries.py` và `tools/generate_codemap.py` (chỉ stdlib).
+
+Không phải parser Rust: quét văn bản đã che comment/chuỗi, theo luật tệp của rustc. Cung cấp:
+  - `mask`: thay nội dung comment (`//`, `/* */` lồng nhau, doc comment), chuỗi (thường, byte, raw `r#"..."#`) và
+    ký tự (`'{'`) bằng dấu cách; giữ độ dài và xuống dòng nên vị trí và số dòng không đổi. Lifetime `'a` giữ nguyên.
+  - `strip_cfg_test`: xoá (thành khoảng trắng) mục, câu lệnh hay trường đứng sau đúng `#[cfg(test)]`: `mod`, `use`,
+    `fn`, `impl`, câu lệnh, trường struct. `cfg(not(test))`, `cfg(any(test, ..))` giữ nguyên.
+  - `paths_in`: mọi đường dẫn: lá của cây `use` (nhóm `{}`, `as`, `*`, `self`) và `a::b` trong biểu thức.
+  - `Crate`: cây module dựng từ khai báo `mod x;` bắt đầu ở `lib.rs`: `foo.rs` + thư mục `foo/` (không cần
+    `foo/mod.rs`), `foo/mod.rs`, `mod x;` lồng trong `mod m { }`, `#[path = ".."]` (cả ra ngoài `src/`). Tệp dưới
+    `src/` không được khai báo thì quy về module theo thư mục (`declared = False`). Tệp nạp dưới `#[cfg(test)]` (và
+    mọi tệp con của nó) hay có `#![cfg(test)]` là test-only.
+  - `module_edges`: cạnh `a -> b` giữa module cấp cao khi mã (không phải test) của `a` nhắc tới `b` qua: `crate::b`
+    (cả trong biểu thức, không cần `use`), nhóm `use crate::{b, c::d}`, `super::`/`super::super::`/`self::` quy về
+    module tương ứng (kể cả trong `mod m { }`), bí danh (`use crate as r; r::b::f()`, `use crate::b as x; x::f()`),
+    `pub use` re-export, tên re-export ở `lib.rs` (`crate::Error` -> module của `Error`), `$crate::b` viết sẵn trong
+    `macro_rules!`, tệp nạp bằng `#[path]` (tính cho module khai báo nó). `use crate::b::*` tính là cạnh tới `b`.
+  - `scan_file_items`: mục `pub` cấp tệp (kèm dòng, hiển thị) và khối `impl` cấp tệp (`impl Type` và
+    `impl Trait for Type` tách riêng) với phương thức, mỗi mục có nhãn `production` | `test-only` | `experimental`.
+
+Giới hạn còn lại: đường dẫn do macro ghép (ngoài `$crate::x` viết sẵn) và mục do macro sinh không thấy; bí danh có
+hiệu lực cả tệp (không theo phạm vi khối hay `mod { }`); `#[path]` gắn trên `mod m { }` nội tuyến không đổi thư mục
+của tệp con bên trong; `cfg` khác `#[cfg(test)]` (vd. theo feature, `cfg_attr`) không được đánh giá; `impl` lồng trong
+hàm hay `mod { }` không được liệt kê; `#[test]` trong chuỗi/comment không được đếm (đã che).
+"""
+import bisect
+import os
+import re
+from pathlib import Path
+
+CLASS_PRODUCTION = "production"
+CLASS_TEST = "test-only"
+CLASS_EXPERIMENTAL = "experimental"
+
+# ---------------------------------------------------------------------------------------------------- che comment/chuỗi
+
+_MASK_TOKEN = re.compile(r"//|/\*|\"|'")
+_BLOCK_TOKEN = re.compile(r"/\*|\*/")
+_STRING_BODY = re.compile(r'(?:[^"\\]|\\.)*"', re.S)
+
+
+def _ident_char(c):
+    return c.isalnum() or c == "_"
+
+
+def _blank(s):
+    return " " * len(s) if "\n" not in s else re.sub(r"[^\n]", " ", s)
+
+
+def mask(text):
+    """Văn bản cùng độ dài, comment/chuỗi/ký tự thành dấu cách (giữ `\\n`, giữ dấu nháy của chuỗi và ký tự)."""
+    out, last, i, n = [], 0, 0, len(text)
+    while True:
+        m = _MASK_TOKEN.search(text, i)
+        if not m:
+            break
+        s, tok = m.start(), m.group()
+        if tok == "//":
+            e = text.find("\n", s)
+            e = n if e == -1 else e
+            out += [text[last:s], _blank(text[s:e])]
+            last = i = e
+            continue
+        if tok == "/*":
+            depth, j = 1, s + 2
+            while depth:
+                b = _BLOCK_TOKEN.search(text, j)
+                if not b:
+                    j = n
+                    break
+                depth += 1 if b.group() == "/*" else -1
+                j = b.end()
+            out += [text[last:s], _blank(text[s:j])]
+            last = i = j
+            continue
+        if tok == '"':
+            hashes, k = 0, s - 1
+            while k >= 0 and text[k] == "#":
+                hashes, k = hashes + 1, k - 1
+            raw = False
+            if k >= 0 and text[k] == "r":
+                p = k - 1
+                if p >= 0 and text[p] in "bc":
+                    p -= 1
+                raw = p < 0 or not _ident_char(text[p])
+            if raw:
+                e = text.find('"' + "#" * hashes, s + 1)
+            else:
+                b = _STRING_BODY.match(text, s + 1)
+                e = b.end() - 1 if b else -1
+            e = n if e == -1 else e  # e: vị trí dấu nháy đóng
+        else:  # "'": ký tự hay lifetime/nhãn
+            if s + 1 < n and text[s + 1] == "\\":
+                e = text.find("'", s + 3)
+                e = n if e == -1 else e
+            elif s + 2 < n and text[s + 2] == "'":
+                e = s + 2
+            else:
+                i = s + 1
+                continue
+        out += [text[last:s + 1], _blank(text[s + 1:e])]
+        last, i = e, e + 1
+    out.append(text[last:])
+    return "".join(out)
+
+
+def read_source(path):
+    """Nội dung tệp, xuống dòng chuẩn hoá về LF."""
+    return Path(path).read_text(encoding="utf-8").replace("\r\n", "\n")
+
+
+def doc_block(text):
+    """Các dòng `//!` ở đầu tệp (bỏ tiền tố); dừng ở dòng mã đầu tiên hoặc dòng trống sau khối."""
+    lines = []
+    for line in text.split("\n"):
+        s = line.strip()
+        if not s or s.startswith("#!"):
+            if lines and not s:
+                break
+            continue
+        if s.startswith("//!"):
+            lines.append(s[3:].strip())
+        else:
+            break
+    return lines
+
+
+_EXPERIMENTAL_DOC = re.compile(r"^Trạng thái\s*:\s*experimental\b", re.I)
+
+
+def doc_says_experimental(lines):
+    """Quy ước cờ experimental ở cấp tệp: một dòng `//! Trạng thái: experimental` trong khối `//!` đầu tệp."""
+    return any(_EXPERIMENTAL_DOC.match(line.strip()) for line in lines)
+
+
+# ------------------------------------------------------------------------------------------------------- #[cfg(test)]
+
+_CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+_FILE_CFG_TEST = re.compile(r"#!\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+_ATTR_START = re.compile(r"\s*#\s*\[")
+_QUALS = r"(?:(?:const|async|unsafe|safe|default|extern(?:\s*\"[^\"]*\")?)\s+)*"
+_VIS = r"pub(?:\s*\([^)]*\))?"
+_ITEM_HEAD = re.compile(
+    r"\s*(?:" + _VIS + r"\s+)?" + _QUALS
+    + r"(?:(?:fn|impl|struct|enum|union|mod|use|trait|type|const|static)\b|macro_rules\s*!|extern\s+crate\b)"
+)
+_BRACKETS = re.compile(r"[()\[\]{};,]")
+
+
+def _skip_attr(text, k):
+    """`text[k] == '['`: vị trí ngay sau `]` khớp."""
+    depth = 0
+    for m in re.compile(r"[\[\]]").finditer(text, k):
+        depth += 1 if m.group() == "[" else -1
+        if depth == 0:
+            return m.end()
+    return len(text)
+
+
+def _item_end(text, j, item):
+    """Cuối mục/câu/trường bắt đầu tại `j`: `;` ở mức 0, `}` đưa về mức 0, ngoặc đóng của khối bao (không lấy),
+    và với câu/trường (không phải mục) cả `,` ở mức 0."""
+    depth = 0
+    for m in _BRACKETS.finditer(text, j):
+        c = m.group()
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            if depth == 0:
+                return m.start()
+            depth -= 1
+            if depth == 0 and c == "}":
+                return m.end()
+        elif depth == 0 and (c == ";" or (c == "," and not item)):
+            return m.end()
+    return len(text)
+
+
+def strip_cfg_test(text):
+    """`text` đã `mask`: mục/câu/trường sau `#[cfg(test)]` (cùng thuộc tính đi kèm) thành khoảng trắng."""
+    out, last, i = [], 0, 0
+    while True:
+        m = _CFG_TEST.search(text, i)
+        if not m:
+            break
+        j = m.end()
+        while True:
+            a = _ATTR_START.match(text, j)
+            if not a:
+                break
+            j = _skip_attr(text, a.end() - 1)
+        e = _item_end(text, j, bool(_ITEM_HEAD.match(text, j)))
+        out += [text[last:m.start()], _blank(text[m.start():e])]
+        last = i = e
+    out.append(text[last:])
+    return "".join(out)
+
+
+def file_is_cfg_test(masked):
+    return bool(_FILE_CFG_TEST.search(masked))
+
+
+# ------------------------------------------------------------------------------------------------------------ đường dẫn
+
+
+class RPath:
+    """Một đường dẫn: `segments` (vd. `["crate", "b", "X"]`), `alias` (`as`), `pos` (vị trí đoạn đầu), `in_use`,
+    `vis` (hiển thị của câu `use`, rỗng nếu không có)."""
+
+    __slots__ = ("segments", "alias", "pos", "in_use", "vis")
+
+    def __init__(self, segments, alias, pos, in_use, vis=""):
+        self.segments, self.alias, self.pos, self.in_use, self.vis = segments, alias, pos, in_use, vis
+
+    def __repr__(self):
+        return f"RPath({'::'.join(self.segments)}{' as ' + self.alias if self.alias else ''} @{self.pos})"
+
+
+_USE = re.compile(r"(?<![\w$#])(?:(" + _VIS + r")\s+)?use\b(?!\s*<)")
+_USE_TOKEN = re.compile(r"\s*(\$crate\b|[A-Za-z_]\w*|::|[{},*;])")
+_EXPR_PATH = re.compile(r"(?<![\w$])(?<!::)(\$crate|[A-Za-z_]\w*)((?:\s*::\s*[A-Za-z_]\w*)+)")
+_IDENT = re.compile(r"[A-Za-z_]\w*")
+
+
+def _norm_vis(v):
+    if not v:
+        return ""
+    v = re.sub(r"\s+", " ", v)
+    return re.sub(r"\s*([()])\s*", r"\1", v).rstrip()
+
+
+def _use_tree(toks, k, prefix, leaves):
+    segs, pos, n = [], None, len(toks)
+    if k < n and toks[k][0] == "::":
+        k += 1
+    while k < n:
+        tok, p = toks[k]
+        if tok == "{":
+            return _use_list(toks, k + 1, prefix + segs, leaves)
+        if tok == "*":
+            leaves.append((prefix + segs + ["*"], None, p if pos is None else pos))
+            return k + 1
+        if tok in ("}", ",", ";", "::"):
+            break
+        segs.append(tok)
+        pos = p if pos is None else pos
+        k += 1
+        if k < n and toks[k][0] == "::":
+            k += 1
+            continue
+        break
+    if not segs:
+        return k
+    alias = None
+    if k + 1 < n and toks[k][0] == "as":
+        alias, k = toks[k + 1][0], k + 2
+    leaves.append((prefix + segs, alias, pos))
+    return k
+
+
+def _use_list(toks, k, prefix, leaves):
+    n = len(toks)
+    while k < n:
+        tok = toks[k][0]
+        if tok == "}":
+            return k + 1
+        if tok == ";":
+            return k
+        if tok == ",":
+            k += 1
+            continue
+        k2 = _use_tree(toks, k, prefix, leaves)
+        k = k2 if k2 > k else k + 1
+    return k
+
+
+def _parse_use(text, start):
+    """Lá của câu `use` có thân bắt đầu tại `start`: ([(segments, alias, pos)], vị trí sau `;`)."""
+    toks, j = [], start
+    while True:
+        m = _USE_TOKEN.match(text, j)
+        if not m:
+            break
+        toks.append((m.group(1), m.start(1)))
+        j = m.end()
+        if m.group(1) == ";":
+            break
+    leaves = []
+    _use_list(toks, 0, [], leaves)
+    return leaves, j
+
+
+def paths_in(code):
+    """Mọi đường dẫn trong `code` (đã `mask`), theo vị trí: lá của `use` và `a::b` ngoài `use` (bỏ `Self::`)."""
+    out, spans = [], []
+    for m in _USE.finditer(code):
+        leaves, end = _parse_use(code, m.end())
+        vis = _norm_vis(m.group(1))
+        out += [RPath(segs, alias, pos, True, vis) for segs, alias, pos in leaves]
+        spans.append((m.start(), end))
+    starts = [s for s, _ in spans]
+    for m in _EXPR_PATH.finditer(code):
+        k = bisect.bisect_right(starts, m.start()) - 1
+        if k >= 0 and m.start() < spans[k][1]:
+            continue
+        if m.group(1) == "Self":
+            continue
+        out.append(RPath([m.group(1)] + _IDENT.findall(m.group(2)), None, m.start(), False))
+    out.sort(key=lambda p: p.pos)
+    return out
+
+
+class _Lines:
+    def __init__(self, text):
+        self.nl = [m.start() for m in re.finditer("\n", text)]
+
+    def line(self, pos):
+        return bisect.bisect_left(self.nl, pos) + 1
+
+
+class _Depth:
+    """Mức lồng `{}` tại một vị trí (văn bản đã `mask`)."""
+
+    def __init__(self, text):
+        self.opens = [m.start() for m in re.finditer(r"\{", text)]
+        self.closes = [m.start() for m in re.finditer(r"\}", text)]
+
+    def at(self, pos):
+        return bisect.bisect_left(self.opens, pos) - bisect.bisect_left(self.closes, pos)
+
+
+def _match_brace(text, k):
+    """`text[k] == '{'`: vị trí `}` khớp (hoặc cuối văn bản)."""
+    depth = 0
+    for m in re.compile(r"[{}]").finditer(text, k):
+        depth += 1 if m.group() == "{" else -1
+        if depth == 0:
+            return m.start()
+    return len(text)
+
+
+def attrs_before(text, pos):
+    """Khoảng `(đầu, cuối)` của các thuộc tính ngoài `#[...]` đứng ngay trước `pos`, theo thứ tự trong mã."""
+    attrs, j = [], pos
+    while True:
+        k = j - 1
+        while k >= 0 and text[k].isspace():
+            k -= 1
+        if k < 0 or text[k] != "]":
+            break
+        depth, b = 0, k
+        while b >= 0:
+            c = text[b]
+            if c == "]":
+                depth += 1
+            elif c == "[":
+                depth -= 1
+                if depth == 0:
+                    break
+            b -= 1
+        h = b - 1
+        while h >= 0 and text[h].isspace():
+            h -= 1
+        if b < 0 or h < 0 or text[h] != "#":
+            break
+        attrs.append((h, k + 1))
+        j = h
+    attrs.reverse()
+    return attrs
+
+
+_A_CFG_TEST = re.compile(r"^#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]$")
+_A_DOC_HIDDEN = re.compile(r"^#\s*\[\s*doc\s*\(\s*hidden\s*\)\s*\]$")
+_A_PATH = re.compile(r'^#\s*\[\s*path\s*=\s*"([^"]*)"\s*\]$')
+
+
+def _attr_texts(text, masked, pos):
+    """Thuộc tính trước `pos`: vị trí lấy từ bản `masked`, nội dung từ bản gốc (giữ chuỗi trong `#[path = ".."]`)."""
+    return [text[a:b] for a, b in attrs_before(masked, pos)]
+
+
+def classify(attrs, test_only=False, experimental=False):
+    if test_only or any(_A_CFG_TEST.match(a) for a in attrs):
+        return CLASS_TEST
+    if experimental or any(_A_DOC_HIDDEN.match(a) for a in attrs):
+        return CLASS_EXPERIMENTAL
+    return CLASS_PRODUCTION
+
+
+_MOD_DECL = re.compile(r"(?<![\w$#])(?:(" + _VIS + r")\s+)?mod\s+([A-Za-z_]\w*)\s*([;{])")
+
+
+def _inline_mods(masked):
+    """`mod m { .. }` nội tuyến: [(vị trí `{`, vị trí `}`, tên, vị trí đầu khai báo)]."""
+    spans = []
+    for m in _MOD_DECL.finditer(masked):
+        if m.group(3) == "{":
+            spans.append((m.end() - 1, _match_brace(masked, m.end() - 1), m.group(2), m.start()))
+    return spans
+
+
+# ---------------------------------------------------------------------------------------------------------- cây module
+
+
+class SourceFile:
+    """Một tệp `.rs` của crate: `rel` (tương đối `src/`, dùng `/`, có thể bắt đầu bằng `../`), `modpath`, `module`
+    (module cấp cao), `test_only`, `experimental`, `declared` (có khai báo `mod` dẫn tới)."""
+
+    def __init__(self, path, rel, text):
+        self.path, self.rel, self.text = path, rel, text
+        self.modpath, self.module = [], None
+        self.test_only = self.experimental = self.declared = self.mod_rs = False
+        self._masked = self._code = None
+
+    @property
+    def name(self):
+        return self.path.name
+
+    @property
+    def masked(self):
+        if self._masked is None:
+            self._masked = mask(self.text)
+        return self._masked
+
+    @property
+    def code(self):
+        """Bản đã che comment/chuỗi và bỏ phần `#[cfg(test)]`."""
+        if self._code is None:
+            self._code = strip_cfg_test(self.masked)
+        return self._code
+
+
+class TopModule:
+    """Module cấp cao: `root` (Path tệp gốc), `root_file`, `files` (theo `rel`), `visibility` (`pub` | `private` |
+    `undeclared`)."""
+
+    def __init__(self, name, root_file, visibility):
+        self.name, self.root_file, self.visibility = name, root_file, visibility
+        self.root = root_file.path
+        self.files = []
+
+
+class Crate:
+    """Cây module của crate có thư mục nguồn `src` (chứa `lib.rs`; thiếu thì mọi tệp quy theo thư mục)."""
+
+    def __init__(self, src):
+        self.src = Path(src)
+        self._src_norm = os.path.normpath(str(self.src))
+        self.files = {}
+        self.modules = {}
+        self.lib = None
+        lib = self.src / "lib.rs"
+        if lib.is_file():
+            self.lib = self._load(lib)
+            self.lib.declared = self.lib.mod_rs = True
+            self._walk(self.lib)
+        undeclared = []
+        for p in self.src.rglob("*.rs"):
+            rel = self._rel(p)
+            if rel not in self.files:
+                undeclared.append(self._load(p, rel))
+        self._fallback(undeclared)
+        for rel in sorted(self.files):
+            f = self.files[rel]
+            if f.module in self.modules:
+                self.modules[f.module].files.append(f)
+        self.lib_reexports, self.lib_pub_reexports = self._lib_reexports()
+
+    def _rel(self, path):
+        return os.path.relpath(os.path.normpath(str(path)), self._src_norm).replace(os.sep, "/")
+
+    def _load(self, path, rel=None):
+        rel = rel or self._rel(path)
+        f = SourceFile(Path(path), rel, read_source(path))
+        self.files[rel] = f
+        return f
+
+    def file(self, rel):
+        return self.files[rel]
+
+    def module_of(self, rel):
+        return self.files[rel].module
+
+    def _walk(self, f):
+        masked = f.masked
+        spans = _inline_mods(masked)
+        for m in _MOD_DECL.finditer(masked):
+            if m.group(3) != ";":
+                continue
+            name, pos = m.group(2), m.start()
+            chain = [s for s in spans if s[0] < pos < s[1]]
+            names = [s[2] for s in chain]
+            attrs = _attr_texts(f.text, masked, pos)
+            outer = [a for s in chain for a in _attr_texts(f.text, masked, s[3])]
+            path_attr = next((pm.group(1) for pm in map(_A_PATH.match, attrs) if pm), None)
+            children = f.path.parent if f.mod_rs else f.path.parent / f.path.stem
+            if path_attr is not None:
+                cands = [(f.path.parent if not names else children.joinpath(*names)) / path_attr]
+            else:
+                d = children.joinpath(*names)
+                cands = [d / f"{name}.rs", d / name / "mod.rs"]
+            target = next((c for c in cands if c.is_file()), None)
+            if target is None:
+                continue
+            rel = self._rel(target)
+            if rel in self.files:
+                continue
+            if rel.startswith("../"):
+                target = Path(os.path.normpath(str(target)))
+            child = self._load(target, rel)
+            child.modpath = f.modpath + names + [name]
+            child.module = child.modpath[0]
+            child.declared = True
+            child.mod_rs = path_attr is not None or target.name == "mod.rs"
+            child.test_only = f.test_only or classify(attrs + outer) == CLASS_TEST or file_is_cfg_test(child.masked)
+            child.experimental = (
+                f.experimental or any(_A_DOC_HIDDEN.match(a) for a in attrs + outer) or doc_says_experimental(doc_block(child.text))
+            )
+            if f is self.lib and not names:
+                vis = "pub" if _norm_vis(m.group(1)) == "pub" else "private"
+                self.modules[name] = TopModule(name, child, vis)
+            self._walk(child)
+
+    def _fallback(self, files):
+        """Tệp không được khai báo: module theo thư mục (`x.rs`, `x/mod.rs` là gốc; thư mục không có gốc thì không
+        thuộc module nào)."""
+        files = sorted(files, key=lambda f: f.rel)
+        for f in files:
+            parts = f.rel.split("/")
+            stems = [p[:-3] if p.endswith(".rs") else p for p in parts]
+            if stems and stems[-1] == "mod":
+                stems = stems[:-1]
+            f.modpath = stems
+            f.test_only = file_is_cfg_test(f.masked)
+            f.experimental = doc_says_experimental(doc_block(f.text))
+            top = stems[0] if stems else None
+            is_root = (len(parts) == 1 and top not in ("lib", "main")) or (len(parts) == 2 and parts[1] == "mod.rs")
+            if is_root and top not in self.modules and not (len(parts) == 2 and (self.src / f"{top}.rs").is_file()):
+                self.modules[top] = TopModule(top, f, "undeclared")
+        for f in files:
+            top = f.modpath[0] if f.modpath else None
+            f.module = top if top in self.modules else None
+
+    def _lib_reexports(self):
+        """Tên đưa vào gốc crate bằng `use` ở `lib.rs` -> module nguồn: (mọi `use`, chỉ `use` có `pub`)."""
+        every, public = {}, {}
+        if not self.lib:
+            return every, public
+        for p in paths_in(self.lib.code):
+            if not p.in_use:
+                continue
+            segs = p.segments[1:] if p.segments[0] in ("crate", "self") else p.segments
+            if len(segs) < 2 or segs[0] not in self.modules or segs[-1] in ("*", "self"):
+                continue
+            name = p.alias or segs[-1]
+            every[name] = segs[0]
+            if p.vis.startswith("pub"):
+                public[name] = segs[0]
+        return every, public
+
+
+# ------------------------------------------------------------------------------------------------------- đồ thị module
+
+
+def _resolve(segs, scope, bindings):
+    """Đường dẫn tuyệt đối trong crate (không có `crate`) của `segs` viết ở module `scope`, hoặc None nếu là đường
+    dẫn ngoài crate/không quy được."""
+    s0 = segs[0]
+    if s0 in ("crate", "$crate"):
+        out = list(segs[1:])
+    elif s0 in ("self", "super"):
+        base, i = list(scope), 0
+        while i < len(segs) and segs[i] in ("self", "super"):
+            if segs[i] == "super":
+                if not base:
+                    return None
+                base.pop()
+            i += 1
+        out = base + list(segs[i:])
+    elif s0 in bindings:
+        out = bindings[s0] + list(segs[1:])
+    else:
+        return None
+    if out and out[-1] == "self":
+        out = out[:-1]
+    return out
+
+
+def _target(abs_path, crate):
+    if not abs_path:
+        return None
+    head = abs_path[0]
+    if head in crate.modules:
+        return head
+    return crate.lib_reexports.get(head)
+
+
+def module_edges(crate, include_tests=False):
+    """{(a, b): [(tệp, dòng)]} các cạnh giữa module cấp cao khác nhau (xem đầu tệp). Mặc định bỏ tệp test-only và
+    phần `#[cfg(test)]`; `include_tests=True` thì tính cả."""
+    edges = {}
+    for rel in sorted(crate.files):
+        f = crate.files[rel]
+        if f.module not in crate.modules or (f.test_only and not include_tests):
+            continue
+        code = f.masked if include_tests else f.code
+        spans = _inline_mods(code)
+        lines = _Lines(code)
+        paths = paths_in(code)
+
+        def scope(pos):
+            return f.modpath + [s[2] for s in spans if s[0] < pos < s[1]]
+
+        bindings = {}
+        for _ in range(2):  # bí danh có thể dựa trên bí danh khai báo sau trong tệp
+            for p in paths:
+                if not p.in_use or p.segments[-1] == "*":
+                    continue
+                abs_path = _resolve(p.segments, scope(p.pos), bindings)
+                if abs_path is None or not (p.alias or len(abs_path) <= 1):
+                    continue
+                name = p.alias or (p.segments[-2] if p.segments[-1] == "self" and len(p.segments) > 1 else p.segments[-1])
+                if name not in ("crate", "self", "super", "_"):
+                    bindings[name] = abs_path
+        for p in paths:
+            target = _target(_resolve(p.segments, scope(p.pos), bindings), crate)
+            if target and target != f.module:
+                edges.setdefault((f.module, target), set()).add((f.path.as_posix(), lines.line(p.pos)))
+    return {k: sorted(v) for k, v in sorted(edges.items())}
+
+
+# ------------------------------------------------------------------------------------------------- mục pub và impl
+
+
+class Item:
+    __slots__ = ("kind", "name", "line", "vis", "cls")
+
+    def __init__(self, kind, name, line, vis, cls):
+        self.kind, self.name, self.line, self.vis, self.cls = kind, name, line, vis, cls
+
+    def __repr__(self):
+        return f"Item({self.vis} {self.kind} {self.name} L{self.line} {self.cls})"
+
+
+class Method(Item):
+    __slots__ = ()
+
+    def __init__(self, name, line, vis, cls):
+        super().__init__("fn", name, line, vis, cls)
+
+
+class Impl:
+    """Khối `impl` cấp tệp: `trait` (None nếu `impl Type`), `self_type` (tên cuối, bỏ tham số kiểu), `line`, `cls`,
+    `methods` (mọi `fn` trực tiếp trong thân, kể cả không `pub`: `vis` rỗng)."""
+
+    __slots__ = ("trait", "self_type", "line", "cls", "methods")
+
+    def __init__(self, trait, self_type, line, cls, methods):
+        self.trait, self.self_type, self.line, self.cls, self.methods = trait, self_type, line, cls, methods
+
+
+_DECL = re.compile(
+    r"(?<![\w$#])(?:(?P<vis>" + _VIS + r")\s+)?" + _QUALS
+    + r"(?P<kind>fn|struct|enum|union|trait|type|const|static|mod|use)\b(?:\s+(?:mut\s+)?(?P<name>[A-Za-z_]\w*))?"
+)
+_FN = re.compile(r"(?<![\w$#])(?:(?P<vis>" + _VIS + r")\s+)?" + _QUALS + r"fn\s+(?P<name>[A-Za-z_]\w*)")
+_IMPL = re.compile(r"(?<![\w$#])(?:unsafe\s+)?impl\b")
+
+
+def _skip_angles(h, i):
+    """`h[i] == '<'`: vị trí sau `>` khớp (bỏ qua `->`)."""
+    depth = 0
+    while i < len(h):
+        if h.startswith("->", i):
+            i += 2
+            continue
+        if h[i] == "<":
+            depth += 1
+        elif h[i] == ">":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return len(h)
+
+
+def _type_name(t):
+    t = re.sub(r"^(?:&\s*(?:'\w+\s*)?(?:mut\s+)?|dyn\s+)+", "", t.strip())
+    base = t.split("<", 1)[0].strip()
+    return base.split("::")[-1] if re.fullmatch(r"[\w:]+", base) else t
+
+
+def impl_header(header):
+    """(trait hoặc None, tên kiểu) từ phần giữa `impl` và `{`."""
+    h = " ".join(header.split())
+    if h.startswith("<"):
+        h = h[_skip_angles(h, 0):].strip()
+    h = re.split(r"\bwhere\b", h, maxsplit=1)[0].strip()
+    depth, i = 0, 0
+    while i < len(h):
+        if h.startswith("->", i):
+            i += 2
+            continue
+        c = h[i]
+        if c == "<":
+            depth += 1
+        elif c == ">":
+            depth -= 1
+        elif (
+            depth == 0 and h.startswith("for", i) and (i == 0 or not _ident_char(h[i - 1]))
+            and (i + 3 >= len(h) or not _ident_char(h[i + 3])) and not h[i + 3:].lstrip().startswith("<")
+        ):
+            return h[:i].strip(), _type_name(h[i + 3:])
+        i += 1
+    return None, _type_name(h)
+
+
+def scan_file_items(text, file_test_only=False, file_experimental=False, masked=None):
+    """(mục, impl) cấp tệp của `text`. Mục: chỉ mục có `pub`/`pub(..)` (kể cả lá `pub use`), theo vị trí."""
+    text = text.replace("\r\n", "\n")
+    masked = mask(text) if masked is None else masked
+    depth, lines = _Depth(masked), _Lines(masked)
+    items = []
+    for m in _DECL.finditer(masked):
+        if not m.group("vis") or depth.at(m.start()) != 0:
+            continue
+        vis = _norm_vis(m.group("vis"))
+        cls = classify(_attr_texts(text, masked, m.start()), file_test_only, file_experimental)
+        if m.group("kind") == "use":
+            leaves, _ = _parse_use(masked, m.end("kind"))
+            for segs, alias, pos in leaves:
+                if segs[-1] == "*":
+                    name = "::".join(segs)
+                elif segs[-1] == "self" and len(segs) > 1:
+                    name = alias or segs[-2]
+                else:
+                    name = alias or segs[-1]
+                items.append(Item("use", name, lines.line(pos), vis, cls))
+        elif m.group("name"):
+            items.append(Item(m.group("kind"), m.group("name"), lines.line(m.start()), vis, cls))
+    impls = []
+    for m in _IMPL.finditer(masked):
+        if depth.at(m.start()) != 0:
+            continue
+        k = m.start() - 1
+        while k >= 0 and masked[k].isspace():
+            k -= 1
+        if k >= 0 and masked[k] not in "};]{":
+            continue  # `impl Trait` trong kiểu (`-> impl X`, `x: impl X`)
+        brace = masked.find("{", m.end())
+        semi = masked.find(";", m.end())
+        if brace == -1 or (semi != -1 and semi < brace):
+            continue
+        trait, self_type = impl_header(masked[m.end():brace])
+        close = _match_brace(masked, brace)
+        cls = classify(_attr_texts(text, masked, m.start()), file_test_only, file_experimental)
+        methods = []
+        for fm in _FN.finditer(masked, brace + 1, close):
+            if depth.at(fm.start()) != 1:
+                continue
+            mcls = classify(_attr_texts(text, masked, fm.start()), cls == CLASS_TEST, cls == CLASS_EXPERIMENTAL)
+            methods.append(Method(fm.group("name"), lines.line(fm.start()), _norm_vis(fm.group("vis")), mcls))
+        impls.append(Impl(trait, self_type, lines.line(m.start()), cls, methods))
+    return items, impls
