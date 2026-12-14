@@ -1,7 +1,7 @@
 # ADR 0017 — Retained UI và Incremental Rendering
 
 - **Trạng thái:** Chấp nhận (2026-12-13, chủ dự án trả lời Q1-Q13; xem 9.1)
-- **Sửa đổi:** đồng bộ với ADR 0015 mục 9.2, điểm 1–6 (PR #92; chủ dự án duyệt 2026-12-14 qua Q10 và Q13 **của ADR 0015**). ADR 0015 là văn bản ghi nhận thay đổi; mỗi chỗ sửa trong tài liệu này có dòng trỏ "sửa bởi ADR 0015 mục 9.2, điểm …". Chỗ sửa: QĐ-8, QĐ-9, QĐ-9.1, QĐ-9.2, QĐ-10, QĐ-11, QĐ-12, QĐ-12.3, bảng tóm tắt, 7.5, 7.6, "Chưa kiểm chứng". Xem "Lịch sử sửa".
+- **Sửa đổi:** đồng bộ với ADR 0015 mục 9.2, điểm 1–6 (PR #92; chủ dự án duyệt 2026-12-14 qua Q10 và Q13 **của ADR 0015**). ADR 0015 là văn bản ghi nhận thay đổi; mỗi chỗ sửa trong tài liệu này có dòng trỏ "sửa bởi ADR 0015 mục 9.2, điểm …". Chỗ sửa: QĐ-8, QĐ-9, QĐ-9.1, QĐ-9.2, QĐ-10, QĐ-11, QĐ-12, QĐ-12.3, bảng tóm tắt, 7.5, 7.6, "Chưa kiểm chứng". Bổ sung QĐ-8 theo ADR 0019 mục 11, M-9 (chủ dự án chấp nhận 2026-12-14): damage của lớp và hiệu ứng; chỗ sửa có dòng trỏ "sửa bởi ADR 0019, M-9". Xem "Lịch sử sửa".
 - **Ngày:** 2026-12-13
 - **Phạm vi:**
   - Hợp đồng retained ở macon-ui: kiểu `Invalidation`, phân loại thuộc tính, quy tắc lan truyền, định danh, quan hệ với mô hình Elm và memoization (mục 3, nhóm A). Phần này phải chốt **trước** khi các WP widget (U6, U7, U-CANVAS, U-LIST…) vào `main`.
@@ -444,6 +444,10 @@ Incremental layout/paint **không** giảm phần `view` và `reconcile` ([kế 
   - quad glyph, nên phần chữ tràn khỏi hộp bố cục cũng được tính.
   - Tất cả cắt theo clip tổ tiên, làm tròn ra pixel vật lý nguyên (floor/ceil), nới 1 px.
   - Biên cũ lấy từ bản ghi. Biên mới lấy sau khi dựng instance của nhánh đổi, là việc phải làm dù sao để vẽ.
+- **Lớp và hiệu ứng** (sửa bởi ADR 0019, M-9; chủ dự án chấp nhận 2026-12-14: "Damage bounds phải bao gồm toàn bộ vùng ảnh hưởng của chuỗi hiệu ứng"):
+  - Biên damage của một phần tử có hiệu ứng là **toàn bộ vùng ảnh hưởng** của chuỗi hiệu ứng, không chỉ biên quad: biên `paint` do hàm `effect_chain_bounds` của ADR 0019 QĐ-12 tính (biên quad thật nới theo lề **cộng dồn** của chuỗi: mờ, bóng, dịch `offset`; gồm cả hình khi lớp có backdrop). Áp cho `Primitive::Layer` và cho hình có bóng ngoài. Không chỗ nào tự cộng lề riêng.
+  - `Primitive::Layer` là **khối nguyên** như viewport (QĐ-10): mọi thay đổi trong nội dung, tham số hiệu ứng hay `opacity` của lớp làm hỏng **cả** biên `paint` của lớp; vùng hỏng là biên cũ ∪ biên mới.
+  - Cắt theo clip tổ tiên, làm tròn và nới như các biên ở trên. Kích hoạt "vẽ toàn khung" cho khung có backdrop (dưới) giữ nguyên.
 - **Vẽ toàn khung khi:**
   - khung đầu tiên;
   - đổi cỡ hoặc scale;
@@ -1319,3 +1323,5 @@ Chủ dự án trả lời Q1-Q13 bằng một bảng rút gọn. Cột "PM di�
   2. **QĐ-9.1, QĐ-9.2:** ghi thứ tự trần cứng rồi sổ cái khi tạo `R`, và nhánh lùi nếu đã đặt trước ở sổ cái mà trần cứng từ chối (`release` ngay, `R` vẫn Vắng, số byte giữ không tăng); thêm ca kiểm vào E-D3.
   3. **QĐ-12.3, E-D3:** ca thiếu ngân sách dẫn chiếu phương án lùi của backdrop (nền tint, `effects_skipped`); ảnh oracle phải dựng với backdrop ở phương án lùi.
   4. **QĐ-12:** định nghĩa `GpuLayer` nêu rõ ngoại lệ atlas (thuộc loại `Atlas`).
+- 2026-12-14: **bổ sung QĐ-8 theo ADR 0019 (PR #104), mục 11, M-9.** Chủ dự án chấp nhận 2026-12-14 ("Chấp nhận bổ sung ADR 0017 QĐ-8. Damage bounds phải bao gồm toàn bộ vùng ảnh hưởng của chuỗi hiệu ứng."). ADR 0019 là văn bản ghi nhận thay đổi; chỗ sửa có dòng trỏ "sửa bởi ADR 0019, M-9". Không đổi quyết định nào khác.
+  1. **QĐ-8:** thêm mục "Lớp và hiệu ứng": biên damage của lớp và của hình có bóng là biên `paint` của `effect_chain_bounds` (ADR 0019 QĐ-12), nới theo lề cộng dồn của chuỗi hiệu ứng; lớp là khối nguyên như viewport, mọi thay đổi trong lớp làm hỏng cả biên `paint`, cũ ∪ mới.
