@@ -51,4 +51,4 @@ pub(crate) use recovery::{MAX_FRAME_RETRIES, recovery_after};
 pub(crate) use surface::Renderer;
 pub(crate) use target::checked_target_size;
 #[cfg(test)]
-pub(crate) use textures::{Fault, FaultPoint, arm_fault};
+pub(crate) use textures::{Fault, FaultPoint, MAX_PENDING_UPLOAD_BYTES, arm_fault};

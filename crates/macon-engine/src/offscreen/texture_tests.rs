@@ -493,6 +493,55 @@ fn offscreen_texture_create_destroy_without_render_keeps_metadata_bounded() {
     assert_eq!(held(&r), base);
 }
 
+/// Codex wpt2-r2 #2: 1.024 cập nhật toàn vùng một texture 256² (256 KiB mỗi lần, 256 MiB tổng) KHÔNG
+/// vẽ. Byte upload chờ submit (bản sao staging của `write_texture`) sau mọi lời gọi ≤
+/// `MAX_PENDING_UPLOAD_BYTES`; sổ chỉ có byte của texture; nội dung cuối là ảnh của lần ghi cuối; lần
+/// vẽ sau đó cho `Ready` và huỷ trả hết byte. (256² thay cho 1024² để bản debug chạy trong vài giây:
+/// trần không phụ thuộc cỡ texture.)
+#[test]
+fn offscreen_texture_update_storm_keeps_pending_uploads_capped() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let base = held(&r);
+    let side = 256;
+    let bytes = u64::from(side * side * 4);
+    let texture = r
+        .create_texture(&image(side, side, [0, 0, 0, 255]))
+        .expect("create");
+    frame(&mut r);
+    let images = [
+        image(side, side, [10, 20, 30, 255]),
+        image(side, side, [40, 50, 60, 255]),
+    ];
+    let mut peak = 0;
+    for i in 0..1_024usize {
+        r.update_texture(texture, (0, 0), &images[i % 2])
+            .unwrap_or_else(|e| panic!("update {i}: {e}"));
+        let pending = r.gpu.textures.upload_pending();
+        peak = peak.max(pending);
+        assert!(
+            pending <= crate::gpu::MAX_PENDING_UPLOAD_BYTES,
+            "update {i}: {pending} upload bytes wait for a submit"
+        );
+        assert_eq!(
+            held(&r),
+            base + bytes,
+            "update {i}: only the texture is held"
+        );
+    }
+    eprintln!("1024 updates of {side}x{side}: peak pending upload {peak} bytes");
+    assert_eq!(
+        read_texture(&r, texture),
+        images[1].rgba(),
+        "the last write wins"
+    );
+    frame(&mut r);
+    assert_eq!(status(&r, texture), TextureStatus::Ready);
+    r.destroy_texture(texture).expect("destroy");
+    frame(&mut r);
+    assert_eq!(held(&r), base);
+}
+
 /// Số đo cho `changes/WP-T2.md` (không phải cổng CI): thời gian `create_texture` 1024² (gồm nhân
 /// alpha CPU, tạo texture, `write_texture`, pop scope) không đục và đục, và thời gian tạo + chờ GPU
 /// chép xong; p50/p95 trên 82 mẫu mỗi loại, xen kẽ ABBA. Chạy (release, adapter phần mềm):
