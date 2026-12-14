@@ -160,12 +160,13 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/gpu/target.rs`: Kích thước đích vẽ theo pixel vật lý: đổi từ dp (một lần), kiểm giới hạn texture, đặt viewport.
   - `src/gpu/text_render.rs`: Vẽ chữ: atlas glyph R8 (xếp theo kệ) + pipeline quad có mặt nạ alpha, và atlas RGBA8 (tạo lười, tính vào ngân sách) cho glyph màu (emoji bitmap, COLR v0).
   - `src/gpu/timer.rs`: Đo thời gian GPU của các lớp vẽ bằng timestamp query. Chỉ để benchmark: mặc định tắt, và chỉ có khi adapter hỗ trợ `TIMESTAMP_QUERY`. Bật thì mỗi lớp vẽ phải chờ GPU xong (đồng bộ) nên làm chậm khung; đừng bật trong ứng dụng thật.
+  - `src/gpu/unpremultiply.rs`: Đầu ra cho bề mặt `PostMultiplied` (ADR 0015 QĐ-8, "Surface — alpha mode"): trình ghép tự nhân alpha nên bề mặt phải chứa alpha THẲNG, còn mọi pipeline ghi premultiplied tuyến tính. Khung được vẽ vào một đích trung gian cỡ bề mặt, cùng định dạng (pipeline dựng cho định dạng đó), rồi pass cuối (`unpremultiply.wgsl`) chia RGB cho alpha trong không gian tuyến tính khi chép lên bề mặt. Chỉ bề mặt `PostMultiplied` dùng module này; mode khác vẽ thẳng lên bề mặt như trước.
   - `src/gpu/viewport.rs`: Texture của viewport nhúng: vẽ nội dung vào texture riêng, ghép lên khung như một quad 1:1.
 - Điểm vào (mục `pub` cấp tệp gốc): mod `damage_tests`
 - `pub use` ở tệp gốc: `Gpu`, `MAX_FRAME_RETRIES`, `Renderer`, `checked_target_size`, `drawn_outcome`, `lock_gpu`, `offscreen_result`, `presented_attempt_outcome`, `recovery_after`, `set_destroy_hook`, `set_lock_hook`, `set_test_blit_tint`, `surface_attempt_outcome`, `surface_failure_outcome`, `test_gpu`, `test_watchdog`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `memory`, `profile`, `resource`, `runtime`, `text`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 81
+- Test đơn vị trong module (`#[test]`): 83
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics

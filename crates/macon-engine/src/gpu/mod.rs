@@ -1,7 +1,8 @@
 //! Toàn bộ phần GPU của engine (wgpu), chia theo trách nhiệm:
 //!
 //! - `context`: thiết bị, hàng đợi và trạng thái riêng của một bộ vẽ (`Gpu`); `draw`: dựng và submit một lớp.
-//! - `surface`: bề mặt cửa sổ (`Renderer`); `recovery`: phản ứng khi mất khung; `frame`: kết quả một khung.
+//! - `surface`: bề mặt cửa sổ (`Renderer`); `recovery`: phản ứng khi mất khung; `frame`: kết quả một khung;
+//!   `unpremultiply`: pass cuối chia alpha cho bề mặt `PostMultiplied`.
 //! - `pipeline`, `batch`, `instance`, `target`, `clip`: pipeline dùng chung, gộp lượt vẽ, mã hoá instance, kích thước đích, vùng clip (scissor).
 //! - `text_render`, `viewport`, `timer`: atlas glyph, pool texture viewport, đo thời gian GPU đồng bộ (benchmark
 //!   offscreen); `frame_timer`: vòng timestamp không chặn của profiler (ADR 0017 QĐ-15).
@@ -28,6 +29,7 @@ mod surface;
 mod target;
 mod text_render;
 mod timer;
+mod unpremultiply;
 mod viewport;
 
 pub(crate) use context::Gpu;
