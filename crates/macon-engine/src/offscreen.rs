@@ -3,7 +3,7 @@
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 use std::time::Instant;
 
 use crate::display_list::DisplayList;
@@ -513,23 +513,43 @@ impl OffscreenRenderer {
 /// Đổi pixel đọc về từ target `Rgba8UnormSrgb` sang hợp đồng của [`Image`] (sRGB, alpha THẲNG).
 ///
 /// Bên trong engine mọi đích chứa màu tuyến tính đã nhân alpha, mã hoá sRGB khi ghi: byte RGB là
-/// `enc(lin(C)·a)`, byte A là `a`. Mỗi pixel: giải mã sRGB → chia alpha (trong không gian tuyến tính) →
-/// mã hoá sRGB. `α = 0` ⇒ RGB = 0 (không chia cho 0). `α = 255` giữ nguyên byte (phép đổi là đồng nhất),
-/// nên ảnh nền đục không đổi và không tốn phép tính dấu phẩy động. Kết quả chia kẹp ở 1 (lượng tử hoá có
-/// thể cho `lin(c) > a` chút ít).
+/// `enc(lin(C)·a)`, byte A là `a`. Mỗi kênh theo [`straight_channel`]; tra bảng dựng sẵn cho mọi
+/// `(alpha, mã)` nên mỗi pixel chỉ là ba lần tra, không có phép tính dấu phẩy động.
 fn premultiplied_to_straight(rgba: &mut [u8]) {
+    let table = straight_table();
     for p in rgba.as_chunks_mut::<4>().0 {
-        match p[3] {
-            255 => {}
-            0 => p[..3].fill(0),
-            alpha => {
-                let a = f32::from(alpha) / 255.0;
-                for c in &mut p[..3] {
-                    *c = linear_to_srgb8((srgb8_to_linear(*c) / a).min(1.0));
-                }
-            }
+        let row = &table[usize::from(p[3])];
+        for c in &mut p[..3] {
+            *c = row[usize::from(*c)];
         }
     }
+}
+
+/// Định nghĩa của biên cho một kênh: byte premultiplied `code` với alpha `alpha` → byte alpha thẳng.
+/// Giải mã sRGB → chia alpha (trong không gian tuyến tính) → mã hoá sRGB. `α = 0` ⇒ 0 (không chia cho 0).
+/// `α = 255` giữ nguyên byte (phép đổi là đồng nhất). Kết quả chia kẹp ở 1 (lượng tử hoá có thể cho
+/// `lin(c) > a` chút ít).
+fn straight_channel(code: u8, alpha: u8) -> u8 {
+    match alpha {
+        0 => 0,
+        255 => code,
+        _ => linear_to_srgb8((srgb8_to_linear(code) / (f32::from(alpha) / 255.0)).min(1.0)),
+    }
+}
+
+/// `straight_table()[alpha][mã]` = [`straight_channel`]`(mã, alpha)` cho mọi cặp: 64 KiB, dựng một lần
+/// trong tiến trình, lúc lần đầu đọc về ảnh có nền xoá không đục.
+fn straight_table() -> &'static [[u8; 256]; 256] {
+    static TABLE: OnceLock<Box<[[u8; 256]; 256]>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = Box::new([[0_u8; 256]; 256]);
+        for (alpha, row) in (0..=255_u8).zip(table.iter_mut()) {
+            for (code, out) in (0..=255_u8).zip(row.iter_mut()) {
+                *out = straight_channel(code, alpha);
+            }
+        }
+        table
+    })
 }
 
 /// Giải mã một byte sRGB sang tuyến tính (IEC 61966-2-1).
@@ -1460,6 +1480,42 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// ĐO, không kiểm: chi phí biên đọc về trên ảnh 2560x1600 (4,1 Mpx) mọi pixel bán trong suốt, bản
+    /// release. Chạy tay: `cargo test --release -p macon-engine --lib -- --ignored readback_conversion_cost
+    /// --nocapture`. Số đo ghi ở `changes/WP-ALPHA.md`.
+    #[test]
+    #[ignore = "đo hiệu năng, chạy tay ở bản release"]
+    fn readback_conversion_cost() {
+        let pixels = 2560 * 1600;
+        let mut rgba: Vec<u8> = (0..pixels * 4)
+            .map(|i| {
+                if i % 4 == 3 {
+                    1 + (i / 4 % 254) as u8
+                } else {
+                    (i * 7 % 251) as u8
+                }
+            })
+            .collect();
+        let build = Instant::now();
+        let _ = straight_table();
+        let build = build.elapsed();
+        let mut samples: Vec<f64> = (0..20)
+            .map(|_| {
+                let start = Instant::now();
+                premultiplied_to_straight(std::hint::black_box(&mut rgba));
+                start.elapsed().as_secs_f64() * 1e3
+            })
+            .collect();
+        samples.sort_by(f64::total_cmp);
+        eprintln!(
+            "MEASURED readback conversion: table built in {:.3} ms; {pixels} translucent px: p50 {:.3} ms, min {:.3} ms ({:.2} ns/px at p50)",
+            build.as_secs_f64() * 1e3,
+            samples[10],
+            samples[0],
+            samples[10] * 1e6 / pixels as f64
+        );
     }
 
     /// T-α ca 4 (tint alpha của blit < 1). Chưa có API công khai đặt opacity cho viewport (tint là hằng
