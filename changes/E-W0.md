@@ -30,14 +30,17 @@ E-W1). Hành vi native không đổi.
   `scheduler::Scheduler::{after, at, next_deadline, take_due}`, `time::Clock::now`. Tất cả
   nay là `macon_engine::time::Instant`, nên mọi host nhận cùng kiểu. Trên native đó là chính
   `std::time::Instant` (test `time::tests::native_seam_is_std_instant` gán và so `TypeId`), nên `macon-ui` không
-  phải đổi. Bản `macon-ui` cục bộ (`D:\maconsw\macon-ui`, đọc mã, chưa biên dịch) chỉ nêu `std::time::Instant` ở
-  `tests/engine_contract.rs:620,1079` (test native), không có trong `src/`.
+  phải đổi. Bản `macon-ui` cục bộ (đọc mã, chưa biên dịch) chỉ nêu `std::time::Instant` ở
+  `macon-ui/tests/engine_contract.rs:620,1079` (test native), không có trong `src/`.
 
 ### 1.2 Clipboard
 
 - `arboard` chuyển sang `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]`. `platform/clipboard.rs`: kiểu
-  `SystemClipboard` là `ArboardBackend` trên native, `UnavailableClipboard` trên `wasm32` (mọi lệnh trả
-  `ClipboardError::Unavailable`, không chặn, không panic). Clipboard bất đồng bộ của trình duyệt là E-W2 (QĐ-10).
+  `SystemClipboard` là `ArboardBackend` trên native, stub `UnavailableClipboard` trên `wasm32` (đọc/ghi trả
+  `ClipboardError::Unavailable`, không chặn, không panic). App chưa tới được stub: trên `wasm32` `platform::run` trả
+  `Error::EventLoop` trước khi dựng backend; headless dùng `MemoryClipboard` trên mọi nền. Clipboard hệ thống trên
+  web chưa được hỗ trợ; clipboard bất đồng bộ của trình duyệt là E-W2 (QĐ-10). Test `map_error` chỉ biên dịch ngoài
+  `wasm32` (`cfg(all(test, not(target_arch = "wasm32")))`).
 
 ### 1.3 Điểm vào chặn luồng trên `wasm32`
 
@@ -67,10 +70,13 @@ nên không tới được trên wasm32. Chúng giữ nguyên cho E-W1/E-W1b.
   `cargo check -p macon-engine --target wasm32-unknown-unknown --locked`, `timeout-minutes: 15`). Không có cache:
   không job nào khác của `ci.yml` dùng cache, nên "giống job khác" là không cache; thêm action cache (vd.
   `Swatinem/rust-cache`) là action bên thứ ba mới, cần duyệt riêng.
-- `tools/check_boundaries.py` kiểm tra 6 (`check_std_instant`): `std::time::Instant` (cả `{.., Instant}`, `*`,
-  nhóm `std::{.., time::Instant}`) chỉ được nêu trong `src/time.rs`; bỏ comment, chuỗi, phạm vi `cfg(test)` và tệp
-  chỉ nạp trong test. Giới hạn: không thấy bí danh (`use std::time as t`), macro, và chỉ quét `src/`. 12 test mới
-  trong `tools/test_check_boundaries.py` (`StdInstant`, `StdInstantEndToEnd`).
+- `tools/check_boundaries.py` kiểm tra 6 (`check_std_instant`): `std::time::Instant` chỉ được nêu trong
+  `src/time.rs`. So đường dẫn đầy đủ lấy từ bộ quét chung `tools/rust_scan.py` (parser `use` theo ngữ pháp: nhóm
+  lồng, `self`, `::` đầu, `r#`; đường dẫn trong biểu thức/kiểu), không theo chữ: bí danh không tính (`Duration as
+  Instant` không vi phạm, `Instant as I` vi phạm), glob `std::time::*` vi phạm, câu `use` parser không phân tích trọn
+  mà có `Instant` thì báo (bảo thủ). Bỏ comment, chuỗi, phạm vi `cfg(test)` và tệp chỉ nạp trong test. Giới hạn:
+  không phân giải bí danh của module (`use std::time as t`), macro, và chỉ quét `src/`. Test trong
+  `tools/test_check_boundaries.py` (`StdInstant`, `StdInstantEndToEnd`).
 - Tài liệu: `CLAUDE.md` (lệnh wasm, quy tắc seam và "sẵn sàng cho web"), `docs/SDK.md` (kiểu thời điểm, giới hạn
   web, clipboard web), `docs/RELEASE_NOTES.md` (Chưa phát hành), `docs/CODEMAP.*` sinh lại.
 
@@ -104,7 +110,8 @@ wasm32-unknown-unknown --locked`. Kết quả: 37 binary test `ok`, 1006 test qu
 - Bảng 1.2 THIẾU: headless chờ bằng `Condvar` (`RealPacer::wait`, và `VirtualPacer::wait` khi không còn hẹn nào,
   `headless.rs:243`). Bản thời gian thật được chặn ở `HeadlessRunner::run` (mục 1.3). Bản thời gian ảo chỉ chờ khi
   app không có hẹn, không có `duration` và chưa `exit`: trên native nó chờ `wake` từ luồng khác, trên web sẽ
-  panic ở `Condvar::wait`. KHÔNG chặn ở E-W0 (scheduler hợp tác là E-W2, QĐ-4).
+  panic ở `Condvar::wait`. KHÔNG chặn ở E-W0 (scheduler hợp tác là E-W2, QĐ-4). Điều kiện này ghi trong
+  `docs/SDK.md` (giới hạn web) và rustdoc của `HeadlessRunner::run`.
 
 ## 4. Native không đổi
 
@@ -118,9 +125,28 @@ wasm32-unknown-unknown --locked`. Kết quả: 37 binary test `ok`, 1006 test qu
 - Giai đoạn sau `cargo check`: sinh mã và liên kết (`cargo build --target wasm32-unknown-unknown`),
   `wasm-bindgen`, kích thước gói.
 - Chạy thật trên trình duyệt (E-W1), và mọi `block_on`/`Condvar` còn lại (mục 1.3, 3).
-- `cargo clippy` và test cho target wasm32 (test chỉ chạy native; `--lib --tests` cho wasm chưa biên dịch).
+- `cargo clippy` và test cho target wasm32 (test chỉ chạy native). Lượt tham khảo `ew0-r1-wasm-tests-1` (home1,
+  `cargo check -p macon-engine --target wasm32-unknown-unknown --locked --lib --tests`, không phải gate):
+  `REMOTE_EXIT=101`. Lỗi đều ở mã test có từ trước: E0277 (kiểu `wgpu` nền web không `Send` qua `std::thread`) ở
+  `gpu/context.rs`, `gpu/text_render.rs`, `gpu/timer.rs`, `offscreen.rs`, `tests/hardening_repro.rs`,
+  `tests/hardening_repro2.rs`; E0308 (`std::time::Instant` truyền vào API seam) ở test của `runtime/clipboard.rs`.
+  `platform/clipboard.rs` không còn trong danh sách. Biên dịch test cho wasm32 ngoài phạm vi E-W0.
 - `cargo deny check` trên home1: `cargo-deny` chưa cài ở đó (`error: no such command: deny`); chỉ job `deny` của CI
   kiểm.
 - Thời gian job CI `wasm` lần đầu (ngân sách <= 8 phút): chưa có lần chạy CI (chưa push). Trên home1 phần
   `cargo check` mất 36,4 s; CI còn tải crate và cài target.
 - `macon-ui` chưa biên dịch wasm32 (U-W1).
+
+## 6. Sửa theo Codex ew0-r1
+
+| Phát hiện | Sửa | Commit |
+|---|---|---|
+| Bộ kiểm seam: lọt `std::time::r#Instant`, bắt nhầm `{Duration as Instant}` | So đường dẫn đầy đủ qua parser `use` của `rust_scan` (mục 1.4); 20 ca mới: 14 cách viết vi phạm, 5 cách không vi phạm, 1 ca hai câu (gồm hai ca hồi quy), 5 mutation đều bị test bắt; bản regex cũ trượt 8 ca mới | `40e3ad0` |
+| Test `map_error` không biên dịch trên wasm32 | `#[cfg(all(test, not(target_arch = "wasm32")))]`; job CI giữ `cargo check` | `e71191c` |
+| SDK: clipboard web "mọi lệnh ra `Err(Unavailable)`" | SDK và doc module: clipboard hệ thống chưa hỗ trợ trên web, `Unavailable` chỉ của stub, `platform::run` trả `Error::EventLoop`, headless dùng bộ nhớ | `3137292` |
+| SDK: headless ảo "không bị chặn" | Ghi điều kiện chờ `Condvar` trong SDK và rustdoc `HeadlessRunner::run`; xử lý vẫn ở E-W2 | `7bcf0c9` |
+| Đường dẫn máy cục bộ trong báo cáo | `macon-ui/tests/engine_contract.rs`; quét tệp đổi và thông điệp commit: không còn `D:\`/`C:\Users` | (commit này) |
+
+Gate trên home1 (lượt `ew0-r1-gate-1`, rev `7bcf0c9`, `REMOTE_EXIT=0`): cùng chuỗi lệnh như mục 2. Kết quả (đọc log
+đầy đủ): 37 binary test `ok`, 1006 test qua, 0 `FAILED`/`panicked`/`SKIPPED`; công cụ `Ran 275 tests ... OK`;
+ranh giới, CODEMAP, `check_user_docs` OK; wasm32 0 lỗi, 0 cảnh báo (30,8 s).
