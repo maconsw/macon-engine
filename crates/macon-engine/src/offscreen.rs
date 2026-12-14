@@ -1469,12 +1469,22 @@ mod tests {
         assert_eq!(gpu_store(128, 128), 93);
     }
 
-    /// Khứ hồi: màu thẳng `C` → byte GPU lưu (`gpu_store`) → biên đọc về cho lại `C` trong
-    /// `⌈0,5 · 255 / α⌉` mã: byte lưu lệch tối đa 0,5 mã trên giá trị đã nhân, phép chia khuếch đại tối đa
-    /// `1/a` lần. Kiểm mọi `C`, mọi `0 < α < 255`. Mã hoá sRGB hai lần, hay chia trong không gian mã, vượt
-    /// ngưỡng này ở α 128 (vd. `C` = 128: đúng 129, sai không gian 185).
+    /// Khứ hồi: màu thẳng `C` → byte GPU lưu (`gpu_store`, một lần ghi với alpha đúng bằng mã `α`) → biên đọc
+    /// về cho lại `C` trong `⌈0,5 · 255 / α⌉` mã, số NGUYÊN làm tròn lên (cũng là ngưỡng ghi ở `docs/SDK.md`).
+    /// Ý: byte lưu lệch tối đa 0,5 mã trên giá trị đã nhân, phép chia khuếch đại khoảng `1/a` lần, rồi byte kết
+    /// quả lại làm tròn; số thực `0,5 · 255 / α` (chưa làm tròn lên) KHÔNG là ngưỡng: `C` 139, α 253 lưu 138,
+    /// đọc về 138 (lệch 1 > 0,504); `C` 6, α 22 lưu 1, đọc về 12 (lệch 6 > 5,80). Kiểm mọi `C`, mọi
+    /// `0 < α < 255`. Mã hoá sRGB hai lần, hay chia trong không gian mã, vượt ngưỡng này ở α 128 (vd. `C` = 128:
+    /// đúng 129, sai không gian 185).
     #[test]
     fn readback_round_trips_straight_colours_within_the_quantisation_bound() {
+        for (c, alpha, stored, back) in [(139, 253, 138, 138), (6, 22, 1, 12)] {
+            assert_eq!(gpu_store(c, alpha), stored);
+            assert_eq!(converted([stored, stored, stored, alpha])[0], back);
+            let lag = f64::from(c.abs_diff(back));
+            assert!(lag > 0.5 * 255.0 / f64::from(alpha));
+            assert!(lag <= (0.5 * 255.0 / f64::from(alpha)).ceil());
+        }
         for alpha in 1..=254_u8 {
             let bound = (0.5 * 255.0 / f64::from(alpha)).ceil();
             for c in 0..=255_u8 {
