@@ -28,6 +28,7 @@ ADR đã chấp nhận không sửa lại ý nghĩa; thay đổi quyết định
 | 0014 | Sở hữu GPU và SharedGpu | Chấp nhận có điều kiện (2026-12-12) | [0014-gpu-ownership-sharedgpu.md](0014-gpu-ownership-sharedgpu.md) |
 | 0016 | Text API: font qua `Context`, font hệ thống, clipboard, đậm/nghiêng | Chấp nhận (2026-12-13) | [0016-text-api.md](0016-text-api.md) |
 | 0017 | Retained UI và Incremental Rendering | Chấp nhận (2026-12-13) | [0017-retained-ui-incremental-rendering.md](0017-retained-ui-incremental-rendering.md) |
+| 0018 | Web platform: Macon trên trình duyệt (WASM + WebGPU) | Đề xuất (chờ chủ dự án duyệt) | [0018-web-platform-support.md](0018-web-platform-support.md) |
 
 ## Được tham chiếu nhưng chưa có văn bản trong repo này
 
