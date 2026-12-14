@@ -140,70 +140,79 @@ enum Phase {
     Running,
 }
 
+/// Một lần chuyển pha: pha mới và thời điểm chuyển, đo ở PHÍA GỬI (luồng test), không ở lúc watchdog đọc.
+#[cfg(test)]
+type Event = (Phase, std::time::Instant);
+
 #[cfg(test)]
 thread_local! {
     /// Watchdog của test đang chạy trên luồng này ([`test_watchdog`]): `lock_gpu` báo khi bắt đầu và khi
     /// thôi chờ khoá, để thời gian chờ không tính vào hạn chạy.
-    static WATCHDOG: std::cell::RefCell<Option<std::sync::mpsc::Sender<Phase>>> =
+    static WATCHDOG: std::cell::RefCell<Option<std::sync::mpsc::Sender<Event>>> =
         const { std::cell::RefCell::new(None) };
 }
 
-/// Báo pha mới cho watchdog của luồng này (nếu có). Lỗi gửi chỉ xảy ra khi watchdog đã thoát: bỏ qua.
+/// Báo pha mới (kèm thời điểm lúc này) cho watchdog của luồng này (nếu có). Lỗi gửi chỉ xảy ra khi
+/// watchdog đã thoát: bỏ qua.
 #[cfg(test)]
 fn report(phase: Phase) {
     WATCHDOG.with(|slot| {
         if let Some(events) = slot.borrow().as_ref() {
-            let _ = events.send(phase);
+            let _ = events.send((phase, std::time::Instant::now()));
         }
     });
 }
 
-/// Vòng canh của watchdog, bắt đầu ở pha `start`. Mỗi lần chờ khoá có hạn `wait`; tổng thời gian ở pha
-/// `Running` có hạn `run` (đồng hồ dừng trong lúc chờ khoá). Kết thúc khi mọi người gửi bị huỷ (test
-/// xong): `None`. `Some` nếu một hạn hết trước đó.
+/// Vòng canh của watchdog, bắt đầu ở `start` (pha và thời điểm vào pha). Thời gian mỗi pha tính theo thời
+/// điểm chuyển pha ghi trong thông điệp, nên watchdog chậm (thông điệp dồn trong kênh) vẫn tính đúng. Mỗi
+/// lần chờ khoá có hạn `wait`; tổng thời gian ở pha `Running` có hạn `run` (đồng hồ dừng trong lúc chờ
+/// khoá). Một pha vượt hạn thì báo, kể cả khi thông điệp kết thúc pha đó được đọc sau hạn. Kết thúc khi mọi
+/// người gửi bị huỷ (test xong): `None`. `Some` nếu một hạn hết trước đó.
 #[cfg(test)]
 fn watch(
-    events: &std::sync::mpsc::Receiver<Phase>,
-    start: Phase,
+    events: &std::sync::mpsc::Receiver<Event>,
+    start: Event,
     wait: std::time::Duration,
     run: std::time::Duration,
 ) -> Option<Hang> {
     use std::sync::mpsc::RecvTimeoutError::{Disconnected, Timeout};
-    let mut phase = start;
-    let mut run_left = run;
+    let (mut phase, mut since) = start;
+    let mut ran = std::time::Duration::ZERO;
     loop {
-        let limit = match phase {
-            Phase::Waiting => wait,
-            Phase::Running => run_left,
+        let (limit, hang) = match phase {
+            Phase::Waiting => (wait, Hang::Lock),
+            Phase::Running => (run.saturating_sub(ran), Hang::Test),
         };
-        let since = std::time::Instant::now();
-        match events.recv_timeout(limit) {
-            Err(Timeout) => {
-                return Some(match phase {
-                    Phase::Waiting => Hang::Lock,
-                    Phase::Running => Hang::Test,
-                });
-            }
+        let deadline = since + limit;
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        match events.recv_timeout(left) {
+            Err(Timeout) => return Some(hang),
             // Người gửi bị huỷ (test xong, hoặc `acquire` panic): không còn gì để canh.
             Err(Disconnected) => return None,
-            Ok(next) => {
-                if phase == Phase::Running {
-                    run_left = run_left.saturating_sub(since.elapsed());
+            Ok((next, at)) => {
+                if at > deadline {
+                    return Some(hang);
                 }
-                phase = next;
+                if phase == Phase::Running {
+                    ran += at.saturating_duration_since(since);
+                }
+                (phase, since) = (next, at);
             }
         }
     }
 }
 
-/// Chạy [`watch`] trên một luồng riêng; `on_hang` chạy trên luồng đó nếu một hạn hết. Trả người gửi pha.
+/// Chạy [`watch`] trên một luồng riêng, bắt đầu ở pha `start` từ lúc gọi (đo trên luồng gọi, nên luồng
+/// watchdog khởi động chậm không làm mất thời gian); `on_hang` chạy trên luồng watchdog nếu một hạn hết.
+/// Trả người gửi pha.
 #[cfg(test)]
 fn spawn_watch(
     start: Phase,
     wait: std::time::Duration,
     run: std::time::Duration,
     on_hang: impl FnOnce(Hang) + Send + 'static,
-) -> std::sync::mpsc::Sender<Phase> {
+) -> std::sync::mpsc::Sender<Event> {
+    let start = (start, std::time::Instant::now());
     let (events, seen) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         if let Some(hang) = watch(&seen, start, wait, run) {
@@ -225,7 +234,7 @@ fn guarded<L>(
     let events = spawn_watch(Phase::Waiting, wait, run, on_hang);
     let held = acquire();
     // Lỗi gửi chỉ xảy ra khi watchdog đã thoát (đã báo hết hạn): bỏ qua.
-    let _ = events.send(Phase::Running);
+    let _ = events.send((Phase::Running, std::time::Instant::now()));
     Guarded {
         _watchdog: events,
         _held: held,
@@ -235,7 +244,7 @@ fn guarded<L>(
 /// Giá trị giữ được cộng người gửi của watchdog; xem [`guarded`].
 #[cfg(test)]
 pub(crate) struct Guarded<L> {
-    _watchdog: std::sync::mpsc::Sender<Phase>,
+    _watchdog: std::sync::mpsc::Sender<Event>,
     _held: L,
 }
 
@@ -273,8 +282,8 @@ pub(crate) fn test_gpu() -> TestGpu {
 /// nếu có) rồi huỷ người gửi, nên luồng watchdog thoát không báo gì.
 #[cfg(test)]
 pub(crate) struct Watchdog {
-    previous: Option<std::sync::mpsc::Sender<Phase>>,
-    _events: std::sync::mpsc::Sender<Phase>,
+    previous: Option<std::sync::mpsc::Sender<Event>>,
+    _events: std::sync::mpsc::Sender<Event>,
 }
 
 #[cfg(test)]
@@ -331,23 +340,34 @@ pub(crate) fn test_watchdog() -> Watchdog {
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use super::*;
 
     const SHORT: Duration = Duration::from_millis(60);
     const LONG: Duration = Duration::from_secs(30);
+    /// Hạn của mọi lần chờ đồng bộ trong test (nhận thông điệp, chờ luồng): quá hạn thì test thất bại
+    /// thay vì treo.
+    const GIVE_UP: Duration = Duration::from_secs(10);
+
+    /// Thời điểm `before` trước lúc này: dựng các lần chuyển pha "đã xảy ra, còn nằm trong kênh" như khi
+    /// watchdog chậm, không cần ngủ.
+    fn ago(before: Duration) -> Instant {
+        Instant::now()
+            .checked_sub(before)
+            .expect("đồng hồ đơn điệu đã chạy đủ lâu")
+    }
 
     /// Không cần GPU: `acquire` giả kẹt cho đến khi chính callback của watchdog báo hết hạn chờ khoá,
     /// nên kết quả không phụ thuộc lịch luồng hay độ dài giấc ngủ: `acquire` chỉ trả về sau khi
     /// watchdog đã chạy và báo `Hang::Lock`. Nếu watchdog không được bật trước `acquire` thì
-    /// `acquire` quá hạn 10 s và test thất bại.
+    /// `acquire` quá hạn [`GIVE_UP`] và test thất bại.
     #[test]
     fn watchdog_is_armed_before_waiting_for_the_lock() {
         let (tx, rx) = mpsc::channel();
         let mut seen = None;
         let _guard = guarded(
-            || seen = rx.recv_timeout(Duration::from_secs(10)).ok(),
+            || seen = rx.recv_timeout(GIVE_UP).ok(),
             SHORT,
             LONG,
             move |hang| tx.send(hang).unwrap(),
@@ -359,7 +379,7 @@ mod tests {
     fn watchdog_flags_a_test_that_overruns_after_taking_the_lock() {
         let (tx, rx) = mpsc::channel();
         let _guard = guarded(|| (), LONG, SHORT, move |hang| tx.send(hang).unwrap());
-        assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(Hang::Test));
+        assert_eq!(rx.recv_timeout(GIVE_UP), Ok(Hang::Test));
     }
 
     #[test]
@@ -368,57 +388,99 @@ mod tests {
         let guard = guarded(|| (), LONG, LONG, move |hang| tx.send(hang).unwrap());
         drop(guard); // test xong: người gửi bị huỷ, watchdog thoát không báo gì
         assert_eq!(
-            rx.recv_timeout(Duration::from_secs(10)),
+            rx.recv_timeout(GIVE_UP),
             Err(mpsc::RecvTimeoutError::Disconnected)
         );
     }
 
     #[test]
     fn watch_returns_none_when_the_sender_vanishes_before_the_lock_is_held() {
-        let (tx, rx) = mpsc::channel::<Phase>();
+        let (tx, rx) = mpsc::channel::<Event>();
         drop(tx);
-        assert_eq!(watch(&rx, Phase::Waiting, LONG, LONG), None);
+        assert_eq!(
+            watch(&rx, (Phase::Waiting, Instant::now()), LONG, LONG),
+            None
+        );
     }
 
-    /// Codex e-d1-r3: thời gian chờ khoá (xếp hàng sau test GPU khác) không tính vào hạn chạy. Luồng "test"
-    /// báo chờ khoá ngay từ đầu (đã nằm sẵn trong kênh), chờ GẤP BA hạn chạy rồi chạy tiếp và xong: không
-    /// được báo treo. Trước khi sửa, hạn tính cả lúc chờ khoá nên test này báo `Hang::Test`.
+    /// Codex e-d1-r3: thời gian chờ khoá (xếp hàng sau test GPU khác) không tính vào hạn chạy. Chạy 1 s,
+    /// chờ khoá 34 s (gần bảy lần hạn chạy 5 s, dưới hạn chờ 60 s), chạy 1 s rồi chờ lần nữa, test xong:
+    /// không được báo treo. Các lần chuyển pha đã nằm sẵn trong kênh với thời điểm trong quá khứ, nên kết
+    /// quả không phụ thuộc lịch luồng.
     #[test]
     fn lock_waits_do_not_count_against_the_run_deadline() {
-        let run = Duration::from_millis(500);
+        let start = ago(Duration::from_secs(40));
+        let at = |secs| start + Duration::from_secs(secs);
         let (tx, rx) = mpsc::channel();
-        tx.send(Phase::Waiting).unwrap();
-        let test = std::thread::spawn(move || {
-            std::thread::sleep(run * 3);
-            tx.send(Phase::Running).unwrap();
-            // `tx` bị huỷ ở đây: test xong.
-        });
-        assert_eq!(watch(&rx, Phase::Running, LONG, run), None);
-        test.join().unwrap();
+        for event in [
+            (Phase::Waiting, at(1)),
+            (Phase::Running, at(35)),
+            (Phase::Waiting, at(36)),
+        ] {
+            tx.send(event).unwrap();
+        }
+        drop(tx);
+        let (wait, run) = (Duration::from_secs(60), Duration::from_secs(5));
+        assert_eq!(watch(&rx, (Phase::Running, start), wait, run), None);
+    }
+
+    /// Codex e-d1-r5 (1): watchdog chậm, các lần chuyển pha dồn trong kênh: thời gian mỗi pha tính theo
+    /// thời điểm phía gửi ghi, không theo lúc watchdog đọc. Trước khi sửa, watchdog đo từ lúc đọc nên các pha
+    /// dồn lại được tính gần 0 và hai lần quá hạn dưới đây không bị báo.
+    #[test]
+    fn queued_phase_changes_are_timed_by_when_they_were_sent() {
+        use Phase::{Running, Waiting};
+        let start = ago(Duration::from_secs(100));
+        let (wait, run) = (Duration::from_secs(60), Duration::from_secs(5));
+        let timed = |events: &[(Phase, u64)]| {
+            let (tx, rx) = mpsc::channel();
+            for &(phase, secs) in events {
+                tx.send((phase, start + Duration::from_secs(secs))).unwrap();
+            }
+            drop(tx);
+            watch(&rx, (Running, start), wait, run)
+        };
+        assert_eq!(
+            timed(&[(Waiting, 3), (Running, 53), (Waiting, 54)]),
+            None,
+            "chạy 3 s + 1 s, chờ khoá 50 s: dưới cả hai hạn"
+        );
+        assert_eq!(
+            timed(&[(Waiting, 3), (Running, 10), (Waiting, 13)]),
+            Some(Hang::Test),
+            "chạy 3 s + 3 s: quá hạn chạy 5 s"
+        );
+        assert_eq!(
+            timed(&[(Waiting, 1), (Running, 71), (Waiting, 72)]),
+            Some(Hang::Lock),
+            "một lần chờ khoá 70 s: quá hạn chờ 60 s"
+        );
     }
 
     /// Hạn chạy cộng dồn qua các lần chờ khoá (đồng hồ chỉ dừng, không đặt lại), và một lần chờ khoá quá
-    /// hạn chờ vẫn bị báo.
+    /// hạn chờ vẫn bị báo khi chưa có thông điệp kết thúc nó.
     #[test]
     fn watch_still_flags_overruns_and_stuck_lock_waits() {
         let (tx, rx) = mpsc::channel();
+        let start = Instant::now();
         for phase in [
             Phase::Waiting,
             Phase::Running,
             Phase::Waiting,
             Phase::Running,
         ] {
-            tx.send(phase).unwrap();
+            tx.send((phase, Instant::now())).unwrap();
         }
         assert_eq!(
-            watch(&rx, Phase::Running, LONG, SHORT),
+            watch(&rx, (Phase::Running, start), LONG, SHORT),
             Some(Hang::Test),
             "chạy quá hạn"
         );
         let (tx, rx) = mpsc::channel();
-        tx.send(Phase::Waiting).unwrap();
+        let start = Instant::now();
+        tx.send((Phase::Waiting, Instant::now())).unwrap();
         assert_eq!(
-            watch(&rx, Phase::Running, SHORT, LONG),
+            watch(&rx, (Phase::Running, start), SHORT, LONG),
             Some(Hang::Lock),
             "kẹt chờ khoá"
         );
@@ -467,10 +529,12 @@ mod tests {
         let previous = WATCHDOG.with(|slot| slot.replace(Some(tx)));
         drop(lock_gpu());
         WATCHDOG.with(|slot| *slot.borrow_mut() = previous);
+        let events: Vec<_> = rx.try_iter().collect();
         assert_eq!(
-            rx.try_iter().collect::<Vec<_>>(),
+            events.iter().map(|&(phase, _)| phase).collect::<Vec<_>>(),
             [Phase::Waiting, Phase::Running]
         );
+        assert!(events[0].1 <= events[1].1, "thời điểm theo thứ tự gửi");
 
         let (hangs, seen) = mpsc::channel();
         let watchdog = watched(LONG, LONG, move |hang| hangs.send(hang).unwrap());
@@ -478,7 +542,7 @@ mod tests {
         drop(watchdog);
         assert!(WATCHDOG.with(|slot| slot.borrow().is_none()));
         assert_eq!(
-            seen.recv_timeout(Duration::from_secs(10)),
+            seen.recv_timeout(GIVE_UP),
             Err(mpsc::RecvTimeoutError::Disconnected)
         );
     }
