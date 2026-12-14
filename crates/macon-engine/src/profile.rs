@@ -235,6 +235,8 @@ pub struct FrameStats {
     /// (`full_redraw`), ở MỌI lần thử còn khoá trùng, kể cả khi dãy khoá không đổi so với lần trước và khi
     /// khoá trùng nằm trong nhánh không đổi. Không gồm segment trong nội dung viewport (khối nguyên) và
     /// segment trong nhóm clip nằm hẳn ngoài đích (bộ vẽ bỏ qua, không vẽ gì). Chỉ tính ở mức đo khác `Off`.
+    /// Lần thử vẽ list hai lần (offscreen vẽ lại một lần khi atlas glyph đầy giữa khung) báo số của lần vẽ
+    /// sau, không cộng hai lần: vẫn là số khoá trùng của chính list đó.
     pub duplicate_segment_keys: u32,
 }
 
@@ -266,9 +268,11 @@ pub(crate) struct FrameWork {
 
 impl FrameWork {
     /// Ghi damage của một lần vẽ. Một lần thử có thể vẽ hai lần (offscreen vẽ lại khi atlas đầy); ảnh trả
-    /// về là của lần sau, nhưng nếu một lần là toàn khung thì cả lần thử là toàn khung.
+    /// về là của lần sau, nhưng nếu một lần là toàn khung thì cả lần thử là toàn khung. Số khoá trùng là
+    /// của list vẽ lần sau (cùng list với lần đầu): ghi đè, KHÔNG cộng, để một khoá trùng không bị đếm hai
+    /// lần khi vẽ lại.
     pub(crate) fn add_damage(&mut self, full: bool, rects: usize, px: u64, duplicates: u32) {
-        self.duplicate_segment_keys = self.duplicate_segment_keys.saturating_add(duplicates);
+        self.duplicate_segment_keys = duplicates;
         if self.full_redraw && !full {
             return;
         }

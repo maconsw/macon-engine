@@ -233,6 +233,12 @@ impl Gpu {
         self.damage.reused
     }
 
+    /// Làm atlas glyph hết chỗ (chỉ test): glyph CHƯA có trong atlas ở lần vẽ sau làm atlas đầy giữa khung.
+    #[cfg(test)]
+    pub(crate) fn fill_glyph_atlas(&mut self) {
+        self.text.fill_atlas();
+    }
+
     /// Như `headroom` nhưng tách `(gpu, cpu)` (xem `Accounting::headroom_split`).
     pub(super) fn headroom_split(&self, used_here: u64) -> (u64, u64) {
         self.acct.headroom_split(self.gpu_bytes_held(), used_here)

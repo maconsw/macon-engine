@@ -873,6 +873,62 @@ mod tests {
         assert!(!renderer.last_frame_stats().full_redraw);
     }
 
+    /// Codex e-d1-r3: atlas đầy giữa khung thì offscreen vẽ CÙNG list lần hai; `duplicate_segment_keys`
+    /// vẫn là số khoá trùng của list (2: một ở gốc, một trong segment), không gấp đôi.
+    #[test]
+    fn offscreen_atlas_retry_counts_duplicate_keys_once() {
+        use crate::damage::FullReason;
+        use crate::display_list::{RectPrimitive, SegmentKey, SegmentPrimitive, TextPrimitive};
+        use crate::geometry::{Point, Rect};
+        use crate::gpu::damage_tests::FONT;
+        use crate::text::TextStyle;
+        let _watchdog = crate::gpu::test_watchdog();
+        let Some(mut renderer) = software_renderer() else {
+            return;
+        };
+        let mut system = TextSystem::with_font_data(FONT.to_vec()).unwrap();
+        let rect = |x: f32| {
+            let mut list = DisplayList::new();
+            list.push_rect(RectPrimitive::new(
+                Rect::new(Point::new(x, 2.0), Size::new(4.0, 4.0)),
+                Color::WHITE,
+            ));
+            list
+        };
+        let seg = |key: u64, content: DisplayList| SegmentPrimitive::new(SegmentKey(key), content);
+        let mut inner = DisplayList::new();
+        inner.push_segment(seg(5, rect(10.0)));
+        inner.push_segment(seg(5, rect(16.0)));
+        let mut list = DisplayList::new();
+        list.push_segment(seg(1, rect(0.0)));
+        list.push_segment(seg(1, rect(4.0)));
+        list.push_segment(seg(2, inner));
+        let size = Size::new(48.0, 32.0);
+        renderer
+            .render(&list, size, 1.0, Color::BLACK, Some(&mut system))
+            .unwrap();
+        assert_eq!(renderer.last_frame_stats().duplicate_segment_keys, 2);
+        // Chữ mới (chưa có glyph trong atlas) cộng atlas hết chỗ: lần vẽ đầu đầy atlas, lần vẽ lại xong.
+        list.push_text(TextPrimitive::new(
+            Point::new(2.0, 10.0),
+            "Đ",
+            Color::WHITE,
+            TextStyle::new(14.0),
+        ));
+        renderer.gpu.fill_glyph_atlas();
+        renderer
+            .render(&list, size, 1.0, Color::BLACK, Some(&mut system))
+            .expect("vẽ lại sau khi atlas đầy phải thành công");
+        assert_eq!(
+            renderer.last_damage().full,
+            Some(FullReason::Atlas),
+            "lần thử phải đi đường vẽ lại vì atlas đầy"
+        );
+        let stats = renderer.last_frame_stats();
+        assert!(stats.full_redraw);
+        assert_eq!(stats.duplicate_segment_keys, 2, "khoá trùng bị đếm hai lần");
+    }
+
     /// Q5 (chủ dự án): segment vẽ đúng như nội dung đặt tại chỗ. Ảnh của list có segment (lồng, trong
     /// clip, trong viewport) giống hệt từng byte ảnh của bản trải phẳng (`model::flatten`, dựng bằng
     /// `iter_flat`).

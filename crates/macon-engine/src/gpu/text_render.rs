@@ -305,6 +305,15 @@ impl TextRenderer {
         self.atlas_full
     }
 
+    /// Chiếm hết chỗ của atlas đơn sắc (chỉ test). Glyph đã nạp vẫn dùng được (texture và `slots` giữ
+    /// nguyên); glyph mới không còn chỗ nên atlas đầy giữa khung, như khi atlas đầy thật.
+    #[cfg(test)]
+    pub(crate) fn fill_atlas(&mut self) {
+        self.packer = ShelfPacker::new(ATLAS_SIZE);
+        let filled = self.packer.allocate(ATLAS_SIZE, ATLAS_SIZE);
+        debug_assert!(filled.is_some(), "atlas rỗng phải nhận một ô cỡ cả atlas");
+    }
+
     /// Dàn `text`, nạp glyph còn thiếu vào atlas, ghi instance vào `out`. `room`: (chỗ GPU, chỗ CPU) tính bằng byte
     /// instance còn được ghi ở mỗi ngân sách (instance phải vừa cả hai): chữ dài hơn bị cắt TRƯỚC khi dàn/cấp phát, không
     /// phải sau. `record_ink`: có tính biên glyph cho damage không (chỉ khi bộ vẽ đang ghi damage).
