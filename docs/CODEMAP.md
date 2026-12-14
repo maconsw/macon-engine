@@ -177,10 +177,12 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/graphics/image.rs`: Ảnh làm nguồn vẽ (E5.3), phần thuần CPU: giải mã PNG có giới hạn và tay cầm có generation.
   - `src/graphics/mod.rs`: (gốc module, mô tả ở trên)
   - `src/graphics/path.rs`: Path 2D (E5.4), phần thuần CPU: dựng path có kiểm tra và tessellation bằng `lyon_tessellation`.
+  - `src/graphics/shadow_ref/tests.rs`: (test đơn vị)
+  - `src/graphics/shadow_ref.rs`: Tham chiếu CPU cho bóng đổ của hình chữ nhật bo góc (chỉ test, không thuộc API công khai, không đổi hành vi sản phẩm). Tất định, tính bằng `f64`, không cần GPU, không thêm phụ thuộc. Là đích so sánh cho bóng giải tích của bộ vẽ GPU (bóng ngoài/bóng trong của hình chữ nhật bo góc) và cho các test biên của chuỗi hiệu ứng.
 - Điểm vào (mục `pub` cấp tệp gốc): mod `gradient`, `image`, `path`
 - Phụ thuộc: `error`, `geometry`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 84
+- Test đơn vị trong module (`#[test]`): 105
 - Test tích hợp (`tests/`):
   - `image_decode.rs` (theo import; 20 test)
 

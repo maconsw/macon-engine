@@ -6,3 +6,5 @@ pub mod path;
 
 #[cfg(test)]
 mod golden_cpu;
+#[cfg(test)]
+pub(crate) mod shadow_ref;
