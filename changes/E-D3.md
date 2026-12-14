@@ -604,6 +604,17 @@ màu) thì tính lại chỗ. Phiên có `R` mà `R` bị thả giữa chừng c
   36/48, +3,60 %). Bằng chứng chính là bộ đếm tất định ở trên: đường cờ tắt không còn phép nhận chỗ hay đọc `R`
   nào mỗi hình/glyph/lớp, và mỗi bước so như `main`.
 
+**Quyết định của PM 2026-12-15** (Codex ed3a-r2, NÊN SỬA về tiêu chí `encode`; chỉ ghi văn bản, không đổi mã)
+
+- Tiêu chí con "pha `encode` |chênh| < 1 %" do brief của PM đặt ra, KHÔNG phải ngân sách của chủ dự án.
+- Ngân sách chính (a) "p50 `render` cờ tắt ≤ +2 % so với `main`" ĐẠT: trung vị ≤ +0,58 % ở mọi mức, cả hai
+  lượt (`perf1`, `perf2`; bảng trên).
+- Bằng chứng thay thế cho `encode`: bộ đếm tất định ở trên (phiên chữ khi `R` vắng: 0 lần đọc `R`, 0 lần
+  `admission`; mỗi `render` cờ tắt trên GPU: ≤ 1 lần đọc `R` ở đầu lần thử, 0 lần `admission`) cùng hai đột
+  biến bị bắt (`AbsentUsesAdmission`, `AdmitEachPrimitive`).
+- NỢ: đo lại `encode` trên máy ổn định hoặc RTX theo #116. Tiêu chí con giữ nguyên làm mục tiêu của lần đo
+  lại đó (không bỏ).
+
 **Bác bỏ** (kèm bằng chứng)
 
 - "Đọc kích thước `R` mỗi lần" là nguồn chi phí: không phải. Từ `103b878` (r2) `R` chỉ đọc một lần mỗi primitive
