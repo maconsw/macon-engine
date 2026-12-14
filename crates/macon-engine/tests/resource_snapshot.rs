@@ -68,7 +68,8 @@ fn stats_after(frames: usize, budget: Option<ResourceBudget>) -> Option<(Resourc
 
 /// Số đếm sau 1 và 3 khung của cảnh cố định, ngân sách mặc định. Texture viewport 40x40 + atlas 2048² R8
 /// = 4_194_304 + 6_400 byte giữ; mỗi khung tạo 4 buffer instance; viewport lồng chỉ vẽ một tầng nên
-/// pool chỉ có 1 texture.
+/// pool chỉ có 1 texture, và mỗi khung đếm đúng một viewport lồng bị bỏ (`viewports_skipped`, ADR 0017
+/// QĐ-10); ngoài ra không có gì bị bỏ.
 #[test]
 fn fixed_scene_stats_are_pinned() {
     let _wd = common::watchdog!();
@@ -76,18 +77,22 @@ fn fixed_scene_stats_are_pinned() {
         return;
     };
     assert_eq!(errors, 0);
-    let check = |stats: ResourceStats, buffers_created: u64| {
+    let check = |stats: ResourceStats, buffers_created: u64, frames: u64| {
         assert_eq!(stats.glyph_cache_entries, 10);
         assert_eq!(stats.viewport_textures, 1);
         assert_eq!(stats.viewport_textures_created, 1);
         assert_eq!(stats.buffers_created, buffers_created);
-        assert_eq!(stats.diagnostics, Diagnostics::default());
+        let d = stats.diagnostics;
+        assert_eq!(d.viewports_skipped, frames, "một viewport lồng mỗi khung");
+        let mut only_nested = Diagnostics::default();
+        only_nested.viewports_skipped = frames;
+        assert_eq!(d, only_nested);
         assert_eq!(stats.gpu_bytes_held, 4_194_304 + 6_400);
     };
-    check(one, 4);
+    check(one, 4, 1);
     let (three, errors) = stats_after(3, None).expect("renderer");
     assert_eq!(errors, 0);
-    check(three, 12);
+    check(three, 12, 3);
 }
 
 /// Ngân sách GPU: đích 200x100 (80000 B) + đọc về (hàng đệm 1024 B x 100) + atlas 4 MiB + chỗ cho đúng

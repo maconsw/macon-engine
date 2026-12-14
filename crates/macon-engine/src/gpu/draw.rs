@@ -240,6 +240,9 @@ impl Gpu {
                 }
                 Primitive::Viewport(viewport) => {
                     if !build.allow_viewports {
+                        // Viewport lồng trong viewport: bỏ qua (chỉ một tầng) nhưng đếm, để không bỏ im lặng
+                        // (ADR 0017 QĐ-10).
+                        self.acct.diagnostics.viewports_skipped += 1;
                         continue;
                     }
                     let Some((dst, size)) = viewport_placement(

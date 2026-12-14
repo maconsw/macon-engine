@@ -8,7 +8,7 @@
 //! được vẽ bằng atlas RGBA; COLR v1 và SVG KHÔNG vẽ được (không vẽ, được đếm trong
 //! `Diagnostics::glyphs_unsupported`). CHƯA hỗ trợ: ảnh/texture của ứng dụng, đường (path), gradient,
 //! đổ bóng, clip bo góc/path, blur, độ trong suốt cho cả nhóm, vẽ wgpu thô. Viewport lồng trong viewport bị bỏ qua
-//! (chỉ một tầng). Thứ tự vẽ là thứ tự thêm vào list.
+//! (chỉ một tầng) và được đếm ở `Diagnostics::viewports_skipped`. Thứ tự vẽ là thứ tự thêm vào list.
 //!
 //! # Cái bị bỏ thì đi đâu
 //! Không có primitive nào bị bỏ im lặng: glyph/viewport/hình bị bỏ vì giới hạn được đếm trong
@@ -156,8 +156,9 @@ impl TextPrimitive {
 
 /// Viewport nhúng: một display list vẽ vào texture riêng rồi ghép vào UI tại `rect`.
 ///
-/// Giới hạn: viewport lồng trong viewport bị bỏ qua; chỉ cắt theo `rect` (không bo góc); nội dung
-/// được vẽ lại mỗi khung; chuyển sự kiện chuột/phím vào nội dung do lớp UI làm.
+/// Giới hạn: viewport lồng trong viewport bị bỏ qua (mỗi lần bỏ cộng một vào
+/// `Diagnostics::viewports_skipped`); chỉ cắt theo `rect` (không bo góc); nội dung được vẽ lại mỗi
+/// khung; chuyển sự kiện chuột/phím vào nội dung do lớp UI làm.
 ///
 /// Viewport rỗng (không hữu hạn, kích thước 0) hoặc có cạnh vật lý lớn hơn giới hạn texture của GPU
 /// bị BỎ QUA có chủ ý, phần còn lại của khung vẫn vẽ bình thường. Lý do: đường cửa sổ không có kênh
