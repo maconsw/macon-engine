@@ -58,11 +58,11 @@ Adapter đo: llvmpipe (LLVM 15.0.7, 256 bit), Vulkan, `DeviceType::Cpu`.
 ## 5. Kết luận
 | Nền | Kết luận | Cơ sở |
 |---|---|---|
-| (a) Native, `Limits::default()` | **ĐẠT** | Đo trên llvmpipe/Vulkan: 1 ≤ 8 storage buffer ở fragment; 1,75 MiB ≪ 128 MiB; pipeline và bind group thật dựng được không lỗi. Chỉ đo một adapter (phần mềm). |
+| (a) Native, `Limits::default()` | **ĐẠT** | Đo trên llvmpipe/Vulkan: 1 ≤ 8 storage buffer ở fragment; 1,75 MiB ≪ 128 MiB; pipeline, buffer và bind group thật dựng được không lỗi (chỉ tạo tài nguyên, chưa submit lượt vẽ, chưa kiểm layout dữ liệu gradient). Chỉ đo một adapter (phần mềm). |
 | (b) WebGPU mặc định | **Chưa kết luận chính thức** | Chưa đọc đặc tả (mục 2). Bằng chứng gián tiếp thiên về ĐẠT: engine xin đúng `Limits::default()`, wgpu ghi giá trị đó được WebGPU bảo đảm. |
 | (c) Compatibility mode | **Chưa kiểm; có dấu hiệu KHÔNG đạt (Dawn cũ: 0 storage buffer ở fragment)** | Chưa biết chế độ đó có cho storage buffer ở fragment không. wgpu 31 chưa cài chế độ này và engine không yêu cầu nó; ADR 0018 QĐ-7 chỉ WebGPU. |
 
-Hệ quả cho chủ dự án: viết shader gradient bằng storage buffer là an toàn cho native. Với web, nên chốt (b) và (c) bằng đọc đặc tả và thử trình duyệt trước khi coi hết rủi ro; việc này không chặn bản native của WP-GRAD, chỉ chặn tuyên bố "chạy trên web".
+Hệ quả cho chủ dự án: trong cấu hình đã đo (llvmpipe/Vulkan, `Limits::default()`), nhu cầu storage buffer của gradient nằm trong giới hạn và probe tạo được pipeline, buffer, bind group; chưa có số đo nào cho adapter thật, backend khác, lượt vẽ chạy thật hay layout dữ liệu gradient, nên chưa rút ra kết luận rộng hơn cho native. Với web, nên chốt (b) và (c) bằng đọc đặc tả và thử trình duyệt trước khi coi hết rủi ro; việc này không chặn bản native của WP-GRAD, chỉ chặn tuyên bố "chạy trên web".
 
 Nếu (c) hoá ra KHÔNG cho storage buffer ở fragment và chủ dự án muốn hỗ trợ chế độ đó, phương án thay (chưa thiết kế, chưa đo, chi phí chỉ là hướng):
 - **Uniform buffer:** `max_uniform_buffer_binding_size` mặc định 64 KiB ⇒ tối đa 3.276 stop mỗi binding (so với 65.536), tức trần giảm khoảng 20 lần; mảng uniform theo quy tắc layout WGSL cần stride bội 16 B nên 20 B/stop phải đóng lại (chưa kiểm bằng thử). Đổi shader và bộ mã hoá stop, thêm cơ chế tách khung khi vượt trần.
