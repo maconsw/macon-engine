@@ -9,11 +9,23 @@
 //! không quay vòng; mỗi lần nhận mục mới, đổi nội dung ([`ResourceTable::bump_revision`]) hay thu
 //! hồi ([`ResourceTable::remove`]) lấy một giá trị mới. Thao tác thất bại không đổi bộ đếm.
 //!
+//! # Cạn revision (bão hoà)
+//! Bộ đếm tới [`SATURATED_REVISION`] (`u64::MAX`) thì **bão hoà**: mọi lần đổi sau đó (nhận mục,
+//! đổi nội dung, thu hồi) vẫn thành công và lấy đúng giá trị đó. Cạn revision không bao giờ chặn
+//! việc báo lỗi hay thu hồi. Từ lúc đó revision không còn phân biệt phiên bản: bên dùng revision
+//! (cache, damage) phải coi [`SATURATED_REVISION`] là **luôn không hợp lệ** (luôn hỏng). Người gọi
+//! sắp tạo nội dung mới (ghi GPU) hỏi trước bằng [`ResourceTable::reserve_revision`], hàm này báo lỗi
+//! khi không còn revision phân biệt.
+//!
 //! Tra cứu là O(1): chỉ số trực tiếp vào `Vec` rồi so generation.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::Error;
+
+/// Revision bão hoà: bộ đếm đã cạn. Không phân biệt phiên bản; bên dùng revision coi nó là luôn
+/// không hợp lệ.
+pub(crate) const SATURATED_REVISION: u64 = u64::MAX;
 
 /// Tay cầm thô của một mục trong [`ResourceTable`]: id bộ vẽ, chỉ số ô, thế hệ của ô.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -95,19 +107,23 @@ impl<T> ResourceTable<T> {
         self.revision
     }
 
-    /// Revision kế tiếp, chưa ghi vào bảng. Hết bộ đếm (không xảy ra trong thực tế) là lỗi, không
-    /// quay vòng.
-    fn next_revision(&self) -> Result<u64, Error> {
-        self.revision
-            .checked_add(1)
-            .ok_or_else(|| Error::Budget("resource revision counter is exhausted".into()))
+    /// Revision kế tiếp, chưa ghi vào bảng. Bão hoà ở [`SATURATED_REVISION`], không quay vòng, không
+    /// lỗi.
+    fn next_revision(&self) -> u64 {
+        self.revision.saturating_add(1)
     }
 
-    /// Kiểm trước, không cấp (bộ đếm không đổi), rằng bảng còn cấp được một revision mới. Người gọi
-    /// gọi nó TRƯỚC việc không hoàn tác được (ghi GPU) rồi mới [`insert`](Self::insert) hay
-    /// [`bump_revision`](Self::bump_revision), để lỗi hết bộ đếm không tới sau khi nội dung đã đổi.
+    /// Kiểm trước, không cấp (bộ đếm không đổi), rằng bảng còn cấp được một revision **phân biệt**
+    /// (nhỏ hơn [`SATURATED_REVISION`] hoặc bằng nó lần đầu). Người tạo nội dung mới (ghi GPU) gọi
+    /// nó TRƯỚC việc không hoàn tác được; bộ đếm đã bão hoà ⇒ `Err(Budget)`. Báo lỗi và thu hồi
+    /// không gọi hàm này: chúng luôn thành công (xem mục "Cạn revision" của module).
     pub(crate) fn reserve_revision(&self) -> Result<(), Error> {
-        self.next_revision().map(|_| ())
+        if self.revision == SATURATED_REVISION {
+            return Err(Error::Budget(
+                "resource revision counter is exhausted".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Đặt revision lớn nhất đã cấp (chỉ cho test biên bộ đếm ở module khác).
@@ -124,7 +140,7 @@ impl<T> ResourceTable<T> {
 
     /// Nhận `value`, trả tay cầm mới. Hết chỉ số ô thì `Err(Budget)` và bảng không đổi.
     pub(crate) fn insert(&mut self, value: T) -> Result<RawHandle, Error> {
-        let revision = self.next_revision()?;
+        let revision = self.next_revision();
         let index = match self.free.pop() {
             Some(index) => index,
             None => {
@@ -189,21 +205,23 @@ impl<T> ResourceTable<T> {
         self.entry(handle).map(|entry| entry.revision)
     }
 
-    /// Đổi nội dung của `handle`: cấp revision mới và trả nó. Tay cầm sai thì `Err`, bộ đếm không đổi.
+    /// Đổi nội dung của `handle`: cấp revision mới (bão hoà) và trả nó. Chỉ lỗi khi tay cầm sai; khi
+    /// đó bộ đếm không đổi.
     pub(crate) fn bump_revision(&mut self, handle: RawHandle) -> Result<u64, Error> {
         let position = self.position(handle)?;
-        let revision = self.next_revision()?;
+        let revision = self.next_revision();
         let entry = self.slots[position].entry.as_mut().ok_or_else(released)?;
         entry.revision = revision;
         self.revision = revision;
         Ok(revision)
     }
 
-    /// Thu hồi ô, trả giá trị và revision mới (huỷ là một lần đổi nội dung). Tay cầm cũ không còn
-    /// hợp lệ: gọi lần hai là `Err(InvalidHandle)`, bộ đếm không đổi.
+    /// Thu hồi ô, trả giá trị và revision mới (huỷ là một lần đổi nội dung; bão hoà, nên cạn revision
+    /// không chặn thu hồi). Tay cầm cũ không còn hợp lệ: gọi lần hai là `Err(InvalidHandle)`, bộ đếm
+    /// không đổi.
     pub(crate) fn remove(&mut self, handle: RawHandle) -> Result<Removed<T>, Error> {
         let position = self.position(handle)?;
-        let revision = self.next_revision()?;
+        let revision = self.next_revision();
         let slot = &mut self.slots[position];
         let entry = slot.entry.take().ok_or_else(released)?;
         // Ô hết generation bị loại: không vào danh sách rảnh, tay cầm cũ không bao giờ trùng mới.

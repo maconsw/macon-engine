@@ -177,24 +177,32 @@ fn failed_operations_do_not_change_the_revision_counter() {
     assert_eq!(table.last_revision(), before);
 }
 
+/// Codex wp-t1-r2 #2: cạn revision là trạng thái bão hoà. Chỉ `reserve_revision` (hỏi trước khi
+/// tạo nội dung mới) báo lỗi; đổi nội dung và thu hồi vẫn thành công với `SATURATED_REVISION`.
 #[test]
-fn exhausted_revision_counter_is_an_error_and_changes_nothing() {
+fn exhausted_revision_counter_saturates_and_never_blocks_removal() {
     let mut table = table();
     let a = table.insert(1).expect("insert");
-    table.set_last_revision(u64::MAX - 1);
+    let b = table.insert(2).expect("insert");
+    // Sát cạn: còn đúng một revision phân biệt, và nó là giá trị bão hoà.
+    table.set_last_revision(SATURATED_REVISION - 1);
     assert_eq!(table.reserve_revision(), Ok(()));
-    table.set_last_revision(u64::MAX);
+    assert_eq!(table.bump_revision(a), Ok(SATURATED_REVISION));
+    // Tại cạn: không còn revision phân biệt; hỏi trước báo lỗi và không đổi gì.
     assert!(matches!(table.reserve_revision(), Err(Error::Budget(_))));
+    assert_eq!(table.last_revision(), SATURATED_REVISION);
+    // Đổi nội dung, thu hồi và nhận mục vẫn thành công, revision giữ ở mức bão hoà.
+    assert_eq!(table.bump_revision(b), Ok(SATURATED_REVISION));
+    let removed = table.remove(a).expect("removal is never blocked");
+    assert_eq!((removed.value, removed.revision), (1, SATURATED_REVISION));
+    assert!(matches!(table.remove(a), Err(Error::InvalidHandle(_))));
+    let c = table.insert(3).expect("insert");
+    assert_eq!(table.revision(c), Ok(SATURATED_REVISION));
+    assert_eq!(table.remove(b).map(|r| r.revision), Ok(SATURATED_REVISION));
     assert_eq!(
-        table.last_revision(),
-        u64::MAX,
-        "reserve_revision changes nothing"
+        (table.len(), table.last_revision()),
+        (1, SATURATED_REVISION)
     );
-    assert!(matches!(table.insert(2), Err(Error::Budget(_))));
-    assert!(matches!(table.bump_revision(a), Err(Error::Budget(_))));
-    assert!(matches!(table.remove(a), Err(Error::Budget(_))));
-    assert_eq!((table.len(), table.slot_count()), (1, 1));
-    assert_eq!(table.get(a), Ok(&1));
 }
 
 /// Số đo cho `changes/WP-T1.md` (không phải cổng CI): p50/p95 thời gian của 100.000 lần tra cứu

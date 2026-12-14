@@ -735,6 +735,88 @@ fn destroy_after_device_loss_is_ok_and_returns_the_slot() {
     assert_eq!((s.used, s.open_grants, t.len()), (0, 0, 0));
 }
 
+/// Codex wp-t1-r2 #2: chính sách cạn revision. Sát cạn (`MAX - 1`): tạo và cập nhật còn được (lấy
+/// giá trị bão hoà). Tại cạn: tạo và cập nhật bị từ chối trước mọi thao tác GPU (test
+/// `exhausted_revision_counter_fails_before_any_gpu_work`), nhưng sự kiện `Failed` vẫn phát và huỷ
+/// vẫn thu hồi, với revision bão hoà.
+#[test]
+fn revision_saturation_never_blocks_failure_events_or_destroy() {
+    use crate::resource::table::SATURATED_REVISION;
+
+    // Sát cạn, tạo: lấy revision cuối cùng.
+    let mut l = ledger(1 << 20, 1 << 20);
+    let mut t = textures();
+    t.table.set_last_revision(SATURATED_REVISION - 1);
+    let created = create(&mut t, &mut l, &image(2, 2, [5; 4])).expect("create near exhaustion");
+    assert_eq!(t.revision(created), Ok(SATURATED_REVISION));
+    // Tại cạn: lần tạo lỗi trên GPU vẫn phát `Failed` (không mất sự kiện, trạng thái đổi).
+    let change = t
+        .resolve(created, TextureOp::Create, Err(TextureFailure::OutOfMemory))
+        .expect("Failed is still reported");
+    assert_eq!(
+        change,
+        StatusChange {
+            texture: created,
+            status: TextureStatus::Failed(TextureFailure::OutOfMemory),
+            revision: SATURATED_REVISION,
+        }
+    );
+    assert_eq!(
+        t.status(created),
+        Ok(TextureStatus::Failed(TextureFailure::OutOfMemory))
+    );
+    // Tại cạn: huỷ vẫn thu hồi slot.
+    let destroyed = t
+        .destroy(&mut l, created, 0)
+        .expect("destroy at exhaustion");
+    assert_eq!(destroyed.revision(), SATURATED_REVISION);
+    destroyed.release(&mut l).expect("confirm");
+    assert_eq!((t.len(), l.used()), (0, 0));
+
+    // Sát cạn, cập nhật; rồi tại cạn: cập nhật lỗi trên GPU vẫn phát `Failed`, huỷ vẫn trả byte.
+    let mut l = ledger(1 << 20, 1 << 20);
+    let mut t = textures();
+    let handle = create(&mut t, &mut l, &image(2, 2, [5; 4])).expect("create");
+    t.resolve(handle, TextureOp::Create, Ok(()));
+    t.table.set_last_revision(SATURATED_REVISION - 1);
+    let updated = t
+        .update(&mut l, &NoPins, handle, (0, 0), &image(1, 1, [1; 4]), write)
+        .expect("update near exhaustion");
+    assert_eq!(updated, SATURATED_REVISION);
+    assert!(matches!(
+        t.update(&mut l, &NoPins, handle, (0, 0), &image(1, 1, [2; 4]), write),
+        Err(Error::Budget(_))
+    ));
+    let change = t
+        .resolve(handle, TextureOp::Update, Err(TextureFailure::Validation))
+        .expect("Failed is still reported");
+    assert_eq!(
+        (change.status, change.revision),
+        (
+            TextureStatus::Failed(TextureFailure::Validation),
+            SATURATED_REVISION
+        )
+    );
+    assert_eq!(l.held(ResourceKind::AppTexture), 16);
+    let destroyed = t.destroy(&mut l, handle, 1).expect("destroy at exhaustion");
+    assert_eq!(destroyed.revision(), SATURATED_REVISION);
+    destroyed.release(&mut l).expect("confirm");
+    l.complete_up_to(1);
+    assert_eq!((t.len(), l.used()), (0, 0));
+
+    // Tại cạn, texture `Ready` vẫn huỷ được.
+    let mut l = ledger(1 << 20, 1 << 20);
+    let mut t = textures();
+    let ready = create(&mut t, &mut l, &image(2, 2, [5; 4])).expect("create");
+    t.resolve(ready, TextureOp::Create, Ok(()));
+    t.table.set_last_revision(SATURATED_REVISION);
+    let destroyed = t.destroy(&mut l, ready, 0).expect("destroy at exhaustion");
+    assert_eq!(destroyed.revision(), SATURATED_REVISION);
+    destroyed.release(&mut l).expect("confirm");
+    assert_eq!(l.maintain(), 16);
+    assert_eq!((t.len(), l.used()), (0, 0));
+}
+
 #[test]
 fn a_thousand_create_destroy_cycles_do_not_leak() {
     let mut l = ledger(1 << 20, 1 << 20);

@@ -481,8 +481,8 @@ impl<G> Textures<G> {
         Ok(revision)
     }
 
-    /// Huỷ `texture` ở mọi trạng thái (H1: tay cầm chết ngay), kể cả sau mất device (`Ok`, slot
-    /// trả lại). Byte GPU chuyển sang trạng thái Releasing của sổ; phần
+    /// Huỷ `texture` ở mọi trạng thái (H1: tay cầm chết ngay), kể cả sau mất device và khi bộ đếm
+    /// revision đã cạn (`Ok`, slot trả lại). Byte GPU chuyển sang trạng thái Releasing của sổ; phần
     /// GPU trả cho chủ trong [`Destroyed`], và byte chỉ rời sổ sau khi chủ gọi
     /// [`Destroyed::release`] và GPU đã xong submit `last_submit` (H2, H3). Lần hai ⇒
     /// `InvalidHandle`.
@@ -558,10 +558,14 @@ impl<G> Textures<G> {
             return None;
         }
         entry.status = status;
+        // Tay cầm vừa tra thành công nên hai lời gọi dưới đây không lỗi; `bump_revision` bão hoà nên
+        // cạn revision không làm mất sự kiện `Failed` (revision báo ra khi đó là
+        // `SATURATED_REVISION`, mà bên dùng coi là luôn không hợp lệ).
         let revision = match status {
-            TextureStatus::Failed(_) => self.table.bump_revision(texture.0).ok()?,
-            _ => self.table.revision(texture.0).ok()?,
-        };
+            TextureStatus::Failed(_) => self.table.bump_revision(texture.0),
+            _ => self.table.revision(texture.0),
+        }
+        .ok()?;
         Some(StatusChange {
             texture,
             status,
