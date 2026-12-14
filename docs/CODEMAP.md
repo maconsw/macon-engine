@@ -188,7 +188,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): mod `gradient`, `image`, `path`, `texture`
 - Phụ thuộc: `error`, `geometry`, `memory`, `resource`
 - Được dùng bởi: `gpu`, `offscreen`
-- Test đơn vị trong module (`#[test]`): 154
+- Test đơn vị trong module (`#[test]`): 156
 - Test tích hợp (`tests/`):
   - `image_decode.rs` (theo import; 20 test)
 
