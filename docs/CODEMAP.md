@@ -642,7 +642,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Clock for ManualClock` (`src/time.rs:66`): `now`
 - Phụ thuộc: (không module nào trong crate)
 - Được dùng bởi: `gpu`, `headless`, `offscreen`, `platform`, `profile`, `runtime`
-- Test đơn vị trong module (`#[test]`): 3
+- Test đơn vị trong module (`#[test]`): 4
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## Test tích hợp không ghép được với module nào

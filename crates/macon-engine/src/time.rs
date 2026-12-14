@@ -100,4 +100,17 @@ mod tests {
         let b = SystemClock.now();
         assert!(b >= a);
     }
+
+    /// Chỉ native. Seam trên native là CHÍNH `std::time::Instant` (re-export, không bọc): giá trị dùng lẫn được và
+    /// `Instant::now()` không tốn thêm gì so với std. Dòng gán dưới là bằng chứng lúc biên dịch.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn native_seam_is_std_instant() {
+        let seam: std::time::Instant = Instant::now();
+        assert_eq!(
+            std::any::TypeId::of::<Instant>(),
+            std::any::TypeId::of::<std::time::Instant>()
+        );
+        assert!(seam <= std::time::Instant::now());
+    }
 }
