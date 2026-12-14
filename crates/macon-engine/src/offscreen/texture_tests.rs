@@ -656,6 +656,76 @@ fn offscreen_texture_update_storm_keeps_pending_uploads_capped() {
     assert_eq!(held(&r), base);
 }
 
+/// Codex wpt2-r3 #2, biên của trần upload: khi không còn gì chờ, MỘT lần ghi lớn hơn
+/// `MAX_PENDING_UPLOAD_BYTES` (texture 4097×4096, 64 MiB + 16 KiB) được nhận nguyên, không chờ GPU;
+/// byte chờ bằng đúng lần ghi đó (trần thực tế `max(64 MiB, cỡ một lần ghi)`). Lần ghi kế tiếp (vùng
+/// 4×4) đưa tổng vượt trần nên kho chờ GPU đúng một lần trước khi ghi; byte chờ còn đúng lần ghi nhỏ.
+/// Nội dung đọc ngược là ảnh lớn với vùng 4×4 đã thay; sổ chỉ có byte của texture; huỷ trả hết.
+#[test]
+fn offscreen_texture_single_write_over_upload_cap_is_taken_whole() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    frame(&mut r);
+    let base = held(&r);
+    assert_eq!(r.gpu.textures.upload_pending(), 0, "nothing waits");
+    let (width, height) = (4_097, 4_096);
+    let bytes = u64::from(width) * u64::from(height) * 4;
+    assert!(bytes > crate::gpu::MAX_PENDING_UPLOAD_BYTES);
+    let big = image(width, height, [10, 20, 30, 255]);
+    let idles = r.gpu.textures.idle_count();
+    let texture = r.create_texture(&big).expect("create over the cap");
+    assert_eq!(
+        r.gpu.textures.upload_pending(),
+        bytes,
+        "one write over the cap is taken whole"
+    );
+    assert_eq!(
+        r.gpu.textures.idle_count(),
+        idles,
+        "nothing was pending: no wait"
+    );
+    assert_eq!(held(&r), base + bytes, "only the texture is held");
+
+    let (origin, side) = ((8, 8), 4);
+    let patch = image(side, side, [200, 100, 50, 255]);
+    r.update_texture(texture, origin, &patch).expect("update");
+    assert_eq!(
+        r.gpu.textures.idle_count(),
+        idles + 1,
+        "the total would pass the cap: one wait before the write"
+    );
+    assert_eq!(
+        r.gpu.textures.upload_pending(),
+        u64::from(side * side * 4),
+        "only the small write waits"
+    );
+    assert_eq!(held(&r), base + bytes, "only the texture is held");
+
+    let mut expected = big.rgba().to_vec();
+    let row = width as usize * 4;
+    for y in origin.1..origin.1 + side {
+        let start = y as usize * row + origin.0 as usize * 4;
+        expected[start..start + side as usize * 4]
+            .copy_from_slice(&patch.rgba()[..side as usize * 4]);
+    }
+    let read = read_texture(&r, texture);
+    // So bằng `==` (memcmp): vòng lặp phần tử trên 64 MiB chậm ở bản debug; chỉ tìm chỗ lệch khi hỏng.
+    if read != expected {
+        let first = read.iter().zip(&expected).position(|(a, b)| a != b);
+        panic!(
+            "content differs: {} vs {} bytes, first at {first:?}",
+            read.len(),
+            expected.len()
+        );
+    }
+    frame(&mut r);
+    assert_eq!(status(&r, texture), TextureStatus::Ready);
+    assert_eq!(r.gpu.textures.upload_pending(), 0);
+    r.destroy_texture(texture).expect("destroy");
+    frame(&mut r);
+    assert_eq!(held(&r), base);
+}
+
 /// Codex wpt2-r2 #4 (bench, không phải cổng CI): huỷ hàng loạt N texture 1×1 trong một khung, N = 1k,
 /// 10k, 100k, theo hai kịch bản: (a) texture đã công bố (một lần `render` sau khi tạo), (b) texture
 /// tạo rồi huỷ trong cùng khung (kết quả GPU và damage còn chờ công bố); mỗi cỡ lấy nhỏ nhất của ba
