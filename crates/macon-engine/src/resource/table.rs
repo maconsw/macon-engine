@@ -17,8 +17,17 @@
 //! sắp tạo nội dung mới (ghi GPU) hỏi trước bằng [`ResourceTable::reserve_revision`], hàm này báo lỗi
 //! khi không còn revision phân biệt.
 //!
+//! # Dành ô trước (Codex wp-t1-r3 #1)
+//! Ô của bảng là tài nguyên không đảo ngược được sau khi đối tượng GPU đã tồn tại. Người gọi sắp
+//! tạo đối tượng GPU dành ô **trước** bằng [`ResourceTable::reserve_slot`] (hàm duy nhất của bảng có
+//! thể báo "bảng đầy"), rồi sau khi đối tượng tồn tại điền ô bằng [`ResourceTable::insert_reserved`],
+//! hàm **không thể lỗi**. Bỏ việc trước khi điền thì trả ô bằng [`ResourceTable::cancel_reservation`].
+//! [`SlotReservation`] không `Clone`, không `Copy`, và mang kiểu phần tử của bảng, nên mỗi chỗ dành
+//! được dùng đúng một lần và chỉ trên bảng cùng kiểu.
+//!
 //! Tra cứu là O(1): chỉ số trực tiếp vào `Vec` rồi so generation.
 
+use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::Error;
@@ -60,12 +69,30 @@ pub(crate) struct Removed<T> {
     pub(crate) revision: u64,
 }
 
+/// Một ô đã dành, chưa điền (xem mục "Dành ô trước" của module). Chỉ [`ResourceTable::reserve_slot`]
+/// dựng được; chỉ [`ResourceTable::insert_reserved`], [`ResourceTable::retire_reserved`] và
+/// [`ResourceTable::cancel_reservation`] tiêu thụ được. Bỏ mà không tiêu thụ thì ô nằm lại (sai về
+/// phía an toàn: bảng nhỏ đi một ô, không bao giờ cấp trùng).
+#[must_use = "a reserved slot is lost until it is filled, retired or cancelled"]
+#[derive(Debug)]
+pub(crate) struct SlotReservation<T> {
+    index: u32,
+    /// Ô mới đẩy vào cuối `slots` (chưa từng cấp tay cầm nào); huỷ thì bỏ hẳn nếu nó vẫn ở cuối.
+    fresh: bool,
+    table: PhantomData<fn() -> T>,
+}
+
 /// Bảng generational của một bộ vẽ: cấp, tra và thu hồi ô; không kế toán byte.
 pub(crate) struct ResourceTable<T> {
     context: u64,
     slots: Vec<Slot<T>>,
     free: Vec<u32>,
     live: usize,
+    /// Số ô đã dành, chưa điền.
+    reserved: usize,
+    /// Số ô có người (sống + đã dành) tối đa. Ngoài test là không giới hạn: chỉ hết chỉ số `u32`
+    /// mới làm bảng đầy.
+    max_occupied: usize,
     /// Giá trị `content_revision` lớn nhất đã cấp (0: chưa cấp lần nào).
     revision: u64,
 }
@@ -78,8 +105,16 @@ impl<T> ResourceTable<T> {
             slots: Vec::new(),
             free: Vec::new(),
             live: 0,
+            reserved: 0,
+            max_occupied: usize::MAX,
             revision: 0,
         }
+    }
+
+    /// Giới hạn số ô có người (sống + đã dành), để test ép "bảng đầy" mà không cấp hàng tỉ mục.
+    #[cfg(test)]
+    pub(crate) fn set_max_occupied(&mut self, max: usize) {
+        self.max_occupied = max;
     }
 
     /// Id bộ vẽ của bảng.
@@ -132,36 +167,82 @@ impl<T> ResourceTable<T> {
         self.revision = revision;
     }
 
-    /// Bảng còn nhận được mục mới không (còn ô rảnh, hoặc chỉ số ô mới còn vừa `u32`). Để người gọi
-    /// kiểm TRƯỚC khi làm việc tốn kém (tạo tài nguyên GPU).
-    pub(crate) fn can_insert(&self) -> bool {
-        !self.free.is_empty() || u32::try_from(self.slots.len()).is_ok()
-    }
-
-    /// Nhận `value`, trả tay cầm mới. Hết chỉ số ô thì `Err(Budget)` và bảng không đổi.
-    pub(crate) fn insert(&mut self, value: T) -> Result<RawHandle, Error> {
-        let revision = self.next_revision();
-        let index = match self.free.pop() {
-            Some(index) => index,
+    /// Dành một ô cho mục sắp có. Hàm **duy nhất** của bảng báo "bảng đầy": hết chỉ số ô (hoặc chạm
+    /// giới hạn của test) ⇒ `Err(Budget)` và bảng không đổi. Gọi TRƯỚC khi tạo đối tượng GPU.
+    pub(crate) fn reserve_slot(&mut self) -> Result<SlotReservation<T>, Error> {
+        if self.live + self.reserved >= self.max_occupied {
+            return Err(table_full());
+        }
+        let (index, fresh) = match self.free.pop() {
+            Some(index) => (index, false),
             None => {
-                let index = u32::try_from(self.slots.len())
-                    .map_err(|_| Error::Budget("too many resources".into()))?;
+                let index = u32::try_from(self.slots.len()).map_err(|_| table_full())?;
                 self.slots.push(Slot {
                     generation: 0,
                     entry: None,
                 });
-                index
+                (index, true)
             }
         };
-        let slot = &mut self.slots[slot_position(index)];
-        slot.entry = Some(Entry { value, revision });
+        self.reserved += 1;
+        Ok(SlotReservation {
+            index,
+            fresh,
+            table: PhantomData,
+        })
+    }
+
+    /// Điền ô đã dành bằng `value`, trả tay cầm mới. **Không thể lỗi**: ô đã được dành bởi chính
+    /// bảng này (kiểu phần tử trùng) và chưa dùng (chỗ dành bị tiêu thụ). Lấy revision mới (bão hoà).
+    pub(crate) fn insert_reserved(&mut self, slot: SlotReservation<T>, value: T) -> RawHandle {
+        let revision = self.next_revision();
+        let cell = &mut self.slots[slot_position(slot.index)];
+        cell.entry = Some(Entry { value, revision });
+        self.reserved -= 1;
         self.live += 1;
         self.revision = revision;
-        Ok(RawHandle {
+        RawHandle {
             context: self.context,
-            index,
-            generation: slot.generation,
-        })
+            index: slot.index,
+            generation: cell.generation,
+        }
+    }
+
+    /// Bỏ chỗ dành mà không điền (việc tạo bị bỏ trước khi đối tượng tồn tại): ô trở lại như trước
+    /// khi dành (ô mới ở cuối bị bỏ hẳn, nên số ô không tăng), không tay cầm nào được cấp.
+    pub(crate) fn cancel_reservation(&mut self, slot: SlotReservation<T>) {
+        self.reserved -= 1;
+        if slot.fresh && slot_position(slot.index) == self.slots.len() - 1 {
+            self.slots.pop();
+        } else {
+            self.free.push(slot.index);
+        }
+    }
+
+    /// Dùng ô đã dành làm **định danh** cho một mục không bao giờ sống (đi thẳng vào giải phóng), rồi
+    /// thu hồi ô ngay như [`remove`](Self::remove): tay cầm trả về là duy nhất và không bao giờ tra
+    /// được. **Không thể lỗi**; không đổi bộ đếm revision (mục chưa từng có nội dung).
+    pub(crate) fn retire_reserved(&mut self, slot: SlotReservation<T>) -> RawHandle {
+        let cell = &mut self.slots[slot_position(slot.index)];
+        let handle = RawHandle {
+            context: self.context,
+            index: slot.index,
+            generation: cell.generation,
+        };
+        if let Some(next) = cell.generation.checked_add(1) {
+            cell.generation = next;
+            self.free.push(slot.index);
+        }
+        self.reserved -= 1;
+        handle
+    }
+
+    /// Nhận `value`, trả tay cầm mới: [`reserve_slot`](Self::reserve_slot) rồi
+    /// [`insert_reserved`](Self::insert_reserved). Bảng đầy thì `Err(Budget)` và bảng không đổi.
+    /// Chỉ dùng khi không có việc không hoàn tác nào giữa hai bước.
+    pub(crate) fn insert(&mut self, value: T) -> Result<RawHandle, Error> {
+        let slot = self.reserve_slot()?;
+        Ok(self.insert_reserved(slot, value))
     }
 
     /// Vị trí ô của `handle` nếu nó còn hợp lệ.
@@ -253,6 +334,10 @@ impl<T> ResourceTable<T> {
             ))
         })
     }
+}
+
+fn table_full() -> Error {
+    Error::Budget("too many resources".into())
 }
 
 fn released() -> Error {

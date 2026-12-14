@@ -205,6 +205,57 @@ fn exhausted_revision_counter_saturates_and_never_blocks_removal() {
     );
 }
 
+/// Codex wp-t1-r3 #1: dành ô trước. Bảng đầy chỉ lộ ở `reserve_slot`; điền ô đã dành không thể lỗi
+/// kể cả khi bảng đầy lúc đó; huỷ chỗ dành trả bảng về như cũ (số ô không tăng).
+#[test]
+fn reserved_slots_fill_without_error_and_cancel_without_growth() {
+    let mut table = table();
+    let a = table.insert('a').expect("insert");
+    table.set_max_occupied(2);
+    let slot = table.reserve_slot().expect("one slot left");
+    assert!(
+        matches!(table.reserve_slot(), Err(Error::Budget(_))),
+        "full: one live, one reserved"
+    );
+    assert!(matches!(table.insert('x'), Err(Error::Budget(_))));
+    assert_eq!((table.len(), table.slot_count()), (1, 2));
+    // Bảng đầy nhưng ô đã dành: điền được, không lỗi.
+    let b = table.insert_reserved(slot, 'b');
+    assert_eq!(table.get(b), Ok(&'b'));
+    let revision = table.last_revision();
+    // Huỷ chỗ dành của ô mới: bảng không phình; huỷ chỗ dành của ô rảnh: ô trở lại rảnh.
+    table.set_max_occupied(usize::MAX);
+    let fresh = table.reserve_slot().expect("slot");
+    assert_eq!(table.slot_count(), 3);
+    table.cancel_reservation(fresh);
+    assert_eq!(table.slot_count(), 2);
+    table.remove(a).expect("remove");
+    let reused = table.reserve_slot().expect("free slot");
+    table.cancel_reservation(reused);
+    let c = table.insert('c').expect("insert");
+    assert_eq!(c.index, a.index, "the cancelled free slot is free again");
+    assert_ne!(c, a);
+    assert_eq!(table.slot_count(), 2);
+    assert!(table.last_revision() > revision);
+}
+
+/// Ô đã dành dùng làm định danh cho mục không bao giờ sống: tay cầm duy nhất, không bao giờ tra được,
+/// ô được thu hồi ngay; bộ đếm revision không đổi.
+#[test]
+fn retired_reservation_yields_a_unique_dead_handle() {
+    let mut table = table::<u8>();
+    let slot = table.reserve_slot().expect("slot");
+    let revision = table.last_revision();
+    let dead = table.retire_reserved(slot);
+    assert!(matches!(table.get(dead), Err(Error::InvalidHandle(_))));
+    assert_eq!(table.last_revision(), revision);
+    let live = table.insert(7).expect("insert");
+    assert_eq!(live.index, dead.index, "the slot is reused");
+    assert_ne!(live, dead, "with a new generation");
+    assert!(matches!(table.remove(dead), Err(Error::InvalidHandle(_))));
+    assert_eq!(table.get(live), Ok(&7));
+}
+
 /// Số đo cho `changes/WP-T1.md` (không phải cổng CI): p50/p95 thời gian của 100.000 lần tra cứu
 /// ngẫu nhiên, với bảng 1.000 và 100.000 mục sống (tra cứu O(1): hai cỡ phải cho cùng bậc ns/lần).
 /// Chạy: `cargo test --release -p macon-engine --lib lookup_timing -- --ignored --nocapture`.

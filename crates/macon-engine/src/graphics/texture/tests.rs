@@ -14,7 +14,7 @@ fn image(width: u32, height: u32, texel: [u8; 4]) -> DecodedImage {
 }
 
 fn ledger(max_gpu: u64, max_cpu: u64) -> ResourceLedger {
-    ResourceLedger::new(next_renderer_id(), ResourceBudget::new(max_gpu, max_cpu))
+    ResourceLedger::new(ResourceBudget::new(max_gpu, max_cpu))
 }
 
 fn textures() -> Textures<Vec<u8>> {
@@ -475,12 +475,13 @@ fn destroy_works_in_every_state_and_releases_through_the_pending_queue() {
         (0, 32)
     );
     // Bảo trì sau khi GPU xong trả byte.
-    assert_eq!(l.complete_up_to(3), 16);
-    assert_eq!(l.complete_up_to(4), 16);
+    assert_eq!(l.complete_up_to(0, 3), 16);
+    assert_eq!(l.complete_up_to(0, 4), 16);
     assert_eq!(l.used(), 0);
 }
 
 /// Đối tượng GPU giả: ghi lại lúc bị thả.
+#[derive(Debug)]
 struct FakeGpu(std::rc::Rc<std::cell::Cell<bool>>);
 
 impl Drop for FakeGpu {
@@ -513,8 +514,8 @@ fn destroyed_texture_bytes_stay_in_used_while_the_owner_holds_the_gpu_object() {
         }
         let destroyed = t.destroy(&mut l, handle, 3).expect("destroy");
         // GPU xong mọi submit, bảo trì chạy nhiều lần: đối tượng còn sống ⇒ byte còn trong sổ.
-        assert_eq!(l.complete_up_to(3), 0, "{case}: nothing freed");
-        assert_eq!(l.complete_up_to(u64::MAX), 0, "{case}: nothing freed");
+        assert_eq!(l.complete_up_to(0, 3), 0, "{case}: nothing freed");
+        assert_eq!(l.complete_up_to(0, u64::MAX), 0, "{case}: nothing freed");
         assert_eq!(l.maintain(), 0, "{case}");
         assert!(alive.get(), "{case}");
         assert_eq!(
@@ -603,7 +604,7 @@ fn create_and_update_results_resolve_in_any_order_with_exact_accounting() {
                     "{case}: destroy"
                 );
                 destroyed.release(&mut l).expect("confirm");
-                l.complete_up_to(1);
+                l.complete_up_to(0, 1);
                 assert_eq!(l.used(), 0, "{case}: closed");
             }
         }
@@ -801,7 +802,7 @@ fn revision_saturation_never_blocks_failure_events_or_destroy() {
     let destroyed = t.destroy(&mut l, handle, 1).expect("destroy at exhaustion");
     assert_eq!(destroyed.revision(), SATURATED_REVISION);
     destroyed.release(&mut l).expect("confirm");
-    l.complete_up_to(1);
+    l.complete_up_to(0, 1);
     assert_eq!((t.len(), l.used()), (0, 0));
 
     // Tại cạn, texture `Ready` vẫn huỷ được.
@@ -832,10 +833,10 @@ fn a_thousand_create_destroy_cycles_do_not_leak() {
             .release(&mut l)
             .expect("confirm");
         if cycle % 10 == 0 {
-            l.complete_up_to(cycle);
+            l.complete_up_to(0, cycle);
         }
     }
-    l.complete_up_to(1_000);
+    l.complete_up_to(0, 1_000);
     let s = l.snapshot();
     assert_eq!(
         (s.used, s.cpu_reserved, s.live, s.open_grants),
@@ -843,6 +844,498 @@ fn a_thousand_create_destroy_cycles_do_not_leak() {
     );
     assert_eq!(t.len(), 0);
     assert!(t.slot_count() <= 1, "slots are reused");
+}
+
+/// Codex wp-t1-r3 #1, đúng kịch bản: bảng của sổ đầy khi kết quả tạo tới (và khi huỷ texture còn
+/// `Pending`). Trước r3, `commit` lỗi và hoàn trả byte trong khi kho vẫn giữ phần GPU. Từ r3, ô của
+/// sổ được dành cùng grant nên commit và release không thể lỗi; byte ở lại `used` tới khi chủ thả.
+#[test]
+fn creation_result_commits_even_when_the_ledger_table_is_full() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let mut l = ledger(1 << 20, 1 << 20);
+    let mut t = Textures::<FakeGpu>::new(next_renderer_id(), MAX_DIM);
+    let make = |alive: &Rc<Cell<bool>>| {
+        let object = Rc::clone(alive);
+        move |_: &[u8]| Ok(FakeGpu(object))
+    };
+    let (first, second) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(true)));
+    let ready = t
+        .create(&mut l, &NoPins, &image(2, 2, [5; 4]), make(&first))
+        .expect("create");
+    let pending = t
+        .create(&mut l, &NoPins, &image(2, 2, [5; 4]), make(&second))
+        .expect("create");
+    // Bảng của sổ không dành thêm được ô nào: tạo mới bị từ chối trước mọi thao tác GPU.
+    l.set_max_entries(0);
+    let called = Cell::new(false);
+    let before = (t.len(), t.slot_count(), l.snapshot());
+    let refused = t.create(&mut l, &NoPins, &image(1, 1, [0; 4]), |_| {
+        called.set(true);
+        Ok(FakeGpu(Rc::new(Cell::new(true))))
+    });
+    assert!(matches!(refused, Err(Error::Budget(_))));
+    assert!(!called.get(), "no GPU work for a full table");
+    assert_eq!((t.len(), t.slot_count(), l.snapshot()), before);
+    // Kết quả tạo tới khi bảng đầy: commit không thể lỗi, byte giữ, đối tượng sống.
+    let change = t.resolve(ready, TextureOp::Create, Ok(())).expect("event");
+    assert_eq!(change.status, TextureStatus::Ready);
+    assert!(first.get());
+    assert_eq!(
+        (l.used(), l.held(ResourceKind::AppTexture), l.reserved()),
+        (32, 16, 16)
+    );
+    // Huỷ texture còn `Pending` khi bảng đầy: release không thể lỗi, byte sang Releasing.
+    let destroyed = t.destroy(&mut l, pending, 1).expect("destroy");
+    assert_eq!((l.used(), l.snapshot().releasing), (32, 16));
+    destroyed.release(&mut l).expect("confirm");
+    assert!(!second.get());
+    t.destroy(&mut l, ready, 1)
+        .expect("destroy")
+        .release(&mut l)
+        .expect("confirm");
+    assert!(!first.get());
+    assert_eq!(l.complete_up_to(0, 1), 32);
+    assert_eq!(l.used(), 0);
+}
+
+/// Bảng texture đầy và bảng của sổ đầy: từ chối trước mọi thao tác GPU, không đổi gì (ô dành được
+/// trả, số ô không tăng). Lỗi của `make` cũng trả cả hai ô.
+#[test]
+fn full_tables_and_make_failures_change_nothing() {
+    use std::cell::Cell;
+
+    let mut l = ledger(1 << 20, 1 << 20);
+    let mut t = textures();
+    let _first = create(&mut t, &mut l, &image(1, 1, [1; 4])).expect("create");
+    let called = Cell::new(false);
+    let attempt = |t: &mut Textures<Vec<u8>>, l: &mut ResourceLedger| {
+        let before = observed(t, l);
+        let result = t.create(l, &NoPins, &image(1, 1, [1, 2, 3, 4]), |bytes| {
+            called.set(true);
+            upload(bytes)
+        });
+        assert!(matches!(result, Err(Error::Budget(_))), "{result:?}");
+        assert_eq!(observed(t, l), before);
+    };
+    t.table.set_max_occupied(1);
+    attempt(&mut t, &mut l);
+    t.table.set_max_occupied(usize::MAX);
+    l.set_max_entries(1); // Grant của texture đầu chiếm ô duy nhất.
+    attempt(&mut t, &mut l);
+    assert!(!called.get(), "no GPU work for a full table");
+    l.set_max_entries(usize::MAX);
+    let before = observed(&t, &l);
+    assert!(
+        t.create(&mut l, &NoPins, &image(2, 2, [0; 4]), |_| Err(
+            Error::Device("x".into())
+        ))
+        .is_err()
+    );
+    assert_eq!(observed(&t, &l), before, "make failure returns both slots");
+}
+
+/// Codex wp-t1-r3 #4, phía kho: huỷ và thả với nhầm sổ bị kiểm trước khi đổi gì; texture, phần GPU
+/// và phiếu còn nguyên, làm lại với sổ đúng được.
+#[test]
+fn destroy_and_release_with_the_wrong_ledger_stay_recoverable() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let mut l = ledger(1 << 20, 1 << 20);
+    let mut other = ledger(1 << 20, 1 << 20);
+    let mut t = Textures::<FakeGpu>::new(next_renderer_id(), MAX_DIM);
+    let alive = Rc::new(Cell::new(true));
+    let object = Rc::clone(&alive);
+    let handle = t
+        .create(&mut l, &NoPins, &image(2, 2, [5; 4]), move |_| {
+            Ok(FakeGpu(object))
+        })
+        .expect("create");
+    t.resolve(handle, TextureOp::Create, Ok(()));
+    let before = (l.snapshot(), other.snapshot(), t.len());
+    assert!(matches!(
+        t.destroy(&mut other, handle, 2),
+        Err(Error::InvalidHandle(_))
+    ));
+    assert_eq!((l.snapshot(), other.snapshot(), t.len()), before);
+    assert_eq!(t.status(handle), Ok(TextureStatus::Ready));
+    let destroyed = t.destroy(&mut l, handle, 2).expect("destroy");
+    let destroyed = match destroyed.release(&mut other) {
+        Err(Rejected {
+            error: Error::InvalidHandle(_),
+            value,
+        }) => value,
+        other => panic!("another ledger accepted the texture: {other:?}"),
+    };
+    assert!(alive.get(), "the GPU object is still held");
+    assert_eq!((l.snapshot().releasing, other.used()), (16, 0));
+    destroyed.release(&mut l).expect("the right ledger");
+    assert!(!alive.get());
+    assert_eq!(l.complete_up_to(0, 2), 16);
+}
+
+/// xorshift64* cho mô hình kho texture (seed cố định).
+struct TexRng(u64);
+
+impl TexRng {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        let x = self.0.wrapping_mul(0x2545_F491_4F6C_DD1D);
+        if n == 0 { 0 } else { x % n }
+    }
+
+    fn chance(&mut self, percent: u64) -> bool {
+        self.below(100) < percent
+    }
+}
+
+/// Texture sống trong mô hình (viết từ bảng ADR 0013 QĐ-5, không chép `TextureEntry`).
+struct MTexture {
+    handle: TextureHandle,
+    bytes: u64,
+    /// `None`: chờ kết quả tạo; `Some(true)`: tạo xong; `Some(false)`: tạo lỗi (GPU không giữ bộ nhớ).
+    created: Option<bool>,
+    updates: u32,
+    update_failed: bool,
+    epoch: u64,
+    alive: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl MTexture {
+    fn failed(&self) -> bool {
+        self.created.is_some()
+            && self.updates == 0
+            && (self.created == Some(false) || self.update_failed)
+    }
+
+    /// Byte GPU texture đang giữ (tạo lỗi ⇒ 0).
+    fn held(&self) -> u64 {
+        if self.created == Some(false) {
+            0
+        } else {
+            self.bytes
+        }
+    }
+}
+
+/// Đối tượng GPU đã thả: bộ nhớ về khi GPU **thật** xong submit cuối trên device của nó, hoặc device
+/// đó mất.
+#[derive(Clone, Copy)]
+struct MDropped {
+    bytes: u64,
+    epoch: u64,
+    last_submit: u64,
+}
+
+/// Texture đã huỷ mà chủ còn giữ phần GPU: giá trị, bản ghi giải phóng, cờ sống của đối tượng.
+type HeldTexture = (
+    Destroyed<FakeGpu>,
+    MDropped,
+    std::rc::Rc<std::cell::Cell<bool>>,
+);
+
+fn run_texture_model(seed: u64, steps: usize) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let mut rng = TexRng(seed);
+    let max_gpu = 64 + rng.below(256);
+    let max_cpu = 4 + rng.below(64);
+    let mut l = ledger(max_gpu, max_cpu);
+    let mut other = ledger(1 << 20, 1 << 20);
+    let mut t = Textures::<FakeGpu>::new(next_renderer_id(), MAX_DIM);
+    let mut live: Vec<MTexture> = Vec::new();
+    // Huỷ rồi, chủ còn giữ phần GPU: (giá trị, byte, device, submit cuối, cờ sống).
+    let mut held: Vec<HeldTexture> = Vec::new();
+    // Phía sổ theo mô hình: khoản chủ đã thả, chờ GPU (theo mốc đã báo).
+    let mut awaiting: Vec<MDropped> = Vec::new();
+    // Phía GPU thật: đối tượng đã thả mà GPU có thể chưa xong.
+    let mut dropped: Vec<MDropped> = Vec::new();
+    let mut reported: Vec<u64> = vec![0];
+    let mut truth: Vec<u64> = vec![0];
+    let mut submit = 0u64;
+    let (mut texture_limit, mut ledger_limit) = (usize::MAX, usize::MAX);
+
+    for step in 0..steps {
+        let context = format!("seed {seed} step {step}");
+        let current = reported.len() as u64 - 1;
+        let done = |reported: &[u64], e: u64, k: u64| {
+            e < reported.len() as u64 - 1 || k <= reported[e as usize]
+        };
+        let maintain = |awaiting: &mut Vec<MDropped>, reported: &[u64]| {
+            awaiting.retain(|a| !done(reported, a.epoch, a.last_submit));
+        };
+        let used = |live: &[MTexture], held: &[HeldTexture], awaiting: &[MDropped]| {
+            live.iter().map(MTexture::held).sum::<u64>()
+                + held.iter().map(|h| h.1.bytes).sum::<u64>()
+                + awaiting.iter().map(|a| a.bytes).sum::<u64>()
+        };
+        let ledger_occupied = live.iter().filter(|m| m.created != Some(false)).count();
+        match rng.below(100) {
+            // Tạo: mọi điểm lỗi (bảng texture, CPU tạm, bảng sổ, ngân sách, `make`).
+            0..=24 => {
+                let (w, h) = (1 + rng.below(4) as u32, 1 + rng.below(4) as u32);
+                let alpha = if rng.chance(50) { 255 } else { 128 };
+                let img = image(w, h, [3, 4, 5, alpha]);
+                let bytes = u64::from(w * h) * 4;
+                let scratch = if alpha == 255 { 0 } else { bytes };
+                let make_fails = rng.chance(15);
+                let alive = Rc::new(Cell::new(true));
+                let object = Rc::clone(&alive);
+                let called = Cell::new(false);
+                let result = t.create(&mut l, &NoPins, &img, |_| {
+                    called.set(true);
+                    if make_fails {
+                        Err(Error::Device("injected".into()))
+                    } else {
+                        Ok(FakeGpu(object))
+                    }
+                });
+                let mut gpu_fits = || {
+                    if used(&live, &held, &awaiting) + bytes > max_gpu {
+                        maintain(&mut awaiting, &reported);
+                    }
+                    used(&live, &held, &awaiting) + bytes <= max_gpu
+                };
+                let reaches_make = live.len() < texture_limit
+                    && scratch <= max_cpu
+                    && ledger_occupied < ledger_limit
+                    && gpu_fits();
+                assert_eq!(called.get(), reaches_make, "{context}: make called");
+                assert_eq!(
+                    result.is_ok(),
+                    reaches_make && !make_fails,
+                    "{context}: create"
+                );
+                if let Ok(handle) = result {
+                    live.push(MTexture {
+                        handle,
+                        bytes,
+                        created: None,
+                        updates: 0,
+                        update_failed: false,
+                        epoch: current,
+                        alive,
+                    });
+                }
+            }
+            // Kết quả tạo hoặc cập nhật, theo bất kỳ thứ tự nào.
+            25..=39 if !live.is_empty() => {
+                let i = rng.below(live.len() as u64) as usize;
+                let m = &mut live[i];
+                let ok = rng.chance(75);
+                if rng.chance(50) {
+                    let result = if ok {
+                        Ok(())
+                    } else {
+                        Err(TextureFailure::OutOfMemory)
+                    };
+                    t.resolve(m.handle, TextureOp::Create, result);
+                    if m.created.is_none() {
+                        m.created = Some(ok);
+                    }
+                } else {
+                    let result = if ok {
+                        Ok(())
+                    } else {
+                        Err(TextureFailure::Validation)
+                    };
+                    t.resolve(m.handle, TextureOp::Update, result);
+                    if m.updates > 0 {
+                        m.updates -= 1;
+                        m.update_failed |= !ok;
+                    }
+                }
+            }
+            // Cập nhật: lỗi `make`, thiếu CPU tạm, bảng sổ đầy (grant CPU tạm cũng dành ô).
+            40..=49 if !live.is_empty() => {
+                let i = rng.below(live.len() as u64) as usize;
+                let alpha = if rng.chance(50) { 255 } else { 1 };
+                let make_fails = rng.chance(15);
+                let m = &mut live[i];
+                let result = t.update(
+                    &mut l,
+                    &NoPins,
+                    m.handle,
+                    (0, 0),
+                    &image(1, 1, [9, 9, 9, alpha]),
+                    |_, _, _| {
+                        if make_fails {
+                            Err(Error::Device("injected".into()))
+                        } else {
+                            Ok(())
+                        }
+                    },
+                );
+                let scratch_ok = alpha == 255 || (4 <= max_cpu && ledger_occupied < ledger_limit);
+                let expected = !m.failed() && scratch_ok && !make_fails;
+                assert_eq!(result.is_ok(), expected, "{context}: update");
+                if expected {
+                    m.updates += 1;
+                }
+            }
+            // Huỷ (texture đã xác nhận: thử nhầm sổ trước, phải bị từ chối và không đổi gì).
+            50..=59 if !live.is_empty() => {
+                let i = rng.below(live.len() as u64) as usize;
+                if live[i].created == Some(true) && rng.chance(20) {
+                    assert!(matches!(
+                        t.destroy(&mut other, live[i].handle, submit),
+                        Err(Error::InvalidHandle(_))
+                    ));
+                }
+                let m = live.swap_remove(i);
+                let destroyed = t.destroy(&mut l, m.handle, submit).expect("destroy");
+                let record = MDropped {
+                    bytes: m.held(),
+                    epoch: m.epoch,
+                    last_submit: submit,
+                };
+                held.push((destroyed, record, m.alive));
+            }
+            // Chủ thả (20%: nộp nhầm sổ trước, phải nhận lại nguyên vẹn).
+            60..=69 if !held.is_empty() => {
+                let i = rng.below(held.len() as u64) as usize;
+                let (mut destroyed, record, alive) = held.swap_remove(i);
+                if record.bytes > 0 && rng.chance(20) {
+                    destroyed = match destroyed.release(&mut other) {
+                        Err(Rejected { value, .. }) => value,
+                        Ok(()) => panic!("{context}: another ledger accepted the ticket"),
+                    };
+                    assert!(alive.get(), "{context}: rejected release keeps the object");
+                }
+                destroyed.release(&mut l).expect("release");
+                assert!(!alive.get(), "{context}: release drops the object");
+                if record.bytes > 0 {
+                    dropped.push(record);
+                    awaiting.push(record);
+                }
+            }
+            70..=74 => submit += 1,
+            // GPU thật chạy tiếp, rồi callback (30%: muộn từ device bất kỳ), có hoặc không bảo trì.
+            75..=84 => {
+                let cur = current as usize;
+                truth[cur] += rng.below(submit - truth[cur] + 1);
+                let e = if rng.chance(70) {
+                    current
+                } else {
+                    rng.below(current + 1)
+                };
+                let k = rng.below(truth[e as usize] + 1);
+                reported[e as usize] = reported[e as usize].max(k);
+                if rng.chance(50) {
+                    l.complete_up_to(e, k);
+                    maintain(&mut awaiting, &reported);
+                } else {
+                    l.note_completed(e, k);
+                }
+            }
+            85..=87 => {
+                l.device_lost();
+                reported.push(0);
+                truth.push(0);
+                if rng.chance(50) {
+                    submit = 0;
+                }
+                maintain(&mut awaiting, &reported);
+            }
+            88..=90 => {
+                l.maintain();
+                maintain(&mut awaiting, &reported);
+            }
+            91..=95 => {
+                let pick = |rng: &mut TexRng, occupied: usize| {
+                    if rng.chance(40) {
+                        usize::MAX
+                    } else {
+                        (occupied + rng.below(3) as usize).saturating_sub(1)
+                    }
+                };
+                texture_limit = pick(&mut rng, live.len());
+                ledger_limit = pick(&mut rng, ledger_occupied);
+                t.table.set_max_occupied(texture_limit);
+                l.set_max_entries(ledger_limit);
+            }
+            _ => {}
+        }
+        // GPU thật: bộ nhớ của đối tượng đã thả về khi device của nó mất hoặc đã thật sự xong.
+        let current = truth.len() as u64 - 1;
+        dropped.retain(|d| d.epoch == current && d.last_submit > truth[d.epoch as usize]);
+        let s = l.snapshot();
+        assert_eq!(s.used, used(&live, &held, &awaiting), "{context}: used");
+        assert_eq!(s.cpu_reserved, 0, "{context}: scratch released");
+        assert_eq!(
+            s.open_grants,
+            live.iter().filter(|m| m.created.is_none()).count(),
+            "{context}: one open grant per texture awaiting its creation result"
+        );
+        assert_eq!(t.len(), live.len(), "{context}: live textures");
+        for m in &live {
+            assert!(m.alive.get(), "{context}: a live texture keeps its object");
+            let expected = if m.created.is_none() || m.updates > 0 {
+                TextureStatus::Pending
+            } else if m.failed() {
+                TextureStatus::Failed(if m.created == Some(false) {
+                    TextureFailure::OutOfMemory
+                } else {
+                    TextureFailure::Validation
+                })
+            } else {
+                TextureStatus::Ready
+            };
+            assert_eq!(t.status(m.handle), Ok(expected), "{context}: status");
+        }
+        // Bất biến của r1–r3: `used` không nhỏ hơn bộ nhớ GPU còn bị giữ.
+        let alive: u64 = live.iter().map(MTexture::held).sum::<u64>()
+            + held.iter().map(|h| h.1.bytes).sum::<u64>()
+            + dropped.iter().map(|d| d.bytes).sum::<u64>();
+        assert!(
+            s.used >= alive,
+            "{context}: used {} < GPU memory {alive}",
+            s.used
+        );
+    }
+    // Đóng: huỷ mọi texture, chủ thả mọi đối tượng, device hiện tại xong mọi submit ⇒ sổ về 0.
+    t.table.set_max_occupied(usize::MAX);
+    l.set_max_entries(usize::MAX);
+    for m in live.drain(..) {
+        held.push((
+            t.destroy(&mut l, m.handle, submit).expect("destroy"),
+            MDropped {
+                bytes: 0,
+                epoch: 0,
+                last_submit: 0,
+            },
+            m.alive,
+        ));
+    }
+    for (destroyed, _, alive) in held.drain(..) {
+        destroyed.release(&mut l).expect("release");
+        assert!(!alive.get());
+    }
+    let current = l.epoch();
+    l.complete_up_to(current, submit);
+    let s = l.snapshot();
+    assert_eq!(
+        (s.used, s.live, s.open_grants, s.cpu_reserved, t.len()),
+        (0, 0, 0, 0, 0),
+        "seed {seed}: closed"
+    );
+}
+
+/// Codex wp-t1-r3 (B): mô hình tham chiếu ngẫu nhiên của kho texture với tiêm lỗi tại mọi điểm có
+/// thể thất bại (bảng texture đầy, bảng sổ đầy, CPU tạm, ngân sách, `make` lỗi, kết quả GPU lỗi và
+/// theo mọi thứ tự, mất device với chỉ số submit đặt lại, callback muộn, nhầm sổ khi huỷ và khi
+/// thả). Sau mỗi bước: `used` bằng đúng mô hình, không nhỏ hơn bộ nhớ GPU còn bị giữ, trạng thái
+/// theo bảng QĐ-5, phần GPU của texture sống còn sống.
+#[test]
+fn texture_reference_model_with_fault_injection() {
+    for seed in [1, 5, 42, 0xC0DE_0015] {
+        run_texture_model(seed, 3_000);
+    }
 }
 
 #[test]
