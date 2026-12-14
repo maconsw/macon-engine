@@ -4,9 +4,11 @@
 //! 1. viewport nền trong suốt chứa hình `α = 0,5` (xác nhận hay bác lỗi `a²`);
 //! 2. nền viewport `α = 0,5` (kèm một hình `α = 0,5` trên nền đó);
 //! 3. glyph mặt nạ và glyph màu, trong viewport và vẽ trực tiếp;
-//! 4. tint alpha của blit < 1;
-//! 5. `α = 0` ⇒ RGB = 0;
-//! 6. `Image` đọc về là alpha thẳng đúng như `offscreen.rs:98` hứa.
+//! 4. tint alpha của blit < 1 — **CHƯA ĐƯỢC TEST (tint < 1 chưa được test: chưa có API đặt opacity)**. Instance blit
+//!    của viewport ghi tint cố định `(1, 1, 1, 1)` (`gpu/draw.rs`), nên ca này chỉ kiểm tint đơn vị
+//!    (`case4_blit_tint_is_identity_today`); shader bỏ qua tint vẫn qua được. Chi tiết ở chú thích của ca 4;
+//! 5. `α = 0` ⇒ RGB = 0 (đo ở giá trị ĐỌC VỀ, xem "Đường đọc về" dưới đây);
+//! 6. `Image` đọc về là alpha thẳng đúng như `offscreen.rs:98` hứa (cũng đo ở giá trị đọc về).
 //!
 //! # Cách đọc
 //!
@@ -522,14 +524,14 @@ fn case4_blit_tint_is_identity_today() {
 // ---------------------------------------------------------------------------------------------
 // Ca 5.
 
-/// (5) `α = 0` ⇒ RGB = 0 ở giá trị đọc về.
+/// (5) `α = 0` ⇒ RGB = 0 ở giá trị đọc về (đo cả đường đọc về, không chỉ shader: xem phần "Đường đọc về" đầu tệp).
 ///
 /// Xoá nền bằng màu `C` với `α = 0`: `clear_value` giữ RGB thẳng (`gpu/instance.rs`, `clear_value`), nên hiện tại
 /// pixel đọc về là `(enc(lin(C)), 0) = (C, 0)`. QĐ-8: giá trị xoá nhân alpha và `Image` đọc về có `α = 0 ⇒ RGB = 0`.
 /// Đồng thời: viewport nền `α = 0` (màu `C`, nội dung rỗng) trên nền cha đục không được đóng góp gì ở cả hai hợp
 /// đồng (`Cs·0 + Bd·1`).
 #[test]
-fn case5_zero_alpha_has_zero_rgb() {
+fn case5_zero_alpha_readback() {
     let _watchdog = common::watchdog!();
     let Some(mut r) = renderer() else { return };
     let c = [255_u8, 128, 64];
