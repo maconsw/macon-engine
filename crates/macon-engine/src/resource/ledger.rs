@@ -876,11 +876,15 @@ impl ResourceLedger {
     }
 
     /// Vô hiệu `id` (huỷ, thả target): byte chuyển sang khoản chờ tới khi submit `last_submit` xong;
-    /// hạn mức mềm trả ngay. Gọi lần hai là `Err(InvalidHandle)`.
+    /// hạn mức mềm trả ngay. Gọi lần hai là `Err(InvalidHandle)`. `id` của thế hệ device trước (sổ đã
+    /// xoá khi mất device) là `Ok` và không đổi gì: huỷ sau mất device luôn thành công (ADR 0015
+    /// QĐ-5, K7 của ADR 0013).
     pub(crate) fn begin_release(&mut self, id: ResourceId, last_submit: u64) -> Result<(), Error> {
-        self.state()
-            .release_entry(id, last_submit, false)
-            .map(|_| ())
+        let mut s = self.state();
+        if id.epoch != s.epoch {
+            return Ok(());
+        }
+        s.release_entry(id, last_submit, false).map(|_| ())
     }
 
     /// Chủ tài nguyên xác nhận đã thả đối tượng GPU của mục bị đuổi `id` (lấy từ
@@ -934,7 +938,8 @@ impl ResourceLedger {
 
     /// Mất device: mọi mục sống và khoản chờ (kể cả khoản chờ chủ xác nhận) bị xoá sổ (không chờ
     /// callback, ADR 0014 9.5 (e)), hạn mức mềm trả ngay. Grant đang mở vẫn tính vào `reserved` tới
-    /// khi bị thả; `commit` của chúng trả `Error::Device`. `confirm_released` với id cũ là `Ok`.
+    /// khi bị thả; `commit` của chúng trả `Error::Device`. `begin_release` và `confirm_released` với
+    /// id cũ là `Ok`.
     pub(crate) fn wipe_device_lost(&mut self) {
         let mut s = self.state();
         let handles: Vec<RawHandle> = s.entries.iter().map(|(handle, _)| handle).collect();

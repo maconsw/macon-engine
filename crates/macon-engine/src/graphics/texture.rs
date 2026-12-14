@@ -449,9 +449,10 @@ impl<G> Textures<G> {
         Ok(revision)
     }
 
-    /// Huỷ `texture` ở mọi trạng thái (H1: tay cầm chết ngay). Byte GPU chuyển sang khoản chờ của sổ
-    /// tới khi submit `last_submit` xong (H3); phần GPU trả cho chủ để giữ tới lúc đó (H2). Lần hai
-    /// ⇒ `InvalidHandle`.
+    /// Huỷ `texture` ở mọi trạng thái (H1: tay cầm chết ngay), kể cả sau mất device (`Ok`, slot trả
+    /// lại; sổ đã xoá byte lúc mất device). Byte GPU chuyển sang khoản chờ của sổ tới khi submit
+    /// `last_submit` xong (H3); phần GPU trả cho chủ để giữ tới lúc đó (H2). Lần hai ⇒
+    /// `InvalidHandle`.
     pub(crate) fn destroy(
         &mut self,
         ledger: &mut ResourceLedger,
@@ -468,6 +469,7 @@ impl<G> Textures<G> {
             Creation::Failed(_) => None,
         };
         if let Some(id) = resource {
+            // `id` của thế hệ device trước là `Ok`: lỗi ở đây chỉ còn là sổ và kho lệch nhau.
             ledger.begin_release(id, last_submit)?;
         }
         Ok(Destroyed {

@@ -621,6 +621,37 @@ fn exhausted_revision_counter_fails_before_any_gpu_work() {
     assert_eq!(state(&t, &l), before);
 }
 
+/// Codex wp-t1-r1 #4: texture `Ready` rồi mất device: huỷ trả `Ok`, slot trả lại, sổ về 0.
+#[test]
+fn destroy_after_device_loss_is_ok_and_returns_the_slot() {
+    let mut l = ledger(1 << 20, 1 << 20);
+    let mut t = textures();
+    let ready = create(&mut t, &mut l, &image(2, 2, [5; 4])).expect("create");
+    t.resolve(ready, TextureOp::Create, Ok(()));
+    assert_eq!(l.held(ResourceKind::AppTexture), 16);
+    let revision = t.revision(ready).expect("live");
+    l.wipe_device_lost();
+    let destroyed = t
+        .destroy(&mut l, ready, 5)
+        .expect("destroy after device loss");
+    assert!(destroyed.revision > revision);
+    assert_eq!(t.len(), 0);
+    assert!(matches!(t.info(ready), Err(Error::InvalidHandle(_))));
+    assert!(matches!(
+        t.destroy(&mut l, ready, 5),
+        Err(Error::InvalidHandle(_))
+    ));
+    assert_eq!((l.used(), l.pending_release()), (0, 0));
+    // Slot được dùng lại; texture `Pending` khi mất device cũng huỷ được.
+    let pending = create(&mut t, &mut l, &image(2, 2, [5; 4])).expect("create");
+    assert_eq!(t.slot_count(), 1);
+    l.wipe_device_lost();
+    t.destroy(&mut l, pending, 6)
+        .expect("destroy a pending texture after device loss");
+    let s = l.snapshot();
+    assert_eq!((s.used, s.open_grants, t.len()), (0, 0, 0));
+}
+
 #[test]
 fn a_thousand_create_destroy_cycles_do_not_leak() {
     let mut l = ledger(1 << 20, 1 << 20);

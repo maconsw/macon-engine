@@ -1292,10 +1292,8 @@ fn commit_after_device_loss_is_refused_and_refunded() {
         )
         .expect("fits");
     l.wipe_device_lost();
-    assert!(matches!(
-        l.begin_release(live, 0),
-        Err(Error::InvalidHandle(_))
-    ));
+    // Sổ đã xoá mục: huỷ sau mất device là Ok và không đổi gì (ADR 0015 QĐ-5).
+    l.begin_release(live, 0).expect("release after device loss");
     assert_eq!(l.used(), MIB, "only the open grant remains");
     assert!(matches!(open.commit(), Err(Error::Device(_))));
     assert_eq!(l.used(), 0);
@@ -1384,7 +1382,7 @@ fn evicted_bytes_stay_in_used_until_the_owner_confirms_the_release() {
 }
 
 #[test]
-fn confirm_after_device_loss_is_ok() {
+fn confirm_and_release_after_device_loss_are_ok() {
     let mem = MemoryLedger::new();
     let cache = engine_cache(&mem, 0);
     let mut l = ledger(100, 100);
@@ -1396,7 +1394,7 @@ fn confirm_after_device_loss_is_ok() {
             60,
         ),
     );
-    let _app = commit(
+    let app = commit(
         &mut l,
         request(ResourceKind::AppTexture, Retention::Explicit, 40),
     );
@@ -1406,6 +1404,13 @@ fn confirm_after_device_loss_is_ok() {
     l.wipe_device_lost();
     assert_eq!(l.used(), 0, "the wipe drops the pending eviction too");
     l.confirm_released(pool).expect("stale eviction");
+    l.begin_release(app, 0).expect("stale resource");
+    assert_eq!(l.used(), 0);
+    let fresh = commit(&mut l, frame(100));
+    // Id mới cùng ô với id cũ vẫn không bị id cũ chạm tới.
+    l.begin_release(app, 0).expect("stale resource");
+    assert_eq!(l.held(ResourceKind::EffectTransient), 100);
+    l.begin_release(fresh, 0).expect("live");
 }
 
 #[test]
