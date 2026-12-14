@@ -42,6 +42,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", default=".", help="thư mục gốc repo (mặc định: thư mục hiện tại)")
     args = parser.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8")
     errors = check(args.root)
     for error in errors:
         print(error, file=sys.stderr)
