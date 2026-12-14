@@ -199,7 +199,7 @@ Chỉ văn bản UTF-8 (không ảnh, HTML, primary selection X11). Kiểu ở `
 - **Kết quả đọc:** `Ok(text)` đúng từng byte, không rỗng; `Err(NotText)` khi không có văn bản hoặc văn bản rỗng; `Err(TooLarge { len })` khi quá 16 MiB (nội dung bị bỏ; xem phạm vi của trần ngay dưới); `Err(Unavailable)` khi không mở được clipboard (vd. Linux không có display); `Err(Os(..))` cho lỗi khác (vd. tiến trình khác đang giữ clipboard). Đọc chạy đồng bộ trên luồng vòng lặp: clipboard rất lớn có thể làm chậm một khung. **Phạm vi của trần 16 MiB:** nó giới hạn dữ liệu TRẢ CHO ỨNG DỤNG, không giới hạn lượng backend hệ điều hành đọc hay cấp phát: backend (`arboard`) trả trọn chuỗi rồi engine mới so độ dài và bỏ nếu quá. Chi phí đọc và cấp phát của backend với clipboard lớn hơn 16 MiB chưa đo.
 - **Quyền riêng tư:** engine không log nội dung; `Debug`/`Display` của `ClipboardError` không chứa nội dung. `Debug` của sự kiện `ClipboardText(Ok(..))` thì có in văn bản: app đừng log nó.
 - **Headless:** clipboard trong bộ nhớ của lần chạy, bắt đầu rỗng (đọc ngay thì `Err(NotText)`), không chạm clipboard của hệ thống; luôn coi là có focus; cổng cử chỉ vẫn áp với sự kiện của `InputScript`. `ClipboardText` không đưa được vào kịch bản (`Error::InvalidEvent`).
-- **Cài đặt:** đường cửa sổ dùng `arboard` 3.7 (`default-features = false`, không bật `wayland-data-control`), giữ một đối tượng clipboard suốt vòng đời cửa sổ. Linux: X11 (Wayland thuần chỉ qua XWayland, chưa kiểm); trên X11 nội dung đã chép có thể mất khi app thoát nếu không có clipboard manager.
+- **Cài đặt:** đường cửa sổ dùng `arboard` 3.7 (`default-features = false`, không bật `wayland-data-control`), giữ một đối tượng clipboard suốt vòng đời cửa sổ. Linux: X11 (Wayland thuần chỉ qua XWayland, chưa kiểm); trên X11 nội dung đã chép có thể mất khi app thoát nếu không có clipboard manager. Web (`wasm32`): chưa có clipboard, mọi lệnh ra `Err(Unavailable)`.
 
 ```rust
 // Trong `App::event` (đầy đủ ở doctest của `Context::request_clipboard_text`).
@@ -242,6 +242,8 @@ PlatformEvent::Resized { .. } => {
 ```
 
 Hẹn lỗi (`Error::Budget`) khi tràn `Instant` hoặc quá nhiều hẹn đang chờ.
+
+**Kiểu thời điểm.** Mọi `Instant` mà engine nhận hoặc trả (`Context::set_timer_at`, `Context::request_redraw_at`, `scheduler::Scheduler`, đồng hồ `time::Clock`) là `macon_engine::time::Instant`. Trên native nó CHÍNH LÀ `std::time::Instant` (cùng kiểu, dùng lẫn được, không tốn thêm gì); trên web (`wasm32`) là `web_time::Instant`, vì `std::time::Instant::now()` panic trên `wasm32-unknown-unknown`. Thư viện và ứng dụng muốn biên dịch cho web nên dùng `macon_engine::time::Instant` thay cho `std::time::Instant`.
 
 **Tiêu đề cửa sổ.** `ctx.set_title(impl AsRef<str>)` có hiệu lực sau khi `event` trả về; gọi nhiều lần trong một sự kiện thì lần cuối thắng. Engine nhớ tiêu đề đã áp (ban đầu là `WindowConfig::title`) và chỉ gọi hệ điều hành khi chuỗi đổi, nên có thể gọi mỗi sự kiện mà không gọi hệ điều hành thừa. Vì tiêu đề thường đến từ dữ liệu không tin cậy (vd. chuỗi OSC của chương trình chạy trong terminal), engine lọc trước khi áp: BỎ ký tự điều khiển C0/C1 (gồm `\x1b`, `\n`, `\r`, `\t`, DEL), U+2028/2029 và các ký tự định dạng hai chiều (U+061C, U+200E, U+200F, U+202A..202E, U+2066..2069); rồi cắt còn tối đa 1024 ký tự Unicode ở ranh giới grapheme (cụm bị cắt ngang thì bỏ nguyên cụm). Ký tự bị bỏ, không thay bằng khoảng trắng. Chi phí lọc mỗi lần gọi bị chặn: chỉ duyệt tối đa 8192 ký tự đầu vào đầu tiên (kể cả ký tự bị lọc; phần sau bị bỏ) và chuỗi không bị sao chép. Chữ Việt có dấu, emoji và ZWJ được giữ nguyên. Headless: hợp lệ, không làm gì. Cần kiểm tay: tiêu đề tiếng Việt hiển thị đúng trên cửa sổ thật (xem `runtime_window`: nhấn phím để đổi tiêu đề).
 
@@ -451,6 +453,7 @@ Biến môi trường của repo (không phải API): `MACON_REQUIRE_GPU` (thi�
 - `OffscreenRenderer` tuần tự hoá mọi thao tác GPU (tạo, `render`, huỷ) bằng một khoá toàn cục trong tiến trình, vì tạo/dùng nhiều device đồng thời từng gây treo hoặc crash trên lavapipe/Windows (xem [`research/gpu-concurrency.md`](research/gpu-concurrency.md)). Hệ quả: các `OffscreenRenderer` trong cùng tiến trình không chạy song song với nhau; đừng chạy nhiều tiến trình test GPU cùng lúc.
 - Kết quả dàn chữ với `TextSystem::new()` phụ thuộc font của máy; ảnh golden dùng font nạp tường minh.
 - Chưa phục hồi device-lost cho mọi tài nguyên GPU (xem `docs/research/e6b-text.md`).
+- Web (`wasm32-unknown-unknown`): engine chỉ mới BIÊN DỊCH được (CI kiểm `cargo check -p macon-engine --target wasm32-unknown-unknown`), chưa chạy được trên trình duyệt. Trên `wasm32`, `platform::run` trả `Error::EventLoop` ngay, `OffscreenRenderer::new` trả `Error::NoAdapter`, `HeadlessRunner` ở `TimeMode::Real` trả `Error::EventLoop` (cả ba vì chúng chặn luồng: chờ GPU hoặc chờ `Condvar`), clipboard luôn `Err(Unavailable)`. Headless thời gian ảo không vẽ chạy trên CPU nên không bị chặn, nhưng chưa được chạy thử trên trình duyệt.
 
 ### Cần kiểm tay
 
