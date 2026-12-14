@@ -87,7 +87,7 @@ tới.
 | D27 (r4) | **`SlotReservation` mang id của bảng.** Mỗi `ResourceTable` có id riêng trong tiến trình (`next_table_id`, khác `context`: hai bảng của cùng bộ vẽ có cùng `context`). `insert_reserved`, `cancel_reservation`, `retire_reserved` kiểm id **trước** khi đổi gì; sai ⇒ panic có tài liệu (`# Panics`), bảng nhận không đổi | Codex wp-t1-r4 #3: chỗ dành của bảng A đưa cho bảng B cùng kiểu ghi đè mục sống của B (tái hiện: cả ba hàm làm hỏng B trên mã r3). Panic thay cho `Result`: đây là lỗi lập trình, và giữ chữ ký "không thể lỗi" của D22 |
 | D28 (r4) | **`ReservedSlot`: trả ô khi unwind.** `ResourceTable::reserve_guarded() -> ReservedSlot<'_, T>`; `ReservedSlot::insert(value) -> RawHandle` (không thể lỗi); bị thả mà chưa điền thì `cancel_reservation`. `Textures::create` dùng nó, nên nhánh lỗi không còn trả ô bằng tay | Codex wp-t1-r4 #4: `make` panic và bên gọi bắt unwind thì ô texture bị mất (tái hiện trên mã r3: số ô tăng, ô nằm lại) |
 | D29 (r4) | **Thế hệ device của mục là thế hệ lúc đối tượng được tạo.** `object_created` ghi thế hệ hiện tại vào grant (trước đó: thế hệ lúc cấp) | Mô hình sở hữu r4 (mục 4.2) dựng trường hợp device mất giữa lúc cấp và lúc tạo: đối tượng thuộc device mới, được dùng trong submit của device mới, nhưng sổ coi mục thuộc device đã mất nên trả byte ngay khi chủ nộp phiếu, trước khi GPU mới xong. Không phải phát hiện của Codex; tìm ra khi viết mô hình. Test `an_object_created_after_device_loss_waits_for_the_new_device`, đột biến N8 |
-| D30 (r5) | **`held` của một cache: một định nghĩa (L2c).** `State::held_cache_bytes(cache)` = Σ tầng 3 của mục sống của cache + Σ tầng 3 của grant mở của cache. Tầng 3 của grant mở theo dõi theo cache trong `State::open_soft` (thêm ở `reserve`, gỡ ở `refund` và `settle`; không giữ phần tử 0 byte để không giữ liên kết cache sống thay chủ). `trim_cache` so hàm này với hạn mức sau **mỗi** lần đuổi và trả `TrimOutcome { evicted, pinned_over_quota }`; `ResourceLedger::held_cache` (số liệu, test) đọc cùng hàm. Tầng 3 của `try_reserve` vẫn so ở `MemoryLedger::try_reserve` (nó còn kiểm trần của loại); `held` ở đó bằng `held_cache_bytes` theo L2c, kiểm sau mọi bước của hai mô hình. Phần vượt nằm ở **grant mở** (không đuổi được: đối tượng chưa commit) được tính vào nợ cùng với mục bị lọc | Codex wp-t1-r5 #1. ADR 0015 QĐ-14 chỉ nói nợ do mục bị pin; grant mở là trường hợp ADR không nêu, xử lý như pin (không đuổi, ghi nợ, trả ở lần cắt sau khi grant commit). Đếm nợ vào `FrameStats` là việc của WP-RT1 |
+| D30 (r5) | **`held` của một cache: một định nghĩa (L2c).** `State::held_cache_bytes(cache)` = Σ tầng 3 của mục sống của cache + Σ tầng 3 của grant mở của cache. Tầng 3 của grant mở theo dõi theo cache trong `State::open_soft` (thêm ở `reserve`, gỡ ở `refund` và `settle`; không giữ phần tử 0 byte để không giữ liên kết cache sống thay chủ). `trim_cache` so hàm này với hạn mức sau **mỗi** lần đuổi và trả `TrimOutcome { evicted, pinned_over_quota }`; `ResourceLedger::held_cache` (số liệu, test) đọc cùng hàm. Tầng 3 của `try_reserve` vẫn so ở `MemoryLedger::try_reserve` (nó còn kiểm trần của loại); `held` ở đó bằng `held_cache_bytes` theo L2c, kiểm sau mọi bước của hai mô hình. Phần vượt nằm ở **grant mở** (không đuổi được: đối tượng chưa commit) được tính vào nợ cùng với mục bị lọc | Codex wp-t1-r5 #1. ADR 0015 QĐ-14 chỉ nói nợ do mục bị pin; grant mở là trường hợp ADR không nêu, xử lý như pin (không đuổi, ghi nợ, trả ở lần cắt sau khi grant commit). Đếm nợ vào `FrameStats` là việc của WP-RT1. **Chủ dự án duyệt 2026-12-14 (issue #109)**: ghi nợ phần vượt ở grant mở, không hoàn byte khi chủ còn giữ tài nguyên GPU, grant mở tính vào `held_cache_bytes()`; đếm và hẹn trả nợ thuộc WP-RT1. Đã ghi vào chữ của ADR 0015 QĐ-14 (sửa 11, mục 3.14) |
 | D31 (r5; **r7: chuyển WP-T2**, không còn mã) | **Bộ đếm cập nhật chờ đầy ⇒ từ chối trước `make`.** `Textures::update` trả `Error::Budget` khi `updates == u32::MAX`, kiểm sau vùng và trước `reserve_revision`, CPU tạm và `make`; một kết quả cập nhật trả lại chỗ | Codex wp-t1-r5 #3. Cùng chính sách với revision cạn (D20): từ chối đồng bộ ở bước CPU, không quấn, không panic. Không bão hoà bộ đếm như revision: bão hoà sẽ làm `resolve` sau đó về `Ready` sớm khi còn cập nhật chưa có kết quả |
 | D32 (r6; **r7: chuyển WP-T2**, không còn mã; tiêu chí ở mục 8) | **`update` hai giai đoạn, tách theo kiểu.** `Textures::update<P>(…, prepare: FnOnce(PixelRegion, &[u8]) -> Result<P, Error>, apply: FnOnce(&mut G, PixelRegion, &[u8], P))`. `prepare` chứa mọi việc có thể lỗi của phía GPU và **không nhận phần GPU** (kho giữ nó, `&mut self` không cho ai khác mượn). `apply` ghi phần GPU và có kiểu trả về `()`. Revision tăng **trước** khi `apply` chạy; số cập nhật chờ và trạng thái đổi sau `apply`. `apply` panic giữa chừng: revision đã tăng (damage thừa, không bao giờ thiếu), trạng thái không đổi, không có cập nhật nào chờ kết quả GPU (một kết quả muộn của nó bị `resolve` bỏ vì `updates == 0`) | Codex wp-t1-r6 #1 (chặn): r5 đưa `&mut G` cho `make` rồi dùng `?`; closure ghi G rồi trả `Err` thì nội dung đổi mà revision và trạng thái không đổi (tái hiện: `r6_repro_update_make_that_writes_then_fails`, mục 3.10). Chọn phương án (a) của PM, không chọn (b) (lỗi mang cờ "G đã đổi" và `update` tự tăng revision ở mọi nhánh `Err`): với (a), viết sai không biên dịch được (đột biến U2: COMPILE_ERROR), còn (b) chỉ đúng nếu mọi `make` báo cờ đúng. **Hợp đồng cài được ở WP-T2:** `prepare` kiểm device còn sống (`Health`), tính bố cục bản chép (`bytes_per_row = 4 × width`, vùng → `origin`/`extent`) và trả nó; `apply` gọi `Queue::write_texture` (trả `()`, không có lỗi đồng bộ) trong error scope của thao tác, kết quả scope ⇒ `resolve(handle, TextureOp::Update, …)`. Giới hạn kiểu không ép được: nếu `G` chứa tay cầm `Clone` (vd. `wgpu::Texture`) và `prepare` bắt một bản sao giữ ngoài kho để ghi, kiểu không chặn; WP-T2 không giữ bản sao tay cầm texture ngoài kho (mục 6) |
 | D33 (r6) | **Một kho, một sổ.** Thêm `LedgerId` (bằng id sổ, cũng là ngữ cảnh bảng mục, D24) và `ResourceLedger::id()`. `Textures::new(renderer, max_dimension, &ResourceLedger)` ghi danh tính sổ; `create`, `destroy` (r6 cả `update`) gọi `check_ledger` ở **dòng đầu**, trước tay cầm, bảng, revision, closure, bộ lọc đuổi và cả hai sổ: sai ⇒ `InvalidHandle`, không gì đổi, ở mọi trạng thái. `resolve` không nhận sổ: `HeldGrant` của texture còn chờ mang chính sổ đã cấp nó, và sổ đó là sổ của kho vì `create` đã kiểm, nên sổ sai bất khả thi theo kiểu | Codex wp-t1-r6 #2, #3: r5 `destroy` với texture `Pending` bỏ qua `ledger` và giải phóng ở sổ gốc trong khi texture đã xác nhận bị từ chối; `update` lấy CPU tạm từ sổ bất kỳ, ảnh đục không chạm sổ nào (tái hiện: hai test `r6_repro_…`, mục 3.10). Gắn ở mức kho, không ở từng texture: mọi texture của kho được cấp từ sổ của kho (`create` kiểm), nên danh tính từng texture luôn trùng danh tính kho; lưu ở từng mục chỉ lặp lại. Trả `Err` (không panic như D27): API đã trả `InvalidHandle` cho sổ sai ở `Destroyed::release` và `begin_release`. Hệ quả: các test cũ dùng một kho với nhiều sổ (`gpu_budget_…`, `cpu_scratch_…`) đổi sang một kho mỗi sổ; đột biến M37 (thứ tự r2 của `destroy`) thành tương đương (mục 4.3) |
@@ -484,6 +484,25 @@ về chữ ký); câu QĐ-13 "Tạo nội dung mới (tạo, cập nhật) bị 
 GPU" (sửa 6): đó là quy tắc của hợp đồng, vẫn đúng cho cập nhật ở WP-T2, không mô tả mã WP-T1. ADR
 0015 không có chữ ký hay mô tả `update`/`prepare`/`apply` nào do WP-T1 thêm (D32 chỉ ghi ở tệp này,
 mục 3.11), nên không có câu nào khác phải gỡ.
+
+### 3.14 Câu ADR 0015 đã đổi (sửa 11, sửa 12; quyết định của chủ dự án 2026-12-14)
+
+Chỉ tài liệu, không đổi mã. Mỗi câu đối chiếu với `resource/ledger.rs` và test trước khi viết; không
+có câu nào lệch mã nên không có test đỏ trước.
+
+| Chỗ | Câu cũ | Câu mới | Theo |
+|---|---|---|---|
+| QĐ-14, gạch mới sau "Hạn mức mềm giảm giữa khung khi mục đang bị pin" | — | gạch "Nợ do grant đang mở": điều kiện; bất biến N1 (`held_cache_bytes()` = mục sống + grant mở, L2c), N2 (nợ = `max(0, held_cache_bytes() − hạn mức)`), N3 (không lời gọi nào của sổ đuổi hay hoàn trả grant mở); `trim_cache`, `try_reserve`, `set_budget` khi có nợ; việc của WP-RT1; test pin | D30, issue #109 |
+| QĐ-5, gạch cuối "Mất device" | "Mục chờ trả bị xoá sổ ở lần bảo trì kế tiếp, không chờ callback (ADR 0014 9.5 (e)). Cache lớp mất toàn bộ; khung sau vẽ toàn khung (ADR 0017 QĐ-8 "phục hồi device")." | "Mục và byte của chúng ở lại sổ tới khi chủ thả đối tượng và xác nhận (gạch "Mất device" ở trên); khoản đã xác nhận được trả ở lần bảo trì kế tiếp, không chờ submit hay callback của device đã mất (ADR 0014 9.5 (e)). Cache lớp mất toàn bộ nội dung: chủ cache thả mọi mục của device cũ và byte rời sổ theo cùng đường xác nhận. Khung sau vẽ toàn khung (ADR 0017 QĐ-8, gạch "Vẽ toàn khung khi": mất device)." Câu đầu "chết" thành "không dùng được nữa" | issue #112, D19, D21 |
+| Lịch sử | — | mục "sửa 11" (issue #109), "sửa 12" (issue #112) | — |
+
+Đối chiếu: `ResourceLedger::device_lost` chỉ tăng thế hệ device rồi `maintain()`, nên chỉ khoản
+AwaitingGpu (chủ đã xác nhận) được trả (`device_loss_does_not_skip_the_owner_confirmation`,
+`destroy_after_device_loss_is_ok_and_returns_the_slot`). Issue #109 gọi việc giảm hạn mức là
+`set_budget`; trong mã, hạn mức của cache giảm qua `MemoryLedger` (`set_memory_profile`,
+`set_memory_pressure`, đăng ký cache, trọng số), còn `ResourceLedger::set_budget` đổi trần cứng và
+`apply_budget` không chuyển byte nào. QĐ-14 ghi rõ cả hai. Không đổi: các gạch khác của QĐ-14 (kể cả
+cận "đúng một khung" của nợ do pin), sơ đồ và gạch "Mất device" đầu QĐ-5, ADR 0017/0018/0019.
 
 ## 4. Kiểm chứng
 
@@ -960,8 +979,7 @@ hồi 8 bit bằng tuyệt đối ở mọi mã.
   (WP-RT1, WP-T3) (2.2).
 - ADR 0015 đã sửa trong PR này (sửa 6, chỉ ba chỗ lệch D15, D20, D21 và chữ ký 4.1; mục 3.5; sửa 7
   ở r4: QĐ-4 gạch `ResourceGrant`/L2b và 4.1 phần `resource/`; mục 3.7; sửa 8 ở r5: 1.6 bước 3–5
-  và đường dẫn `resource/mod.rs`; mục 3.9; sửa 9 ở r6: mục 3.11; sửa 10 ở r7: `ResourceTable::new(context: u64)`, mục 3.13). Chủ dự án cần duyệt sửa 6–10 cùng PR. Nợ do grant mở
-  (D30) chưa có trong chữ của QĐ-14.
+  và đường dẫn `resource/mod.rs`; mục 3.9; sửa 9 ở r6: mục 3.11; sửa 10 ở r7: `ResourceTable::new(context: u64)`, mục 3.13; sửa 11: nợ do grant mở trong QĐ-14 theo quyết định của chủ dự án cho issue #109; sửa 12: câu mất device của QĐ-5, issue #112; mục 3.14). Chủ dự án cần duyệt sửa 6–12 cùng PR.
 - Phiếu bị bỏ mà không nộp thì byte nằm lại trong sổ mãi (đếm thừa). Chưa có cảnh báo debug cho
   trường hợp này.
 - r4 đổi hành vi (D25): texture tạo lỗi (OOM, validation, mất device) giữ byte tới khi ứng dụng huỷ
@@ -978,8 +996,14 @@ hồi 8 bit bằng tuyệt đối ở mọi mã.
   lại sổ khi dựng lại device thì phải dựng lại cả kho.
 - Mô hình sở hữu không đoán sổ đuổi mục nào; thứ tự thang và LRU do mô hình r3 so từng byte. r5:
   mô hình của sổ không dựng được ca R1 (R1L sống, mục 4.3); ca đó do mô hình sở hữu và
-  `trim_counts_open_grants_toward_the_quota` giữ. Nợ do grant mở (D30) là quyết định ngoài chữ của
-  QĐ-14, chờ chủ dự án xem.
+  `trim_counts_open_grants_toward_the_quota` giữ. Nợ do grant mở (D30) chủ dự án đã duyệt
+  2026-12-14 (issue #109) và đã vào chữ của QĐ-14 (sửa 11).
+- Chưa có test cố định dựng đúng ca "hạn mức giảm khi còn grant mở, rồi `try_reserve` cho cache đang
+  nợ". Câu `try_reserve` của QĐ-14 (sửa 11) được giữ bởi cơ chế chung (phần thiếu tính trên `held`
+  L2c: `one_request_fails_after_eviction_while_other_grants_stay_open`) và bởi các bước ngẫu nhiên
+  của mô hình sở hữu (hạ hạn mức rồi cắt, xen với cấp), không bởi một ca riêng.
+- Câu "thao tác ⇒ `Error::Device`" của QĐ-5 (K7 của ADR 0013) chưa có mã ở WP-T1: kiểm health trước
+  thao tác thuộc WP-T2. Phần WP-T1 giữ: huỷ sau mất device là `Ok` và byte ở lại sổ tới khi chủ thả.
 - Ba bước sau khi đối tượng GPU tồn tại vẫn có kiểu `Result` nhưng không thể lỗi (bảng 3.4, đoạn cuối;
   r3 gọi là P12, P16, P18): tay cầm hay phiếu vừa kiểm trong cùng lời gọi có `&mut`. Không có test tiêm lỗi cho
   chúng vì không dựng được trạng thái đó qua API; nếu xảy ra thì sai về phía đếm thừa.
