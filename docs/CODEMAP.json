@@ -2117,113 +2117,113 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 100,
+          "line": 105,
           "methods": [
             {
               "class": "production",
-              "line": 102,
+              "line": 107,
               "name": "new",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 116,
+              "line": 121,
               "name": "bytes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 121,
+              "line": 126,
               "name": "max_dimension",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 171,
+              "line": 176,
               "name": "create",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 218,
+              "line": 223,
               "name": "reclaim",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 271,
+              "line": 276,
               "name": "update",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 323,
+              "line": 328,
               "name": "destroy",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 347,
+              "line": 352,
               "name": "info",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 356,
+              "line": 361,
               "name": "publish",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 377,
+              "line": 382,
               "name": "gpu_idle",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 392,
+              "line": 397,
               "name": "upload_pending",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 398,
+              "line": 403,
               "name": "idle_count",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 404,
+              "line": 409,
               "name": "gpu_texture",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 410,
+              "line": 415,
               "name": "status",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 419,
+              "line": 424,
               "name": "revision",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 425,
+              "line": 430,
               "name": "len",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 431,
+              "line": 436,
               "name": "ledger",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 438,
+              "line": 443,
               "name": "metadata_len",
               "vis": "pub(crate)"
             }
@@ -2438,7 +2438,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 89
+        "unit": 90
       },
       "used_by": [
         "offscreen",
@@ -3889,31 +3889,31 @@
             },
             {
               "class": "production",
-              "line": 387,
+              "line": 390,
               "name": "create_texture",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 402,
+              "line": 406,
               "name": "update_texture",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 415,
+              "line": 419,
               "name": "destroy_texture",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 422,
+              "line": 426,
               "name": "texture_info",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 427,
+              "line": 431,
               "name": "max_texture_dimension",
               "vis": "pub"
             }
@@ -4052,7 +4052,7 @@
             "tests": 4
           }
         ],
-        "unit": 35
+        "unit": 36
       },
       "used_by": [
         "headless"

@@ -238,7 +238,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Renderer` (`src/gpu/surface.rs:50`): `new` L52, `resize` L121, `attach_memory` L147, `fit_memory` L155, `set_budget` L160, `stats` L165, `begin_attempt` L170, `end_attempt` L175, `surface_stalled` L180, `render` L192
   - `ShelfPacker` (`src/gpu/text_render.rs:39`): `new` L40, `allocate` L49, `reset` L73
   - `TextRenderer` (`src/gpu/text_render.rs:172`): `new` L173, `color_atlas_bytes` L241, `has_color_atlas` L250, `color_bind_group` L254, `glyphs_dropped` L258, `glyphs_unsupported` L262, `texts_skipped` L266, `uploaded_bytes` L271, `set_counters` L275, `cache_entries` L281, `reset_if_overflowed` L286, `overflowed` L304, `fill_atlas` L311 (test-only), `queue_text` L321
-  - `TextureStore` (`src/gpu/textures.rs:100`): `new` L102, `bytes` L116, `max_dimension` L121, `create` L171, `reclaim` L218, `update` L271, `destroy` L323, `info` L347, `publish` L356, `gpu_idle` L377, `upload_pending` L392 (test-only), `idle_count` L398 (test-only), `gpu_texture` L404 (test-only), `status` L410 (test-only), `revision` L419 (test-only), `len` L425 (test-only), `ledger` L431 (test-only), `metadata_len` L438 (test-only)
+  - `TextureStore` (`src/gpu/textures.rs:105`): `new` L107, `bytes` L121, `max_dimension` L126, `create` L176, `reclaim` L223, `update` L276, `destroy` L328, `info` L352, `publish` L361, `gpu_idle` L382, `upload_pending` L397 (test-only), `idle_count` L403 (test-only), `gpu_texture` L409 (test-only), `status` L415 (test-only), `revision` L424 (test-only), `len` L430 (test-only), `ledger` L436 (test-only), `metadata_len` L443 (test-only)
   - `GpuTimer` (`src/gpu/timer.rs:17`): `new` L19, `pass_writes` L51, `resolve` L60, `collect` L68, `take_total_ns` L96
   - `PostMultipliedOutput` (`src/gpu/unpremultiply.rs:51`): `new` L53, `held_bytes` L116, `resized` L125, `settle` L140, `draw` L204, `resolve` L232
   - `ViewportPool` (`src/gpu/viewport.rs:45`): `new` L46, `attach` L70, `fit_to_quota` L99, `over_quota` L106, `acquire` L152, `bytes` L223, `len` L227, `created` L231, `view` L235, `bind_group` L239, `release_idle` L245, `end_frame` L261
@@ -247,7 +247,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for Watchdog` (`src/gpu/lock.rs:290`) (test-only): `drop`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 89
+- Test đơn vị trong module (`#[test]`): 90
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -361,14 +361,14 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Phương thức (`impl Type`):
   - `OffscreenConfig` (`src/offscreen.rs:68`): `new` L80, `with_prefer_software` L89, `with_profile_level` L107
   - `Image` (`src/offscreen.rs:126`): `pixel` L128, `max_channel_diff` L143, `write_png` L155
-  - `OffscreenRenderer` (`src/offscreen.rs:174`): `new` L177, `set_profile_level` L229, `last_frame_stats` L236, `resource_stats` L241, `set_gpu_timing` L247, `take_gpu_time_ns` L258, `adapter_name` L263, `render` L269, `set_budget` L352, `create_texture` L387, `update_texture` L402, `destroy_texture` L415, `texture_info` L422, `max_texture_dimension` L427
+  - `OffscreenRenderer` (`src/offscreen.rs:174`): `new` L177, `set_profile_level` L229, `last_frame_stats` L236, `resource_stats` L241, `set_gpu_timing` L247, `take_gpu_time_ns` L258, `adapter_name` L263, `render` L269, `set_budget` L352, `create_texture` L390, `update_texture` L406, `destroy_texture` L419, `texture_info` L426, `max_texture_dimension` L431
 - `impl Trait for Type`:
   - `std::ops::Deref for Serialized` (`src/offscreen.rs:28`): `deref`
   - `std::ops::DerefMut for Serialized` (`src/offscreen.rs:35`): `deref_mut`
   - `Drop for Serialized` (`src/offscreen.rs:41`): `drop`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `text`, `time`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 35
+- Test đơn vị trong module (`#[test]`): 36
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `alpha_pixels.rs` (theo import; 11 test)
