@@ -5,6 +5,11 @@
 //! từ đầu sau mỗi thao tác (không bộ đếm tăng dần, không bảng tay cầm). Tầng 3 dùng một
 //! `MemoryLedger` riêng của mô hình với các cache trùng tên: hai sổ nhận cùng chuỗi lời gọi thì
 //! cho cùng `held` và cùng `reserve_denied`, nên mọi khác biệt ở cách gọi tầng 3 lộ ra.
+//!
+//! Bộ chạy còn đóng vai **chủ tài nguyên**: giữ danh sách đối tượng GPU còn sống (đã xác nhận, đã
+//! đuổi mà chủ chưa thả, đã thả mà GPU chưa xong) và kiểm `used ≥ Σ byte đối tượng sống` sau mọi
+//! thao tác (Codex wp-t1-r1 #1). Mục bị đuổi chỉ được thả khi bộ chạy chọn bước "chủ thả và xác
+//! nhận".
 
 use std::collections::HashSet;
 
@@ -68,6 +73,8 @@ struct MPending {
     gpu: u64,
     tier2: u64,
     last_submit: u64,
+    /// Mục bị đuổi mà chủ chưa xác nhận đã thả.
+    awaiting_owner: Option<ResourceId>,
 }
 
 #[derive(Clone)]
@@ -123,6 +130,7 @@ impl Model {
             gpu: e.gpu,
             tier2: e.tier2,
             last_submit: e.last_submit,
+            awaiting_owner: Some(id),
         });
         if let Some(c) = e.cache {
             self.links[c].release(e.gpu);
@@ -137,9 +145,26 @@ impl Model {
         e.gpu
     }
 
+    /// Trả khoản chờ mà GPU đã xong **và** chủ đã thả (khoản của `begin_release` thả sẵn).
     fn maintain(&mut self) {
         let completed = self.completed;
-        self.pending.retain(|p| p.last_submit > completed);
+        self.pending
+            .retain(|p| p.awaiting_owner.is_some() || p.last_submit > completed);
+    }
+
+    /// Chủ xác nhận đã thả mục bị đuổi `id`; `false` nếu không có khoản chờ xác nhận nào của nó.
+    fn confirm(&mut self, id: ResourceId) -> bool {
+        match self
+            .pending
+            .iter_mut()
+            .find(|p| p.awaiting_owner == Some(id))
+        {
+            Some(p) => {
+                p.awaiting_owner = None;
+                true
+            }
+            None => false,
+        }
     }
 
     fn reserve(
@@ -159,6 +184,7 @@ impl Model {
                 && m.device_cap.is_none_or(|cap| m.device_used() + gpu <= cap)
         };
         if !fits(&*self) {
+            // Byte sẽ về mà không cần đuổi thêm: khoản chờ GPU đã xong, kể cả khoản chỉ còn chờ chủ.
             let done: Vec<&MPending> = self
                 .pending
                 .iter()
@@ -279,6 +305,7 @@ impl Model {
             gpu: e.gpu,
             tier2: e.tier2,
             last_submit: e.last_submit.max(submit),
+            awaiting_owner: None,
         });
         if let Some(c) = e.cache {
             self.links[c].release(e.gpu);
@@ -327,7 +354,16 @@ impl Model {
     }
 }
 
-/// Bộ chạy: cài đặt, mô hình, các grant mở song song (cùng chỉ số) và các sổ phụ.
+/// Một đối tượng GPU mà chủ tài nguyên còn giữ, hoặc đã thả nhưng GPU chưa xong.
+struct Object {
+    id: ResourceId,
+    gpu: u64,
+    /// `Some(k)`: chủ đã thả; bộ nhớ về khi GPU xong submit `k`.
+    freed_after: Option<u64>,
+}
+
+/// Bộ chạy: cài đặt, mô hình, các grant mở song song (cùng chỉ số), các sổ phụ và phía chủ tài
+/// nguyên (đối tượng GPU sống, mục bị đuổi chưa thả).
 struct Harness {
     ledger: ResourceLedger,
     grants: Vec<ResourceGrant>,
@@ -337,6 +373,9 @@ struct Harness {
     caches: Vec<EngineCache>,
     device: Option<DeviceLedger>,
     submit: u64,
+    objects: Vec<Object>,
+    /// Mục bị đuổi chủ đã nhận qua `take_evictions` nhưng chưa thả.
+    owner_evicted: Vec<Eviction>,
 }
 
 const CACHES: usize = 3;
@@ -378,7 +417,72 @@ impl Harness {
             caches,
             device,
             submit: 0,
+            objects: Vec::new(),
+            owner_evicted: Vec::new(),
         }
+    }
+
+    /// GPU đã xong tới `completed`: bộ nhớ của mọi đối tượng đã thả trước mốc đó về.
+    fn gpu_completed(&mut self) {
+        let completed = self.model.completed;
+        self.objects
+            .retain(|o| o.freed_after.is_none_or(|k| k > completed));
+    }
+
+    /// Chủ thả đối tượng của mục bị đuổi thứ `index` rồi xác nhận với sổ.
+    fn owner_releases(&mut self, index: usize) {
+        let eviction = self.owner_evicted.remove(index);
+        let id = eviction.id;
+        if id.epoch == self.model.epoch {
+            let last_submit = self
+                .model
+                .pending
+                .iter()
+                .find(|p| p.awaiting_owner == Some(id))
+                .expect("awaiting")
+                .last_submit;
+            let object = self
+                .objects
+                .iter_mut()
+                .find(|o| o.id == id)
+                .expect("owner still holds the evicted object");
+            object.freed_after = Some(last_submit);
+            assert!(self.model.confirm(id));
+            self.ledger.confirm_released(id).expect("awaiting");
+            assert!(
+                matches!(
+                    self.ledger.confirm_released(id),
+                    Err(Error::InvalidHandle(_))
+                ),
+                "second confirmation"
+            );
+        } else {
+            // Mất device đã xoá sổ khoản chờ: xác nhận là Ok, không đổi gì.
+            self.ledger.confirm_released(id).expect("stale id");
+        }
+        self.gpu_completed();
+    }
+
+    fn begin_release(&mut self, id: ResourceId) {
+        let submit = self.submit;
+        let last_submit = self
+            .model
+            .entries
+            .iter()
+            .find(|e| e.id == id)
+            .expect("live")
+            .last_submit
+            .max(submit);
+        self.ledger.begin_release(id, submit).expect("live");
+        self.model.begin_release(id, submit);
+        let object = self
+            .objects
+            .iter_mut()
+            .find(|o| o.id == id)
+            .expect("committed object");
+        object.freed_after = Some(last_submit);
+        // GPU có thể đã xong submit đó: bộ nhớ về ngay.
+        self.gpu_completed();
     }
 
     fn retention(&self, cache: Option<usize>, explicit: bool) -> Retention {
@@ -430,10 +534,19 @@ impl Harness {
         assert_eq!(s.open_grants, self.grants.len(), "{context}: open grants");
         assert_eq!(s.evictions, m.evictions, "{context}: eviction count");
         assert_eq!(s.completed, m.completed, "{context}: completed");
+        let evicted = self.ledger.take_evictions();
         assert_eq!(
-            self.ledger.take_evictions(),
+            evicted,
             std::mem::take(&mut self.model.evicted),
             "{context}: evicted set and order"
+        );
+        self.owner_evicted.extend(evicted);
+        // Byte trong sổ không bao giờ ít hơn bộ nhớ GPU còn bị giữ (Codex wp-t1-r1 #1).
+        let alive: u64 = self.objects.iter().map(|o| o.gpu).sum();
+        assert!(
+            s.used >= alive,
+            "{context}: used {} < live GPU objects {alive}",
+            s.used
         );
         let m = &self.model;
         // Tầng 3: hai MemoryLedger nhận cùng chuỗi lời gọi; `held` của cache = mục sống + tier3 mở.
@@ -546,11 +659,19 @@ impl Harness {
 
     fn commit(&mut self, index: usize) -> Option<ResourceId> {
         let grant = self.grants.remove(index);
+        let gpu = grant.gpu_bytes();
         let real = grant.commit();
         let ok = self.model.commit(index, real.as_ref().ok().copied());
         assert_eq!(real.is_ok(), ok, "commit result");
         if !ok {
             assert!(matches!(real, Err(Error::Device(_))));
+        }
+        if let Ok(id) = real {
+            self.objects.push(Object {
+                id,
+                gpu,
+                freed_after: None,
+            });
         }
         real.ok()
     }
@@ -587,7 +708,7 @@ fn run_model(seed: u64, steps: usize, device: bool) {
     for step in 0..steps {
         let live = h.live_ids();
         let pins: HashSet<ResourceId> = live.iter().copied().filter(|_| rng.chance(30)).collect();
-        let op = rng.below(100);
+        let op = rng.below(110);
         let context = format!("seed {seed} step {step} op {op}");
         match op {
             0..=29 => {
@@ -623,8 +744,7 @@ fn run_model(seed: u64, steps: usize, device: bool) {
             56..=66 if !live.is_empty() => {
                 let id = live[rng.below(live.len() as u64) as usize];
                 let submit = h.submit;
-                h.ledger.begin_release(id, submit).expect("live");
-                h.model.begin_release(id, submit);
+                h.begin_release(id);
                 // Lần hai: InvalidHandle, không đổi gì.
                 assert!(matches!(
                     h.ledger.begin_release(id, submit),
@@ -642,6 +762,7 @@ fn run_model(seed: u64, steps: usize, device: bool) {
                 let k = h.model.completed + rng.below(h.submit - h.model.completed + 1);
                 h.ledger.note_completed(k);
                 h.model.completed = h.model.completed.max(k);
+                h.gpu_completed();
             }
             84..=87 => {
                 let k = h.model.completed + rng.below(h.submit - h.model.completed + 1);
@@ -649,6 +770,7 @@ fn run_model(seed: u64, steps: usize, device: bool) {
                 let freed = h.ledger.complete_up_to(k);
                 h.model.completed = h.model.completed.max(k);
                 h.model.maintain();
+                h.gpu_completed();
                 assert_eq!(before - freed, h.model.pending_bytes(), "{context}: freed");
             }
             88..=91 => {
@@ -692,6 +814,8 @@ fn run_model(seed: u64, steps: usize, device: bool) {
             97 => {
                 h.ledger.wipe_device_lost();
                 h.model.wipe();
+                // Mất device: mọi đối tượng GPU của device đó chết cùng nó.
+                h.objects.clear();
             }
             98 => {
                 if let (Some(device), Some(_)) = (&h.device, h.model.device_cap) {
@@ -700,22 +824,38 @@ fn run_model(seed: u64, steps: usize, device: bool) {
                     h.model.device_cap = Some(cap);
                 }
             }
+            // Chủ thả một mục bị đuổi rồi xác nhận (hoặc mọi mục, 30%).
+            99..=109 if !h.owner_evicted.is_empty() => {
+                if rng.chance(30) {
+                    while !h.owner_evicted.is_empty() {
+                        h.owner_releases(0);
+                    }
+                } else {
+                    let i = rng.below(h.owner_evicted.len() as u64) as usize;
+                    h.owner_releases(i);
+                }
+            }
             _ => {}
         }
         h.check(&context);
     }
-    // Đóng sổ: thả mọi grant, huỷ mọi mục, hoàn tất mọi submit ⇒ sổ về 0 (L3).
+    // Đóng sổ: thả mọi grant, chủ thả mọi mục bị đuổi, huỷ mọi mục, hoàn tất mọi submit ⇒ sổ về 0
+    // (L3).
     while !h.grants.is_empty() {
         h.drop_grant(0);
     }
+    while !h.owner_evicted.is_empty() {
+        h.owner_releases(0);
+    }
     for id in h.live_ids() {
-        h.ledger.begin_release(id, h.submit).expect("live");
-        h.model.begin_release(id, h.submit);
+        h.begin_release(id);
     }
     h.ledger.complete_up_to(h.submit);
     h.model.completed = h.submit;
     h.model.maintain();
+    h.gpu_completed();
     h.check("close");
+    assert!(h.objects.is_empty(), "every GPU object was released");
     assert_eq!(h.ledger.used(), 0);
     for c in 0..CACHES {
         assert_eq!(cache_held(&h.mem, c as u64).0, 0);
@@ -756,6 +896,15 @@ fn commit(ledger: &mut ResourceLedger, request: ReserveRequest) -> ResourceId {
         .expect("fits")
         .commit()
         .expect("commit")
+}
+
+/// Phía chủ tài nguyên: lấy danh sách mục bị đuổi, thả đối tượng GPU, xác nhận từng mục.
+fn release_evicted(ledger: &mut ResourceLedger) -> Vec<Eviction> {
+    let evicted = ledger.take_evictions();
+    for eviction in &evicted {
+        ledger.confirm_released(eviction.id).expect("awaiting");
+    }
+    evicted
 }
 
 #[test]
@@ -854,11 +1003,19 @@ fn ladder_evicts_pool_then_layer_cache_then_scene_before_refusing() {
         &mut l,
         request(ResourceKind::AppTexture, Retention::Explicit, 40),
     );
-    // Cần 60 byte: thiếu 60 ⇒ đuổi cả ba bước 1, 2, 3 rồi bảo trì trả lại, cấp được.
+    // Cần 60 byte: thiếu 60 ⇒ đuổi cả ba bước 1, 2, 3. Byte bị đuổi chờ chủ thả nên lời gọi này
+    // bị từ chối; chủ thả, xác nhận, lời thử lại được cấp.
+    assert_eq!(
+        l.try_reserve(frame(60), &NoPins).err(),
+        Some(Refusal::RendererBudget)
+    );
+    let steps: Vec<_> = release_evicted(&mut l)
+        .iter()
+        .map(|e| (e.id, e.step))
+        .collect();
     let grant = l
         .try_reserve(frame(60), &NoPins)
         .expect("R is released before refusing");
-    let steps: Vec<_> = l.take_evictions().iter().map(|e| (e.id, e.step)).collect();
     assert_eq!(
         steps,
         vec![
@@ -887,11 +1044,12 @@ fn ladder_evicts_only_what_is_needed_in_lru_order() {
     let new = commit(&mut l, layer(30));
     l.touch(old, 0).expect("live"); // `old` vừa dùng: `new` thành LRU.
     let _keep = commit(&mut l, layer(30));
+    assert!(l.try_reserve(frame(20), &NoPins).is_err());
+    let evicted: Vec<_> = release_evicted(&mut l).iter().map(|e| e.id).collect();
+    assert_eq!(evicted, vec![new]);
     let _g = l
         .try_reserve(frame(20), &NoPins)
         .expect("one eviction is enough");
-    let evicted: Vec<_> = l.take_evictions().iter().map(|e| e.id).collect();
-    assert_eq!(evicted, vec![new]);
     assert_eq!(l.snapshot().evictions, 1);
 }
 
@@ -921,11 +1079,12 @@ fn pinned_and_gpu_busy_entries_are_never_evicted() {
     );
     // GPU xong submit 3: mục không bị pin đuổi được.
     l.note_completed(3);
+    assert!(l.try_reserve(frame(10), &pins).is_err());
+    let evicted: Vec<_> = release_evicted(&mut l).iter().map(|e| e.id).collect();
+    assert_eq!(evicted, vec![busy]);
     let _g = l
         .try_reserve(frame(10), &pins)
         .expect("busy entry is now evictable");
-    let evicted: Vec<_> = l.take_evictions().iter().map(|e| e.id).collect();
-    assert_eq!(evicted, vec![busy]);
 }
 
 #[test]
@@ -1141,6 +1300,112 @@ fn commit_after_device_loss_is_refused_and_refunded() {
     assert!(matches!(open.commit(), Err(Error::Device(_))));
     assert_eq!(l.used(), 0);
     assert_eq!(cache_held(&mem, 0).0, 0);
+}
+
+/// Codex wp-t1-r1 #1: thang đuổi một mục rồi bảo trì ngay trong cùng lời gọi, trong khi đối tượng GPU
+/// của mục còn ở tay chủ tới khi chủ đọc `take_evictions`. Lần cấp mới không được duyệt cho tới khi
+/// chủ xác nhận đã thả.
+#[test]
+fn evicted_bytes_stay_in_used_until_the_owner_confirms_the_release() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    /// Đối tượng GPU giả: ghi lại lúc bị thả.
+    struct FakeGpu(Rc<Cell<bool>>);
+    impl Drop for FakeGpu {
+        fn drop(&mut self) {
+            self.0.set(false);
+        }
+    }
+
+    let mem = MemoryLedger::new();
+    let cache = engine_cache(&mem, 0);
+    let mut l = ledger(100, 100);
+    let pool = commit(
+        &mut l,
+        request(
+            ResourceKind::ViewportTarget,
+            Retention::Retained(cache.clone()),
+            40,
+        ),
+    );
+    let alive = Rc::new(Cell::new(true));
+    let mut owner = Some(FakeGpu(Rc::clone(&alive)));
+    // Mục LayerCache đuổi được: lời thử lại sai sẽ đuổi nó.
+    let _layer = commit(
+        &mut l,
+        request(
+            ResourceKind::LayerCache,
+            Retention::Retained(cache.clone()),
+            40,
+        ),
+    );
+    let app = commit(
+        &mut l,
+        request(ResourceKind::AppTexture, Retention::Explicit, 20),
+    );
+    // Thiếu 40: đuổi mục pool, nhưng đối tượng của nó còn sống ⇒ từ chối, byte vẫn trong `used`.
+    assert_eq!(
+        l.try_reserve(frame(40), &NoPins).err(),
+        Some(Refusal::RendererBudget)
+    );
+    assert!(alive.get());
+    assert_eq!(l.used(), 100, "used still covers the evicted object");
+    assert_eq!(l.pending_release(), 40);
+    let evicted = l.take_evictions();
+    assert_eq!(evicted.iter().map(|e| e.id).collect::<Vec<_>>(), vec![pool]);
+    // Thử lại trước khi chủ xác nhận: vẫn từ chối, không đuổi thêm; bảo trì không trả gì.
+    assert_eq!(
+        l.try_reserve(frame(40), &NoPins).err(),
+        Some(Refusal::RendererBudget)
+    );
+    assert!(l.take_evictions().is_empty(), "no second eviction");
+    assert_eq!(l.maintain(), 0);
+    assert_eq!(l.used(), 100);
+    // Chủ thả đối tượng rồi xác nhận; xác nhận lần hai hoặc id không bị đuổi là lỗi.
+    drop(owner.take());
+    assert!(!alive.get());
+    l.confirm_released(pool).expect("awaiting");
+    assert!(matches!(
+        l.confirm_released(pool),
+        Err(Error::InvalidHandle(_))
+    ));
+    assert!(matches!(
+        l.confirm_released(app),
+        Err(Error::InvalidHandle(_))
+    ));
+    let grant = l
+        .try_reserve(frame(40), &NoPins)
+        .expect("fits once the owner released the object");
+    assert_eq!(
+        (l.used(), l.pending_release(), grant.gpu_bytes()),
+        (100, 0, 40)
+    );
+}
+
+#[test]
+fn confirm_after_device_loss_is_ok() {
+    let mem = MemoryLedger::new();
+    let cache = engine_cache(&mem, 0);
+    let mut l = ledger(100, 100);
+    let pool = commit(
+        &mut l,
+        request(
+            ResourceKind::ViewportTarget,
+            Retention::Retained(cache.clone()),
+            60,
+        ),
+    );
+    let _app = commit(
+        &mut l,
+        request(ResourceKind::AppTexture, Retention::Explicit, 40),
+    );
+    assert!(l.try_reserve(frame(60), &NoPins).is_err());
+    let evicted = l.take_evictions();
+    assert_eq!(evicted.len(), 1);
+    l.wipe_device_lost();
+    assert_eq!(l.used(), 0, "the wipe drops the pending eviction too");
+    l.confirm_released(pool).expect("stale eviction");
 }
 
 #[test]
