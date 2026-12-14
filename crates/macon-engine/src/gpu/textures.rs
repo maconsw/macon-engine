@@ -480,7 +480,7 @@ mod sealed {
         impl<T: ?Sized> AmbiguousIfClone<()> for T {}
         #[allow(dead_code)]
         struct IsClone;
-        impl<T: ?Sized + Clone> AmbiguousIfClone<IsClone> for T {}
+        impl<T: Clone> AmbiguousIfClone<IsClone> for T {}
         let _ = <GpuTexture as AmbiguousIfClone<_>>::some_item;
     };
 
