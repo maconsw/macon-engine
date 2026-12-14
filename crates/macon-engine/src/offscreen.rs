@@ -929,6 +929,193 @@ mod tests {
         assert_eq!(stats.duplicate_segment_keys, 2, "khoá trùng bị đếm hai lần");
     }
 
+    /// List có chuỗi segment lồng `depth` tầng (khoá 1, 2, … theo độ sâu); `at(level, list)` thêm lệnh vào
+    /// nội dung segment ở độ sâu `level` (1..=`depth`), trước segment con của nó.
+    fn segment_chain(depth: usize, mut at: impl FnMut(usize, &mut DisplayList)) -> DisplayList {
+        use crate::display_list::{SegmentKey, SegmentPrimitive};
+        let mut content = DisplayList::new();
+        at(depth, &mut content);
+        for level in (1..depth).rev() {
+            let mut outer = DisplayList::new();
+            at(level, &mut outer);
+            outer.push_segment(SegmentPrimitive::new(SegmentKey(level as u64 + 1), content));
+            content = outer;
+        }
+        let mut root = DisplayList::new();
+        root.push_segment(SegmentPrimitive::new(SegmentKey(1), content));
+        root
+    }
+
+    /// Hình 4x4 dp tại (`x`, 2) màu `fill`.
+    fn small_rect(x: f32, fill: Color) -> crate::display_list::RectPrimitive {
+        use crate::geometry::{Point, Rect};
+        crate::display_list::RectPrimitive::new(
+            Rect::new(Point::new(x, 2.0), Size::new(4.0, 4.0)),
+            fill,
+        )
+    }
+
+    /// Codex e-d1-r3, `MAX_SEGMENT_DEPTH`: segment ở đúng trần được vẽ; sâu hơn trần thì không vẽ (cả nhánh),
+    /// không panic, không tràn stack, và mỗi lần vẽ đếm một ở `segments_too_deep` (segment ngoài cùng vượt
+    /// trần), kể cả chuỗi 10 000 tầng. Nội dung viewport tính độ sâu lại từ 0. Mỗi cảnh vẽ hai lần (lần sau
+    /// dựng lại `Arc` và đổi màu lá) để damage cũng đi hết chiều sâu đã vẽ.
+    #[test]
+    fn offscreen_segments_deeper_than_the_cap_are_skipped_and_counted() {
+        use crate::display_list::{MAX_SEGMENT_DEPTH, ViewportPrimitive};
+        use crate::geometry::{Point, Rect};
+        let _watchdog = crate::gpu::test_watchdog();
+        let Some(mut renderer) = software_renderer() else {
+            return;
+        };
+        let size = Size::new(32.0, 16.0);
+        let red = Color::rgb(1.0, 0.0, 0.0);
+        // Lá ở độ sâu `depth`: hình tại x = 2; tầng 1 có thêm một hình tại x = 20 (luôn được vẽ).
+        let chain = |depth: usize, leaf: Color| {
+            segment_chain(depth, |level, list| {
+                if level == 1 {
+                    list.push_rect(small_rect(20.0, Color::WHITE));
+                }
+                if level == depth {
+                    list.push_rect(small_rect(2.0, leaf));
+                }
+            })
+        };
+        let lit = |image: &Image, x: u32| image.pixel(x, 4)[..3] != [0, 0, 0];
+        let skipped =
+            |renderer: &OffscreenRenderer| renderer.resource_stats().diagnostics.segments_too_deep;
+        for (depth, drawn) in [
+            (MAX_SEGMENT_DEPTH, true),
+            (MAX_SEGMENT_DEPTH + 1, false),
+            (10_000, false),
+        ] {
+            for (frame, leaf) in [red, Color::rgb(0.0, 1.0, 0.0)].into_iter().enumerate() {
+                let before = skipped(&renderer);
+                let image = renderer
+                    .render(&chain(depth, leaf), size, 1.0, Color::BLACK, None)
+                    .unwrap_or_else(|e| panic!("độ sâu {depth}, khung {frame}: {e}"));
+                assert_eq!(
+                    skipped(&renderer) - before,
+                    u64::from(!drawn),
+                    "độ sâu {depth}, khung {frame}: segments_too_deep"
+                );
+                assert_eq!(lit(&image, 4), drawn, "độ sâu {depth}: lá");
+                assert!(lit(&image, 22), "độ sâu {depth}: tầng 1 phải được vẽ");
+            }
+        }
+        // Viewport ở độ sâu trần chứa chuỗi đúng trần: hai lớp, mỗi lớp đúng trần, vẽ hết, không đếm gì.
+        let inner = chain(MAX_SEGMENT_DEPTH, red);
+        let mut inner = Some(inner);
+        let list = segment_chain(MAX_SEGMENT_DEPTH, |level, list| {
+            if level == MAX_SEGMENT_DEPTH {
+                list.push_viewport(ViewportPrimitive::new(
+                    Rect::new(Point::new(0.0, 0.0), size),
+                    Color::BLACK,
+                    inner.take().expect("một viewport"),
+                ));
+            }
+        });
+        let before = skipped(&renderer);
+        let image = renderer
+            .render(&list, size, 1.0, Color::BLACK, None)
+            .unwrap();
+        assert_eq!(skipped(&renderer), before, "viewport tính độ sâu riêng");
+        assert!(
+            lit(&image, 4) && lit(&image, 22),
+            "nội dung viewport phải được vẽ"
+        );
+    }
+
+    /// Đo stack mỗi tầng segment của bộ vẽ (lượt dựng instance `add_list` cộng phép so damage
+    /// `Diff::level`; in dòng `MEASURED`, số ghi ở `changes/E-D1.md`), rồi vẽ cảnh xấu nhất trong trần trên
+    /// một luồng có stack 1 MiB (cỡ luồng chính Windows): hai lớp (gốc và viewport) đều đúng trần, có chữ ở
+    /// tầng sâu nhất, đều lồng tiếp tới 10 000 tầng; mỗi khung dựng lại `Arc` và đổi lá để damage so hết
+    /// chiều sâu. Không tràn stack là đạt.
+    #[test]
+    fn offscreen_segment_depth_fits_a_one_mib_stack() {
+        use crate::damage::stack_probe;
+        use crate::display_list::{MAX_SEGMENT_DEPTH, TextPrimitive, ViewportPrimitive};
+        use crate::geometry::{Point, Rect};
+        use crate::gpu::damage_tests::FONT;
+        use crate::text::TextStyle;
+        let _watchdog = crate::gpu::test_watchdog();
+        let Some(mut renderer) = software_renderer() else {
+            return;
+        };
+        let mut system = TextSystem::with_font_data(FONT.to_vec()).unwrap();
+        let size = Size::new(48.0, 24.0);
+        let chain = |depth: usize, leaf: Color| {
+            segment_chain(depth, |level, list| {
+                if level == depth {
+                    list.push_rect(small_rect(2.0, leaf));
+                }
+            })
+        };
+        // Stack (byte) bộ vẽ dùng dưới khung gọi `render`, ở khung thứ hai (damage so hết chiều sâu).
+        let mut used = |depth: usize| {
+            renderer
+                .render(&chain(depth, Color::WHITE), size, 1.0, Color::BLACK, None)
+                .unwrap();
+            let marker = 0_u8;
+            let top = std::ptr::from_ref(std::hint::black_box(&marker)).addr();
+            let _ = stack_probe::take();
+            renderer
+                .render(&chain(depth, Color::BLACK), size, 1.0, Color::BLACK, None)
+                .unwrap();
+            top.checked_sub(stack_probe::take())
+                .expect("bộ vẽ phải ghi điểm đo stack dưới khung gọi")
+        };
+        let (one, cap) = (used(1), used(MAX_SEGMENT_DEPTH));
+        let per_level = cap.saturating_sub(one) / (MAX_SEGMENT_DEPTH - 1);
+        eprintln!(
+            "MEASURED segment stack: độ sâu 1: {one} B, độ sâu {MAX_SEGMENT_DEPTH}: {cap} B, {per_level} B/tầng"
+        );
+        let worst = move |frame: usize| {
+            let leaf = if frame == 0 {
+                Color::WHITE
+            } else {
+                Color::rgb(0.5, 0.5, 0.5)
+            };
+            let layer = |inner: Option<DisplayList>| {
+                let mut inner = inner;
+                segment_chain(10_000, |level, list| {
+                    if level == MAX_SEGMENT_DEPTH {
+                        list.push_rect(small_rect(2.0, leaf));
+                        list.push_text(TextPrimitive::new(
+                            Point::new(8.0, 2.0),
+                            "Đ",
+                            leaf,
+                            TextStyle::new(12.0),
+                        ));
+                        if let Some(inner) = inner.take() {
+                            list.push_viewport(ViewportPrimitive::new(
+                                Rect::new(Point::new(24.0, 0.0), Size::new(24.0, 24.0)),
+                                Color::BLACK,
+                                inner,
+                            ));
+                        }
+                    }
+                })
+            };
+            let inner = layer(None);
+            layer(Some(inner))
+        };
+        let skipped = std::thread::Builder::new()
+            .stack_size(1 << 20)
+            .spawn(move || {
+                for frame in 0..2 {
+                    renderer
+                        .render(&worst(frame), size, 1.0, Color::BLACK, Some(&mut system))
+                        .unwrap();
+                }
+                renderer.resource_stats().diagnostics.segments_too_deep
+            })
+            .expect("luồng 1 MiB")
+            .join()
+            .expect("vẽ cảnh sâu nhất trên stack 1 MiB");
+        // Mỗi khung: segment độ sâu 65 ở gốc và trong viewport.
+        assert_eq!(skipped, 4);
+    }
+
     /// Q5 (chủ dự án): segment vẽ đúng như nội dung đặt tại chỗ. Ảnh của list có segment (lồng, trong
     /// clip, trong viewport) giống hệt từng byte ảnh của bản trải phẳng (`model::flatten`, dựng bằng
     /// `iter_flat`).

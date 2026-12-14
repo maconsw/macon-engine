@@ -25,8 +25,8 @@ use crate::damage::{
     add_glyph_ink, quad_box, rect_raster_quad,
 };
 use crate::display_list::{
-    ClipGroup, ClipShape, DisplayList, Primitive, RectPrimitive, SegmentKey, SegmentPrimitive,
-    TextPrimitive, ViewportPrimitive,
+    ClipGroup, ClipShape, DisplayList, MAX_SEGMENT_DEPTH, Primitive, RectPrimitive, SegmentKey,
+    SegmentPrimitive, TextPrimitive, ViewportPrimitive,
 };
 use crate::geometry::{Color, Point, Rect, Size};
 use crate::text::{Raster, TextStyle, TextSystem};
@@ -193,6 +193,7 @@ impl Model {
             glyphs: &mut self.glyphs,
             target,
             covers: Some(&mut covers),
+            depth: 0,
         }
         .list(list, PixelRect::full(target.physical));
         let damage = self.tracker.finish(list, events);
@@ -212,6 +213,8 @@ struct Walk<'a> {
     glyphs: &'a mut HashMap<((u64, u64), CacheKey), Option<GlyphBox>>,
     target: Target,
     covers: Option<&'a mut Vec<Cover>>,
+    /// Độ sâu segment đang duyệt (như `LayerBuild::segment_depth`).
+    depth: usize,
 }
 
 impl Walk<'_> {
@@ -283,6 +286,11 @@ impl Walk<'_> {
                 }
                 // Như `Gpu::add_list`: nhánh dùng lại được vẽ mà không ghi gì bên trong.
                 Primitive::Segment(segment) => {
+                    // Như `Gpu::add_list`: segment quá trần không được vẽ, không ghi gì.
+                    if self.depth >= MAX_SEGMENT_DEPTH {
+                        continue;
+                    }
+                    self.depth += 1;
                     let entered = match self.tracker.as_deref_mut() {
                         Some(tracker) if !self.paused => Some(tracker.enter(segment, scissor)),
                         _ => None,
@@ -304,6 +312,7 @@ impl Walk<'_> {
                         }
                         None => self.list(segment.content(), clip),
                     }
+                    self.depth -= 1;
                 }
             }
         }
@@ -1170,6 +1179,7 @@ fn bench_walk(tracker: Option<&mut DamageTracker>, list: &DisplayList) {
         glyphs: &mut glyphs,
         target: BENCH_TARGET,
         covers: None,
+        depth: 0,
     }
     .list(list, PixelRect::full(BENCH_TARGET.physical));
 }

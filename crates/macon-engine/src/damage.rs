@@ -897,6 +897,31 @@ fn loose_eq(a: &DisplayList, b: &DisplayList) -> bool {
 /// Một mức đang so: các segment con của mức và biên phần rời của mức.
 type LevelRef<'a> = (&'a [Child], Option<PixelBox>);
 
+/// Đo stack (chỉ test): các hàm đệ quy theo độ sâu segment (`Gpu::add_list`, [`Diff::level`]) ghi địa
+/// chỉ thấp nhất của stack mà chúng chạm tới, để đo stack cần thêm mỗi tầng (`MAX_SEGMENT_DEPTH`).
+#[cfg(test)]
+pub(crate) mod stack_probe {
+    use std::cell::Cell;
+
+    thread_local! {
+        static LOWEST: Cell<usize> = const { Cell::new(usize::MAX) };
+    }
+
+    /// Ghi địa chỉ một biến cục bộ của chính hàm này (khung ngay dưới khung người gọi, nên lệch một
+    /// khoảng cố định so với stack của người gọi).
+    #[inline(never)]
+    pub(crate) fn note() {
+        let marker = 0_u8;
+        let at = std::ptr::from_ref(std::hint::black_box(&marker)).addr();
+        LOWEST.with(|lowest| lowest.set(lowest.get().min(at)));
+    }
+
+    /// Địa chỉ thấp nhất đã ghi trên luồng này từ lần gọi trước (`usize::MAX` nếu chưa ghi), rồi đặt lại.
+    pub(crate) fn take() -> usize {
+        LOWEST.with(|lowest| lowest.replace(usize::MAX))
+    }
+}
+
 /// Phép so hai bản ghi. Không quyết toàn khung vì khoá trùng (việc của `finish`); khi khoá trùng thì
 /// vẫn ghép một-một (mỗi mục cũ nhiều nhất một mục mới), nên damage vẫn phủ pixel đổi.
 struct Diff<'a> {
@@ -984,6 +1009,8 @@ impl Diff<'_> {
         loose_same: bool,
         mut release: Option<&mut Vec<usize>>,
     ) -> bool {
+        #[cfg(test)]
+        stack_probe::note();
         let ((old, old_loose), (new, new_loose)) = (old, new);
         if !loose_same {
             self.push(old_loose, new_loose);
