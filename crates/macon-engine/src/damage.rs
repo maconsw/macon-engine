@@ -366,6 +366,8 @@ struct Open {
     /// Chỉ số node của segment; `None` cho gốc.
     node: Option<usize>,
     loose_count: u32,
+    /// Có nhóm clip ở mức này (phần rời gồm cả cấu trúc clip).
+    clips: bool,
     loose: Option<PixelBox>,
     /// Biên cả mức (không dùng ở gốc: gốc không có node, nên nhánh dùng lại ở gốc khỏi đọc biên).
     bounds: Option<PixelBox>,
@@ -393,8 +395,8 @@ struct Record {
 }
 
 /// Damage của một bộ vẽ: kho node, bản ghi khung trước và bản ghi đang dựng. Bộ vẽ gọi `begin`, rồi
-/// trong lúc dựng instance gọi `enter`/`leaf`/`leave` đúng thứ tự vẽ (chỉ ở lớp chính, không ở nội dung
-/// viewport), rồi `finish`. `enter` trả `false` khi nhánh được dùng lại: bộ vẽ vẫn vẽ nhánh đó nhưng
+/// trong lúc dựng instance gọi `enter`/`leaf`/`clip_group`/`leave` đúng thứ tự vẽ (chỉ ở lớp chính, không
+/// ở nội dung viewport), rồi `finish`. `enter` trả `false` khi nhánh được dùng lại: bộ vẽ vẫn vẽ nhánh đó nhưng
 /// không gọi gì của tracker bên trong nó (kể cả `leave`) và không tính biên.
 #[derive(Debug, Default)]
 pub(crate) struct DamageTracker {
@@ -648,6 +650,14 @@ impl DamageTracker {
         }
     }
 
+    /// Một nhóm clip của mức đang mở (gọi cả khi vùng giao rỗng và bộ vẽ bỏ qua nội dung nhóm): để biết
+    /// mức có phần rời hay không mà không phải duyệt lại list.
+    pub(crate) fn clip_group(&mut self) {
+        if let Some(open) = self.stack.last_mut() {
+            open.clips = true;
+        }
+    }
+
     /// Đóng segment đang mở (chỉ segment mà `enter` trả `true`).
     pub(crate) fn leave(&mut self) {
         debug_assert!(self.stack.len() > 1, "leave không khớp enter");
@@ -717,10 +727,16 @@ impl DamageTracker {
         let root_loose = root.loose;
         let physical = env.physical;
         let prev = self.prev.take();
-        // Gốc không có lệnh rời ở cả hai khung (bộ khung cũ rỗng, list mới không có lệnh nào ngoài
-        // segment): phần rời bằng nhau, khỏi quét cả list (đếm sẵn trong `DisplayList`, O(1)).
+        // Gốc không có lệnh rời ở cả hai khung (bộ khung cũ rỗng; khung này bộ vẽ không báo lá hay nhóm
+        // clip nào ở gốc): phần rời bằng nhau, khỏi quét cả list.
+        let root_has_loose = root.loose_count > 0 || root.clips;
+        debug_assert_eq!(
+            root_has_loose,
+            list.iter().any(|p| !matches!(p, Primitive::Segment(_))),
+            "bộ vẽ không báo đủ lá/nhóm clip của gốc"
+        );
         let root_same = prev.as_ref().is_some_and(|p| {
-            (p.root_skeleton.is_empty() && !list.has_loose()) || loose_eq(&p.root_skeleton, list)
+            (p.root_skeleton.is_empty() && !root_has_loose) || loose_eq(&p.root_skeleton, list)
         });
         let reason = match &prev {
             None => Some(FullReason::First),

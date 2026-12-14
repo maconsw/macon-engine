@@ -405,21 +405,9 @@ pub enum Primitive {
 /// Vượt giới hạn (ngân sách tài nguyên, cache glyph 4096 mục, atlas) thì phần vượt bị bỏ và được đếm
 /// trong [`crate::Diagnostics`], không im lặng; xem [`TextPrimitive`] và [`crate::ResourceBudget`].
 /// Ứng dụng phải tự đọc Diagnostics để biết cảnh có bị cắt hay không.
-#[derive(Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct DisplayList {
     primitives: Vec<Primitive>,
-    /// Số lệnh ở tầng này KHÔNG phải segment (kể cả nhóm clip), luôn khớp `primitives`: damage biết
-    /// ngay gốc list có phần rời hay không mà không phải duyệt cả list.
-    loose: usize,
-}
-
-impl std::fmt::Debug for DisplayList {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // `loose` suy ra từ `primitives`: in như trước khi có trường này.
-        f.debug_struct("DisplayList")
-            .field("primitives", &self.primitives)
-            .finish()
-    }
 }
 
 impl DisplayList {
@@ -430,9 +418,6 @@ impl DisplayList {
 
     /// Thêm một lệnh vẽ lên trên cùng.
     pub fn push(&mut self, primitive: Primitive) {
-        if !matches!(primitive, Primitive::Segment(_)) {
-            self.loose += 1;
-        }
         self.primitives.push(primitive);
     }
 
@@ -560,15 +545,8 @@ impl DisplayList {
                 }
                 other => Some(other.clone()),
             })
-            .collect::<Vec<_>>();
-        let loose = primitives.len();
-        DisplayList { primitives, loose }
-    }
-
-    /// Có lệnh nào ở tầng này không phải segment (kể cả nhóm clip) không, tức là `loose_skeleton` có
-    /// rỗng không. O(1).
-    pub(crate) fn has_loose(&self) -> bool {
-        self.loose > 0
+            .collect();
+        DisplayList { primitives }
     }
 
     /// Số lệnh.
@@ -584,7 +562,6 @@ impl DisplayList {
     /// Xoá hết lệnh.
     pub fn clear(&mut self) {
         self.primitives.clear();
-        self.loose = 0;
     }
 }
 
@@ -899,35 +876,6 @@ mod tests {
         want.push_rect(rect_at(0.0));
         want.push_clip(clip_of(want_clip).expect("clip"));
         assert_eq!(skeleton, want);
-    }
-
-    /// `has_loose` (damage dùng để khỏi quét gốc list) đúng bằng "bộ khung phần rời không rỗng", kể cả
-    /// khi lệnh rời duy nhất là một nhóm clip chỉ chứa segment, và sau `clear`.
-    #[test]
-    fn has_loose_matches_a_non_empty_skeleton() {
-        let mut list = DisplayList::new();
-        let check = |list: &DisplayList| {
-            assert_eq!(
-                list.has_loose(),
-                !list.loose_skeleton().is_empty(),
-                "{list:?}"
-            );
-        };
-        check(&list);
-        list.push_segment(seg(1, DisplayList::new()));
-        check(&list);
-        assert!(!list.has_loose());
-        let mut in_clip = DisplayList::new();
-        in_clip.push_segment(seg(2, DisplayList::new()));
-        list.push_clip(clip_of(in_clip).expect("clip"));
-        check(&list);
-        assert!(list.has_loose());
-        assert!(list.loose_skeleton().has_loose());
-        list.clear();
-        check(&list);
-        list.push_rect(rect_at(0.0));
-        check(&list);
-        assert!(list.has_loose());
     }
 
     #[test]

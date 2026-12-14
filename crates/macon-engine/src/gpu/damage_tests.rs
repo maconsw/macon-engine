@@ -271,6 +271,11 @@ impl Walk<'_> {
                     self.leaf(|| quad_box(quad, scissor));
                 }
                 Primitive::Clip(group) => {
+                    if !self.paused
+                        && let Some(tracker) = self.tracker.as_deref_mut()
+                    {
+                        tracker.clip_group();
+                    }
                     let ClipShape::Rect(rect) = group.shape();
                     if let Some(inner) = clip.intersect(PixelRect::from_clip(rect, scale)) {
                         self.list(group.content(), inner);

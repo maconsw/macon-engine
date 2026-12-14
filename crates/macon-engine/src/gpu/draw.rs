@@ -374,6 +374,9 @@ impl Gpu {
                 }
                 Primitive::Clip(group) => match group.shape() {
                     ClipShape::Rect(rect) => {
+                        if build.records_damage {
+                            self.damage.clip_group();
+                        }
                         // Giao rỗng: cả nhóm không nhìn thấy, bỏ luôn (không dựng chữ/viewport).
                         if let Some(inner) = clip.intersect(PixelRect::from_clip(rect, build.scale))
                         {
