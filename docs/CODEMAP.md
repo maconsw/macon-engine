@@ -169,7 +169,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): mod `gradient`, `image`, `path`
 - Phụ thuộc: `error`, `geometry`, `resource`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 101
+- Test đơn vị trong module (`#[test]`): 103
 - Test tích hợp (`tests/`):
   - `image_decode.rs` (theo import; 20 test)
 
@@ -266,7 +266,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Trách nhiệm: Kế toán tài nguyên GPU/CPU của một bộ vẽ: ngân sách, bộ đếm bỏ/chẩn đoán, số liệu công khai. Chỉ chứa dữ liệu và phép tính thuần (không gọi wgpu), để test trực tiếp; đồ họa ở `gpu/`.
 - Tệp:
   - `src/resource/ledger/tests.rs`: (test đơn vị)
-  - `src/resource/ledger.rs`: Sổ byte duy nhất của một bộ vẽ (ADR 0015 QĐ-4): ba tầng kiểm, một đường cấp, chỗ tạm RAII.
+  - `src/resource/ledger.rs`: Sổ byte duy nhất của một bộ vẽ (ADR 0015 QĐ-4): tầng 1 và tầng 3, một đường cấp, chỗ tạm RAII, một vòng đời giải phóng.
   - `src/resource/mod.rs`: (gốc module, mô tả ở trên)
   - `src/resource/table/tests.rs`: (test đơn vị)
   - `src/resource/table.rs`: Bảng tay cầm có thế hệ dùng chung cho tài nguyên của một bộ vẽ (ADR 0015 QĐ-2).
@@ -274,7 +274,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Re-export ở lib.rs: `Diagnostics`, `ResourceBudget`, `ResourceStats`
 - Phụ thuộc: `error`, `memory`
 - Được dùng bởi: `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `runtime`
-- Test đơn vị trong module (`#[test]`): 41
+- Test đơn vị trong module (`#[test]`): 39
 - Test tích hợp (`tests/`):
   - `resource_snapshot.rs` (theo tên; 2 test)
   - `api_hygiene.rs` (theo import; 12 test)
