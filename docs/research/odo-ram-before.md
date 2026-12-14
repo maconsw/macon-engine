@@ -2,7 +2,7 @@
 
 ADR 0019 mục 8.1 (ĐO-RAM), mục 6, R-2. **Chỉ báo số, không đặt trần** (không có cơ sở). WP-GRAD thêm cột "sau" cạnh cột "trước" bằng đúng phép đo này, **trước** khi bỏ `Copy` của `RectPrimitive` (mục 7 bước 2).
 
-Đo ngày 2026-12-15 trên home1 (Linux x86_64, 64-bit, rustc `stable`), nhánh `docs/grad-pre-measurements` từ `main` `9625017`. `size_of` không phụ thuộc profile (đo ở `dev`).
+Đo ngày 2026-12-15 trên home1 (Linux x86_64, 64-bit, rustc 1.100.1 (20ddd0171 2026-11-25), LLVM 23.1.5, cargo 1.100.1), nhánh `docs/grad-pre-measurements` từ `main` `9625017`. `size_of` không phụ thuộc profile (đo ở `dev`).
 
 ## Kích thước kiểu (byte)
 | Kiểu | Trước | Sau (WP-GRAD điền) |
@@ -29,22 +29,30 @@ Cảnh "một nửa hình có gradient 8 stop dùng chung `Arc`" của ADR **ch�
 ## Nhận xét (số tính từ số đo, chưa đo sau)
 - `Primitive` rộng 112 B do **`TextPrimitive`** (112 B), không phải `RectPrimitive` (60 B). Còn dư 52 B (trừ nhãn biến thể) trước khi hình chữ nhật làm `Primitive` phình thêm.
 - Thêm `Option<Paint>` inline (56 B) cho `RectPrimitive` tạo `60 + 56 = 116 B` > 112: `Primitive` sẽ phình, và mọi lệnh chữ, clip, segment trong list cũng tốn như vậy. Chưa tính hai `Option<BoxShadow>` của WP-SHADOW. Đây là phép cộng thô, bỏ qua padding và ô ngách; phải đo lại.
-- `Option<Box<Paint>>` (8 B) cho `RectPrimitive` khoảng 68 B ≤ 112: `Primitive` giữ 112 B, đổi lại thêm một cấp phát heap cho mỗi hình có paint. Đề xuất có/không `Box` do chủ dự án quyết trên số "sau".
+- `Option<Box<Paint>>` (8 B) cho `RectPrimitive` khoảng 68 B ≤ 112. **Giả thuyết** (chưa đo): `Primitive` vẫn 112 B, đổi lại thêm một cấp phát heap cho mỗi hình có paint. Phép so sánh 68 ≤ 112 chưa đủ để kết luận vì kích thước enum còn phụ thuộc alignment, padding và cách mã hoá discriminant; phải xác nhận bằng `size_of::<Primitive>()` SAU thay đổi. Đề xuất có/không `Box` do chủ dự án quyết trên số "sau".
 
 ## Cách đo lại (cho WP-GRAD)
-Phép đo chỉ in số bằng `--nocapture`; repo không có kiểu test khoá `size_of` nên không thêm test vào repo (một test khoá sẽ phải sửa chính ở WP-GRAD, và ADR đã nói không đặt trần). Dùng tệp tạm `crates/macon-engine/tests/<tên>.rs` (xoá trước khi commit) với phần lõi:
+Phép đo chỉ in số bằng `--nocapture`; repo không có kiểu test khoá `size_of` nên không thêm test vào repo (một test khoá sẽ phải sửa chính ở WP-GRAD, và ADR đã nói không đặt trần). Dùng tệp tạm `crates/macon-engine/tests/<tên>.rs` (xoá trước khi commit) với nội dung dưới đây (in đủ mọi kiểu trong hai bảng và các kiểu thành phần; chạy đúng snippet này trên home1 ra đúng các số trong tài liệu). Khi đo "sau", thêm kiểu mới (vd. trường `paint` hay kiểu bọc) vào `sz!`:
 
 ```rust
 use macon_engine::display_list::*;
 use macon_engine::geometry::*;
-use macon_engine::graphics::gradient::Paint;
+use macon_engine::graphics::gradient::{LinearGradient, Paint, RadialGradient};
 use std::mem::size_of;
+
+macro_rules! sz {
+    ($($t:ty),+ $(,)?) => {
+        $(eprintln!("{} = {}", stringify!($t), size_of::<$t>());)+
+    };
+}
 
 #[test]
 fn print_sizes() {
-    eprintln!("RectPrimitive = {}", size_of::<RectPrimitive>());
-    eprintln!("Primitive = {}", size_of::<Primitive>());
-    eprintln!("Option<Paint> = {}", size_of::<Option<Paint>>());
+    sz!(
+        RectPrimitive, Primitive, Option<Primitive>, Paint, Option<Paint>, Option<Box<Paint>>,
+        DisplayList, Border, Option<Border>, Rect, Color, LinearGradient, RadialGradient,
+        TextPrimitive, ViewportPrimitive, ClipGroup, SegmentPrimitive,
+    );
     for n in [10_000usize, 100_000] {
         let mut v: Vec<Primitive> = Vec::with_capacity(n);
         for i in 0..n {
