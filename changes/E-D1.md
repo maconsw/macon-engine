@@ -263,3 +263,9 @@ cùng số ở bản mới (lệch < 0,005 ms), nên chênh lệch không đến
   không nới; số thật và nguyên nhân còn lại ở mục 5. Cần chủ dự án quyết định.
 - Thêm điều kiện toàn khung `Dropped` ngoài bảng ADR (mục 2).
 - Biên phần rời theo hộp bao mỗi mức (mục 6): E-D2 có thể tách theo lệnh nếu số đo cho thấy cần.
+
+## Quyết định của PM về ngân sách (2026-12-14, sau Codex e-d1-r1 và e-d1-fix1)
+
+- Ngân sách 0,2 ms p50 cho 10 000 segment không đổi là **con số PM đặt trong brief**, không nằm trong ADR 0017 (Codex đã chỉ ra). Sau tối ưu, đo trên home1: **0,242–0,256 ms p50** (trước 0,80–0,82 ms, nhanh gấp ba), p95 0,299–0,334 ms.
+- **Kết luận: chưa đạt 0,2 ms, và PM KHÔNG sửa con số cho khớp.** Phần còn lại (khoảng 17 ns mỗi segment ở `enter` cộng khoảng 0,067 ms ở `finish`) là chi phí ghép mỗi segment ở GỐC: gốc `DisplayList` được dựng lại mỗi khung nên mỗi segment ở gốc vẫn phải được ghép một lần; đây là sàn của thiết kế E-D1 chỉ đọc danh sách phẳng.
+- **Đề xuất chấp nhận mức 0,25 ms cho E-D1** (1,5% của khung 16,6 ms, chỉ ở mức `Counters`, không ảnh hưởng `Off`) vì: (a) ca đo là 10 000 segment ở một gốc, trường hợp xấu nhất; UI thật (U-P1) phát segment theo node và cache `Arc<DisplayList>` nên gốc nhỏ; (b) ở E-D3 (vẽ một phần) nhánh không đổi không cần duyệt để vẽ. **Chờ chủ dự án xác nhận chấp nhận hoặc yêu cầu thêm một vòng tối ưu** (các hướng còn lại ở mục 5: bỏ ghép gốc khi gốc không có lệnh rời, chia sẻ bản ghi gốc giữa các khung).
