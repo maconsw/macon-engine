@@ -98,6 +98,7 @@ impl Retained {
     }
 
     /// Byte `R` đang giữ (0 khi Vắng).
+    #[inline]
     pub(crate) fn bytes(&self) -> u64 {
         self.machine.bytes()
     }

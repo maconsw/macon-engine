@@ -42,6 +42,7 @@ pub(crate) const K_SCENE: u32 = 60;
 pub(crate) const RETRY_AFTER_FRAMES: u32 = 8;
 
 /// Byte của `R` cỡ `size` (4 byte mỗi pixel: định dạng sRGB 8 bit của đích).
+#[inline]
 pub(crate) fn scene_bytes(size: (u32, u32)) -> u64 {
     u64::from(size.0)
         .saturating_mul(u64::from(size.1))
@@ -250,11 +251,13 @@ impl SceneMachine {
     }
 
     /// Cỡ của `R`; `None` khi Vắng.
+    #[inline]
     pub(crate) fn size(&self) -> Option<(u32, u32)> {
         (self.state != SceneState::Absent).then_some(self.size)
     }
 
     /// Byte `R` đang giữ (0 khi Vắng).
+    #[inline]
     pub(crate) fn bytes(&self) -> u64 {
         self.size().map_or(0, scene_bytes)
     }

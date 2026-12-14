@@ -50,15 +50,20 @@ pub(crate) struct Admit<'a, S: SceneHolder> {
     held: u64,
     /// Instance đã dựng của lớp này lúc mở phiên.
     used_here: u64,
+    /// Byte `R` (đọc lúc mở phiên, đọc lại sau mỗi lần thả). Phiên giữ `&mut` thứ giữ `R` nên không gì
+    /// khác đổi được `R` giữa hai lần nhận; nhờ vậy mỗi glyph không phải hỏi lại `R` (đường nóng của chữ).
+    scene_now: u64,
 }
 
 impl<'a, S: SceneHolder> Admit<'a, S> {
     pub(crate) fn new(acct: &'a Accounting, scene: &'a mut S, held: u64, used_here: u64) -> Self {
+        let scene_now = scene.scene_bytes();
         Self {
             acct,
             scene,
             held,
             used_here,
+            scene_now,
         }
     }
 
@@ -71,7 +76,7 @@ impl<'a, S: SceneHolder> Admit<'a, S> {
     /// `false`: bỏ bước này (nếu `R` góp vào phần thiếu GPU, `R` đã được thả TRƯỚC).
     #[inline]
     pub(crate) fn admit(&mut self, item: Item, demand: Demand) -> bool {
-        let scene = self.scene.scene_bytes();
+        let scene = self.scene_now;
         #[cfg(test)]
         let (held, scene_free) = if mutated(Mutation::AdmitCountsScene) {
             // Đột biến: `R` tính như phần giữ cố định (bỏ `held_without_scene`).
@@ -98,6 +103,7 @@ impl<'a, S: SceneHolder> Admit<'a, S> {
             };
         if shed {
             self.scene.shed_scene();
+            self.scene_now = self.scene.scene_bytes();
             #[cfg(test)]
             log::push(log::Step::Shed, 0, self.acct.budget.max_gpu_bytes);
         }
