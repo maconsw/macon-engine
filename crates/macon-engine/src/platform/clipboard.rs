@@ -1,16 +1,45 @@
 //! Clipboard văn bản của hệ điều hành qua `arboard` (ADR 0016 QĐ-9, phương án A). Chỉ đường cửa sổ dùng;
 //! quy tắc (cử chỉ, focus, giới hạn byte, chuẩn hoá kết quả) nằm ở `runtime::clipboard`, ở đây chỉ gọi OS và
 //! đổi lỗi.
+//!
+//! `arboard` không có nền `wasm32` (ADR 0018 mục 1.1): trên `wasm32` dùng [`UnavailableClipboard`], luôn trả
+//! `ClipboardError::Unavailable`. Clipboard bất đồng bộ của trình duyệt là việc của E-W2 (ADR 0018 QĐ-10).
 
 use crate::runtime::clipboard::{ClipboardBackend, ClipboardError};
 
+/// Backend clipboard của đường cửa sổ trên nền đang biên dịch.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type SystemClipboard = ArboardBackend;
+/// Backend clipboard của đường cửa sổ trên `wasm32`: chưa có (E-W2).
+#[cfg(target_arch = "wasm32")]
+pub(crate) type SystemClipboard = UnavailableClipboard;
+
+/// Clipboard không có (`wasm32`, ADR 0018 E-W0): mọi lệnh trả `ClipboardError::Unavailable`, không chạm
+/// trình duyệt. Không chặn và không panic.
+#[cfg(target_arch = "wasm32")]
+#[derive(Default)]
+pub(crate) struct UnavailableClipboard;
+
+#[cfg(target_arch = "wasm32")]
+impl ClipboardBackend for UnavailableClipboard {
+    fn get_text(&mut self) -> Result<String, ClipboardError> {
+        Err(ClipboardError::Unavailable)
+    }
+
+    fn set_text(&mut self, _text: String) -> Result<(), ClipboardError> {
+        Err(ClipboardError::Unavailable)
+    }
+}
+
 /// Giữ MỘT `arboard::Clipboard` suốt vòng đời cửa sổ, tạo lười ở lần dùng đầu: trên X11 nội dung đã ghi
 /// mất khi đối tượng bị huỷ. Tạo lỗi thì thử lại ở lần dùng sau.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub(crate) struct ArboardBackend {
     clipboard: Option<arboard::Clipboard>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl ArboardBackend {
     fn clipboard(&mut self) -> Result<&mut arboard::Clipboard, ClipboardError> {
         if self.clipboard.is_none() {
@@ -22,6 +51,7 @@ impl ArboardBackend {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl ClipboardBackend for ArboardBackend {
     /// `arboard` trả trọn chuỗi; trần 16 MiB (`MAX_CLIPBOARD_TEXT_BYTES`) chỉ áp SAU đó, ở `read_text`. Nó
     /// giới hạn dữ liệu trả cho ứng dụng, không giới hạn lượng `arboard` đọc hay cấp phát; chưa đo chi phí đọc
@@ -37,6 +67,7 @@ impl ClipboardBackend for ArboardBackend {
 
 /// Đổi lỗi của `arboard` sang `ClipboardError`. Thông điệp của `arboard` chỉ mô tả lỗi, không chứa nội
 /// dung clipboard.
+#[cfg(not(target_arch = "wasm32"))]
 fn map_error(error: arboard::Error) -> ClipboardError {
     match error {
         // Rỗng hoặc không có định dạng văn bản; hoặc không đổi được sang UTF-8.

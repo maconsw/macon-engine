@@ -3867,17 +3867,39 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 25,
+          "line": 24,
           "methods": [
             {
               "class": "production",
-              "line": 29,
+              "line": 25,
               "name": "get_text",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 33,
+              "line": 29,
+              "name": "set_text",
+              "vis": ""
+            }
+          ],
+          "path": "src/platform/clipboard.rs",
+          "trait": "ClipboardBackend",
+          "type": "UnavailableClipboard"
+        },
+        {
+          "class": "production",
+          "impl": "trait",
+          "line": 55,
+          "methods": [
+            {
+              "class": "production",
+              "line": 59,
+              "name": "get_text",
+              "vis": ""
+            },
+            {
+              "class": "production",
+              "line": 63,
               "name": "set_text",
               "vis": ""
             }

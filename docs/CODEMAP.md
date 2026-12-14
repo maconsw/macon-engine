@@ -392,7 +392,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - fn: `run` L125
   - `pub use`: `App` L23, `Context` L21, `PlatformEvent` L23, `RedrawMode` L23, `WindowConfig` L23
 - `impl Trait for Type`:
-  - `ClipboardBackend for ArboardBackend` (`src/platform/clipboard.rs:25`): `get_text`, `set_text`
+  - `ClipboardBackend for UnavailableClipboard` (`src/platform/clipboard.rs:24`): `get_text`, `set_text`
+  - `ClipboardBackend for ArboardBackend` (`src/platform/clipboard.rs:55`): `get_text`, `set_text`
   - `Waker for WinitWaker` (`src/platform/mod.rs:164`): `wake`
   - `ApplicationHandler for Runner` (`src/platform/mod.rs:420`): `resumed`, `user_event`, `new_events`, `about_to_wait`, `window_event`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`

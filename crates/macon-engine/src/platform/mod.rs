@@ -142,7 +142,7 @@ pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
         text_dedup: TextDedup::default(),
         ime_allowed: DEFAULT_IME_ALLOWED,
         focused: DEFAULT_FOCUSED,
-        clipboard: clipboard::ArboardBackend::default(),
+        clipboard: clipboard::SystemClipboard::default(),
         loop_state: LoopState::default(),
         timers: Timers::default(),
         proxy,
@@ -189,7 +189,7 @@ struct Runner<A: App> {
     /// Theo `WindowEvent::Focused` cuối cùng (khởi đầu `DEFAULT_FOCUSED`); cổng ghi/đọc clipboard.
     focused: bool,
     /// Clipboard của hệ điều hành; giữ suốt vòng đời cửa sổ.
-    clipboard: clipboard::ArboardBackend,
+    clipboard: clipboard::SystemClipboard,
     loop_state: LoopState,
     timers: Timers,
     proxy: Proxy,

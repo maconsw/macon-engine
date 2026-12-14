@@ -22,6 +22,9 @@ pollster = "1.0.3"
 wgpu = "31.0.1"
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland"] }
 lyon_tessellation = "1"
+
+# Chỉ native (ADR 0018 E-W0): `arboard` không có nền wasm32; trên wasm32 clipboard là stub `Unavailable`.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Clipboard văn bản (ADR 0016 QĐ-9, phương án A). Tắt `image-data` (kéo `image`); KHÔNG bật `wayland-data-control`.
 # Trên Windows kéo `clipboard-win` và `error-code` (BSL-1.0): ngoại lệ theo tên crate trong `deny.toml`.
 arboard = { version = "3.7", default-features = false }
