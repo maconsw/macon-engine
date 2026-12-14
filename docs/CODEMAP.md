@@ -78,7 +78,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): enum `Error`
 - Re-export ở lib.rs: `Error`
 - Phụ thuộc: (không module nào trong crate)
-- Được dùng bởi: `display_list`, `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `runtime`, `text`
+- Được dùng bởi: `display_list`, `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `resource`, `runtime`, `text`
 - Test đơn vị trong module (`#[test]`): 1
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 11 test)
@@ -179,10 +179,13 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/graphics/image.rs`: Ảnh làm nguồn vẽ (E5.3), phần thuần CPU: giải mã PNG có giới hạn và tay cầm có generation.
   - `src/graphics/mod.rs`: (gốc module, mô tả ở trên)
   - `src/graphics/path.rs`: Path 2D (E5.4), phần thuần CPU: dựng path có kiểm tra và tessellation bằng `lyon_tessellation`.
+  - `src/graphics/texture/ownership_model.rs`: Mô hình sở hữu ngẫu nhiên (Codex wp-t1-r4, kiểm chứng độc lập): viết từ các bất biến của ADR 0015 (QĐ-4, QĐ-5) và ADR 0013 (QĐ-5), **không** từ cấu trúc của `ResourceLedger` hay `Textures`.
+  - `src/graphics/texture/tests.rs`: (test đơn vị)
+  - `src/graphics/texture.rs`: Texture của ứng dụng, phần thuần CPU (ADR 0013; WP-T1): tay cầm, trạng thái, kiểm kích thước, nhân alpha CPU, và vòng đời tạo/huỷ với trạng thái và `content_revision` của ADR 0013 QĐ-5 trên `ResourceTable` và `ResourceLedger` (ADR 0015 QĐ-2, QĐ-4, QĐ-13).
 - Điểm vào (mục `pub` cấp tệp gốc): mod `gradient`, `image`, `path`
-- Phụ thuộc: `error`, `geometry`
+- Phụ thuộc: `error`, `geometry`, `memory`, `resource`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 84
+- Test đơn vị trong module (`#[test]`): 111
 - Test tích hợp (`tests/`):
   - `image_decode.rs` (theo import; 20 test)
 
@@ -211,8 +214,8 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/memory/tests.rs`: (test đơn vị)
 - Điểm vào (mục `pub` cấp tệp gốc): struct `CacheDesc`, `CacheHandle`, `CacheStats`, `KindStats`, `MemoryLedger`, `MemoryStats`; enum `CacheError`, `CacheKind`, `MemoryPressure`, `MemoryProfile`, `Reservation`; fn `limit_for`; const `TEXT_LAYOUT_INTERIM_LIMIT`
 - Phụ thuộc: (không module nào trong crate)
-- Được dùng bởi: `gpu`, `headless`, `offscreen`, `platform`, `runtime`, `text`
-- Test đơn vị trong module (`#[test]`): 21
+- Được dùng bởi: `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `resource`, `runtime`, `text`
+- Test đơn vị trong module (`#[test]`): 22
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## offscreen
@@ -279,12 +282,17 @@ Không có: mọi module và tệp con đều có `//!`.
 
 - Hiển thị: `mod` (nội bộ)
 - Trách nhiệm: Kế toán tài nguyên GPU/CPU của một bộ vẽ: ngân sách, bộ đếm bỏ/chẩn đoán, số liệu công khai. Chỉ chứa dữ liệu và phép tính thuần (không gọi wgpu), để test trực tiếp; đồ họa ở `gpu/`.
-- Tệp: `src/resource.rs`
-- Điểm vào (mục `pub` cấp tệp gốc): struct `Accounting`, `Diagnostics`, `GpuHealth`, `ResourceBudget`, `ResourceStats`; fn `surface_bytes_estimate`; const `BYTES_PER_QUAD`, `FLOATS_PER_QUAD`
+- Tệp:
+  - `src/resource/ledger/tests.rs`: (test đơn vị)
+  - `src/resource/ledger.rs`: Sổ byte duy nhất của một bộ vẽ (ADR 0015 QĐ-4): tầng 1 và tầng 3, một đường cấp, chỗ tạm RAII, một vòng đời giải phóng.
+  - `src/resource/mod.rs`: (gốc module, mô tả ở trên)
+  - `src/resource/table/tests.rs`: (test đơn vị)
+  - `src/resource/table.rs`: Bảng tay cầm có thế hệ dùng chung cho tài nguyên của một bộ vẽ (ADR 0015 QĐ-2).
+- Điểm vào (mục `pub` cấp tệp gốc): struct `Accounting`, `Diagnostics`, `GpuHealth`, `ResourceBudget`, `ResourceStats`; fn `surface_bytes_estimate`; const `BYTES_PER_QUAD`, `FLOATS_PER_QUAD`; mod `ledger`, `table`
 - Re-export ở lib.rs: `Diagnostics`, `ResourceBudget`, `ResourceStats`
-- Phụ thuộc: (không module nào trong crate)
-- Được dùng bởi: `gpu`, `headless`, `offscreen`, `platform`, `runtime`
-- Test đơn vị trong module (`#[test]`): 9
+- Phụ thuộc: `error`, `memory`
+- Được dùng bởi: `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `runtime`
+- Test đơn vị trong module (`#[test]`): 56
 - Test tích hợp (`tests/`):
   - `resource_snapshot.rs` (theo tên; 3 test)
   - `api_hygiene.rs` (theo import; 12 test)

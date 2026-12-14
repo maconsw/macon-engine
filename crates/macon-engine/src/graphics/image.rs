@@ -44,9 +44,9 @@
 
 use std::io::Cursor;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::Error;
+use crate::resource::table::RawHandle;
 
 /// Giới hạn khi giải mã một ảnh.
 ///
@@ -57,7 +57,9 @@ pub struct DecodeLimits {
     /// Byte tối đa của ảnh RGBA8 kết quả (`width * height * 4`); bộ đệm này là phần bộ nhớ đỉnh lớn
     /// nhất (xem tài liệu mô-đun).
     pub max_decoded_bytes: u64,
-    /// Cạnh tối đa (pixel). `create_image` kiểm lại với giới hạn texture thật của GPU.
+    /// Cạnh tối đa (pixel). Texture GPU còn giới hạn riêng của device (`max_texture_dimension_2d`,
+    /// 8192 với giới hạn mặc định), kiểm lại lúc tạo texture (ADR 0013 QĐ-8): ảnh lớn hơn giải mã
+    /// được nhưng không tải lên GPU được.
     pub max_dimension: u32,
     /// Ngân sách (byte) cho vùng làm việc bộ giải mã, so với ƯỚC LƯỢNG
     /// [`estimated_decoder_workspace_bytes`] (không phải số đo cấp phát thật); RIÊNG với
@@ -305,175 +307,33 @@ fn expand_to_rgba_in_place(
 ///
 /// Mang `generation` để tay cầm cũ không "sống lại" khi ô được tái dùng, và id của bộ vẽ (context)
 /// để từ chối tay cầm của bộ vẽ khác. Tay cầm sai, đã giải phóng hoặc của bộ vẽ khác luôn là
-/// [`Error::InvalidHandle`], không panic. Lớp mỏng trên bảng tay cầm của bộ vẽ để sau này bọc được
-/// `TextureHandle` mà API không đổi.
+/// [`Error::InvalidHandle`], không panic.
+///
+/// ADR 0013 QĐ-1: API texture dùng `TextureHandle`; kiểu này giữ nguyên chữ ký, không được API mới
+/// dùng, số phận quyết sau Beta. Bên trong là tay cầm thô của bảng tài nguyên chung của bộ vẽ
+/// (ADR 0015 QĐ-2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ImageHandle {
-    context: u64,
-    index: u32,
-    generation: u32,
+    raw: RawHandle,
 }
 
-/// Id duy nhất cho mỗi bộ vẽ (GPU context) trong tiến trình.
-#[cfg_attr(not(test), allow(dead_code))] // nối vào bộ vẽ ở bước GPU của E5.3
-pub(crate) fn next_context_id() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
-}
-
-#[cfg_attr(not(test), allow(dead_code))] // nối vào bộ vẽ ở bước GPU của E5.3
-struct Slot<T> {
-    generation: u32,
-    entry: Option<Entry<T>>,
-}
-
-#[cfg_attr(not(test), allow(dead_code))] // nối vào bộ vẽ ở bước GPU của E5.3
-struct Entry<T> {
-    value: T,
-    /// Byte tài nguyên của mục này, đã tính vào `bytes_held`.
-    bytes: u64,
-}
-
-/// Sổ đăng ký ảnh của một bộ vẽ: bảng generational cấp/tra/thu hồi `ImageHandle` và **kế toán byte**
-/// (tổng byte đang giữ không vượt `max_bytes`, kiểm TRƯỚC khi nhận mục mới). Ô có generation chạm
-/// `u32::MAX` bị loại bỏ (không tái dùng) để tay cầm cũ không bao giờ trùng tay cầm mới.
-///
-/// Cùng hình dạng với bảng của spike Texture API (ADR 0013, đang Proposed): tay cầm `(context u64,
-/// index u32, generation u32)`, tay cầm của bộ vẽ khác hoặc đã huỷ đều là lỗi. Khác duy nhất: ô hết
-/// generation bị loại thay vì quay vòng, và ngân sách dùng `checked_add`. Khi ADR được duyệt có thể
-/// thay bảng này bằng bảng chung mà không đổi `ImageHandle`.
-#[cfg_attr(not(test), allow(dead_code))] // nối vào bộ vẽ ở bước GPU của E5.3
-pub(crate) struct ImageTable<T> {
-    context: u64,
-    slots: Vec<Slot<T>>,
-    free: Vec<u32>,
-    live: usize,
-    bytes_held: u64,
-    max_bytes: u64,
-}
-
-#[cfg_attr(not(test), allow(dead_code))] // nối vào bộ vẽ ở bước GPU của E5.3
-impl<T> ImageTable<T> {
-    pub(crate) fn new(context: u64, max_bytes: u64) -> Self {
-        Self {
-            context,
-            slots: Vec::new(),
-            free: Vec::new(),
-            live: 0,
-            bytes_held: 0,
-            max_bytes,
-        }
+// Chưa có người dùng: kiểu công khai giữ chỗ (ADR 0013 QĐ-1).
+#[cfg_attr(not(test), allow(dead_code))]
+impl ImageHandle {
+    /// Bọc tay cầm thô của bảng tài nguyên.
+    pub(crate) const fn from_raw(raw: RawHandle) -> Self {
+        Self { raw }
     }
 
-    /// Số mục đang sống.
-    pub(crate) fn len(&self) -> usize {
-        self.live
+    /// Tay cầm thô để tra bảng tài nguyên.
+    pub(crate) const fn raw(self) -> RawHandle {
+        self.raw
     }
-
-    /// Tổng byte đang giữ.
-    pub(crate) fn bytes_held(&self) -> u64 {
-        self.bytes_held
-    }
-
-    /// Nhận `value` chiếm `bytes`. Vượt `max_bytes` (hoặc tràn số) thì `Err(Budget)` và bảng không đổi.
-    pub(crate) fn insert(&mut self, value: T, bytes: u64) -> Result<ImageHandle, Error> {
-        let total = self
-            .bytes_held
-            .checked_add(bytes)
-            .filter(|total| *total <= self.max_bytes)
-            .ok_or_else(|| {
-                Error::Budget(format!(
-                    "image of {bytes} bytes does not fit: {} of {} bytes in use",
-                    self.bytes_held, self.max_bytes
-                ))
-            })?;
-        let index = match self.free.pop() {
-            Some(index) => index,
-            None => {
-                let index = u32::try_from(self.slots.len())
-                    .map_err(|_| Error::Budget("too many images".into()))?;
-                self.slots.push(Slot {
-                    generation: 0,
-                    entry: None,
-                });
-                index
-            }
-        };
-        let slot = self
-            .slots
-            .get_mut(slot_position(index)?)
-            .ok_or_else(|| Error::InvalidHandle("image slot is missing".into()))?;
-        slot.entry = Some(Entry { value, bytes });
-        self.live += 1;
-        self.bytes_held = total;
-        Ok(ImageHandle {
-            context: self.context,
-            index,
-            generation: slot.generation,
-        })
-    }
-
-    /// Vị trí ô của `handle` nếu nó còn hợp lệ.
-    fn position(&self, handle: ImageHandle) -> Result<usize, Error> {
-        if handle.context != self.context {
-            return Err(Error::InvalidHandle(
-                "image handle belongs to another renderer".into(),
-            ));
-        }
-        let invalid = || Error::InvalidHandle("image handle is released or unknown".into());
-        let position = slot_position(handle.index).map_err(|_| invalid())?;
-        match self.slots.get(position) {
-            Some(slot) if slot.generation == handle.generation && slot.entry.is_some() => {
-                Ok(position)
-            }
-            _ => Err(invalid()),
-        }
-    }
-
-    pub(crate) fn get(&self, handle: ImageHandle) -> Result<&T, Error> {
-        let position = self.position(handle)?;
-        self.slots
-            .get(position)
-            .and_then(|slot| slot.entry.as_ref())
-            .map(|entry| &entry.value)
-            .ok_or_else(|| Error::InvalidHandle("image handle is released or unknown".into()))
-    }
-
-    /// Thu hồi ô, trả giá trị và byte đã giữ; tay cầm cũ không còn hợp lệ (gọi lần hai là `Err`).
-    pub(crate) fn remove(&mut self, handle: ImageHandle) -> Result<T, Error> {
-        let position = self.position(handle)?;
-        let slot = self
-            .slots
-            .get_mut(position)
-            .ok_or_else(|| Error::InvalidHandle("image handle is released or unknown".into()))?;
-        let entry = slot
-            .entry
-            .take()
-            .ok_or_else(|| Error::InvalidHandle("image handle is released or unknown".into()))?;
-        if let Some(next) = slot.generation.checked_add(1) {
-            slot.generation = next;
-            self.free.push(handle.index);
-        }
-        self.live -= 1;
-        self.bytes_held = self.bytes_held.saturating_sub(entry.bytes);
-        Ok(entry.value)
-    }
-}
-
-#[cfg_attr(not(test), allow(dead_code))] // nối vào bộ vẽ ở bước GPU của E5.3
-fn slot_position(index: u32) -> Result<usize, Error> {
-    usize::try_from(index).map_err(|_| Error::InvalidHandle("image index does not fit".into()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const UNLIMITED: u64 = u64::MAX;
-
-    fn table<T>() -> ImageTable<T> {
-        ImageTable::new(next_context_id(), UNLIMITED)
-    }
 
     #[test]
     fn from_rgba8_checks_length_and_size() {
@@ -547,105 +407,12 @@ mod tests {
     }
 
     #[test]
-    fn handle_roundtrip_and_double_release() {
-        let mut table = table();
-        let handle = table.insert("a", 10).expect("insert");
-        assert_eq!(table.get(handle), Ok(&"a"));
-        assert_eq!(table.remove(handle), Ok("a"));
-        assert!(matches!(table.get(handle), Err(Error::InvalidHandle(_))));
-        assert!(matches!(table.remove(handle), Err(Error::InvalidHandle(_))));
-        assert_eq!(table.len(), 0);
-        assert_eq!(table.bytes_held(), 0);
-    }
-
-    #[test]
-    fn reused_slot_does_not_resurrect_the_old_handle() {
-        let mut table = table();
-        let old = table.insert(1, 4).expect("insert");
-        table.remove(old).expect("remove");
-        let new = table.insert(2, 4).expect("insert");
-        assert_ne!(old, new);
-        assert!(matches!(table.get(old), Err(Error::InvalidHandle(_))));
-        assert_eq!(table.get(new), Ok(&2));
-    }
-
-    #[test]
-    fn handle_from_another_table_is_rejected() {
-        let mut a = table();
-        let b = table::<u8>();
-        let handle = a.insert(1, 4).expect("insert");
-        assert!(matches!(b.get(handle), Err(Error::InvalidHandle(_))));
-    }
-
-    #[test]
-    fn forged_index_is_rejected_not_panicking() {
-        let mut table = ImageTable::<u8>::new(7, UNLIMITED);
-        let forged = ImageHandle {
-            context: 7,
-            index: u32::MAX,
-            generation: 0,
+    fn image_handle_wraps_the_raw_resource_handle() {
+        let raw = RawHandle {
+            context: 3,
+            index: 4,
+            generation: 5,
         };
-        assert!(matches!(table.get(forged), Err(Error::InvalidHandle(_))));
-        assert!(matches!(table.remove(forged), Err(Error::InvalidHandle(_))));
-    }
-
-    #[test]
-    fn slot_with_exhausted_generation_is_retired() {
-        let mut table = ImageTable::new(1, UNLIMITED);
-        let first = table.insert(1, 4).expect("insert");
-        table.slots[0].generation = u32::MAX;
-        let last = ImageHandle {
-            generation: u32::MAX,
-            ..first
-        };
-        assert_eq!(table.remove(last), Ok(1));
-        // Ô không quay lại danh sách rảnh: lần cấp kế dùng ô mới, tay cầm cũ vẫn bị từ chối.
-        let next = table.insert(2, 4).expect("insert");
-        assert_ne!(next.index, last.index);
-        assert!(matches!(table.get(last), Err(Error::InvalidHandle(_))));
-    }
-
-    #[test]
-    fn registry_rejects_over_budget_before_changing_anything() {
-        let mut table = ImageTable::new(next_context_id(), 100);
-        let a = table.insert("a", 60).expect("fits");
-        assert!(matches!(table.insert("b", 41), Err(Error::Budget(_))));
-        // Từ chối không để lại dấu vết: số mục, byte và ô đều không đổi.
-        assert_eq!((table.len(), table.bytes_held()), (1, 60));
-        assert_eq!(table.slots.len(), 1);
-        let b = table.insert("b", 40).expect("exactly the budget");
-        assert_eq!(table.bytes_held(), 100);
-        assert!(table.insert("c", 1).is_err());
-        // Giải phóng trả byte; có chỗ lại.
-        table.remove(a).expect("remove");
-        assert_eq!(table.bytes_held(), 40);
-        assert!(table.insert("c", 60).is_ok());
-        assert_eq!(table.get(b), Ok(&"b"));
-    }
-
-    #[test]
-    fn registry_byte_sum_overflow_is_an_error_not_a_wrap() {
-        let mut table = ImageTable::new(next_context_id(), u64::MAX);
-        table.insert(1, u64::MAX - 1).expect("insert");
-        assert!(matches!(table.insert(2, 2), Err(Error::Budget(_))));
-        assert_eq!(table.bytes_held(), u64::MAX - 1);
-        assert_eq!(table.len(), 1);
-    }
-
-    #[test]
-    fn registry_counts_stay_consistent_across_many_cycles() {
-        let mut table = ImageTable::new(next_context_id(), 1_000);
-        for round in 0..200u64 {
-            let handles: Vec<_> = (0..5)
-                .map(|i| table.insert(round * 10 + i, 100).expect("insert"))
-                .collect();
-            assert_eq!((table.len(), table.bytes_held()), (5, 500));
-            for handle in handles {
-                assert!(table.remove(handle).is_ok());
-            }
-            assert_eq!((table.len(), table.bytes_held()), (0, 0));
-        }
-        // Ô được tái dùng: bảng không phình theo số lượt.
-        assert!(table.slots.len() <= 5);
+        assert_eq!(ImageHandle::from_raw(raw).raw(), raw);
     }
 }

@@ -468,6 +468,63 @@ fn engine_links_unregister_on_drop_without_counting_an_orphan() {
     assert_eq!(stats.kind(CacheKind::TextLayout).unwrap().held, 0);
 }
 
+/// `CacheLink::would_grant` (phép đo trước của sổ tài nguyên, Codex wp-t1-r6 #4) trả đúng câu trả
+/// lời của `try_reserve` ngay sau đó, cả khi chỉ trần của loại thiếu, và không đổi gì (kể cả
+/// `reserve_denied`).
+#[test]
+fn would_grant_agrees_with_try_reserve_and_changes_nothing() {
+    let mut ledger = MemoryLedger::new();
+    let links = [
+        CacheLink::register(&ledger, CacheDesc::new("macon.a", CacheKind::GpuLayer)).unwrap(),
+        CacheLink::register(&ledger, CacheDesc::new("macon.b", CacheKind::GpuLayer)).unwrap(),
+    ];
+    let mut held = [0u64; 2];
+    let mut rng = Rng::new(0x0015_0006);
+    let (mut granted, mut denied) = (0, 0);
+    for step in 0..4_000 {
+        if rng.next().is_multiple_of(10) {
+            let profile = [
+                MemoryProfile::LowMemory,
+                MemoryProfile::Balanced,
+                MemoryProfile::Performance,
+            ][(rng.next() % 3) as usize];
+            ledger.set_memory_profile(profile);
+        }
+        let i = (rng.next() % 2) as usize;
+        if rng.next().is_multiple_of(3) && held[i] > 0 {
+            let bytes = rng.next() % held[i] + 1;
+            links[i].release(bytes);
+            held[i] -= bytes;
+            continue;
+        }
+        let bytes = rng.next() % (24 << 20);
+        let before = ledger.memory_stats();
+        let predicted = links[i].would_grant(bytes);
+        assert_eq!(
+            ledger.memory_stats(),
+            before,
+            "step {step}: would_grant changes nothing"
+        );
+        let actual = links[i].try_reserve(bytes).is_granted();
+        assert_eq!(predicted, actual, "step {step}: cache {i}, {bytes} bytes");
+        if actual {
+            held[i] += bytes;
+            granted += 1;
+        } else {
+            denied += 1;
+        }
+    }
+    assert!(
+        granted > 0 && denied > 0,
+        "{granted} granted, {denied} denied"
+    );
+    let dead = CacheLink {
+        ledger: ledger.share(),
+        handle: None,
+    };
+    assert!(!dead.would_grant(0), "an unregistered link never grants");
+}
+
 // ---------------------------------------------------------------- mô hình tham chiếu ngẫu nhiên
 
 /// xorshift64* với hạt giống cố định.
