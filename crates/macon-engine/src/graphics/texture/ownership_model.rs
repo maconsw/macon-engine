@@ -12,6 +12,23 @@
 //! cộng L1 (`used ≤ trần` ngay sau mỗi lần cấp), bộ lọc đuổi được tôn trọng (mục bị lọc, mục mới
 //! commit trong lúc bộ lọc chạy không bị đuổi ở lời gọi đó), và lúc đóng: sổ về 0, kho rỗng.
 //!
+//! Đồng nhất thức L2 của ADR 0015 QĐ-4 (Codex wp-t1-r5), mỗi cái một hàm kiểm, viết từ chữ của ADR:
+//! - L2c sau **mọi** bước: `held` của mỗi cache (trong `MemoryLedger` và sổ báo) = Σ byte mục sống
+//!   Giữ lại của cache + Σ tầng 3 của grant mở của cache; `reserved` = Σ tầng 1 của grant mở;
+//!   ngân sách hiệu lực là ngân sách mô hình đã áp (`set_budget` hoãn);
+//! - L2a, L2e sau mọi lời gọi thất bại: không grant mới, tổng reservation không tăng, `used` không
+//!   tăng, mỗi mục bị đuổi đếm đúng một lần;
+//! - L2b khi thả grant mở: chỉ trừ phần của chính nó, ở từng tầng và đúng cache của nó;
+//! - L2d sau mọi lời gọi có thể đuổi: mọi biến động byte giải thích được bằng đúng ba chuyển động
+//!   (đuổi `E`, bảo trì chỉ khoản chủ đã nộp phiếu và GPU đã xong, `set_budget` hoãn) cộng việc của
+//!   bộ lọc tái nhập (commit, thả grant) và grant của chính lời gọi;
+//! - cắt (QĐ-14): sau `trim_cache`, nợ báo về = `held` L2c − hạn mức, và còn nợ thì không còn mục
+//!   nào của cache mà bộ lọc cho đuổi.
+//!
+//! Thao tác `set_budget` (giảm, kể cả dưới `used`, hoặc tăng), `apply_budget` và hạ hạn mức rồi cắt
+//! chạy xen giữa lúc có grant mở và khoản chờ giải phóng; độ phủ của các tình huống đó được đếm và
+//! khẳng định khác 0.
+//!
 //! Tiêm lỗi tại mọi điểm: `make` trả lỗi hoặc panic (bắt unwind), kết quả tạo `Ok`/`OutOfMemory`/
 //! `Validation`/`DeviceLost` (mất device báo trước, sau hoặc không báo cho sổ), cập nhật cùng đợt và
 //! lỗi cập nhật, huỷ ở mọi trạng thái, thả nhầm sổ, grant bỏ trước khi có đối tượng, đối tượng tạo
@@ -26,9 +43,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::rc::Rc;
 
 use super::*;
+use crate::memory::MemoryPressure;
 use crate::memory::{CacheDesc, CacheKind, CacheLink, MemoryLedger, MemoryProfile};
 use crate::resource::ResourceBudget;
-use crate::resource::ledger::{EngineCache, ResourceGrant};
+use crate::resource::ledger::{EngineCache, LedgerSnapshot, ResourceGrant, TrimOutcome};
 use crate::resource::table::next_renderer_id;
 
 const MIB: u64 = 1 << 20;
@@ -102,19 +120,60 @@ fn new_object(world: &Rc<World>, bytes: u64, epoch: u64) -> Gpu {
     }
 }
 
-/// Phía chủ tài nguyên Giữ lại, dùng chung với bộ lọc (bộ lọc tái nhập đổi các danh sách này).
+/// Phía chủ tài nguyên Giữ lại, dùng chung với bộ lọc (bộ lọc tái nhập đổi các danh sách này). Mỗi
+/// mục ghi cache của nó (chỉ số trong `Run::caches`, `None` nếu không Giữ lại): ghi chép của chủ,
+/// không hỏi sổ.
 #[derive(Default)]
 struct Owner {
-    /// Grant chưa có đối tượng: (grant, CPU tạm còn giữ).
-    pending: Vec<ResourceGrant>,
+    /// Grant chưa có đối tượng.
+    pending: Vec<(ResourceGrant, Option<usize>)>,
     /// Grant đã có đối tượng (chưa commit).
-    held: Vec<(HeldGrant, Gpu)>,
+    held: Vec<(HeldGrant, Gpu, Option<usize>)>,
     /// Mục sống.
-    live: Vec<(ResourceId, Gpu)>,
-    /// Id commit trong lúc bộ lọc của lời gọi hiện tại chạy.
-    committed_in_filter: Vec<ResourceId>,
-    /// Id bộ lọc của lời gọi hiện tại đã từ chối.
+    live: Vec<(ResourceId, Gpu, Option<usize>)>,
+    /// Việc bộ lọc đã làm trong lời gọi hiện tại.
+    log: FilterLog,
+}
+
+/// Việc của bộ lọc tái nhập trong một lời gọi, và các mục lời gọi đã đuổi.
+#[derive(Default)]
+struct FilterLog {
+    /// Id bộ lọc đã từ chối.
     denied: HashSet<ResourceId>,
+    /// Id commit trong lúc bộ lọc chạy.
+    committed: Vec<ResourceId>,
+    /// Byte tầng 1 của các grant bộ lọc đã commit (`reserved → held`).
+    committed_bytes: u64,
+    /// Byte tầng 1 của các grant bộ lọc đã thả (hoàn trả).
+    aborted_bytes: u64,
+    /// Số grant bộ lọc đã thả.
+    aborted: usize,
+    /// Byte của các mục bị đuổi (`E`), lấy từ `take_evictions`.
+    evicted_bytes: u64,
+    /// Số mục bị đuổi.
+    evicted: u64,
+}
+
+/// Phần quan sát được của sổ cho các đồng nhất thức theo lời gọi: ảnh chụp và, cho mỗi cache,
+/// `(held trong MemoryLedger, held sổ báo)`.
+#[derive(Debug, Clone, PartialEq)]
+struct Observed {
+    s: LedgerSnapshot,
+    caches: Vec<(u64, u64)>,
+}
+
+/// Độ phủ của các tình huống mà r5 phải chạm (khẳng định khác 0 sau mọi seed).
+#[derive(Debug, Default, Clone, Copy)]
+struct Coverage {
+    budget_lowered: u64,
+    budget_raised: u64,
+    budget_below_used: u64,
+    budget_with_open_grants: u64,
+    budget_with_pending_release: u64,
+    trim_with_open_tier3: u64,
+    trim_debt: u64,
+    trim_evicted: u64,
+    failed_after_eviction: u64,
 }
 
 /// Phần bộ lọc đuổi được chạm (tách khỏi sổ và kho để bộ lọc mượn được cùng lúc với `&mut` sổ).
@@ -141,7 +200,9 @@ impl Shared {
         match roll {
             0..=9 if !owner.pending.is_empty() => {
                 let i = self.below(owner.pending.len() as u64) as usize;
-                let grant = owner.pending.swap_remove(i);
+                let (grant, _) = owner.pending.swap_remove(i);
+                owner.log.aborted_bytes += grant.gpu_bytes();
+                owner.log.aborted += 1;
                 drop(owner);
                 // Khoá sổ: chỉ an toàn nếu sổ không giữ khoá khi gọi bộ lọc.
                 grant.abort_before_object();
@@ -149,20 +210,21 @@ impl Shared {
             }
             10..=17 if !owner.held.is_empty() => {
                 let i = self.below(owner.held.len() as u64) as usize;
-                let (grant, gpu) = owner.held.swap_remove(i);
+                let (grant, gpu, cache) = owner.held.swap_remove(i);
+                owner.log.committed_bytes += grant.gpu_bytes();
                 let new = grant.commit();
-                owner.committed_in_filter.push(new);
-                owner.live.push((new, gpu));
+                owner.log.committed.push(new);
+                owner.live.push((new, gpu, cache));
             }
             18..=22 if !owner.pending.is_empty() => {
                 let i = self.below(owner.pending.len() as u64) as usize;
-                owner.pending[i].release_scratch();
+                owner.pending[i].0.release_scratch();
             }
             _ => {}
         }
         let allow = !self.chance(25);
         if !allow {
-            owner.denied.insert(id);
+            owner.log.denied.insert(id);
         }
         allow
     }
@@ -173,7 +235,9 @@ struct Run {
     shared: Shared,
     ledger: ResourceLedger,
     other: ResourceLedger,
+    /// Ngân sách hiệu lực theo mô hình (đã áp) và ngân sách đã đặt chờ áp (`set_budget` hoãn).
     budget: ResourceBudget,
+    next_budget: Option<ResourceBudget>,
     mem: MemoryLedger,
     caches: Vec<EngineCache>,
     store: Textures<Gpu>,
@@ -184,6 +248,7 @@ struct Run {
     truth: Vec<u64>,
     reported: Vec<u64>,
     submit: u64,
+    coverage: Coverage,
 }
 
 fn image(width: u32, height: u32, alpha: u8) -> DecodedImage {
@@ -218,6 +283,7 @@ impl Run {
             ledger: ResourceLedger::new(budget),
             other: ResourceLedger::new(ResourceBudget::new(1 << 40, 1 << 40)),
             budget,
+            next_budget: None,
             mem,
             caches,
             store: Textures::new(next_renderer_id(), 64),
@@ -227,6 +293,7 @@ impl Run {
             truth: vec![0],
             reported: vec![0],
             submit: 0,
+            coverage: Coverage::default(),
         }
     }
 
@@ -249,30 +316,290 @@ impl Run {
     }
 
     /// Lấy danh sách mục bị đuổi: không mục nào bị lọc hay mới commit trong lúc bộ lọc chạy; chủ
-    /// nhận phiếu, đối tượng vẫn ở tay chủ.
-    fn collect_evictions(&mut self, context: &str) {
+    /// nhận phiếu, đối tượng vẫn ở tay chủ. Trả nhật ký của lời gọi (việc của bộ lọc, `E`) và bắt
+    /// đầu nhật ký mới.
+    fn collect_evictions(&mut self, context: &str) -> FilterLog {
         let evicted = self.ledger.take_evictions();
         let mut owner = self.shared.owner.borrow_mut();
+        let mut log = std::mem::take(&mut owner.log);
         for eviction in evicted {
             let id = eviction.id();
             assert!(
-                !owner.denied.contains(&id),
+                !log.denied.contains(&id),
                 "{context}: a filtered entry was evicted"
             );
             assert!(
-                !owner.committed_in_filter.contains(&id),
+                !log.committed.contains(&id),
                 "{context}: an entry committed during the filter was evicted"
             );
             let at = owner
                 .live
                 .iter()
-                .position(|(live, _)| *live == id)
+                .position(|(live, ..)| *live == id)
                 .expect("evicted entries are live entries of this owner");
-            let (_, gpu) = owner.live.swap_remove(at);
+            let (_, gpu, _) = owner.live.swap_remove(at);
+            log.evicted_bytes += eviction.bytes;
+            log.evicted += 1;
             self.tickets.push((eviction.ticket, gpu));
         }
-        owner.denied.clear();
-        owner.committed_in_filter.clear();
+        log
+    }
+
+    fn observe(&self) -> Observed {
+        Observed {
+            s: self.ledger.snapshot(),
+            caches: (0..self.caches.len())
+                .map(|c| (self.memory_held(c), self.ledger.held_cache(&self.caches[c])))
+                .collect(),
+        }
+    }
+
+    /// `held` của cache `c` trong `MemoryLedger` (số liệu công khai của sổ hạn mức).
+    fn memory_held(&self, c: usize) -> u64 {
+        self.mem
+            .memory_stats()
+            .cache("macon.ownership_model", c as u64)
+            .expect("registered cache")
+            .held
+    }
+
+    /// Byte mà một lần bảo trì **được phép** trả (L2d (2)): đối tượng chủ đã thả và nộp phiếu, GPU đã
+    /// xong theo tiến độ đã báo (hoặc device của nó đã mất). Cận trên: đối tượng đã được trả ở lần
+    /// bảo trì ngầm trước đó vẫn có thể còn trong tổng.
+    fn maintainable(&self) -> u64 {
+        let current = self.epoch();
+        self.shared
+            .world
+            .objects
+            .borrow()
+            .iter()
+            .filter(|o| {
+                let done = o.epoch < current || o.submit <= self.reported[o.epoch as usize];
+                !o.held && o.confirmed && !o.freed && done
+            })
+            .map(|o| o.bytes)
+            .sum()
+    }
+
+    /// L2c (ADR 0015 QĐ-4, "kiểm sau mọi thao tác"): `held` của mỗi cache trong `MemoryLedger` =
+    /// Σ byte tài nguyên Giữ lại còn sống của cache + Σ grant mở tier3 của cache. Sổ báo cùng giá
+    /// trị (hàm duy nhất mà việc cắt so với hạn mức).
+    fn check_l2c_cache_held(&self, context: &str) {
+        let objects = self.shared.world.objects.borrow();
+        let owner = self.shared.owner.borrow();
+        for c in 0..self.caches.len() {
+            let live: u64 = owner
+                .live
+                .iter()
+                .filter(|(.., cache)| *cache == Some(c))
+                .map(|(_, gpu, _)| objects[gpu.key].bytes)
+                .sum();
+            let open: u64 = owner
+                .pending
+                .iter()
+                .filter(|(_, cache)| *cache == Some(c))
+                .map(|(g, _)| g.soft_quota_bytes())
+                .chain(
+                    owner
+                        .held
+                        .iter()
+                        .filter(|(.., cache)| *cache == Some(c))
+                        .map(|(g, ..)| g.soft_quota_bytes()),
+                )
+                .sum();
+            assert_eq!(
+                self.memory_held(c),
+                live + open,
+                "{context}: L2c held of cache {c} in the MemoryLedger"
+            );
+            assert_eq!(
+                self.ledger.held_cache(&self.caches[c]),
+                live + open,
+                "{context}: L2c held of cache {c} reported by the ledger"
+            );
+        }
+    }
+
+    /// L2c: `reserved = Σ grant mở tier1` (grant chưa có đối tượng, grant đã có đối tượng, texture
+    /// còn chờ kết quả tạo); ngân sách hiệu lực là ngân sách mô hình đã áp (M-8: `set_budget` chỉ
+    /// có hiệu lực ở `apply_budget`).
+    fn check_l2c_reserved_and_budget(&self, s: &LedgerSnapshot, context: &str) {
+        let owner = self.shared.owner.borrow();
+        let open: u64 = owner
+            .pending
+            .iter()
+            .map(|(g, _)| g.gpu_bytes())
+            .chain(owner.held.iter().map(|(g, ..)| g.gpu_bytes()))
+            .sum::<u64>()
+            + self
+                .textures
+                .iter()
+                .filter_map(|h| self.store.table.get(h.0).ok())
+                .filter(|e| matches!(e.creation, Creation::Pending(_)))
+                .map(|e| e.bytes)
+                .sum::<u64>();
+        assert_eq!(s.reserved, open, "{context}: L2c reserved = Σ open grants");
+        assert_eq!(s.budget, self.budget, "{context}: M-8 effective budget");
+    }
+
+    /// L2a + L2e (lời gọi thất bại): không tạo grant mở, tổng reservation không tăng, `used` không
+    /// tăng; mỗi mục bị đuổi đếm đúng một lần. Bộ lọc tái nhập được phép commit/thả grant khác
+    /// trong lời gọi: phần đó được trừ ra.
+    fn check_failed_call(before: &Observed, after: &Observed, log: &FilterLog, context: &str) {
+        let (b, a) = (&before.s, &after.s);
+        assert_eq!(
+            a.open_grants,
+            b.open_grants - log.committed.len() - log.aborted,
+            "{context}: L2a no open grant is created"
+        );
+        assert!(
+            a.reserved <= b.reserved,
+            "{context}: L2a the total reservation does not grow"
+        );
+        assert!(
+            a.used <= b.used,
+            "{context}: L2e used {} > {}",
+            a.used,
+            b.used
+        );
+        assert_eq!(
+            a.evictions - b.evictions,
+            log.evicted,
+            "{context}: L2e each eviction counts once"
+        );
+    }
+
+    /// L2b (thả một grant mở chưa có đối tượng): chỉ phần của grant ấy bị trừ, ở từng tầng
+    /// (`reserved`, CPU tạm, `held` của **đúng** cache của nó trong `MemoryLedger` và trong sổ); mục
+    /// sống, khoản chờ, cache khác không đổi.
+    fn check_dropped_grant(
+        before: &Observed,
+        after: &Observed,
+        part: (u64, u64, u64, Option<usize>),
+        context: &str,
+    ) {
+        let (gpu, cpu, tier3, cache) = part;
+        let (b, a) = (&before.s, &after.s);
+        assert_eq!(a.reserved, b.reserved - gpu, "{context}: L2b reserved");
+        assert_eq!(a.cpu_reserved, b.cpu_reserved - cpu, "{context}: L2b cpu");
+        assert_eq!(
+            a.open_grants,
+            b.open_grants - 1,
+            "{context}: L2b open grants"
+        );
+        assert_eq!(
+            (a.held, a.pending_release, a.evictions),
+            (b.held, b.pending_release, b.evictions),
+            "{context}: L2b live entries and pending releases untouched"
+        );
+        for (c, (&(mb, lb), &(ma, la))) in before.caches.iter().zip(&after.caches).enumerate() {
+            let minus = if cache == Some(c) { tier3 } else { 0 };
+            assert_eq!(
+                (ma, la),
+                (mb - minus, lb - minus),
+                "{context}: L2b cache {c} loses only the grant's own tier 3"
+            );
+        }
+    }
+
+    /// L2d (biến động hợp lệ trong một lời gọi): ngoài grant của chính lời gọi (`granted` byte,
+    /// `opened` grant) và việc của bộ lọc tái nhập, chỉ có (1) đuổi `E`: `held −= E`,
+    /// `pending_release += E`; (2) bảo trì: `pending_release −= M` với `0 ≤ M ≤` byte chủ đã nộp
+    /// phiếu mà GPU đã xong (`maintainable`, đo trước lời gọi); (3) `set_budget` hoãn: ngân sách
+    /// không đổi trong lời gọi.
+    fn check_movements(
+        before: &Observed,
+        after: &Observed,
+        log: &FilterLog,
+        own: (u64, usize),
+        maintainable: u64,
+        context: &str,
+    ) {
+        let (granted, opened) = own;
+        let (b, a) = (&before.s, &after.s);
+        assert_eq!(
+            a.budget, b.budget,
+            "{context}: L2d (3) the budget is deferred"
+        );
+        assert_eq!(
+            a.held_total,
+            b.held_total + log.committed_bytes - log.evicted_bytes,
+            "{context}: L2d (1) held moves only by evictions (and filter commits)"
+        );
+        assert_eq!(
+            a.reserved,
+            b.reserved - log.committed_bytes - log.aborted_bytes + granted,
+            "{context}: L2d reserved moves only by this call's grant (and the filter)"
+        );
+        assert_eq!(
+            a.open_grants,
+            b.open_grants - log.committed.len() - log.aborted + opened,
+            "{context}: L2d open grants"
+        );
+        let grown = b.pending_release + log.evicted_bytes;
+        assert!(
+            a.pending_release <= grown,
+            "{context}: L2d pending_release grows only by evictions"
+        );
+        let maintained = grown - a.pending_release;
+        assert!(
+            maintained <= maintainable,
+            "{context}: L2d (2) maintenance returned {maintained} > {maintainable} confirmed and done"
+        );
+        assert_eq!(
+            a.evictions - b.evictions,
+            log.evicted,
+            "{context}: each eviction counts once"
+        );
+    }
+
+    /// Cắt (QĐ-14 trên `held` L2c): nợ báo về = `held` của cache − hạn mức; còn nợ thì không còn mục
+    /// sống nào của cache mà bộ lọc cho đuổi (chỉ mục bị lọc, mục mới commit trong bộ lọc, và grant
+    /// mở giữ phần vượt), và nợ không lớn hơn phần không đuổi được đó.
+    fn check_trim(&self, c: usize, outcome: TrimOutcome, log: &FilterLog, context: &str) {
+        let cache = &self.caches[c];
+        let (held, quota) = (self.ledger.held_cache(cache), cache.quota());
+        assert_eq!(
+            outcome.evicted, log.evicted_bytes,
+            "{context}: trim evicted"
+        );
+        assert_eq!(
+            outcome.pinned_over_quota,
+            held.saturating_sub(quota),
+            "{context}: QĐ-14 debt = L2c held − quota"
+        );
+        if outcome.pinned_over_quota == 0 {
+            return;
+        }
+        let objects = self.shared.world.objects.borrow();
+        let owner = self.shared.owner.borrow();
+        let mut kept = 0u64;
+        for (id, gpu, cache_of) in &owner.live {
+            if *cache_of == Some(c) {
+                assert!(
+                    log.denied.contains(id) || log.committed.contains(id),
+                    "{context}: an evictable entry stayed while the cache is over its quota"
+                );
+                kept += objects[gpu.key].bytes;
+            }
+        }
+        let open: u64 = owner
+            .pending
+            .iter()
+            .filter(|(_, cache_of)| *cache_of == Some(c))
+            .map(|(g, _)| g.soft_quota_bytes())
+            .chain(
+                owner
+                    .held
+                    .iter()
+                    .filter(|(.., cache_of)| *cache_of == Some(c))
+                    .map(|(g, ..)| g.soft_quota_bytes()),
+            )
+            .sum();
+        assert!(
+            outcome.pinned_over_quota <= kept + open,
+            "{context}: the debt is held by pinned entries and open grants only"
+        );
     }
 
     /// Bảo trì tường minh: cận trên trả các đối tượng chủ đã nộp phiếu mà tiến độ đã báo nói xong.
@@ -309,7 +636,7 @@ impl Run {
             s.used
         );
         let owner = self.shared.owner.borrow();
-        let pending: u64 = owner.pending.iter().map(ResourceGrant::gpu_bytes).sum();
+        let pending: u64 = owner.pending.iter().map(|(g, _)| g.gpu_bytes()).sum();
         let upper: u64 = objects
             .iter()
             .filter(|o| o.held || !o.freed)
@@ -324,12 +651,12 @@ impl Run {
         let cpu: u64 = owner
             .pending
             .iter()
-            .map(ResourceGrant::cpu_scratch_bytes)
+            .map(|(g, _)| g.cpu_scratch_bytes())
             .sum::<u64>()
             + owner
                 .held
                 .iter()
-                .map(|(g, _)| g.cpu_scratch_bytes())
+                .map(|(g, ..)| g.cpu_scratch_bytes())
                 .sum::<u64>();
         assert_eq!(s.cpu_reserved, cpu, "{context}: CPU scratch of open grants");
         assert_eq!(
@@ -338,6 +665,10 @@ impl Run {
             "{context}: open grants"
         );
         assert_eq!(self.store.len(), self.textures.len(), "{context}: textures");
+        drop(owner);
+        drop(objects);
+        self.check_l2c_cache_held(context);
+        self.check_l2c_reserved_and_budget(&s, context);
     }
 
     /// Số texture còn chờ kết quả tạo (grant của chúng còn mở).
@@ -354,7 +685,7 @@ impl Run {
     }
 
     fn step(&mut self, step: usize) {
-        let op = self.below(100);
+        let op = self.below(110);
         let context = format!("seed {} step {step} op {op}", self.seed);
         match op {
             // Tạo texture: `make` thành công, lỗi, hoặc panic (bắt unwind).
@@ -363,6 +694,8 @@ impl Run {
                 let alpha = if self.chance(50) { 255 } else { 90 };
                 let outcome = self.below(10);
                 let before = (self.store.len(), self.store.slot_count());
+                let observed = self.observe();
+                let maintainable = self.maintainable();
                 let world = Rc::clone(&self.shared.world);
                 let epoch = self.epoch();
                 let bytes = u64::from(w * h) * BYTES_PER_TEXEL;
@@ -377,11 +710,12 @@ impl Run {
                         _ => resume_unwind(Box::new("make panicked")),
                     })
                 }));
-                match result {
+                let own = match result {
                     Ok(Ok(handle)) => {
                         let s = self.ledger.snapshot();
                         assert!(s.used <= self.budget.max_gpu_bytes, "{context}: L1");
                         self.textures.push(handle);
+                        (bytes, 1)
                     }
                     Ok(Err(_)) | Err(_) => {
                         assert_eq!(
@@ -389,9 +723,14 @@ impl Run {
                             before,
                             "{context}: a failed creation returns its slot"
                         );
+                        (0, 0)
                     }
+                };
+                let log = self.collect_evictions(&context);
+                self.check_call(&observed, &log, own, maintainable, &context);
+                if own.1 == 0 && log.evicted > 0 {
+                    self.coverage.failed_after_eviction += 1;
                 }
-                self.collect_evictions(&context);
             }
             // Kết quả tạo (mọi loại lỗi; mất device báo trước, sau, hoặc không báo).
             12..=21 if !self.textures.is_empty() => {
@@ -417,6 +756,8 @@ impl Run {
                 let handle = self.textures[self.below(self.textures.len() as u64) as usize];
                 let fails = self.chance(20);
                 let alpha = if self.chance(50) { 255 } else { 3 };
+                let observed = self.observe();
+                let maintainable = self.maintainable();
                 let filter = |id: ResourceId| self.shared.filter(id);
                 let _ = self.store.update(
                     &mut self.ledger,
@@ -432,7 +773,10 @@ impl Run {
                         }
                     },
                 );
-                self.collect_evictions(&context);
+                let log = self.collect_evictions(&context);
+                // Grant của cập nhật chỉ có CPU tạm và luôn được hoàn trả trong lời gọi: thành công
+                // hay lỗi, lời gọi không để lại grant nào (L2a, L2e áp cho cả hai).
+                self.check_call(&observed, &log, (0, 0), maintainable, &context);
             }
             28..=31 if !self.textures.is_empty() => {
                 let handle = self.textures[self.below(self.textures.len() as u64) as usize];
@@ -481,33 +825,43 @@ impl Run {
                     ResourceKind::SceneTarget,
                     ResourceKind::EffectTransient,
                 ][self.below(4) as usize];
-                let retention = if self.chance(80) {
-                    Retention::Retained(self.caches[self.below(2) as usize].clone())
-                } else {
-                    Retention::Frame
+                let cache = self.chance(80).then(|| self.below(2) as usize);
+                let retention = match cache {
+                    Some(c) => Retention::Retained(self.caches[c].clone()),
+                    None => Retention::Frame,
                 };
                 let gpu = self.below(17) * MIB;
                 let cpu = if self.chance(30) { self.below(MIB) } else { 0 };
                 let request = ReserveRequest::new(kind, retention, gpu).with_cpu_scratch(cpu);
+                let observed = self.observe();
+                let maintainable = self.maintainable();
                 let filter = |id: ResourceId| self.shared.filter(id);
                 let result = self.ledger.try_reserve(request, &filter);
-                if let Ok(grant) = result {
-                    assert!(
-                        self.ledger.used() <= self.budget.max_gpu_bytes,
-                        "{context}: L1"
-                    );
-                    self.shared.owner.borrow_mut().pending.push(grant);
+                let own = match result {
+                    Ok(grant) => {
+                        assert!(
+                            self.ledger.used() <= self.budget.max_gpu_bytes,
+                            "{context}: L1"
+                        );
+                        self.shared.owner.borrow_mut().pending.push((grant, cache));
+                        (gpu, 1)
+                    }
+                    Err(_) => (0, 0),
+                };
+                let log = self.collect_evictions(&context);
+                self.check_call(&observed, &log, own, maintainable, &context);
+                if own.1 == 0 && log.evicted > 0 {
+                    self.coverage.failed_after_eviction += 1;
                 }
-                self.collect_evictions(&context);
             }
             // Đối tượng của một grant vừa tồn tại (trên device **hiện tại**, có thể sau mất device).
             53..=57 => {
                 let mut owner = self.shared.owner.borrow_mut();
                 if !owner.pending.is_empty() {
                     let i = self.below(owner.pending.len() as u64) as usize;
-                    let grant = owner.pending.swap_remove(i);
+                    let (grant, cache) = owner.pending.swap_remove(i);
                     let gpu = new_object(&self.shared.world, grant.gpu_bytes(), self.epoch());
-                    owner.held.push((grant.object_created(), gpu));
+                    owner.held.push((grant.object_created(), gpu, cache));
                 }
             }
             // Bỏ việc trước khi có đối tượng: hoàn trả.
@@ -515,13 +869,21 @@ impl Run {
                 let mut owner = self.shared.owner.borrow_mut();
                 if !owner.pending.is_empty() {
                     let i = self.below(owner.pending.len() as u64) as usize;
-                    let grant = owner.pending.swap_remove(i);
+                    let (grant, cache) = owner.pending.swap_remove(i);
                     drop(owner);
+                    let part = (
+                        grant.gpu_bytes(),
+                        grant.cpu_scratch_bytes(),
+                        grant.soft_quota_bytes(),
+                        cache,
+                    );
+                    let before = self.observe();
                     if self.chance(50) {
                         grant.abort_before_object();
                     } else {
                         drop(grant);
                     }
+                    Self::check_dropped_grant(&before, &self.observe(), part, &context);
                 }
             }
             // Grant đã có đối tượng: commit, hoặc chủ bỏ đối tượng (vòng đời giải phóng).
@@ -529,10 +891,10 @@ impl Run {
                 let mut owner = self.shared.owner.borrow_mut();
                 if !owner.held.is_empty() {
                     let i = self.below(owner.held.len() as u64) as usize;
-                    let (grant, gpu) = owner.held.swap_remove(i);
+                    let (grant, gpu, cache) = owner.held.swap_remove(i);
                     if self.chance(75) {
                         let id = grant.commit();
-                        owner.live.push((id, gpu));
+                        owner.live.push((id, gpu, cache));
                     } else {
                         let ticket = grant.begin_release(self.submit);
                         self.touch_object(gpu.key, self.submit);
@@ -549,8 +911,8 @@ impl Run {
                 let usable: Vec<(ResourceId, usize)> = owner
                     .live
                     .iter()
-                    .filter(|(_, g)| self.shared.world.objects.borrow()[g.key].epoch == current)
-                    .map(|(id, g)| (*id, g.key))
+                    .filter(|(_, g, _)| self.shared.world.objects.borrow()[g.key].epoch == current)
+                    .map(|(id, g, _)| (*id, g.key))
                     .collect();
                 drop(owner);
                 if !usable.is_empty() {
@@ -564,7 +926,7 @@ impl Run {
                 let mut owner = self.shared.owner.borrow_mut();
                 if !owner.live.is_empty() {
                     let i = self.below(owner.live.len() as u64) as usize;
-                    let (id, gpu) = owner.live.swap_remove(i);
+                    let (id, gpu, _) = owner.live.swap_remove(i);
                     drop(owner);
                     let ticket = self.ledger.begin_release(id, self.submit).expect("live");
                     self.touch_object(gpu.key, self.submit);
@@ -585,10 +947,8 @@ impl Run {
                 let profile =
                     [MemoryProfile::LowMemory, MemoryProfile::Balanced][self.below(2) as usize];
                 self.mem.set_memory_profile(profile);
-                let cache = self.caches[self.below(2) as usize].clone();
-                let filter = |id: ResourceId| self.shared.filter(id);
-                self.ledger.trim_cache(&cache, &filter);
-                self.collect_evictions(&context);
+                let c = self.below(2) as usize;
+                self.trim(c, &context);
             }
             82..=84 => self.submit += 1,
             // GPU thật chạy tiếp, rồi một báo hoàn tất (30%: muộn từ device bất kỳ; không đơn điệu).
@@ -616,9 +976,120 @@ impl Run {
                 self.ledger.maintain();
                 self.model_maintain();
             }
+            // `set_budget` hoãn (M-8): giảm (có thể dưới `used`) hoặc tăng, giữa lúc có grant mở và
+            // khoản chờ. Không gì đổi trước `apply_budget` (L2d (3)).
+            97..=101 => {
+                let before = self.observe();
+                let current = self.next_budget.unwrap_or(self.budget).max_gpu_bytes;
+                let max_gpu = if self.chance(50) {
+                    self.coverage.budget_lowered += 1;
+                    current / 2 + self.below(current / 2 + 1)
+                } else {
+                    self.coverage.budget_raised += 1;
+                    current + self.below(64) * MIB
+                };
+                if max_gpu < before.s.used {
+                    self.coverage.budget_below_used += 1;
+                }
+                if before.s.open_grants > 0 {
+                    self.coverage.budget_with_open_grants += 1;
+                }
+                if before.s.pending_release > 0 {
+                    self.coverage.budget_with_pending_release += 1;
+                }
+                let budget = ResourceBudget::new(max_gpu, (1 + self.below(8)) * MIB);
+                self.ledger.set_budget(budget);
+                self.next_budget = Some(budget);
+                assert_eq!(
+                    self.observe(),
+                    before,
+                    "{context}: L2d (3) set_budget is deferred: nothing changes before it is applied"
+                );
+            }
+            // Áp ngân sách đã hoãn: chỉ ngân sách đổi, không byte nào chuyển (L1: trần giảm không
+            // thu hồi gì).
+            102..=104 => {
+                let before = self.observe();
+                self.ledger.apply_budget();
+                if let Some(budget) = self.next_budget.take() {
+                    self.budget = budget;
+                }
+                let mut expected = before;
+                expected.s.budget = self.budget;
+                assert_eq!(
+                    self.observe(),
+                    expected,
+                    "{context}: L2d (3) applying the budget moves no byte"
+                );
+            }
+            // Hạn mức giảm hoặc tăng (hồ sơ, áp lực, ẩn cửa sổ), rồi cắt một cache.
+            105..=109 => {
+                let profile = [
+                    MemoryProfile::LowMemory,
+                    MemoryProfile::Balanced,
+                    MemoryProfile::Performance,
+                ][self.below(3) as usize];
+                let pressure = [
+                    MemoryPressure::Normal,
+                    MemoryPressure::Low,
+                    MemoryPressure::Hidden,
+                ][self.below(3) as usize];
+                self.mem.set_memory_profile(profile);
+                self.mem.set_memory_pressure(pressure);
+                let c = self.below(2) as usize;
+                self.trim(c, &context);
+            }
             _ => {}
         }
         self.check(&context);
+    }
+
+    /// Cắt cache `c` với bộ lọc tái nhập, rồi kiểm L2d, L2e và QĐ-14.
+    fn trim(&mut self, c: usize, context: &str) {
+        let observed = self.observe();
+        let maintainable = self.maintainable();
+        if observed.s.open_grants > 0 {
+            let owner = self.shared.owner.borrow();
+            let open_tier3 = owner
+                .pending
+                .iter()
+                .any(|(g, cache)| *cache == Some(c) && g.soft_quota_bytes() > 0)
+                || owner
+                    .held
+                    .iter()
+                    .any(|(g, _, cache)| *cache == Some(c) && g.soft_quota_bytes() > 0);
+            if open_tier3 && observed.caches[c].1 > self.caches[c].quota() {
+                self.coverage.trim_with_open_tier3 += 1;
+            }
+        }
+        let cache = self.caches[c].clone();
+        let filter = |id: ResourceId| self.shared.filter(id);
+        let outcome = self.ledger.trim_cache(&cache, &filter);
+        let log = self.collect_evictions(context);
+        self.check_call(&observed, &log, (0, 0), maintainable, context);
+        self.check_trim(c, outcome, &log, context);
+        if outcome.pinned_over_quota > 0 {
+            self.coverage.trim_debt += 1;
+        }
+        if outcome.evicted > 0 {
+            self.coverage.trim_evicted += 1;
+        }
+    }
+
+    /// L2d cho một lời gọi có thể đuổi; thêm L2a/L2e nếu lời gọi không tạo grant nào.
+    fn check_call(
+        &self,
+        before: &Observed,
+        log: &FilterLog,
+        own: (u64, usize),
+        maintainable: u64,
+        context: &str,
+    ) {
+        let after = self.observe();
+        Self::check_movements(before, &after, log, own, maintainable, context);
+        if own.1 == 0 {
+            Self::check_failed_call(before, &after, log, context);
+        }
     }
 
     fn device_lost(&mut self) {
@@ -635,10 +1106,10 @@ impl Run {
     fn close(&mut self) {
         let mut owner = std::mem::take(&mut *self.shared.owner.borrow_mut());
         drop(std::mem::take(&mut owner.pending));
-        for (grant, gpu) in owner.held.drain(..) {
+        for (grant, gpu, _) in owner.held.drain(..) {
             self.tickets.push((grant.begin_release(self.submit), gpu));
         }
-        for (id, gpu) in owner.live.drain(..) {
+        for (id, gpu, _) in owner.live.drain(..) {
             self.tickets.push((
                 self.ledger.begin_release(id, self.submit).expect("live"),
                 gpu,
@@ -680,12 +1151,14 @@ impl Run {
     }
 }
 
-fn run(seed: u64, steps: usize) {
+fn run(seed: u64, steps: usize) -> Coverage {
     let mut run = Run::new(seed);
     for step in 0..steps {
         run.step(step);
     }
+    let coverage = run.coverage;
     run.close();
+    coverage
 }
 
 /// Mô hình sở hữu với tiêm lỗi tại mọi điểm, trên luồng có hạn giờ (bộ lọc tái nhập không được
@@ -695,13 +1168,36 @@ fn ownership_model_with_fault_injection_and_reentrant_filters() {
     use std::sync::mpsc::{RecvTimeoutError, channel};
     let (done, wait) = channel();
     std::thread::spawn(move || {
-        for seed in [3, 17, 99, 0xABCD, 0x0015_0004, 0xFEED_F00D] {
-            run(seed, 3_000);
+        let mut total = Coverage::default();
+        for seed in [3, 17, 99, 0xABCD, 0x0015_0004, 0xFEED_F00D, 0x0015_0005] {
+            let c = run(seed, 3_000);
+            total.budget_lowered += c.budget_lowered;
+            total.budget_raised += c.budget_raised;
+            total.budget_below_used += c.budget_below_used;
+            total.budget_with_open_grants += c.budget_with_open_grants;
+            total.budget_with_pending_release += c.budget_with_pending_release;
+            total.trim_with_open_tier3 += c.trim_with_open_tier3;
+            total.trim_debt += c.trim_debt;
+            total.trim_evicted += c.trim_evicted;
+            total.failed_after_eviction += c.failed_after_eviction;
         }
-        let _ = done.send(());
+        let _ = done.send(total);
     });
     match wait.recv_timeout(std::time::Duration::from_secs(120)) {
-        Ok(()) => {}
+        Ok(c) => {
+            let covered = [
+                c.budget_lowered,
+                c.budget_raised,
+                c.budget_below_used,
+                c.budget_with_open_grants,
+                c.budget_with_pending_release,
+                c.trim_with_open_tier3,
+                c.trim_debt,
+                c.trim_evicted,
+                c.failed_after_eviction,
+            ];
+            assert!(covered.iter().all(|&n| n > 0), "coverage: {c:?}");
+        }
         Err(RecvTimeoutError::Timeout) => panic!("deadlock: the model did not finish in 120 s"),
         Err(RecvTimeoutError::Disconnected) => panic!("the model panicked"),
     }
