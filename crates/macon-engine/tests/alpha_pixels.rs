@@ -411,10 +411,10 @@ fn full_canvas() -> Rect {
 fn glyph_case(name: &str, font: &[u8], glyph: &str, nominal: [u8; 3], slack: u8) {
     let _watchdog = common::watchdog!();
     let Some(mut r) = renderer() else { return };
-    let Ok(mut text) = TextSystem::with_font_data(font.to_vec()) else {
-        common::skip_required("no fonts");
-        return;
-    };
+    // Font NHÚNG trong tệp test: lỗi nạp là lỗi thật (không phải thiếu môi trường), nên KHÔNG skip dù có hay không
+    // `MACON_REQUIRE_GPU`. Chỉ việc thiếu adapter (ở `renderer()` phía trên) mới được bỏ qua theo quy ước.
+    let mut text = TextSystem::with_font_data(font.to_vec())
+        .unwrap_or_else(|e| panic!("{name}: failed to load embedded font fixture: {e}"));
     let a = 0.5_f64;
     let bd = lin3(PARENT);
     let clear = color(PARENT, 1.0);
