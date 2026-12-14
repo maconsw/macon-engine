@@ -18,6 +18,7 @@ use super::frame::{
 use super::recovery::{MAX_FRAME_RETRIES, recovery_after, should_retry};
 use super::scope::with_frame_scopes;
 use super::target::is_drawable;
+use super::unpremultiply::PostMultipliedOutput;
 use crate::runtime::frame::FrameOutcome;
 
 /// `desired_maximum_frame_latency` của bề mặt; vòng timestamp của profiler có thêm một bộ
@@ -41,6 +42,8 @@ pub(crate) struct Renderer {
     deferred: Option<FrameOutcome>,
     /// Mất device và lỗi không bị scope bắt (callback của wgpu ghi vào đây).
     health: Arc<GpuHealth>,
+    /// Chỉ bề mặt `PostMultiplied`: khung vẽ vào đích trung gian rồi pass cuối chia alpha lên bề mặt.
+    post: Option<PostMultipliedOutput>,
     gpu: Gpu,
 }
 
@@ -78,6 +81,9 @@ impl Renderer {
             .find(|f| f.remove_srgb_suffix() != *f)
             .or_else(|| caps.formats.first().copied())
             .ok_or_else(|| Error::Surface("surface reports no supported formats".into()))?;
+        let alpha_mode = choose_alpha_mode(&caps.alpha_modes);
+        let post =
+            needs_unpremultiply(alpha_mode).then(|| PostMultipliedOutput::new(&device, format));
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
@@ -85,11 +91,7 @@ impl Renderer {
             height: size.1.max(1),
             present_mode: wgpu::PresentMode::Fifo,
             desired_maximum_frame_latency: FRAME_LATENCY,
-            alpha_mode: caps
-                .alpha_modes
-                .first()
-                .copied()
-                .unwrap_or(wgpu::CompositeAlphaMode::Auto),
+            alpha_mode,
             view_formats: vec![],
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
@@ -102,6 +104,7 @@ impl Renderer {
             hard_failures: 0,
             deferred: None,
             health,
+            post,
             gpu: Gpu::new(device, queue, format),
         };
         renderer.resize(size.0, size.1);
@@ -126,18 +129,13 @@ impl Renderer {
     fn apply_config(&mut self, width: u32, height: u32) {
         self.config.width = width;
         self.config.height = height;
-        self.update_surface_estimate();
+        // `PostMultiplied`: đích trung gian cỡ cũ thả ngay (byte của nó ra khỏi sổ cùng lúc).
+        if let Some(post) = &mut self.post {
+            post.resized((width, height), &mut self.gpu.acct);
+        }
+        self.gpu.acct.surface_bytes = surface_estimate(&self.config);
         self.surface.configure(&self.gpu.core.device, &self.config);
         self.configured = Some((width, height));
-    }
-
-    /// Cập nhật ƯỚC TÍNH byte texture surface vào ngân sách (tràn thì coi như vô hạn để mọi thứ khác bị bỏ).
-    fn update_surface_estimate(&mut self) {
-        let bpp = self.config.format.block_copy_size(None).unwrap_or(4);
-        let images = self.config.desired_maximum_frame_latency.saturating_add(1);
-        self.gpu.acct.surface_bytes =
-            surface_bytes_estimate(self.config.width, self.config.height, bpp, images)
-                .unwrap_or(u64::MAX);
     }
 
     /// Gắn cache của bộ vẽ (pool viewport) vào sổ cái của vòng lặp.
@@ -218,13 +216,19 @@ impl Renderer {
         let uncaptured_message =
             (uncaptured > 0).then(|| format!("{uncaptured} uncaptured GPU error(s)"));
         let validation = errors.validation.or(uncaptured_message);
+        let scope_failed = errors.out_of_memory || validation.is_some();
+        // `PostMultiplied`: đích trung gian tạo trong scope vừa lỗi bị thả ngay (cùng byte trong sổ).
+        if let Some(post) = &mut self.post {
+            post.settle(scope_failed, &mut self.gpu.acct);
+        }
         let presented = step.is_ok();
         let mut early_attempt = FrameAttemptOutcome::Failed;
+        let mut early_hard = false;
         let outcome = match step {
-            Err((early, surface)) => {
+            Err((early, surface, hard)) => {
+                early_hard = hard;
                 let lost = self.health.lost_message();
                 // Device mất hoặc scope báo lỗi thì lần thử là `Failed`, dù bề mặt báo gì.
-                let scope_failed = errors.out_of_memory || validation.is_some();
                 early_attempt = if lost.is_some() || scope_failed {
                     FrameAttemptOutcome::Failed
                 } else {
@@ -260,9 +264,9 @@ impl Renderer {
                 })
             }
         };
-        let scope_failed = errors.out_of_memory || validation.is_some();
         self.configured = configured_after_scope(self.configured, scope_failed);
         let hard = scope_failed
+            || early_hard
             || (matches!(outcome, FrameOutcome::ResourceExhausted)
                 && self.gpu.acct.gpu_over_budget(self.gpu.gpu_bytes_held()));
         self.hard_failures = next_hard_failures(self.hard_failures, hard);
@@ -278,7 +282,8 @@ impl Renderer {
     }
 
     /// Phần của khung chạy trong error scope: cấu hình lại bề mặt nếu cần, lấy texture, vẽ. `Err` là kết
-    /// quả sớm (bề mặt chưa dùng được) kèm kết quả lấy texture (cho profiler).
+    /// quả sớm (bề mặt chưa dùng được, hoặc đích trung gian `PostMultiplied` không vừa trần cứng) kèm kết quả
+    /// lần thử (cho profiler) và cờ "lỗi cứng" (vượt ngân sách giữ cố định).
     fn prepare_and_draw(
         &mut self,
         color: Color,
@@ -286,7 +291,7 @@ impl Renderer {
         text_system: &mut TextSystem,
         scale: f32,
         physical: (u32, u32),
-    ) -> Result<Drawn, (FrameOutcome, FrameAttemptOutcome)> {
+    ) -> Result<Drawn, (FrameOutcome, FrameAttemptOutcome, bool)> {
         // Bề mặt có thể chưa từng được cấu hình hoặc lệch kích thước (vd. sự kiện resize đến muộn).
         if needs_configure(self.configured, physical) {
             self.apply_config(physical.0, physical.1);
@@ -306,7 +311,7 @@ impl Renderer {
                 }
                 let outcome = surface_failure_outcome(&other, self.failed_frames);
                 self.failed_frames += 1;
-                return Err((outcome, surface_attempt_outcome(&other)));
+                return Err((outcome, surface_attempt_outcome(&other), false));
             }
         };
         self.failed_frames = 0;
@@ -314,9 +319,35 @@ impl Renderer {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         let over_before = self.gpu.acct.diagnostics.over_budget;
-        let overflowed = self
-            .gpu
-            .draw(&view, color, list, Some(text_system), scale, physical);
+        let overflowed = match &mut self.post {
+            None => self
+                .gpu
+                .draw(&view, color, list, Some(text_system), scale, physical),
+            // `PostMultiplied`: vẽ premultiplied vào đích trung gian cỡ bề mặt, rồi pass cuối chia alpha.
+            Some(post) => {
+                let size = (frame.texture.width(), frame.texture.height());
+                let drawn = post.draw(
+                    &mut self.gpu,
+                    &view,
+                    size,
+                    color,
+                    list,
+                    Some(text_system),
+                    scale,
+                    physical,
+                );
+                // Đích trung gian không vừa trần cứng: không vẽ, không present (texture bề mặt bị bỏ khi
+                // `frame` bị huỷ), lỗi cứng như phần giữ cố định vượt ngân sách.
+                let Some(overflowed) = drawn else {
+                    return Err((
+                        FrameOutcome::ResourceExhausted,
+                        FrameAttemptOutcome::Failed,
+                        true,
+                    ));
+                };
+                overflowed
+            }
+        };
         let dropped = self.gpu.acct.diagnostics.over_budget - over_before;
         // Resolve timestamp của profiler trong cùng error scope, trước present (không chờ GPU).
         self.gpu.submit_frame_timing();
@@ -423,6 +454,33 @@ fn attach_health(device: &wgpu::Device, health: &Arc<GpuHealth>) {
     }));
 }
 
+/// ƯỚC TÍNH byte texture swapchain của `config` (`độ trễ khung + 1` ảnh; tràn thì coi như vô hạn để mọi thứ
+/// khác bị bỏ). KHÔNG gồm đích trung gian `PostMultiplied`: byte thực của nó nằm riêng trong
+/// `Accounting::staging_bytes`, ghi lúc tạo và thả.
+fn surface_estimate(config: &wgpu::SurfaceConfiguration) -> u64 {
+    let bpp = config.format.block_copy_size(None).unwrap_or(4);
+    let images = config.desired_maximum_frame_latency.saturating_add(1);
+    surface_bytes_estimate(config.width, config.height, bpp, images).unwrap_or(u64::MAX)
+}
+
+/// Alpha mode của bề mặt (ADR 0015 QĐ-8, "Surface — alpha mode"), cửa sổ có ý định đục: `Opaque` nếu có;
+/// không thì `PreMultiplied`; không thì `PostMultiplied` (khung qua pass chia alpha, `unpremultiply`); không
+/// thì `Inherit` (coi như `Opaque`, chưa kiểm). Không phụ thuộc thứ tự capabilities liệt kê. Danh sách rỗng
+/// (wgpu không hứa không xảy ra) thì `Auto`.
+fn choose_alpha_mode(modes: &[wgpu::CompositeAlphaMode]) -> wgpu::CompositeAlphaMode {
+    use wgpu::CompositeAlphaMode::{Auto, Inherit, Opaque, PostMultiplied, PreMultiplied};
+    [Opaque, PreMultiplied, PostMultiplied, Inherit]
+        .into_iter()
+        .find(|mode| modes.contains(mode))
+        .unwrap_or(Auto)
+}
+
+/// Bề mặt mode `mode` cần khung alpha THẲNG (trình ghép tự nhân alpha), tức vẽ qua đích trung gian và pass
+/// chia alpha. `Opaque`/`Inherit` (trình ghép bỏ alpha) và `PreMultiplied` dùng thẳng giá trị premultiplied.
+fn needs_unpremultiply(mode: wgpu::CompositeAlphaMode) -> bool {
+    mode == wgpu::CompositeAlphaMode::PostMultiplied
+}
+
 /// Có cần cấu hình lại bề mặt để vẽ ở kích thước `target` không: chỉ khi `target` vẽ được và khác
 /// kích thước đã cấu hình. Chuỗi minimized (0x0) rồi khôi phục không cấu hình thừa, và bề mặt
 /// chưa từng cấu hình (tạo lúc minimized) luôn được cấu hình trước khi lấy texture.
@@ -457,6 +515,70 @@ mod tests {
         }
         assert_eq!(configured, Some((1024, 768)));
         assert_eq!(configures, 2); // chỉ 800x600 và 1024x768
+    }
+
+    /// Bảng đủ 16 tập con của 4 mode (kể cả rỗng ⇒ `Auto`), mỗi tập thử theo thứ tự xuôi và ngược: mode chọn
+    /// theo ưu tiên của QĐ-8, không theo vị trí trong capabilities. Cột `want` viết tay theo bit
+    /// (1 = `Opaque`, 2 = `PreMultiplied`, 4 = `PostMultiplied`, 8 = `Inherit`).
+    #[test]
+    fn alpha_mode_follows_the_contract_priority_for_every_capability_set() {
+        use wgpu::CompositeAlphaMode::{Auto, Inherit, Opaque, PostMultiplied, PreMultiplied};
+        let all = [Opaque, PreMultiplied, PostMultiplied, Inherit];
+        let want = [
+            Auto,           // 0: rỗng
+            Opaque,         // 1
+            PreMultiplied,  // 2
+            Opaque,         // 3
+            PostMultiplied, // 4
+            Opaque,         // 5
+            PreMultiplied,  // 6
+            Opaque,         // 7
+            Inherit,        // 8
+            Opaque,         // 9
+            PreMultiplied,  // 10
+            Opaque,         // 11
+            PostMultiplied, // 12
+            Opaque,         // 13
+            PreMultiplied,  // 14
+            Opaque,         // 15
+        ];
+        for (mask, want) in want.into_iter().enumerate() {
+            let mut modes: Vec<_> = (0..4)
+                .filter(|bit| mask & (1 << bit) != 0)
+                .map(|bit| all[bit])
+                .collect();
+            assert_eq!(choose_alpha_mode(&modes), want, "tập {mask}: {modes:?}");
+            modes.reverse();
+            assert_eq!(
+                choose_alpha_mode(&modes),
+                want,
+                "tập {mask} ngược: {modes:?}"
+            );
+            assert_eq!(needs_unpremultiply(want), want == PostMultiplied);
+        }
+    }
+
+    /// Ước tính swapchain là `độ trễ + 1` ảnh và KHÔNG gồm đích trung gian `PostMultiplied` (byte thực của
+    /// nó nằm riêng trong `staging_bytes`, ghi lúc tạo/thả: `unpremultiply` tests), nên sau đổi cỡ sổ không
+    /// còn tính một ảnh theo cỡ MỚI cho texture chưa tạo. Tính tay: 1920 × 1080 × 4 × 3 = 24 883 200 B.
+    #[test]
+    fn surface_estimate_counts_swapchain_images_only() {
+        let mut config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: wgpu::TextureFormat::Bgra8UnormSrgb,
+            width: 1920,
+            height: 1080,
+            present_mode: wgpu::PresentMode::Fifo,
+            desired_maximum_frame_latency: FRAME_LATENCY,
+            alpha_mode: wgpu::CompositeAlphaMode::PostMultiplied,
+            view_formats: vec![],
+            color_space: wgpu::SurfaceColorSpace::Auto,
+        };
+        assert_eq!(surface_estimate(&config), 24_883_200);
+        config.alpha_mode = wgpu::CompositeAlphaMode::Opaque;
+        assert_eq!(surface_estimate(&config), 24_883_200);
+        (config.width, config.height) = (u32::MAX, u32::MAX);
+        assert_eq!(surface_estimate(&config), u64::MAX);
     }
 
     #[test]

@@ -2,6 +2,11 @@
 
 use crate::resource::{BYTES_PER_QUAD, FLOATS_PER_QUAD};
 
+/// Blend của MỌI pipeline: nguồn premultiplied tuyến tính, `out = Cs + Cd·(1 − As)` trên cả RGB lẫn A.
+/// Mọi shader trả premultiplied tuyến tính, giá trị xoá cũng nhân alpha (`instance::clear_value`), nên
+/// texture trung gian (viewport) chứa premultiplied và được ghép mà không nhân alpha lần nữa.
+const BLEND: wgpu::BlendState = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
+
 pub(super) fn create_rect_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
@@ -39,7 +44,7 @@ pub(super) fn create_rect_pipeline(
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
-                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                blend: Some(BLEND),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         }),
@@ -76,7 +81,7 @@ pub(super) fn texture_sampler_layout(device: &wgpu::Device) -> wgpu::BindGroupLa
     })
 }
 
-/// Pipeline quad instanced (4 vec4 mỗi instance) lấy mẫu một texture, trộn alpha.
+/// Pipeline quad instanced (4 vec4 mỗi instance) lấy mẫu một texture, trộn premultiplied (`BLEND`).
 pub(super) fn create_textured_quad_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
@@ -118,7 +123,7 @@ pub(super) fn create_textured_quad_pipeline(
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
-                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                blend: Some(BLEND),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         }),

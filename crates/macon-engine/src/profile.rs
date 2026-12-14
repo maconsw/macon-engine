@@ -180,7 +180,8 @@ pub struct FrameStats {
     pub primitives: u64,
     /// Số lượt vẽ (draw call đã gộp) của mọi pass.
     pub batches: u64,
-    /// Số render pass: một pass chính cộng một pass mỗi viewport được vẽ.
+    /// Số render pass: một pass chính cộng một pass mỗi viewport được vẽ; bề mặt cửa sổ mà trình ghép tự nhân
+    /// alpha (`PostMultiplied`) cộng thêm một pass cuối chia alpha.
     pub passes: u32,
     /// Byte dữ liệu instance đã dựng (hình, glyph, glyph màu, blit viewport).
     pub instance_bytes: u64,
