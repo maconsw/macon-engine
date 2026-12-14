@@ -516,3 +516,109 @@ PM: chấp nhận hay yêu cầu đo trên máy riêng/RTX (#116), hoặc tối 
 - Lượt `perf2` và `final1` bị dừng ở phía máy này; không kiểm được tiến trình trên home1 có dừng theo hay
   không (lệnh `ssh` trực tiếp bị từ chối), nên `perf3` có thể đã chạy chung vài phút với phần còn lại của
   `perf2`, và `final2` với phần còn lại của `final1`.
+
+### 9.8 Vòng fix2: chi phí khi cờ tắt (2026-12-15)
+
+Vấn đề (mục 9.7): ngân sách (a) "cờ tắt ≤ +2 % p50 so với `main`, ảnh y hệt" chưa chứng minh; pha `encode`
+chậm hơn ổn định (+5,27 %, 20/20 cặp ở `final2`). Ngân sách không nới; chi phí phải về ~0 bằng thiết kế.
+
+**Lệnh thêm vào đường cờ tắt** (đọc diff `origin/main...797a8d3` trên `gpu/draw.rs`, `gpu/context.rs`,
+`gpu/text_render.rs`, `gpu/admit.rs`, `offscreen.rs`, `profile.rs`; bench `overhead` = 60 primitive chữ,
+~9.855 glyph mỗi khung). Không có khoá hay cấp phát heap mới ở cả hai bản.
+
+| Chỗ | Trước (`797a8d3`) | Sau (`dd7473f`) | `main` |
+|---|---|---|---|
+| Mỗi glyph | `Admit::admit` ⇒ `Accounting::admission` (6 phép cộng bão hoà, 3 phép so, `match`), `match` ra (nhận, thả), `if` thả, cộng phần giữ | `room.is_some_and(cần ≤ chỗ GPU && cần ≤ chỗ CPU)` | `cần > room.instances()` |
+| Mỗi primitive chữ | `held_without_scene`, `Admit::new` (đọc `R`), `headroom_split` | `held_without_scene`, `Admit::absent` (không đọc `R`), `fits` + `headroom_split` một lần | `headroom_split` + `color_atlas_fits` (`viewport_fits`) |
+| Mỗi hình | `held_without_scene`, `Admit::new` (đọc `R`), `admission` | `headroom(held_without_scene, đã dựng) ≥ 64` | `headroom(gpu_bytes_held, đã dựng) < 64` (cùng phép) |
+| Mỗi viewport | đọc `R`, `admission`, (trả pool), `Admit::new` + `admission` | `fits`, (trả pool), `fits` | `viewport_fits` ×2 (cùng phép) |
+| Chữ bị cắt (hiếm) | một lần `admit` | một phép so (nhánh vắng) | — |
+| Mỗi khung (`render`) | `enabled()`, đọc `R` (chọn `output`), `finish_scene` (chốt, `end_attempt`, `state`, `bytes`) | `enabled()`, đọc `R` MỘT lần (quyết `through_scene`), bỏ `finish_scene` | — |
+| Mỗi khung (`draw_frame`) | O(1): `events` luôn tính, `FrameDamage`, `Decision::direct`, ghi 3 trường `FrameWork` (một phép chia `f32`), `writes_scene`, `copy` | như trước, không đọc `R` | — |
+| `stats()` (3 lần mỗi khung, như `main`) | mỗi lần thêm 2 lần `Retained::bytes()` + chép `counters` | như trước (báo cáo + phép kiểm đích, O(1), không đếm) | — |
+
+**Thiết kế** (`dd7473f` Skip the full admission while the scene target is absent). `R` chỉ được cấp ở bộ chọn,
+SAU khi dựng; nên `R` vắng lúc bắt đầu khung là vắng suốt lúc dựng. `draw_frame` đọc `R` một lần
+(`LayerBuild::scene_live`; không có `output` thì không đọc). Khi `false`: hình dùng `Accounting::headroom` (phép
+của `main`), viewport dùng `Accounting::fits` (= `viewport_fits` của `main`; cùng hàm tính tổng `totals` với
+`admission`), chữ mở phiên `Admit::absent`: chỗ `(gpu, cpu)` tính một lần lúc mở phiên (`None` khi phần đã có đã
+vượt trần, để nhu cầu 0 cũng bị từ chối như `admission`), mỗi glyph so với chỗ đó; nhận thứ cấp GPU (atlas
+màu) thì tính lại chỗ. Phiên có `R` mà `R` bị thả giữa chừng cũng chuyển sang nhánh này. `render` quyết
+`through_scene = enabled || R còn` MỘT lần trước thang đuổi của đích; `false` ⇒ không `output`, không
+`finish_scene`. Hệ quả phụ: trước đây cờ vừa tắt mà thang đuổi đích thả `R` thì `output = None`, khung không qua
+`begin_frame` nên cache `macon.scene_target` không được hủy đăng ký; nay khung đó vẫn qua máy trạng thái
+(chưa có test riêng cho ca này).
+
+**Bằng chứng không phụ thuộc nhiễu** (bộ đếm `cfg(test)` `gpu::admit::probe`: lần đọc `R` để quyết định qua
+`admit::scene_bytes`, lần gọi `Accounting::admission`)
+
+- CPU thuần (`gpu/admit/tests.rs`): phiên `R` vắng 12.000 glyph + 1 atlas màu: nhận 12.001/12.001, 0 lần đọc
+  `R`, 0 lần `admission`; mở bằng `Admit::new` khi `R` vắng: 1 lần đọc, 0 lần `admission`; `Admit` không có drop
+  glue (`needs_drop` = `false`: không sở hữu heap). Đối chứng `R` giữ: 100 glyph ⇒ 1 lần đọc, 100 lần `admission`.
+- Tương đương: nhánh vắng = oracle viết thẳng = `admission(held, 0, ..) == Fits` = `fits` ở 3.000 seed × 12
+  bước (ngân sách nhỏ, `1 << 40`, `u64::MAX`; vượt trần; nhu cầu 0): 28.670 bước vừa, 7.330 bước bỏ. Mô hình
+  nhận chỗ thêm phiên dài (một phiên cả khung, thả `R` giữa chừng): độ phủ fits 191.866, sau khi thả 15.775, thả
+  rồi bỏ 6.458, bỏ giữ `R` 145.901, bước nhánh vắng 280.227.
+- GPU (`offscreen/retained_tests.rs`, llvmpipe): bộ vẽ cờ tắt, list 400 hình + 20 hàng chữ (1.600 ký tự) +
+  viewport có chữ, mức `Off`, `Counters`, và ngân sách hẹp (có bước bị bỏ), 3 khung mỗi ca: mỗi `render` ≤ 1 lần
+  đọc `R`, 0 lần `admission`; hơn 1.000 instance mỗi khung; `scene_targets_created = 0`, không cache `R`. Đối
+  chứng `R` Hợp lệ: mỗi khung đọc `R` và hơn 1.000 lần `admission`.
+- Đột biến bộ đếm (mới, đều bị bắt): `AbsentUsesAdmission` (phiên vắng gọi `admission` mỗi glyph): CPU 12.001
+  lần, GPU 1.608 lần trong khung đầu; `AdmitEachPrimitive` (bỏ cờ đầu khung, mở phiên đầy đủ cho mỗi hình và
+  primitive chữ, tức gọi phép nhận chỗ trong vòng lặp hình): 425 lần đọc `R` trong khung đầu.
+- Hành vi cờ bật giữ nguyên: F == D từng byte, mô hình máy trạng thái 3.000 seed, 16/16 đột biến máy trạng
+  thái, 3/3 đột biến nhận chỗ (CPU: `AdmitAfterCreate` seed 0 khung 3 bước 1, `AdmitCountsScene` và
+  `ShedAfterDeny` seed 0 khung 0 bước 6) và đột biến nhận chỗ trên GPU: cùng các test như r2, đều qua.
+
+**Lệnh thật** (home1 qua `remote-check.sh`, `touch` worktree trước mỗi lượt; cục bộ chỉ `cargo fmt --all`,
+`generate_codemap.py` + `--check`, `check_boundaries.py`, `check_user_docs.py`: đều OK)
+
+| Lượt | Cây | Lệnh | Kết quả |
+|---|---|---|---|
+| `ed3a-fix2-c1` | cây làm việc (= `dd7473f`) | `cargo clippy --workspace --all-targets --locked -- -D warnings && MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked && ... -- --nocapture absent_ flag_off_ admission_model every_admission held_scene_target` | `REMOTE_EXIT=0`; clippy sạch; lib 768 qua, 0 đỏ, 12 bỏ qua; 11 test chọn qua |
+| `ed3a-fix2-gate1` | `dd7473f` | cổng mục 6 nguyên văn | `REMOTE_EXIT=0`; fmt, clippy, doc sạch; lib 768 qua, 0 đỏ, 12 bỏ qua; mọi bộ test khác qua; boundaries OK; unittest tools 282 OK; codemap khớp; user docs OK |
+| `ed3a-fix2-perf1` | A `dd7473f`, B `main` `9625017`, C `797a8d3` | `.bench/run.sh`: 24 vòng × 3 bản, xoay 6 hoán vị, `taskset -c 24-27`, `LP_NUM_THREADS=4`, `frame_report overhead --software --rounds 2` | bảng dưới |
+| `ed3a-fix2-perf2` | như trên, chạy sau `perf1` | như trên | bảng dưới |
+
+**Số đo** (trung vị chênh p50 theo vòng so với `main`; số từng vòng: `changes/E-D3a-fix2-perf.md`)
+
+| Số đo | A/B `perf1` | A/B `perf2` | A/B gộp 48 | C/B `perf1` | C/B `perf2` | C/B gộp 48 |
+|---|---|---|---|---|---|---|
+| `render` Off | +0,13 % (12/24) | +0,33 % (13/24) | +0,32 % (25/48) | +0,09 % | +0,73 % | +0,38 % |
+| `render` Counters | −0,37 % (10/24) | −1,85 % (6/24) | | −1,49 % | −0,95 % | |
+| `render` Timings | −1,11 % (9/24) | −0,88 % (9/24) | | −1,41 % | −0,01 % | |
+| `render` GpuTimings | +0,58 % (14/24) | −1,03 % (10/24) | | +0,34 % | +1,90 % | |
+| `encode` Timings | −2,21 % (7/24) | +0,54 % (13/24) | −0,45 % (20/48) | +1,35 % (13/24) | +2,01 % (17/24) | +1,72 % (30/48) |
+| `encode` GpuTimings | +0,27 % (13/24) | +1,84 % (16/24) | +1,57 % (29/48) | +2,87 % (17/24) | +5,26 % (19/24) | +3,60 % (36/48) |
+
+(ngoặc: số vòng bản đó chậm hơn `main`.) Dải từng vòng của `encode`: −19..+20 % (A/B), −33..+24 % (C/B).
+
+**Kết luận trung thực**
+
+- `render` cờ tắt so với `main`: mọi mức ở cả hai lượt có trung vị ≤ +0,58 % (Off +0,13 / +0,33 %), trong ngân
+  sách ≤ +2 %. Ảnh cờ tắt: golden và oracle F == D không đổi, cổng qua.
+- Pha `encode`: tiêu chí |chênh| < 1 % ở cả hai lượt KHÔNG đạt ở từng ô: `perf1` Timings −2,21 % (A nhanh
+  hơn), `perf2` GpuTimings +1,84 % (16/24). Dải từng vòng ±10–20 % nên home1 (máy dùng chung) không phân giải
+  được 1 %. Dấu hiệu "chậm hơn ổn định" của r2 không còn với A: A chậm hơn ở 7/24, 13/24, 13/24, 16/24 vòng
+  (gộp 20/48 và 29/48), trong khi C (HEAD cũ) đo cùng lượt vẫn chậm hơn ở 17/24, 19/24 vòng GpuTimings (gộp
+  36/48, +3,60 %). Bằng chứng chính là bộ đếm tất định ở trên: đường cờ tắt không còn phép nhận chỗ hay đọc `R`
+  nào mỗi hình/glyph/lớp, và mỗi bước so như `main`.
+
+**Bác bỏ** (kèm bằng chứng)
+
+- "Đọc kích thước `R` mỗi lần" là nguồn chi phí: không phải. Từ `103b878` (r2) `R` chỉ đọc một lần mỗi primitive
+  chữ (60 lần mỗi khung). Chi phí là phép `admission` đầy đủ cho MỖI glyph (đột biến `AbsentUsesAdmission`
+  tái tạo đúng đường đó: 12.001 lần cho 12.000 glyph).
+- "Kiểm bộ nhớ thêm / cấp phát thêm / khoá": diff không có khoá hay cấp phát heap mới trên đường cờ tắt
+  (`BuiltLayer` chỉ chuyển các `Vec` sẵn có; `Admit` không có drop glue; không cấp `R`, không đăng ký cache).
+- Giả thuyết ở 9.7 "phần lớn đã có từ r1 (tách dựng/encode)": không còn được dữ liệu ủng hộ. Ở r1 đường glyph
+  vẫn là của `main`; sau khi bỏ phép nhận chỗ mỗi glyph, A (vẫn giữ tách dựng/encode) không còn chậm hơn ổn
+  định. Không tách riêng được phần còn lại (nếu có) dưới độ phân giải của home1.
+
+**Chưa kiểm**
+
+- Không đo trên GPU thật hay máy riêng (#116); 1 % không phân giải được trên home1.
+- Không đếm được cấp phát heap thật (allocator đếm cần `unsafe`, bị cấm); chỉ có `needs_drop` và đọc mã.
+- Ca "cờ vừa tắt + thang đuổi đích thả `R`" (hủy đăng ký cache) chưa có test riêng.
+- Bộ đếm không gồm các lần `Retained::bytes()` trong `stats()`/`gpu_bytes_held()` (báo cáo và phép kiểm đích, 3
+  lần `stats()` mỗi khung như `main`, O(1)).
