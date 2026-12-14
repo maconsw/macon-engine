@@ -332,7 +332,16 @@ impl DisplayList { pub fn push_image(&mut self, image: ImagePrimitive); }
 // Diagnostics   { …, images_skipped: u64 }
 ```
 
-- **Trạng thái và cập nhật:** `update_texture` đưa texture về `Pending` (nội dung cũ vẫn được vẽ tới khi kết quả `Ready`); `Failed` sau cập nhật nghĩa là nội dung không còn bảo đảm: texture bị bỏ khi vẽ và ứng dụng nên `destroy_texture`. Mỗi thao tác chỉ phát sự kiện khi **chuyển** sang `Ready` hoặc `Failed`; thao tác thứ hai trong lúc `Pending` gộp (một sự kiện cho kết quả cuối).
+- **Bảng hợp đồng trạng thái, nội dung và `content_revision` (nguồn duy nhất; ADR 0015 QĐ-13 tham chiếu bảng này):**
+
+| Tình huống | Trạng thái | Nội dung khi vẽ | `content_revision` | Ghi chú |
+|---|---|---|---|---|
+| Lỗi CPU (QĐ-9 (A)): `InvalidSize`, `Budget` ở đặt trước, `InvalidHandle`, `Device`/không có bộ vẽ | không đổi | không đổi | **không đổi** | Texture, bảng và sổ giữ nguyên; không hàng đợi GPU |
+| Thao tác được nhận (qua kiểm CPU, vào hàng đợi GPU) | `Pending` | **Theo thứ tự thực thi GPU**: khung nào được mã hoá **sau** thao tác thì thấy nội dung mới; **không cam kết giữ pixel cũ**, không cam kết trạng thái trung gian | **+1** ngay khi nhận | Vì thế khung kế có `a > 0` cho ảnh đang hiển thị (ADR 0015 QĐ-13); không dựa vào việc `Ready` mới tới |
+| GPU xác nhận | `Ready` | nội dung đã xác nhận | **không đổi** (đã tăng lúc nhận) | Khung đã vẽ lúc `Pending` đã đúng nội dung theo thứ tự hàng đợi nên **không** cần vẽ lại chỉ vì `Ready`; chỉ phát sự kiện |
+| GPU báo lỗi (OOM, validation, mất device) | `Failed(kind)` | texture **bị bỏ khi vẽ** (H4), đếm `images_skipped` | **+1** | Phát hỏng pixel (khung kế vẽ lại vùng ảnh về nền, kể cả khi `DisplayList` không đổi) và **yêu cầu một khung** nếu ảnh đang hiển thị (cửa sổ đứng yên không được giữ pixel của nội dung đã mất) |
+| `destroy_texture` (mọi trạng thái) | handle chết | bỏ khi vẽ | **+1** | Như `Failed` về mặt damage (ADR 0015 QĐ-13) |
+- Mỗi thao tác chỉ phát sự kiện khi **chuyển** sang `Ready` hoặc `Failed`; thao tác thứ hai trong lúc `Pending` gộp (một sự kiện cho kết quả cuối). `Failed` sau cập nhật nghĩa là nội dung không còn bảo đảm: ứng dụng nên `destroy_texture` để trả slot.
 - `update_texture` thay vùng kích thước bằng ảnh vào tại `origin` (pixel). Vùng phải nằm trọn trong texture (kiểm bằng `checked_add`). Không đổi kích thước texture; muốn đổi thì huỷ rồi tạo. Thành công thì tăng `content_revision` của texture; khung kế tiếp hiện nội dung mới dù display list và handle không đổi (QĐ-6, ADR 0015 QĐ-13). Thất bại thì texture và revision không đổi.
 - `source` ngoài texture: kẹp vào texture khi vẽ và đếm `images_skipped` nếu vùng sau kẹp rỗng. Không lỗi khung (H4 cùng tinh thần).
 
@@ -423,6 +432,7 @@ Test GPU chạy adapter phần mềm (WARP cục bộ, lavapipe trên CI) với 
 | V12 | Vẽ handle đã huỷ: `images_skipped` tăng đúng số primitive bị bỏ; khung `Ok`; pixel vị trí đó là nền (không mang tài nguyên khác) — ở cả offscreen, headless | GPU lavapipe | WP-IMG |
 | V15 | **Trạng thái bất đồng bộ:** tạo hợp lệ ⇒ `Ok(handle)`, `Pending`, rồi đúng một sự kiện `Ready`; tiêm OOM/validation/mất device ⇒ đúng một `Failed(kind)` tương ứng, `images_skipped` tăng khi vẽ, `destroy_texture` vẫn `Ok` và trả slot; huỷ khi `Pending` không sự kiện thừa; hai `update` liên tiếp gộp một sự kiện; bản blocking ⇒ `Err` đúng ánh xạ QĐ-9 và **bằng** kết quả của bản bất đồng bộ cộng `flush_resources`; `content_revision` tăng khi nhận và tăng thêm khi `Failed` (ADR 0015 QĐ-13); lỗi CPU ⇒ `Err` ngay, không đổi bảng | GPU lavapipe + CPU | WP-T3 |
 | V13 | Golden hiện có **không đổi** sau WP-T và WP-IMG | GPU lavapipe | WP-T2, WP-IMG |
+| V16 | **Pending → Ready/Failed khi `DisplayList` không đổi** (cùng `TextureHandle`, cùng `Arc<DisplayList>`): (a) `update_texture` hợp lệ: khung ngay sau (vẫn `Pending`) hiện **ảnh mới** bằng oracle; khi `Ready` đến: **không** sinh khung và `content_revision` không đổi; (b) tiêm OOM/validation: `Failed`: `content_revision` +1, **một** khung được yêu cầu dù cửa sổ đứng yên, pixel vùng ảnh về nền, `images_skipped` đúng; (c) lỗi CPU (cạnh 0, handle giả, vượt ngân sách) ⇒ `Err`, texture/trạng thái/`content_revision` **giữ nguyên** từng trường, ảnh khung kế không đổi; (d) không có test nào đòi pixel cũ trong lúc `Pending` | GPU lavapipe + CPU | WP-T3, WP-IMG |
 | V14 | **Cập nhật texture nhưng giữ nguyên `DisplayList`:** cùng `TextureHandle`, cùng `Arc<DisplayList>` giữa hai khung, chỉ gọi `update_texture` ⇒ khung sau hiện ảnh mới, bằng oracle vẽ toàn khung. Trên đường D (hôm nay) test khoá hành vi; khi E-D3 có `with_retained_target`, chạy lại với đường F và P ép bằng móc test và kiểm bộ chọn đường không chọn C (ADR 0015 T-revision). Như trên với `destroy_texture` (pixel về nền) | GPU lavapipe | WP-IMG; mở rộng ở E-D3 |
 
 ---
@@ -480,4 +490,5 @@ Cột "Ý kiến reviewer" chép khuyến nghị trả lời mà chủ dự án 
 
 - 2026-12-13: Đề xuất. Soạn trên `main` `5aa0779`, thay bản nháp ngoài repo của PM (2026-12-12); hợp nhất với ADR 0014 (M-8, 9.4 H4) và ADR 0015.
 - 2026-12-13 (sửa 1): theo review của chủ dự án trên PR #92 (review commit `ee79942`). Mốc đổi sang `main` `ca8b31a` và ADR 0017 đã chấp nhận; sửa số dòng bị trôi. P1-1: đổi nội dung mà giữ handle phải hiện ở khung sau (QĐ-6, 4.1, 4.3; cơ chế ở ADR 0015 QĐ-13); thêm V14. P2 (a): vùng nguồn kẹp nửa texel, không rò sprite bên cạnh (QĐ-7, V11). Bảng câu hỏi thêm cột ý kiến reviewer (chưa phải quyết định).
+- 2026-12-14 (sửa 3): bảng hợp đồng trạng thái, nội dung và revision (Pending không cam kết pixel cũ), V16.
 - 2026-12-14 (sửa 2): Q15 đã được chủ dự án đồng ý (hợp đồng chung bất đồng bộ + API blocking riêng cho native). Đổi QĐ-5 (kiểm CPU đồng bộ, kết quả GPU bất đồng bộ), QĐ-9 (lỗi loại A/B), 4.1 (`TextureStatus`, `TextureFailure`, `texture_status`, `flush_resources`, `*_blocking`, sự kiện), thêm V15. Các Q còn lại của ADR này **chưa** được duyệt.
