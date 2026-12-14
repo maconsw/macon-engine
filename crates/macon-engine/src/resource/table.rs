@@ -26,6 +26,10 @@
 //! đã dành nó** (Codex wp-t1-r4 #3): mỗi chỗ dành được dùng đúng một lần, và đưa cho bảng khác (kể cả
 //! cùng kiểu phần tử) là lỗi lập trình bị bắt **trước** khi bảng đó đổi gì (panic có tài liệu).
 //!
+//! Người gọi chạy mã có thể panic giữa lúc dành và lúc điền (vd. closure tạo đối tượng GPU) dùng
+//! [`ResourceTable::reserve_guarded`]: [`ReservedSlot`] trả ô khi bị thả mà chưa điền, kể cả khi unwind
+//! (Codex wp-t1-r4 #4).
+//!
 //! Tra cứu là O(1): chỉ số trực tiếp vào `Vec` rồi so generation.
 
 use std::marker::PhantomData;
@@ -206,6 +210,16 @@ impl<T> ResourceTable<T> {
         })
     }
 
+    /// Dành một ô như [`reserve_slot`](Self::reserve_slot), bọc trong [`ReservedSlot`]: ô được trả
+    /// khi giá trị bị thả mà chưa [`insert`](ReservedSlot::insert), kể cả khi unwind vì panic.
+    pub(crate) fn reserve_guarded(&mut self) -> Result<ReservedSlot<'_, T>, Error> {
+        let slot = self.reserve_slot()?;
+        Ok(ReservedSlot {
+            table: self,
+            slot: Some(slot),
+        })
+    }
+
     /// Chỗ dành `slot` có phải của bảng này không. Không phải ⇒ panic **trước** khi bảng đổi gì: đưa
     /// chỗ dành cho bảng khác là lỗi lập trình, không phải lỗi chạy (ô của bảng kia không hề được
     /// dành ở bảng này, nên không có cách xử lý nào đúng ngoài dừng).
@@ -371,6 +385,33 @@ impl<T> ResourceTable<T> {
                 &entry.value,
             ))
         })
+    }
+}
+
+/// Ô đã dành, giữ bảng của nó: [`insert`](Self::insert) điền ô (không thể lỗi); bị thả mà chưa điền
+/// (lỗi trả sớm, hoặc unwind vì panic) thì ô được trả như [`ResourceTable::cancel_reservation`].
+#[must_use = "dropping a reserved slot returns it to the table"]
+pub(crate) struct ReservedSlot<'a, T> {
+    table: &'a mut ResourceTable<T>,
+    /// `None` chỉ sau khi đã điền (giá trị đang bị tiêu thụ).
+    slot: Option<SlotReservation<T>>,
+}
+
+impl<T> ReservedSlot<'_, T> {
+    /// Điền ô bằng `value`, trả tay cầm mới. **Không thể lỗi.**
+    pub(crate) fn insert(mut self, value: T) -> RawHandle {
+        match self.slot.take() {
+            Some(slot) => self.table.insert_reserved(slot, value),
+            None => unreachable!("a reserved slot is filled only while it is consumed"),
+        }
+    }
+}
+
+impl<T> Drop for ReservedSlot<'_, T> {
+    fn drop(&mut self) {
+        if let Some(slot) = self.slot.take() {
+            self.table.cancel_reservation(slot);
+        }
     }
 }
 

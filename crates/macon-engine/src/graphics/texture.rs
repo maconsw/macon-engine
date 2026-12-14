@@ -407,7 +407,8 @@ impl<G> Textures<G> {
     /// bảng texture rồi byte và ô trong sổ (một grant), nhân alpha, rồi gọi `make` với byte
     /// premultiplied để tạo và ghi phần GPU. Mọi lỗi trả `Err` và **không đổi gì**: bảng, sổ và
     /// revision giữ nguyên (ô dành được trả, grant bị thả là hoàn trả); lỗi CPU không bao giờ tới sau
-    /// `make`. Sau `make`, việc ghi texture vào bảng **không thể lỗi** (ô đã dành). Thành công ⇒
+    /// `make`; `make` panic thì ô và grant cũng được trả khi unwind (`ReservedSlot`, `ResourceGrant`).
+    /// Sau `make`, việc ghi texture vào bảng **không thể lỗi** (ô đã dành). Thành công ⇒
     /// texture `Pending` với revision mới; kết quả GPU báo sau bằng [`resolve`](Self::resolve).
     pub(crate) fn create(
         &mut self,
@@ -419,11 +420,12 @@ impl<G> Textures<G> {
         let (width, height) = (image.width(), image.height());
         let bytes = texture_bytes(width, height, self.max_dimension)?;
         self.table.reserve_revision()?;
+        // Ô của kho: trả khi `slot` bị thả mà chưa điền (lỗi trả sớm, hoặc unwind vì `make` panic).
         let slot = self
             .table
-            .reserve_slot()
+            .reserve_guarded()
             .map_err(|_| Error::Budget("too many textures".into()))?;
-        // Mọi bước có thể thất bại còn lại, trước và gồm cả `make`. Lỗi ⇒ trả ô dành, grant (nếu
+        // Mọi bước có thể thất bại còn lại, trước và gồm cả `make`. Lỗi ⇒ `slot` trả ô, grant (nếu
         // đã có) bị thả là hoàn trả; đối tượng GPU chưa tồn tại.
         let made = (|| -> Result<(ResourceGrant, G), Error> {
             let request = ReserveRequest::new(ResourceKind::AppTexture, Retention::Explicit, bytes)
@@ -437,27 +439,18 @@ impl<G> Textures<G> {
             grant.release_scratch();
             Ok((grant, gpu))
         })();
-        let (grant, gpu) = match made {
-            Ok(made) => made,
-            Err(error) => {
-                self.table.cancel_reservation(slot);
-                return Err(error);
-            }
-        };
+        let (grant, gpu) = made?;
         // Đối tượng GPU đã tồn tại: từ đây không còn bước nào có thể lỗi.
-        let handle = self.table.insert_reserved(
-            slot,
-            TextureEntry {
-                width,
-                height,
-                bytes,
-                status: TextureStatus::Pending,
-                creation: Creation::Pending(grant),
-                updates: 0,
-                update_failure: None,
-                gpu,
-            },
-        );
+        let handle = slot.insert(TextureEntry {
+            width,
+            height,
+            bytes,
+            status: TextureStatus::Pending,
+            creation: Creation::Pending(grant),
+            updates: 0,
+            update_failure: None,
+            gpu,
+        });
         Ok(TextureHandle(handle))
     }
 

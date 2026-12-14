@@ -976,6 +976,37 @@ fn destroy_and_release_with_the_wrong_ledger_stay_recoverable() {
     assert_eq!(l.complete_up_to(0, 2), 16);
 }
 
+/// Codex wp-t1-r4 #4: `make` panic và bên gọi bắt unwind. Ô đã dành của kho texture và của sổ phải
+/// được trả (không có đối tượng GPU nào còn sống); kho dùng lại được với đúng số ô cũ.
+#[test]
+fn a_panic_in_make_returns_the_texture_slot_and_the_grant() {
+    let mut l = ledger(1 << 20, 1 << 20);
+    let mut t = textures();
+    let _first = create(&mut t, &mut l, &image(1, 1, [1; 4])).expect("create");
+    let before = observed(&t, &l);
+    let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        t.create(
+            &mut l,
+            &NoPins,
+            &image(2, 2, [1, 2, 3, 4]),
+            |_| -> Result<Vec<u8>, Error> {
+                // `resume_unwind` không gọi panic hook: unwind thật mà không in thông điệp.
+                std::panic::resume_unwind(Box::new("make panicked"))
+            },
+        )
+    }));
+    assert!(unwound.is_err());
+    assert_eq!(
+        observed(&t, &l),
+        before,
+        "both slots and the grant are returned"
+    );
+    // Giới hạn đúng số ô cần: một ô bị mất thì lần tạo này bị từ chối.
+    t.table.set_max_occupied(2);
+    create(&mut t, &mut l, &image(1, 1, [1; 4])).expect("the slot was returned");
+    assert_eq!(t.slot_count(), 2);
+}
+
 /// xorshift64* cho mô hình kho texture (seed cố định).
 struct TexRng(u64);
 
