@@ -170,8 +170,8 @@ Hai nhóm vòng đời quyết định ngân sách:
   - (L3) Khi không còn `ResourceGrant` nào mở (vd. cuối khung): `reserved = 0`, và `held` theo loại bằng tổng byte của tài nguyên đang sống (đối chiếu từng byte, như B-2 của ADR 0014 9.5).
 - **Thang từ chối** khi tầng 1 hoặc 2 thiếu chỗ (mỗi bước rồi thử lại một lần):
   1. thả mục rảnh của pool (như `release_idle` hiện nay, `gpu/viewport.rs:145-151`), kèm `MemoryLedger::release`;
-  2. thu hồi `LayerCache` theo LRU;
-  3. thả `R` (về Vắng, ADR 0017 QĐ-9.1 hàng "trần cứng không còn chỗ": `R` bị thả **trước** khi engine bỏ bất kỳ primitive nào);
+  2. thu hồi `LayerCache` theo LRU, **chỉ mục không bị pin** (QĐ-14);
+  3. thả `R` **nếu khung hiện hành không dùng nó** (QĐ-14; về Vắng, ADR 0017 QĐ-9.1 hàng "trần cứng không còn chỗ": `R` bị thả **trước** khi engine bỏ bất kỳ primitive nào);
   4. chạy một lần bảo trì giải phóng chờ (QĐ-5);
   5. với `EffectTransient`/`MsaaAttachment`: hạ chất lượng (QĐ-10);
   6. từ chối: tài nguyên nhóm Khung ⇒ bỏ phần đó, đếm `Diagnostics` (cửa sổ) hoặc `Error::Budget` (offscreen, như nay); `AppTexture` ⇒ `Error::Budget`.
@@ -386,6 +386,31 @@ pub(crate) enum PassWork {
 
 ---
 
+### QĐ-14 — Pin tài nguyên theo khung: không thu hồi thứ kế hoạch đang dùng
+
+**Vấn đề (review vòng 2, P1-2).** Thang từ chối của QĐ-4 (bước 2 và 3) được thu hồi `LayerCache` và `R`, nhưng khi đó `FramePlan` có thể đã tham chiếu chính các target ấy (đọc làm nguồn `Composite`, đích `Draw`, đọc cảnh của backdrop) và đang dựng hoặc đã encode. Thu hồi lúc đó cho pass đọc target đã thả hoặc đã bị cấp lại cho thứ khác.
+
+**Quyết định.**
+- **Pin.** `FramePlanBuilder` giữ `FramePins`: mọi `TargetId`, mục `LayerCache` và `SceneTarget` mà một pass (đã thêm vào kế hoạch) đọc, ghi, resolve hoặc dùng làm nguồn trúng cache. Pin lấy **ngay lúc pass được thêm vào kế hoạch** (không đợi encode) và nhả khi khung đã `submit` và thế hệ khung đó đã vào giải phóng chờ (QĐ-5). Tài nguyên bị pin **không bao giờ** là ứng viên của bước 1..3.
+- **Bất biến PL1 (kiểm trong test):** mọi `TargetRef` trong kế hoạch được encode trỏ tới tài nguyên còn sống đúng thế hệ. `FramePlan::validate()` (thuần CPU, QĐ-7) kiểm PL1 một lần nữa ngay trước encode; vi phạm là lỗi lập trình, không phải đường chạy bình thường.
+- **Thiếu chỗ khi mọi thứ ứng viên đều bị pin:** thang nhảy sang bước 5 và 6 cho **yêu cầu mới**: hạ chất lượng hoặc bỏ hiệu ứng (QĐ-10). Không thu hồi pin để lấy chỗ.
+- **`R`:** khung đã chọn đường P hoặc C (dùng `R` làm đích hoặc nguồn chép) hoặc có pass đọc cảnh **pin `R` cho cả khung**; bước 3 không thả được. Yêu cầu bỏ `R` (trần giảm, `set_budget`) trong lúc đó **hoãn tới đầu khung kế** (cờ `scene_release_pending`); ngoại lệ duy nhất là mất device, khi cả khung bị huỷ (QĐ-5).
+- **Phải bỏ thứ đã được kế hoạch dùng (vd. `R` chưa được pin vì kế hoạch còn nháp, hoặc bậc hạ chất lượng đổi cách dựng):** **huỷ kế hoạch và dựng lại một lần** trước encode, ở chế độ không có thứ đó (đường D, backdrop dùng nền tint, QĐ-9), rồi nhả pin của kế hoạch cũ. Tối đa **một** lần dựng lại mỗi khung; lần hai vẫn thiếu thì hạ/bỏ hiệu ứng theo QĐ-10, không lặp. Bộ đếm `plan_rebuilds` trong `FrameStats` (QĐ-12).
+- **Sau encode:** không thu hồi gì mà khung đã encode còn dùng cho tới khi khung hoàn tất (thả qua giải phóng chờ, QĐ-5).
+- **Kiểm:** T-pin (mục 7).
+
+### QĐ-15 — Chất lượng thực tế trong bản ghi khung, thử lại và khoá cache
+
+**Vấn đề (review vòng 2, P1-3).** Khung 1 thiếu ngân sách nên Glass hạ thành nền tint; khung 2 ngân sách đã đủ, `DisplayList` không đổi, `a = 0` ⇒ đường C giữ kết quả khung trước. Hiệu ứng không bao giờ phục hồi dù tài nguyên đã đủ. Cache lớp (QĐ-11) cũng có thể giữ kết quả hạ chất lượng dưới cùng khoá.
+
+**Quyết định.**
+- **Chất lượng thực tế được ghi.** Bản ghi khung (ADR 0017 QĐ-8, mở rộng như QĐ-13) lưu cho **mỗi segment/phần tử hiệu ứng** `quality_used ∈ { Full, Reduced(bậc), Fallback(loại), Skipped }` và `quality_wanted = Full`. Phần tử có `quality_used ≠ Full` là **thiếu chất lượng** (`deficient`).
+- **Đường C bị chặn:** khung chỉ được đi C (damage bằng 0, giữ nguyên `R`) khi **không** có phần tử `deficient` trong bản ghi trước; ngược lại đi theo quy tắc thử lại dưới đây.
+- **Thử lại.** Đầu khung, với mỗi phần tử `deficient`, thử lại nếu **một** điều kiện đúng: (a) `budget_generation` đổi (`set_budget`, thả tài nguyên, `R` về/đi, kích thước cửa sổ đổi) và ước tính chi phí chất lượng `Full` của nó vừa `headroom`; (b) đã `K_RETRY` khung kể từ lần thử trước (đề xuất 30, gấp đôi mỗi lần thất bại tới tối đa 240, chưa đo). Thử lại = đánh dấu bounds của phần tử là hỏng (`a > 0` cục bộ; backdrop thì khung vẽ toàn khung theo QĐ-9) rồi dựng bình thường với ngân sách hiện tại. Thử lại thất bại (vẫn thiếu) **không** làm khung lỗi và vẫn đếm `effects_degraded` một lần mỗi khung (QĐ-10). Không thử mỗi khung để khỏi đắt và nhấp nháy.
+- **Khoá cache.** `LayerKey` (QĐ-11) thêm `quality` **thực tế được lập kế hoạch** (độ phân giải xử lý, phương án lùi). Bộ lập kế hoạch chọn chất lượng theo ngân sách **trước**, rồi mới tra cache: ngân sách đủ lại thì chọn `Full`, khoá khác khoá `Reduced`, nên tra trượt và dựng lại. Mục cache hạ chất lượng không bao giờ thoả yêu cầu `Full`. Cache kết quả backdrop cũng theo luật này.
+- `FrameStats` (QĐ-12) thêm `effects_deficient` (số phần tử thiếu chất lượng cuối khung), `effects_retried`, `plan_rebuilds` (QĐ-14).
+- **Kiểm:** T-degrade (mục 7).
+
 ## 4. API Rust đề xuất — **ĐỀ XUẤT, CHƯA FREEZE**
 
 ### 4.1 Nội bộ (`pub(crate)`)
@@ -507,6 +532,8 @@ Ngân sách ms của từng hiệu ứng (blur, backdrop, glass, refraction) n�
 | T-key | Ép trùng hash `LayerKey` qua móc test ⇒ không trúng nhầm (so đủ trường); transform khác một phần pixel ⇒ miss | CPU |
 | T-surface | Hàm chọn định dạng và alpha mode trên capabilities giả: có/không biến thể sRGB, mọi tổ hợp alpha mode; pass `PostMultiplied` chia alpha đúng công thức, `α = 0` ⇒ RGB = 0 | CPU + GPU lavapipe (pass) |
 | T-viewport | Golden viewport hiện có giữ nguyên sau khi chuyển viewport sang `FramePlan` (trừ ca bán trong suốt, đổi có chủ đích sau WP-ALPHA) | GPU lavapipe |
+| T-pin | **Chèn lỗi** thiếu ngân sách ở mọi điểm của quá trình dựng `FramePlan` (lần cấp thứ k thất bại, k quét hết), với `LayerCache` và `R` đầy: kiểm PL1 sau mỗi khung; không pass nào đọc target đã thả; khung ra bằng ảnh tham chiếu CPU của phương án lùi; huỷ-và-dựng-lại tối đa một lần; bất biến L1..L3; mất device giữa chừng không panic. Thêm ca: `set_budget` giảm giữa dựng kế hoạch ⇒ thả `R` hoãn tới đầu khung kế | GPU lavapipe + CPU |
+| T-degrade | Khung 1 thiếu ngân sách (Glass nền tint), khung 2 đủ ngân sách, `DisplayList` không đổi, `a = 0`: khung 2 **phải** dựng lại `Full` (ảnh bằng tham chiếu `Full`, `effects_deficient = 0`). Quét mọi bậc (`1/2`, `1/4`, `1/8`, bỏ), kiểm lịch thử lại (K_RETRY, gấp đôi, đặt lại khi `budget_generation` đổi). **Mô hình tham chiếu ngẫu nhiên:** chuỗi khung với ngân sách ngẫu nhiên (PRNG tự viết, seed cố định): ảnh khung có cache bằng ảnh khung không cache; ảnh sau khi ngân sách đủ bằng ảnh dựng từ đầu | GPU lavapipe + CPU |
 | T-oracle | Mỗi hiệu ứng có ảnh tham chiếu CPU và dung sai riêng (kế hoạch PM) | CPU + GPU lavapipe |
 | T-lifecycle | 1.000 vòng tạo/thả target và texture: sổ về 0 sau bảo trì; mất device giữa chừng không panic | GPU lavapipe |
 
@@ -547,6 +574,7 @@ ADR 0017 đã được chủ dự án chấp nhận (2026-12-13). Mục này ch�
 | 3 | QĐ-12 (danh sách loại `GpuLayer`) | `GpuLayer` gồm **mọi** texture engine giữ qua khung: `R`, texture lớp và cache hiệu ứng, mục rảnh của pool **mọi** loại target (không chỉ viewport). Bộ nhớ làm việc của khung (target tạm, MSAA, đọc về) chỉ chịu trần cứng, như QĐ-12.3 bước 3 đã nói cho texture viewport. Không thêm `CacheKind` | QĐ-3, QĐ-4 | P1-3. Điểm này chỉ làm rõ: "texture lớp E-C" và "texture viewport giữ qua khung" đã có trong QĐ-12; phần mới là mục rảnh của target hiệu ứng. Khớp cách PR #97 xử lý pool viewport, không đòi PR #97 sửa |
 | 4 | 7.6 E-C1..E-C6 | Dùng `TargetPool`, `FramePlan`, `LayerKey` của ADR này; E-C2 "pool texture gắn danh tính" là `TargetOwner::Viewport/Layer`, không phải pool mới; FX15 (Effect Caching của MASTER_PLAN) và E-C1/E-C6 là **cùng** WP | QĐ-7, QĐ-11 | Một hạ tầng đích vẽ (Q2). 7.6 đã ghi "mỗi WP cần ADR con", nên điểm này có thể để tới ADR con thay vì sửa 0017 |
 | 5 | QĐ-10 ("Không dùng MSAA", lập luận trùng khít) | Thêm: khi MSAA bật, **không** khẳng định trùng khít; MSAA bật ⇒ không đi đường P cho tới khi oracle của E-D3 chạy với MSAA qua | QĐ-10 | P2 (d). Thay đề xuất của bản trước ("vẫn trùng khít vì resolve là trung bình theo pixel"), là một khẳng định chưa kiểm |
+| 6 | QĐ-8 (bản ghi khung trước) | Bản ghi lưu thêm `quality_used` cho mỗi phần tử hiệu ứng; đường C (damage 0) bị chặn khi có phần tử thiếu chất lượng; lịch thử lại theo `budget_generation` và `K_RETRY` | QĐ-15 | Hiệu ứng hạ chất lượng không phục hồi khi ngân sách đã đủ (review vòng 2, P1-3) |
 
 Bản trước của mục này có điểm 3 "thêm `CacheKind::AppTexture`, hạn mức mềm chỉ áp `LayerCache`": đã rút (QĐ-4). Điểm 2 của bản trước ("cả phần tử backdrop vào damage, lặp có trần") sai và được thay bằng điểm 2 ở trên (QĐ-9).
 
@@ -576,6 +604,7 @@ Cột "Ý kiến reviewer" chép khuyến nghị trả lời mà chủ dự án 
 | Q10 | Duyệt các đề xuất sửa ADR 0017 ở mục 9.2 (từng điểm) | Đồng ý điểm 1, 2, 3, 5; điểm 4 có thể để tới ADR con của E-C* | Sửa ADR 0017 là bắt buộc |
 | Q11 | Không compute shader cho hiệu ứng ở giai đoạn này (QĐ-10) | Đồng ý | Duyệt (không compute shader ở Beta) |
 | Q12 | Duyệt 0013 và 0015 cùng một gói | Đồng ý | Đồng ý duyệt chung hai ADR |
+| Q13 | Pin tài nguyên theo khung, huỷ và dựng lại kế hoạch tối đa một lần, thả `R` hoãn tới khung sau (QĐ-14); ghi chất lượng thực tế, chặn đường C khi thiếu chất lượng, lịch thử lại, `quality` trong khoá cache (QĐ-15) | Đồng ý | Duyệt có điều kiện: giữ QĐ-14 nhưng cho phép thả `R` ngay khi mất device |
 | Q13 | Hình thức ghi nhận sửa ADR 0017 nếu được duyệt (mục 9.2): ADR 0015 ghi nhận và ADR 0017 thêm dòng trỏ, hay ADR riêng | ADR 0015 ghi nhận, ADR 0017 thêm dòng trỏ | — (câu mới sau review) |
 | Q14 | Thứ tự triển khai ở 1.6 (R0-MEM → R0-PROFILE → WP-T1 song song → G2.5 → G3 → WP-RT1 trước E-D3) | Đồng ý; PM lập lịch chi tiết | — (câu mới sau review) |
 
@@ -601,6 +630,7 @@ Cột "Ý kiến reviewer" chép khuyến nghị trả lời mà chủ dự án 
 
 - 2026-12-13: Đề xuất. Soạn trên `main` `5aa0779` và ADR 0017 ở `26cac15`; hấp thụ bản nháp G6a của PM; cùng gói với ADR 0013.
 - 2026-12-13 (sửa 1): theo review của chủ dự án trên PR #92 (review commit `ee79942`; Request Changes, 0 P0, 5 P1, 6 P2). Mốc đổi sang `main` `ca8b31a` và ADR 0017 đã chấp nhận; thêm 1.6 (phụ thuộc, thứ tự). P1-1: QĐ-13 (revision texture, damage do tài nguyên), QĐ-11 (tập phụ thuộc). P1-2: QĐ-9 (khung có backdrop vẽ toàn khung; điều kiện bật vẽ một phần). P1-3: QĐ-3, QĐ-4 (nhóm Khung/Giữ lại, khớp ADR 0017 QĐ-12 và PR #97; rút `CacheKind::AppTexture`). P1-4: QĐ-4 (`reserved`, tất cả hoặc không, hoàn trả mọi tầng, bất biến L1–L3, T-ledger theo mô hình tham chiếu). P1-5: mốc, trạng thái, thứ tự. P2: QĐ-5 (`T_IDLE`), QĐ-8 (surface), QĐ-10 (MSAA), QĐ-11 (`LayerKey` so đủ trường), 6.2 (`targets_created` theo mô hình). Mục 9.2 thay danh sách sửa ADR 0017 cũ. Thêm "Phản biện review".
+- 2026-12-14 (sửa 2): review vòng 2 của chủ dự án trên PR #92 (P1-2, P1-3; cả hai đã đối chiếu với văn bản và **đúng**). Thêm QĐ-14 (pin tài nguyên theo khung; thang QĐ-4 bước 2 và 3 chỉ áp mục không bị pin; huỷ và dựng lại một lần), QĐ-15 (chất lượng thực tế trong bản ghi khung, lịch thử lại, khoá cache theo chất lượng), T-pin, T-degrade và ba bộ đếm mới. Chưa có mã.
 
 ## Phản biện review
 
@@ -619,3 +649,5 @@ Review của chủ dự án trên PR #92 (2026-12-13, commit `ee79942`). Từng 
 | P2 (d) | Đúng một phần | 0015:432 | Văn bản cũ đã ghi "chưa kiểm" ở cuối điểm 5, nhưng vẫn nêu lý do như một khẳng định ("vẫn trùng khít vì resolve là trung bình theo pixel"). Đã bỏ khẳng định và thêm quy tắc tắt đường P khi MSAA bật tới khi oracle qua (QĐ-10, 9.2 điểm 5) |
 | P2 (e) | Đúng | 0015:282 | Đã đổi `LayerKey` thành struct so đủ trường, hash chỉ để tìm ô, transform so chính xác (QĐ-11) |
 | P2 (f) | Đúng | 0015:384 | Tiêu chí cũ đúng hiển nhiên với kích thước tăng mỗi khung và sai khi có `N_IDLE`/hạn mức. Đã thay bằng so với mô hình tham chiếu (6.2) |
+| Vòng 2 P1-2 | Đúng | 0015:171-177, 248-276 | Bước 2 (`LayerCache` LRU) và 3 (thả `R`) của thang QĐ-4 không loại trừ tài nguyên mà `FramePlan` đang dựng hoặc đã encode tham chiếu. Đã thêm QĐ-14 (pin theo khung, PL1, huỷ và dựng lại một lần, `R` hoãn thả tới khung sau) và T-pin |
+| Vòng 2 P1-3 | Đúng | 0015:QĐ-9..11 | Không ghi chất lượng thực tế nên đường C (damage 0) và `LayerKey` giữ kết quả hạ chất lượng khi ngân sách đã đủ. Đã thêm QĐ-15 (ghi `quality_used`, chặn C khi có phần tử thiếu chất lượng, lịch thử lại, `quality` trong khoá) và T-degrade |
