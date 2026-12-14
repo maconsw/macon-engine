@@ -2,7 +2,7 @@
 """Kiểm tra ranh giới kiến trúc của macon-engine (docs/architecture/DEPENDENCY_RULES.md, ADR 0009).
 
 Bản dành cho repo `macon-engine`; repo `macon-ui` có bản riêng (cùng cách chạy).
-Năm kiểm tra:
+Sáu kiểm tra:
   1. Engine không phụ thuộc crate Macon nào (đặc biệt `macon-ui`, `macon-inspector`): phụ thuộc một chiều UI -> Engine.
   2. API riêng của OS (kể cả raw window handle và phần mở rộng theo nền tảng của winit) chỉ được dùng trong
      module `platform`; các module khác (render, geometry, input, ...) không dùng trực tiếp.
@@ -11,6 +11,8 @@ Năm kiểm tra:
   4. Kiểu `wgpu`/`winit` không lộ trong chữ ký `pub` của API công khai (kiểm bằng văn bản, xem giới hạn ở `check_public_api`).
   5. Khoá hướng phụ thuộc của lớp runtime (`LAYER_RULES`): `runtime/` và `headless` không import `platform`, `render`/GPU,
      `winit`, `wgpu`; `platform` và `gpu` phụ thuộc runtime, không ngược lại (xem `check_layers`).
+  6. Seam thời gian (ADR 0018 QĐ-2): `std::time::Instant` chỉ được nêu trong `src/time.rs`; mã khác (trừ test) lấy
+     `crate::time::Instant` (xem `check_std_instant`).
 
 Đồ thị module (kiểm tra 3 và 5) lấy từ `tools/rust_scan.py`; `tools/generate_codemap.py` dùng chung bộ quét nhưng ở
 chế độ thường, nên CODEMAP có thể ít cạnh hơn đồ thị bảo thủ ở đây (xem dưới). Cây module
@@ -351,12 +353,47 @@ def check_layers(src, rules=None):
     return errors
 
 
+# Seam thời gian (ADR 0018 QĐ-2): tệp DUY NHẤT được nêu `std::time::Instant` (tương đối `src/`). Trên wasm32
+# `std::time::Instant::now()` panic; mọi chỗ khác lấy `Instant` từ `crate::time`.
+TIME_SEAM = "time.rs"
+# `std::time::Instant`, `std::time::{.., Instant, ..}`, `std::time::*`, và cùng các dạng đó trong nhóm
+# `std::{.., time::Instant, ..}` (một câu `use`, không qua `;`).
+_STD_TIME_ITEM = r"time\s*::\s*(?:Instant\b|\{[^}]*\bInstant\b|\*)"
+_STD_INSTANT = re.compile(r"\bstd\s*::\s*" + _STD_TIME_ITEM + r"|\bstd\s*::\s*\{[^;]*?\b" + _STD_TIME_ITEM)
+
+
+def check_std_instant(src):
+    """Cấm `std::time::Instant` ngoài seam `TIME_SEAM` (ADR 0018 QĐ-2). Bỏ comment, chuỗi, phạm vi `cfg(test)` và
+    tệp chỉ nạp trong test (test chỉ chạy native, giữ `std`). Giới hạn: kiểm văn bản; không thấy bí danh
+    (`use std::time as t; t::Instant`, `use std::time; time::Instant`), đường dẫn do macro ghép, hay `core`/`alloc`
+    (không có `Instant`). Chỉ quét `src/`: ví dụ và test tích hợp là chương trình native."""
+    src = Path(src)
+    if not src.is_dir():
+        return [f"không thấy thư mục {src}"]
+    errors = []
+    crate = rs.Crate(src)
+    for rel in sorted(crate.files):
+        f = crate.files[rel]
+        if rel == TIME_SEAM or f.test_only:
+            continue
+        text = f.code
+        for m in _STD_INSTANT.finditer(text):
+            line = text.count("\n", 0, m.start()) + 1
+            errors.append(
+                f"{f.path.as_posix()}:{line}: `std::time::Instant` chỉ được nêu trong `{TIME_SEAM}` "
+                "(seam thời gian, ADR 0018 QĐ-2): dùng `crate::time::Instant`"
+            )
+    return errors
+
+
 def check_workspace_modules(metadata, today=None, allow=None):
     errors = []
     for pkg in metadata["packages"]:
         if pkg["name"] == ENGINE:
             src = Path(pkg["manifest_path"]).parent / "src"
-            errors += check_module_cycles(src, today, allow) + check_public_api(src) + check_layers(src)
+            errors += (
+                check_module_cycles(src, today, allow) + check_public_api(src) + check_layers(src) + check_std_instant(src)
+            )
     return errors
 
 

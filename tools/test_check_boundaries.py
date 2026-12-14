@@ -660,6 +660,88 @@ class LayerRules(unittest.TestCase):
         self.assertEqual(cb.check_layers(src), [])
 
 
+class StdInstant(unittest.TestCase):
+    def check(self, files):
+        with tempfile.TemporaryDirectory() as d:
+            return cb.check_std_instant(write_tree(d, files))
+
+    SEAM = "pub use std::time::Instant;\n"
+
+    def test_seam_may_name_std_instant(self):
+        self.assertEqual(self.check({"lib.rs": "pub mod time;\nmod gpu;", "time.rs": self.SEAM, "gpu.rs": "use crate::time::Instant;"}), [])
+
+    def test_each_spelling_outside_the_seam_is_an_error_with_file_and_line(self):
+        for stmt in (
+            "use std::time::Instant;",
+            "use std::time::{Duration, Instant};",
+            "use std::time::{\n    Duration,\n    Instant,\n};",
+            "use std::time::*;",
+            "use std::{sync::Arc, time::Instant};",
+            "use std::{time::{Duration, Instant}};",
+            "fn f() { let _ = std::time::Instant::now(); }",
+            "fn f() -> std :: time :: Instant { todo!() }",
+        ):
+            with self.subTest(stmt=stmt):
+                errs = self.check({"lib.rs": "pub mod time;\nmod gpu;", "time.rs": self.SEAM, "gpu.rs": "\n" + stmt})
+                self.assertEqual(len(errs), 1, errs)
+                self.assertIn("gpu.rs:2", errs[0])
+                self.assertIn("crate::time::Instant", errs[0])
+
+    def test_nested_file_is_checked(self):
+        errs = self.check({"lib.rs": "mod runtime;", "runtime/mod.rs": "mod scheduler;", "runtime/scheduler.rs": "use std::time::Instant;"})
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("runtime/scheduler.rs:1", errs[0])
+
+    def test_seam_path_is_exact(self):
+        # Một tệp khác tên `time.rs` ở thư mục con không phải seam.
+        errs = self.check({"lib.rs": "mod runtime;", "runtime/mod.rs": "mod time;", "runtime/time.rs": self.SEAM})
+        self.assertEqual(len(errs), 1, errs)
+
+    def test_other_std_time_items_are_fine(self):
+        self.assertEqual(
+            self.check({"lib.rs": "mod a;", "a.rs": "use std::time::Duration;\nuse std::time::{Duration as D, SystemTime};\nuse crate::time::Instant;"}),
+            [],
+        )
+
+    def test_similar_identifiers_are_fine(self):
+        self.assertEqual(self.check({"lib.rs": "mod a;", "a.rs": "use std::time::InstantLike;\nuse mystd::time::Instant;"}), [])
+
+    def test_comments_strings_and_cfg_test_are_ignored(self):
+        src = (
+            "// use std::time::Instant;\n"
+            "/// `std::time::Instant::now()` panic trên wasm32.\n"
+            'const S: &str = "std::time::Instant";\n'
+            "#[cfg(test)]\nmod tests {\n    use std::time::Instant;\n}\n"
+        )
+        self.assertEqual(self.check({"lib.rs": "mod a;", "a.rs": src}), [])
+
+    def test_code_after_cfg_test_module_still_counts(self):
+        src = "#[cfg(test)]\nmod tests {\n    use std::time::Instant;\n}\nuse std::time::Instant;\n"
+        errs = self.check({"lib.rs": "mod a;", "a.rs": src})
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("a.rs:5", errs[0])
+
+    def test_test_only_file_is_ignored(self):
+        files = {"lib.rs": "mod a;", "a.rs": "#[cfg(test)]\nmod bench;\n", "a/bench.rs": "use std::time::Instant;\n"}
+        self.assertEqual(self.check(files), [])
+
+    def test_missing_dir(self):
+        self.assertEqual(len(cb.check_std_instant("/nonexistent/src")), 1)
+
+
+class StdInstantEndToEnd(unittest.TestCase):
+    run_on = ModulesEndToEnd.run_on
+
+    def test_std_instant_outside_seam_makes_script_fail(self):
+        r = self.run_on({"lib.rs": "pub mod time;\nmod gpu;", "time.rs": StdInstant.SEAM, "gpu.rs": "use std::time::Instant;"})
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("gpu.rs:1", r.stdout)
+
+    def test_seam_only_passes_script(self):
+        r = self.run_on({"lib.rs": "pub mod time;\nmod gpu;", "time.rs": StdInstant.SEAM, "gpu.rs": "use crate::time::Instant;"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+
 class LayersEndToEnd(unittest.TestCase):
     run_on = ModulesEndToEnd.run_on
 
