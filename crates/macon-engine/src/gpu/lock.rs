@@ -487,37 +487,39 @@ mod tests {
         drop(tx);
     }
 
-    /// Codex e-d1-r4 (2): pha chờ khoá chỉ được báo cho watchdog của CHÍNH luồng gọi `lock_gpu`. Watchdog
-    /// tạo ở luồng cha không thấy luồng con xếp hàng chờ khoá nên báo `Hang::Test` (lỗi của test 1 MiB
-    /// trước khi sửa); watchdog tạo trong luồng con không báo gì dù luồng con chờ khoá gấp ba hạn chạy.
+    /// Codex e-d1-r4 (2), r5 (2): pha chờ khoá chỉ được báo cho watchdog của CHÍNH luồng gọi `lock_gpu`;
+    /// watchdog ở luồng cha không thấy luồng con xếp hàng chờ khoá, nên tính lúc đó vào thời gian chạy
+    /// (lỗi của test 1 MiB trước r4). Kiểm bằng thông điệp, không bằng thời gian thực: luồng con xếp hàng
+    /// sau khoá luồng cha đang giữ; mọi lần chờ có hạn [`GIVE_UP`].
     #[test]
-    fn only_the_waiting_thread_watchdog_pauses_while_queued_for_the_lock() {
-        let run = Duration::from_millis(300);
-        // Watchdog ở luồng cha, luồng con chờ khoá: bị báo oan.
+    fn lock_waits_are_reported_only_to_the_waiting_thread() {
         let held = lock_gpu();
-        let (hangs, seen) = mpsc::channel();
-        let watchdog = watched(LONG, run, move |hang| hangs.send(hang).unwrap());
-        let queued = std::thread::spawn(|| drop(lock_gpu()));
-        assert_eq!(seen.recv_timeout(Duration::from_secs(10)), Ok(Hang::Test));
-        drop(held);
-        queued.join().unwrap();
-        drop(watchdog);
-        // Watchdog trong luồng con: xếp hàng lâu không bị báo.
-        let held = lock_gpu();
-        let (hangs, seen) = mpsc::channel();
-        let (started, ready) = mpsc::channel();
+        let (parent_tx, parent_rx) = mpsc::channel();
+        let previous = WATCHDOG.with(|slot| slot.replace(Some(parent_tx)));
+        let (child_tx, child_rx) = mpsc::channel();
         let queued = std::thread::spawn(move || {
-            let _watchdog = watched(LONG, run, move |hang| hangs.send(hang).unwrap());
-            started.send(()).unwrap();
+            WATCHDOG.with(|slot| *slot.borrow_mut() = Some(child_tx));
             drop(lock_gpu());
+            // Huỷ người gửi: luồng cha thấy `Disconnected` khi phần thân của luồng con đã xong.
+            WATCHDOG.with(|slot| *slot.borrow_mut() = None);
         });
-        ready.recv().unwrap();
-        std::thread::sleep(run * 3);
+        let next = || child_rx.recv_timeout(GIVE_UP).map(|(phase, _)| phase);
+        assert_eq!(next(), Ok(Phase::Waiting), "luồng con báo bắt đầu chờ khoá");
         drop(held);
-        queued.join().unwrap();
+        assert_eq!(next(), Ok(Phase::Running), "luồng con báo đã giữ khoá");
         assert_eq!(
-            seen.recv_timeout(Duration::from_secs(10)),
-            Err(mpsc::RecvTimeoutError::Disconnected)
+            next(),
+            Err(mpsc::RecvTimeoutError::Disconnected),
+            "luồng con xong"
+        );
+        // Phần thân luồng con đã xong (hoặc đã panic: người gửi bị huỷ khi luồng thoát), nên `join` không
+        // còn chờ việc gì.
+        queued.join().unwrap();
+        WATCHDOG.with(|slot| *slot.borrow_mut() = previous);
+        assert_eq!(
+            parent_rx.try_iter().count(),
+            0,
+            "watchdog của luồng cha không nhận gì"
         );
     }
 
