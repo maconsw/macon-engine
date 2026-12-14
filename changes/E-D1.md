@@ -32,8 +32,9 @@ pub nested_too_deep: u64,
 - `SegmentPrimitive: PartialEq` là `key` bằng nhau và (cùng con trỏ `Arc` hoặc nội dung `==`).
 - `iter_flat` không đệ quy (ngăn xếp iterator), không bao giờ trả `Segment`; nhóm clip và viewport trả
   nguyên khối như `iter()`, nên mã duyệt cũ chỉ cần đổi `iter()` thành `iter_flat()` để giữ ngữ nghĩa
-  clip (Q5 của chủ dự án). Test: `iter_flat_walks_through_nested_segments_but_not_into_clips` (gồm chuỗi
-  2 000 tầng), và `offscreen_segments_render_like_flat_list` (ảnh GPU của list có segment giống từng byte
+  clip (Q5 của chủ dự án). Test: `iter_flat_walks_through_nested_segments_but_not_into_clips` (gồm phép
+  thử dựng 2 000 tầng: list bị kẹp còn `MAX_SEGMENT_DEPTH` = 64 tầng và `iter_flat` duyệt
+  `MAX_SEGMENT_DEPTH + 1` hình của cấu trúc đã kẹp), và `offscreen_segments_render_like_flat_list` (ảnh GPU của list có segment giống từng byte
   ảnh của bản trải phẳng dựng bằng `iter_flat`, 10 cảnh ngẫu nhiên có segment lồng, trong clip, trong
   viewport).
 - Thay đổi hành vi nhỏ (QĐ-10): viewport lồng trong viewport vẫn bị bỏ qua nhưng nay đếm ở
@@ -500,9 +501,15 @@ sâu. Cùng cách đo như trên: `46b1913` (đầu vòng, "trước") và cây 
   trước đây tính cho TOÀN test, kể cả lúc `render` chờ khoá GPU dùng chung, nên hàng đợi dài có thể abort
   oan. Nay watchdog theo pha: `lock_gpu` (bản test) báo watchdog của luồng lúc bắt đầu và lúc thôi chờ
   khoá; đồng hồ chạy (300 s) dừng trong lúc chờ, mỗi lần chờ có hạn riêng 300 s; thông báo phân biệt
-  "chờ khoá" với "chạy". Test (không cần GPU): `lock_waits_do_not_count_against_the_run_deadline` (chờ
-  khoá gấp ba hạn chạy, không báo), `watch_still_flags_overruns_and_stuck_lock_waits`,
-  `lock_gpu_reports_its_wait_to_the_thread_watchdog`; `test_gpu` (giữ khoá suốt test) giữ hai hạn như cũ.
+  "chờ khoá" với "chạy". Sửa Codex e-d1-r5: mỗi thông điệp chuyển pha mang thời điểm đo ở phía gửi
+  (luồng test), watchdog tính hạn theo thời điểm đó chứ không theo lúc đọc, nên watchdog chậm (thông điệp
+  dồn trong kênh) vẫn tính đúng; pha đã vượt hạn thì báo dù thông điệp kết thúc nó được đọc muộn. Test
+  (không cần GPU, không phụ thuộc lịch luồng: thông điệp dựng sẵn với thời điểm trong quá khứ):
+  `lock_waits_do_not_count_against_the_run_deadline` (chờ khoá gần bảy lần hạn chạy, không báo),
+  `queued_phase_changes_are_timed_by_when_they_were_sent`, `watch_still_flags_overruns_and_stuck_lock_waits`,
+  `lock_waits_are_reported_only_to_the_waiting_thread` (thay test r4 dùng hạn 300 ms: kiểm bằng thông điệp,
+  mọi lần chờ có hạn 10 s), `lock_gpu_reports_its_wait_to_the_thread_watchdog`; `test_gpu` (giữ khoá suốt
+  test) giữ hai hạn như cũ.
 - Golden và ví dụ headless không đổi: không có ảnh golden nào được ghi lại; các test golden trong lượt
   test workspace ở trên vẫn xanh; `cargo run -p macon-engine --locked --example runtime_headless --
   --software --check` in `CHECK OK: 62 khung khớp ảnh dựng trực tiếp`.
@@ -551,6 +558,9 @@ sâu. Cùng cách đo như trên: `46b1913` (đầu vòng, "trước") và cây 
   (bộ vẽ không vẽ) vẫn đòi `TextSystem` theo hợp đồng có từ trước (`tests/viewport_text.rs`); muốn đồng
   nhất hẳn với bộ vẽ thì phải đổi hợp đồng đó. Ngân sách damage đo lại khi máy bận: 0,093–0,142 ms p50
   (vẫn đạt, mục 5).
+- Vòng sửa Codex e-d1-r5 (chỉ hạ tầng test, không đổi mã sản phẩm): (1) watchdog tính hạn theo thời điểm
+  chuyển pha do luồng test ghi; (2) test luồng chờ khoá không còn phụ thuộc thời gian thực, mọi lần chờ có
+  hạn; (3) sửa mô tả test `iter_flat` (mục 1). Chi tiết ở mục 7.
 - Biên phần rời theo hộp bao mỗi mức (mục 6): E-D2 có thể tách theo lệnh nếu số đo cho thấy cần.
 - Mục "Quyết định của PM về ngân sách" của vòng trước (đề xuất chấp nhận 0,25 ms, chờ chủ dự án) không
   còn cần: số đo mới đạt mục tiêu ban đầu, nên đã bỏ mục đó.
