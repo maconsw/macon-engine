@@ -88,6 +88,7 @@
 - **σ** (độ lệch chuẩn Gaussian): dp. `σ_px = σ_dp × scale`.
   - `σ_px < SIGMA_IDENTITY_PX` (đề xuất 0,25 px, chốt ở WP-BLUR bằng golden) ⇒ **bước làm mờ** bị bỏ (không pass mờ, không đếm `effects_skipped`). Chỉ `Blur` khi đó là phép đồng nhất hoàn toàn. Các hiệu ứng khác giữ phần còn lại: `DropShadow` vẫn là bóng sắc dịch `offset`; `Backdrop` vẫn áp bão hoà, độ sáng, tint, hạt; `BoxShadow` vẽ như bóng sắc (cạnh SDF khử răng cưa như hình), và một bóng sắc có `offset`/`spread` khác 0 vẫn nhìn thấy. Điều kiện duy nhất để bỏ một `BoxShadow` ở mục 4.2.
   - σ kẹp vào `[0, MAX_EFFECT_SIGMA_DP]` (đề xuất 64 dp, Q17); NaN ⇒ 0.
+  - **Trần pixel cho blur qua chuỗi hạ mẫu** (`Blur`, `DropShadow`, `Backdrop`): sau khi đổi sang pixel, `σ_px` kẹp tiếp vào `MAX_BLUR_SIGMA_PX` (hằng nội bộ, đề xuất 256 px = 64 dp ở scale 4, Q17), nên ở scale ≤ 4 không σ hợp lệ nào bị kẹp thêm. Kẹp là giới hạn, như kẹp σ theo dp: không lỗi, không đếm `effects_degraded`/`effects_skipped` (không phải thiếu tài nguyên, thử lại không đổi được gì), ghi vào rustdoc. `BoxShadow` tính giải tích, không qua chuỗi hạ mẫu, không chịu trần này. Cách chọn độ phân giải cho σ lớn ở QĐ-8.
   - Bán kính ảnh hưởng (để mở rộng biên) là `3σ`.
 - **Quy đổi CSS**, chỉ trong hàm dựng tên `css`: `box-shadow` và `drop-shadow()` dùng "blur radius" `b` với `σ = b / 2`; `filter: blur(r)` và `backdrop-filter: blur(r)` dùng `σ = r`. Hai quy ước khác nhau của CSS là lý do lưu σ thay vì "bán kính".
 - **Gradient:** toạ độ `start`/`end`/`center`/`radius` là dp **cùng hệ toạ độ với `rect`** (tuyệt đối trong list), như `LinearGradient::sample` đang định nghĩa (`graphics/gradient.rs:236-247`), nên golden CPU hiện có dùng lại được. Phương án "tương đối với `rect`" để ở Q19.
@@ -189,6 +190,7 @@ Ngữ nghĩa:
 - Mỗi hàng có test "thiếu ngân sách ⇒ ảnh phương án lùi, khung `Ok`" (kế hoạch mục 6 cổng 5): so với ảnh tham chiếu CPU của phương án lùi.
 - Thứ tự hạ cho một lớp: hạ độ phân giải blur/backdrop trước (ADR 0015 QĐ-10), rồi lùi **từng hiệu ứng** theo thứ tự ngược độ tốn (Refraction → Backdrop → bộ lọc nội dung), cuối cùng mới lùi cả lớp.
 - **Chất lượng `Full` của blur** là độ phân giải `d_σ` mà bộ lập kế hoạch chọn theo σ (kế hoạch WP-BLUR: `d ∈ {1,2,4,8}`, `σ/d ≤ 8 px`), **không** phải luôn `d = 1`. `Reduced(k)` = `d_σ × 2^k`, trần `1/8`. Khi `d_σ = 8` thì không còn bậc hạ: thiếu nữa là lùi. Đây là cách đọc ADR 0015 QĐ-10/QĐ-15 cho blur (mục 11, M-5).
+- **σ lớn hơn khả năng của `d ∈ {1,2,4,8}`:** `d_σ` = `d` nhỏ nhất trong `{1,2,4,8}` có `σ_px/d ≤ 8 px`; **không** `d` nào thoả (`σ_px > 64 px`, vd. σ = 64 dp ở scale 2 cho 128 px) ⇒ `d_σ = 8` và nhân Gaussian ở độ phân giải hạ có σ = `σ_px/8` lớn hơn 8 px (tối đa `MAX_BLUR_SIGMA_PX/8` = 32 px): thêm mẫu mỗi pass, không thêm pass, không thêm bậc `d`, không đổi trần `1/8` của ADR 0015 QĐ-10. Đó vẫn là `Full` (không đếm `effects_degraded`); như mọi `d_σ = 8`, không còn bậc hạ, thiếu tài nguyên thì lùi. Không chọn: (a) kẹp `σ_px` ở 64 px (bảng kính σ 20 dp đã bị kẹp ở scale 4, ảnh đổi theo scale ngay ở giá trị thường dùng); (b) thêm bậc `d = 16` (trái trần `1/8` của ADR 0015 QĐ-10); (c) lỗi khi dựng (σ hợp lệ theo dp, scale chỉ biết lúc vẽ, trái K3) (mục 11, M-24).
 - Phần tử đã lùi hoặc hạ được ghi `quality_used` và thử lại theo ADR 0015 QĐ-15. Hạn thử lại dùng đồng hồ của `runtime::time` (K10).
 
 ### QĐ-9 — Lỗi
@@ -199,6 +201,7 @@ Một biến thể mới, cộng thêm: **`Error::InvalidEffect(String)`** (Q13)
 |---|---|
 | Số thực không hữu hạn hoặc ngoài miền trong tham số (σ, offset, spread, opacity, amount, ior, …) | **Kẹp**, NaN ⇒ giá trị trung tính (σ 0, opacity 0, ior 1, amount 0); **không lỗi** (như `RectPrimitive::effective_*`, `display_list.rs:96-105`, và `ImagePrimitive::with_opacity` của ADR 0013) |
 | Phần tử ma trận màu không hữu hạn | Ma trận đồng nhất; không lỗi |
+| σ hợp lệ theo dp nhưng `σ_dp × scale` vượt khả năng của `d ∈ {1,2,4,8}` hoặc vượt `MAX_BLUR_SIGMA_PX` (scale chỉ biết lúc vẽ) | **Không lỗi**, không lùi, không đếm: `d_σ = 8` với nhân rộng hơn; trên `MAX_BLUR_SIGMA_PX` thì kẹp `σ_px` (QĐ-1, QĐ-8) |
 | Hơn `MAX_EFFECTS_PER_LAYER` bộ lọc nội dung; hơn một `Backdrop` hoặc một `Refraction`; `Refraction` không có `Backdrop`; `Backdrop`/`Refraction` trên lớp không có hình | `Error::InvalidEffect` từ `LayerPrimitive::with_effects` (hình phải đặt bằng `with_shape` **trước**; `with_shape` không bỏ được hình, nên bất biến giữ được) |
 | Lồng lớp vượt `MAX_LAYER_DEPTH` | `Error::InvalidEffect` từ `LayerPrimitive::new` |
 | Hình lớp không hữu hạn, rộng/cao `<= 0` | `Error::InvalidEffect` từ `LayerShape::rounded_rect` |
@@ -243,7 +246,7 @@ pub const MAX_REFRACTION_OFFSET_DP: f32 = 64.0;   // trần |Δ|; đề xuất, 
 // display_list.rs
 pub const MAX_LAYER_DEPTH: usize = 8;             // đề xuất, Q17
 ```
-`SIGMA_IDENTITY_PX` và `MAX_FRAME_PAINT_STOPS` là hằng **nội bộ** (chốt ở WP-BLUR/WP-GRAD), không công khai.
+`SIGMA_IDENTITY_PX`, `MAX_BLUR_SIGMA_PX` (QĐ-1, đề xuất 256 px) và `MAX_FRAME_PAINT_STOPS` là hằng **nội bộ** (chốt ở WP-BLUR/WP-GRAD), không công khai.
 
 ### 4.2 `RectPrimitive` (mở rộng; phá `Copy`, Q12)
 
@@ -534,6 +537,7 @@ Thời gian GPU timestamp trên RTX 5060, p95 của 200 khung sau 5 khung khởi
 | Lớp | 20 lớp 400×300 dp ở 1,5x | ≤ 0,3 ms (1080p) | đỉnh tạm = Σ biên lớp lồng sâu nhất (`transient_peak_bytes`) | WP-LAYER |
 | Blur | toàn màn hình, σ ≤ 8 px | ≤ 0,6 / ≤ 1,0 ms | `d=1`: 15,82 / 28,13 MiB | WP-BLUR |
 | Blur | toàn màn hình, 8 < σ ≤ 64 px | ≤ 0,5 / ≤ 0,9 ms | `d=2`: 3,96 / 7,03; `d=4`: 0,99 / 1,76 MiB | WP-BLUR |
+| Blur | toàn màn hình, 64 < σ ≤ 256 px (`d = 8`, nhân rộng, QĐ-8) | chưa đặt (kế hoạch không nêu) | `d=8`: 0,25 / 0,44 MiB (số tính, cùng cách tính hai hàng trên) | WP-BLUR |
 | DropShadow | chữ 1 dòng, σ = 4 dp | ≤ 0,1 ms | — | WP-BLUR |
 | Backdrop | 4 bảng × 25% màn hình, σ = 24 px, gồm chép `R` | ≤ 1,5 / ≤ 2,5 ms | tạm ≤ 2 MiB (1080p, `d = 4`) ngoài `R` (7,91 / 14,06 MiB) | WP-SCENE, WP-BACKDROP |
 | Glass | thêm so với backdrop trần | ≤ 0,1 / ≤ 0,15 ms | — (kế hoạch không nêu; suy ra từ "một pass `Composite`", chưa kiểm) | WP-GLASS |
@@ -575,6 +579,7 @@ Thời gian GPU timestamp trên RTX 5060, p95 của 200 khung sau 5 khung khởi
 | X10 | Damage: đổi tham số hiệu ứng ⇒ vùng hỏng = biên mở rộng cũ ∪ mới; ảnh có `R` (P) bằng vẽ toàn khung (`max_channel_diff == Some(0)`) | GPU lavapipe | WP-LAYER sau E-D3 |
 | X11 | Bóng σ = 0 (4.2): bóng ngoài σ = 0 với `offset` (8, 8) dp; bóng ngoài σ = 0 với `offset` 0, `spread` 4 dp; bóng trong σ = 0 với `offset` (4, 0) dp ⇒ bóng sắc nhìn thấy, khớp tham chiếu CPU (bóng rect sắc ≤ 3/255, bo góc ≤ 6/255), `shadows` = 1 mỗi cảnh. Ba trường hợp bỏ (alpha 0; `spread` làm hình bóng rỗng; σ = 0, `offset` 0, `spread` ≤ 0) ⇒ ảnh bằng hình không bóng (`max_channel_diff == Some(0)`), `shadows` = 0, `effects_skipped` = 0. σ > 0, `offset` 0, `spread` 0 ⇒ vẽ, `shadows` = 1 | GPU lavapipe + CPU | WP-SHADOW |
 | X12 | Backdrop + bộ lọc nội dung (QĐ-3 bước 1–4): lớp có hình, `Backdrop` σ = 8 dp và `Blur` σ = 4 dp, nội dung là một hình nhỏ giữa lớp; nền phía sau là bàn cờ. (a) Pixel trong hình, cách nội dung hơn `3σ` của `Blur`: bằng ảnh cùng lớp **không** `Blur` (`max_channel_diff == Some(0)`): tầng nền không bị `Blur` làm mờ thêm. (b) Toàn lớp khớp tham chiếu CPU `blur(M × nội dung) over (M × N)`. (c) Thay `Blur` bằng `ColorMatrix::grayscale(1)` (gộp vào pass ghép): nội dung xám, tầng nền giữ màu. (d) Thêm `DropShadow`: bóng nằm trên tầng nền, dưới nội dung. `targets_created` và `effect_passes` có giá trị kỳ vọng chính xác cho từng cảnh | GPU lavapipe + CPU | WP-BACKDROP |
+| X13 | σ lớn ở scale > 1 (QĐ-1, QĐ-8): `Blur` và `Backdrop` σ = 64 dp ở scale 2 (128 px) ⇒ chạy ở `d = 8`, khớp tham chiếu CPU Gaussian σ = 128 px trong dung sai `d > 1`, `effects_degraded` = 0, `effects_skipped` = 0, `passes` bằng cảnh σ = 32 dp ở scale 2 (64 px, `d = 8`). Scale 5, σ = 64 dp (320 px, bị kẹp) ⇒ ảnh bằng cảnh σ = 51,2 dp ở scale 5 (256 px) (`max_channel_diff == Some(0)`), bộ đếm bằng nhau. Ép thiếu tài nguyên ở σ = 128 px ⇒ lùi ngay (không bậc hạ), `effects_skipped` đúng giá trị | GPU lavapipe + CPU | WP-BLUR, WP-BACKDROP |
 
 Mỗi tệp test GPU mới thêm đúng một dòng `GPU_TESTS`. Test GPU chạy tuần tự.
 
@@ -615,7 +620,7 @@ D-1..D-11 của `ENGINE-FX-PLAN` mục 8 chuyển thành Q1–Q11 (giữ nội d
 | Q14 | Một bóng ngoài + một bóng trong mỗi hình ở bản đầu | Đồng ý; nhiều bóng bằng hình phụ hoặc `with_shadows` cộng thêm khi có nhu cầu |
 | Q15 | Ngữ nghĩa gốc backdrop như CSS (lớp cần target và viewport là gốc; QĐ-5) | Đồng ý; phương án "luôn đọc `R` + ghép lớp tổ tiên" tốn hơn và khác trình duyệt |
 | Q16 | Toạ độ hạt nhiễu: tương đối với góc vùng lớp (QĐ-6) hay pixel màn hình (kế hoạch WP-GLASS ghi "toạ độ pixel vật lý")? | Tương đối với góc lớp (hạt không trượt trên bảng khi bảng di chuyển); chốt bằng mắt ở M-V3 |
-| Q17 | Trần: `MAX_EFFECT_SIGMA_DP = 64`, `MAX_EFFECTS_PER_LAYER = 4`, `MAX_LAYER_DEPTH = 8`, `MAX_REFRACTION_OFFSET_DP = 64` | Chấp nhận làm số đầu; chốt bằng số đo ở WP tương ứng |
+| Q17 | Trần: `MAX_EFFECT_SIGMA_DP = 64`, `MAX_EFFECTS_PER_LAYER = 4`, `MAX_LAYER_DEPTH = 8`, `MAX_REFRACTION_OFFSET_DP = 64` | Chấp nhận làm số đầu; chốt bằng số đo ở WP tương ứng. Cùng chốt hằng nội bộ `MAX_BLUR_SIGMA_PX = 256` px (QĐ-1, M-24): hạ trần này nếu nhân rộng ở `d = 8` đo thấy đắt |
 | Q18 | `LayerId` riêng hay dùng `SegmentKey` (ADR 0017 QĐ-7) | Dùng chung một kiểu khi cả hai có trên `main`; nếu WP-LAYER tới trước E-D1 thì `LayerId` tạm, hợp nhất trước Beta (phá nhỏ, G0) |
 | Q19 | Toạ độ gradient tuyệt đối (hệ của list, khớp `sample` và golden CPU) hay tương đối với `rect` | Tuyệt đối; thêm hàm dựng tương đối (`LinearGradient::vertical_in(rect, ..)`) là cộng thêm |
 | Q20 | Danh sách bộ đếm `FrameStats` của QĐ-10 (gồm đếm paint gradient lùi vào `effects_skipped`) | Đồng ý |
@@ -653,6 +658,7 @@ Mỗi mục: chỗ, nội dung lệch, cách ADR này xử lý. Không mục nà
 | M-21 | 0015, 0013 | 0015 QĐ-13: damage do tài nguyên chỉ ghi "mỗi quad ảnh đã phát"; 0013 QĐ-6 và bảng 4.1: nội dung mới hiện ở khung kế trên mọi đường, `Failed` yêu cầu một khung | Bản đồ dịch chuyển (`Refraction::with_displacement`) không phải quad ảnh: chỉ theo QĐ-13 thì `update_texture` trên bản đồ với `Arc<DisplayList>` không đổi cho `a = 0`, đường C, khúc xạ cũ | QĐ-7: bản ghi khung thêm `(handle, revision, biên lớp)` cho bản đồ dịch chuyển, cùng chỉ mục ngược; `Failed`/huỷ yêu cầu một khung. Đề xuất bổ sung QĐ-13 của 0015, chưa có hiệu lực |
 | M-22 | Kế hoạch | 4.6 WP-GLASS: "glass" gồm cả bóng ngoài (WP-SHADOW) | ADR này: `BackdropFilter::glass` **không** gồm bóng ngoài; bóng ngoài là `RectPrimitive::with_shadow` | Lý do ở 4.4 (bóng nằm ngoài hình, không thuộc tầng nền); ví dụ 5.3 |
 | M-23 | Kế hoạch | 4.5 `MAX_BACKDROPS` "vượt ⇒ phương án lùi (tint đặc)" | ADR này đếm mọi backdrop (gốc và lồng) vào trần | Q9 |
+| M-24 | Kế hoạch, 0015 | WP-BLUR: `d ∈ {1,2,4,8}` với `σ/d ≤ 8 px`; ADR 0015 QĐ-10: trần `1/8` | σ tối đa 64 dp × scale vượt 64 px khi scale > 1: không `d` nào thoả `σ/d ≤ 8 px` | QĐ-8: `d_σ = 8`, nhân ở độ phân giải hạ được vượt 8 px (tới 32 px); QĐ-1: kẹp `σ_px` ở `MAX_BLUR_SIGMA_PX`. Nới điều kiện `σ/d ≤ 8 px` của kế hoạch chỉ ở `d = 8`; không đổi trần `1/8` của 0015. Chi phí nhân rộng chưa đo (mục 6) |
 
 Không thấy mâu thuẫn nào khác khi đối chiếu các QĐ của ADR 0013 (QĐ-1..QĐ-12), ADR 0015 (QĐ-1..QĐ-15), ADR 0017 (QĐ-7..QĐ-12, QĐ-14..QĐ-16) và ADR 0018 (QĐ-2, QĐ-3, QĐ-7, QĐ-9, QĐ-13, mục 3) mà ADR này chạm tới. Các QĐ còn lại của bốn ADR đó (UI retained, clipboard, IME, vòng đời web, kế toán chữ) không giao với API hiệu ứng.
 
@@ -661,6 +667,7 @@ Không thấy mâu thuẫn nào khác khi đối chiếu các QĐ của ADR 0013
 ## Chưa kiểm
 
 - Mọi số ms/MiB ở mục 6 và mọi `MAX_*`, `SIGMA_IDENTITY_PX`, `MAX_FRAME_PAINT_STOPS`, giá trị preset `glass`: đề xuất, chưa đo, chưa xem bằng mắt.
+- Chi phí và chất lượng của nhân Gaussian rộng (σ tới 32 px) ở `d = 8` cho σ > 64 px (QĐ-8, M-24): chưa đo, chưa so golden.
 - `size_of::<Primitive>()` trước và sau khi `RectPrimitive` mang `Option<Paint>` và hai `Option<BoxShadow>`: chưa đo.
 - macon-ui ngoài `tests/engine_contract.rs:177-185` có dựa vào `RectPrimitive: Copy` hay không: chưa biên dịch thử.
 - Bán kính bóng khi `spread ≠ 0` khác công thức CSS ở `r < |spread|`: chưa so với trình duyệt.
