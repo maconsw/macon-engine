@@ -164,10 +164,10 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/gpu/unpremultiply.rs`: Đầu ra cho bề mặt `PostMultiplied` (ADR 0015 QĐ-8, "Surface — alpha mode"): trình ghép tự nhân alpha nên bề mặt phải chứa alpha THẲNG, còn mọi pipeline ghi premultiplied tuyến tính. Khung được vẽ vào một đích trung gian cỡ bề mặt, cùng định dạng (pipeline dựng cho định dạng đó), rồi pass cuối (`unpremultiply.wgsl`) chia RGB cho alpha trong không gian tuyến tính khi chép lên bề mặt. Chỉ bề mặt `PostMultiplied` dùng module này; mode khác vẽ thẳng lên bề mặt như trước.
   - `src/gpu/viewport.rs`: Texture của viewport nhúng: vẽ nội dung vào texture riêng, ghép lên khung như một quad 1:1.
 - Điểm vào (mục `pub` cấp tệp gốc): mod `damage_tests`
-- `pub use` ở tệp gốc: `Fault`, `FaultPoint`, `Gpu`, `MAX_FRAME_RETRIES`, `Renderer`, `arm_fault`, `checked_target_size`, `drawn_outcome`, `lock_gpu`, `offscreen_result`, `presented_attempt_outcome`, `recovery_after`, `set_destroy_hook`, `set_lock_hook`, `set_test_blit_tint`, `surface_attempt_outcome`, `surface_failure_outcome`, `test_gpu`, `test_watchdog`
+- `pub use` ở tệp gốc: `Fault`, `FaultPoint`, `Gpu`, `MAX_FRAME_RETRIES`, `MAX_PENDING_UPLOAD_BYTES`, `Renderer`, `arm_fault`, `checked_target_size`, `drawn_outcome`, `lock_gpu`, `offscreen_result`, `presented_attempt_outcome`, `recovery_after`, `set_destroy_hook`, `set_lock_hook`, `set_test_blit_tint`, `surface_attempt_outcome`, `surface_failure_outcome`, `test_gpu`, `test_watchdog`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 90
+- Test đơn vị trong module (`#[test]`): 89
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -188,7 +188,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): mod `gradient`, `image`, `path`, `texture`
 - Phụ thuộc: `error`, `geometry`, `memory`, `resource`
 - Được dùng bởi: `gpu`, `offscreen`
-- Test đơn vị trong module (`#[test]`): 156
+- Test đơn vị trong module (`#[test]`): 158
 - Test tích hợp (`tests/`):
   - `image_decode.rs` (theo import; 20 test)
 
