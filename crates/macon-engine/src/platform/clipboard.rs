@@ -2,8 +2,9 @@
 //! quy tắc (cử chỉ, focus, giới hạn byte, chuẩn hoá kết quả) nằm ở `runtime::clipboard`, ở đây chỉ gọi OS và
 //! đổi lỗi.
 //!
-//! `arboard` không có nền `wasm32` (ADR 0018 mục 1.1): trên `wasm32` dùng [`UnavailableClipboard`], luôn trả
-//! `ClipboardError::Unavailable`. Clipboard bất đồng bộ của trình duyệt là việc của E-W2 (ADR 0018 QĐ-10).
+//! `arboard` không có nền `wasm32` (ADR 0018 mục 1.1): trên `wasm32` dùng stub `UnavailableClipboard`, luôn trả
+//! `ClipboardError::Unavailable`. Hiện app không tới được stub này: `platform::run` trả `Error::EventLoop` trên
+//! `wasm32` trước khi dựng backend. Clipboard bất đồng bộ của trình duyệt là việc của E-W2 (ADR 0018 QĐ-10).
 
 use crate::runtime::clipboard::{ClipboardBackend, ClipboardError};
 
