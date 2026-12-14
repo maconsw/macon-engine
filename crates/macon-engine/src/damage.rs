@@ -461,6 +461,9 @@ impl DamageTracker {
     /// nguyên từ khung trước (đã ghi xong, người gọi KHÔNG gọi `enter`/`leaf`/`leave` bên trong nó và
     /// không gọi `leave` cho nó); `true` thì người gọi ghi nội dung rồi gọi `leave`.
     pub(crate) fn enter(&mut self, segment: &SegmentPrimitive, clip: PixelBox) -> bool {
+        if self.reuse_in_place(segment, clip) {
+            return false;
+        }
         let Some(depth) = self.stack.len().checked_sub(1) else {
             debug_assert!(false, "enter trước begin");
             return true;
@@ -523,6 +526,42 @@ impl DamageTracker {
             old: old.map(|(_, _, old)| OldLevel::Node(old.node)),
             ..Open::default()
         });
+        true
+    }
+
+    /// Đường nhanh của `enter` cho trường hợp thường gặp nhất: ở gốc, mọi mục trước đều dùng lại tại chỗ
+    /// (`root_lazy`, nên mục kế tiếp của gốc cũ có đúng chỉ số này), và mục cũ đó cùng khoá, cùng địa chỉ
+    /// nội dung, cùng clip, cùng vị trí so với phần rời. Khi đó làm đúng những gì `enter` làm cho một nhánh
+    /// dùng lại tại chỗ (tem, đếm mục, con trỏ dò, khoá trùng của nhánh) mà không dựng mục mới. Trả `false`
+    /// (không làm gì) ở mọi trường hợp khác: `enter` xử lý như thường.
+    fn reuse_in_place(&mut self, segment: &SegmentPrimitive, clip: PixelBox) -> bool {
+        if !self.root_lazy || self.stack.len() != 1 {
+            return false;
+        }
+        let (Some(prev), Some(open)) = (self.prev.as_ref(), self.stack.first_mut()) else {
+            return false;
+        };
+        let Some(old) = prev.root.get(self.root_len) else {
+            return false;
+        };
+        let clip = pack_clip(clip);
+        if old.key != segment.key()
+            || old.content != Arc::as_ptr(segment.content()).addr()
+            || old.clip != clip
+            || !same_clip(old.clip, clip)
+            || old.slot != open.loose_count
+        {
+            return false;
+        }
+        debug_assert_eq!(open.cursor, self.root_len, "gốc lười: con trỏ dò lệch");
+        self.reused_in[old.node] = self.frame;
+        self.root_len += 1;
+        open.cursor = self.root_len;
+        open.duplicates = open.duplicates.saturating_add(old.duplicates);
+        #[cfg(test)]
+        {
+            self.reused += 1;
+        }
         true
     }
 
