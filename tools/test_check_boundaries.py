@@ -438,6 +438,36 @@ class LayerRules(unittest.TestCase):
         errs = self.check({**self.CLEAN, "runtime/x.rs": "use crate::{error::Error, gpu::Gpu};\nfn f() { crate::platform::run(); }\n"})
         self.assertEqual(len(errs), 2, errs)
 
+    def test_super_alias_and_reexport_paths_are_caught(self):
+        # đồ thị dùng chung (rust_scan): `super::super::x`, bí danh của gốc crate, tên re-export ở lib.rs
+        cases = {
+            "use super::super::platform::W;\n": "crate::platform",
+            "use crate as root;\nfn f() { root::gpu::g(); }\n": "crate::gpu",
+        }
+        for stmt, hit in cases.items():
+            with self.subTest(stmt=stmt):
+                errs = self.check({**self.CLEAN, "runtime/x.rs": stmt})
+                self.assertEqual(len(errs), 1, errs)
+                self.assertIn(hit, errs[0])
+        files = {**self.CLEAN, "lib.rs": "mod runtime;\nmod platform;\npub use platform::Window;\n", "runtime/x.rs": "fn f(_: crate::Window) {}\n"}
+        errs = self.check(files)
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("x.rs:1", errs[0])
+
+    def test_test_only_file_edges_are_ignored_but_external_crates_are_still_checked(self):
+        # tệp nạp dưới `#[cfg(test)] mod tests;` không tạo cạnh (như `#[cfg(test)] mod tests { }` nội tuyến), nhưng
+        # phần "crate ngoài" vẫn quét mọi tệp của lớp như trước (không nới luật)
+        files = {
+            **self.CLEAN,
+            "lib.rs": "mod runtime;\n",
+            "runtime/mod.rs": self.CLEAN["runtime/mod.rs"] + "#[cfg(test)]\nmod tests;\n",
+            "runtime/tests.rs": "use crate::platform::P;\nuse winit::X;\n",
+        }
+        errs = self.check(files)
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("tests.rs:2", errs[0])
+        self.assertIn("crate ngoài `winit`", errs[0])
+
     def test_runtime_using_winit_or_wgpu_is_an_error(self):
         for stmt in ("use winit::dpi::LogicalSize;", "fn f(_: wgpu::Device) {}", "use wgpu;", "extern crate winit;"):
             with self.subTest(stmt=stmt):
