@@ -121,6 +121,8 @@ pub(crate) const RECT_AA_PX: f32 = 1.0;
 /// Quad có toạ độ không hữu hạn (NaN, vô cực) thì không biết GPU vẽ gì: trả cả `clip` (thận trọng).
 /// Quad rộng hoặc cao `<= 0` không phủ pixel nào: `None`.
 pub(crate) fn quad_box(quad: [f32; 4], clip: PixelBox) -> Option<PixelBox> {
+    #[cfg(test)]
+    GEOMETRY_CALLS.with(|n| n.set(n.get() + 1));
     let [x, y, w, h] = quad;
     if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()) {
         return Some(clip);
@@ -763,6 +765,8 @@ pub(crate) enum Mutation {
 #[cfg(test)]
 thread_local! {
     pub(crate) static MUTATION: std::cell::Cell<Mutation> = const { std::cell::Cell::new(Mutation::None) };
+    /// Số lần luồng này gọi `quad_box` (kể cả qua `add_glyph_ink`): test kiểm mức `Off` không tính biên.
+    pub(crate) static GEOMETRY_CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

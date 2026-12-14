@@ -104,7 +104,7 @@ pub(crate) struct Queued {
     /// Số glyph/ký tự bỏ vì ngân sách instance (đã cộng vào `glyphs_dropped`).
     pub(crate) over_budget: u64,
     /// Biên pixel (chưa cắt clip) của mọi quad glyph đã ghi, theo `damage::quad_box`; `None` nếu không
-    /// ghi quad nào.
+    /// ghi quad nào hoặc không được yêu cầu tính (`record_ink` của `queue_text`).
     pub(crate) ink: Option<PixelBox>,
 }
 
@@ -307,7 +307,7 @@ impl TextRenderer {
 
     /// Dàn `text`, nạp glyph còn thiếu vào atlas, ghi instance vào `out`. `room`: (chỗ GPU, chỗ CPU) tính bằng byte
     /// instance còn được ghi ở mỗi ngân sách (instance phải vừa cả hai): chữ dài hơn bị cắt TRƯỚC khi dàn/cấp phát, không
-    /// phải sau.
+    /// phải sau. `record_ink`: có tính biên glyph cho damage không (chỉ khi bộ vẽ đang ghi damage).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn queue_text(
         &mut self,
@@ -321,6 +321,7 @@ impl TextRenderer {
         color_out: &mut Vec<u8>,
         room: (u64, u64),
         color_atlas_fits: bool,
+        record_ink: bool,
     ) -> Queued {
         let none = Queued {
             glyphs: 0,
@@ -394,7 +395,9 @@ impl TextRenderer {
                 (slot.left, slot.top),
                 (slot.width, slot.height),
             );
-            add_glyph_ink(&mut ink, dst);
+            if record_ink {
+                add_glyph_ink(&mut ink, dst);
+            }
             let quad: [f32; FLOATS_PER_QUAD] = [
                 dst[0],
                 dst[1],

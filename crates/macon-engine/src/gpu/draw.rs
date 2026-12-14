@@ -66,15 +66,19 @@ impl Gpu {
         let started = self.times().then(Instant::now);
         let upload_before = self.work.upload_ns.unwrap_or(0);
         let atlas_reset = self.text.reset_if_overflowed();
+        // Mức `Off`: không ghi và không tính gì cho damage (kể cả biên quad, xem `record_leaf`).
         let tracking = self.attempt_level.counts();
-        if tracking {
+        let (text_identity, drops_before) = if tracking {
             self.damage.begin();
+            (
+                text_system.as_deref().map(TextSystem::identity),
+                self.drop_mark(),
+            )
         } else {
             // Không ghi ở mức `Off`: bản ghi cũ sẽ lệch, nên bỏ hẳn (khung ghi kế tiếp là toàn khung).
             self.damage.forget();
-        }
-        let text_identity = text_system.as_deref().map(TextSystem::identity);
-        let drops_before = self.drop_mark();
+            (None, 0)
+        };
         self.draw_layer(target, color, list, text_system, scale, physical, true);
         self.viewports.end_frame();
         if tracking {
@@ -230,17 +234,17 @@ impl Gpu {
     }
 
     /// Báo một lệnh rời (hình, chữ, viewport) cho damage, với biên quad đã cắt theo clip (`None`: lệnh
-    /// không phát quad nào).
-    fn record_leaf(&mut self, build: &LayerBuild<'_>, ink: Option<PixelBox>) {
+    /// không phát quad nào). Biên `ink` chỉ được tính khi đang ghi damage (không ở mức `Off`, không trong
+    /// nội dung viewport).
+    fn record_leaf(&mut self, build: &LayerBuild<'_>, ink: impl FnOnce() -> Option<PixelBox>) {
         if build.records_damage {
-            self.damage.leaf(ink);
+            self.damage.leaf(ink());
         }
     }
 
     /// Thêm các lệnh của `list` vào `build`, mỗi lệnh bị cắt bởi `clip` (giao của mọi clip cha, đã
     /// nằm trong đích). Nhóm clip và segment đệ quy (nhóm clip với vùng giao nhỏ hơn).
     fn add_list(&mut self, build: &mut LayerBuild<'_>, list: &DisplayList, clip: PixelRect) {
-        let clip_box = clip.pixel_box();
         for primitive in list.iter() {
             self.work.primitives += 1;
             match primitive {
@@ -249,14 +253,16 @@ impl Gpu {
                     if self.headroom(here) < BYTES_PER_QUAD as u64 {
                         self.acct.diagnostics.rects_dropped += 1;
                         self.acct.diagnostics.over_budget += 1;
-                        self.record_leaf(build, None);
+                        self.record_leaf(build, || None);
                         continue;
                     }
                     let instance = rect_instance(rect, build.scale, build.physical);
                     write_floats(&instance, &mut build.rect_bytes);
                     build.plan.push(BatchKind::Rect, 1, clip);
-                    let quad = [instance[0], instance[1], instance[2], instance[3]];
-                    self.record_leaf(build, quad_box(rect_raster_quad(quad), clip_box));
+                    self.record_leaf(build, || {
+                        let quad = [instance[0], instance[1], instance[2], instance[3]];
+                        quad_box(rect_raster_quad(quad), clip.pixel_box())
+                    });
                 }
                 Primitive::Text(text) => {
                     // Gọi `draw` với `None` chỉ hợp lệ khi list không có chữ (người gọi đã kiểm).
@@ -276,16 +282,18 @@ impl Gpu {
                             &mut build.color_bytes,
                             room,
                             color_fits,
+                            build.records_damage,
                         );
                         self.acct.diagnostics.over_budget += queued.over_budget;
                         build.plan.push(BatchKind::Glyph, queued.glyphs, clip);
                         build
                             .plan
                             .push(BatchKind::ColorGlyph, queued.color_glyphs, clip);
-                        let ink = queued.ink.and_then(|ink| ink.intersect(clip_box));
-                        self.record_leaf(build, ink);
+                        self.record_leaf(build, || {
+                            queued.ink.and_then(|ink| ink.intersect(clip.pixel_box()))
+                        });
                     } else {
-                        self.record_leaf(build, None);
+                        self.record_leaf(build, || None);
                     }
                 }
                 Primitive::Viewport(viewport) => {
@@ -301,7 +309,7 @@ impl Gpu {
                         self.core.device.limits().max_texture_dimension_2d,
                     ) else {
                         self.acct.diagnostics.viewports_skipped += 1;
-                        self.record_leaf(build, None);
+                        self.record_leaf(build, || None);
                         continue;
                     };
                     let new_bytes = u64::from(size.0) * u64::from(size.1) * 4;
@@ -322,7 +330,7 @@ impl Gpu {
                     if !fits(self, here) {
                         self.acct.diagnostics.viewports_skipped += 1;
                         self.acct.diagnostics.over_budget += 1;
-                        self.record_leaf(build, None);
+                        self.record_leaf(build, || None);
                         continue;
                     }
                     let slot = self.viewports.acquire(&self.core.device, size);
@@ -364,7 +372,7 @@ impl Gpu {
                     );
                     build.viewport_slots.push(slot);
                     build.plan.push(BatchKind::Viewport, 1, clip);
-                    self.record_leaf(build, quad_box(quad, clip_box));
+                    self.record_leaf(build, || quad_box(quad, clip.pixel_box()));
                 }
                 Primitive::Clip(group) => match group.shape() {
                     ClipShape::Rect(rect) => {
@@ -378,7 +386,7 @@ impl Gpu {
                 // Segment vẽ đúng như nội dung đặt tại chỗ: cùng clip, cùng thứ tự.
                 Primitive::Segment(segment) => {
                     if build.records_damage {
-                        self.damage.enter(segment, clip_box);
+                        self.damage.enter(segment, clip.pixel_box());
                     }
                     self.add_list(build, segment.content(), clip);
                     if build.records_damage {

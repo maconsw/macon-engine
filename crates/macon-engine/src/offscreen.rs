@@ -782,6 +782,48 @@ mod tests {
         );
     }
 
+    /// Mức `Off` không tính biên damage nào (không `quad_box`, không biên glyph), kể cả trong viewport,
+    /// clip và segment; mức `Counters` có tính (để chắc phép đếm đo đúng chỗ). Đếm theo luồng: `render`
+    /// dựng instance trên luồng gọi.
+    #[test]
+    fn offscreen_profile_off_computes_no_damage_geometry() {
+        use crate::damage::GEOMETRY_CALLS;
+        use crate::damage::model::{Rng, Scene};
+        use crate::gpu::damage_tests::FONT;
+        let _watchdog = crate::gpu::test_watchdog();
+        let Some(mut renderer) = software_renderer() else {
+            return;
+        };
+        let mut system = TextSystem::with_font_data(FONT.to_vec()).unwrap();
+        let mut rng = Rng::new(3_000);
+        let mut scene = Scene::random(&mut rng, Size::new(120.0, 90.0), true);
+        let calls = || GEOMETRY_CALLS.with(std::cell::Cell::get);
+        for level in [ProfileLevel::Off, ProfileLevel::Counters] {
+            renderer.set_profile_level(level);
+            let before = calls();
+            for step in 0..20 {
+                if step > 0 {
+                    scene.mutate(&mut rng);
+                }
+                renderer
+                    .render(
+                        &scene.list(),
+                        scene.size,
+                        1.25,
+                        Color::BLACK,
+                        Some(&mut system),
+                    )
+                    .unwrap();
+            }
+            let made = calls() - before;
+            if level == ProfileLevel::Off {
+                assert_eq!(made, 0, "mức Off vẫn tính biên damage");
+            } else {
+                assert!(made > 0, "mức Counters phải tính biên (phép đếm hỏng?)");
+            }
+        }
+    }
+
     /// Bảng QĐ-8, hàng "primitive bị bỏ" trên bộ vẽ thật: khung có hình bị bỏ vì ngân sách là toàn khung
     /// (`Dropped`), khung sau nó cũng vậy (`PreviousDropped`), rồi trở lại đường diff.
     #[test]

@@ -116,7 +116,7 @@ impl Model {
 }
 
 /// Một lượt duyệt list, đúng thứ tự và đúng nhánh như `Gpu::add_list` (lớp chính, không giới hạn ngân
-/// sách). `tracker = None`: chỉ dựng hình học (mốc so sánh của bench).
+/// sách). `tracker = None`: chỉ dựng instance, không ghi damage (mốc so sánh của bench).
 struct Walk<'a> {
     tracker: Option<&'a mut DamageTracker>,
     text: Option<&'a mut TextSystem>,
@@ -127,9 +127,10 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    fn leaf(&mut self, ink: Option<PixelBox>) {
+    /// Như `Gpu::record_leaf`: biên chỉ được tính khi đang ghi.
+    fn leaf(&mut self, ink: impl FnOnce() -> Option<PixelBox>) {
         if let Some(tracker) = self.tracker.as_deref_mut() {
-            tracker.leaf(ink);
+            tracker.leaf(ink());
         }
     }
 
@@ -149,21 +150,23 @@ impl Walk<'_> {
                 Primitive::Rect(rect) => {
                     let instance = rect_instance(rect, scale, self.target.physical);
                     let quad =
-                        rect_raster_quad([instance[0], instance[1], instance[2], instance[3]]);
-                    self.cover(quad, scissor, || {
-                        hash_of((0_u8, scale.to_bits(), format!("{rect:?}")))
-                    });
-                    self.leaf(quad_box(quad, scissor));
+                        || rect_raster_quad([instance[0], instance[1], instance[2], instance[3]]);
+                    if self.covers.is_some() {
+                        self.cover(quad(), scissor, || {
+                            hash_of((0_u8, scale.to_bits(), format!("{rect:?}")))
+                        });
+                    }
+                    self.leaf(|| quad_box(quad(), scissor));
                 }
                 Primitive::Text(text) => {
                     let ink = self.text(text, scissor);
-                    self.leaf(ink.and_then(|ink| ink.intersect(scissor)));
+                    self.leaf(|| ink.and_then(|ink| ink.intersect(scissor)));
                 }
                 Primitive::Viewport(viewport) => {
                     let Some((dst, size)) =
                         viewport_placement(&viewport.rect, scale, MAX_DIMENSION)
                     else {
-                        self.leaf(None);
+                        self.leaf(|| None);
                         continue;
                     };
                     let quad = [dst.0 as f32, dst.1 as f32, size.0 as f32, size.1 as f32];
@@ -171,7 +174,7 @@ impl Walk<'_> {
                     self.cover(quad, scissor, || {
                         hash_of((2_u8, scale.to_bits(), identity, format!("{viewport:?}")))
                     });
-                    self.leaf(quad_box(quad, scissor));
+                    self.leaf(|| quad_box(quad, scissor));
                 }
                 Primitive::Clip(group) => {
                     let ClipShape::Rect(rect) = group.shape();
@@ -192,8 +195,9 @@ impl Walk<'_> {
         }
     }
 
-    /// Như `TextRenderer::queue_text`: biên (chưa cắt clip) các quad glyph có ảnh.
+    /// Như `TextRenderer::queue_text`: biên (chưa cắt clip) các quad glyph có ảnh, chỉ khi đang ghi.
     fn text(&mut self, text: &TextPrimitive, scissor: PixelBox) -> Option<PixelBox> {
+        let record_ink = self.tracker.is_some();
         let scale = self.target.scale;
         let identity = self.identity?;
         let system = self.text.as_deref_mut()?;
@@ -215,7 +219,9 @@ impl Walk<'_> {
                 continue;
             };
             let dst = glyph_quad(origin, glyph, offset, size);
-            add_glyph_ink(&mut ink, dst);
+            if record_ink {
+                add_glyph_ink(&mut ink, dst);
+            }
             if let Some(covers) = self.covers.as_deref_mut()
                 && let Some(area) = raster_pixels(dst, scissor)
             {
