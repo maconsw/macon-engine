@@ -7290,6 +7290,7 @@
     }
   ],
   "schema_version": 1,
+  "src_tests": 687,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

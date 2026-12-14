@@ -19,7 +19,8 @@ Bộ quét văn bản Rust nằm ở `tools/rust_scan.py`, dùng chung với `to
   - phụ thuộc / được dùng bởi: `rust_scan.module_edges` chế độ thường (không tính mã test). `check_boundaries.py`
     dùng cùng bộ quét nhưng ở chế độ bảo thủ (`conservative=True`): thêm module theo vị trí tệp và tên viết sau
     `crate::`, nên đồ thị của cổng kiến trúc có thể có thêm cạnh không có ở đây;
-  - test: số `#[test]` trong mọi tệp của module, và test tích hợp `tests/*.rs` ghép theo TÊN (`x.rs`, `x_*.rs`, lấy
+  - test: số `#[test]` trong mọi tệp của module (`tests.unit`; khoá gốc `src_tests` đếm mỗi tệp dưới `src/` đúng một
+    lần, gồm `lib.rs`), và test tích hợp `tests/*.rs` ghép theo TÊN (`x.rs`, `x_*.rs`, lấy
     module có tên dài nhất khớp) hoặc theo IMPORT (`macon_engine::x`, hoặc tên re-export ở lib.rs).
 
 Nhãn `planned` KHÔNG được dùng: mã chưa có quy ước TODO/ADR liên kết rõ để suy ra.
@@ -205,6 +206,9 @@ def build_model(root):
         "modules": modules,
         "missing_docs": sorted(set(missing)),
         "unmatched_integration_tests": unmatched,
+        # tổng theo TỆP: mỗi tệp dưới `src/` một lần (gồm `lib.rs` với test ở gốc và trong `mod m { }` nội tuyến, tệp
+        # mồ côi); không cộng `tests.unit` vì module nội tuyến chung tệp `lib.rs` và tệp nạp ở nhiều module
+        "src_tests": sum(len(_TEST_ATTR.findall(f.masked)) for rel, f in crate.files.items() if not rel.startswith("../")),
     }
 
 
@@ -212,7 +216,10 @@ def build_model(root):
 
 _STR, _INT, _LIST, _DICT, _BOOL = str, int, list, dict, bool
 _SCHEMA = {
-    "root": {"schema_version": _INT, "crate": _STR, "doc": _STR, "modules": _LIST, "missing_docs": _LIST, "unmatched_integration_tests": _LIST},
+    "root": {
+        "schema_version": _INT, "crate": _STR, "doc": _STR, "modules": _LIST, "missing_docs": _LIST,
+        "unmatched_integration_tests": _LIST, "src_tests": _INT,
+    },
     "module": {
         "name": _STR, "visibility": _STR, "doc": _STR, "root": _STR, "files": _LIST, "api": _LIST, "methods": _LIST,
         "reexported_at_crate_root": _LIST, "depends_on": _LIST, "used_by": _LIST, "tests": _DICT,
@@ -308,7 +315,7 @@ Giới hạn (quét văn bản, không phải parser Rust): mục và đường 
 
 SCHEMA_DOC = """Sinh cùng lúc và từ cùng mô hình dữ liệu với tệp này; khoá sắp xếp, LF, không dấu thời gian. `schema_version` 1:
 
-- gốc: `schema_version` (int), `crate`, `doc` (str), `modules` (list), `missing_docs` (list str), `unmatched_integration_tests` (list `{file, tests}`).
+- gốc: `schema_version` (int), `crate`, `doc` (str), `modules` (list), `missing_docs` (list str), `unmatched_integration_tests` (list `{file, tests}`), `src_tests` (int: số `#[test]` trong mọi tệp `.rs` dưới `src/`, mỗi tệp một lần, gồm `lib.rs`; khác tổng `tests.unit` của các module, vốn đếm theo thân khối và theo từng module nạp tệp).
 - `modules[]`: `name`, `visibility` (`pub` | `private` | `undeclared`), `doc` (đoạn đầu `//!` của tệp gốc, rỗng nếu thiếu), `root` (tệp gốc), `files[]` `{path, class, doc, declared}`, `api[]` `{kind, name, path, line, class, vis}`, `methods[]` `{impl (inherent | trait), type, trait (str | null), path, line, class, methods[] {name, line, class, vis}}`, `reexported_at_crate_root` (list str), `depends_on`, `used_by` (list str), `tests` `{unit (int), integration[] {file, tests, match (name | import)}}`.
 - `class`: `production` | `test-only` | `experimental`. Bỏ hay đổi kiểu một khoá thì tăng `schema_version`."""
 
