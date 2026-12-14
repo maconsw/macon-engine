@@ -57,9 +57,23 @@ struct LayerBuild<'a> {
     /// Lớp chính ở mức đo có bộ đếm: báo biên quad cho `Gpu::damage`. Nội dung viewport không ghi
     /// (viewport là khối nguyên, ADR 0017 QĐ-10).
     records_damage: bool,
+    /// `R` có đang giữ lúc bắt đầu khung không (đọc MỘT lần mỗi khung ở `draw_frame`). `false` ⇒ `R` vắng
+    /// suốt lúc dựng (chỉ bộ chọn, sau khi dựng, mới cấp `R`): mỗi bước kiểm chỗ như trước E-D3, không đọc
+    /// `R`, không gọi phép nhận chỗ đầy đủ (`gpu/admit.rs`).
+    scene_live: bool,
 }
 
 impl LayerBuild<'_> {
+    /// Có đi phép nhận chỗ đầy đủ không (`scene_live`; dưới đột biến `AdmitEachPrimitive` luôn có).
+    #[inline]
+    fn live(&self) -> bool {
+        #[cfg(test)]
+        if super::retained::policy::mutated(super::retained::policy::Mutation::AdmitEachPrimitive) {
+            return true;
+        }
+        self.scene_live
+    }
+
     /// Byte instance đã dựng trong lớp này.
     fn used(&self) -> u64 {
         (self.rect_bytes.len()
@@ -182,7 +196,14 @@ impl Gpu {
         }
         let watch_drops = tracking || retained;
         let drops_before = if watch_drops { self.drop_mark() } else { 0 };
-        let built = self.build_layer(list, text_system, scale, physical, true);
+        // Đọc `R` MỘT lần mỗi khung, sau `begin_frame` (có thể vừa bỏ `R`). Không có `output` (cửa sổ, cờ
+        // tắt) thì `R` không bao giờ có: không đọc.
+        debug_assert!(
+            retained || self.retained.bytes() == 0,
+            "R còn giữ khi không có output"
+        );
+        let scene_live = retained && self.holds_scene();
+        let built = self.build_layer(list, text_system, scale, physical, true, scene_live);
         // Primitive chỉ bị bỏ và atlas chỉ đầy khi dựng instance, nên sự kiện đã đủ ở đây.
         let events = FrameEvents {
             atlas: atlas_reset || self.text.overflowed(),
@@ -282,6 +303,7 @@ impl Gpu {
     /// Vẽ nội dung một viewport vào texture của nó và submit (trước lớp chứa nó, nên khi lệnh của lớp
     /// đó chạy thì texture đã sẵn sàng). Atlas glyph chỉ được xoá ở đầu khung (`draw_frame`), không ở
     /// giữa, để glyph đã xếp trong khung không bị mất.
+    #[allow(clippy::too_many_arguments)]
     fn draw_layer(
         &mut self,
         target: &wgpu::TextureView,
@@ -290,14 +312,17 @@ impl Gpu {
         text_system: Option<&mut TextSystem>,
         scale: f32,
         physical: (u32, u32),
+        scene_live: bool,
     ) {
-        let built = self.build_layer(list, text_system, scale, physical, false);
+        let built = self.build_layer(list, text_system, scale, physical, false, scene_live);
         let encoder = self.encode_layer(target, color, built);
         self.submit_layer(encoder);
     }
 
     /// Dựng instance và kế hoạch vẽ của một lớp (khung chính khi `allow_viewports`, hoặc nội dung một
-    /// viewport). Viewport con được vẽ và submit ngay trong lúc dựng.
+    /// viewport). Viewport con được vẽ và submit ngay trong lúc dựng. `scene_live`: xem
+    /// `LayerBuild::scene_live`.
+    #[allow(clippy::too_many_arguments)]
     fn build_layer(
         &mut self,
         list: &DisplayList,
@@ -305,6 +330,7 @@ impl Gpu {
         scale: f32,
         physical: (u32, u32),
         allow_viewports: bool,
+        scene_live: bool,
     ) -> BuiltLayer {
         let mut build = LayerBuild {
             rect_bytes: Vec::new(),
@@ -318,6 +344,7 @@ impl Gpu {
             physical,
             allow_viewports,
             records_damage: allow_viewports && self.attempt_level.counts(),
+            scene_live,
         };
         self.add_list(&mut build, list, PixelRect::full(physical));
         let LayerBuild {
@@ -465,8 +492,14 @@ impl Gpu {
             match primitive {
                 Primitive::Rect(rect) => {
                     let here = build.used();
-                    let quad = Demand::instance(BYTES_PER_QUAD as u64);
-                    if !self.admit(Item::Rect, here, quad) {
+                    let quad = BYTES_PER_QUAD as u64;
+                    let fits = if build.live() {
+                        self.admit(Item::Rect, here, Demand::instance(quad))
+                    } else {
+                        // `R` vắng: phép kiểm trước E-D3 (không đọc `R`, không gọi phép nhận chỗ).
+                        self.acct.headroom(self.held_without_scene(), here) >= quad
+                    };
+                    if !fits {
                         self.acct.diagnostics.rects_dropped += 1;
                         self.acct.diagnostics.over_budget += 1;
                         self.record_leaf(build, || None);
@@ -483,10 +516,16 @@ impl Gpu {
                 Primitive::Text(text) => {
                     // Gọi `draw` với `None` chỉ hợp lệ khi list không có chữ (người gọi đã kiểm).
                     let here = build.used();
+                    let live = build.live();
                     if let Some(system) = build.text_system.as_deref_mut() {
-                        // Mỗi glyph và atlas màu (nếu cần tạo) xin chỗ trong phiên này.
+                        // Mỗi glyph và atlas màu (nếu cần tạo) xin chỗ trong phiên này; `R` vắng thì phiên
+                        // không đọc `R` và mỗi glyph chỉ so với chỗ tính một lần ở đây.
                         let held = self.held_without_scene();
-                        let mut admit = Admit::new(&self.acct, &mut self.retained, held, here);
+                        let mut admit = if live {
+                            Admit::new(&self.acct, &mut self.retained, held, here)
+                        } else {
+                            Admit::absent(&self.acct, &mut self.retained, held, here)
+                        };
                         let queued = self.text.queue_text(
                             &self.core.device,
                             &self.core.queue,
@@ -538,14 +577,25 @@ impl Gpu {
                         instance: blit,
                     };
                     let here = build.used();
-                    let held = self.held_without_scene();
-                    let scene = self.retained.bytes();
-                    if self.acct.admission(held, scene, here, demand) != Admission::Fits {
-                        // Thang ADR 0015 QĐ-4: texture rảnh của khung trước trả lại TRƯỚC khi thả `R`.
-                        self.release_idle_viewports();
-                    }
-                    // Chỉ vừa khi không có `R` ⇒ `R` bị thả TRƯỚC khi tạo texture.
-                    if !self.admit(Item::Viewport, here, demand) {
+                    let fits = if build.live() {
+                        let held = self.held_without_scene();
+                        let scene = super::admit::scene_bytes(&self.retained);
+                        if self.acct.admission(held, scene, here, demand) != Admission::Fits {
+                            // Thang ADR 0015 QĐ-4: texture rảnh của khung trước trả lại TRƯỚC khi thả `R`.
+                            self.release_idle_viewports();
+                        }
+                        // Chỉ vừa khi không có `R` ⇒ `R` bị thả TRƯỚC khi tạo texture.
+                        self.admit(Item::Viewport, here, demand)
+                    } else {
+                        // `R` vắng: như trước E-D3 (texture rảnh của khung trước trả lại rồi thử lại).
+                        let fits =
+                            |gpu: &Self| gpu.acct.fits(gpu.held_without_scene(), here, demand);
+                        fits(self) || {
+                            self.release_idle_viewports();
+                            fits(self)
+                        }
+                    };
+                    if !fits {
                         self.acct.diagnostics.viewports_skipped += 1;
                         self.acct.diagnostics.over_budget += 1;
                         self.record_leaf(build, || None);
@@ -563,6 +613,7 @@ impl Gpu {
                         build.text_system.as_deref_mut(),
                         build.scale,
                         size,
+                        build.scene_live,
                     );
                     self.acct.pending_instance -= reserved_here;
                     let quad = [dst.0 as f32, dst.1 as f32, size.0 as f32, size.1 as f32];

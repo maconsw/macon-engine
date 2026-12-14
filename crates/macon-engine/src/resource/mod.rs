@@ -284,6 +284,9 @@ impl Accounting {
     /// `R`; `scene`: byte `R` (0 khi không có); `used_here`: instance đã dựng của lớp này. Tổng GPU = phần
     /// giữ ngoài bộ vẽ + `held` + instance của các lớp ngoài + `used_here` + nhu cầu; CPU chỉ nhìn instance
     /// (`R` không tốn CPU, nên thả `R` không bao giờ giúp phía CPU).
+    ///
+    /// Khi `R` vắng (`scene = 0`) kết quả chỉ là `Fits` hoặc `NoFit` và trùng [`Accounting::fits`]; bộ vẽ
+    /// khi đó KHÔNG gọi hàm này (nhánh "`R` vắng" của `gpu/admit.rs` dùng phép so có sẵn trước E-D3).
     #[inline]
     pub(crate) fn admission(
         &self,
@@ -292,6 +295,29 @@ impl Accounting {
         used_here: u64,
         demand: Demand,
     ) -> Admission {
+        #[cfg(test)]
+        ADMISSIONS.with(|n| n.set(n.get() + 1));
+        let (gpu, cpu_ok) = self.totals(held, used_here, demand);
+        let fits_without = cpu_ok && gpu <= self.budget.max_gpu_bytes;
+        let fits_with_scene = gpu.saturating_add(scene) <= self.budget.max_gpu_bytes;
+        match (fits_without, fits_with_scene) {
+            (true, true) => Admission::Fits,
+            (true, false) => Admission::FitsAfterShed,
+            (false, with) => Admission::NoFit { scene_short: !with },
+        }
+    }
+
+    /// `demand` có vừa trần khi KHÔNG có `R` không: cùng phép tính với [`Accounting::admission`] (`scene =
+    /// 0`), không bộ đếm. Phép kiểm texture viewport của bộ vẽ khi `R` vắng (như trước E-D3).
+    pub(crate) fn fits(&self, held: u64, used_here: u64, demand: Demand) -> bool {
+        let (gpu, cpu_ok) = self.totals(held, used_here, demand);
+        cpu_ok && gpu <= self.budget.max_gpu_bytes
+    }
+
+    /// Tổng GPU (không gồm `R`) sau `demand`, và phía CPU có vừa không. Phép tính chung của
+    /// [`Accounting::admission`] và [`Accounting::fits`].
+    #[inline]
+    fn totals(&self, held: u64, used_here: u64, demand: Demand) -> (u64, bool) {
         let live = self
             .pending_instance
             .saturating_add(used_here)
@@ -302,18 +328,19 @@ impl Accounting {
             .saturating_add(live)
             .saturating_add(demand.gpu);
         let cpu_ok = self.reserved_cpu.saturating_add(live) <= self.budget.max_cpu_bytes;
-        let fits_without = cpu_ok && gpu <= self.budget.max_gpu_bytes;
-        let fits_with_scene = gpu.saturating_add(scene) <= self.budget.max_gpu_bytes;
-        match (fits_without, fits_with_scene) {
-            (true, true) => Admission::Fits,
-            (true, false) => Admission::FitsAfterShed,
-            (false, with) => Admission::NoFit { scene_short: !with },
-        }
+        (gpu, cpu_ok)
+    }
+
+    /// Byte instance còn có thể thêm vào lớp hiện tại khi KHÔNG có `R` (nhỏ hơn của hai chỗ trong
+    /// [`Accounting::headroom_split`]). Phép kiểm mỗi hình của bộ vẽ khi `R` vắng (như trước E-D3).
+    pub(crate) fn headroom(&self, gpu_held: u64, used_here: u64) -> u64 {
+        let (gpu, cpu) = self.headroom_split(gpu_held, used_here);
+        gpu.min(cpu)
     }
 
     /// Byte instance còn ghi được vào lớp hiện tại (KHÔNG tính `R`), tách RIÊNG chỗ GPU và chỗ CPU (theo
-    /// thứ tự `(gpu, cpu)`): chỉ để cắt trước chuỗi chữ dài (ký tự vượt chỗ này không bao giờ vừa); mỗi
-    /// instance vẫn qua [`Accounting::admission`].
+    /// thứ tự `(gpu, cpu)`): để cắt trước chuỗi chữ dài (ký tự vượt chỗ này không bao giờ vừa), và là chỗ
+    /// của phiên nhận chỗ khi `R` vắng (`gpu/admit.rs`, tính một lần mỗi phiên).
     pub(crate) fn headroom_split(&self, gpu_held: u64, used_here: u64) -> (u64, u64) {
         let live = self.pending_instance.saturating_add(used_here);
         let gpu = self
@@ -335,6 +362,18 @@ impl Accounting {
         self.reserved_gpu = 0;
         self.reserved_cpu = 0;
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Số lần luồng này gọi [`Accounting::admission`] (đo khối lượng việc tất định, không theo đồng hồ).
+    static ADMISSIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Số lần luồng này đã gọi [`Accounting::admission`] (chỉ test; cộng dồn, người đọc lấy hiệu).
+#[cfg(test)]
+pub(crate) fn admission_calls() -> u64 {
+    ADMISSIONS.with(std::cell::Cell::get)
 }
 
 #[cfg(test)]

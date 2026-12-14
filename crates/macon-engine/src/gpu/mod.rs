@@ -42,6 +42,8 @@ mod viewport;
 pub(crate) use admit::Item as AdmitItem;
 #[cfg(test)]
 pub(crate) use admit::log as admit_log;
+#[cfg(test)]
+pub(crate) use admit::probe as admit_probe;
 pub(crate) use context::Gpu;
 #[cfg(test)]
 pub(crate) use draw::set_test_blit_tint;

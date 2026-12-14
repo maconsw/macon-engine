@@ -1167,6 +1167,133 @@ fn retained_disable_drops_and_enable_reseeds() {
     );
 }
 
+/// Việc thêm của cờ tắt (E-D3a fix2), đo bằng bộ đếm tất định `admit_probe` (không đồng hồ): mỗi lần
+/// `render` của bộ vẽ cờ tắt đọc `R` NHIỀU NHẤT một lần (đầu lần thử) và KHÔNG gọi phép nhận chỗ đầy đủ lần
+/// nào, với list 400 hình + 20 hàng chữ (1.600 ký tự) + viewport có chữ, ở mức `Off` lẫn `Counters`, và cả
+/// khi ngân sách hẹp làm bỏ hình/glyph. `R` không được cấp, sổ không có cache `R`. Đối chứng (bộ đếm sống):
+/// bộ vẽ có `R` Hợp lệ đọc `R` và gọi phép nhận chỗ cho mỗi glyph.
+fn flag_off_work_scenario() -> Result<(), String> {
+    use crate::gpu::admit_probe::Work;
+    use crate::gpu::damage_tests::FONT;
+    let Some((mut on, mut off)) = pair() else {
+        return Ok(());
+    };
+    let mut text_on = TextSystem::with_font_data(FONT.to_vec()).unwrap();
+    let mut text_off = TextSystem::with_font_data(FONT.to_vec()).unwrap();
+    let size = Size::new(256.0, 256.0);
+    let mut list = grid(400, 40);
+    for row in 0..20 {
+        list.push_text(TextPrimitive::new(
+            Point::new(0.0, 130.0 + row as f32 * 6.0),
+            "0123456789abcdefghij".repeat(4),
+            Color::WHITE,
+            TextStyle::new(6.0),
+        ));
+    }
+    let mut content = DisplayList::new();
+    content.push_rect(rect(1.0, 1.0, 20.0, 10.0, Color::rgb(0.9, 0.5, 0.1)));
+    content.push_text(TextPrimitive::new(
+        Point::new(1.0, 12.0),
+        "viewport",
+        Color::WHITE,
+        TextStyle::new(8.0),
+    ));
+    list.push_viewport(ViewportPrimitive::new(
+        Rect::new(Point::new(180.0, 10.0), Size::new(60.0, 40.0)),
+        Color::rgb(0.1, 0.1, 0.4),
+        content,
+    ));
+    let err = |e: Error| e.to_string();
+    off.render(&list, size, 1.0, Color::BLACK, Some(&mut text_off))
+        .map_err(err)?;
+    let held = off.resource_stats().gpu_bytes_held;
+    // Đích + buffer đọc về + 16 KiB cho instance (256 instance < 400 hình + 1.600 glyph): có bước bị bỏ.
+    let tight = ResourceBudget::new(held + 2 * R256 + 16 * 1024, 1 << 30);
+    let cases = [
+        (ProfileLevel::Off, ResourceBudget::default()),
+        (ProfileLevel::Counters, ResourceBudget::default()),
+        (ProfileLevel::Counters, tight),
+    ];
+    for (level, budget) in cases {
+        off.set_profile_level(level);
+        off.set_budget(budget);
+        let dropped_before = off.resource_stats().diagnostics.over_budget;
+        for frame in 0..3 {
+            let before = Work::now();
+            let result = off.render(&list, size, 1.0, Color::BLACK, Some(&mut text_off));
+            let work = Work::since(before);
+            check(
+                work.admissions == 0 && work.scene_reads <= 1,
+                &format!(
+                    "cờ tắt {level:?} khung {frame}: {work:?} (phải ≤ 1 lần đọc R, 0 lần admission)"
+                ),
+            )?;
+            if budget == ResourceBudget::default() {
+                result.map_err(err)?;
+            }
+        }
+        if budget == tight {
+            check(
+                off.resource_stats().diagnostics.over_budget > dropped_before,
+                "ngân sách hẹp phải làm bỏ hình/glyph",
+            )?;
+        } else if level == ProfileLevel::Counters {
+            // Hơn 1.000 instance đã dựng mà bộ đếm vẫn 0.
+            check(
+                off.last_frame_stats().instance_bytes > 1_000 * 64,
+                "khung phải dựng hơn 1.000 instance",
+            )?;
+        }
+    }
+    check(
+        off.resource_stats().scene_targets_created == 0 && off.scene_ledger() == (None, false),
+        "cờ tắt mà có R hoặc cache R",
+    )?;
+    // Đối chứng: `R` Hợp lệ ⇒ mỗi khung đọc `R` và gọi phép nhận chỗ cho mỗi glyph (hơn 1.000 lần).
+    for frame in 0..3 {
+        let before = Work::now();
+        on.render(&list, size, 1.0, Color::BLACK, Some(&mut text_on))
+            .map_err(err)?;
+        let work = Work::since(before);
+        if frame > 0 {
+            check(
+                frame_of(&on) == (FULL, None, SceneTargetState::Valid, R256),
+                "đối chứng phải F với R Hợp lệ",
+            )?;
+            check(
+                work.scene_reads >= 1 && work.admissions > 1_000,
+                &format!("đối chứng R Hợp lệ: {work:?} (bộ đếm phải thấy việc)"),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn retained_flag_off_reads_the_target_at_most_once_per_frame() {
+    let _watchdog = crate::gpu::test_watchdog();
+    flag_off_work_scenario().unwrap();
+}
+
+/// Đột biến bộ đếm trên đường thật: phiên `R` vắng gọi phép nhận chỗ cho mỗi glyph
+/// (`AbsentUsesAdmission`), hoặc bộ vẽ bỏ cờ "`R` vắng" đầu khung và mở phiên đầy đủ cho mỗi hình/primitive
+/// chữ (`AdmitEachPrimitive`, tức gọi phép nhận chỗ trong vòng lặp hình): kết quả đúng, thừa việc, phải bị bắt.
+#[test]
+fn flag_off_work_mutations_are_caught() {
+    use crate::gpu::{MUTATION, Mutation};
+    let _watchdog = crate::gpu::test_watchdog();
+    if renderer(false).is_none() {
+        return;
+    }
+    for m in [Mutation::AbsentUsesAdmission, Mutation::AdmitEachPrimitive] {
+        MUTATION.with(|c| c.set(m));
+        let result = flag_off_work_scenario();
+        MUTATION.with(|c| c.set(Mutation::None));
+        let err = result.expect_err(&format!("đột biến {m:?} không bị bộ đếm bắt"));
+        eprintln!("{m:?}: {err}");
+    }
+}
+
 /// Số đo (c) của E-D3a: cùng khung đi D (cờ tắt) và đi F (vẽ lên `R` + chép) ở 1920×1080 và 800×600;
 /// thời gian `render` p50/p95/p99 và `encode_ns`, thứ tự ABBA. Chạy tay:
 /// `cargo test --release -p macon-engine --lib retained_copy_cost -- --ignored --nocapture`.

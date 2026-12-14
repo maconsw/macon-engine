@@ -357,7 +357,11 @@ impl OffscreenRenderer {
         let device = self.gpu.core.device.clone();
         let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let memory_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let result = self.render_locked(list, size, scale_factor, clear, text);
+        // Lần thử đi qua máy trạng thái của `R` khi cờ bật, hoặc cờ vừa tắt mà `R` còn (khung này bỏ `R`).
+        // Quyết MỘT lần, trước mọi bước có thể thả `R`: cờ tắt và `R` vắng ⇒ `R` không thể xuất hiện trong
+        // lần thử, lần thử không chạm máy trạng thái (như trước E-D3).
+        let through_scene = self.gpu.retained.enabled() || self.gpu.holds_scene();
+        let result = self.render_locked(list, size, scale_factor, clear, text, through_scene);
         // Trong scope: phần resolve timestamp còn treo (lần thử lỗi trước khi đọc ảnh) cũng được bắt lỗi.
         let mut work = self.gpu.end_attempt();
         let out_of_memory = pollster::block_on(memory_scope.pop());
@@ -368,8 +372,11 @@ impl OffscreenRenderer {
             || FORCE_SCOPE_ERROR.with(|f| f.replace(false));
         #[cfg(not(test))]
         let scope_error = out_of_memory.is_some() || validation.is_some();
-        // Lỗi scope trong lần thử ghi `R` ⇒ `R` Cũ (QĐ-9.1); khung sau gieo lại hoặc vẽ thẳng.
-        (work.scene_target, work.scene_target_bytes) = self.gpu.finish_scene(scope_error);
+        // Lỗi scope trong lần thử ghi `R` ⇒ `R` Cũ (QĐ-9.1); khung sau gieo lại hoặc vẽ thẳng. Lần thử không
+        // qua máy trạng thái: `R` vắng (mặc định của `FrameWork`).
+        if through_scene {
+            (work.scene_target, work.scene_target_bytes) = self.gpu.finish_scene(scope_error);
+        }
         let result = match (out_of_memory, validation) {
             (Some(e), _) => Err(Error::Budget(format!("GPU out of memory: {e}"))),
             (None, Some(e)) => Err(Error::Device(format!("GPU validation error: {e}"))),
@@ -507,6 +514,9 @@ impl OffscreenRenderer {
         self.gpu.textures.max_dimension()
     }
 
+    /// Một lần thử vẽ (đã giữ khoá GPU). `through_scene`: lần thử đi qua máy trạng thái của `R` (xem
+    /// `render`).
+    #[allow(clippy::too_many_arguments)]
     fn render_locked(
         &mut self,
         list: &DisplayList,
@@ -514,6 +524,7 @@ impl OffscreenRenderer {
         scale_factor: f32,
         clear: Color,
         mut text: Option<&mut TextSystem>,
+        through_scene: bool,
     ) -> Result<Image, Error> {
         if text.is_none() && list.has_text() {
             return Err(Error::Font(
@@ -591,8 +602,9 @@ impl OffscreenRenderer {
             texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        // Cờ vừa tắt mà còn `R`: khung vẫn đi qua máy trạng thái một lần để bỏ `R` (đường D).
-        let output = (retained || self.gpu.retained.bytes() > 0).then_some(&texture);
+        // Cờ vừa tắt mà còn `R`: khung vẫn đi qua máy trạng thái một lần để bỏ `R` (đường D), kể cả khi `R`
+        // vừa bị thả ở thang trên (máy trạng thái hủy đăng ký cache ở đầu khung).
+        let output = through_scene.then_some(&texture);
         let mut needs_redraw = self.gpu.draw_frame(
             &view,
             output,

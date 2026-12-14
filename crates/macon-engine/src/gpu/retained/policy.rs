@@ -586,6 +586,12 @@ pub(crate) enum Mutation {
     AdmitCountsScene,
     /// Phép nhận chỗ bỏ bước mà không thả `R` trước (thả sau, ở kiểm cuối).
     ShedAfterDeny,
+    /// Phiên nhận chỗ khi `R` vắng vẫn gọi `Accounting::admission` cho mỗi bước (mỗi glyph) thay vì phép so
+    /// với chỗ đã tính: đúng kết quả, thừa việc (bộ đếm `admit::probe` phải bắt).
+    AbsentUsesAdmission,
+    /// Bộ vẽ bỏ cờ "`R` vắng" đầu khung: mỗi hình và mỗi primitive chữ đọc lại `R` và mở phiên đầy đủ (bộ đếm
+    /// phải bắt).
+    AdmitEachPrimitive,
 }
 
 #[cfg(test)]

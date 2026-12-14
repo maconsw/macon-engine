@@ -239,6 +239,12 @@ impl Gpu {
         Admit::new(&self.acct, &mut self.retained, held, used_here).admit(item, demand)
     }
 
+    /// `R` có đang giữ không: lần đọc `R` để quyết định (đếm ở `admit::probe` khi test). Bộ vẽ đọc nhiều
+    /// nhất một lần mỗi khung khi cờ tắt (đầu lần thử offscreen), không đọc trong vòng dựng.
+    pub(crate) fn holds_scene(&self) -> bool {
+        super::admit::scene_bytes(&self.retained) > 0
+    }
+
     /// Kết cục của lần thử đối với `R` (`scope_error`: error scope của lần thử báo lỗi; lỗi ở lần thử vừa
     /// cấp `R` là lỗi cấp `R`), rồi trạng thái và byte của `R` sau đó, cho `FrameStats`.
     pub(crate) fn finish_scene(&mut self, scope_error: bool) -> (SceneTargetState, u64) {
