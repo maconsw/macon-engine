@@ -213,6 +213,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/gpu/frame.rs`: Kết quả của MỘT khung vẽ, thống nhất cho đường cửa sổ và đường offscreen. Chỉ chứa phép ánh xạ thuần (không gọi GPU) để test trực tiếp; nơi vẽ ở `gpu/surface.rs` và `offscreen.rs`.
   - `src/gpu/frame_timer.rs`: Đo thời gian GPU mỗi lần thử khung KHÔNG CHẶN (ADR 0017 QĐ-15), dùng cho cả cửa sổ lẫn offscreen ở mức `ProfileLevel::GpuTimings`.
   - `src/gpu/instance.rs`: Dữ liệu gửi lên GPU: đổi màu sRGB sang tuyến tính và mã hoá instance (16 f32) của hình chữ nhật.
+  - `src/gpu/limits_probe.rs` (test-only): ĐO-WEBGPU (ADR 0019 mục 8.1, chỉ test): nhu cầu storage buffer của gradient (WP-GRAD) có nằm trong `Limits::default()` của wgpu không, và giới hạn thật của adapter phần mềm.
   - `src/gpu/lock.rs`: Khóa toàn cục tuần tự hoá vòng đời GPU (tạo/dùng/huỷ device) trong một tiến trình.
   - `src/gpu/mod.rs`: (gốc module, mô tả ở trên)
   - `src/gpu/pipeline.rs`: Pipeline render dùng chung: hình chữ nhật, và quad có texture (atlas glyph, viewport).
@@ -226,8 +227,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/gpu/unpremultiply.rs`: Đầu ra cho bề mặt `PostMultiplied` (ADR 0015 QĐ-8, "Surface — alpha mode"): trình ghép tự nhân alpha nên bề mặt phải chứa alpha THẲNG, còn mọi pipeline ghi premultiplied tuyến tính. Khung được vẽ vào một đích trung gian cỡ bề mặt, cùng định dạng (pipeline dựng cho định dạng đó), rồi pass cuối (`unpremultiply.wgsl`) chia RGB cho alpha trong không gian tuyến tính khi chép lên bề mặt. Chỉ bề mặt `PostMultiplied` dùng module này; mode khác vẽ thẳng lên bề mặt như trước.
   - `src/gpu/viewport.rs`: Texture của viewport nhúng: vẽ nội dung vào texture riêng, ghép lên khung như một quad 1:1.
 - API (mục `pub` cấp tệp gốc `src/gpu/mod.rs`):
-  - mod: `damage_tests` L20 (test-only)
-  - `pub use`: `Fault` L54 (test-only), `FaultPoint` L54 (test-only), `Gpu` L37, `MAX_FRAME_RETRIES` L50 (test-only), `MAX_PENDING_UPLOAD_BYTES` L54 (test-only), `Renderer` L51, `arm_fault` L54 (test-only), `checked_target_size` L52, `drawn_outcome` L40, `lock_gpu` L45, `offscreen_result` L40, `presented_attempt_outcome` L43 (test-only), `recovery_after` L50 (test-only), `set_destroy_hook` L47 (test-only), `set_lock_hook` L47 (test-only), `set_test_blit_tint` L39 (test-only), `surface_attempt_outcome` L43 (test-only), `surface_failure_outcome` L43 (test-only), `test_gpu` L47 (test-only), `test_watchdog` L47 (test-only)
+  - mod: `damage_tests` L21 (test-only)
+  - `pub use`: `Fault` L57 (test-only), `FaultPoint` L57 (test-only), `Gpu` L40, `MAX_FRAME_RETRIES` L53 (test-only), `MAX_PENDING_UPLOAD_BYTES` L57 (test-only), `Renderer` L54, `arm_fault` L57 (test-only), `checked_target_size` L55, `drawn_outcome` L43, `lock_gpu` L48, `offscreen_result` L43, `presented_attempt_outcome` L46 (test-only), `recovery_after` L53 (test-only), `set_destroy_hook` L50 (test-only), `set_lock_hook` L50 (test-only), `set_test_blit_tint` L42 (test-only), `surface_attempt_outcome` L46 (test-only), `surface_failure_outcome` L46 (test-only), `test_gpu` L50 (test-only), `test_watchdog` L50 (test-only)
 - Phương thức (`impl Type`):
   - `BatchPlan` (`src/gpu/batch.rs:41`): `push` L42
   - `InstanceBuffers` (`src/gpu/batch.rs:101`): `create` L104, `draw` L128
@@ -247,7 +248,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for Watchdog` (`src/gpu/lock.rs:290`) (test-only): `drop`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 90
+- Test đơn vị trong module (`#[test]`): 91
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics

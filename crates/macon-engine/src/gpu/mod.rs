@@ -8,6 +8,7 @@
 //!   offscreen); `frame_timer`: vòng timestamp không chặn của profiler (ADR 0017 QĐ-15).
 //! - `textures`: kho texture của ứng dụng (ADR 0013), byte qua sổ của chính kho.
 //! - `lock`: khoá toàn cục tuần tự hoá vòng đời device (offscreen và test đơn vị tạo device).
+//! - `limits_probe` (chỉ test): ĐO-WEBGPU, nhu cầu storage buffer của gradient so với `Limits::default()`.
 //! - `damage_tests` (chỉ test): mô hình CPU tham chiếu của damage, đi cùng đường hình học với `draw`.
 //!
 //! Module riêng tư: bên ngoài chỉ dùng các tên `pub(crate)` re-export ở đây. Phụ thuộc trong module đi một
@@ -22,6 +23,8 @@ mod draw;
 mod frame;
 mod frame_timer;
 mod instance;
+#[cfg(test)]
+mod limits_probe;
 mod lock;
 mod pipeline;
 mod recovery;
