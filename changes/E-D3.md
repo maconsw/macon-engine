@@ -256,6 +256,134 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked && MACON_REQ
 - Blit 1:1 (`blit.wgsl` của viewport) khi đích không có `COPY_DST` hoặc khác định dạng; test bằng móc ép.
 - Oracle P/C == D; bench (b) p50/p95/p99 CPU phát lệnh P vs F, `a ≤ 5 %`, 1920×1080 và 800×600.
 
-## 9. Kết quả
+## 9. Kết quả (E-D3a, 2026-12-15)
 
-(Điền khi làm xong E-D3a.)
+E-D3a xong; DỪNG chờ PM duyệt trước E-D3b. Không push, không PR.
+
+### 9.1 Commit
+
+| Commit | Nội dung |
+|---|---|
+| `a373272` Plan the persistent render target (E-D3) | Kế hoạch này |
+| `fdb37a0` Add the pure scene target state machine | `gpu/retained/policy.rs`, `gpu/retained/tests.rs`, enum công khai + trường `FrameStats` |
+| `bf6f470` Render offscreen frames through the scene target | `gpu/retained.rs`, tách `draw_layer` (dựng/encode/submit), nối vào `Gpu`/offscreen, sổ cái, test GPU |
+| `55dac46` Document the scene target; regenerate the code map | `docs/SDK.md`, `docs/RELEASE_NOTES.md`, `CODEMAP` |
+| (commit này) Record E-D3a results | Mục 9 |
+
+Gộp so với mục 7 (10 commit dự kiến thành 5, kể cả kế hoạch và commit này): tách mã đi kèm test thành nhiều commit biên dịch được thì
+phải dựng tay bản trung gian của nhiều tệp; giữ hai bước mã (máy thuần, rồi nối vào bộ vẽ). Bản trung gian
+`fdb37a0` đã kiểm riêng trên home1 (mục 9.3). `CODEMAP` chỉ khớp ở `55dac46` trở đi.
+
+### 9.2 Khác kế hoạch (đã kiểm bằng mã, có test)
+
+1. **Cache `macon.scene_target` chỉ đăng ký khi cờ bật** (kế hoạch 3.4: đăng ký trong `attach_memory`).
+   Rà diff thấy: đăng ký một cache `GpuLayer` trọng số 1 chia đôi hạn mức của `macon.viewport_pool`, kể cả
+   ở bộ vẽ cửa sổ và offscreen cờ tắt, trái "cờ tắt y như trước". Nay: đăng ký khi bật; tắt cờ thì khung kế
+   bỏ `R`, trả byte rồi hủy đăng ký. Test `retained_flag_off_changes_nothing` kiểm cache vắng mặt và hạn mức
+   pool bằng cả hạn mức loại, trước và sau một lần bật/tắt.
+2. **Mất device là sự kiện sườn lên**: phát `DeviceLost` một lần khi `GpuHealth` chuyển sang mất; khung đó
+   cấp lại `R` (trên device đã mất, như mọi tài nguyên khác; bộ vẽ mới tạo lại tất cả). Phát mỗi khung thì
+   `R` bị cấp/bỏ mỗi khung vô ích.
+3. **Atlas đã xoá ở ĐẦU lần vẽ lại không làm `R` Cũ**: chỉ atlas đầy GIỮA khung (glyph thiếu) hoặc
+   primitive bị bỏ làm `R` Cũ. Lần chạy đầu `ed3a-r1` đỏ đúng chỗ này (`retained_atlas_retry_reseeds`:
+   lần vẽ lại đủ nội dung nhưng bị coi là Cũ); sửa trong `draw_frame`.
+4. **Thang QĐ-4 trong `render_locked`**: pool rảnh → `R` → lấy lại byte texture đã huỷ. Cờ tắt thì thứ tự
+   và số lần gọi y như trước (lấy lại texture vẫn chạy mỗi khi lúc đầu thiếu chỗ).
+5. **Tạo/cập nhật texture của ứng dụng** thiếu ngân sách mà đang giữ `R` ⇒ bỏ `R` rồi thử lại một lần
+   (`Gpu::with_texture_budget`; QĐ-4 "đuổi `R` trước khi từ chối"). Chưa có test GPU riêng cho nhánh này.
+6. Cửa sổ: `FrameStats::render_path = Some(Direct)`, `direct_reason = Some(Disabled)` mọi khung.
+
+### 9.3 Lệnh thật và kết quả (home1, llvmpipe; mọi lượt `touch` worktree trước)
+
+| Lượt | Lệnh | Kết quả |
+|---|---|---|
+| `ed3a-r1` | `cargo clippy --workspace --all-targets --locked -- -D warnings && MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked retained -- --nocapture` | clippy sạch; 31 qua, 1 đỏ (`retained_atlas_retry_reseeds`, mục 9.2 (3)), 1 bỏ qua (bench) |
+| `ed3a-perf1` | `frame_report overhead --software` ABBA (A = nhánh, B = `git archive 56c25a6`), rồi `cargo test --release ... retained_copy_cost -- --ignored --nocapture` | mục 9.5 |
+| `ed3a-perf2` | như trên, BAAB, `--rounds 12` | nhiễu quá lớn, không dùng (mục 9.5) |
+| `ed3a-perf3` | 12 cặp A/B xen kẽ (đảo thứ tự mỗi cặp), `--rounds 2` | mục 9.5 |
+| `ed3a-gate1` | cổng mục 6 nguyên văn (fmt, clippy, doc, `MACON_REQUIRE_GPU=1 cargo test --workspace`, boundaries, unittest tools, codemap, user docs) | `REMOTE_EXIT=0`; lib 745 qua, 0 đỏ, 12 bỏ qua; mọi bộ test khác qua |
+| `ed3a-c1check` | worktree tạm tại `fdb37a0`: `cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test -p macon-engine --lib --locked gpu::retained` | `REMOTE_EXIT=0`; clippy sạch; 17 qua, 0 đỏ |
+
+Cục bộ (được phép): `cargo fmt --all`, `python tools/generate_codemap.py` rồi `--check`,
+`python tools/check_boundaries.py`, `python tools/check_user_docs.py`: đều OK.
+
+### 9.4 Kiểm chứng
+
+- **Bảng 4.1** đúng như viết ở mục 4.1 (không đổi ô nào); mỗi ô có ca tay trong `gpu/retained/tests.rs`
+  (`table_*`, `selector_branches`, `reserve_first_hook_matches_standard_order`).
+- **Mô hình tham chiếu**: 3.000 chuỗi seed cố định (một phần tư chạy thứ tự "sổ trước"), 40–120 bước, so sau
+  MỖI bước trạng thái, quyết định, byte `R`, `held`/`min_bytes` của sổ giả, bộ đếm, chuỗi lớn và THỨ TỰ lời
+  gọi ngân sách. Độ phủ (`ed3a-r1`): F 119.248, P 5.502, C 5.331, D `Disabled` 49.512, D `NoBudget` 11.007,
+  D `LargeDamageStreak` 5.977, D `Resizing` 7.902, cấp sau khi đuổi 6.375, sự kiện 36.189.
+- **Đột biến** (14/14 bị bắt; chỗ bắt đầu tiên, `ed3a-r1`): `NoStaleOnDirect` (seed 0 bước 28, trạng thái),
+  `PartialWhenStale` (seed 1 bước 54, quyết định P ≠ F), `NoReleaseOnDrop` (seed 0 bước 12, thiếu
+  `Release`), `CopyBeforeValid` (seed 0 bước 28, khung D có chép), `NoStaleOnScopeError` (seed 0 bước 15),
+  `NoStaleOnDropped` (seed 1 bước 6), `AllocateOnResize` (seed 0 bước 14), `LedgerBeforeHardNoRelease`
+  (seed 3 bước 0, sổ giữ 128 byte khi Vắng), `NoRetryAfterEvict` (seed 0 bước 33), `StreakNeverResets`
+  (seed 0 bước 13), `KeepOnDeviceLost` (seed 2 bước 2), `KeepOnQuotaDrop` (seed 0 bước 51), `KeepOnDisable`
+  (seed 0 bước 12), `BackdropTakesDirect` (seed 0 bước 27).
+- **Oracle ảnh F == D** (`retained_frames_equal_direct_frames`): 9 hạt × 18 khung của `damage::model::Scene`
+  (đổi nội dung, di chuyển chữ, clip, màu trong suốt, chồng lấn, đổi thứ tự, segment, viewport, chữ), scale
+  1 / 1,25 / 2, nền đục và trong suốt, xen đổi cỡ, 4 lần đổi màu xoá liên tiếp, tắt rồi bật cờ, một hạt ở
+  mức `Off`: `max_channel_diff == Some(0)` mọi khung. Chuyển đường (`ed3a-r1`): F→F 85, D→F 28, F→D 21,
+  D→D 2; lý do D gặp: `Resizing`, `LargeDamageStreak`, `Disabled`.
+- **Sự kiện thật** (test GPU, đều qua ở `ed3a-gate1`): đổi cỡ ⇒ D `Resizing` rồi F; mất device ⇒ bỏ và trả
+  sổ; hạn mức tụt (áp lực `Hidden`) qua `fit_memory` và ở đầu khung; trần cứng hẹp khi đang giữ `R` ⇒ bỏ
+  `R` trong thang của `render`, không primitive nào bị bỏ; instance chỉ vừa khi không có `R` ⇒ bỏ `R` sau
+  khi dựng; texture viewport chỉ vừa khi không có `R` ⇒ bỏ `R` trước khi tạo, viewport không bị bỏ; lỗi
+  scope (móc test) ⇒ Cũ rồi F; atlas đầy ⇒ hai khung F trong một `render`, Hợp lệ; primitive bị bỏ vì
+  ngân sách ⇒ `R` đã bị bỏ trước; tắt cờ ⇒ D `Disabled`, sổ nhận lại byte.
+- **Thứ tự trần cứng/sổ** (ADR 7.5 (5)): `GpuLayer` đủ, `ResourceBudget` thiếu `bytes(R)` ⇒ D `NoBudget`,
+  Vắng, `direct_no_budget_frames = 1`, `held = min_bytes = 0`, `H_GpuLayer = 0`, `gpu_bytes_held` bằng bộ
+  vẽ cờ tắt, chẩn đoán bằng nhau; ép "sổ trước" cho cùng kết quả.
+
+### 9.5 Số đo (home1, llvmpipe LLVM 15.0.7, 256 bit; máy dùng chung, nhiễu lớn)
+
+**(a) Cờ tắt so với `main`** (`frame_report overhead --software`, lưới 60×200 = 12.000 ô; ms p50 của
+`render`, bản release):
+
+| Lượt | Thứ tự | Off A/B | Counters A/B | Timings A/B | GpuTimings A/B |
+|---|---|---|---|---|---|
+| `perf1` (8 vòng × 60 khung) | ABBA | 20,856 / 20,637 (+1,1 %) | 22,000 / 21,263 (+3,5 %) | 21,542 / 21,459 (+0,4 %) | 24,758 / 24,343 (+1,7 %) |
+| `perf2` (12 vòng) | BAAB | 23,214 / 20,704 (+12,1 %) | 23,761 / 21,114 (+12,5 %) | 23,877 / 21,720 (+9,9 %) | 25,424 / 22,566 (+12,7 %) |
+| `perf3` (12 cặp × 2 vòng) | xen kẽ | trung vị cặp −1,00 % | +1,44 % | −2,51 % | −0,78 % |
+
+`perf2`: Off của CÙNG một bản dao động 19,7–23,7 ms giữa các lượt; hai lượt giữa (A3, A4) chậm cả bốn mức,
+tức tải ngoài của home1, không phải mã (mức Off không chạm `R`). Kết luận dựa trên `perf3` (12 cặp, mỗi cặp
+liền nhau, đảo thứ tự): trung vị chênh lệch p50 theo cặp ≤ +1,44 % ở mọi mức, trong ngân sách ≤ +2 %; dải
+từng cặp −7,0 %..+8,6 %, nên độ phân giải của phép đo này cỡ ±2 %. Ảnh cờ tắt: golden không đổi, cổng qua.
+
+**(c) Chi phí chép `R` → đích** (`retained_copy_cost`, release, 40 vòng ABBA, 6.000 hình, `Timings`):
+
+| Cỡ | F (vẽ lên `R` + chép) p50 / p95 / p99 ms | D p50 / p95 / p99 ms | F − D p50 | `encode` p50 F / D |
+|---|---|---|---|---|
+| 1920×1080 | 19,210 / 19,575 / 19,652 | 16,683 / 16,919 / 17,070 | +2,53 ms (+15 %) | 2,585 / 2,572 ms |
+| 800×600 | 15,443 / 15,526 / 15,528 | 14,098 / 14,180 / 14,310 | +1,35 ms (+9,5 %) | 2,554 / 2,561 ms |
+
+Thời gian CPU phát lệnh (`encode`) như nhau; phần chênh là việc GPU (llvmpipe rasterize trên CPU): một lần
+chép 8,3 MB / 1,9 MB. Đây là giá của F; chỉ P/C (E-D3b) mới bù lại. Chưa đo trên GPU thật (nợ #116).
+
+**(d) Byte `R`**: `held(macon.scene_target) = min_bytes = scene_target_bytes = w × h × 4` (37×23: 3.404
+byte) và `gpu_bytes_held` hơn bộ vẽ cờ tắt đúng chừng đó, mỗi khung trong 6 khung
+(`retained_target_bytes_are_exact_in_the_ledger`).
+
+**(e) Không cấp phát mỗi khung**: ở trạng thái ổn định `scene_targets_created` giữ 1 qua 6 khung; số buffer
+instance mỗi khung của F bằng của D cùng list. Máy trạng thái chỉ dùng kiểu `Copy`; view của `R` lấy bằng
+`clone` (tăng đếm tham chiếu, không cấp phát). KHÔNG đếm được cấp phát heap (allocator đếm cần `unsafe`,
+bị cấm) và cấp phát bên trong wgpu khi encode lệnh chép: chưa kiểm.
+
+**(b)** thuộc E-D3b.
+
+### 9.6 Rủi ro, điều chưa kiểm, việc cho PM
+
+- **A1 còn mở**: `R` chưa là `SceneTarget` của `TargetPool` (WP-RT1 chưa có). Phải quay lại ADR 0015
+  trước khi mở PR.
+- **A4**: OOM trong khung ghi `R` ⇒ Cũ (đúng ADR); nếu chính `R` gây OOM thì khung F kế có thể lỗi lại.
+  Đề xuất E-D5: OOM ⇒ Vắng. Chưa có test với OOM thật (móc test chỉ giả lỗi scope).
+- **Atlas màu** (4 MiB, tạo lười ở glyph màu đầu tiên): phép kiểm chỗ khi dựng không tính `R`, và `R` chỉ bị
+  bỏ ở bước kiểm sau khi dựng. Trong khoảng giữa hai bước, atlas màu và `R` cùng tồn tại có thể vượt trần
+  (một lần cho mỗi bộ vẽ). Texture viewport thì bỏ `R` trước khi tạo. Chưa có test.
+- **A5**: mức `Off` ⇒ `a = 1` mọi khung ⇒ sau 4 khung luôn D `LargeDamageStreak` (đã ghi trong `docs/SDK.md`).
+- Nhánh "tạo/cập nhật texture thiếu ngân sách ⇒ bỏ `R` rồi thử lại" (9.2 (5)) chưa có test GPU.
+- `N_LARGE_STREAK = 4`, `T_PARTIAL_PCT = 25`, `K_SCENE = 60` vẫn tạm (A3), chờ E-D4.
+- Không đo trên GPU thật; số (a) có độ phân giải cỡ ±2 % trên home1.
