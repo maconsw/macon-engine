@@ -142,6 +142,13 @@ impl TextSystem {
         self.generation
     }
 
+    /// `(mã hệ thống, thế hệ chữ)`: cùng cặp thì cùng `TextPrimitive` dàn và vẽ ra cùng kết quả. Damage
+    /// (ADR 0017 QĐ-8) coi cặp khác khung trước là đổi toàn khung; mã hệ thống phân biệt hai `TextSystem`
+    /// khác nhau có cùng thế hệ.
+    pub(crate) fn identity(&self) -> (u64, u64) {
+        (self.owner, self.generation)
+    }
+
     /// ĐIỂM DUY NHẤT làm bộ nhớ đệm bố cục vô hiệu vì font đổi: xoá cache và tăng thế hệ chữ. Hai việc
     /// luôn đi cùng nhau để một chỗ đổi font không thể xoá cache mà quên báo cho người giữ cache bên
     /// ngoài (`macon-ui`); không chỗ nào khác gọi `cache.clear()` (test `generation_tests` canh điều

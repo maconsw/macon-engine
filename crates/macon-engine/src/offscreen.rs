@@ -325,6 +325,12 @@ impl OffscreenRenderer {
         (result, work)
     }
 
+    /// Damage của lần vẽ gần nhất có ghi damage (chỉ test: `FrameStats` chỉ có tổng).
+    #[cfg(test)]
+    pub(crate) fn last_damage(&self) -> crate::damage::Damage {
+        self.gpu.last_damage.clone()
+    }
+
     /// Đặt ngân sách tài nguyên TỔNG (xem [`ResourceBudget`]) cho các lần `render` sau.
     pub fn set_budget(&mut self, budget: ResourceBudget) {
         self.gpu.acct.budget = budget;
@@ -679,6 +685,604 @@ mod tests {
             r.attach_memory(&other).unwrap();
         });
         assert_eq!(renderer.resource_stats().viewport_textures, 0);
+    }
+
+    /// Bộ vẽ phần mềm, hoặc `None` (in `SKIPPED`) khi không có adapter và không đặt `MACON_REQUIRE_GPU`.
+    fn software_renderer() -> Option<OffscreenRenderer> {
+        match OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(true)) {
+            Ok(renderer) => Some(renderer),
+            Err(e @ Error::NoAdapter(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
+                eprintln!("SKIPPED: {e}");
+                None
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    /// E-D1 trên adapter thật: (1) damage của bộ vẽ GPU bằng đúng damage của mô hình CPU
+    /// (`gpu::damage_tests`), tức mô hình đi đúng đường của bộ vẽ; (2) mọi pixel khác nhau giữa hai ảnh
+    /// liên tiếp nằm trong damage của khung sau; (3) `FrameStats` báo đúng damage đó.
+    #[test]
+    fn offscreen_damage_covers_changed_pixels() {
+        use crate::damage::FrameEvents;
+        use crate::damage::model::{Rng, Scene};
+        use crate::gpu::damage_tests::{FONT, Model, Target, damage_mask};
+        let _watchdog = crate::gpu::test_watchdog();
+        let Some(mut renderer) = software_renderer() else {
+            return;
+        };
+        let mut system = TextSystem::with_font_data(FONT.to_vec()).unwrap();
+        let mut model = Model::default();
+        let scale = 1.25;
+        let (mut changed, mut partial) = (0_u64, 0_u64);
+        for seed in 0..6 {
+            let mut rng = Rng::new(1_000 + seed);
+            let mut scene = Scene::random(&mut rng, Size::new(120.0, 90.0), true);
+            let clear = if seed % 2 == 0 {
+                Color::BLACK
+            } else {
+                Color::rgb(0.9, 0.9, 0.8)
+            };
+            let mut prev: Option<Image> = None;
+            for step in 0..10 {
+                let op = if step == 0 {
+                    "đầu"
+                } else {
+                    scene.mutate(&mut rng)
+                };
+                let list = scene.list();
+                let image = renderer
+                    .render(&list, scene.size, scale, clear, Some(&mut system))
+                    .unwrap();
+                let damage = renderer.last_damage();
+                let at = format!("hạt {seed} bước {step} ({op})");
+                let target = Target {
+                    physical: (image.width, image.height),
+                    scale,
+                    clear,
+                };
+                let (cpu, _) =
+                    model.frame(&list, Some(&mut system), target, FrameEvents::default());
+                assert_eq!(damage, cpu, "{at}: damage GPU khác mô hình CPU");
+                let stats = renderer.last_frame_stats();
+                assert_eq!(
+                    (
+                        stats.full_redraw,
+                        stats.damage_rects as usize,
+                        stats.damage_px
+                    ),
+                    (damage.full.is_some(), damage.rects.len(), damage.px),
+                    "{at}: FrameStats"
+                );
+                let mask = damage_mask(&damage, (image.width, image.height))
+                    .unwrap_or_else(|e| panic!("{at}: {e}"));
+                if let Some(prev) = &prev {
+                    if damage.full.is_none() {
+                        partial += 1;
+                    }
+                    for y in 0..image.height {
+                        for x in 0..image.width {
+                            if prev.pixel(x, y) != image.pixel(x, y) {
+                                changed += 1;
+                                assert!(
+                                    mask[(y * image.width + x) as usize],
+                                    "{at}: pixel ({x}, {y}) đổi nhưng ngoài damage"
+                                );
+                            }
+                        }
+                    }
+                }
+                prev = Some(image);
+            }
+        }
+        // Không rỗng: có pixel đổi thật và có khung đi đường diff.
+        assert!(
+            changed > 0 && partial > 0,
+            "changed {changed}, partial {partial}"
+        );
+        // Bộ vẽ GPU có dùng lại nhánh không đổi, đúng bằng số lần của mô hình (cùng điều kiện).
+        let reused = renderer.gpu.damage_reused();
+        assert!(reused > 0, "không nhánh nào được dùng lại");
+        assert_eq!(reused, model.reused.branches);
+    }
+
+    /// Mức `Off` không tính biên damage nào (không `quad_box`, không biên glyph), kể cả trong viewport,
+    /// clip và segment; mức `Counters` có tính (để chắc phép đếm đo đúng chỗ). Đếm theo luồng: `render`
+    /// dựng instance trên luồng gọi.
+    #[test]
+    fn offscreen_profile_off_computes_no_damage_geometry() {
+        use crate::damage::GEOMETRY_CALLS;
+        use crate::damage::model::{Rng, Scene};
+        use crate::gpu::damage_tests::FONT;
+        let _watchdog = crate::gpu::test_watchdog();
+        let Some(mut renderer) = software_renderer() else {
+            return;
+        };
+        let mut system = TextSystem::with_font_data(FONT.to_vec()).unwrap();
+        let mut rng = Rng::new(3_000);
+        let mut scene = Scene::random(&mut rng, Size::new(120.0, 90.0), true);
+        let calls = || GEOMETRY_CALLS.with(std::cell::Cell::get);
+        for level in [ProfileLevel::Off, ProfileLevel::Counters] {
+            renderer.set_profile_level(level);
+            let before = calls();
+            for step in 0..20 {
+                if step > 0 {
+                    scene.mutate(&mut rng);
+                }
+                renderer
+                    .render(
+                        &scene.list(),
+                        scene.size,
+                        1.25,
+                        Color::BLACK,
+                        Some(&mut system),
+                    )
+                    .unwrap();
+            }
+            let made = calls() - before;
+            if level == ProfileLevel::Off {
+                assert_eq!(made, 0, "mức Off vẫn tính biên damage");
+            } else {
+                assert!(made > 0, "mức Counters phải tính biên (phép đếm hỏng?)");
+            }
+        }
+    }
+
+    /// Bảng QĐ-8, hàng "primitive bị bỏ" trên bộ vẽ thật: khung có hình bị bỏ vì ngân sách là toàn khung
+    /// (`Dropped`), khung sau nó cũng vậy (`PreviousDropped`), rồi trở lại đường diff.
+    #[test]
+    fn offscreen_damage_dropped_primitives_force_full_frames() {
+        use crate::damage::FullReason;
+        use crate::display_list::RectPrimitive;
+        use crate::geometry::{Point, Rect};
+        let _watchdog = crate::gpu::test_watchdog();
+        let Some(mut renderer) = software_renderer() else {
+            return;
+        };
+        let size = Size::new(16.0, 16.0);
+        let rect = RectPrimitive::new(
+            Rect::new(Point::new(2.0, 2.0), Size::new(4.0, 4.0)),
+            Color::WHITE,
+        );
+        let mut small = DisplayList::new();
+        small.push_rect(rect);
+        let draw = |renderer: &mut OffscreenRenderer, list: &DisplayList| {
+            let result = renderer.render(list, size, 1.0, Color::BLACK, None);
+            (result.is_ok(), renderer.last_damage().full)
+        };
+        assert_eq!(draw(&mut renderer, &small), (true, Some(FullReason::First)));
+        assert_eq!(draw(&mut renderer, &small), (true, None));
+        // Chừa khoảng 4 MiB instance sau atlas: 200 000 hình không vừa, phần vượt bị bỏ.
+        const MIB: u64 = 1024 * 1024;
+        renderer.set_budget(ResourceBudget::new(8 * MIB, 8 * MIB));
+        let mut big = DisplayList::new();
+        for _ in 0..200_000 {
+            big.push_rect(rect);
+        }
+        assert_eq!(
+            draw(&mut renderer, &big),
+            (false, Some(FullReason::Dropped))
+        );
+        assert!(renderer.resource_stats().diagnostics.rects_dropped > 0);
+        renderer.set_budget(ResourceBudget::default());
+        assert_eq!(
+            draw(&mut renderer, &small),
+            (true, Some(FullReason::PreviousDropped))
+        );
+        assert_eq!(draw(&mut renderer, &small), (true, None));
+        assert!(!renderer.last_frame_stats().full_redraw);
+    }
+
+    /// Codex e-d1-r3: atlas đầy giữa khung thì offscreen vẽ CÙNG list lần hai; `duplicate_segment_keys`
+    /// vẫn là số khoá trùng của list (2: một ở gốc, một trong segment), không gấp đôi.
+    #[test]
+    fn offscreen_atlas_retry_counts_duplicate_keys_once() {
+        use crate::damage::FullReason;
+        use crate::display_list::{RectPrimitive, SegmentKey, SegmentPrimitive, TextPrimitive};
+        use crate::geometry::{Point, Rect};
+        use crate::gpu::damage_tests::FONT;
+        use crate::text::TextStyle;
+        let _watchdog = crate::gpu::test_watchdog();
+        let Some(mut renderer) = software_renderer() else {
+            return;
+        };
+        let mut system = TextSystem::with_font_data(FONT.to_vec()).unwrap();
+        let rect = |x: f32| {
+            let mut list = DisplayList::new();
+            list.push_rect(RectPrimitive::new(
+                Rect::new(Point::new(x, 2.0), Size::new(4.0, 4.0)),
+                Color::WHITE,
+            ));
+            list
+        };
+        let seg = |key: u64, content: DisplayList| SegmentPrimitive::new(SegmentKey(key), content);
+        let mut inner = DisplayList::new();
+        inner.push_segment(seg(5, rect(10.0)));
+        inner.push_segment(seg(5, rect(16.0)));
+        let mut list = DisplayList::new();
+        list.push_segment(seg(1, rect(0.0)));
+        list.push_segment(seg(1, rect(4.0)));
+        list.push_segment(seg(2, inner));
+        let size = Size::new(48.0, 32.0);
+        renderer
+            .render(&list, size, 1.0, Color::BLACK, Some(&mut system))
+            .unwrap();
+        assert_eq!(renderer.last_frame_stats().duplicate_segment_keys, 2);
+        // Chữ mới (chưa có glyph trong atlas) cộng atlas hết chỗ: lần vẽ đầu đầy atlas, lần vẽ lại xong.
+        list.push_text(TextPrimitive::new(
+            Point::new(2.0, 10.0),
+            "Đ",
+            Color::WHITE,
+            TextStyle::new(14.0),
+        ));
+        renderer.gpu.fill_glyph_atlas();
+        renderer
+            .render(&list, size, 1.0, Color::BLACK, Some(&mut system))
+            .expect("vẽ lại sau khi atlas đầy phải thành công");
+        assert_eq!(
+            renderer.last_damage().full,
+            Some(FullReason::Atlas),
+            "lần thử phải đi đường vẽ lại vì atlas đầy"
+        );
+        let stats = renderer.last_frame_stats();
+        assert!(stats.full_redraw);
+        assert_eq!(stats.duplicate_segment_keys, 2, "khoá trùng bị đếm hai lần");
+    }
+
+    /// List có chuỗi segment lồng `depth` tầng (khoá 1, 2, … theo độ sâu); `at(level, list)` thêm lệnh vào
+    /// nội dung segment ở độ sâu `level` (1..=`depth`), trước segment con của nó.
+    fn segment_chain(depth: usize, mut at: impl FnMut(usize, &mut DisplayList)) -> DisplayList {
+        use crate::display_list::{SegmentKey, SegmentPrimitive};
+        let mut content = DisplayList::new();
+        at(depth, &mut content);
+        for level in (1..depth).rev() {
+            let mut outer = DisplayList::new();
+            at(level, &mut outer);
+            outer.push_segment(SegmentPrimitive::new(SegmentKey(level as u64 + 1), content));
+            content = outer;
+        }
+        let mut root = DisplayList::new();
+        root.push_segment(SegmentPrimitive::new(SegmentKey(1), content));
+        root
+    }
+
+    /// Hình 4x4 dp tại (`x`, 2) màu `fill`.
+    fn small_rect(x: f32, fill: Color) -> crate::display_list::RectPrimitive {
+        use crate::geometry::{Point, Rect};
+        crate::display_list::RectPrimitive::new(
+            Rect::new(Point::new(x, 2.0), Size::new(4.0, 4.0)),
+            fill,
+        )
+    }
+
+    /// `MAX_SEGMENT_DEPTH` (Codex e-d1-r3, r4): lệnh ở đúng trần được vẽ; sâu hơn trần thì đã bị kẹp lúc dựng
+    /// (cả nhánh), không panic, không tràn stack, và mỗi lần vẽ đếm một ở `nested_too_deep` (lệnh ngoài cùng
+    /// vượt trần), kể cả chuỗi 10 000 tầng. Viewport là một tầng như segment: độ sâu trong nội dung của nó
+    /// cộng tiếp độ sâu bên ngoài. Mỗi cảnh vẽ hai lần (lần sau dựng lại `Arc` và đổi màu lá) để damage cũng
+    /// đi hết chiều sâu đã vẽ.
+    #[test]
+    fn offscreen_nesting_deeper_than_the_cap_is_clamped_and_counted() {
+        use crate::display_list::{MAX_SEGMENT_DEPTH, ViewportPrimitive};
+        use crate::geometry::{Point, Rect};
+        let _watchdog = crate::gpu::test_watchdog();
+        let Some(mut renderer) = software_renderer() else {
+            return;
+        };
+        let size = Size::new(32.0, 16.0);
+        let red = Color::rgb(1.0, 0.0, 0.0);
+        // Lá ở độ sâu `depth`: hình tại x = 2; tầng 1 có thêm một hình tại x = 20 (luôn được vẽ).
+        let chain = |depth: usize, leaf: Color| {
+            segment_chain(depth, |level, list| {
+                if level == 1 {
+                    list.push_rect(small_rect(20.0, Color::WHITE));
+                }
+                if level == depth {
+                    list.push_rect(small_rect(2.0, leaf));
+                }
+            })
+        };
+        let lit = |image: &Image, x: u32| image.pixel(x, 4)[..3] != [0, 0, 0];
+        let clamped =
+            |renderer: &OffscreenRenderer| renderer.resource_stats().diagnostics.nested_too_deep;
+        for (depth, drawn) in [
+            (MAX_SEGMENT_DEPTH, true),
+            (MAX_SEGMENT_DEPTH + 1, false),
+            (10_000, false),
+        ] {
+            for (frame, leaf) in [red, Color::rgb(0.0, 1.0, 0.0)].into_iter().enumerate() {
+                let before = clamped(&renderer);
+                let image = renderer
+                    .render(&chain(depth, leaf), size, 1.0, Color::BLACK, None)
+                    .unwrap_or_else(|e| panic!("độ sâu {depth}, khung {frame}: {e}"));
+                assert_eq!(
+                    clamped(&renderer) - before,
+                    u64::from(!drawn),
+                    "độ sâu {depth}, khung {frame}: nested_too_deep"
+                );
+                assert_eq!(lit(&image, 4), drawn, "độ sâu {depth}: lá");
+                assert!(lit(&image, 22), "độ sâu {depth}: tầng 1 phải được vẽ");
+            }
+        }
+        // Viewport ở độ sâu trần / 2 + 1 chứa chuỗi `inner` tầng: tổng `trần / 2 + 1 + inner`.
+        let half = MAX_SEGMENT_DEPTH / 2;
+        for (inner, drawn) in [(half - 1, true), (half, false)] {
+            let mut content = Some(chain(inner, red));
+            let list = segment_chain(half, |level, list| {
+                if level == half {
+                    list.push_viewport(ViewportPrimitive::new(
+                        Rect::new(Point::new(0.0, 0.0), size),
+                        Color::BLACK,
+                        content.take().expect("một viewport"),
+                    ));
+                }
+            });
+            let before = clamped(&renderer);
+            let image = renderer
+                .render(&list, size, 1.0, Color::BLACK, None)
+                .unwrap();
+            assert_eq!(
+                clamped(&renderer) - before,
+                u64::from(!drawn),
+                "viewport chứa {inner} tầng: độ sâu tính chung"
+            );
+            assert_eq!(lit(&image, 4), drawn, "viewport chứa {inner} tầng: lá");
+            assert!(
+                lit(&image, 22),
+                "viewport chứa {inner} tầng: tầng 1 của nội dung"
+            );
+        }
+        // Tái hiện Codex e-d1-r4: chuỗi 200 000 viewport lồng nhau, vẽ ở mức đo mặc định (khung đầu ghi
+        // damage và chép phần rời của gốc). Trước khi sửa: tràn stack 2 MiB của luồng test. Chỉ viewport
+        // ngoài cùng được vẽ; lệnh bị kẹp nằm trong phần bộ vẽ bỏ qua nên không đếm.
+        let mut viewports = DisplayList::new();
+        viewports.push_rect(small_rect(2.0, red));
+        for _ in 0..200_000 {
+            let mut next = DisplayList::new();
+            next.push_viewport(ViewportPrimitive::new(
+                Rect::new(Point::new(0.0, 0.0), size),
+                Color::BLACK,
+                viewports,
+            ));
+            viewports = next;
+        }
+        let (before, skipped) = (
+            clamped(&renderer),
+            renderer.resource_stats().diagnostics.viewports_skipped,
+        );
+        for _ in 0..2 {
+            renderer
+                .render(&viewports, size, 1.0, Color::BLACK, None)
+                .unwrap();
+        }
+        assert_eq!(clamped(&renderer), before);
+        assert_eq!(
+            renderer.resource_stats().diagnostics.viewports_skipped - skipped,
+            2
+        );
+    }
+
+    /// Codex e-d1-r4 (3): kiểm "list có chữ mà thiếu `TextSystem`" không còn thấy chữ sâu hơn trần. Chữ ở đúng
+    /// trần được vẽ nên thiếu `TextSystem` là lỗi `Font`; chữ chỉ ở trần + 1 đã bị kẹp lúc dựng nên phần còn
+    /// lại vẽ được và `nested_too_deep` tăng một (trước khi sửa: `Error::Font`, không vẽ gì, không đếm).
+    #[test]
+    fn offscreen_text_check_matches_the_drawn_part() {
+        use crate::display_list::{MAX_SEGMENT_DEPTH, TextPrimitive};
+        use crate::geometry::Point;
+        use crate::text::TextStyle;
+        let _watchdog = crate::gpu::test_watchdog();
+        let Some(mut renderer) = software_renderer() else {
+            return;
+        };
+        let size = Size::new(32.0, 16.0);
+        let text = || {
+            TextPrimitive::new(
+                Point::new(0.0, 0.0),
+                "a",
+                Color::WHITE,
+                TextStyle::new(12.0),
+            )
+        };
+        let text_at = |depth: usize| {
+            segment_chain(depth, |level, list| {
+                if level == 1 {
+                    list.push_rect(small_rect(20.0, Color::WHITE));
+                }
+                if level == depth {
+                    list.push_text(text());
+                }
+            })
+        };
+        let stats = |renderer: &OffscreenRenderer| renderer.resource_stats().diagnostics;
+        let result = renderer.render(&text_at(MAX_SEGMENT_DEPTH), size, 1.0, Color::BLACK, None);
+        assert!(matches!(result, Err(Error::Font(_))), "{result:?}");
+        let before = stats(&renderer).nested_too_deep;
+        let image = renderer
+            .render(
+                &text_at(MAX_SEGMENT_DEPTH + 1),
+                size,
+                1.0,
+                Color::BLACK,
+                None,
+            )
+            .expect("chữ duy nhất đã bị kẹp: không cần TextSystem");
+        assert_eq!(stats(&renderer).nested_too_deep - before, 1);
+        assert!(
+            image.pixel(22, 4)[..3] != [0, 0, 0],
+            "phần hợp lệ phải được vẽ"
+        );
+    }
+
+    /// Codex e-d1-r4 (C), phần GPU: list ngẫu nhiên lồng sâu bất kỳ (`display_list::deep`, mọi đường dựng
+    /// công khai) giữ bất biến độ sâu, vẽ được ở mức đo mặc định (damage ghi và so) trên luồng test với
+    /// stack mặc định, và mỗi lần vẽ `nested_too_deep` tăng đúng số lệnh bị kẹp trong phần được vẽ theo
+    /// mô hình tham chiếu.
+    #[test]
+    fn offscreen_random_deep_lists_render_within_the_cap() {
+        use crate::display_list::deep;
+        use crate::gpu::damage_tests::{FONT, fresh_arcs};
+        let _watchdog = crate::gpu::test_watchdog();
+        let Some(mut renderer) = software_renderer() else {
+            return;
+        };
+        let mut system = TextSystem::with_font_data(FONT.to_vec()).unwrap();
+        let size = Size::new(64.0, 48.0);
+        for seed in 0..12_u64 {
+            let levels = [0, 63, 64, 65, 300, 3_000][seed as usize % 6];
+            let built = deep::random(9_400 + seed, levels);
+            if let Err(e) = built.check() {
+                panic!("hạt {seed}: {e}");
+            }
+            let expected = built.expected().drawn_too_deep as u64;
+            let fresh = fresh_arcs(&built.list);
+            for (frame, list) in [&built.list, &built.list, &fresh].into_iter().enumerate() {
+                let before = renderer.resource_stats().diagnostics.nested_too_deep;
+                renderer
+                    .render(list, size, 1.0, Color::BLACK, Some(&mut system))
+                    .unwrap_or_else(|e| panic!("hạt {seed}, khung {frame}: {e}"));
+                let counted = renderer.resource_stats().diagnostics.nested_too_deep - before;
+                // `fresh_arcs` dựng lại list qua `push` từ phần đã kẹp: không còn gì để kẹp.
+                let want = if frame < 2 { expected } else { 0 };
+                assert_eq!(counted, want, "hạt {seed}, khung {frame}");
+            }
+        }
+    }
+
+    /// Đo stack mỗi tầng lồng của bộ vẽ (lượt dựng instance `add_list` cộng phép so damage `Diff::level`; in
+    /// dòng `MEASURED`, số ghi ở `changes/E-D1.md`), rồi vẽ cảnh xấu nhất trong trần trên một luồng có stack
+    /// 1 MiB (cỡ luồng chính Windows): chuỗi gốc và chuỗi trong một viewport đều chạm đúng trần (độ sâu tính
+    /// chung), có chữ ở tầng sâu nhất được vẽ, đều lồng tiếp tới 10 000 tầng; mỗi khung dựng lại `Arc` và đổi
+    /// lá để damage so hết chiều sâu. Không tràn stack là đạt. Watchdog của phần vẽ được tạo TRONG luồng
+    /// 1 MiB (luồng chờ khoá GPU), vì `lock_gpu` chỉ báo pha chờ khoá cho watchdog của chính luồng gọi nó
+    /// (Codex e-d1-r4 (2)).
+    #[test]
+    fn offscreen_segment_depth_fits_a_one_mib_stack() {
+        use crate::damage::stack_probe;
+        use crate::display_list::{MAX_SEGMENT_DEPTH, TextPrimitive, ViewportPrimitive};
+        use crate::geometry::{Point, Rect};
+        use crate::gpu::damage_tests::FONT;
+        use crate::text::TextStyle;
+        let watchdog = crate::gpu::test_watchdog();
+        let Some(mut renderer) = software_renderer() else {
+            return;
+        };
+        let mut system = TextSystem::with_font_data(FONT.to_vec()).unwrap();
+        let size = Size::new(48.0, 24.0);
+        let chain = |depth: usize, leaf: Color| {
+            segment_chain(depth, |level, list| {
+                if level == depth {
+                    list.push_rect(small_rect(2.0, leaf));
+                }
+            })
+        };
+        // Stack (byte) bộ vẽ dùng dưới khung gọi `render`, ở khung thứ hai (damage so hết chiều sâu).
+        let mut used = |depth: usize| {
+            renderer
+                .render(&chain(depth, Color::WHITE), size, 1.0, Color::BLACK, None)
+                .unwrap();
+            let marker = 0_u8;
+            let top = std::ptr::from_ref(std::hint::black_box(&marker)).addr();
+            let _ = stack_probe::take();
+            renderer
+                .render(&chain(depth, Color::BLACK), size, 1.0, Color::BLACK, None)
+                .unwrap();
+            top.checked_sub(stack_probe::take())
+                .expect("bộ vẽ phải ghi điểm đo stack dưới khung gọi")
+        };
+        let (one, cap) = (used(1), used(MAX_SEGMENT_DEPTH));
+        let per_level = cap.saturating_sub(one) / (MAX_SEGMENT_DEPTH - 1);
+        eprintln!(
+            "MEASURED segment stack: độ sâu 1: {one} B, độ sâu {MAX_SEGMENT_DEPTH}: {cap} B, {per_level} B/tầng"
+        );
+        // Chữ và hình ở tầng có nội dung nằm đúng độ sâu trần (`at` là độ sâu của segment chứa chúng).
+        let leaves = move |frame: usize, at: usize, level: usize, list: &mut DisplayList| {
+            if level == at {
+                let leaf = if frame == 0 {
+                    Color::WHITE
+                } else {
+                    Color::rgb(0.5, 0.5, 0.5)
+                };
+                list.push_rect(small_rect(2.0, leaf));
+                list.push_text(TextPrimitive::new(
+                    Point::new(8.0, 2.0),
+                    "Đ",
+                    leaf,
+                    TextStyle::new(12.0),
+                ));
+            }
+        };
+        let worst = move |frame: usize| {
+            // Trong viewport ở độ sâu 2 (segment tầng 1 chứa nó): segment tầng `trần - 2` sâu đúng trần.
+            let inner = segment_chain(10_000, |level, list| {
+                leaves(frame, MAX_SEGMENT_DEPTH - 2, level, list)
+            });
+            let mut inner = Some(inner);
+            segment_chain(10_000, |level, list| {
+                if level == 1 {
+                    list.push_viewport(ViewportPrimitive::new(
+                        Rect::new(Point::new(24.0, 0.0), Size::new(24.0, 24.0)),
+                        Color::BLACK,
+                        inner.take().expect("một viewport"),
+                    ));
+                }
+                leaves(frame, MAX_SEGMENT_DEPTH, level, list);
+            })
+        };
+        // Luồng này chỉ chờ luồng vẽ: bỏ watchdog của nó, luồng vẽ có watchdog riêng.
+        drop(watchdog);
+        let clamped = std::thread::Builder::new()
+            .name("offscreen_segment_depth_fits_a_one_mib_stack/1MiB".into())
+            .stack_size(1 << 20)
+            .spawn(move || {
+                let _watchdog = crate::gpu::test_watchdog();
+                for frame in 0..2 {
+                    renderer
+                        .render(&worst(frame), size, 1.0, Color::BLACK, Some(&mut system))
+                        .unwrap();
+                }
+                renderer.resource_stats().diagnostics.nested_too_deep
+            })
+            .expect("luồng 1 MiB")
+            .join()
+            .expect("vẽ cảnh sâu nhất trên stack 1 MiB");
+        // Mỗi khung: segment độ sâu 65 ở gốc và trong viewport.
+        assert_eq!(clamped, 4);
+    }
+
+    /// Q5 (chủ dự án): segment vẽ đúng như nội dung đặt tại chỗ. Ảnh của list có segment (lồng, trong
+    /// clip, trong viewport) giống hệt từng byte ảnh của bản trải phẳng (`model::flatten`, dựng bằng
+    /// `iter_flat`).
+    #[test]
+    fn offscreen_segments_render_like_flat_list() {
+        use crate::damage::model::{Rng, Scene, flatten};
+        use crate::gpu::damage_tests::FONT;
+        let _watchdog = crate::gpu::test_watchdog();
+        let Some(mut renderer) = software_renderer() else {
+            return;
+        };
+        let mut system = TextSystem::with_font_data(FONT.to_vec()).unwrap();
+        let mut with_segments = 0;
+        for seed in 0..10 {
+            let mut rng = Rng::new(2_000 + seed);
+            let mut scene = Scene::random(&mut rng, Size::new(120.0, 90.0), true);
+            for step in 0..3 {
+                if step > 0 {
+                    scene.mutate(&mut rng);
+                }
+                let list = scene.list();
+                let flat = flatten(&list);
+                if flat != list {
+                    with_segments += 1;
+                }
+                let mut draw = |list: &DisplayList| {
+                    renderer
+                        .render(list, scene.size, 1.5, Color::BLACK, Some(&mut system))
+                        .unwrap()
+                };
+                let (a, b) = (draw(&list), draw(&flat));
+                assert_eq!(a.max_channel_diff(&b), Some(0), "hạt {seed} bước {step}");
+            }
+        }
+        assert!(with_segments > 0, "không cảnh nào có segment");
     }
 
     #[test]

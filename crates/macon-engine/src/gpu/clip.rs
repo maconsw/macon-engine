@@ -44,6 +44,16 @@ impl PixelRect {
         }
     }
 
+    /// Cùng vùng dưới dạng biên damage (`damage::PixelBox`); đích cỡ 0 cho hình rỗng, giao với nó là `None`.
+    pub(crate) fn pixel_box(self) -> crate::damage::PixelBox {
+        crate::damage::PixelBox {
+            x0: self.x0,
+            y0: self.y0,
+            x1: self.x1,
+            y1: self.y1,
+        }
+    }
+
     /// Phần giao; `None` nếu rỗng.
     pub(crate) fn intersect(self, other: Self) -> Option<Self> {
         let x0 = self.x0.max(other.x0);
