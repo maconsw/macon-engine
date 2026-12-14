@@ -590,6 +590,61 @@ fn offscreen_texture_update_storm_keeps_pending_uploads_capped() {
     assert_eq!(held(&r), base);
 }
 
+/// Codex wpt2-r2 #4 (bench, không phải cổng CI): huỷ hàng loạt N texture 1×1 trong một khung, N = 1k,
+/// 10k, 100k, theo hai kịch bản: (a) texture đã công bố (một lần `render` sau khi tạo), (b) texture
+/// tạo rồi huỷ trong cùng khung (kết quả GPU và damage còn chờ công bố). Huỷ phải O(1) khấu hao: tỉ lệ
+/// thời gian 100k/10k ≤ 14 ở cả hai kịch bản; ngân sách (a) 100k ≤ 50 ms. Chỉ kiểm ở bản release:
+/// `cargo test --release -p macon-engine --lib offscreen_texture_mass_destroy_timing -- --ignored --nocapture`.
+#[test]
+#[ignore = "đo, chạy tay (release)"]
+fn offscreen_texture_mass_destroy_timing() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    println!("adapter: {}", r.adapter_name());
+    let base = held(&r);
+    let img = image(1, 1, [1, 2, 3, 255]);
+    let destroy_all = |r: &mut OffscreenRenderer, n: usize, publish: bool| {
+        let textures: Vec<_> = (0..n)
+            .map(|i| {
+                r.create_texture(&img)
+                    .unwrap_or_else(|e| panic!("create {i}: {e}"))
+            })
+            .collect();
+        if publish {
+            frame(r);
+        }
+        let start = Instant::now();
+        for &texture in &textures {
+            r.destroy_texture(texture).expect("destroy");
+        }
+        let elapsed = start.elapsed();
+        frame(r);
+        assert_eq!(r.gpu.textures.metadata_len(), (0, 0));
+        assert_eq!(held(r), base);
+        elapsed.as_secs_f64() * 1e3
+    };
+    // Khởi động.
+    destroy_all(&mut r, 1_000, true);
+    let mut times = Vec::new();
+    for n in [1_000usize, 10_000, 100_000] {
+        let published = destroy_all(&mut r, n, true);
+        let same_frame = destroy_all(&mut r, n, false);
+        println!("mass_destroy n={n}: published {published:.3} ms, same frame {same_frame:.3} ms");
+        times.push((published, same_frame));
+    }
+    let ratio = (times[2].0 / times[1].0, times[2].1 / times[1].1);
+    println!(
+        "mass_destroy ratio 100k/10k: published {:.2}, same frame {:.2}",
+        ratio.0, ratio.1
+    );
+    if cfg!(debug_assertions) {
+        println!("debug build: ratios and budget not checked");
+        return;
+    }
+    assert!(ratio.0 <= 14.0 && ratio.1 <= 14.0, "{ratio:?}");
+    assert!(times[2].0 <= 50.0, "100k published: {:.3} ms", times[2].0);
+}
+
 /// Số đo cho `changes/WP-T2.md` (không phải cổng CI): thời gian `create_texture` 1024² (gồm nhân
 /// alpha CPU, tạo texture, `write_texture`, pop scope) không đục và đục, và thời gian tạo + chờ GPU
 /// chép xong; p50/p95 trên 82 mẫu mỗi loại, xen kẽ ABBA. Chạy (release, adapter phần mềm):

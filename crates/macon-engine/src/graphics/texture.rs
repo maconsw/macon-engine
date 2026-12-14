@@ -27,7 +27,9 @@
 //! lần lấy chưa khung nào vẽ và không khung nào vẽ được nữa, nên lúc huỷ mọi mục của nó bị bỏ và
 //! không có mục huỷ. Với kho thật (kết quả GPU phân giải ngay trước khi lấy damage), bản ghi vì thế
 //! có tối đa `1 + MAX_OUTSTANDING_OPS` mục cho mỗi texture sống hoặc sống ở lần lấy trước, cộng một
-//! mục cho mỗi cập nhật có `apply` panic: không lớn theo số vòng tạo/huỷ.
+//! mục cho mỗi cập nhật có `apply` panic: không lớn theo số vòng tạo/huỷ. Huỷ là O(1) khấu hao
+//! (Codex wpt2-r2 #4): mục của texture ghi lần lấy damage nó sinh ra, và bản ghi là một `ByTexture`
+//! (bỏ mọi mục của một texture mà không quét bản ghi).
 //!
 //! # Lưu trữ (ADR 0013 QĐ-3 (b))
 //! Đầu vào là `DecodedImage`: RGBA8, mã hoá sRGB, alpha thẳng. Texture lưu `Rgba8UnormSrgb`
@@ -49,6 +51,7 @@
 //! Cập nhật không đổi byte GPU; CPU tạm của nó là một grant chỉ có CPU, hoàn trả trong chính lời gọi
 //! ở mọi kết cục (kể cả panic).
 
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
 use crate::error::Error;
@@ -140,6 +143,90 @@ impl TextureOp {
     /// Texture của thao tác.
     pub(crate) fn texture(self) -> TextureHandle {
         self.texture
+    }
+}
+
+/// Danh sách theo thứ tự ghi, mỗi phần tử thuộc một texture, bỏ được mọi phần tử của một texture
+/// trong O(1) khấu hao (Codex wpt2-r2 #4; bản ghi damage của kho, kết quả GPU chờ công bố của kho
+/// thật).
+///
+/// [`remove`](Self::remove) chỉ đánh dấu texture (bia mộ) và cộng số phần tử chết; danh sách được
+/// nén (một lần `retain`) khi phần tử chết chiếm ít nhất nửa. Mỗi lần nén tốn O(độ dài) và bỏ ít nhất
+/// độ dài / 2 phần tử, mỗi phần tử bị bỏ tối đa một lần, nên tổng chi phí nén ≤ 2 × số lần ghi. Sau
+/// mọi thao tác: độ dài vật lý < 2 × số phần tử sống, hoặc bằng 0.
+#[derive(Debug)]
+pub(crate) struct ByTexture<T> {
+    items: Vec<(TextureHandle, T)>,
+    /// Số phần tử sống của mỗi texture có phần tử.
+    counts: HashMap<TextureHandle, usize>,
+    /// Texture đã bỏ mà phần tử còn trong `items`.
+    dead: HashSet<TextureHandle>,
+    /// Số phần tử của các texture trong `dead`.
+    dead_items: usize,
+}
+
+impl<T> Default for ByTexture<T> {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            counts: HashMap::new(),
+            dead: HashSet::new(),
+            dead_items: 0,
+        }
+    }
+}
+
+impl<T> ByTexture<T> {
+    /// Ghi `item` của `texture` vào cuối. `texture` không được là texture đã bỏ (tay cầm đã huỷ
+    /// không bao giờ sống lại: bảng generational).
+    pub(crate) fn push(&mut self, texture: TextureHandle, item: T) {
+        debug_assert!(!self.dead.contains(&texture), "a removed texture came back");
+        self.items.push((texture, item));
+        *self.counts.entry(texture).or_insert(0) += 1;
+    }
+
+    /// Bỏ mọi phần tử của `texture`; trả số phần tử đã bỏ. O(1) khấu hao.
+    pub(crate) fn remove(&mut self, texture: TextureHandle) -> usize {
+        let Some(count) = self.counts.remove(&texture) else {
+            return 0;
+        };
+        self.dead.insert(texture);
+        self.dead_items += count;
+        if self.dead_items * 2 >= self.items.len() {
+            self.compact();
+        }
+        count
+    }
+
+    fn compact(&mut self) {
+        if self.dead_items > 0 {
+            let dead = &self.dead;
+            self.items.retain(|(texture, _)| !dead.contains(texture));
+            self.dead = HashSet::new();
+            self.dead_items = 0;
+        }
+    }
+
+    /// Lấy mọi phần tử sống theo thứ tự ghi và làm rỗng danh sách (không giữ dung lượng cũ).
+    pub(crate) fn take(&mut self) -> Vec<T> {
+        self.compact();
+        self.counts = HashMap::new();
+        std::mem::take(&mut self.items)
+            .into_iter()
+            .map(|(_, item)| item)
+            .collect()
+    }
+
+    /// Số phần tử sống.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.items.len() - self.dead_items
+    }
+
+    /// Độ dài vật lý (sống + chết chưa nén): phần bộ nhớ thật sự giữ.
+    #[cfg(test)]
+    pub(crate) fn footprint(&self) -> usize {
+        self.items.len()
     }
 }
 
@@ -457,6 +544,9 @@ struct TextureEntry<G> {
     creation: Creation,
     /// Định danh (revision) của lần tạo.
     created: u64,
+    /// Số lần [`Textures::take_damage`] đã chạy lúc tạo: bằng số hiện tại ⇔ texture tạo sau lần lấy
+    /// damage trước (mọi mục damage của nó còn trong bản ghi).
+    born: u64,
     /// Định danh (revision) của mọi thao tác đã nhận còn chờ kết quả GPU, kể cả lần tạo.
     outstanding: Vec<u64>,
     /// Lỗi GPU đầu tiên của một thao tác (chỉ đổi trạng thái công khai; byte vẫn giữ).
@@ -568,8 +658,10 @@ pub(crate) struct Textures<G> {
     max_dimension: u32,
     ledger: LedgerId,
     /// Bản ghi damage do tài nguyên: mọi lần revision đổi kể từ lần [`take_damage`](Self::take_damage)
-    /// trước. Chỉ [`record`](Self::record) ghi vào.
-    damage: Vec<ResourceDamage>,
+    /// trước. Chỉ [`record`](Self::record) ghi vào; chỉ [`record_destroy`](Self::record_destroy) bỏ.
+    damage: ByTexture<ResourceDamage>,
+    /// Số lần [`take_damage`](Self::take_damage) đã chạy.
+    takes: u64,
 }
 
 impl<G> Textures<G> {
@@ -580,7 +672,8 @@ impl<G> Textures<G> {
             table: ResourceTable::new(renderer),
             max_dimension,
             ledger: ledger.id(),
-            damage: Vec::new(),
+            damage: ByTexture::default(),
+            takes: 0,
         }
     }
 
@@ -598,29 +691,34 @@ impl<G> Textures<G> {
     /// Chỗ **duy nhất** nối revision vào damage: ghi `(texture, revision)` mỗi lần revision của
     /// texture đổi (tạo, cập nhật được nhận, `Failed`, huỷ).
     fn record(&mut self, texture: TextureHandle, revision: u64) {
-        self.damage.push(ResourceDamage { texture, revision });
+        self.damage
+            .push(texture, ResourceDamage { texture, revision });
     }
 
-    /// Damage của lần huỷ `texture` (lần tạo có revision `created`, lần huỷ có revision `revision`).
-    /// Texture tạo **sau** lần [`take_damage`](Self::take_damage) trước (mục lần tạo của nó còn trong
-    /// bản ghi) chưa khung nào vẽ và không khung nào vẽ được nữa: mọi mục của nó bị bỏ, không ghi mục
-    /// huỷ. Nhờ vậy bản ghi không lớn theo số vòng tạo/huỷ giữa hai lần lấy (Codex wpt2-r1 #1).
-    fn record_destroy(&mut self, texture: TextureHandle, created: u64, revision: u64) {
-        let born = ResourceDamage {
-            texture,
-            revision: created,
-        };
-        if self.damage.contains(&born) {
-            self.damage.retain(|d| d.texture != texture);
+    /// Damage của lần huỷ `texture` (lần huỷ có revision `revision`). Texture tạo **sau** lần
+    /// [`take_damage`](Self::take_damage) trước (`born`: mọi mục của nó còn trong bản ghi) chưa khung
+    /// nào vẽ và không khung nào vẽ được nữa: mọi mục của nó bị bỏ, không ghi mục huỷ. Nhờ vậy bản ghi
+    /// không lớn theo số vòng tạo/huỷ giữa hai lần lấy (Codex wpt2-r1 #1). O(1) khấu hao: biết
+    /// "sinh sau lần lấy trước" từ chính mục của texture, bỏ mục bằng [`ByTexture::remove`], không
+    /// quét bản ghi (Codex wpt2-r2 #4).
+    fn record_destroy(&mut self, texture: TextureHandle, born: bool, revision: u64) {
+        if born {
+            self.damage.remove(texture);
         } else {
             self.record(texture, revision);
         }
     }
 
-    /// Số mục trong bản ghi damage chưa lấy (chỉ test: kiểm bản ghi bị chặn).
+    /// Số mục sống trong bản ghi damage chưa lấy (chỉ test: kiểm bản ghi bị chặn).
     #[cfg(test)]
     pub(crate) fn damage_len(&self) -> usize {
         self.damage.len()
+    }
+
+    /// Độ dài vật lý của bản ghi damage (chỉ test: `< 2 × damage_len()` hoặc 0).
+    #[cfg(test)]
+    pub(crate) fn damage_footprint(&self) -> usize {
+        self.damage.footprint()
     }
 
     /// Đổi nội dung của `texture`: revision mới (bão hoà) và ghi damage cùng lúc.
@@ -632,7 +730,8 @@ impl<G> Textures<G> {
 
     /// Lấy và xoá bản ghi damage (đầu mỗi khung). Mỗi phần tử là một lần revision đổi, theo thứ tự.
     pub(crate) fn take_damage(&mut self) -> Vec<ResourceDamage> {
-        std::mem::take(&mut self.damage)
+        self.takes += 1;
+        self.damage.take()
     }
 
     /// Cạnh tối đa của texture.
@@ -708,6 +807,7 @@ impl<G> Textures<G> {
             bytes,
             creation: Creation::Pending(held),
             created,
+            born: self.takes,
             outstanding: vec![created],
             failure: None,
             gpu,
@@ -838,7 +938,7 @@ impl<G> Textures<G> {
         // và byte nằm lại trong sổ: đếm thừa, không bao giờ đếm thiếu.
         let removed = self.table.remove(texture.0)?;
         let entry = removed.value;
-        self.record_destroy(texture, entry.created, removed.revision);
+        self.record_destroy(texture, entry.born == self.takes, removed.revision);
         let ticket = match (entry.creation, committed) {
             // Đang chờ lần tạo: đối tượng đã tồn tại, nên byte đi qua cùng vòng đời giải phóng như
             // texture đã xác nhận, không hoàn trả thẳng.

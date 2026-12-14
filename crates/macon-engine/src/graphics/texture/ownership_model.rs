@@ -1170,6 +1170,11 @@ impl Run {
             self.changes.len(),
             "{context}: the damage record holds exactly the expected entries"
         );
+        let (live, footprint) = (self.store.damage_len(), self.store.damage_footprint());
+        assert!(
+            footprint < 2 * live || footprint == 0,
+            "{context}: {footprint} damage slots for {live} live entries"
+        );
         self.check(&context);
     }
 

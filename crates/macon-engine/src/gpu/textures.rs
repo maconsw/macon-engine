@@ -28,6 +28,10 @@
 //!   đa `MAX_OUTSTANDING_OPS` mục cho mỗi texture sống, và damage bị chặn theo số texture sống cộng
 //!   số texture sống ở lần công bố trước (xem `graphics::texture`). Không cần trần riêng: số texture
 //!   sống đã bị ngân sách và bảng giới hạn.
+//! - **Huỷ O(1) khấu hao (Codex wpt2-r2 #4).** Kết quả chờ và damage nằm trong `ByTexture` (bỏ theo
+//!   texture bằng bia mộ, nén khấu hao; độ dài vật lý < 2 × phần tử sống); huỷ chỉ bảo trì sổ khi
+//!   device đã mất. Bất biến và bảng "thứ được giữ → sổ → trần → ai giải phóng": `changes/WP-T2.md`
+//!   mục 8.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -35,8 +39,8 @@ use std::time::Duration;
 use crate::error::Error;
 use crate::graphics::image::DecodedImage;
 use crate::graphics::texture::{
-    BYTES_PER_TEXEL, PixelRegion, ResourceDamage, StatusChange, TextureFailure, TextureHandle,
-    TextureInfo, TextureOp, Textures, scratch_bytes, texture_bytes,
+    BYTES_PER_TEXEL, ByTexture, PixelRegion, ResourceDamage, StatusChange, TextureFailure,
+    TextureHandle, TextureInfo, TextureOp, Textures, scratch_bytes, texture_bytes,
 };
 use crate::resource::ledger::{NoPins, ResourceLedger};
 use crate::resource::table::next_renderer_id;
@@ -76,8 +80,8 @@ pub(crate) struct TextureStore {
     health: Arc<GpuHealth>,
     /// Đã báo mất device cho sổ.
     lost_noted: bool,
-    /// Kết quả GPU của từng thao tác đã nhận, chờ công bố.
-    results: Vec<(TextureOp, Result<(), TextureFailure>)>,
+    /// Kết quả GPU của từng thao tác đã nhận, chờ công bố (theo texture: huỷ bỏ được O(1) khấu hao).
+    results: ByTexture<(TextureOp, Result<(), TextureFailure>)>,
     /// Số lần GPU đã được biết là rảnh (mốc submit của sổ).
     idles: u64,
     /// Byte đã đưa cho `write_texture` mà GPU chưa được biết là đã chép xong (bản sao staging của
@@ -104,7 +108,7 @@ impl TextureStore {
             ledger,
             health,
             lost_noted: false,
-            results: Vec::new(),
+            results: ByTexture::default(),
             idles: 0,
             upload_pending: 0,
         }
@@ -257,7 +261,7 @@ impl TextureStore {
             self.note_idle();
         }
         let result = scope.map_or(Ok(()), |errors| self.classify(&errors));
-        self.results.push((op, result));
+        self.results.push(op.texture(), (op, result));
         Ok(op)
     }
 
@@ -309,12 +313,13 @@ impl TextureStore {
             self.note_idle();
         }
         let result = scope.map_or(Ok(()), |errors| self.classify(&errors));
-        self.results.push((op, result));
+        self.results.push(op.texture(), (op, result));
         Ok(())
     }
 
     /// Huỷ `texture` ở mọi trạng thái, kể cả sau mất device (`Ok`). Byte về sổ khi GPU rảnh lần kế
-    /// tiếp (`gpu_idle`), hoặc ngay nếu device đã mất.
+    /// tiếp (`gpu_idle`), hoặc ngay nếu device đã mất. O(1) khấu hao theo số texture (Codex wpt2-r2
+    /// #4): không quét kết quả chờ, bản ghi damage hay hàng chờ GPU của sổ.
     pub(crate) fn destroy(&mut self, texture: TextureHandle) -> Result<(), Error> {
         let destroyed = self
             .textures
@@ -323,11 +328,14 @@ impl TextureStore {
             .release(&mut self.ledger)
             .map_err(|rejected| rejected.error)?;
         // `resolve` bỏ mọi kết quả của texture đã huỷ: bỏ ngay, không giữ tới lần công bố.
-        self.results.retain(|(op, _)| op.texture() != texture);
+        self.results.remove(texture);
+        // Device còn sống: khoản vừa nộp chờ mốc `idles + 1`, chưa tới, nên bảo trì (quét mọi khoản
+        // chờ GPU của sổ) không trả được gì; byte về ở `gpu_idle`. Device đã mất: mọi khoản chờ đều
+        // xong, bảo trì trả hết (hàng chờ rỗng sau đó, nên vẫn O(1) khấu hao).
         if self.health.lost_message().is_some() {
             self.note_lost();
+            self.ledger.maintain();
         }
-        self.ledger.maintain();
         Ok(())
     }
 
@@ -347,7 +355,7 @@ impl TextureStore {
             self.note_lost();
         }
         let mut changes = Vec::new();
-        for (op, result) in std::mem::take(&mut self.results) {
+        for (op, result) in self.results.take() {
             let result = if lost {
                 result.and(Err(TextureFailure::DeviceLost))
             } else {
@@ -420,10 +428,11 @@ impl TextureStore {
         &self.ledger
     }
 
-    /// Số kết quả GPU và số mục damage chờ công bố (chỉ test: kiểm metadata bị chặn).
+    /// Độ dài vật lý của kết quả GPU và bản ghi damage chờ công bố (chỉ test: kiểm metadata bị
+    /// chặn; gồm cả phần tử của texture đã huỷ chưa nén).
     #[cfg(test)]
     pub(crate) fn metadata_len(&self) -> (usize, usize) {
-        (self.results.len(), self.textures.damage_len())
+        (self.results.footprint(), self.textures.damage_footprint())
     }
 }
 

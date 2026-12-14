@@ -814,6 +814,79 @@ fn a_thousand_create_destroy_cycles_do_not_leak() {
     assert!(t.slot_count() <= 1, "slots are reused");
 }
 
+/// `ByTexture` (Codex wpt2-r2 #4): giữ thứ tự ghi của phần tử sống; `remove` bỏ đúng mọi phần tử
+/// của một texture (lần hai bỏ 0); sau mọi thao tác độ dài vật lý < 2 × phần tử sống hoặc 0; `take`
+/// trả phần tử sống theo thứ tự và làm rỗng.
+#[test]
+fn by_texture_removes_a_texture_and_stays_compact() {
+    let mut l = ledger(1 << 20, 0);
+    let mut t = textures(&l);
+    let handles: Vec<TextureHandle> = (0..8)
+        .map(|_| create(&mut t, &mut l, &image(1, 1, [1, 2, 3, 255])).expect("create"))
+        .collect();
+    let mut list = ByTexture::default();
+    let mut expected = Vec::new();
+    let bounded = |list: &ByTexture<(usize, u32)>| {
+        let (live, footprint) = (list.len(), list.footprint());
+        assert!(
+            footprint < 2 * live || footprint == 0,
+            "{footprint} for {live} live"
+        );
+    };
+    for round in 0..3u32 {
+        for (i, &h) in handles.iter().enumerate() {
+            list.push(h, (i, round));
+            expected.push((i, round));
+        }
+    }
+    for i in [3usize, 0, 7, 5] {
+        assert_eq!(list.remove(handles[i]), 3, "texture {i}");
+        assert_eq!(list.remove(handles[i]), 0, "texture {i} again");
+        expected.retain(|&(j, _)| j != i);
+        assert_eq!(list.len(), expected.len());
+        bounded(&list);
+    }
+    assert_eq!(list.take(), expected, "live items in write order");
+    assert_eq!((list.len(), list.footprint()), (0, 0));
+    list.push(handles[1], (1, 9));
+    assert_eq!(list.take(), [(1, 9)]);
+}
+
+/// Codex wpt2-r2 #4, phần CPU: 10.000 texture đã có ở lần lấy damage trước bị huỷ trong cùng một
+/// khung (mỗi lần huỷ ghi đúng một mục, theo thứ tự huỷ), xen 10.000 texture sinh và huỷ trong khung
+/// đó (không để lại mục nào). Thời gian: bench `offscreen_texture_mass_destroy_timing`.
+#[test]
+fn mass_destroy_in_one_frame_records_each_published_texture_once() {
+    let mut l = ledger(1 << 30, 1 << 30);
+    let mut t = textures(&l);
+    let img = image(1, 1, [1, 2, 3, 255]);
+    let old: Vec<TextureHandle> = (0..10_000)
+        .map(|_| create(&mut t, &mut l, &img).expect("create"))
+        .collect();
+    for &h in &old {
+        t.resolve(op_of(h), Ok(()));
+    }
+    t.take_damage();
+    let mut expected = Vec::new();
+    for &h in &old {
+        let young = create(&mut t, &mut l, &img).expect("create");
+        let destroyed = t.destroy(&mut l, h, 1).expect("destroy");
+        expected.push(ResourceDamage {
+            texture: h,
+            revision: destroyed.revision(),
+        });
+        destroyed.release(&mut l).expect("confirm");
+        t.destroy(&mut l, young, 1)
+            .expect("destroy")
+            .release(&mut l)
+            .expect("confirm");
+        assert!(t.damage_footprint() < 2 * t.damage_len());
+    }
+    assert_eq!(t.take_damage(), expected);
+    l.complete_up_to(0, 1);
+    assert_eq!((l.used(), t.len()), (0, 0));
+}
+
 /// Codex wpt2-r1 #1: 100.000 vòng tạo (có lúc kèm cập nhật) rồi huỷ mà KHÔNG lấy damage: bản ghi
 /// damage không lớn theo số vòng (texture sinh và huỷ giữa hai lần lấy không để lại mục nào), còn mục
 /// của texture đã có ở lần lấy trước thì giữ đúng: lần lấy cuối có đúng cập nhật và lần huỷ của nó.
@@ -845,9 +918,9 @@ fn create_destroy_cycles_without_taking_damage_keep_the_record_bounded() {
             .expect("confirm");
         l.complete_up_to(0, cycle);
         assert_eq!(
-            t.damage_len(),
-            1,
-            "cycle {cycle}: only the update of `kept`"
+            (t.damage_len(), t.damage_footprint()),
+            (1, 1),
+            "cycle {cycle}: only the update of `kept`, nothing dead left behind"
         );
     }
     let destroyed = t.destroy(&mut l, kept, 100_001).expect("destroy");
