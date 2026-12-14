@@ -168,6 +168,10 @@ Ngữ nghĩa:
 - **`Blur`**: Gaussian σ trên ảnh nội dung (premultiplied, kẹp cạnh trong vùng target). Biên mở rộng theo QĐ-12. Cài đặt (kế hoạch WP-BLUR): tách hai pass, hạ độ phân giải `d` theo σ; API không lộ `d`.
 - **`DropShadow`**: lấy kênh alpha của ảnh hiện tại, mờ σ, dịch `offset`, nhân `color` (cả alpha), ghép **dưới** ảnh. Không có `spread` (nới alpha của nội dung bất kỳ cần phép giãn hình thái, ngoài phạm vi; bóng có spread của hình chữ nhật dùng QĐ-2).
 - **`ColorMatrix`**: ma trận 4×5 hàng chính (như `feColorMatrix`), áp lên **RGBA không nhân alpha, tuyến tính**, rồi kẹp `[0, 1]` và nhân alpha lại. **Pixel có alpha 0 giữ nguyên trong suốt** (khác `feColorMatrix`, nơi cột hằng số của hàng alpha tô được cả vùng lọc): nhờ vậy `ColorMatrix` không nở biên (QĐ-12) và ảnh không phụ thuộc cỡ target. Hàm dựng: `identity`, `saturate(s)`, `brightness(b)`, `contrast(c)`, `grayscale(g)`, `then(other)` (ghép). Phần tử không hữu hạn ⇒ ma trận đồng nhất.
+  - **Định nghĩa chính xác** (theo nhận xét P2 của chủ dự án, 2026-12-14; Q22): với mỗi pixel premultiplied tuyến tính `(R, G, B, A)`: (1) `A = 0` ⇒ ra `(0, 0, 0, 0)`, dừng; (2) bỏ nhân alpha: `c = (R/A, G/A, B/A, A)`; (3) nhân ma trận 4×5 hàng chính (20 phần tử, cột thứ 5 là hằng số): `c'ᵢ = Σⱼ m[5i + j] · cⱼ + m[5i + 4]`; (4) kẹp từng kênh của `c'` vào `[0, 1]`; (5) nhân alpha lại: `(c'₀ · c'₃, c'₁ · c'₃, c'₂ · c'₃, c'₃)`. Tính bằng `f32` trong shader; tham chiếu CPU dùng `f64` cùng các bước.
+  - **Nhiều `ColorMatrix` liên tiếp trong danh sách: KHÔNG gộp.** Mỗi phần tử là một lượt đủ năm bước trên, có kẹp và nhân alpha riêng. Lý do: nhân hai ma trận trước bỏ mất phép kẹp ở giữa, nên ảnh khác khi kết quả trung gian ra ngoài `[0, 1]` (vd. `brightness(2)` rồi `brightness(0,5)` trên kênh 0,8: lần lượt cho 0,5; tích ma trận cho 0,8). Không gộp vẫn không thêm pass: các `ColorMatrix` cuối danh sách cùng chạy trong pass ghép, shader áp lần lượt (tối đa `MAX_EFFECTS_PER_LAYER` ma trận trong uniform).
+  - **`then(next)`** là phép nhân ma trận **do ứng dụng chọn**: cho **một** `ColorMatrix` (một lần kẹp). Rustdoc ghi rõ `a.then(b)` khác `[a, b]` khi trung gian ra ngoài `[0, 1]`. Bão hoà và độ sáng của `BackdropFilter` (QĐ-5) là một ma trận tích như vậy (một lần kẹp).
+  - Test: X16 (mục 8).
 - **`Noise`**: hạt đơn sắc trung bình 0, biên độ `amount ∈ [0, 1]`, cộng vào RGB premultiplied theo tỷ lệ alpha (không đổi alpha, không tô vùng trong suốt). Giá trị hạt là hàm băm của `(toạ độ pixel vật lý tương đối với một gốc neo, seed)`. **Gốc neo** là góc trên-trái của hình lớp (nếu có) hoặc của biên nội dung **chưa cắt** theo clip tổ tiên, làm tròn về pixel nguyên; không phải góc của vùng target (vùng target bị clip tổ tiên cắt, nên hạt sẽ trượt khi bảng cuộn qua mép clip). Tất định, không đồng hồ, không RNG hệ thống (K10); hạt đi cùng lớp khi lớp di chuyển nguyên pixel, đứng yên khi nội dung phía sau cuộn (Q16).
 - **Gộp pass:** `ColorMatrix` và `Noise` nằm **cuối** danh sách (sau mọi `Blur`/`DropShadow`) được gộp vào pass ghép, không thêm pass (kế hoạch WP-GLASS). Đứng trước một `Blur`/`DropShadow` thì chạy thành pass riêng (đếm `effect_passes`), để thứ tự danh sách luôn đúng nghĩa; khi đó chúng có phương án lùi riêng (QĐ-8).
 - Tối đa `MAX_EFFECTS_PER_LAYER` bộ lọc nội dung (đề xuất 4, Q17); vượt ⇒ lỗi khi dựng (QĐ-9).
@@ -260,7 +264,7 @@ Một biến thể mới, cộng thêm: **`Error::InvalidEffect(String)`** (Q13)
 - Không hiệu ứng nào của ADR này đọc texture của ứng dụng (bản đồ dịch chuyển đã hoãn, QĐ-7), nên không dùng hợp đồng `Pending/Ready/Failed` của ADR 0013.
 - **Không thêm API Native-only.**
 - Mã cài đặt tuân K10: không `Instant::now` (hạn thử lại lấy từ `Clock` của `runtime::time`), nhiễu không dùng RNG hệ thống, không luồng, không đọc tệp.
-- Shader WGSL phải hợp lệ trên WebGPU (ADR 0018 QĐ-7). Gradient đọc stop từ storage buffer chỉ đọc trong fragment (kế hoạch WP-GRAD): giới hạn storage buffer mỗi stage của WebGPU **chưa kiểm** so với `Limits::default()` của wgpu.
+- Shader WGSL phải hợp lệ trên WebGPU (ADR 0018 QĐ-7). Gradient đọc stop từ storage buffer chỉ đọc trong fragment (kế hoạch WP-GRAD): giới hạn storage buffer mỗi stage của WebGPU **chưa kiểm** so với `Limits::default()` của wgpu; phải kiểm **trước** WP-GRAD (mục 8.1, ĐO-WEBGPU).
 
 ### QĐ-12 — Biên cộng dồn của chuỗi hiệu ứng: một hàm `effect_chain_bounds`
 
@@ -316,6 +320,8 @@ pub(crate) fn effect_chain_bounds(base: PixelBox, shape: Option<PixelBox>, chain
 Vị trí: `graphics/effect.rs` mới (`pub mod effect;` trong `graphics/mod.rs`, cạnh `gradient`, `path`) cho tham số hiệu ứng và bóng; `display_list.rs` cho `RectPrimitive`, `LayerPrimitive`, `LayerShape`, `CacheHint`, `LayerId`. Không kiểu nào chứa hay nhắc kiểu `wgpu`/`winit`. Mọi struct tham số là `Copy` (trừ khi ghi khác), `#[non_exhaustive]`, trường công khai chỉ để đọc; dựng bằng `new`/`css`/`with_*`. Giá trị được kẹp ở hàm dựng **và** lại ở lúc vẽ (vì trường công khai có thể bị gán thẳng), như `effective_*` của `RectPrimitive`.
 
 ### 4.1 Hằng
+
+Mọi hằng `MAX_*` dưới đây là **ĐỀ XUẤT**: chốt bằng benchmark ở WP tương ứng (mục 8.1), **không freeze** cùng ADR này (nhận xét P2 của chủ dự án, 2026-12-14). Đổi số trước khi freeze không cần sửa ADR, chỉ cần số đo trong mô tả PR.
 
 ```rust
 // graphics/effect.rs
@@ -626,7 +632,9 @@ Thời gian GPU timestamp trên RTX 5060, p95 của 200 khung sau 5 khung khởi
 | Cache | khung trúng cache, 4 bảng | ≤ 0,1 ms | mỗi bảng = biên × 4 B | WP-FXCACHE |
 
 - Dung sai golden (kế hoạch, chờ Q3, Q4): gradient ≤ 3/255; bóng rect sắc ≤ 3/255, rect bo góc ≤ 6/255; blur `d = 1` ≤ 3/255, `d > 1` max ≤ 8/255 và trung bình ≤ 1/255; glass/refraction: golden khoá hồi quy GPU-vs-GPU ≤ 3/255 + bất biến số.
-- Giới hạn của ADR này (`MAX_*`) cũng là **đề xuất chưa đo**; số chốt sau mốc thị giác (Q9, Q17).
+- Giới hạn của ADR này (`MAX_*`) cũng là **đề xuất chưa đo**, **không freeze** cùng ADR; số chốt bằng benchmark và sau mốc thị giác (Q9, Q17, mục 8.1).
+- **Bộ nhớ display list khi `RectPrimitive` bỏ `Copy`** (QĐ-2 (A), Q12): chưa có số, nên **không** đặt ngân sách "không tăng quá X" (không có cơ sở). WP-GRAD **báo số** trước và sau: `size_of::<RectPrimitive>()`, `size_of::<Primitive>()`, và RAM của một display list lớn (mục 8.1, ĐO-RAM). Quyết định `Option<Box<Paint>>` (R-2) dựa trên số đó.
+- **σ lớn ở `d = 8` với nhân rộng** (hàng "64 < σ ≤ 256 px"): chưa có ngân sách ms. Đo trên RTX 5060 (mục 8.1, ĐO-SIGMA), ưu tiên thấp.
 
 ---
 
@@ -661,8 +669,21 @@ Thời gian GPU timestamp trên RTX 5060, p95 của 200 khung sau 5 khung khởi
 | X13 | σ lớn ở scale > 1 (QĐ-1, QĐ-8): `Blur` và `Backdrop` σ = 64 dp ở scale 2 (128 px) ⇒ chạy ở `d = 8`, khớp tham chiếu CPU Gaussian σ = 128 px trong dung sai `d > 1`, `effects_degraded` = 0, `effects_skipped` = 0, `passes` bằng cảnh σ = 32 dp ở scale 2 (64 px, `d = 8`). Scale 5, σ = 64 dp (320 px, bị kẹp) ⇒ ảnh bằng cảnh σ = 51,2 dp ở scale 5 (256 px) (`max_channel_diff == Some(0)`), bộ đếm bằng nhau. Ép thiếu tài nguyên ở σ = 128 px ⇒ lùi ngay (không bậc hạ), `effects_skipped` đúng giá trị | GPU lavapipe + CPU | WP-BLUR, WP-BACKDROP |
 | X14 | Biên cộng dồn (QĐ-12). **(a) Công thức tay:** `base` `[0, 0, 100, 100]`, scale 1, `[Blur(σ 10), DropShadow(offset (0, 4), σ 8)]` ⇒ `insets` = `(r₁₀ + r₈, r₁₀ + r₈ − 4, r₁₀ + r₈, r₁₀ + r₈ + 4)` với `rσ = reach(σ)` (bằng `(54, 50, 54, 58)` khi `reach = 3σ`); thêm ca `offset` âm, `offset` lẻ pixel, scale 1,5 và 2, bóng ngoài `RectPrimitive` có `spread` âm/dương, bóng trong (lề 0), `ColorMatrix`/`Noise` (lề 0), `Backdrop` + `Refraction` (`backdrop_read` = hình ⊕ (`reach(σ_b)` + `⌈Δmax × scale⌉`)). **(b) Ngẫu nhiên** (PRNG tự viết, seed cố định, không thêm dependency): chuỗi 1..`MAX_EFFECTS_PER_LAYER` bộ lọc nội dung với σ, offset, scale và nội dung ngẫu nhiên; mô hình CPU tham chiếu (CPU-REF-BLUR, CPU-REF-SHADOW của kế hoạch: Gaussian `f64`, cắt nhân đúng như cài đặt, không lượng tử) ⇒ mọi pixel có giá trị khác 0 nằm trong `paint`; với GPU lavapipe, mọi pixel đổi so với ảnh không có lớp nằm trong `paint`. **(c) Thứ tự:** đảo thứ tự hai bộ lọc ⇒ `insets` bằng nhau (cộng dồn giao hoán) **và** ảnh khác nhau; tính tuần tự bằng tính tổng. **(d) Đột biến:** thay tổng bằng max, chỉ lấy bước cuối, bỏ phần dịch `offset`, đổi dấu `dx`/`dy`, quên `spread` ⇒ (a) hoặc (b) phải đỏ (ghi kết quả từng đột biến trong mô tả PR). **(e) Dùng chung:** quad bóng của `RectPrimitive`, damage khi đổi tham số (cũ ∪ mới), culling và vùng target đều lấy từ `effect_chain_bounds` (test đặt giá trị cho từng nơi trên cùng cảnh) | CPU + GPU lavapipe | WP-SHADOW (bóng), WP-LAYER, WP-BLUR |
 | X15 | Lỗi GPU sau cấp phát (QĐ-9 bảng 2), dùng điểm tiêm lỗi sau cấp phát của ADR 0015 (T-ledger, T-pin): **(b)** đường khung native (không cần cửa sổ: ở mức hàm kết quả khung như test của `gpu/frame.rs`, và runtime headless) tiêm OOM vào scope của khung có lớp `Blur` ⇒ `ResourceExhausted`, `PresentedWithError`, có `PlatformEvent::Frame`; `effects_skipped` của khung đó bằng số lúc lập kế hoạch (0); khung kế (đồng hồ giả, tới `QualityRetry`) vẽ toàn khung, phần tử từng `deficient` được thử lại; không vòng OOM (đếm số khung trong 60 s đồng hồ giả ≤ `N_RETRY_MAX + 1`). **(c)** offscreen ⇒ `Err(Error::Budget)`, lần `render` sau `Ok`. **(e)** tiêm validation ⇒ `GpuError`/`Err(Error::Device)`, **không** thử lại theo QĐ-15, `effects_degraded` không tăng. **(d)** web: mô phỏng kết quả scope tới trễ 1 và 2 lượt (bộ giả `FrameCheck` của E-W1b) ⇒ hạ/lùi áp từ khung đầu tiên mã hoá sau khi kết quả tới, không sớm hơn; chạy khi E-W1b có | GPU lavapipe + CPU | WP-LAYER, WP-BLUR; (d) sau E-W1b |
+| X16 | `ColorMatrix` (QĐ-6): **(a)** kênh tuyến tính 0,8, alpha 0,5: danh sách `[brightness(2), brightness(0,5)]` ⇒ 0,5; một phần tử `brightness(2).then(brightness(0,5))` ⇒ 0,8 (tham chiếu CPU `f64`, ≤ 1/255 sau lượng tử); **(b)** ma trận có hằng số ở hàng alpha (`m[19] = 1`) trên pixel trong suốt ⇒ vẫn `(0, 0, 0, 0)`, biên lớp không đổi; **(c)** `IDENTITY` trên ảnh premultiplied alpha bất kỳ ⇒ khớp ảnh gốc ≤ 1/255; **(d)** hai `ColorMatrix` cuối danh sách ⇒ `effect_passes` không tăng so với một; **(e)** đột biến: cài đặt gộp ma trận của danh sách ⇒ (a) đỏ; bỏ kẹp ⇒ (a) đỏ; áp lên premultiplied ⇒ (c) hoặc ca alpha 0,5 đỏ | CPU + GPU lavapipe | WP-GLASS (gộp pass), WP-LAYER |
 
 Mỗi tệp test GPU mới thêm đúng một dòng `GPU_TESTS`. Test GPU chạy tuần tự.
+
+### 8.1 Đo và kiểm ngoài CI (theo nhận xét P2 của chủ dự án, 2026-12-14)
+
+Không mục nào dưới đây là cổng CI (K11: CI chỉ dùng bộ đếm tất định). Kết quả ghi vào `docs/research/` và mô tả PR của WP.
+
+| # | Việc | Khi nào | Cách làm | Kết quả phải có | Ưu tiên |
+|---|---|---|---|---|---|
+| ĐO-RAM | Bộ nhớ khi `RectPrimitive` bỏ `Copy` và mang `paint`, `shadow`, `inner_shadow` | WP-GRAD, **trước** bước phá API (mục 7 bước 2) | Test CPU in `size_of::<RectPrimitive>()`, `size_of::<Primitive>()`, `size_of::<Option<Paint>>()` trước/sau; display list 10.000 và 100.000 hình (một nửa có gradient 8 stop dùng chung `Arc`) đo RAM = `len × size_of::<Primitive>()` + heap của bảng stop (đếm theo `Arc` duy nhất) | Bảng số trước/sau; **chỉ báo số**, không trần (không có cơ sở); đề xuất có/không `Box` cho chủ dự án | Cao (chặn bước phá API) |
+| ĐO-WEBGPU | Giới hạn storage buffer cho stop gradient đọc trong fragment | **Trước** WP-GRAD | Native: in `adapter.limits()` và `device.limits()` (trường `max_storage_buffer_binding_size`, `max_storage_buffers_per_shader_stage`) trên lavapipe, WARP, RTX 5060. Lưu ý: engine xin device với `..Default::default()` (`gpu/surface.rs:65-68`, `offscreen.rs:183`, `gpu/context.rs:285`), nên giới hạn **hiệu lực** là `Limits::default()` của wgpu, không phải của adapter. Web: trong devtools của Chrome/Edge/Firefox, `(await navigator.gpu.requestAdapter()).limits.maxStorageBufferBindingSize` và `.maxStorageBuffersPerShaderStage`; kiểm thêm chế độ tương thích (compatibility mode) nếu trình duyệt có, vì chế độ đó có thể không cho storage buffer ở fragment | Bảng giới hạn theo nền tảng; xác nhận buffer paint của một khung (`MAX_FRAME_PAINT_STOPS` × 20 B, QĐ-8) và số binding của pipeline gradient nằm trong `Limits::default()`; nếu không, WP-GRAD đổi thiết kế (uniform/texture stop) **trước** khi viết shader | Cao (chặn WP-GRAD) |
+| ĐO-SIGMA | Chi phí nhân Gaussian rộng ở `d = 8` (σ_px 64..256, nhân tới σ 32 px ở độ phân giải hạ, QĐ-8) | Sau WP-BLUR | Chạy trên RTX 5060 qua `gpu-run` (máy của chủ dự án, theo lịch Q7), timestamp GPU p95 200 khung sau 5 khung khởi động, 1080p/1440p, σ_px 64, 128, 192, 256 | Bảng ms; nếu đắt thì hạ `MAX_BLUR_SIGMA_PX` (Q17) | Thấp |
+| ĐO-MAX | Chốt các `MAX_*` (4.1) và `MAX_BLUR_SIGMA_PX`, `MAX_FRAME_PAINT_STOPS` | WP tương ứng | Benchmark ở WP (cảnh mục 6) và test biên | Số chốt trong mô tả PR; ADR không freeze số | Trung bình |
+| MC-GLASS | Kiểm trực quan preset `glass` trên nền **sáng** và **tối** (light/dark) | M-V3 | Mục mới trong ma trận kiểm tay (`MANUAL-CHECKS.md`, cùng cách ADR 0018 dùng cho IME); ảnh chụp cảnh mẫu trên nền sáng, tối và nền ảnh nhiều chi tiết; **cần người nhìn**, không tự động được | Chủ dự án hoặc người được chỉ định ghi đạt/không đạt và giá trị preset chốt (4.4) | Trung bình |
 
 ---
 
@@ -672,10 +693,10 @@ Mỗi tệp test GPU mới thêm đúng một dòng `GPU_TESTS`. Test GPU chạy
 - **Làn mã:** phần API (`display_list.rs`, `graphics/effect.rs`, `error.rs`) chạm cùng tệp với WP-GRAD/WP-SHADOW (làn L-DRAW của kế hoạch). Đề xuất: mỗi WP thêm đúng phần API nó vẽ được (WP-GRAD: `paint`; WP-SHADOW: `BoxShadow`; WP-LAYER: `Layer`, `Blur`/`DropShadow` khai báo nhưng chưa có thì lùi …). **Không** công khai kiểu mà engine chưa vẽ được, trừ khi phương án lùi của nó đã cài và có test (để API không hứa điều chưa làm).
 - **Rủi ro:**
   - R-1 Bỏ `Copy` của `RectPrimitive` làm vỡ mã macon-ui (gồm mã thư viện `widgets/tabs.rs:1130`) và test của engine (mục 1.4), có thể cả chỗ chưa thấy (chưa biên dịch thử).
-  - R-2 Kích thước `Primitive` tăng khi `RectPrimitive` mang `Option<Paint>` và hai bóng; list lớn tốn bộ nhớ hơn (chưa đo `size_of`). Giảm: đo ở WP-GRAD; nếu đáng kể, đổi `paint` sang `Option<Box<Paint>>` trước khi freeze.
+  - R-2 Kích thước `Primitive` tăng khi `RectPrimitive` mang `Option<Paint>` và hai bóng; list lớn tốn bộ nhớ hơn (chưa đo `size_of`). Giảm: đo và báo số ở WP-GRAD (ĐO-RAM, mục 8.1), trước khi bỏ `Copy`; nếu đáng kể, đổi `paint` (và bóng) sang `Option<Box<..>>` trước khi freeze. "Đáng kể" do chủ dự án quyết trên số đo, ADR không đặt trần trước.
   - R-3 Ngữ nghĩa gốc backdrop (QĐ-5) làm người dùng ngạc nhiên khi bọc kính trong lớp mờ dần. Giảm: rustdoc, ví dụ 5.3, test X6.
   - R-4 Hiệu ứng thẩm mỹ (glass, refraction) cần vài vòng chỉnh; tham số preset đổi sau khi đã công khai. Giảm: preset ghi rõ "giá trị có thể đổi giữa các bản 0.x"; tham số tường minh (`new` + `with_*`) là hợp đồng, preset thì không.
-  - R-5 `MAX_*` chọn trước khi có số đo. Giảm: số trong hằng, có test biên, đổi là cộng thêm/nới (nới trần không phá mã).
+  - R-5 `MAX_*` chọn trước khi có số đo. Giảm: ghi là đề xuất, không freeze cùng ADR (4.1); chốt bằng benchmark (mục 8.1); số trong hằng, có test biên, đổi là cộng thêm/nới (nới trần không phá mã).
 
 ---
 
@@ -751,13 +772,18 @@ Không thấy mâu thuẫn nào khác khi đối chiếu các QĐ của ADR 0013
 ## Chưa kiểm
 
 - Mọi số ms/MiB ở mục 6 và mọi `MAX_*`, `SIGMA_IDENTITY_PX`, `MAX_FRAME_PAINT_STOPS`, giá trị preset `glass`: đề xuất, chưa đo, chưa xem bằng mắt.
-- Chi phí và chất lượng của nhân Gaussian rộng (σ tới 32 px) ở `d = 8` cho σ > 64 px (QĐ-8, M-24): chưa đo, chưa so golden.
-- `size_of::<Primitive>()` trước và sau khi `RectPrimitive` mang `Option<Paint>` và hai `Option<BoxShadow>`: chưa đo.
+- Chi phí và chất lượng của nhân Gaussian rộng (σ tới 32 px) ở `d = 8` cho σ > 64 px (QĐ-8, M-24): chưa đo, chưa so golden (ĐO-SIGMA).
+- `size_of::<Primitive>()` và RAM display list trước và sau khi `RectPrimitive` mang `Option<Paint>` và hai `Option<BoxShadow>`: chưa đo (ĐO-RAM).
 - macon-ui ngoài `tests/engine_contract.rs:177-185` có dựa vào `RectPrimitive: Copy` hay không: chưa biên dịch thử.
 - Bán kính bóng khi `spread ≠ 0` khác công thức CSS ở `r < |spread|`: chưa so với trình duyệt.
 - Lớp vẽ thẳng (QĐ-3) cho ảnh bằng lớp qua target trong dung sai 8 bit: suy từ đại số blend premultiplied, chưa chạy.
 - Ngữ nghĩa gốc backdrop của CSS Filter Effects 2 được mô tả theo hiểu biết của người viết, chưa đối chiếu từng chữ với đặc tả.
-- Giới hạn storage buffer trong fragment trên WebGPU so với `Limits::default()` của wgpu 31: chưa kiểm.
+- Giới hạn storage buffer trong fragment trên WebGPU so với `Limits::default()` của wgpu 31: chưa kiểm (ĐO-WEBGPU, trước WP-GRAD).
+- Preset `glass` trên nền sáng và tối: chưa xem bằng mắt (MC-GLASS).
+- `reach(σ)` thật của cài đặt WP-BLUR (cắt nhân, hạ mẫu, lọc khi phóng lại) ở `d = 8` (QĐ-12): chưa có cài đặt; X14 (b) kiểm.
+- Đường nối của trường `Δ` trên phân giác góc bo khi `bevel` lớn hơn bán kính góc (QĐ-7): chưa xem.
+- Hành vi thật của các đường lỗi GPU ở QĐ-9 bảng 2 (vị trí `present` so với xét lỗi, kết quả khung): đọc mã `main`, chưa chạy; phần web dựa trên ADR 0018 QĐ-9, chưa có mã.
+- Quy tắc độ sâu của QĐ-3 dựa trên mã PR #101 ở `46b1913` (chưa merge); nếu #101 đổi trước khi merge thì QĐ-3 phải đối chiếu lại.
 - Mọi ví dụ ở mục 5 chưa biên dịch (chữ ký là đề xuất).
 
 ## Lịch sử
