@@ -1,18 +1,57 @@
 //! Render target bền vững `R` trên adapter thật (lavapipe/WARP; `MACON_REQUIRE_GPU=1` ở CI): oracle ảnh
 //! (bộ vẽ có `R` và bộ vẽ cờ tắt cho cùng ảnh từng byte), cờ tắt không đổi gì, byte `R` trong sổ cái,
-//! các sự kiện thật của bảng QĐ-9.1 (đổi cỡ, mất device, hạn mức tụt, trần cứng, lỗi scope, atlas đầy),
-//! thứ tự trần cứng/sổ, trạng thái ổn định. Bảng: `changes/E-D3.md` mục 5.2.
+//! các sự kiện thật của bảng QĐ-9.1 (đổi cỡ, mất device, hạn mức tụt, trần cứng, lỗi scope, atlas
+//! đầy), thứ tự trần cứng/sổ, trạng thái ổn định; phép nhận chỗ (`gpu/admit.rs`): `R` bị thả TRƯỚC khi
+//! tạo atlas màu / texture viewport / texture của ứng dụng hay bỏ primitive, kiểm bằng nhật ký thứ tự và đỉnh
+//! tổng GPU, cùng đột biến. Bảng: `changes/E-D3.md` mục 5.2.
 //!
 //! Test GPU tích hợp mới cần một dòng trong `GPU_TESTS` của CI (cấm sửa `.github` trong WP này), nên các
 //! test ở đây là test đơn vị của crate (chạy trong `cargo test --workspace`). Mỗi test bật
 //! `test_watchdog` ở dòng đầu.
 
 use super::*;
-use crate::display_list::{RectPrimitive, ViewportPrimitive};
+use crate::display_list::{RectPrimitive, TextPrimitive, ViewportPrimitive};
 use crate::geometry::{Point, Rect};
+use crate::gpu::AdmitItem;
+use crate::gpu::admit_log::{self, Log, Step};
 use crate::memory::{CacheKind, MemoryPressure};
 use crate::profile::{DirectReason, RenderPath, SceneTargetState};
 use crate::resource::ResourceStats;
+use crate::text::TextStyle;
+
+/// Font chỉ có emoji màu (CBDT): mọi glyph cần atlas màu 4 MiB.
+const EMOJI: &[u8] = include_bytes!("../../tests/fonts/MaconTestEmoji.ttf");
+
+/// `R` bị thả TRƯỚC bước đầu tiên khớp `pred` trong nhật ký nhận chỗ (và bước đó có mặt).
+fn shed_before(log: &Log, pred: impl Fn(Step) -> bool) -> Result<(), String> {
+    let step = log
+        .first(pred)
+        .ok_or_else(|| format!("thiếu bước trong nhật ký {:?}", log.steps))?;
+    match log.first(|s| s == Step::Shed) {
+        Some(shed) if shed < step => Ok(()),
+        _ => Err(format!(
+            "R không được thả trước bước {step}: {:?}",
+            log.steps
+        )),
+    }
+}
+
+/// Không bước nào được nhận mà tổng GPU vượt trần, kể cả khi `R` còn giữ.
+fn never_over(log: &Log) -> Result<(), String> {
+    if log.over > 0 {
+        return Err(format!("{} bước vượt trần: {:?}", log.over, log.steps));
+    }
+    if let Some((peak, max)) = log.peak_with_scene
+        && peak > max
+    {
+        return Err(format!("đỉnh {peak} > trần {max} khi R còn"));
+    }
+    Ok(())
+}
+
+fn check(ok: bool, what: &str) -> Result<(), String> {
+    if ok { Ok(()) } else { Err(what.to_owned()) }
+}
 
 fn renderer(retained: bool) -> Option<OffscreenRenderer> {
     let config = OffscreenConfig::new()
@@ -460,10 +499,10 @@ fn retained_target_is_shed_before_any_primitive() {
     assert_eq!(frame_of(&on), (FULL, None, SceneTargetState::Valid, R256));
 }
 
-/// Đích vừa cả khi có `R`, nhưng instance của khung thì chỉ vừa khi không có `R`: việc dựng không tính `R`
-/// (không hình nào bị bỏ), rồi `R` bị bỏ sau khi dựng (`HardBudget`), khung đi D.
+/// Đích vừa cả khi có `R`, nhưng instance của khung thì chỉ vừa khi không có `R`: hình đầu tiên cần chỗ của
+/// `R` làm `R` bị thả (phép nhận chỗ) rồi được nhận, không hình nào bị bỏ, khung đi D.
 #[test]
-fn retained_target_is_shed_after_building_when_instances_need_room() {
+fn retained_target_is_shed_while_building_when_instances_need_room() {
     let _watchdog = crate::gpu::test_watchdog();
     let Some((mut on, mut off)) = pair() else {
         return;
@@ -476,9 +515,19 @@ fn retained_target_is_shed_after_building_when_instances_need_room() {
     let budget = tight_budget(&mut off, &list, R256 + 64 * 1024);
     on.set_budget(budget);
     off.set_budget(budget);
+    admit_log::start();
     let a = on.render(&list, size, 1.0, Color::BLACK, None).unwrap();
+    let log = admit_log::take();
     let b = off.render(&list, size, 1.0, Color::BLACK, None).unwrap();
     same(&a, &b, "instance cần chỗ của R");
+    assert_eq!(log.count(|s| s == Step::Shed), 1, "{:?}", log.steps);
+    assert_eq!(
+        log.count(|s| matches!(s, Step::Deny(_))),
+        0,
+        "{:?}",
+        log.steps
+    );
+    never_over(&log).unwrap();
     assert_eq!(frame_of(&on).1, Some(DirectReason::NoBudget));
     assert_eq!(on.scene_ledger(), (Some(0), false));
     let s = on.resource_stats();
@@ -509,13 +558,17 @@ fn retained_target_is_shed_before_a_viewport_texture() {
     let budget = tight_budget(&mut off, &plain, R256 + 8 * 1024);
     on.set_budget(budget);
     off.set_budget(budget);
+    admit_log::start();
     let a = on
         .render(&with_viewport, size, 1.0, Color::BLACK, None)
         .unwrap();
+    let log = admit_log::take();
     let b = off
         .render(&with_viewport, size, 1.0, Color::BLACK, None)
         .unwrap();
     same(&a, &b, "viewport cần chỗ của R");
+    shed_before(&log, |s| s == Step::Grant(AdmitItem::Viewport)).unwrap();
+    never_over(&log).unwrap();
     let s = on.resource_stats();
     assert_eq!(
         s.diagnostics.viewports_skipped, 0,
@@ -659,37 +712,294 @@ fn retained_atlas_retry_reseeds() {
     assert_eq!(frame_of(&on).2, SceneTargetState::Valid);
 }
 
-/// Primitive bị bỏ vì ngân sách: `R` đã bị bỏ trước (không vừa cả khi không có `R`), khung lỗi `Budget` như
-/// trước; trả ngân sách ⇒ khung kế F.
+/// Primitive bị bỏ vì ngân sách: `R` đã bị thả TRƯỚC hình đầu tiên bị bỏ (nhật ký: `Shed` trước `Deny`),
+/// khung lỗi `Budget` như trước; trả ngân sách ⇒ khung kế F.
+fn dropped_rects_scenario() -> Result<(), String> {
+    let Some(mut on) = renderer(true) else {
+        return Ok(());
+    };
+    let size = Size::new(16.0, 16.0);
+    on.render(&small_list(), size, 1.0, Color::BLACK, None)
+        .map_err(|e| e.to_string())?;
+    const MIB: u64 = 1024 * 1024;
+    on.set_budget(ResourceBudget::new(8 * MIB, 8 * MIB));
+    let big = grid(200_000, 400);
+    admit_log::start();
+    let result = on.render(&big, size, 1.0, Color::BLACK, None);
+    let log = admit_log::take();
+    check(matches!(result, Err(Error::Budget(_))), "phải lỗi Budget")?;
+    check(
+        on.resource_stats().diagnostics.rects_dropped > 0,
+        "phải có hình bị bỏ",
+    )?;
+    shed_before(&log, |s| s == Step::Deny(AdmitItem::Rect))?;
+    never_over(&log)?;
+    check(
+        on.scene_ledger() == (Some(0), false),
+        "R phải bị bỏ trước primitive",
+    )?;
+    on.set_budget(ResourceBudget::default());
+    on.render(&small_list(), size, 1.0, Color::BLACK, None)
+        .map_err(|e| e.to_string())?;
+    check(
+        frame_of(&on) == (FULL, None, SceneTargetState::Valid, 16 * 16 * 4),
+        "trả ngân sách phải F",
+    )
+}
+
 #[test]
 fn retained_dropped_primitives_shed_the_target_first() {
+    let _watchdog = crate::gpu::test_watchdog();
+    dropped_rects_scenario().unwrap();
+}
+
+/// Atlas màu (4 MiB, tạo lười ở glyph màu đầu tiên) chỉ vừa khi không có `R` (Codex ed3a-r1 #1): `R` bị thả
+/// TRƯỚC khi tạo atlas (nhật ký: `Shed` trước `Grant(ColorAtlas)`), tổng GPU không vượt trần lúc nào; không
+/// glyph nào bị bỏ, ảnh và chẩn đoán bằng bộ vẽ cờ tắt.
+fn color_atlas_scenario() -> Result<(), String> {
+    let Some((mut on, mut off)) = pair() else {
+        return Ok(());
+    };
+    let mut text_on = TextSystem::with_font_data(EMOJI.to_vec()).unwrap();
+    let mut text_off = TextSystem::with_font_data(EMOJI.to_vec()).unwrap();
+    let size = Size::new(256.0, 256.0);
+    let mut list = small_list();
+    list.push_text(TextPrimitive::new(
+        Point::new(4.0, 30.0),
+        "😀",
+        Color::BLACK,
+        TextStyle::new(24.0),
+    ));
+    let err = |e: Error| e.to_string();
+    on.render(&small_list(), size, 1.0, Color::BLACK, None)
+        .map_err(err)?;
+    check(
+        frame_of(&on) == (FULL, None, SceneTargetState::Valid, R256),
+        "R phải Hợp lệ trước",
+    )?;
+    // Bộ vẽ cờ tắt đã có atlas màu: phần giữ của nó là phần giữ của bộ vẽ có `R` sau khi tạo atlas, trừ `R`.
+    off.render(&list, size, 1.0, Color::BLACK, Some(&mut text_off))
+        .map_err(err)?;
+    let held = off.resource_stats().gpu_bytes_held;
+    // Đích + buffer đọc về + 64 KiB cho instance: atlas vừa, atlas + `R` (256 KiB) thì không.
+    let budget = ResourceBudget::new(held + 2 * R256 + 64 * 1024, 1 << 30);
+    on.set_budget(budget);
+    off.set_budget(budget);
+    admit_log::start();
+    let a = on.render(&list, size, 1.0, Color::BLACK, Some(&mut text_on));
+    let log = admit_log::take();
+    let b = off
+        .render(&list, size, 1.0, Color::BLACK, Some(&mut text_off))
+        .map_err(err)?;
+    let a = a.map_err(err)?;
+    check(a.max_channel_diff(&b) == Some(0), "ảnh khác bộ vẽ cờ tắt")?;
+    shed_before(&log, |s| s == Step::Grant(AdmitItem::ColorAtlas))?;
+    never_over(&log)?;
+    let (s_on, s_off) = (on.resource_stats(), off.resource_stats());
+    check(
+        s_on.diagnostics == s_off.diagnostics,
+        "glyph bị bỏ thay vì R",
+    )?;
+    check(s_on.diagnostics.glyphs_dropped == 0, "glyph bị bỏ")?;
+    check(
+        s_on.gpu_bytes_held == s_off.gpu_bytes_held,
+        "phải có atlas màu và không còn R",
+    )?;
+    check(!on.scene_ledger().1, "R phải bị thả")?;
+    Ok(())
+}
+
+#[test]
+fn retained_target_is_shed_before_the_color_atlas() {
+    let _watchdog = crate::gpu::test_watchdog();
+    color_atlas_scenario().unwrap();
+}
+
+/// Texture viewport không vừa kể cả khi thả `R` (`R` góp vào phần thiếu GPU): `R` bị thả TRƯỚC khi viewport
+/// bị bỏ (nhật ký: `Shed` trước `Deny(Viewport)`), chẩn đoán bằng bộ vẽ cờ tắt. Sau khi dựng, `R` vừa trở lại
+/// (viewport đã bị bỏ) nên bộ chọn có thể cấp lại `R`; khung có primitive bị bỏ nên `R` không Hợp lệ.
+fn denied_viewport_scenario() -> Result<(), String> {
+    let Some((mut on, mut off)) = pair() else {
+        return Ok(());
+    };
+    let size = Size::new(256.0, 256.0);
+    let plain = small_list();
+    let mut content = DisplayList::new();
+    content.push_rect(rect(2.0, 2.0, 30.0, 30.0, Color::rgb(0.9, 0.5, 0.1)));
+    let mut with_viewport = small_list();
+    // 300 × 300 × 4 = 360.000 byte > `R` (256 KiB) + 8 KiB.
+    with_viewport.push_viewport(ViewportPrimitive::new(
+        Rect::new(Point::new(0.0, 0.0), Size::new(300.0, 300.0)),
+        Color::rgb(0.1, 0.1, 0.4),
+        content,
+    ));
+    let err = |e: Error| e.to_string();
+    on.render(&plain, size, 1.0, Color::BLACK, None)
+        .map_err(err)?;
+    let budget = tight_budget(&mut off, &plain, R256 + 8 * 1024);
+    on.set_budget(budget);
+    off.set_budget(budget);
+    admit_log::start();
+    let a = on.render(&with_viewport, size, 1.0, Color::BLACK, None);
+    let log = admit_log::take();
+    let b = off.render(&with_viewport, size, 1.0, Color::BLACK, None);
+    check(
+        matches!((&a, &b), (Err(Error::Budget(_)), Err(Error::Budget(_)))),
+        "viewport bị bỏ ⇒ lỗi Budget ở cả hai",
+    )?;
+    shed_before(&log, |s| s == Step::Deny(AdmitItem::Viewport))?;
+    never_over(&log)?;
+    check(
+        on.resource_stats().diagnostics == off.resource_stats().diagnostics,
+        "chẩn đoán khác bộ vẽ cờ tắt",
+    )?;
+    check(
+        on.last_frame_stats().scene_target != SceneTargetState::Valid,
+        "khung có viewport bị bỏ mà R Hợp lệ",
+    )
+}
+
+#[test]
+fn retained_target_is_shed_before_a_viewport_is_denied() {
+    let _watchdog = crate::gpu::test_watchdog();
+    denied_viewport_scenario().unwrap();
+}
+
+/// Đột biến của phép nhận chỗ trên đường thật: mỗi đột biến làm ít nhất một kịch bản (atlas màu, hình bị bỏ,
+/// viewport bị bỏ) đỏ.
+#[test]
+fn admission_mutations_are_caught_on_the_gpu() {
+    use crate::gpu::{MUTATION, Mutation};
+    let _watchdog = crate::gpu::test_watchdog();
+    if renderer(true).is_none() {
+        return;
+    }
+    for m in [
+        Mutation::AdmitAfterCreate,
+        Mutation::AdmitCountsScene,
+        Mutation::ShedAfterDeny,
+    ] {
+        MUTATION.with(|c| c.set(m));
+        let errors = [
+            color_atlas_scenario(),
+            dropped_rects_scenario(),
+            denied_viewport_scenario(),
+        ];
+        MUTATION.with(|c| c.set(Mutation::None));
+        let caught: Vec<_> = errors.iter().filter_map(|r| r.as_ref().err()).collect();
+        eprintln!("{m:?}: {caught:?}");
+        assert!(!caught.is_empty(), "đột biến {m:?} không bị bắt");
+    }
+}
+
+/// Mô hình trên GPU (khung ngẫu nhiên, ngân sách ngẫu nhiên): bộ vẽ có `R` bỏ ĐÚNG những gì bộ vẽ cờ tắt bỏ
+/// (oracle: không có `R` thì bỏ chỉ khi không vừa kể cả khi không có `R`), cùng kết quả và ảnh; sau mỗi khung
+/// nhật ký không có bước vượt trần, và khung bắt đầu với `R` mà có bước bị bỏ thì `R` bị thả trước. Mỗi hạt
+/// một cặp bộ vẽ mới và một list cố định (hình + có thể emoji cần atlas màu); chỉ ngân sách đổi theo khung
+/// (list đổi mỗi khung thì damage lớn liên tục ⇒ đi D `LargeDamageStreak`, `R` không được cấp lại).
+#[test]
+fn retained_random_budgets_drop_exactly_like_direct() {
+    use crate::damage::model::Rng;
+    let _watchdog = crate::gpu::test_watchdog();
+    let size = Size::new(128.0, 96.0);
+    let r_bytes: u64 = 128 * 96 * 4;
+    let (mut sheds, mut denies, mut held_frames) = (0, 0, 0);
+    for seed in 0..24_u64 {
+        let Some((mut on, mut off)) = pair() else {
+            return;
+        };
+        let mut text_on = TextSystem::with_font_data(EMOJI.to_vec()).unwrap();
+        let mut text_off = TextSystem::with_font_data(EMOJI.to_vec()).unwrap();
+        let mut rng = Rng::new(9_100 + seed);
+        let n = rng.below(2_500);
+        let mut list = grid(n, 40);
+        if rng.below(2) == 0 {
+            list.push_text(TextPrimitive::new(
+                Point::new(4.0, 40.0),
+                "😀😂",
+                Color::BLACK,
+                TextStyle::new(20.0),
+            ));
+        }
+        for frame in 0..6 {
+            let at = format!("hạt {seed} khung {frame}");
+            // Khung chẵn: ngân sách rộng (cấp lại `R`); khung lẻ: hẹp quanh nhu cầu + `R`.
+            let budget = if frame % 2 == 0 {
+                ResourceBudget::default()
+            } else {
+                let held = off.resource_stats().gpu_bytes_held;
+                let atlas = if rng.below(4) == 0 { 4 << 20 } else { 0 };
+                let range = n as u64 * 64 + 256 + r_bytes + atlas;
+                let slack = rng.next_u64() % range;
+                ResourceBudget::new(held + 2 * r_bytes + slack, 1 << 30)
+            };
+            on.set_budget(budget);
+            off.set_budget(budget);
+            let had_scene = on.resource_stats().scene_target_bytes > 0;
+            admit_log::start();
+            let a = on.render(&list, size, 1.0, Color::BLACK, Some(&mut text_on));
+            let log = admit_log::take();
+            let b = off.render(&list, size, 1.0, Color::BLACK, Some(&mut text_off));
+            match (&a, &b) {
+                (Ok(a), Ok(b)) => same(a, b, &at),
+                (Err(Error::Budget(_)), Err(Error::Budget(_))) => {}
+                _ => panic!(
+                    "{at}: kết quả khác nhau: {:?} / {:?}",
+                    a.as_ref().err(),
+                    b.as_ref().err()
+                ),
+            }
+            assert_eq!(
+                on.resource_stats().diagnostics,
+                off.resource_stats().diagnostics,
+                "{at}: bộ vẽ có R bỏ khác bộ vẽ cờ tắt"
+            );
+            never_over(&log).unwrap_or_else(|e| panic!("{at}: {e}"));
+            let deny = log.first(|s| matches!(s, Step::Deny(_)));
+            if had_scene && deny.is_some() {
+                shed_before(&log, |s| matches!(s, Step::Deny(_)))
+                    .unwrap_or_else(|e| panic!("{at}: {e}"));
+            }
+            held_frames += usize::from(had_scene && frame % 2 == 1);
+            sheds += log.count(|s| s == Step::Shed);
+            denies += usize::from(deny.is_some());
+        }
+    }
+    eprintln!(
+        "khung hẹp bắt đầu với R: {held_frames}; khung có bước bị bỏ: {denies}; lần thả R: {sheds}"
+    );
+    assert!(
+        sheds >= 10 && denies > 0,
+        "mô hình không phủ thả R / bỏ bước"
+    );
+}
+
+/// Texture của ứng dụng chỉ vừa khi không có `R`: `R` bị thả TRƯỚC khi tạo (nhánh `Gpu::with_texture_budget`,
+/// changes/E-D3.md 9.2 (5)).
+#[test]
+fn retained_target_is_shed_before_an_app_texture() {
+    use crate::graphics::image::DecodedImage;
     let _watchdog = crate::gpu::test_watchdog();
     let Some(mut on) = renderer(true) else {
         return;
     };
-    let size = Size::new(16.0, 16.0);
+    let size = Size::new(256.0, 256.0);
     on.render(&small_list(), size, 1.0, Color::BLACK, None)
         .unwrap();
-    const MIB: u64 = 1024 * 1024;
-    on.set_budget(ResourceBudget::new(8 * MIB, 8 * MIB));
-    let big = grid(200_000, 400);
-    assert!(matches!(
-        on.render(&big, size, 1.0, Color::BLACK, None),
-        Err(Error::Budget(_))
-    ));
-    assert!(on.resource_stats().diagnostics.rects_dropped > 0);
-    assert_eq!(
-        on.scene_ledger(),
-        (Some(0), false),
-        "R phải bị bỏ trước primitive"
-    );
-    on.set_budget(ResourceBudget::default());
-    on.render(&small_list(), size, 1.0, Color::BLACK, None)
-        .unwrap();
-    assert_eq!(
-        frame_of(&on),
-        (FULL, None, SceneTargetState::Valid, 16 * 16 * 4)
-    );
+    let held = on.resource_stats().gpu_bytes_held;
+    assert_eq!(on.resource_stats().scene_target_bytes, R256);
+    // Texture 128 × 128 (64 KiB) vừa phần giữ trừ `R`, không vừa khi còn `R`.
+    let tex = 128 * 128 * 4;
+    on.set_budget(ResourceBudget::new(held - R256 + tex + 1024, 1 << 30));
+    let image = DecodedImage::from_rgba8(128, 128, vec![200; tex as usize]).unwrap();
+    admit_log::start();
+    let texture = on.create_texture(&image);
+    let log = admit_log::take();
+    assert!(texture.is_ok(), "{texture:?}");
+    shed_before(&log, |s| s == Step::Grant(AdmitItem::AppTexture)).unwrap();
+    never_over(&log).unwrap();
+    assert!(!on.scene_ledger().1);
+    assert_eq!(on.resource_stats().scene_target_bytes, 0);
 }
 
 /// Tắt cờ khi đang giữ `R` ⇒ khung đó D `Disabled`, `R` Vắng, sổ trả byte; bật lại ⇒ F.

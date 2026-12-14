@@ -5,11 +5,12 @@ use std::collections::HashMap;
 
 use cosmic_text::CacheKey;
 
+use super::admit::{Admit, Item, SceneHolder};
 use super::instance::{linear_rgba, write_floats};
 use super::pipeline::{create_textured_quad_pipeline, texture_sampler_layout};
 use crate::damage::{PixelBox, add_glyph_ink};
 use crate::display_list::TextPrimitive;
-use crate::resource::{BYTES_PER_QUAD, FLOATS_PER_QUAD};
+use crate::resource::{BYTES_PER_QUAD, Demand, FLOATS_PER_QUAD};
 use crate::text::TextSystem;
 use crate::text::{PlacedGlyph, Raster};
 
@@ -246,11 +247,6 @@ impl TextRenderer {
         }
     }
 
-    /// Atlas màu đã tồn tại chưa (nếu chưa, tạo nó cần `COLOR_ATLAS_BYTES` ngân sách).
-    pub(crate) fn has_color_atlas(&self) -> bool {
-        self.color_atlas.is_some()
-    }
-
     pub(crate) fn color_bind_group(&self) -> Option<&wgpu::BindGroup> {
         self.color_atlas.as_ref().map(|a| &a.bind_group)
     }
@@ -314,11 +310,13 @@ impl TextRenderer {
         debug_assert!(filled.is_some(), "atlas rỗng phải nhận một ô cỡ cả atlas");
     }
 
-    /// Dàn `text`, nạp glyph còn thiếu vào atlas, ghi instance vào `out`. `room`: (chỗ GPU, chỗ CPU) tính bằng byte
-    /// instance còn được ghi ở mỗi ngân sách (instance phải vừa cả hai): chữ dài hơn bị cắt TRƯỚC khi dàn/cấp phát, không
-    /// phải sau. `record_ink`: có tính biên glyph cho damage không (chỉ khi bộ vẽ đang ghi damage).
+    /// Dàn `text`, nạp glyph còn thiếu vào atlas, ghi instance vào `out`. `admit`: phép nhận chỗ của lớp
+    /// (`gpu/admit.rs`) mở lúc primitive bắt đầu: mỗi glyph và atlas màu (nếu cần tạo) xin chỗ ở đó, nên
+    /// `R` bị thả TRƯỚC khi tạo atlas hay bỏ glyph mà thả giúp được. Chữ dài hơn chỗ tối đa (không tính
+    /// `R`) bị cắt TRƯỚC khi dàn/cấp phát, không phải sau. `record_ink`: có tính biên glyph cho damage
+    /// không (chỉ khi bộ vẽ đang ghi damage).
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn queue_text(
+    pub(crate) fn queue_text<S: SceneHolder>(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -328,8 +326,7 @@ impl TextRenderer {
         viewport: (u32, u32),
         out: &mut Vec<u8>,
         color_out: &mut Vec<u8>,
-        room: (u64, u64),
-        color_atlas_fits: bool,
+        admit: &mut Admit<'_, S>,
         record_ink: bool,
     ) -> Queued {
         let none = Queued {
@@ -355,13 +352,10 @@ impl TextRenderer {
         let mut color_count = 0;
         let mut ink = None;
         // Ngân sách: mỗi glyph tối đa một instance, nên không cần dàn nhiều ký tự hơn số instance còn
-        // được ghi. Cắt chuỗi ở ranh giới ký tự trước khi dàn (dàn chuỗi 1e6 ký tự tốn hàng trăm MB).
-        // Chỗ GPU và chỗ CPU tách riêng: atlas màu (nếu được tạo giữa chừng, xem `slot`) chỉ trừ vào chỗ GPU.
-        let mut room = Room {
-            gpu: room.0,
-            cpu: room.1,
-        };
-        let max_bytes = room.instances();
+        // được ghi (kể cả khi thả `R`). Cắt chuỗi ở ranh giới ký tự trước khi dàn (dàn chuỗi 1e6 ký tự tốn
+        // hàng trăm MB). Instance phải vừa CẢ hai ngân sách GPU và CPU.
+        let (room_gpu, room_cpu) = admit.room();
+        let max_bytes = room_gpu.min(room_cpu);
         let allowed = usize::try_from(max_bytes / BYTES_PER_QUAD as u64).unwrap_or(usize::MAX);
         let mut over_budget = 0_u64;
         let source = match text.text.char_indices().nth(allowed) {
@@ -376,20 +370,14 @@ impl TextRenderer {
         let placed = system.layout_spans(source, &text.style, &spans, scale);
         for glyph in placed.iter() {
             let color = glyph.color.map_or(color, linear_rgba);
-            if (out.len() + color_out.len() - start + BYTES_PER_QUAD) as u64 > room.instances() {
+            let queued_bytes = (out.len() + color_out.len() - start) as u64;
+            let need = queued_bytes.saturating_add(BYTES_PER_QUAD as u64);
+            if !admit.admit(Item::Glyph, Demand::instance(need)) {
                 over_budget += 1;
                 continue;
             }
-            let queued_bytes = (out.len() + color_out.len() - start) as u64;
-            let Some(slot) = self.slot(
-                queue,
-                device,
-                system,
-                glyph.key,
-                color_atlas_fits,
-                queued_bytes,
-                &mut room,
-            ) else {
+            let Some(slot) = self.slot(queue, device, system, glyph.key, admit, queued_bytes)
+            else {
                 continue;
             };
             // Glyph màu giữ nguyên màu của nó: chỉ nhân alpha của màu chữ.
@@ -443,16 +431,14 @@ impl TextRenderer {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn slot(
+    fn slot<S: SceneHolder>(
         &mut self,
         queue: &wgpu::Queue,
         device: &wgpu::Device,
         system: &mut TextSystem,
         key: CacheKey,
-        color_atlas_fits: bool,
+        admit: &mut Admit<'_, S>,
         queued_bytes: u64,
-        room: &mut Room,
     ) -> Option<Slot> {
         if let Some(cached) = self.slots.get(&key) {
             return *cached;
@@ -489,21 +475,20 @@ impl TextRenderer {
             return None;
         }
         if color && self.color_atlas.is_none() {
-            // Atlas được tạo SAU khi room đã tính, và instance đã dựng trong primitive
-            // này cùng tồn tại với nó: tổng phải vẫn vừa, rồi chỉ room GPU bị trừ phần atlas (room CPU không).
-            let cost = COLOR_ATLAS_BYTES;
-            let room_ok = queued_bytes
-                .saturating_add(BYTES_PER_QUAD as u64)
-                .saturating_add(cost)
-                <= room.gpu;
-            if !color_atlas_fits || !room_ok {
+            // Atlas cùng tồn tại với instance đã dựng (kể cả của primitive này và glyph này) và với `R`:
+            // xin chỗ TRƯỚC khi tạo; chỉ vừa khi không có `R` thì `R` bị thả trước (phiên `admit` cộng atlas
+            // vào phần giữ, nên các glyph sau thấy nó).
+            let demand = Demand {
+                gpu: COLOR_ATLAS_BYTES,
+                instance: queued_bytes.saturating_add(BYTES_PER_QUAD as u64),
+            };
+            if !admit.admit(Item::ColorAtlas, demand) {
                 // Atlas màu không vừa ngân sách: bỏ glyph, đếm cả ở `glyphs_dropped` lẫn `over_budget`
                 // (cộng ở cuối `queue_text`). Không nhớ khoá, để thử lại nếu ngân sách rộng ra.
                 self.over_budget += 1;
                 return None;
             }
             self.color_atlas = Some(ColorAtlas::new(device, &self.layout, &self.sampler));
-            room.gpu -= cost;
         }
         let (texture, packer) = if color {
             let atlas = self.color_atlas.as_mut()?;
@@ -553,19 +538,6 @@ impl TextRenderer {
         };
         self.slots.insert(key, Some(slot));
         Some(slot)
-    }
-}
-
-/// Chỗ còn lại cho instance của một primitive, tách theo ngân sách GPU và CPU.
-struct Room {
-    gpu: u64,
-    cpu: u64,
-}
-
-impl Room {
-    /// Số byte instance còn ghi được: phải vừa CẢ hai ngân sách.
-    fn instances(&self) -> u64 {
-        self.gpu.min(self.cpu)
     }
 }
 

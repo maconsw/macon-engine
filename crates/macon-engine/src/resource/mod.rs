@@ -244,17 +244,76 @@ pub(crate) struct Accounting {
     pub(crate) buffers_created: std::sync::atomic::AtomicU64,
 }
 
+/// Nhu cầu chỗ của MỘT bước sắp làm trong lúc vẽ (xem [`Accounting::admission`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Demand {
+    /// Byte GPU cố định sẽ cấp (texture viewport, atlas màu, đích, texture của ứng dụng).
+    pub(crate) gpu: u64,
+    /// Byte instance sẽ thêm vào lớp đang dựng (nằm cả ở CPU lẫn GPU).
+    pub(crate) instance: u64,
+}
+
+impl Demand {
+    /// Chỉ instance (`bytes` byte).
+    pub(crate) const fn instance(bytes: u64) -> Self {
+        Self {
+            gpu: 0,
+            instance: bytes,
+        }
+    }
+}
+
+/// Kết quả của [`Accounting::admission`]: phép kiểm xét cả render target bền vững `R` (byte thả được).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Admission {
+    /// Vừa khi vẫn giữ `R`.
+    Fits,
+    /// Chỉ vừa khi thả `R`.
+    FitsAfterShed,
+    /// Không vừa kể cả khi thả `R`. `scene_short`: phần GPU cộng `R` cũng vượt trần (đang giữ `R` thì `R`
+    /// góp vào phần thiếu).
+    NoFit {
+        /// Phần GPU cộng `R` vượt trần.
+        scene_short: bool,
+    },
+}
+
 impl Accounting {
-    /// Byte instance còn có thể thêm vào lớp hiện tại, sau khi trừ mọi thứ đang cùng tồn tại: phần giữ
-    /// ngoài bộ vẽ, `gpu_held` (atlas + texture viewport), instance của các lớp ngoài và `used_here` của
-    /// lớp này (instance nằm cả ở CPU lẫn GPU).
-    pub(crate) fn headroom(&self, gpu_held: u64, used_here: u64) -> u64 {
-        let (gpu, cpu) = self.headroom_split(gpu_held, used_here);
-        gpu.min(cpu)
+    /// Phép kiểm chỗ DUY NHẤT của bộ vẽ (bất biến E-D3: thả `R` trước khi tạo hay bỏ): `demand` có vừa
+    /// trần `ResourceBudget` cùng mọi thứ đang cùng tồn tại không. `held`: byte GPU đang giữ KHÔNG gồm
+    /// `R`; `scene`: byte `R` (0 khi không có); `used_here`: instance đã dựng của lớp này. Tổng GPU = phần
+    /// giữ ngoài bộ vẽ + `held` + instance của các lớp ngoài + `used_here` + nhu cầu; CPU chỉ nhìn instance
+    /// (`R` không tốn CPU, nên thả `R` không bao giờ giúp phía CPU).
+    #[inline]
+    pub(crate) fn admission(
+        &self,
+        held: u64,
+        scene: u64,
+        used_here: u64,
+        demand: Demand,
+    ) -> Admission {
+        let live = self
+            .pending_instance
+            .saturating_add(used_here)
+            .saturating_add(demand.instance);
+        let gpu = self
+            .reserved_gpu
+            .saturating_add(held)
+            .saturating_add(live)
+            .saturating_add(demand.gpu);
+        let cpu_ok = self.reserved_cpu.saturating_add(live) <= self.budget.max_cpu_bytes;
+        let fits_without = cpu_ok && gpu <= self.budget.max_gpu_bytes;
+        let fits_with_scene = gpu.saturating_add(scene) <= self.budget.max_gpu_bytes;
+        match (fits_without, fits_with_scene) {
+            (true, true) => Admission::Fits,
+            (true, false) => Admission::FitsAfterShed,
+            (false, with) => Admission::NoFit { scene_short: !with },
+        }
     }
 
-    /// Như `headroom` nhưng tách RIÊNG chỗ GPU và chỗ CPU (theo thứ tự `(gpu, cpu)`): để thứ chỉ tốn GPU
-    /// (atlas) không bị trừ vào chỗ CPU.
+    /// Byte instance còn ghi được vào lớp hiện tại (KHÔNG tính `R`), tách RIÊNG chỗ GPU và chỗ CPU (theo
+    /// thứ tự `(gpu, cpu)`): chỉ để cắt trước chuỗi chữ dài (ký tự vượt chỗ này không bao giờ vừa); mỗi
+    /// instance vẫn qua [`Accounting::admission`].
     pub(crate) fn headroom_split(&self, gpu_held: u64, used_here: u64) -> (u64, u64) {
         let live = self.pending_instance.saturating_add(used_here);
         let gpu = self
@@ -263,35 +322,6 @@ impl Accounting {
             .saturating_sub(self.reserved_gpu.saturating_add(gpu_held));
         let cpu = self.budget.max_cpu_bytes.saturating_sub(self.reserved_cpu);
         (gpu.saturating_sub(live), cpu.saturating_sub(live))
-    }
-
-    /// Một viewport cần texture mới `new_bytes` có vừa ngân sách không, khi `used_here` byte instance của
-    /// lớp này đã dựng. Tính cả instance blit (`BYTES_PER_QUAD`) của chính viewport được dành chỗ TRƯỚC
-    /// khi vẽ con, ở cả ngân sách GPU lẫn CPU.
-    pub(crate) fn viewport_fits(&self, gpu_held: u64, used_here: u64, new_bytes: u64) -> bool {
-        let live = self
-            .pending_instance
-            .saturating_add(used_here)
-            .saturating_add(BYTES_PER_QUAD as u64);
-        let gpu_total = self
-            .reserved_gpu
-            .saturating_add(gpu_held)
-            .saturating_add(new_bytes)
-            .saturating_add(live);
-        let cpu_total = self.reserved_cpu.saturating_add(live);
-        gpu_total <= self.budget.max_gpu_bytes && cpu_total <= self.budget.max_cpu_bytes
-    }
-
-    /// Render target bền vững `bytes` byte (ADR 0017 QĐ-9.1) có vừa trần GPU không, cùng mọi thứ đang cùng
-    /// tồn tại: phần giữ ngoài bộ vẽ, `gpu_held` (KHÔNG gồm chính `R`), instance của các lớp ngoài và
-    /// `used_here` byte instance của lớp chính. `R` chỉ tốn GPU nên không kiểm CPU.
-    pub(crate) fn scene_fits(&self, gpu_held: u64, used_here: u64, bytes: u64) -> bool {
-        self.reserved_gpu
-            .saturating_add(gpu_held)
-            .saturating_add(self.pending_instance)
-            .saturating_add(used_here)
-            .saturating_add(bytes)
-            <= self.budget.max_gpu_bytes
     }
 
     /// Phần giữ cố định (`gpu_held`: atlas + viewport + ƯỚC TÍNH surface) cộng phần giữ ngoài bộ vẽ đã vượt
@@ -321,33 +351,73 @@ mod tests {
         }
     }
 
+    const NO_FIT: Admission = Admission::NoFit { scene_short: true };
+
     #[test]
-    fn headroom_subtracts_reserved_held_and_live() {
+    fn admission_subtracts_reserved_held_and_live() {
         let mut a = accounting(1000, 1000);
         a.reserved_gpu = 100;
         a.pending_instance = 50;
-        // GPU: 1000 - (100 + 200 held) = 700; CPU: 1000; min = 700; trừ live (50 + 30).
-        assert_eq!(a.headroom(200, 30), 620);
+        // GPU: 1000 - (100 + 200 held) = 700; trừ live (50 + 30) còn 620 byte instance.
+        assert_eq!(
+            a.admission(200, 0, 30, Demand::instance(620)),
+            Admission::Fits
+        );
+        assert_eq!(a.admission(200, 0, 30, Demand::instance(621)), NO_FIT);
+        assert_eq!(a.headroom_split(200, 30), (620, 920));
     }
 
     #[test]
-    fn headroom_uses_the_tighter_of_gpu_and_cpu_and_never_underflows() {
+    fn admission_uses_both_gpu_and_cpu_and_never_overflows() {
         let mut a = accounting(1000, 100);
         a.reserved_cpu = 90;
-        assert_eq!(a.headroom(0, 0), 10);
-        assert_eq!(a.headroom(0, 11), 0);
-        assert_eq!(a.headroom(u64::MAX, 0), 0);
+        assert_eq!(a.admission(0, 0, 0, Demand::instance(10)), Admission::Fits);
+        // Thiếu CPU: phần GPU (kể cả `R`) vẫn vừa nên `R` không góp vào phần thiếu.
+        assert_eq!(
+            a.admission(0, 500, 0, Demand::instance(11)),
+            Admission::NoFit { scene_short: false }
+        );
+        assert_eq!(a.admission(u64::MAX, 0, 0, Demand::instance(1)), NO_FIT);
+        assert_eq!(
+            a.admission(0, u64::MAX, 0, Demand::default()),
+            Admission::FitsAfterShed
+        );
+    }
+
+    /// `R` là phần thả được: vừa khi có `R` ⇒ `Fits`; chỉ vừa khi không có ⇒ `FitsAfterShed`; không vừa cả
+    /// khi không có ⇒ `NoFit`, kèm `R` có góp vào phần thiếu GPU không.
+    #[test]
+    fn admission_classifies_the_scene_target() {
+        let a = accounting(1000, 1000);
+        let d = Demand {
+            gpu: 300,
+            instance: 100,
+        };
+        assert_eq!(a.admission(500, 100, 0, d), Admission::Fits);
+        assert_eq!(a.admission(500, 101, 0, d), Admission::FitsAfterShed);
+        assert_eq!(a.admission(601, 100, 0, d), NO_FIT);
+        assert_eq!(
+            a.admission(601, 0, 0, d),
+            Admission::NoFit { scene_short: true }
+        );
     }
 
     #[test]
-    fn viewport_fit_counts_the_blit_instance_on_both_sides() {
+    fn viewport_demand_counts_the_blit_instance_on_both_sides() {
         let blit = BYTES_PER_QUAD as u64;
         let a = accounting(1000 + blit, 1000);
-        assert!(a.viewport_fits(0, 0, 1000));
-        assert!(!a.viewport_fits(0, 0, 1001));
+        let viewport = |bytes| Demand {
+            gpu: bytes,
+            instance: blit,
+        };
+        assert_eq!(a.admission(0, 0, 0, viewport(1000)), Admission::Fits);
+        assert_eq!(a.admission(0, 0, 0, viewport(1001)), NO_FIT);
         // CPU chỉ nhìn instance (blit + đã dựng), không nhìn texture.
         let b = accounting(u64::MAX, blit - 1);
-        assert!(!b.viewport_fits(0, 0, 0));
+        assert_eq!(
+            b.admission(0, 0, 0, viewport(0)),
+            Admission::NoFit { scene_short: false }
+        );
     }
 
     #[test]
@@ -390,7 +460,7 @@ mod tests {
         a.surface_bytes = 400;
         // Cùng truy vấn với `gpu_held` đã gồm surface do Gpu cộng vào; ở đây kiểm Accounting giữ giá trị.
         assert_eq!(a.surface_bytes, 400);
-        assert_eq!(a.headroom(400, 0), 600);
+        assert_eq!(a.headroom_split(400, 0), (600, 1000));
     }
 
     #[test]

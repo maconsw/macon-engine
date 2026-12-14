@@ -12,13 +12,13 @@ use crate::graphics::image::DecodedImage;
 use crate::graphics::texture::{TextureHandle, TextureInfo};
 use crate::memory::{CacheError, MemoryLedger};
 use crate::profile::{FrameWork, ProfileLevel, SceneTargetState, add_ns};
-use crate::resource::{Accounting, Diagnostics, GpuHealth, ResourceBudget, ResourceStats};
+use crate::resource::{Accounting, Demand, Diagnostics, GpuHealth, ResourceBudget, ResourceStats};
 use crate::time::Instant;
 
+use super::admit::{Admit, Item};
 use super::frame_timer::FrameTimer;
 use super::pipeline::create_rect_pipeline;
 use super::retained::Retained;
-use super::retained::policy::SceneEvent;
 use super::text_render::TextRenderer;
 use super::textures::{Published, TextureStore};
 use super::viewport::ViewportPool;
@@ -232,14 +232,11 @@ impl Gpu {
         self.viewports.over_quota() || self.retained.over_quota()
     }
 
-    /// Bỏ `R` vì trần cứng `ResourceBudget` thiếu chỗ (QĐ-9.1: trước khi bỏ bất kỳ primitive nào). Trả
-    /// `true` nếu đã có `R` để bỏ.
-    pub(crate) fn shed_scene(&mut self) -> bool {
-        if self.retained.bytes() == 0 {
-            return false;
-        }
-        self.retained.event(SceneEvent::HardBudget);
-        true
+    /// Phép nhận chỗ duy nhất (`gpu/admit.rs`) cho một bước của lớp đang dựng (`used_here` byte instance
+    /// đã dựng): thả `R` TRƯỚC nếu thả giúp được hoặc `R` góp vào phần thiếu GPU; `false` ⇒ bỏ bước này.
+    pub(crate) fn admit(&mut self, item: Item, used_here: u64, demand: Demand) -> bool {
+        let held = self.held_without_scene();
+        Admit::new(&self.acct, &mut self.retained, held, used_here).admit(item, demand)
     }
 
     /// Kết cục của lần vẽ đang chờ đối với `R` (`scope_error`: error scope của lần thử báo lỗi), rồi
@@ -262,8 +259,7 @@ impl Gpu {
             .saturating_add(self.retained.bytes())
     }
 
-    /// [`Gpu::gpu_bytes_held`] trừ `R`: phần giữ mà việc dựng instance phải chừa. `R` không làm primitive
-    /// bị bỏ: thiếu chỗ thì `R` bị bỏ trước (`Gpu::shed_scene`).
+    /// [`Gpu::gpu_bytes_held`] trừ `R` (phần thả được): đầu vào của phép nhận chỗ [`Gpu::admit`].
     pub(super) fn held_without_scene(&self) -> u64 {
         self.bytes_outside_textures()
             .saturating_add(self.textures.bytes())
@@ -291,25 +287,27 @@ impl Gpu {
         )
     }
 
-    /// Chạy một thao tác texture với ngân sách hiện tại; thiếu ngân sách mà đang giữ `R` thì bỏ `R` (ADR
-    /// 0015 QĐ-4: `R` bị đuổi trước khi từ chối) rồi thử lại một lần.
+    /// Chạy một thao tác texture cần `gpu` byte GPU mới, sau phép nhận chỗ [`Gpu::admit`]: chỉ vừa khi
+    /// không có `R`, hoặc `R` góp vào phần thiếu ⇒ `R` bị thả TRƯỚC (ADR 0015 QĐ-4: `R` bị đuổi trước khi
+    /// lấy lại texture đã huỷ hay từ chối). Kho tự quyết phần còn lại (lấy lại byte chờ, CPU tạm) với ngân
+    /// sách đã trừ `R` còn giữ, nên không bao giờ cấp vượt trần khi `R` còn.
     fn with_texture_budget<T>(
         &mut self,
-        mut op: impl FnMut(&mut TextureStore, &GpuCore, ResourceBudget) -> Result<T, Error>,
+        gpu: u64,
+        op: impl FnOnce(&mut TextureStore, &GpuCore, ResourceBudget) -> Result<T, Error>,
     ) -> Result<T, Error> {
+        // `false` không chặn ở đây: kho có thể lấy lại byte của texture đã huỷ rồi vừa.
+        self.admit(Item::AppTexture, 0, Demand { gpu, instance: 0 });
         let budget = self.texture_budget();
-        match op(&mut self.textures, &self.core, budget) {
-            Err(Error::Budget(_)) if self.shed_scene() => {
-                let budget = self.texture_budget();
-                op(&mut self.textures, &self.core, budget)
-            }
-            other => other,
-        }
+        op(&mut self.textures, &self.core, budget)
     }
 
     /// Tạo texture của ứng dụng (xem `TextureStore::create`). Người gọi giữ khoá GPU.
     pub(crate) fn create_texture(&mut self, image: &DecodedImage) -> Result<TextureHandle, Error> {
-        self.with_texture_budget(|textures, core, budget| {
+        let gpu = u64::from(image.width())
+            .saturating_mul(u64::from(image.height()))
+            .saturating_mul(4);
+        self.with_texture_budget(gpu, |textures, core, budget| {
             textures.create(&core.device, &core.queue, budget, image)
         })
     }
@@ -321,7 +319,8 @@ impl Gpu {
         origin: (u32, u32),
         image: &DecodedImage,
     ) -> Result<(), Error> {
-        self.with_texture_budget(|textures, core, budget| {
+        // Cập nhật không cấp GPU mới (chỉ CPU tạm, `R` không giúp được).
+        self.with_texture_budget(0, |textures, core, budget| {
             textures.update(&core.device, &core.queue, budget, texture, origin, image)
         })
     }
@@ -347,27 +346,6 @@ impl Gpu {
         self.textures.publish()
     }
 
-    /// Atlas màu có dùng được cho lớp đang dựng (đã có instance `used_here` byte) không: đã tồn tại thì
-    /// phải, chưa thì chỉ khi `COLOR_ATLAS_BYTES` vừa tổng ngân sách GPU/CPU. Kiểm TRƯỚC khi cấp phát.
-    ///
-    /// Các phép kiểm khi dựng instance (`color_atlas_fits`, `headroom`, `headroom_split`, chỗ cho texture
-    /// viewport) KHÔNG tính `R`: `R` bị bỏ trước khi primitive nào bị bỏ (QĐ-9.1). Sau khi dựng,
-    /// `Gpu::draw_frame` bỏ `R` nếu tổng vượt trần.
-    pub(super) fn color_atlas_fits(&self, used_here: u64) -> bool {
-        self.text.has_color_atlas()
-            || self.acct.viewport_fits(
-                self.held_without_scene(),
-                used_here,
-                super::text_render::COLOR_ATLAS_BYTES,
-            )
-    }
-
-    /// Byte instance còn có thể thêm vào lớp hiện tại (xem `Accounting::headroom`); tính lại mỗi lần gọi
-    /// nên phản ánh texture viewport vừa tạo giữa chừng.
-    pub(super) fn headroom(&self, used_here: u64) -> u64 {
-        self.acct.headroom(self.held_without_scene(), used_here)
-    }
-
     /// Số nhánh segment damage đã dùng lại nguyên từ khung trước (chỉ test).
     #[cfg(test)]
     pub(crate) fn damage_reused(&self) -> u64 {
@@ -378,12 +356,6 @@ impl Gpu {
     #[cfg(test)]
     pub(crate) fn fill_glyph_atlas(&mut self) {
         self.text.fill_atlas();
-    }
-
-    /// Như `headroom` nhưng tách `(gpu, cpu)` (xem `Accounting::headroom_split`).
-    pub(super) fn headroom_split(&self, used_here: u64) -> (u64, u64) {
-        self.acct
-            .headroom_split(self.held_without_scene(), used_here)
     }
 
     /// Tổng các bộ đếm "đã bỏ" (cộng dồn, chỉ tăng trong một lần vẽ): khác nhau trước/sau một lần vẽ nghĩa

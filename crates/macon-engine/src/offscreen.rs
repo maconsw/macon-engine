@@ -546,10 +546,12 @@ impl OffscreenRenderer {
             // Thang đuổi của ADR 0015 QĐ-4: pool rảnh, rồi `R`, rồi bảo trì, rồi từ chối.
             // Không có `R` (cờ tắt) thì thứ tự y như trước E-D3: pool rảnh rồi lấy lại texture đã huỷ.
             self.gpu.release_idle_viewports(); // texture viewport rảnh của khung trước
-            held = self.gpu.stats().gpu_bytes_held;
-            if gpu_bytes.saturating_add(held) > budget.max_gpu_bytes {
-                self.gpu.shed_scene();
-            }
+            // Phép nhận chỗ duy nhất: đích chỉ vừa khi không có `R`, hoặc `R` góp vào phần thiếu ⇒ thả `R`.
+            let target = crate::resource::Demand {
+                gpu: gpu_bytes,
+                instance: 0,
+            };
+            self.gpu.admit(crate::gpu::AdmitItem::Target, 0, target);
             // Texture của ứng dụng đã huỷ mà GPU có thể chưa xong: chờ GPU (offscreen vốn chờ).
             self.gpu.reclaim_textures()?;
             held = self.gpu.stats().gpu_bytes_held;

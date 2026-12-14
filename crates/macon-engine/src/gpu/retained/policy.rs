@@ -514,6 +514,12 @@ pub(crate) enum Mutation {
     KeepOnDisable,
     /// Khung có backdrop đi D khi chuỗi damage lớn tới `N`.
     BackdropTakesDirect,
+    /// Phép nhận chỗ (`gpu/admit.rs`): nhận bước chỉ vừa khi thả `R` mà không thả `R` trước (kiểm sau).
+    AdmitAfterCreate,
+    /// Phép nhận chỗ tính `R` như phần giữ cố định (bỏ `held_without_scene`): bỏ bước dù thả `R` đủ chỗ.
+    AdmitCountsScene,
+    /// Phép nhận chỗ bỏ bước mà không thả `R` trước (thả sau, ở kiểm cuối).
+    ShedAfterDeny,
 }
 
 #[cfg(test)]
@@ -525,6 +531,6 @@ thread_local! {
 }
 
 #[cfg(test)]
-fn mutated(m: Mutation) -> bool {
+pub(crate) fn mutated(m: Mutation) -> bool {
     MUTATION.with(std::cell::Cell::get) == m
 }

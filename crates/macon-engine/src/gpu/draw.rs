@@ -12,10 +12,11 @@ use crate::damage::{FrameEnv, FrameEvents, PixelBox, quad_box, rect_raster_quad}
 use crate::display_list::{ClipShape, DisplayList, Primitive};
 use crate::geometry::Color;
 use crate::profile::{DirectReason, add_ns};
-use crate::resource::{Accounting, BYTES_PER_QUAD};
+use crate::resource::{Accounting, Admission, BYTES_PER_QUAD, Demand};
 use crate::text::TextSystem;
 use crate::time::Instant;
 
+use super::admit::{Admit, Item};
 use super::batch::{BatchKind, BatchPlan, InstanceBuffers};
 use super::clip::PixelRect;
 use super::context::Gpu;
@@ -101,8 +102,13 @@ struct SceneRoom<'a> {
 
 impl SceneBudget for SceneRoom<'_> {
     fn hard_fits(&mut self, bytes: u64) -> bool {
+        // Cùng phép tính với phép nhận chỗ (`Accounting::admission`); `R` chưa có nên không có gì để thả.
         let held = self.rest.saturating_add(self.viewports.bytes());
-        self.acct.scene_fits(held, self.live, bytes)
+        let demand = Demand {
+            gpu: bytes,
+            instance: 0,
+        };
+        self.acct.admission(held, 0, self.live, demand) == Admission::Fits
     }
 
     fn reserve(&mut self, _bytes: u64) -> bool {
@@ -246,13 +252,11 @@ impl Gpu {
 
     /// Chọn đường cho khung (bộ vẽ có `R`), sau khi dựng instance (`live` byte) và tính damage.
     ///
-    /// Trần cứng trước: `R` đang giữ mà tổng (phần giữ + `R` + instance vừa dựng) vượt `ResourceBudget` thì
-    /// bỏ `R` (sự kiện `HardBudget`). Việc dựng không tính `R`, nên chưa primitive nào bị bỏ vì `R`.
+    /// Kiểm cuối qua phép nhận chỗ (trước khi encode tạo buffer instance GPU): tổng (phần giữ + `R` +
+    /// instance vừa dựng) vượt `ResourceBudget` thì thả `R`. Mỗi bước dựng đã xin chỗ có tính `R`, nên đây
+    /// chỉ là lưới an toàn.
     fn choose_path(&mut self, damage: FrameDamage, live: u64) -> Decision {
-        let scene = self.retained.bytes();
-        if scene > 0 && !self.acct.scene_fits(self.held_without_scene(), live, scene) {
-            self.shed_scene();
-        }
+        self.admit(Item::Frame, live, Demand::default());
         let rest = self
             .held_without_scene()
             .saturating_sub(self.viewports.bytes());
@@ -457,7 +461,8 @@ impl Gpu {
             match primitive {
                 Primitive::Rect(rect) => {
                     let here = build.used();
-                    if self.headroom(here) < BYTES_PER_QUAD as u64 {
+                    let quad = Demand::instance(BYTES_PER_QUAD as u64);
+                    if !self.admit(Item::Rect, here, quad) {
                         self.acct.diagnostics.rects_dropped += 1;
                         self.acct.diagnostics.over_budget += 1;
                         self.record_leaf(build, || None);
@@ -475,9 +480,9 @@ impl Gpu {
                     // Gọi `draw` với `None` chỉ hợp lệ khi list không có chữ (người gọi đã kiểm).
                     let here = build.used();
                     if let Some(system) = build.text_system.as_deref_mut() {
-                        let room = self.headroom_split(here);
-                        // Atlas màu mới chỉ được tạo khi còn ngân sách (cùng phép kiểm với texture viewport).
-                        let color_fits = self.color_atlas_fits(here);
+                        // Mỗi glyph và atlas màu (nếu cần tạo) xin chỗ trong phiên này.
+                        let held = self.held_without_scene();
+                        let mut admit = Admit::new(&self.acct, &mut self.retained, held, here);
                         let queued = self.text.queue_text(
                             &self.core.device,
                             &self.core.queue,
@@ -487,8 +492,7 @@ impl Gpu {
                             build.physical,
                             &mut build.glyph_bytes,
                             &mut build.color_bytes,
-                            room,
-                            color_fits,
+                            &mut admit,
                             build.records_damage,
                         );
                         self.acct.diagnostics.over_budget += queued.over_budget;
@@ -520,35 +524,28 @@ impl Gpu {
                         continue;
                     };
                     let new_bytes = u64::from(size.0) * u64::from(size.1) * 4;
-                    // Texture mới cùng tồn tại với atlas, texture khác, và instance đã dựng (của lớp
+                    // Texture mới cùng tồn tại với atlas, texture khác, `R` và instance đã dựng (của lớp
                     // này và các lớp ngoài): kiểm tổng, không kiểm riêng từng giai đoạn.
                     // Cả instance blit của chính viewport này (64 B, ghi sau khi vẽ xong viewport con)
                     // được dành chỗ TRƯỚC khi vẽ con, ở cả ngân sách GPU lẫn CPU.
                     let blit = BYTES_PER_QUAD as u64;
-                    // `R` không tính ở đây (QĐ-9.1: bỏ `R` trước khi bỏ primitive), xem dưới.
-                    let fits = |gpu: &Self, here: u64| {
-                        gpu.acct
-                            .viewport_fits(gpu.held_without_scene(), here, new_bytes)
+                    let demand = Demand {
+                        gpu: new_bytes,
+                        instance: blit,
                     };
                     let here = build.used();
-                    if !fits(self, here) {
-                        // Texture rảnh của khung trước có thể đang chiếm chỗ: trả lại rồi thử lại.
+                    let held = self.held_without_scene();
+                    let scene = self.retained.bytes();
+                    if self.acct.admission(held, scene, here, demand) != Admission::Fits {
+                        // Thang ADR 0015 QĐ-4: texture rảnh của khung trước trả lại TRƯỚC khi thả `R`.
                         self.release_idle_viewports();
                     }
-                    if !fits(self, here) {
+                    // Chỉ vừa khi không có `R` ⇒ `R` bị thả TRƯỚC khi tạo texture.
+                    if !self.admit(Item::Viewport, here, demand) {
                         self.acct.diagnostics.viewports_skipped += 1;
                         self.acct.diagnostics.over_budget += 1;
                         self.record_leaf(build, || None);
                         continue;
-                    }
-                    // Texture viewport cùng tồn tại với `R`: chỉ vừa khi không có `R` thì bỏ `R` TRƯỚC khi
-                    // tạo (`R` không bao giờ cùng tồn tại vượt trần với tài nguyên khác).
-                    if self.retained.bytes() > 0
-                        && !self
-                            .acct
-                            .viewport_fits(self.gpu_bytes_held(), here, new_bytes)
-                    {
-                        self.shed_scene();
                     }
                     let slot = self.viewports.acquire(&self.core.device, size);
                     let view = self.viewports.view(slot);

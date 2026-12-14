@@ -294,6 +294,17 @@ pub(crate) fn set_reserve_first(on: bool) {
     policy::RESERVE_FIRST.with(|r| r.set(on));
 }
 
+impl super::admit::SceneHolder for Retained {
+    fn scene_bytes(&self) -> u64 {
+        self.bytes()
+    }
+
+    /// Trần cứng thiếu chỗ (QĐ-9.1: trước khi tạo tài nguyên hay bỏ primitive): thả `R`, trả sổ.
+    fn shed_scene(&mut self) {
+        self.event(SceneEvent::HardBudget);
+    }
+}
+
 /// Ngân sách rỗng cho sự kiện chỉ bỏ `R` (không cấp nên không cần trần cứng hay đuổi).
 struct NoBudget;
 
