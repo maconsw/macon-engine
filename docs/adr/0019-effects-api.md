@@ -89,7 +89,7 @@
   - `σ_px < SIGMA_IDENTITY_PX` (đề xuất 0,25 px, chốt ở WP-BLUR bằng golden) ⇒ **bước làm mờ** bị bỏ (không pass mờ, không đếm `effects_skipped`). Chỉ `Blur` khi đó là phép đồng nhất hoàn toàn. Các hiệu ứng khác giữ phần còn lại: `DropShadow` vẫn là bóng sắc dịch `offset`; `Backdrop` vẫn áp bão hoà, độ sáng, tint, hạt; `BoxShadow` vẽ như bóng sắc (cạnh SDF khử răng cưa như hình), và một bóng sắc có `offset`/`spread` khác 0 vẫn nhìn thấy. Điều kiện duy nhất để bỏ một `BoxShadow` ở mục 4.2.
   - σ kẹp vào `[0, MAX_EFFECT_SIGMA_DP]` (đề xuất 64 dp, Q17); NaN ⇒ 0.
   - **Trần pixel cho blur qua chuỗi hạ mẫu** (`Blur`, `DropShadow`, `Backdrop`): sau khi đổi sang pixel, `σ_px` kẹp tiếp vào `MAX_BLUR_SIGMA_PX` (hằng nội bộ, đề xuất 256 px = 64 dp ở scale 4, Q17), nên ở scale ≤ 4 không σ hợp lệ nào bị kẹp thêm. Kẹp là giới hạn, như kẹp σ theo dp: không lỗi, không đếm `effects_degraded`/`effects_skipped` (không phải thiếu tài nguyên, thử lại không đổi được gì), ghi vào rustdoc. `BoxShadow` tính giải tích, không qua chuỗi hạ mẫu, không chịu trần này. Cách chọn độ phân giải cho σ lớn ở QĐ-8.
-  - Bán kính ảnh hưởng (để mở rộng biên) là `3σ`.
+  - Bán kính ảnh hưởng (để mở rộng biên) của một bước làm mờ là `3σ` ở dạng cơ sở; tầm thật ở pixel và cách cộng nhiều bước: QĐ-12.
 - **Quy đổi CSS**, chỉ trong hàm dựng tên `css`: `box-shadow` và `drop-shadow()` dùng "blur radius" `b` với `σ = b / 2`; `filter: blur(r)` và `backdrop-filter: blur(r)` dùng `σ = r`. Hai quy ước khác nhau của CSS là lý do lưu σ thay vì "bán kính".
 - **Gradient:** toạ độ `start`/`end`/`center`/`radius` là dp **cùng hệ toạ độ với `rect`** (tuyệt đối trong list), như `LinearGradient::sample` đang định nghĩa (`graphics/gradient.rs:236-247`), nên golden CPU hiện có dùng lại được. Phương án "tương đối với `rect`" để ở Q19.
 - **Màu:** `Color` sRGB alpha thẳng ở API; bên trong tuyến tính premultiplied (K2).
@@ -126,12 +126,12 @@ Ngữ nghĩa:
   4. **Ghép** (một pass, đọc cả `N` và `C'`): ảnh lớp `L = C' over (M × N)` (premultiplied src-over), rồi `L × opacity` (nhân cả RGBA premultiplied, ADR 0015 QĐ-8), blend premultiplied vào cha, cắt theo clip của tổ tiên.
   - Hệ quả: `DropShadow` của nội dung đổ **lên** tầng nền (nằm trong `C'`, dưới nội dung, trên `N`); `Blur` làm mờ nội dung mà không làm mờ thêm tầng nền (tầng nền chỉ mờ theo σ của `Backdrop`). Không có bộ lọc nội dung thì `L = (M × nội dung) over (M × N)`; so với "vẽ nội dung lên tầng nền rồi cắt một lần" chỉ khác ở dải khử răng cưa của mép hình (`0 < M < 1`).
   - Số target của lớp (tất định, góp vào `targets_created`): target nội dung khi có nội dung; thêm một target tạm khi có bộ lọc nội dung chạy thành pass riêng; các target thu/mờ của backdrop khi có `Backdrop`. Cỡ chính xác và việc dùng lại target giữa các bước do `FramePlan` quyết (ADR 0015 QĐ-7), test đặt giá trị cho cảnh mẫu (X7, X12).
-- **Clip của tổ tiên** chỉ áp ở bước 4 (như CSS: nội dung ngoài clip vẫn góp vào blur ở mép). Vùng target của lớp = (biên nội dung ∪ hình) mở rộng theo lề hiệu ứng, **giao** với (clip tổ tiên ∩ đích) mở rộng cùng lề; nên một danh sách cuộn dài trong lớp mờ không tạo target lớn hơn vùng thấy cộng lề.
-- **Lề hiệu ứng** (để tính biên, damage và vùng thu): `Blur`: `3σ`; `DropShadow`: `3σ + |offset|`; `Backdrop`: vùng thu = hình + `3σ` (kẹp vào đích); `Refraction`: thêm `MAX_REFRACTION_OFFSET_DP` (QĐ-7).
+- **Clip của tổ tiên** chỉ áp ở bước 4 (như CSS: nội dung ngoài clip vẫn góp vào blur ở mép). Vùng target của lớp = biên `paint` của lớp (QĐ-12) **giao** với (clip tổ tiên ∩ đích) nới bằng lề **đối xứng** của cùng chuỗi (QĐ-12); nên một danh sách cuộn dài trong lớp mờ không tạo target lớn hơn vùng thấy cộng lề.
+- **Lề hiệu ứng** (biên, damage, culling, cỡ cache và vùng thu): **chỉ** tính bằng hàm chung `effect_chain_bounds` của QĐ-12, **cộng dồn** tuần tự theo thứ tự danh sách (không lấy lề lớn nhất). Không chỗ nào khác được tự cộng `3σ` hay `offset`.
 - **Lớp không cần target** (vẽ thẳng vào cha, kết quả như vẽ nội dung trực tiếp) khi và chỉ khi `opacity == 1`, không hiệu ứng, và không có hình hoặc hình là chữ nhật bán kính 0 trùng lưới pixel (đổi thành scissor). Quy tắc tất định, nên `targets_created` dự đoán được.
 - **`opacity == 0`** ⇒ lớp không vẽ, không pass, không đếm `effects_skipped` (không phải lùi). Lớp **rỗng** (không nội dung **và** không hình) hoặc có vùng (sau lề hiệu ứng) nằm ngoài đích ⇒ không target (bộ đếm `layers_culled`). Lớp có hình mà không có nội dung (tấm kính trơn) **không** rỗng.
 - **Lồng:** lớp trong lớp được, trần `MAX_LAYER_DEPTH` (đề xuất 8, Q17), kiểm khi dựng như `MAX_CLIP_DEPTH` (`display_list.rs:235-240`). **Độ sâu lớp** đếm số `Layer` lồng nhau, đi **xuyên** qua `Clip` (clip không tính là một mức lớp), không đi vào viewport (viewport có target và đếm riêng). **Độ sâu clip** (`MAX_CLIP_DEPTH`) phải đi xuyên qua `Layer` (toạ độ và chồng clip của nội dung lớp là của cha), nên `max_clip_depth` (`display_list.rs:346-355`, hôm nay chỉ nhìn `Clip`) được mở rộng cho `Layer`. Lớp trong nội dung viewport được.
-- **Damage (ADR 0017 QĐ-8):** lớp là **khối nguyên** như viewport (ADR 0017 QĐ-10, ADR 0015 QĐ-13): mọi thay đổi trong nội dung, tham số hiệu ứng hay `opacity` làm hỏng **cả** biên đã mở rộng của lớp, cũ ∪ mới. Đây là đề xuất bổ sung cho ADR 0017 QĐ-8 (mục 11, M-9).
+- **Damage (ADR 0017 QĐ-8):** lớp là **khối nguyên** như viewport (ADR 0017 QĐ-10, ADR 0015 QĐ-13): mọi thay đổi trong nội dung, tham số hiệu ứng hay `opacity` làm hỏng **cả** biên `paint` của lớp (QĐ-12), cũ ∪ mới. Đây là đề xuất bổ sung cho ADR 0017 QĐ-8 (mục 11, M-9).
 
 ### QĐ-4 — Gợi ý cache: `CacheHint`
 
@@ -153,9 +153,9 @@ Ngữ nghĩa:
 
 ### QĐ-6 — Bộ lọc nội dung: `Blur`, `DropShadow`, `ColorMatrix`, `Noise`
 
-- **`Blur`**: Gaussian σ trên ảnh nội dung (premultiplied, kẹp cạnh trong vùng target). Biên mở rộng `3σ`. Cài đặt (kế hoạch WP-BLUR): tách hai pass, hạ độ phân giải `d` theo σ; API không lộ `d`.
+- **`Blur`**: Gaussian σ trên ảnh nội dung (premultiplied, kẹp cạnh trong vùng target). Biên mở rộng theo QĐ-12. Cài đặt (kế hoạch WP-BLUR): tách hai pass, hạ độ phân giải `d` theo σ; API không lộ `d`.
 - **`DropShadow`**: lấy kênh alpha của ảnh hiện tại, mờ σ, dịch `offset`, nhân `color` (cả alpha), ghép **dưới** ảnh. Không có `spread` (nới alpha của nội dung bất kỳ cần phép giãn hình thái, ngoài phạm vi; bóng có spread của hình chữ nhật dùng QĐ-2).
-- **`ColorMatrix`**: ma trận 4×5 hàng chính (như `feColorMatrix`), áp lên **RGBA không nhân alpha, tuyến tính**, rồi kẹp `[0, 1]` và nhân alpha lại. Hàm dựng: `identity`, `saturate(s)`, `brightness(b)`, `contrast(c)`, `grayscale(g)`, `then(other)` (ghép). Phần tử không hữu hạn ⇒ ma trận đồng nhất.
+- **`ColorMatrix`**: ma trận 4×5 hàng chính (như `feColorMatrix`), áp lên **RGBA không nhân alpha, tuyến tính**, rồi kẹp `[0, 1]` và nhân alpha lại. **Pixel có alpha 0 giữ nguyên trong suốt** (khác `feColorMatrix`, nơi cột hằng số của hàng alpha tô được cả vùng lọc): nhờ vậy `ColorMatrix` không nở biên (QĐ-12) và ảnh không phụ thuộc cỡ target. Hàm dựng: `identity`, `saturate(s)`, `brightness(b)`, `contrast(c)`, `grayscale(g)`, `then(other)` (ghép). Phần tử không hữu hạn ⇒ ma trận đồng nhất.
 - **`Noise`**: hạt đơn sắc trung bình 0, biên độ `amount ∈ [0, 1]`, cộng vào RGB premultiplied theo tỷ lệ alpha (không đổi alpha, không tô vùng trong suốt). Giá trị hạt là hàm băm của `(toạ độ pixel vật lý tương đối với một gốc neo, seed)`. **Gốc neo** là góc trên-trái của hình lớp (nếu có) hoặc của biên nội dung **chưa cắt** theo clip tổ tiên, làm tròn về pixel nguyên; không phải góc của vùng target (vùng target bị clip tổ tiên cắt, nên hạt sẽ trượt khi bảng cuộn qua mép clip). Tất định, không đồng hồ, không RNG hệ thống (K10); hạt đi cùng lớp khi lớp di chuyển nguyên pixel, đứng yên khi nội dung phía sau cuộn (Q16).
 - **Gộp pass:** `ColorMatrix` và `Noise` nằm **cuối** danh sách (sau mọi `Blur`/`DropShadow`) được gộp vào pass ghép, không thêm pass (kế hoạch WP-GLASS). Đứng trước một `Blur`/`DropShadow` thì chạy thành pass riêng (đếm `effect_passes`), để thứ tự danh sách luôn đúng nghĩa; khi đó chúng có phương án lùi riêng (QĐ-8).
 - Tối đa `MAX_EFFECTS_PER_LAYER` bộ lọc nội dung (đề xuất 4, Q17); vượt ⇒ lỗi khi dựng (QĐ-9).
@@ -228,6 +228,53 @@ Một biến thể mới, cộng thêm: **`Error::InvalidEffect(String)`** (Q13)
 - **Không thêm API Native-only.**
 - Mã cài đặt tuân K10: không `Instant::now` (hạn thử lại lấy từ `Clock` của `runtime::time`), nhiễu không dùng RNG hệ thống, không luồng, không đọc tệp.
 - Shader WGSL phải hợp lệ trên WebGPU (ADR 0018 QĐ-7). Gradient đọc stop từ storage buffer chỉ đọc trong fragment (kế hoạch WP-GRAD): giới hạn storage buffer mỗi stage của WebGPU **chưa kiểm** so với `Limits::default()` của wgpu.
+
+### QĐ-12 — Biên cộng dồn của chuỗi hiệu ứng: một hàm `effect_chain_bounds`
+
+**Vấn đề** (nhận xét P1-1 của chủ dự án, 2026-12-14; đúng với bản trước, dòng "Lề hiệu ứng" của QĐ-3): bản trước liệt kê lề của từng hiệu ứng mà không nói cách cộng khi lớp có nhiều hiệu ứng. Đọc "lấy lề lớn nhất" thì `[Blur(σ 10), DropShadow(offset (0, 4), σ 8)]` có lề 30 mọi cạnh thay vì 54/50/54/58 (ví dụ dưới), nên bóng bị cắt, damage thiếu (ADR 0017), target và mục cache sai cỡ.
+
+**Một hàm nội bộ** (`pub(crate)`, không công khai), là nguồn duy nhất của mọi biên liên quan hiệu ứng:
+
+```rust
+// Phác thảo nội bộ, đơn vị pixel vật lý; không phải API công khai.
+pub(crate) struct Insets { left: u32, top: u32, right: u32, bottom: u32 }
+pub(crate) struct EffectBounds {
+    paint: PixelBox,                  // vùng mà lớp (hoặc hình có bóng) có thể đổi pixel của cha, trước clip tổ tiên
+    insets: Insets,                   // tổng lề của chuỗi, đã cộng dồn
+    backdrop_read: Option<PixelBox>,  // vùng thu tầng nền (có Backdrop), trước khi kẹp vào gốc backdrop
+}
+pub(crate) fn effect_chain_bounds(base: PixelBox, shape: Option<PixelBox>, chain: &[EffectStep], scale: f32) -> EffectBounds;
+```
+
+`EffectStep` là một bước đã kẹp tham số: phần tử của `LayerPrimitive::effects` **hoặc** bóng của `RectPrimitive` (bóng của hình gọi cùng hàm với chuỗi một bước).
+
+**Định nghĩa tuần tự.** `R₀ = base`; `Rᵢ = fᵢ(Rᵢ₋₁)`; vùng ra của bước `i` là vùng vào của bước `i + 1`; mỗi bước nở theo lề **riêng của nó trên vùng đã nở**. `R ⊕ e` là nới mỗi cạnh `e`; `R + v` là dịch `v`. `reach(σ)` là tầm ảnh hưởng ở pixel của một bước làm mờ (định nghĩa dưới bảng).
+
+| Bước | `f(R)` | Lề (trái, trên, phải, dưới), pixel |
+|---|---|---|
+| `Blur` σ | `R ⊕ reach(σ)` | `(r, r, r, r)`, `r = reach(σ)` |
+| `DropShadow` offset `(dx, dy)`, σ | `R ∪ ((R + (dx, dy)) ⊕ reach(σ))` | `(⌈r − dx⌉⁺, ⌈r − dy⌉⁺, ⌈r + dx⌉⁺, ⌈r + dy⌉⁺)` |
+| Bóng ngoài của `RectPrimitive` offset `(dx, dy)`, σ, spread `s` | `R ∪ ((R + (dx, dy)) ⊕ e)`, `e = s + reach(σ)`; hình bóng rỗng (4.2 trường hợp 2) ⇒ `R` | như dòng trên với `e` thay `r` (`e` âm được khi hình bóng chưa rỗng) |
+| Bóng trong của `RectPrimitive` | `R` (chỉ vẽ trong hình) | `(0, 0, 0, 0)` |
+| `ColorMatrix`, `Noise` | `R` (pixel alpha 0 giữ trong suốt, QĐ-6) | `(0, 0, 0, 0)` |
+| `Backdrop` σ_b | vùng ghi: không nở chuỗi nội dung; `paint` cộng thêm hình (bước cuối, dưới bảng). Vùng **đọc**: `hình ⊕ (reach(σ_b) + Δmax)` | `(0, 0, 0, 0)` cho chuỗi nội dung |
+| `Refraction` | vùng ghi trong hình; cộng `Δmax = min(MAX_REFRACTION_OFFSET_DP, 2 · thickness · (1 − 1/ior))` (QĐ-7) vào vùng **đọc** của `Backdrop` | `(0, 0, 0, 0)` |
+
+(`⌈x⌉⁺ = max(0, ⌈x⌉)`; `dx`, `dy` là pixel vật lý, `offset × scale`, không làm tròn trước.)
+
+- **Cộng dồn.** Mỗi `f` có dạng `R ⊕ K` với `K` là một hình hộp chứa gốc toạ độ (hoặc hợp của gốc với một hộp), nên biên của chuỗi bằng `base` nới bằng **tổng** lề từng cạnh: `lề_cạnh = Σᵢ lề_cạnh(fᵢ)`. **Không** lấy max. Hệ quả (tính chất toán, không phải lựa chọn): biên **không** phụ thuộc thứ tự các bộ lọc nội dung (tổng giao hoán), dù **ảnh** phụ thuộc thứ tự (QĐ-3 bước 3). Cài đặt tính tuần tự theo bảng; test so với tổng.
+- **`reach(σ)`**: `σ_px` là σ đã kẹp theo dp (QĐ-1) × scale, rồi kẹp `MAX_BLUR_SIGMA_PX`; `σ_px < SIGMA_IDENTITY_PX` ⇒ `reach = 0` (bước làm mờ bị bỏ, QĐ-1; bóng vẫn còn phần dịch). Ngược lại `reach(σ) ≥ ⌈3 σ_px⌉`, và bằng **tầm thật** của cài đặt WP-BLUR (cắt nhân, hạ mẫu, lọc khi phóng lại) **ở bậc thô nhất cho phép** (`d = 8`), hàm nội bộ chốt ở WP-BLUR. Lấy bậc thô nhất để biên, damage và khoá cache **không đổi** khi chất lượng hạ hay thử lại (QĐ-8, ADR 0015 QĐ-15). Bóng giải tích của `RectPrimitive` dùng `⌈3 σ_px⌉` (không hạ mẫu).
+- **Vùng vào `base` của lớp:** biên quad thật của nội dung (như ADR 0017 QĐ-8, đi xuyên `Clip`/`Segment` và cắt theo clip **bên trong** nội dung), giao với hình nếu có hình (vì `C = M × nội dung`, QĐ-3 bước 2), đổi sang pixel bằng làm tròn **ra ngoài** (floor trái/trên, ceil phải/dưới). Lớp có hình mà không nội dung: `base` rỗng. Bóng của `RectPrimitive`: `base` là biên pixel của `rect`.
+- **Kết quả:**
+  - `paint = R_n ∪ (hình nếu lớp có Backdrop)`. Mọi pixel lớp có thể đổi ở cha nằm trong `paint` (trước clip tổ tiên).
+  - `backdrop_read = hình ⊕ (reach(σ_b) + ⌈Δmax × scale⌉)` khi có `Backdrop`, sau đó kẹp vào gốc backdrop (QĐ-5).
+  - **Vùng cần làm nguồn** cho một vùng thấy `V` (dùng cho target khi có clip tổ tiên, QĐ-3): `V` nới bằng `insets` **đối xứng** (trái ↔ phải, trên ↔ dưới), vì nội dung ngoài `V` góp vào `V` qua mờ và bóng. Mọi vùng trung gian `Rᵢ ⊆ R_n` (mỗi `K` chứa gốc), nên target cỡ `R_n ∩ (V ⊕ insets đối xứng)` đủ cho mọi bước.
+- **Dùng chung, không chỗ nào tự tính lại:** (1) biên lớp và vùng target (QĐ-3); (2) quad bóng ngoài của `RectPrimitive` (QĐ-2, 4.2); (3) damage của lớp và của hình có bóng: cũ ∪ mới của `paint` (ADR 0017 QĐ-8, M-9); (4) culling: `paint ∩ (clip tổ tiên ∩ đích)` rỗng ⇒ `layers_culled`, bóng không quad; (5) cỡ mục cache lớp (ADR 0015 QĐ-11; khoá đã gồm tham số hiệu ứng và scale nên không cần thêm biên vào khoá); (6) vùng thu của backdrop (QĐ-5).
+- **Đơn vị:** tính ở pixel vật lý lúc lập kế hoạch (scale đã biết), tất định trên CPU. Không có bản dp riêng (tránh hai nguồn sự thật).
+
+**Ví dụ số** (`reach = 3σ_px`, scale 1, giá trị chỉ để minh hoạ; số thật theo `reach` của WP-BLUR): `base` `[0, 0, 100, 100]`, chuỗi `[Blur(σ 10), DropShadow(offset (0, 4), σ 8)]`. Bước 1: lề `(30, 30, 30, 30)`, `R₁ = [−30, −30, 130, 130]`. Bước 2: `r = 24`, lề `(24, 20, 24, 28)`, `R₂ = R₁ ∪ ([−30, −26, 130, 134] ⊕ 24) = [−54, −50, 154, 158]`. Tổng lề `(54, 50, 54, 58)`. "Lấy max" cho `(30, 30, 30, 30)` và cắt mất 24–28 px bóng. Đảo thứ tự `[DropShadow, Blur]`: cùng `[−54, −50, 154, 158]` (tính chất cộng dồn ở trên), ảnh khác.
+
+**Kiểm chứng:** X14 (mục 8).
 
 ---
 
@@ -576,10 +623,11 @@ Thời gian GPU timestamp trên RTX 5060, p95 của 200 khung sau 5 khung khởi
 | X7 | Bộ đếm `FrameStats` của QĐ-10 có giá trị kỳ vọng chính xác cho cảnh mẫu (lớp phẳng hoá, lớp rỗng, 9 backdrop) | GPU lavapipe | WP-LAYER, WP-BACKDROP |
 | X8 | Nhiễu tất định: hai lần chạy bằng tuyệt đối; dịch lớp nguyên pixel ⇒ hạt đi theo | GPU lavapipe | WP-GLASS |
 | X9 | Bất biến refraction (4.4) | GPU lavapipe | WP-REFRACT |
-| X10 | Damage: đổi tham số hiệu ứng ⇒ vùng hỏng = biên mở rộng cũ ∪ mới; ảnh có `R` (P) bằng vẽ toàn khung (`max_channel_diff == Some(0)`) | GPU lavapipe | WP-LAYER sau E-D3 |
+| X10 | Damage: đổi tham số hiệu ứng ⇒ vùng hỏng = `paint` (QĐ-12) cũ ∪ mới; ảnh có `R` (P) bằng vẽ toàn khung (`max_channel_diff == Some(0)`) | GPU lavapipe | WP-LAYER sau E-D3 |
 | X11 | Bóng σ = 0 (4.2): bóng ngoài σ = 0 với `offset` (8, 8) dp; bóng ngoài σ = 0 với `offset` 0, `spread` 4 dp; bóng trong σ = 0 với `offset` (4, 0) dp ⇒ bóng sắc nhìn thấy, khớp tham chiếu CPU (bóng rect sắc ≤ 3/255, bo góc ≤ 6/255), `shadows` = 1 mỗi cảnh. Ba trường hợp bỏ (alpha 0; `spread` làm hình bóng rỗng; σ = 0, `offset` 0, `spread` ≤ 0) ⇒ ảnh bằng hình không bóng (`max_channel_diff == Some(0)`), `shadows` = 0, `effects_skipped` = 0. σ > 0, `offset` 0, `spread` 0 ⇒ vẽ, `shadows` = 1 | GPU lavapipe + CPU | WP-SHADOW |
 | X12 | Backdrop + bộ lọc nội dung (QĐ-3 bước 1–4): lớp có hình, `Backdrop` σ = 8 dp và `Blur` σ = 4 dp, nội dung là một hình nhỏ giữa lớp; nền phía sau là bàn cờ. (a) Pixel trong hình, cách nội dung hơn `3σ` của `Blur`: bằng ảnh cùng lớp **không** `Blur` (`max_channel_diff == Some(0)`): tầng nền không bị `Blur` làm mờ thêm. (b) Toàn lớp khớp tham chiếu CPU `blur(M × nội dung) over (M × N)`. (c) Thay `Blur` bằng `ColorMatrix::grayscale(1)` (gộp vào pass ghép): nội dung xám, tầng nền giữ màu. (d) Thêm `DropShadow`: bóng nằm trên tầng nền, dưới nội dung. `targets_created` và `effect_passes` có giá trị kỳ vọng chính xác cho từng cảnh | GPU lavapipe + CPU | WP-BACKDROP |
 | X13 | σ lớn ở scale > 1 (QĐ-1, QĐ-8): `Blur` và `Backdrop` σ = 64 dp ở scale 2 (128 px) ⇒ chạy ở `d = 8`, khớp tham chiếu CPU Gaussian σ = 128 px trong dung sai `d > 1`, `effects_degraded` = 0, `effects_skipped` = 0, `passes` bằng cảnh σ = 32 dp ở scale 2 (64 px, `d = 8`). Scale 5, σ = 64 dp (320 px, bị kẹp) ⇒ ảnh bằng cảnh σ = 51,2 dp ở scale 5 (256 px) (`max_channel_diff == Some(0)`), bộ đếm bằng nhau. Ép thiếu tài nguyên ở σ = 128 px ⇒ lùi ngay (không bậc hạ), `effects_skipped` đúng giá trị | GPU lavapipe + CPU | WP-BLUR, WP-BACKDROP |
+| X14 | Biên cộng dồn (QĐ-12). **(a) Công thức tay:** `base` `[0, 0, 100, 100]`, scale 1, `[Blur(σ 10), DropShadow(offset (0, 4), σ 8)]` ⇒ `insets` = `(r₁₀ + r₈, r₁₀ + r₈ − 4, r₁₀ + r₈, r₁₀ + r₈ + 4)` với `rσ = reach(σ)` (bằng `(54, 50, 54, 58)` khi `reach = 3σ`); thêm ca `offset` âm, `offset` lẻ pixel, scale 1,5 và 2, bóng ngoài `RectPrimitive` có `spread` âm/dương, bóng trong (lề 0), `ColorMatrix`/`Noise` (lề 0), `Backdrop` + `Refraction` (`backdrop_read` = hình ⊕ (`reach(σ_b)` + `⌈Δmax × scale⌉`)). **(b) Ngẫu nhiên** (PRNG tự viết, seed cố định, không thêm dependency): chuỗi 1..`MAX_EFFECTS_PER_LAYER` bộ lọc nội dung với σ, offset, scale và nội dung ngẫu nhiên; mô hình CPU tham chiếu (CPU-REF-BLUR, CPU-REF-SHADOW của kế hoạch: Gaussian `f64`, cắt nhân đúng như cài đặt, không lượng tử) ⇒ mọi pixel có giá trị khác 0 nằm trong `paint`; với GPU lavapipe, mọi pixel đổi so với ảnh không có lớp nằm trong `paint`. **(c) Thứ tự:** đảo thứ tự hai bộ lọc ⇒ `insets` bằng nhau (cộng dồn giao hoán) **và** ảnh khác nhau; tính tuần tự bằng tính tổng. **(d) Đột biến:** thay tổng bằng max, chỉ lấy bước cuối, bỏ phần dịch `offset`, đổi dấu `dx`/`dy`, quên `spread` ⇒ (a) hoặc (b) phải đỏ (ghi kết quả từng đột biến trong mô tả PR). **(e) Dùng chung:** quad bóng của `RectPrimitive`, damage khi đổi tham số (cũ ∪ mới), culling và vùng target đều lấy từ `effect_chain_bounds` (test đặt giá trị cho từng nơi trên cùng cảnh) | CPU + GPU lavapipe | WP-SHADOW (bóng), WP-LAYER, WP-BLUR |
 
 Mỗi tệp test GPU mới thêm đúng một dòng `GPU_TESTS`. Test GPU chạy tuần tự.
 
