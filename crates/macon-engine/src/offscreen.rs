@@ -350,14 +350,21 @@ impl OffscreenRenderer {
 
     /// Tạo texture từ `image` (RGBA8 sRGB, alpha thẳng; lưu đã nhân alpha tuyến tính).
     ///
-    /// Lỗi CPU trả `Err` và không đổi gì: cạnh 0 hoặc vượt [`max_texture_dimension`] ⇒
-    /// `Error::InvalidSize`; không vừa [`ResourceBudget`] (cùng ngân sách với `render`) ⇒
-    /// `Error::Budget`; mất device ⇒ `Error::Device`. Lời gọi làm việc GPU đồng bộ (tạo texture,
-    /// ghi dữ liệu, lấy kết quả error scope của chính nó) nhưng không chờ GPU chép xong; khi thiếu
-    /// ngân sách mà còn byte của texture đã huỷ, nó chờ GPU xong việc đã gửi một lần để lấy lại byte
-    /// đó. Trạng thái công khai (`TextureStatus`) đổi ở lần [`render`](Self::render) kế tiếp: trước
-    /// đó texture là `Pending`. Byte của texture tính vào
+    /// Lỗi CPU trả `Err`: cạnh 0 hoặc vượt [`max_texture_dimension`] ⇒ `Error::InvalidSize`; không
+    /// vừa [`ResourceBudget`] (cùng ngân sách với `render`) ⇒ `Error::Budget`; mất device ⇒
+    /// `Error::Device`. Lời gọi làm việc GPU đồng bộ (tạo texture, ghi dữ liệu, lấy kết quả error
+    /// scope của chính nó) nhưng không chờ GPU chép xong. Trạng thái công khai (`TextureStatus`) đổi
+    /// ở lần [`render`](Self::render) kế tiếp (ở bản này `render` là mốc công bố trạng thái; texture
+    /// chưa vẽ được lên display list): trước đó texture là `Pending`. Byte của texture tính vào
     /// `ResourceStats::gpu_bytes_held` tới khi huỷ.
+    ///
+    /// Lỗi trả về không đổi gì, trừ một tác dụng phụ có chủ đích: khi **chỉ** thiếu ngân sách GPU và
+    /// byte của texture đã huỷ (đang chờ GPU) đủ bù, còn CPU tạm vừa, lời gọi chờ GPU xong việc đã
+    /// gửi, lấy lại các byte đó rồi thử lại một lần; nếu lần thử lại vẫn lỗi (vd. không cấp được bộ
+    /// đệm nhân alpha), byte đã lấy lại không quay về: `gpu_bytes_held` có thể đã giảm. Thiếu vì lý do
+    /// khác (CPU tạm, ảnh lớn hơn cả phần sẽ lấy lại) thì không chờ. Mỗi lần chờ GPU có hạn 10 s; hết
+    /// hạn ⇒ `Error::Budget`, không đổi gì. Dữ liệu tải lên chờ GPU chép (staging) không tính vào
+    /// ngân sách; khi nó sắp vượt 64 MiB, lời gọi submit và chờ GPU trước khi ghi.
     ///
     /// ```no_run
     /// use macon_engine::graphics::image::DecodedImage;
@@ -381,8 +388,12 @@ impl OffscreenRenderer {
     ///
     /// Vùng phải nằm trọn trong texture ⇒ ngược lại `Error::InvalidSize`. Tay cầm đã huỷ, giả hay
     /// của bộ vẽ khác, hoặc texture `Failed` (nội dung không còn bảo đảm: huỷ rồi tạo lại) ⇒
-    /// `Error::InvalidHandle`. Lỗi trả về không đổi gì. Được nhận ⇒ texture về `Pending` tới lần
-    /// [`render`](Self::render) kế tiếp; các khung sau thấy nội dung mới.
+    /// `Error::InvalidHandle`. `Error::Budget` khi: thiếu `max_cpu_bytes` cho bộ đệm nhân alpha;
+    /// texture đã có 1.024 thao tác chờ kết quả GPU (1.024 lần tạo/cập nhật giữa hai lần `render`:
+    /// gọi [`render`](Self::render) rồi thử lại); hoặc GPU không xong việc đã gửi trong 10 s khi lời
+    /// gọi phải đẩy dữ liệu tải lên chờ GPU chép (sắp vượt 64 MiB): thử lại sau. Lỗi trả về không
+    /// đổi gì. Được nhận ⇒ texture về `Pending` tới lần [`render`](Self::render) kế tiếp, là mốc
+    /// công bố trạng thái ở bản này (texture chưa vẽ được lên display list).
     pub fn update_texture(
         &mut self,
         texture: TextureHandle,
