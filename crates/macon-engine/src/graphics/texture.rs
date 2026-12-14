@@ -20,7 +20,8 @@ use std::sync::OnceLock;
 use crate::error::Error;
 use crate::graphics::image::DecodedImage;
 use crate::resource::ledger::{
-    Evictable, ReserveRequest, ResourceGrant, ResourceId, ResourceKind, ResourceLedger, Retention,
+    Evictable, ReleaseTicket, ReserveRequest, ResourceGrant, ResourceId, ResourceKind,
+    ResourceLedger, Retention,
 };
 use crate::resource::table::{RawHandle, ResourceTable};
 
@@ -312,11 +313,42 @@ pub(crate) struct StatusChange {
     pub(crate) revision: u64,
 }
 
-/// Texture vừa huỷ: dữ liệu GPU (chủ giữ tới khi submit cuối xong, H2) và revision của lần huỷ.
+/// Texture vừa huỷ: phần GPU mà chủ còn giữ, phiếu giải phóng của sổ và revision của lần huỷ.
+///
+/// Byte của texture nằm trong `used` (trạng thái Releasing của sổ) chừng nào giá trị này còn sống.
+/// Cách duy nhất để byte rời sổ là [`release`](Self::release): hàm tiêu thụ giá trị, thả phần GPU
+/// **trước** rồi mới nộp phiếu, nên không thể nộp phiếu khi còn giữ phần GPU. Bỏ giá trị mà không gọi
+/// `release` thì byte nằm lại trong sổ (đếm thừa, không bao giờ đếm thiếu).
 #[derive(Debug)]
+#[must_use = "the texture bytes stay in the ledger until `release` is called"]
 pub(crate) struct Destroyed<G> {
-    pub(crate) gpu: G,
-    pub(crate) revision: u64,
+    gpu: G,
+    revision: u64,
+    /// `None`: lần tạo đã lỗi trên GPU, texture không giữ byte nào trong sổ.
+    ticket: Option<ReleaseTicket>,
+}
+
+impl<G> Destroyed<G> {
+    /// `content_revision` của lần huỷ.
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Phần GPU, còn giữ tới khi [`release`](Self::release).
+    pub(crate) fn gpu(&self) -> &G {
+        &self.gpu
+    }
+
+    /// Thả phần GPU rồi nộp phiếu cho `ledger` (Releasing → AwaitingGpu). Byte rời `used` ở lần bảo
+    /// trì sau đó, khi GPU đã xong submit cuối của texture (H2, H3).
+    pub(crate) fn release(self, ledger: &mut ResourceLedger) -> Result<(), Error> {
+        let Self { gpu, ticket, .. } = self;
+        drop(gpu);
+        match ticket {
+            Some(ticket) => ledger.confirm_released(ticket),
+            None => Ok(()),
+        }
+    }
 }
 
 /// Kho texture thuần CPU của một bộ vẽ: bảng tay cầm, trạng thái, revision; byte qua sổ.
@@ -449,9 +481,10 @@ impl<G> Textures<G> {
         Ok(revision)
     }
 
-    /// Huỷ `texture` ở mọi trạng thái (H1: tay cầm chết ngay), kể cả sau mất device (`Ok`, slot trả
-    /// lại; sổ đã xoá byte lúc mất device). Byte GPU chuyển sang khoản chờ của sổ tới khi submit
-    /// `last_submit` xong (H3); phần GPU trả cho chủ để giữ tới lúc đó (H2). Lần hai ⇒
+    /// Huỷ `texture` ở mọi trạng thái (H1: tay cầm chết ngay), kể cả sau mất device (`Ok`, slot
+    /// trả lại). Byte GPU chuyển sang trạng thái Releasing của sổ; phần
+    /// GPU trả cho chủ trong [`Destroyed`], và byte chỉ rời sổ sau khi chủ gọi
+    /// [`Destroyed::release`] và GPU đã xong submit `last_submit` (H2, H3). Lần hai ⇒
     /// `InvalidHandle`.
     pub(crate) fn destroy(
         &mut self,
@@ -461,20 +494,17 @@ impl<G> Textures<G> {
     ) -> Result<Destroyed<G>, Error> {
         let removed = self.table.remove(texture.0)?;
         let entry = removed.value;
-        let resource = match entry.creation {
-            // Đang chờ lần tạo: GPU có thể đã cấp bộ nhớ, nên byte đi qua khoản chờ như texture đã
-            // xác nhận. Device đã mất thì commit trả `Err` và đã hoàn trả: không còn gì để thả.
-            Creation::Pending(grant) => grant.commit().ok(),
-            Creation::Committed(id) => Some(id),
+        let ticket = match entry.creation {
+            // Đang chờ lần tạo: GPU có thể đã cấp bộ nhớ, nên byte đi qua cùng vòng đời giải phóng
+            // như texture đã xác nhận, không hoàn trả thẳng.
+            Creation::Pending(grant) => Some(grant.release(last_submit)?),
+            Creation::Committed(id) => Some(ledger.begin_release(id, last_submit)?),
             Creation::Failed(_) => None,
         };
-        if let Some(id) = resource {
-            // `id` của thế hệ device trước là `Ok`: lỗi ở đây chỉ còn là sổ và kho lệch nhau.
-            ledger.begin_release(id, last_submit)?;
-        }
         Ok(Destroyed {
             gpu: entry.gpu,
             revision: removed.revision,
+            ticket,
         })
     }
 
@@ -499,8 +529,9 @@ impl<G> Textures<G> {
                     Creation::Pending(grant) => match result {
                         Ok(()) => match grant.commit() {
                             Ok(id) => Creation::Committed(id),
-                            // Device mất từ lúc cấp: commit đã hoàn trả.
-                            Err(_) => Creation::Failed(TextureFailure::DeviceLost),
+                            // Bảng của sổ hết ô (hơn 4 tỉ mục sống): commit đã hoàn trả. Texture
+                            // được coi như tạo lỗi.
+                            Err(_) => Creation::Failed(TextureFailure::OutOfMemory),
                         },
                         // Lần tạo thất bại: GPU không giữ bộ nhớ, thả grant là hoàn trả.
                         Err(failure) => Creation::Failed(failure),

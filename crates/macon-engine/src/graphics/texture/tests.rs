@@ -391,9 +391,13 @@ fn failure_bumps_the_revision_and_refunds_the_creation_grant() {
     assert_eq!((t.revision(handle), t.status(handle)), before);
     // Vẫn huỷ được để trả slot; huỷ là một lần đổi nội dung nữa.
     let destroyed = t.destroy(&mut l, handle, 0).expect("destroy");
-    assert!(destroyed.revision > change.revision);
+    assert!(destroyed.revision() > change.revision);
     assert_eq!(l.used(), 0);
     assert_eq!(t.len(), 0);
+    destroyed
+        .release(&mut l)
+        .expect("nothing to confirm is still Ok");
+    assert_eq!(l.used(), 0);
 }
 
 #[test]
@@ -444,9 +448,9 @@ fn destroy_works_in_every_state_and_releases_through_the_pending_queue() {
     let pending = create(&mut t, &mut l, &image(2, 2, [5; 4])).expect("create");
     let revision = t.revision(pending).expect("live");
     let destroyed = t.destroy(&mut l, pending, 3).expect("destroy");
-    assert!(destroyed.revision > revision);
-    // Phần GPU trả cho chủ để giữ tới khi submit 3 xong (H2).
-    assert_eq!(destroyed.gpu, premultiply_texel([5; 4]).repeat(4));
+    assert!(destroyed.revision() > revision);
+    // Phần GPU trả cho chủ để giữ tới khi chủ thả (H2).
+    assert_eq!(destroyed.gpu(), &premultiply_texel([5; 4]).repeat(4));
     assert_eq!((l.reserved(), l.pending_release()), (0, 16));
     assert_eq!(
         t.resolve(pending, TextureOp::Create, Ok(())),
@@ -458,10 +462,14 @@ fn destroy_works_in_every_state_and_releases_through_the_pending_queue() {
         Err(Error::InvalidHandle(_))
     ));
     assert!(matches!(t.info(pending), Err(Error::InvalidHandle(_))));
+    destroyed.release(&mut l).expect("confirm");
     // Ready.
     let ready = create(&mut t, &mut l, &image(2, 2, [5; 4])).expect("create");
     t.resolve(ready, TextureOp::Create, Ok(()));
-    t.destroy(&mut l, ready, 4).expect("destroy");
+    t.destroy(&mut l, ready, 4)
+        .expect("destroy")
+        .release(&mut l)
+        .expect("confirm");
     assert_eq!(
         (l.held(ResourceKind::AppTexture), l.pending_release()),
         (0, 32)
@@ -470,6 +478,61 @@ fn destroy_works_in_every_state_and_releases_through_the_pending_queue() {
     assert_eq!(l.complete_up_to(3), 16);
     assert_eq!(l.complete_up_to(4), 16);
     assert_eq!(l.used(), 0);
+}
+
+/// Đối tượng GPU giả: ghi lại lúc bị thả.
+struct FakeGpu(std::rc::Rc<std::cell::Cell<bool>>);
+
+impl Drop for FakeGpu {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
+/// Codex wp-t1-r2 #1, đường huỷ: chủ còn giữ phần GPU trong `Destroyed` thì GPU xong submit cuối
+/// và bảo trì cũng **không** trả byte. Byte chỉ rời sổ sau `Destroyed::release` (thả đối tượng rồi
+/// nộp phiếu) và lần bảo trì kế tiếp. Kiểm cho texture `Ready` và `Pending`.
+#[test]
+fn destroyed_texture_bytes_stay_in_used_while_the_owner_holds_the_gpu_object() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    for resolve_first in [true, false] {
+        let case = if resolve_first { "Ready" } else { "Pending" };
+        let mut l = ledger(1 << 20, 1 << 20);
+        let mut t = Textures::<FakeGpu>::new(next_renderer_id(), MAX_DIM);
+        let alive = Rc::new(Cell::new(true));
+        let object = Rc::clone(&alive);
+        let handle = t
+            .create(&mut l, &NoPins, &image(2, 2, [5; 4]), move |_| {
+                Ok(FakeGpu(object))
+            })
+            .expect("create");
+        if resolve_first {
+            t.resolve(handle, TextureOp::Create, Ok(()));
+        }
+        let destroyed = t.destroy(&mut l, handle, 3).expect("destroy");
+        // GPU xong mọi submit, bảo trì chạy nhiều lần: đối tượng còn sống ⇒ byte còn trong sổ.
+        assert_eq!(l.complete_up_to(3), 0, "{case}: nothing freed");
+        assert_eq!(l.complete_up_to(u64::MAX), 0, "{case}: nothing freed");
+        assert_eq!(l.maintain(), 0, "{case}");
+        assert!(alive.get(), "{case}");
+        assert_eq!(
+            (l.used(), l.pending_release(), l.snapshot().releasing),
+            (16, 16, 16),
+            "{case}: the held object is still counted"
+        );
+        // Thả rồi nộp phiếu: đối tượng chết trước, byte về ở lần bảo trì kế tiếp.
+        destroyed.release(&mut l).expect("confirm");
+        assert!(!alive.get(), "{case}: release drops the GPU object");
+        assert_eq!(
+            (l.used(), l.snapshot().releasing),
+            (16, 0),
+            "{case}: waiting for maintenance"
+        );
+        assert_eq!(l.maintain(), 16, "{case}");
+        assert_eq!(l.used(), 0, "{case}");
+    }
 }
 
 /// Byte của texture trong sổ (`reserved` của grant tạo + `held`).
@@ -533,12 +596,13 @@ fn create_and_update_results_resolve_in_any_order_with_exact_accounting() {
                 }
                 let live = if create_result.is_ok() { BYTES } else { 0 };
                 assert_eq!(l.held(ResourceKind::AppTexture), live, "{case}: held");
-                t.destroy(&mut l, handle, 1).expect("destroy");
+                let destroyed = t.destroy(&mut l, handle, 1).expect("destroy");
                 assert_eq!(
                     (l.held(ResourceKind::AppTexture), l.pending_release()),
                     (0, live),
                     "{case}: destroy"
                 );
+                destroyed.release(&mut l).expect("confirm");
                 l.complete_up_to(1);
                 assert_eq!(l.used(), 0, "{case}: closed");
             }
@@ -567,8 +631,10 @@ fn update_failure_after_a_successful_create_keeps_the_creation_bytes() {
         (l.reserved(), l.held(ResourceKind::AppTexture), l.used()),
         (0, 16, 16)
     );
-    t.destroy(&mut l, handle, 0).expect("destroy");
+    let destroyed = t.destroy(&mut l, handle, 0).expect("destroy");
     assert_eq!(l.pending_release(), 16);
+    destroyed.release(&mut l).expect("confirm");
+    assert_eq!(l.maintain(), 16);
 }
 
 /// Codex wp-t1-r1 #3: bộ đếm revision hết ⇒ `Budget` **trước** mọi thao tác GPU, ở cả tạo và cập
@@ -621,33 +687,50 @@ fn exhausted_revision_counter_fails_before_any_gpu_work() {
     assert_eq!(state(&t, &l), before);
 }
 
-/// Codex wp-t1-r1 #4: texture `Ready` rồi mất device: huỷ trả `Ok`, slot trả lại, sổ về 0.
+/// Codex wp-t1-r1 #4 (sửa ở r2): texture `Ready` rồi mất device: huỷ trả `Ok`, slot trả lại. Kho
+/// vẫn giữ phần GPU tới lúc huỷ nên byte vẫn tính tới khi chủ thả và nộp phiếu (r2 #1); sau đó byte
+/// về ngay ở lần bảo trì vì device cũ không còn submit nào để chờ.
 #[test]
 fn destroy_after_device_loss_is_ok_and_returns_the_slot() {
     let mut l = ledger(1 << 20, 1 << 20);
     let mut t = textures();
     let ready = create(&mut t, &mut l, &image(2, 2, [5; 4])).expect("create");
     t.resolve(ready, TextureOp::Create, Ok(()));
+    let id = match t.table.get(ready.0).expect("live").creation {
+        Creation::Committed(id) => id,
+        _ => panic!("the creation was confirmed"),
+    };
+    l.touch(id, 9).expect("live");
     assert_eq!(l.held(ResourceKind::AppTexture), 16);
     let revision = t.revision(ready).expect("live");
-    l.wipe_device_lost();
+    assert_eq!(l.device_lost(), 0, "the store still holds the object");
+    assert_eq!(l.used(), 16);
     let destroyed = t
-        .destroy(&mut l, ready, 5)
+        .destroy(&mut l, ready, 9)
         .expect("destroy after device loss");
-    assert!(destroyed.revision > revision);
+    assert!(destroyed.revision() > revision);
     assert_eq!(t.len(), 0);
     assert!(matches!(t.info(ready), Err(Error::InvalidHandle(_))));
     assert!(matches!(
-        t.destroy(&mut l, ready, 5),
+        t.destroy(&mut l, ready, 9),
         Err(Error::InvalidHandle(_))
     ));
-    assert_eq!((l.used(), l.pending_release()), (0, 0));
+    assert_eq!(l.maintain(), 0, "the owner still holds the object");
+    assert_eq!((l.used(), l.pending_release()), (16, 16));
+    destroyed.release(&mut l).expect("confirm");
+    // Submit 9 của device đã mất không bao giờ hoàn tất: không chờ nó.
+    assert_eq!(l.maintain(), 16);
+    assert_eq!(l.used(), 0);
     // Slot được dùng lại; texture `Pending` khi mất device cũng huỷ được.
     let pending = create(&mut t, &mut l, &image(2, 2, [5; 4])).expect("create");
     assert_eq!(t.slot_count(), 1);
-    l.wipe_device_lost();
-    t.destroy(&mut l, pending, 6)
+    l.device_lost();
+    let destroyed = t
+        .destroy(&mut l, pending, 6)
         .expect("destroy a pending texture after device loss");
+    assert_eq!((l.used(), l.reserved(), l.pending_release()), (16, 0, 16));
+    destroyed.release(&mut l).expect("confirm");
+    assert_eq!(l.maintain(), 16);
     let s = l.snapshot();
     assert_eq!((s.used, s.open_grants, t.len()), (0, 0, 0));
 }
@@ -662,7 +745,10 @@ fn a_thousand_create_destroy_cycles_do_not_leak() {
         if cycle % 3 != 0 {
             t.resolve(handle, TextureOp::Create, Ok(()));
         }
-        t.destroy(&mut l, handle, cycle).expect("destroy");
+        t.destroy(&mut l, handle, cycle)
+            .expect("destroy")
+            .release(&mut l)
+            .expect("confirm");
         if cycle % 10 == 0 {
             l.complete_up_to(cycle);
         }
