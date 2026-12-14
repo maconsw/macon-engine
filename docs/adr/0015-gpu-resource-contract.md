@@ -162,14 +162,14 @@ Hai nhóm vòng đời quyết định ngân sách:
   2. **Trần device** (chỉ khi M-4 được duyệt): `DeviceLedger::try_reserve` của ADR 0014 9.5, điều kiện `used_device + bytes ≤ cap`. Bác M-4 thì bỏ tầng này.
   3. **Hạn mức mềm** (chỉ nhóm Giữ lại, QĐ-3): `MemoryLedger::try_reserve(&handle, bytes)` trên cache của engine tương ứng (dưới đây), đúng ADR 0017 QĐ-12.3. `Denied` ⇒ engine, là chủ cache, đuổi LRU **của chính cache đó** rồi hỏi lại **một** lần (QĐ-12.3 bước 2); vẫn `Denied` ⇒ đường không cache (QĐ-12.3 bước 3).
 - **Cấp là tất cả hoặc không có gì — chỉ cho phần ĐẶT TRƯỚC CỦA CHÍNH yêu cầu đó.** Một lần `try_reserve` thành công khi và chỉ khi mọi tầng áp dụng đều đồng ý. Tầng sau từ chối ⇒ mọi phần đặt trước **của yêu cầu này** ở các tầng trước được hoàn trả **trong cùng lời gọi**, trước khi trả `Refusal`. **Việc đuổi (eviction) đã làm hợp lệ trong lúc đi thang từ chối (QĐ-4, thang bên dưới; đuổi LRU của tầng 3) KHÔNG được hoàn tác**: tài nguyên đã bị đuổi đã thật sự không còn được giữ (byte vào `pending_release`, hạn mức `GpuLayer` đã `release`); khôi phục chúng là bất khả thi và vô nghĩa: tầng 1 trừ `reserved`, tầng 2 hoàn chỗ tạm của `DeviceLedger`, tầng 3 gọi `MemoryLedger::release` (kiểu `Reservation` của `MemoryLedger` là enum `Granted`/`Denied`, không RAII, nên hoàn trả là `release` tường minh).
-- `ResourceGrant` là RAII và giữ phần của cả ba tầng:
-  - `commit()` sau khi tạo tài nguyên thành công (error scope sạch): tầng 1 chuyển `reserved → held`; tầng 2 xác nhận chỗ của `DeviceLedger`; tầng 3 không đổi (`MemoryLedger` tính byte vào `held` từ lúc `Granted`).
-  - Bị thả mà chưa `commit` (tạo thất bại: OOM hoặc validation bắt qua error scope, lỗi device, panic khi unwind): hoàn trả **cả ba tầng** như trên (mẫu ADR 0014 9.5 "xác nhận hoặc hoàn trả").
+- `ResourceGrant` là RAII và giữ phần của cả ba tầng. Nó là token "đối tượng GPU **chưa** tồn tại"; ngay khi đối tượng tồn tại (lời gọi tạo trả về nó), engine đổi token sang `HeldGrant` (`object_created()`), và từ đó không còn đường hoàn trả:
+  - `HeldGrant::commit()` khi có kết quả GPU của lần tạo, **với mọi kết quả** (thành công, OOM, validation, mất device): tầng 1 chuyển `reserved → held`; tầng 2 xác nhận chỗ của `DeviceLedger`; tầng 3 không đổi (`MemoryLedger` tính byte vào `held` từ lúc `Granted`). Kết quả lỗi chỉ đổi trạng thái công khai (ADR 0013 QĐ-5): chủ vẫn giữ đối tượng tới khi huỷ, và mất device không chứng minh GPU chưa cấp bộ nhớ. Byte rời sổ qua vòng đời QĐ-5. Chủ bỏ đối tượng trước khi có kết quả thì `HeldGrant::begin_release` (cùng vòng đời).
+  - `ResourceGrant` bị bỏ **trước khi đối tượng tồn tại** (lỗi trước hoặc trong lời gọi tạo, panic khi unwind): hoàn trả **cả ba tầng** như trên (mẫu ADR 0014 9.5 "xác nhận hoặc hoàn trả").
 - **Bất biến** (kiểm trong test, T-ledger):
   - (L1) Ngay sau mỗi lần cấp thành công: `used ≤ max_gpu_bytes` (và B-1 của ADR 0014 9.5 cho tầng 2). `used` vượt trần chỉ có thể do trần **giảm** (`set_budget` hoãn, M-8), không bao giờ do cấp.
   - (L2) **Hoàn trả theo từng grant; không so sánh cứng cả snapshot.** Mỗi `ResourceGrant g` ghi phần của mình ở từng tầng (`g.tier1`, `g.tier2`, `g.tier3`). Các lời gọi của sổ tuần tự (`&mut self`), nên trong một lời gọi **không** grant nào khác đổi.
     - **(L2a, yêu cầu thất bại)** Yêu cầu `g` thất bại ở bất kỳ tầng nào **không tạo ra grant mở và không để lại reservation nào**: mọi phần `g` đã đặt tạm ở từng tầng trong lời gọi được hoàn trả trước khi trả `Refusal`, nên **tổng reservation của sổ không tăng** qua lời gọi thất bại (không có "trừ" nào đối với grant chưa từng tồn tại).
-    - **(L2b, huỷ grant đang mở)** Việc **thả một grant đã mở mà chưa `commit`** là một thao tác khác: chỉ lúc đó phần của grant ấy mới bị trừ: `reserved −= g.tier1`, phần chờ `DeviceLedger −= g.tier2`, `held` của cache trong `MemoryLedger −= g.tier3` (qua `release`); các grant mở khác **không đổi** ở cả hai thao tác (lời gọi của sổ tuần tự).
+    - **(L2b, huỷ grant đang mở)** Việc **thả một grant đã mở mà chưa `commit`** (chỉ có ở `ResourceGrant`, khi đối tượng GPU chưa tồn tại) là một thao tác khác: chỉ lúc đó phần của grant ấy mới bị trừ: `reserved −= g.tier1`, phần chờ `DeviceLedger −= g.tier2`, `held` của cache trong `MemoryLedger −= g.tier3` (qua `release`); các grant mở khác **không đổi** ở cả hai thao tác (lời gọi của sổ tuần tự).
     - **(L2c, đẳng thức sổ, kiểm sau mọi thao tác)** `reserved = Σ grant mở tier1`; `held = Σ byte tài nguyên đang sống`; `pending_release = Σ byte tài nguyên đã rời trạng thái sống mà chưa trả (chờ chủ xác nhận đã thả đối tượng GPU, hoặc chờ GPU xong; QĐ-5)`; `used = held + reserved + pending_release`; phần chờ `DeviceLedger = Σ grant mở tier2`; `held` của mỗi cache trong `MemoryLedger = Σ byte tài nguyên Giữ lại còn sống của cache đó + Σ grant mở tier3 của cache đó` (`MemoryLedger` tính byte ngay khi `Granted`, trước `commit`, nên reservation tầng 3 của grant đang mở nằm trong `held` của cache; `commit` chỉ chuyển nó từ "grant mở" sang "tài nguyên sống", tổng không đổi).
     - **(L2d, biến động hợp lệ trong một lời gọi, được liệt kê rõ)** (1) **đuổi** `E` (QĐ-4, chỉ mục không bị pin, QĐ-14): `held −= bytes(E)`, `pending_release += bytes(E)`, `MemoryLedger::release` tương ứng; **không hoàn tác**; (2) **bảo trì** bước 4 của thang (`complete_up_to`): `pending_release` giảm, `used` giảm, **chỉ** cho khoản mà chủ đã xác nhận thả đối tượng GPU và GPU đã xong (QĐ-5); **không hoàn tác**; (3) `set_budget` hoãn áp dụng (M-8). Không biến động nào ngoài ba loại này. Byte của mục vừa bị đuổi trong lời gọi **không** được trả trong chính lời gọi đó (chủ chưa thả đối tượng), nên yêu cầu đã phải đuổi để có chỗ bị từ chối; chủ thả đối tượng, xác nhận, rồi thử lại; lời thử lại trước khi xác nhận không đuổi thêm.
     - **(L2e, không tăng)** Lời gọi thất bại **không làm `used` tăng**: `used_sau ≤ used_trước` (bằng, hoặc nhỏ hơn đúng bằng biến động (1)(2)). Mỗi mục của `E` đếm đúng một lần vào `evictions`. Một lần thất bại **vẫn có thể** làm cache nhỏ đi hoặc `pending_release` giảm: đó là hành vi định nghĩa, không phải rò rỉ.
@@ -438,15 +438,25 @@ pub(crate) enum PassWork {
 
 ### 4.1 Nội bộ (`pub(crate)`)
 
+Phần `resource/` dưới đây đồng bộ theo cài đặt WP-T1 r4 (chưa có người gọi ngoài test; tầng 2 thêm ở
+G2.5 nếu M-4 được duyệt). Ánh xạ và lý do: `changes/WP-T1.md` mục 2.1 của PR #106.
+
 ```rust
-// resource/table.rs (hoặc resource.rs) — dữ liệu thuần
+// resource/table.rs — dữ liệu thuần
 pub(crate) struct ResourceTable<T> { /* như ImageTable, không max_bytes */ }
 impl<T> ResourceTable<T> {
     pub(crate) fn new(context: RendererId) -> Self;
     pub(crate) fn insert(&mut self, value: T) -> Result<RawHandle, Error>;   // Budget nếu hết index
+    // Dành ô trước việc không đảo ngược; chỗ dành mang id của bảng, chỉ bảng đó nhận.
+    pub(crate) fn reserve_slot(&mut self) -> Result<SlotReservation<T>, Error>;
+    pub(crate) fn reserve_guarded(&mut self) -> Result<ReservedSlot<'_, T>, Error>; // trả ô khi bị thả
+    pub(crate) fn insert_reserved(&mut self, slot: SlotReservation<T>, value: T) -> RawHandle;
+    pub(crate) fn cancel_reservation(&mut self, slot: SlotReservation<T>);
+    pub(crate) fn retire_reserved(&mut self, slot: SlotReservation<T>) -> RawHandle;
     pub(crate) fn get(&self, handle: RawHandle) -> Result<&T, Error>;         // InvalidHandle
     pub(crate) fn get_mut(&mut self, handle: RawHandle) -> Result<&mut T, Error>;
-    pub(crate) fn remove(&mut self, handle: RawHandle) -> Result<T, Error>;   // InvalidHandle lần hai
+    pub(crate) fn remove(&mut self, handle: RawHandle) -> Result<Removed<T>, Error>; // giá trị + revision
+    pub(crate) fn reserve_revision(&self) -> Result<(), Error>;               // QĐ-13, bão hoà
     pub(crate) fn bump_revision(&mut self, handle: RawHandle) -> Result<u64, Error>; // QĐ-13
     pub(crate) fn revision(&self, handle: RawHandle) -> Result<u64, Error>;
 }
@@ -454,29 +464,44 @@ impl<T> ResourceTable<T> {
 // resource/ledger.rs — dữ liệu thuần
 pub(crate) enum ResourceKind { AppTexture, SceneTarget, LayerCache, ViewportTarget,
                                EffectTransient, MsaaAttachment, Readback, Atlas }
-pub(crate) enum Retention { Frame, Retained(EngineCache) }       // QĐ-3: nhóm Khung / Giữ lại
-pub(crate) struct ResourceLedger { /* held/reserved/pending theo kind, budget */ }
+pub(crate) enum Retention { Frame, Explicit, Retained(EngineCache) } // QĐ-3: Khung / tường minh / Giữ lại
+pub(crate) struct ReserveRequest { kind, retention, gpu, cpu_scratch }
+pub(crate) trait Evictable { fn can_evict(&self, id: ResourceId) -> bool; } // QĐ-14; gọi ngoài khoá của sổ
+pub(crate) struct ResourceLedger { /* held/reserved/pending theo kind, budget, bảng mục */ }
 impl ResourceLedger {
     /// Tất cả hoặc không: tầng sau từ chối ⇒ tầng trước hoàn trả trong cùng lời gọi (QĐ-4).
-    pub(crate) fn try_reserve(&mut self, kind: ResourceKind, retention: Retention,
-                              gpu: u64, cpu_scratch: u64, memory: &MemoryLedger)
+    pub(crate) fn try_reserve(&mut self, request: ReserveRequest, pins: &dyn Evictable)
         -> Result<ResourceGrant, Refusal>;
+    pub(crate) fn trim_cache(&mut self, cache: &EngineCache, pins: &dyn Evictable) -> u64;
+    pub(crate) fn take_evictions(&mut self) -> Vec<Eviction>;  // mỗi mục mang phiếu
     // Vòng đời giải phóng có xác nhận của chủ (QĐ-5): huỷ trả phiếu; chủ thả đối tượng rồi nộp phiếu.
     pub(crate) fn begin_release(&mut self, id: ResourceId, last_submit: u64)
         -> Result<ReleaseTicket, Error>;
     pub(crate) fn confirm_released(&mut self, ticket: ReleaseTicket)
         -> Result<(), Rejected<ReleaseTicket>>;                // sai sổ: trả lại phiếu
+    pub(crate) fn note_completed(&mut self, epoch: u64, submit: u64);
     pub(crate) fn complete_up_to(&mut self, epoch: u64, submit: u64) -> u64; // bảo trì; device cũ: bỏ
+    pub(crate) fn maintain(&mut self) -> u64;
     pub(crate) fn device_lost(&mut self) -> u64;               // không xoá sổ mục chủ còn giữ
+    pub(crate) fn epoch(&self) -> u64;
     pub(crate) fn held(&self, kind: ResourceKind) -> u64;
     pub(crate) fn reserved(&self) -> u64;
     pub(crate) fn pending_release(&self) -> u64;
     pub(crate) fn used(&self) -> u64;                           // held + reserved + pending_release
 }
-/// Thả mà chưa commit ⇒ hoàn trả cả ba tầng (QĐ-4 (L2)).
-#[must_use] pub(crate) struct ResourceGrant { /* phần tầng 1, chỗ DeviceLedger, byte MemoryLedger */ }
-impl ResourceGrant { pub(crate) fn commit(self); }
-pub(crate) enum Refusal { RendererBudget, DeviceBudget, SoftQuota }
+/// Đối tượng GPU chưa tồn tại. Bị thả (hoặc `abort_before_object`) ⇒ hoàn trả mọi tầng (QĐ-4 (L2b)).
+#[must_use] pub(crate) struct ResourceGrant { /* tầng 1, CPU tạm, tầng 3, thế hệ device, ô đã dành */ }
+impl ResourceGrant {
+    pub(crate) fn object_created(self) -> HeldGrant;           // ngay khi đối tượng tồn tại
+    pub(crate) fn abort_before_object(self);
+}
+/// Đối tượng GPU đã tồn tại: không `Drop`, không hoàn trả; cả hai lối ra không thể lỗi.
+#[must_use] pub(crate) struct HeldGrant { /* như trên */ }
+impl HeldGrant {
+    pub(crate) fn commit(self) -> ResourceId;                  // mọi kết quả GPU của lần tạo
+    pub(crate) fn begin_release(self, last_submit: u64) -> ReleaseTicket;
+}
+pub(crate) enum Refusal { RendererBudget, SoftQuota, TableFull } // DeviceBudget: G2.5, nếu M-4
 
 // gpu/targets.rs — thay gpu/viewport.rs
 pub(crate) struct TargetPool { /* mục theo (size, format, samples, usage) + mục bền theo owner */ }
@@ -662,6 +687,7 @@ Cột "Ý kiến reviewer" chép khuyến nghị trả lời mà chủ dự án 
 - 2026-12-14 (sửa 4): L2a/L2b tách yêu cầu thất bại khỏi huỷ grant đang mở; L2c tính reservation tầng 3 của grant mở vào `held` cache; QĐ-13 đổi "thao tác thành công" thành "được nhận" và thêm lần tăng khi Failed bất đồng bộ (đồng bộ với ADR 0013 QĐ-5/QĐ-9, Q15 đã được chủ dự án đồng ý).
 - 2026-12-14 (sửa 5): nội dung texture khi `Pending` thống nhất với ADR 0013 (bảng QĐ-5 là nguồn duy nhất; không cam kết pixel cũ); QĐ-13 tham chiếu bảng; T-revision thêm ca Pending → Ready/Failed.
 - 2026-12-14 (sửa 6): **đồng bộ theo cài đặt WP-T1 r3** (PR macon-engine #106; PM quyết sửa trong PR đó, chờ chủ dự án xem). Chỉ sửa ba chỗ văn bản lệch cài đặt đã chốt; không đổi phạm vi, không thêm quyết định. (1) Vòng đời giải phóng có xác nhận của chủ: QĐ-4 L2c (định nghĩa `pending_release`), L2d (bảo trì chỉ trả khoản chủ đã xác nhận; lời gọi đã phải đuổi bị từ chối), QĐ-5 (sơ đồ, gạch "Xác nhận của chủ"), 4.1 (`begin_release`, `confirm_released`). (2) Mất device giữ mục và byte tới khi chủ thả, thay "Dead (xoá sổ ở lần bảo trì kế tiếp)": QĐ-5 (sơ đồ, gạch "Mất device", chỉ số submit "trong một device"), 4.1 (`device_lost`, `complete_up_to` có thế hệ device). (3) Revision bão hoà khi cạn: QĐ-13. Chi tiết và lý do: `changes/WP-T1.md` D15, D19, D20, D21, D22 của PR #106.
+- 2026-12-14 (sửa 7): **đồng bộ theo cài đặt WP-T1 r4** (PR macon-engine #106; PM cho phép đồng bộ ADR 0015 theo cài đặt, không đổi phạm vi; chờ chủ dự án xem). (1) QĐ-4, gạch `ResourceGrant` và L2b: grant tách thành token "chưa có đối tượng" (`ResourceGrant`, hoàn trả được) và "đối tượng đã tồn tại" (`HeldGrant`, không hoàn trả); kết quả GPU lỗi của lần tạo (OOM, validation, mất device) không còn hoàn trả, vì chủ vẫn giữ đối tượng và mất device không chứng minh GPU chưa cấp bộ nhớ (Codex wp-t1-r4 #1). (2) 4.1, phần `resource/`: chữ ký theo mã (`remove -> Removed<T>`, `try_reserve(ReserveRequest, &dyn Evictable)`, `HeldGrant::commit -> ResourceId`, `Refusal` không có `DeviceBudget` cho tới G2.5, các hàm dành ô). Chi tiết: `changes/WP-T1.md` D25–D29 của PR #106.
 
 ## Phản biện review
 
