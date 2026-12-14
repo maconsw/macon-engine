@@ -44,7 +44,9 @@ Sinh cùng lúc và từ cùng mô hình dữ liệu với tệp này; khoá s�
 
 ## Thiếu tài liệu module
 
-Không có: mọi module và tệp con đều có `//!`.
+Tệp được kiểm: mọi tệp của các module dưới `src/`. Ngoại lệ (không kiểm): tệp tên `tests.rs` (test đơn vị; `//!` là quy ước, không bị lint ép, xem CLAUDE.md) và tệp ngoài `src/` nạp bằng `#[path]`.
+
+Không thiếu `//!` trong các tệp được kiểm.
 
 ## damage
 

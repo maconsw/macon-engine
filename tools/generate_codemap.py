@@ -310,6 +310,12 @@ SCHEMA_DOC = """Sinh cùng lúc và từ cùng mô hình dữ liệu với tệp
 - `class`: `production` | `test-only` | `experimental`. Bỏ hay đổi kiểu một khoá thì tăng `schema_version`."""
 
 
+MISSING_DOCS_SCOPE = (
+    "Tệp được kiểm: mọi tệp của các module dưới `src/`. Ngoại lệ (không kiểm): tệp tên `tests.rs` (test đơn vị; "
+    "`//!` là quy ước, không bị lint ép, xem CLAUDE.md) và tệp ngoài `src/` nạp bằng `#[path]`."
+)
+
+
 def _label(cls):
     return "" if cls == rs.CLASS_PRODUCTION else f" ({cls})"
 
@@ -340,13 +346,15 @@ def render_md(model):
     w("")
     w("## Thiếu tài liệu module")
     w("")
+    w(MISSING_DOCS_SCOPE)
+    w("")
     if model["missing_docs"]:
         w("Các tệp sau chưa có `//!` ở đầu tệp (dev bổ sung):")
         w("")
         for p in model["missing_docs"]:
             w(f"- `{p}`")
     else:
-        w("Không có: mọi module và tệp con đều có `//!`.")
+        w("Không thiếu `//!` trong các tệp được kiểm.")
     w("")
     for mod in model["modules"]:
         _render_module(w, mod)

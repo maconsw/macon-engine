@@ -63,9 +63,13 @@ class Render(unittest.TestCase):
         self.assertIn("- `src/nodoc.rs`", section(out, "Thiếu tài liệu module"))
         self.assertNotIn("src/api.rs", section(out, "Thiếu tài liệu module"))
 
-    def test_all_documented_says_none_missing(self):
+    def test_all_documented_says_none_missing_and_states_the_exceptions(self):
+        # hồi quy Codex codemap-r1: không khẳng định "mọi tệp đều có //!" khi `tests.rs` được miễn
         out, _ = self.render({})
-        self.assertIn("Không có", section(out, "Thiếu tài liệu module"))
+        sec = section(out, "Thiếu tài liệu module")
+        self.assertIn("Không thiếu `//!` trong các tệp được kiểm.", sec)
+        self.assertIn("`tests.rs`", sec)
+        self.assertNotIn("mọi module và tệp con đều có", out)
 
     def test_inline_module_in_lib_rs_is_listed_from_its_block(self):
         lib = BASE[f"{SRC}/lib.rs"] + "pub mod inl {\n    //! Nội tuyến.\n    pub struct S;\n    impl S {\n        pub fn go(&self) {}\n    }\n    #[test]\n    fn t() {}\n}\n"
@@ -143,7 +147,7 @@ class Render(unittest.TestCase):
         self.assertIn("(`#[test]`): 2", sec)
         missing = section(out, "Thiếu tài liệu module")
         self.assertIn("src/big/bare.rs", missing)
-        self.assertNotIn("tests.rs", missing)  # tests.rs là test, không đòi `//!`
+        self.assertNotIn("src/big/tests.rs", missing)  # tests.rs là test, không đòi `//!`
 
     def test_undeclared_file_under_module_directory_is_listed_and_marked(self):
         files = {f"{SRC}/lib.rs": BASE[f"{SRC}/lib.rs"] + "mod big;\n", f"{SRC}/big.rs": "//! Lớn.\n", f"{SRC}/big/orphan.rs": "//! Mồ côi.\n"}
