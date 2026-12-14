@@ -6,6 +6,7 @@
 //! - `text_render`, `viewport`, `timer`: atlas glyph, pool texture viewport, đo thời gian GPU đồng bộ (benchmark
 //!   offscreen); `frame_timer`: vòng timestamp không chặn của profiler (ADR 0017 QĐ-15).
 //! - `lock`: khoá toàn cục tuần tự hoá vòng đời device (offscreen và test đơn vị tạo device).
+//! - `damage_tests` (chỉ test): mô hình CPU tham chiếu của damage, đi cùng đường hình học với `draw`.
 //!
 //! Module riêng tư: bên ngoài chỉ dùng các tên `pub(crate)` re-export ở đây. Phụ thuộc trong module đi một
 //! chiều từ `surface`/`draw` xuống các module lá (`instance`, `target`, `recovery`, `pipeline`, `batch`).
@@ -13,6 +14,8 @@
 mod batch;
 mod clip;
 mod context;
+#[cfg(test)]
+pub(crate) mod damage_tests;
 mod draw;
 mod frame;
 mod frame_timer;
@@ -35,7 +38,7 @@ pub(crate) use frame::{
 };
 pub(crate) use lock::lock_gpu;
 #[cfg(test)]
-pub(crate) use lock::{set_destroy_hook, set_lock_hook, test_gpu};
+pub(crate) use lock::{set_destroy_hook, set_lock_hook, test_gpu, test_watchdog};
 // Chỉ test của `platform` dùng hai tên này (logic phục hồi nằm trong `Renderer`).
 #[cfg(test)]
 pub(crate) use recovery::{MAX_FRAME_RETRIES, recovery_after};

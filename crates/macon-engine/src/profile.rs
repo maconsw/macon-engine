@@ -219,6 +219,25 @@ pub struct FrameStats {
     /// Số pass của lần thử này không được đo GPU vì vượt số pass tối đa mỗi lần thử, hoặc vì cả vòng
     /// query còn bận (GPU chậm hơn CPU nhiều khung).
     pub gpu_passes_untimed: u32,
+    /// Damage (ADR 0017 QĐ-8, E-D1): `true` nếu damage của lần thử là TOÀN KHUNG: khung đầu của bộ vẽ (hoặc
+    /// đầu tiên sau một lần thử ở mức `Off`), đổi cỡ/scale/màu xoá, đổi hệ thống chữ hoặc thế hệ chữ, atlas
+    /// glyph bị xoá hoặc đầy, lần vẽ trước hoặc lần này có primitive bị bỏ, khoá segment trùng. CHỈ BÁO:
+    /// mọi khung vẫn được vẽ toàn bộ. Lần thử không vẽ (`NotDrawn`, `Skipped*`, `Surface*`) để `false`.
+    pub full_redraw: bool,
+    /// Số hình chữ nhật damage (pixel vật lý) so với lần vẽ trước của cùng bộ vẽ, chưa gộp và có thể chồng
+    /// nhau. Toàn khung: 1. Không có gì đổi hoặc lần thử không vẽ: 0.
+    pub damage_rects: u32,
+    /// Số pixel vật lý trong HỢP các hình damage (mỗi pixel đếm một lần). Toàn khung: rộng × cao.
+    pub damage_px: u64,
+    /// Số khoá segment trùng trong list của lần thử này (ADR 0017 QĐ-8): ở mỗi mức (gốc list hoặc nội
+    /// dung một segment; segment trong nhóm clip thuộc mức chứa nhóm đó), mỗi segment có khoá đã gặp ở một
+    /// segment đứng trước nó trong cùng mức đếm một; cộng mọi mức. Khác 0 thì damage là toàn khung
+    /// (`full_redraw`), ở MỌI lần thử còn khoá trùng, kể cả khi dãy khoá không đổi so với lần trước và khi
+    /// khoá trùng nằm trong nhánh không đổi. Không gồm segment trong nội dung viewport (khối nguyên) và
+    /// segment trong nhóm clip nằm hẳn ngoài đích (bộ vẽ bỏ qua, không vẽ gì). Chỉ tính ở mức đo khác `Off`.
+    /// Lần thử vẽ list hai lần (offscreen vẽ lại một lần khi atlas glyph đầy giữa khung) báo số của lần vẽ
+    /// sau, không cộng hai lần: vẫn là số khoá trùng của chính list đó.
+    pub duplicate_segment_keys: u32,
 }
 
 /// Bộ đếm và thời gian phía GPU của một lần thử, do bộ vẽ (`gpu`/`offscreen`) điền.
@@ -239,6 +258,28 @@ pub(crate) struct FrameWork {
     pub(crate) gpu: Option<GpuSample>,
     pub(crate) gpu_samples_dropped: u32,
     pub(crate) gpu_passes_untimed: u32,
+    /// Damage của lần vẽ cuối trong lần thử (toàn khung thắng nếu lần thử vẽ nhiều lần, xem
+    /// [`FrameWork::add_damage`]).
+    pub(crate) full_redraw: bool,
+    pub(crate) damage_rects: u32,
+    pub(crate) damage_px: u64,
+    pub(crate) duplicate_segment_keys: u32,
+}
+
+impl FrameWork {
+    /// Ghi damage của một lần vẽ. Một lần thử có thể vẽ hai lần (offscreen vẽ lại khi atlas đầy); ảnh trả
+    /// về là của lần sau, nhưng nếu một lần là toàn khung thì cả lần thử là toàn khung. Số khoá trùng là
+    /// của list vẽ lần sau (cùng list với lần đầu): ghi đè, KHÔNG cộng, để một khoá trùng không bị đếm hai
+    /// lần khi vẽ lại.
+    pub(crate) fn add_damage(&mut self, full: bool, rects: usize, px: u64, duplicates: u32) {
+        self.duplicate_segment_keys = duplicates;
+        if self.full_redraw && !full {
+            return;
+        }
+        self.full_redraw = full;
+        self.damage_rects = u32::try_from(rects).unwrap_or(u32::MAX);
+        self.damage_px = px;
+    }
 }
 
 /// Cộng `elapsed` vào một trường thời gian (ns, bão hoà).
@@ -395,6 +436,14 @@ impl FrameProfiler {
                 0
             },
             gpu_passes_untimed: work.gpu_passes_untimed,
+            full_redraw: counted && work.full_redraw,
+            damage_rects: if counted { work.damage_rects } else { 0 },
+            damage_px: pick(work.damage_px),
+            duplicate_segment_keys: if counted {
+                work.duplicate_segment_keys
+            } else {
+                0
+            },
         };
         self.last = stats;
         stats

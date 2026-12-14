@@ -17,6 +17,11 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
 
 /// Cảnh cố định: 3 hình, 1 dòng chữ, 1 viewport (có hình bên trong) và 1 viewport lồng.
 fn scene() -> DisplayList {
+    scene_with_text(true)
+}
+
+/// Như [`scene`]; `text = false` bỏ dòng chữ (vẽ không cần `TextSystem`, không phụ thuộc font).
+fn scene_with_text(text: bool) -> DisplayList {
     let mut inner = DisplayList::new();
     inner.push_rect(RectPrimitive::new(rect(1.0, 1.0, 10.0, 10.0), Color::WHITE));
     let mut content = DisplayList::new();
@@ -33,12 +38,14 @@ fn scene() -> DisplayList {
             Color::rgb(0.2, 0.5, 0.8),
         ));
     }
-    list.push_text(TextPrimitive::new(
-        Point::new(4.0, 40.0),
-        "Tiếng Việt",
-        Color::WHITE,
-        TextStyle::new(14.0),
-    ));
+    if text {
+        list.push_text(TextPrimitive::new(
+            Point::new(4.0, 40.0),
+            "Tiếng Việt",
+            Color::WHITE,
+            TextStyle::new(14.0),
+        ));
+    }
     list.push_viewport(ViewportPrimitive::new(
         rect(100.0, 10.0, 40.0, 40.0),
         Color::rgb(0.1, 0.1, 0.1),
@@ -68,7 +75,8 @@ fn stats_after(frames: usize, budget: Option<ResourceBudget>) -> Option<(Resourc
 
 /// Số đếm sau 1 và 3 khung của cảnh cố định, ngân sách mặc định. Texture viewport 40x40 + atlas 2048² R8
 /// = 4_194_304 + 6_400 byte giữ; mỗi khung tạo 4 buffer instance; viewport lồng chỉ vẽ một tầng nên
-/// pool chỉ có 1 texture.
+/// pool chỉ có 1 texture; ngoài viewport lồng (đếm ở `nested_viewport_is_counted_once_per_frame`)
+/// không có gì bị bỏ.
 #[test]
 fn fixed_scene_stats_are_pinned() {
     let _wd = common::watchdog!();
@@ -81,13 +89,40 @@ fn fixed_scene_stats_are_pinned() {
         assert_eq!(stats.viewport_textures, 1);
         assert_eq!(stats.viewport_textures_created, 1);
         assert_eq!(stats.buffers_created, buffers_created);
-        assert_eq!(stats.diagnostics, Diagnostics::default());
+        let d = stats.diagnostics;
+        let mut only_nested = Diagnostics::default();
+        only_nested.viewports_skipped = d.viewports_skipped;
+        assert_eq!(d, only_nested);
         assert_eq!(stats.gpu_bytes_held, 4_194_304 + 6_400);
     };
     check(one, 4);
     let (three, errors) = stats_after(3, None).expect("renderer");
     assert_eq!(errors, 0);
     check(three, 12);
+}
+
+/// ADR 0017 QĐ-10: viewport lồng bị bỏ nhưng mỗi khung đếm đúng một lần ở `viewports_skipped`; ngoài ra
+/// không gì bị bỏ. Cảnh không có chữ nên test không phụ thuộc font hệ thống (khác
+/// `fixed_scene_stats_are_pinned`, vốn ghim số glyph theo font của máy CI).
+#[test]
+fn nested_viewport_is_counted_once_per_frame() {
+    let _wd = common::watchdog!();
+    let Some(mut renderer) = common::renderer(true) else {
+        return;
+    };
+    let list = scene_with_text(false);
+    for frames in 1..=3 {
+        renderer
+            .render(&list, TARGET, 1.0, Color::BLACK, None)
+            .expect("render");
+        let mut expected = Diagnostics::default();
+        expected.viewports_skipped = frames;
+        assert_eq!(
+            renderer.resource_stats().diagnostics,
+            expected,
+            "khung {frames}: một viewport lồng mỗi khung"
+        );
+    }
 }
 
 /// Ngân sách GPU: đích 200x100 (80000 B) + đọc về (hàng đệm 1024 B x 100) + atlas 4 MiB + chỗ cho đúng
