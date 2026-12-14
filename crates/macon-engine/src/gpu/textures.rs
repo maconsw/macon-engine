@@ -20,8 +20,10 @@
 //!   xong mọi việc) báo mốc đó cho sổ. Tạo bị từ chối vì ngân sách khi còn byte chờ trả thì kho chờ
 //!   GPU rảnh một lần rồi thử lại.
 //! - **Upload chờ submit bị chặn (Codex wpt2-r2 #2).** Byte đã đưa cho `write_texture` (staging của
-//!   wgpu, giữ tới khi GPU chép xong) được đếm (`upload_pending`); lần ghi làm chúng vượt
-//!   `MAX_PENDING_UPLOAD_BYTES` thì trước đó kho submit và chờ GPU, có hạn `GPU_WAIT_LIMIT`.
+//!   wgpu, giữ tới khi GPU chép xong) được đếm (`upload_pending`); khi còn byte chờ mà lần ghi sẽ
+//!   đưa tổng vượt `MAX_PENDING_UPLOAD_BYTES` thì trước đó kho submit và chờ GPU, có hạn
+//!   `GPU_WAIT_LIMIT`. Không còn gì chờ thì lần ghi được nhận dù lớn hơn trần: trần thực tế là
+//!   `max(MAX_PENDING_UPLOAD_BYTES, cỡ một lần ghi)`.
 //! - **Metadata CPU bị chặn (Codex wpt2-r1 #1).** Kết quả chờ công bố (`results`) và bản ghi damage
 //!   chỉ được lấy ở `publish`, nên lặp tạo/huỷ không vẽ không được làm chúng lớn theo số vòng. Huỷ bỏ
 //!   ngay mọi kết quả của texture (`resolve` vốn bỏ chúng, nên không mất kết quả nào quan sát được),
@@ -83,8 +85,9 @@ pub(crate) struct TextureStore {
     /// Số lần GPU đã được biết là rảnh (mốc submit của sổ).
     idles: u64,
     /// Byte đã đưa cho `write_texture` mà GPU chưa được biết là đã chép xong (bản sao staging của
-    /// wgpu). Cộng ở mỗi lần ghi; về 0 khi GPU rảnh. Sau mọi lời gọi ≤ `MAX_PENDING_UPLOAD_BYTES`,
-    /// trừ khi chính một lần ghi đã lớn hơn trần (khi đó bằng đúng lần ghi đó).
+    /// wgpu). Cộng ở mỗi lần ghi; về 0 khi GPU rảnh. Sau mọi lời gọi
+    /// ≤ `max(MAX_PENDING_UPLOAD_BYTES, cỡ lần ghi cuối)`: một lần ghi lớn hơn trần được nhận khi
+    /// không còn gì chờ (khi đó bằng đúng lần ghi đó).
     upload_pending: u64,
 }
 
@@ -93,8 +96,10 @@ pub(crate) struct TextureStore {
 /// thì 1.024 lần ghi toàn vùng một texture 1024² trước một lần `render` giữ 4 GiB staging. Chọn
 /// 64 MiB = một texture 4096² (cỡ lớn thường gặp): tải vài ảnh lớn mỗi khung không bao giờ phải chờ,
 /// còn ghi dồn dập thì cứ khoảng 64 MiB kho submit và chờ GPU một lần ([`make_room_for_upload`]).
-/// Staging **không** nằm trong `ResourceBudget` (ngân sách chỉ tính byte của texture); nó bị chặn
-/// riêng bởi trần này cộng một lần ghi.
+/// Trần chặn tổng byte chờ tích lại, không chặn cỡ một lần ghi: không còn gì chờ thì một lần ghi
+/// lớn hơn trần (vd. ảnh 8192² = 256 MiB) vẫn được nhận nguyên, nên giới hạn thực tế là
+/// `max(64 MiB, cỡ một lần ghi)`. Staging **không** nằm trong `ResourceBudget` (ngân sách chỉ tính
+/// byte của texture).
 pub(crate) const MAX_PENDING_UPLOAD_BYTES: u64 = 64 << 20;
 
 impl TextureStore {
@@ -266,8 +271,8 @@ impl TextureStore {
 
     /// Thay vùng kích thước `image` tại `origin`. Lỗi CPU (tay cầm, `Failed`, vùng, trần thao tác
     /// chờ, ngân sách CPU tạm, mất device) trả `Err` và không đổi gì; được nhận ⇒ `Pending`, revision
-    /// +1. Lần ghi làm byte upload chờ submit vượt [`MAX_PENDING_UPLOAD_BYTES`] thì trước đó kho
-    /// submit và chờ GPU (có hạn); hết hạn ⇒ `Budget`, không đổi gì.
+    /// +1. Còn byte upload chờ submit mà lần ghi sẽ đưa tổng vượt [`MAX_PENDING_UPLOAD_BYTES`] thì
+    /// trước đó kho submit và chờ GPU (có hạn); hết hạn ⇒ `Budget`, không đổi gì.
     pub(crate) fn update(
         &mut self,
         device: &wgpu::Device,

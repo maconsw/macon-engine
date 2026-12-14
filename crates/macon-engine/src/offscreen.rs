@@ -369,7 +369,10 @@ impl OffscreenRenderer {
     /// đệm nhân alpha), byte đã lấy lại không quay về: `gpu_bytes_held` có thể đã giảm. Thiếu vì lý do
     /// khác (CPU tạm, ảnh lớn hơn cả phần sẽ lấy lại) thì không chờ. Mỗi lần chờ GPU có hạn 10 s; hết
     /// hạn ⇒ `Error::Budget`, không đổi gì. Dữ liệu tải lên chờ GPU chép (staging) không tính vào
-    /// ngân sách; khi nó sắp vượt 64 MiB, lời gọi submit và chờ GPU trước khi ghi.
+    /// ngân sách. Khi còn dữ liệu chờ và lần ghi này sẽ đưa tổng vượt 64 MiB, lời gọi submit và chờ
+    /// GPU trước khi ghi. Một lần ghi lớn hơn 64 MiB (vd. ảnh 8192² RGBA = 256 MiB) vẫn được nhận
+    /// khi không còn gì chờ, nên trần thực tế là `max(64 MiB, cỡ một lần ghi)`: trần chặn tổng byte
+    /// chờ tích lại qua nhiều lần ghi, không chặn cỡ của một lần ghi.
     ///
     /// ```no_run
     /// use macon_engine::graphics::image::DecodedImage;
@@ -396,7 +399,8 @@ impl OffscreenRenderer {
     /// `Error::InvalidHandle`. `Error::Budget` khi: thiếu `max_cpu_bytes` cho bộ đệm nhân alpha;
     /// texture đã có 1.024 thao tác chờ kết quả GPU (1.024 lần tạo/cập nhật giữa hai lần `render`:
     /// gọi [`render`](Self::render) rồi thử lại); hoặc GPU không xong việc đã gửi trong 10 s khi lời
-    /// gọi phải đẩy dữ liệu tải lên chờ GPU chép (sắp vượt 64 MiB): thử lại sau. Lỗi trả về không
+    /// gọi phải đẩy dữ liệu tải lên chờ GPU chép (còn dữ liệu chờ và lần ghi này đưa tổng vượt
+    /// 64 MiB; trần như ở [`create_texture`](Self::create_texture)): thử lại sau. Lỗi trả về không
     /// đổi gì. Được nhận ⇒ texture về `Pending` tới lần [`render`](Self::render) kế tiếp, là mốc
     /// công bố trạng thái ở bản này (texture chưa vẽ được lên display list).
     pub fn update_texture(
