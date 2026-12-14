@@ -47,7 +47,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): struct `Border`, `ClipGroup`, `DisplayList`, `RectPrimitive`, `SegmentKey`, `SegmentPrimitive`, `TextPrimitive`, `ViewportPrimitive`; enum `ClipShape`, `Primitive`; const `MAX_CLIP_DEPTH`, `MAX_SEGMENT_DEPTH`
 - Phụ thuộc: `error`, `geometry`, `text`
 - Được dùng bởi: `damage`, `gpu`, `offscreen`, `runtime`
-- Test đơn vị trong module (`#[test]`): 16
+- Test đơn vị trong module (`#[test]`): 19
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 7 test)
   - `budget.rs` (theo import; 10 test)
@@ -164,7 +164,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - `pub use` ở tệp gốc: `Gpu`, `MAX_FRAME_RETRIES`, `Renderer`, `checked_target_size`, `drawn_outcome`, `lock_gpu`, `offscreen_result`, `presented_attempt_outcome`, `recovery_after`, `set_destroy_hook`, `set_lock_hook`, `surface_attempt_outcome`, `surface_failure_outcome`, `test_gpu`, `test_watchdog`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `memory`, `profile`, `resource`, `runtime`, `text`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 77
+- Test đơn vị trong module (`#[test]`): 78
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -220,7 +220,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): struct `Image`, `OffscreenConfig`, `OffscreenRenderer`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `text`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 12
+- Test đơn vị trong module (`#[test]`): 14
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `alpha_pixels.rs` (theo import; 7 test)
