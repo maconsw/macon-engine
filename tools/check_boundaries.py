@@ -12,14 +12,25 @@ Năm kiểm tra:
   5. Khoá hướng phụ thuộc của lớp runtime (`LAYER_RULES`): `runtime/` và `headless` không import `platform`, `render`/GPU,
      `winit`, `wgpu`; `platform` và `gpu` phụ thuộc runtime, không ngược lại (xem `check_layers`).
 
-Giới hạn của kiểm tra 3 và 4 (kiểm tra văn bản, không phải parser Rust): bỏ qua `mod tests` có `#[cfg(test)]`;
-chỉ thấy `crate::x` viết tường minh (không thấy đường dẫn qua `super::`/`self::` hay macro); module cấp cao là phần
-tử đầu của đường dẫn dưới `src/`. Kiểm tra 4 chỉ xét mục `pub` trong module `pub mod` của `lib.rs` và các tên được
-`pub use` ở `lib.rs`; không thấy kiểu lộ qua alias/`impl Trait` trả về từ macro, hay `pub` trong module riêng tư không
-được re-export.
+Đồ thị module (kiểm tra 3 và 5) lấy từ `tools/rust_scan.py`; `tools/generate_codemap.py` dùng chung bộ quét nhưng ở
+chế độ thường, nên CODEMAP có thể ít cạnh hơn đồ thị bảo thủ ở đây (xem dưới). Cây module
+theo `mod x;` từ `lib.rs` (`foo.rs` + thư mục `foo/`, `foo/mod.rs`, `#[path]`); cạnh qua `crate::x` (cả trong biểu thức),
+nhóm `use crate::{a, b::c}`, `super::`/`self::` quy về module cấp cao, bí danh `use .. as x`, `pub use`, tên re-export
+ở `lib.rs`, `$crate::x` viết sẵn trong macro, `mod x { }` nội tuyến ở `lib.rs`; bỏ comment, chuỗi, các phạm vi
+`cfg(test)` (bảng ở đầu `tools/rust_scan.py`: `#![cfg(test)]` trong `mod x { }` chỉ bỏ khối đó) và tệp chỉ nạp trong
+phạm vi `cfg(test)` (tệp nạp cả trong test lẫn production vẫn tính). `use crate::x::*` tính là cạnh tới
+`x`. Không thấy đường dẫn do macro ghép. Đồ thị dùng chế độ bảo thủ (`conservative=True`): một tệp còn thuộc module
+theo đường dẫn dưới `src/` (như bộ quét cũ), `crate::x` luôn là cạnh tới tên `x` theo chữ, kể cả khi `x` không phải
+module khai báo, và kết quả parser `use` được hợp với bộ quét cũ nguyên văn (`rust_scan.legacy_refs`) cùng mọi tên
+module trong câu `use` mà parser không đọc trọn (`rust_scan.malformed_refs`); nên không ít cạnh hơn bộ quét cũ, trừ
+mã test-only, comment và chuỗi. Phần "crate ngoài" của kiểm
+tra 5 quét mọi tệp của module (mọi ngữ cảnh nạp, kể cả test-only), chỉ bỏ comment, chuỗi và phần `#[cfg(test)]`.
+Kiểm tra 4 (kiểm tra văn bản) chỉ xét mục `pub` trong module `pub mod` của `lib.rs` và các tên được `pub use` ở `lib.rs`;
+không thấy kiểu lộ qua alias/`impl Trait` trả về từ macro, hay `pub` trong module riêng tư không được re-export.
 
 Dùng:  python tools/check_boundaries.py [--root .]
-Thoát 0 nếu sạch, 1 nếu có vi phạm, 2 nếu không chạy được `cargo metadata`.
+Thoát 0 nếu sạch, 1 nếu có vi phạm, 2 nếu không chạy được `cargo metadata` (lỗi, không thấy `cargo`, hoặc quá
+`CARGO_METADATA_TIMEOUT` giây).
 """
 import argparse
 import json
@@ -29,12 +40,18 @@ import sys
 from datetime import date
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import rust_scan as rs  # noqa: E402  (bộ quét văn bản Rust và đồ thị module dùng chung với generate_codemap.py)
+
 ENGINE = "macon-engine"
 # Chỉ module này của macon-engine được dùng API OS.
 PLATFORM_MODULE = "platform"
 # Đường dẫn Rust (đứng trước `::`) coi là API OS. `winit::platform::` là phần mở rộng theo nền tảng của winit;
 # `raw_window_handle::` (kể cả `winit::raw_window_handle::`) là handle thô của cửa sổ/display.
 OS_PATHS = ("windows", "windows_sys", "winapi", "objc2", "ndk", "jni", "web_sys", "raw_window_handle")
+
+# Giới hạn chờ `cargo metadata --no-deps` (giây): không đọc mạng, bình thường xong trong vài giây.
+CARGO_METADATA_TIMEOUT = 120
 
 _OS_USE = re.compile(r"\b(" + "|".join(OS_PATHS) + r"|winit::platform)::")
 _LINE_COMMENT = re.compile(r"//.*")
@@ -87,34 +104,13 @@ def check_workspace_os_api(metadata):
 # chung xuống module lá; mọi vòng mới đều là lỗi.
 CYCLE_ALLOW = []
 
-_CFG_TEST_MOD = re.compile(r"#\[cfg\(test\)\]\s*(?:pub\s+)?mod\s+\w+\s*\{")
-_CRATE_REF = re.compile(r"\bcrate::(\w+)")
-_CRATE_GROUP = re.compile(r"\bcrate::\{")
-
-
 def _strip_comments(text):
     return "\n".join(_LINE_COMMENT.sub("", line) for line in text.splitlines())
 
 
-def _strip_cfg_test(text):
-    """Bỏ các khối `#[cfg(test)] mod x { ... }` (giữ số dòng bằng dòng trống)."""
-    out, i = [], 0
-    while True:
-        m = _CFG_TEST_MOD.search(text, i)
-        if not m:
-            out.append(text[i:])
-            return "".join(out)
-        out.append(text[i:m.start()])
-        depth, j = 1, m.end()
-        while j < len(text) and depth:
-            depth += (text[j] == "{") - (text[j] == "}")
-            j += 1
-        out.append("\n" * text.count("\n", m.start(), j))
-        i = j
-
-
 def _source(path):
-    return _strip_cfg_test(_strip_comments(path.read_text(encoding="utf-8")))
+    """Mã của tệp: comment, chuỗi và phần `#[cfg(test)]` thành khoảng trắng (giữ vị trí và số dòng)."""
+    return rs.strip_cfg_test(rs.mask(rs.read_source(path)))
 
 
 def _module_of(path, src):
@@ -122,47 +118,11 @@ def _module_of(path, src):
     return first[:-3] if first.endswith(".rs") else first
 
 
-def _group_heads(text, start):
-    """Phần tử đầu (module) của từng mục trong nhóm `{a::x, b::{y, z}}` mở tại `start` (ngay sau `{`)."""
-    heads, depth, token, j = [], 1, "", start
-    while j < len(text) and depth:
-        c = text[j]
-        if c == "{":
-            depth += 1
-        elif c == "}":
-            depth -= 1
-        if depth == 1 and c in ",}" or depth == 0:
-            m = re.match(r"\s*(\w+)", token)
-            if m:
-                heads.append(m.group(1))
-            token = ""
-        elif depth >= 1 and (depth == 1 or c not in ""):
-            if depth == 1:
-                token += c
-        j += 1
-    return heads
-
-
 def module_edges(src):
-    """Cạnh `a -> b` giữa các module cấp cao (khác nhau) theo `crate::b` viết trong module `a`. Trả {(a, b): [(tệp, dòng)]}."""
-    src = Path(src)
-    edges = {}
-    for path in sorted(src.rglob("*.rs")):
-        mod = _module_of(path, src)
-        if mod == "lib":
-            continue
-        text = _source(path)
-
-        def add(target, pos):
-            if target != mod and target not in ("self", "super"):
-                edges.setdefault((mod, target), []).append((path.as_posix(), text.count("\n", 0, pos) + 1))
-
-        for m in _CRATE_REF.finditer(text):
-            add(m.group(1), m.start())
-        for m in _CRATE_GROUP.finditer(text):
-            for head in _group_heads(text, m.end()):
-                add(head, m.start())
-    return edges
+    """Cạnh `a -> b` giữa các module cấp cao (khác nhau) của cây `src`, theo `rust_scan.module_edges` ở chế độ bảo
+    thủ (không tính mã test; không bao giờ ít cạnh hơn bộ quét theo đường dẫn + `crate::x` cũ). Trả
+    {(a, b): [(tệp, dòng)]}."""
+    return rs.module_edges(rs.Crate(src), conservative=True)
 
 
 def _sccs(nodes, adj):
@@ -354,14 +314,17 @@ LAYER_RULES = {
 
 def check_layers(src, rules=None):
     """Khoá hướng phụ thuộc của các lớp trong `rules` (mặc định `LAYER_RULES`): cạnh `crate::x` tới module bị cấm và
-    đường dẫn `winit::`/`wgpu::` trong mã của lớp đều là lỗi (báo tệp:dòng). Bỏ comment và `#[cfg(test)] mod`.
-    Giới hạn: kiểm tra văn bản; chỉ thấy `crate::x` tường minh; module vắng trong cây thì luật không có gì để kiểm."""
+    đường dẫn `winit::`/`wgpu::` trong mã của lớp đều là lỗi (báo tệp:dòng). Bỏ comment, chuỗi và phạm vi `cfg(test)`.
+    Cạnh lấy từ `rust_scan.module_edges` (xem đầu tệp); phần crate ngoài quét mọi tệp của module, kể cả tệp test-only.
+    Giới hạn: kiểm tra văn bản; module vắng trong cây thì luật không có gì để kiểm."""
     src = Path(src)
     if not src.is_dir():
         return [f"không thấy thư mục {src}"]
     rules = LAYER_RULES if rules is None else rules
     errors = []
-    edges = module_edges(src)
+    crate = rs.Crate(src)
+    edges = rs.module_edges(crate, conservative=True)
+    scopes = {}
     for layer in sorted(rules):
         rule = rules[layer]
         forbid = set(rule.get("forbid", ()))
@@ -374,14 +337,17 @@ def check_layers(src, rules=None):
         if not ext:
             continue
         pat = re.compile(r"\b(" + "|".join(ext) + r")::|\buse\s+(" + "|".join(ext) + r")\b|\bextern\s+crate\s+(" + "|".join(ext) + r")\b")
-        for path in sorted(src.rglob("*.rs")):
-            if _module_of(path, src) != layer:
-                continue
-            text = _source(path)
+        for rel in sorted(crate.files):
+            f = crate.files[rel]
+            text = f.code
+            if rel not in scopes:  # mọi ngữ cảnh nạp tệp, kể cả test-only và ngữ cảnh theo đường dẫn
+                scopes[rel] = rs.modules_at(crate, f, text, conservative=True, include_tests=True)
             for m in pat.finditer(text):
+                if layer not in scopes[rel](m.start()):
+                    continue
                 name = next(g for g in m.groups() if g)
                 line = text.count("\n", 0, m.start()) + 1
-                errors.append(f"{path.as_posix()}:{line}: lớp `{layer}` dùng crate ngoài `{name}`: {why}")
+                errors.append(f"{f.path.as_posix()}:{line}: lớp `{layer}` dùng crate ngoài `{name}`: {why}")
     return errors
 
 
@@ -406,10 +372,15 @@ def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
-    out = subprocess.run(
-        ["cargo", "metadata", "--format-version", "1", "--no-deps"],
-        cwd=Path(args.root), capture_output=True, text=True, check=False,
-    )
+    cmd = ["cargo", "metadata", "--format-version", "1", "--no-deps"]
+    try:
+        out = subprocess.run(cmd, cwd=Path(args.root), capture_output=True, text=True, check=False, timeout=CARGO_METADATA_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        print(f"`{' '.join(cmd)}` (thư mục {args.root}) quá {CARGO_METADATA_TIMEOUT} s, đã dừng.", file=sys.stderr)
+        return 2
+    except OSError as e:
+        print(f"không chạy được `{' '.join(cmd)}` (thư mục {args.root}): {e}", file=sys.stderr)
+        return 2
     if out.returncode != 0:
         print("cargo metadata thất bại:\n" + out.stderr, file=sys.stderr)
         return 2

@@ -1,10 +1,17 @@
+import contextlib
+import io
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import check_boundaries as cb
+
+# Giới hạn chờ mỗi lần chạy script thật (giây): quá thì subprocess.TimeoutExpired nêu lệnh và test đỏ, không treo.
+CLI_TIMEOUT = 60
 
 
 def pkg(name, deps=(), manifest="/x/crates/c/Cargo.toml"):
@@ -108,7 +115,9 @@ class EndToEnd(unittest.TestCase):
 
     def run_script(self, d):
         script = Path(cb.__file__).resolve()
-        return subprocess.run([sys.executable, str(script), "--root", str(d), "--no-cycle-allow"], capture_output=True, text=True, encoding="utf-8")
+        return subprocess.run(
+            [sys.executable, str(script), "--root", str(d), "--no-cycle-allow"], capture_output=True, text=True, encoding="utf-8", timeout=CLI_TIMEOUT,
+        )
 
     def test_clean_exit_0(self):
         with tempfile.TemporaryDirectory() as d:
@@ -139,6 +148,23 @@ class EndToEnd(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "Cargo.toml").write_text("not toml [", encoding="utf-8")
             self.assertEqual(self.run_script(d).returncode, 2)
+
+    def test_cargo_metadata_is_bounded_and_a_timeout_or_missing_cargo_exits_2_naming_the_command(self):
+        # hồi quy Codex codemap-r2: `cargo metadata` có giới hạn chờ; hết giờ hay không thấy cargo thì thoát 2, nêu lệnh
+        seen = {}
+
+        def timeout(cmd, **kw):
+            seen.update(kw)
+            raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+
+        for fake, word in ((timeout, "quá 120 s"), (mock.Mock(side_effect=FileNotFoundError("cargo")), "không chạy được")):
+            with self.subTest(word=word), mock.patch.object(cb.subprocess, "run", fake):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    self.assertEqual(cb.main(["--root", "."]), 2)
+                self.assertIn("cargo metadata --format-version 1 --no-deps", err.getvalue())
+                self.assertIn(word, err.getvalue())
+        self.assertEqual(seen["timeout"], cb.CARGO_METADATA_TIMEOUT)
 
 
 def write_tree(root, files):
@@ -355,7 +381,9 @@ class ModulesEndToEnd(unittest.TestCase):
             write_tree(root / "crates/macon-engine", {"Cargo.toml": '[package]\nname = "macon-engine"\nversion = "0.0.1"\nedition = "2024"\n'})
             write_tree(root / "crates/macon-engine/src", files)
             script = Path(cb.__file__).resolve()
-            return subprocess.run([sys.executable, str(script), "--root", str(root), "--no-cycle-allow"], capture_output=True, text=True, encoding="utf-8")
+            return subprocess.run(
+                [sys.executable, str(script), "--root", str(root), "--no-cycle-allow"], capture_output=True, text=True, encoding="utf-8", timeout=CLI_TIMEOUT,
+            )
 
     def test_cycle_makes_script_fail(self):
         r = self.run_on({"lib.rs": "mod a;\nmod b;", "a.rs": "use crate::b::X;", "b.rs": "use crate::a::Y;"})
@@ -438,6 +466,105 @@ class LayerRules(unittest.TestCase):
         errs = self.check({**self.CLEAN, "runtime/x.rs": "use crate::{error::Error, gpu::Gpu};\nfn f() { crate::platform::run(); }\n"})
         self.assertEqual(len(errs), 2, errs)
 
+    def test_forbidden_branch_after_a_raw_identifier_or_unknown_token_is_caught_at_its_line(self):
+        # hồi quy Codex codemap-r3 (chặn): `r#Error` làm tokenizer dừng ở `#`, nhánh `gpu` sau dấu phẩy bị bỏ sót.
+        # Dòng: parser báo dòng của lá; đường bản cũ báo dòng mở nhóm `crate::{` (cả hai đều được báo).
+        cases = {
+            "use crate::{error::r#Error, gpu::Gpu};\n": {1},
+            "use crate::{r#error::Error, r#gpu::Gpu};\n": {1},
+            "use crate::{error::{r#Error, r#type}, gpu::{self}};\n": {1},
+            "use crate::{\n    error::r#Error, // x\n    /* y */ gpu::Gpu,\n};\n": {1, 3},
+            "use super::super::{error::r#Error, gpu::Gpu};\n": {1},
+            "use crate::{error::Error, @ gpu::Gpu};\n": {1},  # token lạ: không dừng im lặng
+            "use crate @ ::{\n    gpu::Gpu};\n": {2},  # parser không đọc được: tên module trong câu lỗi vẫn là cạnh
+            "macro_rules! m {\n    ($t:ident) => { use $crate::{$t, gpu::Gpu}; };\n}\n": {2},
+        }
+        for stmt, lines in cases.items():
+            with self.subTest(stmt=stmt):
+                errs = self.check({**self.CLEAN, "runtime/x.rs": stmt})
+                self.assertTrue(errs, stmt)
+                self.assertTrue(all("lớp `runtime` import `crate::gpu`" in e for e in errs), errs)
+                self.assertEqual({int(re.search(r"x\.rs:(\d+):", e).group(1)) for e in errs}, lines, errs)
+
+    def test_super_alias_and_reexport_paths_are_caught(self):
+        # đồ thị dùng chung (rust_scan): `super::super::x`, bí danh của gốc crate, tên re-export ở lib.rs
+        cases = {
+            "use super::super::platform::W;\n": "crate::platform",
+            "use crate as root;\nfn f() { root::gpu::g(); }\n": "crate::gpu",
+        }
+        for stmt, hit in cases.items():
+            with self.subTest(stmt=stmt):
+                errs = self.check({**self.CLEAN, "runtime/x.rs": stmt})
+                self.assertEqual(len(errs), 1, errs)
+                self.assertIn(hit, errs[0])
+        files = {**self.CLEAN, "lib.rs": "mod runtime;\nmod platform;\npub use platform::Window;\n", "runtime/x.rs": "fn f(_: crate::Window) {}\n"}
+        errs = self.check(files)
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("x.rs:1", errs[0])
+
+    def test_test_only_file_edges_are_ignored_but_external_crates_are_still_checked(self):
+        # tệp nạp dưới `#[cfg(test)] mod tests;` không tạo cạnh (như `#[cfg(test)] mod tests { }` nội tuyến), nhưng
+        # phần "crate ngoài" vẫn quét mọi tệp của lớp như trước (không nới luật)
+        files = {
+            **self.CLEAN,
+            "lib.rs": "mod runtime;\n",
+            "runtime/mod.rs": self.CLEAN["runtime/mod.rs"] + "#[cfg(test)]\nmod tests;\n",
+            "runtime/tests.rs": "use crate::platform::P;\nuse winit::X;\n",
+        }
+        errs = self.check(files)
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("tests.rs:2", errs[0])
+        self.assertIn("crate ngoài `winit`", errs[0])
+
+    def test_file_loaded_in_test_and_production_is_still_checked_in_either_order(self):
+        # hồi quy Codex codemap-r1 (chặn 1): `#[cfg(test)] #[path] mod fixture;` khai báo trước không che bản production
+        fixture = '#[cfg(test)]\n#[path = "runtime/worker.rs"]\nmod fixture;\n'
+        for lib in (fixture + "mod runtime;\nmod platform;\n", "mod runtime;\nmod platform;\n" + fixture):
+            with self.subTest(lib=lib):
+                files = {
+                    **self.CLEAN, "lib.rs": lib, "runtime/mod.rs": "mod worker;\n",
+                    "runtime/worker.rs": "use crate::platform::Window;\nuse winit::X;\n",
+                }
+                errs = self.check(files)
+                self.assertEqual(len(errs), 2, errs)
+                self.assertIn("worker.rs:1: lớp `runtime` import `crate::platform`", errs[0])
+                self.assertIn("worker.rs:2: lớp `runtime` dùng crate ngoài `winit`", errs[1])
+
+    def test_inline_target_module_in_lib_rs_is_caught(self):
+        # hồi quy Codex codemap-r1 (chặn 2): module đích nội tuyến ở lib.rs, kể cả mod nội tuyến lồng
+        lib = "mod runtime;\nmod gpu {\n    pub fn draw() {}\n    pub mod inner {\n        pub fn d() {}\n    }\n}\n"
+        for stmt in ("fn f() { crate::gpu::draw(); }\n", "fn f() { crate::gpu::inner::d(); }\n", "use crate::gpu::inner;\n"):
+            with self.subTest(stmt=stmt):
+                errs = self.check({"lib.rs": lib, "runtime.rs": stmt})
+                self.assertEqual(len(errs), 1, errs)
+                self.assertIn("runtime.rs:1: lớp `runtime` import `crate::gpu`", errs[0])
+
+    def test_inline_layer_module_in_lib_rs_is_checked(self):
+        lib = "mod platform;\nmod runtime {\n    mod inner {\n        use crate::platform::W;\n        use winit::X;\n    }\n}\n"
+        errs = self.check({"lib.rs": lib, "platform.rs": ""})
+        self.assertEqual(len(errs), 2, errs)
+        self.assertIn("lib.rs:4: lớp `runtime` import `crate::platform`", errs[0])
+        self.assertIn("lib.rs:5: lớp `runtime` dùng crate ngoài `winit`", errs[1])
+
+    def test_file_under_layer_directory_loaded_from_another_module_is_still_checked(self):
+        # như bộ quét cũ (module theo đường dẫn): `src/runtime/x.rs` nạp bằng `#[path]` từ platform vẫn thuộc lớp runtime
+        files = {
+            **self.CLEAN, "lib.rs": "mod runtime;\nmod platform;\n",
+            "platform.rs": '#[path = "runtime/shim.rs"]\nmod shim;\n', "runtime/shim.rs": "use crate::platform::W;\nuse winit::X;\n",
+        }
+        errs = self.check(files)
+        self.assertEqual(len(errs), 2, errs)
+        self.assertIn("shim.rs:1", errs[0])
+        self.assertIn("shim.rs:2", errs[1])
+
+    def test_crate_root_names_that_are_not_declared_modules_still_count(self):
+        # tên sau `crate::` không quy được về module khai báo (bí danh crate ngoài, module do macro sinh): giữ theo chữ
+        for lib in ("mod runtime;\npub use wgpu as gpu;\n", "mod runtime;\nmacro_rules! m { () => { mod gpu {} } }\nm!();\n"):
+            with self.subTest(lib=lib):
+                errs = self.check({"lib.rs": lib, "runtime.rs": "fn f() { crate::gpu::Device::new(); }\n"})
+                self.assertEqual(len(errs), 1, errs)
+                self.assertIn("import `crate::gpu`", errs[0])
+
     def test_runtime_using_winit_or_wgpu_is_an_error(self):
         for stmt in ("use winit::dpi::LogicalSize;", "fn f(_: wgpu::Device) {}", "use wgpu;", "extern crate winit;"):
             with self.subTest(stmt=stmt):
@@ -475,6 +602,32 @@ class LayerRules(unittest.TestCase):
     def test_code_after_cfg_test_module_still_counts(self):
         files = {**self.CLEAN, "runtime/x.rs": "#[cfg(test)]\nmod tests { fn t() {} }\nuse crate::platform::P;\n"}
         self.assertEqual(len(self.check(files)), 1)
+
+    def test_inner_cfg_test_of_an_inline_module_covers_only_that_module(self):
+        # hồi quy Codex codemap-r2 (chặn): `#![cfg(test)]` trong `mod fixture { }` không làm cả tệp thành test-only
+        fixture = "mod fixture {\n    #![cfg(test)]\n    use crate::platform::P;\n    mod deeper;\n}\n"
+        for layout in ("runtime.rs", "runtime/mod.rs"):
+            with self.subTest(layout=layout):
+                files = {
+                    **{k: v for k, v in self.CLEAN.items() if not k.startswith("runtime/")},
+                    "lib.rs": "mod runtime;\nmod gpu;\nmod platform;\n",
+                    layout: fixture + "use crate::gpu::Gpu;\n",
+                    "runtime/fixture/deeper.rs": "use crate::offscreen::Image;\n",
+                }
+                errs = self.check(files)
+                self.assertEqual(len(errs), 1, errs)
+                self.assertIn(f"{layout}:6: lớp `runtime` import `crate::gpu`", errs[0])
+
+    def test_leading_inner_cfg_test_still_makes_the_whole_file_test_only(self):
+        files = {**self.CLEAN, "runtime/x.rs": "//! Tải thử.\n#![allow(dead_code)]\n#![cfg(test)]\nuse crate::gpu::Gpu;\n"}
+        self.assertEqual(self.check(files), [])
+
+    def test_test_only_field_with_several_type_parameters_is_skipped_and_the_next_field_kept(self):
+        # hồi quy Codex codemap-r2: dấu `,` trong `Result<(), X>` không kết thúc trường test-only
+        files = {**self.CLEAN, "runtime/x.rs": "struct S {\n    #[cfg(test)]\n    probe: Result<(), crate::gpu::Gpu>,\n    real: crate::platform::W,\n}\n"}
+        errs = self.check(files)
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("x.rs:4: lớp `runtime` import `crate::platform`", errs[0])
 
     def test_other_modules_are_not_constrained_by_the_layer_rules(self):
         files = {**self.CLEAN, "text.rs": "use crate::platform::P;\nuse wgpu::X;\n"}
