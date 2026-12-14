@@ -815,8 +815,8 @@ fn a_thousand_create_destroy_cycles_do_not_leak() {
 }
 
 /// `ByTexture` (Codex wpt2-r2 #4): giữ thứ tự ghi của phần tử sống; `remove` bỏ đúng mọi phần tử
-/// của một texture (lần hai bỏ 0); sau mọi thao tác độ dài vật lý < 2 × phần tử sống hoặc 0; `take`
-/// trả phần tử sống theo thứ tự và làm rỗng.
+/// của một texture (số do người gọi đưa, lần nén kiểm lại bằng `debug_assert`); sau mọi thao tác độ
+/// dài vật lý < 2 × phần tử sống hoặc 0; `take` trả phần tử sống theo thứ tự và làm rỗng.
 #[test]
 fn by_texture_removes_a_texture_and_stays_compact() {
     let mut l = ledger(1 << 20, 0);
@@ -840,8 +840,7 @@ fn by_texture_removes_a_texture_and_stays_compact() {
         }
     }
     for i in [3usize, 0, 7, 5] {
-        assert_eq!(list.remove(handles[i]), 3, "texture {i}");
-        assert_eq!(list.remove(handles[i]), 0, "texture {i} again");
+        list.remove(handles[i], 3);
         expected.retain(|&(j, _)| j != i);
         assert_eq!(list.len(), expected.len());
         bounded(&list);

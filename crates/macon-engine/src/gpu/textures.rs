@@ -324,11 +324,15 @@ impl TextureStore {
         let destroyed = self
             .textures
             .destroy(&mut self.ledger, texture, self.idles + 1)?;
+        // Mỗi thao tác được nhận vào danh sách chờ của texture đúng lúc kết quả của nó vào `results`
+        // (cập nhật có `apply` panic rời cả hai), và `publish` lấy hết cả hai: số kết quả của texture
+        // trong `results` bằng số thao tác nó còn chờ (lần nén của `ByTexture` kiểm lại).
+        let pending = destroyed.pending_ops();
         destroyed
             .release(&mut self.ledger)
             .map_err(|rejected| rejected.error)?;
         // `resolve` bỏ mọi kết quả của texture đã huỷ: bỏ ngay, không giữ tới lần công bố.
-        self.results.remove(texture);
+        self.results.remove(texture, pending);
         // Device còn sống: khoản vừa nộp chờ mốc `idles + 1`, chưa tới, nên bảo trì (quét mọi khoản
         // chờ GPU của sổ) không trả được gì; byte về ở `gpu_idle`. Device đã mất: mọi khoản chờ đều
         // xong, bảo trì trả hết (hàng chờ rỗng sau đó, nên vẫn O(1) khấu hao).
