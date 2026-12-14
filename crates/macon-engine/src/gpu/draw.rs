@@ -321,6 +321,8 @@ impl Gpu {
                         }
                     }
                 },
+                // Segment vẽ đúng như nội dung đặt tại chỗ: cùng clip, cùng thứ tự.
+                Primitive::Segment(segment) => self.add_list(build, segment.content(), clip),
             }
         }
     }

@@ -32,10 +32,10 @@ Không có: mọi module và tệp con đều có `//!`.
 - Hiển thị: `pub mod`
 - Trách nhiệm: Display list: dữ liệu thuần mô tả những gì cần vẽ, theo đơn vị logic (dp).
 - Tệp: `src/display_list.rs`
-- Điểm vào (mục `pub` cấp tệp gốc): struct `Border`, `ClipGroup`, `DisplayList`, `RectPrimitive`, `TextPrimitive`, `ViewportPrimitive`; enum `ClipShape`, `Primitive`; const `MAX_CLIP_DEPTH`
+- Điểm vào (mục `pub` cấp tệp gốc): struct `Border`, `ClipGroup`, `DisplayList`, `RectPrimitive`, `SegmentKey`, `SegmentPrimitive`, `TextPrimitive`, `ViewportPrimitive`; enum `ClipShape`, `Primitive`; const `MAX_CLIP_DEPTH`
 - Phụ thuộc: `error`, `geometry`, `text`
 - Được dùng bởi: `gpu`, `offscreen`, `runtime`
-- Test đơn vị trong module (`#[test]`): 10
+- Test đơn vị trong module (`#[test]`): 14
 - Test tích hợp (`tests/`):
   - `budget.rs` (theo import; 10 test)
   - `budget_final.rs` (theo import; 4 test)
