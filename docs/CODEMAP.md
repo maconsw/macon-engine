@@ -14,13 +14,13 @@ Cách đọc:
 - Phụ thuộc: cạnh `a -> b` khi mã không phải test của `a` nhắc tới `b` qua `crate::b` (cả trong biểu thức), nhóm `use crate::{..}`, `super::`/`self::`, bí danh `use .. as x`, tên re-export ở `lib.rs`, `$crate::b`, `pub use`. `tools/check_boundaries.py` dùng chung bộ quét này nhưng ở chế độ bảo thủ (thêm module theo vị trí tệp và tên viết sau `crate::`), nên đồ thị của cổng kiến trúc có thể có thêm cạnh không có ở đây.
 - Test đơn vị: số `#[test]` trong mọi tệp của module (kể cả test-only); test tích hợp ghép theo tên tệp hoặc theo import `macon_engine::x`.
 
-Giới hạn (quét văn bản, không phải parser Rust): mục và đường dẫn do macro sinh không thấy (trừ `$crate::x` viết sẵn); `use crate::x::*` tính là cạnh tới `x`; bí danh có hiệu lực cả tệp; `cfg` khác `#[cfg(test)]` không được đánh giá; `impl` lồng trong hàm hay `mod { }` không được liệt kê, trừ `impl` trực tiếp trong thân module nội tuyến cấp cao `mod m { }` ở `lib.rs`; không xét hiển thị của kiểu khi liệt kê phương thức; test ghép theo import chỉ cho biết có dùng, không phải bao phủ.
+Giới hạn (quét văn bản, không phải parser Rust): mục và đường dẫn do macro sinh không thấy (trừ `$crate::x` viết sẵn); `use crate::x::*` tính là cạnh tới `x`; bí danh có hiệu lực cả tệp; `cfg` khác `#[cfg(test)]` không được đánh giá; `impl` lồng trong hàm hay `mod { }` không được liệt kê, trừ `impl` trực tiếp trong thân module nội tuyến cấp cao `mod m { }` ở `lib.rs`; không xét hiển thị của kiểu khi liệt kê phương thức; test ghép theo import chỉ cho biết có dùng, không phải bao phủ; ghi: nguyên tử theo từng tệp, không nguyên tử giữa hai tệp và không có khoá, hai lượt ghi đồng thời vào cùng đích có thể để cặp lệch: chạy một lượt tại một thời điểm; `--check` phát hiện lệch (so hai tệp trên đĩa, không so commit).
 
 ## Dữ liệu máy đọc (`docs/CODEMAP.json`)
 
 Sinh cùng lúc và từ cùng mô hình dữ liệu với tệp này; khoá sắp xếp, LF, không dấu thời gian. `schema_version` 1:
 
-- gốc: `schema_version` (int), `crate`, `doc` (str), `modules` (list), `missing_docs` (list str), `unmatched_integration_tests` (list `{file, tests}`).
+- gốc: `schema_version` (int), `crate`, `doc` (str), `modules` (list), `missing_docs` (list str), `unmatched_integration_tests` (list `{file, tests}`), `src_tests` (int: số `#[test]` trong mọi tệp `.rs` dưới `src/`, mỗi tệp một lần, gồm `lib.rs`; khác tổng `tests.unit` của các module, vốn đếm theo thân khối và theo từng module nạp tệp).
 - `modules[]`: `name`, `visibility` (`pub` | `private` | `undeclared`), `doc` (đoạn đầu `//!` của tệp gốc, rỗng nếu thiếu), `root` (tệp gốc), `files[]` `{path, class, doc, declared}`, `api[]` `{kind, name, path, line, class, vis}`, `methods[]` `{impl (inherent | trait), type, trait (str | null), path, line, class, methods[] {name, line, class, vis}}`, `reexported_at_crate_root` (list str), `depends_on`, `used_by` (list str), `tests` `{unit (int), integration[] {file, tests, match (name | import)}}`.
 - `class`: `production` | `test-only` | `experimental`. Bỏ hay đổi kiểu một khoá thì tăng `schema_version`.
 

@@ -419,6 +419,75 @@ class Determinism(unittest.TestCase):
         self.assertEqual(js, json.dumps(data, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
 
 
+class SrcTests(unittest.TestCase):
+    def test_src_test_total_counts_each_file_once_including_lib_rs(self):
+        # test ở gốc lib.rs và hai `mod m { }` nội tuyến (chung khoá `src/lib.rs`), tệp mồ côi, comment và chuỗi
+        lib = (
+            "//! Crate.\n"
+            "mod a {\n    #[test]\n    fn x() {}\n}\n"
+            "mod b {\n    #[test]\n    fn y() {}\n}\n"
+            "#[test]\nfn root() {}\n"
+            "// #[test] trong comment\n"
+            "const S: &str = \"\n#[test]\n\";\n"
+            "pub mod api;\n"
+        )
+        files = {
+            f"{SRC}/lib.rs": lib,
+            f"{SRC}/api.rs": "//! API.\n#[test]\nfn t() {}\n/*\n#[test]\n*/\n",
+            f"{SRC}/stray/orphan.rs": "#[test]\nfn o() {}\n",  # tệp mồ côi dưới src/, không thuộc module nào
+        }
+        with tempfile.TemporaryDirectory() as d:
+            root = make(d, files)
+            model = gc.build_model(root)
+            independent = sum(
+                len(re.findall(r"(?m)^[ \t]*#\[test\]", gc.rs.mask(p.read_text(encoding="utf-8"))))
+                for p in (root / SRC).rglob("*.rs")
+            )
+        self.assertEqual(independent, 5)  # a, b, gốc lib.rs, api.rs, orphan.rs
+        self.assertEqual(model["src_tests"], independent)
+        self.assertEqual(gc.schema_errors(model), [])
+        # số theo thân khối của từng module nội tuyến giữ nguyên
+        self.assertEqual([module(model, n)["tests"]["unit"] for n in ("a", "b", "api")], [1, 1, 1])
+
+    def test_src_tests_is_in_the_json_and_documented_in_the_schema_text(self):
+        with tempfile.TemporaryDirectory() as d:
+            md, js = gc.render_all(make(d, BASE))
+        self.assertEqual(json.loads(js)["src_tests"], 1)  # BASE: một `#[test]` trong `core.rs`
+        self.assertIn("`src_tests`", gc.SCHEMA_DOC)
+        self.assertIn("`src_tests`", md)
+        self.assertEqual(gc.SCHEMA_VERSION, 1)
+
+
+class WriteAndCheckNotes(unittest.TestCase):
+    """(c)(d): giới hạn ghi đồng thời và ý nghĩa của `--check` được nói rõ ở docstring, trợ giúp CLI và bản đồ."""
+
+    def test_header_limits_state_concurrent_writes_and_check_scope(self):
+        with tempfile.TemporaryDirectory() as d:
+            md = " ".join(gc.render(make(d, BASE)).split())
+        self.assertIn("hai lượt ghi đồng thời vào cùng đích có thể để cặp lệch: chạy một lượt tại một thời điểm", md)
+        self.assertIn("`--check` phát hiện lệch (so hai tệp trên đĩa, không so commit)", md)
+
+    def test_write_pair_docstring_and_module_docstring_state_them(self):
+        doc = " ".join(gc.write_pair.__doc__.split())
+        self.assertIn("hai lượt ghi đồng thời vào cùng đích có thể để cặp lệch", doc)
+        self.assertIn("chạy một lượt tại một thời điểm", doc)
+        top = " ".join(gc.__doc__.split())
+        self.assertIn("hai lượt ghi đồng thời vào cùng đích có thể để cặp lệch", top)
+        self.assertIn("`--check` xác nhận cả hai tệp TRÊN ĐĨA khớp mã (dùng checkout sạch", top)
+
+    def test_cli_help_says_check_compares_files_on_disk(self):
+        r = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, text=True, encoding="utf-8", timeout=CLI_TIMEOUT)
+        self.assertEqual(r.returncode, 0)
+        out = " ".join(r.stdout.split())
+        self.assertIn("so hai tệp TRÊN ĐĨA với bản sinh lại", out)
+        self.assertIn("xác nhận tệp trong commit: dùng checkout sạch", out)
+        self.assertNotIn("đã commit với bản sinh lại", out)
+
+    def test_claude_md_says_check_confirms_disk_content(self):
+        text = " ".join((REPO / "CLAUDE.md").read_text(encoding="utf-8").split())
+        self.assertIn("`--check` xác nhận nội dung trên đĩa; dùng checkout sạch khi cần xác nhận hai tệp trong commit", text)
+
+
 class Schema(unittest.TestCase):
     def valid(self):
         return model_of({**BASE, f"{SRC}/core.rs": BASE[f"{SRC}/core.rs"] + "impl Engine {\n    pub(crate) fn go(&self) {}\n}\nimpl Drop for Engine {\n    fn drop(&mut self) {}\n}\n", f"{TESTS}/api_x.rs": "#[test]\nfn a() {}\n", f"{TESTS}/lone.rs": ""})
@@ -435,7 +504,7 @@ class Schema(unittest.TestCase):
     def test_required_keys_are_enforced_at_every_level(self):
         for path in (("schema_version",), ("modules", 0, "files"), ("modules", 0, "files", 0, "class"), ("modules", 0, "api", 0, "line"),
                      ("modules", 1, "methods", 0, "trait"), ("modules", 1, "methods", 0, "methods", 0, "vis"), ("modules", 0, "tests", "unit"),
-                     ("modules", 0, "tests", "integration", 0, "match"), ("unmatched_integration_tests", 0, "tests")):
+                     ("modules", 0, "tests", "integration", 0, "match"), ("unmatched_integration_tests", 0, "tests"), ("src_tests",)):
             with self.subTest(path=path):
                 data = self.valid()
                 obj = data
@@ -459,6 +528,8 @@ class Schema(unittest.TestCase):
             (lambda d: d["modules"][0]["tests"]["integration"][0].__setitem__("match", "path"), "match"),
             (lambda d: d["modules"][0].__setitem__("extra", 1), "extra"),
             (lambda d: d.__setitem__("schema_version", 2), "schema_version"),
+            (lambda d: d.__setitem__("src_tests", "3"), "src_tests"),
+            (lambda d: d.__setitem__("src_tests", True), "src_tests"),
         ]
         for change, key in cases:
             with self.subTest(key=key):
@@ -776,6 +847,14 @@ class RealTree(unittest.TestCase):
         damage = module(gc.build_model(REPO), "damage")
         self.assertEqual(damage["tests"]["unit"], expected)
         self.assertEqual({f["path"] for f in damage["files"]}, {"src/" + f.relative_to(src).as_posix() for f in files})
+
+    def test_src_tests_of_the_real_tree_match_a_hand_count(self):
+        # đếm tay độc lập: mọi `*.rs` dưới src/, che comment và chuỗi, mỗi tệp một lần (không cộng theo module)
+        expected = sum(
+            len(re.findall(r"(?m)^[ \t]*#\[test\]", gc.rs.mask(f.read_text(encoding="utf-8")))) for f in (REPO / SRC).rglob("*.rs")
+        )
+        self.assertGreater(expected, 0)
+        self.assertEqual(gc.build_model(REPO)["src_tests"], expected)
 
     def test_test_only_modules_of_the_real_tree_are_labelled(self):
         data = gc.build_model(REPO)
