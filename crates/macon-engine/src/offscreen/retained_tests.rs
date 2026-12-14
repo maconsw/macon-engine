@@ -753,6 +753,51 @@ fn retained_dropped_primitives_shed_the_target_first() {
     dropped_rects_scenario().unwrap();
 }
 
+/// Chữ dài bị cắt trước khi dàn (ký tự vượt chỗ còn lại kể cả khi thả `R`) khi `R` góp vào phần thiếu GPU:
+/// ký tự bị cắt cũng xin chỗ qua phép nhận chỗ, nên `R` bị thả TRƯỚC (nhật ký: `Shed` trước `Deny(Glyph)`
+/// đầu tiên), tổng GPU không vượt trần lúc nào.
+fn cut_text_scenario() -> Result<(), String> {
+    use crate::gpu::damage_tests::FONT;
+    let Some(mut on) = renderer(true) else {
+        return Ok(());
+    };
+    let mut text = TextSystem::with_font_data(FONT.to_vec()).unwrap();
+    let size = Size::new(256.0, 256.0);
+    let err = |e: Error| e.to_string();
+    on.render(&small_list(), size, 1.0, Color::BLACK, Some(&mut text))
+        .map_err(err)?;
+    check(
+        frame_of(&on) == (FULL, None, SceneTargetState::Valid, R256),
+        "khung đầu phải F",
+    )?;
+    // Phần giữ (gồm `R`) + đích + buffer đọc về + 8 KiB: chỗ instance khi giữ `R` cỡ 8 KiB (128 instance),
+    // khi thả `R` thêm 256 KiB (4.096 instance). Chuỗi 10.000 ký tự vượt cả hai nên bị cắt trước khi dàn.
+    let held = on.resource_stats().gpu_bytes_held;
+    on.set_budget(ResourceBudget::new(held + 2 * R256 + 8 * 1024, 1 << 30));
+    let mut list = small_list();
+    list.push_text(TextPrimitive::new(
+        Point::new(2.0, 20.0),
+        "a".repeat(10_000),
+        Color::WHITE,
+        TextStyle::new(14.0),
+    ));
+    admit_log::start();
+    let _ = on.render(&list, size, 1.0, Color::BLACK, Some(&mut text));
+    let log = admit_log::take();
+    check(
+        on.resource_stats().diagnostics.over_budget > 0,
+        "phải có ký tự bị cắt",
+    )?;
+    shed_before(&log, |s| s == Step::Deny(AdmitItem::Glyph))?;
+    never_over(&log)
+}
+
+#[test]
+fn retained_cut_text_sheds_the_target_first() {
+    let _watchdog = crate::gpu::test_watchdog();
+    cut_text_scenario().unwrap();
+}
+
 /// Atlas màu (4 MiB, tạo lười ở glyph màu đầu tiên) chỉ vừa khi không có `R` (Codex ed3a-r1 #1): `R` bị thả
 /// TRƯỚC khi tạo atlas (nhật ký: `Shed` trước `Grant(ColorAtlas)`), tổng GPU không vượt trần lúc nào; không
 /// glyph nào bị bỏ, ảnh và chẩn đoán bằng bộ vẽ cờ tắt.
@@ -884,6 +929,7 @@ fn admission_mutations_are_caught_on_the_gpu() {
             color_atlas_scenario(),
             dropped_rects_scenario(),
             denied_viewport_scenario(),
+            cut_text_scenario(),
         ];
         MUTATION.with(|c| c.set(Mutation::None));
         let caught: Vec<_> = errors.iter().filter_map(|r| r.as_ref().err()).collect();

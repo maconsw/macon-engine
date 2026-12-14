@@ -360,6 +360,13 @@ impl TextRenderer {
         let mut over_budget = 0_u64;
         let source = match text.text.char_indices().nth(allowed) {
             Some((cut, _)) => {
+                // Ký tự bị cắt cũng là bị bỏ: ký tự đầu tiên bị cắt xin chỗ qua phép nhận chỗ như mọi glyph.
+                // Nó không vừa kể cả khi thả `R` (vượt `room`), nên bị từ chối; nếu `R` góp vào phần thiếu
+                // GPU thì `R` được thả TRƯỚC khi cắt (bất biến của `gpu/admit.rs`).
+                let first_cut = (allowed as u64)
+                    .saturating_add(1)
+                    .saturating_mul(BYTES_PER_QUAD as u64);
+                admit.admit(Item::Glyph, Demand::instance(first_cut));
                 over_budget += text.text[cut..].chars().count() as u64;
                 &text.text[..cut]
             }
