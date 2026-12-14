@@ -282,6 +282,63 @@ fn creation_refused_after_eviction_keeps_the_table_and_reports_the_eviction() {
     create(&mut t, &mut l, &img).expect("the retry fits once the owner confirmed");
 }
 
+/// Codex wp-t1-r5 #3: bộ đếm cập nhật chờ (`u32`) đã đầy ⇒ `update` trả `Budget` **trước** `make`
+/// (phần GPU không bị ghi, revision không tăng, sổ không đổi), không quấn về 0, không panic. Một kết
+/// quả cập nhật trả lại chỗ.
+#[test]
+fn update_counter_at_its_limit_is_refused_before_make() {
+    let mut l = ledger(1 << 20, 1 << 20);
+    let mut t = textures();
+    let handle = create(&mut t, &mut l, &image(2, 2, [1, 2, 3, 255])).expect("create");
+    t.table.get_mut(handle.0).expect("live").updates = u32::MAX - 1;
+    t.update(
+        &mut l,
+        &NoPins,
+        handle,
+        (0, 0),
+        &image(1, 1, [4, 5, 6, 255]),
+        write,
+    )
+    .expect("the last free count");
+    assert_eq!(t.table.get(handle.0).expect("live").updates, u32::MAX);
+    let state = |t: &Textures<Vec<u8>>, l: &ResourceLedger| {
+        (
+            t.revision(handle),
+            t.status(handle),
+            t.last_revision(),
+            t.gpu(handle).cloned(),
+            t.table.get(handle.0).map(|e| e.updates),
+            l.snapshot(),
+        )
+    };
+    let before = state(&t, &l);
+    let mut called = false;
+    let refused = t.update(
+        &mut l,
+        &NoPins,
+        handle,
+        (0, 0),
+        &image(1, 1, [7, 8, 9, 3]),
+        |_, _, _| {
+            called = true;
+            Ok(())
+        },
+    );
+    assert!(matches!(refused, Err(Error::Budget(_))), "{refused:?}");
+    assert!(!called, "make is not called when the counter is full");
+    assert_eq!(state(&t, &l), before);
+    assert_eq!(t.resolve(handle, TextureOp::Update, Ok(())), None);
+    t.update(
+        &mut l,
+        &NoPins,
+        handle,
+        (0, 0),
+        &image(1, 1, [7, 8, 9, 255]),
+        write,
+    )
+    .expect("a result freed one count");
+}
+
 #[test]
 fn cpu_scratch_budget_is_exact_and_refusal_changes_nothing() {
     let img = image(4, 4, [1, 2, 3, 128]); // 64 byte, cần 64 byte CPU tạm.

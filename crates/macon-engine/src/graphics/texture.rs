@@ -461,8 +461,11 @@ impl<G> Textures<G> {
     }
 
     /// Thay vùng kích thước `image` tại `origin` (ADR 0013 4.1). Kiểm CPU (tay cầm, trạng thái, vùng,
-    /// revision còn cấp được, CPU tạm) rồi gọi `make` với phần GPU, vùng và byte premultiplied. Lỗi ⇒
-    /// `Err`, texture, trạng thái và revision giữ nguyên; lỗi CPU không bao giờ tới sau `make`.
+    /// số cập nhật chờ còn đếm được, revision còn cấp được, CPU tạm) rồi gọi `make` với phần GPU,
+    /// vùng và byte premultiplied. Lỗi ⇒ `Err`, texture, trạng thái và revision giữ nguyên; lỗi CPU
+    /// không bao giờ tới sau `make`. Bộ đếm cập nhật chờ (`u32`) đầy ⇒ `Budget` trước `make`, cùng
+    /// chính sách với revision cạn: từ chối đồng bộ, không quấn, tới khi một kết quả cập nhật trả
+    /// chỗ (sổ có thể đã đuổi cache khi dành CPU tạm, như [`create`](Self::create)).
     /// Thành công ⇒ `Pending`, revision +1. Texture `Failed` không cập nhật được (`InvalidHandle`):
     /// nội dung đã mất, ứng dụng huỷ rồi tạo lại.
     pub(crate) fn update(
@@ -485,6 +488,11 @@ impl<G> Textures<G> {
             origin,
             (image.width(), image.height()),
         )?;
+        if entry.updates == u32::MAX {
+            return Err(Error::Budget(
+                "too many texture updates are waiting for their GPU result".into(),
+            ));
+        }
         self.table.reserve_revision()?;
         let scratch = scratch_bytes(image);
         let grant = if scratch > 0 {
@@ -510,7 +518,8 @@ impl<G> Textures<G> {
         if let Some(grant) = grant {
             grant.abort_before_object();
         }
-        // Không lỗi: tay cầm đã kiểm và `reserve_revision` bảo đảm còn revision.
+        // Không lỗi: tay cầm đã kiểm, `reserve_revision` bảo đảm còn revision, và `updates < u32::MAX`
+        // đã kiểm trước `make` (không tràn).
         let revision = self.table.bump_revision(texture.0)?;
         let entry = self.table.get_mut(texture.0)?;
         entry.updates += 1;
