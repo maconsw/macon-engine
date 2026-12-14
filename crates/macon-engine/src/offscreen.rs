@@ -707,6 +707,7 @@ mod tests {
         use crate::damage::FrameEvents;
         use crate::damage::model::{Rng, Scene};
         use crate::gpu::damage_tests::{FONT, Model, Target, damage_mask};
+        let _watchdog = crate::gpu::test_watchdog();
         let Some(mut renderer) = software_renderer() else {
             return;
         };
@@ -788,6 +789,7 @@ mod tests {
         use crate::damage::FullReason;
         use crate::display_list::RectPrimitive;
         use crate::geometry::{Point, Rect};
+        let _watchdog = crate::gpu::test_watchdog();
         let Some(mut renderer) = software_renderer() else {
             return;
         };
@@ -832,6 +834,7 @@ mod tests {
     fn offscreen_segments_render_like_flat_list() {
         use crate::damage::model::{Rng, Scene, flatten};
         use crate::gpu::damage_tests::FONT;
+        let _watchdog = crate::gpu::test_watchdog();
         let Some(mut renderer) = software_renderer() else {
             return;
         };

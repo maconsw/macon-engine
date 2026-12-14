@@ -202,6 +202,26 @@ pub(crate) fn test_gpu() -> TestGpu {
     )
 }
 
+/// Watchdog KHÔNG giữ khoá cho test đơn vị gọi `OffscreenRenderer::render` (tự lấy khoá GPU mỗi lần, và
+/// đường đọc ảnh chờ GPU không hạn): `abort()` kèm thông báo `HANG:` nếu test chạy quá
+/// [`LOCK_WAIT_SECS`] (gồm cả thời gian xếp hàng chờ khoá sau test khác), để test treo trong driver
+/// báo lỗi rõ thay vì chờ timeout của job. Không đổi hành vi sản phẩm. Giữ giá trị trả về tới cuối test.
+#[cfg(test)]
+pub(crate) fn test_watchdog() -> Guarded<()> {
+    let name = std::thread::current().name().unwrap_or("?").to_owned();
+    guarded(
+        || (),
+        std::time::Duration::from_secs(LOCK_WAIT_SECS),
+        std::time::Duration::from_secs(LOCK_WAIT_SECS),
+        move |_| {
+            eprintln!(
+                "HANG: test GPU `{name}` quá {LOCK_WAIT_SECS} s (render hoặc đọc ảnh treo), abort"
+            );
+            std::process::abort();
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;
