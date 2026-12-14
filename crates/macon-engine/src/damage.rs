@@ -565,6 +565,9 @@ impl DamageTracker {
         #[cfg(test)]
         let reason =
             reason.filter(|&r| r == FullReason::First || !mutated(Mutation::IgnoreFull(r)));
+        // Node con trực tiếp của gốc cũ không được dùng lại: gom ngay trong lượt so gốc (khỏi một lượt
+        // đọc riêng danh sách cũ), rồi trả về kho sau phép so.
+        let mut pending = std::mem::take(&mut self.pending);
         let damage = match (&prev, reason) {
             (Some(p), None) => {
                 let mut diff = Diff {
@@ -572,19 +575,30 @@ impl DamageTracker {
                     rects: Vec::new(),
                     duplicates: 0,
                 };
-                diff.level((&p.root, p.root_loose), (&self.root, root_loose), root_same);
+                diff.level(
+                    (&p.root, p.root_loose),
+                    (&self.root, root_loose),
+                    root_same,
+                    Some(&mut pending),
+                );
                 if diff.duplicates > 0 {
                     Damage::full(FullReason::DuplicateKeys, physical, diff.duplicates)
                 } else {
                     diff.into_damage(physical)
                 }
             }
-            (_, reason) => Damage::full(reason.unwrap_or(FullReason::First), physical, 0),
+            (prev, reason) => {
+                if let Some(p) = prev {
+                    pending.extend(unkept(&p.root));
+                }
+                Damage::full(reason.unwrap_or(FullReason::First), physical, 0)
+            }
         };
+        self.pending = pending;
         let (root_skeleton, mut spare) = match prev {
             Some(p) => {
                 // Node của khung trước không được dùng lại thì trả về kho (giảm đếm `Arc` của chúng).
-                self.release(&p.root);
+                self.release_pending();
                 let skeleton = if root_same {
                     p.root_skeleton
                 } else {
@@ -606,14 +620,15 @@ impl DamageTracker {
         damage
     }
 
-    /// Trả về kho các node của nhánh `children` (bản ghi cũ), trừ nhánh được khung này dùng lại (`kept`).
-    fn release(&mut self, children: &[Child]) {
+    /// Trả về kho các node trong `pending` (bản ghi cũ, không được khung này dùng lại) cùng mọi node con
+    /// cháu của chúng, trừ nhánh được khung này dùng lại (`kept`).
+    fn release_pending(&mut self) {
         let mut pending = std::mem::take(&mut self.pending);
-        pending.extend(children.iter().filter(|c| !c.kept).map(|c| c.node));
         while let Some(index) = pending.pop() {
             let node = &mut self.nodes[index];
             node.content = None;
-            pending.extend(node.children.drain(..).filter(|c| !c.kept).map(|c| c.node));
+            pending.extend(unkept(&node.children));
+            node.children.clear();
             self.free.push(index);
         }
         self.pending = pending;
@@ -662,6 +677,11 @@ fn loose_eq(a: &DisplayList, b: &DisplayList) -> bool {
     }
 }
 
+/// Node của các mục (bản ghi cũ) không được khung đang ghi dùng lại.
+fn unkept(children: &[Child]) -> impl Iterator<Item = usize> + '_ {
+    children.iter().filter(|c| !c.kept).map(|c| c.node)
+}
+
 /// Một mức đang so: các segment con của mức và biên phần rời của mức.
 type LevelRef<'a> = (&'a [Child], Option<PixelBox>);
 
@@ -684,12 +704,21 @@ impl Diff<'_> {
         }
     }
 
-    /// So một mức. `loose_same`: phần rời của hai mức bằng nhau.
-    fn level(&mut self, old: LevelRef<'_>, new: LevelRef<'_>, loose_same: bool) {
+    /// So một mức. `loose_same`: phần rời của hai mức bằng nhau. `release`: nơi gom node của các mục cũ
+    /// không được dùng lại (chỉ mức gốc, trong cùng lượt đọc danh sách cũ).
+    fn level(
+        &mut self,
+        old: LevelRef<'_>,
+        new: LevelRef<'_>,
+        loose_same: bool,
+        mut release: Option<&mut Vec<usize>>,
+    ) {
         let ((old, old_loose), (new, new_loose)) = (old, new);
         if !loose_same {
             self.push(old_loose, new_loose);
         }
+        // Số mục cũ đầu dãy đã gom vào `release`.
+        let mut released = 0;
         // Đường nhanh: cùng dãy khoá theo đúng thứ tự thì ghép theo vị trí (đúng cả khi khoá trùng).
         // Ghép ngay trong lượt kiểm khoá; gặp khoá khác thì bỏ phần đã ghép và ghép lại theo khoá.
         if old.len() == new.len() {
@@ -700,6 +729,12 @@ impl Diff<'_> {
                     positional = false;
                     break;
                 }
+                if !a.kept
+                    && let Some(release) = release.as_deref_mut()
+                {
+                    release.push(a.node);
+                }
+                released += 1;
                 self.pair(a, b, loose_same, false);
             }
             if positional {
@@ -707,6 +742,9 @@ impl Diff<'_> {
             }
             self.rects.truncate(mark.0);
             self.duplicates = mark.1;
+        }
+        if let Some(release) = release {
+            release.extend(unkept(&old[released..]));
         }
         // Ghép theo khoá.
         let mut by_key: HashMap<SegmentKey, usize> = HashMap::new();
@@ -776,7 +814,7 @@ impl Diff<'_> {
             return;
         }
         let same = loose_eq(p, q);
-        self.level((&x.children, x.loose), (&y.children, y.loose), same);
+        self.level((&x.children, x.loose), (&y.children, y.loose), same, None);
     }
 
     fn into_damage(self, physical: (u32, u32)) -> Damage {
