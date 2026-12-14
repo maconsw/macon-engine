@@ -265,14 +265,14 @@ impl Damage {
 
 /// Một segment trong bản ghi: một ô của kho node ([`DamageTracker`]), dùng lại giữa các khung. Nhánh
 /// không đổi (cùng con trỏ nội dung, cùng clip, cùng vị trí) được chuyển NGUYÊN sang bản ghi khung sau:
-/// không chép node, không tăng/giảm đếm `Arc`, không ghi lại gì bên trong nhánh.
+/// không chép node, không tăng/giảm đếm `Arc`, không ghi lại gì bên trong nhánh. Những gì phép thử
+/// dùng lại cần (địa chỉ nội dung, clip) nằm ở mục [`Child`] của mức cha, nên nhánh dùng lại ở gốc
+/// không đọc node.
 #[derive(Debug)]
 struct Node {
     /// Giữ nội dung sống để so con trỏ an toàn (địa chỉ không bị dùng lại) và so phần rời với khung sau.
     /// `None`: ô rảnh.
     content: Option<Arc<DisplayList>>,
-    /// Vùng clip (scissor) có hiệu lực tại chỗ đặt segment.
-    clip: PixelBox,
     /// Biên các lệnh rời của chính segment này.
     loose: Option<PixelBox>,
     /// Biên cả nhánh (lệnh rời của nó và mọi segment con cháu).
@@ -285,6 +285,11 @@ struct Node {
 #[derive(Debug, Clone, Copy)]
 struct Child {
     key: SegmentKey,
+    /// Địa chỉ nội dung (`Arc::as_ptr`). Chỉ so giữa hai mục mà node của chúng còn giữ `Arc` đó (bản
+    /// ghi khung trước và khung đang ghi), nên địa chỉ không thể bị dùng lại cho nội dung khác.
+    content: usize,
+    /// Vùng clip (scissor) có hiệu lực tại chỗ đặt segment.
+    clip: PixelBox,
     /// Chỉ số node trong kho.
     node: usize,
     /// Số lệnh rời của mức cha đứng trước segment này (vị trí so với phần rời).
@@ -312,6 +317,7 @@ struct Open {
     node: Option<usize>,
     loose_count: u32,
     loose: Option<PixelBox>,
+    /// Biên cả mức (không dùng ở gốc: gốc không có node, nên nhánh dùng lại ở gốc khỏi đọc biên).
     bounds: Option<PixelBox>,
     /// Mức tương ứng ở bản ghi khung trước, nơi tìm nhánh dùng lại; `None`: không dùng lại.
     old: Option<OldLevel>,
@@ -386,21 +392,23 @@ impl DamageTracker {
             debug_assert!(false, "enter trước begin");
             return true;
         };
-        let key = segment.key();
-        let slot = self.stack[depth].loose_count;
-        let old = self.candidate(depth, key);
+        let mut child = Child {
+            key: segment.key(),
+            content: Arc::as_ptr(segment.content()).addr(),
+            clip,
+            node: usize::MAX,
+            slot: self.stack[depth].loose_count,
+            kept: false,
+        };
+        let old = self.candidate(depth, child.key);
         if let Some((level, at, old)) = old {
-            let node = &self.nodes[old];
             #[cfg(test)]
-            let same_clip = node.clip == clip || mutated(Mutation::ReuseIgnoresClip);
+            let same_clip = old.clip == clip || mutated(Mutation::ReuseIgnoresClip);
             #[cfg(not(test))]
-            let same_clip = node.clip == clip;
-            let same_content = node
-                .content
-                .as_ref()
-                .is_some_and(|c| Arc::ptr_eq(c, segment.content()));
-            if same_clip && same_content {
-                let bounds = node.bounds;
+            let same_clip = old.clip == clip;
+            // Mục cũ còn trong bản ghi khung trước nên node của nó còn giữ `Arc`: địa chỉ bằng nhau là
+            // cùng nội dung.
+            if same_clip && old.content == child.content {
                 match level {
                     OldLevel::Root => {
                         if let Some(prev) = self.prev.as_mut() {
@@ -409,17 +417,14 @@ impl DamageTracker {
                     }
                     OldLevel::Node(parent) => self.nodes[parent].children[at].kept = true,
                 }
-                self.push_child(
-                    depth,
-                    Child {
-                        key,
-                        node: old,
-                        slot,
-                        kept: false,
-                    },
-                );
-                let open = &mut self.stack[depth];
-                open.bounds = union_opt(open.bounds, bounds);
+                child.node = old.node;
+                self.push_child(depth, child);
+                // Gốc không cần biên cả mức: khỏi đọc node.
+                if self.stack[depth].node.is_some() {
+                    let bounds = self.nodes[old.node].bounds;
+                    let open = &mut self.stack[depth];
+                    open.bounds = union_opt(open.bounds, bounds);
+                }
                 #[cfg(test)]
                 {
                     self.reused += 1;
@@ -427,27 +432,19 @@ impl DamageTracker {
                 return false;
             }
         }
-        let index = self.alloc(segment.content(), clip);
-        self.push_child(
-            depth,
-            Child {
-                key,
-                node: index,
-                slot,
-                kept: false,
-            },
-        );
+        child.node = self.alloc(segment.content());
+        self.push_child(depth, child);
         self.stack.push(Open {
-            node: Some(index),
-            old: old.map(|(_, _, node)| OldLevel::Node(node)),
+            node: Some(child.node),
+            old: old.map(|(_, _, old)| OldLevel::Node(old.node)),
             ..Open::default()
         });
         true
     }
 
     /// Segment cũ cùng khoá ở vị trí kế tiếp của mức cũ ứng với mức `depth` (xem [`REUSE_LOOKAHEAD`]):
-    /// `(mức cũ, chỉ số trong danh sách con của nó, node)`.
-    fn candidate(&mut self, depth: usize, key: SegmentKey) -> Option<(OldLevel, usize, usize)> {
+    /// `(mức cũ, chỉ số trong danh sách con của nó, mục cũ)`.
+    fn candidate(&mut self, depth: usize, key: SegmentKey) -> Option<(OldLevel, usize, Child)> {
         let open = &self.stack[depth];
         let level = open.old?;
         let list: &[Child] = match level {
@@ -461,16 +458,15 @@ impl DamageTracker {
             .take(REUSE_LOOKAHEAD)
             .position(|c| c.key == key)?;
         let at = from + found;
-        let node = list[at].node;
+        let old = list[at];
         self.stack[depth].cursor = at + 1;
-        Some((level, at, node))
+        Some((level, at, old))
     }
 
     /// Ô mới (hoặc ô rảnh) cho một segment vừa mở.
-    fn alloc(&mut self, content: &Arc<DisplayList>, clip: PixelBox) -> usize {
+    fn alloc(&mut self, content: &Arc<DisplayList>) -> usize {
         let node = Node {
             content: Some(Arc::clone(content)),
-            clip,
             loose: None,
             bounds: None,
             children: Vec::new(),
@@ -763,8 +759,12 @@ impl Diff<'_> {
         }
         let nodes = self.nodes;
         let (x, y) = (&nodes[a.node], &nodes[b.node]);
-        if moved || shifted || x.clip != y.clip {
+        if moved || shifted || a.clip != b.clip {
             self.push(x.bounds, y.bounds);
+            return;
+        }
+        // Cùng địa chỉ nội dung (cả hai node còn giữ `Arc` của mình): cùng nội dung.
+        if a.content == b.content {
             return;
         }
         let (Some(p), Some(q)) = (&x.content, &y.content) else {
@@ -772,7 +772,7 @@ impl Diff<'_> {
             self.push(x.bounds, y.bounds);
             return;
         };
-        if Arc::ptr_eq(p, q) || p == q {
+        if p == q {
             return;
         }
         let same = loose_eq(p, q);
