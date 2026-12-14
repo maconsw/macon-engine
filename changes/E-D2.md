@@ -259,6 +259,8 @@ Vòng r1 (sau review r1, HEAD mã `5472b51`; các commit sau chỉ đổi tài l
   - Vậy lỗi có sẵn trên `main`, không do E-D2. Nguyên nhân font hệ thống là suy luận từ chính test (cảnh
     dùng `TextSystem::new()`, font của máy; chú thích ở `resource_snapshot.rs:105` nói test ghim số glyph
     theo font của máy CI), chưa xác minh bằng cách đổi font.
+  - Cập nhật: issue #113 đã xác minh bằng cách đổi font (DejaVu Sans ra 9, Be Vietnam Pro ra 10) và sửa
+    test sang font nhúng; gate không còn `--skip`. Xem `changes/ISSUE-113.md`.
 - Bản r0 dưới đây ghi `REMOTE_EXIT=0` cho lệnh gate của PM có `grep`: đó là mã thoát của `grep`, không
   phải của `cargo test`. Không dùng con số đó làm bằng chứng.
 - Cục bộ: `python tools/generate_codemap.py` rồi `--check` (khớp), `python tools/check_user_docs.py` (OK),
