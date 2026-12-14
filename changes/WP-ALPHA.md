@@ -17,9 +17,12 @@ shadow, ảnh). Mốc: `origin/main` `4254b50`. Không đổi API công khai, kh
 | `gpu/instance.rs` `clear_value` | RGB tuyến tính thẳng | RGB tuyến tính · alpha |
 | `offscreen.rs` đọc về | chép nguyên byte (thực ra đã nhân alpha, trái lời hứa "alpha thẳng") | đổi trên CPU: giải mã sRGB → chia alpha → mã hoá sRGB; `α = 0` ⇒ RGB = 0 |
 | `gpu/draw.rs` | tint `(1,1,1,1)` viết thẳng trong mảng | hằng `BLIT_TINT`; móc chỉ-test `set_test_blit_tint` (`#[cfg(test)]`, theo luồng) |
+| `gpu/surface.rs` alpha mode (vòng Codex r1) | mode ĐẦU TIÊN của capabilities, rỗng thì `Auto` | hàm thuần `choose_alpha_mode`: `Opaque` > `PreMultiplied` > `PostMultiplied` > `Inherit`, rỗng thì `Auto` |
+| `gpu/unpremultiply.rs` + `.wgsl` (mới, vòng Codex r1) | không có | chỉ bề mặt `PostMultiplied`: vẽ vào đích trung gian cỡ bề mặt (cùng định dạng), pass cuối chia RGB cho alpha trong tuyến tính, `α = 0` ⇒ 0 |
 
 Đường headless dùng chính `OffscreenRenderer` (`render_attempt` → `read_back`), nên đi qua cùng biên. Đường cửa
-sổ dùng cùng `Gpu::draw` và cùng pipeline, nên cũng ghi premultiplied tuyến tính lên surface (xem mục 3).
+sổ dùng cùng `Gpu::draw` và cùng pipeline: ghi premultiplied tuyến tính lên surface, trừ bề mặt `PostMultiplied`
+(qua pass chia alpha, mục 3).
 
 ## 2. Quyết định
 
@@ -40,25 +43,56 @@ sổ dùng cùng `Gpu::draw` và cùng pipeline, nên cũng ghi premultiplied tu
    ảnh có nền xoá `α = 1` chỉ có pixel `α = 255` và phép đổi là đồng nhất. `read_back` bỏ lượt duyệt CPU khi
    `clear.a >= 1` (bản debug `debug_assert!` mọi pixel đục, nên mọi test GPU nền đục kiểm bất biến này). Không có
    bước này, lượt duyệt 4 Mpx làm khung chậm thấy rõ (mục 6, lần đo 1).
-6. **Không thêm pass GPU, không thêm băng thông GPU.** Shader chỉ thêm vài phép nhân; blend state cùng chi phí;
-   phần biên chạy trên CPU sau khi đọc về (offscreen vốn đã chép cả ảnh về).
+6. **Không thêm pass GPU, không thêm băng thông GPU, trừ đúng pass QĐ-8 mô tả cho bề mặt `PostMultiplied`.** Shader
+   chỉ thêm vài phép nhân; blend state cùng chi phí; phần biên offscreen chạy trên CPU sau khi đọc về (offscreen
+   vốn đã chép cả ảnh về). Bề mặt `PostMultiplied` (chỉ khi capabilities không có `Opaque` lẫn `PreMultiplied`)
+   tốn thêm một pass toàn khung và một texture cỡ bề mặt (tính vào ước tính byte surface); mode khác không đổi.
 7. **Móc tint chỉ-test** thay vì API: QĐ-8 đòi đo tint `< 1` (T-α ca 4) nhưng chưa có cấu hình hợp lệ nào đặt
    được; móc là `thread_local` `#[cfg(test)]`, bản phát hành dùng hằng `BLIT_TINT`.
 
-## 3. Ranh giới: phần surface KHÔNG làm trong WP này
+## 3. Surface: alpha mode làm trong WP này (vòng Codex r1), định dạng để T-surface
 
-`gpu/surface.rs` không đổi một dòng. Còn lại cho T-surface (ADR 0015 QĐ-8 "Surface — định dạng", "Surface —
-alpha mode", mục 7 hàng T-surface):
+**Lịch sử.** Bản đầu để cả phần surface cho T-surface (ADR 0015 mục 7). Codex `wp-alpha-r1` chặn: WP-ALPHA đổi
+hợp đồng màu (màu xoá nay luôn ghi `r·a, g·a, b·a`) mà surface vẫn lấy alpha mode đầu tiên, nên nếu capabilities
+trả `PostMultiplied` đầu tiên thì bề mặt nhận premultiplied (nền đỏ alpha 0,5 ghi RGB tuyến tính 0,5 thay vì RGB
+thẳng 1). Kiểm mã: đúng (`gpu/surface.rs` cũ `alpha_modes.first()`).
+
+**Quyết định: phương án A** (làm trọn phần alpha mode), không phải B (bỏ qua `PostMultiplied`). Lý do:
+
+- Vừa ngân sách: ≈ 220 dòng mã sản phẩm kể cả chú thích (177 không tính chú thích/dòng trống): hàm chọn ~10,
+  shader 25, module pass + đích trung gian ~145 (một nửa là mô tả pipeline wgpu), `Renderer` ~40.
+- Không thêm pass ngoài mô tả ADR: pass duy nhất là "pass cuối chia RGB cho alpha" của QĐ-8, chỉ chạy với bề mặt
+  `PostMultiplied`. `Opaque`/`PreMultiplied`/`Inherit` vẽ thẳng lên bề mặt như trước (không đổi chi phí, không
+  đổi đường đọc về).
+- B làm cửa sổ chỉ có `PostMultiplied` (cộng hay không cộng `Inherit`) rơi về `Inherit` hay `Auto`, tức một hành vi
+  ADR không mô tả, chỉ để tránh một pass ADR đã duyệt; A không có hệ quả đó.
+
+Cách làm:
+
+- `choose_alpha_mode` (hàm thuần trên `&[CompositeAlphaMode]`): `Opaque` > `PreMultiplied` > `PostMultiplied` >
+  `Inherit`, rỗng thì `Auto`, không phụ thuộc thứ tự capabilities liệt kê. `needs_unpremultiply`: chỉ
+  `PostMultiplied`.
+- `PostMultipliedOutput`: đích trung gian cỡ texture bề mặt, CÙNG định dạng bề mặt (mọi pipeline đã dựng cho định
+  dạng đó), tạo lười, tạo lại khi đổi cỡ, nằm trong error scope của khung; tính thêm một ảnh vào
+  `surface_bytes_estimate`. Pass cuối: tam giác phủ khung, `textureLoad` 1:1 (định dạng *Srgb giải mã), `α = 0` ⇒
+  `(0, 0, 0, 0)`, còn lại `vec4(min(rgb / a, 1), a)`, ghi không trộn; phần cứng mã hoá sRGB khi ghi, tức SAU phép
+  chia. Đếm vào `FrameStats::passes` (tài liệu của trường ghi thêm pass này) và đo GPU qua cùng vòng timestamp
+  của profiler như mọi pass (`next_timed_pass`/`pass_timestamps`).
+- `Inherit`: coi như `Opaque` (vẽ thẳng), như ADR; chưa kiểm trên nền tảng nào.
+
+**Còn lại cho T-surface (ADR 0015 QĐ-8 "Surface — định dạng", mục 7 hàng T-surface), KHÔNG làm ở đây:**
 
 - chọn định dạng surface và `view_formats` (biến thể sRGB); surface không phải sRGB vẫn ghi giá trị tuyến tính
-  không mã hoá như trước (lỗi có sẵn, không do WP này);
+  không mã hoá như trước (lỗi có sẵn, không do WP này). Với bề mặt `PostMultiplied` không phải sRGB, phép chia vẫn
+  đúng trên giá trị tuyến tính nhưng không được mã hoá, như đường vẽ thẳng;
 - pass mã hoá cuối cho định dạng không có biến thể sRGB;
-- thứ tự chọn alpha mode (`Opaque` > `PreMultiplied` > `PostMultiplied` > `Inherit`) thay cho "mode đầu tiên", và
-  pass chia alpha cho `PostMultiplied`.
+- quy tắc 3 của "Surface — định dạng" (target trung gian luôn sRGB 8 bit): đích trung gian ở đây dùng định dạng bề
+  mặt vì pipeline dựng cho định dạng đó; với bề mặt sRGB 8 bit (trường hợp thường) hai cách trùng nhau.
 
-Hệ quả hôm nay trên cửa sổ (suy từ mã, CHƯA kiểm trên cửa sổ thật): nội dung đục không đổi; màu xoá cửa sổ có
-`α < 1` nay được nhân alpha, nên với alpha mode mà trình ghép bỏ alpha thì trông như đã ghép lên nền đen (đúng mô
-tả `Opaque` của QĐ-8); với `PreMultiplied` nay là giá trị premultiplied hợp lệ (trước đây không hợp lệ).
+Hệ quả trên cửa sổ (suy từ mã, CHƯA kiểm trên cửa sổ thật): nội dung đục không đổi; màu xoá `α < 1` nay được nhân
+alpha, nên với `Opaque`/`Inherit` trông như đã ghép lên nền đen (đúng mô tả `Opaque` của QĐ-8); với `PreMultiplied`
+là giá trị premultiplied hợp lệ; với `PostMultiplied` là alpha thẳng sau pass chia. Trên nền tảng có `Opaque`
+(phần lớn) mode chọn là `Opaque` dù capabilities liệt kê theo thứ tự nào.
 
 ## 4. Test → yêu cầu
 
@@ -77,6 +111,8 @@ GPU (lavapipe/llvmpipe trên home1) trong `tests/alpha_pixels.rs` trừ khi ghi 
 | `α = 0` ⇒ RGB = 0, MỌI đường đọc về | `zero_alpha_is_zero_rgb_on_every_readback_path` (offscreen: xoá, hình, nền viewport, glyph mặt nạ, glyph màu; headless `HeadlessRunner`), `case5`, trong crate `readback_alpha_zero_gives_zero_rgb`; `assert_zero_alpha_has_zero_rgb` chạy trên mọi ảnh nền không đục của các test mới | mọi pixel `(0,0,0,0)` |
 | Chia 0 không NaN | CPU: `readback_hand_computed_values` (`(255, α 1)` ⇒ 255, `(1, α 1)` ⇒ 79), nhánh `α = 0`, quét mọi `α` 1..254. GPU: `colour_glyph_transparent_texels_leave_the_background_untouched` (emoji CBDT, texel trong suốt quanh mặt tròn) | xanh; xem đột biến M12 |
 | Nhiều lớp chồng = `over` tuyến tính tính tay | `stacked_translucent_layers_match_linear_premultiplied_over`: mô hình CPU độc lập (`Px`, `over`, `straight`, lượng tử hoá 8 bit sau mỗi lần ghi), 6 điểm × 4 cấu hình (nền trong suốt, nền xoá `α = 0,5`, nền đục, viewport trên nền đục) | lệch tối đa 1,65 mã (ngưỡng `1 + 1/a`), alpha lệch 0 |
+| Alpha mode surface theo thứ tự QĐ-8 | trong crate `alpha_mode_follows_the_contract_priority_for_every_capability_set`: 16 tập con của 4 mode (kể cả rỗng ⇒ `Auto`), mỗi tập xuôi và ngược, cột kỳ vọng viết tay | đỏ trên mã cũ (`[PreMultiplied, Opaque]` chọn `PreMultiplied`), xanh sau sửa |
+| `PostMultiplied`: chia alpha trong tuyến tính trước mã hoá, `α = 0` ⇒ 0 | trong crate (GPU llvmpipe) `post_multiplied_pass_divides_alpha_in_linear_space`: đích trung gian `Rgba8UnormSrgb` chứa MỌI `(mã, α)` (kể cả `α = 0` với RGB ≠ 0), pass chép lên đích `Rgba8UnormSrgb` đại diện bề mặt `PostMultiplied`, so mô hình f64 độc lập từng pixel | `α = 0`: mọi pixel `(0,0,0,0)`; alpha khớp đúng; RGB trong dải mô hình (đầu vào ±0,5 mã, ±1 mã đầu ra): 33 180/195 840 kênh khác mô hình làm tròn, lệch tối đa 2,70 mã (ở α nhỏ). Đỏ khi shader chưa chia (`[1,1,1,0]` ở `α = 0`) |
 | Golden nền đục giữ ≤ 3/255 | `tests/offscreen.rs`, `tests/text_color.rs`, `tests/text_rtl_golden.rs` | mục 5 |
 
 Ngưỡng: mỗi test ghi phép cộng lượng tử hoá của nó trong chú thích; probe phân biệt hai hợp đồng tự kiểm khoảng cách
@@ -103,11 +139,26 @@ chưa có API opacity); đo trong crate qua móc chỉ-test như trên.
 | M10 | biên đọc về mã hoá sRGB hai lần | BẮT | case6, stacked, 3 test readback trong crate |
 | M11 | blit bỏ qua tint | BẮT | `blit_tint_below_one_scales_premultiplied_rgba` |
 | M12 | glyph màu bỏ phép chặn `α = 0` | **SỐNG** | không test nào đỏ |
+| M12b (thăm dò, r1) | glyph màu bỏ CẢ phép chặn lẫn `min` (chia thẳng) | **SỐNG** | `colour_glyph_transparent_texels_leave_the_background_untouched` vẫn xanh |
+| M13 (r1) | pass `PostMultiplied` bỏ phép chặn `α = 0` | BẮT | `post_multiplied_pass_divides_alpha_in_linear_space`: texel `(0,0,0,0)` ra `[255,255,255,0]` |
 
-M12: trên llvmpipe, bỏ phép chặn không làm hỏng pixel nào (`min(NaN, 1)` có thể trả 1 theo minNum của IEEE, khi
-đó đầu ra `(..)·0 = 0`; hoặc texel `α = 0` cho NaN nhưng phần cứng ghi khác). Phép chặn là phòng thủ cho adapter
-khác; không có test pixel chứng minh nó cần. Lần đột biến đầu chạy trên mã trước khi biên đổi sang bảng (mục 6);
-M6, M7, M10 (phần CPU) chạy lại trên mã cuối, xem mục 7.
+M12 (giải thích lại ở vòng r1, có bằng chứng):
+
+- M13 cho thấy trực tiếp: trên llvmpipe, texel `(0,0,0,0)` qua `min(0/0, 1)` ra 1 (pass không trộn ghi
+  `[255,255,255,0]`). Trong shader glyph màu, giá trị đó còn bị nhân `a·opacity = 0` nên ra 0: vì vậy M12 sống.
+  Ở pass `PostMultiplied` không có phép nhân alpha sau đó, nên cùng phép chặn là cần, và test bắt (M13).
+- Texel `α = 0` mà RGB ≠ 0 KHÔNG dựng được qua đường công khai: bitmap màu (CBDT, sbix) được nhân alpha trên CPU
+  (`text/raster.rs`: `(c·0 + 127)/255 = 0`), COLR v0 do swash trả đã nhân alpha, phần atlas chưa ghi là 0. Kể cả
+  dựng được (vd. atlas giả trong crate) cũng không giết M12: `rgb/0 = +∞`, `min(+∞, 1) = 1`, nhân 0 ra 0. Ca duy
+  nhất phép chặn có tác dụng là `0/0`, mà ca này đã có trong test (góc trong suốt của emoji). Không thêm test.
+- M12b (bỏ cả `min`) cũng sống: NaN không tới đích dưới dạng chấm đen trên llvmpipe. Nguyên nhân (llvmpipe đổi
+  NaN trước khi trộn, hay trình biên dịch gập `x·0`) chưa xác định; không đo thêm.
+- Vì sao phép chặn vẫn cần: WGSL cho phép bản cài đặt coi như không có NaN/vô cực lúc chạy, nên kết quả của `0/0`
+  rồi `min` không được bảo đảm trên adapter khác; phép chặn làm đầu ra xác định. Không chứng minh được là dư thừa
+  trên mọi adapter, chỉ dư thừa trên llvmpipe. Giữ; bỏ hay không là việc PM quyết.
+
+Lần đột biến đầu chạy trên mã trước khi biên đổi sang bảng (mục 6); M6, M7, M10 (phần CPU) chạy lại trên mã cuối,
+xem mục 7. M12b và M13 chạy ở vòng r1 (mục 7).
 
 ## 5. Golden
 
@@ -196,14 +247,40 @@ xoá đục (cảnh chuẩn, golden, phần lớn ảnh chụp) không tốn gì
 
 Cục bộ: `python tools/generate_codemap.py --check` khớp; `python tools/check_user_docs.py` OK.
 
+**Vòng Codex r1** (sau `git merge origin/main`: đã mới nhất), home1 qua `remote-check.sh`:
+
+1. **Đỏ trước khi sửa** (mã chọn mode cũ giữ "mode đầu tiên", shader pass trả nguyên texel, ngưỡng khứ hồi
+   tạm KHÔNG làm tròn lên): `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --lib -- alpha_mode_follows
+   post_multiplied_pass readback_round_trips` → 3 FAILED, `REMOTE_EXIT=101`: `tập 3 ngược: [PreMultiplied,
+   Opaque]` (được `PreMultiplied`); `mã 1, α 0: được [1, 1, 1, 0]`; `C 6, α 22: byte lưu 1, đọc về 12, ngưỡng
+   5.79`. Cùng lần đó thăm dò M12b (`--test alpha_pixels -- colour_glyph_transparent_texels`): xanh.
+2. **Lần gate đầu sau sửa**: test pass đỏ ở `(3, α 1)` (llvmpipe 134, mô hình 132,4) với dung sai cố định 1 mã;
+   dung sai đổi thành dải mô hình (mục 4), không đổi shader.
+3. **Gate** `cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings &&
+   RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked && MACON_REQUIRE_GPU=1 cargo test
+   --workspace --locked --no-fail-fast ; python3 tools/check_boundaries.py` (không skip): fmt, clippy, doc xanh;
+   37 dòng `test result`, 899 qua, 1 lỗi, 18 bỏ qua (`#[ignore]`), không có `SKIPPED` (lần chạy cuối, sau khi nối
+   timestamp profiler vào pass); lỗi duy nhất là
+   `resource_snapshot` `fixed_scene_stats_are_pinned` (dòng 88, 9 ≠ 10): issue #113, bản sửa ở nhánh khác, chỉ ghi,
+   không sửa ở đây. Không `--no-fail-fast` thì cargo dừng ở binary đó và bỏ các test sau (lần chạy đầu bị vậy),
+   nên chạy lại với cờ này. "Ranh giới kiến trúc: OK".
+4. **M13** (bỏ phép chặn `α = 0` của pass): BẮT, xem mục 4. Tệp đột biến hoàn nguyên ngay sau lần chạy.
+
+Cục bộ: `python tools/generate_codemap.py` rồi `--check` khớp; `python tools/check_user_docs.py` OK. Golden: không
+đổi (pass chỉ chạy với bề mặt `PostMultiplied`; offscreen, headless và test golden không qua đường này).
+
 ## 8. Điều chưa kiểm
 
 - Chỉ chạy trên llvmpipe (home1). Chưa chạy trên GPU thật (RTX 5060), WARP, Metal. Golden "default" trên home1
   cũng là llvmpipe.
-- Đường cửa sổ/surface: không đổi mã surface, chưa mở cửa sổ thật (không được mở trên máy chủ dự án); hành vi màu
-  xoá `α < 1` trên cửa sổ là suy từ mã.
+- Đường cửa sổ/surface: chưa mở cửa sổ thật (không được mở trên máy chủ dự án). Hàm chọn mode và pass chia alpha
+  có test (CPU; GPU offscreen với đích đại diện); phần nối trong `Renderer` (đích trung gian, đổi cỡ, error scope,
+  ước tính byte) chưa chạy trên bề mặt `PostMultiplied` thật nào. Không biết nền tảng nào trong phạm vi hỗ trợ chỉ
+  báo `PostMultiplied` (không có `Opaque`/`PreMultiplied`); hành vi màu xoá `α < 1` trên cửa sổ là suy từ mã.
+- Chi phí pass `PostMultiplied` chưa đo (chỉ chạy trên bề mặt đó; offscreen không có đường này).
 - Tint `< 1` qua API công khai: không có API. Chỉ đo qua móc chỉ-test.
-- Phép chặn `α = 0` của shader glyph màu: đột biến M12 sống, không có test pixel chứng minh cần.
+- Phép chặn `α = 0` của shader glyph màu: M12 sống; giải thích ở mục 4 (llvmpipe cho `min(0/0, 1) = 1`, rồi nhân
+  alpha 0). Chưa chạy trên adapter nào mà `0/0` lọt NaN tới đích.
 - Bất biến "nền xoá đục ⇒ mọi pixel đục" (quyết định 5) kiểm bằng `debug_assert!` trên llvmpipe; adapter trộn ở độ
   chính xác thấp (vd. 8 bit cố định) chưa kiểm. Nếu một pixel ra 254, ảnh trả byte đã nhân với sai khác < 0,5%.
 - Atlas glyph màu lấy mẫu gần nhất; lọc tuyến tính (nội suy premultiplied) chưa có test.
