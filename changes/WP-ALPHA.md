@@ -154,6 +154,36 @@ drop. Mỗi bước của `L` kiểm: sổ == byte đọc từ chính texture (`
 `resized` lẫn sau khung; phần giữ cố định = trước khung + đúng một ảnh; số lần cấp phát; đỉnh (móc chỉ-test
 `peak_bytes`/`created`, `#[cfg(test)]`). Bản debug còn `debug_assert_eq!` sổ == texture sau mỗi lần tạo.
 
+**Scope thất bại (Codex `wp-alpha-r3`, "nên sửa" 1), kiểm mã: ĐÚNG.** `staging()` lưu texture và ghi sổ ngay sau
+`create_texture`/`create_view` (`unpremultiply.rs:157-174` cũ), trong khi error scope chỉ được pop sau đó trong
+`Renderer::render` (`surface.rs:263` cũ), và khi scope báo lỗi `render` chỉ đặt lại `configured`. Khung sau qua
+`apply_config`, nhưng `resized` cùng cỡ giữ texture, nên `draw` dùng lại view tạo trong scope lỗi (wgpu trả handle
+cả khi `create_texture` lỗi validation/OOM). Sửa: cờ `unconfirmed` (đặt khi `staging()` tạo, xoá khi thả) và
+`PostMultipliedOutput::settle(scope_failed)`, gọi trong `render` NGAY sau `with_frame_scopes` (trước `present` và
+trước mọi phép đọc `gpu_bytes_held`): scope lỗi và đích trung gian được tạo trong khung đó thì thả ngay, sổ về 0
+(Vắng); khung sau, kể cả cùng cỡ, tạo lại sau khi kiểm trần. Đích trung gian có từ khung trước (đã qua một scope
+không lỗi) thì giữ: lỗi scope không làm hỏng một texture đã tạo hợp lệ, và thả nó chỉ tốn một lần cấp phát vô ích.
+Không phân biệt được lỗi do chính `create_texture` hay lệnh khác trong khung, nên mọi lỗi scope đều thả cái vừa tạo.
+
+Ô mới (`F` = `staging_created_in_a_failed_scope_is_released_and_recreated`, `gpu/unpremultiply.rs`, GPU llvmpipe,
+cùng đường với `L`: `resized` khi `Renderer` cấu hình, `draw` trong `with_frame_scopes`, `settle`). Scope lỗi ⇒
+`configured = None` ⇒ khung sau LUÔN qua `apply_config`/`resized`. Lỗi scope là lỗi validation THẬT của wgpu, không
+có móc trong mã sản phẩm: đích trung gian rộng `max_texture_dimension_2d + 1` = 8 193 trên llvmpipe (chính
+`create_texture` của nó lỗi; test kiểm thông điệp mang nhãn `post-multiplied staging`), hoặc một lệnh lỗi khác
+trong khung (texture rộng 0 trong cùng scope, như test của `scope.rs`).
+
+| Trước | Sự kiện: scope thất bại khi | Byte thực giữ sau khung | `staging_bytes` | `surface_bytes` (ước tính) | Lần vẽ sau | Test (`F`) |
+|---|---|---|---|---|---|---|
+| Vắng | lần đầu (khung đầu cỡ `a`) | 0: `settle` thả cái vừa tạo | 0 | `S(a)` | `resized(a)` trên Vắng, `staging()` TẠO LẠI (kiểm trần trước), số cấp phát +1; vẽ đúng pixel nếu scope sạch | "Vắng, scope lỗi (đích trung gian vượt giới hạn): lần đầu" (+ "thử lại cùng cỡ vượt giới hạn": tạo lại, lại lỗi, lại 0); "Vắng, scope lỗi (lệnh khác): lần đầu", "sau lỗi lần đầu: thử lại cùng cỡ a" |
+| Có(`a`) | đổi cỡ lớn → nhỏ (`b`) | 0: `resized` thả `a`, `settle` thả `b` vừa tạo | 0 | `S(b)` | tạo lại `b` (+1 cấp phát), vẽ đúng pixel | "Có(a) -> b lớn -> nhỏ, scope lỗi", "sau lỗi lớn -> nhỏ: thử lại cùng cỡ b" |
+| Có(`b`) | vẽ cùng cỡ (`b` có từ khung trước) | `b`: không tạo trong khung này nên giữ | `b` | `S(b)` | `apply_config` cùng cỡ, `resized` giữ, dùng lại (số cấp phát không đổi), vẽ đúng pixel | "Có(b) cùng cỡ, scope lỗi", "sau lỗi cùng cỡ: cấu hình lại cùng cỡ b" |
+
+Nhỏ → lớn khi scope lỗi đi cùng đường mã với lớn → nhỏ (`resized` thả, `staging()` tạo, `settle` thả); không có bước
+riêng. Mỗi bước của `F` kiểm: scope lỗi đúng như ô; byte thực == sổ == byte của ô; phần giữ cố định = trước khung +
+byte của ô; số lần cấp phát; pixel alpha thẳng ở khung sạch. Đột biến (mục 7, vòng r3): "giữ cái tạo trong scope
+lỗi" (hành vi trước vòng này) đỏ ở bước đầu (byte thực 32 772 ≠ 0); "thả cả cái có từ trước" đỏ ở "Có(b) cùng cỡ,
+scope lỗi" (0 ≠ 12 288).
+
 **Số** (RGBA8/BGRA8, 1920 × 1080): đích trung gian 8 294 400 B (7,91 MiB) khi bề mặt `PostMultiplied` và đang giữ;
 0 ở mode khác và ở offscreen (chỉ `PostMultipliedOutput` ghi `staging_bytes`; `Accounting::default()` là 0, test `L`).
 Swapchain ước tính 24 883 200 B (3 ảnh). Trước vòng này sổ ghi 4 ảnh = 33 177 600 B ngay từ lúc cấu hình, kể cả khi
@@ -172,6 +202,11 @@ scope không lỗi ở mọi bước. KHÔNG kiểm được headless: `Renderer
 MANUAL-CHECKS): **"cửa sổ PostMultiplied thật"**: trên một nền tảng có bề mặt chỉ báo `PostMultiplied`, mở cửa sổ
 với nền xoá `α < 1` và hình bán trong suốt, đổi cỡ lớn → nhỏ → lớn, xem màu sau ghép và `gpu_bytes_held`. Chưa
 biết nền tảng nào trong phạm vi hỗ trợ chỉ báo `PostMultiplied` (mục 8).
+
+Codex `wp-alpha-r3` "nên sửa" 3 (chạy cửa sổ thật cho `PostMultiplied`): **giới hạn đã chấp nhận** (PM quyết, không
+thêm mã ở vòng này). Kiểm tay đã ghi ở `pm/macon-engine/MANUAL-CHECKS.md` (mục "(WP-ALPHA, sau khi #118 merge) Cửa sổ
+thật có surface alpha mode PostMultiplied", ghi từ wp-alpha-fix2) và issue engine #116 ("Việc kiểm tay còn nợ"):
+chạy sau khi PR #118 merge, trên máy có người ngồi.
 
 **Còn lại cho T-surface (ADR 0015 QĐ-8 "Surface — định dạng", mục 7 hàng T-surface), KHÔNG làm ở đây:**
 
@@ -207,6 +242,7 @@ GPU (lavapipe/llvmpipe trên home1) trong `tests/alpha_pixels.rs` trừ khi ghi 
 | Alpha mode surface theo thứ tự QĐ-8 | trong crate `alpha_mode_follows_the_contract_priority_for_every_capability_set`: 16 tập con của 4 mode (kể cả rỗng ⇒ `Auto`), mỗi tập xuôi và ngược, cột kỳ vọng viết tay | đỏ trên mã cũ (`[PreMultiplied, Opaque]` chọn `PreMultiplied`), xanh sau sửa |
 | `PostMultiplied`: chia alpha trong tuyến tính trước mã hoá, `α = 0` ⇒ 0 | trong crate (GPU llvmpipe) `post_multiplied_pass_divides_alpha_in_linear_space`: đích trung gian `Rgba8UnormSrgb` chứa MỌI `(mã, α)` (kể cả `α = 0` với RGB ≠ 0), pass chép lên đích `Rgba8UnormSrgb` đại diện bề mặt `PostMultiplied`, so mô hình f64 độc lập từng pixel | `α = 0`: mọi pixel `(0,0,0,0)`; alpha khớp đúng; RGB trong dải mô hình (đầu vào ±0,5 mã, ±1 mã đầu ra): 33 180/195 840 kênh khác mô hình làm tròn, lệch tối đa 2,70 mã (ở α nhỏ). Đỏ khi shader chưa chia (`[1,1,1,0]` ở `α = 0`) |
 | Đích trung gian: sổ == byte thực ở mọi ô, đổi cỡ thả ngay, đỉnh `max(a, b)`, pixel alpha thẳng qua đường khung (vòng r2) | trong crate (GPU) `staging_lifecycle_through_the_frame_path_keeps_the_ledger_equal_to_held_bytes` (bảng mục 3.1) | xanh; đỏ trên hành vi cũ (đột biến `old`: "Vắng: tạo lần đầu: sổ sau resized" 49 152 ≠ 0) |
+| Đích trung gian tạo trong scope thất bại bị thả, khung sau cùng cỡ tạo lại; cái có từ trước giữ (vòng r3) | trong crate (GPU) `staging_created_in_a_failed_scope_is_released_and_recreated` (ô "scope thất bại", mục 3.1; lỗi validation thật) | xanh; đỏ trên hành vi cũ (byte thực 32 772 ≠ 0) và khi thả cả cái có từ trước (0 ≠ 12 288) |
 | Trần cứng kiểm TRƯỚC khi tạo đích trung gian (vòng r2) | trong crate (GPU) `staging_over_the_hard_cap_is_refused_before_any_allocation` | xanh; đỏ trên hành vi cũ ("Vắng, thiếu 1 byte": `Some(false)` ≠ `None`) |
 | Byte: một ảnh cỡ bề mặt; swapchain không gồm nó (vòng r2) | trong crate `staging_is_one_surface_sized_image`, `surface_estimate_counts_swapchain_images_only` | 8 294 400 B và 24 883 200 B ở 1920 × 1080 |
 | Golden nền đục giữ ≤ 3/255 | `tests/offscreen.rs`, `tests/text_color.rs`, `tests/text_rtl_golden.rs` | mục 5 |
@@ -252,6 +288,24 @@ M12 (giải thích lại ở vòng r1, có bằng chứng):
 - Vì sao phép chặn vẫn cần: WGSL cho phép bản cài đặt coi như không có NaN/vô cực lúc chạy, nên kết quả của `0/0`
   rồi `min` không được bảo đảm trên adapter khác; phép chặn làm đầu ra xác định. Không chứng minh được là dư thừa
   trên mọi adapter, chỉ dư thừa trên llvmpipe. Giữ; bỏ hay không là việc PM quyết.
+
+**Vòng Codex r3 ("nên sửa" 2: M12/M12b sống): giới hạn đã chấp nhận** (PM quyết, chỉ ghi tài liệu, không thêm mã).
+Phép chặn `if texel.a <= 0.0` (`text_color.wgsl:49`, trước `min(texel.rgb / texel.a, vec3(1.0))` ở dòng 53) giữ
+lại như phòng thủ: WGSL không bảo đảm kết quả của `0/0` (và `min` trên NaN) trên mọi backend, nên không có phép chặn
+thì đầu ra ở texel `α = 0` phụ thuộc bản cài đặt. Trên llvmpipe (môi trường duy nhất chạy được) nhánh này KHÔNG quan
+sát được. Đã thử:
+
+1. M12 (bỏ phép chặn): không test nào đỏ, cả `alpha_pixels` lẫn test trong crate.
+2. M12b (bỏ cả phép chặn lẫn `min`, chia thẳng): `colour_glyph_transparent_texels_leave_the_background_untouched`
+   (texel trong suốt quanh emoji CBDT) vẫn xanh.
+3. Dựng texel `α = 0`, RGB ≠ 0 qua đường công khai: không được (CBDT/sbix nhân alpha trên CPU, COLR v0 của swash đã
+   nhân, phần atlas chưa ghi là 0).
+4. Atlas giả trong crate với texel đó (phân tích, không chạy): `rgb/0 = +∞`, `min(+∞, 1) = 1`, nhân `a·opacity = 0`
+   ra 0, nên cũng không giết M12.
+5. Đối chứng ở pass `PostMultiplied` (M13): llvmpipe cho `min(0/0, 1) = 1`; ở đó không có phép nhân alpha sau nên
+   test bắt, còn ở shader glyph màu phép nhân alpha 0 sau đó che mất.
+
+Nợ: kiểm M12/M12b trên một backend mà `0/0` lọt NaN (hay giá trị khác 0) tới đích (mục 8).
 
 Lần đột biến đầu chạy trên mã trước khi biên đổi sang bảng (mục 6); M6, M7, M10 (phần CPU) chạy lại trên mã cuối,
 xem mục 7. M12b và M13 chạy ở vòng r1 (mục 7).
@@ -390,6 +444,26 @@ Cục bộ: `python tools/generate_codemap.py` rồi `--check` khớp; `python t
 Cục bộ: `python tools/generate_codemap.py` (số test module `gpu` 83 → 87) rồi `--check` khớp;
 `python tools/check_user_docs.py` OK. Golden: không đổi (không đụng shader, pipeline hay đường offscreen).
 
+**Vòng Codex r3** (sau `git merge origin/main`, gồm #120), home1 qua `remote-check.sh`:
+
+1. **Bản sửa và đột biến** (một phiên `alpha-r3-mut-a1`; đột biến bằng `sed` trên bản sao ở home1, hoàn nguyên sau
+   mỗi lần, không có tệp tạm trong worktree): mỗi lần chạy `MACON_REQUIRE_GPU=1 cargo test -p macon-engine
+   --locked --lib -- staging_ post_multiplied_pass gpu::surface:: gpu::scope::` (19 test).
+   - Bản sửa: 19 qua, mã thoát 0.
+   - `keep` (`settle` không thả gì, tức hành vi trước vòng này: lưu đích trung gian trước khi biết scope): BẮT,
+     mã 101, `F` "Vắng, scope lỗi (đích trung gian vượt giới hạn): lần đầu: byte thực" (32 772 ≠ 0).
+   - `all` (`settle` thả cả đích trung gian có từ trước): BẮT, mã 101, `F` "Có(b) cùng cỡ, scope lỗi: byte thực"
+     (0 ≠ 12 288).
+2. **Gate** `cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings &&
+   RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked && MACON_REQUIRE_GPU=1 cargo test
+   --workspace --locked && python3 tools/check_boundaries.py` (không skip, không lọc; log ngoài repo
+   `pm/macon-engine/results/wp-alpha-r3-gate.log`) trên `7ac56ab`: `REMOTE_EXIT=0`; 37 dòng `test result: ok`,
+   1005 qua, 0 lỗi, 20 bỏ qua (`#[ignore]`); lib 677 qua; không có `SKIPPED`; "Ranh giới kiến trúc: OK".
+
+Cục bộ: `python tools/generate_codemap.py` (số test module `gpu` 87 → 88) rồi `--check` khớp;
+`python tools/check_user_docs.py` OK. Golden: không đổi (không đụng shader, pipeline hay đường offscreen; không
+thêm pass GPU).
+
 ## 8. Điều chưa kiểm
 
 - Chỉ chạy trên llvmpipe (home1). Chưa chạy trên GPU thật (RTX 5060), WARP, Metal. Golden "default" trên home1
@@ -400,13 +474,19 @@ Cục bộ: `python tools/generate_codemap.py` (số test module `gpu` 83 → 87
   `Surface::configure`, `get_current_texture`, `present`, trình ghép thật, và nhánh từ chối trong `render` (lỗi
   cứng, không present) trên cửa sổ. Kiểm tay còn nợ: "cửa sổ PostMultiplied thật" (mục 3.1). Không biết nền tảng
   nào trong phạm vi hỗ trợ chỉ báo `PostMultiplied` (không có `Opaque`/`PreMultiplied`); hành vi màu xoá `α < 1`
-  trên cửa sổ là suy từ mã.
+  trên cửa sổ là suy từ mã. Codex r3 "nên sửa" 3: giới hạn đã chấp nhận; kiểm tay ở MANUAL-CHECKS và issue #116
+  (mục 3.1).
+- (vòng r3) Lời gọi `settle` trong `Renderer::render` (ngay sau `with_frame_scopes`) không có test: `Renderer` cần
+  cửa sổ. Test `F` kiểm `settle` qua cùng chuỗi lời gọi; nếu `render` không gọi nó thì không test nào đỏ. Chưa gặp
+  lỗi OOM thật của `create_texture` (chỉ lỗi validation); `settle` xử lý hai loại như nhau.
 - VRAM thật của đích trung gian cũ trả khi GPU xong submission cuối đọc nó (mục 3.1): sổ không tính phần chờ trả
   này (chưa có `pending_release`, ADR 0015 QĐ-5); chưa đo.
 - Chi phí pass `PostMultiplied` chưa đo (chỉ chạy trên bề mặt đó; offscreen không có đường này).
 - Tint `< 1` qua API công khai: không có API. Chỉ đo qua móc chỉ-test.
 - Phép chặn `α = 0` của shader glyph màu: M12 sống; giải thích ở mục 4 (llvmpipe cho `min(0/0, 1) = 1`, rồi nhân
-  alpha 0). Chưa chạy trên adapter nào mà `0/0` lọt NaN tới đích.
+  alpha 0). Chưa chạy trên adapter nào mà `0/0` lọt NaN tới đích. Codex r3 "nên sửa" 2: giới hạn đã chấp nhận,
+  phép chặn giữ như phòng thủ (mục 4, các cách đã thử). Nợ: chạy M12/M12b trên backend phân biệt được (GPU thật,
+  WARP, Metal) khi có môi trường.
 - Bất biến "nền xoá đục ⇒ mọi pixel đục" (quyết định 5) kiểm bằng `debug_assert!` trên llvmpipe; adapter trộn ở độ
   chính xác thấp (vd. 8 bit cố định) chưa kiểm. Nếu một pixel ra 254, ảnh trả byte đã nhân với sai khác < 0,5%.
 - Atlas glyph màu lấy mẫu gần nhất; lọc tuyến tính (nội suy premultiplied) chưa có test.
