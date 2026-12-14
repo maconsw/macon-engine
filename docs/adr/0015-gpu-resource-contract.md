@@ -438,14 +438,14 @@ pub(crate) enum PassWork {
 
 ### 4.1 Nội bộ (`pub(crate)`)
 
-Phần `resource/` dưới đây đồng bộ theo cài đặt WP-T1 r4 (r5, r6: `trim_cache`, `held_cache`, `id`; chưa có người gọi ngoài test; tầng 2 thêm ở
+Phần `resource/` dưới đây đồng bộ theo cài đặt WP-T1 r4 (r5, r6: `trim_cache`, `held_cache`, `id`; r7: `ResourceTable::new(context: u64)`; chưa có người gọi ngoài test; tầng 2 thêm ở
 G2.5 nếu M-4 được duyệt). Ánh xạ và lý do: `changes/WP-T1.md` mục 2.1 của PR #106.
 
 ```rust
 // resource/table.rs — dữ liệu thuần
 pub(crate) struct ResourceTable<T> { /* như ImageTable, không max_bytes */ }
 impl<T> ResourceTable<T> {
-    pub(crate) fn new(context: RendererId) -> Self;
+    pub(crate) fn new(context: u64) -> Self;   // id bộ vẽ (`next_renderer_id`), hoặc id sổ cho bảng mục của sổ
     pub(crate) fn insert(&mut self, value: T) -> Result<RawHandle, Error>;   // Budget nếu hết index
     // Dành ô trước việc không đảo ngược; chỗ dành mang id của bảng, chỉ bảng đó nhận.
     pub(crate) fn reserve_slot(&mut self) -> Result<SlotReservation<T>, Error>;
@@ -693,6 +693,7 @@ Cột "Ý kiến reviewer" chép khuyến nghị trả lời mà chủ dự án 
 - 2026-12-14 (sửa 7): **đồng bộ theo cài đặt WP-T1 r4** (PR macon-engine #106; PM cho phép đồng bộ ADR 0015 theo cài đặt, không đổi phạm vi; chờ chủ dự án xem). (1) QĐ-4, gạch `ResourceGrant` và L2b: grant tách thành token "chưa có đối tượng" (`ResourceGrant`, hoàn trả được) và "đối tượng đã tồn tại" (`HeldGrant`, không hoàn trả); kết quả GPU lỗi của lần tạo (OOM, validation, mất device) không còn hoàn trả, vì chủ vẫn giữ đối tượng và mất device không chứng minh GPU chưa cấp bộ nhớ (Codex wp-t1-r4 #1). (2) 4.1, phần `resource/`: chữ ký theo mã (`remove -> Removed<T>`, `try_reserve(ReserveRequest, &dyn Evictable)`, `HeldGrant::commit -> ResourceId`, `Refusal` không có `DeviceBudget` cho tới G2.5, các hàm dành ô). Chi tiết: `changes/WP-T1.md` D25–D29 của PR #106.
 - 2026-12-14 (sửa 8): **đồng bộ theo cài đặt WP-T1 r5** (PR macon-engine #106, Codex wp-t1-r5; không đổi phạm vi, chờ chủ dự án xem). (1) 1.6, thứ tự triển khai bước 3–5: WP-T1 có `pending_release` thuần CPU (quyết định phạm vi ghi ở `changes/WP-T1.md`); G2.5 giữ phần còn chờ duyệt (M-3: H1–H5 và cận thời điểm trả VRAM thật; M-4: `DeviceLedger`; M-9: bảo trì tự hẹn lại); G3 nối `pending_release` vào submit thật. (2) Đường dẫn `resource.rs` đổi thành `resource/mod.rs` với số dòng hiện tại (1.4, QĐ-4, 4.2); 1.4 giữ thêm số dòng ở mốc `ca8b31a`.
 - 2026-12-14 (sửa 9): **đồng bộ chữ ký 4.1 theo cài đặt WP-T1 r6** (PR macon-engine #106, Codex wp-t1-r6 #5; không đổi phạm vi, chờ chủ dự án xem). `trim_cache` trả `TrimOutcome { evicted, pinned_over_quota }` (đã như vậy từ r5, D30), không phải `u64`; thêm `held_cache` và `id` (danh tính sổ, chủ gắn với sổ như kho texture so trước mọi thao tác). Không đổi QĐ nào.
+- 2026-12-14 (sửa 10): **đồng bộ chữ ký 4.1 theo cài đặt WP-T1 r7** (PR macon-engine #106, Codex wp-t1-r7; không đổi phạm vi, chờ chủ dự án xem). `ResourceTable::new` nhận `context: u64`, không phải `RendererId` (kiểu này không có trong mã): ngữ cảnh của bảng là id bộ vẽ cho kho texture (`Textures`), nhưng là id sổ cho bảng mục của sổ (`changes/WP-T1.md` D24), nên một kiểu `RendererId` sẽ gọi sai tên ngữ cảnh thứ hai. Không đổi QĐ nào; câu "`context` = `RendererId` (G3-1)" ở mục 3 nói về handle tài nguyên của bộ vẽ, giữ nguyên.
 
 ## Phản biện review
 
