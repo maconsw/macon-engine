@@ -1,6 +1,7 @@
 # ADR 0017 — Retained UI và Incremental Rendering
 
 - **Trạng thái:** Chấp nhận (2026-12-13, chủ dự án trả lời Q1-Q13; xem 9.1)
+- **Sửa đổi:** đồng bộ với ADR 0015 mục 9.2, điểm 1–6 (PR #92; chủ dự án duyệt 2026-12-14 qua Q10 và Q13 **của ADR 0015**). ADR 0015 là văn bản ghi nhận thay đổi; mỗi chỗ sửa trong tài liệu này có dòng trỏ "sửa bởi ADR 0015 mục 9.2, điểm …". Chỗ sửa: QĐ-8, QĐ-9, QĐ-9.1, QĐ-9.2, QĐ-10, QĐ-11, QĐ-12, QĐ-12.3, bảng tóm tắt, 7.5, 7.6, "Chưa kiểm chứng". Xem "Lịch sử sửa".
 - **Ngày:** 2026-12-13
 - **Phạm vi:**
   - Hợp đồng retained ở macon-ui: kiểu `Invalidation`, phân loại thuộc tính, quy tắc lan truyền, định danh, quan hệ với mô hình Elm và memoization (mục 3, nhóm A). Phần này phải chốt **trước** khi các WP widget (U6, U7, U-CANVAS, U-LIST…) vào `main`.
@@ -195,11 +196,11 @@ Mỗi QĐ ghi: các phương án, so sánh, phương án **khuyến nghị**, ch
 | QĐ-5 | Elm và memoization | Giữ `Ui::view(&self)`; diff sau `view` trước; `Element::lazy` cộng thêm, chỉ khi số đo đòi | Không | Không | Phần "không đổi `Ui`" | U-R2, U-R4 |
 | QĐ-6 | Chốt trước / làm sau | Bảng mục 3.A.6 | — | — | — | — |
 | QĐ-7 | Dữ liệu UI → engine | Vẫn gửi cả `DisplayList`; thêm `Primitive::Segment { key, Arc<DisplayList> }` | Không (cộng thêm) | **Có** với mã duyệt `DisplayList` | Không | E-D1 |
-| QĐ-8 | Tính damage | Engine diff theo segment; biên từ quad đã phát; cũ ∪ mới; rơi về toàn khung | Không | Không | Không | E-D1, E-D2 |
-| QĐ-9 | Target bền vững | Ba đường vẽ: **trực tiếp** lên swapchain (như hôm nay), **toàn khung lên `R`** + chép, **một phần lên `R`** + chép; máy trạng thái `R` (Vắng/Cũ/Hợp lệ); ngưỡng chọn đường do benchmark 1/5/25/50/100 % chốt | Không | **Có** (VRAM, opt-in) | Không | E-D3, E-D4, E-D5 |
-| QĐ-10 | Chữ, viewport, blending | Trộn tuyến tính giữ nguyên; viewport là khối nguyên; atlas reset thì vẽ toàn khung | Không | Nhỏ (đếm viewport lồng) | Không | E-D1, E-D3 |
+| QĐ-8 | Tính damage | Engine diff theo segment; biên từ quad đã phát; cũ ∪ mới; rơi về toàn khung; cộng damage do revision texture và do thử lại chất lượng hiệu ứng (ADR 0015 mục 9.2, điểm 1, 6) | Không | Không | Không | E-D1, E-D2 |
+| QĐ-9 | Target bền vững | Ba đường vẽ: **trực tiếp** lên swapchain (như hôm nay), **toàn khung lên `R`** + chép, **một phần lên `R`** + chép; máy trạng thái `R` (Vắng/Cũ/Hợp lệ); ngưỡng chọn đường do benchmark 1/5/25/50/100 % chốt; `R` là `SceneTarget` dùng chung với backdrop, khung có backdrop không đi D trừ phương án lùi (ADR 0015 mục 9.2, điểm 2) | Không | **Có** (VRAM, opt-in) | Không | E-D3, E-D4, E-D5 |
+| QĐ-10 | Chữ, viewport, blending | Trộn tuyến tính giữ nguyên; viewport là khối nguyên; atlas reset thì vẽ toàn khung; MSAA bật ⇒ không đi P tới khi oracle qua (ADR 0015 mục 9.2, điểm 5) | Không | Nhỏ (đếm viewport lồng) | Không | E-D1, E-D3 |
 | QĐ-11 | Hợp đồng `draw`/present | Giữ nguyên; damage rỗng vẫn present **— chủ dự án quyết** | Không | Không | Không | E-D3 |
-| QĐ-12 | Dịch vụ kế toán bộ nhớ | `MemoryLedger` ở engine; **đặt trước khi cấp phát** (`try_reserve`), chủ cache tự đuổi rồi hỏi lại, hết chỗ thì rơi về đường không cache; handle sở hữu duy nhất, trùng tên bị từ chối, hạn mức chia theo trọng số có sàn; 3 profile | Không | Không | Không | R0-MEM |
+| QĐ-12 | Dịch vụ kế toán bộ nhớ | `MemoryLedger` ở engine; **đặt trước khi cấp phát** (`try_reserve`), chủ cache tự đuổi rồi hỏi lại, hết chỗ thì rơi về đường không cache; handle sở hữu duy nhất, trùng tên bị từ chối, hạn mức chia theo trọng số có sàn; 3 profile; `GpuLayer` gồm mọi texture engine giữ qua khung (ADR 0015 mục 9.2, điểm 3) | Không | Không | Không | R0-MEM |
 | QĐ-13 | Cache chữ (#87) | Giữ 32 MiB tới khi có kế toán thật và số đo | Không | Không | Không | R0-MEM |
 | QĐ-14 | Profiler | `FrameStats` (engine) + `UiFrameStats` (UI), nối bằng `frame_attempt_id` do engine cấp; `presented_frame_id` riêng; `outcome` cho mỗi lần thử; bộ đếm luôn bật, thời gian theo mức | Không | Không | Không | R0-PROFILE, R0-BENCH |
 | QĐ-15 | Timer GPU | Vòng query không chặn ở cửa sổ; offscreen giữ chế độ đồng bộ | Không | Không | Không | R0-PROFILE |
@@ -425,12 +426,19 @@ Incremental layout/paint **không** giảm phần `view` và `reconcile` ([kế 
 
 - **Bản ghi khung trước.** Engine giữ:
   - một cây `(SegmentKey → con trỏ Arc, biên pixel của các quad đã phát, bản ghi con)` cho mỗi mức lồng;
-  - màu xoá, cỡ vật lý, scale, thế hệ atlas, thế hệ chữ, và cờ "khung trước có bỏ primitive vì ngân sách".
+  - màu xoá, cỡ vật lý, scale, thế hệ atlas, thế hệ chữ, và cờ "khung trước có bỏ primitive vì ngân sách";
+  - cho mỗi quad ảnh đã phát: `(TextureHandle, content_revision, biên pixel)`, kèm chỉ mục ngược `handle → các biên` (sửa bởi ADR 0015 mục 9.2, điểm 1; ADR 0015 QĐ-13). Áp khi có `Primitive::Image` (ADR 0013 QĐ-7);
+  - cho mỗi segment/phần tử hiệu ứng: chất lượng thực tế `quality_used ∈ { Full, Reduced(bậc), Fallback(loại), Skipped }`. Phần tử có `quality_used ≠ Full` là **thiếu chất lượng** (`deficient`) (sửa bởi ADR 0015 mục 9.2, điểm 6; ADR 0015 QĐ-15).
 - **Diff theo mức:**
-  - Segment cùng con trỏ hoặc bằng nhau thì bỏ qua cả nhánh.
+  - Segment cùng con trỏ hoặc bằng nhau thì bỏ qua cả nhánh (trừ damage do tài nguyên và damage do thử lại chất lượng, dưới).
   - Segment khác thì so các segment con theo khóa. Primitive rời (không trong segment con) của nhánh đó được so như một nhóm vô danh; khác thì vùng hỏng = biên cũ ∪ biên mới của nhóm.
   - Segment chỉ có ở khung trước thì vùng hỏng là biên cũ; chỉ có ở khung này thì là biên mới.
   - Thứ tự khóa đổi: mọi segment nằm giữa vị trí cũ và mới mà chồng lên nhau đều bị tính (thận trọng).
+- **Damage do tài nguyên** (sửa bởi ADR 0015 mục 9.2, điểm 1): `update_texture` giữ nguyên `TextureHandle` và ứng dụng có thể giữ nguyên `Arc<DisplayList>`, nên diff theo segment không thấy đổi. Đầu khung, engine lấy tập handle có `content_revision` đổi kể từ khung trước và cộng các biên đã ghi của chúng vào damage, **kể cả khi** segment chứa chúng được diff là không đổi. Chi phí O(số handle đổi + số quad của chúng), không phụ thuộc kích thước list.
+  - Khi nào revision tăng (thao tác được nhận, `Failed` bất đồng bộ, `destroy_texture`, `render_to_texture`): ADR 0015 QĐ-13, dựa trên bảng trạng thái và revision của ADR 0013.
+  - Hệ quả: ảnh đang hiển thị có revision đổi ⇒ `a > 0`, nên khung không đi đường C với pixel cũ.
+  - Ảnh nằm trong viewport: viewport là khối nguyên (QĐ-10), nên revision đổi ⇒ hỏng cả rect viewport.
+- **Damage do thử lại chất lượng** (sửa bởi ADR 0015 mục 9.2, điểm 6): phần tử `deficient` **không** được coi là đã đạt chất lượng. Khi nó **đến hạn thử lại**, bounds của nó được cộng vào damage (backdrop: vẽ toàn khung, xem "Vẽ toàn khung khi"). Đến hạn khi: (a) `budget_generation` đổi và ước tính chi phí `Full` của phần tử vừa chỗ trống của ngân sách; hoặc (b) quá hạn `T_RETRY` tính theo **đồng hồ**, không theo số khung. Chưa đến hạn và không có damage thì đường C (`a = 0`) **vẫn dùng được**. Bảng đường vẽ, lịch `T_RETRY`, `N_RETRY_MAX`, khung `QualityRetry` khi cửa sổ đứng yên và luật khoá cache theo chất lượng: ADR 0015 QĐ-15.
 - **Biên là biên của quad thật:**
   - rect có viền và vùng khử răng cưa;
   - quad glyph, nên phần chữ tràn khỏi hộp bố cục cũng được tính.
@@ -445,7 +453,8 @@ Incremental layout/paint **không** giảm phần `view` và `reconcile` ([kế 
   - khung trước có primitive bị bỏ vì ngân sách hoặc atlas (vì `R` thiếu nội dung);
   - mất device (`R` Vắng, QĐ-9.1). Bề mặt mất/lỗi thời **không** buộc vẽ toàn khung khi `R` Hợp lệ: chép `R` đã đưa đủ khung vào swapchain mới;
   - khóa trùng trong một mức (đếm vào chẩn đoán);
-  - tỷ lệ diện tích damage `a ≥ T_partial` (QĐ-9.2; số do benchmark E-D4 chốt).
+  - tỷ lệ diện tích damage `a ≥ T_partial` (QĐ-9.2; số do benchmark E-D4 chốt);
+  - khung có ít nhất một phần tử backdrop và damage khác rỗng (`a > 0` trước khi xét kích hoạt này) (sửa bởi ADR 0015 mục 9.2, điểm 2a; ADR 0015 QĐ-9). `R` chứa cả tiền cảnh cũ nên vẽ một phần làm backdrop đọc sai thứ tự ghép. Khung có backdrop và `a = 0` vẫn đi C được. Điều kiện để bật vẽ một phần cho backdrop: ADR 0015 QĐ-9.
 - "Vẽ toàn khung" ở đây chỉ nói **phạm vi**. Vẽ thẳng lên swapchain hay vẽ lên `R` rồi chép do QĐ-9.2 chọn.
 - **Gộp vùng (E-D2):** gộp thành nhiều nhất K hình chữ nhật. Hai vùng gộp khi phần thừa của hình bao nhỏ hơn ngưỡng. K và ngưỡng **chưa đo**, do bench quyết.
 - **Phương án loại:**
@@ -464,18 +473,27 @@ Incremental layout/paint **không** giảm phần `view` và `reconcile` ([kế 
 
 | Đường | Làm gì | Chép `R` → swapchain? | Điều kiện | `R` sau khung |
 |---|---|---|---|---|
-| **D — trực tiếp** | Vẽ cả list thẳng lên texture swapchain, `LoadOp::Clear`. Đây là đường **hôm nay** (`gpu/surface.rs:240-246`, `gpu/draw.rs:111`) | Không | Cờ tắt; hoặc damage lớn kéo dài; hoặc không có ngân sách cho `R` | Có texture thì thành **Cũ** |
-| **F — toàn khung lên `R`** | Vẽ cả list lên `R`, `LoadOp::Clear`, rồi chép | Có | Cần "gieo" lại `R`: `R` Vắng/Cũ, hoặc damage lớn chưa kéo dài | **Hợp lệ** |
-| **P — một phần lên `R`** | Vẽ các vùng hỏng lên `R`, `LoadOp::Load`, rồi chép | Có | `R` Hợp lệ và `0 < a < T_partial` | **Hợp lệ** |
+| **D — trực tiếp** | Vẽ cả list thẳng lên texture swapchain, `LoadOp::Clear`. Đây là đường **hôm nay** (`gpu/surface.rs:240-246`, `gpu/draw.rs:111`) | Không | Cờ tắt và khung không có pass đọc cảnh; hoặc damage lớn kéo dài (trừ khung có backdrop); hoặc không có `R` cho khung (thiếu ngân sách, khung đổi cỡ): khung có backdrop thì backdrop dùng phương án lùi (ADR 0015 QĐ-9) | Có texture thì thành **Cũ** |
+| **F — toàn khung lên `R`** | Vẽ cả list lên `R`, `LoadOp::Clear`, rồi chép | Có | Cần "gieo" lại `R`: `R` Vắng/Cũ, hoặc damage lớn chưa kéo dài; khung có backdrop và `a > 0`; cờ tắt nhưng khung có pass đọc cảnh; MSAA bật và `a > 0` (QĐ-10) | **Hợp lệ** |
+| **P — một phần lên `R`** | Vẽ các vùng hỏng lên `R`, `LoadOp::Load`, rồi chép | Có | `R` Hợp lệ, `0 < a < T_partial`, khung không có backdrop và MSAA tắt | **Hợp lệ** |
 | **C — chỉ chép** | Không vẽ; chép `R` | Có | `R` Hợp lệ và `a = 0`, chỉ khi Q2 chọn (a) | **Hợp lệ** |
 
-`a` = `damage_px` / (rộng × cao vật lý), tính sau khi gộp vùng (E-D2). Mọi kích hoạt toàn khung của QĐ-8 cho `a = 1`. `a` đo damage **của nội dung** so với bản ghi QĐ-8; trạng thái của `R` không làm đổi `a`.
+`a` = `damage_px` / (rộng × cao vật lý), tính sau khi gộp vùng (E-D2). Mọi kích hoạt toàn khung của QĐ-8 cho `a = 1`. `a` đo damage **của nội dung** so với bản ghi QĐ-8 (gồm damage do tài nguyên và do thử lại chất lượng); trạng thái của `R` không làm đổi `a`.
+
+Các đường D/F/P/C ở đây và quy tắc bên dưới có sửa đổi của ADR 0015 mục 9.2, điểm 2 và 5 (backdrop, MSAA). Trong tài liệu này, "pass đọc cảnh" là pass của phần tử backdrop đọc `R` (ADR 0015 QĐ-9).
 
 #### QĐ-9.1 — Trạng thái của `R`
 
 - **Vắng:** không có texture, không giữ byte nào trong sổ cái.
 - **Cũ:** có texture, nhưng nội dung không khớp bản ghi khung trước của QĐ-8. Khung kế tiếp không được đi P hay C.
 - **Hợp lệ:** nội dung `R` bằng ảnh vẽ toàn bộ của list mà bản ghi QĐ-8 đang lưu.
+
+**Khi nào `R` được muốn** (sửa bởi ADR 0015 mục 9.2, điểm 2b; ADR 0015 QĐ-9). `R` cũng là texture cảnh mà backdrop đọc, vì surface không đọc được:
+```
+R được muốn  ⇔  damage_rendering bật  ∨  khung này (hoặc một trong K_SCENE khung gần nhất) có pass đọc cảnh
+R tồn tại    ⇔  R được muốn  ∧  qua trần cứng  ∧  MemoryLedger::try_reserve(GpuLayer, bytes(R)) = Granted
+```
+`K_SCENE = 60` khung là số đề xuất của ADR 0015, chưa đo, chốt bằng đo.
 
 **Quy tắc bỏ `R` (→ Vắng, thả texture, `release` sổ cái):**
 
@@ -486,7 +504,7 @@ Incremental layout/paint **không** giảm phần `view` và `reconcile` ([kế 
 | Mất device | Mất mọi tài nguyên; engine không tự tạo lại device (`runtime/frame.rs:42-44`) |
 | Hạn mức `GpuLayer` của `R` tụt dưới `bytes(R)` (áp lực/ẩn theo Q8, đổi profile, cache khác đăng ký: QĐ-12) | Engine là chủ cache `R` nên tự đuổi (QĐ-12.3 bước 2) |
 | Trần cứng `ResourceBudget` không còn chỗ | `R` là tối ưu, nên bị thả **trước** khi engine bỏ bất kỳ primitive nào |
-| Tắt cờ damage rendering | — |
+| Tắt cờ damage rendering, **và** không còn pass đọc cảnh trong `K_SCENE` khung gần nhất (sửa bởi ADR 0015 mục 9.2, điểm 2b) | `R` không còn được muốn. Cờ tắt mà còn pass đọc cảnh thì `R` vẫn được muốn và giữ lại |
 
 **Quy tắc vô hiệu nội dung (→ Cũ, giữ texture):**
 
@@ -498,26 +516,32 @@ Incremental layout/paint **không** giảm phần `view` và `reconcile` ([kế 
 
 **Không vô hiệu `R`:**
 - Bề mặt mất hoặc lỗi thời: `R` không phụ thuộc swapchain. Khung sau chọn đường theo `a` như thường; chép đưa đủ khung vào swapchain mới. Nếu lần cấu hình lại đổi cỡ hoặc định dạng thì áp hàng tương ứng ở bảng "bỏ `R`".
-- Đổi theme, màu xoá, scale/DPI, thế hệ chữ: đây là kích hoạt toàn khung (`a = 1`, QĐ-8), xử lý như mọi khung damage lớn ở QĐ-9.2 (F, hoặc D khi chuỗi đã tới `N`). `R` không cần bỏ.
+- Đổi theme, màu xoá, scale/DPI, thế hệ chữ: đây là kích hoạt toàn khung (`a = 1`, QĐ-8), xử lý như mọi khung damage lớn ở QĐ-9.2 (F, hoặc D khi chuỗi đã tới `N` và khung không có backdrop, ADR 0015 mục 9.2, điểm 2c). `R` không cần bỏ.
 
 #### QĐ-9.2 — Chọn đường mỗi khung
 
 ```
-nếu cờ damage rendering tắt                    → D
-a ← tỷ lệ damage của nội dung (kích hoạt QĐ-8 ⇒ a = 1)
+b ← khung này có pass đọc cảnh (phần tử backdrop)                  (ADR 0015 QĐ-9)
+nếu cờ damage rendering tắt và không b         → D
+a ← tỷ lệ damage của nội dung (kích hoạt QĐ-8 ⇒ a = 1; b ∧ a > 0 ⇒ a = 1)
 nếu a ≥ T_partial: chuỗi_lớn += 1   ngược lại: chuỗi_lớn ← 0
-nếu chuỗi_lớn ≥ N                              → D               (damage lớn kéo dài)
+nếu chuỗi_lớn ≥ N và không b                   → D               (damage lớn kéo dài; khung có backdrop không đi D)
 nếu R Vắng:
-    nếu khung này có đổi cỡ                    → D               (không cấp R cho cỡ sắp đổi tiếp)
+    nếu khung này có đổi cỡ                    → D               (không cấp R cho cỡ sắp đổi tiếp; b ⇒ backdrop dùng phương án lùi)
     try_reserve(GpuLayer, bytes(R)) và kiểm trần cứng (như `viewport_fits`, `gpu/draw.rs:228`)
-        Denied ⇒ đuổi LRU GpuLayer của engine (texture viewport chưa dùng khung này) rồi hỏi lại
-        vẫn Denied                             → D, đếm direct_no_budget (QĐ-12.3 bước 3)
+        Denied ⇒ đuổi LRU GpuLayer của engine (mục rảnh của pool target chưa dùng khung này) rồi hỏi lại
+        vẫn Denied                             → D, đếm direct_no_budget (QĐ-12.3 bước 3);
+                                                 b ⇒ backdrop dùng phương án lùi, đếm effects_skipped
         Granted ⇒ tạo R                        → F
 nếu R Cũ                                       → F               (gieo lại)
-nếu a ≥ T_partial                              → F
+nếu cờ damage rendering tắt (khi đó b)         → F
+nếu a ≥ T_partial                              → F               (gồm b ∧ a > 0)
 nếu a = 0                                      → C, hoặc bỏ present nếu Q2 chọn (b)
+nếu MSAA bật                                   → F               (QĐ-10, tới khi oracle với MSAA qua)
                                                → P
 ```
+
+Sửa bởi ADR 0015 mục 9.2: điểm 2c (khung có backdrop không đi D, trừ phương án lùi khi không có `R`; cờ tắt và có backdrop ⇒ F), điểm 2b (`R` được muốn khi cờ tắt mà có pass đọc cảnh), điểm 5 (MSAA), điểm 3 (đuổi LRU trên mọi loại target của pool). Cờ tắt và khung **không** có pass đọc cảnh vẫn đi D như trước; nếu `R` còn được giữ vì `K_SCENE` thì `R` thành Cũ (QĐ-9.1) và khung có backdrop kế tiếp đi F.
 
 **Quay lại dùng `R`:**
 - Sau chuỗi damage lớn: khung đầu tiên có `a < T_partial` đi F (gieo lại `R`), các khung sau đi P/C.
@@ -542,11 +566,12 @@ nếu a = 0                                      → C, hoặc bỏ present nế
 - **Định dạng và usage:**
   - `R` cùng định dạng với bề mặt (sRGB, 1.2), để trộn tuyến tính y hệt.
   - Usage `RENDER_ATTACHMENT | TEXTURE_BINDING | COPY_SRC`.
+  - `R` là target loại `SceneTarget` (chủ `TargetOwner::Scene`) của `TargetPool`, dùng qua `FramePlan` của ADR 0015 QĐ-7, và là texture cảnh duy nhất mà backdrop đọc. Không có đường cấp `R` riêng (sửa bởi ADR 0015 mục 9.2, điểm 2d; ADR 0015 QĐ-7, QĐ-9).
 - **Đường P (một phần):**
   - Một pass trên `R` với `LoadOp::Load`.
   - Với mỗi vùng: đặt scissor = vùng; vẽ quad màu xoá bằng pipeline **không trộn** (ghi đè; `ALPHA_BLENDING` sẽ trộn lên pixel cũ); rồi vẽ, đúng thứ tự list, mọi primitive cắt vùng đó với scissor = vùng ∩ clip của nó.
   - Chỉ primitive cắt vùng hỏng mới phải dựng instance (E-P1 thêm dùng lại).
-- **Đường F (toàn khung lên `R`):** như hôm nay nhưng vẽ lên `R` với `LoadOp::Clear`. Chỉ dùng khi cần gieo lại `R`; damage lớn kéo dài đi D.
+- **Đường F (toàn khung lên `R`):** như hôm nay nhưng vẽ lên `R` với `LoadOp::Clear`. Dùng khi cần gieo lại `R`, khi khung có backdrop và `a > 0`, khi cờ tắt mà khung có pass đọc cảnh, và khi MSAA bật với `a > 0` (ADR 0015 mục 9.2, điểm 2, 5). Damage lớn kéo dài đi D, trừ khung có backdrop.
 - **Chép sang swapchain (đường F, P, C):**
   - Nếu `SurfaceCapabilities::usages` có `COPY_DST` và cùng định dạng thì dùng `copy_texture_to_texture`;
   - ngược lại dùng một pass blit 1:1 toàn khung, cùng kiểu blit với viewport (`gpu/viewport.rs:28-37`).
@@ -568,6 +593,7 @@ nếu a = 0                                      → C, hoặc bỏ present nế
   - Mỗi pixel cuối chỉ phụ thuộc màu xoá và chuỗi primitive phủ nó theo thứ tự. Scissor không đổi phép rasterize. Không dùng MSAA (`sample_count: 1`, `gpu/viewport.rs:67`).
   - Vì vậy vẽ lại vùng (xoá vùng rồi vẽ lại mọi primitive cắt vùng) **phải** cho pixel **trùng khít** với vẽ toàn khung. Điều kiện: `R` cùng định dạng sRGB và quad nền ghi đè đúng màu xoá.
   - Đây là khẳng định suy từ mã, **chưa kiểm**. CI kiểm bằng so ảnh (QĐ-16).
+  - **MSAA bật** (sửa bởi ADR 0015 mục 9.2, điểm 5; ADR 0015 QĐ-10): lập luận trùng khít ở trên dựa trên tiền đề không dùng MSAA và **không** được khẳng định khi MSAA bật. Quy tắc: MSAA bật ⇒ không đi đường P (khung có `a > 0` vẽ toàn khung, QĐ-9.2) cho tới khi test oracle `max_channel_diff == Some(0)` của E-D3, chạy với MSAA bật, qua trên lavapipe và RTX 5060. Đây là tiêu chí của WP-MSAA (kế hoạch FX của PM).
 - **Chữ:**
   - Atlas dùng chung cho mọi lớp. Atlas reset giữa khung (1.2) ⇒ khung sau vẽ toàn khung (QĐ-8).
   - Glyph đã nằm trong `R` không phụ thuộc atlas nữa.
@@ -592,7 +618,7 @@ nếu a = 0                                      → C, hoặc bỏ present nế
 - **Engine tự bật vẽ một phần**, theo cờ opt-in:
   - `WindowConfig::with_damage_rendering(bool)` (mặc định **tắt** ở Alpha). Phương thức này có từ **E-D4**, khi `T_partial` và `N` đã có số đo (QĐ-9.2);
   - `OffscreenConfig::with_retained_target(bool)` để test (headless đi qua `OffscreenRenderer`, 1.1), có từ E-D3.
-  - Cờ tắt ⇒ luôn đường D, đúng hành vi hôm nay.
+  - Cờ tắt ⇒ đường D, đúng hành vi hôm nay. Ngoại lệ: khung có pass đọc cảnh (backdrop) và có `R` thì đi F; không có `R` thì vẫn D, backdrop dùng phương án lùi (sửa bởi ADR 0015 mục 9.2, điểm 2b, 2c; QĐ-9.2).
   - Đổi mặc định sang bật ở Beta là **đổi hành vi**, ghi `docs/RELEASE_NOTES.md`.
 - **Damage rỗng** (chỉ khi `R` Hợp lệ; `R` Vắng/Cũ thì khung không thể "rỗng", QĐ-9.2):
   - (a) đường C: chép `R` sang swapchain và present (khuyến nghị: nhịp khung, sự kiện `Frame` và vsync giữ nguyên như hôm nay);
@@ -620,7 +646,7 @@ nếu a = 0                                      → C, hoặc bỏ present nế
 - **Hợp tác:** chủ cache đăng ký (QĐ-12.1), **đặt trước** byte trước khi cấp phát (QĐ-12.3), trả byte khi đuổi, và đối chiếu số thật mỗi khung. Engine **không bao giờ** giải phóng bộ nhớ của UI. Cache của engine (`R`, pool viewport, cache chữ) do engine làm chủ và theo cùng luật.
 - **Loại cache (`CacheKind`):**
   - CPU: `UiLayout`, `DisplayList`, `TextLayout`;
-  - GPU: `GpuLayer` (`R`, texture lớp E-C, texture viewport giữ qua khung);
+  - GPU: `GpuLayer` gồm **mọi** texture engine giữ qua khung: `R`, texture lớp E-C và cache hiệu ứng, mục rảnh của pool **mọi** loại target (không chỉ viewport). Bộ nhớ làm việc của khung (target tạm, attachment MSAA, buffer đọc về, texture viewport trong khung) không vào `GpuLayer` và chỉ chịu trần cứng, như QĐ-12.3 bước 3. Không thêm `CacheKind` (sửa bởi ADR 0015 mục 9.2, điểm 3; ADR 0015 QĐ-3, QĐ-4). Điểm này khớp cách R0-MEM (PR #97) gắn pool viewport vào cache `macon.viewport_pool` loại `GpuLayer`;
   - `Atlas`: atlas glyph R8 4 MiB và atlas màu 4 MiB. Atlas hiện cỡ cố định, nên chỉ ghi nhận: hạn mức loại là vô hạn, `try_reserve` luôn `Granted`; trần cứng `ResourceBudget` vẫn kiểm như hôm nay.
   - `Other`: chỉ ghi nhận như `Atlas`. Cache mới cần hạn mức phải thêm hàng vào bảng profile (sửa ADR).
 - **Profile** (hạn mức đề xuất của [kế hoạch] Phase 6; giới hạn cache, không phải tổng RAM app; cấp phát lười):
@@ -678,14 +704,14 @@ nếu a = 0                                      → C, hoặc bỏ present nế
 #### QĐ-12.3 — Đặt trước, đuổi trước, rơi về đường không cache
 
 1. **Kiểm trước khi cấp phát.** Mọi lần làm **tăng** byte của cache phải gọi trước `try_reserve(&handle, bytes) -> Reservation`. Kết quả là `Granted` hoặc `Denied { shortfall }`.
-   - Áp cho: tạo `R` và texture lớp; giữ texture viewport qua khung; thêm mục vào cache CPU (layout, `DisplayList`, bố cục chữ); atlas (luôn `Granted`, chỉ ghi nhận).
+   - Áp cho: tạo `R` và texture lớp; giữ texture viewport, và mục rảnh của pool mọi loại target (ADR 0015 mục 9.2, điểm 3), qua khung; thêm mục vào cache CPU (layout, `DisplayList`, bố cục chữ); atlas (luôn `Granted`, chỉ ghi nhận).
    - Mục nhỏ: chủ cache được đặt trước theo **khối** để không gọi cho từng mục. Byte đã đặt mà chưa dùng vẫn tính vào `held`.
    - Khi đuổi hoặc thu nhỏ thì gọi `release(&handle, bytes)`.
    - `report_cache(&handle, bytes, entries)` mỗi khung để **đối chiếu** số thật (ví dụ phần lười của cache chữ, QĐ-13): `held` được đặt bằng `bytes`. Nếu số đối chiếu vượt `q_i` thì đếm `over_quota_reports` của cache đó.
 2. **Đuổi trước khi cấp phát.** `Denied { shortfall }` ⇒ chủ cache tự đuổi mục LRU **của mình** tới khi trả được ít nhất `shortfall` byte (`release`), rồi gọi lại `try_reserve` **một** lần. Engine không bao giờ đuổi hộ cache của UI.
 3. **Rơi về đường không cache** khi lần hỏi lại vẫn `Denied` (định nghĩa chính xác):
    - **`R` hoặc texture lớp:** khung này đi đường **D** (QĐ-9): không dùng `R`, vẽ thẳng cả list lên swapchain với `LoadOp::Clear`. Đặt `FrameStats::render_path = Some(Direct)` và `direct_reason = Some(NoBudget)`; tăng `MemoryStats::direct_no_budget_frames`. Khung sau tự hỏi lại (QĐ-9.2). Có ngân sách thì cấp `R` và đi F. Không cần app làm gì.
-   - **Texture viewport giữ qua khung:** vẫn vẽ viewport trong khung (bộ nhớ làm việc của khung, do trần cứng quyết như hôm nay, `gpu/draw.rs:228`), nhưng **không** giữ texture vào pool sau khung.
+   - **Texture viewport giữ qua khung:** vẫn vẽ viewport trong khung (bộ nhớ làm việc của khung, do trần cứng quyết như hôm nay, `gpu/draw.rs:228`), nhưng **không** giữ texture vào pool sau khung. Mục rảnh của mọi loại target khác trong pool theo cùng luật: dùng xong trong khung, không giữ lại (ADR 0015 mục 9.2, điểm 3).
    - **Cache CPU:** **không lưu** mục mới. Kết quả được tính và dùng cho khung này rồi bỏ. Tăng `reserve_denied` của cache. Lần chèn sau tự thử lại.
    - Đường rơi về luôn cho kết quả **đúng** (là đường toàn bộ, QĐ-16.1), chỉ chậm hơn.
 4. **Trần cứng `ResourceBudget` vẫn là lưới an toàn** cho byte GPU/CPU **của bộ vẽ** (1.3). Nó đã kiểm **trước** khi cấp texture (`viewport_fits`, `gpu/draw.rs:228`). `R` qua cùng phép kiểm, và là thứ bị thả **đầu tiên** trước khi bỏ primitive (QĐ-9.1). Sổ cái không thay trần cứng, và trần cứng không biết cache CPU của UI.
@@ -1141,13 +1167,15 @@ Mỗi mục trên phải có:
 |---|---|---|---|---|---|---|
 | E-D1 | `Primitive::Segment`, `iter_flat`, bản ghi khung, diff, biên pixel; **chỉ báo** damage qua `FrameStats` (chưa đổi cách vẽ); đếm viewport lồng | R0-PROFILE | C: `display_list.rs`, mới `damage.rs`; n: `gpu/draw.rs`, `lib.rs` | 2 | sonnet-impl → **opus-review** | Test CPU tất định cho bảng QĐ-8 (thêm, xoá, đổi, đổi thứ tự, lồng, clip). `damage_px` khớp kỳ vọng |
 | E-D2 | Gộp vùng (K, ngưỡng) | E-D1 | n: `damage.rs` | 1 | sonnet-impl → sonnet-review | Tất định; K và ngưỡng chọn bằng bench, ghi số |
-| E-D3 | Texture `R` và máy trạng thái Vắng/Cũ/Hợp lệ (QĐ-9.1); ba đường D/F/P và C; chép/blit; `present_with_damage`; `R` đặt trước qua sổ cái, rơi về D khi `Denied`; `FrameStats::render_path`/`direct_reason`; chỉ cờ offscreen `with_retained_target` (đường chọn ép bằng móc test) | E-D2, R0-MEM | C: `gpu/surface.rs`, `gpu/draw.rs`; n: `gpu/pipeline.rs` (pipeline ghi đè), `offscreen.rs`, `platform/mod.rs` | 3 | sonnet-impl → **opus-review** | (1) Oracle ảnh `max_channel_diff == Some(0)` trên lavapipe qua fuzz nhiều khung, ép lần lượt mọi chuyển đường D→F→P→C→D (một dòng `GPU_TESTS`). (2) Test bảng QĐ-9.1: mỗi sự kiện "bỏ `R`" ⇒ Vắng; mỗi sự kiện "vô hiệu" ⇒ Cũ và khung kế đi F; bề mặt mất ⇒ `R` giữ trạng thái. (3) Test QĐ-12.4 với `GpuLayer < bytes(R)` ⇒ D + `direct_no_budget_frames`, nâng profile ⇒ F rồi P. (4) Dựng sẵn bench ma trận của E-D4 |
+| E-D3 | Texture `R` và máy trạng thái Vắng/Cũ/Hợp lệ (QĐ-9.1); ba đường D/F/P và C; chép/blit; `present_with_damage`; `R` đặt trước qua sổ cái, rơi về D khi `Denied`; `FrameStats::render_path`/`direct_reason`; chỉ cờ offscreen `with_retained_target` (đường chọn ép bằng móc test). `R` là `SceneTarget` của `TargetPool` (ADR 0015 mục 9.2, điểm 2d) | E-D2, R0-MEM, WP-RT1 (ADR 0015 mục 1.6; xếp E-D3 trước WP-RT1 thì phải quay lại ADR 0015 trước khi mở PR, ADR 0015 QĐ-7) | C: `gpu/surface.rs`, `gpu/draw.rs`; n: `gpu/pipeline.rs` (pipeline ghi đè), `offscreen.rs`, `platform/mod.rs` | 3 | sonnet-impl → **opus-review** | (1) Oracle ảnh `max_channel_diff == Some(0)` trên lavapipe qua fuzz nhiều khung, ép lần lượt mọi chuyển đường D→F→P→C→D (một dòng `GPU_TESTS`). (2) Test bảng QĐ-9.1: mỗi sự kiện "bỏ `R`" ⇒ Vắng; mỗi sự kiện "vô hiệu" ⇒ Cũ và khung kế đi F; bề mặt mất ⇒ `R` giữ trạng thái. (3) Test QĐ-12.4 với `GpuLayer < bytes(R)` ⇒ D + `direct_no_budget_frames`, nâng profile ⇒ F rồi P. (4) Dựng sẵn bench ma trận của E-D4 |
 | E-D4 | Chọn đường theo `T_partial` và `N` (QĐ-9.2); thêm `WindowConfig::with_damage_rendering` | E-D3, số đo | n: `damage.rs`, `runtime/event.rs` (`WindowConfig`), `platform/mod.rs` | 1,5 | sonnet-impl → **opus-review** | (1) **Benchmark bắt buộc** QĐ-9.2: D vs F vs P ở damage 1/5/25/50/100 %, một vùng và K vùng, 1920×1080 và 3840×2160, Settings và terminal, p50/p95/p99 GPU + CPU trên RTX 5060 có giám sát; chuỗi cuộn/đổi cỡ để chọn `N`. Số ghi `docs/research/`. (2) `T_partial`, `N` là hằng có comment trỏ tới số đo; chọn đúng quy tắc chốt của QĐ-9.2. (3) Test tất định của bộ chọn đường với `a` giả lập quanh `T_partial` và chuỗi dài `N − 1`, `N`, `N + 1`. (4) Cả đường D và P có oracle ảnh. (5) Trên RTX 5060: p50/p95/p99 terminal gõ phím và Settings hover, bật/tắt cờ, ghi số |
 | E-D5 | Khôi phục: mất/lỗi thời bề mặt, đổi cỡ (không cấp `R` trong khung đổi cỡ), mất device, thả `R` khi áp lực/ẩn (Q8), trần cứng thả `R` trước khi bỏ primitive | E-D3, R0-MEM | n: `gpu/surface.rs`, `gpu/recovery.rs` | 1 | sonnet-impl → **opus-review** | Test mô phỏng như `platform/mod.rs:908-…`: sau mỗi sự cố, trạng thái `R` và đường khung kế đúng bảng QĐ-9.1/9.2; kéo đổi cỡ liên tục ⇒ không cấp `R` khung nào, khung đầu sau đó đi F |
 
 ### 7.6 Phase 5 — compositor (sau Beta; chỉ khi số đo đòi)
 
 E-C1 cây lớp giữ lại; E-C2 pool texture gắn danh tính (cả viewport); E-C3 nâng lớp thích ứng (chi phí cache < chi phí vẽ lại); E-C4 biến đổi/độ mờ (nguồn sinh bit `COMPOSITE`); E-C5 lập lịch hoạt ảnh; E-C6 thu hồi lớp theo sổ cái. Mỗi WP cần ADR con trước khi giao. Không ước lượng ở đây.
+
+Đồng bộ với ADR 0015 (mục 9.2, điểm 4): E-C* dùng `TargetPool`, `FramePlan` và `LayerKey` của ADR 0015 (QĐ-7, QĐ-11), không có hạ tầng đích vẽ thứ hai. E-C2 "pool texture gắn danh tính" là `TargetOwner::Viewport`/`TargetOwner::Layer` của `TargetPool`, không phải pool mới. FX15 (Effect Caching của MASTER_PLAN) và E-C1/E-C6 là **cùng** một WP (kế hoạch FX của PM gọi là WP-FXCACHE). Thiết kế chi tiết của từng WP vẫn nằm ở ADR con.
 
 ### 7.7 Va chạm tệp với các WP đang chạy
 
@@ -1257,6 +1285,9 @@ Chủ dự án trả lời Q1-Q13 bằng một bảng rút gọn. Cột "PM di�
 - Phép ánh xạ từ kết quả lấy texture và error scope sang `FrameAttemptOutcome` (QĐ-14.1) đọc từ `gpu/surface.rs` và `gpu/frame.rs`; chưa kiểm với present lỗi thật trên driver.
 - Chi phí của `try_reserve`/`release` trên đường nóng của cache chữ (đặt trước theo khối, QĐ-12.3): **chưa đo**.
 - Canvas giữ cache lệnh riêng trước U-R3 (mục 7.2, U-CANVAS): chưa có mã U-CANVAS để đối chiếu.
+- Vẽ một phần với MSAA bật cho pixel trùng khít (QĐ-10): chưa kiểm, không khẳng định; P bị tắt khi MSAA bật tới khi oracle qua.
+- `K_SCENE = 60` (QĐ-9.1, theo ADR 0015 QĐ-9): số đề xuất, chưa đo.
+- Thuật toán phụ thuộc chính xác cho backdrop khi vẽ một phần: chưa có (ADR 0015 QĐ-9), nên khung có backdrop và `a > 0` vẽ toàn khung.
 
 ## Lịch sử
 
@@ -1270,3 +1301,11 @@ Chủ dự án trả lời Q1-Q13 bằng một bảng rút gọn. Cột "PM di�
   3. **H2/QĐ-2 (canvas):** chốt một lần ở QĐ-6.1: painter chỉ chạy lại theo bảng K1–K8; `paint_key` là cách duy nhất để app ép; bỏ `cx.invalidate()` khỏi H2 (nêu lý do); test T-C1..T-C5 và điều khoản cho U-CANVAS.
   4. **QĐ-9 (fallback):** thêm đường D vẽ thẳng lên swapchain; máy trạng thái `R` với quy tắc bỏ, vô hiệu và quay lại; `T_partial`, `N` chỉ chốt bằng bench 1/5/25/50/100 % (E-D4); `WindowConfig::with_damage_rendering` dời sang E-D4.
   5. **QĐ-12.1–12.2 (vòng đời cache):** `CacheHandle` không `Clone`, `unregister_cache` tiêu thụ handle, drop không huỷ thì được quét; `ledger_id` và `generation` chống dùng nhầm; trùng `(name, instance)` bị từ chối; hạn mức chia theo trọng số có sàn, kèm công thức và quy tắc thêm/bớt giữa chừng.
+- 2026-12-14: **đồng bộ với ADR 0015 (PR #92).** Chủ dự án duyệt ADR 0015 (Chấp nhận 2026-12-14), gồm Q10 của ADR 0015 (đồng ý các đề xuất sửa ADR 0017 ở mục 9.2, từng điểm) và Q13 của ADR 0015 (ADR 0015 là văn bản ghi nhận, ADR 0017 thêm dòng trỏ). Q10, Q13 ở đây là câu hỏi **của ADR 0015**, khác Q10, Q13 ở mục 9 của ADR này. Văn bản sửa tại chỗ, mỗi chỗ có dòng trỏ; không đổi quyết định nào ngoài mục 9.2 của ADR 0015. Đối chiếu ADR 0015 và mã ở `main` `2e8abfa`.
+  1. **Điểm 1, QĐ-8:** bản ghi khung lưu `(TextureHandle, content_revision, biên pixel)` cho mỗi quad ảnh; damage do tài nguyên cộng biên của texture có revision đổi kể từ khung trước, kể cả khi segment không đổi.
+  2. **Điểm 2, QĐ-8/QĐ-9/QĐ-9.1/QĐ-9.2 (và QĐ-11 cho khớp):** (a) kích hoạt toàn khung "khung có backdrop và `a > 0`"; (b) quy tắc "`R` được muốn", hàng "Tắt cờ" chỉ đưa `R` về Vắng khi không còn pass đọc cảnh trong `K_SCENE` khung; (c) khung có backdrop không đi D trừ phương án lùi khi không có `R`, cờ tắt và có backdrop ⇒ F (bộ chọn đường, bảng ba đường, đường F, QĐ-11); (d) `R` là `SceneTarget` của `TargetPool`; E-D3 phụ thuộc WP-RT1 (7.5).
+  3. **Điểm 3, QĐ-12/QĐ-12.3:** `GpuLayer` gồm mọi texture engine giữ qua khung, kể cả mục rảnh của pool mọi loại target; bộ nhớ làm việc của khung chỉ chịu trần cứng; không thêm `CacheKind`.
+  4. **Điểm 4, 7.6:** E-C* dùng `TargetPool`/`FramePlan`/`LayerKey`; E-C2 là `TargetOwner::Viewport/Layer`; FX15 và E-C1/E-C6 cùng một WP. Ghi ở dạng dòng trỏ; thiết kế chi tiết vẫn ở ADR con (khuyến nghị cho Q10 của ADR 0015 cho phép để điểm này tới ADR con; ràng buộc tương ứng đã có hiệu lực qua ADR 0015 QĐ-7, QĐ-11).
+  5. **Điểm 5, QĐ-10 (và bộ chọn đường QĐ-9.2):** MSAA bật thì không khẳng định trùng khít và không đi đường P tới khi oracle của E-D3 với MSAA qua trên lavapipe và RTX 5060.
+  6. **Điểm 6, QĐ-8:** bản ghi khung lưu `quality_used` cho mỗi phần tử hiệu ứng; đường C vẫn dùng khi chưa đến hạn thử lại và không có damage; phần tử thiếu chất lượng không coi là đã đạt; thử lại theo `budget_generation` và `T_RETRY` (đồng hồ, không theo số khung), chi tiết ở ADR 0015 QĐ-15.
+  - Mục 9.2 của ADR 0015 có 6 điểm; không có điểm 7.
