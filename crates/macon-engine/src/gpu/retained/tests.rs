@@ -1,0 +1,1113 @@
+//! Test CPU của máy trạng thái `R` (`policy`; `changes/E-D3.md` mục 5.1): mỗi ô của bảng trạng thái ×
+//! sự kiện (mục 4.1) và mỗi nhánh của bộ chọn (mục 4.2) viết tay; mô hình tham chiếu ngẫu nhiên độc lập
+//! (≥ 3.000 chuỗi seed cố định) so sau MỖI bước; mỗi đột biến phải làm mô hình đỏ.
+
+use super::policy::{
+    Decision, FrameDamage, FrameInput, FrameOutcome, K_SCENE, MUTATION, Mutation, N_LARGE_STREAK,
+    PathCaps, RESERVE_FIRST, SceneBudget, SceneEvent, SceneMachine,
+};
+use crate::profile::{DirectReason, RenderPath, SceneTargetState};
+
+// --- Ngân sách giả --------------------------------------------------------------------------------
+
+/// Một lời gọi vào ngân sách, theo thứ tự.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Call {
+    Hard(u64, bool),
+    Reserve(u64, bool),
+    Release(u64),
+    Evict,
+}
+
+/// Kịch bản cấp `R` của một khung: trả lời của trần cứng và sổ, trước và sau khi đuổi.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Grant {
+    hard1: bool,
+    ledger1: bool,
+    hard2: bool,
+    ledger2: bool,
+}
+
+impl Grant {
+    const YES: Self = Self {
+        hard1: true,
+        ledger1: true,
+        hard2: true,
+        ledger2: true,
+    };
+    const NO: Self = Self {
+        hard1: false,
+        ledger1: false,
+        hard2: false,
+        ledger2: false,
+    };
+}
+
+/// Ngân sách giả: trả lời theo [`Grant`], đếm `held`/`min` như sổ cái, ghi thứ tự lời gọi.
+#[derive(Debug)]
+struct Fake {
+    grant: Grant,
+    evicted: bool,
+    held: u64,
+    min: u64,
+    log: Vec<Call>,
+}
+
+impl Fake {
+    fn new() -> Self {
+        Self {
+            grant: Grant::YES,
+            evicted: false,
+            held: 0,
+            min: 0,
+            log: Vec::new(),
+        }
+    }
+
+    fn arm(&mut self, grant: Grant) {
+        self.grant = grant;
+        self.evicted = false;
+        self.log.clear();
+    }
+}
+
+impl SceneBudget for Fake {
+    fn hard_fits(&mut self, bytes: u64) -> bool {
+        let ok = if self.evicted {
+            self.grant.hard2
+        } else {
+            self.grant.hard1
+        };
+        self.log.push(Call::Hard(bytes, ok));
+        ok
+    }
+
+    fn reserve(&mut self, bytes: u64) -> bool {
+        let ok = if self.evicted {
+            self.grant.ledger2
+        } else {
+            self.grant.ledger1
+        };
+        self.log.push(Call::Reserve(bytes, ok));
+        if ok {
+            self.held += bytes;
+            self.min = bytes;
+        } else {
+            self.min = 0;
+        }
+        ok
+    }
+
+    fn release(&mut self, bytes: u64) {
+        self.log.push(Call::Release(bytes));
+        self.held = self.held.saturating_sub(bytes);
+        self.min = 0;
+    }
+
+    fn evict_idle(&mut self) {
+        self.log.push(Call::Evict);
+        self.evicted = true;
+    }
+}
+
+// --- Bộ dựng đầu vào ------------------------------------------------------------------------------
+
+const SIZE: (u32, u32) = (8, 4);
+const TOTAL: u64 = 32;
+const BYTES: u64 = 8 * 4 * 4;
+
+fn damage(px: u64) -> FrameDamage {
+    FrameDamage {
+        full: false,
+        px,
+        total: TOTAL,
+    }
+}
+
+fn input(damage: FrameDamage) -> FrameInput {
+    FrameInput {
+        damage,
+        msaa: false,
+        caps: PathCaps {
+            partial: true,
+            copy_only: true,
+        },
+    }
+}
+
+const SMALL: u64 = 2; // a = 1/16 < 25 %
+const AT_T: u64 = 8; // a = 25 %: đúng ngưỡng là lớn
+
+const CLEAN: FrameOutcome = FrameOutcome {
+    scope_error: false,
+    dropped: false,
+};
+
+/// Máy + ngân sách giả, cờ bật, cỡ cố định.
+struct Harness {
+    m: SceneMachine,
+    f: Fake,
+}
+
+impl Harness {
+    fn new() -> Self {
+        Self {
+            m: SceneMachine::default(),
+            f: Fake::new(),
+        }
+    }
+
+    /// Một khung đủ: đầu khung, chọn, kết thúc. Trả quyết định.
+    fn frame(&mut self, enabled: bool, input: FrameInput, outcome: FrameOutcome) -> Decision {
+        self.frame_full(enabled, false, SIZE, input, Grant::YES, outcome)
+    }
+
+    fn frame_full(
+        &mut self,
+        enabled: bool,
+        b: bool,
+        size: (u32, u32),
+        input: FrameInput,
+        grant: Grant,
+        outcome: FrameOutcome,
+    ) -> Decision {
+        self.f.arm(grant);
+        self.m.begin_frame(enabled, b, size, &mut self.f);
+        let d = self.m.select(input, &mut self.f);
+        self.m.finish(d, outcome);
+        d
+    }
+
+    /// Đưa máy tới trạng thái `state` (cờ bật, cỡ `SIZE`, chuỗi lớn 0).
+    fn at(state: SceneTargetState) -> Self {
+        let mut h = Self::new();
+        match state {
+            SceneTargetState::Absent => {
+                h.frame_full(true, false, SIZE, input(damage(SMALL)), Grant::NO, CLEAN);
+            }
+            SceneTargetState::Stale => {
+                h.frame(
+                    true,
+                    input(damage(SMALL)),
+                    FrameOutcome {
+                        scope_error: true,
+                        dropped: false,
+                    },
+                );
+            }
+            SceneTargetState::Valid => {
+                h.frame(true, input(damage(SMALL)), CLEAN);
+            }
+        }
+        assert_eq!(h.m.state(), state);
+        assert_eq!(h.m.streak(), 0);
+        h
+    }
+
+    fn assert_absent(&self) {
+        assert_eq!(self.m.state(), SceneTargetState::Absent);
+        assert_eq!(self.m.bytes(), 0);
+        assert_eq!(self.f.held, 0, "Vắng ⇒ sổ không giữ byte nào");
+        assert_eq!(self.f.min, 0, "Vắng ⇒ sàn hạn mức 0");
+    }
+}
+
+const STATES: [SceneTargetState; 3] = [
+    SceneTargetState::Absent,
+    SceneTargetState::Stale,
+    SceneTargetState::Valid,
+];
+
+fn direct(reason: DirectReason) -> Decision {
+    Decision {
+        path: RenderPath::Direct,
+        reason: Some(reason),
+        copy: false,
+    }
+}
+
+fn retained(path: RenderPath) -> Decision {
+    Decision {
+        path,
+        reason: None,
+        copy: true,
+    }
+}
+
+// --- Bảng 4.1 -------------------------------------------------------------------------------------
+
+#[test]
+fn table_events_that_drop_the_target() {
+    for event in [
+        SceneEvent::FormatChanged,
+        SceneEvent::DeviceLost,
+        SceneEvent::QuotaBelow,
+        SceneEvent::HardBudget,
+        SceneEvent::LedgerChanged,
+    ] {
+        for state in STATES {
+            let mut h = Harness::at(state);
+            let held = h.f.held;
+            h.f.arm(Grant::YES);
+            h.m.event(event, &mut h.f);
+            h.assert_absent();
+            let expected: &[Call] = if held > 0 {
+                &[Call::Release(BYTES)]
+            } else {
+                &[]
+            };
+            assert_eq!(h.f.log, expected, "{event:?} từ {state:?}");
+        }
+    }
+}
+
+#[test]
+fn table_surface_lost_keeps_the_target() {
+    for state in STATES {
+        let mut h = Harness::at(state);
+        let held = h.f.held;
+        h.m.event(SceneEvent::SurfaceLost, &mut h.f);
+        assert_eq!(h.m.state(), state);
+        assert_eq!(h.f.held, held);
+    }
+}
+
+#[test]
+fn table_resize_drops_and_goes_direct() {
+    for state in STATES {
+        let mut h = Harness::at(state);
+        let d = h.frame_full(true, false, (4, 4), input(damage(SMALL)), Grant::YES, CLEAN);
+        assert_eq!(d, direct(DirectReason::Resizing), "từ {state:?}");
+        h.assert_absent();
+        // Khung kế cùng cỡ mới: cấp và gieo.
+        let d = h.frame_full(true, false, (4, 4), input(damage(SMALL)), Grant::YES, CLEAN);
+        assert_eq!(d, retained(RenderPath::RetainedFull));
+        assert_eq!(h.m.state(), SceneTargetState::Valid);
+        assert_eq!(h.f.held, 4 * 4 * 4);
+    }
+}
+
+#[test]
+fn table_disable_without_scene_reads_drops() {
+    for state in STATES {
+        let mut h = Harness::at(state);
+        let d = h.frame(false, input(damage(SMALL)), CLEAN);
+        assert_eq!(d, direct(DirectReason::Disabled));
+        h.assert_absent();
+    }
+}
+
+#[test]
+fn table_disable_with_recent_scene_reads_keeps() {
+    for state in STATES {
+        let mut h = Harness::at(state);
+        h.f.arm(Grant::YES);
+        h.m.begin_frame(false, true, SIZE, &mut h.f);
+        assert_eq!(h.m.state(), state, "còn pass đọc cảnh: giữ");
+        // Rồi K_SCENE khung không đọc cảnh: còn được muốn; khung thứ K_SCENE + 1 thì không.
+        for _ in 0..K_SCENE {
+            h.m.begin_frame(false, false, SIZE, &mut h.f);
+        }
+        assert_eq!(h.m.state(), state);
+        h.m.begin_frame(false, false, SIZE, &mut h.f);
+        h.assert_absent();
+    }
+}
+
+#[test]
+fn table_direct_frame_invalidates() {
+    // Hợp lệ → D (chuỗi lớn) → Cũ.
+    let mut h = Harness::at(SceneTargetState::Valid);
+    for _ in 1..N_LARGE_STREAK {
+        assert_eq!(
+            h.frame(true, input(damage(AT_T)), CLEAN),
+            retained(RenderPath::RetainedFull)
+        );
+    }
+    assert_eq!(h.m.state(), SceneTargetState::Valid);
+    let d = h.frame(true, input(damage(AT_T)), CLEAN);
+    assert_eq!(d, direct(DirectReason::LargeDamageStreak));
+    assert_eq!(h.m.state(), SceneTargetState::Stale);
+    assert_eq!(h.f.held, BYTES, "D không bỏ R, chỉ làm Cũ");
+
+    // Cũ → D → Cũ.
+    let mut h = Harness::at(SceneTargetState::Valid);
+    for i in 1..N_LARGE_STREAK {
+        let dropped = i + 1 == N_LARGE_STREAK;
+        h.frame(
+            true,
+            input(damage(AT_T)),
+            FrameOutcome {
+                scope_error: false,
+                dropped,
+            },
+        );
+    }
+    assert_eq!(h.m.state(), SceneTargetState::Stale);
+    assert_eq!(
+        h.frame(true, input(FrameDamage::full(TOTAL)), CLEAN),
+        direct(DirectReason::LargeDamageStreak)
+    );
+    assert_eq!(h.m.state(), SceneTargetState::Stale);
+
+    // Vắng → D → Vắng.
+    let mut h = Harness::at(SceneTargetState::Absent);
+    for _ in 1..N_LARGE_STREAK {
+        h.frame_full(true, false, SIZE, input(damage(AT_T)), Grant::NO, CLEAN);
+    }
+    let d = h.frame_full(true, false, SIZE, input(damage(AT_T)), Grant::YES, CLEAN);
+    assert_eq!(d, direct(DirectReason::LargeDamageStreak));
+    h.assert_absent();
+}
+
+#[test]
+fn table_denied_allocation_counts_and_stays_absent() {
+    let mut h = Harness::new();
+    let d = h.frame_full(true, false, SIZE, input(damage(SMALL)), Grant::NO, CLEAN);
+    assert_eq!(d, direct(DirectReason::NoBudget));
+    h.assert_absent();
+    assert_eq!(h.m.counters().direct_no_budget, 1);
+    // Trần cứng từ chối ⇒ không hỏi sổ; đuổi rồi hỏi lại một lần.
+    assert_eq!(
+        h.f.log,
+        [
+            Call::Hard(BYTES, false),
+            Call::Evict,
+            Call::Hard(BYTES, false)
+        ]
+    );
+    // Sổ từ chối (trần cứng đồng ý) ⇒ sàn về 0, không giữ byte.
+    let g = Grant {
+        hard1: true,
+        ledger1: false,
+        hard2: true,
+        ledger2: false,
+    };
+    h.frame_full(true, false, SIZE, input(damage(SMALL)), g, CLEAN);
+    h.assert_absent();
+    assert_eq!(h.m.counters().direct_no_budget, 2);
+    assert_eq!(
+        h.f.log,
+        [
+            Call::Hard(BYTES, true),
+            Call::Reserve(BYTES, false),
+            Call::Evict,
+            Call::Hard(BYTES, true),
+            Call::Reserve(BYTES, false),
+        ]
+    );
+}
+
+#[test]
+fn table_retry_after_evict_grants() {
+    let mut h = Harness::new();
+    let g = Grant {
+        hard1: false,
+        ledger1: true,
+        hard2: true,
+        ledger2: true,
+    };
+    let d = h.frame_full(true, false, SIZE, input(damage(SMALL)), g, CLEAN);
+    assert_eq!(d, retained(RenderPath::RetainedFull));
+    assert_eq!(
+        h.f.log,
+        [
+            Call::Hard(BYTES, false),
+            Call::Evict,
+            Call::Hard(BYTES, true),
+            Call::Reserve(BYTES, true),
+        ]
+    );
+    assert_eq!((h.f.held, h.f.min), (BYTES, BYTES));
+    assert_eq!(h.m.counters().created, 1);
+}
+
+#[test]
+fn table_full_frame_validates() {
+    for state in STATES {
+        let mut h = Harness::at(state);
+        let d = h.frame(true, input(FrameDamage::full(TOTAL)), CLEAN);
+        assert_eq!(d, retained(RenderPath::RetainedFull), "từ {state:?}");
+        assert_eq!(h.m.state(), SceneTargetState::Valid);
+        assert_eq!((h.f.held, h.f.min), (BYTES, BYTES));
+    }
+}
+
+#[test]
+fn table_partial_and_copy_only_keep_valid() {
+    let mut h = Harness::at(SceneTargetState::Valid);
+    assert_eq!(
+        h.frame(true, input(damage(SMALL)), CLEAN),
+        retained(RenderPath::RetainedPartial)
+    );
+    assert_eq!(h.m.state(), SceneTargetState::Valid);
+    assert_eq!(
+        h.frame(true, input(damage(0)), CLEAN),
+        retained(RenderPath::RetainedCopyOnly)
+    );
+    assert_eq!(h.m.state(), SceneTargetState::Valid);
+}
+
+#[test]
+fn table_scope_error_and_dropped_invalidate() {
+    for outcome in [
+        FrameOutcome {
+            scope_error: true,
+            dropped: false,
+        },
+        FrameOutcome {
+            scope_error: false,
+            dropped: true,
+        },
+    ] {
+        for state in [SceneTargetState::Stale, SceneTargetState::Valid] {
+            let mut h = Harness::at(state);
+            let d = h.frame(true, input(damage(SMALL)), outcome);
+            assert!(d.writes_scene());
+            assert_eq!(
+                h.m.state(),
+                SceneTargetState::Stale,
+                "{outcome:?} từ {state:?}"
+            );
+            // Khung kế: Cũ ⇒ F (không P).
+            let d = h.frame(true, input(damage(SMALL)), CLEAN);
+            assert_eq!(d, retained(RenderPath::RetainedFull));
+            assert_eq!(h.m.state(), SceneTargetState::Valid);
+        }
+    }
+}
+
+#[test]
+fn table_counters_and_streak_reset() {
+    let mut h = Harness::new();
+    h.frame(true, input(damage(SMALL)), CLEAN); // cấp + F
+    h.frame(true, input(damage(SMALL)), CLEAN); // P
+    h.frame(true, input(damage(AT_T)), CLEAN); // F, chuỗi 1
+    assert_eq!(h.m.streak(), 1);
+    h.frame(true, input(damage(AT_T - 1)), CLEAN); // P, chuỗi 0
+    assert_eq!(h.m.streak(), 0);
+    let c = h.m.counters();
+    assert_eq!(
+        (c.created, c.seeds, c.copies, c.direct_no_budget),
+        (1, 2, 4, 0)
+    );
+}
+
+// --- Bộ chọn 4.2 ----------------------------------------------------------------------------------
+
+#[test]
+fn selector_branches() {
+    // Cờ tắt, không đọc cảnh ⇒ D Disabled (không chạm ngân sách).
+    let mut h = Harness::new();
+    assert_eq!(
+        h.frame(false, input(damage(SMALL)), CLEAN),
+        direct(DirectReason::Disabled)
+    );
+    assert!(h.f.log.is_empty());
+
+    // Cũ ⇒ F dù damage nhỏ.
+    let mut h = Harness::at(SceneTargetState::Stale);
+    assert_eq!(
+        h.frame(true, input(damage(SMALL)), CLEAN),
+        retained(RenderPath::RetainedFull)
+    );
+
+    // Cờ tắt mà có đọc cảnh (Hợp lệ) ⇒ F; mọi damage > 0 thành toàn khung.
+    let mut h = Harness::at(SceneTargetState::Valid);
+    let d = h.frame_full(false, true, SIZE, input(damage(SMALL)), Grant::YES, CLEAN);
+    assert_eq!(d, retained(RenderPath::RetainedFull));
+    assert_eq!(h.m.streak(), 1, "b ∧ a > 0 ⇒ a = 1");
+
+    // Đọc cảnh và chuỗi lớn tới N: không đi D.
+    let mut h = Harness::at(SceneTargetState::Valid);
+    for _ in 0..N_LARGE_STREAK + 2 {
+        let d = h.frame_full(true, true, SIZE, input(damage(SMALL)), Grant::YES, CLEAN);
+        assert_eq!(d, retained(RenderPath::RetainedFull));
+    }
+
+    // Damage rỗng: C khi có năng lực, không thì F.
+    let mut h = Harness::at(SceneTargetState::Valid);
+    let mut no_copy = input(damage(0));
+    no_copy.caps.copy_only = false;
+    assert_eq!(
+        h.frame(true, no_copy, CLEAN),
+        retained(RenderPath::RetainedFull)
+    );
+
+    // MSAA hoặc không có năng lực P ⇒ F.
+    let mut h = Harness::at(SceneTargetState::Valid);
+    let mut msaa = input(damage(SMALL));
+    msaa.msaa = true;
+    assert_eq!(
+        h.frame(true, msaa, CLEAN),
+        retained(RenderPath::RetainedFull)
+    );
+    let mut no_partial = input(damage(SMALL));
+    no_partial.caps.partial = false;
+    assert_eq!(
+        h.frame(true, no_partial, CLEAN),
+        retained(RenderPath::RetainedFull)
+    );
+
+    // Ngưỡng: px · 100 ≥ 25 · total là lớn (F), dưới một pixel là nhỏ (P).
+    let mut h = Harness::at(SceneTargetState::Valid);
+    assert_eq!(
+        h.frame(true, input(damage(AT_T)), CLEAN),
+        retained(RenderPath::RetainedFull)
+    );
+    assert_eq!(
+        h.frame(true, input(damage(AT_T - 1)), CLEAN),
+        retained(RenderPath::RetainedPartial)
+    );
+
+    // E-D3a: năng lực mặc định (không P, không C) ⇒ mọi khung có `R` đi F.
+    let mut h = Harness::at(SceneTargetState::Valid);
+    for px in [0, SMALL, AT_T, TOTAL] {
+        let d = h.frame(
+            true,
+            FrameInput {
+                damage: damage(px),
+                msaa: false,
+                caps: PathCaps::default(),
+            },
+            CLEAN,
+        );
+        assert_eq!(d, retained(RenderPath::RetainedFull), "px = {px}");
+    }
+}
+
+#[test]
+fn damage_fraction_and_threshold_are_exact() {
+    assert_eq!(FrameDamage::full(TOTAL).fraction(), 1.0);
+    assert_eq!(damage(8).fraction(), 0.25);
+    assert_eq!(damage(0).fraction(), 0.0);
+    // Không tràn ở cỡ lớn nhất.
+    let big = FrameDamage {
+        full: false,
+        px: u64::MAX / 4,
+        total: u64::MAX,
+    };
+    assert_eq!(big.fraction(), 0.25);
+}
+
+#[test]
+fn reserve_first_hook_matches_standard_order() {
+    // Sổ cấp, trần cứng từ chối: thứ tự ngược phải trả byte ngay; kết quả như thứ tự chuẩn.
+    let _order = Order::reserve_first();
+    let mut h = Harness::new();
+    let g = Grant {
+        hard1: false,
+        ledger1: true,
+        hard2: false,
+        ledger2: true,
+    };
+    let d = h.frame_full(true, false, SIZE, input(damage(SMALL)), g, CLEAN);
+    assert_eq!(d, direct(DirectReason::NoBudget));
+    h.assert_absent();
+    assert_eq!(
+        h.f.log,
+        [
+            Call::Reserve(BYTES, true),
+            Call::Hard(BYTES, false),
+            Call::Release(BYTES),
+            Call::Evict,
+            Call::Reserve(BYTES, true),
+            Call::Hard(BYTES, false),
+            Call::Release(BYTES),
+        ]
+    );
+}
+
+// --- Mô hình tham chiếu ---------------------------------------------------------------------------
+
+/// Trạng thái của oracle (kiểu riêng, không dùng của `policy`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum St {
+    Absent,
+    Stale,
+    Valid,
+}
+
+/// Oracle viết thẳng từ bảng 4.1 và bộ chọn 4.2 của `changes/E-D3.md` (ADR 0017 QĐ-9.1, QĐ-9.2).
+#[derive(Debug, Clone)]
+struct Oracle {
+    st: St,
+    r_size: (u32, u32),
+    last: Option<(u32, u32)>,
+    resizing: bool,
+    enabled: bool,
+    b: bool,
+    since: Option<u32>,
+    streak: u32,
+    created: u64,
+    seeds: u64,
+    copies: u64,
+    no_budget: u64,
+    held: u64,
+    min: u64,
+}
+
+fn bytes_of(size: (u32, u32)) -> u64 {
+    u64::from(size.0) * u64::from(size.1) * 4
+}
+
+impl Oracle {
+    fn new() -> Self {
+        Self {
+            st: St::Absent,
+            r_size: (0, 0),
+            last: None,
+            resizing: false,
+            enabled: false,
+            b: false,
+            since: None,
+            streak: 0,
+            created: 0,
+            seeds: 0,
+            copies: 0,
+            no_budget: 0,
+            held: 0,
+            min: 0,
+        }
+    }
+
+    fn drop_r(&mut self, log: &mut Vec<Call>) {
+        if self.st != St::Absent {
+            log.push(Call::Release(bytes_of(self.r_size)));
+            self.st = St::Absent;
+            self.held = 0;
+            self.min = 0;
+        }
+    }
+
+    fn event(&mut self, event: SceneEvent, log: &mut Vec<Call>) {
+        match event {
+            SceneEvent::SurfaceLost => {}
+            _ => self.drop_r(log),
+        }
+    }
+
+    fn begin(&mut self, enabled: bool, b: bool, size: (u32, u32), log: &mut Vec<Call>) {
+        self.enabled = enabled;
+        self.b = b;
+        self.since = if b {
+            Some(0)
+        } else {
+            self.since.map(|n| n + 1)
+        };
+        self.resizing = self.last.is_some() && self.last != Some(size);
+        self.last = Some(size);
+        let wanted = enabled || matches!(self.since, Some(n) if n <= K_SCENE);
+        if !wanted || self.resizing {
+            self.drop_r(log);
+        }
+    }
+
+    fn select(&mut self, input: FrameInput, grant: Grant, log: &mut Vec<Call>) -> Decision {
+        let dmg = input.damage;
+        if !self.enabled && !self.b {
+            return direct(DirectReason::Disabled);
+        }
+        let empty = !dmg.full && dmg.px == 0;
+        let full = dmg.full || (self.b && !empty);
+        let large = full || dmg.px * 100 >= 25 * dmg.total;
+        self.streak = if large { self.streak + 1 } else { 0 };
+        if self.streak >= 4 && !self.b {
+            return direct(DirectReason::LargeDamageStreak);
+        }
+        match self.st {
+            St::Absent => {
+                if self.resizing {
+                    return direct(DirectReason::Resizing);
+                }
+                let size = self.last.unwrap();
+                let bytes = bytes_of(size);
+                log.push(Call::Hard(bytes, grant.hard1));
+                if grant.hard1 {
+                    log.push(Call::Reserve(bytes, grant.ledger1));
+                }
+                let mut ok = grant.hard1 && grant.ledger1;
+                if !ok {
+                    log.push(Call::Evict);
+                    log.push(Call::Hard(bytes, grant.hard2));
+                    if grant.hard2 {
+                        log.push(Call::Reserve(bytes, grant.ledger2));
+                    }
+                    ok = grant.hard2 && grant.ledger2;
+                }
+                if !ok {
+                    self.no_budget += 1;
+                    return direct(DirectReason::NoBudget);
+                }
+                self.st = St::Stale;
+                self.r_size = size;
+                self.created += 1;
+                self.held = bytes;
+                self.min = bytes;
+                retained(RenderPath::RetainedFull)
+            }
+            St::Stale => retained(RenderPath::RetainedFull),
+            St::Valid => {
+                if !self.enabled || full || large {
+                    retained(RenderPath::RetainedFull)
+                } else if empty {
+                    if input.caps.copy_only {
+                        retained(RenderPath::RetainedCopyOnly)
+                    } else {
+                        retained(RenderPath::RetainedFull)
+                    }
+                } else if input.msaa || !input.caps.partial {
+                    retained(RenderPath::RetainedFull)
+                } else {
+                    retained(RenderPath::RetainedPartial)
+                }
+            }
+        }
+    }
+
+    fn finish(&mut self, d: Decision, outcome: FrameOutcome) {
+        if d.path == RenderPath::RetainedFull {
+            self.seeds += 1;
+        }
+        if d.copy {
+            self.copies += 1;
+        }
+        self.st = match (self.st, d.path) {
+            (St::Absent, _) => St::Absent,
+            (_, RenderPath::Direct) => St::Stale,
+            _ if outcome.scope_error || outcome.dropped => St::Stale,
+            _ => St::Valid,
+        };
+    }
+
+    fn public_state(&self) -> SceneTargetState {
+        match self.st {
+            St::Absent => SceneTargetState::Absent,
+            St::Stale => SceneTargetState::Stale,
+            St::Valid => SceneTargetState::Valid,
+        }
+    }
+}
+
+/// xorshift64* với seed cố định.
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    }
+
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+
+    /// `true` với xác suất `pct` %.
+    fn pct(&mut self, pct: u64) -> bool {
+        self.below(100) < pct
+    }
+}
+
+/// Độ phủ: số lần mỗi đường và mỗi lý do D xuất hiện.
+#[derive(Debug, Default)]
+struct Coverage {
+    full: u64,
+    partial: u64,
+    copy_only: u64,
+    disabled: u64,
+    no_budget: u64,
+    streak: u64,
+    resizing: u64,
+    retry_granted: u64,
+    events: u64,
+}
+
+impl Coverage {
+    fn add(&mut self, d: Decision) {
+        match (d.path, d.reason) {
+            (RenderPath::RetainedFull, _) => self.full += 1,
+            (RenderPath::RetainedPartial, _) => self.partial += 1,
+            (RenderPath::RetainedCopyOnly, _) => self.copy_only += 1,
+            (_, Some(DirectReason::Disabled)) => self.disabled += 1,
+            (_, Some(DirectReason::NoBudget)) => self.no_budget += 1,
+            (_, Some(DirectReason::LargeDamageStreak)) => self.streak += 1,
+            (_, Some(DirectReason::Resizing)) => self.resizing += 1,
+            _ => {}
+        }
+    }
+
+    fn merge(&mut self, o: &Self) {
+        self.full += o.full;
+        self.partial += o.partial;
+        self.copy_only += o.copy_only;
+        self.disabled += o.disabled;
+        self.no_budget += o.no_budget;
+        self.streak += o.streak;
+        self.resizing += o.resizing;
+        self.retry_granted += o.retry_granted;
+        self.events += o.events;
+    }
+}
+
+const SIZES: [(u32, u32); 3] = [(8, 4), (4, 4), (4, 8)];
+
+fn random_damage(rng: &mut Rng, total: u64) -> FrameDamage {
+    let quarter = total / 4;
+    let px = match rng.below(100) {
+        0..10 => return FrameDamage::full(total),
+        10..25 => 0,
+        25..60 => 1 + rng.below(quarter - 1),
+        60..72 => quarter,
+        72..92 => quarter + 1 + rng.below(total - quarter),
+        _ => total,
+    };
+    FrameDamage {
+        full: false,
+        px,
+        total,
+    }
+}
+
+fn random_grant(rng: &mut Rng) -> Grant {
+    Grant {
+        hard1: rng.pct(75),
+        ledger1: rng.pct(75),
+        hard2: rng.pct(60),
+        ledger2: rng.pct(60),
+    }
+}
+
+const EVENTS: [SceneEvent; 6] = [
+    SceneEvent::DeviceLost,
+    SceneEvent::FormatChanged,
+    SceneEvent::QuotaBelow,
+    SceneEvent::HardBudget,
+    SceneEvent::LedgerChanged,
+    SceneEvent::SurfaceLost,
+];
+
+/// So máy với oracle sau mỗi bước của chuỗi `seed`. `reserve_first`: thứ tự sổ trước (móc test); khi
+/// đó không so thứ tự lời gọi, chỉ so kết quả (phải như thứ tự chuẩn).
+fn run_seed(seed: u64, reserve_first: bool) -> Result<Coverage, String> {
+    let mut rng = Rng::new(seed);
+    let mut m = SceneMachine::default();
+    let mut f = Fake::new();
+    let mut o = Oracle::new();
+    let mut cov = Coverage::default();
+    let mut enabled = true;
+    let mut b = false;
+    let mut size = SIZES[0];
+    let steps = 40 + rng.below(81);
+    for step in 0..steps {
+        let ctx = |what: &str| format!("seed {seed} bước {step}: {what}");
+        let mut expected_log = Vec::new();
+        if rng.pct(15) {
+            let event = EVENTS[rng.below(EVENTS.len() as u64) as usize];
+            f.arm(Grant::YES);
+            m.event(event, &mut f);
+            o.event(event, &mut expected_log);
+            cov.events += 1;
+            if !reserve_first && f.log != expected_log {
+                return Err(ctx(&format!(
+                    "{event:?}: lời gọi {:?} ≠ {expected_log:?}",
+                    f.log
+                )));
+            }
+        } else {
+            if rng.pct(10) {
+                enabled = !enabled;
+            }
+            if rng.pct(12) {
+                b = !b;
+            }
+            if rng.pct(8) {
+                size = SIZES[rng.below(SIZES.len() as u64) as usize];
+            }
+            let total = u64::from(size.0) * u64::from(size.1);
+            let input = FrameInput {
+                damage: random_damage(&mut rng, total),
+                msaa: rng.pct(10),
+                caps: PathCaps {
+                    partial: rng.pct(60),
+                    copy_only: rng.pct(60),
+                },
+            };
+            let grant = random_grant(&mut rng);
+            let outcome = FrameOutcome {
+                scope_error: rng.pct(7),
+                dropped: rng.pct(7),
+            };
+            let before = o.st;
+            let created = o.created;
+            f.arm(grant);
+            m.begin_frame(enabled, b, size, &mut f);
+            o.begin(enabled, b, size, &mut expected_log);
+            let d = m.select(input, &mut f);
+            let want = o.select(input, grant, &mut expected_log);
+            if o.created > created && !(grant.hard1 && grant.ledger1) {
+                cov.retry_granted += 1;
+            }
+            if d != want {
+                return Err(ctx(&format!("quyết định {d:?} ≠ {want:?}")));
+            }
+            if !reserve_first && f.log != expected_log {
+                return Err(ctx(&format!("lời gọi {:?} ≠ {expected_log:?}", f.log)));
+            }
+            // Bất biến: P/C chỉ khi Hợp lệ TRƯỚC khung; chép chỉ ở khung có `R` hợp lệ lúc chép.
+            let pc = matches!(
+                d.path,
+                RenderPath::RetainedPartial | RenderPath::RetainedCopyOnly
+            );
+            if pc && before != St::Valid {
+                return Err(ctx("P/C khi R chưa Hợp lệ"));
+            }
+            if d.copy && d.path == RenderPath::Direct {
+                return Err(ctx("chép ở khung D (R chưa hợp lệ)"));
+            }
+            m.finish(d, outcome);
+            o.finish(d, outcome);
+            cov.add(d);
+        }
+        // So sau MỖI bước.
+        if m.state() != o.public_state() {
+            return Err(ctx(&format!(
+                "trạng thái {:?} ≠ {:?}",
+                m.state(),
+                o.public_state()
+            )));
+        }
+        let o_bytes = if o.st == St::Absent {
+            0
+        } else {
+            bytes_of(o.r_size)
+        };
+        if m.bytes() != o_bytes {
+            return Err(ctx(&format!("byte R {} ≠ {o_bytes}", m.bytes())));
+        }
+        if (f.held, f.min) != (o.held, o.min) {
+            return Err(ctx(&format!(
+                "sổ (held, min) {:?} ≠ {:?}",
+                (f.held, f.min),
+                (o.held, o.min)
+            )));
+        }
+        let c = m.counters();
+        let oc = (o.created, o.seeds, o.copies, o.no_budget);
+        if (c.created, c.seeds, c.copies, c.direct_no_budget) != oc {
+            return Err(ctx(&format!("bộ đếm {c:?} ≠ {oc:?}")));
+        }
+        if m.streak() != o.streak {
+            return Err(ctx(&format!("chuỗi lớn {} ≠ {}", m.streak(), o.streak)));
+        }
+    }
+    Ok(cov)
+}
+
+const SEEDS: u64 = 3_000;
+
+/// Chuỗi `seed` chạy ở thứ tự sổ trước khi nào (một phần tư số chuỗi).
+fn reserve_first(seed: u64) -> bool {
+    seed % 4 == 3
+}
+
+/// Bật móc thứ tự sổ trước cho luồng này trong phạm vi; trả lại khi huỷ.
+struct Order;
+
+impl Order {
+    fn reserve_first() -> Self {
+        RESERVE_FIRST.with(|r| r.set(true));
+        Self
+    }
+}
+
+impl Drop for Order {
+    fn drop(&mut self) {
+        RESERVE_FIRST.with(|r| r.set(false));
+    }
+}
+
+fn run_all() -> Result<Coverage, String> {
+    let mut total = Coverage::default();
+    for seed in 0..SEEDS {
+        let first = reserve_first(seed);
+        let _order = first.then(Order::reserve_first);
+        total.merge(&run_seed(seed, first)?);
+    }
+    Ok(total)
+}
+
+#[test]
+fn reference_model_matches_on_random_sequences() {
+    let cov = match run_all() {
+        Ok(cov) => cov,
+        Err(e) => panic!("{e}"),
+    };
+    eprintln!("độ phủ mô hình tham chiếu ({SEEDS} chuỗi): {cov:?}");
+    for (name, n) in [
+        ("F", cov.full),
+        ("P", cov.partial),
+        ("C", cov.copy_only),
+        ("D Disabled", cov.disabled),
+        ("D NoBudget", cov.no_budget),
+        ("D LargeDamageStreak", cov.streak),
+        ("D Resizing", cov.resizing),
+        ("cấp sau khi đuổi", cov.retry_granted),
+        ("sự kiện", cov.events),
+    ] {
+        assert!(n > 0, "nhánh {name} chưa được phủ");
+    }
+}
+
+/// Đặt đột biến cho luồng này trong phạm vi; về `Mutation::None` khi huỷ.
+struct Mutant;
+
+impl Mutant {
+    fn set(m: Mutation) -> Self {
+        MUTATION.with(|c| c.set(m));
+        Self
+    }
+}
+
+impl Drop for Mutant {
+    fn drop(&mut self) {
+        MUTATION.with(|c| c.set(Mutation::None));
+    }
+}
+
+#[test]
+fn every_mutation_is_caught_by_the_reference_model() {
+    let mutations = [
+        Mutation::NoStaleOnDirect,
+        Mutation::PartialWhenStale,
+        Mutation::NoReleaseOnDrop,
+        Mutation::CopyBeforeValid,
+        Mutation::NoStaleOnScopeError,
+        Mutation::NoStaleOnDropped,
+        Mutation::AllocateOnResize,
+        Mutation::LedgerBeforeHardNoRelease,
+        Mutation::NoRetryAfterEvict,
+        Mutation::StreakNeverResets,
+        Mutation::KeepOnDeviceLost,
+        Mutation::KeepOnQuotaDrop,
+        Mutation::KeepOnDisable,
+        Mutation::BackdropTakesDirect,
+    ];
+    let mut caught = Vec::new();
+    for m in mutations {
+        let _mutant = Mutant::set(m);
+        let err = run_all().expect_err(&format!("đột biến {m:?} không bị mô hình bắt"));
+        caught.push(format!("{m:?}: {err}"));
+    }
+    for line in &caught {
+        eprintln!("bắt được {line}");
+    }
+    assert_eq!(caught.len(), 14);
+}

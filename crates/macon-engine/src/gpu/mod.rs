@@ -7,6 +7,8 @@
 //! - `text_render`, `viewport`, `timer`: atlas glyph, pool texture viewport, đo thời gian GPU đồng bộ (benchmark
 //!   offscreen); `frame_timer`: vòng timestamp không chặn của profiler (ADR 0017 QĐ-15).
 //! - `textures`: kho texture của ứng dụng (ADR 0013), byte qua sổ của chính kho.
+//! - `retained`: render target bền vững `R` (ADR 0017 QĐ-9, E-D3): máy trạng thái thuần (`retained::policy`),
+//!   texture và cache `macon.scene_target` trong sổ cái bộ nhớ.
 //! - `lock`: khoá toàn cục tuần tự hoá vòng đời device (offscreen và test đơn vị tạo device).
 //! - `damage_tests` (chỉ test): mô hình CPU tham chiếu của damage, đi cùng đường hình học với `draw`.
 //!
@@ -25,6 +27,7 @@ mod instance;
 mod lock;
 mod pipeline;
 mod recovery;
+mod retained;
 mod scope;
 mod surface;
 mod target;

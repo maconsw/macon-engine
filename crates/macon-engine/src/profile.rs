@@ -142,6 +142,66 @@ impl FrameAttemptOutcome {
     }
 }
 
+/// Đường vẽ của một lần vẽ khung (ADR 0017 QĐ-9). Mọi đường đều đưa ĐỦ khung vào đích.
+///
+/// Render target bền vững `R` chỉ có khi bật `OffscreenConfig::with_retained_target` (cửa sổ chưa có cờ
+/// này, luôn đi [`RenderPath::Direct`]). Bản này chưa có đường P và C: khung mà ADR cho vẽ một phần hay
+/// chỉ chép đi [`RenderPath::RetainedFull`].
+///
+/// ```
+/// use macon_engine::profile::RenderPath;
+///
+/// assert_eq!(RenderPath::default(), RenderPath::Direct);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum RenderPath {
+    /// D: vẽ cả list thẳng lên đích (`LoadOp::Clear`), như trước khi có `R`. Không chép.
+    #[default]
+    Direct,
+    /// F: vẽ cả list lên `R` (`LoadOp::Clear`) rồi chép `R` sang đích. `R` thành Hợp lệ.
+    RetainedFull,
+    /// P: vẽ lại các vùng hỏng lên `R` (`LoadOp::Load`) rồi chép. Chưa có ở bản này.
+    RetainedPartial,
+    /// C: không vẽ, chỉ chép `R` (damage rỗng). Chưa có ở bản này.
+    RetainedCopyOnly,
+}
+
+/// Vì sao một lần vẽ đi [`RenderPath::Direct`] (ADR 0017 QĐ-9.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DirectReason {
+    /// Damage rendering tắt (mặc định; mọi khung cửa sổ ở bản này).
+    Disabled,
+    /// Không cấp được `R`: trần cứng `ResourceBudget` hoặc hạn mức `GpuLayer` của sổ cái từ chối, kể cả
+    /// sau khi đuổi mục rảnh và hỏi lại (ADR 0017 QĐ-12.3 bước 3). Khung sau tự hỏi lại.
+    NoBudget,
+    /// Damage lớn (`a ≥ T_partial`) kéo dài nhiều khung liên tiếp: vẽ thẳng, khỏi chép.
+    LargeDamageStreak,
+    /// Khung đổi cỡ: không cấp `R` cho cỡ có thể sắp đổi tiếp; khung đầu không đổi cỡ cấp lại.
+    Resizing,
+}
+
+/// Trạng thái của render target bền vững `R` (ADR 0017 QĐ-9.1).
+///
+/// ```
+/// use macon_engine::profile::SceneTargetState;
+///
+/// assert_eq!(SceneTargetState::default(), SceneTargetState::Absent);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum SceneTargetState {
+    /// Không có texture, không giữ byte nào.
+    #[default]
+    Absent,
+    /// Có texture nhưng nội dung không khớp khung đã vẽ gần nhất (vd. khung vừa đi D, lỗi GPU, có
+    /// primitive bị bỏ): khung kế vẽ toàn khung lên `R`.
+    Stale,
+    /// Nội dung `R` bằng ảnh vẽ toàn bộ của khung gần nhất.
+    Valid,
+}
+
 /// Thời gian GPU của một lần thử đã submit lệnh vẽ. Ở cửa sổ, số về TRỄ: mẫu được gắn vào `FrameStats`
 /// của lần thử đang kết thúc lúc số về, còn `attempt_id` là id của lần thử ĐÃ submit (QĐ-14.1). Công cụ
 /// ghép theo `attempt_id`, không theo vị trí.
@@ -246,10 +306,23 @@ pub struct FrameStats {
     /// Lần thử vẽ list hai lần (offscreen vẽ lại một lần khi atlas glyph đầy giữa khung) báo số của lần vẽ
     /// sau, không cộng hai lần: vẫn là số khoá trùng của chính list đó.
     pub duplicate_segment_keys: u32,
+    /// Đường vẽ của lần vẽ cuối trong lần thử (ADR 0017 QĐ-9.2). `None` nếu lần thử không vẽ hoặc ở mức
+    /// `Off`.
+    pub render_path: Option<RenderPath>,
+    /// Lý do khi `render_path` là `Some(RenderPath::Direct)`; `None` ở mọi trường hợp khác.
+    pub direct_reason: Option<DirectReason>,
+    /// `a` của ADR 0017 QĐ-9: `damage_px_merged / (rộng × cao vật lý)`, `1.0` khi damage toàn khung, trong
+    /// `[0, 1]`. Chỉ để chẩn đoán: bộ chọn đường so bằng số nguyên chính xác. `0.0` khi lần thử không vẽ
+    /// hoặc ở mức `Off`.
+    pub damage_fraction: f32,
+    /// Trạng thái của `R` sau lần thử (luôn `Absent` khi không bật `R`). `Absent` ở mức `Off`.
+    pub scene_target: SceneTargetState,
+    /// Byte của `R` đang giữ sau lần thử (`rộng × cao × 4`; 0 khi Vắng hoặc ở mức `Off`).
+    pub scene_target_bytes: u64,
 }
 
 /// Bộ đếm và thời gian phía GPU của một lần thử, do bộ vẽ (`gpu`/`offscreen`) điền.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(crate) struct FrameWork {
     pub(crate) primitives: u64,
     pub(crate) batches: u64,
@@ -273,6 +346,12 @@ pub(crate) struct FrameWork {
     pub(crate) damage_px: u64,
     pub(crate) damage_px_merged: u64,
     pub(crate) duplicate_segment_keys: u32,
+    /// Đường, lý do và `a` của lần vẽ cuối trong lần thử; trạng thái và byte của `R` sau lần vẽ đó.
+    pub(crate) render_path: Option<RenderPath>,
+    pub(crate) direct_reason: Option<DirectReason>,
+    pub(crate) damage_fraction: f32,
+    pub(crate) scene_target: SceneTargetState,
+    pub(crate) scene_target_bytes: u64,
 }
 
 impl FrameWork {
@@ -464,6 +543,15 @@ impl FrameProfiler {
             } else {
                 0
             },
+            render_path: work.render_path.filter(|_| counted),
+            direct_reason: work.direct_reason.filter(|_| counted),
+            damage_fraction: if counted { work.damage_fraction } else { 0.0 },
+            scene_target: if counted {
+                work.scene_target
+            } else {
+                SceneTargetState::Absent
+            },
+            scene_target_bytes: pick(work.scene_target_bytes),
         };
         self.last = stats;
         stats
