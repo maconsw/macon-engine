@@ -15,8 +15,14 @@
 //! QĐ-10).
 //!
 //! # Hằng tạm
-//! [`T_PARTIAL_PCT`], [`N_LARGE_STREAK`], [`K_SCENE`] là số TẠM, chưa đo: E-D4 chốt `T_partial`, `N` bằng
-//! bench (QĐ-9.2), đo `K_SCENE` khi có backdrop (ADR 0015 QĐ-9). Chỉ có hiệu lực khi cờ bật.
+//! [`T_PARTIAL_PCT`], [`N_LARGE_STREAK`], [`K_SCENE`], [`RETRY_AFTER_FRAMES`] là số TẠM, chưa đo: E-D4
+//! chốt `T_partial`, `N` bằng bench (QĐ-9.2) và thời gian chờ sau lỗi cấp `R`, đo `K_SCENE` khi có
+//! backdrop (ADR 0015 QĐ-9). Chỉ có hiệu lực khi cờ bật.
+//!
+//! # Lỗi cấp `R` (khác lỗi ghi vào `R` đã có)
+//! Lỗi scope ở khung VỪA cấp `R` coi là lỗi cấp `R` (có thể chính texture `R` không cấp được, vd. OOM):
+//! thả `R` và trả sổ (Vắng), rồi [`RETRY_AFTER_FRAMES`] khung muốn cấp `R` đi D `NoBudget` (hoặc tới khi
+//! `ResourceBudget` đổi). Lỗi scope ở khung ghi vào `R` đã có giữ hành vi ADR: Cũ.
 
 use crate::profile::{DirectReason, RenderPath, SceneTargetState};
 
@@ -30,6 +36,10 @@ pub(crate) const N_LARGE_STREAK: u32 = 4;
 /// `K_SCENE` (ADR 0015 QĐ-9): `R` còn được muốn trong ngần này khung sau pass đọc cảnh gần nhất. Đề xuất,
 /// chưa đo. E-D3 chưa có pass đọc cảnh nên chỉ mô hình và test dùng.
 pub(crate) const K_SCENE: u32 = 60;
+
+/// Sau lỗi cấp `R` (lỗi scope ở chính khung vừa cấp `R`): số khung muốn cấp `R` phải đi D `NoBudget`
+/// trước khi thử cấp lại, trừ khi `ResourceBudget` đổi. TẠM tới E-D4 (PM, Codex ed3a-r1 #3); chưa đo.
+pub(crate) const RETRY_AFTER_FRAMES: u32 = 8;
 
 /// Byte của `R` cỡ `size` (4 byte mỗi pixel: định dạng sRGB 8 bit của đích).
 pub(crate) fn scene_bytes(size: (u32, u32)) -> u64 {
@@ -211,6 +221,13 @@ pub(crate) struct SceneMachine {
     /// `chuỗi_lớn` của QĐ-9.2.
     streak: u32,
     counters: SceneCounters,
+    /// `R` được cấp trong lần thử đang chạy (lỗi scope của lần thử là lỗi cấp `R`).
+    fresh: bool,
+    /// Số khung muốn cấp `R` còn phải đi D sau lỗi cấp `R`.
+    retry_in: u32,
+    /// `ResourceBudget` `(max_gpu, max_cpu)` hiện tại, và lúc lỗi cấp `R` gần nhất.
+    budget_key: (u64, u64),
+    failed_key: (u64, u64),
 }
 
 /// Trạng thái nội bộ (kiểu riêng để `Default` là Vắng mà không phụ thuộc kiểu công khai).
@@ -363,6 +380,12 @@ impl SceneMachine {
             if self.resizing && !allocate_on_resize {
                 return self.direct(DirectReason::Resizing);
             }
+            // Vừa lỗi cấp `R`: chưa cấp lại (không thử lại mỗi khung một cấp phát có thể lại lỗi).
+            if self.retry_in > 0 {
+                self.retry_in -= 1;
+                self.counters.direct_no_budget += 1;
+                return self.direct(DirectReason::NoBudget);
+            }
             let size = self.last_size.unwrap_or_default();
             if !self.allocate(size, budget) {
                 self.counters.direct_no_budget += 1;
@@ -422,8 +445,44 @@ impl SceneMachine {
             self.state = SceneState::Stale;
             self.size = size;
             self.counters.created += 1;
+            self.fresh = true;
         }
         granted
+    }
+
+    /// `ResourceBudget` hiện tại (`(max_gpu, max_cpu)`), trước mỗi khung. Khác lúc lỗi cấp `R` gần nhất ⇒
+    /// hết chờ: khung kế được thử cấp lại.
+    pub(crate) fn budget_key(&mut self, key: (u64, u64)) {
+        self.budget_key = key;
+        if self.retry_in > 0 && key != self.failed_key {
+            self.retry_in = 0;
+        }
+    }
+
+    /// Cuối lần thử (sau [`SceneMachine::finish`] của mọi lần vẽ trong nó), khi đã biết error scope.
+    /// `R` vừa cấp trong lần thử mà scope báo lỗi ⇒ lỗi cấp `R`: thả `R`, trả sổ (Vắng), chờ
+    /// [`RETRY_AFTER_FRAMES`] khung muốn cấp `R` trước khi cấp lại. `R` đã có từ trước: không đổi gì ở đây
+    /// (`finish` đã làm nó Cũ).
+    pub(crate) fn end_attempt(&mut self, scope_error: bool, budget: &mut impl SceneBudget) {
+        let fresh = std::mem::take(&mut self.fresh);
+        #[cfg(test)]
+        let keep = mutated(Mutation::KeepFailedAllocation);
+        #[cfg(not(test))]
+        let keep = false;
+        if !(fresh && scope_error && self.state != SceneState::Absent) || keep {
+            return;
+        }
+        self.drop_scene(budget);
+        #[cfg(test)]
+        let wait = if mutated(Mutation::RetryAllocationAtOnce) {
+            0
+        } else {
+            RETRY_AFTER_FRAMES
+        };
+        #[cfg(not(test))]
+        let wait = RETRY_AFTER_FRAMES;
+        self.retry_in = wait;
+        self.failed_key = self.budget_key;
     }
 
     /// Một lần thử (1) trần cứng (2) sổ cái. Trần cứng từ chối thì không gọi sổ. Thứ tự ngược (móc test
@@ -514,6 +573,10 @@ pub(crate) enum Mutation {
     KeepOnDisable,
     /// Khung có backdrop đi D khi chuỗi damage lớn tới `N`.
     BackdropTakesDirect,
+    /// Lỗi scope ở khung vừa cấp `R` vẫn giữ `R` (Cũ), như lỗi ghi vào `R` đã có.
+    KeepFailedAllocation,
+    /// Sau lỗi cấp `R`, khung kế cấp lại ngay (không chờ `RETRY_AFTER_FRAMES`).
+    RetryAllocationAtOnce,
     /// Phép nhận chỗ (`gpu/admit.rs`): nhận bước chỉ vừa khi thả `R` mà không thả `R` trước (kiểm sau).
     AdmitAfterCreate,
     /// Phép nhận chỗ tính `R` như phần giữ cố định (bỏ `held_without_scene`): bỏ bước dù thả `R` đủ chỗ.

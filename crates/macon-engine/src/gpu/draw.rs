@@ -164,7 +164,11 @@ impl Gpu {
         let retained = output.is_some();
         if retained {
             let lost = self.textures.device_lost();
-            self.retained.begin_frame(physical, lost);
+            let budget = (
+                self.acct.budget.max_gpu_bytes,
+                self.acct.budget.max_cpu_bytes,
+            );
+            self.retained.begin_frame(physical, lost, budget);
         }
         // Mức `Off`: không ghi và không tính gì cho damage (kể cả biên quad, xem `record_leaf`).
         let tracking = self.attempt_level.counts();

@@ -239,10 +239,10 @@ impl Gpu {
         Admit::new(&self.acct, &mut self.retained, held, used_here).admit(item, demand)
     }
 
-    /// Kết cục của lần vẽ đang chờ đối với `R` (`scope_error`: error scope của lần thử báo lỗi), rồi
-    /// trạng thái và byte của `R` sau đó, cho `FrameStats`.
+    /// Kết cục của lần thử đối với `R` (`scope_error`: error scope của lần thử báo lỗi; lỗi ở lần thử vừa
+    /// cấp `R` là lỗi cấp `R`), rồi trạng thái và byte của `R` sau đó, cho `FrameStats`.
     pub(crate) fn finish_scene(&mut self, scope_error: bool) -> (SceneTargetState, u64) {
-        self.retained.settle_pending(scope_error);
+        self.retained.end_attempt(scope_error);
         (self.retained.state(), self.retained.bytes())
     }
 

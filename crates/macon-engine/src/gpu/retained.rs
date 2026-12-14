@@ -149,8 +149,10 @@ impl Retained {
     /// Đầu khung cỡ `size`: mất device, hạn mức tụt, cờ tắt, đổi cỡ (QĐ-9.1). Trước khi dựng instance.
     /// Mất device là sự kiện một lần (sườn lên): `R` cấp lại sau đó nằm trên device đã mất như mọi tài
     /// nguyên khác của bộ vẽ, và khung lỗi theo đường lỗi sẵn có (bộ vẽ mới tạo lại tất cả).
-    pub(crate) fn begin_frame(&mut self, size: (u32, u32), device_lost: bool) {
+    /// `budget`: `ResourceBudget` `(max_gpu, max_cpu)` của khung (đổi ⇒ hết chờ sau lỗi cấp `R`).
+    pub(crate) fn begin_frame(&mut self, size: (u32, u32), device_lost: bool, budget: (u64, u64)) {
         self.settle_pending(false);
+        self.machine.budget_key(budget);
         if device_lost && !self.lost_seen {
             self.lost_seen = true;
             self.event(SceneEvent::DeviceLost);
@@ -208,6 +210,18 @@ impl Retained {
                 },
             );
         }
+    }
+
+    /// Cuối lần thử, khi đã biết error scope: chốt lần vẽ đang chờ, rồi xử lý lỗi cấp `R` (`R` vừa cấp
+    /// trong lần thử mà scope báo lỗi ⇒ thả texture và trả sổ, Vắng; xem `SceneMachine::end_attempt`).
+    pub(crate) fn end_attempt(&mut self, scope_error: bool) {
+        self.settle_pending(scope_error);
+        let mut ledger = LedgerOnly {
+            outer: &mut NoBudget,
+            memory: self.memory.as_ref(),
+        };
+        self.machine.end_attempt(scope_error, &mut ledger);
+        self.drop_texture_if_absent();
     }
 
     /// View của `R` (đường F); `None` khi Vắng.

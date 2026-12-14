@@ -1,7 +1,7 @@
 //! Render target bền vững `R` trên adapter thật (lavapipe/WARP; `MACON_REQUIRE_GPU=1` ở CI): oracle ảnh
 //! (bộ vẽ có `R` và bộ vẽ cờ tắt cho cùng ảnh từng byte), cờ tắt không đổi gì, byte `R` trong sổ cái,
-//! các sự kiện thật của bảng QĐ-9.1 (đổi cỡ, mất device, hạn mức tụt, trần cứng, lỗi scope, atlas
-//! đầy), thứ tự trần cứng/sổ, trạng thái ổn định; phép nhận chỗ (`gpu/admit.rs`): `R` bị thả TRƯỚC khi
+//! các sự kiện thật của bảng QĐ-9.1 (đổi cỡ, mất device, hạn mức tụt, trần cứng, lỗi scope, lỗi cấp `R`,
+//! atlas đầy), thứ tự trần cứng/sổ, trạng thái ổn định; phép nhận chỗ (`gpu/admit.rs`): `R` bị thả TRƯỚC khi
 //! tạo atlas màu / texture viewport / texture của ứng dụng hay bỏ primitive, kiểm bằng nhật ký thứ tự và đỉnh
 //! tổng GPU, cùng đột biến. Bảng: `changes/E-D3.md` mục 5.2.
 //!
@@ -1000,6 +1000,78 @@ fn retained_target_is_shed_before_an_app_texture() {
     never_over(&log).unwrap();
     assert!(!on.scene_ledger().1);
     assert_eq!(on.resource_stats().scene_target_bytes, 0);
+}
+
+/// Lỗi cấp `R` (Codex ed3a-r1 #3; móc giả lỗi scope ở lần thử VỪA cấp `R`): `R` bị thả và trả sổ (Vắng),
+/// `RETRY_AFTER_FRAMES` khung kế đi D `NoBudget` mà không cấp lại, khung sau đó cấp lại và F; ảnh mọi khung
+/// bằng bộ vẽ cờ tắt. Đổi `ResourceBudget` trong lúc chờ ⇒ cấp lại ngay. Lỗi ở lần thử ghi vào `R` đã có thì
+/// vẫn Cũ (`retained_scope_error_invalidates`).
+#[test]
+fn retained_allocation_failure_drops_and_waits() {
+    use crate::gpu::RETRY_AFTER_FRAMES;
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some((mut on, mut off)) = pair() else {
+        return;
+    };
+    let ledger = MemoryLedger::new();
+    on.attach_memory(&ledger).unwrap();
+    let size = Size::new(32.0, 24.0);
+    let bytes = 32 * 24 * 4;
+    let list = small_list();
+    let held = || {
+        let stats = ledger.memory_stats();
+        let cache = stats.cache(crate::gpu::SCENE_TARGET_NAME, 0).unwrap();
+        (cache.held, cache.min_bytes)
+    };
+    for round in 0..2 {
+        OffscreenRenderer::force_scope_error();
+        let _ = on.render(&list, size, 1.0, Color::BLACK, None);
+        assert_eq!(
+            frame_of(&on),
+            (FULL, None, SceneTargetState::Absent, 0),
+            "vòng {round}: lỗi ở lần thử vừa cấp R ⇒ Vắng"
+        );
+        assert_eq!(on.scene_ledger(), (Some(0), false));
+        assert_eq!(held(), (0, 0));
+        let created = on.resource_stats().scene_targets_created;
+        let waits = if round == 0 { RETRY_AFTER_FRAMES } else { 1 };
+        for n in 0..waits {
+            if round == 1 {
+                // Đổi ngân sách trong lúc chờ: hết chờ.
+                on.set_budget(ResourceBudget::new(1 << 40, 1 << 40));
+            }
+            let a = on.render(&list, size, 1.0, Color::BLACK, None).unwrap();
+            let b = off.render(&list, size, 1.0, Color::BLACK, None).unwrap();
+            same(&a, &b, &format!("vòng {round} khung chờ {n}"));
+            if round == 0 {
+                assert_eq!(
+                    frame_of(&on),
+                    (
+                        DIRECT,
+                        Some(DirectReason::NoBudget),
+                        SceneTargetState::Absent,
+                        0
+                    ),
+                    "khung chờ {n}"
+                );
+                assert_eq!(on.resource_stats().scene_targets_created, created);
+            }
+        }
+        if round == 0 {
+            on.render(&list, size, 1.0, Color::BLACK, None).unwrap();
+        }
+        assert_eq!(
+            frame_of(&on),
+            (FULL, None, SceneTargetState::Valid, bytes),
+            "vòng {round}: cấp lại"
+        );
+        assert_eq!(held(), (bytes, bytes));
+        // Đưa `R` về Vắng mà khung kế (cùng cỡ) cấp lại: đổi cỡ đi rồi về (hai khung D `Resizing`).
+        on.render(&list, Size::new(33.0, 24.0), 1.0, Color::BLACK, None)
+            .unwrap();
+        on.render(&list, size, 1.0, Color::BLACK, None).unwrap();
+        assert_eq!(frame_of(&on).2, SceneTargetState::Absent);
+    }
 }
 
 /// Tắt cờ khi đang giữ `R` ⇒ khung đó D `Disabled`, `R` Vắng, sổ trả byte; bật lại ⇒ F.

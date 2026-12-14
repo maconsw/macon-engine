@@ -4,7 +4,7 @@
 
 use super::policy::{
     Decision, FrameDamage, FrameInput, FrameOutcome, K_SCENE, MUTATION, Mutation, N_LARGE_STREAK,
-    PathCaps, RESERVE_FIRST, SceneBudget, SceneEvent, SceneMachine,
+    PathCaps, RESERVE_FIRST, RETRY_AFTER_FRAMES, SceneBudget, SceneEvent, SceneMachine,
 };
 use crate::profile::{DirectReason, RenderPath, SceneTargetState};
 
@@ -477,6 +477,72 @@ fn table_scope_error_and_dropped_invalidate() {
     }
 }
 
+/// Lỗi cấp `R` (Codex ed3a-r1 #3): lỗi scope ở lần thử VỪA cấp `R` ⇒ thả `R`, trả sổ (Vắng); rồi
+/// `RETRY_AFTER_FRAMES` khung muốn cấp đi D `NoBudget` (không gọi ngân sách), khung sau đó cấp lại. Lỗi ở
+/// lần thử ghi vào `R` đã có ⇒ Cũ (giữ `R`), như ADR.
+#[test]
+fn table_allocation_failure_drops_and_waits() {
+    let scope_error = FrameOutcome {
+        scope_error: true,
+        dropped: false,
+    };
+    let mut h = Harness::new();
+    h.m.budget_key((1, 1));
+    let d = h.frame(true, input(damage(SMALL)), scope_error);
+    assert_eq!(d, retained(RenderPath::RetainedFull));
+    assert_eq!(h.m.state(), SceneTargetState::Stale);
+    h.f.arm(Grant::YES);
+    h.m.end_attempt(true, &mut h.f);
+    assert_eq!(h.f.log, [Call::Release(BYTES)]);
+    h.assert_absent();
+    for n in 1..=u64::from(RETRY_AFTER_FRAMES) {
+        let d = h.frame(true, input(damage(SMALL)), CLEAN);
+        assert_eq!(d, direct(DirectReason::NoBudget), "khung chờ {n}");
+        assert!(h.f.log.is_empty(), "khung chờ không hỏi ngân sách");
+        h.m.end_attempt(false, &mut h.f);
+        h.assert_absent();
+        assert_eq!(h.m.counters().direct_no_budget, n);
+    }
+    let d = h.frame(true, input(damage(SMALL)), CLEAN);
+    assert_eq!(d, retained(RenderPath::RetainedFull));
+    h.m.end_attempt(false, &mut h.f);
+    assert_eq!(h.m.state(), SceneTargetState::Valid);
+    assert_eq!(h.m.counters().created, 2);
+    // Lỗi ở lần thử ghi vào `R` đã có: Cũ, không thả.
+    h.frame(true, input(damage(SMALL)), scope_error);
+    h.f.arm(Grant::YES);
+    h.m.end_attempt(true, &mut h.f);
+    assert!(h.f.log.is_empty());
+    assert_eq!(h.m.state(), SceneTargetState::Stale);
+}
+
+/// Sau lỗi cấp `R`, `ResourceBudget` đổi ⇒ hết chờ: khung kế cấp lại ngay.
+#[test]
+fn table_budget_change_ends_the_wait() {
+    let mut h = Harness::new();
+    h.m.budget_key((1, 1));
+    h.frame(
+        true,
+        input(damage(SMALL)),
+        FrameOutcome {
+            scope_error: true,
+            dropped: false,
+        },
+    );
+    h.m.end_attempt(true, &mut h.f);
+    h.assert_absent();
+    h.m.budget_key((1, 1));
+    assert_eq!(
+        h.frame(true, input(damage(SMALL)), CLEAN),
+        direct(DirectReason::NoBudget)
+    );
+    h.m.budget_key((2, 1));
+    assert_eq!(
+        h.frame(true, input(damage(SMALL)), CLEAN),
+        retained(RenderPath::RetainedFull)
+    );
+}
+
 #[test]
 fn table_counters_and_streak_reset() {
     let mut h = Harness::new();
@@ -645,6 +711,14 @@ struct Oracle {
     no_budget: u64,
     held: u64,
     min: u64,
+    /// `R` cấp trong lần thử này; số khung còn chờ sau lỗi cấp `R`; ngân sách hiện tại và lúc lỗi.
+    fresh: bool,
+    retry_in: u32,
+    key: (u64, u64),
+    failed_key: (u64, u64),
+    alloc_failures: u64,
+    waits: u64,
+    waits_cleared: u64,
 }
 
 fn bytes_of(size: (u32, u32)) -> u64 {
@@ -668,6 +742,33 @@ impl Oracle {
             no_budget: 0,
             held: 0,
             min: 0,
+            fresh: false,
+            retry_in: 0,
+            key: (0, 0),
+            failed_key: (0, 0),
+            alloc_failures: 0,
+            waits: 0,
+            waits_cleared: 0,
+        }
+    }
+
+    fn budget_key(&mut self, key: (u64, u64)) {
+        self.key = key;
+        if self.retry_in > 0 && key != self.failed_key {
+            self.retry_in = 0;
+            self.waits_cleared += 1;
+        }
+    }
+
+    /// Cuối lần thử: lỗi scope ở lần thử vừa cấp `R` ⇒ thả `R`, chờ 8 khung muốn cấp.
+    fn end_attempt(&mut self, scope_error: bool, log: &mut Vec<Call>) {
+        let fresh = self.fresh;
+        self.fresh = false;
+        if fresh && scope_error && self.st != St::Absent {
+            self.drop_r(log);
+            self.retry_in = 8;
+            self.failed_key = self.key;
+            self.alloc_failures += 1;
         }
     }
 
@@ -720,6 +821,12 @@ impl Oracle {
                 if self.resizing {
                     return direct(DirectReason::Resizing);
                 }
+                if self.retry_in > 0 {
+                    self.retry_in -= 1;
+                    self.no_budget += 1;
+                    self.waits += 1;
+                    return direct(DirectReason::NoBudget);
+                }
                 let size = self.last.unwrap();
                 let bytes = bytes_of(size);
                 log.push(Call::Hard(bytes, grant.hard1));
@@ -742,6 +849,7 @@ impl Oracle {
                 self.st = St::Stale;
                 self.r_size = size;
                 self.created += 1;
+                self.fresh = true;
                 self.held = bytes;
                 self.min = bytes;
                 retained(RenderPath::RetainedFull)
@@ -828,6 +936,9 @@ struct Coverage {
     resizing: u64,
     retry_granted: u64,
     events: u64,
+    alloc_failures: u64,
+    waits: u64,
+    waits_cleared: u64,
 }
 
 impl Coverage {
@@ -854,6 +965,9 @@ impl Coverage {
         self.resizing += o.resizing;
         self.retry_granted += o.retry_granted;
         self.events += o.events;
+        self.alloc_failures += o.alloc_failures;
+        self.waits += o.waits;
+        self.waits_cleared += o.waits_cleared;
     }
 }
 
@@ -905,6 +1019,7 @@ fn run_seed(seed: u64, reserve_first: bool) -> Result<Coverage, String> {
     let mut enabled = true;
     let mut b = false;
     let mut size = SIZES[0];
+    let mut key = (1, 1);
     let steps = 40 + rng.below(81);
     for step in 0..steps {
         let ctx = |what: &str| format!("seed {seed} bước {step}: {what}");
@@ -945,9 +1060,14 @@ fn run_seed(seed: u64, reserve_first: bool) -> Result<Coverage, String> {
                 scope_error: rng.pct(7),
                 dropped: rng.pct(7),
             };
+            if rng.pct(4) {
+                key = (key.0 % 3 + 1, 1);
+            }
             let before = o.st;
             let created = o.created;
             f.arm(grant);
+            m.budget_key(key);
+            o.budget_key(key);
             m.begin_frame(enabled, b, size, &mut f);
             o.begin(enabled, b, size, &mut expected_log);
             let d = m.select(input, &mut f);
@@ -974,6 +1094,17 @@ fn run_seed(seed: u64, reserve_first: bool) -> Result<Coverage, String> {
             }
             m.finish(d, outcome);
             o.finish(d, outcome);
+            // Cuối lần thử: lỗi cấp `R` (lỗi scope ở lần thử vừa cấp `R`).
+            f.arm(Grant::YES);
+            let mut end_log = Vec::new();
+            m.end_attempt(outcome.scope_error, &mut f);
+            o.end_attempt(outcome.scope_error, &mut end_log);
+            if !reserve_first && f.log != end_log {
+                return Err(ctx(&format!(
+                    "cuối lần thử: lời gọi {:?} ≠ {end_log:?}",
+                    f.log
+                )));
+            }
             cov.add(d);
         }
         // So sau MỖI bước.
@@ -1008,6 +1139,9 @@ fn run_seed(seed: u64, reserve_first: bool) -> Result<Coverage, String> {
             return Err(ctx(&format!("chuỗi lớn {} ≠ {}", m.streak(), o.streak)));
         }
     }
+    cov.alloc_failures = o.alloc_failures;
+    cov.waits = o.waits;
+    cov.waits_cleared = o.waits_cleared;
     Ok(cov)
 }
 
@@ -1061,6 +1195,9 @@ fn reference_model_matches_on_random_sequences() {
         ("D Resizing", cov.resizing),
         ("cấp sau khi đuổi", cov.retry_granted),
         ("sự kiện", cov.events),
+        ("lỗi cấp R", cov.alloc_failures),
+        ("chờ sau lỗi cấp R", cov.waits),
+        ("ngân sách đổi hết chờ", cov.waits_cleared),
     ] {
         assert!(n > 0, "nhánh {name} chưa được phủ");
     }
@@ -1099,6 +1236,8 @@ fn every_mutation_is_caught_by_the_reference_model() {
         Mutation::KeepOnQuotaDrop,
         Mutation::KeepOnDisable,
         Mutation::BackdropTakesDirect,
+        Mutation::KeepFailedAllocation,
+        Mutation::RetryAllocationAtOnce,
     ];
     let mut caught = Vec::new();
     for m in mutations {
@@ -1109,5 +1248,5 @@ fn every_mutation_is_caught_by_the_reference_model() {
     for line in &caught {
         eprintln!("bắt được {line}");
     }
-    assert_eq!(caught.len(), 14);
+    assert_eq!(caught.len(), 16);
 }
