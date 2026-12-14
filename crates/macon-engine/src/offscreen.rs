@@ -22,6 +22,13 @@ use crate::time::Instant;
 /// Định dạng đích: sRGB 8 bit, cùng đường chuyển tuyến tính→sRGB như bề mặt cửa sổ.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
+#[cfg(test)]
+thread_local! {
+    /// Móc test: lần thử kế tiếp trên luồng này coi như error scope báo lỗi (sau khi ảnh đã vẽ), để kiểm
+    /// `R` thành Cũ mà không phải gây lỗi GPU thật.
+    static FORCE_SCOPE_ERROR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Giữ `Gpu` và đảm bảo nó bị huỷ khi đang giữ khoá toàn cục.
 struct Serialized(Option<Gpu>);
 
@@ -63,6 +70,9 @@ pub struct OffscreenConfig {
     /// Mức đo của profiler cho mọi lần `render` (xem [`OffscreenRenderer::last_frame_stats`]). Mặc định
     /// `ProfileLevel::Counters`.
     pub profile_level: ProfileLevel,
+    /// Bật render target bền vững `R` (damage rendering, ADR 0017 QĐ-9). Mặc định `false`: mọi khung vẽ
+    /// thẳng lên đích như trước. Xem [`OffscreenConfig::with_retained_target`].
+    pub retained_target: bool,
 }
 
 impl OffscreenConfig {
@@ -81,6 +91,7 @@ impl OffscreenConfig {
         Self {
             prefer_software: false,
             profile_level: ProfileLevel::Counters,
+            retained_target: false,
         }
     }
 
@@ -106,6 +117,29 @@ impl OffscreenConfig {
     #[must_use]
     pub const fn with_profile_level(mut self, level: ProfileLevel) -> Self {
         self.profile_level = level;
+        self
+    }
+
+    /// Bật/tắt render target bền vững `R` (ADR 0017 QĐ-9, E-D3). Bật thì mỗi lần `render` chọn đường theo
+    /// QĐ-9.2: vẽ toàn khung lên `R` rồi chép `R` sang ảnh (`RenderPath::RetainedFull`), hoặc vẽ thẳng
+    /// (`RenderPath::Direct`) khi không cấp được `R`, khi đổi cỡ, hay khi damage lớn kéo dài. Ảnh luôn bằng
+    /// ảnh vẽ thẳng từng byte. `R` cỡ bằng ảnh, 4 byte mỗi pixel, tính vào [`ResourceBudget`] và sổ cái
+    /// bộ nhớ (cache `macon.scene_target`, loại `GpuLayer`); thiếu chỗ thì `R` bị bỏ trước khi bất kỳ
+    /// primitive nào bị bỏ. Đường đã đi và trạng thái `R` có trong `FrameStats`.
+    ///
+    /// Bản này chưa vẽ một phần (`RenderPath::RetainedPartial`) hay chỉ chép
+    /// (`RenderPath::RetainedCopyOnly`): bật cờ chưa làm khung nhanh hơn, chỉ chuẩn bị cho các bước sau.
+    ///
+    /// ```
+    /// use macon_engine::offscreen::OffscreenConfig;
+    ///
+    /// let config = OffscreenConfig::new().with_retained_target(true);
+    /// assert!(config.retained_target);
+    /// assert!(!OffscreenConfig::new().retained_target);
+    /// ```
+    #[must_use]
+    pub const fn with_retained_target(mut self, enabled: bool) -> Self {
+        self.retained_target = enabled;
         self
     }
 }
@@ -195,8 +229,11 @@ impl OffscreenRenderer {
         }))
         .map_err(|e| Error::Device(e.to_string()))?;
         let mut gpu = Gpu::new(device, queue, FORMAT);
-        // Dùng độc lập: pool viewport giữ một sổ cái riêng với hồ sơ mặc định (ADR 0017 QĐ-12).
+        // Dùng độc lập: pool viewport và `R` giữ một sổ cái riêng với hồ sơ mặc định (ADR 0017 QĐ-12).
         gpu.attach_memory(&MemoryLedger::new())
+            .map_err(|e| Error::Budget(e.to_string()))?;
+        gpu.retained
+            .set_enabled(config.retained_target)
             .map_err(|e| Error::Budget(e.to_string()))?;
         gpu.create_benchmark_timer();
         Ok(Self {
@@ -325,6 +362,14 @@ impl OffscreenRenderer {
         let mut work = self.gpu.end_attempt();
         let out_of_memory = pollster::block_on(memory_scope.pop());
         let validation = pollster::block_on(validation_scope.pop());
+        #[cfg(test)]
+        let scope_error = out_of_memory.is_some()
+            || validation.is_some()
+            || FORCE_SCOPE_ERROR.with(|f| f.replace(false));
+        #[cfg(not(test))]
+        let scope_error = out_of_memory.is_some() || validation.is_some();
+        // Lỗi scope trong lần thử ghi `R` ⇒ `R` Cũ (QĐ-9.1); khung sau gieo lại hoặc vẽ thẳng.
+        (work.scene_target, work.scene_target_bytes) = self.gpu.finish_scene(scope_error);
         let result = match (out_of_memory, validation) {
             (Some(e), _) => Err(Error::Budget(format!("GPU out of memory: {e}"))),
             (None, Some(e)) => Err(Error::Device(format!("GPU validation error: {e}"))),
@@ -345,6 +390,36 @@ impl OffscreenRenderer {
     #[cfg(test)]
     pub(crate) fn last_damage(&self) -> crate::damage::Damage {
         self.gpu.last_damage.clone()
+    }
+
+    /// Bật/tắt `R` cho các lần `render` sau (chỉ test; API công khai chỉ có cờ lúc tạo).
+    #[cfg(test)]
+    pub(crate) fn set_retained_target(&mut self, enabled: bool) {
+        self.gpu
+            .retained
+            .set_enabled(enabled)
+            .expect("đăng ký cache macon.scene_target");
+    }
+
+    /// Lần thử kế tiếp trên luồng này coi như error scope báo lỗi (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn force_scope_error() {
+        FORCE_SCOPE_ERROR.with(|f| f.set(true));
+    }
+
+    /// Ghi nhận mất device như callback của wgpu (chỉ test: device thật vẫn chạy).
+    #[cfg(test)]
+    pub(crate) fn simulate_device_lost(&self) {
+        self.gpu.textures.simulate_device_lost();
+    }
+
+    /// Byte của `R` theo sổ cái bộ nhớ, và có texture `R` không (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn scene_ledger(&self) -> (Option<u64>, bool) {
+        (
+            self.gpu.retained.ledger_held(),
+            self.gpu.retained.has_texture(),
+        )
     }
 
     /// Đặt ngân sách tài nguyên TỔNG (xem [`ResourceBudget`]) cho các lần `render` sau và các lần tạo,
@@ -468,7 +543,13 @@ impl OffscreenRenderer {
         let budget = self.gpu.acct.budget;
         let mut held = self.gpu.stats().gpu_bytes_held;
         if gpu_bytes.saturating_add(held) > budget.max_gpu_bytes {
+            // Thang đuổi của ADR 0015 QĐ-4: pool rảnh, rồi `R`, rồi bảo trì, rồi từ chối.
+            // Không có `R` (cờ tắt) thì thứ tự y như trước E-D3: pool rảnh rồi lấy lại texture đã huỷ.
             self.gpu.release_idle_viewports(); // texture viewport rảnh của khung trước
+            held = self.gpu.stats().gpu_bytes_held;
+            if gpu_bytes.saturating_add(held) > budget.max_gpu_bytes {
+                self.gpu.shed_scene();
+            }
             // Texture của ứng dụng đã huỷ mà GPU có thể chưa xong: chờ GPU (offscreen vốn chờ).
             self.gpu.reclaim_textures()?;
             held = self.gpu.stats().gpu_bytes_held;
@@ -485,6 +566,12 @@ impl OffscreenRenderer {
         self.gpu.acct.reserved_cpu = pixel_bytes;
         let diagnostics_before = self.gpu.stats().diagnostics;
         let over_before = diagnostics_before.over_budget;
+        // Có `R` thì đích nhận bản chép của `R` (`COPY_DST`); cờ tắt thì usage y như trước.
+        let retained = self.gpu.retained.enabled();
+        let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+        if retained {
+            usage |= wgpu::TextureUsages::COPY_DST;
+        }
         let device = &self.gpu.core.device;
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen target"),
@@ -497,13 +584,16 @@ impl OffscreenRenderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            usage,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut needs_redraw = self.gpu.draw(
+        // Cờ vừa tắt mà còn `R`: khung vẫn đi qua máy trạng thái một lần để bỏ `R` (đường D).
+        let output = (retained || self.gpu.retained.bytes() > 0).then_some(&texture);
+        let mut needs_redraw = self.gpu.draw_frame(
             &view,
+            output,
             clear,
             list,
             text.as_deref_mut(),
@@ -512,11 +602,18 @@ impl OffscreenRenderer {
         );
         if needs_redraw {
             // Atlas glyph vừa đầy và bị xoá: vẽ lại một lần để glyph còn thiếu được nạp lại.
-            // Lần vẽ đầu bị bỏ nên không tính những gì nó đã đếm.
+            // Lần vẽ đầu bị bỏ nên không tính những gì nó đã đếm. Với `R`, đây là một khung riêng của
+            // máy trạng thái (lần vẽ đầu có atlas đầy nên `R` Cũ, lần này gieo lại).
             self.gpu.restore_diagnostics(diagnostics_before);
-            needs_redraw = self
-                .gpu
-                .draw(&view, clear, list, text, scale_factor, (width, height));
+            needs_redraw = self.gpu.draw_frame(
+                &view,
+                output,
+                clear,
+                list,
+                text,
+                scale_factor,
+                (width, height),
+            );
         }
         let dropped = self.gpu.stats().diagnostics.over_budget - over_before;
         let outcome = crate::gpu::drawn_outcome(false, needs_redraw, dropped);
@@ -687,6 +784,8 @@ fn unpad_rows(padded: &[u8], width: u32, height: u32, padded_bytes_per_row: u32)
     out
 }
 
+#[cfg(test)]
+mod retained_tests;
 #[cfg(test)]
 mod texture_tests;
 

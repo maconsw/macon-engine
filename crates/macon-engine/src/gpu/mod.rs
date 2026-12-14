@@ -51,6 +51,8 @@ pub(crate) use lock::{set_destroy_hook, set_lock_hook, test_gpu, test_watchdog};
 // Chỉ test của `platform` dùng hai tên này (logic phục hồi nằm trong `Renderer`).
 #[cfg(test)]
 pub(crate) use recovery::{MAX_FRAME_RETRIES, recovery_after};
+#[cfg(test)]
+pub(crate) use retained::{SCENE_TARGET_NAME, set_reserve_first};
 pub(crate) use surface::Renderer;
 pub(crate) use target::checked_target_size;
 #[cfg(test)]

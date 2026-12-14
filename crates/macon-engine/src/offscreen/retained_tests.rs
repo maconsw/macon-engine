@@ -1,0 +1,796 @@
+//! Render target bền vững `R` trên adapter thật (lavapipe/WARP; `MACON_REQUIRE_GPU=1` ở CI): oracle ảnh
+//! (bộ vẽ có `R` và bộ vẽ cờ tắt cho cùng ảnh từng byte), cờ tắt không đổi gì, byte `R` trong sổ cái,
+//! các sự kiện thật của bảng QĐ-9.1 (đổi cỡ, mất device, hạn mức tụt, trần cứng, lỗi scope, atlas đầy),
+//! thứ tự trần cứng/sổ, trạng thái ổn định. Bảng: `changes/E-D3.md` mục 5.2.
+//!
+//! Test GPU tích hợp mới cần một dòng trong `GPU_TESTS` của CI (cấm sửa `.github` trong WP này), nên các
+//! test ở đây là test đơn vị của crate (chạy trong `cargo test --workspace`). Mỗi test bật
+//! `test_watchdog` ở dòng đầu.
+
+use super::*;
+use crate::display_list::{RectPrimitive, ViewportPrimitive};
+use crate::geometry::{Point, Rect};
+use crate::memory::{CacheKind, MemoryPressure};
+use crate::profile::{DirectReason, RenderPath, SceneTargetState};
+use crate::resource::ResourceStats;
+
+fn renderer(retained: bool) -> Option<OffscreenRenderer> {
+    let config = OffscreenConfig::new()
+        .with_prefer_software(true)
+        .with_retained_target(retained);
+    match OffscreenRenderer::new(config) {
+        Ok(renderer) => Some(renderer),
+        Err(e @ Error::NoAdapter(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
+            eprintln!("SKIPPED: {e}");
+            None
+        }
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// Bộ vẽ có `R` và bộ vẽ cờ tắt, hoặc `None` khi không có adapter (đã in `SKIPPED`).
+fn pair() -> Option<(OffscreenRenderer, OffscreenRenderer)> {
+    Some((renderer(true)?, renderer(false)?))
+}
+
+fn rect(x: f32, y: f32, w: f32, h: f32, fill: Color) -> RectPrimitive {
+    RectPrimitive::new(Rect::new(Point::new(x, y), Size::new(w, h)), fill)
+}
+
+/// Vài hình chồng nhau, có hình trong suốt.
+fn small_list() -> DisplayList {
+    let mut list = DisplayList::new();
+    list.push_rect(rect(2.0, 2.0, 20.0, 10.0, Color::rgb(0.9, 0.2, 0.2)));
+    list.push_rect(rect(8.0, 4.0, 20.0, 20.0, Color::new(0.2, 0.4, 0.9, 0.5)));
+    list.push_rect(rect(30.0, 6.0, 9.0, 9.0, Color::WHITE).rounded(3.0));
+    list.push_rect(rect(-4.0, 20.0, 50.0, 3.0, Color::new(1.0, 1.0, 1.0, 0.25)));
+    list
+}
+
+/// `n` hình 2×2 dp xếp lưới (đo instance: 64 byte mỗi hình).
+fn grid(n: usize, columns: usize) -> DisplayList {
+    let mut list = DisplayList::new();
+    for i in 0..n {
+        let (x, y) = ((i % columns) as f32 * 3.0, (i / columns) as f32 * 3.0);
+        list.push_rect(rect(x, y, 2.0, 2.0, Color::rgb(0.3, 0.7, 0.4)));
+    }
+    list
+}
+
+fn same(a: &Image, b: &Image, at: &str) {
+    assert_eq!(
+        a.max_channel_diff(b),
+        Some(0),
+        "{at}: ảnh có R khác ảnh vẽ thẳng"
+    );
+}
+
+/// `(đường, lý do, trạng thái R, byte R)` của lần `render` gần nhất.
+fn frame_of(r: &OffscreenRenderer) -> (RenderPath, Option<DirectReason>, SceneTargetState, u64) {
+    let s = r.last_frame_stats();
+    (
+        s.render_path.expect("mức Counters có đường"),
+        s.direct_reason,
+        s.scene_target,
+        s.scene_target_bytes,
+    )
+}
+
+const FULL: RenderPath = RenderPath::RetainedFull;
+const DIRECT: RenderPath = RenderPath::Direct;
+
+/// Oracle ảnh (ADR 0017 7.5, brief E-D3 (5)): chuỗi khung ngẫu nhiên của `damage::model::Scene` (đổi nội
+/// dung, di chuyển, clip, trong suốt, chồng lấn, đổi thứ tự, segment, viewport, chữ) ở scale 1 / 1,25 / 2,
+/// nền đục và trong suốt, xen khung đổi cỡ, đổi màu xoá liên tiếp (chuỗi damage lớn ⇒ D), tắt rồi bật cờ,
+/// và một hạt ở mức `Off` (`a = 1`). Mỗi khung: ảnh của bộ vẽ có `R` bằng ảnh bộ vẽ cờ tắt từng byte.
+#[test]
+fn retained_frames_equal_direct_frames() {
+    use crate::damage::model::{Rng, Scene};
+    use crate::gpu::damage_tests::FONT;
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some((mut on, mut off)) = pair() else {
+        return;
+    };
+    let mut text_on = TextSystem::with_font_data(FONT.to_vec()).unwrap();
+    let mut text_off = TextSystem::with_font_data(FONT.to_vec()).unwrap();
+    let clears = [
+        Color::BLACK,
+        Color::new(0.1, 0.2, 0.3, 0.0),
+        Color::rgb(0.9, 0.9, 0.8),
+        Color::new(0.8, 0.3, 0.1, 0.5),
+    ];
+    let mut transitions = std::collections::HashMap::<(RenderPath, RenderPath), u64>::new();
+    let mut reasons = std::collections::HashSet::new();
+    for seed in 0..9_u64 {
+        let level = if seed == 8 {
+            ProfileLevel::Off
+        } else {
+            ProfileLevel::Counters
+        };
+        on.set_profile_level(level);
+        off.set_profile_level(level);
+        let scale = [1.0, 1.25, 2.0][(seed % 3) as usize];
+        let mut rng = Rng::new(7_000 + seed);
+        let mut scene = Scene::random(&mut rng, Size::new(110.0, 80.0), true);
+        let mut clear = clears[(seed % 2) as usize];
+        let mut prev: Option<RenderPath> = None;
+        for step in 0..18 {
+            let op = match step {
+                0 => "đầu",
+                5 => {
+                    scene.size.width += 7.0;
+                    "đổi cỡ"
+                }
+                9..=12 => {
+                    clear = clears[(step % 4) as usize];
+                    "đổi màu xoá"
+                }
+                14 => {
+                    on.set_retained_target(false);
+                    "tắt cờ"
+                }
+                15 => {
+                    on.set_retained_target(true);
+                    "bật cờ"
+                }
+                _ => scene.mutate(&mut rng),
+            };
+            let list = scene.list();
+            let at = format!("hạt {seed} bước {step} ({op}, scale {scale})");
+            let a = on
+                .render(&list, scene.size, scale, clear, Some(&mut text_on))
+                .unwrap_or_else(|e| panic!("{at}: {e}"));
+            let b = off
+                .render(&list, scene.size, scale, clear, Some(&mut text_off))
+                .unwrap_or_else(|e| panic!("{at}: {e}"));
+            same(&a, &b, &at);
+            let off_stats = off.last_frame_stats();
+            let on_stats = on.last_frame_stats();
+            if level == ProfileLevel::Counters {
+                assert_eq!(off_stats.render_path, Some(DIRECT), "{at}");
+                assert_eq!(off_stats.direct_reason, Some(DirectReason::Disabled));
+                let path = on_stats.render_path.unwrap();
+                assert!(matches!(path, FULL | DIRECT), "{at}: E-D3a chỉ có D và F");
+                reasons.extend(on_stats.direct_reason);
+                if let Some(prev) = prev {
+                    *transitions.entry((prev, path)).or_default() += 1;
+                }
+                prev = Some(path);
+            }
+        }
+    }
+    eprintln!("chuyển đường: {transitions:?}; lý do D: {reasons:?}");
+    for t in [(DIRECT, FULL), (FULL, FULL), (FULL, DIRECT)] {
+        assert!(transitions.get(&t).is_some_and(|&n| n > 0), "thiếu {t:?}");
+    }
+    for r in [
+        DirectReason::Resizing,
+        DirectReason::LargeDamageStreak,
+        DirectReason::Disabled,
+    ] {
+        assert!(reasons.contains(&r), "thiếu D {r:?}");
+    }
+    // Không cấp `R` mỗi khung: chỉ khi Vắng (đầu, sau đổi cỡ, sau tắt cờ).
+    let created = on.resource_stats().scene_targets_created;
+    assert!((9..=9 * 4).contains(&created), "R cấp {created} lần");
+}
+
+/// Cờ tắt (mặc định): đường D `Disabled`, không `R`, số liệu `scene_*` bằng 0, và cache
+/// `macon.scene_target` KHÔNG được đăng ký (một cache `GpuLayer` thêm vào sẽ chia lại hạn mức của pool
+/// viewport): hạn mức pool viewport bằng cả hạn mức loại, như trước E-D3. Tắt cờ sau khi bật thì hủy đăng ký.
+#[test]
+fn retained_flag_off_changes_nothing() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer(false) else {
+        return;
+    };
+    let ledger = MemoryLedger::new();
+    r.attach_memory(&ledger).unwrap();
+    let pool_quota = |ledger: &MemoryLedger| {
+        let stats = ledger.memory_stats();
+        let pool = stats.cache("macon.viewport_pool", 0).unwrap().quota;
+        let limit = stats.kind(CacheKind::GpuLayer).unwrap().limit;
+        (pool, limit)
+    };
+    let (pool, limit) = pool_quota(&ledger);
+    assert_eq!(
+        Some(pool),
+        limit,
+        "pool viewport phải có cả hạn mức GpuLayer"
+    );
+    assert!(
+        ledger
+            .memory_stats()
+            .cache(crate::gpu::SCENE_TARGET_NAME, 0)
+            .is_none(),
+        "cờ tắt mà vẫn đăng ký cache R"
+    );
+    let size = Size::new(40.0, 30.0);
+    for _ in 0..3 {
+        r.render(&small_list(), size, 1.0, Color::BLACK, None)
+            .unwrap();
+        assert_eq!(
+            frame_of(&r),
+            (
+                DIRECT,
+                Some(DirectReason::Disabled),
+                SceneTargetState::Absent,
+                0
+            )
+        );
+    }
+    let s = r.resource_stats();
+    assert_eq!(
+        (
+            s.scene_target_bytes,
+            s.scene_targets_created,
+            s.scene_seeds,
+            s.scene_copies,
+            s.direct_no_budget_frames
+        ),
+        (0, 0, 0, 0, 0)
+    );
+    assert_eq!(r.scene_ledger(), (None, false));
+    assert!(!r.gpu.retained.enabled());
+    // Bật: đăng ký (hạn mức chia lại); tắt khi `R` còn giữ: khung kế bỏ `R` rồi hủy đăng ký.
+    r.set_retained_target(true);
+    r.render(&small_list(), size, 1.0, Color::BLACK, None)
+        .unwrap();
+    assert!(
+        ledger
+            .memory_stats()
+            .cache(crate::gpu::SCENE_TARGET_NAME, 0)
+            .is_some()
+    );
+    r.set_retained_target(false);
+    r.render(&small_list(), size, 1.0, Color::BLACK, None)
+        .unwrap();
+    assert!(
+        ledger
+            .memory_stats()
+            .cache(crate::gpu::SCENE_TARGET_NAME, 0)
+            .is_none()
+    );
+    assert_eq!(pool_quota(&ledger), (pool, limit));
+}
+
+/// Sổ cái (brief (7), (d)): `held(macon.scene_target) = w × h × 4 = scene_target_bytes`, `gpu_bytes_held`
+/// hơn bộ vẽ cờ tắt đúng chừng đó, sàn hạn mức bằng byte `R`; ổn định: không cấp lại `R`, số buffer mỗi
+/// khung bằng đường D (brief (e)).
+#[test]
+fn retained_target_bytes_are_exact_in_the_ledger() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some((mut on, mut off)) = pair() else {
+        return;
+    };
+    let ledger = MemoryLedger::new();
+    on.attach_memory(&ledger).unwrap();
+    let size = Size::new(37.0, 23.0);
+    let bytes = 37 * 23 * 4;
+    let mut prev_on = on.resource_stats();
+    let mut prev_off = off.resource_stats();
+    for frame in 0..6 {
+        let a = on
+            .render(&small_list(), size, 1.0, Color::BLACK, None)
+            .unwrap();
+        let b = off
+            .render(&small_list(), size, 1.0, Color::BLACK, None)
+            .unwrap();
+        same(&a, &b, &format!("khung {frame}"));
+        assert_eq!(
+            frame_of(&on),
+            (FULL, None, SceneTargetState::Valid, bytes),
+            "khung {frame}"
+        );
+        let (s_on, s_off) = (on.resource_stats(), off.resource_stats());
+        assert_eq!(s_on.scene_target_bytes, bytes);
+        assert_eq!(s_on.gpu_bytes_held, s_off.gpu_bytes_held + bytes);
+        assert_eq!(on.scene_ledger(), (Some(bytes), true));
+        let stats = ledger.memory_stats();
+        let cache = stats.cache(crate::gpu::SCENE_TARGET_NAME, 0).unwrap();
+        assert_eq!((cache.held, cache.min_bytes), (bytes, bytes));
+        assert_eq!(
+            s_on.scene_targets_created, 1,
+            "trạng thái ổn định cấp lại R"
+        );
+        assert_eq!(s_on.scene_seeds, frame + 1);
+        assert_eq!(s_on.scene_copies, frame + 1);
+        // Mỗi khung tạo cùng số buffer instance như đường D.
+        let made = |s: &ResourceStats, p: &ResourceStats| s.buffers_created - p.buffers_created;
+        assert_eq!(
+            made(&s_on, &prev_on),
+            made(&s_off, &prev_off),
+            "khung {frame}"
+        );
+        (prev_on, prev_off) = (s_on, s_off);
+    }
+}
+
+/// QĐ-9.1/QĐ-12.3 bước 3: hạn mức `GpuLayer` dưới byte `R` (áp lực `Hidden`: hạn mức 0) ⇒ `R` bị bỏ
+/// (`fit_memory`), mọi khung đi D `NoBudget`, `direct_no_budget_frames` +1 mỗi khung (cả sổ lẫn
+/// `ResourceStats`), ảnh bằng oracle; áp lực về bình thường ⇒ khung kế F.
+#[test]
+fn retained_low_layer_quota_goes_direct_and_counts() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some((mut on, mut off)) = pair() else {
+        return;
+    };
+    let mut ledger = MemoryLedger::new();
+    on.attach_memory(&ledger).unwrap();
+    let size = Size::new(64.0, 32.0);
+    let list = small_list();
+    on.render(&list, size, 1.0, Color::BLACK, None).unwrap();
+    assert_eq!(frame_of(&on).2, SceneTargetState::Valid);
+    ledger.set_memory_pressure(MemoryPressure::Hidden);
+    on.fit_memory();
+    assert_eq!(on.scene_ledger(), (Some(0), false), "hạn mức tụt phải bỏ R");
+    for n in 1..=3_u64 {
+        let a = on.render(&list, size, 1.0, Color::BLACK, None).unwrap();
+        let b = off.render(&list, size, 1.0, Color::BLACK, None).unwrap();
+        same(&a, &b, &format!("khung NoBudget {n}"));
+        assert_eq!(
+            frame_of(&on),
+            (
+                DIRECT,
+                Some(DirectReason::NoBudget),
+                SceneTargetState::Absent,
+                0
+            )
+        );
+        assert_eq!(ledger.memory_stats().direct_no_budget_frames, n);
+        assert_eq!(on.resource_stats().direct_no_budget_frames, n);
+        let stats = ledger.memory_stats();
+        let cache = stats.cache(crate::gpu::SCENE_TARGET_NAME, 0).unwrap();
+        assert_eq!((cache.held, cache.min_bytes), (0, 0));
+    }
+    ledger.set_memory_pressure(MemoryPressure::Normal);
+    on.render(&list, size, 1.0, Color::BLACK, None).unwrap();
+    assert_eq!(
+        frame_of(&on),
+        (FULL, None, SceneTargetState::Valid, 64 * 32 * 4)
+    );
+}
+
+/// Hạn mức tụt giữa hai khung mà runner chưa gọi `fit_memory`: đầu khung tự bỏ `R` (QĐ-9.1).
+#[test]
+fn retained_quota_drop_is_seen_at_frame_start() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut on) = renderer(true) else {
+        return;
+    };
+    let mut ledger = MemoryLedger::new();
+    on.attach_memory(&ledger).unwrap();
+    let size = Size::new(16.0, 16.0);
+    on.render(&small_list(), size, 1.0, Color::BLACK, None)
+        .unwrap();
+    assert_eq!(on.resource_stats().scene_targets_created, 1);
+    ledger.set_memory_pressure(MemoryPressure::Hidden);
+    on.render(&small_list(), size, 1.0, Color::BLACK, None)
+        .unwrap();
+    assert_eq!(frame_of(&on).1, Some(DirectReason::NoBudget));
+    assert_eq!(on.scene_ledger(), (Some(0), false));
+}
+
+/// Ngân sách khung 256×256 vừa khít đích + buffer đọc về + `slack` byte, phần giữ như bộ vẽ cờ tắt.
+fn tight_budget(off: &mut OffscreenRenderer, list: &DisplayList, slack: u64) -> ResourceBudget {
+    off.render(list, Size::new(256.0, 256.0), 1.0, Color::BLACK, None)
+        .unwrap();
+    let held = off.resource_stats().gpu_bytes_held;
+    // Đích 256 × 256 × 4 + buffer đọc về (hàng 1.024 byte, đã là bội 256).
+    ResourceBudget::new(held + 2 * 256 * 256 * 4 + slack, 1 << 30)
+}
+
+const R256: u64 = 256 * 256 * 4;
+
+/// ADR 0017 7.5 hàng E-D3 (5): `GpuLayer` đủ, `ResourceBudget` thiếu `bytes(R)` ⇒ D `NoBudget`, `R` Vắng,
+/// đếm; sổ (`held`, `H_GpuLayer`) và `gpu_bytes_held` không tăng; primitive không bị bỏ. Ép thứ tự "sổ
+/// trước" (móc test) ⇒ cùng kết quả (byte đã đặt được trả ngay).
+#[test]
+fn retained_hard_budget_is_checked_before_the_ledger() {
+    let _watchdog = crate::gpu::test_watchdog();
+    for reserve_first in [false, true] {
+        let Some((mut on, mut off)) = pair() else {
+            return;
+        };
+        let list = small_list();
+        let budget = tight_budget(&mut off, &list, 64 * 1024);
+        let expected = off
+            .render(&list, Size::new(256.0, 256.0), 1.0, Color::BLACK, None)
+            .unwrap();
+        let ledger = MemoryLedger::new();
+        on.attach_memory(&ledger).unwrap();
+        on.set_budget(budget);
+        crate::gpu::set_reserve_first(reserve_first);
+        let image = on.render(&list, Size::new(256.0, 256.0), 1.0, Color::BLACK, None);
+        crate::gpu::set_reserve_first(false);
+        let at = format!("sổ trước: {reserve_first}");
+        same(&image.unwrap(), &expected, &at);
+        assert_eq!(
+            frame_of(&on),
+            (
+                DIRECT,
+                Some(DirectReason::NoBudget),
+                SceneTargetState::Absent,
+                0
+            ),
+            "{at}"
+        );
+        let stats = ledger.memory_stats();
+        let cache = stats.cache(crate::gpu::SCENE_TARGET_NAME, 0).unwrap();
+        assert_eq!((cache.held, cache.min_bytes), (0, 0), "{at}");
+        assert_eq!(stats.kind(CacheKind::GpuLayer).unwrap().held, 0, "{at}");
+        assert_eq!(stats.direct_no_budget_frames, 1, "{at}");
+        let s = on.resource_stats();
+        assert_eq!(
+            s.gpu_bytes_held,
+            off.resource_stats().gpu_bytes_held,
+            "{at}"
+        );
+        assert_eq!(s.diagnostics, off.resource_stats().diagnostics, "{at}");
+        assert_eq!(s.diagnostics.over_budget, 0, "{at}");
+    }
+}
+
+/// Trần cứng hạ khi đang giữ `R` (thang QĐ-4 trong `render`): `R` bị bỏ trước, khung vẽ đủ (không primitive
+/// nào bị bỏ vì nó vừa khi không có `R`), D `NoBudget`; trả ngân sách ⇒ F.
+#[test]
+fn retained_target_is_shed_before_any_primitive() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some((mut on, mut off)) = pair() else {
+        return;
+    };
+    let size = Size::new(256.0, 256.0);
+    let list = small_list();
+    on.render(&list, size, 1.0, Color::BLACK, None).unwrap();
+    assert_eq!(frame_of(&on), (FULL, None, SceneTargetState::Valid, R256));
+    let budget = tight_budget(&mut off, &list, 64 * 1024);
+    on.set_budget(budget);
+    off.set_budget(budget);
+    let a = on.render(&list, size, 1.0, Color::BLACK, None).unwrap();
+    let b = off.render(&list, size, 1.0, Color::BLACK, None).unwrap();
+    same(&a, &b, "trần hẹp");
+    assert_eq!(frame_of(&on).1, Some(DirectReason::NoBudget));
+    assert_eq!(on.scene_ledger(), (Some(0), false));
+    assert_eq!(
+        on.resource_stats().diagnostics,
+        off.resource_stats().diagnostics
+    );
+    on.set_budget(ResourceBudget::default());
+    on.render(&list, size, 1.0, Color::BLACK, None).unwrap();
+    assert_eq!(frame_of(&on), (FULL, None, SceneTargetState::Valid, R256));
+}
+
+/// Đích vừa cả khi có `R`, nhưng instance của khung thì chỉ vừa khi không có `R`: việc dựng không tính `R`
+/// (không hình nào bị bỏ), rồi `R` bị bỏ sau khi dựng (`HardBudget`), khung đi D.
+#[test]
+fn retained_target_is_shed_after_building_when_instances_need_room() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some((mut on, mut off)) = pair() else {
+        return;
+    };
+    let size = Size::new(256.0, 256.0);
+    // 2.000 hình = 128.000 byte instance > 64 KiB chỗ thừa khi còn `R`.
+    let list = grid(2_000, 80);
+    on.render(&list, size, 1.0, Color::BLACK, None).unwrap();
+    assert_eq!(frame_of(&on).2, SceneTargetState::Valid);
+    let budget = tight_budget(&mut off, &list, R256 + 64 * 1024);
+    on.set_budget(budget);
+    off.set_budget(budget);
+    let a = on.render(&list, size, 1.0, Color::BLACK, None).unwrap();
+    let b = off.render(&list, size, 1.0, Color::BLACK, None).unwrap();
+    same(&a, &b, "instance cần chỗ của R");
+    assert_eq!(frame_of(&on).1, Some(DirectReason::NoBudget));
+    assert_eq!(on.scene_ledger(), (Some(0), false));
+    let s = on.resource_stats();
+    assert_eq!(s.diagnostics.rects_dropped, 0);
+    assert_eq!(s.diagnostics, off.resource_stats().diagnostics);
+}
+
+/// Texture viewport chỉ vừa khi không có `R`: `R` bị bỏ TRƯỚC khi tạo texture (viewport không bị bỏ).
+#[test]
+fn retained_target_is_shed_before_a_viewport_texture() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some((mut on, mut off)) = pair() else {
+        return;
+    };
+    let size = Size::new(256.0, 256.0);
+    let plain = small_list();
+    let mut content = DisplayList::new();
+    content.push_rect(rect(2.0, 2.0, 30.0, 30.0, Color::rgb(0.9, 0.5, 0.1)));
+    let mut with_viewport = small_list();
+    with_viewport.push_viewport(ViewportPrimitive::new(
+        Rect::new(Point::new(100.0, 100.0), Size::new(64.0, 64.0)),
+        Color::rgb(0.1, 0.1, 0.4),
+        content,
+    ));
+    on.render(&plain, size, 1.0, Color::BLACK, None).unwrap();
+    assert_eq!(frame_of(&on).2, SceneTargetState::Valid);
+    // Đích + `R` vừa (còn 8 KiB), texture viewport 64 × 64 × 4 = 16 KiB thì không.
+    let budget = tight_budget(&mut off, &plain, R256 + 8 * 1024);
+    on.set_budget(budget);
+    off.set_budget(budget);
+    let a = on
+        .render(&with_viewport, size, 1.0, Color::BLACK, None)
+        .unwrap();
+    let b = off
+        .render(&with_viewport, size, 1.0, Color::BLACK, None)
+        .unwrap();
+    same(&a, &b, "viewport cần chỗ của R");
+    let s = on.resource_stats();
+    assert_eq!(
+        s.diagnostics.viewports_skipped, 0,
+        "viewport bị bỏ thay vì R"
+    );
+    assert_eq!(s.viewport_textures, 1);
+    assert_eq!(on.scene_ledger(), (Some(0), false));
+    assert_eq!(frame_of(&on).1, Some(DirectReason::NoBudget));
+}
+
+/// Đổi cỡ (QĐ-9.1): khung đổi cỡ đi D `Resizing`, `R` Vắng; khung kế cùng cỡ cấp lại `R` cỡ mới và đi F.
+#[test]
+fn retained_resize_goes_direct_then_reseeds() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some((mut on, mut off)) = pair() else {
+        return;
+    };
+    let list = small_list();
+    let sizes = [(64.0, 32.0), (48.0, 32.0), (48.0, 32.0), (48.0, 40.0)];
+    let expected = [
+        (FULL, None, SceneTargetState::Valid, 64 * 32 * 4),
+        (
+            DIRECT,
+            Some(DirectReason::Resizing),
+            SceneTargetState::Absent,
+            0,
+        ),
+        (FULL, None, SceneTargetState::Valid, 48 * 32 * 4),
+        (
+            DIRECT,
+            Some(DirectReason::Resizing),
+            SceneTargetState::Absent,
+            0,
+        ),
+    ];
+    for (i, ((w, h), want)) in sizes.into_iter().zip(expected).enumerate() {
+        let size = Size::new(w, h);
+        let a = on.render(&list, size, 1.0, Color::BLACK, None).unwrap();
+        let b = off.render(&list, size, 1.0, Color::BLACK, None).unwrap();
+        same(&a, &b, &format!("khung {i}"));
+        assert_eq!(frame_of(&on), want, "khung {i}");
+        assert_eq!(on.scene_ledger().0, Some(want.3), "khung {i}");
+    }
+}
+
+/// Lỗi scope trong khung ghi `R` (móc test) ⇒ `R` Cũ; khung kế gieo lại (F) và Hợp lệ.
+#[test]
+fn retained_scope_error_invalidates() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut on) = renderer(true) else {
+        return;
+    };
+    let size = Size::new(32.0, 32.0);
+    on.render(&small_list(), size, 1.0, Color::BLACK, None)
+        .unwrap();
+    assert_eq!(frame_of(&on).2, SceneTargetState::Valid);
+    OffscreenRenderer::force_scope_error();
+    let _ = on.render(&small_list(), size, 1.0, Color::BLACK, None);
+    assert_eq!(
+        frame_of(&on),
+        (FULL, None, SceneTargetState::Stale, 32 * 32 * 4)
+    );
+    on.render(&small_list(), size, 1.0, Color::BLACK, None)
+        .unwrap();
+    assert_eq!(
+        frame_of(&on),
+        (FULL, None, SceneTargetState::Valid, 32 * 32 * 4)
+    );
+    assert_eq!(on.resource_stats().scene_targets_created, 1);
+}
+
+/// Mất device (móc ghi `GpuHealth` như callback của wgpu) ⇒ `R` bị bỏ và trả sổ ở đầu khung kế; sự kiện
+/// chỉ một lần (sườn lên), khung đó cấp lại `R`.
+#[test]
+fn retained_device_lost_drops_the_target() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut on) = renderer(true) else {
+        return;
+    };
+    let ledger = MemoryLedger::new();
+    on.attach_memory(&ledger).unwrap();
+    let size = Size::new(32.0, 16.0);
+    on.render(&small_list(), size, 1.0, Color::BLACK, None)
+        .unwrap();
+    assert_eq!(on.resource_stats().scene_targets_created, 1);
+    on.simulate_device_lost();
+    let _ = on.render(&small_list(), size, 1.0, Color::BLACK, None);
+    assert_eq!(
+        on.resource_stats().scene_targets_created,
+        2,
+        "mất device phải bỏ R (khung sau cấp lại)"
+    );
+    let stats = ledger.memory_stats();
+    let cache = stats.cache(crate::gpu::SCENE_TARGET_NAME, 0).unwrap();
+    assert_eq!(
+        cache.held,
+        32 * 16 * 4,
+        "sổ trả byte R cũ rồi giữ R mới, không cộng dồn"
+    );
+    let _ = on.render(&small_list(), size, 1.0, Color::BLACK, None);
+    assert_eq!(on.resource_stats().scene_targets_created, 2, "chỉ một lần");
+}
+
+/// Atlas glyph đầy giữa khung (`NeedsRetry(AtlasReset)`): lần vẽ đầu làm `R` Cũ, lần vẽ lại (khung riêng của
+/// máy trạng thái) gieo lại, ảnh bằng oracle.
+#[test]
+fn retained_atlas_retry_reseeds() {
+    use crate::display_list::TextPrimitive;
+    use crate::gpu::damage_tests::FONT;
+    use crate::text::TextStyle;
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some((mut on, mut off)) = pair() else {
+        return;
+    };
+    let mut text_on = TextSystem::with_font_data(FONT.to_vec()).unwrap();
+    let mut text_off = TextSystem::with_font_data(FONT.to_vec()).unwrap();
+    let size = Size::new(48.0, 32.0);
+    let mut list = small_list();
+    on.render(&list, size, 1.0, Color::BLACK, Some(&mut text_on))
+        .unwrap();
+    list.push_text(TextPrimitive::new(
+        Point::new(2.0, 10.0),
+        "Đặng",
+        Color::WHITE,
+        TextStyle::new(14.0),
+    ));
+    on.gpu.fill_glyph_atlas();
+    let seeds = on.resource_stats().scene_seeds;
+    let a = on
+        .render(&list, size, 1.0, Color::BLACK, Some(&mut text_on))
+        .unwrap();
+    let b = off
+        .render(&list, size, 1.0, Color::BLACK, Some(&mut text_off))
+        .unwrap();
+    same(&a, &b, "atlas đầy");
+    assert_eq!(
+        on.resource_stats().scene_seeds,
+        seeds + 2,
+        "vẽ lại là khung F thứ hai"
+    );
+    assert_eq!(frame_of(&on).2, SceneTargetState::Valid);
+}
+
+/// Primitive bị bỏ vì ngân sách: `R` đã bị bỏ trước (không vừa cả khi không có `R`), khung lỗi `Budget` như
+/// trước; trả ngân sách ⇒ khung kế F.
+#[test]
+fn retained_dropped_primitives_shed_the_target_first() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut on) = renderer(true) else {
+        return;
+    };
+    let size = Size::new(16.0, 16.0);
+    on.render(&small_list(), size, 1.0, Color::BLACK, None)
+        .unwrap();
+    const MIB: u64 = 1024 * 1024;
+    on.set_budget(ResourceBudget::new(8 * MIB, 8 * MIB));
+    let big = grid(200_000, 400);
+    assert!(matches!(
+        on.render(&big, size, 1.0, Color::BLACK, None),
+        Err(Error::Budget(_))
+    ));
+    assert!(on.resource_stats().diagnostics.rects_dropped > 0);
+    assert_eq!(
+        on.scene_ledger(),
+        (Some(0), false),
+        "R phải bị bỏ trước primitive"
+    );
+    on.set_budget(ResourceBudget::default());
+    on.render(&small_list(), size, 1.0, Color::BLACK, None)
+        .unwrap();
+    assert_eq!(
+        frame_of(&on),
+        (FULL, None, SceneTargetState::Valid, 16 * 16 * 4)
+    );
+}
+
+/// Tắt cờ khi đang giữ `R` ⇒ khung đó D `Disabled`, `R` Vắng, sổ trả byte; bật lại ⇒ F.
+#[test]
+fn retained_disable_drops_and_enable_reseeds() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut on) = renderer(true) else {
+        return;
+    };
+    let ledger = MemoryLedger::new();
+    on.attach_memory(&ledger).unwrap();
+    let layer_held = || {
+        ledger
+            .memory_stats()
+            .kind(CacheKind::GpuLayer)
+            .unwrap()
+            .held
+    };
+    let size = Size::new(20.0, 20.0);
+    on.render(&small_list(), size, 1.0, Color::BLACK, None)
+        .unwrap();
+    assert_eq!(layer_held(), 20 * 20 * 4);
+    on.set_retained_target(false);
+    on.render(&small_list(), size, 1.0, Color::BLACK, None)
+        .unwrap();
+    assert_eq!(
+        frame_of(&on),
+        (
+            DIRECT,
+            Some(DirectReason::Disabled),
+            SceneTargetState::Absent,
+            0
+        )
+    );
+    assert_eq!(
+        on.scene_ledger(),
+        (None, false),
+        "tắt cờ: bỏ R, hủy đăng ký"
+    );
+    assert_eq!(layer_held(), 0, "sổ phải nhận lại byte của R");
+    on.set_retained_target(true);
+    on.render(&small_list(), size, 1.0, Color::BLACK, None)
+        .unwrap();
+    assert_eq!(
+        frame_of(&on),
+        (FULL, None, SceneTargetState::Valid, 20 * 20 * 4)
+    );
+}
+
+/// Số đo (c) của E-D3a: cùng khung đi D (cờ tắt) và đi F (vẽ lên `R` + chép) ở 1920×1080 và 800×600;
+/// thời gian `render` p50/p95/p99 và `encode_ns`, thứ tự ABBA. Chạy tay:
+/// `cargo test --release -p macon-engine --lib retained_copy_cost -- --ignored --nocapture`.
+#[test]
+#[ignore = "bench: chạy tay ở bản release"]
+fn retained_copy_cost() {
+    use std::time::Instant as Clock;
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some((mut on, mut off)) = pair() else {
+        return;
+    };
+    on.set_profile_level(ProfileLevel::Timings);
+    off.set_profile_level(ProfileLevel::Timings);
+    eprintln!("adapter: {}", on.adapter_name());
+    for (w, h) in [(1920.0, 1080.0), (800.0, 600.0)] {
+        let size = Size::new(w, h);
+        let list = grid(6_000, 120);
+        let mut times: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
+        let mut encode: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
+        // Hâm nóng.
+        for r in [&mut on, &mut off] {
+            for _ in 0..3 {
+                r.render(&list, size, 1.0, Color::BLACK, None).unwrap();
+            }
+        }
+        for round in 0..40 {
+            // ABBA: thứ tự đổi mỗi vòng.
+            let order: [usize; 2] = if round % 2 == 0 { [0, 1] } else { [1, 0] };
+            for which in order {
+                let r = if which == 0 { &mut on } else { &mut off };
+                let started = Clock::now();
+                r.render(&list, size, 1.0, Color::BLACK, None).unwrap();
+                times[which].push(started.elapsed().as_secs_f64() * 1e3);
+                let stats = r.last_frame_stats();
+                encode[which].push(stats.encode_ns.unwrap_or(0) as f64 / 1e6);
+            }
+        }
+        assert_eq!(on.last_frame_stats().render_path, Some(FULL));
+        let pct = |v: &mut Vec<f64>, p: f64| {
+            v.sort_by(f64::total_cmp);
+            v[((v.len() - 1) as f64 * p).round() as usize]
+        };
+        for (which, name) in [(0, "F (R + chép)"), (1, "D")] {
+            let t = &mut times[which];
+            let e = &mut encode[which];
+            eprintln!(
+                "{w}x{h} {name}: render p50 {:.3} p95 {:.3} p99 {:.3} ms; encode p50 {:.3} ms",
+                pct(t, 0.5),
+                pct(t, 0.95),
+                pct(t, 0.99),
+                pct(e, 0.5)
+            );
+        }
+    }
+}

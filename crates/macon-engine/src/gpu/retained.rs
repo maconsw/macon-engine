@@ -1,9 +1,346 @@
 //! Render target bền vững `R` của một bộ vẽ (ADR 0017 QĐ-9, QĐ-9.1, QĐ-9.2; ADR 0015 QĐ-9; WP E-D3a).
 //!
-//! Bước này chỉ có máy trạng thái thuần (`policy`) và test của nó; bộ vẽ chưa dùng.
+//! [`Retained`] giữ máy trạng thái thuần ([`policy::SceneMachine`]), texture `R` khớp trạng thái (có
+//! texture ⇔ trạng thái khác Vắng) và liên kết với sổ cái bộ nhớ (cache `macon.scene_target`, loại
+//! `GpuLayer`, sàn hạn mức = byte của `R` khi giữ). Việc vẽ nằm ở `draw.rs` (`Gpu::draw_frame`): dựng
+//! instance, tính damage, chọn đường, rồi vẽ thẳng lên đích (D) hoặc vẽ lên `R` và chép sang đích (F).
+//!
+//! `R` mô tả bằng đúng các trường `TargetDesc` của ADR 0015 QĐ-7 (cỡ đích, định dạng đích, 1 mẫu, usage
+//! `RENDER_ATTACHMENT | TEXTURE_BINDING | COPY_SRC`) để WP-RT1 chuyển nó thành target `TargetOwner::Scene`
+//! của `TargetPool` mà không đổi máy trạng thái (`changes/E-D3.md` mục 2, A1).
+//!
+//! Chỉ bật qua `OffscreenConfig::with_retained_target`; tắt (mặc định, và mọi bộ vẽ cửa sổ) thì không có
+//! texture, không đăng ký byte nào, khung đi D y hệt trước.
 
-// Nối vào bộ vẽ ở commit sau (texture `R`, sổ cái, đường F).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod policy;
 #[cfg(test)]
 mod tests;
+
+use crate::memory::{CacheDesc, CacheError, CacheKind, CacheLink, MemoryLedger};
+use crate::profile::SceneTargetState;
+
+use policy::{Decision, FrameOutcome, SceneBudget, SceneCounters, SceneEvent, SceneMachine};
+
+/// Tên cache của `R` trong sổ cái bộ nhớ (bản thể 0, loại `GpuLayer`).
+pub(crate) const SCENE_TARGET_NAME: &str = "macon.scene_target";
+
+/// Texture `R` đang giữ.
+struct SceneTexture {
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    size: (u32, u32),
+}
+
+/// `R` của một bộ vẽ: máy trạng thái, texture và liên kết sổ cái.
+pub(crate) struct Retained {
+    machine: SceneMachine,
+    texture: Option<SceneTexture>,
+    /// Liên kết cache `macon.scene_target`; chỉ có khi cờ bật (hoặc `R` còn giữ ngay sau khi tắt).
+    memory: Option<CacheLink>,
+    /// Sổ đã gắn (`Gpu::attach_memory`), để đăng ký khi bật cờ.
+    ledger: Option<MemoryLedger>,
+    format: wgpu::TextureFormat,
+    /// Cờ damage rendering của bộ vẽ (`OffscreenConfig::with_retained_target`).
+    enabled: bool,
+    /// Quyết định của lần vẽ gần nhất, chờ kết cục (lỗi scope chỉ biết sau khi bộ vẽ lấy kết quả scope).
+    pending: Option<(Decision, bool)>,
+    /// Đã thấy device mất (sự kiện `DeviceLost` chỉ phát một lần).
+    lost_seen: bool,
+}
+
+impl Retained {
+    pub(crate) fn new(format: wgpu::TextureFormat) -> Self {
+        Self {
+            machine: SceneMachine::default(),
+            texture: None,
+            memory: None,
+            ledger: None,
+            format,
+            enabled: false,
+            pending: None,
+            lost_seen: false,
+        }
+    }
+
+    /// Bật/tắt damage rendering cho các khung sau (tắt: khung kế bỏ `R` rồi hủy đăng ký cache). Bật thì
+    /// đăng ký cache `macon.scene_target` vào sổ đã gắn (nếu có).
+    pub(crate) fn set_enabled(&mut self, enabled: bool) -> Result<(), CacheError> {
+        self.enabled = enabled;
+        if !enabled && self.machine.size().is_none() {
+            // Không còn `R` để bỏ ở khung kế: hủy đăng ký ngay.
+            self.memory = None;
+        }
+        self.link()
+    }
+
+    /// Đăng ký cache khi cờ bật và chưa đăng ký. Cờ tắt thì KHÔNG đăng ký: một cache `GpuLayer` thêm vào
+    /// sẽ chia lại hạn mức của pool viewport (trọng số), trái với "cờ tắt y như trước".
+    fn link(&mut self) -> Result<(), CacheError> {
+        if self.enabled
+            && self.memory.is_none()
+            && let Some(ledger) = &self.ledger
+        {
+            self.memory = Some(CacheLink::register(
+                ledger,
+                CacheDesc::new(SCENE_TARGET_NAME, CacheKind::GpuLayer),
+            )?);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// Trạng thái công khai của `R`.
+    pub(crate) fn state(&self) -> SceneTargetState {
+        self.machine.state()
+    }
+
+    /// Byte `R` đang giữ (0 khi Vắng).
+    pub(crate) fn bytes(&self) -> u64 {
+        self.machine.bytes()
+    }
+
+    pub(crate) fn counters(&self) -> SceneCounters {
+        self.machine.counters()
+    }
+
+    /// Chuyển sang sổ `ledger`: `R` đang giữ (byte ở sổ cũ) bị bỏ, hủy đăng ký ở sổ cũ, rồi đăng ký cache
+    /// `macon.scene_target` ở sổ mới nếu cờ bật.
+    pub(crate) fn attach(&mut self, ledger: &MemoryLedger) -> Result<(), CacheError> {
+        self.event(SceneEvent::LedgerChanged);
+        self.memory.take();
+        self.ledger = Some(ledger.share());
+        self.link()
+    }
+
+    /// Hạn mức của `R` trong sổ đã tụt dưới byte của nó.
+    pub(crate) fn over_quota(&self) -> bool {
+        let bytes = self.bytes();
+        bytes > 0
+            && self
+                .memory
+                .as_ref()
+                .is_some_and(|memory| memory.quota() < bytes)
+    }
+
+    /// Một sự kiện ngoài lượt chọn đường; texture khớp trạng thái mới ngay (thả `R` là thả texture).
+    /// Mọi sự kiện chỉ bỏ hoặc giữ `R` nên chỉ cần sổ cái (trả byte), không cần trần cứng.
+    pub(crate) fn event(&mut self, event: SceneEvent) {
+        let mut ledger = LedgerOnly {
+            outer: &mut NoBudget,
+            memory: self.memory.as_ref(),
+        };
+        self.machine.event(event, &mut ledger);
+        self.drop_texture_if_absent();
+    }
+
+    /// Bỏ `R` nếu hạn mức của nó trong sổ tụt dưới byte của nó (QĐ-9.1). Trả `true` nếu đã bỏ.
+    pub(crate) fn fit_to_quota(&mut self) -> bool {
+        if self.over_quota() {
+            self.event(SceneEvent::QuotaBelow);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Đầu khung cỡ `size`: mất device, hạn mức tụt, cờ tắt, đổi cỡ (QĐ-9.1). Trước khi dựng instance.
+    /// Mất device là sự kiện một lần (sườn lên): `R` cấp lại sau đó nằm trên device đã mất như mọi tài
+    /// nguyên khác của bộ vẽ, và khung lỗi theo đường lỗi sẵn có (bộ vẽ mới tạo lại tất cả).
+    pub(crate) fn begin_frame(&mut self, size: (u32, u32), device_lost: bool) {
+        self.settle_pending(false);
+        if device_lost && !self.lost_seen {
+            self.lost_seen = true;
+            self.event(SceneEvent::DeviceLost);
+        }
+        self.fit_to_quota();
+        let mut ledger = LedgerOnly {
+            outer: &mut NoBudget,
+            memory: self.memory.as_ref(),
+        };
+        // E-D3 chưa có pass đọc cảnh (backdrop).
+        self.machine
+            .begin_frame(self.enabled, false, size, &mut ledger);
+        self.drop_texture_if_absent();
+        // Cờ tắt và `R` đã bỏ: hủy đăng ký (sổ chia lại hạn mức như khi chưa bật).
+        if !self.enabled && self.machine.size().is_none() {
+            self.memory = None;
+        }
+    }
+
+    /// Chọn đường (QĐ-9.2) và tạo texture nếu vừa cấp `R`. `budget` là trần cứng và phép đuổi của bộ vẽ.
+    pub(crate) fn select(
+        &mut self,
+        device: &wgpu::Device,
+        input: policy::FrameInput,
+        budget: &mut impl SceneBudget,
+    ) -> Decision {
+        let mut ledger = LedgerOnly {
+            outer: budget,
+            memory: self.memory.as_ref(),
+        };
+        let decision = self.machine.select(input, &mut ledger);
+        if decision.reason == Some(crate::profile::DirectReason::NoBudget)
+            && let Some(memory) = &self.memory
+        {
+            memory.note_direct_no_budget();
+        }
+        self.sync_texture(device);
+        decision
+    }
+
+    /// Ghi nhận quyết định của lần vẽ vừa encode; kết cục chốt ở [`Retained::settle_pending`].
+    pub(crate) fn record(&mut self, decision: Decision, dropped: bool) {
+        self.settle_pending(false);
+        self.pending = Some((decision, dropped));
+    }
+
+    /// Chốt kết cục của lần vẽ đang chờ (`scope_error`: error scope báo lỗi trong lần thử).
+    pub(crate) fn settle_pending(&mut self, scope_error: bool) {
+        if let Some((decision, dropped)) = self.pending.take() {
+            self.machine.finish(
+                decision,
+                FrameOutcome {
+                    scope_error,
+                    dropped,
+                },
+            );
+        }
+    }
+
+    /// View của `R` (đường F); `None` khi Vắng.
+    pub(crate) fn view(&self) -> Option<&wgpu::TextureView> {
+        self.texture.as_ref().map(|t| &t.view)
+    }
+
+    /// Chép cả `R` sang `dst` (cùng cỡ, cùng định dạng, `dst` có `COPY_DST`) trong `encoder`.
+    pub(crate) fn copy_to(&self, encoder: &mut wgpu::CommandEncoder, dst: &wgpu::Texture) {
+        let Some(scene) = &self.texture else {
+            debug_assert!(false, "chép R khi R Vắng");
+            return;
+        };
+        encoder.copy_texture_to_texture(
+            scene.texture.as_image_copy(),
+            dst.as_image_copy(),
+            wgpu::Extent3d {
+                width: scene.size.0,
+                height: scene.size.1,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
+    /// Texture khớp trạng thái: Vắng ⇒ thả; có cỡ mà chưa có texture (vừa cấp) ⇒ tạo.
+    fn sync_texture(&mut self, device: &wgpu::Device) {
+        self.drop_texture_if_absent();
+        let Some(size) = self.machine.size() else {
+            return;
+        };
+        if self.texture.as_ref().is_some_and(|t| t.size == size) {
+            return;
+        }
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("scene target"),
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        self.texture = Some(SceneTexture {
+            texture,
+            view,
+            size,
+        });
+    }
+
+    fn drop_texture_if_absent(&mut self) {
+        if self.machine.size().is_none() && self.texture.is_some() {
+            #[cfg(test)]
+            super::lock::before_destroy();
+            self.texture = None;
+        }
+    }
+
+    /// Byte `R` đang giữ theo sổ (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn ledger_held(&self) -> Option<u64> {
+        self.memory.as_ref().map(CacheLink::held)
+    }
+
+    /// Có texture `R` không (chỉ test: kiểm bất biến "có texture ⇔ khác Vắng").
+    #[cfg(test)]
+    pub(crate) fn has_texture(&self) -> bool {
+        self.texture.is_some()
+    }
+}
+
+/// Móc test (luồng này): cấp `R` theo thứ tự "đặt trước ở sổ rồi mới kiểm trần cứng" (ADR 0017 7.5 hàng
+/// E-D3 (5)); kết quả phải như thứ tự chuẩn.
+#[cfg(test)]
+pub(crate) fn set_reserve_first(on: bool) {
+    policy::RESERVE_FIRST.with(|r| r.set(on));
+}
+
+/// Ngân sách rỗng cho sự kiện chỉ bỏ `R` (không cấp nên không cần trần cứng hay đuổi).
+struct NoBudget;
+
+impl SceneBudget for NoBudget {
+    fn hard_fits(&mut self, _bytes: u64) -> bool {
+        false
+    }
+    fn reserve(&mut self, _bytes: u64) -> bool {
+        false
+    }
+    fn release(&mut self, _bytes: u64) {}
+    fn evict_idle(&mut self) {}
+}
+
+/// Ngân sách của `Retained`: trần cứng và đuổi lấy từ `outer` (bộ vẽ), sổ cái qua liên kết của `R`.
+/// Không gắn sổ thì luôn cấp (như pool viewport chưa gắn sổ).
+struct LedgerOnly<'a, B: SceneBudget> {
+    outer: &'a mut B,
+    memory: Option<&'a CacheLink>,
+}
+
+impl<B: SceneBudget> SceneBudget for LedgerOnly<'_, B> {
+    fn hard_fits(&mut self, bytes: u64) -> bool {
+        self.outer.hard_fits(bytes)
+    }
+
+    fn reserve(&mut self, bytes: u64) -> bool {
+        let Some(memory) = self.memory else {
+            return true;
+        };
+        memory.set_min_bytes(bytes);
+        if memory.try_reserve(bytes).is_granted() {
+            true
+        } else {
+            memory.set_min_bytes(0);
+            false
+        }
+    }
+
+    fn release(&mut self, bytes: u64) {
+        if let Some(memory) = self.memory {
+            memory.release(bytes);
+            memory.set_min_bytes(0);
+        }
+    }
+
+    fn evict_idle(&mut self) {
+        self.outer.evict_idle();
+    }
+}

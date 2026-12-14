@@ -155,8 +155,19 @@ pub struct ResourceStats {
     /// Những gì đã bị bỏ vì giới hạn.
     pub diagnostics: Diagnostics,
     /// Byte GPU cố định/đang giữ do bộ vẽ ước tính (atlas mặt nạ + atlas màu RGBA 4 MiB, tạo lười khi
-    /// có glyph màu đầu tiên + texture viewport).
+    /// có glyph màu đầu tiên + texture viewport + render target bền vững `R` nếu đang giữ).
     pub gpu_bytes_held: u64,
+    /// Byte của render target bền vững `R` đang giữ (`rộng × cao × 4`; 0 khi không có). Đã gồm trong
+    /// `gpu_bytes_held`. `R` chỉ có khi bật `OffscreenConfig::with_retained_target` (ADR 0017 QĐ-9).
+    pub scene_target_bytes: u64,
+    /// Tổng số lần cấp `R` (texture mới) từ đầu.
+    pub scene_targets_created: u64,
+    /// Tổng số lần vẽ toàn khung lên `R` (đường `RenderPath::RetainedFull`, "gieo lại" `R`) từ đầu.
+    pub scene_seeds: u64,
+    /// Tổng số lần chép `R` sang đích từ đầu.
+    pub scene_copies: u64,
+    /// Tổng số lần vẽ đi đường thẳng vì không cấp được `R` (`DirectReason::NoBudget`) từ đầu.
+    pub direct_no_budget_frames: u64,
 }
 
 /// ƯỚC TÍNH byte của texture surface: `width × height × bytes_per_pixel × images`, với `images` =
@@ -269,6 +280,18 @@ impl Accounting {
             .saturating_add(live);
         let cpu_total = self.reserved_cpu.saturating_add(live);
         gpu_total <= self.budget.max_gpu_bytes && cpu_total <= self.budget.max_cpu_bytes
+    }
+
+    /// Render target bền vững `bytes` byte (ADR 0017 QĐ-9.1) có vừa trần GPU không, cùng mọi thứ đang cùng
+    /// tồn tại: phần giữ ngoài bộ vẽ, `gpu_held` (KHÔNG gồm chính `R`), instance của các lớp ngoài và
+    /// `used_here` byte instance của lớp chính. `R` chỉ tốn GPU nên không kiểm CPU.
+    pub(crate) fn scene_fits(&self, gpu_held: u64, used_here: u64, bytes: u64) -> bool {
+        self.reserved_gpu
+            .saturating_add(gpu_held)
+            .saturating_add(self.pending_instance)
+            .saturating_add(used_here)
+            .saturating_add(bytes)
+            <= self.budget.max_gpu_bytes
     }
 
     /// Phần giữ cố định (`gpu_held`: atlas + viewport + ƯỚC TÍNH surface) cộng phần giữ ngoài bộ vẽ đã vượt

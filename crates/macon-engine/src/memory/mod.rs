@@ -392,6 +392,10 @@ pub struct MemoryStats {
     pub caches_orphaned: u64,
     /// Số lần dùng handle không hợp lệ (sổ khác hoặc thế hệ cũ; cộng dồn).
     pub invalid_handle_uses: u64,
+    /// Số khung bộ vẽ của engine đi đường vẽ thẳng vì không cấp được render target bền vững `R` (trần cứng
+    /// hoặc hạn mức `GpuLayer` từ chối, kể cả sau khi đuổi và hỏi lại; ADR 0017 QĐ-12.3 bước 3). Cộng dồn
+    /// mọi bộ vẽ gắn sổ này.
+    pub direct_no_budget_frames: u64,
 }
 
 impl MemoryStats {
@@ -451,6 +455,7 @@ struct State {
     kinds: [KindState; KIND_COUNT],
     caches_orphaned: u64,
     invalid_handle_uses: u64,
+    direct_no_budget_frames: u64,
 }
 
 impl State {
@@ -464,6 +469,7 @@ impl State {
             kinds: [KindState::default(); KIND_COUNT],
             caches_orphaned: 0,
             invalid_handle_uses: 0,
+            direct_no_budget_frames: 0,
         };
         state.apply_limits();
         state
@@ -570,6 +576,19 @@ impl State {
         }
         self.caches_orphaned += removed as u64;
         removed
+    }
+
+    /// Đổi sàn hạn mức và chia lại hạn mức trong loại (API nội bộ cho cache của engine, QĐ-12.2: `R` khai
+    /// `min_bytes = bytes(R)`).
+    fn set_min_bytes(&mut self, cache: &CacheHandle, bytes: u64) {
+        if let Some(index) = self.checked(cache)
+            && let Some(entry) = self.slots[index].entry.as_mut()
+            && entry.min_bytes != bytes
+        {
+            entry.min_bytes = bytes;
+            let kind = entry.kind;
+            self.recompute(kind);
+        }
     }
 
     fn set_weight(&mut self, cache: &CacheHandle, weight: u32) {
@@ -743,6 +762,7 @@ impl State {
                 .collect(),
             caches_orphaned: self.caches_orphaned,
             invalid_handle_uses: self.invalid_handle_uses,
+            direct_no_budget_frames: self.direct_no_budget_frames,
         }
     }
 }
@@ -1000,6 +1020,28 @@ impl CacheLink {
 
     pub(crate) fn quota(&self) -> u64 {
         self.with(0, |s, h| s.quota(h))
+    }
+
+    /// Đổi sàn hạn mức của cache (chia lại hạn mức trong loại).
+    pub(crate) fn set_min_bytes(&self, bytes: u64) {
+        self.with((), |s, h| s.set_min_bytes(h, bytes));
+    }
+
+    /// Đếm một khung đi đường vẽ thẳng vì không cấp được `R` ([`MemoryStats::direct_no_budget_frames`]).
+    pub(crate) fn note_direct_no_budget(&self) {
+        self.with((), |s, _| {
+            s.direct_no_budget_frames = s.direct_no_budget_frames.saturating_add(1);
+        });
+    }
+
+    /// Byte đang giữ theo sổ (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> u64 {
+        self.with(0, |s, h| {
+            s.index(h)
+                .and_then(|i| s.slots[i].entry.as_ref())
+                .map_or(0, |e| e.held)
+        })
     }
 }
 
