@@ -204,7 +204,8 @@ fn segment_frame(
     let mut list = DisplayList::new();
     list.push_segment(segment.clone());
     t.begin(env((100, 100)));
-    let recorded = t.enter(segment, PixelBox::EVERYTHING);
+    // Clip thật như bộ vẽ đưa (luôn nằm trong đích).
+    let recorded = t.enter(segment, bx(0, 0, 100, 100));
     if recorded {
         t.leaf(ink);
         t.leave();
@@ -265,6 +266,43 @@ fn branches_recorded_in_a_dropped_frame_are_never_reused() {
         d.rects,
         vec![new_box],
         "đột biến: biên thiếu lọt sang khung sau"
+    );
+}
+
+/// Clip nén trong mục `Child`: clip không nén được (toạ độ âm, vượt `u32`, vd. `EVERYTHING`) không bao
+/// giờ bằng clip nào, kể cả chính nó: nhánh không được dùng lại và phép so tính như khác clip (cả nhánh,
+/// cũ ∪ mới), tức thận trọng chứ không sai.
+#[test]
+fn unpackable_clips_never_match() {
+    let c = pack_clip(bx(1, 2, 30, 40));
+    assert!(same_clip(c, c));
+    assert!(!same_clip(c, pack_clip(bx(1, 2, 30, 41))));
+    let everything = pack_clip(PixelBox::EVERYTHING);
+    assert_eq!(everything, UNMATCHED_CLIP);
+    assert!(!same_clip(everything, everything));
+    let negative = pack_clip(bx(-1, 0, 5, 5));
+    assert!(!same_clip(negative, negative));
+    let mut content = DisplayList::new();
+    content.push_rect(rect(0.0));
+    let segment = SegmentPrimitive::new(SegmentKey(1), content);
+    let mut list = DisplayList::new();
+    list.push_segment(segment.clone());
+    let ink = bx(10, 10, 30, 30);
+    let mut t = DamageTracker::default();
+    let mut damages = Vec::new();
+    for _ in 0..2 {
+        t.begin(env((100, 100)));
+        assert!(
+            t.enter(&segment, PixelBox::EVERYTHING),
+            "không được dùng lại"
+        );
+        t.leaf(Some(ink));
+        t.leave();
+        damages.push(t.finish(&list, FrameEvents::default()));
+    }
+    assert_eq!(
+        (damages[1].full, damages[1].rects.clone()),
+        (None, vec![ink])
     );
 }
 
