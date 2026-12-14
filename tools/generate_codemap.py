@@ -247,36 +247,43 @@ def _check_obj(obj, kind, where, errors):
     return True
 
 
+def _items(obj, key):
+    """`obj[key]` nếu là danh sách, ngược lại rỗng: chỉ duyệt trường đã đúng kiểu (sai kiểu đã ghi lỗi ở `_check_obj`)."""
+    v = obj.get(key)
+    return v if isinstance(v, list) else []
+
+
 def schema_errors(data):
-    """Danh sách lỗi schema của `docs/CODEMAP.json` (rỗng nếu đúng): khoá bắt buộc, không khoá lạ, kiểu, giá trị liệt kê."""
+    """Danh sách lỗi schema của `docs/CODEMAP.json` (rỗng nếu đúng): khoá bắt buộc, không khoá lạ, kiểu, giá trị liệt kê.
+    Không ném ngoại lệ với dữ liệu sai kiểu: trường lồng sai kiểu được ghi lỗi và không duyệt tiếp."""
     errors = []
     if not _check_obj(data, "root", "$", errors):
         return errors
     if data.get("schema_version") != SCHEMA_VERSION:
         errors.append(f"$.schema_version: cần {SCHEMA_VERSION}")
-    for i, s in enumerate(data.get("missing_docs") or []):
+    for i, s in enumerate(_items(data, "missing_docs")):
         if not isinstance(s, str):
             errors.append(f"$.missing_docs[{i}]: phải là chuỗi")
-    for i, u in enumerate(data.get("unmatched_integration_tests") or []):
+    for i, u in enumerate(_items(data, "unmatched_integration_tests")):
         _check_obj(u, "unmatched", f"$.unmatched_integration_tests[{i}]", errors)
-    for i, mod in enumerate(data.get("modules") or []):
+    for i, mod in enumerate(_items(data, "modules")):
         where = f"$.modules[{i}]"
         if not _check_obj(mod, "module", where, errors):
             continue
         for key in ("reexported_at_crate_root", "depends_on", "used_by"):
-            if isinstance(mod.get(key), list) and not all(isinstance(s, str) for s in mod[key]):
+            if not all(isinstance(s, str) for s in _items(mod, key)):
                 errors.append(f"{where}.{key}: phải là danh sách chuỗi")
-        for j, f in enumerate(mod.get("files") or []):
+        for j, f in enumerate(_items(mod, "files")):
             _check_obj(f, "file", f"{where}.files[{j}]", errors)
-        for j, a in enumerate(mod.get("api") or []):
+        for j, a in enumerate(_items(mod, "api")):
             _check_obj(a, "api", f"{where}.api[{j}]", errors)
-        for j, im in enumerate(mod.get("methods") or []):
+        for j, im in enumerate(_items(mod, "methods")):
             if _check_obj(im, "impl", f"{where}.methods[{j}]", errors):
-                for k, m in enumerate(im.get("methods") or []):
+                for k, m in enumerate(_items(im, "methods")):
                     _check_obj(m, "method", f"{where}.methods[{j}].methods[{k}]", errors)
         tests = mod.get("tests")
         if isinstance(tests, dict) and _check_obj(tests, "tests", f"{where}.tests", errors):
-            for j, t in enumerate(tests.get("integration") or []):
+            for j, t in enumerate(_items(tests, "integration")):
                 _check_obj(t, "integration", f"{where}.tests.integration[{j}]", errors)
     return errors
 

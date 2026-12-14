@@ -424,6 +424,26 @@ class Schema(unittest.TestCase):
     def test_non_object_root_is_reported(self):
         self.assertTrue(gc.schema_errors([]))
 
+    def test_list_fields_of_wrong_non_empty_type_are_errors_not_exceptions(self):
+        # hồi quy Codex codemap-r1: trường danh sách sai kiểu (khác rỗng) trả lỗi, không ném TypeError
+        cases = [
+            (lambda d: d.__setitem__("modules", 1), "$.modules"),
+            (lambda d: d.__setitem__("missing_docs", 3), "$.missing_docs"),
+            (lambda d: d.__setitem__("unmatched_integration_tests", {"a": 1}), "$.unmatched_integration_tests"),
+            (lambda d: d["modules"][0].__setitem__("files", "x"), ".files"),
+            (lambda d: d["modules"][0].__setitem__("api", {"k": 1}), ".api"),
+            (lambda d: d["modules"][1].__setitem__("methods", 5), ".methods"),
+            (lambda d: d["modules"][1]["methods"][0].__setitem__("methods", "m"), ".methods"),
+            (lambda d: d["modules"][0].__setitem__("depends_on", 7), ".depends_on"),
+            (lambda d: d["modules"][0]["tests"].__setitem__("integration", "y"), ".integration"),
+        ]
+        for change, where in cases:
+            with self.subTest(where=where):
+                data = self.valid()
+                change(data)
+                errs = gc.schema_errors(data)
+                self.assertTrue(any(where in e and "sai kiểu" in e for e in errs), errs)
+
 
 class SameModel(unittest.TestCase):
     def test_markdown_and_json_agree(self):
