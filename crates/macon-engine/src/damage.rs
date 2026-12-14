@@ -1294,6 +1294,8 @@ pub(crate) enum Mutation {
     MergeThresholdInverted,
     /// Gộp vùng: so trần đầu vào với số hình hợp lệ TRƯỚC khử trùng (bản lặp làm vượt trần).
     MergeCountsDuplicates,
+    /// Gộp vùng: pha K chọn cặp theo TỶ LỆ thừa (như pha ngưỡng) thay vì phần thừa tuyệt đối.
+    MergeCountByRatio,
 }
 
 #[cfg(test)]

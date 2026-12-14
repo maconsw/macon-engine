@@ -160,13 +160,20 @@ fn table() -> Vec<Case> {
             cfg(8, 1_000),
             vec![FRAME],
         ),
-        // A-B cách 2 px (thừa 20), B-C xa: K = 2 gộp cặp thừa ít nhất.
+        // Hai cặp, K = 3 (một lần gộp ở pha K): cặp nhỏ thừa 1 px (tỷ lệ 1/3 ≈ 33 %), cặp lớn thừa 60 px
+        // (tỷ lệ 60/3 660 ≈ 1,6 %). Pha K chọn cặp nhỏ (thừa TUYỆT ĐỐI ít nhất) dù tỷ lệ của nó cao hơn;
+        // chọn theo tỷ lệ thì gộp cặp lớn (đột biến `MergeCountByRatio`).
         (
-            "pha K: cặp thừa tuyệt đối nhỏ nhất",
+            "pha K: cặp thừa tuyệt đối nhỏ nhất, không theo tỷ lệ",
             FRAME,
-            vec![bx(60, 60, 70, 70), bx(12, 0, 22, 10), bx(0, 0, 10, 10)],
-            cfg(2, 0),
-            vec![bx(0, 0, 22, 10), bx(60, 60, 70, 70)],
+            vec![
+                bx(0, 0, 60, 30),
+                bx(0, 31, 60, 61),
+                bx(90, 90, 91, 91),
+                bx(92, 90, 93, 91),
+            ],
+            cfg(3, 0),
+            vec![bx(0, 0, 60, 30), bx(0, 31, 60, 61), bx(90, 90, 93, 91)],
         ),
         // A-B thừa 10/210 = 4,8 %; sau đó AB-C thừa 10/320 = 3,1 %: gộp dây chuyền.
         (
@@ -251,6 +258,23 @@ fn duplicates_do_not_push_the_input_over_the_cap() {
     let mut over = many.clone();
     over.push(bx(70, 70, 72, 72));
     assert_eq!(merge_regions(&over, FRAME, config), [bx(0, 0, 72, 72)]);
+}
+
+/// Pha K chọn theo phần thừa tuyệt đối: đột biến chọn theo tỷ lệ làm bảng ví dụ đỏ (ở dòng "pha K").
+#[test]
+fn table_catches_count_phase_by_ratio() {
+    let _m = Mutated::set(Mutation::MergeCountByRatio);
+    let failed: Vec<&str> = table()
+        .into_iter()
+        .filter(|(_, frame, input, config, expected)| {
+            merge_regions(input, *frame, *config) != *expected
+        })
+        .map(|(name, ..)| name)
+        .collect();
+    assert!(
+        failed.contains(&"pha K: cặp thừa tuyệt đối nhỏ nhất, không theo tỷ lệ"),
+        "đột biến pha K theo tỷ lệ không làm bảng đỏ: {failed:?}"
+    );
 }
 
 #[test]

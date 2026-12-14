@@ -132,7 +132,8 @@ pub(crate) fn merge_capped(
         let mut greedy = Greedy::new(&boxes);
         greedy.run(Phase::Waste(config.waste_pct.min(100)), usize::MAX, hooks);
         if !hooks.ignore_k {
-            greedy.run(Phase::Count, config.max_rects.max(1), hooks);
+            let by_ratio = hooks.count_by_ratio;
+            greedy.run(Phase::Count { by_ratio }, config.max_rects.max(1), hooks);
         }
         #[cfg(test)]
         KEY_EVALS.with(|n| n.set(n.get() + greedy.evals));
@@ -170,6 +171,7 @@ struct Hooks {
     keep_invalid: bool,
     inverted: bool,
     count_dups: bool,
+    count_by_ratio: bool,
 }
 
 impl Hooks {
@@ -183,6 +185,7 @@ impl Hooks {
             keep_invalid: mutated(Mutation::MergeKeepsInvalid),
             inverted: mutated(Mutation::MergeThresholdInverted),
             count_dups: mutated(Mutation::MergeCountsDuplicates),
+            count_by_ratio: mutated(Mutation::MergeCountByRatio),
         }
     }
 
@@ -213,8 +216,9 @@ fn clamp(r: PixelBox, frame: PixelBox, hooks: Hooks) -> Option<PixelBox> {
 enum Phase {
     /// Gộp cặp có tỷ lệ thừa nhỏ nhất khi tỷ lệ đó `<=` ngưỡng (phần trăm).
     Waste(u32),
-    /// Gộp cặp có phần thừa tuyệt đối nhỏ nhất khi còn hơn K nhóm.
-    Count,
+    /// Gộp cặp có phần thừa tuyệt đối nhỏ nhất khi còn hơn K nhóm. `by_ratio` chỉ bật dưới đột biến test
+    /// (chọn theo tỷ lệ như pha ngưỡng); ngoài test luôn `false`.
+    Count { by_ratio: bool },
 }
 
 /// Một nhóm: hình bao và diện tích của nó (tính sẵn).
@@ -263,9 +267,10 @@ impl Phase {
     /// Thứ tự của hai khoá trong pha này (tỷ lệ so bằng nhân chéo, chính xác).
     fn cmp(self, a: Key, b: Key) -> std::cmp::Ordering {
         match self {
-            Self::Waste(_) => (u128::from(a.waste) * u128::from(b.bbox))
-                .cmp(&(u128::from(b.waste) * u128::from(a.bbox))),
-            Self::Count => a.waste.cmp(&b.waste),
+            Self::Waste(_) | Self::Count { by_ratio: true } => (u128::from(a.waste)
+                * u128::from(b.bbox))
+            .cmp(&(u128::from(b.waste) * u128::from(a.bbox))),
+            Self::Count { by_ratio: false } => a.waste.cmp(&b.waste),
         }
     }
 
@@ -281,7 +286,7 @@ impl Phase {
                     lhs <= rhs
                 }
             }
-            Self::Count => live > k,
+            Self::Count { .. } => live > k,
         }
     }
 }
@@ -327,7 +332,7 @@ impl Greedy {
 
     /// Chạy một pha tới khi nó dừng; `k` chỉ dùng ở pha K.
     fn run(&mut self, phase: Phase, k: usize, hooks: Hooks) {
-        if self.live <= 1 || (matches!(phase, Phase::Count) && self.live <= k) {
+        if self.live <= 1 || (matches!(phase, Phase::Count { .. }) && self.live <= k) {
             return;
         }
         for i in 0..self.clusters.len() {

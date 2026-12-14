@@ -708,13 +708,21 @@ fn damage_rects_are_merged_but_px_stays_the_true_union() {
             "K = {k}: {} hình",
             damage.rects.len()
         );
+        let px = |x0, y0, x1, y1| PixelBox::new(x0, y0, x1, y1).expect("hình");
         let expected = match (k, waste_pct) {
             // Hình bao của 12 biên: x [0, 89), y [0, 80).
-            (1, _) | (_, 100) => vec![PixelBox::new(0, 0, 89, 80).expect("hình")],
-            (4, _) => {
-                assert_eq!(damage.rects.len(), 4, "K = 4");
-                damage.rects.clone()
-            }
+            (1, _) | (_, 100) => vec![px(0, 0, 89, 80)],
+            // Biên ô (cột c, hàng r) là [25c, 25c + 14) x [33r, 33r + 14). Ngưỡng 0 %: không cặp nào
+            // thừa 0, pha K gộp 8 lần cặp thừa tuyệt đối ít nhất. Hai ô kề ngang thừa 11 x 14 = 154 px,
+            // kề dọc 14 x 19 = 266 px; nhóm một hàng nối thêm ô kề ngang cũng thừa đúng 154 (khe 11 px).
+            // Hoà khoá theo chỉ số nhỏ nhất (dãy sắp theo x0 rồi y0: chỉ số 3c + r) nên gộp xong hàng 0,
+            // rồi hàng 1, rồi hai lần ở hàng 2: còn 4 nhóm.
+            (4, _) => vec![
+                px(0, 0, 89, 14),
+                px(0, 33, 89, 47),
+                px(0, 66, 64, 80),
+                px(75, 66, 89, 80),
+            ],
             // Ngưỡng 0 % và K đủ lớn: không gộp gì, đúng 12 hình trước gộp.
             _ => damage.raw.clone(),
         };
