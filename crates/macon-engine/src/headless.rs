@@ -920,6 +920,11 @@ impl HeadlessRunner {
     ///
     /// Trên `wasm32`, `TimeMode::Real` trả `Error::EventLoop` ngay (chưa hỗ trợ trên web, ADR 0018 E-W1): nó chờ
     /// bằng `Condvar`, chặn luồng. Vẽ cần `OffscreenRenderer`, cũng chưa có trên web.
+    ///
+    /// `TimeMode::Virtual` cũng còn một chỗ chờ `Condvar`: khi app chưa `exit`, `duration` là `None` và không còn
+    /// việc nào có mốc (hẹn, khung xin vẽ, sự kiện kịch bản), runner chờ `wake` từ luồng khác. Trên `wasm32` chỗ
+    /// đó có thể panic hoặc chặn luồng; trên web hãy đặt `duration` hoặc bảo đảm app gọi `exit`. Bỏ chỗ chờ này
+    /// là việc của E-W2 (scheduler hợp tác, ADR 0018 QĐ-4).
     pub fn run(self, app: impl App, on_frame: impl FnMut(&Image)) -> Result<(), Error> {
         let Self { config, script } = self;
         match config.time {

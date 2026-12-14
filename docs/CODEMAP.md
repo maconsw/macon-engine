@@ -297,12 +297,12 @@ Không thiếu `//!` trong các tệp được kiểm.
 - API (mục `pub` cấp tệp gốc `src/headless.rs`):
   - struct: `HeadlessConfig` L59, `HeadlessRunner` L899, `InputScript` L351
   - enum: `TimeMode` L37
-  - fn: `run` L946
+  - fn: `run` L951
   - const: `DEFAULT_MAX_EVENTS` L78, `MAX_SCRIPT_EVENTS` L85
 - Phương thức (`impl Type`):
   - `HeadlessConfig` (`src/headless.rs:87`): `new` L110, `with_scale_factor` L123, `with_time` L130, `with_duration` L137, `with_prefer_software` L144, `with_max_events` L151
   - `InputScript` (`src/headless.rs:436`): `new` L438, `push` L474, `with` L532, `type_text` L557, `with_key` L633, `with_ime_commit` L681, `len` L803, `is_empty` L808
-  - `HeadlessRunner` (`src/headless.rs:904`): `new` L906, `with_script` L914, `run` L923
+  - `HeadlessRunner` (`src/headless.rs:904`): `new` L906, `with_script` L914, `run` L928
 - `impl Trait for Type`:
   - `Waker for HeadlessWaker` (`src/headless.rs:166`): `wake`
   - `Pacer for RealPacer` (`src/headless.rs:187`): `now`, `wait`
