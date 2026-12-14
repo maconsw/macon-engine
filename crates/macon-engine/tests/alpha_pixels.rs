@@ -1,39 +1,36 @@
-//! T-α (ADR 0015 mục 7): test pixel offscreen về alpha, chạy TRƯỚC WP-ALPHA. Ghi nhận hành vi HIỆN TẠI.
+//! T-α (ADR 0015 mục 7) sau WP-ALPHA: test pixel offscreen về hợp đồng màu và alpha, theo KỲ VỌNG MỚI của
+//! ADR 0015 QĐ-8 (premultiplied tuyến tính bên trong, alpha thẳng ở biên `Image`). Trước WP-ALPHA tệp này ghi
+//! nhận hành vi cũ (kể cả lỗi `a²` ở viewport); nay mọi probe so với hợp đồng mới.
 //!
 //! Sáu ca của ADR, nền cha luôn đục (trừ ca 5 và 6, vốn kiểm chính giá trị đọc về nên nền trong suốt):
-//! 1. viewport nền trong suốt chứa hình `α = 0,5` (xác nhận hay bác lỗi `a²`);
+//! 1. viewport nền trong suốt chứa hình `α = 0,5` (lỗi `a²` đã sửa);
 //! 2. nền viewport `α = 0,5` (kèm một hình `α = 0,5` trên nền đó);
 //! 3. glyph mặt nạ và glyph màu, trong viewport và vẽ trực tiếp;
-//! 4. tint alpha của blit < 1 — **CHƯA ĐƯỢC TEST (tint < 1 chưa được test: chưa có API đặt opacity)**. Instance blit
-//!    của viewport ghi tint cố định `(1, 1, 1, 1)` (`gpu/draw.rs`), nên ca này chỉ kiểm tint đơn vị
-//!    (`case4_blit_tint_is_identity_today`); shader bỏ qua tint vẫn qua được. Chi tiết ở chú thích của ca 4;
+//! 4. tint alpha của blit < 1: KHÔNG cấu hình được qua API công khai (tint của instance blit là hằng
+//!    `(1, 1, 1, 1)`, chưa có API opacity), nên tệp này chỉ kiểm tint đơn vị
+//!    (`case4_blit_tint_is_identity`); tint `< 1` được đo trong crate qua móc chỉ-test
+//!    (`offscreen::tests::blit_tint_below_one_scales_premultiplied_rgba`);
 //! 5. `α = 0` ⇒ RGB = 0 (đo ở giá trị ĐỌC VỀ, xem "Đường đọc về" dưới đây);
-//! 6. `Image` đọc về là alpha thẳng đúng như `offscreen.rs:98` hứa (cũng đo ở giá trị đọc về).
+//! 6. `Image` đọc về là alpha thẳng đúng như `offscreen.rs` hứa (cũng đo ở giá trị đọc về).
 //!
 //! # Cách đọc
 //!
-//! Mỗi probe so pixel đo được với MỘT công thức tính từ màu vào, không dán số. Công thức dùng hai giá trị mô tả
-//! hai hợp đồng, cả hai in ra dòng `MEASURED t_alpha ...` để báo cáo:
+//! Mỗi probe so pixel đo được với MỘT công thức tính từ màu vào, không dán số. [`Expect`] mang hai giá trị:
 //!
-//! - `current`: hành vi của mã HÔM NAY (đang xanh);
-//! - `qd8`: hợp đồng premultiplied tuyến tính của ADR 0015 QĐ-8 (WP-ALPHA sẽ làm đúng).
+//! - `want`: hợp đồng QĐ-8 (test xanh khi và chỉ khi pixel khớp giá trị này trong `tol`);
+//! - `before`: hành vi TRƯỚC WP-ALPHA (trộn alpha thẳng, nhân hai lần ở viewport, giá trị xoá không nhân,
+//!   `Image` không đổi ở biên), chỉ để in và để chứng minh probe phân biệt được hai hợp đồng
+//!   ([`Expect::separation`] ≥ 15 mã ở mọi probe phân biệt).
 //!
-//! Chỗ hai hợp đồng cho cùng một kết quả thì hai giá trị bằng nhau. **WP-ALPHA chuyển** bằng cách đổi hằng
-//! [`ACTIVE`] sang [`Contract::Qd8`] (không phải viết lại công thức); đổi thì mọi probe `current != qd8` phải xanh
-//! theo kỳ vọng mới. Probe nào còn đỏ sau đó chưa chắc là shader: phải xét theo từng đường xử lý (dưới đây).
+//! Cả hai in ra dòng `MEASURED t_alpha ...` để báo cáo. Giá trị tính tay (mã thực, chưa làm tròn) ghi ở chú
+//! thích từng ca; test tự tính lại từ công thức, không dùng số trong chú thích.
 //!
 //! # Đường đọc về
 //!
-//! Ca 1-3 đo màu trộn trên nền cha đục (`α = 1` ở đích), nên chỉ phụ thuộc shader và blend state. Ca 5 và 6 đo
-//! chính giá trị đọc về với `α < 1`, nên kết quả phụ thuộc cả đường đọc về `OffscreenRenderer` → `Image` (chép
-//! nguyên byte từ target `Rgba8UnormSrgb`) và phép đổi CPU mà QĐ-8 đặt ở biên đó (giải mã sRGB, chia alpha, mã hoá
-//! sRGB). Vì vậy tên test của hai ca này nêu phép đo (`..._readback`), không nêu hợp đồng, và đổi [`ACTIVE`]
-//! sang [`Contract::Qd8`] chưa đủ để chúng xanh, và chúng không chỉ đo shader:
-//!
-//! - ca 5 (`clear alpha 0`): xanh theo QĐ-8 khi giá trị xoá được nhân alpha ở phía GPU HOẶC biên `Image` ép
-//!   `α = 0 ⇒ RGB = 0` trên CPU; probe này không phân biệt hai đường đó;
-//! - ca 6: texture HIỆN TẠI đã chứa giá trị đã nhân (ca 6 chỉ vẽ hình `α = 0,5` lên nền `(0,0,0,0)`), nên probe chỉ
-//!   xanh theo QĐ-8 khi biên `Image` đổi trên CPU (chia alpha); đổi shader không làm nó xanh.
+//! Ca 1-3 đo màu trộn trên nền cha đục (`α = 1` ở đích), nên chỉ phụ thuộc shader và blend state. Ca 5, 6 và
+//! các test đọc về nền trong suốt đo chính giá trị đọc về với `α < 1`, nên phụ thuộc cả biên `Image`: target
+//! `Rgba8UnormSrgb` chứa `enc(lin(C)·a)` (premultiplied tuyến tính, mã hoá khi ghi) và `OffscreenRenderer` đổi
+//! trên CPU (giải mã sRGB → chia alpha → mã hoá sRGB; `α = 0` ⇒ RGB = 0).
 //!
 //! # Ký hiệu
 //!
@@ -49,8 +46,7 @@
 //!   và alpha 8 bit (`a = 0,5` thành 128/255: sai 0,002);
 //! - đạo hàm của `enc` ở vùng giữa ≈ 250 mã trên đơn vị tuyến tính, nên 0,002 sai số tuyến tính ≈ 0,5 mã.
 //!
-//! Tổng từng ca ≤ 1,6 mã (ca 6 phục hồi từ giá trị đã nhân nên ≤ 2,2 mã), ngưỡng đặt 2 hoặc 3 mã, còn khoảng cách
-//! giữa hai hợp đồng ở mọi probe phân biệt là ≥ 15 mã (test tự kiểm: [`Expect::separation`]).
+//! Tổng từng ca ≤ 1,6 mã (ca 6 phục hồi từ giá trị đã nhân nên ≤ 2,2 mã), ngưỡng đặt 2 hoặc 3 mã.
 
 mod common;
 
@@ -61,20 +57,6 @@ use macon_engine::text::{TextStyle, TextSystem};
 
 const MONO: &[u8] = include_bytes!("fonts/MaconTestMono.ttf");
 const COLR_V0: &[u8] = include_bytes!("fonts/MaconTestColrV0.ttf");
-
-/// Hợp đồng alpha mà các test này kiểm.
-#[derive(Clone, Copy)]
-enum Contract {
-    /// Hành vi của mã hôm nay.
-    Current,
-    /// ADR 0015 QĐ-8: premultiplied tuyến tính bên trong, alpha thẳng ở biên `Image`.
-    // WP-ALPHA dùng biến thể này; giữ tới khi nó đổi `ACTIVE`.
-    #[allow(dead_code)]
-    Qd8,
-}
-
-/// **WP-ALPHA: đổi hằng này sang `Contract::Qd8`** khi áp QĐ-8 (và chỉ hằng này).
-const ACTIVE: Contract = Contract::Current;
 
 /// Cỡ ảnh của các ca hình (pixel, scale 1).
 const SIZE: Size = Size::new(64.0, 48.0);
@@ -124,11 +106,12 @@ fn codes(rgb: Rgb, alpha: f64) -> [f64; 4] {
     [enc(rgb[0]), enc(rgb[1]), enc(rgb[2]), alpha * 255.0]
 }
 
-/// Kỳ vọng của một probe theo hai hợp đồng.
+/// Kỳ vọng của một probe: hợp đồng QĐ-8 (`want`) và hành vi trước WP-ALPHA (`before`, chỉ để in và tự kiểm
+/// khoảng cách).
 struct Expect {
-    current: [f64; 4],
-    qd8: [f64; 4],
-    /// Ngưỡng (mã) cho cả hai hợp đồng của probe này.
+    before: [f64; 4],
+    want: [f64; 4],
+    /// Ngưỡng (mã) của probe này.
     tol: f64,
 }
 
@@ -136,15 +119,15 @@ impl Expect {
     /// Hai hợp đồng cho cùng một kết quả.
     fn same(want: [f64; 4], tol: f64) -> Self {
         Self {
-            current: want,
-            qd8: want,
+            before: want,
+            want,
             tol,
         }
     }
 
     /// Khoảng cách lớn nhất giữa hai hợp đồng trên một kênh (mã).
     fn separation(&self) -> f64 {
-        dist(&self.current, &self.qd8)
+        dist(&self.before, &self.want)
     }
 }
 
@@ -159,38 +142,52 @@ fn rounded(v: [f64; 4]) -> [f64; 4] {
     v.map(|x| (x * 10.0).round() / 10.0)
 }
 
-/// So `got` với kỳ vọng của hợp đồng [`ACTIVE`], in dòng `MEASURED` (cả hai hợp đồng) để báo cáo.
+/// So `got` với `want` (hợp đồng QĐ-8) trong `tol`; in dòng `MEASURED` (cả hành vi trước WP-ALPHA) để báo cáo.
 fn check(case: &str, probe: &str, got: [u8; 4], e: &Expect) {
     let got_f = got.map(f64::from);
-    let d_current = dist(&got_f, &e.current);
-    let d_qd8 = dist(&got_f, &e.qd8);
+    let d_before = dist(&got_f, &e.before);
+    let d_want = dist(&got_f, &e.want);
     let nearest = if e.separation() <= 2.0 * e.tol {
         "indistinguishable"
-    } else if d_current <= e.tol {
-        "current"
-    } else if d_qd8 <= e.tol {
+    } else if d_want <= e.tol {
         "qd8"
+    } else if d_before <= e.tol {
+        "before"
     } else {
         "neither"
     };
     eprintln!(
-        "MEASURED t_alpha {case} {probe}: got {got:?}; current {:?} (diff {d_current:.2}); qd8 {:?} (diff {d_qd8:.2}); \
+        "MEASURED t_alpha {case} {probe}: got {got:?}; qd8 {:?} (diff {d_want:.2}); before {:?} (diff {d_before:.2}); \
          separation {:.1}; tol {}; matches {nearest}",
-        rounded(e.current),
-        rounded(e.qd8),
+        rounded(e.want),
+        rounded(e.before),
         e.separation(),
         e.tol,
     );
-    let (name, want, d) = match ACTIVE {
-        Contract::Current => ("current", e.current, d_current),
-        Contract::Qd8 => ("qd8", e.qd8, d_qd8),
-    };
     assert!(
-        d <= e.tol,
-        "{case} {probe}: got {got:?}, contract `{name}` expects {:?} (diff {d:.2} > tol {})",
-        rounded(want),
+        d_want <= e.tol,
+        "{case} {probe}: got {got:?}, contract `qd8` expects {:?} (diff {d_want:.2} > tol {})",
+        rounded(e.want),
         e.tol
     );
+}
+
+/// Mọi pixel có alpha 0 phải có RGB 0 (hợp đồng biên `Image`); trả số pixel alpha 0 đã kiểm.
+fn assert_zero_alpha_has_zero_rgb(what: &str, image: &Image) -> usize {
+    let mut zero = 0;
+    for y in 0..image.height {
+        for x in 0..image.width {
+            let p = image.pixel(x, y);
+            if p[3] == 0 {
+                zero += 1;
+                assert_eq!(
+                    p, [0; 4],
+                    "{what}: pixel ({x}, {y}) alpha 0 nhưng RGB khác 0"
+                );
+            }
+        }
+    }
+    zero
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -250,13 +247,16 @@ const SHAPE: [u8; 3] = [250, 200, 60];
 
 /// (1) Viewport nền trong suốt chứa hình `α = 0,5`, trên nền cha đục.
 ///
-/// Texture viewport (sau khi vẽ hình `Cs, a` lên nền `(0,0,0,0)` bằng `ALPHA_BLENDING`) chứa `(Cs·a, a)`. Blit
-/// (`blit.wgsl:37-38`, `pipeline.rs:121`) lại là `ALPHA_BLENDING` với RGB lấy mẫu, tức nhân `a` lần nữa:
-/// - hiện tại: `Cs·a·a + Bd·(1 − a)`  (`a²`);
-/// - QĐ-8:     `Cs·a   + Bd·(1 − a)`.
+/// Texture viewport (sau khi vẽ hình `Cs, a` lên nền `(0,0,0,0)`) chứa `(Cs·a, a)` premultiplied. Blit ghép texel
+/// đó bằng blend premultiplied, không nhân `a` lần nữa:
+/// - QĐ-8 (`want`):  `Cs·a + Bd·(1 − a)`;
+/// - trước WP-ALPHA: `Cs·a·a + Bd·(1 − a)` (`a²`: blit trộn alpha thẳng lên texel đã nhân).
 ///
-/// Đối chứng: cùng hình vẽ TRỰC TIẾP lên nền cha phải ra `Cs·a + Bd·(1 − a)` ở cả hai hợp đồng (chứng minh công
-/// thức và ngưỡng đúng trước khi dùng chúng để kết luận về viewport).
+/// Tính tay (`Cs = lin(250, 200, 60)`, `Bd = lin(90, 130, 170)`, `a = 0,5`): `want` = (192,3; 169,7; 130,1),
+/// `before` = (146,6; 138,5; 127,0), alpha 255.
+///
+/// Đối chứng: cùng hình vẽ TRỰC TIẾP lên nền cha ra `Cs·a + Bd·(1 − a)` ở cả hai hợp đồng (chứng minh công thức
+/// và ngưỡng đúng trước khi dùng chúng để kết luận về viewport).
 #[test]
 fn case1_transparent_viewport_with_half_alpha_shape() {
     let _watchdog = common::watchdog!();
@@ -283,8 +283,8 @@ fn case1_transparent_viewport_with_half_alpha_shape() {
     let list = viewport(VP, Color::new(0.0, 0.0, 0.0, 0.0), content);
     let image = render(&mut r, &list, SIZE, clear);
     let expect = Expect {
-        current: codes(blend(cs, a * a, a, bd), 1.0),
-        qd8: codes(blend(cs, a, a, bd), 1.0),
+        before: codes(blend(cs, a * a, a, bd), 1.0),
+        want: codes(blend(cs, a, a, bd), 1.0),
         tol,
     };
     assert!(expect.separation() >= 15.0, "oracle không phân biệt được");
@@ -303,14 +303,15 @@ fn case1_transparent_viewport_with_half_alpha_shape() {
 
 /// (2) Nền viewport `α = 0,5` (nội dung rỗng), rồi thêm một hình `α = 0,5` trên nền đó.
 ///
-/// Probe A, chỉ nền: `ALPHA_BLENDING` xoá giữ nguyên RGB thẳng (`clear_value` KHÔNG nhân alpha) nên texture chứa
-/// `(Cb, 0,5)` thẳng và blit cho `Cb·0,5 + Bd·0,5`: ra đúng QĐ-8 (đúng nhờ trùng hợp: texture "thẳng", blit coi
-/// là thẳng). Hai hợp đồng cùng kết quả.
+/// Probe A, chỉ nền: giá trị xoá nhân alpha nên texture chứa `(Cb·0,5, 0,5)` premultiplied và blit cho
+/// `Cb·0,5 + Bd·0,5`. Trước WP-ALPHA ra cùng kết quả nhờ trùng hợp (texture "thẳng", blit trộn thẳng). Tính tay
+/// (`Cb = lin(10, 20, 30)`): (64,9; 95,3; 125,7).
 ///
-/// Probe B, hình `Cs, a = 0,5` trên nền đó (mở rộng của ca 2): hình trộn lên texel THẲNG nên
-/// `rgb = Cs·a + Cb·(1 − a)`, `α_t = a + 0,5·(1 − a)` (alpha trộn thật), rồi blit nhân `α_t` lên RGB thẳng:
-/// - hiện tại: `rgb·α_t + Bd·(1 − α_t)`, `rgb = Cs·a + Cb·(1 − a)`;
-/// - QĐ-8 (compositing premultiplied đúng): `Cs·a + Cb·ab·(1 − a) + Bd·(1 − α_t)`, `ab = 0,5` là alpha nền.
+/// Probe B, hình `Cs, a = 0,5` trên nền đó (mở rộng của ca 2), `α_t = a + ab·(1 − a)` = 0,75, `ab = 0,5`:
+/// - QĐ-8 (`want`, compositing premultiplied): `Cs·a + Cb·ab·(1 − a) + Bd·(1 − α_t)`; tính tay (`Cs` trắng):
+///   (191,9; 196,9; 204,0);
+/// - trước WP-ALPHA: `rgb·α_t + Bd·(1 − α_t)`, `rgb = Cs·a + Cb·(1 − a)` (texel thẳng, blit nhân `α_t`):
+///   (169,9; 175,9; 184,2).
 #[test]
 fn case2_half_alpha_viewport_background() {
     let _watchdog = common::watchdog!();
@@ -341,12 +342,12 @@ fn case2_half_alpha_viewport_background() {
     // Probe B: trong hình (cục bộ (24, 16) = pixel (32, 24)).
     let alpha_t = a + ab * (1.0 - a);
     let straight: Rgb = std::array::from_fn(|i| cs[i] * a + cb[i] * (1.0 - a));
-    let current = blend(straight, alpha_t, alpha_t, bd);
+    let before = blend(straight, alpha_t, alpha_t, bd);
     let premult_cb: Rgb = std::array::from_fn(|i| cs[i] * a + cb[i] * ab * (1.0 - a));
-    let qd8: Rgb = std::array::from_fn(|i| premult_cb[i] + bd[i] * (1.0 - alpha_t));
+    let want: Rgb = std::array::from_fn(|i| premult_cb[i] + bd[i] * (1.0 - alpha_t));
     let expect = Expect {
-        current: codes(current, 1.0),
-        qd8: codes(qd8, 1.0),
+        before: codes(before, 1.0),
+        want: codes(want, 1.0),
         tol,
     };
     assert!(expect.separation() >= 15.0, "oracle không phân biệt được");
@@ -422,7 +423,8 @@ fn full_canvas() -> Rect {
 ///
 /// Màu nguồn `Cs` của glyph không dán số: lần vẽ `α = 1` trực tiếp cho pixel phủ kín (bên trong glyph, 3x3 giống
 /// hệt nhau, trong `slack` mã quanh màu danh nghĩa `nominal` của font); với `α = 1` trên nền đục cả hai hợp đồng
-/// cho đúng `enc(Cs)`, nên `Cs = lin(pixel đó)`. Rồi `α = 0,5` được tính bằng công thức từ `Cs` đó.
+/// cho đúng `enc(Cs)`, nên `Cs = lin(pixel đó)`. Rồi `α = 0,5` được tính bằng công thức từ `Cs` đó:
+/// `want` = `Cs·a + Bd·(1 − a)` cả trực tiếp lẫn trong viewport; `before` (viewport) = `Cs·a² + Bd·(1 − a)`.
 fn glyph_case(name: &str, font: &[u8], glyph: &str, nominal: [u8; 3], slack: u8) {
     let _watchdog = common::watchdog!();
     let Some(mut r) = renderer() else { return };
@@ -468,25 +470,27 @@ fn glyph_case(name: &str, font: &[u8], glyph: &str, nominal: [u8; 3], slack: u8)
     );
     let in_viewport = render_text(&mut r, &mut text, &list, clear);
     let expect = Expect {
-        current: codes(blend(source, a * a, a, bd), 1.0),
-        qd8: codes(blend(source, a, a, bd), 1.0),
+        before: codes(blend(source, a * a, a, bd), 1.0),
+        want: codes(blend(source, a, a, bd), 1.0),
         tol,
     };
     assert!(expect.separation() >= 15.0, "oracle không phân biệt được");
     check(name, "viewport alpha 0.5", in_viewport.pixel(x, y), &expect);
 }
 
-/// (3a) Glyph mặt nạ: pixel phủ kín cho `rgb = C`, `α = a`. Trực tiếp đúng `C·a + Bd·(1 − a)`; trong viewport
-/// nền trong suốt texture chứa `(C·a, a)` rồi blit nhân `a` lần nữa (cùng cơ chế ca 1).
+/// (3a) Glyph mặt nạ: pixel phủ kín ra `(C·a, a)` premultiplied. Trực tiếp và trong viewport nền trong suốt đều
+/// `C·a + Bd·(1 − a)`. Tính tay (`C` trắng, `a = 0,5`, nền `PARENT`): `want` = (195,9; 205,2; 218,0); `before` ở
+/// viewport (nhân `a` hai lần) = (149,1; 162,1; 179,0).
 #[test]
 fn case3_mask_glyph_direct_and_in_viewport() {
     glyph_case("case3 mask", MONO, "G", [255, 255, 255], 0);
 }
 
 /// (3b) Glyph màu (COLR v0 tổng hợp: hộp đỏ 900x900 em, hộp xanh lam ở giữa `200..700`, xem
-/// `tests/fonts/synth_color_fonts.py`): pixel phủ kín của hộp xanh lam gần `(0, 0, 255)` (bộ vẽ glyph màu cho lệch vài mã, xem `slack`); `Cs` lấy từ chính pixel đó ở `α = 1`. `α` là độ mờ của màu
-/// chữ. Shader chữ màu bỏ nhân, giải mã sRGB rồi xuất `(rgb, a)` thẳng, trộn `ALPHA_BLENDING`: trực tiếp đúng; trong
-/// viewport nền trong suốt cũng nhân `a` hai lần.
+/// `tests/fonts/synth_color_fonts.py`): pixel phủ kín của hộp xanh lam gần `(0, 0, 255)` (bộ vẽ glyph màu cho
+/// lệch vài mã, xem `slack`); `Cs` lấy từ chính pixel đó ở `α = 1`. `α` là độ mờ của màu chữ. Shader chữ màu bỏ
+/// nhân (sRGB mã hoá), giải mã sRGB rồi nhân alpha tuyến tính: trực tiếp và trong viewport đều `Cs·a + Bd·(1 − a)`.
+/// Tính tay với `Cs` danh nghĩa `(0, 0, 255)`: `want` = (63,9; 93,9; 218,0); `before` ở viewport = (63,9; 93,9; 179,0).
 #[test]
 fn case3_color_glyph_direct_and_in_viewport() {
     glyph_case("case3 color", COLR_V0, "\u{E000}", [0, 0, 255], 12);
@@ -495,24 +499,18 @@ fn case3_color_glyph_direct_and_in_viewport() {
 // ---------------------------------------------------------------------------------------------
 // Ca 4.
 
-/// (4) Tint alpha của blit < 1: **CHƯA ĐƯỢC TEST**. Ca ADR 0015 mục 7 đòi đo tint `< 1`, nhưng test này chỉ
-/// khẳng định tint đơn vị; một shader bỏ qua tint vẫn qua test này. Không thêm được ca `0 < t < 1` ở cấp pipeline
-/// mà không sửa mã sản phẩm: tint ghi cứng trong `gpu/draw.rs` và mọi pipeline/instance của blit là riêng tư
-/// trong crate (xem dưới), nên chỉ WP đưa opacity vào mới làm được.
+/// (4) Tint alpha của blit < 1. **Không cấu hình được qua API công khai**: instance blit của viewport ghi tint
+/// cố định (`BLIT_TINT` = `(1, 1, 1, 1)` trong `gpu/draw.rs`) và không có API nào đặt opacity cho viewport hay
+/// lớp, nên test tích hợp này chỉ khẳng định tint ĐƠN VỊ (blit viewport đục trả đúng màu nội dung từng kênh,
+/// `T·1 + Bd·0`; đây cũng là điều kiện để ca 1 quy lỗi `a²` cũ cho texture chứ không cho tint).
 ///
-/// KHÔNG quan sát được bằng pixel qua API công khai hôm nay: instance blit của viewport ghi tint cố định
-/// `(1, 1, 1, 1)` (`gpu/draw.rs`, `write_floats` của `Primitive::Viewport`) và không có API nào đặt opacity cho
-/// viewport hay lớp. Tint `a < 1` chỉ có shader (`blit.wgsl`), không có đường dẫn tới nó. Test này thay vào đó
-/// ghi nhận phần đo được: tint HIỆN LÀ đơn vị (blit viewport đục trả đúng màu nội dung, từng kênh, cả
-/// `Cs·1 + Bd·0`); đây là điều kiện để ca 1 kết luận `a²` đến từ texture mà không phải từ tint.
-///
-/// Kỳ vọng cho tint `t < 1` (chưa chạy được, ghi để WP đưa opacity vào dùng): QĐ-8 nhân CẢ RGBA của texel
-/// premultiplied với `t`, rồi blend premultiplied: `T·t + Bd·(1 − Ta·t)`, `T`/`Ta` là texel premultiplied.
-/// Hiện tại shader nhân tint rồi blend alpha thẳng: `T·t·(Ta·t) + Bd·(1 − Ta·t)`. Hai biểu thức khác nhau ở thừa
-/// số `Ta·t` trên RGB, nên khi opacity xuất hiện cần một test trong crate (truy cập pipeline nội bộ) hoặc API công
-/// khai đưa opacity; xem báo cáo T-α.
+/// Tint `t < 1` được đo trong crate (`offscreen::tests::blit_tint_below_one_scales_premultiplied_rgba`, chạy
+/// trong `cargo test --workspace`) qua móc chỉ-test `set_test_blit_tint`, cùng shader, blend và đường đọc về:
+/// QĐ-8 nhân CẢ RGBA của texel premultiplied với `t` rồi blend premultiplied, `T·t + Bd·(1 − Ta·t)`, với
+/// `t` ∈ {1; 0,5; 0}. Móc đó không phải cấu hình hợp lệ của người dùng; khi có API opacity, ca này phải chuyển
+/// sang API đó.
 #[test]
-fn case4_blit_tint_is_identity_today() {
+fn case4_blit_tint_is_identity() {
     let _watchdog = common::watchdog!();
     let Some(mut r) = renderer() else { return };
     let clear = color(PARENT, 1.0);
@@ -542,10 +540,10 @@ fn case4_blit_tint_is_identity_today() {
 
 /// (5) `α = 0` ⇒ RGB = 0 ở giá trị đọc về (đo cả đường đọc về, không chỉ shader: xem phần "Đường đọc về" đầu tệp).
 ///
-/// Xoá nền bằng màu `C` với `α = 0`: `clear_value` giữ RGB thẳng (`gpu/instance.rs`, `clear_value`), nên hiện tại
-/// pixel đọc về là `(enc(lin(C)), 0) = (C, 0)`. QĐ-8: giá trị xoá nhân alpha và `Image` đọc về có `α = 0 ⇒ RGB = 0`.
-/// Đồng thời: viewport nền `α = 0` (màu `C`, nội dung rỗng) trên nền cha đục không được đóng góp gì ở cả hai hợp
-/// đồng (`Cs·0 + Bd·1`).
+/// Xoá nền bằng màu `C` với `α = 0`: QĐ-8 nhân alpha vào giá trị xoá và biên `Image` ép `α = 0 ⇒ RGB = 0`, nên đọc
+/// về `(0, 0, 0, 0)` (`want`). Trước WP-ALPHA giá trị xoá giữ RGB thẳng nên đọc về `(C, 0)` = (255, 128, 64, 0).
+/// Đồng thời: viewport nền `α = 0` (màu `C`, nội dung rỗng) trên nền cha đục không đóng góp gì ở cả hai hợp đồng
+/// (`Cs·0 + Bd·1` = `PARENT`).
 #[test]
 fn case5_zero_alpha_readback() {
     let _watchdog = common::watchdog!();
@@ -553,14 +551,17 @@ fn case5_zero_alpha_readback() {
     let c = [255_u8, 128, 64];
     // Ngưỡng 1: `enc(lin(c)) = c` đúng tới làm tròn của một lần ghi.
     let image = render(&mut r, &DisplayList::new(), SIZE, color(c, 0.0));
-    let current = [f64::from(c[0]), f64::from(c[1]), f64::from(c[2]), 0.0];
     let expect = Expect {
-        current,
-        qd8: [0.0; 4],
+        before: [f64::from(c[0]), f64::from(c[1]), f64::from(c[2]), 0.0],
+        want: [0.0; 4],
         tol: 1.0,
     };
     assert!(expect.separation() >= 15.0, "oracle không phân biệt được");
     check("case5", "clear alpha 0", image.pixel(32, 24), &expect);
+    assert_eq!(
+        assert_zero_alpha_has_zero_rgb("case5 clear", &image),
+        (image.width * image.height) as usize
+    );
 
     let bd = lin3(PARENT);
     let list = viewport(VP, color(c, 0.0), DisplayList::new());
@@ -576,12 +577,12 @@ fn case5_zero_alpha_readback() {
 // ---------------------------------------------------------------------------------------------
 // Ca 6.
 
-/// (6) `Image` đọc về là alpha THẲNG như `offscreen.rs:98` hứa (`Image`: "alpha thẳng, không nhân trước").
+/// (6) `Image` đọc về là alpha THẲNG như `offscreen.rs` hứa (`Image`: "alpha thẳng, không nhân trước").
 /// Phép đo gồm đường đọc về và biên CPU của `Image`, không chỉ shader (xem phần "Đường đọc về" đầu tệp).
 ///
-/// Hình `C`, `a = 0,5` vẽ lên nền trong suốt `(0,0,0,0)`: `ALPHA_BLENDING` ghi `(lin(C)·a, a)` vào target sRGB,
-/// và `read_back` chép nguyên byte. Hiện tại `Image` chứa `(enc(lin(C)·a), a·255)`: đã nhân trước (mã tối hơn `C`),
-/// trái với lời hứa. QĐ-8: biên đổi trên CPU (giải mã, chia alpha, mã hoá) nên đọc về `(C, a·255)`.
+/// Hình `C` = (230, 180, 120), `a = 0,5` vẽ lên nền trong suốt `(0,0,0,0)`: target sRGB chứa `enc(lin(C)·a)`
+/// (premultiplied), biên đổi trên CPU (giải mã, chia alpha, mã hoá) nên đọc về `(C, a·255)` = (230, 180, 120,
+/// 127,5) (`want`). Trước WP-ALPHA `Image` chứa nguyên byte đã nhân: (168,8; 131,3; 86,4; 127,5).
 ///
 /// Ngưỡng của hợp đồng QĐ-8 là 3 mã: phục hồi `C` từ giá trị đã lượng tử 8 bit và nhân trước (sai số khuếch đại
 /// `1/a = 2` lần: làm tròn 0,5 mã trên màu đã nhân ≈ 0,7 mã sau khi chia, alpha 8 bit ≈ 0,4 mã, làm tròn cuối
@@ -596,8 +597,8 @@ fn case6_half_alpha_readback() {
     let image = render(&mut r, &list, SIZE, Color::new(0.0, 0.0, 0.0, 0.0));
     let premult: Rgb = std::array::from_fn(|i| lin(f64::from(c[i])) * a);
     let expect = Expect {
-        current: codes(premult, a),
-        qd8: [f64::from(c[0]), f64::from(c[1]), f64::from(c[2]), a * 255.0],
+        before: codes(premult, a),
+        want: [f64::from(c[0]), f64::from(c[1]), f64::from(c[2]), a * 255.0],
         tol: 3.0,
     };
     assert!(expect.separation() >= 15.0, "oracle không phân biệt được");
