@@ -5,7 +5,9 @@ Không phải parser Rust: quét văn bản đã che comment/chuỗi, theo luậ
   - `mask`: thay nội dung comment (`//`, `/* */` lồng nhau, doc comment), chuỗi (thường, byte, raw `r#"..."#`) và
     ký tự (`'{'`) bằng dấu cách; giữ độ dài và xuống dòng nên vị trí và số dòng không đổi. Lifetime `'a` giữ nguyên.
   - `strip_cfg_test`: xoá (thành khoảng trắng) mục, câu lệnh hay trường đứng sau đúng `#[cfg(test)]`: `mod`, `use`,
-    `fn`, `impl`, câu lệnh, trường struct. `cfg(not(test))`, `cfg(any(test, ..))` giữ nguyên.
+    `fn`, `impl`, câu lệnh, trường struct. Điểm kết thúc theo loại: `use`/`type`/`const`/`static`/`let` tới `;` ở mức
+    0 (biểu thức khởi tạo có khối `{ }` vẫn bị xoá hết); mục có khối tới `}` của khối. `cfg(not(test))`,
+    `cfg(any(test, ..))` giữ nguyên.
   - `paths_in`: mọi đường dẫn: lá của cây `use` (nhóm `{}`, `as`, `*`, `self`) và `a::b` trong biểu thức.
   - `Crate`: cây module dựng từ khai báo `mod x;` bắt đầu ở `lib.rs`: `foo.rs` + thư mục `foo/` (không cần
     `foo/mod.rs`), `foo/mod.rs`, `mod x;` lồng trong `mod m { }`, `#[path = ".."]` (cả ra ngoài `src/`). Tệp dưới
@@ -143,8 +145,11 @@ _QUALS = r"(?:(?:const|async|unsafe|safe|default|extern(?:\s*\"[^\"]*\")?)\s+)*"
 _VIS = r"pub(?:\s*\([^)]*\))?"
 _ITEM_HEAD = re.compile(
     r"\s*(?:" + _VIS + r"\s+)?" + _QUALS
-    + r"(?:(?:fn|impl|struct|enum|union|mod|use|trait|type|const|static)\b|macro_rules\s*!|extern\s+crate\b)"
+    + r"(?:(?P<kind>fn|impl|struct|enum|union|mod|use|trait|type|const|static|let)\b|macro_rules\s*!"
+    + r"|(?P<ext>extern\s+crate)\b)"
 )
+# Mục/câu luôn kết thúc bằng `;` (biểu thức khởi tạo có thể chứa khối `{ }`): `const N = if a { 1 } else { 2 };`.
+_SEMI_KINDS = ("use", "type", "const", "static", "let")
 _BRACKETS = re.compile(r"[()\[\]{};,]")
 
 
@@ -158,9 +163,14 @@ def _skip_attr(text, k):
     return len(text)
 
 
-def _item_end(text, j, item):
-    """Cuối mục/câu/trường bắt đầu tại `j`: `;` ở mức 0, `}` đưa về mức 0, ngoặc đóng của khối bao (không lấy),
-    và với câu/trường (không phải mục) cả `,` ở mức 0."""
+def _item_end(text, j, item, semi=False):
+    """Cuối mục/câu/trường bắt đầu tại `j`, theo loại:
+      - `semi` (`use`/`type`/`const`/`static`/`let`): `;` ở mức 0 của mọi loại ngoặc (khối `{ }` trong biểu thức
+        khởi tạo không kết thúc mục);
+      - mục có khối (`fn`/`impl`/`mod`/`struct`/`enum`/`trait`/`union`/`macro_rules!`): `;` ở mức 0 hoặc `}` đưa về
+        mức 0;
+      - câu/trường khác (không phải mục): như mục có khối, thêm `,` ở mức 0.
+    Gặp ngoặc đóng của khối bao (mức 0) thì dừng trước nó (không lấy), để không xoá mã ngoài mục."""
     depth = 0
     for m in _BRACKETS.finditer(text, j):
         c = m.group()
@@ -170,9 +180,9 @@ def _item_end(text, j, item):
             if depth == 0:
                 return m.start()
             depth -= 1
-            if depth == 0 and c == "}":
+            if depth == 0 and c == "}" and not semi:
                 return m.end()
-        elif depth == 0 and (c == ";" or (c == "," and not item)):
+        elif depth == 0 and (c == ";" or (c == "," and not item and not semi)):
             return m.end()
     return len(text)
 
@@ -190,7 +200,9 @@ def strip_cfg_test(text):
             if not a:
                 break
             j = _skip_attr(text, a.end() - 1)
-        e = _item_end(text, j, bool(_ITEM_HEAD.match(text, j)))
+        head = _ITEM_HEAD.match(text, j)
+        semi = bool(head) and (head.group("kind") in _SEMI_KINDS or bool(head.group("ext")))
+        e = _item_end(text, j, bool(head) and head.group("kind") != "let", semi)
         out += [text[last:m.start()], _blank(text[m.start():e])]
         last = i = e
     out.append(text[last:])

@@ -97,6 +97,30 @@ class CfgTest(unittest.TestCase):
         self.assertIn("crate::a", out)
         self.assertIn("crate::b", out)
 
+    def test_test_only_const_static_and_let_with_several_blocks_removed_entirely(self):
+        # hồi quy Codex codemap-r1: điểm kết thúc theo loại mục; `}` đầu tiên không kết thúc `const`/`static`/`let`
+        text = (
+            "#[cfg(test)]\nconst N: usize = if true { 1 } else { crate::a::N };\n"
+            "#[cfg(test)]\nstatic S: X = X { v: 1 }.with(crate::b::Y);\n"
+            "fn f() {\n    #[cfg(test)]\n    let v = match k { 0 => { 1 } _ => { crate::c::g() } };\n    crate::e::run();\n}\n"
+            "#[cfg(test)]\npub(crate) type T = [u8; { 2 }];\nconst M: usize = crate::d::M;\n"
+        )
+        out = self.strip(text)
+        for gone in ("crate::a", "crate::b", "crate::c", "else", "with", "match"):
+            self.assertNotIn(gone, out)
+        self.assertIn("crate::d", out)
+        self.assertIn("crate::e", out)
+        self.assertEqual(out.count("\n"), text.count("\n"))
+
+    def test_block_items_still_end_at_their_block(self):
+        out = self.strip("#[cfg(test)]\nfn t() -> [u8; 2] { [0; 2] }\nuse crate::a::A;\n#[cfg(test)]\nstruct P(u8);\nuse crate::b::B;\n")
+        self.assertIn("crate::a", out)
+        self.assertIn("crate::b", out)
+
+    def test_semicolon_item_never_strips_past_its_enclosing_block(self):
+        out = self.strip("fn f() { #[cfg(test)] let x = 1 }\nuse crate::a::A;\n")  # thiếu `;` (mã sai): dừng ở `}`
+        self.assertIn("crate::a", out)
+
     def test_file_level_cfg_test(self):
         self.assertTrue(rs.file_is_cfg_test(rs.mask("//! Doc.\n#![cfg(test)]\nuse crate::a::A;\n")))
         self.assertFalse(rs.file_is_cfg_test(rs.mask("//! Doc.\n#![forbid(unsafe_code)]\n")))
