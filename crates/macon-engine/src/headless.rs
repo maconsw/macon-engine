@@ -10,7 +10,7 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::error::Error;
 use crate::geometry::{Color, Size};
@@ -26,8 +26,8 @@ use crate::runtime::input::{
 };
 use crate::runtime::loop_state::{Commands, LoopState, apply_pressure, settle};
 use crate::runtime::scheduler::{Proxy, TimerKind, Timers, Waker};
-use crate::runtime::time::{Clock, ManualClock, SystemClock};
 use crate::text::TextSystem;
+use crate::time::{Clock, Instant, ManualClock, SystemClock};
 
 /// Nhịp tối thiểu giữa hai khung khi app dùng `RedrawMode::Continuous` (danh nghĩa 60 Hz).
 const CONTINUOUS_INTERVAL: Duration = Duration::from_micros(16_667);
@@ -917,9 +917,20 @@ impl HeadlessRunner {
     }
 
     /// Chạy `app` như [`run`], kèm kịch bản đã đặt.
+    ///
+    /// Trên `wasm32`, `TimeMode::Real` trả `Error::EventLoop` ngay (chưa hỗ trợ trên web, ADR 0018 E-W1): nó chờ
+    /// bằng `Condvar`, chặn luồng. Vẽ cần `OffscreenRenderer`, cũng chưa có trên web.
+    ///
+    /// `TimeMode::Virtual` cũng còn một chỗ chờ `Condvar`: khi app chưa `exit`, `duration` là `None` và không còn
+    /// việc nào có mốc (hẹn, khung xin vẽ, sự kiện kịch bản), runner chờ `wake` từ luồng khác. Trên `wasm32` chỗ
+    /// đó có thể panic hoặc chặn luồng; trên web hãy đặt `duration` hoặc bảo đảm app gọi `exit`. Bỏ chỗ chờ này
+    /// là việc của E-W2 (scheduler hợp tác, ADR 0018 QĐ-4).
     pub fn run(self, app: impl App, on_frame: impl FnMut(&Image)) -> Result<(), Error> {
         let Self { config, script } = self;
         match config.time {
+            TimeMode::Real if cfg!(target_arch = "wasm32") => {
+                Err(Error::EventLoop(crate::error::WEB_UNSUPPORTED.into()))
+            }
             TimeMode::Real => drive(config, script, app, on_frame, &RealPacer),
             TimeMode::Virtual => drive(
                 config,

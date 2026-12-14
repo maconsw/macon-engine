@@ -22,7 +22,8 @@
 //! - [`graphics`]: phần CPU của đồ họa 2D (giải mã ảnh, path, gradient); chưa có trong `Primitive`
 //!   nên chưa vẽ được qua display list.
 //! - [`scheduler`]: hẹn giờ và `Proxy` để luồng nền đánh thức vòng lặp.
-//! - [`time`]: đồng hồ của vòng lặp.
+//! - [`time`]: đồng hồ của vòng lặp và kiểu [`time::Instant`] dùng chung cho mọi host (native là
+//!   `std::time::Instant`, wasm32 là `web_time::Instant`; ADR 0018 QĐ-2).
 //! - [`input`]: kiểu input thô (phím, chuột, cuộn).
 //! - [`clipboard`]: lỗi và giới hạn của clipboard văn bản (`Context::set_clipboard_text`,
 //!   `Context::request_clipboard_text`).
@@ -157,7 +158,8 @@ pub mod offscreen;
 pub mod platform;
 pub mod profile;
 mod runtime;
-pub use runtime::{clipboard, input, scheduler, time};
+pub use runtime::{clipboard, input, scheduler};
+pub mod time;
 
 mod resource;
 pub use resource::{Diagnostics, ResourceBudget, ResourceStats};

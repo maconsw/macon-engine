@@ -27,6 +27,21 @@ jobs:
       - run: cargo check --workspace --locked
       - run: cargo test --workspace --locked
 
+  # ADR 0018 E-W0 (chủ dự án duyệt 2026-12-14, issue #115): engine phải BIÊN DỊCH sạch cho web. Chỉ kiểm biên dịch,
+  # không chạy gì trên trình duyệt (smoke test trình duyệt là E-W1, cần duyệt riêng). RUSTFLAGS -D warnings: cảnh báo
+  # chỉ có trên wasm32 (mã chết sau cfg, import thừa) cũng là lỗi, như clippy -D warnings của job check.
+  wasm:
+    name: wasm32 compile check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo check -p macon-engine --target wasm32-unknown-unknown --locked
+
   deny:
     name: cargo-deny
     runs-on: ubuntu-latest

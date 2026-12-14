@@ -41,6 +41,7 @@ Sinh cùng lúc và từ cùng mô hình dữ liệu với tệp này; khoá s�
 - [`runtime`](#runtime): `mod` (nội bộ)
 - [`text`](#text): `pub mod`
 - [`text_index`](#text_index): `pub mod`
+- [`time`](#time): `pub mod`
 
 ## Thiếu tài liệu module
 
@@ -127,11 +128,11 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Trách nhiệm: Lỗi của engine. Không để lộ kiểu của `winit` hay `wgpu`.
 - Tệp: `src/error.rs`
 - API (mục `pub` cấp tệp gốc `src/error.rs`):
-  - enum: `Error` L33
+  - enum: `Error` L38
 - Re-export ở lib.rs: `Error`
 - `impl Trait for Type`:
-  - `fmt::Display for Error` (`src/error.rs:65`): `fmt`
-  - `std::error::Error for Error` (`src/error.rs:87`): (không có `fn`)
+  - `fmt::Display for Error` (`src/error.rs:70`): `fmt`
+  - `std::error::Error for Error` (`src/error.rs:92`): (không có `fn`)
 - Phụ thuộc: (không module nào trong crate)
 - Được dùng bởi: `display_list`, `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `resource`, `runtime`, `text`
 - Test đơn vị trong module (`#[test]`): 1
@@ -231,9 +232,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `InstanceBuffers` (`src/gpu/batch.rs:101`): `create` L104, `draw` L128
   - `PixelRect` (`src/gpu/clip.rs:16`): `new` L18 (test-only), `full` L23, `from_clip` L34, `pixel_box` L48, `intersect` L58, `scissor` L67
   - `Gpu` (`src/gpu/context.rs:54`): `new` L55, `create_benchmark_timer` L86, `begin_attempt` L92, `times` L109, `next_timed_pass` L114, `pass_timestamps` L125, `submit_frame_timing` L136, `timed` L143, `end_attempt` L157, `attach_memory` L185, `fit_memory` L190, `memory_over_quota` L195, `release_idle_viewports` L200, `gpu_bytes_held` L206, `color_atlas_fits` L216, `headroom` L227, `damage_reused` L233 (test-only), `fill_glyph_atlas` L239 (test-only), `headroom_split` L244, `drop_mark` L251, `restore_diagnostics` L262, `stats` L276
-  - `Gpu` (`src/gpu/draw.rs:67`): `draw` L73
+  - `Gpu` (`src/gpu/draw.rs:66`): `draw` L72
   - `FrameTimer` (`src/gpu/frame_timer.rs:75`): `new` L77, `begin` L116, `next_pass` L135, `writes` L153, `submit` L164, `take_untimed` L200, `harvest` L213
-  - `Renderer` (`src/gpu/surface.rs:50`): `new` L52, `resize` L116, `attach_memory` L142, `fit_memory` L150, `set_budget` L155, `stats` L160, `begin_attempt` L165, `end_attempt` L170, `surface_stalled` L175, `render` L187
+  - `Renderer` (`src/gpu/surface.rs:50`): `new` L52, `resize` L120, `attach_memory` L146, `fit_memory` L154, `set_budget` L159, `stats` L164, `begin_attempt` L169, `end_attempt` L174, `surface_stalled` L179, `render` L191
   - `ShelfPacker` (`src/gpu/text_render.rs:39`): `new` L40, `allocate` L49, `reset` L73
   - `TextRenderer` (`src/gpu/text_render.rs:172`): `new` L173, `color_atlas_bytes` L241, `has_color_atlas` L250, `color_bind_group` L254, `glyphs_dropped` L258, `glyphs_unsupported` L262, `texts_skipped` L266, `uploaded_bytes` L271, `set_counters` L275, `cache_entries` L281, `reset_if_overflowed` L286, `overflowed` L304, `fill_atlas` L311 (test-only), `queue_text` L321
   - `GpuTimer` (`src/gpu/timer.rs:17`): `new` L19, `pass_writes` L51, `resolve` L60, `collect` L68, `take_total_ns` L96
@@ -242,7 +243,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 - `impl Trait for Type`:
   - `Drop for GpuLock` (`src/gpu/lock.rs:26`) (test-only): `drop`
   - `Drop for Watchdog` (`src/gpu/lock.rs:290`) (test-only): `drop`
-- Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `memory`, `profile`, `resource`, `runtime`, `text`
+- Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
 - Test đơn vị trong module (`#[test]`): 88
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
@@ -296,17 +297,17 @@ Không thiếu `//!` trong các tệp được kiểm.
 - API (mục `pub` cấp tệp gốc `src/headless.rs`):
   - struct: `HeadlessConfig` L59, `HeadlessRunner` L899, `InputScript` L351
   - enum: `TimeMode` L37
-  - fn: `run` L940
+  - fn: `run` L951
   - const: `DEFAULT_MAX_EVENTS` L78, `MAX_SCRIPT_EVENTS` L85
 - Phương thức (`impl Type`):
   - `HeadlessConfig` (`src/headless.rs:87`): `new` L110, `with_scale_factor` L123, `with_time` L130, `with_duration` L137, `with_prefer_software` L144, `with_max_events` L151
   - `InputScript` (`src/headless.rs:436`): `new` L438, `push` L474, `with` L532, `type_text` L557, `with_key` L633, `with_ime_commit` L681, `len` L803, `is_empty` L808
-  - `HeadlessRunner` (`src/headless.rs:904`): `new` L906, `with_script` L914, `run` L920
+  - `HeadlessRunner` (`src/headless.rs:904`): `new` L906, `with_script` L914, `run` L928
 - `impl Trait for Type`:
   - `Waker for HeadlessWaker` (`src/headless.rs:166`): `wake`
   - `Pacer for RealPacer` (`src/headless.rs:187`): `now`, `wait`
   - `Pacer for VirtualPacer` (`src/headless.rs:222`): `now`, `wait`
-- Phụ thuộc: `error`, `geometry`, `memory`, `offscreen`, `profile`, `resource`, `runtime`, `text`
+- Phụ thuộc: `error`, `geometry`, `memory`, `offscreen`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: (không module nào trong crate)
 - Test đơn vị trong module (`#[test]`): 75
 - Test tích hợp (`tests/`):
@@ -354,12 +355,12 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Phương thức (`impl Type`):
   - `OffscreenConfig` (`src/offscreen.rs:66`): `new` L78, `with_prefer_software` L87, `with_profile_level` L105
   - `Image` (`src/offscreen.rs:124`): `pixel` L126, `max_channel_diff` L141, `write_png` L153
-  - `OffscreenRenderer` (`src/offscreen.rs:172`): `new` L174, `set_profile_level` L222, `last_frame_stats` L229, `resource_stats` L234, `set_gpu_timing` L240, `take_gpu_time_ns` L251, `adapter_name` L256, `render` L262, `set_budget` L337
+  - `OffscreenRenderer` (`src/offscreen.rs:172`): `new` L175, `set_profile_level` L227, `last_frame_stats` L234, `resource_stats` L239, `set_gpu_timing` L245, `take_gpu_time_ns` L256, `adapter_name` L261, `render` L267, `set_budget` L342
 - `impl Trait for Type`:
   - `std::ops::Deref for Serialized` (`src/offscreen.rs:26`): `deref`
   - `std::ops::DerefMut for Serialized` (`src/offscreen.rs:33`): `deref_mut`
   - `Drop for Serialized` (`src/offscreen.rs:39`): `drop`
-- Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `text`
+- Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `text`, `time`
 - Được dùng bởi: `headless`
 - Test đơn vị trong module (`#[test]`): 21
 - Test tích hợp (`tests/`):
@@ -388,13 +389,14 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/platform/input.rs`: Ánh xạ input của winit sang kiểu của Macon (chỗ DUY NHẤT đổi kiểu winit thành input của engine).
   - `src/platform/mod.rs`: (gốc module, mô tả ở trên)
 - API (mục `pub` cấp tệp gốc `src/platform/mod.rs`):
-  - fn: `run` L126
-  - `pub use`: `App` L24, `Context` L22, `PlatformEvent` L24, `RedrawMode` L24, `WindowConfig` L24
+  - fn: `run` L128
+  - `pub use`: `App` L23, `Context` L21, `PlatformEvent` L23, `RedrawMode` L23, `WindowConfig` L23
 - `impl Trait for Type`:
-  - `ClipboardBackend for ArboardBackend` (`src/platform/clipboard.rs:25`): `get_text`, `set_text`
-  - `Waker for WinitWaker` (`src/platform/mod.rs:165`): `wake`
-  - `ApplicationHandler for Runner` (`src/platform/mod.rs:421`): `resumed`, `user_event`, `new_events`, `about_to_wait`, `window_event`
-- Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `runtime`, `text`
+  - `ClipboardBackend for UnavailableClipboard` (`src/platform/clipboard.rs:25`): `get_text`, `set_text`
+  - `ClipboardBackend for ArboardBackend` (`src/platform/clipboard.rs:56`): `get_text`, `set_text`
+  - `Waker for WinitWaker` (`src/platform/mod.rs:171`): `wake`
+  - `ApplicationHandler for Runner` (`src/platform/mod.rs:427`): `resumed`, `user_event`, `new_events`, `about_to_wait`, `window_event`
+- Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: (không module nào trong crate)
 - Test đơn vị trong module (`#[test]`): 81
 - Test tích hợp (`tests/`):
@@ -410,15 +412,15 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Trách nhiệm: Profiler khung (ADR 0017 QĐ-14, QĐ-14.1, QĐ-15): số đo của MỘT lần thử khung ([`FrameStats`]), mức đo ([`ProfileLevel`]) và bảng p50/p95/p99 dựng từ một chuỗi `FrameStats` ([`FrameReport`]).
 - Tệp: `src/profile.rs`
 - API (mục `pub` cấp tệp gốc `src/profile.rs`):
-  - struct: `FrameReport` L549, `FrameStats` L168, `GpuSample` L149, `Percentiles` L484
-  - enum: `FrameAttemptOutcome` L69, `ProfileLevel` L33
+  - struct: `FrameReport` L550, `FrameStats` L169, `GpuSample` L150, `Percentiles` L485
+  - enum: `FrameAttemptOutcome` L70, `ProfileLevel` L34
 - Phương thức (`impl Type`):
-  - `FrameAttemptOutcome` (`src/profile.rs:97`): `presented` L120, `as_str` L128
-  - `Percentiles` (`src/profile.rs:497`): `of` L507
-  - `FrameReport` (`src/profile.rs:592`): `from_stats` L594
+  - `FrameAttemptOutcome` (`src/profile.rs:98`): `presented` L121, `as_str` L129
+  - `Percentiles` (`src/profile.rs:498`): `of` L508
+  - `FrameReport` (`src/profile.rs:593`): `from_stats` L595
 - `impl Trait for Type`:
-  - `fmt::Display for FrameReport` (`src/profile.rs:673`): `fmt`
-- Phụ thuộc: `text`
+  - `fmt::Display for FrameReport` (`src/profile.rs:674`): `fmt`
+- Phụ thuộc: `text`, `time`
 - Được dùng bởi: `gpu`, `headless`, `offscreen`, `platform`, `runtime`
 - Test đơn vị trong module (`#[test]`): 12
 - Test tích hợp (`tests/`):
@@ -486,7 +488,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 ## runtime
 
 - Hiển thị: `mod` (nội bộ)
-- Trách nhiệm: Runtime dùng chung cho mọi backend (cửa sổ winit, headless): hẹn giờ, đồng hồ. Không biết `winit`/`wgpu`.
+- Trách nhiệm: Runtime dùng chung cho mọi backend (cửa sổ winit, headless): hẹn giờ, vòng lặp, input. Không biết `winit`/`wgpu`. Đồng hồ và `Instant` nằm ở module lá `crate::time` (ADR 0018 QĐ-2) để `profile`, mà runtime dùng, cũng lấy được mà không tạo vòng phụ thuộc.
 - Tệp:
   - `src/runtime/clipboard.rs`: Clipboard văn bản (ADR 0016 QĐ-8): kiểu lỗi, giới hạn byte, cổng cử chỉ người dùng + focus và logic áp lệnh sau `App::event`. Hàm thuần, không biết `winit` hay clipboard của hệ điều hành: phần gọi OS nằm ở `platform`, headless dùng clipboard trong bộ nhớ, nên mọi quy tắc test được trên mọi nền.
   - `src/runtime/conformance.rs` (test-only): App và chuỗi sự kiện chuẩn dùng chung cho test "đường cửa sổ mô phỏng" và "headless" nhận cùng một chuỗi sự kiện.
@@ -497,37 +499,32 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/runtime/loop_state.rs`: Trạng thái vòng lặp (khi nào xin khung mới), lệnh của ứng dụng và hẹn giờ đến hạn. Không biết `winit`: test bằng bộ đếm khung mà không cần cửa sổ.
   - `src/runtime/mod.rs`: (gốc module, mô tả ở trên)
   - `src/runtime/scheduler.rs`: Hẹn giờ một lần theo deadline. Thuần `std`, không biết winit; chỉ dùng trong luồng vòng lặp.
-  - `src/runtime/time.rs`: Đồng hồ cho vòng lặp và scheduler. Thuần `std`, không biết winit.
   - `src/runtime/title.rs`: Tiêu đề cửa sổ: lọc chuỗi không tin cậy và quyết định "đổi thì áp". Hàm thuần, không biết `winit`, nên test không cần cửa sổ.
 - API (mục `pub` cấp tệp gốc `src/runtime/mod.rs`):
-  - mod: `clipboard` L3, `conformance` L5 (test-only), `context` L6, `event` L7, `frame` L8, `input` L9, `loop_state` L10, `scheduler` L11, `time` L12, `title` L13
-- Re-export ở lib.rs: `FrameOutcome`, `RetryReason`, `clipboard`, `input`, `scheduler`, `time`
+  - mod: `clipboard` L5, `conformance` L7 (test-only), `context` L8, `event` L9, `frame` L10, `input` L11, `loop_state` L12, `scheduler` L13, `title` L14
+- Re-export ở lib.rs: `FrameOutcome`, `RetryReason`, `clipboard`, `input`, `scheduler`
 - Phương thức (`impl Type`):
   - `EventOrigin` (`src/runtime/clipboard.rs:160`): `of` L162
-  - `Context` (`src/runtime/context.rs:37`): `new` L39, `into_commands` L60
-  - `Context` (`src/runtime/context.rs:65`): `request_redraw` L67, `proxy` L72, `request_redraw_after` L78, `request_redraw_at` L83, `set_timer_after` L88, `set_timer_at` L93, `cancel_timer` L98, `set_redraw_mode` L103, `resource_stats` L110, `set_budget` L117, `frame_stats` L127, `frame_attempt_id` L135, `set_profile_level` L141, `exit` L146, `draw` L154, `clear` L159, `set_cursor` L164, `set_title` L180, `set_ime_cursor_area` L190, `set_ime_allowed` L220, `set_clipboard_text` L240, `request_clipboard_text` L306, `measure_text` L311, `load_font` L325, `font_by_name` L332, `system_font` L367, `is_monospace` L373, `set_generic` L379, `set_font_config` L385, `text_generation` L414, `register_cache` L513, `unregister_cache` L519, `set_cache_weight` L525, `try_reserve` L530, `release` L535, `report_cache` L540, `cache_quota` L545, `memory_profile` L550, `set_memory_profile` L558, `memory_pressure` L563, `memory_stats` L568
+  - `Context` (`src/runtime/context.rs:38`): `new` L40, `into_commands` L61
+  - `Context` (`src/runtime/context.rs:66`): `request_redraw` L68, `proxy` L73, `request_redraw_after` L79, `request_redraw_at` L84, `set_timer_after` L89, `set_timer_at` L94, `cancel_timer` L99, `set_redraw_mode` L104, `resource_stats` L111, `set_budget` L118, `frame_stats` L128, `frame_attempt_id` L136, `set_profile_level` L142, `exit` L147, `draw` L155, `clear` L160, `set_cursor` L165, `set_title` L181, `set_ime_cursor_area` L191, `set_ime_allowed` L221, `set_clipboard_text` L241, `request_clipboard_text` L307, `measure_text` L312, `load_font` L326, `font_by_name` L333, `system_font` L368, `is_monospace` L374, `set_generic` L380, `set_font_config` L386, `text_generation` L415, `register_cache` L514, `unregister_cache` L520, `set_cache_weight` L526, `try_reserve` L531, `release` L536, `report_cache` L541, `cache_quota` L546, `memory_profile` L551, `set_memory_profile` L559, `memory_pressure` L564, `memory_stats` L569
   - `WindowConfig` (`src/runtime/event.rs:52`): `new` L65, `with_title` L74, `with_size` L81
   - `PlatformEvent` (`src/runtime/event.rs:328`): `key` L372, `key_with_physical` L406, `with_text` L445
   - `FrameOutcome` (`src/runtime/frame.rs:47`): `wants_redraw` L49, `into_failure` L54, `should_report` L59
   - `PhysicalKey` (`src/runtime/input.rs:515`): `us_layout_for_char` L519, `for_named` L580, `guess_from_logical` L635
   - `TextDedup` (`src/runtime/input.rs:723`): `accept_key` L724, `accept_ime` L728, `key_released` L733, `may_drop_key_text` L740
-  - `LoopState` (`src/runtime/loop_state.rs:45`): `apply` L48, `is_continuous` L64, `wants_continuous_frame` L68, `set_surface_stalled` L72, `set_occluded` L77, `set_minimized` L84, `memory_pressure` L99, `hidden_wakeup` L112, `sync_hidden` L148
-  - `Scheduler` (`src/runtime/scheduler.rs:29`): `new` L31, `after` L36, `at` L44, `cancel` L58, `next_deadline` L77, `peek` L83, `pop_next` L94, `issued` L102, `take_due` L107, `len` L124, `is_empty` L129
-  - `Timers` (`src/runtime/scheduler.rs:157`): `after` L158, `at` L169, `cancel` L175, `next_deadline` L180, `peek` L185, `pop_next` L190, `issued` L196, `take_due` L200
-  - `Proxy` (`src/runtime/scheduler.rs:249`): `new` L250, `wake` L275, `request_redraw` L280, `take` L285, `close` L294
-  - `ManualClock` (`src/runtime/time.rs:29`): `new` L31, `advance` L39
+  - `LoopState` (`src/runtime/loop_state.rs:46`): `apply` L49, `is_continuous` L65, `wants_continuous_frame` L69, `set_surface_stalled` L73, `set_occluded` L78, `set_minimized` L85, `memory_pressure` L100, `hidden_wakeup` L113, `sync_hidden` L149
+  - `Scheduler` (`src/runtime/scheduler.rs:30`): `new` L32, `after` L37, `at` L45, `cancel` L59, `next_deadline` L78, `peek` L84, `pop_next` L95, `issued` L103, `take_due` L108, `len` L125, `is_empty` L130
+  - `Timers` (`src/runtime/scheduler.rs:158`): `after` L159, `at` L170, `cancel` L176, `next_deadline` L181, `peek` L186, `pop_next` L191, `issued` L197, `take_due` L201
+  - `Proxy` (`src/runtime/scheduler.rs:250`): `new` L251, `wake` L276, `request_redraw` L281, `take` L286, `close` L295
 - `impl Trait for Type`:
   - `fmt::Display for ClipboardError` (`src/runtime/clipboard.rs:81`): `fmt`
   - `std::error::Error for ClipboardError` (`src/runtime/clipboard.rs:99`): (không có `fn`)
   - `ClipboardBackend for MemoryClipboard` (`src/runtime/clipboard.rs:125`): `get_text`, `set_text`
   - `fmt::Debug for PendingWrite` (`src/runtime/clipboard.rs:140`): `fmt`
-  - `std::fmt::Debug for Proxy` (`src/runtime/scheduler.rs:236`): `fmt`
-  - `Clock for SystemClock` (`src/runtime/time.rs:16`): `now`
-  - `Default for ManualClock` (`src/runtime/time.rs:44`): `default`
-  - `Clock for ManualClock` (`src/runtime/time.rs:50`): `now`
-- Phụ thuộc: `display_list`, `error`, `geometry`, `memory`, `profile`, `resource`, `text`
+  - `std::fmt::Debug for Proxy` (`src/runtime/scheduler.rs:237`): `fmt`
+- Phụ thuộc: `display_list`, `error`, `geometry`, `memory`, `profile`, `resource`, `text`, `time`
 - Được dùng bởi: `gpu`, `headless`, `platform`
-- Test đơn vị trong module (`#[test]`): 56
+- Test đơn vị trong module (`#[test]`): 53
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 12 test)
   - `headless.rs` (theo import; 6 test)
@@ -627,6 +624,26 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `text_caret.rs` (theo import; 15 test)
   - `text_cjk.rs` (theo import; 5 test)
   - `text_scripts.rs` (theo import; 7 test)
+
+## time
+
+- Hiển thị: `pub mod`
+- Trách nhiệm: Đồng hồ cho vòng lặp và scheduler. Thuần `std` (cộng `web-time` trên `wasm32`), không biết winit.
+- Tệp: `src/time.rs`
+- API (mục `pub` cấp tệp gốc `src/time.rs`):
+  - struct: `ManualClock` L40, `SystemClock` L30
+  - trait: `Clock` L23
+  - `pub use`: `Instant` L16, `Instant` L20
+- Phương thức (`impl Type`):
+  - `ManualClock` (`src/time.rs:45`): `new` L47, `advance` L55
+- `impl Trait for Type`:
+  - `Clock for SystemClock` (`src/time.rs:32`): `now`
+  - `Default for ManualClock` (`src/time.rs:60`): `default`
+  - `Clock for ManualClock` (`src/time.rs:66`): `now`
+- Phụ thuộc: (không module nào trong crate)
+- Được dùng bởi: `gpu`, `headless`, `offscreen`, `platform`, `profile`, `runtime`
+- Test đơn vị trong module (`#[test]`): 4
+- Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## Test tích hợp không ghép được với module nào
 

@@ -1,7 +1,7 @@
 //! Trạng thái vòng lặp (khi nào xin khung mới), lệnh của ứng dụng và hẹn giờ đến hạn. Không biết `winit`:
 //! test bằng bộ đếm khung mà không cần cửa sổ.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::display_list::DisplayList;
 use crate::geometry::{Color, Rect};
@@ -12,6 +12,7 @@ use crate::runtime::clipboard::PendingWrite;
 use crate::runtime::event::{PlatformEvent, RedrawMode};
 use crate::runtime::input::CursorIcon;
 use crate::runtime::scheduler::Timers;
+use crate::time::Instant;
 
 /// Thời gian cửa sổ phải ẩn (bị che hoặc thu nhỏ) LIÊN TỤC trước khi engine áp
 /// `MemoryPressure::Hidden` (ADR 0017 Q8: GPU Layer về 0 khi cửa sổ "ẩn lâu"). Che thoáng qua (đổi

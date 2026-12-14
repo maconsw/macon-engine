@@ -4,9 +4,10 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::error::Error;
+use crate::time::Instant;
 
 /// Số hẹn giờ đang chờ tối đa; vượt thì `Error::Budget`.
 pub const MAX_TIMERS: usize = 65_536;
@@ -299,7 +300,7 @@ impl Proxy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::time::{Clock, ManualClock};
+    use crate::time::{Clock, ManualClock};
 
     const MS: fn(u64) -> Duration = Duration::from_millis;
 

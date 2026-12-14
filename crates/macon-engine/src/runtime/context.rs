@@ -1,6 +1,6 @@
 //! `Context`: công cụ ứng dụng dùng trong `App::event`. Không biết `winit`.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::display_list::DisplayList;
 use crate::error::Error;
@@ -18,6 +18,7 @@ use crate::runtime::loop_state::Commands;
 use crate::runtime::scheduler::{Proxy, TimerId, TimerKind, Timers};
 use crate::runtime::title::sanitize_title;
 use crate::text::{FontConfig, FontFamily, FontId, TextStyle, TextSystem};
+use crate::time::Instant;
 
 /// Công cụ ứng dụng dùng trong `App::event`. Các lệnh có hiệu lực sau khi `event` trả về.
 pub struct Context<'a> {

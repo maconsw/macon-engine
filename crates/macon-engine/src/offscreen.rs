@@ -4,7 +4,6 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
 use std::sync::{OnceLock, mpsc};
-use std::time::Instant;
 
 use crate::display_list::DisplayList;
 use crate::error::Error;
@@ -16,6 +15,7 @@ use crate::profile::{
 };
 use crate::resource::ResourceBudget;
 use crate::text::TextSystem;
+use crate::time::Instant;
 
 /// Định dạng đích: sRGB 8 bit, cùng đường chuyển tuyến tính→sRGB như bề mặt cửa sổ.
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -170,8 +170,13 @@ pub struct OffscreenRenderer {
 }
 
 impl OffscreenRenderer {
-    /// Tạo bộ vẽ. `Error::NoAdapter` nếu máy không có adapter phù hợp.
+    /// Tạo bộ vẽ. `Error::NoAdapter` nếu máy không có adapter phù hợp, và luôn như vậy trên `wasm32` (chưa hỗ
+    /// trợ trên web, ADR 0018 E-W1: khởi tạo và đọc ảnh ở đây chặn luồng).
     pub fn new(config: OffscreenConfig) -> Result<Self, Error> {
+        // `block_on` không chạy được trên web: báo lỗi thay vì panic. `cfg!` để phần dưới vẫn được biên dịch.
+        if cfg!(target_arch = "wasm32") {
+            return Err(Error::NoAdapter(crate::error::WEB_UNSUPPORTED.into()));
+        }
         let _creating = lock_gpu();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
