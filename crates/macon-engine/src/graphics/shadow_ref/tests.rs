@@ -920,6 +920,45 @@ fn scaled_multiplies_every_length() {
         assert_eq!(shape.scaled(bad), Err(RefError::InvalidScale), "{bad}");
         assert_eq!(shadow.scaled(bad), Err(RefError::InvalidScale), "{bad}");
     }
+    check_scaled_results().unwrap();
+    // σ đúng bằng trần sau quy đổi vẫn hợp lệ.
+    let at_cap = Shadow::new(0.0, 0.0, MAX_SIGMA_PX / 2.0, color).scaled(2.0);
+    assert_eq!(at_cap.map(|s| s.sigma), Ok(MAX_SIGMA_PX));
+}
+
+/// Kết quả của `scaled` được kiểm sau khi nhân: toạ độ, bán kính, offset, spread tràn thành `±∞` và σ
+/// vượt trần sau quy đổi đều là lỗi, không phải `Ok` mà chính tham chiếu sẽ từ chối lúc dùng.
+fn check_scaled_results() -> Result<(), String> {
+    let color = Color::new(0.0, 0.0, 0.0, 1.0);
+    let geometry = RefError::InvalidGeometry;
+    let cases = [
+        RRect::sharp(1.0, 0.0, 2.0, 1.0),
+        RRect::sharp(0.0, 1.0, 1.0, 2.0),
+        RRect::sharp(-2.0, 0.0, -1.0, 1.0),
+        RRect::new(0.0, 0.0, 0.0, 0.0, 1.0),
+    ];
+    for shape in cases {
+        let got = shape.scaled(f64::MAX);
+        if got != Err(geometry) {
+            return Err(format!("{shape:?}.scaled(f64::MAX) = {got:?}"));
+        }
+    }
+    let shadows = [
+        Shadow::new(1e308, 0.0, 1.0, color),
+        Shadow::new(0.0, -1e308, 1.0, color),
+        Shadow::new(0.0, 0.0, 1.0, color).with_spread(1e308),
+    ];
+    for shadow in shadows {
+        let got = shadow.scaled(10.0);
+        if got != Err(geometry) {
+            return Err(format!("{shadow:?}.scaled(10) = {got:?}"));
+        }
+    }
+    let got = Shadow::new(0.0, 0.0, MAX_SIGMA_PX, color).scaled(2.0);
+    if got != Err(RefError::InvalidSigma) {
+        return Err(format!("σ {MAX_SIGMA_PX} × 2 = {got:?}"));
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -1247,7 +1286,7 @@ type Check = fn() -> Result<(), String>;
 
 /// Các phép kiểm nhanh; trả tên phép kiểm đỏ.
 fn mutation_suite() -> Vec<&'static str> {
-    let checks: [(&'static str, Check); 5] = [
+    let checks: [(&'static str, Check); 6] = [
         ("lời giải đóng tính tay", check_closed_form_hand),
         ("bảng sai số rút gọn", || {
             check_table(&[0.5, 2.0], &[0.0, 0.5], &[(13.0, 9.0)], false).map(|_| ())
@@ -1257,6 +1296,7 @@ fn mutation_suite() -> Vec<&'static str> {
         }),
         ("css σ = blur / 2", check_css),
         ("σ = 0 (X11)", check_sigma_zero_cases),
+        ("scale kiểm kết quả", check_scaled_results),
     ];
     checks
         .iter()
@@ -1278,6 +1318,7 @@ fn mutations_are_caught() {
         Mutation::OnePixelAaBand,
         Mutation::OffsetSignFlipped,
         Mutation::OuterNotClipped,
+        Mutation::ScaledResultUnchecked,
     ] {
         let caught = {
             let _guard = MutationGuard::set(mutation);

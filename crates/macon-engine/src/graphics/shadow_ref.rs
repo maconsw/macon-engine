@@ -117,6 +117,8 @@ pub(crate) enum Mutation {
     OffsetSignFlipped,
     /// Bóng ngoài không bị cắt trong vùng của hình.
     OuterNotClipped,
+    /// `scaled` chỉ kiểm đầu vào, không kiểm kết quả sau khi nhân.
+    ScaledResultUnchecked,
 }
 
 thread_local! {
@@ -243,17 +245,22 @@ impl RRect {
         r - outside - inside
     }
 
-    /// Mọi độ dài nhân `scale` (dp → px). `scale` phải hữu hạn và `> 0`.
+    /// Mọi độ dài nhân `scale` (dp → px). `scale` phải hữu hạn và `> 0`; kết quả cũng được kiểm (tràn
+    /// thành `±∞` ⇒ `InvalidGeometry`).
     pub(crate) fn scaled(&self, scale: f64) -> Result<Self, RefError> {
         check_scale(scale)?;
         self.validate()?;
-        Ok(Self::new(
+        let out = Self::new(
             self.x0 * scale,
             self.y0 * scale,
             self.x1 * scale,
             self.y1 * scale,
             self.radius * scale,
-        ))
+        );
+        if !mutated(Mutation::ScaledResultUnchecked) {
+            out.validate()?;
+        }
+        Ok(out)
     }
 }
 
@@ -322,18 +329,24 @@ impl Shadow {
         }
     }
 
-    /// Offset, σ, spread nhân `scale` (dp → px); màu giữ nguyên.
+    /// Offset, σ, spread nhân `scale` (dp → px); màu giữ nguyên. Kiểm cả đầu vào lẫn kết quả: offset,
+    /// spread tràn thành `±∞` ⇒ `InvalidGeometry`; σ sau quy đổi vượt `MAX_SIGMA_PX` ⇒ `InvalidSigma`.
     pub(crate) fn scaled(&self, scale: f64) -> Result<Self, RefError> {
         check_scale(scale)?;
         self.validate_geometry()?;
         check_sigma_value(self.sigma)?;
-        Ok(Self {
+        let out = Self {
             dx: self.dx * scale,
             dy: self.dy * scale,
             sigma: self.sigma * scale,
             spread: self.spread * scale,
             color: self.color,
-        })
+        };
+        if !mutated(Mutation::ScaledResultUnchecked) {
+            out.validate_geometry()?;
+            check_sigma_value(out.sigma)?;
+        }
+        Ok(out)
     }
 
     fn offset(&self) -> (f64, f64) {
