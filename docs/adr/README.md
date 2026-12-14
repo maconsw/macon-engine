@@ -17,7 +17,8 @@ ADR đã chấp nhận không sửa lại ý nghĩa; thay đổi quyết định
 ## Quy ước số hiệu
 
 - Số tăng dần, không tái dùng, không đánh lại.
-- Số mới tiếp sau 0013. G1 (sở hữu GPU) là 0014; ADR hợp đồng tài nguyên G3 dự kiến 0015 (giữ chỗ); Text API (E-TXT) là 0016; Retained UI và Incremental Rendering (R0-ADR) là 0017.
+- Số mới tiếp sau 0013. Texture API là 0013; G1 (sở hữu GPU) là 0014; hợp đồng tài nguyên G3 là 0015; Text API (E-TXT) là 0016; Retained UI và Incremental Rendering (R0-ADR) là 0017.
+- Số 0018 là Web platform (PR #100). **Số 0019 giữ chỗ cho ADR API hiệu ứng công khai** (ADR-FX trong kế hoạch hiệu ứng); ADR 0013 và 0015 nhắc "ADR hiệu ứng" không kèm số.
 - Số giữ chỗ không chặn số sau: 0016 được dùng khi 0015 chưa có văn bản. Số giữ chỗ không được cấp cho ADR khác.
 - Các số 0007, 0008, 0009, 0011, 0013 đã được mã và tài liệu trong repo nhắc tới (bảng dưới). Coi các số này là đã dùng, kể cả khi văn bản chưa có ở đây.
 
@@ -25,9 +26,12 @@ ADR đã chấp nhận không sửa lại ý nghĩa; thay đổi quyết định
 
 | Số | Tên | Trạng thái | Tệp |
 |---|---|---|---|
+| 0013 | Texture API công khai | Chấp nhận (2026-12-14) | [0013-texture-api.md](0013-texture-api.md) |
 | 0014 | Sở hữu GPU và SharedGpu | Chấp nhận có điều kiện (2026-12-12) | [0014-gpu-ownership-sharedgpu.md](0014-gpu-ownership-sharedgpu.md) |
+| 0015 | Hợp đồng tài nguyên GPU (G3) và hạ tầng đích vẽ dùng chung | Chấp nhận (2026-12-14) | [0015-gpu-resource-contract.md](0015-gpu-resource-contract.md) |
 | 0016 | Text API: font qua `Context`, font hệ thống, clipboard, đậm/nghiêng | Chấp nhận (2026-12-13) | [0016-text-api.md](0016-text-api.md) |
 | 0017 | Retained UI và Incremental Rendering | Chấp nhận (2026-12-13) | [0017-retained-ui-incremental-rendering.md](0017-retained-ui-incremental-rendering.md) |
+| 0018 | Web platform: Macon trên trình duyệt (WASM + WebGPU) | Chấp nhận (2026-12-14); CI và phụ thuộc mới chờ duyệt riêng | [0018-web-platform-support.md](0018-web-platform-support.md) |
 
 ## Được tham chiếu nhưng chưa có văn bản trong repo này
 
@@ -39,6 +43,5 @@ Các ADR sau được mã hoặc tài liệu nhắc tới, nhưng văn bản c�
 | 0008 | `crates/macon-engine/tests/offscreen.rs:522`; `docs/research/benchmark.md:1`; `docs/research/core-acceptance-status.md:1` |
 | 0009 | `deny.toml:26` (engine không phụ thuộc UI); `tools/check_boundaries.py:2,51`; `docs/research/core-acceptance-status.md:14` |
 | 0011 | `docs/research/e3-runtime.md:3` (ghi là nằm ở repo macon-ui, trạng thái Proposed/Draft v1); `docs/research/e4-texture-api-spike.md:25` |
-| 0013 | `crates/macon-engine/src/graphics/image.rs:341` (Texture API, đang Proposed); `docs/RELEASE_ALPHA_BETA.md:14`; `docs/RELEASE_NOTES.md:72`; `docs/research/e4-texture-api-spike.md:1` |
 
-ADR Texture API dự kiến mang số 0013 và chưa được duyệt. Tài liệu `docs/architecture/DEPENDENCY_RULES.md` (được `deny.toml` và `tools/check_boundaries.py` nhắc) cũng không có trong repo này.
+ADR 0013 (Texture API) đã có văn bản ở thư mục này, trạng thái Chấp nhận (2026-12-14); các chỗ tham chiếu cũ (`crates/macon-engine/src/graphics/image.rs:341`, `docs/RELEASE_ALPHA_BETA.md:14`, `docs/RELEASE_NOTES.md:72`, `docs/research/e4-texture-api-spike.md:1`) trỏ tới nó. Tài liệu `docs/architecture/DEPENDENCY_RULES.md` (được `deny.toml` và `tools/check_boundaries.py` nhắc) không có trong repo này.

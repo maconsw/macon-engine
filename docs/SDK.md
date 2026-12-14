@@ -31,7 +31,7 @@ pub trait App {
 }
 ```
 
-Các lệnh của `Context` có hiệu lực sau khi `event` trả về. Ví dụ cửa sổ tối thiểu (nguồn: doctest "Bắt đầu nhanh" ở `lib.rs`; cửa sổ thật nên chỉ biên dịch trong doctest, `no_run`):
+Các lệnh điều khiển cửa sổ và vòng lặp của `Context` (ví dụ `exit`, `set_title`, `set_cursor`, `set_budget`, `request_clipboard_text`) là lệnh hoãn: có hiệu lực sau khi `event` trả về. Hai ngoại lệ có hiệu lực ngay trong cùng lần gọi: `load_font` (nạp font vào hệ thống chữ, dùng được ngay trong callback đó) và `measure_text` (trả `Size` ngay). Ví dụ cửa sổ tối thiểu (nguồn: doctest "Bắt đầu nhanh" ở `lib.rs`; cửa sổ thật nên chỉ biên dịch trong doctest, `no_run`):
 
 ```rust
 use macon_engine::display_list::{DisplayList, RectPrimitive};
@@ -436,7 +436,7 @@ impl Probe {
 
 ## 8. Lỗi
 
-`macon_engine::Error` (`#[non_exhaustive]`, có `Display` và `std::error::Error`; không lộ kiểu của `wgpu`/`winit`). Các biến thể hiện có: `EventLoop`, `Window`, `Surface`, `NoAdapter`, `Device`, `Font`, `InvalidSize`, `Image`, `Budget`, `InvalidClip`, `InvalidHandle`, `InvalidPath`, `InvalidGradient`. Mỗi biến thể mang một `String` chi tiết.
+`macon_engine::Error` (`#[non_exhaustive]`, có `Display` và `std::error::Error`; không lộ kiểu của `wgpu`/`winit`). Các biến thể hiện có: `EventLoop`, `Window`, `Surface`, `NoAdapter`, `Device`, `Font`, `InvalidSize`, `Image`, `Budget`, `InvalidClip`, `InvalidHandle`, `InvalidPath`, `InvalidGradient`, `InvalidEvent` (sự kiện không được phép đưa vào kịch bản headless). Mỗi biến thể mang một `String` chi tiết.
 
 `Error::NoAdapter(..)` là đường "máy không có GPU phù hợp" (từ `OffscreenRenderer::new` hoặc từ `headless::run` ở khung đầu tiên có vẽ). Ứng dụng/test nên xử lý riêng: ví dụ `runtime_headless` in `SKIPPED` và thoát 0 khi không đặt `MACON_REQUIRE_GPU`, còn khi đặt biến này thì thiếu adapter là lỗi. `Error::Font` là đường "máy không có font hệ thống": `headless::run` và `platform::run` đều tạo `TextSystem::new()?` ngay lúc khởi tạo nên trả lỗi này trước cả khi vẽ.
 
