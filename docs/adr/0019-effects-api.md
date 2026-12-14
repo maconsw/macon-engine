@@ -25,7 +25,7 @@
 - `DisplayList` derive `Clone, Default, PartialEq` (`display_list.rs:308`). Toạ độ trong `ClipGroup` là toạ độ của cha; toạ độ trong `ViewportPrimitive::content` là cục bộ (`:173`).
 - Trong crate có `match` đầy đủ trên `Primitive` (vd. `DisplayList::has_text`, `display_list.rs:358-365`; `Gpu::add_list`, `gpu/draw.rs:198-322`): thêm biến thể phải sửa các chỗ này. `max_clip_depth` chỉ nhìn `Primitive::Clip`, các biến thể khác cho 0 (`display_list.rs:346-355`).
 - Không có transform trong display list: dp đổi sang pixel vật lý bằng cách nhân `scale` (`gpu/instance.rs:36-40`; `gpu/target.rs:5-7` làm tròn lên kích thước).
-- `Primitive::Segment` (ADR 0017 QĐ-7) và `Primitive::Image` (ADR 0013 QĐ-7) **chưa** có trên `main`.
+- `Primitive::Segment` (ADR 0017 QĐ-7) và `Primitive::Image` (ADR 0013 QĐ-7) **chưa** có trên `main`. `Segment` và `SegmentKey` có ở PR #101 (E-D1, đang mở, đọc ở `46b1913`); QĐ-3 (độ sâu) và QĐ-4 (khoá cache) dựa trên chúng.
 
 ### 1.2 Paint và gradient
 
@@ -130,7 +130,19 @@ Ngữ nghĩa:
 - **Lề hiệu ứng** (biên, damage, culling, cỡ cache và vùng thu): **chỉ** tính bằng hàm chung `effect_chain_bounds` của QĐ-12, **cộng dồn** tuần tự theo thứ tự danh sách (không lấy lề lớn nhất). Không chỗ nào khác được tự cộng `3σ` hay `offset`.
 - **Lớp không cần target** (vẽ thẳng vào cha, kết quả như vẽ nội dung trực tiếp) khi và chỉ khi `opacity == 1`, không hiệu ứng, và không có hình hoặc hình là chữ nhật bán kính 0 trùng lưới pixel (đổi thành scissor). Quy tắc tất định, nên `targets_created` dự đoán được.
 - **`opacity == 0`** ⇒ lớp không vẽ, không pass, không đếm `effects_skipped` (không phải lùi). Lớp **rỗng** (không nội dung **và** không hình) hoặc có vùng (sau lề hiệu ứng) nằm ngoài đích ⇒ không target (bộ đếm `layers_culled`). Lớp có hình mà không có nội dung (tấm kính trơn) **không** rỗng.
-- **Lồng:** lớp trong lớp được, trần `MAX_LAYER_DEPTH` (đề xuất 8, Q17), kiểm khi dựng như `MAX_CLIP_DEPTH` (`display_list.rs:235-240`). **Độ sâu lớp** đếm số `Layer` lồng nhau, đi **xuyên** qua `Clip` (clip không tính là một mức lớp), không đi vào viewport (viewport có target và đếm riêng). **Độ sâu clip** (`MAX_CLIP_DEPTH`) phải đi xuyên qua `Layer` (toạ độ và chồng clip của nội dung lớp là của cha), nên `max_clip_depth` (`display_list.rs:346-355`, hôm nay chỉ nhìn `Clip`) được mở rộng cho `Layer`. Lớp trong nội dung viewport được.
+- **Lồng và độ sâu** (sửa theo nhận xét P1-2 của chủ dự án, 2026-12-14: bản trước chỉ đi xuyên `Clip`, bỏ sót `Primitive::Segment` của PR #101, nên `Layer → Segment → Layer` lồng gián tiếp vượt được `MAX_LAYER_DEPTH`). **Phụ thuộc:** quy tắc này viết trên `Primitive::Segment` của PR #101 (E-D1, nhánh `feat/e-d1-damage`, đọc ở `46b1913`, **chưa merge**); WP-LAYER chỉ bắt đầu sau khi #101 merge. Hiện trạng ở #101 (đọc mã, chưa chạy): `SegmentPrimitive::new` không trả lỗi và tính sẵn `clip_depth` của nội dung lúc dựng (`display_list.rs:350-358` của nhánh đó); `max_clip_depth` đi xuyên segment (`:561-570`), nên `MAX_CLIP_DEPTH` đã giữ qua segment; **độ sâu segment** (`MAX_SEGMENT_DEPTH = 64`, `:44`) **không** kiểm lúc dựng mà ở **lúc vẽ**: segment sâu hơn không vẽ, đếm `Diagnostics::segments_too_deep` (`gpu/draw.rs:396-402` của nhánh đó); nội dung viewport tính lại độ sâu clip và segment từ 0; viewport trong viewport không vẽ (`viewports_skipped`, `gpu/draw.rs:304-308`).
+  - **Một phép duyệt độ sâu chung** đi qua **mọi** vật chứa: `Layer`, `Clip`, `Segment`, `Viewport`. Mỗi vật chứa dựng bằng hàm (`LayerPrimitive::new`, `ClipGroup::new`, `SegmentPrimitive::new`) tính **một lần lúc dựng** bộ độ sâu của nội dung (`clip`, `layer`) và lưu trong chính nó (như `clip_depth` của segment ở #101), nên kiểm ở vật chứa ngoài không phải duyệt lại cây. Bảng:
+
+    | Bộ đếm | Tăng ở | Đi xuyên (không tăng) | Tính lại từ 0 ở | Kiểm lúc | Vượt trần |
+    |---|---|---|---|---|---|
+    | clip (`MAX_CLIP_DEPTH = 16`) | `Clip` | `Segment`, **`Layer`** | `Viewport` (#101) | dựng (`ClipGroup::new`) | `Error::InvalidClip` (như nay) |
+    | lớp (`MAX_LAYER_DEPTH`, đề xuất 8, Q17) | `Layer` | `Clip`, **`Segment`** | `Viewport` (xem dưới) | dựng (`LayerPrimitive::new`) | `Error::InvalidEffect` |
+    | segment (`MAX_SEGMENT_DEPTH = 64`, #101) | `Segment` | `Clip`, **`Layer`** | `Viewport` (#101) | **vẽ** (#101, không đổi) | segment không vẽ, `segments_too_deep` |
+
+  - Hệ quả: `Layer → Segment → Layer` có độ sâu lớp 2; `Clip → Layer → Segment → Clip` có độ sâu clip 2; mọi đường lồng **gián tiếp** qua segment hay lớp tính đúng như lồng trực tiếp. `SegmentPrimitive::new` vẫn không trả lỗi (giữ chữ ký của #101): segment chỉ **lưu** độ sâu lớp của nội dung; lỗi bật ra ở `LayerPrimitive::new` hoặc `ClipGroup::new` bao ngoài. Bộ vẽ (`add_list`) **không** đặt lại `segment_depth` khi vào nội dung một `Layer` (chỉ viewport đặt lại, như #101), nên ngăn xếp đệ quy của một lần vẽ bị chặn bởi `MAX_CLIP_DEPTH + MAX_LAYER_DEPTH + MAX_SEGMENT_DEPTH` khung. Số đo ngăn xếp của #101 (`MAX_SEGMENT_DEPTH`, `changes/E-D1.md` của nhánh đó) phải **đo lại** ở WP-LAYER với lớp xen giữa segment.
+  - **Viewport đặt lại độ sâu lớp** (khác chữ của nhận xét: "đi xuyên Viewport"): duyệt qua viewport nhưng tính lại từ 0, giống clip và segment ở #101. Lý do (đọc mã): `ViewportPrimitive::content` là trường **công khai** gán thẳng được (`display_list.rs:168-175` trên `main`), nên độ sâu lưu lúc dựng có thể sai sau khi gán; và viewport chỉ vẽ được **một** tầng (viewport trong viewport bị bỏ), nên số lớp lồng trên một đường vẫn bị chặn ở `2 × MAX_LAYER_DEPTH`. Nếu chủ dự án muốn đếm xuyên viewport thì cần đổi `ViewportPrimitive::content` thành riêng tư (phá API) hoặc duyệt lại nội dung viewport mỗi lần dựng lớp (Q24).
+  - Duyệt, huỷ và so sánh list phải giữ tính **không đệ quy** của #101 khi có `Layer`: `has_text`, `iter_flat` (lớp là nút đục, M-10), `Drop` và `PartialEq` của list thêm nội dung lớp vào ngăn xếp tường minh như nội dung segment.
+  - Lớp trong nội dung viewport được.
 - **Damage (ADR 0017 QĐ-8):** lớp là **khối nguyên** như viewport (ADR 0017 QĐ-10, ADR 0015 QĐ-13): mọi thay đổi trong nội dung, tham số hiệu ứng hay `opacity` làm hỏng **cả** biên `paint` của lớp (QĐ-12), cũ ∪ mới. Đây là đề xuất bổ sung cho ADR 0017 QĐ-8 (mục 11, M-9).
 
 ### QĐ-4 — Gợi ý cache: `CacheHint`
@@ -203,7 +215,7 @@ Một biến thể mới, cộng thêm: **`Error::InvalidEffect(String)`** (Q13)
 | Phần tử ma trận màu không hữu hạn | Ma trận đồng nhất; không lỗi |
 | σ hợp lệ theo dp nhưng `σ_dp × scale` vượt khả năng của `d ∈ {1,2,4,8}` hoặc vượt `MAX_BLUR_SIGMA_PX` (scale chỉ biết lúc vẽ) | **Không lỗi**, không lùi, không đếm: `d_σ = 8` với nhân rộng hơn; trên `MAX_BLUR_SIGMA_PX` thì kẹp `σ_px` (QĐ-1, QĐ-8) |
 | Hơn `MAX_EFFECTS_PER_LAYER` bộ lọc nội dung; hơn một `Backdrop` hoặc một `Refraction`; `Refraction` không có `Backdrop`; `Backdrop`/`Refraction` trên lớp không có hình | `Error::InvalidEffect` từ `LayerPrimitive::with_effects` (hình phải đặt bằng `with_shape` **trước**; `with_shape` không bỏ được hình, nên bất biến giữ được) |
-| Lồng lớp vượt `MAX_LAYER_DEPTH` | `Error::InvalidEffect` từ `LayerPrimitive::new` |
+| Lồng lớp vượt `MAX_LAYER_DEPTH`, kể cả lồng gián tiếp qua `Clip`/`Segment` (QĐ-3) | `Error::InvalidEffect` từ `LayerPrimitive::new` |
 | Hình lớp không hữu hạn, rộng/cao `<= 0` | `Error::InvalidEffect` từ `LayerShape::rounded_rect` |
 | Gradient sai | `Error::InvalidGradient` (đã có, `error.rs:59`) |
 | Vượt ngân sách lúc vẽ, thiếu `R`, vượt `MAX_BACKDROPS`, texture dịch chuyển chết | **Không lỗi**: phương án lùi + đếm (QĐ-8). Offscreen cũng **không** trả `Error::Budget` vì hiệu ứng lùi (khác primitive bị bỏ vì ngân sách hôm nay: `over_budget` tăng thì `render` trả lỗi, `offscreen.rs:417-419`): hiệu ứng lùi vẫn cho ảnh hợp lệ, nên **không** cộng `Diagnostics::over_budget`. Đây là ngoại lệ có chủ đích của ADR 0015 QĐ-4 bước 6 ("tài nguyên nhóm Khung ⇒ … `Error::Budget` (offscreen)"), áp riêng cho target hiệu ứng có phương án lùi (mục 11, M-7). Tài liệu `over_budget` (`resource.rs:111`, "Trong các mục bị bỏ ở trên") sửa thành "trong `glyphs_dropped`…`rects_dropped`", và hai trường mới đặt **sau** nó |
@@ -615,7 +627,7 @@ Thời gian GPU timestamp trên RTX 5060, p95 của 200 khung sau 5 khung khởi
 | # | Test | Loại | WP |
 |---|---|---|---|
 | X1 | Hàm dựng kẹp: σ/opacity/amount/ior NaN, âm, vô cực, quá trần ⇒ giá trị trung tính hoặc trần; `with_paint(Solid)` chuẩn hoá | CPU | WP-GRAD, WP-SHADOW, WP-LAYER |
-| X2 | `with_effects` lỗi đúng: 5 bộ lọc nội dung; 2 `Backdrop`; 2 `Refraction`; `Refraction` không `Backdrop`; `Backdrop` trên lớp không hình; lồng `MAX_LAYER_DEPTH + 1` (xuyên `Clip`); độ sâu clip vượt `MAX_CLIP_DEPTH` xuyên `Layer` | CPU | WP-LAYER |
+| X2 | `with_effects` lỗi đúng: 5 bộ lọc nội dung; 2 `Backdrop`; 2 `Refraction`; `Refraction` không `Backdrop`; `Backdrop` trên lớp không hình; lồng `MAX_LAYER_DEPTH + 1` (xuyên `Clip`); độ sâu clip vượt `MAX_CLIP_DEPTH` xuyên `Layer`. **Lồng gián tiếp qua `Segment`** (QĐ-3, bảng độ sâu): `Layer → Segment → Layer …` đúng `MAX_LAYER_DEPTH` ⇒ `Ok`, thêm một mức ⇒ `InvalidEffect`; `Clip → Layer → Segment → Clip …` vượt `MAX_CLIP_DEPTH` ⇒ `InvalidClip`; segment lồng nhiều tầng giữa hai lớp không tăng độ sâu lớp; viewport đặt lại độ sâu lớp. Vẽ: `Segment` trong `Layer` trong `Segment` … quá `MAX_SEGMENT_DEPTH` ⇒ không vẽ, `segments_too_deep` đúng giá trị (lớp không đặt lại `segment_depth`). Danh sách lồng sâu (10.000 segment xen lớp) huỷ, so sánh, `iter_flat` không tràn stack. **Đột biến:** cho `max_layer_depth` bỏ qua `Segment`, cho `Layer` đặt lại `segment_depth`, cho `max_clip_depth` bỏ qua `Layer` ⇒ ca tương ứng phải đỏ | CPU | WP-LAYER (sau #101) |
 | X3 | `css` ⇔ `new`: `BoxShadow::css(.., blur, ..)` có σ = blur/2; `Blur::css(r)` có σ = r | CPU | WP-SHADOW, WP-BLUR |
 | X4 | Mỗi hàng của bảng QĐ-8: ép thiếu ngân sách / không `R` / vượt `MAX_BACKDROPS` / texture dịch chuyển chết ⇒ ảnh bằng tham chiếu CPU của phương án lùi, khung `Ok`, offscreen **không** `Err`, `effects_skipped` đúng giá trị | GPU lavapipe + CPU | mỗi WP |
 | X5 | Group opacity: hai hình chồng nhau trong lớp opacity 0,5 khác hẳn opacity từng hình ở điểm chồng; khớp tham chiếu CPU ≤ 3/255 | GPU lavapipe | WP-LAYER |
@@ -674,6 +686,7 @@ D-1..D-11 của `ENGINE-FX-PLAN` mục 8 chuyển thành Q1–Q11 (giữ nội d
 | Q20 | Danh sách bộ đếm `FrameStats` của QĐ-10 (gồm đếm paint gradient lùi vào `effects_skipped`) | Đồng ý |
 | Q21 | ADR 0013 4.3 ghi `render_to_texture` "chốt khi có ADR hiệu ứng công khai". ADR này **không** chốt nó | Để ADR riêng khi có người dùng render texture (sau Beta); ADR này chỉ xác nhận nó sẽ đi qua `FramePlan` như mọi target |
 | Q22 | `ColorMatrix` áp lên RGBA thẳng tuyến tính (như `feColorMatrix` với `linearRGB`) | Đồng ý; áp lên premultiplied cho kết quả khác ở alpha < 1 |
+| Q24 | Độ sâu lớp khi đi qua viewport (QĐ-3): nhận xét P1-2 ghi "bộ đếm chung đi xuyên Viewport" | Duyệt qua viewport nhưng **tính lại từ 0** như clip/segment của #101 (`ViewportPrimitive::content` công khai nên độ sâu lưu sẵn không tin được; viewport chỉ một tầng nên vẫn chặn ở `2 × MAX_LAYER_DEPTH`). Đếm xuyên viewport cần phá API viewport |
 
 ---
 
