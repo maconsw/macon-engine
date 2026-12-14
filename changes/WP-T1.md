@@ -12,6 +12,33 @@ của QĐ-4. **Tầng 2 (`DeviceLedger`) đã gỡ khỏi WP-T1**, cả mã lẫ
 **được giữ**: nó là điều kiện đúng đắn của bất biến "`used` không nhỏ hơn byte của đối tượng GPU chủ
 còn giữ" (mục 3.2, R2-1). M-3 chỉ nói về cận thời điểm VRAM thật được trả, không phải về việc này.
 
+**Thu hẹp phạm vi (r7, quyết định của chủ dự án 2026-12-14: "bỏ update/prepare/apply khỏi WP-T1, đưa
+sang WP-T2").** Lý do PM đã ghi cho chủ dự án: bảy vòng Codex; vòng 4–7 lần lượt tìm thêm các khía
+cạnh của **cùng một** hợp đồng chưa quan sát được (trạng thái lệch khi phần GPU lỗi hoặc panic trên
+đường cập nhật texture), trong khi đường đó chưa có người gọi thật (`make`, `prepare`, `apply` thật
+thuộc WP-T2). r7 xoá đường đó khỏi mã, test, mô hình và danh sách đột biến; không để lại mã tắt, mã
+giữ chỗ hay TODO.
+
+**KHÔNG thuộc WP-T1 (chuyển sang WP-T2 theo chủ dự án 2026-12-14):**
+
+- cập nhật vùng texture: `Textures::update` và hai giai đoạn `prepare`/`apply` (D32), kiểm vùng
+  cập nhật (`update_region`, `PixelRegion` nội bộ), CPU tạm của cập nhật (D11), từ chối cập nhật
+  texture `Failed` (D8);
+- bộ đếm cập nhật chờ (`updates`), lỗi cập nhật đầu tiên (`update_failure`), giới hạn của bộ đếm
+  (D31) và việc gộp kết quả cập nhật vào trạng thái (phần cập nhật của D16);
+- `resolve(Update)`: `TextureOp` bỏ cùng nó; `resolve(texture, result)` chỉ nhận kết quả của lần tạo;
+- revision tăng theo cập nhật (bảng ADR 0013 QĐ-5, hàng "cập nhật được nhận ⇒ +1") và damage do cập
+  nhật nội dung (ADR 0015 QĐ-13);
+- hợp đồng của `make` (trả `Err` hoặc panic thì không để lại đối tượng GPU nào; đối tượng tạo rồi bỏ
+  trong `make` chưa được submit): cài và kiểm bằng `make` thật ở WP-T2. `create` của WP-T1 giữ nó là
+  giả định có tài liệu.
+
+**Giữ nguyên (đã qua review):** `ResourceTable<T>` có thế hệ; `ResourceLedger` ba tầng
+(`held_cache_bytes`, `trim_cache`, L2a–L2e, `set_budget`, `try_reserve`); vòng đời giải phóng Live →
+Releasing → AwaitingGpu → Freed; `create`/`destroy`/`resolve` của lần tạo (danh tính sổ gắn kho, dành
+ô trước, `Pending`/`Committed`/`Failed`); bộ lọc đuổi chỉ được hỏi khi có thể phải đuổi; mô hình sở
+hữu độc lập và L2 tự động. Tiêu chí nghiệm thu chuyển cho WP-T2: mục 8.
+
 ## 1. Nội dung
 
 | Tệp | Nội dung |
@@ -20,7 +47,7 @@ còn giữ" (mục 3.2, R2-1). M-3 chỉ nói về cận thời điểm VRAM th�
 | `resource/table.rs` | `ResourceTable<T>` (từ `ImageTable`, **bỏ** `max_bytes`), `RawHandle`, `next_renderer_id`, `Removed<T>`, `SATURATED_REVISION`, `SlotReservation<T>` (dành ô trước, D22; mang id của bảng, D27), `ReservedSlot` (trả ô khi bị thả, kể cả unwind, D28); `content_revision` là bộ đếm 64 bit chung của bảng, bão hoà khi cạn (D20) |
 | `resource/ledger.rs` | `ResourceLedger` (tầng 1 và 3), `ResourceGrant` RAII (đối tượng chưa tồn tại) và `HeldGrant` (đối tượng đã tồn tại, không hoàn trả; D25), `ReserveRequest`, `Refusal`, `ResourceKind`, `Retention`, `EngineCache`, `Evictable`/`NoPins`, `Eviction`, `ReleaseTicket`, `Rejected<T>`, `LedgerSnapshot`, `TrimOutcome` (r5, D30), `LedgerId` (r6, D33); vòng đời giải phóng Live → Releasing → AwaitingGpu → Freed (D19) |
 | `graphics/texture/ownership_model.rs` (r4, chỉ test) | Mô hình sở hữu ngẫu nhiên độc lập với mã (mục 4.2) |
-| `graphics/texture.rs` | `TextureHandle`, `TextureStatus`, `TextureFailure`, `TextureInfo`, `PixelRegion`; `texture_bytes`, `update_region`; nhân alpha CPU; kho `Textures<G>` với bảng trạng thái của ADR 0013 QĐ-5 (r6: gắn với một sổ, D33; `update` hai giai đoạn `prepare`/`apply`, D32); `Destroyed<G>` với `release` (thả phần GPU rồi nộp phiếu) |
+| `graphics/texture.rs` | `TextureHandle`, `TextureStatus`, `TextureFailure`, `TextureInfo`; `texture_bytes`; nhân alpha CPU; kho `Textures<G>` với trạng thái của lần tạo theo bảng ADR 0013 QĐ-5 (r6: gắn với một sổ, D33; r7: bỏ `update`, `PixelRegion`, `update_region`, `TextureOp`, chuyển WP-T2); `Destroyed<G>` với `release` (thả phần GPU rồi nộp phiếu) |
 | `graphics/image.rs` | Bỏ `ImageTable` và test của nó (đã chuyển sang `resource/table/tests.rs`). `ImageHandle` giữ chữ ký công khai, bên trong bọc `RawHandle`. Sửa tài liệu `DecodeLimits::max_dimension` (hàm `create_image` không tồn tại; nêu giới hạn 8192 của device) |
 
 Các module mới chưa có người gọi ngoài test cho tới WP-T2 (kho texture trong `Gpu`) và WP-RT1
@@ -39,16 +66,16 @@ tới.
 | D5 (r2, **sửa r3**, r4) | r4: `commit` chuyển sang `HeldGrant::commit() -> ResourceId` (D25). r3: `ResourceGrant::commit() -> ResourceId`, **không thể lỗi** (D22). r2: `-> Result<ResourceId, Error>`, lỗi khi bảng của sổ hết ô và khi đó hoàn trả grant | Cần id để giải phóng sau này. Commit sau mất device **thành công**: đối tượng có thật và chủ giữ nó, nên byte phải được tính (D21). r1 trả `Error::Device` và hoàn trả; r2 còn hoàn trả khi bảng đầy (Codex wp-t1-r3 #1). Cả hai làm mất byte của một đối tượng còn sống |
 | D6 (r2) | `begin_release(id, last_submit) -> Result<ReleaseTicket, Error>` theo `ResourceId`, không theo `(kind, bytes)` như ADR 0015 4.1 | Thả hai lần thành `InvalidHandle`; L2c đối chiếu được tới từng mục; phiếu ràng buộc khoản chờ với chủ (D19) |
 | D7 | `ResourceTable::remove` trả `Removed { value, revision }` | QĐ-13 coi huỷ là một lần đổi nội dung (+1), nên revision của lần huỷ phải tới được bên ghi damage |
-| D8 | `update` trên texture `Failed` ⇒ `Error::InvalidHandle` và không đổi gì | ADR 0013 chỉ nói "`Failed` sau cập nhật nghĩa là nội dung không còn bảo đảm: ứng dụng nên huỷ". Coi `Failed` là trạng thái cuối, tránh phải định nghĩa `Failed → Pending` |
+| D8 (**r7: chuyển WP-T2**, không còn mã) | `update` trên texture `Failed` ⇒ `Error::InvalidHandle` và không đổi gì | ADR 0013 chỉ nói "`Failed` sau cập nhật nghĩa là nội dung không còn bảo đảm: ứng dụng nên huỷ". Coi `Failed` là trạng thái cuối, tránh phải định nghĩa `Failed → Pending` |
 | D9 (r2, sửa r3, r4) | Huỷ texture đang `Pending` (chưa có kết quả tạo) gọi `ResourceGrant::release(last_submit) -> ReleaseTicket` (r4: `HeldGrant::begin_release`, D25), **không thể lỗi** (r3): byte `reserved → pending_release` ở Releasing qua cùng hàm dựng Releasing với huỷ và đuổi (`State::enter_releasing`); ô đã dành làm id của khoản chờ rồi được thu hồi ngay (`ResourceTable::retire_reserved`) | Nếu chỉ thả grant, byte biến khỏi `used` ngay trong khi GPU có thể đã cấp bộ nhớ (F6). r1 làm `commit` rồi `begin_release` ở hai lời gọi; r2 gộp vào một hàm nhưng còn đi qua `commit` có thể lỗi (Codex wp-t1-r3 #1) |
 | D10 | CPU tạm thiếu chỗ ⇒ từ chối trước thang, không đuổi gì | Đuổi tài nguyên GPU không trả được byte CPU (F7) |
-| D11 | CPU tạm của `update` là một grant 0 byte GPU (`Retention::Frame`), thả ngay khi ghi xong | ADR 0013 QĐ-3: bộ đệm tạm tính vào ngân sách CPU trong lúc tải. Cập nhật không đổi byte GPU |
+| D11 (**r7: chuyển WP-T2**, không còn mã) | CPU tạm của `update` là một grant 0 byte GPU (`Retention::Frame`), thả ngay khi ghi xong | ADR 0013 QĐ-3: bộ đệm tạm tính vào ngân sách CPU trong lúc tải. Cập nhật không đổi byte GPU |
 | D12 | Mã hoá sRGB bằng bảng 65 536 mục (64 KiB, `Box<[u8; 65536]>`, dựng một lần mỗi tiến trình), đánh chỉ số bằng tuyến tính 16 bit | ADR để WP-T chọn "bằng số đo và test khứ hồi". Khứ hồi 8 bit bằng tuyệt đối ở mọi mã, sai số so `f64` tối đa 1/255 (mục 5). Không đo phương án dùng `powf` cho mỗi texel; bảng tránh 3 lần `powf` mỗi texel |
 | D13 (r0–r4, **thay bằng D30 ở r5**) | ~~`trim_cache` chỉ đếm mục **sống** của cache~~. Từ r5, `trim_cache` so `held` của cache theo L2c (mục sống + tầng 3 của grant mở) với hạn mức (D30); mã và D30 là nguồn đúng (Codex wp-t1-r6 #5) | Lý do cũ (không còn áp dụng): grant đang mở không đuổi được; `CacheLink` không có hàm đọc `held`. D30 giữ ý "grant mở không đuổi được" và tính phần của nó vào nợ |
 | D14 | Bộ lọc đuổi là trait `Evictable` (có impl cho closure `Fn(ResourceId) -> bool` và `NoPins`); **mọi** hàm đuổi (`try_reserve`, `trim_cache`) nhận `&dyn Evictable` | QĐ-14: "cách bảo đảm là cấu trúc". WP-RT1 cài `Evictable` cho `FramePins` mà không đổi chữ ký |
 | D15 (r1, sửa r2) | Byte của một đối tượng đã tạo chỉ rời `used` khi chủ **xác nhận** đã thả đối tượng GPU **và** GPU đã xong submit cuối của nó, ở **mọi** đường giải phóng: huỷ, đuổi, huỷ texture còn `Pending`, mất device (D19). Hệ quả cho thang: lời gọi `try_reserve` đã phải đuổi để có chỗ luôn bị từ chối; chủ thả, nộp phiếu rồi thử lại. Lời thử lại trước khi nộp phiếu bị từ chối mà **không** đuổi thêm (byte chờ chủ được tính là sẽ về khi tính phần thiếu) | Codex wp-t1-r1 #1 (đường đuổi), wp-t1-r2 #1 (đường huỷ làm đúng lỗi đó). ADR 0015 QĐ-5 đã viết điều kiện "GPU xong + engine thả mọi tham chiếu" cho `PendingRelease → Released`; r2 làm nó thành quy tắc kiểu. **Lệch chữ ADR 0015 QĐ-4 L2d:** ADR mô tả đuổi rồi bảo trì trả byte ngay trong cùng lời gọi; cách đó làm trần byte không phản ánh bộ nhớ đang bị giữ. r3: ADR đã sửa theo cài đặt (sửa 6, mục 3.5) |
-| D16 (r1, sửa r4) | `Textures::resolve(texture, op, result)` nhận `TextureOp::{Create, Update}`. Kết quả tạo và kết quả cập nhật theo dõi riêng (r4: `Creation::{Pending(HeldGrant), Committed(id)}` cộng `creation_failure`; r1–r3: `Creation::{Pending(grant), Committed(id), Failed}`; và số cập nhật chờ + lỗi cập nhật đầu tiên); trạng thái công khai chỉ suy ra bằng một hàm `settled_status` theo bảng QĐ-5. Có kết quả tạo ⇒ commit ngay, kể cả khi cập nhật sau đó lỗi; r4: commit với **mọi** kết quả tạo (D25) | Codex wp-t1-r1 #2. Kết quả có thể tới theo bất kỳ thứ tự nào, nên phía GPU (WP-T2) phải nói kết quả thuộc thao tác nào; nó biết điều đó từ error scope của chính thao tác |
-| D17 (r1) | `ResourceTable::reserve_revision()` kiểm (không cấp) còn revision phân biệt; `Textures::create`/`update` gọi nó trước `make` | Codex wp-t1-r1 #3: lỗi CPU không được tới sau khi GPU đã ghi |
+| D16 (r1, sửa r4, **thu hẹp r7**) | r7: chỉ còn kết quả của lần tạo: `Textures::resolve(texture, result)`, `TextureOp` bỏ; trạng thái suy bằng một hàm `TextureEntry::status` từ `creation` và `creation_failure`; phần cập nhật chuyển WP-T2. Trước r7: `Textures::resolve(texture, op, result)` nhận `TextureOp::{Create, Update}`. Kết quả tạo và kết quả cập nhật theo dõi riêng (r4: `Creation::{Pending(HeldGrant), Committed(id)}` cộng `creation_failure`; r1–r3: `Creation::{Pending(grant), Committed(id), Failed}`; và số cập nhật chờ + lỗi cập nhật đầu tiên); trạng thái công khai chỉ suy ra bằng một hàm `settled_status` theo bảng QĐ-5. Có kết quả tạo ⇒ commit ngay, kể cả khi cập nhật sau đó lỗi; r4: commit với **mọi** kết quả tạo (D25) | Codex wp-t1-r1 #2. Kết quả có thể tới theo bất kỳ thứ tự nào, nên phía GPU (WP-T2) phải nói kết quả thuộc thao tác nào; nó biết điều đó từ error scope của chính thao tác |
+| D17 (r1) | `ResourceTable::reserve_revision()` kiểm (không cấp) còn revision phân biệt; `Textures::create` gọi nó trước `make` (r1–r6 cả `update`; r7: `update` chuyển WP-T2) | Codex wp-t1-r1 #3: lỗi CPU không được tới sau khi GPU đã ghi |
 | D18 (r1, **thay bằng D21 ở r2**) | r1: `ResourceId` mang thế hệ device; `begin_release`/`confirm_released` với id thế hệ cũ trả `Ok` và không đổi gì | Đã bỏ: sổ xoá byte của đối tượng chủ còn giữ lúc mất device, trái bất biến của D15. Hành vi "huỷ sau mất device là `Ok`" vẫn giữ (D21) |
 | D19 (r2) | **Một vòng đời giải phóng** (bảng ngay dưới). Một hàm duy nhất dựng Releasing (r3: `State::enter_releasing`, dùng bởi huỷ và đuổi qua `release_entry`, và bởi `ResourceGrant::release`; r2: `release_entry`); một hàm duy nhất đưa byte của đối tượng đã tạo ra khỏi `used` (`State::maintain`, chỉ duyệt AwaitingGpu). Releasing và AwaitingGpu là hai kiểu riêng trong hai danh sách riêng; không còn `awaiting_owner: Option`. Giá trị AwaitingGpu chỉ được dựng trong `confirm_released`, hàm tiêu thụ `ReleaseTicket` (không `Clone`, không `Copy`, `#[must_use]`). `Destroyed<G>` giữ phần GPU và phiếu ở trường riêng tư; cách duy nhất để byte rời sổ là `Destroyed::release`, hàm thả phần GPU **trước** rồi mới nộp phiếu | Codex wp-t1-r2 #1: lỗi lặp lần hai (vòng 1 ở đường đuổi, vòng 2 ở đường huỷ). Vá thêm một đường thì đường kế tiếp vẫn có thể sai; quy tắc theo kiểu làm sai không biên dịch được, hoặc (với phiếu bị bỏ) chỉ sai về phía đếm thừa |
 | D20 (r2) | **Cạn revision là bão hoà** (ADR-note ở 2.2) | Codex wp-t1-r2 #2 |
@@ -61,9 +88,9 @@ tới.
 | D28 (r4) | **`ReservedSlot`: trả ô khi unwind.** `ResourceTable::reserve_guarded() -> ReservedSlot<'_, T>`; `ReservedSlot::insert(value) -> RawHandle` (không thể lỗi); bị thả mà chưa điền thì `cancel_reservation`. `Textures::create` dùng nó, nên nhánh lỗi không còn trả ô bằng tay | Codex wp-t1-r4 #4: `make` panic và bên gọi bắt unwind thì ô texture bị mất (tái hiện trên mã r3: số ô tăng, ô nằm lại) |
 | D29 (r4) | **Thế hệ device của mục là thế hệ lúc đối tượng được tạo.** `object_created` ghi thế hệ hiện tại vào grant (trước đó: thế hệ lúc cấp) | Mô hình sở hữu r4 (mục 4.2) dựng trường hợp device mất giữa lúc cấp và lúc tạo: đối tượng thuộc device mới, được dùng trong submit của device mới, nhưng sổ coi mục thuộc device đã mất nên trả byte ngay khi chủ nộp phiếu, trước khi GPU mới xong. Không phải phát hiện của Codex; tìm ra khi viết mô hình. Test `an_object_created_after_device_loss_waits_for_the_new_device`, đột biến N8 |
 | D30 (r5) | **`held` của một cache: một định nghĩa (L2c).** `State::held_cache_bytes(cache)` = Σ tầng 3 của mục sống của cache + Σ tầng 3 của grant mở của cache. Tầng 3 của grant mở theo dõi theo cache trong `State::open_soft` (thêm ở `reserve`, gỡ ở `refund` và `settle`; không giữ phần tử 0 byte để không giữ liên kết cache sống thay chủ). `trim_cache` so hàm này với hạn mức sau **mỗi** lần đuổi và trả `TrimOutcome { evicted, pinned_over_quota }`; `ResourceLedger::held_cache` (số liệu, test) đọc cùng hàm. Tầng 3 của `try_reserve` vẫn so ở `MemoryLedger::try_reserve` (nó còn kiểm trần của loại); `held` ở đó bằng `held_cache_bytes` theo L2c, kiểm sau mọi bước của hai mô hình. Phần vượt nằm ở **grant mở** (không đuổi được: đối tượng chưa commit) được tính vào nợ cùng với mục bị lọc | Codex wp-t1-r5 #1. ADR 0015 QĐ-14 chỉ nói nợ do mục bị pin; grant mở là trường hợp ADR không nêu, xử lý như pin (không đuổi, ghi nợ, trả ở lần cắt sau khi grant commit). Đếm nợ vào `FrameStats` là việc của WP-RT1 |
-| D31 (r5) | **Bộ đếm cập nhật chờ đầy ⇒ từ chối trước `make`.** `Textures::update` trả `Error::Budget` khi `updates == u32::MAX`, kiểm sau vùng và trước `reserve_revision`, CPU tạm và `make`; một kết quả cập nhật trả lại chỗ | Codex wp-t1-r5 #3. Cùng chính sách với revision cạn (D20): từ chối đồng bộ ở bước CPU, không quấn, không panic. Không bão hoà bộ đếm như revision: bão hoà sẽ làm `resolve` sau đó về `Ready` sớm khi còn cập nhật chưa có kết quả |
-| D32 (r6) | **`update` hai giai đoạn, tách theo kiểu.** `Textures::update<P>(…, prepare: FnOnce(PixelRegion, &[u8]) -> Result<P, Error>, apply: FnOnce(&mut G, PixelRegion, &[u8], P))`. `prepare` chứa mọi việc có thể lỗi của phía GPU và **không nhận phần GPU** (kho giữ nó, `&mut self` không cho ai khác mượn). `apply` ghi phần GPU và có kiểu trả về `()`. Revision tăng **trước** khi `apply` chạy; số cập nhật chờ và trạng thái đổi sau `apply`. `apply` panic giữa chừng: revision đã tăng (damage thừa, không bao giờ thiếu), trạng thái không đổi, không có cập nhật nào chờ kết quả GPU (một kết quả muộn của nó bị `resolve` bỏ vì `updates == 0`) | Codex wp-t1-r6 #1 (chặn): r5 đưa `&mut G` cho `make` rồi dùng `?`; closure ghi G rồi trả `Err` thì nội dung đổi mà revision và trạng thái không đổi (tái hiện: `r6_repro_update_make_that_writes_then_fails`, mục 3.10). Chọn phương án (a) của PM, không chọn (b) (lỗi mang cờ "G đã đổi" và `update` tự tăng revision ở mọi nhánh `Err`): với (a), viết sai không biên dịch được (đột biến U2: COMPILE_ERROR), còn (b) chỉ đúng nếu mọi `make` báo cờ đúng. **Hợp đồng cài được ở WP-T2:** `prepare` kiểm device còn sống (`Health`), tính bố cục bản chép (`bytes_per_row = 4 × width`, vùng → `origin`/`extent`) và trả nó; `apply` gọi `Queue::write_texture` (trả `()`, không có lỗi đồng bộ) trong error scope của thao tác, kết quả scope ⇒ `resolve(handle, TextureOp::Update, …)`. Giới hạn kiểu không ép được: nếu `G` chứa tay cầm `Clone` (vd. `wgpu::Texture`) và `prepare` bắt một bản sao giữ ngoài kho để ghi, kiểu không chặn; WP-T2 không giữ bản sao tay cầm texture ngoài kho (mục 6) |
-| D33 (r6) | **Một kho, một sổ.** Thêm `LedgerId` (bằng id sổ, cũng là ngữ cảnh bảng mục, D24) và `ResourceLedger::id()`. `Textures::new(renderer, max_dimension, &ResourceLedger)` ghi danh tính sổ; `create`, `update`, `destroy` gọi `check_ledger` ở **dòng đầu**, trước tay cầm, bảng, revision, closure, bộ lọc đuổi và cả hai sổ: sai ⇒ `InvalidHandle`, không gì đổi, ở mọi trạng thái. `resolve` không nhận sổ: `HeldGrant` của texture còn chờ mang chính sổ đã cấp nó, và sổ đó là sổ của kho vì `create` đã kiểm, nên sổ sai bất khả thi theo kiểu | Codex wp-t1-r6 #2, #3: r5 `destroy` với texture `Pending` bỏ qua `ledger` và giải phóng ở sổ gốc trong khi texture đã xác nhận bị từ chối; `update` lấy CPU tạm từ sổ bất kỳ, ảnh đục không chạm sổ nào (tái hiện: hai test `r6_repro_…`, mục 3.10). Gắn ở mức kho, không ở từng texture: mọi texture của kho được cấp từ sổ của kho (`create` kiểm), nên danh tính từng texture luôn trùng danh tính kho; lưu ở từng mục chỉ lặp lại. Trả `Err` (không panic như D27): API đã trả `InvalidHandle` cho sổ sai ở `Destroyed::release` và `begin_release`. Hệ quả: các test cũ dùng một kho với nhiều sổ (`gpu_budget_…`, `cpu_scratch_…`) đổi sang một kho mỗi sổ; đột biến M37 (thứ tự r2 của `destroy`) thành tương đương (mục 4.3) |
+| D31 (r5; **r7: chuyển WP-T2**, không còn mã) | **Bộ đếm cập nhật chờ đầy ⇒ từ chối trước `make`.** `Textures::update` trả `Error::Budget` khi `updates == u32::MAX`, kiểm sau vùng và trước `reserve_revision`, CPU tạm và `make`; một kết quả cập nhật trả lại chỗ | Codex wp-t1-r5 #3. Cùng chính sách với revision cạn (D20): từ chối đồng bộ ở bước CPU, không quấn, không panic. Không bão hoà bộ đếm như revision: bão hoà sẽ làm `resolve` sau đó về `Ready` sớm khi còn cập nhật chưa có kết quả |
+| D32 (r6; **r7: chuyển WP-T2**, không còn mã; tiêu chí ở mục 8) | **`update` hai giai đoạn, tách theo kiểu.** `Textures::update<P>(…, prepare: FnOnce(PixelRegion, &[u8]) -> Result<P, Error>, apply: FnOnce(&mut G, PixelRegion, &[u8], P))`. `prepare` chứa mọi việc có thể lỗi của phía GPU và **không nhận phần GPU** (kho giữ nó, `&mut self` không cho ai khác mượn). `apply` ghi phần GPU và có kiểu trả về `()`. Revision tăng **trước** khi `apply` chạy; số cập nhật chờ và trạng thái đổi sau `apply`. `apply` panic giữa chừng: revision đã tăng (damage thừa, không bao giờ thiếu), trạng thái không đổi, không có cập nhật nào chờ kết quả GPU (một kết quả muộn của nó bị `resolve` bỏ vì `updates == 0`) | Codex wp-t1-r6 #1 (chặn): r5 đưa `&mut G` cho `make` rồi dùng `?`; closure ghi G rồi trả `Err` thì nội dung đổi mà revision và trạng thái không đổi (tái hiện: `r6_repro_update_make_that_writes_then_fails`, mục 3.10). Chọn phương án (a) của PM, không chọn (b) (lỗi mang cờ "G đã đổi" và `update` tự tăng revision ở mọi nhánh `Err`): với (a), viết sai không biên dịch được (đột biến U2: COMPILE_ERROR), còn (b) chỉ đúng nếu mọi `make` báo cờ đúng. **Hợp đồng cài được ở WP-T2:** `prepare` kiểm device còn sống (`Health`), tính bố cục bản chép (`bytes_per_row = 4 × width`, vùng → `origin`/`extent`) và trả nó; `apply` gọi `Queue::write_texture` (trả `()`, không có lỗi đồng bộ) trong error scope của thao tác, kết quả scope ⇒ `resolve(handle, TextureOp::Update, …)`. Giới hạn kiểu không ép được: nếu `G` chứa tay cầm `Clone` (vd. `wgpu::Texture`) và `prepare` bắt một bản sao giữ ngoài kho để ghi, kiểu không chặn; WP-T2 không giữ bản sao tay cầm texture ngoài kho (mục 6) |
+| D33 (r6) | **Một kho, một sổ.** Thêm `LedgerId` (bằng id sổ, cũng là ngữ cảnh bảng mục, D24) và `ResourceLedger::id()`. `Textures::new(renderer, max_dimension, &ResourceLedger)` ghi danh tính sổ; `create`, `destroy` (r6 cả `update`) gọi `check_ledger` ở **dòng đầu**, trước tay cầm, bảng, revision, closure, bộ lọc đuổi và cả hai sổ: sai ⇒ `InvalidHandle`, không gì đổi, ở mọi trạng thái. `resolve` không nhận sổ: `HeldGrant` của texture còn chờ mang chính sổ đã cấp nó, và sổ đó là sổ của kho vì `create` đã kiểm, nên sổ sai bất khả thi theo kiểu | Codex wp-t1-r6 #2, #3: r5 `destroy` với texture `Pending` bỏ qua `ledger` và giải phóng ở sổ gốc trong khi texture đã xác nhận bị từ chối; `update` lấy CPU tạm từ sổ bất kỳ, ảnh đục không chạm sổ nào (tái hiện: hai test `r6_repro_…`, mục 3.10). Gắn ở mức kho, không ở từng texture: mọi texture của kho được cấp từ sổ của kho (`create` kiểm), nên danh tính từng texture luôn trùng danh tính kho; lưu ở từng mục chỉ lặp lại. Trả `Err` (không panic như D27): API đã trả `InvalidHandle` cho sổ sai ở `Destroyed::release` và `begin_release`. Hệ quả: các test cũ dùng một kho với nhiều sổ (`gpu_budget_…`, `cpu_scratch_…`) đổi sang một kho mỗi sổ; đột biến M37 (thứ tự r2 của `destroy`) thành tương đương (mục 4.3) |
 | D34 (r6) | **Chỉ hỏi bộ lọc khi có thể phải đuổi.** `State::evictable_ids`: phần thang như r5 (chỉ khi `!fits_renderer(gpu)`, cùng phép so của `reserve_bytes`); phần tầng 3 chỉ khi `gpu > 0` **và** `!EngineCache::would_grant(gpu)`. `CacheLink::would_grant` đọc `memory::State::would_grant`, dùng **cùng** hàm `shortfall_at` với `MemoryLedger::try_reserve` (tách ra từ đó, không đổi hành vi): hạn mức của cache so `held` của cache (bằng `held_cache_bytes` theo L2c, đẳng thức kiểm sau mọi bước của hai mô hình) **và** trần của loại `GpuLayer`. Không đổi gì, không đếm `reserve_denied`. Trạng thái đổi giữa bước (1) và (3) (bộ lọc tái nhập, cache khác): nếu bước (3) cần đuổi mà bước (1) không thấy, tập được phép rỗng nên không đuổi gì và yêu cầu bị từ chối (sai về phía an toàn, như mục mới commit trong bước (2), D26) | Codex wp-t1-r6 #4: r5 gọi bộ lọc với mọi yêu cầu Giữ lại có `gpu > 0`, kể cả khi đủ chỗ, trái chú thích `evictable_ids` và D26; bộ lọc là mã của người gọi, có thể có tác dụng phụ (tái hiện: `the_filter_is_called_only_when_an_eviction_may_be_needed`, mục 3.10). **Lệch một chữ của yêu cầu PM** ("dùng CÙNG hàm `held_cache_bytes()`"): chỉ so `held_cache_bytes + gpu` với hạn mức của cache thì bỏ sót trường hợp trần của loại thiếu khi một cache khác đang vượt hạn mức; khi đó bộ lọc không được hỏi và yêu cầu bị từ chối thay vì đuổi LRU của chính cache như r5 (`the_filter_is_asked_when_only_the_kind_limit_is_short`, đột biến F2). Phần hạn mức của cache vẫn là cùng đại lượng `held_cache_bytes`. Đây là thay đổi duy nhất ở `memory/` của WP-T1 |
 | D24 (r3) | **Phiếu gắn với sổ, kiểm trước khi tiêu thụ.** Mỗi sổ có id riêng trong tiến trình (`next_ledger_id`), dùng làm ngữ cảnh của bảng mục, nên mọi `ResourceId` và `ReleaseTicket` mang sổ đã cấp. `confirm_released -> Result<(), Rejected<ReleaseTicket>>`: phiếu của sổ khác hoặc không còn chờ ở sổ này bị từ chối **trước** khi tiêu thụ và được trả lại cùng lỗi; sổ không đổi. `ResourceLedger::accepts(&ticket)` kiểm không tiêu thụ. `Destroyed::release -> Result<(), Rejected<Destroyed<G>>>` kiểm trước khi thả phần GPU; sai sổ thì trả lại chính giá trị. `Textures::destroy` gọi `begin_release` trước khi thu hồi ô, nên huỷ với sổ sai để texture nguyên vẹn. `ResourceLedger::new(budget)` bỏ tham số `renderer` (sổ tự lấy id) | Codex wp-t1-r3 #4: r2 tiêu thụ phiếu cả khi từ chối, khoản Releasing ở sổ đúng không còn cách xác nhận, byte bị giữ mãi |
 
@@ -98,7 +125,7 @@ thất bại; r4 bỏ đường đó (D25): đối tượng đã tồn tại th�
 | — | `ResourceId::placeholder()` (id không thuộc sổ nào) | Chỗ giữ tạm khi `resolve` lấy `HeldGrant` ra khỏi mục để commit |
 | — | `ResourceLedger::new(budget)` (không nhận `renderer`) | Id của sổ là ngữ cảnh bảng mục (D24) |
 | — | `ResourceLedger::id() -> LedgerId`; `trim_cache(..) -> TrimOutcome` (ADR ghi `-> u64` tới sửa 8; sửa 9 đồng bộ), `held_cache(&EngineCache) -> u64` | D30, D33 |
-| — (ADR 0013 4.1 mô tả API công khai, WP-T3) | `Textures::new(renderer, max_dimension, &ResourceLedger)`; `Textures::update<P>(ledger, pins, texture, origin, image, prepare, apply)` | D32, D33 |
+| — (ADR 0013 4.1 mô tả API công khai, WP-T3) | `Textures::new(renderer, max_dimension, &ResourceLedger)`; `Textures::resolve(texture, result)` (r7; r6 còn `Textures::update<P>(…, prepare, apply)` và `TextureOp`, chuyển WP-T2) | D16, D33 |
 | `ResourceTable::remove -> T` | `remove -> Result<Removed<T>, Error>` | D7 |
 
 ### 2.2 ADR-note: chính sách cạn revision (D20)
@@ -110,7 +137,7 @@ bao giờ cạn, nhưng mã phải có hành vi xác định khi cạn.
   sau đó (nhận mục, đổi nội dung, báo `Failed`, thu hồi) **vẫn thành công** và lấy đúng giá trị đó.
 - Cạn revision **không bao giờ chặn** việc báo lỗi hay thu hồi: sự kiện `Failed` vẫn phát (trạng
   thái vẫn đổi), `destroy` vẫn trả slot và đưa byte vào vòng đời giải phóng.
-- Việc tạo nội dung mới (`create`, `update`) hỏi trước bằng `reserve_revision`. Khi bộ đếm đã bão
+- Việc tạo nội dung mới (`create`; cập nhật ở WP-T2) hỏi trước bằng `reserve_revision`. Khi bộ đếm đã bão
   hoà, hai thao tác này bị từ chối (`Error::Budget`) **trước** mọi thao tác GPU (D17), vì không còn
   revision phân biệt để báo nội dung mới.
 - **Sau khi cạn, `content_revision` không còn phân biệt phiên bản.** Bên dùng revision (tập phụ thuộc
@@ -134,8 +161,11 @@ bao giờ cạn, nhưng mã phải có hành vi xác định khi cạn.
 | F9 | Chữ ký `remove -> T` của ADR 0015 4.1 làm mất revision của lần huỷ | D7 | `revision_is_monotonic_and_distinct_per_change` (M3) |
 | F10 | `DecodeLimits::max_dimension` nhắc `create_image` (không tồn tại); 16384 so với 8192 | Sửa tài liệu theo ADR 0013 QĐ-8 | tài liệu (`cargo doc -D warnings` xanh) |
 | F11 | Nhân alpha bản đầu: mỗi texel tra `OnceLock` hai lần rồi `extend_from_slice` ⇒ 12,0 ms p50 cho 1024² trên home1 | Đưa bảng ra ngoài vòng lặp, ghi vào bộ đệm đã cấp sẵn, chỉ số `u16` vào mảng 65 536 mục (để trình biên dịch bỏ được kiểm biên; chưa xem mã máy) ⇒ 7,5 ms | `premultiply_report` (số đo ở mục 5) |
-| F12 | Thao tác thứ hai trong lúc `Pending` | Một sự kiện cho kết quả cuối; một thao tác lỗi ⇒ cả đợt `Failed` (r1: tạo và cập nhật theo dõi riêng, D16) | `operations_while_pending_coalesce_into_one_event` (M12) |
-| F13 | Bảng QĐ-5: lỗi CPU không đổi gì; được nhận ⇒ +1; `Ready` không đổi; `Failed` +1; huỷ +1 | Đúng từng hàng | `cpu_errors_leave_texture_status_and_revision_untouched`, `update_bumps_the_revision_when_accepted`, `accepted_then_ready_keeps_the_revision_and_reports_once`, `failure_bumps_the_revision_and_keeps_the_creation_bytes` (M11; r4 đổi tên: byte nay giữ, D25), `destroy_works_in_every_state_…` |
+| F12 (**r7: chuyển WP-T2**) | Thao tác thứ hai trong lúc `Pending` (chỉ cập nhật tạo ra được) | r7: WP-T1 chỉ có một thao tác GPU (lần tạo); kết quả thứ hai của lần tạo không phát sự kiện, không đổi gì. Gộp nhiều thao tác: WP-T2 | `accepted_then_ready_keeps_the_revision_and_reports_once`, `every_creation_result_settles_once_with_exact_accounting`, mô hình kho (r1–r6: `operations_while_pending_coalesce_into_one_event`, M12) |
+| F13 | Bảng QĐ-5: lỗi CPU không đổi gì; được nhận ⇒ +1; `Ready` không đổi; `Failed` +1; huỷ +1 | Đúng từng hàng, phần của tạo và huỷ (r7: hàng "cập nhật được nhận ⇒ +1" chuyển WP-T2) | `cpu_errors_leave_texture_status_and_revision_untouched`, `accepted_then_ready_keeps_the_revision_and_reports_once`, `failure_bumps_the_revision_and_keeps_the_creation_bytes` (M11; r4 đổi tên: byte nay giữ, D25), `destroy_works_in_every_state_…` |
+
+Các mục 3.1–3.10 là nhật ký từng vòng: giữ nguyên chữ của vòng đó, kể cả tên test đã xoá cùng đường
+cập nhật ở r7 (danh sách ở mục 3.12). Ánh xạ hiện hành: 3.4, 3.4b, 4.1.
 
 ### 3.1 Hàng r1 (Codex wp-t1-r1)
 
@@ -179,7 +209,8 @@ coi `resolve(Create, Err)` là "GPU không cấp bộ nhớ", nên bỏ sót l�
 r4 (r5: cập nhật số dòng theo mã r5, thêm L15, X7) bằng cách đọc mọi chỗ trừ `reserved`, `held_total`, `pending_bytes`, `cpu_reserved`, gọi
 `release` của tầng 3, trả hay thu hồi ô, và mọi giá trị mang byte có thể bị thả (`ResourceGrant`,
 `HeldGrant`, `ReleaseTicket`, `SlotReservation`, `ReservedSlot`, `Destroyed`, `Textures`). Dòng mã
-theo commit r5 `3f05b70`. "Đối tượng" là đối tượng GPU của byte đó: **chưa tạo**, **đã tạo** (chủ giữ),
+theo commit r5 `3f05b70` (r7: số dòng của `texture.rs` không cập nhật lại; hàng X7, X8 bỏ vì
+`update` chuyển WP-T2). "Đối tượng" là đối tượng GPU của byte đó: **chưa tạo**, **đã tạo** (chủ giữ),
 **đã thả** (chủ đã thả, GPU có thể chưa xong).
 
 Bất biến kiểm ở mỗi dòng: `used ≥ Σ byte đối tượng GPU mà chủ còn giữ hoặc GPU còn có thể dùng`.
@@ -226,50 +257,46 @@ Ngoài các test riêng ghi ở cột cuối, mô hình sở hữu r4 (mục 4.2
 | X4 | `texture.rs:442-443` `create` | `upload_pixels` hoặc `make` trả `Err` | grant (L6), ô texture (T1) | chưa tạo (hợp đồng của `make`: `Err` không để lại đối tượng) | `full_tables_and_make_failures_change_nothing`, hai mô hình kho (M39) |
 | X5 | `texture.rs:443` `create` | `make` panic, bên gọi bắt unwind | grant (L6), ô texture (T1), cùng khi unwind | chưa tạo (hợp đồng như X4) | `a_panic_in_make_returns_the_texture_slot_and_the_grant`, mô hình sở hữu (N4) |
 | X6 | `texture.rs:446`, `448` `create` | `make` trả đối tượng | `object_created` ngay dòng kế; rồi CPU tạm (L11) | đã tạo | chỉ CPU rời | `cpu_scratch_budget_…` (M13) |
-| X7 | `texture.rs:491-512` `update` | r5: bộ đếm cập nhật chờ đầy (491, trước mọi thứ); grant CPU, `upload_pixels`, `get_mut` hay `make` lỗi | grant CPU tạm (L6), 0 byte GPU | đối tượng của texture, không thuộc grant này (byte GPU của nó ở mục của lần tạo, không đổi) | `cpu_errors_leave_texture_status_and_revision_untouched`, `update_counter_at_its_limit_is_refused_before_make` (r5, R9), mô hình kho |
-| X8 | `texture.rs:519` `update` | ghi xong | `abort_before_object` grant CPU (L6) | như X7 | `cpu_scratch_budget_…`, mô hình sở hữu |
-| X9 | `texture.rs:593` `resolve(Create, _)` | **mọi** kết quả: `Ok`, `OutOfMemory`, `Validation`, `DeviceLost` | không gì: `HeldGrant::commit` (L7), `reserved → held` | đã tạo, kho giữ | byte giữ tới X10/X11 | `every_creation_failure_keeps_the_bytes_until_the_owner_drops_the_object` (3 lỗi × mất device báo trước/sau), `create_and_update_results_resolve_in_any_order_with_exact_accounting` (4 kết quả tạo), `failure_bumps_the_revision_and_keeps_the_creation_bytes`, ba mô hình (N1, N5) |
+| X7, X8 | `update` (r5–r6) | — | **chuyển WP-T2 (r7)**: không còn mã; grant CPU tạm của cập nhật thuộc WP-T2 | — | — |
+| X9 | `texture.rs:593` `resolve(Create, _)` | **mọi** kết quả: `Ok`, `OutOfMemory`, `Validation`, `DeviceLost` | không gì: `HeldGrant::commit` (L7), `reserved → held` | đã tạo, kho giữ | byte giữ tới X10/X11 | `every_creation_failure_keeps_the_bytes_until_the_owner_drops_the_object` (3 lỗi × mất device báo trước/sau), `every_creation_result_settles_once_with_exact_accounting` (4 kết quả tạo; r1–r6: `create_and_update_results_resolve_in_any_order_with_exact_accounting`), `failure_bumps_the_revision_and_keeps_the_creation_bytes`, ba mô hình (N1, N5) |
 | X10 | `texture.rs:546`, `551` `destroy` (`Committed`) | | L5 rồi T3 | đã tạo, trả cho chủ trong `Destroyed` | `used` không đổi | `destroy_and_release_with_the_wrong_ledger_stay_recoverable` (M37) |
 | X11 | `texture.rs:556` `destroy` (`Pending`) | | `HeldGrant::begin_release` (L7, L8) | đã tạo, trả cho chủ | `used` không đổi | `destroy_works_in_every_state_…`, `destroyed_texture_bytes_stay_…` (`Pending`), `creation_result_commits_even_when_the_ledger_table_is_full` |
 | X12 | `texture.rs:355-367` `Destroyed::release` | sổ nhận phiếu | thả phần GPU (364) **rồi** nộp phiếu (L9) | đã thả ngay trước | `used` không đổi | `destroyed_texture_bytes_stay_…`, `destroy_and_release_with_the_wrong_ledger_…` (M36) |
 | X13 | `texture.rs:367` `let _ = confirm_released` | không thể xảy ra (đã kiểm `accepts` trong cùng `&mut`) | phiếu bỏ (L13) | đã thả | đếm thừa | không dựng được qua API; hệ quả: L13 |
 | X14 | thả cả `Textures` | dựng lại bộ vẽ, lỗi lập trình | không gì (`Pending`: L12; `Committed`: mục sống) | thả cùng kho, GPU có thể chưa xong | đếm thừa | `dropping_the_store_never_refunds_created_textures` |
 
-Ba chỗ có kiểu `Result` mà không thể lỗi sau khi đối tượng tồn tại (r3 P12, P16, P18) còn nguyên: `update`
-sau `make` (`bump_revision`, `get_mut`), `destroy` (`table.remove` sau `begin_release`), X13. Nếu xảy
-ra thì sai về phía đếm thừa.
+Chỗ có kiểu `Result` mà không thể lỗi sau khi đối tượng tồn tại (r3 P12, P16, P18): `destroy`
+(`table.remove` sau `begin_release`) và X13 còn nguyên; chỗ thứ ba (`update` sau `make`:
+`bump_revision`, `get_mut`) bỏ cùng `update` ở r7. Nếu xảy ra thì sai về phía đếm thừa.
 
-### 3.4b Kiểm kê r6: đường đổi trạng thái texture
+### 3.4b Kiểm kê r6 (thu hẹp r7): đường đổi trạng thái texture
 
 Kiểm kê 3.4 chỉ phủ đường "byte, grant hay ô rời sổ". Codex wp-t1-r6 tìm lỗi ở chỗ khác: hợp đồng lỗi
 của chính các API texture (`update` khi phần GPU lỗi sau khi đã ghi; `destroy`/`update` với sổ
 sai). Bảng dưới phủ mọi **đường đổi trạng thái texture**: thao tác × trạng thái của texture × sổ
-(đúng/sai) × kết cục của closure (`Ok`/`Err`/panic). Trạng thái: `Pending` (chờ kết quả tạo, hoặc
-cập nhật chờ), `Ready` (đã xác nhận), `Failed`, Releasing (đã huỷ: tay cầm chết, `Destroyed` ở tay
-chủ, byte ở Releasing của sổ). Mỗi ô có test, hoặc lý do bất khả thi **theo kiểu** hay theo mã.
-Hai mô hình (mô hình kho `texture_reference_model_with_fault_injection`, mô hình sở hữu) đi qua
-mọi ô không ghi "bất khả thi" và kiểm bất biến của ô sau **mỗi** bước (mục 4.2, r6). Dòng X7, X8
-của bảng 3.4 nói về `make` của `update` theo mã r5; từ r6, điểm lỗi của X7 là `prepare` và X8 chạy
-sau `apply` (D32). Byte rời sổ ở các dòng đó không đổi.
+(đúng/sai) × kết cục của closure (`Ok`/`Err`/panic). Trạng thái: `Pending` (chờ kết quả tạo), `Ready`
+(đã xác nhận), `Failed`, Releasing (đã huỷ: tay cầm chết, `Destroyed` ở tay chủ, byte ở Releasing của
+sổ). Mỗi ô có test, hoặc lý do bất khả thi **theo kiểu** hay theo mã. Hai mô hình (mô hình kho
+`texture_reference_model_with_fault_injection`, mô hình sở hữu) đi qua mọi ô không ghi "bất khả thi"
+và kiểm bất biến của ô sau **mỗi** bước (mục 4.2). r7: các hàng `update` và `resolve(Update)` bỏ
+cùng mã (chuyển WP-T2, mục 8).
 
 Bất biến của mọi ô: (i) sổ sai ⇒ `InvalidHandle`, không closure nào chạy, bộ lọc đuổi không được
-hỏi, kho và **cả hai** sổ không đổi; (ii) nội dung quan sát được của phần GPU đổi ⇔ revision tăng
-(damage, ADR 0015 QĐ-13; ở WP-T1 damage do tài nguyên chỉ đọc qua `content_revision`); (iii) lời
+hỏi, kho và **cả hai** sổ không đổi; (ii) revision theo bảng ADR 0013 QĐ-5, phần của tạo và huỷ:
+tạo cấp revision mới, `Ready` không đổi, `Failed` +1, huỷ +1, lời gọi thất bại không đổi (r6 còn
+"nội dung quan sát được đổi ⇔ revision tăng" cho cập nhật: nay là tiêu chí (c) của WP-T2); (iii) lời
 gọi thất bại không để lại grant, ô hay CPU tạm (L2a, L2e).
 
 | Thao tác | Trạng thái | Sổ đúng, closure `Ok` | Sổ đúng, closure `Err` | Sổ đúng, closure panic | Sổ sai |
 |---|---|---|---|---|---|
 | `create` (`make`) | (texture mới) | `upload_receives_premultiplied_bytes`, `cpu_scratch_budget_…`, hai mô hình | `full_tables_and_make_failures_change_nothing`, `cpu_errors_leave_…`, hai mô hình (X4) | `a_panic_in_make_returns_the_texture_slot_and_the_grant`, mô hình sở hữu (X5) | `create_with_the_wrong_ledger_changes_nothing` (ảnh đục và có alpha), hai mô hình (10% mỗi lần tạo) |
-| `update` (`prepare`, `apply`) | `Pending`, `Ready` | `update_changes_the_content_if_and_only_if_the_revision_moves` (ô `Accepted`), `update_bumps_the_revision_when_accepted`, `operations_while_pending_coalesce_…`, hai mô hình | cùng test (ô `PrepareFails`: nội dung, revision, trạng thái không đổi, không tốn revision); `prepare` không nhận `G` nên "ghi `G` rồi trả `Err`" **không biên dịch được** (D32, U2) | cùng test: `prepare` panic (không gì đổi); `apply` panic sau khi ghi (revision đã tăng, trạng thái không đổi, không cập nhật chờ); hai mô hình | `update_with_the_wrong_ledger_changes_nothing` (3 trạng thái × đục/alpha), hai mô hình (10%) |
-| `update` | `Failed` | bất khả thi theo mã: `InvalidHandle` trước `prepare` (D8); cùng test (ô `Failed`: không closure nào chạy) | như cột trái | như cột trái | `update_with_the_wrong_ledger_changes_nothing` |
-| `update` | Releasing | bất khả thi theo mã: tay cầm chết, `InvalidHandle` trước closure; `update_changes_…` (ô đã huỷ), `every_operation_on_a_destroyed_texture_changes_nothing` | như cột trái | như cột trái | `every_operation_on_a_destroyed_texture_changes_nothing` |
+| `update`, `resolve(Update)` | mọi trạng thái | **chuyển WP-T2 (r7)**: không còn mã | — | — | — |
 | `destroy` (không closure) | `Pending`, `Ready`, `Failed` | `destroy_works_in_every_state_…`, `destroy_with_the_wrong_ledger_changes_nothing_in_every_state` (phần sổ đúng, sổ về 0), hai mô hình | — (không có closure: bất khả thi theo kiểu) | — | `destroy_with_the_wrong_ledger_changes_nothing_in_every_state` (cả `Pending`, ô của r6 #2), `destroy_and_release_with_the_wrong_ledger_stay_recoverable`, hai mô hình (20%, mọi trạng thái) |
 | `destroy` | Releasing | `InvalidHandle` (lần hai): `destroy_after_device_loss_is_ok_…`, `every_operation_on_a_destroyed_texture_changes_nothing` | — | — | `every_operation_on_a_destroyed_texture_changes_nothing` |
 | `Destroyed::release` (không closure) | Releasing | X12: `destroyed_texture_bytes_stay_…`, hai mô hình | — | — | `destroy_and_release_with_the_wrong_ledger_stay_recoverable`, hai mô hình (20%): phiếu và phần GPU trả lại nguyên vẹn (D24) |
-| `resolve(Create)` (không closure, không sổ) | `Pending` | X9: `every_creation_failure_keeps_…`, `create_and_update_results_resolve_in_any_order_…`, hai mô hình | — | — | **bất khả thi theo kiểu**: `resolve` không nhận sổ; `HeldGrant` mang sổ đã cấp nó (= sổ của kho, `create` đã kiểm, D33) |
-| `resolve(Create)` | `Ready`, `Failed` | `None`, không đổi: `create_and_update_results_…` ("settled"), `update_failure_after_…` | — | — | như trên |
-| `resolve(Update)` | `Pending` (cập nhật chờ) | `operations_while_pending_coalesce_…`, `update_failure_after_…`, hai mô hình | — | — | như trên |
-| `resolve(*)` | Releasing | `None`, không đổi: `every_operation_on_a_destroyed_texture_changes_nothing` | — | — | như trên |
+| `resolve` (kết quả tạo; không closure, không sổ) | `Pending` | X9: `every_creation_failure_keeps_…`, `every_creation_result_settles_once_…`, hai mô hình | — | — | **bất khả thi theo kiểu**: `resolve` không nhận sổ; `HeldGrant` mang sổ đã cấp nó (= sổ của kho, `create` đã kiểm, D33) |
+| `resolve` | `Ready`, `Failed` | `None`, không đổi: `every_creation_result_settles_once_…` ("settled"), `accepted_then_ready_…`, `failure_bumps_the_revision_…`; mô hình kho (r7: kết quả muộn không đổi revision, đúng một sự kiện mỗi lần tạo) | — | — | như trên |
+| `resolve` | Releasing | `None`, không đổi: `every_operation_on_a_destroyed_texture_changes_nothing` | — | — | như trên |
 | đuổi (`evict`) | mọi trạng thái | **bất khả thi theo mã**: texture là `AppTexture` + `Retention::Explicit`; `ladder_step()` là `None` và `Retention::cache()` là `None`, nên texture không bao giờ vào `evictable_ids`, `ladder_candidates`, `cache_candidates` hay `cache_ids`. Mô hình sở hữu kiểm mọi mục bị đuổi là mục sống của chủ tài nguyên Giữ lại (`collect_evictions`), nên một texture bị đuổi làm nó đỏ | — | — | — |
 
 ### 3.5 Câu ADR 0015 đã đổi (sửa 6, R3-3)
@@ -416,6 +443,48 @@ Không đổi: mọi QĐ. Hai giai đoạn của `update` (D32) và "một kho, 
 kho texture, không có trong ADR 0015; ADR 0013 4.1 mô tả API công khai `update_texture` của WP-T3,
 không đổi.
 
+### 3.12 Hàng r7 (Codex wp-t1-r7) và quyết định của chủ dự án
+
+Mỗi phát hiện kiểm bằng mã r6 (`a220324`) trước khi xử lý; cả ba đúng. Không viết test tái hiện cho
+R7-1: theo quyết định của chủ dự án, đường cập nhật bị gỡ khỏi WP-T1 thay vì sửa.
+
+| # | Phát hiện (đã kiểm) | Kiểm bằng mã | Xử lý r7 |
+|---|---|---|---|
+| R7-1 (chặn) | `apply` chạy trước `entry.updates += 1`. A đang chờ; B ghi GPU rồi panic nên không được đếm; kết quả của B tới trước thì `resolve(Update)` trừ số chờ của A và có thể báo `Ready`; lỗi tới sau của A bị bỏ vì `updates == 0` | Đúng: `texture.rs:558` (`apply`) trước `:559` (`updates += 1`); `resolve(Update)` (`:640-648`) chỉ đếm, không biết kết quả thuộc cập nhật nào. Mục 6 r6 đã ghi rủi ro này mà không chặn | Mã bị xoá (quyết định dưới). Thành tiêu chí (a) của WP-T2 (mục 8), kèm đúng kịch bản của Codex làm test bắt buộc |
+| R7-2 (nên sửa) | ADR 0015 4.1 ghi `ResourceTable::new(context: RendererId)`, mã nhận `context: u64` | Đúng: `table.rs:118` `pub(crate) fn new(context: u64)`; không có kiểu `RendererId` trong `src` | Sửa ADR thành `u64` (sửa 10, mục 3.13). Không thêm kiểu: ngữ cảnh của bảng là id bộ vẽ cho kho texture nhưng là id sổ cho bảng mục của sổ (D24), nên tên `RendererId` sai cho trường hợp thứ hai |
+| R7-3 (nhỏ) | Tài liệu `update` viết `prepare` "lỗi (hay panic) ⇒ `Err`", mã gọi `prepare(...)?` không bắt panic | Đúng: panic của `prepare` tiếp tục unwind | Tự hết: `prepare` và tài liệu của nó bị xoá. Tiêu chí (b) của WP-T2 ghi đúng: lỗi trả `Err`, panic tiếp tục unwind |
+| QĐ chủ dự án (2026-12-14) | "Bỏ update/prepare/apply khỏi WP-T1, đưa sang WP-T2" | — | Đầu tệp ("Thu hẹp phạm vi"), mục 8 |
+
+Test xoá cùng mã cập nhật (r7): `update_region_must_lie_inside_the_texture`,
+`update_counter_at_its_limit_is_refused_before_make`, `update_bumps_the_revision_when_accepted`,
+`operations_while_pending_coalesce_into_one_event`,
+`update_failure_after_a_successful_create_keeps_the_creation_bytes`,
+`update_with_the_wrong_ledger_changes_nothing`,
+`update_changes_the_content_if_and_only_if_the_revision_moves`. Đổi tên và thu về phần tạo:
+`create_and_update_results_resolve_in_any_order_with_exact_accounting` →
+`every_creation_result_settles_once_with_exact_accounting`. Bỏ phần cập nhật, giữ phần tạo/huỷ:
+`cpu_scratch_budget_is_exact_and_refusal_changes_nothing`,
+`cpu_errors_leave_texture_status_and_revision_untouched` (thêm: huỷ bằng tay cầm của kho khác ⇒
+`InvalidHandle`), `accepted_then_ready_keeps_the_revision_and_reports_once`,
+`failure_bumps_the_revision_and_keeps_the_creation_bytes` (thay "cập nhật bị từ chối" bằng "kết
+quả muộn không đổi gì"), `exhausted_revision_counter_fails_before_any_gpu_work`,
+`revision_saturation_never_blocks_failure_events_or_destroy` (bỏ ca `Failed` của cập nhật tại cạn),
+`every_operation_on_a_destroyed_texture_changes_nothing`, `texture_handle_is_plain_data`.
+
+### 3.13 Câu ADR 0015 đã đổi (sửa 10, r7)
+
+| Chỗ | Câu cũ | Câu mới | Theo |
+|---|---|---|---|
+| 4.1, khối mã `resource/table.rs` | `pub(crate) fn new(context: RendererId) -> Self;` | `pub(crate) fn new(context: u64) -> Self;   // id bộ vẽ (`next_renderer_id`), hoặc id sổ cho bảng mục của sổ` | R7-2, D24 |
+| 4.1, đoạn mở đầu phần `resource/` | "(r5, r6: `trim_cache`, `held_cache`, `id`; …" | thêm "r7: `ResourceTable::new(context: u64)`;" | R7-2 |
+| Lịch sử | — | mục "sửa 10" (đồng bộ chữ ký theo cài đặt WP-T1 r7; lý do không thêm kiểu `RendererId`) | R7-2 |
+
+Không đổi: mọi QĐ; câu "`context` = `RendererId` (G3-1)" ở mục 3 (nói về handle của bộ vẽ, không
+về chữ ký); câu QĐ-13 "Tạo nội dung mới (tạo, cập nhật) bị từ chối ở bước CPU, trước mọi thao tác
+GPU" (sửa 6): đó là quy tắc của hợp đồng, vẫn đúng cho cập nhật ở WP-T2, không mô tả mã WP-T1. ADR
+0015 không có chữ ký hay mô tả `update`/`prepare`/`apply` nào do WP-T1 thêm (D32 chỉ ghi ở tệp này,
+mục 3.11), nên không có câu nào khác phải gỡ.
+
 ## 4. Kiểm chứng
 
 ### 4.1 Ánh xạ test theo ADR
@@ -446,12 +515,12 @@ không đổi.
 | D27: chỗ dành gắn với bảng | `a_reservation_from_another_table_is_refused_without_touching_this_table` |
 | D28: trả ô khi unwind | `a_panic_in_make_returns_the_texture_slot_and_the_grant` |
 | D29: thế hệ device lúc tạo đối tượng | `an_object_created_after_device_loss_waits_for_the_new_device` |
-| Mô hình sở hữu (r4, r5) | `ownership_model_with_fault_injection_and_reentrant_filters` (r5: 7 seed × 3.000 bước, trên luồng có hạn 120 s; kiểm L2a–L2e, QĐ-14 và độ phủ, mục 4.2) |
+| Mô hình sở hữu (r4, r5, r7) | `ownership_model_with_fault_injection_and_reentrant_filters` (r5: 7 seed × 3.000 bước; r7: không còn thao tác cập nhật, trên luồng có hạn 120 s; kiểm L2a–L2e, QĐ-14 và độ phủ, mục 4.2) |
 | D30: `held` L2c của cache, nợ cắt (r5) | `trim_counts_open_grants_toward_the_quota`, `trim_reports_open_grants_and_pins_as_over_quota_debt`, `trim_evicts_lru_unpinned_entries_down_to_the_quota` |
 | L2d, L2e: tạo texture bị từ chối sau khi đuổi (r5) | `creation_refused_after_eviction_keeps_the_table_and_reports_the_eviction` |
-| D31: bộ đếm cập nhật chờ đầy (r5) | `update_counter_at_its_limit_is_refused_before_make` |
-| D32: `update` hai giai đoạn; nội dung đổi ⇔ revision tăng (r6) | `update_changes_the_content_if_and_only_if_the_revision_moves`; hai mô hình kho |
-| D33: một kho, một sổ (r6) | `create_with_the_wrong_ledger_changes_nothing`, `update_with_the_wrong_ledger_changes_nothing`, `destroy_with_the_wrong_ledger_changes_nothing_in_every_state`, `every_operation_on_a_destroyed_texture_changes_nothing`; hai mô hình kho |
+| D31, D32 (r5, r6) | **chuyển WP-T2 (r7)**: test `update_counter_at_its_limit_is_refused_before_make`, `update_changes_the_content_if_and_only_if_the_revision_moves` xoá cùng mã; tiêu chí ở mục 8 |
+| D16 (r7): kết quả của lần tạo, một sự kiện, kết quả muộn không đổi gì | `every_creation_result_settles_once_with_exact_accounting`, `accepted_then_ready_keeps_the_revision_and_reports_once`, `failure_bumps_the_revision_and_keeps_the_creation_bytes`; mô hình kho |
+| D33: một kho, một sổ (r6) | `create_with_the_wrong_ledger_changes_nothing`, `destroy_with_the_wrong_ledger_changes_nothing_in_every_state`, `every_operation_on_a_destroyed_texture_changes_nothing`; hai mô hình kho (r6 còn `update_with_the_wrong_ledger_changes_nothing`, xoá ở r7) |
 | D34: chỉ hỏi bộ lọc khi có thể phải đuổi (r6) | `the_filter_is_called_only_when_an_eviction_may_be_needed`, `the_filter_is_asked_when_only_the_kind_limit_is_short`, `memory::tests::would_grant_agrees_with_try_reserve_and_changes_nothing` |
 | Kiểm kê r6: đường đổi trạng thái texture | mục 3.4b |
 
@@ -566,6 +635,15 @@ mô hình ghi **nội dung quan sát được** (số lần ghi: `ModelGpu::writ
   được nhận ⇒ trả đúng revision mới và `Pending`; không được nhận ⇒ trạng thái không đổi; sổ sai
   không đổi. Mô hình sở hữu còn kiểm L2a–L2e của lời gọi như r5 (grant CPU tạm được hoàn trả cả
   khi panic).
+
+**r7: bỏ đường cập nhật khỏi hai mô hình kho.** Mô hình kho: bỏ thao tác cập nhật và kết quả cập
+nhật, bỏ `MTexture::updates`/`update_failed` và `ModelGpu` (phần GPU giả là `FakeGpu`); trạng thái
+mong đợi chỉ suy từ kết quả tạo; thao tác "kết quả tạo" (25%, cả cho texture đã có kết quả) kiểm
+thêm: `resolve` trả sự kiện **đúng khi** texture còn chờ kết quả tạo, và kết quả muộn không đổi
+revision. Mô hình sở hữu: bỏ thao tác cập nhật, kết quả cập nhật và `wrong_ledger_update`; phần lựa
+chọn của hai thao tác đó dồn cho tạo (`0..=11 | 22..=27`) và kết quả tạo (`12..=21 | 28..=31`);
+`Obj::writes` bỏ, `everything()` so trạng thái giữ/nộp phiếu của mọi đối tượng thay cho số lần ghi.
+Các bất biến L2a–L2e, hai cận của `used`, bộ lọc tái nhập và độ phủ giữ nguyên.
 
 ### 4.3 Đột biến (mutation check)
 
@@ -792,6 +870,35 @@ COMPILE_ERROR (M31, U2: dự kiến, rào chắn kiểu), 5 SURVIVED: M32, N7 (d
 | **F2** | phép đo trước chỉ so `held_cache_bytes + gpu` với hạn mức của cache (bỏ trần của loại) | KILLED | `the_filter_is_asked_when_only_the_kind_limit_is_short` (1) |
 | **F3** | `would_grant` luôn `true` (bộ lọc không bao giờ được hỏi cho tầng 3) | KILLED | 6 test, gồm `would_grant_agrees_…`, `reference_model` |
 
+**r7: chạy lại các đột biến cũ còn liên quan trên mã r7 và thêm 2 đột biến mới (T1, T2).** Script
+tạm `wpt1_r7_mutants.py` (không commit; nằm ngoài worktree, chép vào gốc repo chỉ trong lúc
+`remote-check.sh` đóng gói rồi xoá ngay): script r6 **trừ 10 đột biến chỉ phục vụ đường cập nhật**,
+loại khỏi danh sách vì mã của chúng không còn (chuyển WP-T2): M12 (`updates += 1`), M14
+(`update_region`), M18 (lỗi cập nhật trong trạng thái), M19 (kết quả tạo chờ cập nhật), M20
+(`reserve_revision` của `update`), R9 (bộ đếm cập nhật chờ), S3 (sổ của `update`), U1, U2, U3 (hai
+giai đoạn). Chỗ đổi của N1, N5, M31 (dòng commit trong `resolve`) và N7 (mảng lỗi của mô hình kho)
+viết lại theo mã r7, cùng ý; mọi chỗ đổi khớp đúng một lần (`--sites`). Lệnh mỗi đột biến như r6.
+Đối chứng: 88 passed, 0 failed, 2 ignored (95 của mã r6 cuối trừ 7 test xoá). Kết quả (63 đột biến):
+**57 KILLED, 1 COMPILE_ERROR (M31, dự kiến), 5 SURVIVED: M32, N7 (dự kiến như r4), M35 (tương đương
+như r3), M37 (tương đương từ r6), R1L (như r5, mục 6)**: đúng tập sống của r6, không đột biến nào
+đổi kết cục.
+
+| # | Chỗ đổi (r7) | Kết quả | Số test đỏ |
+|---|---|---|---|
+| M1–M11, M13, M15, M16, M21, M24 | như r6 | KILLED cả 16 | M1 3, M2 5, M3 2, M4 12, M5 14, M6 3, M7 4, M8 2, M9 2, M10 1, M11 2, M13 3, M15 14, M16 2, M21 1, M24 2 |
+| M25–M30, M33, M34, M36, M38–M41 | như r6 | KILLED cả 13 | 11, 7, 15, 5, 3, 2, 3, 4, 3, 8, 8, 2, 9 |
+| M31 | `HeldGrant::commit -> Result` | COMPILE_ERROR (dự kiến) | `E0308` ở 3 chỗ gọi |
+| M32, N7 | bỏ tiêm lỗi ở các mô hình kèm lỗi tương ứng | SURVIVED (dự kiến, như r4) | 5 passed, 2 passed |
+| M35 | bỏ so id sổ của phiếu | SURVIVED: tương đương | như r3 |
+| M37 | `destroy` thu hồi ô trước `begin_release` | SURVIVED: tương đương từ r6 | như r6 |
+| N1–N6, N8, N9 | như r6 (N1, N5: chỗ commit mới) | KILLED cả 8 | 5, 3, 3, 2, 7, 1, 3, 2 |
+| R1–R8, R10, R1M, R3M | như r6 | KILLED cả 11 | R1 2, R2 4, R3 3, R4 3, R5 2, R6 6, R7 4, R8 3, R10 3, R1M 1, R3M 1 |
+| R1L | R1, chỉ mô hình của sổ | SURVIVED (như r5) | 1 passed |
+| S1, S2, S4, S5 | như r6 | KILLED cả 4 | 3, 3, 3, 4 |
+| F1–F3 | như r6 | KILLED cả 3 | 1, 1, 6 |
+| **T1** | `TextureEntry::status` bỏ lỗi tạo (texture tạo lỗi báo `Ready`) | KILLED | 5 (`every_creation_failure_keeps_…`, `every_creation_result_settles_once_…`, `failure_bumps_the_revision_…`, `revision_saturation_…`, …) |
+| **T2** | `resolve` bỏ guard `Pending` (áp lại kết quả cho texture đã có kết quả) | KILLED | 5 (gồm `accepted_then_ready_…`, `every_creation_result_settles_once_…`, mô hình sở hữu) |
+
 Đột biến **tương đương** (không thể giết, đã kiểm bằng lập luận): bỏ nhánh `α = 255` hoặc `α = 0`
 của `premultiply`. Nhánh chung cho cùng kết quả: `(L·255 + 127) / 255 = L` và
 `encode[decode[c]] = c`; với `α = 0` thì mọi kênh bằng 0. Hai nhánh đó chỉ là đường tắt.
@@ -853,7 +960,7 @@ hồi 8 bit bằng tuyệt đối ở mọi mã.
   (WP-RT1, WP-T3) (2.2).
 - ADR 0015 đã sửa trong PR này (sửa 6, chỉ ba chỗ lệch D15, D20, D21 và chữ ký 4.1; mục 3.5; sửa 7
   ở r4: QĐ-4 gạch `ResourceGrant`/L2b và 4.1 phần `resource/`; mục 3.7; sửa 8 ở r5: 1.6 bước 3–5
-  và đường dẫn `resource/mod.rs`; mục 3.9). Chủ dự án cần duyệt sửa 6, 7 và 8 cùng PR. Nợ do grant mở
+  và đường dẫn `resource/mod.rs`; mục 3.9; sửa 9 ở r6: mục 3.11; sửa 10 ở r7: `ResourceTable::new(context: u64)`, mục 3.13). Chủ dự án cần duyệt sửa 6–10 cùng PR. Nợ do grant mở
   (D30) chưa có trong chữ của QĐ-14.
 - Phiếu bị bỏ mà không nộp thì byte nằm lại trong sổ mãi (đếm thừa). Chưa có cảnh báo debug cho
   trường hợp này.
@@ -862,14 +969,11 @@ hồi 8 bit bằng tuyệt đối ở mọi mã.
   không dựa vào điều đó. Nếu chủ dự án muốn hoàn trả ngay cho OOM/validation (lỗi "chứng minh" không
   cấp), cần một đường có kiểu riêng mà r4 cố ý không có (PM yêu cầu `HeldGrant` không hoàn trả).
 - Hợp đồng của `make` (trả `Err` hoặc panic thì không để lại đối tượng GPU nào; đối tượng tạo rồi bỏ
-  trong `make` phải chưa được submit) là giả định, không kiểm được ở WP này (WP-T2 cài `make` thật).
-- r6 (D32): `prepare` không nhận phần GPU, nhưng kiểu không chặn được closure bắt một **bản sao**
-  tay cầm GPU giữ ngoài kho (vd. `wgpu::Texture` là `Clone`) rồi ghi qua nó; `Textures::gpu` cũng
-  trả `&G` để vẽ. WP-T2 không được ghi nội dung texture ngoài `apply`. Chưa có lint hay test nào ép
-  điều này ở WP-T2. `apply` panic để revision tăng mà texture không chờ kết quả GPU nào: damage
-  thừa, không thiếu. Nếu GPU vẫn báo kết quả của lần ghi đó, `resolve(Update)` bỏ nó khi không còn
-  cập nhật chờ (`updates == 0`), hoặc tính nó cho một cập nhật chờ khác; WP-T2 không nên báo kết
-  quả cho một `apply` đã panic (chưa kiểm, vì chưa có `apply` thật).
+  trong `make` phải chưa được submit) là giả định, không kiểm được ở WP này: tiêu chí (d) của WP-T2
+  (mục 8).
+- r7: cập nhật texture chuyển WP-T2 (đầu tệp, mục 8). Các rủi ro r6 (bản sao tay cầm GPU ngoài kho,
+  `apply` panic sau khi ghi, kết quả GPU của một `apply` đã panic) không còn mã nào ở WP-T1; chúng
+  thành tiêu chí (a)–(c) của WP-T2.
 - r6 (D33): danh tính sổ gắn ở mức kho. Chưa có người gọi ngoài test dựng kho (WP-T2); `Gpu` dựng
   lại sổ khi dựng lại device thì phải dựng lại cả kho.
 - Mô hình sở hữu không đoán sổ đuổi mục nào; thứ tự thang và LRU do mô hình r3 so từng byte. r5:
@@ -898,6 +1002,22 @@ repo; script này nằm ngoài repo (**phụ thuộc môi trường ngoài repo*
 như nhau ở gốc repo trên bất kỳ máy Linux nào có toolchain của repo.
 
 Cục bộ ở r3 còn chạy `python -m unittest discover -s tools -p "test_*.py"` (126 test, OK).
+
+r7 (cục bộ: `git merge origin/main` (sạch, chỉ ADR 0017/0019), `cargo fmt --all`, `python
+tools/generate_codemap.py` rồi `--check` ("CODEMAP: khớp mã"), `python tools/check_user_docs.py`
+("check_user_docs: OK")). Trên home1, mã của commit "Move texture update out of WP-T1":
+
+```sh
+cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings \
+  && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked \
+  && cargo test --workspace --locked -- --skip fixed_scene_stats_are_pinned \
+  && python3 tools/check_boundaries.py
+# REMOTE_EXIT=0: 37 dòng "test result", cả 37 "ok" (lib 629 passed, 7 ignored: r6 636 trừ 7 test
+# xoá); chỉ cảnh báo sẵn "unused workspace dependency"; check_boundaries: "Ranh giới kiến trúc: OK".
+# Gồm ownership_model_with_fault_injection_and_reentrant_filters (7 seed × 3.000 bước) và
+# texture_reference_model_with_fault_injection (4 seed × 3.000 bước), cả hai không còn thao tác cập nhật.
+python3 wpt1_r7_mutants.py   # script tạm, ngoài worktree: 63 đột biến (mục 4.3)
+```
 
 r6 (cục bộ: `cargo fmt --all`, `python tools/generate_codemap.py` rồi `--check` ("CODEMAP: khớp
 mã")). Trên home1:
@@ -1008,3 +1128,47 @@ python3 wpt1_r2_mutants.py                  # script tạm: 4/4 KILLED (M25–M2
 r0 và r1 (lịch sử): cùng lệnh cổng, xanh trừ `fixed_scene_stats_are_pinned`; lib 552 passed (r0);
 16/16 và 8/8 đột biến bị giết; số đo bằng
 `cargo test --release -p macon-engine --lib --locked -- --ignored --nocapture lookup_timing premultiply_report`.
+
+## 8. Chuyển sang WP-T2 (quyết định của chủ dự án 2026-12-14)
+
+Phạm vi chuyển: đúng danh sách "KHÔNG thuộc WP-T1" ở đầu tệp. Điểm khởi đầu nếu WP-T2 muốn dùng lại:
+mã và test của đường cập nhật ở commit r6 `a220324` (`Textures::update`, `TextureOp`, D31, D32, các
+test liệt kê ở mục 3.12), kèm các rủi ro dưới đây mà mã đó **chưa** đáp ứng.
+
+**Tiêu chí nghiệm thu của WP-T2** (rút từ Codex wp-t1-r4 tới r7; mỗi tiêu chí phải có test, hoặc
+rào chắn kiểu có đột biến `COMPILE_ERROR` chứng minh):
+
+- **(a) Kết quả GPU gắn với từng thao tác, không chỉ bộ đếm.** Mỗi cập nhật nhận một định danh riêng
+  **trước** khi có thể chạm GPU; `resolve` nhận định danh đó, không nhận loại thao tác. Một `apply`
+  panic sau khi đã ghi GPU vẫn được theo dõi (hoặc bị đánh dấu "kết quả bỏ" có chủ đích) để kết quả
+  GPU của nó không bao giờ bị tính cho cập nhật khác (R7-1). Test bắt buộc, đúng kịch bản Codex r7:
+  cập nhật A đang chờ; B ghi rồi panic; kết quả của B tới trước; A báo lỗi ⇒ trạng thái cuối
+  `Failed` theo lỗi của A, không có `Ready` sớm, không mất lỗi của A. Mô hình ngẫu nhiên phải tiêm
+  `apply` panic xen giữa các cập nhật đang chờ và kết quả tới theo mọi thứ tự.
+- **(b) `prepare` không nhận `&mut G` và không giữ bản sao tay cầm GPU.** Giai đoạn có thể lỗi không
+  có đường nào đổi nội dung texture: không nhận phần GPU theo kiểu (đột biến U2 của r6 phải vẫn là
+  `COMPILE_ERROR`), và không bắt bản sao tay cầm (`wgpu::Texture` là `Clone`) giữ ngoài kho. Kiểu
+  không chặn được bản sao: WP-T2 phải có cách kiểm ghi lại được (test hoặc lint, hoặc rà soát có
+  ghi trong `changes/`). Hợp đồng lỗi viết đúng mã: lỗi ⇒ `Err` với nội dung, trạng thái và revision
+  không đổi; panic tiếp tục unwind (không biến thành `Err`), trạng thái sau unwind được mô tả và có
+  test (R7-3).
+- **(c) Nội dung quan sát được của G đổi ⇔ revision tăng ⇔ damage ghi nhận** (ADR 0015 QĐ-13). Kiểm
+  sau **mọi** cập nhật ở mọi kết cục (`Ok`, `Err`, panic ở từng giai đoạn) và mọi trạng thái
+  (`Pending`, `Ready`, `Failed`, đã huỷ), trong ca cố định và trong mô hình ngẫu nhiên; chiều
+  "revision tăng ⇒ damage" kiểm ở chỗ damage thật được ghi (nơi WP-T2/WP-RT1/WP-T3 nối revision vào
+  damage), không chỉ ở revision. Revision bão hoà vẫn là "luôn không hợp lệ" (2.2).
+- **(d) Hợp đồng của `make`.** `make` thật trả `Err` hoặc panic thì không còn đối tượng GPU nào, và
+  đối tượng tạo dở chưa được submit; kết quả GPU của lần tạo tới qua error scope của chính lần tạo.
+  Test với `make` thật ở cổng GPU (`MACON_REQUIRE_GPU=1`), gồm lỗi OOM/validation tiêm được.
+
+Yêu cầu khác của đường cập nhật đã có ở WP-T1 r1–r6, phải giữ ở WP-T2: lỗi CPU không bao giờ tới sau
+lúc chạm GPU (D17: revision cạn và bộ đếm cập nhật chờ đầy bị từ chối đồng bộ trước GPU, không quấn,
+D31); CPU tạm của cập nhật lấy từ **sổ của kho**, sổ sai ⇒ `InvalidHandle` trước mọi việc, ở mọi
+trạng thái và cả ảnh đục (D33); grant CPU tạm của cập nhật được hoàn trả ở mọi kết cục, kể cả panic
+(L2a, L2e); texture `Failed` không cập nhật được (D8, đề xuất); vùng cập nhật kiểm bằng
+`checked_add`, kích thước khác 0.
+
+**Rủi ro cho WP-T2.** Vòng 4–7 của WP-T1 cho thấy hợp đồng này bị tìm lỗi theo từng khía cạnh khi
+chỉ được viết trong tài liệu. Kiểm kê 3.4b nên được làm lại cho đường cập nhật **trước** khi viết mã
+(thao tác × trạng thái × sổ × kết cục của từng giai đoạn × thứ tự kết quả), và mỗi ô có test hoặc
+lý do bất khả thi theo kiểu.
