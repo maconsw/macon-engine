@@ -458,6 +458,36 @@ class SrcTests(unittest.TestCase):
         self.assertEqual(gc.SCHEMA_VERSION, 1)
 
 
+class WriteAndCheckNotes(unittest.TestCase):
+    """(c)(d): giới hạn ghi đồng thời và ý nghĩa của `--check` được nói rõ ở docstring, trợ giúp CLI và bản đồ."""
+
+    def test_header_limits_state_concurrent_writes_and_check_scope(self):
+        with tempfile.TemporaryDirectory() as d:
+            md = " ".join(gc.render(make(d, BASE)).split())
+        self.assertIn("hai lượt ghi đồng thời vào cùng đích có thể để cặp lệch: chạy một lượt tại một thời điểm", md)
+        self.assertIn("`--check` phát hiện lệch (so hai tệp trên đĩa, không so commit)", md)
+
+    def test_write_pair_docstring_and_module_docstring_state_them(self):
+        doc = " ".join(gc.write_pair.__doc__.split())
+        self.assertIn("hai lượt ghi đồng thời vào cùng đích có thể để cặp lệch", doc)
+        self.assertIn("chạy một lượt tại một thời điểm", doc)
+        top = " ".join(gc.__doc__.split())
+        self.assertIn("hai lượt ghi đồng thời vào cùng đích có thể để cặp lệch", top)
+        self.assertIn("`--check` xác nhận cả hai tệp TRÊN ĐĨA khớp mã (dùng checkout sạch", top)
+
+    def test_cli_help_says_check_compares_files_on_disk(self):
+        r = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, text=True, encoding="utf-8", timeout=CLI_TIMEOUT)
+        self.assertEqual(r.returncode, 0)
+        out = " ".join(r.stdout.split())
+        self.assertIn("so hai tệp TRÊN ĐĨA với bản sinh lại", out)
+        self.assertIn("xác nhận tệp trong commit: dùng checkout sạch", out)
+        self.assertNotIn("đã commit với bản sinh lại", out)
+
+    def test_claude_md_says_check_confirms_disk_content(self):
+        text = " ".join((REPO / "CLAUDE.md").read_text(encoding="utf-8").split())
+        self.assertIn("`--check` xác nhận nội dung trên đĩa; dùng checkout sạch khi cần xác nhận hai tệp trong commit", text)
+
+
 class Schema(unittest.TestCase):
     def valid(self):
         return model_of({**BASE, f"{SRC}/core.rs": BASE[f"{SRC}/core.rs"] + "impl Engine {\n    pub(crate) fn go(&self) {}\n}\nimpl Drop for Engine {\n    fn drop(&mut self) {}\n}\n", f"{TESTS}/api_x.rs": "#[test]\nfn a() {}\n", f"{TESTS}/lone.rs": ""})

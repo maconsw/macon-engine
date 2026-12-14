@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Sinh `docs/CODEMAP.md` và `docs/CODEMAP.json` (bản đồ module của macon-engine) từ mã nguồn; `--check` ép cả hai
-tệp đã commit khớp mã.
+"""Sinh `docs/CODEMAP.md` và `docs/CODEMAP.json` (bản đồ module của macon-engine) từ mã nguồn; `--check` xác nhận cả hai
+tệp TRÊN ĐĨA khớp mã (dùng checkout sạch khi cần xác nhận hai tệp trong commit).
 
 Hai tệp sinh cùng lúc từ CÙNG một mô hình dữ liệu (`build_model`): JSON là mô hình đó (khoá sắp xếp, LF), Markdown là
 bản đọc cho người. Nguồn: CHỈ cây module của `crates/macon-engine/src` (theo `mod x;` từ `lib.rs`, kể cả tệp nạp bằng
@@ -33,12 +33,13 @@ của module đó); không xét hiển thị của KIỂU khi liệt kê phươn
 Đầu ra tất định: sắp xếp ổn định, LF, không dấu thời gian, không đường dẫn máy (đường dẫn tương đối thư mục crate).
 
 Dùng:  python tools/generate_codemap.py [--root .] [--out docs/CODEMAP.md]       # ghi .md và .json cùng tên
-       python tools/generate_codemap.py --check                                  # so cả hai với tệp đã commit
+       python tools/generate_codemap.py --check                                  # so cả hai tệp trên đĩa với bản sinh lại
 Thoát 0 nếu ghi xong / khớp, 1 nếu --check lệch, 2 nếu không chạy được (thiếu src, thiếu tệp khi --check, `--out`
 trùng đường dẫn JSON, vd. `--out map.json`: kiểm trước khi đọc hay ghi; đích là thư mục hay không ghi được, xem
 `write_pair`). Ghi cặp là nguyên tử theo TỪNG tệp (tệp tạm + `os.replace`), KHÔNG nguyên tử giữa hai tệp: lỗi ghi
 được khôi phục cố gắng hết sức; tiến trình bị dừng giữa hai lần thay có thể để cặp lệch, khi đó chạy lại
-`python tools/generate_codemap.py`, và `--check` phát hiện cặp lệch.
+`python tools/generate_codemap.py`, và `--check` phát hiện cặp lệch. Không có khoá bao cả cặp: hai lượt ghi đồng thời
+vào cùng đích có thể để cặp lệch (Markdown của lượt này, JSON của lượt kia); chạy một lượt tại một thời điểm.
 """
 import argparse
 import difflib
@@ -311,7 +312,7 @@ Cách đọc:
 - Phụ thuộc: cạnh `a -> b` khi mã không phải test của `a` nhắc tới `b` qua `crate::b` (cả trong biểu thức), nhóm `use crate::{..}`, `super::`/`self::`, bí danh `use .. as x`, tên re-export ở `lib.rs`, `$crate::b`, `pub use`. `tools/check_boundaries.py` dùng chung bộ quét này nhưng ở chế độ bảo thủ (thêm module theo vị trí tệp và tên viết sau `crate::`), nên đồ thị của cổng kiến trúc có thể có thêm cạnh không có ở đây.
 - Test đơn vị: số `#[test]` trong mọi tệp của module (kể cả test-only); test tích hợp ghép theo tên tệp hoặc theo import `macon_engine::x`.
 
-Giới hạn (quét văn bản, không phải parser Rust): mục và đường dẫn do macro sinh không thấy (trừ `$crate::x` viết sẵn); `use crate::x::*` tính là cạnh tới `x`; bí danh có hiệu lực cả tệp; `cfg` khác `#[cfg(test)]` không được đánh giá; `impl` lồng trong hàm hay `mod { }` không được liệt kê, trừ `impl` trực tiếp trong thân module nội tuyến cấp cao `mod m { }` ở `lib.rs`; không xét hiển thị của kiểu khi liệt kê phương thức; test ghép theo import chỉ cho biết có dùng, không phải bao phủ."""
+Giới hạn (quét văn bản, không phải parser Rust): mục và đường dẫn do macro sinh không thấy (trừ `$crate::x` viết sẵn); `use crate::x::*` tính là cạnh tới `x`; bí danh có hiệu lực cả tệp; `cfg` khác `#[cfg(test)]` không được đánh giá; `impl` lồng trong hàm hay `mod { }` không được liệt kê, trừ `impl` trực tiếp trong thân module nội tuyến cấp cao `mod m { }` ở `lib.rs`; không xét hiển thị của kiểu khi liệt kê phương thức; test ghép theo import chỉ cho biết có dùng, không phải bao phủ; ghi: nguyên tử theo từng tệp, không nguyên tử giữa hai tệp và không có khoá, hai lượt ghi đồng thời vào cùng đích có thể để cặp lệch: chạy một lượt tại một thời điểm; `--check` phát hiện lệch (so hai tệp trên đĩa, không so commit)."""
 
 SCHEMA_DOC = """Sinh cùng lúc và từ cùng mô hình dữ liệu với tệp này; khoá sắp xếp, LF, không dấu thời gian. `schema_version` 1:
 
@@ -531,7 +532,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=".", help="thư mục gốc repo (chứa crates/)")
     ap.add_argument("--out", default=None, help=f"tệp Markdown (mặc định {DEFAULT_OUT.as_posix()} dưới --root); JSON cùng tên đuôi .json")
-    ap.add_argument("--check", action="store_true", help="không ghi; so hai tệp đã commit với bản sinh lại, lệch thì thoát 1")
+    ap.add_argument("--check", action="store_true", help="không ghi; so hai tệp TRÊN ĐĨA với bản sinh lại, lệch thì thoát 1 (xác nhận tệp trong commit: dùng checkout sạch)")
     args = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -583,8 +584,10 @@ def write_pair(outputs):
     các tệp. Lỗi trước bước thay thì không đích nào đổi; lỗi khi thay (hiếm: vd. đích bị khoá giữa chừng) thì khôi
     phục cố gắng hết sức các đích đã thay từ bản sao; khôi phục cũng lỗi thì thông báo nêu tệp chưa khôi phục được
     (cặp có thể lệch). Tiến trình bị dừng giữa hai lần thay cũng có thể để cặp lệch: chạy lại script (`--check` phát
-    hiện lệch). Tệp tạm được dọn trong mọi trường hợp (cố gắng hết sức). Trả chuỗi lỗi (rỗng nếu xong), không ném
-    `OSError`."""
+    hiện lệch). Không có khoá bao cả cặp: hai lượt ghi đồng thời vào cùng đích có thể để cặp lệch (vd. thứ tự thay
+    Markdown A, Markdown B, JSON B, JSON A: cả hai lượt trả thành công với Markdown của B và JSON của A); chạy một lượt
+    tại một thời điểm, `--check` phát hiện lệch. Tệp tạm được dọn trong mọi trường hợp (cố gắng hết sức). Trả chuỗi
+    lỗi (rỗng nếu xong), không ném `OSError`."""
     for p, _ in outputs:
         if p.is_dir():
             return f"đích {p.as_posix()} là thư mục"
