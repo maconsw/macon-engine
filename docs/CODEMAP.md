@@ -217,6 +217,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/gpu/mod.rs`: (gốc module, mô tả ở trên)
   - `src/gpu/pipeline.rs`: Pipeline render dùng chung: hình chữ nhật, và quad có texture (atlas glyph, viewport).
   - `src/gpu/recovery.rs`: Phục hồi khi không lấy được khung từ bề mặt, và giới hạn vẽ lại (bề mặt, atlas glyph).
+  - `src/gpu/retained.rs`: Render target bền vững `R` của một bộ vẽ (ADR 0017 QĐ-9, QĐ-9.1, QĐ-9.2; ADR 0015 QĐ-9; WP E-D3a).
+  - `src/gpu/retained/policy.rs`: Máy trạng thái của render target bền vững `R` và bộ chọn đường vẽ (ADR 0017 QĐ-9.1, QĐ-9.2; E-D3).
+  - `src/gpu/retained/tests.rs` (test-only): (test đơn vị)
   - `src/gpu/scope.rs`: Error scope đồng bộ quanh MỘT khung: gom lỗi hết bộ nhớ và lỗi validation của mọi lệnh GPU chạy trong closure (cấu hình lại bề mặt, lấy texture, cấp phát, vẽ), để báo đúng khung thay vì chỉ in ra stderr.
   - `src/gpu/surface.rs`: Bề mặt cửa sổ wgpu: khởi tạo, cấu hình lại khi resize hoặc mất bề mặt, present.
   - `src/gpu/target.rs`: Kích thước đích vẽ theo pixel vật lý: đổi từ dp (một lần), kiểm giới hạn texture, đặt viewport.
@@ -226,28 +229,35 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/gpu/unpremultiply.rs`: Đầu ra cho bề mặt `PostMultiplied` (ADR 0015 QĐ-8, "Surface — alpha mode"): trình ghép tự nhân alpha nên bề mặt phải chứa alpha THẲNG, còn mọi pipeline ghi premultiplied tuyến tính. Khung được vẽ vào một đích trung gian cỡ bề mặt, cùng định dạng (pipeline dựng cho định dạng đó), rồi pass cuối (`unpremultiply.wgsl`) chia RGB cho alpha trong không gian tuyến tính khi chép lên bề mặt. Chỉ bề mặt `PostMultiplied` dùng module này; mode khác vẽ thẳng lên bề mặt như trước.
   - `src/gpu/viewport.rs`: Texture của viewport nhúng: vẽ nội dung vào texture riêng, ghép lên khung như một quad 1:1.
 - API (mục `pub` cấp tệp gốc `src/gpu/mod.rs`):
-  - mod: `damage_tests` L20 (test-only)
-  - `pub use`: `Fault` L54 (test-only), `FaultPoint` L54 (test-only), `Gpu` L37, `MAX_FRAME_RETRIES` L50 (test-only), `MAX_PENDING_UPLOAD_BYTES` L54 (test-only), `Renderer` L51, `arm_fault` L54 (test-only), `checked_target_size` L52, `drawn_outcome` L40, `lock_gpu` L45, `offscreen_result` L40, `presented_attempt_outcome` L43 (test-only), `recovery_after` L50 (test-only), `set_destroy_hook` L47 (test-only), `set_lock_hook` L47 (test-only), `set_test_blit_tint` L39 (test-only), `surface_attempt_outcome` L43 (test-only), `surface_failure_outcome` L43 (test-only), `test_gpu` L47 (test-only), `test_watchdog` L47 (test-only)
+  - mod: `damage_tests` L22 (test-only)
+  - `pub use`: `Fault` L59 (test-only), `FaultPoint` L59 (test-only), `Gpu` L40, `MAX_FRAME_RETRIES` L53 (test-only), `MAX_PENDING_UPLOAD_BYTES` L59 (test-only), `Renderer` L56, `SCENE_TARGET_NAME` L55 (test-only), `arm_fault` L59 (test-only), `checked_target_size` L57, `drawn_outcome` L43, `lock_gpu` L48, `offscreen_result` L43, `presented_attempt_outcome` L46 (test-only), `recovery_after` L53 (test-only), `set_destroy_hook` L50 (test-only), `set_lock_hook` L50 (test-only), `set_reserve_first` L55 (test-only), `set_test_blit_tint` L42 (test-only), `surface_attempt_outcome` L46 (test-only), `surface_failure_outcome` L46 (test-only), `test_gpu` L50 (test-only), `test_watchdog` L50 (test-only)
 - Phương thức (`impl Type`):
   - `BatchPlan` (`src/gpu/batch.rs:41`): `push` L42
   - `InstanceBuffers` (`src/gpu/batch.rs:101`): `create` L104, `draw` L128
   - `PixelRect` (`src/gpu/clip.rs:16`): `new` L18 (test-only), `full` L23, `from_clip` L34, `pixel_box` L48, `intersect` L58, `scissor` L67
-  - `Gpu` (`src/gpu/context.rs:61`): `new` L64, `with_health` L78, `create_benchmark_timer` L112, `begin_attempt` L118, `times` L135, `next_timed_pass` L140, `pass_timestamps` L151, `submit_frame_timing` L162, `timed` L169, `end_attempt` L183, `attach_memory` L211, `fit_memory` L216, `memory_over_quota` L221, `release_idle_viewports` L226, `gpu_bytes_held` L233, `create_texture` L259, `update_texture` L266, `destroy_texture` L284, `reclaim_textures` L290, `texture_info` L295, `publish_textures` L300, `color_atlas_fits` L306, `headroom` L317, `damage_reused` L323 (test-only), `fill_glyph_atlas` L329 (test-only), `headroom_split` L334, `drop_mark` L341, `restore_diagnostics` L352, `stats` L366
-  - `Gpu` (`src/gpu/draw.rs:66`): `draw` L72
+  - `Gpu` (`src/gpu/context.rs:66`): `new` L69, `with_health` L83, `create_benchmark_timer` L118, `begin_attempt` L124, `times` L141, `next_timed_pass` L146, `pass_timestamps` L157, `submit_frame_timing` L168, `timed` L175, `end_attempt` L189, `attach_memory` L218, `fit_memory` L225, `memory_over_quota` L231, `shed_scene` L237, `finish_scene` L247, `release_idle_viewports` L253, `gpu_bytes_held` L260, `held_without_scene` L267, `create_texture` L311, `update_texture` L318, `destroy_texture` L330, `reclaim_textures` L336, `texture_info` L341, `publish_textures` L346, `color_atlas_fits` L356, `headroom` L367, `damage_reused` L373 (test-only), `fill_glyph_atlas` L379 (test-only), `headroom_split` L384, `drop_mark` L392, `restore_diagnostics` L403, `stats` L417
+  - `Gpu` (`src/gpu/draw.rs:120`): `draw` L124, `draw_frame` L145
   - `FrameTimer` (`src/gpu/frame_timer.rs:75`): `new` L77, `begin` L116, `next_pass` L135, `writes` L153, `submit` L164, `take_untimed` L200, `harvest` L213
+  - `Retained` (`src/gpu/retained.rs:51`): `new` L52, `set_enabled` L67, `enabled` L91, `state` L96, `bytes` L101, `counters` L105, `attach` L111, `over_quota` L119, `event` L130, `fit_to_quota` L140, `begin_frame` L152, `select` L174, `record` L195, `settle_pending` L201, `view` L214, `copy_to` L219, `ledger_held` L279 (test-only), `has_texture` L285 (test-only)
+  - `FrameDamage` (`src/gpu/retained/policy.rs:74`): `full` L76, `fraction` L97
+  - `Decision` (`src/gpu/retained/policy.rs:125`): `direct` L127, `writes_scene` L144
+  - `SceneMachine` (`src/gpu/retained/policy.rs:225`): `state` L227, `size` L236, `bytes` L241, `counters` L246, `streak` L252 (test-only), `event` L276, `begin_frame` L298, `select` L329, `finish` L449
   - `Renderer` (`src/gpu/surface.rs:50`): `new` L52, `resize` L121, `attach_memory` L147, `fit_memory` L155, `set_budget` L160, `stats` L165, `begin_attempt` L170, `end_attempt` L175, `surface_stalled` L180, `render` L192
   - `ShelfPacker` (`src/gpu/text_render.rs:39`): `new` L40, `allocate` L49, `reset` L73
   - `TextRenderer` (`src/gpu/text_render.rs:172`): `new` L173, `color_atlas_bytes` L241, `has_color_atlas` L250, `color_bind_group` L254, `glyphs_dropped` L258, `glyphs_unsupported` L262, `texts_skipped` L266, `uploaded_bytes` L271, `set_counters` L275, `cache_entries` L281, `reset_if_overflowed` L286, `overflowed` L304, `fill_atlas` L311 (test-only), `queue_text` L321
-  - `TextureStore` (`src/gpu/textures.rs:105`): `new` L107, `bytes` L121, `max_dimension` L126, `create` L176, `reclaim` L223, `update` L276, `destroy` L328, `info` L352, `publish` L361, `gpu_idle` L382, `upload_pending` L397 (test-only), `idle_count` L403 (test-only), `gpu_texture` L409 (test-only), `status` L415 (test-only), `revision` L424 (test-only), `len` L430 (test-only), `ledger` L436 (test-only), `metadata_len` L443 (test-only)
+  - `TextureStore` (`src/gpu/textures.rs:105`): `new` L107, `bytes` L121, `max_dimension` L126, `device_lost` L131, `simulate_device_lost` L137 (test-only), `create` L187, `reclaim` L234, `update` L287, `destroy` L339, `info` L363, `publish` L372, `gpu_idle` L393, `upload_pending` L408 (test-only), `idle_count` L414 (test-only), `gpu_texture` L420 (test-only), `status` L426 (test-only), `revision` L435 (test-only), `len` L441 (test-only), `ledger` L447 (test-only), `metadata_len` L454 (test-only)
   - `GpuTimer` (`src/gpu/timer.rs:17`): `new` L19, `pass_writes` L51, `resolve` L60, `collect` L68, `take_total_ns` L96
   - `PostMultipliedOutput` (`src/gpu/unpremultiply.rs:51`): `new` L53, `held_bytes` L116, `resized` L125, `settle` L140, `draw` L204, `resolve` L232
   - `ViewportPool` (`src/gpu/viewport.rs:45`): `new` L46, `attach` L70, `fit_to_quota` L99, `over_quota` L106, `acquire` L152, `bytes` L223, `len` L227, `created` L231, `view` L235, `bind_group` L239, `release_idle` L245, `end_frame` L261
 - `impl Trait for Type`:
+  - `SceneBudget for SceneRoom` (`src/gpu/draw.rs:102`): `hard_fits`, `reserve`, `release`, `evict_idle`
   - `Drop for GpuLock` (`src/gpu/lock.rs:26`) (test-only): `drop`
   - `Drop for Watchdog` (`src/gpu/lock.rs:290`) (test-only): `drop`
+  - `SceneBudget for NoBudget` (`src/gpu/retained.rs:300`): `hard_fits`, `reserve`, `release`, `evict_idle`
+  - `SceneBudget for LedgerOnly` (`src/gpu/retained.rs:318`): `hard_fits`, `reserve`, `release`, `evict_idle`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 90
+- Test đơn vị trong module (`#[test]`): 107
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -329,21 +339,21 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/memory/mod.rs`: (gốc module, mô tả ở trên)
   - `src/memory/tests.rs` (test-only): (test đơn vị)
 - API (mục `pub` cấp tệp gốc `src/memory/mod.rs`):
-  - struct: `CacheDesc` L198, `CacheHandle` L264, `CacheStats` L339, `KindStats` L365, `MemoryLedger` L760, `MemoryStats` L382
+  - struct: `CacheDesc` L198, `CacheHandle` L264, `CacheStats` L339, `KindStats` L365, `MemoryLedger` L780, `MemoryStats` L382
   - enum: `CacheError` L279, `CacheKind` L61, `MemoryPressure` L102, `MemoryProfile` L48, `Reservation` L318
   - fn: `limit_for` L158
   - const: `TEXT_LAYOUT_INTERIM_LIMIT` L39
 - Phương thức (`impl Type`):
   - `CacheDesc` (`src/memory/mod.rs:211`): `new` L213, `with_instance` L225, `with_weight` L232, `with_min_bytes` L239
   - `Reservation` (`src/memory/mod.rs:329`): `is_granted` L331
-  - `MemoryStats` (`src/memory/mod.rs:397`): `cache` L399, `kind` L406
-  - `MemoryLedger` (`src/memory/mod.rs:784`): `new` L786, `with_profile` L791, `register_cache` L835, `unregister_cache` L860, `set_cache_weight` L872, `try_reserve` L882, `release` L887, `report_cache` L893, `cache_quota` L898, `memory_profile` L903, `set_memory_profile` L910, `memory_pressure` L919, `set_memory_pressure` L925, `kind_limit` L934, `sweep_orphans` L940, `memory_stats` L945
+  - `MemoryStats` (`src/memory/mod.rs:401`): `cache` L403, `kind` L410
+  - `MemoryLedger` (`src/memory/mod.rs:804`): `new` L806, `with_profile` L811, `register_cache` L855, `unregister_cache` L880, `set_cache_weight` L892, `try_reserve` L902, `release` L907, `report_cache` L913, `cache_quota` L918, `memory_profile` L923, `set_memory_profile` L930, `memory_pressure` L939, `set_memory_pressure` L945, `kind_limit` L954, `sweep_orphans` L960, `memory_stats` L965
 - `impl Trait for Type`:
   - `fmt::Display for CacheError` (`src/memory/mod.rs:294`): `fmt`
   - `std::error::Error for CacheError` (`src/memory/mod.rs:313`): (không có `fn`)
-  - `fmt::Debug for MemoryLedger` (`src/memory/mod.rs:764`): `fmt`
-  - `Default for MemoryLedger` (`src/memory/mod.rs:778`): `default`
-  - `Drop for CacheLink` (`src/memory/mod.rs:1006`): `drop`
+  - `fmt::Debug for MemoryLedger` (`src/memory/mod.rs:784`): `fmt`
+  - `Default for MemoryLedger` (`src/memory/mod.rs:798`): `default`
+  - `Drop for CacheLink` (`src/memory/mod.rs:1048`): `drop`
 - Phụ thuộc: (không module nào trong crate)
 - Được dùng bởi: `gpu`, `headless`, `offscreen`, `platform`, `resource`, `runtime`, `text`
 - Test đơn vị trong module (`#[test]`): 22
@@ -355,20 +365,21 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Trách nhiệm: Vẽ display list ra ảnh RGBA không cần cửa sổ (screenshot, ảnh golden).
 - Tệp:
   - `src/offscreen.rs`: (gốc module, mô tả ở trên)
+  - `src/offscreen/retained_tests.rs` (test-only): Render target bền vững `R` trên adapter thật (lavapipe/WARP; `MACON_REQUIRE_GPU=1` ở CI): oracle ảnh (bộ vẽ có `R` và bộ vẽ cờ tắt cho cùng ảnh từng byte), cờ tắt không đổi gì, byte `R` trong sổ cái, các sự kiện thật của bảng QĐ-9.1 (đổi cỡ, mất device, hạn mức tụt, trần cứng, lỗi scope, atlas đầy), thứ tự trần cứng/sổ, trạng thái ổn định. Bảng: `changes/E-D3.md` mục 5.2.
   - `src/offscreen/texture_tests.rs` (test-only): Texture của ứng dụng trên adapter thật (lavapipe/WARP; `MACON_REQUIRE_GPU=1` ở CI): V4, V5, V6 của ADR 0013, ngân sách, kết quả GPU thật gắn với từng thao tác (lỗi validation thật tiêm trong scope của thao tác), hợp đồng của `make` thật, 1.000 vòng tạo/huỷ, 100.000 vòng tạo/huỷ không vẽ. Bảng: `changes/WP-T2.md` mục 1.
 - API (mục `pub` cấp tệp gốc `src/offscreen.rs`):
-  - struct: `Image` L117, `OffscreenConfig` L60, `OffscreenRenderer` L167
+  - struct: `Image` L151, `OffscreenConfig` L67, `OffscreenRenderer` L201
 - Phương thức (`impl Type`):
-  - `OffscreenConfig` (`src/offscreen.rs:68`): `new` L80, `with_prefer_software` L89, `with_profile_level` L107
-  - `Image` (`src/offscreen.rs:126`): `pixel` L128, `max_channel_diff` L143, `write_png` L155
-  - `OffscreenRenderer` (`src/offscreen.rs:174`): `new` L177, `set_profile_level` L229, `last_frame_stats` L236, `resource_stats` L241, `set_gpu_timing` L247, `take_gpu_time_ns` L258, `adapter_name` L263, `render` L269, `set_budget` L352, `create_texture` L390, `update_texture` L406, `destroy_texture` L419, `texture_info` L426, `max_texture_dimension` L431
+  - `OffscreenConfig` (`src/offscreen.rs:78`): `new` L90, `with_prefer_software` L100, `with_profile_level` L118, `with_retained_target` L141
+  - `Image` (`src/offscreen.rs:160`): `pixel` L162, `max_channel_diff` L177, `write_png` L189
+  - `OffscreenRenderer` (`src/offscreen.rs:208`): `new` L211, `set_profile_level` L266, `last_frame_stats` L273, `resource_stats` L278, `set_gpu_timing` L284, `take_gpu_time_ns` L295, `adapter_name` L300, `render` L306, `set_budget` L427, `create_texture` L465, `update_texture` L481, `destroy_texture` L494, `texture_info` L501, `max_texture_dimension` L506
 - `impl Trait for Type`:
-  - `std::ops::Deref for Serialized` (`src/offscreen.rs:28`): `deref`
-  - `std::ops::DerefMut for Serialized` (`src/offscreen.rs:35`): `deref_mut`
-  - `Drop for Serialized` (`src/offscreen.rs:41`): `drop`
+  - `std::ops::Deref for Serialized` (`src/offscreen.rs:35`): `deref`
+  - `std::ops::DerefMut for Serialized` (`src/offscreen.rs:42`): `deref_mut`
+  - `Drop for Serialized` (`src/offscreen.rs:48`): `drop`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `text`, `time`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 36
+- Test đơn vị trong module (`#[test]`): 52
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `alpha_pixels.rs` (theo import; 11 test)
@@ -418,14 +429,14 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Trách nhiệm: Profiler khung (ADR 0017 QĐ-14, QĐ-14.1, QĐ-15): số đo của MỘT lần thử khung ([`FrameStats`]), mức đo ([`ProfileLevel`]) và bảng p50/p95/p99 dựng từ một chuỗi `FrameStats` ([`FrameReport`]).
 - Tệp: `src/profile.rs`
 - API (mục `pub` cấp tệp gốc `src/profile.rs`):
-  - struct: `FrameReport` L550, `FrameStats` L169, `GpuSample` L150, `Percentiles` L485
-  - enum: `FrameAttemptOutcome` L70, `ProfileLevel` L34
+  - struct: `FrameReport` L638, `FrameStats` L229, `GpuSample` L210, `Percentiles` L573
+  - enum: `DirectReason` L173, `FrameAttemptOutcome` L70, `ProfileLevel` L34, `RenderPath` L158, `SceneTargetState` L194
 - Phương thức (`impl Type`):
   - `FrameAttemptOutcome` (`src/profile.rs:98`): `presented` L121, `as_str` L129
-  - `Percentiles` (`src/profile.rs:498`): `of` L508
-  - `FrameReport` (`src/profile.rs:593`): `from_stats` L595
+  - `Percentiles` (`src/profile.rs:586`): `of` L596
+  - `FrameReport` (`src/profile.rs:681`): `from_stats` L683
 - `impl Trait for Type`:
-  - `fmt::Display for FrameReport` (`src/profile.rs:674`): `fmt`
+  - `fmt::Display for FrameReport` (`src/profile.rs:762`): `fmt`
 - Phụ thuộc: `text`, `time`
 - Được dùng bởi: `gpu`, `headless`, `offscreen`, `platform`, `runtime`
 - Test đơn vị trong module (`#[test]`): 12
@@ -445,8 +456,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/resource/table.rs`: Bảng tay cầm có thế hệ dùng chung cho tài nguyên của một bộ vẽ (ADR 0015 QĐ-2).
   - `src/resource/table/tests.rs` (test-only): (test đơn vị)
 - API (mục `pub` cấp tệp gốc `src/resource/mod.rs`):
-  - struct: `Accounting` L219, `Diagnostics` L111, `GpuHealth` L180, `ResourceBudget` L54, `ResourceStats` L146
-  - fn: `surface_bytes_estimate` L164
+  - struct: `Accounting` L230, `Diagnostics` L111, `GpuHealth` L191, `ResourceBudget` L54, `ResourceStats` L146
+  - fn: `surface_bytes_estimate` L175
   - const: `BYTES_PER_QUAD` L19, `FLOATS_PER_QUAD` L17
   - mod: `ledger` L11, `table` L13
 - Re-export ở lib.rs: `Diagnostics`, `ResourceBudget`, `ResourceStats`
@@ -462,8 +473,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `ResourceGrant` (`src/resource/ledger.rs:1308`): `gpu_bytes` L1324, `cpu_scratch_bytes` L1329, `soft_quota_bytes` L1334, `release_scratch` L1339, `object_created` L1351, `abort_before_object` L1359
   - `HeldGrant` (`src/resource/ledger.rs:1390`): `gpu_bytes` L1392, `cpu_scratch_bytes` L1397, `soft_quota_bytes` L1402, `release_scratch` L1407, `commit` L1414, `begin_release` L1421
   - `ResourceBudget` (`src/resource/mod.rs:61`): `new` L71, `with_max_gpu_bytes` L80, `with_max_cpu_bytes` L87
-  - `GpuHealth` (`src/resource/mod.rs:185`): `record_lost` L187, `lost_message` L196, `record_uncaptured` L204, `uncaptured_count` L211
-  - `Accounting` (`src/resource/mod.rs:236`): `headroom` L240, `headroom_split` L247, `viewport_fits` L260, `gpu_over_budget` L276, `clear_reservations` L281
+  - `GpuHealth` (`src/resource/mod.rs:196`): `record_lost` L198, `lost_message` L207, `record_uncaptured` L215, `uncaptured_count` L222
+  - `Accounting` (`src/resource/mod.rs:247`): `headroom` L251, `headroom_split` L258, `viewport_fits` L271, `scene_fits` L288, `gpu_over_budget` L299, `clear_reservations` L304
   - `ResourceTable` (`src/resource/table.rs:116`): `new` L118, `set_max_occupied` L133 (test-only), `context` L138, `len` L143, `is_empty` L148, `slot_count` L153, `last_revision` L158, `reserve_revision` L172, `set_last_revision` L183 (test-only), `is_full` L189, `reserve_slot` L195, `reserve_guarded` L221, `insert_reserved` L246, `cancel_reservation` L266, `retire_reserved` L282, `insert` L301, `get` L333, `get_mut` L338, `revision` L343, `bump_revision` L349, `remove` L361, `iter` L380
   - `ReservedSlot` (`src/resource/table.rs:406`): `insert` L408
 - `impl Trait for Type`:
