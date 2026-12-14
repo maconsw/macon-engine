@@ -41,10 +41,10 @@ cho P hay C đi F (đúng ảnh, `R` Hợp lệ); E-D3b bật lên. Mô hình th
 
 | # | Chỗ | Cách xử lý ở E-D3a | Ai quyết |
 |---|---|---|---|
-| A1 | ADR 0017 7.5 và ADR 0015 QĐ-7, 1.6 bước 6: `R` phải là `SceneTarget` của `TargetPool` (WP-RT1). WP-RT1 chưa có trong mã (`resource/mod.rs:7-9`). "Xếp E-D3 trước WP-RT1 thì phải quay lại ADR 0015 trước khi mở PR." | `R` nằm riêng ở `gpu/retained.rs` (đúng brief "module riêng trong gpu/"), một chủ, mô tả bằng đúng các trường `TargetDesc` của QĐ-7 (cỡ, định dạng đích, 1 mẫu, usage `RENDER_ATTACHMENT | TEXTURE_BINDING | COPY_SRC`), sổ cái cache riêng `macon.scene_target` (QĐ-4 gạch "`R` có cache riêng"). WP-RT1 chuyển nó thành `TargetOwner::Scene` mà không đổi máy trạng thái. Không có PR nào được mở (không push). | PM/chủ dự án: quay lại ADR 0015 trước PR |
+| A1 | ADR 0017 7.5 và ADR 0015 QĐ-7, 1.6 bước 6: `R` phải là `SceneTarget` của `TargetPool` (WP-RT1). WP-RT1 chưa có trong mã (`resource/mod.rs:7-9`). "Xếp E-D3 trước WP-RT1 thì phải quay lại ADR 0015 trước khi mở PR." | `R` nằm riêng ở `gpu/retained.rs` (đúng brief "module riêng trong gpu/"), một chủ, mô tả bằng đúng các trường `TargetDesc` của QĐ-7 (cỡ, định dạng đích, 1 mẫu, usage `RENDER_ATTACHMENT | TEXTURE_BINDING | COPY_SRC`), sổ cái cache riêng `macon.scene_target` (QĐ-4 gạch "`R` có cache riêng"). WP-RT1 chuyển nó thành `TargetOwner::Scene` mà không đổi máy trạng thái. Không có PR nào được mở (không push). | Chủ dự án: chờ duyệt ngoại lệ (`R` riêng, di trú sang `TargetOwner::Scene` khi có WP-RT1) |
 | A2 | ADR 7.5 (1) đòi "một dòng `GPU_TESTS`"; brief cấm đổi `.github`. | Test GPU đặt trong test đơn vị của crate (`src/offscreen/retained_tests.rs`, khoá GPU như các test offscreen khác); CI chạy chúng ở bước `cargo test -p macon-engine --lib`. Không thêm tệp `tests/`. | PM |
 | A3 | `N` (chuỗi damage lớn) chưa có số; brief chỉ cho `T_partial = 25 %` tạm. | `N_LARGE_STREAK = 4` tạm (giữa lưới {1, 2, 4, 8} của QĐ-9.2), hằng nội bộ có comment "tạm tới E-D4", chỉ có hiệu lực khi cờ bật. | PM xác nhận |
-| A4 | Lỗi scope OOM trong khung ghi `R` ⇒ `R` Cũ (QĐ-9.1). Nếu chính texture `R` không cấp được thì khung F kế lại lỗi. | Làm đúng ADR (Cũ). Ghi rủi ro ở mục 9; đề xuất cho E-D5: OOM ⇒ Vắng. | Chủ dự án (sửa ADR nếu muốn) |
+| A4 | Lỗi scope OOM trong khung ghi `R` ⇒ `R` Cũ (QĐ-9.1). Nếu chính texture `R` không cấp được thì khung F kế lại lỗi. | Lỗi ghi vào `R` ĐÃ CÓ: đúng ADR (Cũ). Lỗi ở khung VỪA cấp `R` (lỗi cấp `R`, PM theo Codex ed3a-r1 #3): Vắng, chờ `RETRY_AFTER_FRAMES` khung (mục 4.1, 9.7). Đề xuất cho E-D5 (mọi OOM ⇒ Vắng) GIỮ là đề xuất. | Chủ dự án (sửa ADR nếu muốn) |
 | A5 | Mức đo `Off` không tính damage (E-D1). | `a` không biết ⇒ coi `a = 1` (toàn khung). Cờ bật ở `Off` vẫn đúng ảnh, chỉ không có lợi ích. | — |
 | A6 | Offscreen vẽ lại một lần khi atlas đầy giữa khung. | Mỗi lần vẽ là một "khung" của máy trạng thái: lần đầu có bỏ glyph ⇒ `R` Cũ, lần vẽ lại đi F. | — |
 | A7 | `direct_no_budget_frames`: ADR đặt ở `MemoryStats`; sổ của `OffscreenRenderer` độc lập không đọc được từ ngoài. | Đếm ở `MemoryStats` (đúng ADR) VÀ ở `ResourceStats` (đọc được từ offscreen). | — |
@@ -98,11 +98,14 @@ pub direct_no_budget_frames: u64,
 2. **Trần cứng của đích + buffer đọc về** (`render_locked`): `gpu_bytes_held` gồm byte `R`. Thiếu thì
    thang QĐ-4: thả mục rảnh pool viewport → thả `R` (sự kiện "trần cứng") → trả byte texture đã huỷ → còn
    thiếu thì `Error::Budget` như nay.
-3. **Dựng instance** (`build_layer`, damage ghi như E-D1). Phép kiểm chỗ trong lúc dựng (`headroom`,
-   `viewport_fits`, `color_atlas_fits`) KHÔNG tính byte `R`: `R` coi như thả được. Trước khi cấp texture GPU
-   trong lúc dựng (texture viewport; atlas màu chưa có) mà chỉ vừa khi không có `R` ⇒ thả `R` trước
-   (QĐ-9.1 "thả `R` trước khi bỏ bất kỳ primitive nào"). Sau khi dựng, nếu byte giữ + instance + `R` vượt
-   trần ⇒ thả `R`. Vì vậy primitive chỉ bị bỏ khi không vừa cả khi không có `R`.
+3. **Dựng instance** (`build_layer`, damage ghi như E-D1). Mọi phép kiểm chỗ đi qua MỘT hàm
+   (`gpu/admit.rs`, `Accounting::admission`; sửa Codex ed3a-r1 #1, #2, mục 9.7): mỗi hình, mỗi glyph, atlas
+   màu, texture viewport (và đích ở bước 2, texture của ứng dụng) xin chỗ với nhu cầu (byte GPU cố định,
+   byte instance); kết quả {vừa, vừa sau khi thả `R`, không vừa}. Vừa sau khi thả ⇒ thả `R` TRƯỚC rồi
+   tạo/giữ; không vừa ⇒ bỏ, và nếu `R` góp vào phần thiếu GPU thì thả `R` TRƯỚC khi bỏ (QĐ-9.1 "thả `R`
+   trước khi bỏ bất kỳ primitive nào"); chỉ thiếu CPU thì giữ `R`. Vì vậy tổng không vượt trần lúc nào khi
+   `R` còn, và primitive chỉ bị bỏ khi không vừa cả khi không có `R`. Sau khi dựng còn một kiểm cuối
+   (lưới an toàn) qua cùng hàm.
 4. **Damage** (`DamageTracker::finish`) ⇒ `a`, cờ "khung có bỏ primitive/atlas".
 5. **Chọn đường** (`SceneMachine::select`, QĐ-9.2 nguyên văn; mục 4.2). `R` Vắng mà cần: (1) trần cứng
    `held + instance + bytes(R) ≤ max_gpu_bytes`; chỉ khi qua mới (2) `try_reserve(macon.scene_target,
@@ -112,8 +115,10 @@ pub direct_no_budget_frames: u64,
 6. **Encode**: D ⇒ pass lên đích `LoadOp::Clear` (đúng mã hôm nay). F ⇒ pass lên `R` `LoadOp::Clear`, rồi
    `copy_texture_to_texture(R → đích)` trong cùng encoder, một submit. Đích offscreen thêm usage
    `COPY_DST` CHỈ khi cờ bật (cờ tắt: descriptor y hệt).
-7. **Kết thúc**: lỗi scope (validation/OOM) trong khung ghi `R` ⇒ Cũ; khung có bỏ primitive/atlas ⇒ Cũ;
-   không thì F ⇒ Hợp lệ. Pool viewport `end_frame` sau submit như nay.
+7. **Kết thúc**: lỗi scope (validation/OOM) trong khung ghi `R` ĐÃ CÓ ⇒ Cũ; lỗi scope ở lần thử VỪA cấp
+   `R` ⇒ lỗi cấp `R`: Vắng (thả texture, trả sổ), `RETRY_AFTER_FRAMES` khung muốn cấp `R` đi D `NoBudget`
+   (hết chờ sớm khi `ResourceBudget` đổi); khung có bỏ primitive/atlas ⇒ Cũ; không thì F ⇒ Hợp lệ. Pool
+   viewport `end_frame` sau submit như nay.
 
 Cờ tắt: bước 1 thả `R` nếu có (không bao giờ có), bước 5 trả D `Disabled` ngay, bước 6 y hệt hôm nay.
 Không texture, không đăng ký thêm byte, không đổi descriptor đích. Thứ tự thay đổi duy nhất so với hôm nay:
@@ -145,9 +150,12 @@ Không texture, không đăng ký thêm byte, không đổi descriptor đích. T
 | Tắt cờ ∧ còn pass đọc cảnh (chỉ WP-SCENE) | Vắng | Cũ | Hợp lệ (giữ) |
 | Khung đi D (cờ bật: chuỗi lớn; hoặc cờ tắt khi `R` còn giữ vì `K_SCENE`) | Vắng | Cũ | Cũ |
 | Cấp `R` bị từ chối (trần cứng hoặc sổ, sau đuổi + hỏi lại) | Vắng, D `NoBudget`, đếm | — | — |
+| Khung muốn cấp `R` trong thời gian chờ sau lỗi cấp `R` (`RETRY_AFTER_FRAMES` = 8, tạm tới E-D4) | Vắng, D `NoBudget`, đếm, không hỏi ngân sách | — | — |
+| `ResourceBudget` đổi (trước khung) | Vắng, hết chờ (khung này được cấp) | không đổi | không đổi |
 | Khung đi F, không lỗi, không bỏ | Hợp lệ (vừa cấp) | Hợp lệ | Hợp lệ |
 | Khung đi P hoặc C, không lỗi, không bỏ (E-D3b) | — | — | Hợp lệ |
-| Lỗi scope (validation, OOM) trong khung ghi `R` | — | Cũ | Cũ |
+| Lỗi scope (validation, OOM) ở lần thử VỪA cấp `R` (lỗi cấp `R`; Vắng trước khung) | Vắng (thả texture, trả sổ), bắt đầu chờ | — | — |
+| Lỗi scope (validation, OOM) trong khung ghi `R` đã có | — | Cũ | Cũ |
 | Khung ghi `R` có primitive bị bỏ hoặc `NeedsRetry(AtlasReset)` | — | Cũ | Cũ |
 | Bề mặt mất/lỗi thời (không đổi cỡ/định dạng; E-D5) | Vắng | Cũ | Hợp lệ |
 | Đổi theme, màu xoá, scale, thế hệ chữ | không đổi; `a = 1` ⇒ F (hoặc D khi chuỗi tới `N`) | | |
@@ -194,7 +202,14 @@ nếu MSAA bật hoặc không caps.partial  → F
   (không trả sổ khi bỏ `R`), `CopyBeforeValid` (chép khi `R` chưa hợp lệ: khung D vẫn chép),
   `NoStaleOnScopeError`, `NoStaleOnDropped`, `AllocateOnResize`, `LedgerBeforeHardNoRelease`,
   `NoRetryAfterEvict`, `StreakNeverResets`, `KeepOnDeviceLost`, `KeepOnQuotaDrop`, `KeepOnDisable`,
-  `BackdropTakesDirect`.
+  `BackdropTakesDirect`; r2 (Codex ed3a-r1 #3): `KeepFailedAllocation` (lỗi cấp `R` vẫn giữ `R` Cũ),
+  `RetryAllocationAtOnce` (không chờ sau lỗi cấp `R`).
+- **Phép nhận chỗ** (r2, `gpu/admit/tests.rs`): ca tay; mô hình ngẫu nhiên 3.000 seed × 10 khung × 12 bước
+  (ngân sách, phần giữ, `R`, instance ngẫu nhiên; bước hình/glyph/atlas/viewport/đích/kiểm cuối) với
+  oracle viết thẳng từ bất biến, kiểm sau MỖI bước: nhận ⇔ vừa khi không có `R`; `R` bị thả ⇔ `R` góp vào
+  phần thiếu GPU; nhật ký `Shed` đứng trước `Grant`/`Deny` của bước; tổng sau bước nhận không vượt trần
+  khi `R` còn. Đột biến: `AdmitAfterCreate` (kiểm sau thay vì trước), `AdmitCountsScene` (bỏ
+  `held_without_scene`), `ShedAfterDeny` (thả `R` sau khi bỏ).
 
 ### 5.2 GPU (lavapipe), `offscreen/retained_tests.rs`
 
@@ -215,6 +230,16 @@ nếu MSAA bật hoặc không caps.partial  → F
 - **Ổn định** (e): ở trạng thái ổn định `scene_targets_created` không tăng, `buffers_created` mỗi khung
   bằng đường D cùng list. (Không đếm được cấp phát heap vì `forbid(unsafe)` cấm allocator đếm; phần máy
   trạng thái chỉ dùng kiểu `Copy`, không `Vec`.)
+- **Phép nhận chỗ** (r2, nhật ký `cfg(test)` `gpu::admit_log`: `Shed`, `Grant(item)`, `Deny(item)` theo thứ
+  tự, kèm tổng GPU sau bước và đỉnh khi `R` còn): atlas màu chỉ vừa khi không có `R` ⇒ `Shed` trước
+  `Grant(ColorAtlas)`, không glyph nào bị bỏ; hình bị bỏ ⇒ `Shed` trước `Deny(Rect)` đầu tiên; chữ dài bị cắt
+  trước khi dàn ⇒ `Shed` trước `Deny(Glyph)` (ký tự bị cắt cũng xin chỗ); viewport không
+  vừa kể cả khi thả ⇒ `Shed` trước `Deny(Viewport)`; texture viewport / texture của ứng dụng chỉ vừa khi
+  không có `R` ⇒ `Shed` trước `Grant`; mọi ca: không bước nào được nhận mà tổng vượt trần. Mô hình GPU: 24
+  hạt × 6 khung ngân sách ngẫu nhiên, bộ vẽ có `R` bỏ ĐÚNG những gì bộ vẽ cờ tắt bỏ (chẩn đoán, kết quả, ảnh
+  bằng nhau). Ba đột biến nhận chỗ chạy lại các kịch bản GPU, mỗi cái làm ít nhất một kịch bản đỏ.
+- **Lỗi cấp `R`** (r2): móc giả lỗi scope ở lần thử vừa cấp `R` ⇒ Vắng, sổ `held = min = 0`, 8 khung D
+  `NoBudget` không cấp lại, khung thứ 9 F; đổi `ResourceBudget` khi đang chờ ⇒ cấp lại ngay.
 
 ### 5.3 Số đo (home1, lavapipe; RTX là nợ #116)
 
@@ -290,7 +315,8 @@ phải dựng tay bản trung gian của nhiều tệp; giữ hai bước mã (m
 4. **Thang QĐ-4 trong `render_locked`**: pool rảnh → `R` → lấy lại byte texture đã huỷ. Cờ tắt thì thứ tự
    và số lần gọi y như trước (lấy lại texture vẫn chạy mỗi khi lúc đầu thiếu chỗ).
 5. **Tạo/cập nhật texture của ứng dụng** thiếu ngân sách mà đang giữ `R` ⇒ bỏ `R` rồi thử lại một lần
-   (`Gpu::with_texture_budget`; QĐ-4 "đuổi `R` trước khi từ chối"). Chưa có test GPU riêng cho nhánh này.
+   (`Gpu::with_texture_budget`; QĐ-4 "đuổi `R` trước khi từ chối"). r2: thay bằng xin chỗ qua phép nhận chỗ
+   TRƯỚC khi gọi kho texture (mục 9.7); có test GPU cho `create_texture`.
 6. Cửa sổ: `FrameStats::render_path = Some(Direct)`, `direct_reason = Some(Disabled)` mọi khung.
 
 ### 9.3 Lệnh thật và kết quả (home1, llvmpipe; mọi lượt `touch` worktree trước)
@@ -376,14 +402,117 @@ bị cấm) và cấp phát bên trong wgpu khi encode lệnh chép: chưa kiể
 
 ### 9.6 Rủi ro, điều chưa kiểm, việc cho PM
 
-- **A1 còn mở**: `R` chưa là `SceneTarget` của `TargetPool` (WP-RT1 chưa có). Phải quay lại ADR 0015
-  trước khi mở PR.
-- **A4**: OOM trong khung ghi `R` ⇒ Cũ (đúng ADR); nếu chính `R` gây OOM thì khung F kế có thể lỗi lại.
-  Đề xuất E-D5: OOM ⇒ Vắng. Chưa có test với OOM thật (móc test chỉ giả lỗi scope).
-- **Atlas màu** (4 MiB, tạo lười ở glyph màu đầu tiên): phép kiểm chỗ khi dựng không tính `R`, và `R` chỉ bị
-  bỏ ở bước kiểm sau khi dựng. Trong khoảng giữa hai bước, atlas màu và `R` cùng tồn tại có thể vượt trần
-  (một lần cho mỗi bộ vẽ). Texture viewport thì bỏ `R` trước khi tạo. Chưa có test.
+- **A1**: chờ chủ dự án duyệt ngoại lệ (`R` riêng, di trú sang `TargetOwner::Scene` khi có WP-RT1). PM đã
+  chuyển CHẶN 3 của Codex ed3a-r1 cho chủ dự án; WP này không sửa ADR.
+- **A4**: lỗi ghi vào `R` đã có ⇒ Cũ (đúng ADR); lỗi ở lần thử vừa cấp `R` ⇒ Vắng + chờ (r2, mục 9.7).
+  Đề xuất E-D5 (mọi OOM ⇒ Vắng) giữ là đề xuất. Chưa có test với OOM thật (móc test chỉ giả lỗi scope).
+- ~~Atlas màu cùng tồn tại với `R` vượt trần~~: đã sửa ở r2 (mục 9.7, phép nhận chỗ duy nhất).
 - **A5**: mức `Off` ⇒ `a = 1` mọi khung ⇒ sau 4 khung luôn D `LargeDamageStreak` (đã ghi trong `docs/SDK.md`).
-- Nhánh "tạo/cập nhật texture thiếu ngân sách ⇒ bỏ `R` rồi thử lại" (9.2 (5)) chưa có test GPU.
-- `N_LARGE_STREAK = 4`, `T_PARTIAL_PCT = 25`, `K_SCENE = 60` vẫn tạm (A3), chờ E-D4.
+- Nhánh texture của ứng dụng (9.2 (5)): r2 có test GPU cho `create_texture`; `update_texture` (không cấp GPU
+  mới) chưa có test riêng.
+- `N_LARGE_STREAK = 4`, `T_PARTIAL_PCT = 25`, `K_SCENE = 60`, `RETRY_AFTER_FRAMES = 8` vẫn tạm (A3), chờ E-D4.
 - Không đo trên GPU thật; số (a) có độ phân giải cỡ ±2 % trên home1.
+
+### 9.7 Vòng r2 (Codex ed3a-r1, 2026-12-15)
+
+**Kiểm từng phát hiện bằng mã trước khi sửa**
+
+| # | Phát hiện | Kiểm (mã r1) | Xử lý |
+|---|---|---|---|
+| CHẶN 1 | Atlas màu tạo khi `R` còn giữ | Đúng: `color_atlas_fits` không tính `R`, `R` chỉ bị thả ở kiểm sau khi dựng ⇒ atlas 4 MiB và `R` cùng tồn tại, tổng có thể vượt trần (r1 đã ghi ở 9.6) | Sửa: phép nhận chỗ duy nhất |
+| CHẶN 2 | Bỏ hình trước khi xét thả `R` | Đúng về THỨ TỰ: `headroom` không tính `R` nên hình chỉ bị bỏ khi không vừa cả khi không có `R` (không có ca "bỏ trong khi thả `R` là đủ"), nhưng `R` bị thả SAU khi bỏ (ở kiểm sau khi dựng), trái QĐ-9.1 | Sửa: như trên |
+| CHẶN 3 | `R` không là `SceneTarget` của `TargetPool` (A1) | Đúng; PM đã chuyển chủ dự án | Không sửa mã, không sửa ADR; A1 ghi "chờ duyệt ngoại lệ" |
+| NÊN SỬA | Lỗi cấp `R` | Đúng: lỗi scope ở lần thử vừa cấp `R` ⇒ Cũ ⇒ khung kế lại F ghi vào chính `R` đó | Sửa: Vắng + chờ `RETRY_AFTER_FRAMES` |
+| NHỎ | Khoảng trắng cuối dòng (dòng 194) | Đúng | Sửa ở `2456dd5` |
+
+Tự rà thêm khi làm r2: chữ dài bị cắt TRƯỚC khi dàn (theo chỗ còn lại khi không có `R`) cũng là bỏ glyph, mà
+r2 bản đầu vẫn cắt ngoài phép nhận chỗ (`R` không được thả trước). Sửa ở `eab8edc`; đối chứng: cây bỏ đúng sửa
+này làm test mới đỏ (`ed3a-r2-final2`, "thiếu bước trong nhật ký [(Shed, …), (Grant(Frame), …)]": `R` chỉ bị
+thả SAU khi đã cắt, ở một glyph chỉ vừa khi không có `R`).
+
+**Commit** (trên `6669fe5`): `2456dd5` (khoảng trắng), `5433c60` Route every budget check through one admission,
+`bb61bb9` Drop the scene target when its allocation fails, `41ecfd3` Document admission order; regenerate the
+code map, `103b878` Read the scene target size once per admission (đường nóng của chữ), `eab8edc` Admit cut text
+through the single admission, và commit ghi mục này.
+
+**Thiết kế.** Một hàm thuần `Accounting::admission(held, scene, used_here, Demand { gpu, instance })` trả
+{`Fits`, `FitsAfterShed`, `NoFit { scene_short }`}; `gpu/admit.rs` (`Admit`) là phần hành động duy nhất: vừa
+sau khi thả ⇒ thả `R` rồi nhận; không vừa ⇒ thả `R` nếu `R` góp vào phần thiếu GPU, rồi bỏ. Mọi nơi đi qua
+nó: hình, glyph (kể cả ký tự bị cắt), atlas màu, texture viewport, đích offscreen + buffer đọc về
+(`render_locked`), texture của ứng dụng (`with_texture_budget`), kiểm cuối sau khi dựng (`choose_path`). Phép
+kiểm trần của bộ chọn khi cấp `R` (`SceneRoom::hard_fits`) gọi cùng hàm với `scene = 0`. Đã xoá `headroom`,
+`viewport_fits`, `scene_fits`, `color_atlas_fits`, `Gpu::shed_scene`, `Room`; còn `headroom_split` chỉ để tính số
+ký tự tối đa trước khi dàn (ký tự vượt số đó vẫn xin chỗ qua `Admit` trước khi bị cắt).
+
+Lỗi cấp `R`: cờ `fresh` (lần thử này vừa cấp `R`); `end_attempt(scope_error)` cuối mỗi lần thử: lỗi khi
+`fresh` ⇒ thả texture, trả sổ, Vắng, `retry_in = RETRY_AFTER_FRAMES` (8, tạm tới E-D4); khung muốn cấp `R`
+trong thời gian chờ ⇒ D `NoBudget`, đếm, không hỏi ngân sách; `ResourceBudget` đổi ⇒ hết chờ. Lỗi ghi vào `R`
+đã có vẫn Cũ (ADR). Đề xuất A4 (mọi OOM ⇒ Vắng) giữ là đề xuất.
+
+**Lệnh thật** (home1 qua `remote-check.sh`, `touch` trước mỗi lượt; cục bộ chỉ `cargo fmt --all`,
+`generate_codemap.py` + `--check`, `check_boundaries.py`, `check_user_docs.py`, `git diff --check`: đều OK)
+
+| Lượt | Cây | Lệnh | Kết quả |
+|---|---|---|---|
+| `ed3a-r2-c1` | cây làm việc (chưa commit) | `cargo clippy … -D warnings && MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- --nocapture` | clippy sạch; 760 qua, 1 đỏ: test viewport khẳng định sai "`R` phải bị thả" (bộ chọn cấp lại `R` hợp lệ sau khi viewport bị bỏ) ⇒ sửa test thành "`R` không Hợp lệ" |
+| `ed3a-r2-gate1` | như trên | cổng mục 6 nguyên văn | đỏ ở ngưỡng độ phủ của mô hình GPU (chỉ 2 lần thả `R`: list đổi mỗi khung ⇒ D `LargeDamageStreak`); sửa mô hình (mỗi hạt một list cố định) |
+| `ed3a-r2-gate2` | như trên | cổng nguyên văn | `REMOTE_EXIT=0`; lib 761 qua, 0 đỏ, 12 bỏ qua |
+| `ed3a-r2-perf1` | như trên vs `git archive origin/main` | 12 cặp xen kẽ `frame_report overhead --software --rounds 2` | Off +4,38 % (mục dưới) |
+| `ed3a-r2-perf2` | thêm `#[inline]`; A/HEAD r1/`main` | 12 vòng xoay 6 hoán vị | bị dừng sau 10 vòng đủ (giới hạn thời gian của lệnh nền); dùng 10 vòng |
+| `ed3a-r2-perf3` | như trên vs `main` | 20 cặp ABBA | Off +3,00 % |
+| `ed3a-r2-final1` | `103b878` | — | tôi dừng giữa chừng khi tìm ra lỗi cắt chữ; không dùng |
+| `ed3a-r2-final2` | `5433c60`; `eab8edc`; `eab8edc` bỏ sửa cắt chữ; `main` | (1) `5433c60`: `cargo clippy --workspace --all-targets --locked -- -D warnings && MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked`; (2) `eab8edc`: cổng nguyên văn; (3) `cargo test --lib -- --nocapture`; (4) đối chứng `retained_cut_text`; (5) 20 cặp ABBA | `REMOTE_EXIT=0`. (1) clippy sạch, 758 qua, 0 đỏ. (2) fmt, clippy, doc sạch; lib 762 qua, 0 đỏ, 12 bỏ qua, mọi bộ test khác qua; boundaries OK; unittest tools 282 OK; codemap khớp; user docs OK. (4) đỏ như mong đợi. (5) mục dưới |
+
+**Kiểm chứng** (`ed3a-r2-final2`, `eab8edc`)
+
+- Mô hình máy trạng thái (3.000 chuỗi, cập nhật thêm lỗi cấp `R`, chờ, đổi ngân sách): full 109.054, partial
+  5.105, copy_only 4.898, disabled 49.377, no_budget 22.276, streak 5.924, resizing 7.835, retry_granted 6.006,
+  events 36.199, lỗi cấp `R` 1.992, khung chờ 11.303, hết chờ do đổi ngân sách 731.
+- Đột biến máy trạng thái: 16/16 bị bắt (14 cũ + `KeepFailedAllocation` seed 0 bước 27, `RetryAllocationAtOnce`
+  seed 0 bước 28).
+- Mô hình nhận chỗ (3.000 seed × 10 khung × 12 bước, oracle độc lập): vừa 191.866, vừa sau khi thả 15.775,
+  thả rồi bỏ 6.458, bỏ mà giữ `R` (chỉ thiếu CPU hoặc `R` không góp) 145.901. Đột biến 3/3 bị bắt:
+  `AdmitAfterCreate` (seed 0 khung 3 bước 1), `AdmitCountsScene` và `ShedAfterDeny` (seed 0 khung 0 bước 6).
+- GPU: ba đột biến nhận chỗ chạy lại 4 kịch bản (atlas màu, hình bị bỏ, viewport bị bỏ, chữ bị cắt), mỗi đột
+  biến làm ít nhất một kịch bản đỏ (`ShedAfterDeny` đỏ cả ở viewport lẫn chữ bị cắt). Mô hình GPU ngân sách
+  ngẫu nhiên: khung hẹp bắt đầu với `R` 71, khung có bước bị bỏ 19, lần thả `R` 45; bộ vẽ có `R` bỏ đúng như
+  bộ vẽ cờ tắt (chẩn đoán, kết quả, ảnh bằng nhau), không bước nào vượt trần.
+- F == D từng byte (`retained_frames_equal_direct_frames`): chuyển đường F→F 85, D→F 28, F→D 21, D→D 2.
+- Lỗi cấp `R` (móc `cfg(test)`): GPU `retained_allocation_failure_drops_and_waits` (8 khung D `NoBudget` rồi F;
+  đổi ngân sách hết chờ); CPU `table_allocation_failure_drops_and_waits`, `table_budget_change_ends_the_wait`.
+
+**Số đo cờ tắt** (`frame_report overhead --software --rounds 2`, lưới 12.000 ô, llvmpipe; chênh p50 `render`
+theo cặp A/`main` liền nhau, thứ tự đảo mỗi cặp; ngân sách ≤ +2 %, KHÔNG nới)
+
+| Lượt | Cặp | Off | Counters | Timings | GpuTimings |
+|---|---|---|---|---|---|
+| `perf1` (r2 trước `#[inline]`) | 12 | **+4,38 %** (dải −8,3..+11,5) | +5,20 % | +5,84 % | +3,27 % |
+| `perf2` (thêm `#[inline]`) | 10 | +1,34 % (−13,8..+8,2) | +7,17 % | +0,87 % | +1,09 % |
+| `perf3` (như trên) | 20 | **+3,00 %** (IQR −0,6..+7,3; dải −11,3..+14,8) | +0,61 % | +2,58 % | +0,17 % |
+| `final2` (`eab8edc`, đọc byte `R` một lần mỗi phiên) | 20 | **+0,28 %** (IQR −2,4..+5,7; dải −12,0..+15,5) | +2,61 % (IQR −1,4..+5,7) | +2,15 % (IQR −0,0..+4,8) | +0,84 % (IQR −0,1..+5,6) |
+
+Pha `encode` (CPU, từ `FrameReport` các mức `Timings`/`GpuTimings`) ở `final2`: +5,27 % / +1,69 % theo cặp,
+A chậm hơn ở 20/20 và 19/20 cặp (trung vị 3,601 / 3,465 ms ở `Timings`, tức khoảng +0,14 ms mỗi khung). Ở
+`perf2` (10 vòng), bản r1 (`2456dd5`) so với `main` cũng +4,59 % ở pha này, nên phần lớn có vẻ đã có từ r1
+(tách dựng/encode); chưa tách được phần của r2.
+
+Kết luận trung thực: mức Off ở lượt cuối (+0,28 %) nằm trong ngân sách, nhưng bốn lượt cho +4,38 / +1,34 /
++3,00 / +0,28 % với dải từng cặp ±12–15 %; Counters và Timings ở lượt cuối hơi vượt (+2,61 %, +2,15 %).
+Phép đo trên home1 (máy dùng chung) không phân giải được ±2 %; KHÔNG khẳng định đạt ngân sách ở mọi mức.
+Riêng pha `encode` cho thấy một chi phí CPU thật, nhỏ (~0,1 ms mỗi khung 12.000 ô) nhưng ổn định. Việc cho
+PM: chấp nhận hay yêu cầu đo trên máy riêng/RTX (#116), hoặc tối ưu thêm đường glyph.
+
+**Bác bỏ / ghi chú**
+
+- CHẶN 2: chưa từng có ca "bỏ primitive trong khi thả `R` là đủ" ở r1 (mọi phép kiểm khi dựng đã bỏ qua
+  `R`); lỗi thật là THỨ TỰ (thả sau khi bỏ) và tổng vượt trần trong lúc dựng, đã sửa.
+- Bộ chọn có thể cấp lại `R` ngay sau khi một viewport bị bỏ trong cùng khung (byte đã trả đủ chỗ cho `R` ở
+  kiểm của bộ chọn); đúng QĐ-9.2, không coi là lỗi (lần `gate1` test khẳng định sai, đã sửa test).
+
+**Chưa kiểm**
+
+- OOM thật (móc test chỉ giả lỗi scope); `update_texture` không có test riêng (không cấp GPU mới).
+- Không đo trên GPU thật (#116); chưa tách chi phí `encode` của r1 và r2.
+- Lượt `perf2` và `final1` bị dừng ở phía máy này; không kiểm được tiến trình trên home1 có dừng theo hay
+  không (lệnh `ssh` trực tiếp bị từ chối), nên `perf3` có thể đã chạy chung vài phút với phần còn lại của
+  `perf2`, và `final2` với phần còn lại của `final1`.
