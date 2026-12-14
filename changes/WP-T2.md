@@ -78,6 +78,7 @@ Giới hạn đã biết: `apply` panic **trước** khi ghi cũng tăng revisio
 | `update_texture` | như 1.1, với `prepare`/`apply` thật; kịch bản A/B với GPU thật | `offscreen_texture_update_a_pending_b_panics` |
 | mọi thao tác | sau `device.destroy()`: `create`/`update`/`texture_info` ⇒ `Error::Device`; `destroy_texture` ⇒ `Ok`; 0 panic | `offscreen_texture_device_loss_contract` (V6) |
 | `destroy_texture` | 1.000 vòng tạo/huỷ ⇒ sổ về 0 byte sau `render` | `offscreen_texture_create_destroy_cycles_return_every_byte` |
+| `destroy_texture` | 100.000 vòng tạo/huỷ (1/3 kèm cập nhật) **không** `render` ⇒ kết quả chờ công bố và damage không lớn theo số vòng, byte trong ngân sách; lần công bố sau đó đúng (Codex wpt2-r1 #1) | `offscreen_texture_create_destroy_without_render_keeps_metadata_bounded`; CPU: `create_destroy_cycles_without_taking_damage_keep_the_record_bounded`; mô hình (cửa sổ không lấy damage) |
 
 ## 2. Đã làm
 
@@ -96,7 +97,28 @@ Giới hạn đã biết: `apply` panic **trước** khi ghi cũng tăng revisio
   `max_texture_dimension`. Lưu `Rgba8UnormSrgb` premultiplied tuyến tính.
 - Nhân alpha: bảng `(alpha, mã)` 64 KiB; ảnh từ 2^18 texel chia tối đa 4 băng, băng đầu trên luồng
   gọi, các băng khác trên luồng tạm có phạm vi (`std::thread::scope`; không dựng được luồng thì làm
-  trên luồng gọi). Ảnh đục nhận ra bằng quét alpha theo khối 16 texel.
+  trên luồng gọi). Ảnh đục nhận ra bằng quét alpha theo khối 16 texel. Việc dựng luồng tiêm được
+  trong test (`spawn_fault`, chỉ `cfg(test)`; ngoài test không đổi hành vi): nhánh "không dựng được
+  luồng" có test `banded_premultiply_without_threads_matches_texel_by_texel` (mọi băng, một băng,
+  băng cuối bị từ chối).
+- **Luồng và web (quyết định của PM, Codex wpt2-r1).** Chấp nhận thiết kế trên. Trên `wasm32`
+  (ADR 0018) không có luồng: ở `wasm32-unknown-unknown`, `available_parallelism` báo không hỗ trợ
+  nên số băng là 1 và chạy đường tuần tự đã test; đích nào báo nhiều luồng mà dựng luồng thất bại
+  thì băng đó chạy trên luồng gọi (cùng kết quả, nhánh có test). Ngân sách 4 ms p95 cho ảnh có alpha ở mục 5 **chỉ áp dụng
+  cho native**; ngân sách web đo ở WP web (ĐO-WEBGPU, issue #115). WP này **không** tuyên bố đạt
+  ngân sách đó trên web.
+- **Metadata CPU bị chặn (Codex wpt2-r1 #1).** Trước đó mỗi lần tạo thêm một kết quả chờ công bố,
+  tạo và huỷ đều ghi damage, và cả hai chỉ được lấy ở `publish` (lần `render`), nên lặp tạo/huỷ
+  không vẽ làm metadata CPU lớn theo số vòng (byte GPU vẫn được thu hồi). Phương án đơn giản nhất
+  thoả bất biến "metadata bị chặn theo số texture sống, không theo số vòng": (a) huỷ bỏ ngay kết
+  quả chờ của texture (`resolve` vốn bỏ kết quả của texture đã huỷ, nên không kết quả quan sát được
+  nào mất; hợp đồng WP-T2 không báo sự kiện cho texture đã huỷ); (b) texture tạo sau lần lấy damage
+  trước mà bị huỷ trước lần lấy kế tiếp không để lại mục damage nào (chưa khung nào vẽ nó, không
+  khung nào vẽ được nữa); texture đã có ở lần lấy trước vẫn có đủ mục như cũ. Không cần trần cứng
+  (c): kết quả chờ ≤ `MAX_OUTSTANDING_OPS` cho mỗi texture sống; damage ≤ `1 + MAX_OUTSTANDING_OPS`
+  cho mỗi texture sống hoặc sống ở lần lấy trước, cộng một mục cho mỗi cập nhật có `apply` panic;
+  số texture sống đã bị ngân sách và bảng giới hạn. Ngoại lệ này của tiêu chí (c) ghi trong `//!` của
+  `graphics/texture.rs`.
 - Tiêu chí (b) của `changes/WP-T1.md` mục 8 (không bản sao tay cầm GPU ngoài chủ sở hữu): kiểu
   không chặn được `Clone` của `wgpu::Texture`, nên test `the_store_never_copies_a_gpu_handle` quét mã
   nguồn phần không-test của `gpu/textures.rs`: không `clone(` nào ngoài `Arc::clone(`.
@@ -112,8 +134,19 @@ Giới hạn đã biết: `apply` panic **trước** khi ghi cũng tăng revisio
   `Err`/panic, `apply` panic sau khi ghi), huỷ, kết quả GPU giao theo thứ tự bất kỳ (trùng 20%, định
   danh giả 5%), OOM/validation/mất device giả lập, mất device đổi kết quả đang bay. Mỗi bước so
   trạng thái, revision, bản ghi damage (`take_damage` đúng bằng các thay đổi mô hình dự đoán; revision
-  tăng ngặt; revision sống bằng revision damage cuối) và sổ. 17 bộ đếm phủ (8 mới cho cập nhật) phải
-  đều > 0. Mô hình cũ của WP-T1 (`texture_reference_model_with_fault_injection`) vẫn chạy.
+  tăng ngặt; revision sống bằng revision damage cuối) và sổ. 19 bộ đếm phủ (8 mới cho cập nhật, 2
+  mới ở r1) phải đều > 0. Mô hình cũ của WP-T1 (`texture_reference_model_with_fault_injection`) vẫn
+  chạy. Codex wpt2-r1 #1: không phải bước nào cũng lấy damage (cửa sổ 200 bước lấy mỗi bước xen cửa
+  sổ chỉ lấy mỗi 37 bước), texture sinh và huỷ giữa hai lần lấy không để lại mục nào, và sau **mọi**
+  bước số mục damage chưa lấy (`damage_len`, chỉ test) bằng đúng số mục mô hình chờ.
+- (A') Codex wpt2-r1 #1, 100.000 vòng tạo/huỷ **không** `render`: GPU thật
+  (`offscreen_texture_create_destroy_without_render_keeps_metadata_bounded`: sau mỗi vòng
+  `metadata_len() == (1, 1)`, byte trong ngân sách bốn texture, lần công bố sau đúng một `Ready` và một
+  mục damage của texture có từ trước) và CPU (`create_destroy_cycles_without_taking_damage_keep_the_record_bounded`).
+- Codex wpt2-r1 #2: mọi test trong `offscreen/texture_tests.rs` bật `test_watchdog` ở dòng đầu (gồm
+  cả thời gian chờ khoá GPU: mỗi lần chờ có hạn riêng); chờ GPU trong test dùng `PollType::Wait` có
+  hạn 60 s và `recv_timeout`, quá hạn thì panic kèm thông điệp; treo trong driver thì watchdog
+  `abort()` kèm `HANG:`.
 - (C) Mục 1: mỗi ô có test hoặc ghi rõ vì sao không áp dụng.
 - Kịch bản A/B bắt buộc: `codex_r7_pending_update_and_panicking_update` (giả) và
   `offscreen_texture_update_a_pending_b_panics` (GPU thật): A chờ, B ghi rồi panic; kết quả của B
@@ -126,7 +159,9 @@ Giới hạn đã biết: `apply` panic **trước** khi ghi cũng tăng revisio
 
 `python3 .wpt2-mut/run.py` trên home1 (bộ đột biến nằm ngoài worktree, chép vào chỉ trong lượt
 chạy rồi xoá). Lệnh test: `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- texture`.
-BASELINE xanh. 22/22 bị giết; U2 không biên dịch (đúng: rào chắn kiểu).
+BASELINE xanh. 22/22 bị giết; U2 không biên dịch (đúng: rào chắn kiểu). Sau sửa Codex wpt2-r1
+(lượt `wpt2r1-m1`; bộ đột biến gửi kèm lệnh dưới dạng base64, không chép vào worktree): neo của M5
+đổi theo `record_destroy`, thêm M23–M25; BASELINE xanh, 25/25 bị giết, U2 không biên dịch.
 
 | Mã | Đột biến | Test giết (một phần) |
 |---|---|---|
@@ -152,6 +187,9 @@ BASELINE xanh. 22/22 bị giết; U2 không biên dịch (đúng: rào chắn ki
 | M20 | nhân alpha đọc nhầm hàng bảng | `premultiplied_texels_match_the_f64_reference_within_one_step` |
 | M21 | nhân alpha song song ghi băng sai chỗ | `banded_premultiply_matches_texel_by_texel` |
 | M22 | quét ảnh đục bỏ phần dư cuối | `one_translucent_texel_anywhere_needs_scratch` và 5 test khác |
+| M23 | huỷ không bỏ kết quả chờ của texture (metadata không thu hồi) | `offscreen_texture_create_destroy_without_render_keeps_metadata_bounded` |
+| M24 | huỷ giữ damage của texture tạo sau lần lấy trước | `create_destroy_cycles_without_taking_damage_…`, mô hình, `offscreen_texture_create_destroy_without_render_…` |
+| M25 | băng không dựng được luồng làm lại ở sai chỗ | `banded_premultiply_without_threads_matches_texel_by_texel` |
 | U2 | `prepare` nhận phần GPU | không biên dịch |
 
 ## 5. Số đo (E)
@@ -174,8 +212,16 @@ chép bằng CPU). Ngân sách: có alpha ≤ 4 ms p95, đục ≤ 2 ms p95; kh�
 | như trên (lần 1) | có alpha | 2,14 / 3,02 ms | 2,99 / 3,83 ms |
 | như trên (lần 2) | đục | 0,70 / 0,90 ms | 1,55 / 1,76 ms |
 | như trên (lần 2) | có alpha | 2,06 / 2,96 ms | 2,90 / 3,75 ms |
+| sau sửa r1 (lần 1, `wpt2r1-m1`) | đục | 0,80 / 0,92 ms | 1,65 / 1,77 ms |
+| sau sửa r1 (lần 1) | có alpha | 2,23 / 2,83 ms | 3,05 / 3,65 ms |
+| sau sửa r1 (lần 2, cùng lượt) | đục | 1,02 / 1,26 ms | 1,88 / **2,12** ms |
+| sau sửa r1 (lần 2) | có alpha | 2,66 / 3,06 ms | 3,54 / 3,90 ms |
 
-Bản cuối đạt cả hai ngân sách trên lavapipe, cả khi tính thời gian GPU chép xong. Biên của ảnh có
+Bản cuối đạt cả hai ngân sách trên lavapipe ở cột "lời gọi" (`create_texture` p95, là chỉ tiêu của
+WP), mọi lượt. Sửa r1 không chạm đường tạo (chỉ huỷ bỏ kết quả chờ; móc tiêm luồng chỉ có ở
+`cfg(test)`, tối đa bốn lần đọc thread-local mỗi ảnh lớn trong bản test). Lượt `wpt2r1-m1` lần 2 chậm hơn
+lần 1 khoảng 15–25% trên cùng mã; ở lần đó cột "cả chép GPU" của ảnh đục (2,12 ms) vượt 2 ms, các lượt
+khác dưới 2 ms: không tuyên bố đạt 2 ms cho cột đó. Biên của ảnh có
 alpha mỏng (p95 3,75–3,83 ms so 4 ms khi tính cả chép GPU) và số đo home1 dao động khoảng ±15%.
 Phân tích (`premultiply_report`, bỏ qua mặc định): lượt tra bảng tuần tự (một luồng) 1024² ≈ 2,7–3,1 ms
 (≈2,7 ns/texel), cấp và chạm 4 MiB mới ≈ 0,2 ms: chi phí nằm ở vòng tra bảng chứ không ở lỗi trang,
@@ -201,6 +247,20 @@ nên chia băng là cách còn lại không đổi kết quả. Sai số so côn
 - Cục bộ: `cargo fmt --all`, `python tools/generate_codemap.py` rồi `--check` ("khớp mã"),
   `python tools/check_user_docs.py` (OK).
 
+- Sửa Codex wpt2-r1 (home1, `remote-check.sh`):
+  - `wpt2r1-g1`: cổng đầy đủ; clippy `manual_is_multiple_of` ở mô hình ⇒ `REMOTE_EXIT=101`, sửa.
+  - `wpt2r1-g2`: cổng đầy đủ; test mới hỏng ở lần vẽ đầu (ngân sách bốn texture 4×4 không đủ cho
+    một lần vẽ cần 1.088 byte) ⇒ `REMOTE_EXIT=101`; sửa test (ngân sách chặt chỉ quanh vòng lặp).
+  - `wpt2r1-g3`: `cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings
+    && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked && MACON_REQUIRE_GPU=1
+    cargo test --workspace --locked && python3 tools/check_boundaries.py && python3
+    tools/generate_codemap.py --check`: `REMOTE_EXIT=0`; lib 706 qua, 0 hỏng, 10 bỏ qua; mọi test
+    tích hợp và doctest `ok`; "Ranh giới kiến trúc: OK"; "CODEMAP: khớp mã".
+  - `wpt2r1-m1`: hai lượt `offscreen_texture_upload_timing` (release), test 100.000 vòng với
+    `--nocapture` (24,0 s, bản debug, lavapipe), rồi bộ đột biến (mục 4): `REMOTE_EXIT=0`.
+- Cục bộ: `cargo fmt --all`, `python tools/generate_codemap.py` rồi `--check`,
+  `python tools/check_boundaries.py`, `python tools/check_user_docs.py` (OK).
+
 ## 7. Chưa kiểm, giới hạn
 
 - Số RTX chưa đo (issue #116). Số lavapipe ở mục 5 không thay được số RTX.
@@ -211,8 +271,14 @@ nên chia băng là cách còn lại không đổi kết quả. Sai số so côn
 - Lỗi `Err` của `make`/`prepare` thật khi mất device **giữa** lúc kiểm health và lúc chạm GPU không
   tái hiện được bằng GPU; chỉ kho giả và mô hình phủ.
 - `apply` panic **trước** khi ghi vẫn tăng revision (damage thừa, không bao giờ thiếu).
-- Nhánh "không dựng được luồng" của nhân alpha song song chưa có test (không tiêm được lỗi tạo luồng
-  của hệ điều hành); kết quả nhánh đó là đường tuần tự đã test.
+- Nhánh "không dựng được luồng" của nhân alpha song song có test bằng tiêm (`spawn_fault`), không
+  bằng lỗi tạo luồng thật của hệ điều hành. Đường `wasm32` chưa chạy (chưa có đích web trong CI).
+- Cập nhật có `apply` panic lặp lại không vẽ vẫn thêm một mục damage mỗi lần (thao tác bị bỏ không
+  tính vào trần thao tác chờ). `apply` thật là `write_texture` trong error scope; panic ở đó là lỗi
+  của wgpu, nên không thêm trần riêng.
+- Hàng phiếu giải phóng của sổ (texture đã huỷ chờ GPU rảnh) bị chặn theo **byte** (ngân sách: tạo
+  thiếu chỗ thì kho chờ GPU rồi trả), không theo số mục; ngân sách rất lớn với texture rất nhỏ cho
+  nhiều mục chờ tới lần `render` kế tiếp.
 - Hạ ngân sách xuống dưới byte đang dùng: cập nhật cần CPU tạm vẫn có thể bị `Budget`; chưa có
   chính sách đuổi texture (WP sau).
 - Bản ghi damage chưa có bên đọc (WP-T3/WP-IMG): kho thật lấy và xoá nó ở `publish`; tiêu chí (c)
