@@ -10,3 +10,5 @@ pub(crate) mod texture;
 
 #[cfg(test)]
 mod golden_cpu;
+#[cfg(test)]
+pub(crate) mod shadow_ref;
