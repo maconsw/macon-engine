@@ -15,6 +15,8 @@ use crate::profile::{DirectReason, RenderPath, SceneTargetState};
 enum Call {
     Hard(u64, bool),
     Reserve(u64, bool),
+    /// Thả texture `R`.
+    Free,
     Release(u64),
     Evict,
 }
@@ -43,14 +45,21 @@ impl Grant {
     };
 }
 
-/// Ngân sách giả: trả lời theo [`Grant`], đếm `held`/`min` như sổ cái, ghi thứ tự lời gọi.
+/// Ngân sách giả: trả lời theo [`Grant`], đếm `held`/`min` như sổ cái, ghi thứ tự lời gọi. Mô phỏng cả
+/// texture `R` của bộ thực thi (`live`: byte texture còn sống; tạo ở [`Fake::sync`] như
+/// `Retained::sync_texture`, thả ở `drop_texture`) và ghi vi phạm đầu tiên của "sổ ≥ texture sống" (sau MỖI
+/// lời gọi) hoặc "Vắng ⇒ không texture".
 #[derive(Debug)]
 struct Fake {
     grant: Grant,
     evicted: bool,
     held: u64,
     min: u64,
+    live: u64,
+    /// Số lần thả texture (độ phủ).
+    frees: u64,
     log: Vec<Call>,
+    violation: Option<String>,
 }
 
 impl Fake {
@@ -60,7 +69,10 @@ impl Fake {
             evicted: false,
             held: 0,
             min: 0,
+            live: 0,
+            frees: 0,
             log: Vec::new(),
+            violation: None,
         }
     }
 
@@ -68,6 +80,26 @@ impl Fake {
         self.grant = grant;
         self.evicted = false;
         self.log.clear();
+    }
+
+    /// Bất biến sau mỗi lời gọi: sổ giữ không ít hơn byte texture còn sống.
+    fn check(&mut self, after: Call) {
+        if self.held < self.live && self.violation.is_none() {
+            self.violation = Some(format!(
+                "sau {after:?}: sổ giữ {} < texture sống {} (log {:?})",
+                self.held, self.live, self.log
+            ));
+        }
+    }
+
+    /// Như `Retained::sync_texture` sau `select`: `R` vừa cấp (`bytes > 0`, chưa có texture) ⇒ tạo texture.
+    /// `R` Vắng mà texture còn ⇒ vi phạm (đường thả không thả texture).
+    fn sync(&mut self, bytes: u64) {
+        if bytes > 0 && self.live == 0 {
+            self.live = bytes;
+        } else if bytes == 0 && self.live > 0 && self.violation.is_none() {
+            self.violation = Some(format!("R Vắng mà texture {} byte còn sống", self.live));
+        }
     }
 }
 
@@ -79,6 +111,7 @@ impl SceneBudget for Fake {
             self.grant.hard1
         };
         self.log.push(Call::Hard(bytes, ok));
+        self.check(Call::Hard(bytes, ok));
         ok
     }
 
@@ -95,6 +128,7 @@ impl SceneBudget for Fake {
         } else {
             self.min = 0;
         }
+        self.check(Call::Reserve(bytes, ok));
         ok
     }
 
@@ -102,11 +136,20 @@ impl SceneBudget for Fake {
         self.log.push(Call::Release(bytes));
         self.held = self.held.saturating_sub(bytes);
         self.min = 0;
+        self.check(Call::Release(bytes));
+    }
+
+    fn drop_texture(&mut self) {
+        self.log.push(Call::Free);
+        self.frees += u64::from(self.live > 0);
+        self.live = 0;
+        self.check(Call::Free);
     }
 
     fn evict_idle(&mut self) {
         self.log.push(Call::Evict);
         self.evicted = true;
+        self.check(Call::Evict);
     }
 }
 
@@ -174,6 +217,7 @@ impl Harness {
         self.f.arm(grant);
         self.m.begin_frame(enabled, b, size, &mut self.f);
         let d = self.m.select(input, &mut self.f);
+        self.f.sync(self.m.bytes());
         self.m.finish(d, outcome);
         d
     }
@@ -209,6 +253,8 @@ impl Harness {
         assert_eq!(self.m.bytes(), 0);
         assert_eq!(self.f.held, 0, "Vắng ⇒ sổ không giữ byte nào");
         assert_eq!(self.f.min, 0, "Vắng ⇒ sàn hạn mức 0");
+        assert_eq!(self.f.live, 0, "Vắng ⇒ không texture");
+        assert_eq!(self.f.violation, None);
     }
 }
 
@@ -252,7 +298,7 @@ fn table_events_that_drop_the_target() {
             h.m.event(event, &mut h.f);
             h.assert_absent();
             let expected: &[Call] = if held > 0 {
-                &[Call::Release(BYTES)]
+                &[Call::Free, Call::Release(BYTES)]
             } else {
                 &[]
             };
@@ -493,7 +539,7 @@ fn table_allocation_failure_drops_and_waits() {
     assert_eq!(h.m.state(), SceneTargetState::Stale);
     h.f.arm(Grant::YES);
     h.m.end_attempt(true, &mut h.f);
-    assert_eq!(h.f.log, [Call::Release(BYTES)]);
+    assert_eq!(h.f.log, [Call::Free, Call::Release(BYTES)]);
     h.assert_absent();
     for n in 1..=u64::from(RETRY_AFTER_FRAMES) {
         let d = h.frame(true, input(damage(SMALL)), CLEAN);
@@ -541,6 +587,47 @@ fn table_budget_change_ends_the_wait() {
         h.frame(true, input(damage(SMALL)), CLEAN),
         retained(RenderPath::RetainedFull)
     );
+}
+
+/// Codex ed3a-r2: MỌI đường thả `R` (năm sự kiện bỏ `R`, đổi cỡ, tắt cờ, lỗi cấp `R`) thả texture RỒI mới
+/// trả byte về sổ; sổ không nhỏ hơn byte texture còn sống ở lời gọi nào.
+#[test]
+fn table_every_drop_frees_the_texture_before_release() {
+    type Path = fn(&mut Harness);
+    let paths: [(&str, Path); 8] = [
+        ("DeviceLost", |h| {
+            h.m.event(SceneEvent::DeviceLost, &mut h.f)
+        }),
+        ("FormatChanged", |h| {
+            h.m.event(SceneEvent::FormatChanged, &mut h.f)
+        }),
+        ("QuotaBelow", |h| {
+            h.m.event(SceneEvent::QuotaBelow, &mut h.f)
+        }),
+        ("HardBudget", |h| {
+            h.m.event(SceneEvent::HardBudget, &mut h.f)
+        }),
+        ("LedgerChanged", |h| {
+            h.m.event(SceneEvent::LedgerChanged, &mut h.f)
+        }),
+        ("đổi cỡ", |h| {
+            h.m.begin_frame(true, false, (4, 4), &mut h.f)
+        }),
+        ("tắt cờ", |h| {
+            h.m.begin_frame(false, false, SIZE, &mut h.f)
+        }),
+        ("lỗi cấp R", |h| h.m.end_attempt(true, &mut h.f)),
+    ];
+    for (name, path) in paths {
+        let mut h = Harness::new();
+        // Khung vừa cấp `R` (lần thử chưa kết thúc: lỗi scope lúc này là lỗi cấp `R`).
+        h.frame(true, input(damage(SMALL)), CLEAN);
+        assert_eq!((h.f.held, h.f.live), (BYTES, BYTES), "{name}");
+        h.f.arm(Grant::YES);
+        path(&mut h);
+        assert_eq!(h.f.log, [Call::Free, Call::Release(BYTES)], "{name}");
+        h.assert_absent();
+    }
 }
 
 #[test]
@@ -772,8 +859,10 @@ impl Oracle {
         }
     }
 
+    /// Thả `R`: thả texture RỒI trả byte (Codex ed3a-r2).
     fn drop_r(&mut self, log: &mut Vec<Call>) {
         if self.st != St::Absent {
+            log.push(Call::Free);
             log.push(Call::Release(bytes_of(self.r_size)));
             self.st = St::Absent;
             self.held = 0;
@@ -939,6 +1028,10 @@ struct Coverage {
     alloc_failures: u64,
     waits: u64,
     waits_cleared: u64,
+    /// Số lần thả texture `R` (mỗi lần: thả rồi mới trả byte).
+    frees: u64,
+    /// Số bước đã kiểm "sổ ≥ texture sống".
+    live_checks: u64,
 }
 
 impl Coverage {
@@ -968,6 +1061,8 @@ impl Coverage {
         self.alloc_failures += o.alloc_failures;
         self.waits += o.waits;
         self.waits_cleared += o.waits_cleared;
+        self.frees += o.frees;
+        self.live_checks += o.live_checks;
     }
 }
 
@@ -1071,6 +1166,7 @@ fn run_seed(seed: u64, reserve_first: bool) -> Result<Coverage, String> {
             m.begin_frame(enabled, b, size, &mut f);
             o.begin(enabled, b, size, &mut expected_log);
             let d = m.select(input, &mut f);
+            f.sync(m.bytes());
             let want = o.select(input, grant, &mut expected_log);
             if o.created > created && !(grant.hard1 && grant.ledger1) {
                 cov.retry_granted += 1;
@@ -1107,7 +1203,19 @@ fn run_seed(seed: u64, reserve_first: bool) -> Result<Coverage, String> {
             }
             cov.add(d);
         }
-        // So sau MỖI bước.
+        // So sau MỖI bước. Sổ không được nhỏ hơn texture còn sống tại MỌI lời gọi (kể cả giữa thả texture và
+        // trả byte); `R` Vắng thì không còn texture.
+        if let Some(v) = f.violation.take() {
+            return Err(ctx(&v));
+        }
+        f.sync(m.bytes());
+        if let Some(v) = f.violation.take() {
+            return Err(ctx(&v));
+        }
+        if f.held < f.live {
+            return Err(ctx(&format!("sổ giữ {} < texture sống {}", f.held, f.live)));
+        }
+        cov.live_checks += 1;
         if m.state() != o.public_state() {
             return Err(ctx(&format!(
                 "trạng thái {:?} ≠ {:?}",
@@ -1142,6 +1250,7 @@ fn run_seed(seed: u64, reserve_first: bool) -> Result<Coverage, String> {
     cov.alloc_failures = o.alloc_failures;
     cov.waits = o.waits;
     cov.waits_cleared = o.waits_cleared;
+    cov.frees = f.frees;
     Ok(cov)
 }
 
@@ -1198,6 +1307,8 @@ fn reference_model_matches_on_random_sequences() {
         ("lỗi cấp R", cov.alloc_failures),
         ("chờ sau lỗi cấp R", cov.waits),
         ("ngân sách đổi hết chờ", cov.waits_cleared),
+        ("thả texture R", cov.frees),
+        ("kiểm sổ ≥ texture sống", cov.live_checks),
     ] {
         assert!(n > 0, "nhánh {name} chưa được phủ");
     }
@@ -1225,6 +1336,7 @@ fn every_mutation_is_caught_by_the_reference_model() {
         Mutation::NoStaleOnDirect,
         Mutation::PartialWhenStale,
         Mutation::NoReleaseOnDrop,
+        Mutation::ReleaseBeforeFree,
         Mutation::CopyBeforeValid,
         Mutation::NoStaleOnScopeError,
         Mutation::NoStaleOnDropped,
@@ -1248,5 +1360,5 @@ fn every_mutation_is_caught_by_the_reference_model() {
     for line in &caught {
         eprintln!("bắt được {line}");
     }
-    assert_eq!(caught.len(), 16);
+    assert_eq!(caught.len(), 17);
 }

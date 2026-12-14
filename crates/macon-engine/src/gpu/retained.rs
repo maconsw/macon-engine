@@ -32,6 +32,9 @@ struct SceneTexture {
 }
 
 /// `R` của một bộ vẽ: máy trạng thái, texture và liên kết sổ cái.
+///
+/// Thả `R` chỉ qua `SceneMachine::drop_scene` (thả texture qua [`LedgerOnly`] RỒI trả byte về sổ). Khi bộ
+/// vẽ bị huỷ, trường `texture` khai báo TRƯỚC `memory` nên cũng được thả trước khi liên kết sổ hủy đăng ký.
 pub(crate) struct Retained {
     machine: SceneMachine,
     texture: Option<SceneTexture>,
@@ -126,15 +129,15 @@ impl Retained {
                 .is_some_and(|memory| memory.quota() < bytes)
     }
 
-    /// Một sự kiện ngoài lượt chọn đường; texture khớp trạng thái mới ngay (thả `R` là thả texture).
-    /// Mọi sự kiện chỉ bỏ hoặc giữ `R` nên chỉ cần sổ cái (trả byte), không cần trần cứng.
+    /// Một sự kiện ngoài lượt chọn đường; thả `R` là thả texture rồi trả byte (`SceneMachine::drop_scene`).
+    /// Mọi sự kiện chỉ bỏ hoặc giữ `R` nên chỉ cần sổ cái và texture, không cần trần cứng.
     pub(crate) fn event(&mut self, event: SceneEvent) {
         let mut ledger = LedgerOnly {
             outer: &mut NoBudget,
             memory: self.memory.as_ref(),
+            texture: &mut self.texture,
         };
         self.machine.event(event, &mut ledger);
-        self.drop_texture_if_absent();
     }
 
     /// Bỏ `R` nếu hạn mức của nó trong sổ tụt dưới byte của nó (QĐ-9.1). Trả `true` nếu đã bỏ.
@@ -162,11 +165,11 @@ impl Retained {
         let mut ledger = LedgerOnly {
             outer: &mut NoBudget,
             memory: self.memory.as_ref(),
+            texture: &mut self.texture,
         };
         // E-D3 chưa có pass đọc cảnh (backdrop).
         self.machine
             .begin_frame(self.enabled, false, size, &mut ledger);
-        self.drop_texture_if_absent();
         // Cờ tắt và `R` đã bỏ: hủy đăng ký (sổ chia lại hạn mức như khi chưa bật).
         if !self.enabled && self.machine.size().is_none() {
             self.memory = None;
@@ -183,6 +186,7 @@ impl Retained {
         let mut ledger = LedgerOnly {
             outer: budget,
             memory: self.memory.as_ref(),
+            texture: &mut self.texture,
         };
         let decision = self.machine.select(input, &mut ledger);
         if decision.reason == Some(crate::profile::DirectReason::NoBudget)
@@ -220,9 +224,9 @@ impl Retained {
         let mut ledger = LedgerOnly {
             outer: &mut NoBudget,
             memory: self.memory.as_ref(),
+            texture: &mut self.texture,
         };
         self.machine.end_attempt(scope_error, &mut ledger);
-        self.drop_texture_if_absent();
     }
 
     /// View của `R` (đường F); `None` khi Vắng.
@@ -247,10 +251,11 @@ impl Retained {
         );
     }
 
-    /// Texture khớp trạng thái: Vắng ⇒ thả; có cỡ mà chưa có texture (vừa cấp) ⇒ tạo.
+    /// Có cỡ mà chưa có texture (vừa cấp) ⇒ tạo. Thả không ở đây: mọi đường về Vắng đã thả texture qua
+    /// `SceneMachine::drop_scene` (trước khi trả byte).
     fn sync_texture(&mut self, device: &wgpu::Device) {
-        self.drop_texture_if_absent();
         let Some(size) = self.machine.size() else {
+            debug_assert!(self.texture.is_none(), "R Vắng mà texture còn sống");
             return;
         };
         if self.texture.as_ref().is_some_and(|t| t.size == size) {
@@ -279,14 +284,6 @@ impl Retained {
             view,
             size,
         });
-    }
-
-    fn drop_texture_if_absent(&mut self) {
-        if self.machine.size().is_none() && self.texture.is_some() {
-            #[cfg(test)]
-            super::lock::before_destroy();
-            self.texture = None;
-        }
     }
 
     /// Byte `R` đang giữ theo sổ (chỉ test).
@@ -331,14 +328,17 @@ impl SceneBudget for NoBudget {
         false
     }
     fn release(&mut self, _bytes: u64) {}
+    fn drop_texture(&mut self) {}
     fn evict_idle(&mut self) {}
 }
 
-/// Ngân sách của `Retained`: trần cứng và đuổi lấy từ `outer` (bộ vẽ), sổ cái qua liên kết của `R`.
-/// Không gắn sổ thì luôn cấp (như pool viewport chưa gắn sổ).
+/// Ngân sách của `Retained`: trần cứng và đuổi lấy từ `outer` (bộ vẽ), sổ cái qua liên kết của `R`,
+/// texture `R` của chính `Retained` (thả ở [`SceneBudget::drop_texture`], trước khi trả byte). Không gắn
+/// sổ thì luôn cấp (như pool viewport chưa gắn sổ).
 struct LedgerOnly<'a, B: SceneBudget> {
     outer: &'a mut B,
     memory: Option<&'a CacheLink>,
+    texture: &'a mut Option<SceneTexture>,
 }
 
 impl<B: SceneBudget> SceneBudget for LedgerOnly<'_, B> {
@@ -364,9 +364,72 @@ impl<B: SceneBudget> SceneBudget for LedgerOnly<'_, B> {
             memory.release(bytes);
             memory.set_min_bytes(0);
         }
+        #[cfg(test)]
+        drop_log::push(drop_log::Op::Release {
+            bytes,
+            held: self.memory.map(CacheLink::held),
+            live: self
+                .texture
+                .as_ref()
+                .map_or(0, |scene| policy::scene_bytes(scene.size)),
+        });
+    }
+
+    fn drop_texture(&mut self) {
+        if let Some(scene) = self.texture.take() {
+            #[cfg(test)]
+            {
+                super::lock::before_destroy();
+                drop_log::push(drop_log::Op::Free(policy::scene_bytes(scene.size)));
+            }
+            drop(scene);
+        }
     }
 
     fn evict_idle(&mut self) {
         self.outer.evict_idle();
+    }
+}
+
+/// Nhật ký thả `R` của luồng này (chỉ test; Codex ed3a-r2): thứ tự thật giữa thả texture và trả byte về sổ,
+/// kèm byte sổ còn giữ và byte texture `R` còn sống ngay sau mỗi lần trả.
+#[cfg(test)]
+pub(crate) mod drop_log {
+    use std::cell::RefCell;
+
+    /// Một bước trong nhật ký.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum Op {
+        /// Texture `R` (byte của nó) bị thả.
+        Free(u64),
+        /// `bytes` byte trả về sổ; `held`: byte sổ còn giữ sau khi trả (`None`: chưa gắn sổ); `live`: byte
+        /// texture `R` còn sống lúc đó.
+        Release {
+            bytes: u64,
+            held: Option<u64>,
+            live: u64,
+        },
+    }
+
+    thread_local! {
+        static LOG: RefCell<Option<Vec<Op>>> = const { RefCell::new(None) };
+    }
+
+    /// Bắt đầu ghi (xoá nhật ký cũ) trên luồng này.
+    pub(crate) fn start() {
+        LOG.with(|l| *l.borrow_mut() = Some(Vec::new()));
+    }
+
+    /// Dừng ghi và trả nhật ký.
+    pub(crate) fn take() -> Vec<Op> {
+        LOG.with(|l| l.borrow_mut().take()).unwrap_or_default()
+    }
+
+    pub(super) fn push(op: Op) {
+        LOG.with(|l| {
+            if let Some(log) = l.borrow_mut().as_mut() {
+                log.push(op);
+            }
+        });
     }
 }

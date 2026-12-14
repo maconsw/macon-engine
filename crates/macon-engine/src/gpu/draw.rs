@@ -103,8 +103,8 @@ impl BuiltLayer {
     }
 }
 
-/// Trần cứng và phép đuổi của bộ vẽ khi cấp `R` (`SceneBudget`; sổ cái do `Retained` tự giữ, nên
-/// `reserve`/`release` ở đây không được gọi). Phần giữ tính lại sau mỗi lần đuổi.
+/// Trần cứng và phép đuổi của bộ vẽ khi cấp `R` (`SceneBudget`; sổ cái và texture do `Retained` tự giữ,
+/// nên `reserve`/`release`/`drop_texture` ở đây không được gọi). Phần giữ tính lại sau mỗi lần đuổi.
 struct SceneRoom<'a> {
     acct: &'a Accounting,
     viewports: &'a mut ViewportPool,
@@ -130,6 +130,8 @@ impl SceneBudget for SceneRoom<'_> {
     }
 
     fn release(&mut self, _bytes: u64) {}
+
+    fn drop_texture(&mut self) {}
 
     fn evict_idle(&mut self) {
         // Texture viewport chưa dùng trong khung này (ADR 0015 QĐ-4 bậc 1: pool rảnh trước `R`).

@@ -1,9 +1,14 @@
 //! Máy trạng thái của render target bền vững `R` và bộ chọn đường vẽ (ADR 0017 QĐ-9.1, QĐ-9.2; E-D3).
 //!
 //! Dữ liệu thuần: không `wgpu`, không cấp phát. Bộ vẽ (`gpu/retained.rs`) đưa sự kiện và damage vào
-//! [`SceneMachine`], rồi tạo/thả texture cho khớp [`SceneMachine::state`] (có texture ⇔ trạng thái khác
-//! Vắng). Trần cứng và sổ cái đi qua trait [`SceneBudget`] để test thay bằng ngân sách giả và kiểm thứ
-//! tự lời gọi.
+//! [`SceneMachine`], rồi tạo texture khi máy vừa cấp `R` (có texture ⇔ trạng thái khác Vắng). Trần cứng,
+//! sổ cái và việc thả texture đi qua trait [`SceneBudget`] để test thay bằng ngân sách giả và kiểm thứ tự
+//! lời gọi.
+//!
+//! # Thả `R`
+//! Mọi đường về Vắng (sự kiện, đổi cỡ, tắt cờ, lỗi cấp `R`) đi qua MỘT hàm, `SceneMachine::drop_scene`:
+//! [`SceneBudget::drop_texture`] (thả đối tượng texture) RỒI [`SceneBudget::release`] (trả byte về sổ). Sổ
+//! vì vậy không bao giờ nhỏ hơn byte của texture còn sống (Codex ed3a-r2).
 //!
 //! # Trạng thái (QĐ-9.1)
 //! - **Vắng**: không texture, không giữ byte nào trong sổ cái.
@@ -56,8 +61,13 @@ pub(crate) trait SceneBudget {
     /// Sổ cái (`GpuLayer`, cache `macon.scene_target`): đặt sàn hạn mức `bytes` rồi `try_reserve(bytes)`.
     /// Bị từ chối thì trả sàn về 0 và không giữ byte nào; trả `false`.
     fn reserve(&mut self, bytes: u64) -> bool;
-    /// Trả `bytes` byte về sổ và đặt sàn về 0 (thả `R`).
+    /// Trả `bytes` byte về sổ và đặt sàn về 0. Khi thả `R`: chỉ gọi SAU [`SceneBudget::drop_texture`]
+    /// (`SceneMachine::drop_scene`). Ngoài ra chỉ để hoàn lần đặt trước vừa bị trần cứng từ chối (móc
+    /// [`RESERVE_FIRST`]), lúc chưa có texture.
     fn release(&mut self, bytes: u64);
+    /// Thả đối tượng texture `R` của bộ thực thi (không có thì thôi). Chỉ `SceneMachine::drop_scene` gọi,
+    /// TRƯỚC [`SceneBudget::release`].
+    fn drop_texture(&mut self);
     /// Đuổi mục rảnh `GpuLayer` của engine (pool viewport chưa dùng khung này), trước lần hỏi lại.
     fn evict_idle(&mut self);
 }
@@ -278,13 +288,21 @@ impl SceneMachine {
         self.enabled || self.since_scene_read.is_some_and(|n| n <= K_SCENE)
     }
 
-    /// Bỏ `R`: về Vắng và trả byte về sổ.
+    /// Bỏ `R`: về Vắng, thả texture, RỒI trả byte về sổ. Đường thả duy nhất: mọi sự kiện, đổi cỡ, tắt cờ
+    /// và lỗi cấp `R` đều gọi hàm này, nên sổ không trả byte trong khi texture còn sống.
     fn drop_scene(&mut self, budget: &mut impl SceneBudget) {
         if self.state == SceneState::Absent {
             return;
         }
         let bytes = self.bytes();
         self.state = SceneState::Absent;
+        #[cfg(test)]
+        if mutated(Mutation::ReleaseBeforeFree) {
+            budget.release(bytes);
+            budget.drop_texture();
+            return;
+        }
+        budget.drop_texture();
         #[cfg(test)]
         if mutated(Mutation::NoReleaseOnDrop) {
             return;
@@ -554,6 +572,8 @@ pub(crate) enum Mutation {
     PartialWhenStale,
     /// Bỏ `R` mà không trả byte về sổ.
     NoReleaseOnDrop,
+    /// Bỏ `R`: trả byte về sổ TRƯỚC khi thả texture (đảo thứ tự; Codex ed3a-r2).
+    ReleaseBeforeFree,
     /// Khung D (có `R`) vẫn chép `R` sang đích: chép khi `R` chưa hợp lệ.
     CopyBeforeValid,
     /// Lỗi scope trong khung ghi `R` không làm `R` Cũ.

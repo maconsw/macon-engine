@@ -14,6 +14,7 @@ use crate::display_list::{RectPrimitive, TextPrimitive, ViewportPrimitive};
 use crate::geometry::{Point, Rect};
 use crate::gpu::AdmitItem;
 use crate::gpu::admit_log::{self, Log, Step};
+use crate::gpu::scene_drop_log::{self, Op as DropOp};
 use crate::memory::{CacheKind, MemoryPressure};
 use crate::profile::{DirectReason, RenderPath, SceneTargetState};
 use crate::resource::ResourceStats;
@@ -1165,6 +1166,155 @@ fn retained_disable_drops_and_enable_reseeds() {
         frame_of(&on),
         (FULL, None, SceneTargetState::Valid, 20 * 20 * 4)
     );
+}
+
+/// Đưa `on` tới `R` Hợp lệ ở cỡ `size` (tối đa 3 khung: đổi cỡ, cấp, gieo).
+fn seed_scene(on: &mut OffscreenRenderer, size: Size) -> Result<(), String> {
+    for _ in 0..3 {
+        on.render(&small_list(), size, 1.0, Color::BLACK, None)
+            .map_err(|e| e.to_string())?;
+        if frame_of(on).2 == SceneTargetState::Valid {
+            return Ok(());
+        }
+    }
+    Err(format!("R không Hợp lệ sau 3 khung: {:?}", frame_of(on)))
+}
+
+/// Nhật ký thả `R` của bước `what` có đúng MỘT lần thả, theo thứ tự thật: `Free(b)` (thả texture) RỒI ngay
+/// sau đó `Release` đúng `b` byte; ở mỗi lần trả, sổ còn giữ ≥ byte texture còn sống.
+fn one_drop_in_order(log: &[DropOp], what: &str) -> Result<(), String> {
+    for op in log {
+        if let DropOp::Release {
+            held: Some(held),
+            live,
+            ..
+        } = *op
+            && held < live
+        {
+            return Err(format!(
+                "{what}: sổ giữ {held} < texture sống {live}: {log:?}"
+            ));
+        }
+    }
+    match log {
+        [
+            DropOp::Free(freed),
+            DropOp::Release {
+                bytes,
+                held: Some(_),
+                live: 0,
+            },
+        ] if freed == bytes && *bytes > 0 => Ok(()),
+        _ => Err(format!(
+            "{what}: phải đúng một lần [thả texture, trả byte]: {log:?}"
+        )),
+    }
+}
+
+/// Codex ed3a-r2: mọi đường thả `R` trên bộ vẽ thật (đổi cỡ, tắt cờ, hạn mức tụt, mất device, trần cứng,
+/// lỗi cấp `R`, đổi sổ) thả texture TRƯỚC khi trả byte về sổ (nhật ký `cfg(test)` `gpu::scene_drop_log`), và
+/// sổ không nhỏ hơn byte texture còn sống ở lần trả nào.
+fn drop_order_scenario() -> Result<(), String> {
+    let Some((mut on, mut off)) = pair() else {
+        return Ok(());
+    };
+    let err = |e: Error| e.to_string();
+    let mut ledger = MemoryLedger::new();
+    on.attach_memory(&ledger).map_err(|e| format!("{e:?}"))?;
+    let size = Size::new(256.0, 256.0);
+    let other = Size::new(255.0, 256.0);
+    let list = small_list();
+    let gone = |on: &OffscreenRenderer, what: &str| check(!on.scene_ledger().1, what);
+    seed_scene(&mut on, size)?;
+
+    scene_drop_log::start();
+    on.render(&list, other, 1.0, Color::BLACK, None)
+        .map_err(err)?;
+    one_drop_in_order(&scene_drop_log::take(), "đổi cỡ")?;
+    gone(&on, "đổi cỡ: texture còn")?;
+    seed_scene(&mut on, size)?;
+
+    on.set_retained_target(false);
+    scene_drop_log::start();
+    on.render(&list, size, 1.0, Color::BLACK, None)
+        .map_err(err)?;
+    one_drop_in_order(&scene_drop_log::take(), "tắt cờ")?;
+    check(
+        on.scene_ledger() == (None, false),
+        "tắt cờ: R hoặc cache còn",
+    )?;
+    on.set_retained_target(true);
+    seed_scene(&mut on, size)?;
+
+    ledger.set_memory_pressure(MemoryPressure::Hidden);
+    scene_drop_log::start();
+    on.fit_memory();
+    one_drop_in_order(&scene_drop_log::take(), "hạn mức tụt")?;
+    gone(&on, "hạn mức tụt: texture còn")?;
+    ledger.set_memory_pressure(MemoryPressure::Normal);
+    seed_scene(&mut on, size)?;
+
+    on.set_budget(tight_budget(&mut off, &list, 64 * 1024));
+    scene_drop_log::start();
+    on.render(&list, size, 1.0, Color::BLACK, None)
+        .map_err(err)?;
+    one_drop_in_order(&scene_drop_log::take(), "trần cứng")?;
+    gone(&on, "trần cứng: texture còn")?;
+    on.set_budget(ResourceBudget::default());
+    seed_scene(&mut on, size)?;
+
+    // Lỗi cấp `R`: đưa `R` về Vắng (đổi cỡ đi rồi về), rồi lỗi scope ở lần thử vừa cấp `R`.
+    on.render(&list, other, 1.0, Color::BLACK, None)
+        .map_err(err)?;
+    on.render(&list, size, 1.0, Color::BLACK, None)
+        .map_err(err)?;
+    check(
+        frame_of(&on).2 == SceneTargetState::Absent,
+        "R phải Vắng trước lỗi cấp",
+    )?;
+    OffscreenRenderer::force_scope_error();
+    scene_drop_log::start();
+    let _ = on.render(&list, size, 1.0, Color::BLACK, None);
+    one_drop_in_order(&scene_drop_log::take(), "lỗi cấp R")?;
+    gone(&on, "lỗi cấp R: texture còn")?;
+    // Đổi ngân sách: hết chờ, cấp lại ngay.
+    on.set_budget(ResourceBudget::new(1 << 40, 1 << 40));
+    seed_scene(&mut on, size)?;
+
+    let next = MemoryLedger::new();
+    scene_drop_log::start();
+    on.attach_memory(&next).map_err(|e| format!("{e:?}"))?;
+    one_drop_in_order(&scene_drop_log::take(), "đổi sổ")?;
+    gone(&on, "đổi sổ: texture còn")?;
+    seed_scene(&mut on, size)?;
+
+    // Mất device (cuối cùng: trạng thái "mất" giữ nguyên, các lần vẽ sau có thể lỗi): thả ở đầu khung, rồi
+    // khung đó cấp lại `R` (sự kiện một lần) mà không thả lần nữa.
+    on.simulate_device_lost();
+    scene_drop_log::start();
+    let _ = on.render(&list, size, 1.0, Color::BLACK, None);
+    one_drop_in_order(&scene_drop_log::take(), "mất device")
+}
+
+#[test]
+fn retained_every_drop_frees_the_texture_before_release() {
+    let _watchdog = crate::gpu::test_watchdog();
+    drop_order_scenario().unwrap();
+}
+
+/// Đột biến `ReleaseBeforeFree` (trả byte rồi mới thả texture) làm kịch bản thứ tự thả trên GPU đỏ.
+#[test]
+fn drop_order_mutation_is_caught_on_the_gpu() {
+    use crate::gpu::{MUTATION, Mutation};
+    let _watchdog = crate::gpu::test_watchdog();
+    if renderer(true).is_none() {
+        return;
+    }
+    MUTATION.with(|c| c.set(Mutation::ReleaseBeforeFree));
+    let result = drop_order_scenario();
+    MUTATION.with(|c| c.set(Mutation::None));
+    eprintln!("ReleaseBeforeFree: {result:?}");
+    assert!(result.is_err(), "đột biến ReleaseBeforeFree không bị bắt");
 }
 
 /// Việc thêm của cờ tắt (E-D3a fix2), đo bằng bộ đếm tất định `admit_probe` (không đồng hồ): mỗi lần
