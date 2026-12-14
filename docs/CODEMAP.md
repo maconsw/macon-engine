@@ -275,7 +275,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Re-export ở lib.rs: `Diagnostics`, `ResourceBudget`, `ResourceStats`
 - Phụ thuộc: `error`, `memory`
 - Được dùng bởi: `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `runtime`
-- Test đơn vị trong module (`#[test]`): 53
+- Test đơn vị trong module (`#[test]`): 54
 - Test tích hợp (`tests/`):
   - `resource_snapshot.rs` (theo tên; 2 test)
   - `api_hygiene.rs` (theo import; 12 test)
