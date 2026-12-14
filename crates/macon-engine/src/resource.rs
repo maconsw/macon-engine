@@ -110,10 +110,11 @@ pub struct Diagnostics {
     pub rects_dropped: u64,
     /// Trong các mục bị bỏ ở trên, số bị bỏ RIÊNG vì vượt `ResourceBudget`.
     pub over_budget: u64,
-    /// Segment không vẽ vì sâu hơn [`crate::display_list::MAX_SEGMENT_DEPTH`] (cả nội dung của nó): mỗi
-    /// segment ngoài cùng vượt trần đếm một, mỗi lần vẽ. Tất định theo list (như viewport lồng), không
-    /// làm khung thành "có primitive bị bỏ" của damage.
-    pub segments_too_deep: u64,
+    /// Lệnh lồng (segment, nhóm clip, viewport) đã bị kẹp khỏi list lúc dựng vì sâu hơn
+    /// [`crate::display_list::MAX_SEGMENT_DEPTH`] (cả nội dung của nó), trong phần list được vẽ: mỗi lệnh
+    /// ngoài cùng vượt trần đếm một, mỗi lần vẽ. Tất định theo list (như viewport lồng), không làm khung
+    /// thành "có primitive bị bỏ" của damage.
+    pub nested_too_deep: u64,
 }
 
 /// Số liệu tài nguyên GPU/cache đang giữ và đã cấp phát; để đo vòng đời, không phải API vẽ.

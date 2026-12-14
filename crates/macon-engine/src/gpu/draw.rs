@@ -8,7 +8,7 @@
 use std::time::Instant;
 
 use crate::damage::{FrameEnv, FrameEvents, PixelBox, quad_box, rect_raster_quad};
-use crate::display_list::{ClipShape, DisplayList, MAX_SEGMENT_DEPTH, Primitive};
+use crate::display_list::{ClipShape, DisplayList, Primitive};
 use crate::geometry::Color;
 use crate::profile::add_ns;
 use crate::resource::BYTES_PER_QUAD;
@@ -36,8 +36,6 @@ struct LayerBuild<'a> {
     /// Lớp chính ở mức đo có bộ đếm: báo biên quad cho `Gpu::damage`. Nội dung viewport không ghi
     /// (viewport là khối nguyên, ADR 0017 QĐ-10).
     records_damage: bool,
-    /// Độ sâu segment đang vẽ trong lớp này (0 ở gốc lớp; xem `MAX_SEGMENT_DEPTH`).
-    segment_depth: usize,
 }
 
 impl LayerBuild<'_> {
@@ -140,7 +138,6 @@ impl Gpu {
             physical,
             allow_viewports,
             records_damage: allow_viewports && self.attempt_level.counts(),
-            segment_depth: 0,
         };
         self.add_list(&mut build, list, PixelRect::full(physical));
         let LayerBuild {
@@ -244,12 +241,14 @@ impl Gpu {
     }
 
     /// Thêm các lệnh của `list` vào `build`, mỗi lệnh bị cắt bởi `clip` (giao của mọi clip cha, đã
-    /// nằm trong đích). Nhóm clip và segment đệ quy (nhóm clip với vùng giao nhỏ hơn); độ sâu đệ quy có
-    /// trần: nhóm clip [`MAX_CLIP_DEPTH`](crate::display_list::MAX_CLIP_DEPTH) (kiểm lúc dựng), segment
-    /// [`MAX_SEGMENT_DEPTH`] (segment sâu hơn bị bỏ ở đây và đếm `segments_too_deep`).
+    /// nằm trong đích). Nhóm clip và segment đệ quy (nhóm clip với vùng giao nhỏ hơn), viewport vẽ lớp con
+    /// qua `draw_layer`: độ sâu đệ quy không quá độ sâu của list, mà list luôn có độ sâu `<=`
+    /// [`MAX_SEGMENT_DEPTH`](crate::display_list::MAX_SEGMENT_DEPTH) (kẹp lúc dựng, không kiểm ở đây).
     fn add_list(&mut self, build: &mut LayerBuild<'_>, list: &DisplayList, clip: PixelRect) {
         #[cfg(test)]
         crate::damage::stack_probe::note();
+        // Lệnh lồng bị kẹp khỏi list này lúc dựng (sâu hơn trần): không còn gì để vẽ, chỉ đếm, mỗi lần vẽ.
+        self.acct.diagnostics.nested_too_deep += list.too_deep() as u64;
         for primitive in list.iter() {
             self.work.primitives += 1;
             match primitive {
@@ -393,13 +392,6 @@ impl Gpu {
                 },
                 // Segment vẽ đúng như nội dung đặt tại chỗ: cùng clip, cùng thứ tự.
                 Primitive::Segment(segment) => {
-                    if build.segment_depth >= MAX_SEGMENT_DEPTH {
-                        // Quá trần: không vẽ cả nhánh (không đệ quy tiếp), đếm để không bỏ im lặng. Damage
-                        // không thấy nhánh này: nó không phủ pixel nào.
-                        self.acct.diagnostics.segments_too_deep += 1;
-                        continue;
-                    }
-                    build.segment_depth += 1;
                     if !build.records_damage {
                         self.add_list(build, segment.content(), clip);
                     } else if self.damage.enter(segment, clip.pixel_box()) {
@@ -411,7 +403,6 @@ impl Gpu {
                         self.add_list(build, segment.content(), clip);
                         build.records_damage = true;
                     }
-                    build.segment_depth -= 1;
                 }
             }
         }
