@@ -505,10 +505,13 @@ fn offscreen_texture_reclaim_waits_only_when_it_can_help() {
     let old = r.create_texture(&image(4, 4, [1; 4])).expect("create");
     frame(&mut r);
     r.destroy_texture(old).expect("destroy");
+    // Ngân sách của sổ được đặt lại ở mỗi lời gọi, nên so mọi trường của sổ trừ `budget`.
     let state = |r: &OffscreenRenderer| {
+        let s = r.gpu.textures.ledger().snapshot();
         (
             held(r),
-            r.gpu.textures.ledger().snapshot(),
+            (s.used, s.held_total, s.reserved, s.cpu_reserved),
+            (s.pending_release, s.live, s.open_grants, s.completed),
             r.gpu.textures.idle_count(),
         )
     };
@@ -536,7 +539,7 @@ fn offscreen_texture_reclaim_waits_only_when_it_can_help() {
     let texture = r
         .create_texture(&image(2, 2, [1, 2, 3, 128]))
         .expect("the reclaimed bytes make room");
-    assert_eq!(r.gpu.textures.idle_count(), before.2 + 1);
+    assert_eq!(r.gpu.textures.idle_count(), before.3 + 1);
     assert_eq!(held(&r), base + 16);
     r.destroy_texture(texture).expect("destroy");
 }
