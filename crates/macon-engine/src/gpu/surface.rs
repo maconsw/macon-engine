@@ -216,6 +216,11 @@ impl Renderer {
         let uncaptured_message =
             (uncaptured > 0).then(|| format!("{uncaptured} uncaptured GPU error(s)"));
         let validation = errors.validation.or(uncaptured_message);
+        let scope_failed = errors.out_of_memory || validation.is_some();
+        // `PostMultiplied`: đích trung gian tạo trong scope vừa lỗi bị thả ngay (cùng byte trong sổ).
+        if let Some(post) = &mut self.post {
+            post.settle(scope_failed, &mut self.gpu.acct);
+        }
         let presented = step.is_ok();
         let mut early_attempt = FrameAttemptOutcome::Failed;
         let mut early_hard = false;
@@ -224,7 +229,6 @@ impl Renderer {
                 early_hard = hard;
                 let lost = self.health.lost_message();
                 // Device mất hoặc scope báo lỗi thì lần thử là `Failed`, dù bề mặt báo gì.
-                let scope_failed = errors.out_of_memory || validation.is_some();
                 early_attempt = if lost.is_some() || scope_failed {
                     FrameAttemptOutcome::Failed
                 } else {
@@ -260,7 +264,6 @@ impl Renderer {
                 })
             }
         };
-        let scope_failed = errors.out_of_memory || validation.is_some();
         self.configured = configured_after_scope(self.configured, scope_failed);
         let hard = scope_failed
             || early_hard

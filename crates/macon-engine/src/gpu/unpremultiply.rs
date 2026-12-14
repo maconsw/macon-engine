@@ -11,7 +11,9 @@
 //! Vòng đời đích trung gian (bảng trạng thái ở `changes/WP-ALPHA.md` mục 3): giữ nhiều nhất MỘT texture.
 //! Bề mặt đổi cỡ thì thả ngay (`resized`); khung cần cỡ khác thì thả cái cũ TRƯỚC, kiểm trần cứng
 //! `ResourceBudget` rồi mới tạo (`staging`), nên đỉnh do handle giữ là `max(a, b)`, không phải `a + b`.
-//! `Accounting::staging_bytes` luôn bằng byte của texture đang giữ: chỉ hai chỗ đó đổi cả hai cùng lúc.
+//! `Accounting::staging_bytes` luôn bằng byte của texture đang giữ: chỉ hai chỗ đó đổi cả hai cùng lúc,
+//! cộng `settle` sau error scope của khung: texture TẠO trong một scope báo lỗi bị thả ngay (wgpu trả handle
+//! cả khi `create_texture` lỗi, nên không giữ lại để dùng ở khung sau).
 //! Texture cũ mà khung đã submit còn đọc vẫn sống trong wgpu tới khi submission đó xong (wgpu-core giữ
 //! tham chiếu của mọi tài nguyên submission dùng), nên thả handle sớm là an toàn; byte VRAM thật của nó trả
 //! lúc đó, như pool viewport (ADR 0015 QĐ-5, phương án lùi khi chưa có `pending_release`).
@@ -29,6 +31,8 @@ pub(super) struct PostMultipliedOutput {
     layout: wgpu::BindGroupLayout,
     /// Đích trung gian đang giữ (texture và view của nó), nhiều nhất một.
     staging: Option<(wgpu::Texture, wgpu::TextureView)>,
+    /// `staging` được tạo trong error scope của khung đang chạy và chưa được `settle` xác nhận.
+    unconfirmed: bool,
     /// Móc chỉ-test: đỉnh byte đích trung gian cùng do handle giữ, đo ngay trước mỗi lần cấp phát (byte
     /// đang giữ + byte sắp tạo), và số lần cấp phát. Bản phát hành không có hai trường này.
     #[cfg(test)]
@@ -100,6 +104,7 @@ impl PostMultipliedOutput {
             pipeline,
             layout,
             staging: None,
+            unconfirmed: false,
             #[cfg(test)]
             peak_bytes: 0,
             #[cfg(test)]
@@ -115,7 +120,8 @@ impl PostMultipliedOutput {
     }
 
     /// Bề mặt vừa được cấu hình cỡ `size` (`Renderer::apply_config`): đích trung gian khác cỡ không còn dùng
-    /// được, thả NGAY (khung kế tiếp tạo cỡ mới sau khi kiểm trần). Cùng cỡ (cấu hình lại sau lỗi) thì giữ.
+    /// được, thả NGAY (khung kế tiếp tạo cỡ mới sau khi kiểm trần). Cùng cỡ (cấu hình lại sau lỗi) thì giữ:
+    /// cái còn giữ lúc này đã qua một scope không lỗi (cái tạo trong scope lỗi đã bị `settle` thả).
     pub(super) fn resized(&mut self, size: (u32, u32), acct: &mut Accounting) {
         if self
             .staging
@@ -126,9 +132,22 @@ impl PostMultipliedOutput {
         }
     }
 
+    /// Error scope của khung vừa pop (`Renderer::render`, ngay sau `with_frame_scopes`). Scope báo lỗi (hết bộ
+    /// nhớ, validation) thì đích trung gian TẠO trong khung đó có thể không dùng được (wgpu trả handle cả khi
+    /// `create_texture` lỗi; lỗi cũng có thể ở chỗ khác, không phân biệt được): thả ngay cùng byte trong sổ,
+    /// khung sau (kể cả cùng cỡ) tạo lại sau khi kiểm trần. Đích trung gian có từ trước khung (đã qua một
+    /// scope không lỗi) thì giữ. Scope không lỗi: xác nhận cái vừa tạo.
+    pub(super) fn settle(&mut self, scope_failed: bool, acct: &mut Accounting) {
+        if scope_failed && self.unconfirmed {
+            self.release(acct);
+        }
+        self.unconfirmed = false;
+    }
+
     /// Thả đích trung gian và byte của nó trong sổ, cùng lúc.
     fn release(&mut self, acct: &mut Accounting) {
         self.staging = None;
+        self.unconfirmed = false;
         acct.staging_bytes = 0;
     }
 
@@ -171,6 +190,7 @@ impl PostMultipliedOutput {
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         self.staging = Some((texture, view.clone()));
+        self.unconfirmed = true;
         gpu.acct.staging_bytes = bytes;
         debug_assert_eq!(gpu.acct.staging_bytes, self.held_bytes(), "sổ lệch texture");
         Some(view)
@@ -178,7 +198,8 @@ impl PostMultipliedOutput {
 
     /// Một khung lên texture bề mặt `target` cỡ `size`: vẽ `list` (premultiplied) vào đích trung gian cùng
     /// cỡ, rồi pass cuối chia alpha lên `target`. Trả `Some(overflowed)` như `Gpu::draw`; `None` nếu đích
-    /// trung gian không vừa trần cứng (không vẽ, không cấp phát). Người gọi bao trong error scope của khung.
+    /// trung gian không vừa trần cứng (không vẽ, không cấp phát). Người gọi bao trong error scope của khung
+    /// rồi gọi `settle` với kết quả scope.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw(
         &mut self,
@@ -508,6 +529,102 @@ mod tests {
         u64::from(w) * u64::from(h) * 4
     }
 
+    /// Một khung qua ĐÚNG đường `Renderer::render` dùng cho bề mặt `PostMultiplied`: `draw` trong
+    /// `with_frame_scopes`, rồi `settle` với kết quả scope. Cảnh: nền xoá đỏ `α 0,5`, hình xanh lá `α 0,5` phủ
+    /// nửa trái. `fail`: thêm vào scope, SAU `draw`, một lệnh lỗi validation THẬT của wgpu (texture rộng 0,
+    /// như test của `scope.rs`), đại diện lỗi ở chỗ khác trong khung (cấu hình lại, lấy texture, vẽ). Texture
+    /// đại diện bề mặt tạo NGOÀI scope, cỡ `size` kẹp vào `max_texture_dimension_2d` (để chỉ đích trung gian
+    /// lỗi khi `size` vượt giới hạn). Trả kết quả `draw`, lỗi scope và texture đại diện bề mặt.
+    fn frame(
+        device: &wgpu::Device,
+        gpu: &mut Gpu,
+        post: &mut PostMultipliedOutput,
+        size: (u32, u32),
+        fail: bool,
+    ) -> (Option<bool>, crate::gpu::scope::ScopeErrors, wgpu::Texture) {
+        use crate::display_list::RectPrimitive;
+        use crate::geometry::{Point, Rect, Size};
+        let (w, h) = size;
+        let mut list = DisplayList::new();
+        list.push_rect(RectPrimitive::new(
+            Rect::new(Point::new(0.0, 0.0), Size::new(w as f32 / 2.0, h as f32)),
+            Color::new(0.0, 1.0, 0.0, 0.5),
+        ));
+        let max = device.limits().max_texture_dimension_2d;
+        let target = surface_stand_in(device, (w.min(max), h.min(max)));
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let (drawn, errors) = crate::gpu::scope::with_frame_scopes(device, || {
+            let drawn = post.draw(
+                gpu,
+                &view,
+                size,
+                Color::new(1.0, 0.0, 0.0, 0.5),
+                &list,
+                None,
+                1.0,
+                size,
+            );
+            if fail {
+                let _ = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("failing command"),
+                    size: wgpu::Extent3d {
+                        width: 0,
+                        height: 4,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: FORMAT,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                });
+            }
+            drawn
+        });
+        post.settle(
+            errors.out_of_memory || errors.validation.is_some(),
+            &mut gpu.acct,
+        );
+        (drawn, errors, target)
+    }
+
+    /// Pixel đọc về từ `target` (cảnh của `frame`) là alpha THẲNG của mô hình: nền xoá đỏ `α 0,5` ⇒
+    /// `(255, 0, 0, 127,5)`; hình xanh lá `α 0,5` trên nền đó ⇒ premultiplied tuyến tính `(0,25; 0,5; 0; 0,75)`,
+    /// thẳng `(1/3; 2/3; 0)` ⇒ mã `(156,2; 213,2; 0)`, `α 191,25`. Dung sai 3 mã RGB (lượng tử hoá 8 bit của
+    /// đích trung gian, khuếch đại `1/a` ≤ 2 lần, cộng làm tròn), 1 mã alpha; quên chia (premultiplied như
+    /// trước) cho `(137, 188)` và `188`: lệch ≥ 19 mã.
+    fn assert_straight_pixels(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target: &wgpu::Texture,
+        cell: &str,
+    ) {
+        let (w, h) = (target.width(), target.height());
+        let pixels = read_rgba(device, queue, target);
+        let pixel = |x: u32, y: u32| {
+            let i = ((y * w + x) * 4) as usize;
+            [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
+        };
+        for (probe, (x, y), want) in [
+            (
+                "xanh lá trên nền",
+                (w / 4, h / 2),
+                [model_enc(1.0 / 3.0), model_enc(2.0 / 3.0), 0.0, 191.25],
+            ),
+            ("nền", (3 * w / 4, h / 2), [255.0, 0.0, 0.0, 127.5]),
+        ] {
+            let got = pixel(x, y);
+            for (i, tolerance) in [3.0, 3.0, 3.0, 1.0].into_iter().enumerate() {
+                assert!(
+                    (f64::from(got[i]) - want[i]).abs() <= tolerance,
+                    "{cell}, {probe}: được {got:?}, mô hình {want:?}"
+                );
+            }
+        }
+    }
+
     /// Byte đích trung gian = MỘT ảnh cỡ bề mặt, theo định dạng. Tính tay: 1920 × 1080 × 4 = 8 294 400 B
     /// (7,91 MiB); `Rgba16Float` gấp đôi; tràn thì bão hoà.
     #[test]
@@ -524,21 +641,16 @@ mod tests {
         assert_eq!(staging_bytes(FORMAT, (u32::MAX, u32::MAX)), u64::MAX);
     }
 
-    /// Bảng trạng thái của đích trung gian (`changes/WP-ALPHA.md` mục 3), qua ĐÚNG hai lời gọi mà `Renderer`
-    /// dùng: `resized` (từ `apply_config`, chỉ khi bề mặt được cấu hình) và `draw` (từ `prepare_and_draw`,
-    /// trong `with_frame_scopes`), lên texture đại diện bề mặt `PostMultiplied` cỡ từng bước. Mỗi bước, sau
-    /// `resized` và sau khung: sổ (`staging_bytes`) == byte thực của texture đang giữ; đổi cỡ thả NGAY (0);
-    /// số lần cấp phát đúng; đỉnh do handle giữ là cỡ lớn nhất đã tạo, không bao giờ `a + b`; phần giữ cố
-    /// định = phần trước khung + đúng một ảnh. Pixel đọc về là alpha THẲNG của mô hình, ở mọi cỡ: nền xoá
-    /// đỏ `α 0,5` ⇒ `(255, 0, 0, 127,5)`; hình xanh lá `α 0,5` trên nền đó ⇒ premultiplied tuyến tính
-    /// `(0,25; 0,5; 0; 0,75)`, thẳng `(1/3; 2/3; 0)` ⇒ mã `(156,2; 213,2; 0)`, `α 191,25`. Dung sai 3 mã RGB
-    /// (lượng tử hoá 8 bit của đích trung gian, khuếch đại `1/a` ≤ 2 lần, cộng làm tròn), 1 mã alpha; quên
-    /// chia (premultiplied như trước) cho `(137, 188)` và `188`: lệch ≥ 19 mã. Không có ở đây:
-    /// `Surface::configure`, `get_current_texture`, `present` (cần cửa sổ thật).
+    /// Bảng trạng thái của đích trung gian (`changes/WP-ALPHA.md` mục 3), qua ĐÚNG các lời gọi mà `Renderer`
+    /// dùng: `resized` (từ `apply_config`, chỉ khi bề mặt được cấu hình), `draw` (từ `prepare_and_draw`,
+    /// trong `with_frame_scopes`) và `settle` (sau scope), lên texture đại diện bề mặt `PostMultiplied` cỡ
+    /// từng bước (`frame`). Mỗi bước, sau `resized` và sau khung: sổ (`staging_bytes`) == byte thực của
+    /// texture đang giữ; đổi cỡ thả NGAY (0); số lần cấp phát đúng; đỉnh do handle giữ là cỡ lớn nhất đã tạo,
+    /// không bao giờ `a + b`; phần giữ cố định = phần trước khung + đúng một ảnh; pixel đọc về là alpha THẲNG
+    /// của mô hình ở mọi cỡ (`assert_straight_pixels`). Không có ở đây: `Surface::configure`,
+    /// `get_current_texture`, `present` (cần cửa sổ thật).
     #[test]
     fn staging_lifecycle_through_the_frame_path_keeps_the_ledger_equal_to_held_bytes() {
-        use crate::display_list::RectPrimitive;
-        use crate::geometry::{Point, Rect, Size};
         let _gpu = crate::gpu::test_gpu();
         let Some((device, queue)) = software_device() else {
             return;
@@ -592,26 +704,7 @@ mod tests {
                 assert_eq!(post.held_bytes(), kept, "{cell}: sau resized");
                 assert_eq!(gpu.acct.staging_bytes, kept, "{cell}: sổ sau resized");
             }
-            let (w, h) = size;
-            let mut list = DisplayList::new();
-            list.push_rect(RectPrimitive::new(
-                Rect::new(Point::new(0.0, 0.0), Size::new(w as f32 / 2.0, h as f32)),
-                Color::new(0.0, 1.0, 0.0, 0.5),
-            ));
-            let target = surface_stand_in(&device, size);
-            let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-            let (drawn, errors) = crate::gpu::scope::with_frame_scopes(&device, || {
-                post.draw(
-                    &mut gpu,
-                    &view,
-                    size,
-                    Color::new(1.0, 0.0, 0.0, 0.5),
-                    &list,
-                    None,
-                    1.0,
-                    size,
-                )
-            });
+            let (drawn, errors, target) = frame(&device, &mut gpu, &mut post, size, false);
             assert_eq!(drawn, Some(false), "{cell}");
             assert_eq!(errors, Default::default(), "{cell}");
             assert_eq!(post.held_bytes(), rgba_bytes(size), "{cell}: byte thực");
@@ -619,31 +712,130 @@ mod tests {
             assert_eq!(gpu.gpu_bytes_held(), fixed + rgba_bytes(size), "{cell}");
             assert_eq!(post.created, created, "{cell}: số cấp phát");
             assert_eq!(post.peak_bytes, peak, "{cell}: đỉnh");
-
-            let pixels = read_rgba(&device, &queue, &target);
-            let pixel = |x: u32, y: u32| {
-                let i = ((y * w + x) * 4) as usize;
-                [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
-            };
-            for (probe, (x, y), want) in [
-                (
-                    "xanh lá trên nền",
-                    (w / 4, h / 2),
-                    [model_enc(1.0 / 3.0), model_enc(2.0 / 3.0), 0.0, 191.25],
-                ),
-                ("nền", (3 * w / 4, h / 2), [255.0, 0.0, 0.0, 127.5]),
-            ] {
-                let got = pixel(x, y);
-                for (i, tolerance) in [3.0, 3.0, 3.0, 1.0].into_iter().enumerate() {
-                    assert!(
-                        (f64::from(got[i]) - want[i]).abs() <= tolerance,
-                        "{cell}, {probe}: được {got:?}, mô hình {want:?}"
-                    );
-                }
-            }
+            assert_straight_pixels(&device, &queue, &target, cell);
         }
         // Mode khác `PostMultiplied` không có `PostMultipliedOutput` nên sổ luôn 0 (chỉ module này ghi nó).
         assert_eq!(crate::resource::Accounting::default().staging_bytes, 0);
+    }
+
+    /// Ô "scope thất bại" của bảng (`changes/WP-ALPHA.md` mục 3.1, vòng Codex r3) qua cùng đường với `L`:
+    /// `resized` khi `Renderer` cấu hình (scope lỗi ⇒ `configured` về `None` ⇒ khung sau LUÔN qua
+    /// `apply_config`), rồi `frame` (`draw` trong scope, `settle`). Lỗi scope là lỗi validation THẬT của wgpu:
+    /// đích trung gian rộng `max_texture_dimension_2d + 1` (chính `create_texture` của nó lỗi; thông điệp
+    /// mang nhãn của nó), hoặc một lệnh lỗi khác trong khung (`fail`). Mỗi bước kiểm: scope lỗi đúng như ô;
+    /// byte thực giữ, sổ (`staging_bytes`) và phần giữ cố định bằng nhau và đúng ô; số lần cấp phát. Đích
+    /// trung gian TẠO trong khung lỗi bị thả (0) và khung sau cùng cỡ TẠO LẠI (+1 cấp phát) rồi vẽ đúng pixel;
+    /// đích trung gian có từ khung trước (cùng cỡ) thì giữ, không cấp phát lại. Đột biến "giữ đích trung gian
+    /// tạo trong scope lỗi" đỏ ở bước 1 (byte thực `4 × (giới hạn + 1)` ≠ 0); "thả cả cái có từ trước" đỏ ở
+    /// "Có(b) cùng cỡ, scope lỗi".
+    #[test]
+    fn staging_created_in_a_failed_scope_is_released_and_recreated() {
+        let _gpu = crate::gpu::test_gpu();
+        let Some((device, queue)) = software_device() else {
+            return;
+        };
+        let mut gpu = Gpu::new(device.clone(), queue.clone(), FORMAT);
+        let mut post = PostMultipliedOutput::new(&device, FORMAT);
+        let fixed = gpu.gpu_bytes_held();
+        let over = (device.limits().max_texture_dimension_2d + 1, 1);
+        let (a, b) = ((128, 96), (64, 48));
+        // (ô, cỡ, `Renderer` gọi `apply_config`, thêm lệnh lỗi vào scope, scope lỗi, số cấp phát sau khung,
+        // cỡ đích trung gian giữ sau khung)
+        let steps = [
+            (
+                "Vắng, scope lỗi (đích trung gian vượt giới hạn): lần đầu",
+                over,
+                true,
+                false,
+                true,
+                1,
+                None,
+            ),
+            (
+                "sau lỗi lần đầu: thử lại cùng cỡ vượt giới hạn",
+                over,
+                true,
+                false,
+                true,
+                2,
+                None,
+            ),
+            (
+                "Vắng, scope lỗi (lệnh khác): lần đầu",
+                a,
+                true,
+                true,
+                true,
+                3,
+                None,
+            ),
+            (
+                "sau lỗi lần đầu: thử lại cùng cỡ a",
+                a,
+                true,
+                false,
+                false,
+                4,
+                Some(a),
+            ),
+            (
+                "Có(a) -> b lớn -> nhỏ, scope lỗi",
+                b,
+                true,
+                true,
+                true,
+                5,
+                None,
+            ),
+            (
+                "sau lỗi lớn -> nhỏ: thử lại cùng cỡ b",
+                b,
+                true,
+                false,
+                false,
+                6,
+                Some(b),
+            ),
+            ("Có(b) cùng cỡ, scope lỗi", b, false, true, true, 6, Some(b)),
+            (
+                "sau lỗi cùng cỡ: cấu hình lại cùng cỡ b",
+                b,
+                true,
+                false,
+                false,
+                6,
+                Some(b),
+            ),
+        ];
+        for (cell, size, configured, fail, failed, created, held) in steps {
+            if configured {
+                post.resized(size, &mut gpu.acct);
+                assert_eq!(
+                    gpu.acct.staging_bytes,
+                    post.held_bytes(),
+                    "{cell}: sổ sau resized"
+                );
+            }
+            let (drawn, errors, target) = frame(&device, &mut gpu, &mut post, size, fail);
+            assert!(drawn.is_some(), "{cell}: trần mặc định không từ chối");
+            let scope_failed = errors.out_of_memory || errors.validation.is_some();
+            assert_eq!(scope_failed, failed, "{cell}: {errors:?}");
+            if size == over {
+                let message = errors.validation.as_deref().unwrap_or_default();
+                assert!(
+                    message.contains("post-multiplied staging"),
+                    "{cell}: lỗi đầu tiên phải là của đích trung gian: {message}"
+                );
+            }
+            let held = held.map_or(0, rgba_bytes);
+            assert_eq!(post.held_bytes(), held, "{cell}: byte thực");
+            assert_eq!(gpu.acct.staging_bytes, held, "{cell}: sổ");
+            assert_eq!(gpu.gpu_bytes_held(), fixed + held, "{cell}: phần giữ");
+            assert_eq!(post.created, created, "{cell}: số cấp phát");
+            if !failed {
+                assert_straight_pixels(&device, &queue, &target, cell);
+            }
+        }
     }
 
     /// Trần cứng `ResourceBudget` kiểm TRƯỚC khi cấp phát, với phần giữ cố định đã TRỪ đích trung gian cũ
@@ -672,6 +864,7 @@ mod tests {
                 post.draw(gpu, &view, size, clear, &list, None, 1.0, size)
             });
             assert_eq!(errors, Default::default());
+            post.settle(false, &mut gpu.acct);
             assert_eq!(gpu.acct.staging_bytes, post.held_bytes(), "sổ == byte thực");
             drawn
         };
