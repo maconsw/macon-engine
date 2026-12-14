@@ -1,0 +1,238 @@
+//! T-table (ADR 0015 mục 7) và V1 (ADR 0013 mục 7): test bảng tay cầm, chuyển từ
+//! `graphics/image.rs` (bảng `ImageTable` cũ), cộng `content_revision`.
+
+use super::*;
+
+fn table<T>() -> ResourceTable<T> {
+    ResourceTable::new(next_renderer_id())
+}
+
+#[test]
+fn handle_roundtrip_and_double_release() {
+    let mut table = table();
+    let handle = table.insert("a").expect("insert");
+    assert_eq!(table.get(handle), Ok(&"a"));
+    assert_eq!(table.remove(handle).map(|r| r.value), Ok("a"));
+    assert!(matches!(table.get(handle), Err(Error::InvalidHandle(_))));
+    assert!(matches!(table.remove(handle), Err(Error::InvalidHandle(_))));
+    assert_eq!(table.len(), 0);
+    assert!(table.is_empty());
+}
+
+#[test]
+fn get_mut_changes_the_value_in_place() {
+    let mut table = table();
+    let handle = table.insert(1).expect("insert");
+    *table.get_mut(handle).expect("live") += 41;
+    assert_eq!(table.get(handle), Ok(&42));
+}
+
+#[test]
+fn reused_slot_does_not_resurrect_the_old_handle() {
+    let mut table = table();
+    let old = table.insert(1).expect("insert");
+    table.remove(old).expect("remove");
+    let new = table.insert(2).expect("insert");
+    assert_eq!(new.index, old.index, "the freed slot is reused");
+    assert_ne!(old, new);
+    assert!(matches!(table.get(old), Err(Error::InvalidHandle(_))));
+    assert!(matches!(table.get_mut(old), Err(Error::InvalidHandle(_))));
+    assert_eq!(table.get(new), Ok(&2));
+}
+
+#[test]
+fn handle_from_another_table_is_rejected() {
+    let mut a = table();
+    let mut b = table::<u8>();
+    let handle = a.insert(1).expect("insert");
+    // Cùng chỉ số và generation ở bảng b vẫn bị từ chối vì khác bộ vẽ.
+    b.insert(9).expect("insert");
+    assert_ne!(a.context(), b.context());
+    assert!(matches!(b.get(handle), Err(Error::InvalidHandle(_))));
+    assert!(matches!(b.remove(handle), Err(Error::InvalidHandle(_))));
+    assert!(matches!(
+        b.bump_revision(handle),
+        Err(Error::InvalidHandle(_))
+    ));
+    assert_eq!(b.len(), 1);
+}
+
+#[test]
+fn forged_index_is_rejected_not_panicking() {
+    let mut table = ResourceTable::<u8>::new(7);
+    table.insert(1).expect("insert");
+    for forged in [
+        RawHandle {
+            context: 7,
+            index: u32::MAX,
+            generation: 0,
+        },
+        RawHandle {
+            context: 7,
+            index: 0,
+            generation: 5,
+        },
+        RawHandle {
+            context: 7,
+            index: 1,
+            generation: 0,
+        },
+    ] {
+        assert!(matches!(table.get(forged), Err(Error::InvalidHandle(_))));
+        assert!(matches!(table.remove(forged), Err(Error::InvalidHandle(_))));
+        assert!(matches!(
+            table.revision(forged),
+            Err(Error::InvalidHandle(_))
+        ));
+    }
+    assert_eq!(table.len(), 1);
+}
+
+#[test]
+fn slot_with_exhausted_generation_is_retired() {
+    let mut table = ResourceTable::new(1);
+    let first = table.insert(1).expect("insert");
+    table.slots[0].generation = u32::MAX;
+    let last = RawHandle {
+        generation: u32::MAX,
+        ..first
+    };
+    assert_eq!(table.remove(last).map(|r| r.value), Ok(1));
+    // Ô không quay lại danh sách rảnh: lần cấp kế dùng ô mới, tay cầm cũ vẫn bị từ chối.
+    let next = table.insert(2).expect("insert");
+    assert_ne!(next.index, last.index);
+    assert!(matches!(table.get(last), Err(Error::InvalidHandle(_))));
+    assert!(matches!(table.get(first), Err(Error::InvalidHandle(_))));
+    assert_eq!(table.slot_count(), 2);
+}
+
+#[test]
+fn counts_stay_consistent_across_a_thousand_cycles() {
+    let mut table = table();
+    for round in 0..1_000u64 {
+        let handles: Vec<_> = (0..5)
+            .map(|i| table.insert(round * 10 + i).expect("insert"))
+            .collect();
+        assert_eq!(table.len(), 5);
+        for handle in handles {
+            assert!(table.remove(handle).is_ok());
+        }
+        assert_eq!(table.len(), 0);
+    }
+    // Ô được tái dùng: bảng không phình theo số lượt.
+    assert!(table.slot_count() <= 5);
+    assert_eq!(table.iter().count(), 0);
+}
+
+#[test]
+fn iter_lists_only_live_entries_with_their_handles() {
+    let mut table = table();
+    let a = table.insert('a').expect("insert");
+    let b = table.insert('b').expect("insert");
+    let c = table.insert('c').expect("insert");
+    table.remove(b).expect("remove");
+    let live: Vec<_> = table.iter().map(|(h, v)| (h, *v)).collect();
+    assert_eq!(live, vec![(a, 'a'), (c, 'c')]);
+}
+
+#[test]
+fn revision_is_monotonic_and_distinct_per_change() {
+    let mut table = table();
+    let a = table.insert(()).expect("insert");
+    let b = table.insert(()).expect("insert");
+    let ra = table.revision(a).expect("live");
+    let rb = table.revision(b).expect("live");
+    assert!(rb > ra);
+    let ra2 = table.bump_revision(a).expect("live");
+    assert!(ra2 > rb, "bump takes a fresh value from the shared counter");
+    assert_eq!(table.revision(a), Ok(ra2));
+    assert_eq!(
+        table.revision(b),
+        Ok(rb),
+        "other entries keep their revision"
+    );
+    let removed = table.remove(a).expect("remove");
+    assert!(removed.revision > ra2, "destroy is a content change");
+    assert_eq!(table.last_revision(), removed.revision);
+    // Ô của a được tái dùng: mục mới có revision mới, lớn hơn mọi giá trị cũ.
+    let c = table.insert(()).expect("insert");
+    assert_eq!(c.index, a.index);
+    assert!(table.revision(c).expect("live") > removed.revision);
+}
+
+#[test]
+fn failed_operations_do_not_change_the_revision_counter() {
+    let mut table = table();
+    let a = table.insert(()).expect("insert");
+    table.remove(a).expect("remove");
+    let before = table.last_revision();
+    assert!(table.bump_revision(a).is_err());
+    assert!(table.remove(a).is_err());
+    assert!(table.revision(a).is_err());
+    let foreign = RawHandle {
+        context: table.context() + 1,
+        ..a
+    };
+    assert!(table.bump_revision(foreign).is_err());
+    assert_eq!(table.last_revision(), before);
+}
+
+#[test]
+fn exhausted_revision_counter_is_an_error_and_changes_nothing() {
+    let mut table = table();
+    let a = table.insert(1).expect("insert");
+    table.revision = u64::MAX;
+    assert!(matches!(table.insert(2), Err(Error::Budget(_))));
+    assert!(matches!(table.bump_revision(a), Err(Error::Budget(_))));
+    assert!(matches!(table.remove(a), Err(Error::Budget(_))));
+    assert_eq!((table.len(), table.slot_count()), (1, 1));
+    assert_eq!(table.get(a), Ok(&1));
+}
+
+/// Số đo cho `changes/WP-T1.md` (không phải cổng CI): p50/p95 thời gian của 100.000 lần tra cứu
+/// ngẫu nhiên, với bảng 1.000 và 100.000 mục sống (tra cứu O(1): hai cỡ phải cho cùng bậc ns/lần).
+/// Chạy: `cargo test --release -p macon-engine --lib lookup_timing -- --ignored --nocapture`.
+#[test]
+#[ignore = "đo thời gian, chạy tay"]
+fn lookup_timing() {
+    use crate::time::{Clock, SystemClock};
+    use std::hint::black_box;
+
+    const LOOKUPS: usize = 100_000;
+    const RUNS: usize = 101;
+    for live in [1_000usize, 100_000] {
+        let mut table = table();
+        let handles: Vec<_> = (0..live)
+            .map(|i| table.insert(i as u64).expect("insert"))
+            .collect();
+        // Thứ tự truy cập giả ngẫu nhiên cố định (xorshift64), để không đo riêng truy cập tuần tự.
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let order: Vec<usize> = (0..LOOKUPS)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state % live as u64) as usize
+            })
+            .collect();
+        let mut runs = Vec::with_capacity(RUNS);
+        for _ in 0..RUNS {
+            let start = SystemClock.now();
+            let mut sum = 0u64;
+            for &i in &order {
+                sum = sum.wrapping_add(*table.get(black_box(handles[i])).expect("live"));
+            }
+            black_box(sum);
+            runs.push(SystemClock.now() - start);
+        }
+        runs.sort();
+        let p50 = runs[RUNS / 2];
+        let p95 = runs[RUNS * 95 / 100];
+        println!(
+            "lookup_timing live={live} lookups={LOOKUPS} runs={RUNS}: p50 {:.3} ms ({:.2} ns/lookup), p95 {:.3} ms",
+            p50.as_secs_f64() * 1e3,
+            p50.as_secs_f64() * 1e9 / LOOKUPS as f64,
+            p95.as_secs_f64() * 1e3,
+        );
+    }
+}

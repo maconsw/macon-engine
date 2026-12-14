@@ -1,0 +1,238 @@
+//! Bảng tay cầm có thế hệ dùng chung cho tài nguyên của một bộ vẽ (ADR 0015 QĐ-2).
+//!
+//! Tổng quát hoá `ImageTable` cũ của `graphics/image.rs`: tay cầm `(context, index, generation)`,
+//! ô có generation chạm `u32::MAX` bị loại (không quay vòng), tay cầm giả, đã huỷ hoặc của bộ vẽ
+//! khác là [`Error::InvalidHandle`], không panic. **Không** có ngân sách byte riêng: bảng chỉ
+//! cấp/tra/thu hồi ô, byte đi qua sổ `ResourceLedger` (ADR 0014 4.6, K3 của ADR 0013).
+//!
+//! Mỗi mục mang `content_revision` (ADR 0015 QĐ-13): bộ đếm 64 bit chung của bảng, tăng đơn điệu,
+//! không quay vòng; mỗi lần nhận mục mới, đổi nội dung ([`ResourceTable::bump_revision`]) hay thu
+//! hồi ([`ResourceTable::remove`]) lấy một giá trị mới. Thao tác thất bại không đổi bộ đếm.
+//!
+//! Tra cứu là O(1): chỉ số trực tiếp vào `Vec` rồi so generation.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::error::Error;
+
+/// Tay cầm thô của một mục trong [`ResourceTable`]: id bộ vẽ, chỉ số ô, thế hệ của ô.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct RawHandle {
+    pub(crate) context: u64,
+    pub(crate) index: u32,
+    pub(crate) generation: u32,
+}
+
+/// Id duy nhất cho mỗi bộ vẽ trong tiến trình (`RendererId` của ADR 0015 QĐ-2), dùng làm `context`
+/// của bảng.
+pub(crate) fn next_renderer_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+struct Slot<T> {
+    generation: u32,
+    entry: Option<Entry<T>>,
+}
+
+struct Entry<T> {
+    value: T,
+    revision: u64,
+}
+
+/// Mục vừa bị thu hồi: giá trị và `content_revision` mới cấp lúc thu hồi (ADR 0015 QĐ-13: huỷ là
+/// một lần đổi nội dung).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Removed<T> {
+    pub(crate) value: T,
+    pub(crate) revision: u64,
+}
+
+/// Bảng generational của một bộ vẽ: cấp, tra và thu hồi ô; không kế toán byte.
+pub(crate) struct ResourceTable<T> {
+    context: u64,
+    slots: Vec<Slot<T>>,
+    free: Vec<u32>,
+    live: usize,
+    /// Giá trị `content_revision` lớn nhất đã cấp (0: chưa cấp lần nào).
+    revision: u64,
+}
+
+impl<T> ResourceTable<T> {
+    /// Bảng rỗng của bộ vẽ `context`.
+    pub(crate) fn new(context: u64) -> Self {
+        Self {
+            context,
+            slots: Vec::new(),
+            free: Vec::new(),
+            live: 0,
+            revision: 0,
+        }
+    }
+
+    /// Id bộ vẽ của bảng.
+    pub(crate) fn context(&self) -> u64 {
+        self.context
+    }
+
+    /// Số mục đang sống.
+    pub(crate) fn len(&self) -> usize {
+        self.live
+    }
+
+    /// `true` nếu không còn mục sống.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.live == 0
+    }
+
+    /// Số ô đã cấp (sống, rảnh hoặc đã loại); để kiểm bảng không phình.
+    pub(crate) fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// `content_revision` lớn nhất đã cấp.
+    pub(crate) fn last_revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Revision kế tiếp, chưa ghi vào bảng. Hết bộ đếm (không xảy ra trong thực tế) là lỗi, không
+    /// quay vòng.
+    fn next_revision(&self) -> Result<u64, Error> {
+        self.revision
+            .checked_add(1)
+            .ok_or_else(|| Error::Budget("resource revision counter is exhausted".into()))
+    }
+
+    /// Bảng còn nhận được mục mới không (còn ô rảnh, hoặc chỉ số ô mới còn vừa `u32`). Để người gọi
+    /// kiểm TRƯỚC khi làm việc tốn kém (tạo tài nguyên GPU).
+    pub(crate) fn can_insert(&self) -> bool {
+        !self.free.is_empty() || u32::try_from(self.slots.len()).is_ok()
+    }
+
+    /// Nhận `value`, trả tay cầm mới. Hết chỉ số ô thì `Err(Budget)` và bảng không đổi.
+    pub(crate) fn insert(&mut self, value: T) -> Result<RawHandle, Error> {
+        let revision = self.next_revision()?;
+        let index = match self.free.pop() {
+            Some(index) => index,
+            None => {
+                let index = u32::try_from(self.slots.len())
+                    .map_err(|_| Error::Budget("too many resources".into()))?;
+                self.slots.push(Slot {
+                    generation: 0,
+                    entry: None,
+                });
+                index
+            }
+        };
+        let slot = &mut self.slots[slot_position(index)];
+        slot.entry = Some(Entry { value, revision });
+        self.live += 1;
+        self.revision = revision;
+        Ok(RawHandle {
+            context: self.context,
+            index,
+            generation: slot.generation,
+        })
+    }
+
+    /// Vị trí ô của `handle` nếu nó còn hợp lệ.
+    fn position(&self, handle: RawHandle) -> Result<usize, Error> {
+        if handle.context != self.context {
+            return Err(Error::InvalidHandle(
+                "resource handle belongs to another renderer".into(),
+            ));
+        }
+        let position = slot_position(handle.index);
+        match self.slots.get(position) {
+            Some(slot) if slot.generation == handle.generation && slot.entry.is_some() => {
+                Ok(position)
+            }
+            _ => Err(released()),
+        }
+    }
+
+    fn entry(&self, handle: RawHandle) -> Result<&Entry<T>, Error> {
+        let position = self.position(handle)?;
+        self.slots[position].entry.as_ref().ok_or_else(released)
+    }
+
+    fn entry_mut(&mut self, handle: RawHandle) -> Result<&mut Entry<T>, Error> {
+        let position = self.position(handle)?;
+        self.slots[position].entry.as_mut().ok_or_else(released)
+    }
+
+    /// Giá trị của `handle` (O(1)).
+    pub(crate) fn get(&self, handle: RawHandle) -> Result<&T, Error> {
+        self.entry(handle).map(|entry| &entry.value)
+    }
+
+    /// Giá trị của `handle`, sửa được (O(1)).
+    pub(crate) fn get_mut(&mut self, handle: RawHandle) -> Result<&mut T, Error> {
+        self.entry_mut(handle).map(|entry| &mut entry.value)
+    }
+
+    /// `content_revision` hiện tại của `handle`.
+    pub(crate) fn revision(&self, handle: RawHandle) -> Result<u64, Error> {
+        self.entry(handle).map(|entry| entry.revision)
+    }
+
+    /// Đổi nội dung của `handle`: cấp revision mới và trả nó. Tay cầm sai thì `Err`, bộ đếm không đổi.
+    pub(crate) fn bump_revision(&mut self, handle: RawHandle) -> Result<u64, Error> {
+        let position = self.position(handle)?;
+        let revision = self.next_revision()?;
+        let entry = self.slots[position].entry.as_mut().ok_or_else(released)?;
+        entry.revision = revision;
+        self.revision = revision;
+        Ok(revision)
+    }
+
+    /// Thu hồi ô, trả giá trị và revision mới (huỷ là một lần đổi nội dung). Tay cầm cũ không còn
+    /// hợp lệ: gọi lần hai là `Err(InvalidHandle)`, bộ đếm không đổi.
+    pub(crate) fn remove(&mut self, handle: RawHandle) -> Result<Removed<T>, Error> {
+        let position = self.position(handle)?;
+        let revision = self.next_revision()?;
+        let slot = &mut self.slots[position];
+        let entry = slot.entry.take().ok_or_else(released)?;
+        // Ô hết generation bị loại: không vào danh sách rảnh, tay cầm cũ không bao giờ trùng mới.
+        if let Some(next) = slot.generation.checked_add(1) {
+            slot.generation = next;
+            self.free.push(handle.index);
+        }
+        self.live -= 1;
+        self.revision = revision;
+        Ok(Removed {
+            value: entry.value,
+            revision,
+        })
+    }
+
+    /// Mọi mục sống, theo thứ tự ô (O(số ô); cho đường đuổi và xoá sổ, không cho đường nóng).
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (RawHandle, &T)> {
+        let context = self.context;
+        self.slots.iter().enumerate().filter_map(move |(i, slot)| {
+            let entry = slot.entry.as_ref()?;
+            let index = u32::try_from(i).ok()?;
+            Some((
+                RawHandle {
+                    context,
+                    index,
+                    generation: slot.generation,
+                },
+                &entry.value,
+            ))
+        })
+    }
+}
+
+fn released() -> Error {
+    Error::InvalidHandle("resource handle is released or unknown".into())
+}
+
+/// Chỉ số ô sang vị trí `Vec`. Chỉ số không vừa `usize` (nền tảng 16 bit) thành `usize::MAX`, tức
+/// luôn ngoài bảng: tra cứu trả `InvalidHandle`, không panic.
+fn slot_position(index: u32) -> usize {
+    usize::try_from(index).unwrap_or(usize::MAX)
+}
+
+#[cfg(test)]
+mod tests;

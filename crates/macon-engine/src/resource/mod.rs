@@ -1,6 +1,10 @@
 //! Kế toán tài nguyên GPU/CPU của một bộ vẽ: ngân sách, bộ đếm bỏ/chẩn đoán, số liệu công khai.
 //! Chỉ chứa dữ liệu và phép tính thuần (không gọi wgpu), để test trực tiếp; đồ họa ở `gpu/`.
 
+// Chưa có người gọi ngoài test cho tới WP-T2 (kho texture trong `Gpu`).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod table;
+
 /// Số f32 mỗi instance (hình hoặc glyph): 4 vec4. Hằng này thuộc kế toán tài nguyên (`resource`
 /// đứng dưới `gpu`); `gpu` dùng lại, nên `resource` không phụ thuộc `gpu`.
 pub(crate) const FLOATS_PER_QUAD: usize = 16;
