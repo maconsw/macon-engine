@@ -30,8 +30,8 @@
 //! khẳng định khác 0.
 //!
 //! Tiêm lỗi tại mọi điểm: `make` trả lỗi hoặc panic (bắt unwind), kết quả tạo `Ok`/`OutOfMemory`/
-//! `Validation`/`DeviceLost` (mất device báo trước, sau hoặc không báo cho sổ), cập nhật cùng đợt và
-//! lỗi cập nhật, huỷ ở mọi trạng thái, thả nhầm sổ, grant bỏ trước khi có đối tượng, đối tượng tạo
+//! `Validation`/`DeviceLost` (mất device báo trước, sau hoặc không báo cho sổ), tạo và huỷ với sổ
+//! sai, huỷ ở mọi trạng thái, thả nhầm sổ, grant bỏ trước khi có đối tượng, đối tượng tạo
 //! sau khi mất device, bộ lọc **tái nhập** (thả grant mở, commit grant đã có đối tượng, trả CPU tạm
 //! từ bên trong bộ lọc), mất device xen kẽ, callback hoàn tất lộn xộn (muộn từ device cũ, không đơn
 //! điệu). Cả lần chạy nằm trên một luồng có hạn giờ: bộ lọc tái nhập mà sổ còn giữ khoá thì deadlock
@@ -83,8 +83,6 @@ struct Obj {
     confirmed: bool,
     /// Đã trả theo tiến độ **đã báo** ở một lần bảo trì tường minh (dùng cho cận trên).
     freed: bool,
-    /// Số lần nội dung bị ghi (nội dung quan sát được, r6 #1).
-    writes: u64,
 }
 
 /// Thế giới chung giữa bộ chạy, đối tượng giả và bộ lọc.
@@ -115,7 +113,6 @@ fn new_object(world: &Rc<World>, bytes: u64, epoch: u64) -> Gpu {
         held: true,
         confirmed: false,
         freed: false,
-        writes: 0,
     });
     Gpu {
         key: objects.len() - 1,
@@ -694,7 +691,7 @@ impl Run {
         let context = format!("seed {} step {step} op {op}", self.seed);
         match op {
             // Tạo texture: `make` thành công, lỗi, hoặc panic (bắt unwind).
-            0..=11 => {
+            0..=11 | 22..=27 => {
                 let (w, h) = (1 + self.below(4) as u32, 1 + self.below(4) as u32);
                 let alpha = if self.chance(50) { 255 } else { 90 };
                 let outcome = self.below(10);
@@ -741,7 +738,7 @@ impl Run {
                 }
             }
             // Kết quả tạo (mọi loại lỗi; mất device báo trước, sau, hoặc không báo).
-            12..=21 if !self.textures.is_empty() => {
+            12..=21 | 28..=31 if !self.textures.is_empty() => {
                 let handle = self.textures[self.below(self.textures.len() as u64) as usize];
                 let result = match self.below(4) {
                     0 => Ok(()),
@@ -754,70 +751,10 @@ impl Run {
                 if lose && before {
                     self.device_lost();
                 }
-                self.store.resolve(handle, TextureOp::Create, result);
+                self.store.resolve(handle, result);
                 if lose && !before {
                     self.device_lost();
                 }
-            }
-            // Cập nhật (cùng đợt): sổ sai, `prepare` lỗi hoặc panic, `apply` panic sau khi đã ghi;
-            // kết quả cập nhật. Sau mỗi lần: nội dung đối tượng đổi ⇔ revision tăng (r6 #1).
-            22..=27 if !self.textures.is_empty() => {
-                let handle = self.textures[self.below(self.textures.len() as u64) as usize];
-                // 0..70: được nhận; 70..82: `prepare` lỗi; 82..88: `prepare` panic; 88..: `apply` panic.
-                let outcome = self.below(100);
-                let alpha = if self.chance(50) { 255 } else { 3 };
-                if self.chance(10) {
-                    self.wrong_ledger_update(handle, alpha, &context);
-                }
-                let key = self.store.gpu(handle).expect("live").key;
-                let writes = self.shared.world.objects.borrow()[key].writes;
-                let revision = self.store.revision(handle).expect("live");
-                let observed = self.observe();
-                let maintainable = self.maintainable();
-                let filter = |id: ResourceId| self.shared.filter(id);
-                let ledger = &mut self.ledger;
-                let store = &mut self.store;
-                let world = &self.shared.world;
-                let img = image(1, 1, alpha);
-                let _ = catch_unwind(AssertUnwindSafe(|| {
-                    store.update(
-                        ledger,
-                        &filter,
-                        handle,
-                        (0, 0),
-                        &img,
-                        |_, _| match outcome {
-                            70..82 => Err(Error::Device("injected".into())),
-                            82..88 => resume_unwind(Box::new("prepare panicked")),
-                            _ => Ok(()),
-                        },
-                        |gpu, _, _, ()| {
-                            world.objects.borrow_mut()[gpu.key].writes += 1;
-                            if outcome >= 88 {
-                                resume_unwind(Box::new("apply panicked"));
-                            }
-                        },
-                    )
-                }));
-                let changed = self.shared.world.objects.borrow()[key].writes != writes;
-                let bumped = self.store.revision(handle).expect("live") != revision;
-                assert_eq!(
-                    changed, bumped,
-                    "{context}: content changed <=> revision bumped"
-                );
-                let log = self.collect_evictions(&context);
-                // Grant của cập nhật chỉ có CPU tạm và luôn được hoàn trả trong lời gọi: thành công
-                // hay lỗi, lời gọi không để lại grant nào (L2a, L2e áp cho cả hai).
-                self.check_call(&observed, &log, (0, 0), maintainable, &context);
-            }
-            28..=31 if !self.textures.is_empty() => {
-                let handle = self.textures[self.below(self.textures.len() as u64) as usize];
-                let result = if self.chance(80) {
-                    Ok(())
-                } else {
-                    Err(TextureFailure::Validation)
-                };
-                self.store.resolve(handle, TextureOp::Update, result);
             }
             // Huỷ texture ở mọi trạng thái: đối tượng vẫn ở tay chủ (trong `Destroyed`).
             32..=37 if !self.textures.is_empty() => {
@@ -1087,13 +1024,13 @@ impl Run {
             .iter()
             .map(|&h| (self.store.info(h), self.store.revision(h)))
             .collect();
-        let writes: Vec<u64> = self
+        let objects: Vec<(bool, bool)> = self
             .shared
             .world
             .objects
             .borrow()
             .iter()
-            .map(|o| o.writes)
+            .map(|o| (o.held, o.confirmed))
             .collect();
         (
             (
@@ -1102,7 +1039,7 @@ impl Run {
                 self.store.last_revision(),
             ),
             textures,
-            writes,
+            objects,
             self.observe(),
             self.other.snapshot(),
         )
@@ -1126,31 +1063,6 @@ impl Run {
         assert!(matches!(result, Err(Error::InvalidHandle(_))), "{context}");
         assert!(!called, "{context}: make ran with the wrong ledger");
         assert_eq!(self.everything(), before, "{context}: wrong-ledger create");
-    }
-
-    /// r6 #3: cập nhật với sổ sai (ảnh đục hoặc có alpha, mọi trạng thái) ⇒ `InvalidHandle`, không
-    /// giai đoạn nào chạy, kho và hai sổ không đổi.
-    fn wrong_ledger_update(&mut self, handle: TextureHandle, alpha: u8, context: &str) {
-        let before = self.everything();
-        let called = std::cell::Cell::new(false);
-        let result = self.store.update(
-            &mut self.other,
-            &Self::never_asked,
-            handle,
-            (0, 0),
-            &image(1, 1, alpha),
-            |_, _| {
-                called.set(true);
-                Ok(())
-            },
-            |_, _, _, ()| called.set(true),
-        );
-        assert!(matches!(result, Err(Error::InvalidHandle(_))), "{context}");
-        assert!(
-            !called.get(),
-            "{context}: a phase ran with the wrong ledger"
-        );
-        assert_eq!(self.everything(), before, "{context}: wrong-ledger update");
     }
 
     /// r6 #2: huỷ với sổ sai, ở mọi trạng thái (kể cả `Pending`) ⇒ `InvalidHandle`, kho và hai sổ
