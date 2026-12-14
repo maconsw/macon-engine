@@ -780,6 +780,10 @@ mod tests {
             changed > 0 && partial > 0,
             "changed {changed}, partial {partial}"
         );
+        // Bộ vẽ GPU có dùng lại nhánh không đổi, đúng bằng số lần của mô hình (cùng điều kiện).
+        let reused = renderer.gpu.damage_reused();
+        assert!(reused > 0, "không nhánh nào được dùng lại");
+        assert_eq!(reused, model.reused.branches);
     }
 
     /// Mức `Off` không tính biên damage nào (không `quad_box`, không biên glyph), kể cả trong viewport,

@@ -186,11 +186,102 @@ fn env(physical: (u32, u32)) -> FrameEnv {
 
 /// Một khung không có segment, một hình 10x10 (biên tuỳ ý: test chỉ đọc lý do toàn khung).
 fn frame(t: &mut DamageTracker, list: &DisplayList, env: FrameEnv, events: FrameEvents) -> Damage {
-    t.begin();
+    t.begin(env);
     for _ in list.iter() {
         t.leaf(PixelBox::new(0, 0, 10, 10));
     }
-    t.finish(list, env, events)
+    t.finish(list, events)
+}
+
+/// Một khung có đúng một segment `segment` (nội dung là một lệnh có biên `ink` khi phải ghi). Trả
+/// `(damage, nhánh có được dùng lại không)`.
+fn segment_frame(
+    t: &mut DamageTracker,
+    segment: &SegmentPrimitive,
+    ink: Option<PixelBox>,
+    events: FrameEvents,
+) -> (Damage, bool) {
+    let mut list = DisplayList::new();
+    list.push_segment(segment.clone());
+    t.begin(env((100, 100)));
+    let recorded = t.enter(segment, PixelBox::EVERYTHING);
+    if recorded {
+        t.leaf(ink);
+        t.leave();
+    }
+    (t.finish(&list, events), !recorded)
+}
+
+/// Nhánh ghi ở khung có primitive bị bỏ (ngân sách) có thể thiếu biên của phần bị bỏ, nên KHÔNG được
+/// dùng lại ở khung sau, kể cả khi nội dung cùng con trỏ: khung sau ghi lại biên thật. Với đột biến
+/// "dùng lại vô điều kiện", biên thiếu lọt sang khung sau và damage của lần đổi kế tiếp không phủ vùng
+/// cũ.
+#[test]
+fn branches_recorded_in_a_dropped_frame_are_never_reused() {
+    let rect_list = |x: f32| {
+        let mut l = DisplayList::new();
+        l.push_rect(rect(x));
+        l
+    };
+    let old_box = bx(10, 10, 30, 30);
+    let new_box = bx(60, 10, 80, 30);
+    let run = || {
+        let none = FrameEvents::default();
+        let dropped = FrameEvents {
+            atlas: false,
+            dropped: true,
+        };
+        let mut t = DamageTracker::default();
+        let a = SegmentPrimitive::new(SegmentKey(1), rect_list(0.0));
+        let b = SegmentPrimitive::new(SegmentKey(1), rect_list(1.0));
+        let c = SegmentPrimitive::new(SegmentKey(1), rect_list(2.0));
+        let (d, _) = segment_frame(&mut t, &a, Some(bx(0, 0, 5, 5)), none);
+        assert_eq!(d.full, Some(FullReason::First));
+        // Khung có primitive bị bỏ: nội dung mới `b` được ghi nhưng lệnh của nó bị bỏ (không biên).
+        let (d, reused) = segment_frame(&mut t, &b, None, dropped);
+        assert_eq!((d.full, reused), (Some(FullReason::Dropped), false));
+        // Cùng `b`, không còn bỏ: toàn khung, và nhánh phải được ghi lại (biên thật).
+        let (d, reused) = segment_frame(&mut t, &b, Some(old_box), none);
+        assert_eq!(d.full, Some(FullReason::PreviousDropped));
+        let reused_after_drop = reused;
+        // Cùng `b` lần nữa: lần này được dùng lại, không damage.
+        let (d, reused) = segment_frame(&mut t, &b, Some(old_box), none);
+        assert_eq!((d.full, d.px, reused), (None, 0, true));
+        // Đổi nội dung: damage = biên cũ ∪ biên mới.
+        let (d, _) = segment_frame(&mut t, &c, Some(new_box), none);
+        (reused_after_drop, d)
+    };
+    let (reused_after_drop, d) = run();
+    assert!(
+        !reused_after_drop,
+        "nhánh của khung bỏ primitive bị dùng lại"
+    );
+    assert_eq!(d.full, None);
+    assert_eq!(d.rects, vec![old_box, new_box]);
+    let _m = MutationGuard::set(Mutation::ReuseUnconditionally);
+    let (reused_after_drop, d) = run();
+    assert!(reused_after_drop);
+    assert_eq!(
+        d.rects,
+        vec![new_box],
+        "đột biến: biên thiếu lọt sang khung sau"
+    );
+}
+
+/// Đặt đột biến cho luồng này tới khi bị huỷ.
+struct MutationGuard;
+
+impl MutationGuard {
+    fn set(mutation: Mutation) -> Self {
+        MUTATION.with(|m| m.set(mutation));
+        Self
+    }
+}
+
+impl Drop for MutationGuard {
+    fn drop(&mut self) {
+        MUTATION.with(|m| m.set(Mutation::None));
+    }
 }
 
 /// Các hàng của bảng QĐ-8 chỉ bộ vẽ báo được (atlas, primitive bị bỏ) và thứ tự ưu tiên của lý do.

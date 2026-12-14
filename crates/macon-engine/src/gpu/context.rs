@@ -227,6 +227,12 @@ impl Gpu {
         self.acct.headroom(self.gpu_bytes_held(), used_here)
     }
 
+    /// Số nhánh segment damage đã dùng lại nguyên từ khung trước (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn damage_reused(&self) -> u64 {
+        self.damage.reused
+    }
+
     /// Như `headroom` nhưng tách `(gpu, cpu)` (xem `Accounting::headroom_split`).
     pub(super) fn headroom_split(&self, used_here: u64) -> (u64, u64) {
         self.acct.headroom_split(self.gpu_bytes_held(), used_here)

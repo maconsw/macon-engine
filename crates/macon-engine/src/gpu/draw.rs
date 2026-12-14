@@ -68,16 +68,15 @@ impl Gpu {
         let atlas_reset = self.text.reset_if_overflowed();
         // Mức `Off`: không ghi và không tính gì cho damage (kể cả biên quad, xem `record_leaf`).
         let tracking = self.attempt_level.counts();
-        let (text_identity, drops_before) = if tracking {
-            self.damage.begin();
-            (
-                text_system.as_deref().map(TextSystem::identity),
-                self.drop_mark(),
-            )
+        let drops_before = if tracking {
+            let text_identity = text_system.as_deref().map(TextSystem::identity);
+            self.damage
+                .begin(FrameEnv::new(physical, scale, color, text_identity));
+            self.drop_mark()
         } else {
             // Không ghi ở mức `Off`: bản ghi cũ sẽ lệch, nên bỏ hẳn (khung ghi kế tiếp là toàn khung).
             self.damage.forget();
-            (None, 0)
+            0
         };
         self.draw_layer(target, color, list, text_system, scale, physical, true);
         self.viewports.end_frame();
@@ -86,8 +85,7 @@ impl Gpu {
                 atlas: atlas_reset || self.text.overflowed(),
                 dropped: self.drop_mark() != drops_before,
             };
-            let env = FrameEnv::new(physical, scale, color, text_identity);
-            let damage = self.damage.finish(list, env, events);
+            let damage = self.damage.finish(list, events);
             self.work.add_damage(
                 damage.full.is_some(),
                 damage.rects.len(),
@@ -235,7 +233,7 @@ impl Gpu {
 
     /// Báo một lệnh rời (hình, chữ, viewport) cho damage, với biên quad đã cắt theo clip (`None`: lệnh
     /// không phát quad nào). Biên `ink` chỉ được tính khi đang ghi damage (không ở mức `Off`, không trong
-    /// nội dung viewport).
+    /// nội dung viewport hay nhánh segment dùng lại).
     fn record_leaf(&mut self, build: &LayerBuild<'_>, ink: impl FnOnce() -> Option<PixelBox>) {
         if build.records_damage {
             self.damage.leaf(ink());
@@ -385,12 +383,16 @@ impl Gpu {
                 },
                 // Segment vẽ đúng như nội dung đặt tại chỗ: cùng clip, cùng thứ tự.
                 Primitive::Segment(segment) => {
-                    if build.records_damage {
-                        self.damage.enter(segment, clip.pixel_box());
-                    }
-                    self.add_list(build, segment.content(), clip);
-                    if build.records_damage {
+                    if !build.records_damage {
+                        self.add_list(build, segment.content(), clip);
+                    } else if self.damage.enter(segment, clip.pixel_box()) {
+                        self.add_list(build, segment.content(), clip);
                         self.damage.leave();
+                    } else {
+                        // Nhánh không đổi: bản ghi khung trước được dùng lại nguyên, vẽ mà không ghi.
+                        build.records_damage = false;
+                        self.add_list(build, segment.content(), clip);
+                        build.records_damage = true;
                     }
                 }
             }

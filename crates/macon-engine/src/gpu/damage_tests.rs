@@ -86,6 +86,85 @@ fn raster_pixels(quad: [f32; 4], scissor: PixelBox) -> Option<PixelBox> {
 pub(crate) struct Model {
     pub(crate) tracker: DamageTracker,
     glyphs: HashMap<((u64, u64), CacheKey), Option<GlyphBox>>,
+    /// Nhánh được dùng lại, theo loại nội dung.
+    pub(crate) reused: Reused,
+}
+
+/// Đếm nhánh segment được dùng lại nguyên (không ghi bên trong), theo thứ nhánh chứa (ở bất kỳ tầng nào
+/// của nhánh, kể cả trong clip).
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Reused {
+    pub(crate) branches: u64,
+    pub(crate) text: u64,
+    pub(crate) clip: u64,
+    pub(crate) viewport: u64,
+    /// Viewport có viewport lồng trong nội dung.
+    pub(crate) nested_viewport: u64,
+    pub(crate) nested_segment: u64,
+}
+
+impl Reused {
+    fn add(&mut self, content: &DisplayList) {
+        #[derive(Default)]
+        struct Has {
+            text: bool,
+            clip: bool,
+            viewport: bool,
+            nested_viewport: bool,
+            segment: bool,
+        }
+        fn scan(list: &DisplayList, has: &mut Has) {
+            for primitive in list.iter() {
+                match primitive {
+                    Primitive::Text(_) => has.text = true,
+                    Primitive::Clip(group) => {
+                        has.clip = true;
+                        scan(group.content(), has);
+                    }
+                    Primitive::Viewport(v) => {
+                        has.viewport = true;
+                        if v.content
+                            .iter_flat()
+                            .any(|p| matches!(p, Primitive::Viewport(_)))
+                        {
+                            has.nested_viewport = true;
+                        }
+                    }
+                    Primitive::Segment(s) => {
+                        has.segment = true;
+                        scan(s.content(), has);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut has = Has::default();
+        scan(content, &mut has);
+        self.branches += 1;
+        self.text += u64::from(has.text);
+        self.clip += u64::from(has.clip);
+        self.viewport += u64::from(has.viewport);
+        self.nested_viewport += u64::from(has.nested_viewport);
+        self.nested_segment += u64::from(has.segment);
+    }
+}
+
+/// Bản sao của `list` mà mọi segment (cả trong clip và segment khác) có nội dung là `Arc` MỚI, bằng
+/// `==`: không nhánh nào dùng lại được, damage đi đường ghi và so đầy đủ.
+pub(crate) fn fresh_arcs(list: &DisplayList) -> DisplayList {
+    let mut out = DisplayList::new();
+    for primitive in list.iter() {
+        match primitive {
+            Primitive::Segment(s) => {
+                out.push_segment(SegmentPrimitive::new(s.key(), fresh_arcs(s.content())));
+            }
+            Primitive::Clip(group) => out.push_clip(
+                ClipGroup::new(*group.shape(), fresh_arcs(group.content())).expect("clip"),
+            ),
+            other => out.push(other.clone()),
+        }
+    }
+    out
 }
 
 impl Model {
@@ -99,9 +178,16 @@ impl Model {
     ) -> (Damage, Grid) {
         let identity = text.as_deref().map(TextSystem::identity);
         let mut covers = Vec::new();
-        self.tracker.begin();
+        self.tracker.begin(FrameEnv::new(
+            target.physical,
+            target.scale,
+            target.clear,
+            identity,
+        ));
         Walk {
             tracker: Some(&mut self.tracker),
+            paused: false,
+            reused: Some(&mut self.reused),
             text,
             identity,
             glyphs: &mut self.glyphs,
@@ -109,8 +195,7 @@ impl Model {
             covers: Some(&mut covers),
         }
         .list(list, PixelRect::full(target.physical));
-        let env = FrameEnv::new(target.physical, target.scale, target.clear, identity);
-        let damage = self.tracker.finish(list, env, events);
+        let damage = self.tracker.finish(list, events);
         (damage, Grid::paint(target, &covers))
     }
 }
@@ -119,6 +204,9 @@ impl Model {
 /// sách). `tracker = None`: chỉ dựng instance, không ghi damage (mốc so sánh của bench).
 struct Walk<'a> {
     tracker: Option<&'a mut DamageTracker>,
+    /// Đang ở trong nhánh dùng lại: không ghi, không tính biên (như `records_damage = false`).
+    paused: bool,
+    reused: Option<&'a mut Reused>,
     text: Option<&'a mut TextSystem>,
     identity: Option<(u64, u64)>,
     glyphs: &'a mut HashMap<((u64, u64), CacheKey), Option<GlyphBox>>,
@@ -127,9 +215,15 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
+    fn recording(&self) -> bool {
+        self.tracker.is_some() && !self.paused
+    }
+
     /// Như `Gpu::record_leaf`: biên chỉ được tính khi đang ghi.
     fn leaf(&mut self, ink: impl FnOnce() -> Option<PixelBox>) {
-        if let Some(tracker) = self.tracker.as_deref_mut() {
+        if !self.paused
+            && let Some(tracker) = self.tracker.as_deref_mut()
+        {
             tracker.leaf(ink());
         }
     }
@@ -182,13 +276,28 @@ impl Walk<'_> {
                         self.list(group.content(), inner);
                     }
                 }
+                // Như `Gpu::add_list`: nhánh dùng lại được vẽ mà không ghi gì bên trong.
                 Primitive::Segment(segment) => {
-                    if let Some(tracker) = self.tracker.as_deref_mut() {
-                        tracker.enter(segment, scissor);
-                    }
-                    self.list(segment.content(), clip);
-                    if let Some(tracker) = self.tracker.as_deref_mut() {
-                        tracker.leave();
+                    let entered = match self.tracker.as_deref_mut() {
+                        Some(tracker) if !self.paused => Some(tracker.enter(segment, scissor)),
+                        _ => None,
+                    };
+                    match entered {
+                        Some(true) => {
+                            self.list(segment.content(), clip);
+                            if let Some(tracker) = self.tracker.as_deref_mut() {
+                                tracker.leave();
+                            }
+                        }
+                        Some(false) => {
+                            if let Some(reused) = self.reused.as_deref_mut() {
+                                reused.add(segment.content());
+                            }
+                            self.paused = true;
+                            self.list(segment.content(), clip);
+                            self.paused = false;
+                        }
+                        None => self.list(segment.content(), clip),
                     }
                 }
             }
@@ -197,7 +306,7 @@ impl Walk<'_> {
 
     /// Như `TextRenderer::queue_text`: biên (chưa cắt clip) các quad glyph có ảnh, chỉ khi đang ghi.
     fn text(&mut self, text: &TextPrimitive, scissor: PixelBox) -> Option<PixelBox> {
-        let record_ink = self.tracker.is_some();
+        let record_ink = self.recording();
         let scale = self.target.scale;
         let identity = self.identity?;
         let system = self.text.as_deref_mut()?;
@@ -722,6 +831,36 @@ fn dropping_old_bounds_or_glyph_ink_is_caught_by_the_oracle() {
     assert!(two_frames(&before, &after, Some(&mut system)).is_err());
 }
 
+/// Nhánh cùng con trỏ nội dung nhưng clip tại chỗ đặt đã đổi KHÔNG được dùng lại (biên đã ghi bị cắt
+/// theo clip cũ): damage như dòng "đổi clip" của bảng. Đột biến bỏ điều kiện clip thì oracle đỏ (ca này
+/// hiếm trong mô hình ngẫu nhiên nên kiểm ở đây).
+#[test]
+fn reusing_a_branch_requires_the_same_clip() {
+    let content = Arc::new(list(vec![rect(10.0, 60.0, 20.0, 20.0, BLUE)]));
+    let clipped = |w: f32| {
+        list(vec![clip(
+            0.0,
+            50.0,
+            w,
+            w,
+            vec![Primitive::Segment(SegmentPrimitive::new(
+                SegmentKey(2),
+                Arc::clone(&content),
+            ))],
+        )])
+    };
+    let damage = two_frames(&clipped(30.0), &clipped(25.0), None).expect("oracle");
+    assert_eq!((damage.full, damage.px), (None, 484));
+    // Cùng clip: dùng lại, không damage.
+    let mut model = Model::default();
+    let none = FrameEvents::default();
+    model.frame(&clipped(30.0), None, TARGET, none);
+    let (damage, _) = model.frame(&clipped(30.0), None, TARGET, none);
+    assert_eq!((damage.px, model.reused.branches), (0, 1));
+    let _m = Mutated::set(Mutation::ReuseIgnoresClip);
+    assert!(two_frames(&clipped(30.0), &clipped(25.0), None).is_err());
+}
+
 // ---------------------------------------------------------------------------------------------------
 // Mô hình ngẫu nhiên.
 
@@ -741,11 +880,27 @@ struct Tally {
     partial_changed: u64,
     changed_px: u64,
     damage_px: u64,
+    /// Nhánh dùng lại (cộng mọi hạt).
+    reused: Reused,
+}
+
+impl Reused {
+    fn plus(self, o: Self) -> Self {
+        Self {
+            branches: self.branches + o.branches,
+            text: self.text + o.text,
+            clip: self.clip + o.clip,
+            viewport: self.viewport + o.viewport,
+            nested_viewport: self.nested_viewport + o.nested_viewport,
+            nested_segment: self.nested_segment + o.nested_segment,
+        }
+    }
 }
 
 /// Cảnh ngẫu nhiên qua `steps` bước mỗi hạt: đột biến cảnh, đôi khi đổi cỡ/scale/màu xoá/hệ thống chữ.
 /// Mỗi khung kiểm oracle; `check_reasons`: kiểm cả lý do toàn khung đúng bảng QĐ-8 (và không toàn khung
-/// khi môi trường giữ nguyên).
+/// khi môi trường giữ nguyên), và damage bằng ĐÚNG damage của một mô hình thứ hai chạy song song trên
+/// bản sao `fresh_arcs` của cùng list (không nhánh nào dùng lại được): dùng lại nhánh không đổi kết quả.
 fn run_model(
     seeds: std::ops::Range<u64>,
     steps: usize,
@@ -762,6 +917,7 @@ fn run_model(
         let text = seed % 2 == 0;
         let mut scene = Scene::random(&mut rng, Size::new(150.0, 110.0), text);
         let mut model = Model::default();
+        let mut fresh = Model::default();
         let mut target = Target {
             physical: (200, 150),
             scale: 1.0,
@@ -769,12 +925,13 @@ fn run_model(
         };
         let mut which: usize = 0;
         let (damage, mut before) = {
-            let system = if text {
-                Some(&mut systems[which])
-            } else {
-                None
-            };
-            model.frame(&scene.list(), system, target, none)
+            let list = scene.list();
+            if check_reasons {
+                let system = pick(&mut systems, text, which);
+                fresh.frame(&fresh_arcs(&list), system, target, none);
+            }
+            let system = pick(&mut systems, text, which);
+            model.frame(&list, system, target, none)
         };
         if check_reasons && damage.full != Some(FullReason::First) {
             return Err(format!("hạt {seed}: khung đầu {:?}", damage.full));
@@ -814,13 +971,21 @@ fn run_model(
                 None
             };
             let list = scene.list();
-            let system = if text {
-                Some(&mut systems[next_which])
-            } else {
-                None
-            };
+            let reference = check_reasons.then(|| {
+                let system = pick(&mut systems, text, next_which);
+                fresh.frame(&fresh_arcs(&list), system, next, none).0
+            });
+            let system = pick(&mut systems, text, next_which);
             let (damage, now) = model.frame(&list, system, next, none);
             let at = || format!("hạt {seed} bước {step} ({op})");
+            if let Some(reference) = reference
+                && reference != damage
+            {
+                return Err(format!(
+                    "{}: damage khi dùng lại nhánh {damage:?} khác khi không dùng lại {reference:?}",
+                    at()
+                ));
+            }
             if check_reasons && damage.full != expected {
                 return Err(format!(
                     "{}: lý do {:?}, kỳ vọng {expected:?}",
@@ -842,8 +1007,21 @@ fn run_model(
             target = next;
             which = next_which;
         }
+        if fresh.reused.branches > 0 {
+            return Err(format!("hạt {seed}: bản sao Arc mới vẫn dùng lại nhánh"));
+        }
+        tally.reused = tally.reused.plus(model.reused);
     }
     Ok(tally)
+}
+
+/// Hệ thống chữ `which` khi cảnh có chữ.
+fn pick(systems: &mut [TextSystem; 2], text: bool, which: usize) -> Option<&mut TextSystem> {
+    if text {
+        Some(&mut systems[which])
+    } else {
+        None
+    }
 }
 
 /// Mô hình tham chiếu ngẫu nhiên (hạt cố định): damage phủ mọi ô đổi, `px` đúng, rơi về toàn khung đúng
@@ -857,6 +1035,18 @@ fn random_scenes_damage_covers_every_changed_cell() {
     assert!(tally.partial * 2 > tally.frames, "{tally:?}");
     assert!(tally.partial_changed * 10 > tally.frames, "{tally:?}");
     assert!(tally.changed_px > 0 && tally.damage_px >= tally.changed_px);
+    // Nhánh dùng lại thật sự xảy ra, gồm nhánh chứa chữ, clip, viewport (có viewport lồng) và segment
+    // lồng: các ca này cũng qua oracle và khớp mô hình không dùng lại ở trên.
+    let r = tally.reused;
+    assert!(
+        r.branches > 0
+            && r.text > 0
+            && r.clip > 0
+            && r.viewport > 0
+            && r.nested_viewport > 0
+            && r.nested_segment > 0,
+        "{r:?}"
+    );
 }
 
 /// Đột biến trên mô hình ngẫu nhiên: mỗi đột biến làm oracle đỏ (không kiểm lý do, chỉ kiểm pixel).
@@ -869,6 +1059,7 @@ fn random_scenes_catch_every_mutation() {
         Mutation::IgnoreFull(FullReason::Scale),
         Mutation::IgnoreFull(FullReason::Clear),
         Mutation::IgnoreFull(FullReason::TextGeneration),
+        Mutation::ReuseUnconditionally,
     ];
     for mutation in mutations {
         let _m = Mutated::set(mutation);
@@ -911,11 +1102,14 @@ const BENCH_TARGET: Target = Target {
     clear: Color::BLACK,
 };
 
-/// Duyệt `list` như lớp chính của bộ vẽ (không chữ, không ô lưới); `tracker = None`: chỉ hình học.
+/// Duyệt `list` như lớp chính của bộ vẽ (không chữ, không ô lưới); `tracker = None`: không ghi damage
+/// (như mức `Off`).
 fn bench_walk(tracker: Option<&mut DamageTracker>, list: &DisplayList) {
     let mut glyphs = HashMap::new();
     Walk {
         tracker,
+        paused: false,
+        reused: None,
         text: None,
         identity: None,
         glyphs: &mut glyphs,
@@ -931,12 +1125,16 @@ fn timed_frame(tracker: Option<&mut DamageTracker>, list: &DisplayList) -> (u128
     let started = Instant::now();
     match tracker {
         Some(tracker) => {
-            tracker.begin();
+            tracker.begin(FrameEnv::new(
+                BENCH_TARGET.physical,
+                1.0,
+                Color::BLACK,
+                None,
+            ));
             bench_walk(Some(&mut *tracker), list);
             let walked = started.elapsed().as_nanos();
             let finishing = Instant::now();
-            let env = FrameEnv::new(BENCH_TARGET.physical, 1.0, Color::BLACK, None);
-            std::hint::black_box(tracker.finish(list, env, FrameEvents::default()));
+            std::hint::black_box(tracker.finish(list, FrameEvents::default()));
             (walked, finishing.elapsed().as_nanos())
         }
         None => {
@@ -967,6 +1165,13 @@ fn record_memory_is_linear_in_segments() {
 
 /// Đo (không chạy mặc định; số có nghĩa ở `--release`):
 /// `cargo test --release -p macon-engine --lib damage_bench -- --ignored --nocapture`.
+///
+/// "Phần damage" = (lượt duyệt có ghi + `finish`) − lượt duyệt không ghi trên cùng list, lấy phân vị của
+/// hiệu từng khung. Hai cách đo trong cùng một lần chạy, mỗi cách một tracker riêng (cùng dãy khung):
+/// - **lạnh** (cách của lần đo đầu): list vừa chép, lượt có ghi chạy TRƯỚC lượt không ghi, nên nó chịu
+///   luôn lần đọc đầu (cache miss) nội dung list mà bộ vẽ đằng nào cũng phải đọc khi dựng instance;
+/// - **nóng**: sau đó (list đã được đọc), hai lượt đổi thứ tự luân phiên; chỉ còn chi phí riêng của
+///   damage (bản ghi, so, trả node).
 #[test]
 #[ignore = "đo hiệu năng, chạy tay ở --release"]
 fn damage_bench() {
@@ -976,8 +1181,9 @@ fn damage_bench() {
         samples[(samples.len() - 1) * p / 100] as f64 / 1e6
     };
     println!(
-        "segment | khung | duyệt+damage p50 ms | p95 ms | chỉ duyệt p50 ms | phần damage p50 ms | \
-         trong đó finish p50 ms | byte bản ghi/segment"
+        "segment | khung | duyệt+damage p50 ms | chỉ duyệt p50 ms | lạnh: phần damage p50 ms | lạnh: p95 ms | \
+         nóng: phần damage p50 ms | nóng: p95 ms | nóng: finish p50 ms | Off: forget p50 ms | \
+         byte bản ghi/segment"
     );
     for n in [100, 1_000, 10_000] {
         let (base, alt) = (segments(n, false), segments(n, true));
@@ -985,29 +1191,53 @@ fn damage_bench() {
             // Khung chẵn dùng nội dung gốc, khung lẻ đổi `changed` segment đầu: mỗi khung so với khung
             // trước có đúng `changed` segment khác. Root dựng lại mỗi khung (như lớp UI), ngoài phần đo.
             let lists = [root(&base, &alt, 0), root(&base, &alt, changed)];
-            let mut tracker = DamageTracker::default();
-            let (mut total, mut walk_only, mut extra, mut finish) =
-                (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            let (mut cold_tracker, mut tracker) =
+                (DamageTracker::default(), DamageTracker::default());
+            // Mức `Off`: phần damage duy nhất còn lại của bộ vẽ là `forget` mỗi khung (không tính biên:
+            // `offscreen_profile_off_computes_no_damage_geometry`).
+            let mut off_tracker = DamageTracker::default();
+            let (mut total, mut walk_only, mut cold, mut warm, mut finish, mut off) = (
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+            );
             for run in 0..RUNS + 10 {
                 let list = lists[run % 2].clone();
-                let (walked, finished) = timed_frame(Some(&mut tracker), &list);
-                let (bare, _) = timed_frame(None, &list);
+                let (cold_walked, cold_finished) = timed_frame(Some(&mut cold_tracker), &list);
+                let (cold_bare, _) = timed_frame(None, &list);
+                let ((walked, finished), (bare, _)) = if (run / 2) % 2 == 0 {
+                    let recorded = timed_frame(Some(&mut tracker), &list);
+                    (recorded, timed_frame(None, &list))
+                } else {
+                    let bare = timed_frame(None, &list);
+                    (timed_frame(Some(&mut tracker), &list), bare)
+                };
+                let forgetting = Instant::now();
+                off_tracker.forget();
+                let forgot = forgetting.elapsed().as_nanos();
                 if run >= 10 {
+                    off.push(forgot);
                     total.push(walked + finished);
                     walk_only.push(bare);
-                    // Phần do damage: lượt duyệt có ghi trừ lượt duyệt không ghi (cùng list), cộng finish.
-                    extra.push((walked + finished).saturating_sub(bare));
+                    cold.push((cold_walked + cold_finished).saturating_sub(cold_bare));
+                    warm.push((walked + finished).saturating_sub(bare));
                     finish.push(finished);
                 }
             }
             let (_, bytes) = tracker.recorded();
             println!(
-                "{n} | {name} | {:.4} | {:.4} | {:.4} | {:.4} | {:.4} | {}",
+                "{n} | {name} | {:.4} | {:.4} | {:.4} | {:.4} | {:.4} | {:.4} | {:.4} | {:.6} | {}",
                 percentile(&mut total, 50),
-                percentile(&mut total, 95),
                 percentile(&mut walk_only, 50),
-                percentile(&mut extra, 50),
+                percentile(&mut cold, 50),
+                percentile(&mut cold, 95),
+                percentile(&mut warm, 50),
+                percentile(&mut warm, 95),
                 percentile(&mut finish, 50),
+                percentile(&mut off, 50),
                 bytes / n
             );
         }
