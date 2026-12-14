@@ -9,6 +9,8 @@ use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::{Color, Size};
 use crate::gpu::{Gpu, checked_target_size, lock_gpu};
+use crate::graphics::image::DecodedImage;
+use crate::graphics::texture::{TextureHandle, TextureInfo};
 use crate::memory::MemoryLedger;
 use crate::profile::{
     FrameAttemptOutcome, FrameProfiler, FrameStats, FrameWork, ProfileLevel, TextCounters,
@@ -309,6 +311,9 @@ impl OffscreenRenderer {
         text: Option<&mut TextSystem>,
     ) -> (Result<Image, Error>, FrameWork) {
         let _gpu = lock_gpu();
+        // Kết quả GPU của các thao tác texture từ lần vẽ trước (ADR 0013 QĐ-5: offscreen phân giải ở
+        // lần `render` kế tiếp). Sự kiện và damage của texture chưa có người nhận (WP-T3, WP-IMG).
+        let _published = self.gpu.publish_textures();
         self.gpu.begin_attempt(attempt, level);
         // `ResourceBudget` không biết VRAM thật: bắt lỗi hết bộ nhớ (và lỗi validation đi kèm do tài
         // nguyên không tạo được) của GPU thành `Error` thay vì để wgpu panic.
@@ -326,8 +331,12 @@ impl OffscreenRenderer {
             (None, None) => result,
         };
         self.gpu.acct.clear_reservations();
-        if result.is_ok() && level.times() {
-            work.presented_at = Some(Instant::now());
+        if result.is_ok() {
+            // `read_back` đã chờ GPU xong mọi việc đã gửi: texture đã huỷ trước đó trả byte.
+            self.gpu.textures.gpu_idle();
+            if level.times() {
+                work.presented_at = Some(Instant::now());
+            }
         }
         (result, work)
     }
@@ -338,9 +347,89 @@ impl OffscreenRenderer {
         self.gpu.last_damage.clone()
     }
 
-    /// Đặt ngân sách tài nguyên TỔNG (xem [`ResourceBudget`]) cho các lần `render` sau.
+    /// Đặt ngân sách tài nguyên TỔNG (xem [`ResourceBudget`]) cho các lần `render` sau và các lần tạo,
+    /// cập nhật texture sau. Texture đã tạo không bị thu hồi khi ngân sách giảm.
     pub fn set_budget(&mut self, budget: ResourceBudget) {
         self.gpu.acct.budget = budget;
+    }
+
+    /// Tạo texture từ `image` (RGBA8 sRGB, alpha thẳng; lưu đã nhân alpha tuyến tính).
+    ///
+    /// Lỗi CPU trả `Err`: cạnh 0 hoặc vượt [`max_texture_dimension`] ⇒ `Error::InvalidSize`; không
+    /// vừa [`ResourceBudget`] (cùng ngân sách với `render`) ⇒ `Error::Budget`; mất device ⇒
+    /// `Error::Device`. Lời gọi làm việc GPU đồng bộ (tạo texture, ghi dữ liệu, lấy kết quả error
+    /// scope của chính nó) nhưng không chờ GPU chép xong. Trạng thái công khai (`TextureStatus`) đổi
+    /// ở lần [`render`](Self::render) kế tiếp (ở bản này `render` là mốc công bố trạng thái; texture
+    /// chưa vẽ được lên display list): trước đó texture là `Pending`. Byte của texture tính vào
+    /// `ResourceStats::gpu_bytes_held` tới khi huỷ.
+    ///
+    /// Lỗi trả về không đổi gì, trừ một tác dụng phụ có chủ đích: khi **chỉ** thiếu ngân sách GPU và
+    /// byte của texture đã huỷ (đang chờ GPU) đủ bù, còn CPU tạm vừa, lời gọi chờ GPU xong việc đã
+    /// gửi, lấy lại các byte đó rồi thử lại một lần; nếu lần thử lại vẫn lỗi (vd. không cấp được bộ
+    /// đệm nhân alpha), byte đã lấy lại không quay về: `gpu_bytes_held` có thể đã giảm. Thiếu vì lý do
+    /// khác (CPU tạm, ảnh lớn hơn cả phần sẽ lấy lại) thì không chờ. Mỗi lần chờ GPU có hạn 10 s; hết
+    /// hạn ⇒ `Error::Budget`, không đổi gì. Dữ liệu tải lên chờ GPU chép (staging) không tính vào
+    /// ngân sách. Khi còn dữ liệu chờ và lần ghi này sẽ đưa tổng vượt 64 MiB, lời gọi submit và chờ
+    /// GPU trước khi ghi. Một lần ghi lớn hơn 64 MiB (vd. ảnh 8192² RGBA = 256 MiB) vẫn được nhận
+    /// khi không còn gì chờ, nên trần thực tế là `max(64 MiB, cỡ một lần ghi)`: trần chặn tổng byte
+    /// chờ tích lại qua nhiều lần ghi, không chặn cỡ của một lần ghi.
+    ///
+    /// ```no_run
+    /// use macon_engine::graphics::image::DecodedImage;
+    /// use macon_engine::offscreen::{OffscreenConfig, OffscreenRenderer};
+    ///
+    /// let mut renderer = OffscreenRenderer::new(OffscreenConfig::new())?;
+    /// let image = DecodedImage::from_rgba8(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 128])?;
+    /// let texture = renderer.create_texture(&image)?;
+    /// assert_eq!(renderer.texture_info(texture)?.width, 2);
+    /// renderer.destroy_texture(texture)?;
+    /// # Ok::<(), macon_engine::Error>(())
+    /// ```
+    ///
+    /// [`max_texture_dimension`]: Self::max_texture_dimension
+    pub fn create_texture(&mut self, image: &DecodedImage) -> Result<TextureHandle, Error> {
+        let _gpu = lock_gpu();
+        self.gpu.create_texture(image)
+    }
+
+    /// Thay vùng kích thước `image` tại `origin` (pixel, góc trên-trái) của `texture`.
+    ///
+    /// Vùng phải nằm trọn trong texture ⇒ ngược lại `Error::InvalidSize`. Tay cầm đã huỷ, giả hay
+    /// của bộ vẽ khác, hoặc texture `Failed` (nội dung không còn bảo đảm: huỷ rồi tạo lại) ⇒
+    /// `Error::InvalidHandle`. `Error::Budget` khi: thiếu `max_cpu_bytes` cho bộ đệm nhân alpha;
+    /// texture đã có 1.024 thao tác chờ kết quả GPU (1.024 lần tạo/cập nhật giữa hai lần `render`:
+    /// gọi [`render`](Self::render) rồi thử lại); hoặc GPU không xong việc đã gửi trong 10 s khi lời
+    /// gọi phải đẩy dữ liệu tải lên chờ GPU chép (còn dữ liệu chờ và lần ghi này đưa tổng vượt
+    /// 64 MiB; trần như ở [`create_texture`](Self::create_texture)): thử lại sau. Lỗi trả về không
+    /// đổi gì. Được nhận ⇒ texture về `Pending` tới lần [`render`](Self::render) kế tiếp, là mốc
+    /// công bố trạng thái ở bản này (texture chưa vẽ được lên display list).
+    pub fn update_texture(
+        &mut self,
+        texture: TextureHandle,
+        origin: (u32, u32),
+        image: &DecodedImage,
+    ) -> Result<(), Error> {
+        let _gpu = lock_gpu();
+        self.gpu.update_texture(texture, origin, image)
+    }
+
+    /// Huỷ `texture` ở mọi trạng thái, kể cả sau khi mất device. Tay cầm chết ngay; byte rời
+    /// `ResourceStats::gpu_bytes_held` khi GPU xong với texture (sau lần `render` kế tiếp). Lần hai ⇒
+    /// `Error::InvalidHandle`.
+    pub fn destroy_texture(&mut self, texture: TextureHandle) -> Result<(), Error> {
+        let _gpu = lock_gpu();
+        self.gpu.destroy_texture(texture)
+    }
+
+    /// Kích thước, byte và trạng thái của `texture`. Tay cầm không hợp lệ ⇒ `Error::InvalidHandle`;
+    /// mất device ⇒ `Error::Device`.
+    pub fn texture_info(&self, texture: TextureHandle) -> Result<TextureInfo, Error> {
+        self.gpu.texture_info(texture)
+    }
+
+    /// Cạnh tối đa (pixel) của texture trên device này; có thể nhỏ hơn giới hạn của bộ giải mã ảnh.
+    pub fn max_texture_dimension(&self) -> u32 {
+        self.gpu.textures.max_dimension()
     }
 
     fn render_locked(
@@ -380,6 +469,8 @@ impl OffscreenRenderer {
         let mut held = self.gpu.stats().gpu_bytes_held;
         if gpu_bytes.saturating_add(held) > budget.max_gpu_bytes {
             self.gpu.release_idle_viewports(); // texture viewport rảnh của khung trước
+            // Texture của ứng dụng đã huỷ mà GPU có thể chưa xong: chờ GPU (offscreen vốn chờ).
+            self.gpu.reclaim_textures()?;
             held = self.gpu.stats().gpu_bytes_held;
         }
         if gpu_bytes.saturating_add(held) > budget.max_gpu_bytes
@@ -595,6 +686,9 @@ fn unpad_rows(padded: &[u8], width: u32, height: u32, padded_bytes_per_row: u32)
     }
     out
 }
+
+#[cfg(test)]
+mod texture_tests;
 
 #[cfg(test)]
 mod tests {

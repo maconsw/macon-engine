@@ -1,19 +1,24 @@
 //! Ngữ cảnh GPU: thiết bị, hàng đợi, pipeline hình và trạng thái riêng của một bộ vẽ (atlas chữ, pool
 //! viewport, kế toán ngân sách, chẩn đoán). Việc vẽ nằm ở `draw.rs`, bề mặt cửa sổ ở `surface.rs`.
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 #[cfg(test)]
 use crate::damage::Damage;
 use crate::damage::DamageTracker;
+use crate::error::Error;
+use crate::graphics::image::DecodedImage;
+use crate::graphics::texture::{TextureHandle, TextureInfo};
 use crate::memory::{CacheError, MemoryLedger};
 use crate::profile::{FrameWork, ProfileLevel, add_ns};
-use crate::resource::{Accounting, Diagnostics, ResourceStats};
+use crate::resource::{Accounting, Diagnostics, GpuHealth, ResourceBudget, ResourceStats};
 use crate::time::Instant;
 
 use super::frame_timer::FrameTimer;
 use super::pipeline::create_rect_pipeline;
 use super::text_render::TextRenderer;
+use super::textures::{Published, TextureStore};
 use super::viewport::ViewportPool;
 
 /// Phần GPU không gắn với một bộ vẽ cụ thể: thiết bị, hàng đợi và pipeline hình. Tách riêng để một
@@ -30,6 +35,8 @@ pub(crate) struct Gpu {
     pub(crate) core: GpuCore,
     pub(super) text: TextRenderer,
     pub(super) viewports: ViewportPool,
+    /// Texture của ứng dụng (ADR 0013): byte trong sổ của kho, cộng vào `gpu_bytes_held`.
+    pub(crate) textures: TextureStore,
     /// Timer GPU đồng bộ cũ (chỉ benchmark offscreen, `OffscreenRenderer::set_gpu_timing`); chỉ
     /// `OffscreenRenderer` tạo nó. Cửa sổ luôn `None`: đường cửa sổ không bao giờ chặn chờ GPU (QĐ-15).
     pub(crate) timer: Option<super::timer::GpuTimer>,
@@ -52,14 +59,32 @@ pub(crate) struct Gpu {
 }
 
 impl Gpu {
+    /// Bộ vẽ với tình trạng device riêng: chỉ gắn callback mất device (đường offscreen và test; cửa
+    /// sổ dùng [`Gpu::with_health`] với tình trạng nó đã gắn đủ callback).
     pub(crate) fn new(
         device: wgpu::Device,
         queue: wgpu::Queue,
         format: wgpu::TextureFormat,
     ) -> Self {
+        let health = Arc::new(GpuHealth::default());
+        let lost = Arc::clone(&health);
+        device.set_device_lost_callback(move |reason, message| {
+            lost.record_lost(&format!("{reason:?}: {message}"));
+        });
+        Self::with_health(device, queue, format, health)
+    }
+
+    /// Bộ vẽ mà kho texture theo dõi `health` (người gọi đã gắn callback mất device vào nó).
+    pub(crate) fn with_health(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        format: wgpu::TextureFormat,
+        health: Arc<GpuHealth>,
+    ) -> Self {
         let rect_pipeline = create_rect_pipeline(&device, format);
         let text = TextRenderer::new(&device, format);
         let viewports = ViewportPool::new(&device, format);
+        let textures = TextureStore::new(device.limits().max_texture_dimension_2d, health);
         Self {
             core: GpuCore {
                 device,
@@ -68,6 +93,7 @@ impl Gpu {
             },
             text,
             viewports,
+            textures,
             timer: None,
             acct: Accounting::default(),
             frame_timer: None,
@@ -202,13 +228,77 @@ impl Gpu {
     }
 
     /// Byte GPU đang giữ cố định: atlas glyph R8 + atlas màu RGBA (nếu đã tạo) + texture viewport + ước tính
-    /// texture surface (cửa sổ) + đích trung gian của bề mặt `PostMultiplied` (byte thực, nếu đang giữ).
+    /// texture surface (cửa sổ) + đích trung gian của bề mặt `PostMultiplied` (byte thực, nếu đang giữ) +
+    /// texture của ứng dụng (sổ của kho: sống, chờ kết quả tạo, đã huỷ mà GPU có thể chưa xong).
     pub(super) fn gpu_bytes_held(&self) -> u64 {
+        self.bytes_outside_textures()
+            .saturating_add(self.textures.bytes())
+    }
+
+    /// Phần của [`Gpu::gpu_bytes_held`] không thuộc texture của ứng dụng.
+    fn bytes_outside_textures(&self) -> u64 {
         super::text_render::ATLAS_BYTES
             .saturating_add(self.text.color_atlas_bytes())
             .saturating_add(self.viewports.bytes())
             .saturating_add(self.acct.surface_bytes)
             .saturating_add(self.acct.staging_bytes)
+    }
+
+    /// Ngân sách cho sổ của kho texture: phần ngân sách tổng chưa dùng bởi tài nguyên khác của bộ vẽ.
+    fn texture_budget(&self) -> ResourceBudget {
+        let budget = self.acct.budget;
+        ResourceBudget::new(
+            budget
+                .max_gpu_bytes
+                .saturating_sub(self.bytes_outside_textures()),
+            budget.max_cpu_bytes,
+        )
+    }
+
+    /// Tạo texture của ứng dụng (xem `TextureStore::create`). Người gọi giữ khoá GPU.
+    pub(crate) fn create_texture(&mut self, image: &DecodedImage) -> Result<TextureHandle, Error> {
+        let budget = self.texture_budget();
+        self.textures
+            .create(&self.core.device, &self.core.queue, budget, image)
+    }
+
+    /// Cập nhật một vùng texture (xem `TextureStore::update`). Người gọi giữ khoá GPU.
+    pub(crate) fn update_texture(
+        &mut self,
+        texture: TextureHandle,
+        origin: (u32, u32),
+        image: &DecodedImage,
+    ) -> Result<(), Error> {
+        let budget = self.texture_budget();
+        self.textures.update(
+            &self.core.device,
+            &self.core.queue,
+            budget,
+            texture,
+            origin,
+            image,
+        )
+    }
+
+    /// Huỷ texture (xem `TextureStore::destroy`). Người gọi giữ khoá GPU.
+    pub(crate) fn destroy_texture(&mut self, texture: TextureHandle) -> Result<(), Error> {
+        self.textures.destroy(texture)
+    }
+
+    /// Trả byte của texture đã huỷ mà GPU đã xong (chờ GPU nếu còn khoản chờ; xem
+    /// `TextureStore::reclaim`). Người gọi giữ khoá GPU.
+    pub(crate) fn reclaim_textures(&mut self) -> Result<bool, Error> {
+        self.textures.reclaim(&self.core.device, &self.core.queue)
+    }
+
+    /// Thông tin texture (xem `TextureStore::info`).
+    pub(crate) fn texture_info(&self, texture: TextureHandle) -> Result<TextureInfo, Error> {
+        self.textures.info(texture)
+    }
+
+    /// Đầu lần vẽ: công bố kết quả GPU của các thao tác texture (xem `TextureStore::publish`).
+    pub(crate) fn publish_textures(&mut self) -> Published {
+        self.textures.publish()
     }
 
     /// Atlas màu có dùng được cho lớp đang dựng (đã có instance `used_here` byte) không: đã tồn tại thì
