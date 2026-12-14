@@ -18,7 +18,7 @@ còn giữ" (mục 3.2, R2-1). M-3 chỉ nói về cận thời điểm VRAM th�
 |---|---|
 | `resource/mod.rs` | Đổi tên từ `resource.rs` (quy ước `foo/mod.rs` của repo; công cụ CODEMAP chỉ quét kiểu này). Nội dung cũ giữ nguyên, thêm `mod table`, `mod ledger` |
 | `resource/table.rs` | `ResourceTable<T>` (từ `ImageTable`, **bỏ** `max_bytes`), `RawHandle`, `next_renderer_id`, `Removed<T>`, `SATURATED_REVISION`, `SlotReservation<T>` (dành ô trước, D22; mang id của bảng, D27), `ReservedSlot` (trả ô khi bị thả, kể cả unwind, D28); `content_revision` là bộ đếm 64 bit chung của bảng, bão hoà khi cạn (D20) |
-| `resource/ledger.rs` | `ResourceLedger` (tầng 1 và 3), `ResourceGrant` RAII (đối tượng chưa tồn tại) và `HeldGrant` (đối tượng đã tồn tại, không hoàn trả; D25), `ReserveRequest`, `Refusal`, `ResourceKind`, `Retention`, `EngineCache`, `Evictable`/`NoPins`, `Eviction`, `ReleaseTicket`, `Rejected<T>`, `LedgerSnapshot`; vòng đời giải phóng Live → Releasing → AwaitingGpu → Freed (D19) |
+| `resource/ledger.rs` | `ResourceLedger` (tầng 1 và 3), `ResourceGrant` RAII (đối tượng chưa tồn tại) và `HeldGrant` (đối tượng đã tồn tại, không hoàn trả; D25), `ReserveRequest`, `Refusal`, `ResourceKind`, `Retention`, `EngineCache`, `Evictable`/`NoPins`, `Eviction`, `ReleaseTicket`, `Rejected<T>`, `LedgerSnapshot`, `TrimOutcome` (r5, D30); vòng đời giải phóng Live → Releasing → AwaitingGpu → Freed (D19) |
 | `graphics/texture/ownership_model.rs` (r4, chỉ test) | Mô hình sở hữu ngẫu nhiên độc lập với mã (mục 4.2) |
 | `graphics/texture.rs` | `TextureHandle`, `TextureStatus`, `TextureFailure`, `TextureInfo`, `PixelRegion`; `texture_bytes`, `update_region`; nhân alpha CPU; kho `Textures<G>` với bảng trạng thái của ADR 0013 QĐ-5; `Destroyed<G>` với `release` (thả phần GPU rồi nộp phiếu) |
 | `graphics/image.rs` | Bỏ `ImageTable` và test của nó (đã chuyển sang `resource/table/tests.rs`). `ImageHandle` giữ chữ ký công khai, bên trong bọc `RawHandle`. Sửa tài liệu `DecodeLimits::max_dimension` (hàm `create_image` không tồn tại; nêu giới hạn 8192 của device) |
@@ -60,6 +60,8 @@ tới.
 | D27 (r4) | **`SlotReservation` mang id của bảng.** Mỗi `ResourceTable` có id riêng trong tiến trình (`next_table_id`, khác `context`: hai bảng của cùng bộ vẽ có cùng `context`). `insert_reserved`, `cancel_reservation`, `retire_reserved` kiểm id **trước** khi đổi gì; sai ⇒ panic có tài liệu (`# Panics`), bảng nhận không đổi | Codex wp-t1-r4 #3: chỗ dành của bảng A đưa cho bảng B cùng kiểu ghi đè mục sống của B (tái hiện: cả ba hàm làm hỏng B trên mã r3). Panic thay cho `Result`: đây là lỗi lập trình, và giữ chữ ký "không thể lỗi" của D22 |
 | D28 (r4) | **`ReservedSlot`: trả ô khi unwind.** `ResourceTable::reserve_guarded() -> ReservedSlot<'_, T>`; `ReservedSlot::insert(value) -> RawHandle` (không thể lỗi); bị thả mà chưa điền thì `cancel_reservation`. `Textures::create` dùng nó, nên nhánh lỗi không còn trả ô bằng tay | Codex wp-t1-r4 #4: `make` panic và bên gọi bắt unwind thì ô texture bị mất (tái hiện trên mã r3: số ô tăng, ô nằm lại) |
 | D29 (r4) | **Thế hệ device của mục là thế hệ lúc đối tượng được tạo.** `object_created` ghi thế hệ hiện tại vào grant (trước đó: thế hệ lúc cấp) | Mô hình sở hữu r4 (mục 4.2) dựng trường hợp device mất giữa lúc cấp và lúc tạo: đối tượng thuộc device mới, được dùng trong submit của device mới, nhưng sổ coi mục thuộc device đã mất nên trả byte ngay khi chủ nộp phiếu, trước khi GPU mới xong. Không phải phát hiện của Codex; tìm ra khi viết mô hình. Test `an_object_created_after_device_loss_waits_for_the_new_device`, đột biến N8 |
+| D30 (r5) | **`held` của một cache: một định nghĩa (L2c).** `State::held_cache_bytes(cache)` = Σ tầng 3 của mục sống của cache + Σ tầng 3 của grant mở của cache. Tầng 3 của grant mở theo dõi theo cache trong `State::open_soft` (thêm ở `reserve`, gỡ ở `refund` và `settle`; không giữ phần tử 0 byte để không giữ liên kết cache sống thay chủ). `trim_cache` so hàm này với hạn mức sau **mỗi** lần đuổi và trả `TrimOutcome { evicted, pinned_over_quota }`; `ResourceLedger::held_cache` (số liệu, test) đọc cùng hàm. Tầng 3 của `try_reserve` vẫn so ở `MemoryLedger::try_reserve` (nó còn kiểm trần của loại); `held` ở đó bằng `held_cache_bytes` theo L2c, kiểm sau mọi bước của hai mô hình. Phần vượt nằm ở **grant mở** (không đuổi được: đối tượng chưa commit) được tính vào nợ cùng với mục bị lọc | Codex wp-t1-r5 #1. ADR 0015 QĐ-14 chỉ nói nợ do mục bị pin; grant mở là trường hợp ADR không nêu, xử lý như pin (không đuổi, ghi nợ, trả ở lần cắt sau khi grant commit). Đếm nợ vào `FrameStats` là việc của WP-RT1 |
+| D31 (r5) | **Bộ đếm cập nhật chờ đầy ⇒ từ chối trước `make`.** `Textures::update` trả `Error::Budget` khi `updates == u32::MAX`, kiểm sau vùng và trước `reserve_revision`, CPU tạm và `make`; một kết quả cập nhật trả lại chỗ | Codex wp-t1-r5 #3. Cùng chính sách với revision cạn (D20): từ chối đồng bộ ở bước CPU, không quấn, không panic. Không bão hoà bộ đếm như revision: bão hoà sẽ làm `resolve` sau đó về `Ready` sớm khi còn cập nhật chưa có kết quả |
 | D24 (r3) | **Phiếu gắn với sổ, kiểm trước khi tiêu thụ.** Mỗi sổ có id riêng trong tiến trình (`next_ledger_id`), dùng làm ngữ cảnh của bảng mục, nên mọi `ResourceId` và `ReleaseTicket` mang sổ đã cấp. `confirm_released -> Result<(), Rejected<ReleaseTicket>>`: phiếu của sổ khác hoặc không còn chờ ở sổ này bị từ chối **trước** khi tiêu thụ và được trả lại cùng lỗi; sổ không đổi. `ResourceLedger::accepts(&ticket)` kiểm không tiêu thụ. `Destroyed::release -> Result<(), Rejected<Destroyed<G>>>` kiểm trước khi thả phần GPU; sai sổ thì trả lại chính giá trị. `Textures::destroy` gọi `begin_release` trước khi thu hồi ô, nên huỷ với sổ sai để texture nguyên vẹn. `ResourceLedger::new(budget)` bỏ tham số `renderer` (sổ tự lấy id) | Codex wp-t1-r3 #4: r2 tiêu thụ phiếu cả khi từ chối, khoản Releasing ở sổ đúng không còn cách xác nhận, byte bị giữ mãi |
 
 Vòng đời giải phóng (D19), áp cho mọi đường:
@@ -169,10 +171,10 @@ Mỗi phát hiện được kiểm bằng mã trước khi sửa; cả bốn đ�
 
 Bảng r3 ("điểm có thể thất bại") **bỏ**: nó liệt kê điểm lỗi, không liệt kê điểm byte rời sổ, và
 coi `resolve(Create, Err)` là "GPU không cấp bộ nhớ", nên bỏ sót lỗi r4 #1. Bảng dưới làm lại từ mã
-r4 bằng cách đọc mọi chỗ trừ `reserved`, `held_total`, `pending_bytes`, `cpu_reserved`, gọi
+r4 (r5: cập nhật số dòng theo mã r5, thêm L15, X7) bằng cách đọc mọi chỗ trừ `reserved`, `held_total`, `pending_bytes`, `cpu_reserved`, gọi
 `release` của tầng 3, trả hay thu hồi ô, và mọi giá trị mang byte có thể bị thả (`ResourceGrant`,
 `HeldGrant`, `ReleaseTicket`, `SlotReservation`, `ReservedSlot`, `Destroyed`, `Textures`). Dòng mã
-theo commit r4. "Đối tượng" là đối tượng GPU của byte đó: **chưa tạo**, **đã tạo** (chủ giữ),
+theo commit r5 `3f05b70`. "Đối tượng" là đối tượng GPU của byte đó: **chưa tạo**, **đã tạo** (chủ giữ),
 **đã thả** (chủ đã thả, GPU có thể chưa xong).
 
 Bất biến kiểm ở mỗi dòng: `used ≥ Σ byte đối tượng GPU mà chủ còn giữ hoặc GPU còn có thể dùng`.
@@ -183,20 +185,21 @@ Ngoài các test riêng ghi ở cột cuối, mô hình sở hữu r4 (mục 4.2
 
 | # | Chỗ (tệp:dòng) | Điều kiện | Cái rời sổ | Đối tượng lúc đó | Vì sao bất biến giữ | Test |
 |---|---|---|---|---|---|---|
-| L1 | `ledger.rs:762` `State::reserve` | yêu cầu bị từ chối sau khi dành ô (CPU, trần cứng, tầng 3) | ô của sổ (`cancel_reservation`) | chưa tạo (chưa có grant) | không có byte của đối tượng nào | `table_slots_are_reserved_with_the_grant_so_commit_cannot_fail`, `reference_model` (L2a) |
-| L2 | `ledger.rs:789-790` `State::reserve_bytes` | tầng 3 `Denied` sau khi tầng 1 đã cấp | tầng 1 và CPU tạm của chính yêu cầu | chưa tạo | như L1 | `tier3_refusal_refunds_tier_one_in_the_same_call`, `one_request_fails_after_eviction_while_other_grants_stay_open` (M7) |
-| L3 | `ledger.rs:683` `State::evict` ← thang `make_room` (701), tầng 3 `reserve_soft`, `trim_cache` (1071) | mục Giữ lại được bộ lọc cho phép, GPU đã xong | ô của mục (qua L5); `held → pending_release` | đã tạo, chủ giữ | byte vẫn trong `used` tới L10 | `evicted_bytes_stay_in_used_until_the_owner_confirms_the_release`, `eviction_filter_that_drops_an_open_grant_does_not_deadlock_*` (M24, M26) |
-| L4 | `ledger.rs:665` `State::enter_releasing` | mục rời Live (huỷ, đuổi, `HeldGrant::begin_release`) | **chỉ tầng 3** (hạn mức mềm `MemoryLedger`) | đã tạo, chủ giữ | QĐ-5: hạn mức mềm đo cache, trả ngay khi rời Live; tầng 1 vẫn trong `used` | `ladder_evicts_pool_then_layer_cache_then_scene_before_refusing`, `releasing_an_open_grant_waits_for_the_owner_and_the_gpu` (M5) |
-| L5 | `ledger.rs:677-679` `State::release_entry` ← `begin_release` (huỷ), L3 | id sống ở sổ này | ô (`entries.remove`); `held → pending_release` | đã tạo, chủ giữ | `used` không đổi | `destroyed_texture_bytes_stay_in_used_while_the_owner_holds_the_gpu_object` (`Ready`), `device_loss_does_not_skip_the_owner_confirmation` (M25) |
-| L6 | `ledger.rs:803` `State::refund` ← `ResourceGrant::abort_before_object` (1261), `Drop for ResourceGrant` (1268) | grant chưa đổi sang `HeldGrant` | ô, tầng 1, CPU tạm, tầng 3, số grant mở | **chưa từng tạo** (theo kiểu: `ResourceGrant` chỉ tồn tại trước `object_created`, 1253) | không có đối tượng | `grant_dropped_while_unwinding_is_refunded`, `two_open_grants_cannot_jointly_exceed_the_budget`, `full_tables_and_make_failures_change_nothing`, `a_panic_in_make_returns_the_texture_slot_and_the_grant`, `reference_model` (M4, M40) |
-| L7 | `ledger.rs:817` `State::settle` ← `commit` (833), `release_grant` (843) | `HeldGrant::commit` / `begin_release` | `reserved`, CPU tạm, số grant mở; **trong cùng khoá** byte vào `held` (commit) hoặc `pending_release` (`enter_releasing`) | đã tạo | `used` không đổi | `creation_result_commits_even_when_the_ledger_table_is_full`, `every_creation_failure_keeps_the_bytes_until_the_owner_drops_the_object`, `releasing_an_open_grant_waits_for_the_owner_and_the_gpu` (M29, M41, N1, N5) |
-| L8 | `ledger.rs:845` `State::release_grant` | `HeldGrant::begin_release` | ô dành (`retire_reserved`, làm id của khoản chờ) | đã tạo, chủ giữ | byte vào Releasing | `retired_reservation_yields_a_unique_dead_handle`, `destroyed_texture_bytes_stay_…` (`Pending`) (M41) |
-| L9 | `ledger.rs:864` `State::confirm_released` | phiếu của sổ này, đang chờ | Releasing → AwaitingGpu | đã thả (chủ thả trước khi nộp: `Destroyed::release` dòng `texture.rs:364`) | `used` không đổi | `evicted_bytes_stay_…`, `destroyed_texture_bytes_stay_…` (M25–M27) |
-| L10 | `ledger.rs:901` `State::maintain` ← `make_room` (701), `maintain` (1064), `complete_up_to` (1057), `device_lost` (1100) | khoản AwaitingGpu mà device của mục đã báo xong submit cuối, hoặc device đó đã mất | **byte tầng 1 rời `used`: chỗ duy nhất cho đối tượng đã tạo** | đã thả, GPU xong (thế hệ device = lúc tạo đối tượng, D29) | chủ đã thả và GPU không còn chạm | `destroyed_texture_bytes_stay_…`, `device_loss_does_not_skip_…`, `an_object_created_after_device_loss_waits_for_the_new_device`, `late_completion_from_a_lost_device_is_ignored`, `device_loss_resets_completion_for_the_new_device`, ba mô hình (M27, M28, M33, M34, N8) |
-| L11 | `ledger.rs:1178` `Grant::release_scratch` (của `ResourceGrant` và `HeldGrant`) | bộ đệm tạm đã thả | **chỉ CPU tạm** | không đổi | byte GPU không đổi | `cpu_scratch_budget_is_exact_and_refusal_changes_nothing`, mô hình sở hữu (kiểm CPU) (M13) |
+| L1 | `ledger.rs:827` `State::reserve` | yêu cầu bị từ chối sau khi dành ô (CPU, trần cứng, tầng 3) | ô của sổ (`cancel_reservation`) | chưa tạo (chưa có grant) | không có byte của đối tượng nào | `table_slots_are_reserved_with_the_grant_so_commit_cannot_fail`, `reference_model` (L2a) |
+| L2 | `ledger.rs:854-855` `State::reserve_bytes` | tầng 3 `Denied` sau khi tầng 1 đã cấp | tầng 1 và CPU tạm của chính yêu cầu | chưa tạo | như L1 | `tier3_refusal_refunds_tier_one_in_the_same_call`, `one_request_fails_after_eviction_while_other_grants_stay_open` (M7) |
+| L3 | `ledger.rs:747` `State::evict` ← thang `make_room` (765), tầng 3 `reserve_soft`, `trim_cache` (1143) | mục Giữ lại được bộ lọc cho phép, GPU đã xong (thang); r5: `trim_cache` đuổi tới khi `held` của cache **theo L2c** (mục sống + tầng 3 của grant mở, `held_cache_bytes` 565) `≤` hạn mức, phần còn vượt là nợ `pinned_over_quota` | ô của mục (qua L5); `held → pending_release` | đã tạo, chủ giữ | byte vẫn trong `used` tới L10 | `evicted_bytes_stay_in_used_until_the_owner_confirms_the_release`, `eviction_filter_that_drops_an_open_grant_does_not_deadlock_*` (M24, M26) |
+| L4 | `ledger.rs:729` `State::enter_releasing` | mục rời Live (huỷ, đuổi, `HeldGrant::begin_release`) | **chỉ tầng 3** (hạn mức mềm `MemoryLedger`) | đã tạo, chủ giữ | QĐ-5: hạn mức mềm đo cache, trả ngay khi rời Live; tầng 1 vẫn trong `used` | `ladder_evicts_pool_then_layer_cache_then_scene_before_refusing`, `releasing_an_open_grant_waits_for_the_owner_and_the_gpu` (M5) |
+| L5 | `ledger.rs:741-743` `State::release_entry` ← `begin_release` (huỷ), L3 | id sống ở sổ này | ô (`entries.remove`); `held → pending_release` | đã tạo, chủ giữ | `used` không đổi | `destroyed_texture_bytes_stay_in_used_while_the_owner_holds_the_gpu_object` (`Ready`), `device_loss_does_not_skip_the_owner_confirmation` (M25) |
+| L6 | `ledger.rs:868` `State::refund` ← `ResourceGrant::abort_before_object` (1334), `Drop for ResourceGrant` (1341) | grant chưa đổi sang `HeldGrant` | ô, tầng 1, CPU tạm, tầng 3, số grant mở | **chưa từng tạo** (theo kiểu: `ResourceGrant` chỉ tồn tại trước `object_created`, 1326) | không có đối tượng | `grant_dropped_while_unwinding_is_refunded`, `two_open_grants_cannot_jointly_exceed_the_budget`, `full_tables_and_make_failures_change_nothing`, `a_panic_in_make_returns_the_texture_slot_and_the_grant`, `reference_model` (M4, M40) |
+| L7 | `ledger.rs:884` `State::settle` ← `commit` (901), `release_grant` (911) | `HeldGrant::commit` / `begin_release` | `reserved`, CPU tạm, số grant mở; **trong cùng khoá** byte vào `held` (commit) hoặc `pending_release` (`enter_releasing`) | đã tạo | `used` không đổi | `creation_result_commits_even_when_the_ledger_table_is_full`, `every_creation_failure_keeps_the_bytes_until_the_owner_drops_the_object`, `releasing_an_open_grant_waits_for_the_owner_and_the_gpu` (M29, M41, N1, N5) |
+| L8 | `ledger.rs:913` `State::release_grant` | `HeldGrant::begin_release` | ô dành (`retire_reserved`, làm id của khoản chờ) | đã tạo, chủ giữ | byte vào Releasing | `retired_reservation_yields_a_unique_dead_handle`, `destroyed_texture_bytes_stay_…` (`Pending`) (M41) |
+| L9 | `ledger.rs:932` `State::confirm_released` | phiếu của sổ này, đang chờ | Releasing → AwaitingGpu | đã thả (chủ thả trước khi nộp: `Destroyed::release` dòng `texture.rs:364`) | `used` không đổi | `evicted_bytes_stay_…`, `destroyed_texture_bytes_stay_…` (M25–M27) |
+| L10 | `ledger.rs:959` `State::maintain` ← `make_room` (765), `maintain` (1133), `complete_up_to` (1126), `device_lost` (1173) | khoản AwaitingGpu mà device của mục đã báo xong submit cuối, hoặc device đó đã mất | **byte tầng 1 rời `used`: chỗ duy nhất cho đối tượng đã tạo** | đã thả, GPU xong (thế hệ device = lúc tạo đối tượng, D29) | chủ đã thả và GPU không còn chạm | `destroyed_texture_bytes_stay_…`, `device_loss_does_not_skip_…`, `an_object_created_after_device_loss_waits_for_the_new_device`, `late_completion_from_a_lost_device_is_ignored`, `device_loss_resets_completion_for_the_new_device`, ba mô hình (M27, M28, M33, M34, N8) |
+| L11 | `ledger.rs:1251` `Grant::release_scratch` (của `ResourceGrant` và `HeldGrant`) | bộ đệm tạm đã thả | **chỉ CPU tạm** | không đổi | byte GPU không đổi | `cpu_scratch_budget_is_exact_and_refusal_changes_nothing`, mô hình sở hữu (kiểm CPU) (M13) |
 | L12 | `HeldGrant` bị bỏ (không có `Drop`) | lỗi lập trình hoặc thả cả kho | **không gì** (byte ở `reserved`, ô nằm lại) | đã tạo | đếm thừa | `abandoned_held_grants_and_tickets_never_return_bytes`, `dropping_the_store_never_refunds_created_textures` (N5) |
-| L13 | `ReleaseTicket` bị bỏ (`ledger.rs:385`) | chủ không nộp | **không gì** (byte ở Releasing) | đã tạo hoặc đã thả | đếm thừa | `abandoned_held_grants_and_tickets_never_return_bytes` |
+| L13 | `ReleaseTicket` bị bỏ (`ledger.rs:392`) | chủ không nộp | **không gì** (byte ở Releasing) | đã tạo hoặc đã thả | đếm thừa | `abandoned_held_grants_and_tickets_never_return_bytes` |
 | L14 | `confirm_released` trả `Rejected` | phiếu sổ khác hoặc không còn chờ | không gì; phiếu trả lại | — | không đổi | `a_ticket_sent_to_the_wrong_ledger_comes_back_and_still_confirms` (M35 tương đương) |
+| L15 (r5) | `ledger.rs:877`, `888` `State::open_soft_sub` ← L6, L7 (thêm ở `reserve`, `open_soft_add`) | grant rời trạng thái mở | tầng 3 của grant khỏi phần "grant mở" của `held_cache_bytes` (sổ phụ của L2c, không phải byte của `used`). Commit: chuyển sang mục sống, `held` của cache không đổi; hoàn trả, giải phóng: giảm cùng `MemoryLedger::release` (L4, L6) | chưa tạo (L6) hoặc đã tạo (L7) | `held_cache_bytes` = `held` của cache trong `MemoryLedger` (L2c), kiểm sau mọi bước của hai mô hình | `trim_counts_open_grants_toward_the_quota`, `trim_reports_open_grants_and_pins_as_over_quota_debt`, `reference_model`, mô hình sở hữu (R2, R4–R6) |
 
 **Bảng (`resource/table.rs`).** Bảng không kế toán byte; chỉ ô.
 
@@ -204,7 +207,7 @@ Ngoài các test riêng ghi ở cột cuối, mô hình sở hữu r4 (mục 4.2
 |---|---|---|---|---|---|
 | T1 | `table.rs:266` `cancel_reservation` ← L1, L6, `ReservedSlot::drop` (416) | bỏ việc trước khi điền | ô dành | chưa tạo | `reserved_slots_fill_without_error_and_cancel_without_growth`, `a_panic_in_make_returns_the_texture_slot_and_the_grant` (M38, M39, N4) |
 | T2 | `table.rs:282` `retire_reserved` ← L8 | | ô dành (generation +1) | đã tạo | `retired_reservation_yields_a_unique_dead_handle` |
-| T3 | `table.rs:361` `remove` ← L5, `Textures::destroy` (`texture.rs:538`) | tay cầm sống | ô của mục | đã tạo, trả cho chủ | `handle_roundtrip_and_double_release`, `destroy_works_in_every_state_…` |
+| T3 | `table.rs:361` `remove` ← L5, `Textures::destroy` (`texture.rs:551`) | tay cầm sống | ô của mục | đã tạo, trả cho chủ | `handle_roundtrip_and_double_release`, `destroy_works_in_every_state_…` |
 | T4 | `table.rs:232` `check_owner` | chỗ dành của bảng khác | không gì: panic **trước** khi đổi | — | `a_reservation_from_another_table_is_refused_without_touching_this_table` (N6) |
 | T5 | `SlotReservation` bị bỏ (`table.rs:90`) | không còn đường nào trong mã (sổ bọc trong `Grant`, kho dùng `ReservedSlot`) | ô nằm lại (đếm thừa) | — | hệ quả kiểm ở `abandoned_held_grants_…` (bảng sổ đầy vì ô bị bỏ) |
 
@@ -212,17 +215,17 @@ Ngoài các test riêng ghi ở cột cuối, mô hình sở hữu r4 (mục 4.2
 
 | # | Chỗ | Điều kiện | Cái rời sổ | Đối tượng | Test |
 |---|---|---|---|---|---|
-| X1 | `texture.rs:424-425` `create` | kích thước sai, revision cạn | chưa dành gì | chưa tạo | `texture_size_is_checked_per_side_and_in_bytes`, `exhausted_revision_counter_fails_before_any_gpu_work` (M21) |
-| X2 | `texture.rs:429` `create` | bảng texture đầy | chưa dành gì | chưa tạo | `full_tables_and_make_failures_change_nothing` (M30) |
-| X3 | `texture.rs:436` `create` | sổ từ chối | ô texture (T1 qua `ReservedSlot`) | chưa tạo | `gpu_budget_is_exact_and_refusal_changes_nothing`, `cpu_scratch_budget_…`, `full_tables_…` |
-| X4 | `texture.rs:438-439` `create` | `upload_pixels` hoặc `make` trả `Err` | grant (L6), ô texture (T1) | chưa tạo (hợp đồng của `make`: `Err` không để lại đối tượng) | `full_tables_and_make_failures_change_nothing`, hai mô hình kho (M39) |
-| X5 | `texture.rs:439` `create` | `make` panic, bên gọi bắt unwind | grant (L6), ô texture (T1), cùng khi unwind | chưa tạo (hợp đồng như X4) | `a_panic_in_make_returns_the_texture_slot_and_the_grant`, mô hình sở hữu (N4) |
-| X6 | `texture.rs:442`, `444` `create` | `make` trả đối tượng | `object_created` ngay dòng kế; rồi CPU tạm (L11) | đã tạo | chỉ CPU rời | `cpu_scratch_budget_…` (M13) |
-| X7 | `texture.rs:491-499` `update` | grant CPU, `upload_pixels`, `get_mut` hay `make` lỗi | grant CPU tạm (L6), 0 byte GPU | đối tượng của texture, không thuộc grant này (byte GPU của nó ở mục của lần tạo, không đổi) | `cpu_errors_leave_texture_status_and_revision_untouched`, mô hình kho |
-| X8 | `texture.rs:507` `update` | ghi xong | `abort_before_object` grant CPU (L6) | như X7 | `cpu_scratch_budget_…`, mô hình sở hữu |
-| X9 | `texture.rs:580` `resolve(Create, _)` | **mọi** kết quả: `Ok`, `OutOfMemory`, `Validation`, `DeviceLost` | không gì: `HeldGrant::commit` (L7), `reserved → held` | đã tạo, kho giữ | byte giữ tới X10/X11 | `every_creation_failure_keeps_the_bytes_until_the_owner_drops_the_object` (3 lỗi × mất device báo trước/sau), `create_and_update_results_resolve_in_any_order_with_exact_accounting` (4 kết quả tạo), `failure_bumps_the_revision_and_keeps_the_creation_bytes`, ba mô hình (N1, N5) |
-| X10 | `texture.rs:533`, `538` `destroy` (`Committed`) | | L5 rồi T3 | đã tạo, trả cho chủ trong `Destroyed` | `used` không đổi | `destroy_and_release_with_the_wrong_ledger_stay_recoverable` (M37) |
-| X11 | `texture.rs:543` `destroy` (`Pending`) | | `HeldGrant::begin_release` (L7, L8) | đã tạo, trả cho chủ | `used` không đổi | `destroy_works_in_every_state_…`, `destroyed_texture_bytes_stay_…` (`Pending`), `creation_result_commits_even_when_the_ledger_table_is_full` |
+| X1 | `texture.rs:428-429` `create` | kích thước sai, revision cạn | chưa dành gì | chưa tạo | `texture_size_is_checked_per_side_and_in_bytes`, `exhausted_revision_counter_fails_before_any_gpu_work` (M21) |
+| X2 | `texture.rs:433` `create` | bảng texture đầy | chưa dành gì | chưa tạo | `full_tables_and_make_failures_change_nothing` (M30) |
+| X3 | `texture.rs:440` `create` | sổ từ chối (r5: có thể **sau khi** thang đã đuổi cache, L2d) | ô texture (T1 qua `ReservedSlot`); mục cache bị đuổi thì như L3 | chưa tạo | `gpu_budget_is_exact_and_refusal_changes_nothing`, `cpu_scratch_budget_…`, `full_tables_…`, `creation_refused_after_eviction_keeps_the_table_and_reports_the_eviction` (r5) |
+| X4 | `texture.rs:442-443` `create` | `upload_pixels` hoặc `make` trả `Err` | grant (L6), ô texture (T1) | chưa tạo (hợp đồng của `make`: `Err` không để lại đối tượng) | `full_tables_and_make_failures_change_nothing`, hai mô hình kho (M39) |
+| X5 | `texture.rs:443` `create` | `make` panic, bên gọi bắt unwind | grant (L6), ô texture (T1), cùng khi unwind | chưa tạo (hợp đồng như X4) | `a_panic_in_make_returns_the_texture_slot_and_the_grant`, mô hình sở hữu (N4) |
+| X6 | `texture.rs:446`, `448` `create` | `make` trả đối tượng | `object_created` ngay dòng kế; rồi CPU tạm (L11) | đã tạo | chỉ CPU rời | `cpu_scratch_budget_…` (M13) |
+| X7 | `texture.rs:491-512` `update` | r5: bộ đếm cập nhật chờ đầy (491, trước mọi thứ); grant CPU, `upload_pixels`, `get_mut` hay `make` lỗi | grant CPU tạm (L6), 0 byte GPU | đối tượng của texture, không thuộc grant này (byte GPU của nó ở mục của lần tạo, không đổi) | `cpu_errors_leave_texture_status_and_revision_untouched`, `update_counter_at_its_limit_is_refused_before_make` (r5, R9), mô hình kho |
+| X8 | `texture.rs:519` `update` | ghi xong | `abort_before_object` grant CPU (L6) | như X7 | `cpu_scratch_budget_…`, mô hình sở hữu |
+| X9 | `texture.rs:593` `resolve(Create, _)` | **mọi** kết quả: `Ok`, `OutOfMemory`, `Validation`, `DeviceLost` | không gì: `HeldGrant::commit` (L7), `reserved → held` | đã tạo, kho giữ | byte giữ tới X10/X11 | `every_creation_failure_keeps_the_bytes_until_the_owner_drops_the_object` (3 lỗi × mất device báo trước/sau), `create_and_update_results_resolve_in_any_order_with_exact_accounting` (4 kết quả tạo), `failure_bumps_the_revision_and_keeps_the_creation_bytes`, ba mô hình (N1, N5) |
+| X10 | `texture.rs:546`, `551` `destroy` (`Committed`) | | L5 rồi T3 | đã tạo, trả cho chủ trong `Destroyed` | `used` không đổi | `destroy_and_release_with_the_wrong_ledger_stay_recoverable` (M37) |
+| X11 | `texture.rs:556` `destroy` (`Pending`) | | `HeldGrant::begin_release` (L7, L8) | đã tạo, trả cho chủ | `used` không đổi | `destroy_works_in_every_state_…`, `destroyed_texture_bytes_stay_…` (`Pending`), `creation_result_commits_even_when_the_ledger_table_is_full` |
 | X12 | `texture.rs:355-367` `Destroyed::release` | sổ nhận phiếu | thả phần GPU (364) **rồi** nộp phiếu (L9) | đã thả ngay trước | `used` không đổi | `destroyed_texture_bytes_stay_…`, `destroy_and_release_with_the_wrong_ledger_…` (M36) |
 | X13 | `texture.rs:367` `let _ = confirm_released` | không thể xảy ra (đã kiểm `accepts` trong cùng `&mut`) | phiếu bỏ (L13) | đã thả | đếm thừa | không dựng được qua API; hệ quả: L13 |
 | X14 | thả cả `Textures` | dựng lại bộ vẽ, lỗi lập trình | không gì (`Pending`: L12; `Committed`: mục sống) | thả cùng kho, GPU có thể chưa xong | đếm thừa | `dropping_the_store_never_refunds_created_textures` |
@@ -281,6 +284,52 @@ PM cho phép đồng bộ ADR 0015 theo cài đặt, không đổi phạm vi. Đ
 Không đổi: tiêu đề "ĐỀ XUẤT, CHƯA FREEZE" của mục 4, phần `gpu/` của 4.1, mục 4.2, mô tả khái niệm
 `try_reserve(kind, bytes)` ở đầu QĐ-4, QĐ-5, QĐ-14.
 
+### 3.8 Hàng r5 (Codex wp-t1-r5)
+
+Mỗi phát hiện kiểm bằng mã; ba phát hiện về hành vi có test viết **trước** khi sửa, chạy trên mã r4
+ở home1: `trim_counts_open_grants_toward_the_quota` đỏ (`left: 0, right: 12582912`: cắt không đuổi gì),
+`update_counter_at_its_limit_is_refused_before_make` đỏ (panic `attempt to add with overflow` ở
+`texture.rs:512`, sau khi `make` đã ghi GPU và revision đã tăng),
+`creation_refused_after_eviction_keeps_the_table_and_reports_the_eviction` đỏ vì lỗi của chính test
+(cache bị huỷ đăng ký khi bản cuối của liên kết bị thả cùng mục bị đuổi; sửa test, không sửa mã): nó
+mô tả hành vi đúng theo ADR và qua trên mã r4. Cả năm phát hiện đúng.
+
+**Nguyên nhân gốc của #1.** Hai mô hình r4 không có bất biến nào so quyết định cắt với `held` của
+cache theo L2c: mô hình của sổ (`Model::trim`) chép đúng phép tính sai của cài đặt (chỉ cộng mục
+sống), còn mô hình sở hữu không kiểm L2c. Đẳng thức L2c của `MemoryLedger` có kiểm, nhưng chỉ cho
+`MemoryLedger`, không cho phép so của `trim_cache`. r5 sửa cả ba: một hàm `held_cache_bytes` ở sổ
+(D30), `Model::trim` tính `held` theo L2c từ danh sách mục sống và grant mở, và mô hình sở hữu kiểm
+L2a–L2e thành hàm riêng sau mỗi bước (mục 4.2).
+
+| # | Phát hiện (đã kiểm) | Bất biến / quy tắc | Test |
+|---|---|---|---|
+| R5-1 (chặn) | `trim_cache` cộng tầng 3 của mục sống rồi dừng khi `held ≤ quota`; grant mở bị bỏ. Ví dụ của Codex dựng lại ở hạn mức `LowMemory`: mục sống 12 MiB + grant mở 12 MiB, hạn mức 16 MiB: không đuổi, tổng giữ 24 MiB | D30 | `trim_counts_open_grants_toward_the_quota`, `trim_reports_open_grants_and_pins_as_over_quota_debt`; `reference_model` (nợ so với mô hình, `held_cache` so với L2c); mô hình sở hữu: `check_l2c_cache_held`, `check_trim` (R1, R1M, R1L, R2, R5–R8) |
+| R5-2 (nên sửa) | Tài liệu `create` hứa "bảng, sổ và revision giữ nguyên" khi lỗi, trong khi thang có thể đuổi cache rồi vẫn từ chối | ADR 0015 L2d (1), L2e **cho phép** đuổi khi thất bại ("Một lần thất bại vẫn có thể làm cache nhỏ đi hoặc `pending_release` giảm"); sửa tài liệu, không đổi hành vi | `creation_refused_after_eviction_keeps_the_table_and_reports_the_eviction` (bảng, revision; L2a, L2e; mục bị đuổi, hạn mức mềm trả; chủ nộp phiếu rồi thử lại được); mô hình sở hữu `check_failed_call`, `check_movements` |
+| R5-3 (nên sửa) | `entry.updates += 1` (`u32`) không kiểm tràn, sau `make` và sau khi revision tăng | D31 | `update_counter_at_its_limit_is_refused_before_make` (R9) |
+| R5-4 (nên sửa) | ADR 0015 1.6 bước 3 ghi WP-T1 "chưa có `pending_release`", bước 4 dành nó cho G2.5 | Đồng bộ theo quyết định phạm vi (đoạn "Phạm vi" ở đầu tệp này); giữ rõ phần G2.5 còn chờ duyệt | Mục 3.9 |
+| R5-5 (nhỏ) | ADR 0015 dẫn `resource.rs:…` sau khi tệp đã thành `resource/mod.rs` | Cập nhật đường dẫn và số dòng | Mục 3.9 |
+
+### 3.9 Câu ADR 0015 đã đổi (sửa 8, r5)
+
+Để chủ dự án xem. Không đổi phạm vi; chỉ chỗ lệch kỹ thuật.
+
+| Chỗ | Câu cũ | Câu mới | Theo |
+|---|---|---|---|
+| 1.4, gạch `Accounting` | "(`resource.rs:199-212`) … (`resource.rs:218-256`)" | "(`resource/mod.rs:210-223`; ở mốc `ca8b31a` là `resource.rs:199-212`) … (`resource/mod.rs:229-267`; mốc: `resource.rs:218-256`)" | R5-5 |
+| 1.4, gạch `ResourceStats` | "(`resource.rs:96`, `:126`)" | "(`resource/mod.rs:107`, `:137`; mốc: `resource.rs:96`, `:126`)" | R5-5 |
+| 1.6, bước 3 | "(tầng 1 và tầng 3, chưa có `pending_release`, chưa có tầng 2)" | "(tầng 1 và tầng 3, cùng `pending_release` thuần CPU với xác nhận của chủ và bảo trì theo tiến độ báo vào sổ; chưa có tầng 2)", thêm câu: `pending_release` ở trong WP-T1 theo quyết định phạm vi của PM (`changes/WP-T1.md`), vì nó là điều kiện đúng đắn của bất biến "`used` không nhỏ hơn byte của đối tượng GPU chủ còn giữ" (QĐ-5); M-3 nói về cận thời điểm trả VRAM thật | R5-4 |
+| 1.6, bước 4 | "G2.5 … khi M-3, M-4, M-9 có kết luận: `pending_release`, bảo trì, `DeviceLedger`. Bác M-3 thì dùng phương án lùi của QĐ-5" | "… (còn chờ duyệt): H1–H5 và cận thời điểm trả VRAM thật (M-3), `DeviceLedger` và tầng 2 (M-4), bảo trì tự hẹn lại 9.5 (b)–(e) (M-9). Bác M-3 thì dùng phương án lùi của QĐ-5 (trả byte ngay khi thả đối tượng wgpu, thay vòng đời chờ của WP-T1)" | R5-4 |
+| 1.6, bước 5 | "(nối `pending_release` vào sổ, …)" | "(nối `pending_release` của sổ vào submit và callback hoàn tất thật của `Gpu`, …)" | R5-4 |
+| QĐ-4, gạch `ResourceBudget` | "(`resource.rs:218-250`)" | "(`resource/mod.rs:229-261`)" | R5-5 |
+| 4.2, khối mã | "`// resource.rs — struct đã #[non_exhaustive]`" | "`// resource/mod.rs — …`" | R5-5 |
+| 4.2, `ResourceStats` | "(`resource.rs:130-133`)" | "(`resource/mod.rs:141-144`)" | R5-5 |
+| Lịch sử | — | mục "sửa 8", mở đầu bằng "đồng bộ theo cài đặt WP-T1 r5" | R5-4, R5-5 |
+
+Không đổi: bảng 1.6 hàng ADR 0014 (nó tóm tắt cách ADR 0014 xếp `pending_release` vào M-3, không
+phải phạm vi WP-T1), câu "Phần này phụ thuộc M-3" ở QĐ-5 gạch "`PendingRelease` tính vào trần
+cứng", đề xuất "`resource/table.rs` hoặc giữ trong `resource.rs`" ở 3 (văn bản đề xuất), QĐ-4 L2,
+QĐ-14 (nợ do grant mở là quyết định D30, chưa đưa vào ADR).
+
 ## 4. Kiểm chứng
 
 ### 4.1 Ánh xạ test theo ADR
@@ -307,11 +356,14 @@ Không đổi: tiêu đề "ĐỀ XUẤT, CHƯA FREEZE" của mục 4, phần `g
 | D24: phiếu gắn với sổ | `a_ticket_sent_to_the_wrong_ledger_comes_back_and_still_confirms`, `destroy_and_release_with_the_wrong_ledger_stay_recoverable` |
 | Kho texture, mô hình (r3) | `texture_reference_model_with_fault_injection` (4 seed × 3.000 bước; r4: tiêm cả ba lỗi tạo, lỗi tạo giữ byte) |
 | D25: byte của đối tượng đã tạo không bao giờ hoàn trả | `every_creation_failure_keeps_the_bytes_until_the_owner_drops_the_object`, `dropping_the_store_never_refunds_created_textures`, `abandoned_held_grants_and_tickets_never_return_bytes`, `failure_bumps_the_revision_and_keeps_the_creation_bytes` |
-| D26: bộ lọc gọi ngoài khoá | `eviction_filter_that_drops_an_open_grant_does_not_deadlock_the_ladder`, `…_the_soft_quota`, `…_trim` |
+| D26: bộ lọc gọi ngoài khoá | `eviction_filter_that_drops_an_open_grant_does_not_deadlock_the_ladder`, `…_the_soft_quota`, `…_trim`; r5: `an_entry_committed_inside_the_filter_is_not_evicted_by_that_call` (ca cố định cho N9) |
 | D27: chỗ dành gắn với bảng | `a_reservation_from_another_table_is_refused_without_touching_this_table` |
 | D28: trả ô khi unwind | `a_panic_in_make_returns_the_texture_slot_and_the_grant` |
 | D29: thế hệ device lúc tạo đối tượng | `an_object_created_after_device_loss_waits_for_the_new_device` |
-| Mô hình sở hữu (r4) | `ownership_model_with_fault_injection_and_reentrant_filters` (6 seed × 3.000 bước, trên luồng có hạn 120 s) |
+| Mô hình sở hữu (r4, r5) | `ownership_model_with_fault_injection_and_reentrant_filters` (r5: 7 seed × 3.000 bước, trên luồng có hạn 120 s; kiểm L2a–L2e, QĐ-14 và độ phủ, mục 4.2) |
+| D30: `held` L2c của cache, nợ cắt (r5) | `trim_counts_open_grants_toward_the_quota`, `trim_reports_open_grants_and_pins_as_over_quota_debt`, `trim_evicts_lru_unpinned_entries_down_to_the_quota` |
+| L2d, L2e: tạo texture bị từ chối sau khi đuổi (r5) | `creation_refused_after_eviction_keeps_the_table_and_reports_the_eviction` |
+| D31: bộ đếm cập nhật chờ đầy (r5) | `update_counter_at_its_limit_is_refused_before_make` |
 
 ### 4.2 Mô hình tham chiếu (T-ledger)
 
@@ -380,6 +432,35 @@ Khác hai mô hình cũ ở ba chỗ:
   trước khi có đối tượng, commit hoặc giải phóng sau khi có; đổi hồ sơ `MemoryLedger` rồi cắt cache;
   mất device xen kẽ (chỉ số submit đặt lại 50%); báo hoàn tất lộn xộn (30% từ device bất kỳ, không
   đơn điệu, không vượt tiến độ thật).
+
+**r5: đồng nhất thức L2 của ADR 0015 thành bất biến tự động.** Mô hình sở hữu thêm, mỗi cái một hàm
+viết từ chữ của ADR (không từ mã), và chủ ghi cache của mỗi grant và mục sống (không hỏi sổ):
+
+- `check_l2c_cache_held` (sau **mọi** bước): `held` của mỗi cache trong `MemoryLedger` = Σ byte mục
+  sống Giữ lại của cache + Σ tầng 3 của grant mở của cache, và `ResourceLedger::held_cache` báo cùng
+  giá trị;
+- `check_l2c_reserved_and_budget` (sau mọi bước): `reserved` = Σ tầng 1 của grant mở (grant chưa có
+  đối tượng, grant đã có đối tượng, texture còn chờ kết quả tạo); ngân sách hiệu lực là ngân sách mô
+  hình đã áp (M-8);
+- `check_failed_call` (L2a, L2e; sau mọi lời gọi không tạo grant: tạo texture lỗi, cấp lỗi, cập nhật,
+  cắt): không grant mới, tổng reservation không tăng, `used` không tăng, mỗi mục bị đuổi đếm một lần;
+- `check_dropped_grant` (L2b; thả hoặc `abort_before_object` một grant): `reserved`, CPU tạm và `held`
+  của **đúng** cache của nó giảm đúng phần của nó, mục sống, khoản chờ và cache khác không đổi;
+- `check_movements` (L2d; sau mọi lời gọi có thể đuổi): `held` chỉ đổi theo `E` và commit của bộ lọc
+  tái nhập; `reserved` chỉ theo grant của chính lời gọi và việc của bộ lọc; `pending_release` chỉ tăng
+  theo `E` và chỉ giảm tối đa bằng byte chủ đã nộp phiếu mà GPU đã xong theo mốc đã báo; ngân sách
+  không đổi trong lời gọi (`set_budget` hoãn);
+- `check_trim` (QĐ-14): nợ báo về = `held` L2c − hạn mức; còn nợ thì không còn mục sống nào của cache mà
+  bộ lọc cho đuổi, và nợ không lớn hơn byte của mục bị lọc, mục mới commit trong bộ lọc và grant mở.
+
+Thao tác mới: `set_budget` giảm (kể cả dưới `used`) hoặc tăng, kiểm không gì đổi trước khi áp;
+`apply_budget`, kiểm chỉ ngân sách đổi; đổi hồ sơ **và** áp lực của `MemoryLedger` (gồm `Hidden`,
+hạn mức `GpuLayer` về 0) rồi cắt. Các thao tác này chạy xen với grant mở và khoản chờ. Độ phủ được
+đếm qua 7 seed và khẳng định khác 0: ngân sách giảm, tăng, giảm dưới `used`, đặt khi có grant mở, khi
+có khoản chờ; cắt khi cache vượt hạn mức và có grant mở của nó; cắt có nợ; cắt có đuổi; lời gọi bị
+từ chối sau khi đã đuổi. Mô hình của sổ (`resource/ledger/tests.rs`): `Model::held_cache` theo L2c,
+`Model::trim` dùng nó và trả nợ, so với `TrimOutcome::pinned_over_quota` của sổ; `check` so thêm
+`ResourceLedger::held_cache` với L2c.
 
 ### 4.3 Đột biến (mutation check)
 
@@ -524,6 +605,45 @@ M29, M32 cùng N5, N8 trên mã cuối.
 | **N8** | `object_created` giữ thế hệ lúc cấp (D29) | KILLED | `an_object_created_after_device_loss_…`, `reference_model`, mô hình sở hữu |
 | **N9** | bộ lọc không kiểm lại: mục không được hỏi (mới commit trong lúc bộ lọc chạy) coi như được đuổi | KILLED | chỉ mô hình sở hữu (không có ca cố định riêng) |
 
+**r5: chạy lại cả 47 đột biến cũ (M1–M41, N1–N9) trên mã r5 và thêm 13 đột biến mới (R1–R10, cùng
+R1M, R1L, R3M chạy R1/R3 chỉ với một mô hình).** Script tạm `wpt1_r5_mutants.py` (không commit; là
+script r4 cộng các đột biến R; mọi chỗ đổi cũ còn khớp đúng một lần trên mã r5, kiểm bằng `--sites`).
+Lệnh mỗi đột biến như r3. Đối chứng: 87 passed, 0 failed, 2 ignored. Kết quả (60 đột biến): **53
+KILLED, 1 COMPILE_ERROR (M31, dự kiến), 6 SURVIVED: M32, N7 (dự kiến như r4), M35 (tương đương như r3),
+N9 (thụt lùi, đã sửa, dưới), R1L (dưới).**
+
+- **N9** sống ở lần chạy chính: ở r4 chỉ mô hình sở hữu bắt nó, và chỉ khi chuỗi ngẫu nhiên dựng được
+  ca "bộ lọc commit một grant của chính cache rồi lời gọi cần đuổi tới mục đó". Chuỗi r5 khác (thêm
+  thao tác) nên không còn ca đó. Thêm ca cố định `an_entry_committed_inside_the_filter_is_not_evicted_by_that_call`;
+  chạy lại N9 trên mã cuối: **KILLED** (đối chứng 88 passed).
+- **R1L** (R1 chỉ với mô hình của sổ) sống: chuỗi của mô hình đó không dựng được ca "cache có mục sống
+  `≤` hạn mức `<` mục sống + grant mở, và có mục đuổi được" ở lúc cắt. R1 vẫn bị giết bởi mô hình sở
+  hữu một mình (R1M, nhờ `check_l2c_cache_held` và `check_trim`) và bởi `trim_counts_open_grants_toward_the_quota`.
+  Chưa chỉnh mô hình của sổ để dựng ca này (mục 6).
+
+| # | Chỗ đổi (r5) | Kết quả | Test đỏ (trích; số test) |
+|---|---|---|---|
+| M1–M16, M18–M21, M24 | như r4 | KILLED cả 21 | như r4; test r5 giết thêm M5, M12, M15, M38, M39 (`creation_refused_after_eviction_…`, `trim_*`, `update_counter_…`) |
+| M25–M30, M33, M34, M36–M41 | như r4 | KILLED cả 14 | 11, 7, 15, 5, 3, 2, 4, 4, 3, 2, 8, 8, 2, 9 test |
+| M31 | `HeldGrant::commit -> Result` | COMPILE_ERROR (dự kiến) | `E0308` ở 3 chỗ gọi |
+| M32, N7 | bỏ tiêm lỗi ở các mô hình kèm lỗi tương ứng | SURVIVED (dự kiến, như r4) | 5 passed, 2 passed |
+| M35 | bỏ so id sổ của phiếu | SURVIVED: tương đương | như r3 |
+| N1–N6, N8 | như r4 | KILLED cả 7 | 5, 3, 2, 2, 7, 1, 3 test |
+| N9 | như r4 | SURVIVED lần chính; **KILLED** sau khi thêm ca cố định | `an_entry_committed_inside_the_filter_…` |
+| **R1** | `trim_cache` so hạn mức chỉ với mục sống (lỗi r5 #1) | KILLED | `trim_counts_open_grants_toward_the_quota`, mô hình sở hữu |
+| **R1M** | R1, chỉ chạy mô hình sở hữu | KILLED | mô hình sở hữu (bất biến tự động, không cần ca cố định) |
+| **R1L** | R1, chỉ chạy mô hình của sổ | SURVIVED | 1 passed (trên) |
+| **R2** | số liệu `held_cache` tính riêng, chỉ mục sống | KILLED | `reference_model`, hai test `trim_*`, mô hình sở hữu |
+| **R3** | `set_budget` áp ngay, không hoãn | KILLED | `set_budget_is_deferred_until_applied`, `reference_model`, mô hình sở hữu |
+| **R3M** | R3, chỉ chạy mô hình sở hữu | KILLED | mô hình sở hữu (`check_l2c_reserved_and_budget`, kiểm `set_budget` không đổi gì) |
+| **R4** | thả grant hoàn trả tầng 3 gấp đôi (L2b trừ sai phần) | KILLED | `reference_model`, mô hình sở hữu |
+| **R5** | thả grant không gỡ phần tầng 3 mở | KILLED | `reference_model`, mô hình sở hữu |
+| **R6** | commit/giải phóng grant không gỡ phần tầng 3 mở (đếm đôi) | KILLED | 5 test, gồm ba test `trim_*` |
+| **R7** | nợ cắt luôn 0 | KILLED | `trim_reports_open_grants_and_pins_…`, `reference_model`, mô hình sở hữu |
+| **R8** | cắt không dừng ở hạn mức | KILLED | `reference_model`, hai test `trim_*` (mô hình sở hữu không đoán sổ đuổi bao nhiêu) |
+| **R9** | `update` không kiểm bộ đếm trước `make` (lỗi r5 #3) | KILLED | `update_counter_at_its_limit_is_refused_before_make` |
+| **R10** | `apply_budget` không áp | KILLED | `set_budget_is_deferred_until_applied`, `reference_model`, mô hình sở hữu |
+
 Đột biến **tương đương** (không thể giết, đã kiểm bằng lập luận): bỏ nhánh `α = 255` hoặc `α = 0`
 của `premultiply`. Nhánh chung cho cùng kết quả: `(L·255 + 127) / 255 = L` và
 `encode[decode[c]] = c`; với `α = 0` thì mọi kênh bằng 0. Hai nhánh đó chỉ là đường tắt.
@@ -575,15 +695,18 @@ hồi 8 bit bằng tuyệt đối ở mọi mã.
   của `take_evictions` (WP-T2). Trường mới của `ResourceStats`/`Diagnostics` (`textures`,
   `texture_bytes`, `pending_release_bytes`, `images_skipped`) chưa thêm vì WP này giữ 0 thay đổi
   `pub` (WP-T2/T3).
-- QĐ-14 (`FramePins`, PL1, nợ `pinned_over_quota_bytes`) và chuyển mục pool `Frame → Retained` cuối
-  khung (đặt trước tầng 3 cho mục rảnh) thuộc WP-RT1. Đường đuổi đã nhận `&dyn Evictable`.
+- QĐ-14 (`FramePins`, PL1, đếm nợ `pinned_over_quota_bytes` vào `FrameStats`, trả nợ ngay khi pin
+  nhả) và chuyển mục pool `Frame → Retained` cuối khung (đặt trước tầng 3 cho mục rảnh) thuộc WP-RT1.
+  Đường đuổi đã nhận `&dyn Evictable`; r5: `trim_cache` đã báo nợ (`TrimOutcome::pinned_over_quota`,
+  D30), chưa ai đếm hay hẹn trả nó.
 - **Tầng 2 thuộc G2.5 sau khi M-4 được duyệt** (D4). Bảo trì tự hẹn lại (M-9) và cận thời điểm VRAM
   thật được trả (M-3) chưa cài; phương án lùi khi M-3 bị bác chưa cài.
 - Quy tắc "revision bão hoà là luôn không hợp lệ" ở phía cache lớp và damage chưa có người dùng
   (WP-RT1, WP-T3) (2.2).
 - ADR 0015 đã sửa trong PR này (sửa 6, chỉ ba chỗ lệch D15, D20, D21 và chữ ký 4.1; mục 3.5; sửa 7
-  ở r4: QĐ-4 gạch `ResourceGrant`/L2b và 4.1 phần `resource/`; mục 3.7). Chủ dự án cần duyệt sửa 6
-  và sửa 7 cùng PR.
+  ở r4: QĐ-4 gạch `ResourceGrant`/L2b và 4.1 phần `resource/`; mục 3.7; sửa 8 ở r5: 1.6 bước 3–5
+  và đường dẫn `resource/mod.rs`; mục 3.9). Chủ dự án cần duyệt sửa 6, 7 và 8 cùng PR. Nợ do grant mở
+  (D30) chưa có trong chữ của QĐ-14.
 - Phiếu bị bỏ mà không nộp thì byte nằm lại trong sổ mãi (đếm thừa). Chưa có cảnh báo debug cho
   trường hợp này.
 - r4 đổi hành vi (D25): texture tạo lỗi (OOM, validation, mất device) giữ byte tới khi ứng dụng huỷ
@@ -592,7 +715,10 @@ hồi 8 bit bằng tuyệt đối ở mọi mã.
   cấp), cần một đường có kiểu riêng mà r4 cố ý không có (PM yêu cầu `HeldGrant` không hoàn trả).
 - Hợp đồng của `make` (trả `Err` hoặc panic thì không để lại đối tượng GPU nào; đối tượng tạo rồi bỏ
   trong `make` phải chưa được submit) là giả định, không kiểm được ở WP này (WP-T2 cài `make` thật).
-- Mô hình sở hữu không đoán sổ đuổi mục nào; thứ tự thang và LRU do mô hình r3 so từng byte.
+- Mô hình sở hữu không đoán sổ đuổi mục nào; thứ tự thang và LRU do mô hình r3 so từng byte. r5:
+  mô hình của sổ không dựng được ca R1 (R1L sống, mục 4.3); ca đó do mô hình sở hữu và
+  `trim_counts_open_grants_toward_the_quota` giữ. Nợ do grant mở (D30) là quyết định ngoài chữ của
+  QĐ-14, chờ chủ dự án xem.
 - Ba bước sau khi đối tượng GPU tồn tại vẫn có kiểu `Result` nhưng không thể lỗi (bảng 3.4, đoạn cuối;
   r3 gọi là P12, P16, P18): tay cầm hay phiếu vừa kiểm trong cùng lời gọi có `&mut`. Không có test tiêm lỗi cho
   chúng vì không dựng được trạng thái đó qua API; nếu xảy ra thì sai về phía đếm thừa.
@@ -615,6 +741,28 @@ repo; script này nằm ngoài repo (**phụ thuộc môi trường ngoài repo*
 như nhau ở gốc repo trên bất kỳ máy Linux nào có toolchain của repo.
 
 Cục bộ ở r3 còn chạy `python -m unittest discover -s tools -p "test_*.py"` (126 test, OK).
+
+r5 (cục bộ: `cargo fmt --all`, `python tools/generate_codemap.py` rồi `--check` ("CODEMAP: khớp mã"),
+`python -m unittest discover -s tools -p "test_*.py"` (134 test, OK), `python tools/check_boundaries.py`
+(OK)). Trên home1:
+
+```sh
+# Test tái hiện, viết trước khi sửa, trên mã r4: 3 failed (mục 3.8; một do lỗi của chính test).
+cargo test -p macon-engine --lib --locked -- trim_counts_open_grants_toward_the_quota \
+  update_counter_at_its_limit creation_refused_after_eviction
+cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings \
+  && cargo test -p macon-engine --lib --locked -- resource:: graphics::texture   # 87 passed, 2 ignored
+cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings \
+  && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked \
+  && cargo test --workspace --locked -- --skip fixed_scene_stats_are_pinned \
+  && python3 tools/check_boundaries.py
+# REMOTE_EXIT=0: 37 dòng "test result", cả 37 "ok" (lib 584 passed, 6 ignored). check_boundaries: OK.
+# Chạy lại trên mã cuối (sau ca cố định N9): REMOTE_EXIT=0, 37/37 "ok", lib 585 passed, 6 ignored,
+# doctest 17 passed, check_boundaries: OK.
+python3 wpt1_r5_mutants.py           # script tạm: mục 4.3 (60 đột biến)
+cargo clippy --workspace --all-targets --locked -- -D warnings && python3 wpt1_r5_mutants.py N9 R1L
+# đối chứng 88 passed; N9 KILLED, R1L SURVIVED
+```
 
 r4 (cục bộ: `cargo fmt --all`, `python tools/generate_codemap.py` rồi `--check` ("CODEMAP: khớp mã"),
 `python -m unittest discover -s tools -p "test_*.py"` (126 test, OK)). Trên home1:
