@@ -482,7 +482,7 @@ fn would_grant_agrees_with_try_reserve_and_changes_nothing() {
     let mut rng = Rng::new(0x0015_0006);
     let (mut granted, mut denied) = (0, 0);
     for step in 0..4_000 {
-        if rng.next() % 10 == 0 {
+        if rng.next().is_multiple_of(10) {
             let profile = [
                 MemoryProfile::LowMemory,
                 MemoryProfile::Balanced,
@@ -491,7 +491,7 @@ fn would_grant_agrees_with_try_reserve_and_changes_nothing() {
             ledger.set_memory_profile(profile);
         }
         let i = (rng.next() % 2) as usize;
-        if rng.next() % 3 == 0 && held[i] > 0 {
+        if rng.next().is_multiple_of(3) && held[i] > 0 {
             let bytes = rng.next() % held[i] + 1;
             links[i].release(bytes);
             held[i] -= bytes;
