@@ -1,8 +1,13 @@
 //! Vẽ một lớp: dựng instance từ display list (hình, chữ, viewport lồng nhau), gộp lượt vẽ, ghi buffer
 //! và submit. Dùng chung cho bề mặt cửa sổ và vẽ offscreen.
+//!
+//! Damage (ADR 0017 QĐ-8, E-D1): ở lớp chính, mỗi lệnh vừa dựng instance báo biên các quad nó phát ra
+//! cho `DamageTracker` (qua `damage::quad_box`); cuối khung `Gpu::draw` tính damage so với khung trước
+//! và ghi vào `FrameStats`. Chỉ báo: cách vẽ không đổi.
 
 use std::time::Instant;
 
+use crate::damage::{FrameEnv, FrameEvents, PixelBox, quad_box, rect_raster_quad};
 use crate::display_list::{ClipShape, DisplayList, Primitive};
 use crate::geometry::Color;
 use crate::profile::add_ns;
@@ -28,6 +33,9 @@ struct LayerBuild<'a> {
     scale: f32,
     physical: (u32, u32),
     allow_viewports: bool,
+    /// Lớp chính ở mức đo có bộ đếm: báo biên quad cho `Gpu::damage`. Nội dung viewport không ghi
+    /// (viewport là khối nguyên, ADR 0017 QĐ-10).
+    records_damage: bool,
 }
 
 impl LayerBuild<'_> {
@@ -57,9 +65,36 @@ impl Gpu {
     ) -> bool {
         let started = self.times().then(Instant::now);
         let upload_before = self.work.upload_ns.unwrap_or(0);
-        self.text.reset_if_overflowed();
+        let atlas_reset = self.text.reset_if_overflowed();
+        let tracking = self.attempt_level.counts();
+        if tracking {
+            self.damage.begin();
+        } else {
+            // Không ghi ở mức `Off`: bản ghi cũ sẽ lệch, nên bỏ hẳn (khung ghi kế tiếp là toàn khung).
+            self.damage.forget();
+        }
+        let text_identity = text_system.as_deref().map(TextSystem::identity);
+        let drops_before = self.drop_mark();
         self.draw_layer(target, color, list, text_system, scale, physical, true);
         self.viewports.end_frame();
+        if tracking {
+            let events = FrameEvents {
+                atlas: atlas_reset || self.text.overflowed(),
+                dropped: self.drop_mark() != drops_before,
+            };
+            let env = FrameEnv::new(physical, scale, color, text_identity);
+            let damage = self.damage.finish(list, env, events);
+            self.work.add_damage(
+                damage.full.is_some(),
+                damage.rects.len(),
+                damage.px,
+                damage.duplicate_keys,
+            );
+            #[cfg(test)]
+            {
+                self.last_damage = damage;
+            }
+        }
         if let Some(started) = started {
             let upload = self
                 .work
@@ -100,6 +135,7 @@ impl Gpu {
             scale,
             physical,
             allow_viewports,
+            records_damage: allow_viewports && self.attempt_level.counts(),
         };
         self.add_list(&mut build, list, PixelRect::full(physical));
         let LayerBuild {
@@ -193,9 +229,18 @@ impl Gpu {
         }
     }
 
+    /// Báo một lệnh rời (hình, chữ, viewport) cho damage, với biên quad đã cắt theo clip (`None`: lệnh
+    /// không phát quad nào).
+    fn record_leaf(&mut self, build: &LayerBuild<'_>, ink: Option<PixelBox>) {
+        if build.records_damage {
+            self.damage.leaf(ink);
+        }
+    }
+
     /// Thêm các lệnh của `list` vào `build`, mỗi lệnh bị cắt bởi `clip` (giao của mọi clip cha, đã
-    /// nằm trong đích). Nhóm clip đệ quy với vùng giao nhỏ hơn.
+    /// nằm trong đích). Nhóm clip và segment đệ quy (nhóm clip với vùng giao nhỏ hơn).
     fn add_list(&mut self, build: &mut LayerBuild<'_>, list: &DisplayList, clip: PixelRect) {
+        let clip_box = clip.pixel_box();
         for primitive in list.iter() {
             self.work.primitives += 1;
             match primitive {
@@ -204,13 +249,14 @@ impl Gpu {
                     if self.headroom(here) < BYTES_PER_QUAD as u64 {
                         self.acct.diagnostics.rects_dropped += 1;
                         self.acct.diagnostics.over_budget += 1;
+                        self.record_leaf(build, None);
                         continue;
                     }
-                    write_floats(
-                        &rect_instance(rect, build.scale, build.physical),
-                        &mut build.rect_bytes,
-                    );
+                    let instance = rect_instance(rect, build.scale, build.physical);
+                    write_floats(&instance, &mut build.rect_bytes);
                     build.plan.push(BatchKind::Rect, 1, clip);
+                    let quad = [instance[0], instance[1], instance[2], instance[3]];
+                    self.record_leaf(build, quad_box(rect_raster_quad(quad), clip_box));
                 }
                 Primitive::Text(text) => {
                     // Gọi `draw` với `None` chỉ hợp lệ khi list không có chữ (người gọi đã kiểm).
@@ -236,6 +282,10 @@ impl Gpu {
                         build
                             .plan
                             .push(BatchKind::ColorGlyph, queued.color_glyphs, clip);
+                        let ink = queued.ink.and_then(|ink| ink.intersect(clip_box));
+                        self.record_leaf(build, ink);
+                    } else {
+                        self.record_leaf(build, None);
                     }
                 }
                 Primitive::Viewport(viewport) => {
@@ -251,6 +301,7 @@ impl Gpu {
                         self.core.device.limits().max_texture_dimension_2d,
                     ) else {
                         self.acct.diagnostics.viewports_skipped += 1;
+                        self.record_leaf(build, None);
                         continue;
                     };
                     let new_bytes = u64::from(size.0) * u64::from(size.1) * 4;
@@ -271,6 +322,7 @@ impl Gpu {
                     if !fits(self, here) {
                         self.acct.diagnostics.viewports_skipped += 1;
                         self.acct.diagnostics.over_budget += 1;
+                        self.record_leaf(build, None);
                         continue;
                     }
                     let slot = self.viewports.acquire(&self.core.device, size);
@@ -288,12 +340,13 @@ impl Gpu {
                         false,
                     );
                     self.acct.pending_instance -= reserved_here;
+                    let quad = [dst.0 as f32, dst.1 as f32, size.0 as f32, size.1 as f32];
                     write_floats(
                         &[
-                            dst.0 as f32,
-                            dst.1 as f32,
-                            size.0 as f32,
-                            size.1 as f32,
+                            quad[0],
+                            quad[1],
+                            quad[2],
+                            quad[3],
                             0.0,
                             0.0,
                             1.0,
@@ -311,6 +364,7 @@ impl Gpu {
                     );
                     build.viewport_slots.push(slot);
                     build.plan.push(BatchKind::Viewport, 1, clip);
+                    self.record_leaf(build, quad_box(quad, clip_box));
                 }
                 Primitive::Clip(group) => match group.shape() {
                     ClipShape::Rect(rect) => {
@@ -322,7 +376,15 @@ impl Gpu {
                     }
                 },
                 // Segment vẽ đúng như nội dung đặt tại chỗ: cùng clip, cùng thứ tự.
-                Primitive::Segment(segment) => self.add_list(build, segment.content(), clip),
+                Primitive::Segment(segment) => {
+                    if build.records_damage {
+                        self.damage.enter(segment, clip_box);
+                    }
+                    self.add_list(build, segment.content(), clip);
+                    if build.records_damage {
+                        self.damage.leave();
+                    }
+                }
             }
         }
     }

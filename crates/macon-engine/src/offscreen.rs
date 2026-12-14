@@ -325,6 +325,12 @@ impl OffscreenRenderer {
         (result, work)
     }
 
+    /// Damage của lần vẽ gần nhất có ghi damage (chỉ test: `FrameStats` chỉ có tổng).
+    #[cfg(test)]
+    pub(crate) fn last_damage(&self) -> crate::damage::Damage {
+        self.gpu.last_damage.clone()
+    }
+
     /// Đặt ngân sách tài nguyên TỔNG (xem [`ResourceBudget`]) cho các lần `render` sau.
     pub fn set_budget(&mut self, budget: ResourceBudget) {
         self.gpu.acct.budget = budget;
@@ -679,6 +685,180 @@ mod tests {
             r.attach_memory(&other).unwrap();
         });
         assert_eq!(renderer.resource_stats().viewport_textures, 0);
+    }
+
+    /// Bộ vẽ phần mềm, hoặc `None` (in `SKIPPED`) khi không có adapter và không đặt `MACON_REQUIRE_GPU`.
+    fn software_renderer() -> Option<OffscreenRenderer> {
+        match OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(true)) {
+            Ok(renderer) => Some(renderer),
+            Err(e @ Error::NoAdapter(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
+                eprintln!("SKIPPED: {e}");
+                None
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    /// E-D1 trên adapter thật: (1) damage của bộ vẽ GPU bằng đúng damage của mô hình CPU
+    /// (`gpu::damage_tests`), tức mô hình đi đúng đường của bộ vẽ; (2) mọi pixel khác nhau giữa hai ảnh
+    /// liên tiếp nằm trong damage của khung sau; (3) `FrameStats` báo đúng damage đó.
+    #[test]
+    fn offscreen_damage_covers_changed_pixels() {
+        use crate::damage::FrameEvents;
+        use crate::damage::model::{Rng, Scene};
+        use crate::gpu::damage_tests::{FONT, Model, Target, damage_mask};
+        let Some(mut renderer) = software_renderer() else {
+            return;
+        };
+        let mut system = TextSystem::with_font_data(FONT.to_vec()).unwrap();
+        let mut model = Model::default();
+        let scale = 1.25;
+        let (mut changed, mut partial) = (0_u64, 0_u64);
+        for seed in 0..6 {
+            let mut rng = Rng::new(1_000 + seed);
+            let mut scene = Scene::random(&mut rng, Size::new(120.0, 90.0), true);
+            let clear = if seed % 2 == 0 {
+                Color::BLACK
+            } else {
+                Color::rgb(0.9, 0.9, 0.8)
+            };
+            let mut prev: Option<Image> = None;
+            for step in 0..10 {
+                let op = if step == 0 {
+                    "đầu"
+                } else {
+                    scene.mutate(&mut rng)
+                };
+                let list = scene.list();
+                let image = renderer
+                    .render(&list, scene.size, scale, clear, Some(&mut system))
+                    .unwrap();
+                let damage = renderer.last_damage();
+                let at = format!("hạt {seed} bước {step} ({op})");
+                let target = Target {
+                    physical: (image.width, image.height),
+                    scale,
+                    clear,
+                };
+                let (cpu, _) =
+                    model.frame(&list, Some(&mut system), target, FrameEvents::default());
+                assert_eq!(damage, cpu, "{at}: damage GPU khác mô hình CPU");
+                let stats = renderer.last_frame_stats();
+                assert_eq!(
+                    (
+                        stats.full_redraw,
+                        stats.damage_rects as usize,
+                        stats.damage_px
+                    ),
+                    (damage.full.is_some(), damage.rects.len(), damage.px),
+                    "{at}: FrameStats"
+                );
+                let mask = damage_mask(&damage, (image.width, image.height))
+                    .unwrap_or_else(|e| panic!("{at}: {e}"));
+                if let Some(prev) = &prev {
+                    if damage.full.is_none() {
+                        partial += 1;
+                    }
+                    for y in 0..image.height {
+                        for x in 0..image.width {
+                            if prev.pixel(x, y) != image.pixel(x, y) {
+                                changed += 1;
+                                assert!(
+                                    mask[(y * image.width + x) as usize],
+                                    "{at}: pixel ({x}, {y}) đổi nhưng ngoài damage"
+                                );
+                            }
+                        }
+                    }
+                }
+                prev = Some(image);
+            }
+        }
+        // Không rỗng: có pixel đổi thật và có khung đi đường diff.
+        assert!(
+            changed > 0 && partial > 0,
+            "changed {changed}, partial {partial}"
+        );
+    }
+
+    /// Bảng QĐ-8, hàng "primitive bị bỏ" trên bộ vẽ thật: khung có hình bị bỏ vì ngân sách là toàn khung
+    /// (`Dropped`), khung sau nó cũng vậy (`PreviousDropped`), rồi trở lại đường diff.
+    #[test]
+    fn offscreen_damage_dropped_primitives_force_full_frames() {
+        use crate::damage::FullReason;
+        use crate::display_list::RectPrimitive;
+        use crate::geometry::{Point, Rect};
+        let Some(mut renderer) = software_renderer() else {
+            return;
+        };
+        let size = Size::new(16.0, 16.0);
+        let rect = RectPrimitive::new(
+            Rect::new(Point::new(2.0, 2.0), Size::new(4.0, 4.0)),
+            Color::WHITE,
+        );
+        let mut small = DisplayList::new();
+        small.push_rect(rect);
+        let draw = |renderer: &mut OffscreenRenderer, list: &DisplayList| {
+            let result = renderer.render(list, size, 1.0, Color::BLACK, None);
+            (result.is_ok(), renderer.last_damage().full)
+        };
+        assert_eq!(draw(&mut renderer, &small), (true, Some(FullReason::First)));
+        assert_eq!(draw(&mut renderer, &small), (true, None));
+        // Chừa khoảng 4 MiB instance sau atlas: 200 000 hình không vừa, phần vượt bị bỏ.
+        const MIB: u64 = 1024 * 1024;
+        renderer.set_budget(ResourceBudget::new(8 * MIB, 8 * MIB));
+        let mut big = DisplayList::new();
+        for _ in 0..200_000 {
+            big.push_rect(rect);
+        }
+        assert_eq!(
+            draw(&mut renderer, &big),
+            (false, Some(FullReason::Dropped))
+        );
+        assert!(renderer.resource_stats().diagnostics.rects_dropped > 0);
+        renderer.set_budget(ResourceBudget::default());
+        assert_eq!(
+            draw(&mut renderer, &small),
+            (true, Some(FullReason::PreviousDropped))
+        );
+        assert_eq!(draw(&mut renderer, &small), (true, None));
+        assert!(!renderer.last_frame_stats().full_redraw);
+    }
+
+    /// Q5 (chủ dự án): segment vẽ đúng như nội dung đặt tại chỗ. Ảnh của list có segment (lồng, trong
+    /// clip, trong viewport) giống hệt từng byte ảnh của bản trải phẳng (`model::flatten`, dựng bằng
+    /// `iter_flat`).
+    #[test]
+    fn offscreen_segments_render_like_flat_list() {
+        use crate::damage::model::{Rng, Scene, flatten};
+        use crate::gpu::damage_tests::FONT;
+        let Some(mut renderer) = software_renderer() else {
+            return;
+        };
+        let mut system = TextSystem::with_font_data(FONT.to_vec()).unwrap();
+        let mut with_segments = 0;
+        for seed in 0..10 {
+            let mut rng = Rng::new(2_000 + seed);
+            let mut scene = Scene::random(&mut rng, Size::new(120.0, 90.0), true);
+            for step in 0..3 {
+                if step > 0 {
+                    scene.mutate(&mut rng);
+                }
+                let list = scene.list();
+                let flat = flatten(&list);
+                if flat != list {
+                    with_segments += 1;
+                }
+                let mut draw = |list: &DisplayList| {
+                    renderer
+                        .render(list, scene.size, 1.5, Color::BLACK, Some(&mut system))
+                        .unwrap()
+                };
+                let (a, b) = (draw(&list), draw(&flat));
+                assert_eq!(a.max_channel_diff(&b), Some(0), "hạt {seed} bước {step}");
+            }
+        }
+        assert!(with_segments > 0, "không cảnh nào có segment");
     }
 
     #[test]

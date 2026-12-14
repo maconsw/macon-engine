@@ -7,10 +7,11 @@ use cosmic_text::CacheKey;
 
 use super::instance::{linear_rgba, write_floats};
 use super::pipeline::{create_textured_quad_pipeline, texture_sampler_layout};
+use crate::damage::{PixelBox, add_glyph_ink};
 use crate::display_list::TextPrimitive;
 use crate::resource::{BYTES_PER_QUAD, FLOATS_PER_QUAD};
-use crate::text::Raster;
 use crate::text::TextSystem;
+use crate::text::{PlacedGlyph, Raster};
 
 /// Cạnh atlas (pixel). Đầy thì xoá atlas và dựng lại ở khung sau.
 const ATLAS_SIZE: u32 = 2048;
@@ -102,10 +103,42 @@ pub(crate) struct Queued {
     pub(crate) color_glyphs: u32,
     /// Số glyph/ký tự bỏ vì ngân sách instance (đã cộng vào `glyphs_dropped`).
     pub(crate) over_budget: u64,
+    /// Biên pixel (chưa cắt clip) của mọi quad glyph đã ghi, theo `damage::quad_box`; `None` nếu không
+    /// ghi quad nào.
+    pub(crate) ink: Option<PixelBox>,
 }
 
 /// Giới hạn |toạ độ| pixel của gốc chữ (nhỏ hơn nhiều `i32::MAX`, chừa chỗ cho vị trí glyph).
 const COORD_LIMIT: f32 = 1.0e9;
+
+/// Gốc hộp chữ theo pixel vật lý (làm tròn, chặn trong `±COORD_LIMIT`); `None` nếu không hữu hạn (không vẽ).
+pub(super) fn text_origin(text: &TextPrimitive, scale: f32) -> Option<(i32, i32)> {
+    let (x, y) = (text.origin.x * scale, text.origin.y * scale);
+    if !x.is_finite() || !y.is_finite() {
+        return None;
+    }
+    // Chặn để cộng với vị trí glyph không tràn i32; chữ ở xa thế này nằm ngoài khung dù sao.
+    Some((
+        x.round().clamp(-COORD_LIMIT, COORD_LIMIT) as i32,
+        y.round().clamp(-COORD_LIMIT, COORD_LIMIT) as i32,
+    ))
+}
+
+/// Quad `[x, y, rộng, cao]` (pixel vật lý) của một glyph: gốc chữ + vị trí bút + lệch của ảnh glyph
+/// (`left`, `top`, cỡ ảnh). Một định nghĩa cho cả instance ghi lên GPU lẫn biên damage.
+pub(super) fn glyph_quad(
+    origin: (i32, i32),
+    glyph: &PlacedGlyph,
+    (left, top): (i32, i32),
+    (width, height): (u32, u32),
+) -> [f32; 4] {
+    [
+        (origin.0 + glyph.x + left) as f32,
+        (origin.1 + glyph.y - top) as f32,
+        width as f32,
+        height as f32,
+    ]
+}
 
 /// Số mục tối đa của cache glyph trước khi bị xoá ở đầu khung kế tiếp.
 const MAX_CACHE_ENTRIES: usize = 4096;
@@ -249,11 +282,12 @@ impl TextRenderer {
         self.slots.len()
     }
 
-    /// Đầu khung: nếu atlas từng đầy thì xoá để dựng lại từ đầu.
-    pub(crate) fn reset_if_overflowed(&mut self) {
+    /// Đầu khung: nếu atlas từng đầy thì xoá để dựng lại từ đầu. Trả `true` nếu đã xoá.
+    pub(crate) fn reset_if_overflowed(&mut self) -> bool {
         // Glyph rỗng (khoảng trắng...) cũng được nhớ nên cache có thể phình dù atlas còn chỗ (vd.
         // cỡ chữ đổi liên tục): vượt ngưỡng thì dựng lại từ đầu.
-        if self.atlas_full || self.slots.len() >= MAX_CACHE_ENTRIES {
+        let reset = self.atlas_full || self.slots.len() >= MAX_CACHE_ENTRIES;
+        if reset {
             self.atlas_full = false;
             self.packer.reset();
             if let Some(atlas) = &mut self.color_atlas {
@@ -262,6 +296,7 @@ impl TextRenderer {
             self.slots.clear();
             self.unsupported.clear();
         }
+        reset
     }
 
     /// Cuối khung: atlas có hết chỗ trong khung này không. Nếu có, khung này thiếu glyph và cần vẽ
@@ -291,6 +326,7 @@ impl TextRenderer {
             glyphs: 0,
             color_glyphs: 0,
             over_budget: 0,
+            ink: None,
         };
         self.over_budget = 0;
         // Cache đã đầy trong khung này: mọi glyph mới đằng nào cũng bị bỏ, nên khỏi dàn chữ (đắt:
@@ -300,17 +336,14 @@ impl TextRenderer {
             self.texts_skipped += 1;
             return none;
         }
-        let (x, y) = (text.origin.x * scale, text.origin.y * scale);
-        if !x.is_finite() || !y.is_finite() {
+        let Some(origin) = text_origin(text, scale) else {
             return none;
-        }
-        // Chặn để cộng với vị trí glyph không tràn i32; chữ ở xa thế này nằm ngoài khung dù sao.
-        let origin_x = x.round().clamp(-COORD_LIMIT, COORD_LIMIT) as i32;
-        let origin_y = y.round().clamp(-COORD_LIMIT, COORD_LIMIT) as i32;
+        };
         let color = linear_rgba(text.color);
         let atlas = ATLAS_SIZE as f32;
         let mut count = 0;
         let mut color_count = 0;
+        let mut ink = None;
         // Ngân sách: mỗi glyph tối đa một instance, nên không cần dàn nhiều ký tự hơn số instance còn
         // được ghi. Cắt chuỗi ở ranh giới ký tự trước khi dàn (dàn chuỗi 1e6 ký tự tốn hàng trăm MB).
         // Chỗ GPU và chỗ CPU tách riêng: atlas màu (nếu được tạo giữa chừng, xem `slot`) chỉ trừ vào chỗ GPU.
@@ -355,11 +388,18 @@ impl TextRenderer {
             } else {
                 (color, atlas)
             };
+            let dst = glyph_quad(
+                origin,
+                glyph,
+                (slot.left, slot.top),
+                (slot.width, slot.height),
+            );
+            add_glyph_ink(&mut ink, dst);
             let quad: [f32; FLOATS_PER_QUAD] = [
-                (origin_x + glyph.x + slot.left) as f32,
-                (origin_y + glyph.y - slot.top) as f32,
-                slot.width as f32,
-                slot.height as f32,
+                dst[0],
+                dst[1],
+                dst[2],
+                dst[3],
                 slot.x as f32 / atlas,
                 slot.y as f32 / atlas,
                 (slot.x + slot.width) as f32 / atlas,
@@ -387,6 +427,7 @@ impl TextRenderer {
             glyphs: count,
             color_glyphs: color_count,
             over_budget,
+            ink,
         }
     }
 

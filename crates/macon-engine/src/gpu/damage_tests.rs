@@ -1,0 +1,1009 @@
+//! Mô hình CPU tham chiếu của damage (chỉ test; ADR 0017 QĐ-8, WP E-D1).
+//!
+//! `Walk` duyệt list theo đúng đường của `Gpu::add_list` và gọi CÙNG các hàm hình học của bộ vẽ
+//! (`rect_instance`, `rect_raster_quad`, `text_origin`, `glyph_quad`, `viewport_placement`,
+//! `PixelRect::from_clip`, `quad_box`, `add_glyph_ink`), nên damage nó tính phải bằng đúng damage của bộ
+//! vẽ GPU (test `offscreen_damage_*` so hai bên trên adapter thật).
+//!
+//! Oracle "lưới ô": mỗi pixel giữ mã băm của nền (màu xoá) gập với mã của từng lệnh phủ pixel đó theo thứ
+//! tự vẽ. Lệnh phủ pixel khi tâm pixel nằm trong quad GPU rasterize (hình: quad đã nới vùng khử răng
+//! cưa; glyph: cả quad ảnh glyph; viewport: quad blit), trong scissor. Mã của lệnh gồm mọi thứ quyết định
+//! màu nó vẽ (chính primitive, `scale`, và với chữ/viewport cả `(mã hệ thống chữ, thế hệ chữ)`). Hai khung
+//! khác mã ở một pixel thì ảnh vẽ toàn bộ CÓ THỂ khác ở đó; khác cỡ đích thì mọi pixel coi là khác. Damage
+//! phải phủ mọi pixel như vậy (`check`).
+
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::Arc;
+use std::time::Instant;
+
+use cosmic_text::CacheKey;
+
+use crate::damage::model::{Rng, Scene};
+use crate::damage::{
+    Damage, DamageTracker, FrameEnv, FrameEvents, FullReason, MUTATION, Mutation, PixelBox,
+    add_glyph_ink, quad_box, rect_raster_quad,
+};
+use crate::display_list::{
+    ClipGroup, ClipShape, DisplayList, Primitive, RectPrimitive, SegmentKey, SegmentPrimitive,
+    TextPrimitive, ViewportPrimitive,
+};
+use crate::geometry::{Color, Point, Rect, Size};
+use crate::text::{Raster, TextStyle, TextSystem};
+
+use super::clip::PixelRect;
+use super::instance::rect_instance;
+use super::target::viewport_placement;
+use super::text_render::{glyph_quad, text_origin};
+
+/// Font cố định cho chữ của mô hình (không phụ thuộc font hệ thống).
+pub(crate) const FONT: &[u8] = include_bytes!("../../tests/fonts/BeVietnamPro-Regular.ttf");
+/// Font thứ hai: hệ thống chữ khác, hoặc nạp thêm để đổi thế hệ chữ.
+const OTHER_FONT: &[u8] = include_bytes!("../../tests/fonts/MaconTestPrimary.ttf");
+
+/// Giới hạn cỡ texture viewport của mô hình (mặc định của wgpu; cảnh test nhỏ hơn nhiều).
+const MAX_DIMENSION: u32 = 8192;
+
+/// Đích, tỉ lệ và màu xoá của một khung.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Target {
+    pub(crate) physical: (u32, u32),
+    pub(crate) scale: f32,
+    pub(crate) clear: Color,
+}
+
+/// Ảnh "lưới ô" của một khung: mã băm mỗi pixel.
+pub(crate) struct Grid {
+    size: (u32, u32),
+    cells: Vec<u64>,
+}
+
+/// Vùng pixel một lệnh phủ (đã cắt scissor) và mã của lệnh.
+type Cover = (PixelBox, u64);
+
+/// Lệch `(left, top)` và cỡ ảnh của một glyph.
+type GlyphBox = ((i32, i32), (u32, u32));
+
+fn hash_of(value: impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Pixel có tâm nằm trong quad `[x, y, rộng, cao]` (luật rasterize), cắt theo `scissor`.
+fn raster_pixels(quad: [f32; 4], scissor: PixelBox) -> Option<PixelBox> {
+    assert!(
+        quad.iter().all(|v| v.is_finite()),
+        "cảnh test không sinh toạ độ không hữu hạn: {quad:?}"
+    );
+    let [x, y, w, h] = quad;
+    let edge = |v: f32| (v - 0.5).ceil() as i64;
+    PixelBox::new(edge(x), edge(y), edge(x + w), edge(y + h))?.intersect(scissor)
+}
+
+/// Bộ vẽ CPU tham chiếu: bản ghi damage riêng và cache ảnh glyph.
+#[derive(Default)]
+pub(crate) struct Model {
+    pub(crate) tracker: DamageTracker,
+    glyphs: HashMap<((u64, u64), CacheKey), Option<GlyphBox>>,
+}
+
+impl Model {
+    /// "Vẽ" `list` lên `target`: damage so với khung trước của mô hình, và lưới ô của khung.
+    pub(crate) fn frame(
+        &mut self,
+        list: &DisplayList,
+        text: Option<&mut TextSystem>,
+        target: Target,
+        events: FrameEvents,
+    ) -> (Damage, Grid) {
+        let identity = text.as_deref().map(TextSystem::identity);
+        let mut covers = Vec::new();
+        self.tracker.begin();
+        Walk {
+            tracker: Some(&mut self.tracker),
+            text,
+            identity,
+            glyphs: &mut self.glyphs,
+            target,
+            covers: Some(&mut covers),
+        }
+        .list(list, PixelRect::full(target.physical));
+        let env = FrameEnv::new(target.physical, target.scale, target.clear, identity);
+        let damage = self.tracker.finish(list, env, events);
+        (damage, Grid::paint(target, &covers))
+    }
+}
+
+/// Một lượt duyệt list, đúng thứ tự và đúng nhánh như `Gpu::add_list` (lớp chính, không giới hạn ngân
+/// sách). `tracker = None`: chỉ dựng hình học (mốc so sánh của bench).
+struct Walk<'a> {
+    tracker: Option<&'a mut DamageTracker>,
+    text: Option<&'a mut TextSystem>,
+    identity: Option<(u64, u64)>,
+    glyphs: &'a mut HashMap<((u64, u64), CacheKey), Option<GlyphBox>>,
+    target: Target,
+    covers: Option<&'a mut Vec<Cover>>,
+}
+
+impl Walk<'_> {
+    fn leaf(&mut self, ink: Option<PixelBox>) {
+        if let Some(tracker) = self.tracker.as_deref_mut() {
+            tracker.leaf(ink);
+        }
+    }
+
+    fn cover(&mut self, quad: [f32; 4], scissor: PixelBox, id: impl FnOnce() -> u64) {
+        if let Some(covers) = self.covers.as_deref_mut()
+            && let Some(area) = raster_pixels(quad, scissor)
+        {
+            covers.push((area, id()));
+        }
+    }
+
+    fn list(&mut self, list: &DisplayList, clip: PixelRect) {
+        let scissor = clip.pixel_box();
+        let scale = self.target.scale;
+        for primitive in list.iter() {
+            match primitive {
+                Primitive::Rect(rect) => {
+                    let instance = rect_instance(rect, scale, self.target.physical);
+                    let quad =
+                        rect_raster_quad([instance[0], instance[1], instance[2], instance[3]]);
+                    self.cover(quad, scissor, || {
+                        hash_of((0_u8, scale.to_bits(), format!("{rect:?}")))
+                    });
+                    self.leaf(quad_box(quad, scissor));
+                }
+                Primitive::Text(text) => {
+                    let ink = self.text(text, scissor);
+                    self.leaf(ink.and_then(|ink| ink.intersect(scissor)));
+                }
+                Primitive::Viewport(viewport) => {
+                    let Some((dst, size)) =
+                        viewport_placement(&viewport.rect, scale, MAX_DIMENSION)
+                    else {
+                        self.leaf(None);
+                        continue;
+                    };
+                    let quad = [dst.0 as f32, dst.1 as f32, size.0 as f32, size.1 as f32];
+                    let identity = self.identity;
+                    self.cover(quad, scissor, || {
+                        hash_of((2_u8, scale.to_bits(), identity, format!("{viewport:?}")))
+                    });
+                    self.leaf(quad_box(quad, scissor));
+                }
+                Primitive::Clip(group) => {
+                    let ClipShape::Rect(rect) = group.shape();
+                    if let Some(inner) = clip.intersect(PixelRect::from_clip(rect, scale)) {
+                        self.list(group.content(), inner);
+                    }
+                }
+                Primitive::Segment(segment) => {
+                    if let Some(tracker) = self.tracker.as_deref_mut() {
+                        tracker.enter(segment, scissor);
+                    }
+                    self.list(segment.content(), clip);
+                    if let Some(tracker) = self.tracker.as_deref_mut() {
+                        tracker.leave();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Như `TextRenderer::queue_text`: biên (chưa cắt clip) các quad glyph có ảnh.
+    fn text(&mut self, text: &TextPrimitive, scissor: PixelBox) -> Option<PixelBox> {
+        let scale = self.target.scale;
+        let identity = self.identity?;
+        let system = self.text.as_deref_mut()?;
+        let origin = text_origin(text, scale)?;
+        let spans = crate::text::spans_for_draw(&text.text, &text.spans);
+        let placed = system.layout_spans(&text.text, &text.style, &spans, scale);
+        let mut ink = None;
+        for (index, glyph) in placed.iter().enumerate() {
+            let cached = *self
+                .glyphs
+                .entry((identity, glyph.key))
+                .or_insert_with(|| match system.rasterize(glyph.key) {
+                    Raster::Mask(bitmap) | Raster::Color(bitmap) => {
+                        Some(((bitmap.left, bitmap.top), (bitmap.width, bitmap.height)))
+                    }
+                    Raster::Empty | Raster::Unsupported => None,
+                });
+            let Some((offset, size)) = cached else {
+                continue;
+            };
+            let dst = glyph_quad(origin, glyph, offset, size);
+            add_glyph_ink(&mut ink, dst);
+            if let Some(covers) = self.covers.as_deref_mut()
+                && let Some(area) = raster_pixels(dst, scissor)
+            {
+                let id = hash_of((1_u8, scale.to_bits(), identity, format!("{text:?}"), index));
+                covers.push((area, id));
+            }
+        }
+        ink
+    }
+}
+
+impl Grid {
+    fn paint(target: Target, covers: &[Cover]) -> Self {
+        let (w, h) = target.physical;
+        let background = hash_of((3_u8, format!("{:?}", target.clear)));
+        let mut cells = vec![background; w as usize * h as usize];
+        if let Some(frame) = PixelBox::full(target.physical) {
+            for &(area, id) in covers {
+                let Some(area) = area.intersect(frame) else {
+                    continue;
+                };
+                for y in area.y0..area.y1 {
+                    for x in area.x0..area.x1 {
+                        let cell = &mut cells[y as usize * w as usize + x as usize];
+                        *cell = hash_of((*cell, id));
+                    }
+                }
+            }
+        }
+        Self {
+            size: target.physical,
+            cells,
+        }
+    }
+}
+
+/// Mặt nạ pixel của `damage` trên đích `size`; lỗi nếu có hình ra ngoài đích hoặc `px` sai.
+pub(crate) fn damage_mask(damage: &Damage, size: (u32, u32)) -> Result<Vec<bool>, String> {
+    let (w, h) = (i64::from(size.0), i64::from(size.1));
+    let mut mask = vec![false; (w * h) as usize];
+    for r in &damage.rects {
+        if r.x0 < 0 || r.y0 < 0 || r.x1 > w || r.y1 > h {
+            return Err(format!("hình damage {r:?} ra ngoài đích {size:?}"));
+        }
+        for y in r.y0..r.y1 {
+            for x in r.x0..r.x1 {
+                mask[(y * w + x) as usize] = true;
+            }
+        }
+    }
+    let covered = mask.iter().filter(|&&m| m).count() as u64;
+    if covered != damage.px {
+        return Err(format!(
+            "damage.px = {} nhưng hợp các hình phủ {covered} pixel",
+            damage.px
+        ));
+    }
+    Ok(mask)
+}
+
+/// Kiểm damage của khung `now` so với khung `before`: mọi pixel khác mã nằm trong damage, `px` đúng.
+/// Trả số pixel khác mã.
+pub(crate) fn check(before: &Grid, now: &Grid, damage: &Damage) -> Result<u64, String> {
+    let mask = damage_mask(damage, now.size)?;
+    let total = now.cells.len() as u64;
+    if before.size != now.size {
+        if damage.full.is_none() || damage.px != total {
+            return Err(format!(
+                "đổi cỡ {:?} -> {:?} mà damage không phải toàn khung ({:?}, {} px)",
+                before.size, now.size, damage.full, damage.px
+            ));
+        }
+        return Ok(total);
+    }
+    let w = now.size.0 as usize;
+    let mut changed = 0;
+    for (i, (a, b)) in before.cells.iter().zip(&now.cells).enumerate() {
+        if a != b {
+            changed += 1;
+            if !mask[i] {
+                return Err(format!(
+                    "pixel ({}, {}) đổi nhưng ngoài damage ({:?}, {} hình, {} px)",
+                    i % w,
+                    i / w,
+                    damage.full,
+                    damage.rects.len(),
+                    damage.px
+                ));
+            }
+        }
+    }
+    Ok(changed)
+}
+
+/// Đặt đột biến cho luồng này tới khi bị huỷ.
+pub(crate) struct Mutated;
+
+impl Mutated {
+    pub(crate) fn set(mutation: Mutation) -> Self {
+        MUTATION.with(|m| m.set(mutation));
+        Self
+    }
+}
+
+impl Drop for Mutated {
+    fn drop(&mut self) {
+        MUTATION.with(|m| m.set(Mutation::None));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Dựng list cho bảng tất định.
+
+fn rect(x: f32, y: f32, w: f32, h: f32, fill: Color) -> Primitive {
+    Primitive::Rect(RectPrimitive::new(
+        Rect::new(Point::new(x, y), Size::new(w, h)),
+        fill,
+    ))
+}
+
+fn list(items: Vec<Primitive>) -> DisplayList {
+    let mut list = DisplayList::new();
+    for item in items {
+        list.push(item);
+    }
+    list
+}
+
+fn seg(key: u64, items: Vec<Primitive>) -> Primitive {
+    Primitive::Segment(SegmentPrimitive::new(SegmentKey(key), list(items)))
+}
+
+fn clip(x: f32, y: f32, w: f32, h: f32, items: Vec<Primitive>) -> Primitive {
+    let shape = ClipShape::Rect(Rect::new(Point::new(x, y), Size::new(w, h)));
+    Primitive::Clip(ClipGroup::new(shape, list(items)).expect("clip hợp lệ"))
+}
+
+fn viewport(x: f32, y: f32, w: f32, h: f32, items: Vec<Primitive>) -> Primitive {
+    Primitive::Viewport(ViewportPrimitive::new(
+        Rect::new(Point::new(x, y), Size::new(w, h)),
+        Color::BLACK,
+        list(items),
+    ))
+}
+
+fn text(x: f32, y: f32, s: &str, color: Color) -> Primitive {
+    Primitive::Text(TextPrimitive::new(
+        Point::new(x, y),
+        s,
+        color,
+        TextStyle::new(14.0),
+    ))
+}
+
+const RED: Color = Color::rgb(0.9, 0.1, 0.1);
+const GREEN: Color = Color::rgb(0.1, 0.8, 0.2);
+const BLUE: Color = Color::rgb(0.1, 0.2, 0.9);
+
+const TARGET: Target = Target {
+    physical: (100, 100),
+    scale: 1.0,
+    clear: Color::BLACK,
+};
+
+/// Hai khung liên tiếp trên một mô hình mới; kiểm oracle rồi trả damage của khung sau.
+fn two_frames(
+    before: &DisplayList,
+    after: &DisplayList,
+    mut text: Option<&mut TextSystem>,
+) -> Result<Damage, String> {
+    let mut model = Model::default();
+    let none = FrameEvents::default();
+    let (_, first) = model.frame(before, text.as_deref_mut(), TARGET, none);
+    let (damage, second) = model.frame(after, text, TARGET, none);
+    check(&first, &second, &damage)?;
+    Ok(damage)
+}
+
+/// Bảng QĐ-8 (đường diff): mỗi dòng là `(tên, khung trước, khung sau, damage_px kỳ vọng)`.
+/// Hình `x, y, w, h` nguyên ở `scale` 1: quad rasterize nới 1 px (`RECT_AA_PX`), biên nới thêm 1 px
+/// (`PAD_PX`), nên hình 20x20 có biên 24x24 = 576 px.
+fn diff_table() -> Vec<(&'static str, DisplayList, DisplayList, u64)> {
+    let a = || rect(10.0, 10.0, 20.0, 20.0, RED);
+    let a_green = || rect(10.0, 10.0, 20.0, 20.0, GREEN);
+    let a_moved = || rect(50.0, 10.0, 20.0, 20.0, RED);
+    // Chồng lên `a` ở [20, 30)².
+    let over = || rect(20.0, 20.0, 20.0, 20.0, BLUE);
+    let b = || rect(50.0, 60.0, 20.0, 20.0, BLUE);
+    let base = list(vec![seg(1, vec![a()])]);
+    let nested = |c: Color| {
+        list(vec![seg(
+            3,
+            vec![
+                rect(60.0, 10.0, 20.0, 20.0, BLUE),
+                seg(4, vec![rect(60.0, 60.0, 20.0, 20.0, c)]),
+            ],
+        )])
+    };
+    let clipped = |w: f32| {
+        list(vec![clip(
+            0.0,
+            50.0,
+            w,
+            w,
+            vec![seg(2, vec![rect(10.0, 60.0, 20.0, 20.0, BLUE)])],
+        )])
+    };
+    let in_viewport = |c: Color| {
+        list(vec![viewport(
+            10.0,
+            10.0,
+            30.0,
+            20.0,
+            vec![seg(7, vec![rect(0.0, 0.0, 5.0, 5.0, c)])],
+        )])
+    };
+    let hidden = |c: Color| {
+        list(vec![clip(
+            200.0,
+            200.0,
+            10.0,
+            10.0,
+            vec![seg(1, vec![rect(200.0, 200.0, 5.0, 5.0, c)])],
+        )])
+    };
+    let twins = |c: Color| {
+        list(vec![
+            seg(9, vec![a()]),
+            seg(9, vec![rect(50.0, 10.0, 20.0, 20.0, c)]),
+        ])
+    };
+    vec![
+        ("không đổi (cùng Arc)", base.clone(), base.clone(), 0),
+        (
+            "dựng lại cùng nội dung (Arc mới)",
+            base.clone(),
+            list(vec![seg(1, vec![a()])]),
+            0,
+        ),
+        ("thêm segment", DisplayList::new(), base.clone(), 576),
+        ("xoá segment", base.clone(), DisplayList::new(), 576),
+        (
+            "đổi màu trong segment",
+            base.clone(),
+            list(vec![seg(1, vec![a_green()])]),
+            576,
+        ),
+        (
+            "dời trong segment: cũ ∪ mới",
+            base.clone(),
+            list(vec![seg(1, vec![a_moved()])]),
+            1152,
+        ),
+        (
+            "đổi thứ tự hai segment chồng nhau",
+            list(vec![seg(1, vec![a()]), seg(2, vec![over()])]),
+            list(vec![seg(2, vec![over()]), seg(1, vec![a()])]),
+            576,
+        ),
+        (
+            "lồng: chỉ segment trong cùng đổi",
+            nested(RED),
+            nested(GREEN),
+            576,
+        ),
+        // Biên [8, 30)² ∩ clip cũ, [8, 25)² ∩ clip mới (dịch theo y): hợp = 22 x 22.
+        ("đổi clip của segment", clipped(30.0), clipped(25.0), 484),
+        (
+            "dời segment so với phần rời (hình chồng)",
+            list(vec![over(), seg(1, vec![a()])]),
+            list(vec![seg(1, vec![a()]), over()]),
+            576,
+        ),
+        // Phần rời của một mức có MỘT biên (hộp bao mọi lệnh rời của mức): [18, 42)² ∪ [48, 72)x[58, 82)
+        // = [18, 72)x[18, 82), dù chỉ một hình đổi (thô, chưa tách theo lệnh).
+        (
+            "phần rời đổi: hộp bao phần rời của mức",
+            list(vec![over(), seg(1, vec![a()]), b()]),
+            list(vec![
+                rect(20.0, 20.0, 20.0, 20.0, GREEN),
+                seg(1, vec![a()]),
+                b(),
+            ]),
+            54 * 64,
+        ),
+        // Viewport 30x20 tại (10, 10): blit quad nới 1 px = 32 x 22.
+        (
+            "segment trong viewport: cả viewport",
+            in_viewport(RED),
+            in_viewport(GREEN),
+            704,
+        ),
+        (
+            "segment trong clip ngoài khung",
+            hidden(RED),
+            hidden(GREEN),
+            0,
+        ),
+        (
+            "khoá trùng, dãy khoá giữ nguyên: ghép vị trí",
+            twins(BLUE),
+            twins(GREEN),
+            576,
+        ),
+    ]
+}
+
+#[test]
+fn diff_table_matches_expected_damage_and_covers_changed_cells() {
+    for (name, before, after, expected) in diff_table() {
+        let damage = two_frames(&before, &after, None).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(damage.full, None, "{name}");
+        assert_eq!(damage.px, expected, "{name}: {damage:?}");
+    }
+}
+
+/// Chữ: biên là các quad glyph đã phát (gồm phần tràn hộp bố cục), không rỗng, và phủ pixel đổi.
+#[test]
+fn text_damage_is_the_glyph_ink() {
+    let mut system = TextSystem::with_font_data(FONT.to_vec()).expect("font");
+    let before = list(vec![seg(1, vec![text(10.0, 10.0, "Ệ ỗ jgy", RED)])]);
+    let after = list(vec![seg(1, vec![text(10.0, 10.0, "Ệ ỗ jgy", GREEN)])]);
+    let damage = two_frames(&before, &after, Some(&mut system)).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!((damage.full, damage.rects.len()), (None, 1));
+    assert!(damage.px > 0);
+    // Chữ toàn khoảng trắng không phát quad: không damage.
+    let blank = |c| list(vec![seg(1, vec![text(10.0, 10.0, "   ", c)])]);
+    let damage = two_frames(&blank(RED), &blank(GREEN), Some(&mut system)).expect("oracle");
+    assert_eq!(damage.px, 0);
+}
+
+/// Khoá trùng khi dãy khoá đổi: toàn khung, đếm khoá trùng ở cả khung trước lẫn khung này.
+#[test]
+fn duplicate_keys_force_a_full_frame_when_keys_must_be_matched() {
+    let a = || rect(10.0, 10.0, 20.0, 20.0, RED);
+    let before = list(vec![seg(9, vec![a()]), seg(9, vec![a()])]);
+    let after = list(vec![
+        seg(9, vec![a()]),
+        seg(9, vec![a()]),
+        seg(1, vec![a()]),
+    ]);
+    let damage = two_frames(&before, &after, None).expect("oracle");
+    assert_eq!(damage.full, Some(FullReason::DuplicateKeys));
+    assert_eq!((damage.px, damage.duplicate_keys), (10_000, 2));
+    // Cảnh ngẫu nhiên có khoá trùng (cùng đường dựng như mô hình ngẫu nhiên).
+    let mut rng = Rng::new(5);
+    let mut scene = Scene::random(&mut rng, Size::new(100.0, 100.0), false);
+    let mut model = Model::default();
+    let none = FrameEvents::default();
+    model.frame(&scene.list(), None, TARGET, none);
+    scene.push_duplicate_keys();
+    let (damage, _) = model.frame(&scene.list(), None, TARGET, none);
+    assert_eq!(damage.full, Some(FullReason::DuplicateKeys));
+    assert_eq!(damage.duplicate_keys, 1);
+}
+
+/// Bảng toàn khung (QĐ-8) cho điều kiện thuộc môi trường khung: đổi cỡ, scale, màu xoá, hệ thống chữ,
+/// thế hệ chữ; cùng thứ tự ưu tiên. Mỗi dòng cũng chạy với đột biến bỏ điều kiện đó: oracle phải đỏ.
+#[test]
+fn environment_changes_force_full_frames_and_ignoring_them_is_caught() {
+    let content = list(vec![
+        text(5.0, 5.0, "Tiếng Việt", BLUE),
+        seg(1, vec![rect(10.0, 40.0, 20.0, 20.0, RED)]),
+    ]);
+    let none = FrameEvents::default();
+    let at = |physical, scale, clear| Target {
+        physical,
+        scale,
+        clear,
+    };
+    let base = at((100, 100), 1.0, Color::BLACK);
+    // (tên, đích sau, đổi hệ thống chữ, nạp thêm font, lý do kỳ vọng, chỉ một điều kiện đổi)
+    let cases = [
+        ("không đổi", base, false, false, None, true),
+        (
+            "đổi cỡ",
+            at((101, 100), 1.0, Color::BLACK),
+            false,
+            false,
+            Some(FullReason::Resized),
+            true,
+        ),
+        (
+            "đổi scale",
+            at((100, 100), 1.5, Color::BLACK),
+            false,
+            false,
+            Some(FullReason::Scale),
+            true,
+        ),
+        (
+            "đổi màu xoá",
+            at((100, 100), 1.0, RED),
+            false,
+            false,
+            Some(FullReason::Clear),
+            true,
+        ),
+        (
+            "hệ thống chữ khác",
+            base,
+            true,
+            false,
+            Some(FullReason::TextGeneration),
+            true,
+        ),
+        (
+            "thế hệ chữ đổi",
+            base,
+            false,
+            true,
+            Some(FullReason::TextGeneration),
+            true,
+        ),
+        (
+            "đổi cỡ và scale: ưu tiên cỡ",
+            at((90, 100), 2.0, Color::BLACK),
+            false,
+            false,
+            Some(FullReason::Resized),
+            false,
+        ),
+        (
+            "đổi scale và màu: ưu tiên scale",
+            at((100, 100), 2.0, RED),
+            false,
+            false,
+            Some(FullReason::Scale),
+            false,
+        ),
+    ];
+    for (name, after, swap, reload, expected, alone) in cases {
+        // Đột biến chỉ chạy khi một điều kiện đổi (nhiều điều kiện thì điều kiện sau vẫn bắt được).
+        for mutated in [false, true].into_iter().filter(|&m| !m || alone) {
+            let mut first = TextSystem::with_font_data(FONT.to_vec()).expect("font");
+            let mut other = TextSystem::with_font_data(OTHER_FONT.to_vec()).expect("font");
+            let mut model = Model::default();
+            let (_, before) = model.frame(&content, Some(&mut first), base, none);
+            if reload {
+                let identity = first.identity();
+                first.load_font(OTHER_FONT.to_vec()).expect("font");
+                assert_ne!(
+                    first.identity(),
+                    identity,
+                    "{name}: nạp font phải đổi thế hệ chữ"
+                );
+            }
+            let system = if swap { &mut other } else { &mut first };
+            let guard = match (mutated, expected) {
+                (true, Some(reason)) => Some(Mutated::set(Mutation::IgnoreFull(reason))),
+                (true, None) => continue,
+                (false, _) => None,
+            };
+            let (damage, now) = model.frame(&content, Some(system), after, none);
+            drop(guard);
+            let verdict = check(&before, &now, &damage);
+            if mutated {
+                assert!(
+                    verdict.is_err(),
+                    "{name}: bỏ điều kiện {expected:?} mà oracle không đỏ"
+                );
+            } else {
+                verdict.unwrap_or_else(|e| panic!("{name}: {e}"));
+                assert_eq!(damage.full, expected, "{name}");
+                if expected.is_some() {
+                    assert_eq!(
+                        damage.px,
+                        u64::from(after.physical.0) * u64::from(after.physical.1)
+                    );
+                }
+            }
+        }
+    }
+    // Có/không có `TextSystem` cũng là đổi hệ thống chữ (list không có chữ).
+    let plain = list(vec![seg(1, vec![rect(10.0, 40.0, 20.0, 20.0, RED)])]);
+    let mut system = TextSystem::with_font_data(FONT.to_vec()).expect("font");
+    let mut model = Model::default();
+    model.frame(&plain, None, base, none);
+    let (damage, _) = model.frame(&plain, Some(&mut system), base, none);
+    assert_eq!(damage.full, Some(FullReason::TextGeneration));
+}
+
+/// Đột biến trên bảng tất định: bỏ biên cũ, bỏ biên glyph thì oracle đỏ.
+#[test]
+fn dropping_old_bounds_or_glyph_ink_is_caught_by_the_oracle() {
+    let moved_before = list(vec![seg(1, vec![rect(10.0, 10.0, 20.0, 20.0, RED)])]);
+    let moved_after = list(vec![seg(1, vec![rect(50.0, 10.0, 20.0, 20.0, RED)])]);
+    two_frames(&moved_before, &moved_after, None).expect("không đột biến: oracle xanh");
+    {
+        let _m = Mutated::set(Mutation::NoOldBounds);
+        assert!(two_frames(&moved_before, &moved_after, None).is_err());
+    }
+    let mut system = TextSystem::with_font_data(FONT.to_vec()).expect("font");
+    let before = list(vec![seg(1, vec![text(10.0, 10.0, "xin chào", RED)])]);
+    let after = list(vec![seg(1, vec![text(11.0, 10.0, "xin chào", RED)])]);
+    two_frames(&before, &after, Some(&mut system)).expect("không đột biến: oracle xanh");
+    let _m = Mutated::set(Mutation::NoGlyphInk);
+    assert!(two_frames(&before, &after, Some(&mut system)).is_err());
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Mô hình ngẫu nhiên.
+
+const SCALES: [f32; 3] = [1.0, 1.25, 1.5];
+const CLEARS: [Color; 3] = [
+    Color::BLACK,
+    Color::rgb(1.0, 1.0, 1.0),
+    Color::rgb(0.2, 0.3, 0.4),
+];
+
+/// Tổng kết một lượt mô hình ngẫu nhiên.
+#[derive(Debug, Default)]
+struct Tally {
+    frames: u64,
+    partial: u64,
+    /// Khung không toàn khung có pixel đổi (test có nội dung, không rỗng).
+    partial_changed: u64,
+    changed_px: u64,
+    damage_px: u64,
+}
+
+/// Cảnh ngẫu nhiên qua `steps` bước mỗi hạt: đột biến cảnh, đôi khi đổi cỡ/scale/màu xoá/hệ thống chữ.
+/// Mỗi khung kiểm oracle; `check_reasons`: kiểm cả lý do toàn khung đúng bảng QĐ-8 (và không toàn khung
+/// khi môi trường giữ nguyên).
+fn run_model(
+    seeds: std::ops::Range<u64>,
+    steps: usize,
+    check_reasons: bool,
+) -> Result<Tally, String> {
+    let mut systems = [
+        TextSystem::with_font_data(FONT.to_vec()).expect("font"),
+        TextSystem::with_font_data(OTHER_FONT.to_vec()).expect("font"),
+    ];
+    let none = FrameEvents::default();
+    let mut tally = Tally::default();
+    for seed in seeds {
+        let mut rng = Rng::new(seed.wrapping_mul(0x5851_F42D_4C95_7F2D) ^ 0xD1B5);
+        let text = seed % 2 == 0;
+        let mut scene = Scene::random(&mut rng, Size::new(150.0, 110.0), text);
+        let mut model = Model::default();
+        let mut target = Target {
+            physical: (200, 150),
+            scale: 1.0,
+            clear: Color::BLACK,
+        };
+        let mut which: usize = 0;
+        let (damage, mut before) = {
+            let system = if text {
+                Some(&mut systems[which])
+            } else {
+                None
+            };
+            model.frame(&scene.list(), system, target, none)
+        };
+        if check_reasons && damage.full != Some(FullReason::First) {
+            return Err(format!("hạt {seed}: khung đầu {:?}", damage.full));
+        }
+        for step in 0..steps {
+            let op = scene.mutate(&mut rng);
+            let mut next = target;
+            if rng.chance(1, 12) {
+                next.physical.0 = if next.physical.0 == 200 { 190 } else { 200 };
+            }
+            if rng.chance(1, 12) {
+                next.scale = SCALES[(SCALES.iter().position(|&s| s == next.scale).unwrap_or(0)
+                    + 1
+                    + rng.below(2))
+                    % SCALES.len()];
+            }
+            if rng.chance(1, 12) {
+                next.clear = CLEARS[(CLEARS.iter().position(|&c| c == next.clear).unwrap_or(0)
+                    + 1
+                    + rng.below(2))
+                    % CLEARS.len()];
+            }
+            let next_which = if text && rng.chance(1, 12) {
+                1 - which
+            } else {
+                which
+            };
+            let expected = if next.physical != target.physical {
+                Some(FullReason::Resized)
+            } else if next.scale != target.scale {
+                Some(FullReason::Scale)
+            } else if next.clear != target.clear {
+                Some(FullReason::Clear)
+            } else if next_which != which {
+                Some(FullReason::TextGeneration)
+            } else {
+                None
+            };
+            let list = scene.list();
+            let system = if text {
+                Some(&mut systems[next_which])
+            } else {
+                None
+            };
+            let (damage, now) = model.frame(&list, system, next, none);
+            let at = || format!("hạt {seed} bước {step} ({op})");
+            if check_reasons && damage.full != expected {
+                return Err(format!(
+                    "{}: lý do {:?}, kỳ vọng {expected:?}",
+                    at(),
+                    damage.full
+                ));
+            }
+            let changed = check(&before, &now, &damage).map_err(|e| format!("{}: {e}", at()))?;
+            tally.frames += 1;
+            tally.changed_px += changed;
+            tally.damage_px += damage.px;
+            if damage.full.is_none() {
+                tally.partial += 1;
+                if changed > 0 {
+                    tally.partial_changed += 1;
+                }
+            }
+            before = now;
+            target = next;
+            which = next_which;
+        }
+    }
+    Ok(tally)
+}
+
+/// Mô hình tham chiếu ngẫu nhiên (hạt cố định): damage phủ mọi ô đổi, `px` đúng, rơi về toàn khung đúng
+/// bảng và chỉ khi bảng đòi.
+#[test]
+fn random_scenes_damage_covers_every_changed_cell() {
+    let tally = run_model(0..48, 30, true).unwrap_or_else(|e| panic!("{e}"));
+    eprintln!("mô hình damage: {tally:?}");
+    // Không rỗng: phần lớn khung đi đường diff, và hơn một phần mười số khung là khung diff có pixel
+    // đổi thật (phần còn lại: đột biến "same"/"touch"/ngoài khung/bị che, không đổi pixel nào).
+    assert!(tally.partial * 2 > tally.frames, "{tally:?}");
+    assert!(tally.partial_changed * 10 > tally.frames, "{tally:?}");
+    assert!(tally.changed_px > 0 && tally.damage_px >= tally.changed_px);
+}
+
+/// Đột biến trên mô hình ngẫu nhiên: mỗi đột biến làm oracle đỏ (không kiểm lý do, chỉ kiểm pixel).
+#[test]
+fn random_scenes_catch_every_mutation() {
+    let mutations = [
+        Mutation::NoOldBounds,
+        Mutation::NoGlyphInk,
+        Mutation::IgnoreFull(FullReason::Resized),
+        Mutation::IgnoreFull(FullReason::Scale),
+        Mutation::IgnoreFull(FullReason::Clear),
+        Mutation::IgnoreFull(FullReason::TextGeneration),
+    ];
+    for mutation in mutations {
+        let _m = Mutated::set(mutation);
+        match run_model(0..48, 30, false) {
+            Ok(tally) => panic!("đột biến {mutation:?} không làm mô hình đỏ: {tally:?}"),
+            Err(e) => eprintln!("{mutation:?} -> {e}"),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Hiệu năng và bộ nhớ bản ghi.
+
+/// `n` segment, mỗi segment một hình 8x8 (biến thể `alt` đổi màu), xếp lưới trong khung 1920x1080.
+fn segments(n: usize, alt: bool) -> Vec<Arc<DisplayList>> {
+    (0..n)
+        .map(|i| {
+            let (x, y) = ((i % 200) as f32 * 9.0, ((i / 200) % 110) as f32 * 9.0);
+            let fill = if alt { GREEN } else { RED };
+            Arc::new(list(vec![rect(x, y, 8.0, 8.0, fill)]))
+        })
+        .collect()
+}
+
+fn root(base: &[Arc<DisplayList>], alt: &[Arc<DisplayList>], changed: usize) -> DisplayList {
+    let mut list = DisplayList::new();
+    for (i, (b, a)) in base.iter().zip(alt).enumerate() {
+        let content = if i < changed { a } else { b };
+        list.push_segment(SegmentPrimitive::new(
+            SegmentKey(i as u64),
+            Arc::clone(content),
+        ));
+    }
+    list
+}
+
+const BENCH_TARGET: Target = Target {
+    physical: (1920, 1080),
+    scale: 1.0,
+    clear: Color::BLACK,
+};
+
+/// Duyệt `list` như lớp chính của bộ vẽ (không chữ, không ô lưới); `tracker = None`: chỉ hình học.
+fn bench_walk(tracker: Option<&mut DamageTracker>, list: &DisplayList) {
+    let mut glyphs = HashMap::new();
+    Walk {
+        tracker,
+        text: None,
+        identity: None,
+        glyphs: &mut glyphs,
+        target: BENCH_TARGET,
+        covers: None,
+    }
+    .list(list, PixelRect::full(BENCH_TARGET.physical));
+}
+
+/// Một khung: duyệt `list` (có hoặc không ghi damage) rồi tính damage. Trả thời gian (ns) của lượt
+/// duyệt và của `finish` (0 khi không ghi).
+fn timed_frame(tracker: Option<&mut DamageTracker>, list: &DisplayList) -> (u128, u128) {
+    let started = Instant::now();
+    match tracker {
+        Some(tracker) => {
+            tracker.begin();
+            bench_walk(Some(&mut *tracker), list);
+            let walked = started.elapsed().as_nanos();
+            let finishing = Instant::now();
+            let env = FrameEnv::new(BENCH_TARGET.physical, 1.0, Color::BLACK, None);
+            std::hint::black_box(tracker.finish(list, env, FrameEvents::default()));
+            (walked, finishing.elapsed().as_nanos())
+        }
+        None => {
+            bench_walk(None, list);
+            (started.elapsed().as_nanos(), 0)
+        }
+    }
+}
+
+/// Bộ nhớ bản ghi tuyến tính theo số segment (byte/segment không đổi theo cỡ).
+#[test]
+fn record_memory_is_linear_in_segments() {
+    let per_segment = |n: usize| {
+        let (base, alt) = (segments(n, false), segments(n, true));
+        let mut tracker = DamageTracker::default();
+        timed_frame(Some(&mut tracker), &root(&base, &alt, 0));
+        timed_frame(Some(&mut tracker), &root(&base, &alt, 0));
+        let (count, bytes) = tracker.recorded();
+        assert_eq!(count, n);
+        bytes / n
+    };
+    let (small, large) = (per_segment(1_000), per_segment(10_000));
+    assert!(
+        large <= small * 2 && small <= 2 * large,
+        "{small} vs {large} byte/segment"
+    );
+}
+
+/// Đo (không chạy mặc định; số có nghĩa ở `--release`):
+/// `cargo test --release -p macon-engine --lib damage_bench -- --ignored --nocapture`.
+#[test]
+#[ignore = "đo hiệu năng, chạy tay ở --release"]
+fn damage_bench() {
+    const RUNS: usize = 201;
+    let percentile = |samples: &mut [u128], p: usize| {
+        samples.sort_unstable();
+        samples[(samples.len() - 1) * p / 100] as f64 / 1e6
+    };
+    println!(
+        "segment | khung | duyệt+damage p50 ms | p95 ms | chỉ duyệt p50 ms | phần damage p50 ms | \
+         trong đó finish p50 ms | byte bản ghi/segment"
+    );
+    for n in [100, 1_000, 10_000] {
+        let (base, alt) = (segments(n, false), segments(n, true));
+        for (name, changed) in [("không đổi", 0), ("đổi 1", 1), ("đổi 10%", n / 10)] {
+            // Khung chẵn dùng nội dung gốc, khung lẻ đổi `changed` segment đầu: mỗi khung so với khung
+            // trước có đúng `changed` segment khác. Root dựng lại mỗi khung (như lớp UI), ngoài phần đo.
+            let lists = [root(&base, &alt, 0), root(&base, &alt, changed)];
+            let mut tracker = DamageTracker::default();
+            let (mut total, mut walk_only, mut extra, mut finish) =
+                (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            for run in 0..RUNS + 10 {
+                let list = lists[run % 2].clone();
+                let (walked, finished) = timed_frame(Some(&mut tracker), &list);
+                let (bare, _) = timed_frame(None, &list);
+                if run >= 10 {
+                    total.push(walked + finished);
+                    walk_only.push(bare);
+                    // Phần do damage: lượt duyệt có ghi trừ lượt duyệt không ghi (cùng list), cộng finish.
+                    extra.push((walked + finished).saturating_sub(bare));
+                    finish.push(finished);
+                }
+            }
+            let (_, bytes) = tracker.recorded();
+            println!(
+                "{n} | {name} | {:.4} | {:.4} | {:.4} | {:.4} | {:.4} | {}",
+                percentile(&mut total, 50),
+                percentile(&mut total, 95),
+                percentile(&mut walk_only, 50),
+                percentile(&mut extra, 50),
+                percentile(&mut finish, 50),
+                bytes / n
+            );
+        }
+    }
+}

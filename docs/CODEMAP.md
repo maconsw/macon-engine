@@ -8,6 +8,7 @@ Nguồn: `crates/macon-engine/src` và `crates/macon-engine/tests` (không gồm
 
 ## Mục lục
 
+- [`damage`](#damage): `mod` (nội bộ)
 - [`display_list`](#display_list): `pub mod`
 - [`error`](#error): `pub mod`
 - [`geometry`](#geometry): `pub mod`
@@ -27,6 +28,17 @@ Nguồn: `crates/macon-engine/src` và `crates/macon-engine/tests` (không gồm
 
 Không có: mọi module và tệp con đều có `//!`.
 
+## damage
+
+- Hiển thị: `mod` (nội bộ)
+- Trách nhiệm: Damage phía CPU (ADR 0017 QĐ-8, QĐ-10; WP E-D1): biên pixel của quad đã phát, bản ghi khung trước, diff theo segment và các điều kiện rơi về toàn khung.
+- Tệp: `src/damage.rs`
+- Điểm vào (mục `pub` cấp tệp gốc): struct `Damage`, `DamageTracker`, `FrameEnv`, `FrameEvents`, `PixelBox`; enum `FullReason`, `Mutation`; fn `add_glyph_ink`, `quad_box`, `rect_raster_quad`, `union_area`, `union_opt`; const `RECT_AA_PX`; mod `model`
+- Phụ thuộc: `display_list`, `geometry`, `text`
+- Được dùng bởi: `gpu`, `offscreen`
+- Test đơn vị trong module (`#[test]`): 0
+- Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
+
 ## display_list
 
 - Hiển thị: `pub mod`
@@ -34,8 +46,8 @@ Không có: mọi module và tệp con đều có `//!`.
 - Tệp: `src/display_list.rs`
 - Điểm vào (mục `pub` cấp tệp gốc): struct `Border`, `ClipGroup`, `DisplayList`, `RectPrimitive`, `SegmentKey`, `SegmentPrimitive`, `TextPrimitive`, `ViewportPrimitive`; enum `ClipShape`, `Primitive`; const `MAX_CLIP_DEPTH`
 - Phụ thuộc: `error`, `geometry`, `text`
-- Được dùng bởi: `gpu`, `offscreen`, `runtime`
-- Test đơn vị trong module (`#[test]`): 14
+- Được dùng bởi: `damage`, `gpu`, `offscreen`, `runtime`
+- Test đơn vị trong module (`#[test]`): 15
 - Test tích hợp (`tests/`):
   - `budget.rs` (theo import; 10 test)
   - `budget_final.rs` (theo import; 4 test)
@@ -92,7 +104,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Tệp: `src/geometry.rs`
 - Điểm vào (mục `pub` cấp tệp gốc): struct `Color`, `Point`, `Rect`, `Size`
 - Phụ thuộc: (không module nào trong crate)
-- Được dùng bởi: `display_list`, `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `runtime`, `text`
+- Được dùng bởi: `damage`, `display_list`, `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `runtime`, `text`
 - Test đơn vị trong module (`#[test]`): 2
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 12 test)
@@ -131,6 +143,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/gpu/batch.rs`: Gộp lệnh vẽ liên tiếp cùng loại thành lượt vẽ (giữ thứ tự lớp) và chia instance thành các buffer không vượt giới hạn của device.
   - `src/gpu/clip.rs`: Vùng clip theo pixel vật lý cho scissor (E5.1).
   - `src/gpu/context.rs`: Ngữ cảnh GPU: thiết bị, hàng đợi, pipeline hình và trạng thái riêng của một bộ vẽ (atlas chữ, pool viewport, kế toán ngân sách, chẩn đoán). Việc vẽ nằm ở `draw.rs`, bề mặt cửa sổ ở `surface.rs`.
+  - `src/gpu/damage_tests.rs`: Mô hình CPU tham chiếu của damage (chỉ test; ADR 0017 QĐ-8, WP E-D1).
   - `src/gpu/draw.rs`: Vẽ một lớp: dựng instance từ display list (hình, chữ, viewport lồng nhau), gộp lượt vẽ, ghi buffer và submit. Dùng chung cho bề mặt cửa sổ và vẽ offscreen.
   - `src/gpu/frame.rs`: Kết quả của MỘT khung vẽ, thống nhất cho đường cửa sổ và đường offscreen. Chỉ chứa phép ánh xạ thuần (không gọi GPU) để test trực tiếp; nơi vẽ ở `gpu/surface.rs` và `offscreen.rs`.
   - `src/gpu/frame_timer.rs`: Đo thời gian GPU mỗi lần thử khung KHÔNG CHẶN (ADR 0017 QĐ-15), dùng cho cả cửa sổ lẫn offscreen ở mức `ProfileLevel::GpuTimings`.
@@ -145,11 +158,11 @@ Không có: mọi module và tệp con đều có `//!`.
   - `src/gpu/text_render.rs`: Vẽ chữ: atlas glyph R8 (xếp theo kệ) + pipeline quad có mặt nạ alpha, và atlas RGBA8 (tạo lười, tính vào ngân sách) cho glyph màu (emoji bitmap, COLR v0).
   - `src/gpu/timer.rs`: Đo thời gian GPU của các lớp vẽ bằng timestamp query. Chỉ để benchmark: mặc định tắt, và chỉ có khi adapter hỗ trợ `TIMESTAMP_QUERY`. Bật thì mỗi lớp vẽ phải chờ GPU xong (đồng bộ) nên làm chậm khung; đừng bật trong ứng dụng thật.
   - `src/gpu/viewport.rs`: Texture của viewport nhúng: vẽ nội dung vào texture riêng, ghép lên khung như một quad 1:1.
-- Điểm vào (mục `pub` cấp tệp gốc): (không có)
+- Điểm vào (mục `pub` cấp tệp gốc): mod `damage_tests`
 - `pub use` ở tệp gốc: `Gpu`, `MAX_FRAME_RETRIES`, `Renderer`, `checked_target_size`, `drawn_outcome`, `lock_gpu`, `offscreen_result`, `presented_attempt_outcome`, `recovery_after`, `set_destroy_hook`, `set_lock_hook`, `surface_attempt_outcome`, `surface_failure_outcome`, `test_gpu`
-- Phụ thuộc: `display_list`, `error`, `geometry`, `memory`, `profile`, `resource`, `runtime`, `text`
+- Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `memory`, `profile`, `resource`, `runtime`, `text`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 63
+- Test đơn vị trong module (`#[test]`): 72
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -203,9 +216,9 @@ Không có: mọi module và tệp con đều có `//!`.
 - Trách nhiệm: Vẽ display list ra ảnh RGBA không cần cửa sổ (screenshot, ảnh golden).
 - Tệp: `src/offscreen.rs`
 - Điểm vào (mục `pub` cấp tệp gốc): struct `Image`, `OffscreenConfig`, `OffscreenRenderer`
-- Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `text`
+- Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `text`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 5
+- Test đơn vị trong module (`#[test]`): 8
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `api_hygiene.rs` (theo import; 12 test)
@@ -328,7 +341,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): struct `TextSystem`
 - `pub use` ở tệp gốc: `Affinity`, `CaretPosition`, `DEFAULT_MAX_FONT_BYTES`, `FontConfig`, `FontFamily`, `FontId`, `FontMode`, `FontStyle`, `FontWeight`, `GlyphReport`, `MAX_FONTS`, `MAX_FONT_DP`, `PlacedGlyph`, `Raster`, `Span`, `TextLayout`, `TextLayoutError`, `TextStats`, `TextStyle`, `spans_for_draw`, `validate_spans`
 - Phụ thuộc: `error`, `geometry`, `memory`, `text_index`
-- Được dùng bởi: `display_list`, `gpu`, `headless`, `offscreen`, `platform`, `profile`, `runtime`
+- Được dùng bởi: `damage`, `display_list`, `gpu`, `headless`, `offscreen`, `platform`, `profile`, `runtime`
 - Test đơn vị trong module (`#[test]`): 98
 - Test tích hợp (`tests/`):
   - `text_bidi.rs` (theo tên; 12 test)

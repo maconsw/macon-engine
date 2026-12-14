@@ -4,6 +4,9 @@
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
+#[cfg(test)]
+use crate::damage::Damage;
+use crate::damage::DamageTracker;
 use crate::memory::{CacheError, MemoryLedger};
 use crate::profile::{FrameWork, ProfileLevel, add_ns};
 use crate::resource::{Accounting, Diagnostics, ResourceStats};
@@ -40,6 +43,12 @@ pub(crate) struct Gpu {
     /// `buffers_created` và byte atlas đã ghi lúc lần thử bắt đầu.
     buffers_mark: u64,
     atlas_mark: u64,
+    /// Bản ghi damage của lớp chính (ADR 0017 QĐ-8): khung trước và khung đang dựng.
+    pub(super) damage: DamageTracker,
+    /// Damage của lần vẽ gần nhất có ghi damage (mức đo khác `Off`): chỉ test đọc các hình chữ nhật ở
+    /// đây (`FrameStats` chỉ có tổng).
+    #[cfg(test)]
+    pub(crate) last_damage: Damage,
 }
 
 impl Gpu {
@@ -66,6 +75,9 @@ impl Gpu {
             work: FrameWork::default(),
             buffers_mark: 0,
             atlas_mark: 0,
+            damage: DamageTracker::default(),
+            #[cfg(test)]
+            last_damage: Damage::default(),
         }
     }
 
@@ -218,6 +230,18 @@ impl Gpu {
     /// Như `headroom` nhưng tách `(gpu, cpu)` (xem `Accounting::headroom_split`).
     pub(super) fn headroom_split(&self, used_here: u64) -> (u64, u64) {
         self.acct.headroom_split(self.gpu_bytes_held(), used_here)
+    }
+
+    /// Tổng các bộ đếm "đã bỏ" (cộng dồn, chỉ tăng trong một lần vẽ): khác nhau trước/sau một lần vẽ nghĩa
+    /// là lần vẽ đó có primitive/glyph bị bỏ vì ngân sách, atlas hoặc cache glyph đầy. KHÔNG gồm
+    /// `glyphs_unsupported` và viewport bỏ vì rỗng/quá cỡ/lồng (tất định theo list, không làm ảnh lệch).
+    pub(super) fn drop_mark(&self) -> u64 {
+        let d = &self.acct.diagnostics;
+        d.over_budget
+            .saturating_add(d.rects_dropped)
+            .saturating_add(d.glyphs_dropped)
+            .saturating_add(self.text.glyphs_dropped())
+            .saturating_add(self.text.texts_skipped())
     }
 
     /// Đặt lại bộ đếm chẩn đoán về `snapshot` (lấy từ `stats().diagnostics`): dùng khi một lần vẽ

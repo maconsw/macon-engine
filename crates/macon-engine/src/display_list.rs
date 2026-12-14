@@ -525,6 +525,30 @@ impl DisplayList {
         }
     }
 
+    /// Bản sao chỉ gồm phần KHÔNG thuộc segment nào: bỏ mọi `Segment` (cả trong nhóm clip), giữ nguyên
+    /// thứ tự và cấu trúc clip; viewport giữ nguyên khối. Damage dùng để so phần lệnh rời của gốc list
+    /// giữa hai khung mà không giữ bản sao các segment.
+    pub(crate) fn loose_skeleton(&self) -> DisplayList {
+        let primitives = self
+            .primitives
+            .iter()
+            .filter_map(|p| match p {
+                Primitive::Segment(_) => None,
+                Primitive::Clip(group) => {
+                    let content = group.content.loose_skeleton();
+                    let depth = 1 + content.max_clip_depth();
+                    Some(Primitive::Clip(ClipGroup {
+                        shape: group.shape,
+                        content: Box::new(content),
+                        depth,
+                    }))
+                }
+                other => Some(other.clone()),
+            })
+            .collect();
+        DisplayList { primitives }
+    }
+
     /// Số lệnh.
     pub fn len(&self) -> usize {
         self.primitives.len()
@@ -833,6 +857,25 @@ mod tests {
         let mut list = DisplayList::new();
         list.push_segment(seg(1, content));
         assert!(list.has_text());
+    }
+
+    /// Phần rời của gốc: bỏ segment ở mọi tầng clip, giữ cấu trúc clip và thứ tự.
+    #[test]
+    fn loose_skeleton_drops_segments_and_keeps_clips() {
+        let mut in_clip = DisplayList::new();
+        in_clip.push_segment(seg(1, DisplayList::new()));
+        in_clip.push_rect(rect_at(1.0));
+        let mut list = DisplayList::new();
+        list.push_segment(seg(2, DisplayList::new()));
+        list.push_rect(rect_at(0.0));
+        list.push_clip(clip_of(in_clip).expect("clip"));
+        let skeleton = list.loose_skeleton();
+        let mut want_clip = DisplayList::new();
+        want_clip.push_rect(rect_at(1.0));
+        let mut want = DisplayList::new();
+        want.push_rect(rect_at(0.0));
+        want.push_clip(clip_of(want_clip).expect("clip"));
+        assert_eq!(skeleton, want);
     }
 
     #[test]

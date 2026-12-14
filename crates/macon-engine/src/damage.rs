@@ -1,0 +1,776 @@
+//! Damage phía CPU (ADR 0017 QĐ-8, QĐ-10; WP E-D1): biên pixel của quad đã phát, bản ghi khung trước,
+//! diff theo segment và các điều kiện rơi về toàn khung.
+//!
+//! E-D1 CHỈ BÁO damage (qua `FrameStats::{full_redraw, damage_rects, damage_px}`); cách vẽ không đổi,
+//! mọi khung vẫn vẽ toàn bộ. Dữ liệu thuần: không `wgpu`/`winit`, không import `gpu`. Bộ vẽ (`gpu/draw.rs`)
+//! gọi [`DamageTracker`] trong lúc dựng instance: mỗi quad nó phát ra đi qua [`quad_box`] (ĐIỂM DUY NHẤT
+//! định nghĩa biên pixel của một primitive), nên biên damage là biên của chính các quad đã vẽ.
+//!
+//! # Mô hình
+//! Damage của khung N là một tập hình chữ nhật pixel vật lý PHỦ mọi pixel mà ảnh vẽ toàn bộ của khung N
+//! có thể khác ảnh vẽ toàn bộ của khung N-1 (cùng bộ vẽ). Tính theo mức: gốc list và nội dung mỗi segment
+//! là một mức; nhóm clip không tạo mức (lệnh trong clip thuộc mức chứa nhóm clip đó); nội dung viewport
+//! là một khối nguyên (QĐ-10), không có mức riêng.
+//! - Phần "rời" của một mức (mọi lệnh không nằm trong segment con, kể cả cấu trúc clip) so bằng `==`
+//!   với khung trước; khác thì damage = biên cũ ∪ biên mới của phần rời.
+//! - Segment con ghép theo khoá. Cùng con trỏ `Arc` hoặc nội dung bằng nhau, cùng clip, cùng vị trí so
+//!   với phần rời và không đổi thứ tự so với segment anh em: không damage. Khác clip, dời vị trí so với
+//!   phần rời, hoặc đổi thứ tự: damage = biên cũ ∪ biên mới của cả segment. Nội dung khác: so tiếp bên
+//!   trong (đệ quy). Chỉ có ở khung trước: biên cũ; chỉ có ở khung này: biên mới.
+//! - Đổi thứ tự: chọn dãy con tăng dài nhất của các segment chung; segment ngoài dãy đó bị tính damage.
+//!   Mọi cặp đổi chỗ cho nhau có ít nhất một phần tử ngoài dãy, và pixel đổi vì cặp đó nằm trong giao biên
+//!   của hai phần tử, nên nằm trong damage.
+//!
+//! Các điều kiện toàn khung: [`FullReason`].
+
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use crate::display_list::{DisplayList, Primitive, SegmentKey, SegmentPrimitive};
+use crate::geometry::Color;
+
+/// Hình chữ nhật pixel vật lý nửa mở `[x0, x1) x [y0, y1)`, không rỗng.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct PixelBox {
+    pub(crate) x0: i64,
+    pub(crate) y0: i64,
+    pub(crate) x1: i64,
+    pub(crate) y1: i64,
+}
+
+impl PixelBox {
+    /// Mọi toạ độ (dùng làm "không clip").
+    pub(crate) const EVERYTHING: Self = Self {
+        x0: i64::MIN,
+        y0: i64::MIN,
+        x1: i64::MAX,
+        y1: i64::MAX,
+    };
+
+    /// `None` nếu rỗng.
+    pub(crate) const fn new(x0: i64, y0: i64, x1: i64, y1: i64) -> Option<Self> {
+        if x0 < x1 && y0 < y1 {
+            Some(Self { x0, y0, x1, y1 })
+        } else {
+            None
+        }
+    }
+
+    /// Cả đích `size`; `None` nếu cỡ 0.
+    pub(crate) fn full(size: (u32, u32)) -> Option<Self> {
+        Self::new(0, 0, i64::from(size.0), i64::from(size.1))
+    }
+
+    /// Phần giao; `None` nếu rỗng.
+    pub(crate) fn intersect(self, other: Self) -> Option<Self> {
+        Self::new(
+            self.x0.max(other.x0),
+            self.y0.max(other.y0),
+            self.x1.min(other.x1),
+            self.y1.min(other.y1),
+        )
+    }
+
+    /// Hình bao của hai hình.
+    pub(crate) fn union(self, other: Self) -> Self {
+        Self {
+            x0: self.x0.min(other.x0),
+            y0: self.y0.min(other.y0),
+            x1: self.x1.max(other.x1),
+            y1: self.y1.max(other.y1),
+        }
+    }
+
+    /// Số pixel (bão hoà).
+    pub(crate) fn area(self) -> u64 {
+        let w = u64::try_from(self.x1.saturating_sub(self.x0)).unwrap_or(u64::MAX);
+        let h = u64::try_from(self.y1.saturating_sub(self.y0)).unwrap_or(u64::MAX);
+        w.saturating_mul(h)
+    }
+
+    /// Có chứa pixel `(x, y)` không.
+    #[cfg(test)]
+    pub(crate) fn contains(self, x: i64, y: i64) -> bool {
+        (self.x0..self.x1).contains(&x) && (self.y0..self.y1).contains(&y)
+    }
+}
+
+/// Hình bao của hai biên tuỳ chọn.
+pub(crate) fn union_opt(a: Option<PixelBox>, b: Option<PixelBox>) -> Option<PixelBox> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.union(b)),
+        (a, None) => a,
+        (None, b) => b,
+    }
+}
+
+/// Nới thêm mỗi phía quanh MỌI quad (pixel vật lý): QĐ-8 "nới 1 px", phòng sai số làm tròn khi GPU đổi
+/// toạ độ quad sang NDC rồi rasterize.
+const PAD_PX: i64 = 1;
+
+/// Vùng khử răng cưa mỗi phía của quad hình chữ nhật (pixel vật lý). PHẢI khớp `gpu/rect.wgsl`
+/// (`vs_main`: `inst.rect.xy - vec2(1.0) + corner * (inst.rect.zw + vec2(2.0))`).
+pub(crate) const RECT_AA_PX: f32 = 1.0;
+
+/// ĐIỂM DUY NHẤT tính biên pixel của một quad đã phát (hình, glyph, blit viewport): quad `[x, y, rộng,
+/// cao]` pixel vật lý làm tròn ra pixel nguyên (`floor`/`ceil`), nới [`PAD_PX`] mỗi phía rồi cắt theo
+/// `clip` (vùng scissor của lệnh). Pixel GPU có thể ghi khi vẽ quad (tâm pixel nằm trong quad, trong
+/// scissor) đều nằm trong kết quả.
+///
+/// Quad có toạ độ không hữu hạn (NaN, vô cực) thì không biết GPU vẽ gì: trả cả `clip` (thận trọng).
+/// Quad rộng hoặc cao `<= 0` không phủ pixel nào: `None`.
+pub(crate) fn quad_box(quad: [f32; 4], clip: PixelBox) -> Option<PixelBox> {
+    let [x, y, w, h] = quad;
+    if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()) {
+        return Some(clip);
+    }
+    if w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    // `as i64` từ f32 bão hoà; cộng `x + w` có thể ra vô cực, `ceil` giữ vô cực, ép kiểu bão hoà.
+    let x0 = (x.floor() as i64).saturating_sub(PAD_PX);
+    let y0 = (y.floor() as i64).saturating_sub(PAD_PX);
+    let x1 = ((x + w).ceil() as i64).saturating_add(PAD_PX);
+    let y1 = ((y + h).ceil() as i64).saturating_add(PAD_PX);
+    PixelBox::new(x0, y0, x1, y1)?.intersect(clip)
+}
+
+/// Cộng quad `[x, y, rộng, cao]` của một glyph vào biên `ink` của lệnh chữ chứa nó (chưa cắt clip): ĐIỂM
+/// DUY NHẤT gộp quad glyph thành biên của một lệnh chữ, dùng ở bộ vẽ (`text_render::queue_text`) và ở mô
+/// hình test. Biên chữ vì vậy là biên các quad glyph đã phát, không phải hộp bố cục: phần glyph tràn hộp
+/// (dấu chồng tầng, nét đuôi) cũng được tính.
+pub(crate) fn add_glyph_ink(ink: &mut Option<PixelBox>, quad: [f32; 4]) {
+    #[cfg(test)]
+    if mutated(Mutation::NoGlyphInk) {
+        return;
+    }
+    *ink = union_opt(*ink, quad_box(quad, PixelBox::EVERYTHING));
+}
+
+/// Quad mà GPU thật sự rasterize cho một hình chữ nhật có instance `[x, y, rộng, cao]` (pixel vật lý):
+/// nới [`RECT_AA_PX`] mỗi phía cho viền khử răng cưa, đúng như `rect.wgsl`.
+pub(crate) fn rect_raster_quad(instance: [f32; 4]) -> [f32; 4] {
+    let [x, y, w, h] = instance;
+    [
+        x - RECT_AA_PX,
+        y - RECT_AA_PX,
+        w + 2.0 * RECT_AA_PX,
+        h + 2.0 * RECT_AA_PX,
+    ]
+}
+
+/// Vì sao một khung bị tính damage toàn khung (bảng QĐ-8). Thứ tự khai báo là thứ tự ưu tiên khi nhiều
+/// điều kiện cùng đúng.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FullReason {
+    /// Chưa có bản ghi khung trước (khung đầu, hoặc lần thử trước ở mức đo `Off` nên không ghi).
+    First,
+    /// Cỡ đích (pixel vật lý) đổi.
+    Resized,
+    /// `scale_factor` đổi.
+    Scale,
+    /// Màu xoá đổi.
+    Clear,
+    /// Hệ thống chữ khác hoặc thế hệ chữ đổi (`TextSystem` khác, hoặc có/không có `TextSystem`).
+    TextGeneration,
+    /// Atlas glyph vừa bị xoá ở đầu khung này, hoặc đầy giữa khung này (khung thiếu glyph).
+    Atlas,
+    /// Khung TRƯỚC có primitive bị bỏ (ngân sách, atlas): ảnh của nó thiếu nội dung.
+    PreviousDropped,
+    /// Khung NÀY có primitive bị bỏ (ngân sách): việc bỏ phụ thuộc trạng thái ngoài list (ngân sách,
+    /// byte đang giữ), nên phần không đổi của list vẫn có thể vẽ khác.
+    Dropped,
+    /// Khoá segment trùng trong một mức, khi cần ghép theo khoá (dãy khoá của mức đó đổi).
+    DuplicateKeys,
+}
+
+/// Những gì ngoài list quyết định ảnh vẽ toàn bộ. Khác khung trước thì damage toàn khung.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FrameEnv {
+    physical: (u32, u32),
+    scale_bits: u32,
+    clear_bits: [u32; 4],
+    /// `(mã hệ thống chữ, thế hệ chữ)`; `None` khi vẽ không có `TextSystem`.
+    text: Option<(u64, u64)>,
+}
+
+impl FrameEnv {
+    pub(crate) fn new(
+        physical: (u32, u32),
+        scale: f32,
+        clear: Color,
+        text: Option<(u64, u64)>,
+    ) -> Self {
+        Self {
+            physical,
+            scale_bits: scale.to_bits(),
+            clear_bits: [
+                clear.r.to_bits(),
+                clear.g.to_bits(),
+                clear.b.to_bits(),
+                clear.a.to_bits(),
+            ],
+            text,
+        }
+    }
+}
+
+/// Sự kiện của chính khung đang vẽ mà bộ vẽ báo cho damage.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct FrameEvents {
+    /// Atlas glyph bị xoá ở đầu khung hoặc đầy giữa khung.
+    pub(crate) atlas: bool,
+    /// Có primitive/glyph bị bỏ vì ngân sách (hoặc atlas/cache glyph đầy).
+    pub(crate) dropped: bool,
+}
+
+/// Damage của một khung.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Damage {
+    /// `Some` nếu toàn khung (khi đó `rects` là đúng một hình bằng cả đích, hoặc rỗng nếu đích cỡ 0).
+    pub(crate) full: Option<FullReason>,
+    /// Các hình chữ nhật damage, đã cắt theo đích, chưa gộp (có thể chồng nhau).
+    pub(crate) rects: Vec<PixelBox>,
+    /// Số pixel của hợp các hình (mỗi pixel đếm một lần).
+    pub(crate) px: u64,
+    /// Số khoá segment trùng đã phát hiện (chỉ khi phải ghép theo khoá).
+    pub(crate) duplicate_keys: u32,
+}
+
+impl Damage {
+    /// Damage toàn khung của đích `physical`.
+    fn full(reason: FullReason, physical: (u32, u32), duplicate_keys: u32) -> Self {
+        let rects: Vec<PixelBox> = PixelBox::full(physical).into_iter().collect();
+        let px = rects.first().map_or(0, |r| r.area());
+        Self {
+            full: Some(reason),
+            rects,
+            px,
+            duplicate_keys,
+        }
+    }
+}
+
+/// Một segment trong bản ghi (thứ tự trước: segment rồi tới con cháu của nó).
+#[derive(Debug, Clone)]
+struct Node {
+    key: SegmentKey,
+    /// Giữ nội dung sống để so con trỏ an toàn (địa chỉ không bị dùng lại) và so phần rời với khung sau.
+    content: Arc<DisplayList>,
+    /// Vùng clip (scissor) có hiệu lực tại chỗ đặt segment.
+    clip: PixelBox,
+    /// Số lệnh rời của mức cha đứng trước segment này (vị trí so với phần rời).
+    slot: u32,
+    /// Biên các lệnh rời của chính segment này.
+    loose: Option<PixelBox>,
+    /// Biên cả nhánh (lệnh rời của nó và mọi segment con cháu).
+    bounds: Option<PixelBox>,
+    /// Chỉ số ngay sau con cháu cuối cùng.
+    end: usize,
+}
+
+/// Bản ghi phẳng của một khung: segment theo thứ tự trước, cộng phần rời của gốc.
+#[derive(Debug, Default)]
+struct Tree {
+    nodes: Vec<Node>,
+    root_loose: Option<PixelBox>,
+}
+
+impl Tree {
+    /// Chỉ số các segment con trực tiếp trong `[first, end)`.
+    fn children(&self, first: usize, end: usize) -> Children<'_> {
+        Children {
+            nodes: &self.nodes,
+            next: first,
+            end,
+        }
+    }
+}
+
+struct Children<'a> {
+    nodes: &'a [Node],
+    next: usize,
+    end: usize,
+}
+
+impl Iterator for Children<'_> {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        if self.next >= self.end {
+            return None;
+        }
+        let index = self.next;
+        self.next = self.nodes[index].end;
+        Some(index)
+    }
+}
+
+/// Mức đang mở trong lúc ghi (gốc, hoặc một segment chưa đóng).
+#[derive(Debug, Default)]
+struct Open {
+    /// Chỉ số node của segment; `None` cho gốc.
+    node: Option<usize>,
+    loose_count: u32,
+    loose: Option<PixelBox>,
+    bounds: Option<PixelBox>,
+}
+
+/// Bản ghi khung trước đủ để tính damage của khung sau.
+#[derive(Debug)]
+struct Record {
+    env: FrameEnv,
+    dropped: bool,
+    tree: Tree,
+    /// Phần rời của gốc list khung trước (bỏ segment, giữ cấu trúc clip): để so `==` với gốc khung sau.
+    root_skeleton: DisplayList,
+}
+
+/// Damage của một bộ vẽ: bản ghi khung trước và bản ghi đang dựng. Bộ vẽ gọi `begin`, rồi trong lúc dựng
+/// instance gọi `enter`/`leaf`/`leave` đúng thứ tự vẽ (chỉ ở lớp chính, không ở nội dung viewport), rồi
+/// `finish`.
+#[derive(Debug, Default)]
+pub(crate) struct DamageTracker {
+    prev: Option<Record>,
+    building: Tree,
+    stack: Vec<Open>,
+    /// Vec node của bản ghi đã bỏ, dùng lại để khỏi cấp phát mỗi khung.
+    spare: Vec<Node>,
+}
+
+impl DamageTracker {
+    /// Bắt đầu ghi một khung.
+    pub(crate) fn begin(&mut self) {
+        self.building.nodes.clear();
+        self.building.root_loose = None;
+        self.stack.clear();
+        self.stack.push(Open::default());
+    }
+
+    /// Mở segment `segment` đặt dưới vùng clip `clip`.
+    pub(crate) fn enter(&mut self, segment: &SegmentPrimitive, clip: PixelBox) {
+        let slot = self.stack.last().map_or(0, |open| open.loose_count);
+        let index = self.building.nodes.len();
+        self.building.nodes.push(Node {
+            key: segment.key(),
+            content: Arc::clone(segment.content()),
+            clip,
+            slot,
+            loose: None,
+            bounds: None,
+            end: index + 1,
+        });
+        self.stack.push(Open {
+            node: Some(index),
+            ..Open::default()
+        });
+    }
+
+    /// Một lệnh rời (hình, chữ, viewport) của mức đang mở, với biên đã cắt theo clip của nó (`None`:
+    /// không phủ pixel nào, vd. bị bỏ hoặc chữ toàn khoảng trắng). Lệnh không phủ pixel vẫn đếm vào vị
+    /// trí của segment đứng sau nó.
+    pub(crate) fn leaf(&mut self, ink: Option<PixelBox>) {
+        if let Some(open) = self.stack.last_mut() {
+            open.loose_count += 1;
+            open.loose = union_opt(open.loose, ink);
+            open.bounds = union_opt(open.bounds, ink);
+        }
+    }
+
+    /// Đóng segment đang mở.
+    pub(crate) fn leave(&mut self) {
+        debug_assert!(self.stack.len() > 1, "leave không khớp enter");
+        let Some(open) = self.stack.pop() else {
+            return;
+        };
+        let Some(index) = open.node else {
+            // Gốc bị đóng nhầm: đặt lại để `finish` vẫn có gốc.
+            self.stack.push(open);
+            return;
+        };
+        let end = self.building.nodes.len();
+        let node = &mut self.building.nodes[index];
+        node.end = end;
+        node.loose = open.loose;
+        node.bounds = open.bounds;
+        if let Some(parent) = self.stack.last_mut() {
+            parent.bounds = union_opt(parent.bounds, open.bounds);
+        }
+    }
+
+    /// Bỏ bản ghi (lần thử ở mức đo `Off` không ghi): khung ghi kế tiếp là toàn khung.
+    pub(crate) fn forget(&mut self) {
+        self.prev = None;
+        self.stack.clear();
+        self.building.nodes.clear();
+    }
+
+    /// Kết thúc khung của `list` (đúng list vừa ghi), tính damage so với khung trước rồi lưu bản ghi của
+    /// khung này.
+    pub(crate) fn finish(
+        &mut self,
+        list: &DisplayList,
+        env: FrameEnv,
+        events: FrameEvents,
+    ) -> Damage {
+        debug_assert_eq!(self.stack.len(), 1, "enter/leave không cân");
+        let root = self.stack.drain(..).next().unwrap_or_default();
+        self.building.root_loose = root.loose;
+        let physical = env.physical;
+        let prev = self.prev.take();
+        let root_same = prev
+            .as_ref()
+            .is_some_and(|p| loose_eq(&p.root_skeleton, list));
+        let reason = match &prev {
+            None => Some(FullReason::First),
+            Some(p) if p.env.physical != env.physical => Some(FullReason::Resized),
+            Some(p) if p.env.scale_bits != env.scale_bits => Some(FullReason::Scale),
+            Some(p) if p.env.clear_bits != env.clear_bits => Some(FullReason::Clear),
+            Some(p) if p.env.text != env.text => Some(FullReason::TextGeneration),
+            Some(_) if events.atlas => Some(FullReason::Atlas),
+            Some(p) if p.dropped => Some(FullReason::PreviousDropped),
+            Some(_) if events.dropped => Some(FullReason::Dropped),
+            Some(_) => None,
+        };
+        #[cfg(test)]
+        let reason =
+            reason.filter(|&r| r == FullReason::First || !mutated(Mutation::IgnoreFull(r)));
+        let damage = match (&prev, reason) {
+            (Some(p), None) => {
+                let mut diff = Diff::default();
+                diff.level(
+                    (&p.tree, 0, p.tree.nodes.len(), p.tree.root_loose),
+                    (
+                        &self.building,
+                        0,
+                        self.building.nodes.len(),
+                        self.building.root_loose,
+                    ),
+                    root_same,
+                );
+                if diff.duplicates > 0 {
+                    Damage::full(FullReason::DuplicateKeys, physical, diff.duplicates)
+                } else {
+                    diff.into_damage(physical)
+                }
+            }
+            (_, reason) => Damage::full(reason.unwrap_or(FullReason::First), physical, 0),
+        };
+        let root_skeleton = match prev {
+            Some(p) if root_same => {
+                self.spare = p.tree.nodes;
+                p.root_skeleton
+            }
+            Some(p) => {
+                self.spare = p.tree.nodes;
+                list.loose_skeleton()
+            }
+            None => list.loose_skeleton(),
+        };
+        self.spare.clear();
+        let tree = std::mem::replace(
+            &mut self.building,
+            Tree {
+                nodes: std::mem::take(&mut self.spare),
+                root_loose: None,
+            },
+        );
+        self.prev = Some(Record {
+            env,
+            dropped: events.dropped || events.atlas,
+            tree,
+            root_skeleton,
+        });
+        damage
+    }
+
+    /// Bản ghi khung trước: `(số segment, byte của Vec node)`. Không tính nội dung list (bản ghi chỉ giữ
+    /// `Arc` tới nó) và bộ khung phần rời của gốc (cỡ theo số lệnh rời của gốc, không theo số segment).
+    #[cfg(test)]
+    pub(crate) fn recorded(&self) -> (usize, usize) {
+        self.prev.as_ref().map_or((0, 0), |p| {
+            let nodes = &p.tree.nodes;
+            (nodes.len(), nodes.capacity() * std::mem::size_of::<Node>())
+        })
+    }
+}
+
+/// Phần rời (mọi lệnh không thuộc segment con, kể cả cấu trúc clip) của hai list có bằng nhau không.
+/// Segment bị bỏ qua ở mọi tầng clip; viewport so nguyên khối (`==`, gồm cả segment bên trong nó).
+fn loose_eq(a: &DisplayList, b: &DisplayList) -> bool {
+    let not_segment = |p: &&Primitive| !matches!(p, Primitive::Segment(_));
+    let mut left = a.iter().filter(not_segment);
+    let mut right = b.iter().filter(not_segment);
+    loop {
+        match (left.next(), right.next()) {
+            (None, None) => return true,
+            (Some(Primitive::Clip(x)), Some(Primitive::Clip(y))) => {
+                if x.shape() != y.shape() || !loose_eq(x.content(), y.content()) {
+                    return false;
+                }
+            }
+            (Some(Primitive::Clip(_)), Some(_)) | (Some(_), Some(Primitive::Clip(_))) => {
+                return false;
+            }
+            (Some(x), Some(y)) => {
+                if x != y {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// Một mức đang so: bản ghi, khoảng `[first, end)` chứa con của mức, biên phần rời của mức.
+type LevelRef<'a> = (&'a Tree, usize, usize, Option<PixelBox>);
+
+#[derive(Default)]
+struct Diff {
+    rects: Vec<PixelBox>,
+    duplicates: u32,
+}
+
+impl Diff {
+    fn push(&mut self, a: Option<PixelBox>, b: Option<PixelBox>) {
+        #[cfg(test)]
+        if mutated(Mutation::NoOldBounds) {
+            self.rects.extend(b);
+            return;
+        }
+        self.rects.extend(a);
+        if b != a {
+            self.rects.extend(b);
+        }
+    }
+
+    /// So một mức. `loose_same`: phần rời của hai mức bằng nhau.
+    fn level(&mut self, old: LevelRef<'_>, new: LevelRef<'_>, loose_same: bool) {
+        let (old_tree, old_first, old_end, old_loose) = old;
+        let (new_tree, new_first, new_end, new_loose) = new;
+        if !loose_same {
+            self.push(old_loose, new_loose);
+        }
+        let mut o = old_tree.children(old_first, old_end);
+        let mut n = new_tree.children(new_first, new_end);
+        // Đường nhanh: cùng dãy khoá theo đúng thứ tự thì ghép theo vị trí (đúng cả khi khoá trùng).
+        let positional = loop {
+            match (o.next(), n.next()) {
+                (None, None) => break true,
+                (Some(i), Some(j)) if old_tree.nodes[i].key == new_tree.nodes[j].key => {}
+                _ => break false,
+            }
+        };
+        if positional {
+            for (i, j) in old_tree
+                .children(old_first, old_end)
+                .zip(new_tree.children(new_first, new_end))
+            {
+                self.pair(old_tree, i, new_tree, j, loose_same, false);
+            }
+            return;
+        }
+        // Ghép theo khoá.
+        let mut by_key: HashMap<SegmentKey, usize> = HashMap::new();
+        let mut olds = Vec::new();
+        for i in old_tree.children(old_first, old_end) {
+            match by_key.entry(old_tree.nodes[i].key) {
+                Entry::Vacant(slot) => {
+                    slot.insert(olds.len());
+                }
+                Entry::Occupied(_) => self.duplicates += 1,
+            }
+            olds.push(i);
+        }
+        let mut seen: HashSet<SegmentKey> = HashSet::new();
+        let mut matched_old = vec![false; olds.len()];
+        // (vị trí trong dãy cũ, node cũ, node mới) theo thứ tự mới.
+        let mut pairs = Vec::new();
+        for j in new_tree.children(new_first, new_end) {
+            let key = new_tree.nodes[j].key;
+            if !seen.insert(key) {
+                self.duplicates += 1;
+                continue;
+            }
+            match by_key.get(&key) {
+                Some(&ordinal) => {
+                    matched_old[ordinal] = true;
+                    pairs.push((ordinal, olds[ordinal], j));
+                }
+                None => self.push(None, new_tree.nodes[j].bounds),
+            }
+        }
+        if self.duplicates > 0 {
+            return; // khung sẽ là toàn khung
+        }
+        for (ordinal, &i) in olds.iter().enumerate() {
+            if !matched_old[ordinal] {
+                self.push(old_tree.nodes[i].bounds, None);
+            }
+        }
+        let ordinals: Vec<usize> = pairs.iter().map(|&(ordinal, _, _)| ordinal).collect();
+        let stays = longest_increasing(&ordinals);
+        for (&(_, i, j), stays) in pairs.iter().zip(stays) {
+            self.pair(old_tree, i, new_tree, j, loose_same, !stays);
+        }
+    }
+
+    /// So segment cũ `i` với segment mới `j` cùng khoá.
+    fn pair(&mut self, old: &Tree, i: usize, new: &Tree, j: usize, loose_same: bool, moved: bool) {
+        let (a, b) = (&old.nodes[i], &new.nodes[j]);
+        let shifted = loose_same && a.slot != b.slot;
+        if moved || shifted || a.clip != b.clip {
+            self.push(a.bounds, b.bounds);
+            return;
+        }
+        if Arc::ptr_eq(&a.content, &b.content) || a.content == b.content {
+            return;
+        }
+        let same = loose_eq(&a.content, &b.content);
+        self.level(
+            (old, i + 1, a.end, a.loose),
+            (new, j + 1, b.end, b.loose),
+            same,
+        );
+    }
+
+    fn into_damage(self, physical: (u32, u32)) -> Damage {
+        let Some(frame) = PixelBox::full(physical) else {
+            return Damage::default();
+        };
+        let mut rects: Vec<PixelBox> = self
+            .rects
+            .into_iter()
+            .filter_map(|r| r.intersect(frame))
+            .collect();
+        rects.sort_unstable();
+        rects.dedup();
+        let px = union_area(&rects);
+        Damage {
+            full: None,
+            rects,
+            px,
+            duplicate_keys: 0,
+        }
+    }
+}
+
+/// Đánh dấu một dãy con tăng dài nhất của `seq` (các giá trị khác nhau): `true` là phần tử nằm trong dãy
+/// con đó. O(n log n).
+fn longest_increasing(seq: &[usize]) -> Vec<bool> {
+    let mut tails: Vec<usize> = Vec::new();
+    let mut prev = vec![usize::MAX; seq.len()];
+    for (i, &value) in seq.iter().enumerate() {
+        let at = tails.partition_point(|&t| seq[t] < value);
+        if at > 0 {
+            prev[i] = tails[at - 1];
+        }
+        if at == tails.len() {
+            tails.push(i);
+        } else {
+            tails[at] = i;
+        }
+    }
+    let mut keep = vec![false; seq.len()];
+    let mut at = tails.last().copied();
+    while let Some(i) = at {
+        keep[i] = true;
+        at = (prev[i] != usize::MAX).then_some(prev[i]);
+    }
+    keep
+}
+
+/// Số pixel của hợp các hình (quét theo `x`, cây đoạn trên `y` đã nén). O(n log n).
+pub(crate) fn union_area(rects: &[PixelBox]) -> u64 {
+    if rects.is_empty() {
+        return 0;
+    }
+    let mut ys: Vec<i64> = rects.iter().flat_map(|r| [r.y0, r.y1]).collect();
+    ys.sort_unstable();
+    ys.dedup();
+    let index = |y: i64| ys.partition_point(|&v| v < y);
+    let mut events: Vec<(i64, i32, usize, usize)> = Vec::with_capacity(rects.len() * 2);
+    for r in rects {
+        let (lo, hi) = (index(r.y0), index(r.y1));
+        events.push((r.x0, 1, lo, hi));
+        events.push((r.x1, -1, lo, hi));
+    }
+    events.sort_unstable();
+    let segments = ys.len() - 1;
+    let mut tree = CoverTree {
+        count: vec![0; 4 * segments.max(1)],
+        covered: vec![0; 4 * segments.max(1)],
+        ys: &ys,
+    };
+    let mut area: u64 = 0;
+    let mut last_x = events[0].0;
+    for (x, delta, lo, hi) in events {
+        let width = u64::try_from(x.saturating_sub(last_x)).unwrap_or(0);
+        area = area.saturating_add(tree.covered[1].saturating_mul(width));
+        last_x = x;
+        if lo < hi {
+            tree.update(1, 0, segments, lo, hi, delta);
+        }
+    }
+    area
+}
+
+/// Cây đoạn đếm độ phủ trên các khoảng `y` nén: `covered[node]` là độ dài đang được phủ.
+struct CoverTree<'a> {
+    count: Vec<i32>,
+    covered: Vec<u64>,
+    ys: &'a [i64],
+}
+
+impl CoverTree<'_> {
+    /// Cộng `delta` cho các khoảng `[lo, hi)` trong nút `node` phủ `[left, right)`.
+    fn update(&mut self, node: usize, left: usize, right: usize, lo: usize, hi: usize, delta: i32) {
+        if hi <= left || right <= lo {
+            return;
+        }
+        if lo <= left && right <= hi {
+            self.count[node] += delta;
+        } else {
+            let mid = (left + right) / 2;
+            self.update(node * 2, left, mid, lo, hi, delta);
+            self.update(node * 2 + 1, mid, right, lo, hi, delta);
+        }
+        self.covered[node] = if self.count[node] > 0 {
+            u64::try_from(self.ys[right] - self.ys[left]).unwrap_or(u64::MAX)
+        } else if right - left == 1 {
+            0
+        } else {
+            self.covered[node * 2].saturating_add(self.covered[node * 2 + 1])
+        };
+    }
+}
+
+/// Chỉ test: đột biến có chủ đích (theo luồng), để chứng minh test damage đỏ khi thiếu một phần của
+/// thuật toán (cùng cách với `SUPPRESS_BUMP` của thế hệ chữ).
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mutation {
+    None,
+    /// Bỏ biên CŨ khỏi "cũ ∪ mới" (chỉ còn biên mới).
+    NoOldBounds,
+    /// Bỏ biên glyph: lệnh chữ không có biên.
+    NoGlyphInk,
+    /// Bỏ một điều kiện toàn khung (khung đó đi đường diff thường).
+    IgnoreFull(FullReason),
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static MUTATION: std::cell::Cell<Mutation> = const { std::cell::Cell::new(Mutation::None) };
+}
+
+#[cfg(test)]
+fn mutated(m: Mutation) -> bool {
+    MUTATION.with(std::cell::Cell::get) == m
+}
+
+#[cfg(test)]
+pub(crate) mod model;
+#[cfg(test)]
+mod tests;
