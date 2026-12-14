@@ -161,7 +161,12 @@ Mỗi QĐ ghi phương án, khuyến nghị và lý do.
 - Tài liệu `runtime/context.rs:16` sửa: "Lệnh vẽ, ngân sách và các lệnh khác có hiệu lực sau khi `event` trả về; thao tác tài nguyên (`create_texture`…) có hiệu lực ngay." `Context` đã có tiền lệ thao tác có hiệu lực ngay (`cancel_timer`, `set_timer_*`).
 - `Context::resource_stats()` là ảnh chụp đầu sự kiện (`runtime/context.rs:92-97`), nên không thấy texture vừa tạo trong cùng sự kiện. Ghi vào tài liệu; không đổi.
 
-**Đồng bộ với ADR 0018 (Web platform, PR #100).** Dạng `-> Result<TextureHandle, Error>` trả sau khi kiểm error scope là **hợp đồng native, có chặn**: trên native error scope được lấy bằng `pollster::block_on` ở `gpu/scope.rs`, nên Result đồng bộ chỉ có nghĩa với `cfg(not(wasm32))`. Trên web không chặn được. Hợp đồng chung phải có **hình dạng bất đồng bộ ngay từ đầu** (ADR 0018 QĐ-13): `create_texture` và `update_texture` trả `TextureHandle` ngay sau kiểm tra CPU (kích thước, định dạng, ngân sách đặt trước); lỗi GPU (validation, OOM) hợp lệ hoá sau, báo qua `texture_info(h).status ∈ {Pending, Ready, Failed(kind)}` và sự kiện; handle `Failed` bị vẽ bỏ như handle chết (H4). Native giữ bản bọc `create_texture_blocking -> Result` (Native-only, blocking), dùng ở khởi động, offscreen, test, công cụ. **Trước khi duyệt ADR này, phải chốt có đổi chữ ký QĐ-5 (a) sang dạng có `status` không** (Q15): sau Production mà đổi chữ ký là phá API.
+**Hợp đồng chung bất đồng bộ + API blocking riêng cho native (chủ dự án đồng ý 2026-12-14, Q15; đồng bộ với ADR 0018 QĐ-13, PR #100).** Khuyến nghị (a) ở trên được **sửa**: `create_texture` và `update_texture` **không** chờ kết quả GPU.
+- **Kiểm tra CPU đồng bộ, trả ngay:** kích thước, định dạng, ngân sách (đặt trước), handle hợp lệ. Lỗi ở bước này là `Err(Error)` (bảng QĐ-9). Qua bước này, `create_texture` trả `TextureHandle` ngay và texture ở trạng thái `Pending`.
+- **Kết quả GPU bất đồng bộ:** validation, OOM (error scope) và mất device sau lời gọi hợp lệ hoá sau, thành `TextureStatus::Ready` hoặc `Failed(TextureFailure)`. Báo bằng `texture_status(h)` và **một** sự kiện `PlatformEvent::TextureStatus { texture, status }` mỗi lần chuyển sang `Ready` hoặc `Failed`.
+- **Native-only, blocking:** `create_texture_blocking` và `update_texture_blocking` (`cfg(not(target_arch = "wasm32"))`) chờ tới khi trạng thái phân giải và đổi kết quả GPU thành `Err` theo QĐ-9. Chỉ dùng ở khởi động, offscreen/headless, test và công cụ; không có trong mã dùng chung (ADR 0018 QĐ-13). Tài liệu ghi `Native-only, blocking`.
+- **Khi nào trạng thái phân giải:** cửa sổ native và web: khi error scope của khung chứa thao tác trả về (ADR 0018 QĐ-9 ở web); offscreen/headless: ở lần `render` kế tiếp hoặc `flush_resources()` hoặc bản blocking. Thứ tự hàng đợi GPU đảm bảo texture `Pending` được lấy mẫu đúng nội dung ở các khung sau.
+- **Vẽ:** texture `Pending` được vẽ bình thường; texture `Failed` bị bỏ khi vẽ như handle đã huỷ (H4, đếm `images_skipped`). Handle `Failed` vẫn phải `destroy_texture` để trả slot (ADR 0015 QĐ-5).
 
 ### QĐ-6 — Huỷ, vòng đời, vẽ bằng handle chết
 
@@ -196,16 +201,18 @@ Mỗi QĐ ghi phương án, khuyến nghị và lý do.
 
 ### QĐ-9 — Lỗi
 
-Không thêm biến thể `Error` ở Beta. Bảng:
+Không thêm biến thể `Error` ở Beta. Lỗi chia hai loại: **(A) lỗi CPU, trả ngay trong `Result` của lời gọi**; **(B) lỗi GPU bất đồng bộ, báo qua `TextureStatus::Failed`** (và ở bản blocking đổi thành `Err` theo cột "Lỗi"). Bảng:
 
 | Tình huống | Lỗi |
 |---|---|
 | Cạnh 0, vượt giới hạn texture, vùng cập nhật ra ngoài texture | `InvalidSize` |
-| Vượt `ResourceBudget` (GPU hoặc CPU tạm), tràn số, OOM GPU bắt qua error scope | `Budget` |
+| **(A)** Vượt `ResourceBudget` (GPU hoặc CPU tạm: đặt trước ở sổ, ADR 0015 QĐ-4), tràn số | `Budget` |
 | Handle đã huỷ, giả, của bộ vẽ khác, sai loại cho thao tác | `InvalidHandle` |
 | Mất device; `Context` không có bộ vẽ | `Device` |
 | Headless tạo bộ vẽ lười thất bại | `NoAdapter` |
-| Lỗi validation của wgpu khi tạo hoặc ghi (lỗi cài đặt) | `Device` (thông điệp nêu validation) |
+| **(B)** Lỗi validation của wgpu khi tạo hoặc ghi (lỗi cài đặt) | `TextureStatus::Failed(Validation)`; bản blocking: `Device` (thông điệp nêu validation) |
+| **(B)** OOM GPU bắt qua error scope sau khi lời gọi đã được nhận | `Failed(OutOfMemory)`; bản blocking: `Budget` |
+| **(B)** Mất device sau khi lời gọi đã được nhận | `Failed(DeviceLost)`; bản blocking: `Device` |
 
 - Thêm `Error::Unsupported` cho tổ hợp định dạng/loại không hỗ trợ là cộng thêm (enum `#[non_exhaustive]`). Chỉ xét khi có định dạng thứ hai (Q10).
 
@@ -238,33 +245,64 @@ Không thêm biến thể `Error` ở Beta. Bảng:
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TextureHandle { /* context: u64, index: u32, generation: u32 — riêng tư */ }
 
+/// Trạng thái kết quả GPU của thao tác gần nhất trên texture (QĐ-5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TextureStatus { Pending, Ready, Failed(TextureFailure) }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TextureFailure { OutOfMemory, Validation, DeviceLost }
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TextureInfo {
     pub width: u32,   // pixel
     pub height: u32,  // pixel
     pub bytes: u64,   // byte GPU tính vào ResourceBudget
+    pub status: TextureStatus,
 }
 
 /// Vùng chữ nhật theo pixel của texture: `[x, x + width) × [y, y + height)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PixelRegion { pub x: u32, pub y: u32, pub width: u32, pub height: u32 }
 
-// runtime/context.rs — impl Context<'_>
+// runtime/context.rs — impl Context<'_>  (HỢP ĐỒNG CHUNG Native + Web: kiểm CPU đồng bộ, kết quả GPU bất đồng bộ)
+/// `Err` chỉ cho lỗi CPU (QĐ-9 (A)). `Ok(handle)` ⇒ texture `Pending`; kết quả GPU qua `texture_status` và
+/// `PlatformEvent::TextureStatus`.
 pub fn create_texture(&mut self, image: &DecodedImage) -> Result<TextureHandle, Error>;
 pub fn update_texture(&mut self, texture: TextureHandle, origin: (u32, u32), image: &DecodedImage)
-    -> Result<(), Error>;
-pub fn destroy_texture(&mut self, texture: TextureHandle) -> Result<(), Error>;
-pub fn texture_info(&self, texture: TextureHandle) -> Result<TextureInfo, Error>;
+    -> Result<(), Error>;                         // Ok ⇒ nhận; texture chuyển Pending
+pub fn destroy_texture(&mut self, texture: TextureHandle) -> Result<(), Error>;   // luôn dùng được, kể cả Pending/Failed
+pub fn texture_info(&self, texture: TextureHandle) -> Result<TextureInfo, Error>; // có `status`
+pub fn texture_status(&self, texture: TextureHandle) -> Result<TextureStatus, Error>;
 pub fn max_texture_dimension(&self) -> Option<u32>; // None khi chưa có bộ vẽ (không tạo lười)
 
-// offscreen.rs — impl OffscreenRenderer (cùng ngữ nghĩa)
+// Native-only, blocking: chờ phân giải trạng thái rồi đổi lỗi GPU thành Err (QĐ-9 cột "bản blocking").
+#[cfg(not(target_arch = "wasm32"))]
+pub fn create_texture_blocking(&mut self, image: &DecodedImage) -> Result<TextureHandle, Error>;
+#[cfg(not(target_arch = "wasm32"))]
+pub fn update_texture_blocking(&mut self, texture: TextureHandle, origin: (u32, u32), image: &DecodedImage)
+    -> Result<(), Error>;
+
+// offscreen.rs — impl OffscreenRenderer (cùng ngữ nghĩa; thêm cách phân giải)
 pub fn create_texture(&mut self, image: &DecodedImage) -> Result<TextureHandle, Error>;
 pub fn update_texture(&mut self, texture: TextureHandle, origin: (u32, u32), image: &DecodedImage)
     -> Result<(), Error>;
 pub fn destroy_texture(&mut self, texture: TextureHandle) -> Result<(), Error>;
 pub fn texture_info(&self, texture: TextureHandle) -> Result<TextureInfo, Error>;
+pub fn texture_status(&self, texture: TextureHandle) -> Result<TextureStatus, Error>;
+/// Phân giải mọi thao tác Pending (offscreen không có vòng khung): trả danh sách chuyển trạng thái.
+pub fn flush_resources(&mut self) -> Result<Vec<(TextureHandle, TextureStatus)>, Error>;
+#[cfg(not(target_arch = "wasm32"))]
+pub fn create_texture_blocking(&mut self, image: &DecodedImage) -> Result<TextureHandle, Error>;
+#[cfg(not(target_arch = "wasm32"))]
+pub fn update_texture_blocking(&mut self, texture: TextureHandle, origin: (u32, u32), image: &DecodedImage)
+    -> Result<(), Error>;
 pub fn max_texture_dimension(&self) -> u32;
+
+// platform: sự kiện (cộng thêm, enum PlatformEvent là #[non_exhaustive])
+// PlatformEvent::TextureStatus { texture: TextureHandle, status: TextureStatus }  // mỗi lần sang Ready hoặc Failed
 
 // display_list.rs — thêm ở WP-IMG; tên và hình dạng chốt tại đây
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -294,6 +332,7 @@ impl DisplayList { pub fn push_image(&mut self, image: ImagePrimitive); }
 // Diagnostics   { …, images_skipped: u64 }
 ```
 
+- **Trạng thái và cập nhật:** `update_texture` đưa texture về `Pending` (nội dung cũ vẫn được vẽ tới khi kết quả `Ready`); `Failed` sau cập nhật nghĩa là nội dung không còn bảo đảm: texture bị bỏ khi vẽ và ứng dụng nên `destroy_texture`. Mỗi thao tác chỉ phát sự kiện khi **chuyển** sang `Ready` hoặc `Failed`; thao tác thứ hai trong lúc `Pending` gộp (một sự kiện cho kết quả cuối).
 - `update_texture` thay vùng kích thước bằng ảnh vào tại `origin` (pixel). Vùng phải nằm trọn trong texture (kiểm bằng `checked_add`). Không đổi kích thước texture; muốn đổi thì huỷ rồi tạo. Thành công thì tăng `content_revision` của texture; khung kế tiếp hiện nội dung mới dù display list và handle không đổi (QĐ-6, ADR 0015 QĐ-13). Thất bại thì texture và revision không đổi.
 - `source` ngoài texture: kẹp vào texture khi vẽ và đếm `images_skipped` nếu vùng sau kẹp rỗng. Không lỗi khung (H4 cùng tinh thần).
 
@@ -307,7 +346,7 @@ impl DisplayList { pub fn push_image(&mut self, image: ImagePrimitive); }
 
 ```rust
 // Cùng TextureHandle. Usage nội bộ RENDER_ATTACHMENT | TEXTURE_BINDING.
-pub fn create_render_texture(&mut self, width: u32, height: u32) -> Result<TextureHandle, Error>;
+pub fn create_render_texture(&mut self, width: u32, height: u32) -> Result<TextureHandle, Error>; // cùng hợp đồng Pending/Ready/Failed
 /// Vẽ `list` (dp, nhân `scale`) vào texture trên nền `clear`. Có hiệu lực ở khung kế tiếp của bộ vẽ
 /// (cửa sổ) hoặc ngay (offscreen). Texture dùng trong `Primitive::Image` như texture thường.
 pub fn render_to_texture(&mut self, texture: TextureHandle, list: DisplayList, scale: f32, clear: Color)
@@ -382,6 +421,7 @@ Test GPU chạy adapter phần mềm (WARP cục bộ, lavapipe trên CI) với 
 | V10 | Cửa sổ: ví dụ chạy tay tạo/huỷ texture và đọc `resource_stats` | Cửa sổ thật, người xem | WP-T3 |
 | V11 | Golden **mới** ảnh: 1x/1,25x/1,5x/2x, ảnh có alpha, vùng nguồn, cả hai chế độ lấy mẫu, opacity; dung sai 3/255 trên WARP và lavapipe (cùng dung sai các golden hiện có, `docs/research/offscreen-golden.md`). Ca bắt buộc **atlas không rò**: atlas hai sprite sát nhau, màu tương phản (đỏ/xanh), không gutter; vẽ sprite đỏ bằng `Linear` ở 1,5x và 2x, vị trí lẻ pixel ⇒ không pixel nào của ảnh có kênh xanh vượt dung sai | GPU lavapipe | WP-IMG |
 | V12 | Vẽ handle đã huỷ: `images_skipped` tăng đúng số primitive bị bỏ; khung `Ok`; pixel vị trí đó là nền (không mang tài nguyên khác) — ở cả offscreen, headless | GPU lavapipe | WP-IMG |
+| V15 | **Trạng thái bất đồng bộ:** tạo hợp lệ ⇒ `Ok(handle)`, `Pending`, rồi đúng một sự kiện `Ready`; tiêm OOM/validation/mất device ⇒ đúng một `Failed(kind)` tương ứng, `images_skipped` tăng khi vẽ, `destroy_texture` vẫn `Ok` và trả slot; huỷ khi `Pending` không sự kiện thừa; hai `update` liên tiếp gộp một sự kiện; bản blocking ⇒ `Err` đúng ánh xạ QĐ-9 và **bằng** kết quả của bản bất đồng bộ cộng `flush_resources`; `content_revision` tăng khi nhận và tăng thêm khi `Failed` (ADR 0015 QĐ-13); lỗi CPU ⇒ `Err` ngay, không đổi bảng | GPU lavapipe + CPU | WP-T3 |
 | V13 | Golden hiện có **không đổi** sau WP-T và WP-IMG | GPU lavapipe | WP-T2, WP-IMG |
 | V14 | **Cập nhật texture nhưng giữ nguyên `DisplayList`:** cùng `TextureHandle`, cùng `Arc<DisplayList>` giữa hai khung, chỉ gọi `update_texture` ⇒ khung sau hiện ảnh mới, bằng oracle vẽ toàn khung. Trên đường D (hôm nay) test khoá hành vi; khi E-D3 có `with_retained_target`, chạy lại với đường F và P ép bằng móc test và kiểm bộ chọn đường không chọn C (ADR 0015 T-revision). Như trên với `destroy_texture` (pixel về nền) | GPU lavapipe | WP-IMG; mở rộng ở E-D3 |
 
@@ -418,7 +458,7 @@ Cột "Ý kiến reviewer" chép khuyến nghị trả lời mà chủ dự án 
 | Q12 | WP-T thêm `Primitive::Image` hay để WP-IMG | WP-IMG (WP-T không đụng làn mã E5) | Như Q7 |
 | Q13 | Không mipmap ở Beta (thu nhỏ > 2 lần răng cưa, có tài liệu) | Đồng ý | Như Q7 |
 | Q14 | Duyệt ADR này **cùng** ADR 0015 (một gói) | Đồng ý: 0013 dựa vào bảng, sổ và vòng đời của 0015 | Như Q7 |
-| Q15 | Chữ ký tạo/cập nhật texture: `Result` đồng bộ (native, có chặn) hay `TextureHandle` + `status` bất đồng bộ làm hợp đồng chung, bản `Result` thành bản bọc native (ADR 0018 QĐ-13) | Hợp đồng chung bất đồng bộ + bản bọc native, chốt **trước** Production | — (câu mới, đồng bộ với PR #100) |
+| Q15 | Chữ ký tạo/cập nhật texture: hợp đồng chung bất đồng bộ (`TextureHandle` + `Pending/Ready/Failed`) kèm API blocking riêng cho native (ADR 0018 QĐ-13) | **Chủ dự án đã đồng ý 2026-12-14**: hợp đồng chung bất đồng bộ + `*_blocking` chỉ native. Đã cập nhật QĐ-5, QĐ-9, 4.1, V15. Không cần triển khai Web ngay | Đã quyết |
 
 "Như Q7" nghĩa là reviewer gộp Q7–Q14 vào một khuyến nghị: duyệt, bổ sung vô hiệu theo tài nguyên. Phần vô hiệu đã thêm ở QĐ-6, 4.1, 4.3, V14 và ADR 0015 QĐ-13.
 
@@ -440,3 +480,4 @@ Cột "Ý kiến reviewer" chép khuyến nghị trả lời mà chủ dự án 
 
 - 2026-12-13: Đề xuất. Soạn trên `main` `5aa0779`, thay bản nháp ngoài repo của PM (2026-12-12); hợp nhất với ADR 0014 (M-8, 9.4 H4) và ADR 0015.
 - 2026-12-13 (sửa 1): theo review của chủ dự án trên PR #92 (review commit `ee79942`). Mốc đổi sang `main` `ca8b31a` và ADR 0017 đã chấp nhận; sửa số dòng bị trôi. P1-1: đổi nội dung mà giữ handle phải hiện ở khung sau (QĐ-6, 4.1, 4.3; cơ chế ở ADR 0015 QĐ-13); thêm V14. P2 (a): vùng nguồn kẹp nửa texel, không rò sprite bên cạnh (QĐ-7, V11). Bảng câu hỏi thêm cột ý kiến reviewer (chưa phải quyết định).
+- 2026-12-14 (sửa 2): Q15 đã được chủ dự án đồng ý (hợp đồng chung bất đồng bộ + API blocking riêng cho native). Đổi QĐ-5 (kiểm CPU đồng bộ, kết quả GPU bất đồng bộ), QĐ-9 (lỗi loại A/B), 4.1 (`TextureStatus`, `TextureFailure`, `texture_status`, `flush_resources`, `*_blocking`, sự kiện), thêm V15. Các Q còn lại của ADR này **chưa** được duyệt.
