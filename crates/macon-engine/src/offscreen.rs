@@ -1445,4 +1445,83 @@ mod tests {
             }
         }
     }
+
+    /// T-α ca 4 (tint alpha của blit < 1). Chưa có API công khai đặt opacity cho viewport (tint là hằng
+    /// `(1, 1, 1, 1)` trong `gpu/draw.rs`), nên đo qua móc chỉ-test `set_test_blit_tint`: cùng shader, cùng
+    /// blend, cùng đường đọc về. Hợp đồng: blit nhân CẢ RGBA của texel premultiplied với `t`, rồi blend
+    /// premultiplied: `T·t + Bd·(1 − Ta·t)`.
+    ///
+    /// Viewport nền trong suốt; nửa trái hình `Cs` `α = 0,5` (texel `(Cs·0,5, 0,5)`), nửa phải hình đục `Cb`
+    /// (texel `(Cb, 1)`), trên nền cha đục `Bd`:
+    /// - trái:  `Cs·0,5·t + Bd·(1 − 0,5·t)`;
+    /// - phải:  `Cb·t + Bd·(1 − t)`.
+    ///
+    /// Ngưỡng 2 mã: texture viewport 8 bit (≤ 0,5 mã trên giá trị đã nhân, ≤ 0,3 mã sau khi nhân `t`), alpha
+    /// 8 bit (≤ 0,5 mã), làm tròn lần ghi cuối 0,5 mã. Giá trị tính tay với `t` = 0,5 ở chú thích từng probe.
+    #[test]
+    fn blit_tint_below_one_scales_premultiplied_rgba() {
+        use crate::display_list::{RectPrimitive, ViewportPrimitive};
+        use crate::geometry::{Point, Rect};
+        let _watchdog = crate::gpu::test_watchdog();
+        let Some(mut renderer) = software_renderer() else {
+            return;
+        };
+        let code = |c: [u8; 3], a: f32| {
+            Color::new(
+                f32::from(c[0]) / 255.0,
+                f32::from(c[1]) / 255.0,
+                f32::from(c[2]) / 255.0,
+                a,
+            )
+        };
+        let (parent, shape, solid) = ([90_u8, 130, 170], [250_u8, 200, 60], [30_u8, 140, 220]);
+        let mut content = DisplayList::new();
+        content.push_rect(RectPrimitive::new(
+            Rect::new(Point::new(0.0, 0.0), Size::new(24.0, 32.0)),
+            code(shape, 0.5),
+        ));
+        content.push_rect(RectPrimitive::new(
+            Rect::new(Point::new(24.0, 0.0), Size::new(24.0, 32.0)),
+            code(solid, 1.0),
+        ));
+        let mut list = DisplayList::new();
+        list.push_viewport(ViewportPrimitive::new(
+            Rect::new(Point::new(8.0, 8.0), Size::new(48.0, 32.0)),
+            Color::new(0.0, 0.0, 0.0, 0.0),
+            content,
+        ));
+        // Nền cha đục nên alpha đích luôn 255.
+        let expect = |src: [u8; 3], k: f64, t: f64| -> [f64; 4] {
+            std::array::from_fn(|i| {
+                if i == 3 {
+                    255.0
+                } else {
+                    ref_enc(ref_lin(src[i]) * k * t + ref_lin(parent[i]) * (1.0 - k * t))
+                }
+            })
+        };
+        for t in [1.0_f32, 0.5, 0.0] {
+            crate::gpu::set_test_blit_tint([1.0, 1.0, 1.0, t]);
+            let image = renderer
+                .render(&list, Size::new(64.0, 48.0), 1.0, code(parent, 1.0), None)
+                .unwrap();
+            // t = 0,5, tính tay (mã thực): trái `enc(lin(Cs)·0,25 + lin(Bd)·0,75)` = (152,4; 151,5; 151,7),
+            // `lin(Cs)` = (0,9560; 0,5776; 0,0452); phải `enc(lin(Cb)·0,5 + lin(Bd)·0,5)` = (67,9; 135,1; 197,1).
+            for (probe, (x, y), src, k) in [
+                ("trái", (20, 24), shape, 0.5),
+                ("phải", (44, 24), solid, 1.0),
+            ] {
+                let want = expect(src, k, f64::from(t));
+                let got = image.pixel(x, y);
+                let diff = (0..4)
+                    .map(|i| (f64::from(got[i]) - want[i]).abs())
+                    .fold(0.0, f64::max);
+                assert!(
+                    diff <= 2.0,
+                    "tint {t}, {probe}: được {got:?}, kỳ vọng {want:?} (lệch {diff:.2})"
+                );
+            }
+        }
+        crate::gpu::set_test_blit_tint([1.0; 4]);
+    }
 }

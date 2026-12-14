@@ -31,6 +31,8 @@ mod timer;
 mod viewport;
 
 pub(crate) use context::Gpu;
+#[cfg(test)]
+pub(crate) use draw::set_test_blit_tint;
 pub(crate) use frame::{drawn_outcome, offscreen_result};
 #[cfg(test)]
 pub(crate) use frame::{
