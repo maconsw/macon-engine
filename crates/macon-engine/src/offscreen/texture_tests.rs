@@ -493,6 +493,54 @@ fn offscreen_texture_create_destroy_without_render_keeps_metadata_bounded() {
     assert_eq!(held(&r), base);
 }
 
+/// Codex wpt2-r2 #1 (bảng bất biến, `changes/WP-T2.md` mục 8): `create_texture` chỉ chờ GPU để lấy
+/// lại byte của texture đã huỷ khi chính các byte đó giúp yêu cầu vừa ngân sách GPU, và mọi phần khác
+/// của yêu cầu (CPU tạm) cũng vừa. Thiếu CPU tạm, hay byte chờ không đủ bù ⇒ `Budget` mà không chờ:
+/// `gpu_bytes_held`, sổ và số lần GPU rảnh không đổi. Byte chờ đủ bù ⇒ chờ đúng một lần rồi tạo được.
+#[test]
+fn offscreen_texture_reclaim_waits_only_when_it_can_help() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let base = held(&r);
+    let old = r.create_texture(&image(4, 4, [1; 4])).expect("create");
+    frame(&mut r);
+    r.destroy_texture(old).expect("destroy");
+    let state = |r: &OffscreenRenderer| {
+        (
+            held(r),
+            r.gpu.textures.ledger().snapshot(),
+            r.gpu.textures.idle_count(),
+        )
+    };
+    // GPU: 2×2 (16 byte) chỉ vừa khi 64 byte chờ về; CPU tạm: 15 < 16 byte của ảnh có alpha.
+    r.set_budget(ResourceBudget::new(base + 64, 15));
+    let before = state(&r);
+    assert_eq!(
+        before.0,
+        base + 64,
+        "the destroyed texture still waits for the GPU"
+    );
+    let result = r.create_texture(&image(2, 2, [1, 2, 3, 128]));
+    assert!(matches!(result, Err(Error::Budget(_))), "{result:?}");
+    assert_eq!(
+        state(&r),
+        before,
+        "short of CPU scratch: no wait, nothing reclaimed"
+    );
+    // GPU: 8×8 (256 byte) không vừa kể cả khi 64 byte chờ về.
+    r.set_budget(ResourceBudget::new(base + 64, 1 << 20));
+    let result = r.create_texture(&image(8, 8, [1, 2, 3, 255]));
+    assert!(matches!(result, Err(Error::Budget(_))), "{result:?}");
+    assert_eq!(state(&r), before, "reclaiming cannot help: no wait");
+    // Byte chờ đủ bù: chờ đúng một lần rồi tạo.
+    let texture = r
+        .create_texture(&image(2, 2, [1, 2, 3, 128]))
+        .expect("the reclaimed bytes make room");
+    assert_eq!(r.gpu.textures.idle_count(), before.2 + 1);
+    assert_eq!(held(&r), base + 16);
+    r.destroy_texture(texture).expect("destroy");
+}
+
 /// Codex wpt2-r2 #2: 1.024 cập nhật toàn vùng một texture 256² (256 KiB mỗi lần, 256 MiB tổng) KHÔNG
 /// vẽ. Byte upload chờ submit (bản sao staging của `write_texture`) sau mọi lời gọi ≤
 /// `MAX_PENDING_UPLOAD_BYTES`; sổ chỉ có byte của texture; nội dung cuối là ảnh của lần ghi cuối; lần

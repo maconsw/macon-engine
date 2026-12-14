@@ -36,7 +36,7 @@ use crate::error::Error;
 use crate::graphics::image::DecodedImage;
 use crate::graphics::texture::{
     BYTES_PER_TEXEL, PixelRegion, ResourceDamage, StatusChange, TextureFailure, TextureHandle,
-    TextureInfo, TextureOp, Textures,
+    TextureInfo, TextureOp, Textures, scratch_bytes, texture_bytes,
 };
 use crate::resource::ledger::{NoPins, ResourceLedger};
 use crate::resource::table::next_renderer_id;
@@ -158,7 +158,14 @@ impl TextureStore {
     }
 
     /// Tạo texture từ `image` (premultiplied tuyến tính). Lỗi CPU (kích thước, ngân sách `budget`,
-    /// mất device) trả `Err` và không đổi gì; lỗi GPU thành `Failed` ở lần công bố kế tiếp.
+    /// mất device) trả `Err`; lỗi GPU thành `Failed` ở lần công bố kế tiếp.
+    ///
+    /// Lỗi trả về không đổi gì, trừ một ngoại lệ (Codex wpt2-r2 #1): bị từ chối vì ngân sách mà
+    /// [`reclaim_would_fit`](Self::reclaim_would_fit) (chỉ thiếu GPU, byte của texture đã huỷ đang
+    /// chờ đủ bù, CPU tạm vừa) thì kho chờ GPU (có hạn, `GPU_WAIT_LIMIT`), trả các byte đó về sổ rồi
+    /// thử lại một lần. Nếu lần thử lại vẫn lỗi (không cấp được bộ đệm nhân alpha, bảng đầy, mất
+    /// device giữa chừng), byte đã trả không quay lại: `bytes()` đã giảm. Hết hạn chờ ⇒ `Budget`,
+    /// không gì đổi. Không vừa điều kiện ⇒ không chờ.
     pub(crate) fn create(
         &mut self,
         device: &wgpu::Device,
@@ -169,8 +176,10 @@ impl TextureStore {
         self.check_health()?;
         self.fit_budget(budget);
         let op = match self.try_create(device, queue, image) {
-            // Byte của texture đã huỷ chỉ về khi GPU xong: chờ một lần rồi thử lại.
-            Err(Error::Budget(_)) if self.reclaim(device, queue)? => {
+            // Byte của texture đã huỷ chỉ về khi GPU xong: chờ một lần rồi thử lại, chỉ khi việc đó
+            // làm yêu cầu vừa ngân sách.
+            Err(Error::Budget(_)) if self.reclaim_would_fit(image) => {
+                self.reclaim(device, queue)?;
                 self.try_create(device, queue, image)
             }
             other => other,
@@ -178,8 +187,32 @@ impl TextureStore {
         Ok(op.texture())
     }
 
-    /// Còn byte của texture đã huỷ chờ GPU: chờ GPU rảnh rồi trả chúng về (`true`). Không có gì để
-    /// trả ⇒ `false`, không chờ. Mất device ⇒ `Error::Device`.
+    /// Lấy lại byte của texture đã huỷ có làm `image` vừa ngân sách không: đang thiếu ngân sách GPU,
+    /// phần thiếu ≤ byte chờ trả (`pending_release`), và CPU tạm của ảnh vừa ngân sách CPU (chờ GPU
+    /// không trả được CPU). Chỉ đọc sổ; quét alpha của ảnh chỉ khi hai điều kiện GPU đã đúng.
+    fn reclaim_would_fit(&self, image: &DecodedImage) -> bool {
+        let Ok(bytes) = texture_bytes(image.width(), image.height(), self.max_dimension()) else {
+            return false;
+        };
+        let s = self.ledger.snapshot();
+        let max = s.budget.max_gpu_bytes;
+        let short = s.used.checked_add(bytes).is_none_or(|total| total > max);
+        let fits_after = s
+            .used
+            .saturating_sub(s.pending_release)
+            .checked_add(bytes)
+            .is_some_and(|total| total <= max);
+        s.pending_release > 0
+            && short
+            && fits_after
+            && s.cpu_reserved
+                .checked_add(scratch_bytes(image))
+                .is_some_and(|total| total <= s.budget.max_cpu_bytes)
+    }
+
+    /// Còn byte của texture đã huỷ chờ GPU: chờ GPU rảnh (có hạn `GPU_WAIT_LIMIT`) rồi trả chúng về
+    /// (`true`). Không có gì để trả ⇒ `false`, không chờ. Mất device ⇒ `Error::Device`; hết hạn ⇒
+    /// `Error::Budget`; cả hai không đổi gì.
     pub(crate) fn reclaim(
         &mut self,
         device: &wgpu::Device,
@@ -346,6 +379,12 @@ impl TextureStore {
     #[cfg(test)]
     pub(crate) fn upload_pending(&self) -> u64 {
         self.upload_pending
+    }
+
+    /// Số lần GPU đã được biết là rảnh (chỉ test: kiểm có chờ GPU hay không).
+    #[cfg(test)]
+    pub(crate) fn idle_count(&self) -> u64 {
+        self.idles
     }
 
     /// Phần GPU của `texture` (chỉ test: đọc ngược nội dung).
