@@ -45,7 +45,9 @@ production; không chắc thì coi là production: có thể báo cạnh thừa,
 
   Điểm kết thúc của phạm vi `#[cfg(test)]` theo loại: `use`/`type`/`const`/`static`/`let`/`extern crate` tới `;` ở
   mức 0 của mọi ngoặc (biểu thức khởi tạo nhiều khối `{ }` vẫn thuộc mục); mục có khối (`fn`/`impl`/`mod`/`struct`/
-  `enum`/`trait`/`union`/`macro_rules!`) tới `}` đưa về mức 0 hoặc `;`; câu/trường khác tới `,` hoặc `;` ở mức 0. Trong
+  `enum`/`trait`/`union`/`macro_rules!`) tới `}` đưa về mức 0 hoặc `;`; câu/trường khác tới `,` hoặc `;` ở mức 0;
+  câu `if` (cả `if let`, nhánh `match` `p => if ..`) gồm mọi `else`/`else if` theo sau (`}` trước `else` không
+  kết thúc câu). Trong
   DANH SÁCH KIỂU (trường của `struct`/`union`, tham số `fn`, trường của biến thể `enum`) dấu `,` còn phải ở mức 0 của
   `< >` (`probe: Result<(), X>,`; `->` không đóng `<`); ở chỗ khác `<` là phép so sánh nên không đếm (`0 => a < b,`,
   `V = 1 << 2,`). Không bao giờ vượt ngoặc đóng của khối bao. Mã test-only bảo thủ còn giữ (báo cạnh thừa): chữ ký của
@@ -183,7 +185,8 @@ _ITEM_HEAD = re.compile(
 )
 # Mục/câu luôn kết thúc bằng `;` (biểu thức khởi tạo có thể chứa khối `{ }`): `const N = if a { 1 } else { 2 };`.
 _SEMI_KINDS = ("use", "type", "const", "static", "let")
-_BRACKETS = re.compile(r"->|[()\[\]{};,<>]")
+_BRACKETS = re.compile(r"->|[()\[\]{};,<>]|(?<![\w$#])if\b")
+_ELSE = re.compile(r"\s*else\b")
 
 
 def _skip_attr(text, k):
@@ -204,11 +207,17 @@ def _item_end(text, j, item, semi=False, angles=False):
         mức 0;
       - câu/trường khác (không phải mục): như mục có khối, thêm `,` ở mức 0; với `angles` (trường trong danh sách
         kiểu, xem `_in_type_list`) dấu `,` còn phải ở mức 0 của `< >` (chỉ đếm `<`/`>` ở mức 0 của ngoặc; `->` bỏ qua).
+    Chuỗi `if`: khi đã gặp `if` ở mức 0 (câu `if`/`if let`, nhánh `match` `p => if ..`), `}` đưa về mức 0 mà ngay
+    sau là `else` chưa kết thúc mục: lấy hết mọi `else`/`else if`. (`let .. else { }` là loại `semi`, tới `;`.)
     Gặp ngoặc đóng của khối bao (mức 0) thì dừng trước nó (không lấy), để không xoá mã ngoài mục."""
     depth = angle = 0
+    chain = False
     for m in _BRACKETS.finditer(text, j):
         c = m.group()
         if c == "->":
+            continue
+        if c == "if":
+            chain = chain or depth == 0
             continue
         if c in "<>":
             if angles and depth == 0:
@@ -219,7 +228,7 @@ def _item_end(text, j, item, semi=False, angles=False):
             if depth == 0:
                 return m.start()
             depth -= 1
-            if depth == 0 and c == "}" and not semi:
+            if depth == 0 and c == "}" and not semi and not (chain and _ELSE.match(text, m.end())):
                 return m.end()
         elif depth == 0 and (c == ";" or (c == "," and not item and not semi and angle == 0)):
             return m.end()

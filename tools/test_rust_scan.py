@@ -117,6 +117,31 @@ class CfgTest(unittest.TestCase):
         self.assertIn("crate::e", out)
         self.assertEqual(out.count("\n"), text.count("\n"))
 
+    def test_test_only_if_statement_is_removed_with_every_else_branch(self):
+        # hồi quy Codex codemap-r4: `}` của nhánh `if` từng kết thúc phạm vi, nhánh `else` còn lại thành mã production
+        cases = (
+            "fn f() { #[cfg(test)] if true { } else { crate::a::run(); } crate::k::run(); }\n",
+            "fn f() {\n    #[cfg(test)]\n    if a { crate::a::f(); } else if b { crate::b::f(); } else if c { crate::c::f(); }\n"
+            "    else { crate::d::f(); }\n    crate::k::run();\n}\n",
+            "fn f() { #[cfg(test)] if let Some(x) = y { } else if let Ok(z) = w { crate::a::f(); } else { crate::b::f(); }\n"
+            "    crate::k::run(); if c { } else { crate::e::f(); } }\n",
+            "fn f() { match k { #[cfg(test)] 0 => if a { 1 } else { crate::a::g() }, _ => crate::k::g() }; }\n",
+            "fn f() { #[cfg(test)] let Some(x) = y else { crate::a::f(); return; }; crate::k::run(); }\n",
+        )
+        for text in cases:
+            with self.subTest(text=text):
+                out = self.strip(text)
+                for gone in ("crate::a", "crate::b", "crate::c", "crate::d", "else"):
+                    self.assertNotIn(gone, out[:out.index("crate::k")])
+                self.assertIn("crate::k", out)
+                self.assertEqual(out.count("\n"), text.count("\n"))
+
+    def test_if_without_else_still_ends_at_its_block(self):
+        out = self.strip("fn f() { #[cfg(test)] if a { crate::a::f(); } crate::b::f(); if c { } else { crate::d::f(); } }\n")
+        self.assertNotIn("crate::a", out)
+        self.assertIn("crate::b", out)
+        self.assertIn("crate::d", out)
+
     def test_block_items_still_end_at_their_block(self):
         out = self.strip("#[cfg(test)]\nfn t() -> [u8; 2] { [0; 2] }\nuse crate::a::A;\n#[cfg(test)]\nstruct P(u8);\nuse crate::b::B;\n")
         self.assertIn("crate::a", out)
@@ -584,7 +609,8 @@ SEEDS = range(500)
 FEATURES = (
     "#![cfg(test)] trong mod nội tuyến", "#![cfg(test)] đầu tệp", "#![cfg(test)] trong thân fn",
     "trường #[cfg(test)] có `,` trong `< >`", "tham số fn #[cfg(test)]", "biến thể `A = 1 << n`", "nhánh match có `<`",
-    "const nhiều khối", "tệp con khai báo trong mod nội tuyến", "mod nội tuyến ở lib.rs",
+    "const nhiều khối", "câu if #[cfg(test)] có else/else if", "tệp con khai báo trong mod nội tuyến",
+    "mod nội tuyến ở lib.rs",
     "tệp dùng chung: ngữ cảnh test và production", "hai module cấp cao cùng tệp gốc",
 )
 
@@ -599,7 +625,8 @@ class ScopeGen:
     Ngữ pháp: `use` và `#[cfg(test)] use`; `mod m { }` nội tuyến (có/không `#[cfg(test)]`, có/không `#![cfg(test)]`
     đầu khối, sau doc hay thuộc tính trong khác); `struct`/tuple struct/`enum` có trường `#[cfg(test)]` kiểu nhiều tham
     số (`Result<(), X>`); `enum` có biến thể `V = 1 << n`; `const` nhiều khối; `fn` có tham số `#[cfg(test)]`, câu lệnh
-    `#[cfg(test)]`, nhánh `match` và trường biểu thức struct có `<` so sánh; `fn`/`impl` có `#![cfg(test)]` trong thân;
+    `#[cfg(test)]`, câu `#[cfg(test)] if`/`if let` có `else if`/`else` rồi câu production, nhánh `match` và trường
+    biểu thức struct có `<` so sánh; `fn`/`impl` có `#![cfg(test)]` trong thân;
     tệp con `mod c;` (cả trong `mod m { }`, cả trong phạm vi test; tệp có/không `#![cfg(test)]` đầu tệp); tệp dùng
     chung nạp bằng `#[path]` từ nhiều chỗ (ngữ cảnh test và production, thứ tự ngẫu nhiên); module cấp cao song song
     `#[path = "x.rs"] mod p0;`/`mod p1;` cùng tệp gốc; module nội tuyến ở `lib.rs` (có/không `cfg(test)`)."""
@@ -709,8 +736,16 @@ class ScopeGen:
     def _stmts(self, key, test):
         out = []
         for _ in range(self.rng.randint(1, 3)):
-            form = self.rng.randrange(5)
-            if form == 0:
+            form = self.rng.randrange(6)
+            if form == 5:
+                self.stats["câu if #[cfg(test)] có else/else if"] += 1
+                head = self.rng.choice(("if true", "if let Some(_x) = None::<u8>"))
+                chain = f"    #[cfg(test)]\n    {head} {{ crate::{self.site(key, TEST)}::f(); }}"
+                for _ in range(self.rng.randint(0, 2)):
+                    chain += f" else if false {{ crate::{self.site(key, TEST)}::f(); }}"
+                chain += f"\n    else {{ crate::{self.site(key, TEST)}::f(); }}\n"
+                out.append(chain + f"    crate::{self.site(key, self.lab(test))}::f();\n")
+            elif form == 0:
                 out.append(f"    crate::{self.site(key, self.lab(test))}::f();\n")
             elif form == 1:
                 out.append(f"    #[cfg(test)]\n    crate::{self.site(key, TEST)}::f();\n")
@@ -872,6 +907,8 @@ MUTANTS = {
     "đếm `< >` cả ngoài danh sách kiểu": lambda: mock.patch.object(rs, "_in_type_list", lambda text, pos: True),
     "bỏ ngữ cảnh thứ hai của tệp dùng chung (lỗi r1)": lambda: mock.patch.object(rs.Context, "key", lambda self: ()),
     "bỏ mod nội tuyến": lambda: mock.patch.object(rs, "_inline_mods", lambda masked: []),
+    "câu if dừng ở `}` đầu tiên, bỏ sót else (lỗi r4)": lambda: mock.patch.object(rs, "_ELSE", re.compile(r"(?!)")),
+    "else kéo cả câu sau (không dừng sau chuỗi if)": lambda: mock.patch.object(rs, "_ELSE", re.compile(r"\s*\S")),
 }
 
 
