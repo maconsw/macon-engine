@@ -83,6 +83,8 @@ struct Obj {
     confirmed: bool,
     /// Đã trả theo tiến độ **đã báo** ở một lần bảo trì tường minh (dùng cho cận trên).
     freed: bool,
+    /// Số lần nội dung bị ghi (nội dung quan sát được, r6 #1).
+    writes: u64,
 }
 
 /// Thế giới chung giữa bộ chạy, đối tượng giả và bộ lọc.
@@ -113,6 +115,7 @@ fn new_object(world: &Rc<World>, bytes: u64, epoch: u64) -> Gpu {
         held: true,
         confirmed: false,
         freed: false,
+        writes: 0,
     });
     Gpu {
         key: objects.len() - 1,
@@ -702,6 +705,9 @@ impl Run {
                 let epoch = self.epoch();
                 let bytes = u64::from(w * h) * BYTES_PER_TEXEL;
                 let img = image(w, h, alpha);
+                if self.chance(10) {
+                    self.wrong_ledger_create(&img, &context);
+                }
                 let filter = |id: ResourceId| self.shared.filter(id);
                 let ledger = &mut self.ledger;
                 let store = &mut self.store;
@@ -753,27 +759,51 @@ impl Run {
                     self.device_lost();
                 }
             }
-            // Cập nhật (cùng đợt), `make` có thể lỗi; kết quả cập nhật.
+            // Cập nhật (cùng đợt): sổ sai, `prepare` lỗi hoặc panic, `apply` panic sau khi đã ghi;
+            // kết quả cập nhật. Sau mỗi lần: nội dung đối tượng đổi ⇔ revision tăng (r6 #1).
             22..=27 if !self.textures.is_empty() => {
                 let handle = self.textures[self.below(self.textures.len() as u64) as usize];
-                let fails = self.chance(20);
+                // 0..70: được nhận; 70..82: `prepare` lỗi; 82..88: `prepare` panic; 88..: `apply` panic.
+                let outcome = self.below(100);
                 let alpha = if self.chance(50) { 255 } else { 3 };
+                if self.chance(10) {
+                    self.wrong_ledger_update(handle, alpha, &context);
+                }
+                let key = self.store.gpu(handle).expect("live").key;
+                let writes = self.shared.world.objects.borrow()[key].writes;
+                let revision = self.store.revision(handle).expect("live");
                 let observed = self.observe();
                 let maintainable = self.maintainable();
                 let filter = |id: ResourceId| self.shared.filter(id);
-                let _ = self.store.update(
-                    &mut self.ledger,
-                    &filter,
-                    handle,
-                    (0, 0),
-                    &image(1, 1, alpha),
-                    |_, _, _| {
-                        if fails {
-                            Err(Error::Device("injected".into()))
-                        } else {
-                            Ok(())
-                        }
-                    },
+                let ledger = &mut self.ledger;
+                let store = &mut self.store;
+                let world = &self.shared.world;
+                let img = image(1, 1, alpha);
+                let _ = catch_unwind(AssertUnwindSafe(|| {
+                    store.update(
+                        ledger,
+                        &filter,
+                        handle,
+                        (0, 0),
+                        &img,
+                        |_, _| match outcome {
+                            70..82 => Err(Error::Device("injected".into())),
+                            82..88 => resume_unwind(Box::new("prepare panicked")),
+                            _ => Ok(()),
+                        },
+                        |gpu, _, _, ()| {
+                            world.objects.borrow_mut()[gpu.key].writes += 1;
+                            if outcome >= 88 {
+                                resume_unwind(Box::new("apply panicked"));
+                            }
+                        },
+                    )
+                }));
+                let changed = self.shared.world.objects.borrow()[key].writes != writes;
+                let bumped = self.store.revision(handle).expect("live") != revision;
+                assert_eq!(
+                    changed, bumped,
+                    "{context}: content changed <=> revision bumped"
                 );
                 let log = self.collect_evictions(&context);
                 // Grant của cập nhật chỉ có CPU tạm và luôn được hoàn trả trong lời gọi: thành công
@@ -793,6 +823,9 @@ impl Run {
             32..=37 if !self.textures.is_empty() => {
                 let i = self.below(self.textures.len() as u64) as usize;
                 let handle = self.textures.swap_remove(i);
+                if self.chance(20) {
+                    self.wrong_ledger_destroy(handle, &context);
+                }
                 let destroyed = self
                     .store
                     .destroy(&mut self.ledger, handle, self.submit)
@@ -1044,6 +1077,92 @@ impl Run {
             _ => {}
         }
         self.check(&context);
+    }
+
+    /// Mọi thứ quan sát được của kho và **hai** sổ (sổ của kho và sổ sai), để khẳng định một lời gọi
+    /// với sổ sai không đổi gì (r6 #2, #3).
+    fn everything(&self) -> impl PartialEq + std::fmt::Debug + use<> {
+        let textures: Vec<_> = self
+            .textures
+            .iter()
+            .map(|&h| (self.store.info(h), self.store.revision(h)))
+            .collect();
+        let writes: Vec<u64> = self
+            .shared
+            .world
+            .objects
+            .borrow()
+            .iter()
+            .map(|o| o.writes)
+            .collect();
+        (
+            (
+                self.store.len(),
+                self.store.slot_count(),
+                self.store.last_revision(),
+            ),
+            textures,
+            writes,
+            self.observe(),
+            self.other.snapshot(),
+        )
+    }
+
+    /// Bộ lọc của lời gọi với sổ sai: không bao giờ được hỏi (kiểm danh tính trước mọi việc).
+    fn never_asked(_: ResourceId) -> bool {
+        panic!("the eviction filter was asked before the ledger was checked")
+    }
+
+    /// r6 #3: tạo với sổ sai ⇒ `InvalidHandle`, `make` không chạy, kho và hai sổ không đổi.
+    fn wrong_ledger_create(&mut self, img: &DecodedImage, context: &str) {
+        let before = self.everything();
+        let mut called = false;
+        let result = self
+            .store
+            .create(&mut self.other, &Self::never_asked, img, |_| {
+                called = true;
+                Err(Error::Device("unreachable".into()))
+            });
+        assert!(matches!(result, Err(Error::InvalidHandle(_))), "{context}");
+        assert!(!called, "{context}: make ran with the wrong ledger");
+        assert_eq!(self.everything(), before, "{context}: wrong-ledger create");
+    }
+
+    /// r6 #3: cập nhật với sổ sai (ảnh đục hoặc có alpha, mọi trạng thái) ⇒ `InvalidHandle`, không
+    /// giai đoạn nào chạy, kho và hai sổ không đổi.
+    fn wrong_ledger_update(&mut self, handle: TextureHandle, alpha: u8, context: &str) {
+        let before = self.everything();
+        let called = std::cell::Cell::new(false);
+        let result = self.store.update(
+            &mut self.other,
+            &Self::never_asked,
+            handle,
+            (0, 0),
+            &image(1, 1, alpha),
+            |_, _| {
+                called.set(true);
+                Ok(())
+            },
+            |_, _, _, ()| called.set(true),
+        );
+        assert!(matches!(result, Err(Error::InvalidHandle(_))), "{context}");
+        assert!(
+            !called.get(),
+            "{context}: a phase ran with the wrong ledger"
+        );
+        assert_eq!(self.everything(), before, "{context}: wrong-ledger update");
+    }
+
+    /// r6 #2: huỷ với sổ sai, ở mọi trạng thái (kể cả `Pending`) ⇒ `InvalidHandle`, kho và hai sổ
+    /// không đổi.
+    fn wrong_ledger_destroy(&mut self, handle: TextureHandle, context: &str) {
+        let before = self.everything();
+        let refused = matches!(
+            self.store.destroy(&mut self.other, handle, self.submit),
+            Err(Error::InvalidHandle(_))
+        );
+        assert!(refused, "{context}: the wrong ledger is refused");
+        assert_eq!(self.everything(), before, "{context}: wrong-ledger destroy");
     }
 
     /// Cắt cache `c` với bộ lọc tái nhập, rồi kiểm L2d, L2e và QĐ-14.

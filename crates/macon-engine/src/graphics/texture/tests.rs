@@ -33,10 +33,15 @@ fn create(
     t.create(l, &NoPins, image, upload)
 }
 
-fn write(gpu: &mut Vec<u8>, _region: PixelRegion, bytes: &[u8]) -> Result<(), Error> {
+/// Giai đoạn 1 của `update` không có việc gì có thể lỗi.
+fn prepare_ok(_region: PixelRegion, _bytes: &[u8]) -> Result<(), Error> {
+    Ok(())
+}
+
+/// Giai đoạn 2 của `update`: phần GPU giả ghi lại byte đã tải.
+fn write(gpu: &mut Vec<u8>, _region: PixelRegion, bytes: &[u8], (): ()) {
     gpu.clear();
     gpu.extend_from_slice(bytes);
-    Ok(())
 }
 
 // ---- V2: nhân alpha CPU ----
@@ -298,6 +303,7 @@ fn update_counter_at_its_limit_is_refused_before_make() {
         handle,
         (0, 0),
         &image(1, 1, [4, 5, 6, 255]),
+        prepare_ok,
         write,
     )
     .expect("the last free count");
@@ -320,13 +326,14 @@ fn update_counter_at_its_limit_is_refused_before_make() {
         handle,
         (0, 0),
         &image(1, 1, [7, 8, 9, 3]),
-        |_, _, _| {
+        |_, _| {
             called = true;
             Ok(())
         },
+        write,
     );
     assert!(matches!(refused, Err(Error::Budget(_))), "{refused:?}");
-    assert!(!called, "make is not called when the counter is full");
+    assert!(!called, "prepare is not called when the counter is full");
     assert_eq!(state(&t, &l), before);
     assert_eq!(t.resolve(handle, TextureOp::Update, Ok(())), None);
     t.update(
@@ -335,6 +342,7 @@ fn update_counter_at_its_limit_is_refused_before_make() {
         handle,
         (0, 0),
         &image(1, 1, [7, 8, 9, 255]),
+        prepare_ok,
         write,
     )
     .expect("a result freed one count");
@@ -367,7 +375,7 @@ fn cpu_scratch_budget_is_exact_and_refusal_changes_nothing() {
     let update = image(4, 4, [9, 9, 9, 1]);
     let before = (t.revision(handle), t.status(handle), l.snapshot());
     assert!(matches!(
-        t.update(&mut l, &NoPins, handle, (0, 0), &update, write),
+        t.update(&mut l, &NoPins, handle, (0, 0), &update, prepare_ok, write),
         Err(Error::Budget(_))
     ));
     assert_eq!((t.revision(handle), t.status(handle), l.snapshot()), before);
@@ -396,7 +404,7 @@ fn cpu_errors_leave_texture_status_and_revision_untouched() {
     // Vùng ra ngoài.
     let big = image(5, 1, [0; 4]);
     assert!(matches!(
-        t.update(&mut l, &NoPins, handle, (0, 0), &big, write),
+        t.update(&mut l, &NoPins, handle, (0, 0), &big, prepare_ok, write),
         Err(Error::InvalidSize(_))
     ));
     // Lỗi của phần GPU đồng bộ.
@@ -407,7 +415,8 @@ fn cpu_errors_leave_texture_status_and_revision_untouched() {
             handle,
             (0, 0),
             &image(1, 1, [0; 4]),
-            |_, _, _| { Err(Error::Device("lost".into())) }
+            |_, _| -> Result<(), Error> { Err(Error::Device("lost".into())) },
+            write,
         )
         .is_err()
     );
@@ -423,7 +432,15 @@ fn cpu_errors_leave_texture_status_and_revision_untouched() {
     let other = create(&mut tiny, &mut l, &image(1, 1, [0; 4])).expect("create");
     assert!(matches!(t.info(other), Err(Error::InvalidHandle(_))));
     assert!(matches!(
-        t.update(&mut l, &NoPins, other, (0, 0), &image(1, 1, [0; 4]), write),
+        t.update(
+            &mut l,
+            &NoPins,
+            other,
+            (0, 0),
+            &image(1, 1, [0; 4]),
+            prepare_ok,
+            write
+        ),
         Err(Error::InvalidHandle(_))
     ));
     assert_eq!(state(&t), before);
@@ -490,11 +507,19 @@ fn update_bumps_the_revision_when_accepted() {
     let mut t = textures(&l);
     let handle = create(&mut t, &mut l, &image(2, 2, [5; 4])).expect("create");
     t.resolve(handle, TextureOp::Create, Ok(()));
-    let ready = t.revision(handle).expect("live");
+    let at_ready = t.revision(handle).expect("live");
     let revision = t
-        .update(&mut l, &NoPins, handle, (1, 1), &image(1, 1, [7; 4]), write)
+        .update(
+            &mut l,
+            &NoPins,
+            handle,
+            (1, 1),
+            &image(1, 1, [7; 4]),
+            prepare_ok,
+            write,
+        )
         .expect("update");
-    assert!(revision > ready);
+    assert!(revision > at_ready);
     assert_eq!(t.revision(handle), Ok(revision));
     assert_eq!(t.status(handle), Ok(TextureStatus::Pending));
     let change = t.resolve(handle, TextureOp::Update, Ok(())).expect("event");
@@ -529,7 +554,15 @@ fn failure_bumps_the_revision_and_keeps_the_creation_bytes() {
     // Failed là trạng thái cuối: cập nhật bị từ chối, không đổi gì.
     let before = (t.revision(handle), t.status(handle));
     assert!(matches!(
-        t.update(&mut l, &NoPins, handle, (0, 0), &image(1, 1, [0; 4]), write),
+        t.update(
+            &mut l,
+            &NoPins,
+            handle,
+            (0, 0),
+            &image(1, 1, [0; 4]),
+            prepare_ok,
+            write
+        ),
         Err(Error::InvalidHandle(_))
     ));
     assert_eq!((t.revision(handle), t.status(handle)), before);
@@ -549,7 +582,15 @@ fn operations_while_pending_coalesce_into_one_event() {
     let mut t = textures(&l);
     let handle = create(&mut t, &mut l, &image(2, 2, [5; 4])).expect("create");
     let second = t
-        .update(&mut l, &NoPins, handle, (0, 0), &image(1, 1, [1; 4]), write)
+        .update(
+            &mut l,
+            &NoPins,
+            handle,
+            (0, 0),
+            &image(1, 1, [1; 4]),
+            prepare_ok,
+            write,
+        )
         .expect("update");
     assert_eq!(
         t.resolve(handle, TextureOp::Create, Ok(())),
@@ -564,10 +605,26 @@ fn operations_while_pending_coalesce_into_one_event() {
         (TextureStatus::Ready, second)
     );
     // Lỗi ở một thao tác trong đợt: cả đợt Failed, một sự kiện.
-    t.update(&mut l, &NoPins, handle, (0, 0), &image(1, 1, [2; 4]), write)
-        .expect("update");
-    t.update(&mut l, &NoPins, handle, (0, 0), &image(1, 1, [3; 4]), write)
-        .expect("update");
+    t.update(
+        &mut l,
+        &NoPins,
+        handle,
+        (0, 0),
+        &image(1, 1, [2; 4]),
+        prepare_ok,
+        write,
+    )
+    .expect("update");
+    t.update(
+        &mut l,
+        &NoPins,
+        handle,
+        (0, 0),
+        &image(1, 1, [3; 4]),
+        prepare_ok,
+        write,
+    )
+    .expect("update");
     assert_eq!(
         t.resolve(handle, TextureOp::Update, Err(TextureFailure::Validation)),
         None
@@ -709,7 +766,15 @@ fn create_and_update_results_resolve_in_any_order_with_exact_accounting() {
                 let mut t = textures(&l);
                 let handle = create(&mut t, &mut l, &image(2, 2, [5; 4])).expect("create");
                 let updated = t
-                    .update(&mut l, &NoPins, handle, (0, 0), &image(1, 1, [1; 4]), write)
+                    .update(
+                        &mut l,
+                        &NoPins,
+                        handle,
+                        (0, 0),
+                        &image(1, 1, [1; 4]),
+                        prepare_ok,
+                        write,
+                    )
                     .expect("update");
                 assert_eq!(t.status(handle), Ok(TextureStatus::Pending), "{case}");
                 assert_eq!(accounted(&l), BYTES, "{case}: accepted");
@@ -763,8 +828,16 @@ fn update_failure_after_a_successful_create_keeps_the_creation_bytes() {
     let mut l = ledger(1 << 20, 1 << 20);
     let mut t = textures(&l);
     let handle = create(&mut t, &mut l, &image(2, 2, [5; 4])).expect("create");
-    t.update(&mut l, &NoPins, handle, (0, 0), &image(1, 1, [1; 4]), write)
-        .expect("update");
+    t.update(
+        &mut l,
+        &NoPins,
+        handle,
+        (0, 0),
+        &image(1, 1, [1; 4]),
+        prepare_ok,
+        write,
+    )
+    .expect("update");
     assert_eq!(t.resolve(handle, TextureOp::Create, Ok(())), None);
     let change = t
         .resolve(handle, TextureOp::Update, Err(TextureFailure::OutOfMemory))
@@ -813,10 +886,11 @@ fn exhausted_revision_counter_fails_before_any_gpu_work() {
         handle,
         (0, 0),
         &image(1, 1, [9, 9, 9, 128]),
-        |_, _, _| {
+        |_, _| {
             gpu_called.set(true);
             Ok(())
         },
+        |_, _, _, ()| gpu_called.set(true),
     );
     assert!(matches!(result, Err(Error::Budget(_))), "{result:?}");
     assert!(!gpu_called.get(), "update wrote the GPU before failing");
@@ -931,11 +1005,27 @@ fn revision_saturation_never_blocks_failure_events_or_destroy() {
     t.resolve(handle, TextureOp::Create, Ok(()));
     t.table.set_last_revision(SATURATED_REVISION - 1);
     let updated = t
-        .update(&mut l, &NoPins, handle, (0, 0), &image(1, 1, [1; 4]), write)
+        .update(
+            &mut l,
+            &NoPins,
+            handle,
+            (0, 0),
+            &image(1, 1, [1; 4]),
+            prepare_ok,
+            write,
+        )
         .expect("update near exhaustion");
     assert_eq!(updated, SATURATED_REVISION);
     assert!(matches!(
-        t.update(&mut l, &NoPins, handle, (0, 0), &image(1, 1, [2; 4]), write),
+        t.update(
+            &mut l,
+            &NoPins,
+            handle,
+            (0, 0),
+            &image(1, 1, [2; 4]),
+            prepare_ok,
+            write
+        ),
         Err(Error::Budget(_))
     ));
     let change = t
@@ -1320,24 +1410,144 @@ fn update_with_the_wrong_ledger_changes_nothing() {
             let mut t = textures(&l);
             let h = texture_in(&mut t, &mut l, state);
             let before = everything(&t, h, &l, &other);
-            let mut called = false;
+            let called = std::cell::Cell::new(false);
             let result = t.update(
                 &mut other,
                 &never_asked,
                 h,
                 (0, 0),
                 &image(1, 1, [9, 9, 9, alpha]),
-                |g, r, b| {
-                    called = true;
-                    write(g, r, b)
+                |_, _| {
+                    called.set(true);
+                    Ok(())
+                },
+                |g, r, b, ()| {
+                    called.set(true);
+                    write(g, r, b, ());
                 },
             );
             assert!(
                 matches!(result, Err(Error::InvalidHandle(_))),
                 "{case}: {result:?}"
             );
-            assert!(!called, "{case}: make is not called");
+            assert!(!called.get(), "{case}: neither phase runs");
             assert_eq!(everything(&t, h, &l, &other), before, "{case}");
+        }
+    }
+}
+
+/// Kết cục của phần GPU trong một lần cập nhật.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Phase {
+    /// `prepare` được, `apply` ghi.
+    Accepted,
+    /// `prepare` trả `Err`.
+    PrepareFails,
+    /// `prepare` panic.
+    PreparePanics,
+    /// `apply` ghi rồi panic.
+    ApplyPanics,
+}
+
+/// r6 #1 (tái hiện trên mã r5, `r6_repro_update_make_that_writes_then_fails`: `make` ghi phần GPU
+/// rồi trả `Err`, nội dung đổi mà revision không tăng). Với hai giai đoạn của `update`, giai đoạn có
+/// thể lỗi không nhận phần GPU (không viết được test "sửa G rồi trả `Err`": không biên dịch), và giai
+/// đoạn ghi không trả lỗi. Bảng: mọi trạng thái (`Pending`, `Ready`, `Failed`, đã huỷ) × mọi kết cục
+/// của phần GPU × ảnh đục/có alpha. Mỗi ô: nội dung phần GPU đổi ⇔ revision tăng (damage, QĐ-13),
+/// trạng thái đúng bảng QĐ-5, sổ không còn grant hay CPU tạm nào của lời gọi.
+#[test]
+fn update_changes_the_content_if_and_only_if_the_revision_moves() {
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+    for state in [
+        Some(Live::Pending),
+        Some(Live::Ready),
+        Some(Live::Failed),
+        None,
+    ] {
+        for phase in [
+            Phase::Accepted,
+            Phase::PrepareFails,
+            Phase::PreparePanics,
+            Phase::ApplyPanics,
+        ] {
+            for alpha in [255, 128] {
+                let case = format!("{state:?}, {phase:?}, alpha {alpha}");
+                let mut l = ledger(1 << 20, 1 << 20);
+                let mut t = textures(&l);
+                let h = texture_in(&mut t, &mut l, state.unwrap_or(Live::Ready));
+                if state.is_none() {
+                    let destroyed = t.destroy(&mut l, h, 0).expect("destroy");
+                    destroyed.release(&mut l).expect("release");
+                }
+                let content = |t: &Textures<Vec<u8>>| t.gpu(h).ok().cloned();
+                let (before, revision, status) = (content(&t), t.revision(h), t.status(h));
+                let (used, last) = (l.used(), t.last_revision());
+                let ran = std::cell::Cell::new(false);
+                let result = catch_unwind(AssertUnwindSafe(|| {
+                    t.update(
+                        &mut l,
+                        &NoPins,
+                        h,
+                        (1, 1),
+                        &image(1, 1, [9, 9, 9, alpha]),
+                        |_, _| match phase {
+                            Phase::PrepareFails => Err(Error::Device("injected".into())),
+                            Phase::PreparePanics => resume_unwind(Box::new("prepare panicked")),
+                            _ => Ok(()),
+                        },
+                        |gpu, region, bytes, ()| {
+                            ran.set(true);
+                            write(gpu, region, bytes, ());
+                            if phase == Phase::ApplyPanics {
+                                resume_unwind(Box::new("apply panicked"));
+                            }
+                        },
+                    )
+                }));
+                let changed = content(&t) != before;
+                let bumped = t.revision(h) != revision;
+                assert_eq!(
+                    changed, bumped,
+                    "{case}: content changed <=> revision bumped"
+                );
+                let writable = matches!(state, Some(Live::Pending | Live::Ready));
+                let applies = writable && matches!(phase, Phase::Accepted | Phase::ApplyPanics);
+                assert_eq!(
+                    (ran.get(), changed),
+                    (applies, applies),
+                    "{case}: apply ran"
+                );
+                match result {
+                    Ok(Ok(new)) => {
+                        assert!(writable && phase == Phase::Accepted, "{case}: accepted");
+                        assert_eq!(t.revision(h), Ok(new), "{case}");
+                        assert_eq!(t.status(h), Ok(TextureStatus::Pending), "{case}");
+                    }
+                    Ok(Err(error)) => {
+                        assert!(
+                            !writable || phase == Phase::PrepareFails,
+                            "{case}: {error:?}"
+                        );
+                        assert_eq!(t.last_revision(), last, "{case}: no revision is spent");
+                        assert_eq!(t.status(h), status, "{case}");
+                    }
+                    Err(_) => {
+                        assert!(
+                            writable && matches!(phase, Phase::PreparePanics | Phase::ApplyPanics),
+                            "{case}: panicked"
+                        );
+                        // `apply` panic: đã ghi, revision đã tăng; không cập nhật nào chờ kết quả.
+                        assert_eq!(t.status(h), status, "{case}: no update is awaited");
+                        assert_eq!(t.resolve(h, TextureOp::Update, Ok(())), None, "{case}");
+                    }
+                }
+                let s = l.snapshot();
+                assert_eq!(
+                    (s.used, s.cpu_reserved),
+                    (used, 0),
+                    "{case}: no grant is left"
+                );
+            }
         }
     }
 }
@@ -1418,9 +1628,17 @@ struct MDropped {
     last_submit: u64,
 }
 
+/// Phần GPU của mô hình kho: cờ sống (qua `FakeGpu`) và **nội dung quan sát được** (số lần ghi), để
+/// kiểm "nội dung đổi ⇔ revision tăng" (r6 #1).
+#[derive(Debug)]
+struct ModelGpu {
+    _alive: FakeGpu,
+    writes: u64,
+}
+
 /// Texture đã huỷ mà chủ còn giữ phần GPU: giá trị, bản ghi giải phóng, cờ sống của đối tượng.
 type HeldTexture = (
-    Destroyed<FakeGpu>,
+    Destroyed<ModelGpu>,
     MDropped,
     std::rc::Rc<std::cell::Cell<bool>>,
 );
@@ -1434,7 +1652,7 @@ fn run_texture_model(seed: u64, steps: usize) {
     let max_cpu = 4 + rng.below(64);
     let mut l = ledger(max_gpu, max_cpu);
     let mut other = ledger(1 << 20, 1 << 20);
-    let mut t = Textures::<FakeGpu>::new(next_renderer_id(), MAX_DIM, &l);
+    let mut t = Textures::<ModelGpu>::new(next_renderer_id(), MAX_DIM, &l);
     let mut live: Vec<MTexture> = Vec::new();
     // Huỷ rồi, chủ còn giữ phần GPU: (giá trị, byte, device, submit cuối, cờ sống).
     let mut held: Vec<HeldTexture> = Vec::new();
@@ -1474,12 +1692,27 @@ fn run_texture_model(seed: u64, steps: usize) {
                 let alive = Rc::new(Cell::new(true));
                 let object = Rc::clone(&alive);
                 let called = Cell::new(false);
+                if rng.chance(10) {
+                    // r6: sổ sai ⇒ từ chối trước mọi việc; kho và cả hai sổ không đổi.
+                    let before = (t.len(), t.slot_count(), l.snapshot(), other.snapshot());
+                    let wrong = t.create(&mut other, &NoPins, &img, |_| {
+                        called.set(true);
+                        Err(Error::Device("unreachable".into()))
+                    });
+                    assert!(matches!(wrong, Err(Error::InvalidHandle(_))), "{context}");
+                    assert!(!called.get(), "{context}: make ran with the wrong ledger");
+                    let after = (t.len(), t.slot_count(), l.snapshot(), other.snapshot());
+                    assert_eq!(after, before, "{context}: wrong-ledger create");
+                }
                 let result = t.create(&mut l, &NoPins, &img, |_| {
                     called.set(true);
                     if make_fails {
                         Err(Error::Device("injected".into()))
                     } else {
-                        Ok(FakeGpu(object))
+                        Ok(ModelGpu {
+                            _alive: FakeGpu(object),
+                            writes: 0,
+                        })
                     }
                 });
                 let mut gpu_fits = || {
@@ -1541,41 +1774,111 @@ fn run_texture_model(seed: u64, steps: usize) {
                     }
                 }
             }
-            // Cập nhật: lỗi `make`, thiếu CPU tạm, bảng sổ đầy (grant CPU tạm cũng dành ô).
+            // Cập nhật: sổ sai, thiếu CPU tạm, bảng sổ đầy (grant CPU tạm cũng dành ô), `prepare`
+            // lỗi hoặc panic, `apply` panic giữa chừng (sau khi đã ghi). Sau mỗi lần: nội dung quan
+            // sát được của phần GPU đổi ⇔ revision tăng (damage, QĐ-13) (r6 #1).
             40..=49 if !live.is_empty() => {
                 let i = rng.below(live.len() as u64) as usize;
                 let alpha = if rng.chance(50) { 255 } else { 1 };
-                let make_fails = rng.chance(15);
+                // 0..70: được nhận; 70..82: `prepare` lỗi; 82..88: `prepare` panic; 88..: `apply` panic.
+                let outcome = rng.below(100);
+                let wrong_ledger = rng.chance(10);
                 let m = &mut live[i];
-                let result = t.update(
-                    &mut l,
-                    &NoPins,
-                    m.handle,
-                    (0, 0),
-                    &image(1, 1, [9, 9, 9, alpha]),
-                    |_, _, _| {
-                        if make_fails {
-                            Err(Error::Device("injected".into()))
-                        } else {
-                            Ok(())
-                        }
-                    },
+                let observe = |t: &Textures<ModelGpu>| {
+                    (
+                        t.gpu(m.handle).expect("live").writes,
+                        t.revision(m.handle).expect("live"),
+                        t.status(m.handle).expect("live"),
+                    )
+                };
+                let (writes, revision, status) = observe(&t);
+                let others = other.snapshot();
+                let ledger = if wrong_ledger { &mut other } else { &mut l };
+                let img = image(1, 1, [9, 9, 9, alpha]);
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    t.update(
+                        ledger,
+                        &NoPins,
+                        m.handle,
+                        (0, 0),
+                        &img,
+                        |_, _| match outcome {
+                            70..82 => Err(Error::Device("injected".into())),
+                            82..88 => std::panic::resume_unwind(Box::new("prepare panicked")),
+                            _ => Ok(()),
+                        },
+                        |gpu, _, _, ()| {
+                            gpu.writes += 1;
+                            if outcome >= 88 {
+                                std::panic::resume_unwind(Box::new("apply panicked"));
+                            }
+                        },
+                    )
+                }));
+                let (writes_after, revision_after, status_after) = observe(&t);
+                let changed = writes_after != writes;
+                let bumped = revision_after != revision;
+                assert_eq!(
+                    changed, bumped,
+                    "{context}: content changed <=> revision bumped"
+                );
+                assert!(
+                    revision_after >= revision,
+                    "{context}: revision never goes back"
                 );
                 let scratch_ok = alpha == 255 || (4 <= max_cpu && ledger_occupied < ledger_limit);
-                let expected = !m.failed() && scratch_ok && !make_fails;
-                assert_eq!(result.is_ok(), expected, "{context}: update");
-                if expected {
-                    m.updates += 1;
+                let reaches_apply =
+                    !wrong_ledger && !m.failed() && scratch_ok && !(70..88).contains(&outcome);
+                assert_eq!(changed, reaches_apply, "{context}: apply ran");
+                let accepted = reaches_apply && outcome < 70;
+                match &result {
+                    Ok(Ok(new)) => {
+                        assert!(accepted, "{context}: update accepted");
+                        assert_eq!(*new, revision_after, "{context}: returned revision");
+                        assert_eq!(status_after, TextureStatus::Pending, "{context}");
+                        m.updates += 1;
+                    }
+                    _ => {
+                        assert!(!accepted, "{context}: update refused");
+                        assert_eq!(status_after, status, "{context}: status unchanged");
+                    }
+                }
+                if wrong_ledger {
+                    assert!(
+                        matches!(result, Ok(Err(Error::InvalidHandle(_)))),
+                        "{context}: wrong ledger"
+                    );
+                    assert_eq!(
+                        other.snapshot(),
+                        others,
+                        "{context}: the wrong ledger is untouched"
+                    );
                 }
             }
-            // Huỷ (texture đã xác nhận: thử nhầm sổ trước, phải bị từ chối và không đổi gì).
+            // Huỷ (20%, ở **mọi** trạng thái: thử nhầm sổ trước, phải bị từ chối và không đổi gì).
             50..=59 if !live.is_empty() => {
                 let i = rng.below(live.len() as u64) as usize;
-                if live[i].created == Some(true) && rng.chance(20) {
+                if rng.chance(20) {
+                    let h = live[i].handle;
+                    let state = |t: &Textures<ModelGpu>, l: &ResourceLedger, o: &ResourceLedger| {
+                        (
+                            t.len(),
+                            t.status(h),
+                            t.revision(h),
+                            l.snapshot(),
+                            o.snapshot(),
+                        )
+                    };
+                    let before = state(&t, &l, &other);
                     assert!(matches!(
-                        t.destroy(&mut other, live[i].handle, submit),
+                        t.destroy(&mut other, h, submit),
                         Err(Error::InvalidHandle(_))
                     ));
+                    assert_eq!(
+                        state(&t, &l, &other),
+                        before,
+                        "{context}: wrong-ledger destroy"
+                    );
                 }
                 let m = live.swap_remove(i);
                 let destroyed = t.destroy(&mut l, m.handle, submit).expect("destroy");

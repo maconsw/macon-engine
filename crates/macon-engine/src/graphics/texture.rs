@@ -484,22 +484,37 @@ impl<G> Textures<G> {
         Ok(TextureHandle(handle))
     }
 
-    /// Thay vùng kích thước `image` tại `origin` (ADR 0013 4.1). Kiểm CPU (tay cầm, trạng thái, vùng,
-    /// số cập nhật chờ còn đếm được, revision còn cấp được, CPU tạm) rồi gọi `make` với phần GPU,
-    /// vùng và byte premultiplied. Lỗi ⇒ `Err`, texture, trạng thái và revision giữ nguyên; lỗi CPU
-    /// không bao giờ tới sau `make`. Bộ đếm cập nhật chờ (`u32`) đầy ⇒ `Budget` trước `make`, cùng
-    /// chính sách với revision cạn: từ chối đồng bộ, không quấn, tới khi một kết quả cập nhật trả
-    /// chỗ (sổ có thể đã đuổi cache khi dành CPU tạm, như [`create`](Self::create)).
+    /// Thay vùng kích thước `image` tại `origin` (ADR 0013 4.1). Sổ phải là sổ của kho (dòng đầu).
+    /// Kiểm CPU (tay cầm, trạng thái, vùng, số cập nhật chờ còn đếm được, revision còn cấp được, CPU
+    /// tạm), rồi phần GPU chạy **hai giai đoạn tách theo kiểu** (Codex wp-t1-r6 #1):
+    ///
+    /// 1. `prepare(vùng, byte premultiplied) -> Result<P, Error>`: mọi việc **có thể lỗi** của phía
+    ///    GPU (vd. kiểm device còn sống, dựng bố cục bản chép, cấp bộ đệm trung gian). Giai đoạn này
+    ///    **không nhận phần GPU** của texture: kho giữ nó, và `&mut self` không cho ai khác mượn, nên
+    ///    không có đường nào đổi nội dung texture ở đây. Lỗi (hay panic) ⇒ `Err`; phần GPU, trạng
+    ///    thái, revision giữ nguyên.
+    /// 2. `apply(&mut phần GPU, vùng, byte, P)`: ghi vào texture (vd. `Queue::write_texture`, vốn
+    ///    không trả lỗi; lỗi GPU tới sau qua error scope ⇒ [`resolve`](Self::resolve)). Kiểu trả về
+    ///    **không** phải `Result`: khi giai đoạn 1 đã thành công, cập nhật luôn được nhận. Revision
+    ///    tăng **trước** khi `apply` chạy, nên nội dung đổi ⇒ revision đã tăng (damage, ADR 0015
+    ///    QĐ-13) trong mọi nhánh; `apply` panic giữa chừng thì revision đã tăng (damage thừa, không
+    ///    bao giờ thiếu), trạng thái không đổi và không có cập nhật nào chờ kết quả GPU.
+    ///
+    /// Lỗi CPU không bao giờ tới sau `prepare`. Bộ đếm cập nhật chờ (`u32`) đầy ⇒ `Budget` trước
+    /// `prepare`, cùng chính sách với revision cạn: từ chối đồng bộ, không quấn, tới khi một kết quả
+    /// cập nhật trả chỗ (sổ có thể đã đuổi cache khi dành CPU tạm, như [`create`](Self::create)).
     /// Thành công ⇒ `Pending`, revision +1. Texture `Failed` không cập nhật được (`InvalidHandle`):
     /// nội dung đã mất, ứng dụng huỷ rồi tạo lại.
-    pub(crate) fn update(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn update<P>(
         &mut self,
         ledger: &mut ResourceLedger,
         pins: &dyn Evictable,
         texture: TextureHandle,
         origin: (u32, u32),
         image: &DecodedImage,
-        make: impl FnOnce(&mut G, PixelRegion, &[u8]) -> Result<(), Error>,
+        prepare: impl FnOnce(PixelRegion, &[u8]) -> Result<P, Error>,
+        apply: impl FnOnce(&mut G, PixelRegion, &[u8], P),
     ) -> Result<u64, Error> {
         self.check_ledger(ledger)?;
         let entry = self.table.get(texture.0)?;
@@ -532,23 +547,22 @@ impl<G> Textures<G> {
             None
         };
         let pixels = upload_pixels(image)?;
-        make(
-            &mut self.table.get_mut(texture.0)?.gpu,
-            region,
-            pixels.bytes(),
-        )?;
+        // Giai đoạn 1: bước cuối có thể lỗi; không có phần GPU trong tay.
+        let prepared = prepare(region, pixels.bytes())?;
+        // Từ đây không còn `Err` nào: tay cầm đã kiểm, `reserve_revision` bảo đảm còn revision, và
+        // `updates < u32::MAX` đã kiểm (không tràn). Revision tăng trước khi nội dung đổi.
+        let revision = self.table.bump_revision(texture.0)?;
+        let entry = self.table.get_mut(texture.0)?;
+        // Giai đoạn 2: không thể lỗi theo kiểu.
+        apply(&mut entry.gpu, region, pixels.bytes(), prepared);
+        entry.updates += 1;
+        entry.status = entry.settled_status();
         drop(pixels);
         // Bộ đệm tạm đã thả. Grant này chỉ có phần CPU, không có đối tượng GPU nào của riêng nó (byte
         // GPU của texture nằm ở grant của lần tạo): hoàn trả trước đối tượng là đúng.
         if let Some(grant) = grant {
             grant.abort_before_object();
         }
-        // Không lỗi: tay cầm đã kiểm, `reserve_revision` bảo đảm còn revision, và `updates < u32::MAX`
-        // đã kiểm trước `make` (không tràn).
-        let revision = self.table.bump_revision(texture.0)?;
-        let entry = self.table.get_mut(texture.0)?;
-        entry.updates += 1;
-        entry.status = entry.settled_status();
         Ok(revision)
     }
 
