@@ -131,6 +131,12 @@ fn next_ledger_id() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+/// Danh tính của một sổ trong tiến trình (cũng là ngữ cảnh của bảng mục, nên mọi [`ResourceId`] và
+/// [`ReleaseTicket`] mang nó). Chủ gắn với một sổ (vd. kho texture, Codex wp-t1-r6 #2, #3) giữ giá
+/// trị này và so với sổ được truyền vào **trước** mọi thay đổi.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct LedgerId(u64);
+
 /// Số loại tài nguyên.
 pub(crate) const KIND_COUNT: usize = 8;
 
@@ -985,6 +991,8 @@ impl State {
 /// tự hoàn trả khi bị thả.
 pub(crate) struct ResourceLedger {
     shared: Arc<Mutex<State>>,
+    /// Bằng ngữ cảnh của bảng mục; không đổi suốt đời sổ.
+    id: LedgerId,
 }
 
 impl fmt::Debug for ResourceLedger {
@@ -1003,7 +1011,9 @@ impl ResourceLedger {
     /// Sổ rỗng với ngân sách `budget`. Sổ có id riêng (duy nhất trong tiến trình), ghi trong mọi
     /// [`ResourceId`] và [`ReleaseTicket`] nó cấp.
     pub(crate) fn new(budget: ResourceBudget) -> Self {
+        let id = next_ledger_id();
         Self {
+            id: LedgerId(id),
             shared: Arc::new(Mutex::new(State {
                 budget,
                 next_budget: None,
@@ -1014,7 +1024,7 @@ impl ResourceLedger {
                 releasing: Vec::new(),
                 awaiting_gpu: Vec::new(),
                 pending_bytes: 0,
-                entries: ResourceTable::new(next_ledger_id()),
+                entries: ResourceTable::new(id),
                 clock: 0,
                 progress: GpuProgress {
                     epoch: 0,
@@ -1030,6 +1040,11 @@ impl ResourceLedger {
 
     fn state(&self) -> MutexGuard<'_, State> {
         lock(&self.shared)
+    }
+
+    /// Danh tính của sổ (duy nhất trong tiến trình).
+    pub(crate) fn id(&self) -> LedgerId {
+        self.id
     }
 
     /// Ngân sách đang hiệu lực.

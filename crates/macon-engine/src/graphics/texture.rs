@@ -27,8 +27,8 @@ use std::sync::OnceLock;
 use crate::error::Error;
 use crate::graphics::image::DecodedImage;
 use crate::resource::ledger::{
-    Evictable, HeldGrant, Rejected, ReleaseTicket, ReserveRequest, ResourceId, ResourceKind,
-    ResourceLedger, Retention,
+    Evictable, HeldGrant, LedgerId, Rejected, ReleaseTicket, ReserveRequest, ResourceId,
+    ResourceKind, ResourceLedger, Retention,
 };
 use crate::resource::table::{RawHandle, ResourceTable};
 
@@ -370,17 +370,40 @@ impl<G> Destroyed<G> {
 }
 
 /// Kho texture thuần CPU của một bộ vẽ: bảng tay cầm, trạng thái, revision; byte qua sổ.
+///
+/// # Một kho, một sổ (Codex wp-t1-r6 #2, #3)
+/// Kho gắn với **đúng một** sổ từ lúc dựng ([`new`](Self::new)): mọi grant, mọi mục và mọi phiếu
+/// của texture trong kho thuộc sổ đó. [`create`](Self::create), [`update`](Self::update) và
+/// [`destroy`](Self::destroy) nhận `&mut ResourceLedger` và so danh tính của nó với sổ của kho ở
+/// **dòng đầu**, trước khi đọc tay cầm hay đổi bất kỳ trạng thái nào (bảng, revision, phần GPU, cả hai
+/// sổ, kể cả gọi bộ lọc đuổi): sai ⇒ `InvalidHandle`, không gì đổi, ở mọi trạng thái của texture.
+/// [`resolve`](Self::resolve) không nhận sổ: grant của texture còn chờ (`HeldGrant`) mang chính sổ đã
+/// cấp nó, và sổ đó là sổ của kho vì `create` đã kiểm; không có cách truyền sổ sai (theo kiểu).
 pub(crate) struct Textures<G> {
     table: ResourceTable<TextureEntry<G>>,
     max_dimension: u32,
+    ledger: LedgerId,
 }
 
 impl<G> Textures<G> {
-    /// Kho rỗng của bộ vẽ `renderer`, cạnh tối đa `max_dimension` (giới hạn device).
-    pub(crate) fn new(renderer: u64, max_dimension: u32) -> Self {
+    /// Kho rỗng của bộ vẽ `renderer`, cạnh tối đa `max_dimension` (giới hạn device), gắn với `ledger`
+    /// (sổ của bộ vẽ đó) suốt đời kho.
+    pub(crate) fn new(renderer: u64, max_dimension: u32, ledger: &ResourceLedger) -> Self {
         Self {
             table: ResourceTable::new(renderer),
             max_dimension,
+            ledger: ledger.id(),
+        }
+    }
+
+    /// `ledger` có phải sổ của kho không. Mọi thao tác nhận sổ gọi hàm này **trước** mọi việc khác.
+    fn check_ledger(&self, ledger: &ResourceLedger) -> Result<(), Error> {
+        if ledger.id() == self.ledger {
+            Ok(())
+        } else {
+            Err(Error::InvalidHandle(
+                "the texture store belongs to another resource ledger".into(),
+            ))
         }
     }
 
@@ -424,6 +447,7 @@ impl<G> Textures<G> {
         image: &DecodedImage,
         make: impl FnOnce(&[u8]) -> Result<G, Error>,
     ) -> Result<TextureHandle, Error> {
+        self.check_ledger(ledger)?;
         let (width, height) = (image.width(), image.height());
         let bytes = texture_bytes(width, height, self.max_dimension)?;
         self.table.reserve_revision()?;
@@ -477,6 +501,7 @@ impl<G> Textures<G> {
         image: &DecodedImage,
         make: impl FnOnce(&mut G, PixelRegion, &[u8]) -> Result<(), Error>,
     ) -> Result<u64, Error> {
+        self.check_ledger(ledger)?;
         let entry = self.table.get(texture.0)?;
         if let TextureStatus::Failed(failure) = entry.status {
             return Err(Error::InvalidHandle(format!(
@@ -533,15 +558,18 @@ impl<G> Textures<G> {
     /// [`Destroyed::release`] và GPU đã xong submit `last_submit` (H2, H3). Lần hai ⇒
     /// `InvalidHandle`.
     ///
-    /// Thứ tự: bước duy nhất có thể bị sổ từ chối (`begin_release` của texture đã xác nhận, khi
-    /// `ledger` không phải sổ đã cấp nó) chạy **trước** khi thu hồi ô, nên bị từ chối thì texture còn
-    /// nguyên. Texture còn `Pending` đi qua [`HeldGrant::begin_release`], không thể lỗi.
+    /// Thứ tự: danh tính sổ được kiểm ở dòng đầu, ở **mọi** trạng thái (r6 #2: trước đó texture còn
+    /// `Pending` bỏ qua `ledger` và giải phóng ở sổ gốc, còn texture đã xác nhận bị từ chối). Sai sổ
+    /// ⇒ `InvalidHandle`, texture và cả hai sổ không đổi. Sau đó `begin_release` của texture đã xác
+    /// nhận chạy **trước** khi thu hồi ô (không còn bị từ chối: mục sống ở chính sổ này). Texture còn
+    /// `Pending` đi qua [`HeldGrant::begin_release`], không thể lỗi.
     pub(crate) fn destroy(
         &mut self,
         ledger: &mut ResourceLedger,
         texture: TextureHandle,
         last_submit: u64,
     ) -> Result<Destroyed<G>, Error> {
+        self.check_ledger(ledger)?;
         let committed = match self.table.get(texture.0)?.creation {
             Creation::Committed(id) => Some(ledger.begin_release(id, last_submit)?),
             Creation::Pending(_) => None,

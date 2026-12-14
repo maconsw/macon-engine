@@ -271,6 +271,8 @@ impl Run {
                 EngineCache::new(link)
             })
             .collect();
+        let ledger = ResourceLedger::new(budget);
+        let store = Textures::new(next_renderer_id(), 64, &ledger);
         Self {
             seed,
             shared: Shared {
@@ -280,13 +282,13 @@ impl Run {
                 }),
                 owner: RefCell::new(Owner::default()),
             },
-            ledger: ResourceLedger::new(budget),
+            ledger,
             other: ResourceLedger::new(ResourceBudget::new(1 << 40, 1 << 40)),
             budget,
             next_budget: None,
             mem,
             caches,
-            store: Textures::new(next_renderer_id(), 64),
+            store,
             textures: Vec::new(),
             destroyed: Vec::new(),
             tickets: Vec::new(),
