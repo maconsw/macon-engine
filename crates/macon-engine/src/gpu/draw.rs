@@ -106,6 +106,7 @@ impl Gpu {
                 damage.full.is_some(),
                 damage.rects.len(),
                 damage.px,
+                damage.px_merged,
                 damage.duplicate_keys,
             );
             #[cfg(test)]

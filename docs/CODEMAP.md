@@ -31,9 +31,9 @@ Không có: mọi module và tệp con đều có `//!`.
 ## damage
 
 - Hiển thị: `mod` (nội bộ)
-- Trách nhiệm: Damage phía CPU (ADR 0017 QĐ-8, QĐ-10; WP E-D1): biên pixel của quad đã phát, bản ghi khung trước, diff theo segment và các điều kiện rơi về toàn khung.
+- Trách nhiệm: Damage phía CPU (ADR 0017 QĐ-8, QĐ-10; WP E-D1, E-D2): biên pixel của quad đã phát, bản ghi khung trước, diff theo segment, các điều kiện rơi về toàn khung và gộp vùng ([`merge`]).
 - Tệp: `src/damage.rs`
-- Điểm vào (mục `pub` cấp tệp gốc): struct `Damage`, `DamageTracker`, `FrameEnv`, `FrameEvents`, `PixelBox`; enum `FullReason`, `Mutation`; fn `add_glyph_ink`, `quad_box`, `rect_raster_quad`, `union_area`, `union_opt`; const `RECT_AA_PX`; mod `model`, `stack_probe`
+- Điểm vào (mục `pub` cấp tệp gốc): struct `Damage`, `DamageTracker`, `FrameEnv`, `FrameEvents`, `PixelBox`; enum `FullReason`, `Mutation`; fn `add_glyph_ink`, `quad_box`, `rect_raster_quad`, `union_area`, `union_opt`; const `RECT_AA_PX`; mod `merge`, `model`, `stack_probe`
 - Phụ thuộc: `display_list`, `geometry`, `text`
 - Được dùng bởi: `gpu`, `offscreen`
 - Test đơn vị trong module (`#[test]`): 0
