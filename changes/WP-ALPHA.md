@@ -19,6 +19,8 @@ shadow, ảnh). Mốc: `origin/main` `4254b50`. Không đổi API công khai, kh
 | `gpu/draw.rs` | tint `(1,1,1,1)` viết thẳng trong mảng | hằng `BLIT_TINT`; móc chỉ-test `set_test_blit_tint` (`#[cfg(test)]`, theo luồng) |
 | `gpu/surface.rs` alpha mode (vòng Codex r1) | mode ĐẦU TIÊN của capabilities, rỗng thì `Auto` | hàm thuần `choose_alpha_mode`: `Opaque` > `PreMultiplied` > `PostMultiplied` > `Inherit`, rỗng thì `Auto` |
 | `gpu/unpremultiply.rs` + `.wgsl` (mới, vòng Codex r1) | không có | chỉ bề mặt `PostMultiplied`: vẽ vào đích trung gian cỡ bề mặt (cùng định dạng), pass cuối chia RGB cho alpha trong tuyến tính, `α = 0` ⇒ 0 |
+| Vòng đời + byte đích trung gian (vòng Codex r2) | ước tính +1 ảnh theo cỡ MỚI ngay lúc cấu hình; texture cũ giữ tới khung sau; tạo mới TRƯỚC khi thả cũ; không kiểm trần | sổ riêng `Accounting::staging_bytes` = byte THỰC đang giữ; đổi cỡ thả ngay; thả cũ → kiểm trần cứng → tạo (mục 3.1) |
+| `offscreen.rs` rustdoc `Image` (vòng Codex r2) | "pixel alpha 0 luôn có RGB 0" | bảo đảm chỉ cho ảnh renderer/headless trả về (trường công khai) |
 
 Đường headless dùng chính `OffscreenRenderer` (`render_attempt` → `read_back`), nên đi qua cùng biên. Đường cửa
 sổ dùng cùng `Gpu::draw` và cùng pipeline: ghi premultiplied tuyến tính lên surface, trừ bề mặt `PostMultiplied`
@@ -46,7 +48,8 @@ sổ dùng cùng `Gpu::draw` và cùng pipeline: ghi premultiplied tuyến tính
 6. **Không thêm pass GPU, không thêm băng thông GPU, trừ đúng pass QĐ-8 mô tả cho bề mặt `PostMultiplied`.** Shader
    chỉ thêm vài phép nhân; blend state cùng chi phí; phần biên offscreen chạy trên CPU sau khi đọc về (offscreen
    vốn đã chép cả ảnh về). Bề mặt `PostMultiplied` (chỉ khi capabilities không có `Opaque` lẫn `PreMultiplied`)
-   tốn thêm một pass toàn khung và một texture cỡ bề mặt (tính vào ước tính byte surface); mode khác không đổi.
+   tốn thêm một pass toàn khung và một texture cỡ bề mặt (byte thực vào sổ khi đang giữ, mục 3.1); mode khác
+   không đổi (0 byte).
 7. **Móc tint chỉ-test** thay vì API: QĐ-8 đòi đo tint `< 1` (T-α ca 4) nhưng chưa có cấu hình hợp lệ nào đặt
    được; móc là `thread_local` `#[cfg(test)]`, bản phát hành dùng hằng `BLIT_TINT`.
 
@@ -73,12 +76,102 @@ Cách làm:
   `Inherit`, rỗng thì `Auto`, không phụ thuộc thứ tự capabilities liệt kê. `needs_unpremultiply`: chỉ
   `PostMultiplied`.
 - `PostMultipliedOutput`: đích trung gian cỡ texture bề mặt, CÙNG định dạng bề mặt (mọi pipeline đã dựng cho định
-  dạng đó), tạo lười, tạo lại khi đổi cỡ, nằm trong error scope của khung; tính thêm một ảnh vào
-  `surface_bytes_estimate`. Pass cuối: tam giác phủ khung, `textureLoad` 1:1 (định dạng *Srgb giải mã), `α = 0` ⇒
+  dạng đó), tạo lười, thả khi đổi cỡ, nằm trong error scope của khung; byte thực của nó vào sổ riêng
+  `staging_bytes` (vòng đời ở mục 3.1). Pass cuối: tam giác phủ khung, `textureLoad` 1:1 (định dạng *Srgb giải mã), `α = 0` ⇒
   `(0, 0, 0, 0)`, còn lại `vec4(min(rgb / a, 1), a)`, ghi không trộn; phần cứng mã hoá sRGB khi ghi, tức SAU phép
   chia. Đếm vào `FrameStats::passes` (tài liệu của trường ghi thêm pass này) và đo GPU qua cùng vòng timestamp
   của profiler như mọi pass (`next_timed_pass`/`pass_timestamps`).
 - `Inherit`: coi như `Opaque` (vẽ thẳng), như ADR; chưa kiểm trên nền tảng nào.
+
+### 3.1 Vòng đời đích trung gian và byte trong sổ (vòng Codex r2)
+
+**Phát hiện (Codex `wp-alpha-r2`, "nên sửa" 1), kiểm mã: ĐÚNG.** `update_surface_estimate` cộng một ảnh theo cỡ
+MỚI ngay khi cấu hình (`surface.rs:139-149` cũ), trong khi texture cũ nằm trong `self.staging` tới khung sau; khi
+vẽ, `create_texture` chạy trước khi `self.staging` bị thay (`unpremultiply.rs:86-102` cũ), nên hai texture cùng
+sống. Sau thu nhỏ, sổ thấp hơn phần đang giữ; đỉnh `a + b` không được tính; không có phép kiểm trần cứng nào
+trước `create_texture` (vượt trần chỉ báo SAU, qua `held_over_budget`). Cùng lớp lỗi "byte chủ sở hữu giữ lệch
+sổ" của WP-T1.
+
+**Thiết kế chọn: (a) thả texture cũ TRƯỚC khi tạo mới.** Hai chỗ duy nhất đổi texture cũng là hai chỗ duy nhất
+ghi sổ, trong cùng lời gọi:
+
+- `resized(size)` (gọi từ `Renderer::apply_config`, mỗi lần bề mặt được cấu hình): khác cỡ thì thả ngay, sổ về 0.
+  Cùng cỡ (cấu hình lại sau lỗi scope) thì giữ.
+- `staging(size)` (trong `draw`, gọi từ `prepare_and_draw`): cùng cỡ thì dùng lại; khác cỡ thì thả cũ (sổ 0),
+  kiểm `gpu_over_budget(phần giữ cố định + byte mới)` (cùng công thức với `viewport_fits` phía GPU: dành chỗ +
+  phần giữ + byte mới ≤ `max_gpu_bytes`), không vừa thì trả `None` KHÔNG cấp phát gì; vừa thì tạo và ghi đúng byte
+  của texture vừa tạo.
+- `surface_estimate` (thay `update_surface_estimate`) chỉ còn swapchain: `rộng × cao × bpp × (độ trễ + 1)`.
+
+Lý do chọn (a), không (b) "tính đỉnh `a + b` vào phép kiểm": (b) giữ một texture vô dụng (cỡ cũ) suốt từ lúc
+resize tới khung sau, và từ chối những lần đổi cỡ mà sau khi thả cái cũ là vừa (trần đủ `b` nhưng không đủ `a + b`).
+(a) cho đỉnh do handle giữ là `max(a, b)` và sổ bằng byte thực ở mọi điểm giữa hai lời gọi.
+
+Bằng chứng thả sớm an toàn với khung đang bay:
+
+- wgpu-core giữ sống mọi tài nguyên mà một submission dùng tới khi submission đó xong (wgpu-core 31.0.1,
+  `src/device/life.rs:17-25`, "Keeping resources alive while the GPU is using them"); thả handle chỉ bỏ tham chiếu
+  của engine, không huỷ texture mà khung đã submit còn đọc.
+- Lúc thả, không encoder nào chưa submit còn tham chiếu texture cũ: `resized` chạy ngoài khung hoặc ở đầu
+  `prepare_and_draw` trước khi encode; `staging()` thả trước `gpu.draw`. (ADR 0014 H5: không gọi `destroy()` khi
+  còn encoder chưa submit; ở đây không gọi `destroy()`, chỉ thả handle.)
+- Tiền lệ: pool viewport thả texture khung trước vừa dùng (`gpu/viewport.rs` `release_idle`/`end_frame`), cùng
+  cách tính byte.
+
+Giới hạn còn lại (ghi rõ, không phải lỗi của vòng này): VRAM THẬT của texture cũ được trả khi GPU xong submission
+cuối đọc nó (tối đa `FRAME_LATENCY` khung), nên trong khoảng đó `a` và `b` có thể cùng chiếm VRAM. Sổ không tính
+phần chờ trả này: đó đúng phương án lùi của ADR 0015 QĐ-5 khi chưa có `pending_release` ("trả byte ngay khi thả đối
+tượng wgpu (như nay)"), như pool viewport. Khi `ResourceLedger` có `pending_release` (WP sau), texture cũ vào đó.
+
+Đích trung gian không vừa trần: khung không vẽ, texture bề mặt bị bỏ không present (wgpu 31 `SurfaceTexture::drop`
+gọi `texture_discard`), kết quả `FrameOutcome::ResourceExhausted`, lần thử `Failed`, tính là lỗi cứng (như phần
+giữ cố định vượt ngân sách: đủ `MAX_FRAME_RETRIES` lần liên tiếp thì vòng liên tục ngừng tự vẽ). Trước vòng này:
+luôn tạo, rồi báo vượt sau khi đã cấp phát. `ResourceBudget` (rustdoc công khai) ghi điều này.
+
+**Bảng trạng thái.** `a`: cỡ (byte) đích trung gian đang giữ; `b`: cỡ mới; `S(x)` = ước tính swapchain cỡ `x`
+(3 ảnh); "cố định" = atlas + viewport + `S` + dành chỗ. "Đỉnh" là byte đích trung gian do handle của engine cùng
+giữ trong lời gọi (VRAM thật: xem giới hạn trên). Test: `L` = `staging_lifecycle_through_the_frame_path_keeps_the_ledger_equal_to_held_bytes`,
+`C` = `staging_over_the_hard_cap_is_refused_before_any_allocation` (cả hai `gpu/unpremultiply.rs`, GPU llvmpipe;
+trong ngoặc là nhãn ô in trong thông báo lỗi).
+
+| Trước | Sự kiện | Byte thực giữ sau | Đỉnh | `staging_bytes` | `surface_bytes` | Trần cứng | Test |
+|---|---|---|---|---|---|---|---|
+| Vắng | tạo lần đầu (khung đầu cỡ `a`) | `a` | `a` | `a` | `S(a)` | kiểm cố định + `a` ≤ trần TRƯỚC tạo; thiếu 1 byte: không tạo, Vắng, sổ 0 | `L` ("Vắng: tạo lần đầu"); `C` ("Vắng, thiếu 1 byte", "Vắng, vừa đúng trần") |
+| Vắng | vẽ cùng cỡ | như "tạo lần đầu" (khung nào gặp Vắng cũng tạo) | `a` | `a` | `S(a)` | như trên | như trên |
+| Vắng | resize (lớn → nhỏ hay nhỏ → lớn) | 0 (`resized` trên Vắng không làm gì) | 0 | 0 | `S(b)` | không cấp phát | `L` (resized trước khung đầu); `C` ("Có(c) -> a, thiếu 1 byte": sau từ chối là Vắng) |
+| Vắng | mất bề mặt (Lost/Outdated) | 0: nhánh này chỉ gọi `surface.configure`, không đụng đích trung gian; khung kế = "tạo lần đầu" | 0 | 0 | `S(a)` | không cấp phát | `L` ("Vắng: tạo lần đầu") |
+| Vắng | drop `Renderer` | 0 | 0 | sổ thả cùng `Renderer` | (thả) | — | không cần: không có gì giữ |
+| Có(`a`) | tạo lần đầu | không xảy ra (đã có) | — | — | — | — | — |
+| Có(`a`) | vẽ cùng cỡ | `a`, không cấp phát | `a` | `a` | `S(a)` | không kiểm (không cấp) | `L` ("Có(a): vẽ cùng cỡ", số cấp phát giữ 1) |
+| Có(`a`) | resize lớn → nhỏ | `resized`: 0; khung kế: `b` | `max(a, b)` = `a` | 0 rồi `b` | `S(b)` | kiểm cố định (đã trừ `a`) + `b` | `L` ("Có(a): lớn -> nhỏ") |
+| Có(`a`) | resize nhỏ → lớn | `resized`: 0; khung kế: `b` | `max(a, b)` = `b` | 0 rồi `b` | `S(b)` | như trên; trần chỉ đủ `b` (thiếu `a` so với `a + b`) vẫn vừa | `L` ("Có(b): nhỏ -> lớn"); `C` ("Có(a) -> c, trần đủ c") |
+| Có(`a`) | mất bề mặt: Lost/Outdated (configure lại cùng config, không qua `apply_config`), hoặc lỗi scope rồi `apply_config` cùng cỡ | `a`, không cấp phát | `a` | `a` | `S(a)` | không kiểm | `L` ("Có(c): mất bề mặt, cấu hình lại cùng config", "Có(c): cấu hình lại cùng cỡ sau lỗi scope") |
+| Có(`a`) | drop `Renderer` | 0 (texture thuộc `PostMultipliedOutput` thuộc `Renderer`) | — | sổ thả cùng | (thả) | — | không có test byte: wgpu 31 không lộ số texture sống khi không bật feature `counters` (không được đổi `Cargo.toml`); bằng chứng là quyền sở hữu |
+| Đang thay (`a` → `b`) | mọi sự kiện | trạng thái chỉ có TRONG một lời gọi `staging()` (`&mut self`: thả `a` → kiểm → tạo `b`), không sự kiện nào chen vào được; giữa thả và tạo: 0 | `b` | 0 rồi `b` | không đổi | bị từ chối: về Vắng, sổ 0 | `L` ("Có(c): khung cỡ b không qua apply_config": khung khác cỡ mà không cấu hình, đỉnh `c` không phải `c + b`); `C` ("Có(c) -> a, thiếu 1 byte") |
+
+Thêm: mất device thì `render`/`resize` trả sớm, không đụng đích trung gian; nó và sổ giữ nguyên (`a`) tới khi
+drop. Mỗi bước của `L` kiểm: sổ == byte đọc từ chính texture (`held_bytes`, `texture.width/height/format`), cả sau
+`resized` lẫn sau khung; phần giữ cố định = trước khung + đúng một ảnh; số lần cấp phát; đỉnh (móc chỉ-test
+`peak_bytes`/`created`, `#[cfg(test)]`). Bản debug còn `debug_assert_eq!` sổ == texture sau mỗi lần tạo.
+
+**Số** (RGBA8/BGRA8, 1920 × 1080): đích trung gian 8 294 400 B (7,91 MiB) khi bề mặt `PostMultiplied` và đang giữ;
+0 ở mode khác và ở offscreen (chỉ `PostMultipliedOutput` ghi `staging_bytes`; `Accounting::default()` là 0, test `L`).
+Swapchain ước tính 24 883 200 B (3 ảnh). Trước vòng này sổ ghi 4 ảnh = 33 177 600 B ngay từ lúc cấu hình, kể cả khi
+đích trung gian chưa tạo hoặc còn ở cỡ cũ. `Rgba16Float` gấp đôi (test `staging_is_one_surface_sized_image`). Không
+thêm pass GPU: vẫn đúng một pass cuối như vòng r1.
+
+**Đường tích hợp (Codex r2 "nên sửa" 2), kiểm mã: ĐÚNG** (test r1 gọi thẳng `resolve` trên texture giả). `Renderer`
+cần `wgpu::Surface` (cửa sổ) nên không dựng được headless. Cách làm: phần khung `PostMultiplied` của
+`prepare_and_draw` chuyển vào `PostMultipliedOutput::draw` (đích trung gian, `Gpu::draw`, timestamp, pass cuối,
+đếm pass), và `apply_config` gọi `resized`; `Renderer` chỉ còn lấy texture bề mặt, gọi hai hàm này và present.
+Test `L` gọi ĐÚNG hai hàm đó trong `with_frame_scopes` (như `render`), lên texture `Rgba8UnormSrgb` đại diện texture
+bề mặt ở từng cỡ (3 cỡ, 7 ô), đọc về và so mô hình alpha thẳng (nền đỏ `α 0,5` ⇒ `(255, 0, 0, 127,5)`; xanh lá
+`α 0,5` trên nền ⇒ `(156,2; 213,2; 0; 191,25)`; dung sai 3 mã RGB, 1 mã alpha; quên chia lệch ≥ 19 mã) và kiểm
+scope không lỗi ở mọi bước. KHÔNG kiểm được headless: `Renderer::new` chọn mode trên capabilities thật,
+`Surface::configure`, `get_current_texture`, `present`, và trình ghép thật nhân alpha. Kiểm tay còn nợ (cho
+MANUAL-CHECKS): **"cửa sổ PostMultiplied thật"**: trên một nền tảng có bề mặt chỉ báo `PostMultiplied`, mở cửa sổ
+với nền xoá `α < 1` và hình bán trong suốt, đổi cỡ lớn → nhỏ → lớn, xem màu sau ghép và `gpu_bytes_held`. Chưa
+biết nền tảng nào trong phạm vi hỗ trợ chỉ báo `PostMultiplied` (mục 8).
 
 **Còn lại cho T-surface (ADR 0015 QĐ-8 "Surface — định dạng", mục 7 hàng T-surface), KHÔNG làm ở đây:**
 
@@ -113,6 +206,9 @@ GPU (lavapipe/llvmpipe trên home1) trong `tests/alpha_pixels.rs` trừ khi ghi 
 | Nhiều lớp chồng = `over` tuyến tính tính tay | `stacked_translucent_layers_match_linear_premultiplied_over`: mô hình CPU độc lập (`Px`, `over`, `straight`, lượng tử hoá 8 bit sau mỗi lần ghi), 6 điểm × 4 cấu hình (nền trong suốt, nền xoá `α = 0,5`, nền đục, viewport trên nền đục) | lệch tối đa 1,65 mã (ngưỡng `1 + 1/a`), alpha lệch 0 |
 | Alpha mode surface theo thứ tự QĐ-8 | trong crate `alpha_mode_follows_the_contract_priority_for_every_capability_set`: 16 tập con của 4 mode (kể cả rỗng ⇒ `Auto`), mỗi tập xuôi và ngược, cột kỳ vọng viết tay | đỏ trên mã cũ (`[PreMultiplied, Opaque]` chọn `PreMultiplied`), xanh sau sửa |
 | `PostMultiplied`: chia alpha trong tuyến tính trước mã hoá, `α = 0` ⇒ 0 | trong crate (GPU llvmpipe) `post_multiplied_pass_divides_alpha_in_linear_space`: đích trung gian `Rgba8UnormSrgb` chứa MỌI `(mã, α)` (kể cả `α = 0` với RGB ≠ 0), pass chép lên đích `Rgba8UnormSrgb` đại diện bề mặt `PostMultiplied`, so mô hình f64 độc lập từng pixel | `α = 0`: mọi pixel `(0,0,0,0)`; alpha khớp đúng; RGB trong dải mô hình (đầu vào ±0,5 mã, ±1 mã đầu ra): 33 180/195 840 kênh khác mô hình làm tròn, lệch tối đa 2,70 mã (ở α nhỏ). Đỏ khi shader chưa chia (`[1,1,1,0]` ở `α = 0`) |
+| Đích trung gian: sổ == byte thực ở mọi ô, đổi cỡ thả ngay, đỉnh `max(a, b)`, pixel alpha thẳng qua đường khung (vòng r2) | trong crate (GPU) `staging_lifecycle_through_the_frame_path_keeps_the_ledger_equal_to_held_bytes` (bảng mục 3.1) | xanh; đỏ trên hành vi cũ (đột biến `old`: "Vắng: tạo lần đầu: sổ sau resized" 49 152 ≠ 0) |
+| Trần cứng kiểm TRƯỚC khi tạo đích trung gian (vòng r2) | trong crate (GPU) `staging_over_the_hard_cap_is_refused_before_any_allocation` | xanh; đỏ trên hành vi cũ ("Vắng, thiếu 1 byte": `Some(false)` ≠ `None`) |
+| Byte: một ảnh cỡ bề mặt; swapchain không gồm nó (vòng r2) | trong crate `staging_is_one_surface_sized_image`, `surface_estimate_counts_swapchain_images_only` | 8 294 400 B và 24 883 200 B ở 1920 × 1080 |
 | Golden nền đục giữ ≤ 3/255 | `tests/offscreen.rs`, `tests/text_color.rs`, `tests/text_rtl_golden.rs` | mục 5 |
 
 Ngưỡng: mỗi test ghi phép cộng lượng tử hoá của nó trong chú thích; probe phân biệt hai hợp đồng tự kiểm khoảng cách
@@ -269,14 +365,44 @@ Cục bộ: `python tools/generate_codemap.py --check` khớp; `python tools/che
 Cục bộ: `python tools/generate_codemap.py` rồi `--check` khớp; `python tools/check_user_docs.py` OK. Golden: không
 đổi (pass chỉ chạy với bề mặt `PostMultiplied`; offscreen, headless và test golden không qua đường này).
 
+**Vòng Codex r2** (sau `git merge origin/main`: đã mới nhất), home1 qua `remote-check.sh`:
+
+1. **Đỏ trước khi sửa, rồi đột biến từng cơ chế** (một phiên; script ngoài repo
+   `pm/macon-engine/results/wp-alpha-mut/staging_mut_r2.py`, chép tạm vào worktree rồi xoá): mỗi đột biến chạy
+   `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --lib -- staging_ surface_estimate post_multiplied_pass`,
+   hoàn nguyên, cuối cùng chạy bản sửa.
+   - `old` (hành vi trước vòng này đặt trong khung mới: sổ theo cỡ MỚI lúc cấu hình, giữ texture cũ, tạo trước
+     khi thả, không kiểm trần): BẮT, 2 FAILED: `L` "Vắng: tạo lần đầu: sổ sau resized" (49 152 ≠ 0), `C` "Vắng,
+     thiếu 1 byte" (`Some(false)` ≠ `None`).
+   - `keep` (`resized` không thả): BẮT, `L` "Có(a): lớn -> nhỏ: sau resized" (49 152 ≠ 0).
+   - `nodrop` (`staging()` tạo trước khi thả): BẮT, `L` "Có(c): khung cỡ b không qua apply_config: đỉnh"
+     (122 880 = `c + b` ≠ 110 592 = `c`).
+   - `nocap` (bỏ kiểm trần): BẮT, `C` "Vắng, thiếu 1 byte".
+   - `newsize` (`resized` ghi cỡ mới vào sổ): BẮT, `L` "Vắng: tạo lần đầu: sổ sau resized".
+   - Bản sửa: 7 test chọn đều xanh, `REMOTE_EXIT=0`.
+2. **Gate** `cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings &&
+   RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked && MACON_REQUIRE_GPU=1 cargo test
+   --workspace --locked --no-fail-fast && python3 tools/check_boundaries.py` (không skip, không lọc; log ngoài repo
+   `pm/macon-engine/results/wp-alpha-r2-gate.log`) trên `81d5fec`: `REMOTE_EXIT=0`; 37 dòng `test result: ok`,
+   904 qua, 0 lỗi, 18 bỏ qua (`#[ignore]`); lib 576 qua; không có `SKIPPED`; "Ranh giới kiến trúc: OK".
+   (`fixed_scene_stats_are_pinned` nay xanh: bản sửa #113 đã vào `main`.)
+
+Cục bộ: `python tools/generate_codemap.py` (số test module `gpu` 83 → 87) rồi `--check` khớp;
+`python tools/check_user_docs.py` OK. Golden: không đổi (không đụng shader, pipeline hay đường offscreen).
+
 ## 8. Điều chưa kiểm
 
 - Chỉ chạy trên llvmpipe (home1). Chưa chạy trên GPU thật (RTX 5060), WARP, Metal. Golden "default" trên home1
   cũng là llvmpipe.
-- Đường cửa sổ/surface: chưa mở cửa sổ thật (không được mở trên máy chủ dự án). Hàm chọn mode và pass chia alpha
-  có test (CPU; GPU offscreen với đích đại diện); phần nối trong `Renderer` (đích trung gian, đổi cỡ, error scope,
-  ước tính byte) chưa chạy trên bề mặt `PostMultiplied` thật nào. Không biết nền tảng nào trong phạm vi hỗ trợ chỉ
-  báo `PostMultiplied` (không có `Opaque`/`PreMultiplied`); hành vi màu xoá `α < 1` trên cửa sổ là suy từ mã.
+- Đường cửa sổ/surface: chưa mở cửa sổ thật (không được mở trên máy chủ dự án). Hàm chọn mode, pass chia alpha
+  và (vòng r2) phần khung `PostMultiplied` mà `Renderer` gọi (`resized`, `draw`: đích trung gian, đổi cỡ, sổ, trần
+  cứng, error scope) có test GPU với texture đại diện bề mặt; CHƯA kiểm: `Renderer::new` trên capabilities thật,
+  `Surface::configure`, `get_current_texture`, `present`, trình ghép thật, và nhánh từ chối trong `render` (lỗi
+  cứng, không present) trên cửa sổ. Kiểm tay còn nợ: "cửa sổ PostMultiplied thật" (mục 3.1). Không biết nền tảng
+  nào trong phạm vi hỗ trợ chỉ báo `PostMultiplied` (không có `Opaque`/`PreMultiplied`); hành vi màu xoá `α < 1`
+  trên cửa sổ là suy từ mã.
+- VRAM thật của đích trung gian cũ trả khi GPU xong submission cuối đọc nó (mục 3.1): sổ không tính phần chờ trả
+  này (chưa có `pending_release`, ADR 0015 QĐ-5); chưa đo.
 - Chi phí pass `PostMultiplied` chưa đo (chỉ chạy trên bề mặt đó; offscreen không có đường này).
 - Tint `< 1` qua API công khai: không có API. Chỉ đo qua móc chỉ-test.
 - Phép chặn `α = 0` của shader glyph màu: M12 sống; giải thích ở mục 4 (llvmpipe cho `min(0/0, 1) = 1`, rồi nhân
