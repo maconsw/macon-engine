@@ -1085,6 +1085,48 @@ fn every_entry_point_rejects_invalid_input() {
     assert_eq!(fine_mask_area(&big, MIN_NUMERIC_SIGMA_PX), Err(too_large));
 }
 
+/// Toạ độ rất xa gốc (chỉ số mẫu vượt `i64` nếu ép kiểu) phải cho `OutOfDomain`, không phải `Ok(0)` của
+/// chỉ số bão hoà. Rect cao/rộng ~1e5 px ở `−1e20`: lưới không quá trần.
+fn check_fine_area_far_coordinates() -> Result<(), String> {
+    for (shape, sigma) in [
+        (RRect::sharp(-1e20, 0.0, -1e20 + 1e5, 1.0), 0.0),
+        (RRect::sharp(0.0, -1e20, 1.0, -1e20 + 1e5), 0.0),
+        (RRect::sharp(1e20, 0.0, 1e20 + 1e5, 1.0), 8.0),
+        (RRect::new(0.0, 1e20, 4.0, 1e20 + 1e5, 1.0), 8.0),
+    ] {
+        let got = fine_mask_area(&shape, sigma);
+        if got != Err(RefError::OutOfDomain) {
+            return Err(format!("{shape:?} σ {sigma}: {got:?}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn fine_mask_area_checks_indices_before_casting() {
+    // Rect phủ cả hai phía của 0 tới ±1e20: chỉ số bão hoà thành i64::MIN/MAX nếu ép trước, rồi hiệu
+    // tràn (panic khi kiểm tràn, cuộn về 0 khi không). Phải là `TooLarge` trước vòng lặp, cả hai trục.
+    for shape in [
+        RRect::sharp(-1e20, 0.0, 1e20, 1.0),
+        RRect::sharp(0.0, -1e20, 1.0, 1e20),
+        RRect::new(-1e20, -1e20, 1e20, 1e20, 3.0),
+    ] {
+        for sigma in [0.0, 1.0, MAX_SIGMA_PX] {
+            let got = catch_unwind(|| fine_mask_area(&shape, sigma));
+            assert_eq!(
+                got.ok(),
+                Some(Err(RefError::TooLarge)),
+                "{shape:?} σ {sigma}"
+            );
+        }
+    }
+    check_fine_area_far_coordinates().unwrap();
+    // Toạ độ lớn nhưng chỉ số trong miền (2⁴⁴, tâm mẫu `m + 0,5` còn chính xác): tính được, đúng 8 pixel.
+    let near = 2f64.powi(44);
+    let shape = RRect::sharp(near, 0.0, near + 4.0, 2.0);
+    assert_eq!(fine_mask_area(&shape, 0.0), Ok(8.0));
+}
+
 #[test]
 fn degenerate_inputs_are_well_defined() {
     let color = Color::new(0.2, 0.4, 0.6, 0.9);
@@ -1363,7 +1405,7 @@ type Check = fn() -> Result<(), String>;
 
 /// Các phép kiểm nhanh; trả tên phép kiểm đỏ.
 fn mutation_suite() -> Vec<&'static str> {
-    let checks: [(&'static str, Check); 7] = [
+    let checks: [(&'static str, Check); 8] = [
         ("lời giải đóng tính tay", check_closed_form_hand),
         ("bảng sai số rút gọn", || {
             check_table(&[0.5, 2.0], &[0.0, 0.5], &[(13.0, 9.0)], false).map(|_| ())
@@ -1375,6 +1417,7 @@ fn mutation_suite() -> Vec<&'static str> {
         ("σ = 0 (X11)", check_sigma_zero_cases),
         ("scale kiểm kết quả", check_scaled_results),
         ("pixel ảnh tham chiếu", check_invalid_reference_pixels),
+        ("diện tích mịn, toạ độ xa", check_fine_area_far_coordinates),
     ];
     checks
         .iter()
@@ -1398,6 +1441,7 @@ fn mutations_are_caught() {
         Mutation::OuterNotClipped,
         Mutation::ScaledResultUnchecked,
         Mutation::ImagePixelsUnchecked,
+        Mutation::FineAreaCastBeforeCheck,
     ] {
         let caught = {
             let _guard = MutationGuard::set(mutation);

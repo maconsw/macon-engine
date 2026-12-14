@@ -74,6 +74,9 @@ pub(crate) const MAX_IMAGE_PIXELS: u64 = 1 << 22;
 /// Trần số mẫu mặt nạ mịn được tính, và số ô của bộ đệm trung gian, trong một lần chập (chặn thời gian
 /// chạy và bộ nhớ: 2²⁴ ô `f64` = 128 MiB).
 pub(crate) const MAX_GRID_SAMPLES: u64 = 1 << 24;
+/// `|chỉ số mẫu mịn|` lớn nhất mà [`fine_mask_area`] chấp nhận (2⁵³): mọi số nguyên tới đó biểu diễn
+/// chính xác trong `f64` và vừa `i64`, nên ép kiểu không bão hoà và hiệu hai chỉ số không tràn.
+pub(crate) const MAX_SAMPLE_INDEX: f64 = 9_007_199_254_740_992.0;
 /// Dung sai mặc định khi so ảnh GPU với tham chiếu, đơn vị 1/255 mỗi kênh.
 pub(crate) const DEFAULT_GPU_TOLERANCE: u8 = 3;
 /// Sai khác làm tròn mà [`encode_srgb8`] chấp nhận ở pixel của ảnh tham chiếu: độ phủ là tổng các tích
@@ -93,6 +96,9 @@ pub(crate) enum RefError {
     InvalidScale,
     /// Ảnh vượt `MAX_IMAGE_PIXELS` hoặc lưới mịn vượt `MAX_GRID_SAMPLES`.
     TooLarge,
+    /// Đầu vào hợp lệ nhưng ngoài miền mà tham chiếu cam kết tính đúng: toạ độ quá xa gốc để chỉ số mẫu
+    /// mịn của [`fine_mask_area`] nằm trong `±MAX_SAMPLE_INDEX`.
+    OutOfDomain,
     /// Hai ảnh khác kích thước, độ dài bộ đệm không bằng `rộng × cao × 4`, hoặc số pixel của `RefImage`
     /// không bằng `rộng × cao`.
     SizeMismatch,
@@ -128,6 +134,8 @@ pub(crate) enum Mutation {
     ScaledResultUnchecked,
     /// `encode_srgb8` không kiểm pixel của ảnh tham chiếu (NaN thành pixel đen hợp lệ).
     ImagePixelsUnchecked,
+    /// `fine_mask_area` ép chỉ số `f64` sang `i64` (bão hoà) trước khi kiểm miền và trần.
+    FineAreaCastBeforeCheck,
 }
 
 thread_local! {
@@ -631,7 +639,9 @@ fn convolve(shape: &RRect, sigma: f64, width: u32, height: u32, s: u32) -> Resul
 }
 
 /// Diện tích của mặt nạ mịn mà [`shadow_mask_numeric`] chập với σ này (`Σ mẫu × h²`, trên lưới phủ trọn
-/// hình); σ = 0 ⇒ tổng mặt nạ pixel trên lưới 1 px. Dùng cho bất biến bảo toàn khối lượng.
+/// hình); σ = 0 ⇒ tổng mặt nạ pixel trên lưới 1 px. Dùng cho bất biến bảo toàn khối lượng. Lưới quá
+/// `MAX_GRID_SAMPLES` mẫu ⇒ `TooLarge`; chỉ số mẫu ngoài `±MAX_SAMPLE_INDEX` ⇒ `OutOfDomain`; cả hai kiểm
+/// bằng `f64` trước khi ép kiểu và trước vòng lặp.
 pub(crate) fn fine_mask_area(shape: &RRect, sigma: f64) -> Result<f64, RefError> {
     shape.validate()?;
     check_numeric_sigma(sigma)?;
@@ -640,19 +650,28 @@ pub(crate) fn fine_mask_area(shape: &RRect, sigma: f64) -> Result<f64, RefError>
     }
     let s = if sigma == 0.0 { 1 } else { subsamples(sigma) };
     let h = 1.0 / f64::from(s);
-    // Mẫu m ở 0,5 + m·h, phủ [x0 − 1, x1 + 1].
-    let range = |a: f64, b: f64| {
-        (
-            ((a - 1.5) / h).floor() as i64,
-            ((b + 0.5) / h).ceil() as i64,
-        )
+    // Mẫu m ở 0,5 + m·h, phủ [x0 − 1, x1 + 1]. Chỉ số tính bằng `f64` (hữu hạn vì hình hữu hạn).
+    let range = |a: f64, b: f64| (((a - 1.5) / h).floor(), ((b + 0.5) / h).ceil());
+    let (x_lo, x_hi) = range(shape.x0, shape.x1);
+    let (y_lo, y_hi) = range(shape.y0, shape.y1);
+    let [mx0, mx1, my0, my1] = if mutated(Mutation::FineAreaCastBeforeCheck) {
+        let [mx0, mx1, my0, my1] = [x_lo, x_hi, y_lo, y_hi].map(|v| v as i64);
+        let count = ((mx1 - mx0 + 1) as u64).saturating_mul((my1 - my0 + 1) as u64);
+        if count > MAX_GRID_SAMPLES {
+            return Err(RefError::TooLarge);
+        }
+        [mx0, mx1, my0, my1]
+    } else {
+        if (x_hi - x_lo + 1.0) * (y_hi - y_lo + 1.0) > MAX_GRID_SAMPLES as f64 {
+            return Err(RefError::TooLarge);
+        }
+        let bounds = [x_lo, x_hi, y_lo, y_hi];
+        if bounds.iter().any(|v| v.abs() > MAX_SAMPLE_INDEX) {
+            return Err(RefError::OutOfDomain);
+        }
+        // Đã kiểm: |chỉ số| <= 2⁵³, nên ép kiểu chính xác và `mx1 − mx0 + 1` không tràn.
+        bounds.map(|v| v as i64)
     };
-    let (mx0, mx1) = range(shape.x0, shape.x1);
-    let (my0, my1) = range(shape.y0, shape.y1);
-    let count = ((mx1 - mx0 + 1) as u64).saturating_mul((my1 - my0 + 1) as u64);
-    if count > MAX_GRID_SAMPLES {
-        return Err(RefError::TooLarge);
-    }
     let mut total = 0.0;
     for my in my0..=my1 {
         let y = 0.5 + my as f64 * h;
