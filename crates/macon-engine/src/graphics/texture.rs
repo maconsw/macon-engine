@@ -70,8 +70,9 @@ pub struct TextureHandle(RawHandle);
 
 /// Trạng thái kết quả GPU của các thao tác đã được nhận trên một texture (tạo, cập nhật).
 ///
-/// Lời gọi tạo/cập nhật chỉ kiểm phần CPU (kích thước, ngân sách, tay cầm) rồi trả ngay; kết quả GPU
-/// tới sau. Bộ vẽ offscreen phân giải nó ở lần `render` kế tiếp.
+/// Lời gọi tạo/cập nhật kiểm phần CPU (kích thước, ngân sách, tay cầm), rồi làm việc GPU đồng bộ và
+/// lấy kết quả error scope của chính nó; trạng thái công khai chỉ đổi khi bộ vẽ công bố kết quả đó
+/// (offscreen: ở lần `render` kế tiếp).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TextureStatus {

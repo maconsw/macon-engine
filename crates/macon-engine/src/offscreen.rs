@@ -350,10 +350,13 @@ impl OffscreenRenderer {
 
     /// Tạo texture từ `image` (RGBA8 sRGB, alpha thẳng; lưu đã nhân alpha tuyến tính).
     ///
-    /// Lời gọi kiểm phần CPU và trả ngay: cạnh 0 hoặc vượt [`max_texture_dimension`] ⇒
+    /// Lỗi CPU trả `Err` và không đổi gì: cạnh 0 hoặc vượt [`max_texture_dimension`] ⇒
     /// `Error::InvalidSize`; không vừa [`ResourceBudget`] (cùng ngân sách với `render`) ⇒
-    /// `Error::Budget`; mất device ⇒ `Error::Device`. Kết quả GPU (`TextureStatus`) có ở lần
-    /// [`render`](Self::render) kế tiếp: trước đó texture là `Pending`. Byte của texture tính vào
+    /// `Error::Budget`; mất device ⇒ `Error::Device`. Lời gọi làm việc GPU đồng bộ (tạo texture,
+    /// ghi dữ liệu, lấy kết quả error scope của chính nó) nhưng không chờ GPU chép xong; khi thiếu
+    /// ngân sách mà còn byte của texture đã huỷ, nó chờ GPU xong việc đã gửi một lần để lấy lại byte
+    /// đó. Trạng thái công khai (`TextureStatus`) đổi ở lần [`render`](Self::render) kế tiếp: trước
+    /// đó texture là `Pending`. Byte của texture tính vào
     /// `ResourceStats::gpu_bytes_held` tới khi huỷ.
     ///
     /// ```no_run
