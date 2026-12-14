@@ -81,7 +81,8 @@ fn map_error(error: arboard::Error) -> ClipboardError {
     }
 }
 
-#[cfg(test)]
+// Test của `map_error`: `arboard` và `map_error` chỉ có ngoài `wasm32`.
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
 
