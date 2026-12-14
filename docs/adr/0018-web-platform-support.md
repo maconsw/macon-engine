@@ -1,6 +1,6 @@
 # ADR 0018 — Web platform: Macon Engine và Macon UI chạy trên trình duyệt (WASM + WebGPU)
 
-- **Trạng thái:** Đề xuất — **chủ dự án đã đồng ý 7 quyết định hướng đi (2026-12-14)**; các quyết định chi tiết QĐ-2, QĐ-3, QĐ-5, QĐ-6, QĐ-8 và hai mục ở 5.2–5.3 (job CI, phụ thuộc mới) **chưa được duyệt riêng**. **Chưa có mã nào đổi.** Không WP nào mở cho tới khi chủ dự án chốt mục 5.
+- **Trạng thái:** **Chấp nhận — 2026-12-14** (chủ dự án duyệt PR #100: "merge"). Phạm vi duyệt: hướng đi và QĐ-1..QĐ-13 như văn bản đã đẩy; **cho phép mở E-W0 trở đi** theo mục 4, xếp **sau** chuỗi E-D*/U-R* hiện tại và không chặn Production desktop. **Chưa được duyệt riêng (PM sẽ xin khi WP tương ứng sắp mở):** job CI `cargo check --target wasm32` và smoke test trình duyệt (đổi workflow), phụ thuộc mới `web-time`/`wasm-bindgen`/`web-sys` (cargo-deny). Chưa có mã nào đổi.
 - **Đã đồng ý (2026-12-14, chủ dự án):** (1) WASM + WebGPU; (2) dùng chung Macon Engine và Macon UI; (3) không tách repo `macon-web`; (4) web chạy một luồng ban đầu; (5) chưa hỗ trợ WebGL ở giai đoạn đầu; (6) Gallery chạy component native qua WASM; (7) Web không chặn Production desktop tháng 12.
 - **Ngày:** 2026-12-14
 - **Phạm vi:**
