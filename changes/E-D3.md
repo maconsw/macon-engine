@@ -55,7 +55,7 @@ cho P hay C đi F (đúng ảnh, `R` Hợp lệ); E-D3b bật lên. Mô hình th
 
 | Tệp | Nội dung |
 |---|---|
-| `gpu/retained/policy.rs` (mới, thuần, không `wgpu`) | `SceneState`, `SceneEvent`, `FrameInput`, `PathCaps`, `Decision`, trait `SceneBudget` (trần cứng, sổ cái, đuổi, trả), `SceneMachine` (trạng thái, cỡ/định dạng, chuỗi damage lớn, lịch sử pass đọc cảnh `K_SCENE`, bộ đếm), hằng tạm `T_PARTIAL_PCT = 25`, `N_LARGE_STREAK = 4`, `K_SCENE = 60`; hook đột biến `cfg(test)` |
+| `gpu/retained/policy.rs` (mới, thuần, không `wgpu`) | `SceneState`, `SceneEvent`, `FrameInput`, `PathCaps`, `Decision`, trait `SceneBudget` (trần cứng, sổ cái, đuổi, trả, thả texture), `SceneMachine` (trạng thái, cỡ/định dạng, chuỗi damage lớn, lịch sử pass đọc cảnh `K_SCENE`, bộ đếm), hằng tạm `T_PARTIAL_PCT = 25`, `N_LARGE_STREAK = 4`, `K_SCENE = 60`; hook đột biến `cfg(test)` |
 | `gpu/retained.rs` (mới) | `Retained`: `SceneMachine` + texture `R` (`SceneTexture`: texture, view, cỡ, byte) + `CacheLink` `macon.scene_target`; tạo/thả texture theo `Decision`; chép `R` → đích; cài `SceneBudget` trên `Gpu` |
 | `gpu/retained/tests.rs` (mới) | Bảng QĐ-9.1/9.2, mô hình tham chiếu ngẫu nhiên, đột biến (CPU, không GPU) |
 | `offscreen/retained_tests.rs` (mới) | Test GPU: oracle ảnh, sự kiện thật, sổ cái, thứ tự trần cứng/sổ, bench `#[ignore]` |
@@ -130,6 +130,9 @@ Không texture, không đăng ký thêm byte, không đổi descriptor đích. T
   `Gpu::attach_memory`. `min_bytes` = `bytes(R)` khi giữ `R`, 0 khi Vắng (API nội bộ `set_min_bytes`).
 - `bytes(R) = w × h × 4` (định dạng 4 B/px; offscreen `Rgba8UnormSrgb`). Cộng vào `gpu_bytes_held`.
 - Thả `R` ở mọi đường (sự kiện, đổi sổ, drop bộ vẽ): thả texture rồi `release(bytes(R))`, `min_bytes = 0`.
+  Từ r3 (Codex ed3a-r2) thứ tự này nằm ở MỘT hàm, `SceneMachine::drop_scene`: `SceneBudget::drop_texture`
+  (bộ thực thi thả đối tượng texture) RỒI `SceneBudget::release`; mọi đường về Vắng gọi hàm đó. Drop bộ
+  vẽ: trường `texture` của `Retained` khai báo trước `memory` nên được thả trước khi liên kết sổ hủy đăng ký.
 - Ép thứ tự "đặt trước sổ cái rồi mới kiểm trần" (móc test, ADR 7.5 (5)): trần từ chối ⇒ `release` ngay
   trong cùng lần xử lý; kết quả phải giống thứ tự chuẩn.
 
@@ -203,7 +206,9 @@ nếu MSAA bật hoặc không caps.partial  → F
   `NoStaleOnScopeError`, `NoStaleOnDropped`, `AllocateOnResize`, `LedgerBeforeHardNoRelease`,
   `NoRetryAfterEvict`, `StreakNeverResets`, `KeepOnDeviceLost`, `KeepOnQuotaDrop`, `KeepOnDisable`,
   `BackdropTakesDirect`; r2 (Codex ed3a-r1 #3): `KeepFailedAllocation` (lỗi cấp `R` vẫn giữ `R` Cũ),
-  `RetryAllocationAtOnce` (không chờ sau lỗi cấp `R`).
+  `RetryAllocationAtOnce` (không chờ sau lỗi cấp `R`); r3 (Codex ed3a-r2): `ReleaseBeforeFree` (trả byte
+  rồi mới thả texture). Từ r3 ngân sách giả mô phỏng cả texture `R` và kiểm "sổ ≥ byte texture còn sống"
+  sau MỖI lời gọi.
 - **Phép nhận chỗ** (r2, `gpu/admit/tests.rs`): ca tay; mô hình ngẫu nhiên 3.000 seed × 10 khung × 12 bước
   (ngân sách, phần giữ, `R`, instance ngẫu nhiên; bước hình/glyph/atlas/viewport/đích/kiểm cuối) với
   oracle viết thẳng từ bất biến, kiểm sau MỖI bước: nhận ⇔ vừa khi không có `R`; `R` bị thả ⇔ `R` góp vào
@@ -240,6 +245,9 @@ nếu MSAA bật hoặc không caps.partial  → F
   bằng nhau). Ba đột biến nhận chỗ chạy lại các kịch bản GPU, mỗi cái làm ít nhất một kịch bản đỏ.
 - **Lỗi cấp `R`** (r2): móc giả lỗi scope ở lần thử vừa cấp `R` ⇒ Vắng, sổ `held = min = 0`, 8 khung D
   `NoBudget` không cấp lại, khung thứ 9 F; đổi `ResourceBudget` khi đang chờ ⇒ cấp lại ngay.
+- **Thứ tự thả** (r3, nhật ký `cfg(test)` `gpu::scene_drop_log`): đổi cỡ, tắt cờ, hạn mức tụt, trần cứng,
+  lỗi cấp `R`, đổi sổ, mất device: mỗi đường đúng một cặp [thả texture, trả byte]; sổ ≥ texture sống ở mỗi
+  lần trả. Đột biến `ReleaseBeforeFree` chạy lại kịch bản và phải đỏ.
 
 ### 5.3 Số đo (home1, lavapipe; RTX là nợ #116)
 
@@ -403,7 +411,8 @@ bị cấm) và cấp phát bên trong wgpu khi encode lệnh chép: chưa kiể
 ### 9.6 Rủi ro, điều chưa kiểm, việc cho PM
 
 - **A1**: chờ chủ dự án duyệt ngoại lệ (`R` riêng, di trú sang `TargetOwner::Scene` khi có WP-RT1). PM đã
-  chuyển CHẶN 3 của Codex ed3a-r1 cho chủ dự án; WP này không sửa ADR.
+  chuyển CHẶN 3 của Codex ed3a-r1 cho chủ dự án; WP này không sửa ADR. Codex ed3a-r2 nêu lại (CHẶN A1): PM
+  đã chuyển cho chủ dự án; r3 không sửa mã hay ADR, trạng thái vẫn "chờ chủ dự án duyệt ngoại lệ".
 - **A4**: lỗi ghi vào `R` đã có ⇒ Cũ (đúng ADR); lỗi ở lần thử vừa cấp `R` ⇒ Vắng + chờ (r2, mục 9.7).
   Đề xuất E-D5 (mọi OOM ⇒ Vắng) giữ là đề xuất. Chưa có test với OOM thật (móc test chỉ giả lỗi scope).
 - ~~Atlas màu cùng tồn tại với `R` vượt trần~~: đã sửa ở r2 (mục 9.7, phép nhận chỗ duy nhất).
@@ -633,3 +642,55 @@ màu) thì tính lại chỗ. Phiên có `R` mà `R` bị thả giữa chừng c
 - Ca "cờ vừa tắt + thang đuổi đích thả `R`" (hủy đăng ký cache) chưa có test riêng.
 - Bộ đếm không gồm các lần `Retained::bytes()` trong `stats()`/`gpu_bytes_held()` (báo cáo và phép kiểm đích, 3
   lần `stats()` mỗi khung như `main`, O(1)).
+
+### 9.9 Vòng r3 (Codex ed3a-r2, 2026-12-15)
+
+**Kiểm từng phát hiện bằng mã trước khi sửa**
+
+| # | Phát hiện | Kiểm (mã `3e4ca99`) | Xử lý |
+|---|---|---|---|
+| CHẶN A1 | `R` không là `SceneTarget` của `TargetPool` | Đúng (như CHẶN 3 của r1); PM đã chuyển chủ dự án | Không sửa mã, không sửa ADR; A1 (mục 2, 9.6) giữ "chờ chủ dự án duyệt ngoại lệ" |
+| CHẶN thứ tự thả | `drop_scene` trả byte trong `machine.event(...)`, texture thả sau | Đúng: `SceneMachine::drop_scene` gọi `budget.release(bytes)` (qua `LedgerOnly` ⇒ `CacheLink::release`) bên trong `event`/`begin_frame`/`end_attempt`; `Retained` chỉ gọi `drop_texture_if_absent()` sau khi các hàm đó trả về. Cả ba hàm (`event` ⇐ mất device, hạn mức tụt, trần cứng, đổi sổ; `begin_frame` ⇐ tắt cờ, đổi cỡ; `end_attempt` ⇐ lỗi cấp `R`) đều theo thứ tự đó | Sửa (dưới) |
+| NÊN SỬA | Tiêu chí `encode` < 1 % không đạt từng ô | Đúng (mục 9.8 đã ghi) | Chỉ văn bản: "Quyết định của PM 2026-12-15" ở mục 9.8 |
+
+**Thiết kế** (`3e0e4b6` Free the scene texture before releasing its bytes). Thứ tự nằm ở MỘT hàm:
+`SceneMachine::drop_scene` gọi `SceneBudget::drop_texture()` (mới) RỒI `SceneBudget::release(bytes)`; mọi đường về
+Vắng gọi hàm đó (sự kiện, đổi cỡ, tắt cờ, lỗi cấp `R`). Ở `Retained`, `LedgerOnly` mượn thêm `&mut
+Option<SceneTexture>` nên `drop_texture` thả chính đối tượng texture (gọi `lock::before_destroy` ở test như trước)
+trước khi sổ được trả. Đã xoá `drop_texture_if_absent`; `sync_texture` chỉ còn tạo texture, kèm `debug_assert`
+"Vắng ⇒ không texture". `release` ngoài `drop_scene` chỉ còn hoàn lần đặt trước bị trần cứng từ chối (móc
+`RESERVE_FIRST`), lúc chưa có texture. Drop bộ vẽ: trường `texture` của `Retained` khai báo trước `memory`.
+
+**Kiểm chứng** (`ed3a-r3-gate1`, cây = `3e0e4b6`)
+
+- CPU: ngân sách giả mô phỏng texture `R` (tạo sau `select` như `sync_texture`, thả ở `drop_texture`) và kiểm
+  "sổ giữ ≥ byte texture còn sống" sau MỖI lời gọi ngân sách và cuối mỗi bước, cùng "Vắng ⇒ không texture".
+  Oracle ghi `[Free, Release(b)]` cho mỗi lần thả. Mô hình 3.000 chuỗi: qua; độ phủ như r2 (full 109.054, …,
+  hết chờ 731) cộng thả texture 26.357 lần, 240.668 bước đã kiểm bất biến sổ ≥ texture. Ca tay mới
+  `table_every_drop_frees_the_texture_before_release`: 8 đường (5 sự kiện, đổi cỡ, tắt cờ, lỗi cấp `R`) mỗi
+  đường đúng `[Free, Release(128)]`.
+- Đột biến máy trạng thái 17/17 bị bắt (16 cũ + `ReleaseBeforeFree`: seed 0 bước 11, `FormatChanged`: lời gọi
+  `[Release(128), Free]` ≠ `[Free, Release(128)]`).
+- GPU (`retained_every_drop_frees_the_texture_before_release`, nhật ký `cfg(test)` `gpu::scene_drop_log`): đổi cỡ,
+  tắt cờ, hạn mức tụt (`fit_memory`), trần cứng, lỗi cấp `R`, đổi sổ, mất device trên bộ vẽ thật: mỗi đường
+  đúng `[Free(b), Release { b, held, live: 0 }]`, sổ ≥ texture sống ở mỗi lần trả. Đột biến trên GPU
+  (`drop_order_mutation_is_caught_on_the_gpu`): đỏ ở bước đầu, "đổi cỡ: sổ giữ 0 < texture sống 262144:
+  [Release { bytes: 262144, held: Some(0), live: 262144 }, Free(262144)]".
+- Giữ nguyên: F == D từng byte, 3/3 đột biến nhận chỗ (CPU và GPU), 2 đột biến bộ đếm fix2, bộ đếm cờ tắt: các
+  test đó đều qua trong cổng.
+
+**Lệnh thật** (home1 qua `remote-check.sh`, `touch` worktree trước; cục bộ chỉ `cargo fmt --all`,
+`generate_codemap.py` + `--check`, `check_boundaries.py`: đều OK)
+
+| Lượt | Cây | Lệnh | Kết quả |
+|---|---|---|---|
+| `ed3a-r3-gate1` | cây làm việc (= `3e0e4b6`) | cổng mục 6 nguyên văn, rồi `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- --nocapture reference_model every_mutation table_every_drop drop_order every_drop` | `REMOTE_EXIT=0`; fmt, clippy, doc sạch; lib 771 qua, 0 đỏ, 12 bỏ qua; mọi bộ test khác qua; boundaries OK; unittest tools 282 OK; codemap khớp; user docs OK; lượt chọn 13 qua |
+
+**Chưa kiểm**
+
+- Ở CPU, `ReleaseBeforeFree` bị bắt đầu tiên bởi so thứ tự lời gọi; bất biến "sổ ≥ texture sống" riêng nó bắt
+  được đột biến ở GPU (thông điệp trên) nhưng chưa chạy riêng trên mô hình CPU.
+- Nhật ký GPU ghi `held` của cache `macon.scene_target`, không phải byte mà driver thật giải phóng (wgpu có thể
+  giữ bộ nhớ tới khi GPU xong việc); "thả" ở đây là huỷ đối tượng `wgpu::Texture` phía CPU.
+- Hậu quả cạnh tranh lúc chạy của thứ tự cũ: không dựng được ca thật (một luồng, khoảng hở nằm giữa hai lời gọi
+  liền nhau); sửa vì kế hoạch và bất biến, không vì một lỗi quan sát được.
