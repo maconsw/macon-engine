@@ -303,3 +303,48 @@ fn lookup_timing() {
         );
     }
 }
+
+/// Codex wp-t1-r4 #3: chỗ dành của bảng A đưa cho bảng B cùng kiểu phần tử. Mỗi hàm tiêu thụ chỗ dành
+/// (`insert_reserved`, `cancel_reservation`, `retire_reserved`) phải từ chối (panic có tài liệu) **trước**
+/// khi đổi gì ở B: mục sống, ô, chỗ dành, danh sách rảnh và revision của B giữ nguyên, chỗ dành của
+/// chính B vẫn điền được.
+#[test]
+fn a_reservation_from_another_table_is_refused_without_touching_this_table() {
+    type Consume = fn(&mut ResourceTable<u32>, SlotReservation<u32>);
+    let consumers: [(&str, Consume); 3] = [
+        ("insert_reserved", |t, s| {
+            let _ = t.insert_reserved(s, 7);
+        }),
+        ("cancel_reservation", |t, s| t.cancel_reservation(s)),
+        ("retire_reserved", |t, s| {
+            let _ = t.retire_reserved(s);
+        }),
+    ];
+    for (name, consume) in consumers {
+        let mut a = table::<u32>();
+        let mut b = table::<u32>();
+        let live = b.insert(1).expect("insert");
+        let own = b.reserve_slot().expect("reserve");
+        // Ô 0 của A trùng chỉ số với mục sống của B.
+        let foreign = a.reserve_slot().expect("reserve");
+        let observe = |b: &ResourceTable<u32>| {
+            (
+                b.len(),
+                b.slot_count(),
+                b.reserved,
+                b.free.clone(),
+                b.last_revision(),
+                b.get(live).copied(),
+            )
+        };
+        let before = observe(&b);
+        let target = &mut b;
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            consume(target, foreign)
+        }));
+        assert!(refused.is_err(), "{name}: a foreign reservation is refused");
+        assert_eq!(observe(&b), before, "{name}: this table is untouched");
+        let filled = b.insert_reserved(own, 2);
+        assert_eq!((b.get(filled), b.get(live)), (Ok(&2), Ok(&1)), "{name}");
+    }
+}

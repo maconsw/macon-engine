@@ -22,8 +22,9 @@
 //! tạo đối tượng GPU dành ô **trước** bằng [`ResourceTable::reserve_slot`] (hàm duy nhất của bảng có
 //! thể báo "bảng đầy"), rồi sau khi đối tượng tồn tại điền ô bằng [`ResourceTable::insert_reserved`],
 //! hàm **không thể lỗi**. Bỏ việc trước khi điền thì trả ô bằng [`ResourceTable::cancel_reservation`].
-//! [`SlotReservation`] không `Clone`, không `Copy`, và mang kiểu phần tử của bảng, nên mỗi chỗ dành
-//! được dùng đúng một lần và chỉ trên bảng cùng kiểu.
+//! [`SlotReservation`] không `Clone`, không `Copy`, mang kiểu phần tử của bảng **và id của chính bảng
+//! đã dành nó** (Codex wp-t1-r4 #3): mỗi chỗ dành được dùng đúng một lần, và đưa cho bảng khác (kể cả
+//! cùng kiểu phần tử) là lỗi lập trình bị bắt **trước** khi bảng đó đổi gì (panic có tài liệu).
 //!
 //! Tra cứu là O(1): chỉ số trực tiếp vào `Vec` rồi so generation.
 
@@ -42,6 +43,13 @@ pub(crate) struct RawHandle {
     pub(crate) context: u64,
     pub(crate) index: u32,
     pub(crate) generation: u32,
+}
+
+/// Id duy nhất của mỗi bảng trong tiến trình (khác `context`: hai bảng của cùng bộ vẽ có cùng
+/// `context`), ghi trong mọi [`SlotReservation`] bảng cấp.
+fn next_table_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Id duy nhất cho mỗi bộ vẽ trong tiến trình (`RendererId` của ADR 0015 QĐ-2), dùng làm `context`
@@ -76,6 +84,8 @@ pub(crate) struct Removed<T> {
 #[must_use = "a reserved slot is lost until it is filled, retired or cancelled"]
 #[derive(Debug)]
 pub(crate) struct SlotReservation<T> {
+    /// Id của bảng đã dành ô ([`next_table_id`]).
+    table_id: u64,
     index: u32,
     /// Ô mới đẩy vào cuối `slots` (chưa từng cấp tay cầm nào); huỷ thì bỏ hẳn nếu nó vẫn ở cuối.
     fresh: bool,
@@ -84,6 +94,8 @@ pub(crate) struct SlotReservation<T> {
 
 /// Bảng generational của một bộ vẽ: cấp, tra và thu hồi ô; không kế toán byte.
 pub(crate) struct ResourceTable<T> {
+    /// Id riêng của bảng, kiểm ở mọi hàm tiêu thụ [`SlotReservation`].
+    id: u64,
     context: u64,
     slots: Vec<Slot<T>>,
     free: Vec<u32>,
@@ -101,6 +113,7 @@ impl<T> ResourceTable<T> {
     /// Bảng rỗng của bộ vẽ `context`.
     pub(crate) fn new(context: u64) -> Self {
         Self {
+            id: next_table_id(),
             context,
             slots: Vec::new(),
             free: Vec::new(),
@@ -186,15 +199,32 @@ impl<T> ResourceTable<T> {
         };
         self.reserved += 1;
         Ok(SlotReservation {
+            table_id: self.id,
             index,
             fresh,
             table: PhantomData,
         })
     }
 
-    /// Điền ô đã dành bằng `value`, trả tay cầm mới. **Không thể lỗi**: ô đã được dành bởi chính
-    /// bảng này (kiểu phần tử trùng) và chưa dùng (chỗ dành bị tiêu thụ). Lấy revision mới (bão hoà).
+    /// Chỗ dành `slot` có phải của bảng này không. Không phải ⇒ panic **trước** khi bảng đổi gì: đưa
+    /// chỗ dành cho bảng khác là lỗi lập trình, không phải lỗi chạy (ô của bảng kia không hề được
+    /// dành ở bảng này, nên không có cách xử lý nào đúng ngoài dừng).
+    fn check_owner(&self, slot: &SlotReservation<T>) {
+        assert!(
+            slot.table_id == self.id,
+            "slot reservation of table {} used on table {}",
+            slot.table_id,
+            self.id
+        );
+    }
+
+    /// Điền ô đã dành bằng `value`, trả tay cầm mới. **Không thể lỗi**: ô đã được dành bởi bảng này
+    /// và chưa dùng (chỗ dành bị tiêu thụ). Lấy revision mới (bão hoà).
+    ///
+    /// # Panics
+    /// `slot` do bảng khác dành (lỗi lập trình); bảng này không đổi gì.
     pub(crate) fn insert_reserved(&mut self, slot: SlotReservation<T>, value: T) -> RawHandle {
+        self.check_owner(&slot);
         let revision = self.next_revision();
         let cell = &mut self.slots[slot_position(slot.index)];
         cell.entry = Some(Entry { value, revision });
@@ -210,7 +240,11 @@ impl<T> ResourceTable<T> {
 
     /// Bỏ chỗ dành mà không điền (việc tạo bị bỏ trước khi đối tượng tồn tại): ô trở lại như trước
     /// khi dành (ô mới ở cuối bị bỏ hẳn, nên số ô không tăng), không tay cầm nào được cấp.
+    ///
+    /// # Panics
+    /// `slot` do bảng khác dành (lỗi lập trình); bảng này không đổi gì.
     pub(crate) fn cancel_reservation(&mut self, slot: SlotReservation<T>) {
+        self.check_owner(&slot);
         self.reserved -= 1;
         if slot.fresh && slot_position(slot.index) == self.slots.len() - 1 {
             self.slots.pop();
@@ -222,7 +256,11 @@ impl<T> ResourceTable<T> {
     /// Dùng ô đã dành làm **định danh** cho một mục không bao giờ sống (đi thẳng vào giải phóng), rồi
     /// thu hồi ô ngay như [`remove`](Self::remove): tay cầm trả về là duy nhất và không bao giờ tra
     /// được. **Không thể lỗi**; không đổi bộ đếm revision (mục chưa từng có nội dung).
+    ///
+    /// # Panics
+    /// `slot` do bảng khác dành (lỗi lập trình); bảng này không đổi gì.
     pub(crate) fn retire_reserved(&mut self, slot: SlotReservation<T>) -> RawHandle {
+        self.check_owner(&slot);
         let cell = &mut self.slots[slot_position(slot.index)];
         let handle = RawHandle {
             context: self.context,
