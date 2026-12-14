@@ -31,7 +31,10 @@
 //! lại. Texel đục (`α = 255`) giữ nguyên byte; `α = 0` thành 0. Ảnh đục hoàn toàn tải thẳng, không
 //! cấp bộ đệm tạm. Giải mã dùng bảng 256 mục (tuyến tính 16 bit); mã hoá dùng bảng 65 536 mục
 //! (64 KiB) đánh chỉ số bằng giá trị tuyến tính 16 bit: khứ hồi 8 bit ở `α = 255` bằng tuyệt đối, sai
-//! số so công thức `f64` ≤ 1/255 (test V2). Mọi bảng dựng một lần mỗi tiến trình.
+//! số so công thức `f64` ≤ 1/255 (test V2). Đường nóng tra bảng `(alpha, mã)` 64 KiB dựng sẵn từ hai
+//! bảng đó (cùng giá trị từng byte); ảnh lớn chia băng cho tối đa 4 luồng tạm (mục 5 của
+//! `changes/WP-T2.md`: số đo trước và sau). Ảnh đục được nhận ra bằng một lần quét alpha theo
+//! khối. Mọi bảng dựng một lần mỗi tiến trình.
 //!
 //! # Byte của texture trong sổ (Codex wp-t1-r4 #1)
 //! Đối tượng GPU tồn tại từ lúc `make` trả về nó; ngay lúc đó grant đổi sang `HeldGrant` (không hoàn
@@ -190,6 +193,9 @@ struct Luts {
     decode: [u16; 256],
     /// Tuyến tính 16 bit → sRGB 8 bit (`round(srgb(i / 65535) × 255)`), 65 536 mục (64 KiB).
     encode: Box<[u8; 65_536]>,
+    /// Kết quả của [`Luts::premultiply_channel`] cho mọi `(alpha, mã)`, 64 KiB: đường nóng tra một
+    /// lần mỗi kênh thay cho giải mã, nhân, mã hoá (cùng giá trị từng byte, dựng từ hai bảng trên).
+    premultiplied: Box<[[u8; 256]; 256]>,
 }
 
 fn luts() -> &'static Luts {
@@ -203,29 +209,44 @@ fn luts() -> &'static Luts {
         for (i, slot) in encode.iter_mut().enumerate() {
             *slot = (linear_to_srgb(i as f64 / 65535.0) * 255.0).round() as u8;
         }
-        Luts { decode, encode }
+        let mut luts = Luts {
+            decode,
+            encode,
+            premultiplied: Box::new([[0u8; 256]; 256]),
+        };
+        let mut table = Box::new([[0u8; 256]; 256]);
+        for (alpha, row) in table.iter_mut().enumerate() {
+            for (code, slot) in row.iter_mut().enumerate() {
+                *slot = luts.premultiply_channel(code as u8, alpha as u8);
+            }
+        }
+        luts.premultiplied = table;
+        luts
     })
 }
 
 impl Luts {
-    /// Nhân alpha một texel (xem [`premultiply_texel`]).
+    /// Một kênh màu `c` nhân alpha `alpha` theo công thức: giải mã sRGB → tuyến tính 16 bit, nhân
+    /// `alpha / 255` (làm tròn), mã hoá sRGB.
+    fn premultiply_channel(&self, c: u8, alpha: u8) -> u8 {
+        // `decode ≤ 65535` và `alpha ≤ 255` nên kết quả `≤ 65535`: ép `u16` không mất gì, và chỉ
+        // số luôn trong bảng 65 536 mục (không cần kiểm biên).
+        let premultiplied = (u32::from(self.decode[usize::from(c)]) * u32::from(alpha) + 127) / 255;
+        self.encode[usize::from(premultiplied as u16)]
+    }
+
+    /// Nhân alpha một texel (xem [`premultiply_texel`]): một lần tra bảng mỗi kênh.
     #[inline]
     fn premultiply(&self, texel: [u8; 4]) -> [u8; 4] {
         match texel[3] {
             255 => texel,
             0 => [0; 4],
             alpha => {
-                let a = u32::from(alpha);
-                let channel = |c: u8| {
-                    // `decode ≤ 65535` và `a ≤ 254` nên kết quả `≤ 65535`: ép `u16` không mất gì,
-                    // và chỉ số luôn trong bảng 65 536 mục (không cần kiểm biên).
-                    let premultiplied = (u32::from(self.decode[usize::from(c)]) * a + 127) / 255;
-                    self.encode[usize::from(premultiplied as u16)]
-                };
+                let row = &self.premultiplied[usize::from(alpha)];
                 [
-                    channel(texel[0]),
-                    channel(texel[1]),
-                    channel(texel[2]),
+                    row[usize::from(texel[0])],
+                    row[usize::from(texel[1])],
+                    row[usize::from(texel[2])],
                     alpha,
                 ]
             }
@@ -258,13 +279,18 @@ pub(crate) fn premultiply_texel(texel: [u8; 4]) -> [u8; 4] {
 
 /// Byte CPU tạm cần để tải `image`: 0 nếu mọi texel đục (tải thẳng), ngược lại cả ảnh.
 pub(crate) fn scratch_bytes(image: &DecodedImage) -> u64 {
-    if image
-        .rgba()
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .all(|texel| texel[3] == 255)
-    {
+    // Quét theo khối 16 texel: phép AND alpha trong một khối không rẽ nhánh nên trình dịch vector
+    // hoá được; vẫn dừng sớm ở khối đầu tiên có texel không đục.
+    let (blocks, rest) = image.rgba().as_chunks::<64>();
+    let opaque = |texels: &[u8]| {
+        texels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .fold(255, |alpha, texel| alpha & texel[3])
+            == 255
+    };
+    if blocks.iter().all(|block| opaque(block)) && opaque(rest) {
         0
     } else {
         image.rgba().len() as u64
@@ -303,8 +329,9 @@ fn upload_pixels_with(image: &DecodedImage, scratch: u64) -> Result<UploadPixels
     if scratch == 0 {
         return Ok(UploadPixels::Borrowed(rgba));
     }
-    let mut out = Vec::new();
-    out.try_reserve_exact(rgba.len()).map_err(|_| {
+    let texels = rgba.as_chunks::<4>().0;
+    let mut out: Vec<[u8; 4]> = Vec::new();
+    out.try_reserve_exact(texels.len()).map_err(|_| {
         Error::Budget(format!(
             "cannot allocate {} bytes to premultiply a {}x{} texture",
             rgba.len(),
@@ -313,17 +340,57 @@ fn upload_pixels_with(image: &DecodedImage, scratch: u64) -> Result<UploadPixels
         ))
     })?;
     // `try_reserve_exact` đã cấp đủ: `resize` không cấp lại.
-    out.resize(rgba.len(), 0);
-    let luts = luts();
-    for (dst, src) in out
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(rgba.as_chunks::<4>().0)
-    {
-        *dst = luts.premultiply(*src);
+    out.resize(texels.len(), [0; 4]);
+    premultiply_bands(luts(), texels, &mut out);
+    Ok(UploadPixels::Owned(out.into_flattened()))
+}
+
+/// Số texel tối thiểu để chia phép nhân alpha thành băng song song (dưới mức này chi phí dựng luồng
+/// lớn hơn phần lợi).
+const PARALLEL_TEXELS: usize = 1 << 18;
+
+/// Số băng tối đa (luồng tạm) của một lần nhân alpha.
+const MAX_BANDS: usize = 4;
+
+/// Nhân alpha `src` vào `dst` (cùng độ dài). Ảnh từ [`PARALLEL_TEXELS`] texel được chia thành tối đa
+/// [`MAX_BANDS`] băng liên tiếp: băng đầu chạy trên luồng gọi, mỗi băng còn lại một luồng tạm
+/// (`std::thread::scope`, xong hết trước khi hàm trả về). Không dựng được luồng thì băng đó chạy trên
+/// luồng gọi. Kết quả giống hệt bản tuần tự vì mỗi texel độc lập. Đo: `changes/WP-T2.md` mục 5.
+fn premultiply_bands(luts: &Luts, src: &[[u8; 4]], dst: &mut [[u8; 4]]) {
+    let sequential = |src: &[[u8; 4]], dst: &mut [[u8; 4]]| {
+        for (out, texel) in dst.iter_mut().zip(src) {
+            *out = luts.premultiply(*texel);
+        }
+    };
+    let bands = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(MAX_BANDS);
+    if bands < 2 || src.len() < PARALLEL_TEXELS {
+        sequential(src, dst);
+        return;
     }
-    Ok(UploadPixels::Owned(out))
+    let band = src.len().div_ceil(bands);
+    let mut not_spawned = Vec::new();
+    std::thread::scope(|scope| {
+        let mut parts = src.chunks(band).zip(dst.chunks_mut(band)).enumerate();
+        let first = parts.next();
+        for (index, (src, dst)) in parts {
+            let spawned = std::thread::Builder::new()
+                .name("macon-premultiply".into())
+                .spawn_scoped(scope, move || sequential(src, dst));
+            if spawned.is_err() {
+                not_spawned.push(index);
+            }
+        }
+        if let Some((_, (src, dst))) = first {
+            sequential(src, dst);
+        }
+    });
+    for index in not_spawned {
+        let start = index * band;
+        let end = (start + band).min(src.len());
+        sequential(&src[start..end], &mut dst[start..end]);
+    }
 }
 
 /// Kế toán byte của texture. Cả hai trạng thái giữ byte trong sổ: texture luôn giữ đối tượng GPU.

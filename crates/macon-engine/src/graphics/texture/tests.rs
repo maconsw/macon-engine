@@ -102,6 +102,21 @@ fn premultiplied_texels_match_the_f64_reference_within_one_step() {
     }
 }
 
+/// Bảng `(alpha, mã)` của đường nóng bằng đúng công thức giải mã–nhân–mã hoá ở mọi cặp.
+#[test]
+fn premultiplied_table_matches_the_formula_for_every_pair() {
+    let luts = luts();
+    for alpha in 0..=255u8 {
+        for c in 0..=255u8 {
+            assert_eq!(
+                luts.premultiplied[usize::from(alpha)][usize::from(c)],
+                luts.premultiply_channel(c, alpha),
+                "c {c} a {alpha}"
+            );
+        }
+    }
+}
+
 #[test]
 fn premultiplied_color_never_exceeds_its_straight_value() {
     for a in 0..=255u8 {
@@ -119,6 +134,48 @@ fn opaque_image_uploads_its_own_bytes_without_scratch() {
         UploadPixels::Borrowed(bytes) => assert_eq!(bytes.as_ptr(), img.rgba().as_ptr()),
         UploadPixels::Owned(_) => panic!("opaque image must not be copied"),
     }
+}
+
+/// Quét theo khối: một texel không đục ở bất kỳ vị trí nào (trong khối 16 texel hay phần dư cuối)
+/// đều cần bản tạm.
+#[test]
+fn one_translucent_texel_anywhere_needs_scratch() {
+    let texels = 16 * 3 + 5;
+    let opaque = [7u8, 8, 9, 255].repeat(texels);
+    let img = DecodedImage::from_rgba8(texels as u32, 1, opaque.clone()).expect("image");
+    assert_eq!(scratch_bytes(&img), 0);
+    for index in 0..texels {
+        let mut rgba = opaque.clone();
+        rgba[index * 4 + 3] = 254;
+        let img = DecodedImage::from_rgba8(texels as u32, 1, rgba).expect("image");
+        assert_eq!(scratch_bytes(&img), texels as u64 * 4, "texel {index}");
+    }
+}
+
+/// Ảnh đủ lớn để chia băng song song: kết quả bằng từng byte phép nhân tuần tự từng texel (cả số
+/// texel không chia hết cho số băng).
+#[test]
+fn banded_premultiply_matches_texel_by_texel() {
+    let texels = PARALLEL_TEXELS + 7;
+    let rgba: Vec<u8> = (0..texels)
+        .flat_map(|i| {
+            [
+                (i * 7) as u8,
+                (i * 13) as u8,
+                (i * 29) as u8,
+                (i * 31) as u8,
+            ]
+        })
+        .collect();
+    let img = DecodedImage::from_rgba8(texels as u32, 1, rgba.clone()).expect("image");
+    let pixels = upload_pixels(&img).expect("upload");
+    let expected: Vec<u8> = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|t| premultiply_texel(*t))
+        .collect();
+    assert!(pixels.bytes() == expected.as_slice());
 }
 
 #[test]
@@ -2164,5 +2221,29 @@ fn premultiply_report() {
         "premultiply_report: 1024x1024 translucent, 21 runs: p50 {:.3} ms, max {:.3} ms",
         runs[10].as_secs_f64() * 1e3,
         runs[20].as_secs_f64() * 1e3
+    );
+    // Tách chi phí: cùng phép nhân vào bộ đệm đã chạm sẵn (dùng lại), và chỉ cấp + chạm 4 MiB mới.
+    let luts = luts();
+    let texels = img.rgba().as_chunks::<4>().0;
+    let mut reused: Vec<[u8; 4]> = Vec::with_capacity(texels.len());
+    reused.extend(texels.iter().copied());
+    let (mut hot, mut fresh) = (Vec::new(), Vec::new());
+    for _ in 0..21 {
+        let start = SystemClock.now();
+        reused.clear();
+        reused.extend(texels.iter().map(|t| luts.premultiply(*t)));
+        std::hint::black_box(&reused);
+        hot.push(SystemClock.now() - start);
+        let start = SystemClock.now();
+        let touched = vec![1u8; texels.len() * 4];
+        std::hint::black_box(&touched);
+        fresh.push(SystemClock.now() - start);
+    }
+    hot.sort();
+    fresh.sort();
+    println!(
+        "premultiply_report: sequential table pass into a touched buffer p50 {:.3} ms; fresh 4 MiB allocate + touch p50 {:.3} ms",
+        hot[10].as_secs_f64() * 1e3,
+        fresh[10].as_secs_f64() * 1e3
     );
 }
