@@ -16,12 +16,15 @@ impl SegmentPrimitive {
     pub fn content(&self) -> &Arc<DisplayList>;
 }
 pub enum Primitive { .., Segment(SegmentPrimitive) }   // enum đã #[non_exhaustive]
+pub const MAX_SEGMENT_DEPTH: usize = 64;                // sửa Codex e-d1-r3
 impl DisplayList {
     pub fn push_segment(&mut self, segment: SegmentPrimitive);
     pub fn iter_flat(&self) -> impl Iterator<Item = &Primitive>;
 }
 // profile::FrameStats (struct đã #[non_exhaustive])
 pub full_redraw: bool, pub damage_rects: u32, pub damage_px: u64, pub duplicate_segment_keys: u32,
+// resource::Diagnostics (struct đã #[non_exhaustive]), sửa Codex e-d1-r3
+pub segments_too_deep: u64,
 ```
 
 - Bậc ổn định: repo không có quy ước bậc ổn định; như E-TEXTGEN, không đánh dấu.
@@ -94,6 +97,24 @@ pub full_redraw: bool, pub damage_rects: u32, pub damage_px: u64, pub duplicate_
   bản ghi của khung bỏ primitive có thể thiếu biên phần bị bỏ nên không bao giờ được dùng lại. Nhánh dùng
   lại là CÙNG node ở hai bản ghi, nên phép so cuối khung coi nó không đổi (trừ khi dời vị trí hay đổi thứ
   tự: vẫn cũ ∪ mới). Cuối khung, node cũ không được dùng lại trả về kho (giảm đếm `Arc`).
+- **Trần độ sâu segment (sửa Codex e-d1-r3, quyết định PM).** Bộ vẽ duyệt segment bằng đệ quy
+  (`add_list`, và `Diff::level`/`pair` khi so nhánh đổi), nên list hợp lệ lồng hàng nghìn tầng từng làm
+  tiến trình tràn stack (test cũ phải huỷ chuỗi 2 000 tầng trên luồng 64 MiB). Nay: hằng công khai
+  `display_list::MAX_SEGMENT_DEPTH` = 64 (segment ở gốc hay trong nhóm clip của gốc: độ sâu 1; nhóm clip
+  không tăng độ sâu; nội dung viewport tính lại từ 0, như độ sâu clip). Segment sâu hơn trần không được
+  vẽ (cả nhánh, không đệ quy tiếp), không panic; mỗi segment ngoài cùng vượt trần cộng một vào
+  `Diagnostics::segments_too_deep` mỗi lần vẽ. Bộ đếm này không vào `drop_mark` (tất định theo list như
+  viewport lồng, không làm khung thành `Dropped`); damage không thấy nhánh bị bỏ (nó không phủ pixel nào).
+  `push_segment` KHÔNG chặn: thay vào đó mọi thao tác trên list an toàn ở độ sâu bất kỳ: `Drop` của
+  `DisplayList` dời nội dung lồng mà nó giữ ref cuối (segment có `Arc` không ai giữ, nhóm clip, viewport)
+  lên ngăn xếp tự quản; `PartialEq` của `DisplayList` viết tay, so như `derive` nhưng bằng ngăn xếp;
+  `has_text` không đệ quy; `iter_flat` vốn không đệ quy; `Clone` chỉ chép `Arc` của segment. Riêng
+  `Debug` vẫn đệ quy (ghi ở doc). Mô hình tham chiếu `Walk` (test) áp cùng trần. Lý do 64 và số đo stack:
+  mục 5.
+- **Vẽ lại khi atlas đầy (sửa Codex e-d1-r3).** Offscreen vẽ CÙNG list lần hai khi atlas glyph đầy giữa
+  khung; `FrameWork::add_damage` từng CỘNG `duplicate_segment_keys` của hai lần vẽ nên khoá trùng bị đếm
+  gấp đôi. Nay ghi đè bằng số của lần vẽ sau (cùng list), đúng hợp đồng "số khoá trùng trong list của lần
+  thử"; doc `FrameStats::duplicate_segment_keys` ghi rõ. Toàn khung/biên giữ quy tắc cũ (toàn khung thắng).
 - **Mức đo.** Chỉ ghi ở `ProfileLevel` khác `Off`. Ở `Off` bộ vẽ không tính gì cho damage: không
   `quad_box`, không biên glyph (`queue_text(.., record_ink = false)`), không mã hệ thống chữ, không đọc bộ
   đếm "đã bỏ"; chỉ còn `forget()` (xoá bản ghi đã rỗng) mỗi khung và một phép kiểm cờ mỗi lệnh. Test:
@@ -141,6 +162,8 @@ nguyên: biên 24x24 = 576 px.
 | Khung trước bỏ primitive hoặc atlas đầy | toàn khung `PreviousDropped` | như trên |
 | Còn khoá trùng trong một mức (dãy khoá đổi hay không, cả trong nhánh không đổi) | toàn khung `DuplicateKeys` ở MỌI khung còn khoá trùng, đếm `duplicate_segment_keys` (khoá trùng của khung này) | `duplicate_keys_force_a_full_frame_when_keys_change`, `duplicate_keys_force_full_frames_even_when_the_key_sequence_is_unchanged` |
 | Nhiều điều kiện cùng lúc | lý do theo thứ tự ưu tiên của `FullReason` | `environment_changes_…` hai hàng "ưu tiên", `renderer_reported_events_…` |
+| Atlas đầy giữa khung, offscreen vẽ lại cùng list | toàn khung `Atlas`, `duplicate_segment_keys` bằng số khoá trùng của list (không gấp đôi) | `offscreen_atlas_retry_counts_duplicate_keys_once` (GPU; đỏ trên mã cũ: 4 thay vì 2) |
+| Segment sâu hơn `MAX_SEGMENT_DEPTH` | không vẽ, không damage, `segments_too_deep` +1 mỗi lần vẽ | `offscreen_segments_deeper_than_the_cap_are_skipped_and_counted` (trần, trần + 1, 10 000 tầng; viewport tính lại từ 0), `offscreen_segment_depth_fits_a_one_mib_stack` |
 | Mất device | chưa áp dụng (E-D3/E-D4) | — |
 
 `FrameStats` báo đúng damage của bộ vẽ: `offscreen_damage_covers_changed_pixels` so `full_redraw`,
@@ -280,6 +303,40 @@ cùng một tệp; số của lần đó bị bỏ, kịch bản sửa bằng c�
   số byte/segment ở bảng gồm phần dư dung lượng của các `Vec`. Test: `record_memory_is_linear_in_segments`
   (1 000 và 10 000 segment, byte/segment lệch không quá 2 lần).
 
+**Đo lại sau sửa Codex e-d1-r3.** Vòng này không đổi mã damage, nhưng có đổi các phần liên quan: lượt
+duyệt của bench (`Walk`) và bộ vẽ thêm phép kiểm độ sâu segment; `Diff::level` có thêm một điểm đo stack
+(`cfg(test)`, có trong bản bench); `DisplayList` có `Drop`/`PartialEq` viết tay. Cùng cách đo như trên:
+`510eebe` (đầu vòng, "trước") và HEAD vòng r3 ("sau") build ra hai tệp chạy riêng, chạy xen kẽ 5 lần mỗi
+bản, home1, phiên 06:08–06:14 (load average 3,9 lúc kết thúc; số lúc bắt đầu không giữ lại được, lần
+chạy hỏng ngay trước đó lúc 06:06 ghi 5,8). 10 000 segment, ms, min–max (trung vị):
+
+| Khung | p50 nóng trước | p50 nóng sau | p95 nóng trước | p95 nóng sau | p50 lạnh sau |
+|---|---:|---:|---:|---:|---:|
+| không đổi | 0,0870–0,0965 (0,0895) | **0,0765–0,0812 (0,0785)** | 0,101–0,221 | 0,084–0,131 | 0,0726–0,0780 |
+| đổi 1 | 0,1845–0,2215 (0,2209) | 0,1990–0,2013 (0,2007) | 0,226–0,347 | 0,208–0,300 | 0,1971–0,1987 |
+| đổi 10% | 0,5564–0,5585 (0,5574) | 0,5534–0,5556 (0,5547) | 0,583–0,701 | 0,604–0,700 | 0,5500–0,5514 |
+
+- **Mục tiêu 0,2 ms p50 (10 000 segment, không đổi): vẫn ĐẠT**, 0,077–0,081 ms ở 5/5 lần chạy, p95 tối đa
+  0,131 ms. "Sau" nhanh hơn "trước" một chút dù mã damage không đổi: không quy cho sửa đổi nào (nhiều khả
+  năng do sinh mã/bố cục của tệp chạy); chỉ kết luận là vòng này không làm chậm phần damage. Cột "chỉ duyệt"
+  (lượt duyệt không ghi, nay có phép kiểm độ sâu): trước 0,959–1,094 ms, sau 0,965–1,028 ms (nhiễu lớn hơn
+  chênh lệch).
+
+**Stack theo độ sâu segment (sửa Codex e-d1-r3).** Hai cách đo, cùng trên home1 (Linux x86-64, lavapipe):
+- Điểm đo `cfg(test)` (`damage::stack_probe`) ghi địa chỉ thấp nhất mà `add_list` và `Diff::level` chạm
+  tới, khung thứ hai của chuỗi 1 và 64 tầng (dựng lại `Arc`, đổi lá, nên damage so hết chiều sâu); test
+  `offscreen_segment_depth_fits_a_one_mib_stack` in dòng `MEASURED`. Debug: 12 296 B ở độ sâu 1, 189 704 B
+  ở độ sâu 64, **2 816 B mỗi tầng**. Release: 5 160 B, 51 528 B, **736 B mỗi tầng**.
+- Ngưỡng tràn thật: bản tạm (không commit) nâng trần lên 1 000 000 và vẽ chuỗi độ sâu D (lá có hình và
+  chữ, hai khung đổi lá) trên luồng có stack S, tìm nhị phân D; mỗi lần thử là một tiến trình riêng (tràn
+  stack thì tiến trình bị huỷ). Độ sâu lớn nhất không tràn: debug 356 (S = 1 MiB), 728 (S = 2 MiB);
+  release 1 364 (1 MiB), 2 789 (2 MiB). Khớp số mỗi tầng ở trên (1 MiB / (728 − 356) ≈ 2 818 B).
+- Vì vậy trần 64: cảnh xấu nhất trong trần là 64 tầng ở gốc cộng 64 tầng trong một viewport (độ sâu tính
+  riêng), khoảng 128 × 2,8 KiB ≈ 360 KiB ở debug, dưới ngưỡng 356 tầng của stack 1 MiB (cỡ luồng chính
+  Windows) gần ba lần; release dư khoảng mười lần. Test `offscreen_segment_depth_fits_a_one_mib_stack` vẽ
+  đúng cảnh đó (mỗi lớp lồng tiếp tới 10 000 tầng, có chữ ở tầng sâu nhất được vẽ) trên luồng 1 MiB ở bản
+  debug: không tràn, `segments_too_deep` = 4 sau hai khung. Chưa đo trên Windows/MSVC (khung có thể khác).
+
 ## 6. Giới hạn
 
 - Biên phần rời của một mức là một hộp bao: đổi một hình rời có thể báo cả vùng bao mọi hình rời của
@@ -297,8 +354,11 @@ cùng một tệp; số của lần đó bị bỏ, kịch bản sửa bằng c�
 - Đường nhanh (gốc lười, chỉ so mục `displaced`) chỉ có ở MỨC GỐC: mức con được ghi lại thì ghi mọi mục
   như trước. Ở gốc, mục đầu tiên không dùng lại tại chỗ buộc chép phần đầu và các mục sau đi đường thường
   (mục 5, "đổi 1").
-- Lồng segment rất sâu (hàng nghìn tầng) có thể tràn stack khi vẽ, so, chép hay huỷ list (ghi ở doc
-  `SegmentPrimitive`).
+- Segment sâu hơn `MAX_SEGMENT_DEPTH` (64) không được vẽ (đếm ở `segments_too_deep`). Huỷ, so `==`,
+  chép, `iter_flat` an toàn ở mọi độ sâu (test `deep_lists_drop_compare_and_scan_without_recursion`:
+  10 000 tầng segment, và 10 000 tầng viewport/clip/segment xen nhau, trên luồng test 2 MiB); `{:?}` vẫn
+  đệ quy. Viewport lồng viewport (có từ trước E-D1) nay cũng huỷ và so không đệ quy, nhưng `Clone` của
+  nó vẫn chép sâu đệ quy (không đổi ở vòng này).
 - Oracle mô hình hoá điều kiện môi trường và nội dung list, KHÔNG mô hình hoá việc bỏ primitive vì ngân
   sách hay atlas đầy (hai đường này kiểm ở mức tracker và bằng một test GPU cho `Dropped`).
 
@@ -319,8 +379,13 @@ cùng một tệp; số của lần đó bị bỏ, kịch bản sửa bằng c�
   `offscreen_segments_render_like_flat_list`, `offscreen_profile_off_computes_no_damage_geometry`.
 - Watchdog: các test GPU damage gọi `render` nhiều lần, và đường đọc ảnh chờ GPU không hạn
   (`wait_indefinitely`). Không đổi hành vi sản phẩm: mỗi test giữ `gpu::test_watchdog()` (chỉ
-  `cfg(test)`, luồng canh có hạn 300 s gồm cả thời gian chờ khoá GPU, quá hạn thì in `HANG: test GPU
-  <tên> …` rồi `abort()`), dùng lại cơ chế `guarded` đã có test của `gpu::lock`.
+  `cfg(test)`, quá hạn thì in `HANG: test GPU <tên> …` rồi `abort()`). Sửa Codex e-d1-r3: hạn 300 s
+  trước đây tính cho TOÀN test, kể cả lúc `render` chờ khoá GPU dùng chung, nên hàng đợi dài có thể abort
+  oan. Nay watchdog theo pha: `lock_gpu` (bản test) báo watchdog của luồng lúc bắt đầu và lúc thôi chờ
+  khoá; đồng hồ chạy (300 s) dừng trong lúc chờ, mỗi lần chờ có hạn riêng 300 s; thông báo phân biệt
+  "chờ khoá" với "chạy". Test (không cần GPU): `lock_waits_do_not_count_against_the_run_deadline` (chờ
+  khoá gấp ba hạn chạy, không báo), `watch_still_flags_overruns_and_stuck_lock_waits`,
+  `lock_gpu_reports_its_wait_to_the_thread_watchdog`; `test_gpu` (giữ khoá suốt test) giữ hai hạn như cũ.
 - Golden và ví dụ headless không đổi: không có ảnh golden nào được ghi lại; các test golden trong lượt
   test workspace ở trên vẫn xanh; `cargo run -p macon-engine --locked --example runtime_headless --
   --software --check` in `CHECK OK: 62 khung khớp ảnh dựng trực tiếp`.
@@ -340,6 +405,11 @@ cùng một tệp; số của lần đó bị bỏ, kịch bản sửa bằng c�
 - Khoá trùng nay đúng hợp đồng QĐ-8 ở mọi khung (mục 2); `duplicate_segment_keys` đổi nghĩa (số khoá
   trùng của list lần này, không chỉ khi phải ghép theo khoá).
 - Thêm điều kiện toàn khung `Dropped` ngoài bảng ADR (mục 2).
+- Vòng sửa Codex e-d1-r3: (1) `duplicate_segment_keys` không còn gấp đôi khi offscreen vẽ lại vì atlas
+  đầy; (2) trần `MAX_SEGMENT_DEPTH` = 64 theo quyết định PM, phần sâu hơn không vẽ và đếm ở
+  `Diagnostics::segments_too_deep`, huỷ/so list an toàn ở mọi độ sâu, bỏ luồng 64 MiB trong test; số đo
+  stack và ngưỡng tràn thật ở mục 5; ngân sách damage đo lại 0,077–0,081 ms p50 (vẫn đạt); (3) watchdog
+  test không tính thời gian chờ khoá GPU vào hạn chạy; (4) rustdoc khoá trùng đồng bộ với hợp đồng.
 - Biên phần rời theo hộp bao mỗi mức (mục 6): E-D2 có thể tách theo lệnh nếu số đo cho thấy cần.
 - Mục "Quyết định của PM về ngân sách" của vòng trước (đề xuất chấp nhận 0,25 ms, chờ chủ dự án) không
   còn cần: số đo mới đạt mục tiêu ban đầu, nên đã bỏ mục đó.

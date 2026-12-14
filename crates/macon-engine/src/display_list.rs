@@ -36,9 +36,11 @@ pub const MAX_CLIP_DEPTH: usize = 16;
 /// không đệ quy theo độ sâu segment nên không tràn stack.
 ///
 /// Lý do chọn 64: bộ vẽ duyệt segment bằng đệ quy (mỗi tầng một khung `add_list`, cộng một khung so damage
-/// khi nhánh đổi), nên stack cần tăng tuyến tính theo độ sâu; trần giữ phần đó nhỏ so với stack nhỏ nhất
-/// thường gặp (luồng chính Windows 1 MiB, luồng test Rust 2 MiB). Số đo trên máy đo: `changes/E-D1.md`.
-/// Cây widget thật hiếm khi sâu quá vài chục tầng.
+/// khi nhánh đổi), nên stack cần tăng tuyến tính theo độ sâu: đo được khoảng 2,8 KiB mỗi tầng ở bản debug
+/// và 0,7 KiB ở bản release (Linux x86-64). Vẽ không trần thì tràn stack 1 MiB (cỡ luồng chính Windows)
+/// từ khoảng 357 tầng ở debug và 1 365 tầng ở release. 64 tầng ở cả gốc lẫn một viewport (độ sâu tính
+/// riêng) dùng khoảng 360 KiB ở debug, còn dư gần ba lần trên stack 1 MiB. Cách đo:
+/// `changes/E-D1.md`. Cây widget thật hiếm khi sâu quá vài chục tầng.
 pub const MAX_SEGMENT_DEPTH: usize = 64;
 
 /// Viền hình chữ nhật, nằm bên trong cạnh của `rect`.
