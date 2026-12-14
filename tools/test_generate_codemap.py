@@ -67,6 +67,17 @@ class Render(unittest.TestCase):
         out, _ = self.render({})
         self.assertIn("Không có", section(out, "Thiếu tài liệu module"))
 
+    def test_inline_module_in_lib_rs_is_listed_from_its_block(self):
+        lib = BASE[f"{SRC}/lib.rs"] + "pub mod inl {\n    //! Nội tuyến.\n    pub struct S;\n    impl S {\n        pub fn go(&self) {}\n    }\n    #[test]\n    fn t() {}\n}\n"
+        with tempfile.TemporaryDirectory() as d:
+            md, js = gc.render_all(make(d, {**BASE, f"{SRC}/lib.rs": lib}))
+        inl = module(json.loads(js), "inl")
+        self.assertEqual((inl["root"], inl["doc"], inl["visibility"]), ("src/lib.rs", "Nội tuyến.", "pub"))
+        self.assertEqual([(a["kind"], a["name"]) for a in inl["api"]], [("struct", "S")])
+        self.assertEqual([m["name"] for im in inl["methods"] for m in im["methods"]], ["go"])
+        self.assertEqual(inl["tests"]["unit"], 1)
+        self.assertIn("- Trách nhiệm: Nội tuyến.", section(md, "inl"))
+
     def test_description_is_never_invented_from_code(self):
         out, _ = self.render({f"{SRC}/nodoc.rs": "// chú thích thường, không phải //!\npub struct X;\n"})
         self.assertNotIn("chú thích thường", out)

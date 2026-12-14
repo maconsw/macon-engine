@@ -15,9 +15,12 @@ Năm kiểm tra:
 Đồ thị module (kiểm tra 3 và 5) lấy từ `tools/rust_scan.py`, dùng chung với `tools/generate_codemap.py`: cây module
 theo `mod x;` từ `lib.rs` (`foo.rs` + thư mục `foo/`, `foo/mod.rs`, `#[path]`); cạnh qua `crate::x` (cả trong biểu thức),
 nhóm `use crate::{a, b::c}`, `super::`/`self::` quy về module cấp cao, bí danh `use .. as x`, `pub use`, tên re-export
-ở `lib.rs`, `$crate::x` viết sẵn trong macro; bỏ comment, chuỗi, phần `#[cfg(test)]` và tệp nạp dưới `#[cfg(test)]`.
-`use crate::x::*` tính là cạnh tới `x`. Không thấy đường dẫn do macro ghép. Phần "crate ngoài" của kiểm tra 5 vẫn quét
-mọi tệp của module (kể cả tệp test-only), chỉ bỏ comment, chuỗi và phần `#[cfg(test)]`.
+ở `lib.rs`, `$crate::x` viết sẵn trong macro, `mod x { }` nội tuyến ở `lib.rs`; bỏ comment, chuỗi, phần `#[cfg(test)]`
+và tệp chỉ nạp dưới `#[cfg(test)]` (tệp nạp cả trong test lẫn production vẫn tính). `use crate::x::*` tính là cạnh tới
+`x`. Không thấy đường dẫn do macro ghép. Đồ thị dùng chế độ bảo thủ (`conservative=True`): một tệp còn thuộc module
+theo đường dẫn dưới `src/` (như bộ quét cũ) và `crate::x` luôn là cạnh tới tên `x` theo chữ, kể cả khi `x` không phải
+module khai báo; nên không ít cạnh hơn bộ quét cũ, trừ mã test-only, comment và chuỗi. Phần "crate ngoài" của kiểm
+tra 5 quét mọi tệp của module (mọi ngữ cảnh nạp, kể cả test-only), chỉ bỏ comment, chuỗi và phần `#[cfg(test)]`.
 Kiểm tra 4 (kiểm tra văn bản) chỉ xét mục `pub` trong module `pub mod` của `lib.rs` và các tên được `pub use` ở `lib.rs`;
 không thấy kiểu lộ qua alias/`impl Trait` trả về từ macro, hay `pub` trong module riêng tư không được re-export.
 
@@ -108,9 +111,10 @@ def _module_of(path, src):
 
 
 def module_edges(src):
-    """Cạnh `a -> b` giữa các module cấp cao (khác nhau) của cây `src`, theo `rust_scan.module_edges` (không tính mã
-    test). Trả {(a, b): [(tệp, dòng)]}."""
-    return rs.module_edges(rs.Crate(src))
+    """Cạnh `a -> b` giữa các module cấp cao (khác nhau) của cây `src`, theo `rust_scan.module_edges` ở chế độ bảo
+    thủ (không tính mã test; không bao giờ ít cạnh hơn bộ quét theo đường dẫn + `crate::x` cũ). Trả
+    {(a, b): [(tệp, dòng)]}."""
+    return rs.module_edges(rs.Crate(src), conservative=True)
 
 
 def _sccs(nodes, adj):
@@ -311,7 +315,8 @@ def check_layers(src, rules=None):
     rules = LAYER_RULES if rules is None else rules
     errors = []
     crate = rs.Crate(src)
-    edges = rs.module_edges(crate)
+    edges = rs.module_edges(crate, conservative=True)
+    scopes = {}
     for layer in sorted(rules):
         rule = rules[layer]
         forbid = set(rule.get("forbid", ()))
@@ -326,10 +331,12 @@ def check_layers(src, rules=None):
         pat = re.compile(r"\b(" + "|".join(ext) + r")::|\buse\s+(" + "|".join(ext) + r")\b|\bextern\s+crate\s+(" + "|".join(ext) + r")\b")
         for rel in sorted(crate.files):
             f = crate.files[rel]
-            if f.module != layer:
-                continue
             text = f.code
+            if rel not in scopes:  # mọi ngữ cảnh nạp tệp, kể cả test-only và ngữ cảnh theo đường dẫn
+                scopes[rel] = rs.modules_at(crate, f, text, conservative=True, include_tests=True)
             for m in pat.finditer(text):
+                if layer not in scopes[rel](m.start()):
+                    continue
                 name = next(g for g in m.groups() if g)
                 line = text.count("\n", 0, m.start()) + 1
                 errors.append(f"{f.path.as_posix()}:{line}: lớp `{layer}` dùng crate ngoài `{name}`: {why}")

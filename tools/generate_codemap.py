@@ -8,7 +8,8 @@ bản đọc cho người. Nguồn: CHỈ cây module của `crates/macon-engine
 bịa mô tả: "trách nhiệm" là đoạn đầu của `//!` ở tệp gốc của module; thiếu thì ghi "(chưa có tài liệu module)".
 
 Bộ quét văn bản Rust nằm ở `tools/rust_scan.py`, dùng chung với `tools/check_boundaries.py`. Với mỗi module cấp cao:
-  - tệp: `foo.rs` + mọi tệp dưới thư mục `foo/` (có hay không có `foo/mod.rs`), hoặc `foo/mod.rs` + thư mục; mỗi
+  - tệp: `foo.rs` + mọi tệp dưới thư mục `foo/` (có hay không có `foo/mod.rs`), hoặc `foo/mod.rs` + thư mục, hoặc
+    `mod foo { }` nội tuyến ở `lib.rs` (tệp gốc là `lib.rs`, API/phương thức/test chỉ lấy từ thân khối); mỗi
     tệp có nhãn `production` | `test-only` (nạp dưới `#[cfg(test)]`, kể cả tệp con, hoặc `#![cfg(test)]`) |
     `experimental` (`#[doc(hidden)]` trên khai báo, hoặc `//! Trạng thái: experimental` ở đầu tệp);
   - API: mục `pub` cấp tệp gốc (module nội bộ: mọi `pub(..)`) kèm tệp:dòng và nhãn; lá `pub use` tính là mục;
@@ -104,6 +105,21 @@ def _integration_heads(masked, modules, reexports):
     return out
 
 
+def _impls(text, masked, test_only, experimental, rel, module_vis):
+    """Khối `impl` cấp tệp của một tệp (hoặc thân `mod m { }` nội tuyến) theo schema `methods[]`."""
+    out = []
+    for im in rs.scan_file_items(text, test_only, experimental, masked=masked)[1]:
+        methods = im.methods if im.trait else [m for m in im.methods if _shown(m.vis, module_vis)]
+        if not methods and not im.trait:
+            continue
+        out.append({
+            "impl": "trait" if im.trait else "inherent", "type": im.self_type, "trait": im.trait,
+            "path": rel, "line": im.line, "class": im.cls,
+            "methods": [{"name": m.name, "line": m.line, "class": m.cls, "vis": m.vis} for m in methods],
+        })
+    return out
+
+
 def build_model(root):
     """Mô hình dữ liệu (dict, đúng schema `docs/CODEMAP.json`) từ cây tại `root` (thư mục chứa `crates/`)."""
     crate_dir = Path(root) / CRATE_DIR
@@ -141,6 +157,12 @@ def build_model(root):
     for name in sorted(crate.modules):
         mod = crate.modules[name]
         files, unit, impls = [], 0, []
+        if mod.inline is not None:  # `mod m { .. }` trong lib.rs: tệp gốc là lib.rs, chỉ tính thân khối
+            cls = rs.CLASS_TEST if mod.test_only else rs.CLASS_EXPERIMENTAL if mod.experimental else rs.CLASS_PRODUCTION
+            files.append({"path": _crate_rel(mod.root, crate_dir), "class": cls, "doc": first_paragraph(doc_block(mod.text)), "declared": True})
+            unit += len(_TEST_ATTR.findall(mod.masked))
+            if not mod.test_only:
+                impls += _impls(mod.text, mod.masked, mod.test_only, mod.experimental, _crate_rel(mod.root, crate_dir), mod.visibility)
         for f in mod.files:
             rel = _crate_rel(f.path, crate_dir)
             lines = doc_block(f.text)
@@ -150,19 +172,9 @@ def build_model(root):
                 missing.append(rel)
             if f.test_only:
                 continue
-            _, file_impls = rs.scan_file_items(f.text, f.test_only, f.experimental, masked=f.masked)
-            for im in file_impls:
-                methods = im.methods if im.trait else [m for m in im.methods if _shown(m.vis, mod.visibility)]
-                if not methods and not im.trait:
-                    continue
-                impls.append({
-                    "impl": "trait" if im.trait else "inherent", "type": im.self_type, "trait": im.trait,
-                    "path": rel, "line": im.line, "class": im.cls,
-                    "methods": [{"name": m.name, "line": m.line, "class": m.cls, "vis": m.vis} for m in methods],
-                })
-        root_file = mod.root_file
-        root_rel = _crate_rel(root_file.path, crate_dir)
-        items, _ = rs.scan_file_items(root_file.text, root_file.test_only, root_file.experimental, masked=root_file.masked)
+            impls += _impls(f.text, f.masked, f.test_only, f.experimental, rel, mod.visibility)
+        root_rel = _crate_rel(mod.root, crate_dir)
+        items, _ = rs.scan_file_items(mod.text, mod.test_only, mod.experimental, masked=mod.masked)
         api = [
             {"kind": it.kind, "name": it.name, "path": root_rel, "line": it.line, "class": it.cls, "vis": it.vis}
             for it in items if _shown(it.vis, mod.visibility)
@@ -172,7 +184,7 @@ def build_model(root):
         modules.append({
             "name": name,
             "visibility": mod.visibility,
-            "doc": first_paragraph(doc_block(root_file.text)),
+            "doc": first_paragraph(doc_block(mod.text)),
             "root": root_rel,
             "files": files,
             "api": api,

@@ -468,6 +468,55 @@ class LayerRules(unittest.TestCase):
         self.assertIn("tests.rs:2", errs[0])
         self.assertIn("crate ngoài `winit`", errs[0])
 
+    def test_file_loaded_in_test_and_production_is_still_checked_in_either_order(self):
+        # hồi quy Codex codemap-r1 (chặn 1): `#[cfg(test)] #[path] mod fixture;` khai báo trước không che bản production
+        fixture = '#[cfg(test)]\n#[path = "runtime/worker.rs"]\nmod fixture;\n'
+        for lib in (fixture + "mod runtime;\nmod platform;\n", "mod runtime;\nmod platform;\n" + fixture):
+            with self.subTest(lib=lib):
+                files = {
+                    **self.CLEAN, "lib.rs": lib, "runtime/mod.rs": "mod worker;\n",
+                    "runtime/worker.rs": "use crate::platform::Window;\nuse winit::X;\n",
+                }
+                errs = self.check(files)
+                self.assertEqual(len(errs), 2, errs)
+                self.assertIn("worker.rs:1: lớp `runtime` import `crate::platform`", errs[0])
+                self.assertIn("worker.rs:2: lớp `runtime` dùng crate ngoài `winit`", errs[1])
+
+    def test_inline_target_module_in_lib_rs_is_caught(self):
+        # hồi quy Codex codemap-r1 (chặn 2): module đích nội tuyến ở lib.rs, kể cả mod nội tuyến lồng
+        lib = "mod runtime;\nmod gpu {\n    pub fn draw() {}\n    pub mod inner {\n        pub fn d() {}\n    }\n}\n"
+        for stmt in ("fn f() { crate::gpu::draw(); }\n", "fn f() { crate::gpu::inner::d(); }\n", "use crate::gpu::inner;\n"):
+            with self.subTest(stmt=stmt):
+                errs = self.check({"lib.rs": lib, "runtime.rs": stmt})
+                self.assertEqual(len(errs), 1, errs)
+                self.assertIn("runtime.rs:1: lớp `runtime` import `crate::gpu`", errs[0])
+
+    def test_inline_layer_module_in_lib_rs_is_checked(self):
+        lib = "mod platform;\nmod runtime {\n    mod inner {\n        use crate::platform::W;\n        use winit::X;\n    }\n}\n"
+        errs = self.check({"lib.rs": lib, "platform.rs": ""})
+        self.assertEqual(len(errs), 2, errs)
+        self.assertIn("lib.rs:4: lớp `runtime` import `crate::platform`", errs[0])
+        self.assertIn("lib.rs:5: lớp `runtime` dùng crate ngoài `winit`", errs[1])
+
+    def test_file_under_layer_directory_loaded_from_another_module_is_still_checked(self):
+        # như bộ quét cũ (module theo đường dẫn): `src/runtime/x.rs` nạp bằng `#[path]` từ platform vẫn thuộc lớp runtime
+        files = {
+            **self.CLEAN, "lib.rs": "mod runtime;\nmod platform;\n",
+            "platform.rs": '#[path = "runtime/shim.rs"]\nmod shim;\n', "runtime/shim.rs": "use crate::platform::W;\nuse winit::X;\n",
+        }
+        errs = self.check(files)
+        self.assertEqual(len(errs), 2, errs)
+        self.assertIn("shim.rs:1", errs[0])
+        self.assertIn("shim.rs:2", errs[1])
+
+    def test_crate_root_names_that_are_not_declared_modules_still_count(self):
+        # tên sau `crate::` không quy được về module khai báo (bí danh crate ngoài, module do macro sinh): giữ theo chữ
+        for lib in ("mod runtime;\npub use wgpu as gpu;\n", "mod runtime;\nmacro_rules! m { () => { mod gpu {} } }\nm!();\n"):
+            with self.subTest(lib=lib):
+                errs = self.check({"lib.rs": lib, "runtime.rs": "fn f() { crate::gpu::Device::new(); }\n"})
+                self.assertEqual(len(errs), 1, errs)
+                self.assertIn("import `crate::gpu`", errs[0])
+
     def test_runtime_using_winit_or_wgpu_is_an_error(self):
         for stmt in ("use winit::dpi::LogicalSize;", "fn f(_: wgpu::Device) {}", "use wgpu;", "extern crate winit;"):
             with self.subTest(stmt=stmt):

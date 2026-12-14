@@ -226,6 +226,47 @@ class ModTree(unittest.TestCase):
         with d:
             self.assertNotIn("shaders", c.modules)
 
+    def test_inline_modules_in_lib_rs_are_top_level_modules(self):
+        # hồi quy Codex codemap-r1: `mod gpu { .. }` nội tuyến ở lib.rs là module cấp cao; tệp con theo thư mục
+        d, c = crate({
+            "lib.rs": "pub mod gpu {\n    pub mod inner {\n        pub mod deep;\n    }\n}\nfn f() {\n    mod local {}\n}\n",
+            "gpu/inner/deep.rs": "",
+        })
+        with d:
+            self.assertIn("gpu", c.modules)
+            self.assertNotIn("local", c.modules)  # `mod` trong thân hàm không phải module cấp cao
+            self.assertEqual(c.modules["gpu"].visibility, "pub")
+            self.assertIsNotNone(c.modules["gpu"].inline)
+            self.assertEqual(c.file("gpu/inner/deep.rs").modpath, ["gpu", "inner", "deep"])
+            self.assertEqual(c.module_of("gpu/inner/deep.rs"), "gpu")
+
+    def test_file_loaded_twice_keeps_every_context(self):
+        # hồi quy Codex codemap-r1: tệp nạp cả dưới `#[cfg(test)] #[path]` lẫn production, theo cả hai thứ tự
+        fixture = '#[cfg(test)]\n#[path = "runtime/worker.rs"]\nmod fixture;\n'
+        for lib in (fixture + "mod runtime;\n", "mod runtime;\n" + fixture):
+            with self.subTest(lib=lib):
+                d, c = crate({"lib.rs": lib, "runtime/mod.rs": "mod worker;\n", "runtime/worker.rs": ""})
+                with d:
+                    f = c.file("runtime/worker.rs")
+                    self.assertEqual(sorted((x.modpath, x.test_only) for x in f.contexts), [(["fixture"], True), (["runtime", "worker"], False)])
+                    self.assertFalse(f.test_only)
+                    self.assertEqual(f.module, "runtime")
+
+    def test_children_are_resolved_per_context(self):
+        # nạp bằng `#[path]` (như mod.rs: con cạnh tệp) và bằng `mod worker;` (con trong `worker/`)
+        d, c = crate({
+            "lib.rs": '#[path = "runtime/worker.rs"]\nmod fixture;\nmod runtime;\n', "runtime/mod.rs": "mod worker;\n",
+            "runtime/worker.rs": "mod part;\n", "runtime/part.rs": "", "runtime/worker/part.rs": "",
+        })
+        with d:
+            self.assertEqual([x.modpath for x in c.file("runtime/part.rs").contexts], [["fixture", "part"]])
+            self.assertEqual([x.modpath for x in c.file("runtime/worker/part.rs").contexts], [["runtime", "worker", "part"]])
+
+    def test_self_including_path_does_not_loop(self):
+        d, c = crate({"lib.rs": "mod a;\n", "a.rs": '#[path = "a.rs"]\nmod again;\n'})
+        with d:
+            self.assertEqual([x.modpath for x in c.file("a.rs").contexts], [["a"]])
+
     def test_lib_reexports(self):
         d, c = crate({"lib.rs": "mod rt;\npub use rt::{clock, input::Key as K};\npub use error::Error;\npub mod error;\n", "rt.rs": "", "error.rs": ""})
         with d:
@@ -323,6 +364,57 @@ class Edges(unittest.TestCase):
 
     def test_reference_to_own_module_and_unknown_names_are_not_edges(self):
         self.assertEqual(self.edges({"a.rs": "use crate::a::X;\nuse crate::nothing::Y;\nuse crate::some_macro;\n"}), {})
+
+    def test_file_loaded_in_test_and_production_yields_production_edge_in_either_order(self):
+        # hồi quy Codex codemap-r1 (chặn 1): bản nạp test-only khai báo trước không được che bản production
+        fixture = '#[cfg(test)]\n#[path = "runtime/worker.rs"]\nmod fixture;\n'
+        for lib in (fixture + "mod runtime;\nmod platform;\n", "mod runtime;\nmod platform;\n" + fixture):
+            with self.subTest(lib=lib):
+                files = {"lib.rs": lib, "runtime/mod.rs": "mod worker;\n", "runtime/worker.rs": "use crate::platform::Window;\n", "platform.rs": ""}
+                d, c = crate(files)
+                with d:
+                    e = rs.module_edges(c)
+                    self.assertEqual({k: [(Path(p).name, n) for p, n in v] for k, v in e.items()}, {("runtime", "platform"): [("worker.rs", 1)]})
+                    self.assertIn(("fixture", "platform"), rs.module_edges(c, include_tests=True))
+
+    def test_inline_target_module_in_lib_rs(self):
+        # hồi quy Codex codemap-r1 (chặn 2): đích là `mod gpu { }` nội tuyến ở lib.rs, kể cả mod nội tuyến lồng
+        files = {
+            "lib.rs": "mod runtime;\nmod gpu {\n    pub fn draw() {}\n    pub mod inner {\n        pub fn d() {}\n    }\n}\n",
+            "runtime.rs": "fn f() { crate::gpu::draw(); }\nfn g() { crate::gpu::inner::d(); }\n",
+        }
+        d, c = crate(files)
+        with d:
+            e = rs.module_edges(c)
+            self.assertEqual([(Path(p).name, n) for p, n in e[("runtime", "gpu")]], [("runtime.rs", 1), ("runtime.rs", 2)])
+
+    def test_code_inside_inline_module_in_lib_rs_belongs_to_that_module(self):
+        files = {
+            "lib.rs": "mod platform;\nmod runtime {\n    mod inner {\n        use crate::platform::W;\n        use super::super::platform::V;\n    }\n}\nuse platform::Z;\n",
+            "platform.rs": "",
+        }
+        d, c = crate(files)
+        with d:
+            e = rs.module_edges(c)
+            self.assertEqual({k: [(Path(p).name, n) for p, n in v] for k, v in e.items()}, {("runtime", "platform"): [("lib.rs", 4), ("lib.rs", 5)]})
+
+    def test_conservative_mode_keeps_names_the_old_scanner_saw(self):
+        # chế độ của check_boundaries: tên theo chữ sau `crate::` và module theo đường dẫn tệp không bị bỏ
+        files = {
+            "lib.rs": "mod runtime;\nmod platform;\npub use platform as gpu;\nmacro_rules! m { () => { mod hidden {} } }\n",
+            "runtime.rs": "fn f() { crate::gpu::draw(); crate::hidden::x(); }\n",
+            "platform.rs": '#[path = "runtime/shim.rs"]\nmod shim;\n',
+            "runtime/shim.rs": "use crate::platform::W;\n",
+        }
+        d, c = crate(files)
+        with d:
+            plain = rs.module_edges(c)
+            safe = rs.module_edges(c, conservative=True)
+            self.assertNotIn(("runtime", "hidden"), plain)
+            for edge in (("runtime", "gpu"), ("runtime", "hidden"), ("runtime", "platform")):
+                self.assertIn(edge, safe)
+            self.assertIn(("shim.rs", 1), [(Path(p).name, n) for p, n in safe[("runtime", "platform")]])
+            self.assertTrue(set(plain) <= set(safe))
 
     def test_sites_are_sorted_and_unique(self):
         e = self.edges({"a.rs": "use crate::b::{X, Y};\nfn f() { crate::b::g(); crate::b::h(); }\n", "b.rs": ""})
