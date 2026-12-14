@@ -7,6 +7,7 @@
   - Quyết định kiến trúc để `macon-engine` và `macon-ui` biên dịch sang `wasm32-unknown-unknown` và chạy trên WebGPU, dùng cho Gallery trực tiếp, playground, trình soạn chủ đề (xem `plans/WEBSITE-PLAN.md`) và sau này là ứng dụng web.
   - Quy tắc "sẵn sàng cho web" áp cho mã mới ngay từ bây giờ để không tạo thêm nợ.
   - **Ngoài phạm vi:** website tài liệu (HTML, giữ SEO và truy cập), cầu nối accessibility DOM, hỗ trợ WebGL làm đường lùi, thread thật trên web.
+- **Rà soát 2026-12-14 (5 điểm P1 của chủ dự án):** bản đầu của ADR thiếu GPU error scope bất đồng bộ, hợp đồng clipboard thật sự bất đồng bộ, cầu nối IME, vòng đời ứng dụng web và phân loại API đồng bộ/bất đồng bộ. Cả 5 điểm đã được **đối chiếu với mã và đúng**; ADR được sửa ở mục 1.4, QĐ-3/5/8 (thay thế) và QĐ-9..QĐ-13 mới.
 - **Nguồn đo:** hai lần `cargo check -p macon-engine --target wasm32-unknown-unknown` trên home1 (2026-12-14, rev `d27c7bf`), và đọc mã (ghi `tệp:dòng`). Mọi chỗ ghi "đọc mã" là **chưa chạy**.
 - **Ràng buộc từ chủ dự án:** Web **không** là điều kiện của bản Production desktop tháng 12; không tách repo `macon-web`; không viết lại Macon UI bằng JS; không egui/Tauri/WebView/JS runtime trong sản phẩm (mã Rust biên dịch sang WASM là mã của Macon, không phải runtime JS).
 
@@ -40,18 +41,72 @@ Bộ vẽ `wgpu` 31, layout, widget của macon-ui và `cosmic-text` (shaping b�
 
 ---
 
+### 1.4 Rà soát 2026-12-14: năm điểm P1 (đã đối chiếu mã, chưa chạy)
+
+| # | Phát hiện | Bằng chứng | Kết luận |
+|---|---|---|---|
+| P1-1 | Error scope của mỗi khung chặn bằng `pollster::block_on` | `gpu/scope.rs:22-23` (`memory.pop()`, `validation.pop()`); cùng kiểu ở `offscreen.rs:314-315`; đường vẽ và đổi cỡ đều đi qua `with_frame_scopes` | **Đúng.** Chỉ đổi khởi tạo GPU sang async là chưa đủ |
+| P1-2 | Trait clipboard đồng bộ; hợp đồng đòi kết quả ngay sau sự kiện yêu cầu, trước sự kiện kế | `runtime/clipboard.rs:110-117` (`get_text`/`set_text` trả `Result` ngay) | **Đúng.** Đổi backend không đủ; cần mô hình yêu cầu treo |
+| P1-3 | `winit` 0.30 web không phát sự kiện IME | Đọc `winit-0.30.13/src/platform_impl/web`: không có xử lý IME/composition (grep `ime` chỉ trúng `time`); `set_ime_allowed` không có nghĩa trên web | **Đúng.** QĐ-8 cũ không đứng được |
+| P1-4 | Vòng đời dùng `run_app` và dọn sau khi vòng lặp kết thúc | `platform/mod.rs:126-159` (`event_loop.run_app(&mut runner)` rồi `runner.proxy.close()`); `winit` web có `EventLoopExtWebSys::spawn_app` (`platform/web.rs:184`), `run_app` trên web không trả về | **Đúng.** Cần vòng đời tường minh và mount/unmount |
+| P1-5 | API texture đồng bộ trả `Result` sau error scope (ADR 0013 draft #92); readback chờ đồng bộ | `offscreen.rs:466` `poll(wait_indefinitely())` rồi `recv()` | **Đúng.** Cần chốt hợp đồng trước Production để không phá API sau |
+
 ## 2. Quyết định đề xuất
 
 | QĐ | Nội dung | Lý do |
 |---|---|---|
 | QĐ-1 | Web là **một backend nền tảng** trong `macon-engine` (cùng crate, `cfg(target_arch = "wasm32")`); `macon-ui` giữ API. Không repo `macon-web` | Theo ý chủ dự án; tránh phân nhánh mã |
 | QĐ-2 | **Một mô-đun thời gian duy nhất** (`time.rs`): `Instant` là `std::time::Instant` trên native và `web_time::Instant` trên wasm; **mọi** nơi trong engine và ui dùng kiểu này, `check_boundaries` cấm `std::time::Instant` ngoài mô-đun đó | Sửa tận gốc lỗi 1.1 và panic 1.2 bằng một điểm |
-| QĐ-3 | **Khởi tạo GPU bất đồng bộ qua một hàm duy nhất**: native bọc `pollster::block_on` ở **một** chỗ; web dùng `async` thật (`wasm_bindgen_futures`) và sự kiện `GpuReady` phát vào vòng lặp | Hết `block_on` rải rác |
+| QĐ-3 | **Khởi tạo GPU bất đồng bộ qua một hàm duy nhất**: native bọc `pollster::block_on` ở **một** chỗ; web dùng `async` thật (`wasm_bindgen_futures`) và sự kiện `GpuReady` phát vào vòng lặp. **Chưa đủ: error scope, readback và vòng đời xem QĐ-9, QĐ-12, QĐ-13** | Hết `block_on` rải rác |
 | QĐ-4 | Web chạy **một luồng**: `scheduler`/`gpu/lock` đặt sau `cfg`, bản web hợp tác (cooperative); `macon-ui` không dùng `std::thread` | Luồng thật là tuỳ chọn sau (COOP/COEP) |
-| QĐ-5 | `arboard` chỉ phụ thuộc `cfg(not(wasm32))`; thêm backend `navigator.clipboard` cho trait `ClipboardBackend` sẵn có; đọc clipboard trả kết quả bất đồng bộ qua `PlatformEvent::ClipboardText` (đã bất đồng bộ về hợp đồng) | Đúng với hợp đồng ADR 0016 QĐ-9 |
+| QĐ-5 | **Thay thế bằng QĐ-10.** Bản đầu cho rằng chỉ cần thay backend; **sai**: trait hiện tại là đồng bộ và hợp đồng đòi kết quả ngay sau sự kiện yêu cầu (mục 1.4) | — |
 | QĐ-6 | Font web: **không có font hệ thống**; `FontConfig` nạp từ byte (nhúng hoặc tải); tải bất đồng bộ báo bằng sự kiện; `text_generation` (E-TEXTGEN) tăng khi font về | Đúng với E-TEXTGEN |
 | QĐ-7 | **Chỉ WebGPU** trong phiên bản đầu (không WebGL); bảng hỗ trợ trình duyệt do WP đo, không hứa trước | Giảm phạm vi; WebGPU phủ chưa đều (Safari, Firefox): **chưa kiểm** |
-| QĐ-8 | IME và accessibility trên canvas: phiên bản đầu dùng bộ sự kiện IME của `winit` web; cầu nối DOM cho accessibility là ADR riêng sau | Rủi ro lớn nhất, tách khỏi đường găng |
+| QĐ-8 | **Thay thế bằng QĐ-11** (cầu nối nhập liệu DOM viết bằng Rust). Bản đầu dựa vào IME của `winit` web: **không có** (mục 1.4). Cầu nối accessibility DOM vẫn là ADR riêng sau | IME là rủi ro lớn nhất |
+| QĐ-9 | Error scope và xác nhận khung bất đồng bộ (mục 2.1) | P1-1 |
+| QĐ-10 | Clipboard bất đồng bộ có bảng yêu cầu treo; sửa ADR 0016 QĐ-9 (mục 2.2) | P1-2 |
+| QĐ-11 | Cầu nối nhập liệu DOM viết bằng Rust qua `web-sys`: composition, preedit/commit, chống nhập trùng (mục 2.3) | P1-3 |
+| QĐ-12 | Vòng đời ứng dụng web và mount/unmount không rò rỉ (mục 2.4) | P1-4 |
+| QĐ-13 | Ba nhóm API: đồng bộ, bất đồng bộ trên web, chỉ native; hợp đồng texture/readback (mục 2.5) | P1-5 |
+
+### 2.1 QĐ-9 — Error scope và xác nhận khung (web)
+- **Vấn đề:** `with_frame_scopes` đẩy hai scope (Validation, OutOfMemory), chạy `f`, rồi `block_on` hai `pop()`. Trên web không chặn được, nhưng lỗi GPU vẫn phải được báo và một khung chỉ "được xác nhận" khi các scope của nó đã trả về.
+- **Hợp đồng:**
+  1. Mỗi khung có `FrameCheck { frame_id, memory: PopFuture, validation: PopFuture }`. Hai `pop()` được **phát lệnh ngay sau `submit`, theo đúng thứ tự LIFO** (nội dung scope là ngăn xếp theo thiết bị); **chỉ phần chờ kết quả** là bất đồng bộ. **Chưa kiểm:** phải kiểm trong wgpu 31 rằng `pop()` có hiệu lực khi gọi, không phải khi poll lần đầu; nếu sai thì phải đẩy vòng đời scope vào một tác vụ nối tiếp.
+  2. Kết quả vào `FrameAttemptOutcome` (R0-PROFILE) qua trạng thái mới `Unconfirmed -> Presented | Failed(kind)`; `FrameStats` của khung k được hoàn tất ở lượt vòng lặp sau. Native giữ đường đồng bộ `with_frame_scopes` (hành vi không đổi); web dùng đường bất đồng bộ.
+  3. **Lan áp ngược (backpressure):** tối đa `N = 2` khung chưa xác nhận; khung k+N không được mã hoá trước khi khung k xác nhận.
+  4. **Không giữ khoá GPU (`gpu/lock.rs`) qua `await`.** Khoá chỉ bao phần mã hoá và `submit`; mọi chờ kết quả xảy ra sau khi nhả khoá, trong tác vụ riêng (`spawn_local`).
+  5. **Mất thiết bị (device lost):** `set_device_lost_callback` phát `PlatformEvent::GpuLost { reason }` (non_exhaustive); vòng đời chuyển `DeviceLost` (QĐ-12), khung treo bị đánh `Failed(DeviceLost)`, khôi phục dùng cùng hàm khởi tạo QĐ-3 rồi tạo lại tài nguyên (E-D5 của ADR 0017 là cùng cơ chế). Mất bề mặt (surface lost/outdated) xử lý như hôm nay ở `gpu/surface.rs`.
+  6. Lỗi OOM tạo `FrameAttemptOutcome::Failed(OutOfMemory)` và kích hoạt hạ cấp của `MemoryLedger` như đường native.
+
+### 2.2 QĐ-10 — Clipboard bất đồng bộ và sửa ADR 0016
+- **Hợp đồng mới (thay QĐ-9 của ADR 0016 phần "phát ngay sau sự kiện yêu cầu"):** kết quả của `request_clipboard_text` tới **sau** sự kiện yêu cầu, **theo thứ tự yêu cầu** (FIFO cho mỗi loại), **đúng một lần**, hoặc `ClipboardError::{Cancelled, TimedOut, NotAllowed}`. Native vẫn trả ngay (thoả hợp đồng yếu hơn).
+- **Bảng yêu cầu treo:** `PendingClipboard { id, kind: Read|Write, issued_at, origin: EventOrigin }`; tối đa 8; hết hạn 5 giây thành `TimedOut`; đóng ứng dụng, `unmount`, hoặc mất focus của cửa sổ (đọc) thành `Cancelled`; kết quả tới sau khi đã huỷ bị bỏ.
+- **Kích hoạt người dùng (user activation):** `navigator.clipboard.readText()/writeText()` chỉ được phép trong lượt xử lý của một cử chỉ DOM. Vì vậy backend web **phải gọi API trình duyệt ngay trong lượt của handler DOM đã sinh sự kiện** (không đợi hàng sự kiện Rust), dựa vào `EventOrigin` đã có (cử chỉ hợp lệ) để quyết định `NotAllowed` mà không hỏi trình duyệt. Không có cử chỉ thì không gọi.
+- Sửa `runtime/clipboard.rs`: trait đổi thành hai bước `begin_read/begin_write -> Pending` rồi `poll/complete` (hoặc kênh hoàn tất); bộ nhớ headless giữ hành vi ngay lập tức. **Cần cập nhật ADR 0016 QĐ-9 (ghi chú sửa) khi duyệt ADR này.**
+
+### 2.3 QĐ-11 — Cầu nối nhập liệu DOM (Rust, `web-sys`)
+- `winit` web không phát IME/composition (mục 1.4). Macon dựng **một phần tử nhập ẩn** (`<textarea>`) đặt tại hình chữ nhật caret do `set_ime_cursor_area` cung cấp, nằm trong vùng chứa canvas.
+- **Sự kiện nghe:** `compositionstart/update/end`, `beforeinput`, `input`, `keydown/keyup`, `focus/blur`. Ánh xạ: `compositionupdate` thành `ImePreedit { text, cursor }`; `compositionend` thành `ImeCommit(text)`; `beforeinput`/`input` ngoài composition thành `TextInput` kèm nguồn; phím điều khiển thành `Key`.
+- **Chống nhập trùng:** dùng cờ `isComposing` và `keyCode 229` để bỏ `keydown` trong composition; sau `compositionend`, bỏ `input` trùng bằng bộ dedup **cùng thiết kế với E-TEXTSRC** (`Key.text`, nguồn `Key` hay `ImeCommit`); có test kịch bản.
+- **Tiêu điểm:** `set_ime_allowed(true)` thì focus phần tử ẩn; `false` thì blur trả focus cho canvas. Trên di động có bàn phím ảo: ngoài phạm vi phiên bản đầu.
+- **Ngôn ngữ cần kiểm:** tiếng Việt (Telex, VNI), tiếng Nhật, tiếng Trung, trên Chrome, Edge, Firefox, Safari. **Không thể kiểm bằng CI**: ma trận kiểm tay vào `MANUAL-CHECKS.md`. Cài bằng Rust (`web-sys`, `wasm-bindgen` closure), không viết lại UI bằng JS; mọi closure và listener được giữ trong một cấu trúc để gỡ khi `unmount` (QĐ-12).
+
+### 2.4 QĐ-12 — Vòng đời ứng dụng web
+- Trạng thái: **Created -> InitializingGpu -> Ready -> Running <-> Suspended**; từ Running hoặc Suspended có thể sang **DeviceLost -> Recovering -> Ready** (hoặc **Failed**); mọi trạng thái sang **Disposing -> Disposed**.
+- Web dùng `EventLoopExtWebSys::spawn_app` (vòng lặp của trình duyệt không trả về); `run`/`run_app` trên web là lỗi `Unsupported` có chủ đích.
+- **API gắn và gỡ:** `mount(canvas: HtmlCanvasElement, config, app) -> AppHandle` và `AppHandle::unmount()` (idempotent, không panic khi gọi nhiều lần). Gallery đổi component bằng cách `unmount` rồi `mount`.
+- **`unmount` phải:** huỷ mọi tác vụ `spawn_local` bằng token huỷ; gỡ mọi listener (QĐ-11 và canvas); xoá hẹn giờ (`Timers`) và `requestAnimationFrame`; huỷ yêu cầu treo (clipboard, font, QĐ-10); thả `Surface` và tài nguyên GPU, trả hết đặt trước của `MemoryLedger`; **dùng lại thiết bị chung** (`SharedGpu`, ADR 0014) giữa các lần mount để không tạo lại adapter/device cho mỗi component.
+- **Kiểm:** mount/unmount 100 lần: số listener đang gắn không đổi, byte GPU của sổ cái về mức đầu, không tác vụ treo, không cảnh báo của trình duyệt.
+
+### 2.5 QĐ-13 — Ba nhóm API (chốt hợp đồng trước Production)
+| Nhóm | API | Trên web |
+|---|---|---|
+| **Đồng bộ** | layout, trạng thái, dựng `DisplayList`, `TextSystem::layout_text`, `text_generation`, `MemoryLedger`, `Timers` | Đồng bộ, như native |
+| **Bất đồng bộ** | khởi tạo GPU (QĐ-3), kết quả error scope (QĐ-9), **readback** (`offscreen.rs:466` chờ đồng bộ: thêm `read_pixels_async` bằng `map_async`; web không có bản chặn), kết quả tạo/cập nhật texture, clipboard (QĐ-10), tải font | Kết quả qua sự kiện hoặc `Future`; native có thể giữ tiện ích đồng bộ |
+| **Chỉ native** | `arboard`, font hệ thống, `std::fs`, `gpu/lock.rs` luồng nền, `process::abort`, `PollType::wait_indefinitely`, `MACON_REQUIRE_GPU` | `cfg(not(wasm32))` hoặc `Error::Unsupported` |
+- **Quy tắc:** mọi API công khai mới phải được xếp vào một nhóm; thứ liên quan kết quả GPU phải có **hình dạng bất đồng bộ ngay từ đầu** (tạo trả tay cầm tức thì, lỗi hợp lệ hoá tới qua sự kiện hoặc `status()`; native có thể bọc thành `Result` đồng bộ).
+- **Va chạm với ADR 0013 (#92, draft):** các API tạo/cập nhật texture trả `Result` đồng bộ sau error scope phải được sửa theo quy tắc trên **trước khi ADR 0013 được duyệt**. Ghi vào PR #92.
 
 ## 3. Quy tắc "sẵn sàng cho web" cho mã MỚI (hiệu lực ngay khi duyệt)
 1. Không thêm `Instant::now`, `SystemTime`, `std::thread`, `pollster`, `std::fs`, `std::env`, `std::process` ngoài mô-đun nền tảng/seam tương ứng.
@@ -64,16 +119,18 @@ Bộ vẽ `wgpu` 31, layout, widget của macon-ui và `cosmic-text` (shaping b�
 |---|---|---|---|
 | E-W0 | Seam thời gian (QĐ-2), `arboard` theo `cfg` + stub, biên dịch sạch `cargo check -p macon-engine --target wasm32-unknown-unknown`; không đổi hành vi native (ảnh/golden y hệt) | duyệt ADR | 1,5 |
 | E-W1 | Khởi tạo GPU bất đồng bộ (QĐ-3) và vòng lặp web của `winit`; demo tam giác trong trang HTML tối thiểu (chạy tay) | E-W0 | 3 |
-| E-W2 | Luồng/scheduler theo `cfg` (QĐ-4), font web (QĐ-6), clipboard web (QĐ-5) | E-W1 | 3 |
+| E-W1b | Error scope/khung bất đồng bộ + device lost (QĐ-9), vòng đời `mount/unmount` (QĐ-12), `read_pixels_async` (QĐ-13) | E-W1 | 3 |
+| E-W2 | Luồng/scheduler theo `cfg` (QĐ-4), font web (QĐ-6), clipboard bất đồng bộ + sửa ADR 0016 (QĐ-10) | E-W1b | 3 |
 | U-W1 | `macon-ui` biên dịch wasm32; ví dụ Gallery một màn chạy trên web | E-W2 | 2 |
-| E-W3/U-W2 | IME, bảng hỗ trợ trình duyệt đo thật, hiệu năng (khung/giây, bộ nhớ), kích thước gói wasm | U-W1 | 3 |
+| E-W3/U-W2 | Cầu nối IME DOM (QĐ-11) + ma trận kiểm tay Việt/Nhật/Trung, bảng hỗ trợ trình duyệt đo thật, hiệu năng, kích thước gói wasm | U-W1 | 5 |
 Hoàn thành chung: ảnh render web **khớp** ảnh native trong ngưỡng đã chốt (so pixel, chủ đề sáng/tối), không panic trong 10 phút chạy; ghi số khung/giây và kích thước gói.
 
 ## 5. Điều cần chủ dự án duyệt
 1. Duyệt ADR này (mở E-W0..).
 2. Cho phép thêm **job CI** `cargo check --target wasm32-unknown-unknown` (chỉ engine trước, rồi ui): đổi workflow nên cần duyệt riêng.
 3. Thêm phụ thuộc `web-time` (MIT/Apache-2.0) và, ở E-W1, `wasm-bindgen`/`wasm-bindgen-futures`/`web-sys` (cùng giấy phép): qua `cargo deny`.
-4. Xếp ưu tiên: **sau** chuỗi E-D*/U-R* hiện tại và **không** chặn Production desktop.
+4. **Hợp đồng trước Production (QĐ-13):** chốt ngay hình dạng bất đồng bộ của API texture/readback/clipboard để không phá API sau Production (không cần triển khai web ngay).
+5. Xếp ưu tiên: **sau** chuỗi E-D*/U-R* hiện tại và **không** chặn Production desktop.
 
 ## 6. Rủi ro / chưa kiểm
 - Giai đoạn biên dịch sau kiểm kiểu chưa chạy: số lỗi thật có thể nhiều hơn 1.
