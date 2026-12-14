@@ -426,10 +426,17 @@ impl OffscreenRenderer {
         crate::gpu::offscreen_result(outcome, dropped)?;
         // Resolve timestamp của profiler trước lần chờ đọc ảnh, để mẫu GPU của lần thử này về ngay.
         self.gpu.submit_frame_timing();
-        self.read_back(&texture, width, height)
+        self.read_back(&texture, width, height, clear.a >= 1.0)
     }
 
-    fn read_back(&self, texture: &wgpu::Texture, width: u32, height: u32) -> Result<Image, Error> {
+    /// Chép target về CPU và đổi sang hợp đồng của [`Image`]. `opaque_clear`: nền xoá có alpha 1.
+    fn read_back(
+        &self,
+        texture: &wgpu::Texture,
+        width: u32,
+        height: u32,
+        opaque_clear: bool,
+    ) -> Result<Image, Error> {
         let padded = padded_bytes_per_row(width);
         let buffer = self.gpu.core.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("offscreen readback"),
@@ -484,8 +491,17 @@ impl OffscreenRenderer {
             unpad_rows(&view, width, height, padded)
         };
         buffer.unmap();
-        // Biên hợp đồng màu: bên trong premultiplied tuyến tính, `Image` hứa alpha thẳng.
-        premultiplied_to_straight(&mut rgba);
+        // Biên hợp đồng màu: bên trong premultiplied tuyến tính, `Image` hứa alpha thẳng. Nền xoá đục thì mọi
+        // pixel đục (mọi pipeline trộn `A = As + Ad·(1 − As)`, với `Ad = 1` ra 1) và phép đổi là đồng nhất, nên
+        // bỏ hẳn lượt duyệt CPU (ảnh nền đục không tốn thêm gì so với trước). Bản debug kiểm bất biến này.
+        if opaque_clear {
+            debug_assert!(
+                rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255),
+                "nền xoá đục nhưng ảnh có pixel không đục"
+            );
+        } else {
+            premultiplied_to_straight(&mut rgba);
+        }
         Ok(Image {
             width,
             height,
