@@ -267,6 +267,69 @@ fn offscreen_texture_injected_errors_are_attributed_to_their_operation() {
     }
 }
 
+/// Codex wpt2-r2 #3: OOM **tất định** trên mọi adapter. Tiêm "hết bộ nhớ" vào kết quả error scope của
+/// đúng một thao tác (`Fault::OutOfMemory`, chỉ `cfg(test)`), nên lỗi đi qua đúng đường phân loại và
+/// công bố của OOM thật (`classify`, `publish`). Lần tạo thứ hai trong ba ⇒ `Ok(handle)`; lần công
+/// bố kế tiếp: đúng một sự kiện `Failed(OutOfMemory)` và đó là của chính texture đó, hai texture kia
+/// `Ready`; byte của texture lỗi vẫn trong sổ tới khi huỷ. Cập nhật cũng vậy. Huỷ hết trả mọi byte.
+#[test]
+fn offscreen_texture_injected_out_of_memory_fails_only_its_texture() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let base = held(&r);
+    let publish = |r: &mut OffscreenRenderer| {
+        let _gpu = lock_gpu();
+        r.gpu.publish_textures()
+    };
+    let first = r.create_texture(&image(4, 4, [1; 4])).expect("create");
+    arm_fault(FaultPoint::Make, Fault::OutOfMemory);
+    let broken = r.create_texture(&image(4, 4, [2; 4])).expect("accepted");
+    let last = r.create_texture(&image(4, 4, [3; 4])).expect("create");
+    let published = publish(&mut r);
+    let failed: Vec<_> = published
+        .changes
+        .iter()
+        .filter(|c| c.status != TextureStatus::Ready)
+        .map(|c| (c.texture, c.status))
+        .collect();
+    assert_eq!(
+        failed,
+        [(broken, TextureStatus::Failed(TextureFailure::OutOfMemory))]
+    );
+    assert_eq!(published.changes.len(), 3, "{:?}", published.changes);
+    assert_eq!(status(&r, first), TextureStatus::Ready);
+    assert_eq!(status(&r, last), TextureStatus::Ready);
+    assert_eq!(
+        held(&r),
+        base + 3 * 64,
+        "the failed texture keeps its bytes"
+    );
+    // Cập nhật: OOM trong scope của cập nhật của `last`, không của `first` cập nhật cùng khung.
+    r.update_texture(first, (0, 0), &image(1, 1, [9; 4]))
+        .expect("update");
+    arm_fault(FaultPoint::ApplyAfterWrite, Fault::OutOfMemory);
+    r.update_texture(last, (0, 0), &image(1, 1, [9; 4]))
+        .expect("accepted");
+    let published = publish(&mut r);
+    let changes: Vec<_> = published
+        .changes
+        .iter()
+        .map(|c| (c.texture, c.status))
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            (first, TextureStatus::Ready),
+            (last, TextureStatus::Failed(TextureFailure::OutOfMemory))
+        ]
+    );
+    for texture in [first, broken, last] {
+        r.destroy_texture(texture).expect("destroy");
+    }
+    frame(&mut r);
+    assert_eq!(held(&r), base);
+}
+
 /// Hợp đồng của `make` thật (tiêu chí (d)): `make` panic sau khi đã tạo đối tượng GPU, trước khi
 /// ghi ⇒ unwind tiếp tục; không còn texture, byte, grant hay ô nào; scope của lần tạo đã tự pop (lần
 /// vẽ kế tiếp không thấy lỗi lạ); bộ vẽ dùng tiếp được.

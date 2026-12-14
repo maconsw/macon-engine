@@ -249,8 +249,9 @@ impl TextureStore {
                 }
                 // Bước cuối có thể lỗi (hết hạn chờ GPU): chưa có đối tượng GPU nào.
                 waited = make_room_for_upload(device, queue, upload, incoming)?;
-                let (texture, errors) =
+                let (texture, mut errors) =
                     with_frame_scopes(device, || GpuTexture::make(device, queue, size, bytes));
+                fault::scope(fault::Point::Make, &mut errors);
                 *upload += incoming;
                 scope = Some(errors);
                 Ok(texture)
@@ -302,8 +303,9 @@ impl TextureStore {
                     *upload = 0;
                 }
                 *upload += incoming;
-                let ((), errors) =
+                let ((), mut errors) =
                     with_frame_scopes(device, || gpu.write(device, queue, region, bytes));
+                fault::scope(fault::Point::ApplyAfterWrite, &mut errors);
                 scope = Some(errors);
             },
         )?;
@@ -612,6 +614,9 @@ mod fault {
         Validation,
         /// Panic (unwind không in thông điệp).
         Panic,
+        /// Kết quả error scope của thao tác báo hết bộ nhớ (Codex wpt2-r2 #3): đi qua đúng đường
+        /// phân loại và công bố của lỗi OOM thật, tất định trên mọi adapter.
+        OutOfMemory,
     }
 
     #[cfg(test)]
@@ -630,7 +635,7 @@ mod fault {
         let Some((armed, fault)) = ARMED.get() else {
             return;
         };
-        if armed != point {
+        if armed != point || fault == Fault::OutOfMemory {
             return;
         }
         ARMED.set(None);
@@ -653,12 +658,27 @@ mod fault {
                 });
             }
             Fault::Panic => std::panic::resume_unwind(Box::new("injected GPU-side panic")),
+            Fault::OutOfMemory => unreachable!("left armed for `scope`"),
+        }
+    }
+
+    /// Kết quả error scope của thao tác ở `point`: nếu đã tiêm `OutOfMemory` ở đó thì báo hết bộ nhớ
+    /// (một lần).
+    #[cfg(test)]
+    pub(super) fn scope(point: Point, errors: &mut super::ScopeErrors) {
+        if ARMED.get() == Some((point, Fault::OutOfMemory)) {
+            ARMED.set(None);
+            errors.out_of_memory = true;
         }
     }
 
     #[cfg(not(test))]
     #[inline]
     pub(super) fn hit(_: Point, _: &wgpu::Device) {}
+
+    #[cfg(not(test))]
+    #[inline]
+    pub(super) fn scope(_: Point, _: &mut super::ScopeErrors) {}
 }
 
 #[cfg(test)]
@@ -675,8 +695,12 @@ mod tests {
     /// lần tạo hết bộ nhớ. Lần tạo đó được nhận (`Ok`), rồi `Failed(OutOfMemory)` ở lần công bố kế
     /// tiếp, đúng một sự kiện; mọi texture tạo trước vẫn `Ready` (lỗi gắn đúng thao tác); byte của
     /// texture lỗi vẫn trong sổ tới khi huỷ; huỷ trả hết. Phần trống dưới ngưỡng phụ thuộc bộ nhớ
-    /// máy lúc chạy, nên texture hỏng có thể là texture nào trong dãy (kể cả texture 4×4). Adapter
-    /// không báo OOM theo ngưỡng thì in `SKIPPED` (không phải qua).
+    /// máy lúc chạy, nên texture hỏng có thể là texture nào trong dãy (kể cả texture 4×4).
+    ///
+    /// Codex wpt2-r2 #3: không đạt OOM thật (không device nào dưới ngưỡng, hay 17 texture mà adapter
+    /// chưa báo OOM) thì test **không phải bằng chứng**: mặc định in `NOT EVIDENCE` kèm tên test tất
+    /// định thay thế (`offscreen_texture_injected_out_of_memory_fails_only_its_texture`, chạy trên mọi
+    /// adapter); với `MACON_REQUIRE_REAL_OOM=1` (lượt kiểm OOM thật) thì thất bại.
     #[test]
     fn texture_out_of_memory_fails_the_texture() {
         use crate::graphics::texture::TextureStatus;
@@ -684,6 +708,16 @@ mod tests {
         const BYTES: u64 = SIDE as u64 * SIDE as u64 * 4;
 
         let _gpu = crate::gpu::test_gpu();
+        let not_evidence = |why: String| {
+            assert!(
+                std::env::var_os("MACON_REQUIRE_REAL_OOM").is_none(),
+                "MACON_REQUIRE_REAL_OOM set but no real out-of-memory: {why}"
+            );
+            eprintln!(
+                "NOT EVIDENCE: no real out-of-memory ({why}); deterministic evidence: \
+                 offscreen_texture_injected_out_of_memory_fails_only_its_texture"
+            );
+        };
         let mut found = None;
         // Ngưỡng nhỏ nhất (bước 1%) mà device tạo được: phần còn trống dưới ngưỡng nhỏ hơn 1% ngân
         // sách, nên 16 × 64 MiB vượt nó trên mọi máy có ngân sách dưới 100 GiB.
@@ -712,7 +746,7 @@ mod tests {
             }
         }
         let Some((percent, name, device, queue)) = found else {
-            eprintln!("SKIPPED: no device under any memory threshold");
+            not_evidence("no device under any memory threshold".into());
             return;
         };
         device.on_uncaptured_error(Arc::new(|error: wgpu::Error| {
@@ -755,12 +789,12 @@ mod tests {
             }
             assert_eq!(store.bytes(), held, "kept until destroyed");
             eprintln!(
-                "out of memory at texture {count} (the first is 4x4, then 64 MiB each) under a {percent}% threshold on {name}"
+                "REAL OUT OF MEMORY at texture {count} (the first is 4x4, then 64 MiB each) under a {percent}% threshold on {name}"
             );
         } else {
-            eprintln!(
-                "SKIPPED: {name} reported no out-of-memory for {count} textures under a {percent}% threshold"
-            );
+            not_evidence(format!(
+                "{name} reported none for {count} textures under a {percent}% threshold"
+            ));
         }
         for texture in created {
             store.destroy(texture).expect("destroy");
