@@ -438,7 +438,7 @@ pub(crate) enum PassWork {
 
 ### 4.1 Nội bộ (`pub(crate)`)
 
-Phần `resource/` dưới đây đồng bộ theo cài đặt WP-T1 r4 (chưa có người gọi ngoài test; tầng 2 thêm ở
+Phần `resource/` dưới đây đồng bộ theo cài đặt WP-T1 r4 (r5, r6: `trim_cache`, `held_cache`, `id`; chưa có người gọi ngoài test; tầng 2 thêm ở
 G2.5 nếu M-4 được duyệt). Ánh xạ và lý do: `changes/WP-T1.md` mục 2.1 của PR #106.
 
 ```rust
@@ -472,7 +472,10 @@ impl ResourceLedger {
     /// Tất cả hoặc không: tầng sau từ chối ⇒ tầng trước hoàn trả trong cùng lời gọi (QĐ-4).
     pub(crate) fn try_reserve(&mut self, request: ReserveRequest, pins: &dyn Evictable)
         -> Result<ResourceGrant, Refusal>;
-    pub(crate) fn trim_cache(&mut self, cache: &EngineCache, pins: &dyn Evictable) -> u64;
+    pub(crate) fn trim_cache(&mut self, cache: &EngineCache, pins: &dyn Evictable)
+        -> TrimOutcome;                                         // { evicted, pinned_over_quota }
+    pub(crate) fn held_cache(&self, cache: &EngineCache) -> u64; // `held` L2c của cache
+    pub(crate) fn id(&self) -> LedgerId;                       // chủ gắn với sổ so trước mọi thao tác
     pub(crate) fn take_evictions(&mut self) -> Vec<Eviction>;  // mỗi mục mang phiếu
     // Vòng đời giải phóng có xác nhận của chủ (QĐ-5): huỷ trả phiếu; chủ thả đối tượng rồi nộp phiếu.
     pub(crate) fn begin_release(&mut self, id: ResourceId, last_submit: u64)
@@ -689,6 +692,7 @@ Cột "Ý kiến reviewer" chép khuyến nghị trả lời mà chủ dự án 
 - 2026-12-14 (sửa 6): **đồng bộ theo cài đặt WP-T1 r3** (PR macon-engine #106; PM quyết sửa trong PR đó, chờ chủ dự án xem). Chỉ sửa ba chỗ văn bản lệch cài đặt đã chốt; không đổi phạm vi, không thêm quyết định. (1) Vòng đời giải phóng có xác nhận của chủ: QĐ-4 L2c (định nghĩa `pending_release`), L2d (bảo trì chỉ trả khoản chủ đã xác nhận; lời gọi đã phải đuổi bị từ chối), QĐ-5 (sơ đồ, gạch "Xác nhận của chủ"), 4.1 (`begin_release`, `confirm_released`). (2) Mất device giữ mục và byte tới khi chủ thả, thay "Dead (xoá sổ ở lần bảo trì kế tiếp)": QĐ-5 (sơ đồ, gạch "Mất device", chỉ số submit "trong một device"), 4.1 (`device_lost`, `complete_up_to` có thế hệ device). (3) Revision bão hoà khi cạn: QĐ-13. Chi tiết và lý do: `changes/WP-T1.md` D15, D19, D20, D21, D22 của PR #106.
 - 2026-12-14 (sửa 7): **đồng bộ theo cài đặt WP-T1 r4** (PR macon-engine #106; PM cho phép đồng bộ ADR 0015 theo cài đặt, không đổi phạm vi; chờ chủ dự án xem). (1) QĐ-4, gạch `ResourceGrant` và L2b: grant tách thành token "chưa có đối tượng" (`ResourceGrant`, hoàn trả được) và "đối tượng đã tồn tại" (`HeldGrant`, không hoàn trả); kết quả GPU lỗi của lần tạo (OOM, validation, mất device) không còn hoàn trả, vì chủ vẫn giữ đối tượng và mất device không chứng minh GPU chưa cấp bộ nhớ (Codex wp-t1-r4 #1). (2) 4.1, phần `resource/`: chữ ký theo mã (`remove -> Removed<T>`, `try_reserve(ReserveRequest, &dyn Evictable)`, `HeldGrant::commit -> ResourceId`, `Refusal` không có `DeviceBudget` cho tới G2.5, các hàm dành ô). Chi tiết: `changes/WP-T1.md` D25–D29 của PR #106.
 - 2026-12-14 (sửa 8): **đồng bộ theo cài đặt WP-T1 r5** (PR macon-engine #106, Codex wp-t1-r5; không đổi phạm vi, chờ chủ dự án xem). (1) 1.6, thứ tự triển khai bước 3–5: WP-T1 có `pending_release` thuần CPU (quyết định phạm vi ghi ở `changes/WP-T1.md`); G2.5 giữ phần còn chờ duyệt (M-3: H1–H5 và cận thời điểm trả VRAM thật; M-4: `DeviceLedger`; M-9: bảo trì tự hẹn lại); G3 nối `pending_release` vào submit thật. (2) Đường dẫn `resource.rs` đổi thành `resource/mod.rs` với số dòng hiện tại (1.4, QĐ-4, 4.2); 1.4 giữ thêm số dòng ở mốc `ca8b31a`.
+- 2026-12-14 (sửa 9): **đồng bộ chữ ký 4.1 theo cài đặt WP-T1 r6** (PR macon-engine #106, Codex wp-t1-r6 #5; không đổi phạm vi, chờ chủ dự án xem). `trim_cache` trả `TrimOutcome { evicted, pinned_over_quota }` (đã như vậy từ r5, D30), không phải `u64`; thêm `held_cache` và `id` (danh tính sổ, chủ gắn với sổ như kho texture so trước mọi thao tác). Không đổi QĐ nào.
 
 ## Phản biện review
 
