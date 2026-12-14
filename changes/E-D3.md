@@ -191,7 +191,7 @@ nếu MSAA bật hoặc không caps.partial  → F
   sổ; trần từ chối thì sổ không giữ thêm byte nào). Độ phủ nhánh in ra và đòi > 0 cho mọi đường/lý do.
 - **Đột biến** (hook `cfg(test)` theo luồng, mỗi cái phải làm mô hình đỏ; ≥ 8):
   `NoStaleOnDirect` (bỏ vô hiệu khi đi D), `PartialWhenStale` (đi P/C khi `R` Cũ), `NoReleaseOnDrop`
-  (không trả sổ khi bỏ `R`), `CopyBeforeValid` (chép khi `R` chưa hợp lệ: khung D vẫn chép), 
+  (không trả sổ khi bỏ `R`), `CopyBeforeValid` (chép khi `R` chưa hợp lệ: khung D vẫn chép),
   `NoStaleOnScopeError`, `NoStaleOnDropped`, `AllocateOnResize`, `LedgerBeforeHardNoRelease`,
   `NoRetryAfterEvict`, `StreakNeverResets`, `KeepOnDeviceLost`, `KeepOnQuotaDrop`, `KeepOnDisable`,
   `BackdropTakesDirect`.
