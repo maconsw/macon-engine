@@ -202,12 +202,13 @@ impl Gpu {
     }
 
     /// Byte GPU đang giữ cố định: atlas glyph R8 + atlas màu RGBA (nếu đã tạo) + texture viewport + ước tính
-    /// texture surface (cửa sổ).
+    /// texture surface (cửa sổ) + đích trung gian của bề mặt `PostMultiplied` (byte thực, nếu đang giữ).
     pub(super) fn gpu_bytes_held(&self) -> u64 {
         super::text_render::ATLAS_BYTES
             .saturating_add(self.text.color_atlas_bytes())
             .saturating_add(self.viewports.bytes())
             .saturating_add(self.acct.surface_bytes)
+            .saturating_add(self.acct.staging_bytes)
     }
 
     /// Atlas màu có dùng được cho lớp đang dựng (đã có instance `used_here` byte) không: đã tồn tại thì
