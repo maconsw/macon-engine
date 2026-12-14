@@ -354,10 +354,11 @@ impl<G> Textures<G> {
         self.table.last_revision()
     }
 
-    /// Tạo texture từ `image`. Kiểm CPU đồng bộ (kích thước, chỗ trong bảng, ngân sách GPU và CPU
-    /// tạm), nhân alpha, rồi gọi `make` với byte premultiplied để tạo và ghi phần GPU. Mọi lỗi trả
-    /// `Err` và **không đổi gì**: bảng, sổ và revision giữ nguyên (grant bị thả là hoàn trả). Thành
-    /// công ⇒ texture `Pending` với revision mới; kết quả GPU báo sau bằng [`resolve`](Self::resolve).
+    /// Tạo texture từ `image`. Kiểm CPU đồng bộ (kích thước, chỗ trong bảng, revision còn cấp được,
+    /// ngân sách GPU và CPU tạm), nhân alpha, rồi gọi `make` với byte premultiplied để tạo và ghi
+    /// phần GPU. Mọi lỗi trả `Err` và **không đổi gì**: bảng, sổ và revision giữ nguyên (grant bị thả
+    /// là hoàn trả); lỗi CPU không bao giờ tới sau `make`. Thành công ⇒ texture `Pending` với revision
+    /// mới; kết quả GPU báo sau bằng [`resolve`](Self::resolve).
     pub(crate) fn create(
         &mut self,
         ledger: &mut ResourceLedger,
@@ -370,6 +371,7 @@ impl<G> Textures<G> {
         if !self.table.can_insert() {
             return Err(Error::Budget("too many textures".into()));
         }
+        self.table.reserve_revision()?;
         let request = ReserveRequest::new(ResourceKind::AppTexture, Retention::Explicit, bytes)
             .with_cpu_scratch(scratch_bytes(image));
         let mut grant = ledger
@@ -393,9 +395,10 @@ impl<G> Textures<G> {
     }
 
     /// Thay vùng kích thước `image` tại `origin` (ADR 0013 4.1). Kiểm CPU (tay cầm, trạng thái, vùng,
-    /// CPU tạm) rồi gọi `make` với phần GPU, vùng và byte premultiplied. Lỗi ⇒ `Err`, texture, trạng
-    /// thái và revision giữ nguyên. Thành công ⇒ `Pending`, revision +1. Texture `Failed` không cập
-    /// nhật được (`InvalidHandle`): nội dung đã mất, ứng dụng huỷ rồi tạo lại.
+    /// revision còn cấp được, CPU tạm) rồi gọi `make` với phần GPU, vùng và byte premultiplied. Lỗi ⇒
+    /// `Err`, texture, trạng thái và revision giữ nguyên; lỗi CPU không bao giờ tới sau `make`.
+    /// Thành công ⇒ `Pending`, revision +1. Texture `Failed` không cập nhật được (`InvalidHandle`):
+    /// nội dung đã mất, ứng dụng huỷ rồi tạo lại.
     pub(crate) fn update(
         &mut self,
         ledger: &mut ResourceLedger,
@@ -416,6 +419,7 @@ impl<G> Textures<G> {
             origin,
             (image.width(), image.height()),
         )?;
+        self.table.reserve_revision()?;
         let scratch = scratch_bytes(image);
         let grant = if scratch > 0 {
             let request = ReserveRequest::new(ResourceKind::AppTexture, Retention::Frame, 0)
@@ -437,6 +441,7 @@ impl<G> Textures<G> {
         drop(pixels);
         // Bộ đệm tạm đã thả: grant chỉ có phần CPU, thả là hoàn trả.
         drop(grant);
+        // Không lỗi: tay cầm đã kiểm và `reserve_revision` bảo đảm còn revision.
         let revision = self.table.bump_revision(texture.0)?;
         let entry = self.table.get_mut(texture.0)?;
         entry.updates += 1;

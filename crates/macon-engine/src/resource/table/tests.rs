@@ -181,7 +181,15 @@ fn failed_operations_do_not_change_the_revision_counter() {
 fn exhausted_revision_counter_is_an_error_and_changes_nothing() {
     let mut table = table();
     let a = table.insert(1).expect("insert");
-    table.revision = u64::MAX;
+    table.set_last_revision(u64::MAX - 1);
+    assert_eq!(table.reserve_revision(), Ok(()));
+    table.set_last_revision(u64::MAX);
+    assert!(matches!(table.reserve_revision(), Err(Error::Budget(_))));
+    assert_eq!(
+        table.last_revision(),
+        u64::MAX,
+        "reserve_revision changes nothing"
+    );
     assert!(matches!(table.insert(2), Err(Error::Budget(_))));
     assert!(matches!(table.bump_revision(a), Err(Error::Budget(_))));
     assert!(matches!(table.remove(a), Err(Error::Budget(_))));

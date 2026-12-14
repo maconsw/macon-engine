@@ -103,6 +103,19 @@ impl<T> ResourceTable<T> {
             .ok_or_else(|| Error::Budget("resource revision counter is exhausted".into()))
     }
 
+    /// Kiểm trước, không cấp (bộ đếm không đổi), rằng bảng còn cấp được một revision mới. Người gọi
+    /// gọi nó TRƯỚC việc không hoàn tác được (ghi GPU) rồi mới [`insert`](Self::insert) hay
+    /// [`bump_revision`](Self::bump_revision), để lỗi hết bộ đếm không tới sau khi nội dung đã đổi.
+    pub(crate) fn reserve_revision(&self) -> Result<(), Error> {
+        self.next_revision().map(|_| ())
+    }
+
+    /// Đặt revision lớn nhất đã cấp (chỉ cho test biên bộ đếm ở module khác).
+    #[cfg(test)]
+    pub(crate) fn set_last_revision(&mut self, revision: u64) {
+        self.revision = revision;
+    }
+
     /// Bảng còn nhận được mục mới không (còn ô rảnh, hoặc chỉ số ô mới còn vừa `u32`). Để người gọi
     /// kiểm TRƯỚC khi làm việc tốn kém (tạo tài nguyên GPU).
     pub(crate) fn can_insert(&self) -> bool {

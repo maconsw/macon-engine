@@ -571,6 +571,56 @@ fn update_failure_after_a_successful_create_keeps_the_creation_bytes() {
     assert_eq!(l.pending_release(), 16);
 }
 
+/// Codex wp-t1-r1 #3: bộ đếm revision hết ⇒ `Budget` **trước** mọi thao tác GPU, ở cả tạo và cập
+/// nhật; texture, nội dung GPU, revision và sổ giữ nguyên.
+#[test]
+fn exhausted_revision_counter_fails_before_any_gpu_work() {
+    use std::cell::Cell;
+
+    let mut l = ledger(1 << 20, 1 << 20);
+    let mut t = textures();
+    let handle = create(&mut t, &mut l, &image(2, 2, [5; 4])).expect("create");
+    t.resolve(handle, TextureOp::Create, Ok(()));
+    t.table.set_last_revision(u64::MAX);
+    let state = |t: &Textures<Vec<u8>>, l: &ResourceLedger| {
+        (
+            t.info(handle),
+            t.revision(handle),
+            t.gpu(handle).cloned(),
+            t.len(),
+            t.last_revision(),
+            l.snapshot(),
+        )
+    };
+    let before = state(&t, &l);
+    let gpu_called = Cell::new(false);
+    // Ảnh không đục: cập nhật cần cả CPU tạm.
+    let result = t.update(
+        &mut l,
+        &NoPins,
+        handle,
+        (0, 0),
+        &image(1, 1, [9, 9, 9, 128]),
+        |_, _, _| {
+            gpu_called.set(true);
+            Ok(())
+        },
+    );
+    assert!(matches!(result, Err(Error::Budget(_))), "{result:?}");
+    assert!(!gpu_called.get(), "update wrote the GPU before failing");
+    assert_eq!(state(&t, &l), before);
+    let result = t.create(&mut l, &NoPins, &image(2, 2, [1; 4]), |bytes| {
+        gpu_called.set(true);
+        upload(bytes)
+    });
+    assert!(matches!(result, Err(Error::Budget(_))), "{result:?}");
+    assert!(
+        !gpu_called.get(),
+        "create built the GPU texture before failing"
+    );
+    assert_eq!(state(&t, &l), before);
+}
+
 #[test]
 fn a_thousand_create_destroy_cycles_do_not_leak() {
     let mut l = ledger(1 << 20, 1 << 20);
