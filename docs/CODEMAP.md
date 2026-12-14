@@ -37,6 +37,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Được dùng bởi: `gpu`, `offscreen`, `runtime`
 - Test đơn vị trong module (`#[test]`): 10
 - Test tích hợp (`tests/`):
+  - `alpha_pixels.rs` (theo import; 7 test)
   - `budget.rs` (theo import; 10 test)
   - `budget_final.rs` (theo import; 4 test)
   - `budget_peak.rs` (theo import; 1 test)
@@ -95,6 +96,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Được dùng bởi: `display_list`, `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `runtime`, `text`
 - Test đơn vị trong module (`#[test]`): 2
 - Test tích hợp (`tests/`):
+  - `alpha_pixels.rs` (theo import; 7 test)
   - `api_hygiene.rs` (theo import; 12 test)
   - `budget.rs` (theo import; 10 test)
   - `budget_final.rs` (theo import; 4 test)
@@ -210,6 +212,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Test đơn vị trong module (`#[test]`): 5
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
+  - `alpha_pixels.rs` (theo import; 7 test)
   - `api_hygiene.rs` (theo import; 12 test)
   - `budget.rs` (theo import; 10 test)
   - `clip.rs` (theo import; 8 test)
@@ -349,6 +352,7 @@ Không có: mọi module và tệp con đều có `//!`.
   - `text_scripts.rs` (theo tên; 7 test)
   - `text_spans_render.rs` (theo tên; 1 test)
   - `text_system_font.rs` (theo tên; 4 test)
+  - `alpha_pixels.rs` (theo import; 7 test)
   - `budget.rs` (theo import; 10 test)
   - `budget_peak.rs` (theo import; 1 test)
   - `clip.rs` (theo import; 8 test)
