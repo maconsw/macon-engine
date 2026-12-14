@@ -23,7 +23,11 @@
 //! Mọi lần revision của một texture đổi (tạo, cập nhật được nhận, `Failed`, huỷ) đi qua **một** hàm
 //! ghi kèm `(texture, revision)` vào bản ghi damage của kho; `Textures::take_damage` lấy và xoá
 //! nó (đầu mỗi khung). Đây là chỗ revision nối vào damage: bên vẽ cộng biên đã ghi của các quad ảnh
-//! có texture trong bản ghi.
+//! có texture trong bản ghi. Ngoại lệ có chủ đích (Codex wpt2-r1 #1): texture tạo rồi huỷ giữa hai
+//! lần lấy chưa khung nào vẽ và không khung nào vẽ được nữa, nên lúc huỷ mọi mục của nó bị bỏ và
+//! không có mục huỷ. Với kho thật (kết quả GPU phân giải ngay trước khi lấy damage), bản ghi vì thế
+//! có tối đa `1 + MAX_OUTSTANDING_OPS` mục cho mỗi texture sống hoặc sống ở lần lấy trước, cộng một
+//! mục cho mỗi cập nhật có `apply` panic: không lớn theo số vòng tạo/huỷ.
 //!
 //! # Lưu trữ (ADR 0013 QĐ-3 (b))
 //! Đầu vào là `DecodedImage`: RGBA8, mã hoá sRGB, alpha thẳng. Texture lưu `Rgba8UnormSrgb`
@@ -556,6 +560,28 @@ impl<G> Textures<G> {
         self.damage.push(ResourceDamage { texture, revision });
     }
 
+    /// Damage của lần huỷ `texture` (lần tạo có revision `created`, lần huỷ có revision `revision`).
+    /// Texture tạo **sau** lần [`take_damage`](Self::take_damage) trước (mục lần tạo của nó còn trong
+    /// bản ghi) chưa khung nào vẽ và không khung nào vẽ được nữa: mọi mục của nó bị bỏ, không ghi mục
+    /// huỷ. Nhờ vậy bản ghi không lớn theo số vòng tạo/huỷ giữa hai lần lấy (Codex wpt2-r1 #1).
+    fn record_destroy(&mut self, texture: TextureHandle, created: u64, revision: u64) {
+        let born = ResourceDamage {
+            texture,
+            revision: created,
+        };
+        if self.damage.contains(&born) {
+            self.damage.retain(|d| d.texture != texture);
+        } else {
+            self.record(texture, revision);
+        }
+    }
+
+    /// Số mục trong bản ghi damage chưa lấy (chỉ test: kiểm bản ghi bị chặn).
+    #[cfg(test)]
+    pub(crate) fn damage_len(&self) -> usize {
+        self.damage.len()
+    }
+
     /// Đổi nội dung của `texture`: revision mới (bão hoà) và ghi damage cùng lúc.
     fn bump(&mut self, texture: TextureHandle) -> Result<u64, Error> {
         let revision = self.table.bump_revision(texture.0)?;
@@ -745,7 +771,8 @@ impl<G> Textures<G> {
     }
 
     /// Huỷ `texture` ở mọi trạng thái (H1: tay cầm chết ngay), kể cả sau mất device và khi bộ đếm
-    /// revision đã cạn (`Ok`, slot trả lại). Revision +1 (ghi damage). Byte GPU chuyển sang trạng thái
+    /// revision đã cạn (`Ok`, slot trả lại). Revision +1 (ghi damage; texture tạo sau lần
+    /// `take_damage` trước thì bỏ mọi mục damage của nó, xem `record_destroy`). Byte GPU chuyển sang trạng thái
     /// Releasing của sổ; phần GPU trả cho chủ trong [`Destroyed`], và byte chỉ rời sổ sau khi chủ gọi
     /// [`Destroyed::release`] và GPU đã xong submit `last_submit` (H2, H3). Kết quả GPU tới sau của mọi
     /// thao tác của texture bị `resolve` bỏ. Lần hai ⇒ `InvalidHandle`.
@@ -769,8 +796,8 @@ impl<G> Textures<G> {
         // Tay cầm vừa kiểm trong cùng `&mut self`: không lỗi. Nếu lỗi (lỗi lập trình), phiếu bị bỏ
         // và byte nằm lại trong sổ: đếm thừa, không bao giờ đếm thiếu.
         let removed = self.table.remove(texture.0)?;
-        self.record(texture, removed.revision);
         let entry = removed.value;
+        self.record_destroy(texture, entry.created, removed.revision);
         let ticket = match (entry.creation, committed) {
             // Đang chờ lần tạo: đối tượng đã tồn tại, nên byte đi qua cùng vòng đời giải phóng như
             // texture đã xác nhận, không hoàn trả thẳng.

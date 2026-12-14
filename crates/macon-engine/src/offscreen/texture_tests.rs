@@ -1,6 +1,7 @@
 //! Texture của ứng dụng trên adapter thật (lavapipe/WARP; `MACON_REQUIRE_GPU=1` ở CI): V4, V5, V6
 //! của ADR 0013, ngân sách, kết quả GPU thật gắn với từng thao tác (lỗi validation thật tiêm trong
-//! scope của thao tác), hợp đồng của `make` thật, 1.000 vòng tạo/huỷ. Bảng: `changes/WP-T2.md` mục 1.
+//! scope của thao tác), hợp đồng của `make` thật, 1.000 vòng tạo/huỷ, 100.000 vòng tạo/huỷ không
+//! vẽ. Bảng: `changes/WP-T2.md` mục 1.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -384,6 +385,80 @@ fn offscreen_texture_create_destroy_cycles_return_every_byte() {
             s.cpu_reserved
         ),
         (0, 0, 0, 0, 0)
+    );
+    assert_eq!(held(&r), base);
+}
+
+/// Codex wpt2-r1 #1: 100.000 vòng tạo/huỷ (một phần ba kèm cập nhật) KHÔNG vẽ, ngân sách chỉ đủ bốn
+/// texture trong vòng lặp (tạo bị từ chối thì kho chờ GPU rồi thử lại). Metadata CPU chờ công bố
+/// không lớn theo số vòng: sau mỗi vòng chỉ còn kết quả và damage của cập nhật texture `kept` (có từ
+/// trước lần vẽ cuối); byte không vượt ngân sách. Lần công bố sau đó: đúng một sự kiện `Ready` và một mục damage, đều của
+/// `kept`; huỷ `kept` rồi vẽ thì sổ về 0.
+#[test]
+fn offscreen_texture_create_destroy_without_render_keeps_metadata_bounded() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let base = held(&r);
+    let bytes = 4 * 4 * 4;
+    let kept = r.create_texture(&image(4, 4, [1; 4])).expect("create");
+    frame(&mut r);
+    // Ngân sách chỉ đủ bốn texture, chỉ quanh vòng không vẽ (một lần vẽ cần thêm 1.088 byte).
+    let roomy = r.gpu.acct.budget;
+    r.set_budget(ResourceBudget::new(base + 4 * bytes, 1 << 20));
+    r.update_texture(kept, (0, 0), &image(1, 1, [2, 2, 2, 128]))
+        .expect("update");
+    let revision = r.gpu.textures.revision(kept).expect("live");
+    let (opaque, translucent) = (image(4, 4, [1, 2, 3, 255]), image(4, 4, [1, 2, 3, 77]));
+    let patch = image(1, 1, [9, 9, 9, 40]);
+    let start = Instant::now();
+    for cycle in 0..100_000u32 {
+        let img = if cycle % 2 == 0 {
+            &opaque
+        } else {
+            &translucent
+        };
+        let texture = r
+            .create_texture(img)
+            .unwrap_or_else(|e| panic!("cycle {cycle}: {e}"));
+        if cycle % 3 == 0 {
+            r.update_texture(texture, (1, 1), &patch)
+                .unwrap_or_else(|e| panic!("cycle {cycle}: {e}"));
+        }
+        r.destroy_texture(texture).expect("destroy");
+        assert_eq!(
+            r.gpu.textures.metadata_len(),
+            (1, 1),
+            "cycle {cycle}: (results, damage) waiting for the next render"
+        );
+        assert!(held(&r) <= base + 4 * bytes, "cycle {cycle}: over budget");
+    }
+    eprintln!(
+        "100000 create/destroy cycles without render: {:?}",
+        start.elapsed()
+    );
+    r.set_budget(roomy);
+    let published = {
+        let _gpu = lock_gpu();
+        r.gpu.publish_textures()
+    };
+    assert_eq!(published.changes.len(), 1, "{:?}", published.changes);
+    assert_eq!(
+        (published.changes[0].texture, published.changes[0].status),
+        (kept, TextureStatus::Ready)
+    );
+    let damage: Vec<_> = published
+        .damage
+        .iter()
+        .map(|d| (d.texture, d.revision))
+        .collect();
+    assert_eq!(damage, [(kept, revision)]);
+    assert_eq!(r.gpu.textures.metadata_len(), (0, 0));
+    r.destroy_texture(kept).expect("destroy");
+    frame(&mut r);
+    let s = r.gpu.textures.ledger().snapshot();
+    assert_eq!(
+        (s.used, s.live, s.open_grants, s.pending_release),
+        (0, 0, 0, 0)
     );
     assert_eq!(held(&r), base);
 }

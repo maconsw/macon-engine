@@ -18,6 +18,13 @@
 //!   thể chưa xong. Huỷ nộp phiếu với mốc "lần GPU rảnh kế tiếp"; `gpu_idle` (sau khi bộ vẽ đã chờ GPU
 //!   xong mọi việc) báo mốc đó cho sổ. Tạo bị từ chối vì ngân sách khi còn byte chờ trả thì kho chờ
 //!   GPU rảnh một lần rồi thử lại.
+//! - **Metadata CPU bị chặn (Codex wpt2-r1 #1).** Kết quả chờ công bố (`results`) và bản ghi damage
+//!   chỉ được lấy ở `publish`, nên lặp tạo/huỷ không vẽ không được làm chúng lớn theo số vòng. Huỷ bỏ
+//!   ngay mọi kết quả của texture (`resolve` vốn bỏ chúng, nên không mất kết quả nào quan sát được),
+//!   và `Textures` bỏ damage của texture sinh và huỷ giữa hai lần công bố. Vì thế `results` có tối
+//!   đa `MAX_OUTSTANDING_OPS` mục cho mỗi texture sống, và damage bị chặn theo số texture sống cộng
+//!   số texture sống ở lần công bố trước (xem `graphics::texture`). Không cần trần riêng: số texture
+//!   sống đã bị ngân sách và bảng giới hạn.
 
 use std::sync::Arc;
 
@@ -240,6 +247,8 @@ impl TextureStore {
         destroyed
             .release(&mut self.ledger)
             .map_err(|rejected| rejected.error)?;
+        // `resolve` bỏ mọi kết quả của texture đã huỷ: bỏ ngay, không giữ tới lần công bố.
+        self.results.retain(|(op, _)| op.texture() != texture);
         if self.health.lost_message().is_some() {
             self.note_lost();
         }
@@ -315,6 +324,12 @@ impl TextureStore {
     #[cfg(test)]
     pub(crate) fn ledger(&self) -> &ResourceLedger {
         &self.ledger
+    }
+
+    /// Số kết quả GPU và số mục damage chờ công bố (chỉ test: kiểm metadata bị chặn).
+    #[cfg(test)]
+    pub(crate) fn metadata_len(&self) -> (usize, usize) {
+        (self.results.len(), self.textures.damage_len())
     }
 }
 

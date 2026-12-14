@@ -782,6 +782,63 @@ fn a_thousand_create_destroy_cycles_do_not_leak() {
     assert!(t.slot_count() <= 1, "slots are reused");
 }
 
+/// Codex wpt2-r1 #1: 100.000 vòng tạo (có lúc kèm cập nhật) rồi huỷ mà KHÔNG lấy damage: bản ghi
+/// damage không lớn theo số vòng (texture sinh và huỷ giữa hai lần lấy không để lại mục nào), còn mục
+/// của texture đã có ở lần lấy trước thì giữ đúng: lần lấy cuối có đúng cập nhật và lần huỷ của nó.
+#[test]
+fn create_destroy_cycles_without_taking_damage_keep_the_record_bounded() {
+    let mut l = ledger(1 << 20, 1 << 20);
+    let mut t = textures(&l);
+    let kept = create(&mut t, &mut l, &image(4, 4, [5; 4])).expect("create");
+    t.resolve(op_of(kept), Ok(()));
+    t.take_damage();
+    let updated = update(&mut t, &mut l, kept, (0, 0), &image(1, 1, [9; 4])).expect("update");
+    let (opaque, translucent) = (image(4, 4, [1, 2, 3, 255]), image(4, 4, [1, 2, 3, 77]));
+    for cycle in 1..=100_000u64 {
+        let img = if cycle % 2 == 0 {
+            &opaque
+        } else {
+            &translucent
+        };
+        let handle = create(&mut t, &mut l, img).expect("create");
+        if cycle % 3 == 0 {
+            update(&mut t, &mut l, handle, (1, 1), &image(1, 1, [7; 4])).expect("update");
+        }
+        if cycle % 5 == 0 {
+            t.resolve(op_of(handle), Ok(()));
+        }
+        t.destroy(&mut l, handle, cycle)
+            .expect("destroy")
+            .release(&mut l)
+            .expect("confirm");
+        l.complete_up_to(0, cycle);
+        assert_eq!(
+            t.damage_len(),
+            1,
+            "cycle {cycle}: only the update of `kept`"
+        );
+    }
+    let destroyed = t.destroy(&mut l, kept, 100_001).expect("destroy");
+    assert_eq!(
+        t.take_damage(),
+        [
+            ResourceDamage {
+                texture: kept,
+                revision: updated.op
+            },
+            ResourceDamage {
+                texture: kept,
+                revision: destroyed.revision()
+            }
+        ]
+    );
+    destroyed.release(&mut l).expect("confirm");
+    l.complete_up_to(0, 100_001);
+    let s = l.snapshot();
+    assert_eq!((s.used, s.cpu_reserved, s.live), (0, 0, 0));
+    assert!(t.slot_count() <= 2, "slots are reused");
+}
+
 /// Codex wp-t1-r3 #1, đúng kịch bản: bảng của sổ đầy khi kết quả tạo tới (và khi huỷ texture còn
 /// `Pending`). Trước r3, `commit` lỗi và hoàn trả byte trong khi kho vẫn giữ phần GPU. Từ r3, ô của
 /// sổ được dành cùng grant nên commit và release không thể lỗi; byte ở lại `used` tới khi chủ thả.

@@ -36,6 +36,9 @@
 //! ADR 0013 QĐ-5 (thao tác chờ, lỗi đầu tiên) và số lần ghi **thật** vào từng đối tượng GPU giả; sau
 //! mỗi bước nó kiểm: trạng thái và sự kiện đúng mô hình; nội dung quan sát được (lần ghi, `Failed`,
 //! tạo, huỷ) đổi ⇔ revision tăng ⇔ bản ghi damage của kho (`take_damage`) có đúng mục đó.
+//! Không phải bước nào cũng lấy damage (Codex wpt2-r1 #1): trong cửa sổ không lấy, texture sinh và
+//! huỷ giữa hai lần lấy không để lại mục nào, và sau mọi bước số mục chưa lấy bằng đúng số mục mô
+//! hình chờ (bản ghi không lớn theo số vòng tạo/huỷ).
 //!
 //! Tiêm lỗi tại mọi điểm: `make` trả lỗi hoặc panic (bắt unwind), kết quả tạo `Ok`/`OutOfMemory`/
 //! `Validation`/`DeviceLost` (mất device báo trước, sau hoặc không báo cho sổ), tạo và huỷ với sổ
@@ -193,6 +196,10 @@ struct Coverage {
     abandoned_result_ignored: u64,
     late_result_ignored: u64,
     failed_after_update: u64,
+    /// Texture sinh và huỷ giữa hai lần lấy damage (Codex wpt2-r1 #1).
+    destroyed_unseen: u64,
+    /// Texture đã có ở lần lấy damage trước bị huỷ khi bản ghi còn mục chưa lấy.
+    destroyed_seen_with_pending_damage: u64,
 }
 
 impl Coverage {
@@ -203,7 +210,7 @@ impl Coverage {
         }
     }
 
-    fn all(&self) -> [u64; 17] {
+    fn all(&self) -> [u64; 19] {
         [
             self.budget_lowered,
             self.budget_raised,
@@ -222,10 +229,12 @@ impl Coverage {
             self.abandoned_result_ignored,
             self.late_result_ignored,
             self.failed_after_update,
+            self.destroyed_unseen,
+            self.destroyed_seen_with_pending_damage,
         ]
     }
 
-    fn all_mut(&mut self) -> [&mut u64; 17] {
+    fn all_mut(&mut self) -> [&mut u64; 19] {
         [
             &mut self.budget_lowered,
             &mut self.budget_raised,
@@ -244,6 +253,8 @@ impl Coverage {
             &mut self.abandoned_result_ignored,
             &mut self.late_result_ignored,
             &mut self.failed_after_update,
+            &mut self.destroyed_unseen,
+            &mut self.destroyed_seen_with_pending_damage,
         ]
     }
 }
@@ -266,6 +277,8 @@ struct MTex {
     failure: Option<TextureFailure>,
     /// Số lần ghi mô hình chờ đợi (so với `Obj::writes`).
     writes: u64,
+    /// Tạo sau lần lấy damage trước: chưa khung nào thấy nó.
+    fresh: bool,
 }
 
 impl MTex {
@@ -852,6 +865,7 @@ impl Run {
                             outstanding: vec![op],
                             failure: None,
                             writes: 0,
+                            fresh: true,
                         });
                         self.changes.push(handle);
                         let result = self.gpu_result();
@@ -878,11 +892,22 @@ impl Run {
             // Huỷ texture ở mọi trạng thái: đối tượng vẫn ở tay chủ (trong `Destroyed`).
             32..=37 if !self.textures.is_empty() => {
                 let i = self.below(self.textures.len() as u64) as usize;
-                let handle = self.textures.swap_remove(i).handle;
+                let m = self.textures.swap_remove(i);
+                let handle = m.handle;
                 if self.chance(20) {
                     self.wrong_ledger_destroy(handle, &context);
                 }
-                self.changes.push(handle);
+                if m.fresh {
+                    // Sinh và huỷ giữa hai lần lấy damage: chưa khung nào vẽ nó và không khung nào
+                    // vẽ được nữa, nên không mục nào của nó còn lại (Codex wpt2-r1 #1).
+                    self.changes.retain(|&h| h != handle);
+                    self.coverage.destroyed_unseen += 1;
+                } else {
+                    if !self.changes.is_empty() {
+                        self.coverage.destroyed_seen_with_pending_damage += 1;
+                    }
+                    self.changes.push(handle);
+                }
                 let destroyed = self
                     .store
                     .destroy(&mut self.ledger, handle, self.submit)
@@ -1134,7 +1159,17 @@ impl Run {
             110..=124 if !self.textures.is_empty() => self.update(&context),
             _ => {}
         }
-        self.check_damage(&context);
+        // Không phải bước nào cũng là một khung: cửa sổ 200 bước lấy damage mỗi bước xen với cửa sổ
+        // chỉ lấy mỗi 37 bước, để có chuỗi tạo/cập nhật/huỷ dài không vẽ (Codex wpt2-r1 #1). Bản ghi
+        // chưa lấy luôn có đúng các mục mô hình chờ: không mục thừa của texture đã huỷ.
+        if (step / 200).is_multiple_of(2) || step.is_multiple_of(37) {
+            self.check_damage(&context);
+        }
+        assert_eq!(
+            self.store.damage_len(),
+            self.changes.len(),
+            "{context}: the damage record holds exactly the expected entries"
+        );
         self.check(&context);
     }
 
@@ -1389,6 +1424,9 @@ impl Run {
                 self.revisions.get(&m.handle).copied(),
                 "{context}: the revision moved without damage"
             );
+        }
+        for m in &mut self.textures {
+            m.fresh = false;
         }
     }
 
