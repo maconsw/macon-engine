@@ -108,8 +108,9 @@ impl OffscreenConfig {
     }
 }
 
-/// Ảnh 8 bit sRGB, alpha thẳng (không nhân trước), hàng liên tục không đệm, gốc ở góc trên-trái. Pixel
-/// có alpha 0 luôn có RGB 0.
+/// Ảnh 8 bit sRGB, alpha thẳng (không nhân trước), hàng liên tục không đệm, gốc ở góc trên-trái. Ảnh do
+/// [`OffscreenRenderer`] hay runner headless TRẢ VỀ có RGB 0 ở mọi pixel alpha 0; các trường là công khai
+/// nên ảnh tự dựng hoặc đã sửa không có bảo đảm đó.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Image {
     /// Chiều rộng (pixel).
