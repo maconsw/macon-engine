@@ -202,7 +202,7 @@ fn table() -> Vec<Case> {
             FRAME,
             many.clone(),
             cfg(1_000, 0),
-            sorted_many,
+            sorted_many.clone(),
         ),
         (
             "hơn N_MAX hình: hình bao",
@@ -211,14 +211,46 @@ fn table() -> Vec<Case> {
             cfg(1_000, 0),
             vec![bx(0, 0, 72, 72)],
         ),
+        // Trần đếm hình KHÁC NHAU: bản lặp không đẩy đầu vào qua trần.
         (
-            "hơn N_MAX hình (đếm cả hình lặp): hình bao",
+            "đúng N_MAX hình khác nhau + bản lặp: như N_MAX hình",
             FRAME,
-            many.iter().copied().chain([last]).collect(),
+            many.iter().copied().chain([last, many[0], last]).collect(),
             cfg(1_000, 0),
-            vec![bx(0, 0, last.x1, last.y1)],
+            sorted_many,
         ),
     ]
+}
+
+/// Bản lặp không đổi kết quả ở sát trần: `N_MAX` hình rời khác nhau cộng một bản lặp (đếm thô `N_MAX + 1`)
+/// cho đúng kết quả của `N_MAX` hình, ở mọi vị trí của bản lặp; thêm một hình KHÁC thì vượt trần.
+#[test]
+fn duplicates_do_not_push_the_input_over_the_cap() {
+    let many: Vec<PixelBox> = (0..N_MAX_REGIONS as i64)
+        .map(|i| {
+            bx(
+                (i % 16) * 3,
+                (i / 16) * 3,
+                (i % 16) * 3 + 1,
+                (i / 16) * 3 + 1,
+            )
+        })
+        .collect();
+    let config = cfg(1_000, 0);
+    let base = merge_regions(&many, FRAME, config);
+    assert_eq!(base.len(), N_MAX_REGIONS, "đúng trần: gộp thường, giữ cả");
+    for (at, &dup) in many.iter().enumerate() {
+        let mut input = many.clone();
+        input.insert(at, dup);
+        assert_eq!(
+            merge_regions(&input, FRAME, config),
+            base,
+            "bản lặp của hình {at}"
+        );
+    }
+    let mut over = many.clone();
+    over.push(bx(70, 70, 72, 72));
+    assert_eq!(merge_regions(&over, FRAME, config), [bx(0, 0, 72, 72)]);
 }
 
 #[test]
@@ -247,6 +279,10 @@ struct Coverage {
     invalid: u64,
     /// Hơn `N_MAX_REGIONS` hình: hình bao.
     capped: u64,
+    /// Số hình khác nhau (sau kẹp) đúng bằng trần hoặc trần + 1.
+    at_cap: u64,
+    /// Bản lặp đẩy số hình hợp lệ thô qua trần, còn số hình khác nhau thì không.
+    dup_over_cap: u64,
     /// Pha K đã chạy (ra đúng K hình từ nhiều hơn K nhóm).
     forced: u64,
     /// Pha K không chạy: kiểm điều kiện dừng của pha ngưỡng.
@@ -289,14 +325,39 @@ fn random_rect(rng: &mut Rng, w: i64, h: i64) -> PixelBox {
     bx(x0, y0, x0 + dw, y0 + dh)
 }
 
+/// Đầu vào sát trần: `N_MAX − 1`, `N_MAX` hoặc `N_MAX + 1` hình KHÁC NHAU nằm trong khung, cộng 1–3 bản
+/// lặp của chúng và vài hình rỗng (số hình hợp lệ thô vượt số hình khác nhau).
+fn near_cap_input(rng: &mut Rng, w: i64, h: i64) -> Vec<PixelBox> {
+    let target = N_MAX_REGIONS - 1 + rng.below(3);
+    let mut input: Vec<PixelBox> = Vec::new();
+    while input.len() < target {
+        let (x0, y0) = (rng.below(w as usize) as i64, rng.below(h as usize) as i64);
+        let dw = 1 + rng.below((w - x0).min(5) as usize) as i64;
+        let dh = 1 + rng.below((h - y0).min(5) as usize) as i64;
+        let r = bx(x0, y0, x0 + dw, y0 + dh);
+        if !input.contains(&r) {
+            input.push(r);
+        }
+    }
+    for _ in 0..1 + rng.below(3) {
+        input.push(input[rng.below(target)]);
+    }
+    for _ in 0..rng.below(3) {
+        input.push(random_rect(rng, w, h));
+    }
+    input
+}
+
 /// Mô hình tham chiếu ngẫu nhiên (hạt cố định). Mỗi ca: khung `w x h` nhỏ, đầu vào ngẫu nhiên (có hình
-/// tràn khung, rỗng, âm, lặp), K và ngưỡng ngẫu nhiên. Kiểm bằng bitmap độc lập:
+/// tràn khung, rỗng, âm, lặp; một phần ca sát trần, xem [`near_cap_input`]), K và ngưỡng ngẫu nhiên. Kiểm
+/// bằng bitmap độc lập:
 /// - số hình `<= max(K, 1)`; mỗi hình không rỗng, trong khung; đầu ra đã sắp, không lặp;
 /// - BAO PHỦ: mọi pixel đầu vào (trong khung) nằm trong đầu ra; đầu vào rỗng thì đầu ra rỗng;
 /// - mỗi hình đầu ra chứa ít nhất một pixel đầu vào và nằm trong hình bao của các pixel đầu vào;
-/// - TẤT ĐỊNH: hoán vị đầu vào, thêm bản lặp, thêm hình rỗng/âm/ngoài khung: cùng đầu ra (khi chưa vượt
-///   trần đầu vào; vượt trần thì cùng hình bao);
-/// - hơn `N_MAX_REGIONS` hình hợp lệ: đúng một hình bao của pixel đầu vào;
+/// - TẤT ĐỊNH: kết quả chỉ phụ thuộc TẬP hình sau kẹp: bằng kết quả trên các hình khác nhau sau kẹp
+///   (kể cả khi bản lặp đẩy số hình thô qua trần); hoán vị đầu vào, thêm bản lặp, thêm hình
+///   rỗng/âm/ngoài khung: cùng đầu ra;
+/// - hơn `N_MAX_REGIONS` hình hợp lệ KHÁC NHAU: đúng một hình bao của pixel đầu vào;
 /// - đầu ra ít hơn K hình (pha K không chạy): mọi cặp hình đầu ra có tỷ lệ thừa (đếm pixel) TRÊN ngưỡng;
 ///   ngưỡng 0 % thì hợp đầu ra đúng bằng hợp đầu vào (chỉ gộp cặp không thừa).
 fn run_model(seeds: std::ops::Range<u64>) -> Result<Coverage, String> {
@@ -307,13 +368,24 @@ fn run_model(seeds: std::ops::Range<u64>) -> Result<Coverage, String> {
         let mut rng = Rng::new(seed.wrapping_mul(0x9E37_79B9) ^ 0xE2D2);
         let (w, h) = (6 + rng.below(20) as i64, 4 + rng.below(16) as i64);
         let frame = bx(0, 0, w, h);
-        let n = match rng.below(10) {
+        let input: Vec<PixelBox> = match rng.below(10) {
+            // Sát trần, có bản lặp.
+            0 => near_cap_input(&mut rng, w, h),
             // Quanh và trên trần (chừng một nửa số hình là hợp lệ: rỗng/âm, ngoài khung).
-            0 => N_MAX_REGIONS + rng.below(2 * N_MAX_REGIONS),
-            1..=3 => 13 + rng.below(28),
-            _ => rng.below(13),
+            1 => {
+                let n = N_MAX_REGIONS + rng.below(2 * N_MAX_REGIONS);
+                (0..n).map(|_| random_rect(&mut rng, w, h)).collect()
+            }
+            2..=3 => {
+                let n = 13 + rng.below(28);
+                (0..n).map(|_| random_rect(&mut rng, w, h)).collect()
+            }
+            _ => {
+                let n = rng.below(13);
+                (0..n).map(|_| random_rect(&mut rng, w, h)).collect()
+            }
         };
-        let input: Vec<PixelBox> = (0..n).map(|_| random_rect(&mut rng, w, h)).collect();
+        let n = input.len();
         let config = cfg(KS[rng.below(KS.len())], PCTS[rng.below(PCTS.len())]);
         let k = config.max_rects.max(1);
         let at = || format!("hạt {seed} ({w}x{h}, {n} hình, {config:?})");
@@ -395,39 +467,46 @@ fn run_model(seeds: std::ops::Range<u64>) -> Result<Coverage, String> {
             shuffled.swap(i, rng.below(i + 1));
         }
         let again = merge_regions(&shuffled, frame, config);
-        // Thêm bản lặp có thể đẩy số hình hợp lệ qua trần: khi đó là hình bao.
-        let shuffled_valid = shuffled
-            .iter()
-            .filter(|r| r.x0 < r.x1 && r.y0 < r.y1 && r.x0 < w && r.x1 > 0 && r.y0 < h && r.y1 > 0)
-            .count();
-        let expected_again = if shuffled_valid > N_MAX_REGIONS {
-            vec![bounds]
-        } else {
-            out.clone()
-        };
-        if again != expected_again {
+        if again != out {
             return Err(format!(
-                "{}: hoán vị đầu vào cho {again:?}, kỳ vọng {expected_again:?}",
+                "{}: hoán vị + bản lặp + rác cho {again:?}, kỳ vọng {out:?}",
                 at()
             ));
         }
-        if valid.len() > N_MAX_REGIONS {
-            cov.capped += 1;
-            if out != [bounds] {
-                return Err(format!(
-                    "{}: {} hình hợp lệ (> trần) nhưng không ra hình bao {bounds:?}: {out:?}",
-                    at(),
-                    valid.len()
-                ));
-            }
-            continue;
-        }
+        // Tập hình khác nhau sau kẹp (độc lập: kẹp bằng tay).
         let mut distinct = valid
             .iter()
             .map(|r| bx(r.x0.max(0), r.y0.max(0), r.x1.min(w), r.y1.min(h)))
             .collect::<Vec<_>>();
         distinct.sort_unstable();
         distinct.dedup();
+        if (N_MAX_REGIONS..=N_MAX_REGIONS + 1).contains(&distinct.len()) {
+            cov.at_cap += 1;
+        }
+        if distinct.len() <= N_MAX_REGIONS && valid.len() > N_MAX_REGIONS {
+            cov.dup_over_cap += 1;
+        }
+        let from_set = merge_regions(&distinct, frame, config);
+        if from_set != out {
+            return Err(format!(
+                "{}: {} hình hợp lệ, {} hình khác nhau: đầu vào cho {out:?}, tập hình cho \
+                 {from_set:?}",
+                at(),
+                valid.len(),
+                distinct.len()
+            ));
+        }
+        if distinct.len() > N_MAX_REGIONS {
+            cov.capped += 1;
+            if out != [bounds] {
+                return Err(format!(
+                    "{}: {} hình khác nhau (> trần) nhưng không ra hình bao {bounds:?}: {out:?}",
+                    at(),
+                    distinct.len()
+                ));
+            }
+            continue;
+        }
         if out.len() < distinct.len() {
             cov.merged += 1;
         }
@@ -473,6 +552,8 @@ fn random_regions_match_the_bitmap_reference_model() {
         cov.clamped > 0
             && cov.invalid > 0
             && cov.capped > 0
+            && cov.at_cap > 0
+            && cov.dup_over_cap > 0
             && cov.forced > 0
             && cov.settled > 0
             && cov.merged > 0,
@@ -490,6 +571,7 @@ fn random_regions_catch_every_merge_mutation() {
         Mutation::MergeNoClamp,
         Mutation::MergeKeepsInvalid,
         Mutation::MergeThresholdInverted,
+        Mutation::MergeCountsDuplicates,
     ] {
         let _m = Mutated::set(mutation);
         match run_model(0..4_000) {
@@ -580,6 +662,11 @@ fn shapes() -> Vec<(&'static str, Vec<PixelBox>)> {
         ),
         ("lưới 8x8 rải (64)", cells(64, 8, 240, 135, 50, 40, 10, 10)),
         ("lưới 8x4 rải (32)", cells(32, 8, 240, 270, 50, 40, 10, 10)),
+        // Khử trùng tuyến tính tốn nhất: 32 hình khác nhau (vẫn ở trần) lặp lại tới gần 10 000.
+        (
+            "lưới 8x4 rải lặp 312 lần (9 984)",
+            cells(32, 8, 240, 270, 50, 40, 10, 10).repeat(312),
+        ),
         ("đường chéo (32)", cells(32, 1, 58, 32, 10, 10, 20, 20)),
         ("hai cụm xa (2x16)", clusters),
         ("hình lớn chứa 63 hình nhỏ (64)", contained),

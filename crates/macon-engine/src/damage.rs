@@ -1284,7 +1284,7 @@ pub(crate) enum Mutation {
     MergeDropsEdge,
     /// Gộp vùng: bỏ pha K (có thể ra hơn K hình).
     MergeIgnoresK,
-    /// Gộp vùng: không sắp/khử trùng đầu vào (kết quả phụ thuộc thứ tự).
+    /// Gộp vùng: không sắp đầu vào, giữ thứ tự gặp (kết quả phụ thuộc thứ tự).
     MergeKeepsInputOrder,
     /// Gộp vùng: không kẹp đầu vào vào khung.
     MergeNoClamp,
@@ -1292,6 +1292,8 @@ pub(crate) enum Mutation {
     MergeKeepsInvalid,
     /// Gộp vùng: đảo dấu so ngưỡng (gộp khi thừa `>=` ngưỡng).
     MergeThresholdInverted,
+    /// Gộp vùng: so trần đầu vào với số hình hợp lệ TRƯỚC khử trùng (bản lặp làm vượt trần).
+    MergeCountsDuplicates,
 }
 
 #[cfg(test)]

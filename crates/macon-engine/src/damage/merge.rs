@@ -10,12 +10,15 @@
 //! - **Kẹp**: hình đầu vào được kẹp vào khung; hình rỗng hoặc âm (`x0 >= x1` hay `y0 >= y1`, trước hay
 //!   sau khi kẹp) bị bỏ.
 //! - **Tất định**: kết quả chỉ phụ thuộc TẬP hình đầu vào (sau kẹp), không phụ thuộc thứ tự hay số lần
-//!   lặp lại của chúng: đầu vào được sắp theo thứ tự toàn phần của [`PixelBox`] và khử trùng trước khi
-//!   gộp, mọi phép chọn hoà khoá theo chỉ số trong dãy đã sắp. Không dùng bảng băm. Đầu ra đã sắp.
+//!   lặp lại của chúng: đầu vào được khử trùng TRƯỚC mọi phép đếm (cả phép so trần [`N_MAX_REGIONS`])
+//!   và sắp theo thứ tự toàn phần của [`PixelBox`] trước khi gộp, mọi phép chọn hoà khoá theo chỉ số
+//!   trong dãy đã sắp. Không dùng bảng băm. Đầu ra đã sắp.
 //!
 //! # Thuật toán
 //! Mỗi nhóm được coi là hình bao đặc của nó. "Phần thừa" của cặp `(a, b)` là
 //! `diện_tích(hình_bao(a, b)) − diện_tích(a ∪ b)`: số pixel phải vẽ thêm khi thay hai hình bằng hình bao.
+//! Vì `a`, `b` là hình bao của nhóm, khoảng trống đã lấp ở các bước trước được tính như pixel của nhóm:
+//! ngưỡng là ngưỡng của TỪNG BƯỚC gộp, không phải trần phần thừa tổng so với pixel đầu vào.
 //! 1. **Pha ngưỡng:** lặp: chọn cặp có tỷ lệ thừa `thừa / diện_tích(hình_bao)` nhỏ nhất; gộp nếu
 //!    `thừa × 100 <= ngưỡng_% × diện_tích(hình_bao)`, ngược lại dừng. Dùng `<=` (không phải `<`) để ngưỡng
 //!    0 % vẫn gộp cặp không thừa (hình chứa nhau, hai hình ghép khít thành một hình).
@@ -29,8 +32,11 @@
 //! # Độ phức tạp và trần
 //! Dựng các dòng O(n²); mỗi lần gộp O(n) cho dòng của nhóm mới cộng O(n) cho mỗi dòng phải tính lại;
 //! chọn cặp O(n). Thường O(n²); xấu nhất O(n³) (mọi dòng trỏ tới nhóm vừa gộp ở mọi bước). Vì vậy số hình
-//! đầu vào bị chặn theo cấu trúc bằng [`N_MAX_REGIONS`]: nhiều hơn thì kết quả là MỘT hình bao của mọi
-//! hình đầu vào (O(n), không cấp phát ngoài đầu ra). Đó là kết quả của chính phép gộp với K = 1, nên vẫn
+//! đầu vào KHÁC NHAU bị chặn theo cấu trúc bằng [`N_MAX_REGIONS`]: nhiều hơn thì kết quả là MỘT hình bao
+//! của mọi hình đầu vào. Khử trùng (trước khi so trần) so tuyến tính với các hình khác nhau đã gom và
+//! dừng gom ở hình khác nhau thứ `N_MAX + 1`: O(n × N_MAX) phép so khi đầu vào lặp nhiều, O(n + N_MAX²)
+//! khi các hình đều khác nhau; một cấp phát cỡ `N_MAX`, dùng lại làm đầu ra khi vượt trần. Hình bao đó
+//! là kết quả của chính phép gộp với K = 1, nên vẫn
 //! giữ mọi bất biến trên; KHÔNG thêm điều kiện vẽ toàn khung mới (bảng "vẽ toàn khung khi" của QĐ-8 không
 //! có điều kiện này). Hình bao lớn sẽ bị ngưỡng `T_partial` của bộ chọn đường vẽ (QĐ-9.2, E-D4) đưa về vẽ
 //! toàn khung.
@@ -42,8 +48,9 @@ use super::PixelBox;
 #[cfg(test)]
 use super::{Mutation, mutated};
 
-/// Trần số hình đầu vào (hợp lệ sau kẹp, đếm cả hình lặp lại) mà phép gộp tham lam xử lý; nhiều hơn thì
-/// gộp thô về hình bao của mọi hình đầu vào. Số đo được từ bench CPU, CHƯA CHỐT (E-D4 chốt cùng đường vẽ).
+/// Trần số hình đầu vào (hợp lệ sau kẹp, KHÁC NHAU: bản lặp không đếm) mà phép gộp tham lam xử lý;
+/// nhiều hơn thì gộp thô về hình bao của mọi hình đầu vào. Số đo được từ bench CPU, CHƯA CHỐT (E-D4 chốt
+/// cùng đường vẽ).
 pub(crate) const N_MAX_REGIONS: usize = 32;
 
 /// Tham số gộp vùng. Số mặc định ([`MergeConfig::DEFAULT`]) đo được từ bench CPU, CHƯA CHỐT: E-D4 chốt
@@ -88,28 +95,38 @@ pub(crate) fn merge_capped(
     cap: usize,
 ) -> Vec<PixelBox> {
     let hooks = Hooks::read();
-    // Lượt 1 (không cấp phát): đếm hình hợp lệ và hình bao của chúng. min/max giao hoán, nên hình bao
-    // không phụ thuộc thứ tự.
-    let mut count = 0_usize;
+    // Một lượt: kẹp, hình bao của mọi hình hợp lệ, và tập hình KHÁC NHAU (khử trùng TRƯỚC khi so trần,
+    // nên trần đếm tập hình, không đếm bản lặp). Thấy hình khác nhau thứ `cap + 1` thì thôi gom, chỉ còn
+    // lấy hình bao. Khử trùng bằng so tuyến tính với tối đa `cap` hình đã gom (đo nhanh hơn tìm nhị phân
+    // trên dãy đã sắp: `changes/E-D2.md`). min/max giao hoán nên hình bao không phụ thuộc thứ tự.
     let mut bounds = bx_empty();
+    let mut any = false;
+    let mut boxes: Vec<PixelBox> = Vec::with_capacity(rects.len().min(cap).max(1));
+    let mut over = false;
     for &r in rects {
-        if let Some(r) = clamp(r, frame, hooks) {
-            count += 1;
-            bounds = bounds.union(r);
+        let Some(r) = clamp(r, frame, hooks) else {
+            continue;
+        };
+        any = true;
+        bounds = bounds.union(r);
+        if !over && (hooks.count_dups || !boxes.contains(&r)) {
+            over = boxes.len() >= cap;
+            if !over {
+                boxes.push(r);
+            }
         }
     }
-    if count == 0 {
+    if !any {
         return Vec::new();
     }
-    let mut out = if count > cap {
-        vec![bounds]
+    let mut out = if over {
+        boxes.clear();
+        boxes.push(bounds);
+        boxes
     } else {
-        let mut boxes: Vec<PixelBox> = rects
-            .iter()
-            .filter_map(|&r| clamp(r, frame, hooks))
-            .collect();
         if !hooks.input_order {
             boxes.sort_unstable();
+            // Chỉ còn bản lặp dưới đột biến `count_dups`.
             boxes.dedup();
         }
         let mut greedy = Greedy::new(&boxes);
@@ -152,6 +169,7 @@ struct Hooks {
     no_clamp: bool,
     keep_invalid: bool,
     inverted: bool,
+    count_dups: bool,
 }
 
 impl Hooks {
@@ -164,6 +182,7 @@ impl Hooks {
             no_clamp: mutated(Mutation::MergeNoClamp),
             keep_invalid: mutated(Mutation::MergeKeepsInvalid),
             inverted: mutated(Mutation::MergeThresholdInverted),
+            count_dups: mutated(Mutation::MergeCountsDuplicates),
         }
     }
 
