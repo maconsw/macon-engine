@@ -2,7 +2,8 @@
 //! Chỉ chứa dữ liệu và phép tính thuần (không gọi wgpu), để test trực tiếp; đồ họa ở `gpu/`.
 //!
 //! Hợp đồng tài nguyên của ADR 0015 (WP-T1, phần thuần CPU): bảng tay cầm có thế hệ
-//! (`table::ResourceTable`, QĐ-2) và sổ byte ba tầng (`ledger::ResourceLedger`, QĐ-4). Chưa nối vào
+//! (`table::ResourceTable`, QĐ-2) và sổ byte (`ledger::ResourceLedger`, QĐ-4: tầng 1 và tầng 3; tầng 2
+//! thuộc G2.5 sau khi M-4 được duyệt). Chưa nối vào
 //! bộ vẽ: kho texture trong `Gpu` là WP-T2, `TargetPool`/`FramePins` là WP-RT1.
 
 // Chưa có người gọi ngoài test cho tới WP-T2 (kho texture trong `Gpu`) và WP-RT1 (`TargetPool`).

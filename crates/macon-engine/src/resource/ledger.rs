@@ -1,4 +1,4 @@
-//! Sổ byte duy nhất của một bộ vẽ (ADR 0015 QĐ-4): ba tầng kiểm, một đường cấp, chỗ tạm RAII.
+//! Sổ byte duy nhất của một bộ vẽ (ADR 0015 QĐ-4): tầng 1 và tầng 3, một đường cấp, chỗ tạm RAII.
 //!
 //! Dữ liệu thuần (không gọi wgpu), test được không cần GPU. Sổ giữ byte GPU theo **loại** tài
 //! nguyên ([`ResourceKind`], ADR 0015 QĐ-3) và theo ba trạng thái: `held` (đã xác nhận), `reserved`
@@ -7,15 +7,18 @@
 //!
 //! Một đường cấp: [`ResourceLedger::try_reserve`] → [`ResourceGrant`]. Thứ tự kiểm:
 //! 1. trần cứng của bộ vẽ (`ResourceBudget::max_gpu_bytes`; bộ đệm CPU tạm so `max_cpu_bytes`);
-//! 2. trần device ([`DeviceLedger`], chỉ khi có; ADR 0014 9.5, chờ M-4);
-//! 3. hạn mức mềm `GpuLayer` của `MemoryLedger`, chỉ cho nhóm Giữ lại ([`Retention::Retained`]).
+//! 2. hạn mức mềm `GpuLayer` của `MemoryLedger`, chỉ cho nhóm Giữ lại ([`Retention::Retained`])
+//!    (tầng 3 của ADR).
 //!
-//! Cấp là tất cả hoặc không có gì cho phần đặt trước của chính yêu cầu: tầng sau từ chối thì tầng
-//! trước được hoàn trả trong cùng lời gọi. Việc **đuổi** đã làm hợp lệ trong lúc đi thang từ chối
+//! Tầng 2 của ADR (trần device, `DeviceLedger`) **không** có ở đây: nó thuộc G2.5 sau khi M-4 của
+//! ADR 0014 được duyệt.
+//!
+//! Cấp là tất cả hoặc không có gì cho phần đặt trước của chính yêu cầu: tầng 3 từ chối thì tầng 1
+//! được hoàn trả trong cùng lời gọi. Việc **đuổi** đã làm hợp lệ trong lúc đi thang từ chối
 //! không được hoàn tác (L2d). [`ResourceGrant`] bị thả mà chưa [`commit`](ResourceGrant::commit)
-//! thì hoàn trả cả ba tầng (L2b), kể cả khi unwind vì panic.
+//! thì hoàn trả mọi tầng (L2b), kể cả khi unwind vì panic.
 //!
-//! # Thang từ chối (tầng 1 hoặc 2 thiếu chỗ)
+//! # Thang từ chối (trần cứng thiếu chỗ)
 //! 1. đuổi mục rảnh của pool (`ViewportTarget`, `EffectTransient`, `MsaaAttachment` ở nhóm Giữ lại);
 //! 2. đuổi `LayerCache` theo LRU;
 //! 3. thả `SceneTarget` (`R`);
@@ -214,8 +217,6 @@ impl<F: Fn(ResourceId) -> bool> Evictable for F {
 pub(crate) enum Refusal {
     /// Trần cứng của bộ vẽ (GPU, hoặc CPU tạm), kể cả khi tổng tràn số.
     RendererBudget,
-    /// Trần device (tầng 2).
-    DeviceBudget,
     /// Hạn mức mềm `GpuLayer` vẫn `Denied` sau khi đuổi LRU của cache (tầng 3).
     SoftQuota,
 }
@@ -225,7 +226,6 @@ impl Refusal {
     pub(crate) fn to_error(self, kind: ResourceKind, gpu: u64) -> Error {
         let what = match self {
             Self::RendererBudget => "the renderer budget",
-            Self::DeviceBudget => "the device budget",
             Self::SoftQuota => "the GPU layer cache quota",
         };
         Error::Budget(format!("{kind:?} of {gpu} bytes does not fit {what}"))
@@ -289,107 +289,10 @@ pub(crate) struct LedgerSnapshot {
     pub(crate) completed: u64,
 }
 
-/// Số liệu của sổ device.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) struct DeviceSnapshot {
-    pub(crate) cap: u64,
-    /// Σ phần tầng 2 của các grant đang mở, mọi bộ vẽ.
-    pub(crate) open: u64,
-    pub(crate) held: u64,
-    pub(crate) pending: u64,
-}
-
-impl DeviceSnapshot {
-    /// `open + held + pending` (bão hoà).
-    pub(crate) fn used(&self) -> u64 {
-        self.open
-            .saturating_add(self.held)
-            .saturating_add(self.pending)
-    }
-}
-
-/// Tầng 2: trần cấp device dùng chung giữa các bộ vẽ cùng device (ADR 0014 9.5, chờ M-4). Một khoá
-/// lá: trần và số đã cấp đổi trong cùng vùng khoá (B-1: ngay sau mỗi lần cấp, `used ≤ cap`).
-#[derive(Clone)]
-pub(crate) struct DeviceLedger(Arc<Mutex<DeviceSnapshot>>);
-
-impl fmt::Debug for DeviceLedger {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("DeviceLedger")
-            .field(&self.snapshot())
-            .finish()
-    }
-}
-
-impl DeviceLedger {
-    /// Sổ device với trần `cap` byte.
-    pub(crate) fn new(cap: u64) -> Self {
-        Self(Arc::new(Mutex::new(DeviceSnapshot {
-            cap,
-            ..DeviceSnapshot::default()
-        })))
-    }
-
-    fn lock(&self) -> MutexGuard<'_, DeviceSnapshot> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Ảnh chụp số liệu.
-    pub(crate) fn snapshot(&self) -> DeviceSnapshot {
-        *self.lock()
-    }
-
-    /// Đổi trần, có hiệu lực ngay. Không thu hồi chỗ đã cấp: `used > cap` sau khi hạ trần là được
-    /// phép, và mọi lần cấp mới bị từ chối tới khi `used + b ≤ cap`.
-    pub(crate) fn set_cap(&self, cap: u64) {
-        self.lock().cap = cap;
-    }
-
-    fn try_open(&self, bytes: u64) -> bool {
-        let mut s = self.lock();
-        match s.used().checked_add(bytes) {
-            Some(total) if total <= s.cap => {
-                s.open += bytes;
-                true
-            }
-            _ => false,
-        }
-    }
-
-    fn refund(&self, bytes: u64) {
-        let mut s = self.lock();
-        s.open = s.open.saturating_sub(bytes);
-    }
-
-    fn commit(&self, bytes: u64) {
-        let mut s = self.lock();
-        s.open = s.open.saturating_sub(bytes);
-        s.held = s.held.saturating_add(bytes);
-    }
-
-    fn begin_release(&self, bytes: u64) {
-        let mut s = self.lock();
-        s.held = s.held.saturating_sub(bytes);
-        s.pending = s.pending.saturating_add(bytes);
-    }
-
-    fn complete(&self, bytes: u64) {
-        let mut s = self.lock();
-        s.pending = s.pending.saturating_sub(bytes);
-    }
-
-    fn wipe(&self, held: u64, pending: u64) {
-        let mut s = self.lock();
-        s.held = s.held.saturating_sub(held);
-        s.pending = s.pending.saturating_sub(pending);
-    }
-}
-
 struct LiveEntry {
     kind: ResourceKind,
     retention: Retention,
     gpu: u64,
-    tier2: u64,
     tier3: u64,
     /// Nhịp LRU của lần dùng cuối (đồng hồ logic của sổ, không phải thời gian).
     last_used: u64,
@@ -399,7 +302,6 @@ struct LiveEntry {
 
 struct PendingEntry {
     gpu: u64,
-    tier2: u64,
     last_submit: u64,
     /// `Some(id)`: mục bị đuổi, chủ chưa xác nhận đã thả đối tượng GPU; bảo trì không trả.
     awaiting_owner: Option<ResourceId>,
@@ -422,7 +324,6 @@ struct State {
     pending: Vec<PendingEntry>,
     pending_bytes: u64,
     entries: ResourceTable<LiveEntry>,
-    device: Option<DeviceLedger>,
     clock: u64,
     completed: u64,
     /// Thế hệ device: tăng khi xoá sổ vì mất device; grant của thế hệ cũ không commit được.
@@ -432,9 +333,8 @@ struct State {
     evicted: Vec<Eviction>,
 }
 
-/// Phần đã đặt ở tầng 2 và tầng 3 của một yêu cầu thành công.
+/// Phần đã đặt ở tầng 3 của một yêu cầu thành công.
 struct Parts {
-    tier2: u64,
     tier3: u64,
     epoch: u64,
 }
@@ -457,41 +357,21 @@ impl State {
             .is_some_and(|total| total <= self.budget.max_gpu_bytes)
     }
 
-    fn fits_device(&self, gpu: u64) -> bool {
-        self.device.as_ref().is_none_or(|device| {
-            let s = device.snapshot();
-            s.used()
-                .checked_add(gpu)
-                .is_some_and(|total| total <= s.cap)
-        })
-    }
-
-    /// Byte (GPU, tầng 2) của khoản chờ sẽ được trả mà không cần đuổi thêm: khoản bảo trì trả được
+    /// Byte GPU của khoản chờ sẽ được trả mà không cần đuổi thêm: khoản bảo trì trả được
     /// ngay, cộng khoản đã đuổi (GPU đã xong) chỉ còn chờ chủ xác nhận. Tính cả phần sau để lời thử
     /// lại trước khi chủ xác nhận không đuổi thêm mục nào.
-    fn freeable(&self) -> (u64, u64) {
+    fn freeable(&self) -> u64 {
         let completed = self.completed;
         self.pending
             .iter()
             .filter(|p| p.last_submit <= completed)
-            .fold((0, 0), |(gpu, tier2), p| {
-                (gpu.saturating_add(p.gpu), tier2.saturating_add(p.tier2))
-            })
+            .fold(0, |gpu, p| gpu.saturating_add(p.gpu))
     }
 
-    /// Phần còn thiếu ở tầng 1 và 2 cho `gpu` byte sau khi mọi khoản chờ đã xong được trả.
+    /// Phần còn thiếu ở trần cứng cho `gpu` byte sau khi mọi khoản chờ đã xong được trả.
     fn shortfall_after_maintenance(&self, gpu: u64) -> u128 {
-        let (free_gpu, free_tier2) = self.freeable();
-        let over = |used: u64, free: u64, cap: u64| {
-            (u128::from(used.saturating_sub(free)) + u128::from(gpu))
-                .saturating_sub(u128::from(cap))
-        };
-        let renderer = over(self.used(), free_gpu, self.budget.max_gpu_bytes);
-        let device = self.device.as_ref().map_or(0, |device| {
-            let s = device.snapshot();
-            over(s.used(), free_tier2, s.cap)
-        });
-        renderer.max(device)
+        (u128::from(self.used().saturating_sub(self.freeable())) + u128::from(gpu))
+            .saturating_sub(u128::from(self.budget.max_gpu_bytes))
     }
 
     /// Ứng viên của bước 1–3, theo thứ tự bước rồi LRU: mục Giữ lại, không bị lọc, GPU đã xong.
@@ -558,14 +438,10 @@ impl State {
         self.held_total -= entry.gpu;
         self.pending.push(PendingEntry {
             gpu: entry.gpu,
-            tier2: entry.tier2,
             last_submit: entry.last_submit.max(last_submit),
             awaiting_owner: evicted.then_some(id),
         });
         self.pending_bytes += entry.gpu;
-        if let Some(device) = &self.device {
-            device.begin_release(entry.tier2);
-        }
         if let Some(cache) = entry.retention.cache()
             && entry.tier3 > 0
         {
@@ -641,7 +517,7 @@ impl State {
             .checked_add(request.cpu_scratch)
             .filter(|total| *total <= self.budget.max_cpu_bytes)
             .ok_or(Refusal::RendererBudget)?;
-        if !(self.fits_renderer(gpu) && self.fits_device(gpu)) {
+        if !self.fits_renderer(gpu) {
             self.make_room(gpu, pins);
         }
         if !self.fits_renderer(gpu) {
@@ -650,25 +526,12 @@ impl State {
         // Tầng 1.
         self.reserved += gpu;
         self.cpu_reserved = cpu_total;
-        // Tầng 2.
-        let tier2 = match &self.device {
-            Some(device) if !device.try_open(gpu) => {
-                self.reserved -= gpu;
-                self.cpu_reserved -= request.cpu_scratch;
-                return Err(Refusal::DeviceBudget);
-            }
-            Some(_) => gpu,
-            None => 0,
-        };
         // Tầng 3.
         let tier3 = match request.retention.cache() {
             Some(cache) if gpu > 0 => {
                 if !self.reserve_soft(cache, gpu, pins) {
                     self.reserved -= gpu;
                     self.cpu_reserved -= request.cpu_scratch;
-                    if let Some(device) = &self.device {
-                        device.refund(tier2);
-                    }
                     return Err(Refusal::SoftQuota);
                 }
                 gpu
@@ -677,7 +540,6 @@ impl State {
         };
         self.open_grants += 1;
         Ok(Parts {
-            tier2,
             tier3,
             epoch: self.epoch,
         })
@@ -686,9 +548,6 @@ impl State {
     fn refund(&mut self, grant: &ResourceGrant) {
         self.reserved -= grant.gpu;
         self.cpu_reserved -= grant.cpu;
-        if let Some(device) = &self.device {
-            device.refund(grant.tier2);
-        }
         if let Some(cache) = grant.retention.cache()
             && grant.tier3 > 0
         {
@@ -710,7 +569,6 @@ impl State {
             kind: grant.kind,
             retention: grant.retention.clone(),
             gpu: grant.gpu,
-            tier2: grant.tier2,
             tier3: grant.tier3,
             last_used,
             last_submit: 0,
@@ -725,9 +583,6 @@ impl State {
         self.cpu_reserved -= grant.cpu;
         self.held[grant.kind.index()] += grant.gpu;
         self.held_total += grant.gpu;
-        if let Some(device) = &self.device {
-            device.commit(grant.tier2);
-        }
         self.open_grants -= 1;
         Ok(ResourceId { handle, epoch })
     }
@@ -751,19 +606,15 @@ impl State {
 
     fn maintain(&mut self) -> u64 {
         let completed = self.completed;
-        let (mut gpu, mut tier2) = (0u64, 0u64);
+        let mut gpu = 0u64;
         self.pending.retain(|p| {
             let done = p.freeable(completed);
             if done {
                 gpu += p.gpu;
-                tier2 += p.tier2;
             }
             !done
         });
         self.pending_bytes -= gpu;
-        if let Some(device) = &self.device {
-            device.complete(tier2);
-        }
         gpu
     }
 }
@@ -787,7 +638,7 @@ fn lock(shared: &Mutex<State>) -> MutexGuard<'_, State> {
 }
 
 impl ResourceLedger {
-    /// Sổ rỗng của bộ vẽ `renderer` với ngân sách `budget`, không có tầng 2.
+    /// Sổ rỗng của bộ vẽ `renderer` với ngân sách `budget`.
     pub(crate) fn new(renderer: u64, budget: ResourceBudget) -> Self {
         Self {
             shared: Arc::new(Mutex::new(State {
@@ -800,7 +651,6 @@ impl ResourceLedger {
                 pending: Vec::new(),
                 pending_bytes: 0,
                 entries: ResourceTable::new(renderer),
-                device: None,
                 clock: 0,
                 completed: 0,
                 epoch: 0,
@@ -809,13 +659,6 @@ impl ResourceLedger {
                 evicted: Vec::new(),
             })),
         }
-    }
-
-    /// Bật tầng 2 với sổ device `device` (chỉ khi M-4 được duyệt).
-    #[must_use]
-    pub(crate) fn with_device(self, device: DeviceLedger) -> Self {
-        lock(&self.shared).device = Some(device);
-        self
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -857,7 +700,6 @@ impl ResourceLedger {
             retention: request.retention,
             gpu: request.gpu,
             cpu: request.cpu_scratch,
-            tier2: parts.tier2,
             tier3: parts.tier3,
             epoch: parts.epoch,
             settled: false,
@@ -943,21 +785,15 @@ impl ResourceLedger {
     pub(crate) fn wipe_device_lost(&mut self) {
         let mut s = self.state();
         let handles: Vec<RawHandle> = s.entries.iter().map(|(handle, _)| handle).collect();
-        let mut tier2_held = 0u64;
         for handle in handles {
             if let Ok(removed) = s.entries.remove(handle) {
                 let entry = removed.value;
-                tier2_held += entry.tier2;
                 if let Some(cache) = entry.retention.cache()
                     && entry.tier3 > 0
                 {
                     cache.0.release(entry.tier3);
                 }
             }
-        }
-        let tier2_pending: u64 = s.pending.iter().map(|p| p.tier2).sum();
-        if let Some(device) = &s.device {
-            device.wipe(tier2_held, tier2_pending);
         }
         s.held = [0; KIND_COUNT];
         s.held_total = 0;
@@ -1011,8 +847,8 @@ impl ResourceLedger {
     }
 }
 
-/// Chỗ đã cấp ở cả ba tầng cho một yêu cầu. [`commit`](Self::commit) sau khi tạo tài nguyên thành
-/// công; bị thả mà chưa commit (tạo thất bại, panic khi unwind) thì hoàn trả cả ba tầng.
+/// Chỗ đã cấp ở mọi tầng cho một yêu cầu. [`commit`](Self::commit) sau khi tạo tài nguyên thành
+/// công; bị thả mà chưa commit (tạo thất bại, panic khi unwind) thì hoàn trả mọi tầng.
 #[must_use = "dropping a grant refunds it; commit it once the resource exists"]
 pub(crate) struct ResourceGrant {
     shared: Arc<Mutex<State>>,
@@ -1020,7 +856,6 @@ pub(crate) struct ResourceGrant {
     retention: Retention,
     gpu: u64,
     cpu: u64,
-    tier2: u64,
     tier3: u64,
     epoch: u64,
     settled: bool,
@@ -1032,7 +867,6 @@ impl fmt::Debug for ResourceGrant {
             .field("kind", &self.kind)
             .field("gpu", &self.gpu)
             .field("cpu", &self.cpu)
-            .field("tier2", &self.tier2)
             .field("tier3", &self.tier3)
             .finish_non_exhaustive()
     }
@@ -1049,9 +883,9 @@ impl ResourceGrant {
         self.cpu
     }
 
-    /// Phần đã đặt ở tầng 2 và tầng 3.
-    pub(crate) fn tiers(&self) -> (u64, u64) {
-        (self.tier2, self.tier3)
+    /// Phần đã đặt ở tầng 3 (hạn mức mềm).
+    pub(crate) fn soft_quota_bytes(&self) -> u64 {
+        self.tier3
     }
 
     /// Trả phần CPU tạm sớm (bộ đệm tạm đã thả), giữ phần GPU tới khi commit.
@@ -1062,7 +896,7 @@ impl ResourceGrant {
         }
     }
 
-    /// Xác nhận: tầng 1 `reserved → held`, tầng 2 xác nhận, tầng 3 giữ nguyên; CPU tạm trả. Trả id
+    /// Xác nhận: tầng 1 `reserved → held`, tầng 3 giữ nguyên; CPU tạm trả. Trả id
     /// của tài nguyên trong sổ. Device đã mất kể từ lúc cấp ⇒ hoàn trả và `Err(Device)`.
     pub(crate) fn commit(mut self) -> Result<ResourceId, Error> {
         self.settled = true;

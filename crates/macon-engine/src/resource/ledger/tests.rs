@@ -64,14 +64,12 @@ struct MEntry {
     kind: ResourceKind,
     cache: Option<usize>,
     gpu: u64,
-    tier2: u64,
     last_used: u64,
     last_submit: u64,
 }
 
 struct MPending {
     gpu: u64,
-    tier2: u64,
     last_submit: u64,
     /// Mục bị đuổi mà chủ chưa xác nhận đã thả.
     awaiting_owner: Option<ResourceId>,
@@ -83,7 +81,6 @@ struct MGrant {
     cache: Option<usize>,
     gpu: u64,
     cpu: u64,
-    tier2: u64,
     tier3: u64,
     epoch: u64,
 }
@@ -98,7 +95,6 @@ struct Model {
     clock: u64,
     completed: u64,
     epoch: u64,
-    device_cap: Option<u64>,
     links: Vec<CacheLink>,
     evictions: u64,
     evicted: Vec<Eviction>,
@@ -117,18 +113,11 @@ impl Model {
     fn used(&self) -> u64 {
         self.held() + self.reserved() + self.pending_bytes()
     }
-    fn device_used(&self) -> u64 {
-        self.grants.iter().map(|g| g.tier2).sum::<u64>()
-            + self.entries.iter().map(|e| e.tier2).sum::<u64>()
-            + self.pending.iter().map(|p| p.tier2).sum::<u64>()
-    }
-
     fn evict(&mut self, id: ResourceId, step: EvictionStep) -> u64 {
         let at = self.entries.iter().position(|e| e.id == id).expect("live");
         let e = self.entries.remove(at);
         self.pending.push(MPending {
             gpu: e.gpu,
-            tier2: e.tier2,
             last_submit: e.last_submit,
             awaiting_owner: Some(id),
         });
@@ -179,11 +168,7 @@ impl Model {
         if cpu_used + cpu > self.budget.max_cpu_bytes {
             return Err(Refusal::RendererBudget);
         }
-        let fits = |m: &Self| {
-            m.used() + gpu <= m.budget.max_gpu_bytes
-                && m.device_cap.is_none_or(|cap| m.device_used() + gpu <= cap)
-        };
-        if !fits(&*self) {
+        if self.used() + gpu > self.budget.max_gpu_bytes {
             // Byte sẽ về mà không cần đuổi thêm: khoản chờ GPU đã xong, kể cả khoản chỉ còn chờ chủ.
             let done: Vec<&MPending> = self
                 .pending
@@ -191,12 +176,7 @@ impl Model {
                 .filter(|p| p.last_submit <= self.completed)
                 .collect();
             let free_gpu: u64 = done.iter().map(|p| p.gpu).sum();
-            let free_tier2: u64 = done.iter().map(|p| p.tier2).sum();
-            let renderer = (self.used() - free_gpu + gpu).saturating_sub(self.budget.max_gpu_bytes);
-            let device = self.device_cap.map_or(0, |cap| {
-                (self.device_used() - free_tier2 + gpu).saturating_sub(cap)
-            });
-            let mut need = renderer.max(device);
+            let mut need = (self.used() - free_gpu + gpu).saturating_sub(self.budget.max_gpu_bytes);
             if need > 0 {
                 let mut candidates: Vec<(EvictionStep, u64, ResourceId, u64)> = self
                     .entries
@@ -223,12 +203,6 @@ impl Model {
         }
         if self.used() + gpu > self.budget.max_gpu_bytes {
             return Err(Refusal::RendererBudget);
-        }
-        if self
-            .device_cap
-            .is_some_and(|cap| self.device_used() + gpu > cap)
-        {
-            return Err(Refusal::DeviceBudget);
         }
         let tier3 = match cache {
             Some(c) if gpu > 0 => {
@@ -263,7 +237,6 @@ impl Model {
             cache,
             gpu,
             cpu,
-            tier2: if self.device_cap.is_some() { gpu } else { 0 },
             tier3,
             epoch: self.epoch,
         });
@@ -291,7 +264,6 @@ impl Model {
             kind: grant.kind,
             cache: grant.cache,
             gpu: grant.gpu,
-            tier2: grant.tier2,
             last_used: self.clock,
             last_submit: 0,
         });
@@ -303,7 +275,6 @@ impl Model {
         let e = self.entries.remove(at);
         self.pending.push(MPending {
             gpu: e.gpu,
-            tier2: e.tier2,
             last_submit: e.last_submit.max(submit),
             awaiting_owner: None,
         });
@@ -371,7 +342,6 @@ struct Harness {
     mem: MemoryLedger,
     model_mem: MemoryLedger,
     caches: Vec<EngineCache>,
-    device: Option<DeviceLedger>,
     submit: u64,
     objects: Vec<Object>,
     /// Mục bị đuổi chủ đã nhận qua `take_evictions` nhưng chưa thả.
@@ -381,7 +351,7 @@ struct Harness {
 const CACHES: usize = 3;
 
 impl Harness {
-    fn new(budget: ResourceBudget, device_cap: Option<u64>) -> Self {
+    fn new(budget: ResourceBudget) -> Self {
         let mem = MemoryLedger::new();
         let model_mem = MemoryLedger::new();
         let caches = (0..CACHES as u64)
@@ -390,13 +360,8 @@ impl Harness {
         let links = (0..CACHES as u64)
             .map(|i| register(&model_mem, i))
             .collect();
-        let device = device_cap.map(DeviceLedger::new);
-        let mut ledger = ResourceLedger::new(next_renderer_id(), budget);
-        if let Some(device) = &device {
-            ledger = ledger.with_device(device.clone());
-        }
         Self {
-            ledger,
+            ledger: ResourceLedger::new(next_renderer_id(), budget),
             grants: Vec::new(),
             model: Model {
                 budget,
@@ -407,7 +372,6 @@ impl Harness {
                 clock: 0,
                 completed: 0,
                 epoch: 0,
-                device_cap,
                 links,
                 evictions: 0,
                 evicted: Vec::new(),
@@ -415,7 +379,6 @@ impl Harness {
             mem,
             model_mem,
             caches,
-            device,
             submit: 0,
             objects: Vec::new(),
             owner_evicted: Vec::new(),
@@ -571,26 +534,6 @@ impl Harness {
                 .sum();
             assert_eq!(real.0, live + open, "{context}: L2c cache {c}");
         }
-        // Tầng 2.
-        if let Some(device) = &self.device {
-            let d = device.snapshot();
-            assert_eq!(
-                d.open,
-                m.grants.iter().map(|g| g.tier2).sum::<u64>(),
-                "{context}: dev open"
-            );
-            assert_eq!(
-                d.held,
-                m.entries.iter().map(|e| e.tier2).sum::<u64>(),
-                "{context}: dev held"
-            );
-            assert_eq!(
-                d.pending,
-                m.pending.iter().map(|p| p.tier2).sum::<u64>(),
-                "{context}: dev pending"
-            );
-            assert_eq!(d.used(), m.device_used(), "{context}: dev used");
-        }
         // L3.
         if self.grants.is_empty() {
             assert_eq!((s.reserved, s.cpu_reserved), (0, 0), "{context}: L3");
@@ -610,7 +553,7 @@ impl Harness {
         let grants_before: Vec<(u64, u64, u64)> = self
             .grants
             .iter()
-            .map(|g| (g.gpu_bytes(), g.cpu_scratch_bytes(), g.tiers().1))
+            .map(|g| (g.gpu_bytes(), g.cpu_scratch_bytes(), g.soft_quota_bytes()))
             .collect();
         let request =
             ReserveRequest::new(kind, self.retention(cache, explicit), gpu).with_cpu_scratch(cpu);
@@ -627,10 +570,6 @@ impl Harness {
             Ok(grant) => {
                 // L1: ngay sau một lần cấp thành công.
                 assert!(after.used <= after.budget.max_gpu_bytes, "L1");
-                if let Some(device) = &self.device {
-                    let d = device.snapshot();
-                    assert!(d.used() <= d.cap, "B-1");
-                }
                 assert_eq!(
                     after.reserved,
                     before.reserved + gpu,
@@ -651,7 +590,7 @@ impl Harness {
             .grants
             .iter()
             .take(grants_before.len())
-            .map(|g| (g.gpu_bytes(), g.cpu_scratch_bytes(), g.tiers().1))
+            .map(|g| (g.gpu_bytes(), g.cpu_scratch_bytes(), g.soft_quota_bytes()))
             .collect();
         assert_eq!(grants_after, grants_before, "other grants untouched");
         expected
@@ -700,11 +639,10 @@ fn random_budget(rng: &mut Rng) -> ResourceBudget {
     ResourceBudget::new((32 + rng.below(129)) * MIB, (4 + rng.below(29)) * MIB)
 }
 
-fn run_model(seed: u64, steps: usize, device: bool) {
+fn run_model(seed: u64, steps: usize) {
     let mut rng = Rng::new(seed);
     let budget = random_budget(&mut rng);
-    let device_cap = device.then(|| (48 + rng.below(113)) * MIB);
-    let mut h = Harness::new(budget, device_cap);
+    let mut h = Harness::new(budget);
     for step in 0..steps {
         let live = h.live_ids();
         let pins: HashSet<ResourceId> = live.iter().copied().filter(|_| rng.chance(30)).collect();
@@ -817,13 +755,6 @@ fn run_model(seed: u64, steps: usize, device: bool) {
                 // Mất device: mọi đối tượng GPU của device đó chết cùng nó.
                 h.objects.clear();
             }
-            98 => {
-                if let (Some(device), Some(_)) = (&h.device, h.model.device_cap) {
-                    let cap = (32 + rng.below(129)) * MIB;
-                    device.set_cap(cap);
-                    h.model.device_cap = Some(cap);
-                }
-            }
             // Chủ thả một mục bị đuổi rồi xác nhận (hoặc mọi mục, 30%).
             99..=109 if !h.owner_evicted.is_empty() => {
                 if rng.chance(30) {
@@ -863,16 +794,9 @@ fn run_model(seed: u64, steps: usize, device: bool) {
 }
 
 #[test]
-fn reference_model_without_device_tier() {
-    for seed in [1, 2, 3, 0xDEAD_BEEF, 0x5EED_0015] {
-        run_model(seed, 4_000, false);
-    }
-}
-
-#[test]
-fn reference_model_with_device_tier() {
-    for seed in [7, 11, 0xC0FF_EE00] {
-        run_model(seed, 4_000, true);
+fn reference_model() {
+    for seed in [1, 2, 3, 7, 11, 0xDEAD_BEEF, 0x5EED_0015, 0xC0FF_EE00] {
+        run_model(seed, 4_000);
     }
 }
 
@@ -1172,13 +1096,12 @@ fn one_request_fails_after_eviction_while_other_grants_stay_open() {
 }
 
 #[test]
-fn tier3_refusal_refunds_tiers_one_and_two_in_the_same_call() {
+fn tier3_refusal_refunds_tier_one_in_the_same_call() {
     let mem = MemoryLedger::new();
     let cache = engine_cache(&mem, 0);
-    let device = DeviceLedger::new(1 << 40);
-    let mut l = ledger(1 << 40, 1 << 40).with_device(device.clone());
+    let mut l = ledger(1 << 40, 1 << 40);
     let quota = cache.quota();
-    let before = (l.snapshot(), device.snapshot(), cache_held(&mem, 0));
+    let before = (l.snapshot(), cache_held(&mem, 0));
     let refused = l.try_reserve(
         request(
             ResourceKind::LayerCache,
@@ -1189,10 +1112,9 @@ fn tier3_refusal_refunds_tiers_one_and_two_in_the_same_call() {
         &NoPins,
     );
     assert_eq!(refused.err(), Some(Refusal::SoftQuota));
-    let after = (l.snapshot(), device.snapshot(), cache_held(&mem, 0));
+    let after = (l.snapshot(), cache_held(&mem, 0));
     assert_eq!(after.0, before.0, "tier 1 refunded");
-    assert_eq!(after.1, before.1, "tier 2 refunded");
-    assert_eq!(after.2.0, before.2.0, "tier 3 holds nothing");
+    assert_eq!(after.1.0, before.1.0, "tier 3 holds nothing");
 }
 
 #[test]
@@ -1208,42 +1130,6 @@ fn frame_group_never_touches_the_memory_ledger() {
     l.begin_release(id, 0).expect("live");
     l.begin_release(explicit, 0).expect("live");
     assert_eq!(cache_held(&mem, 0), (0, 0));
-}
-
-#[test]
-fn device_tier_keeps_b1_and_refuses_after_the_cap_is_lowered() {
-    let device = DeviceLedger::new(100);
-    let mut a = ledger(1000, 1000).with_device(device.clone());
-    let mut b = ledger(1000, 1000).with_device(device.clone());
-    let ga = a.try_reserve(frame(60), &NoPins).expect("a");
-    assert_eq!(
-        b.try_reserve(frame(41), &NoPins).err(),
-        Some(Refusal::DeviceBudget)
-    );
-    assert_eq!(b.reserved(), 0, "tier 1 refunded after the device refused");
-    let gb = b
-        .try_reserve(frame(40), &NoPins)
-        .expect("b fills the device");
-    assert_eq!(device.snapshot().used(), 100);
-    let ida = ga.commit().expect("commit");
-    device.set_cap(50);
-    // Hạ trần: không thu hồi, used > cap được phép; mọi cấp mới bị từ chối.
-    assert_eq!(device.snapshot().used(), 100);
-    assert_eq!(
-        a.try_reserve(frame(0), &NoPins).err(),
-        Some(Refusal::DeviceBudget)
-    );
-    drop(gb);
-    a.begin_release(ida, 0).expect("live");
-    assert_eq!(device.snapshot().pending, 60);
-    a.maintain();
-    assert_eq!(
-        device.snapshot(),
-        DeviceSnapshot {
-            cap: 50,
-            ..DeviceSnapshot::default()
-        }
-    );
 }
 
 #[test]
