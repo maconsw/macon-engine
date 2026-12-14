@@ -11,9 +11,10 @@
 //! - **Hợp đồng của `make`.** `make` trả `Err` (mất device thấy ngay trước khi tạo) trước khi có
 //!   đối tượng nào; nếu panic sau khi đã tạo đối tượng, đối tượng là biến cục bộ nên bị thả khi
 //!   unwind, trước mọi lần submit (lần ghi chưa xảy ra; scope bị thả cũng tự pop).
-//! - **Không bản sao tay cầm GPU ngoài kho.** `GpuTexture` không `Clone`, trường riêng của module này;
-//!   `prepare` của cập nhật chỉ bắt `GpuHealth`. Test `the_store_never_copies_a_gpu_handle` kiểm mã
-//!   nguồn của tệp này không gọi `clone` nào ngoài `Arc::clone`.
+//! - **Không bản sao tay cầm GPU ngoài kho.** `wgpu::Texture` chỉ nằm trong `GpuTexture`, kín trong
+//!   module con `sealed` (trường riêng, không trả tay cầm ngoài `cfg(test)`); `GpuTexture` không
+//!   `Clone`, kiểm lúc biên dịch. `prepare` của cập nhật chỉ bắt `GpuHealth`. Giới hạn: xem
+//!   `GpuTexture` (Codex wpt2-r2 #6).
 //! - **Byte.** `bytes` = `used` của sổ: texture sống, texture chờ kết quả tạo, texture đã huỷ mà GPU có
 //!   thể chưa xong. Huỷ nộp phiếu với mốc "lần GPU rảnh kế tiếp"; `gpu_idle` (sau khi bộ vẽ đã chờ GPU
 //!   xong mọi việc) báo mốc đó cho sổ. Tạo bị từ chối vì ngân sách khi còn byte chờ trả thì kho chờ
@@ -60,9 +61,6 @@ const USAGE: wgpu::TextureUsages =
 const USAGE: wgpu::TextureUsages = wgpu::TextureUsages::TEXTURE_BINDING
     .union(wgpu::TextureUsages::COPY_DST)
     .union(wgpu::TextureUsages::COPY_SRC);
-
-/// Phần GPU của một texture. Chỉ kho giữ: không `Clone`, trường riêng.
-pub(crate) struct GpuTexture(wgpu::Texture);
 
 /// Kết quả công bố ở một lần vẽ: các lần chuyển trạng thái (sự kiện của WP-T3) và bản ghi damage do
 /// tài nguyên (bên vẽ ảnh của WP-IMG cộng biên các quad dùng texture trong đó).
@@ -252,10 +250,10 @@ impl TextureStore {
                 // Bước cuối có thể lỗi (hết hạn chờ GPU): chưa có đối tượng GPU nào.
                 waited = make_room_for_upload(device, queue, upload, incoming)?;
                 let (texture, errors) =
-                    with_frame_scopes(device, || make(device, queue, size, bytes));
+                    with_frame_scopes(device, || GpuTexture::make(device, queue, size, bytes));
                 *upload += incoming;
                 scope = Some(errors);
-                Ok(GpuTexture(texture))
+                Ok(texture)
             })?;
         if waited {
             self.note_idle();
@@ -305,7 +303,7 @@ impl TextureStore {
                 }
                 *upload += incoming;
                 let ((), errors) =
-                    with_frame_scopes(device, || write(device, queue, &gpu.0, region, bytes));
+                    with_frame_scopes(device, || gpu.write(device, queue, region, bytes));
                 scope = Some(errors);
             },
         )?;
@@ -398,7 +396,7 @@ impl TextureStore {
     /// Phần GPU của `texture` (chỉ test: đọc ngược nội dung).
     #[cfg(test)]
     pub(crate) fn gpu_texture(&self, texture: TextureHandle) -> Result<&wgpu::Texture, Error> {
-        self.textures.gpu(texture).map(|gpu| &gpu.0)
+        self.textures.gpu(texture).map(GpuTexture::texture)
     }
 
     /// Trạng thái của `texture` (chỉ test; công khai ở WP-T3).
@@ -456,59 +454,99 @@ fn layout(width: u32, height: u32) -> wgpu::TexelCopyBufferLayout {
     }
 }
 
-/// Tạo texture `size` rồi ghi `bytes` (premultiplied) vào. Chạy trong error scope của lần tạo.
-fn make(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    size: (u32, u32),
-    bytes: &[u8],
-) -> wgpu::Texture {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("app texture"),
-        size: extent(size),
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: TEXTURE_FORMAT,
-        usage: USAGE,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    });
-    fault::hit(fault::Point::Make, device);
-    queue.write_texture(
-        texture.as_image_copy(),
-        bytes,
-        layout(size.0, size.1),
-        extent(size),
-    );
-    texture
+/// Phần GPU của một texture, **kín** trong module con này (Codex wpt2-r2 #6).
+///
+/// `wgpu::Texture` là `Clone` (đếm tham chiếu), nên không kiểu nào chặn được bản sao của chính nó.
+/// Thay vào đó: trường của `GpuTexture` riêng của module con, và ngoài `cfg(test)` không phương thức
+/// nào trả `&wgpu::Texture`; phần còn lại của crate (kể cả phần còn lại của tệp này) chỉ tạo, ghi và
+/// thả nó, không cầm được tay cầm GPU để chép. `GpuTexture` không `Clone` (nên không `Copy`): kiểm
+/// lúc biên dịch ngay dưới. Giới hạn: bên trong module con (`make`, `write`), `self.0.clone()` vẫn
+/// biên dịch được; phần đó giữ bằng review.
+mod sealed {
+    use super::{PixelRegion, TEXTURE_FORMAT, USAGE, extent, fault, layout};
+
+    /// Phần GPU của một texture. Chỉ kho giữ.
+    pub(super) struct GpuTexture(wgpu::Texture);
+
+    // Kiểm lúc biên dịch rằng `GpuTexture` không `Clone` (cách của `assert_not_impl_any!` trong
+    // crate `static_assertions`): nếu nó `Clone`, cả hai impl cùng khớp, tham số `_` mơ hồ và crate
+    // không biên dịch.
+    const _: fn() = || {
+        trait AmbiguousIfClone<A> {
+            fn some_item() {}
+        }
+        impl<T: ?Sized> AmbiguousIfClone<()> for T {}
+        #[allow(dead_code)]
+        struct IsClone;
+        impl<T: ?Sized + Clone> AmbiguousIfClone<IsClone> for T {}
+        let _ = <GpuTexture as AmbiguousIfClone<_>>::some_item;
+    };
+
+    impl GpuTexture {
+        /// Tạo texture `size` rồi ghi `bytes` (premultiplied) vào. Người gọi chạy nó trong error
+        /// scope của lần tạo.
+        pub(super) fn make(
+            device: &wgpu::Device,
+            queue: &wgpu::Queue,
+            size: (u32, u32),
+            bytes: &[u8],
+        ) -> Self {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("app texture"),
+                size: extent(size),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: TEXTURE_FORMAT,
+                usage: USAGE,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            fault::hit(fault::Point::Make, device);
+            queue.write_texture(
+                texture.as_image_copy(),
+                bytes,
+                layout(size.0, size.1),
+                extent(size),
+            );
+            Self(texture)
+        }
+
+        /// Ghi `bytes` vào vùng `region`. Người gọi chạy nó trong error scope của cập nhật.
+        pub(super) fn write(
+            &self,
+            device: &wgpu::Device,
+            queue: &wgpu::Queue,
+            region: PixelRegion,
+            bytes: &[u8],
+        ) {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.0,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: region.x,
+                        y: region.y,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                bytes,
+                layout(region.width, region.height),
+                extent((region.width, region.height)),
+            );
+            fault::hit(fault::Point::ApplyAfterWrite, device);
+        }
+
+        /// `wgpu::Texture` bên trong (chỉ test: đọc ngược nội dung).
+        #[cfg(test)]
+        pub(super) fn texture(&self) -> &wgpu::Texture {
+            &self.0
+        }
+    }
 }
 
-/// Ghi `bytes` vào vùng `region` của `texture`. Chạy trong error scope của cập nhật.
-fn write(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    texture: &wgpu::Texture,
-    region: PixelRegion,
-    bytes: &[u8],
-) {
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture,
-            mip_level: 0,
-            origin: wgpu::Origin3d {
-                x: region.x,
-                y: region.y,
-                z: 0,
-            },
-            aspect: wgpu::TextureAspect::All,
-        },
-        bytes,
-        layout(region.width, region.height),
-        extent((region.width, region.height)),
-    );
-    fault::hit(fault::Point::ApplyAfterWrite, device);
-}
+use sealed::GpuTexture;
 
 /// Byte mà một lần `write_texture` vùng `size` chép vào staging của wgpu (RGBA8, hàng liền).
 fn upload_bytes((width, height): (u32, u32)) -> u64 {
@@ -729,35 +767,5 @@ mod tests {
         }
         store.gpu_idle();
         assert_eq!(store.bytes(), 0);
-    }
-
-    /// Tiêu chí (b) của `changes/WP-T1.md` mục 8: kiểu không chặn được bản sao `wgpu::Texture`
-    /// (`Clone`), nên kiểm mã nguồn phần không-test của tệp này: không lời gọi `clone` nào ngoài
-    /// `Arc::clone` (bản sao `GpuHealth`), và `GpuTexture` không derive gì.
-    #[test]
-    fn the_store_never_copies_a_gpu_handle() {
-        let source = include_str!("textures.rs");
-        // `concat!` để chính dòng này không khớp.
-        let end = source
-            .find(concat!("mod ", "tests {"))
-            .expect("the test module");
-        let code = &source[..end];
-        for (n, line) in code.lines().enumerate() {
-            let code_part = line.split("//").next().unwrap_or("");
-            let clones = code_part.matches("clone(").count();
-            let allowed = code_part.matches("Arc::clone(").count();
-            assert_eq!(clones, allowed, "line {}: {line}", n + 1);
-        }
-        let lines: Vec<&str> = code.lines().collect();
-        let at = lines
-            .iter()
-            .position(|l| l.starts_with("pub(crate) struct GpuTexture("))
-            .expect("GpuTexture is declared");
-        assert!(
-            lines[at.saturating_sub(3)..at]
-                .iter()
-                .all(|l| !l.contains("derive")),
-            "GpuTexture must not derive anything (no Clone)"
-        );
     }
 }
