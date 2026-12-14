@@ -374,6 +374,14 @@ chạy hỏng ngay trước đó lúc 06:06 ghi 5,8). 10 000 segment, ms, min–
   (cả trên `main`) ở `glyph_cache_entries` (9 thay vì 10, font hệ thống). Assert `viewports_skipped` đã
   tách khỏi nó sang test riêng không có chữ `nested_viewport_is_counted_once_per_frame`
   (`tests/resource_snapshot.rs`).
+- home1, sau sửa Codex e-d1-r3 (HEAD `bba9778`), cùng lệnh gate trên: xanh (`REMOTE_EXIT=0`); lib 549 qua,
+  5 bỏ qua (`#[ignore]`); 37 dòng `test result: ok`, không có `FAILED`, `panicked`, `SKIPPED` hay `HANG`;
+  ranh giới OK. Cục bộ: `python tools/generate_codemap.py --check` khớp. Test mới của vòng này đã chạy
+  riêng trên home1 (lavapipe): `offscreen_atlas_retry_counts_duplicate_keys_once` (và đỏ trên mã cũ:
+  4 thay vì 2), `offscreen_segments_deeper_than_the_cap_are_skipped_and_counted`,
+  `offscreen_segment_depth_fits_a_one_mib_stack` (debug và release),
+  `deep_lists_drop_compare_and_scan_without_recursion`, các test watchdog của `gpu::lock`. Ví dụ
+  `runtime_headless` KHÔNG chạy lại ở vòng này (golden trong lượt test workspace vẫn xanh).
 - home1, `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- offscreen_`: xanh, gồm
   `offscreen_damage_covers_changed_pixels`, `offscreen_damage_dropped_primitives_force_full_frames`,
   `offscreen_segments_render_like_flat_list`, `offscreen_profile_off_computes_no_damage_geometry`.
