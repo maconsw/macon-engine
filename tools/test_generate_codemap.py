@@ -588,6 +588,22 @@ class CheckMode(unittest.TestCase):
             self.assertEqual(code, 2, text)
             self.assertIn("CODEMAP.json", text)
 
+    def test_out_pointing_at_the_json_path_is_error_2_and_writes_nothing(self):
+        # hồi quy Codex codemap-r1: `--out map.json` từng cho JSON ghi đè Markdown và thoát 0
+        with tempfile.TemporaryDirectory() as d:
+            make(d, BASE)
+            for name in ("map.json", "nested/map.json"):
+                out = Path(d) / name
+                for extra in ((), ("--check",)):
+                    with self.subTest(name=name, extra=extra):
+                        code, text = self.run_cli(d, "--out", str(out), *extra)
+                        self.assertEqual(code, 2, text)
+                        self.assertIn("trùng đường dẫn JSON", text)
+                        self.assertFalse(out.exists())
+            code, text = self.run_cli(d, "--out", str(Path(d) / "map.md"))
+            self.assertEqual(code, 0, text)
+            self.assertTrue((Path(d) / "map.md").is_file() and (Path(d) / "map.json").is_file())
+
     def test_wrong_root_is_error_2_with_message(self):
         with tempfile.TemporaryDirectory() as d:
             code, text = self.run_cli(d)

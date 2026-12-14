@@ -29,7 +29,8 @@ thấy (trừ `$crate::x` viết sẵn); `use crate::x::*` tính là cạnh tớ
 
 Dùng:  python tools/generate_codemap.py [--root .] [--out docs/CODEMAP.md]       # ghi .md và .json cùng tên
        python tools/generate_codemap.py --check                                  # so cả hai với tệp đã commit
-Thoát 0 nếu ghi xong / khớp, 1 nếu --check lệch, 2 nếu không chạy được (thiếu src, thiếu tệp khi --check).
+Thoát 0 nếu ghi xong / khớp, 1 nếu --check lệch, 2 nếu không chạy được (thiếu src, thiếu tệp khi --check, `--out`
+trùng đường dẫn JSON, vd. `--out map.json`: kiểm trước khi đọc hay ghi).
 """
 import argparse
 import difflib
@@ -498,6 +499,16 @@ def json_drift_report(committed, fresh, label="docs/CODEMAP.json"):
     return "\n".join(lines + [""] + _diff_tail(committed, fresh, label))
 
 
+def _same_path(a, b):
+    """Hai đường dẫn cùng trỏ một tệp (so tuyệt đối, chuẩn hoá hoa/thường theo hệ điều hành, theo symlink)."""
+    if os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b)):
+        return True
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=".", help="thư mục gốc repo (chứa crates/)")
@@ -510,6 +521,12 @@ def main(argv=None):
     root = Path(args.root)
     out_md = Path(args.out) if args.out else root / DEFAULT_OUT
     out_json = out_md.with_suffix(".json")
+    if _same_path(out_md, out_json):  # vd. `--out map.json`: JSON sẽ ghi đè Markdown
+        print(
+            f"Không chạy được: --out {out_md.as_posix()} trùng đường dẫn JSON {out_json.as_posix()}; "
+            "chọn tệp Markdown (vd. đuôi .md).", file=sys.stderr,
+        )
+        return 2
     try:
         md, js = render_all(root)
     except FileNotFoundError as e:
