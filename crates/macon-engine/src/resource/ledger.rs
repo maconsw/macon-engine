@@ -670,9 +670,16 @@ impl State {
     }
 
     /// Id các mục mà `request` **có thể** đuổi (bước 1 của mục "Không gọi mã của người gọi khi giữ
-    /// khoá"): mục Giữ lại của thang nếu trần cứng đang thiếu, và mục của cache của `request` nếu nó
-    /// có tầng 3. Rỗng khi yêu cầu chắc chắn bị từ chối trước mọi việc đuổi (CPU tạm, bảng đầy) hoặc
-    /// chắc chắn không cần đuổi; khi đó bộ lọc không được gọi. Không gọi bộ lọc.
+    /// khoá"): mục Giữ lại của thang nếu trần cứng đang thiếu (`fits_renderer`, cùng phép so của
+    /// `reserve_bytes`), và mục của cache của `request` nếu tầng 3 đang thiếu (`EngineCache` hỏi
+    /// `MemoryLedger` bằng **cùng** phép tính của `try_reserve`: hạn mức của cache trên `held` L2c,
+    /// tức `held_cache_bytes`, và trần của loại). Rỗng khi yêu cầu chắc chắn bị từ chối trước mọi
+    /// việc đuổi (CPU tạm, bảng đầy) hoặc không cần đuổi; khi đó bộ lọc không được gọi (Codex
+    /// wp-t1-r6 #4). Không gọi bộ lọc.
+    ///
+    /// Đo ở bước (1); trạng thái có thể đổi ở bước (2) (bộ lọc tái nhập, cache khác). Nếu ở bước
+    /// (3) cần đuổi mà bước (1) không thấy, tập được phép rỗng nên không đuổi gì và yêu cầu bị từ
+    /// chối: sai về phía an toàn, như mục mới commit trong bước (2).
     fn evictable_ids(&self, request: &ReserveRequest) -> Vec<ResourceId> {
         let cpu_refused = self
             .cpu_reserved
@@ -682,7 +689,10 @@ impl State {
             return Vec::new();
         }
         let ladder = !self.fits_renderer(request.gpu);
-        let soft = request.retention.cache().filter(|_| request.gpu > 0);
+        let soft = request
+            .retention
+            .cache()
+            .filter(|cache| request.gpu > 0 && !cache.0.would_grant(request.gpu));
         if !ladder && soft.is_none() {
             return Vec::new();
         }

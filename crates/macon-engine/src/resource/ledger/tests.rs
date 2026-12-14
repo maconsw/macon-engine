@@ -1635,6 +1635,103 @@ fn trim_evicts_lru_unpinned_entries_down_to_the_quota() {
     assert_eq!(cache_held(&mem, 0).0, 16 * MIB);
 }
 
+/// Codex wp-t1-r6 #4: bộ lọc (mã của người gọi, có thể có tác dụng phụ) **không** được gọi khi yêu
+/// cầu Giữ lại vừa cả trần cứng lẫn hạn mức mềm; được gọi khi phải đuổi.
+#[test]
+fn the_filter_is_called_only_when_an_eviction_may_be_needed() {
+    let mut mem = MemoryLedger::new();
+    let cache = engine_cache(&mem, 0);
+    mem.set_memory_profile(MemoryProfile::LowMemory); // GpuLayer 16 MiB.
+    assert_eq!(cache.quota(), 16 * MIB);
+    let mut l = ledger(64 * MIB, MIB);
+    let layer = |gpu| {
+        request(
+            ResourceKind::LayerCache,
+            Retention::Retained(cache.clone()),
+            gpu,
+        )
+    };
+    let old = commit(&mut l, layer(4 * MIB));
+    let calls = std::cell::Cell::new(0u32);
+    let counting = |_: ResourceId| {
+        calls.set(calls.get() + 1);
+        true
+    };
+    // 4 + 4 ≤ 16 và ≤ 64: không cần đuổi.
+    let open = l.try_reserve(layer(4 * MIB), &counting).expect("fits");
+    assert_eq!(calls.get(), 0, "room in the GPU budget and in the quota");
+    // Đúng biên hạn mức: 4 + 4 + 8 = 16.
+    let exact = l.try_reserve(layer(8 * MIB), &counting).expect("fits");
+    assert_eq!(calls.get(), 0, "exactly the quota");
+    drop(exact);
+    // 4 + 4 + 9 > 16: phải đuổi `old`.
+    let _grant = l
+        .try_reserve(layer(9 * MIB), &counting)
+        .expect("evicts old");
+    assert!(calls.get() >= 1, "the quota is short: the filter is asked");
+    assert_eq!(
+        release_evicted(&mut l),
+        vec![(old, EvictionStep::SoftQuota)]
+    );
+    drop(open);
+    // Trần cứng thiếu (nhóm Khung, không có tầng 3): hỏi bộ lọc cho thang.
+    calls.set(0);
+    let _pool = commit(
+        &mut l,
+        request(
+            ResourceKind::ViewportTarget,
+            Retention::Retained(cache.clone()),
+            0,
+        ),
+    );
+    assert!(l.try_reserve(frame(60 * MIB), &counting).is_err());
+    assert!(
+        calls.get() >= 1,
+        "the GPU budget is short: the filter is asked"
+    );
+}
+
+/// Codex wp-t1-r6 #4, ca biên của phép đo trước: tầng 3 còn bị từ chối bởi **trần của loại**
+/// (`GpuLayer`) dù cache của yêu cầu còn dưới hạn mức của nó (cache khác đang vượt hạn mức). Khi đó
+/// đuổi LRU của chính cache vẫn giúp được, nên bộ lọc phải được hỏi: phép đo trước dùng đúng phép
+/// tính của `MemoryLedger::try_reserve`, không chỉ `held` của cache so với hạn mức của nó.
+#[test]
+fn the_filter_is_asked_when_only_the_kind_limit_is_short() {
+    let mut mem = MemoryLedger::new();
+    mem.set_memory_profile(MemoryProfile::LowMemory); // GpuLayer 16 MiB.
+    let a = engine_cache(&mem, 0);
+    let mut l = ledger(1 << 40, 1 << 40);
+    let layer = |cache: &EngineCache, gpu| {
+        request(
+            ResourceKind::LayerCache,
+            Retention::Retained(cache.clone()),
+            gpu,
+        )
+    };
+    let _big = commit(&mut l, layer(&a, 15 * MIB));
+    let b = engine_cache(&mem, 1);
+    assert_eq!(
+        (a.quota(), b.quota()),
+        (8 * MIB, 8 * MIB),
+        "A is now over its quota"
+    );
+    let small = commit(&mut l, layer(&b, MIB));
+    // B: 1 + 1 ≤ 8, nhưng loại: 15 + 1 + 1 > 16.
+    let calls = std::cell::Cell::new(0u32);
+    let counting = |_: ResourceId| {
+        calls.set(calls.get() + 1);
+        true
+    };
+    let _grant = l
+        .try_reserve(layer(&b, MIB), &counting)
+        .expect("evicts B's own LRU entry");
+    assert!(calls.get() >= 1);
+    assert_eq!(
+        release_evicted(&mut l),
+        vec![(small, EvictionStep::SoftQuota)]
+    );
+}
+
 /// Codex wp-t1-r5 #1 (ví dụ của Codex, thu nhỏ theo hạn mức `LowMemory`): `held` của cache gồm cả
 /// tầng 3 của grant mở (ADR 0015 L2c). Mục sống 12 MiB + grant mở 12 MiB, hạn mức hạ xuống 16 MiB:
 /// cắt phải đuổi mục sống, nếu không tổng giữ 24 MiB vượt hạn mức và vẫn vượt sau khi grant commit.
