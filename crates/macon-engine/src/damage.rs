@@ -550,9 +550,11 @@ impl DamageTracker {
         let root_loose = root.loose;
         let physical = env.physical;
         let prev = self.prev.take();
-        let root_same = prev
-            .as_ref()
-            .is_some_and(|p| loose_eq(&p.root_skeleton, list));
+        // Gốc không có lệnh rời ở cả hai khung (bộ khung cũ rỗng, list mới không có lệnh nào ngoài
+        // segment): phần rời bằng nhau, khỏi quét cả list (đếm sẵn trong `DisplayList`, O(1)).
+        let root_same = prev.as_ref().is_some_and(|p| {
+            (p.root_skeleton.is_empty() && !list.has_loose()) || loose_eq(&p.root_skeleton, list)
+        });
         let reason = match &prev {
             None => Some(FullReason::First),
             Some(p) if p.env.physical != env.physical => Some(FullReason::Resized),
