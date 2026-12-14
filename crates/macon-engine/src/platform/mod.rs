@@ -122,7 +122,14 @@ fn physical_to_logical(physical: PhysicalSize<u32>, scale_factor: f64) -> Size {
 }
 
 /// Mở cửa sổ và chạy vòng lặp tới khi `App` gọi `exit` hoặc cửa sổ đóng.
+///
+/// Trên `wasm32` trả `Error::EventLoop` ngay (chưa hỗ trợ trên web, ADR 0018 E-W1): vòng lặp này chặn luồng và
+/// khởi tạo GPU đồng bộ.
 pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
+    // `cfg!` (không phải `#[cfg]`): phần dưới vẫn được biên dịch trên wasm32 nên không sinh cảnh báo mã chết.
+    if cfg!(target_arch = "wasm32") {
+        return Err(Error::EventLoop(crate::error::WEB_UNSUPPORTED.into()));
+    }
     let event_loop = EventLoop::new().map_err(|e| Error::EventLoop(e.to_string()))?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut text = TextSystem::new()?;

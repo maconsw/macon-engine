@@ -917,9 +917,15 @@ impl HeadlessRunner {
     }
 
     /// Chạy `app` như [`run`], kèm kịch bản đã đặt.
+    ///
+    /// Trên `wasm32`, `TimeMode::Real` trả `Error::EventLoop` ngay (chưa hỗ trợ trên web, ADR 0018 E-W1): nó chờ
+    /// bằng `Condvar`, chặn luồng. Vẽ cần `OffscreenRenderer`, cũng chưa có trên web.
     pub fn run(self, app: impl App, on_frame: impl FnMut(&Image)) -> Result<(), Error> {
         let Self { config, script } = self;
         match config.time {
+            TimeMode::Real if cfg!(target_arch = "wasm32") => {
+                Err(Error::EventLoop(crate::error::WEB_UNSUPPORTED.into()))
+            }
             TimeMode::Real => drive(config, script, app, on_frame, &RealPacer),
             TimeMode::Virtual => drive(
                 config,

@@ -128,11 +128,11 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Trách nhiệm: Lỗi của engine. Không để lộ kiểu của `winit` hay `wgpu`.
 - Tệp: `src/error.rs`
 - API (mục `pub` cấp tệp gốc `src/error.rs`):
-  - enum: `Error` L33
+  - enum: `Error` L38
 - Re-export ở lib.rs: `Error`
 - `impl Trait for Type`:
-  - `fmt::Display for Error` (`src/error.rs:65`): `fmt`
-  - `std::error::Error for Error` (`src/error.rs:87`): (không có `fn`)
+  - `fmt::Display for Error` (`src/error.rs:70`): `fmt`
+  - `std::error::Error for Error` (`src/error.rs:92`): (không có `fn`)
 - Phụ thuộc: (không module nào trong crate)
 - Được dùng bởi: `display_list`, `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `resource`, `runtime`, `text`
 - Test đơn vị trong module (`#[test]`): 1
@@ -234,7 +234,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Gpu` (`src/gpu/context.rs:54`): `new` L55, `create_benchmark_timer` L86, `begin_attempt` L92, `times` L109, `next_timed_pass` L114, `pass_timestamps` L125, `submit_frame_timing` L136, `timed` L143, `end_attempt` L157, `attach_memory` L185, `fit_memory` L190, `memory_over_quota` L195, `release_idle_viewports` L200, `gpu_bytes_held` L206, `color_atlas_fits` L216, `headroom` L227, `damage_reused` L233 (test-only), `fill_glyph_atlas` L239 (test-only), `headroom_split` L244, `drop_mark` L251, `restore_diagnostics` L262, `stats` L276
   - `Gpu` (`src/gpu/draw.rs:66`): `draw` L72
   - `FrameTimer` (`src/gpu/frame_timer.rs:75`): `new` L77, `begin` L116, `next_pass` L135, `writes` L153, `submit` L164, `take_untimed` L200, `harvest` L213
-  - `Renderer` (`src/gpu/surface.rs:50`): `new` L52, `resize` L116, `attach_memory` L142, `fit_memory` L150, `set_budget` L155, `stats` L160, `begin_attempt` L165, `end_attempt` L170, `surface_stalled` L175, `render` L187
+  - `Renderer` (`src/gpu/surface.rs:50`): `new` L52, `resize` L120, `attach_memory` L146, `fit_memory` L154, `set_budget` L159, `stats` L164, `begin_attempt` L169, `end_attempt` L174, `surface_stalled` L179, `render` L191
   - `ShelfPacker` (`src/gpu/text_render.rs:39`): `new` L40, `allocate` L49, `reset` L73
   - `TextRenderer` (`src/gpu/text_render.rs:172`): `new` L173, `color_atlas_bytes` L241, `has_color_atlas` L250, `color_bind_group` L254, `glyphs_dropped` L258, `glyphs_unsupported` L262, `texts_skipped` L266, `uploaded_bytes` L271, `set_counters` L275, `cache_entries` L281, `reset_if_overflowed` L286, `overflowed` L304, `fill_atlas` L311 (test-only), `queue_text` L321
   - `GpuTimer` (`src/gpu/timer.rs:17`): `new` L19, `pass_writes` L51, `resolve` L60, `collect` L68, `take_total_ns` L96
@@ -297,12 +297,12 @@ Không thiếu `//!` trong các tệp được kiểm.
 - API (mục `pub` cấp tệp gốc `src/headless.rs`):
   - struct: `HeadlessConfig` L59, `HeadlessRunner` L899, `InputScript` L351
   - enum: `TimeMode` L37
-  - fn: `run` L940
+  - fn: `run` L946
   - const: `DEFAULT_MAX_EVENTS` L78, `MAX_SCRIPT_EVENTS` L85
 - Phương thức (`impl Type`):
   - `HeadlessConfig` (`src/headless.rs:87`): `new` L110, `with_scale_factor` L123, `with_time` L130, `with_duration` L137, `with_prefer_software` L144, `with_max_events` L151
   - `InputScript` (`src/headless.rs:436`): `new` L438, `push` L474, `with` L532, `type_text` L557, `with_key` L633, `with_ime_commit` L681, `len` L803, `is_empty` L808
-  - `HeadlessRunner` (`src/headless.rs:904`): `new` L906, `with_script` L914, `run` L920
+  - `HeadlessRunner` (`src/headless.rs:904`): `new` L906, `with_script` L914, `run` L923
 - `impl Trait for Type`:
   - `Waker for HeadlessWaker` (`src/headless.rs:166`): `wake`
   - `Pacer for RealPacer` (`src/headless.rs:187`): `now`, `wait`
@@ -355,7 +355,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Phương thức (`impl Type`):
   - `OffscreenConfig` (`src/offscreen.rs:66`): `new` L78, `with_prefer_software` L87, `with_profile_level` L105
   - `Image` (`src/offscreen.rs:124`): `pixel` L126, `max_channel_diff` L141, `write_png` L153
-  - `OffscreenRenderer` (`src/offscreen.rs:172`): `new` L174, `set_profile_level` L222, `last_frame_stats` L229, `resource_stats` L234, `set_gpu_timing` L240, `take_gpu_time_ns` L251, `adapter_name` L256, `render` L262, `set_budget` L337
+  - `OffscreenRenderer` (`src/offscreen.rs:172`): `new` L175, `set_profile_level` L227, `last_frame_stats` L234, `resource_stats` L239, `set_gpu_timing` L245, `take_gpu_time_ns` L256, `adapter_name` L261, `render` L267, `set_budget` L342
 - `impl Trait for Type`:
   - `std::ops::Deref for Serialized` (`src/offscreen.rs:26`): `deref`
   - `std::ops::DerefMut for Serialized` (`src/offscreen.rs:33`): `deref_mut`
@@ -389,13 +389,13 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/platform/input.rs`: Ánh xạ input của winit sang kiểu của Macon (chỗ DUY NHẤT đổi kiểu winit thành input của engine).
   - `src/platform/mod.rs`: (gốc module, mô tả ở trên)
 - API (mục `pub` cấp tệp gốc `src/platform/mod.rs`):
-  - fn: `run` L125
+  - fn: `run` L128
   - `pub use`: `App` L23, `Context` L21, `PlatformEvent` L23, `RedrawMode` L23, `WindowConfig` L23
 - `impl Trait for Type`:
   - `ClipboardBackend for UnavailableClipboard` (`src/platform/clipboard.rs:24`): `get_text`, `set_text`
   - `ClipboardBackend for ArboardBackend` (`src/platform/clipboard.rs:55`): `get_text`, `set_text`
-  - `Waker for WinitWaker` (`src/platform/mod.rs:164`): `wake`
-  - `ApplicationHandler for Runner` (`src/platform/mod.rs:420`): `resumed`, `user_event`, `new_events`, `about_to_wait`, `window_event`
+  - `Waker for WinitWaker` (`src/platform/mod.rs:171`): `wake`
+  - `ApplicationHandler for Runner` (`src/platform/mod.rs:427`): `resumed`, `user_event`, `new_events`, `about_to_wait`, `window_event`
 - Phụ thuộc: `error`, `geometry`, `gpu`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: (không module nào trong crate)
 - Test đơn vị trong module (`#[test]`): 81

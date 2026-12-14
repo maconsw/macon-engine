@@ -170,8 +170,13 @@ pub struct OffscreenRenderer {
 }
 
 impl OffscreenRenderer {
-    /// Tạo bộ vẽ. `Error::NoAdapter` nếu máy không có adapter phù hợp.
+    /// Tạo bộ vẽ. `Error::NoAdapter` nếu máy không có adapter phù hợp, và luôn như vậy trên `wasm32` (chưa hỗ
+    /// trợ trên web, ADR 0018 E-W1: khởi tạo và đọc ảnh ở đây chặn luồng).
     pub fn new(config: OffscreenConfig) -> Result<Self, Error> {
+        // `block_on` không chạy được trên web: báo lỗi thay vì panic. `cfg!` để phần dưới vẫn được biên dịch.
+        if cfg!(target_arch = "wasm32") {
+            return Err(Error::NoAdapter(crate::error::WEB_UNSUPPORTED.into()));
+        }
         let _creating = lock_gpu();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {

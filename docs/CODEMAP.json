@@ -843,7 +843,7 @@
         {
           "class": "production",
           "kind": "enum",
-          "line": 33,
+          "line": 38,
           "name": "Error",
           "path": "src/error.rs",
           "vis": "pub"
@@ -863,11 +863,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 65,
+          "line": 70,
           "methods": [
             {
               "class": "production",
-              "line": 66,
+              "line": 71,
               "name": "fmt",
               "vis": ""
             }
@@ -879,7 +879,7 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 87,
+          "line": 92,
           "methods": [],
           "path": "src/error.rs",
           "trait": "std::error::Error",
@@ -1854,55 +1854,55 @@
             },
             {
               "class": "production",
-              "line": 116,
+              "line": 120,
               "name": "resize",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 142,
+              "line": 146,
               "name": "attach_memory",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 150,
+              "line": 154,
               "name": "fit_memory",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 155,
+              "line": 159,
               "name": "set_budget",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 160,
+              "line": 164,
               "name": "stats",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 165,
+              "line": 169,
               "name": "begin_attempt",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 170,
+              "line": 174,
               "name": "end_attempt",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 175,
+              "line": 179,
               "name": "surface_stalled",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 187,
+              "line": 191,
               "name": "render",
               "vis": "pub(crate)"
             }
@@ -2809,7 +2809,7 @@
         {
           "class": "production",
           "kind": "fn",
-          "line": 940,
+          "line": 946,
           "name": "run",
           "path": "src/headless.rs",
           "vis": "pub"
@@ -2975,7 +2975,7 @@
             },
             {
               "class": "production",
-              "line": 920,
+              "line": 923,
               "name": "run",
               "vis": "pub"
             }
@@ -3586,55 +3586,55 @@
           "methods": [
             {
               "class": "production",
-              "line": 174,
+              "line": 175,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 222,
+              "line": 227,
               "name": "set_profile_level",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 229,
+              "line": 234,
               "name": "last_frame_stats",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 234,
+              "line": 239,
               "name": "resource_stats",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 240,
+              "line": 245,
               "name": "set_gpu_timing",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 251,
+              "line": 256,
               "name": "take_gpu_time_ns",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 256,
+              "line": 261,
               "name": "adapter_name",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 262,
+              "line": 267,
               "name": "render",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 337,
+              "line": 342,
               "name": "set_budget",
               "vis": "pub"
             }
@@ -3785,7 +3785,7 @@
         {
           "class": "production",
           "kind": "fn",
-          "line": 125,
+          "line": 128,
           "name": "run",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -3911,11 +3911,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 164,
+          "line": 171,
           "methods": [
             {
               "class": "production",
-              "line": 165,
+              "line": 172,
               "name": "wake",
               "vis": ""
             }
@@ -3927,35 +3927,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 420,
+          "line": 427,
           "methods": [
             {
               "class": "production",
-              "line": 421,
+              "line": 428,
               "name": "resumed",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 451,
+              "line": 458,
               "name": "user_event",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 455,
+              "line": 462,
               "name": "new_events",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 461,
+              "line": 468,
               "name": "about_to_wait",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 473,
+              "line": 480,
               "name": "window_event",
               "vis": ""
             }

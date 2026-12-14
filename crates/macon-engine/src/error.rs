@@ -2,6 +2,11 @@
 
 use std::fmt;
 
+/// Chi tiết lỗi của các điểm vào chưa chạy được trên `wasm32` (ADR 0018, E-W0): vòng lặp cửa sổ và khởi tạo GPU
+/// hiện chặn luồng (`pollster::block_on`), điều trình duyệt không cho; bản bất đồng bộ là việc của E-W1. Trả lỗi
+/// này thay vì để `block_on` panic trên web.
+pub(crate) const WEB_UNSUPPORTED: &str = "not supported on the web yet (ADR 0018, E-W1)";
+
 /// Lỗi khởi tạo hoặc chạy nền tảng/đồ họa.
 ///
 /// `#[non_exhaustive]`: sẽ thêm biến thể, nên bên ngoài crate `match` phải có nhánh `_`.
