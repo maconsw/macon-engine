@@ -1,0 +1,454 @@
+//! Texture của ứng dụng trên adapter thật (lavapipe/WARP; `MACON_REQUIRE_GPU=1` ở CI): V4, V5, V6
+//! của ADR 0013, ngân sách, kết quả GPU thật gắn với từng thao tác (lỗi validation thật tiêm trong
+//! scope của thao tác), hợp đồng của `make` thật, 1.000 vòng tạo/huỷ. Bảng: `changes/WP-T2.md` mục 1.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use super::*;
+use crate::gpu::{Fault, FaultPoint, arm_fault};
+use crate::graphics::texture::{TextureFailure, TextureStatus, upload_pixels};
+
+fn renderer() -> Option<OffscreenRenderer> {
+    match OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(true)) {
+        Ok(renderer) => Some(renderer),
+        Err(e @ Error::NoAdapter(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
+            eprintln!("SKIPPED: {e}");
+            None
+        }
+        Err(e) => panic!("{e}"),
+    }
+}
+
+fn image(width: u32, height: u32, texel: [u8; 4]) -> DecodedImage {
+    DecodedImage::from_rgba8(width, height, texel.repeat((width * height) as usize)).expect("image")
+}
+
+/// Ảnh có đủ loại texel: đục, alpha 0, alpha lẻ.
+fn mixed(width: u32, height: u32) -> DecodedImage {
+    let rgba = (0..width * height)
+        .flat_map(|i| {
+            let alpha = [255, 0, 1, 64, 128, 200, 254][(i % 7) as usize];
+            [(i * 37) as u8, (i * 91) as u8, (255 - i) as u8, alpha]
+        })
+        .collect();
+    DecodedImage::from_rgba8(width, height, rgba).expect("image")
+}
+
+/// Một lần vẽ nhỏ: công bố kết quả GPU của thao tác texture, rồi GPU rảnh (byte đã huỷ về sổ).
+fn frame(r: &mut OffscreenRenderer) {
+    r.render(
+        &DisplayList::new(),
+        Size::new(4.0, 4.0),
+        1.0,
+        Color::BLACK,
+        None,
+    )
+    .expect("render");
+}
+
+fn status(r: &OffscreenRenderer, texture: TextureHandle) -> TextureStatus {
+    r.texture_info(texture).expect("live").status
+}
+
+fn held(r: &OffscreenRenderer) -> u64 {
+    r.resource_stats().gpu_bytes_held
+}
+
+/// Đọc ngược nội dung texture (V4: chỉ test, qua bản chép GPU → buffer).
+fn read_texture(r: &OffscreenRenderer, texture: TextureHandle) -> Vec<u8> {
+    let _gpu = lock_gpu();
+    let core = &r.gpu.core;
+    let gpu_texture = r.gpu.textures.gpu_texture(texture).expect("live");
+    let (width, height) = (gpu_texture.width(), gpu_texture.height());
+    let padded = padded_bytes_per_row(width);
+    let buffer = core.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("texture readback"),
+        size: u64::from(padded) * u64::from(height),
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let mut encoder = core
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    encoder.copy_texture_to_buffer(
+        gpu_texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded),
+                rows_per_image: Some(height),
+            },
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    core.queue.submit([encoder.finish()]);
+    let (sender, receiver) = mpsc::channel();
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+    core.device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("poll");
+    receiver.recv().expect("map").expect("map");
+    let view = buffer.slice(..).get_mapped_range().expect("mapped");
+    unpad_rows(&view, width, height, padded)
+}
+
+/// V4: byte đọc ngược **bằng tuyệt đối** byte đã nhân alpha trên CPU (premultiplied tuyến tính, cùng
+/// bảng tra), cho lần tạo và cho vùng cập nhật; phần ngoài vùng giữ nguyên. Trạng thái `Pending` tới
+/// lần vẽ kế tiếp, rồi `Ready`; byte vào `gpu_bytes_held` đúng `w × h × 4`.
+#[test]
+fn offscreen_texture_upload_reads_back_premultiplied_bytes() {
+    let Some(mut r) = renderer() else { return };
+    let before = held(&r);
+    let img = mixed(13, 5);
+    let texture = r.create_texture(&img).expect("create");
+    assert_eq!(held(&r), before + 13 * 5 * 4);
+    assert_eq!(status(&r, texture), TextureStatus::Pending);
+    let expected = upload_pixels(&img).expect("cpu").bytes().to_vec();
+    assert_eq!(read_texture(&r, texture), expected, "creation upload");
+    frame(&mut r);
+    assert_eq!(status(&r, texture), TextureStatus::Ready);
+    // Cập nhật vùng 3×2 tại (4, 1).
+    let patch = mixed(3, 2);
+    r.update_texture(texture, (4, 1), &patch).expect("update");
+    assert_eq!(status(&r, texture), TextureStatus::Pending);
+    let mut expected = expected;
+    let patch_bytes = upload_pixels(&patch).expect("cpu").bytes().to_vec();
+    for row in 0..2usize {
+        let dst = ((1 + row) * 13 + 4) * 4;
+        expected[dst..dst + 12].copy_from_slice(&patch_bytes[row * 12..row * 12 + 12]);
+    }
+    assert_eq!(read_texture(&r, texture), expected, "update upload");
+    frame(&mut r);
+    assert_eq!(status(&r, texture), TextureStatus::Ready);
+    r.destroy_texture(texture).expect("destroy");
+    frame(&mut r);
+    assert_eq!(held(&r), before, "the bytes are back after the GPU is done");
+}
+
+/// V5: tay cầm đã huỷ và của bộ vẽ khác ⇒ `InvalidHandle` cho mọi thao tác; cạnh vượt giới hạn
+/// device ⇒ `InvalidSize`; vùng cập nhật ngoài texture ⇒ `InvalidSize`; 0 panic, không gì đổi.
+#[test]
+fn offscreen_texture_invalid_handles_and_sizes() {
+    let Some(mut r) = renderer() else { return };
+    let Some(mut other) = renderer() else { return };
+    let max = r.max_texture_dimension();
+    assert!(max >= 2048, "{max}");
+    let before = held(&r);
+    for (w, h) in [(max + 1, 1), (1, max + 1)] {
+        let result = r.create_texture(&image(w, h, [1, 2, 3, 255]));
+        assert!(
+            matches!(result, Err(Error::InvalidSize(_))),
+            "{w}x{h}: {result:?}"
+        );
+    }
+    assert_eq!(held(&r), before);
+    let texture = r
+        .create_texture(&image(4, 4, [1, 2, 3, 255]))
+        .expect("create");
+    let result = r.update_texture(texture, (3, 0), &image(2, 1, [0; 4]));
+    assert!(matches!(result, Err(Error::InvalidSize(_))), "{result:?}");
+    let foreign = other.create_texture(&image(4, 4, [1; 4])).expect("create");
+    let dead = r.create_texture(&image(2, 2, [1; 4])).expect("create");
+    r.destroy_texture(dead).expect("destroy");
+    for handle in [foreign, dead] {
+        assert!(matches!(
+            r.texture_info(handle),
+            Err(Error::InvalidHandle(_))
+        ));
+        assert!(matches!(
+            r.update_texture(handle, (0, 0), &image(1, 1, [0; 4])),
+            Err(Error::InvalidHandle(_))
+        ));
+        assert!(matches!(
+            r.destroy_texture(handle),
+            Err(Error::InvalidHandle(_))
+        ));
+    }
+    assert_eq!(status(&other, foreign), TextureStatus::Pending, "untouched");
+    frame(&mut r);
+    assert_eq!(held(&r), before + 64);
+}
+
+/// Ngân sách: texture dùng chung `ResourceBudget` với `render`; đúng biên được, +1 byte ⇒ `Budget`,
+/// không gì đổi.
+#[test]
+fn offscreen_texture_budget_is_exact() {
+    let Some(mut r) = renderer() else { return };
+    let base = held(&r);
+    r.set_budget(ResourceBudget::new(base + 63, 1 << 20));
+    let result = r.create_texture(&image(4, 4, [1, 2, 3, 255]));
+    assert!(matches!(result, Err(Error::Budget(_))), "{result:?}");
+    assert_eq!(held(&r), base);
+    r.set_budget(ResourceBudget::new(base + 64, 1 << 20));
+    let texture = r
+        .create_texture(&image(4, 4, [1, 2, 3, 255]))
+        .expect("exactly the budget");
+    assert_eq!(held(&r), base + 64);
+    // CPU tạm của ảnh có alpha cũng theo ngân sách: 16 byte cần, 15 có.
+    r.set_budget(ResourceBudget::new(1 << 30, 15));
+    let result = r.update_texture(texture, (0, 0), &image(2, 2, [1, 2, 3, 128]));
+    assert!(matches!(result, Err(Error::Budget(_))), "{result:?}");
+    r.set_budget(ResourceBudget::new(1 << 30, 16));
+    r.update_texture(texture, (0, 0), &image(2, 2, [1, 2, 3, 128]))
+        .expect("exactly the CPU budget");
+}
+
+/// Kết quả GPU thật gắn với **từng** thao tác: lỗi validation thật gây trong scope của một lần tạo
+/// (hay một cập nhật) chỉ làm **chính** texture đó `Failed(Validation)` ở lần vẽ kế tiếp; texture tạo
+/// và cập nhật trong cùng khung mà không lỗi thành `Ready`.
+#[test]
+fn offscreen_texture_injected_errors_are_attributed_to_their_operation() {
+    let Some(mut r) = renderer() else { return };
+    let clean = r.create_texture(&image(4, 4, [1; 4])).expect("create");
+    arm_fault(FaultPoint::Make, Fault::Validation);
+    let broken = r.create_texture(&image(4, 4, [2; 4])).expect("accepted");
+    let after = r.create_texture(&image(4, 4, [3; 4])).expect("create");
+    frame(&mut r);
+    assert_eq!(status(&r, clean), TextureStatus::Ready);
+    assert_eq!(
+        status(&r, broken),
+        TextureStatus::Failed(TextureFailure::Validation)
+    );
+    assert_eq!(status(&r, after), TextureStatus::Ready);
+    // Cập nhật: lỗi trong scope của cập nhật của `after`, không của `clean` cập nhật cùng khung.
+    r.update_texture(clean, (0, 0), &image(1, 1, [9; 4]))
+        .expect("update");
+    arm_fault(FaultPoint::ApplyAfterWrite, Fault::Validation);
+    r.update_texture(after, (0, 0), &image(1, 1, [9; 4]))
+        .expect("accepted");
+    r.update_texture(clean, (1, 1), &image(1, 1, [9; 4]))
+        .expect("update");
+    frame(&mut r);
+    assert_eq!(status(&r, clean), TextureStatus::Ready);
+    assert_eq!(
+        status(&r, after),
+        TextureStatus::Failed(TextureFailure::Validation)
+    );
+    // `Failed` không cập nhật được; huỷ vẫn được.
+    assert!(matches!(
+        r.update_texture(after, (0, 0), &image(1, 1, [0; 4])),
+        Err(Error::InvalidHandle(_))
+    ));
+    for texture in [clean, broken, after] {
+        r.destroy_texture(texture).expect("destroy");
+    }
+}
+
+/// Hợp đồng của `make` thật (tiêu chí (d)): `make` panic sau khi đã tạo đối tượng GPU, trước khi
+/// ghi ⇒ unwind tiếp tục; không còn texture, byte, grant hay ô nào; scope của lần tạo đã tự pop (lần
+/// vẽ kế tiếp không thấy lỗi lạ); bộ vẽ dùng tiếp được.
+#[test]
+fn offscreen_texture_make_panic_leaves_nothing() {
+    let Some(mut r) = renderer() else { return };
+    let kept = r.create_texture(&image(4, 4, [1; 4])).expect("create");
+    let before = (
+        held(&r),
+        r.gpu.textures.len(),
+        r.gpu.textures.ledger().snapshot(),
+    );
+    arm_fault(FaultPoint::Make, Fault::Panic);
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        r.create_texture(&image(8, 8, [1, 2, 3, 128]))
+    }));
+    assert!(unwound.is_err(), "the panic keeps unwinding");
+    assert_eq!(
+        (
+            held(&r),
+            r.gpu.textures.len(),
+            r.gpu.textures.ledger().snapshot()
+        ),
+        before,
+        "nothing is left of the panicked creation"
+    );
+    frame(&mut r);
+    assert_eq!(status(&r, kept), TextureStatus::Ready);
+    let next = r
+        .create_texture(&image(8, 8, [1, 2, 3, 128]))
+        .expect("usable");
+    frame(&mut r);
+    assert_eq!(status(&r, next), TextureStatus::Ready);
+}
+
+/// Tiêu chí (a) với GPU thật (kịch bản Codex wp-t1-r7): A được nhận nhưng lỗi validation thật trong
+/// scope của A; B ghi thật rồi panic (kết quả của B bị bỏ, nội dung của B vẫn tới GPU). Lần công bố
+/// kế tiếp: `Failed(Validation)` của **A**, đúng một sự kiện, không có `Ready`. Revision: A +1, B +1
+/// (đã ghi), `Failed` +1, mỗi lần đúng một mục damage ở chỗ kho thật lấy damage.
+#[test]
+fn offscreen_texture_update_a_pending_b_panics() {
+    let Some(mut r) = renderer() else { return };
+    let texture = r
+        .create_texture(&image(4, 4, [10, 10, 10, 255]))
+        .expect("create");
+    frame(&mut r);
+    let r0 = r.gpu.textures.revision(texture).expect("live");
+    arm_fault(FaultPoint::ApplyAfterWrite, Fault::Validation);
+    r.update_texture(texture, (0, 0), &image(1, 1, [20, 20, 20, 255]))
+        .expect("A is accepted");
+    arm_fault(FaultPoint::ApplyAfterWrite, Fault::Panic);
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        r.update_texture(texture, (1, 0), &image(1, 1, [30, 30, 30, 255]))
+    }));
+    assert!(unwound.is_err(), "B keeps unwinding");
+    assert_eq!(r.gpu.textures.revision(texture), Ok(r0 + 2));
+    assert_eq!(status(&r, texture), TextureStatus::Pending, "A still waits");
+    // B đã ghi: nội dung GPU có lần ghi của B.
+    assert_eq!(&read_texture(&r, texture)[4..8], &[30, 30, 30, 255]);
+    let published = {
+        let _gpu = lock_gpu();
+        r.gpu.publish_textures()
+    };
+    assert_eq!(published.changes.len(), 1, "{:?}", published.changes);
+    assert_eq!(
+        published.changes[0].status,
+        TextureStatus::Failed(TextureFailure::Validation)
+    );
+    assert_eq!(published.changes[0].revision, r0 + 3);
+    let revisions: Vec<u64> = published.damage.iter().map(|d| d.revision).collect();
+    assert_eq!(revisions, [r0 + 1, r0 + 2, r0 + 3], "one damage per change");
+    assert!(published.damage.iter().all(|d| d.texture == texture));
+    r.destroy_texture(texture).expect("destroy");
+}
+
+/// V6 (ADR 0013 K7): sau `device.destroy()`: tạo, cập nhật, đọc thông tin ⇒ `Error::Device` mà không
+/// gọi wgpu; huỷ ⇒ `Ok` ở mọi trạng thái và byte rời sổ; 0 panic.
+#[test]
+fn offscreen_texture_device_loss_contract() {
+    let Some(mut r) = renderer() else { return };
+    let base = held(&r);
+    let ready = r.create_texture(&image(4, 4, [1; 4])).expect("create");
+    frame(&mut r);
+    let pending = r.create_texture(&image(4, 4, [1; 4])).expect("create");
+    {
+        let _gpu = lock_gpu();
+        r.gpu.core.device.destroy();
+        let _ = r.gpu.core.device.poll(wgpu::PollType::wait_indefinitely());
+    }
+    assert!(matches!(
+        r.create_texture(&image(2, 2, [1; 4])),
+        Err(Error::Device(_))
+    ));
+    assert!(matches!(
+        r.update_texture(ready, (0, 0), &image(1, 1, [1; 4])),
+        Err(Error::Device(_))
+    ));
+    assert!(matches!(r.texture_info(ready), Err(Error::Device(_))));
+    r.destroy_texture(ready).expect("destroy after device loss");
+    r.destroy_texture(pending)
+        .expect("destroy a pending texture");
+    assert!(matches!(
+        r.destroy_texture(ready),
+        Err(Error::InvalidHandle(_))
+    ));
+    assert_eq!(held(&r), base, "a lost device holds nothing");
+    let s = r.gpu.textures.ledger().snapshot();
+    assert_eq!((s.used, s.live, s.open_grants), (0, 0, 0));
+}
+
+/// Kiểm (A): 1.000 vòng tạo/huỷ (ảnh đục và có alpha, `Pending` và `Ready`) với ngân sách chỉ đủ bốn
+/// texture (một lần vẽ 4×4 cần thêm 1.088 byte): byte của texture đã huỷ về khi GPU rảnh (tạo bị từ chối thì kho chờ GPU một lần rồi thử
+/// lại); cuối cùng sổ về 0 byte và `gpu_bytes_held` về đúng mức ban đầu.
+#[test]
+fn offscreen_texture_create_destroy_cycles_return_every_byte() {
+    let Some(mut r) = renderer() else { return };
+    let base = held(&r);
+    let bytes = 16 * 16 * 4;
+    r.set_budget(ResourceBudget::new(base + 4 * bytes, 1 << 20));
+    for cycle in 0..1_000u32 {
+        let alpha = if cycle % 2 == 0 { 255 } else { 77 };
+        let texture = r
+            .create_texture(&image(16, 16, [1, 2, 3, alpha]))
+            .unwrap_or_else(|e| panic!("cycle {cycle}: {e}"));
+        if cycle % 50 == 0 {
+            frame(&mut r);
+            assert_eq!(status(&r, texture), TextureStatus::Ready);
+        }
+        r.destroy_texture(texture).expect("destroy");
+    }
+    frame(&mut r);
+    let s = r.gpu.textures.ledger().snapshot();
+    assert_eq!(
+        (
+            s.used,
+            s.live,
+            s.open_grants,
+            s.pending_release,
+            s.cpu_reserved
+        ),
+        (0, 0, 0, 0, 0)
+    );
+    assert_eq!(held(&r), base);
+}
+
+/// Số đo cho `changes/WP-T2.md` (không phải cổng CI): thời gian `create_texture` 1024² (gồm nhân
+/// alpha CPU, tạo texture, `write_texture`, pop scope) không đục và đục, và thời gian tạo + chờ GPU
+/// chép xong; p50/p95 trên 82 mẫu mỗi loại, xen kẽ ABBA. Chạy (release, adapter phần mềm):
+/// `cargo test --release -p macon-engine --lib offscreen_texture_upload_timing -- --ignored --nocapture`.
+#[test]
+#[ignore = "đo, chạy tay"]
+fn offscreen_texture_upload_timing() {
+    let Some(mut r) = renderer() else { return };
+    println!("adapter: {}", r.adapter_name());
+    let opaque = image(1024, 1024, [200, 120, 40, 255]);
+    let translucent = image(1024, 1024, [200, 120, 40, 128]);
+    let wait = |r: &OffscreenRenderer| {
+        let _gpu = lock_gpu();
+        r.gpu.core.queue.submit([]);
+        r.gpu
+            .core
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("poll");
+    };
+    // Khởi động: bảng tra, đường tạo.
+    for img in [&opaque, &translucent] {
+        let t = r.create_texture(img).expect("warm up");
+        r.destroy_texture(t).expect("destroy");
+    }
+    frame(&mut r);
+    let mut call: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
+    let mut done: [Vec<f64>; 2] = [Vec::new(), Vec::new()];
+    for round in 0..41 {
+        // ABBA: 0 1 1 0, 1 0 0 1, ...
+        let order = if round % 2 == 0 {
+            [0, 1, 1, 0]
+        } else {
+            [1, 0, 0, 1]
+        };
+        for &kind in &order {
+            let img = if kind == 0 { &translucent } else { &opaque };
+            let start = Instant::now();
+            let t = r.create_texture(img).expect("create");
+            let called = start.elapsed();
+            wait(&r);
+            let completed = start.elapsed();
+            call[kind].push(called.as_secs_f64() * 1e3);
+            done[kind].push(completed.as_secs_f64() * 1e3);
+            r.destroy_texture(t).expect("destroy");
+            frame(&mut r);
+        }
+    }
+    let pct = |v: &mut Vec<f64>, p: f64| {
+        v.sort_by(f64::total_cmp);
+        v[((v.len() - 1) as f64 * p).round() as usize]
+    };
+    for (kind, name) in [(1, "opaque"), (0, "translucent")] {
+        println!(
+            "texture_upload_timing {name} 1024x1024: create_texture p50 {:.3} ms p95 {:.3} ms; \
+             create + GPU copy done p50 {:.3} ms p95 {:.3} ms ({} samples)",
+            pct(&mut call[kind], 0.5),
+            pct(&mut call[kind], 0.95),
+            pct(&mut done[kind], 0.5),
+            pct(&mut done[kind], 0.95),
+            call[kind].len()
+        );
+    }
+}

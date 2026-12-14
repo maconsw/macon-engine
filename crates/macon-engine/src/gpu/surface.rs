@@ -95,6 +95,7 @@ impl Renderer {
             view_formats: vec![],
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
+        let gpu = Gpu::with_health(device, queue, format, Arc::clone(&health));
         let mut renderer = Self {
             surface,
             config,
@@ -105,7 +106,7 @@ impl Renderer {
             deferred: None,
             health,
             post,
-            gpu: Gpu::new(device, queue, format),
+            gpu,
         };
         renderer.resize(size.0, size.1);
         Ok(renderer)

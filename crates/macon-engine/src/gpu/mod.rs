@@ -6,6 +6,7 @@
 //! - `pipeline`, `batch`, `instance`, `target`, `clip`: pipeline dùng chung, gộp lượt vẽ, mã hoá instance, kích thước đích, vùng clip (scissor).
 //! - `text_render`, `viewport`, `timer`: atlas glyph, pool texture viewport, đo thời gian GPU đồng bộ (benchmark
 //!   offscreen); `frame_timer`: vòng timestamp không chặn của profiler (ADR 0017 QĐ-15).
+//! - `textures`: kho texture của ứng dụng (ADR 0013), byte qua sổ của chính kho.
 //! - `lock`: khoá toàn cục tuần tự hoá vòng đời device (offscreen và test đơn vị tạo device).
 //! - `damage_tests` (chỉ test): mô hình CPU tham chiếu của damage, đi cùng đường hình học với `draw`.
 //!
@@ -28,6 +29,7 @@ mod scope;
 mod surface;
 mod target;
 mod text_render;
+mod textures;
 mod timer;
 mod unpremultiply;
 mod viewport;
@@ -48,3 +50,5 @@ pub(crate) use lock::{set_destroy_hook, set_lock_hook, test_gpu, test_watchdog};
 pub(crate) use recovery::{MAX_FRAME_RETRIES, recovery_after};
 pub(crate) use surface::Renderer;
 pub(crate) use target::checked_target_size;
+#[cfg(test)]
+pub(crate) use textures::{Fault, FaultPoint, arm_fault};
