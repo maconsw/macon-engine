@@ -76,6 +76,9 @@ pub(crate) const MAX_IMAGE_PIXELS: u64 = 1 << 22;
 pub(crate) const MAX_GRID_SAMPLES: u64 = 1 << 24;
 /// Dung sai mặc định khi so ảnh GPU với tham chiếu, đơn vị 1/255 mỗi kênh.
 pub(crate) const DEFAULT_GPU_TOLERANCE: u8 = 3;
+/// Sai khác làm tròn mà [`encode_srgb8`] chấp nhận ở pixel của ảnh tham chiếu: độ phủ là tổng các tích
+/// `f64` nên có thể vượt 1 hoặc dưới 0 vài ulp (`1 − B` với `B = 1 + 2⁻⁵²`). Lớn hơn mức đó là lỗi của ảnh.
+pub(crate) const PIXEL_ROUNDING_TOLERANCE: f64 = 1e-12;
 
 /// Lỗi của tham chiếu: dữ liệu vào sai, không kẹp.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,8 +93,12 @@ pub(crate) enum RefError {
     InvalidScale,
     /// Ảnh vượt `MAX_IMAGE_PIXELS` hoặc lưới mịn vượt `MAX_GRID_SAMPLES`.
     TooLarge,
-    /// Hai ảnh khác kích thước, hoặc độ dài bộ đệm không bằng `rộng × cao × 4`.
+    /// Hai ảnh khác kích thước, độ dài bộ đệm không bằng `rộng × cao × 4`, hoặc số pixel của `RefImage`
+    /// không bằng `rộng × cao`.
     SizeMismatch,
+    /// Pixel của ảnh tham chiếu không hữu hạn, ngoài `[0, 1]`, hoặc có kênh màu lớn hơn alpha (sai
+    /// premultiplied), quá `PIXEL_ROUNDING_TOLERANCE`.
+    InvalidImage,
 }
 
 /// Đột biến cài sẵn để chứng minh test bắt được lỗi (chỉ đổi trong luồng test đặt nó).
@@ -119,6 +126,8 @@ pub(crate) enum Mutation {
     OuterNotClipped,
     /// `scaled` chỉ kiểm đầu vào, không kiểm kết quả sau khi nhân.
     ScaledResultUnchecked,
+    /// `encode_srgb8` không kiểm pixel của ảnh tham chiếu (NaN thành pixel đen hợp lệ).
+    ImagePixelsUnchecked,
 }
 
 thread_local! {
@@ -817,13 +826,41 @@ pub(crate) fn inner_shadow(
 // So ảnh GPU
 // ---------------------------------------------------------------------------------------------------------
 
+/// Ảnh tham chiếu hợp lệ: đúng `rộng × cao` pixel (`SizeMismatch`); mỗi kênh hữu hạn, trong `[0, 1]` và
+/// `r, g, b <= a` (premultiplied), sai khác làm tròn tới `PIXEL_ROUNDING_TOLERANCE` (`InvalidImage`).
+fn check_ref_image(image: &RefImage) -> Result<(), RefError> {
+    let len = (image.width as usize)
+        .checked_mul(image.height as usize)
+        .ok_or(RefError::SizeMismatch)?;
+    if image.rgba.len() != len {
+        return Err(RefError::SizeMismatch);
+    }
+    if mutated(Mutation::ImagePixelsUnchecked) {
+        return Ok(());
+    }
+    let t = PIXEL_ROUNDING_TOLERANCE;
+    let valid = |px: &[f64; 4]| {
+        px.iter()
+            .all(|v| v.is_finite() && (-t..=1.0 + t).contains(v))
+            && px[..3].iter().all(|v| *v <= px[3] + t)
+    };
+    if image.rgba.iter().all(valid) {
+        Ok(())
+    } else {
+        Err(RefError::InvalidImage)
+    }
+}
+
 /// Ảnh tham chiếu → RGBA 8 bit sRGB alpha thẳng (định dạng của `offscreen::Image`). `background`: hợp
 /// `src + nền × (1 − α)` trong tuyến tính premultiplied trước khi mã hoá. Pixel alpha 0 ⇒ `[0, 0, 0, 0]`.
+/// Kiểm nền và ảnh TRƯỚC khi mã hoá ([`RefError::InvalidColor`], [`RefError::SizeMismatch`],
+/// [`RefError::InvalidImage`]): lỗi trong ảnh tham chiếu không được biến thành pixel 8 bit hợp lệ.
 pub(crate) fn encode_srgb8(
     image: &RefImage,
     background: Option<Color>,
 ) -> Result<Vec<u8>, RefError> {
     let bg = background.map(premultiplied_linear).transpose()?;
+    check_ref_image(image)?;
     let mut out = Vec::with_capacity(image.rgba.len() * 4);
     for &px in &image.rgba {
         let p = match bg {

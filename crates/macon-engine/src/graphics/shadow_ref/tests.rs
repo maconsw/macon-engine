@@ -1277,6 +1277,83 @@ fn compare_reports_the_worst_pixel() {
     assert!(r.is_err());
 }
 
+/// Ảnh tham chiếu 1 x 1.
+fn one_pixel(px: [f64; 4]) -> RefImage {
+    RefImage {
+        width: 1,
+        height: 1,
+        rgba: vec![px],
+    }
+}
+
+/// Pixel sai trong chính ảnh tham chiếu (NaN, ±∞, âm, > 1, màu > alpha) là lỗi, có nền hay không.
+fn check_invalid_reference_pixels() -> Result<(), String> {
+    let white = Color::new(1.0, 1.0, 1.0, 1.0);
+    let bad = [
+        [f64::NAN, 0.0, 0.0, 1.0],
+        [0.0, 0.0, 0.0, f64::NAN],
+        [f64::INFINITY, 0.0, 0.0, 1.0],
+        [0.0, f64::NEG_INFINITY, 0.0, 1.0],
+        [0.0, 0.0, -0.01, 0.5],
+        [0.0, 0.0, 0.0, -0.01],
+        [0.0, 0.0, 0.0, 1.01],
+        [0.6, 0.0, 0.0, 0.5],
+        [0.0, 0.0, 0.5 + 1e-9, 0.5],
+    ];
+    for px in bad {
+        for background in [None, Some(white)] {
+            let got = encode_srgb8(&one_pixel(px), background);
+            if got != Err(RefError::InvalidImage) {
+                return Err(format!("pixel {px:?}, nền {background:?}: {got:?}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn encode_rejects_invalid_reference_pixels() {
+    check_invalid_reference_pixels().unwrap();
+    // Sai khác làm tròn (≤ `PIXEL_ROUNDING_TOLERANCE`) được nhận và kẹp khi mã hoá.
+    let t = PIXEL_ROUNDING_TOLERANCE / 2.0;
+    assert_eq!(
+        encode_srgb8(&one_pixel([1.0 + t, 0.0, 0.0, 1.0 + t]), None),
+        Ok(vec![255, 0, 0, 255])
+    );
+    assert_eq!(
+        encode_srgb8(&one_pixel([-t, -t, 0.0, -t]), None),
+        Ok(vec![0, 0, 0, 0])
+    );
+    // Số pixel phải bằng rộng × cao.
+    let short = RefImage {
+        width: 2,
+        height: 1,
+        rgba: vec![[0.0; 4]],
+    };
+    assert_eq!(encode_srgb8(&short, None), Err(RefError::SizeMismatch));
+    let long = RefImage {
+        width: 1,
+        height: 1,
+        rgba: vec![[0.0; 4]; 2],
+    };
+    assert_eq!(encode_srgb8(&long, None), Err(RefError::SizeMismatch));
+    // Bộ so cũng không nuốt lỗi đó: panic thay vì so với pixel đen.
+    let nan = one_pixel([f64::NAN, 0.0, 0.0, 1.0]);
+    let r = catch_unwind(AssertUnwindSafe(|| {
+        assert_matches_reference(&[0, 0, 0, 255], 1, 1, &nan, None, DEFAULT_GPU_TOLERANCE)
+    }));
+    assert!(r.is_err());
+    // Ảnh do tham chiếu dựng luôn qua phép kiểm (bóng trắng đục, phủ trọn ở giữa).
+    let white = Color::new(1.0, 1.0, 1.0, 1.0);
+    let shape = RRect::new(4.0, 4.0, 20.0, 16.0, 3.0);
+    for image in [
+        outer_shadow(&shape, &Shadow::new(2.0, 2.0, 2.0, white), 26, 22).unwrap(),
+        inner_shadow(&shape, &Shadow::new(2.0, 2.0, 2.0, white), 26, 22).unwrap(),
+    ] {
+        assert!(encode_srgb8(&image, None).is_ok());
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // Đột biến
 // ---------------------------------------------------------------------------------------------------------
@@ -1286,7 +1363,7 @@ type Check = fn() -> Result<(), String>;
 
 /// Các phép kiểm nhanh; trả tên phép kiểm đỏ.
 fn mutation_suite() -> Vec<&'static str> {
-    let checks: [(&'static str, Check); 6] = [
+    let checks: [(&'static str, Check); 7] = [
         ("lời giải đóng tính tay", check_closed_form_hand),
         ("bảng sai số rút gọn", || {
             check_table(&[0.5, 2.0], &[0.0, 0.5], &[(13.0, 9.0)], false).map(|_| ())
@@ -1297,6 +1374,7 @@ fn mutation_suite() -> Vec<&'static str> {
         ("css σ = blur / 2", check_css),
         ("σ = 0 (X11)", check_sigma_zero_cases),
         ("scale kiểm kết quả", check_scaled_results),
+        ("pixel ảnh tham chiếu", check_invalid_reference_pixels),
     ];
     checks
         .iter()
@@ -1319,6 +1397,7 @@ fn mutations_are_caught() {
         Mutation::OffsetSignFlipped,
         Mutation::OuterNotClipped,
         Mutation::ScaledResultUnchecked,
+        Mutation::ImagePixelsUnchecked,
     ] {
         let caught = {
             let _guard = MutationGuard::set(mutation);
