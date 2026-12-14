@@ -2,6 +2,7 @@
 //! ngẫu nhiên viết độc lập từ định nghĩa, tính chất của rect bo góc, σ = 0, hợp đồng lỗi và biên, công cụ so
 //! ảnh, đột biến. Chạy `cargo test -p macon-engine --lib shadow_ref -- --nocapture` để thấy bảng sai số.
 
+use std::cell::Cell;
 use std::f64::consts::{FRAC_1_SQRT_2, SQRT_2};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -39,6 +40,13 @@ impl Rng {
     fn below(&mut self, n: u64) -> u64 {
         self.next_u64() % n
     }
+}
+
+/// Công việc (`WORK`) mà `f` làm trong luồng này, kèm kết quả.
+fn work_of<T>(f: impl FnOnce() -> T) -> (T, u64) {
+    let before = WORK.with(Cell::get);
+    let out = f();
+    (out, WORK.with(Cell::get) - before)
 }
 
 /// Bật một đột biến trong luồng này, tắt khi rơi khỏi phạm vi (cả khi panic).
@@ -1127,6 +1135,78 @@ fn fine_mask_area_checks_indices_before_casting() {
     assert_eq!(fine_mask_area(&shape, 0.0), Ok(8.0));
 }
 
+/// Mọi đường vào có kích thước ảnh: một chiều bằng 0 ⇒ trường/ảnh rỗng, không công việc nào (chiều còn
+/// lại `n`). Trả lỗi đầu tiên.
+fn check_empty_images(n: u32) -> Result<(), String> {
+    let color = Color::new(0.2, 0.4, 0.6, 0.9);
+    let shape = RRect::new(1.0, 1.0, 9.0, 7.0, 2.0);
+    let sharp = RRect::sharp(1.0, 1.0, 9.0, 7.0);
+    let shadow = Shadow::new(1.0, 1.0, 2.0, color);
+    let sharp_shadow = Shadow::new(1.0, 1.0, 0.0, color);
+    for (w, h) in [(0, n), (n, 0)] {
+        let (fields, work) = work_of(|| {
+            [
+                pixel_mask(&shape, w, h),
+                shadow_mask_numeric(&shape, 0.0, w, h),
+                shadow_mask_numeric(&shape, 2.0, w, h),
+                sharp_rect_closed_form(&sharp, 0.0, w, h),
+                sharp_rect_closed_form(&sharp, 2.0, w, h),
+            ]
+        });
+        for (i, f) in fields.iter().enumerate() {
+            match f {
+                Ok(f) if f.values.is_empty() && (f.width, f.height) == (w, h) => {}
+                other => return Err(format!("{w}x{h}, đường vào {i}: {other:?}")),
+            }
+        }
+        let (images, image_work) = work_of(|| {
+            [
+                outer_shadow(&shape, &shadow, w, h),
+                inner_shadow(&shape, &shadow, w, h),
+                outer_shadow(&shape, &sharp_shadow, w, h),
+                inner_shadow(&shape, &sharp_shadow, w, h),
+            ]
+        });
+        for (i, image) in images.iter().enumerate() {
+            match image {
+                Ok(img) if img.rgba.is_empty() && encode_srgb8(img, None) == Ok(Vec::new()) => {}
+                other => return Err(format!("{w}x{h}, bóng {i}: {other:?}")),
+            }
+        }
+        if work + image_work != 0 {
+            return Err(format!(
+                "{w}x{h}: ảnh rỗng vẫn làm {} đơn vị việc",
+                work + image_work
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn zero_sized_images_return_empty_results_without_work() {
+    check_empty_images(u32::MAX).unwrap();
+    // Kiểm đầu vào vẫn đi trước đường tắt.
+    let bad = RRect::sharp(f64::NAN, 0.0, 1.0, 1.0);
+    assert_eq!(
+        pixel_mask(&bad, 0, u32::MAX),
+        Err(RefError::InvalidGeometry)
+    );
+    assert_eq!(
+        shadow_mask_numeric(&RRect::sharp(0.0, 0.0, 1.0, 1.0), 0.1, u32::MAX, 0),
+        Err(RefError::InvalidSigma)
+    );
+    // Bộ so: ảnh rỗng với chiều còn lại u32::MAX.
+    let empty = compare_rgba8(&[], &[], 0, u32::MAX, 3).unwrap();
+    assert_eq!((empty.worst, empty.pixels_over), (None, 0));
+    let image = RefImage {
+        width: u32::MAX,
+        height: 0,
+        rgba: Vec::new(),
+    };
+    assert_eq!(encode_srgb8(&image, None), Ok(Vec::new()));
+}
+
 #[test]
 fn degenerate_inputs_are_well_defined() {
     let color = Color::new(0.2, 0.4, 0.6, 0.9);
@@ -1405,7 +1485,7 @@ type Check = fn() -> Result<(), String>;
 
 /// Các phép kiểm nhanh; trả tên phép kiểm đỏ.
 fn mutation_suite() -> Vec<&'static str> {
-    let checks: [(&'static str, Check); 8] = [
+    let checks: [(&'static str, Check); 9] = [
         ("lời giải đóng tính tay", check_closed_form_hand),
         ("bảng sai số rút gọn", || {
             check_table(&[0.5, 2.0], &[0.0, 0.5], &[(13.0, 9.0)], false).map(|_| ())
@@ -1418,6 +1498,7 @@ fn mutation_suite() -> Vec<&'static str> {
         ("scale kiểm kết quả", check_scaled_results),
         ("pixel ảnh tham chiếu", check_invalid_reference_pixels),
         ("diện tích mịn, toạ độ xa", check_fine_area_far_coordinates),
+        ("ảnh rỗng không tính", || check_empty_images(1 << 16)),
     ];
     checks
         .iter()
@@ -1442,6 +1523,7 @@ fn mutations_are_caught() {
         Mutation::ScaledResultUnchecked,
         Mutation::ImagePixelsUnchecked,
         Mutation::FineAreaCastBeforeCheck,
+        Mutation::EmptyImageNotShortCircuited,
     ] {
         let caught = {
             let _guard = MutationGuard::set(mutation);

@@ -136,15 +136,26 @@ pub(crate) enum Mutation {
     ImagePixelsUnchecked,
     /// `fine_mask_area` ép chỉ số `f64` sang `i64` (bão hoà) trước khi kiểm miền và trần.
     FineAreaCastBeforeCheck,
+    /// Ảnh có một chiều bằng 0 không trả trường rỗng ngay mà vẫn đi qua chiều còn lại.
+    EmptyImageNotShortCircuited,
 }
 
 thread_local! {
     /// Đột biến đang bật trong luồng này (mặc định `Mutation::None`).
     pub(crate) static MUTATION: Cell<Mutation> = const { Cell::new(Mutation::None) };
+    /// Công việc đã làm trong luồng này: số giá trị trung gian đã tính (hàng và pixel của mặt nạ pixel,
+    /// hệ số trục và tích của lời giải đóng, mẫu của diện tích mịn). Test đọc nó để chứng minh đường tắt:
+    /// ảnh rỗng và lỗi trần trả về trước khi tính.
+    pub(crate) static WORK: Cell<u64> = const { Cell::new(0) };
 }
 
 fn mutated(m: Mutation) -> bool {
     MUTATION.with(Cell::get) == m
+}
+
+/// Cộng `n` đơn vị vào [`WORK`].
+fn charge(n: u64) {
+    WORK.with(|w| w.set(w.get().saturating_add(n)));
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -470,6 +481,12 @@ fn check_image(width: u32, height: u32) -> Result<(), RefError> {
     }
 }
 
+/// Ảnh không có pixel: các đường vào trả trường rỗng ngay sau khi kiểm đầu vào, không cấp phát theo
+/// chiều còn lại và không lặp qua nó (chiều đó có thể là `u32::MAX`).
+fn image_is_empty(width: u32, height: u32) -> bool {
+    (width == 0 || height == 0) && !mutated(Mutation::EmptyImageNotShortCircuited)
+}
+
 /// σ hợp lệ cho lời giải đóng: hữu hạn, `0 <= σ <= MAX_SIGMA_PX`.
 fn check_sigma_value(sigma: f64) -> Result<(), RefError> {
     if sigma.is_finite() && (0.0..=MAX_SIGMA_PX).contains(&sigma) {
@@ -494,10 +511,11 @@ pub(crate) fn pixel_mask(shape: &RRect, width: u32, height: u32) -> Result<Field
     shape.validate()?;
     check_image(width, height)?;
     let mut field = Field::zeros(width, height);
-    if shape.is_empty() {
+    if shape.is_empty() || image_is_empty(width, height) {
         return Ok(field);
     }
     for y in 0..height {
+        charge(u64::from(width) + 1);
         for x in 0..width {
             let d = shape.inside_distance(f64::from(x) + 0.5, f64::from(y) + 0.5);
             field.values[y as usize * width as usize + x as usize] = (d + 0.5).clamp(0.0, 1.0);
@@ -542,6 +560,9 @@ pub(crate) fn shadow_mask_numeric(
     shape.validate()?;
     check_numeric_sigma(sigma)?;
     check_image(width, height)?;
+    if image_is_empty(width, height) {
+        return Ok(Field::zeros(width, height));
+    }
     if sigma == 0.0 {
         return pixel_mask(shape, width, height);
     }
@@ -672,6 +693,7 @@ pub(crate) fn fine_mask_area(shape: &RRect, sigma: f64) -> Result<f64, RefError>
         // Đã kiểm: |chỉ số| <= 2⁵³, nên ép kiểu chính xác và `mx1 − mx0 + 1` không tràn.
         bounds.map(|v| v as i64)
     };
+    charge(((mx1 - mx0 + 1) as u64).saturating_mul((my1 - my0 + 1) as u64));
     let mut total = 0.0;
     for my in my0..=my1 {
         let y = 0.5 + my as f64 * h;
@@ -707,6 +729,9 @@ pub(crate) fn sharp_rect_closed_form(
     }
     check_sigma_value(sigma)?;
     check_image(width, height)?;
+    if image_is_empty(width, height) {
+        return Ok(Field::zeros(width, height));
+    }
     if sigma == 0.0 {
         return pixel_mask(rect, width, height);
     }
@@ -714,6 +739,7 @@ pub(crate) fn sharp_rect_closed_form(
     if rect.is_empty() {
         return Ok(field);
     }
+    charge(u64::from(width) + u64::from(height) + u64::from(width) * u64::from(height));
     let ax: Vec<f64> = (0..width)
         .map(|i| axis_closed_form(f64::from(i) + 0.5, rect.x0, rect.x1, sigma))
         .collect();
