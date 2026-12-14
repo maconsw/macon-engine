@@ -305,8 +305,9 @@ fn watched(
 /// đường đọc ảnh chờ GPU không hạn): `abort()` kèm thông báo `HANG:` nếu test CHẠY quá
 /// [`RENDER_DEADLINE_SECS`] hoặc một lần chờ khoá GPU quá [`LOCK_WAIT_SECS`], để test treo trong driver báo
 /// lỗi rõ thay vì chờ timeout của job. Thời gian `lock_gpu` của chính luồng test chờ khoá (xếp hàng sau
-/// test GPU khác) không tính vào hạn chạy; việc chờ khoá ở luồng khác thì vẫn tính. Không đổi hành vi
-/// sản phẩm. Giữ giá trị trả về tới cuối test.
+/// test GPU khác) không tính vào hạn chạy; việc chờ khoá ở luồng khác thì vẫn tính, nên test vẽ trên một
+/// luồng con phải tạo watchdog TRONG luồng con đó (và không giữ watchdog ở luồng cha trong lúc chờ nó).
+/// Không đổi hành vi sản phẩm. Giữ giá trị trả về tới cuối test.
 #[cfg(test)]
 pub(crate) fn test_watchdog() -> Watchdog {
     let name = std::thread::current().name().unwrap_or("?").to_owned();
@@ -422,6 +423,40 @@ mod tests {
             "kẹt chờ khoá"
         );
         drop(tx);
+    }
+
+    /// Codex e-d1-r4 (2): pha chờ khoá chỉ được báo cho watchdog của CHÍNH luồng gọi `lock_gpu`. Watchdog
+    /// tạo ở luồng cha không thấy luồng con xếp hàng chờ khoá nên báo `Hang::Test` (lỗi của test 1 MiB
+    /// trước khi sửa); watchdog tạo trong luồng con không báo gì dù luồng con chờ khoá gấp ba hạn chạy.
+    #[test]
+    fn only_the_waiting_thread_watchdog_pauses_while_queued_for_the_lock() {
+        let run = Duration::from_millis(300);
+        // Watchdog ở luồng cha, luồng con chờ khoá: bị báo oan.
+        let held = lock_gpu();
+        let (hangs, seen) = mpsc::channel();
+        let watchdog = watched(LONG, run, move |hang| hangs.send(hang).unwrap());
+        let queued = std::thread::spawn(|| drop(lock_gpu()));
+        assert_eq!(seen.recv_timeout(Duration::from_secs(10)), Ok(Hang::Test));
+        drop(held);
+        queued.join().unwrap();
+        drop(watchdog);
+        // Watchdog trong luồng con: xếp hàng lâu không bị báo.
+        let held = lock_gpu();
+        let (hangs, seen) = mpsc::channel();
+        let (started, ready) = mpsc::channel();
+        let queued = std::thread::spawn(move || {
+            let _watchdog = watched(LONG, run, move |hang| hangs.send(hang).unwrap());
+            started.send(()).unwrap();
+            drop(lock_gpu());
+        });
+        ready.recv().unwrap();
+        std::thread::sleep(run * 3);
+        drop(held);
+        queued.join().unwrap();
+        assert_eq!(
+            seen.recv_timeout(Duration::from_secs(10)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
     }
 
     /// `lock_gpu` báo watchdog của luồng (do `test_watchdog` gắn) lúc bắt đầu chờ khoá và lúc giữ được, và

@@ -1151,7 +1151,9 @@ mod tests {
     /// dòng `MEASURED`, số ghi ở `changes/E-D1.md`), rồi vẽ cảnh xấu nhất trong trần trên một luồng có stack
     /// 1 MiB (cỡ luồng chính Windows): chuỗi gốc và chuỗi trong một viewport đều chạm đúng trần (độ sâu tính
     /// chung), có chữ ở tầng sâu nhất được vẽ, đều lồng tiếp tới 10 000 tầng; mỗi khung dựng lại `Arc` và đổi
-    /// lá để damage so hết chiều sâu. Không tràn stack là đạt.
+    /// lá để damage so hết chiều sâu. Không tràn stack là đạt. Watchdog của phần vẽ được tạo TRONG luồng
+    /// 1 MiB (luồng chờ khoá GPU), vì `lock_gpu` chỉ báo pha chờ khoá cho watchdog của chính luồng gọi nó
+    /// (Codex e-d1-r4 (2)).
     #[test]
     fn offscreen_segment_depth_fits_a_one_mib_stack() {
         use crate::damage::stack_probe;
@@ -1159,7 +1161,7 @@ mod tests {
         use crate::geometry::{Point, Rect};
         use crate::gpu::damage_tests::FONT;
         use crate::text::TextStyle;
-        let _watchdog = crate::gpu::test_watchdog();
+        let watchdog = crate::gpu::test_watchdog();
         let Some(mut renderer) = software_renderer() else {
             return;
         };
@@ -1225,9 +1227,13 @@ mod tests {
                 leaves(frame, MAX_SEGMENT_DEPTH, level, list);
             })
         };
+        // Luồng này chỉ chờ luồng vẽ: bỏ watchdog của nó, luồng vẽ có watchdog riêng.
+        drop(watchdog);
         let clamped = std::thread::Builder::new()
+            .name("offscreen_segment_depth_fits_a_one_mib_stack/1MiB".into())
             .stack_size(1 << 20)
             .spawn(move || {
+                let _watchdog = crate::gpu::test_watchdog();
                 for frame in 0..2 {
                     renderer
                         .render(&worst(frame), size, 1.0, Color::BLACK, Some(&mut system))
