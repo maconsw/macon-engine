@@ -2,12 +2,30 @@
 //! của ADR 0013, ngân sách, kết quả GPU thật gắn với từng thao tác (lỗi validation thật tiêm trong
 //! scope của thao tác), hợp đồng của `make` thật, 1.000 vòng tạo/huỷ, 100.000 vòng tạo/huỷ không
 //! vẽ. Bảng: `changes/WP-T2.md` mục 1.
+//!
+//! Mỗi test bật `test_watchdog` ở dòng đầu (Codex wpt2-r1 #2): treo trong driver hay chờ khoá GPU quá
+//! hạn thì `abort()` kèm thông báo `HANG:` thay vì giữ khoá GPU tới timeout của job. Chờ GPU trong
+//! test có hạn ([`GPU_WAIT`]) và thất bại kèm thông điệp khi quá hạn.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::Duration;
 
 use super::*;
 use crate::gpu::{Fault, FaultPoint, arm_fault};
 use crate::graphics::texture::{TextureFailure, TextureStatus, upload_pixels};
+
+/// Hạn của một lần chờ GPU trong test (chép, map buffer).
+const GPU_WAIT: Duration = Duration::from_secs(60);
+
+/// Chờ GPU xong mọi việc đã gửi, có hạn [`GPU_WAIT`]: quá hạn ⇒ panic kèm thông điệp.
+fn wait_gpu(device: &wgpu::Device) {
+    device
+        .poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(GPU_WAIT),
+        })
+        .unwrap_or_else(|e| panic!("the GPU did not finish within {GPU_WAIT:?}: {e}"));
+}
 
 fn renderer() -> Option<OffscreenRenderer> {
     match OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(true)) {
@@ -94,10 +112,11 @@ fn read_texture(r: &OffscreenRenderer, texture: TextureHandle) -> Vec<u8> {
         .map_async(wgpu::MapMode::Read, move |result| {
             let _ = sender.send(result);
         });
-    core.device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .expect("poll");
-    receiver.recv().expect("map").expect("map");
+    wait_gpu(&core.device);
+    receiver
+        .recv_timeout(GPU_WAIT)
+        .unwrap_or_else(|e| panic!("no map callback within {GPU_WAIT:?}: {e}"))
+        .expect("map");
     let view = buffer.slice(..).get_mapped_range().expect("mapped");
     unpad_rows(&view, width, height, padded)
 }
@@ -107,6 +126,7 @@ fn read_texture(r: &OffscreenRenderer, texture: TextureHandle) -> Vec<u8> {
 /// lần vẽ kế tiếp, rồi `Ready`; byte vào `gpu_bytes_held` đúng `w × h × 4`.
 #[test]
 fn offscreen_texture_upload_reads_back_premultiplied_bytes() {
+    let _watchdog = crate::gpu::test_watchdog();
     let Some(mut r) = renderer() else { return };
     let before = held(&r);
     let img = mixed(13, 5);
@@ -139,6 +159,7 @@ fn offscreen_texture_upload_reads_back_premultiplied_bytes() {
 /// device ⇒ `InvalidSize`; vùng cập nhật ngoài texture ⇒ `InvalidSize`; 0 panic, không gì đổi.
 #[test]
 fn offscreen_texture_invalid_handles_and_sizes() {
+    let _watchdog = crate::gpu::test_watchdog();
     let Some(mut r) = renderer() else { return };
     let Some(mut other) = renderer() else { return };
     let max = r.max_texture_dimension();
@@ -183,6 +204,7 @@ fn offscreen_texture_invalid_handles_and_sizes() {
 /// không gì đổi.
 #[test]
 fn offscreen_texture_budget_is_exact() {
+    let _watchdog = crate::gpu::test_watchdog();
     let Some(mut r) = renderer() else { return };
     let base = held(&r);
     r.set_budget(ResourceBudget::new(base + 63, 1 << 20));
@@ -208,6 +230,7 @@ fn offscreen_texture_budget_is_exact() {
 /// và cập nhật trong cùng khung mà không lỗi thành `Ready`.
 #[test]
 fn offscreen_texture_injected_errors_are_attributed_to_their_operation() {
+    let _watchdog = crate::gpu::test_watchdog();
     let Some(mut r) = renderer() else { return };
     let clean = r.create_texture(&image(4, 4, [1; 4])).expect("create");
     arm_fault(FaultPoint::Make, Fault::Validation);
@@ -249,6 +272,7 @@ fn offscreen_texture_injected_errors_are_attributed_to_their_operation() {
 /// vẽ kế tiếp không thấy lỗi lạ); bộ vẽ dùng tiếp được.
 #[test]
 fn offscreen_texture_make_panic_leaves_nothing() {
+    let _watchdog = crate::gpu::test_watchdog();
     let Some(mut r) = renderer() else { return };
     let kept = r.create_texture(&image(4, 4, [1; 4])).expect("create");
     let before = (
@@ -285,6 +309,7 @@ fn offscreen_texture_make_panic_leaves_nothing() {
 /// (đã ghi), `Failed` +1, mỗi lần đúng một mục damage ở chỗ kho thật lấy damage.
 #[test]
 fn offscreen_texture_update_a_pending_b_panics() {
+    let _watchdog = crate::gpu::test_watchdog();
     let Some(mut r) = renderer() else { return };
     let texture = r
         .create_texture(&image(4, 4, [10, 10, 10, 255]))
@@ -323,6 +348,7 @@ fn offscreen_texture_update_a_pending_b_panics() {
 /// gọi wgpu; huỷ ⇒ `Ok` ở mọi trạng thái và byte rời sổ; 0 panic.
 #[test]
 fn offscreen_texture_device_loss_contract() {
+    let _watchdog = crate::gpu::test_watchdog();
     let Some(mut r) = renderer() else { return };
     let base = held(&r);
     let ready = r.create_texture(&image(4, 4, [1; 4])).expect("create");
@@ -331,7 +357,10 @@ fn offscreen_texture_device_loss_contract() {
     {
         let _gpu = lock_gpu();
         r.gpu.core.device.destroy();
-        let _ = r.gpu.core.device.poll(wgpu::PollType::wait_indefinitely());
+        let _ = r.gpu.core.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(GPU_WAIT),
+        });
     }
     assert!(matches!(
         r.create_texture(&image(2, 2, [1; 4])),
@@ -359,6 +388,7 @@ fn offscreen_texture_device_loss_contract() {
 /// lại); cuối cùng sổ về 0 byte và `gpu_bytes_held` về đúng mức ban đầu.
 #[test]
 fn offscreen_texture_create_destroy_cycles_return_every_byte() {
+    let _watchdog = crate::gpu::test_watchdog();
     let Some(mut r) = renderer() else { return };
     let base = held(&r);
     let bytes = 16 * 16 * 4;
@@ -470,6 +500,7 @@ fn offscreen_texture_create_destroy_without_render_keeps_metadata_bounded() {
 #[test]
 #[ignore = "đo, chạy tay"]
 fn offscreen_texture_upload_timing() {
+    let _watchdog = crate::gpu::test_watchdog();
     let Some(mut r) = renderer() else { return };
     println!("adapter: {}", r.adapter_name());
     let opaque = image(1024, 1024, [200, 120, 40, 255]);
@@ -477,11 +508,7 @@ fn offscreen_texture_upload_timing() {
     let wait = |r: &OffscreenRenderer| {
         let _gpu = lock_gpu();
         r.gpu.core.queue.submit([]);
-        r.gpu
-            .core
-            .device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .expect("poll");
+        wait_gpu(&r.gpu.core.device);
     };
     // Khởi động: bảng tra, đường tạo.
     for img in [&opaque, &translucent] {
