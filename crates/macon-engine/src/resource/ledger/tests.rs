@@ -1712,3 +1712,123 @@ fn rng_is_deterministic() {
     assert_eq!(xs, (0..4).map(|_| b.next()).collect::<Vec<_>>());
     assert_ne!(xs[0], xs[1]);
 }
+
+/// Chạy `body` trên luồng riêng; không trả về trong 20 s là deadlock (luồng kẹt bị bỏ lại).
+fn within_deadline(name: &'static str, body: impl FnOnce() + Send + 'static) {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    let (done, wait) = channel();
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            body();
+            let _ = done.send(());
+        })
+        .expect("spawn");
+    match wait.recv_timeout(std::time::Duration::from_secs(20)) {
+        Ok(()) => {}
+        Err(RecvTimeoutError::Timeout) => panic!("{name}: deadlock, no return within 20 s"),
+        Err(RecvTimeoutError::Disconnected) => panic!("{name}: the body panicked"),
+    }
+}
+
+/// Codex wp-t1-r4 #2, đường thang (bước 1–3): bộ lọc `Evictable` là mã của người gọi; nó thả một
+/// grant đang mở của cùng sổ (`Drop` khoá sổ). Sổ không được giữ khoá khi gọi bộ lọc. Sau bộ lọc,
+/// sổ tính lại dưới khoá: grant đã thả trả chỗ nên yêu cầu vừa mà không cần đuổi.
+#[test]
+fn eviction_filter_that_drops_an_open_grant_does_not_deadlock_the_ladder() {
+    within_deadline("ladder", || {
+        let mem = MemoryLedger::new();
+        let cache = engine_cache(&mem, 0);
+        let mut l = ledger(4 * MIB, MIB);
+        let layer = request(
+            ResourceKind::LayerCache,
+            Retention::Retained(cache),
+            2 * MIB,
+        );
+        let _victim = l.try_reserve(layer, &NoPins).expect("fits").commit();
+        let open = std::cell::RefCell::new(Some(l.try_reserve(frame(MIB), &NoPins).expect("fits")));
+        let filter = |_: ResourceId| {
+            drop(open.borrow_mut().take());
+            true
+        };
+        // 2 + 1 + 2 > 4: cần đuổi; bộ lọc thả grant 1 MiB nên 2 + 2 vừa mà không đuổi gì.
+        let grant = l
+            .try_reserve(frame(2 * MIB), &filter)
+            .expect("fits after the filter");
+        assert!(
+            l.take_evictions().is_empty(),
+            "the state is re-checked after the filter"
+        );
+        assert_eq!((l.used(), grant.gpu_bytes()), (4 * MIB, 2 * MIB));
+    });
+}
+
+/// Codex wp-t1-r4 #2, đường tầng 3 (`cache_candidates`): bộ lọc thả grant mở của cùng sổ.
+#[test]
+fn eviction_filter_that_drops_an_open_grant_does_not_deadlock_the_soft_quota() {
+    within_deadline("soft quota", || {
+        let mem = MemoryLedger::new();
+        let cache = engine_cache(&mem, 0);
+        let mut l = ledger(1 << 40, 1 << 40);
+        let quota = cache.quota();
+        let layer = |gpu| {
+            request(
+                ResourceKind::LayerCache,
+                Retention::Retained(cache.clone()),
+                gpu,
+            )
+        };
+        let old = l
+            .try_reserve(layer(quota / 2), &NoPins)
+            .expect("fits")
+            .commit();
+        let open = std::cell::RefCell::new(Some(l.try_reserve(frame(MIB), &NoPins).expect("fits")));
+        let filter = |_: ResourceId| {
+            drop(open.borrow_mut().take());
+            true
+        };
+        let _grant = l
+            .try_reserve(layer(quota / 2 + 1), &filter)
+            .expect("evicts old");
+        let evicted: Vec<_> = release_evicted(&mut l).iter().map(|e| e.0).collect();
+        assert_eq!(evicted, vec![old]);
+        assert!(open.borrow().is_none());
+    });
+}
+
+/// Codex wp-t1-r4 #2, đường cắt (`trim_cache`): bộ lọc thả grant mở của cùng sổ.
+#[test]
+fn eviction_filter_that_drops_an_open_grant_does_not_deadlock_trim() {
+    within_deadline("trim", || {
+        let mem = MemoryLedger::new();
+        let cache = engine_cache(&mem, 0);
+        let mut l = ledger(1 << 40, 1 << 40);
+        let quota = cache.quota();
+        let layer = |gpu| {
+            request(
+                ResourceKind::LayerCache,
+                Retention::Retained(cache.clone()),
+                gpu,
+            )
+        };
+        let a = l
+            .try_reserve(layer(quota / 2), &NoPins)
+            .expect("fits")
+            .commit();
+        let _b = l
+            .try_reserve(layer(quota / 2), &NoPins)
+            .expect("fits")
+            .commit();
+        let open = std::cell::RefCell::new(Some(l.try_reserve(frame(MIB), &NoPins).expect("fits")));
+        let filter = |_: ResourceId| {
+            drop(open.borrow_mut().take());
+            true
+        };
+        let mut mem = mem;
+        mem.set_memory_profile(MemoryProfile::LowMemory);
+        assert!(l.trim_cache(&cache, &filter) > 0);
+        let evicted: Vec<_> = release_evicted(&mut l).iter().map(|e| e.0).collect();
+        assert_eq!(evicted.first(), Some(&a), "LRU first");
+        assert!(open.borrow().is_none());
+    });
+}

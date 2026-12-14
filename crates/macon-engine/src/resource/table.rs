@@ -184,10 +184,16 @@ impl<T> ResourceTable<T> {
         self.revision = revision;
     }
 
+    /// `true` nếu số ô có người (sống + đã dành) đã chạm giới hạn: [`reserve_slot`](Self::reserve_slot)
+    /// chắc chắn từ chối. (`false` chưa bảo đảm dành được: còn có thể hết chỉ số `u32`.)
+    pub(crate) fn is_full(&self) -> bool {
+        self.live + self.reserved >= self.max_occupied
+    }
+
     /// Dành một ô cho mục sắp có. Hàm **duy nhất** của bảng báo "bảng đầy": hết chỉ số ô (hoặc chạm
     /// giới hạn của test) ⇒ `Err(Budget)` và bảng không đổi. Gọi TRƯỚC khi tạo đối tượng GPU.
     pub(crate) fn reserve_slot(&mut self) -> Result<SlotReservation<T>, Error> {
-        if self.live + self.reserved >= self.max_occupied {
+        if self.is_full() {
             return Err(table_full());
         }
         let (index, fresh) = match self.free.pop() {

@@ -32,6 +32,16 @@
 //! một bộ lọc [`Evictable`] (chỗ gắn `FramePins` của ADR 0015 QĐ-14, WP-RT1): mục bị lọc không bao
 //! giờ là ứng viên.
 //!
+//! # Không gọi mã của người gọi khi giữ khoá (Codex wp-t1-r4 #2)
+//! Bộ lọc là mã của người gọi: nó có thể thả, commit hay giải phóng một grant của chính sổ này, mà
+//! các thao tác đó khoá sổ. Mọi đường đuổi ([`ResourceLedger::try_reserve`],
+//! [`ResourceLedger::trim_cache`]) chạy ba bước: (1) dưới khoá, chụp id các mục **có thể** bị đuổi
+//! (không gọi bộ lọc); (2) thả khoá, hỏi bộ lọc từng id; (3) khoá lại và tính **lại từ đầu** trên
+//! trạng thái hiện tại, chỉ mang qua tập id được phép. Id có thế hệ: mục đổi trong bước (2) mang id
+//! khác nên không bao giờ bị đuổi bằng câu trả lời cũ; mục mới commit trong bước (2) không có trong
+//! tập nên không bị đuổi ở lời gọi này (sai về phía an toàn). Theo kiểu: các hàm của `State` (chạy
+//! dưới khoá) chỉ nhận tập `Allowed` (dữ liệu thuần), không bao giờ nhận `&dyn Evictable`.
+//!
 //! # Dành trước mọi thứ không đảo ngược (Codex wp-t1-r3 #1)
 //! [`ResourceLedger::try_reserve`] dành **cùng lúc** byte (tầng 1, tầng 3, CPU tạm) và ô của mục
 //! trong bảng của sổ. Đó là bước cuối có thể thất bại trước khi đối tượng GPU được tạo. Sau khi đối
@@ -80,6 +90,7 @@
 //! tạo, hoặc GPU báo tạo thất bại (wgpu không cấp bộ nhớ cho đối tượng lỗi). Grant mà đối tượng đã
 //! được tạo nhưng chưa có kết quả GPU (huỷ texture còn `Pending`) đi qua [`ResourceGrant::release`].
 
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -255,6 +266,22 @@ impl Evictable for NoPins {
 impl<F: Fn(ResourceId) -> bool> Evictable for F {
     fn can_evict(&self, id: ResourceId) -> bool {
         self(id)
+    }
+}
+
+/// Câu trả lời của bộ lọc [`Evictable`] cho một tập id, chụp **ngoài** khoá của sổ (xem mục "Không
+/// gọi mã của người gọi khi giữ khoá" của module). Dữ liệu thuần: các hàm của `State` chỉ nhận kiểu
+/// này, nên không thể gọi mã của người gọi khi giữ khoá.
+struct Allowed(HashSet<ResourceId>);
+
+impl Allowed {
+    /// Hỏi `pins` từng id trong `ids`. **Gọi khi không giữ khoá của sổ.**
+    fn ask(ids: Vec<ResourceId>, pins: &dyn Evictable) -> Self {
+        Self(ids.into_iter().filter(|&id| pins.can_evict(id)).collect())
+    }
+
+    fn contains(&self, id: ResourceId) -> bool {
+        self.0.contains(&id)
     }
 }
 
@@ -510,7 +537,7 @@ impl State {
     }
 
     /// Ứng viên của bước 1–3, theo thứ tự bước rồi LRU: mục Giữ lại, không bị lọc, GPU đã xong.
-    fn ladder_candidates(&self, pins: &dyn Evictable) -> Vec<(ResourceId, EvictionStep, u64)> {
+    fn ladder_candidates(&self, allowed: &Allowed) -> Vec<(ResourceId, EvictionStep, u64)> {
         let progress = self.progress();
         let mut candidates: Vec<_> = self
             .entries
@@ -520,7 +547,7 @@ impl State {
                 let id = ResourceId(handle);
                 (entry.retention.cache().is_some()
                     && progress.done(entry.epoch, entry.last_submit)
-                    && pins.can_evict(id))
+                    && allowed.contains(id))
                 .then_some((step, entry.last_used, id, entry.gpu))
             })
             .collect();
@@ -532,17 +559,13 @@ impl State {
     }
 
     /// Mục sống của `cache` không bị lọc, theo LRU.
-    fn cache_candidates(
-        &self,
-        cache: &EngineCache,
-        pins: &dyn Evictable,
-    ) -> Vec<(ResourceId, u64)> {
+    fn cache_candidates(&self, cache: &EngineCache, allowed: &Allowed) -> Vec<(ResourceId, u64)> {
         let mut candidates: Vec<_> = self
             .entries
             .iter()
             .filter_map(|(handle, entry)| {
                 let id = ResourceId(handle);
-                (entry.retention.cache().is_some_and(|c| c.same(cache)) && pins.can_evict(id))
+                (entry.retention.cache().is_some_and(|c| c.same(cache)) && allowed.contains(id))
                     .then_some((entry.last_used, id, entry.gpu))
             })
             .collect();
@@ -550,6 +573,44 @@ impl State {
         candidates
             .into_iter()
             .map(|(_, id, gpu)| (id, gpu))
+            .collect()
+    }
+
+    /// Id các mục mà `request` **có thể** đuổi (bước 1 của mục "Không gọi mã của người gọi khi giữ
+    /// khoá"): mục Giữ lại của thang nếu trần cứng đang thiếu, và mục của cache của `request` nếu nó
+    /// có tầng 3. Rỗng khi yêu cầu chắc chắn bị từ chối trước mọi việc đuổi (CPU tạm, bảng đầy) hoặc
+    /// chắc chắn không cần đuổi; khi đó bộ lọc không được gọi. Không gọi bộ lọc.
+    fn evictable_ids(&self, request: &ReserveRequest) -> Vec<ResourceId> {
+        let cpu_refused = self
+            .cpu_reserved
+            .checked_add(request.cpu_scratch)
+            .is_none_or(|total| total > self.budget.max_cpu_bytes);
+        if cpu_refused || self.entries.is_full() {
+            return Vec::new();
+        }
+        let ladder = !self.fits_renderer(request.gpu);
+        let soft = request.retention.cache().filter(|_| request.gpu > 0);
+        if !ladder && soft.is_none() {
+            return Vec::new();
+        }
+        self.entries
+            .iter()
+            .filter(|(_, entry)| {
+                entry.retention.cache().is_some_and(|c| {
+                    (ladder && entry.kind.ladder_step().is_some())
+                        || soft.is_some_and(|own| own.same(c))
+                })
+            })
+            .map(|(handle, _)| ResourceId(handle))
+            .collect()
+    }
+
+    /// Id các mục sống của `cache` (bước 1 của [`ResourceLedger::trim_cache`]). Không gọi bộ lọc.
+    fn cache_ids(&self, cache: &EngineCache) -> Vec<ResourceId> {
+        self.entries
+            .iter()
+            .filter(|(_, entry)| entry.retention.cache().is_some_and(|c| c.same(cache)))
+            .map(|(handle, _)| ResourceId(handle))
             .collect()
     }
 
@@ -608,10 +669,10 @@ impl State {
 
     /// Bước 1–4 của thang từ chối cho `gpu` byte. Byte của mục vừa đuổi chờ chủ nộp phiếu nên bước 4
     /// chỉ trả các khoản đã được xác nhận từ trước.
-    fn make_room(&mut self, gpu: u64, pins: &dyn Evictable) {
+    fn make_room(&mut self, gpu: u64, allowed: &Allowed) {
         let mut need = self.shortfall_after_maintenance(gpu);
         if need > 0 {
-            let candidates = self.ladder_candidates(pins);
+            let candidates = self.ladder_candidates(allowed);
             let potential: u128 = candidates.iter().map(|&(_, _, b)| u128::from(b)).sum();
             if potential >= need {
                 for (id, step, _) in candidates {
@@ -626,11 +687,11 @@ impl State {
     }
 
     /// Tầng 3: hạn mức mềm của `cache`; `Denied` thì đuổi LRU của chính cache rồi hỏi lại một lần.
-    fn reserve_soft(&mut self, cache: &EngineCache, gpu: u64, pins: &dyn Evictable) -> bool {
+    fn reserve_soft(&mut self, cache: &EngineCache, gpu: u64, allowed: &Allowed) -> bool {
         let Reservation::Denied { shortfall } = cache.0.try_reserve(gpu) else {
             return true;
         };
-        let candidates = self.cache_candidates(cache, pins);
+        let candidates = self.cache_candidates(cache, allowed);
         let potential: u128 = candidates.iter().map(|&(_, b)| u128::from(b)).sum();
         if potential < u128::from(shortfall) {
             return false;
@@ -647,11 +708,7 @@ impl State {
 
     /// Dành chỗ cho `request`: ô của mục trong bảng, rồi byte. Mọi bước có thể thất bại của việc tạo
     /// một mục nằm ở đây, trước khi đối tượng GPU tồn tại; thất bại thì ô được trả trong cùng lời gọi.
-    fn reserve(
-        &mut self,
-        request: &ReserveRequest,
-        pins: &dyn Evictable,
-    ) -> Result<Parts, Refusal> {
+    fn reserve(&mut self, request: &ReserveRequest, allowed: &Allowed) -> Result<Parts, Refusal> {
         // CPU tạm: đuổi tài nguyên GPU không trả được CPU, nên từ chối ngay, không đuổi.
         let cpu_total = self
             .cpu_reserved
@@ -663,7 +720,7 @@ impl State {
             .entries
             .reserve_slot()
             .map_err(|_| Refusal::TableFull)?;
-        match self.reserve_bytes(request, cpu_total, pins) {
+        match self.reserve_bytes(request, cpu_total, allowed) {
             Ok(tier3) => {
                 self.open_grants += 1;
                 Ok(Parts {
@@ -684,11 +741,11 @@ impl State {
         &mut self,
         request: &ReserveRequest,
         cpu_total: u64,
-        pins: &dyn Evictable,
+        allowed: &Allowed,
     ) -> Result<u64, Refusal> {
         let gpu = request.gpu;
         if !self.fits_renderer(gpu) {
-            self.make_room(gpu, pins);
+            self.make_room(gpu, allowed);
         }
         if !self.fits_renderer(gpu) {
             return Err(Refusal::RendererBudget);
@@ -699,7 +756,7 @@ impl State {
         // Tầng 3.
         let tier3 = match request.retention.cache() {
             Some(cache) if gpu > 0 => {
-                if !self.reserve_soft(cache, gpu, pins) {
+                if !self.reserve_soft(cache, gpu, allowed) {
                     self.reserved -= gpu;
                     self.cpu_reserved -= request.cpu_scratch;
                     return Err(Refusal::SoftQuota);
@@ -891,15 +948,19 @@ impl ResourceLedger {
         }
     }
 
-    /// Cấp chỗ cho `request` (tất cả hoặc không). `pins` lọc mọi đường đuổi trong lời gọi. Từ chối
-    /// sau khi đã đuổi (`take_evictions` không rỗng): chủ thả đối tượng, nộp phiếu cho
-    /// [`confirm_released`](Self::confirm_released), rồi thử lại.
+    /// Cấp chỗ cho `request` (tất cả hoặc không). `pins` lọc mọi đường đuổi trong lời gọi; nó được
+    /// gọi khi sổ **không** giữ khoá, nên được phép thả hay commit grant của chính sổ này (sổ tính lại
+    /// sau đó). Từ chối sau khi đã đuổi (`take_evictions` không rỗng): chủ thả đối tượng, nộp phiếu
+    /// cho [`confirm_released`](Self::confirm_released), rồi thử lại.
     pub(crate) fn try_reserve(
         &mut self,
         request: ReserveRequest,
         pins: &dyn Evictable,
     ) -> Result<ResourceGrant, Refusal> {
-        let parts = self.state().reserve(&request, pins)?;
+        // (1) Dưới khoá: id có thể bị đuổi. (2) Ngoài khoá: hỏi bộ lọc. (3) Dưới khoá: tính lại.
+        let ids = self.state().evictable_ids(&request);
+        let allowed = Allowed::ask(ids, pins);
+        let parts = self.state().reserve(&request, &allowed)?;
         Ok(ResourceGrant {
             shared: Arc::clone(&self.shared),
             kind: request.kind,
@@ -979,7 +1040,11 @@ impl ResourceLedger {
 
     /// Cắt `cache` về hạn mức hiện hành (hạn mức giảm, áp lực, cuối khung): đuổi LRU các mục sống của
     /// nó không bị lọc tới khi phần sổ này giữ cho cache `≤` hạn mức. Trả số byte đã đuổi.
+    /// `pins` được gọi khi sổ không giữ khoá (như [`try_reserve`](Self::try_reserve)).
     pub(crate) fn trim_cache(&mut self, cache: &EngineCache, pins: &dyn Evictable) -> u64 {
+        // (1) Dưới khoá: id của cache. (2) Ngoài khoá: hỏi bộ lọc. (3) Dưới khoá: cắt.
+        let ids = self.state().cache_ids(cache);
+        let allowed = Allowed::ask(ids, pins);
         let mut s = self.state();
         let quota = cache.quota();
         let mut held: u64 = s
@@ -989,7 +1054,7 @@ impl ResourceLedger {
             .map(|(_, e)| e.tier3)
             .sum();
         let mut evicted = 0u64;
-        for (id, _) in s.cache_candidates(cache, pins) {
+        for (id, _) in s.cache_candidates(cache, &allowed) {
             if held <= quota {
                 break;
             }
