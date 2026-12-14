@@ -1,71 +1,65 @@
 #!/usr/bin/env python3
-"""Sinh `docs/CODEMAP.md` (bản đồ module của macon-engine) từ mã nguồn; `--check` ép bản đã commit khớp mã.
+"""Sinh `docs/CODEMAP.md` và `docs/CODEMAP.json` (bản đồ module của macon-engine) từ mã nguồn; `--check` ép cả hai
+tệp đã commit khớp mã.
 
-Nguồn: CHỈ `crates/macon-engine/src/**/*.rs` và `crates/macon-engine/tests/*.rs`. Không đọc `target/`, artefact build,
-registry cargo hay mã của dependency ngoài. Không bịa mô tả: nội dung "trách nhiệm" là đoạn đầu của `//!` ở tệp gốc
-của module; thiếu `//!` thì ghi "(chưa có tài liệu module)" và liệt kê ở mục "Thiếu tài liệu module".
+Hai tệp sinh cùng lúc từ CÙNG một mô hình dữ liệu (`build_model`): JSON là mô hình đó (khoá sắp xếp, LF), Markdown là
+bản đọc cho người. Nguồn: CHỈ cây module của `crates/macon-engine/src` (theo `mod x;` từ `lib.rs`, kể cả tệp nạp bằng
+`#[path]`) và `crates/macon-engine/tests/*.rs`. Không đọc `target/`, artefact build hay mã của dependency ngoài. Không
+bịa mô tả: "trách nhiệm" là đoạn đầu của `//!` ở tệp gốc của module; thiếu thì ghi "(chưa có tài liệu module)".
 
-Với mỗi module cấp cao (`foo.rs` hoặc `foo/mod.rs`):
-  - hiển thị (`pub mod` / `mod` ở lib.rs), trách nhiệm (`//!`), tệp;
-  - API: mục `pub` ở cấp tệp gốc (module nội bộ: cả `pub(crate)`), cộng tên `pub use` ở tệp gốc và ở lib.rs;
-  - phụ thuộc / được dùng bởi: đồ thị `crate::x` của `tools/check_boundaries.py` (dùng chung `module_edges`, bỏ qua
-    `#[cfg(test)] mod`), chỉ giữ cạnh tới module có thật;
-  - test: số `#[test]` trong chính module, và test tích hợp `tests/*.rs` ghép theo TÊN (`x.rs`, `x_*.rs`, lấy module có
-    tên dài nhất khớp) hoặc theo IMPORT (`macon_engine::x`, hoặc tên re-export ở lib.rs).
+Bộ quét văn bản Rust nằm ở `tools/rust_scan.py`, dùng chung với `tools/check_boundaries.py`. Với mỗi module cấp cao:
+  - tệp: `foo.rs` + mọi tệp dưới thư mục `foo/` (có hay không có `foo/mod.rs`), hoặc `foo/mod.rs` + thư mục; mỗi
+    tệp có nhãn `production` | `test-only` (nạp dưới `#[cfg(test)]`, kể cả tệp con, hoặc `#![cfg(test)]`) |
+    `experimental` (`#[doc(hidden)]` trên khai báo, hoặc `//! Trạng thái: experimental` ở đầu tệp);
+  - API: mục `pub` cấp tệp gốc (module nội bộ: mọi `pub(..)`) kèm tệp:dòng và nhãn; lá `pub use` tính là mục;
+  - phương thức: khối `impl Type` (chỉ phương thức hiển thị như trên) và `impl Trait for Type` (mọi `fn`) cấp tệp,
+    tách riêng, kèm tệp:dòng, trong các tệp không test-only của module;
+  - phụ thuộc / được dùng bởi: `rust_scan.module_edges` (không tính mã test);
+  - test: số `#[test]` trong mọi tệp của module, và test tích hợp `tests/*.rs` ghép theo TÊN (`x.rs`, `x_*.rs`, lấy
+    module có tên dài nhất khớp) hoặc theo IMPORT (`macon_engine::x`, hoặc tên re-export ở lib.rs).
 
-Giới hạn (kiểm tra văn bản, không phải parser Rust): chỉ thấy `crate::x` viết tường minh; mục `pub` trong `impl` (phương
-thức) không được liệt kê; macro sinh mục không thấy; test ghép theo import chỉ cho biết có dùng, không phải bao phủ.
+Nhãn `planned` KHÔNG được dùng: mã chưa có quy ước TODO/ADR liên kết rõ để suy ra.
 
-Đầu ra tất định: sắp xếp ổn định, LF, không dấu thời gian, không đường dẫn máy.
+Giới hạn (quét văn bản, không phải parser Rust; xem thêm `tools/rust_scan.py`): mục/đường dẫn do macro sinh không
+thấy (trừ `$crate::x` viết sẵn); `use crate::x::*` tính là cạnh tới `x`; `impl` lồng trong hàm hay `mod { }` không
+được liệt kê; không xét hiển thị của KIỂU khi liệt kê phương thức; test ghép theo import chỉ cho biết có dùng.
 
-Dùng:  python tools/generate_codemap.py [--root .] [--out docs/CODEMAP.md]            # ghi tệp
-       python tools/generate_codemap.py --check                                       # so với tệp đã commit
+Đầu ra tất định: sắp xếp ổn định, LF, không dấu thời gian, không đường dẫn máy (đường dẫn tương đối thư mục crate).
+
+Dùng:  python tools/generate_codemap.py [--root .] [--out docs/CODEMAP.md]       # ghi .md và .json cùng tên
+       python tools/generate_codemap.py --check                                  # so cả hai với tệp đã commit
 Thoát 0 nếu ghi xong / khớp, 1 nếu --check lệch, 2 nếu không chạy được (thiếu src, thiếu tệp khi --check).
 """
 import argparse
 import difflib
+import json
+import os
 import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import check_boundaries as cb  # noqa: E402  (dùng chung đồ thị `crate::x`, bỏ comment/cfg(test), nhóm import)
+import check_boundaries as cb  # noqa: E402
+import rust_scan as rs  # noqa: E402
 
 CRATE_DIR = Path("crates") / cb.ENGINE
 DEFAULT_OUT = Path("docs") / "CODEMAP.md"
+SCHEMA_VERSION = 1
 NO_DOC = "(chưa có tài liệu module)"
-KIND_ORDER = ("struct", "enum", "trait", "type", "fn", "const", "static", "mod")
-KIND_LABEL = {"struct": "struct", "enum": "enum", "trait": "trait", "type": "type", "fn": "fn", "const": "const", "static": "static", "mod": "mod"}
+KIND_ORDER = ("struct", "enum", "union", "trait", "type", "fn", "const", "static", "mod", "use")
+CLASSES = (rs.CLASS_PRODUCTION, rs.CLASS_TEST, rs.CLASS_EXPERIMENTAL)
+VISIBILITY = ("pub", "private", "undeclared")
+VIS_LABEL = {"pub": "`pub mod`", "private": "`mod` (nội bộ)", "undeclared": "không khai báo ở lib.rs"}
 MAX_DIFF_LINES = 60
+MAX_NAMED_LINES = 30
 
-_ITEM = re.compile(
-    r"^pub(?P<crate>\(crate\))?[ \t]+(?:(?:async|const|unsafe|extern)[ \t]+)*(?P<kind>fn|struct|enum|trait|type|const|static|mod)[ \t]+(?P<name>\w+)",
-    re.M,
-)
-_PUB_USE = re.compile(r"^pub(?:\(crate\))?[ \t]+use[ \t]+([^;]+);", re.M)
-_MOD_DECL = re.compile(r"^[ \t]*(pub(?:\([^)]*\))?[ \t]+)?mod[ \t]+(\w+)[ \t]*;", re.M)
 _TEST_ATTR = re.compile(r"^[ \t]*#\[test\]", re.M)
-_ENGINE_REF = re.compile(r"\bmacon_engine::")
+
+doc_block = rs.doc_block
 
 
 def _read(path):
-    return Path(path).read_text(encoding="utf-8").replace("\r\n", "\n")
-
-
-def doc_block(text):
-    """Các dòng `//!` ở đầu tệp (bỏ tiền tố); dừng ở dòng mã đầu tiên."""
-    lines = []
-    for line in text.split("\n"):
-        s = line.strip()
-        if not s or s.startswith("#!"):
-            if lines and not s:
-                break
-            continue
-        if s.startswith("//!"):
-            lines.append(s[3:].strip())
-        else:
-            break
-    return lines
+    return rs.read_source(path)
 
 
 def first_paragraph(lines):
@@ -79,268 +73,350 @@ def first_paragraph(lines):
     return " ".join(para)
 
 
-def _split_use(stmt):
-    """Mọi đường dẫn lá (`a::b::C`) của một câu `use`, `X as Y` ghi `Y`, `*` ghi `a::*`."""
-    stmt = re.sub(r"\s+", " ", stmt.strip())
-
-    def parse(s, prefix):
-        out, depth, token = [], 0, ""
-        parts = []
-        for c in s:
-            if c == "{":
-                depth += 1
-            elif c == "}":
-                depth -= 1
-            if c == "," and depth == 0:
-                parts.append(token)
-                token = ""
-            else:
-                token += c
-        parts.append(token)
-        for part in parts:
-            part = part.strip()
-            if not part:
-                continue
-            m = re.match(r"^(.*?)::\{(.*)\}$", part)
-            if m:
-                out += parse(m.group(2), prefix + [x for x in m.group(1).split("::") if x])
-            elif part.startswith("{") and part.endswith("}"):
-                out += parse(part[1:-1], prefix)
-            else:
-                if " as " in part:
-                    left, alias = part.rsplit(" as ", 1)
-                    segs = [x for x in left.split("::") if x]
-                    part = "::".join(segs[:-1] + [alias.strip()])
-                out.append("::".join(prefix + [x for x in part.split("::") if x]))
-        return out
-
-    return parse(stmt, [])
+def _crate_rel(path, crate_dir):
+    return os.path.relpath(os.path.normpath(str(path)), os.path.normpath(str(crate_dir))).replace(os.sep, "/")
 
 
-def _leaf(path):
-    return path.rsplit("::", 1)[-1] if not path.endswith("::*") else path
+def _file_class(f):
+    if f.test_only:
+        return rs.CLASS_TEST
+    return rs.CLASS_EXPERIMENTAL if f.experimental else rs.CLASS_PRODUCTION
 
 
-def scan_items(text, private):
-    """{kind: [tên]} các mục `pub` (và `pub(crate)` nếu `private`) ở cấp tệp, tên đã sắp xếp."""
-    items = {}
-    for m in _ITEM.finditer(text):
-        if m.group("crate") and not private:
-            continue
-        items.setdefault(m.group("kind"), set()).add(m.group("name"))
-    return {k: sorted(v) for k, v in items.items()}
+def _shown(vis, module_vis):
+    """Mục/phương thức hiển thị ở API của module: module `pub mod` chỉ `pub`; module nội bộ mọi `pub(..)`."""
+    return vis == "pub" if module_vis == "pub" else vis.startswith("pub")
 
 
-def scan_reexports(text):
-    names = set()
-    for m in _PUB_USE.finditer(text):
-        for p in _split_use(m.group(1)):
-            names.add(_leaf(p))
-    return sorted(names)
+def _integration_heads(masked, modules, reexports):
+    """Module được một tệp `tests/*.rs` nhắc tới qua `macon_engine::x` (kể cả nhóm, bí danh `use macon_engine as m`)."""
+    paths = rs.paths_in(masked)
+    roots = {"macon_engine"}
+    roots |= {p.alias for p in paths if p.in_use and p.segments == ["macon_engine"] and p.alias}
+    out = set()
+    for p in paths:
+        if p.segments[0] in roots and len(p.segments) > 1:
+            head = p.segments[1]
+            if head in modules:
+                out.add(head)
+            elif head in reexports:
+                out.add(reexports[head])
+    return out
 
 
-class Module:
-    def __init__(self, name, files, root):
-        self.name = name
-        self.files = files  # Path tuyệt đối, đã sắp xếp
-        self.root = root
-        self.visibility = "không khai báo ở lib.rs"
-        self.doc = []
-        self.items = {}
-        self.reexports = []
-        self.crate_reexports = []
-        self.deps = []
-        self.used_by = []
-        self.unit_tests = 0
-        self.tests_by_name = {}
-        self.tests_by_import = {}
-        self.missing_docs = []
-
-
-def discover(src):
-    """Module cấp cao: `foo.rs` (tệp gốc) hoặc thư mục `foo/` (gốc `foo/mod.rs`). Bỏ qua `lib.rs`."""
-    mods = {}
-    for p in sorted(src.iterdir()):
-        if p.is_file() and p.suffix == ".rs" and p.stem != "lib":
-            mods[p.stem] = Module(p.stem, (p,), p)
-        elif p.is_dir() and (p / "mod.rs").is_file():
-            files = tuple(sorted(f for f in p.rglob("*.rs")))
-            mods[p.name] = Module(p.name, files, p / "mod.rs")
-    return mods
-
-
-def _rel(path, src):
-    return "src/" + Path(path).relative_to(src).as_posix()
-
-
-def build(root):
-    """Dựng mô hình từ cây tại `root` (thư mục chứa `crates/`). Trả (crate_doc, modules, orphan_tests, lib_reexports)."""
-    crate = Path(root) / CRATE_DIR
-    src = crate / "src"
+def build_model(root):
+    """Mô hình dữ liệu (dict, đúng schema `docs/CODEMAP.json`) từ cây tại `root` (thư mục chứa `crates/`)."""
+    crate_dir = Path(root) / CRATE_DIR
+    src = crate_dir / "src"
     if not (src / "lib.rs").is_file():
         raise FileNotFoundError(f"không thấy {CRATE_DIR.as_posix()}/src/lib.rs dưới {root}")
-    lib_text = _read(src / "lib.rs")
-    lib_code = cb._strip_comments(lib_text)
-    mods = discover(src)
-
-    for m in _MOD_DECL.finditer(lib_code):
-        mod = mods.get(m.group(2))
-        if mod:
-            mod.visibility = "`pub mod`" if (m.group(1) or "").strip() == "pub" else "`mod` (nội bộ)"
-
-    # tên re-export ở lib.rs -> module
-    lib_reexport = {}
-    for m in _PUB_USE.finditer(lib_code):
-        for p in _split_use(m.group(1)):
-            segs = [s for s in p.split("::") if s not in ("crate", "self")]
-            if segs and segs[0] in mods:
-                lib_reexport[_leaf(p)] = segs[0]
-                mods[segs[0]].crate_reexports.append(_leaf(p))
-
-    edges = cb.module_edges(src)
-    for (a, b) in edges:
-        if a in mods and b in mods:
-            mods[a].deps.append(b)
-            mods[b].used_by.append(a)
-
-    for mod in mods.values():
-        root_text = _read(mod.root)
-        mod.doc = doc_block(root_text)
-        code = cb._source(mod.root)
-        private = mod.visibility != "`pub mod`"
-        mod.items = scan_items(code, private)
-        mod.reexports = scan_reexports(code)
-        mod.crate_reexports = sorted(set(mod.crate_reexports))
-        mod.deps = sorted(set(mod.deps))
-        mod.used_by = sorted(set(mod.used_by))
-        mod.unit_tests = sum(len(_TEST_ATTR.findall(cb._strip_comments(_read(f)))) for f in mod.files)
-        for f in mod.files:
-            if f.name == "tests.rs":
-                continue
-            if not doc_block(_read(f)):
-                mod.missing_docs.append(_rel(f, src))
+    crate = rs.Crate(src)
+    deps = {name: set() for name in crate.modules}
+    used = {name: set() for name in crate.modules}
+    for a, b in rs.module_edges(crate):
+        deps[a].add(b)
+        used[b].add(a)
+    reexported = {name: set() for name in crate.modules}
+    for leaf, name in crate.lib_pub_reexports.items():
+        reexported[name].add(leaf)
 
     # test tích hợp: chỉ tests/*.rs ở cấp ngoài cùng (không vào tests/common, tests/fonts, tests/golden)
-    tests = {}
-    tests_dir = crate / "tests"
-    if tests_dir.is_dir():
-        for t in sorted(tests_dir.glob("*.rs")):
-            text = cb._strip_comments(_read(t))
-            n = len(_TEST_ATTR.findall(text))
-            by_name = None
-            for name in sorted(mods, key=lambda x: (-len(x), x)):
-                if t.stem == name or t.stem.startswith(name + "_"):
-                    by_name = name
-                    break
-            imported = set()
-            for m in _ENGINE_REF.finditer(text):
-                if text[m.end():m.end() + 1] == "{":
-                    heads = cb._group_heads(text, m.end() + 1)
-                else:
-                    h = re.match(r"\w+", text[m.end():])
-                    heads = [h.group(0)] if h else []
-                for head in heads:
-                    if head in mods:
-                        imported.add(head)
-                    elif head in lib_reexport:
-                        imported.add(lib_reexport[head])
-            tests[t.name] = (n, by_name, sorted(imported))
-    orphans = []
-    for tname, (n, by_name, imported) in sorted(tests.items()):
-        linked = False
+    integration = {name: [] for name in crate.modules}
+    unmatched = []
+    tests_dir = crate_dir / "tests"
+    for t in sorted(tests_dir.glob("*.rs"), key=lambda p: p.name) if tests_dir.is_dir() else ():
+        masked = rs.mask(_read(t))
+        n = len(_TEST_ATTR.findall(masked))
+        by_name = next((m for m in sorted(crate.modules, key=lambda x: (-len(x), x)) if t.stem == m or t.stem.startswith(m + "_")), None)
+        imported = _integration_heads(masked, crate.modules, crate.lib_pub_reexports)
+        rel = f"tests/{t.name}"
         if by_name:
-            mods[by_name].tests_by_name[tname] = n
-            linked = True
-        for name in imported:
-            if name != by_name:
-                mods[name].tests_by_import[tname] = n
-            linked = True
-        if not linked:
-            orphans.append((tname, n))
-    return doc_block(lib_text), mods, orphans, src
+            integration[by_name].append({"file": rel, "tests": n, "match": "name"})
+        for name in sorted(imported - {by_name}):
+            integration[name].append({"file": rel, "tests": n, "match": "import"})
+        if not by_name and not imported:
+            unmatched.append({"file": rel, "tests": n})
+
+    modules, missing = [], []
+    for name in sorted(crate.modules):
+        mod = crate.modules[name]
+        files, unit, impls = [], 0, []
+        for f in mod.files:
+            rel = _crate_rel(f.path, crate_dir)
+            lines = doc_block(f.text)
+            files.append({"path": rel, "class": _file_class(f), "doc": first_paragraph(lines), "declared": f.declared})
+            unit += len(_TEST_ATTR.findall(f.masked))
+            if rel.startswith("src/") and f.name != "tests.rs" and not lines:
+                missing.append(rel)
+            if f.test_only:
+                continue
+            _, file_impls = rs.scan_file_items(f.text, f.test_only, f.experimental, masked=f.masked)
+            for im in file_impls:
+                methods = im.methods if im.trait else [m for m in im.methods if _shown(m.vis, mod.visibility)]
+                if not methods and not im.trait:
+                    continue
+                impls.append({
+                    "impl": "trait" if im.trait else "inherent", "type": im.self_type, "trait": im.trait,
+                    "path": rel, "line": im.line, "class": im.cls,
+                    "methods": [{"name": m.name, "line": m.line, "class": m.cls, "vis": m.vis} for m in methods],
+                })
+        root_file = mod.root_file
+        root_rel = _crate_rel(root_file.path, crate_dir)
+        items, _ = rs.scan_file_items(root_file.text, root_file.test_only, root_file.experimental, masked=root_file.masked)
+        api = [
+            {"kind": it.kind, "name": it.name, "path": root_rel, "line": it.line, "class": it.cls, "vis": it.vis}
+            for it in items if _shown(it.vis, mod.visibility)
+        ]
+        api.sort(key=lambda a: (KIND_ORDER.index(a["kind"]), a["name"], a["line"]))
+        impls.sort(key=lambda m: (m["impl"] != "inherent", m["path"], m["line"]))
+        modules.append({
+            "name": name,
+            "visibility": mod.visibility,
+            "doc": first_paragraph(doc_block(root_file.text)),
+            "root": root_rel,
+            "files": files,
+            "api": api,
+            "methods": impls,
+            "reexported_at_crate_root": sorted(reexported[name]),
+            "depends_on": sorted(deps[name]),
+            "used_by": sorted(used[name]),
+            "tests": {"unit": unit, "integration": sorted(integration[name], key=lambda t: (t["match"] != "name", t["file"]))},
+        })
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "crate": cb.ENGINE,
+        "doc": first_paragraph(doc_block(crate.lib.text)) if crate.lib else "",
+        "modules": modules,
+        "missing_docs": sorted(missing),
+        "unmatched_integration_tests": unmatched,
+    }
 
 
-def render(root):
-    crate_doc, mods, orphans, src = build(root)
+# ------------------------------------------------------------------------------------------------------------- schema
+
+_STR, _INT, _LIST, _DICT, _BOOL = str, int, list, dict, bool
+_SCHEMA = {
+    "root": {"schema_version": _INT, "crate": _STR, "doc": _STR, "modules": _LIST, "missing_docs": _LIST, "unmatched_integration_tests": _LIST},
+    "module": {
+        "name": _STR, "visibility": _STR, "doc": _STR, "root": _STR, "files": _LIST, "api": _LIST, "methods": _LIST,
+        "reexported_at_crate_root": _LIST, "depends_on": _LIST, "used_by": _LIST, "tests": _DICT,
+    },
+    "file": {"path": _STR, "class": _STR, "doc": _STR, "declared": _BOOL},
+    "api": {"kind": _STR, "name": _STR, "path": _STR, "line": _INT, "class": _STR, "vis": _STR},
+    "impl": {"impl": _STR, "type": _STR, "trait": (_STR, type(None)), "path": _STR, "line": _INT, "class": _STR, "methods": _LIST},
+    "method": {"name": _STR, "line": _INT, "class": _STR, "vis": _STR},
+    "tests": {"unit": _INT, "integration": _LIST},
+    "integration": {"file": _STR, "tests": _INT, "match": _STR},
+    "unmatched": {"file": _STR, "tests": _INT},
+}
+_ENUMS = {("module", "visibility"): VISIBILITY, ("impl", "impl"): ("inherent", "trait"), ("integration", "match"): ("name", "import")}
+
+
+def _check_obj(obj, kind, where, errors):
+    if not isinstance(obj, dict):
+        errors.append(f"{where}: phải là object")
+        return False
+    spec = _SCHEMA[kind]
+    for key in sorted(set(spec) - set(obj)):
+        errors.append(f"{where}: thiếu khoá `{key}`")
+    for key in sorted(set(obj) - set(spec)):
+        errors.append(f"{where}: khoá lạ `{key}`")
+    for key, typ in spec.items():
+        if key not in obj:
+            continue
+        v = obj[key]
+        types = typ if isinstance(typ, tuple) else (typ,)
+        if not isinstance(v, types) or (isinstance(v, bool) and bool not in types):
+            errors.append(f"{where}.{key}: sai kiểu ({type(v).__name__})")
+        elif key == "class" and v not in CLASSES:
+            errors.append(f"{where}.class: giá trị lạ `{v}`")
+        elif (kind, key) in _ENUMS and v not in _ENUMS[(kind, key)]:
+            errors.append(f"{where}.{key}: giá trị lạ `{v}`")
+    return True
+
+
+def schema_errors(data):
+    """Danh sách lỗi schema của `docs/CODEMAP.json` (rỗng nếu đúng): khoá bắt buộc, không khoá lạ, kiểu, giá trị liệt kê."""
+    errors = []
+    if not _check_obj(data, "root", "$", errors):
+        return errors
+    if data.get("schema_version") != SCHEMA_VERSION:
+        errors.append(f"$.schema_version: cần {SCHEMA_VERSION}")
+    for i, s in enumerate(data.get("missing_docs") or []):
+        if not isinstance(s, str):
+            errors.append(f"$.missing_docs[{i}]: phải là chuỗi")
+    for i, u in enumerate(data.get("unmatched_integration_tests") or []):
+        _check_obj(u, "unmatched", f"$.unmatched_integration_tests[{i}]", errors)
+    for i, mod in enumerate(data.get("modules") or []):
+        where = f"$.modules[{i}]"
+        if not _check_obj(mod, "module", where, errors):
+            continue
+        for key in ("reexported_at_crate_root", "depends_on", "used_by"):
+            if isinstance(mod.get(key), list) and not all(isinstance(s, str) for s in mod[key]):
+                errors.append(f"{where}.{key}: phải là danh sách chuỗi")
+        for j, f in enumerate(mod.get("files") or []):
+            _check_obj(f, "file", f"{where}.files[{j}]", errors)
+        for j, a in enumerate(mod.get("api") or []):
+            _check_obj(a, "api", f"{where}.api[{j}]", errors)
+        for j, im in enumerate(mod.get("methods") or []):
+            if _check_obj(im, "impl", f"{where}.methods[{j}]", errors):
+                for k, m in enumerate(im.get("methods") or []):
+                    _check_obj(m, "method", f"{where}.methods[{j}].methods[{k}]", errors)
+        tests = mod.get("tests")
+        if isinstance(tests, dict) and _check_obj(tests, "tests", f"{where}.tests", errors):
+            for j, t in enumerate(tests.get("integration") or []):
+                _check_obj(t, "integration", f"{where}.tests.integration[{j}]", errors)
+    return errors
+
+
+# ------------------------------------------------------------------------------------------------------------- render
+
+HEADER = """Nguồn: cây module của `crates/macon-engine/src` (theo `mod x;` từ `lib.rs`: `foo.rs` cùng thư mục `foo/`, `foo/mod.rs`, tệp nạp bằng `#[path]`) và `crates/macon-engine/tests/*.rs`; không gồm `target/` hay dependency ngoài. Đường dẫn tương đối thư mục crate.
+
+Cách đọc:
+
+- Nhãn: tệp, mục hay phương thức không ghi nhãn là `production`; `test-only` là phần sau `#[cfg(test)]` (kể cả mọi tệp con của module khai báo dưới `#[cfg(test)]`, hoặc tệp có `#![cfg(test)]`); `experimental` là `#[doc(hidden)]` hoặc dòng `//! Trạng thái: experimental` đầu tệp. Không có nhãn `planned` (mã chưa có quy ước TODO/ADR liên kết để suy ra).
+- API: mục `pub` cấp tệp gốc của module (module nội bộ: mọi `pub(..)`) và lá `pub use`, kèm dòng (`L12`).
+- Phương thức: `impl Type` liệt kê phương thức hiển thị như API; `impl Trait for Type` liệt kê mọi `fn`. Chỉ khối `impl` cấp tệp trong tệp không phải test-only.
+- Phụ thuộc: cạnh `a -> b` khi mã không phải test của `a` nhắc tới `b` qua `crate::b` (cả trong biểu thức), nhóm `use crate::{..}`, `super::`/`self::`, bí danh `use .. as x`, tên re-export ở `lib.rs`, `$crate::b`, `pub use`; cùng đồ thị với `tools/check_boundaries.py`.
+- Test đơn vị: số `#[test]` trong mọi tệp của module (kể cả test-only); test tích hợp ghép theo tên tệp hoặc theo import `macon_engine::x`.
+
+Giới hạn (quét văn bản, không phải parser Rust): mục và đường dẫn do macro sinh không thấy (trừ `$crate::x` viết sẵn); `use crate::x::*` tính là cạnh tới `x`; bí danh có hiệu lực cả tệp; `cfg` khác `#[cfg(test)]` không được đánh giá; `impl` lồng trong hàm hay `mod { }` không được liệt kê; không xét hiển thị của kiểu khi liệt kê phương thức; test ghép theo import chỉ cho biết có dùng, không phải bao phủ."""
+
+SCHEMA_DOC = """Sinh cùng lúc và từ cùng mô hình dữ liệu với tệp này; khoá sắp xếp, LF, không dấu thời gian. `schema_version` 1:
+
+- gốc: `schema_version` (int), `crate`, `doc` (str), `modules` (list), `missing_docs` (list str), `unmatched_integration_tests` (list `{file, tests}`).
+- `modules[]`: `name`, `visibility` (`pub` | `private` | `undeclared`), `doc` (đoạn đầu `//!` của tệp gốc, rỗng nếu thiếu), `root` (tệp gốc), `files[]` `{path, class, doc, declared}`, `api[]` `{kind, name, path, line, class, vis}`, `methods[]` `{impl (inherent | trait), type, trait (str | null), path, line, class, methods[] {name, line, class, vis}}`, `reexported_at_crate_root` (list str), `depends_on`, `used_by` (list str), `tests` `{unit (int), integration[] {file, tests, match (name | import)}}`.
+- `class`: `production` | `test-only` | `experimental`. Bỏ hay đổi kiểu một khoá thì tăng `schema_version`."""
+
+
+def _label(cls):
+    return "" if cls == rs.CLASS_PRODUCTION else f" ({cls})"
+
+
+def render_md(model):
     out = []
     w = out.append
-    w(f"# CODEMAP: {cb.ENGINE}")
+    w(f"# CODEMAP: {model['crate']}")
     w("")
     w(
-        "<!-- Sinh tự động bởi `tools/generate_codemap.py`: KHÔNG sửa tay. Sinh lại: "
-        "`python tools/generate_codemap.py`; CI chạy `--check` và đỏ nếu tệp này lệch mã. -->"
+        "<!-- Sinh tự động bởi `tools/generate_codemap.py` cùng `docs/CODEMAP.json`: KHÔNG sửa tay. Sinh lại: "
+        "`python tools/generate_codemap.py`; CI chạy `--check` và đỏ nếu một trong hai tệp lệch mã. -->"
     )
     w("")
-    if crate_doc:
-        w(first_paragraph(crate_doc))
+    if model["doc"]:
+        w(model["doc"])
         w("")
-    w("Nguồn: `crates/macon-engine/src` và `crates/macon-engine/tests` (không gồm `target/` hay dependency ngoài). "
-      "Phụ thuộc lấy từ `crate::x` viết tường minh (bỏ `#[cfg(test)]`); API chỉ liệt kê mục `pub` cấp tệp gốc của module "
-      "(module nội bộ: cả `pub(crate)`) và tên `pub use`, không gồm phương thức trong `impl`.")
+    w(HEADER)
+    w("")
+    w("## Dữ liệu máy đọc (`docs/CODEMAP.json`)")
+    w("")
+    w(SCHEMA_DOC)
     w("")
     w("## Mục lục")
     w("")
-    for name in sorted(mods):
-        w(f"- [`{name}`](#{name}): {mods[name].visibility}")
+    for mod in model["modules"]:
+        w(f"- [`{mod['name']}`](#{mod['name']}): {VIS_LABEL[mod['visibility']]}")
     w("")
     w("## Thiếu tài liệu module")
     w("")
-    missing = sorted(p for m in mods.values() for p in m.missing_docs)
-    if missing:
+    if model["missing_docs"]:
         w("Các tệp sau chưa có `//!` ở đầu tệp (dev bổ sung):")
         w("")
-        for p in missing:
+        for p in model["missing_docs"]:
             w(f"- `{p}`")
     else:
         w("Không có: mọi module và tệp con đều có `//!`.")
     w("")
-    for name in sorted(mods):
-        mod = mods[name]
-        w(f"## {name}")
-        w("")
-        w(f"- Hiển thị: {mod.visibility}")
-        para = first_paragraph(mod.doc)
-        w(f"- Trách nhiệm: {para if para else NO_DOC}")
-        if len(mod.files) == 1:
-            w(f"- Tệp: `{_rel(mod.files[0], src)}`")
-        else:
-            w("- Tệp:")
-            for f in mod.files:
-                if f.name == "tests.rs":
-                    w(f"  - `{_rel(f, src)}`: (test đơn vị)")
-                    continue
-                if f == mod.root:
-                    w(f"  - `{_rel(f, src)}`: (gốc module, mô tả ở trên)")
-                    continue
-                d = first_paragraph(doc_block(_read(f)))
-                w(f"  - `{_rel(f, src)}`: {d if d else NO_DOC}")
-        shown = [f"{KIND_LABEL[k]} " + ", ".join(f"`{n}`" for n in mod.items[k]) for k in KIND_ORDER if k in mod.items]
-        w("- Điểm vào (mục `pub` cấp tệp gốc): " + ("; ".join(shown) if shown else "(không có)"))
-        if mod.reexports:
-            w("- `pub use` ở tệp gốc: " + ", ".join(f"`{n}`" for n in mod.reexports))
-        if mod.crate_reexports:
-            w("- Re-export ở lib.rs: " + ", ".join(f"`{n}`" for n in mod.crate_reexports))
-        w("- Phụ thuộc: " + (", ".join(f"`{d}`" for d in mod.deps) if mod.deps else "(không module nào trong crate)"))
-        w("- Được dùng bởi: " + (", ".join(f"`{d}`" for d in mod.used_by) if mod.used_by else "(không module nào trong crate)"))
-        w(f"- Test đơn vị trong module (`#[test]`): {mod.unit_tests}")
-        if mod.tests_by_name or mod.tests_by_import:
-            w("- Test tích hợp (`tests/`):")
-            for t in sorted(mod.tests_by_name):
-                w(f"  - `{t}` (theo tên; {mod.tests_by_name[t]} test)")
-            for t in sorted(mod.tests_by_import):
-                w(f"  - `{t}` (theo import; {mod.tests_by_import[t]} test)")
-        else:
-            w("- Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)")
-        w("")
+    for mod in model["modules"]:
+        _render_module(w, mod)
     w("## Test tích hợp không ghép được với module nào")
     w("")
-    if orphans:
-        for t, n in orphans:
-            w(f"- `{t}` ({n} test)")
+    if model["unmatched_integration_tests"]:
+        for t in model["unmatched_integration_tests"]:
+            w(f"- `{t['file'].split('/', 1)[1]}` ({t['tests']} test)")
     else:
         w("Không có.")
     w("")
     return "\n".join(out)
+
+
+def _render_module(w, mod):
+    w(f"## {mod['name']}")
+    w("")
+    w(f"- Hiển thị: {VIS_LABEL[mod['visibility']]}")
+    w(f"- Trách nhiệm: {mod['doc'] or NO_DOC}")
+    root = next(f for f in mod["files"] if f["path"] == mod["root"])
+    if len(mod["files"]) == 1:
+        w(f"- Tệp: `{root['path']}`{_label(root['class'])}")
+    else:
+        w("- Tệp:")
+        for f in mod["files"]:
+            if f is root:
+                desc = "(gốc module, mô tả ở trên)"
+            elif f["path"].endswith("/tests.rs"):
+                desc = "(test đơn vị)"
+            else:
+                desc = f["doc"] or NO_DOC
+            undeclared = "" if f["declared"] else " (không có khai báo `mod` dẫn tới)"
+            w(f"  - `{f['path']}`{_label(f['class'])}{undeclared}: {desc}")
+    if mod["api"]:
+        w(f"- API (mục `pub` cấp tệp gốc `{root['path']}`):")
+        for kind in KIND_ORDER:
+            entries = [a for a in mod["api"] if a["kind"] == kind]
+            if entries:
+                label = "`pub use`" if kind == "use" else kind
+                w(f"  - {label}: " + ", ".join(f"`{a['name']}` L{a['line']}{_label(a['class'])}" for a in entries))
+    else:
+        w(f"- API (mục `pub` cấp tệp gốc `{root['path']}`): (không có)")
+    if mod["reexported_at_crate_root"]:
+        w("- Re-export ở lib.rs: " + ", ".join(f"`{n}`" for n in mod["reexported_at_crate_root"]))
+    inherent = [m for m in mod["methods"] if m["impl"] == "inherent"]
+    traits = [m for m in mod["methods"] if m["impl"] == "trait"]
+    def own(m, im):  # nhãn của phương thức, chỉ ghi khi khác nhãn của khối impl
+        return _label(m["class"]) if m["class"] != im["class"] else ""
+
+    if inherent:
+        w("- Phương thức (`impl Type`):")
+        for im in inherent:
+            names = ", ".join(f"`{m['name']}` L{m['line']}{own(m, im)}" for m in im["methods"])
+            w(f"  - `{im['type']}` (`{im['path']}:{im['line']}`){_label(im['class'])}: {names}")
+    if traits:
+        w("- `impl Trait for Type`:")
+        for im in traits:
+            names = ", ".join(f"`{m['name']}`{own(m, im)}" for m in im["methods"]) or "(không có `fn`)"
+            w(f"  - `{im['trait']} for {im['type']}` (`{im['path']}:{im['line']}`){_label(im['class'])}: {names}")
+    w("- Phụ thuộc: " + (", ".join(f"`{d}`" for d in mod["depends_on"]) or "(không module nào trong crate)"))
+    w("- Được dùng bởi: " + (", ".join(f"`{d}`" for d in mod["used_by"]) or "(không module nào trong crate)"))
+    w(f"- Test đơn vị trong module (`#[test]`): {mod['tests']['unit']}")
+    if mod["tests"]["integration"]:
+        w("- Test tích hợp (`tests/`):")
+        for t in mod["tests"]["integration"]:
+            how = "theo tên" if t["match"] == "name" else "theo import"
+            w(f"  - `{t['file'].split('/', 1)[1]}` ({how}; {t['tests']} test)")
+    else:
+        w("- Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)")
+    w("")
+
+
+def render_json(model):
+    return json.dumps(model, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+
+
+def render_all(root):
+    """(Markdown, JSON) sinh từ cùng một mô hình. Mô hình sai schema là lỗi của script (ValueError)."""
+    model = build_model(root)
+    errors = schema_errors(model)
+    if errors:
+        raise ValueError("mô hình CODEMAP sai schema: " + "; ".join(errors[:5]))
+    return render_md(model), render_json(model)
+
+
+def render(root):
+    return render_all(root)[0]
+
+
+# -------------------------------------------------------------------------------------------------------------- check
 
 
 def _sections(text):
@@ -356,11 +432,14 @@ def _sections(text):
     return sec
 
 
-def drift_report(committed, fresh, label="docs/CODEMAP.md"):
-    """Chuỗi mô tả chỗ lệch (rỗng nếu khớp): các mục thêm/bỏ/đổi và đoạn diff đầu."""
-    if committed == fresh:
-        return ""
-    a, b = _sections(committed), _sections(fresh)
+def _diff_tail(committed, fresh, label):
+    diff = list(difflib.unified_diff(committed.split("\n"), fresh.split("\n"), f"{label} (đã commit)", f"{label} (sinh lại từ mã)", lineterm="", n=0))
+    shown = diff[:MAX_DIFF_LINES]
+    more = len(diff) - len(shown)
+    return shown + ([f"... còn {more} dòng diff nữa"] if more > 0 else [])
+
+
+def _named_drift(a, b, label):
     lines = []
     for name in sorted(set(a) | set(b)):
         if name not in a:
@@ -369,44 +448,77 @@ def drift_report(committed, fresh, label="docs/CODEMAP.md"):
             lines.append(f"  - mục không còn trong mã (thừa ở {label}): {name}")
         elif a[name] != b[name]:
             lines.append(f"  - mục lệch: {name}")
-    diff = list(difflib.unified_diff(committed.split("\n"), fresh.split("\n"), f"{label} (đã commit)", f"{label} (sinh lại từ mã)", lineterm="", n=0))
-    shown = diff[:MAX_DIFF_LINES]
-    more = len(diff) - len(shown)
-    return "\n".join(lines + [""] + shown + ([f"... còn {more} dòng diff nữa"] if more > 0 else []))
+    more = len(lines) - MAX_NAMED_LINES
+    return lines[:MAX_NAMED_LINES] + ([f"  - ... còn {more} mục lệch nữa"] if more > 0 else [])
+
+
+def drift_report(committed, fresh, label="docs/CODEMAP.md"):
+    """Chuỗi mô tả chỗ lệch của Markdown (rỗng nếu khớp): các mục thêm/bỏ/đổi và đoạn diff đầu."""
+    if committed == fresh:
+        return ""
+    return "\n".join(_named_drift(_sections(committed), _sections(fresh), label) + [""] + _diff_tail(committed, fresh, label))
+
+
+def _json_parts(data):
+    """{tên phần: giá trị}: mỗi module theo `name`, mỗi khoá gốc khác `modules` là `(khoá gốc) <khoá>`."""
+    parts = {f"(khoá gốc) {k}": v for k, v in data.items() if k != "modules"}
+    parts.update({m.get("name"): m for m in data.get("modules", [])})
+    return parts
+
+
+def json_drift_report(committed, fresh, label="docs/CODEMAP.json"):
+    """Như `drift_report` cho JSON: so theo module (`modules[].name`) và khoá gốc, rồi đoạn diff đầu."""
+    if committed == fresh:
+        return ""
+    try:
+        lines = _named_drift(_json_parts(json.loads(committed)), _json_parts(json.loads(fresh)), label)
+    except (ValueError, AttributeError, TypeError) as e:
+        lines = [f"  - không đọc được JSON đã commit: {e}"]
+    if not lines:
+        lines = ["  - khác định dạng (không phải đầu ra của script)"]
+    return "\n".join(lines + [""] + _diff_tail(committed, fresh, label))
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=".", help="thư mục gốc repo (chứa crates/)")
-    ap.add_argument("--out", default=None, help=f"tệp đầu ra (mặc định {DEFAULT_OUT.as_posix()} dưới --root)")
-    ap.add_argument("--check", action="store_true", help="không ghi; so tệp đã commit với bản sinh lại, lệch thì thoát 1")
+    ap.add_argument("--out", default=None, help=f"tệp Markdown (mặc định {DEFAULT_OUT.as_posix()} dưới --root); JSON cùng tên đuôi .json")
+    ap.add_argument("--check", action="store_true", help="không ghi; so hai tệp đã commit với bản sinh lại, lệch thì thoát 1")
     args = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
     root = Path(args.root)
-    out = Path(args.out) if args.out else root / DEFAULT_OUT
+    out_md = Path(args.out) if args.out else root / DEFAULT_OUT
+    out_json = out_md.with_suffix(".json")
     try:
-        fresh = render(root)
+        md, js = render_all(root)
     except FileNotFoundError as e:
         print(f"Không chạy được: {e}", file=sys.stderr)
         return 2
+    targets = ((out_md, md, drift_report), (out_json, js, json_drift_report))
     if args.check:
-        if not out.is_file():
-            print(f"Không thấy {out.as_posix()}: chạy `python tools/generate_codemap.py` rồi commit.", file=sys.stderr)
+        absent = [p for p, _, _ in targets if not p.is_file()]
+        for p in absent:
+            print(f"Không thấy {p.as_posix()}: chạy `python tools/generate_codemap.py` rồi commit.", file=sys.stderr)
+        if absent:
             return 2
-        report = drift_report(_read(out), fresh, out.as_posix())
-        if report:
-            print(f"CODEMAP lệch mã: {out.as_posix()} chưa được sinh lại sau khi đổi cấu trúc module.")
-            print(report)
-            print("Sửa: python tools/generate_codemap.py  (rồi commit docs/CODEMAP.md)")
+        bad = [(p, report(_read(p), fresh, p.as_posix())) for p, fresh, report in targets]
+        bad = [(p, r) for p, r in bad if r]
+        if bad:
+            print("CODEMAP lệch mã: " + ", ".join(p.as_posix() for p, _ in bad) + " chưa được sinh lại sau khi đổi mã.")
+            for p, r in bad:
+                print(f"[{p.as_posix()}]")
+                print(r)
+            print("Sửa: python tools/generate_codemap.py  (rồi commit docs/CODEMAP.md và docs/CODEMAP.json)")
             return 1
-        print("CODEMAP: khớp mã")
+        print("CODEMAP: khớp mã (" + ", ".join(p.as_posix() for p, _, _ in targets) + ")")
         return 0
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with open(out, "w", encoding="utf-8", newline="\n") as f:
-        f.write(fresh)
-    print(f"Đã ghi {out.as_posix()}")
+    out_md.parent.mkdir(parents=True, exist_ok=True)
+    for p, text, _ in targets:
+        with open(p, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+        print(f"Đã ghi {p.as_posix()}")
     return 0
 
 
