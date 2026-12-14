@@ -14,8 +14,10 @@
 //!   `RectPrimitive::effective_corner_radius`; rect rộng hoặc cao `<= 0` là rỗng (`M = 0`).
 //! - **Mặt nạ mờ, số** ([`shadow_mask_numeric`]): tích chập Gaussian 2D của mặt nạ liên tục của hình, tính
 //!   bằng lấy mẫu rời rạc trên lưới mịn bước `h = 1 / s` px (`s` nguyên, `h <= σ / 8`, `h <= 1`). Lưới
-//!   mịn chứa tâm mọi pixel; mẫu mịn là mặt nạ SDF có dải khử răng cưa 1 mẫu mịn
-//!   (`clamp(d / h + 0,5, 0, 1)`). Nhân rời rạc `exp(-x² / 2σ²)`, cắt ở `4σ` mỗi phía, chuẩn hoá tổng = 1,
+//!   mịn chứa tâm mọi pixel. Mẫu mịn của rect SẮC là độ phủ chính xác của ô mẫu (diện tích giao ô `h × h`
+//!   quanh tâm mẫu với rect, chia `h²`; đúng cả khi rect hẹp hơn `h`); của rect BO GÓC là mặt nạ SDF có
+//!   dải khử răng cưa 1 mẫu mịn (`clamp(d / h + 0,5, 0, 1)`, trùng độ phủ ô trên cạnh thẳng khi rect rộng
+//!   và cao `>= h`; hẹp hơn thì hai dải chồng nhau, nên ngoài miền). Nhân rời rạc `exp(-x² / 2σ²)`, cắt ở `4σ` mỗi phía, chuẩn hoá tổng = 1,
 //!   áp theo hai trục (nhân Gaussian 2D tách được; mặt nạ thì không cần tách được). Cài đặt này KHÔNG
 //!   dùng lời giải đóng: nó là phép cầu phương số độc lập để so với lời giải đóng.
 //!   σ = 0 là mặt nạ pixel `M` (bóng sắc, khử răng cưa như hình). Tham chiếu không áp ngưỡng
@@ -36,6 +38,23 @@
 //! - **Cắt bằng `(1 − M)`** là lựa chọn của tham chiếu (ADR chỉ ghi "bị cắt bỏ trong vùng của chính hình").
 //!   Hệ quả: σ = 0, offset 0, spread 0 cho viền mờ `M(1 − M) <= 0,25 × alpha` ở pixel mép; sản phẩm bỏ hẳn
 //!   bóng đó (trường hợp bỏ số 3), nên test GPU của ca bỏ so với ảnh không bóng, không so với tham chiếu này.
+//!
+//! # Miền cam kết
+//! Trong miền dưới đây tham chiếu cho đúng kết quả của mô hình; ngoài miền nó trả lỗi riêng ([`RefError`]),
+//! không panic, không trả `Ok` sai, không chạy lâu, không cấp bộ nhớ lớn.
+//! - Rect sắc, σ ∈ `{0} ∪ [MIN_NUMERIC_SIGMA_PX, MAX_SIGMA_PX]`, mọi rộng và cao > 0 (kể cả hẹp hơn `h`):
+//!   phép số lệch lời giải đóng `<= 1/255` (test bảng sai số, rect mỏng, mô hình ngẫu nhiên).
+//! - Rect bo góc (bán kính hiệu dụng > 0) ở phép số (σ > 0): rộng và cao `>= h`, hẹp hơn ⇒ `OutOfDomain`.
+//!   Không có lời giải đóng: độ chính xác chỉ được kiểm bằng cận kẹp và các tính chất.
+//! - Kích thước: ảnh `<= MAX_IMAGE_PIXELS` pixel; một chiều bằng 0 ⇒ kết quả rỗng ngay sau khi kiểm đầu vào
+//!   (không cấp phát, không lặp theo chiều còn lại); lưới mịn và bộ đệm `<= MAX_GRID_SAMPLES`; công việc
+//!   chập ước lượng (cận trên, tính trước khi chập) `<= MAX_CONVOLUTION_WORK`; vượt ⇒ `TooLarge`.
+//! - [`fine_mask_area`]: chỉ số mẫu mịn trong `±MAX_SAMPLE_INDEX` (kiểm bằng `f64` trước khi ép kiểu),
+//!   ngoài ⇒ `OutOfDomain`.
+//! - [`RRect::scaled`], [`Shadow::scaled`]: kết quả sau khi nhân cũng phải hợp lệ (hữu hạn, σ `<=`
+//!   `MAX_SIGMA_PX`).
+//! - Ảnh đưa vào [`encode_srgb8`]: đúng `rộng × cao` pixel, mỗi kênh hữu hạn trong `[0, 1]`,
+//!   `r, g, b <= a` (premultiplied), dung sai làm tròn `PIXEL_ROUNDING_TOLERANCE`.
 //!
 //! # So ảnh GPU
 //! [`encode_srgb8`] đưa ảnh tham chiếu về đúng định dạng `offscreen::Image` (sRGB 8 bit, alpha thẳng, tuỳ
@@ -101,8 +120,9 @@ pub(crate) enum RefError {
     /// Ảnh vượt `MAX_IMAGE_PIXELS`, lưới mịn vượt `MAX_GRID_SAMPLES`, hoặc công việc chập ước lượng vượt
     /// `MAX_CONVOLUTION_WORK`.
     TooLarge,
-    /// Đầu vào hợp lệ nhưng ngoài miền mà tham chiếu cam kết tính đúng: toạ độ quá xa gốc để chỉ số mẫu
-    /// mịn của [`fine_mask_area`] nằm trong `±MAX_SAMPLE_INDEX`.
+    /// Đầu vào hợp lệ nhưng ngoài miền mà tham chiếu cam kết tính đúng: rect BO GÓC hẹp hơn bước lưới
+    /// mịn `h` trong phép số (σ > 0); toạ độ quá xa gốc để chỉ số mẫu mịn của [`fine_mask_area`] nằm trong
+    /// `±MAX_SAMPLE_INDEX`.
     OutOfDomain,
     /// Hai ảnh khác kích thước, độ dài bộ đệm không bằng `rộng × cao × 4`, hoặc số pixel của `RefImage`
     /// không bằng `rộng × cao`.
@@ -145,6 +165,8 @@ pub(crate) enum Mutation {
     EmptyImageNotShortCircuited,
     /// Phép chập bỏ qua ngân sách công việc.
     WorkBudgetIgnored,
+    /// Rect sắc dùng dải SDF 1 mẫu (lấy mẫu điểm) thay vì độ phủ ô chính xác: sai khi rect hẹp hơn `h`.
+    SharpRectSdfBand,
 }
 
 thread_local! {
@@ -558,7 +580,42 @@ fn kernel(sigma: f64, h: f64, k: usize) -> Vec<f64> {
     w
 }
 
-/// Mặt nạ mờ σ của `shape`, tính số (mô hình ở đầu tệp). σ = 0 ⇒ [`pixel_mask`].
+/// Phần của ô `[p − h/2, p + h/2]` nằm trong đoạn `[a, b]`, trong `[0, 1]` (chính xác, không lấy mẫu
+/// điểm: cũng đúng khi `b − a < h`). Ô nằm trọn trong đoạn ⇒ đúng 1.
+fn cell_overlap(p: f64, a: f64, b: f64, h: f64) -> f64 {
+    let right_of_a = ((p - a) / h + 0.5).clamp(0.0, 1.0);
+    let left_of_b = ((b - p) / h + 0.5).clamp(0.0, 1.0);
+    (right_of_a + left_of_b - 1.0).max(0.0)
+}
+
+/// Mẫu mặt nạ mịn bước `h` của `shape` (hình không rỗng), hàm của tâm mẫu `(x, y)`: rect sắc ⇒ diện tích
+/// giao ô mẫu `[x ± h/2] × [y ± h/2]` với rect chia `h²` (tích hai trục, chính xác); rect bo góc ⇒ dải SDF
+/// 1 mẫu `clamp(d / h + 0,5, 0, 1)` (đúng diện tích trên cạnh thẳng khi rect rộng và cao `>= h`).
+fn fine_sampler(shape: &RRect, h: f64) -> impl Fn(f64, f64) -> f64 + '_ {
+    let sharp = shape.effective_radius() == 0.0 && !mutated(Mutation::SharpRectSdfBand);
+    move |x, y| {
+        if sharp {
+            cell_overlap(x, shape.x0, shape.x1, h) * cell_overlap(y, shape.y0, shape.y1, h)
+        } else {
+            (shape.inside_distance(x, y) / h + 0.5).clamp(0.0, 1.0)
+        }
+    }
+}
+
+/// Miền của phép số ở bước `h`: rect BO GÓC (bán kính hiệu dụng > 0) phải rộng và cao `>= h`, vì dải SDF
+/// 1 mẫu của hai mép đối diện chồng lên nhau khi rect hẹp hơn (lấy mẫu điểm, sai tới nhiều lần 1/255).
+/// Rect sắc dùng độ phủ ô chính xác nên không cần điều kiện này.
+fn check_numeric_domain(shape: &RRect, h: f64) -> Result<(), RefError> {
+    let thin = (shape.x1 - shape.x0).min(shape.y1 - shape.y0) < h;
+    if !shape.is_empty() && shape.effective_radius() > 0.0 && thin {
+        Err(RefError::OutOfDomain)
+    } else {
+        Ok(())
+    }
+}
+
+/// Mặt nạ mờ σ của `shape`, tính số (mô hình ở đầu tệp). σ = 0 ⇒ [`pixel_mask`]. Rect bo góc hẹp hơn bước
+/// lưới mịn ⇒ `OutOfDomain`.
 pub(crate) fn shadow_mask_numeric(
     shape: &RRect,
     sigma: f64,
@@ -568,6 +625,9 @@ pub(crate) fn shadow_mask_numeric(
     shape.validate()?;
     check_numeric_sigma(sigma)?;
     check_image(width, height)?;
+    if sigma > 0.0 {
+        check_numeric_domain(shape, 1.0 / f64::from(subsamples(sigma)))?;
+    }
     if image_is_empty(width, height) {
         return Ok(Field::zeros(width, height));
     }
@@ -695,6 +755,7 @@ fn convolve_with_budget(
     } = plan;
     let (w, ht) = (width as usize, height as usize);
     let fine = |index: usize| 0.5 + (index as f64 - k as f64) * h;
+    let sample = fine_sampler(shape, h);
     let weights = kernel(sigma, h, k);
     let mut work = 0u64;
 
@@ -707,7 +768,7 @@ fn convolve_with_budget(
         let y = fine(r);
         let mut span: Option<(usize, usize)> = None;
         for (c, value) in row.iter_mut().enumerate().take(c_hi + 1).skip(c_lo) {
-            *value = (shape.inside_distance(fine(c), y) / h + 0.5).clamp(0.0, 1.0);
+            *value = sample(fine(c), y);
             if *value > 0.0 {
                 span = Some(span.map_or((c, c), |(lo, _)| (lo, c)));
             }
@@ -755,7 +816,8 @@ fn convolve_with_budget(
 /// Diện tích của mặt nạ mịn mà [`shadow_mask_numeric`] chập với σ này (`Σ mẫu × h²`, trên lưới phủ trọn
 /// hình); σ = 0 ⇒ tổng mặt nạ pixel trên lưới 1 px. Dùng cho bất biến bảo toàn khối lượng. Lưới quá
 /// `MAX_GRID_SAMPLES` mẫu ⇒ `TooLarge`; chỉ số mẫu ngoài `±MAX_SAMPLE_INDEX` ⇒ `OutOfDomain`; cả hai kiểm
-/// bằng `f64` trước khi ép kiểu và trước vòng lặp.
+/// bằng `f64` trước khi ép kiểu và trước vòng lặp. Rect bo góc hẹp hơn bước lưới mịn (σ > 0) ⇒
+/// `OutOfDomain`, như [`shadow_mask_numeric`].
 pub(crate) fn fine_mask_area(shape: &RRect, sigma: f64) -> Result<f64, RefError> {
     shape.validate()?;
     check_numeric_sigma(sigma)?;
@@ -764,6 +826,9 @@ pub(crate) fn fine_mask_area(shape: &RRect, sigma: f64) -> Result<f64, RefError>
     }
     let s = if sigma == 0.0 { 1 } else { subsamples(sigma) };
     let h = 1.0 / f64::from(s);
+    if sigma > 0.0 {
+        check_numeric_domain(shape, h)?;
+    }
     // Mẫu m ở 0,5 + m·h, phủ [x0 − 1, x1 + 1]. Chỉ số tính bằng `f64` (hữu hạn vì hình hữu hạn).
     let range = |a: f64, b: f64| (((a - 1.5) / h).floor(), ((b + 0.5) / h).ceil());
     let (x_lo, x_hi) = range(shape.x0, shape.x1);
@@ -787,12 +852,20 @@ pub(crate) fn fine_mask_area(shape: &RRect, sigma: f64) -> Result<f64, RefError>
         bounds.map(|v| v as i64)
     };
     charge(((mx1 - mx0 + 1) as u64).saturating_mul((my1 - my0 + 1) as u64));
+    // σ = 0: mặt nạ pixel `M` (h = 1); σ > 0: đúng mẫu mịn mà phép chập dùng.
+    let fine = fine_sampler(shape, h);
+    let sample = |x: f64, y: f64| {
+        if sigma == 0.0 {
+            (shape.inside_distance(x, y) + 0.5).clamp(0.0, 1.0)
+        } else {
+            fine(x, y)
+        }
+    };
     let mut total = 0.0;
     for my in my0..=my1 {
         let y = 0.5 + my as f64 * h;
         for mx in mx0..=mx1 {
-            let d = shape.inside_distance(0.5 + mx as f64 * h, y);
-            total += (d / h + 0.5).clamp(0.0, 1.0);
+            total += sample(0.5 + mx as f64 * h, y);
         }
     }
     Ok(total * h * h)

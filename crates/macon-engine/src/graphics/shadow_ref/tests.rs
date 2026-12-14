@@ -313,13 +313,60 @@ fn random_spec(rng: &mut Rng) -> (Spec, u32, u32) {
     (spec, width, height)
 }
 
-/// `cases` ca ngẫu nhiên. Trả (số ca hình sắc, lệch lớn nhất ở pixel có cận trùng nhau).
-fn random_model(cases: usize, seed: u64) -> Result<(usize, f64), String> {
+/// Ca rect sắc mỏng: một hoặc hai trục rộng `10^[−3, −0,3)` px (thường hẹp hơn bước lưới mịn), spread 0
+/// để hình bóng và lỗ vẫn là rect sắc; σ, offset, màu, `css` ngẫu nhiên như [`random_spec`].
+fn random_thin_spec(rng: &mut Rng) -> (Spec, u32, u32) {
+    let thin = |rng: &mut Rng| 10f64.powf(rng.range(-3.0, -0.3));
+    let long = rng.range(2.0, 18.0);
+    let (w, h) = match rng.below(3) {
+        0 => (thin(rng), long),
+        1 => (long, thin(rng)),
+        _ => (thin(rng), thin(rng)),
+    };
+    let sigma = match rng.below(3) {
+        0 => 0.0,
+        1 => [0.5, 1.0, 2.0, 4.0][rng.below(4) as usize],
+        _ => rng.range(0.25, 5.0),
+    };
+    let dx = rng.range(-6.0, 6.0);
+    let dy = rng.range(-6.0, 6.0);
+    let color = Color::new(
+        rng.unit() as f32,
+        rng.unit() as f32,
+        rng.unit() as f32,
+        rng.range(0.05, 1.0) as f32,
+    );
+    let css = rng.below(3) == 0;
+    let margin = KERNEL_CUT_SIGMAS * sigma + dx.abs().max(dy.abs()) + 3.0;
+    let x0 = margin + rng.unit();
+    let y0 = margin + rng.unit();
+    let spec = Spec {
+        shape: [x0, y0, x0 + w, y0 + h],
+        radius: 0.0,
+        dx,
+        dy,
+        sigma,
+        spread: 0.0,
+        color,
+        css,
+    };
+    let width = (x0 + w + margin).ceil() as u32;
+    let height = (y0 + h + margin).ceil() as u32;
+    (spec, width, height)
+}
+
+/// `cases` ca ngẫu nhiên rồi `thin_cases` ca rect sắc mỏng (cùng dãy số, sau các ca thường). Trả (số ca
+/// hình sắc, lệch lớn nhất ở pixel có cận trùng nhau).
+fn random_model(cases: usize, thin_cases: usize, seed: u64) -> Result<(usize, f64), String> {
     let mut rng = Rng(seed);
     let mut sharp = 0;
     let mut worst = 0.0f64;
-    for case in 0..cases {
-        let (spec, width, height) = random_spec(&mut rng);
+    for case in 0..cases + thin_cases {
+        let (spec, width, height) = if case < cases {
+            random_spec(&mut rng)
+        } else {
+            random_thin_spec(&mut rng)
+        };
         if spec.radius == 0.0 {
             sharp += 1;
         }
@@ -509,6 +556,7 @@ fn direct_2d(shape: &RRect, sigma: f64, width: u32, height: u32) -> Field {
     let h = 1.0 / f64::from(s);
     let k = (KERNEL_CUT_SIGMAS * sigma / h).ceil() as usize;
     let w1 = kernel(sigma, h, k);
+    let sample = fine_sampler(shape, h);
     let mut values = Vec::new();
     for j in 0..height {
         for i in 0..width {
@@ -517,8 +565,7 @@ fn direct_2d(shape: &RRect, sigma: f64, width: u32, height: u32) -> Field {
                 let y = center(j) + (b as f64 - k as f64) * h;
                 for (a, wa) in w1.iter().enumerate() {
                     let x = center(i) + (a as f64 - k as f64) * h;
-                    let m = (shape.inside_distance(x, y) / h + 0.5).clamp(0.0, 1.0);
-                    acc += m * wa * wb;
+                    acc += sample(x, y) * wa * wb;
                 }
             }
             values.push(acc);
@@ -533,11 +580,125 @@ fn direct_2d(shape: &RRect, sigma: f64, width: u32, height: u32) -> Field {
 
 #[test]
 fn separable_convolution_equals_direct_2d() {
-    let shape = RRect::new(3.3, 2.6, 13.1, 10.9, 3.0);
-    let separable = shadow_mask_numeric(&shape, 1.0, 17, 14).unwrap();
-    let direct = direct_2d(&shape, 1.0, 17, 14);
-    let (e, x, y) = max_abs_diff(&separable, &direct);
-    assert!(e <= 1e-12, "lệch {e} tại ({x}, {y})");
+    for shape in [
+        RRect::new(3.3, 2.6, 13.1, 10.9, 3.0),
+        RRect::sharp(3.3, 2.6, 13.1, 10.9),
+        RRect::sharp(6.2, 2.6, 6.21, 10.9),
+    ] {
+        let separable = shadow_mask_numeric(&shape, 1.0, 17, 14).unwrap();
+        let direct = direct_2d(&shape, 1.0, 17, 14);
+        let (e, x, y) = max_abs_diff(&separable, &direct);
+        assert!(e <= 1e-12, "{shape:?}: lệch {e} tại ({x}, {y})");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Rect mỏng (hẹp hơn bước lưới mịn)
+// ---------------------------------------------------------------------------------------------------------
+
+/// Rect sắc mỏng theo trục x, trục y và cả hai, ở nhiều vị trí so với lưới (cạnh gần tâm pixel, tâm rect
+/// trên tâm pixel, tâm rect trên biên ô mẫu): phép số so lời giải đóng `<= 1/255`. Gồm ca của review
+/// (rộng 0,002, σ 4, ảnh 1 x 1). Trả lệch lớn nhất.
+fn check_thin_sharp_rects(sigmas: &[f64]) -> Result<f64, String> {
+    let mut cases = vec![
+        (RRect::sharp(0.499, -100.0, 0.501, 100.0), 4.0, 1, 1),
+        (RRect::sharp(-100.0, 0.499, 100.0, 0.501), 4.0, 1, 1),
+    ];
+    for &sigma in sigmas {
+        let step = 1.0 / f64::from(subsamples(sigma));
+        let margin = (KERNEL_CUT_SIGMAS * sigma).ceil() + 2.0;
+        for thin in [1e-3, 0.3 * step, 0.999 * step, 0.75] {
+            for frac in [0.0, 0.499, 0.5 - thin / 2.0, 0.5 + step / 2.0 - thin / 2.0] {
+                let a = margin + frac;
+                let size = (2.0 * margin + 6.0).ceil() as u32;
+                cases.push((
+                    RRect::sharp(a, margin, a + thin, margin + 5.0),
+                    sigma,
+                    size,
+                    size,
+                ));
+                cases.push((
+                    RRect::sharp(margin, a, margin + 5.0, a + thin),
+                    sigma,
+                    size,
+                    size,
+                ));
+                cases.push((RRect::sharp(a, a, a + thin, a + thin), sigma, size, size));
+            }
+        }
+    }
+    let mut worst = 0.0f64;
+    for (rect, sigma, w, h) in cases {
+        let numeric = shadow_mask_numeric(&rect, sigma, w, h).map_err(err_text)?;
+        let closed = sharp_rect_closed_form(&rect, sigma, w, h).map_err(err_text)?;
+        let (e, x, y) = max_abs_diff(&numeric, &closed);
+        if e > LEVEL {
+            return Err(format!(
+                "{rect:?} σ {sigma}: lệch {e} = {:.2}/255 tại ({x}, {y})",
+                e * 255.0
+            ));
+        }
+        worst = worst.max(e);
+    }
+    Ok(worst)
+}
+
+#[test]
+fn thin_sharp_rects_match_the_closed_form() {
+    let sigmas = [MIN_NUMERIC_SIGMA_PX, 0.5, 1.0, 4.0, 16.0];
+    let worst = check_thin_sharp_rects(&sigmas).unwrap();
+    eprintln!(
+        "rect sắc mỏng (rộng 1e-3 .. 0,75 px, σ {sigmas:?}): lệch lớn nhất {worst:.3e} = {:.3}/255",
+        worst * 255.0
+    );
+    // Diện tích mặt nạ mịn của rect sắc là đúng diện tích, kể cả khi hẹp hơn h (h = 0,5 ở σ 4).
+    for (shape, area) in [
+        (RRect::sharp(2.0, 2.0, 2.002, 5.0), 0.006),
+        (RRect::sharp(2.1, 2.3, 7.1, 2.31), 0.05),
+        (RRect::sharp(2.7, 2.7, 2.71, 2.71), 1e-4),
+    ] {
+        let fine = fine_mask_area(&shape, 4.0).unwrap();
+        assert!((fine - area).abs() <= 1e-12, "{shape:?}: {fine} ≠ {area}");
+    }
+}
+
+#[test]
+fn thin_rounded_rects_are_out_of_domain() {
+    // σ 4 ⇒ h = 0,5. Rect bo góc rộng 0,3 < h: dải SDF của hai mép chồng nhau ⇒ ngoài miền.
+    let color = Color::new(0.0, 0.0, 0.0, 1.0);
+    let out = RefError::OutOfDomain;
+    let shadow = Shadow::new(1.0, 1.0, 4.0, color);
+    for thin in [
+        RRect::new(4.0, 4.0, 4.3, 14.0, 0.1),
+        RRect::new(4.0, 4.0, 14.0, 4.3, 0.1),
+    ] {
+        assert_eq!(
+            shadow_mask_numeric(&thin, 4.0, 20, 20),
+            Err(out),
+            "{thin:?}"
+        );
+        assert_eq!(fine_mask_area(&thin, 4.0), Err(out));
+        assert_eq!(outer_shadow(&thin, &shadow, 20, 20), Err(out));
+        // Ảnh rỗng không che lỗi miền: kiểm đầu vào đi trước đường tắt.
+        assert_eq!(shadow_mask_numeric(&thin, 4.0, 0, 20), Err(out));
+        // σ = 0 là định nghĩa của mặt nạ pixel, không có giới hạn này; σ nhỏ có h nhỏ hơn 0,3.
+        assert!(shadow_mask_numeric(&thin, 0.0, 20, 20).is_ok());
+        assert!(shadow_mask_numeric(&thin, 1.0, 20, 20).is_ok());
+        // Cùng rect, bán kính 0: độ phủ ô chính xác, trong miền.
+        let sharp = RRect::sharp(thin.x0, thin.y0, thin.x1, thin.y1);
+        assert!(shadow_mask_numeric(&sharp, 4.0, 20, 20).is_ok());
+    }
+    // Đúng bằng h: trong miền.
+    let edge = RRect::new(4.0, 4.0, 4.5, 14.0, 0.1);
+    assert!(shadow_mask_numeric(&edge, 4.0, 20, 20).is_ok());
+    assert!(fine_mask_area(&edge, 4.0).is_ok());
+    // Rect sắc mỏng + spread > 0: hình bóng có bán kính = spread (ADR) và rộng 0,21 < h ⇒ ngoài miền.
+    let line = RRect::sharp(4.0, 4.0, 4.01, 14.0);
+    let spread = Shadow::new(0.0, 0.0, 4.0, color).with_spread(0.1);
+    assert_eq!(
+        outer_shadow(&line, &spread, 20, 20),
+        Err(RefError::OutOfDomain)
+    );
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -546,13 +707,13 @@ fn separable_convolution_equals_direct_2d() {
 
 #[test]
 fn random_shadows_match_the_model() {
-    let (sharp, worst) = random_model(64, SEED).unwrap();
+    let (sharp, worst) = random_model(64, 32, SEED).unwrap();
     eprintln!(
-        "mô hình ngẫu nhiên: 64 ca, {sharp} ca bán kính 0; lệch lớn nhất ở pixel có cận trùng nhau \
-         (so lời giải đóng/mặt nạ sắc) = {worst:.3e} = {:.3}/255",
+        "mô hình ngẫu nhiên: 64 ca + 32 ca rect sắc mỏng, {sharp} ca bán kính 0; lệch lớn nhất ở pixel có \
+         cận trùng nhau (so lời giải đóng/mặt nạ sắc) = {worst:.3e} = {:.3}/255",
         worst * 255.0
     );
-    assert!(sharp >= 10, "ít ca bán kính 0: {sharp}");
+    assert!(sharp >= 10 + 32, "ít ca bán kính 0: {sharp}");
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -653,11 +814,11 @@ fn blur_preserves_mass() {
                 (total - fine).abs() <= 1e-5 * area + 1e-4,
                 "Σ ảnh mờ {total} ≠ Σ mặt nạ mịn {fine}"
             );
-            // Cạnh thẳng: dải 1 mẫu cộng đúng diện tích. Góc sắc: chỉ mẫu có |dx|, |dy| < h/2 lệch,
-            // min(a, b) − a·b <= 1/4 ⇒ <= h²/4 mỗi góc, <= h² cho 4 góc (đạt khi góc trùng tâm mẫu: σ 1,
-            // rect 20 x 12 cho đúng 240 + h²). Cung tròn: đo <= 0,7 h² trên các hình này.
+            // Rect sắc: độ phủ ô chính xác cộng đúng diện tích. Bo góc: cạnh thẳng đúng (dải 1 mẫu, rect
+            // rộng >= h); cung tròn đo <= 0,7 h² trên các hình này.
+            let tolerance = if r == 0.0 { 1e-9 } else { step * step + 1e-9 };
             assert!(
-                (fine - area).abs() <= step * step + 1e-9,
+                (fine - area).abs() <= tolerance,
                 "Σ mặt nạ mịn {fine} ≠ diện tích {area} (h = {step})"
             );
         }
@@ -1580,13 +1741,13 @@ type Check = fn() -> Result<(), String>;
 
 /// Các phép kiểm nhanh; trả tên phép kiểm đỏ.
 fn mutation_suite() -> Vec<&'static str> {
-    let checks: [(&'static str, Check); 10] = [
+    let checks: [(&'static str, Check); 11] = [
         ("lời giải đóng tính tay", check_closed_form_hand),
         ("bảng sai số rút gọn", || {
             check_table(&[0.5, 2.0], &[0.0, 0.5], &[(13.0, 9.0)], false).map(|_| ())
         }),
-        ("mô hình ngẫu nhiên (16 ca)", || {
-            random_model(16, SEED).map(|_| ())
+        ("mô hình ngẫu nhiên (16 + 8 ca)", || {
+            random_model(16, 8, SEED).map(|_| ())
         }),
         ("css σ = blur / 2", check_css),
         ("σ = 0 (X11)", check_sigma_zero_cases),
@@ -1595,6 +1756,9 @@ fn mutation_suite() -> Vec<&'static str> {
         ("diện tích mịn, toạ độ xa", check_fine_area_far_coordinates),
         ("ảnh rỗng không tính", || check_empty_images(1 << 16)),
         ("ngân sách chập", check_work_budget),
+        ("rect sắc mỏng", || {
+            check_thin_sharp_rects(&[4.0]).map(|_| ())
+        }),
     ];
     checks
         .iter()
@@ -1621,6 +1785,7 @@ fn mutations_are_caught() {
         Mutation::FineAreaCastBeforeCheck,
         Mutation::EmptyImageNotShortCircuited,
         Mutation::WorkBudgetIgnored,
+        Mutation::SharpRectSdfBand,
     ] {
         let caught = {
             let _guard = MutationGuard::set(mutation);
