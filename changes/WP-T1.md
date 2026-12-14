@@ -29,7 +29,7 @@ tới.
 | D3 | Tầng 3 `Denied` mà các ứng viên của cache cộng lại vẫn nhỏ hơn `shortfall` thì không đuổi và không hỏi lại | Hỏi lại khi `MemoryLedger` không đổi chỉ tăng `reserve_denied` lần thứ hai |
 | D4 | Tầng 2 (`DeviceLedger`) đã cài nhưng mặc định tắt; bật bằng `ResourceLedger::with_device` | M-4 của ADR 0014 còn chờ duyệt. Bác M-4 thì bỏ `with_device`, không phải đổi đường cấp |
 | D5 | `ResourceGrant::commit() -> Result<ResourceId, Error>` | Cần id để `begin_release` sau này. Device mất giữa lúc cấp và lúc commit (thế hệ `epoch` đổi) ⇒ hoàn trả và trả `Error::Device` |
-| D6 | `begin_release(id, last_submit)` theo `ResourceId`, không theo `(kind, bytes)` như ADR 0015 4.1 | Thả hai lần thành `InvalidHandle`, và L2c đối chiếu được tới từng mục |
+| D6 | `begin_release(id, last_submit)` theo `ResourceId`, không theo `(kind, bytes)` như ADR 0015 4.1 | Thả hai lần thành `InvalidHandle` (trong cùng thế hệ device; xem D18), và L2c đối chiếu được tới từng mục |
 | D7 | `ResourceTable::remove` trả `Removed { value, revision }` | QĐ-13 coi huỷ là một lần đổi nội dung (+1), nên revision của lần huỷ phải tới được bên ghi damage |
 | D8 | `update` trên texture `Failed` ⇒ `Error::InvalidHandle` và không đổi gì | ADR 0013 chỉ nói "`Failed` sau cập nhật nghĩa là nội dung không còn bảo đảm: ứng dụng nên huỷ". Coi `Failed` là trạng thái cuối, tránh phải định nghĩa `Failed → Pending` |
 | D9 | Huỷ texture đang `Pending` (chưa xác nhận lần tạo) thì commit grant rồi `begin_release` | Nếu chỉ thả grant, byte biến khỏi `used` ngay trong khi GPU có thể đã cấp bộ nhớ (F6). Đi qua khoản chờ như texture đã xác nhận |
@@ -38,6 +38,10 @@ tới.
 | D12 | Mã hoá sRGB bằng bảng 65 536 mục (64 KiB, `Box<[u8; 65536]>`, dựng một lần mỗi tiến trình), đánh chỉ số bằng tuyến tính 16 bit | ADR để WP-T chọn "bằng số đo và test khứ hồi". Khứ hồi 8 bit bằng tuyệt đối ở mọi mã, sai số so `f64` tối đa 1/255 (mục 5). Không đo phương án dùng `powf` cho mỗi texel; bảng tránh 3 lần `powf` mỗi texel |
 | D13 | `trim_cache` chỉ đếm mục **sống** của cache | Grant đang mở không đuổi được. `CacheLink` không có hàm đọc `held`, và WP này không sửa `memory/` |
 | D14 | Bộ lọc đuổi là trait `Evictable` (có impl cho closure `Fn(ResourceId) -> bool` và `NoPins`); **mọi** hàm đuổi (`try_reserve`, `trim_cache`) nhận `&dyn Evictable` | QĐ-14: "cách bảo đảm là cấu trúc". WP-RT1 cài `Evictable` cho `FramePins` mà không đổi chữ ký |
+| D15 (r1) | Byte của mục bị đuổi chỉ rời `used` khi chủ tài nguyên **xác nhận** đã thả đối tượng GPU: `take_evictions` → thả → `confirm_released(id)`, rồi lần bảo trì kế tiếp (GPU đã xong submit cuối của mục). Hệ quả: lời gọi `try_reserve` đã phải đuổi để có chỗ luôn bị từ chối; người gọi thả, xác nhận rồi thử lại. Lời thử lại trước khi xác nhận bị từ chối mà **không** đuổi thêm (byte chờ xác nhận được tính là sẽ về khi tính phần thiếu) | Codex wp-t1-r1 #1. **Lệch chữ ADR 0015 QĐ-4 L2d:** ADR mô tả đuổi rồi bảo trì trả byte ngay trong cùng lời gọi; cách đó làm trần byte không phản ánh bộ nhớ đang bị giữ. Cần chủ dự án ghi nhận khi sửa ADR |
+| D16 (r1) | `Textures::resolve(texture, op, result)` nhận `TextureOp::{Create, Update}`. Kết quả tạo và kết quả cập nhật theo dõi riêng (`Creation::{Pending(grant), Committed(id), Failed}` và số cập nhật chờ + lỗi cập nhật đầu tiên); trạng thái công khai chỉ suy ra bằng một hàm `settled_status` theo bảng QĐ-5. Tạo thành công ⇒ commit ngay, kể cả khi cập nhật sau đó lỗi | Codex wp-t1-r1 #2. Kết quả có thể tới theo bất kỳ thứ tự nào, nên phía GPU (WP-T2) phải nói kết quả thuộc thao tác nào; nó biết điều đó từ error scope của chính thao tác |
+| D17 (r1) | `ResourceTable::reserve_revision()` kiểm (không cấp) còn revision mới; `Textures::create`/`update` gọi nó trước `make` | Codex wp-t1-r1 #3: lỗi CPU không được tới sau khi GPU đã ghi |
+| D18 (r1) | `ResourceId` mang thế hệ device. `begin_release` và `confirm_released` với id của thế hệ trước (sổ đã xoá khi mất device) trả `Ok` và không đổi gì; `Textures::destroy` sau mất device vì vậy trả `Ok` và trả slot | Codex wp-t1-r1 #4; ADR 0015 QĐ-5 "Mất device: … `destroy_*` ⇒ `Ok` (K7 của ADR 0013)"; ADR 0013 4.1 `destroy_texture` "luôn dùng được" |
 
 ## 3. Bảng phát hiện → bất biến → test
 
@@ -45,7 +49,7 @@ tới.
 |---|---|---|---|
 | F1 | `ImageTable` có ngân sách riêng `max_bytes` (bộ đếm thứ hai, ADR 0014 4.6) | Bảng không kế toán byte. Byte chỉ đi qua sổ (K3) | `resource::table::tests::*` (bảng không còn API byte); T-ledger |
 | F2 | Ô có generation chạm `u32::MAX` bị loại, không quay vòng | Giữ nguyên | `slot_with_exhausted_generation_is_retired` |
-| F3 | Byte bị đuổi vẫn trong `used` tới bước 4. Mục GPU chưa xong không trả được byte | D2 | `ladder_evicts_only_what_is_needed_in_lru_order`, `pinned_and_gpu_busy_entries_are_never_evicted`, `hopeless_request_evicts_nothing_but_still_runs_maintenance` (M9, M16) |
+| F3 | Byte bị đuổi vẫn trong `used` tới bước 4 (r1: tới khi chủ xác nhận, D15). Mục GPU chưa xong không trả được byte | D2 | `ladder_evicts_only_what_is_needed_in_lru_order`, `pinned_and_gpu_busy_entries_are_never_evicted`, `hopeless_request_evicts_nothing_but_still_runs_maintenance` (M9, M16) |
 | F4 | `memory::Reservation` là enum, không RAII: hoàn trả tầng 3 phải gọi `release` tường minh | Grant giữ `EngineCache` (`Arc<CacheLink>`) và gọi `release` khi bị thả hoặc khi thất bại ở tầng 3 | `tier3_refusal_refunds_tiers_one_and_two_in_the_same_call`, `grant_dropped_while_unwinding_is_refunded`, L2c của mô hình (M5, M7) |
 | F5 | `CacheLink` huỷ đăng ký khi bị thả: `Arc` cuối cùng bị thả ⇒ cache biến mất khỏi `MemoryStats` | Grant và mục sống giữ `Arc` nên tầng 3 còn hiệu lực tới tham chiếu cuối. Chủ cache (WP-RT1) phải giữ `EngineCache` suốt đời cache | Lần chạy test đầu tiên có 3 test đỏ đúng vì lý do này (test thả handle cache); đã sửa test |
 | F6 | Huỷ texture `Pending` mà chỉ thả grant thì làm mất byte GPU có thể đã cấp | D9 | `destroy_works_in_every_state_and_releases_through_the_pending_queue` |
@@ -54,8 +58,20 @@ tới.
 | F9 | Chữ ký `remove -> T` của ADR 0015 4.1 làm mất revision của lần huỷ | D7 | `revision_is_monotonic_and_distinct_per_change` (M3) |
 | F10 | `DecodeLimits::max_dimension` nhắc `create_image` (không tồn tại); 16384 so với 8192 | Sửa tài liệu theo ADR 0013 QĐ-8 | tài liệu (`cargo doc -D warnings` xanh) |
 | F11 | Nhân alpha bản đầu: mỗi texel tra `OnceLock` hai lần rồi `extend_from_slice` ⇒ 12,0 ms p50 cho 1024² trên home1 | Đưa bảng ra ngoài vòng lặp, ghi vào bộ đệm đã cấp sẵn, chỉ số `u16` vào mảng 65 536 mục (để trình biên dịch bỏ được kiểm biên; chưa xem mã máy) ⇒ 7,5 ms | `premultiply_report` (số đo ở mục 5) |
-| F12 | Thao tác thứ hai trong lúc `Pending` | Đếm `outstanding`: một sự kiện cho kết quả cuối; một thao tác lỗi ⇒ cả đợt `Failed` | `operations_while_pending_coalesce_into_one_event` (M12) |
+| F12 | Thao tác thứ hai trong lúc `Pending` | Một sự kiện cho kết quả cuối; một thao tác lỗi ⇒ cả đợt `Failed` (r1: tạo và cập nhật theo dõi riêng, D16) | `operations_while_pending_coalesce_into_one_event` (M12) |
 | F13 | Bảng QĐ-5: lỗi CPU không đổi gì; được nhận ⇒ +1; `Ready` không đổi; `Failed` +1; huỷ +1 | Đúng từng hàng | `cpu_errors_leave_texture_status_and_revision_untouched`, `update_bumps_the_revision_when_accepted`, `accepted_then_ready_keeps_the_revision_and_reports_once`, `failure_bumps_the_revision_and_refunds_the_creation_grant` (M11), `destroy_works_in_every_state_…` |
+
+### 3.1 Hàng r1 (Codex wp-t1-r1)
+
+Mỗi phát hiện được kiểm lại bằng mã trước khi sửa; cả bốn đúng.
+
+| # | Phát hiện (đã kiểm trong mã) | Bất biến / quy tắc | Test |
+|---|---|---|---|
+| R1-1 (chặn) | `make_room` gọi `evict` rồi `maintain()` trong cùng lời gọi. Mục bị đuổi luôn có `last_submit ≤ completed` nên `maintain` trừ ngay byte của nó khỏi `pending_bytes`, trong khi đối tượng GPU chỉ được chủ thả sau khi đọc `take_evictions`. Lần cấp được duyệt khi đối tượng cũ còn bị giữ | D15. `used ≥ Σ byte đối tượng GPU còn sống` sau **mọi** thao tác. Thử lại trước khi xác nhận không đuổi thêm | `evicted_bytes_stay_in_used_until_the_owner_confirms_the_release` (đúng kịch bản của Codex, đối tượng GPU giả ghi lúc bị thả), `confirm_and_release_after_device_loss_are_ok`; mô hình T-ledger: khoản chờ có cờ chờ chủ, bộ chạy đóng vai chủ (giữ danh sách đối tượng sống, bước "chủ thả và xác nhận") và kiểm bất biến trên sau mỗi thao tác; ba test thang sửa theo luồng từ chối → thả → xác nhận → thử lại (M17, M24) |
+| R1-2 (chặn) | `create` và `update` cùng `Pending` gộp vào một bộ đếm `outstanding` và một `failure`. Tạo thành công, cập nhật lỗi ⇒ grant của lần tạo không commit; nhánh lỗi `drop(entry.grant.take())` hoàn trả toàn bộ byte trong khi `entry.gpu` còn được giữ tới khi huỷ | D16. Byte của texture trong sổ = byte của đối tượng GPU còn sống (16 nếu lần tạo chưa lỗi, 0 nếu lỗi) sau mỗi bước; đúng một sự kiện cho kết quả cuối | `create_and_update_results_resolve_in_any_order_with_exact_accounting` (2 thứ tự × 2 kết quả tạo × 2 kết quả cập nhật, kiểm sau mỗi bước, cả huỷ và bảo trì), `update_failure_after_a_successful_create_keeps_the_creation_bytes` (M18, M19) |
+| R1-3 (nên sửa) | `update` gọi `make` (ghi GPU) trước `bump_revision`; bộ đếm hết thì `Budget` tới sau khi nội dung đã đổi. `create` chỉ kiểm `can_insert` (slot), không kiểm revision trước `make` | D17. Lỗi CPU không bao giờ tới sau `make` | `exhausted_revision_counter_fails_before_any_gpu_work` (cả tạo và cập nhật: `make` không được gọi; texture, nội dung GPU, revision, sổ giữ nguyên); `exhausted_revision_counter_is_an_error_and_changes_nothing` thêm `reserve_revision` (M20, M21) |
+| R1-4 (nên sửa) | Texture `Ready`, mất device: `wipe_device_lost` xoá mục khỏi sổ; `destroy` xoá khỏi bảng rồi `begin_release` trả `InvalidHandle`: người gọi nhận lỗi dù handle đã chết | D18. Huỷ sau mất device ⇒ `Ok`, slot trả lại, sổ về 0; huỷ lần hai vẫn `InvalidHandle` | `destroy_after_device_loss_is_ok_and_returns_the_slot` (`Ready` và `Pending`), `commit_after_device_loss_is_refused_and_refunded` (đổi: `begin_release` sau mất device là `Ok`) (M22, M23) |
+| R1-5 | Phạm vi: ADR 0015 mô tả WP-T1 gồm tầng 1 và 3, chưa có `pending_release` hay tầng 2 | **Không làm trong r1, chờ chủ dự án.** Nguyên văn Codex ở mục 6 | — |
 
 ## 4. Kiểm chứng
 
@@ -127,6 +143,20 @@ rồi khôi phục. Kết quả: **16/16 bị giết**, không có đột biến
 | M15 | `ledger.rs` `reserve`: bỏ kiểm trần cứng sau thang | `reserve_is_exact_…`, `hopeless_request_…`, `pinned_and_gpu_busy_…`, `gpu_budget_is_exact_…` |
 | M16 | `ledger.rs` thang: đuổi cả khi ứng viên không đủ | `hopeless_request_…`, cả hai mô hình |
 
+**Đột biến r1** (script tạm `wpt1_r1_mutants.py`, không commit; cùng cách chạy, lọc
+`resource:: graphics::texture`): **8/8 bị giết**, không lỗi biên dịch.
+
+| # | Chỗ đổi | Test đỏ |
+|---|---|---|
+| M17 | `ledger.rs` `PendingEntry::freeable`: bỏ điều kiện chủ đã xác nhận (bỏ ack) | `evicted_bytes_stay_in_used_until_the_owner_confirms_the_release`, `confirm_and_release_after_device_loss_are_ok`, 3 test thang, cả hai mô hình (bất biến `used ≥ Σ đối tượng sống`) |
+| M24 | `ledger.rs` phần thiếu: không tính byte đã đuổi chờ xác nhận | `evicted_bytes_stay_…` ("no second eviction"), cả hai mô hình |
+| M22 | `ledger.rs` `begin_release`: bỏ nhánh thế hệ device cũ | `destroy_after_device_loss_is_ok_and_returns_the_slot`, `commit_after_device_loss_…`, `confirm_and_release_after_device_loss_are_ok` |
+| M23 | `ledger.rs` `confirm_released`: bỏ nhánh thế hệ device cũ | `confirm_and_release_after_device_loss_are_ok`, cả hai mô hình |
+| M18 | `texture.rs` `settled_status`: bỏ qua lỗi cập nhật | `create_and_update_results_resolve_in_any_order_…`, `update_failure_after_a_successful_create_…`, `operations_while_pending_coalesce_…` |
+| M19 | `texture.rs` `resolve`: kết quả tạo chờ cập nhật xong mới áp (gộp như bản cũ) | ba test trên |
+| M20 | `texture.rs` `update`: bỏ `reserve_revision` | `exhausted_revision_counter_fails_before_any_gpu_work` |
+| M21 | `texture.rs` `create`: bỏ `reserve_revision` | `exhausted_revision_counter_fails_before_any_gpu_work` |
+
 Đột biến **tương đương** (không thể giết, đã kiểm bằng lập luận): bỏ nhánh `α = 255` hoặc `α = 0`
 của `premultiply`. Nhánh chung cho cùng kết quả: `(L·255 + 127) / 255 = L` và
 `encode[decode[c]] = c`; với `α = 0` thì mọi kênh bằng 0. Hai nhánh đó chỉ là đường tắt.
@@ -180,6 +210,8 @@ hồi 8 bit bằng tuyệt đối ở mọi mã.
   khung (đặt trước tầng 3 cho mục rảnh) thuộc WP-RT1. Đường đuổi đã nhận `&dyn Evictable`.
 - `pending_release` và bảo trì phụ thuộc M-3 và M-9; tầng 2 phụ thuộc M-4 (ADR 0014, chờ duyệt). Sổ
   cài theo hướng "được duyệt"; phương án lùi khi bị bác chưa cài.
+- **Chờ chủ dự án (Codex wp-t1-r1, mục 5, nguyên văn):** "Nên sửa | [ADR 0015](/D:/maconsw/wt/eng-wpt1/docs/adr/0015-gpu-resource-contract.md:81) | ADR mô tả WP-T1 gồm tầng 1 và 3, **chưa có** `pending_release` hay tầng 2; thay đổi này đã cài cả hai ([ledger.rs:299](/D:/maconsw/wt/eng-wpt1/crates/macon-engine/src/resource/ledger.rs:299), [ledger.rs:388](/D:/maconsw/wt/eng-wpt1/crates/macon-engine/src/resource/ledger.rs:388)). Báo cáo thay đổi xác nhận tầng 2 mặc định tắt ([WP-T1.md:36](/D:/maconsw/wt/eng-wpt1/changes/WP-T1.md:36)). Chưa xác minh có quyết định mới cho phép mở rộng phạm vi này. | Đối chiếu quyết định phạm vi được duyệt và cập nhật tài liệu tương ứng, hoặc đưa phần vượt phạm vi về WP được chỉ định." r1 không đổi phạm vi này.
+- D15 lệch chữ ADR 0015 QĐ-4 L2d (đuổi rồi bảo trì trả byte trong cùng lời gọi). ADR chưa sửa: việc của chủ dự án.
 - `fixed_scene_stats_are_pinned` (`tests/resource_snapshot.rs`) đỏ trên home1 ở lệnh cổng
   `--skip offscreen_`. Brief `e-d1.md` của PM ghi nó đỏ sẵn trên Linux/lavapipe, kể cả trên `main`.
   Tôi **không** tự chạy trên `main` để xác nhận. Lệnh cổng của PM (`--skip
@@ -205,5 +237,8 @@ cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warni
 cargo test --workspace --locked -- --skip fixed_scene_stats_are_pinned
 # Không có FAILED; lib 554 passed (gồm cả test offscreen_).
 python3 wpt1_mutants.py                     # 16/16 KILLED (M10, M13 chạy lại sau F11: KILLED)
+# r1:
+cargo test -p macon-engine --lib --locked -- resource:: graphics::texture   # 63 passed, 0 failed
+python3 wpt1_r1_mutants.py                  # 8/8 KILLED
 cargo test --release -p macon-engine --lib --locked -- --ignored --nocapture lookup_timing premultiply_report
 ```
