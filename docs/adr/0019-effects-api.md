@@ -86,7 +86,7 @@
 
 - **Khoảng cách** (offset, spread, bevel, thickness, bán kính): dp, cùng hệ toạ độ với primitive chứa nó (toạ độ của cha với `RectPrimitive` và nội dung `Layer`; cục bộ trong viewport như hôm nay). Đổi sang pixel vật lý bằng `× scale`, **không làm tròn** (hình và bóng vẽ bằng SDF nên vị trí lẻ pixel hợp lệ, như `gpu/instance.rs:36-40`).
 - **σ** (độ lệch chuẩn Gaussian): dp. `σ_px = σ_dp × scale`.
-  - `σ_px < SIGMA_IDENTITY_PX` (đề xuất 0,25 px, chốt ở WP-BLUR bằng golden) ⇒ **bước làm mờ** bị bỏ (không pass mờ, không đếm `effects_skipped`). Chỉ `Blur` khi đó là phép đồng nhất hoàn toàn. Các hiệu ứng khác giữ phần còn lại: `DropShadow` vẫn là bóng sắc dịch `offset`; `Backdrop` vẫn áp bão hoà, độ sáng, tint, hạt; `BoxShadow` vẽ như bóng sắc.
+  - `σ_px < SIGMA_IDENTITY_PX` (đề xuất 0,25 px, chốt ở WP-BLUR bằng golden) ⇒ **bước làm mờ** bị bỏ (không pass mờ, không đếm `effects_skipped`). Chỉ `Blur` khi đó là phép đồng nhất hoàn toàn. Các hiệu ứng khác giữ phần còn lại: `DropShadow` vẫn là bóng sắc dịch `offset`; `Backdrop` vẫn áp bão hoà, độ sáng, tint, hạt; `BoxShadow` vẽ như bóng sắc (cạnh SDF khử răng cưa như hình), và một bóng sắc có `offset`/`spread` khác 0 vẫn nhìn thấy. Điều kiện duy nhất để bỏ một `BoxShadow` ở mục 4.2.
   - σ kẹp vào `[0, MAX_EFFECT_SIGMA_DP]` (đề xuất 64 dp, Q17); NaN ⇒ 0.
   - Bán kính ảnh hưởng (để mở rộng biên) là `3σ`.
 - **Quy đổi CSS**, chỉ trong hàm dựng tên `css`: `box-shadow` và `drop-shadow()` dùng "blur radius" `b` với `σ = b / 2`; `filter: blur(r)` và `backdrop-filter: blur(r)` dùng `σ = r`. Hai quy ước khác nhau của CSS là lý do lưu σ thay vì "bán kính".
@@ -182,7 +182,7 @@ Ngữ nghĩa:
 | `Backdrop` (gồm preset `glass`) | Hình tô **màu lùi đặc** (`fallback`, mặc định `tint` với alpha 1), cùng hình, cùng mặt nạ SDF; nội dung lớp vẫn vẽ | **Ở gốc cấp cao nhất:** không có `R` (đường D, ADR 0015 QĐ-9). **Lồng:** lớp/viewport gốc của nó lùi hoặc không có target (QĐ-5). **Mọi backdrop:** vượt `MAX_BACKDROPS`; thiếu tài nguyên sau bậc `1/8` | `effects_skipped`; bậc hạ: `effects_degraded` |
 | `Refraction` | Backdrop không khúc xạ (glass thường) | Thiếu tài nguyên cho vùng thu mở rộng; bản đồ dịch chuyển chết/`Failed`; backdrop của lớp đã lùi (khi đó cả hai lùi về màu đặc) | `effects_skipped` |
 
-- **Quy tắc đếm `effects_skipped`** (để test đặt giá trị chính xác): +1 cho **mỗi** hiệu ứng (phần tử của danh sách, bóng của hình, paint gradient) không chạy ở dạng đầy đủ hay hạ mà dùng phương án lùi, **và** +1 cho lớp khi chính lớp lùi. Ví dụ: lớp có `Backdrop` + `Refraction` mà backdrop lùi ⇒ +2; lớp có `Blur` không cấp được target ⇒ +2 (lớp và `Blur`). Hiệu ứng bị bỏ vì là phép đồng nhất (QĐ-1) hoặc `opacity == 0` không đếm.
+- **Quy tắc đếm `effects_skipped`** (để test đặt giá trị chính xác): +1 cho **mỗi** hiệu ứng (phần tử của danh sách, bóng của hình, paint gradient) không chạy ở dạng đầy đủ hay hạ mà dùng phương án lùi, **và** +1 cho lớp khi chính lớp lùi. Ví dụ: lớp có `Backdrop` + `Refraction` mà backdrop lùi ⇒ +2; lớp có `Blur` không cấp được target ⇒ +2 (lớp và `Blur`). Hiệu ứng bị bỏ vì là phép đồng nhất (QĐ-1), bóng bị bỏ theo điều kiện của 4.2, hoặc `opacity == 0` không đếm.
 
 - Mỗi hàng có test "thiếu ngân sách ⇒ ảnh phương án lùi, khung `Ok`" (kế hoạch mục 6 cổng 5): so với ảnh tham chiếu CPU của phương án lùi.
 - Thứ tự hạ cho một lớp: hạ độ phân giải blur/backdrop trước (ADR 0015 QĐ-10), rồi lùi **từng hiệu ứng** theo thứ tự ngược độ tốn (Refraction → Backdrop → bộ lọc nội dung), cuối cùng mới lùi cả lớp.
@@ -287,7 +287,13 @@ impl BoxShadow {
     #[must_use] pub fn with_spread(self, spread: f32) -> Self;
 }
 ```
-- Giới hạn: một bóng ngoài, một bóng trong mỗi hình (Q14). Bóng không có diện tích (σ = 0, spread làm hình rỗng, alpha 0) ⇒ không vẽ, không đếm.
+- Giới hạn: một bóng ngoài, một bóng trong mỗi hình (Q14).
+- **Bỏ bóng** (không vẽ, không đếm `shadows`, không đếm `effects_skipped`) khi và chỉ khi vùng bóng nhìn thấy chắc chắn rỗng, xét bằng tham số đã kẹp, tính trên CPU lúc lập kế hoạch (tất định):
+  1. alpha của `color` bằng 0; hoặc
+  2. bóng ngoài: hình bóng sau `spread` rỗng (rộng hoặc cao `<= 0`); hoặc
+  3. `σ_px < SIGMA_IDENTITY_PX` (bóng sắc, QĐ-1) **và** `offset == 0` **và** `spread <= 0`. Bóng ngoài khi đó nằm trọn trong hình nên bị cắt hết (QĐ-2); bóng trong khi đó có lỗ chứa trọn hình nên không còn gì.
+  - Ngoài ba trường hợp trên, bóng được vẽ và đếm, **kể cả σ = 0**: bóng sắc có `offset` hoặc `spread > 0` lộ ra ngoài hình (bóng ngoài) hoặc trong hình (bóng trong). Quy tắc là bảo thủ: vài cấu hình σ = 0 vẫn bị che hết (vd. bóng ngoài có mỗi thành phần của `offset` nhỏ hơn `-spread` về trị tuyệt đối) nhưng vẫn vẽ và đếm, để điều kiện bỏ đơn giản và test đặt được giá trị chính xác (X11).
+  - Với σ > 0, `offset == 0` và `spread == 0` **không** bỏ: phần mờ tràn ra ngoài mép hình vẫn nhìn thấy.
 - Lỗi: không (kẹp). Gradient sai đã bị chặn ở `LinearGradient::new`/`RadialGradient::new`.
 
 ### 4.3 `LayerPrimitive`, `LayerShape`, `CacheHint`
@@ -565,6 +571,7 @@ Thời gian GPU timestamp trên RTX 5060, p95 của 200 khung sau 5 khung khởi
 | X8 | Nhiễu tất định: hai lần chạy bằng tuyệt đối; dịch lớp nguyên pixel ⇒ hạt đi theo | GPU lavapipe | WP-GLASS |
 | X9 | Bất biến refraction (4.4) | GPU lavapipe | WP-REFRACT |
 | X10 | Damage: đổi tham số hiệu ứng ⇒ vùng hỏng = biên mở rộng cũ ∪ mới; ảnh có `R` (P) bằng vẽ toàn khung (`max_channel_diff == Some(0)`) | GPU lavapipe | WP-LAYER sau E-D3 |
+| X11 | Bóng σ = 0 (4.2): bóng ngoài σ = 0 với `offset` (8, 8) dp; bóng ngoài σ = 0 với `offset` 0, `spread` 4 dp; bóng trong σ = 0 với `offset` (4, 0) dp ⇒ bóng sắc nhìn thấy, khớp tham chiếu CPU (bóng rect sắc ≤ 3/255, bo góc ≤ 6/255), `shadows` = 1 mỗi cảnh. Ba trường hợp bỏ (alpha 0; `spread` làm hình bóng rỗng; σ = 0, `offset` 0, `spread` ≤ 0) ⇒ ảnh bằng hình không bóng (`max_channel_diff == Some(0)`), `shadows` = 0, `effects_skipped` = 0. σ > 0, `offset` 0, `spread` 0 ⇒ vẽ, `shadows` = 1 | GPU lavapipe + CPU | WP-SHADOW |
 
 Mỗi tệp test GPU mới thêm đúng một dòng `GPU_TESTS`. Test GPU chạy tuần tự.
 
