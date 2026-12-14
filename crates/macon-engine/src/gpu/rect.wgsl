@@ -52,5 +52,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let outer_cover = clamp(0.5 - outer, 0.0, 1.0);
     let inner_cover = clamp(0.5 - (outer + border_width), 0.0, 1.0);
     let color = mix(in.border, in.fill, inner_cover);
-    return vec4(color.rgb, color.a * outer_cover);
+    // Đầu ra premultiplied tuyến tính: `a = alpha màu · độ phủ`, RGB nhân `a` (blend premultiplied,
+    // `pipeline.rs`). Trên nền bất kỳ cho cùng `Cs·a + Cd·(1 − a)` như trộn alpha thẳng trước đây.
+    let a = color.a * outer_cover;
+    return vec4(color.rgb * a, a);
 }

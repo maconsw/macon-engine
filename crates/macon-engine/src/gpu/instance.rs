@@ -60,13 +60,15 @@ pub(super) fn write_floats(values: &[f32], out: &mut Vec<u8>) {
     }
 }
 
-/// Màu xoá dạng tuyến tính (alpha giữ nguyên) cho bề mặt định dạng sRGB.
+/// Màu xoá premultiplied tuyến tính (RGB tuyến tính nhân alpha, alpha giữ nguyên) cho đích định dạng
+/// sRGB: cùng hợp đồng với đầu ra shader, nên texture viewport nền bán trong suốt chứa premultiplied.
 pub(super) fn clear_value(color: Color) -> wgpu::Color {
+    let [r, g, b, a] = linear_rgba(color);
     wgpu::Color {
-        r: f64::from(srgb_to_linear(color.r)),
-        g: f64::from(srgb_to_linear(color.g)),
-        b: f64::from(srgb_to_linear(color.b)),
-        a: f64::from(color.a),
+        r: f64::from(r * a),
+        g: f64::from(g * a),
+        b: f64::from(b * a),
+        a: f64::from(a),
     }
 }
 
@@ -124,5 +126,19 @@ mod tests {
     #[test]
     fn clear_value_keeps_alpha_linear() {
         assert_eq!(clear_value(Color::new(0.0, 0.0, 0.0, 0.25)).a, 0.25);
+    }
+
+    /// Giá trị xoá là premultiplied tuyến tính: `lin(c) · a` trên RGB (giá trị tính tay: `lin(0,5)` =
+    /// 0,2140 nên nhân 0,25 là 0,0535; `lin(1) · 0,25` = 0,25), alpha 0 ⇒ RGB 0, alpha 1 giữ nguyên.
+    #[test]
+    fn clear_value_is_premultiplied_linear() {
+        let half = clear_value(Color::new(1.0, 0.5, 0.0, 0.25));
+        assert!((half.r - 0.25).abs() < 1e-6, "{half:?}");
+        assert!((half.g - 0.0535).abs() < 1e-4, "{half:?}");
+        assert_eq!(half.b, 0.0);
+        let zero = clear_value(Color::new(1.0, 0.5, 0.25, 0.0));
+        assert_eq!([zero.r, zero.g, zero.b, zero.a], [0.0; 4]);
+        let opaque = clear_value(Color::new(1.0, 0.5, 0.0, 1.0));
+        assert!((opaque.g - f64::from(srgb_to_linear(0.5))).abs() < 1e-9);
     }
 }

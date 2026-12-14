@@ -36,5 +36,7 @@ fn vs_main(@builtin(vertex_index) index: u32, inst: Instance) -> VsOut {
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let coverage = textureSample(atlas, atlas_sampler, in.uv).r;
-    return vec4(in.color.rgb, in.color.a * coverage);
+    // Premultiplied tuyến tính: `vec4(C · cov · opacity, cov · opacity)`, `opacity` là alpha màu chữ.
+    let a = in.color.a * coverage;
+    return vec4(in.color.rgb * a, a);
 }
