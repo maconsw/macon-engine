@@ -555,6 +555,32 @@ class LayerRules(unittest.TestCase):
         files = {**self.CLEAN, "runtime/x.rs": "#[cfg(test)]\nmod tests { fn t() {} }\nuse crate::platform::P;\n"}
         self.assertEqual(len(self.check(files)), 1)
 
+    def test_inner_cfg_test_of_an_inline_module_covers_only_that_module(self):
+        # hồi quy Codex codemap-r2 (chặn): `#![cfg(test)]` trong `mod fixture { }` không làm cả tệp thành test-only
+        fixture = "mod fixture {\n    #![cfg(test)]\n    use crate::platform::P;\n    mod deeper;\n}\n"
+        for layout in ("runtime.rs", "runtime/mod.rs"):
+            with self.subTest(layout=layout):
+                files = {
+                    **{k: v for k, v in self.CLEAN.items() if not k.startswith("runtime/")},
+                    "lib.rs": "mod runtime;\nmod gpu;\nmod platform;\n",
+                    layout: fixture + "use crate::gpu::Gpu;\n",
+                    "runtime/fixture/deeper.rs": "use crate::offscreen::Image;\n",
+                }
+                errs = self.check(files)
+                self.assertEqual(len(errs), 1, errs)
+                self.assertIn(f"{layout}:6: lớp `runtime` import `crate::gpu`", errs[0])
+
+    def test_leading_inner_cfg_test_still_makes_the_whole_file_test_only(self):
+        files = {**self.CLEAN, "runtime/x.rs": "//! Tải thử.\n#![allow(dead_code)]\n#![cfg(test)]\nuse crate::gpu::Gpu;\n"}
+        self.assertEqual(self.check(files), [])
+
+    def test_test_only_field_with_several_type_parameters_is_skipped_and_the_next_field_kept(self):
+        # hồi quy Codex codemap-r2: dấu `,` trong `Result<(), X>` không kết thúc trường test-only
+        files = {**self.CLEAN, "runtime/x.rs": "struct S {\n    #[cfg(test)]\n    probe: Result<(), crate::gpu::Gpu>,\n    real: crate::platform::W,\n}\n"}
+        errs = self.check(files)
+        self.assertEqual(len(errs), 1, errs)
+        self.assertIn("x.rs:4: lớp `runtime` import `crate::platform`", errs[0])
+
     def test_other_modules_are_not_constrained_by_the_layer_rules(self):
         files = {**self.CLEAN, "text.rs": "use crate::platform::P;\nuse wgpu::X;\n"}
         self.assertEqual(self.check(files), [])

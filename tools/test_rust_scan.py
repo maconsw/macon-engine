@@ -123,7 +123,60 @@ class CfgTest(unittest.TestCase):
 
     def test_file_level_cfg_test(self):
         self.assertTrue(rs.file_is_cfg_test(rs.mask("//! Doc.\n#![cfg(test)]\nuse crate::a::A;\n")))
+        self.assertTrue(rs.file_is_cfg_test(rs.mask("//! Doc.\n#![allow(dead_code)]\n# ! [cfg(test)]\nuse crate::a::A;\n")))
         self.assertFalse(rs.file_is_cfg_test(rs.mask("//! Doc.\n#![forbid(unsafe_code)]\n")))
+
+    def test_inner_cfg_test_inside_inline_module_covers_only_that_block(self):
+        # hồi quy Codex codemap-r2 (chặn): thuộc tính của `fixture` không áp cho cả tệp
+        text = "mod fixture {\n    //! Khối thử.\n    #![allow(unused)]\n    #![cfg(test)]\n    use crate::a::A;\n}\nuse crate::b::B;\n"
+        self.assertFalse(rs.file_is_cfg_test(rs.mask(text)))
+        out = self.strip(text)
+        self.assertNotIn("crate::a", out)
+        self.assertIn("crate::b", out)
+        self.assertEqual(out.count("{"), 1)  # giữ ngoặc của khối
+
+    def test_inner_cfg_test_that_is_not_leading_has_no_scope(self):
+        # rustc chỉ nhận thuộc tính trong ở đầu tệp/khối; ở chỗ khác: coi là production (không bỏ sót cạnh)
+        text = "use crate::a::A;\n#![cfg(test)]\nmod m {\n    use crate::b::B;\n    #![cfg(test)]\n}\n"
+        self.assertFalse(rs.file_is_cfg_test(rs.mask(text)))
+        out = self.strip(text)
+        self.assertIn("crate::a", out)
+        self.assertIn("crate::b", out)
+
+    def test_inner_cfg_test_in_fn_body_keeps_the_signature(self):
+        # bảo thủ có ghi rõ (đầu rust_scan.py): chỉ bỏ thân khối, chữ ký vẫn được quét
+        out = self.strip("fn f() -> crate::a::R {\n    #![cfg(test)]\n    crate::b::g()\n}\nuse crate::c::C;\n")
+        self.assertIn("crate::a", out)
+        self.assertNotIn("crate::b", out)
+        self.assertIn("crate::c", out)
+
+    def test_test_only_field_with_several_type_parameters(self):
+        # hồi quy Codex codemap-r2: `,` giữa hai tham số kiểu không kết thúc trường; trường production kế tiếp giữ
+        cases = {
+            "struct S {\n    #[cfg(test)]\n    probe: Result<(), crate::a::P>,\n    real: crate::b::R,\n}\n": None,
+            "struct S {\n    #[cfg(test)] pub(crate) f: Box<dyn Fn(u8, u16) -> crate::a::P>,\n    g: HashMap<u8, crate::b::R>,\n}\n": None,
+            "struct T(#[cfg(test)] Result<u8, crate::a::P>, crate::b::R);\n": None,
+            "fn f(#[cfg(test)] p: Result<(), Vec<crate::a::P>>, q: crate::b::R) {}\n": None,
+            "enum E {\n    V { #[cfg(test)] a: Result<(), crate::a::P>, b: crate::b::R },\n    W(#[cfg(test)] Option<(u8, crate::a::P)>, crate::b::R),\n}\n": None,
+            "union U {\n    #[cfg(test)]\n    a: ManuallyDrop<Result<(), crate::a::P>>,\n    b: crate::b::R,\n}\n": None,
+        }
+        for text in cases:
+            with self.subTest(text=text):
+                out = self.strip(text)
+                self.assertNotIn("crate::a", out)
+                self.assertIn("crate::b", out)
+
+    def test_less_than_outside_type_lists_is_a_comparison(self):
+        # nhánh `match`, trường của biểu thức struct, cấp biến thể `enum`: `<` không mở tham số kiểu
+        cases = (
+            "fn f(x: u8) {\n    match x {\n        #[cfg(test)]\n        0 => x < crate::a::L,\n        _ => crate::b::g(),\n    };\n}\n",
+            "fn f() {\n    let s = S { #[cfg(test)] a: x < crate::a::L, b: crate::b::f() };\n}\n",
+            "enum E {\n    #[cfg(test)]\n    A = 1 << 2,\n    B(crate::b::R),\n}\n",
+        )
+        for text in cases:
+            with self.subTest(text=text):
+                out = self.strip(text)
+                self.assertIn("crate::b", out)
 
 
 class UseTree(unittest.TestCase):
@@ -462,6 +515,10 @@ class Items(unittest.TestCase):
     def test_experimental_file_flag(self):
         self.assertTrue(rs.doc_says_experimental(["Gì đó.", "", "Trạng thái: experimental"]))
         self.assertFalse(rs.doc_says_experimental(["# Trạng thái", "Developer Preview"]))
+
+    def test_inner_cfg_test_of_an_impl_body_labels_its_methods(self):
+        _, impls = self.scan("impl A {\n    #![cfg(test)]\n    pub fn t(&self) {}\n}\nimpl B {\n    pub fn p(&self) {}\n}\n")
+        self.assertEqual([[m.cls for m in im.methods] for im in impls], [["test-only"], ["production"]])
 
 
 if __name__ == "__main__":

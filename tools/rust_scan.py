@@ -4,17 +4,15 @@
 Không phải parser Rust: quét văn bản đã che comment/chuỗi, theo luật tệp của rustc. Cung cấp:
   - `mask`: thay nội dung comment (`//`, `/* */` lồng nhau, doc comment), chuỗi (thường, byte, raw `r#"..."#`) và
     ký tự (`'{'`) bằng dấu cách; giữ độ dài và xuống dòng nên vị trí và số dòng không đổi. Lifetime `'a` giữ nguyên.
-  - `strip_cfg_test`: xoá (thành khoảng trắng) mục, câu lệnh hay trường đứng sau đúng `#[cfg(test)]`: `mod`, `use`,
-    `fn`, `impl`, câu lệnh, trường struct. Điểm kết thúc theo loại: `use`/`type`/`const`/`static`/`let` tới `;` ở mức
-    0 (biểu thức khởi tạo có khối `{ }` vẫn bị xoá hết); mục có khối tới `}` của khối. `cfg(not(test))`,
-    `cfg(any(test, ..))` giữ nguyên.
+  - `cfg_test_spans` / `strip_cfg_test` / `file_is_cfg_test`: phạm vi của `cfg(test)` theo bảng "Phạm vi `cfg(test)`"
+    dưới đây; `strip_cfg_test` xoá (thành khoảng trắng) các phạm vi đó.
   - `paths_in`: mọi đường dẫn: lá của cây `use` (nhóm `{}`, `as`, `*`, `self`) và `a::b` trong biểu thức.
   - `Crate`: cây module dựng từ khai báo `mod x;` bắt đầu ở `lib.rs`: `foo.rs` + thư mục `foo/` (không cần
     `foo/mod.rs`), `foo/mod.rs`, `mod x;` lồng trong `mod m { }`, `#[path = ".."]` (cả ra ngoài `src/`), và
     `mod m { }` nội tuyến ở gốc `lib.rs` (module cấp cao; `mod` lồng bên trong theo thư mục `m/`). Một tệp có thể được
     nạp nhiều lần: mỗi lần là một `Context` (module, test-only) và tệp con được duyệt theo từng ngữ cảnh. Tệp dưới
-    `src/` không được khai báo thì quy về module theo thư mục (`declared = False`). Tệp nạp dưới `#[cfg(test)]` (và
-    mọi tệp con của nó) hay có `#![cfg(test)]` là test-only trong ngữ cảnh đó.
+    `src/` không được khai báo thì quy về module theo thư mục (`declared = False`). Tệp có khai báo `mod` nằm trong một
+    phạm vi `cfg(test)` (và mọi tệp con của nó), hay có `#![cfg(test)]` ở đầu tệp, là test-only trong ngữ cảnh đó.
   - `module_edges`: cạnh `a -> b` giữa module cấp cao khi mã (không phải test) của `a` nhắc tới `b` qua: `crate::b`
     (cả trong biểu thức, không cần `use`), nhóm `use crate::{b, c::d}`, `super::`/`super::super::`/`self::` quy về
     module tương ứng (kể cả trong `mod m { }`), bí danh (`use crate as r; r::b::f()`, `use crate::b as x; x::f()`),
@@ -25,6 +23,24 @@ Không phải parser Rust: quét văn bản đã che comment/chuỗi, theo luậ
     giờ ít cạnh hơn bộ quét theo đường dẫn + `crate::x` cũ.
   - `scan_file_items`: mục `pub` cấp tệp (kèm dòng, hiển thị) và khối `impl` cấp tệp (`impl Type` và
     `impl Trait for Type` tách riêng) với phương thức, mỗi mục có nhãn `production` | `test-only` | `experimental`.
+
+Phạm vi `cfg(test)` (một thuộc tính chỉ áp cho ĐÚNG phạm vi chứa nó; mọi thứ ngoài các phạm vi dưới đây là
+production; không chắc thì coi là production: có thể báo cạnh thừa, không bỏ sót cạnh):
+
+  | Thuộc tính                                     | Phạm vi test-only                                           |
+  |------------------------------------------------|-------------------------------------------------------------|
+  | `#![cfg(test)]` trong nhóm thuộc tính đầu tệp  | cả tệp, mọi ngữ cảnh nạp tệp (`file_is_cfg_test`)           |
+  | `#![cfg(test)]` trong nhóm thuộc tính đầu khối | thân khối đó (`mod x { }`, `fn`, `impl`), từ sau `{` tới `}` |
+  | `#![cfg(test)]` ở chỗ khác (rustc báo lỗi)      | không có (production)                                       |
+  | `#[cfg(test)]` trước mục, câu lệnh hay trường  | mục/câu/trường đó, cùng các thuộc tính đi kèm               |
+
+  Điểm kết thúc của phạm vi `#[cfg(test)]` theo loại: `use`/`type`/`const`/`static`/`let`/`extern crate` tới `;` ở
+  mức 0 của mọi ngoặc (biểu thức khởi tạo nhiều khối `{ }` vẫn thuộc mục); mục có khối (`fn`/`impl`/`mod`/`struct`/
+  `enum`/`trait`/`union`/`macro_rules!`) tới `}` đưa về mức 0 hoặc `;`; câu/trường khác tới `,` hoặc `;` ở mức 0. Trong
+  DANH SÁCH KIỂU (trường của `struct`/`union`, tham số `fn`, trường của biến thể `enum`) dấu `,` còn phải ở mức 0 của
+  `< >` (`probe: Result<(), X>,`; `->` không đóng `<`); ở chỗ khác `<` là phép so sánh nên không đếm (`0 => a < b,`,
+  `V = 1 << 2,`). Không bao giờ vượt ngoặc đóng của khối bao. Mã test-only bảo thủ còn giữ (báo cạnh thừa): chữ ký của
+  mục có `#![cfg(test)]` trong thân (vd. kiểu trả về của `fn`). `cfg(not(test))`, `cfg(any(test, ..))` là production.
 
 Giới hạn còn lại: đường dẫn do macro ghép (ngoài `$crate::x` viết sẵn) và mục do macro sinh không thấy; bí danh có
 hiệu lực cả tệp (không theo phạm vi khối hay `mod { }`); `#[path]` gắn trên `mod m { }` nội tuyến không đổi thư mục
@@ -144,8 +160,9 @@ def doc_says_experimental(lines):
 # ------------------------------------------------------------------------------------------------------- #[cfg(test)]
 
 _CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
-_FILE_CFG_TEST = re.compile(r"#!\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+_INNER_CFG_TEST = re.compile(r"#\s*!\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 _ATTR_START = re.compile(r"\s*#\s*\[")
+_INNER_ATTR_START = re.compile(r"\s*(#)\s*!\s*\[")
 _QUALS = r"(?:(?:const|async|unsafe|safe|default|extern(?:\s*\"[^\"]*\")?)\s+)*"
 _VIS = r"pub(?:\s*\([^)]*\))?"
 _ITEM_HEAD = re.compile(
@@ -155,7 +172,7 @@ _ITEM_HEAD = re.compile(
 )
 # Mục/câu luôn kết thúc bằng `;` (biểu thức khởi tạo có thể chứa khối `{ }`): `const N = if a { 1 } else { 2 };`.
 _SEMI_KINDS = ("use", "type", "const", "static", "let")
-_BRACKETS = re.compile(r"[()\[\]{};,]")
+_BRACKETS = re.compile(r"->|[()\[\]{};,<>]")
 
 
 def _skip_attr(text, k):
@@ -168,18 +185,24 @@ def _skip_attr(text, k):
     return len(text)
 
 
-def _item_end(text, j, item, semi=False):
+def _item_end(text, j, item, semi=False, angles=False):
     """Cuối mục/câu/trường bắt đầu tại `j`, theo loại:
       - `semi` (`use`/`type`/`const`/`static`/`let`): `;` ở mức 0 của mọi loại ngoặc (khối `{ }` trong biểu thức
         khởi tạo không kết thúc mục);
       - mục có khối (`fn`/`impl`/`mod`/`struct`/`enum`/`trait`/`union`/`macro_rules!`): `;` ở mức 0 hoặc `}` đưa về
         mức 0;
-      - câu/trường khác (không phải mục): như mục có khối, thêm `,` ở mức 0.
+      - câu/trường khác (không phải mục): như mục có khối, thêm `,` ở mức 0; với `angles` (trường trong danh sách
+        kiểu, xem `_in_type_list`) dấu `,` còn phải ở mức 0 của `< >` (chỉ đếm `<`/`>` ở mức 0 của ngoặc; `->` bỏ qua).
     Gặp ngoặc đóng của khối bao (mức 0) thì dừng trước nó (không lấy), để không xoá mã ngoài mục."""
-    depth = 0
+    depth = angle = 0
     for m in _BRACKETS.finditer(text, j):
         c = m.group()
-        if c in "([{":
+        if c == "->":
+            continue
+        if c in "<>":
+            if angles and depth == 0:
+                angle = angle + 1 if c == "<" else max(0, angle - 1)
+        elif c in "([{":
             depth += 1
         elif c in ")]}":
             if depth == 0:
@@ -187,35 +210,119 @@ def _item_end(text, j, item, semi=False):
             depth -= 1
             if depth == 0 and c == "}" and not semi:
                 return m.end()
-        elif depth == 0 and (c == ";" or (c == "," and not item and not semi)):
+        elif depth == 0 and (c == ";" or (c == "," and not item and not semi and angle == 0)):
             return m.end()
     return len(text)
 
 
-def strip_cfg_test(text):
-    """`text` đã `mask`: mục/câu/trường sau `#[cfg(test)]` (cùng thuộc tính đi kèm) thành khoảng trắng."""
-    out, last, i = [], 0, 0
+def _opener(text, pos):
+    """Vị trí ngoặc mở `(`/`[`/`{` gần nhất chưa đóng bao `pos` (-1 nếu ở mức ngoài cùng)."""
+    depth = 0
+    for k in range(pos - 1, -1, -1):
+        c = text[k]
+        if c in ")]}":
+            depth += 1
+        elif c in "([{":
+            if depth == 0:
+                return k
+            depth -= 1
+    return -1
+
+
+def _head(text, k):
+    """Phần đầu đứng trước ngoặc mở tại `k`: từ sau `;`/`{`/`}` gần nhất tới `k`."""
+    return text[max(text.rfind(c, 0, k) for c in ";{}") + 1:k]
+
+
+_TYPE_LIST_HEAD = re.compile(r"\b(?:struct|union)\b")
+_FN_HEAD = re.compile(r"\bfn\b")
+_ENUM_HEAD = re.compile(r"\benum\b")
+
+
+def _in_type_list(text, pos):
+    """`pos` nằm trực tiếp trong một danh sách KIỂU: trường của `struct`/`union` (`{ }` hay `( )`), tham số của `fn`
+    (`( )` ngay sau phần đầu `fn`), trường của biến thể `enum` (`V { }`/`V( )` trực tiếp trong khối `enum`). Ở đó `<`
+    mở tham số kiểu. Thân `fn`, biểu thức, nhánh `match`, cấp biến thể `enum` không phải danh sách kiểu."""
+    o = _opener(text, pos)
+    if o < 0 or text[o] not in "({":
+        return False
+    head = _head(text, o)
+    if _TYPE_LIST_HEAD.search(head) or (text[o] == "(" and _FN_HEAD.search(head)):
+        return True
+    g = _opener(text, o)
+    return g >= 0 and text[g] == "{" and bool(_ENUM_HEAD.search(_head(text, g)))
+
+
+def _inner_attrs(text, k):
+    """Nhóm thuộc tính trong `#![..]` liên tiếp bắt đầu tại `k` (chỉ cách nhau bởi khoảng trắng): [(đầu, cuối)]."""
+    out = []
     while True:
-        m = _CFG_TEST.search(text, i)
-        if not m:
-            break
+        a = _INNER_ATTR_START.match(text, k)
+        if not a:
+            return out
+        k = _skip_attr(text, a.end() - 1)
+        out.append((a.start(1), k))
+
+
+def _outer_cfg_spans(masked):
+    """Phạm vi của mỗi `#[cfg(test)]`: từ thuộc tính tới cuối mục/câu/trường đứng sau (xem `_item_end`)."""
+    spans = []
+    for m in _CFG_TEST.finditer(masked):
         j = m.end()
         while True:
-            a = _ATTR_START.match(text, j)
+            a = _ATTR_START.match(masked, j)
             if not a:
                 break
-            j = _skip_attr(text, a.end() - 1)
-        head = _ITEM_HEAD.match(text, j)
+            j = _skip_attr(masked, a.end() - 1)
+        head = _ITEM_HEAD.match(masked, j)
         semi = bool(head) and (head.group("kind") in _SEMI_KINDS or bool(head.group("ext")))
-        e = _item_end(text, j, bool(head) and head.group("kind") != "let", semi)
-        out += [text[last:m.start()], _blank(text[m.start():e])]
-        last = i = e
+        angles = not head and _in_type_list(masked, m.start())
+        spans.append((m.start(), _item_end(masked, j, bool(head) and head.group("kind") != "let", semi, angles)))
+    return spans
+
+
+def _inner_cfg_spans(masked):
+    """Phạm vi của mỗi `#![cfg(test)]` nằm trong nhóm thuộc tính đầu một khối `{`: thân khối (sau `{`, trước `}`).
+    `#![cfg(test)]` ở mức ngoài cùng thuộc về tệp (`file_is_cfg_test`); ở chỗ khác thì không có phạm vi."""
+    spans = []
+    for m in _INNER_CFG_TEST.finditer(masked):
+        o = _opener(masked, m.start())
+        if o >= 0 and masked[o] == "{" and any(a == m.start() for a, _ in _inner_attrs(masked, o + 1)):
+            spans.append((o + 1, _match_brace(masked, o)))
+    return spans
+
+
+def cfg_test_spans(masked):
+    """Các khoảng `[đầu, cuối)` test-only của văn bản đã `mask`, theo bảng phạm vi ở đầu tệp (không gồm phạm vi cả tệp
+    của `#![cfg(test)]` đầu tệp: xem `file_is_cfg_test`). Sắp theo vị trí, có thể lồng nhau."""
+    return sorted(_outer_cfg_spans(masked) + _inner_cfg_spans(masked))
+
+
+def in_spans(spans, pos):
+    """`pos` nằm trong một khoảng `[đầu, cuối)` của `spans`."""
+    return any(s <= pos < e for s, e in spans)
+
+
+def _blank_spans(text, spans):
+    out, last = [], 0
+    for s, e in spans:
+        s = max(s, last)
+        if e > s:
+            out += [text[last:s], _blank(text[s:e])]
+            last = e
     out.append(text[last:])
     return "".join(out)
 
 
+def strip_cfg_test(text):
+    """`text` đã `mask`: mọi phạm vi `cfg_test_spans` thành khoảng trắng (giữ độ dài và xuống dòng)."""
+    return _blank_spans(text, cfg_test_spans(text))
+
+
 def file_is_cfg_test(masked):
-    return bool(_FILE_CFG_TEST.search(masked))
+    """Cả tệp là test-only: `#![cfg(test)]` nằm trong nhóm thuộc tính trong ở ĐẦU tệp (trước mọi mục). `#![cfg(test)]`
+    trong khối `mod x { }` chỉ áp cho khối đó (`cfg_test_spans`)."""
+    return any(_INNER_CFG_TEST.fullmatch(masked, a, b) for a, b in _inner_attrs(masked, 0))
 
 
 # ------------------------------------------------------------------------------------------------------------ đường dẫn
@@ -462,7 +569,7 @@ class SourceFile:
         self.contexts = []
         self.modpath, self.module = [], None
         self.test_only = self.experimental = self.declared = self.mod_rs = False
-        self._masked = self._code = None
+        self._masked = self._code = self._spans = None
 
     def _settle(self):
         if not self.contexts:
@@ -483,10 +590,21 @@ class SourceFile:
         return self._masked
 
     @property
+    def test_spans(self):
+        """`cfg_test_spans` của bản đã che."""
+        if self._spans is None:
+            self._spans = cfg_test_spans(self.masked)
+        return self._spans
+
+    def in_test(self, pos):
+        """Vị trí `pos` nằm trong một phạm vi `cfg(test)` của tệp (không tính `#![cfg(test)]` cả tệp)."""
+        return in_spans(self.test_spans, pos)
+
+    @property
     def code(self):
-        """Bản đã che comment/chuỗi và bỏ phần `#[cfg(test)]`."""
+        """Bản đã che comment/chuỗi và bỏ mọi phạm vi `cfg(test)` (`cfg_test_spans`)."""
         if self._code is None:
-            self._code = strip_cfg_test(self.masked)
+            self._code = _blank_spans(self.masked, self.test_spans)
         return self._code
 
 
@@ -587,8 +705,8 @@ class Crate:
             if m.group(3) == "{":
                 if top and name not in self.modules:
                     span = (m.end() - 1, _match_brace(masked, m.end() - 1))
-                    self.modules[name] = TopModule(
-                        name, f, vis, inline=span, test_only=classify(attrs) == CLASS_TEST,
+                    self.modules[name] = TopModule(  # thân khối test-only: `#[cfg(test)]` trước hay `#![cfg(test)]` đầu khối
+                        name, f, vis, inline=span, test_only=f.in_test(span[0] + 1),
                         experimental=any(_A_DOC_HIDDEN.match(a) for a in attrs),
                     )
                 continue
@@ -609,7 +727,9 @@ class Crate:
             child = self.files.get(rel) or self._load(target, rel)
             cctx = Context(
                 ctx.modpath + names + [name],
-                test_only=ctx.test_only or classify(attrs + outer) == CLASS_TEST or file_is_cfg_test(child.masked),
+                # khai báo nằm trong phạm vi `cfg(test)` của tệp (của chính nó, của `mod m { }` bao nó, ...) hoặc tệp con
+                # có `#![cfg(test)]` ở đầu tệp
+                test_only=ctx.test_only or f.in_test(pos) or file_is_cfg_test(child.masked),
                 experimental=(
                     ctx.experimental or any(_A_DOC_HIDDEN.match(a) for a in attrs + outer)
                     or doc_says_experimental(doc_block(child.text))
@@ -881,12 +1001,13 @@ def scan_file_items(text, file_test_only=False, file_experimental=False, masked=
     text = text.replace("\r\n", "\n")
     masked = mask(text) if masked is None else masked
     depth, lines = _Depth(masked), _Lines(masked)
+    spans = cfg_test_spans(masked)  # `#![cfg(test)]` đầu thân `impl` làm mọi phương thức test-only
     items = []
     for m in _DECL.finditer(masked):
         if not m.group("vis") or depth.at(m.start()) != 0:
             continue
         vis = _norm_vis(m.group("vis"))
-        cls = classify(_attr_texts(text, masked, m.start()), file_test_only, file_experimental)
+        cls = classify(_attr_texts(text, masked, m.start()), file_test_only or in_spans(spans, m.start()), file_experimental)
         if m.group("kind") == "use":
             leaves, _ = _parse_use(masked, m.end("kind"))
             for segs, alias, pos in leaves:
@@ -914,12 +1035,13 @@ def scan_file_items(text, file_test_only=False, file_experimental=False, masked=
             continue
         trait, self_type = impl_header(masked[m.end():brace])
         close = _match_brace(masked, brace)
-        cls = classify(_attr_texts(text, masked, m.start()), file_test_only, file_experimental)
+        cls = classify(_attr_texts(text, masked, m.start()), file_test_only or in_spans(spans, m.start()), file_experimental)
         methods = []
         for fm in _FN.finditer(masked, brace + 1, close):
             if depth.at(fm.start()) != 1:
                 continue
-            mcls = classify(_attr_texts(text, masked, fm.start()), cls == CLASS_TEST, cls == CLASS_EXPERIMENTAL)
+            mtest = cls == CLASS_TEST or in_spans(spans, fm.start())
+            mcls = classify(_attr_texts(text, masked, fm.start()), mtest, cls == CLASS_EXPERIMENTAL)
             methods.append(Method(fm.group("name"), lines.line(fm.start()), _norm_vis(fm.group("vis")), mcls))
         impls.append(Impl(trait, self_type, lines.line(m.start()), cls, methods))
     return items, impls
