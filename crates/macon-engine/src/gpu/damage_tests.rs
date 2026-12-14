@@ -19,6 +19,7 @@ use std::time::Instant;
 
 use cosmic_text::CacheKey;
 
+use crate::damage::merge::MergeConfig;
 use crate::damage::model::{Rng, Scene};
 use crate::damage::{
     Damage, DamageTracker, FrameEnv, FrameEvents, FullReason, MUTATION, Mutation, PixelBox,
@@ -372,25 +373,48 @@ impl Grid {
     }
 }
 
-/// Mặt nạ pixel của `damage` trên đích `size`; lỗi nếu có hình ra ngoài đích hoặc `px` sai.
+/// Mặt nạ pixel của `damage` (các hình ĐÃ GỘP) trên đích `size`. Lỗi nếu: có hình ra ngoài đích hay
+/// rỗng; `px_merged` khác số pixel của mặt nạ; `px` khác số pixel của hợp các hình TRƯỚC gộp (`raw`); có
+/// pixel trước gộp nằm ngoài mặt nạ (gộp làm mất pixel). Trần K tuỳ cấu hình của tracker nên test tự kiểm.
 pub(crate) fn damage_mask(damage: &Damage, size: (u32, u32)) -> Result<Vec<bool>, String> {
     let (w, h) = (i64::from(size.0), i64::from(size.1));
-    let mut mask = vec![false; (w * h) as usize];
-    for r in &damage.rects {
-        if r.x0 < 0 || r.y0 < 0 || r.x1 > w || r.y1 > h {
-            return Err(format!("hình damage {r:?} ra ngoài đích {size:?}"));
-        }
-        for y in r.y0..r.y1 {
-            for x in r.x0..r.x1 {
-                mask[(y * w + x) as usize] = true;
+    let paint = |rects: &[PixelBox]| -> Result<Vec<bool>, String> {
+        let mut mask = vec![false; (w * h) as usize];
+        for r in rects {
+            if r.x0 < 0 || r.y0 < 0 || r.x1 > w || r.y1 > h || r.x0 >= r.x1 || r.y0 >= r.y1 {
+                return Err(format!(
+                    "hình damage {r:?} rỗng hoặc ra ngoài đích {size:?}"
+                ));
+            }
+            for y in r.y0..r.y1 {
+                for x in r.x0..r.x1 {
+                    mask[(y * w + x) as usize] = true;
+                }
             }
         }
+        Ok(mask)
+    };
+    let raw = paint(&damage.raw)?;
+    let raw_px = raw.iter().filter(|&&m| m).count() as u64;
+    if raw_px != damage.px {
+        return Err(format!(
+            "damage.px = {} nhưng hợp các hình trước gộp phủ {raw_px} pixel",
+            damage.px
+        ));
+    }
+    let mask = paint(&damage.rects)?;
+    if let Some(i) = (0..raw.len()).find(|&i| raw[i] && !mask[i]) {
+        return Err(format!(
+            "pixel ({}, {}) hỏng trước gộp nhưng ngoài các hình đã gộp",
+            i as i64 % w,
+            i as i64 / w
+        ));
     }
     let covered = mask.iter().filter(|&&m| m).count() as u64;
-    if covered != damage.px {
+    if covered != damage.px_merged {
         return Err(format!(
-            "damage.px = {} nhưng hợp các hình phủ {covered} pixel",
-            damage.px
+            "damage.px_merged = {} nhưng hợp các hình đã gộp phủ {covered} pixel",
+            damage.px_merged
         ));
     }
     Ok(mask)
@@ -637,6 +661,65 @@ fn diff_table_matches_expected_damage_and_covers_changed_cells() {
         let damage = two_frames(&before, &after, None).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(damage.full, None, "{name}");
         assert_eq!(damage.px, expected, "{name}: {damage:?}");
+    }
+}
+
+/// Gộp vùng trong đường damage: 12 segment rời nhau cùng đổi màu cho 12 hình trước gộp (biên 14x14 =
+/// 196 px mỗi hình). Damage công bố nhiều nhất K hình phủ chúng (oracle `check`: pixel đổi nằm trong
+/// hình đã gộp, mọi pixel trước gộp nằm trong hình đã gộp), `px` vẫn là hợp thật trước gộp, `px_merged`
+/// là hợp sau gộp. K = 1: đúng một hình bao.
+#[test]
+fn damage_rects_are_merged_but_px_stays_the_true_union() {
+    let cells = |c: Color| {
+        list(
+            (0..12_u64)
+                .map(|i| {
+                    let (x, y) = (2.0 + (i % 4) as f32 * 25.0, 2.0 + (i / 4) as f32 * 33.0);
+                    seg(i, vec![rect(x, y, 10.0, 10.0, c)])
+                })
+                .collect(),
+        )
+    };
+    let (before, after) = (cells(RED), cells(GREEN));
+    let damage = two_frames(&before, &after, None).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        (damage.full, damage.raw.len(), damage.px),
+        (None, 12, 12 * 196)
+    );
+    let k = MergeConfig::DEFAULT.max_rects;
+    assert!(
+        (1..=k).contains(&damage.rects.len()),
+        "{} hình, K = {k}",
+        damage.rects.len()
+    );
+    assert!(damage.px_merged >= damage.px);
+    for (k, waste_pct) in [(1, 0), (4, 0), (16, 0), (16, 100)] {
+        let mut model = Model::default();
+        model.tracker.merge = MergeConfig {
+            max_rects: k,
+            waste_pct,
+        };
+        let none = FrameEvents::default();
+        let (_, first) = model.frame(&before, None, TARGET, none);
+        let (damage, second) = model.frame(&after, None, TARGET, none);
+        check(&first, &second, &damage).unwrap_or_else(|e| panic!("K = {k}: {e}"));
+        assert!(
+            damage.rects.len() <= k,
+            "K = {k}: {} hình",
+            damage.rects.len()
+        );
+        let expected = match (k, waste_pct) {
+            // Hình bao của 12 biên: x [0, 89), y [0, 80).
+            (1, _) | (_, 100) => vec![PixelBox::new(0, 0, 89, 80).expect("hình")],
+            (4, _) => {
+                assert_eq!(damage.rects.len(), 4, "K = 4");
+                damage.rects.clone()
+            }
+            // Ngưỡng 0 % và K đủ lớn: không gộp gì, đúng 12 hình trước gộp.
+            _ => damage.raw.clone(),
+        };
+        assert_eq!(damage.rects, expected, "K = {k}, ngưỡng {waste_pct} %");
+        assert_eq!(damage.px, 12 * 196, "K = {k}: px là hợp trước gộp");
     }
 }
 
@@ -935,6 +1018,10 @@ struct Tally {
     partial_changed: u64,
     changed_px: u64,
     damage_px: u64,
+    /// Khung diff: số hình trước gộp, sau gộp, và diện tích hợp sau gộp (cộng mọi khung diff).
+    raw_rects: u64,
+    merged_rects: u64,
+    merged_px: u64,
     /// Nhánh dùng lại (cộng mọi hạt).
     reused: Reused,
 }
@@ -1049,10 +1136,21 @@ fn run_model(
                 ));
             }
             let changed = check(&before, &now, &damage).map_err(|e| format!("{}: {e}", at()))?;
+            let k = MergeConfig::DEFAULT.max_rects;
+            if damage.rects.len() > k {
+                return Err(format!(
+                    "{}: {} hình, quá K = {k}",
+                    at(),
+                    damage.rects.len()
+                ));
+            }
             tally.frames += 1;
             tally.changed_px += changed;
             tally.damage_px += damage.px;
             if damage.full.is_none() {
+                tally.raw_rects += damage.raw.len() as u64;
+                tally.merged_rects += damage.rects.len() as u64;
+                tally.merged_px += damage.px_merged;
                 tally.partial += 1;
                 if changed > 0 {
                     tally.partial_changed += 1;
@@ -1115,6 +1213,7 @@ fn random_scenes_catch_every_mutation() {
         Mutation::IgnoreFull(FullReason::Clear),
         Mutation::IgnoreFull(FullReason::TextGeneration),
         Mutation::ReuseUnconditionally,
+        Mutation::MergeDropsEdge,
     ];
     for mutation in mutations {
         let _m = Mutated::set(mutation);

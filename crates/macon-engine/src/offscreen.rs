@@ -749,9 +749,15 @@ mod tests {
                     (
                         stats.full_redraw,
                         stats.damage_rects as usize,
-                        stats.damage_px
+                        stats.damage_px,
+                        stats.damage_px_merged
                     ),
-                    (damage.full.is_some(), damage.rects.len(), damage.px),
+                    (
+                        damage.full.is_some(),
+                        damage.rects.len(),
+                        damage.px,
+                        damage.px_merged
+                    ),
                     "{at}: FrameStats"
                 );
                 let mask = damage_mask(&damage, (image.width, image.height))

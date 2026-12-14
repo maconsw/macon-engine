@@ -224,11 +224,17 @@ pub struct FrameStats {
     /// glyph bị xoá hoặc đầy, lần vẽ trước hoặc lần này có primitive bị bỏ, khoá segment trùng. CHỈ BÁO:
     /// mọi khung vẫn được vẽ toàn bộ. Lần thử không vẽ (`NotDrawn`, `Skipped*`, `Surface*`) để `false`.
     pub full_redraw: bool,
-    /// Số hình chữ nhật damage (pixel vật lý) so với lần vẽ trước của cùng bộ vẽ, chưa gộp và có thể chồng
-    /// nhau. Toàn khung: 1. Không có gì đổi hoặc lần thử không vẽ: 0.
+    /// Số hình chữ nhật damage (pixel vật lý) so với lần vẽ trước của cùng bộ vẽ, SAU KHI GỘP: các vùng
+    /// hỏng được gộp thành nhiều nhất K hình (K và ngưỡng gộp chưa chốt, hiện K = 8), có thể chồng nhau,
+    /// cùng phủ mọi pixel hỏng. Toàn khung: 1. Không có gì đổi hoặc lần thử không vẽ: 0.
     pub damage_rects: u32,
-    /// Số pixel vật lý trong HỢP các hình damage (mỗi pixel đếm một lần). Toàn khung: rộng × cao.
+    /// Số pixel vật lý trong HỢP các vùng hỏng TRƯỚC khi gộp (mỗi pixel đếm một lần): diện tích hỏng thật,
+    /// không gồm phần thừa của phép gộp. Toàn khung: rộng × cao.
     pub damage_px: u64,
+    /// Số pixel vật lý trong hợp các hình damage SAU khi gộp (`damage_rects` hình, mỗi pixel đếm một lần):
+    /// `damage_px` cộng phần thừa của phép gộp, luôn `>= damage_px`. Toàn khung: rộng × cao. Lần thử không
+    /// vẽ hoặc mức `Off`: 0.
+    pub damage_px_merged: u64,
     /// Số khoá segment trùng trong list của lần thử này (ADR 0017 QĐ-8): ở mỗi mức (gốc list hoặc nội
     /// dung một segment; segment trong nhóm clip thuộc mức chứa nhóm đó), mỗi segment có khoá đã gặp ở một
     /// segment đứng trước nó trong cùng mức đếm một; cộng mọi mức. Khác 0 thì damage là toàn khung
@@ -263,6 +269,7 @@ pub(crate) struct FrameWork {
     pub(crate) full_redraw: bool,
     pub(crate) damage_rects: u32,
     pub(crate) damage_px: u64,
+    pub(crate) damage_px_merged: u64,
     pub(crate) duplicate_segment_keys: u32,
 }
 
@@ -271,7 +278,16 @@ impl FrameWork {
     /// về là của lần sau, nhưng nếu một lần là toàn khung thì cả lần thử là toàn khung. Số khoá trùng là
     /// của list vẽ lần sau (cùng list với lần đầu): ghi đè, KHÔNG cộng, để một khoá trùng không bị đếm hai
     /// lần khi vẽ lại.
-    pub(crate) fn add_damage(&mut self, full: bool, rects: usize, px: u64, duplicates: u32) {
+    ///
+    /// `rects`: số hình SAU gộp; `px`: diện tích hợp trước gộp; `px_merged`: diện tích hợp sau gộp.
+    pub(crate) fn add_damage(
+        &mut self,
+        full: bool,
+        rects: usize,
+        px: u64,
+        px_merged: u64,
+        duplicates: u32,
+    ) {
         self.duplicate_segment_keys = duplicates;
         if self.full_redraw && !full {
             return;
@@ -279,6 +295,7 @@ impl FrameWork {
         self.full_redraw = full;
         self.damage_rects = u32::try_from(rects).unwrap_or(u32::MAX);
         self.damage_px = px;
+        self.damage_px_merged = px_merged;
     }
 }
 
@@ -439,6 +456,7 @@ impl FrameProfiler {
             full_redraw: counted && work.full_redraw,
             damage_rects: if counted { work.damage_rects } else { 0 },
             damage_px: pick(work.damage_px),
+            damage_px_merged: pick(work.damage_px_merged),
             duplicate_segment_keys: if counted {
                 work.duplicate_segment_keys
             } else {

@@ -1,10 +1,11 @@
-//! Damage phía CPU (ADR 0017 QĐ-8, QĐ-10; WP E-D1): biên pixel của quad đã phát, bản ghi khung trước,
-//! diff theo segment và các điều kiện rơi về toàn khung.
+//! Damage phía CPU (ADR 0017 QĐ-8, QĐ-10; WP E-D1, E-D2): biên pixel của quad đã phát, bản ghi khung
+//! trước, diff theo segment, các điều kiện rơi về toàn khung và gộp vùng ([`merge`]).
 //!
-//! E-D1 CHỈ BÁO damage (qua `FrameStats::{full_redraw, damage_rects, damage_px}`); cách vẽ không đổi,
-//! mọi khung vẫn vẽ toàn bộ. Dữ liệu thuần: không `wgpu`/`winit`, không import `gpu`. Bộ vẽ (`gpu/draw.rs`)
-//! gọi [`DamageTracker`] trong lúc dựng instance: mỗi quad nó phát ra đi qua [`quad_box`] (ĐIỂM DUY NHẤT
-//! định nghĩa biên pixel của một primitive), nên biên damage là biên của chính các quad đã vẽ.
+//! E-D1/E-D2 CHỈ BÁO damage (qua `FrameStats::{full_redraw, damage_rects, damage_px,
+//! damage_px_merged}`); cách vẽ không đổi, mọi khung vẫn vẽ toàn bộ. Dữ liệu thuần: không
+//! `wgpu`/`winit`, không import `gpu`. Bộ vẽ (`gpu/draw.rs`) gọi [`DamageTracker`] trong lúc dựng
+//! instance: mỗi quad nó phát ra đi qua [`quad_box`] (ĐIỂM DUY NHẤT định nghĩa biên pixel của một
+//! primitive), nên biên damage là biên của chính các quad đã vẽ.
 //!
 //! # Mô hình
 //! Damage của khung N là một tập hình chữ nhật pixel vật lý PHỦ mọi pixel mà ảnh vẽ toàn bộ của khung N
@@ -37,9 +38,16 @@
 //! trước khi dùng kết quả so: đường ghép theo vị trí hay nhánh dùng lại không che được khoá trùng.
 //!
 //! Các điều kiện toàn khung: [`FullReason`].
+//!
+//! # Gộp vùng
+//! Các hình của phép so (cắt theo đích) được gộp thành nhiều nhất K hình bằng [`merge::merge_regions`]
+//! (ĐIỂM DUY NHẤT gộp, chỉ gọi ở `Diff::into_damage`; damage toàn khung đã là một hình bằng cả đích). `px`
+//! vẫn là diện tích hợp THẬT trước gộp; `px_merged` là diện tích hợp các hình đã gộp.
 
 use std::collections::HashMap;
 use std::sync::Arc;
+
+use merge::MergeConfig;
 
 use crate::display_list::{DisplayList, Primitive, SegmentKey, SegmentPrimitive};
 use crate::geometry::Color;
@@ -247,10 +255,16 @@ pub(crate) struct FrameEvents {
 pub(crate) struct Damage {
     /// `Some` nếu toàn khung (khi đó `rects` là đúng một hình bằng cả đích, hoặc rỗng nếu đích cỡ 0).
     pub(crate) full: Option<FullReason>,
-    /// Các hình chữ nhật damage, đã cắt theo đích, chưa gộp (có thể chồng nhau).
+    /// Các hình chữ nhật damage ĐÃ GỘP ([`merge::merge_regions`]): đã cắt theo đích, không rỗng, đã
+    /// sắp, nhiều nhất K hình, phủ mọi pixel của các hình trước gộp (có thể chồng nhau).
     pub(crate) rects: Vec<PixelBox>,
-    /// Số pixel của hợp các hình (mỗi pixel đếm một lần).
+    /// Số pixel của hợp các hình TRƯỚC gộp (mỗi pixel đếm một lần): diện tích hỏng thật.
     pub(crate) px: u64,
+    /// Số pixel của hợp các hình đã gộp (`rects`, mỗi pixel đếm một lần); `>= px`.
+    pub(crate) px_merged: u64,
+    /// Chỉ test: các hình TRƯỚC gộp (đã cắt theo đích, sắp, khử trùng), để oracle kiểm `px` và bao phủ.
+    #[cfg(test)]
+    pub(crate) raw: Vec<PixelBox>,
     /// Số khoá segment trùng của cả khung ([`duplicate_keys`] cộng mọi mức), ở mọi khung (kể cả khung
     /// toàn khung vì lý do khác).
     pub(crate) duplicate_keys: u32,
@@ -263,8 +277,11 @@ impl Damage {
         let px = rects.first().map_or(0, |r| r.area());
         Self {
             full: Some(reason),
+            #[cfg(test)]
+            raw: rects.clone(),
             rects,
             px,
+            px_merged: px,
             duplicate_keys,
         }
     }
@@ -426,6 +443,8 @@ pub(crate) struct DamageTracker {
     /// số và đúng vị trí so với phần rời như ở gốc cũ. Mục khác chắc chắn không damage và không phải trả
     /// node, nên `finish` chỉ so các mục này khi gốc giữ độ dài (khỏi đọc lại cả hai danh sách gốc).
     displaced: Vec<usize>,
+    /// Tham số gộp vùng của damage từng phần.
+    pub(crate) merge: MergeConfig,
     /// Số nhánh được dùng lại từ khi tạo (chỉ test).
     #[cfg(test)]
     pub(crate) reused: u64,
@@ -765,6 +784,7 @@ impl DamageTracker {
             stamps: &self.reused_in,
             frame: self.frame,
             rects: Vec::new(),
+            merge: self.merge,
         };
         let root_keys_same = match (&prev, reason) {
             (Some(p), None) => diff.root(
@@ -930,6 +950,7 @@ struct Diff<'a> {
     stamps: &'a [u64],
     frame: u64,
     rects: Vec<PixelBox>,
+    merge: MergeConfig,
 }
 
 impl Diff<'_> {
@@ -1118,10 +1139,15 @@ impl Diff<'_> {
         rects.sort_unstable();
         rects.dedup();
         let px = union_area(&rects);
+        let merged = merge::merge_regions(&rects, frame, self.merge);
+        let px_merged = union_area(&merged);
         Damage {
             full: None,
-            rects,
+            #[cfg(test)]
+            raw: rects,
+            rects: merged,
             px,
+            px_merged,
             duplicate_keys,
         }
     }
@@ -1254,6 +1280,18 @@ pub(crate) enum Mutation {
     ReuseUnconditionally,
     /// Dùng lại nhánh cùng nội dung dù clip tại chỗ đặt đã đổi.
     ReuseIgnoresClip,
+    /// Gộp vùng: bỏ cột pixel cuối của hình đầu ra đầu tiên (mất pixel biên).
+    MergeDropsEdge,
+    /// Gộp vùng: bỏ pha K (có thể ra hơn K hình).
+    MergeIgnoresK,
+    /// Gộp vùng: không sắp/khử trùng đầu vào (kết quả phụ thuộc thứ tự).
+    MergeKeepsInputOrder,
+    /// Gộp vùng: không kẹp đầu vào vào khung.
+    MergeNoClamp,
+    /// Gộp vùng: không bỏ hình rỗng/âm.
+    MergeKeepsInvalid,
+    /// Gộp vùng: đảo dấu so ngưỡng (gộp khi thừa `>=` ngưỡng).
+    MergeThresholdInverted,
 }
 
 #[cfg(test)]
@@ -1268,6 +1306,7 @@ fn mutated(m: Mutation) -> bool {
     MUTATION.with(std::cell::Cell::get) == m
 }
 
+pub(crate) mod merge;
 #[cfg(test)]
 pub(crate) mod model;
 #[cfg(test)]
