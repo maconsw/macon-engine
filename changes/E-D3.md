@@ -420,6 +420,14 @@ bị cấm) và cấp phát bên trong wgpu khi encode lệnh chép: chưa kiể
 - Nhánh texture của ứng dụng (9.2 (5)): r2 có test GPU cho `create_texture`; `update_texture` (không cấp GPU
   mới) chưa có test riêng.
 - `N_LARGE_STREAK = 4`, `T_PARTIAL_PCT = 25`, `K_SCENE = 60`, `RETRY_AFTER_FRAMES = 8` vẫn tạm (A3), chờ E-D4.
+- **Đang chờ quyết định của chủ dự án** (Codex ed3a-r3, "nên sửa" 2): (i) phạm vi E-D3a là D/F (P/C ở E-D3b;
+  bộ chọn gọi với `PathCaps::default()`, nên khung mà quy tắc cho P/C đi F); (ii) có công khai các ngưỡng tạm
+  (25 %, 4 khung, `K_SCENE`) trong API offscreen hay không. ADR 0017 nói trước E-D4 đường chọn bị ép bằng móc
+  test nội bộ để ngưỡng tạm không tới người dùng, nhưng mã hiện chọn theo ngưỡng khi bật cờ và `docs/SDK.md`
+  (mục "Render target bền vững") mô tả hành vi đó, ghi rõ là TẠM tới E-D4, chỉ có hiệu lực khi bật cờ. Không
+  sửa mã hay ADR ở lượt này; `docs/SDK.md` chỉ nói đúng hiện trạng.
+- `docs/SDK.md` mục 7.1 (Codex ed3a-r3, "nên sửa" 1): cache `macon.scene_target` chỉ đăng ký khi bật cờ
+  (`RetainedTarget::link`); bộ vẽ cửa sổ và headless không bật cờ nên sổ của chúng không có cache này.
 - Không đo trên GPU thật; số (a) có độ phân giải cỡ ±2 % trên home1.
 
 ### 9.7 Vòng r2 (Codex ed3a-r1, 2026-12-15)
