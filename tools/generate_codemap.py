@@ -79,12 +79,6 @@ def _crate_rel(path, crate_dir):
     return os.path.relpath(os.path.normpath(str(path)), os.path.normpath(str(crate_dir))).replace(os.sep, "/")
 
 
-def _file_class(f):
-    if f.test_only:
-        return rs.CLASS_TEST
-    return rs.CLASS_EXPERIMENTAL if f.experimental else rs.CLASS_PRODUCTION
-
-
 def _shown(vis, module_vis):
     """Mục/phương thức hiển thị ở API của module: module `pub mod` chỉ `pub`; module nội bộ mọi `pub(..)`."""
     return vis == "pub" if module_vis == "pub" else vis.startswith("pub")
@@ -164,16 +158,17 @@ def build_model(root):
             unit += len(_TEST_ATTR.findall(mod.masked))
             if not mod.test_only:
                 impls += _impls(mod.text, mod.masked, mod.test_only, mod.experimental, _crate_rel(mod.root, crate_dir), mod.visibility)
-        for f in mod.files:
+        for f in mod.files:  # tệp nạp ở nhiều module có mặt ở từng module, nhãn theo ngữ cảnh nạp của module đó
             rel = _crate_rel(f.path, crate_dir)
             lines = doc_block(f.text)
-            files.append({"path": rel, "class": _file_class(f), "doc": first_paragraph(lines), "declared": f.declared})
+            cls = f.class_in(name)
+            files.append({"path": rel, "class": cls, "doc": first_paragraph(lines), "declared": f.declared})
             unit += len(_TEST_ATTR.findall(f.masked))
             if rel.startswith("src/") and f.name != "tests.rs" and not lines:
                 missing.append(rel)
-            if f.test_only:
+            if cls == rs.CLASS_TEST:
                 continue
-            impls += _impls(f.text, f.masked, f.test_only, f.experimental, rel, mod.visibility)
+            impls += _impls(f.text, f.masked, False, cls == rs.CLASS_EXPERIMENTAL, rel, mod.visibility)
         root_rel = _crate_rel(mod.root, crate_dir)
         items, _ = rs.scan_file_items(mod.text, mod.test_only, mod.experimental, masked=mod.masked)
         api = [
@@ -200,7 +195,7 @@ def build_model(root):
         "crate": cb.ENGINE,
         "doc": first_paragraph(doc_block(crate.lib.text)) if crate.lib else "",
         "modules": modules,
-        "missing_docs": sorted(missing),
+        "missing_docs": sorted(set(missing)),
         "unmatched_integration_tests": unmatched,
     }
 

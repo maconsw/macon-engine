@@ -315,6 +315,16 @@ class ModTree(unittest.TestCase):
             self.assertEqual([x.modpath for x in c.file("runtime/part.rs").contexts], [["fixture", "part"]])
             self.assertEqual([x.modpath for x in c.file("runtime/worker/part.rs").contexts], [["runtime", "worker", "part"]])
 
+    def test_two_top_level_modules_sharing_one_root_file_both_list_it(self):
+        # hồi quy Codex codemap-r2: `#[path = "shared.rs"] mod a;` và `mod b;` cùng tệp gốc: tệp có ở cả hai module
+        d, c = crate({"lib.rs": '#[path = "shared.rs"]\nmod a;\n#[cfg(test)]\n#[path = "shared.rs"]\nmod b;\n', "shared.rs": ""})
+        with d:
+            f = c.file("shared.rs")
+            self.assertEqual([m.name for m in c.modules["a"].files], ["shared.rs"])
+            self.assertEqual([m.name for m in c.modules["b"].files], ["shared.rs"])
+            self.assertEqual((f.class_in("a"), f.class_in("b")), ("production", "test-only"))
+            self.assertEqual((c.modules["a"].test_only, c.modules["b"].test_only), (False, True))
+
     def test_self_including_path_does_not_loop(self):
         d, c = crate({"lib.rs": "mod a;\n", "a.rs": '#[path = "a.rs"]\nmod again;\n'})
         with d:

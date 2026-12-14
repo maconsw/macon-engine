@@ -204,6 +204,32 @@ class Render(unittest.TestCase):
         self.assertIn("`examples/w.rs` (test-only): Tải dùng chung.", sec)
         self.assertIn("(`#[test]`): 1", sec)
 
+    def test_modules_sharing_one_root_file_render_in_markdown_and_json(self):
+        # hồi quy Codex codemap-r2: hai `#[path = "shared.rs"] mod a;`/`mod b;` cấp cao cùng tệp gốc, và module
+        # `fixture` test-only của r1 có tệp gốc là tệp production của `runtime`: mỗi module có mục tệp gốc, nhãn theo ngữ cảnh
+        files = {
+            f"{SRC}/lib.rs": (
+                '//! C.\n#[path = "shared.rs"]\npub mod a;\n#[cfg(test)]\n#[path = "shared.rs"]\nmod b;\n'
+                '#[cfg(test)]\n#[path = "runtime/worker.rs"]\nmod fixture;\nmod runtime;\n'
+            ),
+            f"{SRC}/shared.rs": "//! Dùng chung.\npub struct S;\nimpl S {\n    pub fn go(&self) {}\n}\n",
+            f"{SRC}/runtime/mod.rs": "//! R.\nmod worker;\n",
+            f"{SRC}/runtime/worker.rs": "//! W.\n",
+        }
+        with tempfile.TemporaryDirectory() as d:
+            md, js = gc.render_all(make(d, files))
+        data = {m["name"]: m for m in json.loads(js)["modules"]}
+        self.assertEqual(data["a"]["root"], data["b"]["root"])
+        self.assertEqual(data["a"]["files"], [{"path": "src/shared.rs", "class": "production", "doc": "Dùng chung.", "declared": True}])
+        self.assertEqual([(f["path"], f["class"]) for f in data["b"]["files"]], [("src/shared.rs", "test-only")])
+        self.assertEqual([m["type"] for m in data["a"]["methods"]], ["S"])
+        self.assertEqual(data["b"]["methods"], [])
+        self.assertEqual([(f["path"], f["class"]) for f in data["fixture"]["files"]], [("src/runtime/worker.rs", "test-only")])
+        self.assertIn(("src/runtime/worker.rs", "production"), [(f["path"], f["class"]) for f in data["runtime"]["files"]])
+        self.assertIn("- Tệp: `src/shared.rs`\n", section(md, "a"))
+        self.assertIn("- Tệp: `src/shared.rs` (test-only)\n", section(md, "b"))
+        self.assertIn("- Tệp: `src/runtime/worker.rs` (test-only)\n", section(md, "fixture"))
+
     def test_target_and_other_crates_are_not_indexed(self):
         files = {
             "target/debug/build/gen.rs": "//! DAU_VET_TARGET\npub struct Leak;\n",

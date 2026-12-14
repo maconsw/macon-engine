@@ -571,13 +571,26 @@ class SourceFile:
         self.test_only = self.experimental = self.declared = self.mod_rs = False
         self._masked = self._code = self._spans = None
 
+    @staticmethod
+    def _primary(contexts):
+        return sorted(contexts, key=lambda c: (c.test_only, c.experimental))[0]
+
     def _settle(self):
         if not self.contexts:
             return
-        p = sorted(self.contexts, key=lambda c: (c.test_only, c.experimental))[0]
+        p = self._primary(self.contexts)
         self.modpath, self.module, self.mod_rs = list(p.modpath), p.module, p.mod_rs
         self.test_only, self.experimental = p.test_only, p.experimental
         self.declared = any(c.via == "decl" for c in self.contexts)
+
+    def class_in(self, module):
+        """Nhãn của tệp trong module cấp cao `module` theo các ngữ cảnh nạp thuộc module đó (production nếu có một
+        ngữ cảnh production): một tệp nạp ở hai module có thể là production ở module này, test-only ở module kia."""
+        ctxs = [c for c in self.contexts if c.module == module] or self.contexts
+        if not ctxs:
+            return CLASS_PRODUCTION
+        p = self._primary(ctxs)
+        return CLASS_TEST if p.test_only else CLASS_EXPERIMENTAL if p.experimental else CLASS_PRODUCTION
 
     @property
     def name(self):
@@ -609,7 +622,8 @@ class SourceFile:
 
 
 class TopModule:
-    """Module cấp cao: `root` (Path tệp gốc), `root_file`, `files` (tệp có ngữ cảnh chính thuộc module, theo `rel`),
+    """Module cấp cao: `root` (Path tệp gốc), `root_file`, `files` (mọi tệp có một ngữ cảnh nạp thuộc module, theo
+    `rel`; tệp nạp ở nhiều module, vd. hai `#[path = "x.rs"] mod a;`/`mod b;`, có mặt ở từng module),
     `visibility` (`pub` | `private` | `undeclared`), `inline` (None, hoặc `(vị trí "{", vị trí "}")` trong `lib.rs`
     với `mod m { .. }` nội tuyến: khi đó `root_file` là `lib.rs` và `text`/`masked` chỉ giữ thân khối)."""
 
@@ -668,8 +682,8 @@ class Crate:
         self._fallback(undeclared)
         for rel in sorted(self.files):
             f = self.files[rel]
-            if f.module in self.modules:
-                self.modules[f.module].files.append(f)
+            for name in sorted({c.module for c in f.contexts if c.module in self.modules}):
+                self.modules[name].files.append(f)
         self.lib_reexports, self.lib_pub_reexports = self._lib_reexports()
 
     def _rel(self, path):
