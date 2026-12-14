@@ -325,7 +325,7 @@ pub struct SegmentKey(pub u64);
 /// đó. Còn khoá trùng trong một mức thì MỌI khung vẽ list đó là toàn khung, kể cả khi dãy khoá không đổi
 /// so với khung trước và khi khoá trùng nằm trong nhánh không đổi (số khoá trùng ở
 /// `FrameStats::duplicate_segment_keys`). Hiện engine CHỈ BÁO damage qua `FrameStats` (`full_redraw`,
-/// `damage_rects`, `damage_px`); mọi khung vẫn được vẽ toàn bộ.
+/// `damage_rects` sau gộp vùng, `damage_px`, `damage_px_merged`); mọi khung vẫn được vẽ toàn bộ.
 ///
 /// # So sánh
 /// Hai segment bằng nhau khi cùng khoá và cùng con trỏ `Arc` hoặc nội dung bằng nhau (`==`). Cùng con trỏ
