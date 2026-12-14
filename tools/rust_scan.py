@@ -34,6 +34,8 @@ production; không chắc thì coi là production: có thể báo cạnh thừa,
   | `#![cfg(test)]` ở chỗ khác (rustc báo lỗi)      | không có (production)                                       |
   | `#[cfg(test)]` trước mục, câu lệnh hay trường  | mục/câu/trường đó, cùng các thuộc tính đi kèm               |
 
+  Mô hình tham chiếu ngẫu nhiên kiểm bảng này: `ScopeModel` trong `tools/test_rust_scan.py`.
+
   Điểm kết thúc của phạm vi `#[cfg(test)]` theo loại: `use`/`type`/`const`/`static`/`let`/`extern crate` tới `;` ở
   mức 0 của mọi ngoặc (biểu thức khởi tạo nhiều khối `{ }` vẫn thuộc mục); mục có khối (`fn`/`impl`/`mod`/`struct`/
   `enum`/`trait`/`union`/`macro_rules!`) tới `}` đưa về mức 0 hoặc `;`; câu/trường khác tới `,` hoặc `;` ở mức 0. Trong

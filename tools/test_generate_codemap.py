@@ -9,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import generate_codemap as gc  # noqa: E402
+import test_rust_scan as trs  # noqa: E402  (bộ sinh crate ngẫu nhiên của mô hình tham chiếu)
 
 SCRIPT = Path(gc.__file__).resolve()
 CLI_TIMEOUT = 60  # giây cho mỗi lần chạy script thật
@@ -230,6 +231,16 @@ class Render(unittest.TestCase):
         self.assertIn("- Tệp: `src/shared.rs`\n", section(md, "a"))
         self.assertIn("- Tệp: `src/shared.rs` (test-only)\n", section(md, "b"))
         self.assertIn("- Tệp: `src/runtime/worker.rs` (test-only)\n", section(md, "fixture"))
+
+    def test_every_generated_tree_renders_with_a_root_entry_per_module(self):
+        # cây ngẫu nhiên của mô hình tham chiếu (tệp dùng chung, module song song, mod nội tuyến ở lib.rs)
+        for seed in range(60):
+            gen = trs.ScopeGen(seed)
+            with tempfile.TemporaryDirectory() as d:
+                md, js = gc.render_all(make(d, {f"{SRC}/{rel}": text for rel, text in gen.files.items()}))
+            for mod in json.loads(js)["modules"]:
+                self.assertIn(mod["root"], [f["path"] for f in mod["files"]], (seed, mod["name"]))
+                self.assertIn(f"## {mod['name']}\n", md)
 
     def test_target_and_other_crates_are_not_indexed(self):
         files = {
