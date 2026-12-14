@@ -183,7 +183,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): mod `gradient`, `image`, `path`
 - Phụ thuộc: `error`, `geometry`, `memory`, `resource`
 - Được dùng bởi: (không module nào trong crate)
-- Test đơn vị trong module (`#[test]`): 113
+- Test đơn vị trong module (`#[test]`): 118
 - Test tích hợp (`tests/`):
   - `image_decode.rs` (theo import; 20 test)
 
@@ -212,7 +212,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Điểm vào (mục `pub` cấp tệp gốc): struct `CacheDesc`, `CacheHandle`, `CacheStats`, `KindStats`, `MemoryLedger`, `MemoryStats`; enum `CacheError`, `CacheKind`, `MemoryPressure`, `MemoryProfile`, `Reservation`; fn `limit_for`; const `TEXT_LAYOUT_INTERIM_LIMIT`
 - Phụ thuộc: (không module nào trong crate)
 - Được dùng bởi: `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `resource`, `runtime`, `text`
-- Test đơn vị trong module (`#[test]`): 21
+- Test đơn vị trong module (`#[test]`): 22
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## offscreen
@@ -288,7 +288,7 @@ Không có: mọi module và tệp con đều có `//!`.
 - Re-export ở lib.rs: `Diagnostics`, `ResourceBudget`, `ResourceStats`
 - Phụ thuộc: `error`, `memory`
 - Được dùng bởi: `gpu`, `graphics`, `headless`, `offscreen`, `platform`, `runtime`
-- Test đơn vị trong module (`#[test]`): 54
+- Test đơn vị trong module (`#[test]`): 56
 - Test tích hợp (`tests/`):
   - `resource_snapshot.rs` (theo tên; 3 test)
   - `api_hygiene.rs` (theo import; 12 test)

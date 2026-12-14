@@ -1552,6 +1552,56 @@ fn update_changes_the_content_if_and_only_if_the_revision_moves() {
     }
 }
 
+/// Kiểm kê r6 (`changes/WP-T1.md` mục 3.4b, hàng "đã huỷ"): texture đã huỷ (từ `Pending`, `Ready`,
+/// `Failed`; chủ còn giữ `Destroyed`, byte ở Releasing) — mọi thao tác trên tay cầm chết, với sổ
+/// đúng hay sai, trả `InvalidHandle` (hoặc `None` cho `resolve`) mà không chạy closure nào và không
+/// đổi kho hay hai sổ; `Destroyed` vẫn nộp được ở sổ đúng.
+#[test]
+fn every_operation_on_a_destroyed_texture_changes_nothing() {
+    for state in LIVE {
+        let mut l = ledger(1 << 20, 1 << 20);
+        let mut other = ledger(1 << 20, 1 << 20);
+        let mut t = textures(&l);
+        let h = texture_in(&mut t, &mut l, state);
+        let destroyed = t.destroy(&mut l, h, 1).expect("destroy");
+        let before = everything(&t, h, &l, &other);
+        let called = std::cell::Cell::new(false);
+        for wrong in [false, true] {
+            let case = format!("{state:?}, wrong ledger: {wrong}");
+            let ledger = if wrong { &mut other } else { &mut l };
+            let update = t.update(
+                ledger,
+                &never_asked,
+                h,
+                (0, 0),
+                &image(1, 1, [1, 2, 3, 128]),
+                |_, _| {
+                    called.set(true);
+                    Ok(())
+                },
+                |_, _, _, ()| called.set(true),
+            );
+            assert!(matches!(update, Err(Error::InvalidHandle(_))), "{case}");
+            let ledger = if wrong { &mut other } else { &mut l };
+            assert!(
+                matches!(t.destroy(ledger, h, 2), Err(Error::InvalidHandle(_))),
+                "{case}"
+            );
+            assert!(!called.get(), "{case}: no closure runs");
+            assert_eq!(everything(&t, h, &l, &other), before, "{case}");
+        }
+        for op in [TextureOp::Create, TextureOp::Update] {
+            for result in [Ok(()), Err(TextureFailure::DeviceLost)] {
+                assert_eq!(t.resolve(h, op, result), None, "{state:?}: {op:?}");
+                assert_eq!(everything(&t, h, &l, &other), before, "{state:?}: {op:?}");
+            }
+        }
+        destroyed.release(&mut l).expect("the right ledger");
+        l.complete_up_to(0, 2);
+        assert_eq!(l.used(), 0, "{state:?}");
+    }
+}
+
 /// r6 #2 (tái hiện trên mã r5: texture `Pending` bị huỷ với sổ sai, giải phóng ở sổ gốc): huỷ với
 /// sổ sai ⇒ `InvalidHandle` ở **mọi** trạng thái, texture và cả hai sổ không đổi; huỷ lại với sổ
 /// đúng được, và sổ về 0 sau khi chủ thả.

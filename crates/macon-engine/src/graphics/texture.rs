@@ -3,9 +3,10 @@
 //! `ResourceTable` và `ResourceLedger` (ADR 0015 QĐ-2, QĐ-4, QĐ-13).
 //!
 //! Mọi kiểu ở đây là `pub(crate)`: API công khai (`Context::create_texture`...) thuộc WP-T3, kho
-//! texture trong `Gpu` thuộc WP-T2. Phần GPU được truyền vào dưới dạng closure (`make`) và kết
-//! quả GPU bất đồng bộ báo bằng [`Textures::resolve`], nên mọi quy tắc trạng thái test được không
-//! cần GPU.
+//! texture trong `Gpu` thuộc WP-T2. Phần GPU được truyền vào dưới dạng closure (`make` của
+//! [`Textures::create`]; `prepare` có thể lỗi và `apply` không thể lỗi của [`Textures::update`]) và
+//! kết quả GPU bất đồng bộ báo bằng [`Textures::resolve`], nên mọi quy tắc trạng thái test được
+//! không cần GPU. Kho gắn với một sổ (Codex wp-t1-r6): sổ sai bị từ chối trước mọi thay đổi.
 //!
 //! # Lưu trữ (ADR 0013 QĐ-3 (b))
 //! Đầu vào là `DecodedImage`: RGBA8, mã hoá sRGB, alpha thẳng. Texture lưu `Rgba8UnormSrgb`
