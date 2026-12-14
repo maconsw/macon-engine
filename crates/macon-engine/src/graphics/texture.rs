@@ -366,9 +366,11 @@ fn premultiply_bands(luts: &Luts, src: &[[u8; 4]], dst: &mut [[u8; 4]]) {
             *out = luts.premultiply(*texel);
         }
     };
-    let bands = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZeroUsize::get)
-        .min(MAX_BANDS);
+    let bands = spawn_fault::bands().unwrap_or_else(|| {
+        std::thread::available_parallelism()
+            .map_or(1, std::num::NonZeroUsize::get)
+            .min(MAX_BANDS)
+    });
     if bands < 2 || src.len() < PARALLEL_TEXELS {
         sequential(src, dst);
         return;
@@ -379,10 +381,12 @@ fn premultiply_bands(luts: &Luts, src: &[[u8; 4]], dst: &mut [[u8; 4]]) {
         let mut parts = src.chunks(band).zip(dst.chunks_mut(band)).enumerate();
         let first = parts.next();
         for (index, (src, dst)) in parts {
-            let spawned = std::thread::Builder::new()
-                .name("macon-premultiply".into())
-                .spawn_scoped(scope, move || sequential(src, dst));
-            if spawned.is_err() {
+            let spawned = !spawn_fault::refused(index)
+                && std::thread::Builder::new()
+                    .name("macon-premultiply".into())
+                    .spawn_scoped(scope, move || sequential(src, dst))
+                    .is_ok();
+            if !spawned {
                 not_spawned.push(index);
             }
         }
@@ -394,6 +398,42 @@ fn premultiply_bands(luts: &Luts, src: &[[u8; 4]], dst: &mut [[u8; 4]]) {
         let start = index * band;
         let end = (start + band).min(src.len());
         sequential(&src[start..end], &mut dst[start..end]);
+    }
+}
+
+/// Tiêm cho test nhánh "không dựng được luồng" của [`premultiply_bands`] (theo luồng gọi). Ngoài test:
+/// số băng theo máy, không lần dựng nào bị từ chối.
+mod spawn_fault {
+    #[cfg(test)]
+    std::thread_local! {
+        /// `Some((băng, mặt nạ))`: dùng đúng số băng đó, và băng `i` có bit `i` trong mặt nạ coi như
+        /// dựng luồng thất bại.
+        pub(super) static FAULT: std::cell::Cell<Option<(usize, u32)>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    /// Số băng do test đặt.
+    #[cfg(test)]
+    pub(super) fn bands() -> Option<usize> {
+        FAULT.get().map(|(bands, _)| bands)
+    }
+
+    /// Lần dựng luồng cho băng `index` bị test từ chối.
+    #[cfg(test)]
+    pub(super) fn refused(index: usize) -> bool {
+        FAULT
+            .get()
+            .is_some_and(|(_, mask)| (mask >> index) & 1 == 1)
+    }
+
+    #[cfg(not(test))]
+    pub(super) fn bands() -> Option<usize> {
+        None
+    }
+
+    #[cfg(not(test))]
+    pub(super) fn refused(_: usize) -> bool {
+        false
     }
 }
 

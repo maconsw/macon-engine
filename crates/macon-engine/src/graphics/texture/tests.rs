@@ -178,6 +178,38 @@ fn banded_premultiply_matches_texel_by_texel() {
     assert!(pixels.bytes() == expected.as_slice());
 }
 
+/// Nhánh "không dựng được luồng" (tiêm qua `spawn_fault`): băng có luồng bị từ chối chạy trên luồng
+/// gọi, nên kết quả vẫn bằng từng byte bản tuần tự, với mọi băng hay chỉ một số băng bị từ chối và cả
+/// khi số texel không chia hết cho số băng.
+#[test]
+fn banded_premultiply_without_threads_matches_texel_by_texel() {
+    let texels = PARALLEL_TEXELS + 7;
+    let src: Vec<[u8; 4]> = (0..texels)
+        .map(|i| {
+            [
+                (i * 7) as u8,
+                (i * 13) as u8,
+                (i * 29) as u8,
+                (i * 31) as u8,
+            ]
+        })
+        .collect();
+    let expected: Vec<[u8; 4]> = src.iter().map(|t| premultiply_texel(*t)).collect();
+    for (bands, mask) in [
+        (4, 0b1110),
+        (4, 0b0100),
+        (4, 0b1000),
+        (3, 0b0010),
+        (2, 0b10),
+    ] {
+        spawn_fault::FAULT.set(Some((bands, mask)));
+        let mut dst = vec![[0u8; 4]; texels];
+        premultiply_bands(luts(), &src, &mut dst);
+        spawn_fault::FAULT.set(None);
+        assert!(dst == expected, "{bands} bands, refused mask {mask:#b}");
+    }
+}
+
 #[test]
 fn translucent_image_uploads_premultiplied_scratch() {
     let mut rgba = [200u8, 100, 50, 255].repeat(4);
