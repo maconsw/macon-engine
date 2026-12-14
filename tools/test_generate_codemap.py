@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import generate_codemap as gc  # noqa: E402
 
 SCRIPT = Path(gc.__file__).resolve()
+CLI_TIMEOUT = 60  # giây cho mỗi lần chạy script thật
 REPO = SCRIPT.parent.parent
 SRC = "crates/macon-engine/src"
 TESTS = "crates/macon-engine/tests"
@@ -491,7 +492,8 @@ class SameModel(unittest.TestCase):
 
 class CheckMode(unittest.TestCase):
     def run_cli(self, root, *args):
-        r = subprocess.run([sys.executable, str(SCRIPT), "--root", str(root), *args], capture_output=True, text=True, encoding="utf-8")
+        # giới hạn chờ: quá thì subprocess.TimeoutExpired nêu lệnh và test đỏ, không treo
+        r = subprocess.run([sys.executable, str(SCRIPT), "--root", str(root), *args], capture_output=True, text=True, encoding="utf-8", timeout=CLI_TIMEOUT)
         return r.returncode, r.stdout + r.stderr
 
     def test_write_then_check_passes_and_files_are_lf(self):

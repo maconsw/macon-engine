@@ -1,10 +1,16 @@
+import contextlib
+import io
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import check_boundaries as cb
+
+# Giới hạn chờ mỗi lần chạy script thật (giây): quá thì subprocess.TimeoutExpired nêu lệnh và test đỏ, không treo.
+CLI_TIMEOUT = 60
 
 
 def pkg(name, deps=(), manifest="/x/crates/c/Cargo.toml"):
@@ -108,7 +114,9 @@ class EndToEnd(unittest.TestCase):
 
     def run_script(self, d):
         script = Path(cb.__file__).resolve()
-        return subprocess.run([sys.executable, str(script), "--root", str(d), "--no-cycle-allow"], capture_output=True, text=True, encoding="utf-8")
+        return subprocess.run(
+            [sys.executable, str(script), "--root", str(d), "--no-cycle-allow"], capture_output=True, text=True, encoding="utf-8", timeout=CLI_TIMEOUT,
+        )
 
     def test_clean_exit_0(self):
         with tempfile.TemporaryDirectory() as d:
@@ -139,6 +147,23 @@ class EndToEnd(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "Cargo.toml").write_text("not toml [", encoding="utf-8")
             self.assertEqual(self.run_script(d).returncode, 2)
+
+    def test_cargo_metadata_is_bounded_and_a_timeout_or_missing_cargo_exits_2_naming_the_command(self):
+        # hồi quy Codex codemap-r2: `cargo metadata` có giới hạn chờ; hết giờ hay không thấy cargo thì thoát 2, nêu lệnh
+        seen = {}
+
+        def timeout(cmd, **kw):
+            seen.update(kw)
+            raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+
+        for fake, word in ((timeout, "quá 120 s"), (mock.Mock(side_effect=FileNotFoundError("cargo")), "không chạy được")):
+            with self.subTest(word=word), mock.patch.object(cb.subprocess, "run", fake):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    self.assertEqual(cb.main(["--root", "."]), 2)
+                self.assertIn("cargo metadata --format-version 1 --no-deps", err.getvalue())
+                self.assertIn(word, err.getvalue())
+        self.assertEqual(seen["timeout"], cb.CARGO_METADATA_TIMEOUT)
 
 
 def write_tree(root, files):
@@ -355,7 +380,9 @@ class ModulesEndToEnd(unittest.TestCase):
             write_tree(root / "crates/macon-engine", {"Cargo.toml": '[package]\nname = "macon-engine"\nversion = "0.0.1"\nedition = "2024"\n'})
             write_tree(root / "crates/macon-engine/src", files)
             script = Path(cb.__file__).resolve()
-            return subprocess.run([sys.executable, str(script), "--root", str(root), "--no-cycle-allow"], capture_output=True, text=True, encoding="utf-8")
+            return subprocess.run(
+                [sys.executable, str(script), "--root", str(root), "--no-cycle-allow"], capture_output=True, text=True, encoding="utf-8", timeout=CLI_TIMEOUT,
+            )
 
     def test_cycle_makes_script_fail(self):
         r = self.run_on({"lib.rs": "mod a;\nmod b;", "a.rs": "use crate::b::X;", "b.rs": "use crate::a::Y;"})

@@ -25,7 +25,8 @@ Kiểm tra 4 (kiểm tra văn bản) chỉ xét mục `pub` trong module `pub mo
 không thấy kiểu lộ qua alias/`impl Trait` trả về từ macro, hay `pub` trong module riêng tư không được re-export.
 
 Dùng:  python tools/check_boundaries.py [--root .]
-Thoát 0 nếu sạch, 1 nếu có vi phạm, 2 nếu không chạy được `cargo metadata`.
+Thoát 0 nếu sạch, 1 nếu có vi phạm, 2 nếu không chạy được `cargo metadata` (lỗi, không thấy `cargo`, hoặc quá
+`CARGO_METADATA_TIMEOUT` giây).
 """
 import argparse
 import json
@@ -44,6 +45,9 @@ PLATFORM_MODULE = "platform"
 # Đường dẫn Rust (đứng trước `::`) coi là API OS. `winit::platform::` là phần mở rộng theo nền tảng của winit;
 # `raw_window_handle::` (kể cả `winit::raw_window_handle::`) là handle thô của cửa sổ/display.
 OS_PATHS = ("windows", "windows_sys", "winapi", "objc2", "ndk", "jni", "web_sys", "raw_window_handle")
+
+# Giới hạn chờ `cargo metadata --no-deps` (giây): không đọc mạng, bình thường xong trong vài giây.
+CARGO_METADATA_TIMEOUT = 120
 
 _OS_USE = re.compile(r"\b(" + "|".join(OS_PATHS) + r"|winit::platform)::")
 _LINE_COMMENT = re.compile(r"//.*")
@@ -364,10 +368,15 @@ def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
-    out = subprocess.run(
-        ["cargo", "metadata", "--format-version", "1", "--no-deps"],
-        cwd=Path(args.root), capture_output=True, text=True, check=False,
-    )
+    cmd = ["cargo", "metadata", "--format-version", "1", "--no-deps"]
+    try:
+        out = subprocess.run(cmd, cwd=Path(args.root), capture_output=True, text=True, check=False, timeout=CARGO_METADATA_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        print(f"`{' '.join(cmd)}` (thư mục {args.root}) quá {CARGO_METADATA_TIMEOUT} s, đã dừng.", file=sys.stderr)
+        return 2
+    except OSError as e:
+        print(f"không chạy được `{' '.join(cmd)}` (thư mục {args.root}): {e}", file=sys.stderr)
+        return 2
     if out.returncode != 0:
         print("cargo metadata thất bại:\n" + out.stderr, file=sys.stderr)
         return 2
