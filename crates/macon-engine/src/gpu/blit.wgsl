@@ -3,7 +3,7 @@
 struct Instance {
     @location(0) dst: vec4<f32>,      // x, y, w, h
     @location(1) uv: vec4<f32>,       // u0, v0, u1, v1
-    @location(2) tint: vec4<f32>,     // nhân vào màu lấy mẫu (trắng = giữ nguyên)
+    @location(2) tint: vec4<f32>,     // màu alpha thẳng nhân vào màu lấy mẫu (trắng đục = giữ nguyên)
     @location(3) viewport: vec4<f32>, // w, h, 0, 0
 };
 
@@ -35,5 +35,9 @@ fn vs_main(@builtin(vertex_index) index: u32, inst: Instance) -> VsOut {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    return textureSample(content, content_sampler, in.uv) * in.tint;
+    // Texel đã là premultiplied tuyến tính (texture viewport vẽ bằng cùng hợp đồng): KHÔNG nhân alpha
+    // lần nữa. Tint là màu alpha thẳng; đổi sang premultiplied rồi nhân CẢ RGBA, nên tint `(1, 1, 1, t)`
+    // là nhân opacity `t` vào cả RGBA.
+    let tint = vec4(in.tint.rgb * in.tint.a, in.tint.a);
+    return textureSample(content, content_sampler, in.uv) * tint;
 }

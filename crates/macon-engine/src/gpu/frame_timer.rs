@@ -314,6 +314,7 @@ mod tests {
         for (name, source) in [
             ("frame_timer.rs", include_str!("frame_timer.rs")),
             ("surface.rs", include_str!("surface.rs")),
+            ("unpremultiply.rs", include_str!("unpremultiply.rs")),
             ("draw.rs", include_str!("draw.rs")),
             ("context.rs", include_str!("context.rs")),
             ("frame.rs", include_str!("frame.rs")),

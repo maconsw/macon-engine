@@ -1,6 +1,7 @@
-// Glyph màu: quad lấy mẫu atlas RGBA8 (đã nhân alpha, mã hoá sRGB, KHÔNG phải định dạng *Srgb).
-// Bỏ nhân alpha rồi giải nén sRGB sang tuyến tính; đích là định dạng sRGB và dùng trộn alpha thẳng,
-// khớp với đường chữ mặt nạ (màu tuyến tính). `color.a` là độ mờ của màu chữ (rgb bị bỏ qua).
+// Glyph màu: quad lấy mẫu atlas RGBA8 (đã nhân alpha TRONG sRGB mã hoá, KHÔNG phải định dạng *Srgb).
+// Bỏ nhân (`rgb / a`, sRGB mã hoá) → giải mã sRGB → nhân alpha trong không gian tuyến tính: đầu ra
+// premultiplied tuyến tính như mọi shader khác (blend premultiplied). `color.a` là độ mờ của màu chữ
+// (rgb bị bỏ qua).
 
 struct Instance {
     @location(0) dst: vec4<f32>,     // x, y, w, h
@@ -44,6 +45,12 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let texel = textureSample(atlas, atlas_sampler, in.uv);
-    let straight = texel.rgb / max(texel.a, 1.0 / 255.0);
-    return vec4(srgb_to_linear(straight), texel.a * in.opacity);
+    // Texel trong suốt: không đóng góp gì; không chia cho 0 (0/0 là NaN và NaN · 0 vẫn là NaN).
+    if texel.a <= 0.0 {
+        return vec4(0.0);
+    }
+    // Atlas premultiplied hợp lệ có `rgb <= a`; kẹp để đầu ra vẫn là màu premultiplied hợp lệ.
+    let straight = min(texel.rgb / texel.a, vec3(1.0));
+    let a = texel.a * in.opacity;
+    return vec4(srgb_to_linear(straight) * a, a);
 }

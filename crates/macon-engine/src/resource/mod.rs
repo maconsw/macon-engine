@@ -31,7 +31,10 @@ pub(crate) const BYTES_PER_QUAD: usize = FLOATS_PER_QUAD * 4;
 /// về + atlas + texture viewport + instance), KHÔNG phải giới hạn tuyệt đối RAM/VRAM của cả tiến trình
 /// (driver, font, ứng dụng, hệ điều hành nằm ngoài). Ở ĐƯỜNG CỬA SỔ ngân sách tính texture của surface
 /// (swapchain) theo ƯỚC TÍNH `rộng × cao × byte/pixel × (độ trễ khung + 1)` và đặt bằng
-/// `Context::set_budget`; đường offscreen đặt bằng `OffscreenRenderer::set_budget`.
+/// `Context::set_budget`; đường offscreen đặt bằng `OffscreenRenderer::set_budget`. Bề mặt chỉ hỗ trợ
+/// alpha mode `PostMultiplied` tính thêm byte THỰC của một ảnh trung gian cỡ bề mặt khi đang giữ nó; ảnh
+/// đó được kiểm với ngân sách TRƯỚC khi tạo, không vừa thì khung không vẽ và báo
+/// `FrameOutcome::ResourceExhausted`.
 ///
 /// LƯU Ý: ngân sách KHÔNG biết VRAM thật; GPU nhỏ hơn ngân sách vẫn có thể hết bộ nhớ trước. Bộ vẽ
 /// offscreen bắt lỗi hết bộ nhớ của wgpu (error scope) và trả `Error::Budget`; đường cửa sổ bắt bằng
@@ -222,6 +225,9 @@ pub(crate) struct Accounting {
     pub(crate) pending_instance: u64,
     /// ƯỚC TÍNH byte texture của surface (swapchain) ở đường cửa sổ; 0 ở offscreen (đích đã tính riêng).
     pub(crate) surface_bytes: u64,
+    /// Byte THỰC của đích trung gian của bề mặt `PostMultiplied` đang giữ (0 nếu không có, và luôn 0 ở mode
+    /// khác và ở offscreen). Chỉ `PostMultipliedOutput` ghi, cùng lúc với lúc nó thả hay tạo texture đó.
+    pub(crate) staging_bytes: u64,
     pub(crate) diagnostics: Diagnostics,
     /// Số buffer instance đã tạo từ đầu (mỗi khung/lớp tạo mới; đo chi phí cấp phát).
     pub(crate) buffers_created: std::sync::atomic::AtomicU64,

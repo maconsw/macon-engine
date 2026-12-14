@@ -20,6 +20,22 @@ use super::context::Gpu;
 use super::instance::{clear_value, rect_instance, write_floats};
 use super::target::viewport_placement;
 
+/// Tint của instance blit viewport: màu alpha thẳng nhân vào texel premultiplied (`blit.wgsl`), trắng đục
+/// là ghép nguyên. Chưa có API đặt opacity cho viewport nên là hằng; test trong crate đổi được qua
+/// `set_test_blit_tint` để đo shader và blend với tint `< 1`.
+const BLIT_TINT: [f32; 4] = [1.0; 4];
+
+#[cfg(test)]
+thread_local! {
+    static TEST_BLIT_TINT: std::cell::Cell<[f32; 4]> = const { std::cell::Cell::new(BLIT_TINT) };
+}
+
+/// Đặt tint blit viewport cho các lần vẽ sau TRÊN LUỒNG NÀY (chỉ test); `BLIT_TINT` là giá trị gốc.
+#[cfg(test)]
+pub(crate) fn set_test_blit_tint(tint: [f32; 4]) {
+    TEST_BLIT_TINT.with(|t| t.set(tint));
+}
+
 /// Dữ liệu instance và kế hoạch vẽ của một lớp đang được dựng.
 struct LayerBuild<'a> {
     rect_bytes: Vec<u8>,
@@ -354,6 +370,10 @@ impl Gpu {
                     );
                     self.acct.pending_instance -= reserved_here;
                     let quad = [dst.0 as f32, dst.1 as f32, size.0 as f32, size.1 as f32];
+                    #[cfg(not(test))]
+                    let [tr, tg, tb, ta] = BLIT_TINT;
+                    #[cfg(test)]
+                    let [tr, tg, tb, ta] = TEST_BLIT_TINT.with(std::cell::Cell::get);
                     write_floats(
                         &[
                             quad[0],
@@ -364,10 +384,10 @@ impl Gpu {
                             0.0,
                             1.0,
                             1.0,
-                            1.0,
-                            1.0,
-                            1.0,
-                            1.0,
+                            tr,
+                            tg,
+                            tb,
+                            ta,
                             build.physical.0 as f32,
                             build.physical.1 as f32,
                             0.0,
