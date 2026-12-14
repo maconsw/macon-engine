@@ -22,10 +22,11 @@ Engine xin device với `..Default::default()` (`gpu/surface.rs:65-68`, `offscre
 Ở wgpu 31 hai trường theo stage luôn bằng `max_storage_buffers_per_shader_stage` ngoài chế độ compat; chế độ compat **chưa được wgpu cài** (chú thích ở `limits.rs:182-202`, tham chiếu `gfx-rs/wgpu#8124`).
 
 ## 2. Giới hạn của WebGPU theo đặc tả và chế độ compatibility
-**Chưa kiểm.** Phiên đo này không dùng được `WebSearch`/`WebFetch` (quyền chưa được cấp, nên không đọc được `gpuweb.github.io`, `developer.chrome.com`), và không đi vòng bằng công cụ khác. Chưa có số nào từ đặc tả, Chrome, Firefox hay Safari. Cần làm tay (một người có trình duyệt), theo ADR 0019 mục 8.1:
-- đặc tả: bảng "Limits" của W3C WebGPU: `maxStorageBuffersPerShaderStage`, `maxStorageBufferBindingSize`, và `maxStorageBuffersInFragmentStage` nếu đặc tả có;
-- thiết bị: `(await navigator.gpu.requestAdapter()).limits` trong devtools của Chrome/Edge/Firefox;
-- compatibility mode: có cho storage buffer ở fragment không, và giá trị `maxStorageBuffersInFragmentStage` ở chế độ đó.
+**Đã tra (PM, 2026-12-15, tìm kiếm web; chưa đọc trực tiếp đặc tả W3C, chưa chạy trên trình duyệt):**
+- `maxStorageBuffersInFragmentStage` mặc định **8** ở chế độ core WebGPU (bảng `GPUSupportedLimits` của MDN: https://developer.mozilla.org/docs/Web/API/GPUSupportedLimits; thống kê thiết bị: https://web3dsurvey.com/webgpu/limits/maxStorageBuffersInFragmentStage). Khớp với `Limits::default()` của wgpu 31 (8 ở fragment).
+- Chế độ **compatibility**: một commit cũ của Dawn (https://dawn.googlesource.com/dawn/+/ac380332c8cdc29cb15c21034ccd5577e149a0e3%5E%21) ghi các giới hạn `maxStorage(Buffers|Textures)In(Fragment|Vertex)Stage` mặc định **0** ở compat (và bằng giới hạn theo stage ở core). Nguồn cũ, **chưa xác nhận lại** với đặc tả hiện hành; coi là "có thể KHÔNG có storage buffer ở fragment ở compat" cho tới khi kiểm.
+- Chrome bật compat bằng `requestAdapter({ featureLevel: "compatibility" })` (https://developer.chrome.com/blog/new-in-webgpu-146); ứng dụng ở compat phải tự giữ trong giới hạn compat trừ khi bật `core-features-and-limits`.
+Còn cần kiểm tay (không làm được ở phiên này): `(await navigator.gpu.requestAdapter()).limits` trong Chrome/Edge/Firefox/Safari và giá trị thật ở compat.
 
 Bằng chứng gián tiếp có trong repo (không thay cho đặc tả): chú thích của `wgpu-types` nói `Limits::defaults()` "guaranteed to be supported by WebGPU" (`limits.rs:379-380`). Đó là lời của tác giả wgpu, chưa đối chiếu với đặc tả. Ngoài ra `Limits::downlevel_webgl2_defaults()` có `max_storage_buffers_per_shader_stage: 0` (`limits.rs:690-700`): trên đường WebGL2 không có storage buffer nào; ADR 0018 QĐ-7 để WebGL ngoài phạm vi.
 
@@ -59,7 +60,7 @@ Adapter đo: llvmpipe (LLVM 15.0.7, 256 bit), Vulkan, `DeviceType::Cpu`.
 |---|---|---|
 | (a) Native, `Limits::default()` | **ĐẠT** | Đo trên llvmpipe/Vulkan: 1 ≤ 8 storage buffer ở fragment; 1,75 MiB ≪ 128 MiB; pipeline và bind group thật dựng được không lỗi. Chỉ đo một adapter (phần mềm). |
 | (b) WebGPU mặc định | **Chưa kết luận chính thức** | Chưa đọc đặc tả (mục 2). Bằng chứng gián tiếp thiên về ĐẠT: engine xin đúng `Limits::default()`, wgpu ghi giá trị đó được WebGPU bảo đảm. |
-| (c) Compatibility mode | **Chưa kiểm** | Chưa biết chế độ đó có cho storage buffer ở fragment không. wgpu 31 chưa cài chế độ này và engine không yêu cầu nó; ADR 0018 QĐ-7 chỉ WebGPU. |
+| (c) Compatibility mode | **Chưa kiểm; có dấu hiệu KHÔNG đạt (Dawn cũ: 0 storage buffer ở fragment)** | Chưa biết chế độ đó có cho storage buffer ở fragment không. wgpu 31 chưa cài chế độ này và engine không yêu cầu nó; ADR 0018 QĐ-7 chỉ WebGPU. |
 
 Hệ quả cho chủ dự án: viết shader gradient bằng storage buffer là an toàn cho native. Với web, nên chốt (b) và (c) bằng đọc đặc tả và thử trình duyệt trước khi coi hết rủi ro; việc này không chặn bản native của WP-GRAD, chỉ chặn tuyên bố "chạy trên web".
 
@@ -69,4 +70,4 @@ Nếu (c) hoá ra KHÔNG cho storage buffer ở fragment và chủ dự án mu�
 Chủ dự án quyết trước khi viết shader nếu chế độ compatibility nằm trong phạm vi.
 
 ## Chưa kiểm (tóm tắt)
-Giới hạn theo đặc tả WebGPU và theo trình duyệt; chế độ compatibility; WARP; RTX 5060; adapter ngoài llvmpipe; backend khác Vulkan (DX12, Metal).
+Đặc tả W3C đọc trực tiếp và giá trị thật theo trình duyệt; xác nhận lại chế độ compatibility (nguồn Dawn cũ); WARP; RTX 5060; adapter ngoài llvmpipe; backend khác Vulkan (DX12, Metal).
