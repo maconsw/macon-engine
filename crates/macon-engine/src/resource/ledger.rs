@@ -269,7 +269,7 @@ impl Retention {
     }
 }
 
-/// Định danh một tài nguyên đã xác nhận trong sổ (sinh ở [`ResourceGrant::commit`]): tay cầm có
+/// Định danh một tài nguyên đã xác nhận trong sổ (sinh ở [`HeldGrant::commit`]): tay cầm có
 /// thế hệ trong bảng của sổ. Ô được tái dùng với thế hệ mới, nên id không bao giờ trùng một id cũ
 /// của cùng sổ, kể cả sau khi mục đã giải phóng.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -723,7 +723,7 @@ impl State {
             .collect()
     }
 
-    /// Hàm **duy nhất** dựng trạng thái Releasing (huỷ, đuổi, [`ResourceGrant::release`]): byte của
+    /// Hàm **duy nhất** dựng trạng thái Releasing (huỷ, đuổi, [`HeldGrant::begin_release`]): byte của
     /// `entry` vào `pending_release`, hạn mức mềm trả ngay (QĐ-5), trả phiếu cho chủ cùng loại và
     /// byte của mục. Không thể lỗi: người gọi đã gỡ byte của mục khỏi `held` hoặc `reserved`.
     fn enter_releasing(
