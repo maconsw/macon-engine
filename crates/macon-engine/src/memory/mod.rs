@@ -582,30 +582,52 @@ impl State {
         }
     }
 
+    /// Phần thiếu (I1) nếu cache ở ô `index` cộng thêm `bytes`: 0 thì được cấp. `None` nếu ô không có
+    /// cache. Không đổi gì: một phép tính duy nhất cho [`State::try_reserve`] và
+    /// [`State::would_grant`].
+    fn shortfall_at(&self, index: usize, bytes: u64) -> Option<u128> {
+        let entry = self.slots[index].entry.as_ref()?;
+        let kind = &self.kinds[entry.kind.index()];
+        let Some(limit) = kind.limit else {
+            return Some(0);
+        };
+        let over = |held: u64, cap: u64| {
+            (u128::from(held) + u128::from(bytes)).saturating_sub(u128::from(cap))
+        };
+        Some(over(entry.held, entry.quota).max(over(kind.held, limit)))
+    }
+
     /// Kiểm (I1) và cộng byte nếu được. O(1), không cấp phát.
     fn try_reserve(&mut self, cache: &CacheHandle, bytes: u64) -> Reservation {
         let Some(index) = self.checked(cache) else {
             return Reservation::Denied { shortfall: bytes };
         };
+        let Some(shortfall) = self.shortfall_at(index, bytes) else {
+            return Reservation::Denied { shortfall: bytes };
+        };
         let Some(entry) = self.slots[index].entry.as_mut() else {
             return Reservation::Denied { shortfall: bytes };
         };
-        let kind = &mut self.kinds[entry.kind.index()];
-        if let Some(limit) = kind.limit {
-            let over = |held: u64, cap: u64| {
-                (u128::from(held) + u128::from(bytes)).saturating_sub(u128::from(cap))
+        if shortfall > 0 {
+            entry.reserve_denied += 1;
+            return Reservation::Denied {
+                shortfall: u64::try_from(shortfall).unwrap_or(u64::MAX),
             };
-            let shortfall = over(entry.held, entry.quota).max(over(kind.held, limit));
-            if shortfall > 0 {
-                entry.reserve_denied += 1;
-                return Reservation::Denied {
-                    shortfall: u64::try_from(shortfall).unwrap_or(u64::MAX),
-                };
-            }
         }
         entry.held = entry.held.saturating_add(bytes);
+        let kind = &mut self.kinds[entry.kind.index()];
         kind.held = kind.held.saturating_add(bytes);
         Reservation::Granted
+    }
+
+    /// `try_reserve(cache, bytes)` lúc này có cấp không. Không đổi gì, không đếm (kể cả
+    /// `reserve_denied` và `invalid_handle_uses`). Handle không hợp lệ ⇒ `false`.
+    // Người gọi duy nhất là sổ tài nguyên, chưa nối ngoài test tới WP-T2 (`changes/WP-T1.md` mục 1).
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn would_grant(&self, cache: &CacheHandle, bytes: u64) -> bool {
+        self.index(cache)
+            .and_then(|index| self.shortfall_at(index, bytes))
+            == Some(0)
     }
 
     fn release(&mut self, cache: &CacheHandle, bytes: u64) {
@@ -954,6 +976,16 @@ impl CacheLink {
         self.with(Reservation::Denied { shortfall: bytes }, |s, h| {
             s.try_reserve(h, bytes)
         })
+    }
+
+    /// [`try_reserve`](Self::try_reserve)`(bytes)` lúc này có cấp không, bằng **cùng** phép tính
+    /// (hạn mức của cache và trần của loại), không đổi gì và không đếm. Liên kết đã huỷ ⇒ `false`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn would_grant(&self, bytes: u64) -> bool {
+        match &self.handle {
+            Some(handle) => self.ledger.state().would_grant(handle, bytes),
+            None => false,
+        }
     }
 
     pub(crate) fn release(&self, bytes: u64) {

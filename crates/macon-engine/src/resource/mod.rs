@@ -1,5 +1,16 @@
 //! Kế toán tài nguyên GPU/CPU của một bộ vẽ: ngân sách, bộ đếm bỏ/chẩn đoán, số liệu công khai.
 //! Chỉ chứa dữ liệu và phép tính thuần (không gọi wgpu), để test trực tiếp; đồ họa ở `gpu/`.
+//!
+//! Hợp đồng tài nguyên của ADR 0015 (WP-T1, phần thuần CPU): bảng tay cầm có thế hệ
+//! (`table::ResourceTable`, QĐ-2) và sổ byte (`ledger::ResourceLedger`, QĐ-4: tầng 1 và tầng 3; tầng 2
+//! thuộc G2.5 sau khi M-4 được duyệt). Chưa nối vào
+//! bộ vẽ: kho texture trong `Gpu` là WP-T2, `TargetPool`/`FramePins` là WP-RT1.
+
+// Chưa có người gọi ngoài test cho tới WP-T2 (kho texture trong `Gpu`) và WP-RT1 (`TargetPool`).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod ledger;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod table;
 
 /// Số f32 mỗi instance (hình hoặc glyph): 4 vec4. Hằng này thuộc kế toán tài nguyên (`resource`
 /// đứng dưới `gpu`); `gpu` dùng lại, nên `resource` không phụ thuộc `gpu`.

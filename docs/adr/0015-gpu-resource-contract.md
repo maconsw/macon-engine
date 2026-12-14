@@ -54,9 +54,9 @@ Nếu mỗi dòng được cài riêng, engine sẽ có ít nhất ba pool textu
 
 ### 1.4 Ngân sách
 
-- `Accounting` một bộ vẽ: `budget`, `reserved_gpu/cpu` (đích offscreen), `pending_instance`, `surface_bytes`, `diagnostics` (`resource.rs:199-212`). `headroom`, `viewport_fits`, `gpu_over_budget` là phép tính thuần (`resource.rs:218-256`).
+- `Accounting` một bộ vẽ: `budget`, `reserved_gpu/cpu` (đích offscreen), `pending_instance`, `surface_bytes`, `diagnostics` (`resource/mod.rs:210-223`; ở mốc `ca8b31a` là `resource.rs:199-212`). `headroom`, `viewport_fits`, `gpu_over_budget` là phép tính thuần (`resource/mod.rs:229-267`; mốc: `resource.rs:218-256`).
 - `gpu_bytes_held` = atlas + atlas màu + viewport + ước tính surface (`gpu/context.rs:57-64`).
-- `ResourceStats` và `Diagnostics` đã `#[non_exhaustive]` (`resource.rs:96`, `:126`).
+- `ResourceStats` và `Diagnostics` đã `#[non_exhaustive]` (`resource/mod.rs:107`, `:137`; mốc: `resource.rs:96`, `:126`).
 
 ### 1.5 Định dạng được bảo đảm
 
@@ -78,9 +78,9 @@ Mốc: `main` `ca8b31a`, ngày 2026-12-13.
 **Thứ tự triển khai đề xuất** (PM lập lịch; chủ dự án có thể đổi):
 1. **R0-MEM** (PR #97) **đã merge**. `ResourceLedger` của ADR này dựa trên `MemoryLedger` đã có, không thay nó.
 2. **R0-PROFILE** (PR #96) **đã merge**. Làn mã `gpu/draw.rs` của ADR 0017 7.7 bắt đầu từ đây.
-3. **WP-T1** (ADR 0013: `ResourceTable`, nhân alpha CPU) và phần thuần CPU của `ResourceLedger` (tầng 1 và tầng 3, chưa có `pending_release`, chưa có tầng 2) chạy song song được với các bước khác sau khi ADR 0013/0015 được duyệt. Không đụng `gpu/draw.rs`.
-4. **G2.5** (ADR 0014) khi M-3, M-4, M-9 có kết luận: `pending_release`, bảo trì, `DeviceLedger`. Bác M-3 thì dùng phương án lùi của QĐ-5; bác M-4 thì bỏ tầng 2 của QĐ-4.
-5. **G3**: phần còn lại của QĐ-1..QĐ-6 (nối `pending_release` vào sổ, WP-T2/T3 của ADR 0013) sau G2.5.
+3. **WP-T1** (ADR 0013: `ResourceTable`, nhân alpha CPU) và phần thuần CPU của `ResourceLedger` (tầng 1 và tầng 3, cùng `pending_release` thuần CPU với xác nhận của chủ và bảo trì theo tiến độ báo vào sổ; chưa có tầng 2) chạy song song được với các bước khác sau khi ADR 0013/0015 được duyệt. Không đụng `gpu/draw.rs`. `pending_release` ở trong WP-T1 theo quyết định phạm vi của PM (`changes/WP-T1.md`, đoạn "Phạm vi"): nó là điều kiện đúng đắn của bất biến "`used` không nhỏ hơn byte của đối tượng GPU chủ còn giữ" (QĐ-5), còn M-3 nói về cận thời điểm VRAM thật được trả.
+4. **G2.5** (ADR 0014) khi M-3, M-4, M-9 có kết luận (còn chờ duyệt): H1–H5 và cận thời điểm trả VRAM thật (M-3), `DeviceLedger` và tầng 2 (M-4), bảo trì tự hẹn lại 9.5 (b)–(e) (M-9). Bác M-3 thì dùng phương án lùi của QĐ-5 (trả byte ngay khi thả đối tượng wgpu, thay vòng đời chờ của WP-T1); bác M-4 thì bỏ tầng 2 của QĐ-4.
+5. **G3**: phần còn lại của QĐ-1..QĐ-6 (nối `pending_release` của sổ vào submit và callback hoàn tất thật của `Gpu`, WP-T2/T3 của ADR 0013) sau G2.5.
 6. **WP-RT1** (`TargetPool` + `FramePlan`, QĐ-7) trong làn `gpu/draw.rs`, **trước** E-D3 để `R` sinh ra đã là `SceneTarget` của pool (QĐ-9). Nếu PM xếp E-D3 trước WP-RT1 thì E-D3 phải quay lại ADR này trước khi mở PR (QĐ-7 "Ràng buộc với các WP").
 7. E-D3, rồi WP-ALPHA, WP-IMG, các WP hiệu ứng.
 
@@ -162,16 +162,16 @@ Hai nhóm vòng đời quyết định ngân sách:
   2. **Trần device** (chỉ khi M-4 được duyệt): `DeviceLedger::try_reserve` của ADR 0014 9.5, điều kiện `used_device + bytes ≤ cap`. Bác M-4 thì bỏ tầng này.
   3. **Hạn mức mềm** (chỉ nhóm Giữ lại, QĐ-3): `MemoryLedger::try_reserve(&handle, bytes)` trên cache của engine tương ứng (dưới đây), đúng ADR 0017 QĐ-12.3. `Denied` ⇒ engine, là chủ cache, đuổi LRU **của chính cache đó** rồi hỏi lại **một** lần (QĐ-12.3 bước 2); vẫn `Denied` ⇒ đường không cache (QĐ-12.3 bước 3).
 - **Cấp là tất cả hoặc không có gì — chỉ cho phần ĐẶT TRƯỚC CỦA CHÍNH yêu cầu đó.** Một lần `try_reserve` thành công khi và chỉ khi mọi tầng áp dụng đều đồng ý. Tầng sau từ chối ⇒ mọi phần đặt trước **của yêu cầu này** ở các tầng trước được hoàn trả **trong cùng lời gọi**, trước khi trả `Refusal`. **Việc đuổi (eviction) đã làm hợp lệ trong lúc đi thang từ chối (QĐ-4, thang bên dưới; đuổi LRU của tầng 3) KHÔNG được hoàn tác**: tài nguyên đã bị đuổi đã thật sự không còn được giữ (byte vào `pending_release`, hạn mức `GpuLayer` đã `release`); khôi phục chúng là bất khả thi và vô nghĩa: tầng 1 trừ `reserved`, tầng 2 hoàn chỗ tạm của `DeviceLedger`, tầng 3 gọi `MemoryLedger::release` (kiểu `Reservation` của `MemoryLedger` là enum `Granted`/`Denied`, không RAII, nên hoàn trả là `release` tường minh).
-- `ResourceGrant` là RAII và giữ phần của cả ba tầng:
-  - `commit()` sau khi tạo tài nguyên thành công (error scope sạch): tầng 1 chuyển `reserved → held`; tầng 2 xác nhận chỗ của `DeviceLedger`; tầng 3 không đổi (`MemoryLedger` tính byte vào `held` từ lúc `Granted`).
-  - Bị thả mà chưa `commit` (tạo thất bại: OOM hoặc validation bắt qua error scope, lỗi device, panic khi unwind): hoàn trả **cả ba tầng** như trên (mẫu ADR 0014 9.5 "xác nhận hoặc hoàn trả").
+- `ResourceGrant` là RAII và giữ phần của cả ba tầng. Nó là token "đối tượng GPU **chưa** tồn tại"; ngay khi đối tượng tồn tại (lời gọi tạo trả về nó), engine đổi token sang `HeldGrant` (`object_created()`), và từ đó không còn đường hoàn trả:
+  - `HeldGrant::commit()` khi có kết quả GPU của lần tạo, **với mọi kết quả** (thành công, OOM, validation, mất device): tầng 1 chuyển `reserved → held`; tầng 2 xác nhận chỗ của `DeviceLedger`; tầng 3 không đổi (`MemoryLedger` tính byte vào `held` từ lúc `Granted`). Kết quả lỗi chỉ đổi trạng thái công khai (ADR 0013 QĐ-5): chủ vẫn giữ đối tượng tới khi huỷ, và mất device không chứng minh GPU chưa cấp bộ nhớ. Byte rời sổ qua vòng đời QĐ-5. Chủ bỏ đối tượng trước khi có kết quả thì `HeldGrant::begin_release` (cùng vòng đời).
+  - `ResourceGrant` bị bỏ **trước khi đối tượng tồn tại** (lỗi trước hoặc trong lời gọi tạo, panic khi unwind): hoàn trả **cả ba tầng** như trên (mẫu ADR 0014 9.5 "xác nhận hoặc hoàn trả").
 - **Bất biến** (kiểm trong test, T-ledger):
   - (L1) Ngay sau mỗi lần cấp thành công: `used ≤ max_gpu_bytes` (và B-1 của ADR 0014 9.5 cho tầng 2). `used` vượt trần chỉ có thể do trần **giảm** (`set_budget` hoãn, M-8), không bao giờ do cấp.
   - (L2) **Hoàn trả theo từng grant; không so sánh cứng cả snapshot.** Mỗi `ResourceGrant g` ghi phần của mình ở từng tầng (`g.tier1`, `g.tier2`, `g.tier3`). Các lời gọi của sổ tuần tự (`&mut self`), nên trong một lời gọi **không** grant nào khác đổi.
     - **(L2a, yêu cầu thất bại)** Yêu cầu `g` thất bại ở bất kỳ tầng nào **không tạo ra grant mở và không để lại reservation nào**: mọi phần `g` đã đặt tạm ở từng tầng trong lời gọi được hoàn trả trước khi trả `Refusal`, nên **tổng reservation của sổ không tăng** qua lời gọi thất bại (không có "trừ" nào đối với grant chưa từng tồn tại).
-    - **(L2b, huỷ grant đang mở)** Việc **thả một grant đã mở mà chưa `commit`** là một thao tác khác: chỉ lúc đó phần của grant ấy mới bị trừ: `reserved −= g.tier1`, phần chờ `DeviceLedger −= g.tier2`, `held` của cache trong `MemoryLedger −= g.tier3` (qua `release`); các grant mở khác **không đổi** ở cả hai thao tác (lời gọi của sổ tuần tự).
-    - **(L2c, đẳng thức sổ, kiểm sau mọi thao tác)** `reserved = Σ grant mở tier1`; `held = Σ byte tài nguyên đang sống`; `pending_release = Σ byte tài nguyên đã thả và GPU chưa xong`; `used = held + reserved + pending_release`; phần chờ `DeviceLedger = Σ grant mở tier2`; `held` của mỗi cache trong `MemoryLedger = Σ byte tài nguyên Giữ lại còn sống của cache đó + Σ grant mở tier3 của cache đó` (`MemoryLedger` tính byte ngay khi `Granted`, trước `commit`, nên reservation tầng 3 của grant đang mở nằm trong `held` của cache; `commit` chỉ chuyển nó từ "grant mở" sang "tài nguyên sống", tổng không đổi).
-    - **(L2d, biến động hợp lệ trong một lời gọi, được liệt kê rõ)** (1) **đuổi** `E` (QĐ-4, chỉ mục không bị pin, QĐ-14): `held −= bytes(E)`, `pending_release += bytes(E)`, `MemoryLedger::release` tương ứng; **không hoàn tác**; (2) **bảo trì** bước 4 của thang (`complete_up_to`): `pending_release` giảm, `used` giảm; **không hoàn tác**; (3) `set_budget` hoãn áp dụng (M-8). Không biến động nào ngoài ba loại này.
+    - **(L2b, huỷ grant đang mở)** Việc **thả một grant đã mở mà chưa `commit`** (chỉ có ở `ResourceGrant`, khi đối tượng GPU chưa tồn tại) là một thao tác khác: chỉ lúc đó phần của grant ấy mới bị trừ: `reserved −= g.tier1`, phần chờ `DeviceLedger −= g.tier2`, `held` của cache trong `MemoryLedger −= g.tier3` (qua `release`); các grant mở khác **không đổi** ở cả hai thao tác (lời gọi của sổ tuần tự).
+    - **(L2c, đẳng thức sổ, kiểm sau mọi thao tác)** `reserved = Σ grant mở tier1`; `held = Σ byte tài nguyên đang sống`; `pending_release = Σ byte tài nguyên đã rời trạng thái sống mà chưa trả (chờ chủ xác nhận đã thả đối tượng GPU, hoặc chờ GPU xong; QĐ-5)`; `used = held + reserved + pending_release`; phần chờ `DeviceLedger = Σ grant mở tier2`; `held` của mỗi cache trong `MemoryLedger = Σ byte tài nguyên Giữ lại còn sống của cache đó + Σ grant mở tier3 của cache đó` (`MemoryLedger` tính byte ngay khi `Granted`, trước `commit`, nên reservation tầng 3 của grant đang mở nằm trong `held` của cache; `commit` chỉ chuyển nó từ "grant mở" sang "tài nguyên sống", tổng không đổi).
+    - **(L2d, biến động hợp lệ trong một lời gọi, được liệt kê rõ)** (1) **đuổi** `E` (QĐ-4, chỉ mục không bị pin, QĐ-14): `held −= bytes(E)`, `pending_release += bytes(E)`, `MemoryLedger::release` tương ứng; **không hoàn tác**; (2) **bảo trì** bước 4 của thang (`complete_up_to`): `pending_release` giảm, `used` giảm, **chỉ** cho khoản mà chủ đã xác nhận thả đối tượng GPU và GPU đã xong (QĐ-5); **không hoàn tác**; (3) `set_budget` hoãn áp dụng (M-8). Không biến động nào ngoài ba loại này. Byte của mục vừa bị đuổi trong lời gọi **không** được trả trong chính lời gọi đó (chủ chưa thả đối tượng), nên yêu cầu đã phải đuổi để có chỗ bị từ chối; chủ thả đối tượng, xác nhận, rồi thử lại; lời thử lại trước khi xác nhận không đuổi thêm.
     - **(L2e, không tăng)** Lời gọi thất bại **không làm `used` tăng**: `used_sau ≤ used_trước` (bằng, hoặc nhỏ hơn đúng bằng biến động (1)(2)). Mỗi mục của `E` đếm đúng một lần vào `evictions`. Một lần thất bại **vẫn có thể** làm cache nhỏ đi hoặc `pending_release` giảm: đó là hành vi định nghĩa, không phải rò rỉ.
   - (L3) Khi không còn `ResourceGrant` nào mở (vd. cuối khung): `reserved = 0`, và `held` theo loại bằng tổng byte của tài nguyên đang sống (đối chiếu từng byte, như B-2 của ADR 0014 9.5).
 - **Thang từ chối** khi tầng 1 hoặc 2 thiếu chỗ (mỗi bước rồi thử lại một lần):
@@ -188,21 +188,24 @@ Hai nhóm vòng đời quyết định ngân sách:
   - Nhóm **Khung** **không** báo vào `MemoryLedger`. Báo chúng vào `GpuLayer` (như bản trước đề nghị) sẽ làm `held` của cache vượt `q_i` ở mọi khung có hiệu ứng, tăng `over_quota_reports` vô nghĩa và chặn `R` hay cache lớp (ADR 0017 QĐ-12.3).
   - Atlas: `CacheKind::Atlas`, chỉ ghi nhận, như ADR 0017 QĐ-12.
   - `AppTexture`: **không** vào `MemoryLedger`. Byte của nó đã thấy qua `ResourceStats::texture_bytes` (ADR 0013 QĐ-11). Bản trước đề nghị thêm `CacheKind::AppTexture`; đề nghị đó **rút lại**, nên ADR 0017 mục 4 không phải đổi vì điểm này.
-- `ResourceBudget` vẫn là **trần cứng** (ADR 0017 QĐ-12 giữ nguyên). Sổ này là cách cài trần đó cho mọi loại, thay cho các phép cộng rời trong `gpu_bytes_held` (`gpu/context.rs:57-64`). `Accounting::headroom`/`viewport_fits` (`resource.rs:218-250`) chuyển thành phép kiểm trên sổ, cùng công thức.
+- `ResourceBudget` vẫn là **trần cứng** (ADR 0017 QĐ-12 giữ nguyên). Sổ này là cách cài trần đó cho mọi loại, thay cho các phép cộng rời trong `gpu_bytes_held` (`gpu/context.rs:57-64`). `Accounting::headroom`/`viewport_fits` (`resource/mod.rs:229-261`) chuyển thành phép kiểm trên sổ, cùng công thức.
 
 ### QĐ-5 — Vòng đời và giải phóng chờ
 
 Trạng thái của một mục:
 
 ```
-Live ──destroy / thả target / thu hồi──▶ Invalidated ──(ngay)──▶ PendingRelease ──GPU xong + engine thả mọi tham chiếu──▶ Released
-  └──────────────────── mất device ─────────────────────────────▶ Dead (xoá sổ ở lần bảo trì kế tiếp)
+Live ──destroy / thả target / thu hồi / đuổi──▶ Invalidated ──(ngay)──▶ PendingRelease ──chủ thả đối tượng GPU + xác nhận, rồi GPU xong (hoặc device của mục đã mất)──▶ Released
+PendingRelease gồm hai bước: Releasing (chủ còn giữ đối tượng) ──xác nhận──▶ AwaitingGpu (chờ GPU)
+Mất device: không đưa mục nào sang trạng thái khác; chỉ bỏ điều kiện "GPU xong" cho mục của device đã mất.
 ```
 
+- **Xác nhận của chủ.** Byte của một đối tượng GPU đã tạo chỉ rời `used` khi chủ đã xác nhận thả đối tượng (nộp phiếu giải phóng của mục) **và** GPU đã xong submit cuối của mục. Quy tắc áp cho mọi đường: huỷ, đuổi, huỷ tài nguyên còn chờ kết quả tạo, mất device. Bất biến: `used` không nhỏ hơn tổng byte của đối tượng GPU mà chủ còn giữ.
+- **Mất device.** Mục sống và khoản chờ chủ xác nhận ở nguyên trong sổ (byte vẫn tính, hạn mức mềm vẫn giữ) tới khi chủ thả đối tượng và xác nhận; khoản chủ đã thả được trả ở lần bảo trì kế tiếp, không chờ submit của device đã mất. Tiến độ hoàn tất ghi theo device: báo hoàn tất của device đã mất bị bỏ; device mới bắt đầu ở "chưa xong submit nào". Hệ quả: sau mất device, ngân sách chỉ trống lại khi chủ (kho texture, pool, cache lớp) thả đối tượng của device cũ.
 - **H1–H5 của ADR 0014 9.4 áp nguyên.** Lookup chết ngay; công việc đã encode/submit tiếp tục; bộ nhớ trả theo vòng đời riêng; vẽ handle chết ⇒ bỏ + đếm; không gọi `Texture::destroy()` khi còn encoder chưa submit.
 - **`PendingRelease` tính vào trần cứng** tới khi trả. Đây là thay đổi hành vi đã nêu ở ADR 0014 6.3 (ii): ngay cả pool viewport hiện nay (thả ngay cuối khung, `gpu/viewport.rs:154-161`) sẽ giữ byte lâu hơn. Phần này phụ thuộc M-3 (chưa xác nhận, mục 1.6).
 - **`PendingRelease` và `MemoryLedger`:** khi một tài nguyên nhóm Giữ lại bị đuổi, engine gọi `MemoryLedger::release` **ngay** (cache không còn giữ nó, hạn mức `GpuLayer` được trả theo ADR 0017 QĐ-12.3), còn byte GPU nằm trong `pending_release` của `ResourceLedger` tới khi GPU xong. Hạn mức mềm đo cache; trần cứng đo VRAM engine tự quản.
-- **Đánh dấu hoàn tất:** mỗi submit mang một chỉ số tăng dần. Mục chuyển sang `PendingRelease` ghi chỉ số submit cuối có thể tham chiếu nó. Cửa sổ: `Queue::on_submitted_work_done` ghi atomic "đã xong tới k"; offscreen: lần chờ cuối `render` (ADR 0014 9.5).
+- **Đánh dấu hoàn tất:** mỗi submit mang một chỉ số tăng dần trong một device. Mục chuyển sang `PendingRelease` ghi chỉ số submit cuối có thể tham chiếu nó. Cửa sổ: `Queue::on_submitted_work_done` ghi atomic "đã xong tới k"; offscreen: lần chờ cuối `render` (ADR 0014 9.5).
 - **Bảo trì:** theo ADR 0014 9.5 (a)–(e) nếu M-3 và M-9 được duyệt (hạn bảo trì tự hẹn lại khi cửa sổ đứng yên, không sinh khung). **Nếu chủ dự án bác M-3:** phương án lùi là trả byte ngay khi thả đối tượng wgpu (như nay), ghi rõ trong tài liệu `ResourceBudget` là **không có cận** về thời điểm VRAM thật được trả (ADR 0014 9.4 cuối).
 - **Chính sách mục rảnh của pool.** Một mục rảnh chỉ được giữ sang khung sau khi **cả bốn** điều kiện đúng:
   1. đặt trước được ở `MemoryLedger` (`GpuLayer`) vào cuối khung, như PR #97; bị từ chối thì thả;
@@ -212,7 +215,7 @@ Live ──destroy / thả target / thu hồi──▶ Invalidated ──(ngay)�
   - **Khi nào kiểm (3) và (4):** cuối mỗi khung, sau mỗi sự kiện của app (PR #97 đã cắt theo hạn mức ở hai điểm này), và ở lần bảo trì của ADR 0014 9.5 (b) nếu M-9 được duyệt. ADR này **không** thêm lần đánh thức event loop nào chỉ để thu hồi mục rảnh. Nếu M-9 bị bác và cửa sổ không nhận sự kiện nào, mục rảnh nằm lại tới sự kiện kế tiếp; phần đó luôn bị chặn bởi hạn mức `GpuLayer` (điều kiện 4) và về 0 khi cửa sổ ẩn lâu (Q8).
   - Thả ngay khi thang từ chối cần (QĐ-4 bước 1).
   - Mã trên `main` thả mọi mục không dùng ở cuối **mỗi** khung (`gpu/viewport.rs:154-161`), nên viewport đổi cỡ liên tục tạo texture mỗi khung; `N_IDLE` giảm việc đó. `N_IDLE` và `T_IDLE` chốt bằng bộ đếm `targets_created` và số đo trong WP-RT1 (tiêu chí ở 6.2).
-- **Mất device:** mọi handle và target của device đó chết. Thao tác ⇒ `Error::Device`, `destroy_*` ⇒ `Ok` (K7 của ADR 0013). Mục chờ trả bị xoá sổ ở lần bảo trì kế tiếp, không chờ callback (ADR 0014 9.5 (e)). Cache lớp mất toàn bộ; khung sau vẽ toàn khung (ADR 0017 QĐ-8 "phục hồi device").
+- **Mất device** (sửa 12, issue #112): mọi handle và target của device đó không dùng được nữa. Thao tác ⇒ `Error::Device`, `destroy_*` ⇒ `Ok` (K7 của ADR 0013). Mục và byte của chúng ở lại sổ tới khi chủ thả đối tượng và xác nhận (gạch "Mất device" ở trên); khoản đã xác nhận được trả ở lần bảo trì kế tiếp, không chờ submit hay callback của device đã mất (ADR 0014 9.5 (e)). Cache lớp mất toàn bộ nội dung: chủ cache thả mọi mục của device cũ và byte rời sổ theo cùng đường xác nhận. Khung sau vẽ toàn khung (ADR 0017 QĐ-8, gạch "Vẽ toàn khung khi": mất device).
 
 ### QĐ-6 — Lỗi và chẩn đoán
 
@@ -378,6 +381,7 @@ pub(crate) enum PassWork {
 
 **Quyết định.**
 - Mỗi mục trong `ResourceTable` có `content_revision: u64`, tăng đơn điệu, không quay vòng (bộ đếm 64 bit chung của bộ vẽ; mỗi lần đổi lấy giá trị mới).
+- **Cạn bộ đếm là bão hoà.** Bộ đếm tới `u64::MAX` thì mọi lần đổi sau đó vẫn thành công và lấy đúng giá trị đó: báo `Failed` và huỷ không bao giờ bị chặn. Tạo nội dung mới (tạo, cập nhật) bị từ chối ở bước CPU, trước mọi thao tác GPU. Từ lúc đó revision không còn phân biệt phiên bản: bên dùng revision (QĐ-11, damage ở dưới) coi giá trị bão hoà là luôn không hợp lệ (không trúng cache, luôn cộng vào damage).
 - **Bảng trạng thái, nội dung và revision của ADR 0013 QĐ-5 là nguồn duy nhất.** Tóm tắt: lỗi CPU ⇒ giữ nguyên texture và revision; **được nhận** (`Pending`) ⇒ revision **+1**, nội dung theo thứ tự thực thi GPU, **không cam kết pixel cũ**; `Ready` ⇒ revision **không đổi**, không sinh khung; `Failed` ⇒ revision **+1**, texture bị bỏ khi vẽ, yêu cầu một khung. Revision tăng khi:
   - `update_texture` (ADR 0013 4.1);
   - `render_to_texture` (ADR 0013 4.3, sau Beta): tăng khi pass ghi texture vào `FramePlan` của khung; kế hoạch pass bảo đảm pass ghi chạy trước mọi pass đọc trong cùng khung (QĐ-7);
@@ -400,6 +404,14 @@ pub(crate) enum PassWork {
 - **Pin lấy khi builder NHẬN tài nguyên để dùng**, không đợi pass được thêm vào kế hoạch: tại `acquire` của pool (mượn mục), lúc tra cache trúng (`LayerCache::lookup` trả mục), lúc cấp target tạm, lúc chọn/giữ `R` cho khung. Từ đó tới cuối khung, mục nằm trong `FramePins` (cấu trúc `{TargetId | LayerKey | SceneTarget}` do `FramePlanBuilder` giữ). Nhả khi khung đã `submit` và thế hệ khung đó đã vào giải phóng chờ (QĐ-5). Mục mượn mà builder bỏ không dùng thì nhả khi builder gọi `release_unused`.
 - **Mọi đường đuổi tôn trọng `FramePins`, không ngoại lệ.** Các đường: (i) bước 1..3 của thang từ chối trần cứng (QĐ-4); (ii) **đuổi LRU khi `MemoryLedger::try_reserve` `Denied` ở hạn mức mềm** (tầng 3 của QĐ-4, ADR 0017 QĐ-12.3 bước 2); (iii) cắt pool khi hạn mức giảm/áp lực (QĐ-4 chính sách mục rảnh, 4, ADR 0017 QĐ-12.4 I2), kể cả `release_idle`; (iv) cắt theo sự kiện của app và cuối khung (PR #97); (v) thu hồi cache lớp của E-C*. **Cách bảo đảm là cấu trúc, không phải kỷ luật:** mọi hàm đuổi trong engine có chữ ký nhận `&FramePins` (hoặc nhận bộ lọc `Evictable` dẫn xuất từ nó) và chỉ có thể chọn mục không bị pin; không có hàm đuổi nào không nhận pin. Đường cắt ngoài khung (iv) chạy khi `FramePins` rỗng.
 - **Hạn mức mềm giảm giữa khung khi mục đang bị pin:** không đuổi mục pin. Phần vượt ghi thành **nợ** `pinned_over_quota_bytes`, **trả ở cuối khung** (đuổi ngay khi pin nhả, trước khung kế) và đếm `FrameStats`; ngoài ra chấp nhận hạn mức bị vượt tạm trong đúng một khung (khác trần cứng, vốn không bao giờ vượt, L1). Hạn mức mềm tính trên cache; trần cứng vẫn là ràng buộc cứng (đuổi pin không được thay cho hạ chất lượng, xem dưới).
+- **Nợ do grant đang mở** (sửa 11; chủ dự án duyệt D30 của WP-T1 ngày 2026-12-14, issue #109). Gạch trên nói nợ do mục bị pin; gạch này thêm trường hợp phần vượt nằm ở **grant đang mở** của cache.
+  - **Điều kiện.** Hạn mức của một cache Giữ lại giảm (đổi hồ sơ, áp lực, cache khác đăng ký hoặc đổi trọng số; ADR 0017 QĐ-12.4) trong lúc cache đó còn grant mở: `ResourceGrant` (đối tượng GPU chưa tồn tại) hoặc `HeldGrant` (đối tượng đã tồn tại, chưa `commit`), QĐ-4. Grant mở không đuổi được, nên phần vượt nằm ở đó được **ghi nợ**, như phần nằm ở mục bị pin. Issue #109 gọi việc giảm này là `set_budget`; trong mã, hạn mức của cache giảm qua `MemoryLedger`, còn `ResourceLedger::set_budget` đổi trần cứng (gạch `set_budget` dưới).
+  - **Bất biến.** (N1) `held_cache_bytes()` của cache (đọc qua `ResourceLedger::held_cache`) là byte tầng 3 cache còn giữ theo L2c: mục sống của cache cộng grant mở của cache. Mục đã bị đuổi không còn trong đó (hạn mức trả ngay khi đuổi, QĐ-5); byte GPU của nó nằm ở `pending_release` tới khi chủ xác nhận. (N2) Nợ = `max(0, held_cache_bytes() − hạn mức)`. (N3) Engine **không hoàn byte khi chủ còn giữ tài nguyên GPU**: không lời gọi nào của sổ (cắt, cấp, áp ngân sách) đuổi hay hoàn trả grant mở. Byte của grant mở chỉ rời trạng thái mở do chính chủ: thả `ResourceGrant` khi đối tượng chưa từng tồn tại (L2b); `HeldGrant::begin_release` (vòng đời QĐ-5: hạn mức trả ngay, byte GPU chờ chủ xác nhận và GPU xong); hoặc `commit` (thành mục sống, đuổi được ở lần cắt sau nếu không bị pin).
+  - **`trim_cache`** đuổi LRU các mục sống không bị lọc của cache, so `held_cache_bytes()` với hạn mức sau mỗi lần đuổi và dừng khi `≤`. Nó trả `TrimOutcome { evicted, pinned_over_quota }`, với `pinned_over_quota` là nợ N2 (phần ở mục bị pin cộng phần ở grant mở). Sổ không lưu nợ: mỗi lần cắt đo lại. Sau khi grant commit (và pin nhả), lần cắt kế tiếp trả nợ bằng cách đuổi mục sống.
+  - **`try_reserve`** cho cache đang nợ: tầng 3 hỏi `MemoryLedger::try_reserve` trên `held` của cache, vốn đã gồm nợ, nên phần thiếu gồm cả nợ lẫn byte mới. `Denied` thì đuổi LRU mục sống không bị lọc của chính cache nếu tổng của chúng đủ bù phần thiếu, rồi hỏi lại một lần; không đủ thì không đuổi gì và trả `Refusal::SoftQuota` mà không để lại grant hay reservation nào (L2a). Nợ của một cache tính vào trần của loại `GpuLayer`, nên cache khác cùng loại có thể bị từ chối ở trần loại; cache đó chỉ đuổi mục của chính nó. Yêu cầu nhóm Khung không qua tầng 3.
+  - **`set_budget`** (trần cứng `ResourceBudget`, hoãn tới `apply_budget`, M-8) không sinh nợ của gạch này và không đổi hạn mức của cache. Áp trần thấp hơn không đuổi và không hoàn byte nào; `used` được vượt trần (L1); chỉ cấp mới bị từ chối sau thang của QĐ-4.
+  - **Thuộc WP-RT1:** đếm nợ vào `FrameStats` (`pinned_over_quota_bytes`, QĐ-12) và hẹn lần cắt trả nợ (cuối khung, khi pin nhả, sau khi grant commit). WP-T1 chưa có lịch nào gọi `trim_cache`, nên chưa có cận thời gian cho nợ do grant mở; cận "đúng một khung" ở gạch trên chỉ nói về pin.
+  - **Test pin (WP-T1):** N1 và N2: `trim_counts_open_grants_toward_the_quota`, `trim_reports_open_grants_and_pins_as_over_quota_debt`, `reference_model` (`resource/ledger/tests.rs`), `check_l2c_cache_held` và `check_trim` trong `ownership_model_with_fault_injection_and_reentrant_filters` (`graphics/texture/ownership_model.rs`). N3 khi cắt: hai test `trim_*` trên (grant mở còn nguyên sau khi cắt); khi trả hạn mức lúc `begin_release`: `releasing_an_open_grant_waits_for_the_owner_and_the_gpu`. `trim_cache`: `trim_evicts_lru_unpinned_entries_down_to_the_quota` cùng hai test `trim_*` trên. `try_reserve`: `one_request_fails_after_eviction_while_other_grants_stay_open` (grant mở tính vào phần thiếu, không bị đuổi; mục bị lọc không bị đuổi), `the_filter_is_asked_when_only_the_kind_limit_is_short` (trần loại, đuổi của chính cache). `set_budget`: `set_budget_is_deferred_until_applied`, và các bước `set_budget`/`apply_budget` của mô hình sở hữu (L2d (3), có grant mở).
 - **Tài nguyên bị pin không bao giờ là ứng viên.** (Thay câu cũ "không bao giờ là ứng viên của bước 1..3".)
 - **Bất biến PL1 (kiểm trong test):** mọi `TargetRef` trong kế hoạch được encode trỏ tới tài nguyên còn sống đúng thế hệ. `FramePlan::validate()` (thuần CPU, QĐ-7) kiểm PL1 một lần nữa ngay trước encode; vi phạm là lỗi lập trình, không phải đường chạy bình thường.
 - **Thiếu chỗ khi mọi thứ ứng viên đều bị pin:** thang nhảy sang bước 5 và 6 cho **yêu cầu mới**: hạ chất lượng hoặc bỏ hiệu ứng (QĐ-10). Không thu hồi pin để lấy chỗ.
@@ -434,15 +446,25 @@ pub(crate) enum PassWork {
 
 ### 4.1 Nội bộ (`pub(crate)`)
 
+Phần `resource/` dưới đây đồng bộ theo cài đặt WP-T1 r4 (r5, r6: `trim_cache`, `held_cache`, `id`; r7: `ResourceTable::new(context: u64)`; chưa có người gọi ngoài test; tầng 2 thêm ở
+G2.5 nếu M-4 được duyệt). Ánh xạ và lý do: `changes/WP-T1.md` mục 2.1 của PR #106.
+
 ```rust
-// resource/table.rs (hoặc resource.rs) — dữ liệu thuần
+// resource/table.rs — dữ liệu thuần
 pub(crate) struct ResourceTable<T> { /* như ImageTable, không max_bytes */ }
 impl<T> ResourceTable<T> {
-    pub(crate) fn new(context: RendererId) -> Self;
+    pub(crate) fn new(context: u64) -> Self;   // id bộ vẽ (`next_renderer_id`), hoặc id sổ cho bảng mục của sổ
     pub(crate) fn insert(&mut self, value: T) -> Result<RawHandle, Error>;   // Budget nếu hết index
+    // Dành ô trước việc không đảo ngược; chỗ dành mang id của bảng, chỉ bảng đó nhận.
+    pub(crate) fn reserve_slot(&mut self) -> Result<SlotReservation<T>, Error>;
+    pub(crate) fn reserve_guarded(&mut self) -> Result<ReservedSlot<'_, T>, Error>; // trả ô khi bị thả
+    pub(crate) fn insert_reserved(&mut self, slot: SlotReservation<T>, value: T) -> RawHandle;
+    pub(crate) fn cancel_reservation(&mut self, slot: SlotReservation<T>);
+    pub(crate) fn retire_reserved(&mut self, slot: SlotReservation<T>) -> RawHandle;
     pub(crate) fn get(&self, handle: RawHandle) -> Result<&T, Error>;         // InvalidHandle
     pub(crate) fn get_mut(&mut self, handle: RawHandle) -> Result<&mut T, Error>;
-    pub(crate) fn remove(&mut self, handle: RawHandle) -> Result<T, Error>;   // InvalidHandle lần hai
+    pub(crate) fn remove(&mut self, handle: RawHandle) -> Result<Removed<T>, Error>; // giá trị + revision
+    pub(crate) fn reserve_revision(&self) -> Result<(), Error>;               // QĐ-13, bão hoà
     pub(crate) fn bump_revision(&mut self, handle: RawHandle) -> Result<u64, Error>; // QĐ-13
     pub(crate) fn revision(&self, handle: RawHandle) -> Result<u64, Error>;
 }
@@ -450,25 +472,47 @@ impl<T> ResourceTable<T> {
 // resource/ledger.rs — dữ liệu thuần
 pub(crate) enum ResourceKind { AppTexture, SceneTarget, LayerCache, ViewportTarget,
                                EffectTransient, MsaaAttachment, Readback, Atlas }
-pub(crate) enum Retention { Frame, Retained(EngineCache) }       // QĐ-3: nhóm Khung / Giữ lại
-pub(crate) struct ResourceLedger { /* held/reserved/pending theo kind, budget */ }
+pub(crate) enum Retention { Frame, Explicit, Retained(EngineCache) } // QĐ-3: Khung / tường minh / Giữ lại
+pub(crate) struct ReserveRequest { kind, retention, gpu, cpu_scratch }
+pub(crate) trait Evictable { fn can_evict(&self, id: ResourceId) -> bool; } // QĐ-14; gọi ngoài khoá của sổ
+pub(crate) struct ResourceLedger { /* held/reserved/pending theo kind, budget, bảng mục */ }
 impl ResourceLedger {
     /// Tất cả hoặc không: tầng sau từ chối ⇒ tầng trước hoàn trả trong cùng lời gọi (QĐ-4).
-    pub(crate) fn try_reserve(&mut self, kind: ResourceKind, retention: Retention,
-                              gpu: u64, cpu_scratch: u64, memory: &MemoryLedger)
+    pub(crate) fn try_reserve(&mut self, request: ReserveRequest, pins: &dyn Evictable)
         -> Result<ResourceGrant, Refusal>;
-    pub(crate) fn begin_release(&mut self, kind: ResourceKind, bytes: u64, last_submit: u64);
-    pub(crate) fn complete_up_to(&mut self, submit: u64);       // bảo trì
-    pub(crate) fn wipe_device_lost(&mut self);
+    pub(crate) fn trim_cache(&mut self, cache: &EngineCache, pins: &dyn Evictable)
+        -> TrimOutcome;                                         // { evicted, pinned_over_quota }
+    pub(crate) fn held_cache(&self, cache: &EngineCache) -> u64; // `held` L2c của cache
+    pub(crate) fn id(&self) -> LedgerId;                       // chủ gắn với sổ so trước mọi thao tác
+    pub(crate) fn take_evictions(&mut self) -> Vec<Eviction>;  // mỗi mục mang phiếu
+    // Vòng đời giải phóng có xác nhận của chủ (QĐ-5): huỷ trả phiếu; chủ thả đối tượng rồi nộp phiếu.
+    pub(crate) fn begin_release(&mut self, id: ResourceId, last_submit: u64)
+        -> Result<ReleaseTicket, Error>;
+    pub(crate) fn confirm_released(&mut self, ticket: ReleaseTicket)
+        -> Result<(), Rejected<ReleaseTicket>>;                // sai sổ: trả lại phiếu
+    pub(crate) fn note_completed(&mut self, epoch: u64, submit: u64);
+    pub(crate) fn complete_up_to(&mut self, epoch: u64, submit: u64) -> u64; // bảo trì; device cũ: bỏ
+    pub(crate) fn maintain(&mut self) -> u64;
+    pub(crate) fn device_lost(&mut self) -> u64;               // không xoá sổ mục chủ còn giữ
+    pub(crate) fn epoch(&self) -> u64;
     pub(crate) fn held(&self, kind: ResourceKind) -> u64;
     pub(crate) fn reserved(&self) -> u64;
     pub(crate) fn pending_release(&self) -> u64;
     pub(crate) fn used(&self) -> u64;                           // held + reserved + pending_release
 }
-/// Thả mà chưa commit ⇒ hoàn trả cả ba tầng (QĐ-4 (L2)).
-#[must_use] pub(crate) struct ResourceGrant { /* phần tầng 1, chỗ DeviceLedger, byte MemoryLedger */ }
-impl ResourceGrant { pub(crate) fn commit(self); }
-pub(crate) enum Refusal { RendererBudget, DeviceBudget, SoftQuota }
+/// Đối tượng GPU chưa tồn tại. Bị thả (hoặc `abort_before_object`) ⇒ hoàn trả mọi tầng (QĐ-4 (L2b)).
+#[must_use] pub(crate) struct ResourceGrant { /* tầng 1, CPU tạm, tầng 3, thế hệ device, ô đã dành */ }
+impl ResourceGrant {
+    pub(crate) fn object_created(self) -> HeldGrant;           // ngay khi đối tượng tồn tại
+    pub(crate) fn abort_before_object(self);
+}
+/// Đối tượng GPU đã tồn tại: không `Drop`, không hoàn trả; cả hai lối ra không thể lỗi.
+#[must_use] pub(crate) struct HeldGrant { /* như trên */ }
+impl HeldGrant {
+    pub(crate) fn commit(self) -> ResourceId;                  // mọi kết quả GPU của lần tạo
+    pub(crate) fn begin_release(self, last_submit: u64) -> ReleaseTicket;
+}
+pub(crate) enum Refusal { RendererBudget, SoftQuota, TableFull } // DeviceBudget: G2.5, nếu M-4
 
 // gpu/targets.rs — thay gpu/viewport.rs
 pub(crate) struct TargetPool { /* mục theo (size, format, samples, usage) + mục bền theo owner */ }
@@ -478,7 +522,7 @@ pub(crate) struct TargetPool { /* mục theo (size, format, samples, usage) + m�
 ### 4.2 Công khai (cộng thêm)
 
 ```rust
-// resource.rs — struct đã #[non_exhaustive]
+// resource/mod.rs — struct đã #[non_exhaustive]
 // ResourceStats { …,
 //     textures: u64, texture_bytes: u64,          // ADR 0013 QĐ-11
 //     pending_release_bytes: u64,                 // QĐ-5
@@ -489,7 +533,7 @@ pub(crate) struct TargetPool { /* mục theo (size, format, samples, usage) + m�
 // Không thêm biến thể CacheKind (bản trước đề nghị CacheKind::AppTexture; đã rút, QĐ-4).
 ```
 
-- `viewport_textures` và `viewport_textures_created` của `ResourceStats` (`resource.rs:130-133`) giữ nguyên nghĩa (đếm target loại `ViewportTarget`).
+- `viewport_textures` và `viewport_textures_created` của `ResourceStats` (`resource/mod.rs:141-144`) giữ nguyên nghĩa (đếm target loại `ViewportTarget`).
 
 ---
 
@@ -653,6 +697,13 @@ Cột "Ý kiến reviewer" chép khuyến nghị trả lời mà chủ dự án 
 - 2026-12-14 (sửa 3): L2 viết lại theo từng grant, đẳng thức sổ và ba loại biến động hợp lệ (đuổi, bảo trì, `set_budget` hoãn); T-ledger không so snapshot; dọn mâu thuẫn QĐ-15 ở 9.2 và Q15; `T_RETRY` thay `K_RETRY`; retry khi bảo trì trả VRAM; ADR 0013 QĐ-5 đồng bộ với ADR 0018.
 - 2026-12-14 (sửa 4): L2a/L2b tách yêu cầu thất bại khỏi huỷ grant đang mở; L2c tính reservation tầng 3 của grant mở vào `held` cache; QĐ-13 đổi "thao tác thành công" thành "được nhận" và thêm lần tăng khi Failed bất đồng bộ (đồng bộ với ADR 0013 QĐ-5/QĐ-9, Q15 đã được chủ dự án đồng ý).
 - 2026-12-14 (sửa 5): nội dung texture khi `Pending` thống nhất với ADR 0013 (bảng QĐ-5 là nguồn duy nhất; không cam kết pixel cũ); QĐ-13 tham chiếu bảng; T-revision thêm ca Pending → Ready/Failed.
+- 2026-12-14 (sửa 6): **đồng bộ theo cài đặt WP-T1 r3** (PR macon-engine #106; PM quyết sửa trong PR đó, chờ chủ dự án xem). Chỉ sửa ba chỗ văn bản lệch cài đặt đã chốt; không đổi phạm vi, không thêm quyết định. (1) Vòng đời giải phóng có xác nhận của chủ: QĐ-4 L2c (định nghĩa `pending_release`), L2d (bảo trì chỉ trả khoản chủ đã xác nhận; lời gọi đã phải đuổi bị từ chối), QĐ-5 (sơ đồ, gạch "Xác nhận của chủ"), 4.1 (`begin_release`, `confirm_released`). (2) Mất device giữ mục và byte tới khi chủ thả, thay "Dead (xoá sổ ở lần bảo trì kế tiếp)": QĐ-5 (sơ đồ, gạch "Mất device", chỉ số submit "trong một device"), 4.1 (`device_lost`, `complete_up_to` có thế hệ device). (3) Revision bão hoà khi cạn: QĐ-13. Chi tiết và lý do: `changes/WP-T1.md` D15, D19, D20, D21, D22 của PR #106.
+- 2026-12-14 (sửa 7): **đồng bộ theo cài đặt WP-T1 r4** (PR macon-engine #106; PM cho phép đồng bộ ADR 0015 theo cài đặt, không đổi phạm vi; chờ chủ dự án xem). (1) QĐ-4, gạch `ResourceGrant` và L2b: grant tách thành token "chưa có đối tượng" (`ResourceGrant`, hoàn trả được) và "đối tượng đã tồn tại" (`HeldGrant`, không hoàn trả); kết quả GPU lỗi của lần tạo (OOM, validation, mất device) không còn hoàn trả, vì chủ vẫn giữ đối tượng và mất device không chứng minh GPU chưa cấp bộ nhớ (Codex wp-t1-r4 #1). (2) 4.1, phần `resource/`: chữ ký theo mã (`remove -> Removed<T>`, `try_reserve(ReserveRequest, &dyn Evictable)`, `HeldGrant::commit -> ResourceId`, `Refusal` không có `DeviceBudget` cho tới G2.5, các hàm dành ô). Chi tiết: `changes/WP-T1.md` D25–D29 của PR #106.
+- 2026-12-14 (sửa 8): **đồng bộ theo cài đặt WP-T1 r5** (PR macon-engine #106, Codex wp-t1-r5; không đổi phạm vi, chờ chủ dự án xem). (1) 1.6, thứ tự triển khai bước 3–5: WP-T1 có `pending_release` thuần CPU (quyết định phạm vi ghi ở `changes/WP-T1.md`); G2.5 giữ phần còn chờ duyệt (M-3: H1–H5 và cận thời điểm trả VRAM thật; M-4: `DeviceLedger`; M-9: bảo trì tự hẹn lại); G3 nối `pending_release` vào submit thật. (2) Đường dẫn `resource.rs` đổi thành `resource/mod.rs` với số dòng hiện tại (1.4, QĐ-4, 4.2); 1.4 giữ thêm số dòng ở mốc `ca8b31a`.
+- 2026-12-14 (sửa 9): **đồng bộ chữ ký 4.1 theo cài đặt WP-T1 r6** (PR macon-engine #106, Codex wp-t1-r6 #5; không đổi phạm vi, chờ chủ dự án xem). `trim_cache` trả `TrimOutcome { evicted, pinned_over_quota }` (đã như vậy từ r5, D30), không phải `u64`; thêm `held_cache` và `id` (danh tính sổ, chủ gắn với sổ như kho texture so trước mọi thao tác). Không đổi QĐ nào.
+- 2026-12-14 (sửa 10): **đồng bộ chữ ký 4.1 theo cài đặt WP-T1 r7** (PR macon-engine #106, Codex wp-t1-r7; không đổi phạm vi, chờ chủ dự án xem). `ResourceTable::new` nhận `context: u64`, không phải `RendererId` (kiểu này không có trong mã): ngữ cảnh của bảng là id bộ vẽ cho kho texture (`Textures`), nhưng là id sổ cho bảng mục của sổ (`changes/WP-T1.md` D24), nên một kiểu `RendererId` sẽ gọi sai tên ngữ cảnh thứ hai. Không đổi QĐ nào; câu "`context` = `RendererId` (G3-1)" ở mục 3 nói về handle tài nguyên của bộ vẽ, giữ nguyên.
+- 2026-12-14 (sửa 11): **ghi quyết định của chủ dự án cho issue #109** (2026-12-14: duyệt D30 của WP-T1, PR macon-engine #106). QĐ-14 thêm gạch "Nợ do grant đang mở": điều kiện (hạn mức của cache giảm khi còn grant mở), bất biến N1–N3 (`held_cache_bytes()` theo L2c gồm grant mở; nợ = `max(0, held_cache_bytes() − hạn mức)`; không hoàn byte khi chủ còn giữ tài nguyên GPU), hành vi của `trim_cache`, `try_reserve` và `set_budget` khi có nợ, việc thuộc WP-RT1 (đếm nợ vào `FrameStats`, hẹn trả nợ) và test pin. Chữ viết theo mã WP-T1 hiện có (`resource/ledger.rs`), không đổi mã. Không đổi quyết định nào khác của QĐ-14.
+- 2026-12-14 (sửa 12): **issue #112, câu "Mất device" ở cuối QĐ-5.** Câu cũ "Mục chờ trả bị xoá sổ ở lần bảo trì kế tiếp" lệch mã và lệch gạch "Mất device" cùng QĐ (sửa 6): `ResourceLedger::device_lost` chỉ tăng thế hệ device rồi bảo trì; mục sống và khoản chủ chưa xác nhận ở lại sổ. Viết lại cho khớp mã và gạch đó; trỏ ADR 0017 QĐ-8 bằng gạch "Vẽ toàn khung khi" (cụm "phục hồi device" không có trong ADR 0017). Không đổi quyết định.
 - 2026-12-14 (issue #112, chỉ sửa chữ, không đổi quyết định): điều kiện "`a = 0` ⇒ C" của khung có backdrop ở QĐ-9 (quy tắc), QĐ-15 (bảng đường vẽ, hàng `a = 0` không đến hạn) và T-backdrop thêm "chỉ khi cờ damage rendering bật" (và `R` Hợp lệ); cờ tắt ⇒ F. Lý do: ADR 0017 QĐ-8, QĐ-9 (hàng C) và bộ chọn QĐ-9.2 (đã sửa sau review Codex của PR #102) trả F trước khi xét C khi cờ tắt; chữ cũ ở đây viết vô điều kiện.
 
 ## Phản biện review
