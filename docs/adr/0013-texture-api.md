@@ -161,6 +161,8 @@ Mỗi QĐ ghi phương án, khuyến nghị và lý do.
 - Tài liệu `runtime/context.rs:16` sửa: "Lệnh vẽ, ngân sách và các lệnh khác có hiệu lực sau khi `event` trả về; thao tác tài nguyên (`create_texture`…) có hiệu lực ngay." `Context` đã có tiền lệ thao tác có hiệu lực ngay (`cancel_timer`, `set_timer_*`).
 - `Context::resource_stats()` là ảnh chụp đầu sự kiện (`runtime/context.rs:92-97`), nên không thấy texture vừa tạo trong cùng sự kiện. Ghi vào tài liệu; không đổi.
 
+**Đồng bộ với ADR 0018 (Web platform, PR #100).** Dạng `-> Result<TextureHandle, Error>` trả sau khi kiểm error scope là **hợp đồng native, có chặn**: trên native error scope được lấy bằng `pollster::block_on` ở `gpu/scope.rs`, nên Result đồng bộ chỉ có nghĩa với `cfg(not(wasm32))`. Trên web không chặn được. Hợp đồng chung phải có **hình dạng bất đồng bộ ngay từ đầu** (ADR 0018 QĐ-13): `create_texture` và `update_texture` trả `TextureHandle` ngay sau kiểm tra CPU (kích thước, định dạng, ngân sách đặt trước); lỗi GPU (validation, OOM) hợp lệ hoá sau, báo qua `texture_info(h).status ∈ {Pending, Ready, Failed(kind)}` và sự kiện; handle `Failed` bị vẽ bỏ như handle chết (H4). Native giữ bản bọc `create_texture_blocking -> Result` (Native-only, blocking), dùng ở khởi động, offscreen, test, công cụ. **Trước khi duyệt ADR này, phải chốt có đổi chữ ký QĐ-5 (a) sang dạng có `status` không** (Q15): sau Production mà đổi chữ ký là phá API.
+
 ### QĐ-6 — Huỷ, vòng đời, vẽ bằng handle chết
 
 - `destroy_texture` vô hiệu handle **ngay** (K10, H1), trả `Ok(())`. Lần hai ⇒ `InvalidHandle`.
@@ -416,6 +418,7 @@ Cột "Ý kiến reviewer" chép khuyến nghị trả lời mà chủ dự án 
 | Q12 | WP-T thêm `Primitive::Image` hay để WP-IMG | WP-IMG (WP-T không đụng làn mã E5) | Như Q7 |
 | Q13 | Không mipmap ở Beta (thu nhỏ > 2 lần răng cưa, có tài liệu) | Đồng ý | Như Q7 |
 | Q14 | Duyệt ADR này **cùng** ADR 0015 (một gói) | Đồng ý: 0013 dựa vào bảng, sổ và vòng đời của 0015 | Như Q7 |
+| Q15 | Chữ ký tạo/cập nhật texture: `Result` đồng bộ (native, có chặn) hay `TextureHandle` + `status` bất đồng bộ làm hợp đồng chung, bản `Result` thành bản bọc native (ADR 0018 QĐ-13) | Hợp đồng chung bất đồng bộ + bản bọc native, chốt **trước** Production | — (câu mới, đồng bộ với PR #100) |
 
 "Như Q7" nghĩa là reviewer gộp Q7–Q14 vào một khuyến nghị: duyệt, bổ sung vô hiệu theo tài nguyên. Phần vô hiệu đã thêm ở QĐ-6, 4.1, 4.3, V14 và ADR 0015 QĐ-13.
 
