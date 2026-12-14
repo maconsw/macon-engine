@@ -10,12 +10,15 @@ bịa mô tả: "trách nhiệm" là đoạn đầu của `//!` ở tệp gốc 
 Bộ quét văn bản Rust nằm ở `tools/rust_scan.py`, dùng chung với `tools/check_boundaries.py`. Với mỗi module cấp cao:
   - tệp: `foo.rs` + mọi tệp dưới thư mục `foo/` (có hay không có `foo/mod.rs`), hoặc `foo/mod.rs` + thư mục, hoặc
     `mod foo { }` nội tuyến ở `lib.rs` (tệp gốc là `lib.rs`, API/phương thức/test chỉ lấy từ thân khối); mỗi
-    tệp có nhãn `production` | `test-only` (nạp dưới `#[cfg(test)]`, kể cả tệp con, hoặc `#![cfg(test)]`) |
-    `experimental` (`#[doc(hidden)]` trên khai báo, hoặc `//! Trạng thái: experimental` ở đầu tệp);
+    tệp có nhãn `production` | `test-only` (khai báo trong phạm vi `cfg(test)`, kể cả tệp con, hoặc `#![cfg(test)]`
+    ở đầu tệp; phạm vi theo bảng ở đầu `tools/rust_scan.py`) | `experimental` (`#[doc(hidden)]` trên khai báo, hoặc
+    `//! Trạng thái: experimental` ở đầu tệp); tệp nạp ở nhiều module có mặt ở từng module, nhãn theo ngữ cảnh nạp;
   - API: mục `pub` cấp tệp gốc (module nội bộ: mọi `pub(..)`) kèm tệp:dòng và nhãn; lá `pub use` tính là mục;
   - phương thức: khối `impl Type` (chỉ phương thức hiển thị như trên) và `impl Trait for Type` (mọi `fn`) cấp tệp,
     tách riêng, kèm tệp:dòng, trong các tệp không test-only của module;
-  - phụ thuộc / được dùng bởi: `rust_scan.module_edges` (không tính mã test);
+  - phụ thuộc / được dùng bởi: `rust_scan.module_edges` chế độ thường (không tính mã test). `check_boundaries.py`
+    dùng cùng bộ quét nhưng ở chế độ bảo thủ (`conservative=True`): thêm module theo vị trí tệp và tên viết sau
+    `crate::`, nên đồ thị của cổng kiến trúc có thể có thêm cạnh không có ở đây;
   - test: số `#[test]` trong mọi tệp của module, và test tích hợp `tests/*.rs` ghép theo TÊN (`x.rs`, `x_*.rs`, lấy
     module có tên dài nhất khớp) hoặc theo IMPORT (`macon_engine::x`, hoặc tên re-export ở lib.rs).
 
@@ -290,10 +293,10 @@ HEADER = """Nguồn: cây module của `crates/macon-engine/src` (theo `mod x;` 
 
 Cách đọc:
 
-- Nhãn: tệp, mục hay phương thức không ghi nhãn là `production`; `test-only` là phần sau `#[cfg(test)]` (kể cả mọi tệp con của module khai báo dưới `#[cfg(test)]`, hoặc tệp có `#![cfg(test)]`); `experimental` là `#[doc(hidden)]` hoặc dòng `//! Trạng thái: experimental` đầu tệp. Không có nhãn `planned` (mã chưa có quy ước TODO/ADR liên kết để suy ra).
+- Nhãn: tệp, mục hay phương thức không ghi nhãn là `production`; `test-only` là phạm vi của `cfg(test)`: mục sau `#[cfg(test)]`, thân khối có `#![cfg(test)]` ở đầu khối, cả tệp khi `#![cfg(test)]` ở đầu tệp, và mọi tệp con của module khai báo trong các phạm vi đó; tệp nạp ở nhiều module có mặt ở từng module, nhãn theo ngữ cảnh nạp của module đó; `experimental` là `#[doc(hidden)]` hoặc dòng `//! Trạng thái: experimental` đầu tệp. Không có nhãn `planned` (mã chưa có quy ước TODO/ADR liên kết để suy ra).
 - API: mục `pub` cấp tệp gốc của module (module nội bộ: mọi `pub(..)`) và lá `pub use`, kèm dòng (`L12`).
 - Phương thức: `impl Type` liệt kê phương thức hiển thị như API; `impl Trait for Type` liệt kê mọi `fn`. Chỉ khối `impl` cấp tệp trong tệp không phải test-only.
-- Phụ thuộc: cạnh `a -> b` khi mã không phải test của `a` nhắc tới `b` qua `crate::b` (cả trong biểu thức), nhóm `use crate::{..}`, `super::`/`self::`, bí danh `use .. as x`, tên re-export ở `lib.rs`, `$crate::b`, `pub use`; cùng đồ thị với `tools/check_boundaries.py`.
+- Phụ thuộc: cạnh `a -> b` khi mã không phải test của `a` nhắc tới `b` qua `crate::b` (cả trong biểu thức), nhóm `use crate::{..}`, `super::`/`self::`, bí danh `use .. as x`, tên re-export ở `lib.rs`, `$crate::b`, `pub use`. `tools/check_boundaries.py` dùng chung bộ quét này nhưng ở chế độ bảo thủ (thêm module theo vị trí tệp và tên viết sau `crate::`), nên đồ thị của cổng kiến trúc có thể có thêm cạnh không có ở đây.
 - Test đơn vị: số `#[test]` trong mọi tệp của module (kể cả test-only); test tích hợp ghép theo tên tệp hoặc theo import `macon_engine::x`.
 
 Giới hạn (quét văn bản, không phải parser Rust): mục và đường dẫn do macro sinh không thấy (trừ `$crate::x` viết sẵn); `use crate::x::*` tính là cạnh tới `x`; bí danh có hiệu lực cả tệp; `cfg` khác `#[cfg(test)]` không được đánh giá; `impl` lồng trong hàm hay `mod { }` không được liệt kê; không xét hiển thị của kiểu khi liệt kê phương thức; test ghép theo import chỉ cho biết có dùng, không phải bao phủ."""

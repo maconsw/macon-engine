@@ -12,11 +12,13 @@ Năm kiểm tra:
   5. Khoá hướng phụ thuộc của lớp runtime (`LAYER_RULES`): `runtime/` và `headless` không import `platform`, `render`/GPU,
      `winit`, `wgpu`; `platform` và `gpu` phụ thuộc runtime, không ngược lại (xem `check_layers`).
 
-Đồ thị module (kiểm tra 3 và 5) lấy từ `tools/rust_scan.py`, dùng chung với `tools/generate_codemap.py`: cây module
+Đồ thị module (kiểm tra 3 và 5) lấy từ `tools/rust_scan.py`; `tools/generate_codemap.py` dùng chung bộ quét nhưng ở
+chế độ thường, nên CODEMAP có thể ít cạnh hơn đồ thị bảo thủ ở đây (xem dưới). Cây module
 theo `mod x;` từ `lib.rs` (`foo.rs` + thư mục `foo/`, `foo/mod.rs`, `#[path]`); cạnh qua `crate::x` (cả trong biểu thức),
 nhóm `use crate::{a, b::c}`, `super::`/`self::` quy về module cấp cao, bí danh `use .. as x`, `pub use`, tên re-export
-ở `lib.rs`, `$crate::x` viết sẵn trong macro, `mod x { }` nội tuyến ở `lib.rs`; bỏ comment, chuỗi, phần `#[cfg(test)]`
-và tệp chỉ nạp dưới `#[cfg(test)]` (tệp nạp cả trong test lẫn production vẫn tính). `use crate::x::*` tính là cạnh tới
+ở `lib.rs`, `$crate::x` viết sẵn trong macro, `mod x { }` nội tuyến ở `lib.rs`; bỏ comment, chuỗi, các phạm vi
+`cfg(test)` (bảng ở đầu `tools/rust_scan.py`: `#![cfg(test)]` trong `mod x { }` chỉ bỏ khối đó) và tệp chỉ nạp trong
+phạm vi `cfg(test)` (tệp nạp cả trong test lẫn production vẫn tính). `use crate::x::*` tính là cạnh tới
 `x`. Không thấy đường dẫn do macro ghép. Đồ thị dùng chế độ bảo thủ (`conservative=True`): một tệp còn thuộc module
 theo đường dẫn dưới `src/` (như bộ quét cũ) và `crate::x` luôn là cạnh tới tên `x` theo chữ, kể cả khi `x` không phải
 module khai báo; nên không ít cạnh hơn bộ quét cũ, trừ mã test-only, comment và chuỗi. Phần "crate ngoài" của kiểm
@@ -310,7 +312,7 @@ LAYER_RULES = {
 
 def check_layers(src, rules=None):
     """Khoá hướng phụ thuộc của các lớp trong `rules` (mặc định `LAYER_RULES`): cạnh `crate::x` tới module bị cấm và
-    đường dẫn `winit::`/`wgpu::` trong mã của lớp đều là lỗi (báo tệp:dòng). Bỏ comment và `#[cfg(test)] mod`.
+    đường dẫn `winit::`/`wgpu::` trong mã của lớp đều là lỗi (báo tệp:dòng). Bỏ comment, chuỗi và phạm vi `cfg(test)`.
     Cạnh lấy từ `rust_scan.module_edges` (xem đầu tệp); phần crate ngoài quét mọi tệp của module, kể cả tệp test-only.
     Giới hạn: kiểm tra văn bản; module vắng trong cây thì luật không có gì để kiểm."""
     src = Path(src)
