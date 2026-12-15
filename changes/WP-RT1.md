@@ -33,7 +33,7 @@ của kế hoạch này sẽ cho, chưa chạy.
 - Chủ dự án: WebGPU Core. Không đổi `Cargo.toml`, `Cargo.lock`, `deny.toml`, `.github`, ADR.
 - Bài học GRAD/SHADOW áp dụng: mô hình tham chiếu CPU ngẫu nhiên ≥ 2.000 kịch bản; đột biến ≥ 12 có kit trong repo; bộ
   đếm tất định; test độc lập adapter, WARP chỉ CI Windows xác nhận; ABBA ≥ 24 vòng và ảnh A/B giống từng byte;
-  số ms lavapipe chỉ là ngữ cảnh, không phải nghiệm thu.
+  số ms của adapter phần mềm (home1: `llvmpipe`) chỉ là ngữ cảnh, không phải nghiệm thu.
 
 ## 1. Mâu thuẫn và chỗ ADR không nói (nêu, không chặn)
 
@@ -93,23 +93,12 @@ của kế hoạch này sẽ cho, chưa chạy.
 6. `R` ngoài pool (ngoại lệ E-D3a).
 7. Không có `targets_created`, `transient_peak_bytes`, `pinned_over_quota_bytes` (QĐ-12, QĐ-14).
 
-### 2.3 Số đo hiện trạng (home1, adapter phần mềm `with_prefer_software(true)`, bản debug)
+### 2.3 Số đo hiện trạng (home1, adapter phần mềm `llvmpipe (LLVM 15.0.7, 256 bits)`, bản debug)
 
-Nguồn: lượt `remote-check.sh` tên `rt1plan-base1-1216a` (2026-12-16) trên cây `e8a249d` (= `b77f1d0` + test đo), lệnh:
-
-```sh
-cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings \
- && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked \
- && MACON_REQUIRE_GPU=1 cargo test --workspace --locked && python3 tools/check_boundaries.py \
- && python3 -m unittest discover -s tools -p test_*.py && python3 tools/generate_codemap.py --check \
- && python3 tools/check_user_docs.py \
- && RUSTFLAGS="-D warnings" cargo check -p macon-engine --target wasm32-unknown-unknown --locked \
- && MACON_REQUIRE_GPU=1 cargo test -p macon-engine --test offscreen --locked rt1_baseline -- --ignored --nocapture --test-threads=1
-```
-
-Kết quả: `REMOTE_EXIT=0` (gate đầy đủ xanh, rồi 4 test đo chạy). Log lưu ngoài repo:
-`D:\maconsw\tmp\rt1-plan\base1.log`, dòng 1908–1939. Tên adapter không được in (test không in); `prefer_software`
-trên home1 là adapter phần mềm, kế hoạch không khẳng định là lavapipe hay loại khác.
+Nguồn: `changes/WP-RT1-baseline.md` (trong repo): lệnh tái tạo, tên adapter và mọi dòng `MEASURED` nguyên văn của
+lượt `rt1fix1-gate-1216b` (2026-12-16, home1) trên cây `13af269` (= `b77f1d0` + test đo). Lượt đó chạy gate đầy đủ
+(`MACON_REQUIRE_GPU=1`, không lọc) rồi 4 test đo; `REMOTE_EXIT=0`, không có dòng `SKIPPED`. Tên adapter do chính
+test đo in (`MEASURED rt1 adapter … name=…`), với `with_prefer_software(true)`.
 
 (a) Số pass theo số viewport `M` (khung thứ hai cùng cảnh; mỗi viewport 12×12 dp, một hình bên trong; cộng một hình UI):
 
@@ -133,8 +122,8 @@ Mọi khung `GpuTimings` có `GpuSample`. Trần 16 pass đo được đúng nh�
 | `viewport_textures_created` **đo** | 1 | 60 | 60 | 60 | 60 | 30 | 20 | 15 |
 | Mô hình sau WP-RT1 (`N_IDLE = 2`, hạn mức đủ, đồng hồ giả, chưa chạy) | 1 | 2 | 3 | 60 | 60 | 1 | 1 | 15 |
 
-(d) 1.000 hình, mức `Timings`, 200 khung sau 10 khung khởi động: `encode_ns` p50 = 3.314.200, p95 = 3.575.022,
-max = 4.846.010; `frame_ns` p50 = 7.049.940, p95 = 7.494.476. **Bản debug, adapter phần mềm**: `encode_ns` gồm dựng
+(d) 1.000 hình, mức `Timings`, 200 khung sau 10 khung khởi động: `encode_ns` p50 = 3.217.866, p95 = 3.537.953,
+max = 3.712.890; `frame_ns` p50 = 6.896.095, p95 = 7.433.275. **Bản debug, adapter phần mềm**: `encode_ns` gồm dựng
 instance, ghi lệnh và submit (`profile.rs:273`). Số này chỉ là ngữ cảnh. Nó không phải baseline cho 6.2 (6.2 đo
 riêng bước dựng kế hoạch, bản release).
 
@@ -574,7 +563,7 @@ cấu trúc). b3 làm lệch timestamp: tách b3 làm hai (đọc về trước,
 - Mô hình 4.4: pool, kế hoạch (3 phần), vòng đời khung; mỗi mô hình ≥ 2.000 seed; seed lỗi in ra để chạy lại.
 - Test quét nguồn S-1 và danh sách tệp không chờ GPU.
 
-### 7.2 GPU (lavapipe home1, job `gpu-linux`; module con `tests/offscreen/*.rs` hoặc `src/offscreen/*_tests.rs`)
+### 7.2 GPU (`llvmpipe` home1, job `gpu-linux`; module con `tests/offscreen/*.rs` hoặc `src/offscreen/*_tests.rs`)
 
 - Toàn bộ golden và test GPU hiện có, không sửa khẳng định (`tests/offscreen.rs`, `paint.rs`, `retained_tests.rs`,
   `headless.rs:335-336` khẳng định `passes`, `frame_counters_are_equal_across_two_runs_of_the_same_scene`).
@@ -673,7 +662,6 @@ Chuỗi "cũ" là mã **sẽ viết** ở RT1; kit chốt chuỗi đúng khi cà
 | Ảnh A/B giống từng byte | chưa có mã | b2–b4 |
 | Test ngân sách có đổi khi đếm instance đúng | chưa có mã | b2 |
 | Mô hình bảng 2.3 (c) | số "Mô hình" là tính tay theo định nghĩa C-4, chưa chạy | a4, b5 |
-| Adapter phần mềm của home1 là lavapipe | test đo không in tên adapter | in tên ở lượt đo sau |
 | Cửa sổ thật (Windows/Wayland/X11) sau một submit | không có màn hình ở home1/CI | chạy tay ví dụ cửa sổ (chủ dự án) |
 | WARP | chỉ CI Windows | PR RT1-b |
 | RTX | nợ #116 | sau merge |
