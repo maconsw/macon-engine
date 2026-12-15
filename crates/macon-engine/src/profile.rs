@@ -176,7 +176,8 @@ pub enum DirectReason {
     /// Không cấp được `R`: trần cứng `ResourceBudget` hoặc hạn mức `GpuLayer` của sổ cái từ chối, kể cả
     /// sau khi đuổi mục rảnh và hỏi lại (ADR 0017 QĐ-12.3 bước 3). Khung sau tự hỏi lại.
     NoBudget,
-    /// Damage lớn (`a ≥ T_partial`) kéo dài nhiều khung liên tiếp: vẽ thẳng, khỏi chép.
+    /// Damage lớn (`a ≥ T_partial`) kéo dài nhiều khung liên tiếp: vẽ thẳng, khỏi chép. `T_partial` và số
+    /// khung là tham số nội bộ tạm, không cấu hình được và không thuộc API ổn định.
     LargeDamageStreak,
     /// Khung đổi cỡ: không cấp `R` cho cỡ có thể sắp đổi tiếp; khung đầu không đổi cỡ cấp lại.
     Resizing,

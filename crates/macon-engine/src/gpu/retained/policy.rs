@@ -22,7 +22,9 @@
 //! # Hằng tạm
 //! [`T_PARTIAL_PCT`], [`N_LARGE_STREAK`], [`K_SCENE`], [`RETRY_AFTER_FRAMES`] là số TẠM, chưa đo: E-D4
 //! chốt `T_partial`, `N` bằng bench (QĐ-9.2) và thời gian chờ sau lỗi cấp `R`, đo `K_SCENE` khi có
-//! backdrop (ADR 0015 QĐ-9). Chỉ có hiệu lực khi cờ bật.
+//! backdrop (ADR 0015 QĐ-9). Chỉ có hiệu lực khi cờ bật. Theo quyết định của chủ dự án (2026-12-15, ADR
+//! 0017 QĐ-9.2 ghi chú E-D3a), chúng là tham số NỘI BỘ: giữ `pub(crate)`, không đưa vào `OffscreenConfig`
+//! hay API công khai nào; E-D4 chốt số chính thức trước khi mở damage rendering cho cửa sổ.
 //!
 //! # Lỗi cấp `R` (khác lỗi ghi vào `R` đã có)
 //! Lỗi scope ở khung VỪA cấp `R` coi là lỗi cấp `R` (có thể chính texture `R` không cấp được, vd. OOM):

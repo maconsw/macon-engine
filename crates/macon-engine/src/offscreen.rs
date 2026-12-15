@@ -130,6 +130,10 @@ impl OffscreenConfig {
     /// Bản này chưa vẽ một phần (`RenderPath::RetainedPartial`) hay chỉ chép
     /// (`RenderPath::RetainedCopyOnly`): bật cờ chưa làm khung nhanh hơn, chỉ chuẩn bị cho các bước sau.
     ///
+    /// Ngưỡng "damage lớn", số khung liền trước khi vẽ thẳng và các số khung chờ khác là tham số nội bộ
+    /// TẠM: không cấu hình được, không thuộc API ổn định, có thể đổi khi ngưỡng chính thức được chốt bằng
+    /// số đo. Đừng dựa vào giá trị cụ thể.
+    ///
     /// ```
     /// use macon_engine::offscreen::OffscreenConfig;
     ///

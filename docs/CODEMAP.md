@@ -243,9 +243,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Gpu` (`src/gpu/draw.rs:142`): `draw` L146, `draw_frame` L167
   - `FrameTimer` (`src/gpu/frame_timer.rs:75`): `new` L77, `begin` L116, `next_pass` L135, `writes` L153, `submit` L164, `take_untimed` L200, `harvest` L213
   - `Retained` (`src/gpu/retained.rs:54`): `new` L55, `set_enabled` L70, `enabled` L94, `state` L99, `bytes` L105, `counters` L109, `attach` L115, `over_quota` L123, `event` L134, `fit_to_quota` L144, `begin_frame` L157, `select` L180, `record` L202, `settle_pending` L208, `end_attempt` L222, `view` L233, `copy_to` L238, `ledger_held` L291 (test-only), `has_texture` L297 (test-only)
-  - `FrameDamage` (`src/gpu/retained/policy.rs:95`): `full` L97, `fraction` L118
-  - `Decision` (`src/gpu/retained/policy.rs:146`): `direct` L148, `writes_scene` L165
-  - `SceneMachine` (`src/gpu/retained/policy.rs:253`): `state` L255, `size` L265, `bytes` L271, `counters` L276, `streak` L282 (test-only), `event` L314, `begin_frame` L336, `select` L367, `budget_key` L476, `end_attempt` L487, `finish` L529
+  - `FrameDamage` (`src/gpu/retained/policy.rs:97`): `full` L99, `fraction` L120
+  - `Decision` (`src/gpu/retained/policy.rs:148`): `direct` L150, `writes_scene` L167
+  - `SceneMachine` (`src/gpu/retained/policy.rs:255`): `state` L257, `size` L267, `bytes` L273, `counters` L278, `streak` L284 (test-only), `event` L316, `begin_frame` L338, `select` L369, `budget_key` L478, `end_attempt` L489, `finish` L531
   - `Renderer` (`src/gpu/surface.rs:50`): `new` L52, `resize` L121, `attach_memory` L147, `fit_memory` L155, `set_budget` L160, `stats` L165, `begin_attempt` L170, `end_attempt` L175, `surface_stalled` L180, `render` L192
   - `ShelfPacker` (`src/gpu/text_render.rs:40`): `new` L41, `allocate` L50, `reset` L74
   - `TextRenderer` (`src/gpu/text_render.rs:173`): `new` L174, `color_atlas_bytes` L242, `color_bind_group` L250, `glyphs_dropped` L254, `glyphs_unsupported` L258, `texts_skipped` L262, `uploaded_bytes` L267, `set_counters` L271, `cache_entries` L277, `reset_if_overflowed` L282, `overflowed` L300, `fill_atlas` L307 (test-only), `queue_text` L319
@@ -373,11 +373,11 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/offscreen/retained_tests.rs` (test-only): Render target bền vững `R` trên adapter thật (lavapipe/WARP; `MACON_REQUIRE_GPU=1` ở CI): oracle ảnh (bộ vẽ có `R` và bộ vẽ cờ tắt cho cùng ảnh từng byte), cờ tắt không đổi gì, byte `R` trong sổ cái, các sự kiện thật của bảng QĐ-9.1 (đổi cỡ, mất device, hạn mức tụt, trần cứng, lỗi scope, lỗi cấp `R`, atlas đầy), thứ tự trần cứng/sổ, trạng thái ổn định; phép nhận chỗ (`gpu/admit.rs`): `R` bị thả TRƯỚC khi tạo atlas màu / texture viewport / texture của ứng dụng hay bỏ primitive, kiểm bằng nhật ký thứ tự và đỉnh tổng GPU, cùng đột biến. Bảng: `changes/E-D3.md` mục 5.2.
   - `src/offscreen/texture_tests.rs` (test-only): Texture của ứng dụng trên adapter thật (lavapipe/WARP; `MACON_REQUIRE_GPU=1` ở CI): V4, V5, V6 của ADR 0013, ngân sách, kết quả GPU thật gắn với từng thao tác (lỗi validation thật tiêm trong scope của thao tác), hợp đồng của `make` thật, 1.000 vòng tạo/huỷ, 100.000 vòng tạo/huỷ không vẽ. Bảng: `changes/WP-T2.md` mục 1.
 - API (mục `pub` cấp tệp gốc `src/offscreen.rs`):
-  - struct: `Image` L151, `OffscreenConfig` L67, `OffscreenRenderer` L201
+  - struct: `Image` L155, `OffscreenConfig` L67, `OffscreenRenderer` L205
 - Phương thức (`impl Type`):
-  - `OffscreenConfig` (`src/offscreen.rs:78`): `new` L90, `with_prefer_software` L100, `with_profile_level` L118, `with_retained_target` L141
-  - `Image` (`src/offscreen.rs:160`): `pixel` L162, `max_channel_diff` L177, `write_png` L189
-  - `OffscreenRenderer` (`src/offscreen.rs:208`): `new` L211, `set_profile_level` L266, `last_frame_stats` L273, `resource_stats` L278, `set_gpu_timing` L284, `take_gpu_time_ns` L295, `adapter_name` L300, `render` L306, `set_budget` L434, `create_texture` L472, `update_texture` L488, `destroy_texture` L501, `texture_info` L508, `max_texture_dimension` L513
+  - `OffscreenConfig` (`src/offscreen.rs:78`): `new` L90, `with_prefer_software` L100, `with_profile_level` L118, `with_retained_target` L145
+  - `Image` (`src/offscreen.rs:164`): `pixel` L166, `max_channel_diff` L181, `write_png` L193
+  - `OffscreenRenderer` (`src/offscreen.rs:212`): `new` L215, `set_profile_level` L270, `last_frame_stats` L277, `resource_stats` L282, `set_gpu_timing` L288, `take_gpu_time_ns` L299, `adapter_name` L304, `render` L310, `set_budget` L438, `create_texture` L476, `update_texture` L492, `destroy_texture` L505, `texture_info` L512, `max_texture_dimension` L517
 - `impl Trait for Type`:
   - `std::ops::Deref for Serialized` (`src/offscreen.rs:35`): `deref`
   - `std::ops::DerefMut for Serialized` (`src/offscreen.rs:42`): `deref_mut`
@@ -434,14 +434,14 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Trách nhiệm: Profiler khung (ADR 0017 QĐ-14, QĐ-14.1, QĐ-15): số đo của MỘT lần thử khung ([`FrameStats`]), mức đo ([`ProfileLevel`]) và bảng p50/p95/p99 dựng từ một chuỗi `FrameStats` ([`FrameReport`]).
 - Tệp: `src/profile.rs`
 - API (mục `pub` cấp tệp gốc `src/profile.rs`):
-  - struct: `FrameReport` L638, `FrameStats` L229, `GpuSample` L210, `Percentiles` L573
-  - enum: `DirectReason` L173, `FrameAttemptOutcome` L70, `ProfileLevel` L34, `RenderPath` L158, `SceneTargetState` L194
+  - struct: `FrameReport` L639, `FrameStats` L230, `GpuSample` L211, `Percentiles` L574
+  - enum: `DirectReason` L173, `FrameAttemptOutcome` L70, `ProfileLevel` L34, `RenderPath` L158, `SceneTargetState` L195
 - Phương thức (`impl Type`):
   - `FrameAttemptOutcome` (`src/profile.rs:98`): `presented` L121, `as_str` L129
-  - `Percentiles` (`src/profile.rs:586`): `of` L596
-  - `FrameReport` (`src/profile.rs:681`): `from_stats` L683
+  - `Percentiles` (`src/profile.rs:587`): `of` L597
+  - `FrameReport` (`src/profile.rs:682`): `from_stats` L684
 - `impl Trait for Type`:
-  - `fmt::Display for FrameReport` (`src/profile.rs:762`): `fmt`
+  - `fmt::Display for FrameReport` (`src/profile.rs:763`): `fmt`
 - Phụ thuộc: `text`, `time`
 - Được dùng bởi: `gpu`, `headless`, `offscreen`, `platform`, `runtime`
 - Test đơn vị trong module (`#[test]`): 12
