@@ -1318,7 +1318,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 83,
+          "line": 86,
           "name": "Fault",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1326,7 +1326,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 83,
+          "line": 86,
           "name": "FaultPoint",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1350,7 +1350,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 83,
+          "line": 86,
           "name": "MAX_PENDING_UPLOAD_BYTES",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1390,7 +1390,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 80,
+          "line": 83,
           "name": "Renderer",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1422,7 +1422,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 83,
+          "line": 86,
           "name": "arm_fault",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1430,7 +1430,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 81,
+          "line": 84,
           "name": "checked_target_size",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1528,6 +1528,14 @@
           "kind": "use",
           "line": 57,
           "name": "set_test_blit_tint",
+          "path": "src/gpu/mod.rs",
+          "vis": "pub(crate)"
+        },
+        {
+          "class": "test-only",
+          "kind": "use",
+          "line": 82,
+          "name": "shadow_model",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
         },
@@ -4685,6 +4693,12 @@
         {
           "class": "test-only",
           "declared": true,
+          "doc": "Ngẫu nhiên GPU của bóng (WP-SHADOW kế hoạch 4.4, SHADOW-b): 2.000 ca (500 ca × 4 scale), mỗi ca một ô 24 × 24 dp trên canvas 600 × 480 dp, bọc trong một `ClipGroup` đúng bằng ô (phần bóng ra ngoài ô bị cắt nên các ô không ảnh hưởng nhau). Mỗi scale vẽ HAI lần: nền đục `BG` và nền trong suốt (alpha 0).",
+          "path": "src/offscreen/shadow_random_tests.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
           "doc": "Golden GPU của bóng (WP-SHADOW, kế hoạch 4.2, 4.3): ảnh bộ vẽ offscreen (lavapipe ở home1/CI) so tham chiếu CPU `graphics::shadow_ref` (rect sắc: lời giải đóng erf; rect bo góc: phép chập số) tính tại chỗ trên nền đục, 4 scale; X11 (σ = 0 và ba ca bỏ), X4 (lùi vì ngân sách), bộ đếm bộ nhớ, ngưỡng `SIGMA_IDENTITY_PX`, damage và `R`. Thêm theo Codex shadow-r1: spread hữu hạn rất lớn (kẹp), gradient chắc chắn lùi không giữ byte paint của bóng, thang lùi bóng → paint → hình ở ngân sách sát mép (P-7), `R` bị thả khi nhận chỗ cho bóng, damage qua segment, hai hình có bóng chồng nhau. Thêm theo Codex shadow-r2: bóng trên đích trong suốt (so RGB alpha thẳng ở `a >= 0,25` và alpha). Dòng `MEASURED` in lệch tối đa thật (đơn vị 1/255, sRGB 8 bit).",
           "path": "src/offscreen/shadow_tests.rs"
         },
@@ -4982,7 +4996,7 @@
             "tests": 4
           }
         ],
-        "unit": 94
+        "unit": 95
       },
       "used_by": [
         "headless"
@@ -8569,7 +8583,7 @@
     }
   ],
   "schema_version": 1,
-  "src_tests": 864,
+  "src_tests": 865,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
