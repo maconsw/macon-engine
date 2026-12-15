@@ -1,21 +1,32 @@
 """GRAD-b mutation kit (WP-GRAD 4.4), kept in the repo so the patches can be checked against the report.
 
 Run from the root of a COPY of the worktree (e.g. the home1 build dir made by `remote-check.sh`), never from
-the worktree itself: mutants patch files in place. The kit refuses to run in a directory that has `.git` (a
-checkout or worktree). It never deletes anything: cleaning the copy is the launcher's job (`remote-check.sh`
-deletes `target`, old copies are removed by its age sweep).
+the worktree itself: mutants patch source files in place (restored in `finally`). The kit refuses to run in a
+directory that has `.git` (a checkout or worktree). It never deletes anything: cleaning the copy is the
+launcher's job (`remote-check.sh` deletes `target`, old copies are removed by its age sweep).
 
     python3 changes/WP-GRAD-mutations/run.py > mut.log      # run (needs a GPU adapter: lavapipe is fine)
     python3 changes/WP-GRAD-mutations/run.py --report mut.log  # Markdown table from the kit + a run log
 
-1. Base: every oracle test passes on the unmutated tree.
-2. Each mutant: patch (literal replace, exactly one match per site), run each PREDICTED oracle test alone
-   (`--exact`), record KILLED (test red) / SURVIVED, restore the files.
-3. Print a table; KIT_STATUS=0 only if the base is green and every predicted oracle killed its mutant.
+1. Base: every oracle test must be PASS on the unmutated tree.
+2. Each mutant: check EVERY patch site in memory first (literal replace, exactly one match per site, applied in
+   order), only then write the files; run each PREDICTED oracle test alone (`--exact`, with a timeout); restore
+   the original bytes in `finally` and check them.
+3. Each oracle run gets one verdict (`classify`):
+   - KILLED: exit 101, exactly that one test ran and FAILED, and its test thread panicked at an `assert*!` line
+     of the macon-engine sources (an assertion of the test, not a crash elsewhere);
+   - SURVIVED: exactly that one test ran and passed;
+   - PASS: same as SURVIVED, on the base tree;
+   - BUILD_ERROR: rustc errors, or a shader/wgpu validation panic;
+   - TIMEOUT: the run exceeded `--timeout` seconds (process group killed);
+   - INFRA_ERROR: anything else (test not found, SKIPPED, panic outside an assertion, unexpected exit code).
+4. Print a table; KIT_STATUS=0 only if every base run is PASS and every predicted oracle run is KILLED.
 
 Predictions are written below BEFORE the run (the `oracles` list of each mutant).
 """
 import os
+import re
+import signal
 import subprocess
 import sys
 import time
@@ -25,6 +36,10 @@ SHADER = f"{ENG}/src/gpu/paint_rect.wgsl"
 PAINT = f"{ENG}/src/gpu/paint.rs"
 DRAW = f"{ENG}/src/gpu/draw.rs"
 DAMAGE = f"{ENG}/src/damage.rs"
+
+# Default per-oracle timeout (s): covers rebuilding the lib or test binary after a patch plus the slowest test
+# (the random test has its own 600 s watchdog).
+DEFAULT_TIMEOUT = 1800
 
 # Oracle tests: (binary, exact path).
 L_ENCODE = ("lib", "gpu::paint::tests::linear_gradient_encodes_header_and_stops_exactly")
@@ -55,7 +70,7 @@ fn mut_to_linear(c: vec4<f32>) -> vec4<f32> {
 }
 """
 
-# (id, description, [(file, old, new)], predicted oracles, note)
+# (id, description, [(file, old, new)], predicted oracles)
 MUTANTS = [
     ("D1", "Repeat làm như Clamp", [(SHADER,
         "    if spread == 1u {\n        return t - floor(t);\n    }",
@@ -161,6 +176,10 @@ MUTANTS = [
      [L_REASONS, G_CAP]),
 ]
 
+VERDICTS = ["PASS", "KILLED", "SURVIVED", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR"]
+# Panic messages of a shader or wgpu validation failure: the mutant did not build, it was not caught by a test.
+VALIDATION_MARKERS = ("Validation Error", "wgpu error", "Shader validation", "naga::", "Parse error")
+
 
 def test_cmd(oracle):
     binary, name = oracle
@@ -169,85 +188,188 @@ def test_cmd(oracle):
     return cmd + ["--", "--exact", name, "--nocapture"]
 
 
-def run(label, oracle):
+def read(path):
+    with open(path, encoding="utf-8", newline="") as f:
+        return f.read()
+
+
+def write(path, text):
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
+
+
+def panic_site(out, name):
+    """(path, line, [panic line + up to 3 message lines]) of the first panic of the test thread `name`, or None."""
+    lines = out.splitlines()
+    pat = re.compile(r"^thread '" + re.escape(name) + r"' (?:\(\d+\) )?panicked at (.+?):(\d+):\d+:")
+    for i, line in enumerate(lines):
+        m = pat.match(line)
+        if m:
+            return m.group(1).replace("\\", "/"), int(m.group(2)), lines[i:i + 4]
+    return None
+
+
+def source_line(path, line):
+    """Line `line` (1-based) of `path` in the tree as it is NOW (patched, while the mutant is applied)."""
+    try:
+        return read(path).split("\n")[line - 1]
+    except (OSError, IndexError):
+        return ""
+
+
+def classify(out, code, timed_out, name, mutated):
+    """(verdict, reason) of one oracle run; see the module doc. `mutated`: the run is on a mutant."""
+    if timed_out:
+        return "TIMEOUT", "process group killed after the timeout"
+    if re.search(r"^error(\[E\d+\])?: ", out, re.M) and "running 1 test" not in out:
+        return "BUILD_ERROR", "rustc error before the test ran"
+    if "SKIPPED" in out:
+        return "INFRA_ERROR", "test printed SKIPPED (no adapter?)"
+    ran_one = "running 1 test" in out
+    if code == 0:
+        if ran_one and re.search(r"^test " + re.escape(name) + r" \.\.\. ok$", out, re.M) \
+                and "test result: ok. 1 passed" in out:
+            return ("SURVIVED" if mutated else "PASS"), "the one test passed"
+        return "INFRA_ERROR", "exit 0 but the test did not run exactly once"
+    if not (ran_one and re.search(r"^test " + re.escape(name) + r" \.\.\. FAILED$", out, re.M)):
+        return "INFRA_ERROR", f"exit {code} without the test failing (did it run?)"
+    site = panic_site(out, name)
+    if site is None:
+        return "INFRA_ERROR", "test failed without a panic of its thread"
+    path, line, message = site
+    if any(m in l for l in message[1:] for m in VALIDATION_MARKERS):
+        return "BUILD_ERROR", f"validation panic at {path}:{line}"
+    if code != 101:
+        return "INFRA_ERROR", f"unexpected exit {code} (crash?)"
+    if not path.startswith(f"{ENG}/"):
+        return "INFRA_ERROR", f"panic outside macon-engine at {path}:{line}"
+    text = source_line(path, line)
+    if "assert" not in text:
+        return "INFRA_ERROR", f"panic at {path}:{line} is not an assertion: {text.strip()[:80]}"
+    return "KILLED", f"assertion at {path}:{line}"
+
+
+def run(label, oracle, timeout, mutated):
     started = time.time()
-    proc = subprocess.run(test_cmd(oracle), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                          env=dict(os.environ, MACON_REQUIRE_GPU="1"))
-    out = proc.stdout
+    proc = subprocess.Popen(test_cmd(oracle), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            encoding="utf-8", errors="replace", env=dict(os.environ, MACON_REQUIRE_GPU="1"),
+                            start_new_session=True)
+    timed_out = False
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        # cargo and the test binary share the new session: kill the whole group, not only cargo.
+        if hasattr(os, "killpg"):
+            os.killpg(proc.pid, signal.SIGKILL)
+        else:
+            proc.kill()
+        out, _ = proc.communicate()
+    verdict, reason = classify(out, proc.returncode, timed_out, oracle[1], mutated)
     ran = "running 1 test" in out
     lines = [l for l in out.splitlines()
              if l.startswith("MEASURED") or "panicked" in l or l.startswith("test result")
              or l.startswith("error") or "SKIPPED" in l]
-    # The panic message (first lines after `panicked at`).
-    msg = []
-    for i, l in enumerate(out.splitlines()):
-        if "panicked at" in l:
-            msg = out.splitlines()[i:i + 3]
-            break
-    print(f"--- {label} {oracle[1]}: exit {proc.returncode}, ran={ran}, {time.time() - started:.0f} s", flush=True)
+    site = panic_site(out, oracle[1])
+    msg = site[2] if site else []
+    print(f"--- {label} {oracle[1]}: exit {proc.returncode}, ran={ran}, verdict={verdict} ({reason}), "
+          f"{time.time() - started:.0f} s", flush=True)
     for l in lines[-6:]:
         print("    " + l[:400])
     for l in msg:
         print("    | " + l[:600])
-    return proc.returncode, ran
+    return verdict
 
 
-def main():
+def patched(mid, patches):
+    """{path: (original, mutated)} after checking EVERY site in memory; raises ValueError, touching nothing."""
+    files = {}
+    for path, old, new in patches:
+        original, cur = files.get(path, (None, None))
+        if original is None:
+            original = cur = read(path)
+        n = cur.count(old)
+        if n != 1:
+            raise ValueError(f"{mid}: {n} matches in {path} for {old!r}")
+        files[path] = (original, cur.replace(old, new, 1))
+    return files
+
+
+def main(timeout):
     sys.stdout.reconfigure(line_buffering=True)
     if os.path.exists(".git"):
         print("REFUSED: .git here; run the kit from a copy of the tree (see the module doc)")
         print("KIT_STATUS=1")
         return 1
+    pristine = {path: read(path) for path in {p for _, _, patches, _ in MUTANTS for p, _, _ in patches}}
     status = 0
-    print("=== BASE")
+    print(f"=== BASE (timeout {timeout} s per run)")
     for oracle in ALL_ORACLES:
-        code, ran = run("BASE", oracle)
-        if code != 0 or not ran:
-            print(f"BASE FAILED {oracle[1]}")
+        verdict = run("BASE", oracle, timeout, mutated=False)
+        if verdict != "PASS":
+            print(f"BASE {verdict} {oracle[1]}")
             status = 1
     if status:
-        print("KIT_STATUS=1 (base red)")
+        print("KIT_STATUS=1 (base not green)")
         return 1
     table = []
     for mid, desc, patches, oracles in MUTANTS:
-        originals = {}
-        for path, old, new in patches:
-            src = originals.setdefault(path, open(path, encoding="utf-8").read())
-            cur = open(path, encoding="utf-8").read()
-            n = cur.count(old)
-            assert n == 1, f"{mid}: {n} matches in {path} for {old!r}"
-            open(path, "w", encoding="utf-8").write(cur.replace(old, new, 1))
         print(f"=== MUTANT {mid}: {desc}")
+        try:
+            files = patched(mid, patches)
+        except ValueError as e:
+            print(f"PATCH_ERROR {e}")
+            table.append((mid, desc, [(o[1], "PATCH_ERROR") for o in oracles]))
+            status = 1
+            continue
         results = []
-        for oracle in oracles:
-            code, ran = run(mid, oracle)
-            verdict = "KILLED" if code != 0 else ("SURVIVED" if ran else "NOT-RUN")
-            results.append((oracle[1], verdict))
-            if verdict != "KILLED":
-                status = 1
-        for path, src in originals.items():
-            open(path, "w", encoding="utf-8").write(src)
+        try:
+            for path, (_, text) in files.items():
+                write(path, text)
+            for oracle in oracles:
+                verdict = run(mid, oracle, timeout, mutated=True)
+                results.append((oracle[1], verdict))
+                if verdict != "KILLED":
+                    status = 1
+        finally:
+            # Every file, even if one write fails; checked just below and again against `pristine` at the end.
+            for path, (original, _) in files.items():
+                try:
+                    write(path, original)
+                except OSError as e:
+                    print(f"RESTORE_ERROR {path}: {e}")
+        for path, (original, _) in files.items():
+            if read(path) != original:
+                print(f"RESTORE_FAILED {path}")
+                print("KIT_STATUS=1 (restore failed)")
+                return 1
         table.append((mid, desc, results))
+    for path, text in pristine.items():
+        if read(path) != text:
+            print(f"RESTORE_FAILED {path}")
+            status = 1
     print("\n=== TABLE")
+    counts = {}
     for mid, desc, results in table:
         for name, verdict in results:
+            counts[verdict] = counts.get(verdict, 0) + 1
             print(f"MUTANT {mid} | {desc} | {name} | {verdict}")
+    print("COUNTS " + ", ".join(f"{v}={counts[v]}" for v in VERDICTS + ["PATCH_ERROR"] if v in counts))
     print(f"KIT_STATUS={status}")
     return status
 
 
 def parse_log(path):
-    """Blocks of a run log: {(label, test name): (exit code, ran, [detail lines])} plus the KIT_STATUS line."""
+    """Blocks of a run log: {(label, test name): (exit code, ran, verdict, [detail lines])} plus KIT_STATUS."""
     blocks, status, key = {}, None, None
+    head_re = re.compile(r"^--- (\S+) (\S+): exit (-?\d+), ran=(True|False), verdict=(\w+)")
     for line in open(path, encoding="utf-8", errors="replace").read().splitlines():
-        if line.startswith("--- "):
-            head, _, rest = line[4:].partition(": exit ")
-            label, _, name = head.partition(" ")
-            code = int(rest.split(",")[0])
-            key = (label, name)
-            blocks[key] = (code, "ran=True" in rest, [])
+        m = head_re.match(line)
+        if m:
+            key = (m.group(1), m.group(2))
+            blocks[key] = (int(m.group(3)), m.group(4) == "True", m.group(5), [])
         elif line.startswith("    ") and key:
-            blocks[key][2].append(line[4:])
+            blocks[key][3].append(line[4:])
         else:
             key = None
             if line.startswith("KIT_STATUS="):
@@ -260,15 +382,21 @@ def fenced(lines, lang=""):
 
 
 def report(path):
-    """Markdown: every mutant with its exact patches, commands and the real outcome from the log `path`."""
+    """Markdown: every mutant with its exact patches, commands and the verdict recorded in the log `path`."""
     blocks, status = parse_log(path)
-    out = ["## Lượt nền (cây không đột biến)", ""]
-    out += ["| oracle | nhị phân | exit | chạy 1 test | dòng `test result` |", "|---|---|---:|---|---|"]
+    counts = {}
+    for (label, _), (_, _, verdict, _) in blocks.items():
+        if label != "BASE":
+            counts[verdict] = counts.get(verdict, 0) + 1
+    out = ["Đếm theo loại (lần chạy oracle dự kiến trên đột biến): "
+           + ", ".join(f"`{v}` {counts[v]}" for v in VERDICTS if v in counts) + ".", ""]
+    out += ["## Lượt nền (cây không đột biến)", ""]
+    out += ["| oracle | nhị phân | exit | chạy 1 test | loại | dòng `test result` |", "|---|---|---:|---|---|---|"]
     for binary, name in ALL_ORACLES:
-        code, ran, lines = blocks.get(("BASE", name), (None, False, []))
+        code, ran, verdict, lines = blocks.get(("BASE", name), (None, False, "KHÔNG CHẠY", []))
         result = next((l for l in lines if l.startswith("test result")), "—")
-        out.append(f"| `{name}` | `{binary}` | {code} | {'có' if ran else 'KHÔNG'} | `{result}` |")
-    measured = [l for (label, _), (_, _, ls) in blocks.items() if label == "BASE" for l in ls
+        out.append(f"| `{name}` | `{binary}` | {code} | {'có' if ran else 'KHÔNG'} | `{verdict}` | `{result}` |")
+    measured = [l for (label, _), (_, _, _, ls) in blocks.items() if label == "BASE" for l in ls
                 if l.startswith("MEASURED")]
     if measured:
         out += ["", "Các dòng `MEASURED` của lượt nền:", ""] + fenced(measured)
@@ -282,8 +410,7 @@ def report(path):
             out.append("")
         for oracle in oracles:
             cmd = "MACON_REQUIRE_GPU=1 " + " ".join(test_cmd(oracle))
-            code, ran, lines = blocks.get((mid, oracle[1]), (None, False, []))
-            verdict = "KILLED (đỏ)" if code not in (None, 0) else ("SURVIVED" if ran else "KHÔNG CHẠY")
+            code, ran, verdict, lines = blocks.get((mid, oracle[1]), (None, False, "KHÔNG CHẠY", []))
             out += [f"- `{cmd}`: **{verdict}**, exit {code}, chạy 1 test: {'có' if ran else 'không'}.", ""]
             detail = [l[2:] if l.startswith("| ") else l for l in lines]
             if detail:
@@ -297,4 +424,7 @@ if __name__ == "__main__":
         sys.stdout.reconfigure(encoding="utf-8")
         sys.stdout.write(report(sys.argv[2]))
         sys.exit(0)
-    sys.exit(main())
+    limit = DEFAULT_TIMEOUT
+    if sys.argv[1:2] == ["--timeout"]:
+        limit = int(sys.argv[2])
+    sys.exit(main(limit))
