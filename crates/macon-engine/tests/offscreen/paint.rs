@@ -19,6 +19,10 @@ use macon_engine::{Error, ResourceBudget};
 use super::{BACKGROUND, golden_path, read_png};
 use crate::common::{self, renderer};
 
+/// Ngẫu nhiên GPU 2.000 ca (WP-GRAD 4.3): dùng tham chiếu CPU của module này.
+#[path = "paint_random.rs"]
+mod random;
+
 const SCALES: [(f32, &str); 4] = [(1.0, "1x"), (1.25, "1_25x"), (1.5, "1_5x"), (2.0, "2x")];
 /// Dung sai golden (như golden hiện có): 3/255 mỗi kênh, 0 pixel ngoài dung sai.
 const TOLERANCE: u8 = 3;

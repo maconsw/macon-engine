@@ -1,0 +1,525 @@
+//! Ngẫu nhiên GPU của gradient (WP-GRAD 4.3, GRAD-b): 2.000 ca (500 ca × 4 scale), mỗi ca một ô 24 × 24 dp
+//! trên một canvas 600 × 480 dp (một `render` mỗi scale), ảnh GPU so với tham chiếu CPU ≤ 3/255 mỗi kênh
+//! ở mọi pixel của ô. Tham chiếu: `shape_color` của module cha (SDF bo góc, viền trộn premultiplied như
+//! `paint_rect.wgsl`, màu từ `LinearGradient::sample`/`RadialGradient::sample`), hợp lên nền theo thứ tự
+//! vẽ trong Linear RGB rồi mã hoá sRGB 8 bit.
+//!
+//! Miền là miền đã ghi ở tài liệu `RectPrimitive` (mục "Gradient"): 2..32 stop, hai offset khác nhau liền
+//! kề cách ít nhất 0,05 (trùng nhau thì được), `|t| <= 9`, hai nhóm hình học ngẫu nhiên: gần (gốc `O` cách
+//! ô tới 200 dp, `L` 10..100 dp tuyến tính, 5..300 dp xuyên tâm) và xa (`|O|` log-đều `[1e3, 1e20]` dp,
+//! tuyến tính tới `1e19`, `|O| / L` trong `[0,2; 9]`, hướng bất kỳ). Pixel có `t` (tính `f64` từ tâm
+//! pixel) cách điểm gián đoạn dưới `1e-4 · (1 + |t|)` bị loại (đếm, < 1 %); pixel có `|t| > 9` không so
+//! (đếm). Phủ: tuyến tính và xuyên tâm, `Clamp`/`Repeat`/`Reflect`, bo góc, viền (alpha khác nhau), stop có
+//! alpha, ô có hai hình chồng (gradient trong suốt trên gradient: trộn premultiplied; hoặc cùng gradient
+//! dùng chung, dedupe theo `Arc` hay theo bảng stop), và hai lớp: 125 ô cuối nằm trong một viewport (buffer
+//! paint riêng). Byte paint của khung khớp đúng số tính từ dedupe (bộ đếm `instance_bytes`).
+//!
+//! Lỗi in seed, scale, chỉ số ca, các hình của ca và tối đa 8 pixel lệch đầu tiên.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use macon_engine::display_list::{DisplayList, RectPrimitive, ViewportPrimitive};
+use macon_engine::geometry::{Color, Point, Rect, Size};
+use macon_engine::graphics::gradient::{
+    GradientStop, LinearGradient, Paint, RadialGradient, Spread,
+};
+use macon_engine::offscreen::Image;
+
+use super::{
+    BACKGROUND, SCALES, TOLERANCE, counting_renderer, linear_to_srgb8, premultiplied, shape_color,
+};
+use crate::common;
+
+const SEED: u64 = 0x5eed_0019_67ad_0b01;
+const CASES_PER_SCALE: usize = 500;
+/// Cạnh ô (dp): bội của 4 nên biên ô rơi đúng biên pixel ở cả 4 scale.
+const TILE: f32 = 24.0;
+const TILE_COLS: usize = 25;
+const TILE_ROWS: usize = CASES_PER_SCALE / TILE_COLS;
+/// Hàng ô đầu tiên nằm trong viewport (lớp thứ hai).
+const VIEWPORT_ROW: usize = 15;
+const CANVAS: Size = Size::new(TILE * TILE_COLS as f32, TILE * TILE_ROWS as f32);
+/// Ngoài `|t| <= 9` không thuộc miền đã kiểm: không so.
+const T_LIMIT: f64 = 9.0;
+
+/// PRNG tất định (xorshift64*), như test mô hình CPU trong `gpu/paint.rs`.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    fn unit(&mut self) -> f32 {
+        (self.next() >> 40) as f32 / (1u64 << 24) as f32
+    }
+
+    fn range(&mut self, lo: f32, hi: f32) -> f32 {
+        lo + (hi - lo) * self.unit()
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+
+    fn color(&mut self, alpha: f32) -> Color {
+        Color::new(self.unit(), self.unit(), self.unit(), alpha)
+    }
+}
+
+/// 2..32 stop, offset dồn ở đầu, ở cuối hoặc rải đều; hai offset kề nhau trùng (chuyển cứng) hoặc cách
+/// `>= 0,05`. `translucent`: mọi stop alpha trong `[0,1; 0,9]`; nếu không, một phần ba số stop có alpha
+/// ngẫu nhiên.
+fn random_stops(rng: &mut Rng, translucent: bool) -> Vec<GradientStop> {
+    let n = 2 + rng.below(31) as usize;
+    let mut offsets: Vec<f32> = match rng.below(4) {
+        0 => (0..n).map(|_| rng.range(0.0, 0.1)).collect(),
+        1 => (0..n).map(|_| rng.range(0.9, 1.0)).collect(),
+        _ => (0..n).map(|_| rng.unit()).collect(),
+    };
+    offsets.sort_by(f32::total_cmp);
+    for i in 1..n {
+        if rng.below(5) == 0 {
+            offsets[i] = offsets[i - 1];
+        } else if offsets[i] - offsets[i - 1] < 0.05 {
+            offsets[i] = (offsets[i - 1] + 0.05).min(1.0);
+        }
+    }
+    offsets
+        .into_iter()
+        .map(|offset| {
+            let alpha = if translucent {
+                rng.range(0.1, 0.9)
+            } else if rng.below(3) == 0 {
+                rng.unit()
+            } else {
+                1.0
+            };
+            GradientStop::new(offset, rng.color(alpha))
+        })
+        .collect()
+}
+
+/// Gradient ngẫu nhiên cho ô có tâm `center` (toạ độ của lớp, dp) và tên nhóm hình học.
+fn random_paint(rng: &mut Rng, center: Point, translucent: bool) -> (Paint, &'static str) {
+    let spread = [Spread::Clamp, Spread::Repeat, Spread::Reflect][rng.below(3) as usize];
+    let stops = random_stops(rng, translucent);
+    let radial = rng.below(2) == 1;
+    let (origin, length, group) = if rng.below(10) < 7 {
+        // Gần: gốc cách tâm ô tới 200 dp (và tới 6 L, để phần lớn pixel có `|t| <= 9`).
+        let length = if radial {
+            rng.range(5.0, 300.0)
+        } else {
+            rng.range(10.0, 100.0)
+        };
+        let reach = (6.0 * length).min(200.0) * rng.unit().sqrt();
+        let angle = rng.range(0.0, std::f32::consts::TAU);
+        let origin = Point::new(
+            center.x + reach * angle.cos(),
+            center.y + reach * angle.sin(),
+        );
+        (origin, length, "gần")
+    } else {
+        // Xa: như `buffer_model_matches_cpu_sample_far_from_the_origin` (`gpu/paint.rs`).
+        let top = if radial { 20.0 } else { 19.0 };
+        let distance = 10f32.powf(rng.range(3.0, top));
+        let angle = rng.range(0.0, std::f32::consts::TAU);
+        let origin = Point::new(distance * angle.cos(), distance * angle.sin());
+        let min_ratio = if radial {
+            0.2
+        } else {
+            (distance / 1e19).max(0.2)
+        };
+        (origin, distance / rng.range(min_ratio, 9.0), "xa")
+    };
+    let paint = if radial {
+        RadialGradient::new(origin, length, stops, spread).map(Paint::Radial)
+    } else {
+        let axis = rng.range(0.0, std::f32::consts::TAU);
+        let end = Point::new(
+            origin.x + length * axis.cos(),
+            origin.y + length * axis.sin(),
+        );
+        LinearGradient::new(origin, end, stops, spread).map(Paint::Linear)
+    }
+    .expect("gradient hợp lệ");
+    (paint, group)
+}
+
+/// Hình ngẫu nhiên nằm trọn trong ô `tile` (cách biên ô 2 dp, hơn 1 px khử răng cưa ở mọi scale đã chọn):
+/// bo góc và/hoặc viền (alpha của viền ngẫu nhiên).
+fn random_shape(rng: &mut Rng, tile: Rect) -> RectPrimitive {
+    let margin = 2.0;
+    let room = TILE - 2.0 * margin;
+    let (w, h) = (rng.range(6.0, room), rng.range(6.0, room));
+    let origin = Point::new(
+        tile.origin.x + margin + rng.range(0.0, room - w),
+        tile.origin.y + margin + rng.range(0.0, room - h),
+    );
+    let mut shape = RectPrimitive::new(Rect::new(origin, Size::new(w, h)), rng.color(1.0));
+    let style = rng.below(4);
+    if style & 1 == 1 {
+        shape = shape.rounded(rng.range(0.0, w.min(h) * 0.5));
+    }
+    if style & 2 == 2 {
+        let alpha = if rng.below(2) == 0 {
+            1.0
+        } else {
+            rng.range(0.2, 1.0)
+        };
+        shape = shape.bordered(rng.range(0.5, 4.0), rng.color(alpha));
+    }
+    shape
+}
+
+/// Một ca: các hình của ô (toạ độ của lớp chứa ô), theo thứ tự vẽ.
+#[derive(Debug)]
+struct Case {
+    index: usize,
+    group: &'static str,
+    /// Cách dựng hình thứ hai (nếu có).
+    overlay: &'static str,
+    shapes: Vec<RectPrimitive>,
+    /// Byte paint MỚI ca này thêm vào buffer paint của lớp (gradient dùng chung không cộng).
+    paint_bytes: u64,
+}
+
+fn paint_stops(paint: &Paint) -> u64 {
+    match paint {
+        Paint::Linear(g) => g.stops().len() as u64,
+        Paint::Radial(g) => g.stops().len() as u64,
+        _ => 0,
+    }
+}
+
+fn gradient_bytes(paint: &Paint) -> u64 {
+    16 + 20 * paint_stops(paint)
+}
+
+/// Ca `index` trong ô `tile`. Một phần tư số ca có hình thứ hai chồng lên hình đầu: gradient khác, mọi
+/// stop trong suốt (trộn premultiplied); hoặc CÙNG gradient (cùng `Arc<Paint>`, hay `Paint` chép sang
+/// `Arc` mới: cùng bảng stop, cùng hình học), bộ vẽ dedupe nên không thêm byte paint.
+fn random_case(rng: &mut Rng, index: usize, tile: Rect) -> Case {
+    let center = Point::new(tile.origin.x + TILE * 0.5, tile.origin.y + TILE * 0.5);
+    let (paint, group) = random_paint(rng, center, false);
+    let mut paint_bytes = gradient_bytes(&paint);
+    let paint = Arc::new(paint);
+    let mut base = random_shape(rng, tile);
+    base.paint = Some(Arc::clone(&paint));
+    let mut shapes = vec![base];
+    let mut overlay = "không";
+    if rng.below(4) == 0 {
+        let mut second = random_shape(rng, tile);
+        match rng.below(3) {
+            0 => {
+                let (other, _) = random_paint(rng, center, true);
+                paint_bytes += gradient_bytes(&other);
+                second.paint = Some(Arc::new(other));
+                overlay = "gradient trong suốt";
+            }
+            1 => {
+                second.paint = Some(Arc::clone(&paint));
+                overlay = "cùng Arc";
+            }
+            _ => {
+                second.paint = Some(Arc::new(Paint::clone(&paint)));
+                overlay = "cùng bảng stop";
+            }
+        }
+        shapes.push(second);
+    }
+    Case {
+        index,
+        group,
+        overlay,
+        shapes,
+        paint_bytes,
+    }
+}
+
+/// Ô thứ `index` trong lớp của nó: lớp chính cho hàng `< VIEWPORT_ROW`, viewport cho các hàng sau (toạ độ
+/// cục bộ của viewport).
+fn tile_of(index: usize) -> (Rect, bool) {
+    let (col, row) = (index % TILE_COLS, index / TILE_COLS);
+    let in_viewport = row >= VIEWPORT_ROW;
+    let row = if in_viewport { row - VIEWPORT_ROW } else { row };
+    let origin = Point::new(col as f32 * TILE, row as f32 * TILE);
+    (Rect::new(origin, Size::new(TILE, TILE)), in_viewport)
+}
+
+/// Gốc của viewport trên canvas (dp).
+fn viewport_rect() -> Rect {
+    Rect::new(
+        Point::new(0.0, VIEWPORT_ROW as f32 * TILE),
+        Size::new(CANVAS.width, (TILE_ROWS - VIEWPORT_ROW) as f32 * TILE),
+    )
+}
+
+/// `t` chính xác (`f64`) của `paint` tại điểm `p` (dp).
+fn exact_t(paint: &Paint, p: [f64; 2]) -> f64 {
+    match paint {
+        Paint::Linear(g) => {
+            let (sx, sy) = (f64::from(g.start().x), f64::from(g.start().y));
+            let (dx, dy) = (f64::from(g.end().x) - sx, f64::from(g.end().y) - sy);
+            ((p[0] - sx) * dx + (p[1] - sy) * dy) / (dx * dx + dy * dy)
+        }
+        Paint::Radial(g) => {
+            (p[0] - f64::from(g.center().x)).hypot(p[1] - f64::from(g.center().y))
+                / f64::from(g.radius())
+        }
+        _ => unreachable!("chỉ gradient"),
+    }
+}
+
+/// Khoảng cách theo `t` tới điểm gián đoạn gần nhất (chuyển cứng; chỗ nối của `Repeat`), như mô hình CPU.
+fn distance_to_discontinuity(t: f64, paint: &Paint) -> f64 {
+    let (stops, spread) = match paint {
+        Paint::Linear(g) => (g.stops(), g.spread()),
+        Paint::Radial(g) => (g.stops(), g.spread()),
+        _ => unreachable!("chỉ gradient"),
+    };
+    let mut best = f64::INFINITY;
+    if spread == Spread::Repeat {
+        best = best.min((t - t.round()).abs());
+    }
+    let local = match spread {
+        Spread::Clamp => t,
+        Spread::Repeat => t - t.floor(),
+        Spread::Reflect => {
+            let m = t.rem_euclid(2.0);
+            if m > 1.0 { 2.0 - m } else { m }
+        }
+    };
+    for pair in stops.windows(2) {
+        if pair[0].offset == pair[1].offset {
+            best = best.min((local - f64::from(pair[0].offset)).abs());
+        }
+    }
+    best
+}
+
+/// Tâm pixel `px` (pixel vật lý của lớp) nằm trong quad đã nới 1 px của `shape` (vùng shader chạy).
+fn touches(shape: &RectPrimitive, scale: f32, px: [f32; 2]) -> bool {
+    let r = shape.rect;
+    let (x0, y0) = (r.origin.x * scale - 1.0, r.origin.y * scale - 1.0);
+    let (x1, y1) = (
+        (r.origin.x + r.size.width) * scale + 1.0,
+        (r.origin.y + r.size.height) * scale + 1.0,
+    );
+    (x0..x1).contains(&px[0]) && (y0..y1).contains(&px[1])
+}
+
+/// Phân loại một pixel của ca.
+enum Verdict {
+    /// So; `true` nếu có ít nhất một hình gradient chạm pixel.
+    Compare(bool),
+    /// Sát điểm gián đoạn: loại.
+    Discontinuity,
+    /// `|t| > 9`: ngoài miền.
+    Outside,
+}
+
+fn verdict(case: &Case, scale: f32, px: [f32; 2]) -> Verdict {
+    let dp = [
+        f64::from(px[0]) / f64::from(scale),
+        f64::from(px[1]) / f64::from(scale),
+    ];
+    let mut painted = false;
+    for shape in &case.shapes {
+        let Some(paint) = shape.paint.as_deref() else {
+            continue;
+        };
+        if !touches(shape, scale, px) {
+            continue;
+        }
+        painted = true;
+        let t = exact_t(paint, dp);
+        if t.abs() > T_LIMIT {
+            return Verdict::Outside;
+        }
+        if distance_to_discontinuity(t, paint) < 1e-4 * (1.0 + t.abs()) {
+            return Verdict::Discontinuity;
+        }
+    }
+    Verdict::Compare(painted)
+}
+
+/// Màu tham chiếu (byte của đích `Rgba8UnormSrgb`, nền đặc nên alpha 255) của ca tại tâm pixel `px`.
+fn expected(case: &Case, scale: f32, px: [f32; 2]) -> [u8; 4] {
+    let mut dst = premultiplied(BACKGROUND);
+    for shape in &case.shapes {
+        let c = shape_color(shape, scale, px);
+        dst = std::array::from_fn(|i| c[i] + dst[i] * (1.0 - c[3]));
+    }
+    [
+        linear_to_srgb8(dst[0]),
+        linear_to_srgb8(dst[1]),
+        linear_to_srgb8(dst[2]),
+        (dst[3].clamp(0.0, 1.0) * 255.0).round() as u8,
+    ]
+}
+
+#[derive(Default)]
+struct Tally {
+    compared: u64,
+    compared_painted: u64,
+    excluded: u64,
+    outside: u64,
+    worst: u8,
+}
+
+/// So mọi pixel của ca `case` (ô ở `(x0, y0)` px của lớp, lớp đặt ở `layer_y` px trên ảnh). Trả mô tả
+/// tối đa `room` pixel lệch.
+fn check_case(
+    image: &Image,
+    case: &Case,
+    scale: f32,
+    layer_y: u32,
+    tally: &mut Tally,
+    room: usize,
+) -> Vec<String> {
+    let (tile, _) = tile_of(case.index);
+    let x0 = (tile.origin.x * scale).round() as u32;
+    let y0 = (tile.origin.y * scale).round() as u32;
+    let side = (TILE * scale).round() as u32;
+    let mut bad = Vec::new();
+    for y in y0..y0 + side {
+        for x in x0..x0 + side {
+            let px = [x as f32 + 0.5, y as f32 + 0.5];
+            let painted = match verdict(case, scale, px) {
+                Verdict::Compare(painted) => painted,
+                Verdict::Discontinuity => {
+                    tally.excluded += 1;
+                    continue;
+                }
+                Verdict::Outside => {
+                    tally.outside += 1;
+                    continue;
+                }
+            };
+            tally.compared += 1;
+            tally.compared_painted += u64::from(painted);
+            let want = expected(case, scale, px);
+            let got = image.pixel(x, y + layer_y);
+            let diff = got
+                .iter()
+                .zip(want)
+                .map(|(a, b)| a.abs_diff(b))
+                .max()
+                .unwrap_or(0);
+            tally.worst = tally.worst.max(diff);
+            if diff > TOLERANCE && bad.len() < room {
+                bad.push(format!(
+                    "ca {} ({x},{}) gpu {got:?} ref {want:?}",
+                    case.index,
+                    y + layer_y
+                ));
+            }
+        }
+    }
+    bad
+}
+
+/// 4.3: 2.000 ca ngẫu nhiên (seed cố định), ảnh GPU khớp tham chiếu CPU ≤ 3/255 ở mọi pixel được so; pixel
+/// loại vì sát điểm gián đoạn < 1 %; không gradient nào lùi; byte paint đúng bằng số tính từ dedupe.
+#[test]
+fn random_gradient_rects_match_the_cpu_reference() {
+    let _watchdog = common::watchdog!(600);
+    let Some(mut r) = counting_renderer() else {
+        return;
+    };
+    let started = Instant::now();
+    let mut rng = Rng(SEED);
+    let mut tally = Tally::default();
+    let (mut shapes, mut shared, mut translucent, mut far) = (0usize, 0usize, 0usize, 0usize);
+    for (scale, name) in SCALES {
+        let cases: Vec<Case> = (0..CASES_PER_SCALE)
+            .map(|i| random_case(&mut rng, i, tile_of(i).0))
+            .collect();
+        let mut main = DisplayList::new();
+        let mut content = DisplayList::new();
+        let mut solid_main = DisplayList::new();
+        let mut solid_content = DisplayList::new();
+        for case in &cases {
+            let in_viewport = tile_of(case.index).1;
+            let (list, solid) = if in_viewport {
+                (&mut content, &mut solid_content)
+            } else {
+                (&mut main, &mut solid_main)
+            };
+            for shape in &case.shapes {
+                list.push_rect(shape.clone());
+                let mut plain = shape.clone();
+                plain.paint = None;
+                solid.push_rect(plain);
+            }
+            shapes += case.shapes.len();
+            shared += usize::from(case.overlay.starts_with("cùng"));
+            translucent += usize::from(case.overlay == "gradient trong suốt");
+            far += usize::from(case.group == "xa");
+        }
+        let viewport = viewport_rect();
+        main.push_viewport(ViewportPrimitive::new(viewport, BACKGROUND, content));
+        solid_main.push_viewport(ViewportPrimitive::new(viewport, BACKGROUND, solid_content));
+
+        let image = r
+            .render(&main, CANVAS, scale, BACKGROUND, None)
+            .expect("render");
+        let stats = r.last_frame_stats();
+        assert_eq!(stats.effects_skipped, 0, "{name}: không gradient nào lùi");
+        r.render(&solid_main, CANVAS, scale, BACKGROUND, None)
+            .expect("render");
+        let solid_bytes = r.last_frame_stats().instance_bytes;
+        let paint_bytes: u64 = cases.iter().map(|c| c.paint_bytes).sum();
+        assert_eq!(
+            stats.instance_bytes - solid_bytes,
+            paint_bytes,
+            "{name}: byte paint (dedupe theo Arc và theo bảng stop)"
+        );
+
+        let layer_y = (viewport.origin.y * scale).round() as u32;
+        let mut bad = Vec::new();
+        let mut first_bad_case = None;
+        for case in &cases {
+            let y = if tile_of(case.index).1 { layer_y } else { 0 };
+            let found = check_case(&image, case, scale, y, &mut tally, 8 - bad.len().min(8));
+            if !found.is_empty() && first_bad_case.is_none() {
+                first_bad_case = Some(case);
+            }
+            bad.extend(found);
+        }
+        if let Some(case) = first_bad_case {
+            panic!(
+                "seed {SEED:#x} scale {name}: pixel lệch quá {TOLERANCE}/255: {bad:?}; ca đầu tiên lệch: \
+                 {case:#?}"
+            );
+        }
+    }
+    let total = tally.compared + tally.excluded;
+    eprintln!(
+        "MEASURED random gradients: seed {SEED:#x}, {} ca, {shapes} hình ({far} ca xa, {shared} ca dùng chung \
+         gradient, {translucent} ca gradient trong suốt chồng), {} pixel so ({} có gradient), {} loại (gần \
+         điểm gián đoạn), {} ngoài |t| <= 9, lệch tối đa {}/255, {:.1} s",
+        CASES_PER_SCALE * SCALES.len(),
+        tally.compared,
+        tally.compared_painted,
+        tally.excluded,
+        tally.outside,
+        tally.worst,
+        started.elapsed().as_secs_f64()
+    );
+    assert!(
+        tally.excluded * 100 < total,
+        "loại {}/{total} pixel, phải < 1 %",
+        tally.excluded
+    );
+    assert!(
+        tally.compared_painted >= 400_000,
+        "quá ít pixel gradient được so: {}",
+        tally.compared_painted
+    );
+}
