@@ -1,13 +1,17 @@
-//! Ảnh mốc M-V1 của bóng (WP-SHADOW): lưới thẻ có bóng ngoài/bóng trong ở nhiều σ, bo góc, spread, offset,
-//! màu, thẻ gradient, trên nền sáng và nền tối, vẽ không cần cửa sổ ra PNG ở 1×, 1,25×, 1,5× và 2×.
+//! Ảnh mốc M-V1 của bóng (WP-SHADOW): lưới thẻ gradient có bóng ngoài/bóng trong ở nhiều σ, bo góc, spread,
+//! offset, màu, trên nền sáng và nền tối, vẽ không cần cửa sổ ra PNG ở 1×, 1,25×, 1,5× và 2×.
 //!
-//! `cargo run --release --example fx_gallery -- [--software] [--out <thư mục>]` (mặc định thư mục hiện tại)
-//! ghi `fx_gallery_{light,dark}_{1x,1_25x,1_5x,2x}.png` và in cỡ ảnh, cỡ tệp, adapter.
+//! `cargo run --release --example fx_gallery -- [--software] [--out DIR]` (mặc định thư mục hiện tại; tạo `DIR`
+//! nếu chưa có) ghi `fx_gallery_{light,dark}_{1x,1_25x,1_5x,2x}.png` và in cỡ ảnh, cỡ tệp, adapter.
+//!
+//! Mọi thẻ tô gradient tuyến tính (kế hoạch M-V1: "lưới thẻ gradient"): thẻ thường dùng gradient dịu của nền
+//! (sáng: trắng → xanh xám nhạt; tối: xám sáng → xám đậm, chéo từ góc trên trái) để bóng vẫn dễ nhìn; thẻ cuối
+//! hàng 3 dùng gradient cam → tím đậm màu.
 //!
 //! Bố cục (mỗi nền một ảnh, 5 cột × 4 hàng thẻ 64 × 40 dp):
 //! - hàng 1, bóng ngoài, bo góc 10 dp: σ 0 (offset 3, 3 dp: bóng sắc), 1, 3, 6, 12 dp (offset 0, 3 dp);
 //! - hàng 2, bóng trong, cùng σ (σ 0: offset 2, 2 dp);
-//! - hàng 3, bo góc với bóng ngoài σ 6 dp: bán kính 0, 4, 10, 20 dp (nửa cạnh ngắn) và thẻ gradient;
+//! - hàng 3, bo góc với bóng ngoài σ 6 dp: bán kính 0, 4, 10, 20 dp (nửa cạnh ngắn) và thẻ gradient đậm màu;
 //! - hàng 4: spread +6 dp (σ 4), spread −6 dp (σ 8), offset 8, 8 dp (σ 2), bóng màu (quầng xanh σ 10,
 //!   spread 2), bóng ngoài + bóng trong trên cùng thẻ.
 //!
@@ -28,7 +32,9 @@ const SCALES: [(f32, &str); 4] = [(1.0, "1x"), (1.25, "1_25x"), (1.5, "1_5x"), (
 struct Theme {
     name: &'static str,
     background: Color,
+    /// Màu đầu và cuối của gradient thẻ (màu đầu cũng là `fill` dự phòng).
     card: Color,
+    card_end: Color,
     shade: Color,
 }
 
@@ -37,12 +43,14 @@ const THEMES: [Theme; 2] = [
         name: "light",
         background: Color::rgb(0.94, 0.95, 0.96),
         card: Color::rgb(1.0, 1.0, 1.0),
+        card_end: Color::rgb(0.86, 0.9, 0.97),
         shade: Color::new(0.0, 0.0, 0.0, 0.35),
     },
     Theme {
         name: "dark",
         background: Color::rgb(0.11, 0.12, 0.14),
-        card: Color::rgb(0.2, 0.21, 0.24),
+        card: Color::rgb(0.27, 0.29, 0.34),
+        card_end: Color::rgb(0.17, 0.18, 0.21),
         shade: Color::new(0.0, 0.0, 0.0, 0.7),
     },
 ];
@@ -54,27 +62,22 @@ fn canvas() -> Size {
     )
 }
 
-/// Thẻ ở ô `(col, row)`, cạnh `size` (căn giữa ô).
-fn card(col: usize, row: usize, size: Size, fill: Color) -> RectPrimitive {
-    let x = GAP + col as f32 * (CARD.width + GAP) + 0.5 * (CARD.width - size.width);
-    let y = GAP + row as f32 * (CARD.height + GAP) + 0.5 * (CARD.height - size.height);
-    RectPrimitive::new(Rect::new(Point::new(x, y), size), fill)
-}
-
-fn gradient(shape: &RectPrimitive) -> Result<Paint, String> {
-    let o = shape.rect.origin;
-    let stops = vec![
-        GradientStop::new(0.0, Color::rgb(0.98, 0.55, 0.25)),
-        GradientStop::new(1.0, Color::rgb(0.35, 0.3, 0.95)),
-    ];
-    LinearGradient::new(
+/// Thẻ ở ô `(col, row)` (cỡ `CARD`) tô gradient chéo `from` → `to` từ góc trên trái tới góc dưới phải.
+fn card(col: usize, row: usize, from: Color, to: Color) -> Result<RectPrimitive, String> {
+    let o = Point::new(
+        GAP + col as f32 * (CARD.width + GAP),
+        GAP + row as f32 * (CARD.height + GAP),
+    );
+    let stops = vec![GradientStop::new(0.0, from), GradientStop::new(1.0, to)];
+    let paint = LinearGradient::new(
         o,
         Point::new(o.x + CARD.width, o.y + CARD.height),
         stops,
         Spread::Clamp,
     )
     .map(Paint::Linear)
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    Ok(RectPrimitive::new(Rect::new(o, CARD), from).with_paint(paint))
 }
 
 fn scene(theme: &Theme) -> Result<DisplayList, String> {
@@ -82,34 +85,35 @@ fn scene(theme: &Theme) -> Result<DisplayList, String> {
     let shade = |offset: (f32, f32), sigma: f32| {
         BoxShadow::new(Point::new(offset.0, offset.1), sigma, theme.shade)
     };
+    let themed = |col: usize, row: usize| card(col, row, theme.card, theme.card_end);
     for (col, sigma) in [0.0, 1.0, 3.0, 6.0, 12.0].into_iter().enumerate() {
         let offset = if sigma == 0.0 { (3.0, 3.0) } else { (0.0, 3.0) };
         list.push_rect(
-            card(col, 0, CARD, theme.card)
+            themed(col, 0)?
                 .rounded(10.0)
                 .with_shadow(shade(offset, sigma)),
         );
         let offset = if sigma == 0.0 { (2.0, 2.0) } else { (0.0, 2.0) };
         list.push_rect(
-            card(col, 1, CARD, theme.card)
+            themed(col, 1)?
                 .rounded(10.0)
                 .with_inner_shadow(shade(offset, sigma)),
         );
     }
     for (col, radius) in [0.0, 4.0, 10.0, 20.0].into_iter().enumerate() {
         list.push_rect(
-            card(col, 2, CARD, theme.card)
+            themed(col, 2)?
                 .rounded(radius)
                 .with_shadow(shade((0.0, 3.0), 6.0)),
         );
     }
-    let painted = card(4, 2, CARD, theme.card).rounded(10.0);
-    let paint = gradient(&painted)?;
-    list.push_rect(
-        painted
-            .with_paint(paint)
-            .with_shadow(shade((0.0, 3.0), 6.0)),
-    );
+    let vivid = card(
+        4,
+        2,
+        Color::rgb(0.98, 0.55, 0.25),
+        Color::rgb(0.35, 0.3, 0.95),
+    )?;
+    list.push_rect(vivid.rounded(10.0).with_shadow(shade((0.0, 3.0), 6.0)));
     let variants = [
         shade((0.0, 0.0), 4.0).with_spread(6.0),
         shade((0.0, 6.0), 8.0).with_spread(-6.0),
@@ -118,10 +122,10 @@ fn scene(theme: &Theme) -> Result<DisplayList, String> {
             .with_spread(2.0),
     ];
     for (col, s) in variants.into_iter().enumerate() {
-        list.push_rect(card(col, 3, CARD, theme.card).rounded(10.0).with_shadow(s));
+        list.push_rect(themed(col, 3)?.rounded(10.0).with_shadow(s));
     }
     list.push_rect(
-        card(4, 3, CARD, theme.card)
+        themed(4, 3)?
             .rounded(10.0)
             .with_shadow(shade((0.0, 4.0), 8.0))
             .with_inner_shadow(BoxShadow::new(
@@ -144,6 +148,7 @@ fn main() -> Result<(), String> {
             other => return Err(format!("đối số lạ: {other}")),
         }
     }
+    std::fs::create_dir_all(&out).map_err(|e| format!("không tạo được thư mục {out}: {e}"))?;
     let mut renderer =
         OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(software))
             .map_err(|e| e.to_string())?;
