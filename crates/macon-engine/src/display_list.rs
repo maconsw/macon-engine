@@ -8,8 +8,10 @@
 //! khoá, dùng lại được giữa các khung; vẽ y như nội dung đặt tại chỗ). Glyph màu bitmap/COLR v0 (emoji CBDT, sbix)
 //! được vẽ bằng atlas RGBA; COLR v1 và SVG KHÔNG vẽ được (không vẽ, được đếm trong
 //! `Diagnostics::glyphs_unsupported`). Hình chữ nhật tô được gradient tuyến tính/xuyên tâm
-//! ([`RectPrimitive::with_paint`]). CHƯA hỗ trợ: ảnh/texture của ứng dụng, đường (path), gradient cho
-//! chữ hay viền, đổ bóng, clip bo góc/path, blur, độ trong suốt cho cả nhóm, vẽ wgpu thô. Viewport lồng trong viewport bị bỏ qua
+//! ([`RectPrimitive::with_paint`]) và mang một bóng ngoài, một bóng trong giải tích
+//! ([`RectPrimitive::with_shadow`], [`RectPrimitive::with_inner_shadow`]). CHƯA hỗ trợ: ảnh/texture của ứng
+//! dụng, đường (path), gradient cho chữ hay viền, bóng cho chữ hay path, clip bo góc/path, blur, độ trong
+//! suốt cho cả nhóm, vẽ wgpu thô. Viewport lồng trong viewport bị bỏ qua
 //! (chỉ một tầng) và được đếm ở `Diagnostics::viewports_skipped`. Thứ tự vẽ là thứ tự thêm vào list.
 //! Độ sâu lồng (segment, nhóm clip, viewport tính chung) bị kẹp lúc dựng ở [`MAX_SEGMENT_DEPTH`].
 //!
