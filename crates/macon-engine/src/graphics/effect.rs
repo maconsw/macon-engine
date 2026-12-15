@@ -19,8 +19,10 @@ pub const MAX_EFFECT_SIGMA_DP: f32 = 64.0;
 ///
 /// Ở ngưỡng, ảnh **nhảy**: dưới ngưỡng là mặt nạ hộp 1 px `clamp(0,5 − d)`, từ ngưỡng trở lên là Gaussian
 /// của mặt nạ liên tục. Ở pixel có tâm cách mép `0,25` px về phía trong, mặt nạ cho `0,75` còn Gaussian
-/// σ = 0,25 px cho `Φ(1) ≈ 0,841` (ước lượng tay ≈ 23/255). Số đo (test `sigma_threshold_jump_is_measured` của
-/// `gpu::shadow`, σ 0,24 → 0,26 px, bóng đen đặc): `0,750 → 0,832`, lệch `0,082` (≈ 21/255) ở pixel mép.
+/// σ = 0,25 px cho `Φ(1) ≈ 0,841` (ước lượng tay ≈ 23/255). Kết quả của MÔ HÌNH CPU của shader (test
+/// `sigma_threshold_jump_is_measured` của `gpu::shadow`, σ 0,24 → 0,26 px, bóng đen đặc, độ phủ tuyến tính):
+/// `0,750 → 0,832`, lệch `0,082` (≈ 21/255) ở pixel mép. Trên GPU, test chỉ kiểm mỗi bên khớp tham chiếu CPU và
+/// pixel mép có đổi; chưa đo độ lớn bước nhảy trên GPU.
 pub(crate) const SIGMA_IDENTITY_PX: f32 = 0.25;
 
 /// Bóng giải tích của hình chữ nhật (bo góc) theo ngữ nghĩa CSS `box-shadow`: tính trong shader, không

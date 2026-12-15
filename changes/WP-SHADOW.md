@@ -480,7 +480,7 @@ Golden GPU (lavapipe, bốn scale, `src/offscreen/shadow_tests.rs`), lệch tố
 | Ngưỡng σ 0,24 / 0,26 px (mỗi bên so mô hình của nó) | 0/255; 1/255 | 3/255 |
 
 ### 10.3 Ngưỡng `SIGMA_IDENTITY_PX` (P-5)
-Hằng `pub(crate)` = 0,25 px. Bước nhảy đo được (mô hình CPU, pixel có tâm cách mép 0,25 px về phía trong, đen đặc): 0,750
+Hằng `pub(crate)` = 0,25 px. Bước nhảy theo MÔ HÌNH CPU (không phải số đo GPU; pixel có tâm cách mép 0,25 px về phía trong, đen đặc): 0,750
 → 0,832, lệch 0,082 (20,9/255; ước lượng tay của kế hoạch là ≈ 23/255). Trên GPU, pixel (30, 20) của golden ngưỡng (nền
 xám, alpha 1): `[73, 80, 87]` → `[59, 66, 72]`.
 

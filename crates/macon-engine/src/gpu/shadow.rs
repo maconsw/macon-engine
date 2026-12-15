@@ -28,7 +28,7 @@
 //! (khối lượng `<= Φ(−4)` mỗi phía). `Φ` dùng `erf` hữu tỉ Abramowitz–Stegun 7.1.28 (sai số `<= 3·10⁻⁷`),
 //! chỉ `+ − × ÷ sqrt`: không `exp`, `sin`, `cos` (WGSL chỉ hứa `sin`/`cos` sai số `2⁻¹¹`).
 //!
-//! # Sai số đã đo
+//! # Sai số đã đo (mô hình CPU)
 //! `SEGMENTS` chọn bằng đo (test `segment_count_is_the_smallest_that_meets_the_budget`): mô hình `f64` lệch
 //! tham chiếu CPU (`graphics::shadow_ref`) dưới 4/255 trên lưới `ρ/σ ∈ [0, 512]`, `σ ∈ [0,25; 256]` px
 //! quanh góc; golden GPU trong `offscreen/shadow_tests.rs`.
