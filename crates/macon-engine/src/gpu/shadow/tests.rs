@@ -1095,7 +1095,7 @@ fn judge(
     } else {
         0.0
     };
-    if !(shadow.color.a > 0.0) {
+    if shadow.color.a.is_nan() || shadow.color.a <= 0.0 {
         return (Verdict::Skip("alpha"), None);
     }
     let sigma_px = sigma_dp * scale;
@@ -1322,7 +1322,7 @@ fn extreme_case(rng: &mut Rng, case: usize) -> RandomCase {
         4 => {
             let sign = |rng: &mut Rng| if rng.below(2) == 0 { 1.0 } else { -1.0 };
             let s = sign(rng) * rng.log_range(1.0, 1e6);
-            let mut aligned = |rng: &mut Rng| (sign(rng) * s + rng.range(-300.0, 300.0)) as f32;
+            let aligned = |rng: &mut Rng| (sign(rng) * s + rng.range(-300.0, 300.0)) as f32;
             let dx = aligned(rng);
             let dy = if rng.below(2) == 0 {
                 aligned(rng)
