@@ -128,6 +128,46 @@ fn device_without_storage_buffers_falls_back_to_fill() {
     assert_eq!(normal.resource_stats().diagnostics.effects_skipped, 0);
 }
 
+/// 4.6 (G-16, phần tất định): khung không có gradient không tạo pipeline gradient, không tạo buffer paint
+/// (mỗi khung đúng một buffer instance cho cả lớp, như trước WP-GRAD) và không đếm lần lùi nào. Đo cấp
+/// phát CPU bằng `dhat` chưa làm (máy đo không có valgrind): `changes/WP-GRAD.md` mục 12.
+#[test]
+fn frames_without_gradients_create_no_paint_resources() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else {
+        return;
+    };
+    let solid = list(&scene(false));
+    for frame in 0..3 {
+        let before = r.resource_stats().buffers_created;
+        r.render(&solid, SIZE, 1.5, BACKGROUND, None)
+            .expect("render");
+        assert_eq!(
+            r.resource_stats().buffers_created - before,
+            1,
+            "khung {frame}: một buffer instance, không buffer paint"
+        );
+    }
+    assert!(
+        !r.gpu.paint_pipeline_created(),
+        "không tạo pipeline gradient"
+    );
+    for reason in [
+        PaintFallback::FrameStopCap,
+        PaintFallback::Budget,
+        PaintFallback::Unsupported,
+    ] {
+        assert_eq!(r.gpu.paint_fallbacks(reason), 0);
+    }
+    assert_eq!(r.resource_stats().diagnostics.effects_skipped, 0);
+    // Đối chứng: cùng bộ vẽ, cùng cảnh có gradient ⇒ thêm buffer instance gradient và buffer paint.
+    let before = r.resource_stats().buffers_created;
+    r.render(&list(&scene(true)), SIZE, 1.5, BACKGROUND, None)
+        .expect("render");
+    assert_eq!(r.resource_stats().buffers_created - before, 3);
+    assert!(r.gpu.paint_pipeline_created());
+}
+
 /// Lý do lùi theo bộ đếm nội bộ, và damage: trần stop và ngân sách đều làm khung coi như có primitive bị
 /// bỏ: damage toàn khung `Dropped` ở khung đó (kể cả khi lặp lại cùng list), `PreviousDropped` ở khung sau.
 /// Lý do trần stop không "tất định theo list" đủ cho damage: xem
