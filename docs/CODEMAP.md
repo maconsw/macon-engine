@@ -215,6 +215,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/gpu/frame.rs`: Kết quả của MỘT khung vẽ, thống nhất cho đường cửa sổ và đường offscreen. Chỉ chứa phép ánh xạ thuần (không gọi GPU) để test trực tiếp; nơi vẽ ở `gpu/surface.rs` và `offscreen.rs`.
   - `src/gpu/frame_timer.rs`: Đo thời gian GPU mỗi lần thử khung KHÔNG CHẶN (ADR 0017 QĐ-15), dùng cho cả cửa sổ lẫn offscreen ở mức `ProfileLevel::GpuTimings`.
   - `src/gpu/instance.rs`: Dữ liệu gửi lên GPU: đổi màu sRGB sang tuyến tính và mã hoá instance (16 f32) của hình chữ nhật.
+  - `src/gpu/limits_probe.rs` (test-only): ĐO-WEBGPU (ADR 0019 mục 8.1, chỉ test): nhu cầu storage buffer của gradient (WP-GRAD) có nằm trong `Limits::default()` của wgpu không, và giới hạn thật của adapter phần mềm.
   - `src/gpu/lock.rs`: Khóa toàn cục tuần tự hoá vòng đời GPU (tạo/dùng/huỷ device) trong một tiến trình.
   - `src/gpu/mod.rs`: (gốc module, mô tả ở trên)
   - `src/gpu/pipeline.rs`: Pipeline render dùng chung: hình chữ nhật, và quad có texture (atlas glyph, viewport).
@@ -231,8 +232,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/gpu/unpremultiply.rs`: Đầu ra cho bề mặt `PostMultiplied` (ADR 0015 QĐ-8, "Surface — alpha mode"): trình ghép tự nhân alpha nên bề mặt phải chứa alpha THẲNG, còn mọi pipeline ghi premultiplied tuyến tính. Khung được vẽ vào một đích trung gian cỡ bề mặt, cùng định dạng (pipeline dựng cho định dạng đó), rồi pass cuối (`unpremultiply.wgsl`) chia RGB cho alpha trong không gian tuyến tính khi chép lên bề mặt. Chỉ bề mặt `PostMultiplied` dùng module này; mode khác vẽ thẳng lên bề mặt như trước.
   - `src/gpu/viewport.rs`: Texture của viewport nhúng: vẽ nội dung vào texture riêng, ghép lên khung như một quad 1:1.
 - API (mục `pub` cấp tệp gốc `src/gpu/mod.rs`):
-  - mod: `damage_tests` L24 (test-only)
-  - `pub use`: `AdmitItem` L42, `Fault` L68 (test-only), `FaultPoint` L68 (test-only), `Gpu` L47, `MAX_FRAME_RETRIES` L60 (test-only), `MAX_PENDING_UPLOAD_BYTES` L68 (test-only), `MUTATION` L62 (test-only), `Mutation` L62 (test-only), `RETRY_AFTER_FRAMES` L62 (test-only), `Renderer` L65, `SCENE_TARGET_NAME` L64 (test-only), `admit_log` L44 (test-only), `admit_probe` L46 (test-only), `arm_fault` L68 (test-only), `checked_target_size` L66, `drawn_outcome` L50, `lock_gpu` L55, `offscreen_result` L50, `presented_attempt_outcome` L53 (test-only), `recovery_after` L60 (test-only), `scene_drop_log` L64 (test-only), `set_destroy_hook` L57 (test-only), `set_lock_hook` L57 (test-only), `set_reserve_first` L64 (test-only), `set_test_blit_tint` L49 (test-only), `surface_attempt_outcome` L53 (test-only), `surface_failure_outcome` L53 (test-only), `test_gpu` L57 (test-only), `test_watchdog` L57 (test-only)
+  - mod: `damage_tests` L25 (test-only)
+  - `pub use`: `AdmitItem` L45, `Fault` L71 (test-only), `FaultPoint` L71 (test-only), `Gpu` L50, `MAX_FRAME_RETRIES` L63 (test-only), `MAX_PENDING_UPLOAD_BYTES` L71 (test-only), `MUTATION` L65 (test-only), `Mutation` L65 (test-only), `RETRY_AFTER_FRAMES` L65 (test-only), `Renderer` L68, `SCENE_TARGET_NAME` L67 (test-only), `admit_log` L47 (test-only), `admit_probe` L49 (test-only), `arm_fault` L71 (test-only), `checked_target_size` L69, `drawn_outcome` L53, `lock_gpu` L58, `offscreen_result` L53, `presented_attempt_outcome` L56 (test-only), `recovery_after` L63 (test-only), `scene_drop_log` L67 (test-only), `set_destroy_hook` L60 (test-only), `set_lock_hook` L60 (test-only), `set_reserve_first` L67 (test-only), `set_test_blit_tint` L52 (test-only), `surface_attempt_outcome` L56 (test-only), `surface_failure_outcome` L56 (test-only), `test_gpu` L60 (test-only), `test_watchdog` L60 (test-only)
 - Phương thức (`impl Type`):
   - `Admit` (`src/gpu/admit.rs:84`): `new` L86, `absent` L92, `room` L114, `admit` L121
   - `BatchPlan` (`src/gpu/batch.rs:41`): `push` L42
@@ -261,7 +262,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `SceneBudget for LedgerOnly` (`src/gpu/retained.rs:344`): `hard_fits`, `reserve`, `release`, `drop_texture`, `evict_idle`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 121
+- Test đơn vị trong module (`#[test]`): 122
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
