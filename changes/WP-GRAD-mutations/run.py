@@ -1,7 +1,9 @@
 """GRAD-b mutation kit (WP-GRAD 4.4), kept in the repo so the patches can be checked against the report.
 
 Run from the root of a COPY of the worktree (e.g. the home1 build dir made by `remote-check.sh`), never from
-the worktree itself: mutants patch files in place.
+the worktree itself: mutants patch files in place. The kit refuses to run in a directory that has `.git` (a
+checkout or worktree). It never deletes anything: cleaning the copy is the launcher's job (`remote-check.sh`
+deletes `target`, old copies are removed by its age sweep).
 
     python3 changes/WP-GRAD-mutations/run.py > mut.log      # run (needs a GPU adapter: lavapipe is fine)
     python3 changes/WP-GRAD-mutations/run.py --report mut.log  # Markdown table from the kit + a run log
@@ -10,12 +12,10 @@ the worktree itself: mutants patch files in place.
 2. Each mutant: patch (literal replace, exactly one match per site), run each PREDICTED oracle test alone
    (`--exact`), record KILLED (test red) / SURVIVED, restore the files.
 3. Print a table; KIT_STATUS=0 only if the base is green and every predicted oracle killed its mutant.
-4. Inside `~/macon-build/` (remote-check copy, outside the repo) delete the copy's sources at the end.
 
 Predictions are written below BEFORE the run (the `oracles` list of each mutant).
 """
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -194,6 +194,10 @@ def run(label, oracle):
 
 def main():
     sys.stdout.reconfigure(line_buffering=True)
+    if os.path.exists(".git"):
+        print("REFUSED: .git here; run the kit from a copy of the tree (see the module doc)")
+        print("KIT_STATUS=1")
+        return 1
     status = 0
     print("=== BASE")
     for oracle in ALL_ORACLES:
@@ -293,13 +297,4 @@ if __name__ == "__main__":
         sys.stdout.reconfigure(encoding="utf-8")
         sys.stdout.write(report(sys.argv[2]))
         sys.exit(0)
-    rc = main()
-    # Bản sao trên home1 nằm ngoài repo: xoá mã nguồn sau lượt (target do remote-check xoá).
-    here = os.getcwd()
-    if "/macon-build/" in here:
-        for entry in os.listdir(here):
-            if entry != "target":
-                p = os.path.join(here, entry)
-                shutil.rmtree(p) if os.path.isdir(p) else os.remove(p)
-        print("COPY_SOURCES_DELETED", here)
-    sys.exit(rc)
+    sys.exit(main())
