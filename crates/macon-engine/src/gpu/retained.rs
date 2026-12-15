@@ -211,6 +211,14 @@ impl Retained {
             memory.note_direct_no_budget();
         }
         self.sync_texture(device);
+        #[cfg(test)]
+        select_log::push(select_log::Entry {
+            path: decision.path,
+            reason: decision.reason,
+            copy: decision.copy,
+            state: self.state(),
+            texture: self.texture.is_some(),
+        });
         decision
     }
 
@@ -446,6 +454,50 @@ pub(crate) mod drop_log {
         LOG.with(|l| {
             if let Some(log) = l.borrow_mut().as_mut() {
                 log.push(op);
+            }
+        });
+    }
+}
+
+/// Nhật ký bộ chọn của luồng này (chỉ test; Codex ed3a-r5): mỗi lần [`Retained::select`] ghi quyết định và
+/// trạng thái `R` ngay sau đó (sau cả lúc tạo texture nếu vừa cấp). Cho test biết bộ chọn ĐÃ chạy và chọn
+/// gì, kể cả khi lần vẽ panic về sau (vd. trong wgpu khi encode trên device đã huỷ, issue #128).
+#[cfg(test)]
+pub(crate) mod select_log {
+    use std::cell::RefCell;
+
+    use crate::profile::{DirectReason, RenderPath, SceneTargetState};
+
+    /// Một lần chọn đường.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) struct Entry {
+        pub(crate) path: RenderPath,
+        pub(crate) reason: Option<DirectReason>,
+        pub(crate) copy: bool,
+        /// Trạng thái `R` ngay sau bộ chọn.
+        pub(crate) state: SceneTargetState,
+        /// Có texture `R` ngay sau bộ chọn không.
+        pub(crate) texture: bool,
+    }
+
+    thread_local! {
+        static LOG: RefCell<Option<Vec<Entry>>> = const { RefCell::new(None) };
+    }
+
+    /// Bắt đầu ghi (xoá nhật ký cũ) trên luồng này.
+    pub(crate) fn start() {
+        LOG.with(|l| *l.borrow_mut() = Some(Vec::new()));
+    }
+
+    /// Dừng ghi và trả nhật ký.
+    pub(crate) fn take() -> Vec<Entry> {
+        LOG.with(|l| l.borrow_mut().take()).unwrap_or_default()
+    }
+
+    pub(super) fn push(entry: Entry) {
+        LOG.with(|l| {
+            if let Some(log) = l.borrow_mut().as_mut() {
+                log.push(entry);
             }
         });
     }

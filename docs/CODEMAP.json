@@ -1299,7 +1299,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 73,
+          "line": 76,
           "name": "Fault",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1307,7 +1307,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 73,
+          "line": 76,
           "name": "FaultPoint",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1331,7 +1331,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 73,
+          "line": 76,
           "name": "MAX_PENDING_UPLOAD_BYTES",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1363,7 +1363,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 70,
+          "line": 73,
           "name": "Renderer",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1371,7 +1371,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 69,
+          "line": 70,
           "name": "SCENE_TARGET_NAME",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1395,7 +1395,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 73,
+          "line": 76,
           "name": "arm_fault",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1403,7 +1403,7 @@
         {
           "class": "production",
           "kind": "use",
-          "line": 71,
+          "line": 74,
           "name": "checked_target_size",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -1459,8 +1459,16 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 69,
+          "line": 70,
           "name": "scene_drop_log",
+          "path": "src/gpu/mod.rs",
+          "vis": "pub(crate)"
+        },
+        {
+          "class": "test-only",
+          "kind": "use",
+          "line": 70,
+          "name": "scene_select_log",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
         },
@@ -1483,7 +1491,7 @@
         {
           "class": "test-only",
           "kind": "use",
-          "line": 69,
+          "line": 71,
           "name": "set_reserve_first",
           "path": "src/gpu/mod.rs",
           "vis": "pub(crate)"
@@ -2175,43 +2183,43 @@
             },
             {
               "class": "production",
-              "line": 218,
+              "line": 226,
               "name": "record",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 224,
+              "line": 232,
               "name": "settle_pending",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 238,
+              "line": 246,
               "name": "end_attempt",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 249,
+              "line": 257,
               "name": "view",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 254,
+              "line": 262,
               "name": "copy_to",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 307,
+              "line": 315,
               "name": "ledger_held",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 313,
+              "line": 321,
               "name": "has_texture",
               "vis": "pub(crate)"
             }
@@ -2911,17 +2919,17 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 325,
+          "line": 333,
           "methods": [
             {
               "class": "production",
-              "line": 326,
+              "line": 334,
               "name": "scene_bytes",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 332,
+              "line": 340,
               "name": "shed_scene",
               "vis": ""
             }
@@ -2933,35 +2941,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 340,
+          "line": 348,
           "methods": [
             {
               "class": "production",
-              "line": 341,
+              "line": 349,
               "name": "hard_fits",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 344,
+              "line": 352,
               "name": "reserve",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 347,
+              "line": 355,
               "name": "release",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 348,
+              "line": 356,
               "name": "drop_texture",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 349,
+              "line": 357,
               "name": "evict_idle",
               "vis": ""
             }
@@ -2973,35 +2981,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 361,
+          "line": 369,
           "methods": [
             {
               "class": "production",
-              "line": 362,
+              "line": 370,
               "name": "hard_fits",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 366,
+              "line": 374,
               "name": "reserve",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 379,
+              "line": 387,
               "name": "release",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 395,
+              "line": 403,
               "name": "drop_texture",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 406,
+              "line": 414,
               "name": "evict_idle",
               "vis": ""
             }

@@ -15,6 +15,7 @@ use crate::geometry::{Point, Rect};
 use crate::gpu::AdmitItem;
 use crate::gpu::admit_log::{self, Log, Step};
 use crate::gpu::scene_drop_log::{self, Op as DropOp};
+use crate::gpu::scene_select_log::{self, Entry as SelectEntry};
 use crate::memory::{CacheKind, MemoryPressure};
 use crate::profile::{DirectReason, RenderPath, SceneTargetState};
 use crate::resource::ResourceStats;
@@ -716,15 +717,34 @@ fn retained_device_lost_drops_the_target() {
     device_lost_scenario().unwrap();
 }
 
+/// Đầu thông điệp panic của wgpu 31 khi `render` hợp lệ encode trên device đã huỷ (`util/device.rs`,
+/// `create_buffer_init`: `expect` trên buffer không hợp lệ; issue #128). `Cargo.lock` ghim wgpu nên chuỗi ổn
+/// định; nâng wgpu thì kiểm lại.
+const WGPU_DESTROYED_DEVICE_PANIC: &str =
+    "Failed to get mapped range for buffer created with mapped_at_creation";
+
+/// Thông điệp của một panic đã bắt (`panic!`/`expect` cho `String` hoặc `&str`).
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+        .unwrap_or_else(|| "<payload không phải chuỗi>".to_owned())
+}
+
 /// Codex ed3a-r4 #1, device hỏng THẬT: `device.destroy()` (như `offscreen_texture_device_loss_contract`) gọi
 /// callback mất device của wgpu. Rồi (1) một lần `render` trả lỗi trước khi vẽ (kích thước 0): sự kiện đầu lần
 /// thử thả `R`; (2) một lần `render` hợp lệ: bộ chọn chạy (sau dựng instance) mà không cấp lại `R`. Sau mỗi
 /// lần: Vắng, sổ 0 byte, không texture, `scene_targets_created` không tăng.
 ///
-/// Giới hạn (có sẵn từ trước, cả khi cờ tắt; không thuộc vòng này): `render` hợp lệ trên device đã huỷ PANIC
-/// trong wgpu (`create_buffer_init` của buffer instance ở `encode_layer`, SAU bộ chọn), vì offscreen chưa có
-/// cơ chế báo mất device cho `render` (E4.4). Lần (2) vì vậy chạy trong `catch_unwind` và nhận cả panic lẫn
-/// `Err`; điều được kiểm là `R` sau lần đó.
+/// Giới hạn có sẵn (issue #128, cả khi cờ tắt; không sửa ở WP này): `render` hợp lệ trên device đã huỷ PANIC
+/// trong wgpu (`create_buffer_init` của buffer instance ở `encode_layer`, SAU bộ chọn), vì `render` chưa kiểm
+/// `GpuHealth` (E4.4). Lần (2) chạy trong `catch_unwind` và chấp nhận ĐÚNG MỘT kịch bản (Codex ed3a-r5):
+/// - nhật ký bộ chọn (`gpu::scene_select_log`, ghi trước khi encode) có đúng một lần chọn, là D `Disabled`, `R`
+///   Vắng, không texture; panic hay trả lỗi TRƯỚC bộ chọn để nhật ký rỗng ⇒ đỏ (đột biến `PanicBeforeSelect`);
+/// - rồi panic có thông điệp chứa [`WGPU_DESTROYED_DEVICE_PANIC`]. Panic khác ⇒ đỏ. Không panic (`Ok` hay
+///   `Err`) ⇒ đỏ: hành vi đã khác #128, cập nhật test. Giới hạn: chỉ kiểm thông điệp, không kiểm vị trí panic;
+///   panic cùng thông điệp từ một `create_buffer_init` khác sau bộ chọn cũng được nhận.
 fn destroyed_device_scenario() -> Result<(), String> {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     let Some(mut on) = renderer(true) else {
@@ -774,17 +794,42 @@ fn destroyed_device_scenario() -> Result<(), String> {
         &format!("kích thước 0 sau destroy: {:?}", early.map(|_| ())),
     )?;
     absent(&on, "lần thử trả sớm")?;
+    scene_select_log::start();
     let drawn = catch_unwind(AssertUnwindSafe(|| {
         on.render(&list, size, 1.0, Color::BLACK, None).map(|_| ())
     }));
-    eprintln!(
-        "render hợp lệ sau destroy: {}",
-        match &drawn {
-            Ok(result) => format!("{result:?}"),
-            Err(_) => "panic trong wgpu (có sẵn, xem tài liệu test)".to_owned(),
+    let selected = scene_select_log::take();
+    // Bằng chứng bộ chọn đã chạy trong lần vẽ này (trước panic, nếu có) và không cấp lại `R`.
+    let expected = SelectEntry {
+        path: DIRECT,
+        reason: Some(DirectReason::Disabled),
+        copy: false,
+        state: SceneTargetState::Absent,
+        texture: false,
+    };
+    check(
+        selected == [expected],
+        &format!(
+            "bộ chọn trong lần vẽ hợp lệ sau destroy: {selected:?} (phải đúng một lần, D Disabled, Vắng, \
+             không texture; rỗng = panic/trả lỗi TRƯỚC bộ chọn)"
+        ),
+    )?;
+    match drawn {
+        Err(payload) => {
+            let text = panic_text(&*payload);
+            check(
+                text.contains(WGPU_DESTROYED_DEVICE_PANIC),
+                &format!("panic khác panic wgpu đã biết (issue #128): {text}"),
+            )?;
         }
-    );
-    absent(&on, "lần vẽ hợp lệ")
+        Ok(result) => {
+            return Err(format!(
+                "render hợp lệ sau destroy không panic ({result:?}): hành vi khác issue #128, cập nhật test"
+            ));
+        }
+    }
+    // Trạng thái sau panic: `R` vẫn Vắng, sổ 0 byte, không texture, `scene_targets_created` không tăng.
+    absent(&on, "sau panic của lần vẽ hợp lệ")
 }
 
 #[test]
@@ -895,7 +940,9 @@ fn retained_early_return_handles_frame_events() {
 }
 
 /// Đột biến của vòng r4 trên bộ vẽ thật: cấp lại `R` sau mất device (`ReallocateAfterDeviceLost`) và bỏ xử
-/// lý sự kiện đầu lần thử trước các đường trả sớm (`NoEventsBeforeEarlyReturn`) phải làm kịch bản đỏ.
+/// lý sự kiện đầu lần thử trước các đường trả sớm (`NoEventsBeforeEarlyReturn`) phải làm kịch bản đỏ. Vòng r5:
+/// với device huỷ thật, cả panic giả TRƯỚC bộ chọn (`PanicBeforeSelect`, cùng thông điệp panic wgpu đã biết)
+/// lẫn cấp lại `R` phải bị nhật ký bộ chọn bắt (lỗi nhắc "bộ chọn"), không phải lọt qua nhờ `catch_unwind`.
 #[test]
 fn device_lost_and_early_return_mutations_are_caught_on_the_gpu() {
     use crate::gpu::{MUTATION, Mutation};
@@ -904,21 +951,44 @@ fn device_lost_and_early_return_mutations_are_caught_on_the_gpu() {
         return;
     }
     type Scenario = fn() -> Result<(), String>;
-    let cases: [(Mutation, Scenario); 4] = [
-        (Mutation::ReallocateAfterDeviceLost, device_lost_scenario),
+    // `(đột biến, kịch bản, chuỗi lỗi phải chứa)`; chuỗi rỗng: lỗi nào cũng được.
+    let cases: [(Mutation, Scenario, &str); 5] = [
+        (
+            Mutation::ReallocateAfterDeviceLost,
+            device_lost_scenario,
+            "",
+        ),
         (
             Mutation::ReallocateAfterDeviceLost,
             destroyed_device_scenario,
+            "bộ chọn",
         ),
-        (Mutation::ReallocateAfterDeviceLost, early_return_scenario),
-        (Mutation::NoEventsBeforeEarlyReturn, early_return_scenario),
+        (
+            Mutation::PanicBeforeSelect,
+            destroyed_device_scenario,
+            "bộ chọn",
+        ),
+        (
+            Mutation::ReallocateAfterDeviceLost,
+            early_return_scenario,
+            "",
+        ),
+        (
+            Mutation::NoEventsBeforeEarlyReturn,
+            early_return_scenario,
+            "",
+        ),
     ];
-    for (m, scenario) in cases {
+    for (m, scenario, needle) in cases {
         MUTATION.with(|c| c.set(m));
         let result = scenario();
         MUTATION.with(|c| c.set(Mutation::None));
         let err = result.expect_err(&format!("đột biến {m:?} không bị bắt"));
         eprintln!("{m:?}: {err}");
+        assert!(
+            err.contains(needle),
+            "đột biến {m:?} bị bắt sai chỗ (thiếu {needle:?}): {err}"
+        );
     }
 }
 

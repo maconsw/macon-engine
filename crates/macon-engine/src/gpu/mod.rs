@@ -66,7 +66,10 @@ pub(crate) use retained::policy::{
     MUTATION, Mutation, RETRY_AFTER_FRAMES, mutated as retained_mutated,
 };
 #[cfg(test)]
-pub(crate) use retained::{SCENE_TARGET_NAME, drop_log as scene_drop_log, set_reserve_first};
+pub(crate) use retained::{
+    SCENE_TARGET_NAME, drop_log as scene_drop_log, select_log as scene_select_log,
+    set_reserve_first,
+};
 pub(crate) use surface::Renderer;
 pub(crate) use target::checked_target_size;
 #[cfg(test)]

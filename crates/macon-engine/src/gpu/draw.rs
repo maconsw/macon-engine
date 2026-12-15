@@ -281,6 +281,17 @@ impl Gpu {
     /// instance vừa dựng) vượt `ResourceBudget` thì thả `R`. Mỗi bước dựng đã xin chỗ có tính `R`, nên đây
     /// chỉ là lưới an toàn.
     fn choose_path(&mut self, damage: FrameDamage, live: u64) -> Decision {
+        #[cfg(test)]
+        if self.textures.device_lost()
+            && super::retained::policy::mutated(
+                super::retained::policy::Mutation::PanicBeforeSelect,
+            )
+        {
+            panic!(
+                "Failed to get mapped range for buffer created with mapped_at_creation \
+                 (đột biến PanicBeforeSelect)"
+            );
+        }
         self.admit(Item::Frame, live, Demand::default());
         let rest = self
             .held_without_scene()
