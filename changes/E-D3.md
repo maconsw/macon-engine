@@ -706,3 +706,40 @@ trước khi sổ được trả. Đã xoá `drop_texture_if_absent`; `sync_text
   giữ bộ nhớ tới khi GPU xong việc); "thả" ở đây là huỷ đối tượng `wgpu::Texture` phía CPU.
 - Hậu quả cạnh tranh lúc chạy của thứ tự cũ: không dựng được ca thật (một luồng, khoảng hở nằm giữa hai lời gọi
   liền nhau); sửa vì kế hoạch và bất biến, không vì một lỗi quan sát được.
+
+### 9.10 Quyết định của chủ dự án (2026-12-15) và đóng E-D3a
+
+Quyết định (tóm tắt): (1) `R` được nằm ở module riêng TẠM THỜI, ngoại lệ phải ghi vào ADR 0015 QĐ-7 trước khi
+mở PR; (2) BẮT BUỘC chuyển `R` sang `TargetPool` + `FramePlan` trong WP-RT1, không duy trì hai hệ thống quản lý
+render target; (3) E-D3a chỉ D và F, P và C thuộc E-D3b; (4) ngưỡng tạm 25 % và 4 khung dùng cho offscreen nhưng
+là tham số nội bộ, không phải API cấu hình ổn định; (5) E-D4 benchmark và chốt ngưỡng chính thức trước khi mở
+API damage rendering cho cửa sổ.
+
+**Việc đã làm**
+
+- `599ded0`: merge `origin/main` (`99b8d12`) (CODEMAP xung đột: sinh lại bằng `generate_codemap.py`, `--check` khớp).
+- `33a8a34` ADR 0015: QĐ-7 thêm "Ngoại lệ tạm thời E-D3a" (phạm vi, bắt buộc, cấm, điều kiện đóng = WP-RT1
+  merge); dòng "Cập nhật 2026-12-15" ở đầu, dòng trỏ ở 1.6 bước 6, Lịch sử "sửa 13".
+- `fc54da8` ADR 0017: ghi chú ở QĐ-9.2 (sau gạch "Cho tới khi E-D4 merge"), mục 7.5 hàng E-D3 và E-D4, "Lịch sử
+  sửa". Không đổi quyết định đã duyệt.
+- `ab47d3d` Mã: KHÔNG đổi visibility. Kiểm: `T_PARTIAL_PCT`, `N_LARGE_STREAK`, `K_SCENE`, `RETRY_AFTER_FRAMES` đã
+  `pub(crate)` trong `gpu/retained/policy.rs`, và `gpu` là module riêng (`lib.rs`: `mod gpu;`); API công khai mới
+  (`OffscreenConfig::{retained_target, with_retained_target}`, `RenderPath`, `DirectReason`, `SceneTargetState`,
+  các trường `FrameStats`/`ResourceStats`/`MemoryStats`) không có trường hay phương thức nào đặt ngưỡng. Repo
+  không có quy ước "Experimental"/`#[doc(hidden)]` nào để theo, nên chỉ thêm câu rustdoc ở `with_retained_target`
+  và `DirectReason::LargeDamageStreak` ("tham số nội bộ tạm, không cấu hình được, không thuộc API ổn định") và
+  ghi quyết định ở `//!` của `policy.rs`. Cờ giữ nguyên, mặc định TẮT. Không đổi hành vi.
+- `84cc0cc` `docs/SDK.md` (gạch "Ngưỡng TẠM"), `docs/RELEASE_NOTES.md` (một mệnh đề), mục 2 (A1, A3) và 9.6 ở
+  tài liệu này.
+
+**Lệnh thật** (home1 qua `remote-check.sh`, `touch` worktree trước; cục bộ chỉ `cargo fmt --all`,
+`generate_codemap.py` + `--check`, `check_boundaries.py`, `check_user_docs.py`: đều OK)
+
+| Lượt | Cây | Lệnh | Kết quả |
+|---|---|---|---|
+| `ed3a-owner-gate1` | `84cc0cc` | `cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked && MACON_REQUIRE_GPU=1 cargo test --workspace --locked && python3 tools/check_boundaries.py && python3 -m unittest discover -s tools -p test_*.py && python3 tools/generate_codemap.py --check && python3 tools/check_user_docs.py` | `REMOTE_EXIT=0`; fmt, clippy, doc sạch; lib 772 qua, 0 đỏ, 12 bỏ qua; mọi bộ test khác (tích hợp, doctest) qua, 0 đỏ; boundaries OK; unittest tools 282 OK; codemap khớp; user docs OK |
+
+**Chưa kiểm**
+
+- Không chạy lại số đo (mục 9.5, 9.8): lượt này chỉ đổi tài liệu và rustdoc.
+- Ngoại lệ ở ADR 0015 là chữ theo quyết định của chủ dự án; chủ dự án chưa đọc lại văn bản đã ghi.
