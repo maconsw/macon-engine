@@ -907,21 +907,41 @@ fn shader_model_matches_the_f64_model_on_random_cases() {
 /// 4.1: 2.000 ca ngẫu nhiên (hình không viền, σ `<= 32` px) × ảnh 6 × 6 quanh mép bóng: mô hình `f64`
 /// (`SEGMENTS`) so tham chiếu CPU (`outer_shadow`/`inner_shadow`, màu trắng đục nên giá trị là độ phủ):
 /// `<= 4/255` với hình bo góc, `<= 1/255` với rect sắc (hình bóng/lỗ sắc: tham chiếu là lời giải đóng khi số
-/// đoạn không dùng). Ca mà tham chiếu từ chối (`OutOfDomain`: hình bo góc hẹp hơn bước lưới) không so, đếm.
+/// đoạn không dùng).
+///
+/// Codex shadow-r2 #2: số lượt sinh có trần (`ATTEMPTS`); mỗi lý do loại đếm riêng. Ca bị bỏ phải đúng là ca
+/// mà mô hình `f64` độc lập (`judge`) nói bỏ, ngược lại lỗi ngay (kèm seed, số ca); ca tham chiếu từ chối
+/// (`OutOfDomain`: hình bo góc hẹp hơn bước lưới) không so. Thiếu 2.000 ca sau trần, hay tỉ lệ loại vượt 10 %,
+/// thì lỗi kèm seed, số lượt và từng lý do.
 #[test]
 fn f64_model_matches_the_cpu_reference_on_random_cases() {
     const SEED: u64 = 0x5eed_0019_5ad0_0003;
+    const WANTED: usize = 2_000;
+    const ATTEMPTS: usize = 20_000;
     let mut rng = Rng(SEED);
-    let (mut cases, mut refused) = (0usize, 0usize);
+    let (mut cases, mut skipped, mut refused, mut attempts) = (0usize, 0usize, 0usize, 0usize);
     let (mut worst_round, mut worst_sharp) = (0.0f64, 0.0f64);
-    let mut case = 0usize;
-    while cases < 2_000 {
-        case += 1;
+    for case in 1..=ATTEMPTS {
+        if cases == WANTED {
+            break;
+        }
+        attempts = case;
         let mut c = random_case(&mut rng, case, 32.0);
         c.rect.border = None;
         c.shadow.color = Color::WHITE;
-        if plan_shadow(&c.rect, &c.shadow, c.kind, c.scale).is_none() {
-            continue;
+        let verdict = judge(&c.rect, &c.shadow, c.kind, c.scale).0;
+        let drawn = plan_shadow(&c.rect, &c.shadow, c.kind, c.scale).is_some();
+        match (verdict, drawn) {
+            (Verdict::Skip(_), false) => {
+                skipped += 1;
+                continue;
+            }
+            (Verdict::Draw, true) => {}
+            (verdict, drawn) => panic!(
+                "seed {SEED:#x} ca {case}: mô hình f64 {verdict:?}, plan_shadow vẽ = {drawn}; {:?} {:?} scale {} \
+                 {:?}",
+                c.rect, c.shadow, c.scale, c.kind
+            ),
         }
         let (shape, shadow) = reference_geometry(&c);
         let shadow = if shadow.sigma < f64::from(crate::graphics::effect::SIGMA_IDENTITY_PX) {
@@ -984,7 +1004,17 @@ fn f64_model_matches_the_cpu_reference_on_random_cases() {
         }
     }
     eprintln!(
-        "MEASURED f64 vs CPU-REF: {cases} ca (từ chối {refused}), bo góc {worst_round:.3}/255, sắc {worst_sharp:.3}/255"
+        "MEASURED f64 vs CPU-REF: {cases} ca sau {attempts} lượt (bỏ {skipped}, từ chối {refused}), bo góc \
+         {worst_round:.3}/255, sắc {worst_sharp:.3}/255"
+    );
+    assert_eq!(
+        cases, WANTED,
+        "seed {SEED:#x}: {cases}/{WANTED} ca sau {attempts} lượt (bỏ {skipped}, từ chối {refused})"
+    );
+    assert!(
+        10 * (skipped + refused) <= attempts,
+        "seed {SEED:#x}: loại {} / {attempts} lượt > 10 % (bỏ {skipped}, từ chối {refused})",
+        skipped + refused
     );
 }
 
