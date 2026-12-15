@@ -499,8 +499,10 @@ scale × 4 scale (1; 1,25; 1,5; 2) = 2.000 ca, một `render` mỗi scale: mỗi
 So MỌI pixel của ô (gồm dải khử răng cưa, viền, nền) với tham chiếu CPU dựng lại phép ghép của `paint_rect.wgsl`
 (`shape_color` của `paint.rs`: SDF bo góc, viền trộn premultiplied G-12, màu từ `sample`), dung sai 3/255.
 
-- Miền (rustdoc `RectPrimitive`, mục "Gradient"): 2..32 stop (offset dồn đầu/cuối/rải; hai offset liền kề trùng hoặc
-  cách ≥ 0,05; một phần ba số stop có alpha), `Clamp`/`Repeat`/`Reflect`, tuyến tính và xuyên tâm; nhóm "gần" (70 %):
+- Miền (rustdoc `RectPrimitive`, mục "Gradient"): 2..32 stop (hai offset liền kề trùng hoặc cách ≥ 0,05, bảo đảm theo
+  cấu tạo: `k ≤ 21` offset phân biệt là `k` điểm gốc trên `[0, 1 − (k − 1) · 0,05]`, dồn đầu/cuối/rải, cộng `j · 0,05`;
+  mỗi stop sau lặp offset trước với xác suất 1/5; bất biến kiểm lại trên stop thực tế của mỗi gradient; một phần ba
+  số stop có alpha), `Clamp`/`Repeat`/`Reflect`, tuyến tính và xuyên tâm; nhóm "gần" (70 %):
   gốc cách tâm ô tới `min(200, 6L)` dp, `L` 10..100 (tuyến tính) hay 5..300 (xuyên tâm); nhóm "xa" (30 %): như nhóm 2 của
   rustdoc (`|O|` log-đều `[1e3, 1e20]`, tuyến tính tới `1e19`, `|O| / L` trong `[0,2; 9]`, hướng bất kỳ). Pixel có `t`
   (`f64`) cách điểm gián đoạn dưới `1e-4 · (1 + |t|)` bị loại, pixel có `|t| > 9` không so (cả hai đếm).
@@ -509,10 +511,16 @@ So MỌI pixel của ô (gồm dải khử răng cưa, viền, nền) với tham
   (`Arc::clone`, hay `Paint` chép sang `Arc` mới: cùng bảng stop, cùng hình học), tức dedupe trúng.
 - Byte paint mỗi khung (`instance_bytes` trừ cùng cảnh không gradient) bằng đúng số tính từ dedupe (gradient dùng chung
   không cộng) ở cả 4 khung; `effects_skipped` 0.
-- **Kết quả** (home1, lượt `gradb-t1-1215`, rồi các lượt sau): 2.000 ca, 2.537 hình (579 ca "xa", 329 ca dùng chung
-  gradient, 208 ca gradient trong suốt chồng), 2.536.939 pixel so (986.654 có gradient), 869 loại vì sát điểm gián đoạn
-  (0,034 %), 192 ngoài `|t| <= 9`, **lệch tối đa 2/255**, 4,2 s (debug, llvmpipe; cả test 2.000 ca chạy mọi lần, không
-  có cờ env giảm số ca: dưới ngân sách ~60 s của CI).
+- Mỗi ca phải có mẫu gradient (pixel chạm hình gradient VÀ được so), đếm theo từng ca: ca có 0 mẫu bị bỏ và sinh lại
+  từ cùng luồng seed trước khi vẽ (tối đa 64 lần liền, quá thì lỗi kèm seed, scale, chỉ số ca); khi so, ca có 0 mẫu
+  là lỗi. 2.000 là số ca CÓ mẫu (kiểm `>= 2.000`), cùng ngưỡng tổng cũ (≥ 400.000 pixel có gradient).
+- **Kết quả** (sau sửa Codex gradb-r1, mục 13; lượt cổng `gradb-fix1-gate2-1215`, `--nocapture`): 2.000 ca hợp lệ (ít
+  nhất 72 mẫu gradient mỗi ca; 2 ca sinh lại vì 0 mẫu), 2.523 hình (583 ca "xa", 335 ca dùng chung gradient, 188 ca
+  gradient trong suốt chồng), 2.537.100 pixel so (1.005.454 có gradient), 900 loại vì sát điểm gián đoạn (0,035 %),
+  0 ngoài `|t| <= 9`, **lệch tối đa 2/255**, 10,7 s trong lượt cổng (debug, llvmpipe; cả test 2.000 ca chạy mọi lần,
+  không có cờ env giảm số ca: dưới ngân sách ~60 s của CI). Trước sửa (bộ sinh offset cũ, chưa đếm theo ca; lượt
+  `gradb-t1-1215`): 2.537 hình, 2.536.939 pixel so (986.654 có gradient), 869 loại, 192 ngoài `|t| <= 9`, lệch tối đa
+  2/255, 4,2 s.
 - Khác kế hoạch: một bộ vẽ (phần mềm) thay vì hai (trên home1 và CI cả hai là llvmpipe/lavapipe); nhóm "gần" đặt gốc
   quanh ô (`|O|` tới khoảng 1.000 dp) thay vì `O` trong `[900, 1100]²` của nhóm 1 rustdoc, vì vùng so trên GPU chỉ là
   canvas 600 × 480 dp. Rustdoc và `docs/SDK.md` không đổi (vẫn nêu nhóm 1, 2 theo mô hình CPU, đúng với bằng chứng).
@@ -531,13 +539,18 @@ pixel đổi) được kiểm trực tiếp ở cả hai test.
 
 ### 12.3 Đột biến (4.4)
 
-Bộ `D:\maconsw\pm\tmp\grad-b-mut\run.py` (ngoài repo). Lượt home1 `gradb-mut-1215`: kit chép vào thư mục tạm `.mut/`
-của worktree đúng lúc gửi (xoá ngay sau), chạy trong bản sao `~/macon-build/gradb-mut-1215` trên home1 (ngoài repo; kit
-xoá mã nguồn của bản sao ở cuối lượt, `remote-check` xoá `target`). Cách làm: vá mã nguồn bằng thay chuỗi (mỗi chỗ vá đúng
-một lần khớp), chạy riêng từng oracle DỰ KIẾN (`--exact`, `MACON_REQUIRE_GPU=1`), khôi phục. Oracle dự kiến ghi trong kit
-TRƯỚC khi chạy; lượt nền (14 oracle trên cây gốc) xanh trước. **20/20 đột biến bị bắt, mọi oracle dự kiến đều đỏ**
-(`KIT_STATUS=0`); lý do đỏ đã đọc: lệch ảnh hay khẳng định giá trị, không đột biến nào đỏ vì lỗi biên dịch hay
-validation shader (0 lần "không chạy test").
+Bộ vá: [`WP-GRAD-mutations/run.py`](WP-GRAD-mutations/run.py) (trong repo từ mục 13). Bảng đầy đủ, gồm chuỗi thay thế
+cũ → mới, lệnh `--exact` của từng oracle và kết quả thật của lượt nền và từng lượt đột biến:
+[`WP-GRAD-mutations.md`](WP-GRAD-mutations.md). Cách làm: vá mã nguồn bằng thay chuỗi (mỗi chỗ vá đúng một lần khớp),
+chạy riêng từng oracle DỰ KIẾN (`--exact`, `MACON_REQUIRE_GPU=1`), khôi phục; chạy trong bản sao
+`~/macon-build/<lượt>` trên home1 (ngoài repo; kit xoá mã nguồn của bản sao ở cuối lượt, `remote-check` xoá `target`).
+Oracle dự kiến ghi trong kit TRƯỚC khi chạy; lượt nền xanh trước.
+
+- Lượt đầu `gradb-mut-1215` (kit bản trước, ngoài repo lúc đó; 14 oracle nền): 20/20 đột biến bị bắt, `KIT_STATUS=0`.
+- Lượt lại sau sửa Codex gradb-r1 `gradb-fix1-mut-1215` (cây `f13039d`, kit trong repo, thêm oracle tích hợp
+  `paint::frame_stop_cap_is_exact_for_a_two_stop_gradient` cho D16a và D16b; 15 oracle nền xanh): **20/20 đột biến bị
+  bắt, 46/46 lần chạy oracle dự kiến đều đỏ** (`KIT_STATUS=0`, `REMOTE_EXIT=0`); đỏ vì khẳng định (lệch ảnh hay giá
+  trị), không lần nào đỏ vì lỗi biên dịch hay validation shader, mỗi lần đúng một test chạy.
 
 | # | Đột biến | Oracle dự kiến (đều đỏ) | Ghi chú |
 |---|---|---|---|
@@ -556,8 +569,8 @@ validation shader (0 lần "không chạy test").
 | D13 | xuyên tâm dùng khoảng cách bình phương | golden, ngẫu nhiên | |
 | D14 | khoá dedupe bỏ hình học (header) | `dedupe_needs_the_same_arc…` | tương đương qua API công khai, xem dưới |
 | D15 | lùi vẽ trong suốt thay `fill` | `device_without_storage…`, `gradients_over_the_frame_stop_cap…`, `gradient_over_budget…` | |
-| D16a | trần lệch một, thấp (`>=`: 65.535) | `frame_cap_allows_exactly_the_cap`, `fallback_reasons…`, `gradients_over_the_frame_stop_cap…` | |
-| D16b | trần lệch một, cao (65.537) | `frame_cap_allows_exactly_the_cap` | chỉ test đơn vị, xem dưới |
+| D16a | trần lệch một, thấp (`>=`: 65.535) | `frame_cap_allows_exactly_the_cap`, `fallback_reasons…`, `gradients_over_the_frame_stop_cap…`, `frame_stop_cap_is_exact…` | |
+| D16b | trần lệch một, cao (65.537) | `frame_cap_allows_exactly_the_cap`, `frame_stop_cap_is_exact…` | tích hợp từ mục 13, xem dưới |
 | D17 | viền bị gradient đè ở dải viền (`mix(.., 1.0)`) | ca thêm (ô 7 bo góc + viền), ngẫu nhiên | |
 | D18 | damage: `loose_eq` bỏ `paint` | `stop_only_changes_are_damaged`, `stop_count_and_gradient_presence…` | thêm ngoài kế hoạch |
 | D19 | trần stop không đặt lại đầu khung | `fallback_reasons…`, `gradients_over_the_frame_stop_cap…` | thêm ngoài kế hoạch |
@@ -579,17 +592,21 @@ validation shader (0 lần "không chạy test").
   gradient (`clone`), nên cùng hình học; trong một lớp `scale` không đổi, nên header luôn trùng. Khoá có header hay không
   không đổi gì thấy được; chỉ test đơn vị (cùng `Arc`, khác `scale`) bắt. Giữ hình học trong khoá vẫn đúng (phòng sau này
   có API dựng gradient chung bảng stop).
-- D16b: mọi gradient có ≥ 2 stop, nên với tổng đã đúng bằng trần, gradient kế tiếp đưa tổng lên ≥ 65.538, vượt cả trần
-  lệch một; ảnh và bộ đếm không phân biệt được 65.536 với 65.537. Chỉ test đơn vị `frame_cap_allows_exactly_the_cap`
-  (thêm đúng 1 stop) bắt.
+- D16b: mọi gradient có ≥ 2 stop. Với fixture CŨ (`gradients_over_the_frame_stop_cap…`: tổng đã đúng bằng trần 65.536),
+  gradient kế tiếp đưa tổng lên ≥ 65.538, vượt cả trần lệch một, nên fixture đó không phân biệt 65.536 với 65.537; lượt
+  đầu chỉ test đơn vị `frame_cap_allows_exactly_the_cap` (thêm đúng 1 stop) bắt. Kết luận đó chỉ đúng với fixture ấy
+  (Codex gradb-r1): qua API công khai, tổng 65.535 rồi thêm gradient 2 stop đạt đúng 65.537 và phân biệt được bằng
+  `effects_skipped`. Test tích hợp mới `paint::frame_stop_cap_is_exact_for_a_two_stop_gradient` làm đúng như vậy
+  (2.047 × 32 + 30 + 2 = 65.536 vẽ hết; 2.047 × 32 + 31 + 2 = 65.537 lùi đúng gradient 2 stop cuối, ảnh bằng ảnh
+  `fill`) và bắt cả D16a lẫn D16b ở lượt `gradb-fix1-mut-1215`.
 
 Khác kế hoạch 4.4 ở cách làm: đột biến bằng vá mã nguồn trong bản sao (như grad-r1/r2), KHÔNG thêm móc `cfg(test)` vào
 crate (không đổi mã vẽ); oracle gồm cả test tích hợp `tests/offscreen/paint*.rs`, không chỉ test thư viện.
 
 ### 12.4 Số đo (mục 5; home1, llvmpipe 15.0.7; **lavapipe/llvmpipe không phải số ms của GPU thật**)
 
-Lượt home1 `gradb-perf-1215`, script `D:\maconsw\pm\tmp\grad-b-bench\run.sh` (ngoài repo; chép vào `.bench/run.sh` cùng hai
-cây `git archive` lúc gửi, xoá ngay sau): dựng release ba bản, so ảnh, chờ loadavg, chạy
+Lượt home1 `gradb-perf-1215`, script [`WP-GRAD-perf/run.sh`](WP-GRAD-perf/run.sh) (trong repo từ mục 13; lúc chạy
+chép vào `.bench/run.sh` cùng hai cây `git archive` lúc gửi, xoá ngay sau): dựng release ba bản, so ảnh, chờ loadavg, chạy
 [`E-D3a-fix2-perf/bench.sh`](E-D3a-fix2-perf/bench.sh) nguyên văn (24 vòng, xoay 6 hoán vị, `taskset -c 24-27`,
 `LP_NUM_THREADS=4`, mỗi lần `frame_report overhead --software --rounds 2`), tách số bằng
 [`E-D3a-fix2-perf/parse.py`](E-D3a-fix2-perf/parse.py), rồi `frame_report gradient --software` của A trên cùng lõi.
@@ -671,35 +688,46 @@ buffer paint (test 12.5); **ảnh y hệt**: `examples/screenshot --software` c�
 (`cmp`; sha256 `46b86bb0…`, `5c5ba35c…`, `d8cd69bd…`).
 
 **(b) Chế độ `gradient` mới của `examples/frame_report.rs`** (mức `GpuTimings`, 5 khung khởi động, 200 khung đo; GPU =
-timestamp của khung, CPU = `encode_ns + upload_ns`; ms, llvmpipe 4 luồng):
+timestamp của khung, ghép với khung nguồn theo `GpuSample::attempt_id`; CPU = `encode_ns + upload_ns`; ms; **llvmpipe
+4 luồng: lavapipe/llvmpipe không phải ms GPU thật**). Lượt home1 `gradb-fix1-perf-1215` (sau sửa Codex gradb-r1, mục 13;
+cây `f13039d`): `cargo build --release --locked -p macon-engine --example frame_report && nproc && cat /proc/loadavg &&
+LP_NUM_THREADS=4 taskset -c 24-27 ./target/release/examples/frame_report gradient --software && cat /proc/loadavg`
+(28 lõi; loadavg 1 phút 6,25 lúc bắt đầu, 3,66 lúc cuối: máy có tải khác, lượt này KHÔNG chờ loadavg như (a)).
 
-| cảnh | đích | lượt vẽ | byte instance | GPU p50 | GPU p95 | GPU p99 | CPU p50 | CPU p95 |
-|---|---|---:|---:|---:|---:|---:|---:|---:|
-| 1 hình màu đặc | 1920x1080 | 1 | 64 | 7.023 | 9.186 | 9.813 | 0.051 | 0.070 |
-| 1 gradient tuyến tính 2 stop | 1920x1080 | 1 | 120 | 71.957 | 75.400 | 79.129 | 0.062 | 0.084 |
-| 1 gradient tuyến tính 8 stop | 1920x1080 | 1 | 240 | 86.719 | 90.945 | 95.406 | 0.064 | 0.096 |
-| 1 gradient xuyên tâm 8 stop | 1920x1080 | 1 | 240 | 86.716 | 90.825 | 94.275 | 0.064 | 0.092 |
-| 1.000 hình màu đặc | 1920x1080 | 1 | 64000 | 9.938 | 12.657 | 13.570 | 0.227 | 0.276 |
-| 1.000 hình gradient 8 stop | 1920x1080 | 1 | 240000 | 93.578 | 109.891 | 115.066 | 0.641 | 0.753 |
-| 1.000 hình xen kẽ màu đặc/gradient | 1920x1080 | 976 | 152000 | 77.873 | 90.410 | 93.047 | 1.238 | 1.536 |
-| 1 hình màu đặc | 2560x1440 | 1 | 64 | 12.125 | 13.122 | 14.264 | 0.072 | 0.088 |
-| 1 gradient tuyến tính 2 stop | 2560x1440 | 1 | 120 | 127.554 | 133.717 | 139.462 | 0.096 | 0.118 |
-| 1 gradient tuyến tính 8 stop | 2560x1440 | 1 | 240 | 153.303 | 164.596 | 167.711 | 0.097 | 0.117 |
-| 1 gradient xuyên tâm 8 stop | 2560x1440 | 1 | 240 | 153.740 | 163.227 | 171.699 | 0.096 | 0.123 |
-| 1.000 hình màu đặc | 2560x1440 | 1 | 64000 | 15.849 | 20.347 | 21.296 | 0.252 | 0.308 |
-| 1.000 hình gradient 8 stop | 2560x1440 | 1 | 240000 | 161.993 | 175.750 | 182.768 | 0.692 | 0.802 |
-| 1.000 hình xen kẽ màu đặc/gradient | 2560x1440 | 976 | 152000 | 122.324 | 139.926 | 145.764 | 1.198 | 1.399 |
+| cảnh | đích | lượt vẽ | byte instance | khung lùi | GPU p50 | GPU p95 | GPU p99 | n GPU | CPU p50 | CPU p95 | n CPU |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 hình màu đặc | 1920x1080 | 1 | 64 | 0 | 6.801 | 7.351 | 8.559 | 200 | 0.045 | 0.056 | 200 |
+| 1 gradient tuyến tính 2 stop | 1920x1080 | 1 | 120 | 0 | 71.531 | 75.243 | 79.715 | 200 | 0.060 | 0.081 | 200 |
+| 1 gradient tuyến tính 8 stop | 1920x1080 | 1 | 240 | 0 | 86.298 | 89.703 | 94.044 | 200 | 0.062 | 0.089 | 200 |
+| 1 gradient xuyên tâm 8 stop | 1920x1080 | 1 | 240 | 0 | 86.243 | 92.252 | 100.028 | 200 | 0.062 | 0.087 | 200 |
+| 1.000 hình màu đặc | 1920x1080 | 1 | 64000 | 0 | 10.009 | 13.050 | 13.428 | 200 | 0.225 | 0.266 | 200 |
+| 1.000 hình gradient 8 stop | 1920x1080 | 1 | 240000 | 0 | 93.147 | 110.740 | 118.929 | 200 | 0.633 | 0.764 | 200 |
+| 1.000 hình bàn cờ màu đặc/gradient | 1920x1080 | 976 | 152000 | 0 | 78.142 | 91.935 | 94.630 | 200 | 1.240 | 1.567 | 200 |
+| 1 hình màu đặc | 2560x1440 | 1 | 64 | 0 | 11.981 | 12.802 | 15.301 | 200 | 0.065 | 0.078 | 200 |
+| 1 gradient tuyến tính 2 stop | 2560x1440 | 1 | 120 | 0 | 127.196 | 134.142 | 139.204 | 200 | 0.088 | 0.110 | 200 |
+| 1 gradient tuyến tính 8 stop | 2560x1440 | 1 | 240 | 0 | 153.059 | 160.543 | 164.437 | 200 | 0.088 | 0.105 | 200 |
+| 1 gradient xuyên tâm 8 stop | 2560x1440 | 1 | 240 | 0 | 153.947 | 162.328 | 166.359 | 200 | 0.088 | 0.106 | 200 |
+| 1.000 hình màu đặc | 2560x1440 | 1 | 64000 | 0 | 15.861 | 20.375 | 21.402 | 200 | 0.243 | 0.303 | 200 |
+| 1.000 hình gradient 8 stop | 2560x1440 | 1 | 240000 | 0 | 162.309 | 179.993 | 187.709 | 200 | 0.709 | 0.817 | 200 |
+| 1.000 hình bàn cờ màu đặc/gradient | 2560x1440 | 976 | 152000 | 0 | 123.093 | 141.537 | 146.712 | 200 | 1.206 | 1.359 | 200 |
 
-`lùi` (effects_skipped) 0 ở mọi cảnh; n = 200 mẫu GPU và 200 mẫu CPU mỗi cảnh. Ngân sách mục 5 (1 gradient toàn màn hình
-≤ 0,05 ms 1080p / ≤ 0,08 ms 1440p; 1.000 hình 8 stop ≤ 0,25 / ≤ 0,4 ms) CHỈ nghiệm thu trên GPU thật: **không tuyên bố
-đạt hay không đạt; RTX là nợ #116.** Ghi nhận trên llvmpipe (không suy ra GPU thật): một gradient toàn màn hình tốn
-khoảng 10 lần hình màu đặc cùng cỡ (72 so với 7 ms ở 1080p; 8 stop 87 ms); byte instance khớp mục 9 (1.000 × 8 stop: 64.000
-+ 176.000).
+Mẫu GPU: chỉ mẫu có `attempt_id` thuộc 200 khung đo được tính; 70 mẫu của khung khởi động bị loại (14 cảnh × 5); chương
+trình vẽ thêm tối đa 8 khung không đo nếu chưa có mẫu của khung đo cuối, lượt này cần 0 khung (offscreen đọc ảnh về nên
+mẫu của khung đo cuối đã về ngay trong khung đó); n = 200 mẫu GPU và 200 mẫu CPU mỗi cảnh. `khung lùi` (số khung đo có
+`effects_skipped > 0`, kiểm trên TỪNG khung đo) 0 ở mọi cảnh; chương trình in "Không cảnh nào có khung lùi hay thiếu mẫu
+GPU". Bản trước sửa (lượt `gradb-perf-1215`, gom mọi mẫu trả về và chỉ đọc `effects_skipped` của khung cuối) cho số
+khác −3,2..+0,7 % ở p50 GPU (13/14 cảnh trong ±1,2 %; lệch nhất là 1 hình màu đặc 1080p 7,023 → 6,801 ms; vd. 1
+gradient 2 stop 1080p 71,957 → 71,531 ms), cùng lượt vẽ và byte instance.
+Ngân sách mục 5 (1 gradient toàn màn hình ≤ 0,05 ms 1080p / ≤ 0,08 ms 1440p; 1.000 hình 8 stop ≤ 0,25 / ≤ 0,4 ms) CHỈ
+nghiệm thu trên GPU thật: **không tuyên bố đạt hay không đạt; RTX là nợ #116.** Ghi nhận trên llvmpipe (không suy ra GPU
+thật): một gradient toàn màn hình tốn khoảng 10 lần hình màu đặc cùng cỡ (72 so với 7 ms ở 1080p; 8 stop 86 ms); byte
+instance khớp mục 9 (1.000 × 8 stop: 64.000 + 176.000).
 
-**(c) Cảnh trộn** (lưới 40 × 25, bàn cờ theo thứ tự vẽ): 976 lượt vẽ thay 1 (hai hình liền nhau khác loại gãy lượt; 24 chỗ
-nối hàng cùng loại nên không phải 1.000). Cái giá đo được nằm ở CPU: `encode + upload` p50 1,24 ms (1080p) / 1,20 ms
-(1440p), so với 0,64 / 0,69 ms toàn gradient và 0,23 / 0,25 ms toàn màu đặc (cùng 1.000 hình). GPU của cảnh trộn (77,9 /
-122,3 ms) nằm giữa toàn màu đặc và toàn gradient trên llvmpipe; chi phí lượt vẽ trên GPU thật chưa đo (#116).
+**(c) Cảnh trộn** (lưới 40 × 25 vẽ theo hàng, bàn cờ theo `(cột + hàng) % 2`): 976 lượt vẽ thay 1. Trong một hàng hai
+hình liền nhau khác loại; số cột chẵn nên ô cuối hàng và ô đầu hàng kế cùng loại (24 chỗ nối như vậy), nên thứ tự vẽ có
+975 lần đổi loại, tức 976 lượt vẽ, không phải 1.000. Cái giá đo được nằm ở CPU: `encode + upload` p50 1,24 ms (1080p) /
+1,21 ms (1440p), so với 0,63 / 0,71 ms toàn gradient và 0,23 / 0,24 ms toàn màu đặc (cùng 1.000 hình). GPU của cảnh trộn
+(78,1 / 123,1 ms) nằm giữa toàn màu đặc và toàn gradient trên llvmpipe; chi phí lượt vẽ trên GPU thật chưa đo (#116).
 
 **(d) dhat: không kiểm.** home1 không có valgrind (`which valgrind` không thấy, lượt `gradb-probe-1`). Bằng chứng thay
 thế (tất định, 4.6): 12.5.
@@ -734,3 +762,42 @@ wasm32 với `-D warnings` qua. Các dòng `panicked` và `error[E0639]`/`E0004`
 - "≤ +2 % p50" ở độ phân giải 2 %: sàn nhiễu home1 rộng hơn (12.4 a).
 - Ngẫu nhiên GPU chỉ trên canvas 600 × 480 dp: pixel trong `[0, 4096)²` px với gốc gần (nhóm 1 rustdoc) chỉ ở mô hình CPU;
   stop cách nhau dưới 0,05; scale ngoài 4 scale đã chọn.
+
+## 13. Sửa Codex gradb-r1 (2026-12-15)
+
+Review Codex `gradb-r1` (không chặn: 3 nên sửa, 4 nhỏ, đều mức test/bench/tài liệu). Kiểm từng mục bằng mã trước khi sửa:
+cả 7 mục đúng, không bác bỏ mục nào. Không đổi hành vi engine (`src/` không đổi), không đổi API, `Cargo.toml`/`Cargo.lock`/
+`.github`/ADR. **Commit:** `6363279` Generate random stop offsets with a guaranteed gap · `9c42d2d` Require gradient
+samples in every random case · `f3a50d1` Test the frame stop cap at 65,535 plus two stops · `e22ff13` Fix the
+frame_report mode count and checkerboard note · `89d2859` Match gradient GPU samples to their measured frames ·
+`2ddebd6` Keep the GRAD-b mutation kit in the change notes · `f13039d` Keep the GRAD-b bench script in the change notes ·
+`0407586` Record the GRAD-b mutation table and run log · commit tài liệu này.
+
+| # | Mức | Phát hiện | Sửa |
+|---|---|---|---|
+| 1 | nên sửa | 2.000 ca là số in cố định; chỉ có ngưỡng tổng ≥ 400.000 pixel có gradient, nên một ca có 0 mẫu vẫn được tính | `paint_random.rs`: đếm mẫu gradient (pixel chạm hình gradient VÀ được so) theo TỪNG ca; ca 0 mẫu sinh lại từ cùng luồng seed trước khi vẽ (quá 64 lần liền: lỗi kèm seed, scale, chỉ số ca); lúc so, ca 0 mẫu là lỗi; in và kiểm `>= 2.000` ca hợp lệ (12.1) |
+| 2 | nên sửa | `frame_report gradient` gom mọi mẫu GPU trả về (mẫu trễ có thể của khung khởi động, mẫu khung đo cuối có thể chưa về); cột `lùi` chỉ của khung cuối | ghép mẫu theo `GpuSample::attempt_id` (API có sẵn), chỉ lấy mẫu của 200 khung đo, vẽ thêm tối đa 8 khung không đo để thu mẫu trễ; `khung lùi` đếm trên từng khung đo, in cảnh báo kèm cảnh và số khung nếu có lùi hay thiếu mẫu. Đo lại (b) (12.4) |
+| 3 | nên sửa | bộ vá đột biến ngoài repo, không đối chiếu được | kit vào repo [`WP-GRAD-mutations/run.py`](WP-GRAD-mutations/run.py) (thêm chế độ `--report`), bảng sinh từ log thật [`WP-GRAD-mutations.md`](WP-GRAD-mutations.md); chạy lại trên home1 (12.3) |
+| 4 | nhỏ | `(offsets[i-1] + 0.05).min(1.0)` có thể cho cặp 0,98 → 1,0 và đẩy offset dồn đầu ra khỏi khoảng | sinh `k ≤ 21` offset phân biệt với khoảng cách bảo đảm theo cấu tạo, rồi lặp offset để tạo chuyển cứng; kiểm bất biến trên stop thực tế (12.1) |
+| 5 | nhỏ | kết luận D16b chỉ đúng với fixture bắt đầu ở 65.536 | test tích hợp mới 65.534 + 2 / 65.535 + 2; bắt D16a và D16b; kết luận cũ giới hạn vào fixture cũ (12.3) |
+| 6 | nhỏ | hai đường tuyệt đối theo máy tác giả | thay bằng đường tương đối trong repo; script đo (a) vào repo [`WP-GRAD-perf/run.sh`](WP-GRAD-perf/run.sh) (nguyên văn bản đã chạy) |
+| 7 | nhỏ | "Ba chế độ" nhưng liệt kê bốn; chú thích bàn cờ nói hai hình liền nhau luôn khác loại | "Bốn chế độ"; mô tả bàn cờ theo thứ tự vẽ thật (975 lần đổi loại, 976 lượt vẽ); nhãn cảnh "xen kẽ" đổi thành "bàn cờ" |
+
+**Lượt home1** (mọi lệnh cargo qua `remote-check.sh`, llvmpipe 15.0.7):
+
+- `gradb-fix1-gate2-1215` (cây `f13039d`): lệnh cổng đầy đủ của PM, thêm `-- --nocapture` cho `cargo test` để in số đo
+  (như 12.6): `cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings &&
+  RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked && MACON_REQUIRE_GPU=1 cargo test --workspace
+  --locked -- --nocapture && python3 tools/check_boundaries.py && python3 -m unittest discover -s tools -p test_*.py &&
+  python3 tools/generate_codemap.py --check && python3 tools/check_user_docs.py && RUSTFLAGS="-D warnings" cargo check
+  -p macon-engine --target wasm32-unknown-unknown --locked`. Kết quả: `REMOTE_EXIT=0`; 37 nhóm test 0 failed (thư viện
+  801 passed, 12 ignored; `offscreen` 42 passed, thêm test trần 65.535 + 2; test ngẫu nhiên: số đo 12.1), doctest 17
+  passed; ranh giới OK, 282 test công cụ OK, CODEMAP khớp, `check_user_docs` OK, wasm32 qua. Dòng `error[E0639]`/`E0004`
+  và `panicked` trong log là của doctest `compile_fail` và test `should_panic` (đúng mong đợi). Lượt `gradb-fix1-gate-1215`
+  bị dừng giữa chừng (thời hạn chờ cục bộ quá ngắn), không dùng kết quả.
+- `gradb-fix1-mut-1215` (cây `f13039d`): bộ đột biến, `KIT_STATUS=0` (12.3, bảng đầy đủ ở `WP-GRAD-mutations.md`).
+- `gradb-fix1-perf-1215` (cây `f13039d`): đo (b) lại (12.4).
+
+**Chưa kiểm thêm sau sửa:** như 12.7. Riêng mục 2: offscreen đọc ảnh về trong `render` nên ở lượt này mẫu GPU của mỗi
+khung về ngay trong khung đó (0 khung vẽ thêm); đường mẫu về trễ thật sự (cửa sổ, GPU chậm hơn CPU) của chế độ
+`gradient` chưa chạy, chỉ có logic ghép theo `attempt_id`. Tài liệu này chưa qua lượt cổng (chỉ khác `changes/`).
