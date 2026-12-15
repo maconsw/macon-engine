@@ -634,11 +634,11 @@ dựng kế hoạch ≤ 0,05 ms p95 (home1, release; C-20). Lùi: revert PR (kh�
 | Commit | Nội dung | Cổng của bước (mỗi bước gate đầy đủ trên home1) |
 |---|---|---|
 | b1 `Count frame submits` | `Gpu::submit_frame` là chỗ submit duy nhất của `draw.rs`/`offscreen.rs`/`unpremultiply.rs`/`frame_timer.rs`; `work.submits`; test quét nguồn; test GPU ghi số hôm nay (`1 + M` …) | số `submits` khớp bảng 3.6 cột "Hôm nay": biến suy luận thành số đo |
-| b2 `Draw viewports through the frame plan` | `TargetPool` thay `ViewportPool` (`N_IDLE = 0`, không `T_IDLE`: hành vi cũ), dựng hai pha, `validate`, encode mọi pass vào **một encoder mỗi `draw_frame`**, kế toán instance 3.5 | golden + mọi test GPU xanh không sửa khẳng định; ảnh A/B giống từng byte (mục 6); `viewport_textures_created` bảng (c) **bằng số đo hôm nay**; danh sách test ngân sách đổi (nếu có): từng test, chỉ số, số trước/sau, lý do theo phép tính byte; PM duyệt trước b3; không nới ngân sách (Q-7) |
+| b2 `Draw viewports through the frame plan` | `TargetPool` thay `ViewportPool` (`N_IDLE = 0`, không `T_IDLE`: hành vi cũ), dựng hai pha, `validate`, encode mọi pass vào **một encoder mỗi `draw_frame`**, kế toán instance 3.5 | golden + mọi test GPU xanh không sửa khẳng định, TRỪ các test ngân sách trong danh sách bị ảnh hưởng (xem dưới); ảnh A/B giống từng byte (mục 6); `viewport_textures_created` bảng (c) **bằng số đo hôm nay**; danh sách test ngân sách đổi (nếu có): từng test, chỉ số, số trước/sau, lý do theo phép tính byte; PM duyệt trước b3; chỉ SAU khi PM duyệt từng test thì sửa đúng các khẳng định đã duyệt (không sửa khẳng định khác), rồi TOÀN BỘ test xanh; không nới ngân sách (Q-7) |
 | b3 `Submit each frame once` | offscreen: copy đọc về, resolve timestamp, timer cũ `2·n` query vào cùng encoder; cửa sổ: pass chia alpha, resolve; vẽ lại khi atlas đầy bỏ encoder + `rewind` | `submits = 1` (offscreen mọi mức đo, M ∈ {0, 1, 15, 16, 20}); `passes = 1 + M`; T-1, T-2; T-timer (7.2): khi `set_gpu_timing(true)` trả `true` thì `take_gpu_time_ns()` là `Some(ns)` với `ns > 0`; khi trả `false` thì `take_gpu_time_ns()` là `None` và test in `SKIPPED-CAPABILITY` (có đếm) |
 | b4 `Move the scene target into the target pool` | `R` = `Persistent(Scene)`; `SceneRoom`, `SceneHolder`; xoá `SceneTexture`; pin `R`; `scene_release_pending` | `retained_tests` xanh không sửa khẳng định; B-1; ảnh A/B |
 | b5 `Keep idle targets for two frames` | `IdlePolicy` thành `N_IDLE = 2`, `T_IDLE = 1 s` (nguồn thời gian của host đã nối từ b2, 3.2); câu làm rõ ở tài liệu `ProfileLevel::{Off, Counters}`; `RELEASE_NOTES` (gồm RA-6) | bảng (c) GPU = dòng "Mô hình" (test trong crate, đồng hồ giả); T-idle-first GPU (trong crate) và headless `TimeMode::Virtual` (7.2); `held` ≤ hạn mức |
-| b6 `Report targets created and pinned debt` | ba trường `FrameStats` (hoặc chỉ nội bộ, Q-2), trả nợ cuối khung, `SDK.md` | test trường; D-1 |
+| b6 `Report targets created and pinned debt` | ba trường `FrameStats` công khai (Q-2 đã chốt: thêm ở b6), trả nợ cuối khung, `SDK.md` | test trường; D-1 |
 | b7 `Time frame passes by group` | `PassGroup` trong vòng timestamp | `Scene + Viewport = ns` |
 | b8 `Add the WP-RT1 mutation kit` | `changes/WP-RT1-mutations/run.py` + `test_classify.py` (mẫu SHADOW) | ≥ 12 KILLED, nền PASS |
 | b9 `Add a viewports mode to frame_report` + `Record RT1-b results` | ABBA, số, chưa kiểm | |
@@ -676,7 +676,7 @@ cấu trúc). b3 làm lệch timestamp: tách b3 làm hai (đọc về trước,
 
 ### 7.2 GPU (`llvmpipe` home1, job `gpu-linux`; module con `tests/offscreen/*.rs` hoặc `src/offscreen/*_tests.rs`)
 
-- Toàn bộ golden và test GPU hiện có, không sửa khẳng định (`tests/offscreen.rs`, `paint.rs`, `retained_tests.rs`,
+- Toàn bộ golden và test GPU hiện có, không sửa khẳng định, ngoại lệ duy nhất là các test ngân sách do b2 liệt kê và PM đã duyệt từng test (Q-7; sau đó toàn bộ xanh) (`tests/offscreen.rs`, `paint.rs`, `retained_tests.rs`,
   `headless.rs:335-336` khẳng định `passes`, `frame_counters_are_equal_across_two_runs_of_the_same_scene`).
 - T-viewport: ảnh A/B (mục 6).
 - T-submit: `submits = 1` ở offscreen với M ∈ {0, 1, 15, 16, 20}, mọi mức đo, có và không `R`; vẽ lại khi atlas đầy
@@ -690,9 +690,9 @@ cấu trúc). b3 làm lệch timestamp: tách b3 làm hai (đọc về trước,
   bắt đột biến M-24 (pool đọc `Instant::now` thay nguồn của host: thời gian thật chỉ trôi vài ms).
 - T-atlas: khung có chữ trong viewport và ngoài viewport, atlas gần đầy (cảnh `atlas_flood_scene`, `tests/offscreen.rs:298`)
   ⇒ ảnh bằng ảnh `main` (A/B), `overflowed` như `main`.
-- T-timer: theo khả năng của adapter. Nhánh có `TIMESTAMP_QUERY` (`set_gpu_timing(true)` trả `true`): `GpuTimings`
+- T-timer: theo khả năng của adapter. Hai lần đo TÁCH RIÊNG, không chạy đồng thời: quy tắc loại trừ hiện tại (mã `gpu/context.rs`: vòng profiler chỉ chạy khi timer cũ tắt; `next_timed_pass` trả `None` khi timer cũ bật) GIỮ NGUYÊN ở WP-RT1, không thay đổi nghĩa timer cũ; nếu sau này muốn chạy đồng thời thì là thay đổi riêng có đặc tả và kiểm tương thích. Nhánh có `TIMESTAMP_QUERY` (`set_gpu_timing(true)` trả `true`): lần 1 tắt timer cũ, `GpuTimings`
   với M = 0, 4, 16: mẫu của chính lần thử (`attempt_id`), `gpu_passes_untimed` = `max(0, 1 + M − 16)` (đo hôm nay:
-  0, 0, 1); tổng theo nhóm = `ns`; timer cũ: `take_gpu_time_ns()` là `Some(ns)`, `ns > 0`, và không panic với M = 20
+  0, 0, 1); tổng theo nhóm = `ns`; lần 2 bật timer cũ (và tắt `GpuTimings`): `take_gpu_time_ns()` là `Some(ns)`, `ns > 0`, và không panic với M = 20
   ở **khung đầu** của bộ vẽ (set query lớn dần, RA-12). Nhánh không có (`set_gpu_timing(true)` trả `false`): khẳng
   định `take_gpu_time_ns()` là `None`, `FrameStats::gpu` là `None` ở `GpuTimings`, khung vẫn ra ảnh và `submits = 1`;
   rồi `common::skip_capability(..)` in `SKIPPED-CAPABILITY` (CI đếm riêng, không bao giờ xanh giả ở nhánh có số đo).
