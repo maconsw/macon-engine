@@ -6,8 +6,9 @@ ADR 0018 QĐ-7 và mục 3 (sẵn sàng cho web), ADR 0013 (H1–H5 qua ADR 0015
 dòng WP-RT1 mục 4.2; `changes/E-D3.md`, `changes/WP-GRAD.md`, `changes/WP-SHADOW.md` (làm mẫu cấu trúc). Mốc:
 `origin/main` `b77f1d0` (đã có WP-GRAD, WP-SHADOW, E-D3a). Nhánh `feat/wp-rt1-plan`.
 
-**Trạng thái: KẾ HOẠCH, chờ PM đọc và Codex review. Chưa có mã sản phẩm.** Commit duy nhất có mã là test đo hiện
-trạng `tests/offscreen/rt1_baseline.rs` (mọi test `#[ignore]`, chỉ in dòng `MEASURED`, không khẳng định hành vi).
+**Trạng thái: KẾ HOẠCH, đã sửa theo Codex review r1 và quyết định PM 2026-12-16 (mục 9, 8.2). Chưa có mã sản
+phẩm.** Mã duy nhất là test đo hiện trạng `tests/offscreen/rt1_baseline.rs` (mọi test `#[ignore]`, chỉ in dòng
+`MEASURED`, không khẳng định hành vi).
 Số ghi "đo" có nguồn ở mục 2.3. Số ghi "suy ra từ mã" chưa được đo; số ghi "mô hình" là giá trị mô hình tham chiếu
 của kế hoạch này sẽ cho, chưa chạy.
 
@@ -812,3 +813,14 @@ Giữ nguyên câu hỏi; dòng **PM quyết** là quyết định, kế hoạch
 
 Lệch quy tắc giao việc: quy tắc 4 ghi lệnh gate có `grep` và `--skip offscreen_`; quy tắc cứng khác ghi "gate đầy đủ,
 KHÔNG grep". Lượt đo dùng gate đầy đủ không lọc (chặt hơn), có `MACON_REQUIRE_GPU=1`.
+
+## 9. Lịch sử sửa
+
+| Lượt | Phát hiện | Sửa |
+|---|---|---|
+| Codex r1 (chặn) | `since: now` với `now = None` ở khung đầu: không có mốc bắt đầu rảnh để so `T_IDLE` | 3.2 "Đồng hồ", "`since`", thứ tự bước; bảng 4.2 đủ cặp (trạng thái, sự kiện); P-4, P-10, P-11; C-5; mô hình 4.4 (đồng hồ đứng/lùi, khung đầu); T-idle-first (7.2); M-21–M-26; rà cùng loại 3.11 (RA-1–RA-17, hai lỗi cùng loại sửa thêm: RA-2, RA-12) |
+| Codex r1 | Probe bỏ qua mọi lỗi khởi tạo như "no GPU adapter" | `rt1_baseline.rs`: chỉ bỏ qua `Error::NoAdapter`, lỗi khác panic (như `profiled_renderer`); in tên adapter |
+| Codex r1 | T-timer đòi `take_gpu_time_ns() > 0` không xét khả năng adapter | 7.2 T-timer và cổng b3: kiểm số đo khi có `TIMESTAMP_QUERY`, kiểm nhánh `None` và `SKIPPED-CAPABILITY` khi không |
+| Codex r1 | Dẫn log ngoài repo | 2.3 dẫn `changes/WP-RT1-baseline.md` (lệnh, tên adapter, dòng `MEASURED` nguyên văn); đo lại có in tên adapter |
+| Codex r1 (nhỏ) | Bảng 6 ghi A/B "home1 + CI" trái 7.3 | A/B với `main` chỉ home1; CI: golden và so trong cùng lần chạy |
+| PM 2026-12-16 | Q-1–Q-9 | 8.2; áp vào 3.3, 3.5, 3.7, 3.10, cổng b2/b5/RT1-b, 8.3 |
