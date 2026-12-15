@@ -408,6 +408,19 @@ impl Gpu {
             .saturating_add(self.paint.fallbacks(PaintFallback::Budget))
     }
 
+    /// Số gradient đã vẽ bằng màu lùi vì `reason` (cộng dồn; chỉ test, công khai chỉ có
+    /// `Diagnostics::effects_skipped`).
+    #[cfg(test)]
+    pub(crate) fn paint_fallbacks(&self, reason: PaintFallback) -> u64 {
+        self.paint.fallbacks(reason)
+    }
+
+    /// Pipeline gradient đã được tạo chưa (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn paint_pipeline_created(&self) -> bool {
+        self.paint.pipeline().is_some()
+    }
+
     /// Đặt lại bộ đếm chẩn đoán về `snapshot` (lấy từ `stats().diagnostics`): dùng khi một lần vẽ
     /// bị bỏ để vẽ lại, để cùng một glyph thiếu không bị đếm hai lần.
     pub(crate) fn restore_diagnostics(&mut self, snapshot: Diagnostics) {

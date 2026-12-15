@@ -27,6 +27,24 @@ thread_local! {
     /// Móc test: lần thử kế tiếp trên luồng này coi như error scope báo lỗi (sau khi ảnh đã vẽ), để kiểm
     /// `R` thành Cũ mà không phải gây lỗi GPU thật.
     static FORCE_SCOPE_ERROR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Móc test: bộ vẽ tạo trên luồng này xin device KHÔNG có storage buffer nào (giới hạn thật của device
+    /// thật), để kiểm phương án lùi "device không hỗ trợ" của gradient.
+    static NO_STORAGE_BUFFERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Giới hạn xin khi tạo device: mặc định của wgpu (dưới móc test `NO_STORAGE_BUFFERS`: không storage buffer).
+fn required_limits() -> wgpu::Limits {
+    #[cfg(test)]
+    if NO_STORAGE_BUFFERS.with(std::cell::Cell::get) {
+        return wgpu::Limits {
+            max_storage_buffers_per_shader_stage: 0,
+            max_storage_buffers_in_vertex_stage: 0,
+            max_storage_buffers_in_fragment_stage: 0,
+            max_dynamic_storage_buffers_per_pipeline_layout: 0,
+            ..wgpu::Limits::default()
+        };
+    }
+    wgpu::Limits::default()
 }
 
 /// Giữ `Gpu` và đảm bảo nó bị huỷ khi đang giữ khoá toàn cục.
@@ -229,6 +247,7 @@ impl OffscreenRenderer {
         let timestamps = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             required_features: timestamps,
+            required_limits: required_limits(),
             ..Default::default()
         }))
         .map_err(|e| Error::Device(e.to_string()))?;
@@ -421,6 +440,12 @@ impl OffscreenRenderer {
             .retained
             .set_enabled(enabled)
             .expect("đăng ký cache macon.scene_target");
+    }
+
+    /// Bộ vẽ tạo sau đó trên luồng này xin device không có storage buffer (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn request_no_storage_buffers(enabled: bool) {
+        NO_STORAGE_BUFFERS.with(|f| f.set(enabled));
     }
 
     /// Lần thử kế tiếp trên luồng này coi như error scope báo lỗi (chỉ test).
@@ -813,6 +838,8 @@ fn unpad_rows(padded: &[u8], width: u32, height: u32, padded_bytes_per_row: u32)
     out
 }
 
+#[cfg(test)]
+mod paint_tests;
 #[cfg(test)]
 mod retained_tests;
 #[cfg(test)]
