@@ -11,12 +11,12 @@
 # 3. Chờ loadavg 1 phút < 0,30 (tối đa 30 phút); không đạt thì KHÔNG đo ABBA (ABBA_STATUS=SKIPPED).
 # 4. ABBA ROUNDS vòng (mặc định 24), 6 lần mỗi vòng: vòng chẵn A B B A, vòng lẻ B A A B, hai lần A2 chèn đối
 #    xứng, vị trí xoay theo k = (vòng / 2) mod 3. Mỗi lần `frame_report overhead --software --rounds 2`, taskset
-#    4 lõi cuối, LP_NUM_THREADS=4. Tách số bằng changes/WP-SHADOW-perf/parse.py (--rows: số thô).
+#    4 lõi cuối, LP_NUM_THREADS=4. Tách số bằng changes/WP-SHADOW-perf/parse.py --rounds ROUNDS (--rows: số thô).
 # 5. frame_report shadow (A) trên cùng lõi (số lavapipe, không phải ms GPU thật).
 # Tệp tạm (ảnh, log bench) nằm trong một thư mục riêng của lượt (`mktemp -d`), xoá đúng thư mục đó khi thoát.
-# Mã thoát: bước bắt buộc lỗi thì dừng ngay với mã của bước đó (3 dựng, 4 chụp ảnh, 7 bench, còn lại mã của
-# lệnh lỗi qua `set -e`); chạy hết mà ảnh A/B khác (SCREENSHOTS_SAME=0) thì 5; ABBA bị bỏ qua thì 6. 0 chỉ khi
-# ảnh giống hệt VÀ ABBA đã đo.
+# Mã thoát: bước bắt buộc lỗi thì dừng ngay với mã của bước đó (3 dựng, 4 chụp ảnh, 7 bench, 8 parser báo dữ liệu
+# thiếu/thừa hay bộ đếm khung cuối khác nhau, còn lại mã của lệnh lỗi qua `set -e`); chạy hết mà ảnh A/B khác
+# (SCREENSHOTS_SAME=0) thì 5; ABBA bị bỏ qua thì 6. 0 chỉ khi ảnh giống hệt VÀ ABBA đã đo VÀ parser trả 0.
 set -euo pipefail
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
@@ -83,7 +83,12 @@ if [ "$ok" = 1 ]; then
   echo "BENCH_RC=$rc"
   [ "$rc" = 0 ] || exit 7
   echo "== parse"
-  python3 changes/WP-SHADOW-perf/parse.py "$tmp/bench.log" --rows
+  # `abba=DONE` chỉ sau khi parser trả 0: đủ ROUNDS vòng, đủ sáu lần chạy, đủ số đo và dòng "khung cuối" ở mọi lần,
+  # và bộ đếm khung cuối giống nhau (parse.py: 2 = thiếu/thừa dữ liệu, 1 = bộ đếm khác nhau).
+  prc=0
+  python3 changes/WP-SHADOW-perf/parse.py "$tmp/bench.log" --rounds "$ROUNDS" --rows || prc=$?
+  echo "PARSE_RC=$prc"
+  [ "$prc" = 0 ] || exit 8
   abba=DONE
 else
   echo "LOAD_TOO_HIGH: ABBA skipped"
