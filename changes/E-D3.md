@@ -172,6 +172,7 @@ Vắng ⇒ `held = 0`, `min_bytes = 0`; P/C chỉ khi `R` Hợp lệ TRƯỚC kh
 ```
 b ← khung có pass đọc cảnh (E-D3: luôn false; giữ để WP-SCENE dùng)
 nếu cờ tắt và không b                → D Disabled
+nếu device đã mất (chốt, r4)          → D Disabled   (không chuỗi, không cấp R; mục 9.11)
 a ← kích hoạt toàn khung hoặc mức Off ⇒ 1; b ∧ a > 0 ⇒ 1
 chuỗi_lớn ← a ≥ T_partial ? chuỗi_lớn + 1 : 0          (T_partial = 25 % tạm; so số nguyên: px·100 ≥ 25·w·h)
 nếu chuỗi_lớn ≥ N và không b          → D LargeDamageStreak
@@ -314,9 +315,10 @@ phải dựng tay bản trung gian của nhiều tệp; giữ hai bước mã (m
    ở bộ vẽ cửa sổ và offscreen cờ tắt, trái "cờ tắt y như trước". Nay: đăng ký khi bật; tắt cờ thì khung kế
    bỏ `R`, trả byte rồi hủy đăng ký. Test `retained_flag_off_changes_nothing` kiểm cache vắng mặt và hạn mức
    pool bằng cả hạn mức loại, trước và sau một lần bật/tắt.
-2. **Mất device là sự kiện sườn lên**: phát `DeviceLost` một lần khi `GpuHealth` chuyển sang mất; khung đó
-   cấp lại `R` (trên device đã mất, như mọi tài nguyên khác; bộ vẽ mới tạo lại tất cả). Phát mỗi khung thì
-   `R` bị cấp/bỏ mỗi khung vô ích.
+2. **Mất device là sự kiện sườn lên**: phát `DeviceLost` một lần khi `GpuHealth` chuyển sang mất. ~~Khung đó
+   cấp lại `R` (trên device đã mất).~~ Bị Codex ed3a-r4 bác (trái bảng 4.1: Vắng được GIỮ sau sự kiện); từ r4
+   máy chốt "device mất": `R` không được muốn, khung đó và mọi khung sau đi D `Disabled`, không cấp lại `R`
+   (mục 9.11).
 3. **Atlas đã xoá ở ĐẦU lần vẽ lại không làm `R` Cũ**: chỉ atlas đầy GIỮA khung (glyph thiếu) hoặc
    primitive bị bỏ làm `R` Cũ. Lần chạy đầu `ed3a-r1` đỏ đúng chỗ này (`retained_atlas_retry_reseeds`:
    lần vẽ lại đủ nội dung nhưng bị coi là Cũ); sửa trong `draw_frame`.
@@ -743,3 +745,82 @@ API damage rendering cho cửa sổ.
 
 - Không chạy lại số đo (mục 9.5, 9.8): lượt này chỉ đổi tài liệu và rustdoc.
 - Ngoại lệ ở ADR 0015 là chữ theo quyết định của chủ dự án; chủ dự án chưa đọc lại văn bản đã ghi.
+
+### 9.11 Vòng r5 (Codex ed3a-r4, 2026-12-15)
+
+**Kiểm từng phát hiện bằng mã trước khi sửa** (mã `0344854`)
+
+| # | Phát hiện | Kiểm | Xử lý |
+|---|---|---|---|
+| NÊN 1 | Mất device: thả `R` rồi cùng khung cấp lại | Đúng: `Retained::begin_frame` phát `DeviceLost` (thả `R`) rồi `SceneMachine::select` thấy Vắng và gọi `allocate`; test GPU cũ đòi `scene_targets_created == 2`; mục 9.2 (2) ghi đó là chủ ý, trái bảng 4.1 | Sửa: máy chốt "device mất" |
+| NÊN 2 | Sự kiện đầu khung chỉ ở `draw_frame` | Đúng: `render_locked` có 6 đường trả sớm trước `draw_frame` (thiếu `TextSystem`, kích thước sai, buffer đọc về vượt giới hạn, tràn số byte, `reclaim_textures()?`, thiếu ngân sách), không đường nào xử lý mất device/hạn mức tụt | Sửa bằng cấu trúc |
+| NHỎ 3 | `damage_fraction` "1 khi vẽ toàn khung" | Đúng: `draw_frame` gán `damage_fraction` từ `FrameDamage` (kích hoạt toàn khung hoặc `px_merged`), độc lập với đường; khung không đổi đi F với 0. Thêm: SDK còn ghi "1 ở mức `Off`" nhưng `FrameStats` công bố 0 ở `Off` (`profile.rs`, `counted`) | Sửa tài liệu |
+| NHỎ 4 | "Bỏ `R` trước khi tạo tài nguyên hay bỏ bất kỳ primitive" | Đúng: `admit_with_scene` giữ `R` khi `Fits`, và khi `NoFit` mà `R` không góp vào phần thiếu GPU (chỉ thiếu CPU) | Sửa tài liệu |
+
+**Thiết kế**
+
+- Mất device (lần 5 của lỗi "sự kiện đầu khung/thả `R`"): `SceneMachine` có trường chốt `device_lost`, đặt ở
+  `event(DeviceLost)` (cùng lúc thả `R`). Từ đó `wanted()` sai và `select` trả D `Disabled` trước mọi nhánh
+  (không chuỗi, không `allocate`, không hỏi ngân sách) ở khung đó và mọi khung sau: device của bộ vẽ không hợp
+  lệ lại (bộ vẽ không tạo lại device; tạo bộ vẽ mới). Lý do `Disabled` vì ADR 0017 cố định
+  `DirectReason { Disabled, NoBudget, LargeDamageStreak, Resizing }` (không thêm biến thể); rustdoc
+  `DirectReason::Disabled` nêu thêm "device đã mất". `Retained::lost_seen` bỏ, dùng chốt của máy. Cache
+  `macon.scene_target` giữ đăng ký với 0 byte.
+- Sự kiện đầu lần thử: một hàm, `Gpu::scene_events` → `Retained::frame_events` (chốt lần vẽ chờ, khoá ngân sách,
+  mất device, hạn mức tụt, cờ tắt qua `SceneMachine::drop_if_unwanted`, hủy đăng ký cache khi cờ tắt và Vắng).
+  Gọi ở `OffscreenRenderer::render_attempt` NGAY sau khi quyết `through_scene` và TRƯỚC `render_locked`, nên mọi
+  đường trả sớm của `render_locked` đều chạy sau nó; headless đi qua `render_attempt` nên cũng được. `draw_frame`
+  gọi lại ở đầu mỗi lần vẽ có `R` (lần vẽ lại sau atlas đầy; sự kiện xảy ra giữa chừng), rồi
+  `Retained::begin_frame(size)` chỉ còn cờ + đổi cỡ (cần cỡ khung). Cờ tắt và `R` vắng: không gọi (bộ đếm cờ tắt
+  giữ nguyên). Đường cửa sổ không có `R`. Các điểm vào khác chạm `R` đã xử lý tại chỗ: `attach_memory`
+  (`LedgerChanged`), `fit_memory` (hạn mức), texture của ứng dụng (phép nhận chỗ).
+- Hành vi offscreen khi device mất THẬT (đọc mã + test): `render` không kiểm mất device (RELEASE_NOTES E4.4); lần
+  trả sớm trả lỗi như cũ; lần vẽ hợp lệ trên device đã `destroy()` PANIC trong wgpu
+  (`util/device.rs:72`, `create_buffer_init` của buffer instance ở `encode_layer`, SAU bộ chọn). Có sẵn từ
+  trước, cả khi cờ tắt; không sửa ở vòng này (ngoài phạm vi; ghi ở "Chưa kiểm").
+
+**Kiểm chứng**
+
+- CPU (`gpu/retained/tests.rs`): ca tay `table_device_lost_never_reallocates` (mỗi trạng thái → `DeviceLost` → 4
+  khung cờ bật, ngân sách cấp hết, có đổi cỡ: D `Disabled`, không lời gọi ngân sách, Vắng, sổ 0, `created` đứng
+  yên; phát lại sự kiện không đổi gì) và `table_attempt_events_drop_only_unwanted`. Mô hình 3.000 chuỗi: oracle có
+  chốt `lost`; `DeviceLost` rải bằng luồng ngẫu nhiên riêng (khoảng 30 % chuỗi, ở bước bất kỳ, phát lại 5 %),
+  bước "lần thử trả sớm" (chỉ sự kiện đầu lần thử + cuối lần thử); bất biến độc lập oracle sau MỖI bước: đã mất
+  device ⇒ Vắng, 0 byte, sổ 0, texture 0, `created` bằng lúc mất. Độ phủ: F 86.657, P 4.118, C 3.910, D
+  `Disabled` 70.972, `NoBudget` 17.962, `LargeDamageStreak` 4.447, `Resizing` 6.143, mất device 2.733, khung sau
+  mất device 30.460, lần thử trả sớm 10.302, thả texture 21.698, 240.668 bước kiểm sổ ≥ texture.
+- Đột biến máy trạng thái 18/18 bị bắt (17 cũ + `ReallocateAfterDeviceLost`: seed 4 bước 48, "Decision
+  RetainedFull ≠ Direct Disabled"). Vị trí bắt của đột biến cũ đổi vì chuỗi ngẫu nhiên đổi (bỏ `DeviceLost`
+  khỏi bảng sự kiện thường).
+- GPU (`offscreen/retained_tests.rs`): `retained_device_lost_drops_the_target` (móc `GpuHealth`): 3 khung sau
+  mất device đều D `Disabled`, Vắng, 0 byte, sổ 0, `scene_targets_created` không tăng, ảnh == bộ vẽ cờ tắt.
+  `retained_destroyed_device_never_reallocates` (device hỏng THẬT bằng `device.destroy()`): lần thử kích thước 0
+  thả `R`; lần vẽ hợp lệ (panic wgpu bắt bằng `catch_unwind`) không cấp lại `R`.
+  `retained_early_return_handles_frame_events`: hạn mức tụt + thiếu `TextSystem`, hạn mức tụt + kích thước 0,
+  mất device + thiếu ngân sách CPU (nhánh không qua thang đuổi): mỗi lần đúng một [thả texture, trả byte], Vắng,
+  sổ 0; sau đó khung hợp lệ D `Disabled`, ảnh == D. Đột biến trên GPU 4/4 bị bắt
+  (`device_lost_and_early_return_mutations_are_caught_on_the_gpu`): `ReallocateAfterDeviceLost` ở cả ba kịch bản
+  ("(RetainedFull, None, Valid, 2048)", "created 2 (trước 1)", "(RetainedFull, None, Valid, 262144)"),
+  `NoEventsBeforeEarlyReturn` ("hạn mức tụt + thiếu TextSystem: phải đúng một lần [thả texture, trả byte]: []").
+- Giữ nguyên (đều qua trong cổng): F == D từng byte, 3/3 đột biến nhận chỗ, đột biến thứ tự thả trên GPU, bộ đếm
+  cờ tắt (0 admission, ≤ 1 lần đọc `R`), thứ tự thả texture rồi trả byte.
+
+**Lệnh thật** (home1 qua `remote-check.sh`, `touch` worktree trước mỗi lượt; cục bộ chỉ `cargo fmt --all`,
+`generate_codemap.py` + `--check`, `check_boundaries.py`, `check_user_docs.py`: đều OK)
+
+| Lượt | Cây | Lệnh | Kết quả |
+|---|---|---|---|
+| `ed3a-r4-gate1` | cây làm việc (bản đầu) | cổng đầy đủ (dưới) | `REMOTE_EXIT=101`: clippy `type_complexity` ở test mới; sửa bằng alias `Scenario` |
+| `ed3a-r4-gate2` | như trên + alias | như trên | `REMOTE_EXIT=101`: lib 776 qua, 1 đỏ: `retained_destroyed_device_never_reallocates` panic trong wgpu khi `render` hợp lệ sau `destroy()`; đổi test (trả sớm trước, vẽ hợp lệ trong `catch_unwind`) |
+| `ed3a-r4-gate3` | `bf07158` (mọi tệp y hệt cây của lượt trừ `changes/E-D3.md`) | `cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked && MACON_REQUIRE_GPU=1 cargo test --workspace --locked && python3 tools/check_boundaries.py && python3 -m unittest discover -s tools -p test_*.py && python3 tools/generate_codemap.py --check && python3 tools/check_user_docs.py && MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- --nocapture reference_model every_mutation table_device table_attempt device_lost destroyed_device early_return every_drop` | `REMOTE_EXIT=0`; fmt, clippy, doc sạch; lib 777 qua, 0 đỏ, 12 bỏ qua; mọi bộ test khác qua; boundaries OK; unittest tools 282 OK; codemap khớp; user docs OK; lượt chọn 22 qua |
+| `ed3a-r4-c1` | `d500ef9` | `cargo fmt --check && cargo clippy ... -D warnings && MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked && ... -- --nocapture reference_model every_mutation device_lost` | `REMOTE_EXIT=0`; fmt, clippy sạch; lib 774 qua, 0 đỏ, 12 bỏ qua; lượt chọn 16 qua (`ReallocateAfterDeviceLost` bắt ở seed 4 bước 49 trên cây này) |
+
+**Chưa kiểm**
+
+- `render` hợp lệ trên device đã huỷ thật vẫn PANIC trong wgpu (có sẵn, cả cờ tắt): offscreen chưa trả
+  `Error::Device` cho `render` khi mất device (E4.4). Đề xuất WP riêng: kiểm `GpuHealth` ở đầu `render_attempt`
+  (cùng chỗ `scene_events`) và trả `Error::Device`; không làm ở đây vì đổi hành vi công khai của cờ tắt.
+- Hạn mức tụt trên device thật đã mất, và mất device giữa hai lần vẽ của cùng lần thử (atlas đầy): chỉ đọc mã
+  (`draw_frame` gọi lại `scene_events`), không có test riêng.
+- Đường cửa sổ (E-D4/E-D5) chưa có `R`; khi có, cần gọi `Gpu::scene_events` trước các đường trả sớm của khung
+  cửa sổ.
