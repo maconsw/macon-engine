@@ -3,8 +3,8 @@
 //! do lùi.
 //!
 //! # Bố cục (mảng `u32`, little-endian, số thực là bit của `f32`)
-//! - Header 4 từ. Tuyến tính: `Ax, Ay, t0, 0` với `t = dot(p, A) + t0`; xuyên tâm: `Cx, Cy, inv_r, 0` với
-//!   `t = length(p − C) · inv_r`. `p` là tâm pixel ở pixel vật lý của lớp (`@builtin(position).xy`).
+//! - Header 4 từ. Tuyến tính: `Ax, Ay, t0, k` với `t = (dot(p, A) + t0) · k`; xuyên tâm: `Cx, Cy, s, k`
+//!   với `t = length(p · s − C) · k`. `p` là tâm pixel ở pixel vật lý của lớp (`@builtin(position).xy`).
 //! - Sau header, mỗi stop 5 từ: `offset, r, g, b, a`, màu Linear RGB premultiplied lấy nguyên từ bảng stop
 //!   (cùng số [`LinearGradient::sample`]/[`RadialGradient::sample`] dùng).
 //!
@@ -14,13 +14,24 @@
 //! # Header tính trên CPU bằng `f64`
 //! Tuyến tính: `A = d / (scale · |d|²)`, `t0 = −dot(start, d) / |d|²` (`d = end − start`, dp). `Repeat` và
 //! `Reflect` rút `t0` về một chu kỳ (`mod 1`, `mod 2`) để `f32` giữ đúng pha; `|t0| ≥ 2^53` cho pha 0 như
-//! `sample`. Xuyên tâm: `C = center · scale`, `inv_r = 1 / (radius · scale)`. Mọi số được kẹp để hữu hạn
-//! trong `f32` (`A`, `t0` trong `±2^100`, tâm trong `±2^40`, `inv_r <= 2^80`), nên shader không ra NaN
-//! hay vô cực với `p` trong đích. Miền đã kiểm (sai số ≤ 3/255 so với `sample`): pixel trong 4096 px vật
-//! lý đầu, `|t| <= 9`, gradient dài từ 10 dp (mô hình ngẫu nhiên) và các ô golden. Sai số của `t` tỉ lệ với
-//! độ lớn của các số trung gian `dot(p, A)` và `t0` (không chỉ với `|t|`): gradient rất ngắn đặt xa gốc
-//! toạ độ của lớp lệch nhiều hơn. Ngoài miền màu vẫn hữu hạn, `Clamp` cho đúng màu đầu mút,
-//! `Repeat`/`Reflect` cho một màu của gradient (không hứa đúng pha).
+//! `sample`. Xuyên tâm: `C = center · scale`, `1 / r = 1 / (radius · scale)`.
+//!
+//! Không số nào bị kẹp riêng: kẹp riêng một số (vd. tâm) mà không đổi số liên quan (bán kính) làm sai tỉ
+//! lệ khoảng cách/bán kính, tức sai cả đầu mút của `Clamp`. Thay vào đó mọi số hạng của `t` được chia cho
+//! CÙNG một luỹ thừa của 2 (phép chia chính xác trong `f32`, không đổi bit nào của phần định trị), để mọi
+//! phép trong shader hữu hạn với `|p| <= 2^16`:
+//! - Tuyến tính: `e = max(0, ⌈log2(max(|Ax|, |Ay|) · 2^16 + |t0|)⌉ − 60)`; header là `A · 2^−e`,
+//!   `t0 · 2^−e` và `k = 2^min(e, 64)`.
+//! - Xuyên tâm: `m = max(0, ⌈log2(max(|Cx|, |Cy|, 2^16))⌉ − 60)`, `s = 2^−m` (nhân `p` với `s` là chính
+//!   xác khi `s >= 2^−126`; nhỏ hơn thì `|C| > 2^186` px và phần của `p` không đáng kể); header là `C · s`,
+//!   `s` và `k = min(2^m / r, 2^64)`.
+//!
+//! Với hình học thường (`e = m = 0`) header là `A, t0, 1` và `C, 1, 1 / r`: `t` trong shader trùng từng bit
+//! với công thức không chia. `k` chỉ chạm trần `2^64` khi tuyến tính có `|A| > 2^108` px⁻¹ hay `|t0| > 2^124`,
+//! xuyên tâm có bán kính dưới `2^−64` px hay `|C| / r > 2^124`; khi đó `t` của cả lớp bị co cùng một tỉ lệ
+//! dương: giữ dấu, giữ đường/điểm `t = 0`, nên `Clamp` vẫn đúng đầu mút, trừ ở pixel cách đường/điểm đó dưới
+//! `2^−64` px (dải `|t| < 1` sau khi co hẹp hơn thế). Test `huge_geometry_keeps_the_clamp_end` kiểm vài ca
+//! như vậy. Miền sai số đã kiểm: tài liệu của `RectPrimitive`, mục "Gradient".
 
 use std::collections::HashMap;
 
@@ -36,12 +47,13 @@ pub(super) const HEADER_WORDS: usize = 4;
 /// Từ (`u32`) của một stop.
 pub(super) const STOP_WORDS: usize = 5;
 
-/// Kẹp các số của header tuyến tính để `f32` hữu hạn: `|dot(p, A)| <= 2 · 2^15 · 2^100` và `|t0| <= 2^100`.
-const HEADER_LIMIT: f64 = 1.267_650_600_228_229_4e30; // 2^100
-/// Kẹp toạ độ tâm (pixel) của gradient xuyên tâm.
-const CENTER_LIMIT: f64 = 1_099_511_627_776.0; // 2^40
-/// Kẹp `inv_r`: `|p − C| <= 2^41` nên `t <= 2^121`, hữu hạn trong `f32` (kể cả qua `Repeat`/`Reflect`).
-const INV_RADIUS_LIMIT: f64 = 1.208_925_819_614_629_2e24; // 2^80
+/// Cận của toạ độ pixel `|p|` dùng khi chọn số mũ chia (mọi đích có cạnh `<= 2^16` px).
+const PIXEL_BOUND: f64 = 65_536.0; // 2^16
+/// Sau khi chia, mỗi số hạng của `t` (trước thừa số `k`) có độ lớn `<= 2^60`: tổng, hiệu và bình phương
+/// (`length`) đều hữu hạn trong `f32` (`< 2^128`).
+const TERM_LOG2: i32 = 60;
+/// Trần của thừa số `k`: `|t| < 2^62 · 2^64`, hữu hạn trong `f32` (kể cả qua `Repeat`/`Reflect`).
+const FACTOR_LOG2: i32 = 64;
 /// Từ `|t| >= 2^53` pha của `Repeat`/`Reflect` không còn biểu diễn được (như `gradient::apply_spread`).
 const PHASE_LIMIT: f64 = 9_007_199_254_740_992.0;
 
@@ -117,9 +129,15 @@ fn spread_bits(spread: Spread) -> u32 {
     }
 }
 
-/// `v` kẹp vào `±limit` rồi đổi `f32` (`v` luôn hữu hạn ở đây).
-fn clamped(v: f64, limit: f64) -> f32 {
-    v.clamp(-limit, limit) as f32
+/// Số mũ `n >= 0` nhỏ nhất (tới sai số làm tròn của `log2`, lệch thì `n` lớn hơn một) để
+/// `magnitude · 2^−n <= 2^TERM_LOG2`. `magnitude` hữu hạn, dương.
+fn excess_exponent(magnitude: f64) -> i32 {
+    if magnitude <= 2f64.powi(TERM_LOG2) {
+        0
+    } else {
+        // `magnitude <= 2^400` ở mọi chỗ gọi (toạ độ `f32`, scale `f32` dương), nên ép kiểu không tràn.
+        (magnitude.log2().ceil() as i32 - TERM_LOG2).max(1)
+    }
 }
 
 /// Pha của `t` theo chu kỳ `period` (như `gradient::apply_spread`): `|t| >= 2^53` cho 0.
@@ -139,27 +157,35 @@ fn linear_header(g: &LinearGradient, scale: f64) -> [f32; HEADER_WORDS] {
     let length_squared = dx * dx + dy * dy;
     let t0 = -(sx * dx + sy * dy) / length_squared;
     let t0 = match g.spread() {
-        Spread::Clamp => t0.clamp(-HEADER_LIMIT, HEADER_LIMIT),
+        Spread::Clamp => t0,
         Spread::Repeat => phase(t0, 1.0),
         Spread::Reflect => phase(t0, 2.0),
     };
+    // `scale` và `|d|²` dương (dù dưới chuẩn trong `f32`) nên `per_px > 0` và mọi thương hữu hạn trong `f64`.
     let per_px = scale * length_squared;
+    let (ax, ay) = (dx / per_px, dy / per_px);
+    // Một số mũ cho cả ba số hạng: tỉ lệ giữa chúng (đường `t = 0`, hướng, chu kỳ) giữ nguyên.
+    let e = excess_exponent(ax.abs().max(ay.abs()) * PIXEL_BOUND + t0.abs());
+    let shrink = 2f64.powi(-e);
     [
-        clamped(dx / per_px, HEADER_LIMIT),
-        clamped(dy / per_px, HEADER_LIMIT),
-        t0 as f32,
-        0.0,
+        (ax * shrink) as f32,
+        (ay * shrink) as f32,
+        (t0 * shrink) as f32,
+        2f64.powi(e.min(FACTOR_LOG2)) as f32,
     ]
 }
 
 fn radial_header(g: &RadialGradient, scale: f64) -> [f32; HEADER_WORDS] {
-    let inv_r = (1.0 / (f64::from(g.radius()) * scale)).min(INV_RADIUS_LIMIT);
-    [
-        clamped(f64::from(g.center().x) * scale, CENTER_LIMIT),
-        clamped(f64::from(g.center().y) * scale, CENTER_LIMIT),
-        inv_r as f32,
-        0.0,
-    ]
+    let (cx, cy) = (
+        f64::from(g.center().x) * scale,
+        f64::from(g.center().y) * scale,
+    );
+    let inv_r = 1.0 / (f64::from(g.radius()) * scale);
+    // Tâm và pixel chia cùng `2^m` (bán kính bù vào `k`): tỉ lệ khoảng cách/bán kính giữ nguyên.
+    let m = excess_exponent(cx.abs().max(cy.abs()).max(PIXEL_BOUND));
+    let s = 2f64.powi(-m);
+    let k = (inv_r * 2f64.powi(m)).min(2f64.powi(FACTOR_LOG2));
+    [(cx * s) as f32, (cy * s) as f32, s as f32, k as f32]
 }
 
 /// Quy gradient `paint` về pixel vật lý của lớp (`scale` = pixel/dp, hữu hạn và dương). `None` với
@@ -370,10 +396,10 @@ mod tests {
         let f = |i: u32| f32::from_bits(words[i as usize]);
         let h = header;
         let mut t = if flags & KIND_RADIAL == 0 {
-            p[0] * f(h) + p[1] * f(h + 1) + f(h + 2)
+            (p[0] * f(h) + p[1] * f(h + 1) + f(h + 2)) * f(h + 3)
         } else {
-            let (dx, dy) = (p[0] - f(h), p[1] - f(h + 1));
-            (dx * dx + dy * dy).sqrt() * f(h + 2)
+            let (dx, dy) = (p[0] * f(h + 2) - f(h), p[1] * f(h + 2) - f(h + 1));
+            (dx * dx + dy * dy).sqrt() * f(h + 3)
         };
         t = match (flags >> 1) & 3 {
             0 => t.clamp(0.0, 1.0),
@@ -426,9 +452,10 @@ mod tests {
         let mut layer = PaintLayer::default();
         assert_eq!(layer.push(&encoded), 0);
         assert_eq!(layer.len(), 56);
-        // A = d / (scale · |d|²) = (20, 0) / (2 · 400) = (0,025; 0); t0 = −dot(start, d)/|d|² = −200/400.
+        // A = d / (scale · |d|²) = (20, 0) / (2 · 400) = (0,025; 0); t0 = −dot(start, d)/|d|² = −200/400;
+        // hình học thường nên không chia (k = 1).
         let expected: Vec<u32> = [
-            0.025_f32, 0.0, -0.5, 0.0, // header
+            0.025_f32, 0.0, -0.5, 1.0, // header
             0.0, 1.0, 0.0, 0.0, 1.0, // stop 0: đỏ đặc
             1.0, 0.0, 0.0, 0.5, 0.5, // stop 1: xanh nửa trong suốt, premultiplied
         ]
@@ -455,11 +482,41 @@ mod tests {
         let mut layer = PaintLayer::default();
         layer.push(&encoded);
         let w = words(&layer.bytes);
+        // Tâm nhỏ: `s = 1`, `k = 1 / r`.
         assert_eq!(
             &w[0..4],
-            &[30.0_f32, 18.0, 1.0 / 12.0, 0.0].map(f32::to_bits)
+            &[30.0_f32, 18.0, 1.0, 1.0 / 12.0].map(f32::to_bits)
         );
         assert_eq!(w.len(), 4 + 2 * 5);
+    }
+
+    /// Tâm và bán kính cùng rất lớn: tâm, pixel và `1 / r` được chia/nhân cùng một luỹ thừa của 2, không
+    /// kẹp riêng tâm (kẹp riêng làm `t ≈ 1e-7` thay vì `10` ở ca dưới).
+    #[test]
+    fn huge_radial_center_is_scaled_with_the_radius() {
+        let g = RadialGradient::new(
+            Point::new(1e20, -3e19),
+            1e19,
+            vec![stop(0.0, Color::WHITE), stop(1.0, Color::BLACK)],
+            Spread::Clamp,
+        )
+        .expect("gradient");
+        let paint = Paint::Radial(g);
+        let h = encode(&paint, 2.0)
+            .expect("gradient")
+            .key
+            .header
+            .map(f32::from_bits);
+        // |Cx| = 2e20 px ∈ (2^67, 2^68] ⇒ m = 68 − 60 = 8. Số dựng là `f32` (1e19 không đúng bằng 1e19).
+        let wide = |v: f32| f64::from(v) * 2.0;
+        assert_eq!(h[2], 2f32.powi(-8));
+        assert_eq!(h[0], (wide(1e20) / 256.0) as f32);
+        assert_eq!(h[1], (wide(-3e19) / 256.0) as f32);
+        assert_eq!(h[3], (256.0 / wide(1e19)) as f32);
+        // Ở pixel (0,5; 0,5): t = |p·s − C'|·k ≈ |C| / r = √(1e40 + 9e38) / 1e19 ≈ 10,44.
+        let (dx, dy) = (0.5 * h[2] - h[0], 0.5 * h[2] - h[1]);
+        let t = (dx * dx + dy * dy).sqrt() * h[3];
+        assert!((t - 10.440_307).abs() < 1e-5, "t {t}");
     }
 
     #[test]
@@ -528,7 +585,7 @@ mod tests {
             huge.into(),
         ];
         for paint in &paints {
-            for scale in [0.5, 1.0, 3.0] {
+            for scale in [1e-30, 0.5, 1.0, 3.0, 1e30] {
                 let encoded = encode(paint, scale).expect("gradient");
                 for bits in encoded.key.header {
                     assert!(f32::from_bits(bits).is_finite(), "{paint:?} {scale}");
@@ -926,5 +983,299 @@ mod tests {
             excluded * 100 < total,
             "loại {excluded}/{total} điểm, phải < 1 %"
         );
+    }
+
+    // ------------------------------------------------------------ hình học lớn
+
+    /// Buffer của một lớp như bộ vẽ ghi: một gradient đệm rồi `paint` (header không ở từ 0).
+    struct Layer {
+        words: Vec<u32>,
+        header: u32,
+        count: u32,
+        flags: u32,
+    }
+
+    fn layer_of(paint: &Paint, scale: f32) -> Layer {
+        let filler = Paint::Linear(
+            LinearGradient::new(
+                Point::new(0.0, 0.0),
+                Point::new(1.0, 0.0),
+                vec![stop(0.0, Color::BLACK), stop(1.0, Color::WHITE)],
+                Spread::Clamp,
+            )
+            .expect("g"),
+        );
+        let encoded = encode(paint, scale).expect("gradient");
+        let mut layer = PaintLayer::default();
+        layer.push(&encode(&filler, scale).expect("g"));
+        let header = layer.push(&encoded);
+        Layer {
+            words: words(&layer.bytes),
+            header,
+            count: encoded.stop_count(),
+            flags: encoded.flags(),
+        }
+    }
+
+    /// Lệch lớn nhất mỗi kênh (hợp lên nền như golden) giữa mô hình đọc buffer tại tâm pixel `px` và
+    /// `sample` tại cùng điểm đổi về dp (`px / scale`, `f32` như golden).
+    fn model_diff(paint: &Paint, layer: &Layer, scale: f32, px: [f32; 2]) -> u8 {
+        let gpu = model(&layer.words, layer.header, layer.count, layer.flags, px);
+        let dp = Point::new(px[0] / scale, px[1] / scale);
+        let cpu = match paint {
+            Paint::Linear(g) => g.sample(dp),
+            Paint::Radial(g) => g.sample(dp),
+            Paint::Solid(_) => unreachable!(),
+        };
+        composite(gpu)
+            .iter()
+            .zip(composite(cpu))
+            .map(|(x, y)| x.abs_diff(y))
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn spread_of(paint: &Paint) -> (Spread, &[GradientStop]) {
+        match paint {
+            Paint::Linear(g) => (g.spread(), g.stops()),
+            Paint::Radial(g) => (g.spread(), g.stops()),
+            Paint::Solid(_) => unreachable!(),
+        }
+    }
+
+    /// 64 tâm pixel rải trên `[0, 4096)²` px.
+    fn grid_points() -> impl Iterator<Item = [f32; 2]> {
+        (0..64).map(|i| {
+            let (col, row) = ((i % 8) as f32, (i / 8) as f32);
+            [col * 511.0 + 3.5, row * 509.0 + 5.5]
+        })
+    }
+
+    /// Bốn stop không trùng offset, màu và alpha khác nhau (đầu mút khác hẳn nhau).
+    fn smooth_stops() -> Vec<GradientStop> {
+        vec![
+            stop(0.0, Color::new(0.9, 0.1, 0.1, 1.0)),
+            stop(0.3, Color::new(0.1, 0.8, 0.2, 0.6)),
+            stop(0.7, Color::new(0.2, 0.3, 0.9, 1.0)),
+            stop(1.0, Color::new(0.95, 0.9, 0.1, 0.8)),
+        ]
+    }
+
+    /// Tâm VÀ bán kính cùng lớn (các cặp của review grad-r1 và vài cặp `t` không nguyên để `Repeat` có điểm
+    /// so), điểm đầu xa của gradient tuyến tính dài, ba spread, bốn scale, 64 điểm trên `[0, 4096)²` px: mô
+    /// hình đọc buffer khớp `sample` ≤ 3/255. Gồm `Clamp` ngoài bán kính (`t ≈ 10`, `5`) và trong bán kính
+    /// (`t ≈ 0,33`). Chỉ loại điểm sát chỗ nối `Repeat` (không có chuyển cứng); ca `t` nguyên (`1e20/1e19`…)
+    /// nằm trên chỗ nối ở mọi điểm nên `Repeat` của chúng bị loại hết, đếm riêng. Kẹp tâm riêng (bản cũ) cho
+    /// `t ≈ 1e-7` ở `1e20/1e19` `Clamp`, tức stop đầu thay stop cuối: test này đỏ.
+    #[test]
+    fn large_center_and_radius_match_cpu_sample() {
+        let radial_cases: [((f32, f32), f32); 10] = [
+            ((1e20, 0.0), 1e19),
+            ((1e20, 0.0), 2e19),
+            ((1e12, 0.0), 1e11),
+            ((1e6, 0.0), 1e5),
+            ((1e20, -7e19), 3e19),
+            ((-1e12, 4e11), 3e11),
+            ((1e6, 2.5e5), 1.3e5),
+            ((0.0, -1e12), 4e11),
+            ((1e20, 0.0), 3e20),
+            ((1e12, 0.0), 2.5e12),
+        ];
+        // `|end − start|` < 1,8e19 (`LinearGradient::new` đòi `|d|²` hữu hạn trong `f32`).
+        let linear_cases: [((f32, f32), (f32, f32)); 3] = [
+            ((1e20, 0.0), (8.5e19, 0.0)),
+            ((-1e12, 5e11), (-7e11, 4e11)),
+            ((1e6, 2e5), (8.8e5, 2e5)),
+        ];
+        let mut paints = Vec::new();
+        for spread in [Spread::Clamp, Spread::Repeat, Spread::Reflect] {
+            for ((x, y), r) in radial_cases {
+                paints.push(Paint::Radial(
+                    RadialGradient::new(Point::new(x, y), r, smooth_stops(), spread)
+                        .expect("gradient"),
+                ));
+            }
+            for ((sx, sy), (ex, ey)) in linear_cases {
+                paints.push(Paint::Linear(
+                    LinearGradient::new(
+                        Point::new(sx, sy),
+                        Point::new(ex, ey),
+                        smooth_stops(),
+                        spread,
+                    )
+                    .expect("gradient"),
+                ));
+            }
+        }
+        let (mut compared, mut excluded, mut worst) = (0usize, 0usize, 0u8);
+        for paint in &paints {
+            let (spread, stops) = spread_of(paint);
+            for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+                let layer = layer_of(paint, scale);
+                for px in grid_points() {
+                    let dp = [f64::from(px[0] / scale), f64::from(px[1] / scale)];
+                    let t = exact_t(paint, dp);
+                    assert!(t.abs() <= 11.0, "{paint:?} t {t}");
+                    if distance_to_discontinuity(t, stops, spread) < 1e-4 * (1.0 + t.abs()) {
+                        assert_eq!(spread, Spread::Repeat, "chỉ chỗ nối `Repeat` bị loại");
+                        excluded += 1;
+                        continue;
+                    }
+                    compared += 1;
+                    let diff = model_diff(paint, &layer, scale, px);
+                    worst = worst.max(diff);
+                    assert!(
+                        diff <= 3,
+                        "{px:?} scale {scale} t {t}: lệch {diff}/255; paint {paint:?}"
+                    );
+                }
+            }
+        }
+        eprintln!(
+            "MEASURED large geometry: {compared} điểm so, {excluded} loại (chỗ nối Repeat), lệch tối đa \
+             {worst}/255"
+        );
+        // 13 hình × 3 spread × 4 scale × 64 điểm; loại: `Repeat` của 3 ca `t` nguyên (768) và phần
+        // `t` gần 10 của `1e6/1e5`.
+        assert_eq!(compared + excluded, 13 * 3 * 4 * 64);
+        assert!(compared >= 9_000, "so {compared}");
+    }
+
+    /// Hình học cực đoan (ngoài miền sai số) vẫn cho đúng đầu mút của `Clamp`, như `sample`: hướng gradient
+    /// ngắn ở scale rất nhỏ (bản cũ kẹp riêng `Ax`, `Ay` về `±2^100` làm xoay đường `t = 0`), tâm và bán kính
+    /// lớn ở scale rất lớn (tâm vượt `2^40` px), bán kính `1e-30` (thừa số `k` chạm trần). Mọi tâm pixel ở
+    /// đây cách đường/điểm `t = 0` ít nhất 0,2 px, nên màu là stop đầu hay stop cuối, không mơ hồ.
+    #[test]
+    fn huge_geometry_keeps_the_clamp_end() {
+        let ends = || vec![stop(0.0, Color::BLACK), stop(1.0, Color::WHITE)];
+        let cases: [(Paint, f32); 4] = [
+            // `A ≈ (4e32, −2e32)` px⁻¹, đường `t = 0`: `2x = y` qua gốc.
+            (
+                Paint::Linear(
+                    LinearGradient::new(
+                        Point::new(0.0, 0.0),
+                        Point::new(2e-3, -1e-3),
+                        ends(),
+                        Spread::Clamp,
+                    )
+                    .expect("g"),
+                ),
+                1e-30,
+            ),
+            // Tâm 1e50 px, bán kính 1e49 px: `t ≈ 10` (ngoài bán kính).
+            (
+                Paint::Radial(
+                    RadialGradient::new(Point::new(1e20, 0.0), 1e19, ends(), Spread::Clamp)
+                        .expect("g"),
+                ),
+                1e30,
+            ),
+            // Cùng tâm, bán kính lớn hơn khoảng cách: `t ≈ 0,5` (trong bán kính).
+            (
+                Paint::Radial(
+                    RadialGradient::new(Point::new(1e20, 0.0), 2e20, ends(), Spread::Clamp)
+                        .expect("g"),
+                ),
+                1e30,
+            ),
+            // Bán kính 1e-30 px: `k` chạm trần, mọi pixel ngoài bán kính.
+            (
+                Paint::Radial(
+                    RadialGradient::new(Point::new(100.3, 50.7), 1e-30, ends(), Spread::Clamp)
+                        .expect("g"),
+                ),
+                1.0,
+            ),
+        ];
+        let mut compared = 0;
+        for (paint, scale) in &cases {
+            let layer = layer_of(paint, *scale);
+            for px in grid_points().chain([[0.5, 0.5], [1.5, 0.5], [0.5, 1.5], [100.5, 50.5]]) {
+                let diff = model_diff(paint, &layer, *scale, px);
+                assert!(
+                    diff <= 3,
+                    "{px:?} scale {scale}: lệch {diff}/255; {paint:?}"
+                );
+                compared += 1;
+            }
+        }
+        assert_eq!(compared, 4 * 68);
+    }
+
+    /// Như `buffer_model_matches_cpu_sample_on_random_cases`, nhưng gốc gradient (điểm đầu, tâm) xa gốc toạ
+    /// độ: `|O|` log-đều trong `[1e3, 1e20]` dp (tuyến tính `[1e3, 1e19]`), hướng bất kỳ (phần lớn ngoài
+    /// đích); chiều dài/bán kính `L = |O| / ρ`, `ρ` đều trong `[0,2; 9]` (tuyến tính: `L <= 1e19`); điểm đều
+    /// trên `[0, 4096)²` px. Điểm có `|t| > 9` không so (đếm); điểm sát điểm gián đoạn loại như ca gần (đếm,
+    /// < 2 %).
+    #[test]
+    fn buffer_model_matches_cpu_sample_far_from_the_origin() {
+        const SEED: u64 = 0x5eed_0019_67ad_0002;
+        const CASES: usize = 2_000;
+        const POINTS: usize = 8;
+        let mut rng = Rng(SEED);
+        let (mut compared, mut excluded, mut outside, mut worst) = (0usize, 0usize, 0usize, 0u8);
+        for case in 0..CASES {
+            let scale = [1.0_f32, 1.25, 1.5, 2.0][case % 4];
+            let spread = [Spread::Clamp, Spread::Repeat, Spread::Reflect][rng.below(3) as usize];
+            let stops = random_stops(&mut rng);
+            let radial = rng.below(2) == 1;
+            // `LinearGradient::new` đòi `|d|²` hữu hạn trong `f32` (`|d| < 1,8e19`): gốc tới 1e19 dp và
+            // `L <= 1e19` với tuyến tính, tới 1e20 dp với xuyên tâm.
+            let top = if radial { 20.0 } else { 19.0 };
+            let distance = 10f32.powf(rng.range(3.0, top));
+            let angle = rng.range(0.0, std::f32::consts::TAU);
+            let origin = Point::new(distance * angle.cos(), distance * angle.sin());
+            let min_ratio = if radial {
+                0.2
+            } else {
+                (distance / 1e19).max(0.2)
+            };
+            let length = distance / rng.range(min_ratio, 9.0);
+            let paint = if radial {
+                RadialGradient::new(origin, length, stops.clone(), spread).map(Paint::Radial)
+            } else {
+                let axis = rng.range(0.0, std::f32::consts::TAU);
+                let end = Point::new(
+                    origin.x + length * axis.cos(),
+                    origin.y + length * axis.sin(),
+                );
+                LinearGradient::new(origin, end, stops.clone(), spread).map(Paint::Linear)
+            }
+            .expect("gradient hợp lệ");
+            let layer = layer_of(&paint, scale);
+            for _ in 0..POINTS {
+                let px = [
+                    rng.range(0.0, 4095.0).floor() + 0.5,
+                    rng.range(0.0, 4095.0).floor() + 0.5,
+                ];
+                let t = exact_t(&paint, [f64::from(px[0] / scale), f64::from(px[1] / scale)]);
+                if t.abs() > 9.0 {
+                    outside += 1;
+                    continue;
+                }
+                if distance_to_discontinuity(t, &stops, spread) < 1e-4 * (1.0 + t.abs()) {
+                    excluded += 1;
+                    continue;
+                }
+                compared += 1;
+                let diff = model_diff(&paint, &layer, scale, px);
+                worst = worst.max(diff);
+                assert!(
+                    diff <= 3,
+                    "seed {SEED:#x} ca {case} điểm {px:?} (scale {scale}, t {t}): lệch {diff}/255; \
+                     paint {paint:?}"
+                );
+            }
+        }
+        eprintln!(
+            "MEASURED paint model far: {compared} điểm so, {excluded} loại (gần điểm gián đoạn), \
+             {outside} ngoài |t| <= 9, lệch tối đa {worst}/255"
+        );
+        let total = compared + excluded;
+        assert!(
+            excluded * 50 < total,
+            "loại {excluded}/{total} điểm, phải < 2 %"
+        );
+        assert!(compared >= 12_000, "so {compared}");
     }
 }

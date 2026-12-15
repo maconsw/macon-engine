@@ -1,8 +1,9 @@
 // Hình chữ nhật tô gradient (WP-GRAD). Ghép SAU `rect.wgsl` trong cùng module (`pipeline.rs`): dùng lại
 // `CORNERS` và `rounded_box_distance`; `rect.wgsl` và pipeline màu đặc không đổi.
 //
-// Buffer paint (`gpu/paint.rs`): mảng u32, số thực là bit của f32. Header 4 từ (tuyến tính: Ax, Ay, t0, 0
-// với t = dot(p, A) + t0; xuyên tâm: Cx, Cy, inv_r, 0 với t = length(p - C) * inv_r), rồi mỗi stop 5 từ
+// Buffer paint (`gpu/paint.rs`): mảng u32, số thực là bit của f32. Header 4 từ (tuyến tính: Ax, Ay, t0, k
+// với t = (dot(p, A) + t0) * k; xuyên tâm: Cx, Cy, s, k với t = length(p * s - C) * k; `s`, `k` chia đều
+// các số hạng cho một luỹ thừa của 2 để giá trị rất lớn không tràn mà giữ tỉ lệ), rồi mỗi stop 5 từ
 // (offset, r, g, b, a: Linear RGB premultiplied). Mọi giá trị ở pixel vật lý.
 
 struct PaintInstance {
@@ -54,12 +55,12 @@ fn stop_color(stop: u32) -> vec4<f32> {
 
 // Vị trí trên gradient sau spread, trong [0, 1] (cùng phép với `gradient::apply_spread`).
 fn gradient_position(p: vec2<f32>, header: u32, flags: u32) -> f32 {
-    let h = vec3(paint_f32(header), paint_f32(header + 1u), paint_f32(header + 2u));
+    let h = vec4(paint_f32(header), paint_f32(header + 1u), paint_f32(header + 2u), paint_f32(header + 3u));
     var t: f32;
     if (flags & 1u) == 0u {
-        t = p.x * h.x + p.y * h.y + h.z;
+        t = (p.x * h.x + p.y * h.y + h.z) * h.w;
     } else {
-        t = length(p - h.xy) * h.z;
+        t = length(p * h.z - h.xy) * h.w;
     }
     let spread = (flags >> 1u) & 3u;
     if spread == 0u {
