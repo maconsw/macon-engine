@@ -8,8 +8,8 @@ merge), `docs/research/odo-ram-before.md`. Mốc: `origin/main` `64be8e5` (đã 
 **Trạng thái hiện tại (2026-12-15): SHADOW-a ĐÃ CÀI** trên nhánh `feat/wp-shadow` (PR #132): kiểu, bộ vẽ, shader, golden
 GPU và bộ đếm; kết quả đo ở mục 10, sửa sau Codex shadow-r1 ở mục 10.9, r2 ở 10.10, miền số thiết kế lại sau r3 ở
 10.11 (thay 10.10 mục 1), thu hẹp miền theo ngân sách mã hoá `f32` sau r4 ở 10.12 (thay các cận của 10.11).
-**SHADOW-b CÒN** (ngẫu nhiên GPU 2.000 ca, đột
-biến, ABBA, `frame_report`, M-V1; mục 10.7 và 10.9).
+**SHADOW-b ĐÃ LÀM (2026-12-16)** trên nhánh `feat/wp-shadow-b`: ngẫu nhiên GPU 2.000 ca, 22 đột biến, ABBA,
+chế độ `shadow` của `frame_report`, ảnh M-V1 (chờ chủ dự án xem); kết quả và "chưa kiểm" ở mục 11.
 
 *Trạng thái lịch sử của bản kế hoạch (mục 0 đến 9, giữ nguyên để đối chiếu):* "KẾ HOẠCH, chờ PM duyệt. Chưa có mã."
 Người viết kế hoạch không chạy cargo, GPU hay test nào để soạn mục 0 đến 9; mọi `size_of`, byte, sai số và ms ở đó là số
@@ -516,7 +516,8 @@ chế độ `shadow` và ảnh M-V1 thuộc SHADOW-b; lavapipe không phải s�
 
 ### 10.7 Chưa kiểm
 WARP (chỉ CI Windows, PM đọc job `check (windows-latest)`); cửa sổ thật, trình duyệt/WebGPU; ngẫu nhiên GPU 2.000 ca, 19
-đột biến, ABBA, M-V1 (SHADOW-b); thời gian GPU thật; dump `Debug` của macon-ui (issue #47).
+đột biến, ABBA, M-V1 (SHADOW-b); thời gian GPU thật; dump `Debug` của macon-ui (issue #47). *Cập nhật 2026-12-16:* ngẫu
+nhiên, đột biến, ABBA và M-V1 đã làm ở SHADOW-b (mục 11); phần còn chưa kiểm ở 11.7.
 
 ### 10.8 Review toàn nhánh (reviewer độc lập, chỉ đọc mã): điểm để PM biết
 Không có lỗi Critical/Important trong mã. Đã sửa hai lỗi tài liệu (ví dụ `SDK.md` ghi "thêm trước thẻ" nhưng push sau;
@@ -907,3 +908,152 @@ Gốc: 73/73 xanh.
 
 Chưa kiểm: WARP (CI Windows) với test mới, cửa sổ thật, trình duyệt; GPU thật (không RTX theo lệnh). Sai số làm tròn
 `f32` của phép tính trong shader chỉ có cận đo (test GPU và mô hình `f32` của shader), không có chứng minh.
+
+## 11. Kết quả SHADOW-b (2026-12-16)
+
+Nhánh `feat/wp-shadow-b` tách từ `origin/main` `4237797` (đã có SHADOW-a, PR #132). Không đổi API công khai, không đổi
+hành vi vẽ: `git diff --stat 4237797 HEAD -- crates/macon-engine/src` chỉ có `gpu/mod.rs` (một `pub(crate) use` dưới
+`#[cfg(test)]` cho mô hình CPU), `offscreen.rs` (khai báo module test) và tệp test mới. Mọi build/test/bench chạy trên
+home1 qua `remote-check.sh` (adapter `llvmpipe (LLVM 15.0.7, 256 bits)`); máy dev chỉ chạy `cargo fmt`, `python tools/…`,
+`git`.
+
+### 11.1 Ngẫu nhiên GPU 2.000 ca (4.4)
+
+`src/offscreen/shadow_random_tests.rs`, test `offscreen::shadow_random_tests::random_shadows_match_the_reference`
+(binary `lib`: chạy trong `cargo test --workspace` và job gpu-linux `cargo test -p macon-engine --lib`, không thêm
+`GPU_TESTS`). Seed `0x5eed00195ad0b002`, 500 ca × 4 scale (1; 1,25; 1,5; 2), mỗi ca một ô 24 dp bọc `ClipGroup`, mỗi scale
+vẽ hai lần: nền đục và nền trong suốt (alpha 0). Miền theo 10.12: hình `±2^15` px, `w, h <= 2^15`, tham số kẹp `±2^14`,
+`N = 8`. Tham chiếu độc lập với `plan_shadow`/shader: hình học bóng dựng lại theo ngữ nghĩa công bố bằng CPU-REF
+(`outer_shadow_shape`/`inner_hole_shape`, `f64`, hằng miền chép riêng trong test), mặt nạ mờ bằng mô hình `f64` 16 đoạn
+(mọi ca, lưới bước 2 của ô) và bằng phép chập số `shadow_mask_numeric` của CPU-REF (MỌI pixel của ô, mọi ca có σ px = 0
+hoặc trong `[0,5; 32]`, ít nhất 125 ca mỗi scale). Dung sai theo kế hoạch: 3/255 cho ca mà mọi hình/hình bóng/lỗ sắc, 6/255
+cho ca có bo góc; nền trong suốt so alpha mọi pixel và RGB ở pixel có alpha kỳ vọng `>= 64/255`. Mỗi ca phải có ít nhất
+một pixel được so mà ảnh có bóng khác ảnh không bóng (ca không thỏa sinh lại, tối đa 64 lần); `effects_skipped == 0` ở mọi
+khung. Lỗi in seed, scale, chỉ số ca, tham số; log giới hạn 16 pixel mỗi ca, 200 dòng cả test (`MACON_RANDOM_FULL_DIAG=1`
+in hết).
+
+Lượt `shb-rand4-1216` (lệnh `cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings &&
+MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- --exact offscreen::shadow_random_tests::random_shadows_match_the_reference --nocapture`):
+`ok`, 22,0 s cả test (debug). 2.000 ca (442 lần sinh lại: 12 ngoài miền, 430 không thấy bóng), 634.500 pixel so với mô
+hình (326.321 có bóng nhìn thấy), 1.414 ca / 1.776.240 pixel so với CPU-REF (582 ca ngoài khoảng σ, 4 ca CPU-REF từ
+chối vì quá trần), 7.036 bóng vẽ. Lệch tối đa thật (đơn vị 1/255):
+
+| scale | nền đục: mô hình / CPU-REF | nền trong suốt: mô hình / CPU-REF | ca sắc (tối đa) |
+|---|---|---|---|
+| 1 | 2 / 2 | 4 / 4 | 1 (đục), 2 (trong suốt) |
+| 1,25 | 2 / 2 | 3 / 3 | 2 / 2 |
+| 1,5 | 2 / 2 | 3 / 3 | 1 / 2 |
+| 2 | 2 / 2 | 3 / 3 | 1 / 3 |
+
+Ca sắc trên nền trong suốt ở 2× chạm đúng dung sai 3/255 (không vượt); các ca khác còn dư ít nhất 1/255.
+
+Phủ (ca đã nhận, sàn kiểm trong test): 2.872 hình; 721 ca nhiều hình; 520 ca miền lớn (107 "rất lớn", 257 "xa kéo
+về", 156 "phủ ô"); 1.972 bóng ngoài, 1.729 bóng trong, 915 hình có cả hai; σ = 0: 378, dưới ngưỡng: 377, mờ: 2.946, σ gán
+> 48 dp (kẹp 64): 107; spread dương 1.789, âm 1.043; 227 bóng có tham số vượt cận kẹp `2^14` px; 344 lỗ rỗng; 1.884 hình
+bo góc; 656 có viền; nền hình trong suốt 933, đục 1.002; 203 ca sắc.
+
+Sàn phủ đã bắt một lỗi của chính bộ sinh: nhóm "xa kéo về" đặt ô ở góc hộp bao của hình bóng `T`, nhưng bán kính của `T`
+là `r + spread` (gần nửa cạnh khi spread lớn), nên góc đó trống và gần như mọi ca bị loại (lượt `shb-rand3`: 2 ca nhận).
+Sửa bộ sinh (mép của `T` ở giữa cạnh kia rơi vào ô); không phải lỗi của bộ vẽ.
+
+Khác kế hoạch 4.4: tệp ở `src/offscreen/` (cần mô hình và CPU-REF `pub(crate)` dưới `cfg(test)`), không ở
+`tests/offscreen/`; σ log-đều `[0,25; 48]` dp (cộng 1/8 là 0, 1/8 dưới ngưỡng, 3 % gán `[48, 80]`) thay `[0,1; 12]`;
+**không có hình gradient** (kế hoạch: 1/4 hình gradient) — bóng dưới hình gradient chỉ có golden
+`shadow_under_a_gradient_rect_matches_outside_the_shape` của SHADOW-a.
+
+### 11.2 Đột biến (4.5)
+
+Kit `changes/WP-SHADOW-mutations/run.py`, bảng `changes/WP-SHADOW-mutations.md` (sinh từ log). 22 đột biến (H1–H19 của
+kế hoạch, H16 tách a/b, thêm H20 cận kẹp `2^15`, H21 cận miền `2^14`), 47 lần chạy oracle dự kiến: **47 `KILLED`**, 0
+`SURVIVED`/`BUILD_ERROR`/`TIMEOUT`/`INFRA_ERROR`; nền 18 oracle `PASS`; `KIT_STATUS=0` (lượt `shb-mut2-1216`). Test ngẫu
+nhiên là oracle dự kiến của 16 đột biến và đỏ ở cả 16. Lượt đầu `shb-mut1-1216` cho 37 `KILLED` + 10 `INFRA_ERROR`: 10
+lần test đỏ thật qua `panic!` của hàm so sánh (`assert_matches_reference`, `check_case`) mà bộ phân loại chép từ WP-GRAD
+không nhận; đã thêm đúng trường hợp đó vào bộ phân loại rồi chạy lại cả kit (chi tiết ở đầu bảng).
+
+Khác bảng kế hoạch 4.5 (oracle dự kiến ghi trong kit trước khi chạy): H5 chỉ dự kiến test ngẫu nhiên (không X11/golden
+hình trong suốt); H16b là bộ đếm `budget_fallbacks` thay `drop_mark` (lùi bóng không đặt `drop_mark`: hình vẫn vẽ).
+
+### 11.3 Damage và `R` (4.3)
+
+Đã có từ SHADOW-a / Codex shadow-r1 (10.9), không thêm test: `shadow_changes_are_damaged_and_r_matches_direct` (lệnh rời:
+đổi σ, offset, spread, màu, thêm/bỏ bóng ngoài/trong; `R` bằng bộ vẽ cờ tắt từng byte; damage phủ mọi pixel đổi),
+`shadow_damage_through_segments_and_r_matches_direct` (segment: chỉ bóng đổi, thêm/bớt hình có bóng, bóng ↔ không bóng,
+lặp lại, chỉ B đổi; `RenderPath::RetainedFull`, `R` hợp lệ, từng byte), `shadow_admission_sheds_r_first` (`R` bị thả khi
+nhận chỗ cho bóng), `overlapping_shadowed_shapes_match_the_reference` (golden hai hình có bóng chồng nhau). Đột biến H17
+(damage chỉ phủ hình) đỏ. **Chưa kiểm P/C** (chưa có, E-D3b).
+
+### 11.4 Số đo
+
+**(a) Đường không bóng: ABBA.** Script `changes/WP-SHADOW-perf/run.sh` + `parse.py` (quy tắc mục 5). Lượt home1
+`shb-perf1-1216` (2026-12-16), cây dựng NGOÀI repo: A = `git archive 9c47ee0` (mã engine trùng HEAD của nhánh: các
+commit sau chỉ đổi `docs/`, `changes/`), B = `git archive 64be8e5` (main trước SHADOW-a), A' = `git archive 9c47ee0`.
+24 vòng × 6 lần (2 A, 2 B, 2 A'), vòng chẵn A B B A, lẻ B A A B, A' chèn đối xứng xoay ba vị trí; mỗi lần
+`frame_report overhead --software --rounds 2`, `taskset` 4 lõi cuối, `LP_NUM_THREADS=4`. `RUN_DONE status=0`,
+`BENCH_RC=0`. loadavg 1 phút lúc bắt đầu 0,29 (5 phút: 3,07), sau bench 2,22, cuối lượt 3,84: home1 có tải khác trong
+lúc đo (máy dùng chung), nên số dưới đây nhiễu hơn một máy rảnh.
+
+| số đo | A/B chưa lọc: trung vị (IQR) | A/B đã lọc: trung vị, vòng còn | A/A' chưa lọc: trung vị (IQR; dải) | A/A' đã lọc: trung vị, vòng còn |
+|---|---|---|---|---|
+| render:Off p50 | +0,66 % (−0,46..+1,53) | +0,19 %, 11/24 | +0,13 % (−0,86..+1,21; −3,16..+6,49) | +0,13 %, 10/24 |
+| render:Counters p50 | +0,81 % (−0,50..+1,83) | +0,90 %, 11/24 | +0,33 % (−1,25..+2,25; −3,15..+7,37) | −0,96 %, 12/24 |
+| render:Timings p50 | +0,22 % (−0,60..+2,18) | +0,04 %, 9/24 | +0,01 % (−1,17..+2,26; −3,43..+6,74) | −0,45 %, 11/24 |
+| render:GpuTimings p50 | −0,29 % (−1,47..+1,09) | −0,67 %, 8/24 | −0,19 % (−1,87..+1,32; −3,19..+5,30) | −0,24 %, 9/24 |
+| encode:Timings p50 | +3,20 % (−1,47..+4,81) | +1,53 %, 4/24 | +0,10 % (−2,69..+2,42; −9,48..+8,13) | +0,11 %, 8/24 |
+| encode:GpuTimings p50 | +1,34 % (−2,64..+5,48) | +1,30 %, 5/24 | −0,57 % (−3,59..+3,21; −8,70..+11,79) | +2,89 %, 8/24 |
+
+Số ms (trung vị, A / B): render:Off 32,079 / 31,971 ms, encode:Timings 3,216 / 3,132 ms. Bảng đủ (dải, số vòng chậm hơn)
+và số thô từng lần chạy: đầu ra của `parse.py --rows` trong log lượt (không commit; tái tạo bằng script).
+
+Kết luận theo quy tắc đã đăng ký: trung vị đã lọc của mọi số đo `<= +2 %` (lớn nhất +1,53 %, `encode:Timings`, chỉ còn 4
+vòng). Nhưng **home1 không phân giải được 2 %**: sàn A/A' rộng hơn 2 % (IQR chưa lọc của `render` rộng 2,1–3,5 điểm %,
+dải tới +7,4 %; `encode` dải ±9–12 %), quy tắc 3 % loại 13–20 trong 24 vòng, và trung vị đã lọc A/A' của
+`encode:GpuTimings` là +2,89 % dù A và A' cùng mã. Trung vị chưa lọc `encode:Timings` A/B +3,20 % nằm trong dải nhiễu
+A/A' (−9,5..+8,1 %). Không nới ngân sách; cần máy rảnh hoặc GPU thật để nói chắc về 2 %.
+
+Bằng chứng tất định (cùng lượt): ảnh `examples/screenshot --software` của A và B giống từng byte ở scale 1; 1,5; 2
+(`SCREENSHOT_SAME`, sha256 `46b86bb0…`, `5c5ba35c…`, `d8cd69bd…`); dòng "khung cuối" của `FrameReport` giống nhau ở mọi lần
+chạy A, A', B (`FRAME_COUNTERS_SAME=1`: 60 primitive, 1 lượt vẽ, 1 pass, 630.720 byte instance và tải lên);
+`git diff --stat 64be8e5 HEAD` rỗng trên `rect.wgsl`, `paint_rect.wgsl`, `instance.rs`, `paint.rs`; khung không bóng không
+tạo pipeline/buffer bóng (`counters_add_one_buffer_and_ninety_six_bytes_per_shadow`, cổng). Mã đường không bóng KHÔNG
+đứng yên từng byte: `draw.rs`, `batch.rs`, `pipeline.rs` có đổi ở SHADOW-a (nhánh rẽ cho bóng), nên ABBA là bằng chứng duy
+nhất về thời gian.
+
+**(b) `frame_report shadow`** (cùng lượt, A, cùng 4 lõi; **lavapipe/llvmpipe, KHÔNG phải ms GPU thật**). 200 khung đo sau
+5 khung khởi động, mức `GpuTimings`, scale 1, ghép mẫu theo `attempt_id`; không cảnh nào có khung lùi hay thiếu mẫu:
+
+| cảnh | đích | lượt vẽ | bóng/khung | byte instance | GPU p50 / p95 ms | CPU encode+upload p50 / p95 ms |
+|---|---|---:|---:|---:|---|---|
+| 100 thẻ 300 × 200 dp không bóng | 1920 × 1080 | 1 | 0 | 6.400 | 19,764 / 27,765 | 0,070 / 0,104 |
+| 100 thẻ bóng ngoài σ 16 dp | 1920 × 1080 | 200 | 100 | 16.000 | 523,379 / 540,340 | 0,268 / 0,326 |
+| 100 thẻ bóng trong σ 16 dp | 1920 × 1080 | 200 | 100 | 16.000 | 346,467 / 366,419 | 0,257 / 0,317 |
+| 100 thẻ ngoài + trong | 1920 × 1080 | 201 | 200 | 25.600 | 850,151 / 868,276 | 0,288 / 0,339 |
+| 1 bóng ngoài toàn màn hình | 1920 × 1080 | 2 | 1 | 160 | 74,566 / 80,460 | 0,057 / 0,081 |
+| 1 bóng trong toàn màn hình | 1920 × 1080 | 2 | 1 | 160 | 80,523 / 85,024 | 0,058 / 0,076 |
+| 100 thẻ không bóng | 2560 × 1440 | 1 | 0 | 6.400 | 20,199 / 21,206 | 0,092 / 0,116 |
+| 100 thẻ bóng ngoài σ 16 dp | 2560 × 1440 | 200 | 100 | 16.000 | 522,981 / 540,805 | 0,293 / 0,338 |
+| 100 thẻ bóng trong σ 16 dp | 2560 × 1440 | 200 | 100 | 16.000 | 347,300 / 366,148 | 0,286 / 0,332 |
+| 100 thẻ ngoài + trong | 2560 × 1440 | 201 | 200 | 25.600 | 849,672 / 869,135 | 0,313 / 0,346 |
+| 1 bóng ngoài toàn màn hình | 2560 × 1440 | 2 | 1 | 160 | 129,165 / 137,253 | 0,079 / 0,093 |
+| 1 bóng trong toàn màn hình | 2560 × 1440 | 2 | 1 | 160 | 139,956 / 148,494 | 0,080 / 0,101 |
+
+Lưới 100 thẻ có cỡ cố định (dp, chồng nhau) nên phủ cùng số pixel ở hai đích: số 1080p và 1440p gần bằng nhau. Bộ đếm
+khớp 4.2: 64 B mỗi hình + 96 B mỗi bóng; 100 thẻ có bóng ngoài là 200 lượt vẽ (đổi pipeline bóng ↔ hình mỗi thẻ, cái giá đã
+nêu ở mục 5). **Ngân sách 0,3/0,5 ms (100 thẻ) và 0,1/0,15 ms (1 bóng toàn màn hình) chỉ nghiệm thu trên GPU thật (RTX,
+nợ #116); KHÔNG tuyên bố đạt hay không đạt.** (c) Cảnh trộn: không làm (bảng trên đã có thẻ không bóng/ngoài/trong/cả hai).
+
+### 11.5 Ảnh M-V1
+
+`examples/fx_gallery.rs` (headless, `--software`, `--out`), ảnh và cách tái tạo ở `docs/research/shadow-m-v1.md`: 8 PNG
+(sáng/tối × 1; 1,25; 1,5; 2×), lớn nhất 79.393 byte (< 200 KB), mỗi ảnh 21 bóng, 0 lùi, dựng trên home1 (llvmpipe). **M-V1
+cần chủ dự án xem; PM không tự duyệt.** Khác kế hoạch: thẻ màu đặc và một thẻ gradient mỗi ảnh, không phải "lưới thẻ
+gradient".
+
+### 11.6 dhat
+
+**Không kiểm**: home1 không có valgrind/dhat; theo lệnh không chạy cục bộ.
+
+### 11.7 Chưa kiểm (sau SHADOW-b)
+
+WARP (CI Windows: PM đọc job `check (windows-latest)` sau khi đẩy); GPU thật và ngân sách ms (RTX, nợ #116); P/C
+(E-D3b); cửa sổ thật; trình duyệt/WebGPU (chỉ `cargo check` wasm); ngẫu nhiên bóng dưới hình gradient; dhat; dump
+`Debug` của macon-ui (issue #47).
