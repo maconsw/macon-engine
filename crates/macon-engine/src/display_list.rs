@@ -93,13 +93,25 @@ pub struct Border {
 /// Bộ vẽ GPU tính màu gradient ở từng pixel (tâm pixel vật lý) theo cùng thuật toán với
 /// [`LinearGradient::sample`](crate::graphics::gradient::LinearGradient::sample) và
 /// [`RadialGradient::sample`](crate::graphics::gradient::RadialGradient::sample): nội suy Linear RGB
-/// premultiplied, nhưng bằng `f32`. Miền đã kiểm (golden ở bốn scale và mô hình ngẫu nhiên): sai số không
-/// quá 3/255 mỗi kênh với pixel trong 4096 px vật lý đầu của đích và `|t| <= 9`. Sai số của `t` (độ chính
-/// xác `f32`) tỉ lệ với khoảng cách từ pixel và từ điểm đầu gradient tới gốc toạ độ, đo bằng chiều dài
-/// gradient, nên gradient rất ngắn đặt xa gốc toạ độ, hay chuyển màu rất dày (stop rất sát nhau) lệch
-/// nhiều hơn; pixel nằm đúng trên một điểm gián đoạn (chuyển cứng, chỗ nối của `Repeat`/`Reflect`) có thể
-/// lấy màu bên này hoặc bên kia. Với toạ độ hữu hạn bất kỳ, màu luôn hữu hạn, không NaN: `Clamp` cho đúng
-/// màu đầu mút, `Repeat`/`Reflect` cho một màu của gradient (không hứa đúng pha khi `|t|` rất lớn).
+/// premultiplied, nhưng bằng `f32`. Sai số đã kiểm không quá 3/255 mỗi kênh (hợp lên nền như golden CPU)
+/// ở scale 1; 1,25; 1,5; 2, với pixel trong `[0, 4096)²` px vật lý của đích, `|t| <= 9` tại pixel đó và
+/// hai offset khác nhau liền kề cách nhau ít nhất 0,05 (trùng nhau thì được), trong ba nhóm hình học. Gọi
+/// `O` là điểm đầu (tuyến tính) hay tâm (xuyên tâm), `L` là `|end − start|` hay bán kính, đều tính bằng dp:
+/// - `O` trong `[900, 1100]²`, `L` từ 10 tới 100 (tuyến tính, pixel cách `O` tới 900 dọc trục và 200
+///   ngang trục) hay từ 5 tới 300 (xuyên tâm, pixel cách `O` tới 800) (mô hình CPU của shader, 2.000 ca
+///   ngẫu nhiên);
+/// - `|O|` từ 1e3 tới 1e20 (tuyến tính tới 1e19, vì `|end − start|²` phải hữu hạn trong `f32`), hướng bất
+///   kỳ, `|O| / L` từ 0,2 tới 9 (mô hình CPU, 2.000 ca ngẫu nhiên), cùng các ca cố định tâm và bán kính cùng
+///   lớn tới `1e20` / `1e19` (mô hình CPU, và trên GPU ở vùng 160 × 48 dp);
+/// - 8 ô golden và các ca thêm (32 stop, chuyển cứng, gradient dài `1e-3` dp…) trên GPU.
+///
+/// Điều kiện loại trừ: pixel mà `t` (tính bằng `f64`) cách một điểm gián đoạn (chuyển cứng, chỗ nối của
+/// `Repeat`) dưới `1e-4 · (1 + |t|)` có thể lấy màu bên này hoặc bên kia, không được so. Ngoài các nhóm
+/// trên chưa kiểm sai số: sai số của `t` tăng theo `(|p| + |O|) / L` (gradient ngắn đặt xa gốc toạ độ) và
+/// sai số màu tăng khi stop sát nhau hơn. Với toạ độ hữu hạn bất kỳ, màu luôn hữu hạn, không NaN: `Clamp`
+/// cho đúng màu đầu mút ở pixel có `t` ra ngoài `[0, 1]` quá sai số đó (hình học cực lớn hay cực nhỏ cũng
+/// vậy, trừ pixel cách đường/điểm `t = 0` dưới `2^−64` px), `Repeat`/`Reflect` cho một màu của gradient
+/// (không hứa đúng pha khi `|t|` rất lớn).
 ///
 /// Có viền thì dải chuyển giữa viền và nền (khử răng cưa) được trộn ở màu **premultiplied** (màu viền
 /// nhân alpha, trộn với màu gradient theo độ phủ của nền). Hình tô đặc trộn dải này ở alpha thẳng rồi mới
