@@ -429,3 +429,82 @@ và B ở scale 1; 1,5; 2 bằng nhau từng byte (`cmp`, sha256); golden sẵn 
 - Danh sách đủ chỗ dùng literal `RectPrimitive` trong crate (chỉ có sau `cargo clippy --all-targets`).
 - Dump dựa trên `Debug` của macon-ui (chưa đọc macon-ui ở mốc hiện tại).
 - Thời gian CPU-REF cho 2.000 ca ngẫu nhiên ở debug (ước lượng từ thông lượng CPU-REF đo trên home1).
+
+## 10. Kết quả SHADOW-a (2026-12-15)
+
+PM duyệt kế hoạch ngày 2026-12-15 (mục 8: P-1 đến P-12). Mọi số dưới đây là số đo trên home1 (rustc 1.100.1, lavapipe),
+dòng `MEASURED` của test, lượt `shadow-core2` và cổng `shadow-gate2`.
+
+### 10.1 Kiểu trường (P-1)
+ĐO-RAM (`docs/research/odo-ram-before.md`, mục "Số sau"): V-A (inline) làm `size_of::<Primitive>()` = 144 > 112, nên theo
+quy tắc 2.2 chọn **V-C**: hai trường `Option<Arc<BoxShadow>>`, giữ tên theo ADR; `RectPrimitive` 88 B, `Primitive` 112 B
+(không đổi so với trước WP).
+
+### 10.2 Số đoạn `N` (P-3) và sai số
+`N` = `SEGMENTS` = `SHADOW_SEGMENTS` = **8**, chọn bằng đo (test `segment_count_is_the_smallest_that_meets_the_budget`: số nhỏ
+nhất đạt 4/255; test cũng giữ hằng của shader bằng hằng của mô hình). Lệch tối đa mô hình f64 so với CPU-REF trên lưới
+σ ∈ {0,25; 0,5; 1; 2; 4; 16; 64; 256} px × ρ/σ ∈ [0, 512], hai góc nhìn quanh góc bo:
+
+| N | 1 | 2 | 4 | 8 | 16 |
+|---|---|---|---|---|---|
+| lệch tối đa (/255) | 141,9 | 37,6 | 6,9 | 1,48 | 0,65 |
+
+`N = 4` vượt cả trần 6/255, nên không có lựa chọn nhỏ hơn 8.
+
+Kiểm chéo (P-8, test `model_cross_checks_the_cpu_reference`): rect sắc so lời giải đóng 0,0003/255; hội tụ `N` = 2.048 vs
+4.096: 0,00001/255; `N` = 4.096 vs CPU-REF số: 0,201/255 (300 pixel mẫu). Ngẫu nhiên CPU (chạy ở mọi job CI, không GPU):
+2.000 ca f64 (`N` = 8) vs CPU-REF: bo góc 0,837/255, sắc 0,089/255; 2.200 ca f32 (đọc đúng byte instance) vs f64:
+0,019/255 trên 17.448 pixel. Biên: 195.804 pixel ngoài `effect_chain_bounds`, bóng lớn nhất ở đó 0,202/255. `Φ`
+(A&S 7.1.28): lệch `erf` tham chiếu 1,30·10⁻⁷ trong `|z| <= 5`, 3,00·10⁻⁷ toàn miền (bão hoà ở `|z|` = 5, `Φ(−5)` ≈
+2,87·10⁻⁷), bản f32 6,22·10⁻⁷.
+
+Golden GPU (lavapipe, bốn scale, `src/offscreen/shadow_tests.rs`), lệch tối đa thật:
+
+| Nhóm | Lệch tối đa | Ngưỡng |
+|---|---|---|
+| Rect sắc, bóng ngoài, σ {0,5; 4; 16; 48} dp, so lời giải đóng | 1/255 | 3/255 |
+| Rect bo góc r {4; 12; 14 = nửa cạnh} dp, cùng σ, so CPU-REF | 1/255 | 6/255 |
+| Spread ±, offset âm/lẻ, màu và alpha | 1/255 | 6/255 |
+| Bóng trong (σ đủ bốn, spread ±, lỗ rỗng, có/không viền) | 1/255 | 6/255 |
+| Hình đục mang cả hai bóng, ghép theo thứ tự trên CPU | 2/255 | 6/255 |
+| Bóng dưới hình gradient (ngoài hình) | 1/255 | 6/255 |
+| Viewport so với cùng cảnh trong `ClipGroup`; `ClipGroup` so CPU-REF | 0/255; 1/255 | 1/255; 6/255 |
+| X11 ba ca σ = 0 nhìn thấy | 1/255 | 6/255, 3/255 |
+| Ngưỡng σ 0,24 / 0,26 px (mỗi bên so mô hình của nó) | 0/255; 1/255 | 3/255 |
+
+### 10.3 Ngưỡng `SIGMA_IDENTITY_PX` (P-5)
+Hằng `pub(crate)` = 0,25 px. Bước nhảy đo được (mô hình CPU, pixel có tâm cách mép 0,25 px về phía trong, đen đặc): 0,750
+→ 0,832, lệch 0,082 (20,9/255; ước lượng tay của kế hoạch là ≈ 23/255). Trên GPU, pixel (30, 20) của golden ngưỡng (nền
+xám, alpha 1): `[73, 80, 87]` → `[59, 66, 72]`.
+
+### 10.4 Lệch so với chữ ADR (PM xử lý; KHÔNG sửa ADR trong WP này)
+- **P-4 (a):** bóng trong được cắt theo vùng **bên trong viền** (`K`, độ phủ trong viền như `inner_cover` của `rect.wgsl`)
+  và vẽ SAU hình (trên nền và viền đã vẽ, nhưng chỉ phủ vùng trong viền), không đổi pipeline hình. Chữ ADR 4.2 "vẽ dưới
+  viền" lệch cách này: theo cách (a), viền không bị bóng trong phủ, nhưng bóng trong không nằm "dưới" viền theo thứ tự
+  vẽ. **Đề xuất cập nhật ADR** cho khớp cách (a) (CSS `inset` cũng cắt ở padding box, tức bên trong viền).
+- **P-2:** `with_shadow`/`with_inner_shadow` là `fn` thường `#[must_use]`, không `const` (bọc `Arc`); ghi ở rustdoc,
+  `docs/SDK.md`, `docs/RELEASE_NOTES.md`.
+
+### 10.5 Quyết định khi cài (ngoài kế hoạch)
+- Golden GPU đặt trong crate (`src/offscreen/shadow_tests.rs`, như `paint_tests.rs` của WP-GRAD) thay vì
+  `tests/offscreen/shadow.rs`: CPU-REF là `pub(crate)` chỉ có ở `cfg(test)`. Chạy trong `cargo test --workspace` và bước
+  `cargo test -p macon-engine --lib` của job `gpu-linux`; không thêm dòng `GPU_TESTS`.
+- Golden so thẳng CPU-REF ở mọi σ và scale (σ = 48 dp ở scale 2 vẫn trong `MAX_CONVOLUTION_WORK` với hình nhỏ); mô hình
+  f64 `N` = 4.096 chỉ dùng cho kiểm chéo P-8.
+- Thêm một điều kiện bỏ dạng kẹp (P-9): hình bóng/lỗ có toạ độ không hữu hạn sau khi nhân scale thì bỏ như hình rỗng,
+  không đếm.
+- `FrameStats::shadows: u32`, đặt lại ở đầu mỗi `draw_frame` (lần thử vẽ lại sau khi atlas glyph đầy chỉ đếm lần sau,
+  như `effects_skipped`).
+- Commit 4-6 và 8-9 của mục 7 gộp thành `Draw rect shadows with a shadow pipeline` và `Test rect shadows against the CPU
+  reference` (mỗi commit phải qua clippy `-D warnings`, tách nhỏ hơn để lại mã chết ở commit giữa).
+
+### 10.6 Ngân sách (đường không bóng)
+Tất định, kiểm trong cổng: `rect.wgsl`, `paint_rect.wgsl`, `instance.rs`, `paint.rs` không đổi byte
+(`git diff --stat 64be8e5 HEAD` trên bốn tệp đó rỗng; `64be8e5` là điểm tách nhánh từ `origin/main`); pipeline màu đặc
+(`create_rect_pipeline`) không đổi; khung không bóng không tạo pipeline bóng và không buffer bóng (`counters_add_one_buffer_and_ninety_six_bytes_per_shadow`:
+một hình không bóng 64 B, 1 buffer; thêm hai bóng: +192 B, +1 buffer, `gpu_bytes_held` không đổi). ABBA, số ms, `frame_report`
+chế độ `shadow` và ảnh M-V1 thuộc SHADOW-b; lavapipe không phải số ms của GPU thật, RTX là nợ #116.
+
+### 10.7 Chưa kiểm
+WARP (chỉ CI Windows, PM đọc job `check (windows-latest)`); cửa sổ thật, trình duyệt/WebGPU; ngẫu nhiên GPU 2.000 ca, 19
+đột biến, ABBA, M-V1 (SHADOW-b); thời gian GPU thật; dump `Debug` của macon-ui (issue #47).
