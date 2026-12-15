@@ -3,6 +3,9 @@
 //! lần bỏ qua thành test FAIL, tránh báo xanh giả khi không có adapter hoặc font.
 
 mod common;
+/// Gradient của hình chữ nhật (WP-GRAD): module con để dùng chung mục `offscreen` trong danh sách test GPU.
+#[path = "offscreen/paint.rs"]
+mod paint;
 
 use common::{renderer, skip_required as skip};
 use macon_engine::Error;
