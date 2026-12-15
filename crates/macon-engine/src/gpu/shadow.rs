@@ -55,6 +55,10 @@ pub(super) const SHADOW_FLOATS: usize = 24;
 pub(super) const BYTES_PER_SHADOW: usize = SHADOW_FLOATS * 4;
 /// Tầm của bóng ngoài quanh hình bóng: `⌈3σ⌉` (ADR 0019 QĐ-12; `Φ(−3)` ≈ 0,34/255).
 const REACH_SIGMAS: f32 = 3.0;
+/// Phần "xa" (px) của trần `|spread|` (xem [`spread_limit`]): 2²⁰. Lớn hơn hẳn mọi đích (cạnh texture
+/// `<= 2^16`) cộng tầm Gaussian (σ `<= 64 dp × scale`), nhỏ đủ để toạ độ trong shader `f32` còn chính xác
+/// (ulp ở 2²¹ là 0,25 px, chỉ rơi vào vùng mặt nạ đã bão hoà).
+const SPREAD_FAR_PX: f32 = 1_048_576.0;
 
 /// Loại bóng.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,8 +102,11 @@ fn shape_px(rect: &RectPrimitive, scale: f32) -> [f32; 4] {
 
 /// Quy `shadow` của `rect` về pixel vật lý (`scale` hữu hạn, dương) và áp ba điều kiện bỏ của ADR 0019 4.2
 /// trên tham số đã kẹp: (1) alpha không dương (NaN ⇒ bỏ); (2) bóng ngoài có hình bóng rỗng; (3) bóng sắc
-/// (`σ_px < SIGMA_IDENTITY_PX`) có `offset == 0` (dp) và `spread <= 0`. Thêm (kẹp, QĐ-9): hình bóng/lỗ có
-/// toạ độ không hữu hạn sau khi nhân (spread hay offset gần `f32::MAX`) ⇒ bỏ, như hình rỗng. `None`: không
+/// (`σ_px < SIGMA_IDENTITY_PX`) có `offset == 0` (dp) và `spread <= 0`. Kẹp (QĐ-9): spread (px) kẹp vào
+/// `[−trần, trần]` ([`spread_limit`]) TRƯỚC khi dựng hình bóng/lỗ, nên spread hữu hạn rất lớn (kể cả khi
+/// `spread × scale` hay `2 · spread` tràn `f32`) cho đúng ảnh của spread vừa đủ lớn: bóng ngoài phủ cả đích,
+/// lỗ của bóng trong rỗng (tô kín vùng trong viền), bóng trong spread âm phủ kín lỗ. Hình bóng/lỗ vẫn có toạ
+/// độ không hữu hạn (hình hay offset gần `f32::MAX` sau khi nhân scale) ⇒ bỏ, như hình rỗng. `None`: không
 /// vẽ, không đếm.
 pub(super) fn plan_shadow(
     rect: &RectPrimitive,
@@ -120,7 +127,9 @@ pub(super) fn plan_shadow(
     let shape = shape_px(rect, scale);
     let r = rect.effective_corner_radius() * scale;
     let (dx, dy) = (shadow.offset.x * scale, shadow.offset.y * scale);
-    let s = shadow.spread * scale;
+    // `max`/`min` (không `clamp`): trần NaN (toạ độ hình NaN) thì giữ nguyên `s`, không hoảng.
+    let limit = spread_limit(shape, dx, dy);
+    let s = (shadow.spread * scale).max(-limit).min(limit);
     let [x, y, w, h] = shape;
     let (target, radius) = match kind {
         ShadowKind::Outer => ([x - s + dx, y - s + dy, w + 2.0 * s, h + 2.0 * s], r + s),
@@ -147,6 +156,22 @@ pub(super) fn plan_shadow(
         sigma: if sharp { 0.0 } else { sigma },
         color: [cr * ca, cg * ca, cb * ca, ca],
     })
+}
+
+/// Trần của `|spread|` (px) cho hình `shape` (px) và offset `(dx, dy)` (px): [`SPREAD_FAR_PX`] cộng
+/// `|x| + |y| + rộng + cao + |dx| + |dy|`, tức cộng một chặn trên của khoảng cách từ mọi điểm của hình dịch
+/// offset tới gốc đích. Hình bóng ngoài là mọi điểm cách hình dịch offset không quá `s` (nới `s` mỗi cạnh, bán
+/// kính `r + s`), lỗ của bóng trong là mọi điểm cách hình dịch offset không quá `−s` khi `s < 0`. Nên với
+/// `|s| >=` trần và đích cạnh `<= 2^16` px:
+/// - `s >=` trần: hình bóng ngoài chứa cả đích với lề `>= 2^20 − 2^17` px (mặt nạ bão hoà ở 1); lỗ của bóng
+///   trong rỗng (`s > rộng / 2`), vị trí lỗ không dùng tới;
+/// - `s <= −`trần: hình bóng ngoài rỗng (bỏ); lỗ chứa cả hình với lề `>= 2^20` px (mặt nạ bão hoà ở 1).
+///
+/// Mọi `s` vượt trần cho cùng ảnh với `s` bằng trần: kẹp không đổi ảnh, chỉ giữ hình học hữu hạn và đủ nhỏ
+/// cho `f32` của shader.
+fn spread_limit(shape: [f32; 4], dx: f32, dy: f32) -> f32 {
+    let [x, y, w, h] = shape;
+    SPREAD_FAR_PX + x.abs() + y.abs() + w + h + dx.abs() + dy.abs()
 }
 
 /// Tầm (px) của Gaussian quanh hình bóng: 0 cho bóng sắc, `⌈3σ⌉` cho bóng mờ.

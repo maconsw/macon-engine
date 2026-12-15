@@ -1050,3 +1050,89 @@ fn stop_capped_gradient_does_not_reserve_paint_bytes_for_shadows() {
         assert_eq!(r.gpu.paint_fallbacks(PaintFallback::Budget), 0, "{at}");
     }
 }
+
+/// Codex shadow-r1 #2 (GPU): spread hữu hạn rất lớn (1e30, `f32::MAX / 2`, `f32::MAX` dp; ở scale 2 tích
+/// `spread × scale` hay `2 · spread` tràn `f32`) vẽ ĐÚNG như spread lớn bình thường, trên hình thường và hình
+/// hẹp (rộng 1 dp), hình trong suốt: bóng ngoài phủ kín đích ngoài hình (so CPU-REF `màu · (1 − M_S)`); bóng
+/// trong lỗ rỗng tô kín hình (so CPU-REF `màu · M_S`); bóng trong spread âm lớn và bóng ngoài spread âm lớn
+/// không để lại gì. Mọi spread vượt trần cho cùng một ảnh (`Some(0)`), lệch spread lớn bình thường `<= 1/255`.
+/// Bỏ kẹp ⇒ bóng tràn bị bỏ (`shadows` 0): test đỏ.
+#[test]
+fn huge_spread_draws_like_a_large_spread() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else {
+        return;
+    };
+    let size = Size::new(48.0, 36.0);
+    let color = Color::new(0.1, 0.2, 0.5, 0.6);
+    let shapes = [
+        rect_at(10.0, 8.0, 26.0, 18.0, CLEAR).rounded(5.0),
+        rect_at(20.0, 6.0, 1.0, 22.0, CLEAR).rounded(0.5),
+    ];
+    let mut worst = 0;
+    for shape in shapes {
+        for scale in [1.0, 2.0] {
+            let draw = |r: &mut OffscreenRenderer, spread: f32, inner: bool| {
+                let shadow = BoxShadow::new(Point::new(2.0, 3.0), 3.0, color).with_spread(spread);
+                let s = if inner {
+                    shape.clone().with_inner_shadow(shadow)
+                } else {
+                    shape.clone().with_shadow(shadow)
+                };
+                let image = r.render(&single(s), size, scale, BG, None).expect("render");
+                (image, r.last_frame_stats().shadows)
+            };
+            let plain = r
+                .render(&single(shape.clone()), size, scale, BG, None)
+                .expect("render");
+            for (inner, sign, normal) in
+                [(false, 1.0, 200.0), (true, 1.0, 30.0), (true, -1.0, -200.0)]
+            {
+                let at = format!(
+                    "{shape:?} scale {scale} {} spread {sign}·lớn",
+                    if inner { "trong" } else { "ngoài" }
+                );
+                let (normal_image, count) = draw(&mut r, normal, inner);
+                assert_eq!(count, 1, "{at}: spread {normal}");
+                let mut first: Option<Image> = None;
+                for huge in [1e30, f32::MAX / 2.0, f32::MAX] {
+                    let (image, count) = draw(&mut r, sign * huge, inner);
+                    assert_eq!(count, 1, "{at}: spread {huge} không được bỏ");
+                    if let Some(first) = &first {
+                        assert_eq!(image.max_channel_diff(first), Some(0), "{at}: {huge}");
+                    }
+                    let diff = image.max_channel_diff(&normal_image).expect("cùng cỡ");
+                    assert!(diff <= 1, "{at}: {huge} lệch spread {normal} {diff}/255");
+                    worst = worst.max(diff);
+                    first.get_or_insert(image);
+                }
+                let first = first.expect("ảnh");
+                let (w, h) = (first.width, first.height);
+                let mask = cref::pixel_mask(&shape_ref(&shape, scale), w, h).expect("mặt nạ");
+                let tint = premultiplied_linear(color).expect("màu");
+                if sign < 0.0 {
+                    let diff = first.max_channel_diff(&plain).expect("cùng cỡ");
+                    assert!(
+                        diff <= 1,
+                        "{at}: lỗ phủ kín phải không để lại gì, lệch {diff}/255"
+                    );
+                } else {
+                    let coverage = mask.values.iter().map(|m| if inner { *m } else { 1.0 - m });
+                    let reference = tinted(tint, coverage, w, h);
+                    check(&first, &reference, ROUND_TOLERANCE, &at);
+                }
+            }
+            // Bóng ngoài spread âm rất lớn: hình bóng rỗng ⇒ bỏ, như spread âm thường.
+            for huge in [-1e30, -f32::MAX / 2.0, -f32::MAX] {
+                let (image, count) = draw(&mut r, huge, false);
+                assert_eq!(count, 0, "bóng ngoài spread {huge}");
+                assert_eq!(
+                    image.max_channel_diff(&plain),
+                    Some(0),
+                    "bóng ngoài spread {huge}"
+                );
+            }
+        }
+    }
+    eprintln!("MEASURED spread rất lớn vs spread lớn thường: {worst}/255");
+}

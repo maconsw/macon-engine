@@ -196,9 +196,89 @@ fn skip_conditions_follow_the_adr() {
     let mut raw = soft;
     raw.sigma = f32::NAN;
     assert!(plan(raw, ShadowKind::Outer).is_none());
-    // Spread khổng lồ: toạ độ không hữu hạn sau khi nhân ⇒ bỏ (kẹp), không NaN trong instance.
+    // Spread khổng lồ được kẹp (không bỏ, xem `huge_spread_is_clamped_to_the_saturated_geometry`); offset
+    // khổng lồ làm toạ độ không hữu hạn sau khi nhân ⇒ bỏ, không NaN trong instance.
     let huge = BoxShadow::new(origin, 1.0, BLACK_HALF).with_spread(f32::MAX);
-    assert!(plan(huge, ShadowKind::Outer).is_none());
+    assert!(plan(huge, ShadowKind::Outer).is_some());
+    let far = BoxShadow::new(Point::new(f32::MAX, 0.0), 1.0, BLACK_HALF);
+    assert!(plan(far, ShadowKind::Outer).is_none());
+    assert!(plan(far, ShadowKind::Inner).is_none());
+}
+
+/// Codex shadow-r1 #2: spread hữu hạn rất lớn (kể cả khi `spread × scale` hay `2 · spread` tràn `f32`) được
+/// kẹp về trần `spread_limit` TRƯỚC khi dựng hình học: mọi spread vượt trần cho đúng một hình học hữu hạn (nên
+/// cùng instance, cùng ảnh); mô hình `f32` của shader cho bóng ngoài phủ kín (màu bóng ngoài hình), lỗ bóng
+/// trong rỗng (màu bóng trong vùng hình), bóng trong spread âm lớn trong suốt, đúng như spread lớn bình thường.
+/// Bỏ kẹp (đột biến) ⇒ `f32::MAX / 2` ở scale 2 tràn thành vô cực và bị bỏ: test đỏ.
+#[test]
+fn huge_spread_is_clamped_to_the_saturated_geometry() {
+    let color = Color::new(0.2, 0.4, 0.6, 0.5);
+    for (rect, scale) in [
+        (rect_dp(10.0, 12.0, 40.0, 30.0).rounded(6.0), 1.0_f32),
+        (rect_dp(10.0, 12.0, 40.0, 30.0).rounded(6.0), 2.0),
+        // Hình hẹp (rộng 1 dp), bo góc tối đa.
+        (rect_dp(20.0, 8.0, 1.0, 30.0).rounded(0.5), 1.5),
+    ] {
+        let shape = shape_px(&rect, scale);
+        let at = |spread: f32, kind| {
+            let s = BoxShadow::new(Point::new(3.0, -2.0), 4.0, color).with_spread(spread);
+            plan_shadow(&rect, &s, kind, scale)
+        };
+        let limit = spread_limit(shape, 3.0 * scale, -2.0 * scale);
+        for kind in [ShadowKind::Outer, ShadowKind::Inner] {
+            // Mọi spread vượt trần: cùng hình học, hữu hạn.
+            let clamped = at(f32::MAX, kind).expect("spread lớn được kẹp, không bỏ");
+            assert!(clamped.target.iter().all(|v| v.is_finite()), "{clamped:?}");
+            for spread in [1e30, f32::MAX / 2.0, 2.0 * limit / scale] {
+                assert_eq!(
+                    at(spread, kind),
+                    Some(clamped),
+                    "{kind:?} spread {spread} scale {scale}"
+                );
+            }
+            // Spread âm vượt trần: bóng ngoài rỗng (bỏ, như spread âm thường), bóng trong cùng một hình học.
+            let negative = at(-f32::MAX, kind);
+            for spread in [-1e30, -f32::MAX / 2.0] {
+                assert_eq!(
+                    at(spread, kind),
+                    negative,
+                    "{kind:?} spread {spread} scale {scale}"
+                );
+            }
+            assert_eq!(negative.is_none(), kind == ShadowKind::Outer);
+        }
+        // Đối chiếu mô hình `f32` của shader (đọc byte instance) với spread lớn bình thường trên mọi pixel quanh
+        // hình: bóng ngoài 200 dp phủ kín, lỗ bóng trong rỗng từ spread 20 dp (cạnh ngắn <= 40 dp), bóng
+        // trong spread −200 dp phủ kín lỗ.
+        let normal = |spread: f32, kind| at(spread, kind).expect("vẽ");
+        let pairs = [
+            (
+                at(1e30, ShadowKind::Outer),
+                normal(200.0, ShadowKind::Outer),
+            ),
+            (at(1e30, ShadowKind::Inner), normal(20.0, ShadowKind::Inner)),
+            (
+                at(-1e30, ShadowKind::Inner),
+                normal(-200.0, ShadowKind::Inner),
+            ),
+        ];
+        for (k, (huge, normal)) in pairs.into_iter().enumerate() {
+            let huge = decoded(&shadow_instance(&huge.expect("vẽ"), [0.0; 4], (256, 256)));
+            let normal = decoded(&shadow_instance(&normal, [0.0; 4], (256, 256)));
+            let mut worst = 0.0f32;
+            for j in 0..(64.0 * scale) as u32 {
+                for i in 0..(64.0 * scale) as u32 {
+                    let p = [i as f32 + 0.5, j as f32 + 0.5];
+                    let a = model::fragment(&huge, p, SEGMENTS);
+                    let b = model::fragment(&normal, p, SEGMENTS);
+                    for c in 0..4 {
+                        worst = worst.max((a[c] - b[c]).abs() * 255.0);
+                    }
+                }
+            }
+            assert!(worst <= 0.01, "cặp {k} scale {scale}: lệch {worst}/255");
+        }
+    }
 }
 
 /// Hình bóng/lỗ và bán kính theo ADR (`max(0, r ± spread)`), dp → px một chỗ.
