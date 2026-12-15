@@ -244,7 +244,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `InstanceBuffers` (`src/gpu/batch.rs:116`): `create` L119, `draw` L144
   - `PixelRect` (`src/gpu/clip.rs:16`): `new` L18 (test-only), `full` L23, `from_clip` L34, `pixel_box` L48, `intersect` L58, `scissor` L67
   - `Gpu` (`src/gpu/context.rs:73`): `new` L76, `with_health` L90, `create_benchmark_timer` L129, `begin_attempt` L135, `times` L153, `next_timed_pass` L158, `pass_timestamps` L169, `submit_frame_timing` L180, `timed` L187, `end_attempt` L201, `attach_memory` L237, `fit_memory` L244, `memory_over_quota` L250, `admit` L256, `scene_events` L266, `holds_scene` L277, `finish_scene` L283, `release_idle_viewports` L289, `gpu_bytes_held` L296, `held_without_scene` L302, `create_texture` L345, `update_texture` L355, `destroy_texture` L368, `reclaim_textures` L374, `texture_info` L379, `publish_textures` L384, `damage_reused` L390 (test-only), `fill_glyph_atlas` L396 (test-only), `drop_mark` L408, `paint_fallbacks` L423 (test-only), `shadow_pipeline_created` L429 (test-only), `shadow_budget_fallbacks` L435 (test-only), `paint_pipeline_created` L441 (test-only), `restore_diagnostics` L447, `stats` L461
-  - `Gpu` (`src/gpu/draw.rs:172`): `draw` L176, `draw_frame` L197
+  - `Gpu` (`src/gpu/draw.rs:175`): `draw` L179, `draw_frame` L200
   - `FrameTimer` (`src/gpu/frame_timer.rs:75`): `new` L77, `begin` L116, `next_pass` L135, `writes` L153, `submit` L164, `take_untimed` L200, `harvest` L213
   - `PaintFallback` (`src/gpu/paint.rs:79`): `index` L81
   - `EncodedPaint` (`src/gpu/paint.rs:107`): `stop_count` L109, `bytes` L114, `flags` L119
@@ -254,8 +254,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `FrameDamage` (`src/gpu/retained/policy.rs:100`): `full` L102, `fraction` L123
   - `Decision` (`src/gpu/retained/policy.rs:151`): `direct` L153, `writes_scene` L170
   - `SceneMachine` (`src/gpu/retained/policy.rs:264`): `state` L266, `size` L276, `bytes` L282, `counters` L287, `streak` L293 (test-only), `device_lost` L299, `drop_if_unwanted` L321, `event` L360, `begin_frame` L386, `select` L411, `budget_key` L521, `end_attempt` L532, `finish` L574
-  - `EffectBounds` (`src/gpu/shadow.rs:364`): `paint` L367
-  - `ShadowState` (`src/gpu/shadow.rs:438`): `new` L439, `ensure_pipeline` L448, `pipeline` L455, `record_budget_fallback` L460, `budget_fallbacks` L465
+  - `Skip` (`src/gpu/shadow.rs:123`): `counted` L126
+  - `EffectBounds` (`src/gpu/shadow.rs:299`): `paint` L302
+  - `ShadowState` (`src/gpu/shadow.rs:373`): `new` L374, `ensure_pipeline` L383, `pipeline` L390, `record_budget_fallback` L395, `budget_fallbacks` L400
   - `Renderer` (`src/gpu/surface.rs:50`): `new` L52, `resize` L121, `attach_memory` L147, `fit_memory` L155, `set_budget` L160, `stats` L165, `begin_attempt` L170, `end_attempt` L175, `surface_stalled` L180, `render` L192
   - `ShelfPacker` (`src/gpu/text_render.rs:40`): `new` L41, `allocate` L50, `reset` L74
   - `TextRenderer` (`src/gpu/text_render.rs:173`): `new` L174, `color_atlas_bytes` L242, `color_bind_group` L250, `glyphs_dropped` L254, `glyphs_unsupported` L258, `texts_skipped` L262, `uploaded_bytes` L267, `set_counters` L271, `cache_entries` L277, `reset_if_overflowed` L282, `overflowed` L300, `fill_atlas` L307 (test-only), `queue_text` L319
@@ -264,7 +265,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PostMultipliedOutput` (`src/gpu/unpremultiply.rs:51`): `new` L53, `held_bytes` L116, `resized` L125, `settle` L140, `draw` L204, `resolve` L232
   - `ViewportPool` (`src/gpu/viewport.rs:45`): `new` L46, `attach` L70, `fit_to_quota` L99, `over_quota` L106, `acquire` L152, `bytes` L223, `len` L227, `created` L231, `view` L235, `bind_group` L239, `release_idle` L245, `end_frame` L261
 - `impl Trait for Type`:
-  - `SceneBudget for SceneRoom` (`src/gpu/draw.rs:147`): `hard_fits`, `reserve`, `release`, `drop_texture`, `evict_idle`
+  - `SceneBudget for SceneRoom` (`src/gpu/draw.rs:150`): `hard_fits`, `reserve`, `release`, `drop_texture`, `evict_idle`
   - `Drop for GpuLock` (`src/gpu/lock.rs:26`) (test-only): `drop`
   - `Drop for Watchdog` (`src/gpu/lock.rs:290`) (test-only): `drop`
   - `super::admit::SceneHolder for Retained` (`src/gpu/retained.rs:333`): `scene_bytes`, `shed_scene`
@@ -272,7 +273,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `SceneBudget for LedgerOnly` (`src/gpu/retained.rs:369`): `hard_fits`, `reserve`, `release`, `drop_texture`, `evict_idle`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 156
+- Test đơn vị trong module (`#[test]`): 159
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -294,7 +295,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 - API (mục `pub` cấp tệp gốc `src/graphics/mod.rs`):
   - mod: `effect` L3, `gradient` L4, `image` L5, `path` L6, `texture` L10
 - Phương thức (`impl Type`):
-  - `BoxShadow` (`src/graphics/effect.rs:83`): `new` L85, `css` L96, `with_spread` L108
+  - `BoxShadow` (`src/graphics/effect.rs:93`): `new` L95, `css` L106, `with_spread` L118
   - `GradientStop` (`src/graphics/gradient.rs:45`): `new` L47
   - `LinearGradient` (`src/graphics/gradient.rs:193`): `new` L196, `start` L222, `end` L227, `stops` L232, `spread` L237, `interpolation` L242, `sample` L261
   - `RadialGradient` (`src/graphics/gradient.rs:281`): `new` L284, `center` L310, `radius` L315, `stops` L320, `spread` L325, `interpolation` L330, `sample` L349
@@ -398,7 +399,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for Serialized` (`src/offscreen.rs:66`): `drop`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `text`, `time`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 92
+- Test đơn vị trong module (`#[test]`): 93
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `alpha_pixels.rs` (theo import; 11 test)
