@@ -2568,11 +2568,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 197,
+          "line": 364,
           "methods": [
             {
               "class": "production",
-              "line": 200,
+              "line": 367,
               "name": "paint",
               "vis": "pub(super)"
             }
@@ -2584,35 +2584,35 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 271,
+          "line": 438,
           "methods": [
             {
               "class": "production",
-              "line": 272,
+              "line": 439,
               "name": "new",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 281,
+              "line": 448,
               "name": "ensure_pipeline",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 288,
+              "line": 455,
               "name": "pipeline",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 293,
+              "line": 460,
               "name": "record_budget_fallback",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 298,
+              "line": 465,
               "name": "budget_fallbacks",
               "vis": "pub(super)"
             }
@@ -3285,7 +3285,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 154
+        "unit": 156
       },
       "used_by": [
         "offscreen",
@@ -3414,23 +3414,23 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 74,
+          "line": 83,
           "methods": [
             {
               "class": "production",
-              "line": 76,
+              "line": 85,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 87,
+              "line": 96,
               "name": "css",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 99,
+              "line": 108,
               "name": "with_spread",
               "vis": "pub"
             }
@@ -4669,7 +4669,7 @@
         {
           "class": "test-only",
           "declared": true,
-          "doc": "Golden GPU của bóng (WP-SHADOW, kế hoạch 4.2, 4.3): ảnh bộ vẽ offscreen (lavapipe ở home1/CI) so tham chiếu CPU `graphics::shadow_ref` (rect sắc: lời giải đóng erf; rect bo góc: phép chập số) tính tại chỗ trên nền đục, 4 scale; X11 (σ = 0 và ba ca bỏ), X4 (lùi vì ngân sách), bộ đếm bộ nhớ, ngưỡng `SIGMA_IDENTITY_PX`, damage và `R`. Thêm theo Codex shadow-r1: spread hữu hạn rất lớn (kẹp), gradient chắc chắn lùi không giữ byte paint của bóng, thang lùi bóng → paint → hình ở ngân sách sát mép (P-7), `R` bị thả khi nhận chỗ cho bóng, damage qua segment, hai hình có bóng chồng nhau. Dòng `MEASURED` in lệch tối đa thật (đơn vị 1/255, sRGB 8 bit).",
+          "doc": "Golden GPU của bóng (WP-SHADOW, kế hoạch 4.2, 4.3): ảnh bộ vẽ offscreen (lavapipe ở home1/CI) so tham chiếu CPU `graphics::shadow_ref` (rect sắc: lời giải đóng erf; rect bo góc: phép chập số) tính tại chỗ trên nền đục, 4 scale; X11 (σ = 0 và ba ca bỏ), X4 (lùi vì ngân sách), bộ đếm bộ nhớ, ngưỡng `SIGMA_IDENTITY_PX`, damage và `R`. Thêm theo Codex shadow-r1: spread hữu hạn rất lớn (kẹp), gradient chắc chắn lùi không giữ byte paint của bóng, thang lùi bóng → paint → hình ở ngân sách sát mép (P-7), `R` bị thả khi nhận chỗ cho bóng, damage qua segment, hai hình có bóng chồng nhau. Thêm theo Codex shadow-r2: bóng trên đích trong suốt (so RGB alpha thẳng ở `a >= 0,25` và alpha). Dòng `MEASURED` in lệch tối đa thật (đơn vị 1/255, sRGB 8 bit).",
           "path": "src/offscreen/shadow_tests.rs"
         },
         {
@@ -4966,7 +4966,7 @@
             "tests": 4
           }
         ],
-        "unit": 91
+        "unit": 92
       },
       "used_by": [
         "headless"
@@ -8553,7 +8553,7 @@
     }
   ],
   "schema_version": 1,
-  "src_tests": 854,
+  "src_tests": 857,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
