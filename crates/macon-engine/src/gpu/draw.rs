@@ -13,7 +13,8 @@
 //! riêng (`BatchKind::Shadow`, `gpu/shadow.rs`). Ngân sách không đủ cho hình cùng các bóng thì bỏ mọi bóng của
 //! hình và đếm `effects_skipped`; sau đó hình đi đường của hình không bóng: chỉ được vẽ khi ngân sách còn đủ cho
 //! quad của nó, không đủ thì cũng bị bỏ (`rects_dropped`, `over_budget`) (`Gpu::add_shadowed_rect`). Hình ngoài
-//! miền số của bóng (`±2^24` px) thì bóng bị bỏ và đếm `effects_skipped`, hình vẫn đi đường thường.
+//! miền số của bóng (`±2^15` px, rộng/cao `<= 2^15` px) thì bóng bị bỏ và đếm `effects_skipped`, hình vẫn đi
+//! đường thường.
 //!
 //! Một khung đi theo thứ tự: dựng instance (`build_layer`) → damage → chọn đường (bộ vẽ có `R`, ADR 0017
 //! QĐ-9.2; E-D3) → encode (`encode_layer`) lên đích (D) hoặc lên `R` rồi chép `R` sang đích (F) → submit.
@@ -859,7 +860,7 @@ impl Gpu {
 
     /// Hình có bóng (WP-SHADOW): bóng ngoài → hình → bóng trong, cùng `clip`. Mỗi bóng: quy về pixel, kẹp tham
     /// số, áp điều kiện bỏ và mã hoá hình học (`shadow::plan_shadow`): ba điều kiện của ADR 4.2 ⇒ không vẽ, không
-    /// đếm; hình ngoài miền (không hữu hạn hoặc vượt `±2^24` px) ⇒ không vẽ, `effects_skipped += 1` (không góp vào
+    /// đếm; hình ngoài miền (không hữu hạn hoặc vượt `2^15` px) ⇒ không vẽ, `effects_skipped += 1` (không góp vào
     /// `drop_mark`: kết quả chỉ phụ thuộc list và scale). Rồi culling (quad của `effect_chain_bounds` giao `clip`
     /// rỗng ⇒ không instance, không đếm). Ngân sách: nhu cầu chung = quad hình + byte paint mới thật sự cần
     /// ([`Gpu::new_paint_bytes`]: 0 nếu gradient chắc chắn lùi vì device hay trần) + 96 B mỗi bóng; không vừa ⇒

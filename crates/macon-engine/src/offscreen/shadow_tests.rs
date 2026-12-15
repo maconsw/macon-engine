@@ -1571,7 +1571,7 @@ fn shadow_admission_sheds_r_first() {
 }
 
 /// Codex shadow-r1 #2 (GPU): spread hữu hạn rất lớn (1e30, `f32::MAX / 2`, `f32::MAX` dp; ở scale 2 tích
-/// `spread × scale` hay `2 · spread` tràn `f32`) bị kẹp về `±2^16` px (miền số của `gpu::shadow::plan_shadow`) nên
+/// `spread × scale` hay `2 · spread` tràn `f32`) bị kẹp về `±2^14` px (miền số của `gpu::shadow::plan_shadow`) nên
 /// vẽ như spread lớn bình thường trên đích nhỏ này, trên hình thường và hình
 /// hẹp (rộng 1 dp), hình trong suốt: bóng ngoài phủ kín đích ngoài hình (so CPU-REF `màu · (1 − M_S)`); bóng
 /// trong lỗ rỗng tô kín hình (so CPU-REF `màu · M_S`); bóng trong spread âm lớn và bóng ngoài spread âm lớn
@@ -1657,10 +1657,10 @@ fn huge_spread_draws_like_a_large_spread() {
     eprintln!("MEASURED spread rất lớn vs spread lớn thường: {worst}/255");
 }
 
-/// Miền số (Codex shadow-r3, quy tắc A): hình ngoài `±2^24` px ở scale của lần vẽ ⇒ bóng ngoài và bóng trong của
-/// nó bị bỏ, mỗi bóng `effects_skipped` +1 (`FrameStats` của lần thử và `Diagnostics`), `shadows` 0, không phải lùi
-/// vì ngân sách (`shadow_budget_fallbacks` không đổi), `render` `Ok`, ảnh bằng cùng list không bóng. Cùng hình ở
-/// scale 1 nằm trong miền: bóng được xét bình thường (ngoài clip ⇒ culling), không đếm.
+/// Miền số (Codex shadow-r3 quy tắc A, cận `±2^15` px sau r4): hình ngoài miền ở scale của lần vẽ ⇒ bóng ngoài và bóng
+/// trong của nó bị bỏ, mỗi bóng `effects_skipped` +1 (`FrameStats` của lần thử và `Diagnostics`), `shadows` 0, không
+/// phải lùi vì ngân sách (`shadow_budget_fallbacks` không đổi), `render` `Ok`, ảnh bằng cùng list không bóng. Cùng hình
+/// ở scale 1 nằm trong miền: bóng được xét bình thường (ngoài clip ⇒ culling), không đếm.
 #[test]
 fn shapes_outside_the_domain_skip_their_shadows_and_count() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -1670,8 +1670,9 @@ fn shapes_outside_the_domain_skip_their_shadows_and_count() {
     let size = Size::new(48.0, 36.0);
     let shadow = BoxShadow::new(Point::new(2.0, 3.0), 3.0, Color::new(0.0, 0.0, 0.0, 0.5));
     let visible = rect_at(10.0, 8.0, 20.0, 14.0, Color::rgb(0.2, 0.5, 0.9)).rounded(3.0);
-    // 2^23 dp ở scale 2 là 2^24 px: biên phải 2^24 + 40 px vượt miền. Ở scale 1 cùng hình nằm trong miền.
-    let far = rect_at(8_388_608.0, 4.0, 20.0, 14.0, Color::rgb(0.9, 0.2, 0.1));
+    // `2^14 − 10` dp ở scale 2 là `2^15 − 20` px: biên phải `2^15 + 20` px vượt miền. Ở scale 1 cùng hình (biên phải
+    // `2^14 + 10` px) nằm trong miền.
+    let far = rect_at(16_374.0, 4.0, 20.0, 14.0, Color::rgb(0.9, 0.2, 0.1));
     let build = |shadows: bool| {
         let mut list = DisplayList::new();
         list.push_rect(visible.clone());
@@ -1705,4 +1706,96 @@ fn shapes_outside_the_domain_skip_their_shadows_and_count() {
         assert_eq!(image.max_channel_diff(&plain), Some(0), "scale {scale}");
     }
     assert_eq!(r.gpu.shadow_budget_fallbacks(), fallbacks);
+}
+
+/// Codex shadow-r4 (e), GPU: hình lớn ở cận miền mới có mép (của hình bóng/lỗ) gần cạnh `x = 0` của đích, scale 1, đích
+/// 48 × 36, hình trong suốt: ảnh GPU (lavapipe) so CPU-REF tính trên hình học `f64` chính xác của tham số (không qua bộ
+/// mã hoá), `<= 3/255` với rect sắc, `<= 6/255` với rect bo góc. Các ca: (1) đúng ca Codex ở cận mới: hình `x = −2^15`,
+/// rộng `2^15` (mép phải ở 0), `offset = (0,5; 2)`, σ 0, 0,25, 1 px (mép bóng ở 0,5: mất offset khi mã hoá thì cột 0
+/// lệch cỡ nửa màu bóng); (2) offset đúng cận kẹp `2^14`: hình mép phải ở `−2^14 + 10,5`, bóng dời về `10,5`; (3)
+/// spread đúng cận `2^14`: mép bóng ở `10,5` (góc bóng bo bán kính `2^14`); (4) trục y: hình `y = −2^15 + 10`, cao
+/// `2^15`, mép dưới ở 10; (5) rect bo góc rộng `2^15`, mép phải ở 20, bán kính 8, bóng ngoài và bóng trong, σ 0,25 và 1
+/// px.
+#[test]
+fn large_shapes_at_the_domain_edge_match_the_reference() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else {
+        return;
+    };
+    let size = Size::new(48.0, 36.0);
+    let black = Color::new(0.0, 0.0, 0.0, 0.8);
+    let p15 = 32_768.0_f32;
+    let p14 = 16_384.0_f32;
+    let edge_at_zero = rect_at(-p15, 6.0, p15, 20.0, CLEAR);
+    let rounded = rect_at(-p15 + 20.0, 8.0, p15, 20.0, CLEAR).rounded(8.0);
+    // (hình, bóng, bóng trong?, hình bóng sắc dùng lời giải đóng?, dung sai, nhãn)
+    let mut cases: Vec<(RectPrimitive, BoxShadow, bool, bool, u8, String)> = Vec::new();
+    for sigma in [0.0, 0.25, 1.0] {
+        cases.push((
+            edge_at_zero.clone(),
+            BoxShadow::new(Point::new(0.5, 2.0), sigma, black),
+            false,
+            sigma > 0.0,
+            SHARP_TOLERANCE,
+            format!("(1) Codex r4 ở cận mới, σ {sigma}"),
+        ));
+    }
+    cases.push((
+        rect_at(-p15, 6.0, p14 + 10.5, 20.0, CLEAR),
+        BoxShadow::new(Point::new(p14, 2.0), 1.0, black),
+        false,
+        true,
+        SHARP_TOLERANCE,
+        "(2) offset 2^14".to_string(),
+    ));
+    cases.push((
+        rect_at(-p15, 10.0, p14 + 10.5, 16.0, CLEAR),
+        BoxShadow::new(Point::new(0.0, 0.0), 1.0, black).with_spread(p14),
+        false,
+        // Hình sắc có spread > 0: góc bóng bo bán kính spread (`2^14`), nên so tham chiếu số của rect bo góc.
+        false,
+        ROUND_TOLERANCE,
+        "(3) spread 2^14".to_string(),
+    ));
+    cases.push((
+        rect_at(6.0, -p15 + 10.0, 20.0, p15, CLEAR),
+        BoxShadow::new(Point::new(2.0, 0.5), 1.0, black),
+        false,
+        true,
+        SHARP_TOLERANCE,
+        "(4) trục y".to_string(),
+    ));
+    for sigma in [0.25, 1.0] {
+        for inner in [false, true] {
+            cases.push((
+                rounded.clone(),
+                BoxShadow::new(Point::new(0.5, 2.0), sigma, black),
+                inner,
+                false,
+                ROUND_TOLERANCE,
+                format!("(5) bo góc σ {sigma} trong {inner}"),
+            ));
+        }
+    }
+    let mut worst = 0;
+    for (shape, shadow, inner, closed, tolerance, label) in cases {
+        let drawn = if inner {
+            shape.clone().with_inner_shadow(shadow)
+        } else {
+            shape.clone().with_shadow(shadow)
+        };
+        let image = r
+            .render(&single(drawn), size, 1.0, BG, None)
+            .expect("render");
+        let stats = r.last_frame_stats();
+        assert_eq!((stats.shadows, stats.effects_skipped), (1, 0), "{label}");
+        let (s, sh) = (shape_ref(&shape, 1.0), shadow_ref(&shadow, 1.0));
+        let reference = if inner {
+            inner_reference(&s, &sh, 0.0, image.width, image.height)
+        } else {
+            outer_reference(&s, &sh, image.width, image.height, closed)
+        };
+        worst = worst.max(check(&image, &reference, tolerance, &label));
+    }
+    eprintln!("MEASURED hình lớn ở cận miền: tối đa {worst}/255");
 }

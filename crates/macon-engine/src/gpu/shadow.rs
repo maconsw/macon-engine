@@ -9,9 +9,10 @@
 //! - Bóng trong: lỗ `H` = `S` co `s` mỗi cạnh, bán kính `max(0, r − s)`, dịch `d`; giá trị
 //!   `màu · K(p) · (1 − B_H(p))`, `K` là độ phủ bên trong viền (`inner_cover` của `rect.wgsl`; không viền thì
 //!   là độ phủ `M_S` của hình). Lỗ rỗng ⇒ `B_H = 0`.
-//! - Miền số (bảng bất biến và chứng minh ở [`plan_shadow`]): hình ngoài `±2^24` px (hoặc không hữu hạn) ⇒ bỏ bóng,
-//!   đếm `effects_skipped`; `d`, `s`, `σ` kẹp vào `±2^16` px; hình học tính CHÍNH XÁC bằng số nguyên trên lưới
-//!   `2^-32` px rồi mới mã hoá `f32`. Không có nhánh xấp xỉ.
+//! - Miền số (bảng bất biến và chứng minh ở [`plan_shadow`]): hình có `|x|, |y|, |x + w|, |y + h|` hay `w, h`
+//!   vượt `2^15` px ([`SHAPE_DOMAIN_PX`]), hoặc không hữu hạn ⇒ bỏ bóng, đếm `effects_skipped`; `d`, `s`, `σ` kẹp vào
+//!   `±2^14` px ([`PARAM_CLAMP_PX`]); hình học tính CHÍNH XÁC bằng số nguyên trên lưới `2^-32` px rồi mới mã hoá
+//!   `f32`, sai số mã hoá mỗi số `<= 2^-9` px. Không có nhánh xấp xỉ.
 //! - `M_S(p) = clamp(0,5 − sdf_S(p), 0, 1)` (cùng công thức `outer_cover` của `rect.wgsl`); `B` là Gaussian σ
 //!   của mặt nạ liên tục khi `σ >= SIGMA_IDENTITY_PX`, ngược lại là mặt nạ khử răng cưa `clamp(0,5 − sdf)`
 //!   (bóng sắc, mã hoá `σ = 0`).
@@ -58,11 +59,12 @@ pub(super) const SHADOW_FLOATS: usize = 24;
 pub(super) const BYTES_PER_SHADOW: usize = SHADOW_FLOATS * 4;
 /// Tầm của bóng ngoài quanh hình bóng: `⌈3σ⌉` (ADR 0019 QĐ-12; `Φ(−3)` ≈ 0,34/255).
 const REACH_SIGMAS: f32 = 3.0;
-/// Cận miền của hình (px): `|x|, |y|, |x + w|, |y + h| <= 2^24` (`f32` còn biểu diễn mọi số nguyên tới đó). Hình
-/// ngoài miền ⇒ bóng bị bỏ ([`Skip::OutOfDomain`]).
-const SHAPE_BOUND_PX: f64 = 16_777_216.0;
-/// Cận kẹp (px) của tham số bóng: `offset`, `spread` vào `[−2^16, 2^16]`, σ vào `[0, 2^16]`.
-const PARAM_BOUND_PX: f64 = 65_536.0;
+/// Cận miền của hình (px), `2^15`: `|x|, |y|, |x + w|, |y + h| <= 2^15` và `w, h <= 2^15`. Hình ngoài miền ⇒ bóng
+/// bị bỏ ([`Skip::OutOfDomain`]). Chọn theo ngân sách sai số của mã hoá `f32` (chứng minh ở [`plan_shadow`]): cùng
+/// [`PARAM_CLAMP_PX`], mọi số hình học của instance bóng có độ lớn `<= 2^16` px.
+pub(super) const SHAPE_DOMAIN_PX: f64 = 32_768.0;
+/// Cận kẹp (px) của tham số bóng, `2^14`: `offset`, `spread` vào `[−2^14, 2^14]`, σ vào `[0, 2^14]`.
+pub(super) const PARAM_CLAMP_PX: f64 = 16_384.0;
 /// Số đơn vị lưới trong 1 px: hình học bóng tính bằng số nguyên `i64`, đơn vị `2^-32` px.
 const UNITS_PER_PX: f64 = 4_294_967_296.0;
 
@@ -114,7 +116,8 @@ pub(super) enum Skip {
     /// Bóng sắc (σ px `< SIGMA_IDENTITY_PX`) có offset `= 0` và spread `<= 0` (ADR 4.2 (3)). Không đếm.
     Identity,
     /// Hình ngoài miền: instance của hình (`rect × scale`, bán kính; viền với bóng trong) không hữu hạn, hoặc
-    /// `|x|, |y|, |x + w|, |y + h| > 2^24` px. Bóng có thể thấy mà không vẽ nên ĐẾM `effects_skipped`.
+    /// `|x|, |y|, |x + w|, |y + h|` hay `w, h` vượt [`SHAPE_DOMAIN_PX`] (`2^15` px). Bóng có thể thấy mà không vẽ
+    /// nên ĐẾM `effects_skipped`.
     OutOfDomain,
     /// Bóng ngoài có hình bóng rỗng (ADR 4.2 (2)). Không đếm.
     Empty,
@@ -132,13 +135,15 @@ impl Skip {
 /// cho `f32` của shader. `Err`: không vẽ; [`Skip::counted`] cho biết có đếm `effects_skipped` không.
 ///
 /// # Miền số (thứ tự tính)
-/// 1. **Kẹp** (sau kẹp P-9 của `BoxShadow::effective`): σ px = `sigma × scale` (`f32`) vào `[0, 2^16]`;
+/// 1. **Kẹp** (sau kẹp P-9 của `BoxShadow::effective`): σ px = `sigma × scale` (`f32`) vào `[0, 2^14]`;
 ///    `d = offset × scale`, `s = spread × scale` (tích hai `f32` có 48 bit có nghĩa: chính xác trong `f64`) vào
-///    `[−2^16, 2^16]`. Kẹp xong mới làm hình học: ảnh là ảnh ĐÚNG của tham số đã kẹp.
+///    `[−2^14, 2^14]` ([`PARAM_CLAMP_PX`]). Kẹp xong mới làm hình học: ảnh là ảnh ĐÚNG của tham số đã kẹp.
 /// 2. **Miền của hình**: `S = (x, y, w, h)` là instance `f32` của hình (`rect × scale`, đúng số `rect.wgsl`
-///    nhận), `r` là bán kính đã kẹp × scale. Không hữu hạn (cả viền của bóng trong), hoặc (trên giá trị đã lượng
-///    tử ở bước 3) `|x|, |y|, |x + w|, |y + h| > 2^24` px ⇒ [`Skip::OutOfDomain`]. Trong miền: `0 <= w, h <= 2^25`,
-///    `0 <= r <= min(w, h) / 2 <= 2^24` (bán kính và viền kẹp vào nửa cạnh ngắn).
+///    nhận), `r` là bán kính đã kẹp × scale. Không hữu hạn (cả viền của bóng trong), `w > 2^15` hay `h > 2^15`, hoặc
+///    (trên giá trị đã lượng tử ở bước 3) `|x|, |y|, |x + w|, |y + h| > 2^15` px ([`SHAPE_DOMAIN_PX`]) ⇒
+///    [`Skip::OutOfDomain`]. Trong miền: `0 <= w, h <= 2^15`, `0 <= r <= min(w, h) / 2 <= 2^14` (bán kính và viền kẹp
+///    vào nửa cạnh ngắn). Cận cỡ `2^15` là cần: chỉ với cận biên, `w` tới `2^16` cộng `2g` tới `2^15` cho cỡ hộp bóng
+///    `1,5 · 2^16`, nơi bước `f32` là `2^-7` px.
 /// 3. **Lượng tử**: `x, y, w, h, r, d, s` làm tròn về bội gần nhất của `2^-32` px (nửa ra xa 0), thành số nguyên
 ///    `i64` đơn vị `2^-32` px. Mọi `f32` từ `2^-9` trở lên đã là bội của `2^-32` (bước `f32` ở đó `>= 2^-32`), nên
 ///    chỉ toạ độ hình dưới `2^-9` px và tích `offset × scale`/`spread × scale` có bit dưới `2^-32` bị đổi, tối đa
@@ -158,27 +163,33 @@ impl Skip {
 /// # Bất biến và chứng minh (đơn vị lưới = `2^-32` px)
 /// | Đại lượng | Cận (px) | Cận (đơn vị) |
 /// |---|---|---|
-/// | `\|x\|, \|y\|, \|x + w\|, \|y + h\|` | `<= 2^24` | `<= 2^56` |
-/// | `w, h` | `<= 2^25` | `<= 2^57` |
-/// | `r` | `<= 2^24` | `<= 2^56` |
-/// | `\|d\|, \|s\|` (đã kẹp), σ | `<= 2^16` | `<= 2^48` |
-/// | gốc `\|x + d − g\|` | `<= 2^24 + 2^17` | `< 2^57` |
-/// | cỡ `\|w + 2g\|`, `2·\|r + g\|` | `<= 2^25 + 2^17` | `< 2^58` |
+/// | `\|x\|, \|y\|, \|x + w\|, \|y + h\|` | `<= 2^15` | `<= 2^47` |
+/// | `w, h` | `<= 2^15` | `<= 2^47` |
+/// | `r` | `<= 2^14` | `<= 2^46` |
+/// | `\|d\|, \|s\|` (đã kẹp), σ | `<= 2^14` | `<= 2^46` |
+/// | gốc `\|x + d − g\|` | `<= 2^15 + 2^14 + 2^14 = 2^16` | `<= 2^48` |
+/// | cỡ `\|w + 2g\|`, `2·\|r + g\|`, `2ρ` | `<= 2^15 + 2^15 = 2^16` | `<= 2^48` |
 ///
-/// (a) Lượng tử chính xác: số vào có `|v| <= 2^25` (kiểm trước), nên `v · 2^32` là nhân luỹ thừa 2 trong `f64`
-/// (không làm tròn, `<= 2^57`), `f64::round` chính xác, và số nguyên `<= 2^57` đổi sang `i64` chính xác. (b) Mọi
-/// trung gian `< 2^58 < 2^63`: không tràn `i64`, mọi phép (cộng, trừ, nhân 2, so sánh) chính xác. (c) Mã hoá:
-/// `|u| < 2^58` đơn vị là `< 2^26` px, hữu hạn trong `f32`; bước `f32` ở đó `<= 4` px, cùng cỡ sai số `f32` của
-/// chính `rect.wgsl` khi vẽ hình tới `2^24` px; `u ≠ 0` có `|u · 2^-32| >= 2^-32`, không dưới chuẩn. Vậy mỗi số
-/// hình học của instance là `f32` làm tròn đúng của giá trị chính xác (trên tham số đã kẹp và lượng tử).
+/// (a) Lượng tử chính xác: số vào có `|v| <= 2^15` (kiểm trước), nên `v · 2^32` là nhân luỹ thừa 2 trong `f64`
+/// (không làm tròn, `<= 2^47`), `f64::round` chính xác, và số nguyên `<= 2^47` đổi sang `i64` chính xác. (b) Mọi
+/// trung gian `<= 2^49 < 2^63`: không tràn `i64`, mọi phép (cộng, trừ, nhân 2, so sánh) chính xác. (c) Mã hoá: mỗi
+/// số hình học của hộp bóng (gốc, cỡ, `2ρ`) có độ lớn `<= 2^16` px; bước `f32` trên `[2^15, 2^16)` là `2^-8` px (nhỏ
+/// hơn ở độ lớn nhỏ hơn) và `2^16` biểu diễn đúng, nên `f32` gần nhất lệch giá trị chính xác `<= 2^-9` px (0,0020);
+/// `ρ = f32(2ρ) / 2` lệch `<= 2^-10` px; `u ≠ 0` có `|u · 2^-32| >= 2^-32`, không dưới chuẩn. Một biên của hộp đã mã
+/// hoá (`x` hay `x + w`) là tổng của tối đa hai số đó nên lệch `<= 2^-8` px. (d) Sai số độ phủ do mã hoá: dời một
+/// cạnh của hình bóng `e` px đổi mặt nạ mờ `<= e · max φ_σ = e / (σ√(2π))`, `<= 1,6 e` vì σ `>= 0,25` px
+/// (`SIGMA_IDENTITY_PX`); bóng sắc (mặt nạ `clamp(0,5 − sdf)`) có độ dốc 1/px. Vậy một số lệch `2^-9` px đổi độ phủ
+/// `<= 2^-9 · 1,6 = 0,0031` (0,8/255); một biên (`2^-8` px) `<= 0,0063` (1,6/255); cận thô cộng cả hai trục
+/// (pixel ở góc) `<= 0,0125` (3,2/255), chỉ ở σ = 0,25 px (σ = 1 px: `<= 0,8/255`). Chưa gồm làm tròn `f32` của
+/// chính phép tính trong shader (cùng độ lớn; test GPU đo cả hai). Test giữ (c) ở mọi ca vẽ: sai số mã hoá so lưới.
 ///
 /// # Bảng ngữ nghĩa (kiểm từ trên xuống)
 /// | Điều kiện | Kết quả |
 /// |---|---|
 /// | alpha `<= 0` hoặc NaN | bỏ, không đếm (ADR 4.2 (1)) |
 /// | σ px `< SIGMA_IDENTITY_PX`, offset `= 0`, spread `<= 0` | bỏ, không đếm (ADR 4.2 (3)) |
-/// | hình ngoài miền (không hữu hạn, hoặc vượt `±2^24` px) | bỏ, ĐẾM `effects_skipped` |
-/// | `\|offset\|`, `\|spread\|`, σ px `> 2^16` | kẹp về `±2^16` px rồi đi tiếp bảng |
+/// | hình ngoài miền (không hữu hạn, biên vượt `±2^15` px, hoặc rộng/cao `> 2^15` px) | bỏ, ĐẾM `effects_skipped` |
+/// | `\|offset\|`, `\|spread\|`, σ px `> 2^14` | kẹp về `±2^14` px rồi đi tiếp bảng |
 /// | ngoài: `T` rỗng (`w + 2s <= 0` hoặc `h + 2s <= 0`) | bỏ, không đếm (ADR 4.2 (2)) |
 /// | trong: `H` rỗng (`w − 2s <= 0` hoặc `h − 2s <= 0`) | vẽ: lỗ rỗng, màu `· K` |
 /// | còn lại | vẽ `T`/`H` chính xác (không cắt, không xấp xỉ); quad ngoài clip ⇒ culling |
@@ -194,7 +205,7 @@ pub(super) fn plan_shadow(
         return Err(Skip::Transparent);
     }
     // `f32::min` với +∞ (σ dp × scale tràn) cho cận.
-    let sigma = (shadow.sigma * scale).min(PARAM_BOUND_PX as f32);
+    let sigma = (shadow.sigma * scale).min(PARAM_CLAMP_PX as f32);
     let sharp = sigma < SIGMA_IDENTITY_PX;
     if sharp && shadow.offset.x == 0.0 && shadow.offset.y == 0.0 && shadow.spread <= 0.0 {
         return Err(Skip::Identity);
@@ -210,7 +221,7 @@ pub(super) fn plan_shadow(
     }
     let [x, y, w, h, r] = shape_units(shape, shape_radius).ok_or(Skip::OutOfDomain)?;
     let k = f64::from(scale);
-    let param = |v: f32| units((f64::from(v) * k).clamp(-PARAM_BOUND_PX, PARAM_BOUND_PX));
+    let param = |v: f32| units((f64::from(v) * k).clamp(-PARAM_CLAMP_PX, PARAM_CLAMP_PX));
     let (dx, dy) = (param(shadow.offset.x), param(shadow.offset.y));
     let grow = match kind {
         ShadowKind::Outer => param(shadow.spread),
@@ -244,13 +255,14 @@ pub(super) fn plan_shadow(
 fn shape_units(shape: [f32; 4], radius: f32) -> Option<[i64; 5]> {
     let [x, y, w, h] = shape.map(f64::from);
     let r = f64::from(radius);
-    // Trước khi lượng tử: hữu hạn và đủ nhỏ để phép đổi chính xác (NaN và ±∞ không qua phép so sánh).
+    // Trước khi lượng tử: hữu hạn, cỡ trong miền, và đủ nhỏ để phép đổi chính xác (NaN và ±∞ không qua phép so
+    // sánh). `r <= min(w, h) / 2` sẵn có (bán kính đã kẹp), kiểm lại chỉ để lượng tử chắc chắn chính xác.
     let within = |v: f64, bound: f64| v.abs() <= bound;
-    let edge = SHAPE_BOUND_PX;
+    let edge = SHAPE_DOMAIN_PX;
     if !(within(x, edge)
         && within(y, edge)
-        && within(w, 2.0 * edge)
-        && within(h, 2.0 * edge)
+        && within(w, edge)
+        && within(h, edge)
         && within(r, edge))
     {
         return None;
@@ -266,7 +278,7 @@ fn grown(x: i64, w: i64, d: i64, grow: i64) -> (i64, i64) {
 }
 
 /// Số nguyên gần nhất của `v · 2^32` (đơn vị lưới `2^-32` px; nửa làm tròn ra xa 0). Chính xác khi
-/// `|v| <= 2^25` (xem [`plan_shadow`]).
+/// `|v| <= 2^20` (`v · 2^32 <= 2^52`; [`plan_shadow`] chỉ gọi với `|v| <= 2^15`).
 fn units(v: f64) -> i64 {
     (v * UNITS_PER_PX).round() as i64
 }

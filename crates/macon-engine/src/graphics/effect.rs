@@ -6,7 +6,7 @@
 //! Mọi độ dài tính bằng dp; bộ vẽ nhân `scale` ra pixel vật lý, không làm tròn (σ ở pixel = σ dp × scale,
 //! nên bóng to dần theo DPI như CSS). Giá trị được kẹp ở hàm dựng **và** lại lúc vẽ (trường công khai gán
 //! thẳng được): σ vào `[0, MAX_EFFECT_SIGMA_DP]` (NaN ⇒ 0), `offset`/`spread` không hữu hạn ⇒ 0. Lúc vẽ, sau khi
-//! nhân `scale`, `offset`, `spread`, σ còn bị kẹp vào `±2^16` px vật lý (miền số, xem [`BoxShadow`]). Kẹp không
+//! nhân `scale`, `offset`, `spread`, σ còn bị kẹp vào `±2^14` px vật lý (miền số, xem [`BoxShadow`]). Kẹp không
 //! phải lỗi và không được đếm.
 
 use crate::geometry::{Color, Point};
@@ -43,14 +43,15 @@ pub(crate) const SIGMA_IDENTITY_PX: f32 = 0.25;
 ///   khi σ đi qua ngưỡng này.
 ///
 /// # Miền số (pixel vật lý, sau khi nhân `scale`)
-/// - `offset` (từng thành phần), `spread` và σ được **kẹp** vào `[−2^16, 2^16]` px (σ vào `[0, 2^16]`) trước mọi
+/// - `offset` (từng thành phần), `spread` và σ được **kẹp** vào `[−2^14, 2^14]` px (σ vào `[0, 2^14]`) trước mọi
 ///   phép hình học; bóng vẽ ra là bóng đúng của tham số đã kẹp. Ví dụ `spread` `10^6` px quanh hình 20 px vẽ như
-///   `spread` 65.536 px; `offset` `f32::MAX` dời bóng 65.536 px.
-/// - Hình (`x`, `y`, `x + rộng`, `y + cao` của hình nhân `scale`) phải nằm trong `[−2^24, 2^24]` px và hữu hạn
-///   (kể cả bán kính, viền). Hình ngoài miền thì **bóng bị bỏ và đếm** `Diagnostics::effects_skipped` (hình vẫn
-///   đi đường thường). `f32` của GPU không còn biểu diễn đúng toạ độ lớn hơn (chính hình cũng mất độ chính xác).
-/// - Trong miền, hình bóng tính chính xác (số nguyên trên lưới `2^-32` px) rồi mới làm tròn về `f32` cho GPU;
-///   không có phép cắt hay xấp xỉ nào khác.
+///   `spread` 16.384 px; `offset` `f32::MAX` dời bóng 16.384 px.
+/// - Hình (`x`, `y`, `x + rộng`, `y + cao` của hình nhân `scale`) phải nằm trong `[−2^15, 2^15]` px (32.768 px,
+///   khoảng 8 màn hình 4K), rộng và cao không quá `2^15` px, và hữu hạn (kể cả bán kính, viền). Hình ngoài miền
+///   thì **bóng bị bỏ và đếm** `Diagnostics::effects_skipped` (hình vẫn đi đường thường).
+/// - Trong miền, hình bóng tính chính xác (số nguyên trên lưới `2^-32` px) rồi mới làm tròn về `f32` cho GPU; mọi
+///   số của hình bóng có độ lớn `<= 2^16` px nên lệch giá trị chính xác `<= 2^-9` px (độ phủ lệch `<= 0,8/255` mỗi
+///   số). Không có phép cắt hay xấp xỉ nào khác.
 ///
 /// # Khi nào bóng không được vẽ
 /// Bộ vẽ **bỏ** bóng (không vẽ, không đếm `FrameStats::shadows`, không đếm `effects_skipped`) khi: alpha
@@ -82,11 +83,11 @@ pub(crate) const SIGMA_IDENTITY_PX: f32 = 0.25;
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct BoxShadow {
-    /// Vectơ dịch `(dx, dy)` (dp). Không hữu hạn ⇒ 0; lúc vẽ kẹp `±2^16` px vật lý.
+    /// Vectơ dịch `(dx, dy)` (dp). Không hữu hạn ⇒ 0; lúc vẽ kẹp `±2^14` px vật lý.
     pub offset: Point,
-    /// Độ lệch chuẩn Gaussian (dp), kẹp vào `[0, MAX_EFFECT_SIGMA_DP]`, NaN ⇒ 0; lúc vẽ kẹp `2^16` px vật lý.
+    /// Độ lệch chuẩn Gaussian (dp), kẹp vào `[0, MAX_EFFECT_SIGMA_DP]`, NaN ⇒ 0; lúc vẽ kẹp `2^14` px vật lý.
     pub sigma: f32,
-    /// Nới (dương) hoặc co (âm) mỗi cạnh (dp). Không hữu hạn ⇒ 0; lúc vẽ kẹp `±2^16` px vật lý.
+    /// Nới (dương) hoặc co (âm) mỗi cạnh (dp). Không hữu hạn ⇒ 0; lúc vẽ kẹp `±2^14` px vật lý.
     pub spread: f32,
     /// Màu (sRGB, alpha thẳng). Alpha 0 (hoặc NaN) ⇒ bóng không được vẽ.
     pub color: Color,
