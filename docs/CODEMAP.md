@@ -82,21 +82,21 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Trách nhiệm: Display list: dữ liệu thuần mô tả những gì cần vẽ, theo đơn vị logic (dp).
 - Tệp: `src/display_list.rs`
 - API (mục `pub` cấp tệp gốc `src/display_list.rs`):
-  - struct: `Border` L74, `ClipGroup` L323, `DisplayList` L577, `RectPrimitive` L122, `SegmentKey` L378, `SegmentPrimitive` L432, `TextPrimitive` L233, `ViewportPrimitive` L283
-  - enum: `ClipShape` L306, `Primitive` L504
+  - struct: `Border` L74, `ClipGroup` L335, `DisplayList` L589, `RectPrimitive` L134, `SegmentKey` L390, `SegmentPrimitive` L444, `TextPrimitive` L245, `ViewportPrimitive` L295
+  - enum: `ClipShape` L318, `Primitive` L516
   - const: `MAX_CLIP_DEPTH` L30, `MAX_SEGMENT_DEPTH` L69
 - Phương thức (`impl Type`):
-  - `RectPrimitive` (`src/display_list.rs:140`): `new` L142, `with_paint` L178, `rounded` L191, `bordered` L198, `effective_corner_radius` L209, `effective_border_width` L214
-  - `TextPrimitive` (`src/display_list.rs:248`): `new` L250, `with_spans` L262
-  - `ViewportPrimitive` (`src/display_list.rs:292`): `new` L294
-  - `ClipGroup` (`src/display_list.rs:330`): `new` L335, `shape` L364, `content` L369
-  - `SegmentPrimitive` (`src/display_list.rs:440`): `new` L443, `key` L454, `content` L459
-  - `DisplayList` (`src/display_list.rs:660`): `new` L662, `push` L671, `push_rect` L685, `push_text` L690, `push_viewport` L695, `push_clip` L700, `push_segment` L705, `depth` L718, `iter` L786, `iter_flat` L832, `len` L864, `is_empty` L869, `clear` L874
+  - `RectPrimitive` (`src/display_list.rs:152`): `new` L154, `with_paint` L190, `rounded` L203, `bordered` L210, `effective_corner_radius` L221, `effective_border_width` L226
+  - `TextPrimitive` (`src/display_list.rs:260`): `new` L262, `with_spans` L274
+  - `ViewportPrimitive` (`src/display_list.rs:304`): `new` L306
+  - `ClipGroup` (`src/display_list.rs:342`): `new` L347, `shape` L376, `content` L381
+  - `SegmentPrimitive` (`src/display_list.rs:452`): `new` L455, `key` L466, `content` L471
+  - `DisplayList` (`src/display_list.rs:672`): `new` L674, `push` L683, `push_rect` L697, `push_text` L702, `push_viewport` L707, `push_clip` L712, `push_segment` L717, `depth` L730, `iter` L798, `iter_flat` L844, `len` L876, `is_empty` L881, `clear` L886
 - `impl Trait for Type`:
-  - `PartialEq for SegmentPrimitive` (`src/display_list.rs:464`): `eq`
-  - `Drop for DisplayList` (`src/display_list.rs:586`): `drop`
-  - `PartialEq for DisplayList` (`src/display_list.rs:610`): `eq`
-  - `Iterator for FlatIter` (`src/display_list.rs:914`): `next`
+  - `PartialEq for SegmentPrimitive` (`src/display_list.rs:476`): `eq`
+  - `Drop for DisplayList` (`src/display_list.rs:598`): `drop`
+  - `PartialEq for DisplayList` (`src/display_list.rs:622`): `eq`
+  - `Iterator for FlatIter` (`src/display_list.rs:926`): `next`
 - Phụ thuộc: `error`, `geometry`, `graphics`, `text`
 - Được dùng bởi: `damage`, `gpu`, `offscreen`, `runtime`
 - Test đơn vị trong module (`#[test]`): 21
@@ -243,10 +243,10 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Gpu` (`src/gpu/context.rs:70`): `new` L73, `with_health` L87, `create_benchmark_timer` L125, `begin_attempt` L131, `times` L149, `next_timed_pass` L154, `pass_timestamps` L165, `submit_frame_timing` L176, `timed` L183, `end_attempt` L197, `attach_memory` L233, `fit_memory` L240, `memory_over_quota` L246, `admit` L252, `scene_events` L262, `holds_scene` L273, `finish_scene` L279, `release_idle_viewports` L285, `gpu_bytes_held` L292, `held_without_scene` L298, `create_texture` L341, `update_texture` L351, `destroy_texture` L364, `reclaim_textures` L370, `texture_info` L375, `publish_textures` L380, `damage_reused` L386 (test-only), `fill_glyph_atlas` L392 (test-only), `drop_mark` L404, `paint_fallbacks` L418 (test-only), `paint_pipeline_created` L424 (test-only), `restore_diagnostics` L430, `stats` L444
   - `Gpu` (`src/gpu/draw.rs:160`): `draw` L164, `draw_frame` L185
   - `FrameTimer` (`src/gpu/frame_timer.rs:75`): `new` L77, `begin` L116, `next_pass` L135, `writes` L153, `submit` L164, `take_untimed` L200, `harvest` L213
-  - `PaintFallback` (`src/gpu/paint.rs:67`): `index` L69
-  - `EncodedPaint` (`src/gpu/paint.rs:95`): `stop_count` L97, `bytes` L102, `flags` L107
-  - `PaintLayer` (`src/gpu/paint.rs:207`): `find` L209, `push` L217, `len` L235
-  - `PaintState` (`src/gpu/paint.rs:252`): `new` L253, `supported` L266, `byte_cap` L271, `begin_frame` L276, `record_fallback` L281, `fallbacks` L286, `ensure_pipeline` L291, `pipeline` L298
+  - `PaintFallback` (`src/gpu/paint.rs:79`): `index` L81
+  - `EncodedPaint` (`src/gpu/paint.rs:107`): `stop_count` L109, `bytes` L114, `flags` L119
+  - `PaintLayer` (`src/gpu/paint.rs:233`): `find` L235, `push` L243, `len` L261
+  - `PaintState` (`src/gpu/paint.rs:278`): `new` L279, `supported` L292, `byte_cap` L297, `begin_frame` L302, `record_fallback` L307, `fallbacks` L312, `ensure_pipeline` L317, `pipeline` L324
   - `Retained` (`src/gpu/retained.rs:52`): `new` L53, `set_enabled` L67, `enabled` L91, `state` L96, `bytes` L102, `counters` L106, `attach` L112, `over_quota` L120, `event` L131, `fit_to_quota` L141, `frame_events` L158, `begin_frame` L183, `select` L196, `record` L226, `settle_pending` L232, `end_attempt` L246, `view` L257, `copy_to` L262, `ledger_held` L315 (test-only), `has_texture` L321 (test-only)
   - `FrameDamage` (`src/gpu/retained/policy.rs:100`): `full` L102, `fraction` L123
   - `Decision` (`src/gpu/retained/policy.rs:151`): `direct` L153, `writes_scene` L170
@@ -267,7 +267,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `SceneBudget for LedgerOnly` (`src/gpu/retained.rs:369`): `hard_fits`, `reserve`, `release`, `drop_texture`, `evict_idle`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 136
+- Test đơn vị trong module (`#[test]`): 140
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
