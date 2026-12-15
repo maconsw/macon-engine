@@ -16,9 +16,11 @@
 //! `Reflect` rút `t0` về một chu kỳ (`mod 1`, `mod 2`) để `f32` giữ đúng pha; `|t0| ≥ 2^53` cho pha 0 như
 //! `sample`. Xuyên tâm: `C = center · scale`, `inv_r = 1 / (radius · scale)`. Mọi số được kẹp để hữu hạn
 //! trong `f32` (`A`, `t0` trong `±2^100`, tâm trong `±2^40`, `inv_r <= 2^80`), nên shader không ra NaN
-//! hay vô cực với `p` trong đích. Miền chính xác (sai số
-//! ≤ 3/255 so với `sample`): `|t| ≤ 2^12` trên vùng vẽ và `|p − C| ≤ 2^16` px; ngoài miền màu vẫn hữu
-//! hạn, `Clamp` cho đúng màu đầu mút, `Repeat`/`Reflect` cho một màu của gradient (không hứa đúng pha).
+//! hay vô cực với `p` trong đích. Miền đã kiểm (sai số ≤ 3/255 so với `sample`): pixel trong 4096 px vật
+//! lý đầu, `|t| <= 9`, gradient dài từ 10 dp (mô hình ngẫu nhiên) và các ô golden. Sai số của `t` tỉ lệ với
+//! độ lớn của các số trung gian `dot(p, A)` và `t0` (không chỉ với `|t|`): gradient rất ngắn đặt xa gốc
+//! toạ độ của lớp lệch nhiều hơn. Ngoài miền màu vẫn hữu hạn, `Clamp` cho đúng màu đầu mút,
+//! `Repeat`/`Reflect` cho một màu của gradient (không hứa đúng pha).
 
 use std::collections::HashMap;
 

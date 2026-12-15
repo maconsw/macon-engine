@@ -94,8 +94,9 @@ pub struct Border {
 /// [`LinearGradient::sample`](crate::graphics::gradient::LinearGradient::sample) và
 /// [`RadialGradient::sample`](crate::graphics::gradient::RadialGradient::sample): nội suy Linear RGB
 /// premultiplied, nhưng bằng `f32`. Miền đã kiểm (golden ở bốn scale và mô hình ngẫu nhiên): sai số không
-/// quá 3/255 mỗi kênh với pixel trong 4096 px vật lý đầu của đích và `|t| <= 9`. Sai số của `t` tăng tỉ lệ
-/// với `|t|` (độ chính xác `f32`), nên chuyển màu rất dày (nhiều chu kỳ `Repeat`, stop rất sát nhau) lệch
+/// quá 3/255 mỗi kênh với pixel trong 4096 px vật lý đầu của đích và `|t| <= 9`. Sai số của `t` (độ chính
+/// xác `f32`) tỉ lệ với khoảng cách từ pixel và từ điểm đầu gradient tới gốc toạ độ, đo bằng chiều dài
+/// gradient, nên gradient rất ngắn đặt xa gốc toạ độ, hay chuyển màu rất dày (stop rất sát nhau) lệch
 /// nhiều hơn; pixel nằm đúng trên một điểm gián đoạn (chuyển cứng, chỗ nối của `Repeat`/`Reflect`) có thể
 /// lấy màu bên này hoặc bên kia. Với toạ độ hữu hạn bất kỳ, màu luôn hữu hạn, không NaN: `Clamp` cho đúng
 /// màu đầu mút, `Repeat`/`Reflect` cho một màu của gradient (không hứa đúng pha khi `|t|` rất lớn).
