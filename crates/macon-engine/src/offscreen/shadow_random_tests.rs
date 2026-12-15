@@ -21,22 +21,36 @@
 //! `1,25 · 2^14` px, tức vượt cận kẹp). Phủ: bóng ngoài, bóng trong, cả hai trên một hình, bo góc (gồm nửa cạnh
 //! ngắn), viền, nền hình trong suốt/bán trong suốt/đục, màu bóng có alpha.
 //!
+//! Hình gradient (kế hoạch 4.4: 1/4 số hình): `GRADIENT_PERCENT` % số hình tô gradient tuyến tính hoặc xuyên
+//! tâm, 2..6 stop tăng ngặt (hai stop liền kề cách ít nhất nửa bước đều), stop đục hoặc có alpha, `Clamp` hay
+//! `Reflect` (gradient liên tục: không có điểm gián đoạn nên không cần loại pixel như `paint_random`), hình học
+//! quanh ô (`L` 10..100 dp, bán kính 5..120 dp). Tham chiếu của hình gradient như `fs_paint` (màu
+//! `LinearGradient::sample`/`RadialGradient::sample` tại tâm pixel, viền trộn premultiplied), bóng như hình màu
+//! đặc. Sàn: số hình gradient `>= 1/4` số hình đã nhận (assert), cùng sàn cho tuyến tính, xuyên tâm, gradient có
+//! bóng ngoài, có bóng trong, có viền, stop có alpha.
+//!
 //! So: nền đục so cả 4 kênh; nền trong suốt so alpha mọi pixel và RGB ở pixel có alpha kỳ vọng `>= 64/255`
 //! (như `shadows_on_a_transparent_target_match_rgb_and_alpha`). Dung sai theo kế hoạch: 3/255 cho ca mà mọi
 //! hình, hình bóng và lỗ đều sắc (bán kính 0), 6/255 (trần Q3) cho ca có bo góc. Mô hình: pixel trên lưới bước
 //! `STRIDE` = 2 của ô (1/4 số pixel, pha đổi theo ca; mô hình `f64` 16 đoạn chạy ở debug nên không so hết);
 //! CPU-REF: mọi pixel của ô.
 //!
-//! Mỗi ca phải có bóng NHÌN THẤY ở pixel được so (ảnh tham chiếu có bóng khác ảnh không bóng ít nhất 1/255 trên
-//! nền đục) và mọi hình phải trong miền; ca không đạt bị bỏ và SINH LẠI từ cùng luồng seed trước khi vẽ (tất
-//! định), tối đa `MAX_ATTEMPTS` lần liền. Không bóng nào lùi (`effects_skipped` 0). Sàn số ca của từng loại phủ
-//! (bộ sinh hỏng thì đỏ).
+//! Mỗi ca phải PHÁT HIỆN ĐƯỢC việc mất bóng (Codex shadowb-r1 ý 5): ở ít nhất một pixel được so với mô hình, ảnh
+//! tham chiếu có bóng lệch ảnh tham chiếu không bóng (nền đục, kênh lệch nhiều nhất) hơn `SIGNAL_FACTOR` × dung
+//! sai của ca. Vì thế nếu GPU bỏ mọi bóng của ca mà vẽ đúng hình (lệch hình `<=` dung sai) thì pixel đó lệch
+//! tham chiếu quá dung sai và test đỏ. Thêm: ít nhất một bóng của ca góp độ phủ `alpha · mặt nạ >=
+//! CONTRIBUTION_FLOOR` ở pixel được so (bóng đó chắc chắn có instance: ngoài quad, bóng dưới một mức). Mọi hình
+//! phải trong miền. Ca không đạt bị bỏ và SINH LẠI từ cùng luồng seed trước khi vẽ (tất định, có đếm), tối đa
+//! `MAX_ATTEMPTS` lần liền. Mỗi khung: `FrameStats::shadows` nằm giữa số bóng chắc chắn có instance (tổng của
+//! các ca, `>=` số ca) và số bóng không bị bỏ theo ADR. Không bóng hay gradient nào lùi (`effects_skipped` 0).
+//! Sàn số ca của từng loại phủ (bộ sinh hỏng thì đỏ).
 //!
 //! Chẩn đoán: mỗi scale và mỗi nền in một dòng `MEASURED` (phân bố lệch, lệch tối đa theo loại tham chiếu, sắc
 //! và bo góc). Khi lệch: so HẾT mọi ca của 4 scale rồi mới đỏ, in seed, tổng pixel/ca lệch, chi tiết tối đa
 //! `DETAIL_PER_CASE` pixel mỗi ca và `DETAIL_TOTAL` dòng cả test (pixel, giá trị mặt nạ từng bóng, rồi tham số
 //! của ca); `MACON_RANDOM_FULL_DIAG=1` in hết. Điều kiện đỏ/xanh không đổi.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use super::*;
@@ -44,6 +58,7 @@ use crate::display_list::{ClipGroup, ClipShape, RectPrimitive};
 use crate::geometry::{Point, Rect};
 use crate::gpu::shadow_model as model;
 use crate::graphics::effect::{BoxShadow, MAX_EFFECT_SIGMA_DP, SIGMA_IDENTITY_PX};
+use crate::graphics::gradient::{GradientStop, LinearGradient, Paint, RadialGradient, Spread};
 use crate::graphics::shadow_ref::{
     self as cref, RRect, inner_hole_shape, linear_to_srgb, outer_shadow_shape,
     premultiplied_linear, srgb_to_linear,
@@ -87,6 +102,12 @@ const DETAIL_TOTAL: usize = 200;
 const FULL_DIAG_ENV: &str = "MACON_RANDOM_FULL_DIAG";
 /// Độ lệch tối đa ghi riêng trong phân bố (từ đây gộp một ô).
 const HIST: usize = 10;
+/// Phần trăm hình tô gradient (sàn kiểm: `>= 1/4` số hình đã nhận).
+const GRADIENT_PERCENT: u64 = 35;
+/// Tín hiệu bóng tối thiểu của một ca: lớn hơn `SIGNAL_FACTOR` × dung sai ở ít nhất một pixel được so.
+const SIGNAL_FACTOR: u8 = 2;
+/// Độ phủ `alpha · mặt nạ` từ đây thì bóng chắc chắn có instance (ngoài quad bóng dưới một mức 8 bit).
+const CONTRIBUTION_FLOOR: f64 = 1.0 / 255.0;
 
 fn renderer() -> Option<OffscreenRenderer> {
     match OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(true)) {
@@ -210,8 +231,71 @@ fn random_shadow(rng: &mut Rng, k: f64, big: bool) -> BoxShadow {
     shadow
 }
 
-/// Bo góc, nền, viền và bóng ngẫu nhiên cho hình `rect` (hình học đã đặt).
-fn decorate(rng: &mut Rng, rect: RectPrimitive, k: f64, big: bool) -> RectPrimitive {
+/// Gradient ngẫu nhiên (dp) quanh ô `tile`: tuyến tính hoặc xuyên tâm, 2..6 stop tăng ngặt (stop `i` lệch tối đa
+/// 1/4 bước khỏi `i / (n − 1)`, nên hai stop liền kề cách ít nhất nửa bước, `>= 0,1`), `Clamp` hoặc `Reflect`.
+fn random_gradient(rng: &mut Rng, tile: Rect) -> Paint {
+    let n = 2 + rng.below(5) as usize;
+    let step = 1.0 / (n - 1) as f64;
+    let opaque = rng.chance(35);
+    let stops = (0..n)
+        .map(|i| {
+            let offset = if i == 0 {
+                if rng.chance(50) {
+                    0.0
+                } else {
+                    rng.range(0.0, 0.25) * step
+                }
+            } else if i == n - 1 {
+                if rng.chance(50) {
+                    1.0
+                } else {
+                    1.0 - rng.range(0.0, 0.25) * step
+                }
+            } else {
+                (i as f64 + rng.range(-0.25, 0.25)) * step
+            };
+            let alpha = if opaque { 1.0 } else { rng.range(0.2, 1.0) };
+            GradientStop::new(offset as f32, rng.color(alpha))
+        })
+        .collect();
+    let spread = if rng.chance(50) {
+        Spread::Clamp
+    } else {
+        Spread::Reflect
+    };
+    let center = (
+        f64::from(tile.origin.x + 0.5 * TILE) + rng.range(-20.0, 20.0),
+        f64::from(tile.origin.y + 0.5 * TILE) + rng.range(-20.0, 20.0),
+    );
+    if rng.chance(50) {
+        let angle = rng.range(0.0, std::f64::consts::TAU);
+        let length = rng.log_range(10.0, 100.0);
+        let (dx, dy) = (angle.cos() * length, angle.sin() * length);
+        let before = rng.unit();
+        let start = (center.0 - before * dx, center.1 - before * dy);
+        LinearGradient::new(
+            Point::new(start.0 as f32, start.1 as f32),
+            Point::new((start.0 + dx) as f32, (start.1 + dy) as f32),
+            stops,
+            spread,
+        )
+        .expect("gradient tuyến tính hợp lệ")
+        .into()
+    } else {
+        RadialGradient::new(
+            Point::new(center.0 as f32, center.1 as f32),
+            rng.log_range(5.0, 120.0) as f32,
+            stops,
+            spread,
+        )
+        .expect("gradient xuyên tâm hợp lệ")
+        .into()
+    }
+}
+
+/// Bo góc, nền, viền, bóng ngẫu nhiên và (`GRADIENT_PERCENT` %) gradient quanh ô `tile` cho hình `rect` (hình
+/// học đã đặt).
+fn decorate(rng: &mut Rng, rect: RectPrimitive, k: f64, big: bool, tile: Rect) -> RectPrimitive {
     let half = 0.5 * f64::from(rect.rect.size.width.min(rect.rect.size.height));
     let radius = match rng.below(6) {
         0 | 1 => 0.0,
@@ -232,7 +316,7 @@ fn decorate(rng: &mut Rng, rect: RectPrimitive, k: f64, big: bool) -> RectPrimit
         let color = rng.color(alpha);
         rect = rect.bordered(width as f32, color);
     }
-    match rng.below(20) {
+    let rect = match rng.below(20) {
         0..=7 => rect.with_shadow(random_shadow(rng, k, big)),
         8..=12 => rect.with_inner_shadow(random_shadow(rng, k, big)),
         _ => {
@@ -240,6 +324,11 @@ fn decorate(rng: &mut Rng, rect: RectPrimitive, k: f64, big: bool) -> RectPrimit
             rect.with_shadow(outer)
                 .with_inner_shadow(random_shadow(rng, k, big))
         }
+    };
+    if rng.chance(GRADIENT_PERCENT) {
+        rect.with_paint(random_gradient(rng, tile))
+    } else {
+        rect
     }
 }
 
@@ -290,7 +379,13 @@ fn large_shapes(rng: &mut Rng, index: usize, k: f64) -> (&'static str, Vec<RectP
             let big = rng.chance(30);
             (
                 "rất lớn",
-                vec![decorate(rng, rect_px(x, y, w, h, k), k, big)],
+                vec![decorate(
+                    rng,
+                    rect_px(x, y, w, h, k),
+                    k,
+                    big,
+                    tile_rect(index),
+                )],
             )
         }
         8..=14 => {
@@ -310,7 +405,7 @@ fn large_shapes(rng: &mut Rng, index: usize, k: f64) -> (&'static str, Vec<RectP
             };
             let x = ex - clamp(dx) + grow;
             let y = ey - clamp(dy) + grow;
-            let mut shape = decorate(rng, rect_px(x, y, w, h, k), k, false);
+            let mut shape = decorate(rng, rect_px(x, y, w, h, k), k, false, tile_rect(index));
             shape.inner_shadow = None;
             let alpha = rng.range(0.2, 1.0);
             let color = rng.color(alpha);
@@ -335,7 +430,7 @@ fn large_shapes(rng: &mut Rng, index: usize, k: f64) -> (&'static str, Vec<RectP
                 let ey = oy + rng.range(-0.5, 1.0) * side;
                 (ex - x - clamp(spread), ey - y - clamp(spread))
             };
-            let mut shape = decorate(rng, rect_px(x, y, w, h, k), k, false);
+            let mut shape = decorate(rng, rect_px(x, y, w, h, k), k, false, tile_rect(index));
             let alpha = rng.range(0.2, 1.0);
             let color = rng.color(alpha);
             let sigma = rng.log_range(0.25, 48.0) as f32;
@@ -376,7 +471,7 @@ fn random_case(rng: &mut Rng, index: usize, scale: f32) -> Case {
                 ),
                 Color::BLACK,
             );
-            decorate(rng, rect, k, false)
+            decorate(rng, rect, k, false, tile)
         })
         .collect();
     Case {
@@ -411,13 +506,17 @@ struct Shade {
     color: [f64; 4],
 }
 
-/// Một hình ở pixel vật lý: hình `S`, độ dày viền, nền và viền (tuyến tính, alpha thẳng), hai bóng.
+/// Một hình ở pixel vật lý: hình `S`, độ dày viền, nền và viền (tuyến tính, alpha thẳng), gradient (nếu có,
+/// toạ độ dp của list, lấy mẫu tại tâm pixel chia `scale`), hai bóng.
 #[derive(Debug, Clone)]
 struct Layer {
     shape: RRect,
     border: f64,
     fill: [f64; 4],
     border_color: [f64; 4],
+    has_border: bool,
+    paint: Option<Arc<Paint>>,
+    scale: f64,
     outer: Option<Shade>,
     inner: Option<Shade>,
 }
@@ -484,6 +583,12 @@ fn layer(rect: &RectPrimitive, scale: f32) -> Layer {
         border: f64::from(rect.effective_border_width()) * f64::from(scale),
         fill,
         border_color: rect.border.map_or(fill, |b| straight_linear(b.color)),
+        has_border: rect.border.is_some(),
+        paint: rect
+            .paint
+            .clone()
+            .filter(|p| matches!(**p, Paint::Linear(_) | Paint::Radial(_))),
+        scale: f64::from(scale),
         outer: rect
             .shadow
             .as_deref()
@@ -515,29 +620,60 @@ fn over(dst: [f64; 4], src: [f64; 4]) -> [f64; 4] {
 
 /// Mặt nạ của bóng thứ `(hình, trong?)` tại pixel đang tính.
 type MaskFn<'a> = &'a dyn Fn(usize, bool, &Shade) -> f64;
+/// Nhận độ phủ `alpha · mặt nạ` (đã cắt theo hình như khi ghép) của bóng thứ `(hình, trong?)` tại pixel.
+type SeenFn<'a> = &'a mut dyn FnMut(usize, bool, f64);
+
+/// Màu premultiplied tuyến tính của hình `l` tại tâm pixel `p`, chưa nhân độ phủ hình `m`; `k` là độ phủ của
+/// vùng trong viền. Màu đặc như `rect.wgsl` (trộn viền ở alpha thẳng), gradient như `fs_paint` (màu
+/// `sample` tại `p / scale` dp, trộn viền ở premultiplied).
+fn shape_color(l: &Layer, p: [f64; 2], k: f64) -> [f64; 4] {
+    let Some(paint) = &l.paint else {
+        let c: [f64; 4] =
+            std::array::from_fn(|j| l.border_color[j] + (l.fill[j] - l.border_color[j]) * k);
+        return [c[0] * c[3], c[1] * c[3], c[2] * c[3], c[3]];
+    };
+    let at = Point::new((p[0] / l.scale) as f32, (p[1] / l.scale) as f32);
+    let g = match &**paint {
+        Paint::Linear(g) => g.sample(at),
+        Paint::Radial(g) => g.sample(at),
+        _ => unreachable!("chỉ giữ gradient trong `Layer::paint`"),
+    }
+    .map(f64::from);
+    if !l.has_border {
+        return g;
+    }
+    let b = l.border_color;
+    let b = [b[0] * b[3], b[1] * b[3], b[2] * b[3], b[3]];
+    std::array::from_fn(|j| b[j] * (1.0 - k) + g[j] * k)
+}
 
 /// Ghép (tuyến tính premultiplied, trên nền trong suốt) các hình tại tâm pixel `p` theo thứ tự vẽ: mỗi hình
-/// bóng ngoài → hình (nền, viền như `rect.wgsl`) → bóng trong. `shadows = false`: bỏ mọi bóng.
-fn composite(layers: &[Layer], p: [f64; 2], shadows: bool, mask: MaskFn) -> [f64; 4] {
+/// bóng ngoài → hình (màu đặc hay gradient, viền) → bóng trong. `shadows = false`: bỏ mọi bóng. `seen` nhận độ
+/// phủ của từng bóng.
+fn composite(layers: &[Layer], p: [f64; 2], shadows: bool, mask: MaskFn, seen: SeenFn) -> [f64; 4] {
     let mut dst = [0.0; 4];
     for (i, l) in layers.iter().enumerate() {
         let inside = l.shape.inside_distance(p[0], p[1]);
         let m = (inside + 0.5).clamp(0.0, 1.0);
         let k = (inside - l.border + 0.5).clamp(0.0, 1.0);
         if shadows && let Some(o) = &l.outer {
-            let b = mask(i, false, o);
-            dst = over(dst, o.color.map(|c| c * b * (1.0 - m)));
+            let cover = mask(i, false, o) * (1.0 - m);
+            seen(i, false, o.color[3] * cover);
+            dst = over(dst, o.color.map(|c| c * cover));
         }
-        let c: [f64; 4] =
-            std::array::from_fn(|j| l.border_color[j] + (l.fill[j] - l.border_color[j]) * k);
-        let a = c[3] * m;
-        dst = over(dst, [c[0] * a, c[1] * a, c[2] * a, a]);
+        dst = over(dst, shape_color(l, p, k).map(|c| c * m));
         if shadows && let Some(s) = &l.inner {
-            let b = mask(i, true, s);
-            dst = over(dst, s.color.map(|c| c * k * (1.0 - b)));
+            let cover = k * (1.0 - mask(i, true, s));
+            seen(i, true, s.color[3] * cover);
+            dst = over(dst, s.color.map(|c| c * cover));
         }
     }
     dst
+}
+
+/// Lệch lớn nhất giữa các kênh của hai pixel 8 bit.
+fn channel_gap(a: [u8; 4], b: [u8; 4]) -> u8 {
+    (0..4).map(|c| a[c].abs_diff(b[c])).max().unwrap_or(0)
 }
 
 /// Mã hoá như `offscreen::Image` (sRGB 8 bit, alpha thẳng), hợp lên `background` trước nếu có.
@@ -557,36 +693,47 @@ struct Expect {
     y: u32,
     opaque: [u8; 4],
     clear: [u8; 4],
-    /// Ảnh có bóng khác ảnh không bóng (nền đục).
-    visible: bool,
+    /// Tín hiệu bóng: lệch lớn nhất giữa các kênh của ảnh có bóng và ảnh không bóng (nền đục).
+    signal: u8,
 }
 
 fn background() -> [f64; 4] {
     premultiplied_linear(BG).expect("nền")
 }
 
-/// Kỳ vọng theo mô hình ở lưới bước `STRIDE` của ô (pha đổi theo ca).
-fn lattice(layers: &[Layer], index: usize, scale: f32) -> Vec<Expect> {
+/// Kỳ vọng theo mô hình ở lưới bước `STRIDE` của ô (pha đổi theo ca), và độ phủ lớn nhất của từng bóng (ngoài,
+/// trong) của từng hình trên các pixel đó.
+fn lattice(layers: &[Layer], index: usize, scale: f32) -> (Vec<Expect>, Vec<[f64; 2]>) {
     let (x0, y0, side) = tile_pixels(index, scale);
     let (px, py) = ((index % STRIDE) as u32, (index / STRIDE % STRIDE) as u32);
     let bg = background();
     let mut out = Vec::new();
+    let mut peak = vec![[0.0f64; 2]; layers.len()];
     for y in (y0 + py..y0 + side).step_by(STRIDE) {
         for x in (x0 + px..x0 + side).step_by(STRIDE) {
             let p = [f64::from(x) + 0.5, f64::from(y) + 0.5];
-            let with = composite(layers, p, true, &|_, _, s| model_mask(s, p));
-            let without = composite(layers, p, false, &|_, _, _| 0.0);
+            let with = composite(
+                layers,
+                p,
+                true,
+                &|_, _, s| model_mask(s, p),
+                &mut |i, inner, cover| {
+                    let slot = &mut peak[i][usize::from(inner)];
+                    *slot = slot.max(cover);
+                },
+            );
+            let without = composite(layers, p, false, &|_, _, _| 0.0, &mut |_, _, _| {});
             let opaque = encode(with, Some(bg));
             out.push(Expect {
                 x,
                 y,
                 opaque,
                 clear: encode(with, None),
-                visible: opaque != encode(without, Some(bg)),
+                signal: channel_gap(opaque, encode(without, Some(bg))),
             });
         }
     }
-    out
+    (out, peak)
 }
 
 /// Kỳ vọng theo CPU-REF ở mọi pixel của ô: mặt nạ mờ từ phép chập số (`shadow_mask_numeric`), mặt nạ sắc
@@ -618,19 +765,25 @@ fn cref_expects(layers: &[Layer], index: usize, scale: f32) -> Result<Vec<Expect
     for j in 0..side {
         for i in 0..side {
             let p = [ox + f64::from(i) + 0.5, oy + f64::from(j) + 0.5];
-            let with = composite(layers, p, true, &|n, inner, _| {
-                fields[n][usize::from(inner)]
-                    .as_ref()
-                    .map_or(0.0, |f| f.at(i, j))
-            });
-            let without = composite(layers, p, false, &|_, _, _| 0.0);
+            let with = composite(
+                layers,
+                p,
+                true,
+                &|n, inner, _| {
+                    fields[n][usize::from(inner)]
+                        .as_ref()
+                        .map_or(0.0, |f| f.at(i, j))
+                },
+                &mut |_, _, _| {},
+            );
+            let without = composite(layers, p, false, &|_, _, _| 0.0, &mut |_, _, _| {});
             let opaque = encode(with, Some(bg));
             out.push(Expect {
                 x: x0 + i,
                 y: y0 + j,
                 opaque,
                 clear: encode(with, None),
-                visible: opaque != encode(without, Some(bg)),
+                signal: channel_gap(opaque, encode(without, Some(bg))),
             });
         }
     }
@@ -646,6 +799,12 @@ struct Prepared {
     model: Vec<Expect>,
     /// Kỳ vọng theo CPU-REF (mọi pixel của ô); rỗng nếu ca không thuộc tập CPU-REF.
     cref: Vec<Expect>,
+    /// Tín hiệu bóng lớn nhất trên các pixel của `model` (`> SIGNAL_FACTOR · tolerance`).
+    signal: u8,
+    /// Số bóng chắc chắn có instance: độ phủ `>= CONTRIBUTION_FLOOR` ở một pixel của `model` (`>= 1`).
+    required_shadows: u64,
+    /// Số bóng không bị bỏ theo ngữ nghĩa công bố (cận trên của `FrameStats::shadows`, trước culling).
+    planned_shadows: u64,
 }
 
 /// Mọi hình, hình bóng và lỗ của ca đều sắc ⇒ dung sai 3/255; ngược lại 6/255.
@@ -690,6 +849,16 @@ struct Coverage {
     fill_clear: usize,
     fill_opaque: usize,
     sharp_cases: usize,
+    /// Hình tô gradient: tổng, tuyến tính, xuyên tâm, có bóng ngoài được vẽ, có bóng trong được vẽ, có viền, có
+    /// stop alpha `< 1`, và ca có ít nhất một hình gradient.
+    gradient: usize,
+    linear: usize,
+    radial: usize,
+    gradient_outer: usize,
+    gradient_inner: usize,
+    gradient_border: usize,
+    gradient_translucent: usize,
+    gradient_cases: usize,
 }
 
 impl Coverage {
@@ -704,8 +873,27 @@ impl Coverage {
             self.large_kinds[kind] += 1;
         }
         self.sharp_cases += usize::from(tolerance(layers) == SHARP_TOLERANCE);
+        self.gradient_cases += usize::from(layers.iter().any(|l| l.paint.is_some()));
         for (shape, l) in case.shapes.iter().zip(layers) {
             self.shapes += 1;
+            if let Some(paint) = &l.paint {
+                self.gradient += 1;
+                let stops: &[GradientStop] = match &**paint {
+                    Paint::Linear(g) => {
+                        self.linear += 1;
+                        g.stops()
+                    }
+                    Paint::Radial(g) => {
+                        self.radial += 1;
+                        g.stops()
+                    }
+                    _ => &[],
+                };
+                self.gradient_outer += usize::from(l.outer.is_some());
+                self.gradient_inner += usize::from(l.inner.is_some());
+                self.gradient_border += usize::from(l.has_border);
+                self.gradient_translucent += usize::from(stops.iter().any(|s| s.color.a < 1.0));
+            }
             self.rounded += usize::from(l.shape.effective_radius() > 0.0);
             self.border += usize::from(shape.border.is_some());
             self.fill_clear += usize::from(shape.fill.a == 0.0);
@@ -767,6 +955,13 @@ impl Coverage {
             ("nền hình trong suốt", self.fill_clear, 300),
             ("nền hình đục", self.fill_opaque, 300),
             ("ca sắc", self.sharp_cases, 50),
+            ("gradient tuyến tính", self.linear, 300),
+            ("gradient xuyên tâm", self.radial, 300),
+            ("gradient có bóng ngoài", self.gradient_outer, 300),
+            ("gradient có bóng trong", self.gradient_inner, 200),
+            ("gradient có viền", self.gradient_border, 100),
+            ("gradient có stop alpha < 1", self.gradient_translucent, 200),
+            ("ca có hình gradient", self.gradient_cases, 500),
         ];
         for (name, count, floor) in floors {
             assert!(
@@ -774,6 +969,13 @@ impl Coverage {
                 "seed {SEED:#x}: loại phủ `{name}` chỉ có {count} (< {floor}); bộ sinh hỏng? {self:?}"
             );
         }
+        // Kế hoạch 4.4: 1/4 số hình là gradient.
+        assert!(
+            4 * self.gradient >= self.shapes,
+            "seed {SEED:#x}: chỉ {} / {} hình gradient (< 1/4); {self:?}",
+            self.gradient,
+            self.shapes
+        );
     }
 }
 
@@ -783,21 +985,28 @@ struct Tally {
     cases: usize,
     regenerated: usize,
     rejected_domain: usize,
-    rejected_invisible: usize,
+    rejected_weak: usize,
+    rejected_uninstanced: usize,
     model_pixels: u64,
-    visible_pixels: u64,
-    min_visible: Option<u64>,
+    /// Pixel được so có tín hiệu bóng `> SIGNAL_FACTOR` × dung sai của ca.
+    strong_pixels: u64,
+    min_strong: Option<u64>,
+    min_signal_margin: Option<u8>,
+    required_shadows: u64,
+    planned_shadows: u64,
     cref_cases: usize,
     cref_pixels: u64,
     cref_refused: usize,
     cref_sigma: usize,
+    /// Tổng `FrameStats::shadows` (cả hai nền).
     shadows_drawn: u64,
     reference_s: f64,
     cref_s: f64,
 }
 
-/// Sinh ca cho ô `index`; ca có hình ngoài miền hay không có bóng nhìn thấy ở pixel được so bị bỏ và SINH LẠI
-/// từ chính luồng `rng` (tất định theo seed).
+/// Sinh ca cho ô `index`; ca có hình ngoài miền, tín hiệu bóng không vượt `SIGNAL_FACTOR` × dung sai ở pixel
+/// được so, hay không bóng nào chắc chắn có instance bị bỏ và SINH LẠI từ chính luồng `rng` (tất định theo
+/// seed, có đếm).
 fn prepare(rng: &mut Rng, index: usize, scale: f32, tally: &mut Tally) -> Prepared {
     for attempt in 0..MAX_ATTEMPTS {
         let case = random_case(rng, index, scale);
@@ -806,24 +1015,44 @@ fn prepare(rng: &mut Rng, index: usize, scale: f32, tally: &mut Tally) -> Prepar
             continue;
         }
         let layers: Vec<Layer> = case.shapes.iter().map(|s| layer(s, scale)).collect();
-        let model = lattice(&layers, index, scale);
-        if !model.iter().any(|e| e.visible) {
-            tally.rejected_invisible += 1;
+        let (model, peak) = lattice(&layers, index, scale);
+        let tolerance = tolerance(&layers);
+        let signal = model.iter().map(|e| e.signal).max().unwrap_or(0);
+        if signal <= SIGNAL_FACTOR * tolerance {
+            tally.rejected_weak += 1;
+            continue;
+        }
+        let required = layers
+            .iter()
+            .zip(&peak)
+            .map(|(l, peak)| {
+                u64::from(l.outer.is_some() && peak[0] >= CONTRIBUTION_FLOOR)
+                    + u64::from(l.inner.is_some() && peak[1] >= CONTRIBUTION_FLOOR)
+            })
+            .sum::<u64>();
+        if required == 0 {
+            tally.rejected_uninstanced += 1;
             continue;
         }
         tally.regenerated += attempt;
-        let tolerance = tolerance(&layers);
+        let planned = layers
+            .iter()
+            .map(|l| u64::from(l.outer.is_some()) + u64::from(l.inner.is_some()))
+            .sum();
         return Prepared {
             case,
             layers,
             tolerance,
             model,
             cref: Vec::new(),
+            signal,
+            required_shadows: required,
+            planned_shadows: planned,
         };
     }
     panic!(
         "seed {SEED:#x} scale {scale} ca {index}: {MAX_ATTEMPTS} lần sinh liền không có ca hợp lệ (hình trong \
-         miền, bóng nhìn thấy ở pixel được so)"
+         miền, tín hiệu bóng > {SIGNAL_FACTOR} × dung sai ở pixel được so, một bóng chắc chắn có instance)"
     );
 }
 
@@ -940,9 +1169,10 @@ fn check(
     }
 }
 
-/// 4.4: 2.000 ca ngẫu nhiên (seed cố định) trong miền đã chốt, hai nền; ảnh GPU khớp tham chiếu (mô hình 16
-/// đoạn ở lưới bước 2 của mọi ca; CPU-REF ở mọi pixel của mọi ca đủ điều kiện, >= 500) trong 3/255 (ca sắc) / 6/255 (ca bo góc);
-/// mỗi ca có bóng nhìn thấy ở pixel được so; không bóng nào lùi.
+/// 4.4: 2.000 ca ngẫu nhiên (seed cố định) trong miền đã chốt, hai nền, `>= 1/4` số hình là gradient; ảnh GPU
+/// khớp tham chiếu (mô hình 16 đoạn ở lưới bước 2 của mọi ca; CPU-REF ở mọi pixel của mọi ca đủ điều kiện,
+/// `>= 500`) trong 3/255 (ca sắc) / 6/255 (ca bo góc); mỗi ca có tín hiệu bóng `> 2 ×` dung sai ở một pixel được
+/// so (mất bóng thì đỏ); `FrameStats::shadows` trong cận của các ca; không bóng hay gradient nào lùi.
 #[test]
 fn random_shadows_match_the_reference() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -1006,6 +1236,20 @@ fn random_shadows_match_the_reference() {
                 "scale {name} nền {bg_name}: không bóng nào lùi hay ngoài miền"
             );
             tally.shadows_drawn += u64::from(stats.shadows);
+            // Bóng chắc chắn có instance <= `shadows` <= bóng không bị bỏ theo ADR (culling có thể bỏ thêm).
+            let required: u64 = cases.iter().map(|p| p.required_shadows).sum();
+            let planned: u64 = cases.iter().map(|p| p.planned_shadows).sum();
+            if !(required..=planned).contains(&u64::from(stats.shadows)) {
+                eprintln!(
+                    "LỆCH seed {SEED:#x} scale {name} nền {bg_name}: FrameStats::shadows {} ngoài [{required}, \
+                     {planned}] (bóng chắc chắn có instance, bóng không bị bỏ)",
+                    stats.shadows
+                );
+                failed.push(format!(
+                    "scale {name} nền {bg_name}: shadows {} ngoài [{required}, {planned}]",
+                    stats.shadows
+                ));
+            }
             let (mut model_stats, mut cref_stats) = (DiffStats::default(), DiffStats::default());
             let mut bad_pixels = 0;
             let mut bad_cases = Vec::new();
@@ -1028,17 +1272,26 @@ fn random_shadows_match_the_reference() {
                     &mut misses,
                 );
                 if opaque {
-                    let visible = p.model.iter().filter(|e| e.visible).count() as u64;
+                    let floor = SIGNAL_FACTOR * p.tolerance;
+                    let strong = p.model.iter().filter(|e| e.signal > floor).count() as u64;
                     assert!(
-                        visible > 0,
-                        "seed {SEED:#x} scale {name} ca {}: 0 pixel có bóng nhìn thấy được so",
-                        p.case.index
+                        strong > 0 && p.signal > floor && p.required_shadows > 0,
+                        "seed {SEED:#x} scale {name} ca {}: không phát hiện được mất bóng (tín hiệu {} <= {floor}, \
+                         {} bóng chắc chắn có instance)",
+                        p.case.index,
+                        p.signal,
+                        p.required_shadows
                     );
                     tally.cases += 1;
                     tally.model_pixels += p.model.len() as u64;
                     tally.cref_pixels += p.cref.len() as u64;
-                    tally.visible_pixels += visible;
-                    tally.min_visible = Some(tally.min_visible.map_or(visible, |m| m.min(visible)));
+                    tally.strong_pixels += strong;
+                    tally.min_strong = Some(tally.min_strong.map_or(strong, |m| m.min(strong)));
+                    let margin = p.signal - floor;
+                    tally.min_signal_margin =
+                        Some(tally.min_signal_margin.map_or(margin, |m| m.min(margin)));
+                    tally.required_shadows += p.required_shadows;
+                    tally.planned_shadows += p.planned_shadows;
                 }
                 if misses.count > 0 {
                     bad_pixels += misses.count;
@@ -1087,22 +1340,28 @@ fn random_shadows_match_the_reference() {
         failed.join(", ")
     );
     eprintln!(
-        "MEASURED random shadows: seed {SEED:#x}, {} ca (mỗi ca >= 1 pixel có bóng nhìn thấy được so, ít nhất {} \
-         mỗi ca; {} ca sinh lại: {} vì ngoài miền, {} vì không thấy bóng), {} pixel so với mô hình ({} có bóng \
-         nhìn thấy), {} ca / {} pixel so với CPU-REF ({} ca ngoài khoảng σ, {} ca CPU-REF từ chối), \
-         {} bóng vẽ (cả hai nền), tham chiếu mô hình {:.1} s, CPU-REF {:.1} s, cả test {:.1} s; phủ {coverage:?}",
+        "MEASURED random shadows: seed {SEED:#x}, {} ca (mỗi ca có pixel được so với tín hiệu bóng > \
+         {SIGNAL_FACTOR} × dung sai: ít nhất {} pixel mỗi ca, dư tối thiểu {}/255; {} ca sinh lại: {} vì ngoài \
+         miền, {} vì tín hiệu yếu, {} vì không bóng nào chắc chắn có instance), {} pixel so với mô hình ({} có \
+         tín hiệu mạnh), {} ca / {} pixel so với CPU-REF ({} ca ngoài khoảng σ, {} ca CPU-REF từ chối), \
+         FrameStats::shadows {} (cả hai nền; mỗi nền trong [{}, {}]), tham chiếu mô hình {:.1} s, CPU-REF \
+         {:.1} s, cả test {:.1} s; phủ {coverage:?}",
         tally.cases,
-        tally.min_visible.unwrap_or(0),
+        tally.min_strong.unwrap_or(0),
+        tally.min_signal_margin.unwrap_or(0),
         tally.regenerated,
         tally.rejected_domain,
-        tally.rejected_invisible,
+        tally.rejected_weak,
+        tally.rejected_uninstanced,
         tally.model_pixels,
-        tally.visible_pixels,
+        tally.strong_pixels,
         tally.cref_cases,
         tally.cref_pixels,
         tally.cref_sigma,
         tally.cref_refused,
         tally.shadows_drawn,
+        tally.required_shadows,
+        tally.planned_shadows,
         tally.reference_s,
         tally.cref_s,
         started.elapsed().as_secs_f64()
