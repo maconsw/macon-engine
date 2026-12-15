@@ -1,6 +1,6 @@
 //! Công cụ profiler khung (ADR 0017 R0-PROFILE): in bảng p50/p95/p99 từ chuỗi `FrameStats` và đo chi phí.
 //!
-//! Bốn chế độ (đối số đầu):
+//! Năm chế độ (đối số đầu):
 //!
 //! - `overhead` (mặc định): lưới terminal R×C (mặc định 60×200 = 12.000 ô, tải của `term_grid_bench`) vẽ
 //!   bằng MỘT `OffscreenRenderer`, đổi mức đo `Off`/`Counters`/`Timings`/`GpuTimings` xen kẽ theo khối để
@@ -21,8 +21,12 @@
 //!   xuyên tâm 8 stop) và 1.000 hình (lưới 40 × 25; toàn màu đặc, toàn gradient 8 stop mỗi hình một bảng
 //!   stop, bàn cờ màu đặc/gradient: cái giá của pipeline riêng là lượt vẽ bị gãy), ở 1920 × 1080 và
 //!   2560 × 1440. Số trên adapter phần mềm (llvmpipe/lavapipe, WARP) không phải số ms của GPU thật.
+//! - `shadow` (WP-SHADOW mục 5): cùng cách đo với `gradient` (5 khung khởi động, 200 khung đo, mẫu GPU ghép
+//!   theo `attempt_id`), scale 1, σ 16 dp. Cảnh: 100 thẻ 300 × 200 dp bo góc 12 dp (lưới 10 × 10 chồng nhau)
+//!   không bóng, bóng ngoài, bóng trong, cả hai; một bóng ngoài phủ cả đích (hình đặt ngoài đích, offset kéo
+//!   hình bóng về) và một bóng trong phủ cả đích; ở 1920 × 1080 và 2560 × 1440. In thêm số bóng mỗi khung.
 //!
-//! `cargo run --release --example frame_report -- [overhead|copy|window|gradient] [--rows 60] [--cols 200]
+//! `cargo run --release --example frame_report -- [overhead|copy|window|gradient|shadow] [--rows 60] [--cols 200]
 //! [--frames 60] [--rounds 8] [--software] [--seconds 10] [--level off|counters|timings|gpu]`
 //!
 //! Số đo là của máy chạy, bị nhiễu bởi tải nền; chạy lại vài lần. Không dùng thời gian làm cổng CI.
@@ -39,6 +43,7 @@ use std::time::{Duration, Instant};
 use macon_engine::Error;
 use macon_engine::display_list::{DisplayList, RectPrimitive, TextPrimitive};
 use macon_engine::geometry::{Color, Point, Rect, Size};
+use macon_engine::graphics::effect::BoxShadow;
 use macon_engine::graphics::gradient::{
     GradientStop, LinearGradient, Paint, RadialGradient, Spread,
 };
@@ -717,6 +722,97 @@ fn shape_grid(size: Size, pattern: &str) -> Result<DisplayList, String> {
     Ok(list)
 }
 
+/// Số đo của một cảnh (chế độ `gradient`, `shadow`).
+struct SceneMeasure {
+    /// `FrameStats` của khung đo cuối (lượt vẽ, byte instance, số bóng).
+    last: FrameStats,
+    /// Số khung đo có lùi (`effects_skipped > 0`).
+    fallback_frames: usize,
+    /// Thời gian GPU (ns) của các khung đo, ghép theo `GpuSample::attempt_id`.
+    gpu: Vec<u64>,
+    /// `encode_ns + upload_ns` của các khung đo.
+    cpu: Vec<u64>,
+    /// Số mẫu GPU của khung khởi động bị loại.
+    warmup_excluded: usize,
+    /// Số khung không đo vẽ thêm để thu mẫu trễ.
+    drained: usize,
+}
+
+impl SceneMeasure {
+    /// Thêm cảnh báo nếu có khung lùi hay thiếu mẫu GPU.
+    fn warn(&self, name: &str, (w, h): (f32, f32), warnings: &mut Vec<String>) {
+        if self.fallback_frames > 0 {
+            warnings.push(format!(
+                "CẢNH BÁO: {name} {w}x{h}: {}/{GRADIENT_FRAMES} khung đo có lùi \
+                 (effects_skipped > 0)",
+                self.fallback_frames
+            ));
+        }
+        if self.gpu.len() < GRADIENT_FRAMES {
+            warnings.push(format!(
+                "CẢNH BÁO: {name} {w}x{h}: chỉ {}/{GRADIENT_FRAMES} khung đo có mẫu GPU",
+                self.gpu.len()
+            ));
+        }
+    }
+}
+
+/// `GRADIENT_WARMUP` khung khởi động rồi `GRADIENT_FRAMES` khung đo của `list` trên đích `size` (scale 1).
+fn measure_scene(
+    r: &mut OffscreenRenderer,
+    list: &DisplayList,
+    size: Size,
+    clear: Color,
+) -> Result<SceneMeasure, String> {
+    let mut samples: Vec<GpuSample> = Vec::new();
+    for _ in 0..GRADIENT_WARMUP {
+        r.render(list, size, 1.0, clear, None)
+            .map_err(|e| e.to_string())?;
+        samples.extend(r.last_frame_stats().gpu);
+    }
+    let mut cpu = Vec::new();
+    let mut first = None;
+    let mut last = FrameStats::default();
+    let mut fallback_frames = 0usize;
+    for _ in 0..GRADIENT_FRAMES {
+        r.render(list, size, 1.0, clear, None)
+            .map_err(|e| e.to_string())?;
+        last = r.last_frame_stats();
+        first.get_or_insert(last.frame_attempt_id);
+        fallback_frames += usize::from(last.effects_skipped > 0);
+        samples.extend(last.gpu);
+        cpu.extend(last.encode_ns.zip(last.upload_ns).map(|(e, u)| e + u));
+    }
+    // Cửa sổ đo: id lần thử của 200 khung đo (mỗi `render` một lần thử, id liên tiếp).
+    let window = first.unwrap_or(0)..=last.frame_attempt_id;
+    // Mẫu về trễ: vẽ thêm (không đo) tới khi có mẫu của khung đo cuối hoặc của lần thử sau nó (mẫu
+    // cuối đã về hoặc đã bị thay, `gpu_samples_dropped`), tối đa `GRADIENT_DRAIN` khung.
+    let mut drained = 0;
+    while drained < GRADIENT_DRAIN && !samples.iter().any(|s| s.attempt_id >= *window.end()) {
+        r.render(list, size, 1.0, clear, None)
+            .map_err(|e| e.to_string())?;
+        samples.extend(r.last_frame_stats().gpu);
+        drained += 1;
+    }
+    let gpu = samples
+        .iter()
+        .filter(|s| window.contains(&s.attempt_id))
+        .map(|s| s.ns)
+        .collect();
+    let warmup_excluded = samples
+        .iter()
+        .filter(|s| s.attempt_id < *window.start())
+        .count();
+    Ok(SceneMeasure {
+        last,
+        fallback_frames,
+        gpu,
+        cpu,
+        warmup_excluded,
+        drained,
+    })
+}
+
 fn run_gradient(args: &Args) -> Result<(), String> {
     let Some(mut r) = renderer(args.software, ProfileLevel::GpuTimings)? else {
         return Ok(());
@@ -754,65 +850,17 @@ fn run_gradient(args: &Args) -> Result<(), String> {
             ),
         ];
         for (name, list) in &scenes {
-            let mut samples: Vec<GpuSample> = Vec::new();
-            for _ in 0..GRADIENT_WARMUP {
-                r.render(list, size, 1.0, Color::BLACK, None)
-                    .map_err(|e| e.to_string())?;
-                samples.extend(r.last_frame_stats().gpu);
-            }
-            let mut cpu = Vec::new();
-            let mut first = None;
-            let mut last = FrameStats::default();
-            let mut fallback_frames = 0usize;
-            for _ in 0..GRADIENT_FRAMES {
-                r.render(list, size, 1.0, Color::BLACK, None)
-                    .map_err(|e| e.to_string())?;
-                last = r.last_frame_stats();
-                first.get_or_insert(last.frame_attempt_id);
-                fallback_frames += usize::from(last.effects_skipped > 0);
-                samples.extend(last.gpu);
-                cpu.extend(last.encode_ns.zip(last.upload_ns).map(|(e, u)| e + u));
-            }
-            // Cửa sổ đo: id lần thử của 200 khung đo (mỗi `render` một lần thử, id liên tiếp).
-            let window = first.unwrap_or(0)..=last.frame_attempt_id;
-            // Mẫu về trễ: vẽ thêm (không đo) tới khi có mẫu của khung đo cuối hoặc của lần thử sau nó (mẫu
-            // cuối đã về hoặc đã bị thay, `gpu_samples_dropped`), tối đa `GRADIENT_DRAIN` khung.
-            let mut drained = 0;
-            while drained < GRADIENT_DRAIN && !samples.iter().any(|s| s.attempt_id >= *window.end())
-            {
-                r.render(list, size, 1.0, Color::BLACK, None)
-                    .map_err(|e| e.to_string())?;
-                samples.extend(r.last_frame_stats().gpu);
-                drained += 1;
-            }
-            let gpu: Vec<u64> = samples
-                .iter()
-                .filter(|s| window.contains(&s.attempt_id))
-                .map(|s| s.ns)
-                .collect();
-            warmup_excluded += samples
-                .iter()
-                .filter(|s| s.attempt_id < *window.start())
-                .count();
-            drain_frames += drained;
-            if fallback_frames > 0 {
-                warnings.push(format!(
-                    "CẢNH BÁO: {name} {w}x{h}: {fallback_frames}/{GRADIENT_FRAMES} khung đo có lùi \
-                     (effects_skipped > 0)"
-                ));
-            }
-            if gpu.len() < GRADIENT_FRAMES {
-                warnings.push(format!(
-                    "CẢNH BÁO: {name} {w}x{h}: chỉ {}/{GRADIENT_FRAMES} khung đo có mẫu GPU",
-                    gpu.len()
-                ));
-            }
+            let m = measure_scene(&mut r, list, size, Color::BLACK)?;
+            warmup_excluded += m.warmup_excluded;
+            drain_frames += m.drained;
+            m.warn(name, (w, h), &mut warnings);
             println!(
-                "| {name} | {w}x{h} | {} | {} | {fallback_frames} | {} | {} |",
-                last.batches,
-                last.instance_bytes,
-                row(Percentiles::of(gpu)),
-                row(Percentiles::of(cpu))
+                "| {name} | {w}x{h} | {} | {} | {} | {} | {} |",
+                m.last.batches,
+                m.last.instance_bytes,
+                m.fallback_frames,
+                row(Percentiles::of(m.gpu)),
+                row(Percentiles::of(m.cpu))
             );
         }
     }
@@ -823,6 +871,145 @@ fn run_gradient(args: &Args) -> Result<(), String> {
          `effects_skipped > 0` (cảnh bình thường: 0). CPU: `encode_ns + upload_ns` (dựng instance, buffer \
          paint, ghi lệnh, submit) của từng khung đo. Số trên adapter phần mềm (llvmpipe/lavapipe, WARP) KHÔNG \
          phải số ms của GPU thật; ngân sách gradient chỉ nghiệm thu trên GPU thật."
+    );
+    if warnings.is_empty() {
+        println!("Không cảnh nào có khung lùi hay thiếu mẫu GPU.");
+    }
+    for warning in &warnings {
+        println!("{warning}");
+    }
+    Ok(())
+}
+
+// --- shadow: số đo bóng (WP-SHADOW mục 5) -----------------------------------------------------
+
+/// Cạnh thẻ (dp) và lưới thẻ của cảnh 100 thẻ.
+const CARD: Size = Size::new(300.0, 200.0);
+const CARD_GRID: usize = 10;
+/// σ (dp) của mọi bóng trong chế độ `shadow`.
+const SHADOW_SIGMA_DP: f32 = 16.0;
+
+/// 100 thẻ 300 × 200 dp bo góc 12 dp (lưới 10 × 10 trải đều trên đích, chồng nhau), mỗi thẻ mang `outer`
+/// và/hoặc `inner` nếu có.
+fn cards(size: Size, outer: Option<BoxShadow>, inner: Option<BoxShadow>) -> DisplayList {
+    let step = |total: f32, card: f32| (total - card) / (CARD_GRID - 1) as f32;
+    let (sx, sy) = (step(size.width, CARD.width), step(size.height, CARD.height));
+    let mut list = DisplayList::new();
+    for i in 0..CARD_GRID * CARD_GRID {
+        let (col, row) = ((i % CARD_GRID) as f32, (i / CARD_GRID) as f32);
+        let mut card = RectPrimitive::new(
+            Rect::new(Point::new(col * sx, row * sy), CARD),
+            Color::rgb(0.98, 0.98, 0.99),
+        )
+        .rounded(12.0);
+        if let Some(s) = outer {
+            card = card.with_shadow(s);
+        }
+        if let Some(s) = inner {
+            card = card.with_inner_shadow(s);
+        }
+        list.push_rect(card);
+    }
+    list
+}
+
+/// Một bóng phủ cả đích: `inner` (hình bằng đích, bóng trong) hoặc `outer` (hình trong suốt bằng đích đặt
+/// ngoài đích, offset kéo hình bóng phủ đúng đích: mọi pixel tính mặt nạ mờ, không pixel nào thoát sớm vì
+/// nằm trong hình). Bo góc 16 dp, σ `SHADOW_SIGMA_DP`.
+fn full_screen_shadow(size: Size, kind: &str) -> DisplayList {
+    let color = Color::new(0.0, 0.0, 0.0, 0.4);
+    let mut list = DisplayList::new();
+    let shape = if kind == "inner" {
+        RectPrimitive::new(Rect::new(Point::new(0.0, 0.0), size), Color::WHITE)
+            .rounded(16.0)
+            .with_inner_shadow(BoxShadow::new(Point::new(0.0, 0.0), SHADOW_SIGMA_DP, color))
+    } else {
+        let away = size.width + 64.0;
+        RectPrimitive::new(
+            Rect::new(Point::new(-away, 0.0), size),
+            Color::new(0.0, 0.0, 0.0, 0.0),
+        )
+        .rounded(16.0)
+        .with_shadow(BoxShadow::new(
+            Point::new(away, 0.0),
+            SHADOW_SIGMA_DP,
+            color,
+        ))
+    };
+    list.push_rect(shape);
+    list
+}
+
+fn run_shadow(args: &Args) -> Result<(), String> {
+    let Some(mut r) = renderer(args.software, ProfileLevel::GpuTimings)? else {
+        return Ok(());
+    };
+    println!(
+        "## shadow: {GRADIENT_FRAMES} khung đo sau {GRADIENT_WARMUP} khung khởi động mỗi cảnh, mức \
+         GpuTimings, scale 1, adapter {}\n",
+        r.adapter_name()
+    );
+    println!(
+        "| cảnh | đích | lượt vẽ | bóng/khung | byte instance | khung lùi | GPU p50 ms | GPU p95 ms | GPU p99 ms | n \
+         | CPU p50 ms | CPU p95 ms | CPU p99 ms | n |"
+    );
+    println!("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+    let outer = BoxShadow::new(
+        Point::new(0.0, 4.0),
+        SHADOW_SIGMA_DP,
+        Color::new(0.0, 0.0, 0.0, 0.3),
+    );
+    let inner = BoxShadow::new(
+        Point::new(0.0, 2.0),
+        SHADOW_SIGMA_DP,
+        Color::new(0.0, 0.0, 0.0, 0.25),
+    );
+    let clear = Color::rgb(0.93, 0.94, 0.95);
+    let mut warnings = Vec::new();
+    let (mut warmup_excluded, mut drain_frames) = (0usize, 0usize);
+    for (w, h) in [(1920.0, 1080.0), (2560.0, 1440.0)] {
+        let size = Size::new(w, h);
+        let scenes = [
+            ("100 thẻ không bóng", cards(size, None, None)),
+            ("100 thẻ bóng ngoài σ 16 dp", cards(size, Some(outer), None)),
+            ("100 thẻ bóng trong σ 16 dp", cards(size, None, Some(inner))),
+            (
+                "100 thẻ bóng ngoài + trong σ 16 dp",
+                cards(size, Some(outer), Some(inner)),
+            ),
+            (
+                "1 bóng ngoài toàn màn hình σ 16 dp",
+                full_screen_shadow(size, "outer"),
+            ),
+            (
+                "1 bóng trong toàn màn hình σ 16 dp",
+                full_screen_shadow(size, "inner"),
+            ),
+        ];
+        for (name, list) in &scenes {
+            let m = measure_scene(&mut r, list, size, clear)?;
+            warmup_excluded += m.warmup_excluded;
+            drain_frames += m.drained;
+            m.warn(name, (w, h), &mut warnings);
+            println!(
+                "| {name} | {w}x{h} | {} | {} | {} | {} | {} | {} |",
+                m.last.batches,
+                m.last.shadows,
+                m.last.instance_bytes,
+                m.fallback_frames,
+                row(Percentiles::of(m.gpu)),
+                row(Percentiles::of(m.cpu))
+            );
+        }
+    }
+    println!(
+        "\nGPU: timestamp của khung (`FrameStats::gpu`), ghép với khung nguồn theo `GpuSample::attempt_id` như \
+         chế độ `gradient`: chỉ mẫu của {GRADIENT_FRAMES} khung đo được tính; {warmup_excluded} mẫu của khung \
+         khởi động bị loại; vẽ thêm {drain_frames} khung không đo (mọi cảnh cộng lại) để thu mẫu trễ. \
+         `bóng/khung`: `FrameStats::shadows` của khung đo cuối. `khung lùi`: số khung đo có `effects_skipped > 0`. \
+         CPU: `encode_ns + upload_ns` của từng khung đo. Số trên adapter phần mềm (llvmpipe/lavapipe, WARP) \
+         KHÔNG phải số ms của GPU thật; ngân sách bóng (100 thẻ <= 0,3/0,5 ms, 1 bóng toàn màn hình <= \
+         0,1/0,15 ms ở 1080p/1440p) chỉ nghiệm thu trên GPU thật."
     );
     if warnings.is_empty() {
         println!("Không cảnh nào có khung lùi hay thiếu mẫu GPU.");
@@ -945,8 +1132,9 @@ fn main() -> ExitCode {
         "copy" => run_copy(&args),
         "window" => run_window(&args),
         "gradient" => run_gradient(&args),
+        "shadow" => run_shadow(&args),
         other => Err(format!(
-            "chế độ lạ: {other} (overhead|copy|window|gradient)"
+            "chế độ lạ: {other} (overhead|copy|window|gradient|shadow)"
         )),
     };
     match result {

@@ -77,6 +77,9 @@ pub(crate) use retained::{
     SCENE_TARGET_NAME, drop_log as scene_drop_log, select_log as scene_select_log,
     set_reserve_first,
 };
+// Mô hình CPU của bóng: test ngẫu nhiên GPU của `offscreen` dùng làm tham chiếu (số đoạn lớn).
+#[cfg(test)]
+pub(crate) use shadow::model as shadow_model;
 pub(crate) use surface::Renderer;
 pub(crate) use target::checked_target_size;
 #[cfg(test)]
