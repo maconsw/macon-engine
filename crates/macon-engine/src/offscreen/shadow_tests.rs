@@ -3,8 +3,8 @@
 //! đục, 4 scale; X11 (σ = 0 và ba ca bỏ), X4 (lùi vì ngân sách), bộ đếm bộ nhớ, ngưỡng `SIGMA_IDENTITY_PX`,
 //! damage và `R`. Thêm theo Codex shadow-r1: spread hữu hạn rất lớn (kẹp), gradient chắc chắn lùi không giữ
 //! byte paint của bóng, thang lùi bóng → paint → hình ở ngân sách sát mép (P-7), `R` bị thả khi nhận chỗ cho
-//! bóng, damage qua segment, hai hình có bóng chồng nhau. Dòng `MEASURED` in lệch tối đa thật (đơn vị 1/255,
-//! sRGB 8 bit).
+//! bóng, damage qua segment, hai hình có bóng chồng nhau. Thêm theo Codex shadow-r2: bóng trên đích trong suốt
+//! (so RGB alpha thẳng ở `a >= 0,25` và alpha). Dòng `MEASURED` in lệch tối đa thật (đơn vị 1/255, sRGB 8 bit).
 //!
 //! Test GPU trong thư viện chạy trong `cargo test --workspace` (cổng home1) và ở job `gpu-linux` của CI
 //! (`cargo test -p macon-engine --lib`, lavapipe, `MACON_REQUIRE_GPU=1`). Mỗi test bật `test_watchdog`.
@@ -1083,6 +1083,183 @@ fn overlapping_shadowed_shapes_match_the_reference() {
     eprintln!("MEASURED overlap tối đa: {worst}/255");
 }
 
+/// So ảnh GPU vẽ trên ĐÍCH TRONG SUỐT (nền xoá alpha 0) với tham chiếu, theo quy ước đọc ảnh của engine:
+/// `offscreen::Image` là sRGB 8 bit, alpha THẲNG; bên trong là premultiplied tuyến tính mã hoá sRGB 8 bit, đổi
+/// sang alpha thẳng ở biên (`premultiplied_to_straight`: giải mã, chia alpha, mã hoá). Tham chiếu mã hoá bằng
+/// `encode_srgb8(.., None)` (alpha thẳng, không nền). Alpha so ở MỌI pixel; RGB chỉ ở pixel có alpha kỳ vọng
+/// `>= 64/255` (`a >= 0,25`, kế hoạch 2.6): RGB thẳng là mã premultiplied 8 bit chia `a`, sai số lượng tử hoá bị
+/// phóng khi `a` nhỏ nên dưới ngưỡng đó không có nghĩa ở dung sai này. Trả (lệch lớn nhất, số pixel đã so RGB).
+fn check_transparent(
+    image: &Image,
+    reference: &RefImage,
+    tolerance: u8,
+    label: &str,
+) -> (u8, usize) {
+    assert_eq!(
+        (image.width, image.height),
+        (reference.width, reference.height),
+        "{label}: kích thước"
+    );
+    let expected = cref::encode_srgb8(reference, None).expect("mã hoá tham chiếu");
+    let w = image.width as usize;
+    let (mut worst, mut rgb_pixels) = (0u8, 0usize);
+    for (k, (got, want)) in image
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(expected.as_chunks::<4>().0)
+        .enumerate()
+    {
+        let first = if want[3] >= 64 {
+            rgb_pixels += 1;
+            0
+        } else {
+            3
+        };
+        for c in first..4 {
+            let diff = got[c].abs_diff(want[c]);
+            worst = worst.max(diff);
+            assert!(
+                diff <= tolerance,
+                "{label}: pixel ({}, {}) kênh {c} lệch {diff}/255 > {tolerance}: thật {got:?}, kỳ vọng {want:?}",
+                k % w,
+                k / w
+            );
+        }
+    }
+    eprintln!("MEASURED {label}: {worst}/255 ({rgb_pixels} pixel so RGB)");
+    (worst, rgb_pixels)
+}
+
+/// Codex shadow-r2 #3 (kế hoạch 2.6): bóng trên đích trong suốt (nền xoá alpha 0), màu bóng có RGB khác 0 và
+/// alpha bán trong suốt (0,5; 0,25), hình trong suốt nên chỉ bóng tạo alpha: bóng ngoài (bo góc), bóng trong (bo
+/// góc), hai bóng ngoài chồng nhau (rect sắc; B vẽ sau A, vùng chồng có alpha 0,625 và RGB trộn), 4 scale. So
+/// từng kênh RGB (alpha thẳng sau đọc ảnh, ở pixel `a >= 0,25`) và alpha (mọi pixel) với CPU-REF sau lượng tử
+/// hoá: `<= 6/255` (bo góc, trần Q3), `<= 3/255` (rect sắc, lời giải đóng). Đột biến: bỏ nhân premultiply (RGB
+/// thẳng thành `c / a`) hoặc sai kênh alpha ⇒ test đỏ.
+#[test]
+fn shadows_on_a_transparent_target_match_rgb_and_alpha() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else {
+        return;
+    };
+    let warm = Color::new(0.9, 0.35, 0.1, 0.5);
+    let cool = Color::new(0.1, 0.45, 0.85, 0.25);
+    let outer = BoxShadow::new(Point::new(3.0, 4.0), 4.0, warm).with_spread(1.0);
+    let inner = BoxShadow::new(Point::new(2.0, 3.0), 3.0, warm).with_spread(2.0);
+    let shadow_a = BoxShadow::new(Point::new(4.0, 4.0), 3.0, warm);
+    let shadow_b = BoxShadow::new(Point::new(-3.0, 4.0), 3.0, cool);
+    let (mut worst, mut rgb_pixels) = (0u8, 0usize);
+    let mut tally = |(diff, n): (u8, usize)| {
+        worst = worst.max(diff);
+        rgb_pixels += n;
+    };
+    for scale in SCALES {
+        // Bóng ngoài của hình bo góc trong suốt.
+        let shape = rect_at(14.0, 12.0, 36.0, 24.0, CLEAR)
+            .rounded(6.0)
+            .with_shadow(outer);
+        let image = r
+            .render(
+                &single(shape.clone()),
+                Size::new(68.0, 56.0),
+                scale,
+                CLEAR,
+                None,
+            )
+            .expect("render");
+        assert_eq!(r.last_frame_stats().shadows, 1);
+        let reference = outer_reference(
+            &shape_ref(&shape, scale),
+            &shadow_ref(&outer, scale),
+            image.width,
+            image.height,
+            false,
+        );
+        tally(check_transparent(
+            &image,
+            &reference,
+            ROUND_TOLERANCE,
+            &format!("transparent outer scale {scale}"),
+        ));
+        // Bóng trong: ngoài hình alpha 0.
+        let shape = rect_at(8.0, 8.0, 40.0, 28.0, CLEAR)
+            .rounded(6.0)
+            .with_inner_shadow(inner);
+        let image = r
+            .render(
+                &single(shape.clone()),
+                Size::new(56.0, 44.0),
+                scale,
+                CLEAR,
+                None,
+            )
+            .expect("render");
+        assert_eq!(r.last_frame_stats().shadows, 1);
+        let reference = inner_reference(
+            &shape_ref(&shape, scale),
+            &shadow_ref(&inner, scale),
+            0.0,
+            image.width,
+            image.height,
+        );
+        tally(check_transparent(
+            &image,
+            &reference,
+            ROUND_TOLERANCE,
+            &format!("transparent inner scale {scale}"),
+        ));
+        // Hai bóng ngoài chồng nhau (rect sắc): ghép premultiplied theo thứ tự vẽ, B trên A.
+        let a = rect_at(10.0, 10.0, 26.0, 18.0, CLEAR).with_shadow(shadow_a);
+        let b = rect_at(26.0, 20.0, 26.0, 18.0, CLEAR).with_shadow(shadow_b);
+        let mut list = DisplayList::new();
+        list.push_rect(a.clone());
+        list.push_rect(b.clone());
+        let image = r
+            .render(&list, Size::new(64.0, 56.0), scale, CLEAR, None)
+            .expect("render");
+        assert_eq!(r.last_frame_stats().shadows, 2);
+        let (w, h) = (image.width, image.height);
+        let oa = outer_reference(
+            &shape_ref(&a, scale),
+            &shadow_ref(&shadow_a, scale),
+            w,
+            h,
+            true,
+        );
+        let ob = outer_reference(
+            &shape_ref(&b, scale),
+            &shadow_ref(&shadow_b, scale),
+            w,
+            h,
+            true,
+        );
+        let rgba = oa
+            .rgba
+            .iter()
+            .zip(&ob.rgba)
+            .map(|(under, over)| std::array::from_fn(|c| over[c] + under[c] * (1.0 - over[3])))
+            .collect();
+        let reference = RefImage {
+            width: w,
+            height: h,
+            rgba,
+        };
+        tally(check_transparent(
+            &image,
+            &reference,
+            SHARP_TOLERANCE,
+            &format!("transparent overlap scale {scale}"),
+        ));
+    }
+    eprintln!("MEASURED transparent tối đa: {worst}/255, {rgb_pixels} pixel so RGB");
+    assert!(
+        rgb_pixels >= 1_000,
+        "quá ít pixel a >= 0,25 để so RGB: {rgb_pixels}"
+    );
+}
+
 // ------------------------------------------------------------------------------------------ Codex shadow-r1
 
 /// Gradient tuyến tính `n` stop (bảng riêng mỗi lần gọi: không dedupe), ngang 12..42 dp.
@@ -1397,8 +1574,8 @@ fn shadow_admission_sheds_r_first() {
 /// `spread × scale` hay `2 · spread` tràn `f32`) vẽ ĐÚNG như spread lớn bình thường, trên hình thường và hình
 /// hẹp (rộng 1 dp), hình trong suốt: bóng ngoài phủ kín đích ngoài hình (so CPU-REF `màu · (1 − M_S)`); bóng
 /// trong lỗ rỗng tô kín hình (so CPU-REF `màu · M_S`); bóng trong spread âm lớn và bóng ngoài spread âm lớn
-/// không để lại gì. Mọi spread vượt trần cho cùng một ảnh (`Some(0)`), lệch spread lớn bình thường `<= 1/255`.
-/// Bỏ kẹp ⇒ bóng tràn bị bỏ (`shadows` 0): test đỏ.
+/// không để lại gì. Mọi spread rất lớn cho cùng một ảnh (`Some(0)`), lệch spread lớn bình thường `<= 1/255`.
+/// Tính hình học bằng `f32` (đột biến) ⇒ bóng tràn bị bỏ (`shadows` 0): test đỏ.
 #[test]
 fn huge_spread_draws_like_a_large_spread() {
     let _watchdog = crate::gpu::test_watchdog();
