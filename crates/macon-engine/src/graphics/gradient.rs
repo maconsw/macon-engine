@@ -1,4 +1,5 @@
-//! Gradient (E5.6), phần thuần CPU: kiểu, kiểm tra dữ liệu và bộ nội suy chuẩn trên CPU.
+//! Gradient (E5.6): kiểu, kiểm tra dữ liệu và bộ nội suy chuẩn trên CPU. Vẽ qua display list bằng
+//! `RectPrimitive::with_paint` (bộ vẽ GPU, xem tài liệu của `RectPrimitive`).
 //!
 //! # Quy ước màu
 //! [`Color`] của engine là sRGB, alpha thẳng. Mỗi stop được đổi sang **Linear RGB**, nhân alpha
@@ -20,7 +21,9 @@
 //! - Điểm **không hữu hạn** (NaN, `±inf`): màu tại `offset` 0, không bao giờ NaN.
 //!
 //! [`LinearGradient::sample`] và [`RadialGradient::sample`] là bộ nội suy chuẩn trên CPU để so với
-//! golden của bộ vẽ GPU; chưa có đường vẽ GPU (đi cùng bước tích hợp renderer).
+//! golden của bộ vẽ GPU. Bộ vẽ GPU tính bằng `f32` nên chỉ khớp các hàm này trong miền đã kiểm; ngoài
+//! miền nó vẫn hữu hạn và `Clamp` vẫn đúng đầu mút, nhưng `Repeat`/`Reflect` không giữ đúng pha như
+//! `sample` khi `|t|` rất lớn (tài liệu của `RectPrimitive`, mục "Gradient").
 
 use std::sync::Arc;
 
@@ -111,6 +114,13 @@ impl StopTable {
             stops: stops.into(),
             premultiplied,
         })
+    }
+
+    /// Định danh bảng stop: địa chỉ của `Arc` các stop. Hai gradient cùng định danh dùng chung một bảng
+    /// (bản sao qua `clone`); bảng cùng nội dung nhưng dựng riêng có định danh khác. Chỉ có nghĩa khi bảng
+    /// còn sống (bộ vẽ dùng làm khoá dedupe trong một lần vẽ, lúc list được mượn).
+    fn id(&self) -> usize {
+        self.stops.as_ptr() as usize
     }
 
     /// Màu premultiplied Linear RGB tại vị trí `t` (chưa áp spread).
@@ -233,6 +243,17 @@ impl LinearGradient {
         self.interpolation
     }
 
+    /// Định danh bảng stop (khoá dedupe của bộ vẽ GPU, xem `StopTable::id`).
+    pub(crate) fn table_id(&self) -> usize {
+        self.table.id()
+    }
+
+    /// Màu các stop, Linear RGB premultiplied: đúng các số [`Self::sample`] nội suy (bộ vẽ GPU tải
+    /// nguyên các số này lên buffer paint).
+    pub(crate) fn premultiplied(&self) -> &[[f32; 4]] {
+        &self.table.premultiplied
+    }
+
     /// Màu Linear RGB premultiplied tại điểm `p` (dp): bộ nội suy chuẩn trên CPU.
     ///
     /// Tính bằng `f64` nên điểm hữu hạn rất xa (kể cả `±f32::MAX`) không tràn; điểm không hữu hạn
@@ -308,6 +329,17 @@ impl RadialGradient {
     /// Không gian nội suy.
     pub fn interpolation(&self) -> Interpolation {
         self.interpolation
+    }
+
+    /// Định danh bảng stop (khoá dedupe của bộ vẽ GPU, xem `StopTable::id`).
+    pub(crate) fn table_id(&self) -> usize {
+        self.table.id()
+    }
+
+    /// Màu các stop, Linear RGB premultiplied: đúng các số [`Self::sample`] nội suy (bộ vẽ GPU tải
+    /// nguyên các số này lên buffer paint).
+    pub(crate) fn premultiplied(&self) -> &[[f32; 4]] {
+        &self.table.premultiplied
     }
 
     /// Màu Linear RGB premultiplied tại điểm `p` (dp): bộ nội suy chuẩn trên CPU.

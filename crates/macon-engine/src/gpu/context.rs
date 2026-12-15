@@ -17,6 +17,7 @@ use crate::time::Instant;
 
 use super::admit::{Admit, Item};
 use super::frame_timer::FrameTimer;
+use super::paint::{PaintFallback, PaintState};
 use super::pipeline::create_rect_pipeline;
 use super::retained::Retained;
 use super::text_render::TextRenderer;
@@ -37,6 +38,8 @@ pub(crate) struct Gpu {
     pub(crate) core: GpuCore,
     pub(super) text: TextRenderer,
     pub(super) viewports: ViewportPool,
+    /// Gradient (WP-GRAD): hỗ trợ của device, pipeline tạo lười, stop của khung, bộ đếm lùi.
+    pub(super) paint: PaintState,
     /// Texture của ứng dụng (ADR 0013): byte trong sổ của kho, cộng vào `gpu_bytes_held`.
     pub(crate) textures: TextureStore,
     /// Timer GPU đồng bộ cũ (chỉ benchmark offscreen, `OffscreenRenderer::set_gpu_timing`); chỉ
@@ -49,9 +52,10 @@ pub(crate) struct Gpu {
     pub(super) attempt_level: ProfileLevel,
     /// Bộ đếm và thời gian của lần thử đang chạy.
     pub(super) work: FrameWork,
-    /// `buffers_created` và byte atlas đã ghi lúc lần thử bắt đầu.
+    /// `buffers_created`, byte atlas đã ghi và `Diagnostics::effects_skipped` lúc lần thử bắt đầu.
     buffers_mark: u64,
     atlas_mark: u64,
+    effects_mark: u64,
     /// Bản ghi damage của lớp chính (ADR 0017 QĐ-8): khung trước và khung đang dựng.
     pub(super) damage: DamageTracker,
     /// Render target bền vững `R` (ADR 0017 QĐ-9, E-D3). Chỉ bộ vẽ offscreen bật; byte của nó nằm trong
@@ -89,6 +93,7 @@ impl Gpu {
         let rect_pipeline = create_rect_pipeline(&device, format);
         let text = TextRenderer::new(&device, format);
         let viewports = ViewportPool::new(&device, format);
+        let paint = PaintState::new(&device, format);
         let textures = TextureStore::new(device.limits().max_texture_dimension_2d, health);
         Self {
             core: GpuCore {
@@ -98,6 +103,7 @@ impl Gpu {
             },
             text,
             viewports,
+            paint,
             textures,
             timer: None,
             acct: Accounting::default(),
@@ -106,6 +112,7 @@ impl Gpu {
             work: FrameWork::default(),
             buffers_mark: 0,
             atlas_mark: 0,
+            effects_mark: 0,
             damage: DamageTracker::default(),
             retained: Retained::new(format),
             #[cfg(test)]
@@ -126,6 +133,7 @@ impl Gpu {
         self.work = FrameWork::default();
         self.buffers_mark = self.acct.buffers_created.load(Ordering::Relaxed);
         self.atlas_mark = self.text.uploaded_bytes();
+        self.effects_mark = self.acct.diagnostics.effects_skipped;
         let legacy = self.timer.as_ref().is_some_and(|t| t.enabled);
         if level.gpu_times() && !legacy {
             if self.frame_timer.is_none() {
@@ -206,6 +214,13 @@ impl Gpu {
             .buffers_created
             .load(Ordering::Relaxed)
             .saturating_sub(self.buffers_mark);
+        // Hiệu của bộ đếm cộng dồn: lần vẽ bị bỏ để vẽ lại (atlas đầy) đã được trả bộ đếm về trước nó
+        // (`restore_diagnostics`), nên chỉ lần vẽ sau được tính.
+        work.effects_skipped = self
+            .acct
+            .diagnostics
+            .effects_skipped
+            .saturating_sub(self.effects_mark);
         work.bytes_uploaded = work
             .instance_bytes
             .saturating_add(self.text.uploaded_bytes().saturating_sub(self.atlas_mark));
@@ -379,8 +394,13 @@ impl Gpu {
     }
 
     /// Tổng các bộ đếm "đã bỏ" (cộng dồn, chỉ tăng trong một lần vẽ): khác nhau trước/sau một lần vẽ nghĩa
-    /// là lần vẽ đó có primitive/glyph bị bỏ vì ngân sách, atlas hoặc cache glyph đầy. KHÔNG gồm
-    /// `glyphs_unsupported` và viewport bỏ vì rỗng/quá cỡ/lồng (tất định theo list, không làm ảnh lệch).
+    /// là lần vẽ đó có primitive/glyph bị bỏ vì ngân sách, atlas hoặc cache glyph đầy, hoặc gradient vẽ bằng
+    /// màu lùi vì ngân sách hay vì trần stop của khung (khung coi như thiếu: damage toàn khung, `R` Cũ).
+    /// Ngân sách phụ thuộc trạng thái ngoài list. Trần stop phụ thuộc số stop mà các hình TRƯỚC đã tải trong
+    /// cả khung, nên gradient trong một nhánh không đổi (damage dùng lại nguyên nhánh) vẫn đổi giữa `fill`
+    /// và gradient khi nhánh khác đổi; damage theo nhánh không thấy điều đó. KHÔNG gồm `glyphs_unsupported`,
+    /// viewport bỏ vì rỗng/quá cỡ/lồng và gradient lùi vì device không hỗ trợ (tất định theo từng hình và
+    /// device, không làm ảnh lệch giữa hai khung).
     pub(super) fn drop_mark(&self) -> u64 {
         let d = &self.acct.diagnostics;
         d.over_budget
@@ -388,6 +408,21 @@ impl Gpu {
             .saturating_add(d.glyphs_dropped)
             .saturating_add(self.text.glyphs_dropped())
             .saturating_add(self.text.texts_skipped())
+            .saturating_add(self.paint.fallbacks(PaintFallback::Budget))
+            .saturating_add(self.paint.fallbacks(PaintFallback::FrameStopCap))
+    }
+
+    /// Số gradient đã vẽ bằng màu lùi vì `reason` (cộng dồn; chỉ test, công khai chỉ có
+    /// `Diagnostics::effects_skipped`).
+    #[cfg(test)]
+    pub(crate) fn paint_fallbacks(&self, reason: PaintFallback) -> u64 {
+        self.paint.fallbacks(reason)
+    }
+
+    /// Pipeline gradient đã được tạo chưa (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn paint_pipeline_created(&self) -> bool {
+        self.paint.pipeline().is_some()
     }
 
     /// Đặt lại bộ đếm chẩn đoán về `snapshot` (lấy từ `stats().diagnostics`): dùng khi một lần vẽ

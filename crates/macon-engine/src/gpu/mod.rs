@@ -4,6 +4,7 @@
 //! - `surface`: bề mặt cửa sổ (`Renderer`); `recovery`: phản ứng khi mất khung; `frame`: kết quả một khung;
 //!   `unpremultiply`: pass cuối chia alpha cho bề mặt `PostMultiplied`.
 //! - `pipeline`, `batch`, `instance`, `target`, `clip`: pipeline dùng chung, gộp lượt vẽ, mã hoá instance, kích thước đích, vùng clip (scissor).
+//! - `paint`: buffer paint của gradient (mã hoá, dedupe trong lớp, trần stop của khung, lý do lùi).
 //! - `text_render`, `viewport`, `timer`: atlas glyph, pool texture viewport, đo thời gian GPU đồng bộ (benchmark
 //!   offscreen); `frame_timer`: vòng timestamp không chặn của profiler (ADR 0017 QĐ-15).
 //! - `textures`: kho texture của ứng dụng (ADR 0013), byte qua sổ của chính kho.
@@ -30,6 +31,7 @@ mod instance;
 #[cfg(test)]
 mod limits_probe;
 mod lock;
+mod paint;
 mod pipeline;
 mod recovery;
 mod retained;
@@ -58,6 +60,8 @@ pub(crate) use frame::{
 pub(crate) use lock::lock_gpu;
 #[cfg(test)]
 pub(crate) use lock::{set_destroy_hook, set_lock_hook, test_gpu, test_watchdog};
+#[cfg(test)]
+pub(crate) use paint::PaintFallback;
 // Chỉ test của `platform` dùng hai tên này (logic phục hồi nằm trong `Renderer`).
 #[cfg(test)]
 pub(crate) use recovery::{MAX_FRAME_RETRIES, recovery_after};

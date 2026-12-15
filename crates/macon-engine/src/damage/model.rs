@@ -278,7 +278,7 @@ impl Scene {
                 let changed = match (&target[at], leaf) {
                     // Đổi nhỏ: chỉ màu hoặc chỉ vị trí, để có cả damage nhỏ.
                     (Item::Rect(old), _) if rng.chance(1, 2) => {
-                        let mut r = *old;
+                        let mut r = old.clone();
                         r.fill = Self::color(rng);
                         Item::Rect(r)
                     }
@@ -339,7 +339,7 @@ fn build(items: &mut [Item]) -> DisplayList {
     let mut list = DisplayList::new();
     for item in items {
         match item {
-            Item::Rect(r) => list.push_rect(*r),
+            Item::Rect(r) => list.push_rect(r.clone()),
             Item::Text(t) => list.push_text(t.clone()),
             Item::Viewport(v) => list.push_viewport(v.clone()),
             Item::Clip(rect, inner) => list.push_clip(

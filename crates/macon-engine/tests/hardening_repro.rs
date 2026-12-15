@@ -176,7 +176,7 @@ fn qa_hr_c7_instance_buffer_over_max_buffer_size() {
     let mut list = DisplayList::new();
     let one = RectPrimitive::new(rect(0.0, 0.0, 1.0, 1.0), Color::WHITE);
     for _ in 0..4_300_000 {
-        list.push_rect(one);
+        list.push_rect(one.clone());
     }
     let Some(out) = render_with(list, Size::new(64.0, 64.0), 1.0, false) else {
         return;
