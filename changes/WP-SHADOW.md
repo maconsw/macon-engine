@@ -227,7 +227,8 @@ bỏ khi cửa sổ không giao dải.
   án đã cân nhắc, không chọn ở bản đầu: pipeline "hình có bóng" vẽ bóng + hình + bóng trong một quad (1 lượt cho dãy thẻ,
   nhưng nhân đôi đường vẽ hình và không phủ hình gradient).
 - **WP-ALPHA:** đầu ra premultiplied tuyến tính; blend, giá trị xoá, đổi ở biên offscreen không đổi. Test so trên nền đục
-  (CPU-REF mục 3 ý 4); ca đích trong suốt so alpha và RGB với `a ≥ 0,25` (như WP-GRAD 2.5).
+  (CPU-REF mục 3 ý 4); ca đích trong suốt so alpha và RGB với `a ≥ 0,25` (như WP-GRAD 2.5). *Đã cài sau Codex shadow-r2
+  (mục 10.10 ý 3): `shadows_on_a_transparent_target_match_rgb_and_alpha`.*
 - **Clip:** bóng bị cắt theo scissor của clip tổ tiên như mọi primitive (như CSS `overflow: hidden`); quad giao clip ∩
   đích trên CPU. Không có clip bo góc.
 - **Scale/DPI:** mọi độ dài × scale trên CPU, không làm tròn; σ ở pixel = σ dp × scale (bóng to dần theo DPI như CSS).
@@ -525,9 +526,9 @@ rustdoc `SIGMA_IDENTITY_PX` gắn nhãn "số đo" cho số ước lượng). Đ
 - ~~Nhu cầu ngân sách của hình gradient có bóng cộng byte paint cả khi gradient sẽ lùi vì device hay trần stop (bóng có
   thể bị bỏ oan ở ngân sách sát mép).~~ Đã sửa (mục 10.9, Codex shadow-r1 #1).
 - ~~Kẹp P-9 mở rộng: bóng trong có toạ độ lỗ không hữu hạn (spread cỡ 1e38 dp) bị bỏ, trong khi lỗ rỗng hữu hạn thì tô kín
-  vùng trong viền.~~ Phần spread đã sửa (mục 10.9, Codex shadow-r1 #2). Còn lại: offset cỡ `f32::MAX` (tràn khi nhân
-  scale) vẫn bỏ bóng, kể cả bóng trong mà lỗ đã dời ra xa (nghĩa đúng: tô kín vùng trong viền); alpha màu `+∞` gán thẳng
-  vào trường cho NaN trên quad bóng (cùng lớp với `fill`, màu không kẹp).
+  vùng trong viền.~~ Phần spread đã sửa (mục 10.9, Codex shadow-r1 #2). ~~Còn lại: offset cỡ `f32::MAX` (tràn khi
+  nhân scale) vẫn bỏ bóng, kể cả bóng trong mà lỗ đã dời ra xa.~~ Đã sửa theo gốc (mục 10.10). Còn lại: alpha màu `+∞`
+  gán thẳng vào trường cho NaN trên quad bóng (cùng lớp với `fill`, màu không kẹp).
 - ~~Test chưa có: thứ tự lùi bóng/paint, damage qua segment, `R` bị thả trong phép nhận chỗ của bóng, golden hai hình có
   bóng chồng nhau.~~ Đã thêm (mục 10.9, Codex shadow-r1 #3).
 
@@ -555,8 +556,8 @@ từ home1 (lavapipe, `MACON_REQUIRE_GPU=1`).
    `huge_spread_draws_like_a_large_spread` (hình 26 × 18 dp và hình rộng 1 dp, scale 1 và 2: mọi spread vượt trần cùng ảnh
    `Some(0)`; lệch spread lớn thường đo được 0/255; so CPU-REF (`màu · (1 − M_S)` ngoài, `màu · M_S` trong) tối đa 1/255;
    spread âm rất lớn: bóng ngoài bỏ, bóng trong không để lại gì). Đột biến (bỏ kẹp, chạy trên bản chép ở home1) ⇒ cả hai
-   test đỏ. Còn lại (không sửa trong lượt này): offset cỡ `f32::MAX` tràn
-   khi nhân scale vẫn bỏ bóng (mục 10.8).
+   test đỏ. Còn lại lúc đó: offset cỡ `f32::MAX` tràn khi nhân scale vẫn
+   bỏ bóng (mục 10.8); kẹp spread ở đây là vá từng ca, đã thay bằng thiết kế ở mục 10.10.
 3. **Test còn thiếu** (`offscreen/shadow_tests.rs`), đều có ảnh và bộ đếm cụ thể:
    - (a) `shadow_then_paint_fallback_order_at_the_budget_edge`: bốn bậc ngân sách sát mép (đủ; thiếu 1 B cho cả ba; thiếu
      1 B cho quad + paint; thiếu 1 B cho quad) ⇒ lần lượt hai bóng + gradient; bỏ bóng TRƯỚC, gradient vẫn vẽ; bỏ bóng,
@@ -576,3 +577,84 @@ từ home1 (lavapipe, `MACON_REQUIRE_GPU=1`).
 Chuyển sang SHADOW-b (không làm trong lượt này, lý do): ngẫu nhiên GPU 2.000 ca và bộ đột biến ≥ 12 có kit trong repo
 (phạm vi SHADOW-b theo kế hoạch; hai đột biến ở trên chạy tay bằng `sed` trên bản chép ở home1, không có kit); đường P
 của `R` (vẽ lại một phần) chưa có ở bộ vẽ, nên chỉ kiểm được F so với vẽ lại từ đầu và độ phủ của damage.
+
+### 10.10 Sửa sau Codex shadow-r2
+
+Kết quả review: không chặn; ba mục nên sửa, một mục nhỏ. Cả bốn đã kiểm trên mã thật và đúng; đã sửa. Vòng 1 và vòng 2
+cùng một loại lỗi (spread lớn, rồi spread/offset cỡ `2^127` và `f32::MAX` tràn `f32`), nên mục 1 sửa theo gốc thay vì vá
+thêm ca. Số đo dưới đây từ home1 (lavapipe, `MACON_REQUIRE_GPU=1`).
+
+1. **Thiết kế lại `plan_shadow`** (`gpu/shadow.rs`). Gốc của lỗi: hình bóng/lỗ dựng bằng `f32` rồi bỏ khi tràn. Nay:
+   (a) toàn bộ hình học trung gian tính bằng `f64` (mọi số vào là `f32` hữu hạn nhân `scale`, cộng vài lần: không tràn
+   `f64`); bỏ kẹp spread (`spread_limit`) của vòng 1; (b) so hình bóng `T`/lỗ `H` với VÙNG CẦN ĐÚNG `N = R ⊕ m`,
+   `m = 8σ + 2` px, `R = D = [−2^16, 2^16]²` (mọi tâm pixel của mọi đích) cho bóng ngoài, `R = (hộp của S ⊕ 1) ∩ D` cho
+   bóng trong; ba trường hợp: Ngoài (hộp không giao `N`), Phủ kín (bốn góc của `N` trong hình bo góc lồi), Cắt; (c) mới
+   mã hoá `f32`: Phủ kín ⇒ hộp `N ⊕ 64` px, bán kính 0; lỗ Ngoài hay rỗng ⇒ lỗ rỗng `[0, 0, 0, 0]`; Cắt ⇒ `T` nếu nằm
+   trong `C = N ⊕ G`, `G = clamp(2ρ, 64, 2^20)`, ngược lại `T ∩ C` với bán kính `min(ρ, 2^19)`.
+   Chứng minh (rustdoc của `plan_shadow`): khi `ρ <= 2^19` hình cắt trùng `T` trên `N` (góc mới nằm trong dải rộng
+   `ρ <= G` sát mép `C`, góc cũ bị bỏ ở ngoài `C`, cạnh bị cắt dài `>= G >= 2ρ`); mặt nạ tại một điểm của `R` chỉ phụ
+   thuộc hình trong `N` (`Φ(−8)` ≈ 6·10⁻¹⁶). Miền an toàn: toạ độ đã mã hoá `<= 2^16 + 1 + m + 2^20`, hữu hạn khi σ px
+   dưới khoảng `2^124`. Giới hạn công bố: `ρ > 2^19` px VÀ `T` vượt `C` (spread cỡ `> 2^19` px và mép hình bóng đi qua
+   vùng vẽ) thì ảnh xấp xỉ (instance `f32` không biểu diễn đúng cung bán kính đó gần gốc); hình mã hoá khi đó CHỨA `T` trên
+   `N`.
+
+   Bảng ngữ nghĩa (sau kẹp `BoxShadow::effective`; σ, `d`, `s`, `ρ` ở px):
+
+   | Điều kiện | Kết quả |
+   |---|---|
+   | alpha `<= 0` hoặc NaN | bỏ (ADR 4.2 (1)) |
+   | σ px `< 0,25`, offset `= 0`, spread `<= 0` | bỏ (ADR 4.2 (3)) |
+   | instance `f32` của hình (`rect × scale`, bán kính; viền với bóng trong) hay σ px không hữu hạn; σ px từ khoảng `2^124` | bỏ: suy biến |
+   | ngoài: `T` rỗng (`w + 2s <= 0` hoặc `h + 2s <= 0`) | bỏ (ADR 4.2 (2)) |
+   | ngoài: `T` Ngoài `N` (vd. offset cỡ `f32::MAX`) | bỏ: không thấy trên mọi đích (cùng kết quả với culling) |
+   | ngoài: `T` Phủ kín (vd. spread rất lớn, cả khi offset cỡ `2^127`) | vẽ: màu `· (1 − M_S)` |
+   | ngoài: `T` Cắt | vẽ: đúng trên `N`, trừ khi `ρ > 2^19` và `T` vượt `C` (xấp xỉ) |
+   | trong: `S ⊕ 1` không giao `D` | bỏ: không thấy (cùng kết quả với culling) |
+   | trong: `H` rỗng (spread `>` nửa cạnh ngắn) hoặc Ngoài `N` (vd. offset cỡ `f32::MAX`) | vẽ: lỗ rỗng, màu `· K` |
+   | trong: `H` Phủ kín (vd. spread âm rất lớn) | vẽ (đếm `shadows`), ảnh trong suốt |
+   | trong: `H` Cắt | vẽ như bóng ngoài Cắt |
+
+   σ (blur), `w`/`h`, `scale` chỉ vào bảng qua `m`, `T`/`H` và điều kiện suy biến. Đổi hành vi so với vòng 1: bóng trong
+   có offset tràn `f32` nay VẼ (trước bỏ); bóng ngoài ngoài mọi đích nay bỏ ở `plan_shadow` (trước: bỏ vì tràn, hoặc qua
+   rồi bị culling; kết quả thấy được như nhau: không vẽ, không đếm); lỗ rỗng mã hoá `[0, 0, 0, 0]` thay cạnh âm.
+   `shadow.wgsl`, `rect.wgsl`, `paint_rect.wgsl` không đổi; instance vẫn 96 B; `draw.rs` chỉ đổi rustdoc.
+
+   Test (CPU, mọi job CI): `codex_r2_extreme_offsets_draw_the_saturated_shadow` (đúng hai ca Codex: bóng ngoài offset
+   `2^127` + spread `f32::MAX` ở scale 1 phủ kín; bóng trong offset `f32::MAX` ở scale 1,5 tô kín vùng trong; mô hình
+   `f32` của shader đọc byte instance, lệch `<= 1/255` ở pixel trong, ngoài hình và rìa `D`);
+   `skip_conditions_follow_the_adr` sửa theo ngữ nghĩa (bóng trong offset `f32::MAX`: vẽ, lỗ rỗng; bóng ngoài: bỏ vì
+   không thấy); `extreme_parameters_are_drawn_unless_the_f64_model_says_invisible`: 12.000 ca (một nửa offset, spread,
+   σ, rộng, cao log-đều `[10⁻⁶, f32::MAX]` cả dấu; nửa kia ca thẳng mép, tham số vừa, dải rộng bị cắt), 4 scale, ngoài và
+   trong, so với mô hình `f64` độc lập `judge` (không gọi mã của `plan_shadow`; kẹp lại tham số, dựng hình học thật, kết
+   luận phải bỏ / phải vẽ / ranh giới): phải vẽ mà bỏ, hay phải bỏ mà vẽ ⇒ lỗi ngay kèm seed và ca; bóng được vẽ thì
+   instance hữu hạn, trong miền an toàn, và ở 6 pixel mỗi ca mô hình `f32` của shader khớp giá trị kỳ vọng (bão hoà 0/1
+   ở mọi độ lớn; mô hình `f64` của thuật toán trên hình học thật khi toạ độ `<= 10^7`), dung sai `2/255 + 16 ulp_f32`
+   của toạ độ trên các trục quyết định khoảng cách. Đo được: phải vẽ 7.274, bỏ 4.726 (hình bóng rỗng 2.340, hình ngoài
+   mọi đích 1.691, hình bóng ngoài mọi đích 665, suy biến 30), ranh giới 0; pixel bão hoà 1: 8.894, bão hoà 0: 20.398,
+   chính xác 9.116 (trên hình bị cắt 5.330); lệch lớn nhất 0,054/255 ở pixel dung sai `<= 3/255`. Sàn số ca mỗi loại
+   trong test (bộ sinh hỏng thì đỏ).
+
+   Đột biến (bản chép ngoài repo ở home1, `plan_shadow` cũ tính bằng `f32`): `codex_r2_...` đỏ (`expect("(a) phủ kín:
+   phải vẽ")`), `extreme_...` đỏ ở ca 2 (mô hình nói bỏ, bản cũ vẽ: hình ngoài mọi đích).
+2. **Vòng lặp không trần** (`f64_model_matches_the_cpu_reference_on_random_cases`). Nay `for` tối đa 20.000 lượt, dừng ở
+   2.000 ca; đếm riêng ca bỏ và ca tham chiếu từ chối (`OutOfDomain`); ca bị bỏ phải đúng là ca mà `judge` nói bỏ, khác
+   đi là lỗi ngay; thiếu 2.000 ca hay loại `> 10 %` số lượt ⇒ lỗi kèm seed, số lượt và từng lý do. Đo được: 2.000 ca sau
+   2.019 lượt (bỏ 19, từ chối 0); bo góc 0,837/255, sắc 0,089/255.
+3. **Đích trong suốt** (`offscreen/shadow_tests.rs`, `shadows_on_a_transparent_target_match_rgb_and_alpha`): nền xoá
+   alpha 0, hình trong suốt, màu bóng RGB khác 0 với alpha 0,5 và 0,25; bóng ngoài (bo góc), bóng trong (bo góc), hai
+   bóng ngoài chồng nhau (rect sắc, vùng chồng alpha 0,625); 4 scale. So theo quy ước đọc ảnh của engine (`Image` sRGB 8
+   bit alpha thẳng; bên trong premultiplied tuyến tính, đổi ở biên bằng `premultiplied_to_straight`) với CPU-REF mã hoá
+   `encode_srgb8(.., None)`: alpha mọi pixel; RGB ở pixel alpha kỳ vọng `>= 64/255` (`a >= 0,25` như kế hoạch: dưới đó
+   RGB thẳng là mã premultiplied 8 bit chia `a`, lượng tử hoá bị phóng). Dung sai 6/255 bo góc, 3/255 rect sắc. Đo được:
+   tối đa 2/255 cả ba loại, 5.870 pixel so RGB. Đột biến (bản chép ở home1): bỏ nhân premultiply ⇒ đỏ (kênh R lệch
+   26/255); alpha ghi 1 thay `a` ⇒ đỏ (kênh A lệch 7/255).
+4. **Rustdoc `BoxShadow`, `draw.rs`, `SDK.md`, `RELEASE_NOTES.md`**: thiếu ngân sách cho hình cùng bóng ⇒ bỏ mọi bóng
+   (`effects_skipped` cộng số bóng) rồi hình đi đường của hình không bóng; hình chỉ được vẽ khi ngân sách còn đủ cho quad
+   của nó; không đủ thì hình cũng bị bỏ (`rects_dropped`, `over_budget`, `Error::Budget`) và các bóng đã cộng
+   `effects_skipped` vẫn được tính (đúng như mã và test `shadow_then_paint_fallback_order_at_the_budget_edge` bậc
+   `64 − 1`). Thêm hai lý do bỏ mới (không thấy, suy biến) vào cùng các tài liệu đó.
+
+Để PM biết: ADR 4.2 liệt kê ba điều kiện bỏ; hai lý do thêm ở đây ("không thấy trên mọi đích", trùng kết quả culling
+S-10; "suy biến", toạ độ hình không hữu hạn) nằm ngoài chữ ADR, không sửa ADR. Độ chính xác `f32` của hình RẤT lớn (toạ độ
+cỡ `10^15`) là của chính instance hình (`rect.wgsl` vẽ hình cùng sai số), không thuộc bóng; test cực trị nới dung sai
+theo đó. Chưa kiểm: WARP (CI Windows), cửa sổ thật, trình duyệt.
