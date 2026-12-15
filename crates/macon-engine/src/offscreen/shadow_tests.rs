@@ -1571,11 +1571,12 @@ fn shadow_admission_sheds_r_first() {
 }
 
 /// Codex shadow-r1 #2 (GPU): spread hữu hạn rất lớn (1e30, `f32::MAX / 2`, `f32::MAX` dp; ở scale 2 tích
-/// `spread × scale` hay `2 · spread` tràn `f32`) vẽ ĐÚNG như spread lớn bình thường, trên hình thường và hình
+/// `spread × scale` hay `2 · spread` tràn `f32`) bị kẹp về `±2^16` px (miền số của `gpu::shadow::plan_shadow`) nên
+/// vẽ như spread lớn bình thường trên đích nhỏ này, trên hình thường và hình
 /// hẹp (rộng 1 dp), hình trong suốt: bóng ngoài phủ kín đích ngoài hình (so CPU-REF `màu · (1 − M_S)`); bóng
 /// trong lỗ rỗng tô kín hình (so CPU-REF `màu · M_S`); bóng trong spread âm lớn và bóng ngoài spread âm lớn
 /// không để lại gì. Mọi spread rất lớn cho cùng một ảnh (`Some(0)`), lệch spread lớn bình thường `<= 1/255`.
-/// Tính hình học bằng `f32` (đột biến) ⇒ bóng tràn bị bỏ (`shadows` 0): test đỏ.
+/// Bỏ kẹp (đột biến) ⇒ hình học tràn: test đỏ.
 #[test]
 fn huge_spread_draws_like_a_large_spread() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -1654,4 +1655,54 @@ fn huge_spread_draws_like_a_large_spread() {
         }
     }
     eprintln!("MEASURED spread rất lớn vs spread lớn thường: {worst}/255");
+}
+
+/// Miền số (Codex shadow-r3, quy tắc A): hình ngoài `±2^24` px ở scale của lần vẽ ⇒ bóng ngoài và bóng trong của
+/// nó bị bỏ, mỗi bóng `effects_skipped` +1 (`FrameStats` của lần thử và `Diagnostics`), `shadows` 0, không phải lùi
+/// vì ngân sách (`shadow_budget_fallbacks` không đổi), `render` `Ok`, ảnh bằng cùng list không bóng. Cùng hình ở
+/// scale 1 nằm trong miền: bóng được xét bình thường (ngoài clip ⇒ culling), không đếm.
+#[test]
+fn shapes_outside_the_domain_skip_their_shadows_and_count() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else {
+        return;
+    };
+    let size = Size::new(48.0, 36.0);
+    let shadow = BoxShadow::new(Point::new(2.0, 3.0), 3.0, Color::new(0.0, 0.0, 0.0, 0.5));
+    let visible = rect_at(10.0, 8.0, 20.0, 14.0, Color::rgb(0.2, 0.5, 0.9)).rounded(3.0);
+    // 2^23 dp ở scale 2 là 2^24 px: biên phải 2^24 + 40 px vượt miền. Ở scale 1 cùng hình nằm trong miền.
+    let far = rect_at(8_388_608.0, 4.0, 20.0, 14.0, Color::rgb(0.9, 0.2, 0.1));
+    let build = |shadows: bool| {
+        let mut list = DisplayList::new();
+        list.push_rect(visible.clone());
+        list.push_rect(if shadows {
+            far.clone().with_shadow(shadow).with_inner_shadow(shadow)
+        } else {
+            far.clone()
+        });
+        list
+    };
+    let fallbacks = r.gpu.shadow_budget_fallbacks();
+    for (scale, counted) in [(2.0, 2), (1.0, 0)] {
+        let plain = r
+            .render(&build(false), size, scale, BG, None)
+            .expect("render");
+        let before = r.resource_stats().diagnostics.effects_skipped;
+        let image = r
+            .render(&build(true), size, scale, BG, None)
+            .expect("hình ngoài miền không phải lỗi");
+        let stats = r.last_frame_stats();
+        assert_eq!(
+            (stats.shadows, stats.effects_skipped),
+            (0, counted),
+            "scale {scale}"
+        );
+        assert_eq!(
+            r.resource_stats().diagnostics.effects_skipped - before,
+            counted,
+            "scale {scale}"
+        );
+        assert_eq!(image.max_channel_diff(&plain), Some(0), "scale {scale}");
+    }
+    assert_eq!(r.gpu.shadow_budget_fallbacks(), fallbacks);
 }
