@@ -1,0 +1,431 @@
+# WP-SHADOW: bóng ngoài và bóng trong giải tích cho hình chữ nhật bo góc (kế hoạch, BƯỚC 0)
+
+ADR 0019 (QĐ-1, QĐ-2, QĐ-8 hàng bóng, QĐ-9, QĐ-10, QĐ-12, 4.1, 4.2, mục 6, 7, 8 X1/X3/X4/X11/X14, 8.1 ĐO-RAM,
+mục 9 "Làn mã", mục 10 Q3/Q14/Q20), ADR 0018 QĐ-7, ADR 0015 QĐ-6/QĐ-8; `ENGINE-FX-PLAN.md` mục 4.1 (WP-SHADOW,
+CPU-REF-SHADOW), mục 5 (M-V1), mục 6; `changes/WP-GRAD.md` (làm mẫu), `changes/CPU-REF-SHADOW.md` (tham chiếu CPU đã
+merge), `docs/research/odo-ram-before.md`. Mốc: `origin/main` `64be8e5` (đã có WP-GRAD a và b). Nhánh `feat/wp-shadow`.
+
+**Trạng thái: KẾ HOẠCH, chờ PM duyệt. Chưa có mã.** Người viết không chạy cargo, GPU hay test nào để soạn tài liệu
+này; mọi `size_of`, byte, sai số và ms dưới đây là số **tính** hoặc **ước lượng**, ghi rõ chỗ nào.
+
+## 0. Quyết định đã có, không đổi trong WP này
+
+- QĐ-2: `RectPrimitive` mang **tối đa một** bóng ngoài (`shadow`) và **một** bóng trong (`inner_shadow`) (Q14), cùng
+  kiểu `BoxShadow` cho cả hai (ADR không có kiểu `InnerShadow` riêng; yêu cầu giao việc nhắc "BoxShadow/InnerShadow",
+  kế hoạch này theo ADR). Tính giải tích trong shader, không texture, không `Layer`, không target trung gian.
+- QĐ-1: dp, σ (dp), `σ_px = σ_dp × scale`, không làm tròn; σ kẹp `[0, MAX_EFFECT_SIGMA_DP]` (64 dp, đề xuất), NaN ⇒ 0;
+  `BoxShadow` không chịu `MAX_BLUR_SIGMA_PX`. CSS: `css(.., blur, ..)` có `σ = blur / 2`.
+- 4.2: ba điều kiện **bỏ** bóng (không vẽ, không đếm `shadows`, không đếm `effects_skipped`); ngoài ba điều kiện đó bóng
+  được vẽ và đếm, kể cả σ = 0.
+- QĐ-8: phương án lùi "không bóng; hình vẫn vẽ" khi ngân sách instance không đủ cho quad bóng; đếm `effects_skipped`
+  (bộ đếm đã có từ WP-GRAD). QĐ-9: không lỗi dựng, không lỗi khung mới; kẹp. Lùi không cộng `over_budget`, offscreen
+  `Ok` (M-7).
+- QĐ-12: lề bóng ngoài `e = s + reach(σ)`, `reach = ⌈3 σ_px⌉` cho bóng giải tích; bóng trong lề 0; một hàm
+  `effect_chain_bounds` là nguồn duy nhất của biên (quad bóng, damage, culling).
+- Chủ dự án: WebGPU **Core**, chưa Compatibility. Bóng **không cần** storage buffer (mọi dữ liệu nằm trong instance,
+  mục 2.5), nên không có nhánh lùi "device không hỗ trợ". Không thêm trường công khai hay lỗi mới ngoài ADR.
+- Bài học WP-GRAD áp dụng: (a) không varying nội suy toạ độ, tính vị trí cục bộ từ `in.position.xy`; (b) `Primitive`
+  ≤ 112 B, đo trước khi chọn; (c) mô hình f64 + mô hình f32 đúng thuật toán shader, ngẫu nhiên GPU ≥ 2.000 ca, đột biến
+  ≥ 12 có kit trong repo; (d) bộ đếm tất định; (e) test độc lập adapter, WARP chỉ CI Windows xác nhận; (f) đường không
+  bóng: ABBA ≥ 24 vòng + ảnh y hệt từng byte; (g) số ms lavapipe chỉ là đúng/sai + bộ đếm; (h) **không sửa `rect.wgsl`**
+  hay pipeline màu đặc.
+
+## 1. Mâu thuẫn và chỗ ADR không nói (nêu, không chặn)
+
+| # | Chỗ | Vấn đề | Đề xuất trong kế hoạch này |
+|---|---|---|---|
+| S-1 | ADR 4.2 (`pub shadow: Option<BoxShadow>`, `pub inner_shadow: Option<BoxShadow>`), G-17 của WP-GRAD | Inline hai trường (tính: `BoxShadow` 32 B, `Option<BoxShadow>` 36 B vì `f32` không có ngách) đưa `RectPrimitive` từ 72 B (đo) lên khoảng 144 B > 112 ⇒ `Primitive` phình (tính, chưa đo). | Bọc bằng `Arc`, chọn biến thể theo số đo và quy tắc ở 2.2 (mặc định: hai trường `Option<Arc<BoxShadow>>`, giữ tên trường của ADR). |
+| S-2 | ADR 4.2: `pub const fn with_shadow`, `pub const fn with_inner_shadow` | Bọc `Arc` thì không `const` được (`Arc::new` không `const`). Inline thì được nhưng S-1 loại inline. | `with_shadow`/`with_inner_shadow` là `fn` thường (`#[must_use]`). Chữ ký ADR là đề xuất, chưa freeze; ghi ở rustdoc và RELEASE_NOTES. PM xác nhận. |
+| S-3 | ADR mục 6 dòng "Dung sai golden (kế hoạch, chờ Q3, Q4) … rect bo góc ≤ 6/255"; `ENGINE-FX-PLAN` 4.1 "(đề xuất … chủ dự án duyệt mức này, D-3)" | **D-3 ĐÃ được duyệt:** D-3 thành Q3 của ADR 0019 (mục 10), cột Trạng thái "Chủ dự án chấp nhận 2026-12-14". Chữ "chờ Q3, Q4" ở mục 6 và chữ "đề xuất" ở kế hoạch là văn bản cũ chưa cập nhật. Nhưng đoạn "Chấp nhận" của mục 10 ghi "các tham số số trong khuyến nghị (`MAX_*`, dung sai, ngân sách) vẫn là đề xuất chưa đo, chốt bằng số đo ở WP tương ứng". | Cách đọc: **mức 6/255 cho rect bo góc đã được chấp nhận làm trần** (Q3); WP-SHADOW đo và báo lệch thật, không nới quá 6/255, và PM/chủ dự án chốt số cuối (có thể hạ) trên số đo. PM xác nhận cách đọc này. Không sửa ADR. |
+| S-4 | QĐ-2 "Bóng trong … vẽ trên nền, **dưới viền**" | Pipeline màu đặc vẽ nền và viền trong một lượt (`mix(border, fill, inner_cover)` ở alpha thẳng); "dưới viền" đúng chữ cần tách hình thành nền / bóng trong / vòng viền, tức đổi cách vẽ hình có viền (ảnh của dải viền-nền đổi so với hình không bóng) hoặc sửa `rect.wgsl` (bị cấm, bài học h). | **Đề xuất (a):** vẽ hình như hôm nay rồi vẽ bóng trong **cắt theo vùng trong viền** (`inner_cover` của `rect.wgsl`; không viền thì là độ phủ của hình). Viền đục ⇒ trùng "dưới viền" (trừ dải khử răng cưa 1 px); viền trong suốt một phần ⇒ bóng không lộ qua viền (giống CSS: bóng `inset` chỉ vẽ trong padding box). Hình lỗ vẫn tính theo hình ngoài (border box) như ADR và CPU-REF. **(b)** tách ba lượt đúng chữ ADR (đắt hơn, đổi ảnh dải viền). PM chọn. |
+| S-5 | QĐ-1: `SIGMA_IDENTITY_PX` "đề xuất 0,25 px, chốt ở WP-BLUR bằng golden" | WP-SHADOW đi trước WP-BLUR nhưng cần ngưỡng này ngay (điều kiện bỏ 3 của 4.2, đường bóng sắc). Thêm: ở ngưỡng, ảnh **nhảy**: dưới ngưỡng là mặt nạ khử răng cưa hộp 1 px (`clamp(0,5 − d)`), trên ngưỡng là Gaussian của mặt nạ liên tục (định nghĩa của CPU-REF). Tính tay ở mép: `d = 0,25` px cho 0,75 so với `Φ(1) = 0,841`, lệch khoảng 0,09 (≈ 23/255) ở pixel mép khi σ đi qua 0,25 px. | Thêm hằng **nội bộ** `SIGMA_IDENTITY_PX = 0,25` ở một chỗ (WP-BLUR dùng lại, đổi số thì đổi một chỗ). Giữ bước nhảy (đúng ADR và CPU-REF), đo và báo lệch thật ở test, ghi rustdoc. PM xác nhận. |
+| S-6 | QĐ-2 bán kính bóng `max(0, r + spread)` | CSS dùng công thức khác khi `r < |spread|` (CPU-REF mục 3 ý 1: rect sắc có `spread > 0` thì ADR cho góc bo bán kính `spread`, CSS giữ góc sắc). | Theo ADR (CPU-REF cũng theo ADR). Ghi rustdoc. M-V1 có thể đặt cạnh ảnh trình duyệt (tuỳ chọn của kế hoạch). |
+| S-7 | QĐ-9 bảng 1 "kẹp, NaN ⇒ trung tính" | ADR không nói giá trị kẹp của `offset`, `spread` không hữu hạn (±∞), và không nói kẹp màu. | `offset`, `spread`: không hữu hạn ⇒ 0; hữu hạn giữ nguyên (quad cắt theo clip trên CPU nên số lớn vô hại). σ: theo QĐ-1. Màu: như `fill` hôm nay (không thêm kẹp); alpha NaN coi như 0 ⇒ bỏ bóng (điều kiện 1). Kẹp ở hàm dựng **và** lúc vẽ (trường công khai). |
+| S-8 | QĐ-10 `FrameStats::shadows`; mục 9 "mỗi WP thêm đúng phần nó dùng" | WP-GRAD chỉ thêm `effects_skipped` (G-4). `shadows` có trong ADR (Q20 đã chấp nhận). | Thêm **đúng** `FrameStats::shadows: u32` (bóng đã vẽ trong lần thử, ngoài + trong). Không thêm trường `Diagnostics` nào; không `effects_degraded` (bóng không có bậc hạ). PM xác nhận. |
+| S-9 | QĐ-8 | ADR không nói thứ tự lùi khi một hình có **cả** gradient và bóng mà ngân sách không đủ. | Thang (2.7): đủ cả ⇒ vẽ cả; không đủ ⇒ bỏ **mọi** bóng của hình trước (mỗi bóng +1 `effects_skipped`), rồi xét paint như WP-GRAD; quad không vừa ⇒ bỏ hình như hôm nay (không đếm `effects_skipped`). PM xác nhận. |
+| S-10 | QĐ-12 (4) culling | ADR nói "bóng không quad" khi ngoài clip, không nói bộ đếm. | Bóng có quad ∩ clip ∩ đích rỗng: không instance, không đếm `shadows`, không đếm `effects_skipped` (không phải lùi). |
+| S-11 | Kế hoạch 4.1: tham chiếu "lưới 4×4 mẫu con" | CPU-REF-SHADOW đã merge dùng lưới mịn thích ứng bước `h = 1/⌈8/σ⌉` (≤ σ/8), đã review và đo (lệch erf ≤ 0,21/255 với rect sắc). | Dùng CPU-REF như đã merge; không viết lại theo 4×4. |
+| S-12 | Kế hoạch 4.1: golden σ ∈ {0,5; 4; 16; 48} dp, 4 scale | CPU-REF có trần công việc `2^26` mỗi lần chập: σ = 48 dp ở scale 1 với ảnh đủ biên 3σ (khoảng 424 × 414 px, nhân ±4σ) cần khoảng 2,7·10⁸ đơn vị (tính) ⇒ `TooLarge`. | Rect **sắc**: tham chiếu là lời giải đóng erf của CPU-REF (không chịu trần). Rect **bo góc** σ lớn: tham chiếu là mô hình bán giải tích f64 với N dày (2.4, N = 4.096), **sau khi** mô hình đó khớp CPU-REF ≤ 1/255 trên mọi ca CPU-REF chạy được (4.1). PM chọn: cách này, hay nâng trần của module test CPU-REF (test chậm thêm). |
+| S-13 | QĐ-12 "một hàm `effect_chain_bounds`" | Chưa có trên `main`; WP-SHADOW là người dùng đầu tiên. | WP-SHADOW tạo hàm `pub(crate)` với các bước bóng ngoài/bóng trong (X14 phần bóng); các bước lớp/blur để WP sau. Damage, culling và quad bóng đều gọi nó. |
+| S-14 | ADR 7 bước 3 "WP-SHADOW thêm `shadow`/`inner_shadow` (cộng thêm, `BoxShadow` là `Copy`)" | Đúng với mọi biến thể của 2.2: thêm trường vào struct `#[non_exhaustive]` không phá mã dựng/khớp mẫu ngoài crate. Khác duy nhất thấy được: `Debug` của `RectPrimitive` in thêm trường (bản dump golden dựa trên `Debug`, nếu có ở macon-ui, sẽ đổi chữ). | Không phá API. macon-ui (ngoài repo) không cần sửa để biên dịch; theo dõi ở macon-ui #47 (mục 3). |
+| S-15 | ADR mục 6 "+1 instance/bóng" | ADR không nói cỡ instance. Bóng cần hình, hình bóng, bán kính, σ, màu, quad, cỡ đích: 96 B (2.5), không phải 64 B của hình. | 96 B mỗi bóng (6 × `vec4<f32>`); đo bằng `FrameStats::instance_bytes` (tất định). Một buffer instance bóng mỗi lớp có bóng (`buffers_created` +1). |
+
+## 2. Thiết kế
+
+### 2.1 API công khai (theo ADR 4.1, 4.2; khác ở kiểu trường: S-1, S-2)
+
+```rust
+// graphics/effect.rs (mới; `pub mod effect;` trong graphics/mod.rs)
+/// σ tối đa (dp) của mọi hiệu ứng; đề xuất, chốt bằng số đo (Q17).
+pub const MAX_EFFECT_SIGMA_DP: f32 = 64.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct BoxShadow {
+    pub offset: Point,   // vectơ dịch (dx, dy), dp
+    pub sigma: f32,      // dp, kẹp [0, MAX_EFFECT_SIGMA_DP], NaN ⇒ 0
+    pub spread: f32,     // dp, âm được
+    pub color: Color,    // sRGB, alpha thẳng
+}
+impl BoxShadow {
+    pub fn new(offset: Point, sigma: f32, color: Color) -> Self;                       // spread 0
+    pub fn css(offset_x: f32, offset_y: f32, blur: f32, spread: f32, color: Color) -> Self; // σ = blur / 2
+    #[must_use] pub fn with_spread(self, spread: f32) -> Self;
+}
+
+// display_list.rs (mặc định của 2.2: biến thể V-C)
+pub struct RectPrimitive {
+    pub rect: Rect, pub fill: Color, pub corner_radius: f32, pub border: Option<Border>,
+    pub paint: Option<Arc<Paint>>,
+    pub shadow: Option<Arc<BoxShadow>>,        // bóng ngoài (CSS box-shadow)
+    pub inner_shadow: Option<Arc<BoxShadow>>,  // bóng trong (CSS inset)
+}
+impl RectPrimitive {
+    #[must_use] pub fn with_shadow(self, shadow: BoxShadow) -> Self;        // không `const` (S-2)
+    #[must_use] pub fn with_inner_shadow(self, shadow: BoxShadow) -> Self;
+}
+```
+
+- Không thêm hằng công khai nào khác (`MAX_EFFECTS_PER_LAYER`, `MAX_BACKDROPS`… để WP của chúng; mục 9 ADR). Không thêm
+  `Effect`, `Layer`, `Error::InvalidEffect` (WP-SHADOW không có lỗi dựng). Kẹp lúc vẽ dùng hàm `pub(crate)`, không thêm
+  `effective_*` công khai cho `BoxShadow` (ngoài ADR).
+- `new`, `rounded`, `bordered` giữ `const fn` (WP-GRAD đã kiểm `const fn` vẫn biên dịch khi có trường `Arc` không bị huỷ
+  trong hàm; cần kiểm lại với hai trường mới).
+- `Arc<BoxShadow>` so bằng **giá trị** (`BoxShadow` không `Eq` nên `Arc` không có lối tắt con trỏ), nên damage
+  (`loose_eq`, `DisplayList ==`) thấy mọi đổi tham số bóng, như `paint` (WP-GRAD mục 11).
+
+### 2.2 Cách `RectPrimitive` mang bóng: ĐO-RAM và quy tắc tự chọn
+
+Số **tính** (chưa đo; căn 8, `Option<BoxShadow>` 36 B; `RectPrimitive` đo được 72 B = 68 B dữ liệu + đệm):
+
+| Biến thể | Trường | `RectPrimitive` (tính) | `Primitive` (dự kiến) | Cấp phát khi dựng hình có cả hai bóng | Ghi chú |
+|---|---|---|---|---|---|
+| V-A | `shadow`, `inner_shadow: Option<BoxShadow>` inline (đúng chữ ADR) | ≈ 144 | ≥ 144 | 0 | `const fn` được |
+| V-B | `shadows: Option<Arc<RectShadows>>` (`RectShadows { outer, inner }`, `Arc::make_mut` nên tối đa 1 cấp phát) | ≈ 80 | 112 | 1 (88 B) | **kiểu công khai mới `RectShadows` và tên trường ngoài ADR** |
+| V-C | `shadow`, `inner_shadow: Option<Arc<BoxShadow>>` | ≈ 88 | 112 | 2 (2 × 48 B); 1 khi chỉ một bóng | tên trường như ADR, kiểu bọc như `paint` |
+| V-D (chỉ để tham khảo) | `effects: Option<Arc<RectEffects>>` gộp paint + hai bóng (gợi ý trong giao việc) | ≈ 72 | 112 | 1 | **phá lần hai trường `paint` vừa công khai ở WP-GRAD**; không đề xuất |
+
+**Đo** (bước đầu tiên của SHADOW-a, trước khi đổi `RectPrimitive`): snippet ĐO-RAM nguyên văn của
+`docs/research/odo-ram-before.md` trong tệp tạm `tests/<tên>.rs` (xoá trước commit), thêm vào `sz!` các kiểu bọc
+(`BoxShadow`, `Option<BoxShadow>`, `Option<Arc<BoxShadow>>`, kiểu `RectShadows` tạm), chạy trên home1 qua
+`remote-check.sh` cho từng biến thể V-A, V-B, V-C, V-D bằng cách đổi đúng dòng khai báo trường (như WP-GRAD). Ghi
+`size_of::<RectPrimitive>()`, `size_of::<Primitive>()`, `size_of::<Option<Primitive>>()`, RAM 10.000/100.000 hình, và cảnh
+"một nửa hình có bóng" (bóng dùng chung `Arc` qua `clone`, heap đếm theo `Arc` duy nhất) vào cột "Sau WP-SHADOW" của
+`odo-ram-before.md`.
+
+**Quy tắc tự chọn** (để khỏi thêm một lượt dừng; thứ tự ưu tiên: đúng API của ADR, rồi ít cấp phát):
+1. V-A có `size_of::<Primitive>() <= 112` ⇒ làm V-A (đúng chữ ADR, cả `const fn`). Dự kiến KHÔNG thoả.
+2. Ngược lại, V-C có `size_of::<Primitive>() <= 112` ⇒ làm V-C (tên trường như ADR, không kiểu công khai mới).
+3. Ngược lại ⇒ **DỪNG**, báo số của cả bốn biến thể cho PM/chủ dự án (V-B cần duyệt vì thêm kiểu công khai ngoài ADR).
+
+V-B rẻ hơn V-C một cấp phát khi hình có cả hai bóng (hiếm: bóng trong ít dùng hơn), nhưng thêm kiểu và tên trường ngoài
+ADR; giao việc cấm thêm trường công khai ngoài ADR, nên V-B chỉ làm nếu PM chọn (điểm quyết P-1).
+
+### 2.3 Ngữ nghĩa (CSS; mọi độ dài đổi sang pixel vật lý trên CPU, một chỗ)
+
+Ký hiệu: hình `S` = `rect × scale`, bán kính `r` = `effective_corner_radius() × scale` (đã kẹp `[0, min(w, h)/2]`);
+bóng đã kẹp (S-7): `d = offset × scale`, `σ = sigma × scale`, `s = spread × scale`, màu `c` đổi sang tuyến tính
+premultiplied `(lin(r)·a, lin(g)·a, lin(b)·a, a)` (ADR 0015 QĐ-8, như `linear_rgba`).
+
+- **Bóng ngoài:** hình bóng `T` = `S` dịch `d`, nới `s` mỗi cạnh, bán kính `max(0, r + s)`. Giá trị
+  `out(p) = c · B_T(p) · (1 − M_S(p))`, với `B_T` là Gaussian σ của mặt nạ liên tục của `T` (σ ≥ ngưỡng) hoặc mặt nạ khử
+  răng cưa `clamp(0,5 − sdf_T(p))` (σ dưới ngưỡng, S-5), `M_S(p) = clamp(0,5 − sdf_S(p))` là độ phủ của hình (cùng công
+  thức `outer_cover` của `rect.wgsl`). Cắt bằng `(1 − M_S)` là lựa chọn của CPU-REF ở dải khử răng cưa (ADR chỉ nói "cắt
+  trong vùng hình"); kế hoạch theo CPU-REF.
+- **Bóng trong:** lỗ `H` = `S` co `s` mỗi cạnh, bán kính `max(0, r − s)`, dịch `d`. Giá trị
+  `in(p) = c · K(p) · (1 − B_H(p))`, `K` là vùng cắt theo S-4: (a) `K = inner_cover` của `rect.wgsl` khi có viền, `M_S`
+  khi không viền. Lỗ rỗng (`w` hoặc `h` ≤ 0) ⇒ `B_H = 0`, tức `c · K` (CPU-REF).
+- `r + s ≤ min(w + 2s, h + 2s)/2` và `r − s ≤ min(w − 2s, h − 2s)/2` luôn đúng khi `r ≤ min(w, h)/2`, nên bán kính của
+  `T`, `H` không cần kẹp thêm; vẫn kẹp `[0, nửa cạnh ngắn]` khi mã hoá để chặn sai số làm tròn `f32`.
+- **Bỏ bóng** (4.2, trên tham số đã kẹp, CPU lúc lập kế hoạch): (1) alpha của màu = 0 (NaN ⇒ 0); (2) bóng ngoài: `T`
+  rộng hoặc cao `<= 0`; (3) `σ_px < SIGMA_IDENTITY_PX` và `offset == 0` (dp, `-0 == 0`) và `spread <= 0`. Còn lại: vẽ,
+  đếm `shadows`.
+
+### 2.4 Thuật toán giải tích
+
+Toạ độ cục bộ `(x, y)` = tâm pixel trừ tâm của `T` (hoặc `H`); nửa cạnh `a`, `b`; bán kính `ρ ∈ [0, min(a, b)]`;
+`Φ(t) = ½(1 + erf(t/√2))`. Bề rộng nửa hàng của hình tại tung độ `t`: `w(t) = a` khi `|t| ≤ b − ρ`;
+`w(t) = a − ρ + √(ρ² − (|t| − (b − ρ))²)` khi `b − ρ < |t| ≤ b`; 0 khi `|t| > b`. Gaussian tách được nên, chính xác:
+
+`B(x, y) = ∫ (1/σ) φ((y − t)/σ) · [Φ((x + w(t))/σ) − Φ((x − w(t))/σ)] dt`
+
+**Tách ba phần:**
+1. **Dải thẳng** `|t| ≤ b − ρ`: `w = a` hằng ⇒ lời giải đóng
+   `[Φ((y + b − ρ)/σ) − Φ((y − b + ρ)/σ)] · [Φ((x + a)/σ) − Φ((x − a)/σ)]`. Với `ρ = 0` đây là **toàn bộ** `B` (rect sắc
+   chính xác trừ sai số của `erf` và `f32`).
+2. **Dải góc trên** `t ∈ [b − ρ, b]` và **dưới** (đối xứng `y → −y`): tích phân số. Mỗi số hạng biên (`+w` trái, `−w`
+   phải) xét **riêng** với cửa sổ 2D: chỉ phần cung tròn có `|t − y| ≤ 4σ` **và** `|w(t) ∓ x| ≤ 4σ` cần tính số; ngoài
+   cửa sổ x, `Φ((x ± w)/σ)` bão hoà 0 hoặc 1 nên khối lượng Gaussian của đoạn đó cộng **chính xác** bằng hiệu hai `Φ`;
+   ngoài cửa sổ y bỏ (khối lượng ≤ `2Φ(−4)` ≈ 6,3·10⁻⁵, cùng cắt 4σ của CPU-REF).
+3. **Cầu phương trong cửa sổ:** tham số hoá cung bằng nửa góc (hữu tỉ, không lượng giác):
+   `u ∈ [0, 1]`, `t(u) = b − ρ + ρ·2u/(1 + u²)`, `w(u) = a − ρ + ρ·(1 − u²)/(1 + u²)` (đúng là cung tròn; `dθ/du ∈ [1, 2]`
+   nên gần đều theo góc, không có kỳ dị căn của tham số theo `t` ở đỉnh cung). Cung tròn đơn điệu nên giao với hộp cửa
+   sổ là **một** đoạn `[u₀, u₁]` (tính bằng `sqrt` và phép chia: `u = (1 − √(1 − v²))/v` với `v = (t − (b − ρ))/ρ`;
+   `u = √((1 − q)/(1 + q))` với `q = (w − (a − ρ))/ρ`). Chia `[u₀, u₁]` thành `N` đoạn đều; mỗi đoạn `k` có trọng số
+   **chính xác** `m_k = Φ((t(u_{k+1}) − y)/σ) − Φ((t(u_k) − y)/σ)` và giá trị hàng tại điểm giữa
+   `Φ((x ± w(u_{k+½}))/σ)` ("cầu phương tích": đúng tuyệt đối khi hàng hằng trong đoạn).
+4. **`erf`:** xấp xỉ hữu tỉ Abramowitz–Stegun 7.1.28, `erf(x) ≈ 1 − (1 + a₁x + … + a₆x⁶)^(−16)` với `x ≥ 0` (lẻ cho
+   `x < 0`), sai số tuyệt đối ≤ 3·10⁻⁷, chỉ cộng/nhân/chia (lũy thừa 16 bằng bình phương liên tiếp). Không dùng `exp`,
+   `sin`, `cos`, `asin` trong shader: WGSL chỉ hứa `sin`/`cos` sai số tuyệt đối 2⁻¹¹ trên `[−π, π]` (đủ làm lệch biên
+   `ρ·2⁻¹¹` px), còn `+ − × ÷ sqrt` có cận ULP chặt.
+
+**Miền hợp lệ:** `σ_px ≥ SIGMA_IDENTITY_PX` (0,25), `a, b > 0`, `ρ ∈ [0, min(a, b)]`, `|x|, |y|` trong đích (≤ 2¹⁶ px
+sau khi quad bị cắt theo clip trên CPU). `σ_px < 0,25` ⇒ đường bóng sắc (mặt nạ SDF khử răng cưa, công thức của
+`rect.wgsl`, toạ độ từ `in.position.xy`). σ rất lớn so với hình: mọi `Φ` có đối số nhỏ, không mất chính xác; quad lớn
+(lề `⌈3σ⌉`) được cắt theo clip ∩ đích trên CPU. σ rất nhỏ so với `ρ`: cửa sổ 2D giữ đoạn cung cần tính trong hộp cạnh
+8σ, nên độ dài cung tính số ≤ 16σ (đường cong đơn điệu trong hộp cạnh `L` dài ≤ `2L`), bất kể `ρ/σ`. Spread âm: `T` co,
+rỗng thì bỏ (điều kiện 2); lỗ của bóng trong nới, không sao. Bán kính lớn hơn nửa cạnh: đã kẹp ở `effective_corner_radius`.
+
+**Sai số lý thuyết (cận, chưa đo):**
+- `erf`: mỗi `Φ` lệch ≤ 1,5·10⁻⁷; `B` dùng tối đa `4 + 4·(2N + 1)` hàm `Φ` (dải thẳng, bốn góc) ⇒ ≤ 1,1·10⁻⁵ với
+  `N = 8` (≪ 1/255 = 3,9·10⁻³).
+- Cắt cửa sổ 4σ: ≤ 6,3·10⁻⁵ mỗi dải.
+- Cầu phương (cận bậc 1, thô): `∂Φ((x ± w)/σ)/∂w ≤ φ(0)/σ ≈ 0,4/σ`; trong đoạn `k` hàng lệch giá trị ở điểm giữa không
+  quá `0,4·|Δw_k|/(2σ)`; tổng trọng số ≤ 1 ⇒ `|E| ≤ 0,2·max_k |Δw_k| / σ`. Cung trong cửa sổ dài ≤ 16σ, nên góc của nó
+  ≤ 16σ/ρ, khoảng `u` ≤ 16σ/ρ (`dθ/du ≥ 1`), mỗi đoạn có góc ≤ 32σ/(ρN) (`dθ/du ≤ 2`) và `|Δw_k| ≤ 32σ/N` ⇒
+  `|E| ≤ 6,4/N` mỗi số hạng biên. Cận này **quá thô để chứng minh 6/255** (`N = 8` cho 0,8); quy tắc điểm giữa triệt tiêu
+  số hạng bậc 1 khi hàng trơn, nên sai số thật dự kiến cỡ `(Δ/σ)²`, nhỏ hơn nhiều, nhưng **chưa chứng minh**. Vì vậy `N` được **chọn bằng đo** (4.1): `N` nhỏ nhất (lũy thừa của 2, ≤ 16) để
+  mô hình f64 của chính thuật toán này lệch CPU-REF ≤ 4/255 trên mọi ca của lưới tham số (chừa 2/255 cho `f32`, snap đỉnh,
+  lượng tử 8 bit), với lưới phủ `ρ/σ ∈ [0, 512]`, σ ∈ [0,25; 256] px, vị trí quanh góc. Không `N ≤ 16` nào đạt ⇒ DỪNG,
+  báo số; phương án dự phòng: `N` theo `ρ/σ` (nhánh có cận), hoặc xấp xỉ đóng kiểu Levien (rẻ hơn, sai số chưa biết).
+- Rect sắc: chỉ sai số `erf` + `f32` + lượng tử ⇒ mục tiêu golden ≤ 3/255 (ADR); dự kiến ≤ 1/255.
+
+**Chi phí mỗi fragment (ước lượng):** dải thẳng 4 `Φ`; mỗi góc mà cửa sổ chạm: `N + 1` `Φ` trọng số + `N` `Φ` hàng;
+thường chỉ một góc (pixel gần góc đó), tối đa bốn khi hình nhỏ so với σ. Thoát sớm: bóng ngoài trả 0 khi `M_S = 1` (trong hình); dải góc
+bỏ khi cửa sổ không giao dải.
+
+### 2.5 Instance, quad, shader, pipeline
+
+- **Instance** (96 B, 6 × `Float32x4`, buffer riêng mỗi lớp `shadow_bytes`, tạo lười): `loc0` hình `S` (x, y, w, h);
+  `loc1` hình bóng `T` hoặc lỗ `H` (x, y, w, h); `loc2` màu tuyến tính premultiplied; `loc3` (bán kính `S`, bán kính
+  `T`/`H`, `σ_px` (0 ⇒ đường sắc), độ dày viền px cho `K`); `loc4` quad (x₀, y₀, x₁, y₁: pixel box từ
+  `effect_chain_bounds`, đã giao clip ∩ đích); `loc5` (rộng đích, cao đích, loại: 0 ngoài / 1 trong, 0). Quad lấy từ
+  CPU để shader **không** tự tính lại lề (QĐ-12). Đổi dp → px đúng một chỗ (như `rect_instance`).
+- **Shader** `gpu/shadow.wgsl`, module = `concat!(include_str!("rect.wgsl"), include_str!("shadow.wgsl"))` để dùng lại
+  `rounded_box_distance`; entry `vs_shadow`/`fs_shadow`. `rect.wgsl` và pipeline màu đặc **không đổi một byte**.
+- **Bài học WARP (a):** `ShadowOut` chỉ có `@builtin(position)` và các trường `@interpolate(flat)`; mọi toạ độ cục bộ
+  tính trong fragment từ `in.position.xy` trừ tâm (cùng phép, cùng thứ tự với mô hình CPU). Giả định như `paint_rect.wgsl`:
+  không `set_viewport`, 1 mẫu mỗi pixel; MSAA (WP sau) phải xem lại. Test văn bản không cần adapter (như
+  `paint_fragment_reads_no_interpolated_varying`).
+- **Pipeline** `shadow` (`BatchKind::Shadow`), không bind group, blend premultiplied `BLEND` của WP-ALPHA, tạo **lười** ở
+  khung đầu có bóng (khung không bóng không tạo gì). Một pipeline cho cả bóng ngoài và trong (cờ `loc5.z`).
+- **WebGPU Core (ADR 0018 QĐ-7):** 6 thuộc tính đỉnh (≤ 16), stride 96 (≤ 2.048), 5 biến liên giai đoạn (≤ 16), vòng lặp
+  có cận hằng `N`, chỉ `+ − × ÷ sqrt abs min max clamp select`. Không storage buffer, không texture. Kiểm bằng naga lúc tạo
+  pipeline (native) và job `wasm` (chỉ biên dịch Rust); **chưa chạy trên trình duyệt** (chờ E-W1).
+
+### 2.6 Thứ tự vẽ, viền, alpha, clip, scale, batch
+
+- Thứ tự cho một hình: **bóng ngoài → hình (màu đặc hoặc gradient) → bóng trong**, cùng scissor (clip của hình). Bóng
+  ngoài vẽ ngay trước nền (QĐ-2); bóng trong vẽ trên nền, cắt theo `K` (S-4 a).
+- **Batch:** bóng ngoài của hình `k+1` đứng ngay sau bóng trong của hình `k` (cùng loại `Shadow`) nên gộp được: dãy thẻ có
+  bóng cho khoảng `2N + 1` lượt vẽ (bóng, hình, bóng, hình, …) thay `N` của hình trần. Đo ở cảnh 100 thẻ (mục 5). Phương
+  án đã cân nhắc, không chọn ở bản đầu: pipeline "hình có bóng" vẽ bóng + hình + bóng trong một quad (1 lượt cho dãy thẻ,
+  nhưng nhân đôi đường vẽ hình và không phủ hình gradient).
+- **WP-ALPHA:** đầu ra premultiplied tuyến tính; blend, giá trị xoá, đổi ở biên offscreen không đổi. Test so trên nền đục
+  (CPU-REF mục 3 ý 4); ca đích trong suốt so alpha và RGB với `a ≥ 0,25` (như WP-GRAD 2.5).
+- **Clip:** bóng bị cắt theo scissor của clip tổ tiên như mọi primitive (như CSS `overflow: hidden`); quad giao clip ∩
+  đích trên CPU. Không có clip bo góc.
+- **Scale/DPI:** mọi độ dài × scale trên CPU, không làm tròn; σ ở pixel = σ dp × scale (bóng to dần theo DPI như CSS).
+  Viewport: toạ độ cục bộ của nội dung viewport, bóng vẽ vào texture viewport, bị cắt theo viewport.
+- **Hình trong suốt chỉ mang bóng** (ADR 5.3): vẫn vẽ quad hình (alpha 0, không đổi pixel) như hôm nay; không tối ưu bỏ.
+
+### 2.7 Tích hợp `draw.rs`: ngân sách, lùi, bộ đếm, damage
+
+Cho `Primitive::Rect` có bóng (sau khi kẹp, sau điều kiện bỏ và culling S-10):
+1. `demand = quad + byte paint mới (WP-GRAD) + 96 × số bóng`; vừa (cùng `instance_fits` của hình) ⇒ vẽ đủ.
+2. Không vừa ⇒ bỏ mọi bóng của hình (`effects_skipped += số bóng`, bộ đếm lý do `pub(crate)`), rồi đi đúng đường của
+   WP-GRAD cho phần còn lại (paint có thể lùi tiếp về `fill`; quad không vừa ⇒ bỏ hình, `rects_dropped`, `over_budget`,
+   không đếm `effects_skipped`). Không cộng `over_budget` vì bóng lùi; offscreen `Ok` (M-7).
+3. Lùi vì ngân sách góp vào `drop_mark` (damage toàn khung, `R` Cũ), như WP-GRAD G-9 / mục 9 ý 7: lùi phụ thuộc trạng
+   thái ngoài list.
+4. `FrameStats::shadows += 1` mỗi bóng được ghi instance (tính trong lần thử, mốc đầu lần thử như `effects_skipped`; có ở
+   mức `Counters` trở lên).
+5. **Damage và `R`:** lá của hình ghi biên `effect_chain_bounds(...).paint` (biên hình ∪ quad bóng ngoài, giao clip), không
+   chỉ quad hình. Đổi tham số bóng đổi `PartialEq` của hình ⇒ damage = cũ ∪ mới qua đường so nội dung có sẵn (ADR 0017
+   QĐ-8 sửa bởi M-9).
+6. Hình không có bóng: **đúng** đường hôm nay (không gọi hàm bóng nào, không cấp phát, không buffer bóng).
+
+## 3. Phá API và di chuyển
+
+- **Không phá** (S-14): `RectPrimitive` đã mất `Copy` ở WP-GRAD; thêm trường vào struct `#[non_exhaustive]` là cộng thêm.
+  Người dùng trong repo: không ai cần sửa (struct literal đã bị cấm ngoài crate; trong crate, `RectPrimitive { .. }`
+  literal nếu có sẽ được trình biên dịch chỉ ra, sửa cùng commit). Danh sách đủ chỉ có sau `cargo clippy --all-targets`
+  trên home1.
+- `docs/RELEASE_NOTES.md` (mục "Added", không nhắc số ADR vì `check_user_docs.py`): `graphics::effect::BoxShadow`,
+  `MAX_EFFECT_SIGMA_DP`, trường `shadow`/`inner_shadow` (kiểu theo 2.2), `with_shadow`/`with_inner_shadow` (không `const`),
+  `FrameStats::shadows`; ngữ nghĩa và giới hạn (một bóng mỗi loại, bán kính `r ± spread` khác CSS khi `r < |spread|`, bóng
+  trong cắt theo vùng trong viền, bước nhảy ở σ = 0,25 px, phương án lùi).
+- `docs/SDK.md`: mục "Bóng" (ví dụ ADR 5.1 phần bóng, nhiều bóng bằng hình trong suốt như 5.3). Tài liệu mô-đun
+  `display_list.rs` bỏ "đổ bóng" khỏi danh sách "CHƯA hỗ trợ".
+- **macon-ui (ngoài repo, issue macon-ui #47):** không cần sửa để biên dịch. Cần theo dõi: (1) dump/snapshot dựa trên
+  `Debug` của `RectPrimitive` (nếu có) đổi chữ vì thêm trường; (2) `tests/engine_contract.rs` có thể thêm ca hợp đồng cho
+  `with_shadow`; (3) widget muốn dùng bóng (thẻ, menu) là việc của macon-ui. PM ghi vào #47.
+
+## 4. Kế hoạch kiểm
+
+### 4.1 CPU (mọi máy, không GPU; chạy ở mọi job CI)
+- **API (X1 phần bóng, X3):** kẹp σ (NaN, âm, ±∞, > 64), `offset`/`spread` không hữu hạn ⇒ 0; `css` có σ = blur/2 và
+  đúng `new` + `with_spread`; `with_shadow` hai lần giữ bóng sau; `clone` cùng `Arc` (`Arc::ptr_eq`); `PartialEq` khác khi
+  chỉ đổi một tham số bóng; kẹp lúc vẽ khi gán thẳng trường.
+- **Biên (X14 phần bóng, S-13):** `effect_chain_bounds` với bóng ngoài: ca tay (`offset` dương, âm, lẻ pixel; scale 1;
+  1,5; 2; `spread` âm/dương; σ dưới ngưỡng ⇒ `reach = 0`; hình bóng rỗng ⇒ `R`), bóng trong lề 0; ngẫu nhiên (PRNG tự
+  viết, seed cố định): mọi pixel mà mô hình f64 cho giá trị ≥ 1/255 nằm trong `paint`.
+- **Mô hình f64 của thuật toán 2.4** (tham số `N`) và **mô hình f32 đọc đúng byte instance** do bộ mã hoá sinh (cùng phép,
+  cùng thứ tự với `fs_shadow`; khoá bố cục instance mà không cần GPU):
+  - Chọn `N` (2.4): mô hình f64 vs CPU-REF (`outer_shadow`/`inner_shadow`, không lượng tử) trên lưới tham số đã nêu; in
+    bảng lệch tối đa theo `ρ/σ` và `N`; ghi số vào tài liệu này.
+  - **Kiểm chéo tham chiếu** (S-12): mô hình f64 với `N = 4.096` vs CPU-REF ≤ 1/255 trên mọi ca CPU-REF chạy được (gồm rect
+    bo góc, nơi CPU-REF chỉ có kiểm tính chất, CPU-REF mục 7); sau đó mới dùng nó làm tham chiếu cho σ lớn.
+  - ≥ 2.000 ca ngẫu nhiên (seed cố định, in seed và chỉ số ca khi đỏ): f32 vs f64 (cùng `N`) ≤ 1/255; f64 vs CPU-REF ≤ 4/255
+    (bo góc), ≤ 1/255 (sắc, so lời giải đóng).
+  - Rect sắc (`ρ = 0`): mô hình bằng lời giải đóng erf của CPU-REF ≤ 1/255.
+- **Mã hoá instance:** byte chính xác cho một bóng ngoài và một bóng trong biết trước (96 B, little-endian); quad bằng
+  `effect_chain_bounds`; điều kiện bỏ (X11 phần CPU).
+
+### 4.2 Golden GPU (lavapipe; module con của `tests/offscreen.rs`, ví dụ `tests/offscreen/shadow.rs`, nên không thêm dòng `GPU_TESTS`, như WP-GRAD G-15)
+Tham chiếu tính tại chỗ (không thêm PNG), nền đục, ghép theo thứ tự 2.6 trên CPU, mã hoá bằng `encode_srgb8` của CPU-REF;
+4 scale (1; 1,25; 1,5; 2); in lệch tối đa thật (dòng `MEASURED`).
+- **Rect sắc**, bóng ngoài, σ ∈ {0,5; 4; 16; 48} dp, `offset` (3, 5) dp, alpha 0,5: so lời giải đóng × `(1 − M_S)` ≤ 3/255.
+- **Rect bo góc** (`r` ∈ {4; 12 dp; nửa cạnh}), cùng σ: so CPU-REF (khi trong trần) hoặc mô hình f64 `N = 4.096` (S-12) ≤ 6/255
+  (S-3); báo số thật.
+- **Spread** ±, **offset** âm/lẻ pixel, **màu** có màu và alpha, hai bóng trên một hình, bóng trên hình gradient, hình trong
+  suốt chỉ mang bóng, **bóng trong** (σ đủ bốn giá trị, `spread` ±, lỗ rỗng, có/không viền theo S-4), bóng trong viewport,
+  bóng bị `ClipGroup` cắt.
+- **X11:** ba ca σ = 0 nhìn thấy (`shadows` = 1 mỗi cảnh) khớp mặt nạ của CPU-REF; ba ca bỏ ⇒ ảnh bằng hình không bóng
+  (`max_channel_diff == Some(0)`), `shadows` 0, `effects_skipped` 0; σ > 0, `offset` 0, `spread` 0 ⇒ vẽ, `shadows` 1.
+- **X4 hàng bóng:** đặt `ResourceBudget` vừa quad không vừa bóng ⇒ ảnh bằng cùng list không bóng (`Some(0)`),
+  `effects_skipped` đúng số bóng, `over_budget` không tăng, offscreen `Ok`; nới ngân sách ⇒ khung sau có bóng, với `R` bật
+  thì ảnh bằng vẽ mới từ đầu (drop_mark).
+- **Bộ đếm bộ nhớ:** `instance_bytes` thêm đúng 96 × số bóng; một lớp có bóng ⇒ `buffers_created` +1; 0 texture
+  (`ResourceStats` texture không đổi); khung không bóng ⇒ không buffer bóng, pipeline bóng chưa tạo (như WP-GRAD 12.5).
+- **Ngưỡng σ (S-5):** σ = 0,24 và 0,26 px: mỗi bên khớp mô hình của nó; in độ nhảy đo được ở pixel mép.
+
+### 4.3 Damage và `R`
+Như WP-GRAD 12.2: bộ vẽ có `R` và bộ vẽ cờ tắt, lệnh rời và segment; khung kế nhau đổi σ, `offset`, `spread`, màu, thêm/bỏ
+bóng ngoài/trong ⇒ ảnh bộ có `R` bằng từng byte ảnh dựng lại; mọi pixel đổi nằm trong damage; damage của segment bằng
+`paint` của `effect_chain_bounds` (cũ ∪ mới), gồm phần bóng ngoài hình. P/C: chưa có (E-D3b).
+
+### 4.4 Ngẫu nhiên GPU ≥ 2.000 ca (SHADOW-b)
+`tests/offscreen/shadow_random.rs`, seed cố định, 500 ca × 4 scale, xếp ô theo kệ trên canvas (ô = hình ⊕ lề bóng). Ngẫu
+nhiên: cạnh 4..40 dp, `r` (1/3 là 0, có nửa cạnh), σ log-đều [0,1; 12] dp (gồm dưới ngưỡng), `offset` ±16 dp lẻ, `spread`
+±8 dp, ngoài/trong/cả hai, 1/4 có viền, 1/4 hình gradient, màu và alpha ngẫu nhiên. Tham chiếu: CPU-REF cho mọi ca nằm
+trong trần, phân bố chọn để tổng công việc CPU-REF ≤ khoảng 10⁹ đơn vị (≈ 15 s ở debug theo thông lượng đo của CPU-REF;
+đo thật, nếu vượt ngân sách CI ~60 s thì so mọi ca với mô hình f64 và ≥ 500 ca với CPU-REF, báo rõ). Mỗi ca phải có pixel
+được so có bóng ≥ 1/255 (ca 0 mẫu sinh lại từ cùng luồng seed, tối đa 64 lần); đỏ ⇒ in seed, scale, chỉ số ca, tham số;
+log giới hạn (16 pixel mỗi ca, 200 dòng cả test; `MACON_RANDOM_FULL_DIAG=1` in hết), như WP-GRAD mục 15.
+
+### 4.5 Đột biến ≥ 12 (SHADOW-b)
+Kit `changes/WP-SHADOW-mutations/run.py` chép từ `changes/WP-GRAD-mutations/run.py` (bản đã sửa: vá trong bộ nhớ, đúng một
+lần khớp, khôi phục ở `finally`, từ chối chạy trong cây có `.git`, phân loại `KILLED`/`SURVIVED`/`BUILD_ERROR`/
+`INFRA_ERROR`/`TIMEOUT`, nền phải `PASS`), bảng sinh từ log ở `changes/WP-SHADOW-mutations.md`. Oracle dự kiến ghi trong kit
+**trước** khi chạy.
+
+| # | Đột biến | Oracle dự kiến |
+|---|---|---|
+| H1 | `erf` bỏ `√2` (σ thành σ/√2) | mô hình f32, golden sắc, ngẫu nhiên |
+| H2 | σ không nhân `scale` | golden 1,25/1,5/2× |
+| H3 | đảo dấu `offset` | golden, X11, ngẫu nhiên |
+| H4 | đảo dấu `spread` (ngoài) | golden spread, X11 |
+| H5 | bóng ngoài không cắt `(1 − M_S)` | X11, golden hình trong suốt |
+| H6 | bóng trong không đảo (`B_H` thay `1 − B_H`) | golden bóng trong |
+| H7 | bỏ dải góc (coi bo góc như sắc) | golden bo góc, ngẫu nhiên |
+| H8 | `N = 1` | golden bo góc σ nhỏ so `r`, ngẫu nhiên |
+| H9 | `css` dùng σ = blur | X3 |
+| H10 | quad lề 1σ thay 3σ | golden σ lớn, X14 ngẫu nhiên |
+| H11 | bán kính bóng `r` thay `max(0, r + s)` | golden spread trên bo góc |
+| H12 | lỗ bóng trong `r + s` thay `r − s` | golden bóng trong + spread |
+| H13 | màu không premultiplied | golden alpha |
+| H14 | không bỏ bóng σ = 0, `offset` 0, `spread` 0 (điều kiện 3) | X11 (`shadows`) |
+| H15 | bỏ cả bóng σ > 0, `offset` 0 | X11 |
+| H16 | lùi không đếm `effects_skipped` / không `drop_mark` | X4 hàng bóng |
+| H17 | damage chỉ quad hình (bỏ phần bóng) | 4.3 |
+| H18 | `fs_shadow` đọc varying nội suy (thêm `local` nội suy) | test văn bản shader |
+| H19 | bóng trong không cắt theo `K` (bỏ viền) | golden bóng trong + viền |
+
+### 4.6 Độc lập adapter, WARP
+Test CPU (4.1, test văn bản shader) chạy mọi nơi. Test GPU theo quy ước repo (`MACON_REQUIRE_GPU=1` trên home1; cục bộ
+thiếu adapter in `SKIPPED`, không phải qua). lavapipe không snap đỉnh, nên chỉ CI Windows (WARP) là bằng chứng cho bài học
+(a); PM đọc kết quả job `check (windows-latest)` sau khi đẩy nhánh, ghi run id vào tài liệu này (như WP-GRAD mục 14).
+
+## 5. Ngân sách và số đo
+
+| Mục | Ngân sách (ADR 6, kế hoạch) | Cách đo trong WP | Ghi chú |
+|---|---|---|---|
+| 100 thẻ 300 × 200 dp, σ = 16 dp | ≤ 0,3 ms (1080p) / ≤ 0,5 ms (1440p) | chế độ `shadow` mới của `examples/frame_report.rs`, mức `GpuTimings`, 5 khung khởi động, 200 khung đo, ghép mẫu theo `attempt_id` (WP-GRAD mục 13 ý 2), scale 1; kèm cảnh cùng thẻ không bóng, cảnh bóng trong | **lavapipe/llvmpipe không phải số ms của GPU thật**: chỉ báo số, không tuyên bố đạt/không; RTX là nợ #116 |
+| 1 bóng toàn màn hình | ≤ 0,1 / ≤ 0,15 ms | như trên | như trên |
+| Bộ nhớ | 0 texture, +1 instance mỗi bóng | bộ đếm tất định (4.2): 96 B/bóng, +1 buffer/lớp có bóng, 0 texture | cổng CI |
+| Lượt vẽ | không ngân sách | số lượt vẽ và CPU `encode + upload` của cảnh 100 thẻ (2.6) | cái giá của pipeline riêng |
+| Đường không bóng | ≤ +2 % p50 so với `main`, ảnh y hệt | ABBA dưới đây | |
+| ĐO-RAM | chỉ báo số | 2.2 | cột "Sau WP-SHADOW" |
+
+**ABBA (quy tắc đăng ký TRƯỚC khi đo):** script `changes/WP-SHADOW-perf/run.sh` (chép từ `WP-GRAD-perf/run.sh` bản đã
+sửa: `mktemp -d` + `trap`, `set -euo pipefail`, mã thoát riêng cho bench lỗi / ảnh khác / ABBA bị bỏ qua). A = nhánh,
+B = `git archive` của `main` lúc đo, A' = `git archive` của cùng cây A (sàn nhiễu A/A). ≥ 24 vòng, vòng chẵn thứ tự
+A B B A, vòng lẻ B A A B (A' chạy cùng vòng, xoay vị trí); mỗi lần `frame_report overhead --software --rounds 2`,
+`taskset` 4 lõi cố định, `LP_NUM_THREADS=4`, chỉ bắt đầu khi loadavg 1 phút < 0,30. Mỗi số đo, mỗi vòng: chênh =
+`mean(A₁, A₂) / mean(B₁, B₂) − 1`. **Vòng nhiễm** (theo từng số đo): `|A₁ − A₂| / min(A₁, A₂) > 3 %` hoặc cùng điều kiện cho
+hai lần B. Báo **cả** bảng chưa lọc và bảng đã loại vòng nhiễm (số vòng bị loại), trung vị, IQR, dải, số vòng chậm hơn,
+và cùng bảng cho A/A'. Kết luận theo trung vị đã lọc; nếu sàn A/A' rộng hơn 2 % thì nói thẳng "home1 không phân giải được
+2 %", **không nới ngân sách**. Bằng chứng tất định đi kèm (đường PM đã chấp nhận): `rect.wgsl`, `paint_rect.wgsl`,
+pipeline và instance màu đặc không đổi byte (`git diff --stat` rỗng trên các tệp đó); khung không bóng: không buffer bóng,
+không pipeline bóng, `buffers_created`/`instance_bytes` bằng `main` ở cảnh mẫu; ảnh `examples/screenshot --software` của A
+và B ở scale 1; 1,5; 2 bằng nhau từng byte (`cmp`, sha256); golden sẵn có qua cổng.
+
+## 6. Chia WP (đề xuất) và điểm dừng
+
+- **SHADOW-a (vẽ được, đủ để merge; khoảng 2 ngày):** ĐO-RAM bốn biến thể → chọn theo quy tắc 2.2 (**điểm dừng** nếu
+  không thoả) → API (`graphics::effect`, trường, hàm dựng, kẹp) → `effect_chain_bounds` (bóng) → mô hình f64 + chọn `N` +
+  kiểm chéo CPU-REF (**điểm dừng** nếu không `N ≤ 16` nào đạt 4/255) → bộ mã hoá instance + mô hình f32 → shader + pipeline
+  + test văn bản shader → tích hợp `draw.rs` (thứ tự, bỏ, culling, lùi, `effects_skipped`, `FrameStats::shadows`, damage)
+  → golden 4.2 + X11 + X4 + bộ đếm + damage/`R` cơ bản (4.3) → `SDK.md`, `RELEASE_NOTES.md`, rustdoc, `odo-ram-before.md`,
+  CODEMAP.
+- **SHADOW-b (gia cố, không đổi API; khoảng 1,5 ngày):** ngẫu nhiên GPU ≥ 2.000 ca (4.4), đột biến ≥ 12 (4.5), damage đủ
+  (4.3), ABBA + bằng chứng tất định, chế độ `shadow` của `frame_report` (số lavapipe), ví dụ `fx_gallery` headless cho
+  M-V1 (PNG 1×/1,25×/1,5×/2×: lưới thẻ gradient + bóng ngoài/trong nhiều σ, spread, offset, màu, nền sáng và tối; chạy
+  cửa sổ chỉ biên dịch trên CI). M-V1 cần chủ dự án xem ảnh; PM không tự duyệt.
+- Nếu PM muốn một WP: cùng thứ tự, một nhánh.
+
+## 7. Commit dự kiến (SHADOW-a; nhỏ, tiếng Anh, mệnh lệnh)
+
+1. `Add the WP-SHADOW plan` (tài liệu này)
+2. `Record the RAM sizes after adding shadows`
+3. `Add BoxShadow and shadow fields to RectPrimitive` (chưa vẽ: bộ vẽ bỏ qua bóng, chưa đếm)
+4. `Add effect_chain_bounds for rect shadows`
+5. `Model the analytic shadow on the CPU`
+6. `Encode shadow instances`
+7. `Draw rect shadows with a shadow pipeline` (gồm đếm `shadows`, `effects_skipped`, damage)
+8. `Test rect shadows against the CPU reference`
+9. `Test the shadow fallback and counters`
+10. `Document rect shadows`
+11. `Regenerate the code map`
+
+## 8. Điểm cần PM / chủ dự án quyết
+
+| # | Câu hỏi | Đề xuất |
+|---|---|---|
+| P-1 | Cách bọc bóng (S-1, 2.2) | Quy tắc 2.2: V-A nếu ≤ 112, không thì V-C; V-B (một `Arc`, kiểu `RectShadows` mới) chỉ khi PM chọn |
+| P-2 | `with_shadow`/`with_inner_shadow` không `const` (S-2) | Chấp nhận |
+| P-3 | Cách đọc D-3/Q3 (S-3): 6/255 là trần đã chấp nhận, số cuối chốt trên số đo | Xác nhận |
+| P-4 | Bóng trong "dưới viền" (S-4) | (a) cắt theo vùng trong viền, không đổi pipeline hình |
+| P-5 | `SIGMA_IDENTITY_PX = 0,25` nội bộ từ WP-SHADOW; bước nhảy ≈ 23/255 ở pixel mép (S-5) | Giữ, báo số đo |
+| P-6 | Chỉ thêm `FrameStats::shadows` (S-8) | Đồng ý |
+| P-7 | Thứ tự lùi bóng/paint (S-9) | Bỏ bóng trước, rồi paint như WP-GRAD |
+| P-8 | Tham chiếu cho rect bo góc σ lớn (S-12) | Mô hình f64 `N = 4.096` sau kiểm chéo |
+| P-9 | Kẹp `offset`/`spread` không hữu hạn (S-7) | ⇒ 0 |
+| P-10 | Instance 96 B (S-15) | Chấp nhận; gọn lại sau nếu số đo cần |
+| P-11 | Chia SHADOW-a/b, M-V1 ở SHADOW-b | Đồng ý |
+| P-12 | Thời gian test ngẫu nhiên trên CI (4.4) | ≤ 60 s debug; vượt thì giảm phần CPU-REF, báo rõ |
+
+## 9. Chưa kiểm (đến thời điểm viết kế hoạch)
+
+- Mọi `size_of` của 2.2 (chỉ tính); `const fn new/rounded/bordered` với hai trường `Arc` mới (dự kiến vẫn biên dịch như
+  WP-GRAD).
+- Sai số thật của cầu phương 2.4 theo `N` và `ρ/σ` (cận lý thuyết bậc 1 quá thô); `N` chưa chọn. Có đạt ≤ 6/255 (bo góc) và
+  ≤ 3/255 (sắc) trên GPU hay không.
+- Độ chính xác tuyệt đối của CPU-REF cho rect bo góc (CPU-REF mục 7 chỉ có kiểm tính chất); kiểm chéo ở 4.1.
+- Chi phí fragment thật (số `Φ` mỗi pixel), số lượt vẽ của cảnh 100 thẻ trên GPU thật; ngân sách ms (RTX: nợ #116).
+- WARP (chỉ CI Windows), trình duyệt/WebGPU, cửa sổ thật; độ chính xác `sqrt`/phép chia WGSL trên phần cứng thật.
+- Độ nhảy thật ở `SIGMA_IDENTITY_PX` (S-5: số tính tay).
+- Danh sách đủ chỗ dùng literal `RectPrimitive` trong crate (chỉ có sau `cargo clippy --all-targets`).
+- Dump dựa trên `Debug` của macon-ui (chưa đọc macon-ui ở mốc hiện tại).
+- Thời gian CPU-REF cho 2.000 ca ngẫu nhiên ở debug (ước lượng từ thông lượng CPU-REF đo trên home1).
