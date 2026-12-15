@@ -246,13 +246,18 @@ pub struct FrameStats {
     /// Số render pass: một pass chính cộng một pass mỗi viewport được vẽ; bề mặt cửa sổ mà trình ghép tự nhân
     /// alpha (`PostMultiplied`) cộng thêm một pass cuối chia alpha.
     pub passes: u32,
-    /// Byte dữ liệu instance đã dựng (hình, glyph, glyph màu, blit viewport).
+    /// Byte dữ liệu instance đã dựng (hình, glyph, glyph màu, blit viewport), cộng byte dữ liệu gradient
+    /// (buffer paint: 16 B mỗi gradient cộng 20 B mỗi stop, gradient dùng chung trong một lớp tính một lần).
     pub instance_bytes: u64,
-    /// Byte tải lên GPU: dữ liệu instance cộng byte texel ghi vào atlas glyph.
+    /// Byte tải lên GPU: dữ liệu instance (gồm buffer paint) cộng byte texel ghi vào atlas glyph.
     pub bytes_uploaded: u64,
-    /// Số buffer INSTANCE GPU tạo trong lần thử (cùng bộ đếm với `ResourceStats::buffers_created`, tính
-    /// hiệu trong lần thử). Không gồm buffer đọc ảnh về của offscreen và buffer của chính profiler.
+    /// Số buffer INSTANCE và buffer paint (dữ liệu gradient, một buffer mỗi lớp có gradient) GPU tạo trong
+    /// lần thử (cùng bộ đếm với `ResourceStats::buffers_created`, tính hiệu trong lần thử). Không gồm
+    /// buffer đọc ảnh về của offscreen và buffer của chính profiler.
     pub buffers_created: u64,
+    /// Số hiệu ứng vẽ bằng phương án lùi trong lần thử (cùng nghĩa với `Diagnostics::effects_skipped`,
+    /// tính hiệu trong lần thử; lần thử vẽ lại sau khi atlas glyph đầy chỉ đếm lần vẽ sau).
+    pub effects_skipped: u64,
     /// Số lần shaping chữ thật trong lần thử (gồm `Context::measure_text` của app trong
     /// `RedrawRequested` và đường vẽ; bố cục lấy từ bộ nhớ đệm không tính).
     pub shapes: u64,
@@ -333,6 +338,7 @@ pub(crate) struct FrameWork {
     pub(crate) instance_bytes: u64,
     pub(crate) bytes_uploaded: u64,
     pub(crate) buffers_created: u64,
+    pub(crate) effects_skipped: u64,
     pub(crate) encode_ns: Option<u64>,
     pub(crate) upload_ns: Option<u64>,
     pub(crate) acquire_ns: Option<u64>,
@@ -517,6 +523,7 @@ impl FrameProfiler {
             instance_bytes: pick(work.instance_bytes),
             bytes_uploaded: pick(work.bytes_uploaded),
             buffers_created: pick(work.buffers_created),
+            effects_skipped: pick(work.effects_skipped),
             shapes: pick(text.shapes.saturating_sub(attempt.text.shapes)),
             layout_cache_hits: pick(text.hits.saturating_sub(attempt.text.hits)),
             frame_ns: attempt

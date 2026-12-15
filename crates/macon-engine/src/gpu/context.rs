@@ -49,9 +49,10 @@ pub(crate) struct Gpu {
     pub(super) attempt_level: ProfileLevel,
     /// Bộ đếm và thời gian của lần thử đang chạy.
     pub(super) work: FrameWork,
-    /// `buffers_created` và byte atlas đã ghi lúc lần thử bắt đầu.
+    /// `buffers_created`, byte atlas đã ghi và `Diagnostics::effects_skipped` lúc lần thử bắt đầu.
     buffers_mark: u64,
     atlas_mark: u64,
+    effects_mark: u64,
     /// Bản ghi damage của lớp chính (ADR 0017 QĐ-8): khung trước và khung đang dựng.
     pub(super) damage: DamageTracker,
     /// Render target bền vững `R` (ADR 0017 QĐ-9, E-D3). Chỉ bộ vẽ offscreen bật; byte của nó nằm trong
@@ -106,6 +107,7 @@ impl Gpu {
             work: FrameWork::default(),
             buffers_mark: 0,
             atlas_mark: 0,
+            effects_mark: 0,
             damage: DamageTracker::default(),
             retained: Retained::new(format),
             #[cfg(test)]
@@ -126,6 +128,7 @@ impl Gpu {
         self.work = FrameWork::default();
         self.buffers_mark = self.acct.buffers_created.load(Ordering::Relaxed);
         self.atlas_mark = self.text.uploaded_bytes();
+        self.effects_mark = self.acct.diagnostics.effects_skipped;
         let legacy = self.timer.as_ref().is_some_and(|t| t.enabled);
         if level.gpu_times() && !legacy {
             if self.frame_timer.is_none() {
@@ -206,6 +209,13 @@ impl Gpu {
             .buffers_created
             .load(Ordering::Relaxed)
             .saturating_sub(self.buffers_mark);
+        // Hiệu của bộ đếm cộng dồn: lần vẽ bị bỏ để vẽ lại (atlas đầy) đã được trả bộ đếm về trước nó
+        // (`restore_diagnostics`), nên chỉ lần vẽ sau được tính.
+        work.effects_skipped = self
+            .acct
+            .diagnostics
+            .effects_skipped
+            .saturating_sub(self.effects_mark);
         work.bytes_uploaded = work
             .instance_bytes
             .saturating_add(self.text.uploaded_bytes().saturating_sub(self.atlas_mark));

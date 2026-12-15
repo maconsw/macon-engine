@@ -96,7 +96,8 @@ impl Default for ResourceBudget {
     }
 }
 
-/// Bộ đếm những thứ đã bị BỎ (không vẽ) vì giới hạn, để không mất âm thầm. Cộng dồn từ khi tạo.
+/// Bộ đếm những thứ đã bị BỎ (không vẽ) hoặc vẽ bằng phương án lùi (`effects_skipped`) vì giới hạn, để
+/// không mất âm thầm. Cộng dồn từ khi tạo.
 ///
 /// `#[non_exhaustive]`: bên ngoài crate không dựng bằng struct literal (kể cả `..mặc định`); dùng
 /// `Diagnostics::default()`, để thêm trường sau này không làm hỏng mã dùng.
@@ -129,6 +130,13 @@ pub struct Diagnostics {
     /// ngoài cùng vượt trần đếm một, mỗi lần vẽ. Tất định theo list (như viewport lồng), không làm khung
     /// thành "có primitive bị bỏ" của damage.
     pub nested_too_deep: u64,
+    /// Hiệu ứng không vẽ được nên đi phương án lùi, mỗi lần vẽ đếm một. Hiện chỉ có gradient của hình
+    /// chữ nhật (`RectPrimitive::paint`): hình vẫn được vẽ, tô bằng `fill` (cùng hình, cùng viền), khi
+    /// tổng stop gradient của khung vượt trần, khi ngân sách không đủ chỗ cho dữ liệu gradient (nhưng đủ
+    /// cho hình), hoặc khi device không có storage buffer ở fragment shader. Khác các bộ đếm trên: không
+    /// có gì bị bỏ, nên KHÔNG cộng vào `over_budget` và bộ vẽ offscreen không trả lỗi vì nó. Hình không đủ
+    /// chỗ cho chính nó thì bị bỏ như hình tô đặc (`rects_dropped`), không đếm ở đây.
+    pub effects_skipped: u64,
 }
 
 /// Số liệu tài nguyên GPU/cache đang giữ và đã cấp phát; để đo vòng đời, không phải API vẽ.
