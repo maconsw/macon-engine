@@ -16,17 +16,26 @@ launcher's job (`remote-check.sh` deletes `target`, old copies are removed by it
    order), only then write the files; run each PREDICTED oracle test alone (`--exact`, with a timeout); restore
    the original bytes in `finally` and check them.
 3. Each oracle run gets one verdict (`classify`):
-   - KILLED: exit 101, exactly that one test ran and FAILED, and its test thread panicked at an `assert*!` line
-     of the macon-engine sources (an assertion of the test, not a crash elsewhere), or at an explicit `panic!(`
-     line of a comparison helper: a function named `assert_*` (CPU-REF `assert_matches_reference`) or any
-     function of a test file (`*_tests.rs`, `tests.rs`, `tests/`). This second case was added after the first
-     run (`shb-mut1`) classified 10 real comparison failures of those helpers as INFRA_ERROR; see
-     `changes/WP-SHADOW-mutations.md`;
+   - KILLED: exit 101, exactly that one test ran and FAILED, and its test thread panicked at
+     (a) a line of TEST code (a test file `*_tests.rs`, `tests.rs`, `tests/`, or below the `#[cfg(test)] mod
+         tests {` of a source file) whose code (comment stripped) invokes an assert macro (`assert!`,
+         `assert_eq!`, `assert_ne!`, `debug_assert*!`), or
+     (b) one of the comparison `panic!` sites listed in `COMPARISON_PANICS` (file, function, text of the panic
+         and the next two lines): the image comparison of CPU-REF `assert_matches_reference` and the plan
+         comparison of `check_case` in `gpu/shadow/tests.rs`. Added after the first run (`shb-mut1`) classified
+         10 real comparison failures of those helpers as INFRA_ERROR; narrowed after Codex shadowb-r1 (ý 2): any
+         other `panic!` of a test file (e.g. `renderer()`'s `Err(e) => panic!("{e}")`) is NOT a comparison;
+   - INFRA_ERROR first, whatever the panic site, when the panic message says the GPU could not be set up
+     (`GPU_INIT_MARKERS`: `Error::NoAdapter`/`Error::Device` display text);
    - SURVIVED: exactly that one test ran and passed;
    - PASS: same as SURVIVED, on the base tree;
    - BUILD_ERROR: rustc errors, or a shader/wgpu validation panic;
    - TIMEOUT: the run exceeded `--timeout` seconds (process group killed);
-   - INFRA_ERROR: anything else (test not found, SKIPPED, panic outside an assertion, unexpected exit code).
+   - INFRA_ERROR: anything else (test not found, SKIPPED, GPU setup failure, panic outside an assertion of test
+     code or a listed comparison site, `unwrap`/`expect`, unexpected exit code).
+
+Self-test of `classify` (no cargo, no GPU): `python -m unittest discover -s changes/WP-SHADOW-mutations -p
+"test_*.py"` from the repo root.
 4. Print a table; KIT_STATUS=0 only if every base run is PASS and every predicted oracle run is KILLED.
 
 Predictions are written below BEFORE the run (the `oracles` list of each mutant). The random test
@@ -175,6 +184,18 @@ MUTANTS = [
 VERDICTS = ["PASS", "KILLED", "SURVIVED", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR"]
 # Panic messages of a shader or wgpu validation failure: the mutant did not build, it was not caught by a test.
 VALIDATION_MARKERS = ("Validation Error", "wgpu error", "Shader validation", "naga::", "Parse error")
+# Panic messages of a GPU that could not be set up (`Display` of `Error::NoAdapter` and `Error::Device`): the test
+# did not compare anything.
+GPU_INIT_MARKERS = ("no suitable GPU adapter", "NoAdapter", "GPU device: ")
+# An assert macro invocation (in code, after stripping a `//` comment).
+ASSERT_RE = re.compile(r"\b(?:debug_)?assert(?:_eq|_ne)?!\s*[(\[{]")
+# Comparison `panic!` sites counted as KILLED: (file, enclosing function, text that must appear in the panic line
+# or the two lines after it). Every other explicit `panic!` is not a comparison.
+COMPARISON_PANICS = [
+    (f"{ENG}/src/graphics/shadow_ref.rs", "assert_matches_reference", '"lệch {}/255 > dung sai {}/255 tại'),
+    (f"{ENG}/src/graphics/shadow_ref.rs", "assert_matches_reference", '"kích thước ảnh {width}x{height} khác'),
+    (f"{ENG}/src/gpu/shadow/tests.rs", "check_case", 'panic!("{}: {why}", at());'),
+]
 
 
 def test_cmd(oracle):
@@ -235,19 +256,24 @@ def classify(out, code, timed_out, name, mutated):
     path, line, message = site
     if any(m in l for l in message[1:] for m in VALIDATION_MARKERS):
         return "BUILD_ERROR", f"validation panic at {path}:{line}"
+    if any(m in l for l in message[1:] for m in GPU_INIT_MARKERS):
+        return "INFRA_ERROR", f"GPU setup failed (panic at {path}:{line}): {message[1].strip()[:80]}"
     if code != 101:
         return "INFRA_ERROR", f"unexpected exit {code} (crash?)"
     if not path.startswith(f"{ENG}/"):
         return "INFRA_ERROR", f"panic outside macon-engine at {path}:{line}"
     text = source_line(path, line)
-    if "assert" in text:
-        return "KILLED", f"assertion at {path}:{line}"
-    # Explicit `panic!` of a comparison helper: `assert_*` function (e.g. `shadow_ref::assert_matches_reference`)
-    # or any function of a test file (e.g. `check_case` in `gpu/shadow/tests.rs`). Not `unwrap`/`expect`.
+    if ASSERT_RE.search(text.split("//")[0]):
+        if in_test_code(path, line):
+            return "KILLED", f"assertion at {path}:{line}"
+        return "INFRA_ERROR", f"assertion outside test code at {path}:{line}"
     fn_name = enclosing_fn(path, line)
-    if "panic!(" in text and (fn_name.startswith("assert_") or is_test_file(path)):
-        return "KILLED", f"panic! of the comparison helper `{fn_name}` at {path}:{line}"
-    return "INFRA_ERROR", f"panic at {path}:{line} is not an assertion: {text.strip()[:80]}"
+    if "panic!(" in text:
+        window = "\n".join(source_line(path, n) for n in (line, line + 1, line + 2))
+        for site_path, site_fn, marker in COMPARISON_PANICS:
+            if path == site_path and fn_name == site_fn and marker in window:
+                return "KILLED", f"comparison panic! of `{fn_name}` at {path}:{line}"
+    return "INFRA_ERROR", f"panic at {path}:{line} (fn `{fn_name}`) is not an assertion: {text.strip()[:80]}"
 
 
 def enclosing_fn(path, line):
@@ -265,6 +291,18 @@ def enclosing_fn(path, line):
 
 def is_test_file(path):
     return path.endswith("_tests.rs") or path.endswith("/tests.rs") or "/tests/" in path
+
+
+def in_test_code(path, line):
+    """Line `line` (1-based) of `path` is test code: a test file, or below a `#[cfg(test)]` + `mod tests {`."""
+    if is_test_file(path):
+        return True
+    try:
+        lines = read(path).split("\n")[:line]
+    except OSError:
+        return False
+    return any(lines[i].strip() == "#[cfg(test)]" and lines[i + 1].strip() == "mod tests {"
+               for i in range(len(lines) - 1))
 
 
 def run(label, oracle, timeout, mutated):
