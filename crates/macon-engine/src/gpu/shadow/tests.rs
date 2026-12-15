@@ -138,10 +138,13 @@ fn phi_matches_the_reference_erf() {
     assert!(inside <= 1.5e-7, "{inside}");
     assert!(wide <= 3.5e-7, "{wide}");
     assert!(narrow <= 1e-6, "{narrow}");
-    // Bão hoà và đối xứng.
+    // Bão hoà và đối xứng (`1 − Φ(z)` làm tròn thêm một lần: so tới vài ulp).
     assert_eq!(model::phi(1e30_f32), model::phi(5.0_f32));
     assert!(model::phi(-1e30_f64) < 1e-6);
-    assert_eq!(model::phi(-2.0_f64), 1.0 - model::phi(2.0_f64));
+    for z in [0.5_f64, 2.0, 4.5] {
+        let gap = (model::phi(-z) - (1.0 - model::phi(z))).abs();
+        assert!(gap <= 1e-15, "Φ(−{z}) lệch 1 − Φ({z}) {gap:e}");
+    }
 }
 
 // ------------------------------------------------------------------------------------------ quy về pixel, bỏ
