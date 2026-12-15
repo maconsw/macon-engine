@@ -9,6 +9,8 @@
 //! - Bóng trong: lỗ `H` = `S` co `s` mỗi cạnh, bán kính `max(0, r − s)`, dịch `d`; giá trị
 //!   `màu · K(p) · (1 − B_H(p))`, `K` là độ phủ bên trong viền (`inner_cover` của `rect.wgsl`; không viền thì
 //!   là độ phủ `M_S` của hình). Lỗ rỗng ⇒ `B_H = 0`.
+//! - Hình học tính bằng `f64`, phân loại (phủ kín, không thấy, cắt) rồi mới mã hoá `f32` (bảng ngữ nghĩa ở
+//!   [`plan_shadow`]).
 //! - `M_S(p) = clamp(0,5 − sdf_S(p), 0, 1)` (cùng công thức `outer_cover` của `rect.wgsl`); `B` là Gaussian σ
 //!   của mặt nạ liên tục khi `σ >= SIGMA_IDENTITY_PX`, ngược lại là mặt nạ khử răng cưa `clamp(0,5 − sdf)`
 //!   (bóng sắc, mã hoá `σ = 0`).
@@ -55,10 +57,19 @@ pub(super) const SHADOW_FLOATS: usize = 24;
 pub(super) const BYTES_PER_SHADOW: usize = SHADOW_FLOATS * 4;
 /// Tầm của bóng ngoài quanh hình bóng: `⌈3σ⌉` (ADR 0019 QĐ-12; `Φ(−3)` ≈ 0,34/255).
 const REACH_SIGMAS: f32 = 3.0;
-/// Phần "xa" (px) của trần `|spread|` (xem [`spread_limit`]): 2²⁰. Lớn hơn hẳn mọi đích (cạnh texture
-/// `<= 2^16`) cộng tầm Gaussian (σ `<= 64 dp × scale`), nhỏ đủ để toạ độ trong shader `f32` còn chính xác
-/// (ulp ở 2²¹ là 0,25 px, chỉ rơi vào vùng mặt nạ đã bão hoà).
-const SPREAD_FAR_PX: f32 = 1_048_576.0;
+/// Cận của toạ độ pixel: mọi tâm pixel của mọi đích có `|x|, |y| <= 2^16` (cạnh texture `<= 2^16`; cùng cận với
+/// `paint::PIXEL_BOUND`). Vùng `D = [−2^16, 2^16]²` là "mọi chỗ có thể vẽ" của [`plan_shadow`].
+const PIXEL_BOUND_PX: f64 = 65_536.0;
+/// Lề `m = 8σ + 2` px quanh vùng cần đúng: mặt nạ (Gaussian hay mặt nạ sắc `clamp(0,5 − sdf)`) tại điểm cách mép
+/// hình bóng/lỗ `>= m` đã bão hoà (`Φ(−8)` ≈ 6·10⁻¹⁶; `Φ` của shader bão hoà từ `|z| = 5`).
+const MARGIN_SIGMAS: f64 = 8.0;
+/// Phần hằng (px) của lề `m`.
+const MARGIN_PX: f64 = 2.0;
+/// Khoảng tối thiểu (px) từ vùng cần đúng tới mép cắt của hình bóng/lỗ (và tới mép hình bóng/lỗ phủ kín).
+const FAR_MIN_PX: f64 = 64.0;
+/// Khoảng tối đa (px) từ vùng cần đúng tới mép cắt: 2²⁰. Cắt đúng chính xác khi bán kính `<= FAR_MAX_PX / 2`
+/// (xem [`plan_shadow`]); toạ độ đã mã hoá `<= 2^16 + m + 2^20` nên `f32` của shader còn bước `<= 0,125` px.
+const FAR_MAX_PX: f64 = 1_048_576.0;
 
 /// Loại bóng.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,14 +111,47 @@ fn shape_px(rect: &RectPrimitive, scale: f32) -> [f32; 4] {
     ]
 }
 
-/// Quy `shadow` của `rect` về pixel vật lý (`scale` hữu hạn, dương) và áp ba điều kiện bỏ của ADR 0019 4.2
-/// trên tham số đã kẹp: (1) alpha không dương (NaN ⇒ bỏ); (2) bóng ngoài có hình bóng rỗng; (3) bóng sắc
-/// (`σ_px < SIGMA_IDENTITY_PX`) có `offset == 0` (dp) và `spread <= 0`. Kẹp (QĐ-9): spread (px) kẹp vào
-/// `[−trần, trần]` ([`spread_limit`]) TRƯỚC khi dựng hình bóng/lỗ, nên spread hữu hạn rất lớn (kể cả khi
-/// `spread × scale` hay `2 · spread` tràn `f32`) cho đúng ảnh của spread vừa đủ lớn: bóng ngoài phủ cả đích,
-/// lỗ của bóng trong rỗng (tô kín vùng trong viền), bóng trong spread âm phủ kín lỗ. Hình bóng/lỗ vẫn có toạ
-/// độ không hữu hạn (hình hay offset gần `f32::MAX` sau khi nhân scale) ⇒ bỏ, như hình rỗng. `None`: không
-/// vẽ, không đếm.
+/// Quy `shadow` của `rect` về pixel vật lý (`scale` hữu hạn, dương), áp điều kiện bỏ, rồi mã hoá hình bóng/lỗ
+/// cho `f32` của shader. `None`: không vẽ, không đếm.
+///
+/// # Cách tính
+/// Toàn bộ hình học trung gian tính bằng `f64`: hình `S` (đúng instance `f32` của hình, đổi sang `f64`), offset
+/// `d`, spread `s`, hình bóng `T` (ngoài) hoặc lỗ `H` (trong) và bán kính `ρ` (kẹp `[0, nửa cạnh ngắn]`). Mọi số
+/// vào là `f32` hữu hạn (offset/spread đã kẹp P-9) nhân `scale` hữu hạn, cộng vài lần: `|v| <= 4 · f32::MAX²`
+/// hữu hạn trong `f64`, nên không bước nào tràn và không cần kẹp spread trước. Sau đó so hình bóng/lỗ với
+/// VÙNG CẦN ĐÚNG `N = R ⊕ m` (`m = 8σ + 2` px, [`MARGIN_SIGMAS`]): `R = D = [−2^16, 2^16]²` (mọi tâm pixel của mọi
+/// đích, [`PIXEL_BOUND_PX`]) cho bóng ngoài, `R = (hộp của S ⊕ 1) ∩ D` (chỗ `K > 0`) cho bóng trong. Mặt nạ tại
+/// một điểm của `R` chỉ phụ thuộc hình bóng/lỗ trong `N`. Ba trường hợp (tính bằng `f64`):
+/// - **Ngoài**: hộp của `T`/`H` không giao `N` (hoặc rỗng): mặt nạ bằng 0 trên `R`.
+/// - **Phủ kín**: bốn góc của `N` nằm trong `T`/`H` (hình bo góc lồi): mặt nạ bằng 1 trên `R`. Mã hoá
+///   `N ⊕ 64` px, bán kính 0 (cùng mặt nạ trên `R`).
+/// - **Cắt**: còn lại. `T` nằm trong `C = N ⊕ G`, `G = clamp(2ρ, 64, 2^20)`: mã hoá `T` (đúng). Vượt `C`: mã
+///   hoá `T ∩ C`, bán kính `min(ρ, 2^19)`. Khi `ρ <= 2^19` (nên `G >= 2ρ`) hình cắt TRÙNG `T` trên `N` (số
+///   thực): góc mới chỉ ở trong dải rộng `ρ <= G` sát mép `C`, góc cũ bị bỏ thì nằm ngoài `C`; cạnh bị cắt dài
+///   `>= G >= 2ρ` nên bán kính không bị nửa cạnh ngắn kẹp lại. Khi `ρ > 2^19` và `T` vượt `C` (spread cỡ
+///   `> 2^19` px VÀ mép hình bóng đi qua vùng vẽ) ảnh là XẤP XỈ: instance `f32` không biểu diễn đúng được cung
+///   bán kính đó gần gốc (toạ độ tâm cung `> 2^19` px). Hình đã mã hoá khi đó CHỨA `T` trên `N` (bán kính nhỏ
+///   hơn): mặt nạ không nhỏ hơn mặt nạ đúng.
+///
+/// Miền an toàn (chứng minh): mọi toạ độ hình bóng/lỗ đã mã hoá nằm trong `C ⊂ D ⊕ (1 + m + 2^20)`, nên hữu hạn
+/// khi `2 · (2^16 + 1 + m + 2^20) <= f32::MAX`, tức σ px dưới khoảng `2^124`; lớn hơn ⇒ suy biến, bỏ.
+///
+/// # Bảng ngữ nghĩa (sau kẹp `BoxShadow::effective`; σ, `d`, `s`, `ρ` ở px)
+/// | Điều kiện | Kết quả |
+/// |---|---|
+/// | alpha `<= 0` hoặc NaN | bỏ (ADR 4.2 (1)) |
+/// | σ px `< SIGMA_IDENTITY_PX`, offset `= 0`, spread `<= 0` | bỏ (ADR 4.2 (3)) |
+/// | instance của hình (`rect × scale`, bán kính; viền với bóng trong) hoặc σ px không hữu hạn; σ px từ khoảng `2^124` | bỏ: suy biến |
+/// | ngoài: `T` rỗng (`w + 2s <= 0` hoặc `h + 2s <= 0`) | bỏ (ADR 4.2 (2)) |
+/// | ngoài: `T` Ngoài `N` (vd. offset cỡ `f32::MAX`) | bỏ: không thấy trên mọi đích (cùng kết quả với culling) |
+/// | ngoài: `T` Phủ kín (vd. spread `>= 2^17` px quanh hình gần gốc, cả khi offset cỡ `2^127`) | vẽ: màu `· (1 − M_S)` |
+/// | ngoài: `T` Cắt | vẽ: đúng trên `N`, trừ khi `ρ > 2^19` VÀ `T` vượt `C` (xấp xỉ) |
+/// | trong: `S ⊕ 1` không giao `D` | bỏ: không thấy (cùng kết quả với culling) |
+/// | trong: `H` rỗng (spread `> nửa cạnh ngắn`) hoặc Ngoài `N` (vd. offset cỡ `f32::MAX`) | vẽ: lỗ rỗng, màu `· K` |
+/// | trong: `H` Phủ kín (vd. spread âm rất lớn) | vẽ (đếm), ảnh trong suốt |
+/// | trong: `H` Cắt | vẽ như bóng ngoài Cắt |
+///
+/// σ (blur), `w`/`h` và `scale` chỉ vào bảng qua `m`, `T`/`H` và điều kiện suy biến; mọi tổ hợp khác được vẽ.
 pub(super) fn plan_shadow(
     rect: &RectPrimitive,
     shadow: &BoxShadow,
@@ -126,52 +170,175 @@ pub(super) fn plan_shadow(
     }
     let shape = shape_px(rect, scale);
     let r = rect.effective_corner_radius() * scale;
-    let (dx, dy) = (shadow.offset.x * scale, shadow.offset.y * scale);
-    // `max`/`min` (không `clamp`): trần NaN (toạ độ hình NaN) thì giữ nguyên `s`, không hoảng.
-    let limit = spread_limit(shape, dx, dy);
-    let s = (shadow.spread * scale).max(-limit).min(limit);
-    let [x, y, w, h] = shape;
-    let (target, radius) = match kind {
-        ShadowKind::Outer => ([x - s + dx, y - s + dy, w + 2.0 * s, h + 2.0 * s], r + s),
-        ShadowKind::Inner => ([x + s + dx, y + s + dy, w - 2.0 * s, h - 2.0 * s], r - s),
+    let border = match kind {
+        ShadowKind::Outer => 0.0,
+        ShadowKind::Inner => rect.effective_border_width() * scale,
     };
-    if !target.iter().all(|v| v.is_finite()) {
+    // Suy biến: instance của chính hình hoặc σ không hữu hạn sau khi nhân scale.
+    if !(shape.iter().all(|v| v.is_finite()) && r.is_finite() && border.is_finite()) {
         return None;
     }
-    if kind == ShadowKind::Outer && (target[2] <= 0.0 || target[3] <= 0.0) {
+    if !sigma.is_finite() {
         return None;
     }
-    let half_short = (target[2].min(target[3]) * 0.5).max(0.0);
+    let sigma = if sharp { 0.0 } else { sigma };
+    let k = f64::from(scale);
+    let [x, y, w, h] = shape.map(f64::from);
+    let d = [
+        f64::from(shadow.offset.x) * k,
+        f64::from(shadow.offset.y) * k,
+    ];
+    let s = f64::from(shadow.spread) * k;
+    let r64 = f64::from(r);
+    let (raw, radius) = match kind {
+        ShadowKind::Outer => (
+            [
+                x - s + d[0],
+                y - s + d[1],
+                x + w + s + d[0],
+                y + h + s + d[1],
+            ],
+            r64 + s,
+        ),
+        ShadowKind::Inner => (
+            [
+                x + s + d[0],
+                y + s + d[1],
+                x + w - s + d[0],
+                y + h - s + d[1],
+            ],
+            r64 - s,
+        ),
+    };
+    if kind == ShadowKind::Outer && is_empty(raw) {
+        return None;
+    }
+    let half_short = (0.5 * (raw[2] - raw[0]).min(raw[3] - raw[1])).max(0.0);
+    let radius = radius.max(0.0).min(half_short);
+    let drawable = [
+        -PIXEL_BOUND_PX,
+        -PIXEL_BOUND_PX,
+        PIXEL_BOUND_PX,
+        PIXEL_BOUND_PX,
+    ];
+    let area = match kind {
+        ShadowKind::Outer => drawable,
+        ShadowKind::Inner => intersect(
+            outset([x, y, x + w, y + h], f64::from(RECT_AA_PX)),
+            drawable,
+        ),
+    };
+    if is_empty(area) {
+        return None;
+    }
+    let margin = MARGIN_SIGMAS * f64::from(sigma) + MARGIN_PX;
+    if 2.0 * (PIXEL_BOUND_PX + f64::from(RECT_AA_PX) + margin + FAR_MAX_PX) > f64::from(f32::MAX) {
+        return None;
+    }
+    let near = outset(area, margin);
+    let (target, target_radius) = match (fit(raw, radius, near), kind) {
+        (Fit::Outside, ShadowKind::Outer) => return None,
+        (Fit::Outside, ShadowKind::Inner) => ([0.0; 4], 0.0),
+        (Fit::Covers, _) => (as_rect(outset(near, FAR_MIN_PX)), 0.0),
+        (Fit::Crosses, _) => {
+            let far = (2.0 * radius).clamp(FAR_MIN_PX, FAR_MAX_PX);
+            let cut = intersect(raw, outset(near, far));
+            // Không bị cắt: hình bóng/lỗ giữ nguyên (đã nằm trong `C`), bán kính giữ nguyên. Bị cắt: bán kính
+            // `<= G / 2` (đúng chính xác khi `ρ <= 2^19`, xấp xỉ khi lớn hơn).
+            let rho = if cut == raw {
+                radius
+            } else {
+                let cut_half = 0.5 * (cut[2] - cut[0]).min(cut[3] - cut[1]);
+                radius.min(0.5 * FAR_MAX_PX).min(cut_half)
+            };
+            let rect = as_rect(cut);
+            // Kẹp lại sau làm tròn `f32` để bán kính không vượt nửa cạnh đã mã hoá.
+            let rho = (rho as f32).min(0.5 * rect[2]).min(0.5 * rect[3]);
+            (rect, rho)
+        }
+    };
     let [cr, cg, cb, ca] = linear_rgba(shadow.color);
     Some(ShadowGeometry {
         kind,
         shape,
         shape_radius: r,
-        border: match kind {
-            ShadowKind::Outer => 0.0,
-            ShadowKind::Inner => rect.effective_border_width() * scale,
-        },
+        border,
         target,
-        target_radius: radius.max(0.0).min(half_short),
-        sigma: if sharp { 0.0 } else { sigma },
+        target_radius,
+        sigma,
         color: [cr * ca, cg * ca, cb * ca, ca],
     })
 }
 
-/// Trần của `|spread|` (px) cho hình `shape` (px) và offset `(dx, dy)` (px): [`SPREAD_FAR_PX`] cộng
-/// `|x| + |y| + rộng + cao + |dx| + |dy|`, tức cộng một chặn trên của khoảng cách từ mọi điểm của hình dịch
-/// offset tới gốc đích. Hình bóng ngoài là mọi điểm cách hình dịch offset không quá `s` (nới `s` mỗi cạnh, bán
-/// kính `r + s`), lỗ của bóng trong là mọi điểm cách hình dịch offset không quá `−s` khi `s < 0`. Nên với
-/// `|s| >=` trần và đích cạnh `<= 2^16` px:
-/// - `s >=` trần: hình bóng ngoài chứa cả đích với lề `>= 2^20 − 2^17` px (mặt nạ bão hoà ở 1); lỗ của bóng
-///   trong rỗng (`s > rộng / 2`), vị trí lỗ không dùng tới;
-/// - `s <= −`trần: hình bóng ngoài rỗng (bỏ); lỗ chứa cả hình với lề `>= 2^20` px (mặt nạ bão hoà ở 1).
-///
-/// Mọi `s` vượt trần cho cùng ảnh với `s` bằng trần: kẹp không đổi ảnh, chỉ giữ hình học hữu hạn và đủ nhỏ
-/// cho `f32` của shader.
-fn spread_limit(shape: [f32; 4], dx: f32, dy: f32) -> f32 {
-    let [x, y, w, h] = shape;
-    SPREAD_FAR_PX + x.abs() + y.abs() + w + h + dx.abs() + dy.abs()
+/// Vị trí của hình bóng/lỗ so với vùng cần đúng (xem [`plan_shadow`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fit {
+    /// Hộp của hình không giao vùng (hoặc hình rỗng): mặt nạ 0 trên vùng.
+    Outside,
+    /// Hình chứa cả vùng: mặt nạ 1 trên vùng.
+    Covers,
+    /// Mép hình đi qua vùng.
+    Crosses,
+}
+
+/// Hộp `[x0, y0, x1, y1]` (`f64`) rỗng (cả khi có NaN).
+fn is_empty(b: [f64; 4]) -> bool {
+    !(b[0] < b[2] && b[1] < b[3])
+}
+
+/// Giao hai hộp `[x0, y0, x1, y1]`.
+fn intersect(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [
+        a[0].max(b[0]),
+        a[1].max(b[1]),
+        a[2].min(b[2]),
+        a[3].min(b[3]),
+    ]
+}
+
+/// Hộp nới `by` mỗi phía.
+fn outset(b: [f64; 4], by: f64) -> [f64; 4] {
+    [b[0] - by, b[1] - by, b[2] + by, b[3] + by]
+}
+
+/// Hộp `[x0, y0, x1, y1]` thành `[x, y, rộng, cao]` `f32`.
+fn as_rect(b: [f64; 4]) -> [f32; 4] {
+    [
+        b[0] as f32,
+        b[1] as f32,
+        (b[2] - b[0]) as f32,
+        (b[3] - b[1]) as f32,
+    ]
+}
+
+/// Điểm `(px, py)` nằm trong hình bo góc hộp `b`, bán kính `radius` (`<=` nửa cạnh ngắn): khoảng cách có dấu
+/// `<= 0`, cùng công thức `rounded_box_distance` của `rect.wgsl`, bằng `f64`.
+fn rounded_contains(b: [f64; 4], radius: f64, px: f64, py: f64) -> bool {
+    let (hx, hy) = (0.5 * (b[2] - b[0]), 0.5 * (b[3] - b[1]));
+    let qx = (px - (b[0] + hx)).abs() - hx + radius;
+    let qy = (py - (b[1] + hy)).abs() - hy + radius;
+    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius <= 0.0
+}
+
+/// Phân loại hình bóng/lỗ `b` (bán kính `radius`) so với vùng `near`.
+fn fit(b: [f64; 4], radius: f64, near: [f64; 4]) -> Fit {
+    if is_empty(intersect(b, near)) {
+        return Fit::Outside;
+    }
+    let corners = [
+        (near[0], near[1]),
+        (near[2], near[1]),
+        (near[0], near[3]),
+        (near[2], near[3]),
+    ];
+    if corners
+        .iter()
+        .all(|&(px, py)| rounded_contains(b, radius, px, py))
+    {
+        Fit::Covers
+    } else {
+        Fit::Crosses
+    }
 }
 
 /// Tầm (px) của Gaussian quanh hình bóng: 0 cho bóng sắc, `⌈3σ⌉` cho bóng mờ.

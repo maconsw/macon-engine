@@ -196,20 +196,75 @@ fn skip_conditions_follow_the_adr() {
     let mut raw = soft;
     raw.sigma = f32::NAN;
     assert!(plan(raw, ShadowKind::Outer).is_none());
-    // Spread khổng lồ được kẹp (không bỏ, xem `huge_spread_is_clamped_to_the_saturated_geometry`); offset
-    // khổng lồ làm toạ độ không hữu hạn sau khi nhân ⇒ bỏ, không NaN trong instance.
+    // Spread khổng lồ: hình bóng phủ kín, vẽ (xem `huge_spread_is_clamped_to_the_saturated_geometry`). Offset
+    // `f32::MAX` ở scale 1,5 (tràn `f32` khi nhân): bóng ngoài nằm ngoài mọi đích ⇒ bỏ (không thấy, như culling);
+    // bóng trong có lỗ dời ra xa ⇒ VẼ, lỗ rỗng (tô kín vùng trong viền), không bỏ (Codex shadow-r2 #1).
     let huge = BoxShadow::new(origin, 1.0, BLACK_HALF).with_spread(f32::MAX);
     assert!(plan(huge, ShadowKind::Outer).is_some());
     let far = BoxShadow::new(Point::new(f32::MAX, 0.0), 1.0, BLACK_HALF);
     assert!(plan(far, ShadowKind::Outer).is_none());
-    assert!(plan(far, ShadowKind::Inner).is_none());
+    let inner = plan(far, ShadowKind::Inner).expect("lỗ dời xa: vẽ, không bỏ");
+    assert_eq!((inner.target, inner.target_radius), ([0.0; 4], 0.0));
 }
 
-/// Codex shadow-r1 #2: spread hữu hạn rất lớn (kể cả khi `spread × scale` hay `2 · spread` tràn `f32`) được
-/// kẹp về trần `spread_limit` TRƯỚC khi dựng hình học: mọi spread vượt trần cho đúng một hình học hữu hạn (nên
-/// cùng instance, cùng ảnh); mô hình `f32` của shader cho bóng ngoài phủ kín (màu bóng ngoài hình), lỗ bóng
-/// trong rỗng (màu bóng trong vùng hình), bóng trong spread âm lớn trong suốt, đúng như spread lớn bình thường.
-/// Bỏ kẹp (đột biến) ⇒ `f32::MAX / 2` ở scale 2 tràn thành vô cực và bị bỏ: test đỏ.
+/// Codex shadow-r2 #1, đúng hai ca của review. (a) Hình 40 × 30 dp ở (10, 10), scale 1, `offset.x = 2^127`,
+/// `spread = f32::MAX`: hình bóng (tính bằng `f64`) gần như đĩa bán kính `f32::MAX` chứa cả vùng vẽ ⇒ vẽ, mặt nạ 1:
+/// màu bóng ở mọi pixel ngoài hình, 0 trong hình. (b) Scale 1,5, `offset.x = f32::MAX` (hữu hạn; tràn `f32` khi
+/// nhân): lỗ của bóng trong dời ra xa ⇒ vẽ, tô kín vùng trong viền. Mô hình `f32` của shader đọc byte instance.
+/// Đột biến (tính hình học bằng `f32` như trước) ⇒ cả hai trả `None`: test đỏ.
+#[test]
+fn codex_r2_extreme_offsets_draw_the_saturated_shadow() {
+    let color = Color::new(0.2, 0.4, 0.6, 0.5);
+    let tint = linear_rgba(color);
+    let tint = [
+        tint[0] * tint[3],
+        tint[1] * tint[3],
+        tint[2] * tint[3],
+        tint[3],
+    ];
+    let rect = rect_dp(10.0, 10.0, 40.0, 30.0).rounded(6.0);
+    let check = |g: &ShadowGeometry, scale: f32, label: &str| {
+        let inst = decoded(&shadow_instance(g, [0.0; 4], (256, 256)));
+        // Pixel xa mép hình (ngoài, trong) và hai pixel ở rìa vùng vẽ `D`.
+        let lo = 10.0 * scale;
+        let (x1, y1) = (50.0 * scale, 40.0 * scale);
+        let points = [
+            ([lo - 6.5, lo - 6.5], false),
+            ([x1 + 40.5, 0.5], false),
+            ([-65_000.5, 65_000.5], false),
+            ([65_535.5, -65_535.5], false),
+            ([0.5 * (lo + x1), 0.5 * (lo + y1)], true),
+        ];
+        for (p, inside) in points {
+            let got = model::fragment(&inst, p, SEGMENTS);
+            let want = match (g.kind, inside) {
+                (ShadowKind::Outer, false) | (ShadowKind::Inner, true) => tint,
+                _ => [0.0; 4],
+            };
+            for c in 0..4 {
+                let diff = (got[c] - want[c]).abs() * 255.0;
+                assert!(
+                    diff <= 1.0,
+                    "{label}: pixel {p:?} kênh {c}: {got:?} ≠ {want:?}"
+                );
+            }
+        }
+    };
+    let a = BoxShadow::new(Point::new(2.0_f32.powi(127), 0.0), 1.0, color).with_spread(f32::MAX);
+    assert_eq!(judge(&rect, &a, ShadowKind::Outer, 1.0).0, Verdict::Draw);
+    let g = plan_shadow(&rect, &a, ShadowKind::Outer, 1.0).expect("(a) phủ kín: phải vẽ");
+    check(&g, 1.0, "(a) bóng ngoài offset 2^127 spread f32::MAX");
+    let b = BoxShadow::new(Point::new(f32::MAX, 0.0), 1.0, color);
+    assert_eq!(judge(&rect, &b, ShadowKind::Inner, 1.5).0, Verdict::Draw);
+    let g = plan_shadow(&rect, &b, ShadowKind::Inner, 1.5).expect("(b) lỗ dời xa: phải vẽ");
+    check(&g, 1.5, "(b) bóng trong offset f32::MAX scale 1,5");
+}
+
+/// Codex shadow-r1 #2: spread hữu hạn rất lớn (kể cả khi `spread × scale` hay `2 · spread` tràn `f32`) cho
+/// đúng một hình học hữu hạn (nên cùng instance, cùng ảnh): bóng ngoài phủ kín và bóng trong spread âm phủ kín
+/// mã hoá cùng một hộp phủ kín, lỗ rỗng mã hoá lỗ rỗng; mô hình `f32` của shader cho bóng ngoài phủ kín (màu bóng
+/// ngoài hình), lỗ bóng trong rỗng (màu bóng trong vùng hình), bóng trong spread âm lớn trong suốt, đúng như
+/// spread lớn bình thường. Đột biến (tính bằng `f32`) ⇒ `f32::MAX / 2` ở scale 2 tràn và bị bỏ: test đỏ.
 #[test]
 fn huge_spread_is_clamped_to_the_saturated_geometry() {
     let color = Color::new(0.2, 0.4, 0.6, 0.5);
@@ -219,26 +274,24 @@ fn huge_spread_is_clamped_to_the_saturated_geometry() {
         // Hình hẹp (rộng 1 dp), bo góc tối đa.
         (rect_dp(20.0, 8.0, 1.0, 30.0).rounded(0.5), 1.5),
     ] {
-        let shape = shape_px(&rect, scale);
         let at = |spread: f32, kind| {
             let s = BoxShadow::new(Point::new(3.0, -2.0), 4.0, color).with_spread(spread);
             plan_shadow(&rect, &s, kind, scale)
         };
-        let limit = spread_limit(shape, 3.0 * scale, -2.0 * scale);
         for kind in [ShadowKind::Outer, ShadowKind::Inner] {
-            // Mọi spread vượt trần: cùng hình học, hữu hạn.
-            let clamped = at(f32::MAX, kind).expect("spread lớn được kẹp, không bỏ");
+            // Mọi spread đủ lớn để phủ kín (hay làm lỗ rỗng): cùng hình học, hữu hạn.
+            let clamped = at(f32::MAX, kind).expect("spread lớn: vẽ, không bỏ");
             assert!(clamped.target.iter().all(|v| v.is_finite()), "{clamped:?}");
-            for spread in [1e30, f32::MAX / 2.0, 2.0 * limit / scale] {
+            for spread in [1e30, f32::MAX / 2.0, 1e7] {
                 assert_eq!(
                     at(spread, kind),
                     Some(clamped),
                     "{kind:?} spread {spread} scale {scale}"
                 );
             }
-            // Spread âm vượt trần: bóng ngoài rỗng (bỏ, như spread âm thường), bóng trong cùng một hình học.
+            // Spread âm rất lớn: bóng ngoài rỗng (bỏ, như spread âm thường), bóng trong cùng một hình học.
             let negative = at(-f32::MAX, kind);
-            for spread in [-1e30, -f32::MAX / 2.0] {
+            for spread in [-1e30, -f32::MAX / 2.0, -1e7] {
                 assert_eq!(
                     at(spread, kind),
                     negative,
@@ -327,11 +380,10 @@ fn geometry_uses_scaled_spread_offset_and_radius() {
             .target_radius,
         0.0
     );
-    // Lỗ rỗng: bán kính 0, cạnh âm giữ nguyên (shader coi là rỗng).
+    // Lỗ rỗng: mã hoá lỗ rỗng chuẩn (rộng, cao 0; shader coi là rỗng), bán kính 0.
     let gone = BoxShadow::new(Point::new(0.0, 0.0), 1.0, BLACK_HALF).with_spread(25.0);
     let hole = plan_shadow(&rect, &gone, ShadowKind::Inner, 1.0).expect("vẽ");
-    assert!(hole.target[2] < 0.0 && hole.target[3] < 0.0);
-    assert_eq!(hole.target_radius, 0.0);
+    assert_eq!((hole.target, hole.target_radius), ([0.0; 4], 0.0));
 }
 
 /// Bố cục instance theo byte (96 B, little-endian) cho một bóng ngoài và một bóng trong biết trước.
@@ -934,4 +986,539 @@ fn f64_model_matches_the_cpu_reference_on_random_cases() {
     eprintln!(
         "MEASURED f64 vs CPU-REF: {cases} ca (từ chối {refused}), bo góc {worst_round:.3}/255, sắc {worst_sharp:.3}/255"
     );
+}
+
+// ------------------------------------------------------------------------------------------ mô hình f64 độc lập
+
+/// Cận `|x|, |y|` của mọi tâm pixel của mọi đích (cạnh texture `<= 2^16`), viết lại ở đây cho mô hình độc lập.
+const DRAWABLE_BOUND: f64 = 65_536.0;
+/// Bán kính lớn nhất mà hình học đã mã hoá còn đúng chính xác (bảng ngữ nghĩa của `plan_shadow`): ngoài đó,
+/// khi hình bóng vượt vùng cắt, ảnh là xấp xỉ có công bố nên mô hình không so giá trị (chỉ so phân loại).
+const EXACT_RADIUS_PX: f64 = 524_288.0;
+
+/// Kết luận của mô hình `f64` độc lập ([`judge`]) về một bóng.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    /// Phải bỏ (`plan_shadow` trả `None`), kèm lý do.
+    Skip(&'static str),
+    /// Phải vẽ (`plan_shadow` trả `Some`).
+    Draw,
+    /// Dải ranh giới giữa "chắc thấy" và "chắc không thấy": được cả hai.
+    Either,
+}
+
+/// Hình học thật của một bóng (pixel vật lý, `f64`) theo ngữ nghĩa công bố: hộp `[x0, y0, x1, y1]`.
+#[derive(Debug, Clone, Copy)]
+struct Truth {
+    kind: ShadowKind,
+    /// Hình `S`: instance `f32` của hình (`rect × scale`), đổi sang `f64`.
+    shape: [f64; 4],
+    shape_radius: f64,
+    /// Viền px (bóng trong), 0 với bóng ngoài.
+    border: f64,
+    /// Hình bóng `T` hoặc lỗ `H` (có thể rỗng).
+    target: [f64; 4],
+    target_radius: f64,
+    /// σ px; 0 ⇒ bóng sắc.
+    sigma: f64,
+    /// Màu tuyến tính premultiplied (tham chiếu CPU).
+    color: [f64; 4],
+}
+
+/// Khoảng cách có dấu tới hình bo góc hộp `b`, bán kính `radius`, tại `p` (công thức `rounded_box_distance`
+/// của `rect.wgsl`, bằng `f64`).
+fn signed_distance(b: [f64; 4], radius: f64, p: [f64; 2]) -> f64 {
+    let half = [0.5 * (b[2] - b[0]), 0.5 * (b[3] - b[1])];
+    let qx = (p[0] - (b[0] + half[0])).abs() - half[0] + radius;
+    let qy = (p[1] - (b[1] + half[1])).abs() - half[1] + radius;
+    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius
+}
+
+/// Khoảng cách theo trục (lớn nhất của hai trục) từ hộp `b` tới vùng vẽ `[−2^16, 2^16]²`; 0 nếu giao.
+fn gap_to_drawable(b: [f64; 4]) -> f64 {
+    let axis = |lo: f64, hi: f64| (lo - DRAWABLE_BOUND).max(-DRAWABLE_BOUND - hi).max(0.0);
+    axis(b[0], b[2]).max(axis(b[1], b[3]))
+}
+
+/// Mô hình `f64` độc lập (không gọi mã của `plan_shadow`): kẹp lại tham số như công bố (P-9), dựng hình học
+/// thật bằng `f64` và kết luận bóng phải bỏ, phải vẽ hay ở dải ranh giới. Phải bỏ: alpha, ADR 4.2 (3), hình
+/// suy biến (instance `f32` của hình hay σ px không hữu hạn), hình bóng ngoài rỗng, hình bóng ngoài cách mọi
+/// đích quá `8σ + 3` px (mặt nạ `<= Φ(−8)`), bóng trong của hình cách mọi đích quá 2 px. Phải vẽ: hình bóng
+/// ngoài cách vùng vẽ `<= 3σ` (tầm của QĐ-12), bóng trong của hình giao vùng vẽ. Mọi thứ khác (phủ kín, lỗ
+/// rỗng, lỗ dời xa, offset/spread cỡ `f32::MAX`) KHÔNG phải lý do bỏ.
+fn judge(
+    rect: &RectPrimitive,
+    shadow: &BoxShadow,
+    kind: ShadowKind,
+    scale: f32,
+) -> (Verdict, Option<Truth>) {
+    let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+    let (ox, oy, spread) = (
+        finite(shadow.offset.x),
+        finite(shadow.offset.y),
+        finite(shadow.spread),
+    );
+    let sigma_dp = if shadow.sigma >= 0.0 {
+        shadow
+            .sigma
+            .min(crate::graphics::effect::MAX_EFFECT_SIGMA_DP)
+    } else {
+        0.0
+    };
+    if !(shadow.color.a > 0.0) {
+        return (Verdict::Skip("alpha"), None);
+    }
+    let sigma_px = sigma_dp * scale;
+    let sharp = sigma_px < crate::graphics::effect::SIGMA_IDENTITY_PX;
+    if sharp && ox == 0.0 && oy == 0.0 && spread <= 0.0 {
+        return (Verdict::Skip("bóng sắc không dịch, spread <= 0"), None);
+    }
+    let r = &rect.rect;
+    let instance = [
+        r.origin.x * scale,
+        r.origin.y * scale,
+        r.size.width.max(0.0) * scale,
+        r.size.height.max(0.0) * scale,
+    ];
+    let radius = rect.effective_corner_radius() * scale;
+    let border = match kind {
+        ShadowKind::Outer => 0.0,
+        ShadowKind::Inner => rect.effective_border_width() * scale,
+    };
+    if !(instance.iter().all(|v| v.is_finite())
+        && radius.is_finite()
+        && border.is_finite()
+        && sigma_px.is_finite())
+    {
+        return (Verdict::Skip("hình suy biến"), None);
+    }
+    let k = f64::from(scale);
+    let [x, y, w, h] = instance.map(f64::from);
+    let (dx, dy, s) = (f64::from(ox) * k, f64::from(oy) * k, f64::from(spread) * k);
+    // Bóng ngoài: hình dịch `d`, nới `s`; bóng trong: hình co `s`, dịch `d`.
+    let grow = match kind {
+        ShadowKind::Outer => s,
+        ShadowKind::Inner => -s,
+    };
+    let target = [
+        x - grow + dx,
+        y - grow + dy,
+        x + w + grow + dx,
+        y + h + grow + dy,
+    ];
+    let empty = !(target[0] < target[2] && target[1] < target[3]);
+    let half_short = if empty {
+        0.0
+    } else {
+        0.5 * (target[2] - target[0]).min(target[3] - target[1])
+    };
+    let truth = Truth {
+        kind,
+        shape: [x, y, x + w, y + h],
+        shape_radius: f64::from(radius),
+        border: f64::from(border),
+        target,
+        target_radius: (f64::from(radius) + grow).max(0.0).min(half_short),
+        sigma: if sharp { 0.0 } else { f64::from(sigma_px) },
+        color: premultiplied_linear(shadow.color).expect("màu hợp lệ"),
+    };
+    let sigma = truth.sigma;
+    let verdict = match kind {
+        ShadowKind::Outer if empty => Verdict::Skip("hình bóng rỗng"),
+        ShadowKind::Outer => {
+            let gap = gap_to_drawable(target);
+            if gap > 8.0 * sigma + 3.0 {
+                Verdict::Skip("hình bóng ngoài mọi đích")
+            } else if gap <= 3.0 * sigma {
+                Verdict::Draw
+            } else {
+                Verdict::Either
+            }
+        }
+        ShadowKind::Inner => {
+            let gap = gap_to_drawable(truth.shape);
+            if gap > 2.0 {
+                Verdict::Skip("hình ngoài mọi đích")
+            } else if gap <= 0.0 {
+                Verdict::Draw
+            } else {
+                Verdict::Either
+            }
+        }
+    };
+    (verdict, Some(truth))
+}
+
+/// Cách mô hình biết giá trị kỳ vọng ở một pixel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Probe {
+    /// Mặt nạ bão hoà ở 1 (pixel sâu trong hình bóng/lỗ `>= 6σ + 1` px, tính được ở mọi độ lớn toạ độ).
+    Full,
+    /// Mặt nạ bão hoà ở 0.
+    Empty,
+    /// Toạ độ vừa phải (`<= 10^7`): mô hình `f64` của thuật toán trên hình học thật.
+    Exact,
+}
+
+/// Giá trị premultiplied kỳ vọng của bóng thật `t` tại tâm pixel `p`, hoặc `None` khi `f64` không đủ chính xác
+/// để biết (toạ độ rất lớn, pixel nằm trong dải chuyển) hay ca thuộc vùng xấp xỉ có công bố.
+fn expected_at(t: &Truth, p: [f64; 2]) -> Option<([f64; 4], Probe)> {
+    let scale_of = |b: &[f64; 4], r: f64| {
+        b.iter()
+            .fold(p[0].abs().max(p[1].abs()).max(r), |m, v| m.max(v.abs()))
+    };
+    let ramp = |v: f64| (0.5 - v).clamp(0.0, 1.0);
+    // Hệ số của hình: ngoài `1 − M_S`, trong `K` (độ phủ bên trong viền).
+    let edge = signed_distance(t.shape, t.shape_radius, p) + t.border;
+    let err = scale_of(&t.shape, t.shape_radius.max(t.border)) * 1e-14;
+    if err > 1e-7 && (-0.5 - err..=0.5 + err).contains(&edge) {
+        return None;
+    }
+    let k = ramp(edge);
+    let clip = match t.kind {
+        ShadowKind::Outer => 1.0 - k,
+        ShadowKind::Inner => k,
+    };
+    let b = t.target;
+    let (mask, probe) = if !(b[0] < b[2] && b[1] < b[3]) {
+        (0.0, Probe::Empty)
+    } else {
+        let d = signed_distance(b, t.target_radius, p);
+        let err = scale_of(&b, t.target_radius) * 1e-14;
+        let reach = if t.sigma > 0.0 {
+            6.0 * t.sigma + 1.0
+        } else {
+            0.5
+        };
+        // Vùng xấp xỉ (`ρ > 2^19` px, hình bị cắt): hình đã mã hoá CHỨA hình thật trên vùng vẽ (bán kính nhỏ
+        // hơn), nên chỉ "bão hoà ở 1" còn chắc chắn.
+        let approximate = t.target_radius > EXACT_RADIUS_PX;
+        if d <= -(reach + err) {
+            (1.0, Probe::Full)
+        } else if d >= reach + err && !approximate {
+            (0.0, Probe::Empty)
+        } else if err <= 1e-7 && !approximate {
+            let m = if t.sigma == 0.0 {
+                ramp(d)
+            } else {
+                let half = [0.5 * (b[2] - b[0]), 0.5 * (b[3] - b[1])];
+                model::blur(
+                    p[0] - (b[0] + half[0]),
+                    p[1] - (b[1] + half[1]),
+                    half[0],
+                    half[1],
+                    t.target_radius,
+                    t.sigma,
+                    SEGMENTS,
+                )
+                .clamp(0.0, 1.0)
+            };
+            (m, Probe::Exact)
+        } else {
+            return None;
+        }
+    };
+    let cover = match t.kind {
+        ShadowKind::Outer => mask * clip,
+        ShadowKind::Inner => (1.0 - mask) * clip,
+    };
+    Some((t.color.map(|c| c * cover), probe))
+}
+
+/// Số `f32` có dấu, độ lớn log-đều trong `[10⁻⁶, f32::MAX]`.
+fn signed_log(rng: &mut Rng) -> f32 {
+    let m = rng
+        .log_range(1e-6, f64::from(f32::MAX))
+        .min(f64::from(f32::MAX)) as f32;
+    if rng.below(2) == 0 { m } else { -m }
+}
+
+/// Số có dấu, độ lớn log-đều trong `[lo, hi]`.
+fn signed_log_in(rng: &mut Rng, lo: f64, hi: f64) -> f32 {
+    let m = rng.log_range(lo, hi) as f32;
+    if rng.below(2) == 0 { m } else { -m }
+}
+
+/// Ca cực trị theo bốn tầng (`rng.below(8)`):
+/// - 0..=3 (một nửa, đúng yêu cầu Codex shadow-r2): offset, spread, σ, rộng, cao log-đều `[10⁻⁶, f32::MAX]` cả
+///   dấu (σ âm kẹp về 0, rộng/cao âm là 0); vị trí hình mỗi toạ độ nửa gần gốc, nửa log-đều.
+/// - 4 "thẳng mép": hình vừa phải gần gốc, spread `±10^0..10^6` dp, offset `±spread + u` (`|u| <= 300` dp) trên
+///   một hay hai trục, để mép hình bóng/lỗ rơi gần mép hình còn phần kia rất xa.
+/// - 5 tham số vừa: hình vừa phải gần gốc, offset và spread log-đều `[10⁻⁶, 10^4]` cả dấu.
+/// - 6..=7 "dải rộng": hình rộng (hoặc cao) log-đều `[1,5·10^5, 4·10^6]` dp vắt qua gốc, cạnh kia và bán kính vừa
+///   phải, offset và spread như tầng 5: hình bóng/lỗ vượt vùng cắt với bán kính nhỏ (ca CẮT CHÍNH XÁC).
+///
+/// σ luôn log-đều `[10⁻⁶, f32::MAX]` cả dấu (đa số bị kẹp 64 dp hoặc thành 0, phần còn lại trải mọi cỡ).
+fn extreme_case(rng: &mut Rng, case: usize) -> RandomCase {
+    let scale = [1.0_f32, 1.25, 1.5, 2.0][case % 4];
+    let place = |rng: &mut Rng| {
+        if rng.below(2) == 0 {
+            rng.range(-200.0, 800.0) as f32
+        } else {
+            signed_log(rng)
+        }
+    };
+    let near = |rng: &mut Rng| rng.range(-200.0, 800.0) as f32;
+    let size = |rng: &mut Rng| rng.range(0.0, 400.0) as f32;
+    let tier = rng.below(8);
+    let (x, y, w, h) = match tier {
+        0..=3 => (place(rng), place(rng), signed_log(rng), signed_log(rng)),
+        6 | 7 => {
+            let long = rng.log_range(1.5e5, 4e6);
+            let across = (-0.5 * long + rng.range(-300.0, 300.0)) as f32;
+            if rng.below(2) == 0 {
+                (across, near(rng), long as f32, size(rng))
+            } else {
+                (near(rng), across, size(rng), long as f32)
+            }
+        }
+        _ => (near(rng), near(rng), size(rng), size(rng)),
+    };
+    let short = 0.5 * w.max(0.0).min(h.max(0.0));
+    let radius = match rng.below(3) {
+        0 => 0.0,
+        1 => short,
+        _ => short * rng.unit() as f32,
+    };
+    let mut rect = rect_dp(x, y, w, h).rounded(radius);
+    if rng.below(4) == 0 {
+        rect = rect.bordered(rng.log_range(1e-6, 1e6) as f32, Color::BLACK);
+    }
+    let (offset, spread) = match tier {
+        0..=3 => (
+            Point::new(signed_log(rng), signed_log(rng)),
+            signed_log(rng),
+        ),
+        4 => {
+            let sign = |rng: &mut Rng| if rng.below(2) == 0 { 1.0 } else { -1.0 };
+            let s = sign(rng) * rng.log_range(1.0, 1e6);
+            let mut aligned = |rng: &mut Rng| (sign(rng) * s + rng.range(-300.0, 300.0)) as f32;
+            let dx = aligned(rng);
+            let dy = if rng.below(2) == 0 {
+                aligned(rng)
+            } else {
+                rng.range(-300.0, 300.0) as f32
+            };
+            (Point::new(dx, dy), s as f32)
+        }
+        _ => (
+            Point::new(signed_log_in(rng, 1e-6, 1e4), signed_log_in(rng, 1e-6, 1e4)),
+            signed_log_in(rng, 1e-6, 1e4),
+        ),
+    };
+    let shadow = BoxShadow::new(
+        offset,
+        signed_log(rng),
+        Color::new(
+            rng.unit() as f32,
+            rng.unit() as f32,
+            rng.unit() as f32,
+            rng.range(0.05, 1.0) as f32,
+        ),
+    )
+    .with_spread(spread);
+    let kind = if rng.below(2) == 0 {
+        ShadowKind::Outer
+    } else {
+        ShadowKind::Inner
+    };
+    RandomCase {
+        rect,
+        shadow,
+        scale,
+        kind,
+    }
+}
+
+/// Tâm pixel để so giá trị: hai pixel gần mép hình bóng/lỗ, hai gần mép hình (kẹp vào vùng vẽ, lệch
+/// `±(2σ + 3)` px), một gần gốc, một bất kỳ trong vùng vẽ.
+fn probe_points(rng: &mut Rng, t: &Truth) -> Vec<[f64; 2]> {
+    let pixel = |v: f64| v.clamp(-DRAWABLE_BOUND, DRAWABLE_BOUND - 1.0).floor() + 0.5;
+    let jitter = 2.0 * t.sigma + 3.0;
+    let mut out = Vec::new();
+    for b in [t.target, t.shape] {
+        for _ in 0..2 {
+            let along = |rng: &mut Rng, lo: f64, hi: f64| {
+                rng.range(lo.max(-DRAWABLE_BOUND), hi.min(DRAWABLE_BOUND))
+            };
+            let side = |rng: &mut Rng, lo: f64, hi: f64| if rng.below(2) == 0 { lo } else { hi };
+            let (x, y) = if rng.below(2) == 0 {
+                (side(rng, b[0], b[2]), along(rng, b[1], b[3]))
+            } else {
+                (along(rng, b[0], b[2]), side(rng, b[1], b[3]))
+            };
+            out.push([
+                pixel(x + rng.range(-jitter, jitter)),
+                pixel(y + rng.range(-jitter, jitter)),
+            ]);
+        }
+    }
+    out.push([
+        pixel(rng.range(-64.0, 600.0)),
+        pixel(rng.range(-64.0, 600.0)),
+    ]);
+    out.push([
+        pixel(rng.range(-DRAWABLE_BOUND, DRAWABLE_BOUND)),
+        pixel(rng.range(-DRAWABLE_BOUND, DRAWABLE_BOUND)),
+    ]);
+    out
+}
+
+/// Độ lớn toạ độ mà phép tính `f32` của shader thật sự dùng tại `p` cho hộp `b = [x, y, rộng, cao]` (bán kính
+/// `radius`): `|p|`, cộng `|x|, |rộng|` (hay `|y|, |cao|`) của trục nào `p` không nằm sâu trong dải của hộp theo
+/// trục đó. Sâu: `> 8σ + 2 + radius` cộng sai số `f32` của chính trục đó (`16 ulp` của toạ độ trục), nên số hạng
+/// của trục đã bão hoà cả trong `f32` và sai số của nó không tới đầu ra. Hình rất lớn (toạ độ cỡ `10^15`) mất
+/// độ chính xác `f32` ngay trong instance của chính nó (`rect.wgsl` vẽ hình cùng sai số): dung sai nới theo.
+fn relevant_scale(b: &[f32], radius: f32, sigma: f64, p: [f64; 2]) -> f64 {
+    let mut m = p[0].abs().max(p[1].abs());
+    for axis in 0..2 {
+        let (o, size) = (f64::from(b[axis]), f64::from(b[axis + 2]));
+        if size <= 0.0 {
+            continue;
+        }
+        let q = (p[axis] - (o + 0.5 * size)).abs() - 0.5 * size;
+        let own = 16.0 * f32_step(o.abs().max(size));
+        if q > -(8.0 * sigma + 2.0 + f64::from(radius) + own) {
+            m = m.max(o.abs()).max(size.abs());
+        }
+    }
+    m
+}
+
+/// Bước `f32` (ulp) ở độ lớn `m`.
+fn f32_step(m: f64) -> f64 {
+    if m < 1.0 {
+        2.0_f64.powi(-23)
+    } else {
+        2.0_f64.powi(m.log2().floor() as i32 - 23)
+    }
+}
+
+/// Codex shadow-r2 #1: 12.000 ca cực trị (một nửa: offset, spread, σ, rộng, cao log-đều `[10⁻⁶, f32::MAX]` cả
+/// dấu; nửa kia: ca thẳng mép, tham số vừa, dải rộng bị cắt; xem `extreme_case`; 4 scale; ngoài và trong), so
+/// `plan_shadow` với mô hình `f64` độc lập (`judge`): mô hình nói phải vẽ mà `plan_shadow` bỏ ⇒ lỗi ngay; nói phải bỏ mà vẽ ⇒ lỗi. Bóng được vẽ: instance
+/// (đọc lại từ byte) hữu hạn, hình bóng/lỗ trong miền an toàn công bố (`|toạ độ| <= 2^16 + 1 + 8σ + 2 + 2^20`),
+/// và ở 6 pixel mỗi ca mô hình `f32` của shader khớp giá trị kỳ vọng (`expected_at`: bão hoà 0/1 ở mọi độ lớn,
+/// mô hình `f64` của thuật toán trên hình học thật khi toạ độ vừa phải), dung sai `2/255 + 16 ulp_f32(M)` của độ
+/// phủ, `M` là toạ độ lớn nhất trên các trục quyết định khoảng cách tại pixel đó (`relevant_scale`). Seed cố định, số ca cố định (không vòng lặp không trần); lỗi in seed, số ca và lý do.
+/// Đột biến (tính hình học bằng `f32` như trước) ⇒ ca phải vẽ bị bỏ: test đỏ.
+#[test]
+fn extreme_parameters_are_drawn_unless_the_f64_model_says_invisible() {
+    const SEED: u64 = 0x5eed_0019_5ad0_0004;
+    const CASES: usize = 12_000;
+    let mut rng = Rng(SEED);
+    let mut skips: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    let (mut draw, mut either, mut drawn) = (0usize, 0usize, 0usize);
+    let (mut full, mut empty, mut exact, mut cut_exact, mut unknown) = (0usize, 0, 0, 0, 0);
+    let (mut worst, mut worst_tight, mut tight) = (0.0f64, 0.0f64, 0usize);
+    for case in 0..CASES {
+        let c = extreme_case(&mut rng, case);
+        let at = || {
+            format!(
+                "seed {SEED:#x} ca {case}: {:?} {:?} scale {} {:?}",
+                c.rect, c.shadow, c.scale, c.kind
+            )
+        };
+        let (verdict, truth) = judge(&c.rect, &c.shadow, c.kind, c.scale);
+        let plan = plan_shadow(&c.rect, &c.shadow, c.kind, c.scale);
+        match (verdict, &plan) {
+            (Verdict::Draw, None) => panic!("{}: mô hình f64 nói phải vẽ, plan_shadow bỏ", at()),
+            (Verdict::Skip(why), Some(g)) => {
+                panic!("{}: mô hình f64 nói bỏ ({why}), plan_shadow vẽ {g:?}", at())
+            }
+            (Verdict::Skip(why), None) => *skips.entry(why).or_default() += 1,
+            (Verdict::Draw, Some(_)) => draw += 1,
+            (Verdict::Either, _) => either += 1,
+        }
+        let Some(g) = plan else {
+            continue;
+        };
+        drawn += 1;
+        let truth = truth.expect("ca được vẽ có hình học thật");
+        let inst = decoded(&shadow_instance(&g, [0.0; 4], (1, 1)));
+        assert!(
+            inst.iter().all(|v| v.is_finite()),
+            "{}: instance không hữu hạn {inst:?}",
+            at()
+        );
+        let limit = DRAWABLE_BOUND + 1.0 + 8.0 * f64::from(g.sigma) + 2.0 + 1_048_576.0;
+        let [tx, ty, tw, th] = [inst[4], inst[5], inst[6], inst[7]].map(f64::from);
+        let positive = c.kind == ShadowKind::Inner || (tw > 0.0 && th > 0.0);
+        assert!(
+            tx.abs() <= limit
+                && ty.abs() <= limit
+                && (0.0..=2.0 * limit).contains(&tw)
+                && (0.0..=2.0 * limit).contains(&th)
+                && f64::from(inst[13]) <= limit
+                && positive,
+            "{}: hình bóng/lỗ ngoài miền an toàn (trần {limit}): {:?}",
+            at(),
+            &inst[4..8]
+        );
+        for p in probe_points(&mut rng, &truth) {
+            let Some((want, probe)) = expected_at(&truth, p) else {
+                unknown += 1;
+                continue;
+            };
+            match probe {
+                Probe::Full => full += 1,
+                Probe::Empty => empty += 1,
+                Probe::Exact => {
+                    exact += 1;
+                    let reach = 8.0 * truth.sigma + 3.0 + (2.0 * truth.target_radius).max(64.0);
+                    if truth
+                        .target
+                        .iter()
+                        .any(|v| v.abs() > DRAWABLE_BOUND + reach)
+                    {
+                        cut_exact += 1;
+                    }
+                }
+            }
+            let got = model::fragment(&inst, [p[0] as f32, p[1] as f32], SEGMENTS);
+            let scale = relevant_scale(&inst[0..4], inst[12], truth.sigma, p).max(relevant_scale(
+                &inst[4..8],
+                inst[13],
+                truth.sigma,
+                p,
+            ));
+            let tolerance = 2.0 + 255.0 * 16.0 * f32_step(scale);
+            let diff = got
+                .iter()
+                .zip(want)
+                .map(|(a, b)| (f64::from(*a) - b).abs())
+                .fold(0.0, f64::max)
+                * 255.0;
+            worst = worst.max(diff);
+            if tolerance <= 3.0 {
+                worst_tight = worst_tight.max(diff);
+                tight += 1;
+            }
+            assert!(
+                diff <= tolerance,
+                "{}: pixel {p:?} ({probe:?}): shader {got:?} kỳ vọng {want:?} lệch {diff}/255 > {tolerance}; \
+                 instance {g:?}; thật {truth:?}",
+                at()
+            );
+        }
+    }
+    eprintln!(
+        "MEASURED extreme: {CASES} ca, phải vẽ {draw}, ranh giới {either}, bỏ {skips:?}, đã vẽ {drawn}; pixel: \
+         bão hoà 1 {full}, bão hoà 0 {empty}, chính xác {exact} (bị cắt {cut_exact}), không biết {unknown}; lệch \
+         lớn nhất {worst_tight:.3}/255 ở {tight} pixel dung sai <= 3/255, {worst:.3}/255 mọi pixel"
+    );
+    let skipped: usize = skips.values().sum();
+    let floor = |name: &str, n: usize, min: usize| {
+        assert!(
+            n >= min,
+            "seed {SEED:#x}: {name} = {n} < {min}: bộ sinh không còn phủ ca này"
+        );
+    };
+    floor("phải vẽ", draw, 3_000);
+    floor("bỏ", skipped, 1_000);
+    floor("pixel bão hoà 1", full, 1_000);
+    floor("pixel bão hoà 0", empty, 1_000);
+    floor("pixel chính xác", exact, 1_000);
+    floor("pixel chính xác của hình bị cắt", cut_exact, 1_000);
+    floor("pixel dung sai <= 3/255", tight, 5_000);
 }
