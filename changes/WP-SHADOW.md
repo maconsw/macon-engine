@@ -5,8 +5,13 @@ mục 9 "Làn mã", mục 10 Q3/Q14/Q20), ADR 0018 QĐ-7, ADR 0015 QĐ-6/QĐ-8; 
 CPU-REF-SHADOW), mục 5 (M-V1), mục 6; `changes/WP-GRAD.md` (làm mẫu), `changes/CPU-REF-SHADOW.md` (tham chiếu CPU đã
 merge), `docs/research/odo-ram-before.md`. Mốc: `origin/main` `64be8e5` (đã có WP-GRAD a và b). Nhánh `feat/wp-shadow`.
 
-**Trạng thái: KẾ HOẠCH, chờ PM duyệt. Chưa có mã.** Người viết không chạy cargo, GPU hay test nào để soạn tài liệu
-này; mọi `size_of`, byte, sai số và ms dưới đây là số **tính** hoặc **ước lượng**, ghi rõ chỗ nào.
+**Trạng thái hiện tại (2026-12-15): SHADOW-a ĐÃ CÀI** trên nhánh `feat/wp-shadow` (PR #132): kiểu, bộ vẽ, shader, golden
+GPU và bộ đếm; kết quả đo ở mục 10, sửa sau Codex shadow-r1 ở mục 10.9. **SHADOW-b CÒN** (ngẫu nhiên GPU 2.000 ca, đột
+biến, ABBA, `frame_report`, M-V1; mục 10.7 và 10.9).
+
+*Trạng thái lịch sử của bản kế hoạch (mục 0 đến 9, giữ nguyên để đối chiếu):* "KẾ HOẠCH, chờ PM duyệt. Chưa có mã."
+Người viết kế hoạch không chạy cargo, GPU hay test nào để soạn mục 0 đến 9; mọi `size_of`, byte, sai số và ms ở đó là số
+**tính** hoặc **ước lượng**, ghi rõ chỗ nào. Số đo thật ở mục 10.
 
 ## 0. Quyết định đã có, không đổi trong WP này
 
@@ -492,7 +497,8 @@ xám, alpha 1): `[73, 80, 87]` → `[59, 66, 72]`.
 - Golden so thẳng CPU-REF ở mọi σ và scale (σ = 48 dp ở scale 2 vẫn trong `MAX_CONVOLUTION_WORK` với hình nhỏ); mô hình
   f64 `N` = 4.096 chỉ dùng cho kiểm chéo P-8.
 - Thêm một điều kiện bỏ dạng kẹp (P-9): hình bóng/lỗ có toạ độ không hữu hạn sau khi nhân scale thì bỏ như hình rỗng,
-  không đếm.
+  không đếm. Từ mục 10.9: spread được kẹp TRƯỚC (không đổi ảnh), nên điều kiện này chỉ còn bắt hình hay offset gần
+  `f32::MAX`.
 - `FrameStats::shadows: u32`, đặt lại ở đầu mỗi `draw_frame` (lần thử vẽ lại sau khi atlas glyph đầy chỉ đếm lần sau,
   như `effects_skipped`).
 - Commit 4-6 và 8-9 của mục 7 gộp thành `Draw rect shadows with a shadow pipeline` và `Test rect shadows against the CPU
@@ -516,9 +522,57 @@ rustdoc `SIGMA_IDENTITY_PX` gắn nhãn "số đo" cho số ước lượng). Đ
   sau mã hoá sRGB (tính tay `Φ(−3)` ≈ 0,00135 tuyến tính, chưa đo). Đổi tầm là đổi quyết định của ADR: PM quyết.
 - Ngân sách không đủ cả quad của hình: bóng vẫn được đếm `effects_skipped` rồi hình bị bỏ (`rects_dropped`); hình gradient
   trong cùng tình huống không đếm `effects_skipped`. Khớp chữ thang lùi P-7; nghĩa của bộ đếm cần PM chốt.
-- Nhu cầu ngân sách của hình gradient có bóng cộng byte paint cả khi gradient sẽ lùi vì device hay trần stop (bóng có thể
-  bị bỏ oan ở ngân sách sát mép).
-- Kẹp P-9 mở rộng: bóng trong có toạ độ lỗ không hữu hạn (spread/offset cỡ 1e38 dp) bị bỏ, trong khi lỗ rỗng/ở xa hữu hạn
-  thì tô kín vùng trong viền; alpha màu `+∞` gán thẳng vào trường cho NaN trên quad bóng (cùng lớp với `fill`, màu không kẹp).
-- Test chưa có: thứ tự lùi bóng/paint, damage qua segment, `R` bị thả trong phép nhận chỗ của bóng, golden hai hình có bóng
-  chồng nhau (đúng theo cấu trúc batch, chưa có ảnh).
+- ~~Nhu cầu ngân sách của hình gradient có bóng cộng byte paint cả khi gradient sẽ lùi vì device hay trần stop (bóng có
+  thể bị bỏ oan ở ngân sách sát mép).~~ Đã sửa (mục 10.9, Codex shadow-r1 #1).
+- ~~Kẹp P-9 mở rộng: bóng trong có toạ độ lỗ không hữu hạn (spread cỡ 1e38 dp) bị bỏ, trong khi lỗ rỗng hữu hạn thì tô kín
+  vùng trong viền.~~ Phần spread đã sửa (mục 10.9, Codex shadow-r1 #2). Còn lại: offset cỡ `f32::MAX` (tràn khi nhân
+  scale) vẫn bỏ bóng, kể cả bóng trong mà lỗ đã dời ra xa (nghĩa đúng: tô kín vùng trong viền); alpha màu `+∞` gán thẳng
+  vào trường cho NaN trên quad bóng (cùng lớp với `fill`, màu không kẹp).
+- ~~Test chưa có: thứ tự lùi bóng/paint, damage qua segment, `R` bị thả trong phép nhận chỗ của bóng, golden hai hình có
+  bóng chồng nhau.~~ Đã thêm (mục 10.9, Codex shadow-r1 #3).
+
+### 10.9 Sửa sau Codex shadow-r1
+
+Kết quả review: không chặn; ba mục nên sửa, một mục nhỏ. Cả bốn đã kiểm trên mã thật và đúng; đã sửa. Số đo dưới đây
+từ home1 (lavapipe, `MACON_REQUIRE_GPU=1`).
+
+1. **Byte paint trong nhu cầu của bóng** (`gpu/draw.rs`). `new_paint_bytes` chỉ còn cộng byte gradient khi gradient
+   có thể vẽ: hàm mới `paint_cap_fallback` gom bước 1 và 2 của `add_gradient_rect` (device không hỗ trợ; trần stop của
+   khung; trần buffer paint của lớp) và được dùng ở cả hai chỗ, nên điều kiện "chắc chắn lùi" là một. Vẽ bóng không đổi
+   trạng thái paint, nên quyết định trước và sau khi nhận chỗ cho bóng trùng nhau. Thứ tự lùi P-7 giữ nguyên. Test:
+   `unsupported_gradient_does_not_reserve_paint_bytes_for_shadows` (có và không có `R`) và
+   `stop_capped_gradient_does_not_reserve_paint_bytes_for_shadows` (2.048 gradient 32 stop dùng đúng trần): ngân sách CPU
+   vừa đúng quad + 2 · 96 B ⇒ `shadows` 2, `effects_skipped` +1, ảnh bằng cùng list không gradient (`Some(0)`); thiếu 1
+   byte ⇒ `shadows` 0, `effects_skipped` +3, ảnh bằng hình không gradient không bóng. Đột biến (bỏ phép kiểm chắc chắn
+   lùi, chạy trên bản chép ở home1) ⇒ hai test đỏ ở phép so ảnh.
+2. **Spread hữu hạn rất lớn** (`gpu/shadow.rs`). `plan_shadow` kẹp spread (px) vào `[−trần, trần]` TRƯỚC khi dựng hình
+   bóng/lỗ, `trần = 2^20 + |x| + |y| + rộng + cao + |dx| + |dy|` (`spread_limit`). Hình bóng ngoài là mọi điểm cách hình
+   dịch offset không quá `s`, lỗ là mọi điểm cách không quá `−s`, nên từ trần trở lên: bóng ngoài phủ cả đích (cạnh
+   `<= 2^16`) với lề `>= 2^20 − 2^17` px, lỗ bóng trong rỗng; từ `−trần` trở xuống: bóng ngoài rỗng (bỏ), lỗ phủ hình với
+   lề `>= 2^20` px. Kẹp không đổi ảnh và giữ toạ độ hữu hạn, đủ nhỏ cho `f32` của shader. Không đổi `rect.wgsl`,
+   `shadow.wgsl`. Test CPU `huge_spread_is_clamped_to_the_saturated_geometry` (spread 1e30, `f32::MAX / 2`, `f32::MAX`, âm,
+   hình rộng 1 dp, scale 1/1,5/2: cùng hình học; mô hình `f32` của shader lệch spread lớn thường `<= 0,01/255`); test GPU
+   `huge_spread_draws_like_a_large_spread` (hình 26 × 18 dp và hình rộng 1 dp, scale 1 và 2: mọi spread vượt trần cùng ảnh
+   `Some(0)`; lệch spread lớn thường đo được 0/255; so CPU-REF (`màu · (1 − M_S)` ngoài, `màu · M_S` trong) tối đa 1/255;
+   spread âm rất lớn: bóng ngoài bỏ, bóng trong không để lại gì). Đột biến (bỏ kẹp, chạy trên bản chép ở home1) ⇒ cả hai
+   test đỏ. Còn lại (không sửa trong lượt này): offset cỡ `f32::MAX` tràn
+   khi nhân scale vẫn bỏ bóng (mục 10.8).
+3. **Test còn thiếu** (`offscreen/shadow_tests.rs`), đều có ảnh và bộ đếm cụ thể:
+   - (a) `shadow_then_paint_fallback_order_at_the_budget_edge`: bốn bậc ngân sách sát mép (đủ; thiếu 1 B cho cả ba; thiếu
+     1 B cho quad + paint; thiếu 1 B cho quad) ⇒ lần lượt hai bóng + gradient; bỏ bóng TRƯỚC, gradient vẫn vẽ; bỏ bóng,
+     gradient lùi `Budget`; bỏ bóng, bỏ hình (`Error::Budget`, `rects_dropped` +1, `over_budget` +1, gradient không đếm
+     `effects_skipped`).
+   - (b) `shadow_damage_through_segments_and_r_matches_direct`: hai segment, A đổi (chỉ bóng, cùng số hình; thêm/bớt hình
+     có bóng; bóng ↔ không bóng), B giữ `Arc` với bóng lớn nằm trên vùng A; lặp lại (damage 0 px); chỉ B đổi bóng. Mỗi
+     khung: đường F, `R` Hợp lệ, ảnh bằng từng byte bộ vẽ cờ tắt (vẽ lại từ đầu), cùng damage, damage một phần khung phủ
+     mọi pixel đổi.
+   - (c) `shadow_admission_sheds_r_first`: trần GPU chỉ vừa quad + hai bóng khi thả `R` ⇒ nhật ký có `Shed`, không
+     `Deny(Rect)`, không bước nào vượt trần; `shadows` 2, không lùi, không bỏ; `R` rời sổ; ảnh bằng bộ vẽ cờ tắt.
+   - (d) `overlapping_shadowed_shapes_match_the_reference`: hai hình đục, bóng ngoài của B rơi lên A, B có bóng trong, 4
+     scale, so ghép CPU-REF theo thứ tự vẽ: lệch tối đa đo được 2/255 (ngưỡng 6/255).
+4. **Trạng thái ở đầu tài liệu**: thêm trạng thái hiện tại; câu "KẾ HOẠCH, chờ PM duyệt" giữ làm trạng thái lịch sử của
+   mục 0 đến 9.
+
+Chuyển sang SHADOW-b (không làm trong lượt này, lý do): ngẫu nhiên GPU 2.000 ca và bộ đột biến ≥ 12 có kit trong repo
+(phạm vi SHADOW-b theo kế hoạch; hai đột biến ở trên chạy tay bằng `sed` trên bản chép ở home1, không có kit); đường P
+của `R` (vẽ lại một phần) chưa có ở bộ vẽ, nên chỉ kiểm được F so với vẽ lại từ đầu và độ phủ của damage.
