@@ -4820,7 +4820,7 @@
             "tests": 4
           }
         ],
-        "unit": 71
+        "unit": 72
       },
       "used_by": [
         "headless"
@@ -8407,7 +8407,7 @@
     }
   ],
   "schema_version": 1,
-  "src_tests": 812,
+  "src_tests": 813,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
