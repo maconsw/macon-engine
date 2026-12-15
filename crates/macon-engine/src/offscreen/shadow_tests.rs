@@ -1,16 +1,23 @@
 //! Golden GPU của bóng (WP-SHADOW, kế hoạch 4.2, 4.3): ảnh bộ vẽ offscreen (lavapipe ở home1/CI) so tham chiếu
 //! CPU `graphics::shadow_ref` (rect sắc: lời giải đóng erf; rect bo góc: phép chập số) tính tại chỗ trên nền
 //! đục, 4 scale; X11 (σ = 0 và ba ca bỏ), X4 (lùi vì ngân sách), bộ đếm bộ nhớ, ngưỡng `SIGMA_IDENTITY_PX`,
-//! damage và `R`. Dòng `MEASURED` in lệch tối đa thật (đơn vị 1/255, sRGB 8 bit).
+//! damage và `R`. Thêm theo Codex shadow-r1: spread hữu hạn rất lớn (kẹp), gradient chắc chắn lùi không giữ
+//! byte paint của bóng, thang lùi bóng → paint → hình ở ngân sách sát mép (P-7), `R` bị thả khi nhận chỗ cho
+//! bóng, damage qua segment, hai hình có bóng chồng nhau. Dòng `MEASURED` in lệch tối đa thật (đơn vị 1/255,
+//! sRGB 8 bit).
 //!
 //! Test GPU trong thư viện chạy trong `cargo test --workspace` (cổng home1) và ở job `gpu-linux` của CI
 //! (`cargo test -p macon-engine --lib`, lavapipe, `MACON_REQUIRE_GPU=1`). Mỗi test bật `test_watchdog`.
 
+use std::sync::Arc;
+
 use super::*;
 use crate::damage::FullReason;
-use crate::display_list::{ClipGroup, ClipShape, RectPrimitive, ViewportPrimitive};
+use crate::display_list::{
+    ClipGroup, ClipShape, RectPrimitive, SegmentKey, SegmentPrimitive, ViewportPrimitive,
+};
 use crate::geometry::{Point, Rect};
-use crate::gpu::PaintFallback;
+use crate::gpu::{AdmitItem, PaintFallback, admit_log};
 use crate::graphics::effect::BoxShadow;
 use crate::graphics::gradient::{GradientStop, LinearGradient, Spread};
 use crate::graphics::shadow_ref::{
@@ -889,6 +896,193 @@ fn shadow_changes_are_damaged_and_r_matches_direct() {
     }
 }
 
+/// Số pixel đổi giữa `before` và `after`; mọi pixel đổi phải nằm trong `damage`.
+fn changed_inside_damage(
+    before: &Image,
+    after: &Image,
+    damage: &crate::damage::Damage,
+    at: &str,
+) -> usize {
+    let mask = crate::gpu::damage_tests::damage_mask(damage, (after.width, after.height))
+        .unwrap_or_else(|e| panic!("{at}: {e}"));
+    let mut changed = 0;
+    for y in 0..after.height {
+        for x in 0..after.width {
+            if before.pixel(x, y) != after.pixel(x, y) {
+                changed += 1;
+                assert!(
+                    mask[(y * after.width + x) as usize],
+                    "{at}: pixel ({x}, {y}) đổi ngoài damage"
+                );
+            }
+        }
+    }
+    changed
+}
+
+/// Codex shadow-r1 #3 (b): damage qua segment. Segment A đổi (chỉ bóng, cùng số hình; thêm/bớt hình có bóng;
+/// bóng ↔ không bóng), segment B giữ nguyên `Arc` (hình có bóng ngoài lớn nằm trên vùng của A); rồi lặp lại
+/// nguyên khung (không damage) và chỉ B đổi bóng. Mỗi khung: bộ vẽ có `R` (đường F, `R` Hợp lệ) cho ảnh bằng
+/// từng byte bộ vẽ cờ tắt (vẽ lại cả list từ đầu), hai bộ vẽ báo cùng damage, damage là một phần khung và phủ
+/// mọi pixel đổi.
+#[test]
+fn shadow_damage_through_segments_and_r_matches_direct() {
+    use crate::profile::{RenderPath, SceneTargetState};
+    let _watchdog = crate::gpu::test_watchdog();
+    let (Some(mut on), Some(mut off)) = (renderer_with(true), renderer()) else {
+        return;
+    };
+    // Canvas rộng để damage mỗi khung dưới `T_PARTIAL_PCT` (25 %) của đích: chuỗi damage lớn sẽ chuyển sang
+    // đường D (`LargeDamageStreak`) và test không còn kiểm đường F.
+    let size = Size::new(320.0, 200.0);
+    let outer = BoxShadow::new(Point::new(3.0, 4.0), 3.0, Color::new(0.0, 0.0, 0.0, 0.5));
+    let inner = BoxShadow::new(Point::new(0.0, 1.0), 1.0, Color::new(0.0, 0.0, 0.0, 0.4));
+    let mut moved = outer;
+    moved.sigma = 6.0;
+    moved.offset = Point::new(-4.0, 2.5);
+    let a1 = rect_at(20.0, 20.0, 30.0, 20.0, Color::rgb(0.9, 0.9, 0.95)).rounded(5.0);
+    let a2 = rect_at(96.0, 60.0, 24.0, 16.0, Color::rgb(0.8, 0.3, 0.3)).rounded(3.0);
+    let b = rect_at(44.0, 30.0, 40.0, 24.0, Color::rgb(0.2, 0.6, 0.9)).rounded(6.0);
+    let b_shadow = BoxShadow::new(Point::new(-6.0, 4.0), 6.0, Color::new(0.1, 0.0, 0.2, 0.6));
+    let arc = |shapes: Vec<RectPrimitive>| {
+        let mut list = DisplayList::new();
+        for s in shapes {
+            list.push_rect(s);
+        }
+        Arc::new(list)
+    };
+    let a_first = arc(vec![a1.clone().with_shadow(outer)]);
+    let a_shadow_only = arc(vec![a1.clone().with_shadow(moved)]);
+    let a_added = arc(vec![
+        a1.clone().with_shadow(moved),
+        a2.clone().with_shadow(outer).with_inner_shadow(inner),
+    ]);
+    let a_removed = arc(vec![a1.clone().with_shadow(moved)]);
+    let a_plain = arc(vec![a1.clone()]);
+    let a_back = arc(vec![a1.clone().with_shadow(outer)]);
+    let b_first = arc(vec![b.clone().with_shadow(b_shadow)]);
+    let mut b_moved = b_shadow;
+    b_moved.offset = Point::new(5.0, -3.0);
+    let b_changed = arc(vec![b.clone().with_shadow(b_moved)]);
+    let frames: [(&str, &Arc<DisplayList>, &Arc<DisplayList>); 8] = [
+        ("đầu", &a_first, &b_first),
+        ("chỉ bóng", &a_shadow_only, &b_first),
+        ("thêm hình có bóng", &a_added, &b_first),
+        ("bớt hình có bóng", &a_removed, &b_first),
+        ("bóng → không bóng", &a_plain, &b_first),
+        ("không bóng → bóng", &a_back, &b_first),
+        ("lặp lại", &a_back, &b_first),
+        ("chỉ B đổi bóng", &a_back, &b_changed),
+    ];
+    let mut previous: Option<Image> = None;
+    for (at, a, b) in frames {
+        let mut list = DisplayList::new();
+        list.push_segment(SegmentPrimitive::new(SegmentKey(1), Arc::clone(a)));
+        list.push_segment(SegmentPrimitive::new(SegmentKey(2), Arc::clone(b)));
+        let image = on
+            .render(&list, size, 1.0, BG, None)
+            .unwrap_or_else(|e| panic!("{at}: {e}"));
+        let stats = on.last_frame_stats();
+        assert_eq!(
+            (stats.render_path, stats.direct_reason, stats.scene_target),
+            (
+                Some(RenderPath::RetainedFull),
+                None,
+                SceneTargetState::Valid
+            ),
+            "{at}: phải đi đường F với R Hợp lệ"
+        );
+        let direct = off
+            .render(&list, size, 1.0, BG, None)
+            .unwrap_or_else(|e| panic!("{at}: {e}"));
+        assert_eq!(
+            image.max_channel_diff(&direct),
+            Some(0),
+            "{at}: ảnh F khác ảnh vẽ lại từ đầu"
+        );
+        let damage = off.last_damage();
+        assert_eq!(
+            on.last_damage(),
+            damage,
+            "{at}: hai bộ vẽ báo damage khác nhau"
+        );
+        if let Some(before) = &previous {
+            let changed = changed_inside_damage(before, &image, &damage, at);
+            assert!(damage.full.is_none(), "{at}: damage phải là một phần khung");
+            if at == "lặp lại" {
+                assert_eq!((changed, damage.px), (0, 0), "{at}: không đổi gì");
+            } else {
+                assert!(changed > 0, "{at}: khung phải đổi ảnh");
+            }
+        }
+        previous = Some(image);
+    }
+}
+
+/// Codex shadow-r1 #3 (d): hai hình đục có bóng chồng nhau (bóng ngoài của B rơi lên A, B có thêm bóng trong),
+/// 4 scale: ghép trên CPU theo đúng thứ tự vẽ (bóng ngoài A → A → bóng ngoài B → B → bóng trong B,
+/// premultiplied tuyến tính) so ảnh `<= 6/255`.
+#[test]
+fn overlapping_shadowed_shapes_match_the_reference() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else {
+        return;
+    };
+    let (fill_a, fill_b) = (Color::rgb(0.95, 0.9, 0.3), Color::rgb(0.3, 0.7, 0.9));
+    let outer_a = BoxShadow::css(2.0, 4.0, 8.0, 1.0, Color::new(0.0, 0.0, 0.0, 0.45));
+    let outer_b = BoxShadow::new(Point::new(-3.0, 5.0), 4.0, Color::new(0.1, 0.0, 0.3, 0.6));
+    let inner_b = BoxShadow::new(Point::new(0.0, 2.0), 1.5, Color::new(1.0, 1.0, 1.0, 0.6));
+    let a = rect_at(10.0, 10.0, 40.0, 26.0, fill_a)
+        .rounded(6.0)
+        .with_shadow(outer_a);
+    let b = rect_at(34.0, 24.0, 36.0, 24.0, fill_b)
+        .rounded(8.0)
+        .with_shadow(outer_b)
+        .with_inner_shadow(inner_b);
+    let mut list = DisplayList::new();
+    list.push_rect(a.clone());
+    list.push_rect(b.clone());
+    let mut worst = 0;
+    for scale in SCALES {
+        let image = r
+            .render(&list, Size::new(84.0, 64.0), scale, BG, None)
+            .expect("render");
+        assert_eq!(r.last_frame_stats().shadows, 3);
+        let (w, h) = (image.width, image.height);
+        let (sa, sb) = (shape_ref(&a, scale), shape_ref(&b, scale));
+        let oa = outer_reference(&sa, &shadow_ref(&outer_a, scale), w, h, false);
+        let ob = outer_reference(&sb, &shadow_ref(&outer_b, scale), w, h, false);
+        let ib = inner_reference(&sb, &shadow_ref(&inner_b, scale), 0.0, w, h);
+        let ma = cref::pixel_mask(&sa, w, h).expect("mặt nạ");
+        let mb = cref::pixel_mask(&sb, w, h).expect("mặt nạ");
+        let (pa, pb) = (
+            premultiplied_linear(fill_a).expect("màu"),
+            premultiplied_linear(fill_b).expect("màu"),
+        );
+        let bg = premultiplied_linear(BG).expect("nền");
+        let over = |dst: [f64; 4], src: [f64; 4]| {
+            std::array::from_fn(|c| src[c] + dst[c] * (1.0 - src[3]))
+        };
+        let rgba = (0..(w * h) as usize)
+            .map(|k| {
+                let mut px = over(bg, oa.rgba[k]);
+                px = over(px, pa.map(|v| v * ma.values[k]));
+                px = over(px, ob.rgba[k]);
+                px = over(px, pb.map(|v| v * mb.values[k]));
+                over(px, ib.rgba[k])
+            })
+            .collect();
+        let reference = RefImage {
+            width: w,
+            height: h,
+            rgba,
+        };
+        let label = format!("overlap scale {scale}");
+        worst = worst.max(check(&image, &reference, ROUND_TOLERANCE, &label));
+    }
+    eprintln!("MEASURED overlap tối đa: {worst}/255");
+}
+
 // ------------------------------------------------------------------------------------------ Codex shadow-r1
 
 /// Gradient tuyến tính `n` stop (bảng riêng mỗi lần gọi: không dedupe), ngang 12..42 dp.
@@ -1049,6 +1243,154 @@ fn stop_capped_gradient_does_not_reserve_paint_bytes_for_shadows() {
         );
         assert_eq!(r.gpu.paint_fallbacks(PaintFallback::Budget), 0, "{at}");
     }
+}
+
+/// Codex shadow-r1 #3 (a), thang lùi P-7 ở ngân sách sát mép (device hỗ trợ gradient, gradient 4 stop = 96 B
+/// paint): đủ cả ⇒ hai bóng + gradient; thiếu 1 byte cho cả ba ⇒ bỏ hai bóng TRƯỚC, gradient vẫn vẽ; thiếu 1
+/// byte cho quad + paint ⇒ bỏ bóng, gradient lùi về `fill` (`Budget`); thiếu 1 byte cho quad ⇒ bỏ bóng, bỏ
+/// hình (`rects_dropped`, `over_budget`; gradient không đếm `effects_skipped`; `render` trả `Error::Budget` như
+/// mọi khung bỏ primitive). Mỗi bậc còn ảnh: ảnh bằng ảnh vẽ với ngân sách mặc định của đúng list kết quả; mọi
+/// bậc: bộ đếm cụ thể.
+#[test]
+fn shadow_then_paint_fallback_order_at_the_budget_edge() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else {
+        return;
+    };
+    let size = Size::new(64.0, 40.0);
+    let (plain, shadowed) = shadowed_scene();
+    let gradient = linear(4, 0);
+    let render = |r: &mut OffscreenRenderer, list: &DisplayList| {
+        r.render(list, size, 1.0, BG, None).expect("render")
+    };
+    let full = single(shadowed.clone().with_paint(gradient.clone()));
+    let expected_full = render(&mut r, &full);
+    let expected_gradient = render(&mut r, &single(plain.clone().with_paint(gradient)));
+    let expected_fill = render(&mut r, &single(plain));
+    assert_ne!(expected_gradient.max_channel_diff(&expected_fill), Some(0));
+    let all = 64 + paint_bytes(4) + 2 * 96;
+    // (chỗ instance, ảnh (`None`: khung bỏ hình, `Error::Budget`), effects_skipped của khung, (Δ bóng lùi,
+    // Δ `Budget`, Δ rects_dropped, Δ over_budget)).
+    let steps = [
+        (all, Some(&expected_full), 0, (0, 0, 0, 0)),
+        (all - 1, Some(&expected_gradient), 2, (2, 0, 0, 0)),
+        (
+            64 + paint_bytes(4) - 1,
+            Some(&expected_fill),
+            3,
+            (2, 1, 0, 0),
+        ),
+        (64 - 1, None, 2, (2, 0, 1, 1)),
+    ];
+    for (instance, image_expected, skipped, delta) in steps {
+        let at = format!("chỗ instance {instance}");
+        r.set_budget(ResourceBudget::new(1 << 30, PIXELS_64X40 + instance));
+        let before = r.resource_stats().diagnostics;
+        let (shadow_fallbacks, budget) = (
+            r.gpu.shadow_budget_fallbacks(),
+            r.gpu.paint_fallbacks(PaintFallback::Budget),
+        );
+        let result = r.render(&full, size, 1.0, BG, None);
+        match image_expected {
+            Some(expected) => {
+                let image = result.unwrap_or_else(|e| panic!("{at}: lùi không phải lỗi: {e}"));
+                assert_eq!(image.max_channel_diff(expected), Some(0), "{at}");
+                let stats = r.last_frame_stats();
+                let shadows = if instance == all { 2 } else { 0 };
+                assert_eq!(
+                    (stats.shadows, stats.effects_skipped),
+                    (shadows, skipped),
+                    "{at}"
+                );
+            }
+            None => assert!(
+                matches!(result, Err(Error::Budget(_))),
+                "{at}: bỏ hình phải là Error::Budget"
+            ),
+        }
+        let after = r.resource_stats().diagnostics;
+        assert_eq!(
+            (
+                r.gpu.shadow_budget_fallbacks() - shadow_fallbacks,
+                r.gpu.paint_fallbacks(PaintFallback::Budget) - budget,
+                after.rects_dropped - before.rects_dropped,
+                after.over_budget - before.over_budget,
+            ),
+            delta,
+            "{at}"
+        );
+        assert_eq!(
+            after.effects_skipped - before.effects_skipped,
+            skipped,
+            "{at}"
+        );
+    }
+}
+
+/// Codex shadow-r1 #3 (c): `R` bị thả trong phép nhận chỗ của bóng. Trần GPU = phần giữ (gồm `R`) + đích + buffer
+/// đọc về + 64 + 2 · 96 − 1 B: khi giữ `R` quad của hình vừa nhưng quad + hai bóng thì không; thả `R` (10.240 B)
+/// thì vừa. Phép nhận chỗ của hình có bóng thả `R` TRƯỚC (nhật ký: `Shed`, không `Deny(Rect)`, không bước nào
+/// vượt trần), hai bóng vẫn vẽ (`shadows` 2, không lùi, không bỏ), ảnh bằng ảnh bộ vẽ cờ tắt, `R` không còn
+/// trong sổ.
+#[test]
+fn shadow_admission_sheds_r_first() {
+    use crate::gpu::admit_log::Step;
+    let _watchdog = crate::gpu::test_watchdog();
+    let (Some(mut on), Some(mut off)) = (renderer_with(true), renderer()) else {
+        return;
+    };
+    let size = Size::new(64.0, 40.0);
+    let (plain, shadowed) = shadowed_scene();
+    on.render(&single(plain), size, 1.0, BG, None)
+        .expect("render");
+    assert_eq!(
+        on.scene_ledger(),
+        (Some(PIXELS_64X40), true),
+        "R phải Hợp lệ"
+    );
+    let held = on.resource_stats().gpu_bytes_held;
+    on.set_budget(ResourceBudget::new(
+        held + 2 * PIXELS_64X40 + 64 + 2 * 96 - 1,
+        1 << 30,
+    ));
+    let before = on.resource_stats().diagnostics;
+    let shadow_fallbacks = on.gpu.shadow_budget_fallbacks();
+    let list = single(shadowed);
+    admit_log::start();
+    let image = on.render(&list, size, 1.0, BG, None);
+    let log = admit_log::take();
+    let image = image.expect("render");
+    let expected = off.render(&list, size, 1.0, BG, None).expect("render");
+    assert_eq!(image.max_channel_diff(&expected), Some(0));
+    assert!(
+        log.first(|s| s == Step::Shed).is_some(),
+        "R phải bị thả: {:?}",
+        log.steps
+    );
+    assert_eq!(
+        log.count(|s| s == Step::Deny(AdmitItem::Rect)),
+        0,
+        "không bỏ gì: {:?}",
+        log.steps
+    );
+    assert_eq!(log.over, 0, "không bước nào vượt trần: {:?}", log.steps);
+    let stats = on.last_frame_stats();
+    assert_eq!((stats.shadows, stats.effects_skipped), (2, 0));
+    let after = on.resource_stats().diagnostics;
+    assert_eq!(
+        (
+            after.effects_skipped,
+            after.rects_dropped,
+            after.over_budget
+        ),
+        (
+            before.effects_skipped,
+            before.rects_dropped,
+            before.over_budget
+        )
+    );
+    assert_eq!(on.gpu.shadow_budget_fallbacks(), shadow_fallbacks);
+    assert_eq!(on.scene_ledger(), (Some(0), false), "R phải bị thả");
 }
 
 /// Codex shadow-r1 #2 (GPU): spread hữu hạn rất lớn (1e30, `f32::MAX / 2`, `f32::MAX` dp; ở scale 2 tích
