@@ -179,6 +179,12 @@ MUTANTS = [
         "pub(super) const SHAPE_DOMAIN_PX: f64 = 32_768.0;",
         "pub(super) const SHAPE_DOMAIN_PX: f64 = 16_384.0;")],
      [L_DOMAIN, O_EDGE, O_RANDOM]),
+    # Codex shadowb-r1 ý 5: GPU bỏ bóng của ca tín hiệu thấp (bóng màu alpha < 0,1, khoảng 4 % số bóng của test
+    # ngẫu nhiên) mà vẫn vẽ hình. Test ngẫu nhiên đòi mỗi ca có tín hiệu bóng > 2 × dung sai nên phải đỏ.
+    ("H22", "bỏ bóng tín hiệu thấp: alpha < 0,1 coi như trong suốt", [(SHADOW,
+        "    if alpha.is_nan() || alpha <= 0.0 {",
+        "    if alpha.is_nan() || alpha < 0.1 {")],
+     [O_RANDOM]),
 ]
 
 VERDICTS = ["PASS", "KILLED", "SURVIVED", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR"]
