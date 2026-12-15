@@ -166,7 +166,7 @@ fn qa_p5_2_layers_over_total_budget_error_not_oom() {
     let mut list = DisplayList::new();
     let one = RectPrimitive::new(rect(0.0, 0.0, 1.0, 1.0), Color::WHITE);
     for _ in 0..300_000 {
-        list.push_rect(one);
+        list.push_rect(one.clone());
     }
     for _ in 0..3 {
         let mut content = DisplayList::new();

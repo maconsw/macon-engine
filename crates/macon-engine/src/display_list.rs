@@ -7,8 +7,9 @@
 //! [`Primitive::Clip`] (nhóm clip hình chữ nhật, lồng nhau) và [`Primitive::Segment`] (nhóm lệnh có
 //! khoá, dùng lại được giữa các khung; vẽ y như nội dung đặt tại chỗ). Glyph màu bitmap/COLR v0 (emoji CBDT, sbix)
 //! được vẽ bằng atlas RGBA; COLR v1 và SVG KHÔNG vẽ được (không vẽ, được đếm trong
-//! `Diagnostics::glyphs_unsupported`). CHƯA hỗ trợ: ảnh/texture của ứng dụng, đường (path), gradient,
-//! đổ bóng, clip bo góc/path, blur, độ trong suốt cho cả nhóm, vẽ wgpu thô. Viewport lồng trong viewport bị bỏ qua
+//! `Diagnostics::glyphs_unsupported`). Hình chữ nhật tô được gradient tuyến tính/xuyên tâm
+//! ([`RectPrimitive::with_paint`]). CHƯA hỗ trợ: ảnh/texture của ứng dụng, đường (path), gradient cho
+//! chữ hay viền, đổ bóng, clip bo góc/path, blur, độ trong suốt cho cả nhóm, vẽ wgpu thô. Viewport lồng trong viewport bị bỏ qua
 //! (chỉ một tầng) và được đếm ở `Diagnostics::viewports_skipped`. Thứ tự vẽ là thứ tự thêm vào list.
 //! Độ sâu lồng (segment, nhóm clip, viewport tính chung) bị kẹp lúc dựng ở [`MAX_SEGMENT_DEPTH`].
 //!
@@ -22,6 +23,7 @@ use std::sync::Arc;
 
 use crate::error::Error;
 use crate::geometry::{Color, Point, Rect};
+use crate::graphics::gradient::Paint;
 use crate::text::{Span, TextLayoutError, TextStyle};
 
 /// Độ sâu lồng tối đa của [`ClipGroup`] (đề xuất ban đầu, chưa đo). Nhóm sâu hơn bị từ chối khi dựng.
@@ -76,11 +78,16 @@ pub struct Border {
     pub color: Color,
 }
 
-/// Hình chữ nhật tô màu, tuỳ chọn bo góc và viền.
+/// Hình chữ nhật tô màu hoặc gradient, tuỳ chọn bo góc và viền.
 ///
 /// Struct này (và `Border`, `TextPrimitive`, `ViewportPrimitive`) là `#[non_exhaustive]`: bên ngoài
 /// crate không dựng bằng cú pháp literal `RectPrimitive { .. }` mà dùng hàm dựng (`new`, `rounded`,
-/// `bordered`), để thêm trường sau này (vd. `Paint` ở E5.6) không phá mã người dùng.
+/// `bordered`, `with_paint`), để thêm trường không phá mã dựng hình của người dùng.
+///
+/// # Không còn `Copy`
+/// Từ khi có trường `paint`, `RectPrimitive` chỉ `Clone` (không `Copy`): chỗ chép ngầm (`*r` từ
+/// `&RectPrimitive`, dùng lại một biến sau khi truyền theo giá trị) phải gọi `.clone()`. `clone` không
+/// cấp phát: paint nằm sau `Arc`, chép hình chỉ tăng bộ đếm tham chiếu.
 ///
 /// ```compile_fail
 /// use macon_engine::display_list::RectPrimitive;
@@ -93,17 +100,24 @@ pub struct Border {
 ///     border: None,
 /// };
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct RectPrimitive {
     /// Vùng vẽ (dp).
     pub rect: Rect,
-    /// Màu nền.
+    /// Màu nền khi `paint` là `None`. Khi có `paint`, đây là **màu lùi**: bộ vẽ tô `fill` (cùng hình,
+    /// cùng viền) nếu không vẽ được gradient (trần stop của khung, ngân sách, device không hỗ trợ), và
+    /// đếm vào `Diagnostics::effects_skipped`. Nên đặt màu đại diện của gradient (vd. màu stop đầu).
     pub fill: Color,
     /// Bán kính bo góc (dp).
     pub corner_radius: f32,
     /// Viền, nếu có.
     pub border: Option<Border>,
+    /// Gradient tô nền (thay `fill`), đặt bằng [`RectPrimitive::with_paint`]. `Arc`: `clone` của hình
+    /// không cấp phát. Toạ độ của gradient (`start`/`end`, `center`/`radius`) tính trong cùng hệ toạ độ
+    /// với `rect` (dp, tuyệt đối), không tương đối với góc hình. `Some(Paint::Solid(c))` gán thẳng vào
+    /// trường được vẽ như `fill = c` (không lỗi, không đếm).
+    pub paint: Option<Arc<Paint>>,
 }
 
 impl RectPrimitive {
@@ -114,7 +128,45 @@ impl RectPrimitive {
             fill,
             corner_radius: 0.0,
             border: None,
+            paint: None,
         }
+    }
+
+    /// Đặt cách tô nền. `Paint::Solid(c)` chuẩn hoá thành `fill = c`, `paint = None`; gradient đặt
+    /// `paint` và giữ `fill` làm màu lùi.
+    ///
+    /// ```
+    /// use macon_engine::display_list::RectPrimitive;
+    /// use macon_engine::geometry::{Color, Point, Rect, Size};
+    /// use macon_engine::graphics::gradient::{GradientStop, LinearGradient, Spread};
+    ///
+    /// let rect = Rect::new(Point::new(10.0, 10.0), Size::new(100.0, 40.0));
+    /// let red = Color::rgb(1.0, 0.0, 0.0);
+    /// let blue = Color::rgb(0.0, 0.0, 1.0);
+    /// // Toạ độ gradient cùng hệ với `rect`: từ cạnh trái tới cạnh phải của hình.
+    /// let gradient = LinearGradient::new(
+    ///     Point::new(10.0, 0.0),
+    ///     Point::new(110.0, 0.0),
+    ///     vec![GradientStop::new(0.0, red), GradientStop::new(1.0, blue)],
+    ///     Spread::Clamp,
+    /// )
+    /// .expect("gradient hợp lệ");
+    /// let shape = RectPrimitive::new(rect, red).rounded(8.0).with_paint(gradient);
+    /// assert!(shape.paint.is_some());
+    /// assert_eq!(shape.fill, red); // màu lùi
+    /// let solid = RectPrimitive::new(rect, red).with_paint(blue);
+    /// assert_eq!((solid.fill, solid.paint), (blue, None));
+    /// ```
+    #[must_use]
+    pub fn with_paint(mut self, paint: impl Into<Paint>) -> Self {
+        match paint.into() {
+            Paint::Solid(color) => {
+                self.fill = color;
+                self.paint = None;
+            }
+            gradient => self.paint = Some(gradient.into()),
+        }
+        self
     }
 
     /// Đặt bán kính bo góc (dp).
@@ -924,6 +976,55 @@ mod tests {
             .bordered(2.0, Color::WHITE);
         assert_eq!(r.effective_corner_radius(), 0.0);
         assert_eq!(r.effective_border_width(), 0.0);
+    }
+
+    fn gradient(end: Color) -> crate::graphics::gradient::LinearGradient {
+        use crate::graphics::gradient::{GradientStop, LinearGradient, Spread};
+        LinearGradient::new(
+            Point::new(0.0, 0.0),
+            Point::new(10.0, 0.0),
+            vec![
+                GradientStop::new(0.0, Color::BLACK),
+                GradientStop::new(1.0, end),
+            ],
+            Spread::Clamp,
+        )
+        .expect("gradient")
+    }
+
+    #[test]
+    fn solid_paint_normalizes_to_fill() {
+        let red = Color::rgb(1.0, 0.0, 0.0);
+        let shape = RectPrimitive::new(rect(10.0, 10.0), Color::BLACK)
+            .with_paint(gradient(Color::WHITE))
+            .with_paint(Paint::Solid(red));
+        assert_eq!(shape.fill, red);
+        assert_eq!(shape.paint, None, "Solid phải xoá gradient cũ");
+        assert_eq!(
+            shape,
+            RectPrimitive::new(rect(10.0, 10.0), red),
+            "Solid(c) bằng đúng hình tô đặc c"
+        );
+    }
+
+    #[test]
+    fn gradient_paint_keeps_fill_as_fallback_and_clone_shares_the_arc() {
+        let shape = RectPrimitive::new(rect(10.0, 10.0), Color::WHITE)
+            .rounded(2.0)
+            .with_paint(gradient(Color::WHITE));
+        assert_eq!(shape.fill, Color::WHITE);
+        assert_eq!(shape.corner_radius, 2.0);
+        let copy = shape.clone();
+        let (Some(a), Some(b)) = (&shape.paint, &copy.paint) else {
+            panic!("thiếu paint");
+        };
+        assert!(Arc::ptr_eq(a, b), "clone không được cấp phát paint mới");
+        assert_eq!(shape, copy);
+        // Chỉ đổi stop: hình khác nhau (damage so nội dung thấy được).
+        let other = RectPrimitive::new(rect(10.0, 10.0), Color::WHITE)
+            .rounded(2.0)
+            .with_paint(gradient(Color::BLACK));
+        assert_ne!(shape, other);
     }
 
     fn clip_of(content: DisplayList) -> Result<ClipGroup, Error> {

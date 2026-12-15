@@ -167,7 +167,7 @@ fn qa_hr2_b2_instances_plus_viewports_plus_text() {
     let mut list = DisplayList::new();
     let one = RectPrimitive::new(rect(0.0, 0.0, 1.0, 1.0), Color::WHITE);
     for _ in 0..3_500_000 {
-        list.push_rect(one);
+        list.push_rect(one.clone());
     }
     for _ in 0..4 {
         let mut content = DisplayList::new();

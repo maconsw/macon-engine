@@ -1161,7 +1161,7 @@ mod tests {
             Color::WHITE,
         );
         let mut small = DisplayList::new();
-        small.push_rect(rect);
+        small.push_rect(rect.clone());
         let draw = |renderer: &mut OffscreenRenderer, list: &DisplayList| {
             let result = renderer.render(list, size, 1.0, Color::BLACK, None);
             (result.is_ok(), renderer.last_damage().full)
@@ -1173,7 +1173,7 @@ mod tests {
         renderer.set_budget(ResourceBudget::new(8 * MIB, 8 * MIB));
         let mut big = DisplayList::new();
         for _ in 0..200_000 {
-            big.push_rect(rect);
+            big.push_rect(rect.clone());
         }
         assert_eq!(
             draw(&mut renderer, &big),
