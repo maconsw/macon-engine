@@ -303,8 +303,9 @@ sau `end_frame` không còn ô `InUse`. Kế hoạch bị bỏ (3.4) đi cùng �
 **Sai trong bản phát hành.** `validate` lỗi ⇒ `debug_assert!(false, …)`; bản phát hành bỏ **nhóm** chứa pass lỗi:
 với viewport là pass của nó và lượt ghép trong pass cha (bỏ khỏi danh sách lượt, không vẽ texture chưa ghi), đếm
 `viewports_skipped` (C-9). Lỗi ở lớp chính hoặc `Copy` của `R` (không có nhóm để bỏ): rơi về đường D cho khung đó
-(`R` về Cũ qua `SceneEvent` sẵn có), đếm `viewports_skipped` không đúng nghĩa nên **không** đếm; Q-6 hỏi có cần bộ đếm
-"kế hoạch sai" riêng không. Không panic.
+(`R` về Cũ qua `SceneEvent` sẵn có), **không** đếm `viewports_skipped` (sai nghĩa). Theo quyết định Q-6 (8.2): không
+thêm bộ đếm công khai nào (không thêm trường ngoài ADR); nếu test cần đếm lần rơi về D thì dùng bộ đếm **nội bộ**
+chỉ có ở test (`#[cfg(test)]`, trong `FrameWork` hoặc `Gpu`). Không panic.
 
 **Chi phí.** Không viewport: 1 pass, 0 target tạm, `validate` O(1). `M` viewport: O(M) pass, O(M) lượt đọc. Không
 `HashMap`; trạng thái "đã ghi" là `Vec<u8>` theo `TargetId`. Ngân sách 6.2: ≤ 0,05 ms p95 cho khung 1.000 primitive.
@@ -350,9 +351,12 @@ mọi lớp sống tới encode/submit: dữ liệu CPU (`Vec<u8>`) của mọi 
   đổi (`resource/mod.rs:329-341`). Đây là con số đúng: bộ nhớ đó sống thật.
 - **Hệ quả:** với ngân sách sát và nhiều viewport, khung có thể bỏ primitive hoặc viewport sớm hơn hôm nay. Ảnh của
   test không đặt ngân sách sát không đổi. Test ngân sách (`tests/budget*.rs`, `qa_p5_budget`, `hardening_repro*`) có
-  thể đổi số `over_budget`/`viewports_skipped` nếu có viewport. Chưa kiểm: RT1-b chạy cả bộ; ca nào đổi được liệt kê
-  kèm phép tính byte và chờ PM quyết (Q-7). Phương án lùi: giữ cách đếm cũ (thiếu tối đa Σ byte instance của viewport,
-  ghi nợ), không khuyến nghị.
+  thể đổi số `over_budget`/`viewports_skipped` nếu có viewport. Chưa kiểm: RT1-b chạy cả bộ. PM đã quyết (Q-7):
+  chấp nhận đổi hành vi, **nhưng** b2 phải liệt kê **từng** test ngân sách đổi kết quả, mỗi dòng gồm: tên test, chỉ số
+  đổi (`over_budget`, `viewports_skipped`, `primitives_skipped`, lỗi `Budget`…), số **trước** (trên `main`) và
+  **sau** (trên b2), và lý do cụ thể bằng phép tính byte (Σ byte instance của viewport nay nằm trong
+  `pending_instance`). PM duyệt danh sách trước khi đi tiếp b3. **Không** nới ngân sách của test nào để giữ kết quả
+  cũ; test đổi khẳng định chỉ sau khi PM duyệt dòng của nó.
 - Encode tạo buffer của từng lớp rồi thả `Vec` của lớp đó ngay, nên đỉnh CPU lúc encode không vượt đỉnh lúc dựng.
 
 ### 3.6 Một submit mỗi khung, R-1 và cách đo
@@ -393,7 +397,7 @@ thấy ngay.
   `collect` đọc sau lần chờ đọc ảnh về của `render` (không thêm lần chờ). `take_gpu_time_ns` không đổi chữ ký và nghĩa.
 - **Pass chia alpha** (`PostMultiplied`): đã nhận chỗ ghi timestamp như mọi pass (`gpu/unpremultiply.rs:232`, `:238`,
   `:261`). RT1 giữ, gắn nhóm `Scene` (pass cuối của cảnh).
-- Số theo nhóm ra công khai hay không: Q-3. Mặc định WP-RT1: nội bộ, có test trong crate (`Scene + Viewport = ns`).
+- Số theo nhóm: PM quyết (Q-3) nội bộ tới WP-BLUR; có test trong crate (`Scene + Viewport = ns`).
 
 ### 3.8 Quan hệ với `MemoryLedger` và `ResourceLedger`
 
@@ -639,8 +643,9 @@ dựng kế hoạch ≤ 0,05 ms p95 (home1, release; C-20). Lùi: revert PR (kh�
 | b9 `Add a viewports mode to frame_report` + `Record RT1-b results` | ABBA, số, chưa kiểm | |
 
 Cổng PR RT1-b: gate đầy đủ; golden byte-exact; S-1; `passes = 1` khung không hiệu ứng; mô hình T-pool khớp; kit đột
-biến; ABBA home1 (ghi "không phân giải"); CI Windows xanh. RTX p95 ≤ +5 % là cổng **sau merge** nếu PM chấp nhận
-như GRAD/SHADOW (Q-8).
+biến; ABBA home1 (ghi "không phân giải"); CI Windows xanh. PM đã quyết (Q-8): RT1-b merge khi chưa có số RTX, như
+GRAD/SHADOW, với cổng thay thế là bộ đếm (`submits`, `passes`, `targets_created`) + ảnh A/B giống từng byte với `main`
+(home1) + mô hình ngẫu nhiên (4.4). RTX p95 ≤ +5 % và R-1 là cổng **sau merge**, ghi nợ #116 (8.3).
 
 **Phương án lùi.** b2 lỗi ảnh: dừng, không đi tiếp (b2 là bước rủi ro nhất; giữ `N_IDLE = 0` để mọi khác biệt là do
 cấu trúc). b3 làm lệch timestamp: tách b3 làm hai (đọc về trước, timestamp sau). R-1 xấu trên RTX: `flush` theo nhóm
@@ -753,26 +758,43 @@ Chuỗi "cũ" là mã **sẽ viết** ở RT1; kit chốt chuỗi đúng khi cà
 | RK-8 | Timer cũ: 2.048 pass trần mới (C-10) | tài liệu `set_gpu_timing` |
 | RK-9 | wasm32: pool đọc `crate::time::Instant` | đã là seam web (`web-time`); job `wasm` biên dịch |
 
-### 8.2 Câu hỏi cho chủ dự án / PM (không chặn RT1-a)
+### 8.2 Câu hỏi cho chủ dự án / PM: PM quyết 2026-12-16
+
+Giữ nguyên câu hỏi; dòng **PM quyết** là quyết định, kế hoạch đã làm theo (chỗ áp dụng ghi trong ngoặc).
 
 - **Q-1** Có công khai số submit (`FrameStats::submits`) không? ADR không có. Mặc định: không, nội bộ.
+  **PM quyết:** không công khai; `work.submits` nội bộ (3.4, 3.10).
 - **Q-2** WP-RT1 thêm ba trường `FrameStats` (3.10) hay để WP-T4 gom mọi trường mới? Mặc định: thêm ở RT1-b (b6),
   vì T-pool và QĐ-14 cần chúng.
+  **PM quyết:** thêm ba trường ở RT1-b (b6), vì ADR 0015 QĐ-12/QĐ-14 đã nêu và T-pool cần chúng; WP-T4 gom phần còn
+  lại (3.10, C-14).
 - **Q-3** Thời gian GPU theo nhóm pass có ra công khai ở WP-RT1 không, và dạng nào? Mặc định: nội bộ tới WP-BLUR.
+  **PM quyết:** nội bộ tới WP-BLUR (3.7).
 - **Q-4** Đổi tên `macon.viewport_pool` → `macon.target_pool` lúc nào? Mặc định: WP-LAYER (C-12).
+  **PM quyết:** đổi ở WP-LAYER, không đổi ở RT1 (C-12).
 - **Q-5** Đích trung gian `PostMultiplied` có vào pool (thêm `TargetOwner::Output`) ở WP sau không? (C-13)
+  **PM quyết:** vào pool ở một WP sau, không ở RT1 (C-13, 8.3).
 - **Q-6** Kế hoạch sai ở lớp chính (bản phát hành): có cần bộ đếm riêng không, hay chỉ `debug_assert` + rơi về D? (C-9)
+  **PM quyết:** `debug_assert` + rơi về đường D; **chưa** thêm bộ đếm công khai (không thêm trường ngoài ADR); nếu cần
+  đo thì bộ đếm **nội bộ** chỉ cho test (3.3).
 - **Q-7** Nếu kế toán instance đúng (3.5) đổi kết quả test ngân sách: chấp nhận đổi hành vi (khuyến nghị) hay giữ cách
   đếm cũ và ghi nợ?
+  **PM quyết:** chấp nhận đổi hành vi vì kế toán instance đúng hơn, **nhưng** b2 phải liệt kê **từng** test ngân sách
+  đổi kết quả, với lý do cụ thể và số trước/sau; PM duyệt danh sách; không nới ngân sách (3.5, cổng b2).
 - **Q-8** RT1-b merge khi chưa có số RTX (nợ #116), như WP-GRAD/WP-SHADOW, với cổng thay thế là bộ đếm + ảnh A/B?
+  **PM quyết:** có, như GRAD/SHADOW, với cổng thay thế: bộ đếm + ảnh A/B giống từng byte + số submit/pass + mô hình
+  ngẫu nhiên; nợ #116 ghi lại (cổng RT1-b, 8.3).
 - **Q-9** Chấp nhận định nghĩa `N_IDLE` ở C-4 và pin `R` cả ở đường F (C-18)? (Đề xuất sửa chữ ADR, không sửa trong WP.)
+  **PM quyết:** chấp nhận cả hai. Các đề xuất sửa chữ ADR 0015 (C-1, C-3, C-4, C-7, C-18) do PM gom vào **một** cập
+  nhật ADR duyệt riêng; WP không sửa ADR.
 
 ### 8.3 Nợ ghi lại
 
 - Target chưa qua `ResourceLedger` (C-1) → G3.
 - `pending_release_bytes`, `gpu_layer_bytes`, `transient_peak_bytes` của `ResourceStats` → WP-T4/G3.
-- Đích `PostMultiplied` ngoài pool (C-13).
-- RTX: p95 ≤ +5 %, R-1 (#116).
+- Đích `PostMultiplied` ngoài pool (C-13) → một WP sau (Q-5).
+- RTX: p95 ≤ +5 %, R-1 (#116): cổng sau merge của RT1-b (Q-8).
+- Đề xuất sửa chữ ADR 0015 (C-1, C-3, C-4, C-7, C-18): PM gom vào một cập nhật ADR riêng (Q-9).
 
 ### 8.4 Chưa kiểm (đến lúc viết kế hoạch)
 
