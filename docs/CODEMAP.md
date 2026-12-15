@@ -245,7 +245,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Retained` (`src/gpu/retained.rs:52`): `new` L53, `set_enabled` L67, `enabled` L91, `state` L96, `bytes` L102, `counters` L106, `attach` L112, `over_quota` L120, `event` L131, `fit_to_quota` L141, `frame_events` L158, `begin_frame` L183, `select` L196, `record` L218, `settle_pending` L224, `end_attempt` L238, `view` L249, `copy_to` L254, `ledger_held` L307 (test-only), `has_texture` L313 (test-only)
   - `FrameDamage` (`src/gpu/retained/policy.rs:100`): `full` L102, `fraction` L123
   - `Decision` (`src/gpu/retained/policy.rs:151`): `direct` L153, `writes_scene` L170
-  - `SceneMachine` (`src/gpu/retained/policy.rs:262`): `state` L264, `size` L274, `bytes` L280, `counters` L285, `streak` L291 (test-only), `device_lost` L297, `drop_if_unwanted` L319, `event` L358, `begin_frame` L384, `select` L409, `budget_key` L519, `end_attempt` L530, `finish` L572
+  - `SceneMachine` (`src/gpu/retained/policy.rs:264`): `state` L266, `size` L276, `bytes` L282, `counters` L287, `streak` L293 (test-only), `device_lost` L299, `drop_if_unwanted` L321, `event` L360, `begin_frame` L386, `select` L411, `budget_key` L521, `end_attempt` L532, `finish` L574
   - `Renderer` (`src/gpu/surface.rs:50`): `new` L52, `resize` L121, `attach_memory` L147, `fit_memory` L155, `set_budget` L160, `stats` L165, `begin_attempt` L170, `end_attempt` L175, `surface_stalled` L180, `render` L192
   - `ShelfPacker` (`src/gpu/text_render.rs:40`): `new` L41, `allocate` L50, `reset` L74
   - `TextRenderer` (`src/gpu/text_render.rs:173`): `new` L174, `color_atlas_bytes` L242, `color_bind_group` L250, `glyphs_dropped` L254, `glyphs_unsupported` L258, `texts_skipped` L262, `uploaded_bytes` L267, `set_counters` L271, `cache_entries` L277, `reset_if_overflowed` L282, `overflowed` L300, `fill_atlas` L307 (test-only), `queue_text` L319
@@ -258,8 +258,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for GpuLock` (`src/gpu/lock.rs:26`) (test-only): `drop`
   - `Drop for Watchdog` (`src/gpu/lock.rs:290`) (test-only): `drop`
   - `super::admit::SceneHolder for Retained` (`src/gpu/retained.rs:325`): `scene_bytes`, `shed_scene`
-  - `SceneBudget for NoBudget` (`src/gpu/retained.rs:339`): `hard_fits`, `reserve`, `release`, `drop_texture`, `evict_idle`
-  - `SceneBudget for LedgerOnly` (`src/gpu/retained.rs:360`): `hard_fits`, `reserve`, `release`, `drop_texture`, `evict_idle`
+  - `SceneBudget for NoBudget` (`src/gpu/retained.rs:340`): `hard_fits`, `reserve`, `release`, `drop_texture`, `evict_idle`
+  - `SceneBudget for LedgerOnly` (`src/gpu/retained.rs:361`): `hard_fits`, `reserve`, `release`, `drop_texture`, `evict_idle`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
 - Test đơn vị trong module (`#[test]`): 124
@@ -434,14 +434,14 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Trách nhiệm: Profiler khung (ADR 0017 QĐ-14, QĐ-14.1, QĐ-15): số đo của MỘT lần thử khung ([`FrameStats`]), mức đo ([`ProfileLevel`]) và bảng p50/p95/p99 dựng từ một chuỗi `FrameStats` ([`FrameReport`]).
 - Tệp: `src/profile.rs`
 - API (mục `pub` cấp tệp gốc `src/profile.rs`):
-  - struct: `FrameReport` L640, `FrameStats` L231, `GpuSample` L212, `Percentiles` L575
+  - struct: `FrameReport` L641, `FrameStats` L231, `GpuSample` L212, `Percentiles` L576
   - enum: `DirectReason` L173, `FrameAttemptOutcome` L70, `ProfileLevel` L34, `RenderPath` L158, `SceneTargetState` L196
 - Phương thức (`impl Type`):
   - `FrameAttemptOutcome` (`src/profile.rs:98`): `presented` L121, `as_str` L129
-  - `Percentiles` (`src/profile.rs:588`): `of` L598
-  - `FrameReport` (`src/profile.rs:683`): `from_stats` L685
+  - `Percentiles` (`src/profile.rs:589`): `of` L599
+  - `FrameReport` (`src/profile.rs:684`): `from_stats` L686
 - `impl Trait for Type`:
-  - `fmt::Display for FrameReport` (`src/profile.rs:764`): `fmt`
+  - `fmt::Display for FrameReport` (`src/profile.rs:765`): `fmt`
 - Phụ thuộc: `text`, `time`
 - Được dùng bởi: `gpu`, `headless`, `offscreen`, `platform`, `runtime`
 - Test đơn vị trong module (`#[test]`): 12

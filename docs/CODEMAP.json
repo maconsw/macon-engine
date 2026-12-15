@@ -2267,83 +2267,83 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 262,
+          "line": 264,
           "methods": [
             {
               "class": "production",
-              "line": 264,
+              "line": 266,
               "name": "state",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 274,
+              "line": 276,
               "name": "size",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 280,
+              "line": 282,
               "name": "bytes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 285,
+              "line": 287,
               "name": "counters",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 291,
+              "line": 293,
               "name": "streak",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 297,
+              "line": 299,
               "name": "device_lost",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 319,
+              "line": 321,
               "name": "drop_if_unwanted",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 358,
+              "line": 360,
               "name": "event",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 384,
+              "line": 386,
               "name": "begin_frame",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 409,
+              "line": 411,
               "name": "select",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 519,
+              "line": 521,
               "name": "budget_key",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 530,
+              "line": 532,
               "name": "end_attempt",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 572,
+              "line": 574,
               "name": "finish",
               "vis": "pub(crate)"
             }
@@ -2921,7 +2921,7 @@
             },
             {
               "class": "production",
-              "line": 331,
+              "line": 332,
               "name": "shed_scene",
               "vis": ""
             }
@@ -2933,35 +2933,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 339,
+          "line": 340,
           "methods": [
             {
               "class": "production",
-              "line": 340,
+              "line": 341,
               "name": "hard_fits",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 343,
+              "line": 344,
               "name": "reserve",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 346,
+              "line": 347,
               "name": "release",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 347,
+              "line": 348,
               "name": "drop_texture",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 348,
+              "line": 349,
               "name": "evict_idle",
               "vis": ""
             }
@@ -2973,35 +2973,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 360,
+          "line": 361,
           "methods": [
             {
               "class": "production",
-              "line": 361,
+              "line": 362,
               "name": "hard_fits",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 365,
+              "line": 366,
               "name": "reserve",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 378,
+              "line": 379,
               "name": "release",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 394,
+              "line": 395,
               "name": "drop_texture",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 405,
+              "line": 406,
               "name": "evict_idle",
               "vis": ""
             }
@@ -4875,7 +4875,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 640,
+          "line": 641,
           "name": "FrameReport",
           "path": "src/profile.rs",
           "vis": "pub"
@@ -4899,7 +4899,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 575,
+          "line": 576,
           "name": "Percentiles",
           "path": "src/profile.rs",
           "vis": "pub"
@@ -4984,11 +4984,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 588,
+          "line": 589,
           "methods": [
             {
               "class": "production",
-              "line": 598,
+              "line": 599,
               "name": "of",
               "vis": "pub"
             }
@@ -5000,11 +5000,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 683,
+          "line": 684,
           "methods": [
             {
               "class": "production",
-              "line": 685,
+              "line": 686,
               "name": "from_stats",
               "vis": "pub"
             }
@@ -5016,11 +5016,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 764,
+          "line": 765,
           "methods": [
             {
               "class": "production",
-              "line": 765,
+              "line": 766,
               "name": "fmt",
               "vis": ""
             }

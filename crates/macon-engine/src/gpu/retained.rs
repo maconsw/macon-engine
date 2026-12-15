@@ -327,7 +327,8 @@ impl super::admit::SceneHolder for Retained {
         self.bytes()
     }
 
-    /// Trần cứng thiếu chỗ (QĐ-9.1: trước khi tạo tài nguyên hay bỏ primitive): thả `R`, trả sổ.
+    /// Phép nhận chỗ quyết thả `R` (`FitsAfterShed`, hoặc `NoFit` mà `R` góp vào phần thiếu GPU; xem
+    /// `gpu/admit.rs`): thả `R`, trả sổ, TRƯỚC khi tạo/thêm hay bỏ bước đó.
     fn shed_scene(&mut self) {
         self.event(SceneEvent::HardBudget);
     }

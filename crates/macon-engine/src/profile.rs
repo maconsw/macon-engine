@@ -313,9 +313,10 @@ pub struct FrameStats {
     pub render_path: Option<RenderPath>,
     /// Lý do khi `render_path` là `Some(RenderPath::Direct)`; `None` ở mọi trường hợp khác.
     pub direct_reason: Option<DirectReason>,
-    /// `a` của ADR 0017 QĐ-9: `damage_px_merged / (rộng × cao vật lý)`, `1.0` khi damage toàn khung, trong
-    /// `[0, 1]`. Chỉ để chẩn đoán: bộ chọn đường so bằng số nguyên chính xác. `0.0` khi lần thử không vẽ
-    /// hoặc ở mức `Off`.
+    /// `a` của ADR 0017 QĐ-9: `damage_px_merged / (rộng × cao vật lý)`, `1.0` khi damage kích hoạt toàn khung
+    /// (`full_redraw`), trong `[0, 1]`. Mô tả damage, không mô tả đường vẽ: khung đi
+    /// [`RenderPath::RetainedFull`] có thể có `a` bất kỳ (khung không đổi gì: `0.0`). Chỉ để chẩn đoán: bộ
+    /// chọn đường so bằng số nguyên chính xác. `0.0` khi lần thử không vẽ hoặc ở mức `Off`.
     pub damage_fraction: f32,
     /// Trạng thái của `R` sau lần thử (luôn `Absent` khi không bật `R`). `Absent` ở mức `Off`.
     pub scene_target: SceneTargetState,

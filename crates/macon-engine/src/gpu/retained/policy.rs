@@ -186,7 +186,9 @@ pub(crate) enum SceneEvent {
     FormatChanged,
     /// Hạn mức `GpuLayer` của `R` tụt dưới `bytes(R)` (áp lực, đổi hồ sơ, cache khác đăng ký).
     QuotaBelow,
-    /// Trần cứng `ResourceBudget` thiếu chỗ: `R` bị thả trước khi bỏ bất kỳ primitive nào.
+    /// Trần cứng `ResourceBudget` thiếu chỗ (phép nhận chỗ `gpu/admit.rs`): chỉ vừa khi thả `R`
+    /// (`FitsAfterShed`: thả `R` trước khi tạo/thêm), hoặc không vừa mà `R` góp vào phần thiếu GPU (thả `R`
+    /// trước khi bỏ). Vừa khi vẫn giữ `R`, hoặc chỉ thiếu CPU: giữ `R`, không phát sự kiện.
     HardBudget,
     /// Sổ cái của bộ vẽ đổi (gắn sổ khác): byte ở sổ cũ phải trả.
     LedgerChanged,
