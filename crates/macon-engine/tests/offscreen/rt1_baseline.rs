@@ -2,8 +2,10 @@
 //! tạo theo chu kỳ cỡ, thời gian CPU ghi lệnh cho 1.000 hình. Mọi test ở đây là `#[ignore]`: chỉ in dòng
 //! `MEASURED`, không khẳng định gì về hành vi. Chạy bằng
 //! `cargo test -p macon-engine --test offscreen rt1_baseline -- --ignored --nocapture`.
-//! Module con của `tests/offscreen.rs` (tệp đã có trong danh sách test GPU của CI).
+//! Module con của `tests/offscreen.rs` (tệp đã có trong danh sách test GPU của CI). Mỗi test in tên adapter
+//! (dòng `MEASURED rt1 adapter`) để số đo ghi được adapter nào cho ra.
 
+use macon_engine::Error;
 use macon_engine::display_list::{DisplayList, RectPrimitive, ViewportPrimitive};
 use macon_engine::geometry::{Color, Point, Rect, Size};
 use macon_engine::offscreen::{OffscreenConfig, OffscreenRenderer};
@@ -62,6 +64,31 @@ fn draw(r: &mut OffscreenRenderer, list: &DisplayList) {
     r.render(list, AREA, 1.0, BACKGROUND, None).expect("render");
 }
 
+/// In tên adapter của bộ vẽ đo (`with_prefer_software(true)`), kèm tên test.
+fn print_adapter(test: &str, r: &OffscreenRenderer) {
+    println!(
+        "MEASURED rt1 adapter test={test} prefer_software=true name={}",
+        r.adapter_name()
+    );
+}
+
+/// Bộ vẽ phần mềm có `R` bật. Chỉ bỏ qua khi thiếu adapter (`Error::NoAdapter`); lỗi khác (`Device`,
+/// `Budget`, …) là lỗi thật nên panic, như `profiled_renderer`.
+fn retained_renderer() -> Option<OffscreenRenderer> {
+    let config = OffscreenConfig::new()
+        .with_prefer_software(true)
+        .with_profile_level(ProfileLevel::Counters)
+        .with_retained_target(true);
+    match OffscreenRenderer::new(config) {
+        Ok(renderer) => Some(renderer),
+        Err(Error::NoAdapter(reason)) => {
+            common::skip_required(&format!("no GPU adapter ({reason})"));
+            None
+        }
+        Err(other) => panic!("unexpected error: {other}"),
+    }
+}
+
 /// (a) `FrameStats::passes` theo số viewport M (Counters), và ở `GpuTimings` số pass không đo được.
 #[test]
 #[ignore = "đo hiện trạng cho kế hoạch WP-RT1; chạy tay với --ignored --nocapture"]
@@ -71,6 +98,9 @@ fn rt1_baseline_passes_by_viewport_count() {
         let Some(mut r) = profiled_renderer(ProfileLevel::Counters) else {
             return;
         };
+        if m == 0 {
+            print_adapter("passes_by_viewport_count", &r);
+        }
         let list = viewports(m);
         draw(&mut r, &list);
         draw(&mut r, &list);
@@ -102,14 +132,10 @@ fn rt1_baseline_passes_by_viewport_count() {
 #[ignore = "đo hiện trạng cho kế hoạch WP-RT1; chạy tay với --ignored --nocapture"]
 fn rt1_baseline_passes_with_retained_target() {
     let _watchdog = common::watchdog!(300);
-    let config = OffscreenConfig::new()
-        .with_prefer_software(true)
-        .with_profile_level(ProfileLevel::Counters)
-        .with_retained_target(true);
-    let Ok(mut r) = OffscreenRenderer::new(config) else {
-        common::skip_required("no GPU adapter");
+    let Some(mut r) = retained_renderer() else {
         return;
     };
+    print_adapter("passes_with_retained_target", &r);
     for (name, list) in [
         ("m0_first", viewports(0)),
         ("m0_again", viewports(0)),
@@ -134,6 +160,9 @@ fn rt1_baseline_viewport_textures_by_size_cycle() {
         let Some(mut r) = profiled_renderer(ProfileLevel::Counters) else {
             return;
         };
+        if p == 1 {
+            print_adapter("viewport_textures_by_size_cycle", &r);
+        }
         for frame in 0..60 {
             draw(&mut r, &one_viewport(20.0 + 4.0 * (frame % p) as f32));
         }
@@ -168,6 +197,7 @@ fn rt1_baseline_encode_time_for_1000_rects() {
     let Some(mut r) = profiled_renderer(ProfileLevel::Timings) else {
         return;
     };
+    print_adapter("encode_time_for_1000_rects", &r);
     let mut list = DisplayList::new();
     for i in 0..1000 {
         let (x, y) = ((i % 50) as f32 * 6.0, (i / 50) as f32 * 4.0);
