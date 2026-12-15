@@ -10,8 +10,10 @@
 //! (`Gpu::add_gradient_rect`).
 //!
 //! Hình có bóng (WP-SHADOW) vẽ theo thứ tự bóng ngoài → hình → bóng trong, cùng scissor; bóng đi pipeline
-//! riêng (`BatchKind::Shadow`, `gpu/shadow.rs`). Ngân sách không đủ cho bóng thì bỏ mọi bóng của hình (hình vẫn
-//! vẽ) và đếm `effects_skipped` (`Gpu::add_shadowed_rect`).
+//! riêng (`BatchKind::Shadow`, `gpu/shadow.rs`). Ngân sách không đủ cho hình cùng các bóng thì bỏ mọi bóng của
+//! hình và đếm `effects_skipped`; sau đó hình đi đường của hình không bóng: chỉ được vẽ khi ngân sách còn đủ cho
+//! quad của nó, không đủ thì cũng bị bỏ (`rects_dropped`, `over_budget`) (`Gpu::add_shadowed_rect`). Hình ngoài
+//! miền số của bóng (`±2^24` px) thì bóng bị bỏ và đếm `effects_skipped`, hình vẫn đi đường thường.
 //!
 //! Một khung đi theo thứ tự: dựng instance (`build_layer`) → damage → chọn đường (bộ vẽ có `R`, ADR 0017
 //! QĐ-9.2; E-D3) → encode (`encode_layer`) lên đích (D) hoặc lên `R` rồi chép `R` sang đích (F) → submit.
@@ -19,6 +21,7 @@
 use crate::damage::{FrameEnv, FrameEvents, PixelBox, quad_box, rect_raster_quad};
 use crate::display_list::{ClipShape, DisplayList, Primitive, RectPrimitive};
 use crate::geometry::Color;
+use crate::graphics::effect::BoxShadow;
 use crate::graphics::gradient::Paint;
 use crate::profile::{DirectReason, add_ns};
 use crate::resource::{Accounting, Admission, BYTES_PER_QUAD, Demand};
@@ -854,9 +857,10 @@ impl Gpu {
         }
     }
 
-    /// Hình có bóng (WP-SHADOW): bóng ngoài → hình → bóng trong, cùng `clip`. Mỗi bóng: quy về pixel, áp điều
-    /// kiện bỏ và mã hoá hình học (`shadow::plan_shadow`: ba điều kiện của ADR 4.2, hình suy biến, bóng không
-    /// thấy trên mọi đích; bỏ thì không vẽ, không đếm), rồi culling (quad của `effect_chain_bounds` giao `clip`
+    /// Hình có bóng (WP-SHADOW): bóng ngoài → hình → bóng trong, cùng `clip`. Mỗi bóng: quy về pixel, kẹp tham
+    /// số, áp điều kiện bỏ và mã hoá hình học (`shadow::plan_shadow`): ba điều kiện của ADR 4.2 ⇒ không vẽ, không
+    /// đếm; hình ngoài miền (không hữu hạn hoặc vượt `±2^24` px) ⇒ không vẽ, `effects_skipped += 1` (không góp vào
+    /// `drop_mark`: kết quả chỉ phụ thuộc list và scale). Rồi culling (quad của `effect_chain_bounds` giao `clip`
     /// rỗng ⇒ không instance, không đếm). Ngân sách: nhu cầu chung = quad hình + byte paint mới thật sự cần
     /// ([`Gpu::new_paint_bytes`]: 0 nếu gradient chắc chắn lùi vì device hay trần) + 96 B mỗi bóng; không vừa ⇒
     /// bỏ MỌI bóng của hình (`effects_skipped += số bóng`, góp vào `drop_mark`: khung coi như có primitive bị
@@ -871,14 +875,18 @@ impl Gpu {
         clip: PixelRect,
     ) {
         let scale = build.scale;
-        let outer = rect
-            .shadow
-            .as_deref()
-            .and_then(|s| plan_shadow(rect, s, ShadowKind::Outer, scale));
-        let inner = rect
-            .inner_shadow
-            .as_deref()
-            .and_then(|s| plan_shadow(rect, s, ShadowKind::Inner, scale));
+        let mut plan =
+            |shadow: Option<&BoxShadow>, kind| match plan_shadow(rect, shadow?, kind, scale) {
+                Ok(g) => Some(g),
+                Err(skip) => {
+                    if skip.counted() {
+                        self.acct.diagnostics.effects_skipped += 1;
+                    }
+                    None
+                }
+            };
+        let outer = plan(rect.shadow.as_deref(), ShadowKind::Outer);
+        let inner = plan(rect.inner_shadow.as_deref(), ShadowKind::Inner);
         let bounds = effect_chain_bounds(rect, scale, outer.as_ref());
         let mut outer = outer.and_then(|g| Some((g, clip_quad(bounds.outer?, clip)?)));
         let mut inner = inner.and_then(|g| Some((g, clip_quad(bounds.shape, clip)?)));
