@@ -1,6 +1,6 @@
 # ĐO-RAM, phần "trước": `size_of` và RAM display list
 
-ADR 0019 mục 8.1 (ĐO-RAM), mục 6, R-2. **Chỉ báo số, không đặt trần** (không có cơ sở). WP-GRAD thêm cột "sau" cạnh cột "trước" bằng đúng phép đo này, **trước** khi bỏ `Copy` của `RectPrimitive` (mục 7 bước 2).
+ADR 0019 mục 8.1 (ĐO-RAM), mục 6, R-2. **Chỉ báo số, không đặt trần** (không có cơ sở). WP-GRAD thêm cột "sau" cạnh cột "trước" bằng đúng phép đo này, đo **trước** khi commit thay đổi `RectPrimitive` (thêm `paint`, bỏ `Copy`; mục 7 bước 2), chi tiết ở mục "Số "sau"".
 
 Đo ngày 2026-12-15 trên home1 (Linux x86_64, 64-bit, rustc 1.100.1 (20ddd0171 2026-11-25), LLVM 23.1.5, cargo 1.100.1), nhánh `docs/grad-pre-measurements` từ `main` `9625017`. `size_of` không phụ thuộc profile (đo ở `dev`).
 
@@ -15,7 +15,7 @@ ADR 0019 mục 8.1 (ĐO-RAM), mục 6, R-2. **Chỉ báo số, không đặt tr�
 | `Option<Arc<Paint>>` | (chưa đo) | 8 | 8 | 8 |
 | `DisplayList` (một `Vec<Primitive>` cộng 2 `usize`) | 40 | 40 | 40 | 40 |
 
-Kiểu thành phần: `Border` 20, `Option<Border>` 24, `Rect` 16, `Color` 16, `LinearGradient` 56, `RadialGradient` 48, `TextPrimitive` 112, `ViewportPrimitive` 40, `ClipGroup` 32, `SegmentPrimitive` 24. `Paint` đã có ở `graphics::gradient` nhưng **chưa** là trường của `RectPrimitive`; `LinearGradient`/`RadialGradient` giữ stop trong hai `Arc<[..]>` (heap chung khi sao chép).
+Kiểu thành phần (**trước thay đổi**, `main` `9625017`): `Border` 20, `Option<Border>` 24, `Rect` 16, `Color` 16, `LinearGradient` 56, `RadialGradient` 48, `TextPrimitive` 112, `ViewportPrimitive` 40, `ClipGroup` 32, `SegmentPrimitive` 24. Lúc đo "trước", `Paint` đã có ở `graphics::gradient` nhưng **chưa** là trường của `RectPrimitive`; từ WP-GRAD, `RectPrimitive` có trường `pub paint: Option<Arc<Paint>>` (`display_list.rs`) và không còn `Copy`. `LinearGradient`/`RadialGradient` giữ stop trong hai `Arc<[..]>` (heap chung khi sao chép).
 
 ## RAM display list (`Vec<Primitive>`, toàn hình chữ nhật tô đặc)
 RAM = `capacity × size_of::<Primitive>()`, đo bằng `Vec::with_capacity(n)` rồi `push` đủ `n` `Primitive::Rect` (không allocator đếm).
