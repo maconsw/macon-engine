@@ -719,6 +719,58 @@ fn extreme_gradient_coordinates_stay_finite_and_clamp_to_the_right_end() {
     }
 }
 
+/// Tâm VÀ bán kính cùng lớn, điểm đầu xa của gradient tuyến tính dài (toạ độ tuyệt đối, không dời theo ô):
+/// ảnh GPU khớp tham chiếu tính bằng `sample` ≤ 3/255 ở mọi pixel, bốn scale, hai bộ vẽ. Gồm `Clamp`
+/// ngoài bán kính (`1e20/1e19`, `t ≈ 10`: stop cuối) và trong bán kính (`t ≈ 0,4`), `Repeat`/`Reflect` với
+/// `t` không nguyên (pha cách chỗ nối ≥ 0,06 ở mọi pixel). Không có chuyển cứng nên không loại pixel nào.
+#[test]
+fn large_center_and_radius_match_the_cpu_reference() {
+    let _watchdog = common::watchdog!(300);
+    let Some(mut renderers) = renderers() else {
+        return;
+    };
+    let stops = || {
+        vec![
+            stop(0.0, Color::new(0.9, 0.1, 0.1, 1.0)),
+            stop(0.3, Color::new(0.1, 0.8, 0.2, 0.6)),
+            stop(0.7, Color::new(0.2, 0.3, 0.9, 1.0)),
+            stop(1.0, Color::new(0.95, 0.9, 0.1, 0.8)),
+        ]
+    };
+    let paints = [
+        radial(pt(1.0e20, 0.0), 1.0e19, stops(), Spread::Clamp),
+        radial(pt(1.0e20, 0.0), 2.0e19, stops(), Spread::Reflect),
+        radial(pt(0.0, 1.0e12), 2.5e12, stops(), Spread::Clamp),
+        radial(pt(1.0e6, 2.5e5), 1.3e5, stops(), Spread::Repeat),
+        radial(pt(1.0e20, -7.0e19), 3.0e19, stops(), Spread::Repeat),
+        linear(pt(1.0e20, 0.0), pt(8.5e19, 0.0), stops(), Spread::Reflect),
+        linear(pt(1.0e6, 2.0e5), pt(8.8e5, 2.0e5), stops(), Spread::Repeat),
+        radial(pt(1.0e12, -1.0e12), 5.0e11, stops(), Spread::Reflect),
+    ];
+    let shapes: Vec<RectPrimitive> = paints
+        .iter()
+        .enumerate()
+        .map(|(i, paint)| RectPrimitive::new(cell_rect(i), BLUE).with_paint(paint.clone()))
+        .collect();
+    let list = list_of(&shapes);
+    for (scale, name) in SCALES {
+        let expected = reference(&shapes, GRID, scale, BACKGROUND);
+        for (label, r) in &mut renderers {
+            let image = r
+                .render(&list, GRID, scale, BACKGROUND, None)
+                .expect("render");
+            assert_eq!(r.resource_stats().diagnostics.effects_skipped, 0, "{label}");
+            compare(
+                &format!("large_{name} {label}"),
+                &image,
+                &expected,
+                TOLERANCE,
+                |_, _, _| Channels::All,
+            );
+        }
+    }
+}
+
 // ---------------------------------------------------------------- bộ đếm bộ nhớ
 
 fn counting_renderer() -> Option<OffscreenRenderer> {
