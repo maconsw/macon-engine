@@ -4,9 +4,10 @@ ADR 0019 (QĐ-1 "Gradient", QĐ-2, QĐ-8 hàng paint, QĐ-9, QĐ-10, QĐ-11, 4.1
 R-2), ADR 0018 QĐ-7, ADR 0015 QĐ-4/QĐ-6/QĐ-8; `ENGINE-FX-PLAN.md` mục 4.1 hàng WP-GRAD; `docs/research/odo-webgpu.md`,
 `docs/research/odo-ram-before.md`. Mốc: `origin/main` `ee57869` (sau E-D3a). Nhánh `feat/wp-grad`.
 
-**Trạng thái: KẾ HOẠCH, chờ PM duyệt. Chưa viết mã.** Commit đã có trên nhánh: `60e0572` (sửa ghi chú Compatibility
-trong `odo-webgpu.md`, theo yêu cầu: commit riêng đầu tiên). Mọi số `size_of`, byte, ms dưới đây ghi rõ "tính" hay
-"đo"; chưa có số đo mới nào trong tài liệu này.
+**Trạng thái: GRAD-a ĐÃ LÀM, chờ review/merge (mục 9). GRAD-b chưa làm.** PM duyệt kế hoạch 2026-12-15: `Option<Arc<Paint>>`
+theo quy tắc tự chọn (2.1), chia GRAD-a/GRAD-b (G-3), G-12 trộn premultiplied, chỉ `effects_skipped` (G-4), không trường
+công khai cho byte paint hay lý do lùi (G-5, G-14); G-1..G-18 còn lại duyệt như đề xuất. Mục 0–8 dưới đây là kế hoạch
+như đã duyệt (số trong đó là số "tính" lúc viết); số đo và chỗ làm khác kế hoạch ở mục 9.
 
 ## 0. Quyết định đã có, không đổi trong WP này
 
@@ -318,3 +319,66 @@ Nếu PM muốn một WP: cùng thứ tự, một nhánh. Điểm dừng bắt b
 - Giới hạn và hành vi trên trình duyệt (Core/Compat), WARP, RTX; WGSL trên trình duyệt.
 - Có `valgrind`/`dhat` trên home1 hay không.
 - Đặc tả W3C 16/11/2026: số Core 8/8, Compatibility 0/4 lấy từ chủ dự án, người viết chưa đọc trực tiếp.
+
+## 9. Kết quả GRAD-a (2026-12-15)
+
+**Commit** (trên `21a65e7`): `e178b7f` Record the RAM sizes after adding paint · `70d99f5` Add paint to RectPrimitive and
+drop Copy · `eb2e741` Count paint fallbacks in effects_skipped · `2d3a310` Encode gradients into a per-layer paint buffer ·
+`e52a831` Draw gradient rects with a paint pipeline · `d4e2555` Test gradient rects against the CPU golden · `a34a8b6`
+Test the gradient fallbacks inside the crate · commit tài liệu này · commit CODEMAP.
+
+**ĐO-RAM "sau"** (đo trên home1, rustc 1.100.1, bảng đủ ở `docs/research/odo-ram-before.md`): `Option<Arc<Paint>>` ⇒
+`RectPrimitive` 72, `Primitive` 112, `Option<Primitive>` 112; inline `Option<Paint>` ⇒ 120/120; `Option<Box<Paint>>` ⇒
+72/112. Quy tắc 2.1 thoả (`Primitive` = 112) ⇒ chọn `Arc`, không dừng. `const fn new/rounded/bordered` vẫn biên dịch với
+trường `Arc` (mục 3 "chưa kiểm": đã kiểm). Người gọi dựa vào `Copy` trong repo: đúng bảng mục 3, `cargo clippy
+--all-targets` không thấy chỗ nào khác (ví dụ không phải sửa).
+
+**Số đo tất định** (test, lavapipe trên home1):
+- Byte paint: 1.000 hình × 8 stop, 1.000 bảng khác nhau ⇒ `instance_bytes` thêm đúng 176.000 B (= 16 + 20·8 mỗi gradient);
+  cùng một gradient ⇒ thêm 176 B. Ngân sách mục 5 (≤ 20 B/stop + 16 B/gradient) đạt đúng bằng.
+- Buffer: lớp toàn màu đặc 1 buffer; lớp toàn gradient 2 (instance gradient + paint); lớp chính và viewport đều có
+  gradient ⇒ mỗi lớp thêm đúng 2 so với cùng cảnh màu đặc.
+- Trần stop: tổng đúng 65.536 ⇒ vẽ, 0 lùi; thêm 3 hình ⇒ `effects_skipped` 3, ảnh bằng ảnh cùng list với `paint = None`
+  (`max_channel_diff == Some(0)`).
+- Golden 8 ô × 4 scale so với `tests/golden/cpu/gradient_*.png`: mọi pixel được so lệch tối đa 1/255 (dung sai 3/255).
+- Mô hình CPU đọc buffer (4.1): 2.000 ca × 8 điểm, seed `0x5eed_0019_67ad_0001`, 15.972 điểm so, 28 loại (0,18 %) vì
+  gần điểm gián đoạn; ≤ 3/255.
+
+**Chỗ làm khác kế hoạch (ruling của người làm, PM xem):**
+1. **Pixel nằm đúng chỗ nối `Repeat` trong golden.** Ở 1,25×, 4 pixel của ô 3 (`(157,27)`, `(161,20)`, `(165,13)`,
+   `(169,6)`, đều trên đường `7i + 4j = 157`) có `t` (tính `f64`) nằm ĐÚNG trên chỗ nối: golden CPU và GPU làm tròn về hai
+   phía, lệch cả một màu. Không nới dung sai: test loại đúng các pixel có `t` nằm trên điểm gián đoạn (sai khác
+   `<= 1e-9` theo `f64`) và GHIM số pixel bị loại theo scale là `[0, 4, 0, 0]`; mọi pixel khác ở cả 4 scale trong dung sai
+   3/255 (0 pixel ngoài). Kế hoạch 4.2 ghi "lệch ở pixel gián đoạn thì báo": đây là báo cáo đó.
+2. **Trộn viền theo `border.is_some()`, không theo `border_width > 0`** (2.3). Đường màu đặc dùng màu viền cho dải khử
+   răng cưa khi `border` là `Some`, kể cả độ dày bị kẹp về 0; rẽ nhánh theo `is_some` giữ đúng ngữ nghĩa đó, nên trong nền,
+   trên viền và cạnh ngoài công thức trùng màu đặc; khác chỉ ở dải viền/nền khi alpha hai bên khác nhau (G-12, ghi ở
+   rustdoc `RectPrimitive` và `docs/SDK.md`).
+3. **Không có bộ đếm `pub(crate)` `paint_bytes`/`paint_gradients`/`paint_stops`** (G-5): byte paint đã cộng vào
+   `FrameStats::instance_bytes` (công khai, tất định), test so hiệu với cảnh màu đặc nên không cần bộ đếm riêng. Bộ đếm
+   lý do lùi `PaintFallback` là `pub(crate)` như G-14, đọc qua `Gpu::paint_fallbacks` (chỉ `cfg(test)`).
+4. **Test thư viện ở `src/offscreen/paint_tests.rs`**, không phải `src/gpu/paint_tests.rs` (G-15): hai test (device
+   không hỗ trợ, lý do lùi + `drop_mark`) cần móc chỉ-test lúc xin device (`OffscreenRenderer::request_no_storage_buffers`,
+   `cfg(test)`) và đọc bộ đếm của `Gpu` bên trong `OffscreenRenderer`, chỉ thấy được từ module con của `offscreen`.
+5. **Chia commit.** Commit 4 (`70d99f5`) chỉ thêm trường; bộ vẽ chưa đọc `paint` nên mọi gradient tô `fill` (đúng ý
+   "tạm thời lùi về `fill`", nhưng chưa đếm). Commit 5 (`eb2e741`) chỉ thêm đường ống bộ đếm (`Diagnostics`, `FrameStats`,
+   mốc lần thử); việc đếm thật vào cùng commit 7 (`e52a831`) với pipeline. Commit 6 dùng `#[allow(dead_code)]` tạm, gỡ ở
+   commit 7. Commit 8/9 đổi tên: "Test gradient rects against the CPU golden" gồm cả test lùi/bộ đếm công khai (X4 a, b;
+   bộ đếm bộ nhớ); "Test the gradient fallbacks inside the crate" là phần test thư viện.
+6. **Bộ đếm `effects_skipped` của `FrameStats`** tính hiệu với mốc đặt ở đầu lần thử (như `buffers_created`), nên có ở mức
+   `Counters` trở lên, bằng 0 ở `Off`.
+
+**G-2, báo làn macon-ui:** macon-ui ghim rev engine cũ; khi nâng rev phải sửa các chỗ chép `RectPrimitive` (danh sách mục
+3: `src/widgets/tabs.rs:1130`, `tests/engine_contract.rs:177-211` gồm chú thích "`RectPrimitive` là `Copy`",
+`tests/canvas.rs:209`, `tests/scroll.rs:1351`, `tests/tabs.rs:348`; theo grep lúc lập kế hoạch, chưa biên dịch). Đã ghi ở
+`docs/RELEASE_NOTES.md`. PM mở issue macon-ui.
+
+**G-17, báo trước WP-SHADOW:** `RectPrimitive` hiện 72 B, `Primitive` 112 B (đo). Thêm hai `Option<BoxShadow>` trực tiếp
+(tính: khoảng 36 B mỗi trường) đưa `RectPrimitive` lên khoảng 144 B > 112 ⇒ `Primitive` phình. Cần quyết cách bọc bóng
+(vd. một `Option<Arc<RectEffects>>`) ở WP-SHADOW.
+
+**Chưa làm / chưa kiểm (GRAD-b và ngoài phạm vi):** ngẫu nhiên GPU ≥ 2.000 ca (4.3); đột biến ≥ 12 (4.4); damage/`R` khi
+chỉ đổi stop trong segment (4.2 cuối; ca `R` + lùi ngân sách đã có); ABBA đường không paint, `dhat`, số ms lavapipe, cảnh
+trộn (mục 5); RTX/WARP (nợ #116); trình duyệt/WebGPU; cửa sổ thật. `effects_degraded` không thêm (G-4). Đường không paint:
+bằng chứng hiện có là tất định (shader `rect.wgsl` và pipeline màu đặc không đổi một byte, `buffers_created` của cảnh màu
+đặc = 1, golden sẵn có qua cổng), chưa có số đo thời gian.

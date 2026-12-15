@@ -1,4 +1,5 @@
-//! Gradient (E5.6), phần thuần CPU: kiểu, kiểm tra dữ liệu và bộ nội suy chuẩn trên CPU.
+//! Gradient (E5.6): kiểu, kiểm tra dữ liệu và bộ nội suy chuẩn trên CPU. Vẽ qua display list bằng
+//! `RectPrimitive::with_paint` (bộ vẽ GPU, xem tài liệu của `RectPrimitive`).
 //!
 //! # Quy ước màu
 //! [`Color`] của engine là sRGB, alpha thẳng. Mỗi stop được đổi sang **Linear RGB**, nhân alpha
@@ -20,7 +21,9 @@
 //! - Điểm **không hữu hạn** (NaN, `±inf`): màu tại `offset` 0, không bao giờ NaN.
 //!
 //! [`LinearGradient::sample`] và [`RadialGradient::sample`] là bộ nội suy chuẩn trên CPU để so với
-//! golden của bộ vẽ GPU; chưa có đường vẽ GPU (đi cùng bước tích hợp renderer).
+//! golden của bộ vẽ GPU. Bộ vẽ GPU tính bằng `f32` nên chỉ khớp các hàm này trong miền đã kiểm; ngoài
+//! miền nó vẫn hữu hạn và `Clamp` vẫn đúng đầu mút, nhưng `Repeat`/`Reflect` không giữ đúng pha như
+//! `sample` khi `|t|` rất lớn (tài liệu của `RectPrimitive`, mục "Gradient").
 
 use std::sync::Arc;
 

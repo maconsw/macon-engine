@@ -89,6 +89,22 @@ pub struct Border {
 /// `&RectPrimitive`, dùng lại một biến sau khi truyền theo giá trị) phải gọi `.clone()`. `clone` không
 /// cấp phát: paint nằm sau `Arc`, chép hình chỉ tăng bộ đếm tham chiếu.
 ///
+/// # Gradient
+/// Bộ vẽ GPU tính màu gradient ở từng pixel (tâm pixel vật lý) theo cùng thuật toán với
+/// [`LinearGradient::sample`](crate::graphics::gradient::LinearGradient::sample) và
+/// [`RadialGradient::sample`](crate::graphics::gradient::RadialGradient::sample): nội suy Linear RGB
+/// premultiplied, nhưng bằng `f32`. Miền đã kiểm (golden ở bốn scale và mô hình ngẫu nhiên): sai số không
+/// quá 3/255 mỗi kênh với pixel trong 4096 px vật lý đầu của đích và `|t| <= 9`. Sai số của `t` tăng tỉ lệ
+/// với `|t|` (độ chính xác `f32`), nên chuyển màu rất dày (nhiều chu kỳ `Repeat`, stop rất sát nhau) lệch
+/// nhiều hơn; pixel nằm đúng trên một điểm gián đoạn (chuyển cứng, chỗ nối của `Repeat`/`Reflect`) có thể
+/// lấy màu bên này hoặc bên kia. Với toạ độ hữu hạn bất kỳ, màu luôn hữu hạn, không NaN: `Clamp` cho đúng
+/// màu đầu mút, `Repeat`/`Reflect` cho một màu của gradient (không hứa đúng pha khi `|t|` rất lớn).
+///
+/// Có viền thì dải chuyển giữa viền và nền (khử răng cưa) được trộn ở màu **premultiplied** (màu viền
+/// nhân alpha, trộn với màu gradient theo độ phủ của nền). Hình tô đặc trộn dải này ở alpha thẳng rồi mới
+/// nhân, nên hai cách cho kết quả khác nhau **chỉ** ở dải viền/nền và chỉ khi alpha của viền và của nền
+/// khác nhau; trong nền, trên viền và ở cạnh ngoài, công thức trùng hình tô đặc.
+///
 /// ```compile_fail
 /// use macon_engine::display_list::RectPrimitive;
 /// use macon_engine::geometry::{Color, Point, Rect, Size};
