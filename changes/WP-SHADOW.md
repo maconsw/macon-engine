@@ -6,7 +6,8 @@ CPU-REF-SHADOW), mục 5 (M-V1), mục 6; `changes/WP-GRAD.md` (làm mẫu), `ch
 merge), `docs/research/odo-ram-before.md`. Mốc: `origin/main` `64be8e5` (đã có WP-GRAD a và b). Nhánh `feat/wp-shadow`.
 
 **Trạng thái hiện tại (2026-12-15): SHADOW-a ĐÃ CÀI** trên nhánh `feat/wp-shadow` (PR #132): kiểu, bộ vẽ, shader, golden
-GPU và bộ đếm; kết quả đo ở mục 10, sửa sau Codex shadow-r1 ở mục 10.9. **SHADOW-b CÒN** (ngẫu nhiên GPU 2.000 ca, đột
+GPU và bộ đếm; kết quả đo ở mục 10, sửa sau Codex shadow-r1 ở mục 10.9, r2 ở 10.10, miền số thiết kế lại sau r3 ở
+10.11 (thay 10.10 mục 1). **SHADOW-b CÒN** (ngẫu nhiên GPU 2.000 ca, đột
 biến, ABBA, `frame_report`, M-V1; mục 10.7 và 10.9).
 
 *Trạng thái lịch sử của bản kế hoạch (mục 0 đến 9, giữ nguyên để đối chiếu):* "KẾ HOẠCH, chờ PM duyệt. Chưa có mã."
@@ -658,3 +659,137 @@ thêm ca. Số đo dưới đây từ home1 (lavapipe, `MACON_REQUIRE_GPU=1`).
 S-10; "suy biến", toạ độ hình không hữu hạn) nằm ngoài chữ ADR, không sửa ADR. Độ chính xác `f32` của hình RẤT lớn (toạ độ
 cỡ `10^15`) là của chính instance hình (`rect.wgsl` vẽ hình cùng sai số), không thuộc bóng; test cực trị nới dung sai
 theo đó. Chưa kiểm: WARP (CI Windows), cửa sổ thật, trình duyệt.
+
+### 10.11 Thiết kế lại miền số sau Codex shadow-r3
+
+Kết quả review: không chặn; ba mục nên sửa, một mục nhỏ, cả bốn đã kiểm trên mã thật và đúng (`x + 40` làm tròn về
+`x = 2^60` trong `f64` ở `plan_shadow`; nhánh cắt hạ bán kính `2^20 → 2^19`; `.fold(0.0, f64::max)` bỏ lọt NaN; câu
+"hình vẫn vẽ" ở đầu `gpu/draw.rs`). Ba vòng cùng một loại (tràn/độ chính xác ở giá trị cực lớn), nên theo quy tắc của
+PM: thiết kế lại miền số, không vá từng ca. Mục 10.10 (phân loại Ngoài/Phủ kín/Cắt, vùng cắt `C`, giới hạn xấp xỉ
+`ρ > 2^19`) được THAY bằng mục này.
+
+**Thiết kế** (`gpu/shadow.rs`, rustdoc của `plan_shadow`):
+
+1. Kẹp: σ px vào `[0, 2^16]`; `d = offset × scale`, `s = spread × scale` (tích hai `f32`, chính xác trong `f64`) vào
+   `[−2^16, 2^16]`, TRƯỚC mọi phép hình học. Ảnh là ảnh đúng của tham số đã kẹp.
+2. Miền của hình: instance `f32` của hình (`rect × scale`), bán kính, viền hữu hạn và `|x|, |y|, |x + w|, |y + h| <=
+   2^24` px; ngoài miền ⇒ `Skip::OutOfDomain`: bỏ bóng, `effects_skipped += 1` (không góp vào `drop_mark`: chỉ phụ thuộc
+   list và scale). Gộp luôn lý do cũ "suy biến" (không hữu hạn) vào nhóm này, nên hình suy biến nay CŨNG được đếm.
+3. Lượng tử: `x, y, w, h, r, d, s` làm tròn về bội gần nhất của `2^-32` px (nửa ra xa 0) thành `i64`. Mọi `f32` từ
+   `2^-9` trở lên đã là bội của `2^-32`, nên chỉ toạ độ hình dưới `2^-9` px và tích tham số có bit dưới `2^-32` bị đổi,
+   tối đa `2^-33` px. Đây là phép làm tròn DUY NHẤT trước bước mã hoá.
+4. Hình học bằng số nguyên (chính xác, thứ tự cộng không ảnh hưởng): gốc `x + d − g` và cỡ `w + 2g` (`g = s` ngoài,
+   `−s` trong; tính gốc và cỡ trước, không dựng hai biên rồi trừ); bán kính kép `2ρ = min(2·max(r + g, 0), cạnh ngắn)`.
+5. Cỡ `<= 0`: ngoài ⇒ `Skip::Empty` (ADR 4.2 (2)); trong ⇒ lỗ rỗng `[0, 0, 0, 0]`.
+6. Mã hoá: `f32` làm tròn đúng của `u · 2^-32` (`i64 as f32`, chia luỹ thừa 2); `ρ = f32(2ρ) / 2 <= min(rộng, cao)/2`.
+
+XOÁ (đơn giản hoá, `gpu/shadow.rs` +138/−203 dòng): vùng cần đúng `N`, phân loại Ngoài/Phủ kín/Cắt, vùng cắt `C`, hạ
+bán kính, `FAR_MIN_PX`/`FAR_MAX_PX`/`MARGIN_*`/`PIXEL_BOUND_PX`, `fit`, `rounded_contains`, `intersect`, `outset`,
+`as_rect`. Lý do: trong miền, hình bóng có toạ độ `< 2^26` px nên mã hoá thẳng được; bóng ngoài xa mọi đích có quad
+ngoài clip (culling, không instance, không đếm: kết quả thấy được như cũ); lỗ ở xa hay phủ kín cho mặt nạ bão hoà trong
+shader. `plan_shadow` trả `Result<ShadowGeometry, Skip>`; `Skip::counted()` chỉ đúng với `OutOfDomain`.
+
+**Bất biến và chứng minh** (đơn vị lưới `2^-32` px):
+
+| Đại lượng | Cận (px) | Cận (đơn vị) |
+|---|---|---|
+| `\|x\|, \|y\|, \|x + w\|, \|y + h\|` | `<= 2^24` | `<= 2^56` |
+| `w, h` | `<= 2^25` | `<= 2^57` |
+| `r` (kẹp nửa cạnh ngắn) | `<= 2^24` | `<= 2^56` |
+| `\|d\|, \|s\|`, σ (đã kẹp) | `<= 2^16` | `<= 2^48` |
+| gốc `\|x + d − g\|` | `<= 2^24 + 2^17` | `< 2^57` |
+| cỡ `\|w + 2g\|`, `2·\|r + g\|` | `<= 2^25 + 2^17` | `< 2^58` |
+
+(a) Lượng tử chính xác: số vào có `|v| <= 2^25` (kiểm trước), `v · 2^32` là nhân luỹ thừa 2 (không làm tròn,
+`<= 2^57`), `f64::round` chính xác, số nguyên `<= 2^57` đổi sang `i64` chính xác. (b) Mọi trung gian `< 2^58 < 2^63`:
+không tràn, mọi phép chính xác. (c) Mã hoá: `< 2^26` px nên hữu hạn trong `f32`, bước `f32` ở đó `<= 4` px, cùng cỡ
+sai số của chính `rect.wgsl` khi vẽ hình tới `2^24` px; `u ≠ 0` cho `|u · 2^-32| >= 2^-32`, không dưới chuẩn. Vậy mỗi số
+hình học của instance là `f32` làm tròn đúng của giá trị chính xác trên tham số đã kẹp và lượng tử.
+
+**Bảng ngữ nghĩa** (kiểm từ trên xuống; thay bảng ở 10.10):
+
+| Điều kiện | Kết quả |
+|---|---|
+| alpha `<= 0` hoặc NaN | bỏ, không đếm (ADR 4.2 (1)) |
+| σ px `< 0,25`, offset `= 0`, spread `<= 0` | bỏ, không đếm (ADR 4.2 (3)) |
+| hình ngoài miền (không hữu hạn, hoặc vượt `±2^24` px) | bỏ, ĐẾM `effects_skipped` |
+| `\|offset\|`, `\|spread\|`, σ px `> 2^16` | kẹp về `±2^16` px rồi đi tiếp bảng |
+| ngoài: `T` rỗng (`w + 2s <= 0` hoặc `h + 2s <= 0`) | bỏ, không đếm (ADR 4.2 (2)) |
+| trong: `H` rỗng (`w − 2s <= 0` hoặc `h − 2s <= 0`) | vẽ: lỗ rỗng, màu `· K` |
+| còn lại | vẽ `T`/`H` chính xác (không cắt, không xấp xỉ); quad ngoài clip ⇒ culling |
+
+Đổi hành vi so với 10.10: (1) tham số vượt `2^16` px nay bị kẹp (trước: tính đúng bằng `f64` hoặc xấp xỉ); ca Codex r2
+(a) (offset `2^127`, spread `f32::MAX`) nay cho `T` có mép trái ở `x = 10` thay vì phủ kín; (2) hình vượt `2^24` px hay
+không hữu hạn: bỏ và đếm (trước: vẽ, hoặc bỏ không đếm khi không hữu hạn); (3) bóng ngoài xa mọi đích: `plan_shadow`
+trả `Ok`, culling bỏ quad (kết quả thấy được như cũ: không vẽ, không đếm); (4) lỗ ở xa: mã hoá `H` thật thay vì
+`[0, 0, 0, 0]` (cùng ảnh: mặt nạ bão hoà 0). `shadow.wgsl`, `rect.wgsl`, `paint_rect.wgsl` không đổi; instance 96 B; `Primitive` 112 B (V-C);
+`N = 8`; golden GPU không đổi.
+
+**Test** (CPU, mọi job CI; số đo trên home1):
+
+- Oracle chính xác `oracle` (`gpu/shadow/tests.rs`), độc lập với mã của `plan_shadow`: đọc bit `f32` (dấu, mũ, định
+  trị) thành số nhị phân `m · 2^e` trong `i128`, nhân `offset × scale` trên số nguyên, kẹp và kiểm miền bằng so sánh
+  nguyên, lượng tử bằng dịch bit (nửa ra xa 0), dựng HAI BIÊN theo định nghĩa (khác cách `plan_shadow` tính gốc rồi cỡ),
+  làm tròn đúng về `f32` bằng `i128 as f32`. `agrees`: cùng lý do bỏ, hoặc cùng từng số hình học (`==`, không dung
+  sai), màu lệch `<= 1e-5`.
+- `plan_matches_the_exact_oracle_in_the_domain` (E-i): 12.000 ca trong miền (hình hai biên log-đều `[2^-12, 2^24)` px,
+  hình dài tới `2^25` px vắt qua gốc, hình xa gốc với offset kéo về gần gốc, tham số log-đều `[2^-30, 2^16]` px và đúng
+  cận, ca HOÀ spread `±w/2`, `±h/2`, `−r` trên hình nguyên). Khớp oracle ở mọi ca; không ca nào ngoài miền hay chạm kẹp.
+  Đo: vẽ 10.594 (cắt qua 3.666, xa vùng vẽ 3.516, hình ngoài mọi đích 1.676, lỗ rỗng 1.120, phủ kín 616), bỏ `Empty`
+  1.180, `Identity` 226; pixel bão hoà 1: 8.527, bão hoà 0: 49.755, chính xác 4.652, không biết 630; lệch lớn nhất
+  0,033/255 ở 10.406 pixel dung sai `<= 3/255`.
+- `out_of_domain_inputs_follow_the_table` (E-ii): 12.000 ca (tham số và hình tới `f32::MAX` cả dấu, sát cận `2^24`,
+  vượt cận kẹp, NaN/±∞ ở từng trường, alpha NaN). Không panic, khớp oracle ở mọi ca, instance hữu hạn. Đo: bỏ
+  `OutOfDomain` 4.885, `Empty` 938, `Transparent` 135; vẽ 6.042 (chạm kẹp 1.721); lệch lớn nhất 0,018/255 ở 15.134 pixel
+  dung sai `<= 3/255`.
+- Cả hai: mỗi kênh của mô hình `f32` của shader phải hữu hạn TRƯỚC khi tính lệch (`channel_error`); thất bại in seed,
+  ca, pixel. Sàn số ca từng loại.
+- Ca cố định, kỳ vọng tính tay: `codex_r3_far_shape_with_a_cancelling_offset` ((a) `x = 2^60`, offset `−2^60` ⇒
+  `OutOfDomain` cả hai loại; (b) `x = 2^23`, offset `−2^23` ⇒ kẹp ⇒ `T` ở `2^23 − 2^16`; (c) `x = 2^16`, offset `−2^16`
+  ⇒ `T = [0, 0, 40, 40]`, shader 1 ở giữa, 0 cách mép 6,5 px; (d) hình `x = 2^24` rộng 0, spread `2^-30` ⇒ `T` rộng
+  `2^-29`: bẫy "dựng hai biên bằng `f64` rồi trừ"); `codex_r3_huge_spread_keeps_its_radius` (spread `2^20`, offset
+  786.432 ⇒ kẹp ⇒ `T = [0, 0, 131.092, 131.092]`, bán kính 65.536, độ phủ 0 ở (32,5; 32,5), 1 ở (65.535,5; 10,5); biến
+  thể spread `2^14`, offset 12.288 ⇒ `T = [−4.096, −4.096, 32.788, 32.788]`, bán kính 16.384; hình tròn đường kính
+  `2^21` giữ bán kính `2^20`); `codex_r2_extreme_offsets_draw_the_clamped_shadow` (sửa theo kẹp, kỳ vọng tính tay);
+  `skip_conditions_follow_the_adr` (thêm lý do từng ca, kẹp, 8 ca biên miền).
+- `shader_model_matches_the_f64_model_on_random_cases`: kiểm từng kênh hữu hạn (Codex r3 #3).
+- GPU (`offscreen/shadow_tests.rs`): `shapes_outside_the_domain_skip_their_shadows_and_count` (hình `2^23` dp ở scale 2:
+  hai bóng bỏ, `effects_skipped` +2 ở `FrameStats` và `Diagnostics`, `shadows` 0, `shadow_budget_fallbacks` không đổi,
+  ảnh bằng list không bóng; scale 1 trong miền: không đếm). `huge_spread_draws_like_a_large_spread` giữ nguyên kỳ vọng
+  (sửa rustdoc).
+
+**Đột biến** (sed trên bản chép ở home1, `cargo test -p macon-engine --lib gpu::shadow::`; gốc 17/17 xanh):
+
+| Đột biến | Test đỏ |
+|---|---|
+| M1 bỏ kẹp tham số | 6: `codex_r3_far_…`, `codex_r2_…`, `codex_r3_huge_…`, `huge_spread_…`, `skip_conditions_…`, `out_of_domain_…` |
+| M2 bỏ kiểm miền hình (`SHAPE_BOUND_PX = 1e300`) | 3: `codex_r3_far_…`, `out_of_domain_…`, `skip_conditions_…` |
+| M3 hạ bán kính về `<= 2^19` (nhánh cắt cũ) | 2: `codex_r3_huge_…`, `plan_matches_…_in_the_domain` |
+| M4 dựng hai biên bằng `f64` rồi trừ | 2: `codex_r3_far_…` (ca d), `out_of_domain_…` |
+
+"Đảo thứ tự cộng" không còn là đột biến có nghĩa: cộng số nguyên chính xác nên mọi thứ tự cho cùng kết quả; M4 là dạng
+có nghĩa của nó.
+
+**Bác bỏ / làm rõ so với yêu cầu của PM** (để PM quyết):
+
+1. "Với `|hình| <= 2^24` và tham số `<= 2^16` thì `f64` tính chính xác tuyệt đối" không đúng: cận trên không đủ, cần
+   cả bước nhỏ nhất. Phản ví dụ (ca d ở trên): `x = 2^24` px, `s = 2^-30` px; `x ± s` cần 55 bit có nghĩa nên `f64` làm
+   tròn cả hai biên về `2^24`, hình bóng rộng `2^-29` thành rộng 0 và bị bỏ. Vì vậy dùng lưới `2^-32` px (bước 3).
+2. Kỳ vọng "`x = 2^23`, `w = 40`, offset `−2^23` ⇒ biên `[0, 40]`" mâu thuẫn quy tắc B: offset `2^23` px bị kẹp về
+   `2^16`. Cài theo quy tắc B (`T` ở `2^23 − 2^16`); biến thể `[0, 40]` dùng `x = 2^16`.
+3. "Kẹp BẢO TOÀN ngữ nghĩa" chỉ đúng một phần. Với hình tới `2^24` px, kẹp `2^16` đổi ảnh khi: spread bóng trong ở
+   giữa `2^16` và nửa cạnh ngắn của hình rộng hơn `2^17` px (lỗ không còn rỗng); offset `>= 2^16` không còn chắc đẩy bóng
+   ra ngoài mọi đích (hình ở `x = −100` px, offset `f32::MAX` ⇒ `T` ở `65.436` px); spread và offset cùng rất lớn (ca
+   r2 (a)). Ngữ nghĩa công bố là "bóng đúng của tham số đã kẹp" (như kẹp σ 64 dp). Nếu muốn kẹp không đổi ảnh khi chỉ
+   một tham số lớn: spread `±2^25`, offset `±2^26` (vẫn trong `i64` với lưới `2^-32`); cặp spread/offset cùng lớn thì
+   không kẹp độc lập nào giữ được.
+4. Ngoài cắt xấp xỉ, xoá luôn phân loại Phủ kín/Ngoài (thừa trong miền mới, xem trên).
+
+**Để PM cập nhật ADR 0019 4.2** (ngoài chữ ADR, không sửa ADR ở đây): lý do bỏ mới "hình ngoài miền" (`±2^24` px hoặc
+không hữu hạn) ĐƯỢC ĐẾM `effects_skipped` (đúng câu "bỏ khi và chỉ khi vùng bóng chắc chắn rỗng": hình ngoài miền
+không chắc rỗng nên là phương án lùi); kẹp `offset`/`spread`/σ `±2^16` px lúc vẽ; lý do "không thấy trên mọi đích" của
+10.10 không còn ở `plan_shadow` (culling lo). Không thêm lỗi hay trường công khai.
+
+Chưa kiểm: WARP (CI Windows), cửa sổ thật, trình duyệt; GPU thật với hình gần `2^24` px (chỉ mô hình `f32` của shader,
+dung sai nới theo bước `f32`); M4 chỉ bị bắt bởi ca cố định và test ngoài miền, test ngẫu nhiên trong miền không bắt (sai
+`f64` dưới bước `f32` của instance).
