@@ -8,8 +8,9 @@ merge), `docs/research/odo-ram-before.md`. Mốc: `origin/main` `64be8e5` (đã 
 **Trạng thái hiện tại (2026-12-15): SHADOW-a ĐÃ CÀI** trên nhánh `feat/wp-shadow` (PR #132): kiểu, bộ vẽ, shader, golden
 GPU và bộ đếm; kết quả đo ở mục 10, sửa sau Codex shadow-r1 ở mục 10.9, r2 ở 10.10, miền số thiết kế lại sau r3 ở
 10.11 (thay 10.10 mục 1), thu hẹp miền theo ngân sách mã hoá `f32` sau r4 ở 10.12 (thay các cận của 10.11).
-**SHADOW-b ĐÃ LÀM (2026-12-16)** trên nhánh `feat/wp-shadow-b`: ngẫu nhiên GPU 2.000 ca, 22 đột biến, ABBA,
-chế độ `shadow` của `frame_report`, ảnh M-V1 (chờ chủ dự án xem); kết quả và "chưa kiểm" ở mục 11.
+**SHADOW-b ĐÃ LÀM (2026-12-16)** trên nhánh `feat/wp-shadow-b`: ngẫu nhiên GPU 2.000 ca (có 1/4 hình gradient), 23
+đột biến, ABBA, chế độ `shadow` của `frame_report`, ảnh M-V1 (chờ chủ dự án xem); kết quả và "chưa kiểm" ở mục 11,
+sửa sau Codex shadowb-r1 ở 11.8.
 
 *Trạng thái lịch sử của bản kế hoạch (mục 0 đến 9, giữ nguyên để đối chiếu):* "KẾ HOẠCH, chờ PM duyệt. Chưa có mã."
 Người viết kế hoạch không chạy cargo, GPU hay test nào để soạn mục 0 đến 9; mọi `size_of`, byte, sai số và ms ở đó là số
@@ -927,48 +928,70 @@ vẽ hai lần: nền đục và nền trong suốt (alpha 0). Miền theo 10.12
 (`outer_shadow_shape`/`inner_hole_shape`, `f64`, hằng miền chép riêng trong test), mặt nạ mờ bằng mô hình `f64` 16 đoạn
 (mọi ca, lưới bước 2 của ô) và bằng phép chập số `shadow_mask_numeric` của CPU-REF (MỌI pixel của ô, mọi ca có σ px = 0
 hoặc trong `[0,5; 32]`, ít nhất 125 ca mỗi scale). Dung sai theo kế hoạch: 3/255 cho ca mà mọi hình/hình bóng/lỗ sắc, 6/255
-cho ca có bo góc; nền trong suốt so alpha mọi pixel và RGB ở pixel có alpha kỳ vọng `>= 64/255`. Mỗi ca phải có ít nhất
-một pixel được so mà ảnh có bóng khác ảnh không bóng (ca không thỏa sinh lại, tối đa 64 lần); `effects_skipped == 0` ở mọi
-khung. Lỗi in seed, scale, chỉ số ca, tham số; log giới hạn 16 pixel mỗi ca, 200 dòng cả test (`MACON_RANDOM_FULL_DIAG=1`
-in hết).
+cho ca có bo góc; nền trong suốt so alpha mọi pixel và RGB ở pixel có alpha kỳ vọng `>= 64/255`. Lỗi in seed, scale,
+chỉ số ca, tham số; log giới hạn 16 pixel mỗi ca, 200 dòng cả test (`MACON_RANDOM_FULL_DIAG=1` in hết).
 
-Lượt `shb-rand4-1216` (lệnh `cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings &&
-MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- --exact offscreen::shadow_random_tests::random_shadows_match_the_reference --nocapture`):
-`ok`, 22,0 s cả test (debug). 2.000 ca (442 lần sinh lại: 12 ngoài miền, 430 không thấy bóng), 634.500 pixel so với mô
-hình (326.321 có bóng nhìn thấy), 1.414 ca / 1.776.240 pixel so với CPU-REF (582 ca ngoài khoảng σ, 4 ca CPU-REF từ
-chối vì quá trần), 7.036 bóng vẽ. Lệch tối đa thật (đơn vị 1/255):
+Gradient (kế hoạch 4.4: 1/4 hình gradient; thêm sau Codex shadowb-r1 ý 4, mục 11.8): 35 % số hình tô gradient tuyến
+tính hoặc xuyên tâm, 2..6 stop tăng ngặt (hai stop liền kề cách ít nhất nửa bước đều), stop đục hoặc có alpha, `Clamp`
+hoặc `Reflect` (gradient liên tục, không cần loại pixel gần điểm gián đoạn như `paint_random`; `Repeat` có bước nhảy nên
+không dùng ở đây, đã có ở `paint_random`), `L` 10..100 dp, bán kính 5..120 dp quanh ô. Tham chiếu: màu
+`LinearGradient::sample`/`RadialGradient::sample` tại tâm pixel, viền trộn premultiplied như `fs_paint`, bóng như hình
+màu đặc. Sàn trong test: số hình gradient `>= 1/4` số hình (assert), và sàn riêng cho tuyến tính, xuyên tâm, gradient có
+bóng ngoài, có bóng trong, có viền, có stop alpha `< 1`.
 
-| scale | nền đục: mô hình / CPU-REF | nền trong suốt: mô hình / CPU-REF | ca sắc (tối đa) |
+Phát hiện mất bóng (Codex shadowb-r1 ý 5, mục 11.8): mỗi ca phải có ít nhất một pixel được so mà tín hiệu bóng (kênh lệch
+nhiều nhất giữa tham chiếu có bóng và không bóng, nền đục) `> 2 ×` dung sai của ca: GPU bỏ mọi bóng của ca mà vẽ đúng hình
+(lệch `<=` dung sai) thì pixel đó lệch quá dung sai. Thêm: ít nhất một bóng của ca có độ phủ `alpha · mặt nạ >= 1/255` ở
+pixel được so (ngoài quad bóng dưới một mức, nên bóng đó chắc chắn có instance). Ca không đạt (hay có hình ngoài miền) sinh
+lại từ cùng luồng seed, có đếm, tối đa 64 lần. Mỗi khung: `FrameStats::shadows` nằm trong `[tổng bóng chắc chắn có
+instance, tổng bóng không bị bỏ theo ADR]` (cận trên chưa trừ culling); `effects_skipped == 0` (không bóng hay gradient
+nào lùi).
+
+Lượt `shbfix1-rand1-1216` (cây `7e9fe2b`; lệnh `cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D
+warnings && MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- --exact
+offscreen::shadow_random_tests::random_shadows_match_the_reference --nocapture`, `REMOTE_EXIT=0`): `ok`, 21,0 s cả test
+(debug). 2.000 ca (778 lần sinh lại: 8 ngoài miền, 770 tín hiệu yếu, 0 không bóng chắc chắn có instance), 634.500 pixel
+so với mô hình (248.712 có tín hiệu `> 2 ×` dung sai; ít nhất 1 mỗi ca, dư tối thiểu 1/255), 1.385 ca / 1.757.952 pixel so
+với CPU-REF (615 ca ngoài khoảng σ, 0 ca CPU-REF từ chối), `FrameStats::shadows` 3.677 mỗi nền, trong `[3.284, 3.866]`.
+Lệch tối đa thật (đơn vị 1/255):
+
+| scale | nền đục: mô hình / CPU-REF | nền trong suốt: mô hình / CPU-REF | ca sắc (tối đa, đục / trong suốt) |
 |---|---|---|---|
-| 1 | 2 / 2 | 4 / 4 | 1 (đục), 2 (trong suốt) |
-| 1,25 | 2 / 2 | 3 / 3 | 2 / 2 |
-| 1,5 | 2 / 2 | 3 / 3 | 1 / 2 |
-| 2 | 2 / 2 | 3 / 3 | 1 / 3 |
+| 1 | 2 / 2 | 4 / 4 | 1 / 2 |
+| 1,25 | 2 / 2 | 3 / 4 | 2 / 3 |
+| 1,5 | 2 / 2 | 3 / 3 | 1 / 3 |
+| 2 | 2 / 2 | 3 / 3 | 1 / 2 |
 
-Ca sắc trên nền trong suốt ở 2× chạm đúng dung sai 3/255 (không vượt); các ca khác còn dư ít nhất 1/255.
+Ca sắc trên nền trong suốt ở 1,25× và 1,5× chạm đúng dung sai 3/255 (không vượt); các ca khác còn dư ít nhất 1/255.
 
-Phủ (ca đã nhận, sàn kiểm trong test): 2.872 hình; 721 ca nhiều hình; 520 ca miền lớn (107 "rất lớn", 257 "xa kéo
-về", 156 "phủ ô"); 1.972 bóng ngoài, 1.729 bóng trong, 915 hình có cả hai; σ = 0: 378, dưới ngưỡng: 377, mờ: 2.946, σ gán
-> 48 dp (kẹp 64): 107; spread dương 1.789, âm 1.043; 227 bóng có tham số vượt cận kẹp `2^14` px; 344 lỗ rỗng; 1.884 hình
-bo góc; 656 có viền; nền hình trong suốt 933, đục 1.002; 203 ca sắc.
+Phủ (ca đã nhận, sàn kiểm trong test): 2.949 hình; **1.042 hình gradient (35,3 %; 525 tuyến tính, 517 xuyên tâm; 722
+có bóng ngoài, 650 có bóng trong, 253 có viền, 664 có stop alpha `< 1`) trong 911 ca**; 782 ca nhiều hình; 547 ca miền lớn
+(90 "rất lớn", 277 "xa kéo về", 180 "phủ ô"); 2.016 bóng ngoài, 1.850 bóng trong, 1.012 hình có cả hai; σ = 0: 385, dưới
+ngưỡng: 435, mờ: 3.046, σ gán > 48 dp (kẹp 64): 96; spread dương 1.885, âm 1.063; 267 bóng có tham số vượt cận kẹp `2^14`
+px; 389 lỗ rỗng; 1.909 hình bo góc; 691 có viền; nền hình trong suốt 951, đục 1.026; 216 ca sắc. Bộ sinh đổi (gradient,
+luật tín hiệu) nên luồng seed khác lượt trước; lượt trước (`shb-rand4-1216`, chưa gradient, luật "khác ít nhất 1/255"):
+2.000 ca, 442 lần sinh lại, lệch tối đa như bảng trên.
+
+Không lộ lỗi bóng + gradient (bóng ngoài dưới hình gradient, bóng trong trên gradient): mọi pixel trong dung sai.
 
 Sàn phủ đã bắt một lỗi của chính bộ sinh: nhóm "xa kéo về" đặt ô ở góc hộp bao của hình bóng `T`, nhưng bán kính của `T`
 là `r + spread` (gần nửa cạnh khi spread lớn), nên góc đó trống và gần như mọi ca bị loại (lượt `shb-rand3`: 2 ca nhận).
 Sửa bộ sinh (mép của `T` ở giữa cạnh kia rơi vào ô); không phải lỗi của bộ vẽ.
 
 Khác kế hoạch 4.4: tệp ở `src/offscreen/` (cần mô hình và CPU-REF `pub(crate)` dưới `cfg(test)`), không ở
-`tests/offscreen/`; σ log-đều `[0,25; 48]` dp (cộng 1/8 là 0, 1/8 dưới ngưỡng, 3 % gán `[48, 80]`) thay `[0,1; 12]`;
-**không có hình gradient** (kế hoạch: 1/4 hình gradient) — bóng dưới hình gradient chỉ có golden
-`shadow_under_a_gradient_rect_matches_outside_the_shape` của SHADOW-a.
+`tests/offscreen/`; σ log-đều `[0,25; 48]` dp (cộng 1/8 là 0, 1/8 dưới ngưỡng, 3 % gán `[48, 80]`) thay `[0,1; 12]`.
+Gradient đủ 1/4 như kế hoạch (bản đầu SHADOW-b không có hình gradient; đã sửa).
 
 ### 11.2 Đột biến (4.5)
 
-Kit `changes/WP-SHADOW-mutations/run.py`, bảng `changes/WP-SHADOW-mutations.md` (sinh từ log). 22 đột biến (H1–H19 của
-kế hoạch, H16 tách a/b, thêm H20 cận kẹp `2^15`, H21 cận miền `2^14`), 47 lần chạy oracle dự kiến: **47 `KILLED`**, 0
-`SURVIVED`/`BUILD_ERROR`/`TIMEOUT`/`INFRA_ERROR`; nền 18 oracle `PASS`; `KIT_STATUS=0` (lượt `shb-mut2-1216`). Test ngẫu
-nhiên là oracle dự kiến của 16 đột biến và đỏ ở cả 16. Lượt đầu `shb-mut1-1216` cho 37 `KILLED` + 10 `INFRA_ERROR`: 10
-lần test đỏ thật qua `panic!` của hàm so sánh (`assert_matches_reference`, `check_case`) mà bộ phân loại chép từ WP-GRAD
-không nhận; đã thêm đúng trường hợp đó vào bộ phân loại rồi chạy lại cả kit (chi tiết ở đầu bảng).
+Kit `changes/WP-SHADOW-mutations/run.py`, bảng `changes/WP-SHADOW-mutations.md` (sinh từ log). 23 đột biến (H1–H19 của
+kế hoạch, H16 tách a/b, thêm H20 cận kẹp `2^15`, H21 cận miền `2^14`, H22 bỏ bóng tín hiệu thấp), 48 lần chạy oracle dự
+kiến: **48 `KILLED`**, 0 `SURVIVED`/`BUILD_ERROR`/`TIMEOUT`/`INFRA_ERROR`; nền 18 oracle `PASS`; `KIT_STATUS=0`,
+`KIT_EXIT=0`, `REMOTE_EXIT=0` (lượt `shbfix1-mut1-1216`, sau Codex shadowb-r1: bộ phân loại hẹp, test ngẫu nhiên có
+gradient và luật tín hiệu, lệnh giữ mã thoát của kit; mục 11.8). Test ngẫu nhiên là oracle dự kiến của 17 đột biến và
+đỏ ở cả 17. Lượt đầu `shb-mut1-1216` cho 37 `KILLED` + 10 `INFRA_ERROR` (10 lần test đỏ thật qua `panic!` của hàm so
+sánh mà bộ phân loại chép từ WP-GRAD không nhận); lượt `shb-mut2-1216` (47 `KILLED`) dùng bộ phân loại quá rộng (mọi
+`panic!(` của tệp test) và lệnh trả mã của `cat`; cả hai thay bằng lượt trên (chi tiết ở đầu bảng).
 
 Khác bảng kế hoạch 4.5 (oracle dự kiến ghi trong kit trước khi chạy): H5 chỉ dự kiến test ngẫu nhiên (không X11/golden
 hình trong suốt); H16b là bộ đếm `budget_fallbacks` thay `drop_mark` (lùi bóng không đặt `drop_mark`: hình vẫn vẽ).
@@ -984,7 +1007,10 @@ nhận chỗ cho bóng), `overlapping_shadowed_shapes_match_the_reference` (gold
 
 ### 11.4 Số đo
 
-**(a) Đường không bóng: ABBA.** Script `changes/WP-SHADOW-perf/run.sh` + `parse.py` (quy tắc mục 5). Lượt home1
+**(a) Đường không bóng: ABBA.** Script `changes/WP-SHADOW-perf/run.sh` + `parse.py` (quy tắc mục 5; sau Codex
+shadowb-r1 ý 1 parser kiểm đủ vòng/lần chạy/số đo/dòng "khung cuối" và trả mã khác 0, `run.sh` chỉ ghi
+`ABBA_STATUS=DONE` khi parser trả 0, mục 11.8; chạy lại parser mới trên log gốc của lượt cho đầu ra giống từng dòng,
+số dưới đây không đổi). Lượt home1
 `shb-perf1-1216` (2026-12-16), cây dựng NGOÀI repo: A = `git archive 9c47ee0` (mã engine trùng HEAD của nhánh: các
 commit sau chỉ đổi `docs/`, `changes/`), B = `git archive 64be8e5` (main trước SHADOW-a), A' = `git archive 9c47ee0`.
 24 vòng × 6 lần (2 A, 2 B, 2 A'), vòng chẵn A B B A, lẻ B A A B, A' chèn đối xứng xoay ba vị trí; mỗi lần
@@ -1043,10 +1069,11 @@ nợ #116); KHÔNG tuyên bố đạt hay không đạt.** (c) Cảnh trộn: kh
 
 ### 11.5 Ảnh M-V1
 
-`examples/fx_gallery.rs` (headless, `--software`, `--out`), ảnh và cách tái tạo ở `docs/research/shadow-m-v1.md`: 8 PNG
-(sáng/tối × 1; 1,25; 1,5; 2×), lớn nhất 79.393 byte (< 200 KB), mỗi ảnh 21 bóng, 0 lùi, dựng trên home1 (llvmpipe). **M-V1
-cần chủ dự án xem; PM không tự duyệt.** Khác kế hoạch: thẻ màu đặc và một thẻ gradient mỗi ảnh, không phải "lưới thẻ
-gradient".
+`examples/fx_gallery.rs` (headless, `--software`, `--out`, tự tạo thư mục), ảnh và cách tái tạo ở
+`docs/research/shadow-m-v1.md`: 8 PNG (sáng/tối × 1; 1,25; 1,5; 2×), lưới 5 × 4 thẻ gradient như kế hoạch (thẻ thường
+gradient dịu của nền, một thẻ gradient đậm), lớn nhất 105.866 byte (< 200 KB), mỗi ảnh 21 bóng, 0 lùi, dựng trên home1
+(llvmpipe, lượt `shbfix1-mv1-1216`). **M-V1 cần chủ dự án xem; PM không tự duyệt.** Bản đầu (thẻ màu đặc, một thẻ
+gradient) lệch kế hoạch; đã làm lại theo kế hoạch (mục 11.8).
 
 ### 11.6 dhat
 
@@ -1055,5 +1082,53 @@ gradient".
 ### 11.7 Chưa kiểm (sau SHADOW-b)
 
 WARP (CI Windows: PM đọc job `check (windows-latest)` sau khi đẩy); GPU thật và ngân sách ms (RTX, nợ #116); P/C
-(E-D3b); cửa sổ thật; trình duyệt/WebGPU (chỉ `cargo check` wasm); ngẫu nhiên bóng dưới hình gradient; dhat; dump
-`Debug` của macon-ui (issue #47).
+(E-D3b); cửa sổ thật; trình duyệt/WebGPU (chỉ `cargo check` wasm); dhat; dump `Debug` của macon-ui (issue #47); gradient
+`Repeat` dưới bóng trong test ngẫu nhiên (bước nhảy của `Repeat` đã có ở `paint_random`, không có bóng); ABBA chưa đo lại
+(parser mới chỉ chạy lại trên log cũ).
+
+### 11.8 Sửa sau Codex shadowb-r1
+
+Review `results/codex-review-shadowb-r1.md`: không chặn; 5 "nên sửa" và 1 "nhỏ", đều ở test, công cụ, tài liệu. Kiểm từng
+điểm trên mã thật trước khi sửa; cả sáu đúng. Không đổi mã vẽ, API, shader, `Cargo.toml`/`Cargo.lock`.
+
+1. **Parser ABBA báo đủ khi thiếu dữ liệu** (`changes/WP-SHADOW-perf/parse.py`, `run.sh`). Xác nhận: parser cũ chạy trên
+   log giả mà mọi lần chạy thiếu dòng "khung cuối" mức `Counters` in ``- mức Counters: `—` ở A, A2, B``,
+   `FRAME_COUNTERS_SAME=1`, mã 0. Sửa: `--rounds N` bắt buộc; kiểm đủ vòng `0..N-1`, sáu lần chạy mỗi vòng cùng thứ tự,
+   không trùng nhãn, đủ sáu số đo và bốn dòng "khung cuối" mỗi lần (mỗi thứ đúng một lần), không `RUN_FAILED`; thiếu hay
+   thừa ⇒ `PARSE_ERROR <tệp>:<dòng>: <lý do>`, mã 2, không in bảng; bộ đếm khác nhau ⇒ `FRAME_COUNTERS_DIFF` kèm vị trí
+   từng lần chạy, mã 1. `run.sh` truyền `--rounds "$ROUNDS"`, in `PARSE_RC`, mã khác 0 ⇒ thoát 8, `abba=DONE` chỉ sau
+   khi parser trả 0. `test_parse.py` (13 ca, dữ liệu giả: đủ, thiếu số đo, thiếu encode, thiếu "khung cuối" ở mọi lần,
+   bộ đếm khác nhau, trùng nhãn, thiếu lần chạy, thiếu/thừa vòng, `RUN_FAILED`, số đo lặp, thiếu `--rounds`):
+   `python -m unittest discover -s changes/WP-SHADOW-perf -p "test_*.py"`. Parser mới trên log gốc `shb-perf1-1216`
+   (`--rounds 24 --rows`): mã 0, đầu ra giống từng dòng đầu ra parser cũ trong log (so bằng `diff`, chỉ khác CRLF); bảng
+   11.4 giữ nguyên số.
+2. **Bộ phân loại đột biến nhận mọi `panic!(` của tệp test** (`changes/WP-SHADOW-mutations/run.py`). Xác nhận: với bộ phân
+   loại cũ, panic `no suitable GPU adapter` tại nhánh `Err(e) => panic!("{e}")` của `renderer()` trong
+   `shadow_random_tests.rs` cho `KILLED`. Sửa: `KILLED` chỉ khi (a) macro assert thật (regex trên mã đã bỏ comment) trong
+   mã test (tệp test hoặc dưới `#[cfg(test)] mod tests {`), hoặc (b) điểm `panic!` so sánh trong danh sách
+   `COMPARISON_PANICS` (tệp, hàm, chữ thông báo: ảnh của `assert_matches_reference`, plan của `check_case`); lỗi dựng
+   GPU (`NoAdapter`, `Device`) là `INFRA_ERROR` ở mọi chỗ. `test_classify.py` (14 ca, không cargo/GPU): cây giả cho
+   NoAdapter, lỗi device, panic khác của tệp test, assert so ảnh, `assert_eq!`, hai điểm so sánh trong danh sách, panic
+   không trong danh sách của hàm so sánh, `expect`, chữ `assert` trong comment, assert ngoài mã test, panic kiểm định
+   wgpu, các kết quả khác; và kiểm trên mã thật rằng mỗi điểm của danh sách có đúng một chỗ, `renderer()` cho
+   `INFRA_ERROR`, assert cuối của test ngẫu nhiên cho `KILLED`. Chạy lại toàn kit: mục 11.2.
+3. **Lệnh tái tạo kit trả mã của `cat`** (`changes/WP-SHADOW-mutations.md`). Sửa: `...; rc=$?; cat mut.log; echo
+   KIT_EXIT=$rc; exit $rc`; bảng ghi cả `KIT_STATUS`, `KIT_EXIT` và `REMOTE_EXIT`.
+4. **Test ngẫu nhiên không có hình gradient** (kế hoạch 4.4: 1/4). Sửa theo kế hoạch: 35 % số hình gradient tuyến
+   tính/xuyên tâm có tham chiếu CPU, sàn `>= 1/4` kiểm bằng assert (mục 11.1: 1.042 / 2.949 hình, 35,3 %). Không lộ lỗi
+   bóng + gradient. M-V1: làm lại thành lưới thẻ gradient như kế hoạch (mục 11.5).
+5. **Ca có tín hiệu bóng dưới dung sai vẫn qua khi GPU bỏ bóng.** Xác nhận: điều kiện cũ chỉ đòi tham chiếu có/không bóng
+   khác nhau ít nhất 1/255. Sửa: mỗi ca có pixel được so với tín hiệu `> 2 ×` dung sai, và một bóng chắc chắn có instance;
+   ca không đạt sinh lại (có đếm: 770 lần vì tín hiệu yếu); `FrameStats::shadows` của mỗi khung trong `[bóng chắc chắn
+   có instance, bóng không bị bỏ]` (mục 11.1). Đột biến mới H22 (bỏ bóng alpha `< 0,1`): `KILLED` bởi test ngẫu nhiên.
+6. **Lệnh M-V1 có `<thư mục>`** (`docs/research/shadow-m-v1.md`). Sửa: lệnh sao chép được (`--out "target/fx_gallery"`)
+   và ví dụ tự tạo thư mục (`create_dir_all`); ảnh mới dựng bằng đúng lệnh đó khi thư mục chưa có.
+
+Gate (home1, lượt `shbfix1-gate1-1216`, cây `02f48c8` cộng mục này): `cargo fmt --check && cargo clippy --workspace
+--all-targets --locked -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked &&
+MACON_REQUIRE_GPU=1 cargo test --workspace --locked && python3 tools/check_boundaries.py && python3 -m unittest discover
+-s tools -p "test_*.py" && python3 tools/generate_codemap.py --check && python3 tools/check_user_docs.py &&
+RUSTFLAGS="-D warnings" cargo check -p macon-engine --target wasm32-unknown-unknown --locked && python3 -m unittest
+discover -s changes/WP-SHADOW-perf -p "test_*.py" && python3 -m unittest discover -s changes/WP-SHADOW-mutations -p
+"test_*.py"`: `REMOTE_EXIT=0`; 37 binary test `ok`, 0 `FAILED`, 0 `SKIPPED` (binary `lib`: 853 qua, 12 ignored, 74,2 s);
+`tools` 282 test, `test_parse` 13, `test_classify` 14 đều OK.
