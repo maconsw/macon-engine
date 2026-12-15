@@ -2568,11 +2568,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 172,
+          "line": 197,
           "methods": [
             {
               "class": "production",
-              "line": 175,
+              "line": 200,
               "name": "paint",
               "vis": "pub(super)"
             }
@@ -2584,35 +2584,35 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 246,
+          "line": 271,
           "methods": [
             {
               "class": "production",
-              "line": 247,
+              "line": 272,
               "name": "new",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 256,
+              "line": 281,
               "name": "ensure_pipeline",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 263,
+              "line": 288,
               "name": "pipeline",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 268,
+              "line": 293,
               "name": "record_budget_fallback",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 273,
+              "line": 298,
               "name": "budget_fallbacks",
               "vis": "pub(super)"
             }
@@ -3285,7 +3285,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 153
+        "unit": 154
       },
       "used_by": [
         "offscreen",
@@ -4669,7 +4669,7 @@
         {
           "class": "test-only",
           "declared": true,
-          "doc": "Golden GPU của bóng (WP-SHADOW, kế hoạch 4.2, 4.3): ảnh bộ vẽ offscreen (lavapipe ở home1/CI) so tham chiếu CPU `graphics::shadow_ref` (rect sắc: lời giải đóng erf; rect bo góc: phép chập số) tính tại chỗ trên nền đục, 4 scale; X11 (σ = 0 và ba ca bỏ), X4 (lùi vì ngân sách), bộ đếm bộ nhớ, ngưỡng `SIGMA_IDENTITY_PX`, damage và `R`. Dòng `MEASURED` in lệch tối đa thật (đơn vị 1/255, sRGB 8 bit).",
+          "doc": "Golden GPU của bóng (WP-SHADOW, kế hoạch 4.2, 4.3): ảnh bộ vẽ offscreen (lavapipe ở home1/CI) so tham chiếu CPU `graphics::shadow_ref` (rect sắc: lời giải đóng erf; rect bo góc: phép chập số) tính tại chỗ trên nền đục, 4 scale; X11 (σ = 0 và ba ca bỏ), X4 (lùi vì ngân sách), bộ đếm bộ nhớ, ngưỡng `SIGMA_IDENTITY_PX`, damage và `R`. Thêm theo Codex shadow-r1: spread hữu hạn rất lớn (kẹp), gradient chắc chắn lùi không giữ byte paint của bóng, thang lùi bóng → paint → hình ở ngân sách sát mép (P-7), `R` bị thả khi nhận chỗ cho bóng, damage qua segment, hai hình có bóng chồng nhau. Dòng `MEASURED` in lệch tối đa thật (đơn vị 1/255, sRGB 8 bit).",
           "path": "src/offscreen/shadow_tests.rs"
         },
         {
@@ -4966,7 +4966,7 @@
             "tests": 4
           }
         ],
-        "unit": 84
+        "unit": 91
       },
       "used_by": [
         "headless"
@@ -8553,7 +8553,7 @@
     }
   ],
   "schema_version": 1,
-  "src_tests": 846,
+  "src_tests": 854,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
