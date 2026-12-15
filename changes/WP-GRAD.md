@@ -482,8 +482,8 @@ lượt vẽ chạy thật hay layout dữ liệu gradient" gắn mốc "lúc đ
 
 ## 12. Kết quả GRAD-b (2026-12-15)
 
-Nhánh `feat/wp-grad-b` từ `origin/main` `94f8de6` (đã có GRAD-a). Không đổi API công khai, không đổi mã vẽ (`src/` chỉ
-thêm test), không đổi `Cargo.toml`/`Cargo.lock`/`.github`/ADR. **Commit:** `73ca9f2` Test gradient rects on 2,000 random
+Nhánh `feat/wp-grad-b` từ `origin/main` `94f8de6` (đã có GRAD-a). Không đổi API công khai, không đổi mã vẽ ở các commit
+của mục này (tới `8c15578`, `src/` chỉ thêm test; mục 14 sau đó sửa shader `paint_rect.wgsl` ở `05372be`), không đổi `Cargo.toml`/`Cargo.lock`/`.github`/ADR. **Commit:** `73ca9f2` Test gradient rects on 2,000 random
 GPU cases · `4e19337` Test damage when stop counts and paints change · `9c1e2a1` Add a gradient mode to frame_report ·
 `f468001` Refresh the code map for GRAD-b · `83c6df4` Test that solid frames create no paint resources · `8c15578`
 Refresh the code map for the paint resource test · commit tài liệu này. Mọi lệnh cargo chạy trên home1 qua `remote-check.sh`
@@ -493,7 +493,8 @@ Refresh the code map for the paint resource test · commit tài liệu này. M�
 
 Test `paint::random::random_gradient_rects_match_the_cpu_reference` (`tests/offscreen/paint_random.rs`, module con của
 `tests/offscreen/paint.rs`, nên thuộc `offscreen` đã có trong `GPU_TESTS`; không thêm dòng CI). Seed cố định
-`0x5eed_0019_67ad_0b01` (in khi đỏ, cùng scale, chỉ số ca, các hình của ca và tối đa 8 pixel lệch đầu tiên). 500 ca mỗi
+`0x5eed_0019_67ad_0b01` (in khi đỏ cùng scale, chỉ số ca, các hình của ca; lúc viết mục này, ở `73ca9f2`, tối đa 8 pixel
+lệch đầu tiên; `14c2b3c` (mục 14) in mọi pixel lệch; từ mục 15 in tổng, tóm tắt theo vùng và chi tiết có giới hạn). 500 ca mỗi
 scale × 4 scale (1; 1,25; 1,5; 2) = 2.000 ca, một `render` mỗi scale: mỗi ca một ô 24 × 24 dp trên canvas 600 × 480 dp
 (biên ô rơi đúng biên pixel ở cả 4 scale), 375 ô ở lớp chính, 125 ô trong một viewport (lớp thứ hai, buffer paint riêng).
 So MỌI pixel của ô (gồm dải khử răng cưa, viền, nền) với tham chiếu CPU dựng lại phép ghép của `paint_rect.wgsl`
@@ -543,7 +544,8 @@ Bộ vá: [`WP-GRAD-mutations/run.py`](WP-GRAD-mutations/run.py) (trong repo t�
 cũ → mới, lệnh `--exact` của từng oracle và kết quả thật của lượt nền và từng lượt đột biến:
 [`WP-GRAD-mutations.md`](WP-GRAD-mutations.md). Cách làm: vá mã nguồn bằng thay chuỗi (mỗi chỗ vá đúng một lần khớp),
 chạy riêng từng oracle DỰ KIẾN (`--exact`, `MACON_REQUIRE_GPU=1`), khôi phục; chạy trong bản sao
-`~/macon-build/<lượt>` trên home1 (ngoài repo; kit xoá mã nguồn của bản sao ở cuối lượt, `remote-check` xoá `target`).
+`~/macon-build/<lượt>` trên home1 (ngoài repo; `remote-check` xoá `target`; tới lượt `gradb-fix1-mut-1215` kit còn tự xoá
+mã nguồn của bản sao ở cuối lượt, bỏ từ mục 15: kit không xoá gì, và phân loại từng lần chạy, xem mục 15).
 Oracle dự kiến ghi trong kit TRƯỚC khi chạy; lượt nền xanh trước.
 
 - Lượt đầu `gradb-mut-1215` (kit bản trước, ngoài repo lúc đó; 14 oracle nền): 20/20 đột biến bị bắt, `KIT_STATUS=0`.
@@ -551,6 +553,10 @@ Oracle dự kiến ghi trong kit TRƯỚC khi chạy; lượt nền xanh trướ
   `paint::frame_stop_cap_is_exact_for_a_two_stop_gradient` cho D16a và D16b; 15 oracle nền xanh): **20/20 đột biến bị
   bắt, 46/46 lần chạy oracle dự kiến đều đỏ** (`KIT_STATUS=0`, `REMOTE_EXIT=0`); đỏ vì khẳng định (lệch ảnh hay giá
   trị), không lần nào đỏ vì lỗi biên dịch hay validation shader, mỗi lần đúng một test chạy.
+- Lượt lại sau sửa Codex gradb-r2 `gradb-r2-mut1` (cây `46bee5d`, sau sửa shader mục 14; kit mới phân loại từng lần chạy,
+  mục 15): 15 oracle nền `PASS`; **46/46 lần chạy oracle dự kiến `KILLED`** (đúng test đó đỏ, luồng test panic tại một dòng
+  `assert*!` của macon-engine), 0 `SURVIVED`/`BUILD_ERROR`/`TIMEOUT`/`INFRA_ERROR`, 0 lỗi vá; `KIT_STATUS=0`,
+  `REMOTE_EXIT=0`. Bảng ở `WP-GRAD-mutations.md` sinh từ log lượt này.
 
 | # | Đột biến | Oracle dự kiến (đều đỏ) | Ghi chú |
 |---|---|---|---|
@@ -605,7 +611,8 @@ crate (không đổi mã vẽ); oracle gồm cả test tích hợp `tests/offscr
 
 ### 12.4 Số đo (mục 5; home1, llvmpipe 15.0.7; **lavapipe/llvmpipe không phải số ms của GPU thật**)
 
-Lượt home1 `gradb-perf-1215`, script [`WP-GRAD-perf/run.sh`](WP-GRAD-perf/run.sh) (trong repo từ mục 13; lúc chạy
+Lượt home1 `gradb-perf-1215`, script [`WP-GRAD-perf/run.sh`](WP-GRAD-perf/run.sh) (trong repo từ mục 13, bản đã chạy là
+bản ở `f13039d`; mục 15 sửa script sau đó; lúc chạy
 chép vào `.bench/run.sh` cùng hai cây `git archive` lúc gửi, xoá ngay sau): dựng release ba bản, so ảnh, chờ loadavg, chạy
 [`E-D3a-fix2-perf/bench.sh`](E-D3a-fix2-perf/bench.sh) nguyên văn (24 vòng, xoay 6 hoán vị, `taskset -c 24-27`,
 `LP_NUM_THREADS=4`, mỗi lần `frame_report overhead --software --rounds 2`), tách số bằng
@@ -780,7 +787,7 @@ frame_report mode count and checkerboard note · `89d2859` Match gradient GPU sa
 | 3 | nên sửa | bộ vá đột biến ngoài repo, không đối chiếu được | kit vào repo [`WP-GRAD-mutations/run.py`](WP-GRAD-mutations/run.py) (thêm chế độ `--report`), bảng sinh từ log thật [`WP-GRAD-mutations.md`](WP-GRAD-mutations.md); chạy lại trên home1 (12.3) |
 | 4 | nhỏ | `(offsets[i-1] + 0.05).min(1.0)` có thể cho cặp 0,98 → 1,0 và đẩy offset dồn đầu ra khỏi khoảng | sinh `k ≤ 21` offset phân biệt với khoảng cách bảo đảm theo cấu tạo, rồi lặp offset để tạo chuyển cứng; kiểm bất biến trên stop thực tế (12.1) |
 | 5 | nhỏ | kết luận D16b chỉ đúng với fixture bắt đầu ở 65.536 | test tích hợp mới 65.534 + 2 / 65.535 + 2; bắt D16a và D16b; kết luận cũ giới hạn vào fixture cũ (12.3) |
-| 6 | nhỏ | hai đường tuyệt đối theo máy tác giả | thay bằng đường tương đối trong repo; script đo (a) vào repo [`WP-GRAD-perf/run.sh`](WP-GRAD-perf/run.sh) (nguyên văn bản đã chạy) |
+| 6 | nhỏ | hai đường tuyệt đối theo máy tác giả | thay bằng đường tương đối trong repo; script đo (a) vào repo [`WP-GRAD-perf/run.sh`](WP-GRAD-perf/run.sh) (nguyên văn bản đã chạy, ở `f13039d`; mục 15 sửa lại script, bản mới chưa chạy) |
 | 7 | nhỏ | "Ba chế độ" nhưng liệt kê bốn; chú thích bàn cờ nói hai hình liền nhau luôn khác loại | "Bốn chế độ"; mô tả bàn cờ theo thứ tự vẽ thật (975 lần đổi loại, 976 lượt vẽ); nhãn cảnh "xen kẽ" đổi thành "bàn cờ" |
 
 **Lượt home1** (mọi lệnh cargo qua `remote-check.sh`, llvmpipe 15.0.7):
@@ -805,8 +812,9 @@ khung về ngay trong khung đó (0 khung vẽ thêm); đường mẫu về tr�
 ## 14. Lỗi Windows của CI #130: sửa gốc ở shader paint (2026-12-15)
 
 **Triệu chứng.** CI #130, job `check (windows-latest)` (adapter WARP): `offscreen` 41 passed, 1 failed, đúng một test
-`random_gradient_rects_match_the_cpu_reference`. Ca 208, scale 1,25, hàng 248: 11 pixel (x 251..261) lệch kênh B 5/255 so
-với tham chiếu CPU (dung sai 3/255). Mọi test khác của `offscreen` (golden GRAD-a 4 scale, golden `shapes_*`, viewport)
+`random_gradient_rects_match_the_cpu_reference`. Ca 208, scale 1,25, hàng 248: pixel lệch kênh B 5/255 so với tham chiếu
+CPU (dung sai 3/255); log in 8 pixel x 251..258 (giới hạn 8 của test lúc đó, run `49498233596` dưới đây), mô hình snap
+dự đoán 11 (x 251..261). Mọi test khác của `offscreen` (golden GRAD-a 4 scale, golden `shapes_*`, viewport)
 xanh trên WARP; trên lavapipe (home1, job Linux) test này xanh.
 
 **Nguyên nhân (PM duyệt kết luận (1)-(4) của lượt chẩn đoán `wp-grad-b-win`, commit `14c2b3c` in mọi pixel lệch).**
@@ -857,8 +865,21 @@ chép tạm vào `.ab/` ngoài git, xoá sau lượt; llvmpipe; bộ kiểm `pm/
 | Ảnh GPU A vs B (RGBA thô của mọi `render`, 161 ảnh, vá dump chỉ trên bản sao home1) | đường không paint: mọi ảnh y hệt byte (`shapes_*`, viewport, chữ, 4 ảnh `solid_main` của test ngẫu nhiên); ảnh có gradient lệch nhau ≤ 1/255: golden GRAD-a 22 pixel / 8 ảnh, ngẫu nhiên 771 pixel / 4 ảnh (2.537.100 pixel so), các test paint khác ≤ 4 pixel |
 | PNG golden ghi lại bằng `MACON_UPDATE_GOLDEN` (`cmp`) | 7 tệp được ghi lại (`shapes_*` 3, `text_*` 3, `viewport_1x`): A và B y hệt byte. So với tệp đã commit, 6 tệp (`shapes_*`, `text_*`) khác byte ở CẢ A lẫn B, nên không do sửa này (golden ghi trên máy khác; lượt cổng không đặt `MACON_UPDATE_GOLDEN` so với tệp đã commit trong dung sai) |
 
-**Chưa kiểm:** chạy thật trên WARP (chờ PM đẩy lên CI Windows); GPU thật (RTX, nợ #116), trình duyệt/WebGPU; đường màu
-đặc trên WARP ngoài các golden hiện có.
+**Xác nhận trên WARP (CI Windows, PR #130; đọc bằng `gh run list/view --repo maconsw/macon-engine --branch
+feat/wp-grad-b`, sự kiện `pull_request`, tức CI chạy commit ghép nhánh với `main`):**
+
+| Run | Đầu nhánh | Job `check (windows-latest)` | `offscreen` |
+|---|---|---|---|
+| `49498233596` | `aafb202` (trước sửa và trước `14c2b3c`: test còn giới hạn 8 pixel trong thông báo) | `152381712192`: **failure** | `41 passed; 1 failed`: đúng `random_gradient_rects_match_the_cpu_reference`, scale 1,25, ca 208, hàng 248, kênh B GPU 2 / tham chiếu 7 (lệch 5/255); thông báo panic liệt kê 8 pixel (x 251..258, đúng giới hạn 8); mô hình snap dự đoán 11 (x 251..261) |
+| `49514064968` | `c1246cf` (sau sửa `05372be`) | `152435994273`: **success** | `42 passed; 0 failed` (gồm test ngẫu nhiên 2.000 ca và golden GRAD-a 4 scale), dung sai 3/255 giữ nguyên; log không có dòng `SKIPPED` |
+
+Job Windows không đặt `MACON_REQUIRE_GPU` (env của job `check` trong `ci.yml` không có biến này), nhưng test ngẫu nhiên
+không bị bỏ qua: log run xanh có `test paint::random::random_gradient_rects_match_the_cpu_reference ... ok` và không có
+`SKIPPED`, log run đỏ có ảnh GPU thật lệch. Các job khác của run `49514064968` (ubuntu, lavapipe, wasm32, boundaries,
+cargo-deny) đều success.
+
+**Chưa kiểm:** GPU thật (RTX, nợ #116), trình duyệt/WebGPU; đường màu đặc (`rect.wgsl`) trên WARP ngoài các golden hiện có
+(xanh ở cả hai run trên); WARP chỉ chạy một lần sau sửa (run `49514064968`), chưa lặp để xem có dao động giữa các lần chạy.
 
 **Cổng:** lượt home1 `gradb-win2-gate1` trên cây `6fc6e3a` + mục 14 này (chưa commit lúc chạy; chỉ khác tài liệu), lệnh
 cổng đầy đủ của PM, không lọc: `cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings &&
@@ -869,3 +890,45 @@ macon-engine --target wasm32-unknown-unknown --locked`. Kết quả: `REMOTE_EXI
 passed, 12 ignored, thêm 1 test văn bản shader; `offscreen` 42 passed), doctest 46 + 17 passed (hai nhóm); ranh giới OK, 282 test công cụ
 OK, CODEMAP khớp, `check_user_docs` OK, wasm32 qua. Dòng `check_user_docs: 1 vi phạm` trong log nằm giữa lượt `unittest`
 (test của công cụ), không phải lượt kiểm thật.
+
+## 15. Sửa Codex gradb-r2 (2026-12-15)
+
+Review Codex `gradb-r2` (2 chặn, 3 nên sửa, 1 nhỏ; đều ở công cụ, test, tài liệu). Kiểm từng mục bằng mã và log CI trước
+khi sửa: cả 6 mục đúng, không bác bỏ mục nào. Không đổi shader hay mã engine (`src/` không đổi), không đổi API,
+`Cargo.toml`/`Cargo.lock`/`.github`/ADR. **Commit:** `ad19b76` Stop the mutation kit deleting its working copy ·
+`077e630` Classify mutation runs and restore files in finally · `ed47343` Isolate and fail fast in the GRAD-b bench
+script · `46bee5d` Cap the random test's mismatch log lines · commit bảng đột biến và commit tài liệu này.
+
+| # | Mức | Phát hiện | Sửa |
+|---|---|---|---|
+| 1 | chặn | `run.py` xoá mọi mục của thư mục hiện tại (kể cả `.git`) chỉ vì đường dẫn chứa `/macon-build/`, cả khi `main()` lỗi | bỏ hẳn thao tác xoá khỏi kit (kit không cần thư mục làm việc riêng: vá tại chỗ rồi khôi phục); dọn bản sao là việc của launcher (`remote-check` xoá `target`, quét bản sao cũ); kit từ chối chạy nếu thư mục hiện tại có `.git` (checkout hay worktree) |
+| 2 | chặn | mục 14 ghi "Chưa kiểm: chạy thật trên WARP" | mục 14 ghi kết quả CI Windows: run `49514064968` (đầu nhánh `c1246cf`), job `check (windows-latest)` `152435994273` success, `offscreen` 42 passed, dung sai 3/255; run đỏ trước sửa `49498233596`; phần còn chưa kiểm ghi lại |
+| 3 | nên sửa | kit gán `KILLED` cho mọi mã thoát khác 0 (cả khi test không chạy, lỗi biên dịch); `subprocess.run` không timeout; khôi phục ngoài `finally`; vá nhiều bước lỗi giữa chừng để lại tệp đã vá | mỗi lần chạy một loại: `KILLED` chỉ khi exit 101, đúng test đó chạy và `FAILED`, luồng test panic tại dòng `assert*!` của macon-engine (đọc dòng nguồn ở cây đang vá); riêng `SURVIVED`, `BUILD_ERROR` (lỗi rustc hay panic validation wgpu/naga), `TIMEOUT` (mặc định 1.800 s, giết cả nhóm tiến trình), `INFRA_ERROR` (không chạy, `SKIPPED`, panic ngoài khẳng định, mã thoát lạ); nền phải `PASS`. Kiểm mọi điểm vá (đúng một lần khớp, theo thứ tự) trong bộ nhớ TRƯỚC khi ghi, lỗi vá là `PATCH_ERROR` không đụng tệp; khôi phục bản gốc trong bộ nhớ ở `finally`, đọc lại để kiểm, cuối lượt so mọi tệp với bản đầu lượt. Chế độ `--report` lấy loại từ log. Chạy lại: 46/46 `KILLED` (12.3) |
+| 4 | nên sửa | `WP-GRAD-perf/run.sh` dùng chung tên tệp dưới `/tmp` và `rm` theo glob chung; lỗi bench, parser, `taskset` hay ảnh khác vẫn có thể thoát 0 | thư mục tạm riêng mỗi lượt (`mktemp -d`, `trap` xoá đúng thư mục đó); `set -euo pipefail`; bench lỗi thoát 7 (sau khi in log); in `ABBA_STATUS=DONE/SKIPPED`; cuối lượt thoát 5 nếu `SCREENSHOTS_SAME=0`, 6 nếu ABBA bị bỏ qua, 0 chỉ khi ảnh giống hệt và ABBA đã đo |
+| 5 | nên sửa | test ngẫu nhiên giữ một `String` cho mỗi pixel lệch và in hết (tới hàng triệu dòng) | vẫn so MỌI pixel và đếm đủ; mỗi scale in tổng pixel/ca lệch và số pixel lệch theo vùng; chi tiết tối đa 16 pixel mỗi ca và 200 dòng cả test (pixel và hình của ca); `MACON_RANDOM_FULL_DIAG=1` in hết. Điều kiện đỏ/xanh không đổi |
+| 6 | nhỏ | mục 12 ghi "không đổi mã vẽ" và "tối đa 8 pixel lệch đầu tiên" như mô tả HEAD | gắn mốc commit: hai câu đúng tới `8c15578`/`73ca9f2`; ghi rõ `05372be` sửa shader, `14c2b3c` in mọi pixel, mục 15 giới hạn lại |
+
+**Kiểm mục 5 trên home1** (lượt `gradb-r2-diag1`, cây `46bee5d`; trong bản sao vá tạm shader như đột biến D1 bằng `sed`,
+chỉ để test đỏ diện rộng): `cargo clippy --workspace --all-targets --locked -- -D warnings` sạch; test ngẫu nhiên đỏ
+(exit 101) ở cả hai chế độ, cùng tổng: 117.451 pixel lệch trong 431 ca (1x 13.763 / 104 ca, 1,25x 21.811 / 115, 1,5x
+27.926 / 106, 2x 53.951 / 106) và cùng tóm tắt theo vùng. Chế độ thường: 205 dòng `LỆCH` (4 dòng tổng, 200 dòng chi tiết,
+1 dòng nhắc biến môi trường), 376 dòng cả đầu ra. `MACON_RANDOM_FULL_DIAG=1`: 117.886 dòng `LỆCH` (= 117.451 pixel + 431
+ca + 4 dòng tổng), 117.920 dòng cả đầu ra.
+
+**Kiểm kit cục bộ (chỉ Python, không cargo):** 20 đột biến đều vá được ở HEAD (mọi điểm vá đúng một lần khớp); hàm phân
+loại cho đúng loại trên 11 đầu ra dựng tay (KILLED với đường dẫn `/` và `\`, PASS, SURVIVED, lỗi rustc, timeout, test
+không chạy, panic không phải `assert`, panic trong crate khác, panic validation, mã thoát lạ). Tệp kiểm để ngoài repo.
+
+**Chưa kiểm:** `WP-GRAD-perf/run.sh` bản mới chưa chạy (chỉ `bash -n`; số đo 12.4 là của bản ở `f13039d`); nhánh
+`TIMEOUT`/`BUILD_ERROR`/`INFRA_ERROR` của kit chỉ kiểm bằng đầu ra dựng tay (lượt thật không có ca nào); RTX, trình
+duyệt/WebGPU, đường màu đặc trên WARP ngoài golden hiện có (như mục 14).
+
+**Cổng:** lượt home1 `gradb-r2-gate1` trên cây `46bee5d` + bảng đột biến và mục 15 này (chưa commit lúc chạy; chỉ khác
+tài liệu), lệnh cổng đầy đủ của PM, không lọc: `cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D
+warnings && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked && MACON_REQUIRE_GPU=1 cargo test
+--workspace --locked && python3 tools/check_boundaries.py && python3 -m unittest discover -s tools -p test_*.py &&
+python3 tools/generate_codemap.py --check && python3 tools/check_user_docs.py && RUSTFLAGS="-D warnings" cargo check -p
+macon-engine --target wasm32-unknown-unknown --locked`. Kết quả: `REMOTE_EXIT=0`; 37 nhóm test 0 failed (thư viện 802
+passed, 12 ignored; `offscreen` 42 passed), doctest 46 + 17 passed; ranh giới OK, 282 test công cụ OK, CODEMAP khớp,
+`check_user_docs` OK, wasm32 qua. Dòng `check_user_docs: 1 vi phạm` trong log nằm giữa lượt `unittest` (test của công
+cụ); cảnh báo `unused workspace dependency macon-engine` của manifest có sẵn (không đổi `Cargo.toml`).
