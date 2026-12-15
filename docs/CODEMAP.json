@@ -3430,23 +3430,23 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 96,
+          "line": 98,
           "methods": [
             {
               "class": "production",
-              "line": 98,
+              "line": 100,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 109,
+              "line": 111,
               "name": "css",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 121,
+              "line": 123,
               "name": "with_spread",
               "vis": "pub"
             }

@@ -49,9 +49,11 @@ pub(crate) const SIGMA_IDENTITY_PX: f32 = 0.25;
 /// - Hình (`x`, `y`, `x + rộng`, `y + cao` của hình nhân `scale`) phải nằm trong `[−2^15, 2^15]` px (32.768 px,
 ///   khoảng 8 màn hình 4K), rộng và cao không quá `2^15` px, và hữu hạn (kể cả bán kính, viền). Hình ngoài miền
 ///   thì **bóng bị bỏ và đếm** `Diagnostics::effects_skipped` (hình vẫn đi đường thường).
-/// - Trong miền, hình bóng tính chính xác (số nguyên trên lưới `2^-32` px) rồi mới làm tròn về `f32` cho GPU; mọi
+/// - Trong miền, đầu vào hình học được lượng tử về lưới `2^-32` px (lệch tối đa `2^-33` px), rồi hình bóng tính
+///   chính xác trên số nguyên và mới làm tròn về `f32` cho GPU; quad bóng ngoài còn bị giới hạn theo `⌈3σ⌉` (đuôi
+///   Gaussian ngoài đó không được vẽ); mọi
 ///   số của hình bóng có độ lớn `<= 2^16` px nên lệch giá trị chính xác `<= 2^-9` px (độ phủ lệch `<= 0,8/255` mỗi
-///   số). Không có phép cắt hay xấp xỉ nào khác.
+///   số). Ngoài lượng tử đầu vào và giới hạn `⌈3σ⌉` không có phép cắt hay xấp xỉ nào khác.
 ///
 /// # Khi nào bóng không được vẽ
 /// Bộ vẽ **bỏ** bóng (không vẽ, không đếm `FrameStats::shadows`, không đếm `effects_skipped`) khi: alpha
