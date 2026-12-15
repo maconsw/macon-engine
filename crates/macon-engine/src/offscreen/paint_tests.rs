@@ -442,3 +442,142 @@ fn stop_only_changes_are_damaged() {
         }
     }
 }
+
+/// Trạng thái một khung của `stop_count_and_gradient_presence_changes_are_damaged`.
+#[derive(Clone, Copy)]
+struct PresenceFrame {
+    /// Stop của gradient trên A; `None`: A tô `fill`.
+    a: Option<&'static [(f32, Color)]>,
+    /// B có gradient (5 stop) hay tô `fill`.
+    b: bool,
+    /// Có hình gradient D (`x` 56..68) không.
+    d: bool,
+}
+
+const RED: Color = Color::rgb(1.0, 0.0, 0.0);
+const GREEN: Color = Color::rgb(0.0, 1.0, 0.0);
+const BLUE: Color = Color::rgb(0.0, 0.0, 1.0);
+const YELLOW: Color = Color::rgb(1.0, 1.0, 0.0);
+const THREE_STOPS: [(f32, Color); 3] = [(0.0, RED), (0.5, GREEN), (1.0, BLUE)];
+const FIVE_STOPS: [(f32, Color); 5] = [
+    (0.0, RED),
+    (0.25, YELLOW),
+    (0.5, GREEN),
+    (0.75, Color::rgb(1.0, 0.0, 1.0)),
+    (1.0, BLUE),
+];
+const TWO_STOPS: [(f32, Color); 2] = [(0.0, RED), (1.0, BLUE)];
+
+/// Hình A (`x` 2..14), B (20..32), C (40..52, gradient không đổi) và D (56..68) nếu có, theo `frame`. Mỗi lần
+/// gọi dựng mọi `Arc` mới.
+fn presence_scene(frame: PresenceFrame) -> Vec<RectPrimitive> {
+    let mut shapes = vec![
+        shape(2.0, frame.a.map(stops_paint)),
+        shape(20.0, frame.b.then(|| gradient(5, 2))),
+        shape(40.0, Some(gradient(4, 1))),
+    ];
+    if frame.d {
+        shapes.push(shape(56.0, Some(gradient(3, 3))));
+    }
+    shapes
+}
+
+/// Quad đã raster ở scale 1 của hình `x..x + 12`, `y` 4..24 dp: `[x0, x1) x [y0, y1)` px (nới 1 px mỗi phía).
+fn quad_at(x: u32) -> (u32, u32, u32, u32) {
+    (x - 1, 3, x + 13, 25)
+}
+
+/// GRAD-b (3): với `R` bật (`with_retained_target`), khung đổi SỐ stop, bỏ hay thêm gradient của một hình,
+/// đổi hình màu đặc thành gradient và ngược lại, thêm hay bớt cả một hình gradient: ảnh của bộ vẽ có `R`
+/// (đi F) bằng từng byte ảnh vẽ lại từ đầu (bộ vẽ cờ tắt; `render_both`), hai bộ vẽ báo cùng damage, damage
+/// không rỗng và không toàn khung, mọi pixel đổi nằm trong damage và trong quad của đúng hình đổi. Hai
+/// cách đặt như `stop_only_changes_are_damaged` (lệnh rời ở gốc; mỗi hình một segment, D là segment thêm/bớt).
+/// Đường P/C chưa có ở bản này (`PathCaps::default()`): ảnh P/C chưa kiểm.
+#[test]
+fn stop_count_and_gradient_presence_changes_are_damaged() {
+    use crate::display_list::{SegmentKey, SegmentPrimitive};
+
+    let _watchdog = crate::gpu::test_watchdog();
+    let (Some(mut on), Some(mut off)) = (renderer_with(true), renderer_with(false)) else {
+        return;
+    };
+    let base = PresenceFrame {
+        a: Some(&THREE_STOPS),
+        b: false,
+        d: false,
+    };
+    let steps: [(&str, PresenceFrame, u32); 8] = [
+        (
+            "đổi số stop 3 → 5",
+            PresenceFrame {
+                a: Some(&FIVE_STOPS),
+                ..base
+            },
+            2,
+        ),
+        (
+            "đổi số stop 5 → 2",
+            PresenceFrame {
+                a: Some(&TWO_STOPS),
+                ..base
+            },
+            2,
+        ),
+        ("bỏ gradient của A", PresenceFrame { a: None, ..base }, 2),
+        ("thêm lại gradient cho A", base, 2),
+        (
+            "B màu đặc thành gradient",
+            PresenceFrame { b: true, ..base },
+            20,
+        ),
+        ("B gradient thành màu đặc", base, 20),
+        (
+            "thêm hình gradient D",
+            PresenceFrame { d: true, ..base },
+            56,
+        ),
+        ("bớt hình gradient D", base, 56),
+    ];
+    let flat = |frame: PresenceFrame| list(&presence_scene(frame));
+    let segmented = |frame: PresenceFrame| {
+        let mut l = DisplayList::new();
+        for (key, s) in presence_scene(frame).into_iter().enumerate() {
+            l.push_segment(SegmentPrimitive::new(
+                SegmentKey(key as u64),
+                Arc::new(list(&[s])),
+            ));
+        }
+        l
+    };
+    for (name, build) in [
+        ("gốc", &flat as &dyn Fn(PresenceFrame) -> DisplayList),
+        ("segment", &segmented),
+    ] {
+        let (mut before, _, _) = render_both(&mut on, &mut off, &build(base), name);
+        for (what, frame, x) in steps {
+            let at = format!("{name}: {what}");
+            let (after, damage, mask) = render_both(&mut on, &mut off, &build(frame), &at);
+            assert_eq!(damage.full, None, "{at}: damage một phần, không toàn khung");
+            assert!(damage.px > 0, "{at}: damage rỗng dù ảnh đổi");
+            let (x0, y0, x1, y1) = quad_at(x);
+            let mut changed = 0;
+            for y in 0..after.height {
+                for px in 0..after.width {
+                    if before.pixel(px, y) != after.pixel(px, y) {
+                        changed += 1;
+                        assert!(
+                            mask[(y * after.width + px) as usize],
+                            "{at}: pixel ({px}, {y}) đổi nhưng ngoài damage"
+                        );
+                        assert!(
+                            (x0..x1).contains(&px) && (y0..y1).contains(&y),
+                            "{at}: pixel ({px}, {y}) ngoài hình đổi cũng đổi"
+                        );
+                    }
+                }
+            }
+            assert!(changed > 0, "{at}: ảnh phải đổi");
+            before = after;
+        }
+    }
+}
