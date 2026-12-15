@@ -19,9 +19,12 @@
 //! vẽ; 2.000 là số ca CÓ mẫu, kiểm theo từng ca. Stop thực tế của mỗi gradient được kiểm lại theo miền.
 //!
 //! Chẩn đoán: mỗi pixel được so thuộc một vùng (nội thất, nối viền-nền, mép ngoài, gần điểm gián đoạn; xem
-//! `zone_of`). Mỗi scale in một dòng `MEASURED` phân bố độ lệch theo vùng. Khi lệch, test vẫn so hết 4
-//! scale rồi mới đỏ, và in MỌI pixel lệch (vùng, độ lệch từng kênh, độ phủ thô chưa kẹp và khoảng cách tới
-//! điểm gián đoạn của từng hình chạm pixel) cùng các hình của mọi ca lệch. Điều kiện đỏ/xanh không đổi.
+//! `zone_of`). Mỗi scale in một dòng `MEASURED` phân bố độ lệch theo vùng. Khi lệch, test vẫn so MỌI pixel
+//! của cả 4 scale rồi mới đỏ, in tổng số pixel và ca lệch mỗi scale cùng số pixel lệch theo vùng, và chi
+//! tiết từng pixel lệch (vùng, độ lệch từng kênh, độ phủ thô chưa kẹp và khoảng cách tới điểm gián đoạn của
+//! từng hình chạm pixel) cùng các hình của ca lệch: tối đa `DETAIL_PER_CASE` pixel mỗi ca và
+//! `DETAIL_TOTAL` dòng chi tiết cả test, để lệch diện rộng không làm log CI dài hàng triệu dòng. Đặt
+//! `MACON_RANDOM_FULL_DIAG=1` để in mọi pixel lệch và mọi ca lệch. Điều kiện đỏ/xanh không đổi.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -50,6 +53,12 @@ const VIEWPORT_ROW: usize = 15;
 const CANVAS: Size = Size::new(TILE * TILE_COLS as f32, TILE * TILE_ROWS as f32);
 /// Ngoài `|t| <= 9` không thuộc miền đã kiểm: không so.
 const T_LIMIT: f64 = 9.0;
+/// Số pixel lệch in chi tiết tối đa mỗi ca (mọi pixel vẫn được so và đếm).
+const DETAIL_PER_CASE: usize = 16;
+/// Số dòng chi tiết (pixel lệch và hình của ca lệch) tối đa của cả test, gộp 4 scale.
+const DETAIL_TOTAL: usize = 200;
+/// Đặt biến này thì in mọi pixel lệch và mọi ca lệch (chẩn đoán đầy đủ, bỏ hai giới hạn trên).
+const FULL_DIAG_ENV: &str = "MACON_RANDOM_FULL_DIAG";
 
 /// PRNG tất định (xorshift64*), như test mô hình CPU trong `gpu/paint.rs`.
 struct Rng(u64);
@@ -636,19 +645,35 @@ fn sampled_case(rng: &mut Rng, index: usize, scale: f32, name: &str) -> (Case, u
     );
 }
 
+/// Pixel lệch quá `TOLERANCE` của một ca: đếm đủ, mô tả chỉ `keep` pixel đầu.
+#[derive(Default)]
+struct CaseMisses {
+    /// Số pixel lệch theo vùng (chỉ số trong `ZONES`).
+    by_zone: [usize; 4],
+    /// Mô tả của tối đa `keep` pixel lệch đầu tiên (thứ tự quét).
+    lines: Vec<String>,
+}
+
+impl CaseMisses {
+    fn count(&self) -> usize {
+        self.by_zone.iter().sum()
+    }
+}
+
 /// So mọi pixel của ca `case` (ô ở `(x0, y0)` px của lớp, lớp đặt ở `layer_y` px trên ảnh), ghi độ lệch
-/// vào `zones` theo vùng. Trả mô tả MỌI pixel lệch quá `TOLERANCE`. Ca không có pixel chạm gradient nào
-/// được so là lỗi (in seed, scale, chỉ số ca): `sampled_case` đã loại các ca đó trước khi vẽ.
+/// vào `zones` theo vùng. Đếm MỌI pixel lệch quá `TOLERANCE` theo vùng, mô tả tối đa `keep` pixel đầu. Ca
+/// không có pixel chạm gradient nào được so là lỗi (in seed, scale, chỉ số ca): `sampled_case` đã loại các
+/// ca đó trước khi vẽ.
 fn check_case(
     image: &Image,
     case: &Case,
     (scale, name): (f32, &str),
-    layer_y: u32,
+    (layer_y, keep): (u32, usize),
     tally: &mut Tally,
     zones: &mut ZoneStats,
-) -> Vec<String> {
+) -> CaseMisses {
     let (x0, y0, side) = tile_pixels(case.index, scale);
-    let mut bad = Vec::new();
+    let mut bad = CaseMisses::default();
     let mut samples = 0;
     for y in y0..y0 + side {
         for x in x0..x0 + side {
@@ -683,7 +708,10 @@ fn check_case(
             };
             zones.add(zone, diff, describe);
             if diff > TOLERANCE {
-                bad.push(describe());
+                bad.by_zone[zone] += 1;
+                if bad.lines.len() < keep {
+                    bad.lines.push(describe());
+                }
             }
         }
     }
@@ -713,6 +741,9 @@ fn random_gradient_rects_match_the_cpu_reference() {
     let (mut shapes, mut shared, mut translucent, mut far) = (0usize, 0usize, 0usize, 0usize);
     let mut regenerated = 0usize;
     let mut failed = Vec::new();
+    let full_diag = std::env::var_os(FULL_DIAG_ENV).is_some();
+    let mut detail_left = if full_diag { usize::MAX } else { DETAIL_TOTAL };
+    let mut detail_printed = 0usize;
     for (scale, name) in SCALES {
         let cases: Vec<Case> = (0..CASES_PER_SCALE)
             .map(|i| {
@@ -763,40 +794,73 @@ fn random_gradient_rects_match_the_cpu_reference() {
         );
 
         let layer_y = (viewport.origin.y * scale).round() as u32;
-        let mut bad = Vec::new();
+        let keep = if full_diag {
+            usize::MAX
+        } else {
+            DETAIL_PER_CASE
+        };
+        let mut bad_pixels = 0;
+        let mut bad_by_zone = [0usize; 4];
         let mut bad_cases = Vec::new();
         let mut zones = ZoneStats::default();
         for case in &cases {
             let y = if tile_of(case.index).1 { layer_y } else { 0 };
-            let found = check_case(&image, case, (scale, name), y, &mut tally, &mut zones);
-            if !found.is_empty() {
-                bad_cases.push(case);
+            let found = check_case(
+                &image,
+                case,
+                (scale, name),
+                (y, keep),
+                &mut tally,
+                &mut zones,
+            );
+            if found.count() > 0 {
+                bad_pixels += found.count();
+                for (sum, n) in bad_by_zone.iter_mut().zip(found.by_zone) {
+                    *sum += n;
+                }
+                bad_cases.push((case, found.lines));
             }
-            bad.extend(found);
         }
         eprintln!(
             "MEASURED random gradients scale {name} theo vùng: {}",
             zones.summary()
         );
-        if !bad.is_empty() {
-            // Mỗi pixel một dòng, rồi các hình của mọi ca lệch: đủ để phân loại chỉ từ log CI.
+        if bad_pixels > 0 {
+            // Tổng và tóm tắt theo vùng luôn in; chi tiết (pixel rồi hình của ca) trong giới hạn dòng.
+            let by_zone: Vec<String> = ZONES
+                .iter()
+                .zip(bad_by_zone)
+                .map(|(zone, n)| format!("{zone} {n}"))
+                .collect();
             eprintln!(
-                "LỆCH seed {SEED:#x} scale {name}: {} pixel lệch quá {TOLERANCE}/255 trong {} ca",
-                bad.len(),
-                bad_cases.len()
+                "LỆCH seed {SEED:#x} scale {name}: {bad_pixels} pixel lệch quá {TOLERANCE}/255 trong {} \
+                 ca; theo vùng: {}",
+                bad_cases.len(),
+                by_zone.join(", ")
             );
-            for line in &bad {
-                eprintln!("LỆCH scale {name}: {line}");
-            }
-            for case in &bad_cases {
+            for (case, lines) in &bad_cases {
+                let budget = detail_left.min(lines.len() + 1);
+                if budget == 0 {
+                    break;
+                }
+                detail_left -= budget;
+                for line in lines.iter().take(budget - 1) {
+                    eprintln!("LỆCH scale {name}: {line}");
+                }
                 eprintln!("LỆCH scale {name} ca {}: {case:?}", case.index);
+                detail_printed += budget;
             }
             failed.push(format!(
-                "scale {name}: {} pixel trong {} ca",
-                bad.len(),
+                "scale {name}: {bad_pixels} pixel trong {} ca",
                 bad_cases.len()
             ));
         }
+    }
+    if !failed.is_empty() && !full_diag {
+        eprintln!(
+            "LỆCH: in {detail_printed} dòng chi tiết (tối đa {DETAIL_PER_CASE} pixel mỗi ca, \
+             {DETAIL_TOTAL} dòng cả test); đặt {FULL_DIAG_ENV}=1 để in mọi pixel và mọi ca lệch"
+        );
     }
     // So hết 4 scale rồi mới đỏ (điều kiện đỏ không đổi: một pixel lệch quá dung sai là đỏ).
     assert!(
