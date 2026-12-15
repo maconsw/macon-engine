@@ -800,4 +800,4 @@ frame_report mode count and checkerboard note · `89d2859` Match gradient GPU sa
 
 **Chưa kiểm thêm sau sửa:** như 12.7. Riêng mục 2: offscreen đọc ảnh về trong `render` nên ở lượt này mẫu GPU của mỗi
 khung về ngay trong khung đó (0 khung vẽ thêm); đường mẫu về trễ thật sự (cửa sổ, GPU chậm hơn CPU) của chế độ
-`gradient` chưa chạy, chỉ có logic ghép theo `attempt_id`. Tài liệu này chưa qua lượt cổng (chỉ khác `changes/`).
+`gradient` chưa chạy, chỉ có logic ghép theo `attempt_id`. Lượt cổng đầy đủ `gradb-fix1-final-1215` đã chạy xanh trên `f6b6f4d` (REMOTE_EXIT=0).
