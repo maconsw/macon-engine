@@ -3,8 +3,9 @@
 //! hạn 0: device thật, giới hạn thật), và damage: lùi vì ngân sách hay vì trần stop làm khung "thiếu"
 //! (toàn khung); lùi vì device thì không (tất định theo từng hình và device).
 //!
-//! Test GPU trong thư viện chạy trong `cargo test --workspace` (cổng home1), không chạy ở job GPU của CI
-//! (job đó chỉ chạy các `--test` tích hợp). Mỗi test bật `test_watchdog` ở dòng đầu.
+//! Test GPU trong thư viện chạy trong `cargo test --workspace` (cổng home1) và ở job `gpu-linux` của CI
+//! (bước `cargo test -p macon-engine --lib`, lavapipe, `MACON_REQUIRE_GPU=1`). Mỗi test bật `test_watchdog`
+//! ở dòng đầu.
 
 use std::sync::Arc;
 
