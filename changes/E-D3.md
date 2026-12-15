@@ -600,7 +600,7 @@ màu) thì tính lại chỗ. Phiên có `R` mà `R` bị thả giữa chừng c
 |---|---|---|---|
 | `ed3a-fix2-c1` | cây làm việc (= `dd7473f`) | `cargo clippy --workspace --all-targets --locked -- -D warnings && MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked && ... -- --nocapture absent_ flag_off_ admission_model every_admission held_scene_target` | `REMOTE_EXIT=0`; clippy sạch; lib 768 qua, 0 đỏ, 12 bỏ qua; 11 test chọn qua |
 | `ed3a-fix2-gate1` | `dd7473f` | cổng mục 6 nguyên văn | `REMOTE_EXIT=0`; fmt, clippy, doc sạch; lib 768 qua, 0 đỏ, 12 bỏ qua; mọi bộ test khác qua; boundaries OK; unittest tools 282 OK; codemap khớp; user docs OK |
-| `ed3a-fix2-perf1` | A `dd7473f`, B `main` `9625017`, C `797a8d3` | `.bench/run.sh`: 24 vòng × 3 bản, xoay 6 hoán vị, `taskset -c 24-27`, `LP_NUM_THREADS=4`, `frame_report overhead --software --rounds 2` | bảng dưới |
+| `ed3a-fix2-perf1` | A `dd7473f`, B `main` `9625017`, C `797a8d3` | `.bench/run.sh` (= `changes/E-D3a-fix2-perf/bench.sh`): 24 vòng × 3 bản, xoay 6 hoán vị, `taskset -c 24-27`, `LP_NUM_THREADS=4`, `frame_report overhead --software --rounds 2` | bảng dưới |
 | `ed3a-fix2-perf2` | như trên, chạy sau `perf1` | như trên | bảng dưới |
 
 **Số đo** (trung vị chênh p50 theo vòng so với `main`; số từng vòng: `changes/E-D3a-fix2-perf.md`)

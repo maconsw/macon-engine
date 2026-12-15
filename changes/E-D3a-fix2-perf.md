@@ -6,8 +6,11 @@ một hoán vị, xoay đủ 6 hoán vị (`thứ tự` dưới đây), nên v�
 (ABBA cân bằng). Mỗi lần chạy: `taskset -c 24-27 frame_report overhead --software --rounds 2`,
 `LP_NUM_THREADS=4` (home1 28 lõi, dùng chung). Số đo: p50 ms của `render` (đồng hồ tường) mỗi mức, và p50 ms
 pha `encode` (CPU dựng + ghi lệnh, `FrameReport`) ở mức `Timings`/`GpuTimings`. Chênh % theo vòng =
-(X − B) / B của cùng vòng; "vòng chậm hơn" = số vòng X > B. Script: `pm/tmp/ed3a-fix2-bench.sh`, tách số:
-`pm/tmp/ed3a-fix2-parse.py` (ngoài repo).
+(X − B) / B của cùng vòng; "vòng chậm hơn" = số vòng X > B. Script (trong repo; lượt đo chạy bản sao có tên
+`.bench/run.sh` trên home1): [`E-D3a-fix2-perf/bench.sh`](E-D3a-fix2-perf/bench.sh) (đầu tệp ghi cách dựng
+`.bench/main`, `.bench/old` bằng `git archive` và cách chạy), tách số và tính bảng:
+[`E-D3a-fix2-perf/parse.py`](E-D3a-fix2-perf/parse.py) (`python3 changes/E-D3a-fix2-perf/parse.py <log> --rows`;
+trung vị, IQR theo nội suy tuyến tính giữa hai hạng gần nhất). Không script nào chạy trong test hay CI.
 
 ### Lượt ed3a-fix2-perf1
 
