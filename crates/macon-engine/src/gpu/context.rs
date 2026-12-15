@@ -20,6 +20,7 @@ use super::frame_timer::FrameTimer;
 use super::paint::{PaintFallback, PaintState};
 use super::pipeline::create_rect_pipeline;
 use super::retained::Retained;
+use super::shadow::ShadowState;
 use super::text_render::TextRenderer;
 use super::textures::{Published, TextureStore};
 use super::viewport::ViewportPool;
@@ -40,6 +41,8 @@ pub(crate) struct Gpu {
     pub(super) viewports: ViewportPool,
     /// Gradient (WP-GRAD): hỗ trợ của device, pipeline tạo lười, stop của khung, bộ đếm lùi.
     pub(super) paint: PaintState,
+    /// Bóng giải tích (WP-SHADOW): pipeline tạo lười, số bóng bỏ vì ngân sách.
+    pub(super) shadow: ShadowState,
     /// Texture của ứng dụng (ADR 0013): byte trong sổ của kho, cộng vào `gpu_bytes_held`.
     pub(crate) textures: TextureStore,
     /// Timer GPU đồng bộ cũ (chỉ benchmark offscreen, `OffscreenRenderer::set_gpu_timing`); chỉ
@@ -104,6 +107,7 @@ impl Gpu {
             text,
             viewports,
             paint,
+            shadow: ShadowState::new(format),
             textures,
             timer: None,
             acct: Accounting::default(),
@@ -410,6 +414,7 @@ impl Gpu {
             .saturating_add(self.text.texts_skipped())
             .saturating_add(self.paint.fallbacks(PaintFallback::Budget))
             .saturating_add(self.paint.fallbacks(PaintFallback::FrameStopCap))
+            .saturating_add(self.shadow.budget_fallbacks())
     }
 
     /// Số gradient đã vẽ bằng màu lùi vì `reason` (cộng dồn; chỉ test, công khai chỉ có

@@ -13,6 +13,15 @@ use crate::geometry::{Color, Point};
 /// σ tối đa (dp) của mọi hiệu ứng làm mờ. Đề xuất ban đầu, chốt bằng số đo; σ lớn hơn bị kẹp về số này.
 pub const MAX_EFFECT_SIGMA_DP: f32 = 64.0;
 
+/// Ngưỡng σ (pixel vật lý) dưới đó bước làm mờ là phép đồng nhất: bóng vẽ như bóng **sắc** (mặt nạ SDF khử
+/// răng cưa 1 px, cùng công thức với cạnh của hình). Hằng nội bộ (ADR 0019 QĐ-1), WP-BLUR có thể đổi.
+///
+/// Ở ngưỡng, ảnh **nhảy**: dưới ngưỡng là mặt nạ hộp 1 px `clamp(0,5 − d)`, từ ngưỡng trở lên là Gaussian
+/// của mặt nạ liên tục. Ở pixel có tâm cách mép `0,25` px về phía trong, mặt nạ cho `0,75` còn Gaussian
+/// σ = 0,25 px cho `Φ(1) ≈ 0,841`: lệch khoảng `0,09` (≈ 23/255) ở pixel mép khi σ đi qua ngưỡng (số đo:
+/// test `sigma_threshold_jump_is_measured` của `gpu::shadow`).
+pub(crate) const SIGMA_IDENTITY_PX: f32 = 0.25;
+
 /// Bóng giải tích của hình chữ nhật (bo góc) theo ngữ nghĩa CSS `box-shadow`: tính trong shader, không
 /// texture, không target trung gian. Cùng kiểu cho bóng ngoài (`RectPrimitive::with_shadow`) và bóng trong
 /// (`RectPrimitive::with_inner_shadow`).
