@@ -387,9 +387,8 @@ trường `Arc` (mục 3 "chưa kiểm": đã kiểm). Người gọi dựa vào
 (tính: khoảng 36 B mỗi trường) đưa `RectPrimitive` lên khoảng 144 B > 112 ⇒ `Primitive` phình. Cần quyết cách bọc bóng
 (vd. một `Option<Arc<RectEffects>>`) ở WP-SHADOW.
 
-**Chưa làm / chưa kiểm (GRAD-b và ngoài phạm vi):** ngẫu nhiên GPU ≥ 2.000 ca (4.3); đột biến ≥ 12 (4.4); damage/`R` khi
-chỉ đổi stop trong segment (4.2 cuối; ca `R` + lùi ngân sách đã có); ABBA đường không paint, `dhat`, số ms lavapipe, cảnh
-trộn (mục 5); RTX/WARP (nợ #116); trình duyệt/WebGPU; cửa sổ thật. `effects_degraded` không thêm (G-4). Đường không paint:
+**Chưa làm / chưa kiểm (GRAD-b và ngoài phạm vi; damage/`R` khi chỉ đổi stop: đã kiểm ở mục 11):** ngẫu nhiên
+GPU ≥ 2.000 ca (4.3); đột biến ≥ 12 (4.4); ABBA đường không paint, `dhat`, số ms lavapipe, cảnh trộn (mục 5); RTX/WARP (nợ #116); trình duyệt/WebGPU; cửa sổ thật. `effects_degraded` không thêm (G-4). Đường không paint:
 bằng chứng hiện có là tất định (shader `rect.wgsl` và pipeline màu đặc không đổi một byte, `buffers_created` của cảnh màu
 đặc = 1, golden sẵn có qua cổng), chưa có số đo thời gian.
 
@@ -445,3 +444,37 @@ test GPU trong thư viện có chạy trên CI. Đã sửa `src/offscreen/paint_
 
 **Chưa kiểm:** GPU thật (RTX/WARP), trình duyệt; GPU lavapipe chỉ phủ vùng 160 × 48 dp (miền `[0, 4096)²` px chỉ ở mô
 hình CPU); stop cách nhau dưới 0,05; scale ngoài `{1; 1,25; 1,5; 2}` trong miền sai số (scale cực trị chỉ kiểm đầu mút).
+
+## 11. Sửa sau review Codex grad-r2 (2026-12-15)
+
+**NÊN SỬA: damage/`R` khi chỉ đổi stop (đã kiểm, không có lỗi; thêm test).** Kiểm mã trước: damage so phần rời bằng
+`loose_eq` (`damage.rs`, so `Primitive` bằng `==`) và nội dung segment bằng `DisplayList ==`; cả hai dùng `PartialEq`
+derive của `RectPrimitive`, gồm `paint`. `Arc<Paint>` so THEO GIÁ TRỊ (`Paint` không `Eq` nên `Arc` không có lối tắt con
+trỏ), `StopTable` so cả bảng stop. Vậy đổi màu/offset stop làm phần rời (hoặc nội dung segment) khác ⇒ có damage; cùng nội
+dung ở hai `Arc` khác con trỏ là KHÔNG đổi (hành vi đã chọn, ghim bằng test).
+
+Test mới `offscreen::paint_tests::stop_only_changes_are_damaged` (lavapipe; bộ vẽ có `R` và bộ vẽ cờ tắt; đích 128 × 64,
+scale 1). Ba hình A (gradient 3 stop), B (màu đặc), C (gradient); khung kế nhau chỉ đổi stop của A (cùng số stop, cùng
+hình học, cùng `fill`): đổi màu, đổi offset, đổi cả hai, về lại gốc. Hai cách đặt: lệnh rời ở gốc, và mỗi hình một segment
+(mọi `Arc` dựng lại mỗi khung). Mỗi khung: ảnh của bộ vẽ có `R` (đi F) bằng từng byte ảnh vẽ thẳng; hai bộ vẽ báo cùng
+damage. Mỗi khung đổi stop: damage không rỗng, không toàn khung; ảnh khác khung trước, chỉ trong quad của A, và mọi pixel
+đổi nằm trong damage; với segment, damage đúng bằng biên của A (`quad_box(rect_raster_quad(..))`); ở gốc damage là biên
+cả phần rời (phủ thừa B, C: đúng mô hình "phần rời so cả khối" của `damage.rs`). Khung cùng nội dung, mọi `Arc` khác con
+trỏ (kiểm `!Arc::ptr_eq`): damage rỗng (`px` 0, 0 hình), ảnh không đổi.
+
+Giới hạn: E-D3a chưa có đường P/C (`PathCaps::default()`), nên ảnh của `R` chưa phụ thuộc damage; ý "ảnh `R` bằng ảnh vẽ
+lại" ở đây chỉ xác nhận đường F. Điều P sẽ dựa vào (damage phủ mọi pixel đổi) được kiểm trực tiếp.
+
+Lần chạy đầu, test đỏ vì giả định SAI của chính test (không phải lỗi mã): (1) ở gốc tôi đòi damage không chạm B, C, trong
+khi mô hình tính biên cả phần rời; (2) với segment tôi so với quad raster, quên `PAD_PX` mà `quad_box` nới. Sửa test theo
+mô hình, không đổi mã.
+
+**Đột biến** (bản sao worktree ngoài repo, đã xoá sau khi chạy): `loose_eq` bỏ `paint` của `RectPrimitive` trước khi so.
+Lượt home1 `grad-r2-mut1-1215`: đỏ ở "gốc: đổi màu stop: damage rỗng dù gradient đổi". Lượt `grad-r2-mut3-1215` (cùng đột
+biến, test chỉ chạy nhánh segment): đỏ ở "segment: đổi màu stop: damage rỗng dù gradient đổi". Cả hai đường bị bắt.
+
+**NHỎ: tài liệu đo.** `docs/research/odo-ram-before.md`: câu "`Paint` chưa là trường của `RectPrimitive`" nay ghi rõ là
+lúc đo "trước" và nêu trường hiện tại `pub paint: Option<Arc<Paint>>`; dòng kiểu thành phần gắn nhãn "trước thay đổi";
+câu mở đầu "trước khi bỏ `Copy`" sửa thành "trước khi commit thay đổi" (số "sau" đo trên thay đổi chưa commit đã bỏ `Copy`,
+như mục "Số "sau"" ghi). `docs/research/odo-webgpu.md`: "Engine hiện chưa dùng storage buffer nào" và "chưa có số đo cho
+lượt vẽ chạy thật hay layout dữ liệu gradient" gắn mốc "lúc đo, trước WP-GRAD", kèm trạng thái hiện tại. Số đo không đổi.
