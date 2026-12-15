@@ -2102,17 +2102,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 175,
+          "line": 176,
           "methods": [
             {
               "class": "production",
-              "line": 179,
+              "line": 180,
               "name": "draw",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 200,
+              "line": 201,
               "name": "draw_frame",
               "vis": "pub(crate)"
             }
@@ -2568,11 +2568,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 123,
+          "line": 126,
           "methods": [
             {
               "class": "production",
-              "line": 126,
+              "line": 129,
               "name": "counted",
               "vis": "pub(super)"
             }
@@ -2584,11 +2584,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 299,
+          "line": 311,
           "methods": [
             {
               "class": "production",
-              "line": 302,
+              "line": 314,
               "name": "paint",
               "vis": "pub(super)"
             }
@@ -2600,35 +2600,35 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 373,
+          "line": 385,
           "methods": [
             {
               "class": "production",
-              "line": 374,
+              "line": 386,
               "name": "new",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 383,
+              "line": 395,
               "name": "ensure_pipeline",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 390,
+              "line": 402,
               "name": "pipeline",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 395,
+              "line": 407,
               "name": "record_budget_fallback",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 400,
+              "line": 412,
               "name": "budget_fallbacks",
               "vis": "pub(super)"
             }
@@ -3124,35 +3124,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 150,
+          "line": 151,
           "methods": [
             {
               "class": "production",
-              "line": 151,
+              "line": 152,
               "name": "hard_fits",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 161,
+              "line": 162,
               "name": "reserve",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 165,
+              "line": 166,
               "name": "release",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 167,
+              "line": 168,
               "name": "drop_texture",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 169,
+              "line": 170,
               "name": "evict_idle",
               "vis": ""
             }
@@ -3301,7 +3301,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 159
+        "unit": 161
       },
       "used_by": [
         "offscreen",
@@ -3430,23 +3430,23 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 93,
+          "line": 96,
           "methods": [
             {
               "class": "production",
-              "line": 95,
+              "line": 98,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 106,
+              "line": 109,
               "name": "css",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 118,
+              "line": 121,
               "name": "with_spread",
               "vis": "pub"
             }
@@ -4982,7 +4982,7 @@
             "tests": 4
           }
         ],
-        "unit": 93
+        "unit": 94
       },
       "used_by": [
         "headless"
@@ -8569,7 +8569,7 @@
     }
   ],
   "schema_version": 1,
-  "src_tests": 861,
+  "src_tests": 864,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
