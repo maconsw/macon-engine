@@ -899,7 +899,9 @@ fn gradients_over_the_frame_stop_cap_fall_back_to_fill() {
 
 /// X4 (b): ngân sách CPU vừa quad (64 B) nhưng không vừa quad + dữ liệu gradient ⇒ tô `fill`, `render`
 /// `Ok`, `over_budget` không tăng. Nới ngân sách ⇒ khung sau có gradient; với `R` bật, ảnh bằng ảnh vẽ mới
-/// từ đầu (khung lùi vì ngân sách được coi như thiếu nội dung nên `R` không giữ ảnh lùi).
+/// từ đầu. Đường `R` hiện vẽ lại toàn khung mỗi lần nên phần này không phân biệt được việc khung lùi có
+/// được đánh dấu "thiếu" hay không; damage của khung lùi được kiểm ở test thư viện
+/// (`offscreen::paint_tests`).
 #[test]
 fn gradient_over_budget_falls_back_and_recovers() {
     let _watchdog = common::watchdog!();

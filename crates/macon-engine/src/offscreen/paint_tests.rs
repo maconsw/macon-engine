@@ -1,7 +1,7 @@
 //! Phương án lùi của gradient trên adapter thật, phần cần đọc trạng thái trong crate (WP-GRAD 4.2 X4): lý
 //! do lùi theo bộ đếm nội bộ (`PaintFallback`), device không có storage buffer (móc test xin device với giới
-//! hạn 0: device thật, giới hạn thật), và damage: lùi vì ngân sách làm khung "thiếu" (toàn khung), lùi vì
-//! trần stop thì không (tất định theo list).
+//! hạn 0: device thật, giới hạn thật), và damage: lùi vì ngân sách hay vì trần stop làm khung "thiếu"
+//! (toàn khung); lùi vì device thì không (tất định theo từng hình và device).
 //!
 //! Test GPU trong thư viện chạy trong `cargo test --workspace` (cổng home1), không chạy ở job GPU của CI
 //! (job đó chỉ chạy các `--test` tích hợp). Mỗi test bật `test_watchdog` ở dòng đầu.
@@ -118,11 +118,12 @@ fn device_without_storage_buffers_falls_back_to_fill() {
     assert_eq!(normal.resource_stats().diagnostics.effects_skipped, 0);
 }
 
-/// Lý do lùi theo bộ đếm nội bộ, và damage (G-9): trần stop (tất định theo list) không làm khung "thiếu":
-/// khung lặp lại cùng list không có damage. Ngân sách (phụ thuộc trạng thái ngoài list) làm khung coi như có
-/// primitive bị bỏ: damage toàn khung `Dropped` ở khung đó, `PreviousDropped` ở khung sau.
+/// Lý do lùi theo bộ đếm nội bộ, và damage: trần stop và ngân sách đều làm khung coi như có primitive bị
+/// bỏ: damage toàn khung `Dropped` ở khung đó (kể cả khi lặp lại cùng list), `PreviousDropped` ở khung sau.
+/// Lý do trần stop không "tất định theo list" đủ cho damage: xem
+/// `stop_cap_fallback_in_an_unchanged_segment_is_damaged`.
 #[test]
-fn fallback_reasons_are_counted_and_only_budget_marks_the_frame() {
+fn fallback_reasons_are_counted_and_cap_and_budget_mark_the_frame() {
     let _watchdog = crate::gpu::test_watchdog();
     let Some(mut r) = renderer() else {
         return;
@@ -141,12 +142,12 @@ fn fallback_reasons_are_counted_and_only_budget_marks_the_frame() {
     assert_eq!(r.gpu.paint_fallbacks(PaintFallback::FrameStopCap), 2);
     r.render(&cap, SIZE, 1.0, BACKGROUND, None).expect("render");
     assert_eq!(r.gpu.paint_fallbacks(PaintFallback::FrameStopCap), 4);
-    let damage = r.last_damage();
+    // Khung trước cũng lùi nên lý do được báo là `PreviousDropped` (ưu tiên hơn `Dropped`).
     assert_eq!(
-        damage.full, None,
-        "trần stop: khung lặp lại không có damage"
+        r.last_damage().full,
+        Some(FullReason::PreviousDropped),
+        "trần stop: khung có gradient lùi vì trần là toàn khung, kể cả khi lặp lại cùng list"
     );
-    assert!(damage.rects.is_empty());
     assert_eq!(r.resource_stats().diagnostics.effects_skipped, 4);
 
     // Ngân sách CPU vừa hai hình nhưng không vừa dữ liệu gradient (16 + 4 · 20 = 96 byte) của hình thứ hai:
@@ -171,4 +172,69 @@ fn fallback_reasons_are_counted_and_only_budget_marks_the_frame() {
     assert_eq!(r.last_damage().full, Some(FullReason::PreviousDropped));
     assert_eq!(r.gpu.paint_fallbacks(PaintFallback::Budget), 1);
     assert_eq!(r.gpu.paint_fallbacks(PaintFallback::Unsupported), 0);
+}
+
+/// Lùi vì trần stop phụ thuộc số stop các hình TRƯỚC đã tải trong khung, nên một gradient nằm trong segment
+/// không đổi (cùng `Arc`, damage dùng lại nguyên nhánh) vẫn đổi qua lại giữa `fill` và gradient khi segment
+/// khác đổi. Damage phải phủ hình đó: khung có lùi vì trần là toàn khung (`Dropped`), khung sau
+/// `PreviousDropped`.
+#[test]
+fn stop_cap_fallback_in_an_unchanged_segment_is_damaged() {
+    use crate::display_list::{SegmentKey, SegmentPrimitive};
+
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else {
+        return;
+    };
+    let filler = |count: usize| {
+        let shapes: Vec<RectPrimitive> = (0..count)
+            .map(|i| {
+                let mut s = shape(0.0, Some(gradient(32, i)));
+                s.rect.size = Size::new(1.0, 1.0);
+                s
+            })
+            .collect();
+        list(&shapes)
+    };
+    // Nhánh B giữ nguyên `Arc` qua hai khung: hai gradient 4 stop ở x 2..14 và 40..52.
+    let kept = Arc::new(list(&scene(true)));
+    let frame = |filler: DisplayList| {
+        let mut l = DisplayList::new();
+        l.push_segment(SegmentPrimitive::new(SegmentKey(1), filler));
+        l.push_segment(SegmentPrimitive::new(SegmentKey(2), Arc::clone(&kept)));
+        l
+    };
+    // Khung đầu (damage `First`): 2.047 × 32 + 8 = 65.512 stop ⇒ B vẽ gradient. Lặp lại: không damage.
+    let painted = r
+        .render(&frame(filler(2_047)), SIZE, 1.0, BACKGROUND, None)
+        .expect("render");
+    r.render(&frame(filler(2_047)), SIZE, 1.0, BACKGROUND, None)
+        .expect("render");
+    assert_eq!(r.last_damage().full, None);
+    assert_eq!(r.gpu.paint_fallbacks(PaintFallback::FrameStopCap), 0);
+    // Thêm một hình ở nhánh A ⇒ A dùng đúng trần, hai gradient của B lùi dù nhánh B không đổi.
+    let fallback = r
+        .render(&frame(filler(2_048)), SIZE, 1.0, BACKGROUND, None)
+        .expect("render");
+    assert_eq!(r.gpu.paint_fallbacks(PaintFallback::FrameStopCap), 2);
+    assert_ne!(
+        painted.max_channel_diff(&fallback),
+        Some(0),
+        "hình của B phải đổi giữa hai khung"
+    );
+    assert_eq!(
+        r.last_damage().full,
+        Some(FullReason::Dropped),
+        "damage phải phủ hình của nhánh B không đổi (gradient thành fill)"
+    );
+    // Bớt lại một hình ⇒ B vẽ gradient lại: khung trước có lùi nên khung này toàn khung.
+    let back = r
+        .render(&frame(filler(2_047)), SIZE, 1.0, BACKGROUND, None)
+        .expect("render");
+    assert_eq!(back.max_channel_diff(&painted), Some(0));
+    assert_eq!(
+        r.last_damage().full,
+        Some(FullReason::PreviousDropped),
+        "damage phải phủ hình của nhánh B không đổi (fill thành gradient)"
+    );
 }

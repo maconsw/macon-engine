@@ -365,7 +365,15 @@ trường `Arc` (mục 3 "chưa kiểm": đã kiểm). Người gọi dựa vào
    mốc lần thử); việc đếm thật vào cùng commit 7 (`e52a831`) với pipeline. Commit 6 dùng `#[allow(dead_code)]` tạm, gỡ ở
    commit 7. Commit 8/9 đổi tên: "Test gradient rects against the CPU golden" gồm cả test lùi/bộ đếm công khai (X4 a, b;
    bộ đếm bộ nhớ); "Test the gradient fallbacks inside the crate" là phần test thư viện.
-6. **Bộ đếm `effects_skipped` của `FrameStats`** tính hiệu với mốc đặt ở đầu lần thử (như `buffers_created`), nên có ở mức
+7. **Lùi vì trần stop CŨNG góp vào `drop_mark`** (khác G-9 đã duyệt; tìm ra ở review cuối nhánh). Tiền đề của G-9 ("trần
+   stop tất định theo list") chỉ đúng cho CẢ list; damage lại tính theo nhánh (segment không đổi dùng lại nguyên bản
+   ghi theo `Arc`). Lùi hay không phụ thuộc số stop các hình TRƯỚC đã tải trong cả khung, nên gradient trong một segment
+   không đổi đổi giữa `fill` và gradient khi segment khác đổi mà damage không phủ (test
+   `stop_cap_fallback_in_an_unchanged_segment_is_damaged`: đỏ trước khi sửa, `full` là `None` dù ảnh của nhánh đổi).
+   Sửa: khung có lùi vì trần là "thiếu" như lùi vì ngân sách (toàn khung, khung sau `PreviousDropped`, `R` Cũ). Cái
+   giá: cảnh chạm trần không có damage một phần (cảnh cực đoan, ≥ 65.536 stop mỗi khung). Lùi vì device vẫn không đánh
+   dấu (chỉ phụ thuộc từng hình và device). PM xem lại G-9.
+8. **Bộ đếm `effects_skipped` của `FrameStats`** tính hiệu với mốc đặt ở đầu lần thử (như `buffers_created`), nên có ở mức
    `Counters` trở lên, bằng 0 ở `Off`.
 
 **G-2, báo làn macon-ui:** macon-ui ghim rev engine cũ; khi nâng rev phải sửa các chỗ chép `RectPrimitive` (danh sách mục

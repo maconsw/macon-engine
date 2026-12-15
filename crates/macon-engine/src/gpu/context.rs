@@ -395,9 +395,12 @@ impl Gpu {
 
     /// Tổng các bộ đếm "đã bỏ" (cộng dồn, chỉ tăng trong một lần vẽ): khác nhau trước/sau một lần vẽ nghĩa
     /// là lần vẽ đó có primitive/glyph bị bỏ vì ngân sách, atlas hoặc cache glyph đầy, hoặc gradient vẽ bằng
-    /// màu lùi vì ngân sách (phụ thuộc trạng thái ngoài list, nên khung coi như thiếu: damage toàn khung, `R`
-    /// Cũ). KHÔNG gồm `glyphs_unsupported`, viewport bỏ vì rỗng/quá cỡ/lồng và gradient lùi vì trần stop hay
-    /// device (tất định theo list và device, không làm ảnh lệch giữa hai khung cùng list).
+    /// màu lùi vì ngân sách hay vì trần stop của khung (khung coi như thiếu: damage toàn khung, `R` Cũ).
+    /// Ngân sách phụ thuộc trạng thái ngoài list. Trần stop phụ thuộc số stop mà các hình TRƯỚC đã tải trong
+    /// cả khung, nên gradient trong một nhánh không đổi (damage dùng lại nguyên nhánh) vẫn đổi giữa `fill`
+    /// và gradient khi nhánh khác đổi; damage theo nhánh không thấy điều đó. KHÔNG gồm `glyphs_unsupported`,
+    /// viewport bỏ vì rỗng/quá cỡ/lồng và gradient lùi vì device không hỗ trợ (tất định theo từng hình và
+    /// device, không làm ảnh lệch giữa hai khung).
     pub(super) fn drop_mark(&self) -> u64 {
         let d = &self.acct.diagnostics;
         d.over_budget
@@ -406,6 +409,7 @@ impl Gpu {
             .saturating_add(self.text.glyphs_dropped())
             .saturating_add(self.text.texts_skipped())
             .saturating_add(self.paint.fallbacks(PaintFallback::Budget))
+            .saturating_add(self.paint.fallbacks(PaintFallback::FrameStopCap))
     }
 
     /// Số gradient đã vẽ bằng màu lùi vì `reason` (cộng dồn; chỉ test, công khai chỉ có
