@@ -71,24 +71,55 @@ impl Rng {
     }
 }
 
-/// 2..32 stop, offset dồn ở đầu, ở cuối hoặc rải đều; hai offset kề nhau trùng (chuyển cứng) hoặc cách
-/// `>= 0,05`. `translucent`: mọi stop alpha trong `[0,1; 0,9]`; nếu không, một phần ba số stop có alpha
-/// ngẫu nhiên.
+/// Khoảng cách tối thiểu giữa hai offset liền kề khác nhau (miền đã ghi ở rustdoc `RectPrimitive`).
+const MIN_GAP: f32 = 0.05;
+/// Số offset phân biệt tối đa vừa `[0, 1]` với khoảng cách `MIN_GAP`: `1 + 1 / 0,05`.
+const MAX_DISTINCT: usize = 21;
+/// Sai số `f32` cho phép khi kiểm khoảng cách `MIN_GAP` trên stop đã sinh.
+const GAP_SLACK: f32 = 1e-6;
+
+/// 2..32 stop. Stop `i > 0` lặp offset của stop trước (chuyển cứng) với xác suất 1/5, thêm lặp (từ cuối) nếu
+/// số offset phân biệt vượt `MAX_DISTINCT`. `k` offset phân biệt: `k` điểm gốc ngẫu nhiên trên
+/// `[0, 1 - (k - 1) · 0,05]` (dồn ở đầu, ở cuối khoảng đó, hoặc rải đều), sắp xếp, cộng `j · 0,05` cho
+/// điểm thứ `j`: hai offset phân biệt liền kề cách `>= 0,05` và mọi offset trong `[0, 1]` theo cấu tạo.
+/// `translucent`: mọi stop alpha trong `[0,1; 0,9]`; nếu không, một phần ba số stop có alpha ngẫu nhiên.
 fn random_stops(rng: &mut Rng, translucent: bool) -> Vec<GradientStop> {
     let n = 2 + rng.below(31) as usize;
-    let mut offsets: Vec<f32> = match rng.below(4) {
-        0 => (0..n).map(|_| rng.range(0.0, 0.1)).collect(),
-        1 => (0..n).map(|_| rng.range(0.9, 1.0)).collect(),
-        _ => (0..n).map(|_| rng.unit()).collect(),
-    };
-    offsets.sort_by(f32::total_cmp);
-    for i in 1..n {
-        if rng.below(5) == 0 {
-            offsets[i] = offsets[i - 1];
-        } else if offsets[i] - offsets[i - 1] < 0.05 {
-            offsets[i] = (offsets[i - 1] + 0.05).min(1.0);
+    let mut repeat: Vec<bool> = (0..n).map(|i| i > 0 && rng.below(5) == 0).collect();
+    let mut distinct = n - repeat.iter().filter(|&&r| r).count();
+    for flag in repeat.iter_mut().skip(1).rev() {
+        if distinct <= MAX_DISTINCT {
+            break;
+        }
+        if !*flag {
+            *flag = true;
+            distinct -= 1;
         }
     }
+    let span = (1.0 - (distinct - 1) as f32 * MIN_GAP).max(0.0);
+    let (lo, hi) = match rng.below(4) {
+        0 => (0.0, span.min(0.1)),
+        1 => ((span - 0.1).max(0.0), span),
+        _ => (0.0, span),
+    };
+    let mut bases: Vec<f32> = (0..distinct).map(|_| rng.range(lo, hi)).collect();
+    bases.sort_by(f32::total_cmp);
+    let distinct_offsets: Vec<f32> = bases
+        .iter()
+        .enumerate()
+        .map(|(j, base)| (base + j as f32 * MIN_GAP).min(1.0))
+        .collect();
+    let mut j = 0;
+    let offsets: Vec<f32> = repeat
+        .iter()
+        .enumerate()
+        .map(|(i, &r)| {
+            if i > 0 && !r {
+                j += 1;
+            }
+            distinct_offsets[j]
+        })
+        .collect();
     offsets
         .into_iter()
         .map(|offset| {
@@ -102,6 +133,29 @@ fn random_stops(rng: &mut Rng, translucent: bool) -> Vec<GradientStop> {
             GradientStop::new(offset, rng.color(alpha))
         })
         .collect()
+}
+
+/// Bất biến của miền trên stop THỰC TẾ của `paint` (sau `LinearGradient::new`/`RadialGradient::new`):
+/// 2..32 stop, offset trong `[0, 1]`, không giảm, hai offset liền kề trùng nhau hoặc cách `>= 0,05`.
+fn assert_stop_domain(paint: &Paint) {
+    let stops = match paint {
+        Paint::Linear(g) => g.stops(),
+        Paint::Radial(g) => g.stops(),
+        _ => unreachable!("chỉ gradient"),
+    };
+    assert!((2..=32).contains(&stops.len()), "{} stop", stops.len());
+    for pair in stops.windows(2) {
+        let (a, b) = (pair[0].offset, pair[1].offset);
+        assert!(
+            (0.0..=1.0).contains(&a) && (0.0..=1.0).contains(&b),
+            "offset ngoài [0, 1]: {a} {b}"
+        );
+        let gap = b - a;
+        assert!(
+            gap == 0.0 || gap >= MIN_GAP - GAP_SLACK,
+            "hai offset liền kề {a} → {b} không trùng và cách < {MIN_GAP}"
+        );
+    }
 }
 
 /// Gradient ngẫu nhiên cho ô có tâm `center` (toạ độ của lớp, dp) và tên nhóm hình học.
@@ -147,6 +201,7 @@ fn random_paint(rng: &mut Rng, center: Point, translucent: bool) -> (Paint, &'st
         LinearGradient::new(origin, end, stops, spread).map(Paint::Linear)
     }
     .expect("gradient hợp lệ");
+    assert_stop_domain(&paint);
     (paint, group)
 }
 
