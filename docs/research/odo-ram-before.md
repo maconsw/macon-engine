@@ -74,3 +74,46 @@ fn print_sizes() {
 ```
 
 Chạy: `cargo test -p macon-engine --locked --test <tên> -- --nocapture` (trên home1, qua `remote-check.sh`).
+
+## Số "sau" (WP-SHADOW)
+Đo ngày 2026-12-15 trên home1 (rustc 1.100.1 (20ddd0171 2026-11-25), LLVM 23.1.5, cargo 1.100.1 (3acc79c0c
+2026-11-05)), nhánh `feat/wp-shadow` từ `main` `64be8e5`, `BoxShadow` đã có ở `graphics::effect` (chưa commit),
+`RectPrimitive` chưa có trường bóng. Snippet ở mục "Cách đo lại", thêm vào `sz!`: `Option<Arc<Paint>>`,
+`BoxShadow`, `Option<BoxShadow>`, `Option<Arc<BoxShadow>>`, kiểu tạm `RectShadows { outer, inner: Option<BoxShadow> }`
+và `Option<Arc<RectShadows>>`. Bốn biến thể đo trong cùng một lượt bằng cách đổi đúng dòng khai báo trường (và dòng
+khởi tạo trong `new`) giữa các lần chạy; tệp test tạm và kiểu tạm đã xoá. V-D (`effects: Option<Arc<RectEffects>>`
+gộp `paint` và hai bóng) có đúng danh sách kiểu trường của `main` (một `Option<Arc<_>>` thay `paint`), nên số của nó
+là cột "không bóng" (đo); không đề xuất (phá lần hai trường `paint`).
+
+| Kiểu | Không bóng (`main`, = V-D) | V-A: hai `Option<BoxShadow>` inline | V-B: `shadows: Option<Arc<RectShadows>>` | V-C: hai `Option<Arc<BoxShadow>>` (chọn) |
+|---|---|---|---|---|
+| `RectPrimitive` | 72 | 144 | 80 | 88 |
+| `Primitive` | **112** | **144** | **112** | **112** |
+| `Option<Primitive>` | 112 | 144 | 112 | 112 |
+
+Kiểu thành phần (đo, giống ở mọi biến thể): `BoxShadow` 32, `Option<BoxShadow>` 36, `Option<Arc<BoxShadow>>` 8,
+`RectShadows` (tạm) 72, `Option<Arc<RectShadows>>` 8, `Option<Arc<Paint>>` 8; các kiểu khác như bảng đầu tệp
+(`TextPrimitive` 112, `Paint` 56, `DisplayList` 40…).
+
+**Chọn** (quy tắc 2.2 của `changes/WP-SHADOW.md`, PM duyệt P-1): V-A có `size_of::<Primitive>()` = 144 > 112 ⇒ không;
+V-C có 112 ⇒ làm V-C (tên trường như ADR, kiểu bọc như `paint`). V-A làm mọi lệnh trong list (kể cả chữ, clip, segment)
+tốn thêm 32 B.
+
+RAM display list (toàn hình tô đặc, không bóng; `capacity × size_of::<Primitive>()`, đo):
+
+| Số hình | Không bóng / V-B / V-C (B) | V-A (B) |
+|---|---|---|
+| 10.000 | 1.120.000 | 1.440.000 |
+| 100.000 | 11.200.000 | 14.400.000 |
+
+Cảnh "một nửa hình có bóng" (hình chẵn là `clone` của một hình mẫu có bóng, hình lẻ không bóng): RAM = phần `Vec` (đo)
+cộng heap đếm theo cấp phát duy nhất (tính từ `size_of` đo được, `ArcInner` = 16 B + dữ liệu, không allocator đếm).
+V-A: 0 heap. V-B: một `ArcInner<RectShadows>` = 88 B. V-C: `ArcInner<BoxShadow>` = 48 B mỗi bóng (một bóng ngoài: 48 B;
+cả bóng ngoài và bóng trong: 96 B). `clone` của hình có bóng không cấp phát ở V-B, V-C (chỉ tăng bộ đếm tham chiếu).
+
+| Số hình | V-A (B) | V-B (B) | V-C, một bóng (B) | V-C, hai bóng (B) |
+|---|---|---|---|---|
+| 10.000 | 1.440.000 | 1.120.088 | 1.120.048 | 1.120.096 |
+| 100.000 | 14.400.000 | 11.200.088 | 11.200.048 | 11.200.096 |
+
+Dựng mỗi hình có bóng (không `clone`): V-C cấp phát một `Arc` (48 B) mỗi bóng, V-B một `Arc` (88 B) mỗi hình có bóng.
