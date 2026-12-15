@@ -508,3 +508,17 @@ chế độ `shadow` và ảnh M-V1 thuộc SHADOW-b; lavapipe không phải s�
 ### 10.7 Chưa kiểm
 WARP (chỉ CI Windows, PM đọc job `check (windows-latest)`); cửa sổ thật, trình duyệt/WebGPU; ngẫu nhiên GPU 2.000 ca, 19
 đột biến, ABBA, M-V1 (SHADOW-b); thời gian GPU thật; dump `Debug` của macon-ui (issue #47).
+
+### 10.8 Review toàn nhánh (reviewer độc lập, chỉ đọc mã): điểm để PM biết
+Không có lỗi Critical/Important trong mã. Đã sửa hai lỗi tài liệu (ví dụ `SDK.md` ghi "thêm trước thẻ" nhưng push sau;
+rustdoc `SIGMA_IDENTITY_PX` gắn nhãn "số đo" cho số ước lượng). Để lại, chưa sửa (nhỏ, cần PM chốt nghĩa hoặc thuộc SHADOW-b):
+- Tầm `⌈3σ⌉` (QĐ-12 của ADR) đo theo alpha tuyến tính: bóng trắng đặc σ lớn trên nền đen để lại cạnh cắt khoảng 4/255
+  sau mã hoá sRGB (tính tay `Φ(−3)` ≈ 0,00135 tuyến tính, chưa đo). Đổi tầm là đổi quyết định của ADR: PM quyết.
+- Ngân sách không đủ cả quad của hình: bóng vẫn được đếm `effects_skipped` rồi hình bị bỏ (`rects_dropped`); hình gradient
+  trong cùng tình huống không đếm `effects_skipped`. Khớp chữ thang lùi P-7; nghĩa của bộ đếm cần PM chốt.
+- Nhu cầu ngân sách của hình gradient có bóng cộng byte paint cả khi gradient sẽ lùi vì device hay trần stop (bóng có thể
+  bị bỏ oan ở ngân sách sát mép).
+- Kẹp P-9 mở rộng: bóng trong có toạ độ lỗ không hữu hạn (spread/offset cỡ 1e38 dp) bị bỏ, trong khi lỗ rỗng/ở xa hữu hạn
+  thì tô kín vùng trong viền; alpha màu `+∞` gán thẳng vào trường cho NaN trên quad bóng (cùng lớp với `fill`, màu không kẹp).
+- Test chưa có: thứ tự lùi bóng/paint, damage qua segment, `R` bị thả trong phép nhận chỗ của bóng, golden hai hình có bóng
+  chồng nhau (đúng theo cấu trúc batch, chưa có ảnh).

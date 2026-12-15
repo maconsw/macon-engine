@@ -310,6 +310,12 @@ use macon_engine::graphics::effect::BoxShadow;
 
 let card = Rect::new(Point::new(20.0, 20.0), Size::new(200.0, 120.0));
 let mut list = DisplayList::new();
+// Bóng thứ hai của thẻ: một hình trong suốt cùng hình học, chỉ mang bóng, thêm TRƯỚC thẻ (vẽ dưới thẻ).
+list.push_rect(
+    RectPrimitive::new(card, Color::new(0.0, 0.0, 0.0, 0.0))
+        .rounded(12.0)
+        .with_shadow(BoxShadow::css(0.0, 1.0, 3.0, 0.0, Color::new(0.0, 0.0, 0.0, 0.12))),
+);
 list.push_rect(
     RectPrimitive::new(card, Color::WHITE)
         .rounded(12.0)
@@ -318,11 +324,6 @@ list.push_rect(
         // Bóng trong: dịch 2 dp xuống, σ = 3 dp.
         .with_inner_shadow(BoxShadow::new(Point::new(0.0, 2.0), 3.0, Color::new(0.0, 0.0, 0.0, 0.2))),
 );
-// Bóng thứ hai của cùng thẻ: một hình trong suốt cùng hình học, chỉ mang bóng, đặt TRƯỚC thẻ.
-let ambient = RectPrimitive::new(card, Color::new(0.0, 0.0, 0.0, 0.0))
-    .rounded(12.0)
-    .with_shadow(BoxShadow::css(0.0, 1.0, 3.0, 0.0, Color::new(0.0, 0.0, 0.0, 0.12)));
-list.push_rect(ambient);
 ```
 
 - **Tham số** (dp, như mọi độ dài khác; nhân `scale` ra pixel vật lý, không làm tròn): `offset` (vectơ dịch), `sigma` (độ lệch chuẩn Gaussian; `BoxShadow::css` nhận "blur radius" của CSS và lấy σ = blur / 2), `spread` (nới mỗi cạnh, âm thì co), `color` (sRGB alpha thẳng). σ bị kẹp vào `[0, MAX_EFFECT_SIGMA_DP]` (64 dp), NaN thành 0; `offset`/`spread` không hữu hạn thành 0. Kẹp ở hàm dựng và lại lúc vẽ (trường công khai gán thẳng được); kẹp không phải lỗi, không được đếm.
