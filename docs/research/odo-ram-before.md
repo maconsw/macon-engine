@@ -5,28 +5,37 @@ ADR 0019 mục 8.1 (ĐO-RAM), mục 6, R-2. **Chỉ báo số, không đặt tr�
 Đo ngày 2026-12-15 trên home1 (Linux x86_64, 64-bit, rustc 1.100.1 (20ddd0171 2026-11-25), LLVM 23.1.5, cargo 1.100.1), nhánh `docs/grad-pre-measurements` từ `main` `9625017`. `size_of` không phụ thuộc profile (đo ở `dev`).
 
 ## Kích thước kiểu (byte)
-| Kiểu | Trước | Sau (WP-GRAD điền) |
-|---|---|---|
-| `RectPrimitive` | 60 | |
-| `Primitive` | **112** | |
-| `Option<Primitive>` | 112 | |
-| `Option<Paint>` | 56 (`Paint` cũng 56) | |
-| `Option<Box<Paint>>` | 8 | |
-| `DisplayList` (một `Vec<Primitive>` cộng 2 `usize`) | 40 | |
+| Kiểu | Trước | Sau: `paint: Option<Arc<Paint>>` (chọn) | Sau: `Option<Paint>` inline | Sau: `Option<Box<Paint>>` |
+|---|---|---|---|---|
+| `RectPrimitive` | 60 | 72 | 120 | 72 |
+| `Primitive` | **112** | **112** | **120** | **112** |
+| `Option<Primitive>` | 112 | 112 | 120 | 112 |
+| `Option<Paint>` | 56 (`Paint` cũng 56) | 56 | 56 | 56 |
+| `Option<Box<Paint>>` | 8 | 8 | 8 | 8 |
+| `Option<Arc<Paint>>` | (chưa đo) | 8 | 8 | 8 |
+| `DisplayList` (một `Vec<Primitive>` cộng 2 `usize`) | 40 | 40 | 40 | 40 |
 
 Kiểu thành phần: `Border` 20, `Option<Border>` 24, `Rect` 16, `Color` 16, `LinearGradient` 56, `RadialGradient` 48, `TextPrimitive` 112, `ViewportPrimitive` 40, `ClipGroup` 32, `SegmentPrimitive` 24. `Paint` đã có ở `graphics::gradient` nhưng **chưa** là trường của `RectPrimitive`; `LinearGradient`/`RadialGradient` giữ stop trong hai `Arc<[..]>` (heap chung khi sao chép).
 
 ## RAM display list (`Vec<Primitive>`, toàn hình chữ nhật tô đặc)
 RAM = `capacity × size_of::<Primitive>()`, đo bằng `Vec::with_capacity(n)` rồi `push` đủ `n` `Primitive::Rect` (không allocator đếm).
 
-| Số hình | Trước (B) | Trước (MiB) | Sau (WP-GRAD điền) |
+| Số hình | Trước (B) | Trước (MiB) | Sau, `Arc` (B) | Sau, inline (B) | Sau, `Box` (B) |
+|---|---|---|---|---|---|
+| 10.000 | 1.120.000 | 1,068 | 1.120.000 | 1.200.000 | 1.120.000 |
+| 100.000 | 11.200.000 | 10,681 | 11.200.000 | 12.000.000 | 11.200.000 |
+
+Cảnh "một nửa hình có gradient 8 stop dùng chung" (ADR mục 8.1): hình chẵn là `clone` của một hình mẫu đã `with_paint` (gradient tuyến tính 8 stop), hình lẻ tô đặc. RAM = `capacity × size_of::<Primitive>()` (đo) + heap đếm theo cấp phát duy nhất (tính từ `size_of` đo được, không allocator đếm): bảng stop là hai `Arc<[..]>` dùng chung (`ArcInner` = 2 `usize` + dữ liệu: `16 + 8 × 20` + `16 + 8 × 16` = 320 B, một lần); paint `Arc` = một `ArcInner<Paint>` (16 + 56 = 72 B, một lần); paint `Box` = mỗi hình có paint một `Box<Paint>` (56 B, `clone` cấp phát); inline = 0.
+
+| Số hình | `Arc` (B) | inline (B) | `Box` (B) |
 |---|---|---|---|
-| 10.000 | 1.120.000 | 1,068 | |
-| 100.000 | 11.200.000 | 10,681 | |
+| 10.000 | 1.120.392 | 1.200.320 | 1.400.320 |
+| 100.000 | 11.200.392 | 12.000.320 | 14.000.320 |
 
-Cảnh "một nửa hình có gradient 8 stop dùng chung `Arc`" của ADR **chưa đo** vì chưa có trường `paint`: hiện chưa có hình nào mang gradient. Khi đo "sau": cộng thêm heap của bảng stop, đếm theo `Arc` duy nhất (ADR mục 8.1).
+## Số "sau" (WP-GRAD)
+Đo ngày 2026-12-15 trên home1, cùng toolchain như trên (rustc 1.100.1 (20ddd0171 2026-11-25), LLVM 23.1.5), nhánh `feat/wp-grad` với thay đổi `RectPrimitive` (thêm `paint`, bỏ `Copy`) chưa commit; ba biến thể đo bằng cách đổi đúng dòng khai báo trường `paint` giữa ba lần chạy cùng snippet (thêm `Option<Arc<Paint>>` vào `sz!` và cảnh nửa gradient). Quy tắc chọn của kế hoạch WP-GRAD (mục 2.1): `size_of::<Primitive>()` với `Option<Arc<Paint>>` = 112 ⇒ làm `Arc`. Đo được **112**: thoả, chọn `Arc`. Inline làm `Primitive` phình lên 120 B (mọi lệnh trong list, kể cả chữ, clip, segment, tốn thêm 8 B); `Box` giữ 112 B nhưng `clone` của hình có paint cấp phát (cảnh nửa gradient thêm 56 B mỗi hình có paint).
 
-## Nhận xét (số tính từ số đo, chưa đo sau)
+## Nhận xét (viết trước khi đo "sau", giữ nguyên)
 - `Primitive` rộng 112 B do **`TextPrimitive`** (112 B), không phải `RectPrimitive` (60 B). Còn dư 52 B (trừ nhãn biến thể) trước khi hình chữ nhật làm `Primitive` phình thêm.
 - Thêm `Option<Paint>` inline (56 B) cho `RectPrimitive` tạo `60 + 56 = 116 B` > 112: `Primitive` sẽ phình, và mọi lệnh chữ, clip, segment trong list cũng tốn như vậy. Chưa tính hai `Option<BoxShadow>` của WP-SHADOW. Đây là phép cộng thô, bỏ qua padding và ô ngách; phải đo lại.
 - `Option<Box<Paint>>` (8 B) cho `RectPrimitive` khoảng 68 B ≤ 112. **Giả thuyết** (chưa đo): `Primitive` vẫn 112 B, đổi lại thêm một cấp phát heap cho mỗi hình có paint. Phép so sánh 68 ≤ 112 chưa đủ để kết luận vì kích thước enum còn phụ thuộc alignment, padding và cách mã hoá discriminant; phải xác nhận bằng `size_of::<Primitive>()` SAU thay đổi. Đề xuất có/không `Box` do chủ dự án quyết trên số "sau".
