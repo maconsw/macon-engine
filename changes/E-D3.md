@@ -824,3 +824,50 @@ API damage rendering cho cửa sổ.
   (`draw_frame` gọi lại `scene_events`), không có test riêng.
 - Đường cửa sổ (E-D4/E-D5) chưa có `R`; khi có, cần gọi `Gpu::scene_events` trước các đường trả sớm của khung
   cửa sổ.
+
+### 9.12 Vòng r6 (Codex ed3a-r5, 2026-12-15)
+
+**Kiểm từng phát hiện bằng mã trước khi sửa** (mã `0c0828b`)
+
+| # | Phát hiện | Kiểm | Xử lý |
+|---|---|---|---|
+| NÊN 1 | `retained_destroyed_device_never_reallocates` nhận mọi kết cục của lần vẽ hợp lệ | Đúng: `catch_unwind` rồi chỉ `eprintln!`; `R` đã kiểm Vắng sau lần trả sớm, nên panic hay lỗi TRƯỚC bộ chọn cũng xanh | Sửa test, thêm nhật ký bộ chọn và đột biến |
+| NHỎ 2 | Báo cáo hiệu năng fix2 dẫn script ngoài repo | Đúng: `changes/E-D3a-fix2-perf.md` dẫn `pm/tmp/...` | Lưu script vào repo |
+
+**Thiết kế**
+
+- Nhật ký `cfg(test)` `gpu::scene_select_log` (cùng kiểu `scene_drop_log`): mỗi lần `Retained::select` ghi
+  quyết định (đường, lý do, chép) và trạng thái `R` ngay sau đó (trạng thái, có texture). Ghi trước khi encode,
+  nên còn lại khi lần vẽ panic về sau.
+- Kịch bản device huỷ thật nhận ĐÚNG MỘT kết cục cho lần vẽ hợp lệ: nhật ký bộ chọn đúng một lần, D `Disabled`,
+  Vắng, không texture; RỒI panic có thông điệp chứa đầu chuỗi `expect` của wgpu 31 (`create_buffer_init`, issue
+  #128). Panic khác ⇒ đỏ; không panic (`Ok` hay `Err`) ⇒ đỏ (hành vi đã khác #128, cập nhật test). Sau panic:
+  `scene_targets_created` không tăng, 0 byte, sổ 0, không texture.
+- Đột biến mới `PanicBeforeSelect`: khi device đã mất, `Gpu::choose_path` panic TRƯỚC bộ chọn với CÙNG thông điệp
+  wgpu, nên chỉ nhật ký bộ chọn bắt được. Ca đột biến trên GPU nay kiểm cả chuỗi lỗi ("bộ chọn") cho hai ca device
+  huỷ thật, để lỗi bị bắt đúng chỗ.
+- Script đo fix2: `changes/E-D3a-fix2-perf/bench.sh` (đầu tệp ghi cách dựng `.bench/` bằng `git archive` và cách
+  chạy), `changes/E-D3a-fix2-perf/parse.py` (y bản đã dùng, chỉ đổi dòng "Dùng"). Không chạy trong test hay CI.
+
+**Kiểm chứng** (lượt `ed3a-r5-gate1`, `--nocapture` hai test)
+
+- Không đột biến: wgpu panic ở `util/device.rs:72` "Failed to get mapped range for buffer created with
+  mapped_at_creation: MapRangeError(... Buffer with 'rect instances' label is invalid)"; test qua.
+- `ReallocateAfterDeviceLost` (device huỷ thật): "bộ chọn ...: [Entry { path: RetainedFull, reason: None, copy:
+  true, state: Stale, texture: true }]". `PanicBeforeSelect`: panic giả ở `gpu/draw.rs`, rồi "bộ chọn ...: []".
+  Hai ca cũ vẫn bị bắt như r5. Đột biến GPU 5/5.
+
+**Lệnh thật** (home1 qua `remote-check.sh`, `touch` worktree trước lượt; cục bộ chỉ `cargo fmt --all`,
+`generate_codemap.py` + `--check`)
+
+| Lượt | Cây | Lệnh | Kết quả |
+|---|---|---|---|
+| `ed3a-r5-gate1` | cây làm việc (mã và script như commit; chưa có mục 9.12 này) | `cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked && MACON_REQUIRE_GPU=1 cargo test --workspace --locked && python3 tools/check_boundaries.py && python3 -m unittest discover -s tools -p "test_*.py" && python3 tools/generate_codemap.py --check && python3 tools/check_user_docs.py && MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- --nocapture --exact offscreen::retained_tests::retained_destroyed_device_never_reallocates offscreen::retained_tests::device_lost_and_early_return_mutations_are_caught_on_the_gpu` | `REMOTE_EXIT=0`; fmt, clippy, doc sạch; lib 777 qua, 0 đỏ, 12 bỏ qua; mọi bộ test khác qua; boundaries OK; unittest tools 282 OK; codemap khớp; user docs OK; 2 test chọn qua |
+
+**Chưa kiểm**
+
+- Test chỉ kiểm thông điệp panic, không kiểm vị trí: panic cùng thông điệp từ một `create_buffer_init` khác SAU
+  bộ chọn cũng được nhận. Thông điệp lấy từ wgpu 31.0.1 (ghim ở `Cargo.lock`); nâng wgpu phải kiểm lại.
+- Kết cục trên WARP/DX12 (job `check (windows-latest)`, không đặt `MACON_REQUIRE_GPU`) chỉ suy từ mã (panic nằm
+  ở `wgpu` chung, không theo backend); chưa thấy log Windows của lần chạy này.
+- Script đo không chạy lại sau khi chuyển vào repo (nội dung lệnh y hệt; chỉ thêm chú thích, đổi dòng "Dùng").
