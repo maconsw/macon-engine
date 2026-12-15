@@ -214,3 +214,58 @@ pub(super) fn create_textured_quad_pipeline(
         cache: None,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    /// Mã nguồn bỏ comment `//` cuối mỗi dòng.
+    fn code(source: &str) -> String {
+        source
+            .lines()
+            .map(|line| line.split("//").next().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Khối bắt đầu ở `head` tới `}` đầu tiên ở cột 0 (cuối struct hay hàm cấp cao nhất).
+    fn block<'a>(source: &'a str, head: &str) -> &'a str {
+        let start = source
+            .find(head)
+            .unwrap_or_else(|| panic!("thiếu `{head}`"));
+        let rest = &source[start..];
+        let end = rest
+            .find("\n}")
+            .unwrap_or_else(|| panic!("`{head}` không đóng"));
+        &rest[..end]
+    }
+
+    /// Độ phủ SDF của `fs_paint` không phụ thuộc vị trí đỉnh sau rasterizer: D3D (WARP, CI Windows) snap
+    /// đỉnh về lưới 1/256 px nên mọi varying nội suy lệch tới 1/512 px so với lavapipe và tham chiếu CPU
+    /// (CI #130). Vì vậy `PaintOut` không có varying nội suy (mọi `@location` là `flat`) và `fs_paint`
+    /// tính toạ độ so với tâm hình từ `in.position.xy`, cùng phép với tham chiếu CPU. Test chỉ đọc văn bản
+    /// shader (không cần adapter): nó giữ hình dạng của bản sửa, còn việc bản sửa đúng trên WARP thì chỉ CI
+    /// Windows xác nhận.
+    #[test]
+    fn paint_fragment_reads_no_interpolated_varying() {
+        let source = code(include_str!("paint_rect.wgsl"));
+        let out = block(&source, "struct PaintOut {");
+        let locations: Vec<&str> = out.lines().filter(|l| l.contains("@location(")).collect();
+        assert!(!locations.is_empty(), "PaintOut không có trường @location");
+        for line in locations {
+            assert!(
+                line.contains("@interpolate(flat)"),
+                "PaintOut có varying nội suy (phụ thuộc snap đỉnh): {}",
+                line.trim()
+            );
+        }
+        let fragment = block(&source, "fn fs_paint(");
+        assert!(
+            !fragment.contains("in.local"),
+            "fs_paint đọc varying `in.local`"
+        );
+        assert!(
+            fragment.contains("let local = in.position.xy - (in.rect.xy + half_size);")
+                && fragment.contains("rounded_box_distance(local, half_size,"),
+            "fs_paint phải tính SDF từ `in.position.xy - (in.rect.xy + half_size)`"
+        );
+    }
+}
