@@ -641,36 +641,100 @@ fn retained_scope_error_invalidates() {
     assert_eq!(on.resource_stats().scene_targets_created, 1);
 }
 
-/// Mất device (móc ghi `GpuHealth` như callback của wgpu) ⇒ `R` bị bỏ và trả sổ ở đầu khung kế; sự kiện
-/// chỉ một lần (sườn lên), khung đó cấp lại `R`.
+/// Byte `R` theo sổ `ledger` (cache `macon.scene_target`; `None`: chưa đăng ký).
+fn ledger_scene_bytes(ledger: &MemoryLedger) -> Option<u64> {
+    ledger
+        .memory_stats()
+        .cache(crate::gpu::SCENE_TARGET_NAME, 0)
+        .map(|cache| cache.held)
+}
+
+/// Codex ed3a-r4 #1: mất device (móc ghi `GpuHealth` như callback của wgpu; device thật vẫn chạy) ⇒ `R` bị
+/// bỏ và trả sổ ở đầu khung kế,
+/// và KHÔNG được cấp lại: khung đó lẫn các khung sau đi D `Disabled`, `R` Vắng, sổ 0 byte,
+/// `scene_targets_created` không tăng. Ảnh vẫn bằng ảnh vẽ thẳng (device giả lập còn chạy).
+fn device_lost_scenario() -> Result<(), String> {
+    let Some((mut on, mut off)) = pair() else {
+        return Ok(());
+    };
+    let err = |e: Error| e.to_string();
+    let ledger = MemoryLedger::new();
+    on.attach_memory(&ledger).map_err(|e| format!("{e:?}"))?;
+    let size = Size::new(32.0, 16.0);
+    let list = small_list();
+    on.render(&list, size, 1.0, Color::BLACK, None)
+        .map_err(err)?;
+    check(
+        frame_of(&on) == (FULL, None, SceneTargetState::Valid, 32 * 16 * 4),
+        "trước khi mất device: R Hợp lệ",
+    )?;
+    let created = on.resource_stats().scene_targets_created;
+    on.simulate_device_lost();
+    for frame in 0..3 {
+        let a = on
+            .render(&list, size, 1.0, Color::BLACK, None)
+            .map_err(err)?;
+        let b = off
+            .render(&list, size, 1.0, Color::BLACK, None)
+            .map_err(err)?;
+        check(
+            a.max_channel_diff(&b) == Some(0),
+            &format!("khung {frame} sau mất device: ảnh khác ảnh vẽ thẳng"),
+        )?;
+        let got = frame_of(&on);
+        check(
+            got == (
+                DIRECT,
+                Some(DirectReason::Disabled),
+                SceneTargetState::Absent,
+                0,
+            ),
+            &format!("khung {frame} sau mất device: {got:?} (phải D Disabled, Vắng, 0 byte)"),
+        )?;
+        let stats = on.resource_stats();
+        check(
+            stats.scene_targets_created == created && stats.scene_target_bytes == 0,
+            &format!(
+                "khung {frame} sau mất device: cấp lại R (created {} → {}, {} byte)",
+                created, stats.scene_targets_created, stats.scene_target_bytes
+            ),
+        )?;
+        check(
+            on.scene_ledger() == (Some(0), false) && ledger_scene_bytes(&ledger) == Some(0),
+            &format!(
+                "khung {frame} sau mất device: sổ/texture R {:?}",
+                on.scene_ledger()
+            ),
+        )?;
+    }
+    Ok(())
+}
+
 #[test]
 fn retained_device_lost_drops_the_target() {
     let _watchdog = crate::gpu::test_watchdog();
-    let Some(mut on) = renderer(true) else {
+    device_lost_scenario().unwrap();
+}
+
+/// Đột biến của vòng r4 trên bộ vẽ thật: cấp lại `R` sau mất device (`ReallocateAfterDeviceLost`) phải làm
+/// kịch bản đỏ.
+#[test]
+fn device_lost_mutation_is_caught_on_the_gpu() {
+    use crate::gpu::{MUTATION, Mutation};
+    let _watchdog = crate::gpu::test_watchdog();
+    if renderer(true).is_none() {
         return;
-    };
-    let ledger = MemoryLedger::new();
-    on.attach_memory(&ledger).unwrap();
-    let size = Size::new(32.0, 16.0);
-    on.render(&small_list(), size, 1.0, Color::BLACK, None)
-        .unwrap();
-    assert_eq!(on.resource_stats().scene_targets_created, 1);
-    on.simulate_device_lost();
-    let _ = on.render(&small_list(), size, 1.0, Color::BLACK, None);
-    assert_eq!(
-        on.resource_stats().scene_targets_created,
-        2,
-        "mất device phải bỏ R (khung sau cấp lại)"
-    );
-    let stats = ledger.memory_stats();
-    let cache = stats.cache(crate::gpu::SCENE_TARGET_NAME, 0).unwrap();
-    assert_eq!(
-        cache.held,
-        32 * 16 * 4,
-        "sổ trả byte R cũ rồi giữ R mới, không cộng dồn"
-    );
-    let _ = on.render(&small_list(), size, 1.0, Color::BLACK, None);
-    assert_eq!(on.resource_stats().scene_targets_created, 2, "chỉ một lần");
+    }
+    type Scenario = fn() -> Result<(), String>;
+    let cases: [(Mutation, Scenario); 1] =
+        [(Mutation::ReallocateAfterDeviceLost, device_lost_scenario)];
+    for (m, scenario) in cases {
+        MUTATION.with(|c| c.set(m));
+        let result = scenario();
+        MUTATION.with(|c| c.set(Mutation::None));
+        let err = result.expect_err(&format!("đột biến {m:?} không bị bắt"));
+        eprintln!("{m:?}: {err}");
+    }
 }
 
 /// Atlas glyph đầy giữa khung (`NeedsRetry(AtlasReset)`): lần vẽ đầu làm `R` Cũ, lần vẽ lại (khung riêng của
@@ -1288,8 +1352,7 @@ fn drop_order_scenario() -> Result<(), String> {
     gone(&on, "đổi sổ: texture còn")?;
     seed_scene(&mut on, size)?;
 
-    // Mất device (cuối cùng: trạng thái "mất" giữ nguyên, các lần vẽ sau có thể lỗi): thả ở đầu khung, rồi
-    // khung đó cấp lại `R` (sự kiện một lần) mà không thả lần nữa.
+    // Mất device (cuối cùng: trạng thái "mất" chốt lại): thả một lần ở đầu khung, và không cấp lại `R`.
     on.simulate_device_lost();
     scene_drop_log::start();
     let _ = on.render(&list, size, 1.0, Color::BLACK, None);

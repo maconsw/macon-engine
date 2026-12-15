@@ -242,10 +242,10 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Gpu` (`src/gpu/context.rs:66`): `new` L69, `with_health` L83, `create_benchmark_timer` L118, `begin_attempt` L124, `times` L141, `next_timed_pass` L146, `pass_timestamps` L157, `submit_frame_timing` L168, `timed` L175, `end_attempt` L189, `attach_memory` L218, `fit_memory` L225, `memory_over_quota` L231, `admit` L237, `holds_scene` L244, `finish_scene` L250, `release_idle_viewports` L256, `gpu_bytes_held` L263, `held_without_scene` L269, `create_texture` L312, `update_texture` L322, `destroy_texture` L335, `reclaim_textures` L341, `texture_info` L346, `publish_textures` L351, `damage_reused` L357 (test-only), `fill_glyph_atlas` L363 (test-only), `drop_mark` L370, `restore_diagnostics` L381, `stats` L395
   - `Gpu` (`src/gpu/draw.rs:142`): `draw` L146, `draw_frame` L167
   - `FrameTimer` (`src/gpu/frame_timer.rs:75`): `new` L77, `begin` L116, `next_pass` L135, `writes` L153, `submit` L164, `take_untimed` L200, `harvest` L213
-  - `Retained` (`src/gpu/retained.rs:54`): `new` L55, `set_enabled` L70, `enabled` L94, `state` L99, `bytes` L105, `counters` L109, `attach` L115, `over_quota` L123, `event` L134, `fit_to_quota` L144, `begin_frame` L157, `select` L180, `record` L202, `settle_pending` L208, `end_attempt` L222, `view` L233, `copy_to` L238, `ledger_held` L291 (test-only), `has_texture` L297 (test-only)
-  - `FrameDamage` (`src/gpu/retained/policy.rs:97`): `full` L99, `fraction` L120
-  - `Decision` (`src/gpu/retained/policy.rs:148`): `direct` L150, `writes_scene` L167
-  - `SceneMachine` (`src/gpu/retained/policy.rs:255`): `state` L257, `size` L267, `bytes` L273, `counters` L278, `streak` L284 (test-only), `event` L316, `begin_frame` L338, `select` L369, `budget_key` L478, `end_attempt` L489, `finish` L531
+  - `Retained` (`src/gpu/retained.rs:52`): `new` L53, `set_enabled` L67, `enabled` L91, `state` L96, `bytes` L102, `counters` L106, `attach` L112, `over_quota` L120, `event` L131, `fit_to_quota` L141, `begin_frame` L154, `select` L176, `record` L198, `settle_pending` L204, `end_attempt` L218, `view` L229, `copy_to` L234, `ledger_held` L287 (test-only), `has_texture` L293 (test-only)
+  - `FrameDamage` (`src/gpu/retained/policy.rs:100`): `full` L102, `fraction` L123
+  - `Decision` (`src/gpu/retained/policy.rs:151`): `direct` L153, `writes_scene` L170
+  - `SceneMachine` (`src/gpu/retained/policy.rs:262`): `state` L264, `size` L274, `bytes` L280, `counters` L285, `streak` L291 (test-only), `device_lost` L297, `event` L350, `begin_frame` L376, `select` L401, `budget_key` L511, `end_attempt` L522, `finish` L564
   - `Renderer` (`src/gpu/surface.rs:50`): `new` L52, `resize` L121, `attach_memory` L147, `fit_memory` L155, `set_budget` L160, `stats` L165, `begin_attempt` L170, `end_attempt` L175, `surface_stalled` L180, `render` L192
   - `ShelfPacker` (`src/gpu/text_render.rs:40`): `new` L41, `allocate` L50, `reset` L74
   - `TextRenderer` (`src/gpu/text_render.rs:173`): `new` L174, `color_atlas_bytes` L242, `color_bind_group` L250, `glyphs_dropped` L254, `glyphs_unsupported` L258, `texts_skipped` L262, `uploaded_bytes` L267, `set_counters` L271, `cache_entries` L277, `reset_if_overflowed` L282, `overflowed` L300, `fill_atlas` L307 (test-only), `queue_text` L319
@@ -257,12 +257,12 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `SceneBudget for SceneRoom` (`src/gpu/draw.rs:117`): `hard_fits`, `reserve`, `release`, `drop_texture`, `evict_idle`
   - `Drop for GpuLock` (`src/gpu/lock.rs:26`) (test-only): `drop`
   - `Drop for Watchdog` (`src/gpu/lock.rs:290`) (test-only): `drop`
-  - `super::admit::SceneHolder for Retained` (`src/gpu/retained.rs:309`): `scene_bytes`, `shed_scene`
-  - `SceneBudget for NoBudget` (`src/gpu/retained.rs:323`): `hard_fits`, `reserve`, `release`, `drop_texture`, `evict_idle`
-  - `SceneBudget for LedgerOnly` (`src/gpu/retained.rs:344`): `hard_fits`, `reserve`, `release`, `drop_texture`, `evict_idle`
+  - `super::admit::SceneHolder for Retained` (`src/gpu/retained.rs:305`): `scene_bytes`, `shed_scene`
+  - `SceneBudget for NoBudget` (`src/gpu/retained.rs:319`): `hard_fits`, `reserve`, `release`, `drop_texture`, `evict_idle`
+  - `SceneBudget for LedgerOnly` (`src/gpu/retained.rs:340`): `hard_fits`, `reserve`, `release`, `drop_texture`, `evict_idle`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 122
+- Test đơn vị trong module (`#[test]`): 123
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -384,7 +384,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for Serialized` (`src/offscreen.rs:48`): `drop`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `text`, `time`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 63
+- Test đơn vị trong module (`#[test]`): 64
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `alpha_pixels.rs` (theo import; 11 test)
@@ -434,14 +434,14 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Trách nhiệm: Profiler khung (ADR 0017 QĐ-14, QĐ-14.1, QĐ-15): số đo của MỘT lần thử khung ([`FrameStats`]), mức đo ([`ProfileLevel`]) và bảng p50/p95/p99 dựng từ một chuỗi `FrameStats` ([`FrameReport`]).
 - Tệp: `src/profile.rs`
 - API (mục `pub` cấp tệp gốc `src/profile.rs`):
-  - struct: `FrameReport` L639, `FrameStats` L230, `GpuSample` L211, `Percentiles` L574
-  - enum: `DirectReason` L173, `FrameAttemptOutcome` L70, `ProfileLevel` L34, `RenderPath` L158, `SceneTargetState` L195
+  - struct: `FrameReport` L640, `FrameStats` L231, `GpuSample` L212, `Percentiles` L575
+  - enum: `DirectReason` L173, `FrameAttemptOutcome` L70, `ProfileLevel` L34, `RenderPath` L158, `SceneTargetState` L196
 - Phương thức (`impl Type`):
   - `FrameAttemptOutcome` (`src/profile.rs:98`): `presented` L121, `as_str` L129
-  - `Percentiles` (`src/profile.rs:587`): `of` L597
-  - `FrameReport` (`src/profile.rs:682`): `from_stats` L684
+  - `Percentiles` (`src/profile.rs:588`): `of` L598
+  - `FrameReport` (`src/profile.rs:683`): `from_stats` L685
 - `impl Trait for Type`:
-  - `fmt::Display for FrameReport` (`src/profile.rs:763`): `fmt`
+  - `fmt::Display for FrameReport` (`src/profile.rs:764`): `fmt`
 - Phụ thuộc: `text`, `time`
 - Được dùng bởi: `gpu`, `headless`, `offscreen`, `platform`, `runtime`
 - Test đơn vị trong module (`#[test]`): 12

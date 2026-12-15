@@ -171,7 +171,8 @@ pub enum RenderPath {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum DirectReason {
-    /// Damage rendering tắt (mặc định; mọi khung cửa sổ ở bản này).
+    /// Damage rendering tắt (mặc định; mọi khung cửa sổ ở bản này), hoặc device của bộ vẽ đã mất: từ đó
+    /// `R` không được cấp lại (tạo bộ vẽ mới để có lại).
     Disabled,
     /// Không cấp được `R`: trần cứng `ResourceBudget` hoặc hạn mức `GpuLayer` của sổ cái từ chối, kể cả
     /// sau khi đuổi mục rảnh và hỏi lại (ADR 0017 QĐ-12.3 bước 3). Khung sau tự hỏi lại.

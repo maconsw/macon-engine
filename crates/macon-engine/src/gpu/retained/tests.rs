@@ -318,6 +318,44 @@ fn table_surface_lost_keeps_the_target() {
     }
 }
 
+/// Codex ed3a-r4 #1: mất device chốt Vắng. Từ mọi trạng thái, sau `DeviceLost`, khung ngay đó lẫn các khung
+/// sau (ngân sách cấp hết, cờ bật, damage nhỏ hay lớn, cả khung đổi cỡ) đi D `Disabled`, KHÔNG hỏi ngân sách
+/// (không `Hard`/`Reserve`), `R` Vắng, sổ 0 byte, `created` không tăng; phát lại sự kiện không đổi gì.
+#[test]
+fn table_device_lost_never_reallocates() {
+    for state in STATES {
+        let mut h = Harness::at(state);
+        let created = h.m.counters().created;
+        h.f.arm(Grant::YES);
+        h.m.event(SceneEvent::DeviceLost, &mut h.f);
+        h.assert_absent();
+        assert!(h.m.device_lost());
+        for (i, (size, px)) in [(SIZE, SMALL), (SIZE, TOTAL), ((4, 4), SMALL), ((4, 4), 0)]
+            .into_iter()
+            .enumerate()
+        {
+            let total = u64::from(size.0) * u64::from(size.1);
+            let dmg = FrameDamage {
+                full: false,
+                px: px.min(total),
+                total,
+            };
+            let d = h.frame_full(true, false, size, input(dmg), Grant::YES, CLEAN);
+            assert_eq!(d, direct(DirectReason::Disabled), "từ {state:?}, khung {i}");
+            assert!(
+                h.f.log.is_empty(),
+                "từ {state:?}, khung {i}: không hỏi ngân sách: {:?}",
+                h.f.log
+            );
+            h.assert_absent();
+            assert_eq!(h.m.counters().created, created, "từ {state:?}, khung {i}");
+            h.f.arm(Grant::YES);
+            h.m.event(SceneEvent::DeviceLost, &mut h.f);
+            assert!(h.f.log.is_empty(), "phát lại DeviceLost khi Vắng");
+        }
+    }
+}
+
 #[test]
 fn table_resize_drops_and_goes_direct() {
     for state in STATES {
@@ -806,6 +844,8 @@ struct Oracle {
     alloc_failures: u64,
     waits: u64,
     waits_cleared: u64,
+    /// Đã mất device (chốt; bảng 4.1: Vắng được GIỮ sau sự kiện, Codex ed3a-r4).
+    lost: bool,
 }
 
 fn bytes_of(size: (u32, u32)) -> u64 {
@@ -836,6 +876,7 @@ impl Oracle {
             alloc_failures: 0,
             waits: 0,
             waits_cleared: 0,
+            lost: false,
         }
     }
 
@@ -873,8 +914,17 @@ impl Oracle {
     fn event(&mut self, event: SceneEvent, log: &mut Vec<Call>) {
         match event {
             SceneEvent::SurfaceLost => {}
+            SceneEvent::DeviceLost => {
+                self.lost = true;
+                self.drop_r(log);
+            }
             _ => self.drop_r(log),
         }
+    }
+
+    /// `R` được muốn: device còn, và cờ bật hoặc pass đọc cảnh trong `K_SCENE` khung.
+    fn wanted(&self) -> bool {
+        !self.lost && (self.enabled || matches!(self.since, Some(n) if n <= K_SCENE))
     }
 
     fn begin(&mut self, enabled: bool, b: bool, size: (u32, u32), log: &mut Vec<Call>) {
@@ -887,15 +937,14 @@ impl Oracle {
         };
         self.resizing = self.last.is_some() && self.last != Some(size);
         self.last = Some(size);
-        let wanted = enabled || matches!(self.since, Some(n) if n <= K_SCENE);
-        if !wanted || self.resizing {
+        if !self.wanted() || self.resizing {
             self.drop_r(log);
         }
     }
 
     fn select(&mut self, input: FrameInput, grant: Grant, log: &mut Vec<Call>) -> Decision {
         let dmg = input.damage;
-        if !self.enabled && !self.b {
+        if (!self.enabled && !self.b) || self.lost {
             return direct(DirectReason::Disabled);
         }
         let empty = !dmg.full && dmg.px == 0;
@@ -1032,6 +1081,9 @@ struct Coverage {
     frees: u64,
     /// Số bước đã kiểm "sổ ≥ texture sống".
     live_checks: u64,
+    /// Số lần phát `DeviceLost` (kể cả phát lại), và số khung chạy sau khi mất device.
+    device_lost: u64,
+    lost_frames: u64,
 }
 
 impl Coverage {
@@ -1063,6 +1115,8 @@ impl Coverage {
         self.waits_cleared += o.waits_cleared;
         self.frees += o.frees;
         self.live_checks += o.live_checks;
+        self.device_lost += o.device_lost;
+        self.lost_frames += o.lost_frames;
     }
 }
 
@@ -1094,8 +1148,9 @@ fn random_grant(rng: &mut Rng) -> Grant {
     }
 }
 
-const EVENTS: [SceneEvent; 6] = [
-    SceneEvent::DeviceLost,
+/// Sự kiện rải ngẫu nhiên. `DeviceLost` chốt Vắng tới cuối chuỗi nên rải riêng (luồng ngẫu nhiên thứ hai,
+/// khoảng 30 % chuỗi, ở một bước bất kỳ, rồi phát lại thỉnh thoảng) để phần lớn chuỗi vẫn phủ các nhánh khác.
+const EVENTS: [SceneEvent; 5] = [
     SceneEvent::FormatChanged,
     SceneEvent::QuotaBelow,
     SceneEvent::HardBudget,
@@ -1116,8 +1171,26 @@ fn run_seed(seed: u64, reserve_first: bool) -> Result<Coverage, String> {
     let mut size = SIZES[0];
     let mut key = (1, 1);
     let steps = 40 + rng.below(81);
+    // Mất device: luồng ngẫu nhiên riêng (không đổi luồng chính), xen giữa các bước khác.
+    let mut lose = Rng::new(seed ^ 0x5EED_1057);
+    let lost_step = lose.pct(30).then(|| lose.below(steps));
+    let mut created_at_loss = None;
     for step in 0..steps {
         let ctx = |what: &str| format!("seed {seed} bước {step}: {what}");
+        if lost_step == Some(step) || (o.lost && lose.pct(5)) {
+            let mut expected_log = Vec::new();
+            f.arm(Grant::YES);
+            m.event(SceneEvent::DeviceLost, &mut f);
+            o.event(SceneEvent::DeviceLost, &mut expected_log);
+            cov.device_lost += 1;
+            created_at_loss.get_or_insert(o.created);
+            if !reserve_first && f.log != expected_log {
+                return Err(ctx(&format!(
+                    "DeviceLost: lời gọi {:?} ≠ {expected_log:?}",
+                    f.log
+                )));
+            }
+        }
         let mut expected_log = Vec::new();
         if rng.pct(15) {
             let event = EVENTS[rng.below(EVENTS.len() as u64) as usize];
@@ -1188,6 +1261,9 @@ fn run_seed(seed: u64, reserve_first: bool) -> Result<Coverage, String> {
             if d.copy && d.path == RenderPath::Direct {
                 return Err(ctx("chép ở khung D (R chưa hợp lệ)"));
             }
+            if o.lost {
+                cov.lost_frames += 1;
+            }
             m.finish(d, outcome);
             o.finish(d, outcome);
             // Cuối lần thử: lỗi cấp `R` (lỗi scope ở lần thử vừa cấp `R`).
@@ -1216,6 +1292,24 @@ fn run_seed(seed: u64, reserve_first: bool) -> Result<Coverage, String> {
             return Err(ctx(&format!("sổ giữ {} < texture sống {}", f.held, f.live)));
         }
         cov.live_checks += 1;
+        // Bất biến (Codex ed3a-r4 #1), độc lập với oracle: device đã mất ⇒ không cấp `R` nữa: Vắng, sổ và
+        // texture 0 byte, `created` đứng yên từ lúc mất.
+        if let Some(at) = created_at_loss
+            && (m.state() != SceneTargetState::Absent
+                || m.bytes() != 0
+                || f.held != 0
+                || f.live != 0
+                || m.counters().created != at)
+        {
+            return Err(ctx(&format!(
+                "cấp R sau khi mất device: {:?}, {} byte, sổ {}, texture {}, created {} (lúc mất {at})",
+                m.state(),
+                m.bytes(),
+                f.held,
+                f.live,
+                m.counters().created
+            )));
+        }
         if m.state() != o.public_state() {
             return Err(ctx(&format!(
                 "trạng thái {:?} ≠ {:?}",
@@ -1309,6 +1403,8 @@ fn reference_model_matches_on_random_sequences() {
         ("ngân sách đổi hết chờ", cov.waits_cleared),
         ("thả texture R", cov.frees),
         ("kiểm sổ ≥ texture sống", cov.live_checks),
+        ("mất device", cov.device_lost),
+        ("khung sau khi mất device", cov.lost_frames),
     ] {
         assert!(n > 0, "nhánh {name} chưa được phủ");
     }
@@ -1350,6 +1446,7 @@ fn every_mutation_is_caught_by_the_reference_model() {
         Mutation::BackdropTakesDirect,
         Mutation::KeepFailedAllocation,
         Mutation::RetryAllocationAtOnce,
+        Mutation::ReallocateAfterDeviceLost,
     ];
     let mut caught = Vec::new();
     for m in mutations {
@@ -1360,5 +1457,6 @@ fn every_mutation_is_caught_by_the_reference_model() {
     for line in &caught {
         eprintln!("bắt được {line}");
     }
-    assert_eq!(caught.len(), 17);
+    assert_eq!(caught.len(), mutations.len());
+    assert_eq!(caught.len(), 18);
 }

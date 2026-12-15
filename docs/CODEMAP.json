@@ -2079,119 +2079,119 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 54,
+          "line": 52,
           "methods": [
             {
               "class": "production",
-              "line": 55,
+              "line": 53,
               "name": "new",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 70,
+              "line": 67,
               "name": "set_enabled",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 94,
+              "line": 91,
               "name": "enabled",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 99,
+              "line": 96,
               "name": "state",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 105,
+              "line": 102,
               "name": "bytes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 109,
+              "line": 106,
               "name": "counters",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 115,
+              "line": 112,
               "name": "attach",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 123,
+              "line": 120,
               "name": "over_quota",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 134,
+              "line": 131,
               "name": "event",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 144,
+              "line": 141,
               "name": "fit_to_quota",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 157,
+              "line": 154,
               "name": "begin_frame",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 180,
+              "line": 176,
               "name": "select",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 202,
+              "line": 198,
               "name": "record",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 208,
+              "line": 204,
               "name": "settle_pending",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 222,
+              "line": 218,
               "name": "end_attempt",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 233,
+              "line": 229,
               "name": "view",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 238,
+              "line": 234,
               "name": "copy_to",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 291,
+              "line": 287,
               "name": "ledger_held",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 297,
+              "line": 293,
               "name": "has_texture",
               "vis": "pub(crate)"
             }
@@ -2203,17 +2203,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 97,
+          "line": 100,
           "methods": [
             {
               "class": "production",
-              "line": 99,
+              "line": 102,
               "name": "full",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 120,
+              "line": 123,
               "name": "fraction",
               "vis": "pub(crate)"
             }
@@ -2225,17 +2225,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 148,
+          "line": 151,
           "methods": [
             {
               "class": "production",
-              "line": 150,
+              "line": 153,
               "name": "direct",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 167,
+              "line": 170,
               "name": "writes_scene",
               "vis": "pub(crate)"
             }
@@ -2247,71 +2247,77 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 255,
+          "line": 262,
           "methods": [
             {
               "class": "production",
-              "line": 257,
+              "line": 264,
               "name": "state",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 267,
+              "line": 274,
               "name": "size",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 273,
+              "line": 280,
               "name": "bytes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 278,
+              "line": 285,
               "name": "counters",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 284,
+              "line": 291,
               "name": "streak",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 316,
+              "line": 297,
+              "name": "device_lost",
+              "vis": "pub(crate)"
+            },
+            {
+              "class": "production",
+              "line": 350,
               "name": "event",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 338,
+              "line": 376,
               "name": "begin_frame",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 369,
+              "line": 401,
               "name": "select",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 478,
+              "line": 511,
               "name": "budget_key",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 489,
+              "line": 522,
               "name": "end_attempt",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 531,
+              "line": 564,
               "name": "finish",
               "vis": "pub(crate)"
             }
@@ -2879,17 +2885,17 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 309,
+          "line": 305,
           "methods": [
             {
               "class": "production",
-              "line": 310,
+              "line": 306,
               "name": "scene_bytes",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 315,
+              "line": 311,
               "name": "shed_scene",
               "vis": ""
             }
@@ -2901,35 +2907,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 323,
+          "line": 319,
           "methods": [
             {
               "class": "production",
-              "line": 324,
+              "line": 320,
               "name": "hard_fits",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 327,
+              "line": 323,
               "name": "reserve",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 330,
+              "line": 326,
               "name": "release",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 331,
+              "line": 327,
               "name": "drop_texture",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 332,
+              "line": 328,
               "name": "evict_idle",
               "vis": ""
             }
@@ -2941,35 +2947,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 344,
+          "line": 340,
           "methods": [
             {
               "class": "production",
-              "line": 345,
+              "line": 341,
               "name": "hard_fits",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 349,
+              "line": 345,
               "name": "reserve",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 362,
+              "line": 358,
               "name": "release",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 378,
+              "line": 374,
               "name": "drop_texture",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 389,
+              "line": 385,
               "name": "evict_idle",
               "vis": ""
             }
@@ -2984,7 +2990,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 122
+        "unit": 123
       },
       "used_by": [
         "offscreen",
@@ -4610,7 +4616,7 @@
             "tests": 4
           }
         ],
-        "unit": 63
+        "unit": 64
       },
       "used_by": [
         "headless"
@@ -4843,7 +4849,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 639,
+          "line": 640,
           "name": "FrameReport",
           "path": "src/profile.rs",
           "vis": "pub"
@@ -4851,7 +4857,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 230,
+          "line": 231,
           "name": "FrameStats",
           "path": "src/profile.rs",
           "vis": "pub"
@@ -4859,7 +4865,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 211,
+          "line": 212,
           "name": "GpuSample",
           "path": "src/profile.rs",
           "vis": "pub"
@@ -4867,7 +4873,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 574,
+          "line": 575,
           "name": "Percentiles",
           "path": "src/profile.rs",
           "vis": "pub"
@@ -4907,7 +4913,7 @@
         {
           "class": "production",
           "kind": "enum",
-          "line": 195,
+          "line": 196,
           "name": "SceneTargetState",
           "path": "src/profile.rs",
           "vis": "pub"
@@ -4952,11 +4958,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 587,
+          "line": 588,
           "methods": [
             {
               "class": "production",
-              "line": 597,
+              "line": 598,
               "name": "of",
               "vis": "pub"
             }
@@ -4968,11 +4974,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 682,
+          "line": 683,
           "methods": [
             {
               "class": "production",
-              "line": 684,
+              "line": 685,
               "name": "from_stats",
               "vis": "pub"
             }
@@ -4984,11 +4990,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 763,
+          "line": 764,
           "methods": [
             {
               "class": "production",
-              "line": 764,
+              "line": 765,
               "name": "fmt",
               "vis": ""
             }
@@ -8197,7 +8203,7 @@
     }
   ],
   "schema_version": 1,
-  "src_tests": 784,
+  "src_tests": 786,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

@@ -15,6 +15,9 @@
 //! - **Cũ**: có texture, nội dung không khớp bản ghi khung trước; khung kế không được đi P hay C.
 //! - **Hợp lệ**: nội dung `R` bằng ảnh vẽ toàn bộ của list mà bản ghi damage đang lưu.
 //!
+//! Mất device chốt Vắng: từ [`SceneEvent::DeviceLost`], `R` không còn được muốn, bộ chọn trả D `Disabled`
+//! và không cấp lại `R` ở khung đó lẫn mọi khung sau (device của bộ vẽ không hợp lệ lại; Codex ed3a-r4).
+//!
 //! Bảng sự kiện → trạng thái đầy đủ: `changes/E-D3.md` mục 4.1. Bộ chọn: QĐ-9.2 nguyên văn, cộng tham số
 //! năng lực [`PathCaps`] của bộ thực thi (không có năng lực thì `a > 0` vẽ toàn khung, như cổng MSAA của
 //! QĐ-10).
@@ -175,7 +178,7 @@ impl Decision {
 /// Sự kiện ngoài lượt chọn đường của khung (QĐ-9.1, bảng "bỏ `R`" và "không vô hiệu").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SceneEvent {
-    /// Mất device: mọi tài nguyên mất.
+    /// Mất device: mọi tài nguyên mất. Chốt lại: từ đó `R` không được cấp lại (device không hợp lệ lại).
     DeviceLost,
     /// Định dạng đích đổi: `R` phải cùng định dạng (QĐ-10). Đích offscreen có định dạng cố định nên chưa
     /// bộ vẽ nào phát; giữ trong bảng sự kiện cho đường cửa sổ (E-D4) và mô hình tham chiếu.
@@ -241,6 +244,10 @@ pub(crate) struct SceneMachine {
     /// `ResourceBudget` `(max_gpu, max_cpu)` hiện tại, và lúc lỗi cấp `R` gần nhất.
     budget_key: (u64, u64),
     failed_key: (u64, u64),
+    /// Đã nhận [`SceneEvent::DeviceLost`]: device của bộ vẽ đã mất và không bao giờ hợp lệ lại (bộ vẽ không
+    /// tạo lại device; ứng dụng tạo bộ vẽ mới). Từ đó `R` không được muốn: Vắng mãi, bộ chọn trả D
+    /// `Disabled` và không bao giờ gọi `allocate` (Codex ed3a-r4).
+    device_lost: bool,
 }
 
 /// Trạng thái nội bộ (kiểu riêng để `Default` là Vắng mà không phụ thuộc kiểu công khai).
@@ -285,9 +292,36 @@ impl SceneMachine {
         self.streak
     }
 
-    /// `R` có được muốn ở khung đang chạy không (QĐ-9.1 "Khi nào `R` được muốn").
+    /// Device đã mất (đã nhận [`SceneEvent::DeviceLost`]).
+    #[inline]
+    pub(crate) fn device_lost(&self) -> bool {
+        self.device_lost
+    }
+
+    /// Device mất chặn mọi lần cấp `R` (dưới đột biến `ReallocateAfterDeviceLost` thì không chặn).
+    fn blocked_by_lost_device(&self) -> bool {
+        #[cfg(test)]
+        if mutated(Mutation::ReallocateAfterDeviceLost) {
+            return false;
+        }
+        self.device_lost
+    }
+
+    /// `R` có được muốn ở khung đang chạy không (QĐ-9.1 "Khi nào `R` được muốn"). Device mất ⇒ không.
     fn wanted(&self) -> bool {
-        self.enabled || self.since_scene_read.is_some_and(|n| n <= K_SCENE)
+        !self.blocked_by_lost_device()
+            && (self.enabled || self.since_scene_read.is_some_and(|n| n <= K_SCENE))
+    }
+
+    /// Bỏ `R` nếu nó không còn được muốn.
+    fn drop_unwanted(&mut self, budget: &mut impl SceneBudget) {
+        #[cfg(test)]
+        let keep = mutated(Mutation::KeepOnDisable);
+        #[cfg(not(test))]
+        let keep = false;
+        if !self.wanted() && !keep {
+            self.drop_scene(budget);
+        }
     }
 
     /// Bỏ `R`: về Vắng, thả texture, RỒI trả byte về sổ. Đường thả duy nhất: mọi sự kiện, đổi cỡ, tắt cờ
@@ -324,8 +358,12 @@ impl SceneMachine {
             }
         }
         match event {
-            SceneEvent::DeviceLost
-            | SceneEvent::FormatChanged
+            SceneEvent::DeviceLost => {
+                // Chốt: device không hợp lệ lại, nên `R` không được cấp lại (cùng khung lẫn khung sau).
+                self.device_lost = true;
+                self.drop_scene(budget);
+            }
+            SceneEvent::FormatChanged
             | SceneEvent::QuotaBelow
             | SceneEvent::HardBudget
             | SceneEvent::LedgerChanged => self.drop_scene(budget),
@@ -351,13 +389,7 @@ impl SceneMachine {
         };
         self.resizing = self.last_size.is_some_and(|last| last != size);
         self.last_size = Some(size);
-        #[cfg(test)]
-        let keep = mutated(Mutation::KeepOnDisable);
-        #[cfg(not(test))]
-        let keep = false;
-        if !self.wanted() && !keep {
-            self.drop_scene(budget);
-        }
+        self.drop_unwanted(budget);
         // Đổi cỡ: texture cỡ cũ vô dụng. `R` cỡ khác cỡ khung (không thể khi mọi đổi cỡ đi qua đây) cũng bỏ.
         if self.resizing || (self.state != SceneState::Absent && self.size != size) {
             self.drop_scene(budget);
@@ -368,7 +400,8 @@ impl SceneMachine {
     /// texture, chưa có nội dung) rồi trả F.
     pub(crate) fn select(&mut self, input: FrameInput, budget: &mut impl SceneBudget) -> Decision {
         let b = self.scene_reads;
-        if !self.enabled && !b {
+        // Device mất: damage rendering coi như tắt cho bộ vẽ này (không chuỗi, không cấp `R`).
+        if (!self.enabled && !b) || self.blocked_by_lost_device() {
             return self.direct(DirectReason::Disabled);
         }
         let damage = if b && !input.damage.empty() {
@@ -614,6 +647,8 @@ pub(crate) enum Mutation {
     /// Bộ vẽ bỏ cờ "`R` vắng" đầu khung: mỗi hình và mỗi primitive chữ đọc lại `R` và mở phiên đầy đủ (bộ đếm
     /// phải bắt).
     AdmitEachPrimitive,
+    /// Sau mất device, bộ chọn vẫn cấp lại `R` (bỏ qua chốt "device mất"; Codex ed3a-r4 #1).
+    ReallocateAfterDeviceLost,
 }
 
 #[cfg(test)]

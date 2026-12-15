@@ -47,8 +47,6 @@ pub(crate) struct Retained {
     enabled: bool,
     /// Quyết định của lần vẽ gần nhất, chờ kết cục (lỗi scope chỉ biết sau khi bộ vẽ lấy kết quả scope).
     pending: Option<(Decision, bool)>,
-    /// Đã thấy device mất (sự kiện `DeviceLost` chỉ phát một lần).
-    lost_seen: bool,
 }
 
 impl Retained {
@@ -61,7 +59,6 @@ impl Retained {
             format,
             enabled: false,
             pending: None,
-            lost_seen: false,
         }
     }
 
@@ -151,14 +148,13 @@ impl Retained {
     }
 
     /// Đầu khung cỡ `size`: mất device, hạn mức tụt, cờ tắt, đổi cỡ (QĐ-9.1). Trước khi dựng instance.
-    /// Mất device là sự kiện một lần (sườn lên): `R` cấp lại sau đó nằm trên device đã mất như mọi tài
-    /// nguyên khác của bộ vẽ, và khung lỗi theo đường lỗi sẵn có (bộ vẽ mới tạo lại tất cả).
+    /// Mất device phát [`SceneEvent::DeviceLost`] một lần; máy chốt trạng thái đó nên `R` không được cấp lại
+    /// trên device đã mất (khung đó lẫn mọi khung sau đi D `Disabled`; Codex ed3a-r4).
     /// `budget`: `ResourceBudget` `(max_gpu, max_cpu)` của khung (đổi ⇒ hết chờ sau lỗi cấp `R`).
     pub(crate) fn begin_frame(&mut self, size: (u32, u32), device_lost: bool, budget: (u64, u64)) {
         self.settle_pending(false);
         self.machine.budget_key(budget);
-        if device_lost && !self.lost_seen {
-            self.lost_seen = true;
+        if device_lost && !self.machine.device_lost() {
             self.event(SceneEvent::DeviceLost);
         }
         self.fit_to_quota();
