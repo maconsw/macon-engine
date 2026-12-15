@@ -113,6 +113,13 @@ impl StopTable {
         })
     }
 
+    /// Định danh bảng stop: địa chỉ của `Arc` các stop. Hai gradient cùng định danh dùng chung một bảng
+    /// (bản sao qua `clone`); bảng cùng nội dung nhưng dựng riêng có định danh khác. Chỉ có nghĩa khi bảng
+    /// còn sống (bộ vẽ dùng làm khoá dedupe trong một lần vẽ, lúc list được mượn).
+    fn id(&self) -> usize {
+        self.stops.as_ptr() as usize
+    }
+
     /// Màu premultiplied Linear RGB tại vị trí `t` (chưa áp spread).
     fn color_at(&self, t: f32) -> [f32; 4] {
         let last = self.stops.len() - 1;
@@ -233,6 +240,17 @@ impl LinearGradient {
         self.interpolation
     }
 
+    /// Định danh bảng stop (khoá dedupe của bộ vẽ GPU, xem `StopTable::id`).
+    pub(crate) fn table_id(&self) -> usize {
+        self.table.id()
+    }
+
+    /// Màu các stop, Linear RGB premultiplied: đúng các số [`Self::sample`] nội suy (bộ vẽ GPU tải
+    /// nguyên các số này lên buffer paint).
+    pub(crate) fn premultiplied(&self) -> &[[f32; 4]] {
+        &self.table.premultiplied
+    }
+
     /// Màu Linear RGB premultiplied tại điểm `p` (dp): bộ nội suy chuẩn trên CPU.
     ///
     /// Tính bằng `f64` nên điểm hữu hạn rất xa (kể cả `±f32::MAX`) không tràn; điểm không hữu hạn
@@ -308,6 +326,17 @@ impl RadialGradient {
     /// Không gian nội suy.
     pub fn interpolation(&self) -> Interpolation {
         self.interpolation
+    }
+
+    /// Định danh bảng stop (khoá dedupe của bộ vẽ GPU, xem `StopTable::id`).
+    pub(crate) fn table_id(&self) -> usize {
+        self.table.id()
+    }
+
+    /// Màu các stop, Linear RGB premultiplied: đúng các số [`Self::sample`] nội suy (bộ vẽ GPU tải
+    /// nguyên các số này lên buffer paint).
+    pub(crate) fn premultiplied(&self) -> &[[f32; 4]] {
+        &self.table.premultiplied
     }
 
     /// Màu Linear RGB premultiplied tại điểm `p` (dp): bộ nội suy chuẩn trên CPU.
