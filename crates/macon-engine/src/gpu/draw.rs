@@ -9,12 +9,20 @@
 //! (`gpu/paint.rs`); không vẽ được thì tô `fill` như hình màu đặc và đếm `effects_skipped`
 //! (`Gpu::add_gradient_rect`).
 //!
+//! Hình có bóng (WP-SHADOW) vẽ theo thứ tự bóng ngoài → hình → bóng trong, cùng scissor; bóng đi pipeline
+//! riêng (`BatchKind::Shadow`, `gpu/shadow.rs`). Ngân sách không đủ cho hình cùng các bóng thì bỏ mọi bóng của
+//! hình và đếm `effects_skipped`; sau đó hình đi đường của hình không bóng: chỉ được vẽ khi ngân sách còn đủ cho
+//! quad của nó, không đủ thì cũng bị bỏ (`rects_dropped`, `over_budget`) (`Gpu::add_shadowed_rect`). Hình ngoài
+//! miền số của bóng (`±2^15` px, rộng/cao `<= 2^15` px) thì bóng bị bỏ và đếm `effects_skipped`, hình vẫn đi
+//! đường thường.
+//!
 //! Một khung đi theo thứ tự: dựng instance (`build_layer`) → damage → chọn đường (bộ vẽ có `R`, ADR 0017
 //! QĐ-9.2; E-D3) → encode (`encode_layer`) lên đích (D) hoặc lên `R` rồi chép `R` sang đích (F) → submit.
 
 use crate::damage::{FrameEnv, FrameEvents, PixelBox, quad_box, rect_raster_quad};
 use crate::display_list::{ClipShape, DisplayList, Primitive, RectPrimitive};
 use crate::geometry::Color;
+use crate::graphics::effect::BoxShadow;
 use crate::graphics::gradient::Paint;
 use crate::profile::{DirectReason, add_ns};
 use crate::resource::{Accounting, Admission, BYTES_PER_QUAD, Demand};
@@ -30,6 +38,9 @@ use super::paint::{
     EncodedPaint, PaintFallback, PaintLayer, encode, exceeds_frame_cap, paint_instance, write_words,
 };
 use super::retained::policy::{Decision, FrameDamage, FrameInput, PathCaps, SceneBudget};
+use super::shadow::{
+    BYTES_PER_SHADOW, ShadowKind, clip_quad, effect_chain_bounds, plan_shadow, shadow_instance,
+};
 use super::target::viewport_placement;
 use super::viewport::ViewportPool;
 
@@ -56,6 +67,8 @@ struct LayerBuild<'a> {
     paint_rect_bytes: Vec<u8>,
     /// Buffer paint của lớp (dữ liệu gradient, dedupe trong lớp).
     paint: PaintLayer,
+    /// Instance bóng (pipeline `shadow`, 96 B mỗi bóng).
+    shadow_bytes: Vec<u8>,
     glyph_bytes: Vec<u8>,
     /// Instance glyph màu (atlas RGBA, pipeline riêng).
     color_bytes: Vec<u8>,
@@ -86,11 +99,12 @@ impl LayerBuild<'_> {
         self.scene_live
     }
 
-    /// Byte instance đã dựng trong lớp này (gồm buffer paint).
+    /// Byte instance đã dựng trong lớp này (gồm buffer paint và instance bóng).
     fn used(&self) -> u64 {
         (self.rect_bytes.len()
             + self.paint_rect_bytes.len()
             + self.paint.bytes.len()
+            + self.shadow_bytes.len()
             + self.glyph_bytes.len()
             + self.color_bytes.len()
             + self.blit_bytes.len()) as u64
@@ -102,6 +116,7 @@ struct BuiltLayer {
     rect_bytes: Vec<u8>,
     paint_rect_bytes: Vec<u8>,
     paint: PaintLayer,
+    shadow_bytes: Vec<u8>,
     glyph_bytes: Vec<u8>,
     color_bytes: Vec<u8>,
     blit_bytes: Vec<u8>,
@@ -110,11 +125,12 @@ struct BuiltLayer {
 }
 
 impl BuiltLayer {
-    /// Byte instance của lớp, gồm buffer paint (bản CPU và buffer GPU cùng cỡ).
+    /// Byte instance của lớp, gồm buffer paint và instance bóng (bản CPU và buffer GPU cùng cỡ).
     fn used(&self) -> u64 {
         (self.rect_bytes.len()
             + self.paint_rect_bytes.len()
             + self.paint.bytes.len()
+            + self.shadow_bytes.len()
             + self.glyph_bytes.len()
             + self.color_bytes.len()
             + self.blit_bytes.len()) as u64
@@ -214,6 +230,8 @@ impl Gpu {
         }
         // Trần stop gradient tính cho cả khung (mọi lớp: lớp chính và nội dung viewport).
         self.paint.begin_frame();
+        // Bóng đã vẽ: lần vẽ lại của cùng lần thử (atlas glyph đầy) chỉ đếm lần vẽ sau, như `effects_skipped`.
+        self.work.shadows = 0;
         let watch_drops = tracking || retained;
         let drops_before = if watch_drops { self.drop_mark() } else { 0 };
         // Đọc `R` MỘT lần mỗi khung, sau `begin_frame` (có thể vừa bỏ `R`). Không có `output` (cửa sổ, cờ
@@ -367,6 +385,7 @@ impl Gpu {
             rect_bytes: Vec::new(),
             paint_rect_bytes: Vec::new(),
             paint: PaintLayer::default(),
+            shadow_bytes: Vec::new(),
             glyph_bytes: Vec::new(),
             color_bytes: Vec::new(),
             blit_bytes: Vec::new(),
@@ -384,6 +403,7 @@ impl Gpu {
             rect_bytes,
             paint_rect_bytes,
             paint,
+            shadow_bytes,
             glyph_bytes,
             color_bytes,
             blit_bytes,
@@ -395,6 +415,7 @@ impl Gpu {
             rect_bytes,
             paint_rect_bytes,
             paint,
+            shadow_bytes,
             glyph_bytes,
             color_bytes,
             blit_bytes,
@@ -415,6 +436,7 @@ impl Gpu {
             rect_bytes,
             paint_rect_bytes,
             paint,
+            shadow_bytes,
             glyph_bytes,
             color_bytes,
             blit_bytes,
@@ -426,6 +448,7 @@ impl Gpu {
         self.work.instance_bytes += (rect_bytes.len()
             + paint_rect_bytes.len()
             + paint.bytes.len()
+            + shadow_bytes.len()
             + glyph_bytes.len()
             + color_bytes.len()
             + blit_bytes.len()) as u64;
@@ -450,6 +473,23 @@ impl Gpu {
                     (
                         gpu.instance_buffers("paint rect instances", &paint_rect_bytes),
                         gpu.paint_bind_group(&paint.bytes),
+                    )
+                },
+            )
+        };
+        // Lớp không có bóng: không buffer (`InstanceBuffers::create` trả `None` cho `Vec` rỗng, không đếm).
+        let shadow_buffer = if shadow_bytes.is_empty() {
+            None
+        } else {
+            self.timed(
+                |work| &mut work.upload_ns,
+                |gpu| {
+                    InstanceBuffers::create(
+                        &gpu.core.device,
+                        &gpu.acct.buffers_created,
+                        "shadow instances",
+                        &shadow_bytes,
+                        BYTES_PER_SHADOW,
                     )
                 },
             )
@@ -512,6 +552,14 @@ impl Gpu {
                             buffers.draw(&mut pass, range);
                         }
                     }
+                    (BatchKind::Shadow, _, _) => {
+                        if let (Some(buffers), Some(pipeline)) =
+                            (&shadow_buffer, self.shadow.pipeline())
+                        {
+                            pass.set_pipeline(pipeline);
+                            buffers.draw(&mut pass, range);
+                        }
+                    }
                     (BatchKind::Glyph, _, Some(buffers)) => {
                         pass.set_pipeline(&self.text.pipeline);
                         pass.set_bind_group(0, &self.text.bind_group, &[]);
@@ -557,30 +605,14 @@ impl Gpu {
             self.work.primitives += 1;
             match primitive {
                 Primitive::Rect(rect) => {
-                    let paint = rect.paint.as_deref();
-                    if let Some(gradient) = paint.and_then(|p| encode(p, build.scale)) {
-                        self.add_gradient_rect(build, rect, &gradient, clip);
-                        continue;
+                    if rect.shadow.is_some() || rect.inner_shadow.is_some() {
+                        self.add_shadowed_rect(build, rect, clip);
+                    } else {
+                        let quad = self.add_rect_shape(build, rect, clip);
+                        self.record_leaf(build, || {
+                            quad.and_then(|q| quad_box(rect_raster_quad(q), clip.pixel_box()))
+                        });
                     }
-                    // Không có paint, hoặc `Paint::Solid(c)` gán thẳng vào trường: tô màu đặc (`c` thay `fill`).
-                    let fill = match paint {
-                        Some(Paint::Solid(color)) => *color,
-                        _ => rect.fill,
-                    };
-                    let here = build.used();
-                    if !self.instance_fits(build, here, BYTES_PER_QUAD as u64) {
-                        self.acct.diagnostics.rects_dropped += 1;
-                        self.acct.diagnostics.over_budget += 1;
-                        self.record_leaf(build, || None);
-                        continue;
-                    }
-                    let instance = rect_instance_filled(rect, fill, build.scale, build.physical);
-                    write_floats(&instance, &mut build.rect_bytes);
-                    build.plan.push(BatchKind::Rect, 1, clip);
-                    self.record_leaf(build, || {
-                        let quad = [instance[0], instance[1], instance[2], instance[3]];
-                        quad_box(rect_raster_quad(quad), clip.pixel_box())
-                    });
                 }
                 Primitive::Text(text) => {
                     // Gọi `draw` với `None` chỉ hợp lệ khi list không có chữ (người gọi đã kiểm).
@@ -756,6 +788,157 @@ impl Gpu {
         }
     }
 
+    /// Ghi hình `rect` (tô màu đặc, hoặc gradient qua [`Gpu::add_gradient_rect`]), chưa báo damage. Trả quad
+    /// instance `[x, y, rộng, cao]` của hình đã ghi; `None` nếu hình bị bỏ vì ngân sách (`rects_dropped`,
+    /// `over_budget`).
+    fn add_rect_shape(
+        &mut self,
+        build: &mut LayerBuild<'_>,
+        rect: &RectPrimitive,
+        clip: PixelRect,
+    ) -> Option<[f32; 4]> {
+        let paint = rect.paint.as_deref();
+        if let Some(gradient) = paint.and_then(|p| encode(p, build.scale)) {
+            return self.add_gradient_rect(build, rect, &gradient, clip);
+        }
+        // Không có paint, hoặc `Paint::Solid(c)` gán thẳng vào trường: tô màu đặc (`c` thay `fill`).
+        let fill = match paint {
+            Some(Paint::Solid(color)) => *color,
+            _ => rect.fill,
+        };
+        let here = build.used();
+        if !self.instance_fits(build, here, BYTES_PER_QUAD as u64) {
+            self.acct.diagnostics.rects_dropped += 1;
+            self.acct.diagnostics.over_budget += 1;
+            return None;
+        }
+        let instance = rect_instance_filled(rect, fill, build.scale, build.physical);
+        write_floats(&instance, &mut build.rect_bytes);
+        build.plan.push(BatchKind::Rect, 1, clip);
+        Some([instance[0], instance[1], instance[2], instance[3]])
+    }
+
+    /// Byte paint MỚI mà hình `rect` thật sự cần: phần của hình trong nhu cầu chung với bóng. 0 nếu không
+    /// gradient, gradient đã có trong lớp, hoặc gradient CHẮC CHẮN lùi không vì ngân sách
+    /// ([`Gpu::paint_cap_fallback`]: device không hỗ trợ, trần stop của khung, trần buffer của lớp; cùng điều
+    /// kiện mà [`Gpu::add_gradient_rect`] xét sau đó, trên cùng trạng thái vì vẽ bóng không đổi trạng thái
+    /// paint). Hình lùi về `fill` chỉ cần quad.
+    fn new_paint_bytes(&self, build: &LayerBuild<'_>, rect: &RectPrimitive) -> u64 {
+        let Some(paint) = rect.paint.as_deref().and_then(|p| encode(p, build.scale)) else {
+            return 0;
+        };
+        if build.paint.find(&paint).is_some() {
+            return 0;
+        }
+        let (bytes, stops) = (paint.bytes(), u64::from(paint.stop_count()));
+        if self.paint_cap_fallback(build, bytes, stops).is_some() {
+            0
+        } else {
+            bytes
+        }
+    }
+
+    /// Lý do gradient CHẮC CHẮN lùi, không phụ thuộc ngân sách instance, khi thêm `new_bytes` byte và
+    /// `new_stops` stop mới (0 và 0 nếu gradient đã có trong lớp): bước 1 và 2 của
+    /// [`Gpu::add_gradient_rect`]. `None`: gradient vẽ được nếu ngân sách đủ.
+    fn paint_cap_fallback(
+        &self,
+        build: &LayerBuild<'_>,
+        new_bytes: u64,
+        new_stops: u64,
+    ) -> Option<PaintFallback> {
+        if !self.paint.supported() {
+            Some(PaintFallback::Unsupported)
+        } else if exceeds_frame_cap(self.paint.frame_stops, new_stops)
+            || build.paint.len().saturating_add(new_bytes) > self.paint.byte_cap()
+        {
+            Some(PaintFallback::FrameStopCap)
+        } else {
+            None
+        }
+    }
+
+    /// Hình có bóng (WP-SHADOW): bóng ngoài → hình → bóng trong, cùng `clip`. Mỗi bóng: quy về pixel, kẹp tham
+    /// số, áp điều kiện bỏ và mã hoá hình học (`shadow::plan_shadow`): ba điều kiện của ADR 4.2 ⇒ không vẽ, không
+    /// đếm; hình ngoài miền (không hữu hạn hoặc vượt `2^15` px) ⇒ không vẽ, `effects_skipped += 1` (không góp vào
+    /// `drop_mark`: kết quả chỉ phụ thuộc list và scale). Rồi culling (quad của `effect_chain_bounds` giao `clip`
+    /// rỗng ⇒ không instance, không đếm). Ngân sách: nhu cầu chung = quad hình + byte paint mới thật sự cần
+    /// ([`Gpu::new_paint_bytes`]: 0 nếu gradient chắc chắn lùi vì device hay trần) + 96 B mỗi bóng; không vừa ⇒
+    /// bỏ MỌI bóng của hình (`effects_skipped += số bóng`, góp vào `drop_mark`: khung coi như có primitive bị
+    /// bỏ), rồi hình đi đúng đường của hình không bóng: gradient có thể lùi tiếp về `fill`; quad không vừa ⇒ bỏ
+    /// hình (`rects_dropped`, `over_budget`), các bóng đã đếm `effects_skipped` ở bước trước vẫn được tính. Không
+    /// cộng `over_budget` vì bóng. Damage: biên `effect_chain_bounds(..).paint` (hình ∪ quad bóng ngoài, cắt
+    /// clip).
+    fn add_shadowed_rect(
+        &mut self,
+        build: &mut LayerBuild<'_>,
+        rect: &RectPrimitive,
+        clip: PixelRect,
+    ) {
+        let scale = build.scale;
+        let mut plan =
+            |shadow: Option<&BoxShadow>, kind| match plan_shadow(rect, shadow?, kind, scale) {
+                Ok(g) => Some(g),
+                Err(skip) => {
+                    if skip.counted() {
+                        self.acct.diagnostics.effects_skipped += 1;
+                    }
+                    None
+                }
+            };
+        let outer = plan(rect.shadow.as_deref(), ShadowKind::Outer);
+        let inner = plan(rect.inner_shadow.as_deref(), ShadowKind::Inner);
+        let bounds = effect_chain_bounds(rect, scale, outer.as_ref());
+        let mut outer = outer.and_then(|g| Some((g, clip_quad(bounds.outer?, clip)?)));
+        let mut inner = inner.and_then(|g| Some((g, clip_quad(bounds.shape, clip)?)));
+        let count = u64::from(outer.is_some()) + u64::from(inner.is_some());
+        if count > 0 {
+            let here = build.used();
+            let demand = BYTES_PER_QUAD as u64
+                + self.new_paint_bytes(build, rect)
+                + BYTES_PER_SHADOW as u64 * count;
+            if self.instance_fits(build, here, demand) {
+                self.shadow.ensure_pipeline(&self.core.device);
+            } else {
+                self.acct.diagnostics.effects_skipped += count;
+                self.shadow.record_budget_fallback(count);
+                outer = None;
+                inner = None;
+            }
+        }
+        let outer_drawn = outer.is_some();
+        if let Some((g, quad)) = outer {
+            self.push_shadow(build, &g, quad, clip);
+        }
+        let shape = self.add_rect_shape(build, rect, clip);
+        if let (Some((g, quad)), Some(_)) = (inner, shape) {
+            self.push_shadow(build, &g, quad, clip);
+        }
+        self.record_leaf(build, || {
+            let clip_box = clip.pixel_box();
+            match (shape, outer_drawn) {
+                (Some(_), true) => bounds.paint(clip_box),
+                (Some(_), false) => quad_box(bounds.shape, clip_box),
+                (None, true) => bounds.outer.and_then(|q| quad_box(q, clip_box)),
+                (None, false) => None,
+            }
+        });
+    }
+
+    /// Ghi instance của một bóng (đã quy, đã qua culling và ngân sách) và đếm `FrameStats::shadows`.
+    fn push_shadow(
+        &mut self,
+        build: &mut LayerBuild<'_>,
+        geometry: &super::shadow::ShadowGeometry,
+        quad: [f32; 4],
+        clip: PixelRect,
+    ) {
+        let instance = shadow_instance(geometry, quad, build.physical);
+        write_floats(&instance, &mut build.shadow_bytes);
+        build.plan.push(BatchKind::Shadow, 1, clip);
+        self.work.shadows = self.work.shadows.saturating_add(1);
+    }
+
     /// Thêm hình tô gradient `paint` (đã quy về pixel của lớp). Thứ tự quyết định:
     /// 1. device không hỗ trợ ⇒ lùi (`Unsupported`);
     /// 2. gradient chưa có trong lớp (dedupe) làm tổng stop của khung vượt `MAX_FRAME_PAINT_STOPS`, hoặc buffer
@@ -765,14 +948,15 @@ impl Gpu {
     ///
     /// Lùi: hình tô `fill` (đúng instance màu đặc, cùng viền) nếu quad vừa, `effects_skipped += 1`, không cộng
     /// `over_budget`; quad cũng không vừa ⇒ bỏ hình như hình màu đặc (`rects_dropped`, `over_budget`), không
-    /// đếm `effects_skipped`.
+    /// đếm `effects_skipped`. Trả quad instance `[x, y, rộng, cao]` của hình đã ghi (`None`: bỏ); người gọi báo
+    /// damage.
     fn add_gradient_rect(
         &mut self,
         build: &mut LayerBuild<'_>,
         rect: &RectPrimitive,
         paint: &EncodedPaint<'_>,
         clip: PixelRect,
-    ) {
+    ) -> Option<[f32; 4]> {
         let here = build.used();
         let quad = BYTES_PER_QUAD as u64;
         let existing = build.paint.find(paint);
@@ -780,22 +964,16 @@ impl Gpu {
             Some(_) => (0, 0),
             None => (paint.bytes(), u64::from(paint.stop_count())),
         };
-        let fallback = if !self.paint.supported() {
-            Some(PaintFallback::Unsupported)
-        } else if exceeds_frame_cap(self.paint.frame_stops, new_stops)
-            || build.paint.len().saturating_add(new_bytes) > self.paint.byte_cap()
-        {
-            Some(PaintFallback::FrameStopCap)
-        } else if !self.instance_fits(build, here, quad + new_bytes) {
-            Some(PaintFallback::Budget)
-        } else {
-            None
-        };
+        let fallback = self
+            .paint_cap_fallback(build, new_bytes, new_stops)
+            .or_else(|| {
+                (!self.instance_fits(build, here, quad + new_bytes))
+                    .then_some(PaintFallback::Budget)
+            });
         if fallback.is_some() && !self.instance_fits(build, here, quad) {
             self.acct.diagnostics.rects_dropped += 1;
             self.acct.diagnostics.over_budget += 1;
-            self.record_leaf(build, || None);
-            return;
+            return None;
         }
         let solid = rect_instance(rect, build.scale, build.physical);
         if let Some(reason) = fallback {
@@ -816,10 +994,7 @@ impl Gpu {
             write_words(&words, &mut build.paint_rect_bytes);
             build.plan.push(BatchKind::PaintRect, 1, clip);
         }
-        self.record_leaf(build, || {
-            let quad = [solid[0], solid[1], solid[2], solid[3]];
-            quad_box(rect_raster_quad(quad), clip.pixel_box())
-        });
+        Some([solid[0], solid[1], solid[2], solid[3]])
     }
 
     /// Buffer paint (`STORAGE`, chỉ đọc ở fragment) của một lớp và bind group của nó; `None` nếu lớp không
@@ -854,6 +1029,12 @@ impl Gpu {
 
     /// Instance chia thành nhiều buffer, mỗi buffer không vượt `max_buffer_size` của device.
     fn instance_buffers(&self, label: &str, bytes: &[u8]) -> Option<InstanceBuffers> {
-        InstanceBuffers::create(&self.core.device, &self.acct.buffers_created, label, bytes)
+        InstanceBuffers::create(
+            &self.core.device,
+            &self.acct.buffers_created,
+            label,
+            bytes,
+            BYTES_PER_QUAD,
+        )
     }
 }

@@ -8,8 +8,10 @@
 //! khoá, dùng lại được giữa các khung; vẽ y như nội dung đặt tại chỗ). Glyph màu bitmap/COLR v0 (emoji CBDT, sbix)
 //! được vẽ bằng atlas RGBA; COLR v1 và SVG KHÔNG vẽ được (không vẽ, được đếm trong
 //! `Diagnostics::glyphs_unsupported`). Hình chữ nhật tô được gradient tuyến tính/xuyên tâm
-//! ([`RectPrimitive::with_paint`]). CHƯA hỗ trợ: ảnh/texture của ứng dụng, đường (path), gradient cho
-//! chữ hay viền, đổ bóng, clip bo góc/path, blur, độ trong suốt cho cả nhóm, vẽ wgpu thô. Viewport lồng trong viewport bị bỏ qua
+//! ([`RectPrimitive::with_paint`]) và mang một bóng ngoài, một bóng trong giải tích
+//! ([`RectPrimitive::with_shadow`], [`RectPrimitive::with_inner_shadow`]). CHƯA hỗ trợ: ảnh/texture của ứng
+//! dụng, đường (path), gradient cho chữ hay viền, bóng cho chữ hay path, clip bo góc/path, blur, độ trong
+//! suốt cho cả nhóm, vẽ wgpu thô. Viewport lồng trong viewport bị bỏ qua
 //! (chỉ một tầng) và được đếm ở `Diagnostics::viewports_skipped`. Thứ tự vẽ là thứ tự thêm vào list.
 //! Độ sâu lồng (segment, nhóm clip, viewport tính chung) bị kẹp lúc dựng ở [`MAX_SEGMENT_DEPTH`].
 //!
@@ -23,6 +25,7 @@ use std::sync::Arc;
 
 use crate::error::Error;
 use crate::geometry::{Color, Point, Rect};
+use crate::graphics::effect::BoxShadow;
 use crate::graphics::gradient::Paint;
 use crate::text::{Span, TextLayoutError, TextStyle};
 
@@ -147,6 +150,13 @@ pub struct RectPrimitive {
     /// với `rect` (dp, tuyệt đối), không tương đối với góc hình. `Some(Paint::Solid(c))` gán thẳng vào
     /// trường được vẽ như `fill = c` (không lỗi, không đếm).
     pub paint: Option<Arc<Paint>>,
+    /// Bóng ngoài (ngữ nghĩa CSS `box-shadow`), đặt bằng [`RectPrimitive::with_shadow`]. Vẽ ngay trước hình,
+    /// bị cắt trong vùng của chính hình. `Arc`: `clone` của hình không cấp phát; so sánh (`==`, damage) theo
+    /// **giá trị** của bóng. Tham số gán thẳng được kẹp lại lúc vẽ như ở [`BoxShadow`].
+    pub shadow: Option<Arc<BoxShadow>>,
+    /// Bóng trong (ngữ nghĩa CSS `inset`), đặt bằng [`RectPrimitive::with_inner_shadow`]. Vẽ ngay sau hình,
+    /// trong vùng bên trong viền (không viền: cả hình). Như `shadow` về `Arc`, so sánh và kẹp.
+    pub inner_shadow: Option<Arc<BoxShadow>>,
 }
 
 impl RectPrimitive {
@@ -158,6 +168,8 @@ impl RectPrimitive {
             corner_radius: 0.0,
             border: None,
             paint: None,
+            shadow: None,
+            inner_shadow: None,
         }
     }
 
@@ -195,6 +207,37 @@ impl RectPrimitive {
             }
             gradient => self.paint = Some(gradient.into()),
         }
+        self
+    }
+
+    /// Đặt bóng ngoài (ngữ nghĩa CSS `box-shadow`, xem [`BoxShadow`]); gọi lại thì bóng sau thay bóng trước
+    /// (một bóng ngoài mỗi hình). Nhiều bóng: thêm hình trong suốt chỉ mang bóng. Không `const` (bóng nằm sau
+    /// `Arc`, cấp phát một lần ở đây; `clone` của hình sau đó không cấp phát).
+    ///
+    /// ```
+    /// use macon_engine::display_list::RectPrimitive;
+    /// use macon_engine::geometry::{Color, Point, Rect, Size};
+    /// use macon_engine::graphics::effect::BoxShadow;
+    ///
+    /// let card = Rect::new(Point::new(24.0, 24.0), Size::new(300.0, 200.0));
+    /// let shape = RectPrimitive::new(card, Color::WHITE)
+    ///     .rounded(12.0)
+    ///     .with_shadow(BoxShadow::css(0.0, 8.0, 24.0, 0.0, Color::new(0.0, 0.0, 0.0, 0.3)))
+    ///     .with_inner_shadow(BoxShadow::new(Point::new(0.0, 1.0), 0.5, Color::new(1.0, 1.0, 1.0, 0.25)));
+    /// assert_eq!(shape.shadow.as_deref().map(|s| s.sigma), Some(12.0));
+    /// assert!(shape.inner_shadow.is_some());
+    /// ```
+    #[must_use]
+    pub fn with_shadow(mut self, shadow: BoxShadow) -> Self {
+        self.shadow = Some(Arc::new(shadow.effective()));
+        self
+    }
+
+    /// Đặt bóng trong (ngữ nghĩa CSS `inset`, xem [`BoxShadow`]); gọi lại thì bóng sau thay bóng trước (một bóng
+    /// trong mỗi hình). Không `const`, như [`RectPrimitive::with_shadow`].
+    #[must_use]
+    pub fn with_inner_shadow(mut self, shadow: BoxShadow) -> Self {
+        self.inner_shadow = Some(Arc::new(shadow.effective()));
         self
     }
 
@@ -1005,6 +1048,100 @@ mod tests {
             .bordered(2.0, Color::WHITE);
         assert_eq!(r.effective_corner_radius(), 0.0);
         assert_eq!(r.effective_border_width(), 0.0);
+    }
+
+    // ------------------------------------------------------------ bóng (WP-SHADOW, X1 phần bóng)
+
+    fn shadow(dx: f32) -> crate::graphics::effect::BoxShadow {
+        crate::graphics::effect::BoxShadow::new(Point::new(dx, 2.0), 3.0, Color::BLACK)
+    }
+
+    /// `new`/`rounded`/`bordered` vẫn `const` khi có hai trường bóng `Arc` (không bị huỷ trong hàm).
+    #[test]
+    fn const_builders_still_compile_with_shadow_fields() {
+        const SHAPE: RectPrimitive = RectPrimitive::new(
+            Rect::new(Point::new(0.0, 0.0), crate::geometry::Size::new(4.0, 4.0)),
+            Color::BLACK,
+        )
+        .rounded(1.0)
+        .bordered(1.0, Color::WHITE);
+        assert_eq!(
+            (SHAPE.shadow.clone(), SHAPE.inner_shadow.clone()),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn with_shadow_replaces_and_keeps_the_other_kind() {
+        let base = RectPrimitive::new(rect(10.0, 10.0), Color::WHITE);
+        let s = base
+            .clone()
+            .with_shadow(shadow(1.0))
+            .with_shadow(shadow(5.0))
+            .with_inner_shadow(shadow(7.0));
+        assert_eq!(s.shadow.as_deref(), Some(&shadow(5.0)));
+        assert_eq!(s.inner_shadow.as_deref(), Some(&shadow(7.0)));
+        let s = s.with_inner_shadow(shadow(9.0));
+        assert_eq!(s.shadow.as_deref(), Some(&shadow(5.0)));
+        assert_eq!(s.inner_shadow.as_deref(), Some(&shadow(9.0)));
+        assert_eq!((base.shadow, base.inner_shadow), (None, None));
+    }
+
+    /// `clone` không cấp phát bóng (cùng `Arc`); `==` so giá trị: đổi một tham số là khác, cùng giá trị ở
+    /// `Arc` khác vẫn bằng.
+    #[test]
+    fn shadow_clone_shares_the_arc_and_equality_is_by_value() {
+        let s = RectPrimitive::new(rect(10.0, 10.0), Color::WHITE)
+            .with_shadow(shadow(1.0))
+            .with_inner_shadow(shadow(2.0));
+        let c = s.clone();
+        assert!(Arc::ptr_eq(
+            s.shadow.as_ref().expect("bóng"),
+            c.shadow.as_ref().expect("bóng")
+        ));
+        assert!(Arc::ptr_eq(
+            s.inner_shadow.as_ref().expect("bóng"),
+            c.inner_shadow.as_ref().expect("bóng")
+        ));
+        let rebuilt = RectPrimitive::new(rect(10.0, 10.0), Color::WHITE)
+            .with_shadow(shadow(1.0))
+            .with_inner_shadow(shadow(2.0));
+        assert_eq!(s, rebuilt);
+        let base = shadow(1.0);
+        let mut changes = Vec::new();
+        let mut v = base;
+        v.offset.x += 0.5;
+        changes.push(v);
+        let mut v = base;
+        v.offset.y -= 0.5;
+        changes.push(v);
+        let mut v = base;
+        v.sigma = 3.5;
+        changes.push(v);
+        changes.push(base.with_spread(1.0));
+        let mut v = base;
+        v.color.a = 0.5;
+        changes.push(v);
+        for changed in changes {
+            let outer = RectPrimitive::new(rect(10.0, 10.0), Color::WHITE)
+                .with_shadow(changed)
+                .with_inner_shadow(shadow(2.0));
+            assert_ne!(s, outer, "{changed:?}");
+            let inner = RectPrimitive::new(rect(10.0, 10.0), Color::WHITE)
+                .with_shadow(shadow(1.0))
+                .with_inner_shadow(changed);
+            assert_ne!(s, inner, "{changed:?}");
+        }
+    }
+
+    #[test]
+    fn with_shadow_clamps_like_box_shadow() {
+        let mut raw = shadow(1.0);
+        raw.sigma = f32::NAN;
+        raw.spread = f32::INFINITY;
+        let s = RectPrimitive::new(rect(10.0, 10.0), Color::WHITE).with_shadow(raw);
+        let stored = s.shadow.as_deref().expect("bóng");
+        assert_eq!((stored.sigma, stored.spread), (0.0, 0.0));
     }
 
     fn gradient(end: Color) -> crate::graphics::gradient::LinearGradient {

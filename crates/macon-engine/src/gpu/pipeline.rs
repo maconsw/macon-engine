@@ -1,5 +1,5 @@
-//! Pipeline render dùng chung: hình chữ nhật (màu đặc, và gradient với pipeline riêng), và quad có
-//! texture (atlas glyph, viewport).
+//! Pipeline render dùng chung: hình chữ nhật (màu đặc, và gradient với pipeline riêng), bóng giải tích
+//! (pipeline riêng) và quad có texture (atlas glyph, viewport).
 
 use crate::resource::{BYTES_PER_QUAD, FLOATS_PER_QUAD};
 
@@ -136,6 +136,63 @@ pub(super) fn create_paint_rect_pipeline(
     }
 }
 
+/// Mã nguồn module bóng: `rect.wgsl` nguyên văn rồi `shadow.wgsl` (dùng lại hàm SDF và góc quad).
+const SHADOW_WGSL: &str = concat!(include_str!("rect.wgsl"), include_str!("shadow.wgsl"));
+
+/// Pipeline `shadow` (WP-SHADOW): instance 96 B (6 × `vec4<f32>`, `shadow::shadow_instance`), không bind
+/// group, cùng blend premultiplied. Riêng với pipeline màu đặc để đường không dùng bóng giữ nguyên shader,
+/// layout và instance. Một pipeline cho cả bóng ngoài và bóng trong (cờ trong instance).
+pub(super) fn create_shadow_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("shadow"),
+        source: wgpu::ShaderSource::Wgsl(SHADOW_WGSL.into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("shadow"),
+        ..Default::default()
+    });
+    let attributes = wgpu::vertex_attr_array![
+        0 => Float32x4,
+        1 => Float32x4,
+        2 => Float32x4,
+        3 => Float32x4,
+        4 => Float32x4,
+        5 => Float32x4,
+    ];
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("shadow"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_shadow"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: super::shadow::BYTES_PER_SHADOW as wgpu::BufferAddress,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &attributes,
+            })],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_shadow"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(BLEND),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 /// Layout bind group gồm một texture lọc được và một sampler, dùng cho atlas glyph và viewport.
 pub(super) fn texture_sampler_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -267,5 +324,38 @@ mod tests {
                 && fragment.contains("rounded_box_distance(local, half_size,"),
             "fs_paint phải tính SDF từ `in.position.xy - (in.rect.xy + half_size)`"
         );
+    }
+
+    /// Như `paint_fragment_reads_no_interpolated_varying` cho `fs_shadow` (bài học WARP): `ShadowOut` chỉ có
+    /// trường `flat`, toạ độ cục bộ tính từ `in.position.xy`; shader không dùng hàm lượng giác/mũ (WGSL chỉ
+    /// hứa sai số tuyệt đối `2^-11` cho `sin`/`cos`). Chỉ đọc văn bản shader (không cần adapter).
+    #[test]
+    fn shadow_fragment_reads_no_interpolated_varying() {
+        let source = code(include_str!("shadow.wgsl"));
+        let out = block(&source, "struct ShadowOut {");
+        let locations: Vec<&str> = out.lines().filter(|l| l.contains("@location(")).collect();
+        assert_eq!(locations.len(), 5, "ShadowOut: 5 biến liên giai đoạn");
+        for line in locations {
+            assert!(
+                line.contains("@interpolate(flat)"),
+                "ShadowOut có varying nội suy (phụ thuộc snap đỉnh): {}",
+                line.trim()
+            );
+        }
+        let fragment = block(&source, "fn fs_shadow(");
+        assert!(
+            fragment.contains("let p = in.position.xy;")
+                && fragment.contains("let local_shape = p - (in.shape.xy + shape_half);")
+                && fragment.contains("let local = p - (in.shadow_rect.xy + shadow_half);"),
+            "fs_shadow phải tính toạ độ cục bộ từ `in.position.xy`"
+        );
+        for banned in [
+            "exp(", "exp2(", "sin(", "cos(", "tan(", "pow(", "log(", "erf(",
+        ] {
+            let hit = source
+                .match_indices(banned)
+                .any(|(i, _)| !source[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_'));
+            assert!(!hit, "shadow.wgsl dùng `{banned}`");
+        }
     }
 }

@@ -3,6 +3,7 @@
 
 use wgpu::util::DeviceExt;
 
+#[cfg(test)]
 use crate::resource::BYTES_PER_QUAD;
 
 use super::clip::PixelRect;
@@ -12,6 +13,8 @@ pub(super) enum BatchKind {
     Rect,
     /// Hình tô gradient (pipeline `paint_rect`, instance và buffer paint riêng).
     PaintRect,
+    /// Bóng giải tích (pipeline `shadow`, instance 96 B riêng).
+    Shadow,
     Glyph,
     /// Glyph màu (atlas RGBA, pipeline riêng).
     ColorGlyph,
@@ -36,6 +39,7 @@ pub(super) struct BatchPlan {
     pub(super) batches: Vec<Batch>,
     rects: u32,
     paint_rects: u32,
+    shadows: u32,
     glyphs: u32,
     color_glyphs: u32,
     viewports: u32,
@@ -49,6 +53,7 @@ impl BatchPlan {
         let total = match kind {
             BatchKind::Rect => &mut self.rects,
             BatchKind::PaintRect => &mut self.paint_rects,
+            BatchKind::Shadow => &mut self.shadows,
             BatchKind::Glyph => &mut self.glyphs,
             BatchKind::ColorGlyph => &mut self.color_glyphs,
             BatchKind::Viewport => &mut self.viewports,
@@ -71,9 +76,15 @@ impl BatchPlan {
     }
 }
 
-/// Số instance tối đa trong một buffer cho giới hạn `max_buffer_size` (byte) của device.
+/// Số instance 64 B tối đa trong một buffer cho giới hạn `max_buffer_size` (byte) của device.
+#[cfg(test)]
 pub(super) fn instances_per_chunk(max_buffer_size: u64) -> u32 {
-    u32::try_from(max_buffer_size / BYTES_PER_QUAD as u64)
+    instances_per_chunk_of(max_buffer_size, BYTES_PER_QUAD)
+}
+
+/// Số instance `stride` byte tối đa trong một buffer cho giới hạn `max_buffer_size` (byte) của device.
+pub(super) fn instances_per_chunk_of(max_buffer_size: u64, stride: usize) -> u32 {
+    u32::try_from(max_buffer_size / stride as u64)
         .unwrap_or(u32::MAX)
         .max(1)
 }
@@ -103,20 +114,21 @@ pub(super) struct InstanceBuffers {
 }
 
 impl InstanceBuffers {
-    /// Tải `bytes` lên GPU thành các buffer VERTEX; `None` nếu rỗng. Mỗi buffer tạo ra tính vào
-    /// `buffers_created`.
+    /// Tải `bytes` (instance `stride` byte) lên GPU thành các buffer VERTEX; `None` nếu rỗng. Mỗi buffer
+    /// tạo ra tính vào `buffers_created`.
     pub(super) fn create(
         device: &wgpu::Device,
         buffers_created: &std::sync::atomic::AtomicU64,
         label: &str,
         bytes: &[u8],
+        stride: usize,
     ) -> Option<Self> {
         if bytes.is_empty() {
             return None;
         }
-        let per_chunk = instances_per_chunk(device.limits().max_buffer_size);
+        let per_chunk = instances_per_chunk_of(device.limits().max_buffer_size, stride);
         let chunks = bytes
-            .chunks(per_chunk as usize * BYTES_PER_QUAD)
+            .chunks(per_chunk as usize * stride)
             .map(|chunk| {
                 buffers_created.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -150,6 +162,8 @@ mod tests {
         assert_eq!(split_range(10..20, 10), vec![(1, 0..10)]);
         assert_eq!(split_range(5..5, 10), vec![]);
         assert_eq!(instances_per_chunk(256 << 20), 4_194_304);
+        assert_eq!(instances_per_chunk_of(256 << 20, 96), 2_796_202);
+        assert_eq!(instances_per_chunk_of(95, 96), 1);
     }
 
     #[test]
