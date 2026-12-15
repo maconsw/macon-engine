@@ -6,6 +6,9 @@ mod common;
 /// Gradient của hình chữ nhật (WP-GRAD): module con để dùng chung mục `offscreen` trong danh sách test GPU.
 #[path = "offscreen/paint.rs"]
 mod paint;
+/// Số đo hiện trạng trước WP-RT1 (`#[ignore]`, chỉ in `MEASURED`).
+#[path = "offscreen/rt1_baseline.rs"]
+mod rt1_baseline;
 
 use common::{renderer, skip_required as skip};
 use macon_engine::Error;
