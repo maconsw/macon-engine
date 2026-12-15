@@ -424,6 +424,18 @@ impl Gpu {
         self.paint.fallbacks(reason)
     }
 
+    /// Pipeline bóng đã được tạo chưa (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn shadow_pipeline_created(&self) -> bool {
+        self.shadow.pipeline().is_some()
+    }
+
+    /// Số bóng bỏ vì ngân sách (cộng dồn; chỉ test).
+    #[cfg(test)]
+    pub(crate) fn shadow_budget_fallbacks(&self) -> u64 {
+        self.shadow.budget_fallbacks()
+    }
+
     /// Pipeline gradient đã được tạo chưa (chỉ test).
     #[cfg(test)]
     pub(crate) fn paint_pipeline_created(&self) -> bool {

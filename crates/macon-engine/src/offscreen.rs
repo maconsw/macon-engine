@@ -843,6 +843,8 @@ mod paint_tests;
 #[cfg(test)]
 mod retained_tests;
 #[cfg(test)]
+mod shadow_tests;
+#[cfg(test)]
 mod texture_tests;
 
 #[cfg(test)]
