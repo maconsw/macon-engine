@@ -14,6 +14,10 @@
 //! dùng chung, dedupe theo `Arc` hay theo bảng stop), và hai lớp: 125 ô cuối nằm trong một viewport (buffer
 //! paint riêng). Byte paint của khung khớp đúng số tính từ dedupe (bộ đếm `instance_bytes`).
 //!
+//! Mỗi ca phải có ít nhất một mẫu gradient (pixel chạm hình gradient VÀ được so): ca nào mọi pixel chạm
+//! gradient đều bị loại hay ngoài `|t| <= 9` thì bị bỏ và sinh lại từ cùng luồng seed (tất định), trước khi
+//! vẽ; 2.000 là số ca CÓ mẫu, kiểm theo từng ca. Stop thực tế của mỗi gradient được kiểm lại theo miền.
+//!
 //! Lỗi in seed, scale, chỉ số ca, các hình của ca và tối đa 8 pixel lệch đầu tiên.
 
 use std::sync::Arc;
@@ -425,23 +429,69 @@ struct Tally {
     excluded: u64,
     outside: u64,
     worst: u8,
+    /// Số ca có ít nhất một pixel chạm gradient được so.
+    valid_cases: usize,
+    /// Mẫu gradient (pixel chạm gradient được so) ít nhất của một ca.
+    min_case_samples: Option<u64>,
+}
+
+/// Pixel của ô ca `index` trong lớp của nó: `(x0, y0, cạnh)` (pixel vật lý).
+fn tile_pixels(index: usize, scale: f32) -> (u32, u32, u32) {
+    let (tile, _) = tile_of(index);
+    (
+        (tile.origin.x * scale).round() as u32,
+        (tile.origin.y * scale).round() as u32,
+        (TILE * scale).round() as u32,
+    )
+}
+
+/// Số mẫu gradient của ca: pixel của ô được so (`Compare`) VÀ có ít nhất một hình gradient chạm. Chỉ phụ
+/// thuộc ca và scale (không cần ảnh), nên tính được trước khi vẽ.
+fn gradient_samples(case: &Case, scale: f32) -> u64 {
+    let (x0, y0, side) = tile_pixels(case.index, scale);
+    let mut samples = 0;
+    for y in y0..y0 + side {
+        for x in x0..x0 + side {
+            let px = [x as f32 + 0.5, y as f32 + 0.5];
+            samples += u64::from(matches!(verdict(case, scale, px), Verdict::Compare(true)));
+        }
+    }
+    samples
+}
+
+/// Số lần sinh liền tối đa cho một ô trước khi coi bộ sinh là hỏng.
+const MAX_ATTEMPTS: usize = 64;
+
+/// Sinh ca cho ô `index` từ luồng `rng`; ca không có mẫu gradient nào (mọi pixel chạm gradient đều ngoài
+/// `|t| <= 9` hoặc sát điểm gián đoạn) bị bỏ và SINH LẠI từ chính luồng đó (tất định theo seed). Trả ca và
+/// số lần sinh lại.
+fn sampled_case(rng: &mut Rng, index: usize, scale: f32, name: &str) -> (Case, usize) {
+    for attempt in 0..MAX_ATTEMPTS {
+        let case = random_case(rng, index, tile_of(index).0);
+        if gradient_samples(&case, scale) > 0 {
+            return (case, attempt);
+        }
+    }
+    panic!(
+        "seed {SEED:#x} scale {name} ca {index}: {MAX_ATTEMPTS} lần sinh liền không có pixel gradient nào được \
+         so"
+    );
 }
 
 /// So mọi pixel của ca `case` (ô ở `(x0, y0)` px của lớp, lớp đặt ở `layer_y` px trên ảnh). Trả mô tả
-/// tối đa `room` pixel lệch.
+/// tối đa `room` pixel lệch. Ca không có pixel chạm gradient nào được so là lỗi (in seed, scale, chỉ số
+/// ca): `sampled_case` đã loại các ca đó trước khi vẽ.
 fn check_case(
     image: &Image,
     case: &Case,
-    scale: f32,
+    (scale, name): (f32, &str),
     layer_y: u32,
     tally: &mut Tally,
     room: usize,
 ) -> Vec<String> {
-    let (tile, _) = tile_of(case.index);
-    let x0 = (tile.origin.x * scale).round() as u32;
-    let y0 = (tile.origin.y * scale).round() as u32;
-    let side = (TILE * scale).round() as u32;
+    let (x0, y0, side) = tile_pixels(case.index, scale);
     let mut bad = Vec::new();
+    let mut samples = 0;
     for y in y0..y0 + side {
         for x in x0..x0 + side {
             let px = [x as f32 + 0.5, y as f32 + 0.5];
@@ -457,7 +507,7 @@ fn check_case(
                 }
             };
             tally.compared += 1;
-            tally.compared_painted += u64::from(painted);
+            samples += u64::from(painted);
             let want = expected(case, scale, px);
             let got = image.pixel(x, y + layer_y);
             let diff = got
@@ -476,11 +526,20 @@ fn check_case(
             }
         }
     }
+    assert!(
+        samples > 0,
+        "seed {SEED:#x} scale {name} ca {}: 0 pixel chạm gradient được so: {case:#?}",
+        case.index
+    );
+    tally.compared_painted += samples;
+    tally.valid_cases += 1;
+    tally.min_case_samples = Some(tally.min_case_samples.map_or(samples, |m| m.min(samples)));
     bad
 }
 
-/// 4.3: 2.000 ca ngẫu nhiên (seed cố định), ảnh GPU khớp tham chiếu CPU ≤ 3/255 ở mọi pixel được so; pixel
-/// loại vì sát điểm gián đoạn < 1 %; không gradient nào lùi; byte paint đúng bằng số tính từ dedupe.
+/// 4.3: 2.000 ca ngẫu nhiên (seed cố định), mỗi ca có mẫu gradient; ảnh GPU khớp tham chiếu CPU ≤ 3/255 ở
+/// mọi pixel được so; pixel loại vì sát điểm gián đoạn < 1 %; không gradient nào lùi; byte paint đúng bằng
+/// số tính từ dedupe.
 #[test]
 fn random_gradient_rects_match_the_cpu_reference() {
     let _watchdog = common::watchdog!(600);
@@ -491,9 +550,14 @@ fn random_gradient_rects_match_the_cpu_reference() {
     let mut rng = Rng(SEED);
     let mut tally = Tally::default();
     let (mut shapes, mut shared, mut translucent, mut far) = (0usize, 0usize, 0usize, 0usize);
+    let mut regenerated = 0usize;
     for (scale, name) in SCALES {
         let cases: Vec<Case> = (0..CASES_PER_SCALE)
-            .map(|i| random_case(&mut rng, i, tile_of(i).0))
+            .map(|i| {
+                let (case, rejected) = sampled_case(&mut rng, i, scale, name);
+                regenerated += rejected;
+                case
+            })
             .collect();
         let mut main = DisplayList::new();
         let mut content = DisplayList::new();
@@ -541,7 +605,14 @@ fn random_gradient_rects_match_the_cpu_reference() {
         let mut first_bad_case = None;
         for case in &cases {
             let y = if tile_of(case.index).1 { layer_y } else { 0 };
-            let found = check_case(&image, case, scale, y, &mut tally, 8 - bad.len().min(8));
+            let found = check_case(
+                &image,
+                case,
+                (scale, name),
+                y,
+                &mut tally,
+                8 - bad.len().min(8),
+            );
             if !found.is_empty() && first_bad_case.is_none() {
                 first_bad_case = Some(case);
             }
@@ -556,16 +627,23 @@ fn random_gradient_rects_match_the_cpu_reference() {
     }
     let total = tally.compared + tally.excluded;
     eprintln!(
-        "MEASURED random gradients: seed {SEED:#x}, {} ca, {shapes} hình ({far} ca xa, {shared} ca dùng chung \
-         gradient, {translucent} ca gradient trong suốt chồng), {} pixel so ({} có gradient), {} loại (gần \
-         điểm gián đoạn), {} ngoài |t| <= 9, lệch tối đa {}/255, {:.1} s",
-        CASES_PER_SCALE * SCALES.len(),
+        "MEASURED random gradients: seed {SEED:#x}, {} ca hợp lệ (mỗi ca >= 1 pixel chạm gradient được so, ít \
+         nhất {} mỗi ca; {regenerated} ca sinh lại vì 0 mẫu), {shapes} hình ({far} ca xa, {shared} ca dùng \
+         chung gradient, {translucent} ca gradient trong suốt chồng), {} pixel so ({} có gradient), {} loại \
+         (gần điểm gián đoạn), {} ngoài |t| <= 9, lệch tối đa {}/255, {:.1} s",
+        tally.valid_cases,
+        tally.min_case_samples.unwrap_or(0),
         tally.compared,
         tally.compared_painted,
         tally.excluded,
         tally.outside,
         tally.worst,
         started.elapsed().as_secs_f64()
+    );
+    assert!(
+        tally.valid_cases >= 2_000,
+        "chỉ {} ca có mẫu gradient, phải >= 2.000",
+        tally.valid_cases
     );
     assert!(
         tally.excluded * 100 < total,
