@@ -1,6 +1,6 @@
 //! Công cụ profiler khung (ADR 0017 R0-PROFILE): in bảng p50/p95/p99 từ chuỗi `FrameStats` và đo chi phí.
 //!
-//! Ba chế độ (đối số đầu):
+//! Bốn chế độ (đối số đầu):
 //!
 //! - `overhead` (mặc định): lưới terminal R×C (mặc định 60×200 = 12.000 ô, tải của `term_grid_bench`) vẽ
 //!   bằng MỘT `OffscreenRenderer`, đổi mức đo `Off`/`Counters`/`Timings`/`GpuTimings` xen kẽ theo khối để
@@ -677,8 +677,10 @@ fn full_screen(size: Size, kind: &str) -> Result<DisplayList, String> {
     Ok(list)
 }
 
-/// 1.000 hình (lưới 40 × 25 phủ đích, khe 2 dp): `solid` (toàn màu đặc), `gradient` (toàn gradient 8 stop,
-/// mỗi hình một bảng stop) hay `mixed` (bàn cờ: hai hình liền nhau theo thứ tự vẽ luôn khác loại).
+/// 1.000 hình (lưới 40 × 25 phủ đích, khe 2 dp, vẽ theo hàng): `solid` (toàn màu đặc), `gradient` (toàn
+/// gradient 8 stop, mỗi hình một bảng stop) hay `mixed` (bàn cờ theo `(cột + hàng) % 2`: trong một hàng hai
+/// hình liền nhau khác loại; số cột chẵn nên ô cuối hàng và ô đầu hàng kế CÙNG loại, 24 chỗ nối như vậy, nên
+/// thứ tự vẽ có 975 lần đổi loại, tức 976 lượt vẽ, chứ không phải 1.000).
 fn shape_grid(size: Size, pattern: &str) -> Result<DisplayList, String> {
     let (w, h) = (
         size.width / GRID_COLS as f32,
