@@ -31,8 +31,6 @@ mod instance;
 #[cfg(test)]
 mod limits_probe;
 mod lock;
-// Bộ mã hoá chưa có người dùng cho tới khi bộ vẽ tích hợp (commit kế tiếp của WP-GRAD).
-#[allow(dead_code)]
 mod paint;
 mod pipeline;
 mod recovery;

@@ -17,6 +17,7 @@ use crate::time::Instant;
 
 use super::admit::{Admit, Item};
 use super::frame_timer::FrameTimer;
+use super::paint::{PaintFallback, PaintState};
 use super::pipeline::create_rect_pipeline;
 use super::retained::Retained;
 use super::text_render::TextRenderer;
@@ -37,6 +38,8 @@ pub(crate) struct Gpu {
     pub(crate) core: GpuCore,
     pub(super) text: TextRenderer,
     pub(super) viewports: ViewportPool,
+    /// Gradient (WP-GRAD): hỗ trợ của device, pipeline tạo lười, stop của khung, bộ đếm lùi.
+    pub(super) paint: PaintState,
     /// Texture của ứng dụng (ADR 0013): byte trong sổ của kho, cộng vào `gpu_bytes_held`.
     pub(crate) textures: TextureStore,
     /// Timer GPU đồng bộ cũ (chỉ benchmark offscreen, `OffscreenRenderer::set_gpu_timing`); chỉ
@@ -90,6 +93,7 @@ impl Gpu {
         let rect_pipeline = create_rect_pipeline(&device, format);
         let text = TextRenderer::new(&device, format);
         let viewports = ViewportPool::new(&device, format);
+        let paint = PaintState::new(&device, format);
         let textures = TextureStore::new(device.limits().max_texture_dimension_2d, health);
         Self {
             core: GpuCore {
@@ -99,6 +103,7 @@ impl Gpu {
             },
             text,
             viewports,
+            paint,
             textures,
             timer: None,
             acct: Accounting::default(),
@@ -389,8 +394,10 @@ impl Gpu {
     }
 
     /// Tổng các bộ đếm "đã bỏ" (cộng dồn, chỉ tăng trong một lần vẽ): khác nhau trước/sau một lần vẽ nghĩa
-    /// là lần vẽ đó có primitive/glyph bị bỏ vì ngân sách, atlas hoặc cache glyph đầy. KHÔNG gồm
-    /// `glyphs_unsupported` và viewport bỏ vì rỗng/quá cỡ/lồng (tất định theo list, không làm ảnh lệch).
+    /// là lần vẽ đó có primitive/glyph bị bỏ vì ngân sách, atlas hoặc cache glyph đầy, hoặc gradient vẽ bằng
+    /// màu lùi vì ngân sách (phụ thuộc trạng thái ngoài list, nên khung coi như thiếu: damage toàn khung, `R`
+    /// Cũ). KHÔNG gồm `glyphs_unsupported`, viewport bỏ vì rỗng/quá cỡ/lồng và gradient lùi vì trần stop hay
+    /// device (tất định theo list và device, không làm ảnh lệch giữa hai khung cùng list).
     pub(super) fn drop_mark(&self) -> u64 {
         let d = &self.acct.diagnostics;
         d.over_budget
@@ -398,6 +405,7 @@ impl Gpu {
             .saturating_add(d.glyphs_dropped)
             .saturating_add(self.text.glyphs_dropped())
             .saturating_add(self.text.texts_skipped())
+            .saturating_add(self.paint.fallbacks(PaintFallback::Budget))
     }
 
     /// Đặt lại bộ đếm chẩn đoán về `snapshot` (lấy từ `stats().diagnostics`): dùng khi một lần vẽ

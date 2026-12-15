@@ -30,8 +30,18 @@ pub(super) fn rect_instance(
     scale: f32,
     viewport: (u32, u32),
 ) -> [f32; FLOATS_PER_QUAD] {
-    let border_color = rect.border.map_or(rect.fill, |b| b.color);
-    let [fr, fg, fb, fa] = linear_rgba(rect.fill);
+    rect_instance_filled(rect, rect.fill, scale, viewport)
+}
+
+/// Như [`rect_instance`] nhưng nền tô `fill` thay `rect.fill` (`paint` là `Paint::Solid(fill)` gán thẳng).
+pub(super) fn rect_instance_filled(
+    rect: &RectPrimitive,
+    fill: Color,
+    scale: f32,
+    viewport: (u32, u32),
+) -> [f32; FLOATS_PER_QUAD] {
+    let border_color = rect.border.map_or(fill, |b| b.color);
+    let [fr, fg, fb, fa] = linear_rgba(fill);
     let [br, bg, bb, ba] = linear_rgba(border_color);
     [
         rect.rect.origin.x * scale,

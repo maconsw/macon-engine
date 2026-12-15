@@ -1,4 +1,5 @@
-//! Pipeline render dùng chung: hình chữ nhật, và quad có texture (atlas glyph, viewport).
+//! Pipeline render dùng chung: hình chữ nhật (màu đặc, và gradient với pipeline riêng), và quad có
+//! texture (atlas glyph, viewport).
 
 use crate::resource::{BYTES_PER_QUAD, FLOATS_PER_QUAD};
 
@@ -54,6 +55,85 @@ pub(super) fn create_rect_pipeline(
         multiview_mask: None,
         cache: None,
     })
+}
+
+/// Pipeline hình tô gradient (WP-GRAD) và layout bind group của buffer paint.
+pub(super) struct PaintPipeline {
+    pub(super) pipeline: wgpu::RenderPipeline,
+    pub(super) layout: wgpu::BindGroupLayout,
+}
+
+/// Mã nguồn module gradient: `rect.wgsl` nguyên văn rồi `paint_rect.wgsl` (dùng lại hàm SDF và góc quad).
+const PAINT_RECT_WGSL: &str = concat!(include_str!("rect.wgsl"), include_str!("paint_rect.wgsl"));
+
+/// Pipeline `paint_rect`: instance 64 B như hình màu đặc (`rect`, `paint` u32×4, viền, `params`), một
+/// storage buffer chỉ đọc ở fragment (buffer paint của lớp), cùng blend premultiplied. Riêng với pipeline
+/// màu đặc để đường không dùng gradient giữ nguyên shader, layout và instance.
+pub(super) fn create_paint_rect_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+) -> PaintPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("paint rect"),
+        source: wgpu::ShaderSource::Wgsl(PAINT_RECT_WGSL.into()),
+    });
+    let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("paint buffer"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("paint rect"),
+        bind_group_layouts: &[Some(&bind_group_layout)],
+        ..Default::default()
+    });
+    let attributes = wgpu::vertex_attr_array![
+        0 => Float32x4,
+        1 => Uint32x4,
+        2 => Float32x4,
+        3 => Float32x4,
+    ];
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("paint rect"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_paint"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: BYTES_PER_QUAD as wgpu::BufferAddress,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &attributes,
+            })],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_paint"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(BLEND),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+    PaintPipeline {
+        pipeline,
+        layout: bind_group_layout,
+    }
 }
 
 /// Layout bind group gồm một texture lọc được và một sampler, dùng cho atlas glyph và viewport.

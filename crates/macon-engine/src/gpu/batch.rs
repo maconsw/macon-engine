@@ -10,6 +10,8 @@ use super::clip::PixelRect;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum BatchKind {
     Rect,
+    /// Hình tô gradient (pipeline `paint_rect`, instance và buffer paint riêng).
+    PaintRect,
     Glyph,
     /// Glyph màu (atlas RGBA, pipeline riêng).
     ColorGlyph,
@@ -33,6 +35,7 @@ pub(super) struct Batch {
 pub(super) struct BatchPlan {
     pub(super) batches: Vec<Batch>,
     rects: u32,
+    paint_rects: u32,
     glyphs: u32,
     color_glyphs: u32,
     viewports: u32,
@@ -45,6 +48,7 @@ impl BatchPlan {
         }
         let total = match kind {
             BatchKind::Rect => &mut self.rects,
+            BatchKind::PaintRect => &mut self.paint_rects,
             BatchKind::Glyph => &mut self.glyphs,
             BatchKind::ColorGlyph => &mut self.color_glyphs,
             BatchKind::Viewport => &mut self.viewports,

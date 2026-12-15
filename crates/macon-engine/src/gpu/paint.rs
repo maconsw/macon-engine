@@ -24,6 +24,8 @@ use std::collections::HashMap;
 
 use crate::graphics::gradient::{GradientStop, LinearGradient, Paint, RadialGradient, Spread};
 
+use super::pipeline::{PaintPipeline, create_paint_rect_pipeline};
+
 /// Trần tổng số stop **mới tải** (gradient đã dedupe không cộng) của mọi lớp trong một khung. Gradient làm
 /// tổng vượt trần đi phương án lùi (`fill`), theo thứ tự vẽ.
 pub(super) const MAX_FRAME_PAINT_STOPS: u64 = 65_536;
@@ -230,6 +232,69 @@ impl PaintLayer {
     /// Byte của buffer paint.
     pub(super) fn len(&self) -> u64 {
         self.bytes.len() as u64
+    }
+}
+
+/// Trạng thái gradient của một bộ vẽ: hỗ trợ của device (đọc một lần khi tạo), pipeline (tạo lười ở hình
+/// gradient đầu tiên được vẽ), stop đã tải trong khung đang vẽ và bộ đếm lùi theo lý do (cộng dồn).
+pub(super) struct PaintState {
+    supported: bool,
+    byte_cap: u64,
+    format: wgpu::TextureFormat,
+    pipeline: Option<PaintPipeline>,
+    /// Stop đã tải (sau dedupe) của mọi lớp trong khung đang vẽ.
+    pub(super) frame_stops: u64,
+    fallbacks: [u64; 3],
+}
+
+impl PaintState {
+    pub(super) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        let limits = device.limits();
+        Self {
+            supported: device_supports_paint(&limits),
+            byte_cap: layer_byte_cap(&limits),
+            format,
+            pipeline: None,
+            frame_stops: 0,
+            fallbacks: [0; 3],
+        }
+    }
+
+    /// Device có vẽ được gradient không (`false` ⇒ mọi gradient lùi với `PaintFallback::Unsupported`).
+    pub(super) fn supported(&self) -> bool {
+        self.supported
+    }
+
+    /// Byte buffer paint tối đa của một lớp.
+    pub(super) fn byte_cap(&self) -> u64 {
+        self.byte_cap
+    }
+
+    /// Đầu khung: chưa tải stop nào.
+    pub(super) fn begin_frame(&mut self) {
+        self.frame_stops = 0;
+    }
+
+    /// Đếm một lần lùi.
+    pub(super) fn record_fallback(&mut self, reason: PaintFallback) {
+        self.fallbacks[reason.index()] += 1;
+    }
+
+    /// Số lần lùi (cộng dồn) vì `reason`.
+    pub(crate) fn fallbacks(&self, reason: PaintFallback) -> u64 {
+        self.fallbacks[reason.index()]
+    }
+
+    /// Tạo pipeline nếu chưa có (lỗi validation rơi vào error scope của khung như mọi tài nguyên).
+    pub(super) fn ensure_pipeline(&mut self, device: &wgpu::Device) {
+        if self.pipeline.is_none() {
+            self.pipeline = Some(create_paint_rect_pipeline(device, self.format));
+        }
+    }
+
+    /// Pipeline, nếu đã tạo.
+    pub(super) fn pipeline(&self) -> Option<&PaintPipeline> {
+        self.pipeline.as_ref()
     }
 }
 
