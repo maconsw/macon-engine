@@ -353,6 +353,31 @@ fn table_device_lost_never_reallocates() {
             h.m.event(SceneEvent::DeviceLost, &mut h.f);
             assert!(h.f.log.is_empty(), "phát lại DeviceLost khi Vắng");
         }
+        // Sự kiện đầu lần thử không cần cỡ (lần thử trả sớm): vẫn Vắng.
+        h.m.drop_if_unwanted(true, &mut h.f);
+        h.assert_absent();
+    }
+}
+
+/// `drop_if_unwanted` (sự kiện đầu lần thử, trước các đường trả sớm): cờ tắt ⇒ bỏ `R`; cờ bật ⇒ giữ; không
+/// đếm khung, không xét đổi cỡ.
+#[test]
+fn table_attempt_events_drop_only_unwanted() {
+    for state in STATES {
+        let mut h = Harness::at(state);
+        let held = h.f.held;
+        h.f.arm(Grant::YES);
+        h.m.drop_if_unwanted(true, &mut h.f);
+        assert_eq!(h.m.state(), state, "cờ bật: giữ");
+        assert_eq!(h.f.held, held);
+        h.m.drop_if_unwanted(false, &mut h.f);
+        h.assert_absent();
+        let expected: &[Call] = if held > 0 {
+            &[Call::Free, Call::Release(BYTES)]
+        } else {
+            &[]
+        };
+        assert_eq!(h.f.log, expected, "tắt cờ từ {state:?}");
     }
 }
 
@@ -927,6 +952,14 @@ impl Oracle {
         !self.lost && (self.enabled || matches!(self.since, Some(n) if n <= K_SCENE))
     }
 
+    /// Sự kiện đầu lần thử không cần cỡ (lần thử có thể trả sớm): cờ, bỏ `R` nếu không còn được muốn.
+    fn attempt_events(&mut self, enabled: bool, log: &mut Vec<Call>) {
+        self.enabled = enabled;
+        if !self.wanted() {
+            self.drop_r(log);
+        }
+    }
+
     fn begin(&mut self, enabled: bool, b: bool, size: (u32, u32), log: &mut Vec<Call>) {
         self.enabled = enabled;
         self.b = b;
@@ -1084,6 +1117,8 @@ struct Coverage {
     /// Số lần phát `DeviceLost` (kể cả phát lại), và số khung chạy sau khi mất device.
     device_lost: u64,
     lost_frames: u64,
+    /// Số lần thử trả sớm (chỉ sự kiện đầu lần thử, không khung).
+    early: u64,
 }
 
 impl Coverage {
@@ -1117,6 +1152,7 @@ impl Coverage {
         self.live_checks += o.live_checks;
         self.device_lost += o.device_lost;
         self.lost_frames += o.lost_frames;
+        self.early += o.early;
     }
 }
 
@@ -1201,6 +1237,27 @@ fn run_seed(seed: u64, reserve_first: bool) -> Result<Coverage, String> {
             if !reserve_first && f.log != expected_log {
                 return Err(ctx(&format!(
                     "{event:?}: lời gọi {:?} ≠ {expected_log:?}",
+                    f.log
+                )));
+            }
+        } else if lose.pct(5) {
+            // Lần thử trả sớm (thiếu `TextSystem`, kích thước sai, thiếu ngân sách): chỉ sự kiện đầu lần thử
+            // (`Retained::frame_events`), không khung; rồi cuối lần thử.
+            if rng.pct(30) {
+                enabled = !enabled;
+            }
+            f.arm(Grant::YES);
+            m.budget_key(key);
+            o.budget_key(key);
+            m.drop_if_unwanted(enabled, &mut f);
+            o.attempt_events(enabled, &mut expected_log);
+            let scope_error = rng.pct(7);
+            m.end_attempt(scope_error, &mut f);
+            o.end_attempt(scope_error, &mut expected_log);
+            cov.early += 1;
+            if !reserve_first && f.log != expected_log {
+                return Err(ctx(&format!(
+                    "lần thử trả sớm: lời gọi {:?} ≠ {expected_log:?}",
                     f.log
                 )));
             }
@@ -1405,6 +1462,7 @@ fn reference_model_matches_on_random_sequences() {
         ("kiểm sổ ≥ texture sống", cov.live_checks),
         ("mất device", cov.device_lost),
         ("khung sau khi mất device", cov.lost_frames),
+        ("lần thử trả sớm", cov.early),
     ] {
         assert!(n > 0, "nhánh {name} chưa được phủ");
     }

@@ -147,11 +147,15 @@ impl Retained {
         }
     }
 
-    /// Đầu khung cỡ `size`: mất device, hạn mức tụt, cờ tắt, đổi cỡ (QĐ-9.1). Trước khi dựng instance.
+    /// Sự kiện đầu lần thử không cần cỡ khung (QĐ-9.1): chốt lần vẽ đang chờ, `ResourceBudget` hiện tại
+    /// (`budget` = `(max_gpu, max_cpu)`; đổi ⇒ hết chờ sau lỗi cấp `R`), mất device, hạn mức tụt, cờ tắt.
+    /// Chỉ gọi qua `Gpu::scene_events`: điểm duy nhất, chạy ở đầu lần thử offscreen TRƯỚC mọi đường trả sớm
+    /// (lần thử lỗi vì thiếu `TextSystem`, kích thước sai, thiếu ngân sách vẫn thả `R`), và ở đầu mỗi lần vẽ
+    /// có `R` (lần vẽ lại sau atlas đầy). Gọi lại trong cùng lần thử không đổi gì thêm.
+    ///
     /// Mất device phát [`SceneEvent::DeviceLost`] một lần; máy chốt trạng thái đó nên `R` không được cấp lại
     /// trên device đã mất (khung đó lẫn mọi khung sau đi D `Disabled`; Codex ed3a-r4).
-    /// `budget`: `ResourceBudget` `(max_gpu, max_cpu)` của khung (đổi ⇒ hết chờ sau lỗi cấp `R`).
-    pub(crate) fn begin_frame(&mut self, size: (u32, u32), device_lost: bool, budget: (u64, u64)) {
+    pub(crate) fn frame_events(&mut self, device_lost: bool, budget: (u64, u64)) {
         self.settle_pending(false);
         self.machine.budget_key(budget);
         if device_lost && !self.machine.device_lost() {
@@ -163,13 +167,29 @@ impl Retained {
             memory: self.memory.as_ref(),
             texture: &mut self.texture,
         };
-        // E-D3 chưa có pass đọc cảnh (backdrop).
-        self.machine
-            .begin_frame(self.enabled, false, size, &mut ledger);
-        // Cờ tắt và `R` đã bỏ: hủy đăng ký (sổ chia lại hạn mức như khi chưa bật).
+        self.machine.drop_if_unwanted(self.enabled, &mut ledger);
+        self.unlink_if_unused();
+    }
+
+    /// Cờ tắt và `R` đã bỏ: hủy đăng ký (sổ chia lại hạn mức như khi chưa bật).
+    fn unlink_if_unused(&mut self) {
         if !self.enabled && self.machine.size().is_none() {
             self.memory = None;
         }
+    }
+
+    /// Đầu khung cỡ `size`, sau [`Retained::frame_events`] (`Gpu::scene_events`): cờ, đổi cỡ (QĐ-9.1).
+    /// Trước khi dựng instance.
+    pub(crate) fn begin_frame(&mut self, size: (u32, u32)) {
+        let mut ledger = LedgerOnly {
+            outer: &mut NoBudget,
+            memory: self.memory.as_ref(),
+            texture: &mut self.texture,
+        };
+        // E-D3 chưa có pass đọc cảnh (backdrop).
+        self.machine
+            .begin_frame(self.enabled, false, size, &mut ledger);
+        self.unlink_if_unused();
     }
 
     /// Chọn đường (QĐ-9.2) và tạo texture nếu vừa cấp `R`. `budget` là trần cứng và phép đuổi của bộ vẽ.

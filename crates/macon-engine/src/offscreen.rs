@@ -365,6 +365,17 @@ impl OffscreenRenderer {
         // Quyết MỘT lần, trước mọi bước có thể thả `R`: cờ tắt và `R` vắng ⇒ `R` không thể xuất hiện trong
         // lần thử, lần thử không chạm máy trạng thái (như trước E-D3).
         let through_scene = self.gpu.retained.enabled() || self.gpu.holds_scene();
+        // Sự kiện đầu lần thử của `R` (mất device, hạn mức tụt, ngân sách, cờ tắt) qua điểm duy nhất
+        // `Gpu::scene_events`, TRƯỚC mọi đường trả sớm của `render_locked` (thiếu `TextSystem`, kích thước sai,
+        // thiếu ngân sách): lần thử lỗi vẫn thả `R` và trả sổ (Codex ed3a-r4 #2). Cờ tắt và `R` vắng: không gọi.
+        #[cfg(test)]
+        let events = through_scene
+            && !crate::gpu::retained_mutated(crate::gpu::Mutation::NoEventsBeforeEarlyReturn);
+        #[cfg(not(test))]
+        let events = through_scene;
+        if events {
+            self.gpu.scene_events();
+        }
         let result = self.render_locked(list, size, scale_factor, clear, text, through_scene);
         // Trong scope: phần resolve timestamp còn treo (lần thử lỗi trước khi đọc ảnh) cũng được bắt lỗi.
         let mut work = self.gpu.end_attempt();
@@ -606,8 +617,8 @@ impl OffscreenRenderer {
             texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        // Cờ vừa tắt mà còn `R`: khung vẫn đi qua máy trạng thái một lần để bỏ `R` (đường D), kể cả khi `R`
-        // vừa bị thả ở thang trên (máy trạng thái hủy đăng ký cache ở đầu khung).
+        // Cờ vừa tắt mà còn `R` lúc bắt đầu lần thử: `Gpu::scene_events` (đầu lần thử) đã bỏ `R` và hủy đăng ký
+        // cache; khung vẫn đi qua máy trạng thái một lần (đường D `Disabled`).
         let output = through_scene.then_some(&texture);
         let mut needs_redraw = self.gpu.draw_frame(
             &view,

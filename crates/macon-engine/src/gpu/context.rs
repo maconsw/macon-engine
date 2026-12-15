@@ -239,6 +239,20 @@ impl Gpu {
         Admit::new(&self.acct, &mut self.retained, held, used_here).admit(item, demand)
     }
 
+    /// Sự kiện đầu lần thử của `R` (mất device, `ResourceBudget` hiện tại, hạn mức tụt, cờ tắt; ADR 0017
+    /// QĐ-9.1): ĐIỂM DUY NHẤT xử lý chúng (`Retained::frame_events`). Offscreen gọi ở đầu lần thử
+    /// (`OffscreenRenderer::render_attempt`), TRƯỚC mọi đường trả sớm của `render_locked`; `draw_frame` gọi
+    /// lại ở đầu mỗi lần vẽ có `R` (lần vẽ lại sau atlas đầy là một khung riêng của máy trạng thái). Codex
+    /// ed3a-r4 #2.
+    pub(crate) fn scene_events(&mut self) {
+        let lost = self.textures.device_lost();
+        let budget = (
+            self.acct.budget.max_gpu_bytes,
+            self.acct.budget.max_cpu_bytes,
+        );
+        self.retained.frame_events(lost, budget);
+    }
+
     /// `R` có đang giữ không: lần đọc `R` để quyết định (đếm ở `admit::probe` khi test). Bộ vẽ đọc nhiều
     /// nhất một lần mỗi khung khi cờ tắt (đầu lần thử offscreen), không đọc trong vòng dựng.
     pub(crate) fn holds_scene(&self) -> bool {

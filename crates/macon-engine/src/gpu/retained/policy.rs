@@ -313,6 +313,14 @@ impl SceneMachine {
             && (self.enabled || self.since_scene_read.is_some_and(|n| n <= K_SCENE))
     }
 
+    /// Sự kiện đầu lần thử không cần cỡ khung (`Retained::frame_events`): đặt cờ và bỏ `R` nếu nó không còn
+    /// được muốn (cờ tắt, device mất). Không đếm khung đọc cảnh và không xét đổi cỡ: lần thử có thể trả lỗi
+    /// trước khi vẽ (vd. kích thước sai), khi đó nó không phải một khung của máy.
+    pub(crate) fn drop_if_unwanted(&mut self, enabled: bool, budget: &mut impl SceneBudget) {
+        self.enabled = enabled;
+        self.drop_unwanted(budget);
+    }
+
     /// Bỏ `R` nếu nó không còn được muốn.
     fn drop_unwanted(&mut self, budget: &mut impl SceneBudget) {
         #[cfg(test)]
@@ -649,6 +657,9 @@ pub(crate) enum Mutation {
     AdmitEachPrimitive,
     /// Sau mất device, bộ chọn vẫn cấp lại `R` (bỏ qua chốt "device mất"; Codex ed3a-r4 #1).
     ReallocateAfterDeviceLost,
+    /// `OffscreenRenderer::render_attempt` không xử lý sự kiện đầu lần thử (`Gpu::scene_events`) trước các
+    /// đường trả sớm; chỉ `draw_frame` xử lý (Codex ed3a-r4 #2).
+    NoEventsBeforeEarlyReturn,
 }
 
 #[cfg(test)]

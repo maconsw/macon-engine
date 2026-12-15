@@ -62,7 +62,9 @@ pub(crate) use lock::{set_destroy_hook, set_lock_hook, test_gpu, test_watchdog};
 #[cfg(test)]
 pub(crate) use recovery::{MAX_FRAME_RETRIES, recovery_after};
 #[cfg(test)]
-pub(crate) use retained::policy::{MUTATION, Mutation, RETRY_AFTER_FRAMES};
+pub(crate) use retained::policy::{
+    MUTATION, Mutation, RETRY_AFTER_FRAMES, mutated as retained_mutated,
+};
 #[cfg(test)]
 pub(crate) use retained::{SCENE_TARGET_NAME, drop_log as scene_drop_log, set_reserve_first};
 pub(crate) use surface::Renderer;

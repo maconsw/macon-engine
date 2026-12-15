@@ -179,12 +179,10 @@ impl Gpu {
         let atlas_reset = self.text.reset_if_overflowed();
         let retained = output.is_some();
         if retained {
-            let lost = self.textures.device_lost();
-            let budget = (
-                self.acct.budget.max_gpu_bytes,
-                self.acct.budget.max_cpu_bytes,
-            );
-            self.retained.begin_frame(physical, lost, budget);
+            // Sự kiện đầu khung qua điểm duy nhất (`scene_events`; lần thử offscreen đã gọi trước các đường trả
+            // sớm, gọi lại ở đây chỉ bắt sự kiện xảy ra sau đó), rồi cờ và đổi cỡ.
+            self.scene_events();
+            self.retained.begin_frame(physical);
         }
         // Mức `Off`: không ghi và không tính gì cho damage (kể cả biên quad, xem `record_leaf`).
         let tracking = self.attempt_level.counts();
