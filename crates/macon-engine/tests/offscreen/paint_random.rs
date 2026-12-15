@@ -18,7 +18,10 @@
 //! gradient đều bị loại hay ngoài `|t| <= 9` thì bị bỏ và sinh lại từ cùng luồng seed (tất định), trước khi
 //! vẽ; 2.000 là số ca CÓ mẫu, kiểm theo từng ca. Stop thực tế của mỗi gradient được kiểm lại theo miền.
 //!
-//! Lỗi in seed, scale, chỉ số ca, các hình của ca và tối đa 8 pixel lệch đầu tiên.
+//! Chẩn đoán: mỗi pixel được so thuộc một vùng (nội thất, nối viền-nền, mép ngoài, gần điểm gián đoạn; xem
+//! `zone_of`). Mỗi scale in một dòng `MEASURED` phân bố độ lệch theo vùng. Khi lệch, test vẫn so hết 4
+//! scale rồi mới đỏ, và in MỌI pixel lệch (vùng, độ lệch từng kênh, độ phủ thô chưa kẹp và khoảng cách tới
+//! điểm gián đoạn của từng hình chạm pixel) cùng các hình của mọi ca lệch. Điều kiện đỏ/xanh không đổi.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -31,7 +34,8 @@ use macon_engine::graphics::gradient::{
 use macon_engine::offscreen::Image;
 
 use super::{
-    BACKGROUND, SCALES, TOLERANCE, counting_renderer, linear_to_srgb8, premultiplied, shape_color,
+    BACKGROUND, SCALES, TOLERANCE, counting_renderer, linear_to_srgb8, premultiplied,
+    rounded_box_distance, shape_color,
 };
 use crate::common;
 
@@ -407,6 +411,160 @@ fn verdict(case: &Case, scale: f32, px: [f32; 2]) -> Verdict {
     Verdict::Compare(painted)
 }
 
+// ---------------------------------------------------------------- chẩn đoán theo vùng
+
+/// Tên vùng của pixel, theo thứ tự ưu tiên tăng dần (`zone_of` lấy vùng có chỉ số lớn nhất).
+const ZONES: [&str; 4] = ["nội thất", "nối viền-nền", "mép ngoài", "gần gián đoạn"];
+/// Độ phủ thô (chưa kẹp) cách khoảng `[0, 1]` dưới mức này vẫn tính là phủ phân số: đỉnh lệch cỡ 1/256 px
+/// giữa hai adapter đủ đẩy một pixel qua điểm gãy của `clamp`.
+const EDGE_SLACK: f32 = 0.01;
+/// Pixel cách điểm gián đoạn dưới mức này (pixel vật lý, đo dọc gradient) là "gần gián đoạn".
+const NEAR_STOP_PX: f64 = 1.0;
+/// Cột phân bố độ lệch: `0..=8` và `>= 9`.
+const HIST: usize = 10;
+
+/// Độ phủ thô (chưa kẹp, như `shape_color` trước `clamp`) của một hình tại một pixel.
+struct Edges {
+    /// `0,5 - outer`: phủ ngoài.
+    outer: f32,
+    /// `0,5 - (outer + border_width)`: phủ trong (chỉ hình có viền).
+    inner: Option<f32>,
+    /// Khoảng cách tới điểm gián đoạn gần nhất (pixel vật lý dọc gradient), nếu có điểm gián đoạn.
+    gap: Option<f64>,
+}
+
+/// Độ dài (dp) ứng với `t` tăng 1: `|∇t| = 1 / length`.
+fn t_length(paint: &Paint) -> f64 {
+    match paint {
+        Paint::Linear(g) => {
+            f64::from(g.end().x - g.start().x).hypot(f64::from(g.end().y - g.start().y))
+        }
+        Paint::Radial(g) => f64::from(g.radius()),
+        _ => unreachable!("chỉ gradient"),
+    }
+}
+
+fn edges(shape: &RectPrimitive, scale: f32, px: [f32; 2]) -> Edges {
+    let r = shape.rect;
+    let (w, h) = (r.size.width * scale, r.size.height * scale);
+    let local = [
+        px[0] - (r.origin.x * scale + w * 0.5),
+        px[1] - (r.origin.y * scale + h * 0.5),
+    ];
+    let outer = rounded_box_distance(
+        local,
+        [w * 0.5, h * 0.5],
+        shape.effective_corner_radius() * scale,
+    );
+    let inner = shape
+        .border
+        .map(|_| 0.5 - (outer + shape.effective_border_width() * scale));
+    let gap = shape.paint.as_deref().and_then(|paint| {
+        let dp = [
+            f64::from(px[0]) / f64::from(scale),
+            f64::from(px[1]) / f64::from(scale),
+        ];
+        let t = exact_t(paint, dp);
+        let gap = distance_to_discontinuity(t, paint) * t_length(paint) * f64::from(scale);
+        gap.is_finite().then_some(gap)
+    });
+    Edges {
+        outer: 0.5 - outer,
+        inner,
+        gap,
+    }
+}
+
+fn fractional(raw: f32) -> bool {
+    raw > -EDGE_SLACK && raw < 1.0 + EDGE_SLACK
+}
+
+/// Vùng (chỉ số trong `ZONES`) của pixel: gần gián đoạn nếu một hình gradient phủ pixel và cách điểm gián
+/// đoạn < `NEAR_STOP_PX`; mép ngoài nếu phủ ngoài của một hình là phân số; nối viền-nền nếu một hình có viền
+/// phủ pixel và phủ trong là phân số; còn lại nội thất. "Phân số" và "phủ" tính cả `EDGE_SLACK`.
+fn zone_of(case: &Case, scale: f32, px: [f32; 2]) -> usize {
+    let mut zone = 0;
+    for shape in case.shapes.iter().filter(|s| touches(s, scale, px)) {
+        let e = edges(shape, scale, px);
+        let covered = e.outer > -EDGE_SLACK;
+        if covered && e.gap.is_some_and(|gap| gap < NEAR_STOP_PX) {
+            zone = zone.max(3);
+        }
+        if fractional(e.outer) {
+            zone = zone.max(2);
+        }
+        if covered && e.inner.is_some_and(fractional) {
+            zone = zone.max(1);
+        }
+    }
+    zone
+}
+
+/// Độ phủ thô của từng hình chạm pixel (hình trên cùng trước; `h1` là hình vẽ đầu).
+fn zone_detail(case: &Case, scale: f32, px: [f32; 2]) -> String {
+    let mut parts = Vec::new();
+    for (i, shape) in case.shapes.iter().enumerate().rev() {
+        if !touches(shape, scale, px) {
+            continue;
+        }
+        let e = edges(shape, scale, px);
+        let mut text = format!("h{} phủ ngoài {:.4}", i + 1, e.outer);
+        if let Some(inner) = e.inner {
+            text += &format!(" phủ trong {inner:.4}");
+        }
+        if let Some(gap) = e.gap {
+            text += &format!(" cách gián đoạn {gap:.3} px");
+        }
+        parts.push(text);
+    }
+    parts.join("; ")
+}
+
+/// Phân bố độ lệch (max các kênh) theo vùng của một scale.
+#[derive(Default)]
+struct ZoneStats {
+    hist: [[u64; HIST]; 4],
+    max: [u8; 4],
+    /// Pixel đầu tiên đạt `max` của vùng.
+    worst: [String; 4],
+}
+
+impl ZoneStats {
+    fn add(&mut self, zone: usize, diff: u8, describe: impl FnOnce() -> String) {
+        self.hist[zone][usize::from(diff).min(HIST - 1)] += 1;
+        if diff > self.max[zone] || self.worst[zone].is_empty() {
+            self.max[zone] = self.max[zone].max(diff);
+            self.worst[zone] = describe();
+        }
+    }
+
+    fn summary(&self) -> String {
+        let mut parts = Vec::new();
+        for (zone, name) in ZONES.iter().enumerate() {
+            let count: u64 = self.hist[zone].iter().sum();
+            let hist: Vec<String> = self.hist[zone]
+                .iter()
+                .enumerate()
+                .filter(|&(_, &n)| n > 0)
+                .map(|(d, n)| {
+                    if d == HIST - 1 {
+                        format!(">={d}:{n}")
+                    } else {
+                        format!("{d}:{n}")
+                    }
+                })
+                .collect();
+            parts.push(format!(
+                "[{name}] {count} px, lệch tối đa {}/255, phân bố {{{}}}, tệ nhất: {}",
+                self.max[zone],
+                hist.join(" "),
+                self.worst[zone]
+            ));
+        }
+        parts.join(" | ")
+    }
+}
+
 /// Màu tham chiếu (byte của đích `Rgba8UnormSrgb`, nền đặc nên alpha 255) của ca tại tâm pixel `px`.
 fn expected(case: &Case, scale: f32, px: [f32; 2]) -> [u8; 4] {
     let mut dst = premultiplied(BACKGROUND);
@@ -478,16 +636,16 @@ fn sampled_case(rng: &mut Rng, index: usize, scale: f32, name: &str) -> (Case, u
     );
 }
 
-/// So mọi pixel của ca `case` (ô ở `(x0, y0)` px của lớp, lớp đặt ở `layer_y` px trên ảnh). Trả mô tả
-/// tối đa `room` pixel lệch. Ca không có pixel chạm gradient nào được so là lỗi (in seed, scale, chỉ số
-/// ca): `sampled_case` đã loại các ca đó trước khi vẽ.
+/// So mọi pixel của ca `case` (ô ở `(x0, y0)` px của lớp, lớp đặt ở `layer_y` px trên ảnh), ghi độ lệch
+/// vào `zones` theo vùng. Trả mô tả MỌI pixel lệch quá `TOLERANCE`. Ca không có pixel chạm gradient nào
+/// được so là lỗi (in seed, scale, chỉ số ca): `sampled_case` đã loại các ca đó trước khi vẽ.
 fn check_case(
     image: &Image,
     case: &Case,
     (scale, name): (f32, &str),
     layer_y: u32,
     tally: &mut Tally,
-    room: usize,
+    zones: &mut ZoneStats,
 ) -> Vec<String> {
     let (x0, y0, side) = tile_pixels(case.index, scale);
     let mut bad = Vec::new();
@@ -510,19 +668,22 @@ fn check_case(
             samples += u64::from(painted);
             let want = expected(case, scale, px);
             let got = image.pixel(x, y + layer_y);
-            let diff = got
-                .iter()
-                .zip(want)
-                .map(|(a, b)| a.abs_diff(b))
-                .max()
-                .unwrap_or(0);
+            let diffs: [u8; 4] = std::array::from_fn(|i| got[i].abs_diff(want[i]));
+            let diff = diffs.into_iter().max().unwrap_or(0);
             tally.worst = tally.worst.max(diff);
-            if diff > TOLERANCE && bad.len() < room {
-                bad.push(format!(
-                    "ca {} ({x},{}) gpu {got:?} ref {want:?}",
+            let zone = zone_of(case, scale, px);
+            let describe = || {
+                format!(
+                    "ca {} ({x},{}) gpu {got:?} ref {want:?} lệch {diffs:?} [{}] {}",
                     case.index,
-                    y + layer_y
-                ));
+                    y + layer_y,
+                    ZONES[zone],
+                    zone_detail(case, scale, px)
+                )
+            };
+            zones.add(zone, diff, describe);
+            if diff > TOLERANCE {
+                bad.push(describe());
             }
         }
     }
@@ -551,6 +712,7 @@ fn random_gradient_rects_match_the_cpu_reference() {
     let mut tally = Tally::default();
     let (mut shapes, mut shared, mut translucent, mut far) = (0usize, 0usize, 0usize, 0usize);
     let mut regenerated = 0usize;
+    let mut failed = Vec::new();
     for (scale, name) in SCALES {
         let cases: Vec<Case> = (0..CASES_PER_SCALE)
             .map(|i| {
@@ -602,29 +764,46 @@ fn random_gradient_rects_match_the_cpu_reference() {
 
         let layer_y = (viewport.origin.y * scale).round() as u32;
         let mut bad = Vec::new();
-        let mut first_bad_case = None;
+        let mut bad_cases = Vec::new();
+        let mut zones = ZoneStats::default();
         for case in &cases {
             let y = if tile_of(case.index).1 { layer_y } else { 0 };
-            let found = check_case(
-                &image,
-                case,
-                (scale, name),
-                y,
-                &mut tally,
-                8 - bad.len().min(8),
-            );
-            if !found.is_empty() && first_bad_case.is_none() {
-                first_bad_case = Some(case);
+            let found = check_case(&image, case, (scale, name), y, &mut tally, &mut zones);
+            if !found.is_empty() {
+                bad_cases.push(case);
             }
             bad.extend(found);
         }
-        if let Some(case) = first_bad_case {
-            panic!(
-                "seed {SEED:#x} scale {name}: pixel lệch quá {TOLERANCE}/255: {bad:?}; ca đầu tiên lệch: \
-                 {case:#?}"
+        eprintln!(
+            "MEASURED random gradients scale {name} theo vùng: {}",
+            zones.summary()
+        );
+        if !bad.is_empty() {
+            // Mỗi pixel một dòng, rồi các hình của mọi ca lệch: đủ để phân loại chỉ từ log CI.
+            eprintln!(
+                "LỆCH seed {SEED:#x} scale {name}: {} pixel lệch quá {TOLERANCE}/255 trong {} ca",
+                bad.len(),
+                bad_cases.len()
             );
+            for line in &bad {
+                eprintln!("LỆCH scale {name}: {line}");
+            }
+            for case in &bad_cases {
+                eprintln!("LỆCH scale {name} ca {}: {case:?}", case.index);
+            }
+            failed.push(format!(
+                "scale {name}: {} pixel trong {} ca",
+                bad.len(),
+                bad_cases.len()
+            ));
         }
     }
+    // So hết 4 scale rồi mới đỏ (điều kiện đỏ không đổi: một pixel lệch quá dung sai là đỏ).
+    assert!(
+        failed.is_empty(),
+        "seed {SEED:#x}: pixel lệch quá {TOLERANCE}/255: {}; xem các dòng LỆCH và MEASURED ở trên",
+        failed.join(", ")
+    );
     let total = tally.compared + tally.excluded;
     eprintln!(
         "MEASURED random gradients: seed {SEED:#x}, {} ca hợp lệ (mỗi ca >= 1 pixel chạm gradient được so, ít \
