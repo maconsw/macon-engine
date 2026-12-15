@@ -258,6 +258,10 @@ pub struct FrameStats {
     /// Số hiệu ứng vẽ bằng phương án lùi trong lần thử (cùng nghĩa với `Diagnostics::effects_skipped`,
     /// tính hiệu trong lần thử; lần thử vẽ lại sau khi atlas glyph đầy chỉ đếm lần vẽ sau).
     pub effects_skipped: u64,
+    /// Số bóng giải tích (`RectPrimitive::shadow`, `inner_shadow`; ngoài + trong) đã vẽ trong lần thử. Bóng bị
+    /// bỏ (alpha 0, hình bóng rỗng, bóng sắc không lệch; quad nằm ngoài clip) hay đi phương án lùi vì ngân
+    /// sách (`effects_skipped`) không tính. Lần thử vẽ lại sau khi atlas glyph đầy chỉ đếm lần vẽ sau.
+    pub shadows: u32,
     /// Số lần shaping chữ thật trong lần thử (gồm `Context::measure_text` của app trong
     /// `RedrawRequested` và đường vẽ; bố cục lấy từ bộ nhớ đệm không tính).
     pub shapes: u64,
@@ -339,6 +343,8 @@ pub(crate) struct FrameWork {
     pub(crate) bytes_uploaded: u64,
     pub(crate) buffers_created: u64,
     pub(crate) effects_skipped: u64,
+    /// Bóng đã vẽ trong lần vẽ cuối của lần thử (đặt lại ở đầu mỗi lần vẽ, `Gpu::draw_frame`).
+    pub(crate) shadows: u32,
     pub(crate) encode_ns: Option<u64>,
     pub(crate) upload_ns: Option<u64>,
     pub(crate) acquire_ns: Option<u64>,
@@ -524,6 +530,7 @@ impl FrameProfiler {
             bytes_uploaded: pick(work.bytes_uploaded),
             buffers_created: pick(work.buffers_created),
             effects_skipped: pick(work.effects_skipped),
+            shadows: if counted { work.shadows } else { 0 },
             shapes: pick(text.shapes.saturating_sub(attempt.text.shapes)),
             layout_cache_hits: pick(text.hits.saturating_sub(attempt.text.hits)),
             frame_ns: attempt
