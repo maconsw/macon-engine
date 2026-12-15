@@ -898,22 +898,28 @@ fn each_layer_with_gradients_gets_its_own_paint_buffer() {
 
 // ---------------------------------------------------------------- phương án lùi
 
+/// Hình 2 × 2 dp ở hàng dưới của lưới, gradient `count` stop với bảng stop riêng (không dedupe).
+fn filler_shape(i: usize, count: usize) -> RectPrimitive {
+    let last = (count - 1) as f32;
+    let stops = (0..count)
+        .map(|s| {
+            stop(
+                s as f32 / last,
+                Color::rgb((i % 3) as f32 / 2.0, 0.5, s as f32 / last),
+            )
+        })
+        .collect();
+    RectPrimitive::new(Rect::new(pt(0.0, 40.0), Size::new(2.0, 2.0)), RED).with_paint(linear(
+        pt(0.0, 0.0),
+        pt(4.0, 0.0),
+        stops,
+        Spread::Reflect,
+    ))
+}
+
 /// 2.048 gradient 32 stop, mỗi gradient một bảng stop riêng: đúng 65.536 stop, bằng trần của khung.
 fn at_cap_shapes() -> Vec<RectPrimitive> {
-    (0..2_048)
-        .map(|i| {
-            let stops = (0..32)
-                .map(|s| {
-                    stop(
-                        s as f32 / 31.0,
-                        Color::rgb((i % 3) as f32 / 2.0, 0.5, s as f32 / 31.0),
-                    )
-                })
-                .collect();
-            RectPrimitive::new(Rect::new(pt(0.0, 40.0), Size::new(2.0, 2.0)), RED)
-                .with_paint(linear(pt(0.0, 0.0), pt(4.0, 0.0), stops, Spread::Reflect))
-        })
-        .collect()
+    (0..2_048).map(|i| filler_shape(i, 32)).collect()
 }
 
 /// X4 (a): tổng stop của khung đúng bằng trần ⇒ mọi gradient được vẽ; ba gradient thêm sau đó vượt trần
@@ -951,6 +957,48 @@ fn gradients_over_the_frame_stop_cap_fall_back_to_fill() {
         .render(&list_of(&fallback), GRID, 1.0, BACKGROUND, None)
         .expect("render");
     assert_eq!(image.max_channel_diff(&expected), Some(0));
+}
+
+/// Trần stop đúng từng stop qua API công khai, với gradient nhỏ nhất (2 stop) đứng cuối khung:
+/// 2.047 × 32 + 30 + 2 = 65.536 (đúng trần) ⇒ vẽ hết; 2.047 × 32 + 31 + 2 = 65.537 (trần + 1) ⇒ đúng gradient
+/// 2 stop cuối lùi về `fill` (`effects_skipped` = 1, ảnh bằng ảnh của cùng list mà hình đó không có
+/// gradient). Bắt trần lệch một ở cả hai phía (65.535 và 65.537) bằng bộ đếm và ảnh.
+#[test]
+fn frame_stop_cap_is_exact_for_a_two_stop_gradient() {
+    let _watchdog = common::watchdog!(300);
+    let Some(mut r) = counting_renderer() else {
+        return;
+    };
+    let last = cell_shapes(&golden_cells()[..1]);
+    let solid = without_paint(&last);
+    // 2.047 gradient 32 stop, một gradient `tail` stop, rồi `end`.
+    let frame = |tail: usize, end: &[RectPrimitive]| {
+        let mut shapes: Vec<RectPrimitive> = (0..2_047).map(|i| filler_shape(i, 32)).collect();
+        shapes.push(filler_shape(2_047, tail));
+        shapes.extend(end.iter().cloned());
+        list_of(&shapes)
+    };
+    let mut draw = |list: &DisplayList| {
+        let image = r
+            .render(list, GRID, 1.0, BACKGROUND, None)
+            .expect("lùi không phải lỗi");
+        (image, r.last_frame_stats().effects_skipped)
+    };
+    let (at_cap, skipped) = draw(&frame(30, &last));
+    assert_eq!(skipped, 0, "65.534 + 2 = trần: vẽ hết");
+    let (at_cap_solid, _) = draw(&frame(30, &solid));
+    assert_ne!(
+        at_cap.max_channel_diff(&at_cap_solid),
+        Some(0),
+        "đúng trần: gradient 2 stop được vẽ"
+    );
+    let (over, skipped) = draw(&frame(31, &last));
+    assert_eq!(
+        skipped, 1,
+        "65.535 + 2 = trần + 1: gradient 2 stop cuối lùi"
+    );
+    let (expected, _) = draw(&frame(31, &solid));
+    assert_eq!(over.max_channel_diff(&expected), Some(0));
 }
 
 /// X4 (b): ngân sách CPU vừa quad (64 B) nhưng không vừa quad + dữ liệu gradient ⇒ tô `fill`, `render`
