@@ -1,6 +1,6 @@
 //! Công cụ profiler khung (ADR 0017 R0-PROFILE): in bảng p50/p95/p99 từ chuỗi `FrameStats` và đo chi phí.
 //!
-//! Ba chế độ (đối số đầu):
+//! Bốn chế độ (đối số đầu):
 //!
 //! - `overhead` (mặc định): lưới terminal R×C (mặc định 60×200 = 12.000 ô, tải của `term_grid_bench`) vẽ
 //!   bằng MỘT `OffscreenRenderer`, đổi mức đo `Off`/`Counters`/`Timings`/`GpuTimings` xen kẽ theo khối để
@@ -13,8 +13,16 @@
 //!   in cuối bảng).
 //! - `window`: mở cửa sổ thật, vẽ liên tục lưới terminal trong `--seconds` giây ở mức `--level`, gom
 //!   `Context::frame_stats` mỗi sự kiện rồi in `FrameReport`. Cần màn hình; không chạy trên CI.
+//! - `gradient` (WP-GRAD mục 5): mức `GpuTimings`, mỗi cảnh 5 khung khởi động rồi 200 khung đo, in p50/p95/p99
+//!   thời gian GPU (timestamp) và CPU (`encode_ns + upload_ns`), số lượt vẽ, byte instance và số khung đo có
+//!   lùi (`effects_skipped > 0`). Mẫu GPU về trễ nên được ghép với khung nguồn theo `GpuSample::attempt_id`:
+//!   chỉ lấy mẫu của 200 khung đo (mẫu của khung khởi động bị loại), rồi vẽ thêm vài khung không đo để thu
+//!   mẫu trễ của khung đo cuối. Cảnh: một hình toàn màn hình (màu đặc, gradient tuyến tính 2 và 8 stop,
+//!   xuyên tâm 8 stop) và 1.000 hình (lưới 40 × 25; toàn màu đặc, toàn gradient 8 stop mỗi hình một bảng
+//!   stop, bàn cờ màu đặc/gradient: cái giá của pipeline riêng là lượt vẽ bị gãy), ở 1920 × 1080 và
+//!   2560 × 1440. Số trên adapter phần mềm (llvmpipe/lavapipe, WARP) không phải số ms của GPU thật.
 //!
-//! `cargo run --release --example frame_report -- [overhead|copy|window] [--rows 60] [--cols 200]
+//! `cargo run --release --example frame_report -- [overhead|copy|window|gradient] [--rows 60] [--cols 200]
 //! [--frames 60] [--rounds 8] [--software] [--seconds 10] [--level off|counters|timings|gpu]`
 //!
 //! Số đo là của máy chạy, bị nhiễu bởi tải nền; chạy lại vài lần. Không dùng thời gian làm cổng CI.
@@ -29,11 +37,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use macon_engine::Error;
-use macon_engine::display_list::{DisplayList, TextPrimitive};
-use macon_engine::geometry::{Color, Point, Size};
+use macon_engine::display_list::{DisplayList, RectPrimitive, TextPrimitive};
+use macon_engine::geometry::{Color, Point, Rect, Size};
+use macon_engine::graphics::gradient::{
+    GradientStop, LinearGradient, Paint, RadialGradient, Spread,
+};
 use macon_engine::offscreen::{OffscreenConfig, OffscreenRenderer};
 use macon_engine::platform::{self, App, Context, PlatformEvent, RedrawMode, WindowConfig};
-use macon_engine::profile::{FrameReport, FrameStats, Percentiles, ProfileLevel};
+use macon_engine::profile::{FrameReport, FrameStats, GpuSample, Percentiles, ProfileLevel};
 use macon_engine::scheduler::TimerId;
 use macon_engine::text::{FontFamily, TextStyle, TextSystem};
 use workload::{Mode, Scenario, frame_lines, pieces};
@@ -598,6 +609,230 @@ fn run_copy(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
+// --- gradient: số đo gradient (WP-GRAD mục 5) ----------------------------------------------
+
+/// Khung khởi động (pipeline gradient tạo lười ở khung đầu có gradient) và khung đo mỗi cảnh.
+const GRADIENT_WARMUP: usize = 5;
+const GRADIENT_FRAMES: usize = 200;
+/// Số khung không đo tối đa vẽ thêm sau 200 khung đo để thu mẫu GPU về trễ.
+const GRADIENT_DRAIN: usize = 8;
+/// Lưới của cảnh 1.000 hình.
+const GRID_COLS: usize = 40;
+const GRID_ROWS: usize = 25;
+
+/// 8 stop, màu theo `seed` (mỗi lời gọi một bảng stop riêng).
+fn eight_stops(seed: usize) -> Vec<GradientStop> {
+    (0..8)
+        .map(|i| {
+            let f = i as f32 / 7.0;
+            let g = ((seed * 37 + i * 11) % 17) as f32 / 16.0;
+            GradientStop::new(f, Color::new(f, g, 1.0 - f, 1.0))
+        })
+        .collect()
+}
+
+fn linear(
+    from: Point,
+    to: Point,
+    stops: Vec<GradientStop>,
+    spread: Spread,
+) -> Result<Paint, String> {
+    LinearGradient::new(from, to, stops, spread)
+        .map(Paint::Linear)
+        .map_err(|e| e.to_string())
+}
+
+/// Một hình phủ cả đích `size`: `solid`, `linear2`, `linear8` hay `radial8`.
+fn full_screen(size: Size, kind: &str) -> Result<DisplayList, String> {
+    let shape = RectPrimitive::new(
+        Rect::new(Point::new(0.0, 0.0), size),
+        Color::rgb(0.2, 0.3, 0.4),
+    );
+    let corner = Point::new(size.width, size.height);
+    let shape = match kind {
+        "solid" => shape,
+        "linear2" => shape.with_paint(linear(
+            Point::new(0.0, 0.0),
+            corner,
+            vec![
+                GradientStop::new(0.0, Color::rgb(1.0, 0.0, 0.0)),
+                GradientStop::new(1.0, Color::rgb(0.0, 0.0, 1.0)),
+            ],
+            Spread::Clamp,
+        )?),
+        "linear8" => shape.with_paint(linear(
+            Point::new(0.0, 0.0),
+            Point::new(size.width * 0.4, size.height * 0.4),
+            eight_stops(0),
+            Spread::Reflect,
+        )?),
+        _ => shape.with_paint(Paint::Radial(
+            RadialGradient::new(
+                Point::new(size.width * 0.5, size.height * 0.5),
+                size.height * 0.3,
+                eight_stops(1),
+                Spread::Repeat,
+            )
+            .map_err(|e| e.to_string())?,
+        )),
+    };
+    let mut list = DisplayList::new();
+    list.push_rect(shape);
+    Ok(list)
+}
+
+/// 1.000 hình (lưới 40 × 25 phủ đích, khe 2 dp, vẽ theo hàng): `solid` (toàn màu đặc), `gradient` (toàn
+/// gradient 8 stop, mỗi hình một bảng stop) hay `mixed` (bàn cờ theo `(cột + hàng) % 2`: trong một hàng hai
+/// hình liền nhau khác loại; số cột chẵn nên ô cuối hàng và ô đầu hàng kế CÙNG loại, 24 chỗ nối như vậy, nên
+/// thứ tự vẽ có 975 lần đổi loại, tức 976 lượt vẽ, chứ không phải 1.000).
+fn shape_grid(size: Size, pattern: &str) -> Result<DisplayList, String> {
+    let (w, h) = (
+        size.width / GRID_COLS as f32,
+        size.height / GRID_ROWS as f32,
+    );
+    let mut list = DisplayList::new();
+    for i in 0..GRID_COLS * GRID_ROWS {
+        let (col, row) = (i % GRID_COLS, i / GRID_COLS);
+        let origin = Point::new(col as f32 * w, row as f32 * h);
+        let shape = RectPrimitive::new(
+            Rect::new(origin, Size::new(w - 2.0, h - 2.0)),
+            Color::rgb(0.2, 0.3, 0.4),
+        );
+        let painted = match pattern {
+            "solid" => false,
+            "gradient" => true,
+            _ => (col + row) % 2 == 0,
+        };
+        list.push_rect(if painted {
+            shape.with_paint(linear(
+                origin,
+                Point::new(origin.x + w, origin.y + h),
+                eight_stops(i),
+                Spread::Clamp,
+            )?)
+        } else {
+            shape
+        });
+    }
+    Ok(list)
+}
+
+fn run_gradient(args: &Args) -> Result<(), String> {
+    let Some(mut r) = renderer(args.software, ProfileLevel::GpuTimings)? else {
+        return Ok(());
+    };
+    println!(
+        "## gradient: {GRADIENT_FRAMES} khung đo sau {GRADIENT_WARMUP} khung khởi động mỗi cảnh, mức \
+         GpuTimings, adapter {}\n",
+        r.adapter_name()
+    );
+    println!(
+        "| cảnh | đích | lượt vẽ | byte instance | khung lùi | GPU p50 ms | GPU p95 ms | GPU p99 ms | n | CPU p50 \
+         ms | CPU p95 ms | CPU p99 ms | n |"
+    );
+    println!("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+    let mut warnings = Vec::new();
+    let (mut warmup_excluded, mut drain_frames) = (0usize, 0usize);
+    for (w, h) in [(1920.0, 1080.0), (2560.0, 1440.0)] {
+        let size = Size::new(w, h);
+        let scenes = [
+            ("1 hình màu đặc", full_screen(size, "solid")?),
+            (
+                "1 gradient tuyến tính 2 stop",
+                full_screen(size, "linear2")?,
+            ),
+            (
+                "1 gradient tuyến tính 8 stop",
+                full_screen(size, "linear8")?,
+            ),
+            ("1 gradient xuyên tâm 8 stop", full_screen(size, "radial8")?),
+            ("1.000 hình màu đặc", shape_grid(size, "solid")?),
+            ("1.000 hình gradient 8 stop", shape_grid(size, "gradient")?),
+            (
+                "1.000 hình bàn cờ màu đặc/gradient",
+                shape_grid(size, "mixed")?,
+            ),
+        ];
+        for (name, list) in &scenes {
+            let mut samples: Vec<GpuSample> = Vec::new();
+            for _ in 0..GRADIENT_WARMUP {
+                r.render(list, size, 1.0, Color::BLACK, None)
+                    .map_err(|e| e.to_string())?;
+                samples.extend(r.last_frame_stats().gpu);
+            }
+            let mut cpu = Vec::new();
+            let mut first = None;
+            let mut last = FrameStats::default();
+            let mut fallback_frames = 0usize;
+            for _ in 0..GRADIENT_FRAMES {
+                r.render(list, size, 1.0, Color::BLACK, None)
+                    .map_err(|e| e.to_string())?;
+                last = r.last_frame_stats();
+                first.get_or_insert(last.frame_attempt_id);
+                fallback_frames += usize::from(last.effects_skipped > 0);
+                samples.extend(last.gpu);
+                cpu.extend(last.encode_ns.zip(last.upload_ns).map(|(e, u)| e + u));
+            }
+            // Cửa sổ đo: id lần thử của 200 khung đo (mỗi `render` một lần thử, id liên tiếp).
+            let window = first.unwrap_or(0)..=last.frame_attempt_id;
+            // Mẫu về trễ: vẽ thêm (không đo) tới khi có mẫu của khung đo cuối hoặc của lần thử sau nó (mẫu
+            // cuối đã về hoặc đã bị thay, `gpu_samples_dropped`), tối đa `GRADIENT_DRAIN` khung.
+            let mut drained = 0;
+            while drained < GRADIENT_DRAIN && !samples.iter().any(|s| s.attempt_id >= *window.end())
+            {
+                r.render(list, size, 1.0, Color::BLACK, None)
+                    .map_err(|e| e.to_string())?;
+                samples.extend(r.last_frame_stats().gpu);
+                drained += 1;
+            }
+            let gpu: Vec<u64> = samples
+                .iter()
+                .filter(|s| window.contains(&s.attempt_id))
+                .map(|s| s.ns)
+                .collect();
+            warmup_excluded += samples
+                .iter()
+                .filter(|s| s.attempt_id < *window.start())
+                .count();
+            drain_frames += drained;
+            if fallback_frames > 0 {
+                warnings.push(format!(
+                    "CẢNH BÁO: {name} {w}x{h}: {fallback_frames}/{GRADIENT_FRAMES} khung đo có lùi \
+                     (effects_skipped > 0)"
+                ));
+            }
+            if gpu.len() < GRADIENT_FRAMES {
+                warnings.push(format!(
+                    "CẢNH BÁO: {name} {w}x{h}: chỉ {}/{GRADIENT_FRAMES} khung đo có mẫu GPU",
+                    gpu.len()
+                ));
+            }
+            println!(
+                "| {name} | {w}x{h} | {} | {} | {fallback_frames} | {} | {} |",
+                last.batches,
+                last.instance_bytes,
+                row(Percentiles::of(gpu)),
+                row(Percentiles::of(cpu))
+            );
+        }
+    }
+    println!(
+        "\nGPU: timestamp của khung (`FrameStats::gpu`), ghép với khung nguồn theo `GpuSample::attempt_id`: chỉ \
+         mẫu của {GRADIENT_FRAMES} khung đo được tính; {warmup_excluded} mẫu của khung khởi động bị loại; vẽ \
+         thêm {drain_frames} khung không đo (mọi cảnh cộng lại) để thu mẫu trễ. `khung lùi`: số khung đo có \
+         `effects_skipped > 0` (cảnh bình thường: 0). CPU: `encode_ns + upload_ns` (dựng instance, buffer \
+         paint, ghi lệnh, submit) của từng khung đo. Số trên adapter phần mềm (llvmpipe/lavapipe, WARP) KHÔNG \
+         phải số ms của GPU thật; ngân sách gradient chỉ nghiệm thu trên GPU thật."
+    );
+    if warnings.is_empty() {
+        println!("Không cảnh nào có khung lùi hay thiếu mẫu GPU.");
+    }
+    for warning in &warnings {
+        println!("{warning}");
+    }
+    Ok(())
+}
+
 // --- window: FrameReport trên cửa sổ thật -----------------------------------------------------
 
 struct WindowProbe {
@@ -709,7 +944,10 @@ fn main() -> ExitCode {
         "overhead" => run_overhead(&args),
         "copy" => run_copy(&args),
         "window" => run_window(&args),
-        other => Err(format!("chế độ lạ: {other} (overhead|copy|window)")),
+        "gradient" => run_gradient(&args),
+        other => Err(format!(
+            "chế độ lạ: {other} (overhead|copy|window|gradient)"
+        )),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

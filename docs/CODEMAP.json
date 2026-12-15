@@ -3187,7 +3187,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 140
+        "unit": 141
       },
       "used_by": [
         "offscreen",
@@ -4820,7 +4820,7 @@
             "tests": 4
           }
         ],
-        "unit": 70
+        "unit": 72
       },
       "used_by": [
         "headless"
@@ -8407,7 +8407,7 @@
     }
   ],
   "schema_version": 1,
-  "src_tests": 811,
+  "src_tests": 814,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
