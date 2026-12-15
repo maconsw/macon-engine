@@ -41,9 +41,9 @@ cho P hay C đi F (đúng ảnh, `R` Hợp lệ); E-D3b bật lên. Mô hình th
 
 | # | Chỗ | Cách xử lý ở E-D3a | Ai quyết |
 |---|---|---|---|
-| A1 | ADR 0017 7.5 và ADR 0015 QĐ-7, 1.6 bước 6: `R` phải là `SceneTarget` của `TargetPool` (WP-RT1). WP-RT1 chưa có trong mã (`resource/mod.rs:7-9`). "Xếp E-D3 trước WP-RT1 thì phải quay lại ADR 0015 trước khi mở PR." | `R` nằm riêng ở `gpu/retained.rs` (đúng brief "module riêng trong gpu/"), một chủ, mô tả bằng đúng các trường `TargetDesc` của QĐ-7 (cỡ, định dạng đích, 1 mẫu, usage `RENDER_ATTACHMENT | TEXTURE_BINDING | COPY_SRC`), sổ cái cache riêng `macon.scene_target` (QĐ-4 gạch "`R` có cache riêng"). WP-RT1 chuyển nó thành `TargetOwner::Scene` mà không đổi máy trạng thái. Không có PR nào được mở (không push). | Chủ dự án: chờ duyệt ngoại lệ (`R` riêng, di trú sang `TargetOwner::Scene` khi có WP-RT1) |
+| A1 | ADR 0017 7.5 và ADR 0015 QĐ-7, 1.6 bước 6: `R` phải là `SceneTarget` của `TargetPool` (WP-RT1). WP-RT1 chưa có trong mã (`resource/mod.rs:7-9`). "Xếp E-D3 trước WP-RT1 thì phải quay lại ADR 0015 trước khi mở PR." | `R` nằm riêng ở `gpu/retained.rs` (đúng brief "module riêng trong gpu/"), một chủ, mô tả bằng đúng các trường `TargetDesc` của QĐ-7 (cỡ, định dạng đích, 1 mẫu, usage `RENDER_ATTACHMENT | TEXTURE_BINDING | COPY_SRC`), sổ cái cache riêng `macon.scene_target` (QĐ-4 gạch "`R` có cache riêng"). WP-RT1 chuyển nó thành `TargetOwner::Scene` mà không đổi máy trạng thái. Không có PR nào được mở (không push). | Chủ dự án: **ĐÃ duyệt có điều kiện** 2026-12-15. Ngoại lệ ghi ở ADR 0015 QĐ-7 ("Ngoại lệ tạm thời E-D3a"): BẮT BUỘC chuyển `R` thành `TargetOwner::Scene` của `TargetPool` + `FramePlan` trong WP-RT1; cấm duy trì hai hệ thống quản lý render target; đóng khi WP-RT1 merge |
 | A2 | ADR 7.5 (1) đòi "một dòng `GPU_TESTS`"; brief cấm đổi `.github`. | Test GPU đặt trong test đơn vị của crate (`src/offscreen/retained_tests.rs`, khoá GPU như các test offscreen khác); CI chạy chúng ở bước `cargo test -p macon-engine --lib`. Không thêm tệp `tests/`. | PM |
-| A3 | `N` (chuỗi damage lớn) chưa có số; brief chỉ cho `T_partial = 25 %` tạm. | `N_LARGE_STREAK = 4` tạm (giữa lưới {1, 2, 4, 8} của QĐ-9.2), hằng nội bộ có comment "tạm tới E-D4", chỉ có hiệu lực khi cờ bật. | PM xác nhận |
+| A3 | `N` (chuỗi damage lớn) chưa có số; brief chỉ cho `T_partial = 25 %` tạm. | `N_LARGE_STREAK = 4` tạm (giữa lưới {1, 2, 4, 8} của QĐ-9.2), hằng nội bộ có comment "tạm tới E-D4", chỉ có hiệu lực khi cờ bật. | Chủ dự án 2026-12-15: ngưỡng tạm 25 % và 4 khung dùng cho offscreen, giữ là tham số nội bộ (không phải API cấu hình ổn định); E-D4 chốt trước khi mở damage rendering cho cửa sổ |
 | A4 | Lỗi scope OOM trong khung ghi `R` ⇒ `R` Cũ (QĐ-9.1). Nếu chính texture `R` không cấp được thì khung F kế lại lỗi. | Lỗi ghi vào `R` ĐÃ CÓ: đúng ADR (Cũ). Lỗi ở khung VỪA cấp `R` (lỗi cấp `R`, PM theo Codex ed3a-r1 #3): Vắng, chờ `RETRY_AFTER_FRAMES` khung (mục 4.1, 9.7). Đề xuất cho E-D5 (mọi OOM ⇒ Vắng) GIỮ là đề xuất. | Chủ dự án (sửa ADR nếu muốn) |
 | A5 | Mức đo `Off` không tính damage (E-D1). | `a` không biết ⇒ coi `a = 1` (toàn khung). Cờ bật ở `Off` vẫn đúng ảnh, chỉ không có lợi ích. | — |
 | A6 | Offscreen vẽ lại một lần khi atlas đầy giữa khung. | Mỗi lần vẽ là một "khung" của máy trạng thái: lần đầu có bỏ glyph ⇒ `R` Cũ, lần vẽ lại đi F. | — |
@@ -410,9 +410,11 @@ bị cấm) và cấp phát bên trong wgpu khi encode lệnh chép: chưa kiể
 
 ### 9.6 Rủi ro, điều chưa kiểm, việc cho PM
 
-- **A1**: chờ chủ dự án duyệt ngoại lệ (`R` riêng, di trú sang `TargetOwner::Scene` khi có WP-RT1). PM đã
-  chuyển CHẶN 3 của Codex ed3a-r1 cho chủ dự án; WP này không sửa ADR. Codex ed3a-r2 nêu lại (CHẶN A1): PM
-  đã chuyển cho chủ dự án; r3 không sửa mã hay ADR, trạng thái vẫn "chờ chủ dự án duyệt ngoại lệ".
+- **A1**: **ĐÃ duyệt có điều kiện** (chủ dự án, 2026-12-15). `R` được nằm ở module riêng TẠM THỜI; ngoại lệ
+  ghi ở ADR 0015 QĐ-7 ("Ngoại lệ tạm thời E-D3a", trước khi mở PR). BẮT BUỘC chuyển `R` thành
+  `TargetOwner::Scene` của `TargetPool` + `FramePlan` trong WP-RT1; không duy trì hai hệ thống quản lý render
+  target; ngoại lệ đóng khi WP-RT1 merge. (Lịch sử: CHẶN 3 của Codex ed3a-r1 và CHẶN A1 của ed3a-r2 đã được PM
+  chuyển cho chủ dự án; r1–r3 không sửa ADR.)
 - **A4**: lỗi ghi vào `R` đã có ⇒ Cũ (đúng ADR); lỗi ở lần thử vừa cấp `R` ⇒ Vắng + chờ (r2, mục 9.7).
   Đề xuất E-D5 (mọi OOM ⇒ Vắng) giữ là đề xuất. Chưa có test với OOM thật (móc test chỉ giả lỗi scope).
 - ~~Atlas màu cùng tồn tại với `R` vượt trần~~: đã sửa ở r2 (mục 9.7, phép nhận chỗ duy nhất).
@@ -420,12 +422,14 @@ bị cấm) và cấp phát bên trong wgpu khi encode lệnh chép: chưa kiể
 - Nhánh texture của ứng dụng (9.2 (5)): r2 có test GPU cho `create_texture`; `update_texture` (không cấp GPU
   mới) chưa có test riêng.
 - `N_LARGE_STREAK = 4`, `T_PARTIAL_PCT = 25`, `K_SCENE = 60`, `RETRY_AFTER_FRAMES = 8` vẫn tạm (A3), chờ E-D4.
-- **Đang chờ quyết định của chủ dự án** (Codex ed3a-r3, "nên sửa" 2): (i) phạm vi E-D3a là D/F (P/C ở E-D3b;
-  bộ chọn gọi với `PathCaps::default()`, nên khung mà quy tắc cho P/C đi F); (ii) có công khai các ngưỡng tạm
-  (25 %, 4 khung, `K_SCENE`) trong API offscreen hay không. ADR 0017 nói trước E-D4 đường chọn bị ép bằng móc
-  test nội bộ để ngưỡng tạm không tới người dùng, nhưng mã hiện chọn theo ngưỡng khi bật cờ và `docs/SDK.md`
-  (mục "Render target bền vững") mô tả hành vi đó, ghi rõ là TẠM tới E-D4, chỉ có hiệu lực khi bật cờ. Không
-  sửa mã hay ADR ở lượt này; `docs/SDK.md` chỉ nói đúng hiện trạng.
+- **Quyết định của chủ dự án 2026-12-15** (trả lời Codex ed3a-r3, "nên sửa" 2; ghi ở ADR 0017 QĐ-9.2 và mục
+  7.5 hàng E-D3/E-D4 dạng ghi chú): (i) E-D3a chỉ D và F; P và C thuộc E-D3b (bộ chọn gọi với
+  `PathCaps::default()`, nên khung mà quy tắc cho P/C đi F). (ii) Ngưỡng tạm 25 % và 4 khung dùng cho offscreen
+  khi bật cờ, nhưng giữ là THAM SỐ NỘI BỘ, không cam kết thành API cấu hình ổn định: cả bốn hằng trên là
+  `pub(crate)` trong module riêng `gpu` (không đổi), không có trường/phương thức công khai nào đặt chúng;
+  rustdoc `with_retained_target`, `DirectReason::LargeDamageStreak` và `docs/SDK.md` ghi rõ là nội bộ, tạm.
+  (iii) E-D4 phải benchmark và chốt ngưỡng chính thức TRƯỚC khi mở API damage rendering cho cửa sổ. Cờ
+  `with_retained_target` giữ nguyên, mặc định TẮT.
 - `docs/SDK.md` mục 7.1 (Codex ed3a-r3, "nên sửa" 1): cache `macon.scene_target` chỉ đăng ký khi bật cờ
   (`RetainedTarget::link`); bộ vẽ cửa sổ và headless không bật cờ nên sổ của chúng không có cache này.
 - Không đo trên GPU thật; số (a) có độ phân giải cỡ ±2 % trên home1.
