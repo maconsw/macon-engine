@@ -10,6 +10,7 @@ use super::*;
 use crate::damage::FullReason;
 use crate::display_list::{ClipGroup, ClipShape, RectPrimitive, ViewportPrimitive};
 use crate::geometry::{Point, Rect};
+use crate::gpu::PaintFallback;
 use crate::graphics::effect::BoxShadow;
 use crate::graphics::gradient::{GradientStop, LinearGradient, Spread};
 use crate::graphics::shadow_ref::{
@@ -885,5 +886,167 @@ fn shadow_changes_are_damaged_and_r_matches_direct() {
             assert!(damage.full.is_none(), "{at}: damage phải là một phần khung");
         }
         previous = Some(a);
+    }
+}
+
+// ------------------------------------------------------------------------------------------ Codex shadow-r1
+
+/// Gradient tuyến tính `n` stop (bảng riêng mỗi lần gọi: không dedupe), ngang 12..42 dp.
+fn linear(n: usize, seed: usize) -> LinearGradient {
+    let stops = (0..n)
+        .map(|s| {
+            let f = s as f32 / (n - 1) as f32;
+            GradientStop::new(f, Color::rgb(f, (seed % 7) as f32 / 6.0, 1.0 - f))
+        })
+        .collect();
+    LinearGradient::new(
+        Point::new(12.0, 0.0),
+        Point::new(42.0, 0.0),
+        stops,
+        Spread::Clamp,
+    )
+    .expect("gradient")
+}
+
+/// Byte paint của gradient `n` stop: `16 + 20n`.
+const fn paint_bytes(n: u64) -> u64 {
+    16 + 20 * n
+}
+
+/// Byte ảnh đọc về (CPU) của canvas 64 × 40 dp ở scale 1.
+const PIXELS_64X40: u64 = 64 * 40 * 4;
+
+/// Codex shadow-r1 #1, device không hỗ trợ gradient: gradient chắc chắn lùi về `fill`, nên nhu cầu chung của
+/// hình có bóng chỉ là quad + hai bóng (không byte paint). Ngân sách CPU vừa đúng 64 + 2 · 96 B ⇒ hai bóng vẫn
+/// vẽ (`shadows` 2), gradient lùi (`effects_skipped` +1, lý do `Unsupported`), ảnh bằng cùng list không gradient
+/// trên cùng device. Thiếu 1 byte ⇒ bỏ bóng trước (P-7): `effects_skipped` +3 (2 bóng + gradient), ảnh bằng
+/// hình không gradient không bóng. Có và không có `R`.
+#[test]
+fn unsupported_gradient_does_not_reserve_paint_bytes_for_shadows() {
+    let _watchdog = crate::gpu::test_watchdog();
+    for retained in [false, true] {
+        OffscreenRenderer::request_no_storage_buffers(true);
+        let limited = renderer_with(retained);
+        OffscreenRenderer::request_no_storage_buffers(false);
+        let Some(mut r) = limited else {
+            return;
+        };
+        let size = Size::new(64.0, 40.0);
+        let (plain, shadowed) = shadowed_scene();
+        let with_shadows = r
+            .render(&single(shadowed.clone()), size, 1.0, BG, None)
+            .expect("render");
+        let without = r
+            .render(&single(plain), size, 1.0, BG, None)
+            .expect("render");
+        let list = single(shadowed.with_paint(linear(4, 0)));
+        for (budget, image_expected, frame, delta) in [
+            (PIXELS_64X40 + 64 + 2 * 96, &with_shadows, (2, 1), (1, 0)),
+            (PIXELS_64X40 + 64 + 2 * 96 - 1, &without, (0, 3), (3, 2)),
+        ] {
+            let at = format!("R {retained} ngân sách {budget}");
+            r.set_budget(ResourceBudget::new(1 << 30, budget));
+            let before = r.resource_stats().diagnostics;
+            let unsupported = r.gpu.paint_fallbacks(PaintFallback::Unsupported);
+            let shadow_fallbacks = r.gpu.shadow_budget_fallbacks();
+            let image = r
+                .render(&list, size, 1.0, BG, None)
+                .expect("lùi không phải lỗi");
+            assert_eq!(image.max_channel_diff(image_expected), Some(0), "{at}");
+            let stats = r.last_frame_stats();
+            assert_eq!((stats.shadows, stats.effects_skipped), frame, "{at}");
+            let after = r.resource_stats().diagnostics;
+            assert_eq!(
+                (
+                    after.effects_skipped - before.effects_skipped,
+                    after.over_budget - before.over_budget,
+                    after.rects_dropped - before.rects_dropped,
+                ),
+                (delta.0, 0, 0),
+                "{at}"
+            );
+            assert_eq!(
+                (
+                    r.gpu.paint_fallbacks(PaintFallback::Unsupported) - unsupported,
+                    r.gpu.shadow_budget_fallbacks() - shadow_fallbacks,
+                ),
+                (1, delta.1),
+                "{at}"
+            );
+            assert_eq!(r.gpu.paint_fallbacks(PaintFallback::Budget), 0, "{at}");
+        }
+    }
+}
+
+/// Codex shadow-r1 #1, trần stop của khung: 2.048 gradient 32 stop (bảng riêng, hình 1 × 1 dp) dùng đúng trần
+/// 65.536 stop, nên gradient 4 stop của hình có bóng chắc chắn lùi (`FrameStopCap`). Ngân sách CPU vừa đúng
+/// phần của 2.048 hình (64 + 656 B mỗi hình) + 64 + 2 · 96 B ⇒ hai bóng vẫn vẽ, ảnh bằng cùng list mà hình đó
+/// không gradient; thiếu 1 byte ⇒ bỏ hai bóng trước, hình vẫn vẽ bằng `fill`.
+#[test]
+fn stop_capped_gradient_does_not_reserve_paint_bytes_for_shadows() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else {
+        return;
+    };
+    let size = Size::new(64.0, 40.0);
+    let (plain, shadowed) = shadowed_scene();
+    let fillers: Vec<RectPrimitive> = (0..2_048)
+        .map(|i| rect_at(0.0, 0.0, 1.0, 1.0, CLEAR).with_paint(linear(32, i)))
+        .collect();
+    let with = |last: RectPrimitive| {
+        let mut list = DisplayList::new();
+        for s in &fillers {
+            list.push_rect(s.clone());
+        }
+        list.push_rect(last);
+        list
+    };
+    let with_shadows = r
+        .render(&with(shadowed.clone()), size, 1.0, BG, None)
+        .expect("render");
+    let without = r.render(&with(plain), size, 1.0, BG, None).expect("render");
+    assert_eq!(r.gpu.paint_fallbacks(PaintFallback::FrameStopCap), 0);
+    let list = with(shadowed.with_paint(linear(4, 0)));
+    let fillers_bytes = 2_048 * (64 + paint_bytes(32));
+    for (budget, image_expected, frame, skipped) in [
+        (
+            PIXELS_64X40 + fillers_bytes + 64 + 2 * 96,
+            &with_shadows,
+            (2, 1),
+            1,
+        ),
+        (
+            PIXELS_64X40 + fillers_bytes + 64 + 2 * 96 - 1,
+            &without,
+            (0, 3),
+            3,
+        ),
+    ] {
+        let at = format!("ngân sách {budget}");
+        r.set_budget(ResourceBudget::new(1 << 30, budget));
+        let before = r.resource_stats().diagnostics;
+        let capped = r.gpu.paint_fallbacks(PaintFallback::FrameStopCap);
+        let image = r
+            .render(&list, size, 1.0, BG, None)
+            .expect("lùi không phải lỗi");
+        assert_eq!(image.max_channel_diff(image_expected), Some(0), "{at}");
+        let stats = r.last_frame_stats();
+        assert_eq!((stats.shadows, stats.effects_skipped), frame, "{at}");
+        let after = r.resource_stats().diagnostics;
+        assert_eq!(
+            (
+                after.effects_skipped - before.effects_skipped,
+                after.over_budget - before.over_budget,
+                after.rects_dropped - before.rects_dropped,
+            ),
+            (skipped, 0, 0),
+            "{at}"
+        );
+        assert_eq!(
+            r.gpu.paint_fallbacks(PaintFallback::FrameStopCap) - capped,
+            1,
+            "{at}"
+        );
+        assert_eq!(r.gpu.paint_fallbacks(PaintFallback::Budget), 0, "{at}");
     }
 }

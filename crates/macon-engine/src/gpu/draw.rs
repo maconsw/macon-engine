@@ -814,20 +814,51 @@ impl Gpu {
         Some([instance[0], instance[1], instance[2], instance[3]])
     }
 
-    /// Byte paint MỚI mà hình `rect` cần nếu vẽ được gradient (0 nếu không gradient hoặc gradient đã có trong
-    /// lớp): phần của hình trong nhu cầu chung với bóng.
+    /// Byte paint MỚI mà hình `rect` thật sự cần: phần của hình trong nhu cầu chung với bóng. 0 nếu không
+    /// gradient, gradient đã có trong lớp, hoặc gradient CHẮC CHẮN lùi không vì ngân sách
+    /// ([`Gpu::paint_cap_fallback`]: device không hỗ trợ, trần stop của khung, trần buffer của lớp; cùng điều
+    /// kiện mà [`Gpu::add_gradient_rect`] xét sau đó, trên cùng trạng thái vì vẽ bóng không đổi trạng thái
+    /// paint). Hình lùi về `fill` chỉ cần quad.
     fn new_paint_bytes(&self, build: &LayerBuild<'_>, rect: &RectPrimitive) -> u64 {
-        rect.paint
-            .as_deref()
-            .and_then(|p| encode(p, build.scale))
-            .filter(|g| build.paint.find(g).is_none())
-            .map_or(0, |g| g.bytes())
+        let Some(paint) = rect.paint.as_deref().and_then(|p| encode(p, build.scale)) else {
+            return 0;
+        };
+        if build.paint.find(&paint).is_some() {
+            return 0;
+        }
+        let (bytes, stops) = (paint.bytes(), u64::from(paint.stop_count()));
+        if self.paint_cap_fallback(build, bytes, stops).is_some() {
+            0
+        } else {
+            bytes
+        }
+    }
+
+    /// Lý do gradient CHẮC CHẮN lùi, không phụ thuộc ngân sách instance, khi thêm `new_bytes` byte và
+    /// `new_stops` stop mới (0 và 0 nếu gradient đã có trong lớp): bước 1 và 2 của
+    /// [`Gpu::add_gradient_rect`]. `None`: gradient vẽ được nếu ngân sách đủ.
+    fn paint_cap_fallback(
+        &self,
+        build: &LayerBuild<'_>,
+        new_bytes: u64,
+        new_stops: u64,
+    ) -> Option<PaintFallback> {
+        if !self.paint.supported() {
+            Some(PaintFallback::Unsupported)
+        } else if exceeds_frame_cap(self.paint.frame_stops, new_stops)
+            || build.paint.len().saturating_add(new_bytes) > self.paint.byte_cap()
+        {
+            Some(PaintFallback::FrameStopCap)
+        } else {
+            None
+        }
     }
 
     /// Hình có bóng (WP-SHADOW): bóng ngoài → hình → bóng trong, cùng `clip`. Mỗi bóng: quy về pixel và áp ba
     /// điều kiện bỏ (`shadow::plan_shadow`; bỏ thì không vẽ, không đếm), rồi culling (quad của
     /// `effect_chain_bounds` giao `clip` rỗng ⇒ không instance, không đếm). Ngân sách: nhu cầu chung =
-    /// quad hình + byte paint mới + 96 B mỗi bóng; không vừa ⇒ bỏ MỌI bóng của hình (`effects_skipped += số
+    /// quad hình + byte paint mới thật sự cần ([`Gpu::new_paint_bytes`]: 0 nếu gradient chắc chắn lùi vì
+    /// device hay trần) + 96 B mỗi bóng; không vừa ⇒ bỏ MỌI bóng của hình (`effects_skipped += số
     /// bóng`, góp vào `drop_mark`: khung coi như có primitive bị bỏ), rồi hình đi đúng đường của hình không
     /// bóng (gradient có thể lùi tiếp về `fill`; quad không vừa ⇒ bỏ hình). Không cộng `over_budget` vì bóng.
     /// Damage: biên `effect_chain_bounds(..).paint` (hình ∪ quad bóng ngoài, cắt clip).
@@ -922,17 +953,12 @@ impl Gpu {
             Some(_) => (0, 0),
             None => (paint.bytes(), u64::from(paint.stop_count())),
         };
-        let fallback = if !self.paint.supported() {
-            Some(PaintFallback::Unsupported)
-        } else if exceeds_frame_cap(self.paint.frame_stops, new_stops)
-            || build.paint.len().saturating_add(new_bytes) > self.paint.byte_cap()
-        {
-            Some(PaintFallback::FrameStopCap)
-        } else if !self.instance_fits(build, here, quad + new_bytes) {
-            Some(PaintFallback::Budget)
-        } else {
-            None
-        };
+        let fallback = self
+            .paint_cap_fallback(build, new_bytes, new_stops)
+            .or_else(|| {
+                (!self.instance_fits(build, here, quad + new_bytes))
+                    .then_some(PaintFallback::Budget)
+            });
         if fallback.is_some() && !self.instance_fits(build, here, quad) {
             self.acct.diagnostics.rects_dropped += 1;
             self.acct.diagnostics.over_budget += 1;
