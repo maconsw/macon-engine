@@ -1,7 +1,8 @@
 //! Phương án lùi của gradient trên adapter thật, phần cần đọc trạng thái trong crate (WP-GRAD 4.2 X4): lý
 //! do lùi theo bộ đếm nội bộ (`PaintFallback`), device không có storage buffer (móc test xin device với giới
 //! hạn 0: device thật, giới hạn thật), và damage: lùi vì ngân sách hay vì trần stop làm khung "thiếu"
-//! (toàn khung); lùi vì device thì không (tất định theo từng hình và device).
+//! (toàn khung); lùi vì device thì không (tất định theo từng hình và device). Thêm damage khi chỉ đổi giá trị
+//! stop (Codex grad-r2): có damage phủ mọi pixel đổi, cùng nội dung ở `Arc` khác con trỏ thì không.
 //!
 //! Test GPU trong thư viện chạy trong `cargo test --workspace` (cổng home1) và ở job `gpu-linux` của CI
 //! (bước `cargo test -p macon-engine --lib`, lavapipe, `MACON_REQUIRE_GPU=1`). Mỗi test bật `test_watchdog`
@@ -11,7 +12,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::damage::FullReason;
-use crate::display_list::RectPrimitive;
+use crate::display_list::{Primitive, RectPrimitive};
 use crate::geometry::{Point, Rect};
 use crate::gpu::PaintFallback;
 use crate::graphics::gradient::{GradientStop, LinearGradient, Paint, Spread};
@@ -20,7 +21,15 @@ const SIZE: Size = Size::new(64.0, 32.0);
 const BACKGROUND: Color = Color::rgb(0.1, 0.1, 0.1);
 
 fn renderer() -> Option<OffscreenRenderer> {
-    match OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(true)) {
+    renderer_with(false)
+}
+
+/// Bộ vẽ adapter phần mềm; `retained`: bật render target bền vững `R`.
+fn renderer_with(retained: bool) -> Option<OffscreenRenderer> {
+    let config = OffscreenConfig::new()
+        .with_prefer_software(true)
+        .with_retained_target(retained);
+    match OffscreenRenderer::new(config) {
         Ok(renderer) => Some(renderer),
         Err(e @ Error::NoAdapter(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
             eprintln!("SKIPPED: {e}");
@@ -238,4 +247,198 @@ fn stop_cap_fallback_in_an_unchanged_segment_is_damaged() {
         Some(FullReason::PreviousDropped),
         "damage phải phủ hình của nhánh B không đổi (fill thành gradient)"
     );
+}
+
+/// Gradient tuyến tính phủ đúng hình A (`x` 2..14 dp) với các stop `(offset, màu)` cho sẵn: đổi một stop
+/// làm đổi pixel bên trong A.
+fn stops_paint(stops: &[(f32, Color)]) -> Arc<Paint> {
+    let stops = stops
+        .iter()
+        .map(|&(offset, color)| GradientStop::new(offset, color))
+        .collect();
+    Arc::new(Paint::Linear(
+        LinearGradient::new(
+            Point::new(2.0, 0.0),
+            Point::new(14.0, 0.0),
+            stops,
+            Spread::Clamp,
+        )
+        .expect("gradient"),
+    ))
+}
+
+/// Hình A (gradient `paint`, `x` 2..14 dp), hình B màu đặc (`x` 20..32) và hình C gradient (`x` 40..52).
+/// Mỗi lần gọi dựng `Arc` mới cho C (cùng nội dung), nên hai list cùng tham số chỉ bằng nhau theo giá trị.
+fn stop_scene(paint: Arc<Paint>) -> Vec<RectPrimitive> {
+    vec![
+        shape(2.0, Some(paint)),
+        shape(20.0, None),
+        shape(40.0, Some(gradient(4, 1))),
+    ]
+}
+
+/// Đích của `stop_only_changes_are_damaged`: đủ lớn để damage của phần rời gốc (biên cả ba hình) dưới
+/// ngưỡng "damage lớn" (`T_PARTIAL_PCT`), nên chuỗi khung đổi stop không chuyển `R` sang đường D.
+const STOP_SIZE: Size = Size::new(128.0, 64.0);
+
+/// Quad đã raster của hình A ở scale 1, `[x0, x1) x [y0, y1)` px: hình `x` 2..14, `y` 4..24 dp nới 1 px
+/// khử răng cưa mỗi phía (`damage::rect_raster_quad`).
+const A_QUAD: (u32, u32, u32, u32) = (1, 3, 15, 25);
+
+fn in_a(x: u32, y: u32) -> bool {
+    let (x0, y0, x1, y1) = A_QUAD;
+    (x0..x1).contains(&x) && (y0..y1).contains(&y)
+}
+
+/// Ảnh của bộ vẽ có `R` và bộ vẽ cờ tắt, damage (hai bộ vẽ phải báo cùng damage) và mặt nạ pixel của nó.
+/// Kiểm: hai ảnh bằng nhau từng byte, bộ vẽ có `R` đi đường F.
+fn render_both(
+    on: &mut OffscreenRenderer,
+    off: &mut OffscreenRenderer,
+    list: &DisplayList,
+    at: &str,
+) -> (Image, crate::damage::Damage, Vec<bool>) {
+    use crate::gpu::damage_tests::damage_mask;
+    use crate::profile::RenderPath;
+    let a = on
+        .render(list, STOP_SIZE, 1.0, BACKGROUND, None)
+        .unwrap_or_else(|e| panic!("{at}: {e}"));
+    let b = off
+        .render(list, STOP_SIZE, 1.0, BACKGROUND, None)
+        .unwrap_or_else(|e| panic!("{at}: {e}"));
+    assert_eq!(
+        a.max_channel_diff(&b),
+        Some(0),
+        "{at}: ảnh có R khác ảnh vẽ thẳng"
+    );
+    assert_eq!(
+        on.last_frame_stats().render_path,
+        Some(RenderPath::RetainedFull),
+        "{at}: bộ vẽ có R phải đi F"
+    );
+    let damage = off.last_damage();
+    assert_eq!(
+        on.last_damage(),
+        damage,
+        "{at}: hai bộ vẽ báo damage khác nhau"
+    );
+    let mask = damage_mask(&damage, (a.width, a.height)).unwrap_or_else(|e| panic!("{at}: {e}"));
+    (a, damage, mask)
+}
+
+/// Số pixel đổi giữa hai ảnh; panic nếu có pixel đổi nằm ngoài `mask` hoặc ngoài quad của hình A.
+fn changed_inside(before: &Image, after: &Image, mask: &[bool], at: &str) -> u64 {
+    let mut changed = 0;
+    for y in 0..after.height {
+        for x in 0..after.width {
+            if before.pixel(x, y) != after.pixel(x, y) {
+                changed += 1;
+                assert!(
+                    mask[(y * after.width + x) as usize],
+                    "{at}: pixel ({x}, {y}) đổi nhưng ngoài damage"
+                );
+                assert!(in_a(x, y), "{at}: pixel ({x}, {y}) ngoài hình A cũng đổi");
+            }
+        }
+    }
+    changed
+}
+
+/// Codex grad-r2: khung chỉ đổi GIÁ TRỊ stop của gradient (màu, offset, hoặc cả hai; cùng số stop, cùng
+/// hình học, cùng `fill`) phải có damage phủ hình đó. Phép so damage dùng `==` của `RectPrimitive`, gồm
+/// `paint` so THEO GIÁ TRỊ (`Arc<Paint>` so nội dung vì `Paint` không `Eq`, nên không có lối tắt con trỏ).
+/// Hệ quả đã chọn và được ghim ở đây: cùng nội dung ở hai `Arc` khác con trỏ (cả `Arc<Paint>` lẫn bảng stop,
+/// và `Arc` nội dung của segment) KHÔNG là thay đổi: damage rỗng, ảnh không đổi.
+///
+/// Hai cách đặt: ba hình là lệnh rời ở gốc (phần rời so cả khối, nên damage là biên cả phần rời: phủ thừa
+/// B, C, đúng mô hình của `damage`), và mỗi hình một segment (chỉ segment của A khác: damage đúng bằng biên
+/// quad của A, `quad_box`). Mỗi bước: (a) damage không rỗng, không toàn khung, và bộ vẽ có `R` (đi F) cho ảnh bằng từng
+/// byte ảnh của bộ vẽ cờ tắt (vẽ lại từ đầu); (b) ảnh trước/sau khác nhau, chỉ trong quad của A, và mọi pixel
+/// đổi nằm trong damage. Đường P/C chưa có ở bản này (`PathCaps::default()`), nên ảnh của `R` chưa phụ thuộc
+/// damage: ý (a) về ảnh chỉ xác nhận F; điều P sẽ dựa vào là damage phủ mọi pixel đổi (ý b). Đột biến bỏ
+/// `paint` khỏi `loose_eq` (phép so phần rời, dùng cho cả gốc và nội dung segment) làm test đỏ:
+/// `changes/WP-GRAD.md` mục 11.
+#[test]
+fn stop_only_changes_are_damaged() {
+    use crate::damage::{PixelBox, quad_box, rect_raster_quad};
+    use crate::display_list::{SegmentKey, SegmentPrimitive};
+
+    let _watchdog = crate::gpu::test_watchdog();
+    let (Some(mut on), Some(mut off)) = (renderer_with(true), renderer_with(false)) else {
+        return;
+    };
+    let red = Color::rgb(1.0, 0.0, 0.0);
+    let blue = Color::rgb(0.0, 0.0, 1.0);
+    let base = [(0.0, red), (0.5, Color::rgb(0.0, 1.0, 0.0)), (1.0, blue)];
+    let color = [(0.0, red), (0.5, Color::rgb(1.0, 1.0, 0.0)), (1.0, blue)];
+    let offset = [(0.0, red), (0.3, Color::rgb(1.0, 1.0, 0.0)), (1.0, blue)];
+    let both = [(0.0, red), (0.7, Color::rgb(1.0, 0.0, 1.0)), (1.0, blue)];
+    // Chỉ đổi stop: cùng `fill`, cùng hình học, cùng số stop (3). Mỗi lần gọi dựng mọi `Arc` mới.
+    let flat = |stops: &[(f32, Color)]| list(&stop_scene(stops_paint(stops)));
+    let segmented = |stops: &[(f32, Color)]| {
+        let mut l = DisplayList::new();
+        for (key, s) in stop_scene(stops_paint(stops)).into_iter().enumerate() {
+            l.push_segment(SegmentPrimitive::new(
+                SegmentKey(key as u64),
+                Arc::new(list(&[s])),
+            ));
+        }
+        l
+    };
+    let paint_of = |l: &DisplayList| -> Arc<Paint> {
+        match l.iter_flat().next() {
+            Some(Primitive::Rect(r)) => r.paint.clone().expect("A có gradient"),
+            other => panic!("lệnh đầu phải là hình A: {other:?}"),
+        }
+    };
+    // Biên damage của A: quad đã raster qua ĐIỂM DUY NHẤT tính biên (`quad_box`, nới `PAD_PX`).
+    let a_box = quad_box(
+        rect_raster_quad([2.0, 4.0, 12.0, 20.0]),
+        PixelBox::EVERYTHING,
+    )
+    .expect("A có biên");
+
+    for (name, frame, damage_is_a) in [
+        (
+            "gốc",
+            &flat as &dyn Fn(&[(f32, Color)]) -> DisplayList,
+            false,
+        ),
+        ("segment", &segmented, true),
+    ] {
+        let (mut before, _, _) = render_both(&mut on, &mut off, &frame(&base), name);
+        // (c) cùng nội dung, mọi `Arc` dựng lại (gradient, bảng stop, nội dung segment): không thay đổi.
+        let (a, b) = (frame(&base), frame(&base));
+        assert!(!Arc::ptr_eq(&paint_of(&a), &paint_of(&b)));
+        assert_eq!(a, b, "{name}: cùng nội dung phải bằng nhau theo giá trị");
+        let at = format!("{name}: cùng nội dung, Arc khác");
+        let (same, damage, _) = render_both(&mut on, &mut off, &b, &at);
+        assert_eq!(
+            (damage.full, damage.px, damage.rects.len()),
+            (None, 0, 0),
+            "{at}: không phải thay đổi"
+        );
+        assert_eq!(same.max_channel_diff(&before), Some(0), "{at}");
+        for (what, stops) in [
+            ("đổi màu stop", &color),
+            ("đổi offset stop", &offset),
+            ("đổi cả màu và offset", &both),
+            ("về lại stop gốc", &base),
+        ] {
+            let at = format!("{name}: {what}");
+            let (after, damage, mask) = render_both(&mut on, &mut off, &frame(stops), &at);
+            assert_eq!(damage.full, None, "{at}: damage một phần, không toàn khung");
+            assert!(damage.px > 0, "{at}: damage rỗng dù gradient đổi");
+            let changed = changed_inside(&before, &after, &mask, &at);
+            assert!(changed > 0, "{at}: ảnh phải đổi");
+            if damage_is_a {
+                assert_eq!(
+                    (damage.rects.as_slice(), damage.px),
+                    (&[a_box][..], a_box.area()),
+                    "{at}: damage phải đúng bằng biên của A"
+                );
+            }
+            before = after;
+        }
+    }
 }

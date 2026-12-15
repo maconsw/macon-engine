@@ -4517,7 +4517,7 @@
         {
           "class": "test-only",
           "declared": true,
-          "doc": "Phương án lùi của gradient trên adapter thật, phần cần đọc trạng thái trong crate (WP-GRAD 4.2 X4): lý do lùi theo bộ đếm nội bộ (`PaintFallback`), device không có storage buffer (móc test xin device với giới hạn 0: device thật, giới hạn thật), và damage: lùi vì ngân sách hay vì trần stop làm khung \"thiếu\" (toàn khung); lùi vì device thì không (tất định theo từng hình và device).",
+          "doc": "Phương án lùi của gradient trên adapter thật, phần cần đọc trạng thái trong crate (WP-GRAD 4.2 X4): lý do lùi theo bộ đếm nội bộ (`PaintFallback`), device không có storage buffer (móc test xin device với giới hạn 0: device thật, giới hạn thật), và damage: lùi vì ngân sách hay vì trần stop làm khung \"thiếu\" (toàn khung); lùi vì device thì không (tất định theo từng hình và device). Thêm damage khi chỉ đổi giá trị stop (Codex grad-r2): có damage phủ mọi pixel đổi, cùng nội dung ở `Arc` khác con trỏ thì không.",
           "path": "src/offscreen/paint_tests.rs"
         },
         {
@@ -4820,7 +4820,7 @@
             "tests": 4
           }
         ],
-        "unit": 69
+        "unit": 70
       },
       "used_by": [
         "headless"
@@ -8407,7 +8407,7 @@
     }
   ],
   "schema_version": 1,
-  "src_tests": 810,
+  "src_tests": 811,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
