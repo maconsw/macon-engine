@@ -13,9 +13,9 @@ struct PaintInstance {
     @location(3) params: vec4<f32>,  // radius, border_width, viewport_w, viewport_h
 };
 
+// Không có varying nội suy: fragment chỉ đọc `position` (tâm pixel) và các trường `flat`, xem `fs_paint`.
 struct PaintOut {
     @builtin(position) position: vec4<f32>,
-    @location(0) local: vec2<f32>,
     @location(1) @interpolate(flat) rect: vec4<f32>,
     @location(2) @interpolate(flat) paint: vec4<u32>,
     @location(3) @interpolate(flat) border: vec4<f32>,
@@ -37,7 +37,6 @@ fn vs_paint(@builtin(vertex_index) index: u32, inst: PaintInstance) -> PaintOut 
     let ndc = vec2(pos.x / viewport.x * 2.0 - 1.0, 1.0 - pos.y / viewport.y * 2.0);
     var out: PaintOut;
     out.position = vec4(ndc, 0.0, 1.0);
-    out.local = pos - (inst.rect.xy + inst.rect.zw * 0.5);
     out.rect = inst.rect;
     out.paint = inst.paint;
     out.border = inst.border;
@@ -103,7 +102,14 @@ fn gradient_color(p: vec2<f32>, paint: vec4<u32>) -> vec4<f32> {
 @fragment
 fn fs_paint(in: PaintOut) -> @location(0) vec4<f32> {
     let half_size = in.rect.zw * 0.5;
-    let outer = rounded_box_distance(in.local, half_size, in.params.x);
+    // Toạ độ so với tâm hình tính từ tâm pixel, KHÔNG nội suy từ đỉnh: rasterizer D3D (WARP) snap đỉnh về
+    // lưới 1/256 px (fixed point 16.8), làm varying lệch tới 1/512 px so với tâm pixel thật và đổi độ phủ
+    // SDF đủ một byte sRGB ở chỗ kẹp với kênh tối (CI #130). Cùng phép tính và thứ tự với tham chiếu CPU.
+    // Giả định: `position.xy` cùng hệ toạ độ với `rect` (pixel vật lý của đích, gốc trên-trái), vì viewport
+    // của pass là cả đích (không `set_viewport`), `params.zw` là cỡ đích và 1 mẫu mỗi pixel (`position.xy`
+    // là tâm pixel). Thêm viewport/offset, MSAA hay sample shading thì phải xem lại.
+    let local = in.position.xy - (in.rect.xy + half_size);
+    let outer = rounded_box_distance(local, half_size, in.params.x);
     let outer_cover = clamp(0.5 - outer, 0.0, 1.0);
     var color = gradient_color(in.position.xy, in.paint);
     if (in.paint.z & 8u) != 0u {
