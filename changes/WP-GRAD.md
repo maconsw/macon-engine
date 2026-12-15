@@ -801,3 +801,71 @@ frame_report mode count and checkerboard note · `89d2859` Match gradient GPU sa
 **Chưa kiểm thêm sau sửa:** như 12.7. Riêng mục 2: offscreen đọc ảnh về trong `render` nên ở lượt này mẫu GPU của mỗi
 khung về ngay trong khung đó (0 khung vẽ thêm); đường mẫu về trễ thật sự (cửa sổ, GPU chậm hơn CPU) của chế độ
 `gradient` chưa chạy, chỉ có logic ghép theo `attempt_id`. Lượt cổng đầy đủ `gradb-fix1-final-1215` đã chạy xanh trên `f6b6f4d` (REMOTE_EXIT=0).
+
+## 14. Lỗi Windows của CI #130: sửa gốc ở shader paint (2026-12-15)
+
+**Triệu chứng.** CI #130, job `check (windows-latest)` (adapter WARP): `offscreen` 41 passed, 1 failed, đúng một test
+`random_gradient_rects_match_the_cpu_reference`. Ca 208, scale 1,25, hàng 248: 11 pixel (x 251..261) lệch kênh B 5/255 so
+với tham chiếu CPU (dung sai 3/255). Mọi test khác của `offscreen` (golden GRAD-a 4 scale, golden `shapes_*`, viewport)
+xanh trên WARP; trên lavapipe (home1, job Linux) test này xanh.
+
+**Nguyên nhân (PM duyệt kết luận (1)-(4) của lượt chẩn đoán `wp-grad-b-win`, commit `14c2b3c` in mọi pixel lệch).**
+Rasterizer D3D snap đỉnh về lưới fixed point 16.8 (1/256 px). `fs_paint` lấy toạ độ so với tâm hình từ varying `local`
+nội suy giữa các đỉnh, nên trên WARP `local` lệch tới 1/512 px mỗi trục so với tâm pixel thật, trong khi lavapipe và tham
+chiếu CPU dùng đúng tâm pixel. Lệch đó đổi độ phủ SDF tới √2/512 ≈ 0,0028. Ca 208 rơi đúng chỗ kẹp của độ phủ trong (nối
+viền-nền) với kênh B rất tối: ở đoạn tuyến tính của sRGB (giá trị tuyến tính ≤ 0,0031) một đơn vị tuyến tính đáng
+255 · 12,92 ≈ 3.300 byte, nên lệch phủ nhỏ thành 5/255. Mô hình CPU "snap 1/256" (lab `pm/tmp/ci130/model.py`, ngoài repo)
+dự đoán đúng 11 pixel đó và không pixel nào ở 3 scale còn lại. Màu gradient không bị ảnh hưởng (đã tính theo
+`in.position.xy`).
+
+**Sửa (phương án A; không chọn B = nới dung sai).** Chỉ `gpu/paint_rect.wgsl` (pipeline paint, `vs_paint`/`fs_paint`):
+`PaintOut` bỏ varying `local` (mọi `@location` còn lại là `flat`); `fs_paint` tính
+`local = in.position.xy - (in.rect.xy + half_size)`, cùng phép và thứ tự với tham chiếu CPU
+(`px - (x + w · 0,5)`). Toạ độ này không phụ thuộc vị trí đỉnh sau rasterizer. `rect.wgsl`, pipeline màu đặc, instance,
+layout không đổi.
+
+**Giả định (ghi cả ở comment shader).** `position.xy` cùng hệ toạ độ với `rect` (pixel vật lý của đích, gốc trên-trái):
+pass không gọi `set_viewport` (viewport là cả đích), `params.zw` là cỡ đích (`physical`; viewport con vẽ vào texture có
+đúng cỡ `physical` của nó), 1 mẫu mỗi pixel (`position.xy` là tâm pixel). Thêm viewport/offset của pass, MSAA hay sample
+shading thì phải xem lại.
+
+**Đường màu đặc (`rect.wgsl`)** có cùng phụ thuộc snap đỉnh trên D3D (≤ 1/512 px mỗi trục, không nhìn thấy); không đổi
+trong WP này (kế hoạch 2.3 cam kết `rect.wgsl` không đổi một byte; đổi shader dùng chung là phạm vi mới). Đề xuất một
+WP/issue riêng nếu muốn. Theo cùng mô hình, ở đoạn tuyến tính của sRGB (mép gần như trong suốt trên nền tối, hay chỗ nối
+viền-nền với kênh rất tối) đường màu đặc trên WARP có thể lệch vài byte so với lavapipe ở vài pixel; các golden màu đặc
+hiện có (`shapes_*`, viewport, dung sai 3/255) xanh trên WARP ở CI #130. Test ngẫu nhiên gradient không đi đường
+`rect.wgsl`: mọi hình của nó có `paint` (cả hình đầu lẫn hình chồng); lượt `solid_main` (cùng hình, bỏ `paint`) chỉ dùng để
+đếm byte instance, không so ảnh. Nên bản sửa này đủ cho test đó, không cần đụng `rect.wgsl`.
+
+**Test không cần adapter.** `gpu::pipeline::tests::paint_fragment_reads_no_interpolated_varying` đọc văn bản
+`paint_rect.wgsl` (bỏ comment): mọi `@location` của `PaintOut` phải `flat`; `fs_paint` không đọc `in.local` và phải tính
+SDF từ `in.position.xy - (in.rect.xy + half_size)`. Giới hạn: test giữ hình dạng của bản sửa, không chứng minh nó đúng trên
+WARP. lavapipe không snap đỉnh kiểu này, nên trên home1 shader cũ cũng xanh (lượt B dưới đây); chỉ CI Windows xác nhận thật.
+Không giữ mô hình snap làm test trong repo: nó chỉ chứng minh công thức mới không có đỉnh trong phép tính, điều test văn bản
+đã giữ trực tiếp.
+
+**Lượt home1 `gradb-win2-ab1`** (một lượt; cây A = cây sửa chưa commit, nội dung như `6fc6e3a`; B = `git archive 14c2b3c`
+chép tạm vào `.ab/` ngoài git, xoá sau lượt; llvmpipe; bộ kiểm `pm/tmp/gradb-win2/` ngoài repo):
+
+| Kiểm | Kết quả |
+|---|---|
+| M0: test văn bản trên A | `1 passed` |
+| M1 (đột biến): `paint_rect.wgsl` cũ (varying `in.local`) | đỏ: `PaintOut có varying nội suy (phụ thuộc snap đỉnh): @location(0) local: vec2<f32>,`, rc 101 |
+| M2 (đột biến): thêm trường `flat local`, `fs_paint` dùng lại `in.local` | đỏ: `fs_paint đọc varying \`in.local\``, rc 101 |
+| `cargo test --test offscreen -- --test-threads=1` (A và B, `MACON_REQUIRE_GPU=1`, `MACON_UPDATE_GOLDEN=1`) | A 42 passed, B 42 passed |
+| Dòng `MEASURED` B → A | chỉ 5 dòng của test ngẫu nhiên đổi, và chỉ ở phân bố 0/1 trong vùng (vd. scale 1x nối viền-nền `{0:6302 1:1776}` → `{0:6298 1:1780}`); lệch tối đa từng vùng và toàn bộ (2/255) không đổi. Golden GRAD-a 4 scale (`gradient_*`), `extra_*`, `large_*`, `translucent_*`, `flat *`: y hệt (lệch tối đa 1/255; 0/255 với `flat`) |
+| Ảnh GPU A vs B (RGBA thô của mọi `render`, 161 ảnh, vá dump chỉ trên bản sao home1) | đường không paint: mọi ảnh y hệt byte (`shapes_*`, viewport, chữ, 4 ảnh `solid_main` của test ngẫu nhiên); ảnh có gradient lệch nhau ≤ 1/255: golden GRAD-a 22 pixel / 8 ảnh, ngẫu nhiên 771 pixel / 4 ảnh (2.537.100 pixel so), các test paint khác ≤ 4 pixel |
+| PNG golden ghi lại bằng `MACON_UPDATE_GOLDEN` (`cmp`) | 7 tệp được ghi lại (`shapes_*` 3, `text_*` 3, `viewport_1x`): A và B y hệt byte. So với tệp đã commit, 6 tệp (`shapes_*`, `text_*`) khác byte ở CẢ A lẫn B, nên không do sửa này (golden ghi trên máy khác; lượt cổng không đặt `MACON_UPDATE_GOLDEN` so với tệp đã commit trong dung sai) |
+
+**Chưa kiểm:** chạy thật trên WARP (chờ PM đẩy lên CI Windows); GPU thật (RTX, nợ #116), trình duyệt/WebGPU; đường màu
+đặc trên WARP ngoài các golden hiện có.
+
+**Cổng:** lượt home1 `gradb-win2-gate1` trên cây `6fc6e3a` + mục 14 này (chưa commit lúc chạy; chỉ khác tài liệu), lệnh
+cổng đầy đủ của PM, không lọc: `cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings &&
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked && MACON_REQUIRE_GPU=1 cargo test --workspace --locked
+&& python3 tools/check_boundaries.py && python3 -m unittest discover -s tools -p test_*.py && python3
+tools/generate_codemap.py --check && python3 tools/check_user_docs.py && RUSTFLAGS="-D warnings" cargo check -p
+macon-engine --target wasm32-unknown-unknown --locked`. Kết quả: `REMOTE_EXIT=0`; 37 nhóm test 0 failed (thư viện 802
+passed, 12 ignored, thêm 1 test văn bản shader; `offscreen` 42 passed), doctest 46 + 17 passed (hai nhóm); ranh giới OK, 282 test công cụ
+OK, CODEMAP khớp, `check_user_docs` OK, wasm32 qua. Dòng `check_user_docs: 1 vi phạm` trong log nằm giữa lượt `unittest`
+(test của công cụ), không phải lượt kiểm thật.
