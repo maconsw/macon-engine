@@ -1,0 +1,320 @@
+# WP-GRAD: tô gradient cho hình chữ nhật (kế hoạch, BƯỚC 0)
+
+ADR 0019 (QĐ-1 "Gradient", QĐ-2, QĐ-8 hàng paint, QĐ-9, QĐ-10, QĐ-11, 4.1, 4.2, mục 6, 7, 8 X1/X4, 8.1 ĐO-RAM/ĐO-WEBGPU,
+R-2), ADR 0018 QĐ-7, ADR 0015 QĐ-4/QĐ-6/QĐ-8; `ENGINE-FX-PLAN.md` mục 4.1 hàng WP-GRAD; `docs/research/odo-webgpu.md`,
+`docs/research/odo-ram-before.md`. Mốc: `origin/main` `ee57869` (sau E-D3a). Nhánh `feat/wp-grad`.
+
+**Trạng thái: KẾ HOẠCH, chờ PM duyệt. Chưa viết mã.** Commit đã có trên nhánh: `60e0572` (sửa ghi chú Compatibility
+trong `odo-webgpu.md`, theo yêu cầu: commit riêng đầu tiên). Mọi số `size_of`, byte, ms dưới đây ghi rõ "tính" hay
+"đo"; chưa có số đo mới nào trong tài liệu này.
+
+## 0. Quyết định đã có, không đổi trong WP này
+
+- Q12 (A): `RectPrimitive` bỏ `Copy`, mang paint; `fill` là màu lùi khi có paint; `with_paint(Solid(c))` chuẩn hoá
+  thành `fill = c`, `paint = None` (QĐ-2). Q19: toạ độ gradient tuyệt đối (cùng hệ với `rect`). Q20: paint lùi đếm
+  vào `effects_skipped`.
+- Phương án lùi (QĐ-8): tô `fill` cùng hình, cùng viền; quad của chính hình không vừa thì bỏ hình như hôm nay.
+- Chủ dự án 2026-12-15: WebGPU **Core**, chưa hỗ trợ Compatibility; GIỮ storage buffer; không chuyển sang
+  uniform/texture; kiểm giới hạn thật của device lúc chạy, lùi theo QĐ-8.
+- Đánh giá chính xác trong fragment, không texture ramp (kế hoạch).
+- Dung sai golden gradient ≤ 3/255 (mục 6).
+
+## 1. Mâu thuẫn và chỗ ADR không nói (nêu, không chặn)
+
+| # | Chỗ | Vấn đề | Đề xuất trong kế hoạch này |
+|---|---|---|---|
+| G-1 | ADR 4.2 (`paint: Option<Paint>`), R-2 ("đổi sang `Option<Box<..>>`") | Inline làm `Primitive` phình (ĐO-RAM trước: `RectPrimitive` 60 + `Option<Paint>` 56 > 112). R-2 nêu `Box`, nhưng `Box<Paint>::clone` **cấp phát**, trái lý do chọn (A) ở QĐ-2 ("`clone` không cấp phát"). | `Option<Arc<Paint>>` (mục 2.1). Chủ dự án chọn; quy tắc tự chọn đề xuất ở mục 2.1. |
+| G-2 | ADR 7 bước 1 ("thêm `.clone()` là đủ", làm TRƯỚC khi phá) | Trên kiểu còn `Copy`, `.clone()` bị clippy `clone_on_copy` báo; với `-D warnings` (engine; macon-ui nếu cũng dùng) bước 1 không làm được như chữ. | Engine: sửa người gọi **trong cùng commit** bỏ `Copy`. macon-ui: bước 1 phải đổi cấu trúc (dựng lại giá trị, không chép) hoặc làm cùng PR bump `rev`. PM báo làn macon-ui. |
+| G-3 | ADR mục 9 + mục 7 bước 2 ("không công khai `with_paint` trước khi vẽ được") | Cách chia PM gợi ý (GRAD-a: API + display list + buffer + CPU; GRAD-b: shader + golden) công khai API và phá `Copy` trước khi vẽ được. | Chia khác (mục 6). |
+| G-4 | QĐ-10 (`effects_degraded`, `effects_skipped` ở `Diagnostics` và `FrameStats`) | Gradient không có bậc hạ. ADR mục 9: mỗi WP thêm đúng phần nó dùng. | Thêm **chỉ** `effects_skipped` (cả hai struct); `effects_degraded` để WP-LAYER/WP-BLUR. PM xác nhận. |
+| G-5 | QĐ-10 không có bộ đếm byte paint; mục 6 đòi đo bộ nhớ buffer paint "bằng bộ đếm xác định" | Thiếu trường công khai cho số đó. | Cộng byte paint vào `FrameStats::instance_bytes` và `bytes_uploaded` (sửa rustdoc), thêm bộ đếm `pub(crate)` `paint_bytes`, `paint_gradients`, `paint_stops` để test đặt giá trị chính xác. Trường công khai riêng là cộng thêm ngoài Q20: chỉ thêm nếu PM muốn. |
+| G-6 | `FrameStats::buffers_created` ghi "buffer INSTANCE" | Buffer paint là loại mới. | Đếm buffer paint vào `buffers_created`, sửa rustdoc ("instance và paint"). |
+| G-7 | QĐ-8: trần `MAX_FRAME_PAINT_STOPS` "của khung" | Bộ vẽ encode và submit từng lớp riêng (lớp chính, mỗi viewport: `draw_layer` trong `add_list`), nên một buffer cho cả khung không dựng được trước khi encode lớp con. | Buffer paint **mỗi lớp** (lớp có gradient), trần đếm **cộng dồn cả khung** (mọi lớp). Dedupe trong một lớp. |
+| G-8 | QĐ-8 "hoặc ngân sách": ngân sách nào, và thứ tự với thang ADR 0015 QĐ-4 (thả `R` trước hay lùi paint trước) | ADR không nói. | Byte paint tính vào ngân sách instance (kế hoạch: "tính vào ngân sách instance"), xin chỗ qua **cùng** phép nhận chỗ với quad (`admit(Item::Rect, ..)`; có thể thả `R` như mọi instance). Không vừa quad + paint nhưng vừa quad ⇒ lùi; không vừa quad ⇒ bỏ hình như hôm nay. |
+| G-9 | QĐ-8 "phần tử lùi ghi `quality_used`, thử lại theo QĐ-15" | Cơ chế QĐ-15 chưa có trên `main`. | Lùi **vì ngân sách** (phụ thuộc trạng thái ngoài list) đi như hình bị bỏ: góp vào `drop_mark` ⇒ damage toàn khung, `R` Cũ, nên khi ngân sách đủ lại thì khung sau vẽ đủ. Lùi vì **trần stop** hay **device không hỗ trợ** là tất định theo list/device: không đánh dấu. |
+| G-10 | PM: golden "1 stop" | API từ chối < 2 stop (`StopTable::new`, `Error::InvalidGradient`). | Kiểm lỗi dựng; ca tương đương "2 stop cùng màu" vẽ ra màu đặc đúng. |
+| G-11 | `sample` (CPU, `f64`, pha 0 khi `|t| ≥ 2^53`) | Shader `f32` không tái tạo được ngữ nghĩa này ở toạ độ cực lớn. ADR không nói miền đúng của GPU. | Định nghĩa **miền chính xác** (mục 2.6): ≤ 3/255 khi `|t| ≤ 2^12` trên vùng so; ngoài miền: hữu hạn, không NaN, `Clamp` cho đúng màu đầu mút; `Repeat`/`Reflect` gần đúng. Ghi rustdoc. |
+| G-12 | Viền + gradient ở dải khử răng cưa | WP-ALPHA QĐ 1 trộn viền/nền ở alpha **thẳng** rồi mới nhân. Gradient ra **premultiplied**; trộn thẳng phải chia alpha (không xác định khi `a = 0`). | Pipeline paint trộn ở **premultiplied** (`mix(B·a_B, G, inner)`, rồi × độ phủ ngoài). Khác đường màu đặc **chỉ** ở dải viền/nền khi alpha hai bên khác nhau; trong nền (`inner = 1`) trùng công thức màu đặc. PM chọn (a) premultiplied (đề xuất) hay (b) thẳng như WP-ALPHA. |
+| G-13 | "thiếu storage buffer ở fragment" | Engine xin `Limits::default()` (8); adapter không đạt thì **tạo device** đã lỗi trước đó. Nhánh lùi "device không hỗ trợ" chỉ chạm được khi engine xin giới hạn thấp hơn (vd. web sau này). | Vẫn cài, kiểm `device.limits()` thật lúc tạo pipeline paint; test bằng móc chỉ-test xin device với `max_storage_buffers_in_fragment_stage = 0` (device thật, giới hạn thật). |
+| G-14 | PM: "lỗi có tên" | QĐ-9: lúc vẽ không thêm loại lỗi khung; `Error::InvalidEffect` chỉ cho lớp. | Không biến thể `Error` mới. Lý do lùi là enum nội bộ có tên `PaintFallback { FrameStopCap, Budget, Unsupported }`, đếm theo lý do ở bộ đếm `pub(crate)` (test đọc); công khai chỉ `effects_skipped`. Công khai lý do cần quyết định mới (NÊU, không sửa ADR). |
+| G-15 | CLAUDE.md: test GPU tích hợp mới thêm một dòng `GPU_TESTS`; PM: không đổi `.github` | Hai quy tắc xung đột nếu thêm tệp `tests/` mới. | Test GPU công khai đặt làm module con của `tests/offscreen.rs` (đã có trong `GPU_TESTS`): `tests/offscreen/paint.rs`. Đột biến cần móc `cfg(test)` nên ở test thư viện `src/gpu/paint_tests.rs`. Lưu ý (sẵn có, như E-D3): test GPU trong thư viện **không** chạy trên lavapipe của CI (job `gpu-linux` chỉ chạy `--test`), chỉ chạy ở cổng home1. |
+| G-16 | Mục 5 kế hoạch: "không cấp phát CPU thêm mỗi khung (bộ đếm)" | `unsafe_code = "forbid"` áp cho mọi target (cả test, ví dụ) nên không viết được allocator đếm. | Bằng chứng tất định thay thế (mục 4.6) + đo ngoài bằng `valgrind --tool=dhat` trên home1 nếu có (chưa kiểm có cài). |
+| G-17 | R-2 chỉ nói `paint` | WP-SHADOW thêm hai `Option<BoxShadow>` (tính: `BoxShadow` 32 B, `Option` 36 B mỗi trường): `RectPrimitive` khoảng 72 + 72 = 144 > 112 ⇒ `Primitive` sẽ phình ở WP-SHADOW dù paint đã bọc. | Báo trước để chủ dự án quyết luôn cách bọc bóng (vd. một `Option<Arc<RectEffects>>`) ở WP-SHADOW; ngoài phạm vi WP này. |
+| G-18 | Dedupe "gradient dùng chung (Arc)" | ADR không định nghĩa khoá. | Khoá = (con trỏ `Arc` của bảng stop, loại, spread, hình học đã đổi sang pixel). Hai gradient cùng nội dung ở hai `Arc` khác nhau **không** gộp (ghi rustdoc). |
+
+## 2. Thiết kế
+
+### 2.1 API công khai (theo ADR 4.2, khác ở kiểu trường: G-1)
+
+```rust
+// display_list.rs
+#[derive(Debug, Clone, PartialEq)]          // bỏ Copy (Q12)
+#[non_exhaustive]
+pub struct RectPrimitive {
+    pub rect: Rect,
+    /// Màu nền khi `paint` là `None`; khi có `paint` là màu lùi.
+    pub fill: Color,
+    pub corner_radius: f32,
+    pub border: Option<Border>,
+    /// Gradient của nền. `Arc`: `clone` của hình không cấp phát. `Some(Paint::Solid(c))` gán thẳng
+    /// được xử lý lúc vẽ như `fill = c` (không lỗi, không đếm).
+    pub paint: Option<Arc<Paint>>,
+}
+impl RectPrimitive {
+    // new / rounded / bordered / effective_* giữ chữ ký (kể cả `const fn`; mục 3 "chưa kiểm").
+    /// `Paint::Solid(c)` ⇒ `fill = c`, `paint = None`; gradient ⇒ `paint = Some(Arc::new(..))`, `fill` giữ nguyên.
+    #[must_use] pub fn with_paint(self, paint: impl Into<Paint>) -> Self;
+}
+```
+
+- Không đổi `graphics::gradient` (kiểu `Paint`, `LinearGradient`, `RadialGradient`, `GradientStop`, `Spread` đã công
+  khai). Tài liệu mô-đun `gradient.rs` sửa câu "chưa có đường vẽ GPU". Không thêm hằng công khai:
+  `MAX_FRAME_PAINT_STOPS` là hằng nội bộ (4.1).
+- **Box hay Arc (dựa ĐO-RAM).** Số đo "trước": `RectPrimitive` 60, `Primitive` 112, `Option<Paint>` 56,
+  `Option<Box<Paint>>` 8. Số **tính** (chưa đo, padding theo căn 8): inline ⇒ `RectPrimitive` ≈ 120 ⇒ `Primitive`
+  ≥ 120; `Box`/`Arc` ⇒ `RectPrimitive` ≈ 72 ⇒ `Primitive` có thể giữ 112. `Box` và `Arc` cùng 8 B; khác nhau ở
+  `clone`: `Box` cấp phát một `Paint` mới, `Arc` chỉ tăng bộ đếm. Đề xuất `Arc`.
+- **Quy tắc tự chọn đề xuất** (để khỏi thêm một lượt dừng): đo ba biến thể bằng snippet ĐO-RAM (tệp tạm, không commit);
+  nếu `size_of::<Primitive>()` với `Option<Arc<Paint>>` = 112 thì làm `Arc`; nếu không thì DỪNG, báo số cho chủ dự án.
+
+### 2.2 Buffer paint (mỗi lớp, chỉ đọc ở fragment)
+
+WGSL: `@group(0) @binding(0) var<storage, read> paint_words: array<u32>;`. Mảng `u32` có stride 4 B (không có quy
+tắc căn 16 B của struct trong storage), nên 20 B/stop đạt đúng. Số thực đọc bằng `bitcast<f32>` (bit chính xác, không
+lo flush số dưới chuẩn khi tải).
+
+| Phần | Từ (4 B) | Nội dung |
+|---|---|---|
+| Header tuyến tính | 4 | `Ax, Ay, t0, 0`: `t = dot(p, A) + t0`, `p` là tâm pixel vật lý |
+| Header xuyên tâm | 4 | `Cx, Cy, inv_r, 0`: `t = length(p − C) · inv_r` |
+| Stop `i` (sau header) | 5 | `offset, r, g, b, a`: màu Linear RGB **premultiplied** lấy nguyên từ `StopTable::premultiplied` (cùng số CPU dùng) |
+
+- Một gradient `n` stop = 16 + 20n B. Mục 6 ADR: 1.000 gradient 8 stop = 176.000 B ≈ 0,168 MiB (tính). Trường hợp
+  xấu nhất ở trần (65.536 stop, gradient 2 stop): 1.835.008 B (`odo-webgpu.md`), ≪ 128 MiB binding.
+- **Header tính trên CPU bằng `f64`** rồi đổi `f32`, ở hệ pixel vật lý của lớp: tuyến tính `A = d / (scale · |d|²)`,
+  `t0 = −dot(start · scale, A)`; `Repeat` lấy `t0 mod 1`, `Reflect` lấy `t0 mod 2` (giữ đúng pha của `sample`, quy tắc
+  `|t| ≥ 2^53` ⇒ pha 0 như CPU), `Clamp` kẹp `t0` vào `±2^100`. Xuyên tâm: `C = center · scale` kẹp `±2^40`,
+  `inv_r = 1/(radius · scale)` kẹp `≤ 2^100`. Mọi phép trong shader vì vậy hữu hạn với `p` trong đích (≤ 2^15 px).
+  Đặt gốc ở `(0, 0)` của lớp và rút `t0` theo chu kỳ giữ sai số `f32` nhỏ (mục 2.6).
+- **Instance** (64 B, giữ `BYTES_PER_QUAD`): `loc0 rect f32x4`, `loc1 paint u32x4 = [header_word, stop_count,
+  kind | spread << 1, 0]`, `loc2 border f32x4`, `loc3 params f32x4` (bán kính, viền, cỡ đích như hôm nay). Thuộc tính
+  nguyên (`Uint32x4`) đọc bit chính xác, `@interpolate(flat)`. Instance mang offset + count như kế hoạch; header không
+  lặp count.
+- **Dedupe** trong lớp: `HashMap` khoá G-18 → `header_word`. Tạo lười khi gặp gradient đầu tiên (`HashMap::new`, `Vec::new`
+  không cấp phát), nên lớp không gradient không cấp phát gì thêm.
+- **Trần** `MAX_FRAME_PAINT_STOPS = 65_536` (nội bộ, `gpu/paint.rs`): cộng số stop **mới tải** (gradient đã dedupe không
+  cộng) của mọi lớp trong khung. Gradient làm tổng vượt trần ⇒ lùi (theo thứ tự vẽ, tất định). Trần byte hiệu lực mỗi
+  lớp = `min(byte của trần, max_storage_buffer_binding_size, max_buffer_size)` của `device.limits()`.
+- **Hỗ trợ của device** (đọc một lần khi tạo `Gpu`): `max_storage_buffers_in_fragment_stage ≥ 1` và
+  `max_storage_buffer_binding_size ≥ 16 + 20 · MAX_GRADIENT_STOPS`. Không đạt ⇒ không tạo pipeline paint, mọi gradient
+  lùi với lý do `Unsupported` (G-13).
+- Mỗi lớp có gradient: một `create_buffer_init` (`STORAGE`) + một bind group mỗi khung, như buffer instance hôm nay
+  (tạo mỗi khung). Lớp không gradient: không buffer, không bind group.
+
+### 2.3 Shader và pipeline
+
+- **Pipeline riêng** `paint_rect` (`BatchKind::PaintRect`), không nhánh trong `fs_main` của `rect.wgsl`. Mã nguồn module
+  = `concat!(include_str!("rect.wgsl"), include_str!("paint_rect.wgsl"))`: dùng lại `rounded_box_distance` và
+  `CORNERS`, entry mới `vs_paint`/`fs_paint`, struct instance riêng. `rect.wgsl` và pipeline màu đặc **không đổi một
+  byte**, nên đường không paint giữ nguyên shader, layout (không bind group), instance.
+- Đổi lại: hình màu đặc và hình gradient xen kẽ làm **gãy lượt vẽ** (giữ thứ tự lớp). Đo ở cảnh trộn (mục 5).
+  Phương án đã cân nhắc, không chọn: một pipeline có nhánh (đổi shader và layout của mọi hình, phải bind buffer giả khi
+  không có paint, rủi ro cho cổng "không chậm hơn main").
+- Pipeline paint tạo **lười** ở khung đầu tiên có gradient (khung đó tốn thêm biên dịch shader một lần); ứng dụng không
+  dùng gradient không trả gì. Lỗi validation lúc tạo rơi vào error scope của khung (như mọi tài nguyên).
+- **Đánh giá trong `fs_paint`** (`p = @builtin(position).xy`, tâm pixel, trùng `(x + 0,5)` của golden CPU):
+  1. `t` theo header (2.2). 2. Spread: `Clamp` ⇒ `clamp(t, 0, 1)`; `Repeat` ⇒ `t − floor(t)`; `Reflect` ⇒
+  `m = t − 2·floor(t/2)`, `m > 1 ⇒ 2 − m` (cùng `rem_euclid` của CPU). 3. Chọn stop đúng như `StopTable::color_at`:
+  `t < off₀` ⇒ màu 0; `next` = số stop có `off ≤ t` (quét tuyến tính ≤ 32, dừng ở stop đầu `off > t`; offset không giảm
+  nên đây đúng là `partition_point`); `next > last` ⇒ màu cuối; còn lại nội suy `a = next − 1`, `b = next`,
+  `f = (t − off_a)/(off_b − off_a)` (`off_b > off_a` như CPU, nên không chia 0; hai stop trùng offset cho chuyển cứng,
+  tại đúng offset lấy stop sau). 4. Nội suy trên màu **premultiplied tuyến tính** đã tải: cùng không gian, cùng số với
+  CPU.
+- **Ghép hình** (G-12, đề xuất (a)): có viền: `B = (border.rgb · border.a, border.a)`,
+  `c = mix(B, G, inner_cover) · outer_cover`; không viền (`border_width = 0`): `c = G · outer_cover` (đường màu đặc
+  dùng `border = fill` cho việc này; với gradient không có "màu viền bằng nền" nên rẽ nhánh theo `border_width`, đồng
+  nhất trên cả instance). Trả `c` (premultiplied). Trong nền (`inner_cover = 1`) và không viền, công thức trùng đường
+  màu đặc với `fill` thay bằng `G`. Blend: hằng `BLEND` premultiplied của WP-ALPHA, không đổi.
+- **Clip, bo góc:** scissor của lượt vẽ như hôm nay; SDF bo góc và viền dùng chung hàm với `rect.wgsl`.
+- **sRGB:** đích `Rgba8UnormSrgb`, phần cứng mã hoá; golden CPU mã hoá bằng `linear_to_srgb8`. Sai số mong đợi
+  ≤ 1/255 ngoài dải chuyển cứng.
+- **WebGPU (ADR 0018 QĐ-7):** chỉ dùng storage buffer chỉ đọc ở fragment (Core cho 8), `bitcast`, `floor`, `length`,
+  vòng lặp có cận; thuộc tính nguyên `flat`. Kiểm bằng naga của wgpu lúc tạo pipeline (native) và job `wasm` (chỉ biên
+  dịch Rust). **Chưa chạy trên trình duyệt** (chờ E-W1).
+
+### 2.4 Tích hợp `draw.rs`
+
+`Primitive::Rect(rect)` khi có gradient (sau chuẩn hoá `Solid`):
+1. Pipeline paint không có (`Unsupported`) ⇒ lùi.
+2. Mã hoá (hoặc tìm dedupe) gradient ⇒ `new_bytes` (0 nếu dedupe), `new_stops`.
+3. `frame_stops + new_stops > MAX_FRAME_PAINT_STOPS` hoặc vượt trần byte lớp ⇒ lùi `FrameStopCap`.
+4. Xin chỗ `Demand::instance(quad + new_bytes)` qua cùng đường với hình hôm nay (`admit` khi `R` sống, `headroom` khi
+   không). Không vừa ⇒ thử `Demand::instance(quad)`: vừa ⇒ lùi `Budget`; không vừa ⇒ bỏ hình như hôm nay
+   (`rects_dropped`, `over_budget`), **không** đếm `effects_skipped`.
+5. Lùi ⇒ instance màu đặc của `fill` (đúng `rect_instance` hôm nay), `effects_skipped += 1` (`Diagnostics` và
+   `FrameStats` của lần thử), bộ đếm lý do nội bộ += 1; **không** cộng `over_budget`, offscreen không `Err` (M-7).
+   `Budget` cộng thêm vào `drop_mark` (G-9).
+6. Không lùi ⇒ ghi byte paint (nếu mới), ghi instance paint, `plan.push(BatchKind::PaintRect, 1, clip)`.
+
+`LayerBuild::used()`/`BuiltLayer::used()` gồm byte paint (để mọi lần xin chỗ sau và bộ chọn đường E-D3 thấy). Damage:
+biên quad như hình màu đặc; đổi gradient đổi `PartialEq` của hình nên damage đi đường so nội dung sẵn có, không thêm gì.
+`encode_layer`: tạo buffer paint + bind group nếu lớp có byte paint; lượt `PaintRect` đặt pipeline paint, bind group 0.
+
+### 2.5 Tương tác với WP-ALPHA
+
+Đầu ra premultiplied tuyến tính, blend `PREMULTIPLIED_ALPHA_BLENDING`, giá trị xoá và đổi ở biên offscreen không đổi.
+Gradient trong suốt một phần trên đích offscreen trong suốt được đọc về theo hợp đồng WP-ALPHA (chia alpha trên CPU);
+test so ở kênh alpha và ở RGB với `a ≥ 0,25` (lượng tử 8 bit phóng đại khi chia alpha nhỏ).
+
+### 2.6 Độ chính xác
+
+- `t` sai số tuyệt đối khoảng `ulp(|dot(p, A)| + |t0|)` (vài `1e-5` ở `p` ≤ 4096 px, gradient ≥ 10 px): ≪ 1/255 trên
+  đoạn nội suy. Pixel có điểm gián đoạn (chuyển cứng, chỗ nối của `Repeat`) nằm trong sai số đó có thể lệch hẳn màu: test
+  ngẫu nhiên **loại** pixel mà khoảng cách (theo `t` tính `f64`) tới một điểm gián đoạn < `ε_t = 1e-4·(1 + |t|)`, đếm số
+  pixel bị loại và khẳng định < 1 % (mục 4.3).
+- Miền chính xác (G-11): `|t| ≤ 2^12` trên vùng so và `|p − C| ≤ 2^16` px. Ngoài miền: hữu hạn, `Clamp` đúng màu đầu
+  mút khi `t` xa `[0, 1]` hơn sai số, `Repeat`/`Reflect` cho một màu của gradient (không hứa đúng pha).
+
+## 3. Phá API và di chuyển (đã duyệt ở Q12)
+
+**Thứ tự** (ADR 7 bước 2): ĐO-RAM "sau" (3 biến thể, tệp tạm) → chọn kiểu trường (2.1) → **một commit** thêm `paint`,
+`with_paint`, bỏ `Copy`, sửa mọi người gọi trong repo; các commit sau trong cùng WP làm gradient vẽ được trước khi merge.
+
+**Người dùng trong repo dựa vào `Copy`** (grep, chưa biên dịch; danh sách đủ chỉ có sau `cargo check --all-targets`
+trên home1, sẽ ghi vào báo cáo):
+
+| Chỗ | Cách dùng | Sửa |
+|---|---|---|
+| `src/damage/model.rs:342` | `Item::Rect(r) => list.push_rect(*r)` | `r.clone()` |
+| `src/offscreen.rs:1164`, `:1176` | đẩy cùng `rect` vào hai list, 200.000 lần | `rect.clone()` |
+| `tests/hardening_repro.rs:179`, `tests/hardening_repro2.rs:168-170`, `tests/qa_p5_budget.rs:169` | `push_rect(one)` trong vòng lặp | `one.clone()` |
+| `src/display_list.rs:93-99` | rustdoc hứa "thêm trường (vd. `Paint`) không phá mã"; ví dụ `compile_fail` liệt kê trường | sửa lời hứa; `compile_fail` vẫn đúng (struct literal vẫn cấm) |
+| `examples/*.rs` | chỉ dựng tại chỗ (`push_rect(RectPrimitive::new(..))`) | không cần sửa (theo grep) |
+
+Chưa kiểm: `const fn rounded/bordered(mut self)` khi `Self` có trường `Arc` (không bị huỷ trong hàm nên dự kiến vẫn
+biên dịch). Nếu không biên dịch, bỏ `const` là phá API nhỏ thêm: DỪNG, báo PM.
+
+**macon-ui** (ngoài repo, ADR 1.4): `src/widgets/tabs.rs:1130` (`painter.rect(*r)`), `tests/engine_contract.rs:177-211`
+(chú thích "`RectPrimitive` là `Copy`" phải đổi), `tests/canvas.rs:209`, `tests/scroll.rs:1351`, `tests/tabs.rs:348`.
+Lưu ý G-2. Bump `rev` + `engine-compat` theo ADR 7.
+
+**Hướng dẫn di chuyển** (vào `docs/RELEASE_NOTES.md`, mục "Breaking", không nhắc số ADR vì `check_user_docs.py`):
+- `RectPrimitive` không còn `Copy`. Chỗ chép ngầm (`*r` từ `&RectPrimitive`, dùng lại một biến sau khi truyền theo giá
+  trị) đổi thành `.clone()`. `clone` không cấp phát (paint nằm sau `Arc`).
+- Trường mới `paint: Option<Arc<Paint>>`; tô gradient bằng `with_paint(gradient)`. `fill` khi đó là màu lùi (nên đặt
+  màu đại diện, vd. màu stop đầu). Toạ độ gradient tính trong cùng hệ toạ độ với `rect`.
+- `Diagnostics::effects_skipped`, `FrameStats::effects_skipped` (mới).
+- `docs/SDK.md`: mục "Gradient" (ví dụ ADR 5.1 bỏ phần bóng), giới hạn (≤ 32 stop, trần mỗi khung, phương án lùi).
+
+## 4. Kế hoạch kiểm
+
+### 4.1 CPU (mọi máy, không GPU)
+- **API (X1, phần paint):** `with_paint(Solid(c))` ⇒ `fill == c`, `paint == None`; `with_paint(Linear)` giữ `fill`;
+  `clone` cùng `Arc` (`Arc::ptr_eq`); `PartialEq` khác khi chỉ đổi stop.
+- **Mã hoá buffer** (`gpu/paint.rs`, hàm thuần): byte chính xác cho một gradient tuyến tính và một xuyên tâm biết trước
+  (header 16 B, stop 20 B, little-endian, `bitcast`); dedupe theo G-18 (cùng `Arc` + cùng hình học ⇒ một header; cùng
+  `Arc`, khác `start` ⇒ hai); trần: gradient làm tổng **đúng bằng** 65.536 ⇒ vẽ, thêm một stop ⇒ lùi; thứ tự lùi tất định.
+- **Mô hình đọc buffer** (Rust `f32`, cùng thuật toán với `fs_paint`, đọc đúng mảng `u32` do bộ mã hoá sinh) so với
+  `LinearGradient::sample`/`RadialGradient::sample` trên ≥ 2.000 ca ngẫu nhiên (PRNG tự viết, seed cố định, in seed và
+  chỉ số ca khi lỗi): khoá bố cục buffer và header độc lập với GPU, chạy ở mọi job CI.
+
+### 4.2 Golden GPU (lavapipe, `tests/offscreen/paint.rs`)
+- **8 ô của golden CPU sẵn có** (`tests/golden/cpu/gradient_{1x,1_25x,1_5x,2x}.png`): mỗi ô là một `RectPrimitive` 40×24 dp
+  đặt ở vị trí ô, gradient dịch theo gốc ô (toạ độ tuyệt đối, Q19), nền `rgb(0,1; 0,1; 0,1)`. Ở cả 4 scale, biên ô rơi
+  đúng biên pixel (40 × 1,25 = 50, 24 × 1,25 = 30 …), nên ảnh GPU so thẳng với PNG đã lưu ≤ 3/255, **0 pixel ngoài
+  dung sai** (có chuyển cứng, alpha, Repeat, Reflect, xuyên tâm). Lệch ở pixel gián đoạn thì báo, không nới dung sai.
+- **Ca thêm** (tham chiếu tính tại chỗ bằng `sample` + ghép như `golden_cpu.rs`, 4 scale): 32 stop; stop trùng vị trí
+  ở giữa và ở hai đầu; mọi stop cùng offset (hàm bậc); stop không phủ `[0, 1]`; gradient rất ngắn (`|d|` = 1e-3 dp) và
+  bán kính rất nhỏ; 2 stop cùng màu (thay "1 stop", G-10) ⇒ khớp ảnh màu đặc cùng màu ≤ 1/255 (hai pipeline
+  khác nhau nên không đòi bằng tuyệt đối); alpha trên đích trong suốt (2.5); hình bo góc + viền (tham chiếu CPU: SDF
+  cùng công thức `rect.wgsl`, trộn theo G-12); toạ độ cực lớn (ngoài miền, 2.6: chỉ kiểm hữu hạn, `Clamp` đúng đầu mút).
+- **Phương án lùi (X4):** (a) trần stop: list có gradient vượt trần ⇒ ảnh bằng ảnh cùng list mà các hình đó có
+  `paint = None` (`max_channel_diff == Some(0)`), `effects_skipped` đúng số, `Ok`; (b) ngân sách: đặt `ResourceBudget`
+  vừa quad không vừa paint ⇒ như (a), `over_budget` không tăng, offscreen `Ok`; nới ngân sách ⇒ khung sau có gradient,
+  với `R` bật thì ảnh bằng vẽ mới từ đầu (G-9); (c) device không hỗ trợ (móc chỉ-test xin giới hạn 0, test thư viện)
+  ⇒ như (a), pipeline paint không được tạo.
+- **Bộ đếm bộ nhớ:** 1.000 hình × 8 stop, 1.000 `Arc` khác nhau ⇒ byte paint = 176.000 đúng; cùng một gradient ⇒ 176;
+  một lớp viewport có gradient ⇒ hai buffer paint, `buffers_created` đúng giá trị.
+- **Damage và `R`:** chỉ đổi stop của một hình trong segment ⇒ damage = biên hình đó; ảnh đường P/F bằng vẽ toàn khung.
+
+### 4.3 Mô hình tham chiếu ngẫu nhiên GPU (≥ 2.000 ca)
+4 scale × ≥ 500 ca; mỗi ca một hình khớp lưới pixel trên một canvas lớn (nhiều ca mỗi lần `render`). Ngẫu nhiên: loại,
+spread, 2..32 stop (có trùng, có alpha, có offset dồn ở đầu/cuối), hình học (gồm ngắn, dài, chéo, tâm ngoài hình). So
+mọi pixel phủ đủ với `sample` ≤ 3/255, loại pixel gần điểm gián đoạn theo 2.6 (đếm, < 1 %). Lỗi ⇒ in seed, chỉ số ca,
+tham số, pixel đầu tiên lệch.
+
+### 4.4 Đột biến (≥ 12, test thư viện `src/gpu/paint_tests.rs`, mỗi đột biến phải làm ít nhất một oracle đỏ)
+Móc `cfg(test)` theo luồng như `retained::policy::Mutation`: đột biến shader thay đoạn WGSL lúc tạo pipeline paint (tạo
+lười nên đặt trước khung đầu), đột biến mã hoá trong `gpu/paint.rs`. Test lặp mọi đột biến và ghi oracle bắt được.
+
+| # | Đột biến | Oracle dự kiến bắt |
+|---|---|---|
+| D1 | `Repeat` làm như `Clamp` | golden ô 3, 6; ngẫu nhiên |
+| D2 | `Reflect` làm như `Repeat` | golden ô 4, 7 |
+| D3 | chuyển cứng lấy stop trước (`<` thay `≤`) | golden ô 2 (biên vùng), ca stop trùng |
+| D4 | đảo thứ tự stop khi mã hoá | golden, mô hình CPU |
+| D5 | nội suy không premultiplied (tải màu thẳng, nhân alpha sau) | golden ô 1, 7 |
+| D6 | nội suy trong sRGB (không đổi tuyến tính) | golden ô 0, 3 |
+| D7 | `Clamp` bỏ kẹp `t` | golden ô 0 (ngoài đoạn) |
+| D8 | `header_word` lệch 1 từ (4 B) | mọi golden |
+| D9 | stride stop 4 từ thay 5 | ca ≥ 3 stop |
+| D10 | `count − 1` | ô 2 (6 stop), ca 32 stop |
+| D11 | hình học không nhân `scale` | golden ở 1,25×, 1,5×, 2× |
+| D12 | tâm pixel lệch 0,5 | golden (cạnh chuyển cứng), ngẫu nhiên |
+| D13 | xuyên tâm dùng khoảng cách bình phương | ô 5–7 |
+| D14 | khoá dedupe bỏ hình học | ca dedupe (cùng `Arc`, khác `start`) |
+| D15 | lùi vẽ trong suốt thay `fill` | X4 (a) |
+| D16 | trần lệch một (cho 65.537) | ca biên trần |
+| D17 | viền bị gradient đè ở dải viền | ca bo góc + viền |
+
+### 4.5 Cổng
+Lệnh cổng của PM trên home1 qua `remote-check.sh` (tên lượt duy nhất, `touch` worktree trước mỗi lượt), sinh lại
+`docs/CODEMAP.*`.
+
+### 4.6 Không cấp phát thêm khi không dùng paint (G-16)
+Tất định: lớp không gradient ⇒ `paint_bytes = 0`, không buffer/bind group paint (`buffers_created` của cảnh mẫu bằng
+giá trị trước WP), pipeline paint chưa tạo, `Vec`/`HashMap` paint dung lượng 0. Đo ngoài (nếu home1 có valgrind): `dhat`
+trên `frame_report overhead` hai độ dài khung, bản nhánh và `main`, so số khối cấp phát mỗi khung.
+
+## 5. Ngân sách và số đo
+
+| Mục | Ngân sách (ADR 6, kế hoạch) | Cách đo trong WP | Ghi chú |
+|---|---|---|---|
+| 1 gradient toàn màn hình | ≤ 0,05 ms (1080p) / ≤ 0,08 ms (1440p) | chế độ `gradient` mới của `examples/frame_report.rs`, mức `gpu` (timestamp), p95 200 khung sau 5 khung | **lavapipe chỉ để đúng/sai và bộ đếm; "lavapipe không phải số ms của GPU thật"**. RTX: nợ #116 |
+| 1.000 hình gradient 8 stop | ≤ 0,25 / ≤ 0,4 ms | như trên | như trên |
+| Bộ nhớ buffer paint | ≤ 20 B/stop + 16 B/gradient; 1.000 × 8 ≈ 0,17 MiB | bộ đếm `paint_bytes` (4.2) | tất định, cổng CI |
+| Đường không paint | ≤ +2 % p50 so với `main`, ảnh y hệt | ABBA ≥ 24 vòng, `changes/E-D3a-fix2-perf/bench.sh` (A = nhánh, B = `main` qua `git archive`), `taskset`, `LP_NUM_THREADS=4`, chỉ chạy khi loadavg < 0,30; ảnh: PNG của `examples/screenshot` hai bản `cmp` bằng nhau; golden hiện có không đổi | như các lượt đo sạch trước |
+| Cảnh trộn | không ngân sách | số lượt vẽ và ms của lưới xen kẽ màu đặc/gradient | đo cái giá của pipeline riêng (2.3) |
+| ĐO-RAM | chỉ báo số | snippet nguyên văn của `odo-ram-before.md` + `Option<Arc<Paint>>`, ba biến thể, cảnh "nửa hình có gradient 8 stop dùng chung" (heap theo `Arc` duy nhất) | cột "Sau" trong `odo-ram-before.md` |
+
+## 6. Chia WP (đề xuất) và điểm dừng
+
+Cách chia PM gợi ý vướng G-3. Đề xuất:
+
+- **GRAD-a (vẽ được, đủ để merge):** ĐO-RAM ba biến thể → chọn kiểu trường (quy tắc 2.1) → commit phá API → bộ mã
+  hoá + mô hình CPU (4.1) → pipeline/shader → tích hợp `draw.rs` + phương án lùi + `effects_skipped` → golden 8 ô × 4
+  scale + ca thêm + X4 + bộ đếm bộ nhớ (4.2) → `SDK.md`, `RELEASE_NOTES.md`, CODEMAP. Ước lượng 1,5 ngày.
+- **GRAD-b (gia cố, không đổi API):** ngẫu nhiên GPU ≥ 2.000 ca (4.3), đột biến ≥ 12 (4.4), damage/`R` (4.2 cuối), ABBA
+  đường không paint, `dhat`, số ms lavapipe, cảnh trộn. Ước lượng 1 ngày.
+
+Nếu PM muốn một WP: cùng thứ tự, một nhánh. Điểm dừng bắt buộc: sau ĐO-RAM nếu quy tắc 2.1 không thoả.
+
+## 7. Commit dự kiến (GRAD-a; nhỏ, tiếng Anh, mệnh lệnh)
+
+1. `Correct the WebGPU compatibility storage note` (đã có, `60e0572`)
+2. `Add the WP-GRAD plan` (tài liệu này)
+3. `Record the RAM sizes after adding paint` (`odo-ram-before.md`, cột "Sau")
+4. `Add paint to RectPrimitive and drop Copy` (+ sửa người gọi; tạm thời mọi gradient lùi về `fill`)
+5. `Count paint fallbacks in effects_skipped`
+6. `Encode gradients into a per-layer paint buffer`
+7. `Draw gradient rects with a paint pipeline`
+8. `Test gradient rects against the CPU golden`
+9. `Test the gradient fallbacks`
+10. `Document gradients and the RectPrimitive break`
+11. `Regenerate the code map`
+
+## 8. Chưa kiểm (đến thời điểm viết kế hoạch)
+- Mọi số `size_of` "sau" (chỉ tính). `const fn` với trường `Arc`. Danh sách đủ người gọi dựa vào `Copy`.
+- Giới hạn và hành vi trên trình duyệt (Core/Compat), WARP, RTX; WGSL trên trình duyệt.
+- Có `valgrind`/`dhat` trên home1 hay không.
+- Đặc tả W3C 16/11/2026: số Core 8/8, Compatibility 0/4 lấy từ chủ dự án, người viết chưa đọc trực tiếp.
