@@ -7,7 +7,8 @@ merge), `docs/research/odo-ram-before.md`. Mốc: `origin/main` `64be8e5` (đã 
 
 **Trạng thái hiện tại (2026-12-15): SHADOW-a ĐÃ CÀI** trên nhánh `feat/wp-shadow` (PR #132): kiểu, bộ vẽ, shader, golden
 GPU và bộ đếm; kết quả đo ở mục 10, sửa sau Codex shadow-r1 ở mục 10.9, r2 ở 10.10, miền số thiết kế lại sau r3 ở
-10.11 (thay 10.10 mục 1). **SHADOW-b CÒN** (ngẫu nhiên GPU 2.000 ca, đột
+10.11 (thay 10.10 mục 1), thu hẹp miền theo ngân sách mã hoá `f32` sau r4 ở 10.12 (thay các cận của 10.11).
+**SHADOW-b CÒN** (ngẫu nhiên GPU 2.000 ca, đột
 biến, ABBA, `frame_report`, M-V1; mục 10.7 và 10.9).
 
 *Trạng thái lịch sử của bản kế hoạch (mục 0 đến 9, giữ nguyên để đối chiếu):* "KẾ HOẠCH, chờ PM duyệt. Chưa có mã."
@@ -793,3 +794,116 @@ không chắc rỗng nên là phương án lùi); kẹp `offset`/`spread`/σ `±
 Chưa kiểm: WARP (CI Windows), cửa sổ thật, trình duyệt; GPU thật với hình gần `2^24` px (chỉ mô hình `f32` của shader,
 dung sai nới theo bước `f32`); M4 chỉ bị bắt bởi ca cố định và test ngoài miền, test ngẫu nhiên trong miền không bắt (sai
 `f64` dưới bước `f32` của instance).
+
+### 10.12 Thu hẹp miền theo ngân sách mã hoá `f32` sau Codex shadow-r4
+
+Kết quả review: một chặn, một nhỏ; cả hai đã kiểm trên mã thật và đúng. (1) Miền cũ nhận hình `x = −2^24`, rộng `2^24`
+với `offset.x = 0,5`: hình học số nguyên cho gốc bóng `−16.777.215,5`, nhưng `px()` mã hoá thành `−16.777.216` (bước `f32`
+ở `[2^23, 2^24)` là 1 px, ở `2^24` là 2 px; làm tròn về số chẵn), rộng vẫn `2^24`: mép phải mã hoá ở 0 thay vì 0,5.
+Nguyên nhân gốc: miền `±2^24` px quá rộng cho instance `f32`; phần đúng của lưới số nguyên bị phá ở bước mã hoá. (2) SDK
+gọi bước nhảy ≈ 21/255 ở ngưỡng σ là "đo được" trong khi test viện dẫn gọi `model::fragment` (mô hình CPU).
+
+**Quyết định PM, đã cài** (phần cuối của thiết kế miền, không vá từng ca): thu hẹp miền theo ngân sách sai số của mã
+hoá. Hằng ở MỘT chỗ (`gpu/shadow.rs`): `SHAPE_DOMAIN_PX = 2^15`, `PARAM_CLAMP_PX = 2^14`. Mục 10.11 giữ nguyên các bước
+(kẹp, miền, lượng tử, hình học số nguyên, rỗng, mã hoá) và oracle; chỉ đổi các cận dưới đây.
+
+| | 10.11 (cũ) | 10.12 (mới) |
+|---|---|---|
+| Biên hình `\|x\|, \|y\|, \|x + w\|, \|y + h\|` | `<= 2^24` px | `<= 2^15` px (32.768) |
+| Cỡ hình `w, h` | `<= 2^25` px (hệ quả) | `<= 2^15` px (kiểm riêng, xem bác bỏ 1) |
+| Kẹp `offset`, `spread`, σ | `±2^16` px | `±2^14` px (16.384) |
+| Số hình học của hộp bóng (gốc, cỡ, `2ρ`) | `< 2^26` px | `<= 2^16` px |
+| Sai số mã hoá mỗi số | tới 4 px | `<= 2^-9` px (0,0020) |
+| Trung gian `i64` (đơn vị `2^-32` px) | `< 2^58` | `<= 2^49` |
+
+**Bất biến và chứng minh** (đơn vị lưới `2^-32` px; thay bảng của 10.11):
+
+| Đại lượng | Cận (px) | Cận (đơn vị) |
+|---|---|---|
+| `\|x\|, \|y\|, \|x + w\|, \|y + h\|` | `<= 2^15` | `<= 2^47` |
+| `w, h` | `<= 2^15` | `<= 2^47` |
+| `r` (kẹp nửa cạnh ngắn) | `<= 2^14` | `<= 2^46` |
+| `\|d\|, \|s\|`, σ (đã kẹp) | `<= 2^14` | `<= 2^46` |
+| gốc `\|x + d − g\|` | `<= 2^15 + 2^14 + 2^14 = 2^16` | `<= 2^48` |
+| cỡ `\|w + 2g\|`, `2·\|r + g\|`, `2ρ` | `<= 2^15 + 2^15 = 2^16` | `<= 2^48` |
+
+(a) Lượng tử chính xác: số vào `|v| <= 2^15` (kiểm trước), `v · 2^32 <= 2^47` là nhân luỹ thừa 2, `f64::round` và đổi
+sang `i64` chính xác. (b) Mọi trung gian `<= 2^49 < 2^63`: không tràn, mọi phép chính xác. (c) Mã hoá: mỗi số hình học
+của hộp bóng có độ lớn `<= 2^16` px; bước `f32` trên `[2^15, 2^16)` là `2^-8` px (nhỏ hơn ở độ lớn nhỏ hơn), `2^16`
+biểu diễn đúng, nên làm tròn mã hoá `<= 2^-9` px mỗi số; `ρ = f32(2ρ)/2` lệch `<= 2^-10` px. Một biên của hộp đã mã hoá
+(`x + w`) là tổng hai số đã làm tròn nên lệch `<= 2^-8` px. (d) Sai số độ phủ do mã hoá: dời một cạnh `e` px đổi mặt nạ
+mờ `<= e · max φ_σ = e / (σ√(2π))`; σ `>= 0,25` px (`SIGMA_IDENTITY_PX`) nên `<= 1,6 e`; bóng sắc (`clamp(0,5 − sdf)`) độ
+dốc 1/px. Vậy: một số lệch `2^-9` px ⇒ độ phủ `<= 2^-9 · 1,6 = 0,0031` (0,8/255, đúng số của PM); một biên (`2^-8` px)
+⇒ `<= 0,0063` (1,6/255); cận thô cộng hai trục (pixel ở góc, σ = 0,25 px) ⇒ `<= 0,0125` (3,2/255); σ = 1 px ⇒ một
+biên `<= 0,4/255`. Chưa gồm làm tròn `f32` của phép tính trong shader (cùng độ lớn): test GPU đo tổng.
+
+Ngữ nghĩa công bố (rustdoc `BoxShadow`, SDK mục 4 "Bóng", RELEASE_NOTES): "bóng đúng của tham số đã kẹp (`±2^14` px);
+hình có biên ngoài `±2^15` px hay rộng/cao quá `2^15` px bị bỏ bóng và đếm `effects_skipped`; mỗi số lệch tối đa
+`2^-9` px". Giữ nguyên: lưới `i64`, không nhánh cắt, `N = 8`, `shadow.wgsl`, `rect.wgsl`, `paint_rect.wgsl` (không đổi
+byte), instance 96 B, `Primitive` 112 B (V-C), golden alpha 0 (không ảnh golden nào đổi).
+
+**Test** (CPU mọi job CI; GPU lavapipe ở home1/CI; số đo home1):
+
+- `codex_r4_offset_survives_the_f32_encoding` (mới): đúng ca Codex ở miền cũ (`x = −2^24`, rộng `2^24`) nay
+  `OutOfDomain` (đếm); cùng ca ở cận mới (`x = −2^15`, rộng `2^15`, `offset.x = 0,5`), σ 0; 0,25; 1 px, ngoài và trong:
+  gốc `−32.767,5`, mép phải đã mã hoá 0,5 (trần `2^-9`); mô hình shader, bóng sắc: pixel 0 độ phủ 0,5, pixel 1 độ phủ 0.
+- `domain_boundaries_encode_on_the_grid` (mới): 6.048 ca biên (hình biên `±2^15`, cỡ `2^15`, phần lẻ `2^-9`; offset,
+  spread `±2^14` và ngay trong cận với phần lẻ lẻ `2^-10`; σ 0,25 và 1 px; scale 1 và 2; ngoài và trong), vẽ 5.264. Khớp
+  oracle chính xác; sai số mã hoá so lưới tối đa **đúng `2^-9` px** mỗi số và **`2^-8` px** mỗi biên (cận chặt), số mã
+  hoá lớn nhất đúng `2^16` px.
+- `plan_matches_the_exact_oracle_in_the_domain` và `out_of_domain_inputs_follow_the_table`: bộ sinh theo miền mới (hai
+  biên log-đều `[2^-12, 2^15)` px, cùng dấu khi cỡ vượt `2^15`; hình dài `[4·10^3, 2^15)` px; ca sát cận `±2^15` px cộng/
+  trừ bội `2^-7` dp; tham số vượt cận từ `2^14` px). THÊM: mọi ca được vẽ, hình học đã mã hoá lệch lưới `<= 2^-9` px mỗi
+  số và `<= 2^-8` px mỗi biên. Phân loại vị trí (chỉ để đếm độ phủ của bộ sinh) nay so đích `[0, 2^14]²` vì với miền mới
+  hình bóng luôn trong `±2^16`, loại "xa vùng vẽ `[−2^16, 2^16]²`" không còn xảy ra. Đo: trong miền vẽ 10.423 (cắt qua
+  3.313, xa vùng vẽ 3.387, hình ngoài mọi đích 1.905, lỗ rỗng 1.307, phủ kín 511), chạm kẹp 0, mã hoá lệch tối đa
+  `1,953·10⁻³` px (`2^-9`) mỗi số, `3,906·10⁻³` (`2^-8`) mỗi biên, lệch shader tối đa 0,031/255 ở 14.374 pixel dung sai
+  `<= 3/255`; ngoài miền: bỏ `OutOfDomain` 5.753, `Empty` 852, `Transparent` 129, vẽ 5.266 (chạm kẹp 1.704), mã hoá lệch
+  tối đa `2^-9` / `3,875·10⁻³` px, lệch shader tối đa 0,026/255 ở 14.646 pixel dung sai `<= 3/255`.
+- Ca cố định cũ cập nhật theo cận mới, kỳ vọng tính tay: `skip_conditions_follow_the_adr` (kẹp `2^14`, tham số đúng cận
+  và vừa vượt cận, σ kẹp ở scale 512, 12 ca biên miền gồm cỡ `2^15 + 2^-8` với hai biên trong miền và ca Codex r4 cũ);
+  `codex_r2_extreme_offsets_draw_the_clamped_shadow` (`T = [10, −16.374, 32.808, 32.798]`, bán kính 16.390);
+  `codex_r3_far_shape_with_a_cancelling_offset` ((b) `x = 2^15 − 40` ⇒ `T` ở `2^14 − 40`; (c) `x = 2^14`; (d) bẫy hai
+  biên ở `x = 2^15`, nay là bẫy `f32`); `codex_r3_huge_spread_keeps_its_radius` (`T` cỡ `20 + 2^15`, bán kính `2^14`;
+  biến thể spread `2^13`; hình tròn đường kính `2^15`); `huge_spread_is_clamped_to_the_saturated_geometry`.
+- GPU (`offscreen/shadow_tests.rs`): `large_shapes_at_the_domain_edge_match_the_reference` (mới; ảnh lavapipe so CPU-REF
+  trên hình học `f64` chính xác của tham số): ca Codex ở cận mới σ 0; 0,25; 1 px; offset đúng cận `2^14`; spread đúng cận
+  `2^14`; trục y; rect bo góc rộng `2^15` ngoài và trong σ 0,25 và 1 px. Đo: lệch tối đa 1/255 (ngưỡng 3/255 sắc, 6/255
+  bo góc). `shapes_outside_the_domain_skip_their_shadows_and_count`: hình `2^14 − 10` dp (ngoài miền ở scale 2, trong
+  miền ở scale 1).
+
+**Đột biến** (script ngoài repo trên bản chép ở home1, `cargo test -p macon-engine --lib shadow`, gồm cả test GPU bóng):
+
+Gốc: 73/73 xanh.
+
+| Đột biến | Test đỏ |
+|---|---|
+| M1 bỏ kẹp tham số (`PARAM_CLAMP_PX = 1e30`) | 8: `codex_r2_…`, `codex_r3_far_…`, `codex_r3_huge_…`, `huge_spread_is_clamped_…`, `out_of_domain_…`, `plan_matches_…_in_the_domain`, `skip_conditions_…`, GPU `huge_spread_draws_…` |
+| M2 bỏ kiểm miền (`SHAPE_DOMAIN_PX = 1e300`) | 6: `codex_r3_far_…`, `codex_r4_…`, `out_of_domain_…`, `plan_matches_…_in_the_domain`, `skip_conditions_…`, GPU `shapes_outside_the_domain_…` |
+| M3 hạ `2ρ` về `<= 2^14` | 6: `codex_r2_…`, `codex_r3_huge_…`, `domain_boundaries_…`, `out_of_domain_…`, `plan_matches_…_in_the_domain`, `skip_conditions_…` |
+| M4 hai biên bằng `f64` rồi trừ | 0: đột biến tương đương (chính xác trong miền mới, bác bỏ 3) |
+| M4f hai biên bằng `f32` rồi trừ | 5: `codex_r3_far_…` (ca d), `domain_boundaries_…`, `f64_model_matches_…`, `out_of_domain_…`, `plan_matches_…_in_the_domain` |
+| M5 miền hình `2^24` (miền cũ) | 5: `codex_r4_…`, `out_of_domain_…`, `plan_matches_…_in_the_domain`, `skip_conditions_…`, GPU `shapes_outside_the_domain_…` |
+| M6 miền hình `2^20` | 4: `out_of_domain_…`, `plan_matches_…_in_the_domain`, `skip_conditions_…`, GPU `shapes_outside_the_domain_…` |
+| M7 kẹp `2^16` (cận cũ) | 7: `codex_r2_…`, `codex_r3_far_…`, `codex_r3_huge_…`, `huge_spread_is_clamped_…`, `out_of_domain_…`, `plan_matches_…_in_the_domain`, `skip_conditions_…` |
+| M8 bỏ cận cỡ (`w, h <= 2^16` như trước) | 2: `out_of_domain_…`, `skip_conditions_…` |
+
+**Bác bỏ / làm rõ so với yêu cầu của PM** (để PM quyết):
+
+1. Hệ quả (c) "mọi cạnh/góc/bán kính của hộp bóng có `|giá trị| < 2^16`" KHÔNG đúng với riêng (a) + (b). Instance mã
+   hoá CỠ, không mã hoá biên phải: với `|x|, |x + w| <= 2^15` thì `w` tới `2^16`, cộng `2g` tới `2^15` cho cỡ hộp bóng tới
+   `1,5 · 2^16`, nơi bước `f32` là `2^-7` px (sai số mã hoá `2^-8`, gấp đôi ngân sách). Ví dụ: `x = −2^15`, `w = 2^16`,
+   spread `2^14`. Không có cận kẹp nào cứu được (cỡ `2^16` đã chạm trần trước khi cộng spread). Đã cài thêm điều kiện
+   NHỎ NHẤT giữ (c): cỡ hình `w, h <= 2^15` (hình rộng hơn bị bỏ bóng, đếm, như hình ngoài miền). Mất: hình có biên trong
+   `±2^15` nhưng rộng trong `(2^15, 2^16]` px (vắt qua gốc, rộng hơn 8 màn hình 4K). Phương án khác (để PM chọn nếu muốn):
+   miền biên `2^14` và kẹp `2^14` (`S + C <= 2^15`) không cần điều kiện cỡ riêng nhưng thu miền còn một nửa. Đột biến M8
+   (bỏ điều kiện cỡ) đỏ.
+2. Số 0,8/255 của (d) là sai số của MỘT số mã hoá. Biên xa của hộp (`x + w`) cộng hai số đã làm tròn nên tới `2^-8` px
+   (1,6/255); cận thô cộng hai trục ở góc tới 3,2/255 khi σ = 0,25 px. Test đo được cận chặt `2^-9` / `2^-8` đúng như
+   chứng minh; ảnh GPU ở cận miền lệch tối đa 1/255.
+3. M3 (hạ bán kính về `<= 2^19`) và M4 (dựng hai biên bằng `f64` rồi trừ) không còn là đột biến có nghĩa trong miền
+   mới: bán kính `<= 2^15` không bao giờ chạm `2^19`; với số `<= 2^16` px trên lưới `2^-32` (49 bit) `f64` tính hai biên
+   chính xác. Đã chạy lại dạng có nghĩa: M3 hạ `2ρ` về `<= 2^14`, M4f dựng hai biên bằng `f32` rồi trừ.
+
+Chưa kiểm: WARP (CI Windows) với test mới, cửa sổ thật, trình duyệt; GPU thật (không RTX theo lệnh). Sai số làm tròn
+`f32` của phép tính trong shader chỉ có cận đo (test GPU và mô hình `f32` của shader), không có chứng minh.
