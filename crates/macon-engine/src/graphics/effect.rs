@@ -41,9 +41,18 @@ pub(crate) const SIGMA_IDENTITY_PX: f32 = 0.25;
 ///
 /// # Khi nào bóng không được vẽ
 /// Bộ vẽ **bỏ** bóng (không vẽ, không đếm `FrameStats::shadows`, không đếm `effects_skipped`) khi: alpha
-/// của màu bằng 0 (NaN coi như 0); bóng ngoài có hình bóng rỗng (rộng hoặc cao `<= 0` sau `spread`); hoặc
-/// bóng sắc (σ dưới ngưỡng) có `offset` bằng 0 và `spread <= 0`. Ngân sách instance không đủ cho bóng thì
-/// hình vẫn được vẽ, không bóng, và đếm `Diagnostics::effects_skipped`.
+/// của màu bằng 0 (NaN coi như 0); bóng ngoài có hình bóng rỗng (rộng hoặc cao `<= 0` sau `spread`); bóng
+/// sắc (σ dưới ngưỡng) có `offset` bằng 0 và `spread <= 0`; bóng không thấy được trên đích nào (hình bóng
+/// ngoài dời quá xa mọi đích, ví dụ `offset` cỡ `f32::MAX`; hình mang bóng trong nằm ngoài mọi đích), như bóng
+/// nằm ngoài clip; hoặc hình suy biến (toạ độ, cỡ, bán kính, viền hay σ nhân `scale` không hữu hạn trong
+/// `f32`). `offset`/`spread` hữu hạn lớn tới đâu cũng không là lý do bỏ: bóng ngoài phủ kín đích, lỗ bóng trong
+/// rỗng hay dời ra xa (tô kín vùng trong viền), lỗ phủ kín (không để lại gì) đều được vẽ và đếm.
+///
+/// Ngân sách instance không đủ cho hình cùng các bóng của nó thì MỌI bóng của hình bị bỏ, mỗi bóng cộng
+/// `Diagnostics::effects_skipped`; sau đó hình đi đúng đường của hình không bóng: hình chỉ được vẽ khi ngân sách
+/// còn đủ cho quad của nó (gradient có thể lùi tiếp về `fill`). Không đủ cả quad thì hình cũng bị bỏ
+/// (`rects_dropped`, `over_budget`; `OffscreenRenderer::render` trả `Error::Budget`), và các bóng đã cộng vào
+/// `effects_skipped` vẫn được tính.
 ///
 /// ```
 /// use macon_engine::geometry::{Color, Point};

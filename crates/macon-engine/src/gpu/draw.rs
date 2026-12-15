@@ -854,14 +854,16 @@ impl Gpu {
         }
     }
 
-    /// Hình có bóng (WP-SHADOW): bóng ngoài → hình → bóng trong, cùng `clip`. Mỗi bóng: quy về pixel và áp ba
-    /// điều kiện bỏ (`shadow::plan_shadow`; bỏ thì không vẽ, không đếm), rồi culling (quad của
-    /// `effect_chain_bounds` giao `clip` rỗng ⇒ không instance, không đếm). Ngân sách: nhu cầu chung =
-    /// quad hình + byte paint mới thật sự cần ([`Gpu::new_paint_bytes`]: 0 nếu gradient chắc chắn lùi vì
-    /// device hay trần) + 96 B mỗi bóng; không vừa ⇒ bỏ MỌI bóng của hình (`effects_skipped += số
-    /// bóng`, góp vào `drop_mark`: khung coi như có primitive bị bỏ), rồi hình đi đúng đường của hình không
-    /// bóng (gradient có thể lùi tiếp về `fill`; quad không vừa ⇒ bỏ hình). Không cộng `over_budget` vì bóng.
-    /// Damage: biên `effect_chain_bounds(..).paint` (hình ∪ quad bóng ngoài, cắt clip).
+    /// Hình có bóng (WP-SHADOW): bóng ngoài → hình → bóng trong, cùng `clip`. Mỗi bóng: quy về pixel, áp điều
+    /// kiện bỏ và mã hoá hình học (`shadow::plan_shadow`: ba điều kiện của ADR 4.2, hình suy biến, bóng không
+    /// thấy trên mọi đích; bỏ thì không vẽ, không đếm), rồi culling (quad của `effect_chain_bounds` giao `clip`
+    /// rỗng ⇒ không instance, không đếm). Ngân sách: nhu cầu chung = quad hình + byte paint mới thật sự cần
+    /// ([`Gpu::new_paint_bytes`]: 0 nếu gradient chắc chắn lùi vì device hay trần) + 96 B mỗi bóng; không vừa ⇒
+    /// bỏ MỌI bóng của hình (`effects_skipped += số bóng`, góp vào `drop_mark`: khung coi như có primitive bị
+    /// bỏ), rồi hình đi đúng đường của hình không bóng: gradient có thể lùi tiếp về `fill`; quad không vừa ⇒ bỏ
+    /// hình (`rects_dropped`, `over_budget`), các bóng đã đếm `effects_skipped` ở bước trước vẫn được tính. Không
+    /// cộng `over_budget` vì bóng. Damage: biên `effect_chain_bounds(..).paint` (hình ∪ quad bóng ngoài, cắt
+    /// clip).
     fn add_shadowed_rect(
         &mut self,
         build: &mut LayerBuild<'_>,
