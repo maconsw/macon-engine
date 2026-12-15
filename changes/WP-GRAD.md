@@ -86,8 +86,8 @@ lo flush số dưới chuẩn khi tải).
 
 | Phần | Từ (4 B) | Nội dung |
 |---|---|---|
-| Header tuyến tính | 4 | `Ax, Ay, t0, 0`: `t = dot(p, A) + t0`, `p` là tâm pixel vật lý |
-| Header xuyên tâm | 4 | `Cx, Cy, inv_r, 0`: `t = length(p − C) · inv_r` |
+| Header tuyến tính | 4 | `Ax, Ay, t0, k`: `t = (dot(p, A) + t0) · k`, `p` là tâm pixel vật lý (grad-r1; trước là `Ax, Ay, t0, 0`) |
+| Header xuyên tâm | 4 | `Cx, Cy, s, k`: `t = length(p · s − C) · k` (grad-r1; trước là `Cx, Cy, inv_r, 0`) |
 | Stop `i` (sau header) | 5 | `offset, r, g, b, a`: màu Linear RGB **premultiplied** lấy nguyên từ `StopTable::premultiplied` (cùng số CPU dùng) |
 
 - Một gradient `n` stop = 16 + 20n B. Mục 6 ADR: 1.000 gradient 8 stop = 176.000 B ≈ 0,168 MiB (tính). Trường hợp
@@ -96,6 +96,8 @@ lo flush số dưới chuẩn khi tải).
   `t0 = −dot(start · scale, A)`; `Repeat` lấy `t0 mod 1`, `Reflect` lấy `t0 mod 2` (giữ đúng pha của `sample`, quy tắc
   `|t| ≥ 2^53` ⇒ pha 0 như CPU), `Clamp` kẹp `t0` vào `±2^100`. Xuyên tâm: `C = center · scale` kẹp `±2^40`,
   `inv_r = 1/(radius · scale)` kẹp `≤ 2^100`. Mọi phép trong shader vì vậy hữu hạn với `p` trong đích (≤ 2^15 px).
+  **Sửa ở grad-r1 (mục 10):** kẹp riêng từng số làm sai tỉ lệ (tâm `1e20`, bán kính `1e19` cho `t ≈ 1e-7` thay vì
+  10); thay bằng chia mọi số hạng cho cùng một luỹ thừa của 2 (`k`, `s`), không kẹp riêng số nào.
   Đặt gốc ở `(0, 0)` của lớp và rút `t0` theo chu kỳ giữ sai số `f32` nhỏ (mục 2.6).
 - **Instance** (64 B, giữ `BYTES_PER_QUAD`): `loc0 rect f32x4`, `loc1 paint u32x4 = [header_word, stop_count,
   kind | spread << 1, 0]`, `loc2 border f32x4`, `loc3 params f32x4` (bán kính, viền, cỡ đích như hôm nay). Thuộc tính
@@ -390,3 +392,56 @@ chỉ đổi stop trong segment (4.2 cuối; ca `R` + lùi ngân sách đã có)
 trộn (mục 5); RTX/WARP (nợ #116); trình duyệt/WebGPU; cửa sổ thật. `effects_degraded` không thêm (G-4). Đường không paint:
 bằng chứng hiện có là tất định (shader `rect.wgsl` và pipeline màu đặc không đổi một byte, `buffers_created` của cảnh màu
 đặc = 1, golden sẵn có qua cổng), chưa có số đo thời gian.
+
+## 10. Sửa sau review Codex grad-r1 (2026-12-15)
+
+**CHẶN: kẹp độc lập hai số liên quan (xác nhận bằng mã, sửa theo gốc).** Header xuyên tâm cũ kẹp tâm (pixel) về `±2^40`
+nhưng `inv_r` vẫn tính từ bán kính gốc: tâm `(1e20, 0)`, bán kính `1e19`, `Clamp` cho `t ≈ 1,1e-7` (stop đầu) thay vì
+`t ≈ 10` (stop cuối). Rà đường tuyến tính: cùng loại lỗi có thật, `Ax`, `Ay`, `t0` kẹp riêng về `±2^100`; chạm được khi
+`|A| > 2^100` px⁻¹, tức scale nhỏ hơn khoảng `2^−25` (`|d| >= 2^−75` dp do `LinearGradient::new` đòi `|d|²` hữu hạn,
+dương trong `f32`); khi đó hướng `A` bị xoay, đường `t = 0` lệch (ca `start = 0`, `d = (2e-3, −1e-3)`, scale `1e-30`).
+Kẹp `t0` riêng thì vô hại ở scale thường (`|dot(p, A)| < 2^100` nên dấu giữ). `Repeat`/`Reflect`: `t0` rút theo chu kỳ
+trong `f64` là chính xác, không có lỗi cùng loại; ngoài pha `2^53` vẫn là "không hứa pha".
+
+Sửa: không kẹp riêng số nào. Header tuyến tính `A·2^−e, t0·2^−e, k = 2^min(e,64)` với `t = (dot(p, A) + t0)·k`; xuyên
+tâm `C·s, s, k` với `s = 2^−m`, `k = min(2^m / r, 2^64)`, `t = length(p·s − C)·k`. Chia cho luỹ thừa của 2 là chính
+xác, nên với hình học thường (`e = m = 0`) `t` trùng từng bit công thức cũ: golden 8 ô × 4 scale vẫn lệch tối đa 1/255,
+vẫn ghim `[0, 4, 0, 0]` pixel nối `Repeat` (không nới). Khi `k` chạm trần, `t` cả lớp co theo một tỉ lệ dương (giữ dấu
+và đường/điểm `t = 0`), nên `Clamp` vẫn đúng đầu mút trừ pixel cách đường/điểm đó dưới `2^−64` px (suy luận trong
+`gpu/paint.rs`, không phải đo). Byte mỗi gradient không đổi (16 + 20n; 1.000 × 8 = 176.000 B), `Primitive` vẫn 112 B.
+
+**Test mới** (mô hình CPU đọc buffer như shader; GPU lavapipe):
+- `large_center_and_radius_match_cpu_sample`: 10 cặp tâm/bán kính (`1e20/1e19`, `1e20/2e19`, `1e12/1e11`, `1e6/1e5`,
+  thêm 4 cặp `t` không nguyên và 2 cặp trong bán kính `t ≈ 0,33`, `0,4`) + 3 tuyến tính có điểm đầu xa, × 3 spread × 4
+  scale × 64 điểm trên `[0, 4096)²` px: 9.184 điểm so, 800 loại (chỗ nối `Repeat`: cả `Repeat` của 3 ca `t` nguyên, và
+  cột đầu của `1e6/1e5`), lệch tối đa 1/255.
+- `buffer_model_matches_cpu_sample_far_from_the_origin` (seed `0x5eed_0019_67ad_0002`, 2.000 ca × 8 điểm): `|O|` log-đều
+  `[1e3, 1e20]` dp (tuyến tính `[1e3, 1e19]`), `|O| / L` trong `[0,2; 9]`: 15.837 điểm so, 17 loại (0,11 %, gần điểm
+  gián đoạn), 146 ngoài `|t| <= 9` (không so), lệch tối đa 1/255. Mô hình gần cũ giữ nguyên: 15.972 so, 28 loại.
+- `huge_geometry_keeps_the_clamp_end` (4 ca ngoài miền: scale `1e-30`, scale `1e30` với tâm `1e20`, bán kính `1e-30`):
+  đúng đầu mút ở 272 điểm. `huge_radial_center_is_scaled_with_the_radius`: byte header. `headers_stay_finite…` thêm scale
+  `1e-30`, `1e30`.
+- GPU `large_center_and_radius_match_the_cpu_reference` (`tests/offscreen/paint.rs`, 8 ô toạ độ tuyệt đối, 4 scale, bộ
+  vẽ phần mềm và mặc định, cả hai là llvmpipe trên home1): mọi pixel ≤ 3/255, đo được 1/255, 0 pixel loại.
+
+**Đột biến** (bộ ở `pm/tmp/grad-r1-mut/run.py`, ngoài repo, lượt home1 `grad-r1-fix-a`): kẹp tâm riêng như bản cũ ⇒ đỏ
+4 test CPU (`huge_radial…`, `large_center…`, `far_from_the_origin`, `huge_geometry…`) và test GPU (2.880 pixel lệch tới
+182/255 ở 1×); kẹp `A`, `t0` riêng như bản cũ ⇒ đỏ `huge_geometry…` (lệch đầu mút). 3/3 bị bắt. Ở lượt đó
+`huge_radial…` còn đỏ cả ở bản gốc vì chính test so `k` với `1e19` thay vì giá trị `f32` của bán kính (đã sửa, cổng sau
+xanh); nên với đột biến tuyến tính chỉ tính `huge_geometry…`, và đột biến xuyên tâm làm `huge_radial…` đỏ ở dòng `s`, trước
+dòng lỗi đó.
+
+**NÊN SỬA: miền ghi trong tài liệu.** Rustdoc `RectPrimitive` và `docs/SDK.md` nay nêu đúng ba nhóm hình học đã kiểm,
+điều kiện stop (offset khác nhau liền kề cách ≥ 0,05), điều kiện loại trừ (`1e-4 · (1 + |t|)` quanh điểm gián đoạn) và
+nói rõ ngoài các nhóm đó chưa kiểm. Không mở rộng sang stop sát hơn 0,05: tài liệu không còn nêu miền đó.
+
+**NHỎ: chú thích CI.** Job `gpu-linux` có bước `cargo test -p macon-engine --lib` (lavapipe, `MACON_REQUIRE_GPU=1`), nên
+test GPU trong thư viện có chạy trên CI. Đã sửa `src/offscreen/paint_tests.rs` và dòng G-15; rà `docs/SDK.md`,
+`docs/RELEASE_NOTES.md`, `changes/`: không còn chỗ lặp khẳng định cũ.
+
+**Cổng** (home1, lượt `grad-r1-fix-gate-b`, lệnh cổng đầy đủ của PM, thêm `-- --nocapture` cho `cargo test` để in số
+đo): `REMOTE_EXIT=0`; 37 nhóm test 0 failed, doctest 17 passed; `check_boundaries`, 282 test công cụ, CODEMAP,
+`check_user_docs` OK; `cargo check` wasm32 với `-D warnings` qua.
+
+**Chưa kiểm:** GPU thật (RTX/WARP), trình duyệt; GPU lavapipe chỉ phủ vùng 160 × 48 dp (miền `[0, 4096)²` px chỉ ở mô
+hình CPU); stop cách nhau dưới 0,05; scale ngoài `{1; 1,25; 1,5; 2}` trong miền sai số (scale cực trị chỉ kiểm đầu mút).
