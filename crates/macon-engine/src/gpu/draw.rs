@@ -2,22 +2,28 @@
 //! và submit. Dùng chung cho bề mặt cửa sổ và vẽ offscreen.
 //!
 //! Damage (ADR 0017 QĐ-8, E-D1): ở lớp chính, mỗi lệnh vừa dựng instance báo biên các quad nó phát ra
-//! cho `DamageTracker` (qua `damage::quad_box`); cuối khung `Gpu::draw` tính damage so với khung trước
-//! và ghi vào `FrameStats`. Chỉ báo: cách vẽ không đổi.
+//! cho `DamageTracker` (qua `damage::quad_box`); sau khi dựng, `Gpu::draw_frame` tính damage so với khung
+//! trước và ghi vào `FrameStats`.
+//!
+//! Một khung đi theo thứ tự: dựng instance (`build_layer`) → damage → chọn đường (bộ vẽ có `R`, ADR 0017
+//! QĐ-9.2; E-D3) → encode (`encode_layer`) lên đích (D) hoặc lên `R` rồi chép `R` sang đích (F) → submit.
 
 use crate::damage::{FrameEnv, FrameEvents, PixelBox, quad_box, rect_raster_quad};
 use crate::display_list::{ClipShape, DisplayList, Primitive};
 use crate::geometry::Color;
-use crate::profile::add_ns;
-use crate::resource::BYTES_PER_QUAD;
+use crate::profile::{DirectReason, add_ns};
+use crate::resource::{Accounting, Admission, BYTES_PER_QUAD, Demand};
 use crate::text::TextSystem;
 use crate::time::Instant;
 
+use super::admit::{Admit, Item};
 use super::batch::{BatchKind, BatchPlan, InstanceBuffers};
 use super::clip::PixelRect;
 use super::context::Gpu;
 use super::instance::{clear_value, rect_instance, write_floats};
+use super::retained::policy::{Decision, FrameDamage, FrameInput, PathCaps, SceneBudget};
 use super::target::viewport_placement;
+use super::viewport::ViewportPool;
 
 /// Tint của instance blit viewport: màu alpha thẳng nhân vào texel premultiplied (`blit.wgsl`), trắng đục
 /// là ghép nguyên. Chưa có API đặt opacity cho viewport nên là hằng; test trong crate đổi được qua
@@ -51,9 +57,23 @@ struct LayerBuild<'a> {
     /// Lớp chính ở mức đo có bộ đếm: báo biên quad cho `Gpu::damage`. Nội dung viewport không ghi
     /// (viewport là khối nguyên, ADR 0017 QĐ-10).
     records_damage: bool,
+    /// `R` có đang giữ lúc bắt đầu khung không (đọc MỘT lần mỗi khung ở `draw_frame`). `false` ⇒ `R` vắng
+    /// suốt lúc dựng (chỉ bộ chọn, sau khi dựng, mới cấp `R`): mỗi bước kiểm chỗ như trước E-D3, không đọc
+    /// `R`, không gọi phép nhận chỗ đầy đủ (`gpu/admit.rs`).
+    scene_live: bool,
 }
 
 impl LayerBuild<'_> {
+    /// Có đi phép nhận chỗ đầy đủ không (`scene_live`; dưới đột biến `AdmitEachPrimitive` luôn có).
+    #[inline]
+    fn live(&self) -> bool {
+        #[cfg(test)]
+        if super::retained::policy::mutated(super::retained::policy::Mutation::AdmitEachPrimitive) {
+            return true;
+        }
+        self.scene_live
+    }
+
     /// Byte instance đã dựng trong lớp này.
     fn used(&self) -> u64 {
         (self.rect_bytes.len()
@@ -63,12 +83,66 @@ impl LayerBuild<'_> {
     }
 }
 
+/// Lớp đã dựng xong (instance và kế hoạch vẽ), chờ encode.
+struct BuiltLayer {
+    rect_bytes: Vec<u8>,
+    glyph_bytes: Vec<u8>,
+    color_bytes: Vec<u8>,
+    blit_bytes: Vec<u8>,
+    viewport_slots: Vec<usize>,
+    plan: BatchPlan,
+}
+
+impl BuiltLayer {
+    /// Byte instance của lớp (bản CPU và buffer GPU cùng cỡ).
+    fn used(&self) -> u64 {
+        (self.rect_bytes.len()
+            + self.glyph_bytes.len()
+            + self.color_bytes.len()
+            + self.blit_bytes.len()) as u64
+    }
+}
+
+/// Trần cứng và phép đuổi của bộ vẽ khi cấp `R` (`SceneBudget`; sổ cái và texture do `Retained` tự giữ,
+/// nên `reserve`/`release`/`drop_texture` ở đây không được gọi). Phần giữ tính lại sau mỗi lần đuổi.
+struct SceneRoom<'a> {
+    acct: &'a Accounting,
+    viewports: &'a mut ViewportPool,
+    /// Phần giữ không gồm `R` lẫn texture viewport.
+    rest: u64,
+    /// Byte instance của lớp chính vừa dựng.
+    live: u64,
+}
+
+impl SceneBudget for SceneRoom<'_> {
+    fn hard_fits(&mut self, bytes: u64) -> bool {
+        // Cùng phép tính với phép nhận chỗ (`Accounting::admission`); `R` chưa có nên không có gì để thả.
+        let held = self.rest.saturating_add(self.viewports.bytes());
+        let demand = Demand {
+            gpu: bytes,
+            instance: 0,
+        };
+        self.acct.admission(held, 0, self.live, demand) == Admission::Fits
+    }
+
+    fn reserve(&mut self, _bytes: u64) -> bool {
+        true
+    }
+
+    fn release(&mut self, _bytes: u64) {}
+
+    fn drop_texture(&mut self) {}
+
+    fn evict_idle(&mut self) {
+        // Texture viewport chưa dùng trong khung này (ADR 0015 QĐ-4 bậc 1: pool rảnh trước `R`).
+        self.viewports.release_idle();
+    }
+}
+
 impl Gpu {
     /// Xoá `target` bằng `color` rồi vẽ `list` (dp, nhân `scale` ra pixel vật lý `physical`) và
-    /// submit. Trả về `true` nếu atlas glyph hết chỗ trong khung này (khung thiếu glyph, cần vẽ lại).
-    ///
-    /// Profiler (QĐ-14): bộ đếm cộng vào `self.work` của lần thử đang chạy; ở mức `Timings` trở lên,
-    /// `encode_ns` nhận thời gian cả lời gọi trừ phần `upload_ns` phát sinh trong nó.
+    /// submit, luôn theo đường D (bộ vẽ cửa sổ: không có `R`). Trả về `true` nếu atlas glyph hết chỗ
+    /// trong khung này (khung thiếu glyph, cần vẽ lại).
     pub(crate) fn draw(
         &mut self,
         target: &wgpu::TextureView,
@@ -78,28 +152,67 @@ impl Gpu {
         scale: f32,
         physical: (u32, u32),
     ) -> bool {
+        self.draw_frame(target, None, color, list, text_system, scale, physical)
+    }
+
+    /// Như [`Gpu::draw`]; `output` là texture của `target` khi bộ vẽ có `R` (bật
+    /// `OffscreenConfig::with_retained_target`, texture có `COPY_DST`). Khi đó khung đi qua máy trạng
+    /// thái của `R` (ADR 0017 QĐ-9.1, QĐ-9.2): dựng instance, tính damage, chọn đường, rồi vẽ thẳng lên
+    /// `target` (D) hoặc vẽ toàn khung lên `R` và chép `R` sang `output` trong cùng lần submit (F).
+    /// `output = None`: luôn D, như trước E-D3.
+    ///
+    /// Profiler (QĐ-14): bộ đếm cộng vào `self.work` của lần thử đang chạy; ở mức `Timings` trở lên,
+    /// `encode_ns` nhận thời gian cả lời gọi trừ phần `upload_ns` phát sinh trong nó.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn draw_frame(
+        &mut self,
+        target: &wgpu::TextureView,
+        output: Option<&wgpu::Texture>,
+        color: Color,
+        list: &DisplayList,
+        text_system: Option<&mut TextSystem>,
+        scale: f32,
+        physical: (u32, u32),
+    ) -> bool {
         let started = self.times().then(Instant::now);
         let upload_before = self.work.upload_ns.unwrap_or(0);
         let atlas_reset = self.text.reset_if_overflowed();
+        let retained = output.is_some();
+        if retained {
+            // Sự kiện đầu khung qua điểm duy nhất (`scene_events`; lần thử offscreen đã gọi trước các đường trả
+            // sớm, gọi lại ở đây chỉ bắt sự kiện xảy ra sau đó), rồi cờ và đổi cỡ.
+            self.scene_events();
+            self.retained.begin_frame(physical);
+        }
         // Mức `Off`: không ghi và không tính gì cho damage (kể cả biên quad, xem `record_leaf`).
         let tracking = self.attempt_level.counts();
-        let drops_before = if tracking {
+        if tracking {
             let text_identity = text_system.as_deref().map(TextSystem::identity);
             self.damage
                 .begin(FrameEnv::new(physical, scale, color, text_identity));
-            self.drop_mark()
         } else {
             // Không ghi ở mức `Off`: bản ghi cũ sẽ lệch, nên bỏ hẳn (khung ghi kế tiếp là toàn khung).
             self.damage.forget();
-            0
+        }
+        let watch_drops = tracking || retained;
+        let drops_before = if watch_drops { self.drop_mark() } else { 0 };
+        // Đọc `R` MỘT lần mỗi khung, sau `begin_frame` (có thể vừa bỏ `R`). Không có `output` (cửa sổ, cờ
+        // tắt) thì `R` không bao giờ có: không đọc.
+        debug_assert!(
+            retained || self.retained.bytes() == 0,
+            "R còn giữ khi không có output"
+        );
+        let scene_live = retained && self.holds_scene();
+        let built = self.build_layer(list, text_system, scale, physical, true, scene_live);
+        // Primitive chỉ bị bỏ và atlas chỉ đầy khi dựng instance, nên sự kiện đã đủ ở đây.
+        let events = FrameEvents {
+            atlas: atlas_reset || self.text.overflowed(),
+            dropped: watch_drops && self.drop_mark() != drops_before,
         };
-        self.draw_layer(target, color, list, text_system, scale, physical, true);
-        self.viewports.end_frame();
+        let total = u64::from(physical.0) * u64::from(physical.1);
+        // Không biết damage (mức `Off`) hoặc kích hoạt toàn khung: `a = 1`.
+        let mut frame_damage = FrameDamage::full(total);
         if tracking {
-            let events = FrameEvents {
-                atlas: atlas_reset || self.text.overflowed(),
-                dropped: self.drop_mark() != drops_before,
-            };
             let damage = self.damage.finish(list, events);
             self.work.add_damage(
                 damage.full.is_some(),
@@ -108,11 +221,45 @@ impl Gpu {
                 damage.px_merged,
                 damage.duplicate_keys,
             );
+            if damage.full.is_none() {
+                frame_damage = FrameDamage {
+                    full: false,
+                    px: damage.px_merged,
+                    total,
+                };
+            }
             #[cfg(test)]
             {
                 self.last_damage = damage;
             }
         }
+        let decision = if retained {
+            self.choose_path(frame_damage, built.used())
+        } else {
+            Decision::direct(DirectReason::Disabled)
+        };
+        self.work.render_path = Some(decision.path);
+        self.work.direct_reason = decision.reason;
+        self.work.damage_fraction = frame_damage.fraction();
+        let scene = if decision.writes_scene() {
+            self.retained.view().cloned()
+        } else {
+            None
+        };
+        let mut encoder = self.encode_layer(scene.as_ref().unwrap_or(target), color, built);
+        if decision.copy
+            && let Some(output) = output
+        {
+            self.retained.copy_to(&mut encoder, output);
+        }
+        self.submit_layer(encoder);
+        if retained {
+            // `R` thiếu nội dung khi khung này bỏ primitive hoặc atlas đầy GIỮA khung (glyph thiếu). Atlas đã
+            // xoá ở ĐẦU khung (`atlas_reset`, lần vẽ lại) không làm thiếu gì: khung vẽ đủ lên `R`.
+            self.retained
+                .record(decision, events.dropped || self.text.overflowed());
+        }
+        self.viewports.end_frame();
         if let Some(started) = started {
             let upload = self
                 .work
@@ -128,9 +275,45 @@ impl Gpu {
         self.text.overflowed()
     }
 
-    /// Vẽ một lớp (khung chính hoặc nội dung một viewport) và submit. Viewport được vẽ vào texture
-    /// riêng và submit trước, nên khi lệnh của lớp này chạy thì texture đã sẵn sàng. Atlas glyph
-    /// chỉ được xoá ở đầu khung (`draw`), không ở giữa, để glyph đã xếp trong khung không bị mất.
+    /// Chọn đường cho khung (bộ vẽ có `R`), sau khi dựng instance (`live` byte) và tính damage.
+    ///
+    /// Kiểm cuối qua phép nhận chỗ (trước khi encode tạo buffer instance GPU): tổng (phần giữ + `R` +
+    /// instance vừa dựng) vượt `ResourceBudget` thì thả `R`. Mỗi bước dựng đã xin chỗ có tính `R`, nên đây
+    /// chỉ là lưới an toàn.
+    fn choose_path(&mut self, damage: FrameDamage, live: u64) -> Decision {
+        #[cfg(test)]
+        if self.textures.device_lost()
+            && super::retained::policy::mutated(
+                super::retained::policy::Mutation::PanicBeforeSelect,
+            )
+        {
+            panic!(
+                "Failed to get mapped range for buffer created with mapped_at_creation \
+                 (đột biến PanicBeforeSelect)"
+            );
+        }
+        self.admit(Item::Frame, live, Demand::default());
+        let rest = self
+            .held_without_scene()
+            .saturating_sub(self.viewports.bytes());
+        let mut room = SceneRoom {
+            acct: &self.acct,
+            viewports: &mut self.viewports,
+            rest,
+            live,
+        };
+        let input = FrameInput {
+            damage,
+            // Engine chưa có MSAA (QĐ-10); E-D3a chưa có đường P, C.
+            msaa: false,
+            caps: PathCaps::default(),
+        };
+        self.retained.select(&self.core.device, input, &mut room)
+    }
+
+    /// Vẽ nội dung một viewport vào texture của nó và submit (trước lớp chứa nó, nên khi lệnh của lớp
+    /// đó chạy thì texture đã sẵn sàng). Atlas glyph chỉ được xoá ở đầu khung (`draw_frame`), không ở
+    /// giữa, để glyph đã xếp trong khung không bị mất.
     #[allow(clippy::too_many_arguments)]
     fn draw_layer(
         &mut self,
@@ -140,8 +323,26 @@ impl Gpu {
         text_system: Option<&mut TextSystem>,
         scale: f32,
         physical: (u32, u32),
-        allow_viewports: bool,
+        scene_live: bool,
     ) {
+        let built = self.build_layer(list, text_system, scale, physical, false, scene_live);
+        let encoder = self.encode_layer(target, color, built);
+        self.submit_layer(encoder);
+    }
+
+    /// Dựng instance và kế hoạch vẽ của một lớp (khung chính khi `allow_viewports`, hoặc nội dung một
+    /// viewport). Viewport con được vẽ và submit ngay trong lúc dựng. `scene_live`: xem
+    /// `LayerBuild::scene_live`.
+    #[allow(clippy::too_many_arguments)]
+    fn build_layer(
+        &mut self,
+        list: &DisplayList,
+        text_system: Option<&mut TextSystem>,
+        scale: f32,
+        physical: (u32, u32),
+        allow_viewports: bool,
+        scene_live: bool,
+    ) -> BuiltLayer {
         let mut build = LayerBuild {
             rect_bytes: Vec::new(),
             glyph_bytes: Vec::new(),
@@ -154,6 +355,7 @@ impl Gpu {
             physical,
             allow_viewports,
             records_damage: allow_viewports && self.attempt_level.counts(),
+            scene_live,
         };
         self.add_list(&mut build, list, PixelRect::full(physical));
         let LayerBuild {
@@ -165,6 +367,32 @@ impl Gpu {
             plan,
             ..
         } = build;
+        BuiltLayer {
+            rect_bytes,
+            glyph_bytes,
+            color_bytes,
+            blit_bytes,
+            viewport_slots,
+            plan,
+        }
+    }
+
+    /// Ghi buffer instance của `built` và encode một render pass xoá `target` bằng `color` rồi vẽ lớp. Trả
+    /// encoder chưa submit (người gọi có thể thêm lệnh chép, vd. `R` → đích).
+    fn encode_layer(
+        &mut self,
+        target: &wgpu::TextureView,
+        color: Color,
+        built: BuiltLayer,
+    ) -> wgpu::CommandEncoder {
+        let BuiltLayer {
+            rect_bytes,
+            glyph_bytes,
+            color_bytes,
+            blit_bytes,
+            viewport_slots,
+            plan,
+        } = built;
         self.work.passes += 1;
         self.work.batches += plan.batches.len() as u64;
         self.work.instance_bytes +=
@@ -238,6 +466,11 @@ impl Gpu {
                 }
             }
         }
+        encoder
+    }
+
+    /// Resolve timer đồng bộ cũ (nếu bật) và submit `encoder`.
+    fn submit_layer(&mut self, mut encoder: wgpu::CommandEncoder) {
         if let Some(timer) = &self.timer {
             timer.resolve(&mut encoder);
         }
@@ -270,7 +503,14 @@ impl Gpu {
             match primitive {
                 Primitive::Rect(rect) => {
                     let here = build.used();
-                    if self.headroom(here) < BYTES_PER_QUAD as u64 {
+                    let quad = BYTES_PER_QUAD as u64;
+                    let fits = if build.live() {
+                        self.admit(Item::Rect, here, Demand::instance(quad))
+                    } else {
+                        // `R` vắng: phép kiểm trước E-D3 (không đọc `R`, không gọi phép nhận chỗ).
+                        self.acct.headroom(self.held_without_scene(), here) >= quad
+                    };
+                    if !fits {
                         self.acct.diagnostics.rects_dropped += 1;
                         self.acct.diagnostics.over_budget += 1;
                         self.record_leaf(build, || None);
@@ -287,10 +527,16 @@ impl Gpu {
                 Primitive::Text(text) => {
                     // Gọi `draw` với `None` chỉ hợp lệ khi list không có chữ (người gọi đã kiểm).
                     let here = build.used();
+                    let live = build.live();
                     if let Some(system) = build.text_system.as_deref_mut() {
-                        let room = self.headroom_split(here);
-                        // Atlas màu mới chỉ được tạo khi còn ngân sách (cùng phép kiểm với texture viewport).
-                        let color_fits = self.color_atlas_fits(here);
+                        // Mỗi glyph và atlas màu (nếu cần tạo) xin chỗ trong phiên này; `R` vắng thì phiên
+                        // không đọc `R` và mỗi glyph chỉ so với chỗ tính một lần ở đây.
+                        let held = self.held_without_scene();
+                        let mut admit = if live {
+                            Admit::new(&self.acct, &mut self.retained, held, here)
+                        } else {
+                            Admit::absent(&self.acct, &mut self.retained, held, here)
+                        };
                         let queued = self.text.queue_text(
                             &self.core.device,
                             &self.core.queue,
@@ -300,8 +546,7 @@ impl Gpu {
                             build.physical,
                             &mut build.glyph_bytes,
                             &mut build.color_bytes,
-                            room,
-                            color_fits,
+                            &mut admit,
                             build.records_damage,
                         );
                         self.acct.diagnostics.over_budget += queued.over_budget;
@@ -333,21 +578,35 @@ impl Gpu {
                         continue;
                     };
                     let new_bytes = u64::from(size.0) * u64::from(size.1) * 4;
-                    // Texture mới cùng tồn tại với atlas, texture khác, và instance đã dựng (của lớp
+                    // Texture mới cùng tồn tại với atlas, texture khác, `R` và instance đã dựng (của lớp
                     // này và các lớp ngoài): kiểm tổng, không kiểm riêng từng giai đoạn.
                     // Cả instance blit của chính viewport này (64 B, ghi sau khi vẽ xong viewport con)
                     // được dành chỗ TRƯỚC khi vẽ con, ở cả ngân sách GPU lẫn CPU.
                     let blit = BYTES_PER_QUAD as u64;
-                    let fits = |gpu: &Self, here: u64| {
-                        gpu.acct
-                            .viewport_fits(gpu.gpu_bytes_held(), here, new_bytes)
+                    let demand = Demand {
+                        gpu: new_bytes,
+                        instance: blit,
                     };
                     let here = build.used();
-                    if !fits(self, here) {
-                        // Texture rảnh của khung trước có thể đang chiếm chỗ: trả lại rồi thử lại.
-                        self.release_idle_viewports();
-                    }
-                    if !fits(self, here) {
+                    let fits = if build.live() {
+                        let held = self.held_without_scene();
+                        let scene = super::admit::scene_bytes(&self.retained);
+                        if self.acct.admission(held, scene, here, demand) != Admission::Fits {
+                            // Thang ADR 0015 QĐ-4: texture rảnh của khung trước trả lại TRƯỚC khi thả `R`.
+                            self.release_idle_viewports();
+                        }
+                        // Chỉ vừa khi không có `R` ⇒ `R` bị thả TRƯỚC khi tạo texture.
+                        self.admit(Item::Viewport, here, demand)
+                    } else {
+                        // `R` vắng: như trước E-D3 (texture rảnh của khung trước trả lại rồi thử lại).
+                        let fits =
+                            |gpu: &Self| gpu.acct.fits(gpu.held_without_scene(), here, demand);
+                        fits(self) || {
+                            self.release_idle_viewports();
+                            fits(self)
+                        }
+                    };
+                    if !fits {
                         self.acct.diagnostics.viewports_skipped += 1;
                         self.acct.diagnostics.over_budget += 1;
                         self.record_leaf(build, || None);
@@ -365,7 +624,7 @@ impl Gpu {
                         build.text_system.as_deref_mut(),
                         build.scale,
                         size,
-                        false,
+                        build.scene_live,
                     );
                     self.acct.pending_instance -= reserved_here;
                     let quad = [dst.0 as f32, dst.1 as f32, size.0 as f32, size.1 as f32];

@@ -7,6 +7,9 @@
 //! - `text_render`, `viewport`, `timer`: atlas glyph, pool texture viewport, đo thời gian GPU đồng bộ (benchmark
 //!   offscreen); `frame_timer`: vòng timestamp không chặn của profiler (ADR 0017 QĐ-15).
 //! - `textures`: kho texture của ứng dụng (ADR 0013), byte qua sổ của chính kho.
+//! - `retained`: render target bền vững `R` (ADR 0017 QĐ-9, E-D3): máy trạng thái thuần (`retained::policy`),
+//!   texture và cache `macon.scene_target` trong sổ cái bộ nhớ; `admit`: phép nhận chỗ duy nhất của bộ vẽ
+//!   (thả `R` trước khi tạo tài nguyên hay bỏ primitive).
 //! - `lock`: khoá toàn cục tuần tự hoá vòng đời device (offscreen và test đơn vị tạo device).
 //! - `limits_probe` (chỉ test): ĐO-WEBGPU, nhu cầu storage buffer của gradient so với `Limits::default()`.
 //! - `damage_tests` (chỉ test): mô hình CPU tham chiếu của damage, đi cùng đường hình học với `draw`.
@@ -14,6 +17,7 @@
 //! Module riêng tư: bên ngoài chỉ dùng các tên `pub(crate)` re-export ở đây. Phụ thuộc trong module đi một
 //! chiều từ `surface`/`draw` xuống các module lá (`instance`, `target`, `recovery`, `pipeline`, `batch`).
 
+mod admit;
 mod batch;
 mod clip;
 mod context;
@@ -28,6 +32,7 @@ mod limits_probe;
 mod lock;
 mod pipeline;
 mod recovery;
+mod retained;
 mod scope;
 mod surface;
 mod target;
@@ -37,6 +42,11 @@ mod timer;
 mod unpremultiply;
 mod viewport;
 
+pub(crate) use admit::Item as AdmitItem;
+#[cfg(test)]
+pub(crate) use admit::log as admit_log;
+#[cfg(test)]
+pub(crate) use admit::probe as admit_probe;
 pub(crate) use context::Gpu;
 #[cfg(test)]
 pub(crate) use draw::set_test_blit_tint;
@@ -51,6 +61,15 @@ pub(crate) use lock::{set_destroy_hook, set_lock_hook, test_gpu, test_watchdog};
 // Chỉ test của `platform` dùng hai tên này (logic phục hồi nằm trong `Renderer`).
 #[cfg(test)]
 pub(crate) use recovery::{MAX_FRAME_RETRIES, recovery_after};
+#[cfg(test)]
+pub(crate) use retained::policy::{
+    MUTATION, Mutation, RETRY_AFTER_FRAMES, mutated as retained_mutated,
+};
+#[cfg(test)]
+pub(crate) use retained::{
+    SCENE_TARGET_NAME, drop_log as scene_drop_log, select_log as scene_select_log,
+    set_reserve_first,
+};
 pub(crate) use surface::Renderer;
 pub(crate) use target::checked_target_size;
 #[cfg(test)]
