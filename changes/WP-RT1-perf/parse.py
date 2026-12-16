@@ -22,7 +22,7 @@ thứ tự khai báo, thứ tự khai báo đúng lịch ABBA của vòng (`sche
 THỰC TẾ (thứ tự các header trong log) đúng lịch đó, mỗi lần chạy nằm giữa dòng `start` và `done` của chính vòng nó,
 không nhãn trùng, mỗi lần chạy đủ mọi số đo (thời gian hữu hạn và dương) và đủ bảy dòng "khung cuối" (bốn mức
 `overhead`, ba cảnh `viewports`; mỗi thứ đúng một lần), mỗi vòng đúng một dòng tải `start` và một dòng `done` đọc
-được (tải hữu hạn và không âm), không có dòng `RUN_FAILED`.
+được (tải hữu hạn và không âm), không có dòng `RUN_FAILED` hay `RUN_TIMEOUT` (run.sh: lần chạy lỗi hay quá hạn).
 Thiếu, thừa hay sai dạng ⇒ `PARSE_ERROR <tệp>:<dòng>: <lý do>` ra stderr và stdout, mã thoát 2,
 không in bảng. Dữ liệu đủ: dòng "khung cuối" phải giống nhau giữa mọi lần chạy CÙNG nhãn và giữa A với A2 (cùng
 mã); khác ⇒ in bảng, `FRAME_COUNTERS_SAME=0`, mỗi giá trị lệch kèm vị trí, mã thoát 1. Khác giữa A và B (mã khác
@@ -105,6 +105,8 @@ def parse(path):
         for n, line in enumerate(f, 1):
             if line.startswith("RUN_FAILED"):
                 fail(n, f"lần chạy lỗi: {line.strip()}")
+            if line.startswith("RUN_TIMEOUT"):
+                fail(n, f"lần chạy quá hạn: {line.strip()}")
             m = HEAD.match(line)
             if m:
                 key = (int(m.group(1)), m.group(2), int(m.group(3)))

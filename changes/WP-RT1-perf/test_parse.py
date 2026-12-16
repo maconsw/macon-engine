@@ -217,6 +217,23 @@ class ParseTest(unittest.TestCase):
         code, out, err = self.run_main(lines)
         self.assertEqual(code, 0, out + err)
 
+    def test_timed_out_run_is_an_error(self):
+        # Codex rt1b-r1 F: run.sh ghi `RUN_TIMEOUT` khi một lần chạy bench quá hạn.
+        lines = log_lines()
+        at = index(lines, "== round 1 done")
+        lines.insert(at - 1, "RUN_TIMEOUT round 1 run A 2 mode viewports after 600s (exit 124)")
+        self.assert_bad(lines, at, "lần chạy quá hạn", "round 1 run A 2 mode viewports")
+
+    def test_run_sh_bounds_every_bench_process(self):
+        # Mọi lần gọi `frame_report` của vòng ABBA nằm dưới `timeout`, và quá hạn ghi `RUN_TIMEOUT` có vòng, nhãn,
+        # lần và chế độ.
+        with open(os.path.join(os.path.dirname(parse.__file__), "run.sh"), encoding="utf-8") as f:
+            text = f.read()
+        bench = [line for line in text.splitlines() if '"${BIN[$w]}"' in line]
+        self.assertEqual(len(bench), 1, bench)
+        self.assertIn('timeout -k 10 "$RUN_TIMEOUT" taskset', bench[0])
+        self.assertIn('RUN_TIMEOUT round $i run $w ${count[$w]} mode $mode', text)
+
     def test_missing_measure_is_an_error_at_the_run_head(self):
         lines = log_lines()
         at = index(lines, "| M=4 |", 6)  # lần chạy thứ 4 của vòng 0 (mỗi lần có hai hàng M=4)

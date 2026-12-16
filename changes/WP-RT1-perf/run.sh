@@ -16,15 +16,18 @@
 #    xứng, vị trí xoay theo k = (vòng / 2) mod 3. Mỗi lần: `frame_report overhead --software --rounds 2` (khung
 #    không hiệu ứng) rồi `frame_report viewports --software --rounds 2` (M = 0, 4, 15), taskset 4 lõi cuối,
 #    LP_NUM_THREADS=4. Ghi tải đầu và cuối mỗi vòng. Tách số bằng changes/WP-RT1-perf/parse.py --rounds ROUNDS
-#    --rows (số thô).
+#    --rows (số thô). Mỗi tiến trình bench có thời hạn RUN_TIMEOUT giây (mặc định 600; `timeout`, rồi KILL sau 10 s
+#    nữa): quá hạn thì ghi `RUN_TIMEOUT round <vòng> run <nhãn> <lần> mode <chế độ> ...` vào log và dừng như lần
+#    chạy lỗi (`RUN_FAILED`); parse.py coi cả hai là lỗi dữ liệu.
 # Số trên llvmpipe/lavapipe KHÔNG phải ms GPU thật; ngân sách trên RTX là nợ #116.
 # Tệp tạm (log bench) nằm trong một thư mục riêng của lượt (`mktemp -d`), xoá đúng thư mục đó khi thoát.
-# Mã thoát: 3 dựng lỗi; 7 một lần chạy bench lỗi; 8 parser báo dữ liệu thiếu/thừa (2) hay bộ đếm cùng mã khác nhau
+# Mã thoát: 3 dựng lỗi; 7 một lần chạy bench lỗi hay quá hạn; 8 parser báo dữ liệu thiếu/thừa (2) hay bộ đếm cùng mã khác nhau
 # (1); 6 ABBA bị bỏ qua vì tải; còn lại mã của lệnh lỗi qua `set -e`. 0 chỉ khi ABBA đã đo VÀ parser trả 0.
 set -euo pipefail
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 ROUNDS=${ROUNDS:-24}
+RUN_TIMEOUT=${RUN_TIMEOUT:-600}
 N=$(nproc)
 if [ "$N" -ge 8 ]; then CORES="$((N - 4))-$((N - 1))"; else CORES="0-$((N - 1))"; fi
 echo "== prebuild (nproc $N, ghim lõi $CORES, $ROUNDS vòng)"; uptime
@@ -70,8 +73,16 @@ if [ "$ok" = 1 ]; then
       count[$w]=$((count[$w] + 1))
       echo "=== round $i run $w ${count[$w]} order ${seq// /,}" >> "$tmp/bench.log"
       for mode in overhead viewports; do
-        if ! taskset -c "$CORES" "${BIN[$w]}" "$mode" --software --rounds 2 >> "$tmp/bench.log" 2>&1; then
-          echo "RUN_FAILED round $i run $w mode $mode" >> "$tmp/bench.log"
+        code=0
+        timeout -k 10 "$RUN_TIMEOUT" taskset -c "$CORES" "${BIN[$w]}" "$mode" --software --rounds 2 \
+          >> "$tmp/bench.log" 2>&1 || code=$?
+        # `timeout`: 124 khi hết hạn (TERM), 137 khi phải KILL.
+        if [ "$code" = 124 ] || [ "$code" = 137 ]; then
+          echo "RUN_TIMEOUT round $i run $w ${count[$w]} mode $mode after ${RUN_TIMEOUT}s (exit $code)" >> "$tmp/bench.log"
+          rc=1
+          break 3
+        elif [ "$code" != 0 ]; then
+          echo "RUN_FAILED round $i run $w ${count[$w]} mode $mode (exit $code)" >> "$tmp/bench.log"
           rc=1
           break 3
         fi
