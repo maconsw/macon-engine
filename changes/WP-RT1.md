@@ -1401,9 +1401,13 @@ trình riêng, timeout giết cả nhóm (`killpg`), mã thoát giữ `rc`.
 | M-60 | kế hoạch từ chối ở viewport: không bỏ nhóm | `a_rejected_viewport_pass_is_skipped_and_counted` | `plan_tests.rs:144` |
 | M-61 | kế hoạch từ chối ở lớp chính: không về D | `a_rejected_root_pass_falls_back_to_direct` | `plan_tests.rs:170` |
 
-Không có M-13 và M-19: thứ 7.4 nêu để bắt chúng là `debug_assert` của engine (K2 trong `sealed_plan`, E-1 của máy
-trạng thái), kit xếp là `INFRA_ERROR` theo thiết kế. Đề xuất (nếu PM muốn có): test riêng bắt panic có chủ đích, hoặc
-M-13 với oracle golden ở bản phát hành (`validate` không `debug_assert`); chưa làm. Trước lượt dài, 21 đột biến RT1-b
+Không có M-13 và M-19 (lý do sửa sau Codex rt1b-r1, mục H). M-13: 7.4 nêu HAI cách bắt, K2 của `validate` trong
+`Gpu::sealed_plan` (`debug_assert` của engine, bản debug) và golden `viewport_golden_1x`. Kit chạy test bản debug,
+nên K2 panic trong engine trước khi golden so ảnh, và kit xếp panic đó là `INFRA_ERROR` theo thiết kế; golden chỉ
+quyết được ở bản phát hành (`sealed_plan` không `debug_assert`, đường lùi bỏ viewport nên ảnh khác golden). Golden bản
+phát hành là ca kiểm chứng CÒN THIẾU của M-13 (chưa làm; cần kit chạy `cargo test --release` cho oracle này). M-19:
+cách bắt duy nhất 7.4 nêu là `debug_assert` E-1 của máy trạng thái lần vẽ, nên M-19 là khoảng trống kiểm chứng của E-1
+(chưa có oracle là khẳng định của test). Đề xuất (nếu PM muốn có): test riêng bắt panic có chủ đích cho E-1 và K2. Trước lượt dài, 21 đột biến RT1-b
 đều qua `cargo check -p macon-engine --tests` (lượt `rt1b-b8-check-1216` gọi script tạm ngoài repo).
 
 ### 11.15 Khẳng định test đổi ở phần 2 (kèm lý do)

@@ -16,9 +16,11 @@ chạy). 59 đột biến:
   hồ ảo của headless (cả hai chỗ), pin của `R` ở khung F, `scene_release_pending`, chính sách rảnh (`N_IDLE = 2`,
   `T_IDLE = 1 s`), `targets_created`, `transient_peak_bytes`, trả nợ của `R` ở `finish_scene`, nhóm pass của vòng
   profiler, và hai đường lùi khi kế hoạch bị từ chối (bỏ nhóm viewport, lớp chính về D).
-- KHÔNG có M-13 và M-19: thứ duy nhất 7.4 nêu để bắt chúng là `debug_assert` của engine (K2 của `validate` trong
-  `Gpu::sealed_plan`; E-1 của máy trạng thái lần vẽ). Kit xếp panic đó là `INFRA_ERROR` theo thiết kế (`KILLED` phải là
-  assertion của mã test). K2 đã có M-1 (CPU).
+- KHÔNG có M-13 và M-19 (lý do sửa sau Codex rt1b-r1). M-13: 7.4 nêu hai cách bắt, `debug_assert` K2 của `validate`
+  trong `Gpu::sealed_plan` và golden `viewport_golden_1x`; kit chạy bản debug nên K2 panic trong engine trước khi golden
+  so ảnh (`INFRA_ERROR` theo thiết kế: `KILLED` phải là assertion của mã test), còn golden chỉ quyết được ở bản phát
+  hành (đường lùi bỏ viewport): golden bản phát hành là ca còn thiếu. M-19: cách bắt duy nhất 7.4 nêu là `debug_assert`
+  E-1 của máy trạng thái lần vẽ, nên M-19 là khoảng trống kiểm chứng của E-1. K2 đã có M-1 (CPU).
 
 Oracle RT1-a là test CPU của binary `lib` (`gpu/plan/tests.rs`, `gpu/targets/tests.rs`). Oracle RT1-b là test GPU trên
 adapter phần mềm: module test của binary `lib` ở `offscreen/submit_tests.rs`, `plan_tests.rs`, `scene_pool_tests.rs`,
