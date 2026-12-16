@@ -165,6 +165,32 @@ class ParseTest(unittest.TestCase):
         lines[at - 1] = lines[at - 1].replace("order A2,", "order B,")
         self.assert_bad(lines, at, "thứ tự")
 
+    def test_the_same_garbage_order_in_every_header_is_an_error(self):
+        # Codex rt1b-r1 E: các header cùng vòng đồng nhất với nhau nhưng không phải lịch ABBA của vòng.
+        lines = [line.replace("order A2,A,B,B,A,A2", "order garbage") for line in log_lines()]
+        self.assert_bad(lines, index(lines, "=== round 0 run"), "vòng 0", "thứ tự khai báo garbage",
+                        "A2,A,B,B,A,A2")
+
+    def test_swapped_complete_runs_are_an_error(self):
+        # Codex rt1b-r1 E: đổi chỗ hai khối chạy hoàn chỉnh (giữ header của chúng): mọi header vẫn đúng, nhưng thứ
+        # tự chạy thực tế (A2 B A ...) khác lịch (A2 A B ...).
+        lines = log_lines()
+        first, second, third = (index(lines, "=== round 0 run", k) for k in (1, 2, 3))
+        a1, b1 = lines[first - 1:second - 1], lines[second - 1:third - 1]
+        self.assertTrue(a1[0].startswith("=== round 0 run A 1") and b1[0].startswith("=== round 0 run B 1"))
+        lines[first - 1:third - 1] = b1 + a1
+        self.assert_bad(lines, first, "vòng 0", "lần chạy thứ 2 là B 1", "lịch ABBA cần A 1")
+
+    def test_a_run_outside_its_round_is_an_error(self):
+        lines = log_lines()
+        start = index(lines, "=== round 1 run")
+        end = index(lines, "=== round 1 run", 1)
+        block = lines[start - 1:end - 1]
+        del lines[start - 1:end - 1]
+        done = index(lines, "== round 0 done")
+        lines[done - 1:done - 1] = block
+        self.assert_bad(lines, done, "lần chạy của vòng 1 nằm ngoài khối của vòng 1")
+
     def test_non_finite_or_non_positive_times_are_errors(self):
         # Codex rt1b-r1 D: `float` nhận `nan`, `inf`; 0 làm phép chia của quy tắc nhiễm lỗi.
         for bad in ("0.000", "nan", "inf", "-1.5"):

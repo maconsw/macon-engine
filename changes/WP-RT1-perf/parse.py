@@ -18,9 +18,11 @@ IQR, dải, số vòng X chậm hơn, trung vị ms. Bảng A/A' là sàn nhiễ
 không phân giải được.
 
 Kiểm dữ liệu TRƯỚC khi in bảng: đúng `--rounds` vòng `0..N-1`, mỗi vòng đủ sáu lần chạy (A, B, A2 × 1, 2) cùng một
-thứ tự khai báo, không nhãn trùng, mỗi lần chạy đủ mọi số đo (thời gian hữu hạn và dương) và đủ bảy dòng "khung
-cuối" (bốn mức `overhead`, ba cảnh `viewports`; mỗi thứ đúng một lần), mỗi vòng đúng một dòng tải `start` và một
-dòng `done` đọc được (tải hữu hạn và không âm), không có dòng `RUN_FAILED`.
+thứ tự khai báo, thứ tự khai báo đúng lịch ABBA của vòng (`schedule`, như hàm `order` của run.sh) và thứ tự chạy
+THỰC TẾ (thứ tự các header trong log) đúng lịch đó, mỗi lần chạy nằm giữa dòng `start` và `done` của chính vòng nó,
+không nhãn trùng, mỗi lần chạy đủ mọi số đo (thời gian hữu hạn và dương) và đủ bảy dòng "khung cuối" (bốn mức
+`overhead`, ba cảnh `viewports`; mỗi thứ đúng một lần), mỗi vòng đúng một dòng tải `start` và một dòng `done` đọc
+được (tải hữu hạn và không âm), không có dòng `RUN_FAILED`.
 Thiếu, thừa hay sai dạng ⇒ `PARSE_ERROR <tệp>:<dòng>: <lý do>` ra stderr và stdout, mã thoát 2,
 không in bảng. Dữ liệu đủ: dòng "khung cuối" phải giống nhau giữa mọi lần chạy CÙNG nhãn và giữa A với A2 (cùng
 mã); khác ⇒ in bảng, `FRAME_COUNTERS_SAME=0`, mỗi giá trị lệch kèm vị trí, mã thoát 1. Khác giữa A và B (mã khác
@@ -42,6 +44,14 @@ FRAMES = LEVELS + [f"M{m}" for m in VIEWPORTS]
 NOISE = 0.03
 LOAD = 1.0
 LABELS = ["A", "B", "A2"]
+
+
+def schedule(i):
+    """Thứ tự sáu lần chạy của vòng `i` (lịch ABBA), như hàm `order` của run.sh: vòng chẵn A B B A, vòng lẻ B A A B,
+    hai lần A2 đối xứng ở vị trí xoay theo `(i // 2) % 3`."""
+    seq = [["A2", "X", "Y", "Y", "X", "A2"], ["X", "A2", "Y", "Y", "A2", "X"], ["X", "Y", "A2", "A2", "Y", "X"]]
+    x, y = ("A", "B") if i % 2 == 0 else ("B", "A")
+    return [{"X": x, "Y": y}.get(w, w) for w in seq[(i // 2) % 3]]
 
 
 class DataError(Exception):
@@ -89,6 +99,8 @@ def parse(path):
         where[cur][item] = n
 
     n = 0
+    # Vòng có dòng `start` gần nhất chưa có `done`: lần chạy phải nằm trong khối của chính vòng nó.
+    open_round = None
     with open(path, encoding="utf-8", errors="replace") as f:
         for n, line in enumerate(f, 1):
             if line.startswith("RUN_FAILED"):
@@ -98,6 +110,8 @@ def parse(path):
                 key = (int(m.group(1)), m.group(2), int(m.group(3)))
                 if key in runs:
                     fail(n, f"vòng {key[0]}: nhãn trùng {key[1]} {key[2]} (đã có ở dòng {where[key]['head']})")
+                if open_round != key[0]:
+                    fail(n, f"lần chạy của vòng {key[0]} nằm ngoài khối của vòng {key[0]} (giữa dòng start và done)")
                 order, first = orders.setdefault(key[0], (m.group(4), n))
                 if order != m.group(4):
                     fail(n, f"vòng {key[0]}: thứ tự {m.group(4)} khác thứ tự {order} ở dòng {first}")
@@ -118,6 +132,7 @@ def parse(path):
                 if kind in seen:
                     fail(n, f"vòng {r}: dòng tải {kind} lặp lại (dòng {seen[kind][1]})")
                 seen[kind] = (value, n)
+                open_round = r if kind == "start" else None
                 cur = None
                 continue
             if line.startswith("=== ") or line.startswith("== "):
@@ -190,6 +205,18 @@ def validate(path, rounds, runs, frames, orders, loads, where):
             if kind not in loads.get(r, {}):
                 at = orders[r][1] if r in orders else where["eof"]
                 raise DataError(f"{path}:{at}: vòng {r}: thiếu dòng tải {kind}")
+        # Thứ tự khai báo (đã đồng nhất giữa các header) và thứ tự chạy thực tế phải đúng lịch ABBA (Codex rt1b-r1:
+        # header đồng nhất nhưng sai, hay hai khối chạy hoàn chỉnh đổi chỗ, đều không được qua).
+        want = schedule(r)
+        declared, at = orders[r]
+        if declared != ",".join(want):
+            raise DataError(f"{path}:{at}: vòng {r}: thứ tự khai báo {declared} khác lịch ABBA {','.join(want)}")
+        actual = sorted((where[(r, label, n)]["head"], label, n) for label in LABELS for n in (1, 2))
+        for pos, (head, label, n) in enumerate(actual):
+            need = (want[pos], want[:pos + 1].count(want[pos]))
+            if (label, n) != need:
+                raise DataError(f"{path}:{head}: vòng {r}: lần chạy thứ {pos + 1} là {label} {n}, lịch ABBA cần "
+                                f"{need[0]} {need[1]}")
 
 
 def quantile(xs, q):
