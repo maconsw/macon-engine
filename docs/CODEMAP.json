@@ -2424,11 +2424,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 584,
+          "line": 592,
           "methods": [
             {
               "class": "production",
-              "line": 586,
+              "line": 594,
               "name": "step",
               "vis": "pub(crate)"
             }
@@ -3759,7 +3759,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 240
+        "unit": 241
       },
       "used_by": [
         "offscreen",
@@ -9033,7 +9033,7 @@
     }
   ],
   "schema_version": 1,
-  "src_tests": 944,
+  "src_tests": 945,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

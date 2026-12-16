@@ -257,7 +257,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PaintState` (`src/gpu/paint.rs:278`): `new` L279, `supported` L292, `byte_cap` L297, `begin_frame` L302, `record_fallback` L307, `fallbacks` L312, `ensure_pipeline` L317, `pipeline` L324
   - `Lifetimes` (`src/gpu/plan.rs:182`): `span` L184, `peak_bytes` L189
   - `FramePlan` (`src/gpu/plan.rs:201`): `new` L203, `declare` L210, `push` L227, `passes` L232, `transients` L237, `viewport` L244, `root` L268, `validate` L314
-  - `PlanPhase` (`src/gpu/plan.rs:584`): `step` L586
+  - `PlanPhase` (`src/gpu/plan.rs:592`): `step` L594
   - `Retained` (`src/gpu/retained.rs:52`): `new` L53, `set_enabled` L67, `enabled` L91, `state` L96, `bytes` L102, `counters` L106, `attach` L112, `over_quota` L120, `event` L131, `fit_to_quota` L141, `frame_events` L158, `begin_frame` L183, `select` L196, `record` L226, `settle_pending` L232, `end_attempt` L246, `view` L257, `copy_to` L262, `ledger_held` L315 (test-only), `has_texture` L321 (test-only)
   - `FrameDamage` (`src/gpu/retained/policy.rs:100`): `full` L102, `fraction` L123
   - `Decision` (`src/gpu/retained/policy.rs:151`): `direct` L153, `writes_scene` L170
@@ -290,7 +290,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:823`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 240
+- Test đơn vị trong module (`#[test]`): 241
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics

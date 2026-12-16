@@ -142,7 +142,7 @@ pub(crate) enum PlanErrorKind {
     ResolveMismatch,
     /// K7: đích của pass `Draw` không hợp pipeline (usage, định dạng, số mẫu).
     AttachmentMismatch,
-    /// K8: pass chép sai usage, định dạng, số mẫu hay vùng.
+    /// K8: pass chép sai usage, định dạng, số mẫu hay vùng. Chép vùng con không làm đích có nội dung (K2).
     CopyMismatch,
     /// K9: target lấy mẫu thiếu `SAMPLED`.
     NotSampled,
@@ -418,7 +418,15 @@ impl FramePlan {
                     read[id.index()] = true;
                 }
             }
-            let stored = !is_draw || pass.store == Store::Store;
+            // Pass `Draw` (xoá hoặc nạp cả đích) có nội dung khi `Store`. `Copy` chỉ ghi `rect`: đích có nội dung
+            // toàn bộ khi `rect` phủ cả đích, hoặc khi đích vốn đã có; chép vùng con vào đích chưa có nội dung để
+            // nó vẫn chưa có (đọc nó là lỗi K2).
+            let stored = match pass.work {
+                PassWork::Draw(_) => pass.store == Store::Store,
+                PassWork::Copy { rect, .. } => {
+                    rect == PixelRect::full(target.size) || content.has(pass.target)
+                }
+            };
             content.set(pass.target, stored);
             if let Some(resolve) = pass.resolve_to {
                 content.set(resolve, true);

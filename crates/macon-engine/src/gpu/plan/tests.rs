@@ -576,6 +576,55 @@ fn two_ids_on_one_slot_are_rejected() {
     assert!(fx.check(&plan).is_ok());
 }
 
+/// Ca Codex r1: chép vùng con từ `R` hợp lệ vào target tạm mới rồi lấy mẫu target đó. Đích chỉ có nội dung khi
+/// vùng chép phủ cả đích, hoặc khi đích vốn đã có.
+#[test]
+fn partial_copy_into_a_new_target_leaves_it_unwritten() {
+    let scene = TargetRef::Persistent(TargetOwner::Scene);
+    let d = desc((16, 8), 1, ATT.union(SAMPLED).union(COPY_DST));
+    let part = PixelRect::new(0, 0, 8, 8);
+    let case = |before: Option<Load>, rect: PixelRect, after: PassDesc| {
+        let mut fx = Fx::new().with_scene(true);
+        let mut plan = FramePlan::new();
+        let t = fx.declare(&mut plan, d);
+        if let Some(load) = before {
+            plan.push(draw(t, load, Vec::new()));
+        }
+        plan.push(copy(scene, t, rect));
+        let mut after = after;
+        if after.target == TargetRef::Surface {
+            after.reads = vec![t];
+        } else {
+            after.target = t;
+            plan.push(after);
+            after = draw(TargetRef::Surface, Load::Clear(BG), vec![t]);
+        }
+        plan.push(after);
+        fx.check(&plan)
+    };
+    let read = draw(TargetRef::Surface, Load::Clear(BG), Vec::new());
+    let load = draw(TargetRef::Transient(TargetId(0)), Load::Load, Vec::new());
+    // Vùng con vào đích mới: đọc là K2, `Load` là K4.
+    assert_eq!(
+        case(None, part, read.clone()),
+        err(PlanErrorKind::ReadBeforeWrite, 1)
+    );
+    assert_eq!(
+        case(None, part, load.clone()),
+        err(PlanErrorKind::LoadWithoutContent, 1)
+    );
+    // Phủ cả đích, hoặc đích đã có nội dung: hợp lệ.
+    assert!(case(None, PixelRect::full((16, 8)), read.clone()).is_ok());
+    assert!(case(Some(Load::Clear(BG)), part, read).is_ok());
+    assert!(case(Some(Load::Clear(BG)), part, load).is_ok());
+    // Vùng con lên `Surface` chưa có nội dung: `Load` sau đó là K4.
+    let fx = Fx::new().with_scene(true);
+    let mut plan = FramePlan::new();
+    plan.push(copy(scene, TargetRef::Surface, part));
+    plan.push(draw(TargetRef::Surface, Load::Load, Vec::new()));
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::LoadWithoutContent, 1));
+}
+
 /// `TargetId` là `u16`: khai báo thứ 65.536 nhận id cuối, khai báo thứ 65.537 bị từ chối, kế hoạch không đổi.
 #[test]
 fn declare_stops_at_the_last_target_id() {
@@ -792,8 +841,9 @@ impl Rng {
 
 /// Bộ kiểm tham chiếu, viết thẳng theo bảng K1–K11: mỗi pass, từng luật theo thứ tự K1, K11, K5, K3, K2, K4,
 /// K6, K7, K8, K9; nội dung của một target tìm bằng cách quét NGƯỢC các pass trước (O(n²)), không giữ trạng thái
-/// chạy như cài đặt. K3 so ô vật lý (ô của khai báo, chủ bền, đích). Khoảng sống và đỉnh tính bằng cách duyệt
-/// từng chỉ số pass.
+/// chạy như cài đặt: pass gần nhất ghi target quyết định, trừ `Copy` vùng con (không phủ cả đích theo `pixel_box`)
+/// không quyết định gì, nên quét tiếp. K3 so ô vật lý (ô của khai báo, chủ bền, đích). Khoảng sống và đỉnh tính
+/// bằng cách duyệt từng chỉ số pass.
 fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError> {
     let passes = &plan.passes;
     let decls = &plan.transients;
@@ -827,17 +877,26 @@ fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError
             TargetRef::Persistent(owner) => env.pool.persistent_desc(owner).is_some(),
         }
     };
-    // Nội dung của `r` ngay trước pass `i`: pass gần nhất ghi `r` quyết định.
+    // `rect` phủ cả target `r` (góc 0, cạnh bằng cỡ).
+    let covers = |rect: PixelRect, r: TargetRef| -> bool {
+        let b = rect.pixel_box();
+        desc(r).is_some_and(|d| {
+            (b.x0, b.y0, b.x1, b.y1) == (0, 0, i64::from(d.size.0), i64::from(d.size.1))
+        })
+    };
+    // Nội dung của `r` ngay trước pass `i`: pass gần nhất ghi `r` quyết định; `Copy` vùng con giữ nguyên nội
+    // dung có trước nó nên không quyết định.
     let content_before = |i: usize, r: TargetRef| -> bool {
         for p in passes[..i].iter().rev() {
             if p.resolve_to == Some(r) {
                 return true;
             }
             if p.target == r {
-                return match p.work {
-                    PassWork::Copy { .. } => true,
-                    PassWork::Draw(_) => p.store == Store::Store,
-                };
+                match p.work {
+                    PassWork::Copy { rect, .. } if covers(rect, r) => return true,
+                    PassWork::Copy { .. } => {}
+                    PassWork::Draw(_) => return p.store == Store::Store,
+                }
             }
         }
         r == TargetRef::Persistent(TargetOwner::Scene) && env.scene_valid
@@ -944,10 +1003,10 @@ fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError
     let mut spans = Vec::new();
     for id in 0..n {
         let me = TargetRef::Transient(TargetId(id as u16));
-        let written = passes.iter().any(|p| {
-            p.resolve_to == Some(me)
-                || (p.target == me
-                    && (matches!(p.work, PassWork::Copy { .. }) || p.store == Store::Store))
+        // Được ghi: có nội dung ngay sau một pass ghi hay resolve vào nó.
+        let written = (0..passes.len()).any(|i| {
+            (passes[i].target == me || passes[i].resolve_to == Some(me))
+                && content_before(i + 1, me)
         });
         let read = passes.iter().any(|p| sources(p).contains(&me));
         if !written || !read {
@@ -999,7 +1058,8 @@ fn random_rect(rng: &mut Rng) -> PixelRect {
 /// Kế hoạch tuỳ ý (4.4 (1)): 65 % dựng hợp lệ (30 % trong số đó bị phá một trường), còn lại ngẫu nhiên hoàn
 /// toàn; tổng cộng khoảng một nửa hợp lệ (số in ở dòng `MODEL plan arbitrary`). Mỗi khai báo sau khai báo đầu có
 /// 10 % khai lại ô của một khai báo trước (`declare` phải từ chối; khai báo trùng vẫn được dựng thẳng vào kế
-/// hoạch để kiểm K3 theo ô vật lý).
+/// hoạch để kiểm K3 theo ô vật lý). Kế hoạch dựng có `R` thì 30 % thêm một target chép từ `R` (cả đích hay vùng
+/// con, `random_rect`) rồi được lớp chính lấy mẫu.
 fn arbitrary_case(rng: &mut Rng) -> (Fx, FramePlan) {
     let mut fx = Fx::new();
     if rng.chance(70) {
@@ -1074,6 +1134,17 @@ fn arbitrary_case(rng: &mut Rng) -> (Fx, FramePlan) {
             unread.retain(|r| !reads.contains(r));
             plan.push(draw(me, Load::Clear(BG), reads));
             unread.push(me);
+        }
+        // Target chép từ `R` (cả đích hay vùng con) rồi được lớp chính lấy mẫu: vùng con là K2 ở lớp chính.
+        if fx.book.persistent(TargetOwner::Scene).is_some() && rng.chance(30) {
+            let d = desc(SURFACE, 1, ATT.union(SAMPLED).union(COPY_DST));
+            let slot = fx.lend(d);
+            if let Ok(id) = plan.declare(d, TargetKind::Viewport, slot) {
+                let me = TargetRef::Transient(id);
+                let scene = TargetRef::Persistent(TargetOwner::Scene);
+                plan.push(copy(scene, me, random_rect(rng)));
+                unread.push(me);
+            }
         }
         let root = if fx.book.persistent(TargetOwner::Scene).is_some() && rng.chance(50) {
             PlanPath::Full
@@ -1164,12 +1235,16 @@ const ALL_KINDS: [PlanErrorKind; 11] = [
 fn arbitrary_plans_match_the_reference_checker() {
     let mut valid = 0;
     let mut kinds = [0u32; 11];
-    let mut shared = 0u32;
+    let (mut shared, mut partial) = (0u32, 0u32);
     for seed in 0..SEEDS {
         let mut rng = Rng::new(seed);
         let (fx, plan) = arbitrary_case(&mut rng);
         let slots: Vec<PoolSlot> = plan.transients.iter().map(|t| t.slot).collect();
         shared += u32::from((1..slots.len()).any(|i| slots[..i].contains(&slots[i])));
+        partial += u32::from(plan.passes.iter().any(|p| {
+            matches!(p.work, PassWork::Copy { rect, .. } if matches!(p.target, TargetRef::Transient(_))
+                && rect != PixelRect::full(SURFACE))
+        }));
         let got = fx.check(&plan);
         let env = PlanEnv {
             surface: fx.surface,
@@ -1184,9 +1259,13 @@ fn arbitrary_plans_match_the_reference_checker() {
         }
     }
     println!(
-        "MODEL plan arbitrary seeds={SEEDS} valid={valid} by_kind={kinds:?} shared_slot={shared}"
+        "MODEL plan arbitrary seeds={SEEDS} valid={valid} by_kind={kinds:?} shared_slot={shared} \
+         partial_copy={partial}"
     );
-    assert!(shared > 0, "thiếu ca hai id một ô");
+    assert!(
+        shared > 0 && partial > 0,
+        "thiếu ca hai id một ô hay chép vùng con"
+    );
     // Khoảng một nửa hợp lệ, và mọi luật đều có ca bị vi phạm.
     assert!(
         (SEEDS / 5..=SEEDS * 4 / 5).contains(&valid),

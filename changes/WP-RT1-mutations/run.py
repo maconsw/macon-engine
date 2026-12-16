@@ -71,6 +71,7 @@ P_ARB = ("lib", P + "arbitrary_plans_match_the_reference_checker")
 P_SCENE = ("lib", P + "scene_plans_are_valid_exactly_when_their_inputs_are")
 P_BREAK = ("lib", P + "broken_scene_plans_are_rejected_with_the_right_rule")
 P_TWO = ("lib", P + "two_ids_on_one_slot_are_rejected")
+P_PARTIAL = ("lib", P + "partial_copy_into_a_new_target_leaves_it_unwritten")
 P_IDS = ("lib", P + "declare_stops_at_the_last_target_id")
 T_KEY = ("lib", T + "acquire_matches_the_full_key")
 T_ORDER = ("lib", T + "acquire_prefers_the_least_idle_then_the_lowest_slot")
@@ -100,7 +101,7 @@ T_SAT = ("lib", T + "byte_sums_of_two_large_slots_saturate")
 ALL_ORACLES = [P_RBW, P_RWS, P_LOAD, P_SURF, P_RESOLVE, P_ATTACH, P_COPY, P_SAMPLED, P_UNUSED, P_DEAD, P_UNKNOWN, P_PC,
                P_SPAN, P_ARB, P_SCENE, P_BREAK, T_KEY, T_ORDER, T_LENT, T_TABLE, T_AGES, T_EXPIRE, T_FIRST, T_PINS,
                T_TWO, T_REUSE, T_NOCLOCK, T_S0END, T_S0FIT, T_DEBT, T_RESERVE, T_TRIM, T_FIT, T_DEFER, T_SCENE_DEBT,
-               T_RANDOM, T_LIFE, P_TWO, P_IDS, T_PINNED, T_HUGE, T_SAT]
+               T_RANDOM, T_LIFE, P_TWO, P_PARTIAL, P_IDS, T_PINNED, T_HUGE, T_SAT]
 
 # (id, description, [(file, old, new)], predicted oracles)
 MUTANTS = [
@@ -256,6 +257,10 @@ MUTANTS = [
         "                    .map_or(PoolSlot(u32::MAX), |decl| decl.slot),",
         "                    .map_or(PoolSlot(u32::MAX), |_| PoolSlot(u32::from(id.0))),")],
      [P_TWO, P_ARB, P_BREAK]),
+    ("M-45", "Copy vùng con đánh dấu cả đích có nội dung (hành vi trước review r1)", [(PLAN,
+        "                    rect == PixelRect::full(target.size) || content.has(pass.target)",
+        "                    true")],
+     [P_PARTIAL, P_ARB]),
     ("M-46", "declare hết TargetId vẫn nhận (id bão hoà, hành vi trước review r1)", [(PLAN,
         "        let Ok(index) = u16::try_from(self.transients.len()) else {",
         "        let Ok(index) = u16::try_from(self.transients.len().min(65_535)) else {")],
