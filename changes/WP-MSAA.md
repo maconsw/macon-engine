@@ -427,20 +427,20 @@ của RT1, không tính vào con số.
 
 `byte = w × h × bpp × 4 mẫu`, `bpp` = số byte mỗi pixel của **định dạng thật** của đích.
 
-**Lỗi có sẵn (đọc mã).** Pool tạo texture bằng định dạng thật (`targets.rs:252`, `format: self.format`) nhưng sổ đếm hằng
+**Lỗi có sẵn (đọc mã).** Pool tạo texture bằng định dạng thật (`targets.rs:251`, `format: self.format`) nhưng sổ đếm hằng
 4 B/px ở ba chỗ: `TargetFormat::Output` (`book.rs:52`), phép xin chỗ viewport (`draw.rs:970`), byte `R`
 (`retained/policy.rs:56`). Đích offscreen (`Rgba8UnormSrgb`) và surface sRGB đều 4 B/px nên hôm nay không lộ. Surface không
-có định dạng sRGB thì lấy định dạng đầu tiên (`surface.rs:73-79`), có thể là `Rgba16Float`, `Rgba16Unorm` hoặc
+có định dạng sRGB thì lấy định dạng đầu tiên (`surface.rs:81-87`), có thể là `Rgba16Float`, `Rgba16Unorm` hoặc
 `Rgba16Snorm` (`wgpu-hal-31.0.1/src/vulkan/conv.rs:168-179`): 8 B/px, sổ đếm thiếu một nửa, trần cứng vỡ. Byte của surface
 và staging đã tính đúng (`surface.rs:469`, `unpremultiply.rs:48`).
 
-**Chốt: tính theo định dạng thật, sửa ở b1, trước khi có attachment nào** (ADR 0015 QĐ-7: "byte theo định dạng và số mẫu,
-không 4 B/px cố định").
+**Chốt: tính theo định dạng thật, sửa ở b1, trước khi có attachment nào** (ADR 0015 QĐ-7: "Byte theo định dạng và số
+mẫu (QĐ-4), không 4 B/px cố định").
 
 - `bpp` đọc một lần lúc tạo bộ vẽ bằng `format.block_copy_size(None)`, cùng hàm mà surface và staging đang dùng; đưa vào
   `TargetFormat::Output`. Ba chỗ trên, và attachment 4x, đều lấy byte từ `TargetDesc`; không còn hằng 4 nào cho đích.
 - Định dạng không có số byte (`None`) ⇒ `Renderer::new` trả `Err(Error::Surface(..))` nêu tên định dạng, **trước** khi tạo
-  texture nào; không lùi âm thầm về 4. Mười định dạng surface của backend Vulkan đều có số byte, nên đây là lưới an toàn.
+  texture nào; không lùi âm thầm về 4. Chín định dạng surface của backend Vulkan đều có số byte, nên đây là lưới an toàn.
 - Không chọn cách từ chối mọi định dạng 8 B/px: cửa sổ đang chạy được ở `Off` sẽ hỏng, và viewport ở `Off` cũng cần sổ đúng.
 
 **Ca sát trần, 8 B/px** (GPU, `src/gpu/`, `Gpu::new` nhận thẳng `Rgba16Float`; llvmpipe có 4x cho định dạng này, 2.4):
