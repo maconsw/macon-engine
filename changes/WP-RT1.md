@@ -1123,7 +1123,7 @@ chưa tách nhiễu máy khỏi chi phí mới.
 lần chạy oracle dự kiến, cả 75 `KILLED` (33 ở `plan/tests.rs`, 42 ở `targets/tests.rs`); 0 loại khác; `KIT_STATUS=0`,
 `REMOTE_EXIT=0`. Bảng đầy đủ: `changes/WP-RT1-mutations.md` (thay bảng của 10.4).
 
-## 11. Kết quả RT1-b phần 1 (b1, b2)
+## 11. Kết quả RT1-b (phần 1: b1, b2 ở 11.1–11.8; phần 2: b3–b9 ở 11.9–11.18)
 
 Nhánh `feat/wp-rt1-b` tách từ `3ec7ca5` (`main` sau PR #135). Phần 1 dừng sau b2; b3 trở đi chưa làm. Mọi lệnh cargo
 chạy trên home1 (`llvmpipe (LLVM 15.0.7, 256 bits)`, bản debug, `MACON_REQUIRE_GPU=1`), tuần tự.
@@ -1263,3 +1263,245 @@ phần sống = blit của V1 + chỗ dành blit của V2 = 128 B, 4 hình vừa
   `debug_assert` của sổ: `begin_frame` hai lần, `end_frame` không `begin_frame`).
 - Kit đột biến chưa chạy cho mã b2 (b8).
 - Thời gian CPU/GPU của khung (R-1): chưa đo (b9).
+
+**Phần 2 (b3–b9).** Tiếp trên `feat/wp-rt1-b` (phần 1: 11.1–11.8, giữ nguyên làm bản ghi). Mọi lệnh cargo chạy trên home1 (`llvmpipe (LLVM
+15.0.7, 256 bits)`, `MACON_REQUIRE_GPU=1`) qua `remote-check.sh`, mỗi lượt một tên; máy dev chỉ chạy `cargo fmt`,
+công cụ Python và git.
+
+### 11.9 Quyết định PM về sáu điểm của 11.7 và việc đã làm
+
+| Điểm | Quyết định | Đã làm |
+|---|---|---|
+| 1 (3.5 không cộng `blit`) | đồng ý, sửa câu và phép tính | 3.5 sửa ở `59a5e2e`: `pending_instance += con.used()` kèm phép tính 256 + 64 = 320 B, cộng `blit` thành 384 B (64 B đếm hai lần) |
+| 2 (`LEGACY` khi hạn mức thiếu) | chấp nhận, có test và A/B | `bb3021b`: test mô hình `gpu::targets::tests::legacy_short_quota_matches_the_model_and_counts_textures` (sổ khớp mô hình bảng 4.2 từng khung, ghi số texture của sổ và của `ViewportPool` cũ chép lại trên CPU) và ca A/B `short_pool_quota_f01`–`f24` (24 khung, nhiều viewport, hạn mức 4.000 rồi 1.920 B ép cắt). Ảnh **24/24 giống từng byte** với `main` (trong A/B 82/82 của 11.11). Số texture: hạn mức 0, 1.600, 4.000, 5.800 cho cùng số tạo/giữ (60/0, 49/1, 27/2, 14/2); 5.800 cắt về 1.920 trước khung 12: sổ tạo 33, cũ 32, khác ở 12 khung, cùng giữ 1 (lượt `rt1b-sq-a-1216`/`rt1b-sq-b-1216`) |
+| 3 (timer cũ, một encoder) | b3 đưa timer cũ về `2·n` query trong cùng encoder | làm ở b3 (11.13): `submits = 1` cả khi bật timer cũ, `resolved_pairs = 1 + M` từ khung đầu với `M = 20` |
+| 4 (`DirectReason::Disabled` cho đường lùi) | chấp nhận, ghi rustdoc và RELEASE_NOTES | `59a5e2e`: rustdoc của `DirectReason::Disabled` và một câu trong mục "Một lần submit mỗi khung" của `RELEASE_NOTES` |
+| 5 (`Slot::serial`, `PoolBook::detach`) | chấp nhận | giữ |
+| 6 (quét nguồn cắt ở module test cuối tệp) | chấp nhận | giữ |
+
+### 11.10 Commit (phần 2)
+
+| Commit | Nội dung |
+|---|---|
+| `bb3021b` Cover a short viewport pool quota | điểm 2 của 11.9: test mô hình hạn mức thiếu, ca A/B `short_pool_quota` |
+| `59a5e2e` Submit each frame once | b3: `Gpu::frame` (encoder của khung) giữ từ `draw_frame` tới `submit_frame`/`discard_frame`; chép ảnh về của offscreen (`encode_in_frame`), pass chia alpha của cửa sổ, resolve của vòng profiler và của timer cũ đều vào encoder đó; vẽ lại khi atlas đầy bỏ encoder (`discard_frame`) và quay vòng timestamp về mốc (`TimerMark`); timer cũ: query set `2·n` cặp đặt trước pass đầu theo số pass vẽ của kế hoạch (`GpuTimer::reserve`, RA-12, trần 2.048 pass); máy trạng thái `PlanPhase` nối vào `Gpu` (E-1); 3.5 sửa theo điểm 1; `RELEASE_NOTES`, SDK |
+| `9102be8` Move the scene target into the target pool | b4: `R` là ô `Persistent(Scene)` của pool (`TargetPool::ensure_scene`/`drop_scene`, `scene_release_pending`), `SceneTexture` bị xoá; `ScenePool`, `SceneHold`, `SceneStore`, `SceneRoom`; pin `R` ở khung F/P/C (`FramePins::pin_scene`) SAU khi bộ chọn lấy ô (`sync_texture` gọi `ensure_scene` trước khi pin); `gpu_bytes_held` đếm `R` một lần qua pool (B-1); test `offscreen/scene_pool_tests.rs` |
+| `7b15c02` Keep idle targets for two frames | b5: `PoolBook::new(IdlePolicy::ADR)` (`N_IDLE = 2`, `T_IDLE = 1 s`) theo nguồn thời gian của host; tài liệu `ProfileLevel::{Off, Counters}`; `RELEASE_NOTES` (RA-6), SDK; test `offscreen/idle_tests.rs` (bảng (c) GPU, T-idle-first đồng hồ giả) và headless `TimeMode::Virtual` |
+| `9b7595b` Report targets created and pinned debt | b6: ba trường công khai `FrameStats::{targets_created, transient_peak_bytes, pinned_over_quota_bytes}`; nợ = `max(0, held − quota)` đo trước khi nhả pin (pool, bước 0 của `end_frame`) cộng phần `R` nếu `R` bị pin; pool trả nợ trong `end_frame`, `R` trả ở `finish_scene`; SDK, `RELEASE_NOTES`; test `offscreen/stats_tests.rs` |
+| `53adf48` Time frame passes by group | b7: `PassGroup` của từng pass ghi trong vòng timestamp (`FrameTimer::next_pass(group)`), mẫu có `GroupTimes` (ns và số pass theo nhóm `Scene`/`Viewport`, tổng = `GpuSample::ns`); nội bộ (`Gpu::gpu_groups`, người nhận WP-BLUR) |
+| `549195b` Add the WP-RT1 mutation kit | b8: kit mở rộng cho RT1-b (21 đột biến mới), `changes/WP-RT1-mutations.md` |
+| `6566d02` Add a viewports mode to frame_report | b9: chế độ `viewports` của `frame_report`; `changes/WP-RT1-perf/` (`run.sh`, `parse.py`, `test_parse.py`); bảng ví dụ của SDK |
+| (commit này) Record RT1-b results | mục 11 phần 2 |
+
+### 11.11 Gate (phần 2)
+
+Lệnh gate của nhiệm vụ, không lọc: `cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings
+&& RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked && MACON_REQUIRE_GPU=1 cargo test --workspace
+--locked --no-fail-fast && python3 tools/check_boundaries.py && python3 -m unittest discover -s tools -p test_*.py &&
+python3 tools/generate_codemap.py --check && python3 tools/check_user_docs.py && python3 -m unittest discover -s
+changes/WP-RT1-mutations -p test_*.py && RUSTFLAGS="-D warnings" cargo check -p macon-engine --target
+wasm32-unknown-unknown --locked`, rồi test đo của bước (`--nocapture`) và A/B (`rt1_ab`, `--ignored`, `sha256sum`). Lượt
+b3 và b4 chạy `cargo test --workspace --locked` không có `--no-fail-fast`. Lượt b9 thêm `python3 -m unittest discover
+-s changes/WP-RT1-perf -p test_*.py`.
+
+| Commit | Lượt | `cargo test --workspace` qua / đỏ / bỏ qua | `lib` qua / bỏ qua | `SKIPPED` | A/B với `main` | `REMOTE_EXIT` |
+|---|---|---|---|---:|---|---:|
+| `59a5e2e` b3 | `rt1b-b3-gate2-1216` | 1.293 / 0 / 30 | 946 / 13 | 0 | 82/82 giống | 0 |
+| `9102be8` b4 | `rt1b-b4-gate-1216` | 1.296 / 0 / 30 | 949 / 13 | 0 | 82/82 giống | 0 |
+| `7b15c02` b5 | `rt1b-b5-gate4-1216` | 1.299 / 0 / 30 | 951 / 13 | 0 | 82/82 giống | 0 |
+| `9b7595b` b6 | `rt1b-b6-gate-1216` | 1.302 / 0 / 30 | 954 / 13 | 0 | 82/82 giống | 0 |
+| `53adf48` b7 | `rt1b-b7-gate2-1216` | 1.303 / 0 / 30 | 955 / 13 | 0 | 82/82 giống | 0 |
+| `549195b` b8 | `rt1b-b8-mut-1216` (sau kit) | 1.303 / 0 / 30 | 955 / 13 | 0 | 82/82 giống | 0 |
+| `6566d02` b9 | `rt1b-b9-gate-1216` | 1.303 / 0 / 30 | 955 / 13 | 0 | 82/82 giống | 0 |
+
+Mọi lượt trong bảng: fmt, clippy, doc, `Ranh giới kiến trúc: OK`, `tools` 282 test OK, `CODEMAP: khớp mã`,
+`check_user_docs: OK`, unittest kit (15 test tới b7, 19 từ b8), wasm32 biên dịch xong. Dòng `check_user_docs: 1 vi phạm`
+giữa log là đầu ra fixture của unittest `tools`. Mỗi commit có CODEMAP sinh lại trong cùng commit
+(`generate_codemap.py --check` cục bộ trước commit và trên home1). Lượt đỏ không dẫn tới commit (11.15, 11.16):
+`rt1b-b5-gate-1216`, `rt1b-b5-gate2-1216`, `rt1b-b5-gate3-1216`, `rt1b-b7-gate-1216`.
+
+### 11.12 Test đỏ trước khi viết mã
+
+| Bước | Lượt | Đỏ (giá trị đo ≠ khẳng định) |
+|---|---|---|
+| b3 | `rt1b-b3-red-1216` (cây b2 + test b3) | 8/8: `offscreen_submits_by_viewport_count_and_level` 2 ≠ 1; `offscreen_submits_with_the_legacy_timer` 2 ≠ 1; `offscreen_submits_with_the_scene_target` 2 ≠ 1; `offscreen_submits_when_the_atlas_fills` 3 ≠ 1; `profiler_timer_samples_the_attempt_in_one_submit` 3 ≠ 1; `legacy_timer_times_every_pass_from_the_first_frame` `Some(1)` ≠ `Some(21)`; `a_discarded_draw_leaves_no_timestamp_pairs` 4 ≠ 1 (submit); `unpremultiply::tests::post_multiplied_frame_is_one_submit` 2 ≠ 1 |
+| b4 | `rt1b-b4-red-1216` | 3/3: `scene_target_is_a_pool_slot_counted_once` byte `R` trong pool 0 ≠ 102.400; `scene_target_is_pinned_while_the_frame_uses_it` 0 ≠ 3; `a_pinned_scene_release_waits_for_the_frame_end` 0 ≠ 102.400 |
+| b5 | `rt1b-b5-red-1216` (`IdlePolicy::LEGACY`) | 3/3: bảng (c) GPU `[1, 60, 60, 60, 60, 30, 20, 15]` ≠ mô hình `[1, 2, 3, 60, 60, 1, 1, 15]`; T-idle-first `gap = 500 ms` giữ 0 ≠ 1; headless ảo `gap = 0,5 s` `(0, 0)` ≠ `(1, 1600)` |
+| b6 | `rt1b-b6-red-1216` (bỏ bốn dòng nối) | 2 đỏ: ba trường `((0, 0, 0), (0, 0, 0))` ≠ `((3, 1152, 0), (2, 1152, 0))`; nợ 0 ≠ 103.552. `frame_stats_fields_are_zero_when_profiling_is_off` xanh cả ở cây đỏ (chốt, không phải đổi hành vi) |
+| b7 | `rt1b-b7-red-1216` (nhóm không ghi) | 1/1: `profiler_timer_splits_the_sample_by_pass_group` `M = 4`: `[5, 0]` ≠ `[1, 4]` |
+
+### 11.13 Số đo (cây cuối, home1, `timestamp_query=true`)
+
+Submit và pass của một lần thử offscreen (`submit_tests`, `--nocapture`):
+
+| `M` | `Off` | `Counters` | `GpuTimings` | timer cũ (`Counters`/`GpuTimings`) | `passes` |
+|---:|---:|---:|---:|---:|---:|
+| 0 | 1 | 1 | 1 | 1 / 1 | 1 |
+| 1 | 1 | 1 | 1 | 1 / 1 | 2 |
+| 15 | 1 | 1 | 1 | 1 / 1 | 16 |
+| 16 | 1 | 1 | 1 | 1 / 1 | 17 |
+| 20 | 1 | 1 | 1 | 1 / 1 | 21 |
+
+- Phần 1 (b2) đo 2 (`Off`/`Counters`) và 3 (`GpuTimings`) cho mọi `M`; b1 (hôm nay) `2 + M`/`3 + M` (11.4).
+- Có `R` (F), `M` = 0 và 2, khung đầu và khung lặp: 1. Atlas đầy giữa khung (vẽ lại, `M = 1`): 1 (b2: 3).
+- T-timer lần 1 (timer cũ tắt, `GpuTimings`): `M` = 0, 4, 16 ⇒ submit 1, mẫu của chính lần thử (`attempt_id` 1, 2, 3),
+  `gpu_passes_untimed` 0, 0, 1 (= `max(0, 1 + M − 16)`).
+- T-timer lần 2 (timer cũ bật từ khung đầu): `M = 20` ở khung ĐẦU không panic, `resolved_pairs` 21, rồi `M = 0` ⇒ 1,
+  `M = 16` ⇒ 17; `take_gpu_time_ns()` `Some(ns > 0)` ở mọi khung; submit 1. Adapter không có `TIMESTAMP_QUERY`: nhánh
+  `None` + `SKIPPED-CAPABILITY` có trong test nhưng không chạy được trên home1 (adapter có tính năng này).
+- T-2 (atlas đầy ở lần thử đầu, `GpuTimings`): `pairs = Some(2)` (chỉ cặp của lần vẽ sau, `1 + M`, `M = 1`), submit 1,
+  mẫu `attempt_id = 1`, không pass nào không đo.
+- Cửa sổ `PostMultiplied` (`unpremultiply::tests::post_multiplied_frame_is_one_submit`): submit 1, `passes` 2.
+- b4 (`scene_pool_tests`): byte `R` trong pool 102.400 (= `scene_target_bytes`), byte tạm 1.152 (hai viewport), tổng
+  103.552; `gpu_bytes_held` có `R` hơn không có `R` đúng 102.400 (B-1); `R` bị pin 3/3 khung F, 0 ở bộ vẽ không `R`;
+  thả `R` khi đang pin: hoãn, giữa khung còn 102.400, sau `end_frame` 0.
+- b5: bảng (c) GPU (đồng hồ giả, khung cách 16 ms) `[1, 2, 3, 60, 60, 1, 1, 15]` = dòng "Mô hình" của mô hình CPU;
+  T-idle-first GPU: `gap = 1,5 s` ⇒ sau khung 2 không còn texture, pool giữ 0, tổng tạo 2; `gap = 0,5 s` ⇒ giữ 1 (1.600
+  B), tổng tạo 1. Headless `TimeMode::Virtual` (`virtual_time_releases_an_idle_viewport_texture_after_t_idle`): xanh;
+  đột biến M-24 và M-52 (đồng hồ thật) làm nó đỏ (11.14). `held ≤ quota` sau mỗi khung của `idle_tests`.
+- b6 (`targets_created`, `transient_peak_bytes`, `pinned_over_quota_bytes`), `M = 2`, có `R` / không `R`: khung đầu
+  `(3, 1152, 0)` / `(2, 1152, 0)`; khung sau `(0, 1152, 0)` / `(0, 1152, 0)`; khung không viewport `(0, 0, 0)`; mức `Off`
+  `(0, 0, 0)` dù có tạo 2 texture. D-1: hạn mức `GpuLayer` về 0 giữa khung ⇒ nợ 103.552 = 2 × 576 (viewport đặt trước)
+  + 102.400 (`R`), cuối lần thử pool và `R` đều `held ≤ quota` (0/0), `R` Vắng, ảnh bằng bộ vẽ không `R`; khung sau nợ 0
+  (tạo lại 2 viewport, không đặt trước được).
+- b7 (`GpuTimings`, `[Scene, Viewport]`): `M = 0` ⇒ pass `[1, 0]`, ns `[7.045.743, 0]`; `M = 4` ⇒ `[1, 4]`, ns
+  `[6.761.683, 1.671.951]` (tổng 8.433.634 = `GpuSample::ns`); `M = 16` ⇒ `[0, 16]` (pass lớp chính không đo, 1 pass
+  không đo). Số lavapipe, không phải ms GPU thật.
+
+### 11.14 Đột biến (b8)
+
+Kit `changes/WP-RT1-mutations/run.py` mở rộng, chi tiết từng đột biến ở `changes/WP-RT1-mutations.md`. Lượt
+`rt1b-b8-mut-1216` trên cây `53adf48` + kit: nền 60 oracle `PASS` (43 CPU, 17 GPU); 59 đột biến (38 RT1-a, 21 RT1-b),
+101 lần chạy oracle, **101 `KILLED`**, 0 `SURVIVED`/`BUILD_ERROR`/`TIMEOUT`/`INFRA_ERROR`, `KIT_STATUS=0`.
+`KILLED` chỉ khi panic ở dòng `assert*!` của tệp test oracle đã biết (`TEST_FILES`); kit chạy oracle bằng nhóm tiến
+trình riêng, timeout giết cả nhóm (`killpg`), mã thoát giữ `rc`.
+
+| # | Đột biến | Oracle | Panic tại |
+|---|---|---|---|
+| M-10 | pass viewport submit riêng (trước b3) | `offscreen_submits_by_viewport_count_and_level` | `submit_tests.rs:119` |
+| M-11 | chép ảnh về encoder + submit riêng | `offscreen_submits_by_viewport_count_and_level`, `profiler_timer_samples_the_attempt_in_one_submit` | `:119`, `:208` |
+| M-12 | resolve profiler encoder + submit riêng | hai test như M-11 | `:119`, `:208` |
+| M-14 | bỏ `pending_instance += con.used()` | `viewport_instances_stay_counted_until_the_frame_is_submitted` | `plan_tests.rs:106` |
+| M-15 | `discard_frame` không `rewind(mark)` | `a_discarded_draw_leaves_no_timestamp_pairs` | `submit_tests.rs:288` |
+| M-16 | timer cũ: mọi pass cặp 0/1 | `legacy_timer_times_every_pass_from_the_first_frame` | `submit_tests.rs:185` |
+| M-17 | `gpu_bytes_held` cộng `R` lần nữa | `scene_target_is_a_pool_slot_counted_once`, `retained_target_bytes_are_exact_in_the_ledger` | `scene_pool_tests.rs:88`, `retained_tests.rs:328` |
+| M-18 | thả `R` không thả ô pool | `pinned_debt_is_reported_and_repaid_before_the_next_frame` | `stats_tests.rs:174` |
+| M-20 | `pinned_over_quota_bytes` = 0 | như M-18 | `stats_tests.rs:164` |
+| M-24 | `end_frame(Instant::now, …)` ở `context.rs` | `an_idle_target_older_than_t_idle_is_released_at_the_next_frame`, headless `virtual_time_releases_an_idle_viewport_texture_after_t_idle` | `idle_tests.rs:133`, `tests/headless.rs:368` |
+| M-51 | timer cũ không `reserve` theo kế hoạch | như M-16 | `submit_tests.rs:185` |
+| M-52 | headless đưa đồng hồ thật (hai chỗ) | headless ảo | `tests/headless.rs:368` |
+| M-53 | khung F không pin `R` | `scene_target_is_pinned_while_the_frame_uses_it` | `scene_pool_tests.rs:108` |
+| M-54 | `end_frame` bỏ qua `scene_release_pending` | `a_pinned_scene_release_waits_for_the_frame_end` | `scene_pool_tests.rs:126` |
+| M-55 | `IdlePolicy::LEGACY` | `table_c_on_the_gpu_matches_the_model`, T-idle-first | `idle_tests.rs:108`, `:133` |
+| M-56 | `targets_created` = 0 | `frame_stats_count_created_targets_and_the_transient_peak` | `stats_tests.rs:104` |
+| M-57 | `transient_peak_bytes` không ghi | như M-56 | `stats_tests.rs:104` |
+| M-58 | `finish_scene` không trả nợ `R` | như M-18 | `stats_tests.rs:171` |
+| M-59 | vòng profiler không ghi nhóm | `profiler_timer_splits_the_sample_by_pass_group` | `submit_tests.rs:248` |
+| M-60 | kế hoạch từ chối ở viewport: không bỏ nhóm | `a_rejected_viewport_pass_is_skipped_and_counted` | `plan_tests.rs:144` |
+| M-61 | kế hoạch từ chối ở lớp chính: không về D | `a_rejected_root_pass_falls_back_to_direct` | `plan_tests.rs:170` |
+
+Không có M-13 và M-19: thứ 7.4 nêu để bắt chúng là `debug_assert` của engine (K2 trong `sealed_plan`, E-1 của máy
+trạng thái), kit xếp là `INFRA_ERROR` theo thiết kế. Đề xuất (nếu PM muốn có): test riêng bắt panic có chủ đích, hoặc
+M-13 với oracle golden ở bản phát hành (`validate` không `debug_assert`); chưa làm. Trước lượt dài, 21 đột biến RT1-b
+đều qua `cargo check -p macon-engine --tests` (lượt `rt1b-b8-check-1216` gọi script tạm ngoài repo).
+
+### 11.15 Khẳng định test đổi ở phần 2 (kèm lý do)
+
+1. b3 `submit_tests` (test của chính RT1-b): số "Hôm nay"/b2 thành `SUBMITS = 1` theo cổng.
+2. b5 `src/headless.rs` `viewport_pool_follows_every_quota_change_reference_model`: mô hình tham chiếu `PoolModel` viết
+   lại theo chính sách mới (ô có `idle`/`since`, `N_IDLE = 2`, `T_IDLE = 1 s` theo `ctx.now`, cắt theo `idle` lớn rồi
+   `since` cũ, đặt trước chỉ khi `held + bytes ≤ quota`). Mô hình cũ ("giữ tối đa một texture, thả ở khung không dùng")
+   là chính sách cũ; lượt `rt1b-b5-gate-1216` đỏ ở bước 147 (`held` 1.024 ≠ 0) đúng vì đổi chính sách.
+3. b5 `tests/lifecycle.rs` `resizing_viewport_every_frame_does_not_accumulate_textures`: `viewport_textures == 1` thành
+   `1..=3` (một ô đang dùng + tối đa `N_IDLE = 2` ô rảnh; đo 3), và thêm: sau 3 khung không viewport còn 0 (không tích
+   luỹ). Lượt `rt1b-b5-gate-1216` đỏ 3 ≠ 1.
+4. b5 `plan_tests::the_pool_reads_the_host_clock_only_while_it_holds_targets`: đồng hồ của host thành đồng hồ đứng yên
+   (`frozen`), kỳ vọng khung 4–5 rỗng `(1, 1)`, khung 6 `(1, 0)`, khung 7 `(0, 0)`. Đồng hồ thật làm test phụ thuộc tốc
+   độ máy: lượt `rt1b-b5-gate-1216` xanh vì máy chậm (> 1 s mỗi khung), `rt1b-b5-gate2-1216` đỏ `(1, 1)` ≠ `(1, 0)`.
+5. b4 `gpu/admit/tests.rs`: đổi kiểu theo `SceneHold` (chữ ký), không đổi khẳng định.
+6. Không khẳng định nào của `retained_tests` bị sửa ở b4 (cổng b4).
+
+### 11.16 Lệch, sự cố và điều quan sát (cần PM xem)
+
+1. **Sự cố quy tắc một tiến trình GPU:** lượt đỏ b4 (`rt1b-b4-red-1216`, test GPU) chạy CHỒNG lượt gate b3
+   (`rt1b-b3-gate2-1216`) trên home1. Cả hai xanh/đỏ đúng dự kiến, không treo; vẫn là vi phạm CLAUDE.md mục 4. Từ đó
+   mọi lượt GPU nối tuần tự trong một lệnh.
+2. **`check_user_docs` đỏ ở b5** (`rt1b-b5-gate3-1216`): câu `RELEASE_NOTES` có tham chiếu ADR nội bộ; bỏ tham chiếu, chạy
+   lại cả gate (`rt1b-b5-gate4-1216`).
+3. **Test môi trường `gpu::textures::tests::texture_out_of_memory_fails_the_texture`** đỏ một lần (`rt1b-b7-gate-1216`):
+   "llvmpipe reported none for 17 textures under a 15% threshold" (không có OOM thật ở ngưỡng tìm được). `textures.rs`
+   không đổi so với `main`; xanh ở mọi lượt khác (b3–b6, lượt chạy lại b7, b8). Phụ thuộc bộ nhớ trống của home1.
+4. **`FrameStats::passes` vẫn đếm pass của lần vẽ bị bỏ** (atlas đầy): T-2 đo `passes = 4` (2 + 2) dù chỉ lần vẽ sau
+   được submit. Không đổi ở RT1-b (ngoài phạm vi); ghi để PM quyết.
+5. **`reclaim_submits` không cần:** `wait_idle` của thang thu hồi texture gọi `queue.submit([])` không qua
+   `submit_frame`, không đếm vào `submits` (RA-17 giữ bằng test quét nguồn S-1).
+6. **Short-quota (điểm 2):** khác biệt số texture giữa sổ và `ViewportPool` cũ chỉ ở ca cắt hạn mức giữa chừng (33 so với
+   32 texture tạo, 12 khung khác); ảnh giống từng byte.
+7. **`frame_report viewports`** chỉ dùng API có từ trước WP-RT1, nên B của ABBA = `main` + đúng tệp ví dụ của A (`cmp`
+   trong `run.sh`).
+
+### 11.17 Số đo ABBA (b9)
+
+Lượt home1 `rt1b-b9-abba-1216` (2026-12-16), `bash changes/WP-RT1-perf/run.sh`: `RUN_DONE status=0`,
+`ABBA_STATUS=DONE`, `PARSE_RC=0`, `FRAME_COUNTERS_SAME=1`. A = `6566d02`, B = `main` (`3ec7ca5`) cộng đúng tệp
+`frame_report.rs` của A, A' = `6566d02`; 24 vòng × 6 lần, mỗi lần `overhead` (khung không hiệu ứng) rồi `viewports`
+(M = 0, 4, 15), bản release, `taskset` 4 lõi, `LP_NUM_THREADS=4`, llvmpipe. Đầu ra nguyên văn của parser, kể cả 144
+dòng số thô: `changes/WP-RT1-perf.md`. **Số llvmpipe/lavapipe, KHÔNG phải ms GPU thật; ngân sách trên RTX là nợ #116,
+không tuyên bố đạt.**
+
+**Theo quy tắc đã đăng ký: 24/24 vòng bị loại vì tải ≥ 1,0** (tải lớn nhất của hai dòng `start`/`done` mỗi vòng: 2,69
+đến 22,28; vòng 8–19 từ 11 đến 22). Bảng đã lọc rỗng, không có kết luận đã lọc. **home1 không phân giải được 2 %.**
+Không nới quy tắc. Ghi chú cho lần sau (không áp dụng ở đây): dòng tải đọc ngay sau lần chạy trước nên gồm cả tải
+của chính bench (4 luồng llvmpipe, khoảng 4 điểm loadavg), tức quy tắc "tải ≥ 1,0" như đang đo loại mọi vòng kể cả
+khi máy không có ai khác; cần đọc tải sau một quãng nghỉ, hoặc một máy không dùng chung.
+
+Số chưa lọc (chênh % = mean(A) / mean(B) − 1 mỗi vòng; trung vị, IQR, dải qua 24 vòng):
+
+| số đo | A/B trung vị (IQR; dải) | vòng A chậm hơn | A/A' trung vị (IQR; dải) | ms A / B (trung vị) |
+|---|---|---:|---|---|
+| `render:Off` | −5,88 (−7,40..−2,79; −16,86..+3,49) | 2/24 | −0,02 (−3,11..+1,90; −11,01..+11,42) | 31,475 / 32,920 |
+| `render:Counters` | −4,56 (−8,55..−1,57; −23,62..+4,27) | 4/24 | +1,21 (−1,94..+5,02; −17,32..+18,00) | 31,984 / 33,218 |
+| `render:Timings` | −5,73 (−10,99..−2,40; −15,12..+4,90) | 3/24 | −0,74 (−4,16..+2,75; −13,27..+13,60) | 31,437 / 33,365 |
+| `render:GpuTimings` | −2,07 (−3,41..−0,61; −12,63..+9,64) | 5/24 | +0,97 (−4,23..+2,93; −12,33..+17,78) | 30,540 / 30,772 |
+| `encode:Timings` | −5,14 (−16,02..+4,30; −27,50..+36,36) | 9/24 | +0,07 (−3,11..+6,73; −28,25..+57,54) | 2,736 / 3,006 |
+| `encode:GpuTimings` | −7,42 (−13,23..−3,38; −29,12..+16,19) | 5/24 | +3,94 (−5,53..+8,60; −24,21..+33,53) | 2,601 / 2,809 |
+| `vp:render:M0` | −14,02 (−21,55..−8,31; −43,98..+14,97) | 2/24 | −1,48 (−8,64..+11,26; −26,90..+33,92) | 7,282 / 8,286 |
+| `vp:render:M4` | −16,75 (−21,33..−11,78; −44,85..+15,43) | 2/24 | +0,90 (−12,89..+10,85; −31,57..+40,02) | 8,799 / 10,431 |
+| `vp:render:M15` | −16,26 (−27,75..−7,86; −44,99..+17,87) | 3/24 | −2,89 (−11,16..+12,53; −36,19..+37,51) | 13,303 / 16,282 |
+| `vp:render95:M0` | −18,33 (−28,78..−11,23; −54,09..+16,04) | 2/24 | +1,09 (−10,55..+19,64; −27,51..+47,82) | 9,388 / 11,070 |
+| `vp:render95:M4` | −15,64 (−23,91..−6,73; −53,46..+20,82) | 2/24 | +0,33 (−18,36..+9,52; −39,57..+53,97) | 10,520 / 13,362 |
+| `vp:render95:M15` | −15,74 (−29,27..−7,55; −51,31..+53,09) | 2/24 | −3,35 (−12,77..+14,18; −41,56..+66,13) | 16,544 / 20,804 |
+| `vp:encode:M0` | −34,11 (−41,81..−23,94; −63,76..+11,41) | 1/24 | −1,62 (−12,87..+15,05; −40,22..+42,04) | 0,101 / 0,151 |
+| `vp:encode:M4` | −91,23 (−91,73..−90,28; −93,59..−84,75) | 0/24 | +0,61 (−10,90..+15,55; −40,40..+36,87) | 0,150 / 1,731 |
+| `vp:encode:M15` | −95,23 (−95,78..−94,60; −96,92..−92,59) | 0/24 | −3,29 (−12,80..+12,43; −41,32..+30,81) | 0,282 / 5,912 |
+
+Đọc bảng (chỉ báo, không phải kết luận theo quy tắc):
+
+- Sàn nhiễu A/A' (cùng mã) rộng: IQR 5–7 điểm % ở `render` của `overhead`, 20–30 điểm % ở `viewports`, dải tới
+  +66 %. Chênh A/B của khung không hiệu ứng (`render`, −2 đến −6 %) nằm trong dải A/A'. Ở `viewports`, A nhanh hơn B
+  14–18 % (trung vị), ngoài IQR của A/A' trừ `vp:render95:M4`, nhưng trong dải A/A'. Không tuyên bố nhanh hơn hay chậm hơn. Không số đo nào có trung vị A/B
+  dương.
+- **`encode` A/B không so được:** trên `main`, `encode_ns` của `draw_frame` gồm cả `queue.submit` của lớp chính và của
+  mỗi viewport (`submit_layer` gọi trong `draw_frame`); ở A submit duy nhất nằm ở `Gpu::submit_frame`, ngoài `encode_ns`.
+  `vp:encode:M4`/`M15` giảm 91–95 % chủ yếu vì phạm vi đổi. Số `encode_ns` bản release của A (cho a5/b9): `overhead`
+  2,736 ms (`Timings`), 2,601 ms (`GpuTimings`); `viewports` 0,101 / 0,150 / 0,282 ms với M = 0 / 4 / 15.
+- Bằng chứng tất định cùng lượt: dòng "khung cuối" giống nhau ở mọi lần chạy A, A', B (`FRAME_COUNTERS_SAME=1`, không
+  có `FRAME_COUNTERS_AB`): khung không hiệu ứng 60 primitive, 1 lượt vẽ, **1 pass**, 630.720 byte instance; `viewports`
+  M = 0 / 4 / 15: 1 / 5 / 16 pass, 1 / 9 / 31 lượt vẽ, 25.600 / 33.536 / 55.360 byte instance.
+- GPU lavapipe của A (lượt `rt1b-b9-gate-1216`, `frame_report viewports`, mức `GpuTimings`, 200 khung, không phải ms
+  GPU thật): p50 4,417 / 5,846 / 9,874 ms với M = 0 / 4 / 15.
+
+Bằng chứng thay RTX (cổng Q-8): bộ đếm (`submits = 1` mọi mức đo và mọi `M`; `passes = 1 + M`, 1 cho khung không hiệu
+ứng; `targets_created` 11.13), ảnh A/B giống từng byte với `main` (82/82 ở mọi commit b3–b9, kể cả 24 khung hạn mức
+thiếu), mô hình ngẫu nhiên (`gpu::targets::tests::random_pool_operations_match_the_model`,
+`frame_lifecycle_matches_the_model`, `gpu::plan::tests::arbitrary_plans_match_the_reference_checker`, mô hình pool của
+headless) xanh ở mọi lượt gate, và kit đột biến (11.14).
+
+### 11.18 Chưa kiểm
+
+- CI (`check (windows-latest)`, WARP): chưa push.
+- RTX: ngân sách thời gian khung trên GPU thật là nợ #116, không tuyên bố đạt; mọi số GPU ở đây là llvmpipe/lavapipe.
+- Ví dụ cửa sổ (chỉ biên dịch); đường cửa sổ chỉ có test `post_multiplied_frame_is_one_submit` (offscreen của bề mặt
+  `PostMultiplied`), không có cửa sổ thật.
+- Nhánh `SKIPPED-CAPABILITY` (adapter không có `TIMESTAMP_QUERY`): có trong test, không chạy được trên home1.
+- M-13, M-19 (11.14).
