@@ -956,7 +956,7 @@ CPU; phía GPU vẫn ở b5.
 Kit `changes/WP-RT1-mutations/run.py` (mẫu SHADOW sau fix1, self-test `test_classify.py`), lượt home1
 `rt1a-mut2-1216` trên cây `d0ba0a8`: lượt nền 37 oracle `PASS`; 30 đột biến (M-1–M-9, M-21–M-23, M-25, M-26, M-27–M-42),
 59 lần chạy oracle dự kiến, cả 59 `KILLED` tại dòng `assert*!` của mã test; 0 `SURVIVED`, 0 `INFRA_ERROR`;
-`KIT_STATUS=0`, `REMOTE_EXIT=0`. Bảng, chuỗi vá chính xác và dòng panic từng lần chạy: `changes/WP-RT1-mutations.md`.
+`KIT_STATUS=0`, `REMOTE_EXIT=0`. Bảng, chuỗi vá chính xác và dòng panic từng lần chạy: `changes/WP-RT1-mutations.md`. Sau review r1: lượt mới ở 10.8.4 (38 đột biến, 75/75 `KILLED`); tệp đó nay chứa lượt mới.
 
 ### 10.5 Số đo a5 (dựng + `validate`, home1 CPU, bản release, lượt `rt1a-a5-1216`)
 
@@ -1068,3 +1068,53 @@ khi cỡ đổi sau khi đã pin trong cùng khung.
 | Kit chờ tiến trình (điểm 5) | mọi chỗ chờ trong `run.py` | chỉ còn `run_command`. Cùng mẫu (`proc.kill()` rồi `communicate()` không timeout, và nhánh không `killpg`) có ở `changes/WP-GRAD-mutations/run.py:266` và `changes/WP-SHADOW-mutations/run.py:328`: ngoài phạm vi WP này, không sửa; đề xuất PM giao sửa cùng mẫu |
 | Kit phân loại mã test (điểm 6) | `in_test_code`, `is_test_file` | sửa trong kit RT1-a. Cùng mẫu `#[cfg(test)]` + `mod tests {` ở `changes/WP-SHADOW-mutations/run.py:303-310`: ngoài phạm vi, chưa sửa, đề xuất như trên |
 | Tài liệu lệch mã (điểm 8) | toàn `WP-RT1.md`: chữ ký 3.1/3.2/3.9, bảng K, 4.2, 4.4, "đã ghi" `Vec<u8>` (3.3) | sửa: đầu tệp, 3.1 (`PlanEnv`, `TransientDecl`, `declare`, `TooLarge`, `Ensured`), 3.2 (`acquire`, `ensure_persistent`, byte), 3.3 (K2, K3, K12, `Vec<bool>`), 3.9 (`scene_valid`, `pins`), 4.1, 4.2, 4.4 (2) (danh sách phẳng), 7.4 |
+
+#### 10.8.4 Kết quả chạy lại (home1)
+
+Gate từng commit có mã: mỗi commit xuất bằng `git archive` ra thư mục tạm ngoài repo, chạy đúng lệnh gate của 10.2
+(không lọc) cộng `python3 -m unittest discover -s changes/WP-RT1-mutations -p "test_*.py"`:
+
+| Commit | Lượt | `cargo test` qua / đỏ / bỏ qua | `lib` | tools unittest | kit unittest | `REMOTE_EXIT` |
+|---|---|---:|---:|---:|---:|---:|
+| `f8ade4e` | `rt1a-fix1-gate-c1-1216` | 1.275 / 0 / 28 | 928 | 282 | 9 | 0 |
+| `92038f0` | `rt1a-fix1-gate-c2-1216` | 1.276 / 0 / 28 | 929 | 282 | 9 | 0 |
+| `790008c` | `rt1a-fix1-gate-c3-1216` | 1.278 / 0 / 28 | 931 | 282 | 9 | 0 |
+| `d0c91b2` | `rt1a-fix1-gate-c4-1216` | 1.279 / 0 / 28 | 932 | 282 | 9 | 0 |
+| `3e5822b` | `rt1a-fix1-gate-c5-1216` | 1.279 / 0 / 28 | 932 | 282 | 13 | 0 |
+| `6d58e5f` | `rt1a-fix1-gate-c6-1216` | 1.279 / 0 / 28 | 932 | 282 | 15 | 0 |
+
+Mọi lượt: fmt, clippy, doc, `check_boundaries`, `generate_codemap --check`, `check_user_docs`, wasm đều qua; 0 dòng
+`SKIPPED` (`MACON_REQUIRE_GPU=1`). Commit tài liệu (`2c25abf`, commit này) không đổi mã so với `6d58e5f`.
+
+Mô hình tham chiếu, lượt `rt1a-fix1-models-1216` trên cây `2c25abf` (`cargo test -p macon-engine --locked --lib --
+gpu::plan gpu::targets --nocapture`: 79 qua, 0 đỏ, 1 bỏ qua là `plan_build_time`), 2.000 seed mỗi mô hình, 0 lệch:
+
+```
+MODEL plan arbitrary seeds=2000 valid=670 by_kind=[322, 286, 116, 69, 130, 35, 2, 183, 36, 12, 139] shared_slot=363 partial_copy=288
+MODEL plan breaks seeds=2000 applied=[110, 116, 88, 104, 91, 288, 113, 130, 121, 96, 160]
+MODEL lifecycle seeds=2000 redraws=14852 frames_with_debt=2427
+MODEL pool random seeds=2000 ops=400000 first_frame_forced=528 clock_reads=48057 deferred=308 refused=3969
+```
+
+Bảng (c) (2.3): bốn dòng mô hình và sổ không đổi so với 10.3. `by_kind[6]` (K7) chỉ 2 lần trên 2.000 seed (trước: 10);
+bộ sinh (1) đổi phân bố khi thêm khai báo trùng ô và `Copy` vùng con, nguyên nhân chính xác chưa phân tích. Số này đủ
+để mô hình (1) thấy K7, nhưng mỏng: đề xuất RT1-b nâng tỉ lệ sinh ca K7.
+
+Số đo a5, cùng lượt (`cargo test -p macon-engine --release --locked --lib plan_build_time -- --ignored --nocapture`):
+
+```
+MEASURED rt1 plan_build case=frame_1000_shapes viewports=0 passes=1 iters=10000 p50_ns=341 p95_ns=572 max_ns=18153
+MEASURED rt1 plan_build case=frame_15_viewports viewports=15 passes=16 iters=10000 p50_ns=3643 p95_ns=3707 max_ns=30733
+```
+
+| Khung | p50 (10.5 → nay) | p95 (10.5 → nay) | Ngân sách p95 |
+|---|---:|---:|---:|
+| 1.000 hình, không viewport | 0,33 → 0,34 µs | 0,34 → 0,57 µs | 50 µs |
+| 15 viewport | 3,5 → 3,6 µs | 3,6 → 3,7 µs | 50 µs |
+
+Trong ngân sách. K3 theo ô vật lý và K12 thêm việc mỗi pass/khai báo; p95 của khung 1 pass tăng 0,23 µs, một lượt đo,
+chưa tách nhiễu máy khỏi chi phí mới.
+
+Đột biến, lượt `rt1a-fix1-mut-1216` trên cây `2c25abf`: lượt nền 43 oracle `PASS`; 38 đột biến (thêm M-43–M-50), 75
+lần chạy oracle dự kiến, cả 75 `KILLED` (33 ở `plan/tests.rs`, 42 ở `targets/tests.rs`); 0 loại khác; `KIT_STATUS=0`,
+`REMOTE_EXIT=0`. Bảng đầy đủ: `changes/WP-RT1-mutations.md` (thay bảng của 10.4).
