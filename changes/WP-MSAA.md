@@ -178,7 +178,8 @@ Phân biệt: **không hỗ trợ** (biết lúc tạo) là lỗi; **thiếu ng�
   (QĐ-10).
 - Một `TargetId` cho mỗi **cỡ khác nhau** trong khung; các pass cùng cỡ dùng lần lượt cùng một attachment (mỗi pass
   `Clear` rồi `Discard` nên không cần nội dung cũ). M viewport cùng cỡ ⇒ một attachment, không phải M.
-- Vòng đời: `acquire` sau khi chọn số mẫu (3.5), `InUse` tới sau submit, `end_frame` xử như mọi ô tạm (3.7).
+- Vòng đời: `acquire` ngay sau khi chọn số mẫu, trước `choose_path` (3.5), `InUse` tới sau submit, `end_frame` xử như
+  mọi ô tạm (3.7).
 
 Giữ 1 mẫu: `R`, texture viewport, đích offscreen, swapchain, staging `PostMultiplied` (đều là **đích resolve**), texture
 ứng dụng, atlas (nguồn lấy mẫu).
@@ -202,28 +203,58 @@ pass viewport lỗi ⇒ bỏ viewport như nay; pass gốc lỗi ⇒ D **và 1 m
 Vị trí trong `draw_frame`, ngay trước `choose_path` (`draw.rs:411`):
 
 ```text
-dựng lớp → damage → choose_samples → choose_path(msaa = samples > 1) → acquire → sealed_plan → encode
+dựng lớp → damage → choose_samples → acquire + pin attachment → choose_path(msaa = samples > 1) → sealed_plan → encode
 ```
 
-`choose_samples(&children, physical) -> u32`:
+`choose_samples(&children, physical, live) -> u32`:
 
 1. Cấu hình `Off` ⇒ 1, không đọc gì thêm.
-2. `need` = tổng `TargetDesc::msaa(..).checked_bytes()` (`4·bpp·w·h`, 7.1) trên các cỡ khác nhau (cửa sổ và viewport đã dựng), trừ attachment rảnh cùng khoá.
-3. Vừa trần cứng ⇒ 4. Không vừa ⇒ thang QĐ-4: thả ô rảnh khác (bước 1), rồi `admit(Item::Msaa)` có thể thả `R` (bước
-   3); vẫn không vừa ⇒ **cả khung** 1 mẫu, thả attachment rảnh, `effects_degraded += 1` (một lần mỗi khung).
+2. Tính trước, chưa thả gì. Byte attachment là `TargetDesc::msaa(..).checked_bytes()` (`4·bpp·w·h`, 7.1) trên các cỡ
+   khác nhau của khung (cửa sổ và viewport đã dựng); tràn số ⇒ nhánh D.
+
+   ```text
+   giữ   = held_without_scene()          live  = instance của lớp chính (của viewport con đã ở pending_instance)
+   R     = byte R đang giữ, 0 nếu Vắng   rảnh  = byte mọi ô rảnh của pool không bị pin, gồm attachment rảnh
+   mới   = Σ byte attachment chưa có ô rảnh cùng khoá          đủ = Σ byte attachment của mọi cỡ
+
+   A. giữ + R + live + mới        ≤ trần ⇒ 4 mẫu, không thả gì
+   B. giữ − rảnh + R + live + đủ  ≤ trần ⇒ 4 mẫu, thả ô rảnh
+   C. giữ − rảnh + live + đủ      ≤ trần ⇒ 4 mẫu, thả ô rảnh rồi thả R
+   D. còn lại                            ⇒ cả khung 1 mẫu: GIỮ R và ô rảnh khác, chỉ thả attachment rảnh,
+                                            effects_degraded += 1 (một lần mỗi khung)
+   ```
+
+3. Mọi phép so đi qua `Accounting::admission`, nên gồm cả `reserved_gpu` và `pending_instance`. Chỉ sau khi biết nhánh
+   mới hành động, rồi `acquire` và pin attachment ngay. Thứ tự A → B → C là thang QĐ-4 bước 1 và 3; D là bước 5.
 4. Mỗi khung vẽ quyết lại từ đầu. Không cần cơ chế thử lại của QĐ-15, vì phép kiểm là số học O(số viewport).
 
-Cả khung chung một số mẫu: đơn giản, và tránh viewport này mượt viewport kia không. Thả `R` để lấy chỗ không gây dao
-động: `choose_path` cộng byte attachment vào `SceneRoom.rest`, nên khung sau không cấp lại `R` khi vẫn thiếu chỗ. Lần vẽ
-lại vì atlas đầy đếm theo lần vẽ sau, như `shadows` hôm nay.
+**Khi nào được thả `R`: chỉ ở nhánh C, khi đã chắc là thả xong thì đủ chỗ.** Không dùng `Admit::admit` cho attachment:
+hàm đó thả `R` cả khi từ chối (`admit.rs:170`, `NoFit` mà `R` góp vào phần thiếu). Luật ấy đúng cho primitive (QĐ-9.1:
+thả `R` trước khi bỏ primitive), nhưng ở đây không primitive nào bị bỏ. Dùng nó thì mỗi khung thiếu chỗ sẽ thả `R`, hạ
+xuống 1 mẫu, rồi `choose_path` thấy đủ chỗ và cấp `R` mới: tạo lại texture và gieo lại `R` mỗi khung. Vì không thả gì
+trước khi chắc, không có trạng thái nào phải khôi phục. QĐ-4 cho phép lời gọi thất bại để lại mục đã đuổi (L2d), không
+bắt buộc.
+
+**Vì sao nhánh D có ảnh giống `Off` (I-7).** Sau D, bộ vẽ giữ đúng những gì đã giữ trừ attachment rảnh, thứ `Off` không
+có, nên `choose_path` so cùng số byte như `Off`. Nếu khung trước đi nhánh C thì `R` có thể Vắng trong khi `Off` còn `R`:
+đường vẽ khác (D hoặc F), nhưng hai đường cho ảnh giống từng byte ở 1 mẫu (`retained_frames_equal_direct_frames`,
+`offscreen/retained_tests.rs:128`). I-7 đòi cùng ảnh, không đòi cùng đường.
+
+**Vì sao `acquire` đứng trước `choose_path`.** `choose_path` có thể cấp `R`, và khi thiếu chỗ nó thả mọi ô không bị pin
+(`evict_idle`, `draw.rs:250`). Attachment chưa pin sẽ bị thả ở đó, chỗ của nó được giao cho `R`, rồi lần tạo attachment
+sau đó vượt trần (I-5). Đã pin thì byte của nó nằm sẵn trong `bytes_transient`, nên `SceneRoom` đếm đúng mà không cần số
+hạng riêng, và `R` vừa thả ở nhánh C không được cấp lại khi vẫn thiếu chỗ.
+
+Cả khung chung một số mẫu: đơn giản, và tránh viewport này mượt viewport kia không. Lần vẽ lại vì atlas đầy đếm theo lần
+vẽ sau, như `shadows` hôm nay.
 
 **Không bỏ primitive vì MSAA.** Attachment rảnh của khung trước nằm trong `bytes_transient` nên thu hẹp chỗ lúc dựng.
 Mở rộng bất biến của `gpu/admit.rs`: thứ tự thả là **attachment rảnh → ô rảnh khác → `R`**, đều trước khi bỏ bất kỳ
 primitive, glyph, viewport nào. Điểm dễ sót: `Admit::room()` cắt trước chuỗi chữ dài theo chỗ đã tính lúc mở phiên, nên
 phải thả và tính lại **trước** khi cắt. Khi không có attachment rảnh, số lần đọc giữ nguyên (bộ đếm `probe`).
 
-Ghi chú cho E-D3b: khi có đường C (`caps.copy_only`), khung `a = 0` không vẽ gì nên phải bỏ qua bước 2–3, nếu không có
-thể thả `R` vì một attachment không cần.
+Ghi chú cho E-D3b: khi có đường C (`caps.copy_only`), khung `a = 0` không vẽ gì nên phải bỏ qua `choose_samples`, nếu
+không có thể thả `R` (nhánh C) vì một attachment không cần.
 
 ### 3.6 Tương tác
 
@@ -301,13 +332,14 @@ mẫu (chưa tra điều khoản đặc tả). Chưa biết WARP, RTX và lavapi
 - **I-5** Tổng byte giữ ≤ trần cứng ở mọi thời điểm tạo texture, kể cả giữa khung, với **mọi** định dạng đích mà bộ vẽ
   nhận; byte tính theo định dạng thật, không phải hằng 4 B/px (7.1).
 - **I-6** Không primitive, glyph, viewport nào bị bỏ ở `X4` mà không bị bỏ ở `Off` với cùng ngân sách.
-- **I-7** Khung hạ xuống 1 mẫu có ảnh giống từng byte ảnh `Off`; `effects_degraded` tăng đúng 1.
+- **I-7** Khung hạ xuống 1 mẫu có ảnh giống từng byte ảnh `Off`; `effects_degraded` tăng đúng 1; `R` đang giữ thì
+  vẫn giữ (chỉ nhánh C của 3.5 thả `R` vì attachment).
 - **I-8** Số mẫu của pipeline = số mẫu của đích trong kế hoạch.
 - **I-9** MSAA bật ⇒ không bao giờ đi P.
 
 Mô hình tham chiếu: mở rộng hai mô hình CPU ngẫu nhiên của RT1-a (`gpu/plan/tests.rs`, `gpu/targets/tests.rs`)
 với target 4 mẫu, K13, loại `MsaaAttachment` và thứ tự cắt; thêm mô hình thuần của `choose_samples` (ngân sách, cỡ,
-`R`, ô rảnh ⇒ số mẫu, danh sách thả) so với mã thật.
+`R`, ô rảnh ⇒ nhánh A–D, số mẫu, danh sách thả) so với mã thật.
 
 ## 5. Các bước (PR nhỏ, tuần tự trên làn L-DRAW)
 
@@ -323,8 +355,8 @@ trên home1 qua `remote-check.sh`, `generate_codemap --check`, 0 dòng `SKIPPED`
 | **b1** | Byte theo định dạng thật (7.1: `book.rs`, `targets.rs`, `context.rs`, `draw.rs`, `retained/policy.rs`, `surface.rs`). Luật kế hoạch và sổ, CPU thuần: `gpu/plan.rs`, `gpu/targets/book.rs`, test của chúng; `TargetKind::MsaaAttachment`, `TargetDesc::msaa`, cờ `TRANSIENT`, K7/K10/K13, thứ tự cắt | `validate_accepts_a_resolved_multisampled_pass` (nay `AttachmentMismatch`), `validate_rejects_load_store_or_read_of_multisampled`, `idle_msaa_is_trimmed_before_viewports`; `output_bytes_follow_the_target_format` (CPU), `wide_format_viewport_respects_the_hard_budget` (GPU, `Off`) | A/B `Off` 82/82 và byte giữ không đổi ở 4 B/px; mô hình ngẫu nhiên RT1-a mở rộng qua; `validate_checks_resolve_targets` đổi đúng một khẳng định (`:357`, nay đòi K7 từ chối), có lý do | M |
 | **b2** | Tham số `samples` và `PerSamples`: `gpu/pipeline.rs`, `context.rs`, `paint.rs`, `shadow.rs`, `text_render.rs`, `targets.rs`, `draw.rs`. Chưa ai gọi với 4 | `per_samples_creates_each_variant_once`, `off_creates_only_single_sample_pipelines` (bộ đếm test) | **A/B 82/82 giống từng byte với `main`**; số pass, submit không đổi | M |
 | **b3** | Vẽ 4x offscreen đường D, bật bằng bộ đặt nội bộ `cfg(test)`: `draw.rs` (`encode_pass` nhận view resolve), `targets.rs`. Khung có viewport hoặc `R` vẫn 1 mẫu cả khung tới b5 | `x4_draws_into_one_attachment_and_matches_off` (đỏ ở số attachment), `x4_keeps_passes_and_submits` | Giải thích 8 pixel lệch 2/255 và các lệch 1/255 ở 2.4 | M |
-| **b4** | Ngân sách: `gpu/admit.rs` (`Item::Msaa`, thả attachment rảnh trước), `context.rs`, `choose_samples` trong `draw.rs`, `effects_degraded` ở `resource/mod.rs`, `profile.rs` | `a_short_budget_draws_single_sample_and_counts_once`, `idle_msaa_never_drops_a_primitive` (hình, glyph, chuỗi chữ dài), `hard_budget_is_never_exceeded_mid_frame`, `wide_format_attachment_respects_the_hard_budget` (7.1) | Mô hình `choose_samples`; test ngân sách hiện có không đổi số; A/B `Off` 82/82 | L |
-| **b5** | Viewport và `R`: attachment theo cỡ, F resolve vào `R`, `choose_path` nhận `msaa` và byte; thả trước khi tạo texture ứng dụng | `same_size_viewports_share_one_attachment`, `x4_retained_equals_x4_direct`, `x4_never_takes_the_partial_path`, `scene_target_wins_the_layer_quota_over_idle_msaa` | Bảng 3.7 kiểm bằng `targets_created`; một submit mỗi khung; A/B `Off` 82/82 | M |
+| **b4** | Ngân sách: `gpu/admit.rs` (thả attachment rảnh trước; `choose_samples` không đi qua `admit`, 3.5), `context.rs`, `choose_samples` trong `draw.rs`, `effects_degraded` ở `resource/mod.rs`, `profile.rs` | `a_short_budget_draws_single_sample_and_counts_once`, `idle_msaa_never_drops_a_primitive` (hình, glyph, chuỗi chữ dài), `hard_budget_is_never_exceeded_mid_frame`, `wide_format_attachment_respects_the_hard_budget` (7.1) | Mô hình `choose_samples`, gồm "nhánh D không thả `R`"; test ngân sách hiện có không đổi số; A/B `Off` 82/82 | L |
+| **b5** | Viewport và `R`: attachment theo cỡ, F resolve vào `R`, `acquire` trước `choose_path`, `choose_path` nhận `msaa`; thả trước khi tạo texture ứng dụng | `same_size_viewports_share_one_attachment`, `x4_retained_equals_x4_direct`, `x4_never_takes_the_partial_path`, `scene_target_wins_the_layer_quota_over_idle_msaa`, `a_refused_attachment_keeps_the_scene_target`, `an_attachment_sheds_the_scene_only_when_that_is_enough` (6.5) | Bảng 3.7 kiểm bằng `targets_created`; một submit mỗi khung; A/B `Off` 82/82 | M |
 | **b6** | API công khai offscreen và headless: mới `graphics/msaa.rs`, `offscreen.rs`, `headless.rs`, `error.rs`, `SDK.md`, CODEMAP. Golden, `rt1_ab`, `tests/clip.rs` chạy thêm ở `X4` | `unsupported_format_is_a_named_error` (hàm thuần), `msaa_defaults_to_off`, doctest | 17/17 golden qua ở `X4` với cùng tệp, **0 tệp golden đổi**; clip theo 3.9; `check_boundaries` | M |
 | **b7** | Cửa sổ và `PostMultiplied`: `gpu/surface.rs`, `unpremultiply.rs`, `platform/mod.rs`, `runtime/event.rs` | `post_multiplied_x4_matches_off`, `staging_releases_idle_msaa_before_refusing` | Cửa sổ chỉ tạo `Gpu` bằng định dạng đã có số byte (7.1), không có đường tính byte riêng; A/B `Off` 82/82; xem tay một cửa sổ thật (cùng nợ #116) | M |
 | **b8** | Ngẫu nhiên GPU ≥ 2.000 ca và kit đột biến | — | Mục 6.3, 6.4 | L |
@@ -378,7 +410,7 @@ Tham chiếu CPU cho **cạnh**: nửa mặt phẳng và tam giác, đếm mẫu
 (14, 6), (2, 10), (10, 14)), trung bình tuyến tính, mã hoá sRGB; dung sai 1/255. Đặt ở `graphics/golden_cpu.rs`,
 b0 dùng, WP-PATH dùng lại. Vị trí lấy theo hiểu biết về Vulkan/D3D; b0 kiểm bằng cách dò từng mẫu.
 
-### 6.4 Đột biến (≥ 15; dự kiến 21)
+### 6.4 Đột biến (≥ 15; dự kiến 23)
 
 Kit `changes/WP-MSAA-mutations/run.py` theo kit RT1 (chạy trên home1, cây không có `.git`): vá trong bộ nhớ, khớp đúng
 một lần, khôi phục ở `finally`, nền phải `PASS`, nhóm tiến trình riêng có timeout. `KILLED` chỉ khi panic ở dòng
@@ -402,16 +434,33 @@ một lần, khôi phục ở `finally`, nền phải `PASS`, nhóm tiến trìn
 | MS-14 | Đếm mỗi pass thay vì mỗi khung | `effects_degraded` = 1 với M viewport |
 | MS-15 | Hạ mẫu nhưng vẫn tạo attachment | `targets_created`, byte giữ |
 | MS-16 | `msaa: false` gửi bộ chọn đường | `x4_never_takes_the_partial_path` (năng lực P giả) |
-| MS-17 | `SceneRoom.rest` không cộng attachment | `R` được cấp vượt trần |
+| MS-17 | `acquire` attachment sau `choose_path` (chưa pin) | `R` được cấp, tổng giữ vượt trần |
 | MS-18 | `Off` vẫn tạo pipeline 4x | `off_creates_only_single_sample_pipelines` |
 | MS-19 | Không hỗ trợ mà vẫn trả `true` | `unsupported_format_is_a_named_error` |
 | MS-20 | Staging từ chối trước khi thả attachment | `staging_releases_idle_msaa_before_refusing` |
 | MS-21 | Byte đích lấy hằng 4 B/px thay vì định dạng thật | `wide_format_attachment_respects_the_hard_budget` |
+| MS-22 | Nhánh D thả `R` (gọi `Admit::admit`) | `a_refused_attachment_keeps_the_scene_target` |
+| MS-23 | Nhánh C không thả `R` | `an_attachment_sheds_the_scene_only_when_that_is_enough` |
 
 Đột biến chỉ bị wgpu hoặc `debug_assert` bắt (vd. pipeline 1 mẫu trong pass 4 mẫu) ghi là khoảng trống, như M-13/M-19
 của RT1, không tính vào con số.
 
-### 6.5 Adapter
+### 6.5 Có `R` mà thiếu chỗ cho attachment (b5)
+
+Hai bộ vẽ offscreen có `with_retained_target(true)`, một `Off`, một `X4`, cùng danh sách vẽ, không viewport, không ô
+rảnh. Khung 1 ở ngân sách rộng để cả hai có `R`; thả attachment rảnh của `X4`; đặt ngân sách `B`; vẽ tiếp ba khung. Với
+`đủ = giữ + live + attachment` (chưa có `R`):
+
+| Test | `B` | Đòi ở **mỗi** khung trong ba khung |
+|---|---|---|
+| `a_refused_attachment_keeps_the_scene_target` | `đủ − 1`: thả `R` vẫn thiếu 1 byte | ảnh `X4` giống từng byte `Off`; `effects_degraded` của khung = 1; `R` vẫn giữ, số lần cấp `R` không tăng, nhật ký `admit` không có `Shed`; cùng đường vẽ với `Off` |
+| `an_attachment_sheds_the_scene_only_when_that_is_enough` | `đủ`: thả `R` thì vừa khít | 4 mẫu; `effects_degraded` = 0; `R` được thả trước khi tạo attachment và không được cấp lại; tổng giữ ≤ `B` |
+
+Đỏ trước: tới hết b4, khung có `R` luôn vẽ 1 mẫu mà không thử, nên ca đầu đỏ ở `effects_degraded` (0 thay vì 1), ca sau
+đỏ ở số mẫu. `B` lấy từ số thật của khung 1 và phải còn đủ cho `R` ở 1 mẫu (attachment 4x lớn hơn `R` bốn lần nên luôn
+đúng). Bộ ngẫu nhiên 6.3 lặp hai điều kiện này trên cảnh có viewport và ô rảnh.
+
+### 6.6 Adapter
 
 | Adapter | Chạy ở | Trong WP |
 |---|---|---|
@@ -427,21 +476,23 @@ của RT1, không tính vào con số.
 
 `byte = w × h × bpp × 4 mẫu`, `bpp` = số byte mỗi pixel của **định dạng thật** của đích.
 
-**Lỗi có sẵn (đọc mã).** Pool tạo texture bằng định dạng thật (`targets.rs:251`, `format: self.format`) nhưng sổ đếm hằng
-4 B/px ở ba chỗ: `TargetFormat::Output` (`book.rs:52`), phép xin chỗ viewport (`draw.rs:970`), byte `R`
-(`retained/policy.rs:56`). Đích offscreen (`Rgba8UnormSrgb`) và surface sRGB đều 4 B/px nên hôm nay không lộ. Surface không
-có định dạng sRGB thì lấy định dạng đầu tiên (`surface.rs:81-87`), có thể là `Rgba16Float`, `Rgba16Unorm` hoặc
-`Rgba16Snorm` (`wgpu-hal-31.0.1/src/vulkan/conv.rs:168-179`): 8 B/px, sổ đếm thiếu một nửa, trần cứng vỡ. Byte của surface
-và staging đã tính đúng (`surface.rs:469`, `unpremultiply.rs:48`).
+**Lỗi có sẵn (đọc mã).** Pool tạo texture bằng định dạng thật (`targets.rs:251`, `format: self.format`) nhưng sổ đếm
+hằng 4 B/px ở ba chỗ: `TargetFormat::Output` (`book.rs:52`), phép xin chỗ viewport (`draw.rs:970`), byte `R`
+(`retained/policy.rs:56`). Đích offscreen (`Rgba8UnormSrgb`) và surface sRGB đều 4 B/px nên hôm nay không lộ. Surface
+không có định dạng sRGB thì lấy định dạng đầu tiên (`surface.rs:81-87`), có thể là `Rgba16Float`, `Rgba16Unorm` hoặc
+`Rgba16Snorm` (`wgpu-hal-31.0.1/src/vulkan/conv.rs:168-179`): 8 B/px, sổ đếm thiếu một nửa, trần cứng vỡ. Byte của
+surface và staging đã tính đúng (`surface.rs:469`, `unpremultiply.rs:48`).
 
 **Chốt: tính theo định dạng thật, sửa ở b1, trước khi có attachment nào** (ADR 0015 QĐ-7: "Byte theo định dạng và số
 mẫu (QĐ-4), không 4 B/px cố định").
 
 - `bpp` đọc một lần lúc tạo bộ vẽ bằng `format.block_copy_size(None)`, cùng hàm mà surface và staging đang dùng; đưa vào
   `TargetFormat::Output`. Ba chỗ trên, và attachment 4x, đều lấy byte từ `TargetDesc`; không còn hằng 4 nào cho đích.
-- Định dạng không có số byte (`None`) ⇒ `Renderer::new` trả `Err(Error::Surface(..))` nêu tên định dạng, **trước** khi tạo
-  texture nào; không lùi âm thầm về 4. Chín định dạng surface của backend Vulkan đều có số byte, nên đây là lưới an toàn.
-- Không chọn cách từ chối mọi định dạng 8 B/px: cửa sổ đang chạy được ở `Off` sẽ hỏng, và viewport ở `Off` cũng cần sổ đúng.
+- Định dạng không có số byte (`None`) ⇒ `Renderer::new` trả `Err(Error::Surface(..))` nêu tên định dạng, **trước** khi
+  tạo texture nào; không lùi âm thầm về 4. Chín định dạng surface của backend Vulkan đều có số byte, nên đây là lưới an
+  toàn.
+- Không chọn cách từ chối mọi định dạng 8 B/px: cửa sổ đang chạy được ở `Off` sẽ hỏng, và viewport ở `Off` cũng cần sổ
+  đúng.
 
 **Ca sát trần, 8 B/px** (GPU, `src/gpu/`, `Gpu::new` nhận thẳng `Rgba16Float`; llvmpipe có 4x cho định dạng này, 2.4):
 
@@ -460,8 +511,8 @@ Bảng dưới cho 4 B/px; 8 B/px thì nhân đôi (1440p: 112,5 MiB).
 | 3840 × 2160 | 132.710.400 B = 126,56 MiB | 31,64 MiB |
 | viewport 200 × 120 | 384.000 B = 0,37 MiB | 0,09 MiB |
 
-Hai số của ADR và `ENGINE-FX-PLAN.md` đúng cho cửa sổ. Tổng thật: `Σ 4·bpp·w·h` trên **mỗi cỡ khác nhau**. Một viewport lớn
-gần bằng cửa sổ, cỡ lệch vài pixel ⇒ gấp đôi. Hạn mức `GpuLayer` (QĐ-12): bảng 3.7. `Off`: +0 byte.
+Hai số của ADR và `ENGINE-FX-PLAN.md` đúng cho cửa sổ. Tổng thật: `Σ 4·bpp·w·h` trên **mỗi cỡ khác nhau**. Một viewport
+lớn gần bằng cửa sổ, cỡ lệch vài pixel ⇒ gấp đôi. Hạn mức `GpuLayer` (QĐ-12): bảng 3.7. `Off`: +0 byte.
 
 ### 7.2 Ngân sách
 
@@ -575,13 +626,14 @@ Các câu của PM được trả lời theo khuyến nghị; các câu của ch
 với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định chỉ là một hằng).
 
 - **Q-M4** Giữ attachment rảnh qua khung theo chính sách pool; `R` ưu tiên. **Q-M5** Không hỗ trợ 4x: lỗi có tên
-  (`Error::Unsupported`), không lùi âm thầm. **Q-M6** Chấp nhận bằng chứng clip 4x từ WARP hoặc RTX khi llvmpipe lọt, chỉ
-  sau b0; không nới dung sai; nếu WARP hoặc RTX cũng lọt thì dừng và báo PM.
+  (`Error::Unsupported`), không lùi âm thầm. **Q-M6** Chấp nhận bằng chứng clip 4x từ WARP hoặc RTX khi llvmpipe lọt,
+  chỉ sau b0; không nới dung sai; nếu WARP hoặc RTX cũng lọt thì dừng và báo PM.
 - **Q-M7** Merge trước khi có số RTX (mặc định `Off`, nợ #116), kèm bằng chứng tất định: A/B 1 mẫu byte-exact với `main`
-  và các bộ đếm. **Q-M8** Thêm `effects_degraded` ở WP này (QĐ-3 đòi). **Q-M9** Giữ tên `macon.viewport_pool` tới WP-LAYER.
+  và các bộ đếm. **Q-M8** Thêm `effects_degraded` ở WP này (QĐ-3 đòi). **Q-M9** Giữ tên `macon.viewport_pool` tới
+  WP-LAYER.
 - **Q-M10** Đổi đại lượng tải của ABBA theo 7.3 (ngưỡng +2 % giữ nguyên, không nới); sửa quy tắc phải được đăng ký và
-  commit TRƯỚC khi đo. **Q-M11** Công khai `WindowConfig::with_msaa` ở b7. **Q-M12** Sửa cổng ≤3/255 của WP-PATH theo mục 8:
-  gom với các đề xuất sửa chữ ADR chờ chủ dự án duyệt (C-6, C-7); không tự sửa ADR.
+  commit TRƯỚC khi đo. **Q-M11** Công khai `WindowConfig::with_msaa` ở b7. **Q-M12** Sửa cổng ≤3/255 của WP-PATH theo
+  mục 8: gom với các đề xuất sửa chữ ADR chờ chủ dự án duyệt (C-6, C-7); không tự sửa ADR.
 
 ## 10. Lịch sử và kết quả
 
