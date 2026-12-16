@@ -615,6 +615,14 @@ dừng bước, tìm nguyên nhân hoặc đề xuất hạ trần cho PM; khôn
 | Mã WP-MSAA thật khớp giao diện kế hoạch (`PerSamples`, `choose_samples`) | đầu b3, b5 |
 | Số dòng của bảng 2.1 khi `main` đi tiếp | đầu mỗi bước |
 
+### 8.1 Trả lời của PM (2026-12-16)
+
+Câu của PM (Q-P13 đến Q-P17) được trả lời theo khuyến nghị: **Q-P13** có (đếm `paths_dropped`, offscreen `Ok`);
+**Q-P14** có, ghi nợ ADR 0015 (C-P5) vào lô chữ ADR chờ chủ dự án duyệt; **Q-P15** có (test GPU ở module con, không đổi
+`.github`); **Q-P16** có, merge trước khi có số RTX bằng bằng chứng tất định (nợ #116); **Q-P17** có (không ring/arena ở V1).
+Các câu Q-P1 đến Q-P12 là của chủ dự án: kế hoạch tiếp tục với khuyến nghị làm mặc định, đổi sau là rẻ. Mọi sửa chữ ADR
+(C-P1 đến C-P6, C-13) gom vào lô chờ chủ dự án duyệt, không tự sửa ADR.
+
 ## 9. WP-LAYER / WP-BLUR cần gì từ path (chỉ ghi)
 
 - **Hàm biên chung**: hộp bao lưới (đã cộng `offset`, nở theo nét) là biên nội dung của path; WP-LAYER cộng dồn lề hiệu ứng
