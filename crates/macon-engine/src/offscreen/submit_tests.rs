@@ -219,6 +219,44 @@ fn profiler_timer_samples_the_attempt_in_one_submit() {
     }
 }
 
+/// 3.7, b7: vòng của profiler (`GpuTimings`, timer cũ tắt) ghi nhóm của từng pass. Với `M` = 0, 4, 16 viewport: mẫu
+/// của chính lần thử có `passes` theo nhóm `[Scene, Viewport]` = `[1, M]` (M = 16: 16 pass viewport chiếm hết 16 chỗ,
+/// pass lớp chính không đo) và `Scene + Viewport = GpuSample::ns`. Không có `TIMESTAMP_QUERY`: không mẫu, không
+/// nhóm, `SKIPPED-CAPABILITY`.
+#[test]
+fn profiler_timer_splits_the_sample_by_pass_group() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer(false) else {
+        return;
+    };
+    let supported = r.set_gpu_timing(false);
+    for (id, m, passes) in [(1, 0u32, [1, 0]), (2, 4, [1, 4]), (3, 16, [0, 16])] {
+        let work = attempt(&mut r, id, ProfileLevel::GpuTimings, &scene(m), None);
+        let groups = r.gpu.gpu_groups;
+        println!(
+            "MEASURED rt1 b7 groups m={m} sample={:?} groups={groups:?} untimed={}",
+            work.gpu, work.gpu_passes_untimed
+        );
+        if !supported {
+            assert_eq!((work.gpu, groups), (None, None));
+            continue;
+        }
+        let sample = work.gpu.expect("mẫu của chính lần thử");
+        let (attempt_id, groups) = groups.expect("nhóm của mẫu");
+        assert_eq!(attempt_id, sample.attempt_id, "nhóm và mẫu cùng lần thử");
+        assert_eq!(attempt_id, id);
+        assert_eq!(groups.passes, passes, "m={m}: số pass theo nhóm");
+        let [scene, viewport] = groups.ns;
+        assert_eq!(scene + viewport, sample.ns, "m={m}: Scene + Viewport = ns");
+        if m == 0 {
+            assert_eq!(viewport, 0, "không viewport");
+        }
+    }
+    if !supported {
+        eprintln!("SKIPPED-CAPABILITY: adapter has no TIMESTAMP_QUERY (pass groups)");
+    }
+}
+
 /// T-2 (4.1, RA-11): atlas glyph đầy ở lần thử ĐẦU của bộ vẽ, mức `GpuTimings`: lần vẽ đầu bị bỏ trước submit,
 /// vòng timestamp quay về vị trí trước nó, nên mẫu GPU của lần thử chỉ có cặp query của lần vẽ sau (`1 + M`), không
 /// có pass nào bị đếm là không đo; một submit.

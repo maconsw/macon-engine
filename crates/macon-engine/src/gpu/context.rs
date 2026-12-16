@@ -16,10 +16,10 @@ use crate::resource::{Accounting, Demand, Diagnostics, GpuHealth, ResourceBudget
 use crate::time::Instant;
 
 use super::admit::{Admit, Item};
-use super::frame_timer::{FrameTimer, TimerMark};
+use super::frame_timer::{FrameTimer, GroupTimes, TimerMark};
 use super::paint::{PaintFallback, PaintState};
 use super::pipeline::create_rect_pipeline;
-use super::plan::{PlanPhase, PlanStep};
+use super::plan::{PassGroup, PlanPhase, PlanStep};
 use super::retained::{Retained, SceneHold, ScenePool};
 use super::shadow::ShadowState;
 use super::targets::TargetPool;
@@ -72,6 +72,11 @@ pub(crate) struct Gpu {
     pub(crate) acct: Accounting,
     /// Vòng timestamp không chặn của profiler; tạo lười ở lần thử đầu có `GpuTimings`.
     frame_timer: Option<FrameTimer>,
+    /// Thời gian theo nhóm pass của mẫu GPU mới nhất mà vòng profiler thu (`attempt_id` của mẫu, nhóm); WP-RT1
+    /// 3.7, nội bộ (Q-3).
+    // Người nhận: WP-BLUR (thời gian theo nhóm công khai); hôm nay chỉ test đọc.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) gpu_groups: Option<(u64, GroupTimes)>,
     /// Mức đo của lần thử đang chạy.
     pub(super) attempt_level: ProfileLevel,
     /// Bộ đếm và thời gian của lần thử đang chạy.
@@ -151,6 +156,7 @@ impl Gpu {
             timer: None,
             acct: Accounting::default(),
             frame_timer: None,
+            gpu_groups: None,
             attempt_level: ProfileLevel::default(),
             work: FrameWork::default(),
             buffers_mark: 0,
@@ -208,16 +214,19 @@ impl Gpu {
         self.timer.as_ref().is_some_and(|t| t.enabled)
     }
 
-    /// Chỗ ghi timestamp cho render pass kế tiếp: cặp của timer đồng bộ cũ nếu bật, không thì chỗ của vòng
-    /// profiler; `None` nếu không đo (pass vượt trần hay vòng bận được đếm là không đo ở vòng profiler).
-    pub(super) fn next_timed_pass(&mut self) -> Option<u32> {
+    /// Chỗ ghi timestamp cho render pass kế tiếp, thuộc nhóm `group`: cặp của timer đồng bộ cũ nếu bật (timer cũ
+    /// không chia nhóm), không thì chỗ của vòng profiler; `None` nếu không đo (pass vượt trần hay vòng bận được
+    /// đếm là không đo ở vòng profiler).
+    pub(super) fn next_timed_pass(&mut self, group: PassGroup) -> Option<u32> {
         if let Some(timer) = self.timer.as_mut().filter(|t| t.enabled) {
             return timer.next_pass();
         }
         if !self.attempt_level.gpu_times() {
             return None;
         }
-        self.frame_timer.as_mut().and_then(FrameTimer::next_pass)
+        self.frame_timer
+            .as_mut()
+            .and_then(|timer| timer.next_pass(group))
     }
 
     /// Mô tả ghi timestamp cho render pass nhận chỗ `pass` (từ [`Gpu::next_timed_pass`]).
@@ -411,6 +420,9 @@ impl Gpu {
             // Luôn thu mẫu đã sẵn sàng, kể cả sau khi hạ mức (vòng query không rò); `FrameProfiler::finish`
             // quyết định mức nào được công bố chúng.
             let harvest = timer.harvest(&self.core.device);
+            if let Some(sample) = harvest.newest {
+                self.gpu_groups = Some((sample.attempt_id, harvest.groups));
+            }
             work.gpu = harvest.newest;
             work.gpu_samples_dropped = harvest.dropped;
         }

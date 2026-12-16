@@ -47,7 +47,8 @@ use super::paint::{
     EncodedPaint, PaintFallback, PaintLayer, encode, exceeds_frame_cap, paint_instance, write_words,
 };
 use super::plan::{
-    FramePlan, LayerIndex, Load, PassWork, PlanEnv, PlanError, PlanPath, PlanStep, Store, TargetRef,
+    FramePlan, LayerIndex, Load, PassGroup, PassWork, PlanEnv, PlanError, PlanPath, PlanStep,
+    Store, TargetRef,
 };
 use super::retained::policy::{Decision, FrameDamage, FrameInput, PathCaps, SceneBudget};
 use super::retained::{SceneHold, ScenePool, SceneStore};
@@ -660,8 +661,8 @@ impl Gpu {
                     self.encode_pass(
                         &mut encoder,
                         &view,
-                        load_op(pass.load),
-                        store_op(pass.store),
+                        (load_op(pass.load), store_op(pass.store)),
+                        pass.group,
                         built,
                         viewports,
                     );
@@ -732,15 +733,16 @@ impl Gpu {
         (built, children)
     }
 
-    /// Ghi buffer instance của `built` và encode vào `encoder` một render pass lên `target` (`load`, `store`
-    /// theo kế hoạch) rồi vẽ lớp. `viewports`: ô texture của lượt ghép viewport thứ `k` (`None`: viewport bị
-    /// bỏ, lượt ghép không vẽ). Buffer của lớp tạo ở đây và `Vec` CPU của lớp thả ngay sau (3.5).
+    /// Ghi buffer instance của `built` và encode vào `encoder` một render pass lên `target` (`ops` = `load`,
+    /// `store` theo kế hoạch; timestamp của pass vào nhóm `group`, 3.7) rồi vẽ lớp. `viewports`: ô texture của
+    /// lượt ghép viewport thứ `k` (`None`: viewport bị bỏ, lượt ghép không vẽ). Buffer của lớp tạo ở đây và `Vec`
+    /// CPU của lớp thả ngay sau (3.5).
     fn encode_pass(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
-        load: wgpu::LoadOp<wgpu::Color>,
-        store: wgpu::StoreOp,
+        (load, store): (wgpu::LoadOp<wgpu::Color>, wgpu::StoreOp),
+        group: PassGroup,
         built: BuiltLayer,
         viewports: &[Option<PoolSlot>],
     ) {
@@ -805,7 +807,7 @@ impl Gpu {
                 },
             )
         };
-        let timed_pass = self.next_timed_pass();
+        let timed_pass = self.next_timed_pass(group);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("frame"),

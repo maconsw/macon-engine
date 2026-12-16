@@ -11,6 +11,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use super::plan::PassGroup;
 use crate::profile::GpuSample;
 
 /// Số bộ trong vòng: `desired_maximum_frame_latency` của bề mặt (2, `surface.rs`) cộng một.
@@ -49,6 +50,23 @@ struct QuerySlot {
     resolve: wgpu::Buffer,
     readback: wgpu::Buffer,
     state: SetState,
+    /// Nhóm của pass nhận cặp query thứ `i` (WP-RT1 3.7); chỉ `used` phần tử đầu có nghĩa.
+    groups: [PassGroup; MAX_TIMED_PASSES as usize],
+}
+
+/// Thời gian GPU của một mẫu theo nhóm pass (WP-RT1 3.7, QĐ-12): ns và số pass đo được của mỗi nhóm, chỉ số theo
+/// `PassGroup::index`. Nội bộ (Q-3: chưa công khai tới WP-BLUR). `GpuSample::ns` của cùng mẫu là tổng `ns`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GroupTimes {
+    pub(crate) ns: [u64; PassGroup::COUNT],
+    pub(crate) passes: [u32; PassGroup::COUNT],
+}
+
+impl GroupTimes {
+    /// Tổng ns mọi nhóm, cộng bão hoà (`GpuSample::ns`).
+    pub(crate) fn total_ns(&self) -> u64 {
+        self.ns.iter().copied().fold(0, u64::saturating_add)
+    }
 }
 
 /// Mẫu thu được trong một lần `harvest`.
@@ -56,6 +74,8 @@ struct QuerySlot {
 pub(crate) struct Harvest {
     /// Mẫu mới nhất (attempt id lớn nhất).
     pub(crate) newest: Option<GpuSample>,
+    /// Thời gian theo nhóm của mẫu `newest` (mặc định khi không có mẫu).
+    pub(crate) groups: GroupTimes,
     /// Mẫu cũ hơn về cùng lúc (chỉ giữ mẫu mới nhất), cộng bộ đọc lỗi. Không gồm pass không có slot
     /// để đo (vòng đầy): những pass đó đếm ở `gpu_passes_untimed`.
     pub(crate) dropped: u32,
@@ -121,6 +141,7 @@ impl FrameTimer {
                     mapped_at_creation: false,
                 }),
                 state: SetState::Free,
+                groups: [PassGroup::Scene; MAX_TIMED_PASSES as usize],
             })
             .collect();
         Some(Self {
@@ -152,15 +173,17 @@ impl FrameTimer {
         true
     }
 
-    /// Chỗ ghi cho render pass kế tiếp của lần thử hiện tại (chỉ số cặp timestamp). `None` nếu không
-    /// đo lần thử này hoặc đã hết chỗ (pass đó được đếm là không đo).
-    pub(crate) fn next_pass(&mut self) -> Option<u32> {
+    /// Chỗ ghi cho render pass kế tiếp của lần thử hiện tại (chỉ số cặp timestamp), pass thuộc nhóm `group`.
+    /// `None` nếu không đo lần thử này hoặc đã hết chỗ (pass đó được đếm là không đo).
+    pub(crate) fn next_pass(&mut self, group: PassGroup) -> Option<u32> {
         let Some(index) = self.recording else {
             self.untimed += 1;
             return None;
         };
-        match &mut self.sets[index].state {
+        let set = &mut self.sets[index];
+        match &mut set.state {
             SetState::Recording { used, .. } if *used < MAX_TIMED_PASSES => {
+                set.groups[*used as usize] = group;
                 *used += 1;
                 Some(*used - 1)
             }
@@ -303,10 +326,14 @@ impl FrameTimer {
                 MAP_OK => {
                     let bytes = u64::from(used) * 2 * TIMESTAMP_BYTES;
                     if let Ok(view) = set.readback.slice(..bytes).get_mapped_range() {
-                        ready.push(GpuSample {
-                            attempt_id: attempt,
-                            ns: pass_ns(&view, self.period),
-                        });
+                        let groups = group_ns(&view, self.period, &set.groups[..used as usize]);
+                        ready.push((
+                            GpuSample {
+                                attempt_id: attempt,
+                                ns: groups.total_ns(),
+                            },
+                            groups,
+                        ));
                     } else {
                         failed += 1;
                     }
@@ -320,26 +347,32 @@ impl FrameTimer {
     }
 }
 
-/// Tổng (cuối − đầu) của từng cặp timestamp trong `data` (u64 little-endian), đổi sang ns.
-fn pass_ns(data: &[u8], period: f32) -> u64 {
+/// Tổng (cuối − đầu) của từng cặp timestamp trong `data` (u64 little-endian) theo nhóm của pass (`groups[i]` là
+/// nhóm của cặp `i`; cặp không có nhóm không được đếm), đổi sang ns theo từng nhóm.
+fn group_ns(data: &[u8], period: f32, groups: &[PassGroup]) -> GroupTimes {
     let (pairs, _) = data.as_chunks::<16>();
-    let ticks: u64 = pairs
-        .iter()
-        .map(|pair| {
-            let (begin, end) = pair.split_at(8);
-            let read = |bytes: &[u8]| u64::from_le_bytes(bytes.try_into().unwrap_or([0; 8]));
-            read(end).saturating_sub(read(begin))
-        })
-        .fold(0, u64::saturating_add);
-    (ticks as f64 * f64::from(period)).round() as u64
+    let mut ticks = [0u64; PassGroup::COUNT];
+    let mut times = GroupTimes::default();
+    for (pair, group) in pairs.iter().zip(groups) {
+        let (begin, end) = pair.split_at(8);
+        let read = |bytes: &[u8]| u64::from_le_bytes(bytes.try_into().unwrap_or([0; 8]));
+        let i = group.index();
+        ticks[i] = ticks[i].saturating_add(read(end).saturating_sub(read(begin)));
+        times.passes[i] += 1;
+    }
+    for (ns, ticks) in times.ns.iter_mut().zip(ticks) {
+        *ns = (ticks as f64 * f64::from(period)).round() as u64;
+    }
+    times
 }
 
-/// Giữ mẫu có `attempt_id` lớn nhất; mẫu còn lại và bộ lỗi được đếm là bỏ.
-fn newest_sample(ready: Vec<GpuSample>, failed: u32) -> Harvest {
+/// Giữ mẫu có `attempt_id` lớn nhất (cùng thời gian theo nhóm của nó); mẫu còn lại và bộ lỗi được đếm là bỏ.
+fn newest_sample(ready: Vec<(GpuSample, GroupTimes)>, failed: u32) -> Harvest {
     let count = u32::try_from(ready.len()).unwrap_or(u32::MAX);
-    let newest = ready.into_iter().max_by_key(|s| s.attempt_id);
+    let newest = ready.into_iter().max_by_key(|(s, _)| s.attempt_id);
     Harvest {
-        newest,
+        newest: newest.map(|(sample, _)| sample),
+        groups: newest.map(|(_, groups)| groups).unwrap_or_default(),
         dropped: failed.saturating_add(count.saturating_sub(1)),
     }
 }
@@ -352,26 +385,46 @@ mod tests {
         [begin.to_le_bytes(), end.to_le_bytes()].concat()
     }
 
+    const SCENE: PassGroup = PassGroup::Scene;
+    const VIEWPORT: PassGroup = PassGroup::Viewport;
+
     #[test]
-    fn pass_ns_sums_each_pass_and_scales_by_the_period() {
+    fn group_ns_sums_each_pass_into_its_group_and_scales_by_the_period() {
         let data = [pair(100, 160), pair(200, 210)].concat();
-        assert_eq!(pass_ns(&data, 1.0), 70);
-        assert_eq!(pass_ns(&data, 2.5), 175);
+        let both = group_ns(&data, 1.0, &[SCENE, SCENE]);
+        assert_eq!(
+            (both.ns, both.passes, both.total_ns()),
+            ([70, 0], [2, 0], 70)
+        );
+        assert_eq!(group_ns(&data, 2.5, &[SCENE, SCENE]).total_ns(), 175);
+        let split = group_ns(&data, 2.5, &[VIEWPORT, SCENE]);
+        assert_eq!((split.ns, split.passes), ([25, 150], [1, 1]));
         // Timestamp lùi (driver lỗi) không làm tràn số.
-        assert_eq!(pass_ns(&pair(50, 10), 1.0), 0);
+        assert_eq!(group_ns(&pair(50, 10), 1.0, &[SCENE]).ns, [0, 0]);
+        // Chỉ `used` cặp có nhóm được đếm.
+        assert_eq!(group_ns(&data, 1.0, &[VIEWPORT]).passes, [0, 1]);
     }
 
     #[test]
     fn harvest_keeps_the_newest_sample_and_counts_the_rest() {
         let s = |attempt_id, ns| GpuSample { attempt_id, ns };
+        let g = |ns: u64| GroupTimes {
+            ns: [ns, 0],
+            passes: [1, 0],
+        };
         assert_eq!(newest_sample(Vec::new(), 0), Harvest::default());
-        let h = newest_sample(vec![s(3, 30), s(5, 50), s(4, 40)], 1);
+        let h = newest_sample(
+            vec![(s(3, 30), g(30)), (s(5, 50), g(50)), (s(4, 40), g(40))],
+            1,
+        );
         assert_eq!(h.newest, Some(s(5, 50)));
+        assert_eq!(h.groups, g(50), "nhóm của chính mẫu mới nhất");
         assert_eq!(h.dropped, 3);
         assert_eq!(
-            newest_sample(vec![s(7, 1)], 0),
+            newest_sample(vec![(s(7, 1), g(1))], 0),
             Harvest {
                 newest: Some(s(7, 1)),
+                groups: g(1),
                 dropped: 0
             }
         );

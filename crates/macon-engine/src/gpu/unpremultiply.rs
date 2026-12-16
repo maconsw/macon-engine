@@ -215,7 +215,8 @@ impl PostMultipliedOutput {
     ) -> Option<bool> {
         let staging = self.staging(gpu, size)?;
         let overflowed = gpu.draw(&staging, color, list, text_system, scale, physical);
-        let timed = gpu.next_timed_pass();
+        // Pass cuối của cảnh: nhóm `Scene` (WP-RT1 3.7).
+        let timed = gpu.next_timed_pass(super::plan::PassGroup::Scene);
         // Cùng encoder với các pass của khung (WP-RT1 3.6): người gọi submit một lần (`Gpu::submit_frame`).
         gpu.encode_in_frame(|gpu, encoder| {
             self.resolve(

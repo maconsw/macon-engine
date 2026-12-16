@@ -68,6 +68,19 @@ pub(crate) enum PassGroup {
     Viewport,
 }
 
+impl PassGroup {
+    /// Số nhóm (độ dài mảng theo nhóm của `GroupTimes`).
+    pub(crate) const COUNT: usize = 2;
+
+    /// Chỉ số của nhóm trong mảng theo nhóm.
+    pub(crate) const fn index(self) -> usize {
+        match self {
+            Self::Scene => 0,
+            Self::Viewport => 1,
+        }
+    }
+}
+
 /// Một pass của kế hoạch.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PassDesc {
