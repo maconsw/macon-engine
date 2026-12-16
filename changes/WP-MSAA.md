@@ -1,0 +1,724 @@
+# WP-MSAA: khử răng cưa 4 mẫu qua `FramePlan`/`TargetPool` (kế hoạch, BƯỚC 0)
+
+ADR 0015 (QĐ-3, QĐ-4, QĐ-5, QĐ-6, QĐ-7, QĐ-9, QĐ-10, QĐ-12, QĐ-14, 4.2, mục 7, 9.2 điểm 5), ADR 0017 (QĐ-9.1, QĐ-9.2,
+QĐ-10), ADR 0019 (Q1, K3, 4.5, mục 9), ADR 0013 R-5, ADR 0014 9.7, ADR 0018 mục 3; `ENGINE-FX-PLAN.md` (PM, ngoài repo)
+dòng WP-MSAA, WP-PATH; `changes/WP-RT1.md`, `changes/WP-SHADOW.md`, `changes/WP-GRAD.md` (mẫu cấu trúc). Nhánh
+`feat/wp-msaa-plan` từ `origin/main` `3ec7ca5`.
+
+**Trạng thái: kế hoạch, chưa có mã sản phẩm.** PM đã trả lời (9.4); Q-M1 đến Q-M3 chờ chủ dự án.
+
+**RT1-b đã merge** (PR #136, `main` `5401a67`). Mọi `tệp:dòng` dưới `crates/macon-engine/src/` trong kế hoạch này đọc ở
+`origin/feat/wp-rt1-b` **`d9707f2`**, trừ khi ghi `main` (khi đó là `3ec7ca5`, trước RT1-b). `crates/` của `5401a67`
+trùng `d9707f2` (`git diff` rỗng) nên số dòng vẫn đúng; b1 kiểm lại bảng 2.1 nếu `main` đã đi tiếp.
+
+**Nhãn nguồn.** "đo" = có lượt chạy ở 2.4. "suy ra từ mã" = chưa chạy. "tính" = số học thuần. "chưa kiểm" = mục 9.3.
+
+## 0. Quyết định đã có, không đổi trong WP này
+
+- Chủ dự án (ADR 0019 Q1, sửa 8): MSAA/PATH đi trước WP-LAYER/WP-BLUR.
+- ADR 0015 QĐ-10 (`:366`): số mẫu của target vẽ hình theo cấu hình bộ vẽ, **WP-MSAA quyết mặc định**; pass toàn màn
+  hình luôn 1 mẫu; attachment dùng `TRANSIENT_ATTACHMENT` khi device cho phép; vẫn tính đủ byte.
+- ADR 0015 QĐ-10 (`:367`), ADR 0017 QĐ-9.2/QĐ-10: MSAA bật ⇒ không đi đường P tới khi oracle của E-D3 qua với MSAA.
+- ADR 0015 QĐ-3 (`:134`): `MsaaAttachment` thuộc nhóm Khung; thiếu chỗ ⇒ khung đó vẽ 1 mẫu và đếm `effects_degraded`;
+  khung không bị bỏ.
+- ADR 0015 QĐ-7: attachment đi qua `TargetPool`, resolve đi qua `FramePlan`, một encoder, một submit.
+- ADR 0014 9.7 (`:624`): số mẫu chọn theo khả năng đọc từ adapter/device, không đoán.
+- WebGPU Core: không xin thêm feature. Không đổi `Cargo.toml`, shader, ADR, `.github` trong WP này.
+
+## 1. Mâu thuẫn và chỗ ADR không nói (nêu, không chặn)
+
+| # | Nguồn | Vấn đề | Cách xử lý trong kế hoạch |
+|---|---|---|---|
+| C-1 | `gpu/plan.rs` K7 (`:409-416`), K10 (`:476-482`) | Phép kiểm của RT1 **từ chối** mọi attachment nhiều mẫu: K7 đòi `samples == 1`, K10 đòi target tạm phải được ghi **và đọc** (attachment `Discard` không bao giờ được đọc) | Sửa luật ở b1 (3.4). Không phải lỗi của RT1: `plan/tests.rs:345` ghi rõ là "chừa chỗ MSAA" |
+| C-2 | ADR 0015 QĐ-3, 4.2; ADR 0019 4.5 | `effects_degraded` chỉ có trong ADR; mã chỉ có `effects_skipped` | Thêm ở b4 vào `Diagnostics` và `FrameStats` (Q-M8) |
+| C-3 | ADR 0015 QĐ-3 `:134` và QĐ-5 | Vòng đời "Trong khung", nhưng QĐ-5 và `resource/ledger.rs:23` cho mục rảnh của pool **mọi** loại ở lại theo `N_IDLE`/`T_IDLE`, tính vào `GpuLayer` | Đúng ở hai thời điểm: trong khung là nhóm Khung, rảnh qua khung là nhóm Giữ lại. Xem 3.7, Q-M4 |
+| C-4 | ADR 0015 `:575` | "MSAA 4x không vừa nếu bị tính vào `GpuLayer`". Đúng khi cộng `R`: 56,25 + 14,06 = 70,31 MiB > 64 MiB (Balanced, 1440p). Một mình 56,25 < 64 thì vừa | 3.7: `R` được ưu tiên; attachment không giữ được thì tạo lại mỗi khung |
+| C-5 | ADR 0015 `:567` | Bảng chỉ tính attachment cỡ cửa sổ. Viewport vẽ hình nên cũng cần attachment **cỡ của nó** (resolve đòi cùng cỡ) | Công thức đủ ở 7.1 |
+| C-6 | ADR 0015 `:365` và thang QĐ-4 `:183` | "Thang từ chối bước 4" so với bước 5 trong danh sách | Dùng danh sách QĐ-4 (bước 5). Đề xuất PM sửa chữ |
+| C-7 | ADR 0015 `:367` "Đây là tiêu chí của WP-MSAA" | Oracle P với MSAA **không chạy được** bây giờ: engine chưa có đường P (`draw.rs:439-440`, `PathCaps::default()`). Hơn nữa P cần `Load` trên attachment đã `Discard` | WP này giữ P tắt (test CPU đã có: `retained/tests.rs:753-758`); oracle thành nợ của E-D3b. Xem 3.6 |
+| C-8 | ADR 0015 1.6 (RT1 trước), ADR 0019 mục 9 (MSAA trước RT1) | Hai thứ tự | Đã giải: RT1 xong trước về kỹ thuật |
+| C-9 | `macon.viewport_pool` | Tên sổ của pool chỉ nói viewport; RT1 Q-4 hẹn đổi ở WP-LAYER, mà MSAA nay tới trước | Giữ tên, không đổi ở đây (Q-M9) |
+| C-10 | CLAUDE.md ("thêm test GPU ⇒ thêm dòng `GPU_TESTS`") và đề bài (không đổi `.github`) | Không thêm được tệp `tests/*.rs` GPU mới | Test GPU vào module con của `tests/offscreen.rs`, tệp `tests/` sẵn có, hoặc `src/**/*_tests.rs`, như WP-GRAD G-15 |
+| C-11 | `ENGINE-FX-PLAN.md:133`, KR-4 | Dự đoán "golden thay đổi nhỏ", lo "đổi hàng loạt" | **Đo:** 0/17 golden GPU đổi (2.4). Nhưng clip sai ở llvmpipe khi 4x (C-12), điều cả hai tài liệu không lường |
+| C-12 | ADR 0017 `:603` "Scissor không đổi phép rasterize" | **Đo:** trên llvmpipe (LLVM 15.0.7) với 4 mẫu, scissor để lọt một hàng trên và một cột trái (2.4) | 3.9 |
+| C-13 | `ENGINE-FX-PLAN.md:134` "Golden CPU ≤3/255 với MSAA bật" | Tham chiếu CPU của path lấy 4×4 = 16 điểm con, 17 mức phủ (`graphics/golden_cpu.rs:299`); MSAA 4x chỉ có 5 mức. **Tính** (200.000 cạnh thẳng ngẫu nhiên, trắng trên nền sRGB 0,1): 76,8 % pixel mép lệch > 3/255, trung vị 14, p95 50, lớn nhất 76 | Không khả thi như đã ghi. WP-PATH phải đổi tham chiếu hoặc dung sai (mục 8, Q-M12) |
+| C-14 | ADR 0015 QĐ-10 "theo cấu hình MSAA của bộ vẽ" | Chữ ADR: bật thì mọi target vẽ hình đều 4x, kể cả khung không có path | Làm đúng chữ ADR; "theo nhu cầu từng lớp" là đề xuất cho WP-PATH (Q-M3) |
+| C-15 | ADR 0015 `:29`, 0013 R-5, 0017 `:603` | Trích `gpu/viewport.rs:67`, `offscreen.rs:299`, `pipeline.rs:48,127`: số dòng cũ, texture viewport đã vào pool ở RT1-b | Bảng 2.1 thay thế |
+| C-16 | Đề bài ("STATUS 2026-12-16 16:44") và ADR 0019 | ADR 0019 ghi quyết định Q1 ngày 2026-12-14 (`:849`) | Theo ADR; nội dung hai nơi giống nhau |
+
+## 2. Hiện trạng thật của mã (`d9707f2`)
+
+### 2.1 Mọi nơi có số mẫu
+
+**Pipeline** (mọi `cache: None`; định dạng cố định theo bộ vẽ; tất cả `MultisampleState::default()` = 1 mẫu):
+
+| Pipeline | Tạo ở `gpu/pipeline.rs` | Chủ | Lúc tạo | WP-MSAA |
+|---|---|---|---|---|
+| Hình màu đặc | `:11`, multisample `:54` | `context.rs:137` | khi tạo bộ vẽ | biến thể 4x |
+| Hình gradient | `:72`, `:129` | `paint.rs:317-319` | lười, gọi ở `draw.rs:1311` | biến thể 4x |
+| Bóng | `:145`, `:190` | `shadow.rs:395-397` | lười, gọi ở `draw.rs:1220` | biến thể 4x |
+| Chữ mặt nạ | `:222`, `:269` | `text_render.rs:207` | khi tạo bộ vẽ | biến thể 4x |
+| Chữ màu | như trên | `text_render.rs:214` | khi tạo bộ vẽ | biến thể 4x |
+| Ghép viewport (blit) | như trên | `targets.rs:58` | khi tạo bộ vẽ | biến thể 4x (vẽ **trong** lớp cha) |
+| Chia alpha `PostMultiplied` | — (`unpremultiply.rs:98`) | `unpremultiply.rs` | khi tạo bộ vẽ | giữ 1 mẫu |
+| Dò giới hạn | — (`limits_probe.rs:138`) | mã dò | | giữ 1 mẫu |
+
+`multisampled: false` ở bind group layout: `pipeline.rs:207`, `unpremultiply.rs:66`. Giữ nguyên: không pass nào lấy mẫu
+attachment nhiều mẫu.
+
+**Texture.** `sample_count: 1` viết cứng: đích offscreen `offscreen.rs:651`; atlas `text_render.rs:183`, `:561`; texture
+ứng dụng `textures.rs:520`, `:672`; staging và các texture khác của chia alpha `unpremultiply.rs:184`, `:356`, `:482`,
+`:585`; `scope.rs:66`. Tất cả giữ 1 mẫu. Chỉ `targets.rs:249` đọc `desc.samples`, nên pool **đã** tạo được texture nhiều
+mẫu. (`main`: thêm `gpu/viewport.rs:170`, `gpu/retained.rs:296`, đều đã vào pool ở RT1-b.) Ví dụ `frame_report.rs:409`
+không đổi.
+
+**Attachment và resolve.** Một chỗ mở pass cảnh: `draw.rs:740` (`encode_pass`), `resolve_target: None` ở `:817`. Pass
+chia alpha: `unpremultiply.rs:259`.
+
+**Kế hoạch và pool.** `Pass::resolve_to` và K6 đã có (`plan.rs:395-408`); `Store::Discard` đã có nhưng chỉ test dùng;
+byte theo số mẫu đã có (`book.rs:122-130`). `TargetKind` mới có `Viewport`, `Scene` (`book.rs:159`).
+`ResourceKind::MsaaAttachment` đã có ở `resource/ledger.rs:157`, nhưng target chưa đi qua sổ đó (nợ G3 của RT1).
+
+**Đường vẽ.** `choose_path` đặt `msaa: false` (`draw.rs:439`); luật `input.msaa ⇒ F` đã có (`retained/policy.rs:479`).
+
+### 2.2 Số pass và đích
+
+| Khung | Pass cảnh hôm nay | Đích | Khi 4x (suy ra từ mã; số pass đo ở 2.4) |
+|---|---:|---|---|
+| Đường D, không viewport | 1 | `Surface` | 1, resolve vào `Surface` |
+| Đường D, M viewport | M + 1 | texture viewport, `Surface` | M + 1, mỗi pass resolve vào đích của nó |
+| Đường F | M + 1, rồi một lệnh chép | `R` → `Surface` | như trên, resolve vào `R`, lệnh chép không đổi |
+| Cửa sổ `PostMultiplied` | + 1 pass chia alpha | staging → swapchain | resolve vào staging; pass chia vẫn 1 mẫu |
+
+### 2.3 Cấu hình công khai
+
+`OffscreenConfig` (`offscreen.rs:85`), `HeadlessConfig` (`headless.rs:59`, dựng `OffscreenConfig`), `WindowConfig`
+(`runtime/event.rs:45`, chỉ `title`, `size`). Cả ba `#[non_exhaustive]`, thêm trường và `with_*` là cộng thêm. `Error`
+cũng `#[non_exhaustive]` (`error.rs:38`). Định dạng surface: định dạng sRGB đầu tiên, không có thì định dạng đầu tiên
+(`Renderer::new`, `surface.rs:52`).
+
+### 2.4 Số đo hiện trạng (bản vá thử, KHÔNG commit)
+
+**Cách đo.** Xuất cây RT1-b `4f120e9` (trước fix1) ra thư mục tạm, vá để mọi pass cảnh vẽ vào một attachment 4 mẫu
+mới tạo (`Clear` + `Discard` + resolve), mọi pipeline cảnh dùng số mẫu của biến môi trường; chạy cùng bộ test ở 1 và 4
+mẫu, ghi mọi ảnh rồi so từng pixel. home1, adapter `llvmpipe (LLVM 15.0.7, 256 bits)`, Mesa 23.2.1. Cây vá đã xoá. fix1
+không đổi `pipeline.rs`, `draw.rs`, `plan.rs` hay shader (`git diff --name-only 4f120e9 d9707f2`: rỗng với các tệp đó).
+
+- Lượt 1 `msaa-spike-1216` (`REMOTE_EXIT=0`): A/B, golden, mọi binary test, khả năng định dạng, resolve từng phần. Lượt
+  này chạy **chồng** với kit đột biến của một agent khác trên home1. Không thấy dấu hiệu nhiễu ảnh, nhưng golden và A/B
+  chỉ có ở lượt này: b6 đo lại.
+- Lượt 2 `msaa-spike2-1216` (`REMOTE_EXIT=0`): bắt đầu khi không còn tiến trình cargo/test nào khác. Scissor và dải 256
+  mã bằng wgpu thuần, test offscreen của lib, `hardening_repro`, thời gian.
+
+| Phép đo | Kết quả |
+|---|---|
+| Bộ ảnh A/B `rt1_ab` (82 ảnh: hình, chữ, viewport, gradient, bóng, `R`, nhiều scale), 4x so 1x | **82/82 giống từng byte** |
+| 17 golden GPU ở 4x | mọi test golden qua; ảnh **0/255** so với 1x |
+| 4 golden CPU gradient (so với ảnh GPU, ≤3) ở 4x | qua, ảnh GPU không đổi |
+| Mọi ảnh test có ở cả hai số mẫu (3.458) | 3.390 giống từng byte |
+| Lệch ≤ 1/255, không do clip | `random_gradient_rects` (3 ảnh, ≤ 16 px), `blit_tint_below_one` (2 ảnh, 31 px), một số ảnh `retained_frames_equal_direct_frames` (24 px mỗi ảnh) |
+| Resolve 4 mẫu bằng nhau, dải 256 mã | RGB lệch 0, alpha lệch 0 ⇒ lệch 1/255 ở trên không do resolve; giả thuyết: làm tròn khi trộn nhiều lớp (chưa kiểm) |
+| Resolve sRGB, phủ 1/4, 2/4, 3/4 | 137/187/225 ⇒ trung bình **tuyến tính** (tính: 136,96/187,52/224,61). Định dạng `Unorm`: 64/128/191 |
+| Khả năng định dạng (`Rgba8`/`Bgra8` Unorm và sRGB, `Rgba16Float`, `Rgb10a2Unorm`) | chỉ `MULTISAMPLE_X4` và `MULTISAMPLE_RESOLVE`; không X2, X8, X16; `transient_saves_memory = Some(false)` |
+| **Scissor**, wgpu thuần, không mã engine, quad và một tam giác lớn, 5 hình | 1 mẫu: đúng. 4 mẫu: **lọt đúng một hàng trên và một cột trái** (giá trị 187 = nửa độ phủ; góc 137 = một phần tư); không sai bên trong, phải, dưới; scissor ở gốc (0, 0) không lọt |
+| Hệ quả trong engine ở 4x | 7/8 test `tests/clip.rs` **đỏ**, `random_shadows_match_the_reference` **đỏ**; lệch tới 255. Trong 8 ảnh bóng ngẫu nhiên (45.343 pixel lệch > 1/255), mọi pixel nằm đúng hàng/cột kề trên-trái của ô clip, trừ **8 pixel lệch 2/255 chưa rõ nguyên nhân** |
+| Số pass (cảnh `viewports`, M = 0/4/15) | 1/5/16 ở cả hai số mẫu |
+| Thời gian `render` 4x/1x, `frame_report` bản release, 6 vòng xen kẽ, loadavg 10–16 | `overhead` ×2,1 (2,0–2,7); `viewports` ×3,2–3,8 (2,6–4,5) |
+
+Dòng thời gian là **cận trên thô**: bản vá tạo attachment mới mỗi pass và máy bận. Nó chỉ cho biết bậc lớn trên bộ vẽ
+phần mềm, không nói gì về RTX.
+
+**Vì sao golden không nhạy (suy ra từ mã, khớp số đo).** Hình bo góc, gradient, bóng và chữ đều lấy độ phủ từ SDF/atlas
+trong fragment shader, chạy một lần mỗi pixel; quad phủ dư nên cả 4 mẫu nhận cùng một màu, resolve trả lại đúng màu đó.
+`paint_rect.wgsl:105-111` và `shadow.wgsl:136-138` dùng `position.xy`, vẫn là tâm pixel khi không có sample shading;
+`rect.wgsl` nội suy `local` tại tâm pixel. MSAA chỉ khác ở pixel mà **cạnh hình học** cắt qua: UI hôm nay không có, lưới
+của WP-PATH thì có.
+
+## 3. Thiết kế
+
+### 3.1 Cấu hình: `Msaa { Off, X4 }`, mặc định `Off`
+
+```rust
+// graphics/msaa.rs: không có kiểu wgpu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum Msaa { #[default] Off, X4 }
+impl Msaa { pub(crate) const fn samples(self) -> u32; }  // 1 | 4
+// OffscreenConfig, HeadlessConfig, WindowConfig:
+//   pub msaa: Msaa    và    pub const fn with_msaa(self, msaa: Msaa) -> Self
+```
+
+| Lựa chọn mặc định | Được | Mất |
+|---|---|---|
+| **`Off` (khuyến nghị)** | Đúng hệt `main`; 0 byte, 0 ms; 0 golden đổi | Path của WP-PATH răng cưa tới khi ứng dụng bật |
+| `X4` | Path mượt ngay | +31,64/+56,25 MiB mỗi cửa sổ, kể cả UI không có path, mà ảnh **không** khác (82/82 giống); clip hỏng trên llvmpipe |
+| Tự động theo nhu cầu | Cả hai cái được | Chưa có primitive nào cần nó trong WP này; thuộc WP-PATH (mục 8) |
+
+**Chỉ 1 và 4.** WebGPU Core bảo đảm 4x và resolve cho `Rgba8UnormSrgb`/`Bgra8UnormSrgb`
+(`wgpu-types-31.0.1/src/texture/format.rs:930-967`). 2x/8x đòi `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` (ngoài Core)
+và llvmpipe không có (đo). Kiểu liệt kê thay cho `u32` để giá trị sai không dựng được; `#[non_exhaustive]` chừa chỗ.
+
+### 3.2 Adapter không hỗ trợ 4x
+
+Hàm thuần `msaa_supported(flags: wgpu::TextureFormatFeatureFlags) -> bool` (nội bộ `gpu`) = có cả `MULTISAMPLE_X4` và
+`MULTISAMPLE_RESOLVE`; hỏi `adapter.get_texture_format_features(format)` một lần khi tạo bộ vẽ, với định dạng đích thật
+(cửa sổ có thể chọn định dạng không sRGB). Bật `X4` mà không hỗ trợ ⇒ `Err(Error::Unsupported(String))` (biến thể mới,
+cộng thêm) nêu tên adapter và định dạng; không panic, không âm thầm vẽ 1 mẫu. Ứng dụng tự thử lại với `Off`. `Off` không
+hỏi gì.
+
+Phân biệt: **không hỗ trợ** (biết lúc tạo) là lỗi; **thiếu ngân sách** (đổi theo khung) là hạ xuống 1 mẫu và đếm.
+
+### 3.3 `MsaaAttachment`: một ô tạm của pool
+
+- `TargetKind::MsaaAttachment`; `TargetDesc::msaa(size, format)`: `TargetFormat::Output` mang số byte mỗi pixel thật của
+  đích (7.1), `samples: 4`, `usage: ATTACHMENT`.
+- Thêm cờ `TargetUsage::TRANSIENT` → `TextureUsages::TRANSIENT_ATTACHMENT`, chỉ đặt khi adapter báo
+  `transient_saves_memory == Some(true)`: ở `Some(false)`/`None` cờ không đem lại gì mà thêm ràng buộc. Byte vẫn tính đủ
+  (QĐ-10).
+- Một `TargetId` cho mỗi **cỡ khác nhau** trong khung; các pass cùng cỡ dùng lần lượt cùng một attachment (mỗi pass
+  `Clear` rồi `Discard` nên không cần nội dung cũ). M viewport cùng cỡ ⇒ một attachment, không phải M.
+- Vòng đời: `acquire` ngay sau khi chọn số mẫu, trước `choose_path` (3.5), `InUse` tới sau submit, `end_frame` xử như
+  mọi ô tạm (3.7).
+
+Giữ 1 mẫu: `R`, texture viewport, đích offscreen, swapchain, staging `PostMultiplied` (đều là **đích resolve**), texture
+ứng dụng, atlas (nguồn lấy mẫu).
+
+### 3.4 Luật của `FramePlan`
+
+| Luật | Hôm nay | Sau b1 |
+|---|---|---|
+| K6 resolve | đích `samples > 1`, resolve 1 mẫu, cùng cỡ, cùng định dạng, `ATTACHMENT` | giữ nguyên |
+| K7 đích `Draw` | `samples == 1` | `samples ∈ {1, 4}` |
+| K10 target tạm | phải được ghi và được đọc | `samples > 1`: phải có ít nhất một pass resolve từ nó (thay cho ghi và đọc); 1 mẫu: như cũ |
+| **K13 (mới)** | — | Pass có đích `samples > 1`: `Load::Clear`, `Store::Discard`, `resolve_to = Some`; target nhiều mẫu không xuất hiện trong `reads`/`Copy`, không có `SAMPLED`/`COPY_*` |
+| K4 `Load` không nội dung | — | giữ; tự chặn `Load` trên attachment đã `Discard` |
+
+wgpu-core kiểm phần lớn điều này lúc encode (`command/render.rs:1622-1651`, `:1874-1933`), nhưng QĐ-7 đòi kiểm trên CPU
+trước khi encode. Lỗi mới: `PlanErrorKind::MultisampleMisuse`. Đường lùi bản phát hành (`sealed_plan`, `draw.rs:456`):
+pass viewport lỗi ⇒ bỏ viewport như nay; pass gốc lỗi ⇒ D **và 1 mẫu**, để kế hoạch lùi là kế hoạch đơn giản nhất.
+
+### 3.5 Chọn số mẫu mỗi khung
+
+Vị trí trong `draw_frame`, ngay trước `choose_path` (`draw.rs:411`):
+
+```text
+dựng lớp → damage → choose_samples → acquire + pin attachment → choose_path(msaa = samples > 1) → sealed_plan → encode
+```
+
+`choose_samples(&children, physical, live) -> u32`:
+
+1. Cấu hình `Off` ⇒ 1, không đọc gì thêm.
+2. Tính trước, chưa thả gì. Byte attachment là `TargetDesc::msaa(..).checked_bytes()` (`4·bpp·w·h`, 7.1) trên các cỡ
+   khác nhau của khung (cửa sổ và viewport đã dựng); tràn số ⇒ nhánh N4.
+
+   ```text
+   giữ   = held_without_scene()          live  = instance của lớp chính (của viewport con đã ở pending_instance)
+   R     = byte R đang giữ, 0 nếu Vắng   rảnh  = byte mọi ô rảnh của pool không bị pin, gồm attachment rảnh
+   mới   = Σ byte attachment chưa có ô rảnh cùng khoá          đủ = Σ byte attachment của mọi cỡ
+
+   N1. giữ + R + live + mới        ≤ trần ⇒ 4 mẫu, không thả gì
+   N2. giữ − rảnh + R + live + đủ  ≤ trần ⇒ 4 mẫu, thả ô rảnh
+   N3. giữ − rảnh + live + đủ      ≤ trần ⇒ 4 mẫu, thả ô rảnh rồi thả R
+   N4. còn lại                            ⇒ cả khung 1 mẫu: GIỮ R và ô rảnh khác, chỉ thả attachment rảnh,
+                                             effects_degraded += 1 (một lần mỗi khung)
+   ```
+
+3. Mọi phép so đi qua `Accounting::admission`, nên gồm cả `reserved_gpu` và `pending_instance`. Chỉ sau khi biết nhánh
+   mới hành động, rồi `acquire` và pin attachment ngay. Thứ tự N1 → N2 → N3 là thang QĐ-4 bước 1 và 3; N4 là bước 5.
+4. Mỗi khung vẽ quyết lại từ đầu. Không cần cơ chế thử lại của QĐ-15, vì phép kiểm là số học O(số viewport).
+
+**Khi nào được thả `R`: chỉ ở nhánh N3, khi đã chắc là thả xong thì đủ chỗ.** Không dùng `Admit::admit` cho attachment:
+hàm đó thả `R` cả khi từ chối (`admit.rs:170`, `NoFit` mà `R` góp vào phần thiếu). Luật ấy đúng cho primitive (QĐ-9.1:
+thả `R` trước khi bỏ primitive), nhưng ở đây không primitive nào bị bỏ. Dùng nó thì mỗi khung thiếu chỗ sẽ thả `R`, hạ
+xuống 1 mẫu, rồi `choose_path` thấy đủ chỗ và cấp `R` mới: tạo lại texture và gieo lại `R` mỗi khung. Vì không thả gì
+trước khi chắc, không có trạng thái nào phải khôi phục. QĐ-4 cho phép lời gọi thất bại để lại mục đã đuổi (L2d), không
+bắt buộc.
+
+**Vì sao nhánh N4 có ảnh giống `Off` (I-7).** Sau N4, bộ vẽ giữ đúng những gì đã giữ trừ attachment rảnh, thứ `Off`
+không có, nên `choose_path` so cùng số byte như `Off`. Nếu khung trước đi nhánh N3 thì `R` có thể Vắng trong khi `Off`
+còn `R`: đường vẽ khác (D hoặc F), nhưng hai đường cho ảnh giống từng byte ở 1 mẫu
+(`retained_frames_equal_direct_frames`, `offscreen/retained_tests.rs:128`). I-7 đòi cùng ảnh, không đòi cùng đường.
+
+**Vì sao `acquire` đứng trước `choose_path`.** `choose_path` có thể cấp `R`, và khi thiếu chỗ nó thả mọi ô không bị pin
+(`evict_idle`, `draw.rs:250`). Attachment chưa pin sẽ bị thả ở đó, chỗ của nó được giao cho `R`, rồi lần tạo attachment
+sau đó vượt trần (I-5). Đã pin thì byte của nó nằm sẵn trong `bytes_transient`, nên `SceneRoom` đếm đúng mà không cần số
+hạng riêng, và `R` vừa thả ở nhánh N3 không được cấp lại khi vẫn thiếu chỗ.
+
+Cả khung chung một số mẫu: đơn giản, và tránh viewport này mượt viewport kia không. Lần vẽ lại vì atlas đầy đếm theo lần
+vẽ sau, như `shadows` hôm nay.
+
+**Không bỏ primitive vì MSAA.** Attachment rảnh của khung trước nằm trong `bytes_transient` nên thu hẹp chỗ lúc dựng.
+Mở rộng bất biến của `gpu/admit.rs`: thứ tự thả là **attachment rảnh → ô rảnh khác → `R`**, đều trước khi bỏ bất kỳ
+primitive, glyph, viewport nào. Điểm dễ sót: `Admit::room()` cắt trước chuỗi chữ dài theo chỗ đã tính lúc mở phiên, nên
+phải thả và tính lại **trước** khi cắt. Khi không có attachment rảnh, số lần đọc giữ nguyên (bộ đếm `probe`).
+
+Ghi chú cho E-D3b: khi có đường C (`caps.copy_only`), khung `a = 0` không vẽ gì nên phải bỏ qua `choose_samples`, nếu
+không có thể thả `R` (nhánh N3) vì một attachment không cần.
+
+### 3.6 Tương tác
+
+| Với | Cách làm |
+|---|---|
+| `R`, đường F | `R` 1 mẫu; pass gốc resolve vào `Persistent(Scene)`; `R` hợp lệ như thường vì resolve ghi toàn cỡ. Lệnh chép `R → Surface` không đổi |
+| `R`, đường P | Tắt (`msaa: true` ⇒ F). Khi E-D3b có P: attachment `Discard` không giữ nội dung cũ, nên P phải vẽ `R` vào attachment trước, hoặc giữ attachment (`Store`, +56,25 MiB sống mãi ở 1440p). Cộng với C-12, oracle sẽ đỏ trên llvmpipe. Để E-D3b quyết; mặc định P tắt |
+| Viewport | Mỗi lớp viewport vẽ 4x rồi resolve vào texture của nó; blit trong lớp cha dùng biến thể 4x |
+| Gradient, bóng, chữ | Không đổi shader. Không dùng `@interpolate(.., sample)` hay `sample_index`: chúng bật sample shading và làm sai `position.xy`. WP-PATH cũng phải giữ ràng buộc này |
+| Đọc về offscreen | Đọc từ đích đã resolve, sau pass; đường chép không đổi |
+| Headless/`TimeMode` | Chỉ truyền cấu hình. `T_IDLE` của attachment theo đồng hồ host như mọi ô pool |
+| Cửa sổ | Swapchain không nhiều mẫu; resolve thẳng vào view của khung |
+| `PostMultiplied` | Resolve vào staging (màu nhân trước) rồi mới chia alpha ở 1 mẫu: trung bình phải lấy trên màu nhân trước. `staging()` (`unpremultiply.rs:157`) trả `None` ⇒ `ResourceExhausted`: phải thả attachment rảnh cỡ cũ **trước** phép kiểm này |
+| Định dạng không sRGB | Resolve trung bình giá trị đã mã hoá, mép path tối hơn. Trường hợp hiếm, chỉ ghi tài liệu |
+| Web/wasm | Core có 4x. `transient_saves_memory` = `None` (`wgpu-31.0.1/src/backend/webgpu.rs:886`) ⇒ không xin cờ. Không thêm `Instant`, luồng hay `block_on` |
+| Thời gian GPU | Cặp timestamp bao cả resolve vì resolve thuộc pass; số cặp không đổi |
+
+### 3.7 Attachment rảnh qua khung
+
+Trong khung: nhóm Khung, chỉ trần cứng. Cuối khung: pool xin `GpuLayer` giữ lại như mọi ô tạm (`N_IDLE = 2`, `T_IDLE =
+1 s`). Thứ tự cắt: attachment nhiều mẫu **trước**, vì to nhất và không giữ nội dung; `R` luôn thắng.
+
+| Hồ sơ (`GpuLayer`) | 1080p: MSAA 31,64 + `R` 7,91 | 1440p: MSAA 56,25 + `R` 14,06 |
+|---|---|---|
+| LowMemory 16 MiB | không giữ; tạo lại mỗi khung | không giữ |
+| Balanced 64 MiB | giữ cả hai (39,55) | không `R`: giữ; có `R`: 70,31 > 64 ⇒ giữ `R`, tạo lại attachment |
+| Performance 128 MiB | giữ | giữ |
+
+Tạo lại mỗi khung hiện ở `targets_created` (+1 mỗi cỡ mỗi khung). Giá của `create_texture` 56,25 MiB trên RTX **chưa
+kiểm**. Cửa sổ ẩn: `GpuLayer` về 0 nên attachment bị thả, đúng ý.
+
+Các chỗ phải thả attachment rảnh trước khi từ chối: tạo texture ứng dụng (`texture_budget`, `with_texture_budget`,
+`context.rs:591`, `:605`), staging (3.6), đích offscreen (`offscreen.rs:613`, đã thả mọi ô rảnh), `held_over_budget` của
+cửa sổ (`surface.rs:266`, `:277`).
+
+### 3.8 Pipeline theo số mẫu
+
+Khoá = (loại pipeline, số mẫu); định dạng cố định theo bộ vẽ nên không vào khoá.
+
+```rust
+pub(super) struct PerSamples<T> { one: Option<T>, four: Option<T> }
+impl<T> PerSamples<T> {
+    pub(super) fn ensure(&mut self, samples: u32, create: impl FnOnce(u32) -> T) -> &T;
+    pub(super) fn get(&self, samples: u32) -> Option<&T>;
+}
+```
+
+- Sáu pipeline cảnh, tối đa 12 đối tượng; `Off` ⇒ tối đa 6 với mô tả giống hệt `main`.
+- Bốn cái tạo sớm (hình, chữ, chữ màu, blit): với `X4` tạo cả hai biến thể lúc tạo bộ vẽ, vì đường hạ cần 1 mẫu. Hai
+  cái lười (gradient, bóng): tạo biến thể khi lần đầu gặp.
+- `encode_pass` nhận số mẫu từ mô tả đích trong **kế hoạch**, không đọc cấu hình.
+- Các hàm `create_*_pipeline` thêm tham số `samples: u32` (khớp ADR 0013 R-5: WP-IMG dùng lại).
+
+### 3.9 Scissor lọt ở llvmpipe 4 mẫu
+
+Tái hiện bằng wgpu thuần (2.4) nên không phải lỗi engine; theo hiểu biết chung, scissor phải cắt theo pixel ở mọi số
+mẫu (chưa tra điều khoản đặc tả). Chưa biết WARP, RTX và lavapipe của CI (`docs/research/offscreen-golden.md` ghi LLVM
+22.1.2) có bị không.
+
+- **b0 trả lời trước khi viết gì khác:** phép dò scissor chạy ở CI Linux và Windows/WARP.
+- Phép dò viết bằng wgpu thuần, không gọi mã engine, ở một tệp `tests/common/scissor_probe.rs`; b0 nạp nó vào `src/`
+  bằng `#[path]` (repo đã có mẫu), `tests/clip.rs` dùng qua `common`. Kết quả có ba giá trị: `Sạch`, `LọtĐãBiết` (chỉ
+  một hàng trên, một cột trái), `Khác`.
+- Adapter sạch: mọi test clip chạy ở cả `Off` và `X4`, đòi đúng.
+- Adapter lọt: test clip 4x được bỏ qua theo quy tắc dưới đây. Không nới dung sai chung.
+- **Điểm dừng:** WARP hoặc RTX cũng lọt ⇒ dừng sau b0, báo PM. Hai đường tránh đã cân nhắc, không khuyến nghị khi chưa
+  cần: cắt trong shader (đổi shader, thêm dữ liệu mỗi instance) và cắt quad trên CPU (đổi tham số SDF).
+- Ứng dụng chạy trên llvmpipe (máy ảo, CI) bật `X4` sẽ thấy viền clip lem 1 pixel: ghi `SDK.md`.
+
+**Trạng thái bỏ qua: đếm theo loại, không theo chuỗi con.** Giữ đúng cách của CI (`ci.yml:143-144`) và
+`tests/common/mod.rs`:
+
+| Dòng in ra | Nghĩa | Cổng merge |
+|---|---|---|
+| `SKIPPED:` (có dấu hai chấm ngay sau) | thiếu adapter hoặc font | **phải là 0** |
+| `SKIPPED-CAPABILITY: msaa-scissor-leak ...` | adapter lọt scissor ở 4 mẫu, có tên | được phép, chỉ với các test clip 4x và chỉ khi đủ bằng chứng dưới đây |
+| `SKIPPED-CAPABILITY:` khác, đã có trên `main` (vd. không có `TIMESTAMP_QUERY`) | như hôm nay | được phép, số dòng không tăng so với `main` |
+
+Bằng chứng phải đi kèm mỗi lần bỏ qua `msaa-scissor-leak`. Điều 1, 2, 4 do chính test kiểm (thiếu thì test **đỏ**, không
+bỏ qua); điều 3 do người chạy cổng kiểm trong log, thiếu thì lượt đó không tính là qua:
+
+1. Phép dò chạy trong chính lượt đó, trên adapter cùng tên với bộ vẽ, và trả `LọtĐãBiết`. Không quyết theo tên adapter.
+   `Sạch` ⇒ test phải chạy thật; `Khác` ⇒ đỏ.
+2. Dòng in ghi tên test, tên adapter và kết quả dò (số pixel lọt ở hàng trên, cột trái). Mỗi test in đúng một dòng, vì
+   CI trừ số dòng này khỏi số test qua.
+3. Test đi kèm `x4_scissor_leak_is_only_the_top_row_and_left_column` chạy và **qua** trong cùng lượt: vẽ đúng các cảnh
+   bị bỏ qua ở `X4`, so với `Off`, đòi mọi pixel lệch > 1/255 nằm ở hàng/cột kề trên-trái của ô clip.
+4. Mỗi test chạy phần `Off` và đòi đúng **trước** khi xét bỏ qua phần `X4`.
+
+Báo cáo của b6 ghi số dòng `msaa-scissor-leak` kèm danh sách tên test cho từng adapter. Số dự kiến: ≤ 8 ở adapter lọt
+(2.4: 7/8 test đỏ), 0 ở adapter sạch. Clip 4x coi là đã kiểm chỉ khi có ít nhất một adapter `Sạch` chạy thật (Q-M6).
+
+**Ca cố ý đỏ: tách khỏi cổng merge.** b0 có hai test trên cùng phép dò:
+
+- `scissor_probe_is_clean_or_the_known_leak`: chạy mặc định, thuộc cổng. Xanh với `Sạch` và `LọtĐãBiết`, đỏ với `Khác`.
+  In một dòng `MEASURED msaa-scissor ...` (tên adapter, kết quả) thẳng vào `std::io::stderr()`: `cargo test` chỉ giữ lại
+  đầu ra của `eprintln!`, nên dòng này hiện cả ở job Windows (chạy không có `--nocapture`).
+- `scissor_is_exact_at_four_samples`: đòi `Sạch`, mang `#[ignore = "cố ý đỏ khi scissor lọt"]`. `cargo test` mặc định và
+  mọi job CI **không** chạy nó. Chạy riêng, đúng một test, trong một lượt `remote-check.sh` riêng:
+
+  ```sh
+  MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- --ignored --exact \
+    gpu::msaa_probe_tests::scissor_is_exact_at_four_samples --nocapture
+  ```
+
+  Kết quả mong đợi ở home1: `REMOTE_EXIT` khác 0, log có `1 failed` và panic ở đúng dòng `assert` của scissor. Lỗi biên
+  dịch, thiếu adapter hay `0 passed; 0 failed` (gõ sai tên) **không** tính là bằng chứng. Ghi log vào mục 10. Lượt này
+  chứng minh phép kiểm biết đỏ; nó không phải cổng, và mã thoát của nó không gộp với lượt cổng.
+
+## 4. Bất biến
+
+- **I-1** `Off` ⇒ ảnh, mô tả pipeline, số pass, số submit, `targets_created`, byte giữ: **giống hệt `main`**. Một
+  ngoại lệ có chủ đích: đích 8 B/px, byte viewport trong sổ tăng gấp đôi vì b1 sửa lỗi đếm thiếu (7.1).
+- **I-2** Số pass và số submit không phụ thuộc số mẫu.
+- **I-3** Mọi pass có đích nhiều mẫu: `Clear` + `Discard` + đúng một resolve; không ai đọc attachment.
+- **I-4** Không texture nào ngoài `MsaaAttachment` có `samples > 1`.
+- **I-5** Tổng byte giữ ≤ trần cứng ở mọi thời điểm tạo texture, kể cả giữa khung, với **mọi** định dạng đích mà bộ vẽ
+  nhận; byte tính theo định dạng thật, không phải hằng 4 B/px (7.1).
+- **I-6** Không primitive, glyph, viewport nào bị bỏ ở `X4` mà không bị bỏ ở `Off` với cùng ngân sách.
+- **I-7** Khung hạ xuống 1 mẫu có ảnh giống từng byte ảnh `Off`; `effects_degraded` tăng đúng 1; `R` đang giữ thì
+  vẫn giữ (chỉ nhánh N3 của 3.5 thả `R` vì attachment).
+- **I-8** Số mẫu của pipeline = số mẫu của đích trong kế hoạch.
+- **I-9** MSAA bật ⇒ không bao giờ đi P.
+
+Mô hình tham chiếu: mở rộng hai mô hình CPU ngẫu nhiên của RT1-a (`gpu/plan/tests.rs`, `gpu/targets/tests.rs`)
+với target 4 mẫu, K13, loại `MsaaAttachment` và thứ tự cắt; thêm mô hình thuần của `choose_samples` (ngân sách, cỡ,
+`R`, ô rảnh ⇒ nhánh N1–N4, số mẫu, danh sách thả) so với mã thật.
+
+## 5. Các bước (PR nhỏ, tuần tự trên làn L-DRAW)
+
+Độ lớn là ước lượng dòng mã gồm test: S < 300, M 300–700, L > 700. Cổng chung mỗi bước: lệnh CI ở CLAUDE.md mục 2 chạy
+trên home1 qua `remote-check.sh`, `generate_codemap --check`, 0 dòng `SKIPPED:`, và `SKIPPED-CAPABILITY:` chỉ theo 3.9;
+cộng cột "Cổng riêng". Bước GPU của cổng chạy với `MACON_REQUIRE_GPU=1` và `--nocapture` để đếm được các dòng này, không
+bao giờ dùng `--ignored`.
+
+Ảnh A/B, golden và `tests/clip.rs` là test tích hợp, chỉ thấy API công khai. Vì vậy b3–b5 dùng test trong `src/` với bộ
+đặt nội bộ, còn các bộ tích hợp chạy ở `X4` từ b6, khi cấu hình đã công khai.
+
+| Bước | Nội dung và tệp | Test đỏ trước | Cổng riêng | Cỡ |
+|---|---|---|---|---|
+| **b0** | Dò adapter, không đổi sản phẩm. Mới `gpu/msaa_probe_tests.rs`, `tests/common/scissor_probe.rs`: khả năng định dạng, vị trí 4 mẫu, resolve sRGB (137/187/225 ± 1), scissor 4 mẫu | Không có mã để đỏ (test đặc tả adapter). Chứng minh phép kiểm biết đỏ: lượt chạy riêng `scissor_is_exact_at_four_samples` (`#[ignore]`) phải đỏ trên home1, ngoài cổng (3.9) | Kết quả CI Linux **và** WARP ghi vào mục 10. Điểm dừng 3.9 | S |
+| **b1** | Byte theo định dạng thật (7.1: `book.rs`, `targets.rs`, `context.rs`, `draw.rs`, `retained/policy.rs`, `surface.rs`). Luật kế hoạch và sổ, CPU thuần: `gpu/plan.rs`, `gpu/targets/book.rs`, test của chúng; `TargetKind::MsaaAttachment`, `TargetDesc::msaa`, cờ `TRANSIENT`, K7/K10/K13, thứ tự cắt | `validate_accepts_a_resolved_multisampled_pass` (nay `AttachmentMismatch`), `validate_rejects_load_store_or_read_of_multisampled`, `idle_msaa_is_trimmed_before_viewports`; `output_bytes_follow_the_target_format` (CPU), `wide_format_viewport_respects_the_hard_budget` (GPU, `Off`) | A/B `Off` 82/82 và byte giữ không đổi ở 4 B/px; mô hình ngẫu nhiên RT1-a mở rộng qua; `validate_checks_resolve_targets` đổi đúng một khẳng định (`:357`, nay đòi K7 từ chối), có lý do | M |
+| **b2** | Tham số `samples` và `PerSamples`: `gpu/pipeline.rs`, `context.rs`, `paint.rs`, `shadow.rs`, `text_render.rs`, `targets.rs`, `draw.rs`. Chưa ai gọi với 4 | `per_samples_creates_each_variant_once`, `off_creates_only_single_sample_pipelines` (bộ đếm test) | **A/B 82/82 giống từng byte với `main`**; số pass, submit không đổi | M |
+| **b3** | Vẽ 4x offscreen đường D, bật bằng bộ đặt nội bộ `cfg(test)`: `draw.rs` (`encode_pass` nhận view resolve), `targets.rs`. Khung có viewport hoặc `R` vẫn 1 mẫu cả khung tới b5 | `x4_draws_into_one_attachment_and_matches_off` (đỏ ở số attachment), `x4_keeps_passes_and_submits` | Giải thích 8 pixel lệch 2/255 và các lệch 1/255 ở 2.4 | M |
+| **b4** | Ngân sách: `gpu/admit.rs` (thả attachment rảnh trước; `choose_samples` không đi qua `admit`, 3.5), `context.rs`, `choose_samples` trong `draw.rs`, `effects_degraded` ở `resource/mod.rs`, `profile.rs` | `a_short_budget_draws_single_sample_and_counts_once`, `idle_msaa_never_drops_a_primitive` (hình, glyph, chuỗi chữ dài), `hard_budget_is_never_exceeded_mid_frame`, `wide_format_attachment_respects_the_hard_budget` (7.1) | Mô hình `choose_samples`, gồm "nhánh N4 không thả `R`"; test ngân sách hiện có không đổi số; A/B `Off` 82/82 | L |
+| **b5** | Viewport và `R`: attachment theo cỡ, F resolve vào `R`, `acquire` trước `choose_path`, `choose_path` nhận `msaa`; thả trước khi tạo texture ứng dụng | `same_size_viewports_share_one_attachment`, `x4_retained_equals_x4_direct`, `x4_never_takes_the_partial_path`, `scene_target_wins_the_layer_quota_over_idle_msaa`, `a_refused_attachment_keeps_the_scene_target`, `an_attachment_sheds_the_scene_only_when_that_is_enough` (6.5) | Bảng 3.7 kiểm bằng `targets_created`; một submit mỗi khung; A/B `Off` 82/82 | M |
+| **b6** | API công khai offscreen và headless: mới `graphics/msaa.rs`, `offscreen.rs`, `headless.rs`, `error.rs`, `SDK.md`, CODEMAP. Golden, `rt1_ab`, `tests/clip.rs` chạy thêm ở `X4` | `unsupported_format_is_a_named_error` (hàm thuần), `msaa_defaults_to_off`, doctest | 17/17 golden GPU và 4/4 ca `gradient_*` qua ở `X4` với cùng tệp (6.1; `path_*` ngoài cổng), **0 tệp golden đổi**; clip theo 3.9; `check_boundaries` | M |
+| **b7** | Cửa sổ và `PostMultiplied`: `gpu/surface.rs`, `unpremultiply.rs`, `platform/mod.rs`, `runtime/event.rs` | `post_multiplied_x4_matches_off`, `staging_releases_idle_msaa_before_refusing` | Cửa sổ chỉ tạo `Gpu` bằng định dạng đã có số byte (7.1), không có đường tính byte riêng; A/B `Off` 82/82; xem tay một cửa sổ thật (cùng nợ #116) | M |
+| **b8** | Ngẫu nhiên GPU ≥ 2.000 ca và kit đột biến | — | Mục 6.3, 6.4 | L |
+| **b9** | Commit 1: quy tắc 7.3 (cách đo tải, quy tắc kết luận) và parser kèm test. Sau đó mới đo. `RELEASE_NOTES` (dòng "MSAA chưa có"), kết quả vào mục 10 | test của parser cho ba kết luận ở 7.3 | Mục 7; kết luận ABBA theo 7.3 | M |
+
+`runtime/` hiện không nhập `graphics`. b7 chạy `check_boundaries.py` ngay khi `WindowConfig` dùng `Msaa`; nếu sinh vòng
+module thì đặt kiểu ở `geometry` hoặc `resource` rồi xuất lại từ `graphics`.
+
+**Phương án lùi.** b1, b2 vô hại khi dừng lại. Từ b3, `Off` là công tắc tắt toàn bộ. Nếu b5 gặp khó, có thể phát hành
+`X4` chỉ cho khung không viewport, không `R`; khi đó PM phải sửa chữ ADR.
+
+## 6. Kiểm chứng
+
+### 6.1 Golden: 0 tệp dự kiến đổi
+
+Mặc định `Off` nên 17 golden GPU và 8 golden CPU **không đổi tệp nào**. Cổng b6 chạy thêm ở `X4`, so với **cùng** tệp và
+cùng dung sai, đúng 21 ca: **17 golden GPU** và **4 ca `gradient_*`** (ảnh GPU đối chiếu golden CPU). Bốn ca `path_*`
+không thuộc cổng này: chưa có đường vẽ GPU nào để chạy ở `X4`, nên chúng thuộc WP-PATH, với tham chiếu theo mục 8.
+
+| Golden | Dung sai | 4x so 1x (đo, llvmpipe) | Lý do (suy ra từ mã) |
+|---|---:|---:|---|
+| `shapes_1x`, `shapes_1_25x`, `shapes_1_5x` | 3 | 0 | SDF trong shader, quad phủ dư |
+| `text_1x`, `text_1_5x`, `text_2x` | 3 | 0 | Lấy mẫu atlas, quad nguyên pixel |
+| `viewport_1x` | 3 | 0 | Blit nguyên pixel; lớp con như trên |
+| `emoji_1x`, `emoji_2x` | 3 | 0 | Atlas màu |
+| `rtl_arabic_{100,125,150,200}` | 3 | 0 | Như chữ |
+| `rtl_hebrew_{100,125,150,200}` | 3 | 0 | Như chữ |
+| `gradient_*` (4, CPU, so với ảnh GPU) | 3 | 0 ở ảnh GPU | Hàm theo `position.xy` |
+| `path_*` (4, CPU) | — | không có ảnh GPU | **Ngoài cổng b6**; thuộc WP-PATH |
+
+**Quy trình nếu có ảnh đổi:** dừng; nộp ảnh cũ, ảnh mới, ảnh hiệu, số pixel và lệch lớn nhất, lý do cho **từng** ảnh;
+**PM duyệt từng ảnh**; commit golden tách riêng. Không ai chạy `MACON_UPDATE_GOLDEN` trước khi được duyệt, và không nới
+dung sai thay cho duyệt.
+
+### 6.2 A/B khi 1 mẫu
+
+`rt1_ab` (82 ảnh) trên `main` và trên nhánh, cùng máy, so SHA-256: **82/82 phải giống**, chạy ở b2, b4, b5, b7 và cây
+cuối. Kèm so số pass, lô vẽ, `instance_bytes`, submit, `targets_created`, byte giữ. `X4` so với `Off` cùng cây: 82/82
+trên adapter đã đo; adapter khác báo số, trần 1/255.
+
+### 6.3 Ngẫu nhiên GPU và tham chiếu CPU
+
+≥ 2.000 ca, hạt giống cố định: hình, gradient, bóng, chữ, viewport (0–4, cỡ trùng và khác), clip lồng, scale, ngân sách
+(đủ, thiếu vừa, thiếu nhiều), cờ `R`. Mỗi ca vẽ `Off` và `X4`:
+
+- đủ ngân sách: lệch ≤ 1/255; trên adapter lọt, trừ hàng/cột kề trên-trái của clip (đếm và in số pixel bị trừ). Trần
+  này chỉ chốt sau khi b3 giải thích 8 pixel lệch 2/255;
+- hạ mẫu: giống từng byte `Off` (I-7), đúng bộ đếm;
+- không primitive nào bị bỏ thêm (I-6).
+
+Tham chiếu CPU cho **cạnh**: nửa mặt phẳng và tam giác, đếm mẫu trong 4 vị trí chuẩn (đơn vị 1/16 pixel: (6, 2),
+(14, 6), (2, 10), (10, 14)), trung bình tuyến tính, mã hoá sRGB; dung sai 1/255. Đặt ở `graphics/golden_cpu.rs`,
+b0 dùng, WP-PATH dùng lại. Vị trí lấy theo hiểu biết về Vulkan/D3D; b0 kiểm bằng cách dò từng mẫu.
+
+### 6.4 Đột biến (≥ 15; dự kiến 23)
+
+Kit `changes/WP-MSAA-mutations/run.py` theo kit RT1 (chạy trên home1, cây không có `.git`): vá trong bộ nhớ, khớp đúng
+một lần, khôi phục ở `finally`, nền phải `PASS`, nhóm tiến trình riêng có timeout. `KILLED` chỉ khi panic ở dòng
+`assert*!` của tệp oracle đã khai báo; lỗi validation của wgpu là `INFRA_ERROR`, không tính là bắt được.
+
+| # | Đột biến | Oracle phải đỏ |
+|---|---|---|
+| MS-1 | K7 nhận mọi số mẫu | test kế hoạch: `samples = 2` |
+| MS-2 | K10 miễn luôn target 1 mẫu | test kế hoạch: target tạm không ai đọc |
+| MS-3 | K13 bỏ kiểm `Discard` | test kế hoạch: `Store` trên attachment |
+| MS-4 | K13 bỏ kiểm resolve | test kế hoạch: attachment không resolve |
+| MS-5 | K13 bỏ kiểm đọc | test kế hoạch: attachment trong `reads` |
+| MS-6 | `TargetDesc::msaa` tính byte như 1 mẫu | 33.177.600 B ở 1080p |
+| MS-7 | Thứ tự cắt: viewport trước attachment | `idle_msaa_is_trimmed_before_viewports` |
+| MS-8 | Khoá pool bỏ `samples` | mô hình sổ: viewport nhận ô 4 mẫu |
+| MS-9 | `choose_samples` quên cỡ viewport | `hard_budget_is_never_exceeded_mid_frame` |
+| MS-10 | `choose_samples` đếm cỡ trùng M lần | hạ mẫu oan với M viewport cùng cỡ |
+| MS-11 | Attachment rảnh không được thả khi dựng hình | `idle_msaa_never_drops_a_primitive` (hình) |
+| MS-12 | `Admit::room()` cắt chữ trước khi thả | như trên (chuỗi chữ dài) |
+| MS-13 | Hạ mẫu không đếm | `effects_degraded` = 1 |
+| MS-14 | Đếm mỗi pass thay vì mỗi khung | `effects_degraded` = 1 với M viewport |
+| MS-15 | Hạ mẫu nhưng vẫn tạo attachment | `targets_created`, byte giữ |
+| MS-16 | `msaa: false` gửi bộ chọn đường | `x4_never_takes_the_partial_path` (năng lực P giả) |
+| MS-17 | `acquire` attachment sau `choose_path` (chưa pin) | `R` được cấp, tổng giữ vượt trần |
+| MS-18 | `Off` vẫn tạo pipeline 4x | `off_creates_only_single_sample_pipelines` |
+| MS-19 | Không hỗ trợ mà vẫn trả `true` | `unsupported_format_is_a_named_error` |
+| MS-20 | Staging từ chối trước khi thả attachment | `staging_releases_idle_msaa_before_refusing` |
+| MS-21 | Byte đích lấy hằng 4 B/px thay vì định dạng thật | `wide_format_attachment_respects_the_hard_budget` |
+| MS-22 | Nhánh N4 thả `R` (gọi `Admit::admit`) | `a_refused_attachment_keeps_the_scene_target` |
+| MS-23 | Nhánh N3 không thả `R` | `an_attachment_sheds_the_scene_only_when_that_is_enough` |
+
+Đột biến chỉ bị wgpu hoặc `debug_assert` bắt (vd. pipeline 1 mẫu trong pass 4 mẫu) ghi là khoảng trống, như M-13/M-19
+của RT1, không tính vào con số.
+
+### 6.5 Có `R` mà thiếu chỗ cho attachment (b5)
+
+Hai bộ vẽ offscreen có `with_retained_target(true)`, một `Off`, một `X4`, cùng danh sách vẽ, không viewport, không ô
+rảnh. Khung 1 ở ngân sách rộng để cả hai có `R`; thả attachment rảnh của `X4`; đặt ngân sách `B`; vẽ tiếp ba khung. Với
+`đủ = giữ + live + attachment` (chưa có `R`):
+
+| Test | `B` | Đòi ở **mỗi** khung trong ba khung |
+|---|---|---|
+| `a_refused_attachment_keeps_the_scene_target` | `đủ − 1`: thả `R` vẫn thiếu 1 byte | ảnh `X4` giống từng byte `Off`; `effects_degraded` của khung = 1; `R` vẫn giữ, số lần cấp `R` không tăng, nhật ký `admit` không có `Shed`; cùng đường vẽ với `Off` |
+| `an_attachment_sheds_the_scene_only_when_that_is_enough` | `đủ`: thả `R` thì vừa khít | 4 mẫu; `effects_degraded` = 0; `R` được thả trước khi tạo attachment và không được cấp lại; tổng giữ ≤ `B` |
+
+Đỏ trước: tới hết b4, khung có `R` luôn vẽ 1 mẫu mà không thử, nên ca đầu đỏ ở `effects_degraded` (0 thay vì 1), ca sau
+đỏ ở số mẫu. `B` lấy từ số thật của khung 1 và phải còn đủ cho `R` ở 1 mẫu (attachment 4x lớn hơn `R` bốn lần nên luôn
+đúng). Bộ ngẫu nhiên 6.3 lặp hai điều kiện này trên cảnh có viewport và ô rảnh.
+
+### 6.6 Adapter
+
+| Adapter | Chạy ở | Trong WP |
+|---|---|---|
+| llvmpipe LLVM 15.0.7 | home1 | mọi gate, ngẫu nhiên, đột biến; clip 4x theo nhánh "adapter lọt" (`msaa-scissor-leak`, 3.9) |
+| lavapipe của CI | job `gpu-linux` | b0 cho biết nhánh nào |
+| WARP | job `check` Windows | b0 (dòng `MEASURED` trong log của job); bằng chứng clip 4x đầu tiên nếu sạch. Lệch SDF do snap đỉnh D3D có từ trước, không gán cho MSAA |
+| RTX 5060 | tay | nợ #116 |
+| Web | chỉ biên dịch | nợ như toàn repo |
+
+## 7. Ngân sách và cách đo
+
+### 7.1 Bộ nhớ (tính; kiểm bằng khẳng định số byte ở b1)
+
+`byte = w × h × bpp × 4 mẫu`, `bpp` = số byte mỗi pixel của **định dạng thật** của đích.
+
+**Lỗi có sẵn (đọc mã).** Pool tạo texture bằng định dạng thật (`targets.rs:251`, `format: self.format`) nhưng sổ đếm
+hằng 4 B/px ở ba chỗ: `TargetFormat::Output` (`book.rs:52`), phép xin chỗ viewport (`draw.rs:970`), byte `R`
+(`retained/policy.rs:56`). Đích offscreen (`Rgba8UnormSrgb`) và surface sRGB đều 4 B/px nên hôm nay không lộ. Surface
+không có định dạng sRGB thì lấy định dạng đầu tiên (`surface.rs:81-87`), có thể là `Rgba16Float`, `Rgba16Unorm` hoặc
+`Rgba16Snorm` (`wgpu-hal-31.0.1/src/vulkan/conv.rs:168-179`): 8 B/px, sổ đếm thiếu một nửa, trần cứng vỡ. Byte của
+surface và staging đã tính đúng (`surface.rs:469`, `unpremultiply.rs:48`).
+
+**Chốt: tính theo định dạng thật, sửa ở b1, trước khi có attachment nào** (ADR 0015 QĐ-7: "Byte theo định dạng và số
+mẫu (QĐ-4), không 4 B/px cố định").
+
+- `bpp` đọc một lần lúc tạo bộ vẽ bằng `format.block_copy_size(None)`, cùng hàm mà surface và staging đang dùng; đưa vào
+  `TargetFormat::Output`. Ba chỗ trên, và attachment 4x, đều lấy byte từ `TargetDesc`; không còn hằng 4 nào cho đích.
+- Định dạng không có số byte (`None`) ⇒ `Renderer::new` trả `Err(Error::Surface(..))` nêu tên định dạng, **trước** khi
+  tạo texture nào; không lùi âm thầm về 4. Chín định dạng surface của backend Vulkan đều có số byte, nên đây là lưới an
+  toàn.
+- Không chọn cách từ chối mọi định dạng 8 B/px: cửa sổ đang chạy được ở `Off` sẽ hỏng, và viewport ở `Off` cũng cần sổ
+  đúng.
+
+**Ca sát trần, 8 B/px** (GPU, `src/gpu/`, `Gpu::new` nhận thẳng `Rgba16Float`; llvmpipe có 4x cho định dạng này, 2.4):
+
+| Bước | Test | Ngân sách GPU | Đòi | Đỏ trước vì |
+|---|---|---|---|---|
+| b1 | `output_bytes_follow_the_target_format` | — | 1920 × 1080, 4 mẫu: 66.355.200 B ở 8 B/px, 33.177.600 B ở 4 B/px | sổ chỉ biết 4 B/px |
+| b1 | `wide_format_viewport_respects_the_hard_budget` (`Off`) | phần giữ + instance + `8·w·h`, rồi bớt 1 byte | đủ: vẽ viewport; thiếu 1 byte: bỏ viewport, `viewports_skipped = 1` | `4·w·h` nên vẫn nhận |
+| b4 | `wide_format_attachment_respects_the_hard_budget` (`X4`) | phần giữ + instance + `32·w·h`, rồi bớt 1 byte | đủ: 4 mẫu, `effects_degraded = 0`; thiếu 1 byte: 1 mẫu, `effects_degraded = 1`; cả hai: tổng giữ ≤ trần | chưa có `choose_samples`; sau đó MS-21 giữ test này |
+
+Bảng dưới cho 4 B/px; 8 B/px thì nhân đôi (1440p: 112,5 MiB).
+
+| Cỡ | Attachment 4x | Đích 1 mẫu cùng cỡ |
+|---|---:|---:|
+| 1920 × 1080 | 33.177.600 B = **31,64 MiB** | 7,91 MiB |
+| 2560 × 1440 | 58.982.400 B = **56,25 MiB** | 14,06 MiB |
+| 3840 × 2160 | 132.710.400 B = 126,56 MiB | 31,64 MiB |
+| viewport 200 × 120 | 384.000 B = 0,37 MiB | 0,09 MiB |
+
+Hai số của ADR và `ENGINE-FX-PLAN.md` đúng cho cửa sổ. Tổng thật: `Σ 4·bpp·w·h` trên **mỗi cỡ khác nhau**. Một viewport
+lớn gần bằng cửa sổ, cỡ lệch vài pixel ⇒ gấp đôi. Hạn mức `GpuLayer` (QĐ-12): bảng 3.7. `Off`: +0 byte.
+
+### 7.2 Ngân sách
+
+| Đại lượng | `Off` | `X4` | Cách đo |
+|---|---|---|---|
+| Ảnh | 82/82 giống `main` | 0 tệp golden đổi | 6.1, 6.2 |
+| Số pass, submit | không đổi | không đổi | bộ đếm |
+| Byte | +0 | đúng công thức 7.1 | `ResourceStats`, `transient_peak_bytes` |
+| `targets_created` | không đổi | 0 mỗi khung khi giữ được, +1 mỗi cỡ khi không | `FrameStats` |
+| CPU `render` p50 | ≤ +2 % so với `main`, kết luận theo ba mức của 7.3; "chưa đủ dữ liệu" không phải là đạt | báo số, không có ngưỡng | ABBA, hai lượt |
+| GPU khung UI | không đổi | **≤ +0,1 ms trên RTX**: nợ #116, không tuyên bố đạt | `GpuTimings` trên RTX |
+
+llvmpipe chỉ cho tỉ số (2.4). Nó tô bằng CPU nên không suy ra ms RTX từ đó.
+
+### 7.3 ABBA: giữ ngưỡng, sửa cách đo tải
+
+Quy tắc đăng ký ở `changes/WP-RT1-perf` giữ nguyên: 24 vòng, A B B A xen A', `NOISE = 0.03`, `LOAD = 1.0`
+(`parse.py:44-45`). Vấn đề: "tải" là loadavg 1 phút lớn nhất của hai dòng `start`/`done`, đọc ngay sau lần chạy trước,
+nên gồm chính bench (4 luồng llvmpipe). Lượt RT1-b: 24/24 vòng bị loại, tải nhỏ nhất 2,69. Suy ra: ngay cả máy rảnh, quy
+tắc này cũng loại gần hết.
+
+**Đề xuất (Q-M10), đăng ký trước khi đo, không áp ngược cho số RT1-b:**
+
+```text
+tải_ngoài(vòng) = (Δbusy của /proc/stat − ΔCPU của cây tiến trình bench) / Δt      [đơn vị: lõi]
+```
+
+- `busy` = tổng trừ `idle` và `iowait`, chia `CLK_TCK`; CPU của bench = `utime + stime` của các tiến trình con đã chờ
+  xong (`times` của bash hoặc `RUSAGE_CHILDREN`), gồm cả luồng llvmpipe.
+- Ngưỡng **vẫn 1,0**, ngưỡng nhiễu **vẫn 3 %**. Chỉ đổi đại lượng cho đúng ý ban đầu: tải của người khác. loadavg thô
+  vẫn ghi vào log và báo cáo để so.
+- Kiểm thước đo trước khi dùng: bench một mình trên máy rảnh ⇒ gần 0; thêm một tiến trình bận 1 lõi ⇒ khoảng 1,0; thêm
+  hai ⇒ khoảng 2,0 và vòng bị loại. Không đạt thì không dùng.
+
+**Quy tắc kết luận, đăng ký cùng commit với cách đo tải, trước lượt đo đầu tiên.** Hai con số 3 % và 2 % làm hai việc
+khác nhau:
+
+| | So cái gì | Dùng để |
+|---|---|---|
+| **3 %** (`NOISE`) | hai lần chạy **cùng nhãn** trong **một** vòng: khoảng cách giữa hai lần chia cho lần nhỏ hơn (`noisy`, `parse.py`) | loại vòng nhiễm, theo từng số đo. Không nói gì về nhanh hay chậm |
+| **+2 %** (ngân sách) | **trung vị qua các vòng sạch** của chênh p50 mỗi vòng: `mean(A₁, A₂) / mean(B₁, B₂) − 1` | quyết A (nhánh, `Off`) có chậm hơn B (`main`) không |
+
+- Vòng sạch = không nhiễm 3 % và `tải_ngoài < 1,0`.
+- Số đo bị ràng buộc: p50 `render` của `overhead` ở bốn mức đo và của `viewports` ở M = 0, 4, 15 (bảy khoá `render:*`,
+  `vp:render:M*` của `parse.py`). p95 và `encode` chỉ báo số.
+- B = `main` ngay trước b1, SHA ghi lúc đăng ký. A = cây cuối, cấu hình `Off`.
+- **Hai lượt** độc lập, mỗi lượt 24 vòng, số lượt định trước. Chỉ lượt hỏng dữ liệu (`PARSE_ERROR`) được chạy lại; mọi
+  lượt đều được báo cáo.
+- Một lượt **đủ phân giải** cho một số đo khi có ≥ 8 vòng sạch ở cả A/B lẫn A/A', và IQR của A/A' trên các vòng sạch nằm
+  trọn trong ±2 %.
+
+Kết luận cho từng số đo, xét từ trên xuống:
+
+| Kết luận | Điều kiện | Merge |
+|---|---|---|
+| **KHÔNG ĐẠT** | cả hai lượt đủ phân giải và cả hai trung vị A/B > +2 %; hoặc cả hai lượt có ≥ 8 vòng sạch và trung vị A/B lớn hơn +2 % lẫn lớn hơn chênh lớn nhất của A/A' trong cùng lượt (hồi quy lớn, thấy được cả khi sàn nhiễu rộng) | dừng b9, tìm nguyên nhân, sửa rồi đo lại; không nới ngưỡng |
+| **ĐẠT** | cả hai lượt đủ phân giải và cả hai trung vị A/B ≤ +2 % | được |
+| **CHƯA ĐỦ DỮ LIỆU** | mọi trường hợp còn lại: ít hơn 8 vòng sạch, sàn A/A' rộng hơn ±2 %, hoặc hai lượt trái nhau | **không** ghi là "đạt". Merge chỉ bằng bằng chứng tất định dưới đây **và** PM duyệt rõ, như RT1-b; ghi nợ đo lại vào #116 |
+
+- Kết luận chung là mức xấu nhất trong bảy số đo: KHÔNG ĐẠT, rồi CHƯA ĐỦ DỮ LIỆU, rồi ĐẠT.
+- Bằng chứng tất định: A/B `Off` 82/82 giống từng byte, số pass, submit, `targets_created`, byte giữ, và mô tả pipeline
+  giống `main` (I-1).
+- Không lấy bảng chưa lọc thay cho bảng đã lọc.
+- b2–b8 merge theo cổng riêng của chúng (bằng chứng tất định); ABBA chỉ chạy ở b9, trên cây cuối.
+
+**home1 không phân giải 2 % khi bận.** Sàn A/A' của RT1-b, chưa lọc: `render` trung vị trong ±1,3 % nhưng IQR −4,2..+5,0
+%; `render` cảnh viewport IQR −12,9..+12,5 %. Nên CHƯA ĐỦ DỮ LIỆU là kết quả dễ gặp ở home1,
+và ABBA ở đó chủ yếu để phát hiện hồi quy lớn.
+
+## 8. WP-PATH cần gì từ đây (chỉ giao diện)
+
+- `create_*_pipeline(.., samples)` và `PerSamples`: thêm pipeline path là thêm một trường.
+- Số mẫu thuộc **pass** trong kế hoạch, không phải biến toàn cục. WP-PATH có thể cho `choose_samples` nhận cờ "lớp có
+  path" để khung và viewport không có path vẫn 1 mẫu: UI gần như không đổi ảnh (2.4) mà tiết kiệm toàn bộ 7.1. Khi đó
+  mới nên xét mặc định `X4` (Q-M3).
+- Tham chiếu CPU 4 mẫu (6.3). Cổng "≤3/255" của `ENGINE-FX-PLAN.md:134` không đạt được với tham chiếu 16 điểm (C-13).
+  Khuyến nghị: bật MSAA so với tham chiếu **cùng 4 vị trí**, ≤ 3/255; tắt MSAA có tham chiếu 1 mẫu riêng; golden 16 điểm
+  giữ làm chuẩn nhìn mắt, kèm thống kê lệch.
+- Chất lượng thật là 5 mức phủ, thấy được ở cạnh gần ngang/dọc. Nếu chủ dự án cần mịn hơn thì phải tính độ phủ trong
+  shader, không phải tăng số mẫu (8x ngoài Core).
+- Ràng buộc: không sample shading (3.6); clip của path vẫn là scissor nguyên pixel nên chịu C-12.
+
+## 9. Rủi ro, câu hỏi, chưa kiểm
+
+### 9.1 Rủi ro
+
+| # | Rủi ro | Giảm |
+|---|---|---|
+| R-1 | Scissor lọt cả trên WARP hoặc phần cứng | b0 trước mọi mã; điểm dừng 3.9 |
+| R-2 | home1 không làm bằng chứng clip 4x được | WARP ở CI, RTX; test lọt riêng để phát hiện nếu kiểu lọt đổi |
+| R-3 | `main` đổi các tệp ở bảng 2.1 trước khi b1 bắt đầu (#136 đã merge, không đổi `crates/`) | b1 kiểm lại bảng 2.1 |
+| R-4 | Tạo lại attachment mỗi khung (1440p Balanced có `R`; LowMemory) tốn CPU/driver | đếm bằng `targets_created`; đo RTX; Q-M4 |
+| R-5 | Bỏ primitive vì attachment rảnh | I-6, MS-11, MS-12, ngẫu nhiên có ngân sách thiếu |
+| R-6 | Khung quanh ngưỡng ngân sách nhấp nháy 4x/1x | UI không thấy (ảnh gần như giống); path sẽ thấy ⇒ WP-PATH xem lại độ trễ khi lên lại 4x |
+| R-7 | Người dùng bật `X4` cho UI, tốn bộ nhớ mà không được gì | mặc định `Off`, nói rõ trong `SDK.md` |
+
+### 9.2 Câu hỏi
+
+**Chủ dự án**
+
+- **Q-M1** Mặc định bật hay tắt? **Khuyến nghị: tắt.** UI hiện tại giống từng byte ở 82/82 ảnh, trong khi bật tốn
+  31,64–56,25 MiB mỗi cửa sổ (1080p–1440p).
+- **Q-M2** Chỉ tắt/4x, hay cho chọn 2/4/8? **Khuyến nghị: chỉ tắt/4x.** 2x và 8x ngoài WebGPU Core.
+- **Q-M3** Khi có WP-PATH, tự bật 4x riêng cho lớp có path rồi xét lại mặc định? **Khuyến nghị: có**, quyết ở kế hoạch
+  WP-PATH.
+
+**PM**
+
+- **Q-M4** Giữ attachment rảnh qua khung theo chính sách pool, hay thả mỗi khung? **Khuyến nghị: giữ**, `R` ưu tiên.
+- **Q-M5** Không hỗ trợ 4x: lỗi có tên hay lùi 1 mẫu? **Khuyến nghị: lỗi**, biến thể mới `Error::Unsupported`.
+- **Q-M6** Chấp nhận bằng chứng clip 4x từ WARP/RTX khi llvmpipe lọt? **Khuyến nghị: có**, sau b0; không nới dung sai.
+- **Q-M7** Merge trước khi có số RTX, như GRAD/SHADOW/RT1? **Khuyến nghị: có**, vì mặc định `Off`; nợ #116.
+- **Q-M8** Thêm `effects_degraded` ở đây thay vì chờ WP-BLUR? **Khuyến nghị: có**, QĐ-3 đòi nó cho MSAA.
+- **Q-M9** Tên `macon.viewport_pool`? **Khuyến nghị: giữ** tới WP-LAYER như RT1 Q-4.
+- **Q-M10** Đổi đại lượng tải của ABBA theo 7.3? **Khuyến nghị: có**, ngưỡng giữ nguyên.
+- **Q-M11** Công khai `WindowConfig::with_msaa` trong WP này? **Khuyến nghị: có** (b7).
+- **Q-M12** Sửa cổng ≤3/255 của WP-PATH theo mục 8? **Khuyến nghị: có**, gom cùng các đề xuất sửa chữ ADR (C-6, C-7).
+
+### 9.3 Chưa kiểm
+
+| Điều | Kiểm ở |
+|---|---|
+| Scissor 4 mẫu trên WARP, RTX, lavapipe của CI | b0; RTX: #116 |
+| Điều khoản đặc tả về scissor khi nhiều mẫu | b0 |
+| Resolve sRGB tuyến tính trên WARP, RTX, trình duyệt | b0; RTX: #116; web: nợ |
+| Vị trí 4 mẫu chuẩn trên từng adapter | b0 |
+| Golden và A/B ở 4x khi home1 không có tiến trình GPU khác | b6 |
+| Tám pixel lệch 2/255 ở ảnh bóng ngẫu nhiên; nguyên nhân các lệch 1/255 | b3 |
+| ms trên GPU thật; giá tạo lại 56,25 MiB mỗi khung | #116 |
+| `TRANSIENT_ATTACHMENT` có giảm bộ nhớ thật trên desktop không | #116; sổ không dựa vào nó |
+| Cửa sổ thật ở 4x, `PostMultiplied` thật | b7 + tay |
+| Surface thật chọn định dạng không sRGB hoặc 8 B/px | không có máy để thử; sổ và trần kiểm bằng `Gpu` dựng thẳng ở `Rgba16Float` (b1, b4) |
+| Web: chạy thật trong trình duyệt | nợ chung của repo |
+| Đường P với MSAA | E-D3b |
+| Vòng module khi `runtime/` nhập `Msaa` | b7 |
+| Cách đo tải 7.3 | b9, trước khi đo |
+
+### 9.4 Trả lời của PM (2026-12-16)
+
+Các câu của PM được trả lời theo khuyến nghị; các câu của chủ dự án (Q-M1 đến Q-M3) chờ chủ dự án, kế hoạch tiếp tục
+với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định chỉ là một hằng).
+
+- **Q-M4** Giữ attachment rảnh qua khung theo chính sách pool; `R` ưu tiên. **Q-M5** Không hỗ trợ 4x: lỗi có tên
+  (`Error::Unsupported`), không lùi âm thầm. **Q-M6** Chấp nhận bằng chứng clip 4x từ WARP hoặc RTX khi llvmpipe lọt,
+  chỉ sau b0; không nới dung sai; nếu WARP hoặc RTX cũng lọt thì dừng và báo PM.
+- **Q-M7** Merge trước khi có số RTX (mặc định `Off`, nợ #116), kèm bằng chứng tất định: A/B 1 mẫu byte-exact với `main`
+  và các bộ đếm. **Q-M8** Thêm `effects_degraded` ở WP này (QĐ-3 đòi). **Q-M9** Giữ tên `macon.viewport_pool` tới
+  WP-LAYER.
+- **Q-M10** Đổi đại lượng tải của ABBA theo 7.3 (ngưỡng +2 % giữ nguyên, không nới); sửa quy tắc phải được đăng ký và
+  commit TRƯỚC khi đo. Phép so với +2 % và cách xử lý khi không đủ phân giải: 7.3. **Q-M11** Công khai
+  `WindowConfig::with_msaa` ở b7. **Q-M12** Sửa cổng ≤3/255 của WP-PATH theo mục 8: gom với các đề xuất sửa chữ ADR chờ
+  chủ dự án duyệt (C-6, C-7); không tự sửa ADR.
+
+## 10. Lịch sử và kết quả
+
+- 2026-12-16: bản đầu. Đọc RT1-b ở `d9707f2`; số đo ở 2.4 lấy từ bản vá trên `4f120e9`.
+- 2026-12-16, fix1 (Codex vòng 1, "cần sửa", không có mục chặn). Năm mục đều đúng khi đối chiếu mã ở `5401a67`:
+  1. Byte theo định dạng thật, sửa ở b1 cho mọi đích; định dạng không có số byte bị từ chối bằng lỗi có tên; ca 8 B/px
+     sát trần (3.3, 3.5, I-5, 7.1, MS-21).
+  2. Tính trước rồi mới thả: `R` chỉ bị thả khi chắc chắn đủ chỗ; hạ mẫu thì giữ `R`; `acquire` đứng trước `choose_path`
+     (3.5, I-7, 6.5, MS-17, MS-22, MS-23).
+  3. Trạng thái bỏ qua đếm theo loại, kèm bằng chứng; ca cố ý đỏ chạy riêng bằng `#[ignore]` (3.9, mục 5).
+  4. Tách ngưỡng nhiễu 3 % khỏi ngân sách +2 %; ba kết luận, hai lượt; "chưa đủ dữ liệu" không phải là đạt (7.2, 7.3).
+  5. Cổng golden của b6 là 21 ca; `path_*` thuộc WP-PATH (6.1).
+- Kết quả b0–b9: chưa có.
