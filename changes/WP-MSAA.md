@@ -541,6 +541,20 @@ ABBA chỉ để phát hiện hồi quy lớn.
 | Vòng module khi `runtime/` nhập `Msaa` | b7 |
 | Cách đo tải 7.3 | b9, trước khi đo |
 
+### 9.4 Trả lời của PM (2026-12-16)
+
+Các câu của PM được trả lời theo khuyến nghị; các câu của chủ dự án (Q-M1 đến Q-M3) chờ chủ dự án, kế hoạch tiếp tục
+với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định chỉ là một hằng).
+
+- **Q-M4** Giữ attachment rảnh qua khung theo chính sách pool; `R` ưu tiên. **Q-M5** Không hỗ trợ 4x: lỗi có tên
+  (`Error::Unsupported`), không lùi âm thầm. **Q-M6** Chấp nhận bằng chứng clip 4x từ WARP hoặc RTX khi llvmpipe lọt, chỉ
+  sau b0; không nới dung sai; nếu WARP hoặc RTX cũng lọt thì dừng và báo PM.
+- **Q-M7** Merge trước khi có số RTX (mặc định `Off`, nợ #116), kèm bằng chứng tất định: A/B 1 mẫu byte-exact với `main`
+  và các bộ đếm. **Q-M8** Thêm `effects_degraded` ở WP này (QĐ-3 đòi). **Q-M9** Giữ tên `macon.viewport_pool` tới WP-LAYER.
+- **Q-M10** Đổi đại lượng tải của ABBA theo 7.3 (ngưỡng +2 % giữ nguyên, không nới); sửa quy tắc phải được đăng ký và
+  commit TRƯỚC khi đo. **Q-M11** Công khai `WindowConfig::with_msaa` ở b7. **Q-M12** Sửa cổng ≤3/255 của WP-PATH theo mục 8:
+  gom với các đề xuất sửa chữ ADR chờ chủ dự án duyệt (C-6, C-7); không tự sửa ADR.
+
 ## 10. Lịch sử và kết quả
 
 - 2026-12-16: bản đầu. Đọc RT1-b ở `d9707f2`; số đo ở 2.4 lấy từ bản vá trên `4f120e9`.
