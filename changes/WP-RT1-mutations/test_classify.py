@@ -1,0 +1,176 @@
+"""Self-test của kit đột biến RT1-a (run.py): không cargo, không GPU.
+
+Chạy từ gốc repo: python -m unittest discover -s changes/WP-RT1-mutations -p "test_*.py"
+
+Hai phần: cây giả (tệp Rust nhỏ dựng trong thư mục tạm, đầu ra cargo giả) cho từng nhánh của bộ phân loại; và mã
+THẬT của repo cho các điểm mà kit dựa vào: mỗi điểm vá khớp đúng một lần (kiểm trong bộ nhớ, không ghi tệp), mỗi
+oracle là một hàm `#[test]` có thật, và mọi oracle dự kiến đều nằm trong danh sách chạy ở lượt nền. Đổi mã mà quên
+kit thì test này đỏ.
+"""
+
+import os
+import re
+import tempfile
+import unittest
+
+import run
+
+ENG = run.ENG
+NAME = "gpu::targets::tests::random_pool_operations_match_the_model"
+REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+
+FAKE = {
+    f"{ENG}/src/gpu/targets/tests.rs": """\
+fn compare(at: &str, a: u64, b: u64) {
+    assert_eq!(a, b, "{at}: tập ô");
+}
+
+#[test]
+fn random_pool_operations_match_the_model() {
+    let got = book.acquire(desc).expect("cấp");
+    assert!(
+        held <= quota,
+        "P-1"
+    );
+    panic!("không phải assert"); // assert!(x)
+}
+""",
+    f"{ENG}/src/gpu/targets/book.rs": """\
+fn end_frame() {
+    debug_assert!(self.in_frame, "end_frame không có begin_frame (E-1)");
+    let x = self.slots[i].unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn unit() {
+        assert!(false);
+    }
+}
+""",
+}
+
+
+def failed_output(path, line, *message, name=NAME):
+    """Đầu ra cargo của một test `name` đỏ vì panic tại `path:line` với các dòng thông báo `message`."""
+    return "\n".join([
+        "   Compiling macon-engine v0.1.0-alpha.1",
+        "running 1 test",
+        f"thread '{name}' panicked at {path}:{line}:9:",
+        *message,
+        "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace",
+        f"test {name} ... FAILED",
+        "",
+        "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 864 filtered out",
+    ]) + "\n"
+
+
+def line_of(text, needle, nth=0):
+    """Số dòng (từ 1) của lần xuất hiện thứ `nth` của `needle` trong `text`."""
+    hits = [i + 1 for i, line in enumerate(text.split("\n")) if needle in line]
+    return hits[nth]
+
+
+class FakeTreeTest(unittest.TestCase):
+    """Từng nhánh của `classify` trên cây giả."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for path, text in FAKE.items():
+            full = os.path.join(folder.name, path)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+        cwd = os.getcwd()
+        os.chdir(folder.name)
+        self.addCleanup(os.chdir, cwd)
+
+    def verdict(self, path, needle, *message, nth=0, code=101):
+        line = line_of(FAKE[path], needle, nth)
+        return run.classify(failed_output(path, line, *message), code, False, NAME, True)
+
+    def test_assertion_of_a_test_helper_is_killed(self):
+        path = f"{ENG}/src/gpu/targets/tests.rs"
+        verdict, reason = self.verdict(path, "assert_eq!(a, b", "seed 3 bước 7: tập ô")
+        self.assertEqual(verdict, "KILLED", reason)
+
+    def test_multiline_assertion_is_killed_at_its_first_line(self):
+        path = f"{ENG}/src/gpu/targets/tests.rs"
+        verdict, reason = self.verdict(path, "assert!(", "P-1")
+        self.assertEqual(verdict, "KILLED", reason)
+
+    def test_debug_assert_of_the_engine_is_infra_error(self):
+        path = f"{ENG}/src/gpu/targets/book.rs"
+        verdict, reason = self.verdict(path, "debug_assert!(self.in_frame", "end_frame không có begin_frame")
+        self.assertEqual(verdict, "INFRA_ERROR", reason)
+        self.assertIn("outside test code", reason)
+        verdict, reason = self.verdict(path, "assert!(false)", "assertion failed: false")
+        self.assertEqual(verdict, "KILLED", reason)
+
+    def test_unwrap_expect_and_panic_are_infra_error(self):
+        verdict, _ = self.verdict(f"{ENG}/src/gpu/targets/book.rs", ".unwrap()", "called `Option::unwrap()`")
+        self.assertEqual(verdict, "INFRA_ERROR")
+        verdict, _ = self.verdict(f"{ENG}/src/gpu/targets/tests.rs", '.expect("cấp")', "cấp: lỗi")
+        self.assertEqual(verdict, "INFRA_ERROR")
+        verdict, _ = self.verdict(f"{ENG}/src/gpu/targets/tests.rs", 'panic!("không phải assert")', "x")
+        self.assertEqual(verdict, "INFRA_ERROR")
+
+    def test_panic_outside_the_engine_is_infra_error(self):
+        out = failed_output("/rustc/abc/library/core/src/slice/index.rs", 10, "index out of bounds")
+        self.assertEqual(run.classify(out, 101, False, NAME, True)[0], "INFRA_ERROR")
+
+    def test_other_outcomes(self):
+        ok = f"running 1 test\ntest {NAME} ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored\n"
+        self.assertEqual(run.classify(ok, 0, False, NAME, False)[0], "PASS")
+        self.assertEqual(run.classify(ok, 0, False, NAME, True)[0], "SURVIVED")
+        self.assertEqual(run.classify("running 1 test\nSKIPPED: x\n" + ok, 0, False, NAME, True)[0], "INFRA_ERROR")
+        self.assertEqual(run.classify("running 0 tests\n", 0, False, NAME, True)[0], "INFRA_ERROR")
+        self.assertEqual(run.classify("", -9, True, NAME, True)[0], "TIMEOUT")
+        self.assertEqual(run.classify("error[E0308]: mismatched types\n", 101, False, NAME, True)[0], "BUILD_ERROR")
+        path = f"{ENG}/src/gpu/targets/tests.rs"
+        verdict, _ = self.verdict(path, "assert_eq!(a, b", "x", code=134)
+        self.assertEqual(verdict, "INFRA_ERROR")
+
+
+class RealTreeTest(unittest.TestCase):
+    """Các điểm kit dựa vào có trong mã thật của repo."""
+
+    def setUp(self):
+        cwd = os.getcwd()
+        os.chdir(REPO)
+        self.addCleanup(os.chdir, cwd)
+
+    def test_every_patch_site_matches_exactly_once(self):
+        for mid, _, patches, _ in run.MUTANTS:
+            files = run.patched(mid, patches)
+            for path, (original, mutated) in files.items():
+                self.assertNotEqual(original, mutated, f"{mid}: {path}")
+                self.assertEqual(run.read(path), original, f"{mid}: patched() không được ghi tệp")
+
+    def test_every_oracle_is_a_real_test_and_runs_at_base(self):
+        sources = {
+            "gpu::plan::tests::": run.read(f"{ENG}/src/gpu/plan/tests.rs"),
+            "gpu::targets::tests::": run.read(f"{ENG}/src/gpu/targets/tests.rs"),
+        }
+        for mid, _, _, oracles in run.MUTANTS:
+            self.assertTrue(oracles, mid)
+            for oracle in oracles:
+                self.assertIn(oracle, run.ALL_ORACLES, f"{mid}: {oracle[1]} không chạy ở lượt nền")
+        for binary, name in run.ALL_ORACLES:
+            self.assertEqual(binary, "lib")
+            prefix = next(p for p in sources if name.startswith(p))
+            fn = name[len(prefix):]
+            self.assertRegex(sources[prefix], r"#\[test\]\n(?:#\[[^\n]*\]\n)*fn " + re.escape(fn) + r"\(\)",
+                             name)
+
+    def test_mutant_ids_are_unique_and_cover_the_rt1a_ids_of_the_plan(self):
+        ids = [m[0] for m in run.MUTANTS]
+        self.assertEqual(len(ids), len(set(ids)))
+        for n in list(range(1, 10)) + [21, 22, 23, 25, 26]:
+            self.assertIn(f"M-{n}", ids)
+
+
+if __name__ == "__main__":
+    unittest.main()
