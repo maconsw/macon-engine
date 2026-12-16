@@ -448,6 +448,11 @@ impl Gpu {
 
     /// Gắn pool target và `R` (cache `GpuLayer` của engine) vào sổ cái `ledger`. `R` đang giữ bị bỏ
     /// trước (byte của nó ở sổ cũ).
+    ///
+    /// Lỗi (chỉ `CacheError::DuplicateName`: `ledger` đã có `macon.viewport_pool` hay `macon.scene_target` của
+    /// một chủ khác còn sống; API công khai không gây được, vì `register_cache` từ chối tên `macon.`): `R` đã bị
+    /// bỏ (byte trả về sổ cũ), pool và `R` rời MỌI sổ, như trước lần gắn đầu (không cache nào ở hai sổ khác
+    /// nhau). Gọi lại với một sổ hợp lệ thì gắn bình thường (Codex rt1b-r1).
     pub(crate) fn attach_memory(&mut self, ledger: &MemoryLedger) -> Result<(), CacheError> {
         // `R` là ô của pool (WP-RT1 3.9): bỏ nó qua máy trạng thái TRƯỚC khi pool đổi sổ, để byte của nó trả
         // về sổ cũ của chính nó. Thứ tự đăng ký vào sổ mới giữ như trước (pool rồi `R`).
@@ -455,8 +460,15 @@ impl Gpu {
             targets: &mut self.targets,
             pins: &FramePins::EMPTY,
         });
-        self.targets.attach(ledger)?;
-        self.retained.attach(ledger)
+        let attached = self
+            .targets
+            .attach(ledger)
+            .and_then(|()| self.retained.attach(ledger));
+        if attached.is_err() {
+            self.targets.detach();
+            self.retained.detach();
+        }
+        attached
     }
 
     /// `R` cùng pool và pin của khung đang vẽ (ngoài khung: không pin), cho thao tác có thể thả `R`.

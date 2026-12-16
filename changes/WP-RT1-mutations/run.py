@@ -49,7 +49,8 @@ of `R`, `scene_release_pending`, the idle policy, the three `FrameStats` fields,
 the two fallbacks of a rejected plan). M-13 and M-19 are not in the kit (`changes/WP-RT1-mutations.md` gives the
 reason: M-13 also names the golden `viewport_golden_1x`, a release-only case this kit does not run; M-19 is the E-1
 `debug_assert`, which this kit classifies as INFRA_ERROR by design since KILLED needs an assertion of test code). K2
-itself is M-1. fix1: M-62 and M-63 cover the idle deadline checked after every event (Codex rt1b-r2main A).
+itself is M-1. fix1: M-62 and M-63 cover the idle deadline checked after every event (Codex rt1b-r2main A), M-64
+the failed ledger change (Codex rt1b-r1).
 """
 import os
 import re
@@ -142,6 +143,7 @@ G_SKIP_ROOT = ("lib", PLT + "a_rejected_root_pass_falls_back_to_direct")
 G_ONCE = ("lib", SPT + "scene_target_is_a_pool_slot_counted_once")
 G_PINNED = ("lib", SPT + "scene_target_is_pinned_while_the_frame_uses_it")
 G_PENDING = ("lib", SPT + "a_pinned_scene_release_waits_for_the_frame_end")
+G_ATTACH = ("lib", SPT + "a_failed_ledger_change_leaves_every_ledger_and_can_be_retried")
 G_LEDGER = ("lib", RTT + "retained_target_bytes_are_exact_in_the_ledger")
 G_TABLE = ("lib", IDT + "table_c_on_the_gpu_matches_the_model")
 G_T_IDLE = ("lib", IDT + "an_idle_target_older_than_t_idle_is_released_at_the_next_frame")
@@ -156,7 +158,7 @@ ALL_ORACLES = [P_RBW, P_RWS, P_LOAD, P_SURF, P_RESOLVE, P_ATTACH, P_COPY, P_SAMP
                T_RANDOM, T_LIFE, P_TWO, P_PARTIAL, P_IDS, T_PINNED, T_HUGE, T_SAT,
                G_SUBMITS, G_PROFILER, G_LEGACY, G_GROUPS, G_T2, G_DEFERRED, G_SKIP_VIEWPORT, G_SKIP_ROOT, G_ONCE,
                G_PINNED, G_PENDING, G_LEDGER, G_TABLE, G_T_IDLE, G_FIELDS, G_DEBT, H_IDLE,
-               T_DEADLINE, H_EVENT]
+               T_DEADLINE, H_EVENT, G_ATTACH]
 
 # (id, description, [(file, old, new)], predicted oracles)
 MUTANTS = [
@@ -498,6 +500,11 @@ MUTANTS = [
         "        self.report();\n"
         "        FrameEnd { debt }")],
      [T_DEADLINE, T_RANDOM, H_EVENT]),
+    # fix1 (Codex rt1b-r1 C): đổi sổ lỗi sau khi đã bỏ R thì pool và R rời mọi sổ.
+    ("M-64", "attach_memory lỗi để R ở sổ cũ, pool không sổ (hành vi trước fix1)", [(CONTEXT,
+        "        if attached.is_err() {",
+        "        if false {")],
+     [G_ATTACH]),
 ]
 
 VERDICTS = ["PASS", "KILLED", "SURVIVED", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR"]

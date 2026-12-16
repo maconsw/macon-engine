@@ -146,6 +146,14 @@ impl Retained {
         self.link()
     }
 
+    /// Rời mọi sổ (sau khi `Gpu::attach_memory` lỗi): hủy đăng ký `macon.scene_target`, bỏ sổ, như trước lần
+    /// `attach` đầu. `R` phải đã bị bỏ ([`Retained::leave_ledger`]).
+    pub(crate) fn detach(&mut self) {
+        debug_assert_eq!(self.bytes(), 0, "R còn giữ khi rời sổ");
+        self.memory = None;
+        self.ledger = None;
+    }
+
     /// Byte `R` đang giữ và hạn mức của nó trong sổ, cho nợ hạn mức (3.8). Chưa gắn sổ: hạn mức `u64::MAX`
     /// (không nợ, RA-9).
     pub(crate) fn held_and_quota(&self) -> (u64, u64) {

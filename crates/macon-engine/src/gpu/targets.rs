@@ -83,8 +83,7 @@ impl TargetPool {
             self.book.persistent(TargetOwner::Scene).is_none(),
             "R còn trong pool khi đổi sổ"
         );
-        self.book.detach();
-        self.sync();
+        self.detach();
         let link = CacheLink::register(
             ledger,
             CacheDesc::new(VIEWPORT_POOL_NAME, CacheKind::GpuLayer),
@@ -92,6 +91,13 @@ impl TargetPool {
         self.book.attach(link);
         self.sync();
         Ok(())
+    }
+
+    /// Rời sổ đang gắn (ngoài khung): mọi ô bị thả, hủy đăng ký `macon.viewport_pool`. Sau đó pool không gắn sổ
+    /// nào (như trước lần `attach` đầu) cho tới `attach` kế tiếp.
+    pub(crate) fn detach(&mut self) {
+        self.book.detach();
+        self.sync();
     }
 
     /// Mở khung (`Gpu::draw_frame`); `end_frame` đóng nó đúng một lần (E-1).

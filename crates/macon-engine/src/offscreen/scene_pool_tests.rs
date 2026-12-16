@@ -125,3 +125,70 @@ fn a_pinned_scene_release_waits_for_the_frame_end() {
     assert_eq!(during, SCENE_BYTES, "R bị pin không được thả giữa khung");
     assert_eq!(after, 0, "end_frame thả R sau khi nhả pin");
 }
+
+/// Cache của engine (`macon.*`) trong `ledger`: `(tên, byte giữ)`, theo tên.
+fn engine_caches(ledger: &MemoryLedger) -> Vec<(&'static str, u64)> {
+    let mut rows: Vec<_> = ledger
+        .memory_stats()
+        .caches
+        .iter()
+        .filter(|cache| cache.name.starts_with("macon."))
+        .map(|cache| (cache.name, cache.held))
+        .collect();
+    rows.sort_unstable();
+    rows
+}
+
+/// Codex rt1b-r1 (fix1 C): `Gpu::attach_memory` bỏ `R` TRƯỚC bước có thể lỗi. Lỗi (sổ mới đã có cache engine
+/// cùng tên của chủ khác: chỉ dựng được trong crate) ở bước gắn pool hoặc gắn `R` thì `R` Vắng, byte của nó đã trả
+/// về sổ cũ, và pool lẫn `R` rời MỌI sổ (không cache nào ở lại sổ cũ, không cache nào của bộ vẽ ở sổ mới). Vẽ vẫn
+/// chạy; gọi lại với sổ hợp lệ thì gắn bình thường và byte `R` vào sổ mới.
+#[test]
+fn a_failed_ledger_change_leaves_every_ledger_and_can_be_retried() {
+    let _watchdog = crate::gpu::test_watchdog();
+    for blocked in ["macon.viewport_pool", crate::gpu::SCENE_TARGET_NAME] {
+        let Some(mut r) = renderer(true) else {
+            return;
+        };
+        let old = MemoryLedger::new();
+        r.attach_memory(&old).expect("gắn sổ cũ");
+        let list = scene(2);
+        render(&mut r, &list);
+        render(&mut r, &list);
+        assert_eq!(r.resource_stats().scene_target_bytes, SCENE_BYTES);
+        let new = MemoryLedger::new();
+        let blocker = crate::memory::CacheLink::register(
+            &new,
+            crate::memory::CacheDesc::new(blocked, crate::memory::CacheKind::GpuLayer),
+        )
+        .expect("cache chặn");
+        let failed = r.attach_memory(&new);
+        println!(
+            "MEASURED rt1 fix1 attach_error blocked={blocked} result={failed:?} old={:?} new={:?} scene={:?}",
+            engine_caches(&old),
+            engine_caches(&new),
+            r.gpu.retained.state()
+        );
+        assert!(matches!(failed, Err(Error::Budget(_))), "{blocked}");
+        assert_eq!(engine_caches(&old), [], "{blocked}: sổ cũ");
+        assert_eq!(engine_caches(&new), [(blocked, 0)], "{blocked}: sổ mới");
+        assert_eq!(
+            r.gpu.retained.state(),
+            crate::profile::SceneTargetState::Absent
+        );
+        assert_eq!(r.resource_stats().scene_target_bytes, 0);
+        render(&mut r, &list);
+        drop(blocker);
+        r.attach_memory(&new).expect("gọi lại");
+        render(&mut r, &list);
+        render(&mut r, &list);
+        let rows = engine_caches(&new);
+        assert_eq!(
+            rows.iter().map(|row| row.0).collect::<Vec<_>>(),
+            [crate::gpu::SCENE_TARGET_NAME, "macon.viewport_pool"],
+            "{blocked}: gọi lại"
+        );
+        assert_eq!(rows[0].1, SCENE_BYTES, "{blocked}: byte R ở sổ mới");
+        assert_eq!(engine_caches(&old), [], "{blocked}: sổ cũ sau khi gọi lại");
+    }
+}
