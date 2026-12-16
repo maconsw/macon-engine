@@ -1,4 +1,4 @@
-"""Self-test của kit đột biến RT1-a (run.py): không cargo, không GPU.
+"""Self-test của kit đột biến WP-RT1 (run.py, RT1-a và RT1-b): không cargo, không GPU.
 
 Chạy từ gốc repo: python -m unittest discover -s changes/WP-RT1-mutations -p "test_*.py"
 
@@ -126,12 +126,33 @@ class FakeTreeTest(unittest.TestCase):
         self.assertEqual(verdict, "INFRA_ERROR", reason)
         self.assertIn("outside test code", reason)
 
-    def test_only_the_two_oracle_test_files_are_test_code(self):
+    def test_only_the_oracle_test_files_are_test_code(self):
         self.assertTrue(run.in_test_code(f"{ENG}/src/gpu/plan/tests.rs", 1))
         self.assertTrue(run.in_test_code(f"{ENG}/src/gpu/targets/tests.rs", 1))
+        # RT1-b: module test của offscreen ở tệp riêng và tệp test tích hợp headless.
+        self.assertTrue(run.in_test_code(f"{ENG}/src/offscreen/submit_tests.rs", 1))
+        self.assertTrue(run.in_test_code(f"{ENG}/src/offscreen/stats_tests.rs", 1))
+        self.assertTrue(run.in_test_code(f"{ENG}/tests/headless.rs", 1))
         for other in [f"{ENG}/src/gpu/targets/book.rs", f"{ENG}/src/gpu/viewport_tests.rs",
-                      f"{ENG}/tests/offscreen/main.rs", f"{ENG}/src/text/tests.rs"]:
+                      f"{ENG}/tests/offscreen/main.rs", f"{ENG}/src/text/tests.rs",
+                      f"{ENG}/src/gpu/context.rs", f"{ENG}/src/gpu/draw.rs", f"{ENG}/src/offscreen.rs",
+                      f"{ENG}/src/headless.rs", f"{ENG}/tests/common/mod.rs",
+                      f"{ENG}/src/offscreen/shadow_tests.rs"]:
             self.assertFalse(run.in_test_code(other, 1), other)
+
+    def test_every_test_file_is_a_source_of_oracles(self):
+        self.assertEqual(sorted(run.TEST_FILES), sorted(set(run.ORACLE_SOURCES.values())))
+
+    def test_gpu_oracles_run_with_require_gpu(self):
+        # Không có adapter thì test GPU in SKIPPED và qua; kit đặt MACON_REQUIRE_GPU=1 cho mọi lần chạy oracle.
+        script = "import os, sys; print('running 1 test'); sys.exit(0 if os.environ.get('MACON_REQUIRE_GPU') == '1' else 3)"
+        out, code, timed_out = run.run_command([sys.executable, "-c", script], 30)
+        self.assertEqual((code, timed_out), (0, False), out)
+
+    def test_integration_oracles_use_their_test_binary(self):
+        self.assertEqual(run.test_cmd(run.H_IDLE)[:7],
+                         ["cargo", "test", "-p", "macon-engine", "--locked", "--test", "headless"])
+        self.assertIn("--lib", run.test_cmd(run.G_SUBMITS))
 
     def test_unwrap_expect_and_panic_are_infra_error(self):
         verdict, _ = self.verdict(f"{ENG}/src/gpu/targets/book.rs", ".unwrap()", "called `Option::unwrap()`")
@@ -224,26 +245,45 @@ class RealTreeTest(unittest.TestCase):
                 self.assertEqual(run.read(path), original, f"{mid}: patched() không được ghi tệp")
 
     def test_every_oracle_is_a_real_test_and_runs_at_base(self):
-        sources = {
-            "gpu::plan::tests::": run.read(f"{ENG}/src/gpu/plan/tests.rs"),
-            "gpu::targets::tests::": run.read(f"{ENG}/src/gpu/targets/tests.rs"),
-        }
         for mid, _, _, oracles in run.MUTANTS:
             self.assertTrue(oracles, mid)
             for oracle in oracles:
                 self.assertIn(oracle, run.ALL_ORACLES, f"{mid}: {oracle[1]} không chạy ở lượt nền")
+        self.assertEqual(len(run.ALL_ORACLES), len(set(run.ALL_ORACLES)))
         for binary, name in run.ALL_ORACLES:
-            self.assertEqual(binary, "lib")
-            prefix = next(p for p in sources if name.startswith(p))
+            self.assertIn(binary, ("lib", "headless"), name)
+            # Tiền tố dài nhất khớp: mỗi oracle thuộc đúng một tệp test của kit.
+            prefix = max((p for b, p in run.ORACLE_SOURCES if b == binary and name.startswith(p)), key=len)
             fn = name[len(prefix):]
-            self.assertRegex(sources[prefix], r"#\[test\]\n(?:#\[[^\n]*\]\n)*fn " + re.escape(fn) + r"\(\)",
-                             name)
+            self.assertNotIn("::", fn, name)
+            source = run.read(run.ORACLE_SOURCES[(binary, prefix)])
+            self.assertRegex(source, r"#\[test\]\n(?:#\[[^\n]*\]\n)*fn " + re.escape(fn) + r"\(\)", name)
 
-    def test_mutant_ids_are_unique_and_cover_the_rt1a_ids_of_the_plan(self):
+    def test_mutant_ids_are_unique_and_cover_the_ids_of_the_plan(self):
         ids = [m[0] for m in run.MUTANTS]
         self.assertEqual(len(ids), len(set(ids)))
         for n in list(range(1, 10)) + [21, 22, 23, 25, 26]:
             self.assertIn(f"M-{n}", ids)
+        # RT1-b (b8): mọi id RT1-b của 7.4 trừ M-13 và M-19 (chỉ `debug_assert` của engine bắt, xem run.py), và
+        # ít nhất 12 đột biến mới.
+        rt1b = [10, 11, 12, 14, 15, 16, 17, 18, 20, 24]
+        for n in rt1b:
+            self.assertIn(f"M-{n}", ids)
+        self.assertNotIn("M-13", ids)
+        self.assertNotIn("M-19", ids)
+        new = [i for i in ids if int(i[2:]) in rt1b or int(i[2:]) >= 51]
+        self.assertGreaterEqual(len(new), 12)
+
+    def test_rt1b_mutants_use_only_rt1b_oracles(self):
+        # Đột biến RT1-b chỉ được dự đoán bằng oracle GPU (tệp test của RT1-b), để KILLED là khẳng định của test đó.
+        rt1b_files = set(run.TEST_FILES[2:])
+        for mid, _, _, oracles in run.MUTANTS:
+            n = int(mid[2:])
+            if n in (10, 11, 12, 14, 15, 16, 17, 18, 20, 24) or n >= 51:
+                for oracle in oracles:
+                    prefix = max((p for b, p in run.ORACLE_SOURCES if b == oracle[0] and oracle[1].startswith(p)),
+                                 key=len)
+                    self.assertIn(run.ORACLE_SOURCES[(oracle[0], prefix)], rt1b_files, f"{mid}: {oracle[1]}")
 
 
 if __name__ == "__main__":
