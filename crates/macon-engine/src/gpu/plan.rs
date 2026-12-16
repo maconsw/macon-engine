@@ -1,0 +1,554 @@
+//! Kế hoạch khung (ADR 0015 QĐ-7, WP-RT1 3.1 và 3.3): danh sách pass dựng trên CPU, kiểm trước khi encode
+//! (luật K1–K11), khoảng sống và đỉnh byte của target tạm, và máy trạng thái một lần thử (bảng 4.3).
+//!
+//! Thuần CPU: không `wgpu`, không đọc đồng hồ. Target tạm là ô của sổ pool (`targets::book`), được khai vào kế
+//! hoạch kèm mô tả và chỉ số ô; phép kiểm đọc sổ qua `PoolState` (K11).
+
+use super::clip::PixelRect;
+use super::targets::book::{
+    FramePins, PoolSlot, PoolState, TargetDesc, TargetFormat, TargetKind, TargetOwner, TargetUsage,
+};
+
+#[cfg(test)]
+mod tests;
+
+/// Chỉ số target tạm trong kế hoạch (thứ tự khai).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct TargetId(pub(crate) u16);
+
+impl TargetId {
+    fn index(self) -> usize {
+        usize::from(self.0)
+    }
+}
+
+/// Target mà một pass ghi, đọc hay resolve vào.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TargetRef {
+    /// Đích của khung (bề mặt cửa sổ hoặc texture offscreen). Không bao giờ được đọc (K5).
+    Surface,
+    Transient(TargetId),
+    Persistent(TargetOwner),
+}
+
+/// Thao tác nạp của pass. Màu xoá premultiplied tuyến tính (QĐ-8).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Load {
+    Clear([f64; 4]),
+    Load,
+}
+
+/// Thao tác lưu của pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Store {
+    Store,
+    Discard,
+}
+
+/// Chỉ số lớp đã dựng của khung (`Vec<BuiltLayer>` ở RT1-b): lớp chính hoặc một viewport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LayerIndex(pub(crate) u32);
+
+/// Việc của pass. WP sau thêm `Downsample`, `Blur`, `Composite` (C-8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PassWork {
+    /// Vẽ một lớp đã dựng vào `target` (render pass).
+    Draw(LayerIndex),
+    /// Chép vùng `rect` của `src` lên `target` (không phải render pass; `load`/`store` không dùng).
+    Copy { src: TargetRef, rect: PixelRect },
+}
+
+/// Nhóm timestamp của pass (QĐ-12, 3.7). WP sau thêm `Blur`, `Composite`, ...
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PassGroup {
+    Scene,
+    Viewport,
+}
+
+/// Một pass của kế hoạch.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PassDesc {
+    pub(crate) target: TargetRef,
+    pub(crate) load: Load,
+    pub(crate) store: Store,
+    pub(crate) resolve_to: Option<TargetRef>,
+    pub(crate) region: PixelRect,
+    /// Target lấy mẫu qua bind group (K9). Pass không đọc gì: `Vec::new()`, không cấp phát (C-6).
+    pub(crate) reads: Vec<TargetRef>,
+    pub(crate) work: PassWork,
+    pub(crate) group: PassGroup,
+}
+
+impl PassDesc {
+    /// Mọi target pass đọc: `reads` và nguồn chép.
+    fn sources(&self) -> impl Iterator<Item = TargetRef> + '_ {
+        let copy = match self.work {
+            PassWork::Copy { src, .. } => Some(src),
+            PassWork::Draw(_) => None,
+        };
+        self.reads.iter().copied().chain(copy)
+    }
+
+    /// Mọi target pass dùng: đích, đích resolve, nguồn.
+    fn refs(&self) -> impl Iterator<Item = TargetRef> + '_ {
+        std::iter::once(self.target)
+            .chain(self.resolve_to)
+            .chain(self.sources())
+    }
+}
+
+/// Target tạm đã khai: mô tả, loại (thống kê) và ô của sổ pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TransientDecl {
+    pub(crate) desc: TargetDesc,
+    pub(crate) kind: TargetKind,
+    pub(crate) slot: PoolSlot,
+}
+
+/// Đường của lớp chính (3.3): D vẽ thẳng lên đích; F vẽ `R` rồi chép; P vẽ lại vùng hỏng của `R` rồi chép;
+/// C chỉ chép `R`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlanPath {
+    Direct,
+    Full,
+    Partial(PixelRect),
+    Cached,
+}
+
+/// Môi trường của phép kiểm: mô tả của đích, `R` có nội dung hợp lệ không (máy trạng thái báo Hợp lệ), sổ
+/// pool và pin của khung.
+pub(crate) struct PlanEnv<'a> {
+    pub(crate) surface: TargetDesc,
+    pub(crate) scene_valid: bool,
+    pub(crate) pool: &'a dyn PoolState,
+    pub(crate) pins: &'a FramePins,
+}
+
+/// Luật bị vi phạm (bảng 3.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlanErrorKind {
+    /// K1: target tạm chưa khai.
+    UnknownTarget,
+    /// K2: đọc target chưa có nội dung.
+    ReadBeforeWrite,
+    /// K3: pass đọc chính target nó ghi.
+    ReadWriteSame,
+    /// K4: `Load` khi target chưa có nội dung.
+    LoadWithoutContent,
+    /// K5: đọc `Surface`.
+    SurfaceRead,
+    /// K6: resolve sai (số mẫu, cỡ, định dạng, usage, hoặc trên pass chép).
+    ResolveMismatch,
+    /// K7: đích của pass `Draw` không hợp pipeline (usage, định dạng, số mẫu).
+    AttachmentMismatch,
+    /// K8: pass chép sai usage, định dạng, số mẫu hay vùng.
+    CopyMismatch,
+    /// K9: target lấy mẫu thiếu `SAMPLED`.
+    NotSampled,
+    /// K10: target tạm khai mà không được ghi hoặc không được đọc.
+    UnusedTransient,
+    /// K11: ô chết, không `InUse`, không bị pin, sai mô tả, hoặc chủ bền không có ô.
+    DeadTarget,
+}
+
+/// Lỗi đầu tiên của kế hoạch: luật và pass (`None` cho K10, luật trên toàn kế hoạch).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PlanError {
+    pub(crate) kind: PlanErrorKind,
+    pub(crate) pass: Option<usize>,
+}
+
+/// Khoảng sống của target tạm (`[dùng đầu, dùng cuối]` theo chỉ số pass) và đỉnh byte của chúng.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Lifetimes {
+    spans: Vec<(usize, usize)>,
+    peak_bytes: u64,
+}
+
+impl Lifetimes {
+    /// Khoảng sống của target `id`.
+    pub(crate) fn span(&self, id: TargetId) -> Option<(usize, usize)> {
+        self.spans.get(id.index()).copied()
+    }
+
+    /// `transient_peak_bytes`: max theo chỉ số pass của tổng byte target tạm đang sống.
+    pub(crate) fn peak_bytes(&self) -> u64 {
+        self.peak_bytes
+    }
+}
+
+/// Kế hoạch của một lần thử vẽ.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct FramePlan {
+    passes: Vec<PassDesc>,
+    transients: Vec<TransientDecl>,
+}
+
+impl FramePlan {
+    /// Kế hoạch rỗng.
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Khai target tạm ở ô `slot` của sổ pool.
+    pub(crate) fn declare(
+        &mut self,
+        desc: TargetDesc,
+        kind: TargetKind,
+        slot: PoolSlot,
+    ) -> TargetId {
+        let id = TargetId(u16::try_from(self.transients.len()).unwrap_or(u16::MAX));
+        self.transients.push(TransientDecl { desc, kind, slot });
+        id
+    }
+
+    /// Thêm pass vào cuối.
+    pub(crate) fn push(&mut self, pass: PassDesc) {
+        self.passes.push(pass);
+    }
+
+    /// Các pass theo thứ tự encode.
+    pub(crate) fn passes(&self) -> &[PassDesc] {
+        &self.passes
+    }
+
+    /// Các target tạm đã khai.
+    pub(crate) fn transients(&self) -> &[TransientDecl] {
+        &self.transients
+    }
+
+    /// Khai target của một viewport và thêm pass vẽ nó (xoá bằng nền `clear`, lưu); trả tham chiếu để lớp cha
+    /// đưa vào `reads`. Pass con phải đứng trước pass cha (thứ tự hậu tố, 3.3).
+    pub(crate) fn viewport(
+        &mut self,
+        desc: TargetDesc,
+        slot: PoolSlot,
+        layer: LayerIndex,
+        clear: [f64; 4],
+    ) -> TargetRef {
+        let id = self.declare(desc, TargetKind::Viewport, slot);
+        self.push(PassDesc {
+            target: TargetRef::Transient(id),
+            load: Load::Clear(clear),
+            store: Store::Store,
+            resolve_to: None,
+            region: PixelRect::full(desc.size),
+            reads: Vec::new(),
+            work: PassWork::Draw(layer),
+            group: PassGroup::Viewport,
+        });
+        TargetRef::Transient(id)
+    }
+
+    /// Thêm pass của lớp chính theo `path` (bảng 3.3): pass `Draw` cuối (đích `Surface` ở D, `R` ở F/P), rồi
+    /// `Copy` của `R` lên đích ở F/P/C. `reads`: target viewport lớp chính lấy mẫu. `surface_size`: cỡ đích
+    /// (cũng là cỡ `R`), vùng chép là cả đích.
+    pub(crate) fn root(
+        &mut self,
+        path: PlanPath,
+        layer: LayerIndex,
+        clear: [f64; 4],
+        reads: Vec<TargetRef>,
+        surface_size: (u32, u32),
+    ) {
+        let full = PixelRect::full(surface_size);
+        let scene = TargetRef::Persistent(TargetOwner::Scene);
+        let draw = |target, load, region, reads| PassDesc {
+            target,
+            load,
+            store: Store::Store,
+            resolve_to: None,
+            region,
+            reads,
+            work: PassWork::Draw(layer),
+            group: PassGroup::Scene,
+        };
+        match path {
+            PlanPath::Direct => {
+                self.push(draw(TargetRef::Surface, Load::Clear(clear), full, reads));
+                return;
+            }
+            PlanPath::Full => self.push(draw(scene, Load::Clear(clear), full, reads)),
+            PlanPath::Partial(region) => self.push(draw(scene, Load::Load, region, reads)),
+            PlanPath::Cached => {}
+        }
+        self.push(PassDesc {
+            target: TargetRef::Surface,
+            load: Load::Load,
+            store: Store::Store,
+            resolve_to: None,
+            region: full,
+            reads: Vec::new(),
+            work: PassWork::Copy {
+                src: scene,
+                rect: full,
+            },
+            group: PassGroup::Scene,
+        });
+    }
+
+    /// Kiểm K1–K11 theo thứ tự pass; trong một pass theo thứ tự K1, K11, K5, K3, K2, K4, K6, K7, K8, K9; K10
+    /// sau pass cuối. Trả lỗi đầu tiên, hoặc khoảng sống khi hợp lệ.
+    pub(crate) fn validate(&self, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError> {
+        let n = self.transients.len();
+        // Nội dung hiện có của từng target: tạm, `R`, đích.
+        let mut content = Content {
+            transients: vec![false; n],
+            scene: env.scene_valid,
+            surface: false,
+        };
+        let mut written = vec![false; n];
+        let mut read = vec![false; n];
+        let mut first = vec![usize::MAX; n];
+        let mut last = vec![0; n];
+        for (i, pass) in self.passes.iter().enumerate() {
+            let fail = |kind| {
+                Err(PlanError {
+                    kind,
+                    pass: Some(i),
+                })
+            };
+            // K1
+            if pass
+                .refs()
+                .any(|r| matches!(r, TargetRef::Transient(id) if id.index() >= n))
+            {
+                return fail(PlanErrorKind::UnknownTarget);
+            }
+            // K11
+            if pass.refs().any(|r| !self.live(r, env)) {
+                return fail(PlanErrorKind::DeadTarget);
+            }
+            // K5
+            if pass.sources().any(|r| r == TargetRef::Surface) {
+                return fail(PlanErrorKind::SurfaceRead);
+            }
+            // K3
+            if pass
+                .sources()
+                .any(|r| r == pass.target || Some(r) == pass.resolve_to)
+            {
+                return fail(PlanErrorKind::ReadWriteSame);
+            }
+            // K2
+            if pass.sources().any(|r| !content.has(r)) {
+                return fail(PlanErrorKind::ReadBeforeWrite);
+            }
+            let is_draw = matches!(pass.work, PassWork::Draw(_));
+            // K4
+            if is_draw && pass.load == Load::Load && !content.has(pass.target) {
+                return fail(PlanErrorKind::LoadWithoutContent);
+            }
+            let Some(target) = self.desc(pass.target, env) else {
+                return fail(PlanErrorKind::DeadTarget);
+            };
+            // K6
+            if let Some(resolve) = pass.resolve_to {
+                let ok = is_draw
+                    && self.desc(resolve, env).is_some_and(|r| {
+                        target.samples > 1
+                            && r.samples == 1
+                            && r.size == target.size
+                            && r.format == target.format
+                            && r.usage.contains(TargetUsage::ATTACHMENT)
+                    });
+                if !ok {
+                    return fail(PlanErrorKind::ResolveMismatch);
+                }
+            }
+            // K7
+            if is_draw
+                && !(target.usage.contains(TargetUsage::ATTACHMENT)
+                    && target.format == TargetFormat::Output
+                    && target.samples == 1)
+            {
+                return fail(PlanErrorKind::AttachmentMismatch);
+            }
+            // K8
+            if let PassWork::Copy { src, rect } = pass.work {
+                let ok = self.desc(src, env).is_some_and(|s| {
+                    s.usage.contains(TargetUsage::COPY_SRC)
+                        && target.usage.contains(TargetUsage::COPY_DST)
+                        && s.format == target.format
+                        && s.samples == 1
+                        && target.samples == 1
+                        && inside(rect, s.size)
+                        && inside(rect, target.size)
+                });
+                if !ok {
+                    return fail(PlanErrorKind::CopyMismatch);
+                }
+            }
+            // K9
+            if pass.reads.iter().any(|&r| {
+                !self
+                    .desc(r, env)
+                    .is_some_and(|d| d.usage.contains(TargetUsage::SAMPLED))
+            }) {
+                return fail(PlanErrorKind::NotSampled);
+            }
+            // Pass hợp lệ: ghi nhận đọc, ghi, khoảng sống.
+            for r in pass.sources() {
+                if let TargetRef::Transient(id) = r {
+                    read[id.index()] = true;
+                }
+            }
+            let stored = !is_draw || pass.store == Store::Store;
+            content.set(pass.target, stored);
+            if let Some(resolve) = pass.resolve_to {
+                content.set(resolve, true);
+            }
+            for r in [Some(pass.target), pass.resolve_to].into_iter().flatten() {
+                if let TargetRef::Transient(id) = r
+                    && content.has(r)
+                {
+                    written[id.index()] = true;
+                }
+            }
+            for r in pass.refs() {
+                if let TargetRef::Transient(id) = r {
+                    let id = id.index();
+                    if first[id] == usize::MAX {
+                        first[id] = i;
+                    }
+                    last[id] = i;
+                }
+            }
+        }
+        // K10
+        if (0..n).any(|id| !written[id] || !read[id]) {
+            return Err(PlanError {
+                kind: PlanErrorKind::UnusedTransient,
+                pass: None,
+            });
+        }
+        // Đỉnh: cộng byte ở pass dùng đầu, trừ sau pass dùng cuối.
+        let mut starts = vec![0u64; self.passes.len()];
+        let mut ends = vec![0u64; self.passes.len()];
+        for (id, decl) in self.transients.iter().enumerate() {
+            starts[first[id]] = starts[first[id]].saturating_add(decl.desc.bytes());
+            ends[last[id]] = ends[last[id]].saturating_add(decl.desc.bytes());
+        }
+        let (mut live, mut peak) = (0u64, 0u64);
+        for (start, end) in starts.iter().zip(&ends) {
+            live = live.saturating_add(*start);
+            peak = peak.max(live);
+            live = live.saturating_sub(*end);
+        }
+        Ok(Lifetimes {
+            spans: first.into_iter().zip(last).collect(),
+            peak_bytes: peak,
+        })
+    }
+
+    /// K11 cho một tham chiếu.
+    fn live(&self, r: TargetRef, env: &PlanEnv<'_>) -> bool {
+        match r {
+            TargetRef::Surface => true,
+            TargetRef::Transient(id) => self.transients.get(id.index()).is_some_and(|decl| {
+                env.pool.lent(decl.slot) == Some(decl.desc) && env.pins.contains(decl.slot)
+            }),
+            TargetRef::Persistent(owner) => env.pool.persistent_desc(owner).is_some(),
+        }
+    }
+
+    fn desc(&self, r: TargetRef, env: &PlanEnv<'_>) -> Option<TargetDesc> {
+        match r {
+            TargetRef::Surface => Some(env.surface),
+            TargetRef::Transient(id) => self.transients.get(id.index()).map(|decl| decl.desc),
+            TargetRef::Persistent(owner) => env.pool.persistent_desc(owner),
+        }
+    }
+}
+
+/// `rect` không rỗng và nằm trong đích cỡ `size`.
+fn inside(rect: PixelRect, size: (u32, u32)) -> bool {
+    rect.intersect(PixelRect::full(size)) == Some(rect)
+}
+
+/// Nội dung hiện có của từng target trong lúc duyệt kế hoạch.
+struct Content {
+    transients: Vec<bool>,
+    scene: bool,
+    surface: bool,
+}
+
+impl Content {
+    fn has(&self, r: TargetRef) -> bool {
+        match r {
+            TargetRef::Surface => self.surface,
+            TargetRef::Transient(id) => self.transients.get(id.index()).copied().unwrap_or(false),
+            TargetRef::Persistent(TargetOwner::Scene) => self.scene,
+        }
+    }
+
+    fn set(&mut self, r: TargetRef, valid: bool) {
+        match r {
+            TargetRef::Surface => self.surface = valid,
+            TargetRef::Transient(id) => {
+                if let Some(slot) = self.transients.get_mut(id.index()) {
+                    *slot = valid;
+                }
+            }
+            TargetRef::Persistent(TargetOwner::Scene) => self.scene = valid,
+        }
+    }
+}
+
+/// Trạng thái một lần thử vẽ (bảng 4.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlanPhase {
+    Building,
+    Sealed,
+    /// `validate` lỗi (bản phát hành): bỏ nhóm lỗi rồi kiểm lại đúng một lần.
+    Rejected,
+    Encoded,
+    Submitted,
+    Discarded,
+    Retired,
+}
+
+/// Sự kiện của một lần thử vẽ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlanStep {
+    /// `declare`, `push`, cấp ô, bỏ viewport.
+    Edit,
+    Validate {
+        ok: bool,
+    },
+    /// Bỏ nhóm lỗi (C-9) và kiểm lại; còn lỗi thì khung đi D không viewport. Cả hai thành `Sealed`.
+    Revalidate,
+    Encode,
+    /// `Gpu::submit_frame`.
+    Submit,
+    /// `Gpu::discard_frame` (vẽ lại vì atlas đầy).
+    Discard,
+    /// `targets.end_frame`, nhả pin, trả nợ.
+    EndFrame,
+}
+
+/// Sự kiện cấm ở trạng thái hiện tại (bản debug: `debug_assert` ở người gọi).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Forbidden {
+    pub(crate) phase: PlanPhase,
+    pub(crate) step: PlanStep,
+}
+
+impl PlanPhase {
+    /// Trạng thái sau `step`, hoặc `Forbidden` (trạng thái không đổi).
+    pub(crate) fn step(self, step: PlanStep) -> Result<Self, Forbidden> {
+        use PlanPhase as P;
+        use PlanStep as S;
+        match (self, step) {
+            (P::Building, S::Edit) => Ok(P::Building),
+            (P::Building, S::Validate { ok: true }) => Ok(P::Sealed),
+            (P::Building, S::Validate { ok: false }) => Ok(P::Rejected),
+            (P::Rejected, S::Revalidate) => Ok(P::Sealed),
+            (P::Sealed, S::Encode) => Ok(P::Encoded),
+            (P::Encoded, S::Submit) => Ok(P::Submitted),
+            (P::Encoded, S::Discard) => Ok(P::Discarded),
+            (P::Submitted | P::Discarded, S::EndFrame) => Ok(P::Retired),
+            _ => Err(Forbidden { phase: self, step }),
+        }
+    }
+}

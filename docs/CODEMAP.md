@@ -220,6 +220,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/gpu/mod.rs`: (gốc module, mô tả ở trên)
   - `src/gpu/paint.rs`: Buffer paint của gradient (WP-GRAD): mã hoá gradient của hình chữ nhật thành mảng `u32` mà fragment shader `paint_rect.wgsl` đọc (storage buffer chỉ đọc), dedupe trong một lớp, trần stop của khung và lý do lùi.
   - `src/gpu/pipeline.rs`: Pipeline render dùng chung: hình chữ nhật (màu đặc, và gradient với pipeline riêng), bóng giải tích (pipeline riêng) và quad có texture (atlas glyph, viewport).
+  - `src/gpu/plan.rs`: Kế hoạch khung (ADR 0015 QĐ-7, WP-RT1 3.1 và 3.3): danh sách pass dựng trên CPU, kiểm trước khi encode (luật K1–K11), khoảng sống và đỉnh byte của target tạm, và máy trạng thái một lần thử (bảng 4.3).
+  - `src/gpu/plan/tests.rs` (test-only): (test đơn vị)
   - `src/gpu/recovery.rs`: Phục hồi khi không lấy được khung từ bề mặt, và giới hạn vẽ lại (bề mặt, atlas glyph).
   - `src/gpu/retained.rs`: Render target bền vững `R` của một bộ vẽ (ADR 0017 QĐ-9, QĐ-9.1, QĐ-9.2; ADR 0015 QĐ-9; WP E-D3a).
   - `src/gpu/retained/policy.rs`: Máy trạng thái của render target bền vững `R` và bộ chọn đường vẽ (ADR 0017 QĐ-9.1, QĐ-9.2; E-D3).
@@ -239,8 +241,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/gpu/unpremultiply.rs`: Đầu ra cho bề mặt `PostMultiplied` (ADR 0015 QĐ-8, "Surface — alpha mode"): trình ghép tự nhân alpha nên bề mặt phải chứa alpha THẲNG, còn mọi pipeline ghi premultiplied tuyến tính. Khung được vẽ vào một đích trung gian cỡ bề mặt, cùng định dạng (pipeline dựng cho định dạng đó), rồi pass cuối (`unpremultiply.wgsl`) chia RGB cho alpha trong không gian tuyến tính khi chép lên bề mặt. Chỉ bề mặt `PostMultiplied` dùng module này; mode khác vẽ thẳng lên bề mặt như trước.
   - `src/gpu/viewport.rs`: Texture của viewport nhúng: vẽ nội dung vào texture riêng, ghép lên khung như một quad 1:1.
 - API (mục `pub` cấp tệp gốc `src/gpu/mod.rs`):
-  - mod: `damage_tests` L29 (test-only)
-  - `pub use`: `AdmitItem` L54, `Fault` L90 (test-only), `FaultPoint` L90 (test-only), `Gpu` L59, `MAX_FRAME_RETRIES` L74 (test-only), `MAX_PENDING_UPLOAD_BYTES` L90 (test-only), `MUTATION` L77 (test-only), `Mutation` L77 (test-only), `PaintFallback` L71 (test-only), `RETRY_AFTER_FRAMES` L77 (test-only), `Renderer` L87, `SCENE_TARGET_NAME` L81 (test-only), `admit_log` L56 (test-only), `admit_probe` L58 (test-only), `arm_fault` L90 (test-only), `checked_target_size` L88, `drawn_outcome` L62, `lock_gpu` L67, `offscreen_result` L62, `presented_attempt_outcome` L65 (test-only), `recovery_after` L74 (test-only), `retained_mutated` L77 (test-only), `scene_drop_log` L81 (test-only), `scene_select_log` L81 (test-only), `set_destroy_hook` L69 (test-only), `set_lock_hook` L69 (test-only), `set_reserve_first` L82 (test-only), `set_test_blit_tint` L61 (test-only), `shadow_model` L86 (test-only), `surface_attempt_outcome` L65 (test-only), `surface_failure_outcome` L65 (test-only), `test_gpu` L69 (test-only), `test_watchdog` L69 (test-only)
+  - mod: `damage_tests` L30 (test-only)
+  - `pub use`: `AdmitItem` L58, `Fault` L94 (test-only), `FaultPoint` L94 (test-only), `Gpu` L63, `MAX_FRAME_RETRIES` L78 (test-only), `MAX_PENDING_UPLOAD_BYTES` L94 (test-only), `MUTATION` L81 (test-only), `Mutation` L81 (test-only), `PaintFallback` L75 (test-only), `RETRY_AFTER_FRAMES` L81 (test-only), `Renderer` L91, `SCENE_TARGET_NAME` L85 (test-only), `admit_log` L60 (test-only), `admit_probe` L62 (test-only), `arm_fault` L94 (test-only), `checked_target_size` L92, `drawn_outcome` L66, `lock_gpu` L71, `offscreen_result` L66, `presented_attempt_outcome` L69 (test-only), `recovery_after` L78 (test-only), `retained_mutated` L81 (test-only), `scene_drop_log` L85 (test-only), `scene_select_log` L85 (test-only), `set_destroy_hook` L73 (test-only), `set_lock_hook` L73 (test-only), `set_reserve_first` L86 (test-only), `set_test_blit_tint` L65 (test-only), `shadow_model` L90 (test-only), `surface_attempt_outcome` L69 (test-only), `surface_failure_outcome` L69 (test-only), `test_gpu` L73 (test-only), `test_watchdog` L73 (test-only)
 - Phương thức (`impl Type`):
   - `Admit` (`src/gpu/admit.rs:84`): `new` L86, `absent` L92, `room` L114, `admit` L121
   - `BatchPlan` (`src/gpu/batch.rs:48`): `push` L49
@@ -253,6 +255,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `EncodedPaint` (`src/gpu/paint.rs:107`): `stop_count` L109, `bytes` L114, `flags` L119
   - `PaintLayer` (`src/gpu/paint.rs:233`): `find` L235, `push` L243, `len` L261
   - `PaintState` (`src/gpu/paint.rs:278`): `new` L279, `supported` L292, `byte_cap` L297, `begin_frame` L302, `record_fallback` L307, `fallbacks` L312, `ensure_pipeline` L317, `pipeline` L324
+  - `Lifetimes` (`src/gpu/plan.rs:168`): `span` L170, `peak_bytes` L175
+  - `FramePlan` (`src/gpu/plan.rs:187`): `new` L189, `declare` L194, `push` L206, `passes` L211, `transients` L216, `viewport` L222, `root` L246, `validate` L292
+  - `PlanPhase` (`src/gpu/plan.rs:537`): `step` L539
   - `Retained` (`src/gpu/retained.rs:52`): `new` L53, `set_enabled` L67, `enabled` L91, `state` L96, `bytes` L102, `counters` L106, `attach` L112, `over_quota` L120, `event` L131, `fit_to_quota` L141, `frame_events` L158, `begin_frame` L183, `select` L196, `record` L226, `settle_pending` L232, `end_attempt` L246, `view` L257, `copy_to` L262, `ledger_held` L315 (test-only), `has_texture` L321 (test-only)
   - `FrameDamage` (`src/gpu/retained/policy.rs:100`): `full` L102, `fraction` L123
   - `Decision` (`src/gpu/retained/policy.rs:151`): `direct` L153, `writes_scene` L170
@@ -285,7 +290,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:772`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 199
+- Test đơn vị trong module (`#[test]`): 222
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
