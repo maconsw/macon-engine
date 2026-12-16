@@ -1118,3 +1118,144 @@ chưa tách nhiễu máy khỏi chi phí mới.
 Đột biến, lượt `rt1a-fix1-mut-1216` trên cây `2c25abf`: lượt nền 43 oracle `PASS`; 38 đột biến (thêm M-43–M-50), 75
 lần chạy oracle dự kiến, cả 75 `KILLED` (33 ở `plan/tests.rs`, 42 ở `targets/tests.rs`); 0 loại khác; `KIT_STATUS=0`,
 `REMOTE_EXIT=0`. Bảng đầy đủ: `changes/WP-RT1-mutations.md` (thay bảng của 10.4).
+
+## 11. Kết quả RT1-b phần 1 (b1, b2)
+
+Nhánh `feat/wp-rt1-b` tách từ `3ec7ca5` (`main` sau PR #135). Phần 1 dừng sau b2; b3 trở đi chưa làm. Mọi lệnh cargo
+chạy trên home1 (`llvmpipe (LLVM 15.0.7, 256 bits)`, bản debug, `MACON_REQUIRE_GPU=1`), tuần tự.
+
+### 11.1 Commit
+
+| Commit | Nội dung |
+|---|---|
+| `19920f1` Count frame submits | `Gpu::submit_frame` (chỗ duy nhất gọi `queue.submit` cho lệnh của khung) và `FrameWork::submits` (nội bộ, Q-1); `frame_timer.rs`: `finish_recording`/`encode_resolve`/`after_submit`; `unpremultiply.rs`: `resolve` chỉ ghi vào encoder; test quét nguồn `queue_submit_lives_only_in_submit_frame_and_wait_idle`; test GPU `src/offscreen/submit_tests.rs` ghi số "Hôm nay" (3.6) |
+| `6204f64` Draw viewports through the frame plan | `gpu/targets.rs` (`TargetPool` = `PoolBook<CacheLink>` với `IdlePolicy::LEGACY` + texture/view/bind group + pipeline ghép, thay `gpu/viewport.rs` đã xoá); `draw.rs` dựng hai pha (viewport con dựng, không encode), `FramePlan` + `validate` trước encode, đường lùi của bản phát hành, mọi pass vào một encoder, kế toán instance 3.5; nguồn thời gian của host qua `render_attempt`/`fit_memory`/`draw_frame` (3.2); `Gpu::frame_pins`; test `src/offscreen/plan_tests.rs`; test A/B `tests/offscreen/rt1_ab.rs` (`#[ignore]`); neo M-23 của kit RT1-a; CODEMAP |
+| (commit này) Record RT1-b part 1 results | mục 11 |
+
+### 11.2 Gate
+
+Lệnh gate của 10.2 (không lọc). Lượt b2 chạy thêm `python3 -m unittest discover -s changes/WP-RT1-mutations -p
+"test_*.py"` và các test đo `#[ignore]` `rt1_` (A/B, `rt1_baseline`).
+
+| Commit | Lượt | `cargo test --workspace` qua / đỏ / bỏ qua | `lib` qua / bỏ qua | Dòng `SKIPPED` | `REMOTE_EXIT` |
+|---|---|---|---|---:|---:|
+| `19920f1` | `rt1b-b1-gate-1216` | 1.284 / 0 / 28 | 937 / 13 | 0 | 0 |
+| `6204f64` | `rt1b-b2-gate2-1216` | 1.288 / 0 / 29 | 941 / 13 | 0 | 0 |
+
+Mọi lượt: fmt, clippy, doc, `Ranh giới kiến trúc: OK`, `tools` 282 test OK, `CODEMAP: khớp mã`, `check_user_docs:
+OK`, wasm32 biên dịch xong; lượt b2 thêm unittest kit (15 test OK). Dòng `check_user_docs: 1 vi phạm` giữa log là đầu ra fixture của unittest `tools`, không
+phải lỗi. Bỏ qua thêm một ở b2 là `rt1_ab_images` (`#[ignore]`).
+
+### 11.3 Test đỏ trước khi viết mã
+
+b1, lượt `rt1b-b1-red-1216` (cây b1 có test, chưa có mã): quét nguồn thấy `queue.submit` ở `draw.rs::submit_layer`,
+`frame_timer.rs::submit`, `unpremultiply.rs::resolve`, `offscreen.rs::read_back` (ngoài `wait_idle`); test GPU đọc
+`submits = 0` (bộ đếm chưa có). 5 đỏ, `REMOTE_EXIT=101`.
+
+b2, lượt `rt1b-b2-red-1216` (cây có test b2 và hai móc rỗng: tham số `now` của `render_attempt` chưa dùng, trường
+`Gpu::plan_fault`/`plan_fallbacks` chưa đọc): 7 đỏ đúng lý do, 1 xanh, `REMOTE_EXIT=101`.
+
+| Test | Đỏ ở b1 vì | Thay đổi hành vi nó giữ |
+|---|---|---|
+| `submit_tests::offscreen_submits_by_viewport_count_and_level` | `m=1 level=Off`: 3 ≠ 2 | một encoder, một submit mỗi `draw_frame`; `passes = 1 + M` |
+| `submit_tests::offscreen_submits_with_the_scene_target` | `m=2`: 4 ≠ 2 | chép `R` là pass `Copy` trong cùng encoder |
+| `submit_tests::offscreen_submits_when_the_atlas_fills` | 5 ≠ 3 | vẽ lại: mỗi `draw_frame` một submit |
+| `plan_tests::viewport_instances_stay_counted_until_the_frame_is_submitted` | `rects_dropped` 0 ≠ 3 | 3.5 (phép tính ở 11.6) |
+| `plan_tests::a_rejected_viewport_pass_is_skipped_and_counted` | lỗi tiêm không được lấy | `validate` trước encode, bỏ nhóm viewport, `viewports_skipped` |
+| `plan_tests::a_rejected_root_pass_falls_back_to_direct` | đường `RetainedFull` ≠ `Direct` | lỗi ở lớp chính ⇒ D, `R` Cũ |
+| `plan_tests::the_pool_reads_the_host_clock_only_while_it_holds_targets` | 0 lần đọc ≠ 1 | nguồn thời gian của host vào pool, P-11 |
+| `submit_tests::offscreen_submits_with_the_legacy_timer` | (xanh: số không đổi, giữ làm chốt) | timer cũ: `1 + M` submit vẽ tới b3 (11.7, điểm 3) |
+
+Khẳng định của `submit_tests` (test của chính b1, ghi số "Hôm nay") đổi ở b2 theo thiết kế: phần vẽ `draws · (1 + M)`
+thành `draws`; ca timer cũ giữ `1 + M + 1`. Không khẳng định nào khác bị sửa. Đổi ở test khác chỉ là chữ ký: thêm `now`
+vào lời gọi `render_attempt` (`submit_tests`) và `fit_memory(Instant::now)` (`retained_tests.rs:366`, `:1570`,
+`offscreen.rs` test khoá GPU).
+
+### 11.4 Số submit đo (offscreen, `timestamp_query=true`)
+
+| `M` | b1 (hôm nay) `Off`/`Counters` | b1 `GpuTimings` | b2 `Off`/`Counters` | b2 `GpuTimings` | `passes` (b1 = b2) |
+|---:|---:|---:|---:|---:|---:|
+| 0 | 2 | 3 | 2 | 3 | 1 |
+| 1 | 3 | 4 | 2 | 3 | 2 |
+| 15 | 17 | 18 | 2 | 3 | 16 |
+| 16 | 18 | 19 | 2 | 3 | 17 |
+| 20 | 22 | 23 | 2 | 3 | 21 |
+
+b2: 1 submit vẽ + 1 chép ảnh về (+1 resolve timestamp ở `GpuTimings`); hai submit sau gộp vào encoder của khung ở b3
+(cổng `submits = 1`). Có `R` (F): b1 `M = 0` ⇒ 2, `M = 2` ⇒ 4; b2 ⇒ 2 và 2 (khung đầu và khung lặp). Atlas đầy
+(vẽ lại, `M = 1`): b1 5, b2 3. Timer cũ bật: `M = 0` ⇒ 2, `M = 15` ⇒ 17 ở cả b1 và b2.
+
+### 11.5 Bảng (c), `passes`, A/B
+
+Test đo `rt1_baseline` (API công khai, không sửa) trên `6204f64`:
+
+| Kịch bản | p = 1 | p = 2 | p = 3 | p = 5 | p = 60 | vắng 1 | vắng 2 | vắng 3 |
+|---|---|---|---|---|---|---|---|---|
+| `viewport_textures_created` 2.3 (c) đo hôm nay | 1 | 60 | 60 | 60 | 60 | 30 | 20 | 15 |
+| `viewport_textures_created` b2 | 1 | 60 | 60 | 60 | 60 | 30 | 20 | 15 |
+
+Bảng 2.3 (a) đo lại trên b2: `passes` 1, 2, 3, 5, 9, 16, 17, 21 và `batches` 1, 3, 5, 9, 17, 31, 33, 41 với `M` = 0, 1,
+2, 4, 8, 15, 16, 20, `viewport_textures = M`: giống hệt. (b): F, `passes` 1 (`M = 0`) và 3 (`M = 2`),
+`scene_target_bytes = 102400`: giống hệt. Mô hình pool và kế hoạch (`gpu::targets::tests`, `gpu::plan::tests`) xanh
+trong `lib`.
+
+A/B: test `rt1_ab_images` (`tests/offscreen/rt1_ab.rs`, chỉ API công khai) ghi byte RGBA của 58 ca vào
+`target/tmp/rt1-ab`, rồi `sha256sum`. A = `3ec7ca5` (`git archive` ra thư mục ngoài repo) + đúng tệp test này, lượt
+`rt1b-ab-a-1216`. B = `6204f64`, lượt `rt1b-b2-gate2-1216` (cùng kết quả ở lượt `rt1b-b2-gate-1216` trên cây trước khi commit). Ca: `shapes`, `viewport`, `viewport_transparent` (nền viewport trong
+suốt), `profile` (có chữ), `text`, `paint` (gradient tuyến tính, toả tròn, bóng ngoài, bóng trong, lặp lại trong
+viewport), `mixed` (viewport có chữ, viewport lồng, viewport cỡ 0, viewport tràn đích), mỗi ca ở scale 1; 1,25; 1,5;
+2; `viewports_m{0,1,15,16,20}` ở 1; 1,5; 2; atlas tràn (`flood_first`: lỗi `glyph atlas too small`, ghi chuỗi lỗi;
+`flood_then_profile`); bộ vẽ có `R`: `retained_m{0,2,20}` ở 1 và 1,5, khung đầu và khung lặp, `retained_mixed_1x`.
+**Kết quả: 58/58 tệp, 58/58 SHA-256 giống nhau** (`diff` hai danh sách rỗng).
+
+### 11.6 Test ngân sách đổi kết quả
+
+**Không có.** Toàn bộ `tests/budget.rs`, `budget_final.rs`, `budget_peak.rs`, `budget_slots.rs`, `budget_total.rs`,
+`hardening_repro.rs`, `hardening_repro2.rs`, `qa_p5_budget.rs` và test ngân sách trong `lib` xanh ở b2 mà không sửa
+khẳng định nào. Hành vi mới của 3.5 chỉ thấy ở test mới `viewport_instances_stay_counted_until_the_frame_is_submitted`:
+đích 64×32 (CPU giữ sẵn 8.192 B), hạn CPU 8.192 + 448, hai viewport mỗi cái 4 hình (64 B/hình). Hôm nay lúc dựng V2
+phần sống = blit của V1 + chỗ dành blit của V2 = 128 B, 4 hình vừa (128 + 256 ≤ 448). b2: thêm 256 B của V1 chưa submit
+⇒ 384 B, chỉ 1 hình vừa (384 + 64 ≤ 448), 3 hình bị bỏ (`rects_dropped = over_budget = 3`, lỗi `Budget`).
+
+### 11.7 Lệch kế hoạch và điều quan sát (cần PM xem)
+
+1. **3.5 `pending_instance += con.used() + blit`.** Cài `+= con.used()`. Blit 64 B của viewport được ghi vào lớp cha ngay
+   sau khi dựng con (`draw.rs`, nhánh `Primitive::Viewport`), nên đã nằm trong `build.used()` của cha; cộng thêm `blit`
+   là đếm 64 B hai lần mỗi viewport. Đề xuất sửa câu 3.5 thành `+= con.used()`.
+2. **`IdlePolicy::LEGACY` của sổ không trùng `ViewportPool` cũ khi hạn mức thiếu** (suy ra từ mã, chưa có test nào thấy).
+   Cũ: cuối khung cắt ô đã đặt trước theo hạn mức TRƯỚC, rồi mới `try_reserve` ô mới; thứ tự cắt theo chỉ số tăng. Sổ
+   (bảng 4.2): `try_reserve` ô mới trước (bước 2), rồi cắt (bước 3) theo `idle` lớn, `since` cũ, chỉ số LỚN trước;
+   `fit_to_quota` cũng theo thứ tự đó. Khác biệt chỉ khi hạn mức nhỏ hơn byte đang giữ: có thể giữ tập texture khác
+   hoặc tạo lại texture (đổi `viewport_textures_created`), không đổi ảnh. b2 giữ đúng bảng 4.2. Đề xuất: ghi
+   `RELEASE_NOTES` ở b5 cùng các đổi chính sách khác, hoặc PM yêu cầu một test hạn mức thiếu trước b3.
+3. **Timer đồng bộ cũ** (`set_gpu_timing(true)`, chỉ benchmark): timer chỉ có 2 query, nên tới b3 `draw_frame` đẩy
+   encoder lên queue trước mỗi pass vẽ sau pass đầu và đo từng pass như hôm nay (`1 + M` submit vẽ). "Một encoder mỗi
+   `draw_frame`" đúng khi timer cũ tắt (mọi đường thật, cửa sổ không có timer cũ). b3 đổi sang `2·n` query (3.7).
+4. **Lý do D của đường lùi** là `DirectReason::Disabled`: Q-6 cấm thêm trường công khai, `DirectReason` không có lý do
+   phù hợp. PM xác nhận hoặc chọn lý do khác.
+5. **Sổ thêm hai mục nhỏ**: `Slot::serial` (riêng tư, `TargetPool::sync` ghép đối tượng GPU với ô sau khi sổ thả và dồn ô)
+   và `PoolBook::detach` (thả mọi ô, bỏ liên kết, để đăng ký lại cùng tên ở cùng sổ như `ViewportPool::attach` cũ). Neo
+   M-23 của kit RT1-a đổi theo (`Slot::new` có `serial: 0`); 38/38 neo khớp đúng một lần, unittest kit OK. Kit chưa
+   chạy lại (b8).
+6. **Test quét `window_path_sources_never_wait_for_the_gpu`** cắt nguồn ở `#[cfg(test)]` ĐẦU TIÊN; `draw.rs` có mục chỉ
+   test ở dòng 52 nên gần như cả `draw.rs` không bị quét (điểm yếu có từ trước). b2 cắt ở module test cuối tệp
+   (`gpu::non_test_lines`, dùng chung với test S-1) và thêm `plan.rs`, `targets.rs`, `targets/book.rs` (3.1).
+7. **Mục RT1-a chưa có người gọi** giữ `#[cfg_attr(not(test), allow(dead_code))]` theo từng mục (bỏ ở mức module), có
+   ghi người nhận: b3 `PlanPhase`/`PlanStep`/`Forbidden`; b4 `ensure_persistent`, `drop_persistent`, `persistent`,
+   `bytes_of`, `bytes_transient`, `Ensured`, `DropOutcome`, `FramePins::pin_scene`/`scene`, `TargetKind::Scene`,
+   `TargetOwner::kind`, `owner_pinned`; b5 `N_IDLE`, `T_IDLE`, `IdlePolicy::ADR`; b6 `Lifetimes::peak_bytes`,
+   `pinned_over_quota`, `PoolBook::created`; WP-BLUR/chỉ test: `Store::Discard`, `Lifetimes::span`, `MAX_TRANSIENTS`,
+   `TargetUsage::NONE`.
+8. `reclaim_submits` (3.6, RA-17) chưa cài: b1 và b2 không đòi; test submit chỉ xét khung không qua thang thu hồi.
+9. `TooLarge` từ `TargetPool::acquire` xử như vượt ngân sách (`viewports_skipped` + `over_budget`); không xảy ra vì
+   `viewport_placement` kẹp cạnh theo device, nên chưa có test.
+10. Viewport bị bỏ bởi đường lùi vẫn giữ ô đã cấp tới `end_frame` (ô `InUse`, pin), không vẽ; ô về rảnh như thường.
+
+### 11.8 Chưa kiểm
+
+- CI (`check (windows-latest)`, WARP), RTX (nợ #116), ví dụ cửa sổ (chỉ biên dịch).
+- Hạn mức `macon.viewport_pool` thiếu trên GPU (điểm 2 của 11.7); A/B không có ca hạn mức thiếu.
+- T-pool GPU với đồng hồ giả và headless `TimeMode::Virtual` (b5); E-1 bằng cờ `debug_assert` của `Gpu` (chỉ có
+  `debug_assert` của sổ: `begin_frame` hai lần, `end_frame` không `begin_frame`).
+- Kit đột biến chưa chạy cho mã b2 (b8).
+- Thời gian CPU/GPU của khung (R-1): chưa đo (b9).
