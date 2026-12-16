@@ -1124,7 +1124,7 @@ chưa tách nhiễu máy khỏi chi phí mới.
 lần chạy oracle dự kiến, cả 75 `KILLED` (33 ở `plan/tests.rs`, 42 ở `targets/tests.rs`); 0 loại khác; `KIT_STATUS=0`,
 `REMOTE_EXIT=0`. Bảng đầy đủ: `changes/WP-RT1-mutations.md` (thay bảng của 10.4).
 
-## 11. Kết quả RT1-b (phần 1: b1, b2 ở 11.1–11.8; phần 2: b3–b9 ở 11.9–11.18)
+## 11. Kết quả RT1-b (phần 1: b1, b2 ở 11.1–11.8; phần 2: b3–b9 ở 11.9–11.18; fix1 ở 11.19)
 
 Nhánh `feat/wp-rt1-b` tách từ `3ec7ca5` (`main` sau PR #135). Phần 1 dừng sau b2; b3 trở đi chưa làm. Mọi lệnh cargo
 chạy trên home1 (`llvmpipe (LLVM 15.0.7, 256 bits)`, bản debug, `MACON_REQUIRE_GPU=1`), tuần tự.
@@ -1510,3 +1510,72 @@ headless) xanh ở mọi lượt gate, và kit đột biến (11.14).
   `PostMultiplied`), không có cửa sổ thật.
 - Nhánh `SKIPPED-CAPABILITY` (adapter không có `TIMESTAMP_QUERY`): có trong test, không chạy được trên home1.
 - M-13, M-19 (11.14).
+
+### 11.19 Sửa sau Codex review rt1b (fix1)
+
+Đầu vào: Codex review `rt1b-r1` và `rt1b-r2main` của PR #136 (nhánh đã đẩy tới `4f120e9`). Từng phát hiện đã kiểm
+bằng mã thật trước khi sửa; không bác bỏ phát hiện nào (A–H đều đúng với mã). Mọi lệnh cargo chạy trên home1 qua
+`remote-check.sh`, tuần tự; Python của `changes/WP-RT1-perf` chạy cục bộ.
+
+| Commit | Mục | Nội dung |
+|---|---|---|
+| `b2cb8d2` Release idle targets past T_IDLE after events | A | Sổ giữ mốc hết tuổi sớm nhất của ô rảnh (`idle_deadline`, tính lại ở `detach`/`attach`/`end_frame`/`fit_to_quota`, không bao giờ muộn hơn mốc thật); `OffscreenRenderer::fit_memory` (điểm kiểm sau mỗi sự kiện của headless) so mốc đó với nguồn thời gian của host, khoá GPU và cắt khi đã tới mốc hoặc vượt hạn mức; test sổ, test headless, M-62, M-63; SDK.md |
+| `a2f5518` Leave every ledger when a ledger change fails | C | `attach_memory` lỗi thì `TargetPool::detach` + `Retained::detach`: cả hai cache rời mọi sổ, `R` đã thả; test lỗi + thử lại; M-64 |
+| `d339a14` Limit the one-submit claim to encoded attempts | B | SDK.md: "một submit" chỉ cho lần thử có encode khung; liệt kê lần thử không submit |
+| `5ea7800` Reject non-finite and non-positive bench numbers | D | `parse.py`: thời gian hữu hạn và > 0, tải hữu hạn và ≥ 0 |
+| `c5983c7` Check ABBA runs against the round schedule | E | `parse.py`: thứ tự khai báo và thứ tự THẬT của các lần chạy so với lịch ABBA của `run.sh` |
+| `cf042c1` Time out stuck ABBA bench runs | F | `run.sh`: `timeout -k 10 $RUN_TIMEOUT` mỗi tiến trình bench, dòng `RUN_TIMEOUT round/run/mode`; `parse.py` coi là lỗi dữ liệu |
+| `0669644` Update the RT1 status and the reclaim submit count | G | Trạng thái đầu tệp; 3.6 và RA-17 khớp 11.16.5 (`queue.submit([])` của `wait_idle` không đếm, không có `reclaim_submits`) |
+| `489f44f` Correct why M-13 is not in the RT1 mutation kit | H | Lý do M-13/M-19 (11.14, kit, bảng đột biến) |
+| `fd9525c` Scope the O(1) idle check note to headless | A | SDK.md: O(1) chỉ là đường headless |
+| `8d65d5d` Run the idle headless tests after a virtual lead | A | Test headless T-idle chạy khung 1 sau `LEAD = 30 s` ảo để M-24 không bị điểm kiểm sau sự kiện che (xem dưới) |
+| (commit này) Record the RT1-b fix1 results | — | Mục này; bảng đột biến |
+
+**A, chi phí.** Đường headless: mỗi sự kiện so một `Option<Instant>` lưu sẵn, O(1); đồng hồ của host đọc tối đa một
+lần và chỉ khi có ô rảnh; khoá GPU (`lock_gpu`) chỉ lấy khi đã tới mốc hoặc vượt hạn mức, giữ quy tắc khoá GPU. Tính
+lại mốc là O(số ô) nhưng chỉ ở bốn chỗ vốn đã duyệt ô (`detach`, `attach`, `end_frame`, `fit_to_quota`). Đường cửa
+sổ (`surface.rs`) đã gọi `gpu.fit_memory` sau mỗi sự kiện từ trước (quét O(số ô)), không đổi.
+
+**Test đỏ trước khi sửa** (cây có test mới, mã cũ):
+
+- A, `rt1bfix1-red-a`: `an_event_without_a_frame_releases_an_idle_viewport_texture_after_t_idle` đỏ ở
+  `tests/headless.rs:400`, `seen=[(1, 1600), (1, 1600)]` (texture còn giữ sau sự kiện không vẽ, quá 1 s ảo),
+  `REMOTE_EXIT=101`. Xanh (`rt1bfix1-green-a`): test headless T-idle, `gpu::targets::tests` 52 qua, `offscreen::` 112
+  qua / 4 bỏ qua, `REMOTE_EXIT=0`.
+- C, `rt1bfix1-red-c`: `a_failed_ledger_change_leaves_every_ledger_and_can_be_retried` đỏ, sổ cũ còn
+  `[("macon.scene_target", 0)]`, `REMOTE_EXIT=101`. Xanh (`rt1bfix1-green-c`): hai ca chặn (tên pool, tên `R`) đều sổ
+  cũ rỗng, `R` = `Absent`; `scene_pool`, `retained`, `offscreen::tests`, `gpu::` 296 qua / 4 bỏ qua, `REMOTE_EXIT=0`.
+- D, E, F (cục bộ, `python -m unittest discover -s changes/WP-RT1-perf -p "test_*.py"`): trước sửa 11 đỏ + 2 lỗi
+  (`ZeroDivisionError` với `0.000`); sau sửa 27 OK. Fixture: `0.000`, `nan`, `inf`, số âm (thời gian và tải), hai lần
+  chạy hoàn chỉnh đổi chỗ, lần chạy ngoài vòng của nó, thứ tự khai báo sai, dòng `RUN_TIMEOUT`, và kiểm tĩnh mọi lệnh
+  bench của `run.sh` có `timeout`. `bash -n run.sh` OK; mã thoát `timeout` kiểm cục bộ: 124 khi quá hạn, 1 khi lệnh lỗi.
+
+**C, phạm vi.** Lỗi duy nhất của `attach` là `DuplicateName` (`memory/mod.rs`), API công khai không gây được (tên
+`macon.` bị `register_cache` từ chối bằng `ReservedName`); test chặn bằng `CacheLink` nội bộ. Vẫn sửa vì trước fix1
+trạng thái sau lỗi bị tách đôi (pool không sổ, `R` ở sổ cũ).
+
+**Gate** (lệnh của 10.2 không lọc, thêm unittest kit và `changes/WP-RT1-perf`): lượt `rt1bfix1-gate-1216` trên
+`489f44f`: `cargo test --workspace` 1.306 qua / 0 đỏ / 30 bỏ qua, `lib` 957 / 13, 0 dòng `SKIPPED`; `Ranh giới kiến
+trúc: OK`, `tools` 282 OK, perf 27 OK, kit 19 OK, `CODEMAP: khớp mã`, `check_user_docs: OK`, wasm32 xong,
+`REMOTE_EXIT=0`. Cây cuối (lượt `rt1bfix1-gate2-1216`, mã `8d65d5d` + tài liệu của commit này): cùng số, 1.306 / 0 /
+30, `lib` 957 / 13, 0 `SKIPPED`, mọi bước trên OK, `REMOTE_EXIT=0`.
+
+**A/B với `main`** (`rt1bfix1-ab2-a` trên nhánh, `rt1bfix1-ab2-main` trên `3ec7ca5` + `rt1_ab.rs`, cả hai test
+`rt1_ab::` với `--ignored`): 82/82 ảnh giống từng SHA-256, cả hai `REMOTE_EXIT=0`.
+
+**Kit đột biến chạy lại toàn bộ** (`changes/WP-RT1-mutations.md`): lượt `rt1bfix1-mut2-1216`, nền 63 oracle `PASS`
+(44 CPU, 19 GPU); 62 đột biến, 106 lần chạy, **106 `KILLED`**, `KIT_STATUS=0`, `KIT_RC=0`. Mới: M-62 (điểm kiểm sau
+sự kiện bỏ kiểm hạn tuổi, mục A) `KILLED` ở `tests/headless.rs:403`; M-63 (`end_frame` không tính lại mốc) `KILLED` ở
+`gpu/targets/tests.rs:516`, `:2057` (mô hình ngẫu nhiên) và `tests/headless.rs:403`; M-64 (`attach_memory` lỗi giữ
+trạng thái cũ) `KILLED` ở `scene_pool_tests.rs:173`. Lượt đầu `rt1bfix1-mut-1216` có M-24 `SURVIVED` trên oracle
+headless: sửa A thả ô quá tuổi ngay ở sự kiện hẹn giờ, và vì đồng hồ ảo bắt đầu ở `Instant` thật nên `since` đọc nhầm
+bằng đồng hồ thật chỉ lệch vài ms. `8d65d5d` thêm `LEAD = 30 s` ảo trước khung 1 (chỉ đổi test); lượt 2 M-24 `KILLED`
+ở `tests/headless.rs:369` (ca 0,5 s: ô phải còn giữ) và `idle_tests.rs:133`. Cùng lượt: `cargo fmt --check`, clippy
+`-D warnings`, `--test headless` 8 qua.
+
+**Chưa kiểm (fix1):**
+
+- Đường cửa sổ với cửa sổ thật (chỉ có test offscreen; điểm kiểm sau sự kiện ở đó là quét O(số ô) có từ trước).
+- CI Windows/WARP (chưa push), RTX (không chạy).
+- `run.sh` với `timeout` chưa chạy một lượt ABBA đầy đủ (không đo thêm theo yêu cầu); chỉ kiểm tĩnh và mã thoát cục bộ.
+- Golden bản phát hành cho M-13 vẫn thiếu; M-19 vẫn là khoảng trống của E-1 (11.14).
