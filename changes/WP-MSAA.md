@@ -210,40 +210,40 @@ dựng lớp → damage → choose_samples → acquire + pin attachment → choo
 
 1. Cấu hình `Off` ⇒ 1, không đọc gì thêm.
 2. Tính trước, chưa thả gì. Byte attachment là `TargetDesc::msaa(..).checked_bytes()` (`4·bpp·w·h`, 7.1) trên các cỡ
-   khác nhau của khung (cửa sổ và viewport đã dựng); tràn số ⇒ nhánh D.
+   khác nhau của khung (cửa sổ và viewport đã dựng); tràn số ⇒ nhánh N4.
 
    ```text
    giữ   = held_without_scene()          live  = instance của lớp chính (của viewport con đã ở pending_instance)
    R     = byte R đang giữ, 0 nếu Vắng   rảnh  = byte mọi ô rảnh của pool không bị pin, gồm attachment rảnh
    mới   = Σ byte attachment chưa có ô rảnh cùng khoá          đủ = Σ byte attachment của mọi cỡ
 
-   A. giữ + R + live + mới        ≤ trần ⇒ 4 mẫu, không thả gì
-   B. giữ − rảnh + R + live + đủ  ≤ trần ⇒ 4 mẫu, thả ô rảnh
-   C. giữ − rảnh + live + đủ      ≤ trần ⇒ 4 mẫu, thả ô rảnh rồi thả R
-   D. còn lại                            ⇒ cả khung 1 mẫu: GIỮ R và ô rảnh khác, chỉ thả attachment rảnh,
-                                            effects_degraded += 1 (một lần mỗi khung)
+   N1. giữ + R + live + mới        ≤ trần ⇒ 4 mẫu, không thả gì
+   N2. giữ − rảnh + R + live + đủ  ≤ trần ⇒ 4 mẫu, thả ô rảnh
+   N3. giữ − rảnh + live + đủ      ≤ trần ⇒ 4 mẫu, thả ô rảnh rồi thả R
+   N4. còn lại                            ⇒ cả khung 1 mẫu: GIỮ R và ô rảnh khác, chỉ thả attachment rảnh,
+                                             effects_degraded += 1 (một lần mỗi khung)
    ```
 
 3. Mọi phép so đi qua `Accounting::admission`, nên gồm cả `reserved_gpu` và `pending_instance`. Chỉ sau khi biết nhánh
-   mới hành động, rồi `acquire` và pin attachment ngay. Thứ tự A → B → C là thang QĐ-4 bước 1 và 3; D là bước 5.
+   mới hành động, rồi `acquire` và pin attachment ngay. Thứ tự N1 → N2 → N3 là thang QĐ-4 bước 1 và 3; N4 là bước 5.
 4. Mỗi khung vẽ quyết lại từ đầu. Không cần cơ chế thử lại của QĐ-15, vì phép kiểm là số học O(số viewport).
 
-**Khi nào được thả `R`: chỉ ở nhánh C, khi đã chắc là thả xong thì đủ chỗ.** Không dùng `Admit::admit` cho attachment:
+**Khi nào được thả `R`: chỉ ở nhánh N3, khi đã chắc là thả xong thì đủ chỗ.** Không dùng `Admit::admit` cho attachment:
 hàm đó thả `R` cả khi từ chối (`admit.rs:170`, `NoFit` mà `R` góp vào phần thiếu). Luật ấy đúng cho primitive (QĐ-9.1:
 thả `R` trước khi bỏ primitive), nhưng ở đây không primitive nào bị bỏ. Dùng nó thì mỗi khung thiếu chỗ sẽ thả `R`, hạ
 xuống 1 mẫu, rồi `choose_path` thấy đủ chỗ và cấp `R` mới: tạo lại texture và gieo lại `R` mỗi khung. Vì không thả gì
 trước khi chắc, không có trạng thái nào phải khôi phục. QĐ-4 cho phép lời gọi thất bại để lại mục đã đuổi (L2d), không
 bắt buộc.
 
-**Vì sao nhánh D có ảnh giống `Off` (I-7).** Sau D, bộ vẽ giữ đúng những gì đã giữ trừ attachment rảnh, thứ `Off` không
-có, nên `choose_path` so cùng số byte như `Off`. Nếu khung trước đi nhánh C thì `R` có thể Vắng trong khi `Off` còn `R`:
-đường vẽ khác (D hoặc F), nhưng hai đường cho ảnh giống từng byte ở 1 mẫu (`retained_frames_equal_direct_frames`,
-`offscreen/retained_tests.rs:128`). I-7 đòi cùng ảnh, không đòi cùng đường.
+**Vì sao nhánh N4 có ảnh giống `Off` (I-7).** Sau N4, bộ vẽ giữ đúng những gì đã giữ trừ attachment rảnh, thứ `Off`
+không có, nên `choose_path` so cùng số byte như `Off`. Nếu khung trước đi nhánh N3 thì `R` có thể Vắng trong khi `Off`
+còn `R`: đường vẽ khác (D hoặc F), nhưng hai đường cho ảnh giống từng byte ở 1 mẫu
+(`retained_frames_equal_direct_frames`, `offscreen/retained_tests.rs:128`). I-7 đòi cùng ảnh, không đòi cùng đường.
 
 **Vì sao `acquire` đứng trước `choose_path`.** `choose_path` có thể cấp `R`, và khi thiếu chỗ nó thả mọi ô không bị pin
 (`evict_idle`, `draw.rs:250`). Attachment chưa pin sẽ bị thả ở đó, chỗ của nó được giao cho `R`, rồi lần tạo attachment
 sau đó vượt trần (I-5). Đã pin thì byte của nó nằm sẵn trong `bytes_transient`, nên `SceneRoom` đếm đúng mà không cần số
-hạng riêng, và `R` vừa thả ở nhánh C không được cấp lại khi vẫn thiếu chỗ.
+hạng riêng, và `R` vừa thả ở nhánh N3 không được cấp lại khi vẫn thiếu chỗ.
 
 Cả khung chung một số mẫu: đơn giản, và tránh viewport này mượt viewport kia không. Lần vẽ lại vì atlas đầy đếm theo lần
 vẽ sau, như `shadows` hôm nay.
@@ -254,7 +254,7 @@ primitive, glyph, viewport nào. Điểm dễ sót: `Admit::room()` cắt trư�
 phải thả và tính lại **trước** khi cắt. Khi không có attachment rảnh, số lần đọc giữ nguyên (bộ đếm `probe`).
 
 Ghi chú cho E-D3b: khi có đường C (`caps.copy_only`), khung `a = 0` không vẽ gì nên phải bỏ qua `choose_samples`, nếu
-không có thể thả `R` (nhánh C) vì một attachment không cần.
+không có thể thả `R` (nhánh N3) vì một attachment không cần.
 
 ### 3.6 Tương tác
 
@@ -333,13 +333,13 @@ mẫu (chưa tra điều khoản đặc tả). Chưa biết WARP, RTX và lavapi
   nhận; byte tính theo định dạng thật, không phải hằng 4 B/px (7.1).
 - **I-6** Không primitive, glyph, viewport nào bị bỏ ở `X4` mà không bị bỏ ở `Off` với cùng ngân sách.
 - **I-7** Khung hạ xuống 1 mẫu có ảnh giống từng byte ảnh `Off`; `effects_degraded` tăng đúng 1; `R` đang giữ thì
-  vẫn giữ (chỉ nhánh C của 3.5 thả `R` vì attachment).
+  vẫn giữ (chỉ nhánh N3 của 3.5 thả `R` vì attachment).
 - **I-8** Số mẫu của pipeline = số mẫu của đích trong kế hoạch.
 - **I-9** MSAA bật ⇒ không bao giờ đi P.
 
 Mô hình tham chiếu: mở rộng hai mô hình CPU ngẫu nhiên của RT1-a (`gpu/plan/tests.rs`, `gpu/targets/tests.rs`)
 với target 4 mẫu, K13, loại `MsaaAttachment` và thứ tự cắt; thêm mô hình thuần của `choose_samples` (ngân sách, cỡ,
-`R`, ô rảnh ⇒ nhánh A–D, số mẫu, danh sách thả) so với mã thật.
+`R`, ô rảnh ⇒ nhánh N1–N4, số mẫu, danh sách thả) so với mã thật.
 
 ## 5. Các bước (PR nhỏ, tuần tự trên làn L-DRAW)
 
@@ -355,7 +355,7 @@ trên home1 qua `remote-check.sh`, `generate_codemap --check`, 0 dòng `SKIPPED`
 | **b1** | Byte theo định dạng thật (7.1: `book.rs`, `targets.rs`, `context.rs`, `draw.rs`, `retained/policy.rs`, `surface.rs`). Luật kế hoạch và sổ, CPU thuần: `gpu/plan.rs`, `gpu/targets/book.rs`, test của chúng; `TargetKind::MsaaAttachment`, `TargetDesc::msaa`, cờ `TRANSIENT`, K7/K10/K13, thứ tự cắt | `validate_accepts_a_resolved_multisampled_pass` (nay `AttachmentMismatch`), `validate_rejects_load_store_or_read_of_multisampled`, `idle_msaa_is_trimmed_before_viewports`; `output_bytes_follow_the_target_format` (CPU), `wide_format_viewport_respects_the_hard_budget` (GPU, `Off`) | A/B `Off` 82/82 và byte giữ không đổi ở 4 B/px; mô hình ngẫu nhiên RT1-a mở rộng qua; `validate_checks_resolve_targets` đổi đúng một khẳng định (`:357`, nay đòi K7 từ chối), có lý do | M |
 | **b2** | Tham số `samples` và `PerSamples`: `gpu/pipeline.rs`, `context.rs`, `paint.rs`, `shadow.rs`, `text_render.rs`, `targets.rs`, `draw.rs`. Chưa ai gọi với 4 | `per_samples_creates_each_variant_once`, `off_creates_only_single_sample_pipelines` (bộ đếm test) | **A/B 82/82 giống từng byte với `main`**; số pass, submit không đổi | M |
 | **b3** | Vẽ 4x offscreen đường D, bật bằng bộ đặt nội bộ `cfg(test)`: `draw.rs` (`encode_pass` nhận view resolve), `targets.rs`. Khung có viewport hoặc `R` vẫn 1 mẫu cả khung tới b5 | `x4_draws_into_one_attachment_and_matches_off` (đỏ ở số attachment), `x4_keeps_passes_and_submits` | Giải thích 8 pixel lệch 2/255 và các lệch 1/255 ở 2.4 | M |
-| **b4** | Ngân sách: `gpu/admit.rs` (thả attachment rảnh trước; `choose_samples` không đi qua `admit`, 3.5), `context.rs`, `choose_samples` trong `draw.rs`, `effects_degraded` ở `resource/mod.rs`, `profile.rs` | `a_short_budget_draws_single_sample_and_counts_once`, `idle_msaa_never_drops_a_primitive` (hình, glyph, chuỗi chữ dài), `hard_budget_is_never_exceeded_mid_frame`, `wide_format_attachment_respects_the_hard_budget` (7.1) | Mô hình `choose_samples`, gồm "nhánh D không thả `R`"; test ngân sách hiện có không đổi số; A/B `Off` 82/82 | L |
+| **b4** | Ngân sách: `gpu/admit.rs` (thả attachment rảnh trước; `choose_samples` không đi qua `admit`, 3.5), `context.rs`, `choose_samples` trong `draw.rs`, `effects_degraded` ở `resource/mod.rs`, `profile.rs` | `a_short_budget_draws_single_sample_and_counts_once`, `idle_msaa_never_drops_a_primitive` (hình, glyph, chuỗi chữ dài), `hard_budget_is_never_exceeded_mid_frame`, `wide_format_attachment_respects_the_hard_budget` (7.1) | Mô hình `choose_samples`, gồm "nhánh N4 không thả `R`"; test ngân sách hiện có không đổi số; A/B `Off` 82/82 | L |
 | **b5** | Viewport và `R`: attachment theo cỡ, F resolve vào `R`, `acquire` trước `choose_path`, `choose_path` nhận `msaa`; thả trước khi tạo texture ứng dụng | `same_size_viewports_share_one_attachment`, `x4_retained_equals_x4_direct`, `x4_never_takes_the_partial_path`, `scene_target_wins_the_layer_quota_over_idle_msaa`, `a_refused_attachment_keeps_the_scene_target`, `an_attachment_sheds_the_scene_only_when_that_is_enough` (6.5) | Bảng 3.7 kiểm bằng `targets_created`; một submit mỗi khung; A/B `Off` 82/82 | M |
 | **b6** | API công khai offscreen và headless: mới `graphics/msaa.rs`, `offscreen.rs`, `headless.rs`, `error.rs`, `SDK.md`, CODEMAP. Golden, `rt1_ab`, `tests/clip.rs` chạy thêm ở `X4` | `unsupported_format_is_a_named_error` (hàm thuần), `msaa_defaults_to_off`, doctest | 17/17 golden qua ở `X4` với cùng tệp, **0 tệp golden đổi**; clip theo 3.9; `check_boundaries` | M |
 | **b7** | Cửa sổ và `PostMultiplied`: `gpu/surface.rs`, `unpremultiply.rs`, `platform/mod.rs`, `runtime/event.rs` | `post_multiplied_x4_matches_off`, `staging_releases_idle_msaa_before_refusing` | Cửa sổ chỉ tạo `Gpu` bằng định dạng đã có số byte (7.1), không có đường tính byte riêng; A/B `Off` 82/82; xem tay một cửa sổ thật (cùng nợ #116) | M |
@@ -439,8 +439,8 @@ một lần, khôi phục ở `finally`, nền phải `PASS`, nhóm tiến trìn
 | MS-19 | Không hỗ trợ mà vẫn trả `true` | `unsupported_format_is_a_named_error` |
 | MS-20 | Staging từ chối trước khi thả attachment | `staging_releases_idle_msaa_before_refusing` |
 | MS-21 | Byte đích lấy hằng 4 B/px thay vì định dạng thật | `wide_format_attachment_respects_the_hard_budget` |
-| MS-22 | Nhánh D thả `R` (gọi `Admit::admit`) | `a_refused_attachment_keeps_the_scene_target` |
-| MS-23 | Nhánh C không thả `R` | `an_attachment_sheds_the_scene_only_when_that_is_enough` |
+| MS-22 | Nhánh N4 thả `R` (gọi `Admit::admit`) | `a_refused_attachment_keeps_the_scene_target` |
+| MS-23 | Nhánh N3 không thả `R` | `an_attachment_sheds_the_scene_only_when_that_is_enough` |
 
 Đột biến chỉ bị wgpu hoặc `debug_assert` bắt (vd. pipeline 1 mẫu trong pass 4 mẫu) ghi là khoảng trống, như M-13/M-19
 của RT1, không tính vào con số.
