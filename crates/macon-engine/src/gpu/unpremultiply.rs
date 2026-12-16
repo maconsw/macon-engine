@@ -197,9 +197,10 @@ impl PostMultipliedOutput {
     }
 
     /// Một khung lên texture bề mặt `target` cỡ `size`: vẽ `list` (premultiplied) vào đích trung gian cùng
-    /// cỡ, rồi pass cuối chia alpha lên `target`. Trả `Some(overflowed)` như `Gpu::draw`; `None` nếu đích
-    /// trung gian không vừa trần cứng (không vẽ, không cấp phát). Người gọi bao trong error scope của khung
-    /// rồi gọi `settle` với kết quả scope.
+    /// cỡ, rồi pass cuối chia alpha lên `target`, cả hai trong encoder của khung. Trả `Some(overflowed)` như
+    /// `Gpu::draw`; `None` nếu đích trung gian không vừa trần cứng (không vẽ, không cấp phát, không mở khung).
+    /// Người gọi submit khung (`Gpu::submit_frame`) trong error scope của khung rồi gọi `settle` với kết quả
+    /// scope.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw(
         &mut self,
@@ -215,24 +216,22 @@ impl PostMultipliedOutput {
         let staging = self.staging(gpu, size)?;
         let overflowed = gpu.draw(&staging, color, list, text_system, scale, physical);
         let timed = gpu.next_timed_pass();
-        let mut encoder = gpu
-            .core
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        self.resolve(
-            &gpu.core.device,
-            &mut encoder,
-            &staging,
-            target,
-            gpu.pass_timestamps(timed),
-        );
-        gpu.submit_frame(encoder);
+        // Cùng encoder với các pass của khung (WP-RT1 3.6): người gọi submit một lần (`Gpu::submit_frame`).
+        gpu.encode_in_frame(|gpu, encoder| {
+            self.resolve(
+                &gpu.core.device,
+                encoder,
+                &staging,
+                target,
+                gpu.pass_timestamps(timed),
+            );
+        });
         gpu.work.passes += 1;
         Some(overflowed)
     }
 
     /// Ghi vào `encoder` pass chép `source` (premultiplied tuyến tính) lên `target` (alpha thẳng), cùng kích
-    /// thước; người gọi submit (`Gpu::submit_frame`). `timestamps`: chỗ ghi timestamp của profiler cho pass
+    /// thước; `draw` ghi nó vào encoder của khung, người gọi submit (`Gpu::submit_frame`). `timestamps`: chỗ ghi timestamp của profiler cho pass
     /// này (như mọi pass khác), `None` nếu không đo.
     pub(super) fn resolve(
         &self,
@@ -569,6 +568,10 @@ mod tests {
                 1.0,
                 size,
             );
+            // Như `Renderer::prepare_and_draw`: khung đã vẽ được submit một lần trong scope.
+            if drawn.is_some() {
+                gpu.submit_frame(&crate::time::Instant::now);
+            }
             if fail {
                 let _ = device.create_texture(&wgpu::TextureDescriptor {
                     label: Some("failing command"),
@@ -843,6 +846,33 @@ mod tests {
         }
     }
 
+    /// WP-RT1 3.6 (đường cửa sổ `PostMultiplied`): vẽ khung vào đích trung gian và pass chia alpha nằm trong MỘT
+    /// encoder, gửi bằng MỘT submit (`Gpu::submit_frame`, như `Renderer::prepare_and_draw`); `passes` = pass
+    /// chính + pass chia alpha. Trước b3 pass chia alpha có submit riêng (2). Ảnh vẫn là alpha thẳng của mô hình.
+    #[test]
+    fn post_multiplied_frame_is_one_submit() {
+        let _gpu = crate::gpu::test_gpu();
+        let Some((device, queue)) = software_device() else {
+            return;
+        };
+        let mut gpu = Gpu::new(device.clone(), queue.clone(), FORMAT);
+        let mut post = PostMultipliedOutput::new(&device, FORMAT);
+        for attempt in 1..=2 {
+            gpu.begin_attempt(attempt, crate::profile::ProfileLevel::Counters);
+            let (drawn, errors, target) = frame(&device, &mut gpu, &mut post, (128, 96), false);
+            let work = gpu.end_attempt();
+            assert_eq!(drawn, Some(false));
+            assert_eq!(errors, Default::default());
+            println!(
+                "MEASURED rt1 submits path=window_post_multiplied attempt={attempt} submits={} passes={}",
+                work.submits, work.passes
+            );
+            assert_eq!(work.submits, 1, "lần thử {attempt}: một submit");
+            assert_eq!(work.passes, 2, "lần thử {attempt}: pass chính + chia alpha");
+            assert_straight_pixels(&device, &queue, &target, "một submit");
+        }
+    }
+
     /// Trần cứng `ResourceBudget` kiểm TRƯỚC khi cấp phát, với phần giữ cố định đã TRỪ đích trung gian cũ
     /// (thả trước): thiếu 1 byte thì từ chối, không cấp phát, sổ 0; vừa đúng trần thì tạo. Đổi cỡ `a -> c`
     /// với trần chỉ đủ `c` (thiếu `a` byte so với `a + c`) vẫn vừa: đỉnh là `max(a, c)`. Đổi cỡ bị từ chối
@@ -866,7 +896,11 @@ mod tests {
             let view = target.create_view(&wgpu::TextureViewDescriptor::default());
             let (drawn, errors) = crate::gpu::scope::with_frame_scopes(&device, || {
                 let clear = Color::new(0.0, 0.0, 0.0, 0.0);
-                post.draw(gpu, &view, size, clear, &list, None, 1.0, size)
+                let drawn = post.draw(gpu, &view, size, clear, &list, None, 1.0, size);
+                if drawn.is_some() {
+                    gpu.submit_frame(&crate::time::Instant::now);
+                }
+                drawn
             });
             assert_eq!(errors, Default::default());
             post.settle(false, &mut gpu.acct);

@@ -2,8 +2,8 @@
 //! mức `ProfileLevel::GpuTimings`.
 //!
 //! Một vòng `FRAME_TIMER_SETS` bộ (query set, buffer resolve, buffer đọc về). Mỗi lần thử lấy một bộ
-//! rảnh, ghi timestamp đầu/cuối của từng render pass vào đó, rồi sau lần submit cuối của lần thử thì
-//! resolve, chép sang buffer đọc về và gọi `map_async`. Các lần thử sau gọi `device.poll(Poll)` (không
+//! rảnh, ghi timestamp đầu/cuối của từng render pass vào đó; resolve và chép sang buffer đọc về nằm trong
+//! encoder duy nhất của khung (WP-RT1 b3: một submit mỗi khung), rồi sau submit gọi `map_async`. Các lần thử sau gọi `device.poll(Poll)` (không
 //! chờ) và đọc những bộ đã map xong. Module này KHÔNG BAO GIỜ chờ GPU (không `PollType::Wait`):
 //! offscreen có số cùng lần thử chỉ vì bản thân nó đã chờ lúc đọc ảnh về. Cả vòng bận (GPU chậm hơn CPU
 //! nhiều khung) thì lần thử đó không được đo và pass của nó đếm vào `gpu_passes_untimed`.
@@ -70,6 +70,15 @@ pub(crate) struct Resolved {
     used: u32,
 }
 
+/// Vị trí của lần thử đang đo lúc một lần vẽ bắt đầu ([`FrameTimer::mark`]): số pass đã nhận chỗ và số pass
+/// không đo. Lần vẽ bị bỏ trước submit (vẽ lại vì atlas đầy) quay về đây ([`FrameTimer::rewind`]), để cặp query
+/// của nó (chưa bao giờ được ghi) không bị resolve và pass của nó không bị đếm (WP-RT1 3.7, bất biến T-2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TimerMark {
+    used: u32,
+    untimed: u32,
+}
+
 /// Vòng query timestamp của một bộ vẽ.
 pub(crate) struct FrameTimer {
     sets: Vec<QuerySlot>,
@@ -79,6 +88,9 @@ pub(crate) struct FrameTimer {
     period: f32,
     /// Pass của lần thử hiện tại không được đo.
     untimed: u32,
+    /// Số cặp query của lần resolve gần nhất (chỉ test, T-2: pass của lần vẽ bị bỏ không có ở đây).
+    #[cfg(test)]
+    pub(crate) last_submitted: u32,
 }
 
 impl FrameTimer {
@@ -116,12 +128,13 @@ impl FrameTimer {
             recording: None,
             period: queue.get_timestamp_period(),
             untimed: 0,
+            #[cfg(test)]
+            last_submitted: 0,
         })
     }
 
     /// Bắt đầu đo lần thử `attempt`: nhận một bộ rảnh. `false` nếu cả vòng đang bận (lần thử này không
-    /// được đo). Bộ của lần thử trước chưa kết thúc (không xảy ra nếu người gọi luôn gọi
-    /// `Gpu::submit_frame_timing`) được trả về rảnh.
+    /// được đo). Bộ của lần thử trước chưa kết thúc (lần thử không submit khung nào) được trả về rảnh.
     pub(crate) fn begin(&mut self, attempt: u64) -> bool {
         self.untimed = 0;
         if let Some(index) = self.recording.take() {
@@ -158,6 +171,30 @@ impl FrameTimer {
         }
     }
 
+    /// Vị trí hiện tại của lần thử (trước lần vẽ). Không có bộ đang ghi (vòng bận, hay lần thử không đo) thì
+    /// số pass đã nhận chỗ là 0.
+    pub(crate) fn mark(&self) -> TimerMark {
+        let used = match self.recording.map(|index| &self.sets[index].state) {
+            Some(SetState::Recording { used, .. }) => *used,
+            _ => 0,
+        };
+        TimerMark {
+            used,
+            untimed: self.untimed,
+        }
+    }
+
+    /// Quay lần thử về `mark` (lần vẽ bị bỏ, không submit). Lần thử đầu của bộ vẽ hay lần thử không đo: không
+    /// đổi gì ngoài số pass không đo (RA-11).
+    pub(crate) fn rewind(&mut self, mark: TimerMark) {
+        self.untimed = mark.untimed;
+        if let Some(index) = self.recording
+            && let SetState::Recording { used, .. } = &mut self.sets[index].state
+        {
+            *used = (*used).min(mark.used);
+        }
+    }
+
     /// Mô tả ghi timestamp cho pass nhận chỗ `pass` (từ `next_pass`) của lần thử hiện tại.
     pub(crate) fn writes(&self, pass: u32) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
         let set = &self.sets[self.recording?];
@@ -168,9 +205,9 @@ impl FrameTimer {
         })
     }
 
-    /// Sau lần submit vẽ cuối của lần thử: kết thúc bộ đang ghi. Lần thử không có pass nào thì trả bộ về rảnh
-    /// (`None`); có thì trả bộ cần resolve. Người gọi (`Gpu::submit_frame_timing`) ghi lệnh resolve
-    /// ([`FrameTimer::encode_resolve`]), submit qua `Gpu::submit_frame` (chỗ submit duy nhất, S-1), rồi gọi
+    /// Trước submit duy nhất của khung: kết thúc bộ đang ghi. Lần thử không có pass nào thì trả bộ về rảnh
+    /// (`None`); có thì trả bộ cần resolve. Người gọi (`Gpu::submit_frame`, chỗ submit duy nhất, S-1) ghi lệnh
+    /// resolve vào encoder của khung ([`FrameTimer::encode_resolve`]), submit, rồi gọi
     /// [`FrameTimer::after_submit`]. Gọi lại khi không còn bộ đang ghi thì `None`, không làm gì.
     pub(crate) fn finish_recording(&mut self) -> Option<Resolved> {
         let index = self.recording.take()?;
@@ -205,6 +242,10 @@ impl FrameTimer {
             attempt,
             used,
         } = resolved;
+        #[cfg(test)]
+        {
+            self.last_submitted = used;
+        }
         let set = &mut self.sets[index];
         let bytes = u64::from(used) * 2 * TIMESTAMP_BYTES;
         let status = Arc::new(AtomicU8::new(MAP_PENDING));
@@ -220,6 +261,11 @@ impl FrameTimer {
             used,
             status,
         };
+    }
+
+    /// Trả bộ `resolved` về rảnh mà không resolve (lần thử kết thúc mà khung không submit; phòng thủ).
+    pub(crate) fn release(&mut self, resolved: Resolved) {
+        self.sets[resolved.index].state = SetState::Free;
     }
 
     /// Lấy và đặt lại số pass của lần thử hiện tại không được đo.

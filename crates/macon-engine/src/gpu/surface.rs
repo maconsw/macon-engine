@@ -355,8 +355,10 @@ impl Renderer {
             }
         };
         let dropped = self.gpu.acct.diagnostics.over_budget - over_before;
-        // Resolve timestamp của profiler trong cùng error scope, trước present (không chờ GPU).
-        self.gpu.submit_frame_timing();
+        // Một submit cho cả khung (WP-RT1 3.6): mọi pass, pass chia alpha và resolve timestamp của profiler, trong
+        // cùng error scope, trước present (không chờ GPU). Cửa sổ chạy theo thời gian thật: đồng hồ của pool
+        // target là `Instant::now` (3.2).
+        self.gpu.submit_frame(&Instant::now);
         Ok(Drawn {
             frame,
             overflowed,

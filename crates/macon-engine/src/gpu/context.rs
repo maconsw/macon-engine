@@ -16,15 +16,25 @@ use crate::resource::{Accounting, Demand, Diagnostics, GpuHealth, ResourceBudget
 use crate::time::Instant;
 
 use super::admit::{Admit, Item};
-use super::frame_timer::FrameTimer;
+use super::frame_timer::{FrameTimer, TimerMark};
 use super::paint::{PaintFallback, PaintState};
 use super::pipeline::create_rect_pipeline;
+use super::plan::{PlanPhase, PlanStep};
 use super::retained::Retained;
 use super::shadow::ShadowState;
 use super::targets::TargetPool;
 use super::targets::book::FramePins;
 use super::text_render::TextRenderer;
 use super::textures::{Published, TextureStore};
+
+/// Encoder của khung đang mở (WP-RT1 3.4): `Gpu::draw_frame` ghi mọi pass vào đây; người gọi thêm việc của khung
+/// (chép ảnh về, pass chia alpha) qua [`Gpu::encode_in_frame`], rồi [`Gpu::submit_frame`] gửi MỘT lần, hoặc
+/// [`Gpu::discard_frame`] bỏ (vẽ lại vì atlas đầy).
+pub(super) struct FrameEncoder {
+    pub(super) encoder: wgpu::CommandEncoder,
+    /// Vị trí của vòng timestamp lúc lần vẽ bắt đầu (để `discard_frame` quay về, T-2).
+    pub(super) timer: Option<TimerMark>,
+}
 
 /// Phần GPU không gắn với một bộ vẽ cụ thể: thiết bị, hàng đợi và pipeline hình. Tách riêng để một
 /// thiết bị có thể phục vụ nhiều bộ vẽ về sau (xem E4_RESOURCE.md 3.5); hiện mỗi `Gpu` vẫn có một bản.
@@ -44,6 +54,12 @@ pub(crate) struct Gpu {
     /// Ô của pool bị pin trong khung đang vẽ (ADR 0015 QĐ-14): mọi ô cấp từ `draw_frame` tới
     /// `TargetPool::end_frame`. Rỗng ngoài khung.
     pub(super) frame_pins: FramePins,
+    /// Encoder của khung đã vẽ mà chưa submit hay bỏ (`draw_frame` tới `submit_frame`/`discard_frame`). `None`
+    /// ngoài khung (E-1).
+    pub(super) frame: Option<FrameEncoder>,
+    /// Trạng thái lần vẽ theo bảng 4.3 (E-1): `Building` từ đầu `draw_frame`, `Retired` sau `end_frame`. Bước bị
+    /// cấm là lỗi lập trình (`debug_assert`); bản phát hành giữ trạng thái và chạy tiếp.
+    pub(super) phase: PlanPhase,
     /// Gradient (WP-GRAD): hỗ trợ của device, pipeline tạo lười, stop của khung, bộ đếm lùi.
     pub(super) paint: PaintState,
     /// Bóng giải tích (WP-SHADOW): pipeline tạo lười, số bóng bỏ vì ngân sách.
@@ -118,6 +134,8 @@ impl Gpu {
             text,
             targets,
             frame_pins: FramePins::EMPTY,
+            frame: None,
+            phase: PlanPhase::Retired,
             paint,
             shadow: ShadowState::new(format),
             textures,
@@ -154,8 +172,7 @@ impl Gpu {
         self.buffers_mark = self.acct.buffers_created.load(Ordering::Relaxed);
         self.atlas_mark = self.text.uploaded_bytes();
         self.effects_mark = self.acct.diagnostics.effects_skipped;
-        let legacy = self.timer.as_ref().is_some_and(|t| t.enabled);
-        if level.gpu_times() && !legacy {
+        if level.gpu_times() && !self.legacy_timer() {
             if self.frame_timer.is_none() {
                 self.frame_timer = FrameTimer::new(&self.core.device, &self.core.queue);
             }
@@ -170,59 +187,157 @@ impl Gpu {
         self.attempt_level.times()
     }
 
-    /// Chỗ ghi timestamp cho render pass kế tiếp (vòng của profiler); `None` nếu không đo.
+    /// Timer đồng bộ cũ có đang bật không (benchmark offscreen). Khi bật, nó đo mọi pass và vòng của profiler
+    /// không chạy (quy tắc loại trừ giữ nguyên ở WP-RT1, 7.2 T-timer).
+    pub(super) fn legacy_timer(&self) -> bool {
+        self.timer.as_ref().is_some_and(|t| t.enabled)
+    }
+
+    /// Chỗ ghi timestamp cho render pass kế tiếp: cặp của timer đồng bộ cũ nếu bật, không thì chỗ của vòng
+    /// profiler; `None` nếu không đo (pass vượt trần hay vòng bận được đếm là không đo ở vòng profiler).
     pub(super) fn next_timed_pass(&mut self) -> Option<u32> {
-        // Timer đồng bộ cũ đang bật thì nó đo pass này; vòng của profiler không đếm pass là "không đo".
-        let legacy = self.timer.as_ref().is_some_and(|t| t.enabled);
-        if !self.attempt_level.gpu_times() || legacy {
+        if let Some(timer) = self.timer.as_mut().filter(|t| t.enabled) {
+            return timer.next_pass();
+        }
+        if !self.attempt_level.gpu_times() {
             return None;
         }
         self.frame_timer.as_mut().and_then(FrameTimer::next_pass)
     }
 
-    /// Mô tả ghi timestamp cho một render pass: timer đồng bộ cũ nếu bật, nếu không thì chỗ `pass` của
-    /// vòng profiler.
+    /// Mô tả ghi timestamp cho render pass nhận chỗ `pass` (từ [`Gpu::next_timed_pass`]).
     pub(super) fn pass_timestamps(
         &self,
         pass: Option<u32>,
     ) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
-        self.timer
-            .as_ref()
-            .and_then(|t| t.pass_writes())
-            .or_else(|| pass.and_then(|p| self.frame_timer.as_ref().and_then(|t| t.writes(p))))
+        let pass = pass?;
+        match self.timer.as_ref().filter(|t| t.enabled) {
+            Some(timer) => timer.writes(pass),
+            None => self.frame_timer.as_ref().and_then(|t| t.writes(pass)),
+        }
     }
 
-    /// Chỗ DUY NHẤT gửi lệnh của khung lên queue (WP-RT1 3.4, bất biến S-1): lệnh vẽ (`draw.rs`), pass chia
-    /// alpha (`unpremultiply.rs`), resolve timestamp của profiler (`frame_timer.rs`) và chép ảnh về
-    /// (`offscreen.rs`) đều đi qua đây, và mỗi lần cộng `FrameWork::submits` của lần thử đang chạy. Ngoài lệnh
-    /// của khung chỉ còn `queue.submit([])` của thang thu hồi texture (`textures.rs`, `wait_idle`), không đếm
-    /// (RA-17). Test `queue_submit_lives_only_in_submit_frame_and_wait_idle` quét nguồn giữ điều này.
-    pub(crate) fn submit_frame(&mut self, encoder: wgpu::CommandEncoder) {
-        self.work.submits = self.work.submits.saturating_add(1);
-        self.core.queue.submit([encoder.finish()]);
+    /// Bắt đầu lần vẽ (`draw_frame`): lần vẽ trước phải đã `Retired` (E-1).
+    pub(super) fn begin_plan(&mut self) {
+        debug_assert_eq!(
+            self.phase,
+            PlanPhase::Retired,
+            "lần vẽ trước chưa submit hay bỏ (E-1)"
+        );
+        self.phase = PlanPhase::Building;
     }
 
-    /// Submit phần resolve timestamp của lần thử (gọi sau lần submit vẽ cuối, trước present). Không chờ.
-    pub(crate) fn submit_frame_timing(&mut self) {
-        let Some(resolved) = self
-            .frame_timer
-            .as_mut()
-            .and_then(FrameTimer::finish_recording)
-        else {
+    /// Chuyển trạng thái lần vẽ theo bảng 4.3; bước bị cấm: `debug_assert`, trạng thái giữ nguyên.
+    pub(super) fn advance(&mut self, step: PlanStep) {
+        match self.phase.step(step) {
+            Ok(next) => self.phase = next,
+            Err(forbidden) => debug_assert!(
+                false,
+                "bước {:?} bị cấm ở trạng thái {:?} (bảng 4.3)",
+                forbidden.step, forbidden.phase
+            ),
+        }
+    }
+
+    /// Mở encoder của khung (`draw_frame`, trước pass đầu): ghi vị trí của vòng timestamp; timer cũ bật thì
+    /// query set của nó đủ cho `passes` pass của kế hoạch TRƯỚC khi pass đầu ghi (RA-12).
+    pub(super) fn open_frame(&mut self, passes: u32) -> wgpu::CommandEncoder {
+        debug_assert!(self.frame.is_none(), "khung trước chưa submit hay bỏ (E-1)");
+        self.advance(PlanStep::Encode);
+        if let Some(timer) = self.timer.as_mut().filter(|t| t.enabled) {
+            timer.reserve(&self.core.device, passes);
+        }
+        self.core
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("frame"),
+            })
+    }
+
+    /// Giữ encoder đã ghi mọi pass của khung tới `submit_frame`/`discard_frame`. `timer`: vị trí của vòng
+    /// timestamp lấy trước pass đầu.
+    pub(super) fn hold_frame(&mut self, encoder: wgpu::CommandEncoder, timer: Option<TimerMark>) {
+        debug_assert!(self.frame.is_none(), "hai khung mở cùng lúc (E-1)");
+        self.frame = Some(FrameEncoder { encoder, timer });
+    }
+
+    /// Vị trí hiện tại của vòng timestamp (trước pass đầu của lần vẽ).
+    pub(super) fn timer_mark(&self) -> Option<TimerMark> {
+        self.frame_timer.as_ref().map(FrameTimer::mark)
+    }
+
+    /// Ghi thêm việc của khung vào encoder của khung đang mở (chép ảnh về của offscreen, pass chia alpha của
+    /// cửa sổ `PostMultiplied`). Không có khung mở: không làm gì (`debug_assert`).
+    pub(crate) fn encode_in_frame(&mut self, f: impl FnOnce(&Self, &mut wgpu::CommandEncoder)) {
+        let Some(mut frame) = self.frame.take() else {
+            debug_assert!(false, "không có khung mở");
             return;
         };
-        let mut encoder =
-            self.core
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("frame timer resolve"),
-                });
-        if let Some(timer) = &self.frame_timer {
-            timer.encode_resolve(&resolved, &mut encoder);
+        f(self, &mut frame.encoder);
+        self.frame = Some(frame);
+    }
+
+    /// Chỗ DUY NHẤT gửi lệnh của khung lên queue (WP-RT1 3.4, bất biến S-1): mọi pass của khung (`draw.rs`),
+    /// chép `R`, pass chia alpha (`unpremultiply.rs`), chép ảnh về (`offscreen.rs`), rồi ở đây resolve timestamp
+    /// của vòng profiler và của timer cũ, đều trong MỘT encoder và MỘT `queue.submit`, đếm
+    /// `FrameWork::submits`. Sau submit: `map_async` của vòng profiler (không chờ), rồi `TargetPool::end_frame`
+    /// nhả pin của khung (E-1). `now`: nguồn thời gian của host cho pool (3.2). Ngoài lệnh của khung chỉ còn
+    /// `queue.submit([])` của thang thu hồi texture (`textures.rs`, `wait_idle`), không đếm (RA-17). Test
+    /// `queue_submit_lives_only_in_submit_frame_and_wait_idle` quét nguồn giữ điều này.
+    pub(crate) fn submit_frame(&mut self, now: &dyn Fn() -> Instant) {
+        let Some(FrameEncoder { mut encoder, .. }) = self.frame.take() else {
+            debug_assert!(false, "submit_frame không có khung mở");
+            return;
+        };
+        let resolved = self
+            .frame_timer
+            .as_mut()
+            .and_then(FrameTimer::finish_recording);
+        if let (Some(resolved), Some(timer)) = (&resolved, &self.frame_timer) {
+            timer.encode_resolve(resolved, &mut encoder);
         }
-        self.submit_frame(encoder);
-        if let Some(timer) = &mut self.frame_timer {
+        if let Some(timer) = &mut self.timer {
+            timer.resolve(&mut encoder);
+        }
+        self.work.submits = self.work.submits.saturating_add(1);
+        self.core.queue.submit([encoder.finish()]);
+        self.advance(PlanStep::Submit);
+        if let (Some(resolved), Some(timer)) = (resolved, &mut self.frame_timer) {
             timer.after_submit(resolved);
+        }
+        self.end_targets(now);
+    }
+
+    /// Bỏ khung đang mở mà không submit (vẽ lại vì atlas đầy, 3.4): encoder bị huỷ, vòng timestamp quay về vị
+    /// trí trước lần vẽ, timer cũ trả cặp đã cấp (T-2), rồi `TargetPool::end_frame` nhả pin như thường.
+    pub(crate) fn discard_frame(&mut self, now: &dyn Fn() -> Instant) {
+        let Some(FrameEncoder { encoder, timer }) = self.frame.take() else {
+            debug_assert!(false, "discard_frame không có khung mở");
+            return;
+        };
+        drop(encoder);
+        self.advance(PlanStep::Discard);
+        if let (Some(mark), Some(frame_timer)) = (timer, &mut self.frame_timer) {
+            frame_timer.rewind(mark);
+        }
+        if let Some(legacy) = &mut self.timer {
+            legacy.rewind();
+        }
+        self.end_targets(now);
+    }
+
+    /// Sau `submit_frame`/`discard_frame` (E-1): kế hoạch không còn tham chiếu ô nào; nhả pin của khung.
+    fn end_targets(&mut self, now: &dyn Fn() -> Instant) {
+        let pins = std::mem::take(&mut self.frame_pins);
+        self.targets.end_frame(now, pins);
+        self.advance(PlanStep::EndFrame);
+    }
+
+    /// Đọc timestamp của timer đồng bộ cũ (nếu bật) của khung đã submit. Chỉ offscreen gọi, sau lần chờ đọc ảnh
+    /// về (C-10: không thêm lần chờ); đường cửa sổ không có timer cũ.
+    pub(crate) fn collect_legacy_timer(&mut self) {
+        if let Some(timer) = &mut self.timer {
+            timer.collect(&self.core.device);
         }
     }
 
@@ -240,9 +355,20 @@ impl Gpu {
         out
     }
 
-    /// Kết thúc lần thử: submit timestamp còn treo, thu mẫu GPU đã sẵn sàng (KHÔNG chờ) và trả bộ đếm.
+    /// Kết thúc lần thử: thu mẫu GPU đã sẵn sàng (KHÔNG chờ) và trả bộ đếm. Mọi khung của lần thử đã submit hay
+    /// bỏ (E-1); khung còn mở là lỗi lập trình: bản phát hành vẫn submit nó (lệnh đã ghi, `R` đã ghi nhận).
     pub(crate) fn end_attempt(&mut self) -> FrameWork {
-        self.submit_frame_timing();
+        if self.frame.is_some() {
+            debug_assert!(false, "lần thử kết thúc khi khung chưa submit (E-1)");
+            self.submit_frame(&Instant::now);
+        }
+        if let Some(timer) = &mut self.frame_timer
+            && let Some(resolved) = timer.finish_recording()
+        {
+            // Pass có chỗ mà khung không được submit: không xảy ra (pass chỉ ghi vào encoder của khung).
+            debug_assert!(false, "cặp query của lần thử chưa submit");
+            timer.release(resolved);
+        }
         let mut work = self.work;
         if let Some(timer) = &mut self.frame_timer {
             // Chỉ lần thử ở `GpuTimings` có pass "không đo"; mức thấp hơn không đếm gì.
@@ -428,6 +554,18 @@ impl Gpu {
     /// Đầu lần vẽ: công bố kết quả GPU của các thao tác texture (xem `TextureStore::publish`).
     pub(crate) fn publish_textures(&mut self) -> Published {
         self.textures.publish()
+    }
+
+    /// Số cặp query của lần resolve gần nhất của vòng profiler (chỉ test, T-2); `None` nếu chưa có vòng.
+    #[cfg(test)]
+    pub(crate) fn frame_timer_pairs(&self) -> Option<u32> {
+        self.frame_timer.as_ref().map(|t| t.last_submitted)
+    }
+
+    /// Lần vẽ gần nhất đã `Retired` (bảng 4.3: submit hay bỏ, rồi `end_frame`; chỉ test, E-1).
+    #[cfg(test)]
+    pub(crate) fn plan_retired(&self) -> bool {
+        self.phase == PlanPhase::Retired
     }
 
     /// Số nhánh segment damage đã dùng lại nguyên từ khung trước (chỉ test).

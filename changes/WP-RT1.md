@@ -379,9 +379,13 @@ caller:       [PostMultiplied: pass chia alpha vào CÙNG encoder] [offscreen: c
 Hôm nay byte instance của lớp con rời `pending_instance` ngay sau khi con submit (`gpu/draw.rs:709`, `:719`). Sau RT1
 mọi lớp sống tới encode/submit: dữ liệu CPU (`Vec<u8>`) của mọi lớp, rồi buffer GPU của mọi lớp.
 
-- **Thiết kế:** sau khi dựng xong một viewport, `pending_instance += con.used() + blit` và **giữ** tới
+- **Thiết kế:** sau khi dựng xong một viewport, `pending_instance += con.used()` và **giữ** tới
   `submit_frame`/`discard_frame` (đặt lại về 0). Lớp cha nhận chỗ trên tổng đó. Phép tính `Accounting::totals` không
-  đổi (`resource/mod.rs:329-341`). Đây là con số đúng: bộ nhớ đó sống thật.
+  đổi (`resource/mod.rs:329-341`). Đây là con số đúng: bộ nhớ đó sống thật. KHÔNG cộng `blit` (sửa theo PM, 11.7 điểm
+  1): instance blit 64 B của viewport được ghi ngay vào lớp cha sau khi dựng con, nên đã nằm trong `build.used()` của
+  cha. Phép tính: viewport 4 hình (4 × 64 B = 256 B) trong lớp cha rỗng thì phần sống là 256 B (con, trong
+  `pending_instance`) + 64 B (blit, trong `build.used()` của cha) = 320 B; cộng thêm `blit` vào `pending_instance` sẽ
+  ra 384 B, tức 64 B đếm hai lần mỗi viewport.
 - **Hệ quả:** với ngân sách sát và nhiều viewport, khung có thể bỏ primitive hoặc viewport sớm hơn hôm nay. Ảnh của
   test không đặt ngân sách sát không đổi. Test ngân sách (`tests/budget*.rs`, `qa_p5_budget`, `hardening_repro*`) có
   thể đổi số `over_budget`/`viewports_skipped` nếu có viewport. Chưa kiểm: RT1-b chạy cả bộ. PM đã quyết (Q-7):

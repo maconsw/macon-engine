@@ -566,8 +566,6 @@ impl Content {
 
 /// Trạng thái một lần thử vẽ (bảng 4.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-// Người nhận: RT1-b bước b3 (`Gpu::discard_frame`, bảng 4.3).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum PlanPhase {
     Building,
     Sealed,
@@ -581,8 +579,6 @@ pub(crate) enum PlanPhase {
 
 /// Sự kiện của một lần thử vẽ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-// Người nhận: RT1-b bước b3 (`Gpu::discard_frame`, bảng 4.3).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum PlanStep {
     /// `declare`, `push`, cấp ô, bỏ viewport.
     Edit,
@@ -602,8 +598,6 @@ pub(crate) enum PlanStep {
 
 /// Sự kiện cấm ở trạng thái hiện tại (bản debug: `debug_assert` ở người gọi).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-// Người nhận: RT1-b bước b3 (`Gpu::discard_frame`, bảng 4.3).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct Forbidden {
     pub(crate) phase: PlanPhase,
     pub(crate) step: PlanStep,
@@ -611,8 +605,6 @@ pub(crate) struct Forbidden {
 
 impl PlanPhase {
     /// Trạng thái sau `step`, hoặc `Forbidden` (trạng thái không đổi).
-    // Người nhận: RT1-b bước b3 (`Gpu::discard_frame`, bảng 4.3).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn step(self, step: PlanStep) -> Result<Self, Forbidden> {
         use PlanPhase as P;
         use PlanStep as S;

@@ -20,8 +20,9 @@
 //! Một khung đi theo thứ tự (WP-RT1 3.4): dựng instance (`build_layer`; viewport con được DỰNG, chưa encode,
 //! texture của nó cấp từ `TargetPool` và pin tới hết khung) → damage → chọn đường (bộ vẽ có `R`, ADR 0017
 //! QĐ-9.2; E-D3) → kế hoạch (`FramePlan`: pass của từng viewport, rồi lớp chính lên đích (D) hoặc lên `R` và
-//! chép `R` sang đích (F)) → `FramePlan::validate` (K1–K12) TRƯỚC encode → encode mọi pass vào một encoder →
-//! một submit (`Gpu::submit_frame`) → `TargetPool::end_frame`. Kế hoạch bị từ chối (bản phát hành): bỏ nhóm
+//! chép `R` sang đích (F)) → `FramePlan::validate` (K1–K12) TRƯỚC encode → encode mọi pass vào encoder của khung
+//! (`Gpu::frame`) → người gọi thêm việc của khung (chép ảnh về, pass chia alpha) → một submit
+//! (`Gpu::submit_frame`, cả resolve timestamp) → `TargetPool::end_frame`. Kế hoạch bị từ chối (bản phát hành): bỏ nhóm
 //! của viewport lỗi (`viewports_skipped`), lỗi ở lớp chính thì khung đi D (3.3); bản debug `debug_assert`.
 //!
 //! Byte instance của viewport đã dựng nằm trong `pending_instance` tới khi khung submit (WP-RT1 3.5): dữ liệu
@@ -47,7 +48,7 @@ use super::paint::{
     EncodedPaint, PaintFallback, PaintLayer, encode, exceeds_frame_cap, paint_instance, write_words,
 };
 use super::plan::{
-    FramePlan, LayerIndex, Load, PassWork, PlanEnv, PlanError, PlanPath, Store, TargetRef,
+    FramePlan, LayerIndex, Load, PassWork, PlanEnv, PlanError, PlanPath, PlanStep, Store, TargetRef,
 };
 use super::retained::policy::{Decision, FrameDamage, FrameInput, PathCaps, SceneBudget};
 use super::shadow::{
@@ -263,10 +264,9 @@ impl SceneBudget for SceneRoom<'_> {
 }
 
 impl Gpu {
-    /// Xoá `target` bằng `color` rồi vẽ `list` (dp, nhân `scale` ra pixel vật lý `physical`) và
-    /// submit, luôn theo đường D (bộ vẽ cửa sổ: không có `R`). Trả về `true` nếu atlas glyph hết chỗ
-    /// trong khung này (khung thiếu glyph, cần vẽ lại). Đồng hồ của pool target là `Instant::now` (cửa sổ
-    /// chạy theo thời gian thật, WP-RT1 3.2).
+    /// Xoá `target` bằng `color` rồi vẽ `list` (dp, nhân `scale` ra pixel vật lý `physical`) vào encoder của
+    /// khung, luôn theo đường D (bộ vẽ cửa sổ: không có `R`); người gọi submit (`Gpu::submit_frame`). Trả về
+    /// `true` nếu atlas glyph hết chỗ trong khung này (khung thiếu glyph, cần vẽ lại).
     pub(crate) fn draw(
         &mut self,
         target: &wgpu::TextureView,
@@ -276,16 +276,7 @@ impl Gpu {
         scale: f32,
         physical: (u32, u32),
     ) -> bool {
-        self.draw_frame(
-            target,
-            None,
-            color,
-            list,
-            text_system,
-            scale,
-            physical,
-            &Instant::now,
-        )
+        self.draw_frame(target, None, color, list, text_system, scale, physical)
     }
 
     /// Như [`Gpu::draw`]; `output` là texture của `target` khi bộ vẽ có `R` (bật
@@ -297,10 +288,10 @@ impl Gpu {
     /// Profiler (QĐ-14): bộ đếm cộng vào `self.work` của lần thử đang chạy; ở mức `Timings` trở lên,
     /// `encode_ns` nhận thời gian cả lời gọi trừ phần `upload_ns` phát sinh trong nó.
     ///
-    /// Mọi pass của khung (viewport, lớp chính, chép `R`) vào một encoder, một submit (WP-RT1 3.4). Ngoại lệ
-    /// tới b3: timer đồng bộ cũ bật (benchmark) thì encoder được đẩy lên queue trước mỗi pass vẽ sau pass đầu,
-    /// vì timer đó chỉ có hai query (đo từng pass như trước). `now`: nguồn thời gian của host cho pool target
-    /// (3.2), gọi tối đa một lần ở `TargetPool::end_frame`.
+    /// Mọi pass của khung (viewport, lớp chính, chép `R`) vào MỘT encoder (WP-RT1 3.4), kể cả khi timer đồng
+    /// bộ cũ bật (mỗi pass một cặp query, `GpuTimer::reserve`). Hàm không submit: encoder nằm ở `Gpu::frame` tới
+    /// khi người gọi thêm việc của khung rồi `Gpu::submit_frame` (một submit) hoặc `Gpu::discard_frame` (vẽ lại
+    /// vì atlas đầy); hai hàm đó gọi `TargetPool::end_frame` (E-1).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw_frame(
         &mut self,
@@ -311,14 +302,14 @@ impl Gpu {
         text_system: Option<&mut TextSystem>,
         scale: f32,
         physical: (u32, u32),
-        now: &dyn Fn() -> Instant,
     ) -> bool {
         let started = self.times().then(Instant::now);
         let upload_before = self.work.upload_ns.unwrap_or(0);
         debug_assert!(
-            self.frame_pins == FramePins::EMPTY,
-            "pin của khung trước chưa nhả (E-1)"
+            self.frame_pins == FramePins::EMPTY && self.frame.is_none(),
+            "khung trước chưa submit hay bỏ (E-1)"
         );
+        self.begin_plan();
         self.targets.begin_frame();
         let atlas_reset = self.text.reset_if_overflowed();
         let retained = output.is_some();
@@ -402,9 +393,6 @@ impl Gpu {
             self.retained
                 .record(decision, events.dropped || self.text.overflowed());
         }
-        // Sau submit (E-1): kế hoạch đã gửi không còn tham chiếu ô nào; nhả pin của khung.
-        let pins = std::mem::take(&mut self.frame_pins);
-        self.targets.end_frame(now, pins);
         if let Some(started) = started {
             let upload = self
                 .work
@@ -486,8 +474,13 @@ impl Gpu {
         };
         let path = plan_path(decision, physical);
         let mut plan = self.frame_plan(children, &mut skipped, path, color, physical);
+        self.advance(PlanStep::Edit);
         let injected = self.inject_plan_fault(&mut plan);
-        let Err(error) = self.check_plan(&plan, surface) else {
+        let checked = self.check_plan(&plan, surface);
+        self.advance(PlanStep::Validate {
+            ok: checked.is_ok(),
+        });
+        let Err(error) = checked else {
             return (plan, decision, skipped);
         };
         debug_assert!(injected, "kế hoạch khung bị từ chối: {error:?}");
@@ -519,6 +512,7 @@ impl Gpu {
             decision = Decision::direct(DirectReason::Disabled);
             plan = self.frame_plan(children, &mut skipped, PlanPath::Direct, color, physical);
         }
+        self.advance(PlanStep::Revalidate);
         (plan, decision, skipped)
     }
 
@@ -601,9 +595,9 @@ impl Gpu {
         false
     }
 
-    /// Encode mọi pass của `plan` (đã kiểm) vào một encoder theo thứ tự, rồi submit một lần (3.4). Lớp `i <
-    /// children.len()` là viewport con thứ `i`; lớp cuối là lớp chính, mà lượt ghép viewport thứ `k` vẽ texture
-    /// của con thứ `k` (bỏ qua nếu con đó bị bỏ, `skipped`).
+    /// Encode mọi pass của `plan` (đã kiểm) vào encoder của khung theo thứ tự (3.4) rồi giữ encoder ở
+    /// `Gpu::frame` (chưa submit). Lớp `i < children.len()` là viewport con thứ `i`; lớp cuối là lớp chính, mà
+    /// lượt ghép viewport thứ `k` vẽ texture của con thứ `k` (bỏ qua nếu con đó bị bỏ, `skipped`).
     #[allow(clippy::too_many_arguments)]
     fn encode_plan(
         &mut self,
@@ -631,12 +625,13 @@ impl Gpu {
         } else {
             None
         };
-        let legacy_timer = self.timer.as_ref().is_some_and(|t| t.enabled);
-        let mut encoder = self
-            .core
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        let mut drawn = false;
+        let draws = plan
+            .passes()
+            .iter()
+            .filter(|pass| matches!(pass.work, PassWork::Draw(_)))
+            .count();
+        let mark = self.timer_mark();
+        let mut encoder = self.open_frame(u32::try_from(draws).unwrap_or(u32::MAX));
         for pass in plan.passes() {
             match pass.work {
                 PassWork::Draw(LayerIndex(layer)) => {
@@ -654,17 +649,6 @@ impl Gpu {
                         debug_assert!(false, "pass vẽ không có đích hoặc lớp (PL-1)");
                         continue;
                     };
-                    if legacy_timer && drawn {
-                        // Timer đồng bộ cũ chỉ có hai query: đẩy pass trước lên queue và đo nó (tới b3).
-                        let previous = std::mem::replace(
-                            &mut encoder,
-                            self.core
-                                .device
-                                .create_command_encoder(&wgpu::CommandEncoderDescriptor::default()),
-                        );
-                        self.submit_layer(previous);
-                    }
-                    drawn = true;
                     let viewports = if layer == root { &blits[..] } else { &[] };
                     self.encode_pass(
                         &mut encoder,
@@ -682,7 +666,7 @@ impl Gpu {
                 }
             }
         }
-        self.submit_layer(encoder);
+        self.hold_frame(encoder, mark);
     }
 
     /// Dựng instance và kế hoạch vẽ của một lớp (khung chính khi `allow_viewports`, hoặc nội dung một
@@ -880,17 +864,6 @@ impl Gpu {
                     _ => {}
                 }
             }
-        }
-    }
-
-    /// Resolve timer đồng bộ cũ (nếu bật) và submit `encoder` qua `Gpu::submit_frame`.
-    fn submit_layer(&mut self, mut encoder: wgpu::CommandEncoder) {
-        if let Some(timer) = &self.timer {
-            timer.resolve(&mut encoder);
-        }
-        self.submit_frame(encoder);
-        if let Some(timer) = &mut self.timer {
-            timer.collect(&self.core.device);
         }
     }
 
