@@ -258,6 +258,14 @@ impl Retained {
         self.texture.as_ref().map(|t| &t.view)
     }
 
+    /// Mô tả của texture `R` đang giữ (ngoại lệ E-D3a, `TargetDesc::scene`), cho phép kiểm kế hoạch khung
+    /// (`PlanEnv`, K11); `None` khi Vắng. Tới RT1-b bước b4 `R` vẫn nằm ở đây, chưa thành ô bền của pool.
+    pub(crate) fn scene_desc(&self) -> Option<super::targets::book::TargetDesc> {
+        self.texture
+            .as_ref()
+            .map(|t| super::targets::book::TargetDesc::scene(t.size))
+    }
+
     /// Chép cả `R` sang `dst` (cùng cỡ, cùng định dạng, `dst` có `COPY_DST`) trong `encoder`.
     pub(crate) fn copy_to(&self, encoder: &mut wgpu::CommandEncoder, dst: &wgpu::Texture) {
         let Some(scene) = &self.texture else {

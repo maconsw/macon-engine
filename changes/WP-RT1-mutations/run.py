@@ -170,8 +170,8 @@ MUTANTS = [
          "    pub(crate) state: SlotState,\n}",
          "    pub(crate) state: SlotState,\n    pub(crate) kept: Option<Instant>,\n}"),
         (BOOK,
-         "        Self { desc, kind, state }",
-         "        Self {\n            desc,\n            kind,\n            state,\n            kept: None,\n        }"),
+         "            serial: 0,\n            state,\n        }",
+         "            serial: 0,\n            state,\n            kept: None,\n        }"),
         (BOOK,
          "            slot.state = SlotState::InUse { reserved };",
          "            if let SlotState::Idle { since, .. } = slot.state {\n"

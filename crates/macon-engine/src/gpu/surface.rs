@@ -153,7 +153,8 @@ impl Renderer {
 
     /// Cho cache của bộ vẽ đuổi về dưới hạn mức hiện tại trong sổ (gọi ngay khi hạn mức giảm).
     pub(crate) fn fit_memory(&mut self) {
-        self.gpu.fit_memory();
+        // Cửa sổ chạy theo thời gian thật: đồng hồ của pool target là `Instant::now` (WP-RT1 3.2).
+        self.gpu.fit_memory(crate::time::Instant::now);
     }
 
     /// Đặt ngân sách cho các khung sau.

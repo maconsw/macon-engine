@@ -1,6 +1,7 @@
-//! Số lần gửi lệnh lên queue của một lần thử offscreen (WP-RT1 b1, bảng 3.6, bất biến S-1): bộ đếm nội bộ
-//! `FrameWork::submits`, đếm ở `Gpu::submit_frame`. Mỗi trường hợp in một dòng `MEASURED rt1 submits` để số
-//! đo vào được `changes/WP-RT1.md` mục 11.
+//! Số lần gửi lệnh lên queue của một lần thử offscreen (WP-RT1 b1, b2, bảng 3.6, bất biến S-1): bộ đếm nội
+//! bộ `FrameWork::submits`, đếm ở `Gpu::submit_frame`. Từ b2 mọi pass của một lần `draw_frame` nằm trong một
+//! encoder (một submit); chép ảnh về và resolve timestamp còn submit riêng tới b3. Mỗi trường hợp in một dòng
+//! `MEASURED rt1 submits` để số đo vào được `changes/WP-RT1.md` mục 11.
 //!
 //! Test đơn vị của crate (đọc `FrameWork` của `render_attempt`, không công khai; Q-1), chạy trên adapter phần
 //! mềm như `retained_tests`. Mỗi test bật `test_watchdog` ở dòng đầu.
@@ -60,10 +61,10 @@ fn scene(m: u32) -> DisplayList {
 }
 
 /// Số submit mong đợi của một lần thử offscreen không qua thang thu hồi texture: `draws` lần vẽ
-/// (`draw_frame`; 2 khi vẽ lại vì atlas đầy), mỗi lần `1 + m` submit (mỗi lớp một submit, bảng 3.6 cột "Hôm
-/// nay"), một submit chép ảnh về, và một submit resolve timestamp khi vòng của profiler đo lần thử.
-fn expected_submits(m: u32, draws: u32, frame_timer: bool) -> u32 {
-    draws * (1 + m) + 1 + u32::from(frame_timer)
+/// (`draw_frame`; 2 khi vẽ lại vì atlas đầy), mỗi lần MỘT submit cho mọi pass (b2: `1 + m` pass trong một
+/// encoder), một submit chép ảnh về, và một submit resolve timestamp khi vòng của profiler đo lần thử.
+fn expected_submits(draws: u32, frame_timer: bool) -> u32 {
+    draws + 1 + u32::from(frame_timer)
 }
 
 /// Một lần thử `id` ở mức `level`; ảnh phải ra.
@@ -74,7 +75,16 @@ fn attempt(
     list: &DisplayList,
     text: Option<&mut TextSystem>,
 ) -> FrameWork {
-    let (result, work) = r.render_attempt(id, level, list, AREA, 1.0, Color::BLACK, text);
+    let (result, work) = r.render_attempt(
+        id,
+        level,
+        list,
+        AREA,
+        1.0,
+        Color::BLACK,
+        text,
+        &Instant::now,
+    );
     result.expect("render");
     work
 }
@@ -107,15 +117,19 @@ fn offscreen_submits_by_viewport_count_and_level() {
             );
             assert_eq!(
                 work.submits,
-                expected_submits(m, 1, frame_timer),
+                expected_submits(1, frame_timer),
                 "m={m} level={level:?}"
             );
+            if level != ProfileLevel::Off {
+                assert_eq!(work.passes, 1 + m, "passes = 1 + M không đổi (m={m})");
+            }
         }
     }
 }
 
-/// Timer đồng bộ cũ (`set_gpu_timing(true)`): timestamp của nó resolve trong lệnh vẽ, không thêm submit; vòng
-/// của profiler không chạy khi timer cũ bật.
+/// Timer đồng bộ cũ (`set_gpu_timing(true)`): timestamp của nó resolve trong lệnh vẽ; vòng của profiler không
+/// chạy khi timer cũ bật. Timer cũ chỉ có hai query nên tới b3 nó vẫn đẩy encoder lên queue trước mỗi pass vẽ
+/// sau pass đầu (đo từng pass như hôm nay): `1 + m` submit vẽ cộng một submit chép ảnh về.
 #[test]
 fn offscreen_submits_with_the_legacy_timer() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -135,17 +149,13 @@ fn offscreen_submits_with_the_legacy_timer() {
                 "MEASURED rt1 submits path=offscreen m={m} level={level:?} legacy_timer=true submits={}",
                 work.submits
             );
-            assert_eq!(
-                work.submits,
-                expected_submits(m, 1, false),
-                "m={m} level={level:?}"
-            );
+            assert_eq!(work.submits, 1 + m + 1, "m={m} level={level:?}");
         }
     }
     assert!(r.take_gpu_time_ns().is_some_and(|ns| ns > 0.0));
 }
 
-/// Có `R` (đường F, E-D3a): chép `R` → đích nằm trong lệnh vẽ của lớp chính, không thêm submit.
+/// Có `R` (đường F, E-D3a): chép `R` → đích là pass `Copy` trong cùng encoder, không thêm submit.
 #[test]
 fn offscreen_submits_with_the_scene_target() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -164,7 +174,7 @@ fn offscreen_submits_with_the_scene_target() {
             assert_eq!(work.render_path, Some(RenderPath::RetainedFull));
             assert_eq!(
                 work.submits,
-                expected_submits(m, 1, false),
+                expected_submits(1, false),
                 "m={m} frame={frame}"
             );
         }
@@ -193,5 +203,5 @@ fn offscreen_submits_when_the_atlas_fills() {
         work.full_redraw, work.submits
     );
     assert!(work.full_redraw, "lần thử phải vẽ lại vì atlas đầy");
-    assert_eq!(work.submits, expected_submits(1, 2, false));
+    assert_eq!(work.submits, expected_submits(2, false));
 }

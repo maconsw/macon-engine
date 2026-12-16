@@ -363,7 +363,7 @@ fn retained_low_layer_quota_goes_direct_and_counts() {
     on.render(&list, size, 1.0, Color::BLACK, None).unwrap();
     assert_eq!(frame_of(&on).2, SceneTargetState::Valid);
     ledger.set_memory_pressure(MemoryPressure::Hidden);
-    on.fit_memory();
+    on.fit_memory(crate::time::Instant::now);
     assert_eq!(on.scene_ledger(), (Some(0), false), "hạn mức tụt phải bỏ R");
     for n in 1..=3_u64 {
         let a = on.render(&list, size, 1.0, Color::BLACK, None).unwrap();
@@ -1567,7 +1567,7 @@ fn drop_order_scenario() -> Result<(), String> {
 
     ledger.set_memory_pressure(MemoryPressure::Hidden);
     scene_drop_log::start();
-    on.fit_memory();
+    on.fit_memory(crate::time::Instant::now);
     one_drop_in_order(&scene_drop_log::take(), "hạn mức tụt")?;
     gone(&on, "hạn mức tụt: texture còn")?;
     ledger.set_memory_pressure(MemoryPressure::Normal);

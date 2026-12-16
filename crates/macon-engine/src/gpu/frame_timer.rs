@@ -334,7 +334,9 @@ mod tests {
     /// QĐ-15: đường cửa sổ không bao giờ chặn chờ GPU. Phần không phải test của các tệp trên đường vẽ cửa
     /// sổ không được gọi `wait_indefinitely` hay `PollType::Wait`. Chờ đồng bộ chỉ còn ở `offscreen.rs`
     /// (đọc ảnh về) và ở timer cũ `GpuTimer` (`timer.rs`), mà chỉ `OffscreenRenderer` tạo (xem
-    /// `window_gpu_has_no_blocking_timer` ở `context.rs`).
+    /// `window_gpu_has_no_blocking_timer` ở `context.rs`). Từ WP-RT1 b2 gồm cả kế hoạch khung và pool target
+    /// (3.1), và quét cả tệp tới module test cuối tệp (`crate::gpu::non_test_lines`), không dừng ở
+    /// `#[cfg(test)]` đầu tiên (vd. `draw.rs` có mục chỉ test ở đầu tệp).
     #[test]
     fn window_path_sources_never_wait_for_the_gpu() {
         for (name, source) in [
@@ -344,15 +346,16 @@ mod tests {
             ("draw.rs", include_str!("draw.rs")),
             ("context.rs", include_str!("context.rs")),
             ("frame.rs", include_str!("frame.rs")),
+            ("plan.rs", include_str!("plan.rs")),
+            ("targets.rs", include_str!("targets.rs")),
+            ("targets/book.rs", include_str!("targets/book.rs")),
         ] {
-            let code = source
-                .split("#[cfg(test)]")
-                .next()
-                .expect("split luôn có phần đầu");
+            let code = crate::gpu::non_test_lines(source);
+            assert!(code.len() > 20, "{name}: phần mã không test quá ngắn");
             let forbidden = ["wait_indefinitely", concat!("PollType::", "Wait")];
             for word in forbidden {
                 assert!(
-                    !code.lines().any(|line| {
+                    !code.iter().any(|line| {
                         let line = line.trim_start();
                         !line.starts_with("//") && line.contains(word)
                     }),

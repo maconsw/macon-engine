@@ -1,5 +1,5 @@
 //! Ngữ cảnh GPU: thiết bị, hàng đợi, pipeline hình và trạng thái riêng của một bộ vẽ (atlas chữ, pool
-//! viewport, kế toán ngân sách, chẩn đoán). Việc vẽ nằm ở `draw.rs`, bề mặt cửa sổ ở `surface.rs`.
+//! target, kế toán ngân sách, chẩn đoán). Việc vẽ nằm ở `draw.rs`, bề mặt cửa sổ ở `surface.rs`.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -21,9 +21,10 @@ use super::paint::{PaintFallback, PaintState};
 use super::pipeline::create_rect_pipeline;
 use super::retained::Retained;
 use super::shadow::ShadowState;
+use super::targets::TargetPool;
+use super::targets::book::FramePins;
 use super::text_render::TextRenderer;
 use super::textures::{Published, TextureStore};
-use super::viewport::ViewportPool;
 
 /// Phần GPU không gắn với một bộ vẽ cụ thể: thiết bị, hàng đợi và pipeline hình. Tách riêng để một
 /// thiết bị có thể phục vụ nhiều bộ vẽ về sau (xem E4_RESOURCE.md 3.5); hiện mỗi `Gpu` vẫn có một bản.
@@ -38,7 +39,11 @@ pub(crate) struct GpuCore {
 pub(crate) struct Gpu {
     pub(crate) core: GpuCore,
     pub(super) text: TextRenderer,
-    pub(super) viewports: ViewportPool,
+    /// Pool target (WP-RT1 3.2): texture viewport, đặt trước ở `macon.viewport_pool`.
+    pub(super) targets: TargetPool,
+    /// Ô của pool bị pin trong khung đang vẽ (ADR 0015 QĐ-14): mọi ô cấp từ `draw_frame` tới
+    /// `TargetPool::end_frame`. Rỗng ngoài khung.
+    pub(super) frame_pins: FramePins,
     /// Gradient (WP-GRAD): hỗ trợ của device, pipeline tạo lười, stop của khung, bộ đếm lùi.
     pub(super) paint: PaintState,
     /// Bóng giải tích (WP-SHADOW): pipeline tạo lười, số bóng bỏ vì ngân sách.
@@ -68,6 +73,12 @@ pub(crate) struct Gpu {
     /// đây (`FrameStats` chỉ có tổng).
     #[cfg(test)]
     pub(crate) last_damage: Damage,
+    /// Lỗi tiêm vào kế hoạch của lần vẽ kế tiếp (chỉ test; `draw_frame` lấy ra, dùng một lần).
+    #[cfg(test)]
+    pub(crate) plan_fault: Option<super::draw::PlanFault>,
+    /// Số lần kế hoạch bị `validate` từ chối và khung đi đường lùi (chỉ test, Q-6: không công khai).
+    #[cfg(test)]
+    pub(crate) plan_fallbacks: u64,
 }
 
 impl Gpu {
@@ -95,7 +106,7 @@ impl Gpu {
     ) -> Self {
         let rect_pipeline = create_rect_pipeline(&device, format);
         let text = TextRenderer::new(&device, format);
-        let viewports = ViewportPool::new(&device, format);
+        let targets = TargetPool::new(&device, format);
         let paint = PaintState::new(&device, format);
         let textures = TextureStore::new(device.limits().max_texture_dimension_2d, health);
         Self {
@@ -105,7 +116,8 @@ impl Gpu {
                 rect_pipeline,
             },
             text,
-            viewports,
+            targets,
+            frame_pins: FramePins::EMPTY,
             paint,
             shadow: ShadowState::new(format),
             textures,
@@ -121,6 +133,10 @@ impl Gpu {
             retained: Retained::new(format),
             #[cfg(test)]
             last_damage: Damage::default(),
+            #[cfg(test)]
+            plan_fault: None,
+            #[cfg(test)]
+            plan_fallbacks: 0,
         }
     }
 
@@ -259,23 +275,24 @@ impl Gpu {
         work
     }
 
-    /// Gắn pool viewport và `R` (cache `GpuLayer` của engine) vào sổ cái `ledger`. `R` đang giữ bị bỏ
+    /// Gắn pool target và `R` (cache `GpuLayer` của engine) vào sổ cái `ledger`. `R` đang giữ bị bỏ
     /// trước (byte của nó ở sổ cũ).
     pub(crate) fn attach_memory(&mut self, ledger: &MemoryLedger) -> Result<(), CacheError> {
-        self.viewports.attach(ledger)?;
+        self.targets.attach(ledger)?;
         self.retained.attach(ledger)
     }
 
-    /// Bỏ texture viewport đang giữ cho tới khi vừa hạn mức hiện tại trong sổ (hạn mức vừa giảm); bỏ `R`
-    /// nếu hạn mức của nó tụt dưới byte của nó (QĐ-9.1).
-    pub(crate) fn fit_memory(&mut self) {
-        self.viewports.fit_to_quota();
+    /// Bỏ texture rảnh của pool cho tới khi vừa hạn mức hiện tại trong sổ (hạn mức vừa giảm); bỏ `R` nếu hạn
+    /// mức của nó tụt dưới byte của nó (QĐ-9.1). `now`: nguồn thời gian của host (WP-RT1 3.2), pool đọc nó
+    /// tối đa một lần và chỉ khi có ô rảnh. Ngoài khung: không ô nào bị pin.
+    pub(crate) fn fit_memory(&mut self, now: impl FnOnce() -> Instant) {
+        self.targets.fit_to_quota(&FramePins::EMPTY, now);
         self.retained.fit_to_quota();
     }
 
-    /// `true` nếu [`Gpu::fit_memory`] sẽ bỏ texture viewport hoặc `R` (phần giữ vượt hạn mức hiện tại).
+    /// `true` nếu [`Gpu::fit_memory`] sẽ bỏ texture của pool hoặc `R` (phần giữ vượt hạn mức hiện tại).
     pub(crate) fn memory_over_quota(&self) -> bool {
-        self.viewports.over_quota() || self.retained.over_quota()
+        self.targets.over_quota() || self.retained.over_quota()
     }
 
     /// Phép nhận chỗ duy nhất (`gpu/admit.rs`) cho một bước của lớp đang dựng (`used_here` byte instance
@@ -312,9 +329,10 @@ impl Gpu {
         (self.retained.state(), self.retained.bytes())
     }
 
-    /// Trả texture viewport đang rảnh cho GPU (khung trước dùng, khung này chưa cần).
+    /// Trả texture viewport đang rảnh cho GPU (khung trước dùng, khung này chưa cần): mọi ô của pool không bị
+    /// pin trong khung đang vẽ (ngoài khung: mọi ô tạm).
     pub(crate) fn release_idle_viewports(&mut self) {
-        self.viewports.release_idle();
+        self.targets.release_idle(&self.frame_pins);
     }
 
     /// Byte GPU đang giữ cố định: atlas glyph R8 + atlas màu RGBA (nếu đã tạo) + texture viewport + ước tính
@@ -335,7 +353,7 @@ impl Gpu {
     fn bytes_outside_textures(&self) -> u64 {
         super::text_render::ATLAS_BYTES
             .saturating_add(self.text.color_atlas_bytes())
-            .saturating_add(self.viewports.bytes())
+            .saturating_add(self.targets.bytes())
             .saturating_add(self.acct.surface_bytes)
             .saturating_add(self.acct.staging_bytes)
     }
@@ -489,8 +507,8 @@ impl Gpu {
         let counters = self.retained.counters();
         ResourceStats {
             glyph_cache_entries: self.text.cache_entries(),
-            viewport_textures: self.viewports.len(),
-            viewport_textures_created: self.viewports.created(),
+            viewport_textures: self.targets.viewport_count(),
+            viewport_textures_created: self.targets.viewport_created(),
             buffers_created: self
                 .acct
                 .buffers_created
@@ -514,21 +532,6 @@ impl Gpu {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Phần mã không test của `source`: cắt ở module test cuối tệp (`#[cfg(test)]` ngay trước `mod tests {`).
-    /// So theo dòng (đọc được cả tệp CRLF).
-    fn non_test_lines(source: &str) -> Vec<&str> {
-        let lines: Vec<&str> = source.lines().collect();
-        let end = lines
-            .windows(2)
-            .position(|w| {
-                w[0].trim() == "#[cfg(test)]"
-                    && w[1].trim_start().starts_with("mod tests")
-                    && w[1].trim_end().ends_with('{')
-            })
-            .unwrap_or(lines.len());
-        lines[..end].to_vec()
-    }
 
     /// S-1 (WP-RT1 4.1, 3.6): mã không test chỉ gửi lệnh lên queue ở hai chỗ: `Gpu::submit_frame` (lệnh vẽ của
     /// khung, đếm `FrameWork::submits`) và `wait_idle` của kho texture (`queue.submit([])` của thang thu hồi).
@@ -559,7 +562,7 @@ mod tests {
                     .expect("dưới src")
                     .to_string_lossy()
                     .replace('\\', "/");
-                let lines = non_test_lines(&source);
+                let lines = crate::gpu::non_test_lines(&source);
                 for (i, line) in lines.iter().enumerate() {
                     let code = line.trim_start();
                     if code.starts_with("//") {

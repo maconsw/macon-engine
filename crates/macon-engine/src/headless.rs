@@ -1277,6 +1277,8 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
         let Some(attempt) = attempt else {
             return (Ok(None), FrameWork::default());
         };
+        // Nguồn thời gian của vòng lặp (ảo ở `TimeMode::Virtual`) cũng là đồng hồ của pool target (WP-RT1 3.2).
+        let pacer = self.pacer;
         let renderer = match &mut self.renderer {
             Some(renderer) => renderer,
             none => {
@@ -1305,6 +1307,7 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
             self.scale_factor,
             commands.clear.unwrap_or(Color::BLACK),
             Some(&mut self.text),
+            &|| pacer.now(),
         );
         if result.is_ok() {
             // Đối chiếu cache chữ với sổ mỗi khung (phần dựng lười).
@@ -1316,8 +1319,9 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
     /// Cho cache của engine (chữ, pool viewport) đuổi về dưới hạn mức hiện tại của sổ, đồng bộ.
     fn fit_engine_caches(&mut self) {
         self.text.fit_memory();
+        let pacer = self.pacer;
         if let Some(renderer) = &mut self.renderer {
-            renderer.fit_memory();
+            renderer.fit_memory(|| pacer.now());
         }
     }
 

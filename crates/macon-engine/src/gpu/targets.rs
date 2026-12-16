@@ -1,6 +1,270 @@
-//! Pool target của bộ vẽ (ADR 0015 QĐ-7, WP-RT1 3.2). RT1-a chỉ có sổ thuần CPU (`book`); `TargetPool` (texture,
-//! view, bind group, thay `ViewportPool`) đến ở RT1-b.
+//! Pool target của bộ vẽ (ADR 0015 QĐ-7, WP-RT1 3.2): `TargetPool` giữ texture, view và bind group của từng
+//! ô cùng pipeline ghép viewport; sổ thuần CPU (`book`) quyết ô nào được cấp, giữ hay thả. Thay `ViewportPool`
+//! (RT1-b bước b2).
+//!
+//! Đối tượng GPU nằm trong một mảng song song với mảng ô của sổ, cùng chỉ số. Sau mỗi thao tác của sổ có thể
+//! thả hay dồn ô, `TargetPool::sync` ghép lại hai mảng theo `Slot::serial` (sổ giữ thứ tự tương đối của ô khi
+//! thả và dồn, và ô mới luôn được đặt đối tượng GPU ngay ở chỉ số của nó). Thả đối tượng GPU chỉ thả handle,
+//! không gọi `Texture::destroy()`: wgpu giữ tài nguyên mà lệnh đã ghi còn tham chiếu (3.4).
 
 pub(super) mod book;
 #[cfg(test)]
 mod tests;
+
+use super::pipeline::{create_textured_quad_pipeline, texture_sampler_layout};
+use crate::memory::{CacheDesc, CacheError, CacheKind, CacheLink, MemoryLedger};
+use crate::time::Instant;
+
+use book::{
+    Acquired, FramePins, IdlePolicy, PoolBook, PoolSlot, TargetDesc, TargetKind, TargetUsage,
+    TooLarge,
+};
+
+/// Tên của pool trong sổ cái bộ nhớ (bản thể 0, loại `GpuLayer`). Giữ tên của `ViewportPool` cũ.
+pub(crate) const VIEWPORT_POOL_NAME: &str = "macon.viewport_pool";
+
+/// Đối tượng GPU của một ô.
+struct GpuTarget {
+    /// `Slot::serial` của ô sở hữu.
+    serial: u64,
+    // Giữ texture sống cùng view/bind group.
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    /// Chỉ có khi `usage` có `SAMPLED`.
+    bind_group: Option<wgpu::BindGroup>,
+}
+
+/// Pool target: sổ `PoolBook` (chính sách mục rảnh, đặt trước ở `macon.viewport_pool`) cộng đối tượng GPU.
+///
+/// b2 dùng `IdlePolicy::LEGACY` (ô không dùng một khung bị thả, tuổi không bao giờ hết): hành vi giữ texture
+/// như `ViewportPool` cũ, để mọi khác biệt của b2 là do cấu trúc (WP-RT1 5, phương án lùi).
+pub(crate) struct TargetPool {
+    pub(crate) pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    format: wgpu::TextureFormat,
+    book: PoolBook<CacheLink>,
+    /// Cùng độ dài và chỉ số với mảng ô của sổ; `None` ở chỗ trống.
+    gpu: Vec<Option<GpuTarget>>,
+}
+
+impl TargetPool {
+    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        let layout = texture_sampler_layout(device);
+        let pipeline = create_textured_quad_pipeline(
+            device,
+            format,
+            &layout,
+            "viewport blit",
+            include_str!("blit.wgsl"),
+        );
+        // Ghép 1:1 nên lọc tuyến tính hay gần nhất cho cùng kết quả; dùng mặc định (gần nhất).
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
+        Self {
+            pipeline,
+            layout,
+            sampler,
+            format,
+            book: PoolBook::new(IdlePolicy::LEGACY),
+            gpu: Vec::new(),
+        }
+    }
+
+    /// Gắn pool vào `ledger` (ngoài khung): mọi ô bị thả (đặt trước thuộc sổ cũ), hủy đăng ký cũ TRƯỚC (cùng
+    /// sổ thì tên mới không bị coi là trùng), rồi đăng ký `macon.viewport_pool`. Khung sau tạo lại texture.
+    pub(crate) fn attach(&mut self, ledger: &MemoryLedger) -> Result<(), CacheError> {
+        self.book.detach();
+        self.sync();
+        let link = CacheLink::register(
+            ledger,
+            CacheDesc::new(VIEWPORT_POOL_NAME, CacheKind::GpuLayer),
+        )?;
+        self.book.attach(link);
+        self.sync();
+        Ok(())
+    }
+
+    /// Mở khung (`Gpu::draw_frame`); `end_frame` đóng nó đúng một lần (E-1).
+    pub(crate) fn begin_frame(&mut self) {
+        self.book.begin_frame();
+    }
+
+    /// Cấp ô tạm cho `desc` (dùng lại ô rảnh cùng khoá đầy đủ, không có thì tạo texture) và pin nó trong
+    /// `pins`. `TooLarge`: mô tả không biểu diễn được, không đổi gì.
+    pub(crate) fn acquire(
+        &mut self,
+        device: &wgpu::Device,
+        desc: TargetDesc,
+        kind: TargetKind,
+        pins: &mut FramePins,
+    ) -> Result<PoolSlot, TooLarge> {
+        let Acquired { slot, created } = self.book.acquire(desc, kind, pins)?;
+        if created {
+            let serial = self
+                .book
+                .slot(slot)
+                .map(book::Slot::serial)
+                .expect("ô vừa tạo có trong sổ");
+            let target = self.create(device, desc, serial);
+            let i = slot.0 as usize;
+            if self.gpu.len() <= i {
+                self.gpu.resize_with(i + 1, || None);
+            }
+            debug_assert!(self.gpu[i].is_none(), "ô mới đè đối tượng GPU còn sống");
+            self.gpu[i] = Some(target);
+        }
+        Ok(slot)
+    }
+
+    /// Texture, view và bind group (nếu `SAMPLED`) cho `desc`.
+    fn create(&self, device: &wgpu::Device, desc: TargetDesc, serial: u64) -> GpuTarget {
+        let mut usage = wgpu::TextureUsages::empty();
+        for (flag, wgpu_flag) in [
+            (
+                TargetUsage::ATTACHMENT,
+                wgpu::TextureUsages::RENDER_ATTACHMENT,
+            ),
+            (TargetUsage::SAMPLED, wgpu::TextureUsages::TEXTURE_BINDING),
+            (TargetUsage::COPY_SRC, wgpu::TextureUsages::COPY_SRC),
+            (TargetUsage::COPY_DST, wgpu::TextureUsages::COPY_DST),
+        ] {
+            if desc.usage.contains(flag) {
+                usage |= wgpu_flag;
+            }
+        }
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("viewport"),
+            size: wgpu::Extent3d {
+                width: desc.size.0,
+                height: desc.size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: desc.samples,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = desc.usage.contains(TargetUsage::SAMPLED).then(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("viewport"),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
+            })
+        });
+        GpuTarget {
+            serial,
+            _texture: texture,
+            view,
+            bind_group,
+        }
+    }
+
+    /// Bậc 1 của thang từ chối (ADR 0015 QĐ-4): thả mọi ô tạm không có trong `pins` (ô rảnh của khung trước).
+    pub(crate) fn release_idle(&mut self, pins: &FramePins) {
+        self.book.release_idle(pins);
+        self.sync();
+    }
+
+    /// Cuối khung, sau submit (3.2, E-1): nhả `pins`, chuyển ô đã dùng sang rảnh (đặt trước được thì giữ),
+    /// thả ô rảnh theo chính sách, cắt theo hạn mức, dồn ô. `now` là nguồn thời gian của host, đọc tối đa một
+    /// lần và chỉ khi pool có ô tạm (P-11).
+    pub(crate) fn end_frame(&mut self, now: impl FnOnce() -> Instant, pins: FramePins) {
+        self.book.end_frame(now, pins);
+        self.sync();
+    }
+
+    /// Điểm kiểm ngoài khung (sau sự kiện app, áp lực): thả ô rảnh quá tuổi rồi cắt theo hạn mức hiện tại.
+    pub(crate) fn fit_to_quota(&mut self, pins: &FramePins, now: impl FnOnce() -> Instant) {
+        self.book.fit_to_quota(pins, now);
+        self.sync();
+    }
+
+    /// `true` nếu phần giữ vượt hạn mức hiện tại, tức [`TargetPool::fit_to_quota`] sẽ thả texture. Chỉ đọc,
+    /// không đụng GPU (người gọi quyết có cần khoá GPU không).
+    pub(crate) fn over_quota(&self) -> bool {
+        self.book.over_quota()
+    }
+
+    /// Tổng byte texture của mọi ô (4 byte/pixel).
+    pub(crate) fn bytes(&self) -> u64 {
+        self.book.bytes()
+    }
+
+    /// Số ô tạm loại `Viewport` (`ResourceStats::viewport_textures`).
+    pub(crate) fn viewport_count(&self) -> usize {
+        self.book.transient_count(TargetKind::Viewport)
+    }
+
+    /// Texture tạo cho ô loại `Viewport` (`ResourceStats::viewport_textures_created`).
+    pub(crate) fn viewport_created(&self) -> u64 {
+        self.book.viewport_created()
+    }
+
+    /// Sổ của pool (phép kiểm kế hoạch đọc nó qua `PoolState`, K11).
+    pub(crate) fn book(&self) -> &PoolBook<CacheLink> {
+        &self.book
+    }
+
+    fn target(&self, slot: PoolSlot) -> &GpuTarget {
+        self.gpu
+            .get(slot.0 as usize)
+            .and_then(Option::as_ref)
+            .expect("slot trỏ tới texture đã bị giải phóng")
+    }
+
+    /// View của ô `slot` (ô sống).
+    pub(crate) fn view(&self, slot: PoolSlot) -> &wgpu::TextureView {
+        &self.target(slot).view
+    }
+
+    /// Bind group lấy mẫu của ô `slot` (ô sống, có `SAMPLED`).
+    pub(crate) fn bind_group(&self, slot: PoolSlot) -> &wgpu::BindGroup {
+        self.target(slot)
+            .bind_group
+            .as_ref()
+            .expect("ô không có SAMPLED")
+    }
+
+    /// Ghép lại mảng đối tượng GPU với mảng ô của sổ theo `serial`: thả đối tượng của ô sổ đã thả, theo chỉ
+    /// số mới sau khi sổ dồn ô.
+    fn sync(&mut self) {
+        let mut old = std::mem::take(&mut self.gpu).into_iter().flatten();
+        let mut gpu = Vec::with_capacity(self.book.slot_count());
+        for i in 0..self.book.slot_count() {
+            let Some(serial) = self.book.slot(PoolSlot(i as u32)).map(book::Slot::serial) else {
+                gpu.push(None);
+                continue;
+            };
+            let target = loop {
+                let target = old.next().expect("ô của sổ có đối tượng GPU");
+                if target.serial == serial {
+                    break target;
+                }
+                Self::drop_target(target);
+            };
+            gpu.push(Some(target));
+        }
+        old.for_each(Self::drop_target);
+        self.gpu = gpu;
+    }
+
+    /// Thả đối tượng GPU của một ô đã rời sổ (chỉ handle).
+    fn drop_target(target: GpuTarget) {
+        #[cfg(test)]
+        super::lock::before_destroy();
+        drop(target);
+    }
+}

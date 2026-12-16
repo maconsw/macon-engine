@@ -43,6 +43,8 @@ pub(crate) enum Load {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Store {
     Store,
+    // Người nhận: WP-BLUR (pass trung gian không lưu); hôm nay chỉ test luật K4.
+    #[cfg_attr(not(test), allow(dead_code))]
     Discard,
 }
 
@@ -153,6 +155,8 @@ pub(crate) enum PlanErrorKind {
 }
 
 /// Số target tạm tối đa của một kế hoạch: mọi giá trị của `TargetId(u16)`.
+// Người nhận: chỉ test (trần của `declare` là `u16::try_from`).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const MAX_TRANSIENTS: usize = 1 << 16;
 
 /// Lý do `declare` từ chối một khai báo (kế hoạch không đổi).
@@ -181,11 +185,15 @@ pub(crate) struct Lifetimes {
 
 impl Lifetimes {
     /// Khoảng sống của target `id`.
+    // Người nhận: WP-BLUR (dùng chung texture theo khoảng sống); hôm nay chỉ test.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn span(&self, id: TargetId) -> Option<(usize, usize)> {
         self.spans.get(id.index()).copied()
     }
 
     /// `transient_peak_bytes`: max theo chỉ số pass của tổng byte target tạm đang sống.
+    // Người nhận: RT1-b bước b6 (`FrameStats::transient_peak_bytes`).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn peak_bytes(&self) -> u64 {
         self.peak_bytes
     }
@@ -231,6 +239,12 @@ impl FramePlan {
     /// Các pass theo thứ tự encode.
     pub(crate) fn passes(&self) -> &[PassDesc] {
         &self.passes
+    }
+
+    /// Các pass, sửa được (chỉ test: tiêm lỗi kế hoạch để chạy đường lùi của bản phát hành, `draw.rs`).
+    #[cfg(test)]
+    pub(crate) fn passes_mut(&mut self) -> &mut [PassDesc] {
+        &mut self.passes
     }
 
     /// Các target tạm đã khai.
@@ -552,6 +566,8 @@ impl Content {
 
 /// Trạng thái một lần thử vẽ (bảng 4.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// Người nhận: RT1-b bước b3 (`Gpu::discard_frame`, bảng 4.3).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum PlanPhase {
     Building,
     Sealed,
@@ -565,6 +581,8 @@ pub(crate) enum PlanPhase {
 
 /// Sự kiện của một lần thử vẽ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// Người nhận: RT1-b bước b3 (`Gpu::discard_frame`, bảng 4.3).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum PlanStep {
     /// `declare`, `push`, cấp ô, bỏ viewport.
     Edit,
@@ -584,6 +602,8 @@ pub(crate) enum PlanStep {
 
 /// Sự kiện cấm ở trạng thái hiện tại (bản debug: `debug_assert` ở người gọi).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// Người nhận: RT1-b bước b3 (`Gpu::discard_frame`, bảng 4.3).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct Forbidden {
     pub(crate) phase: PlanPhase,
     pub(crate) step: PlanStep,
@@ -591,6 +611,8 @@ pub(crate) struct Forbidden {
 
 impl PlanPhase {
     /// Trạng thái sau `step`, hoặc `Forbidden` (trạng thái không đổi).
+    // Người nhận: RT1-b bước b3 (`Gpu::discard_frame`, bảng 4.3).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn step(self, step: PlanStep) -> Result<Self, Forbidden> {
         use PlanPhase as P;
         use PlanStep as S;
