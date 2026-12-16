@@ -110,7 +110,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `clip.rs` (theo import; 8 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
-  - `headless.rs` (theo import; 7 test)
+  - `headless.rs` (theo import; 8 test)
   - `lifecycle.rs` (theo import; 4 test)
   - `limits.rs` (theo import; 6 test)
   - `offscreen.rs` (theo import; 30 test)
@@ -144,7 +144,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `budget_total.rs` (theo import; 3 test)
   - `font_resolution.rs` (theo import; 24 test)
   - `hardening_repro.rs` (theo import; 16 test)
-  - `headless.rs` (theo import; 7 test)
+  - `headless.rs` (theo import; 8 test)
   - `headless_clipboard.rs` (theo import; 7 test)
   - `headless_script.rs` (theo import; 8 test)
   - `image_decode.rs` (theo import; 20 test)
@@ -182,7 +182,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `font_resolution.rs` (theo import; 24 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
-  - `headless.rs` (theo import; 7 test)
+  - `headless.rs` (theo import; 8 test)
   - `headless_clipboard.rs` (theo import; 7 test)
   - `headless_script.rs` (theo import; 8 test)
   - `lifecycle.rs` (theo import; 4 test)
@@ -248,7 +248,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `BatchPlan` (`src/gpu/batch.rs:48`): `push` L49
   - `InstanceBuffers` (`src/gpu/batch.rs:116`): `create` L119, `draw` L144
   - `PixelRect` (`src/gpu/clip.rs:16`): `new` L18 (test-only), `full` L23, `from_clip` L34, `pixel_box` L48, `intersect` L58, `scissor` L67
-  - `Gpu` (`src/gpu/context.rs:114`): `new` L117, `with_health` L131, `create_benchmark_timer` L183, `begin_attempt` L189, `times` L207, `legacy_timer` L213, `next_timed_pass` L220, `pass_timestamps` L233, `begin_plan` L245, `advance` L255, `open_frame` L268, `hold_frame` L283, `timer_mark` L289, `encode_in_frame` L295, `submit_frame` L311, `discard_frame` L337, `note_transient_peak` L373, `collect_legacy_timer` L379, `timed` L386, `end_attempt` L401, `attach_memory` L451, `scene_pool` L463, `fit_memory` L476, `memory_over_quota` L483, `admit` L489, `scene_events` L506, `holds_scene` L518, `scene_hold` L523, `finish_scene` L531, `release_idle_viewports` L541, `gpu_bytes_held` L549, `held_without_scene` L557, `create_texture` L599, `update_texture` L609, `destroy_texture` L622, `reclaim_textures` L628, `texture_info` L633, `publish_textures` L638, `frame_timer_pairs` L644 (test-only), `has_scene_texture` L650 (test-only), `pool_held_and_quota` L657 (test-only), `pool_bytes` L664 (test-only), `release_scene_while_pinned` L676 (test-only), `plan_retired` L693 (test-only), `damage_reused` L699 (test-only), `fill_glyph_atlas` L705 (test-only), `drop_mark` L717, `paint_fallbacks` L732 (test-only), `shadow_pipeline_created` L738 (test-only), `shadow_budget_fallbacks` L744 (test-only), `paint_pipeline_created` L750 (test-only), `restore_diagnostics` L756, `stats` L770
+  - `Gpu` (`src/gpu/context.rs:114`): `new` L117, `with_health` L131, `create_benchmark_timer` L183, `begin_attempt` L189, `times` L207, `legacy_timer` L213, `next_timed_pass` L220, `pass_timestamps` L233, `begin_plan` L245, `advance` L255, `open_frame` L268, `hold_frame` L283, `timer_mark` L289, `encode_in_frame` L295, `submit_frame` L311, `discard_frame` L337, `note_transient_peak` L373, `collect_legacy_timer` L379, `timed` L386, `end_attempt` L401, `attach_memory` L451, `scene_pool` L463, `fit_memory` L476, `memory_over_quota` L483, `idle_deadline` L489, `admit` L495, `scene_events` L512, `holds_scene` L524, `scene_hold` L529, `finish_scene` L537, `release_idle_viewports` L547, `gpu_bytes_held` L555, `held_without_scene` L563, `create_texture` L605, `update_texture` L615, `destroy_texture` L628, `reclaim_textures` L634, `texture_info` L639, `publish_textures` L644, `frame_timer_pairs` L650 (test-only), `has_scene_texture` L656 (test-only), `pool_held_and_quota` L663 (test-only), `pool_bytes` L670 (test-only), `release_scene_while_pinned` L682 (test-only), `plan_retired` L699 (test-only), `damage_reused` L705 (test-only), `fill_glyph_atlas` L711 (test-only), `drop_mark` L723, `paint_fallbacks` L738 (test-only), `shadow_pipeline_created` L744 (test-only), `shadow_budget_fallbacks` L750 (test-only), `paint_pipeline_created` L756 (test-only), `restore_diagnostics` L762, `stats` L776
   - `Gpu` (`src/gpu/draw.rs:256`): `draw` L260, `draw_frame` L286
   - `GroupTimes` (`src/gpu/frame_timer.rs:65`): `total_ns` L67
   - `FrameTimer` (`src/gpu/frame_timer.rs:116`): `new` L118, `begin` L159, `next_pass` L178, `mark` L199, `rewind` L212, `writes` L222, `finish_recording` L235, `encode_resolve` L254, `after_submit` L262, `release` L290, `take_untimed` L295, `harvest` L308
@@ -268,14 +268,14 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `EffectBounds` (`src/gpu/shadow.rs:311`): `paint` L314
   - `ShadowState` (`src/gpu/shadow.rs:385`): `new` L386, `ensure_pipeline` L395, `pipeline` L402, `record_budget_fallback` L407, `budget_fallbacks` L412
   - `Renderer` (`src/gpu/surface.rs:50`): `new` L52, `resize` L121, `attach_memory` L147, `fit_memory` L155, `set_budget` L161, `stats` L166, `begin_attempt` L171, `end_attempt` L176, `surface_stalled` L181, `render` L193
-  - `TargetPool` (`src/gpu/targets.rs:55`): `new` L56, `attach` L81, `begin_frame` L98, `acquire` L108, `ensure_scene` L131, `drop_scene` L164, `scene_bytes` L173, `scene_view` L185, `copy_scene_to` L191, `release_idle` L276, `end_frame` L285, `fit_to_quota` L297, `over_quota` L304, `bytes` L309, `bytes_transient` L314, `viewport_count` L319, `created` L324, `viewport_created` L329, `book` L334, `view` L346, `bind_group` L351
+  - `TargetPool` (`src/gpu/targets.rs:55`): `new` L56, `attach` L81, `begin_frame` L98, `acquire` L108, `ensure_scene` L131, `drop_scene` L164, `scene_bytes` L173, `scene_view` L185, `copy_scene_to` L191, `release_idle` L276, `end_frame` L285, `fit_to_quota` L297, `idle_deadline` L303, `over_quota` L309, `bytes` L314, `bytes_transient` L319, `viewport_count` L324, `created` L329, `viewport_created` L334, `book` L339, `view` L351, `bind_group` L356
   - `TargetFormat` (`src/gpu/targets/book.rs:50`): `bytes_per_pixel` L52
   - `TargetUsage` (`src/gpu/targets/book.rs:63`): `union` L78, `contains` L83
   - `TargetDesc` (`src/gpu/targets/book.rs:97`): `viewport` L99, `scene` L109, `checked_bytes` L122, `bytes` L130
   - `TargetOwner` (`src/gpu/targets/book.rs:141`): `kind` L143
   - `FramePins` (`src/gpu/targets/book.rs:186`): `insert` L194, `contains` L203, `pin_scene` L208, `scene` L213
   - `Slot` (`src/gpu/targets/book.rs:282`): `serial` L293, `lifetime` L298
-  - `PoolBook` (`src/gpu/targets/book.rs:406`): `new` L408, `detach` L423, `attach` L438, `begin_frame` L453, `acquire` L461, `ensure_persistent` L516, `drop_persistent` L547, `persistent` L559, `release_idle` L564, `end_frame` L576, `fit_to_quota` L604, `over_quota` L630, `quota` L638 (test-only), `held` L643, `bytes` L648, `bytes_of` L653, `bytes_transient` L664, `transient_count` L675, `created` L684, `viewport_created` L689, `slot` L694, `slot_count` L699
+  - `PoolBook` (`src/gpu/targets/book.rs:411`): `new` L413, `detach` L429, `attach` L445, `begin_frame` L461, `acquire` L469, `ensure_persistent` L524, `drop_persistent` L555, `persistent` L567, `release_idle` L572, `end_frame` L584, `fit_to_quota` L613, `idle_deadline` L641, `over_quota` L646, `quota` L654 (test-only), `held` L659, `bytes` L664, `bytes_of` L669, `bytes_transient` L680, `transient_count` L691, `created` L700, `viewport_created` L705, `slot` L710, `slot_count` L715
   - `ShelfPacker` (`src/gpu/text_render.rs:40`): `new` L41, `allocate` L50, `reset` L74
   - `TextRenderer` (`src/gpu/text_render.rs:173`): `new` L174, `color_atlas_bytes` L242, `color_bind_group` L250, `glyphs_dropped` L254, `glyphs_unsupported` L258, `texts_skipped` L262, `uploaded_bytes` L267, `set_counters` L271, `cache_entries` L277, `reset_if_overflowed` L282, `overflowed` L300, `fill_atlas` L307 (test-only), `queue_text` L319
   - `TextureStore` (`src/gpu/textures.rs:105`): `new` L107, `bytes` L121, `max_dimension` L126, `device_lost` L131, `simulate_device_lost` L137 (test-only), `create` L187, `reclaim` L234, `update` L287, `destroy` L339, `info` L363, `publish` L372, `gpu_idle` L393, `upload_pending` L408 (test-only), `idle_count` L414 (test-only), `gpu_texture` L420 (test-only), `status` L426 (test-only), `revision` L435 (test-only), `len` L441 (test-only), `ledger` L447 (test-only), `metadata_len` L454 (test-only)
@@ -291,10 +291,10 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `super::admit::SceneHolder for SceneHold` (`src/gpu/retained.rs:351`): `scene_bytes`, `shed_scene`
   - `SceneBudget for LedgerOnly` (`src/gpu/retained.rs:374`): `hard_fits`, `reserve`, `release`, `drop_texture`, `evict_idle`
   - `Quota for CacheLink` (`src/gpu/targets/book.rs:230`): `quota`, `try_reserve`, `release`, `report`
-  - `PoolState for PoolBook` (`src/gpu/targets/book.rs:866`): `lent`, `persistent_desc`
+  - `PoolState for PoolBook` (`src/gpu/targets/book.rs:900`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 244
+- Test đơn vị trong module (`#[test]`): 245
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -364,7 +364,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Được dùng bởi: (không module nào trong crate)
 - Test đơn vị trong module (`#[test]`): 75
 - Test tích hợp (`tests/`):
-  - `headless.rs` (theo tên; 7 test)
+  - `headless.rs` (theo tên; 8 test)
   - `headless_clipboard.rs` (theo tên; 7 test)
   - `headless_script.rs` (theo tên; 8 test)
   - `alpha_pixels.rs` (theo import; 11 test)
@@ -419,7 +419,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Phương thức (`impl Type`):
   - `OffscreenConfig` (`src/offscreen.rs:96`): `new` L108, `with_prefer_software` L118, `with_profile_level` L136, `with_retained_target` L163
   - `Image` (`src/offscreen.rs:182`): `pixel` L184, `max_channel_diff` L199, `write_png` L211
-  - `OffscreenRenderer` (`src/offscreen.rs:230`): `new` L233, `set_profile_level` L290, `last_frame_stats` L297, `resource_stats` L302, `set_gpu_timing` L309, `take_gpu_time_ns` L320, `adapter_name` L325, `render` L331, `set_budget` L480, `create_texture` L518, `update_texture` L534, `destroy_texture` L547, `texture_info` L554, `max_texture_dimension` L559
+  - `OffscreenRenderer` (`src/offscreen.rs:230`): `new` L233, `set_profile_level` L297, `last_frame_stats` L304, `resource_stats` L309, `set_gpu_timing` L316, `take_gpu_time_ns` L327, `adapter_name` L332, `render` L338, `set_budget` L487, `create_texture` L525, `update_texture` L541, `destroy_texture` L554, `texture_info` L561, `max_texture_dimension` L566
 - `impl Trait for Type`:
   - `std::ops::Deref for Serialized` (`src/offscreen.rs:53`): `deref`
   - `std::ops::DerefMut for Serialized` (`src/offscreen.rs:60`): `deref_mut`
@@ -435,7 +435,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `clip.rs` (theo import; 8 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
-  - `headless.rs` (theo import; 7 test)
+  - `headless.rs` (theo import; 8 test)
   - `lifecycle.rs` (theo import; 4 test)
   - `limits.rs` (theo import; 6 test)
   - `qa_p5_budget.rs` (theo import; 4 test)
@@ -466,7 +466,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Test tích hợp (`tests/`):
   - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 12 test)
-  - `headless.rs` (theo import; 7 test)
+  - `headless.rs` (theo import; 8 test)
   - `headless_clipboard.rs` (theo import; 7 test)
   - `headless_script.rs` (theo import; 8 test)
 
@@ -489,7 +489,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Test đơn vị trong module (`#[test]`): 12
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 12 test)
-  - `headless.rs` (theo import; 7 test)
+  - `headless.rs` (theo import; 8 test)
   - `offscreen.rs` (theo import; 30 test)
 
 ## resource
@@ -593,7 +593,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Test đơn vị trong module (`#[test]`): 53
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 12 test)
-  - `headless.rs` (theo import; 7 test)
+  - `headless.rs` (theo import; 8 test)
   - `headless_clipboard.rs` (theo import; 7 test)
   - `headless_script.rs` (theo import; 8 test)
 

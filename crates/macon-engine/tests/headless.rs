@@ -350,7 +350,7 @@ fn virtual_time_releases_an_idle_viewport_texture_after_t_idle() {
         (Duration::from_secs(2), false),
         (Duration::from_millis(500), true),
     ] {
-        let Some(seen) = idle_viewport_run(gap) else {
+        let Some(seen) = idle_viewport_run(gap, true) else {
             return;
         };
         println!(
@@ -370,13 +370,48 @@ fn virtual_time_releases_an_idle_viewport_texture_after_t_idle() {
     }
 }
 
-/// `(viewport_textures, byte macon.viewport_pool giữ)` đọc sau mỗi khung.
+/// SDK mục 7.1: texture rảnh quá `T_IDLE` "bị thả ở khung hay sự kiện kế tiếp" (WP-RT1 fix1 A, Codex
+/// rt1b-r2main). Khung 1 vẽ một viewport rồi KHÔNG có khung nào nữa: hẹn giờ `gap` ảo, rồi một hẹn giờ nữa sau
+/// `PERIOD`. Hạn mức không đổi, nên chỉ hạn tuổi thả ô. `gap = 2 s ≥ T_IDLE`: điểm kiểm sau sự kiện hẹn giờ 1 (không
+/// vẽ) thả ô, sự kiện hẹn giờ 2 thấy `(0, 0)`; bỏ kiểm hạn tuổi ở đường sự kiện (đột biến M-62) thì ô còn giữ vì
+/// không có khung nào. `gap = 0,5 s`: ô còn giữ (tuổi 0,516 s < `T_IDLE`).
+#[test]
+fn an_event_without_a_frame_releases_an_idle_viewport_texture_after_t_idle() {
+    let _watchdog = common::watchdog!();
+    for (gap, kept) in [
+        (Duration::from_secs(2), false),
+        (Duration::from_millis(500), true),
+    ] {
+        let Some(seen) = idle_viewport_run(gap, false) else {
+            return;
+        };
+        println!(
+            "MEASURED rt1 fix1 headless_t_idle_event gap_ms={} seen={seen:?}",
+            gap.as_millis()
+        );
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert!(
+            seen[0].0 == 1 && seen[0].1 > 0,
+            "hẹn giờ 1 thấy ô còn giữ: {seen:?}"
+        );
+        if kept {
+            assert_eq!(seen[1], seen[0], "gap {gap:?}: ô còn giữ ở hẹn giờ 2");
+        } else {
+            assert_eq!(seen[1], (0, 0), "gap {gap:?}: sự kiện hẹn giờ 1 thả ô");
+        }
+    }
+}
+
+/// `(viewport_textures, byte macon.viewport_pool giữ)` đọc ở mỗi sự kiện hẹn giờ.
 type IdleSeen = Arc<Mutex<Vec<(usize, u64)>>>;
 
-/// Hai khung: khung 1 có viewport, khung 2 (sau `gap` ảo) không có. `None` nếu thiếu adapter (đã in SKIPPED).
-fn idle_viewport_run(gap: Duration) -> Option<Vec<(usize, u64)>> {
+/// Khung 1 có viewport, hẹn giờ sau `gap` ảo. `second_frame`: hẹn giờ 1 xin khung 2 (không viewport), khung 2 hẹn
+/// giờ 2; ngược lại hẹn giờ 1 hẹn thẳng hẹn giờ 2 sau `PERIOD`, không có khung nào nữa. Số đọc ở hai sự kiện hẹn
+/// giờ. `None` nếu thiếu adapter (đã in SKIPPED).
+fn idle_viewport_run(gap: Duration, second_frame: bool) -> Option<Vec<(usize, u64)>> {
     struct IdleApp {
         gap: Duration,
+        second_frame: bool,
         frames: u32,
         timers: u32,
         seen: IdleSeen,
@@ -420,8 +455,12 @@ fn idle_viewport_run(gap: Duration) -> Option<Vec<(usize, u64)>> {
                 PlatformEvent::Timer(_) => {
                     self.timers += 1;
                     self.note(ctx);
-                    if self.timers == 1 {
-                        ctx.request_redraw();
+                    match (self.timers, self.second_frame) {
+                        (1, true) => ctx.request_redraw(),
+                        (1, false) => {
+                            ctx.set_timer_after(PERIOD).unwrap();
+                        }
+                        _ => {}
                     }
                 }
                 _ => {}
@@ -431,6 +470,7 @@ fn idle_viewport_run(gap: Duration) -> Option<Vec<(usize, u64)>> {
     let seen: IdleSeen = Arc::default();
     let app = IdleApp {
         gap,
+        second_frame,
         frames: 0,
         timers: 0,
         seen: Arc::clone(&seen),

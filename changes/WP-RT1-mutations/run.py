@@ -46,9 +46,10 @@ pinned `R` kept by `ensure_persistent`, `TooLarge` in `acquire` and `ensure_pers
 RT1-b (b8): M-10..M-12, M-14..M-18, M-20 and M-24 are the RT1-b ids of 7.4; M-51..M-61 are extra mutants, one per
 behaviour of b2..b7 that 7.4 does not list (the legacy timer query set of RA-12, the host clock of headless, the pin
 of `R`, `scene_release_pending`, the idle policy, the three `FrameStats` fields, the repay of `R`, the pass groups,
-the two fallbacks of a rejected plan). M-13 and M-19 are not in the kit: the only detector 7.4 names for them is an
-engine `debug_assert` (K2 of `validate` in `Gpu::sealed_plan`, E-1 of the plan state machine), which this kit
-classifies as INFRA_ERROR by design (KILLED needs an assertion of test code). K2 itself is M-1.
+the two fallbacks of a rejected plan). M-13 and M-19 are not in the kit (`changes/WP-RT1-mutations.md` gives the
+reason: M-13 also names the golden `viewport_golden_1x`, a release-only case this kit does not run; M-19 is the E-1
+`debug_assert`, which this kit classifies as INFRA_ERROR by design since KILLED needs an assertion of test code). K2
+itself is M-1. fix1: M-62 and M-63 cover the idle deadline checked after every event (Codex rt1b-r2main A).
 """
 import os
 import re
@@ -121,6 +122,7 @@ T_LIFE = ("lib", T + "frame_lifecycle_matches_the_model")
 T_PINNED = ("lib", T + "s4_pinned_scene_keeps_its_slot_when_the_desc_changes")
 T_HUGE = ("lib", T + "unrepresentable_descs_are_refused")
 T_SAT = ("lib", T + "byte_sums_of_two_large_slots_saturate")
+T_DEADLINE = ("lib", T + "idle_deadline_is_the_earliest_expiry_of_an_idle_slot")
 
 # RT1-b oracles (b8): GPU tests (software adapter) of the lib test binary and of `tests/headless.rs`.
 SUB = "offscreen::submit_tests::"
@@ -146,13 +148,15 @@ G_T_IDLE = ("lib", IDT + "an_idle_target_older_than_t_idle_is_released_at_the_ne
 G_FIELDS = ("lib", STT + "frame_stats_count_created_targets_and_the_transient_peak")
 G_DEBT = ("lib", STT + "pinned_debt_is_reported_and_repaid_before_the_next_frame")
 H_IDLE = ("headless", "virtual_time_releases_an_idle_viewport_texture_after_t_idle")
+H_EVENT = ("headless", "an_event_without_a_frame_releases_an_idle_viewport_texture_after_t_idle")
 
 ALL_ORACLES = [P_RBW, P_RWS, P_LOAD, P_SURF, P_RESOLVE, P_ATTACH, P_COPY, P_SAMPLED, P_UNUSED, P_DEAD, P_UNKNOWN, P_PC,
                P_SPAN, P_ARB, P_SCENE, P_BREAK, T_KEY, T_ORDER, T_LENT, T_TABLE, T_AGES, T_EXPIRE, T_FIRST, T_PINS,
                T_TWO, T_REUSE, T_NOCLOCK, T_S0END, T_S0FIT, T_DEBT, T_RESERVE, T_TRIM, T_FIT, T_DEFER, T_SCENE_DEBT,
                T_RANDOM, T_LIFE, P_TWO, P_PARTIAL, P_IDS, T_PINNED, T_HUGE, T_SAT,
                G_SUBMITS, G_PROFILER, G_LEGACY, G_GROUPS, G_T2, G_DEFERRED, G_SKIP_VIEWPORT, G_SKIP_ROOT, G_ONCE,
-               G_PINNED, G_PENDING, G_LEDGER, G_TABLE, G_T_IDLE, G_FIELDS, G_DEBT, H_IDLE]
+               G_PINNED, G_PENDING, G_LEDGER, G_TABLE, G_T_IDLE, G_FIELDS, G_DEBT, H_IDLE,
+               T_DEADLINE, H_EVENT]
 
 # (id, description, [(file, old, new)], predicted oracles)
 MUTANTS = [
@@ -482,6 +486,18 @@ MUTANTS = [
         "            None => decision = Decision::direct(DirectReason::Disabled),",
         "            None => {}")],
      [G_SKIP_ROOT]),
+    # fix1 (Codex rt1b-r2main A): texture rảnh quá T_IDLE được thả ở sự kiện kế tiếp, không chỉ ở khung.
+    ("M-62", "điểm kiểm sau sự kiện bỏ kiểm hạn tuổi (chỉ cắt khi vượt hạn mức)", [(OFFSCREEN,
+        "        if expired || self.gpu.memory_over_quota() {",
+        "        let _ = expired;\n        if self.gpu.memory_over_quota() {")],
+     [H_EVENT]),
+    ("M-63", "end_frame không tính lại mốc hết tuổi lưu sẵn", [(BOOK,
+        "        self.refresh_idle_deadline();\n"
+        "        self.report();\n"
+        "        FrameEnd { debt }",
+        "        self.report();\n"
+        "        FrameEnd { debt }")],
+     [T_DEADLINE, T_RANDOM, H_EVENT]),
 ]
 
 VERDICTS = ["PASS", "KILLED", "SURVIVED", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR"]

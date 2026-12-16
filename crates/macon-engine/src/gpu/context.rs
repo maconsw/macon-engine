@@ -484,6 +484,12 @@ impl Gpu {
         self.targets.over_quota() || self.retained.over_quota()
     }
 
+    /// Mốc sớm nhất một texture rảnh của pool có thể hết tuổi (`T_IDLE`); trước mốc đó (hoặc `None`)
+    /// [`Gpu::fit_memory`] không thả gì vì tuổi. O(1), không đọc đồng hồ, không đụng GPU.
+    pub(crate) fn idle_deadline(&self) -> Option<Instant> {
+        self.targets.idle_deadline()
+    }
+
     /// Phép nhận chỗ duy nhất (`gpu/admit.rs`) cho một bước của lớp đang dựng (`used_here` byte instance
     /// đã dựng): thả `R` TRƯỚC nếu thả giúp được hoặc `R` góp vào phần thiếu GPU; `false` ⇒ bỏ bước này.
     pub(crate) fn admit(&mut self, item: Item, used_here: u64, demand: Demand) -> bool {

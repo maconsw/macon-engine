@@ -299,6 +299,11 @@ impl TargetPool {
         self.sync();
     }
 
+    /// Mốc sớm nhất một ô rảnh có thể hết tuổi (`PoolBook::idle_deadline`, O(1)). Chỉ đọc, không đụng GPU.
+    pub(crate) fn idle_deadline(&self) -> Option<Instant> {
+        self.book.idle_deadline()
+    }
+
     /// `true` nếu phần giữ vượt hạn mức hiện tại, tức [`TargetPool::fit_to_quota`] sẽ thả texture. Chỉ đọc,
     /// không đụng GPU (người gọi quyết có cần khoá GPU không).
     pub(crate) fn over_quota(&self) -> bool {

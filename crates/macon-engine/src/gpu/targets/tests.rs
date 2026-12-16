@@ -503,6 +503,39 @@ fn s3_fit_to_quota_drops_expired_slots_without_aging_the_rest() {
     assert_eq!(quota.reported(), Some((B.bytes(), 1)));
 }
 
+/// Mốc hết tuổi lưu sẵn mà điểm kiểm sau sự kiện đọc (WP-RT1 fix1 A): `None` khi không có ô rảnh, `since + T_IDLE`
+/// của ô rảnh cũ nhất sau `end_frame`, tính lại sau `fit_to_quota`; không bao giờ muộn hơn mốc thật (sau
+/// `release_idle` có thể sớm hơn tới lần tính lại kế tiếp); `t_idle` không cộng được (`LEGACY`) thì `None`.
+#[test]
+fn idle_deadline_is_the_earliest_expiry_of_an_idle_slot() {
+    let clock = Clock::new();
+    let quota = FakeQuota::with_quota(1 << 20);
+    let mut book = new_book(IdlePolicy::ADR, Some(&quota));
+    assert_eq!(book.idle_deadline(), None);
+    frame(&mut book, clock.at(0), &[A]);
+    assert_eq!(book.idle_deadline(), Some(clock.at(1000)));
+    frame(&mut book, clock.at(600), &[B]);
+    assert_eq!(
+        book.idle_deadline(),
+        Some(clock.at(1000)),
+        "A rảnh từ 0, B từ 0,6 s"
+    );
+    assert_eq!(fit(&mut book, clock.at(1200), &FramePins::EMPTY), 1);
+    assert_eq!(book.idle_deadline(), Some(clock.at(1600)), "A đã thả");
+    frame(&mut book, clock.at(1300), &[B]);
+    assert_eq!(book.idle_deadline(), Some(clock.at(2300)), "B dùng lại");
+    book.release_idle(&FramePins::EMPTY);
+    assert!(
+        book.idle_deadline().is_some(),
+        "mốc cũ (sớm hơn) giữ tới lần tính lại"
+    );
+    assert_eq!(fit(&mut book, clock.at(1400), &FramePins::EMPTY), 0);
+    assert_eq!(book.idle_deadline(), None);
+    let mut legacy = new_book(IdlePolicy::LEGACY, None);
+    frame(&mut legacy, clock.at(0), &[A]);
+    assert_eq!((legacy.slot_count(), legacy.idle_deadline()), (1, None));
+}
+
 #[test]
 fn s3_trim_drops_most_idle_then_highest_slot() {
     let clock = Clock::new();
@@ -2013,6 +2046,20 @@ fn compare(
         .sum();
     assert_eq!(book.bytes_of(TargetOwner::Scene), scene, "{at}: byte R");
     assert_eq!(book.held(), model.reserved_sum(), "{at}: held");
+    // Mốc hết tuổi lưu sẵn (điểm kiểm sau sự kiện) không bao giờ muộn hơn mốc thật của ô rảnh cũ nhất.
+    let earliest = (0..book.slot_count())
+        .filter_map(|i| match book.slot(PoolSlot(i as u32))?.state {
+            SlotState::Idle { since, .. } => since.checked_add(model.policy.t_idle),
+            _ => None,
+        })
+        .min();
+    if let Some(earliest) = earliest {
+        assert!(
+            book.idle_deadline().is_some_and(|d| d <= earliest),
+            "{at}: mốc hết tuổi {:?} muộn hơn {earliest:?}",
+            book.idle_deadline()
+        );
+    }
     if let (Some(fake), Some(m)) = (fake, model.memory) {
         assert_eq!(fake.held(), m.held, "{at}: sổ giả");
         assert_eq!(book.held(), fake.held(), "{at}: P-7");

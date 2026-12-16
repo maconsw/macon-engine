@@ -399,6 +399,11 @@ pub(crate) struct PoolBook<Q> {
     viewport_created: u64,
     /// Số thứ tự cho ô tạo kế tiếp (`Slot::serial`).
     next_serial: u64,
+    /// Mốc sớm nhất một ô `Idle` hết tuổi (`since + t_idle`), `None` nếu không ô rảnh nào hết tuổi được (không có ô
+    /// rảnh, hoặc mốc tràn `Instant`). Tính lại ở cuối `end_frame`, `fit_to_quota`, `attach`, `detach`: chỉ
+    /// `end_frame` đưa ô vào `Idle`, thao tác khác chỉ bớt ô `Idle`, nên mốc lưu không bao giờ muộn hơn mốc thật (có
+    /// thể sớm hơn: một điểm kiểm thừa, rồi được tính lại). Điểm kiểm sau sự kiện đọc nó, O(1) (WP-RT1 fix1 A).
+    idle_deadline: Option<Instant>,
     /// Giữa `begin_frame` và `end_frame`.
     in_frame: bool,
 }
@@ -413,6 +418,7 @@ impl<Q: Quota> PoolBook<Q> {
             created: 0,
             viewport_created: 0,
             next_serial: 0,
+            idle_deadline: None,
             in_frame: false,
         }
     }
@@ -431,6 +437,7 @@ impl<Q: Quota> PoolBook<Q> {
             }
         }
         self.memory = None;
+        self.refresh_idle_deadline();
     }
 
     /// Gắn cache mới (ngoài khung). Ô rảnh bị thả (đặt trước thuộc sổ cũ), ô bền bị thả (chủ đã bỏ đăng ký
@@ -446,6 +453,7 @@ impl<Q: Quota> PoolBook<Q> {
             }
         }
         self.memory = Some(memory);
+        self.refresh_idle_deadline();
         self.report();
     }
 
@@ -595,6 +603,7 @@ impl<Q: Quota> PoolBook<Q> {
                 .any(|slot| matches!(slot.state, SlotState::InUse { .. })),
             "còn ô InUse sau end_frame (P-3)"
         );
+        self.refresh_idle_deadline();
         self.report();
         FrameEnd { debt }
     }
@@ -623,7 +632,14 @@ impl<Q: Quota> PoolBook<Q> {
             }
         }
         self.trim(pins);
+        self.refresh_idle_deadline();
         self.report();
+    }
+
+    /// Mốc sớm nhất một ô rảnh có thể hết tuổi (`None`: không ô nào), O(1), không đọc đồng hồ. Không bao giờ
+    /// muộn hơn mốc thật, nên `now < mốc` (hoặc `None`) bảo đảm `fit_to_quota` lúc `now` không thả ô vì tuổi.
+    pub(crate) fn idle_deadline(&self) -> Option<Instant> {
+        self.idle_deadline
     }
 
     /// `true` nếu phần giữ vượt hạn mức hiện tại (chỉ đọc).
@@ -704,6 +720,24 @@ impl<Q: Quota> PoolBook<Q> {
         self.slots
             .iter()
             .position(|slot| slot.is_some_and(|slot| slot.state == SlotState::Persistent(owner)))
+    }
+
+    /// Tính lại `idle_deadline` từ các ô `Idle` (O(số ô), chỉ ở các điểm vốn đã duyệt mọi ô).
+    fn refresh_idle_deadline(&mut self) {
+        self.idle_deadline = self.earliest_idle_expiry();
+    }
+
+    /// `since + t_idle` nhỏ nhất của các ô `Idle` (bỏ ô có mốc tràn `Instant`).
+    fn earliest_idle_expiry(&self) -> Option<Instant> {
+        let t_idle = self.policy.t_idle;
+        self.slots
+            .iter()
+            .flatten()
+            .filter_map(|slot| match slot.state {
+                SlotState::Idle { since, .. } => since.checked_add(t_idle),
+                _ => None,
+            })
+            .min()
     }
 
     fn has_transient(&self) -> bool {

@@ -276,10 +276,12 @@ class RealTreeTest(unittest.TestCase):
 
     def test_rt1b_mutants_use_only_rt1b_oracles(self):
         # Đột biến RT1-b chỉ được dự đoán bằng oracle GPU (tệp test của RT1-b), để KILLED là khẳng định của test đó.
+        # Ngoại lệ: đột biến chỉ vá sổ thuần CPU (`book.rs`, như RT1-a; fix1 M-63) được dùng thêm oracle CPU của sổ.
         rt1b_files = set(run.TEST_FILES[2:])
-        for mid, _, _, oracles in run.MUTANTS:
+        for mid, _, patches, oracles in run.MUTANTS:
             n = int(mid[2:])
-            if n in (10, 11, 12, 14, 15, 16, 17, 18, 20, 24) or n >= 51:
+            book_only = all(path == run.BOOK for path, _, _ in patches)
+            if (n in (10, 11, 12, 14, 15, 16, 17, 18, 20, 24) or n >= 51) and not book_only:
                 for oracle in oracles:
                     prefix = max((p for b, p in run.ORACLE_SOURCES if b == oracle[0] and oracle[1].startswith(p)),
                                  key=len)

@@ -275,14 +275,21 @@ impl OffscreenRenderer {
             .map_err(|e| Error::Budget(e.to_string()))
     }
 
-    /// Cho cache của bộ vẽ đuổi về dưới hạn mức hiện tại trong sổ. Cắt pool bỏ texture (huỷ tài
-    /// nguyên GPU) nên giữ khoá GPU như `render`; không có gì để cắt thì không chờ khoá (runner gọi
-    /// sau mỗi sự kiện, không nên chờ bộ vẽ ở luồng khác). `now`: nguồn thời gian của host cho pool target
-    /// (WP-RT1 3.2; headless truyền đồng hồ của vòng lặp).
+    /// Cho cache của bộ vẽ đuổi về dưới hạn mức hiện tại trong sổ và thả texture rảnh đã quá `T_IDLE`
+    /// (SDK mục 7.1: "ở khung hay sự kiện kế tiếp"). Thả texture là huỷ tài nguyên GPU nên giữ khoá GPU như
+    /// `render`; không có gì để thả thì không chờ khoá (runner gọi sau mỗi sự kiện, không nên chờ bộ vẽ ở luồng
+    /// khác). Chi phí khi không có gì để thả: O(1), so mốc hết tuổi lưu sẵn của pool với `now` (đọc `now`
+    /// một lần, chỉ khi pool có ô rảnh) và đọc cờ vượt hạn mức. `now`: nguồn thời gian của host cho pool
+    /// target (WP-RT1 3.2; headless truyền đồng hồ của vòng lặp), gọi tối đa một lần.
     pub(crate) fn fit_memory(&mut self, now: impl FnOnce() -> Instant) {
-        if self.gpu.memory_over_quota() {
+        let deadline = self.gpu.idle_deadline();
+        let mut clock = Some(now);
+        let t = deadline.and_then(|_| clock.take()).map(|now| now());
+        let expired = deadline.zip(t).is_some_and(|(deadline, t)| t >= deadline);
+        if expired || self.gpu.memory_over_quota() {
             let _gpu = lock_gpu();
-            self.gpu.fit_memory(now);
+            self.gpu
+                .fit_memory(move || t.or_else(|| clock.map(|now| now())).expect("đồng hồ"));
         }
     }
 
