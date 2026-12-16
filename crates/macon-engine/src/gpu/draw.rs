@@ -33,7 +33,6 @@ use crate::display_list::{ClipShape, DisplayList, Primitive, RectPrimitive};
 use crate::geometry::Color;
 use crate::graphics::effect::BoxShadow;
 use crate::graphics::gradient::Paint;
-use crate::memory::CacheLink;
 use crate::profile::{DirectReason, RenderPath, SceneTargetState, add_ns};
 use crate::resource::{Accounting, Admission, BYTES_PER_QUAD, Demand};
 use crate::text::TextSystem;
@@ -51,14 +50,13 @@ use super::plan::{
     FramePlan, LayerIndex, Load, PassWork, PlanEnv, PlanError, PlanPath, PlanStep, Store, TargetRef,
 };
 use super::retained::policy::{Decision, FrameDamage, FrameInput, PathCaps, SceneBudget};
+use super::retained::{SceneHold, ScenePool, SceneStore};
 use super::shadow::{
     BYTES_PER_SHADOW, ShadowKind, clip_quad, effect_chain_bounds, plan_shadow, shadow_instance,
 };
 use super::target::viewport_placement;
-use super::targets::TargetPool;
 use super::targets::book::{
-    FramePins, PoolBook, PoolSlot, PoolState, TargetDesc, TargetFormat, TargetKind, TargetOwner,
-    TargetUsage,
+    FramePins, PoolSlot, TargetDesc, TargetFormat, TargetKind, TargetOwner, TargetUsage,
 };
 
 /// Tint của instance blit viewport: màu alpha thẳng nhân vào texel premultiplied (`blit.wgsl`), trắng đục
@@ -160,25 +158,6 @@ struct ChildLayer {
     clear: Color,
 }
 
-/// Phần pool mà phép kiểm kế hoạch đọc (K11): sổ của `TargetPool` cho ô tạm, mô tả `R` của `Retained` cho chủ
-/// `Scene` (tới RT1-b bước b4 `R` chưa là ô bền của pool).
-struct FramePool<'a> {
-    book: &'a PoolBook<CacheLink>,
-    scene: Option<TargetDesc>,
-}
-
-impl PoolState for FramePool<'_> {
-    fn lent(&self, slot: PoolSlot) -> Option<TargetDesc> {
-        self.book.lent(slot)
-    }
-
-    fn persistent_desc(&self, owner: TargetOwner) -> Option<TargetDesc> {
-        match owner {
-            TargetOwner::Scene => self.scene,
-        }
-    }
-}
-
 /// Màu xoá của kế hoạch (premultiplied tuyến tính, QĐ-8): đúng giá trị `clear_value` mà render pass dùng.
 fn clear_rgba(color: Color) -> [f64; 4] {
     let c = clear_value(color);
@@ -225,23 +204,31 @@ impl BuiltLayer {
     }
 }
 
-/// Trần cứng và phép đuổi của bộ vẽ khi cấp `R` (`SceneBudget`; sổ cái và texture do `Retained` tự giữ,
-/// nên `reserve`/`release`/`drop_texture` ở đây không được gọi). Phần giữ tính lại sau mỗi lần đuổi.
+/// Trần cứng, phép đuổi và pool của bộ vẽ khi cấp `R` (`SceneStore`; sổ cái do `Retained` tự giữ, nên
+/// `reserve`/`release` ở đây không được gọi). Phần giữ tính lại sau mỗi lần đuổi.
 struct SceneRoom<'a> {
     acct: &'a Accounting,
-    targets: &'a mut TargetPool,
-    /// Ô bị pin trong khung (viewport đã dựng): phép đuổi không thả chúng (QĐ-14).
-    pins: &'a FramePins,
+    /// Pool (texture viewport và ô `R`) cùng pin của khung (viewport đã dựng): phép đuổi không thả ô bị pin
+    /// (QĐ-14).
+    pool: ScenePool<'a>,
     /// Phần giữ không gồm `R` lẫn texture của pool.
     rest: u64,
     /// Byte instance của lớp chính vừa dựng.
     live: u64,
 }
 
+impl SceneStore for SceneRoom<'_> {
+    fn pool(&mut self) -> ScenePool<'_> {
+        self.pool.pool()
+    }
+}
+
 impl SceneBudget for SceneRoom<'_> {
     fn hard_fits(&mut self, bytes: u64) -> bool {
         // Cùng phép tính với phép nhận chỗ (`Accounting::admission`); `R` chưa có nên không có gì để thả.
-        let held = self.rest.saturating_add(self.targets.bytes());
+        let held = self
+            .rest
+            .saturating_add(self.pool.targets.bytes_transient());
         let demand = Demand {
             gpu: bytes,
             instance: 0,
@@ -255,11 +242,13 @@ impl SceneBudget for SceneRoom<'_> {
 
     fn release(&mut self, _bytes: u64) {}
 
-    fn drop_texture(&mut self) {}
+    fn drop_texture(&mut self) {
+        self.pool.drop_texture();
+    }
 
     fn evict_idle(&mut self) {
         // Texture viewport chưa dùng trong khung này (ADR 0015 QĐ-4 bậc 1: pool rảnh trước `R`).
-        self.targets.release_idle(self.pins);
+        self.pool.targets.release_idle(self.pool.pins);
     }
 }
 
@@ -317,7 +306,8 @@ impl Gpu {
             // Sự kiện đầu khung qua điểm duy nhất (`scene_events`; lần thử offscreen đã gọi trước các đường trả
             // sớm, gọi lại ở đây chỉ bắt sự kiện xảy ra sau đó), rồi cờ và đổi cỡ.
             self.scene_events();
-            self.retained.begin_frame(physical);
+            let (retained, pool) = self.scene_pool();
+            retained.begin_frame(physical, pool);
         }
         // Mức `Off`: không ghi và không tính gì cho damage (kể cả biên quad, xem `record_leaf`).
         let tracking = self.attempt_level.counts();
@@ -338,7 +328,7 @@ impl Gpu {
         // Đọc `R` MỘT lần mỗi khung, sau `begin_frame` (có thể vừa bỏ `R`). Không có `output` (cửa sổ, cờ
         // tắt) thì `R` không bao giờ có: không đọc.
         debug_assert!(
-            retained || self.retained.bytes() == 0,
+            retained || self.targets.scene_bytes() == 0,
             "R còn giữ khi không có output"
         );
         let scene_live = retained && self.holds_scene();
@@ -428,11 +418,13 @@ impl Gpu {
         self.admit(Item::Frame, live, Demand::default());
         let rest = self
             .held_without_scene()
-            .saturating_sub(self.targets.bytes());
+            .saturating_sub(self.targets.bytes_transient());
         let mut room = SceneRoom {
             acct: &self.acct,
-            targets: &mut self.targets,
-            pins: &self.frame_pins,
+            pool: ScenePool {
+                targets: &mut self.targets,
+                pins: &self.frame_pins,
+            },
             rest,
             live,
         };
@@ -442,7 +434,13 @@ impl Gpu {
             msaa: false,
             caps: PathCaps::default(),
         };
-        self.retained.select(&self.core.device, input, &mut room)
+        let decision = self.retained.select(&self.core.device, input, &mut room);
+        if decision.copy {
+            // F, P, C ghi hoặc đọc `R`: pin tới hết khung (C-18), SAU khi bộ chọn đã lấy ô của nó
+            // (`Retained::sync_texture` gọi `TargetPool::ensure_scene`).
+            self.frame_pins.pin_scene();
+        }
+        decision
     }
 
     /// Kế hoạch của khung đã qua `FramePlan::validate` (3.3, PL-1), cùng quyết định cuối và viewport bị bỏ.
@@ -558,14 +556,10 @@ impl Gpu {
 
     /// `FramePlan::validate` với sổ của pool, pin của khung, `R` của `Retained` và mô tả đích `surface`.
     fn check_plan(&self, plan: &FramePlan, surface: TargetDesc) -> Result<(), PlanError> {
-        let pool = FramePool {
-            book: self.targets.book(),
-            scene: self.retained.scene_desc(),
-        };
         let env = PlanEnv {
             surface,
             scene_valid: self.retained.state() == SceneTargetState::Valid,
-            pool: &pool,
+            pool: self.targets.book(),
             pins: &self.frame_pins,
         };
         plan.validate(&env).map(drop)
@@ -621,7 +615,7 @@ impl Gpu {
             .chain([Some(built)])
             .collect();
         let scene = if decision.writes_scene() {
-            self.retained.view().cloned()
+            self.targets.scene_view().cloned()
         } else {
             None
         };
@@ -661,7 +655,7 @@ impl Gpu {
                 }
                 PassWork::Copy { .. } => {
                     if let Some(output) = output {
-                        self.retained.copy_to(&mut encoder, output);
+                        self.targets.copy_scene_to(&mut encoder, output);
                     }
                 }
             }
@@ -906,10 +900,17 @@ impl Gpu {
                         // Mỗi glyph và atlas màu (nếu cần tạo) xin chỗ trong phiên này; `R` vắng thì phiên
                         // không đọc `R` và mỗi glyph chỉ so với chỗ tính một lần ở đây.
                         let held = self.held_without_scene();
+                        let mut scene = SceneHold {
+                            retained: &mut self.retained,
+                            pool: ScenePool {
+                                targets: &mut self.targets,
+                                pins: &self.frame_pins,
+                            },
+                        };
                         let mut admit = if live {
-                            Admit::new(&self.acct, &mut self.retained, held, here)
+                            Admit::new(&self.acct, &mut scene, held, here)
                         } else {
-                            Admit::absent(&self.acct, &mut self.retained, held, here)
+                            Admit::absent(&self.acct, &mut scene, held, here)
                         };
                         let queued = self.text.queue_text(
                             &self.core.device,
@@ -964,7 +965,7 @@ impl Gpu {
                     let here = build.used();
                     let fits = if build.live() {
                         let held = self.held_without_scene();
-                        let scene = super::admit::scene_bytes(&self.retained);
+                        let scene = super::admit::scene_bytes(&self.scene_hold());
                         if self.acct.admission(held, scene, here, demand) != Admission::Fits {
                             // Thang ADR 0015 QĐ-4: texture rảnh của khung trước trả lại TRƯỚC khi thả `R`.
                             self.release_idle_viewports();

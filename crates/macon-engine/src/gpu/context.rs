@@ -20,7 +20,7 @@ use super::frame_timer::{FrameTimer, TimerMark};
 use super::paint::{PaintFallback, PaintState};
 use super::pipeline::create_rect_pipeline;
 use super::plan::{PlanPhase, PlanStep};
-use super::retained::Retained;
+use super::retained::{Retained, SceneHold, ScenePool};
 use super::shadow::ShadowState;
 use super::targets::TargetPool;
 use super::targets::book::FramePins;
@@ -95,6 +95,9 @@ pub(crate) struct Gpu {
     /// Số lần kế hoạch bị `validate` từ chối và khung đi đường lùi (chỉ test, Q-6: không công khai).
     #[cfg(test)]
     pub(crate) plan_fallbacks: u64,
+    /// Số khung mà `R` bị pin tới `end_frame` (chỉ test, C-18).
+    #[cfg(test)]
+    pub(crate) scene_pinned_frames: u64,
 }
 
 impl Gpu {
@@ -148,13 +151,15 @@ impl Gpu {
             atlas_mark: 0,
             effects_mark: 0,
             damage: DamageTracker::default(),
-            retained: Retained::new(format),
+            retained: Retained::new(),
             #[cfg(test)]
             last_damage: Damage::default(),
             #[cfg(test)]
             plan_fault: None,
             #[cfg(test)]
             plan_fallbacks: 0,
+            #[cfg(test)]
+            scene_pinned_frames: 0,
         }
     }
 
@@ -329,6 +334,10 @@ impl Gpu {
     /// Sau `submit_frame`/`discard_frame` (E-1): kế hoạch không còn tham chiếu ô nào; nhả pin của khung.
     fn end_targets(&mut self, now: &dyn Fn() -> Instant) {
         let pins = std::mem::take(&mut self.frame_pins);
+        #[cfg(test)]
+        if pins.scene() {
+            self.scene_pinned_frames += 1;
+        }
         self.targets.end_frame(now, pins);
         self.advance(PlanStep::EndFrame);
     }
@@ -404,8 +413,25 @@ impl Gpu {
     /// Gắn pool target và `R` (cache `GpuLayer` của engine) vào sổ cái `ledger`. `R` đang giữ bị bỏ
     /// trước (byte của nó ở sổ cũ).
     pub(crate) fn attach_memory(&mut self, ledger: &MemoryLedger) -> Result<(), CacheError> {
+        // `R` là ô của pool (WP-RT1 3.9): bỏ nó qua máy trạng thái TRƯỚC khi pool đổi sổ, để byte của nó trả
+        // về sổ cũ của chính nó. Thứ tự đăng ký vào sổ mới giữ như trước (pool rồi `R`).
+        self.retained.leave_ledger(ScenePool {
+            targets: &mut self.targets,
+            pins: &FramePins::EMPTY,
+        });
         self.targets.attach(ledger)?;
         self.retained.attach(ledger)
+    }
+
+    /// `R` cùng pool và pin của khung đang vẽ (ngoài khung: không pin), cho thao tác có thể thả `R`.
+    pub(super) fn scene_pool(&mut self) -> (&mut Retained, ScenePool<'_>) {
+        (
+            &mut self.retained,
+            ScenePool {
+                targets: &mut self.targets,
+                pins: &self.frame_pins,
+            },
+        )
     }
 
     /// Bỏ texture rảnh của pool cho tới khi vừa hạn mức hiện tại trong sổ (hạn mức vừa giảm); bỏ `R` nếu hạn
@@ -413,7 +439,8 @@ impl Gpu {
     /// tối đa một lần và chỉ khi có ô rảnh. Ngoài khung: không ô nào bị pin.
     pub(crate) fn fit_memory(&mut self, now: impl FnOnce() -> Instant) {
         self.targets.fit_to_quota(&FramePins::EMPTY, now);
-        self.retained.fit_to_quota();
+        let (retained, pool) = self.scene_pool();
+        retained.fit_to_quota(pool);
     }
 
     /// `true` nếu [`Gpu::fit_memory`] sẽ bỏ texture của pool hoặc `R` (phần giữ vượt hạn mức hiện tại).
@@ -425,7 +452,14 @@ impl Gpu {
     /// đã dựng): thả `R` TRƯỚC nếu thả giúp được hoặc `R` góp vào phần thiếu GPU; `false` ⇒ bỏ bước này.
     pub(crate) fn admit(&mut self, item: Item, used_here: u64, demand: Demand) -> bool {
         let held = self.held_without_scene();
-        Admit::new(&self.acct, &mut self.retained, held, used_here).admit(item, demand)
+        let mut scene = SceneHold {
+            retained: &mut self.retained,
+            pool: ScenePool {
+                targets: &mut self.targets,
+                pins: &self.frame_pins,
+            },
+        };
+        Admit::new(&self.acct, &mut scene, held, used_here).admit(item, demand)
     }
 
     /// Sự kiện đầu lần thử của `R` (mất device, `ResourceBudget` hiện tại, hạn mức tụt, cờ tắt; ADR 0017
@@ -439,20 +473,28 @@ impl Gpu {
             self.acct.budget.max_gpu_bytes,
             self.acct.budget.max_cpu_bytes,
         );
-        self.retained.frame_events(lost, budget);
+        let (retained, pool) = self.scene_pool();
+        retained.frame_events(lost, budget, pool);
     }
 
     /// `R` có đang giữ không: lần đọc `R` để quyết định (đếm ở `admit::probe` khi test). Bộ vẽ đọc nhiều
     /// nhất một lần mỗi khung khi cờ tắt (đầu lần thử offscreen), không đọc trong vòng dựng.
-    pub(crate) fn holds_scene(&self) -> bool {
-        super::admit::scene_bytes(&self.retained) > 0
+    pub(crate) fn holds_scene(&mut self) -> bool {
+        super::admit::scene_bytes(&self.scene_hold()) > 0
+    }
+
+    /// `R` cùng pool, cho phép nhận chỗ (`gpu/admit.rs`).
+    pub(super) fn scene_hold(&mut self) -> SceneHold<'_> {
+        let (retained, pool) = self.scene_pool();
+        SceneHold { retained, pool }
     }
 
     /// Kết cục của lần thử đối với `R` (`scope_error`: error scope của lần thử báo lỗi; lỗi ở lần thử vừa
     /// cấp `R` là lỗi cấp `R`), rồi trạng thái và byte của `R` sau đó, cho `FrameStats`.
     pub(crate) fn finish_scene(&mut self, scope_error: bool) -> (SceneTargetState, u64) {
-        self.retained.end_attempt(scope_error);
-        (self.retained.state(), self.retained.bytes())
+        let (retained, pool) = self.scene_pool();
+        retained.end_attempt(scope_error, pool);
+        (self.retained.state(), self.targets.scene_bytes())
     }
 
     /// Trả texture viewport đang rảnh cho GPU (khung trước dùng, khung này chưa cần): mọi ô của pool không bị
@@ -463,23 +505,26 @@ impl Gpu {
 
     /// Byte GPU đang giữ cố định: atlas glyph R8 + atlas màu RGBA (nếu đã tạo) + texture viewport + ước tính
     /// texture surface (cửa sổ) + đích trung gian của bề mặt `PostMultiplied` (byte thực, nếu đang giữ) +
-    /// texture của ứng dụng (sổ của kho: sống, chờ kết quả tạo, đã huỷ mà GPU có thể chưa xong) + `R`.
+    /// texture của ứng dụng (sổ của kho: sống, chờ kết quả tạo, đã huỷ mà GPU có thể chưa xong) + `R`. `R` là
+    /// ô của pool nên được đếm đúng một lần, qua `targets.bytes()` (B-1, WP-RT1 3.2).
     pub(super) fn gpu_bytes_held(&self) -> u64 {
-        self.held_without_scene()
-            .saturating_add(self.retained.bytes())
-    }
-
-    /// [`Gpu::gpu_bytes_held`] trừ `R` (phần thả được): đầu vào của phép nhận chỗ [`Gpu::admit`].
-    pub(super) fn held_without_scene(&self) -> u64 {
-        self.bytes_outside_textures()
+        self.fixed_bytes()
+            .saturating_add(self.targets.bytes())
             .saturating_add(self.textures.bytes())
     }
 
-    /// Phần của [`Gpu::held_without_scene`] không thuộc texture của ứng dụng.
-    fn bytes_outside_textures(&self) -> u64 {
+    /// [`Gpu::gpu_bytes_held`] trừ `R` (phần thả được): đầu vào của phép nhận chỗ [`Gpu::admit`]. Pool chỉ góp
+    /// ô tạm (`held_without_scene = gpu_bytes_held − bytes(R)`, 3.2).
+    pub(super) fn held_without_scene(&self) -> u64 {
+        self.fixed_bytes()
+            .saturating_add(self.targets.bytes_transient())
+            .saturating_add(self.textures.bytes())
+    }
+
+    /// Byte GPU cố định ngoài pool và ngoài texture của ứng dụng: atlas glyph, atlas màu, surface, staging.
+    fn fixed_bytes(&self) -> u64 {
         super::text_render::ATLAS_BYTES
             .saturating_add(self.text.color_atlas_bytes())
-            .saturating_add(self.targets.bytes())
             .saturating_add(self.acct.surface_bytes)
             .saturating_add(self.acct.staging_bytes)
     }
@@ -489,10 +534,9 @@ impl Gpu {
     fn texture_budget(&self) -> ResourceBudget {
         let budget = self.acct.budget;
         ResourceBudget::new(
-            budget.max_gpu_bytes.saturating_sub(
-                self.bytes_outside_textures()
-                    .saturating_add(self.retained.bytes()),
-            ),
+            budget
+                .max_gpu_bytes
+                .saturating_sub(self.fixed_bytes().saturating_add(self.targets.bytes())),
             budget.max_cpu_bytes,
         )
     }
@@ -560,6 +604,41 @@ impl Gpu {
     #[cfg(test)]
     pub(crate) fn frame_timer_pairs(&self) -> Option<u32> {
         self.frame_timer.as_ref().map(|t| t.last_submitted)
+    }
+
+    /// Pool có ô `R` không (chỉ test: kiểm bất biến "có texture ⇔ khác Vắng").
+    #[cfg(test)]
+    pub(crate) fn has_scene_texture(&self) -> bool {
+        self.targets.scene_bytes() > 0
+    }
+
+    /// Byte ô `R` của pool, byte ô tạm và byte mọi ô (chỉ test, B-1).
+    #[cfg(test)]
+    pub(crate) fn pool_bytes(&self) -> (u64, u64, u64) {
+        (
+            self.targets.scene_bytes(),
+            self.targets.bytes_transient(),
+            self.targets.bytes(),
+        )
+    }
+
+    /// Một khung giả pin `R` (chỉ test, 3.8, P-12): trong khung xin `R` cỡ khác rồi thả `R`; trả (đổi cỡ bị hoãn,
+    /// byte `R` còn trong khung, byte `R` sau `end_frame`). Đi thẳng vào pool, không qua máy trạng thái: bộ vẽ
+    /// không dùng được nữa sau lời gọi này.
+    #[cfg(test)]
+    pub(crate) fn release_scene_while_pinned(&mut self) -> (bool, u64, u64) {
+        use super::targets::book::Ensured;
+        self.targets.begin_frame();
+        let mut pins = FramePins::EMPTY;
+        pins.pin_scene();
+        let deferred = matches!(
+            self.targets.ensure_scene(&self.core.device, (1, 1), &pins),
+            Ok(Ensured::Deferred { .. })
+        );
+        self.targets.drop_scene(&pins);
+        let during = self.targets.scene_bytes();
+        self.targets.end_frame(Instant::now, pins);
+        (deferred, during, self.targets.scene_bytes())
     }
 
     /// Lần vẽ gần nhất đã `Retired` (bảng 4.3: submit hay bỏ, rồi `end_frame`; chỉ test, E-1).
@@ -658,7 +737,7 @@ impl Gpu {
                 ..self.acct.diagnostics
             },
             gpu_bytes_held: self.gpu_bytes_held(),
-            scene_target_bytes: self.retained.bytes(),
+            scene_target_bytes: self.targets.scene_bytes(),
             scene_targets_created: counters.created,
             scene_seeds: counters.seeds,
             scene_copies: counters.copies,

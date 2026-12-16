@@ -498,7 +498,7 @@ fn absent_session_work() -> Result<(), String> {
             "Admit::new khi R vắng: nhận {granted}/{GLYPHS} glyph + 1 atlas, việc {work:?} (phải 1 lần đọc R, 0 lần admission)"
         ));
     }
-    if std::mem::needs_drop::<Admit<'static, crate::gpu::retained::Retained>>() {
+    if std::mem::needs_drop::<Admit<'static, crate::gpu::retained::SceneHold<'static>>>() {
         return Err("Admit có drop glue (có thể sở hữu bộ nhớ heap)".into());
     }
     Ok(())

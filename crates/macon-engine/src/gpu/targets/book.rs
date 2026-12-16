@@ -145,8 +145,6 @@ pub(crate) enum TargetOwner {
 
 impl TargetOwner {
     /// Loại (QĐ-3) của target bền thuộc chủ này.
-    // Người nhận: RT1-b bước b4 (`R` thành ô bền).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) const fn kind(self) -> TargetKind {
         match self {
             Self::Scene => TargetKind::Scene,
@@ -165,8 +163,6 @@ pub(crate) enum TargetLifetime {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TargetKind {
     Viewport,
-    // Người nhận: RT1-b bước b4 (`R` thành ô bền).
-    #[cfg_attr(not(test), allow(dead_code))]
     Scene,
 }
 
@@ -214,15 +210,11 @@ impl FramePins {
     }
 
     /// Pin `R` tới hết khung (C-18: đường F, P, C).
-    // Người nhận: RT1-b bước b4 (pin `R`).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn pin_scene(&mut self) {
         self.scene = true;
     }
 
     /// `true` nếu `R` bị pin.
-    // Người nhận: RT1-b bước b4 (pin `R`).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn scene(&self) -> bool {
         self.scene
     }
@@ -341,8 +333,6 @@ pub(crate) struct TooLarge;
 
 /// Kết quả `ensure_persistent` khi mô tả biểu diễn được.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-// Người nhận: RT1-b bước b4 (`R` thành ô bền).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum Ensured {
     /// Ô của chủ có đúng mô tả đã xin (dùng lại hoặc vừa tạo).
     Ready(Acquired),
@@ -356,8 +346,6 @@ pub(crate) enum Ensured {
 
 /// Kết quả `drop_persistent`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-// Người nhận: RT1-b bước b4 (`R` thành ô bền).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum DropOutcome {
     /// Ô đã thả.
     Dropped,
@@ -394,8 +382,6 @@ pub(crate) fn pinned_over_quota(
 }
 
 /// `true` nếu ô bền của `owner` đang bị pin trong khung (C-18): không thả, không thay.
-// Người nhận: RT1-b bước b4 (pin `R`).
-#[cfg_attr(not(test), allow(dead_code))]
 fn owner_pinned(owner: TargetOwner, pins: &FramePins) -> bool {
     match owner {
         TargetOwner::Scene => pins.scene(),
@@ -534,8 +520,6 @@ impl<Q: Quota> PoolBook<Q> {
     /// Ô bền của `owner` cho `desc`: cùng `desc` thì dùng lại; khác (đổi cỡ) thì thả ô cũ và tạo mới, trừ khi
     /// ô cũ đang bị pin: khi đó `Deferred`, ô cũ giữ nguyên tới khi pin nhả (bảng 4.2, S4: pin giữ ô vật lý
     /// của chủ không đổi trong cả khung). Mô tả không biểu diễn được: `TooLarge`, sổ không đổi.
-    // Người nhận: RT1-b bước b4 (`R` thành ô bền).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn ensure_persistent(
         &mut self,
         owner: TargetOwner,
@@ -567,8 +551,6 @@ impl<Q: Quota> PoolBook<Q> {
     }
 
     /// Thả ô bền của `owner`; ô đang bị pin thì hoãn (bảng 4.2, S4).
-    // Người nhận: RT1-b bước b4 (`R` thành ô bền).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn drop_persistent(&mut self, owner: TargetOwner, pins: &FramePins) -> DropOutcome {
         let Some(i) = self.find_persistent(owner) else {
             return DropOutcome::Absent;
@@ -581,8 +563,6 @@ impl<Q: Quota> PoolBook<Q> {
     }
 
     /// Ô bền hiện tại của `owner`.
-    // Người nhận: RT1-b bước b4 (`R` thành ô bền).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn persistent(&self, owner: TargetOwner) -> Option<PoolSlot> {
         self.find_persistent(owner).map(PoolSlot::at)
     }
@@ -671,8 +651,6 @@ impl<Q: Quota> PoolBook<Q> {
     }
 
     /// Byte ô bền của `owner`, cộng bão hoà.
-    // Người nhận: RT1-b bước b4 (`SceneHolder` đọc byte `R` từ pool).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn bytes_of(&self, owner: TargetOwner) -> u64 {
         saturating_sum(
             self.slots
@@ -684,8 +662,6 @@ impl<Q: Quota> PoolBook<Q> {
     }
 
     /// Byte mọi ô tạm (`InUse` và `Idle`), cộng bão hoà.
-    // Người nhận: RT1-b bước b4 (`SceneRoom::hard_fits`).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn bytes_transient(&self) -> u64 {
         saturating_sum(
             self.slots

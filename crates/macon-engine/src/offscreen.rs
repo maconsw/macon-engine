@@ -471,7 +471,7 @@ impl OffscreenRenderer {
     pub(crate) fn scene_ledger(&self) -> (Option<u64>, bool) {
         (
             self.gpu.retained.ledger_held(),
-            self.gpu.retained.has_texture(),
+            self.gpu.has_scene_texture(),
         )
     }
 
@@ -859,6 +859,8 @@ mod paint_tests;
 mod plan_tests;
 #[cfg(test)]
 mod retained_tests;
+#[cfg(test)]
+mod scene_pool_tests;
 #[cfg(test)]
 mod shadow_random_tests;
 #[cfg(test)]
