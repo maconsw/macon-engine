@@ -4446,6 +4446,10 @@ mod tests {
     /// | `set_memory_profile` (lệnh hoãn) | runner sau callback; `end_frame` |
     /// | áp lực (`MemoryPressure`) | runner TRƯỚC khi app nhận sự kiện |
     /// | sổ đổi thẳng giữa hai khung (không qua runner) | `end_frame` |
+    ///
+    /// Từ RT1-b bước b5 pool giữ texture rảnh theo `IdlePolicy::ADR` (ADR 0015 QĐ-5): mô hình giữ một
+    /// texture mỗi cỡ (mỗi khung vẽ tối đa một viewport, cùng cỡ thì dùng lại) với số khung rảnh và
+    /// mốc chuyển rảnh, và chép đúng thứ tự của sổ: già hoá, đặt trước texture vừa dùng, rồi cắt.
     struct PoolModel {
         rng: Rng,
         steps: u32,
@@ -4454,9 +4458,25 @@ mod tests {
         caches: Vec<(Option<crate::memory::CacheHandle>, u32, u64)>,
         /// Bản thể của cache app kế tiếp (tên chung `"app.model"`).
         next_instance: u64,
-        /// Byte pool phải giữ theo mô hình.
-        held: u64,
+        /// Texture pool phải giữ theo mô hình (đều đã đặt trước).
+        textures: Vec<ModelTexture>,
+        /// Mức áp lực runner đã áp (runner chỉ cắt khi mức đổi).
+        pressure: crate::memory::MemoryPressure,
     }
+
+    /// Một texture rảnh của pool theo mô hình.
+    #[derive(Debug, Clone, Copy)]
+    struct ModelTexture {
+        bytes: u64,
+        /// Số `end_frame` đã qua kể từ lần dùng cuối.
+        idle: u32,
+        /// Mốc chuyển rảnh (đồng hồ ảo của runner).
+        since: Instant,
+    }
+
+    /// `N_IDLE`, `T_IDLE` của ADR 0015 QĐ-5 (headless không import `gpu`: chép số).
+    const MODEL_N_IDLE: u32 = 2;
+    const MODEL_T_IDLE: Duration = Duration::from_secs(1);
 
     impl PoolModel {
         /// Hạn mức pool (trọng số 1, sàn 0) tính độc lập theo QĐ-12.2.
@@ -4476,11 +4496,63 @@ mod tests {
             }
         }
 
-        /// Cắt theo hạn mức `quota`: pool giữ tối đa một texture nên giữ hết hoặc bỏ hết.
-        fn fit(&mut self, quota: u64) {
-            if self.held > quota {
-                self.held = 0;
+        /// Byte pool giữ theo mô hình.
+        fn held(&self) -> u64 {
+            self.textures.iter().map(|t| t.bytes).sum()
+        }
+
+        /// Cắt texture rảnh tới khi `held ≤ quota`: `idle` lớn trước, rồi `since` cũ trước. Mỗi khung
+        /// chuyển rảnh tối đa một texture nên `idle` không trùng.
+        fn trim(&mut self, quota: u64) {
+            while self.held() > quota {
+                let victim = (0..self.textures.len())
+                    .max_by_key(|&i| {
+                        (
+                            self.textures[i].idle,
+                            std::cmp::Reverse(self.textures[i].since),
+                        )
+                    })
+                    .unwrap();
+                self.textures.remove(victim);
             }
+        }
+
+        /// Điểm kiểm ngoài khung (`fit_to_quota`): thả texture có tuổi `≥ T_IDLE`, rồi cắt.
+        fn fit(&mut self, now: Instant, quota: u64) {
+            self.textures
+                .retain(|t| now.saturating_duration_since(t.since) < MODEL_T_IDLE);
+            self.trim(quota);
+        }
+
+        /// Cuối khung (`end_frame`) dùng texture `used` byte (`None`: khung không viewport).
+        fn frame(&mut self, now: Instant, quota: u64, used: Option<u64>) {
+            let reused = used.and_then(|bytes| self.textures.iter().position(|t| t.bytes == bytes));
+            // Già hoá mọi texture rảnh trừ texture vừa dùng lại.
+            let mut kept = Vec::new();
+            for (i, mut t) in self.textures.drain(..).enumerate() {
+                if Some(i) == reused {
+                    t.idle = 0;
+                    t.since = now;
+                    kept.push(t);
+                    continue;
+                }
+                t.idle += 1;
+                if t.idle <= MODEL_N_IDLE && now.saturating_duration_since(t.since) < MODEL_T_IDLE {
+                    kept.push(t);
+                }
+            }
+            self.textures = kept;
+            // Texture mới: đặt trước nếu còn chỗ (đặt trước rồi mới cắt), không thì thả.
+            if let (Some(bytes), None) = (used, reused)
+                && self.held() + bytes <= quota
+            {
+                self.textures.push(ModelTexture {
+                    bytes,
+                    idle: 0,
+                    since: now,
+                });
+            }
+            self.trim(quota);
         }
     }
 
@@ -4491,16 +4563,20 @@ mod tests {
             self.caches.retain(|c| c.0.is_some());
             let (profile, pressure) = (ctx.memory_profile(), ctx.memory_pressure());
             let quota = self.quota(profile, pressure);
-            self.fit(quota);
+            let now = ctx.now;
+            if pressure != self.pressure {
+                self.pressure = pressure;
+                self.fit(now, quota);
+            }
             let stats = ctx.memory_stats();
             let step = self.steps;
             match pool_row(&stats) {
                 Some((held, actual_quota)) => {
                     assert_eq!(actual_quota, quota, "bước {step}: hạn mức pool");
-                    assert_eq!(held, self.held, "bước {step}: byte pool giữ");
+                    assert_eq!(held, self.held(), "bước {step}: byte pool giữ");
                     assert!(held <= actual_quota, "bước {step}: pool vượt hạn mức");
                 }
-                None => assert!(!self.rendered && self.held == 0),
+                None => assert!(!self.rendered && self.textures.is_empty()),
             }
             if self.steps == 0 {
                 ctx.exit();
@@ -4562,7 +4638,7 @@ mod tests {
             }
             // Sau callback: hồ sơ hoãn được áp, runner cắt theo hạn mức mới, rồi (nếu vẽ) khung.
             let quota = self.quota(requested.unwrap_or(profile), pressure);
-            self.fit(quota);
+            self.fit(now, quota);
             if event == PlatformEvent::RedrawRequested {
                 let sizes = [(16.0, 8.0), (16.0, 16.0), (32.0, 16.0), (32.0, 32.0)];
                 let drawn = match self.rng.below(5) {
@@ -4572,12 +4648,11 @@ mod tests {
                 match drawn {
                     Some((w, h)) => {
                         ctx.draw(viewport_list(w, h));
-                        let bytes = (w * h * 4.0) as u64;
-                        self.held = if bytes <= quota { bytes } else { 0 };
+                        self.frame(now, quota, Some((w * h * 4.0) as u64));
                     }
                     None => {
                         ctx.draw(crate::display_list::DisplayList::new());
-                        self.held = 0;
+                        self.frame(now, quota, None);
                     }
                 }
                 self.rendered = true;
@@ -4624,7 +4699,8 @@ mod tests {
                 rendered: false,
                 caches: Vec::new(),
                 next_instance: 0,
-                held: 0,
+                textures: Vec::new(),
+                pressure: MemoryPressure::Normal,
             };
             let result = HeadlessRunner::new(config)
                 .with_script(script)

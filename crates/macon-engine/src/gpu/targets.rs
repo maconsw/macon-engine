@@ -37,8 +37,9 @@ struct GpuTarget {
 
 /// Pool target: sổ `PoolBook` (chính sách mục rảnh, đặt trước ở `macon.viewport_pool`) cộng đối tượng GPU.
 ///
-/// b2 dùng `IdlePolicy::LEGACY` (ô không dùng một khung bị thả, tuổi không bao giờ hết): hành vi giữ texture
-/// như `ViewportPool` cũ, để mọi khác biệt của b2 là do cấu trúc (WP-RT1 5, phương án lùi).
+/// Chính sách `IdlePolicy::ADR` (ADR 0015 QĐ-5, bước b5): ô tạm không dùng được giữ tới `N_IDLE = 2` lần
+/// `end_frame` và chưa quá `T_IDLE = 1 s` kể từ lúc chuyển rảnh (tuổi đo bằng nguồn thời gian của host). b2–b4
+/// dùng `IdlePolicy::LEGACY` (hành vi `ViewportPool` cũ) để tách đổi cấu trúc khỏi đổi hành vi.
 pub(crate) struct TargetPool {
     pub(crate) pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
@@ -68,7 +69,7 @@ impl TargetPool {
             layout,
             sampler,
             format,
-            book: PoolBook::new(IdlePolicy::LEGACY),
+            book: PoolBook::new(IdlePolicy::ADR),
             gpu: Vec::new(),
             scene_release_pending: false,
         }

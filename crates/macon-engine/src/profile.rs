@@ -33,10 +33,12 @@ use crate::time::Instant;
 #[non_exhaustive]
 pub enum ProfileLevel {
     /// Không công bố bộ đếm hay thời gian: chỉ có id và `outcome`. Không gọi `Instant::now`, không đọc
-    /// bộ đếm chữ, không dùng timestamp GPU.
+    /// bộ đếm chữ, không dùng timestamp GPU. (Lời hứa này là của profiler; pool target đọc đồng hồ một lần
+    /// cuối khung khi đang giữ target tạm, ADR 0015 QĐ-5.)
     Off,
     /// Bộ đếm tất định (số primitive, lượt vẽ, byte instance, byte tải lên, buffer tạo, shaping...).
-    /// Không gọi `Instant::now`.
+    /// Không gọi `Instant::now`. (Lời hứa này là của profiler; pool target đọc đồng hồ một lần cuối khung
+    /// khi đang giữ target tạm, ADR 0015 QĐ-5.)
     #[default]
     Counters,
     /// Như `Counters` cộng thời gian CPU từng pha (`Instant::now` quanh mỗi pha).

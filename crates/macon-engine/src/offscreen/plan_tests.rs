@@ -180,7 +180,8 @@ fn a_rejected_root_pass_falls_back_to_direct() {
 }
 
 /// 3.2, P-11: pool đọc nguồn thời gian của host (tham số `now` của `render_attempt`) đúng một lần cuối khung khi
-/// đang giữ target tạm, và không đọc khi không có. `IdlePolicy::LEGACY` ở b2: ô không dùng một khung bị thả.
+/// đang giữ target tạm, và không đọc khi không có. Từ b5 (`IdlePolicy::ADR`) ô không dùng được giữ `N_IDLE = 2`
+/// khung; đồng hồ đứng yên (RA-3) nên chỉ `N_IDLE` thả nó, không phụ thuộc tốc độ adapter.
 #[test]
 fn the_pool_reads_the_host_clock_only_while_it_holds_targets() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -188,9 +189,10 @@ fn the_pool_reads_the_host_clock_only_while_it_holds_targets() {
         return;
     };
     let calls = Cell::new(0u32);
+    let frozen = Instant::now();
     let now = || {
         calls.set(calls.get() + 1);
-        Instant::now()
+        frozen
     };
     let empty = scene(&[]);
     let with = scene(&[viewport(2.0, 1, Color::WHITE)]);
@@ -203,6 +205,12 @@ fn the_pool_reads_the_host_clock_only_while_it_holds_targets() {
     assert_eq!(frame(1, &empty), (0, 0), "pool rỗng: không đọc đồng hồ");
     assert_eq!(frame(2, &with), (1, 1), "một ô tạm: đọc một lần");
     assert_eq!(frame(3, &with), (1, 1), "dùng lại ô rảnh");
-    assert_eq!(frame(4, &empty), (1, 0), "ô rảnh không dùng: đọc, thả");
-    assert_eq!(frame(5, &empty), (0, 0));
+    assert_eq!(frame(4, &empty), (1, 1), "ô rảnh 1 khung: đọc, giữ");
+    assert_eq!(frame(5, &empty), (1, 1), "ô rảnh 2 khung: đọc, giữ");
+    assert_eq!(
+        frame(6, &empty),
+        (1, 0),
+        "ô rảnh 3 khung > N_IDLE: đọc, thả"
+    );
+    assert_eq!(frame(7, &empty), (0, 0));
 }

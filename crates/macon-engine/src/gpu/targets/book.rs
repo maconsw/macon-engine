@@ -14,13 +14,9 @@ use crate::time::Instant;
 
 /// Số `end_frame` liên tiếp tối đa một ô rảnh được giữ mà không dùng (C-4: giữ khi `idle ≤ N_IDLE`).
 /// Đề xuất ADR 0015 QĐ-5, chốt bằng số đo WP-RT1.
-// Người nhận: RT1-b bước b5 (`IdlePolicy::ADR`).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const N_IDLE: u32 = 2;
 /// Tuổi tối đa của một ô rảnh (tính từ lúc chuyển rảnh, `since`). Đề xuất ADR 0015 QĐ-5, chốt bằng số đo
 /// WP-RT1.
-// Người nhận: RT1-b bước b5 (`IdlePolicy::ADR`).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const T_IDLE: Duration = Duration::from_secs(1);
 
 /// Chính sách giữ ô rảnh: thả ô khi `idle > n_idle` hoặc tuổi `≥ t_idle`. Không có trường tuỳ chọn.
@@ -31,15 +27,14 @@ pub(crate) struct IdlePolicy {
 }
 
 impl IdlePolicy {
-    /// Chính sách của ADR 0015 QĐ-5 (`N_IDLE = 2`, `T_IDLE = 1 s`), bật ở RT1-b bước b5.
-    // Người nhận: RT1-b bước b5 (`TargetPool` đổi chính sách).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Chính sách của ADR 0015 QĐ-5 (`N_IDLE = 2`, `T_IDLE = 1 s`), chính sách của `TargetPool` từ RT1-b bước b5.
     pub(crate) const ADR: Self = Self {
         n_idle: N_IDLE,
         t_idle: T_IDLE,
     };
-    /// Hành vi của `ViewportPool` hôm nay (ô không dùng một khung bị thả; tuổi không bao giờ đạt
-    /// `Duration::MAX`), dùng ở RT1-b bước b2 để tách đổi cấu trúc khỏi đổi hành vi.
+    /// Hành vi của `ViewportPool` cũ (ô không dùng một khung bị thả; tuổi không bao giờ đạt `Duration::MAX`),
+    /// dùng ở RT1-b bước b2–b4 để tách đổi cấu trúc khỏi đổi hành vi; từ b5 chỉ test dùng (đối chứng với `main`).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) const LEGACY: Self = Self {
         n_idle: 0,
         t_idle: Duration::MAX,
@@ -638,6 +633,12 @@ impl<Q: Quota> PoolBook<Q> {
         self.memory
             .as_ref()
             .is_some_and(|memory| self.held() > memory.quota())
+    }
+
+    /// Hạn mức hiện hành của cache của pool; `None` khi chưa gắn (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn quota(&self) -> Option<u64> {
+        self.memory.as_ref().map(Quota::quota)
     }
 
     /// Byte đang đặt trước ở cache của pool (ô `reserved`).

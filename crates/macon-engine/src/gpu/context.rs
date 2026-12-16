@@ -612,6 +612,14 @@ impl Gpu {
         self.targets.scene_bytes() > 0
     }
 
+    /// Byte `macon.viewport_pool` đang giữ theo sổ của pool và hạn mức hiện hành (`u64::MAX` khi chưa gắn sổ;
+    /// chỉ test, P-1).
+    #[cfg(test)]
+    pub(crate) fn pool_held_and_quota(&self) -> (u64, u64) {
+        let book = self.targets.book();
+        (book.held(), book.quota().unwrap_or(u64::MAX))
+    }
+
     /// Byte ô `R` của pool, byte ô tạm và byte mọi ô (chỉ test, B-1).
     #[cfg(test)]
     pub(crate) fn pool_bytes(&self) -> (u64, u64, u64) {

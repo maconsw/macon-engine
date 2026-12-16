@@ -854,6 +854,8 @@ fn unpad_rows(padded: &[u8], width: u32, height: u32, padded_bytes_per_row: u32)
 }
 
 #[cfg(test)]
+mod idle_tests;
+#[cfg(test)]
 mod paint_tests;
 #[cfg(test)]
 mod plan_tests;
