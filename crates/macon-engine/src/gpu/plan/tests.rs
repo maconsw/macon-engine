@@ -1,0 +1,1634 @@
+//! Test của kế hoạch khung: từng luật K1–K11 (WP-RT1 3.3), khoảng sống và đỉnh, kế hoạch P/C theo `R`, và
+//! bảng trạng thái một lần thử (4.3).
+
+use super::*;
+use crate::gpu::targets::book::{Ensured, IdlePolicy, PoolBook, Quota};
+
+/// Hạn mức không dùng: test kế hoạch không gắn cache cho sổ pool.
+struct NoQuota;
+
+impl Quota for NoQuota {
+    fn quota(&self) -> u64 {
+        0
+    }
+    fn try_reserve(&mut self, _: u64) -> bool {
+        false
+    }
+    fn release(&mut self, _: u64) {}
+    fn report(&mut self, _: u64, _: u64) {}
+}
+
+const SURFACE: (u32, u32) = (64, 32);
+const BG: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
+const ATT: TargetUsage = TargetUsage::ATTACHMENT;
+const SAMPLED: TargetUsage = TargetUsage::SAMPLED;
+const COPY_SRC: TargetUsage = TargetUsage::COPY_SRC;
+const COPY_DST: TargetUsage = TargetUsage::COPY_DST;
+
+fn desc(size: (u32, u32), samples: u32, usage: TargetUsage) -> TargetDesc {
+    TargetDesc {
+        size,
+        format: TargetFormat::Output,
+        samples,
+        usage,
+    }
+}
+
+/// Đích offscreen có `R`: đích render pass, nguồn đọc về, đích chép của `R`.
+fn offscreen_surface() -> TargetDesc {
+    desc(SURFACE, 1, ATT.union(COPY_SRC).union(COPY_DST))
+}
+
+/// Sổ pool đang trong khung, pin của khung, và môi trường kiểm.
+struct Fx {
+    book: PoolBook<NoQuota>,
+    pins: FramePins,
+    scene_valid: bool,
+    surface: TargetDesc,
+}
+
+impl Fx {
+    fn new() -> Self {
+        let mut book = PoolBook::new(IdlePolicy::ADR);
+        book.begin_frame();
+        Self {
+            book,
+            pins: FramePins::default(),
+            scene_valid: false,
+            surface: offscreen_surface(),
+        }
+    }
+
+    /// Có `R` (ô bền) với nội dung hợp lệ hay không.
+    fn with_scene(mut self, valid: bool) -> Self {
+        self.put_scene(TargetDesc::scene(SURFACE));
+        self.scene_valid = valid;
+        self
+    }
+
+    /// Đặt `R` với `desc`, ngoài pin của khung (trước khi khung pin nó; phép phá dùng để giả lập sổ lệch).
+    fn put_scene(&mut self, desc: TargetDesc) {
+        let got = self
+            .book
+            .ensure_persistent(TargetOwner::Scene, desc, &FramePins::EMPTY);
+        assert!(matches!(got, Ok(Ensured::Ready(_))), "đặt R: {got:?}");
+    }
+
+    fn lend(&mut self, desc: TargetDesc) -> PoolSlot {
+        self.book
+            .acquire(desc, TargetKind::Viewport, &mut self.pins)
+            .expect("cấp ô")
+            .slot
+    }
+
+    /// Cấp ô và khai target tạm cho `desc`.
+    fn declare(&mut self, plan: &mut FramePlan, desc: TargetDesc) -> TargetRef {
+        let slot = self.lend(desc);
+        TargetRef::Transient(
+            plan.declare(desc, TargetKind::Viewport, slot)
+                .expect("khai target tạm"),
+        )
+    }
+
+    fn check(&self, plan: &FramePlan) -> Result<Lifetimes, PlanError> {
+        plan.validate(&PlanEnv {
+            surface: self.surface,
+            scene_valid: self.scene_valid,
+            pool: &self.book,
+            pins: &self.pins,
+        })
+    }
+}
+
+fn draw(target: TargetRef, load: Load, reads: Vec<TargetRef>) -> PassDesc {
+    PassDesc {
+        target,
+        load,
+        store: Store::Store,
+        resolve_to: None,
+        region: PixelRect::full(SURFACE),
+        reads,
+        work: PassWork::Draw(LayerIndex(0)),
+        group: PassGroup::Scene,
+    }
+}
+
+fn copy(src: TargetRef, target: TargetRef, rect: PixelRect) -> PassDesc {
+    PassDesc {
+        target,
+        load: Load::Load,
+        store: Store::Store,
+        resolve_to: None,
+        region: rect,
+        reads: Vec::new(),
+        work: PassWork::Copy { src, rect },
+        group: PassGroup::Scene,
+    }
+}
+
+fn err(kind: PlanErrorKind, pass: usize) -> Result<Lifetimes, PlanError> {
+    Err(PlanError {
+        kind,
+        pass: Some(pass),
+    })
+}
+
+fn kind_of(result: Result<Lifetimes, PlanError>) -> Option<PlanErrorKind> {
+    result.err().map(|e| e.kind)
+}
+
+const VP: TargetDesc = TargetDesc::viewport((8, 4));
+const VP2: TargetDesc = TargetDesc::viewport((5, 3));
+
+#[test]
+fn direct_frame_without_viewports_is_one_clear_pass_to_the_surface() {
+    let fx = Fx::new();
+    let mut plan = FramePlan::new();
+    plan.root(PlanPath::Direct, LayerIndex(0), BG, Vec::new(), SURFACE);
+    assert_eq!(plan.passes().len(), 1);
+    let pass = &plan.passes()[0];
+    assert_eq!(pass.target, TargetRef::Surface);
+    assert_eq!(pass.load, Load::Clear(BG));
+    assert_eq!(pass.store, Store::Store);
+    assert_eq!(pass.work, PassWork::Draw(LayerIndex(0)));
+    assert!(pass.reads.is_empty() && pass.reads.capacity() == 0);
+    let lifetimes = fx.check(&plan).expect("hợp lệ");
+    assert_eq!(lifetimes.peak_bytes(), 0);
+}
+
+#[test]
+fn viewport_passes_precede_the_root_and_live_until_it() {
+    let mut fx = Fx::new();
+    let mut plan = FramePlan::new();
+    let a = fx.lend(VP);
+    let b = fx.lend(VP2);
+    let ta = plan
+        .viewport(VP, a, LayerIndex(1), BG)
+        .expect("khai viewport");
+    let tb = plan
+        .viewport(VP2, b, LayerIndex(2), BG)
+        .expect("khai viewport");
+    plan.root(PlanPath::Direct, LayerIndex(0), BG, vec![ta, tb], SURFACE);
+    let groups: Vec<_> = plan.passes().iter().map(|p| p.group).collect();
+    assert_eq!(
+        groups,
+        [PassGroup::Viewport, PassGroup::Viewport, PassGroup::Scene]
+    );
+    assert_eq!(plan.transients()[0].kind, TargetKind::Viewport);
+    let lifetimes = fx.check(&plan).expect("hợp lệ");
+    assert_eq!(lifetimes.span(TargetId(0)), Some((0, 2)));
+    assert_eq!(lifetimes.span(TargetId(1)), Some((1, 2)));
+    assert_eq!(lifetimes.peak_bytes(), VP.bytes() + VP2.bytes());
+}
+
+#[test]
+fn peak_counts_only_overlapping_lifetimes() {
+    // Chuỗi: T0 sống ở pass 0–1, T1 ở pass 1–2 ⇒ đỉnh là tổng ở pass 1.
+    let mut fx = Fx::new();
+    let mut plan = FramePlan::new();
+    let t0 = fx.declare(&mut plan, VP);
+    let t1 = fx.declare(&mut plan, VP2);
+    plan.push(draw(t0, Load::Clear(BG), Vec::new()));
+    plan.push(draw(t1, Load::Clear(BG), vec![t0]));
+    plan.push(draw(TargetRef::Surface, Load::Clear(BG), vec![t1]));
+    let lifetimes = fx.check(&plan).expect("hợp lệ");
+    assert_eq!(lifetimes.span(TargetId(0)), Some((0, 1)));
+    assert_eq!(lifetimes.span(TargetId(1)), Some((1, 2)));
+    assert_eq!(lifetimes.peak_bytes(), VP.bytes() + VP2.bytes());
+    // Rời nhau: T0 ở pass 0–1, T1 ở pass 2–3 ⇒ đỉnh là cái lớn hơn.
+    let mut fx = Fx::new();
+    let mut plan = FramePlan::new();
+    let t0 = fx.declare(&mut plan, VP);
+    let t1 = fx.declare(&mut plan, VP2);
+    plan.push(draw(t0, Load::Clear(BG), Vec::new()));
+    plan.push(draw(TargetRef::Surface, Load::Clear(BG), vec![t0]));
+    plan.push(draw(t1, Load::Clear(BG), Vec::new()));
+    plan.push(draw(TargetRef::Surface, Load::Load, vec![t1]));
+    let lifetimes = fx.check(&plan).expect("hợp lệ");
+    assert_eq!(lifetimes.span(TargetId(1)), Some((2, 3)));
+    assert_eq!(lifetimes.peak_bytes(), VP.bytes().max(VP2.bytes()));
+}
+
+#[test]
+fn validate_rejects_unknown_target() {
+    let fx = Fx::new();
+    let mut plan = FramePlan::new();
+    plan.push(draw(
+        TargetRef::Surface,
+        Load::Clear(BG),
+        vec![TargetRef::Transient(TargetId(3))],
+    ));
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::UnknownTarget, 0));
+    // Cả ở đích resolve.
+    let mut plan = FramePlan::new();
+    let mut pass = draw(TargetRef::Surface, Load::Clear(BG), Vec::new());
+    pass.resolve_to = Some(TargetRef::Transient(TargetId(0)));
+    plan.push(pass);
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::UnknownTarget, 0));
+}
+
+#[test]
+fn validate_rejects_read_before_write() {
+    // Lớp cha đọc viewport chưa vẽ.
+    let mut fx = Fx::new();
+    let mut plan = FramePlan::new();
+    let t = fx.declare(&mut plan, VP);
+    plan.push(draw(TargetRef::Surface, Load::Clear(BG), vec![t]));
+    plan.push(draw(t, Load::Clear(BG), Vec::new()));
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::ReadBeforeWrite, 0));
+    // Viewport vẽ rồi bỏ (`Discard`): không có nội dung để đọc.
+    let mut fx = Fx::new();
+    let mut plan = FramePlan::new();
+    let t = fx.declare(&mut plan, VP);
+    let mut pass = draw(t, Load::Clear(BG), Vec::new());
+    pass.store = Store::Discard;
+    plan.push(pass);
+    plan.push(draw(TargetRef::Surface, Load::Clear(BG), vec![t]));
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::ReadBeforeWrite, 1));
+    // C khi `R` không hợp lệ.
+    let fx = Fx::new().with_scene(false);
+    let mut plan = FramePlan::new();
+    plan.root(PlanPath::Cached, LayerIndex(0), BG, Vec::new(), SURFACE);
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::ReadBeforeWrite, 0));
+}
+
+#[test]
+fn validate_rejects_read_write_same() {
+    let mut fx = Fx::new();
+    let mut plan = FramePlan::new();
+    let t = fx.declare(&mut plan, VP);
+    plan.push(draw(t, Load::Clear(BG), vec![t]));
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::ReadWriteSame, 0));
+    // Chép `R` lên chính nó.
+    let fx = Fx::new().with_scene(true);
+    let scene = TargetRef::Persistent(TargetOwner::Scene);
+    let mut plan = FramePlan::new();
+    plan.push(copy(scene, scene, PixelRect::full(SURFACE)));
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::ReadWriteSame, 0));
+    // Đọc đích resolve của chính pass.
+    let mut fx = Fx::new();
+    let mut plan = FramePlan::new();
+    let src = fx.declare(&mut plan, VP);
+    let msaa = fx.declare(&mut plan, desc((8, 4), 4, ATT));
+    plan.push(draw(src, Load::Clear(BG), Vec::new()));
+    let mut pass = draw(msaa, Load::Clear(BG), vec![src]);
+    pass.resolve_to = Some(src);
+    plan.push(pass);
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::ReadWriteSame, 1));
+}
+
+#[test]
+fn validate_rejects_load_without_content() {
+    // `Load` trên target tạm mới.
+    let mut fx = Fx::new();
+    let mut plan = FramePlan::new();
+    let t = fx.declare(&mut plan, VP);
+    plan.push(draw(t, Load::Load, Vec::new()));
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::LoadWithoutContent, 0));
+    // `Load` trên đích ở pass đầu.
+    let fx = Fx::new();
+    let mut plan = FramePlan::new();
+    plan.push(draw(TargetRef::Surface, Load::Load, Vec::new()));
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::LoadWithoutContent, 0));
+    // `Load` sau `Discard`.
+    let mut fx = Fx::new();
+    let mut plan = FramePlan::new();
+    let t = fx.declare(&mut plan, VP);
+    let mut pass = draw(t, Load::Clear(BG), Vec::new());
+    pass.store = Store::Discard;
+    plan.push(pass);
+    plan.push(draw(t, Load::Load, Vec::new()));
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::LoadWithoutContent, 1));
+    // `Load` sau `Store` thì được.
+    let mut fx = Fx::new();
+    let mut plan = FramePlan::new();
+    let t = fx.declare(&mut plan, VP);
+    plan.push(draw(t, Load::Clear(BG), Vec::new()));
+    plan.push(draw(t, Load::Load, Vec::new()));
+    plan.push(draw(TargetRef::Surface, Load::Clear(BG), vec![t]));
+    assert!(fx.check(&plan).is_ok());
+}
+
+#[test]
+fn validate_rejects_surface_reads() {
+    let fx = Fx::new();
+    let mut plan = FramePlan::new();
+    plan.push(draw(TargetRef::Surface, Load::Clear(BG), Vec::new()));
+    plan.push(draw(
+        TargetRef::Surface,
+        Load::Load,
+        vec![TargetRef::Surface],
+    ));
+    // K5 đứng trước K3 trong một pass.
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::SurfaceRead, 1));
+    let fx = Fx::new().with_scene(true);
+    let mut plan = FramePlan::new();
+    plan.push(draw(TargetRef::Surface, Load::Clear(BG), Vec::new()));
+    plan.push(copy(
+        TargetRef::Surface,
+        TargetRef::Persistent(TargetOwner::Scene),
+        PixelRect::full(SURFACE),
+    ));
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::SurfaceRead, 1));
+}
+
+#[test]
+fn validate_checks_resolve_targets() {
+    // Đích 1 mẫu: không được resolve.
+    let mut fx = Fx::new();
+    let mut plan = FramePlan::new();
+    let t = fx.declare(&mut plan, VP);
+    let mut pass = draw(t, Load::Clear(BG), Vec::new());
+    pass.resolve_to = Some(TargetRef::Surface);
+    plan.push(pass);
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::ResolveMismatch, 0));
+    // Đích 4 mẫu, resolve vào target 1 mẫu cùng cỡ: K6 nhận; K7 từ chối (pipeline 1 mẫu, chừa chỗ MSAA).
+    let resolve_case = |resolve: TargetDesc| {
+        let mut fx = Fx::new();
+        let mut plan = FramePlan::new();
+        let msaa = fx.declare(&mut plan, desc((8, 4), 4, ATT));
+        let r = fx.declare(&mut plan, resolve);
+        let mut pass = draw(msaa, Load::Clear(BG), Vec::new());
+        pass.resolve_to = Some(r);
+        plan.push(pass);
+        plan.push(draw(TargetRef::Surface, Load::Clear(BG), vec![r]));
+        kind_of(fx.check(&plan))
+    };
+    assert_eq!(resolve_case(VP), Some(PlanErrorKind::AttachmentMismatch));
+    // Khác cỡ, đích resolve nhiều mẫu, đích resolve không phải attachment.
+    assert_eq!(
+        resolve_case(TargetDesc::viewport((8, 5))),
+        Some(PlanErrorKind::ResolveMismatch)
+    );
+    assert_eq!(
+        resolve_case(desc((8, 4), 4, ATT.union(SAMPLED))),
+        Some(PlanErrorKind::ResolveMismatch)
+    );
+    assert_eq!(
+        resolve_case(desc((8, 4), 1, SAMPLED)),
+        Some(PlanErrorKind::ResolveMismatch)
+    );
+    // Resolve trên pass chép.
+    let fx = Fx::new().with_scene(true);
+    let mut plan = FramePlan::new();
+    let mut pass = copy(
+        TargetRef::Persistent(TargetOwner::Scene),
+        TargetRef::Surface,
+        PixelRect::full(SURFACE),
+    );
+    pass.resolve_to = Some(TargetRef::Surface);
+    plan.push(pass);
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::ResolveMismatch, 0));
+}
+
+#[test]
+fn validate_rejects_draws_into_non_attachments() {
+    let mut fx = Fx::new();
+    let mut plan = FramePlan::new();
+    let t = fx.declare(&mut plan, desc((8, 4), 1, SAMPLED));
+    plan.push(draw(t, Load::Clear(BG), Vec::new()));
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::AttachmentMismatch, 0));
+    let mut fx = Fx::new();
+    let mut plan = FramePlan::new();
+    let t = fx.declare(&mut plan, desc((8, 4), 4, ATT.union(SAMPLED)));
+    plan.push(draw(t, Load::Clear(BG), Vec::new()));
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::AttachmentMismatch, 0));
+}
+
+#[test]
+fn validate_checks_copies() {
+    let scene = TargetRef::Persistent(TargetOwner::Scene);
+    let full = PixelRect::full(SURFACE);
+    let case = |surface: TargetDesc, scene_desc: TargetDesc, rect: PixelRect| {
+        let mut fx = Fx::new();
+        fx.put_scene(scene_desc);
+        fx.scene_valid = true;
+        fx.surface = surface;
+        let mut plan = FramePlan::new();
+        plan.push(copy(scene, TargetRef::Surface, rect));
+        kind_of(fx.check(&plan))
+    };
+    let scene_desc = TargetDesc::scene(SURFACE);
+    assert_eq!(case(offscreen_surface(), scene_desc, full), None);
+    // Nguồn thiếu `COPY_SRC`.
+    assert_eq!(
+        case(
+            offscreen_surface(),
+            desc(SURFACE, 1, ATT.union(SAMPLED)),
+            full
+        ),
+        Some(PlanErrorKind::CopyMismatch)
+    );
+    // Đích cửa sổ (chỉ `RENDER_ATTACHMENT`).
+    assert_eq!(
+        case(desc(SURFACE, 1, ATT), scene_desc, full),
+        Some(PlanErrorKind::CopyMismatch)
+    );
+    // Vùng ngoài nguồn (nguồn nhỏ hơn đích), ngoài đích, rỗng.
+    assert_eq!(
+        case(offscreen_surface(), TargetDesc::scene((32, 32)), full),
+        Some(PlanErrorKind::CopyMismatch)
+    );
+    assert_eq!(
+        case(offscreen_surface(), scene_desc, PixelRect::new(-1, 0, 8, 8)),
+        Some(PlanErrorKind::CopyMismatch)
+    );
+    assert_eq!(
+        case(offscreen_surface(), scene_desc, PixelRect::new(4, 4, 4, 8)),
+        Some(PlanErrorKind::CopyMismatch)
+    );
+    // Vùng con hợp lệ.
+    assert_eq!(
+        case(offscreen_surface(), scene_desc, PixelRect::new(4, 4, 9, 8)),
+        None
+    );
+    // Nguồn nhiều mẫu.
+    assert_eq!(
+        case(
+            offscreen_surface(),
+            desc(SURFACE, 4, ATT.union(COPY_SRC)),
+            full
+        ),
+        Some(PlanErrorKind::CopyMismatch)
+    );
+}
+
+#[test]
+fn validate_rejects_reads_without_sampled_usage() {
+    let mut fx = Fx::new();
+    let mut plan = FramePlan::new();
+    let t = fx.declare(&mut plan, desc((8, 4), 1, ATT.union(COPY_SRC)));
+    plan.push(draw(t, Load::Clear(BG), Vec::new()));
+    plan.push(draw(TargetRef::Surface, Load::Clear(BG), vec![t]));
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::NotSampled, 1));
+}
+
+#[test]
+fn validate_rejects_unused_transients() {
+    // Khai, không dùng.
+    let mut fx = Fx::new();
+    let mut plan = FramePlan::new();
+    fx.declare(&mut plan, VP);
+    plan.root(PlanPath::Direct, LayerIndex(0), BG, Vec::new(), SURFACE);
+    let unused = Err(PlanError {
+        kind: PlanErrorKind::UnusedTransient,
+        pass: None,
+    });
+    assert_eq!(fx.check(&plan), unused);
+    // Vẽ mà không ai đọc.
+    let mut fx = Fx::new();
+    let mut plan = FramePlan::new();
+    let slot = fx.lend(VP);
+    plan.viewport(VP, slot, LayerIndex(1), BG)
+        .expect("khai viewport");
+    plan.root(PlanPath::Direct, LayerIndex(0), BG, Vec::new(), SURFACE);
+    assert_eq!(fx.check(&plan), unused);
+    // Chỉ ghi bằng `Discard` rồi không đọc: chưa từng có nội dung.
+    let mut fx = Fx::new();
+    let mut plan = FramePlan::new();
+    let t = fx.declare(&mut plan, VP);
+    let mut pass = draw(t, Load::Clear(BG), Vec::new());
+    pass.store = Store::Discard;
+    plan.push(pass);
+    assert_eq!(fx.check(&plan), unused);
+}
+
+#[test]
+fn validate_rejects_dead_targets() {
+    // Ô không bị pin (cấp vào pin khác).
+    let mut fx = Fx::new();
+    let mut other = FramePins::default();
+    let slot = fx
+        .book
+        .acquire(VP, TargetKind::Viewport, &mut other)
+        .expect("cấp ô")
+        .slot;
+    let mut plan = FramePlan::new();
+    let t = plan
+        .viewport(VP, slot, LayerIndex(1), BG)
+        .expect("khai viewport");
+    plan.root(PlanPath::Direct, LayerIndex(0), BG, vec![t], SURFACE);
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::DeadTarget, 0));
+    // Khai sai mô tả so với ô.
+    let mut fx = Fx::new();
+    let slot = fx.lend(VP);
+    let mut plan = FramePlan::new();
+    let t = plan
+        .viewport(VP2, slot, LayerIndex(1), BG)
+        .expect("khai viewport");
+    plan.root(PlanPath::Direct, LayerIndex(0), BG, vec![t], SURFACE);
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::DeadTarget, 0));
+    // Ô không tồn tại.
+    let fx = Fx::new();
+    let mut plan = FramePlan::new();
+    let t = plan
+        .viewport(VP, PoolSlot(7), LayerIndex(1), BG)
+        .expect("khai viewport");
+    plan.root(PlanPath::Direct, LayerIndex(0), BG, vec![t], SURFACE);
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::DeadTarget, 0));
+    // Ô bền: `R` không có trong sổ.
+    let fx = Fx::new();
+    let mut plan = FramePlan::new();
+    plan.root(PlanPath::Full, LayerIndex(0), BG, Vec::new(), SURFACE);
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::DeadTarget, 0));
+}
+
+/// Ca Codex r1: cùng một ô `InUse` đã pin khai thành A và B; `Draw(A)`, `Draw(B, reads=[A])`,
+/// `Draw(Surface, reads=[B])`. `declare` từ chối B (K12); nếu khai báo trùng vẫn lọt vào kế hoạch (dựng thẳng
+/// mảng, như cài đặt sai), K3 so theo ô vật lý nên pass 1 vẫn bị từ chối.
+#[test]
+fn two_ids_on_one_slot_are_rejected() {
+    let mut fx = Fx::new();
+    let slot = fx.lend(VP);
+    let mut plan = FramePlan::new();
+    let a = TargetRef::Transient(
+        plan.declare(VP, TargetKind::Viewport, slot)
+            .expect("khai A"),
+    );
+    assert_eq!(
+        plan.declare(VP, TargetKind::Viewport, slot),
+        Err(DeclareError::SlotShared)
+    );
+    assert_eq!(
+        plan.viewport(VP, slot, LayerIndex(1), BG),
+        Err(DeclareError::SlotShared)
+    );
+    assert_eq!(plan.transients().len(), 1, "lỗi khai không đổi kế hoạch");
+    assert!(plan.passes().is_empty(), "lỗi khai không đổi kế hoạch");
+    // Phòng thủ lớp hai: khai báo trùng dựng thẳng.
+    plan.transients.push(TransientDecl {
+        desc: VP,
+        kind: TargetKind::Viewport,
+        slot,
+    });
+    let b = TargetRef::Transient(TargetId(1));
+    plan.push(draw(a, Load::Clear(BG), Vec::new()));
+    plan.push(draw(b, Load::Clear(BG), vec![a]));
+    plan.push(draw(TargetRef::Surface, Load::Clear(BG), vec![b]));
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::ReadWriteSame, 1));
+    // Ô khác thì khai được, và kế hoạch ba pass (đọc ô kia) hợp lệ.
+    let mut plan = FramePlan::new();
+    let a = fx.declare(&mut plan, VP);
+    let b = fx.declare(&mut plan, VP);
+    plan.push(draw(a, Load::Clear(BG), Vec::new()));
+    plan.push(draw(b, Load::Clear(BG), vec![a]));
+    plan.push(draw(TargetRef::Surface, Load::Clear(BG), vec![b]));
+    assert!(fx.check(&plan).is_ok());
+}
+
+/// Ca Codex r1: chép vùng con từ `R` hợp lệ vào target tạm mới rồi lấy mẫu target đó. Đích chỉ có nội dung khi
+/// vùng chép phủ cả đích, hoặc khi đích vốn đã có.
+#[test]
+fn partial_copy_into_a_new_target_leaves_it_unwritten() {
+    let scene = TargetRef::Persistent(TargetOwner::Scene);
+    let d = desc((16, 8), 1, ATT.union(SAMPLED).union(COPY_DST));
+    let part = PixelRect::new(0, 0, 8, 8);
+    let case = |before: Option<Load>, rect: PixelRect, after: PassDesc| {
+        let mut fx = Fx::new().with_scene(true);
+        let mut plan = FramePlan::new();
+        let t = fx.declare(&mut plan, d);
+        if let Some(load) = before {
+            plan.push(draw(t, load, Vec::new()));
+        }
+        plan.push(copy(scene, t, rect));
+        let mut after = after;
+        if after.target == TargetRef::Surface {
+            after.reads = vec![t];
+        } else {
+            after.target = t;
+            plan.push(after);
+            after = draw(TargetRef::Surface, Load::Clear(BG), vec![t]);
+        }
+        plan.push(after);
+        fx.check(&plan)
+    };
+    let read = draw(TargetRef::Surface, Load::Clear(BG), Vec::new());
+    let load = draw(TargetRef::Transient(TargetId(0)), Load::Load, Vec::new());
+    // Vùng con vào đích mới: đọc là K2, `Load` là K4.
+    assert_eq!(
+        case(None, part, read.clone()),
+        err(PlanErrorKind::ReadBeforeWrite, 1)
+    );
+    assert_eq!(
+        case(None, part, load.clone()),
+        err(PlanErrorKind::LoadWithoutContent, 1)
+    );
+    // Phủ cả đích, hoặc đích đã có nội dung: hợp lệ.
+    assert!(case(None, PixelRect::full((16, 8)), read.clone()).is_ok());
+    assert!(case(Some(Load::Clear(BG)), part, read).is_ok());
+    assert!(case(Some(Load::Clear(BG)), part, load).is_ok());
+    // Vùng con lên `Surface` chưa có nội dung: `Load` sau đó là K4.
+    let fx = Fx::new().with_scene(true);
+    let mut plan = FramePlan::new();
+    plan.push(copy(scene, TargetRef::Surface, part));
+    plan.push(draw(TargetRef::Surface, Load::Load, Vec::new()));
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::LoadWithoutContent, 1));
+}
+
+/// `TargetId` là `u16`: khai báo thứ 65.536 nhận id cuối, khai báo thứ 65.537 bị từ chối, kế hoạch không đổi.
+#[test]
+fn declare_stops_at_the_last_target_id() {
+    let mut plan = FramePlan::new();
+    for i in 0..65_535 {
+        plan.transients.push(TransientDecl {
+            desc: VP,
+            kind: TargetKind::Viewport,
+            slot: PoolSlot(i),
+        });
+    }
+    assert_eq!(
+        plan.declare(VP, TargetKind::Viewport, PoolSlot(65_535)),
+        Ok(TargetId(65_535))
+    );
+    assert_eq!(plan.transients().len(), MAX_TRANSIENTS);
+    assert_eq!(
+        plan.declare(VP, TargetKind::Viewport, PoolSlot(65_536)),
+        Err(DeclareError::TooMany)
+    );
+    assert_eq!(
+        plan.viewport(VP, PoolSlot(65_537), LayerIndex(1), BG),
+        Err(DeclareError::TooMany)
+    );
+    assert_eq!(plan.transients().len(), MAX_TRANSIENTS);
+    assert!(plan.passes().is_empty());
+}
+
+#[test]
+fn partial_and_cached_plans_need_a_valid_scene() {
+    let region = PixelRect::new(2, 2, 10, 6);
+    for (path, invalid) in [
+        (PlanPath::Partial(region), PlanErrorKind::LoadWithoutContent),
+        (PlanPath::Cached, PlanErrorKind::ReadBeforeWrite),
+    ] {
+        let mut plan = FramePlan::new();
+        plan.root(path, LayerIndex(0), BG, Vec::new(), SURFACE);
+        assert_eq!(kind_of(Fx::new().with_scene(true).check(&plan)), None);
+        assert_eq!(
+            kind_of(Fx::new().with_scene(false).check(&plan)),
+            Some(invalid),
+            "{path:?}"
+        );
+    }
+    // P: pass `Draw` lên `R` với `Load`, vùng hỏng, rồi `Copy` cả đích.
+    let mut plan = FramePlan::new();
+    plan.root(
+        PlanPath::Partial(region),
+        LayerIndex(0),
+        BG,
+        Vec::new(),
+        SURFACE,
+    );
+    let scene = TargetRef::Persistent(TargetOwner::Scene);
+    assert_eq!(plan.passes().len(), 2);
+    assert_eq!(
+        (
+            plan.passes()[0].target,
+            plan.passes()[0].load,
+            plan.passes()[0].region
+        ),
+        (scene, Load::Load, region)
+    );
+    assert_eq!(
+        plan.passes()[1].work,
+        PassWork::Copy {
+            src: scene,
+            rect: PixelRect::full(SURFACE)
+        }
+    );
+    // C: chỉ một pass chép.
+    let mut plan = FramePlan::new();
+    plan.root(PlanPath::Cached, LayerIndex(0), BG, Vec::new(), SURFACE);
+    assert_eq!(plan.passes().len(), 1);
+    // F: ghi `R` bằng `Clear` nên hợp lệ cả khi `R` chưa có nội dung (RA-10).
+    let mut fx = Fx::new().with_scene(false);
+    let mut plan = FramePlan::new();
+    let slot = fx.lend(VP);
+    let t = plan
+        .viewport(VP, slot, LayerIndex(1), BG)
+        .expect("khai viewport");
+    plan.root(PlanPath::Full, LayerIndex(0), BG, vec![t], SURFACE);
+    assert_eq!(plan.passes()[1].target, scene);
+    assert_eq!(plan.passes()[1].load, Load::Clear(BG));
+    assert!(fx.check(&plan).is_ok());
+}
+
+#[test]
+fn first_error_follows_pass_order() {
+    // Pass 1 sai K9, pass 2 sai K5: báo pass 1.
+    let mut fx = Fx::new();
+    let mut plan = FramePlan::new();
+    let t = fx.declare(&mut plan, desc((8, 4), 1, ATT));
+    plan.push(draw(t, Load::Clear(BG), Vec::new()));
+    plan.push(draw(TargetRef::Surface, Load::Clear(BG), vec![t]));
+    plan.push(draw(
+        TargetRef::Surface,
+        Load::Load,
+        vec![TargetRef::Surface],
+    ));
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::NotSampled, 1));
+}
+
+const ALL_STEPS: [PlanStep; 8] = [
+    PlanStep::Edit,
+    PlanStep::Validate { ok: true },
+    PlanStep::Validate { ok: false },
+    PlanStep::Revalidate,
+    PlanStep::Encode,
+    PlanStep::Submit,
+    PlanStep::Discard,
+    PlanStep::EndFrame,
+];
+
+/// `phase` nhận đúng các bước `allowed` (kèm trạng thái kế), mọi bước khác bị cấm và không đổi trạng thái.
+fn check_row(phase: PlanPhase, allowed: &[(PlanStep, PlanPhase)]) {
+    for step in ALL_STEPS {
+        let expected = allowed
+            .iter()
+            .find(|(s, _)| *s == step)
+            .map(|(_, next)| *next)
+            .ok_or(Forbidden { phase, step });
+        assert_eq!(phase.step(step), expected, "{phase:?} + {step:?}");
+    }
+}
+
+#[test]
+fn phase_building() {
+    check_row(
+        PlanPhase::Building,
+        &[
+            (PlanStep::Edit, PlanPhase::Building),
+            (PlanStep::Validate { ok: true }, PlanPhase::Sealed),
+            (PlanStep::Validate { ok: false }, PlanPhase::Rejected),
+        ],
+    );
+}
+
+#[test]
+fn phase_sealed() {
+    check_row(PlanPhase::Sealed, &[(PlanStep::Encode, PlanPhase::Encoded)]);
+}
+
+#[test]
+fn phase_rejected_revalidates_once() {
+    check_row(
+        PlanPhase::Rejected,
+        &[(PlanStep::Revalidate, PlanPhase::Sealed)],
+    );
+    // Lặp lần hai: sau `Revalidate` đã `Sealed`, không còn `Revalidate`.
+    assert!(PlanPhase::Sealed.step(PlanStep::Revalidate).is_err());
+}
+
+#[test]
+fn phase_encoded() {
+    check_row(
+        PlanPhase::Encoded,
+        &[
+            (PlanStep::Submit, PlanPhase::Submitted),
+            (PlanStep::Discard, PlanPhase::Discarded),
+        ],
+    );
+}
+
+#[test]
+fn phase_submitted() {
+    check_row(
+        PlanPhase::Submitted,
+        &[(PlanStep::EndFrame, PlanPhase::Retired)],
+    );
+}
+
+#[test]
+fn phase_discarded() {
+    check_row(
+        PlanPhase::Discarded,
+        &[(PlanStep::EndFrame, PlanPhase::Retired)],
+    );
+}
+
+#[test]
+fn phase_retired() {
+    check_row(PlanPhase::Retired, &[]);
+}
+
+// ------------------------------------------------------------------------- mô hình tham chiếu (4.4)
+
+/// Số kịch bản mỗi phần của mô hình (≥ 2.000, bài học GRAD/SHADOW).
+const SEEDS: u64 = 2_000;
+
+/// xorshift64* (seed cố định; không thêm dependency).
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15).max(1))
+    }
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n.max(1)
+    }
+    fn chance(&mut self, percent: u64) -> bool {
+        self.below(100) < percent
+    }
+    fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+        items[self.below(items.len() as u64) as usize]
+    }
+}
+
+/// Bộ kiểm tham chiếu, viết thẳng theo bảng K1–K11: mỗi pass, từng luật theo thứ tự K1, K11, K5, K3, K2, K4,
+/// K6, K7, K8, K9; nội dung của một target tìm bằng cách quét NGƯỢC các pass trước (O(n²)), không giữ trạng thái
+/// chạy như cài đặt: pass gần nhất ghi target quyết định, trừ `Copy` vùng con (không phủ cả đích theo `pixel_box`)
+/// không quyết định gì, nên quét tiếp. K3 so ô vật lý (ô của khai báo, chủ bền, đích). Khoảng sống và đỉnh tính
+/// bằng cách duyệt từng chỉ số pass.
+fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError> {
+    let passes = &plan.passes;
+    let decls = &plan.transients;
+    let n = decls.len();
+    let sources = |p: &PassDesc| -> Vec<TargetRef> {
+        let mut out = p.reads.clone();
+        if let PassWork::Copy { src, .. } = p.work {
+            out.push(src);
+        }
+        out
+    };
+    let refs = |p: &PassDesc| -> Vec<TargetRef> {
+        let mut out = vec![p.target];
+        out.extend(p.resolve_to);
+        out.extend(sources(p));
+        out
+    };
+    let desc = |r: TargetRef| -> Option<TargetDesc> {
+        match r {
+            TargetRef::Surface => Some(env.surface),
+            TargetRef::Transient(id) => decls.get(usize::from(id.0)).map(|d| d.desc),
+            TargetRef::Persistent(owner) => env.pool.persistent_desc(owner),
+        }
+    };
+    let live = |r: TargetRef| -> bool {
+        match r {
+            TargetRef::Surface => true,
+            TargetRef::Transient(id) => decls.get(usize::from(id.0)).is_some_and(|d| {
+                env.pool.lent(d.slot) == Some(d.desc) && env.pins.contains(d.slot)
+            }),
+            TargetRef::Persistent(owner) => env.pool.persistent_desc(owner).is_some(),
+        }
+    };
+    // `rect` phủ cả target `r` (góc 0, cạnh bằng cỡ).
+    let covers = |rect: PixelRect, r: TargetRef| -> bool {
+        let b = rect.pixel_box();
+        desc(r).is_some_and(|d| {
+            (b.x0, b.y0, b.x1, b.y1) == (0, 0, i64::from(d.size.0), i64::from(d.size.1))
+        })
+    };
+    // Nội dung của `r` ngay trước pass `i`: pass gần nhất ghi `r` quyết định; `Copy` vùng con giữ nguyên nội
+    // dung có trước nó nên không quyết định.
+    let content_before = |i: usize, r: TargetRef| -> bool {
+        for p in passes[..i].iter().rev() {
+            if p.resolve_to == Some(r) {
+                return true;
+            }
+            if p.target == r {
+                match p.work {
+                    PassWork::Copy { rect, .. } if covers(rect, r) => return true,
+                    PassWork::Copy { .. } => {}
+                    PassWork::Draw(_) => return p.store == Store::Store,
+                }
+            }
+        }
+        r == TargetRef::Persistent(TargetOwner::Scene) && env.scene_valid
+    };
+    // Ô vật lý của `r` (K3): hai id cùng ô là một.
+    let phys = |r: TargetRef| -> (u8, u32) {
+        match r {
+            TargetRef::Surface => (0, 0),
+            TargetRef::Transient(id) => (1, decls[usize::from(id.0)].slot.0),
+            TargetRef::Persistent(TargetOwner::Scene) => (2, 0),
+        }
+    };
+    for (i, p) in passes.iter().enumerate() {
+        let fail = |kind| {
+            Err(PlanError {
+                kind,
+                pass: Some(i),
+            })
+        };
+        let is_draw = matches!(p.work, PassWork::Draw(_));
+        let all = refs(p);
+        let src = sources(p);
+        if all
+            .iter()
+            .any(|r| matches!(r, TargetRef::Transient(id) if usize::from(id.0) >= n))
+        {
+            return fail(PlanErrorKind::UnknownTarget);
+        }
+        if all.iter().any(|&r| !live(r)) {
+            return fail(PlanErrorKind::DeadTarget);
+        }
+        if src.contains(&TargetRef::Surface) {
+            return fail(PlanErrorKind::SurfaceRead);
+        }
+        let writes: Vec<_> = std::iter::once(p.target)
+            .chain(p.resolve_to)
+            .map(phys)
+            .collect();
+        if src.iter().any(|&r| writes.contains(&phys(r))) {
+            return fail(PlanErrorKind::ReadWriteSame);
+        }
+        if src.iter().any(|&r| !content_before(i, r)) {
+            return fail(PlanErrorKind::ReadBeforeWrite);
+        }
+        if is_draw && p.load == Load::Load && !content_before(i, p.target) {
+            return fail(PlanErrorKind::LoadWithoutContent);
+        }
+        let Some(t) = desc(p.target) else {
+            return fail(PlanErrorKind::DeadTarget);
+        };
+        if let Some(r) = p.resolve_to {
+            let good = is_draw
+                && match desc(r) {
+                    Some(d) => {
+                        t.samples > 1
+                            && d.samples == 1
+                            && d.size == t.size
+                            && d.format == t.format
+                            && d.usage.contains(ATT)
+                    }
+                    None => false,
+                };
+            if !good {
+                return fail(PlanErrorKind::ResolveMismatch);
+            }
+        }
+        if is_draw && (!t.usage.contains(ATT) || t.format != TargetFormat::Output || t.samples != 1)
+        {
+            return fail(PlanErrorKind::AttachmentMismatch);
+        }
+        if let PassWork::Copy { src, rect } = p.work {
+            let good = match desc(src) {
+                Some(s) => {
+                    let b = rect.pixel_box();
+                    let within = |size: (u32, u32)| {
+                        b.x0 >= 0
+                            && b.y0 >= 0
+                            && b.x0 < b.x1
+                            && b.y0 < b.y1
+                            && b.x1 <= i64::from(size.0)
+                            && b.y1 <= i64::from(size.1)
+                    };
+                    s.usage.contains(COPY_SRC)
+                        && t.usage.contains(COPY_DST)
+                        && s.format == t.format
+                        && s.samples == 1
+                        && t.samples == 1
+                        && within(s.size)
+                        && within(t.size)
+                }
+                None => false,
+            };
+            if !good {
+                return fail(PlanErrorKind::CopyMismatch);
+            }
+        }
+        if p.reads
+            .iter()
+            .any(|&r| desc(r).is_none_or(|d| !d.usage.contains(SAMPLED)))
+        {
+            return fail(PlanErrorKind::NotSampled);
+        }
+    }
+    let mut spans = Vec::new();
+    for id in 0..n {
+        let me = TargetRef::Transient(TargetId(id as u16));
+        // Được ghi: có nội dung ngay sau một pass ghi hay resolve vào nó.
+        let written = (0..passes.len()).any(|i| {
+            (passes[i].target == me || passes[i].resolve_to == Some(me))
+                && content_before(i + 1, me)
+        });
+        let read = passes.iter().any(|p| sources(p).contains(&me));
+        if !written || !read {
+            return Err(PlanError {
+                kind: PlanErrorKind::UnusedTransient,
+                pass: None,
+            });
+        }
+        let used: Vec<usize> = (0..passes.len())
+            .filter(|&i| refs(&passes[i]).contains(&me))
+            .collect();
+        spans.push((used[0], used[used.len() - 1]));
+    }
+    let peak = (0..passes.len())
+        .map(|i| {
+            spans
+                .iter()
+                .zip(decls)
+                .filter(|((first, last), _)| *first <= i && i <= *last)
+                .map(|(_, d)| d.desc.bytes())
+                .sum::<u64>()
+        })
+        .max()
+        .unwrap_or(0);
+    Ok(Lifetimes {
+        spans,
+        peak_bytes: peak,
+    })
+}
+
+fn random_ref(rng: &mut Rng, n: usize) -> TargetRef {
+    match rng.below(4) {
+        0 => TargetRef::Surface,
+        1 => TargetRef::Persistent(TargetOwner::Scene),
+        // Có thể là id chưa khai (K1).
+        _ => TargetRef::Transient(TargetId(rng.below(n as u64 + 1) as u16)),
+    }
+}
+
+fn random_rect(rng: &mut Rng) -> PixelRect {
+    if rng.chance(60) {
+        return PixelRect::full(SURFACE);
+    }
+    let x0 = rng.below(70) as i64 - 4;
+    let y0 = rng.below(40) as i64 - 4;
+    PixelRect::new(x0, y0, x0 + rng.below(70) as i64, y0 + rng.below(40) as i64)
+}
+
+/// Kế hoạch tuỳ ý (4.4 (1)): 65 % dựng hợp lệ (30 % trong số đó bị phá một trường), còn lại ngẫu nhiên hoàn
+/// toàn; tổng cộng khoảng một nửa hợp lệ (số in ở dòng `MODEL plan arbitrary`). Mỗi khai báo sau khai báo đầu có
+/// 10 % khai lại ô của một khai báo trước (`declare` phải từ chối; khai báo trùng vẫn được dựng thẳng vào kế
+/// hoạch để kiểm K3 theo ô vật lý). Kế hoạch dựng có `R` thì 30 % thêm một target chép từ `R` (cả đích hay vùng
+/// con, `random_rect`) rồi được lớp chính lấy mẫu.
+fn arbitrary_case(rng: &mut Rng) -> (Fx, FramePlan) {
+    let mut fx = Fx::new();
+    if rng.chance(70) {
+        let size = if rng.chance(85) { SURFACE } else { (32, 32) };
+        let usage = if rng.chance(85) {
+            ATT.union(SAMPLED).union(COPY_SRC)
+        } else {
+            ATT.union(SAMPLED)
+        };
+        fx.put_scene(desc(size, 1, usage));
+        fx.scene_valid = rng.chance(50);
+    }
+    if rng.chance(25) {
+        fx.surface = desc(SURFACE, 1, ATT);
+    }
+    let constructive = rng.chance(65);
+    let n = rng.below(7) as usize;
+    let mut plan = FramePlan::new();
+    let sizes = [(8, 4), (5, 3), SURFACE];
+    for k in 0..n {
+        let d = if constructive {
+            TargetDesc::viewport(rng.pick(&sizes))
+        } else {
+            let mut usage = TargetUsage::NONE;
+            for (flag, p) in [(ATT, 85), (SAMPLED, 70), (COPY_SRC, 30), (COPY_DST, 30)] {
+                if rng.chance(p) {
+                    usage = usage.union(flag);
+                }
+            }
+            desc(rng.pick(&sizes), rng.pick(&[1, 1, 1, 4]), usage)
+        };
+        let slot = match if constructive { 3 } else { rng.below(20) } {
+            0 => {
+                fx.book
+                    .acquire(d, TargetKind::Viewport, &mut FramePins::default())
+                    .expect("cấp ô")
+                    .slot
+            }
+            1 => PoolSlot(99),
+            2 => fx.lend(TargetDesc { samples: 2, ..d }),
+            _ => fx.lend(d),
+        };
+        // Hai id một ô (K12): khai lại ô và mô tả của một khai báo trước.
+        let (d, slot) = if k > 0 && rng.chance(10) {
+            let prev = plan.transients[rng.below(k as u64) as usize];
+            (prev.desc, prev.slot)
+        } else {
+            (d, slot)
+        };
+        // Mô hình của `declare`: ô đã khai thì từ chối, không thì id kế tiếp.
+        let want = if plan.transients.iter().any(|t| t.slot == slot) {
+            Err(DeclareError::SlotShared)
+        } else {
+            Ok(TargetId(k as u16))
+        };
+        let got = plan.declare(d, TargetKind::Viewport, slot);
+        assert_eq!(got, want, "declare {k}");
+        if got.is_err() {
+            // Khai báo trùng vẫn vào kế hoạch (dựng thẳng mảng): `validate` chặn bằng K3 theo ô vật lý.
+            plan.transients.push(TransientDecl {
+                desc: d,
+                kind: TargetKind::Viewport,
+                slot,
+            });
+        }
+    }
+    if constructive {
+        let mut unread: Vec<TargetRef> = Vec::new();
+        for id in 0..n {
+            let me = TargetRef::Transient(TargetId(id as u16));
+            let reads: Vec<TargetRef> = unread.iter().copied().filter(|_| rng.chance(30)).collect();
+            unread.retain(|r| !reads.contains(r));
+            plan.push(draw(me, Load::Clear(BG), reads));
+            unread.push(me);
+        }
+        // Target chép từ `R` (cả đích hay vùng con) rồi được lớp chính lấy mẫu: vùng con là K2 ở lớp chính.
+        if fx.book.persistent(TargetOwner::Scene).is_some() && rng.chance(30) {
+            let d = desc(SURFACE, 1, ATT.union(SAMPLED).union(COPY_DST));
+            let slot = fx.lend(d);
+            if let Ok(id) = plan.declare(d, TargetKind::Viewport, slot) {
+                let me = TargetRef::Transient(id);
+                let scene = TargetRef::Persistent(TargetOwner::Scene);
+                plan.push(copy(scene, me, random_rect(rng)));
+                unread.push(me);
+            }
+        }
+        let root = if fx.book.persistent(TargetOwner::Scene).is_some() && rng.chance(50) {
+            PlanPath::Full
+        } else {
+            PlanPath::Direct
+        };
+        plan.root(root, LayerIndex(0), BG, unread, SURFACE);
+        if rng.chance(30) {
+            let i = rng.below(plan.passes.len() as u64) as usize;
+            let pass = &mut plan.passes[i];
+            match rng.below(8) {
+                0 => pass.load = Load::Load,
+                1 => pass.store = Store::Discard,
+                2 => pass.resolve_to = Some(random_ref(rng, n)),
+                3 => pass.reads.push(random_ref(rng, n)),
+                4 => pass.target = random_ref(rng, n),
+                5 => {
+                    let j = rng.below(plan.passes.len() as u64) as usize;
+                    plan.passes.swap(i, j);
+                }
+                // Target tạm không lấy mẫu được (K9): ô mới khớp mô tả mới để K11 vẫn qua.
+                7 if n > 0 => {
+                    let id = rng.below(n as u64) as usize;
+                    let d = TargetDesc {
+                        usage: ATT.union(COPY_SRC),
+                        ..plan.transients[id].desc
+                    };
+                    let slot = fx.lend(d);
+                    plan.transients[id] = TransientDecl {
+                        desc: d,
+                        kind: TargetKind::Viewport,
+                        slot,
+                    };
+                }
+                _ => {
+                    plan.passes.remove(i);
+                }
+            }
+        }
+    } else {
+        for _ in 0..1 + rng.below(12) {
+            let work = if rng.chance(75) {
+                PassWork::Draw(LayerIndex(0))
+            } else {
+                PassWork::Copy {
+                    src: random_ref(rng, n),
+                    rect: random_rect(rng),
+                }
+            };
+            plan.push(PassDesc {
+                target: random_ref(rng, n),
+                load: if rng.chance(50) {
+                    Load::Clear(BG)
+                } else {
+                    Load::Load
+                },
+                store: if rng.chance(80) {
+                    Store::Store
+                } else {
+                    Store::Discard
+                },
+                resolve_to: rng.chance(15).then(|| random_ref(rng, n)),
+                region: PixelRect::full(SURFACE),
+                reads: (0..rng.below(4)).map(|_| random_ref(rng, n)).collect(),
+                work,
+                group: PassGroup::Scene,
+            });
+        }
+    }
+    (fx, plan)
+}
+
+const ALL_KINDS: [PlanErrorKind; 11] = [
+    PlanErrorKind::UnknownTarget,
+    PlanErrorKind::ReadBeforeWrite,
+    PlanErrorKind::ReadWriteSame,
+    PlanErrorKind::LoadWithoutContent,
+    PlanErrorKind::SurfaceRead,
+    PlanErrorKind::ResolveMismatch,
+    PlanErrorKind::AttachmentMismatch,
+    PlanErrorKind::CopyMismatch,
+    PlanErrorKind::NotSampled,
+    PlanErrorKind::UnusedTransient,
+    PlanErrorKind::DeadTarget,
+];
+
+#[test]
+fn arbitrary_plans_match_the_reference_checker() {
+    let mut valid = 0;
+    let mut kinds = [0u32; 11];
+    let (mut shared, mut partial) = (0u32, 0u32);
+    for seed in 0..SEEDS {
+        let mut rng = Rng::new(seed);
+        let (fx, plan) = arbitrary_case(&mut rng);
+        let slots: Vec<PoolSlot> = plan.transients.iter().map(|t| t.slot).collect();
+        shared += u32::from((1..slots.len()).any(|i| slots[..i].contains(&slots[i])));
+        partial += u32::from(plan.passes.iter().any(|p| {
+            matches!(p.work, PassWork::Copy { rect, .. } if matches!(p.target, TargetRef::Transient(_))
+                && rect != PixelRect::full(SURFACE))
+        }));
+        let got = fx.check(&plan);
+        let env = PlanEnv {
+            surface: fx.surface,
+            scene_valid: fx.scene_valid,
+            pool: &fx.book,
+            pins: &fx.pins,
+        };
+        assert_eq!(got, reference(&plan, &env), "seed {seed}: {plan:?}");
+        match got {
+            Ok(_) => valid += 1,
+            Err(e) => kinds[ALL_KINDS.iter().position(|k| *k == e.kind).unwrap_or(0)] += 1,
+        }
+    }
+    println!(
+        "MODEL plan arbitrary seeds={SEEDS} valid={valid} by_kind={kinds:?} shared_slot={shared} \
+         partial_copy={partial}"
+    );
+    assert!(
+        shared > 0 && partial > 0,
+        "thiếu ca hai id một ô hay chép vùng con"
+    );
+    // Khoảng một nửa hợp lệ, và mọi luật đều có ca bị vi phạm.
+    assert!(
+        (SEEDS / 5..=SEEDS * 4 / 5).contains(&valid),
+        "hợp lệ {valid}/{SEEDS}"
+    );
+    for (kind, count) in ALL_KINDS.iter().zip(kinds) {
+        assert!(count > 0, "không ca nào vi phạm {kind:?}");
+    }
+}
+
+/// Một khung từ cảnh (4.4 (2)): viewport cấp một tầng (lồng bị bỏ, cỡ 0 bị bỏ, như `draw.rs`), lớp chính theo
+/// đường. Trả fixture, kế hoạch, số viewport được vẽ và tổng byte của chúng.
+struct SceneCase {
+    fx: Fx,
+    plan: FramePlan,
+    path: PlanPath,
+    drawn: usize,
+    bytes: u64,
+    scene_present: bool,
+}
+
+fn scene_case(rng: &mut Rng) -> SceneCase {
+    let mut fx = Fx::new();
+    let path = match rng.below(4) {
+        0 => PlanPath::Direct,
+        1 => PlanPath::Full,
+        2 => PlanPath::Partial(PixelRect::new(
+            rng.below(8) as i64,
+            rng.below(8) as i64,
+            9 + rng.below(50) as i64,
+            9 + rng.below(20) as i64,
+        )),
+        _ => PlanPath::Cached,
+    };
+    let scene_present = path != PlanPath::Direct && rng.chance(90);
+    if scene_present {
+        fx.put_scene(TargetDesc::scene(SURFACE));
+        fx.scene_valid = rng.chance(50);
+        fx.pins.pin_scene();
+    }
+    let mut plan = FramePlan::new();
+    let mut reads = Vec::new();
+    let (mut drawn, mut bytes) = (0, 0);
+    // C không dựng lớp nào nên không có viewport.
+    let count = if path == PlanPath::Cached {
+        0
+    } else {
+        rng.below(21)
+    };
+    for v in 0..count {
+        let size = if rng.chance(10) {
+            (0, 1 + rng.below(30) as u32)
+        } else {
+            (1 + rng.below(40) as u32, 1 + rng.below(40) as u32)
+        };
+        // Luật bỏ viewport (cỡ 0, lồng trong viewport) là của `draw.rs` (`viewport_placement`,
+        // `allow_viewports`), không của kế hoạch: bộ sinh này không gọi `viewport` cho chúng, như `draw.rs`. Vị
+        // trí (kể cả ngoài đích) không vào kế hoạch.
+        if size.0 == 0 || size.1 == 0 {
+            continue;
+        }
+        let desc = TargetDesc::viewport(size);
+        let slot = fx.lend(desc);
+        reads.push(
+            plan.viewport(desc, slot, LayerIndex(v as u32 + 1), BG)
+                .expect("khai viewport"),
+        );
+        drawn += 1;
+        bytes += desc.bytes();
+    }
+    plan.root(path, LayerIndex(0), BG, reads, SURFACE);
+    SceneCase {
+        fx,
+        plan,
+        path,
+        drawn,
+        bytes,
+        scene_present,
+    }
+}
+
+impl SceneCase {
+    fn env(&self) -> PlanEnv<'_> {
+        PlanEnv {
+            surface: self.fx.surface,
+            scene_valid: self.fx.scene_valid,
+            pool: &self.fx.book,
+            pins: &self.fx.pins,
+        }
+    }
+}
+
+#[test]
+fn scene_plans_are_valid_exactly_when_their_inputs_are() {
+    for seed in 0..SEEDS {
+        let mut rng = Rng::new(seed ^ 0x5CE7E);
+        let case = scene_case(&mut rng);
+        let got = case.plan.validate(&case.env());
+        assert_eq!(got, reference(&case.plan, &case.env()), "seed {seed}");
+        let passes = case.plan.passes();
+        let draws = passes
+            .iter()
+            .filter(|p| matches!(p.work, PassWork::Draw(_)))
+            .count();
+        let root_draw = usize::from(case.path != PlanPath::Cached);
+        assert_eq!(draws, case.drawn + root_draw, "seed {seed}: số pass Draw");
+        // Pass con đứng trước pass cha: mọi pass `Viewport` trước pass `Scene` đầu tiên.
+        let first_scene = passes
+            .iter()
+            .position(|p| p.group == PassGroup::Scene)
+            .unwrap_or(passes.len());
+        assert!(
+            passes[first_scene..]
+                .iter()
+                .all(|p| p.group == PassGroup::Scene),
+            "seed {seed}: pass viewport sau pass cảnh"
+        );
+        assert_eq!(first_scene, case.drawn, "seed {seed}");
+        if case.path == PlanPath::Direct && case.drawn == 0 {
+            assert_eq!(passes.len(), 1, "seed {seed}");
+            assert_eq!(
+                (passes[0].target, passes[0].load),
+                (TargetRef::Surface, Load::Clear(BG)),
+                "seed {seed}"
+            );
+        }
+        let expected = match case.path {
+            _ if case.path != PlanPath::Direct && !case.scene_present => {
+                Some((PlanErrorKind::DeadTarget, case.drawn))
+            }
+            PlanPath::Partial(_) if !case.fx.scene_valid => {
+                Some((PlanErrorKind::LoadWithoutContent, case.drawn))
+            }
+            PlanPath::Cached if !case.fx.scene_valid => Some((PlanErrorKind::ReadBeforeWrite, 0)),
+            _ => None,
+        };
+        assert_eq!(
+            got.as_ref().err().map(|e| (e.kind, e.pass)),
+            expected.map(|(kind, pass)| (kind, Some(pass))),
+            "seed {seed}"
+        );
+        if let Ok(lifetimes) = got {
+            assert_eq!(lifetimes.peak_bytes(), case.bytes, "seed {seed}: đỉnh");
+            for v in 0..case.drawn {
+                assert_eq!(
+                    lifetimes.span(TargetId(v as u16)),
+                    Some((v, case.drawn)),
+                    "seed {seed}: khoảng sống viewport {v}"
+                );
+            }
+        }
+    }
+}
+
+/// Mười phép phá của 4.4 (3), và phép 11 (review r1): khai lại ô của viewport đầu (`declare` từ chối, K12), dựng
+/// thẳng khai báo trùng và thêm pass ghi nó, đọc viewport đầu (K3 theo ô vật lý).
+const BREAKS: [&str; 11] = [
+    "đảo thứ tự con/cha",
+    "Clear thành Load",
+    "đọc chính mình",
+    "xoá pass ghi",
+    "Discard trước Load",
+    "khai thừa",
+    "Surface thành nguồn",
+    "resolve_to với 1 mẫu",
+    "ô chết",
+    "Copy thiếu usage",
+    "hai id một ô",
+];
+
+/// Áp phép phá `which` lên ca hợp lệ; trả lỗi mong đợi, hoặc `None` nếu phép không áp được cho ca này.
+fn apply_break(case: &mut SceneCase, which: usize) -> Option<(PlanErrorKind, Option<usize>)> {
+    let root = case.drawn; // chỉ số pass `Draw` của lớp chính (không có ở C)
+    let has_root_draw = case.path != PlanPath::Cached;
+    let plan = &mut case.plan;
+    match which {
+        0 if case.drawn > 0 && has_root_draw => {
+            let pass = plan.passes.remove(root);
+            plan.passes.insert(0, pass);
+            Some((PlanErrorKind::ReadBeforeWrite, Some(0)))
+        }
+        1 if case.drawn > 0 => {
+            let k = case.drawn - 1;
+            plan.passes[k].load = Load::Load;
+            Some((PlanErrorKind::LoadWithoutContent, Some(k)))
+        }
+        1 if case.path == PlanPath::Direct => {
+            plan.passes[0].load = Load::Load;
+            Some((PlanErrorKind::LoadWithoutContent, Some(0)))
+        }
+        2 if case.drawn > 0 => {
+            let target = plan.passes[0].target;
+            plan.passes[0].reads.push(target);
+            Some((PlanErrorKind::ReadWriteSame, Some(0)))
+        }
+        3 if case.drawn > 0 => {
+            plan.passes.remove(0);
+            Some((PlanErrorKind::ReadBeforeWrite, Some(root - 1)))
+        }
+        4 if case.drawn > 0 => {
+            let mut again = plan.passes[0].clone();
+            plan.passes[0].store = Store::Discard;
+            again.load = Load::Load;
+            plan.passes.insert(1, again);
+            Some((PlanErrorKind::LoadWithoutContent, Some(1)))
+        }
+        5 => {
+            let slot = case.fx.lend(VP);
+            let id = plan.declare(VP, TargetKind::Viewport, slot);
+            assert_eq!(id, Ok(TargetId(case.drawn as u16)), "khai thừa");
+            Some((PlanErrorKind::UnusedTransient, None))
+        }
+        6 if has_root_draw => {
+            plan.passes[root].reads.push(TargetRef::Surface);
+            Some((PlanErrorKind::SurfaceRead, Some(root)))
+        }
+        6 => {
+            plan.passes[0].work = PassWork::Copy {
+                src: TargetRef::Surface,
+                rect: PixelRect::full(SURFACE),
+            };
+            Some((PlanErrorKind::SurfaceRead, Some(0)))
+        }
+        7 => {
+            plan.passes[0].resolve_to = Some(TargetRef::Surface);
+            Some((PlanErrorKind::ResolveMismatch, Some(0)))
+        }
+        8 if case.drawn > 0 => {
+            let dead = plan.transients[0].slot;
+            let mut pins = FramePins::default();
+            for decl in &plan.transients {
+                if decl.slot != dead {
+                    pins.insert(decl.slot);
+                }
+            }
+            if case.fx.pins.scene() {
+                pins.pin_scene();
+            }
+            case.fx.pins = pins;
+            Some((PlanErrorKind::DeadTarget, Some(0)))
+        }
+        8 if case.path != PlanPath::Direct => {
+            case.fx
+                .book
+                .drop_persistent(TargetOwner::Scene, &FramePins::EMPTY);
+            Some((PlanErrorKind::DeadTarget, Some(0)))
+        }
+        9 if case.path != PlanPath::Direct => {
+            // Sổ lệch: `R` bị thay dù khung đã pin nó (pool đúng thì hoãn, `Deferred`).
+            case.fx.put_scene(desc(SURFACE, 1, ATT.union(SAMPLED)));
+            Some((PlanErrorKind::CopyMismatch, Some(plan.passes.len() - 1)))
+        }
+        10 if case.drawn > 0 => {
+            let first = plan.transients[0];
+            assert_eq!(
+                plan.declare(first.desc, first.kind, first.slot),
+                Err(DeclareError::SlotShared),
+                "K12"
+            );
+            plan.transients.push(first);
+            let alias = TargetRef::Transient(TargetId(case.drawn as u16));
+            let mut pass = plan.passes[0].clone();
+            pass.target = alias;
+            pass.reads = vec![plan.passes[0].target];
+            plan.passes.insert(1, pass);
+            Some((PlanErrorKind::ReadWriteSame, Some(1)))
+        }
+        _ => None,
+    }
+}
+
+#[test]
+fn broken_scene_plans_are_rejected_with_the_right_rule() {
+    let mut applied = [0u32; 11];
+    for seed in 0..SEEDS {
+        let mut rng = Rng::new(seed ^ 0xB4EA4);
+        let mut case = scene_case(&mut rng);
+        if case.plan.validate(&case.env()).is_err() {
+            continue;
+        }
+        let first = rng.below(11) as usize;
+        let Some((which, expected)) = (0..11)
+            .map(|k| (first + k) % 11)
+            .find_map(|which| apply_break(&mut case, which).map(|e| (which, e)))
+        else {
+            continue;
+        };
+        applied[which] += 1;
+        let got = case.plan.validate(&case.env()).err();
+        assert_eq!(
+            got.map(|e| (e.kind, e.pass)),
+            Some(expected),
+            "seed {seed}: phép phá «{}»",
+            BREAKS[which]
+        );
+        assert_eq!(
+            case.plan.validate(&case.env()),
+            reference(&case.plan, &case.env()),
+            "seed {seed}"
+        );
+    }
+    println!("MODEL plan breaks seeds={SEEDS} applied={applied:?}");
+    for (name, count) in BREAKS.iter().zip(applied) {
+        assert!(count >= 20, "phép phá «{name}» chỉ áp {count} lần");
+    }
+}
+
+// ------------------------------------------------------------------------------- đo thời gian (a5)
+
+/// Đo dựng + `validate` kế hoạch (ngân sách ADR 0015 6.2: ≤ 0,05 ms p95), chỉ bản release:
+///
+/// `cargo test -p macon-engine --release --locked --lib plan_build_time -- --ignored --nocapture`
+///
+/// Hai khung: khung 1.000 hình không viewport (kế hoạch 1 pass: hình không vào kế hoạch, chúng là instance của
+/// lớp) và khung 15 viewport (16 pass, 15 target tạm). Ô pool cấp trước (không đo): `acquire` là việc của pool
+/// hôm nay, không của kế hoạch. 10.000 lần đo sau 1.000 lần khởi động, mỗi lần một mẫu.
+#[test]
+#[ignore = "đo thời gian; chạy bản release với --ignored"]
+fn plan_build_time() {
+    const WARMUP: usize = 1_000;
+    const ITERS: usize = 10_000;
+    const BUDGET_NS: u128 = 50_000;
+    if cfg!(debug_assertions) {
+        println!("SKIPPED: plan_build_time chỉ đo bản release");
+        return;
+    }
+    for (case, viewports) in [("frame_1000_shapes", 0u32), ("frame_15_viewports", 15)] {
+        let mut fx = Fx::new();
+        let descs: Vec<TargetDesc> = (0..viewports)
+            .map(|i| TargetDesc::viewport((12 + i, 12)))
+            .collect();
+        let slots: Vec<PoolSlot> = descs.iter().map(|d| fx.lend(*d)).collect();
+        let mut samples = Vec::with_capacity(ITERS);
+        let mut passes = 0;
+        for i in 0..WARMUP + ITERS {
+            let start = crate::time::Instant::now();
+            let mut plan = FramePlan::new();
+            let mut reads = Vec::new();
+            for (v, (desc, slot)) in descs.iter().zip(&slots).enumerate() {
+                reads.push(
+                    plan.viewport(*desc, *slot, LayerIndex(v as u32 + 1), BG)
+                        .expect("khai viewport"),
+                );
+            }
+            plan.root(PlanPath::Direct, LayerIndex(0), BG, reads, SURFACE);
+            let lifetimes = fx.check(&plan).expect("kế hoạch hợp lệ");
+            std::hint::black_box((&plan, &lifetimes));
+            let elapsed = start.elapsed().as_nanos();
+            passes = plan.passes().len();
+            if i >= WARMUP {
+                samples.push(elapsed);
+            }
+        }
+        samples.sort_unstable();
+        let at = |q: usize| samples[(samples.len() * q / 100).min(samples.len() - 1)];
+        let (p50, p95, max) = (at(50), at(95), samples[samples.len() - 1]);
+        println!(
+            "MEASURED rt1 plan_build case={case} viewports={viewports} passes={passes} iters={ITERS} \
+             p50_ns={p50} p95_ns={p95} max_ns={max}"
+        );
+        assert!(
+            p95 <= BUDGET_NS,
+            "{case}: p95 {p95} ns vượt ngân sách {BUDGET_NS} ns"
+        );
+    }
+}

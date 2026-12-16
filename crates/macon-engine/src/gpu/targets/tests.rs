@@ -1,0 +1,2155 @@
+//! Test của sổ pool target: mỗi dòng của bảng trạng thái 4.2 (WP-RT1) một test, bất biến P-1…P-11 trên ca cố
+//! định, và cài đặt `Quota` cho `CacheLink`.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+use super::book::*;
+use crate::gpu::plan::{Forbidden, PlanPhase, PlanStep};
+use crate::memory::{CacheDesc, CacheKind, CacheLink, MemoryLedger};
+use crate::time::Instant;
+
+/// Trạng thái của sổ hạn mức giả: cấp khi `!deny && held + bytes ≤ quota`.
+#[derive(Debug, Default)]
+struct QuotaState {
+    quota: u64,
+    held: u64,
+    deny: bool,
+    /// Lần `report` gần nhất: `(held, entries)`.
+    reported: Option<(u64, u64)>,
+}
+
+/// Sổ hạn mức giả, chia sẻ với test để đọc và đổi giữa các thao tác.
+#[derive(Debug, Clone, Default)]
+struct FakeQuota(Rc<RefCell<QuotaState>>);
+
+impl FakeQuota {
+    fn with_quota(quota: u64) -> Self {
+        let fake = Self::default();
+        fake.0.borrow_mut().quota = quota;
+        fake
+    }
+    fn held(&self) -> u64 {
+        self.0.borrow().held
+    }
+    fn set_quota(&self, quota: u64) {
+        self.0.borrow_mut().quota = quota;
+    }
+    fn set_deny(&self, deny: bool) {
+        self.0.borrow_mut().deny = deny;
+    }
+    fn reported(&self) -> Option<(u64, u64)> {
+        self.0.borrow().reported
+    }
+}
+
+impl Quota for FakeQuota {
+    fn quota(&self) -> u64 {
+        self.0.borrow().quota
+    }
+    fn try_reserve(&mut self, bytes: u64) -> bool {
+        let mut s = self.0.borrow_mut();
+        let ok = !s.deny && s.held.checked_add(bytes).is_some_and(|h| h <= s.quota);
+        if ok {
+            s.held += bytes;
+        }
+        ok
+    }
+    fn release(&mut self, bytes: u64) {
+        let mut s = self.0.borrow_mut();
+        s.held = s
+            .held
+            .checked_sub(bytes)
+            .expect("trả nhiều hơn đã đặt trước");
+    }
+    fn report(&mut self, held: u64, entries: u64) {
+        self.0.borrow_mut().reported = Some((held, entries));
+    }
+}
+
+const A: TargetDesc = TargetDesc::viewport((20, 20));
+const B: TargetDesc = TargetDesc::viewport((24, 20));
+const MS: u64 = 1_000_000;
+
+/// Đồng hồ giả: mốc gốc cố định, thời điểm = gốc + `ms`.
+struct Clock(Instant);
+
+impl Clock {
+    fn new() -> Self {
+        Self(Instant::now())
+    }
+    fn at(&self, ms: u64) -> Instant {
+        self.0 + Duration::from_nanos(ms * MS)
+    }
+}
+
+fn new_book(policy: IdlePolicy, quota: Option<&FakeQuota>) -> PoolBook<FakeQuota> {
+    let mut book = PoolBook::new(policy);
+    if let Some(quota) = quota {
+        book.attach(quota.clone());
+    }
+    book
+}
+
+/// `ensure_persistent` của `R` ngoài pin (mô tả biểu diễn được: luôn `Ready`).
+fn ensure(book: &mut PoolBook<FakeQuota>, desc: TargetDesc) -> Acquired {
+    let got = book.ensure_persistent(TargetOwner::Scene, desc, &FramePins::EMPTY);
+    assert!(
+        matches!(got, Ok(Ensured::Ready(_))),
+        "ensure_persistent: {got:?}"
+    );
+    match got {
+        Ok(Ensured::Ready(acquired)) => acquired,
+        _ => unreachable!(),
+    }
+}
+
+/// `end_frame` lúc `t`; trả kết quả và số lần nguồn thời gian bị gọi.
+fn end(book: &mut PoolBook<FakeQuota>, t: Instant, pins: FramePins) -> (FrameEnd, u32) {
+    let mut reads = 0;
+    let out = book.end_frame(
+        || {
+            reads += 1;
+            t
+        },
+        pins,
+    );
+    (out, reads)
+}
+
+/// `fit_to_quota` lúc `t`; trả số lần nguồn thời gian bị gọi.
+fn fit(book: &mut PoolBook<FakeQuota>, t: Instant, pins: &FramePins) -> u32 {
+    let mut reads = 0;
+    book.fit_to_quota(pins, || {
+        reads += 1;
+        t
+    });
+    reads
+}
+
+/// Một khung: cấp lần lượt `descs` (loại `Viewport`), rồi `end_frame` lúc `t`. Trả các ô đã cấp.
+fn frame(book: &mut PoolBook<FakeQuota>, t: Instant, descs: &[TargetDesc]) -> Vec<Acquired> {
+    book.begin_frame();
+    let mut pins = FramePins::default();
+    let got = descs
+        .iter()
+        .map(|d| {
+            book.acquire(*d, TargetKind::Viewport, &mut pins)
+                .expect("cấp ô")
+        })
+        .collect();
+    end(book, t, pins);
+    got
+}
+
+fn state(book: &PoolBook<FakeQuota>, slot: PoolSlot) -> Option<SlotState> {
+    book.slot(slot).map(|s| s.state)
+}
+
+fn idle(n: u32, since: Instant, reserved: bool) -> Option<SlotState> {
+    Some(SlotState::Idle {
+        idle: n,
+        since,
+        reserved,
+    })
+}
+
+// ------------------------------------------------------------------------------------------------ S0
+
+#[test]
+fn s0_acquire_creates_an_in_use_slot_and_pins_it() {
+    let mut book = new_book(IdlePolicy::ADR, None);
+    book.begin_frame();
+    let mut pins = FramePins::default();
+    let got = book
+        .acquire(A, TargetKind::Viewport, &mut pins)
+        .expect("cấp ô");
+    assert_eq!(
+        got,
+        Acquired {
+            slot: PoolSlot(0),
+            created: true
+        }
+    );
+    assert_eq!(
+        state(&book, got.slot),
+        Some(SlotState::InUse { reserved: false })
+    );
+    assert!(pins.contains(got.slot));
+    assert_eq!((book.created(), book.viewport_created()), (1, 1));
+    // Loại khác `Viewport`: `targets_created` tăng, `viewport_textures_created` không.
+    book.acquire(B, TargetKind::Scene, &mut pins)
+        .expect("cấp ô");
+    assert_eq!((book.created(), book.viewport_created()), (2, 1));
+    assert_eq!(book.transient_count(TargetKind::Viewport), 1);
+    assert_eq!(book.transient_count(TargetKind::Scene), 1);
+}
+
+#[test]
+fn s0_end_frame_does_not_read_the_clock() {
+    let clock = Clock::new();
+    let mut book = new_book(IdlePolicy::ADR, Some(&FakeQuota::with_quota(1 << 20)));
+    book.begin_frame();
+    assert_eq!(end(&mut book, clock.at(0), FramePins::default()).1, 0);
+    // Chỉ có ô bền (`R`): vẫn không có ô tạm.
+    ensure(&mut book, TargetDesc::scene((32, 32)));
+    book.begin_frame();
+    assert_eq!(end(&mut book, clock.at(5), FramePins::default()).1, 0);
+    assert_eq!(book.slot_count(), 1);
+}
+
+#[test]
+fn s0_fit_to_quota_does_not_read_the_clock() {
+    let quota = FakeQuota::with_quota(1 << 20);
+    let mut book = new_book(IdlePolicy::ADR, Some(&quota));
+    assert_eq!(fit(&mut book, Clock::new().at(0), &FramePins::EMPTY), 0);
+    assert_eq!(quota.reported(), Some((0, 0)));
+}
+
+#[test]
+fn s0_ensure_persistent_creates_a_slot() {
+    let mut book = new_book(IdlePolicy::ADR, None);
+    let desc = TargetDesc::scene((32, 16));
+    let got = ensure(&mut book, desc);
+    assert!(got.created);
+    assert_eq!(
+        state(&book, got.slot),
+        Some(SlotState::Persistent(TargetOwner::Scene))
+    );
+    assert_eq!(book.slot(got.slot).map(|s| s.kind), Some(TargetKind::Scene));
+    assert_eq!(book.persistent(TargetOwner::Scene), Some(got.slot));
+    assert_eq!((book.created(), book.viewport_created()), (1, 0));
+    assert_eq!(book.bytes_of(TargetOwner::Scene), 32 * 16 * 4);
+    assert_eq!(book.bytes_transient(), 0);
+}
+
+#[test]
+fn s0_other_events_change_nothing() {
+    let mut book = new_book(IdlePolicy::ADR, None);
+    book.release_idle(&FramePins::EMPTY);
+    assert_eq!(
+        book.drop_persistent(TargetOwner::Scene, &FramePins::EMPTY),
+        DropOutcome::Absent
+    );
+    book.attach(FakeQuota::with_quota(0));
+    assert_eq!((book.slot_count(), book.created(), book.bytes()), (0, 0, 0));
+}
+
+// ------------------------------------------------------------------------------------------------ S1
+
+#[test]
+fn s1_is_not_a_candidate() {
+    let mut book = new_book(IdlePolicy::ADR, None);
+    book.begin_frame();
+    let mut pins = FramePins::default();
+    let a = book
+        .acquire(A, TargetKind::Viewport, &mut pins)
+        .expect("cấp ô");
+    let b = book
+        .acquire(A, TargetKind::Viewport, &mut pins)
+        .expect("cấp ô");
+    assert_ne!(a.slot, b.slot);
+    assert!(b.created);
+}
+
+#[test]
+fn s1_end_frame_reserves_or_drops() {
+    let clock = Clock::new();
+    // Cấp được: `Idle { 0, since: t, reserved: true }`.
+    let quota = FakeQuota::with_quota(1 << 20);
+    let mut book = new_book(IdlePolicy::ADR, Some(&quota));
+    let got = frame(&mut book, clock.at(7), &[A]);
+    assert_eq!(state(&book, got[0].slot), idle(0, clock.at(7), true));
+    assert_eq!(quota.held(), A.bytes());
+    assert_eq!(quota.reported(), Some((A.bytes(), 1)));
+    // Bị từ chối: thả.
+    let quota = FakeQuota::with_quota(1 << 20);
+    quota.set_deny(true);
+    let mut book = new_book(IdlePolicy::ADR, Some(&quota));
+    frame(&mut book, clock.at(7), &[A]);
+    assert_eq!((book.slot_count(), quota.held()), (0, 0));
+    // Không gắn sổ: giữ, `reserved = false`.
+    let mut book = new_book(IdlePolicy::ADR, None);
+    let got = frame(&mut book, clock.at(7), &[A]);
+    assert_eq!(state(&book, got[0].slot), idle(0, clock.at(7), false));
+    assert_eq!(book.held(), 0);
+}
+
+#[test]
+fn s1_survives_eviction_mid_frame() {
+    let clock = Clock::new();
+    let quota = FakeQuota::with_quota(1 << 20);
+    let mut book = new_book(IdlePolicy::ADR, Some(&quota));
+    book.begin_frame();
+    let mut pins = FramePins::default();
+    let got = book
+        .acquire(A, TargetKind::Viewport, &mut pins)
+        .expect("cấp ô");
+    book.release_idle(&pins);
+    quota.set_quota(0);
+    assert_eq!(fit(&mut book, clock.at(1), &pins), 0);
+    assert_eq!(
+        state(&book, got.slot),
+        Some(SlotState::InUse { reserved: false })
+    );
+}
+
+#[test]
+fn s1_s2_ignore_persistent_events() {
+    let mut book = new_book(IdlePolicy::ADR, None);
+    book.begin_frame();
+    let mut pins = FramePins::default();
+    let got = book
+        .acquire(A, TargetKind::Viewport, &mut pins)
+        .expect("cấp ô");
+    ensure(&mut book, TargetDesc::scene(A.size));
+    book.drop_persistent(TargetOwner::Scene, &pins);
+    assert_eq!(
+        state(&book, got.slot),
+        Some(SlotState::InUse { reserved: false })
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "attach chỉ gọi ngoài khung")]
+fn s1_attach_in_frame_is_a_programming_error() {
+    let mut book = new_book(IdlePolicy::ADR, None);
+    book.begin_frame();
+    book.attach(FakeQuota::default());
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "acquire chỉ gọi trong khung")]
+fn acquire_outside_a_frame_is_a_programming_error() {
+    let mut book = new_book(IdlePolicy::ADR, None);
+    book.acquire(A, TargetKind::Viewport, &mut FramePins::default())
+        .expect("cấp ô");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "end_frame không có begin_frame")]
+fn end_frame_twice_is_a_programming_error() {
+    let mut book = new_book(IdlePolicy::ADR, None);
+    book.begin_frame();
+    book.end_frame(Instant::now, FramePins::default());
+    book.end_frame(Instant::now, FramePins::default());
+}
+
+// ------------------------------------------------------------------------------------------------ S2
+
+/// Sổ có ô A `Idle{reserved}` từ khung trước, và khung mới đã cấp lại A (S2).
+fn s2_fixture(clock: &Clock, quota: &FakeQuota) -> (PoolBook<FakeQuota>, FramePins, PoolSlot) {
+    let mut book = new_book(IdlePolicy::ADR, Some(quota));
+    frame(&mut book, clock.at(0), &[A]);
+    book.begin_frame();
+    let mut pins = FramePins::default();
+    let got = book
+        .acquire(A, TargetKind::Viewport, &mut pins)
+        .expect("cấp ô");
+    assert!(!got.created);
+    (book, pins, got.slot)
+}
+
+#[test]
+fn s2_is_not_a_candidate() {
+    let clock = Clock::new();
+    let quota = FakeQuota::with_quota(1 << 20);
+    let (mut book, mut pins, slot) = s2_fixture(&clock, &quota);
+    assert_eq!(
+        state(&book, slot),
+        Some(SlotState::InUse { reserved: true })
+    );
+    let again = book
+        .acquire(A, TargetKind::Viewport, &mut pins)
+        .expect("cấp ô");
+    assert!(again.created);
+}
+
+#[test]
+fn s2_end_frame_measures_debt_then_settles() {
+    let clock = Clock::new();
+    let quota = FakeQuota::with_quota(1 << 20);
+    let (mut book, mut pins, slot) = s2_fixture(&clock, &quota);
+    // Thêm ô B rảnh (không dùng khung này): phần vượt hạn mức trả được bằng B trước.
+    book.acquire(B, TargetKind::Viewport, &mut pins)
+        .expect("cấp ô");
+    let (out, _) = end(&mut book, clock.at(16), pins);
+    assert_eq!(out.debt, 0);
+    assert_eq!(quota.held(), A.bytes() + B.bytes());
+    // Khung kế: cấp lại A (S2), hạn mức giảm giữa khung xuống dưới byte của A.
+    book.begin_frame();
+    let mut pins = FramePins::default();
+    let a = book
+        .acquire(A, TargetKind::Viewport, &mut pins)
+        .expect("cấp ô");
+    assert_eq!(a.slot, slot);
+    quota.set_quota(A.bytes() / 2);
+    let (out, reads) = end(&mut book, clock.at(32), pins);
+    // Vượt A + B − A/2; trả được B (rảnh) nên nợ là phần nằm ở A (bị pin): A − A/2.
+    assert_eq!(out.debt, A.bytes() - A.bytes() / 2);
+    assert_eq!(reads, 1);
+    // Đã trả ở bước 3: không còn gì vượt hạn mức (D-1).
+    assert!(quota.held() <= A.bytes() / 2);
+    assert_eq!(book.slot_count(), 0);
+}
+
+#[test]
+fn s2_survives_release_idle() {
+    let clock = Clock::new();
+    let quota = FakeQuota::with_quota(1 << 20);
+    let (mut book, pins, slot) = s2_fixture(&clock, &quota);
+    book.release_idle(&pins);
+    quota.set_quota(0);
+    fit(&mut book, clock.at(1), &pins);
+    assert_eq!(
+        state(&book, slot),
+        Some(SlotState::InUse { reserved: true })
+    );
+    assert_eq!(quota.held(), A.bytes());
+}
+
+// ------------------------------------------------------------------------------------------------ S3
+
+#[test]
+fn acquire_matches_the_full_key() {
+    let clock = Clock::new();
+    let mut book = new_book(IdlePolicy::ADR, None);
+    frame(&mut book, clock.at(0), &[A]);
+    // Cùng cỡ, khác usage hoặc số mẫu: không dùng lại.
+    let other_usage = TargetDesc {
+        usage: A.usage.union(TargetUsage::COPY_SRC),
+        ..A
+    };
+    let other_samples = TargetDesc { samples: 4, ..A };
+    let got = frame(&mut book, clock.at(16), &[other_usage, other_samples, A]);
+    assert_eq!(
+        got.iter().map(|g| g.created).collect::<Vec<_>>(),
+        [true, true, false]
+    );
+    assert_eq!(book.created(), 3);
+}
+
+#[test]
+fn acquire_prefers_the_least_idle_then_the_lowest_slot() {
+    let clock = Clock::new();
+    let mut book = new_book(IdlePolicy::ADR, None);
+    // Khung 0: ba ô A (0, 1, 2). Khung 1: dùng lại ô 0 và ô 1 ⇒ ô 2 có idle 1, ô 0 và 1 có idle 0.
+    frame(&mut book, clock.at(0), &[A, A, A]);
+    let got = frame(&mut book, clock.at(16), &[A, A]);
+    assert_eq!((got[0].slot, got[1].slot), (PoolSlot(0), PoolSlot(1)));
+    assert_eq!(state(&book, PoolSlot(2)), idle(1, clock.at(0), false));
+    // Khung 2: idle nhỏ nhất trước (ô 0, 1), rồi ô 2.
+    let got = frame(&mut book, clock.at(32), &[A, A, A]);
+    let slots: Vec<_> = got.iter().map(|g| g.slot).collect();
+    assert_eq!(slots, [PoolSlot(0), PoolSlot(1), PoolSlot(2)]);
+    // Ô cùng khoá có `idle` không giảm theo chỉ số (ô mới chỉ tạo khi mọi ô cùng khoá đang dùng), nên khoá
+    // `idle` chọn cùng ô với khoá chỉ số; nó giữ thứ tự tất định cho mô hình (4.4).
+}
+
+#[test]
+fn s3_acquire_with_another_key_leaves_it_alone() {
+    let clock = Clock::new();
+    let mut book = new_book(IdlePolicy::ADR, None);
+    frame(&mut book, clock.at(0), &[A]);
+    book.begin_frame();
+    let mut pins = FramePins::default();
+    book.acquire(B, TargetKind::Viewport, &mut pins)
+        .expect("cấp ô");
+    assert_eq!(state(&book, PoolSlot(0)), idle(0, clock.at(0), false));
+}
+
+#[test]
+fn s3_unused_slot_ages_keeps_since_and_drops_after_n_idle() {
+    let clock = Clock::new();
+    let quota = FakeQuota::with_quota(1 << 20);
+    let mut book = new_book(IdlePolicy::ADR, Some(&quota));
+    frame(&mut book, clock.at(0), &[A]);
+    for (n, t) in [(1, 16), (2, 32)] {
+        frame(&mut book, clock.at(t), &[]);
+        assert_eq!(state(&book, PoolSlot(0)), idle(n, clock.at(0), true));
+    }
+    frame(&mut book, clock.at(48), &[]);
+    assert_eq!((book.slot_count(), quota.held()), (0, 0));
+}
+
+#[test]
+fn idle_entries_expire_after_t_idle() {
+    let clock = Clock::new();
+    let mut book = new_book(IdlePolicy::ADR, None);
+    frame(&mut book, clock.at(0), &[A]);
+    // Tuổi 999 ms < T_IDLE: giữ. Tuổi đúng T_IDLE: thả (≥).
+    frame(&mut book, clock.at(999), &[]);
+    assert_eq!(book.slot_count(), 1);
+    frame(&mut book, clock.at(1000), &[]);
+    assert_eq!(book.slot_count(), 0);
+}
+
+#[test]
+fn s3_fit_to_quota_drops_expired_slots_without_aging_the_rest() {
+    let clock = Clock::new();
+    let quota = FakeQuota::with_quota(1 << 20);
+    let mut book = new_book(IdlePolicy::ADR, Some(&quota));
+    frame(&mut book, clock.at(0), &[A]);
+    frame(&mut book, clock.at(600), &[B]);
+    // Lúc 1,2 s: A tuổi 1,2 s (thả), B tuổi 0,6 s (giữ, idle không đổi).
+    assert_eq!(fit(&mut book, clock.at(1200), &FramePins::EMPTY), 1);
+    assert_eq!(book.slot(PoolSlot(0)), None);
+    assert_eq!(state(&book, PoolSlot(1)), idle(0, clock.at(600), true));
+    assert_eq!(quota.held(), B.bytes());
+    assert_eq!(quota.reported(), Some((B.bytes(), 1)));
+}
+
+#[test]
+fn s3_trim_drops_most_idle_then_highest_slot() {
+    let clock = Clock::new();
+    let quota = FakeQuota::with_quota(1 << 20);
+    let mut book = new_book(IdlePolicy::ADR, Some(&quota));
+    let c = TargetDesc::viewport((16, 20));
+    let d = TargetDesc::viewport((12, 20));
+    // Ô 0 = A (idle 2), ô 1 = B và ô 2 = C (idle 1, cùng since), ô 3 = D (idle 0).
+    frame(&mut book, clock.at(0), &[A]);
+    frame(&mut book, clock.at(16), &[B, c]);
+    frame(&mut book, clock.at(32), &[d]);
+    let order = |book: &PoolBook<FakeQuota>| {
+        (0..4)
+            .map(|i| book.slot(PoolSlot(i)).is_some())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(order(&book), [true, true, true, true]);
+    let total = A.bytes() + B.bytes() + c.bytes() + d.bytes();
+    // Thiếu 1 byte: thả A (idle lớn nhất).
+    quota.set_quota(total - 1);
+    fit(&mut book, clock.at(40), &FramePins::EMPTY);
+    assert_eq!(order(&book), [false, true, true, true]);
+    // Thiếu thêm: B và C cùng idle, cùng since ⇒ chỉ số lớn (C) trước.
+    quota.set_quota(total - A.bytes() - 1);
+    fit(&mut book, clock.at(40), &FramePins::EMPTY);
+    assert_eq!(order(&book), [false, true, false, true]);
+    // Hai ô cùng idle luôn chuyển rảnh ở cùng một `end_frame`, nên cùng `since`: khoá `since` của thứ tự cắt
+    // (3.2 bước 3) không bao giờ phân định một mình; nó chỉ để thứ tự tất định.
+}
+
+#[test]
+fn s3_release_idle_drops_it() {
+    let clock = Clock::new();
+    let quota = FakeQuota::with_quota(1 << 20);
+    let mut book = new_book(IdlePolicy::ADR, Some(&quota));
+    frame(&mut book, clock.at(0), &[A]);
+    book.release_idle(&FramePins::EMPTY);
+    assert_eq!((book.slot_count(), quota.held()), (1, 0));
+    assert_eq!(book.slot(PoolSlot(0)), None);
+}
+
+#[test]
+fn s3_s4_attach_drops_them() {
+    let clock = Clock::new();
+    let old = FakeQuota::with_quota(1 << 20);
+    let mut book = new_book(IdlePolicy::ADR, Some(&old));
+    frame(&mut book, clock.at(0), &[A]);
+    ensure(&mut book, TargetDesc::scene((8, 8)));
+    let new = FakeQuota::with_quota(1 << 20);
+    book.attach(new.clone());
+    assert_eq!(old.held(), 0);
+    assert_eq!(book.bytes(), 0);
+    assert_eq!(book.persistent(TargetOwner::Scene), None);
+    assert_eq!(new.reported(), Some((0, 0)));
+}
+
+#[test]
+fn s3_ignores_persistent_events() {
+    let clock = Clock::new();
+    let mut book = new_book(IdlePolicy::ADR, None);
+    frame(&mut book, clock.at(0), &[A]);
+    ensure(&mut book, A);
+    book.drop_persistent(TargetOwner::Scene, &FramePins::EMPTY);
+    assert_eq!(state(&book, PoolSlot(0)), idle(0, clock.at(0), false));
+}
+
+#[test]
+fn s3_stalled_or_backward_clock_still_drops_by_n_idle() {
+    let clock = Clock::new();
+    let mut book = new_book(IdlePolicy::ADR, None);
+    frame(&mut book, clock.at(5000), &[A]);
+    // Đứng (`t = since`) rồi lùi (`t < since`, lùi quá `T_IDLE`): tuổi 0, nhưng idle vẫn tăng.
+    frame(&mut book, clock.at(5000), &[]);
+    assert_eq!(state(&book, PoolSlot(0)), idle(1, clock.at(5000), false));
+    frame(&mut book, clock.at(100), &[]);
+    assert_eq!(state(&book, PoolSlot(0)), idle(2, clock.at(5000), false));
+    frame(&mut book, clock.at(0), &[]);
+    assert_eq!(book.slot_count(), 0);
+}
+
+// ------------------------------------------------------------------------------------------------ S4
+
+#[test]
+fn persistent_is_never_lent() {
+    let mut book = new_book(IdlePolicy::ADR, None);
+    let scene = ensure(&mut book, A);
+    book.begin_frame();
+    let mut pins = FramePins::default();
+    let got = book
+        .acquire(A, TargetKind::Viewport, &mut pins)
+        .expect("cấp ô");
+    assert!(got.created);
+    assert_ne!(got.slot, scene.slot);
+    assert_eq!(
+        state(&book, scene.slot),
+        Some(SlotState::Persistent(TargetOwner::Scene))
+    );
+}
+
+#[test]
+fn s4_is_untouched_by_pool_events() {
+    let clock = Clock::new();
+    let quota = FakeQuota::with_quota(0);
+    let mut book = new_book(IdlePolicy::ADR, Some(&quota));
+    let scene = ensure(&mut book, TargetDesc::scene((8, 8)));
+    for t in [0, 2000, 4000] {
+        frame(&mut book, clock.at(t), &[]);
+    }
+    assert_eq!(fit(&mut book, clock.at(9000), &FramePins::EMPTY), 0);
+    book.release_idle(&FramePins::EMPTY);
+    assert_eq!(book.persistent(TargetOwner::Scene), Some(scene.slot));
+    assert_eq!(book.held(), 0);
+    assert!(!book.over_quota());
+}
+
+#[test]
+fn s4_ensure_with_the_same_desc_reuses() {
+    let mut book = new_book(IdlePolicy::ADR, None);
+    let a = ensure(&mut book, A);
+    let b = ensure(&mut book, A);
+    assert_eq!(
+        b,
+        Acquired {
+            slot: a.slot,
+            created: false
+        }
+    );
+    assert_eq!(book.created(), 1);
+}
+
+#[test]
+fn s4_ensure_with_another_desc_replaces() {
+    let mut book = new_book(IdlePolicy::ADR, None);
+    ensure(&mut book, A);
+    let b = ensure(&mut book, B);
+    assert!(b.created);
+    assert_eq!(book.created(), 2);
+    assert_eq!(book.bytes(), B.bytes());
+    assert_eq!(book.slot(b.slot).map(|s| s.desc), Some(B));
+}
+
+#[test]
+fn s4_drop_persistent_is_deferred_while_pinned() {
+    let mut book = new_book(IdlePolicy::ADR, None);
+    ensure(&mut book, A);
+    let mut pins = FramePins::default();
+    pins.pin_scene();
+    assert_eq!(
+        book.drop_persistent(TargetOwner::Scene, &pins),
+        DropOutcome::Deferred
+    );
+    assert_eq!(book.bytes(), A.bytes());
+    assert_eq!(
+        book.drop_persistent(TargetOwner::Scene, &FramePins::EMPTY),
+        DropOutcome::Dropped
+    );
+    assert_eq!(book.bytes(), 0);
+}
+
+/// Ca Codex r1: tạo `R` → pin → `ensure_persistent` với mô tả khác. Pin giữ ô vật lý của `R` không đổi trong
+/// cả khung (bảng 4.2, S4): thay bị hoãn (`Deferred`), ô cũ giữ mô tả cũ; sau `end_frame` (pin nhả) lần gọi kế
+/// thay ô.
+#[test]
+fn s4_pinned_scene_keeps_its_slot_when_the_desc_changes() {
+    let clock = Clock::new();
+    let mut book = new_book(IdlePolicy::ADR, None);
+    book.begin_frame();
+    let first = ensure(&mut book, A);
+    let mut pins = FramePins::default();
+    pins.pin_scene();
+    assert_eq!(
+        book.ensure_persistent(TargetOwner::Scene, B, &pins),
+        Ok(Ensured::Deferred { kept: first.slot })
+    );
+    assert_eq!(book.persistent(TargetOwner::Scene), Some(first.slot));
+    assert_eq!(book.persistent_desc(TargetOwner::Scene), Some(A));
+    assert_eq!((book.created(), book.bytes()), (1, A.bytes()));
+    // Cùng mô tả khi đang pin: dùng lại.
+    assert_eq!(
+        book.ensure_persistent(TargetOwner::Scene, A, &pins),
+        Ok(Ensured::Ready(Acquired {
+            slot: first.slot,
+            created: false,
+        }))
+    );
+    end(&mut book, clock.at(0), pins);
+    let replaced = ensure(&mut book, B);
+    assert!(replaced.created);
+    assert_eq!(book.persistent_desc(TargetOwner::Scene), Some(B));
+    assert_eq!((book.created(), book.bytes()), (2, B.bytes()));
+    // Không có `R` mà pin đã bật: tạo (không có ô cũ để giữ).
+    let mut book = new_book(IdlePolicy::ADR, None);
+    book.begin_frame();
+    let mut pins = FramePins::default();
+    pins.pin_scene();
+    assert!(matches!(
+        book.ensure_persistent(TargetOwner::Scene, A, &pins),
+        Ok(Ensured::Ready(Acquired { created: true, .. }))
+    ));
+}
+
+/// Ca Codex r1: mô tả có `w·h·bpp·samples` tràn `u64`. `acquire` và `ensure_persistent` từ chối trước khi ghi
+/// vào sổ (`TooLarge`): không ô, không pin, không đếm tạo.
+#[test]
+fn unrepresentable_descs_are_refused() {
+    let huge = TargetDesc::viewport((u32::MAX, u32::MAX));
+    let quota = FakeQuota::with_quota(u64::MAX);
+    let mut book = new_book(IdlePolicy::ADR, Some(&quota));
+    book.begin_frame();
+    let mut pins = FramePins::default();
+    for _ in 0..2 {
+        assert_eq!(
+            book.acquire(huge, TargetKind::Viewport, &mut pins),
+            Err(TooLarge)
+        );
+    }
+    assert_eq!(pins, FramePins::default());
+    assert_eq!(
+        book.ensure_persistent(TargetOwner::Scene, huge, &pins),
+        Err(TooLarge)
+    );
+    // `R` có sẵn: mô tả tràn không thay nó.
+    let scene = ensure(&mut book, A);
+    assert_eq!(
+        book.ensure_persistent(TargetOwner::Scene, huge, &FramePins::EMPTY),
+        Err(TooLarge)
+    );
+    assert_eq!(book.persistent(TargetOwner::Scene), Some(scene.slot));
+    assert_eq!(book.persistent_desc(TargetOwner::Scene), Some(A));
+    assert_eq!(
+        (book.slot_count(), book.created(), book.viewport_created()),
+        (1, 1, 0)
+    );
+    assert_eq!(book.bytes(), A.bytes());
+}
+
+/// Biên của `checked_bytes`: `2^31 × (2^31 − 1) × 4` vừa `u64`, `2^31 × 2^31 × 4 = 2^64` tràn; số mẫu nhân vào.
+#[test]
+fn checked_bytes_stops_at_u64() {
+    let fits = TargetDesc::viewport((1 << 31, (1 << 31) - 1));
+    assert_eq!(fits.checked_bytes(), Some((1u64 << 33) * ((1 << 31) - 1)));
+    assert_eq!(fits.bytes(), (1u64 << 33) * ((1 << 31) - 1));
+    let over = TargetDesc::viewport((1 << 31, 1 << 31));
+    assert_eq!(over.checked_bytes(), None);
+    assert_eq!(over.bytes(), u64::MAX);
+    let samples = TargetDesc {
+        samples: 2,
+        ..TargetDesc::viewport((1 << 31, 1 << 30))
+    };
+    assert_eq!(samples.checked_bytes(), None);
+    // Vừa `u64`: được cấp.
+    let mut book = new_book(IdlePolicy::ADR, None);
+    book.begin_frame();
+    let mut pins = FramePins::default();
+    assert!(book.acquire(fits, TargetKind::Viewport, &mut pins).is_ok());
+    assert_eq!(book.bytes(), fits.bytes());
+}
+
+/// Ca Codex r1: hai ô hợp lệ, mỗi ô `2^63` byte, cùng khung: tổng của sổ cộng bão hoà (không panic, không cuộn).
+#[test]
+fn byte_sums_of_two_large_slots_saturate() {
+    let big = TargetDesc::viewport((1 << 31, 1 << 30));
+    assert_eq!(big.checked_bytes(), Some(1 << 63));
+    let mut book = new_book(IdlePolicy::ADR, None);
+    book.begin_frame();
+    let mut pins = FramePins::default();
+    let a = book
+        .acquire(big, TargetKind::Viewport, &mut pins)
+        .expect("cấp ô");
+    let b = book
+        .acquire(big, TargetKind::Viewport, &mut pins)
+        .expect("cấp ô");
+    assert_ne!(a.slot, b.slot);
+    assert_eq!(book.bytes(), u64::MAX);
+    assert_eq!(book.bytes_transient(), u64::MAX);
+    assert_eq!(book.held(), 0);
+    // Thêm `R` cùng cỡ: `bytes_of` là một ô, tổng vẫn bão hoà.
+    let scene = TargetDesc::scene((1 << 31, 1 << 30));
+    assert!(matches!(
+        book.ensure_persistent(TargetOwner::Scene, scene, &pins),
+        Ok(Ensured::Ready(_))
+    ));
+    assert_eq!(book.bytes_of(TargetOwner::Scene), 1 << 63);
+    assert_eq!(book.bytes(), u64::MAX);
+    // Với sổ hạn mức: ô thứ hai không đặt trước được (sổ cũng là `u64`) nên bị thả cuối khung.
+    let quota = FakeQuota::with_quota(u64::MAX);
+    let mut book = new_book(IdlePolicy::ADR, Some(&quota));
+    frame(&mut book, Clock::new().at(0), &[big, big]);
+    assert_eq!(
+        (quota.held(), book.held(), book.bytes()),
+        (1 << 63, 1 << 63, 1 << 63)
+    );
+}
+
+#[test]
+fn release_idle_never_frees_pinned_slots() {
+    let clock = Clock::new();
+    let quota = FakeQuota::with_quota(1 << 20);
+    let mut book = new_book(IdlePolicy::ADR, Some(&quota));
+    frame(&mut book, clock.at(0), &[A, B]);
+    book.begin_frame();
+    let mut pins = FramePins::default();
+    let a = book
+        .acquire(A, TargetKind::Viewport, &mut pins)
+        .expect("cấp ô");
+    let c = book
+        .acquire(
+            TargetDesc::viewport((4, 4)),
+            TargetKind::Viewport,
+            &mut pins,
+        )
+        .expect("cấp ô");
+    book.release_idle(&pins);
+    // A (S2) và ô mới (S1) bị pin: giữ. B rảnh: thả.
+    assert_eq!(
+        state(&book, a.slot),
+        Some(SlotState::InUse { reserved: true })
+    );
+    assert_eq!(
+        state(&book, c.slot),
+        Some(SlotState::InUse { reserved: false })
+    );
+    assert_eq!(book.slot(PoolSlot(1)), None);
+    assert_eq!(quota.held(), A.bytes());
+}
+
+// ------------------------------------------------------------------------------------------- khác
+
+#[test]
+fn target_bytes_follow_size_format_and_samples() {
+    assert_eq!(TargetDesc::viewport((3, 5)).bytes(), 60);
+    assert_eq!(TargetDesc { samples: 4, ..A }.bytes(), 20 * 20 * 4 * 4);
+    let huge = TargetDesc {
+        size: (u32::MAX, u32::MAX),
+        samples: u32::MAX,
+        ..A
+    };
+    assert_eq!(huge.bytes(), u64::MAX);
+    assert!(
+        TargetDesc::scene((1, 1))
+            .usage
+            .contains(TargetUsage::COPY_SRC)
+    );
+    assert!(!A.usage.contains(TargetUsage::COPY_SRC));
+    assert!(A.usage.contains(TargetUsage::NONE));
+}
+
+#[test]
+fn target_usage_flags_are_distinct_bits() {
+    let flags = [
+        TargetUsage::ATTACHMENT,
+        TargetUsage::SAMPLED,
+        TargetUsage::COPY_SRC,
+        TargetUsage::COPY_DST,
+    ];
+    for (i, a) in flags.iter().enumerate() {
+        for (j, b) in flags.iter().enumerate() {
+            assert_eq!(a.contains(*b), i == j, "cờ {i} chứa cờ {j}");
+        }
+    }
+    let all = flags.iter().fold(TargetUsage::NONE, |u, f| u.union(*f));
+    assert!(flags.iter().all(|f| all.contains(*f)));
+    assert!(!TargetUsage::NONE.contains(TargetUsage::COPY_DST));
+}
+
+#[test]
+fn slot_lifetime_follows_its_state() {
+    let mut book = new_book(IdlePolicy::ADR, None);
+    let scene = ensure(&mut book, A);
+    book.begin_frame();
+    let mut pins = FramePins::default();
+    let lent = book
+        .acquire(A, TargetKind::Viewport, &mut pins)
+        .expect("cấp ô");
+    let lifetime = |slot| book.slot(slot).map(Slot::lifetime);
+    assert_eq!(lifetime(lent.slot), Some(TargetLifetime::Transient));
+    assert_eq!(
+        lifetime(scene.slot),
+        Some(TargetLifetime::Persistent(TargetOwner::Scene))
+    );
+    assert_eq!(book.lent(lent.slot), Some(A));
+    assert_eq!(book.lent(scene.slot), None);
+    assert_eq!(book.persistent_desc(TargetOwner::Scene), Some(A));
+}
+
+#[test]
+fn pinned_over_quota_adds_the_scene_part_only_when_pinned() {
+    assert_eq!(pinned_over_quota(5, true, 100, 60), 45);
+    assert_eq!(pinned_over_quota(5, false, 100, 60), 5);
+    assert_eq!(pinned_over_quota(0, true, 50, 60), 0);
+}
+
+#[test]
+fn legacy_and_adr_policies_match_the_plan() {
+    assert_eq!((N_IDLE, T_IDLE), (2, Duration::from_secs(1)));
+    assert_eq!(
+        IdlePolicy::ADR,
+        IdlePolicy {
+            n_idle: 2,
+            t_idle: T_IDLE
+        }
+    );
+    assert_eq!(IdlePolicy::LEGACY.n_idle, 0);
+    assert_eq!(IdlePolicy::LEGACY.t_idle, Duration::MAX);
+}
+
+#[test]
+fn cache_link_quota_tracks_the_book() {
+    let ledger = MemoryLedger::new();
+    let link = CacheLink::register(
+        &ledger,
+        CacheDesc::new("macon.viewport_pool", CacheKind::GpuLayer),
+    )
+    .expect("đăng ký");
+    let mut book: PoolBook<CacheLink> = PoolBook::new(IdlePolicy::ADR);
+    book.attach(link);
+    let quota = ledger
+        .memory_stats()
+        .cache("macon.viewport_pool", 0)
+        .map(|c| c.quota)
+        .expect("cache");
+    assert!(
+        quota >= A.bytes(),
+        "hạn mức mặc định {quota} < {}",
+        A.bytes()
+    );
+    let t = Instant::now();
+    book.begin_frame();
+    let mut pins = FramePins::default();
+    book.acquire(A, TargetKind::Viewport, &mut pins)
+        .expect("cấp ô");
+    book.end_frame(|| t, pins);
+    let stats = ledger.memory_stats();
+    let cache = stats.cache("macon.viewport_pool", 0).expect("cache");
+    assert_eq!((cache.held, cache.entries), (A.bytes(), 1));
+    assert_eq!(book.held(), A.bytes());
+    book.release_idle(&FramePins::EMPTY);
+    assert_eq!(
+        ledger
+            .memory_stats()
+            .cache("macon.viewport_pool", 0)
+            .map(|c| c.held),
+        Some(0)
+    );
+}
+
+// ------------------------------------------------------------------------- mô hình tham chiếu (4.4)
+
+/// Số kịch bản của mỗi mô hình (≥ 2.000) và số thao tác mỗi kịch bản.
+const SEEDS: u64 = 2_000;
+const STEPS: usize = 200;
+
+/// xorshift64* (seed cố định; không thêm dependency).
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15).max(1))
+    }
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n.max(1)
+    }
+    fn chance(&mut self, percent: u64) -> bool {
+        self.below(100) < percent
+    }
+    fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+        items[self.below(items.len() as u64) as usize]
+    }
+}
+
+/// Trạng thái ô của mô hình, viết lại độc lập theo bảng 4.2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MState {
+    InUse {
+        reserved: bool,
+    },
+    Idle {
+        idle: u32,
+        since: Instant,
+        reserved: bool,
+    },
+    Persistent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MSlot {
+    desc: TargetDesc,
+    kind: TargetKind,
+    state: MState,
+}
+
+impl MSlot {
+    fn reserved(&self) -> bool {
+        matches!(
+            self.state,
+            MState::InUse { reserved: true } | MState::Idle { reserved: true, .. }
+        )
+    }
+}
+
+/// Sổ hạn mức của mô hình (`QuotaBook {quota, held}` của 4.4, cộng cờ từ chối).
+#[derive(Debug, Clone, Copy)]
+struct MQuota {
+    quota: u64,
+    held: u64,
+    deny: bool,
+}
+
+/// Mô hình pool: một `Vec` bản ghi, không tối ưu. `since` ghi bằng `t` mô hình tự giữ ở lần chuyển rảnh.
+struct Model {
+    slots: Vec<Option<MSlot>>,
+    policy: IdlePolicy,
+    memory: Option<MQuota>,
+    created: u64,
+    viewport_created: u64,
+    in_frame: bool,
+    /// Ô cấp trong khung đang mở (pin của khung).
+    pinned: Vec<usize>,
+    scene_pinned: bool,
+}
+
+impl Model {
+    fn new(policy: IdlePolicy) -> Self {
+        Self {
+            slots: Vec::new(),
+            policy,
+            memory: None,
+            created: 0,
+            viewport_created: 0,
+            in_frame: false,
+            pinned: Vec::new(),
+            scene_pinned: false,
+        }
+    }
+
+    fn reserved_sum(&self) -> u64 {
+        self.slots
+            .iter()
+            .flatten()
+            .filter(|s| s.reserved())
+            .map(|s| s.desc.bytes())
+            .sum()
+    }
+
+    fn drop_slot(&mut self, i: usize) {
+        let Some(slot) = self.slots[i].take() else {
+            return;
+        };
+        if slot.reserved()
+            && let Some(m) = self.memory.as_mut()
+        {
+            m.held -= slot.desc.bytes();
+        }
+    }
+
+    fn put(&mut self, slot: MSlot) -> usize {
+        self.created += 1;
+        match self.slots.iter().position(Option::is_none) {
+            Some(i) => {
+                self.slots[i] = Some(slot);
+                i
+            }
+            None => {
+                self.slots.push(Some(slot));
+                self.slots.len() - 1
+            }
+        }
+    }
+
+    fn attach(&mut self, quota: u64) {
+        for i in 0..self.slots.len() {
+            self.drop_slot(i);
+        }
+        self.memory = Some(MQuota {
+            quota,
+            held: 0,
+            deny: false,
+        });
+    }
+
+    fn begin(&mut self) {
+        self.in_frame = true;
+    }
+
+    fn acquire(&mut self, desc: TargetDesc, kind: TargetKind) -> Result<(usize, bool), TooLarge> {
+        if !representable(desc) {
+            return Err(TooLarge);
+        }
+        // S3 + acquire khớp khoá đầy đủ: idle nhỏ nhất, rồi chỉ số nhỏ nhất.
+        let mut best: Option<(u32, usize)> = None;
+        for (i, slot) in self.slots.iter().enumerate() {
+            if let Some(MSlot {
+                desc: d,
+                state: MState::Idle { idle, .. },
+                ..
+            }) = slot
+                && *d == desc
+                && best.is_none_or(|b| (*idle, i) < b)
+            {
+                best = Some((*idle, i));
+            }
+        }
+        if let Some((_, i)) = best {
+            let slot = self.slots[i].as_mut().expect("ứng viên sống");
+            let reserved = slot.reserved();
+            slot.state = MState::InUse { reserved };
+            slot.kind = kind;
+            self.pinned.push(i);
+            return Ok((i, false));
+        }
+        // S0 + acquire: tạo.
+        if kind == TargetKind::Viewport {
+            self.viewport_created += 1;
+        }
+        let i = self.put(MSlot {
+            desc,
+            kind,
+            state: MState::InUse { reserved: false },
+        });
+        self.pinned.push(i);
+        Ok((i, true))
+    }
+
+    fn persistent(&self) -> Option<usize> {
+        self.slots
+            .iter()
+            .position(|s| s.is_some_and(|s| s.state == MState::Persistent))
+    }
+
+    /// S4: cùng mô tả thì dùng lại; khác thì thay, trừ khi `R` đang bị pin (hoãn, giữ ô cũ).
+    fn ensure_persistent(&mut self, desc: TargetDesc) -> Result<Ensured, TooLarge> {
+        if !representable(desc) {
+            return Err(TooLarge);
+        }
+        let ready = |i: usize, created| {
+            Ok(Ensured::Ready(Acquired {
+                slot: PoolSlot(i as u32),
+                created,
+            }))
+        };
+        if let Some(i) = self.persistent() {
+            if self.slots[i].is_some_and(|s| s.desc == desc) {
+                return ready(i, false);
+            }
+            if self.scene_pinned {
+                return Ok(Ensured::Deferred {
+                    kept: PoolSlot(i as u32),
+                });
+            }
+            self.drop_slot(i);
+        }
+        let i = self.put(MSlot {
+            desc,
+            kind: TargetKind::Scene,
+            state: MState::Persistent,
+        });
+        ready(i, true)
+    }
+
+    fn drop_persistent(&mut self, scene_pinned: bool) -> DropOutcome {
+        match self.persistent() {
+            None => DropOutcome::Absent,
+            Some(_) if scene_pinned => DropOutcome::Deferred,
+            Some(i) => {
+                self.drop_slot(i);
+                DropOutcome::Dropped
+            }
+        }
+    }
+
+    fn release_idle(&mut self, pinned: &[usize]) {
+        for i in 0..self.slots.len() {
+            let transient = self.slots[i].is_some_and(|s| s.state != MState::Persistent);
+            if transient && !pinned.contains(&i) {
+                self.drop_slot(i);
+            }
+        }
+    }
+
+    /// Bước 3: cắt ô `Idle` đã đặt trước, không bị pin, theo khoá (idle lớn, since cũ, chỉ số lớn).
+    fn trim(&mut self, pinned: &[usize]) {
+        let Some(quota) = self.memory.map(|m| m.quota) else {
+            return;
+        };
+        let mut order: Vec<(u32, Instant, usize)> = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| match s {
+                Some(MSlot {
+                    state:
+                        MState::Idle {
+                            idle,
+                            since,
+                            reserved: true,
+                        },
+                    ..
+                }) if !pinned.contains(&i) => Some((*idle, *since, i)),
+                _ => None,
+            })
+            .collect();
+        order.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(b.2.cmp(&a.2)));
+        for (_, _, i) in order {
+            if self.reserved_sum() <= quota {
+                break;
+            }
+            self.drop_slot(i);
+        }
+    }
+
+    /// `end_frame`; trả (nợ, số lần đọc đồng hồ).
+    fn end(&mut self, t: Instant) -> (u64, u32) {
+        self.in_frame = false;
+        let debt = match self.memory {
+            Some(m) => self
+                .slots
+                .iter()
+                .flatten()
+                .filter(|s| s.state == MState::InUse { reserved: true })
+                .map(|s| s.desc.bytes())
+                .sum::<u64>()
+                .saturating_sub(m.quota),
+            None => 0,
+        };
+        let any_transient = self
+            .slots
+            .iter()
+            .flatten()
+            .any(|s| s.state != MState::Persistent);
+        if any_transient {
+            // S3, ô không dùng trong khung (đã Idle trước lần gọi).
+            for i in 0..self.slots.len() {
+                let Some(MSlot {
+                    state:
+                        MState::Idle {
+                            idle,
+                            since,
+                            reserved,
+                        },
+                    ..
+                }) = self.slots[i]
+                else {
+                    continue;
+                };
+                let n = idle + 1;
+                let age = t.saturating_duration_since(since);
+                if n > self.policy.n_idle || age >= self.policy.t_idle {
+                    self.drop_slot(i);
+                } else if let Some(slot) = self.slots[i].as_mut() {
+                    slot.state = MState::Idle {
+                        idle: n,
+                        since,
+                        reserved,
+                    };
+                }
+            }
+            // S1, S2.
+            for i in 0..self.slots.len() {
+                let Some(slot) = self.slots[i] else {
+                    continue;
+                };
+                let MState::InUse { reserved } = slot.state else {
+                    continue;
+                };
+                let bytes = slot.desc.bytes();
+                let keep = match (reserved, self.memory.as_mut()) {
+                    (true, _) => Some(true),
+                    (false, Some(m)) => {
+                        if !m.deny && m.held + bytes <= m.quota {
+                            m.held += bytes;
+                            Some(true)
+                        } else {
+                            None
+                        }
+                    }
+                    (false, None) => Some(false),
+                };
+                self.slots[i] = keep.map(|reserved| MSlot {
+                    state: MState::Idle {
+                        idle: 0,
+                        since: t,
+                        reserved,
+                    },
+                    ..slot
+                });
+            }
+            self.trim(&[]);
+        }
+        self.slots.retain(Option::is_some);
+        self.pinned.clear();
+        self.scene_pinned = false;
+        (debt, u32::from(any_transient))
+    }
+
+    /// `fit_to_quota`; trả số lần đọc đồng hồ.
+    fn fit(&mut self, t: Instant) -> u32 {
+        let pinned = self.pinned.clone();
+        let any_idle = self
+            .slots
+            .iter()
+            .flatten()
+            .any(|s| matches!(s.state, MState::Idle { .. }));
+        if any_idle {
+            for i in 0..self.slots.len() {
+                if let Some(MSlot {
+                    state: MState::Idle { since, .. },
+                    ..
+                }) = self.slots[i]
+                    && t.saturating_duration_since(since) >= self.policy.t_idle
+                    && !pinned.contains(&i)
+                {
+                    self.drop_slot(i);
+                }
+            }
+        }
+        self.trim(&pinned);
+        u32::from(any_idle)
+    }
+}
+
+/// Mô tả biểu diễn được: `w·h·4·samples` (tính trong `u128`) không vượt `u64::MAX`.
+fn representable(desc: TargetDesc) -> bool {
+    let bytes = u128::from(desc.size.0) * u128::from(desc.size.1) * 4 * u128::from(desc.samples);
+    bytes <= u128::from(u64::MAX)
+}
+
+fn project(state: SlotState) -> MState {
+    match state {
+        SlotState::InUse { reserved } => MState::InUse { reserved },
+        SlotState::Idle {
+            idle,
+            since,
+            reserved,
+        } => MState::Idle {
+            idle,
+            since,
+            reserved,
+        },
+        SlotState::Persistent(_) => MState::Persistent,
+    }
+}
+
+/// Cài đặt thật + sổ giả, cùng giao diện với mô hình cho các ca cố định.
+struct Real {
+    book: PoolBook<FakeQuota>,
+    pins: FramePins,
+    fake: Option<FakeQuota>,
+}
+
+/// Hai bên (cài đặt, mô hình) chạy cùng chuỗi thao tác của ca cố định.
+trait Pool {
+    fn begin(&mut self);
+    fn take(&mut self, desc: TargetDesc) -> (usize, bool);
+    fn end_at(&mut self, t: Instant) -> (u64, u32);
+    fn fit_at(&mut self, t: Instant) -> u32;
+    fn viewports_created(&self) -> u64;
+    fn transients(&self) -> usize;
+    fn held_bytes(&self) -> u64;
+}
+
+impl Pool for Real {
+    fn begin(&mut self) {
+        self.book.begin_frame();
+    }
+    fn take(&mut self, desc: TargetDesc) -> (usize, bool) {
+        let got = self
+            .book
+            .acquire(desc, TargetKind::Viewport, &mut self.pins)
+            .expect("cấp ô");
+        (got.slot.0 as usize, got.created)
+    }
+    fn end_at(&mut self, t: Instant) -> (u64, u32) {
+        let pins = std::mem::take(&mut self.pins);
+        let (out, reads) = end(&mut self.book, t, pins);
+        (out.debt, reads)
+    }
+    fn fit_at(&mut self, t: Instant) -> u32 {
+        fit(&mut self.book, t, &FramePins::EMPTY)
+    }
+    fn viewports_created(&self) -> u64 {
+        self.book.viewport_created()
+    }
+    fn transients(&self) -> usize {
+        self.book.transient_count(TargetKind::Viewport)
+    }
+    fn held_bytes(&self) -> u64 {
+        self.fake.as_ref().map_or(0, FakeQuota::held)
+    }
+}
+
+impl Pool for Model {
+    fn begin(&mut self) {
+        Model::begin(self);
+    }
+    fn take(&mut self, desc: TargetDesc) -> (usize, bool) {
+        self.acquire(desc, TargetKind::Viewport)
+            .expect("mô tả của ca cố định")
+    }
+    fn end_at(&mut self, t: Instant) -> (u64, u32) {
+        self.end(t)
+    }
+    fn fit_at(&mut self, t: Instant) -> u32 {
+        self.fit(t)
+    }
+    fn viewports_created(&self) -> u64 {
+        self.viewport_created
+    }
+    fn transients(&self) -> usize {
+        self.slots
+            .iter()
+            .flatten()
+            .filter(|s| s.state != MState::Persistent && s.kind == TargetKind::Viewport)
+            .count()
+    }
+    fn held_bytes(&self) -> u64 {
+        self.memory.map_or(0, |m| m.held)
+    }
+}
+
+fn real(policy: IdlePolicy, quota: Option<u64>) -> Real {
+    let fake = quota.map(FakeQuota::with_quota);
+    Real {
+        book: new_book(policy, fake.as_ref()),
+        pins: FramePins::default(),
+        fake,
+    }
+}
+
+fn model(policy: IdlePolicy, quota: Option<u64>) -> Model {
+    let mut model = Model::new(policy);
+    if let Some(quota) = quota {
+        model.attach(quota);
+    }
+    model
+}
+
+/// Kịch bản bảng 2.3 (c): 60 khung cách 16 ms; `Some(desc)` = khung có một viewport.
+fn table_c_frames(column: usize) -> Vec<Option<TargetDesc>> {
+    (0..60u32)
+        .map(|i| match column {
+            // p = 1, 2, 3, 5, 60: cỡ (20 + 4·(i mod p)) × 20.
+            0..=4 => {
+                let p = [1, 2, 3, 5, 60][column];
+                Some(TargetDesc::viewport((20 + 4 * (i % p), 20)))
+            }
+            // Có/vắng xen kẽ, vắng 1, 2, 3 khung.
+            _ => {
+                let gap = column as u32 - 4;
+                (i % (gap + 1) == 0).then_some(TargetDesc::viewport((20, 20)))
+            }
+        })
+        .collect()
+}
+
+fn run_frames(pool: &mut dyn Pool, clock: &Clock, frames: &[Option<TargetDesc>]) -> u64 {
+    for (i, f) in frames.iter().enumerate() {
+        pool.begin();
+        if let Some(desc) = f {
+            pool.take(*desc);
+        }
+        pool.end_at(clock.at(i as u64 * 16));
+    }
+    pool.viewports_created()
+}
+
+/// Bảng 2.3 (c), cột theo thứ tự: p = 1, 2, 3, 5, 60; vắng 1, 2, 3 khung.
+const TABLE_C_MEASURED_TODAY: [u64; 8] = [1, 60, 60, 60, 60, 30, 20, 15];
+const TABLE_C_MODEL_ADR: [u64; 8] = [1, 2, 3, 60, 60, 1, 1, 15];
+
+#[test]
+fn table_c_matches_the_plan_in_the_model_and_the_book() {
+    let ample = Some(1u64 << 30);
+    let cases: [(&str, IdlePolicy, Option<u64>, [u64; 8]); 4] = [
+        // Dòng "Mô hình" của kế hoạch (N_IDLE = 2, hạn mức đủ, đồng hồ giả).
+        ("adr, hạn mức đủ", IdlePolicy::ADR, ample, TABLE_C_MODEL_ADR),
+        // Hạn mức 0: không giữ gì qua khung, mọi khung có viewport tạo texture.
+        (
+            "adr, hạn mức 0",
+            IdlePolicy::ADR,
+            Some(0),
+            [60, 60, 60, 60, 60, 30, 20, 15],
+        ),
+        // Chính sách b2 (hành vi hôm nay): bằng dòng "đo" của kế hoạch.
+        (
+            "legacy, hạn mức đủ",
+            IdlePolicy::LEGACY,
+            ample,
+            TABLE_C_MEASURED_TODAY,
+        ),
+        // Không gắn sổ (chỉ test): giữ như hạn mức đủ.
+        ("adr, không sổ", IdlePolicy::ADR, None, TABLE_C_MODEL_ADR),
+    ];
+    for (name, policy, quota, expected) in cases {
+        let clock = Clock::new();
+        let mut from_model = [0; 8];
+        let mut from_book = [0; 8];
+        for column in 0..8 {
+            let frames = table_c_frames(column);
+            from_model[column] = run_frames(&mut model(policy, quota), &clock, &frames);
+            from_book[column] = run_frames(&mut real(policy, quota), &clock, &frames);
+        }
+        println!("MODEL pool table_c case=\"{name}\" model={from_model:?} book={from_book:?}");
+        assert_eq!(from_model, expected, "{name}: mô hình");
+        assert_eq!(from_book, expected, "{name}: cài đặt");
+    }
+}
+
+/// T-idle-first (3.2, 7.1): khung 1 có viewport, khung 2 không viewport lúc `+gap`, khung 3 có lại. Trả
+/// (số ô viewport và byte giữ sau khung 2, `viewport_textures_created` sau khung 3, số lần đọc đồng hồ ở khung 2).
+fn idle_first(pool: &mut dyn Pool, gap_ms: u64) -> (usize, u64, u64, u32) {
+    let clock = Clock::new();
+    pool.begin();
+    pool.take(A);
+    pool.end_at(clock.at(0));
+    pool.begin();
+    let (_, reads) = pool.end_at(clock.at(gap_ms));
+    let after = (pool.transients(), pool.held_bytes());
+    pool.begin();
+    pool.take(A);
+    pool.end_at(clock.at(gap_ms + 16));
+    (after.0, after.1, pool.viewports_created(), reads)
+}
+
+#[test]
+fn t_idle_first_drops_at_frame_two() {
+    let q = Some(1u64 << 20);
+    for pool in [
+        &mut real(IdlePolicy::ADR, q) as &mut dyn Pool,
+        &mut model(IdlePolicy::ADR, q),
+    ] {
+        assert_eq!(idle_first(pool, 1500), (0, 0, 2, 1));
+    }
+    for pool in [
+        &mut real(IdlePolicy::ADR, q) as &mut dyn Pool,
+        &mut model(IdlePolicy::ADR, q),
+    ] {
+        assert_eq!(idle_first(pool, 500), (1, A.bytes(), 1, 1));
+    }
+}
+
+#[test]
+fn t_idle_stalled_drops_at_frame_four() {
+    for pool in [
+        &mut real(IdlePolicy::ADR, None) as &mut dyn Pool,
+        &mut model(IdlePolicy::ADR, None),
+    ] {
+        let clock = Clock::new();
+        pool.begin();
+        pool.take(A);
+        pool.end_at(clock.at(0));
+        // Đồng hồ đứng: khung 2, 3 giữ (idle 1, 2), khung 4 thả (idle 3 > N_IDLE).
+        for (frame, left) in [(2, 1), (3, 1), (4, 0)] {
+            pool.begin();
+            pool.end_at(clock.at(0));
+            assert_eq!(pool.transients(), left, "khung {frame}");
+        }
+    }
+}
+
+#[test]
+fn t_idle_two_ages_drops_only_the_older() {
+    for pool in [
+        &mut real(IdlePolicy::ADR, None) as &mut dyn Pool,
+        &mut model(IdlePolicy::ADR, None),
+    ] {
+        let clock = Clock::new();
+        pool.begin();
+        pool.take(A);
+        pool.end_at(clock.at(0));
+        pool.begin();
+        pool.take(B);
+        pool.end_at(clock.at(800));
+        pool.begin();
+        pool.end_at(clock.at(1200));
+        // A rảnh từ 0 (tuổi 1,2 s): thả; B rảnh từ 0,8 s (tuổi 0,4 s): giữ, dồn về ô 0.
+        assert_eq!(pool.transients(), 1);
+        pool.begin();
+        assert_eq!(pool.take(B), (0, false));
+        assert_eq!(pool.take(A), (1, true));
+        pool.end_at(clock.at(1216));
+    }
+}
+
+#[test]
+fn t_idle_reuse_keeps_a_slot_used_for_five_seconds() {
+    for pool in [
+        &mut real(IdlePolicy::ADR, None) as &mut dyn Pool,
+        &mut model(IdlePolicy::ADR, None),
+    ] {
+        let clock = Clock::new();
+        let mut t = 0;
+        while t <= 5000 {
+            pool.begin();
+            pool.take(A);
+            pool.end_at(clock.at(t));
+            t += 16;
+        }
+        pool.begin();
+        pool.end_at(clock.at(t));
+        pool.begin();
+        pool.take(A);
+        pool.end_at(clock.at(t + 16));
+        assert_eq!(pool.viewports_created(), 1);
+    }
+}
+
+#[test]
+fn t_no_clock_reads_nothing_without_transient_slots() {
+    for pool in [
+        &mut real(IdlePolicy::ADR, Some(1 << 20)) as &mut dyn Pool,
+        &mut model(IdlePolicy::ADR, Some(1 << 20)),
+    ] {
+        let clock = Clock::new();
+        for i in 0..60 {
+            pool.begin();
+            assert_eq!(pool.end_at(clock.at(i * 16)), (0, 0));
+        }
+        assert_eq!(pool.fit_at(clock.at(2000)), 0);
+    }
+}
+
+/// Thao tác của mô hình ngẫu nhiên.
+#[derive(Debug, Clone, Copy)]
+enum Op {
+    Begin,
+    Acquire(TargetDesc, TargetKind),
+    EnsurePersistent(TargetDesc),
+    PinScene,
+    DropPersistent,
+    SetQuota(u64),
+    Deny(bool),
+    Fit,
+    ReleaseIdle,
+    End,
+    Attach(u64),
+    /// Đồng hồ giả (ms): tiến, đứng (0) hoặc lùi (âm).
+    Clock(i64),
+}
+
+/// 6 khoá: 2 cỡ × 3 tổ hợp usage/số mẫu (gồm `samples = 4`).
+fn keys() -> [TargetDesc; 6] {
+    let mut out = [A; 6];
+    for (i, size) in [(20, 20), (24, 20)].into_iter().enumerate() {
+        let base = TargetDesc::viewport(size);
+        out[3 * i] = base;
+        out[3 * i + 1] = TargetDesc {
+            usage: base.usage.union(TargetUsage::COPY_SRC),
+            ..base
+        };
+        out[3 * i + 2] = TargetDesc {
+            samples: 4,
+            usage: TargetUsage::ATTACHMENT,
+            ..base
+        };
+    }
+    out
+}
+
+const QUOTAS: [u64; 6] = [0, 1600, 4000, 8000, 20_000, 1 << 20];
+const SCENE_SIZES: [(u32, u32); 2] = [(20, 20), (24, 20)];
+
+fn clock_step(rng: &mut Rng) -> Op {
+    match rng.below(20) {
+        0 => Op::Clock(-(rng.below(501) as i64)),
+        1..=5 => Op::Clock(0),
+        _ => Op::Clock(rng.below(1501) as i64),
+    }
+}
+
+/// Mô tả không biểu diễn được: `w·h·4` tràn `u64`.
+const HUGE: TargetDesc = TargetDesc::viewport((u32::MAX, u32::MAX));
+
+/// Mô tả `R` của thao tác `EnsurePersistent`: 5 % không biểu diễn được.
+fn scene_desc(rng: &mut Rng) -> TargetDesc {
+    if rng.chance(5) {
+        TargetDesc::scene((u32::MAX, u32::MAX))
+    } else {
+        TargetDesc::scene(rng.pick(&SCENE_SIZES))
+    }
+}
+
+fn random_op(rng: &mut Rng, in_frame: bool) -> Op {
+    let keys = keys();
+    if in_frame {
+        match rng.below(100) {
+            0..=39 => {
+                let kind = if rng.chance(85) {
+                    TargetKind::Viewport
+                } else {
+                    TargetKind::Scene
+                };
+                // 3 %: mô tả không biểu diễn được (`TooLarge`).
+                let desc = if rng.chance(3) { HUGE } else { rng.pick(&keys) };
+                Op::Acquire(desc, kind)
+            }
+            40..=59 => Op::End,
+            60..=67 => clock_step(rng),
+            68..=75 => Op::SetQuota(rng.pick(&QUOTAS)),
+            76..=79 => Op::Deny(rng.chance(50)),
+            80..=84 => Op::ReleaseIdle,
+            85..=89 => Op::Fit,
+            90..=93 => Op::EnsurePersistent(scene_desc(rng)),
+            94..=96 => Op::PinScene,
+            _ => Op::DropPersistent,
+        }
+    } else {
+        match rng.below(100) {
+            0..=39 => Op::Begin,
+            40..=54 => clock_step(rng),
+            55..=62 => Op::SetQuota(rng.pick(&QUOTAS)),
+            63..=67 => Op::Deny(rng.chance(50)),
+            68..=77 => Op::Fit,
+            78..=82 => Op::ReleaseIdle,
+            83..=87 => Op::EnsurePersistent(scene_desc(rng)),
+            88..=92 => Op::DropPersistent,
+            _ => Op::Attach(rng.pick(&QUOTAS)),
+        }
+    }
+}
+
+/// So cài đặt với mô hình sau một thao tác: tập ô (khoá, trạng thái, idle, since, reserved, theo chỉ số),
+/// bộ đếm, byte, phần giữ của sổ giả và lần `report` (P-5, P-6, P-7, P-8, P-10).
+fn compare(
+    at: &str,
+    book: &PoolBook<FakeQuota>,
+    fake: Option<&FakeQuota>,
+    model: &Model,
+    reported: bool,
+) {
+    let got: Vec<_> = (0..book.slot_count())
+        .map(|i| {
+            book.slot(PoolSlot(i as u32))
+                .map(|s| (s.desc, s.kind, project(s.state)))
+        })
+        .collect();
+    let want: Vec<_> = model
+        .slots
+        .iter()
+        .map(|s| s.map(|s| (s.desc, s.kind, s.state)))
+        .collect();
+    assert_eq!(got, want, "{at}: tập ô");
+    assert_eq!(
+        (book.created(), book.viewport_created()),
+        (model.created, model.viewport_created),
+        "{at}: bộ đếm tạo"
+    );
+    let bytes: u64 = model.slots.iter().flatten().map(|s| s.desc.bytes()).sum();
+    assert_eq!(book.bytes(), bytes, "{at}: byte");
+    let scene: u64 = model
+        .slots
+        .iter()
+        .flatten()
+        .filter(|s| s.state == MState::Persistent)
+        .map(|s| s.desc.bytes())
+        .sum();
+    assert_eq!(book.bytes_of(TargetOwner::Scene), scene, "{at}: byte R");
+    assert_eq!(book.held(), model.reserved_sum(), "{at}: held");
+    if let (Some(fake), Some(m)) = (fake, model.memory) {
+        assert_eq!(fake.held(), m.held, "{at}: sổ giả");
+        assert_eq!(book.held(), fake.held(), "{at}: P-7");
+        if reported {
+            let entries = model
+                .slots
+                .iter()
+                .flatten()
+                .filter(|s| s.reserved())
+                .count() as u64;
+            assert_eq!(fake.reported(), Some((m.held, entries)), "{at}: report");
+        }
+    }
+}
+
+#[test]
+fn random_pool_operations_match_the_model() {
+    let mut first_frame_forced = 0;
+    let mut reads_total = 0u64;
+    let mut ops_total = 0u64;
+    let (mut deferred, mut refused) = (0u64, 0u64);
+    for seed in 0..SEEDS {
+        let mut rng = Rng::new(seed);
+        let policy = if rng.chance(70) {
+            IdlePolicy::ADR
+        } else {
+            IdlePolicy {
+                n_idle: rng.below(4) as u32,
+                t_idle: rng.pick(&[Duration::from_millis(500), T_IDLE, Duration::MAX]),
+            }
+        };
+        let base = Instant::now();
+        let mut offset = Duration::ZERO;
+        let mut book: PoolBook<FakeQuota> = PoolBook::new(policy);
+        let mut model = Model::new(policy);
+        let mut fake = None;
+        if rng.chance(80) {
+            let q = rng.pick(&QUOTAS);
+            let f = FakeQuota::with_quota(q);
+            book.attach(f.clone());
+            model.attach(q);
+            fake = Some(f);
+        }
+        let mut pins = FramePins::default();
+        // Ô và mô tả của `R` lúc bị pin (hoặc lúc được tạo khi pin đã bật).
+        let mut pinned_scene: Option<(PoolSlot, TargetDesc)> = None;
+        // Khoảng 1/4 kịch bản: khung đầu có viewport, rồi thời gian tiến quá T_IDLE.
+        let mut script: Vec<Op> = Vec::new();
+        if rng.chance(25) {
+            first_frame_forced += 1;
+            script = vec![
+                Op::Begin,
+                Op::Acquire(rng.pick(&keys()), TargetKind::Viewport),
+                Op::End,
+                Op::Clock(1001 + rng.below(500) as i64),
+                Op::Begin,
+                Op::End,
+            ];
+        }
+        script.reverse();
+        for step in 0..STEPS {
+            let op = script
+                .pop()
+                .unwrap_or_else(|| random_op(&mut rng, model.in_frame));
+            ops_total += 1;
+            let at = format!("seed {seed} bước {step} {op:?}");
+            let now = base + offset;
+            let mut reported = false;
+            match op {
+                Op::Begin => {
+                    book.begin_frame();
+                    model.begin();
+                }
+                Op::Acquire(desc, kind) => {
+                    let before = book.created();
+                    let pinned_before = pins.clone();
+                    let got = book.acquire(desc, kind, &mut pins);
+                    let want = model.acquire(desc, kind);
+                    assert_eq!(got.map(|g| (g.slot.0 as usize, g.created)), want, "{at}");
+                    if let Ok(got) = got {
+                        assert!(pins.contains(got.slot), "{at}: ô phải bị pin");
+                        // P-6: đúng 1 mỗi texture tạo.
+                        assert_eq!(book.created(), before + u64::from(got.created), "{at}: P-6");
+                        // P-2: ô bền không bao giờ bị cho mượn.
+                        assert_ne!(
+                            Some(got.slot),
+                            book.persistent(TargetOwner::Scene),
+                            "{at}: P-2"
+                        );
+                    } else {
+                        // Từ chối: sổ và pin không đổi (tập ô so ở `compare`).
+                        assert_eq!(book.created(), before, "{at}: TooLarge");
+                        assert_eq!(pins, pinned_before, "{at}: TooLarge pin");
+                        refused += 1;
+                    }
+                }
+                Op::EnsurePersistent(desc) => {
+                    let got = book.ensure_persistent(TargetOwner::Scene, desc, &pins);
+                    let want = model.ensure_persistent(desc);
+                    assert_eq!(got, want, "{at}");
+                    deferred += u64::from(matches!(got, Ok(Ensured::Deferred { .. })));
+                    refused += u64::from(got.is_err());
+                }
+                Op::PinScene => {
+                    pins.pin_scene();
+                    model.scene_pinned = true;
+                }
+                Op::DropPersistent => {
+                    let got = book.drop_persistent(TargetOwner::Scene, &pins);
+                    assert_eq!(got, model.drop_persistent(model.scene_pinned), "{at}");
+                }
+                Op::SetQuota(q) => {
+                    if let (Some(f), Some(m)) = (&fake, model.memory.as_mut()) {
+                        f.set_quota(q);
+                        m.quota = q;
+                    }
+                }
+                Op::Deny(deny) => {
+                    if let (Some(f), Some(m)) = (&fake, model.memory.as_mut()) {
+                        f.set_deny(deny);
+                        m.deny = deny;
+                    }
+                }
+                Op::Fit => {
+                    let pinned = model.pinned.clone();
+                    let reads = fit(&mut book, now, &pins);
+                    assert_eq!(reads, model.fit(now), "{at}: P-11");
+                    reads_total += u64::from(reads);
+                    reported = true;
+                    // P-9: ô bị pin còn nguyên.
+                    for i in pinned {
+                        let state = book.slot(PoolSlot(i as u32)).map(|s| s.state);
+                        assert!(matches!(state, Some(SlotState::InUse { .. })), "{at}: P-9");
+                    }
+                    if !model.in_frame
+                        && let Some(m) = model.memory
+                    {
+                        assert!(book.held() <= m.quota, "{at}: P-1");
+                    }
+                }
+                Op::ReleaseIdle => {
+                    book.release_idle(&pins);
+                    let pinned = model.pinned.clone();
+                    model.release_idle(&pinned);
+                    for i in pinned {
+                        assert!(
+                            book.slot(PoolSlot(i as u32)).is_some(),
+                            "{at}: P-9 release_idle"
+                        );
+                    }
+                }
+                Op::End => {
+                    let (out, reads) = end(&mut book, now, std::mem::take(&mut pins));
+                    let (debt, want_reads) = model.end(now);
+                    assert_eq!((out.debt, reads), (debt, want_reads), "{at}: nợ, P-11");
+                    reads_total += u64::from(reads);
+                    reported = true;
+                    let live = (0..book.slot_count()).filter_map(|i| book.slot(PoolSlot(i as u32)));
+                    for slot in live {
+                        assert!(!matches!(slot.state, SlotState::InUse { .. }), "{at}: P-3");
+                        if let SlotState::Idle { idle, since, .. } = slot.state {
+                            assert!(reads == 1, "{at}: còn ô Idle mà không đọc đồng hồ");
+                            assert!(idle <= policy.n_idle, "{at}: P-4 idle");
+                            assert!(
+                                now.saturating_duration_since(since) < policy.t_idle,
+                                "{at}: P-4 tuổi"
+                            );
+                        }
+                    }
+                    if let Some(m) = model.memory {
+                        assert!(book.held() <= m.quota, "{at}: P-1");
+                    }
+                }
+                Op::Attach(q) => {
+                    let f = FakeQuota::with_quota(q);
+                    book.attach(f.clone());
+                    model.attach(q);
+                    fake = Some(f);
+                    reported = true;
+                }
+                Op::Clock(ms) => {
+                    let d = Duration::from_millis(ms.unsigned_abs());
+                    offset = if ms < 0 {
+                        offset.saturating_sub(d)
+                    } else {
+                        offset + d
+                    };
+                }
+            }
+            compare(&at, &book, fake.as_ref(), &model, reported);
+            // Bảng 4.2, S4: khi `R` bị pin, ô vật lý của nó (chỉ số và mô tả) không đổi tới hết khung.
+            let scene = book
+                .persistent(TargetOwner::Scene)
+                .zip(book.persistent_desc(TargetOwner::Scene));
+            if !pins.scene() {
+                pinned_scene = None;
+            } else if let Some(kept) = pinned_scene {
+                assert_eq!(scene, Some(kept), "{at}: pin giữ ô của R");
+            } else {
+                pinned_scene = scene;
+            }
+        }
+    }
+    println!(
+        "MODEL pool random seeds={SEEDS} ops={ops_total} first_frame_forced={first_frame_forced} \
+         clock_reads={reads_total} deferred={deferred} refused={refused}"
+    );
+    assert!(first_frame_forced >= SEEDS / 5);
+    assert!(
+        deferred > 0 && refused > 0,
+        "thiếu ca hoãn thay R hay từ chối mô tả"
+    );
+}
+
+/// Bảng 4.3 viết lại cho mô hình vòng đời: (trạng thái, bước, trạng thái kế); mọi cặp khác bị cấm.
+const PHASE_TABLE: [(PlanPhase, PlanStep, PlanPhase); 9] = [
+    (PlanPhase::Building, PlanStep::Edit, PlanPhase::Building),
+    (
+        PlanPhase::Building,
+        PlanStep::Validate { ok: true },
+        PlanPhase::Sealed,
+    ),
+    (
+        PlanPhase::Building,
+        PlanStep::Validate { ok: false },
+        PlanPhase::Rejected,
+    ),
+    (PlanPhase::Rejected, PlanStep::Revalidate, PlanPhase::Sealed),
+    (PlanPhase::Sealed, PlanStep::Encode, PlanPhase::Encoded),
+    (PlanPhase::Encoded, PlanStep::Submit, PlanPhase::Submitted),
+    (PlanPhase::Encoded, PlanStep::Discard, PlanPhase::Discarded),
+    (PlanPhase::Submitted, PlanStep::EndFrame, PlanPhase::Retired),
+    (PlanPhase::Discarded, PlanStep::EndFrame, PlanPhase::Retired),
+];
+
+fn table_next(phase: PlanPhase, step: PlanStep) -> Option<PlanPhase> {
+    PHASE_TABLE
+        .iter()
+        .find(|(p, s, _)| *p == phase && *s == step)
+        .map(|(_, _, next)| *next)
+}
+
+const STEPS_ALL: [PlanStep; 8] = [
+    PlanStep::Edit,
+    PlanStep::Validate { ok: true },
+    PlanStep::Validate { ok: false },
+    PlanStep::Revalidate,
+    PlanStep::Encode,
+    PlanStep::Submit,
+    PlanStep::Discard,
+    PlanStep::EndFrame,
+];
+
+/// Một bước ngẫu nhiên ở `phase` (không áp vào lần thử): cài đặt phải trả đúng như bảng của mô hình, và bước
+/// cấm trả `Forbidden` (trạng thái không đổi vì `step` nhận bản sao).
+fn poke(rng: &mut Rng, phase: PlanPhase, at: &str) {
+    let step = rng.pick(&STEPS_ALL);
+    let want = table_next(phase, step).ok_or(Forbidden { phase, step });
+    assert_eq!(phase.step(step), want, "{at}: {phase:?} + {step:?}");
+}
+
+fn advance(phase: &mut PlanPhase, step: PlanStep, at: &str) {
+    let next = table_next(*phase, step).expect("bộ sinh chỉ đi bước hợp lệ");
+    assert_eq!(phase.step(step), Ok(next), "{at}: {phase:?} + {step:?}");
+    *phase = next;
+}
+
+#[test]
+fn frame_lifecycle_matches_the_model() {
+    let mut redraws = 0u64;
+    let mut frames_with_debt = 0u64;
+    for seed in 0..SEEDS {
+        let mut rng = Rng::new(seed ^ 0x11FE);
+        let clock = Clock::new();
+        let pool_quota = FakeQuota::with_quota(rng.pick(&QUOTAS));
+        let scene_quota = FakeQuota::with_quota(rng.pick(&[0, 1600, 1920, 1 << 20]));
+        let mut scene_book = scene_quota.clone();
+        let mut book = new_book(IdlePolicy::ADR, Some(&pool_quota));
+        let mut model = Model::new(IdlePolicy::ADR);
+        model.attach(pool_quota.quota());
+        let attempts = 30;
+        let mut ends = 0;
+        for attempt in 0..attempts {
+            let at = format!("seed {seed} lần thử {attempt}");
+            let mut phase = PlanPhase::Building;
+            book.begin_frame();
+            model.begin();
+            let mut pins = FramePins::default();
+            for _ in 0..rng.below(4) {
+                let desc = rng.pick(&keys());
+                let got = book.acquire(desc, TargetKind::Viewport, &mut pins);
+                let want = model.acquire(desc, TargetKind::Viewport);
+                assert_eq!(got.map(|g| (g.slot.0 as usize, g.created)), want, "{at}");
+                advance(&mut phase, PlanStep::Edit, &at);
+            }
+            // Đường F: tạo hay dùng lại `R`, đặt trước ở `macon.scene_target`, pin cả khung (C-18).
+            if rng.chance(50) {
+                let desc = TargetDesc::scene(rng.pick(&SCENE_SIZES));
+                if let Some(old) = book.persistent_desc(TargetOwner::Scene)
+                    && old != desc
+                {
+                    scene_book.release(old.bytes());
+                }
+                // `R` chưa bị pin ở đây (pin sau khi cấp): luôn `Ready`.
+                let got = book.ensure_persistent(TargetOwner::Scene, desc, &pins);
+                assert_eq!(got, model.ensure_persistent(desc), "{at}");
+                let created = matches!(got, Ok(Ensured::Ready(Acquired { created: true, .. })));
+                if !created || scene_book.try_reserve(desc.bytes()) {
+                    pins.pin_scene();
+                    model.scene_pinned = true;
+                } else {
+                    // Không cấp được `R`: khung đi D.
+                    let out = book.drop_persistent(TargetOwner::Scene, &pins);
+                    assert_eq!(out, model.drop_persistent(false), "{at}");
+                }
+                advance(&mut phase, PlanStep::Edit, &at);
+            }
+            // Hạn mức giảm (hay đổi) giữa khung.
+            if rng.chance(30) {
+                scene_quota.set_quota(rng.pick(&[0, 800, 1600]));
+            }
+            if rng.chance(20) {
+                let q = rng.pick(&QUOTAS);
+                pool_quota.set_quota(q);
+                if let Some(m) = model.memory.as_mut() {
+                    m.quota = q;
+                }
+            }
+            poke(&mut rng, phase, &at);
+            let ok = rng.chance(80);
+            advance(&mut phase, PlanStep::Validate { ok }, &at);
+            if !ok {
+                poke(&mut rng, phase, &at);
+                advance(&mut phase, PlanStep::Revalidate, &at);
+            }
+            poke(&mut rng, phase, &at);
+            advance(&mut phase, PlanStep::Encode, &at);
+            poke(&mut rng, phase, &at);
+            let redraw = rng.chance(25);
+            redraws += u64::from(redraw);
+            let close = if redraw {
+                PlanStep::Discard
+            } else {
+                PlanStep::Submit
+            };
+            advance(&mut phase, close, &at);
+            poke(&mut rng, phase, &at);
+            // `end_frame` đúng một lần, sau submit hoặc bỏ encoder (E-1).
+            advance(&mut phase, PlanStep::EndFrame, &at);
+            let t = clock.at(16 * (attempt as u64 + 1));
+            let scene_pinned = pins.scene();
+            let (out, _) = end(&mut book, t, pins);
+            ends += 1;
+            let (pool_debt, _) = model.end(t);
+            let scene_held = scene_quota.held();
+            let scene_over = scene_held.saturating_sub(scene_quota.quota());
+            let debt = pinned_over_quota(out.debt, scene_pinned, scene_held, scene_quota.quota());
+            let want = pool_debt + if scene_pinned { scene_over } else { 0 };
+            assert_eq!(debt, want, "{at}: pinned_over_quota_bytes");
+            frames_with_debt += u64::from(debt > 0);
+            // Trả nợ `R` cuối khung (3.8): vượt hạn mức thì thả `R`, trả đặt trước.
+            if scene_over > 0 {
+                let out = book.drop_persistent(TargetOwner::Scene, &FramePins::EMPTY);
+                assert_eq!(out, DropOutcome::Dropped, "{at}");
+                model.drop_persistent(false);
+                scene_book.release(scene_held);
+            }
+            for step in STEPS_ALL {
+                assert!(phase.step(step).is_err(), "{at}: Retired + {step:?}");
+            }
+            // P-3, D-1.
+            let in_use = (0..book.slot_count()).any(|i| {
+                matches!(
+                    book.slot(PoolSlot(i as u32)).map(|s| s.state),
+                    Some(SlotState::InUse { .. })
+                )
+            });
+            assert!(!in_use, "{at}: P-3");
+            assert!(pool_quota.held() <= pool_quota.quota(), "{at}: D-1 pool");
+            assert!(scene_quota.held() <= scene_quota.quota(), "{at}: D-1 R");
+            compare(&at, &book, Some(&pool_quota), &model, true);
+        }
+        assert_eq!(ends, attempts, "seed {seed}: E-1");
+    }
+    println!("MODEL lifecycle seeds={SEEDS} redraws={redraws} frames_with_debt={frames_with_debt}");
+    assert!(redraws > 0 && frames_with_debt > 0);
+}

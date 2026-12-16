@@ -13,6 +13,8 @@
 //! - `retained`: render target bền vững `R` (ADR 0017 QĐ-9, E-D3): máy trạng thái thuần (`retained::policy`),
 //!   texture và cache `macon.scene_target` trong sổ cái bộ nhớ; `admit`: phép nhận chỗ duy nhất của bộ vẽ
 //!   (thả `R` trước khi tạo tài nguyên hay bỏ primitive).
+//! - `plan`, `targets` (WP-RT1, chưa có người gọi lúc chạy): kế hoạch khung kiểm trên CPU trước khi encode
+//!   (`FramePlan`, luật K1–K11) và sổ thuần CPU của pool target (`targets::book`).
 //! - `lock`: khoá toàn cục tuần tự hoá vòng đời device (offscreen và test đơn vị tạo device).
 //! - `limits_probe` (chỉ test): ĐO-WEBGPU, nhu cầu storage buffer của gradient so với `Limits::default()`.
 //! - `damage_tests` (chỉ test): mô hình CPU tham chiếu của damage, đi cùng đường hình học với `draw`.
@@ -35,12 +37,18 @@ mod limits_probe;
 mod lock;
 mod paint;
 mod pipeline;
+// Người nhận: RT1-b (`draw.rs`, `context.rs` dựng và kiểm kế hoạch khung); RT1-a chỉ dùng trong test.
+#[cfg_attr(not(test), allow(dead_code))]
+mod plan;
 mod recovery;
 mod retained;
 mod scope;
 mod shadow;
 mod surface;
 mod target;
+// Người nhận: RT1-b (`TargetPool` thay `ViewportPool`, `R` thành ô bền); RT1-a chỉ dùng trong test.
+#[cfg_attr(not(test), allow(dead_code))]
+mod targets;
 mod text_render;
 mod textures;
 mod timer;

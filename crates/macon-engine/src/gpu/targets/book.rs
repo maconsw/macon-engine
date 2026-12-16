@@ -1,0 +1,834 @@
+//! Sổ của pool target (WP-RT1 3.2, bảng trạng thái 4.2): phần thuần CPU của `TargetPool`.
+//!
+//! Sổ giữ mô tả, trạng thái và cờ đặt trước của từng ô; đối tượng GPU (texture, view, bind group) do `TargetPool`
+//! (RT1-b) giữ trong một mảng song song cùng chỉ số. Không `wgpu`, không đọc đồng hồ: thời điểm vào qua tham số
+//! `now` do host truyền (C-5), kiểu `crate::time::Instant` (ADR 0018 QĐ-2), và sổ gọi nó tối đa một lần mỗi
+//! `end_frame`/`fit_to_quota`, chỉ khi có ô tạm (P-11). Hạn mức đi qua trait [`Quota`] (cài cho `CacheLink`; test
+//! cài sổ giả).
+
+use std::cmp::Reverse;
+use std::time::Duration;
+
+use crate::memory::CacheLink;
+use crate::time::Instant;
+
+/// Số `end_frame` liên tiếp tối đa một ô rảnh được giữ mà không dùng (C-4: giữ khi `idle ≤ N_IDLE`).
+/// Đề xuất ADR 0015 QĐ-5, chốt bằng số đo WP-RT1.
+pub(crate) const N_IDLE: u32 = 2;
+/// Tuổi tối đa của một ô rảnh (tính từ lúc chuyển rảnh, `since`). Đề xuất ADR 0015 QĐ-5, chốt bằng số đo
+/// WP-RT1.
+pub(crate) const T_IDLE: Duration = Duration::from_secs(1);
+
+/// Chính sách giữ ô rảnh: thả ô khi `idle > n_idle` hoặc tuổi `≥ t_idle`. Không có trường tuỳ chọn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct IdlePolicy {
+    pub(crate) n_idle: u32,
+    pub(crate) t_idle: Duration,
+}
+
+impl IdlePolicy {
+    /// Chính sách của ADR 0015 QĐ-5 (`N_IDLE = 2`, `T_IDLE = 1 s`), bật ở RT1-b bước b5.
+    pub(crate) const ADR: Self = Self {
+        n_idle: N_IDLE,
+        t_idle: T_IDLE,
+    };
+    /// Hành vi của `ViewportPool` hôm nay (ô không dùng một khung bị thả; tuổi không bao giờ đạt
+    /// `Duration::MAX`), dùng ở RT1-b bước b2 để tách đổi cấu trúc khỏi đổi hành vi.
+    pub(crate) const LEGACY: Self = Self {
+        n_idle: 0,
+        t_idle: Duration::MAX,
+    };
+}
+
+/// Định dạng target. WP-RT1 chỉ có định dạng đích của bộ vẽ (pipeline dựng theo nó), 4 byte mỗi pixel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TargetFormat {
+    Output,
+}
+
+impl TargetFormat {
+    /// Byte mỗi pixel của một mẫu.
+    pub(crate) const fn bytes_per_pixel(self) -> u64 {
+        match self {
+            Self::Output => 4,
+        }
+    }
+}
+
+/// Tập cờ usage của target (độc lập `wgpu`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TargetUsage(u8);
+
+impl TargetUsage {
+    /// Không cờ nào.
+    pub(crate) const NONE: Self = Self(0);
+    /// Đích render pass (`RENDER_ATTACHMENT`).
+    pub(crate) const ATTACHMENT: Self = Self(1);
+    /// Lấy mẫu qua bind group (`TEXTURE_BINDING`).
+    pub(crate) const SAMPLED: Self = Self(2);
+    /// Nguồn chép (`COPY_SRC`).
+    pub(crate) const COPY_SRC: Self = Self(4);
+    /// Đích chép (`COPY_DST`).
+    pub(crate) const COPY_DST: Self = Self(8);
+
+    /// Hợp hai tập cờ.
+    pub(crate) const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// `true` nếu có mọi cờ của `other`.
+    pub(crate) const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+
+/// Khoá tái dùng đầy đủ của một target (ADR 0015 QĐ-7): cỡ, định dạng, số mẫu, usage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TargetDesc {
+    pub(crate) size: (u32, u32),
+    pub(crate) format: TargetFormat,
+    pub(crate) samples: u32,
+    pub(crate) usage: TargetUsage,
+}
+
+impl TargetDesc {
+    /// Target của một viewport: đích render pass, lấy mẫu khi ghép vào lớp cha.
+    pub(crate) const fn viewport(size: (u32, u32)) -> Self {
+        Self {
+            size,
+            format: TargetFormat::Output,
+            samples: 1,
+            usage: TargetUsage::ATTACHMENT.union(TargetUsage::SAMPLED),
+        }
+    }
+
+    /// Render target bền vững `R` (mô tả của ngoại lệ E-D3a): thêm `COPY_SRC` để chép lên đích.
+    pub(crate) const fn scene(size: (u32, u32)) -> Self {
+        Self {
+            size,
+            format: TargetFormat::Output,
+            samples: 1,
+            usage: TargetUsage::ATTACHMENT
+                .union(TargetUsage::SAMPLED)
+                .union(TargetUsage::COPY_SRC),
+        }
+    }
+
+    /// `w·h·bpp·samples`, hoặc `None` nếu tích tràn `u64`: mô tả không biểu diễn được, `acquire` và
+    /// `ensure_persistent` từ chối nó (`TooLarge`), nên không ô nào của sổ có mô tả như vậy.
+    pub(crate) fn checked_bytes(&self) -> Option<u64> {
+        u64::from(self.size.0)
+            .checked_mul(u64::from(self.size.1))
+            .and_then(|px| px.checked_mul(self.format.bytes_per_pixel()))
+            .and_then(|b| b.checked_mul(u64::from(self.samples)))
+    }
+
+    /// `checked_bytes`, tràn thì `u64::MAX` (không bao giờ vừa hạn mức nào).
+    pub(crate) fn bytes(&self) -> u64 {
+        self.checked_bytes().unwrap_or(u64::MAX)
+    }
+}
+
+/// Chủ của một target bền. WP sau thêm `Layer`, `Viewport`, `App` (C-8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TargetOwner {
+    Scene,
+}
+
+impl TargetOwner {
+    /// Loại (QĐ-3) của target bền thuộc chủ này.
+    pub(crate) const fn kind(self) -> TargetKind {
+        match self {
+            Self::Scene => TargetKind::Scene,
+        }
+    }
+}
+
+/// Vòng đời của một ô: tạm (qua chính sách mục rảnh) hoặc bền (chủ quyết sống chết).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TargetLifetime {
+    Transient,
+    Persistent(TargetOwner),
+}
+
+/// Loại target theo ADR 0015 QĐ-3, cho thống kê. WP sau thêm `EffectTransient`, `Layer`, ...
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TargetKind {
+    Viewport,
+    Scene,
+}
+
+/// Chỉ số ô; ổn định từ lúc cấp tới `end_frame` (không dồn ô giữa khung, P-8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct PoolSlot(pub(crate) u32);
+
+impl PoolSlot {
+    fn index(self) -> usize {
+        self.0 as usize
+    }
+
+    fn at(index: usize) -> Self {
+        Self(u32::try_from(index).unwrap_or(u32::MAX))
+    }
+}
+
+/// Ô bị pin trong khung (ADR 0015 QĐ-14): mọi ô cấp trong khung, và `R` khi đường của khung ghi hay đọc nó.
+/// Không hàm đuổi nào thả ô có ở đây (P-9).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct FramePins {
+    slots: Vec<bool>,
+    scene: bool,
+}
+
+impl FramePins {
+    /// Không ô nào bị pin (ngoài khung).
+    pub(crate) const EMPTY: Self = Self {
+        slots: Vec::new(),
+        scene: false,
+    };
+
+    /// Pin ô `slot`.
+    pub(crate) fn insert(&mut self, slot: PoolSlot) {
+        let i = slot.index();
+        if self.slots.len() <= i {
+            self.slots.resize(i + 1, false);
+        }
+        self.slots[i] = true;
+    }
+
+    /// `true` nếu `slot` bị pin.
+    pub(crate) fn contains(&self, slot: PoolSlot) -> bool {
+        self.slots.get(slot.index()).copied().unwrap_or(false)
+    }
+
+    /// Pin `R` tới hết khung (C-18: đường F, P, C).
+    pub(crate) fn pin_scene(&mut self) {
+        self.scene = true;
+    }
+
+    /// `true` nếu `R` bị pin.
+    pub(crate) fn scene(&self) -> bool {
+        self.scene
+    }
+}
+
+/// Hạn mức của cache giữ ô rảnh (`macon.viewport_pool`). Cài cho `CacheLink`; test cài sổ giả.
+pub(crate) trait Quota {
+    /// Hạn mức hiện hành (byte).
+    fn quota(&self) -> u64;
+    /// Đặt trước `bytes`; `true` nếu được cấp (byte đã cộng vào phần giữ).
+    fn try_reserve(&mut self, bytes: u64) -> bool;
+    /// Trả `bytes` đã đặt trước.
+    fn release(&mut self, bytes: u64);
+    /// Đối chiếu số thật (byte và số mục đang giữ) với sổ.
+    fn report(&mut self, held: u64, entries: u64);
+}
+
+impl Quota for CacheLink {
+    fn quota(&self) -> u64 {
+        CacheLink::quota(self)
+    }
+
+    fn try_reserve(&mut self, bytes: u64) -> bool {
+        CacheLink::try_reserve(self, bytes).is_granted()
+    }
+
+    fn release(&mut self, bytes: u64) {
+        CacheLink::release(self, bytes);
+    }
+
+    fn report(&mut self, held: u64, entries: u64) {
+        CacheLink::report(self, held, entries);
+    }
+}
+
+/// Phần sổ pool mà phép kiểm kế hoạch (K11) đọc; không phụ thuộc kiểu hạn mức.
+pub(crate) trait PoolState {
+    /// Mô tả của ô `slot` nếu ô sống và đang `InUse`.
+    fn lent(&self, slot: PoolSlot) -> Option<TargetDesc>;
+    /// Mô tả của ô bền của `owner`, nếu có.
+    fn persistent_desc(&self, owner: TargetOwner) -> Option<TargetDesc>;
+}
+
+/// Trạng thái một ô (bảng 4.2): S1/S2 `InUse`, S3 `Idle`, S4 `Persistent`. `since` chỉ có ở `Idle` (P-10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SlotState {
+    InUse {
+        reserved: bool,
+    },
+    Idle {
+        idle: u32,
+        since: Instant,
+        reserved: bool,
+    },
+    Persistent(TargetOwner),
+}
+
+/// Một ô sống của sổ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Slot {
+    pub(crate) desc: TargetDesc,
+    /// Loại của lần cấp gần nhất (thống kê).
+    pub(crate) kind: TargetKind,
+    pub(crate) state: SlotState,
+}
+
+impl Slot {
+    fn new(desc: TargetDesc, kind: TargetKind, state: SlotState) -> Self {
+        Self { desc, kind, state }
+    }
+
+    /// Vòng đời của ô.
+    pub(crate) fn lifetime(&self) -> TargetLifetime {
+        match self.state {
+            SlotState::Persistent(owner) => TargetLifetime::Persistent(owner),
+            SlotState::InUse { .. } | SlotState::Idle { .. } => TargetLifetime::Transient,
+        }
+    }
+
+    /// Byte của ô đang được đặt trước ở cache của pool.
+    fn reserved_bytes(&self) -> u64 {
+        match self.state {
+            SlotState::InUse { reserved: true } | SlotState::Idle { reserved: true, .. } => {
+                self.desc.bytes()
+            }
+            _ => 0,
+        }
+    }
+}
+
+/// Kết quả cấp ô.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Acquired {
+    pub(crate) slot: PoolSlot,
+    /// `true` nếu phải tạo texture mới.
+    pub(crate) created: bool,
+}
+
+/// Từ chối cấp ô: mô tả không biểu diễn được (`TargetDesc::checked_bytes` là `None`, tức `w·h·bpp·samples`
+/// tràn `u64`). Sổ không đổi. Người gọi (RT1-b) xử như vượt ngân sách và đếm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TooLarge;
+
+/// Kết quả `ensure_persistent` khi mô tả biểu diễn được.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ensured {
+    /// Ô của chủ có đúng mô tả đã xin (dùng lại hoặc vừa tạo).
+    Ready(Acquired),
+    /// Mô tả đổi trong khi ô của chủ đang bị pin: ô cũ (mô tả cũ) giữ nguyên tới khi pin nhả; gọi lại sau
+    /// `end_frame` để thay. Khung này dùng ô cũ hoặc đi đường không cần nó.
+    Deferred {
+        /// Ô cũ, vẫn là ô của chủ.
+        kept: PoolSlot,
+    },
+}
+
+/// Kết quả `drop_persistent`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DropOutcome {
+    /// Ô đã thả.
+    Dropped,
+    /// `R` đang bị pin: hoãn tới đầu khung kế (`scene_release_pending`, 3.8).
+    Deferred,
+    /// Không có ô của chủ này.
+    Absent,
+}
+
+/// Kết quả `end_frame`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FrameEnd {
+    /// Nợ hạn mức của pool (bước 0, C-19): phần vượt hạn mức không trả được bằng ô rảnh, tức nằm ở ô bị pin,
+    /// `max(0, byte ô InUse{reserved: true} − quota)`, đo trước khi nhả pin; đã trả ở bước 3 cùng lần gọi.
+    pub(crate) debt: u64,
+}
+
+/// Nợ hạn mức của khung (3.8, QĐ-14): nợ pool (bước 0 của `end_frame`) cộng phần vượt hạn mức của
+/// `macon.scene_target` khi `R` bị pin. Người gọi đọc `scene_pinned` TRƯỚC khi trao pin cho `end_frame`.
+pub(crate) fn pinned_over_quota(
+    pool_debt: u64,
+    scene_pinned: bool,
+    scene_held: u64,
+    scene_quota: u64,
+) -> u64 {
+    let scene = if scene_pinned {
+        scene_held.saturating_sub(scene_quota)
+    } else {
+        0
+    };
+    pool_debt.saturating_add(scene)
+}
+
+/// `true` nếu ô bền của `owner` đang bị pin trong khung (C-18): không thả, không thay.
+fn owner_pinned(owner: TargetOwner, pins: &FramePins) -> bool {
+    match owner {
+        TargetOwner::Scene => pins.scene(),
+    }
+}
+
+/// Tổng cộng bão hoà (byte của sổ; cùng cách với phép tính hạn mức, không tràn).
+fn saturating_sum(bytes: impl Iterator<Item = u64>) -> u64 {
+    bytes.fold(0, u64::saturating_add)
+}
+
+/// Sổ của pool target. Xem tài liệu module và bảng 4.2 của `changes/WP-RT1.md`.
+pub(crate) struct PoolBook<Q> {
+    /// `None` = chỗ trống. Chỉ `end_frame` dồn ô.
+    slots: Vec<Option<Slot>>,
+    /// Cache giữ ô rảnh; `None` khi chưa gắn (ô dùng trong khung luôn được giữ, `reserved = false`).
+    memory: Option<Q>,
+    policy: IdlePolicy,
+    /// Texture tạo (tạm và bền): `targets_created`.
+    created: u64,
+    /// Texture tạo cho ô loại `Viewport`: `viewport_textures_created`.
+    viewport_created: u64,
+    /// Giữa `begin_frame` và `end_frame`.
+    in_frame: bool,
+}
+
+impl<Q: Quota> PoolBook<Q> {
+    /// Sổ rỗng, chưa gắn hạn mức.
+    pub(crate) fn new(policy: IdlePolicy) -> Self {
+        Self {
+            slots: Vec::new(),
+            memory: None,
+            policy,
+            created: 0,
+            viewport_created: 0,
+            in_frame: false,
+        }
+    }
+
+    /// Gắn cache mới (ngoài khung). Ô rảnh bị thả (đặt trước thuộc sổ cũ), ô bền bị thả (chủ đã bỏ đăng ký
+    /// trước, như `Gpu::attach_memory`).
+    pub(crate) fn attach(&mut self, memory: Q) {
+        debug_assert!(
+            !self.in_frame,
+            "attach chỉ gọi ngoài khung (bảng 4.2, S1/S2)"
+        );
+        for i in 0..self.slots.len() {
+            if self.slots[i].is_some() {
+                self.free(i);
+            }
+        }
+        self.memory = Some(memory);
+        self.report();
+    }
+
+    /// Mở khung. `end_frame` đóng nó đúng một lần (E-1).
+    pub(crate) fn begin_frame(&mut self) {
+        debug_assert!(!self.in_frame, "begin_frame hai lần không có end_frame");
+        self.in_frame = true;
+    }
+
+    /// Cấp ô tạm cho `desc`: ô `Idle` cùng khoá đầy đủ (`idle` nhỏ nhất, rồi chỉ số nhỏ nhất), không có thì
+    /// tạo. Ô được pin trong `pins`. Không bao giờ trả ô bền (P-2). Mô tả không biểu diễn được: `TooLarge`, sổ
+    /// và `pins` không đổi.
+    pub(crate) fn acquire(
+        &mut self,
+        desc: TargetDesc,
+        kind: TargetKind,
+        pins: &mut FramePins,
+    ) -> Result<Acquired, TooLarge> {
+        debug_assert!(self.in_frame, "acquire chỉ gọi trong khung");
+        if desc.checked_bytes().is_none() {
+            return Err(TooLarge);
+        }
+        let best = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, slot)| {
+                let slot = slot.as_ref()?;
+                if slot.desc != desc {
+                    return None;
+                }
+                match slot.state {
+                    SlotState::Idle { idle, .. } => Some((idle, i)),
+                    SlotState::InUse { .. } | SlotState::Persistent(_) => None,
+                }
+            })
+            .min();
+        if let Some((_, i)) = best
+            && let Some(slot) = self.slots[i].as_mut()
+        {
+            let reserved = match slot.state {
+                SlotState::Idle { reserved, .. } => reserved,
+                _ => false,
+            };
+            slot.state = SlotState::InUse { reserved };
+            slot.kind = kind;
+            let slot = PoolSlot::at(i);
+            pins.insert(slot);
+            return Ok(Acquired {
+                slot,
+                created: false,
+            });
+        }
+        if kind == TargetKind::Viewport {
+            self.viewport_created += 1;
+        }
+        let slot = self.create(Slot::new(desc, kind, SlotState::InUse { reserved: false }));
+        pins.insert(slot);
+        Ok(Acquired {
+            slot,
+            created: true,
+        })
+    }
+
+    /// Ô bền của `owner` cho `desc`: cùng `desc` thì dùng lại; khác (đổi cỡ) thì thả ô cũ và tạo mới, trừ khi
+    /// ô cũ đang bị pin: khi đó `Deferred`, ô cũ giữ nguyên tới khi pin nhả (bảng 4.2, S4: pin giữ ô vật lý
+    /// của chủ không đổi trong cả khung). Mô tả không biểu diễn được: `TooLarge`, sổ không đổi.
+    pub(crate) fn ensure_persistent(
+        &mut self,
+        owner: TargetOwner,
+        desc: TargetDesc,
+        pins: &FramePins,
+    ) -> Result<Ensured, TooLarge> {
+        if desc.checked_bytes().is_none() {
+            return Err(TooLarge);
+        }
+        if let Some(i) = self.find_persistent(owner) {
+            if self.slots[i].is_some_and(|slot| slot.desc == desc) {
+                return Ok(Ensured::Ready(Acquired {
+                    slot: PoolSlot::at(i),
+                    created: false,
+                }));
+            }
+            if owner_pinned(owner, pins) {
+                return Ok(Ensured::Deferred {
+                    kept: PoolSlot::at(i),
+                });
+            }
+            self.free(i);
+        }
+        let slot = self.create(Slot::new(desc, owner.kind(), SlotState::Persistent(owner)));
+        Ok(Ensured::Ready(Acquired {
+            slot,
+            created: true,
+        }))
+    }
+
+    /// Thả ô bền của `owner`; ô đang bị pin thì hoãn (bảng 4.2, S4).
+    pub(crate) fn drop_persistent(&mut self, owner: TargetOwner, pins: &FramePins) -> DropOutcome {
+        let Some(i) = self.find_persistent(owner) else {
+            return DropOutcome::Absent;
+        };
+        if owner_pinned(owner, pins) {
+            return DropOutcome::Deferred;
+        }
+        self.free(i);
+        DropOutcome::Dropped
+    }
+
+    /// Ô bền hiện tại của `owner`.
+    pub(crate) fn persistent(&self, owner: TargetOwner) -> Option<PoolSlot> {
+        self.find_persistent(owner).map(PoolSlot::at)
+    }
+
+    /// Bậc 1 của thang từ chối: thả mọi ô tạm không bị pin (tức mọi ô `Idle`). Không bao giờ ô bền.
+    pub(crate) fn release_idle(&mut self, pins: &FramePins) {
+        for i in 0..self.slots.len() {
+            let transient =
+                self.slots[i].is_some_and(|slot| slot.lifetime() == TargetLifetime::Transient);
+            if transient && !pins.contains(PoolSlot::at(i)) {
+                self.free(i);
+            }
+        }
+    }
+
+    /// Cuối khung (3.2), sau submit duy nhất hoặc sau khi bỏ encoder. Nhận pin của khung; sau lần gọi không
+    /// còn ô `InUse` (P-3). Đọc `now` đúng một lần khi có ô tạm, không đọc khi không có (P-11).
+    pub(crate) fn end_frame(&mut self, now: impl FnOnce() -> Instant, pins: FramePins) -> FrameEnd {
+        debug_assert!(self.in_frame, "end_frame không có begin_frame (E-1)");
+        self.in_frame = false;
+        // Bước 0: nợ đo khi pin còn hiệu lực (ô `InUse` là ô bị pin).
+        let debt = self.pinned_debt();
+        drop(pins);
+        if self.has_transient() {
+            let t = now();
+            self.age_idle(t);
+            self.retire_in_use(t);
+            self.trim(&FramePins::EMPTY);
+        }
+        // Bước 4: chỉ ở đây (không còn ô nào được trao trong khung) mới dồn ô.
+        self.slots.retain(Option::is_some);
+        debug_assert!(
+            !self
+                .slots
+                .iter()
+                .flatten()
+                .any(|slot| matches!(slot.state, SlotState::InUse { .. })),
+            "còn ô InUse sau end_frame (P-3)"
+        );
+        self.report();
+        FrameEnd { debt }
+    }
+
+    /// Điểm kiểm ngoài khung (sau sự kiện app, áp lực): có ô `Idle` thì đọc `now` một lần và thả ô có tuổi
+    /// `≥ t_idle` (không đổi `idle`); rồi cắt theo hạn mức. Không bao giờ thả ô trong `pins`.
+    pub(crate) fn fit_to_quota(&mut self, pins: &FramePins, now: impl FnOnce() -> Instant) {
+        let has_idle = self
+            .slots
+            .iter()
+            .flatten()
+            .any(|slot| matches!(slot.state, SlotState::Idle { .. }));
+        if has_idle {
+            let t = now();
+            for i in 0..self.slots.len() {
+                let expired = match self.slots[i] {
+                    Some(Slot {
+                        state: SlotState::Idle { since, .. },
+                        ..
+                    }) => t.saturating_duration_since(since) >= self.policy.t_idle,
+                    _ => false,
+                };
+                if expired && !pins.contains(PoolSlot::at(i)) {
+                    self.free(i);
+                }
+            }
+        }
+        self.trim(pins);
+        self.report();
+    }
+
+    /// `true` nếu phần giữ vượt hạn mức hiện tại (chỉ đọc).
+    pub(crate) fn over_quota(&self) -> bool {
+        self.memory
+            .as_ref()
+            .is_some_and(|memory| self.held() > memory.quota())
+    }
+
+    /// Byte đang đặt trước ở cache của pool (ô `reserved`).
+    pub(crate) fn held(&self) -> u64 {
+        saturating_sum(self.slots.iter().flatten().map(Slot::reserved_bytes))
+    }
+
+    /// Byte mọi ô (tạm, rảnh, bền), cộng bão hoà.
+    pub(crate) fn bytes(&self) -> u64 {
+        saturating_sum(self.slots.iter().flatten().map(|slot| slot.desc.bytes()))
+    }
+
+    /// Byte ô bền của `owner`, cộng bão hoà.
+    pub(crate) fn bytes_of(&self, owner: TargetOwner) -> u64 {
+        saturating_sum(
+            self.slots
+                .iter()
+                .flatten()
+                .filter(|slot| slot.state == SlotState::Persistent(owner))
+                .map(|slot| slot.desc.bytes()),
+        )
+    }
+
+    /// Byte mọi ô tạm (`InUse` và `Idle`), cộng bão hoà.
+    pub(crate) fn bytes_transient(&self) -> u64 {
+        saturating_sum(
+            self.slots
+                .iter()
+                .flatten()
+                .filter(|slot| slot.lifetime() == TargetLifetime::Transient)
+                .map(|slot| slot.desc.bytes()),
+        )
+    }
+
+    /// Số ô tạm có loại `kind` (`ResourceStats::viewport_textures` với `Viewport`).
+    pub(crate) fn transient_count(&self, kind: TargetKind) -> usize {
+        self.slots
+            .iter()
+            .flatten()
+            .filter(|slot| slot.kind == kind && slot.lifetime() == TargetLifetime::Transient)
+            .count()
+    }
+
+    /// Texture đã tạo (tạm và bền).
+    pub(crate) fn created(&self) -> u64 {
+        self.created
+    }
+
+    /// Texture đã tạo cho ô loại `Viewport`.
+    pub(crate) fn viewport_created(&self) -> u64 {
+        self.viewport_created
+    }
+
+    /// Ô ở chỉ số `slot` (`None` nếu trống hoặc ngoài mảng).
+    pub(crate) fn slot(&self, slot: PoolSlot) -> Option<&Slot> {
+        self.slots.get(slot.index()).and_then(Option::as_ref)
+    }
+
+    /// Độ dài mảng ô (kể cả chỗ trống); `TargetPool` giữ mảng đối tượng GPU cùng độ dài.
+    pub(crate) fn slot_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    fn find_persistent(&self, owner: TargetOwner) -> Option<usize> {
+        self.slots
+            .iter()
+            .position(|slot| slot.is_some_and(|slot| slot.state == SlotState::Persistent(owner)))
+    }
+
+    fn has_transient(&self) -> bool {
+        self.slots
+            .iter()
+            .flatten()
+            .any(|slot| slot.lifetime() == TargetLifetime::Transient)
+    }
+
+    /// Đặt ô mới vào chỗ trống đầu tiên (chỉ số các ô khác không đổi), không có thì thêm vào cuối.
+    fn create(&mut self, slot: Slot) -> PoolSlot {
+        self.created += 1;
+        if let Some(free) = self.slots.iter().position(Option::is_none) {
+            self.slots[free] = Some(slot);
+            PoolSlot::at(free)
+        } else {
+            self.slots.push(Some(slot));
+            PoolSlot::at(self.slots.len() - 1)
+        }
+    }
+
+    /// Thả ô `i`; trả byte về cache nếu đã đặt trước.
+    fn free(&mut self, i: usize) {
+        if let Some(slot) = self.slots[i].take() {
+            let bytes = slot.reserved_bytes();
+            if bytes > 0
+                && let Some(memory) = self.memory.as_mut()
+            {
+                memory.release(bytes);
+            }
+        }
+    }
+
+    /// Bước 0 (C-19): phần vượt hạn mức còn lại khi đã cắt mọi ô rảnh, tức nằm ở ô bị pin:
+    /// `max(0, byte ô InUse{reserved: true} − quota)`.
+    fn pinned_debt(&self) -> u64 {
+        let Some(quota) = self.memory.as_ref().map(Quota::quota) else {
+            return 0;
+        };
+        let pinned = saturating_sum(
+            self.slots
+                .iter()
+                .flatten()
+                .filter(|slot| slot.state == SlotState::InUse { reserved: true })
+                .map(|slot| slot.desc.bytes()),
+        );
+        pinned.saturating_sub(quota)
+    }
+
+    /// Bước 1: ô đã `Idle` từ trước lần gọi này: `idle += 1`; thả khi `idle > n_idle` hoặc tuổi `≥ t_idle`.
+    /// `since` không đổi.
+    fn age_idle(&mut self, t: Instant) {
+        for i in 0..self.slots.len() {
+            let Some(slot) = self.slots[i].as_mut() else {
+                continue;
+            };
+            let SlotState::Idle {
+                idle,
+                since,
+                reserved,
+            } = slot.state
+            else {
+                continue;
+            };
+            let idle = idle.saturating_add(1);
+            let age = t.saturating_duration_since(since);
+            if idle > self.policy.n_idle || age >= self.policy.t_idle {
+                self.free(i);
+            } else {
+                slot.state = SlotState::Idle {
+                    idle,
+                    since,
+                    reserved,
+                };
+            }
+        }
+    }
+
+    /// Bước 2: ô `InUse` chuyển `Idle { idle: 0, since: t }`. Chưa đặt trước thì `try_reserve` (bị từ chối
+    /// thì thả); không gắn cache thì giữ, `reserved = false`.
+    fn retire_in_use(&mut self, t: Instant) {
+        for i in 0..self.slots.len() {
+            let Some(slot) = self.slots[i] else {
+                continue;
+            };
+            let SlotState::InUse { reserved } = slot.state else {
+                continue;
+            };
+            let kept = match (&mut self.memory, reserved) {
+                (_, true) => Some(true),
+                (Some(memory), false) => memory.try_reserve(slot.desc.bytes()).then_some(true),
+                (None, false) => Some(false),
+            };
+            match kept {
+                Some(reserved) => {
+                    self.slots[i] = Some(Slot {
+                        state: SlotState::Idle {
+                            idle: 0,
+                            since: t,
+                            reserved,
+                        },
+                        ..slot
+                    });
+                }
+                // Chưa đặt trước: không có gì để trả.
+                None => self.slots[i] = None,
+            }
+        }
+    }
+
+    /// Bước 3: thả ô `Idle` đã đặt trước, không bị pin, theo thứ tự `idle` lớn, `since` cũ, chỉ số lớn, tới
+    /// khi `held ≤ quota`. Không gắn cache thì không làm gì.
+    fn trim(&mut self, pins: &FramePins) {
+        let Some(quota) = self.memory.as_ref().map(Quota::quota) else {
+            return;
+        };
+        // Tính lại sau mỗi lần thả: `held` cộng bão hoà, trừ dần từ một tổng đã bão hoà thì sai.
+        while self.held() > quota {
+            let victim = self
+                .slots
+                .iter()
+                .enumerate()
+                .filter_map(|(i, slot)| match slot {
+                    Some(Slot {
+                        state:
+                            SlotState::Idle {
+                                idle,
+                                since,
+                                reserved: true,
+                            },
+                        ..
+                    }) if !pins.contains(PoolSlot::at(i)) => Some((*idle, Reverse(*since), i)),
+                    _ => None,
+                })
+                .max();
+            let Some((_, _, i)) = victim else {
+                break;
+            };
+            self.free(i);
+        }
+    }
+
+    /// Đối chiếu số thật với cache.
+    fn report(&mut self) {
+        let held = self.held();
+        let entries = self
+            .slots
+            .iter()
+            .flatten()
+            .filter(|slot| slot.reserved_bytes() > 0)
+            .count() as u64;
+        if let Some(memory) = self.memory.as_mut() {
+            memory.report(held, entries);
+        }
+    }
+}
+
+impl<Q: Quota> PoolState for PoolBook<Q> {
+    fn lent(&self, slot: PoolSlot) -> Option<TargetDesc> {
+        self.slot(slot)
+            .filter(|slot| matches!(slot.state, SlotState::InUse { .. }))
+            .map(|slot| slot.desc)
+    }
+
+    fn persistent_desc(&self, owner: TargetOwner) -> Option<TargetDesc> {
+        self.find_persistent(owner)
+            .and_then(|i| self.slots[i].map(|slot| slot.desc))
+    }
+}

@@ -6,9 +6,10 @@ ADR 0018 QĐ-7 và mục 3 (sẵn sàng cho web), ADR 0013 (H1–H5 qua ADR 0015
 dòng WP-RT1 mục 4.2; `changes/E-D3.md`, `changes/WP-GRAD.md`, `changes/WP-SHADOW.md` (làm mẫu cấu trúc). Mốc:
 `origin/main` `b77f1d0` (đã có WP-GRAD, WP-SHADOW, E-D3a). Nhánh `feat/wp-rt1-plan`.
 
-**Trạng thái: KẾ HOẠCH, đã sửa theo Codex review r1 và quyết định PM 2026-12-16 (mục 9, 8.2). Chưa có mã sản
-phẩm.** Mã duy nhất là test đo hiện trạng `tests/offscreen/rt1_baseline.rs` (mọi test `#[ignore]`, chỉ in dòng
-`MEASURED`, không khẳng định hành vi).
+**Trạng thái: RT1-a đã cài (mục 10: phần CPU thuần `gpu/plan.rs`, `gpu/targets/book.rs`, mô hình tham chiếu, kit
+đột biến), đã sửa theo Codex review r1 của RT1-a (10.8). RT1-b chưa bắt đầu: kế hoạch và sổ chưa có người gọi lúc
+chạy.** Kế hoạch đã sửa theo Codex review r1 và quyết định PM 2026-12-16 (mục 9, 8.2). Test đo hiện trạng
+`tests/offscreen/rt1_baseline.rs` giữ nguyên (mọi test `#[ignore]`, chỉ in dòng `MEASURED`, không khẳng định hành vi).
 Số ghi "đo" có nguồn ở mục 2.3. Số ghi "suy ra từ mã" chưa được đo; số ghi "mô hình" là giá trị mô hình tham chiếu
 của kế hoạch này sẽ cho, chưa chạy.
 
@@ -156,7 +157,16 @@ pub(crate) enum TargetOwner { Scene }              // WP sau thêm Layer, Viewpo
 pub(crate) enum TargetKind { Viewport, Scene }     // loại QĐ-3 cho thống kê; WP sau thêm EffectTransient, ...
 pub(crate) struct PoolSlot(u32);                   // chỉ số ô, ổn định tới end_frame
 pub(crate) struct FramePins { slots: Vec<bool>, scene: bool }
-impl TargetDesc { pub(crate) fn bytes(&self) -> u64 }   // w·h·bpp(format)·samples, nhân có kiểm tràn
+impl TargetDesc {
+    pub(crate) fn checked_bytes(&self) -> Option<u64>; // w·h·bpp(format)·samples; None nếu tràn u64
+    pub(crate) fn bytes(&self) -> u64;                 // checked_bytes, tràn thì u64::MAX
+}
+pub(crate) struct TooLarge;                        // từ chối mô tả không biểu diễn được (checked_bytes = None)
+pub(crate) enum Ensured { Ready(Acquired), Deferred { kept: PoolSlot } }   // kết quả ensure_persistent
+impl PoolBook<Q> {
+    pub(crate) fn acquire(&mut self, desc, kind, pins: &mut FramePins) -> Result<Acquired, TooLarge>;
+    pub(crate) fn ensure_persistent(&mut self, owner, desc, pins: &FramePins) -> Result<Ensured, TooLarge>;
+}
 
 // gpu/plan.rs
 pub(crate) struct TargetId(u16);                   // chỉ số target tạm trong kế hoạch
@@ -170,13 +180,20 @@ pub(crate) struct PassDesc {
     pub region: PixelRect, pub reads: Vec<TargetRef>, pub work: PassWork, pub group: PassGroup,
 }
 pub(crate) struct FramePlan { passes: Vec<PassDesc>, transients: Vec<TransientDecl> }
-struct TransientDecl { desc: TargetDesc, kind: TargetKind, slot: PoolSlot }
+pub(crate) struct TransientDecl { desc: TargetDesc, kind: TargetKind, slot: PoolSlot }
+pub(crate) const MAX_TRANSIENTS: usize = 1 << 16;  // mọi giá trị của TargetId(u16)
+pub(crate) enum DeclareError { TooMany, SlotShared } // TooMany: hết TargetId; SlotShared: K12
 impl FramePlan {
-    pub(crate) fn declare(&mut self, desc: TargetDesc, kind: TargetKind, slot: PoolSlot) -> TargetId;
+    pub(crate) fn declare(&mut self, desc: TargetDesc, kind: TargetKind, slot: PoolSlot)
+        -> Result<TargetId, DeclareError>;           // lỗi thì kế hoạch không đổi
+    pub(crate) fn viewport(&mut self, desc, slot, layer, clear) -> Result<TargetRef, DeclareError>;
     pub(crate) fn push(&mut self, pass: PassDesc);
     pub(crate) fn validate(&self, env: &PlanEnv) -> Result<Lifetimes, PlanError>;
 }
-pub(crate) struct PlanEnv { surface: TargetDesc, scene: Option<SceneEnv> }   // SceneEnv: desc + nội dung hợp lệ?
+pub(crate) struct PlanEnv<'a> {
+    surface: TargetDesc, scene_valid: bool,         // scene_valid: máy trạng thái báo R Hợp lệ
+    pool: &'a dyn PoolState, pins: &'a FramePins,   // K11 đọc sổ và pin; mô tả R lấy từ sổ
+}
 ```
 
 `PassGroup` không có trong ADR: thêm vì QĐ-12 đòi thời gian theo nhóm pass.
@@ -186,13 +203,24 @@ pub(crate) struct PlanEnv { surface: TargetDesc, scene: Option<SceneEnv> }   // 
 **Mục.** Mỗi ô giữ `desc`, `lifetime`, `kind` (loại lần cấp gần nhất, cho thống kê), trạng thái (bảng 4.2), cờ
 `reserved` (đã đặt trước ở cache của mục), và đối tượng GPU (texture, view, bind group nếu `usage` có `SAMPLED`).
 
-**Cấp mục tạm** `acquire(device, desc, kind, pins) -> PoolSlot`: tìm ô `Idle` cùng `desc` đầy đủ (không bao giờ ô
-`Persistent`), chuyển sang `InUse` và ghi vào `pins`. Không có thì tạo texture (`targets_created += 1`; viewport còn
-`viewport_textures_created += 1`). Thứ tự chọn khi có nhiều ô cùng khoá: ô có `idle` nhỏ nhất, rồi chỉ số nhỏ nhất
-(tất định, mô hình dùng cùng luật).
+**Cấp mục tạm** `acquire(device, desc, kind, pins) -> Result<PoolSlot, TooLarge>`: tìm ô `Idle` cùng `desc` đầy đủ
+(không bao giờ ô `Persistent`), chuyển sang `InUse` và ghi vào `pins`. Không có thì tạo texture (`targets_created +=
+1`; viewport còn `viewport_textures_created += 1`). Thứ tự chọn khi có nhiều ô cùng khoá: ô có `idle` nhỏ nhất, rồi
+chỉ số nhỏ nhất (tất định, mô hình dùng cùng luật).
 
-**Mục bền.** `ensure_persistent(device, owner, desc) -> (PoolSlot, created: bool)`: có ô của `owner` cùng `desc` thì
-dùng lại; khác `desc` (đổi cỡ) thì thả ô cũ và tạo mới. `drop_persistent(owner)`, `persistent(owner) ->
+**Mô tả không biểu diễn được** (PM quyết 2026-12-16, review r1 RT1-a): `w·h·bpp·samples` tràn `u64`
+(`TargetDesc::checked_bytes` là `None`) thì `acquire` và `ensure_persistent` trả `TooLarge` **trước** khi ghi gì vào
+sổ (không ô, không pin, không đếm tạo). Người gọi ở RT1-b xử như vượt ngân sách (bỏ viewport, C-9; với `R`: khung đi
+D) và đếm. Kế hoạch không nêu trần kích thước nào khác; trần của thiết bị (`max_texture_dimension_2d`) là việc của
+`TargetPool` ở RT1-b (cần `device`).
+
+**Mục bền.** `ensure_persistent(device, owner, desc, pins) -> Result<Ensured, TooLarge>`: có ô của `owner` cùng
+`desc` thì dùng lại (`Ready`, `created = false`); khác `desc` (đổi cỡ) thì thả ô cũ và tạo mới (`Ready`, `created =
+true`), **trừ khi** ô cũ đang bị pin (`pins.scene()` với `Scene`): khi đó `Deferred { kept }`, ô cũ giữ nguyên mô tả
+cũ tới khi pin nhả, và lần `ensure_persistent` đầu tiên sau `end_frame` mới thay (PM quyết 2026-12-16, review r1
+RT1-a). Hợp đồng: **pin giữ ô vật lý của chủ (chỉ số và mô tả) không đổi trong cả khung**, như `drop_persistent`
+(`Deferred`). RT1-b gọi `ensure_persistent` trước khi pin `R` (C-18); nếu vẫn nhận `Deferred` (đổi cỡ sau khi đã pin
+trong cùng khung) thì khung không dùng `R` với mô tả mới. `drop_persistent(owner, pins)`, `persistent(owner) ->
 Option<PoolSlot>`. Mục bền **không** qua chính sách mục rảnh và **không** vào `macon.viewport_pool`: chủ của nó
 (`Retained` cho `Scene`) giữ đặt trước ở cache riêng (`macon.scene_target`) và quyết sống chết theo máy trạng thái.
 Pool chỉ giữ đối tượng GPU và đếm byte.
@@ -245,7 +273,9 @@ của profiler; pool target đọc đồng hồ một lần cuối khung khi đa
 **Thang từ chối bậc 1** `release_idle(pins)`: thả mọi ô `Idle` (không bao giờ ô trong `pins`, không bao giờ ô bền).
 Mọi hàm đuổi của pool nhận `&FramePins` theo chữ ký (QĐ-14), không có hàm đuổi nào không nhận pin.
 
-**Byte.** `bytes()` = Σ `desc.bytes()` mọi ô (tạm, rảnh, bền). `bytes_of(owner)`, `bytes_transient()`.
+**Byte.** `bytes()` = Σ `desc.bytes()` mọi ô (tạm, rảnh, bền). `bytes_of(owner)`, `bytes_transient()`. Mọi tổng
+của sổ (`bytes`, `bytes_of`, `bytes_transient`, `held`, nợ bước 0) cộng **bão hoà** (`u64::saturating_add`), cùng cách
+với phép tính hạn mức; mỗi ô biểu diễn được (`TooLarge` ở trên) nhưng hai ô lớn vẫn có thể tràn tổng.
 `gpu_bytes_held` sau RT1 = atlas + atlas màu + `targets.bytes()` + surface + staging + texture app, và **bỏ** số
 hạng `retained.bytes()` riêng: `R` tính đúng một lần, qua pool (bất biến B-1, 4.1). `held_without_scene` =
 `gpu_bytes_held − targets.bytes_of(Scene)`.
@@ -281,8 +311,8 @@ hoặc `Persistent(Scene)` (F, P); rồi `Copy { src: Persistent(Scene) }` lên 
 | # | Luật | Lỗi |
 |---|---|---|
 | K1 | Mọi `TargetRef::Transient(id)` có `id` đã khai | `UnknownTarget` |
-| K2 | Pass đọc (`reads`, `Copy.src`) target **đã được ghi** (`Store`) bởi pass trước trong kế hoạch, hoặc target bền có nội dung hợp lệ (`PlanEnv`) | `ReadBeforeWrite` |
-| K3 | Không pass nào đọc chính target nó ghi | `ReadWriteSame` |
+| K2 | Pass đọc (`reads`, `Copy.src`) target **đã được ghi** (`Store`) bởi pass trước trong kế hoạch, hoặc target bền có nội dung hợp lệ (`PlanEnv`). `Copy` chỉ làm đích có nội dung khi `rect` phủ **cả** đích, hoặc khi đích vốn đã có; chép vùng con vào đích chưa có nội dung để đích vẫn chưa có (review r1 RT1-a) | `ReadBeforeWrite` |
+| K3 | Không pass nào đọc chính target nó ghi hay resolve vào, so theo **ô vật lý** (ô của khai báo, chủ bền, đích), không theo id (phòng thủ sau K12) | `ReadWriteSame` |
 | K4 | `Load` trên target tạm chỉ sau một pass `Store` lên nó; `Load` trên `Scene` chỉ khi nội dung hợp lệ; `Load` sau `Discard` là lỗi | `LoadWithoutContent` |
 | K5 | `Surface` không bao giờ được đọc (surface chỉ `RENDER_ATTACHMENT`, `gpu/surface.rs`) | `SurfaceRead` |
 | K6 | `resolve_to` chỉ khi `samples > 1`, cùng cỡ, cùng định dạng, đích resolve 1 mẫu | `ResolveMismatch` |
@@ -291,6 +321,7 @@ hoặc `Persistent(Scene)` (F, P); rồi `Copy { src: Persistent(Scene) }` lên 
 | K9 | Target đọc qua bind group có `SAMPLED` | `NotSampled` |
 | K10 | Mọi target tạm đã khai được ghi ít nhất một lần và được đọc ít nhất một lần (không khai thừa) | `UnusedTransient` |
 | K11 | PL1 (QĐ-14): mọi `PoolSlot` trong kế hoạch là ô sống, đang `InUse` và nằm trong `FramePins`; `Persistent(owner)` có ô sống | `DeadTarget` |
+| K12 | Kiểm ở `declare`, không ở `validate`: mỗi `PoolSlot` được khai cho **một** `TargetId` (hai id cùng một ô thì K3 và nội dung theo id sai). Thêm: tối đa `MAX_TRANSIENTS = 65.536` target tạm (mọi giá trị `TargetId(u16)`) | `DeclareError::SlotShared` / `TooMany`, kế hoạch không đổi |
 
 **Khoảng sống.** Với mỗi target tạm, `[dùng đầu, dùng cuối]` (dùng = đọc, ghi, resolve). `transient_peak_bytes` =
 max theo chỉ số pass của tổng byte target tạm đang sống. Với viewport hôm nay: mọi target viewport sống tới pass
@@ -309,7 +340,8 @@ thêm bộ đếm công khai nào (không thêm trường ngoài ADR); nếu tes
 chỉ có ở test (`#[cfg(test)]`, trong `FrameWork` hoặc `Gpu`). Không panic.
 
 **Chi phí.** Không viewport: 1 pass, 0 target tạm, `validate` O(1). `M` viewport: O(M) pass, O(M) lượt đọc. Không
-`HashMap`; trạng thái "đã ghi" là `Vec<u8>` theo `TargetId`. Ngân sách 6.2: ≤ 0,05 ms p95 cho khung 1.000 primitive.
+`HashMap`; trạng thái "đã ghi" là `Vec<bool>` theo `TargetId`. K12 quét các khai báo trước: O(M) mỗi `declare`, O(M²)
+một khung (M = 15 ở a5). Ngân sách 6.2: ≤ 0,05 ms p95 cho khung 1.000 primitive.
 
 ### 3.4 Luồng một khung: dựng → kiểm → encode → một submit
 
@@ -422,7 +454,7 @@ khung. Ghi `RELEASE_NOTES`.
 ### 3.9 `R` thành `SceneTarget` của pool; E-D3b vẫn chạy
 
 - `Retained` mất trường `texture`; giữ `machine`, `memory` (`macon.scene_target`), `ledger`, `enabled`, `pending`.
-  `sync_texture` → `targets.ensure_persistent(device, TargetOwner::Scene, desc_R)` với
+  `sync_texture` → `targets.ensure_persistent(device, TargetOwner::Scene, desc_R, pins)` (trước khi pin `R`) với
   `desc_R = { size: physical, format: Output, samples: 1, usage: ATTACHMENT | SAMPLED | COPY_SRC }`, đúng mô tả của
   ngoại lệ E-D3a. `drop_scene` (máy trạng thái) → `targets.drop_persistent(Scene)`. `scene_targets_created` đếm khi
   `ensure_persistent` báo `created`. `copy_to` thành pass `Copy` của kế hoạch.
@@ -432,7 +464,7 @@ khung. Ghi `RELEASE_NOTES`.
 - Máy trạng thái `gpu/retained/policy.rs` **không đổi**. Test `src/offscreen/retained_tests.rs` (D ≡ F từng byte, byte
   `R` đúng ở sổ, `R` bị thả trước mọi primitive) phải xanh không sửa khẳng định nào.
 - **E-D3b:** P = pass `Draw` lên `Persistent(Scene)` với `Load`, `region` = hộp bao vùng hỏng (lượt vẽ cắt theo vùng
-  hỏng như E-D3 thiết kế), rồi `Copy`. C = chỉ `Copy`. `PlanEnv::scene.valid` = máy trạng thái báo Hợp lệ. K2/K4 từ
+  hỏng như E-D3 thiết kế), rồi `Copy`. C = chỉ `Copy`. `PlanEnv::scene_valid` = máy trạng thái báo Hợp lệ. K2/K4 từ
   chối P/C khi `R` không Hợp lệ. WP-RT1 thêm test CPU cho hai dạng kế hoạch này (chưa có đường thật: `PathCaps`
   vẫn `default()`, `gpu/draw.rs:347`).
 
@@ -499,8 +531,11 @@ toàn bộ mục 3 tìm mọi giá trị đọc ở lần đầu, khi đối tư
 | P-7 | Cờ `reserved` ⇔ khoản đặt trước ở cache: Σ byte ô `reserved` = `held` của cache giả (mô hình) / `CacheLink::held` (GPU) | mô hình, GPU |
 | P-8 | Chỉ số ô (`PoolSlot`) không đổi từ `acquire` tới `end_frame` (không dồn giữa khung) | mô hình |
 | P-9 | Không hàm đuổi nào thả ô có trong `FramePins` | mô hình (thử mọi hàm đuổi với pin ngẫu nhiên) |
+| P-12 | Khi `R` bị pin: ô vật lý của `R` (chỉ số và mô tả) không đổi tới hết khung; `drop_persistent` và `ensure_persistent` khác mô tả trả `Deferred` (review r1 RT1-a) | mô hình (so sau mỗi bước khi `pins.scene()`), `s4_pinned_scene_keeps_its_slot_when_the_desc_changes` |
+| P-13 | Mọi ô của sổ có `checked_bytes` khác `None`; mọi tổng byte của sổ cộng bão hoà | mô hình (thao tác `TooLarge`), `unrepresentable_descs_are_refused`, `byte_sums_of_two_large_slots_saturate` |
 | B-1 | `gpu_bytes_held` tính byte `R` đúng một lần | GPU (`retained_target_bytes_are_exact_in_the_ledger`) |
 | PL-1 | Kế hoạch được encode đã qua `validate` (K1–K11) | `debug_assert` trong `encode`, test CPU |
+| PL-2 | Mỗi `PoolSlot` có tối đa một `TargetId` trong kế hoạch (K12, `declare`) | mô hình kế hoạch (1), phép phá 11, `two_ids_on_one_slot_are_rejected` |
 | E-1 | `targets.end_frame` chạy sau `submit_frame` hoặc `discard_frame`, đúng một lần mỗi `draw_frame` | `debug_assert` (cờ `frame` của `Gpu`), test trong crate |
 | S-1 | Mỗi lần thử vẽ không qua thang thu hồi: `work.submits == 1`; `queue.submit` chỉ xuất hiện ở `Gpu::submit_frame` và `gpu/textures.rs` `wait_idle` (mã không test) | test GPU trong crate; test quét nguồn (như `window_path_sources_never_wait_for_the_gpu`) |
 | A-1 | Trong một khung, không ô atlas glyph nào bị ghi hai lần | `debug_assert` trong `text_render` (đếm lần reset trong khung = 0 sau khi dựng bắt đầu); test GPU T-atlas |
@@ -521,7 +556,8 @@ không thể xảy ra, có `debug_assert` nếu ghi rõ.
 | S0 | `acquire(desc)`, không ô `Idle` nào khớp | tạo ô ⇒ S1, vào `pins`; `targets_created += 1` (`viewport_textures_created += 1` nếu loại `Viewport`) |
 | S0 | `end_frame` | pool không có ô tạm ⇒ **không** đọc đồng hồ; không đổi gì (P-11) |
 | S0 | `fit_to_quota` ngoài khung | không có ô `Idle` ⇒ không đọc đồng hồ; không đổi gì |
-| S0 | `ensure_persistent(owner, desc)` | tạo ô ⇒ S4, `targets_created += 1`, báo `created` |
+| S0 | `ensure_persistent(owner, desc)` | tạo ô ⇒ S4, `targets_created += 1`, báo `created` (cả khi pin `R` đã bật: không có ô cũ để giữ) |
+| mọi trạng thái | `acquire(desc)` / `ensure_persistent(owner, desc)` với `desc.checked_bytes() = None` | `TooLarge`; không đổi gì (không ô, không pin, không đếm) |
 | S0 | `release_idle`, cắt hạn mức, `drop_persistent`, `attach`, đồng hồ đứng/lùi | không đổi gì |
 | S1 | `acquire` (bất kỳ) | không là ứng viên (đang dùng); yêu cầu khác được ô khác hoặc ô mới |
 | S1 | `end_frame` (có ô tạm ⇒ đã đọc `t`) | bước 2: có sổ và `try_reserve` được ⇒ S3 `{0, since: t, reserved: true}`; bị từ chối ⇒ thả; không gắn sổ ⇒ S3 `{0, since: t, reserved: false}` |
@@ -546,7 +582,8 @@ không thể xảy ra, có `debug_assert` nếu ghi rõ.
 | S4 | `acquire` (bất kỳ) | không bao giờ khớp yêu cầu tạm (P-2) |
 | S4 | `end_frame`, `fit_to_quota`, `release_idle`, cắt hạn mức của pool | không đổi; không tính là "ô tạm" khi quyết có đọc đồng hồ không. Chủ tự cắt qua cache của nó (`macon.scene_target`) |
 | S4 | `ensure_persistent(owner, desc)` cùng `desc` | dùng lại, `created = false` |
-| S4 | `ensure_persistent(owner, desc')` khác `desc` | thả ô cũ, tạo ô mới ⇒ S4, `targets_created += 1`, `created = true` |
+| S4 | `ensure_persistent(owner, desc')` khác `desc`, ô **không** bị pin | thả ô cũ, tạo ô mới ⇒ S4, `targets_created += 1`, `created = true` |
+| S4 | `ensure_persistent(owner, desc')` khác `desc`, ô bị pin | `Deferred { kept }`: không đổi gì (P-12); lần gọi đầu sau `end_frame` thay ô |
 | S4 | `drop_persistent(owner)` | thả (nếu `R` bị pin: hoãn tới đầu khung kế, `scene_release_pending`, 3.8) |
 | S4 | `attach` sổ mới | thả (chủ bị bỏ đăng ký trước, như `Gpu::attach_memory`) |
 | S4 | đồng hồ đứng/lùi | không áp dụng |
@@ -577,8 +614,9 @@ Không thêm dependency: PRNG xorshift64* có seed (như test ngẫu nhiên WP-G
 **Mô hình pool** (`gpu/targets/tests.rs`, ≥ 2.000 seed × 200 bước): mô hình là một `Vec` bản ghi `(desc, lifetime,
 state, idle, since, reserved)` viết thẳng theo bảng 4.2, không tối ưu, cộng sổ giả `QuotaBook {quota, held}`. Cài đặt
 `PoolBook` chạy song song trên cùng chuỗi thao tác sinh ngẫu nhiên:
-`begin_frame`; `acquire(desc)` với desc rút từ 6 khoá (2 cỡ × 3 tổ hợp usage/samples, gồm `samples = 4`);
-`ensure_persistent(Scene, desc)` / `drop_persistent`; `set_quota(q)` (tăng, giảm, về 0); `fit_to_quota`;
+`begin_frame`; `acquire(desc)` với desc rút từ 6 khoá (2 cỡ × 3 tổ hợp usage/samples, gồm `samples = 4`), 3 % là
+mô tả tràn `u64` (`TooLarge`); `ensure_persistent(Scene, desc, pins)` (5 % tràn) / `drop_persistent`; pin `R` giữa
+khung (thay ô bị hoãn khi đang pin, P-12); `set_quota(q)` (tăng, giảm, về 0); `fit_to_quota`;
 `release_idle(pins)`; `end_frame(now)`; `attach` (sổ mới); hạn mức từ chối ngẫu nhiên. Đồng hồ giả là một bước
 thời gian riêng trong chuỗi thao tác: tiến 0–1,5 s (vượt `T_IDLE` thường xuyên), **đứng** (tiến 0, khoảng 1/4 số
 bước) và **lùi** tới 0,5 s (khoảng 1/20 số bước, chỉ đồng hồ giả). Chuỗi luôn bắt đầu từ pool rỗng, nên mọi seed có
@@ -594,16 +632,23 @@ liên tục 5 s, vắng một khung, quay lại: không tạo texture mới); T-
 
 **Mô hình kế hoạch** (`gpu/plan/tests.rs`, ≥ 2.000 seed):
 1. *Kế hoạch tuỳ ý:* sinh 1–12 pass trên 0–6 target tạm + `Scene` + `Surface`, load/store/reads/Copy/resolve/samples
-   ngẫu nhiên (khoảng một nửa hợp lệ). Bộ kiểm tham chiếu viết O(n²) thẳng theo bảng K1–K11, chạy từng luật trên từng
-   pass theo thứ tự. So: kết quả `Ok`/`Err(lỗi đầu tiên, pass)`; khi `Ok`, khoảng sống từng target và
+   ngẫu nhiên (khoảng một nửa hợp lệ). Mỗi khai báo sau khai báo đầu có 10 % khai lại ô của một khai báo trước:
+   `declare` phải trả `SlotShared` (mô hình của `declare`), rồi khai báo trùng được dựng thẳng vào kế hoạch để kiểm K3
+   theo ô vật lý. Kế hoạch dựng có `R` thì 30 % thêm một target chép từ `R` (cả đích hay vùng con) rồi được lớp chính
+   lấy mẫu. Bộ kiểm tham chiếu viết O(n²) thẳng theo bảng K1–K11, chạy từng luật trên từng pass theo thứ tự; nội dung
+   tìm bằng cách quét ngược, `Copy` vùng con (không phủ cả đích theo `pixel_box`) không quyết định nên quét tiếp. So: kết quả `Ok`/`Err(lỗi đầu tiên, pass)`; khi `Ok`, khoảng sống từng target và
    `transient_peak_bytes` (mô hình tính bằng cách duyệt từng chỉ số pass).
-2. *Kế hoạch từ cảnh:* sinh cây (0–20 viewport, có viewport lồng, viewport ngoài đích, cỡ 0) và đường D/F/P/C với `R`
-   Hợp lệ hoặc không. Hàm dựng kế hoạch thật (bản thuần CPU, không GPU) cho kế hoạch; khẳng định: hợp lệ khi đầu vào
-   hợp lệ (P/C chỉ khi `R` Hợp lệ); số pass `Draw` = 1 + số viewport được vẽ; viewport lồng và viewport cỡ 0 không có
-   pass; pass con đứng trước pass cha; khung D không viewport có đúng một pass, đích `Surface`, `Clear`.
-3. *Chèn lỗi:* lấy kế hoạch hợp lệ của (2), áp một trong 10 phép phá (đảo thứ tự con/cha, đổi `Clear` → `Load`, đọc
+2. *Kế hoạch từ cảnh:* đường D/F/P/C với `R` Hợp lệ hoặc không, và một **danh sách phẳng** 0–20 viewport (không có
+   C), 10 % cỡ 0. Bộ sinh bỏ viewport cỡ 0 ngay trong vòng lặp (mô phỏng luật bỏ của `draw.rs`, không gọi
+   `FramePlan::viewport`), không sinh vị trí, không sinh viewport lồng. `FramePlan::viewport` và `root` cho kế hoạch;
+   khẳng định: hợp lệ khi đầu vào hợp lệ (P/C chỉ khi `R` Hợp lệ); số pass `Draw` = 1 + số viewport được vẽ; pass con
+   đứng trước pass cha; khung D không viewport có đúng một pass, đích `Surface`, `Clear`; khoảng sống và đỉnh byte.
+   **Viewport lồng và viewport ngoài đích** là luật của `draw.rs` (`allow_viewports`, `viewport_placement`), không
+   của kế hoạch: kiểm ở bước tích hợp RT1-b (b2), khi `draw.rs` dựng kế hoạch thật (review r1 RT1-a).
+3. *Chèn lỗi:* lấy kế hoạch hợp lệ của (2), áp một trong 11 phép phá (đảo thứ tự con/cha, đổi `Clear` → `Load`, đọc
    chính mình, xoá pass ghi, `Discard` trước `Load`, khai thừa, `Surface` thành nguồn, `resolve_to` với 1 mẫu, ô
-   chết, `Copy` thiếu usage) ⇒ phải bị từ chối đúng mã lỗi.
+   chết, `Copy` thiếu usage, và từ review r1: hai id một ô, tức `declare` phải trả `SlotShared` rồi khai báo trùng dựng
+   thẳng có pass ghi nó đọc viewport đầu) ⇒ phải bị từ chối đúng mã lỗi và đúng pass.
 
 **Mô hình vòng đời khung** (`gpu/targets/tests.rs`, ≥ 2.000 seed): chuỗi lần thử với vẽ lại ngẫu nhiên (atlas đầy),
 bỏ kế hoạch, pin `R`, hạn mức `scene_target` giảm giữa khung. Kiểm bảng 4.3 (thao tác cấm ⇒ lỗi trong mô hình),
@@ -743,6 +788,19 @@ Chuỗi "cũ" là mã **sẽ viết** ở RT1; kit chốt chuỗi đúng khi cà
 | M-25 | `book.rs` thứ tự bước | bước 2 (chuyển `InUse → Idle`) chạy trước bước 1 (tính tuổi) | bảng (c) `p = 3` (3 → 60), mô hình (RA-2) |
 | M-26 | `book.rs` đọc đồng hồ | gọi `now()` cả khi không có ô tạm | T-no-clock (P-11) |
 
+Thêm sau Codex review r1 của RT1-a (một đột biến cho mỗi đổi hành vi; chuỗi chính xác ở kit):
+
+| # | Tệp | Cũ → mới | Test dự kiến đỏ |
+|---|---|---|---|
+| M-43 | `plan.rs` K12 | kiểm ô đã khai trong `declare` → `false` | `two_ids_on_one_slot_are_rejected`, mô hình (1), phép phá 11 |
+| M-44 | `plan.rs` K3 | ô vật lý của target tạm → chỉ số id (hành vi trước sửa) | `two_ids_on_one_slot_are_rejected`, mô hình (1), phép phá 11 |
+| M-45 | `plan.rs` K2 | `Copy` vùng con đánh dấu cả đích có nội dung (hành vi trước sửa) | `partial_copy_into_a_new_target_leaves_it_unwritten`, mô hình (1) |
+| M-46 | `plan.rs` `declare` | hết `TargetId` vẫn nhận, id bão hoà (hành vi trước sửa) | `declare_stops_at_the_last_target_id` |
+| M-47 | `book.rs` `ensure_persistent` | bỏ kiểm pin, thay `R` đang bị pin (hành vi trước sửa) | `s4_pinned_scene_keeps_its_slot_when_the_desc_changes`, mô hình pool (P-12) |
+| M-48 | `book.rs` `acquire` | bỏ kiểm `checked_bytes` | `unrepresentable_descs_are_refused`, mô hình pool |
+| M-49 | `book.rs` `ensure_persistent` | bỏ kiểm `checked_bytes` | `unrepresentable_descs_are_refused`, mô hình pool |
+| M-50 | `book.rs` tổng byte | cộng bão hoà → cộng cuộn (như `.sum()` bản release) | `byte_sums_of_two_large_slots_saturate` |
+
 ## 8. Rủi ro, câu hỏi, chưa kiểm
 
 ### 8.1 Rủi ro
@@ -824,3 +882,239 @@ KHÔNG grep". Lượt đo dùng gate đầy đủ không lọc (chặt hơn), c�
 | Codex r1 | Dẫn log ngoài repo | 2.3 dẫn `changes/WP-RT1-baseline.md` (lệnh, tên adapter, dòng `MEASURED` nguyên văn); đo lại có in tên adapter |
 | Codex r1 (nhỏ) | Bảng 6 ghi A/B "home1 + CI" trái 7.3 | A/B với `main` chỉ home1; CI: golden và so trong cùng lần chạy |
 | PM 2026-12-16 | Q-1–Q-9 | 8.2; áp vào 3.3, 3.5, 3.7, 3.10, cổng b2/b5/RT1-b, 8.3 |
+| Codex review r1 của RT1-a (không chặn; 6 nên sửa, 2 nhỏ) + PM 2026-12-16 | hai id một ô; `Copy` vùng con; pin không giữ ô khi thay `R`; tổng byte tràn; kit chờ vô hạn sau timeout; kit tính assertion production là test; `TargetId` thứ 65.537; tài liệu lệch mã | 3.1, 3.2, 3.3 (K2, K3, K12), 3.9, 4.1 (P-12, P-13, PL-2), 4.2, 4.4, 7.4 (M-43–M-50), 10.8 |
+
+## 10. Kết quả RT1-a
+
+Nhánh `feat/wp-rt1-a` tách từ `4ba7b5d`. Mã mới chỉ test dùng: `mod plan;` và `mod targets;` trong `gpu/mod.rs` có
+`#[cfg_attr(not(test), allow(dead_code))]`, ghi người nhận RT1-b. Không đổi mã ngoài hai module mới, không đổi
+`Cargo.toml`/`Cargo.lock`, golden giữ nguyên.
+
+### 10.1 Commit
+
+| Commit | Nội dung |
+|---|---|
+| `7cf72be` Add the target pool book | `gpu/targets.rs` (`mod book`), `gpu/targets/book.rs`, test đơn vị bảng 4.2 (`gpu/targets/tests.rs`) |
+| `3642c29` Add the frame plan and its CPU checks | `gpu/plan.rs` (kiểu 3.1, `validate` K1–K11, khoảng sống, bảng 4.3), test đơn vị từng luật |
+| `327eabb` Add a reference model for frame plans | mô hình 4.4 (1)–(3) |
+| `3369457` Add a reference model for the target pool | mô hình pool (P-1…P-11), bảng (c), ca `T_IDLE`, vòng đời khung |
+| `dc02750` Measure frame plan build time | `plan_build_time` (`#[ignore]`, chỉ bản release) |
+| `d0ba0a8` Add the RT1-a mutation kit | `changes/WP-RT1-mutations/run.py`, `test_classify.py` |
+| a6 Record RT1-a results | mục này, `changes/WP-RT1-mutations.md` |
+
+Thứ tự khác bảng 5: a3 (sổ) đi trước a1 vì `plan.rs` dùng `TargetDesc`, `PoolSlot`, `FramePins`, `PoolState` của
+`book.rs`; mô hình vòng đời (a4) dùng `PlanPhase`/`PlanStep` nên đi sau a1. Kit đột biến bảng 5 xếp ở b8; giao việc
+RT1-a đòi kit ngay, nên kit ở RT1-a chỉ có đột biến của `plan.rs` và `book.rs` (b8 thêm đột biến RT1-b). Mỗi commit sinh
+lại CODEMAP trong cùng commit.
+
+### 10.2 Gate
+
+Mỗi commit có mã chạy gate đầy đủ trên home1, không lọc, tuần tự (checkout sạch từng commit trong worktree tạm
+ngoài repo, lượt `rt1a-gate-<commit>-1216`):
+
+```sh
+cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked && MACON_REQUIRE_GPU=1 cargo test --workspace --locked && python3 tools/check_boundaries.py && python3 -m unittest discover -s tools -p test_*.py && python3 tools/generate_codemap.py --check && python3 tools/check_user_docs.py && RUSTFLAGS="-D warnings" cargo check -p macon-engine --target wasm32-unknown-unknown --locked
+```
+
+| Commit | `REMOTE_EXIT` | Test qua / đỏ / bỏ qua (mọi binary) | Binary `lib` | Dòng `SKIPPED` |
+|---|---:|---|---:|---:|
+| `7cf72be` | 0 | 1.238 / 0 / 27 | 891 | 0 |
+| `3642c29` | 0 | 1.261 / 0 / 27 | 914 | 0 |
+| `327eabb` | 0 | 1.264 / 0 / 27 | 917 | 0 |
+| `3369457` | 0 | 1.272 / 0 / 27 | 925 | 0 |
+| `dc02750` | 0 | 1.272 / 0 / 28 | 925 | 0 |
+| `d0ba0a8` | 0 | 1.272 / 0 / 28 | 925 | 0 |
+
+Bỏ qua thêm một ở `dc02750` là `plan_build_time` (`#[ignore]`). Ở `d0ba0a8`: `Ranh giới kiến trúc: OK`, `tools`
+282 test OK, `CODEMAP: khớp mã`, `check_user_docs: OK`, wasm32 biên dịch xong. Commit a6 chỉ đổi tài liệu trong
+`changes/` (CODEMAP không đổi; `generate_codemap.py --check`, `check_user_docs.py` chạy lại cục bộ).
+
+### 10.3 Mô hình tham chiếu (home1, lượt `rt1a-dev5-1216`, `cargo test -p macon-engine --locked --lib -- gpu::plan gpu::targets --nocapture`: 71 qua, 0 đỏ, 1 bỏ qua là `plan_build_time`)
+
+| Mô hình | Seed | Dòng `MODEL` |
+|---|---:|---|
+| kế hoạch (1) tuỳ ý so bộ kiểm tham chiếu O(n²) | 2.000 | `valid=835`, mọi loại lỗi K1–K11 xuất hiện: `by_kind=[320, 181, 53, 76, 130, 37, 10, 147, 42, 11, 158]` |
+| kế hoạch (2) từ cảnh (D/F/P/C, 0–20 viewport) | 2.000 | hợp lệ đúng khi đầu vào hợp lệ; khoảng sống và đỉnh byte khớp |
+| kế hoạch (3) phá cảnh hợp lệ, đúng luật và đúng pass | 2.000 | 10 phép phá, mỗi phép ≥ 20 lần: `applied=[158, 121, 119, 106, 122, 290, 163, 134, 116, 88]` |
+| pool: thao tác ngẫu nhiên so mô hình, kiểm P-1…P-11 sau mỗi bước | 2.000 × 200 bước | `ops=400000`, mọi seed qua khung đầu (`first_frame_forced=528`), đồng hồ đứng/lùi, `clock_reads=48738` |
+| vòng đời khung (bảng 4.3 + sổ, nợ, E-1, P-3, D-1) | 2.000 | `redraws=14852`, `frames_with_debt=2427` |
+
+0 lệch. Bảng (c) (2.3), mô hình và sổ thật cùng ra:
+
+| Chính sách | Mô hình | Sổ |
+|---|---|---|
+| ADR (`N_IDLE = 2`, `T_IDLE = 1 s`), hạn mức đủ | `[1, 2, 3, 60, 60, 1, 1, 15]` | như mô hình |
+| ADR, hạn mức 0 | `[60, 60, 60, 60, 60, 30, 20, 15]` | như mô hình |
+| `LEGACY` (`N_IDLE = 0`, không `T_IDLE`), hạn mức đủ | `[1, 60, 60, 60, 60, 30, 20, 15]` = số đo hôm nay (2.3 (c)) | như mô hình |
+| ADR, không gắn sổ | `[1, 2, 3, 60, 60, 1, 1, 15]` | như mô hình |
+
+Dòng "Mô hình" của 2.3 (c) là `[1, 2, 3, 60, 60, 1, 1, 15]`: khớp. Mục "Mô hình bảng 2.3 (c)" của 8.4 đã kiểm ở phía
+CPU; phía GPU vẫn ở b5.
+
+### 10.4 Đột biến
+
+Kit `changes/WP-RT1-mutations/run.py` (mẫu SHADOW sau fix1, self-test `test_classify.py`), lượt home1
+`rt1a-mut2-1216` trên cây `d0ba0a8`: lượt nền 37 oracle `PASS`; 30 đột biến (M-1–M-9, M-21–M-23, M-25, M-26, M-27–M-42),
+59 lần chạy oracle dự kiến, cả 59 `KILLED` tại dòng `assert*!` của mã test; 0 `SURVIVED`, 0 `INFRA_ERROR`;
+`KIT_STATUS=0`, `REMOTE_EXIT=0`. Bảng, chuỗi vá chính xác và dòng panic từng lần chạy: `changes/WP-RT1-mutations.md`. Sau review r1: lượt mới ở 10.8.4 (38 đột biến, 75/75 `KILLED`); tệp đó nay chứa lượt mới.
+
+### 10.5 Số đo a5 (dựng + `validate`, home1 CPU, bản release, lượt `rt1a-a5-1216`)
+
+`cargo test -p macon-engine --release --locked --lib plan_build_time -- --ignored --nocapture`, 10.000 lần sau 1.000
+lần khởi động, ô pool cấp trước (không đo):
+
+```
+MEASURED rt1 plan_build case=frame_1000_shapes viewports=0 passes=1 iters=10000 p50_ns=333 p95_ns=342 max_ns=9869
+MEASURED rt1 plan_build case=frame_15_viewports viewports=15 passes=16 iters=10000 p50_ns=3547 p95_ns=3603 max_ns=8131
+```
+
+| Khung | Pass | p50 | p95 | Ngân sách p95 |
+|---|---:|---:|---:|---:|
+| 1.000 hình, không viewport | 1 | 0,33 µs | 0,34 µs | 50 µs |
+| 15 viewport | 16 | 3,5 µs | 3,6 µs | 50 µs |
+
+Trong ngân sách (C-20: home1, không thay số máy dev). Hình không vào kế hoạch (chúng là instance của lớp), nên khung
+1.000 hình là kế hoạch 1 pass; số đo không phụ thuộc số hình. Chi phí dựng kế hoạch theo số viewport (≈ 0,22 µs mỗi
+viewport ở đây). `encode_ns` bản release (8.4) chưa đo: đó là b9.
+
+### 10.6 Lệch kế hoạch và điều quan sát
+
+- **`PlanEnv`** (3.1 từng ghi `PlanEnv { surface, scene: Option<SceneEnv> }`; đã sửa 3.1, 3.9 ở 10.8): mã có
+  `surface`, `scene_valid`, `pool: &dyn PoolState`, `pins: &FramePins`. Mô tả của `R` lấy từ sổ pool
+  (`persistent_desc(Scene)`), không chép vào `SceneEnv`; K11 cần sổ và pin, nên `PlanEnv` mang chúng. Không đổi luật
+  nào.
+- **Công thức nợ bước 0** (3.2 "`max(0, held − quota)` phần nằm ở ô `InUse{reserved: true}`"): mã tính `max(0,
+  Σ byte InUse{reserved: true} − quota)`, tức phần vượt còn lại sau khi bước 3 cắt hết ô rảnh. Cách đọc khác,
+  `min(max(0, held − quota), Σ byte bị pin)`, tính cả phần mà cắt ô rảnh trả được; ca S2 (`s2_end_frame_measures_debt_then_settles`)
+  phân biệt hai cách (A = 1.600 byte, hạn mức 800, B rảnh 1.920: nợ 800 theo mã, 1.600 theo cách đọc kia; bản cài
+  đầu tiên dùng cách đọc kia và đỏ đúng ở khẳng định này). Đột biến M-35 (nợ = Σ byte bị pin, không trừ hạn mức) đỏ
+  sớm hơn, ở khung đầu của cùng ca (nợ phải 0, ra 1.600). Cần PM/review xác nhận cách đọc trước b6.
+- **Khoá phụ không bao giờ quyết định một mình**: hai ô rảnh cùng `idle` đã chuyển rảnh trong cùng một lần
+  `end_frame`, nên có cùng `since`; khoá `since` của thứ tự cắt (bảng 4.2) chỉ là thừa. Tương tự, theo phân tích tay,
+  khoá `idle` của `acquire` trùng khoá chỉ số. Hai khoá giữ như kế hoạch; không có đột biến nào nhắm riêng chúng
+  (M-37, M-38 đảo cả khoá).
+- **`region`** của pass chưa có luật K nào kiểm (K8 kiểm `rect` của `Copy`, không kiểm `region` của `Draw`). Đề xuất:
+  RT1-b thêm luật "region nằm trong target" nếu cần, hoặc ghi rõ là không kiểm.
+- **Luật bỏ viewport** (cỡ 0, lồng) là của `draw.rs`; bộ sinh của mô hình (2) mô phỏng luật đó (không gọi
+  `FramePlan::viewport` cho chúng). Khi RT1-b nối `draw.rs`, mô hình phải đối chiếu lại.
+- **M-24** (đồng hồ của host) thuộc RT1-b (`context.rs`), không có trong kit RT1-a.
+- Lệch quy tắc giao việc như 8.4: lệnh sau-sửa có `grep` và `--skip offscreen_`; gate ở 10.2 chạy đầy đủ, không lọc.
+
+### 10.7 Chưa kiểm
+
+- Mọi phần GPU (RT1-b): kế hoạch chưa có người gọi lúc chạy.
+- `encode_ns` bản release, RTX, WARP, cửa sổ thật: như 8.4.
+- Số a5 là CPU home1, không phải máy dev (C-20).
+
+### 10.8 Sửa sau Codex review r1 của RT1-a (lượt `rt1a-fix1`)
+
+Review `results/codex-review-rt1a-r1.md` (tài khoản ta): **không chặn**, 6 nên sửa và 2 nhỏ. Kiểm từng điểm bằng mã
+thật trước khi sửa: cả 8 điểm đúng. Mỗi điểm hành vi có test hồi quy viết theo ca Codex nêu, chạy **đỏ** trên mã cũ
+trước khi sửa (home1, lượt `rt1a-fix1-red-1216`, mã chưa đổi):
+
+| Điểm | Test hồi quy (API cũ) | Kết quả trên mã cũ |
+|---|---|---|
+| 1 hai id một ô | `two_ids_on_one_slot_are_rejected` (ba pass của Codex) | `Ok(Lifetimes { spans: [(0, 1), (1, 2)], .. })`, mong `ReadWriteSame` ở pass 1 |
+| 2 `Copy` vùng con | `partial_copy_into_a_new_target_leaves_it_unwritten` | `Ok(..)`, mong `ReadBeforeWrite` ở pass 1 |
+| 3 pin không giữ ô khi thay `R` | `s4_pinned_scene_keeps_its_slot_when_the_desc_changes` | mô tả `R` thành `(24, 20)` ngay trong khung, mong `(20, 20)` |
+| 4 mô tả tràn | `unrepresentable_descs_are_refused` | 2 ô được tạo, mong 0 |
+| 4 tổng tràn | `byte_sums_of_two_large_slots_saturate` | panic `attempt to add with overflow` trong `Iterator::sum` |
+| 5 kit chờ vô hạn | `test_timeout_does_not_wait_for_a_pipe_holder_outside_the_group` | `run` chờ 20,2 s (hết đời tiến trình giữ pipe), mong < 15 s |
+| 6 kit tính assertion production | `test_assertion_after_the_test_module_is_infra_error` | `KILLED`, mong `INFRA_ERROR` (cũng đỏ cục bộ) |
+| 7 `TargetId` thứ 65.537 | `declare_stops_at_the_last_target_id` | 65.537 khai báo trong kế hoạch, mong 65.536 |
+
+#### 10.8.1 Quyết định PM 2026-12-16 (áp vào kế hoạch)
+
+- **QĐ-r1-1 (điểm 1).** `declare` từ chối khai báo thứ hai trỏ cùng `PoolSlot` (K12, `DeclareError::SlotShared`, kế
+  hoạch không đổi), và K3 so xung đột theo **ô vật lý** để phòng thủ nhiều lớp. Bảng K (3.3) có K12 và K3 mới.
+- **QĐ-r1-2 (điểm 2).** `Copy` chỉ làm đích có nội dung toàn bộ khi `rect` phủ cả đích hoặc đích vốn đã có; chép vùng
+  con vào đích chưa có nội dung để đích vẫn chưa có (đọc là K2, `Load` là K4). Mô hình tham chiếu sửa theo.
+- **QĐ-r1-3 (điểm 3).** Khi `R` bị pin, thay ô (mô tả đổi) bị hoãn như thả: `Ensured::Deferred { kept }`, ô cũ giữ
+  nguyên, lần `ensure_persistent` đầu sau khi pin nhả mới thay. Hợp đồng ở rustdoc `ensure_persistent`, 3.2, bảng 4.2
+  (S4) và bất biến P-12.
+- **QĐ-r1-4 (điểm 4).** Mô tả không biểu diễn được (`w·h·bpp·samples` tràn `u64`) bị từ chối ngay ở `acquire` và
+  `ensure_persistent` (`TooLarge`), trước khi ghi vào sổ; RT1-b xử như vượt ngân sách và đếm. Mọi tổng của sổ cộng bão
+  hoà. Kế hoạch không nêu trần kích thước nào khác ngoài tràn `u64` (3.2): trần thiết bị để RT1-b.
+- **QĐ-r1-5, QĐ-r1-6 (điểm 5, 6).** Kit chỉ hỗ trợ POSIX (home1): kiểm nền tảng lúc khởi động (`INFRA_ERROR`,
+  `KIT_STATUS=1` nếu không phải POSIX), `killpg` cả nhóm, thu đầu ra sau timeout có hạn (`DRAIN_TIMEOUT = 5 s`) rồi bỏ
+  pipe. `KILLED` chỉ khi dòng panic nằm trong `plan/tests.rs` hoặc `targets/tests.rs`.
+- **Điểm 7, 8.** `declare` trả `DeclareError::TooMany` khi đã có `MAX_TRANSIENTS = 65.536` target; tài liệu sửa ở đầu
+  tệp, 3.1, 3.2, 3.3, 3.9, 4.4 (2): viewport lồng và ngoài đích kiểm ở bước tích hợp RT1-b.
+
+Không quyết định nào ở trên mâu thuẫn bất biến khác. Một hệ quả cần RT1-b xử: `ensure_persistent` nhận `pins`, nên
+`Retained::sync_texture` phải gọi nó **trước** khi pin `R` (C-18 đã đặt thứ tự này: cấp rồi pin); `Deferred` chỉ xảy ra
+khi cỡ đổi sau khi đã pin trong cùng khung.
+
+#### 10.8.2 Commit sửa
+
+| Commit | Điểm | Nội dung |
+|---|---|---|
+| `f8ade4e` Refuse oversized pool targets and saturate byte sums | 4 | `checked_bytes`, `TooLarge` ở `acquire`/`ensure_persistent`, tổng bão hoà (cắt hạn mức tính lại `held` sau mỗi lần thả thay vì trừ dần một tổng có thể đã bão hoà); mô hình pool có thao tác `TooLarge`; M-48, M-49, M-50 |
+| `92038f0` Defer replacing a pinned scene target | 3 | `Ensured`, `ensure_persistent(.., pins)`, `owner_pinned` dùng chung với `drop_persistent`; mô hình pool hoãn thay khi pin và kiểm P-12 sau mỗi bước; M-47 (M-40 đổi chuỗi vá) |
+| `790008c` Reject shared slots and spent ids in plan declare | 1, 7 | `DeclareError`, `MAX_TRANSIENTS`, K3 theo `Physical`; mô hình (1) có mô hình `declare` và khai báo trùng, phép phá 11; M-43, M-44, M-46 (M-2 đổi chuỗi vá) |
+| `d0c91b2` Keep a partial copy target without content | 2 | `stored` của `Copy` theo vùng; mô hình tham chiếu quét tiếp qua `Copy` vùng con; bộ sinh (1) thêm target chép từ `R`; M-45 |
+| `3e5822b` Bound the mutation kit cleanup after a timeout | 5 | `platform_problem`, `run_command` (`killpg`, `DRAIN_TIMEOUT`), self-test nền tảng và dọn tiến trình (lệnh python giả, cháu giữ pipe trong nhóm và ngoài nhóm) |
+| `6d58e5f` Count only the oracle test files as test code | 6 | `TEST_FILES`; fixture có assertion production sau dấu đóng `mod tests` |
+| (commit này) Update the RT1 plan after review r1 | 8 | tài liệu |
+
+#### 10.8.3 Rà lỗi cùng loại
+
+| Loại | Chỗ đã rà | Kết quả |
+|---|---|---|
+| Danh tính theo id thay vì ô vật lý (điểm 1) | K2, K4, K10, khoảng sống/đỉnh, K6, `FramePins`, `acquire`, ô bền với ô tạm | K2/K4/K10 và khoảng sống vẫn theo id: đúng khi mỗi ô một id, điều K12 bảo đảm (`transients` riêng tư, chỉ `declare` thêm; `viewport` đi qua `declare`). K6: đích và đích resolve cùng ô thì cùng mô tả (K11), mâu thuẫn `samples > 1` với `samples == 1`, nên K6 đã chặn. `acquire` không bao giờ trả ô đang `InUse` (S1/S2 không là ứng viên) nên hai lần cấp trong khung không chung ô. Ô tạm và ô bền không trùng: K11 đòi ô tạm `InUse`, ô bền không bao giờ `InUse` (P-2). Không thêm sửa |
+| Ghi một phần coi như ghi cả đích (điểm 2) | `Draw` với `region` nhỏ hơn đích, `resolve_to`, `Discard` | `Draw` + `Clear` xoá cả attachment (wgpu `LoadOp::Clear` không theo scissor), `Draw` + `Load` cần nội dung có trước (K4): cả hai để đích có nội dung toàn bộ. Resolve MSAA ghi cả texture. `Discard` làm mất nội dung. Không thêm sửa. `region` vẫn chưa có luật K (10.6) |
+| Thao tác thả hay thay ô bị pin (điểm 3) | `drop_persistent`, `ensure_persistent`, `release_idle`, `fit_to_quota`, cắt hạn mức, `end_frame`, `attach`, `acquire`, `create` (dùng lại chỗ trống) | `drop_persistent` và `ensure_persistent` dùng chung `owner_pinned`. `release_idle`, `fit_to_quota`, cắt hạn mức chỉ chạm ô `Idle` và kiểm `pins` (P-9). `end_frame` nhận pin rồi mới thả. `attach` thả mọi ô nhưng chỉ gọi ngoài khung (`debug_assert`, bản phát hành không kiểm; RT1-b gọi từ `Gpu::attach_memory` ngoài khung): giữ như cũ, ghi nhận. `acquire` chỉ đổi ô `Idle`. `create` dùng lại chỗ trống của ô đã thả trong khung; ô bị pin không bao giờ bị thả trong khung nên chỗ trống không bao giờ là ô bị pin |
+| Tràn số (điểm 4, 7) | tổng của sổ, `trim`, `pinned_debt`, `report`, đỉnh byte của kế hoạch, `pinned_over_quota`, bộ đếm `created`, `PoolSlot::at`, `TargetId`, `FramePins::insert` | Sửa: `held`, `bytes`, `bytes_of`, `bytes_transient`, `pinned_debt` cộng bão hoà; `trim` tính lại `held` sau mỗi lần thả (trước đó trừ dần từ một tổng). Đã đúng từ trước: đỉnh byte (`saturating_add`), `pinned_over_quota`. Chấp nhận: bộ đếm `u64` tăng 1 mỗi texture; `PoolSlot::at` bão hoà ở `u32::MAX` (mảng ô > 4·10⁹ phần tử, không thực tế); `FramePins::insert` cấp `Vec<bool>` tới chỉ số ô, chỉ số đến từ chính sổ. Quan sát, không sửa (ngoài quyết định PM): mô tả cỡ 0 hoặc `samples = 0` biểu diễn được (0 byte) và được `acquire` nhận; `draw.rs` bỏ viewport cỡ 0 trước khi cấp, RT1-b nên giữ luật đó ở `TargetPool` |
+| Kit chờ tiến trình (điểm 5) | mọi chỗ chờ trong `run.py` | chỉ còn `run_command`. Cùng mẫu (`proc.kill()` rồi `communicate()` không timeout, và nhánh không `killpg`) có ở `changes/WP-GRAD-mutations/run.py:266` và `changes/WP-SHADOW-mutations/run.py:328`: ngoài phạm vi WP này, không sửa; đề xuất PM giao sửa cùng mẫu |
+| Kit phân loại mã test (điểm 6) | `in_test_code`, `is_test_file` | sửa trong kit RT1-a. Cùng mẫu `#[cfg(test)]` + `mod tests {` ở `changes/WP-SHADOW-mutations/run.py:303-310`: ngoài phạm vi, chưa sửa, đề xuất như trên |
+| Tài liệu lệch mã (điểm 8) | toàn `WP-RT1.md`: chữ ký 3.1/3.2/3.9, bảng K, 4.2, 4.4, "đã ghi" `Vec<u8>` (3.3) | sửa: đầu tệp, 3.1 (`PlanEnv`, `TransientDecl`, `declare`, `TooLarge`, `Ensured`), 3.2 (`acquire`, `ensure_persistent`, byte), 3.3 (K2, K3, K12, `Vec<bool>`), 3.9 (`scene_valid`, `pins`), 4.1, 4.2, 4.4 (2) (danh sách phẳng), 7.4 |
+
+#### 10.8.4 Kết quả chạy lại (home1)
+
+Gate từng commit có mã: mỗi commit xuất bằng `git archive` ra thư mục tạm ngoài repo, chạy đúng lệnh gate của 10.2
+(không lọc) cộng `python3 -m unittest discover -s changes/WP-RT1-mutations -p "test_*.py"`:
+
+| Commit | Lượt | `cargo test` qua / đỏ / bỏ qua | `lib` | tools unittest | kit unittest | `REMOTE_EXIT` |
+|---|---|---:|---:|---:|---:|---:|
+| `f8ade4e` | `rt1a-fix1-gate-c1-1216` | 1.275 / 0 / 28 | 928 | 282 | 9 | 0 |
+| `92038f0` | `rt1a-fix1-gate-c2-1216` | 1.276 / 0 / 28 | 929 | 282 | 9 | 0 |
+| `790008c` | `rt1a-fix1-gate-c3-1216` | 1.278 / 0 / 28 | 931 | 282 | 9 | 0 |
+| `d0c91b2` | `rt1a-fix1-gate-c4-1216` | 1.279 / 0 / 28 | 932 | 282 | 9 | 0 |
+| `3e5822b` | `rt1a-fix1-gate-c5-1216` | 1.279 / 0 / 28 | 932 | 282 | 13 | 0 |
+| `6d58e5f` | `rt1a-fix1-gate-c6-1216` | 1.279 / 0 / 28 | 932 | 282 | 15 | 0 |
+
+Mọi lượt: fmt, clippy, doc, `check_boundaries`, `generate_codemap --check`, `check_user_docs`, wasm đều qua; 0 dòng
+`SKIPPED` (`MACON_REQUIRE_GPU=1`). Commit tài liệu (`2c25abf`, commit này) không đổi mã so với `6d58e5f`.
+
+Mô hình tham chiếu, lượt `rt1a-fix1-models-1216` trên cây `2c25abf` (`cargo test -p macon-engine --locked --lib --
+gpu::plan gpu::targets --nocapture`: 79 qua, 0 đỏ, 1 bỏ qua là `plan_build_time`), 2.000 seed mỗi mô hình, 0 lệch:
+
+```
+MODEL plan arbitrary seeds=2000 valid=670 by_kind=[322, 286, 116, 69, 130, 35, 2, 183, 36, 12, 139] shared_slot=363 partial_copy=288
+MODEL plan breaks seeds=2000 applied=[110, 116, 88, 104, 91, 288, 113, 130, 121, 96, 160]
+MODEL lifecycle seeds=2000 redraws=14852 frames_with_debt=2427
+MODEL pool random seeds=2000 ops=400000 first_frame_forced=528 clock_reads=48057 deferred=308 refused=3969
+```
+
+Bảng (c) (2.3): bốn dòng mô hình và sổ không đổi so với 10.3. `by_kind[6]` (K7) chỉ 2 lần trên 2.000 seed (trước: 10);
+bộ sinh (1) đổi phân bố khi thêm khai báo trùng ô và `Copy` vùng con, nguyên nhân chính xác chưa phân tích. Số này đủ
+để mô hình (1) thấy K7, nhưng mỏng: đề xuất RT1-b nâng tỉ lệ sinh ca K7.
+
+Số đo a5, cùng lượt (`cargo test -p macon-engine --release --locked --lib plan_build_time -- --ignored --nocapture`):
+
+```
+MEASURED rt1 plan_build case=frame_1000_shapes viewports=0 passes=1 iters=10000 p50_ns=341 p95_ns=572 max_ns=18153
+MEASURED rt1 plan_build case=frame_15_viewports viewports=15 passes=16 iters=10000 p50_ns=3643 p95_ns=3707 max_ns=30733
+```
+
+| Khung | p50 (10.5 → nay) | p95 (10.5 → nay) | Ngân sách p95 |
+|---|---:|---:|---:|
+| 1.000 hình, không viewport | 0,33 → 0,34 µs | 0,34 → 0,57 µs | 50 µs |
+| 15 viewport | 3,5 → 3,6 µs | 3,6 → 3,7 µs | 50 µs |
+
+Trong ngân sách. K3 theo ô vật lý và K12 thêm việc mỗi pass/khai báo; p95 của khung 1 pass tăng 0,23 µs, một lượt đo,
+chưa tách nhiễu máy khỏi chi phí mới.
+
+Đột biến, lượt `rt1a-fix1-mut-1216` trên cây `2c25abf`: lượt nền 43 oracle `PASS`; 38 đột biến (thêm M-43–M-50), 75
+lần chạy oracle dự kiến, cả 75 `KILLED` (33 ở `plan/tests.rs`, 42 ở `targets/tests.rs`); 0 loại khác; `KIT_STATUS=0`,
+`REMOTE_EXIT=0`. Bảng đầy đủ: `changes/WP-RT1-mutations.md` (thay bảng của 10.4).
