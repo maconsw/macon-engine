@@ -338,11 +338,14 @@ fn headless_frame_ids_with_real_drawing() {
     assert_eq!((report.attempts, report.presented), (6, 3));
 }
 
-/// T-idle-first headless (WP-RT1 7.2, b5): khung 1 vẽ một viewport; hẹn giờ `gap` ảo; khung 2 không viewport. Pool
-/// đo tuổi ô rảnh bằng nguồn thời gian của host (thời gian ảo). `gap = 2 s ≥ T_IDLE`: sau khung 2 ô bị thả
-/// (`viewport_textures = 0`, `macon.viewport_pool` giữ 0) dù mới qua một khung (`idle ≤ N_IDLE`); pool đọc
-/// `Instant::now` thật (đột biến M-24) thì ô chỉ rảnh vài ms và còn giữ. `gap = 0,5 s`: ô còn giữ sau khung 2
-/// (`N_IDLE = 2`; chính sách cũ thả ngay). Số đọc ở sự kiện hẹn giờ sau mỗi khung.
+/// T-idle-first headless (WP-RT1 7.2, b5): khung 1 (ở mốc ảo `LEAD`) vẽ một viewport; hẹn giờ `gap` ảo; khung 2
+/// không viewport. Pool đo tuổi ô rảnh bằng nguồn thời gian của host (thời gian ảo). `gap = 2 s ≥ T_IDLE`: sau khung 2
+/// ô bị thả (`viewport_textures = 0`, `macon.viewport_pool` giữ 0) dù mới qua một khung (`idle ≤ N_IDLE`); headless
+/// đưa đồng hồ thật cho pool (đột biến M-52) thì ô chỉ rảnh vài ms thật và còn giữ. `gap = 0,5 s`: ô còn giữ sau
+/// khung 2 (`N_IDLE = 2`; chính sách cũ thả ngay); pool đọc `Instant::now` thật ở cuối khung (đột biến M-24) thì
+/// `since` của ô sớm hơn mốc ảo khoảng `LEAD`, ô bị coi quá tuổi và bị thả ở sự kiện hẹn giờ (fix1: điểm kiểm sau
+/// sự kiện thả ô quá tuổi trước khung 2, nên chỉ `LEAD` làm M-24 lộ ra ở đây). Số đọc ở sự kiện hẹn giờ sau mỗi
+/// khung.
 #[test]
 fn virtual_time_releases_an_idle_viewport_texture_after_t_idle() {
     let _watchdog = common::watchdog!();
@@ -405,9 +408,13 @@ fn an_event_without_a_frame_releases_an_idle_viewport_texture_after_t_idle() {
 /// `(viewport_textures, byte macon.viewport_pool giữ)` đọc ở mỗi sự kiện hẹn giờ.
 type IdleSeen = Arc<Mutex<Vec<(usize, u64)>>>;
 
-/// Khung 1 có viewport, hẹn giờ sau `gap` ảo. `second_frame`: hẹn giờ 1 xin khung 2 (không viewport), khung 2 hẹn
-/// giờ 2; ngược lại hẹn giờ 1 hẹn thẳng hẹn giờ 2 sau `PERIOD`, không có khung nào nữa. Số đọc ở hai sự kiện hẹn
-/// giờ. `None` nếu thiếu adapter (đã in SKIPPED).
+/// Thời gian ảo trước khung 1: đồng hồ ảo bắt đầu ở `Instant` thật lúc tạo runner, nên tới khung 1 nó đi trước
+/// đồng hồ thật khoảng `LEAD`; mốc đọc nhầm đồng hồ (đột biến M-24) lệch chừng đó thay vì vài ms.
+const LEAD: Duration = Duration::from_secs(30);
+
+/// Khung 1 (sau hẹn giờ `LEAD` ảo) có viewport, hẹn giờ sau `gap` ảo. `second_frame`: hẹn giờ 1 xin khung 2 (không
+/// viewport), khung 2 hẹn giờ 2; ngược lại hẹn giờ 1 hẹn thẳng hẹn giờ 2 sau `PERIOD`, không có khung nào nữa. Số
+/// đọc ở hai sự kiện hẹn giờ. `None` nếu thiếu adapter (đã in SKIPPED).
 fn idle_viewport_run(gap: Duration, second_frame: bool) -> Option<Vec<(usize, u64)>> {
     struct IdleApp {
         gap: Duration,
@@ -432,7 +439,10 @@ fn idle_viewport_run(gap: Duration, second_frame: bool) -> Option<Vec<(usize, u6
     impl App for IdleApp {
         fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
             match event {
-                PlatformEvent::Resized { .. } => ctx.request_redraw(),
+                PlatformEvent::Resized { .. } => {
+                    ctx.set_timer_after(LEAD).unwrap();
+                }
+                PlatformEvent::Timer(_) if self.frames == 0 => ctx.request_redraw(),
                 PlatformEvent::RedrawRequested => {
                     self.frames += 1;
                     let mut list = DisplayList::new();
@@ -476,7 +486,7 @@ fn idle_viewport_run(gap: Duration, second_frame: bool) -> Option<Vec<(usize, u6
         seen: Arc::clone(&seen),
     };
     match run(
-        config(TimeMode::Virtual, Some(gap + Duration::from_secs(1))),
+        config(TimeMode::Virtual, Some(LEAD + gap + Duration::from_secs(1))),
         app,
         |_| {},
     ) {
