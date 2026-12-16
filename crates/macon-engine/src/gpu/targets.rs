@@ -17,8 +17,8 @@ use crate::memory::{CacheDesc, CacheError, CacheKind, CacheLink, MemoryLedger};
 use crate::time::Instant;
 
 use book::{
-    Acquired, DropOutcome, Ensured, FramePins, IdlePolicy, PoolBook, PoolSlot, TargetDesc,
-    TargetKind, TargetOwner, TargetUsage, TooLarge,
+    Acquired, DropOutcome, Ensured, FrameEnd, FramePins, IdlePolicy, PoolBook, PoolSlot,
+    TargetDesc, TargetKind, TargetOwner, TargetUsage, TooLarge,
 };
 
 /// Tên của pool trong sổ cái bộ nhớ (bản thể 0, loại `GpuLayer`). Giữ tên của `ViewportPool` cũ.
@@ -280,15 +280,17 @@ impl TargetPool {
 
     /// Cuối khung, sau submit (3.2, E-1): nhả `pins`, chuyển ô đã dùng sang rảnh (đặt trước được thì giữ),
     /// thả ô rảnh theo chính sách, cắt theo hạn mức, dồn ô. `now` là nguồn thời gian của host, đọc tối đa một
-    /// lần và chỉ khi pool có ô tạm (P-11).
-    pub(crate) fn end_frame(&mut self, now: impl FnOnce() -> Instant, pins: FramePins) {
-        self.book.end_frame(now, pins);
+    /// lần và chỉ khi pool có ô tạm (P-11). Trả nợ hạn mức của pool đo trước khi nhả pin (đã trả trong cùng
+    /// lần gọi, 3.8).
+    pub(crate) fn end_frame(&mut self, now: impl FnOnce() -> Instant, pins: FramePins) -> FrameEnd {
+        let end = self.book.end_frame(now, pins);
         if std::mem::take(&mut self.scene_release_pending) {
             // Pin đã nhả: yêu cầu thả `R` hoãn trong khung được làm ngay (3.8).
             self.book
                 .drop_persistent(TargetOwner::Scene, &FramePins::EMPTY);
         }
         self.sync();
+        end
     }
 
     /// Điểm kiểm ngoài khung (sau sự kiện app, áp lực): thả ô rảnh quá tuổi rồi cắt theo hạn mức hiện tại.
@@ -316,6 +318,11 @@ impl TargetPool {
     /// Số ô tạm loại `Viewport` (`ResourceStats::viewport_textures`).
     pub(crate) fn viewport_count(&self) -> usize {
         self.book.transient_count(TargetKind::Viewport)
+    }
+
+    /// Texture tạo cho mọi ô, tạm và bền (`FrameStats::targets_created` tính hiệu trong lần thử).
+    pub(crate) fn created(&self) -> u64 {
+        self.book.created()
     }
 
     /// Texture tạo cho ô loại `Viewport` (`ResourceStats::viewport_textures_created`).

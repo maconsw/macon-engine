@@ -335,6 +335,20 @@ pub struct FrameStats {
     pub scene_target: SceneTargetState,
     /// Byte của `R` đang giữ sau lần thử (`rộng × cao × 4`; 0 khi Vắng hoặc ở mức `Off`).
     pub scene_target_bytes: u64,
+    /// Số texture render target bộ vẽ tạo trong lần thử (ADR 0015 QĐ-12): texture viewport cộng `R` (mọi ô của
+    /// pool target, tạm và bền). Khung dùng lại texture giữ từ khung trước không tạo gì (`0`). `0` ở mức `Off`.
+    pub targets_created: u64,
+    /// Đỉnh byte target tạm (texture viewport) mà kế hoạch của lần thử cần cùng lúc (ADR 0015 QĐ-12): tại mỗi
+    /// pass, tổng byte các target tạm đang trong khoảng sống của nó (từ lần dùng đầu tới lần dùng cuối trong
+    /// kế hoạch), lấy lớn nhất; lần thử vẽ lại (atlas glyph đầy) lấy lớn nhất của hai lần vẽ. `R` không tính.
+    /// `0` ở mức `Off` hoặc khi không có viewport.
+    pub transient_peak_bytes: u64,
+    /// Nợ hạn mức của target bị pin (ADR 0015 QĐ-14), đo cuối khung TRƯỚC khi trả: phần byte vượt hạn mức
+    /// `GpuLayer` mà không trả được trong khung vì target đang được khung dùng, tức `max(0, held − quota)` của
+    /// `R` khi `R` bị pin cộng phần vượt hạn mức của pool viewport nằm ở texture đang dùng. Hạn mức chỉ giảm
+    /// giữa khung khi sổ cái đổi (áp lực, cache khác đăng ký); bình thường là `0`. Nợ được trả ngay sau đó, cuối
+    /// lần thử: texture rảnh vượt hạn mức bị thả, `R` vượt hạn mức bị bỏ (khung sau vẽ thẳng). `0` ở mức `Off`.
+    pub pinned_over_quota_bytes: u64,
 }
 
 /// Bộ đếm và thời gian phía GPU của một lần thử, do bộ vẽ (`gpu`/`offscreen`) điền.
@@ -375,6 +389,12 @@ pub(crate) struct FrameWork {
     pub(crate) damage_fraction: f32,
     pub(crate) scene_target: SceneTargetState,
     pub(crate) scene_target_bytes: u64,
+    /// Texture target pool tạo trong lần thử (hiệu bộ đếm của pool).
+    pub(crate) targets_created: u64,
+    /// Đỉnh byte target tạm của kế hoạch (lớn nhất qua các lần vẽ của lần thử).
+    pub(crate) transient_peak_bytes: u64,
+    /// Nợ hạn mức của target bị pin, đo cuối khung trước khi trả (lớn nhất qua các lần vẽ của lần thử).
+    pub(crate) pinned_over_quota_bytes: u64,
 }
 
 impl FrameWork {
@@ -577,6 +597,9 @@ impl FrameProfiler {
                 SceneTargetState::Absent
             },
             scene_target_bytes: pick(work.scene_target_bytes),
+            targets_created: pick(work.targets_created),
+            transient_peak_bytes: pick(work.transient_peak_bytes),
+            pinned_over_quota_bytes: pick(work.pinned_over_quota_bytes),
         };
         self.last = stats;
         stats

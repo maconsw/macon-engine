@@ -360,8 +360,6 @@ pub(crate) struct FrameEnd {
 
 /// Nợ hạn mức của khung (3.8, QĐ-14): nợ pool (bước 0 của `end_frame`) cộng phần vượt hạn mức của
 /// `macon.scene_target` khi `R` bị pin. Người gọi đọc `scene_pinned` TRƯỚC khi trao pin cho `end_frame`.
-// Người nhận: RT1-b bước b6 (`FrameStats::pinned_over_quota_bytes`).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn pinned_over_quota(
     pool_debt: u64,
     scene_pinned: bool,
@@ -683,8 +681,6 @@ impl<Q: Quota> PoolBook<Q> {
     }
 
     /// Texture đã tạo (tạm và bền).
-    // Người nhận: RT1-b bước b6 (`FrameStats::targets_created`).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn created(&self) -> u64 {
         self.created
     }

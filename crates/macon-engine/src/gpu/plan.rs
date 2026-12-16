@@ -192,8 +192,6 @@ impl Lifetimes {
     }
 
     /// `transient_peak_bytes`: max theo chỉ số pass của tổng byte target tạm đang sống.
-    // Người nhận: RT1-b bước b6 (`FrameStats::transient_peak_bytes`).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn peak_bytes(&self) -> u64 {
         self.peak_bytes
     }

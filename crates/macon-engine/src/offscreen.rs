@@ -868,6 +868,8 @@ mod shadow_random_tests;
 #[cfg(test)]
 mod shadow_tests;
 #[cfg(test)]
+mod stats_tests;
+#[cfg(test)]
 mod submit_tests;
 #[cfg(test)]
 mod texture_tests;

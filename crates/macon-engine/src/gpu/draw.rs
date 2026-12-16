@@ -375,6 +375,10 @@ impl Gpu {
             self.sealed_plan(&children, decision, output, color, physical);
         self.work.render_path = Some(decision.path);
         self.work.direct_reason = decision.reason;
+        #[cfg(test)]
+        if let Some(hook) = self.mid_frame.take() {
+            hook();
+        }
         self.encode_plan(&plan, target, output, decision, built, children, &skipped);
         self.acct.pending_instance = self.acct.pending_instance.saturating_sub(deferred);
         if retained {
@@ -478,8 +482,12 @@ impl Gpu {
         self.advance(PlanStep::Validate {
             ok: checked.is_ok(),
         });
-        let Err(error) = checked else {
-            return (plan, decision, skipped);
+        let error = match checked {
+            Ok(peak) => {
+                self.note_transient_peak(peak);
+                return (plan, decision, skipped);
+            }
+            Err(error) => error,
         };
         debug_assert!(injected, "kế hoạch khung bị từ chối: {error:?}");
         #[cfg(test)]
@@ -501,14 +509,18 @@ impl Gpu {
         }
         let path = plan_path(decision, physical);
         plan = self.frame_plan(children, &mut skipped, path, color, physical);
-        if let Err(error) = self.check_plan(&plan, surface) {
-            debug_assert!(injected, "kế hoạch khung bị từ chối lần hai: {error:?}");
-            for skip in skipped.iter_mut().filter(|skip| !**skip) {
-                *skip = true;
-                self.acct.diagnostics.viewports_skipped += 1;
+        match self.check_plan(&plan, surface) {
+            Ok(peak) => self.note_transient_peak(peak),
+            Err(error) => {
+                debug_assert!(injected, "kế hoạch khung bị từ chối lần hai: {error:?}");
+                for skip in skipped.iter_mut().filter(|skip| !**skip) {
+                    *skip = true;
+                    self.acct.diagnostics.viewports_skipped += 1;
+                }
+                decision = Decision::direct(DirectReason::Disabled);
+                // Kế hoạch không viewport: không có target tạm, đỉnh 0.
+                plan = self.frame_plan(children, &mut skipped, PlanPath::Direct, color, physical);
             }
-            decision = Decision::direct(DirectReason::Disabled);
-            plan = self.frame_plan(children, &mut skipped, PlanPath::Direct, color, physical);
         }
         self.advance(PlanStep::Revalidate);
         (plan, decision, skipped)
@@ -554,15 +566,16 @@ impl Gpu {
         plan
     }
 
-    /// `FramePlan::validate` với sổ của pool, pin của khung, `R` của `Retained` và mô tả đích `surface`.
-    fn check_plan(&self, plan: &FramePlan, surface: TargetDesc) -> Result<(), PlanError> {
+    /// `FramePlan::validate` với sổ của pool, pin của khung, `R` của `Retained` và mô tả đích `surface`. Kế hoạch
+    /// hợp lệ: trả đỉnh byte target tạm của nó (`Lifetimes::peak_bytes`, 3.3).
+    fn check_plan(&self, plan: &FramePlan, surface: TargetDesc) -> Result<u64, PlanError> {
         let env = PlanEnv {
             surface,
             scene_valid: self.retained.state() == SceneTargetState::Valid,
             pool: self.targets.book(),
             pins: &self.frame_pins,
         };
-        plan.validate(&env).map(drop)
+        plan.validate(&env).map(|lifetimes| lifetimes.peak_bytes())
     }
 
     /// Tiêm lỗi của `Gpu::plan_fault` (chỉ test, dùng một lần) vào `plan`: pass của viewport đầu hoặc pass vẽ

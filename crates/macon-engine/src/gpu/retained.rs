@@ -146,6 +146,13 @@ impl Retained {
         self.link()
     }
 
+    /// Byte `R` đang giữ và hạn mức của nó trong sổ, cho nợ hạn mức (3.8). Chưa gắn sổ: hạn mức `u64::MAX`
+    /// (không nợ, RA-9).
+    pub(crate) fn held_and_quota(&self) -> (u64, u64) {
+        let quota = self.memory.as_ref().map_or(u64::MAX, CacheLink::quota);
+        (self.bytes(), quota)
+    }
+
     /// Hạn mức của `R` trong sổ đã tụt dưới byte của nó.
     pub(crate) fn over_quota(&self) -> bool {
         let bytes = self.bytes();

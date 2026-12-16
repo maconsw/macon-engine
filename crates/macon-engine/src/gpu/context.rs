@@ -23,7 +23,7 @@ use super::plan::{PlanPhase, PlanStep};
 use super::retained::{Retained, SceneHold, ScenePool};
 use super::shadow::ShadowState;
 use super::targets::TargetPool;
-use super::targets::book::FramePins;
+use super::targets::book::{FramePins, pinned_over_quota};
 use super::text_render::TextRenderer;
 use super::textures::{Published, TextureStore};
 
@@ -78,6 +78,8 @@ pub(crate) struct Gpu {
     pub(super) work: FrameWork,
     /// `buffers_created`, byte atlas đã ghi và `Diagnostics::effects_skipped` lúc lần thử bắt đầu.
     buffers_mark: u64,
+    /// `TargetPool::created` lúc lần thử bắt đầu (`FrameStats::targets_created` là hiệu).
+    targets_mark: u64,
     atlas_mark: u64,
     effects_mark: u64,
     /// Bản ghi damage của lớp chính (ADR 0017 QĐ-8): khung trước và khung đang dựng.
@@ -98,6 +100,10 @@ pub(crate) struct Gpu {
     /// Số khung mà `R` bị pin tới `end_frame` (chỉ test, C-18).
     #[cfg(test)]
     pub(crate) scene_pinned_frames: u64,
+    /// Móc giữa khung (chỉ test, D-1, T-pin): chạy một lần ở lần vẽ kế tiếp, sau khi chọn đường và pin, trước
+    /// encode (vd. hạ hạn mức của sổ cái giữa khung).
+    #[cfg(test)]
+    pub(crate) mid_frame: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl Gpu {
@@ -148,6 +154,7 @@ impl Gpu {
             attempt_level: ProfileLevel::default(),
             work: FrameWork::default(),
             buffers_mark: 0,
+            targets_mark: 0,
             atlas_mark: 0,
             effects_mark: 0,
             damage: DamageTracker::default(),
@@ -160,6 +167,8 @@ impl Gpu {
             plan_fallbacks: 0,
             #[cfg(test)]
             scene_pinned_frames: 0,
+            #[cfg(test)]
+            mid_frame: None,
         }
     }
 
@@ -175,6 +184,7 @@ impl Gpu {
         self.attempt_level = level;
         self.work = FrameWork::default();
         self.buffers_mark = self.acct.buffers_created.load(Ordering::Relaxed);
+        self.targets_mark = self.targets.created();
         self.atlas_mark = self.text.uploaded_bytes();
         self.effects_mark = self.acct.diagnostics.effects_skipped;
         if level.gpu_times() && !self.legacy_timer() {
@@ -331,15 +341,28 @@ impl Gpu {
         self.end_targets(now);
     }
 
-    /// Sau `submit_frame`/`discard_frame` (E-1): kế hoạch không còn tham chiếu ô nào; nhả pin của khung.
+    /// Sau `submit_frame`/`discard_frame` (E-1): kế hoạch không còn tham chiếu ô nào; nhả pin của khung. Nợ hạn
+    /// mức của ô bị pin (3.8, QĐ-14) đo TRƯỚC khi nhả pin: nợ pool (bước 0 của `end_frame`) cộng phần vượt
+    /// hạn mức của `R` nếu `R` bị pin; ghi `FrameWork::pinned_over_quota_bytes` (lớn nhất qua các lần vẽ của
+    /// lần thử). Pool trả nợ trong `end_frame`; `R` trả ở [`Gpu::finish_scene`].
     fn end_targets(&mut self, now: &dyn Fn() -> Instant) {
         let pins = std::mem::take(&mut self.frame_pins);
+        let scene_pinned = pins.scene();
         #[cfg(test)]
-        if pins.scene() {
+        if scene_pinned {
             self.scene_pinned_frames += 1;
         }
-        self.targets.end_frame(now, pins);
+        let (scene_held, scene_quota) = self.retained.held_and_quota();
+        let end = self.targets.end_frame(now, pins);
+        let debt = pinned_over_quota(end.debt, scene_pinned, scene_held, scene_quota);
+        self.work.pinned_over_quota_bytes = self.work.pinned_over_quota_bytes.max(debt);
         self.advance(PlanStep::EndFrame);
+    }
+
+    /// Đỉnh byte target tạm của kế hoạch vừa kiểm (3.3) vào `FrameWork::transient_peak_bytes` (lớn nhất qua
+    /// các lần vẽ của lần thử).
+    pub(super) fn note_transient_peak(&mut self, peak: u64) {
+        self.work.transient_peak_bytes = self.work.transient_peak_bytes.max(peak);
     }
 
     /// Đọc timestamp của timer đồng bộ cũ (nếu bật) của khung đã submit. Chỉ offscreen gọi, sau lần chờ đọc ảnh
@@ -396,6 +419,7 @@ impl Gpu {
             .buffers_created
             .load(Ordering::Relaxed)
             .saturating_sub(self.buffers_mark);
+        work.targets_created = self.targets.created().saturating_sub(self.targets_mark);
         // Hiệu của bộ đếm cộng dồn: lần vẽ bị bỏ để vẽ lại (atlas đầy) đã được trả bộ đếm về trước nó
         // (`restore_diagnostics`), nên chỉ lần vẽ sau được tính.
         work.effects_skipped = self
@@ -490,10 +514,13 @@ impl Gpu {
     }
 
     /// Kết cục của lần thử đối với `R` (`scope_error`: error scope của lần thử báo lỗi; lỗi ở lần thử vừa
-    /// cấp `R` là lỗi cấp `R`), rồi trạng thái và byte của `R` sau đó, cho `FrameStats`.
+    /// cấp `R` là lỗi cấp `R`), rồi trả nợ hạn mức của `R` (3.8, D-1: pin đã nhả, `R` vượt hạn mức thì bị bỏ,
+    /// khung sau vẽ thẳng), rồi trạng thái và byte của `R` sau đó, cho `FrameStats`.
     pub(crate) fn finish_scene(&mut self, scope_error: bool) -> (SceneTargetState, u64) {
         let (retained, pool) = self.scene_pool();
         retained.end_attempt(scope_error, pool);
+        let (retained, pool) = self.scene_pool();
+        retained.fit_to_quota(pool);
         (self.retained.state(), self.targets.scene_bytes())
     }
 
