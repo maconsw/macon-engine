@@ -1,13 +1,14 @@
 //! Render target bền vững `R` của một bộ vẽ (ADR 0017 QĐ-9, QĐ-9.1, QĐ-9.2; ADR 0015 QĐ-9; WP E-D3a).
 //!
-//! [`Retained`] giữ máy trạng thái thuần ([`policy::SceneMachine`]), texture `R` khớp trạng thái (có
-//! texture ⇔ trạng thái khác Vắng) và liên kết với sổ cái bộ nhớ (cache `macon.scene_target`, loại
-//! `GpuLayer`, sàn hạn mức = byte của `R` khi giữ). Việc vẽ nằm ở `draw.rs` (`Gpu::draw_frame`): dựng
-//! instance, tính damage, chọn đường, rồi vẽ thẳng lên đích (D) hoặc vẽ lên `R` và chép sang đích (F).
+//! [`Retained`] giữ máy trạng thái thuần ([`policy::SceneMachine`]) và liên kết với sổ cái bộ nhớ (cache
+//! `macon.scene_target`, loại `GpuLayer`, sàn hạn mức = byte của `R` khi giữ). Texture `R` là ô bền
+//! `TargetOwner::Scene` của `TargetPool` (WP-RT1 3.9, bước b4), khớp trạng thái (có ô ⇔ trạng thái khác Vắng,
+//! trừ lúc yêu cầu thả bị hoãn vì `R` đang bị pin, `TargetPool::drop_scene`). Mọi thao tác có thể thả `R` nhận
+//! [`ScenePool`] (pool và pin của khung). Việc vẽ nằm ở `draw.rs` (`Gpu::draw_frame`): dựng instance, tính
+//! damage, chọn đường, rồi vẽ thẳng lên đích (D) hoặc vẽ lên `R` và chép sang đích (F).
 //!
-//! `R` mô tả bằng đúng các trường `TargetDesc` của ADR 0015 QĐ-7 (cỡ đích, định dạng đích, 1 mẫu, usage
-//! `RENDER_ATTACHMENT | TEXTURE_BINDING | COPY_SRC`) để WP-RT1 chuyển nó thành target `TargetOwner::Scene`
-//! của `TargetPool` mà không đổi máy trạng thái (`changes/E-D3.md` mục 2, A1).
+//! `R` mô tả bằng `TargetDesc::scene` (cỡ đích, định dạng đích, 1 mẫu, usage `RENDER_ATTACHMENT |
+//! TEXTURE_BINDING | COPY_SRC`, ngoại lệ E-D3a); máy trạng thái không đổi (`changes/E-D3.md` mục 2, A1).
 //!
 //! Chỉ bật qua `OffscreenConfig::with_retained_target`; tắt (mặc định, và mọi bộ vẽ cửa sổ) thì không có
 //! texture, không đăng ký byte nào, khung đi D y hệt trước.
@@ -17,32 +18,63 @@ pub(crate) mod policy;
 mod tests;
 
 use crate::memory::{CacheDesc, CacheError, CacheKind, CacheLink, MemoryLedger};
-use crate::profile::SceneTargetState;
+use crate::profile::{DirectReason, SceneTargetState};
 
+use super::targets::TargetPool;
+use super::targets::book::{Ensured, FramePins};
 use policy::{Decision, FrameOutcome, SceneBudget, SceneCounters, SceneEvent, SceneMachine};
 
 /// Tên cache của `R` trong sổ cái bộ nhớ (bản thể 0, loại `GpuLayer`).
 pub(crate) const SCENE_TARGET_NAME: &str = "macon.scene_target";
 
-/// Texture `R` đang giữ.
-struct SceneTexture {
-    texture: wgpu::Texture,
-    view: wgpu::TextureView,
-    size: (u32, u32),
+/// `R` trong pool target của bộ vẽ (WP-RT1 3.9): ô bền `TargetOwner::Scene` của `targets` và pin của khung
+/// đang vẽ (`FramePins::EMPTY` ngoài khung). Thả `R` đi qua `TargetPool::drop_scene` (hoãn nếu `R` bị pin).
+pub(crate) struct ScenePool<'a> {
+    pub(crate) targets: &'a mut TargetPool,
+    pub(crate) pins: &'a FramePins,
 }
 
-/// `R` của một bộ vẽ: máy trạng thái, texture và liên kết sổ cái.
+/// Ngân sách của bộ vẽ khi cấp `R` (trần cứng, đuổi mục rảnh) cộng ô `R` của pool: bộ chọn đường
+/// ([`Retained::select`]) và sự kiện ngoài lượt chọn ([`ScenePool`]) cùng thả `R` qua `drop_texture`.
+pub(crate) trait SceneStore: SceneBudget {
+    /// Pool và pin của khung.
+    fn pool(&mut self) -> ScenePool<'_>;
+}
+
+impl SceneBudget for ScenePool<'_> {
+    fn hard_fits(&mut self, _bytes: u64) -> bool {
+        false
+    }
+    fn reserve(&mut self, _bytes: u64) -> bool {
+        false
+    }
+    fn release(&mut self, _bytes: u64) {}
+    fn drop_texture(&mut self) {
+        self.targets.drop_scene(self.pins);
+    }
+    fn evict_idle(&mut self) {}
+}
+
+impl SceneStore for ScenePool<'_> {
+    fn pool(&mut self) -> ScenePool<'_> {
+        ScenePool {
+            targets: self.targets,
+            pins: self.pins,
+        }
+    }
+}
+
+/// `R` của một bộ vẽ: máy trạng thái và liên kết sổ cái; texture là ô `Scene` của `TargetPool`.
 ///
-/// Thả `R` chỉ qua `SceneMachine::drop_scene` (thả texture qua [`LedgerOnly`] RỒI trả byte về sổ). Khi bộ
-/// vẽ bị huỷ, trường `texture` khai báo TRƯỚC `memory` nên cũng được thả trước khi liên kết sổ hủy đăng ký.
+/// Thả `R` chỉ qua `SceneMachine::drop_scene` (thả ô của pool qua [`LedgerOnly`] RỒI trả byte về sổ). Khi bộ
+/// vẽ bị huỷ, `Gpu::targets` (khai báo trước `Gpu::retained`) được thả trước, nên texture `R` cũng được thả
+/// trước khi liên kết sổ hủy đăng ký.
 pub(crate) struct Retained {
     machine: SceneMachine,
-    texture: Option<SceneTexture>,
     /// Liên kết cache `macon.scene_target`; chỉ có khi cờ bật (hoặc `R` còn giữ ngay sau khi tắt).
     memory: Option<CacheLink>,
     /// Sổ đã gắn (`Gpu::attach_memory`), để đăng ký khi bật cờ.
     ledger: Option<MemoryLedger>,
-    format: wgpu::TextureFormat,
     /// Cờ damage rendering của bộ vẽ (`OffscreenConfig::with_retained_target`).
     enabled: bool,
     /// Quyết định của lần vẽ gần nhất, chờ kết cục (lỗi scope chỉ biết sau khi bộ vẽ lấy kết quả scope).
@@ -50,13 +82,11 @@ pub(crate) struct Retained {
 }
 
 impl Retained {
-    pub(crate) fn new(format: wgpu::TextureFormat) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             machine: SceneMachine::default(),
-            texture: None,
             memory: None,
             ledger: None,
-            format,
             enabled: false,
             pending: None,
         }
@@ -107,13 +137,28 @@ impl Retained {
         self.machine.counters()
     }
 
-    /// Chuyển sang sổ `ledger`: `R` đang giữ (byte ở sổ cũ) bị bỏ, hủy đăng ký ở sổ cũ, rồi đăng ký cache
-    /// `macon.scene_target` ở sổ mới nếu cờ bật.
+    /// Chuyển sang sổ `ledger`: `R` đang giữ (byte ở sổ cũ) phải đã bị bỏ ([`Retained::leave_ledger`]), hủy
+    /// đăng ký ở sổ cũ, rồi đăng ký cache `macon.scene_target` ở sổ mới nếu cờ bật.
     pub(crate) fn attach(&mut self, ledger: &MemoryLedger) -> Result<(), CacheError> {
-        self.event(SceneEvent::LedgerChanged);
+        debug_assert_eq!(self.bytes(), 0, "R còn giữ khi đổi sổ");
         self.memory.take();
         self.ledger = Some(ledger.share());
         self.link()
+    }
+
+    /// Rời mọi sổ (sau khi `Gpu::attach_memory` lỗi): hủy đăng ký `macon.scene_target`, bỏ sổ, như trước lần
+    /// `attach` đầu. `R` phải đã bị bỏ ([`Retained::leave_ledger`]).
+    pub(crate) fn detach(&mut self) {
+        debug_assert_eq!(self.bytes(), 0, "R còn giữ khi rời sổ");
+        self.memory = None;
+        self.ledger = None;
+    }
+
+    /// Byte `R` đang giữ và hạn mức của nó trong sổ, cho nợ hạn mức (3.8). Chưa gắn sổ: hạn mức `u64::MAX`
+    /// (không nợ, RA-9).
+    pub(crate) fn held_and_quota(&self) -> (u64, u64) {
+        let quota = self.memory.as_ref().map_or(u64::MAX, CacheLink::quota);
+        (self.bytes(), quota)
     }
 
     /// Hạn mức của `R` trong sổ đã tụt dưới byte của nó.
@@ -126,21 +171,25 @@ impl Retained {
                 .is_some_and(|memory| memory.quota() < bytes)
     }
 
-    /// Một sự kiện ngoài lượt chọn đường; thả `R` là thả texture rồi trả byte (`SceneMachine::drop_scene`).
-    /// Mọi sự kiện chỉ bỏ hoặc giữ `R` nên chỉ cần sổ cái và texture, không cần trần cứng.
-    pub(crate) fn event(&mut self, event: SceneEvent) {
+    /// Bước đầu của đổi sổ (`Gpu::attach_memory`, TRƯỚC khi pool đổi sổ): bỏ `R` đang giữ, trả byte về sổ cũ.
+    pub(crate) fn leave_ledger(&mut self, pool: ScenePool<'_>) {
+        self.event(SceneEvent::LedgerChanged, pool);
+    }
+
+    /// Một sự kiện ngoài lượt chọn đường; thả `R` là thả ô của pool rồi trả byte (`SceneMachine::drop_scene`).
+    /// Mọi sự kiện chỉ bỏ hoặc giữ `R` nên chỉ cần sổ cái và pool, không cần trần cứng.
+    pub(crate) fn event(&mut self, event: SceneEvent, mut pool: ScenePool<'_>) {
         let mut ledger = LedgerOnly {
-            outer: &mut NoBudget,
+            outer: &mut pool,
             memory: self.memory.as_ref(),
-            texture: &mut self.texture,
         };
         self.machine.event(event, &mut ledger);
     }
 
     /// Bỏ `R` nếu hạn mức của nó trong sổ tụt dưới byte của nó (QĐ-9.1). Trả `true` nếu đã bỏ.
-    pub(crate) fn fit_to_quota(&mut self) -> bool {
+    pub(crate) fn fit_to_quota(&mut self, pool: ScenePool<'_>) -> bool {
         if self.over_quota() {
-            self.event(SceneEvent::QuotaBelow);
+            self.event(SceneEvent::QuotaBelow, pool);
             true
         } else {
             false
@@ -155,17 +204,21 @@ impl Retained {
     ///
     /// Mất device phát [`SceneEvent::DeviceLost`] một lần; máy chốt trạng thái đó nên `R` không được cấp lại
     /// trên device đã mất (khung đó lẫn mọi khung sau đi D `Disabled`; Codex ed3a-r4).
-    pub(crate) fn frame_events(&mut self, device_lost: bool, budget: (u64, u64)) {
+    pub(crate) fn frame_events(
+        &mut self,
+        device_lost: bool,
+        budget: (u64, u64),
+        mut pool: ScenePool<'_>,
+    ) {
         self.settle_pending(false);
         self.machine.budget_key(budget);
         if device_lost && !self.machine.device_lost() {
-            self.event(SceneEvent::DeviceLost);
+            self.event(SceneEvent::DeviceLost, pool.pool());
         }
-        self.fit_to_quota();
+        self.fit_to_quota(pool.pool());
         let mut ledger = LedgerOnly {
-            outer: &mut NoBudget,
+            outer: &mut pool,
             memory: self.memory.as_ref(),
-            texture: &mut self.texture,
         };
         self.machine.drop_if_unwanted(self.enabled, &mut ledger);
         self.unlink_if_unused();
@@ -180,11 +233,10 @@ impl Retained {
 
     /// Đầu khung cỡ `size`, sau [`Retained::frame_events`] (`Gpu::scene_events`): cờ, đổi cỡ (QĐ-9.1).
     /// Trước khi dựng instance.
-    pub(crate) fn begin_frame(&mut self, size: (u32, u32)) {
+    pub(crate) fn begin_frame(&mut self, size: (u32, u32), mut pool: ScenePool<'_>) {
         let mut ledger = LedgerOnly {
-            outer: &mut NoBudget,
+            outer: &mut pool,
             memory: self.memory.as_ref(),
-            texture: &mut self.texture,
         };
         // E-D3 chưa có pass đọc cảnh (backdrop).
         self.machine
@@ -192,32 +244,38 @@ impl Retained {
         self.unlink_if_unused();
     }
 
-    /// Chọn đường (QĐ-9.2) và tạo texture nếu vừa cấp `R`. `budget` là trần cứng và phép đuổi của bộ vẽ.
+    /// Chọn đường (QĐ-9.2), rồi lấy ô `R` của pool nếu máy giữ `R` ([`Retained::sync_texture`], TRƯỚC khi
+    /// người gọi pin `R`, C-18). `budget` là trần cứng, phép đuổi và pool của bộ vẽ.
     pub(crate) fn select(
         &mut self,
         device: &wgpu::Device,
         input: policy::FrameInput,
-        budget: &mut impl SceneBudget,
+        budget: &mut impl SceneStore,
     ) -> Decision {
+        let created_before = self.machine.counters().created;
         let mut ledger = LedgerOnly {
-            outer: budget,
+            outer: &mut *budget,
             memory: self.memory.as_ref(),
-            texture: &mut self.texture,
         };
-        let decision = self.machine.select(input, &mut ledger);
-        if decision.reason == Some(crate::profile::DirectReason::NoBudget)
+        let mut decision = self.machine.select(input, &mut ledger);
+        if decision.reason == Some(DirectReason::NoBudget)
             && let Some(memory) = &self.memory
         {
             memory.note_direct_no_budget();
         }
-        self.sync_texture(device);
+        let granted = self.machine.counters().created != created_before;
+        if !self.sync_texture(device, granted, budget.pool()) {
+            // Ô `R` không có được (`TooLarge`; không xảy ra với cỡ đích của device): bỏ `R`, khung đi D.
+            self.event(SceneEvent::HardBudget, budget.pool());
+            decision = Decision::direct(DirectReason::NoBudget);
+        }
         #[cfg(test)]
         select_log::push(select_log::Entry {
             path: decision.path,
             reason: decision.reason,
             copy: decision.copy,
             state: self.state(),
-            texture: self.texture.is_some(),
+            texture: budget.pool().targets.scene_bytes() > 0,
         });
         decision
     }
@@ -243,71 +301,38 @@ impl Retained {
 
     /// Cuối lần thử, khi đã biết error scope: chốt lần vẽ đang chờ, rồi xử lý lỗi cấp `R` (`R` vừa cấp
     /// trong lần thử mà scope báo lỗi ⇒ thả texture và trả sổ, Vắng; xem `SceneMachine::end_attempt`).
-    pub(crate) fn end_attempt(&mut self, scope_error: bool) {
+    pub(crate) fn end_attempt(&mut self, scope_error: bool, mut pool: ScenePool<'_>) {
         self.settle_pending(scope_error);
         let mut ledger = LedgerOnly {
-            outer: &mut NoBudget,
+            outer: &mut pool,
             memory: self.memory.as_ref(),
-            texture: &mut self.texture,
         };
         self.machine.end_attempt(scope_error, &mut ledger);
     }
 
-    /// View của `R` (đường F); `None` khi Vắng.
-    pub(crate) fn view(&self) -> Option<&wgpu::TextureView> {
-        self.texture.as_ref().map(|t| &t.view)
-    }
-
-    /// Chép cả `R` sang `dst` (cùng cỡ, cùng định dạng, `dst` có `COPY_DST`) trong `encoder`.
-    pub(crate) fn copy_to(&self, encoder: &mut wgpu::CommandEncoder, dst: &wgpu::Texture) {
-        let Some(scene) = &self.texture else {
-            debug_assert!(false, "chép R khi R Vắng");
-            return;
-        };
-        encoder.copy_texture_to_texture(
-            scene.texture.as_image_copy(),
-            dst.as_image_copy(),
-            wgpu::Extent3d {
-                width: scene.size.0,
-                height: scene.size.1,
-                depth_or_array_layers: 1,
-            },
-        );
-    }
-
-    /// Có cỡ mà chưa có texture (vừa cấp) ⇒ tạo. Thả không ở đây: mọi đường về Vắng đã thả texture qua
-    /// `SceneMachine::drop_scene` (trước khi trả byte).
-    fn sync_texture(&mut self, device: &wgpu::Device) {
+    /// Máy giữ `R` (vừa cấp hoặc giữ từ trước) ⇒ ô `Scene` của pool cho cỡ của nó (`TargetPool::ensure_scene`):
+    /// cùng cỡ thì dùng lại, vừa cấp thì pool tạo texture (`granted` phải trùng `created`, RA-14). Thả không ở
+    /// đây: mọi đường về Vắng đã thả ô qua `SceneMachine::drop_scene` (trước khi trả byte). `false` nếu pool
+    /// từ chối mô tả (`TooLarge`).
+    fn sync_texture(&mut self, device: &wgpu::Device, granted: bool, pool: ScenePool<'_>) -> bool {
         let Some(size) = self.machine.size() else {
-            debug_assert!(self.texture.is_none(), "R Vắng mà texture còn sống");
-            return;
+            return true;
         };
-        if self.texture.as_ref().is_some_and(|t| t.size == size) {
-            return;
+        match pool.targets.ensure_scene(device, size, pool.pins) {
+            Ok(Ensured::Ready(acquired)) => {
+                debug_assert_eq!(
+                    acquired.created, granted,
+                    "ô R tạo mới đúng khi máy vừa cấp R"
+                );
+                true
+            }
+            Ok(Ensured::Deferred { .. }) => {
+                // `R` chỉ bị pin SAU bộ chọn (C-18), nên ô cũ không thể đang bị pin ở đây.
+                debug_assert!(false, "ô R bị pin trước bộ chọn");
+                true
+            }
+            Err(_) => false,
         }
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("scene target"),
-            size: wgpu::Extent3d {
-                width: size.0,
-                height: size.1,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: self.format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        self.texture = Some(SceneTexture {
-            texture,
-            view,
-            size,
-        });
     }
 
     /// Byte `R` đang giữ theo sổ (chỉ test).
@@ -315,12 +340,13 @@ impl Retained {
     pub(crate) fn ledger_held(&self) -> Option<u64> {
         self.memory.as_ref().map(CacheLink::held)
     }
+}
 
-    /// Có texture `R` không (chỉ test: kiểm bất biến "có texture ⇔ khác Vắng").
-    #[cfg(test)]
-    pub(crate) fn has_texture(&self) -> bool {
-        self.texture.is_some()
-    }
+/// `R` cùng pool của bộ vẽ, cho phép nhận chỗ (`gpu/admit.rs`): byte `R` đọc từ pool (B-1), thả `R` qua máy
+/// trạng thái rồi pool.
+pub(crate) struct SceneHold<'a> {
+    pub(crate) retained: &'a mut Retained,
+    pub(crate) pool: ScenePool<'a>,
 }
 
 /// Móc test (luồng này): cấp `R` theo thứ tự "đặt trước ở sổ rồi mới kiểm trần cứng" (ADR 0017 7.5 hàng
@@ -330,43 +356,30 @@ pub(crate) fn set_reserve_first(on: bool) {
     policy::RESERVE_FIRST.with(|r| r.set(on));
 }
 
-impl super::admit::SceneHolder for Retained {
+impl super::admit::SceneHolder for SceneHold<'_> {
     fn scene_bytes(&self) -> u64 {
-        self.bytes()
+        let bytes = self.pool.targets.scene_bytes();
+        debug_assert_eq!(bytes, self.retained.bytes(), "byte R của pool khác máy");
+        bytes
     }
 
     /// Phép nhận chỗ quyết thả `R` (`FitsAfterShed`, hoặc `NoFit` mà `R` góp vào phần thiếu GPU; xem
     /// `gpu/admit.rs`): thả `R`, trả sổ, TRƯỚC khi tạo/thêm hay bỏ bước đó.
     fn shed_scene(&mut self) {
-        self.event(SceneEvent::HardBudget);
+        self.retained
+            .event(SceneEvent::HardBudget, self.pool.pool());
     }
 }
 
-/// Ngân sách rỗng cho sự kiện chỉ bỏ `R` (không cấp nên không cần trần cứng hay đuổi).
-struct NoBudget;
-
-impl SceneBudget for NoBudget {
-    fn hard_fits(&mut self, _bytes: u64) -> bool {
-        false
-    }
-    fn reserve(&mut self, _bytes: u64) -> bool {
-        false
-    }
-    fn release(&mut self, _bytes: u64) {}
-    fn drop_texture(&mut self) {}
-    fn evict_idle(&mut self) {}
-}
-
-/// Ngân sách của `Retained`: trần cứng và đuổi lấy từ `outer` (bộ vẽ), sổ cái qua liên kết của `R`,
-/// texture `R` của chính `Retained` (thả ở [`SceneBudget::drop_texture`], trước khi trả byte). Không gắn
-/// sổ thì luôn cấp (như pool viewport chưa gắn sổ).
-struct LedgerOnly<'a, B: SceneBudget> {
+/// Ngân sách của `Retained`: trần cứng, đuổi và ô `R` lấy từ `outer` (bộ vẽ và pool; ô thả ở
+/// [`SceneBudget::drop_texture`], trước khi trả byte), sổ cái qua liên kết của `R`. Không gắn sổ thì luôn cấp
+/// (như pool viewport chưa gắn sổ).
+struct LedgerOnly<'a, B: SceneStore> {
     outer: &'a mut B,
     memory: Option<&'a CacheLink>,
-    texture: &'a mut Option<SceneTexture>,
 }
 
-impl<B: SceneBudget> SceneBudget for LedgerOnly<'_, B> {
+impl<B: SceneStore> SceneBudget for LedgerOnly<'_, B> {
     fn hard_fits(&mut self, bytes: u64) -> bool {
         self.outer.hard_fits(bytes)
     }
@@ -393,21 +406,18 @@ impl<B: SceneBudget> SceneBudget for LedgerOnly<'_, B> {
         drop_log::push(drop_log::Op::Release {
             bytes,
             held: self.memory.map(CacheLink::held),
-            live: self
-                .texture
-                .as_ref()
-                .map_or(0, |scene| policy::scene_bytes(scene.size)),
+            live: self.outer.pool().targets.scene_bytes(),
         });
     }
 
     fn drop_texture(&mut self) {
-        if let Some(scene) = self.texture.take() {
-            #[cfg(test)]
-            {
-                super::lock::before_destroy();
-                drop_log::push(drop_log::Op::Free(policy::scene_bytes(scene.size)));
-            }
-            drop(scene);
+        // `TargetPool::sync` kiểm khoá GPU trước khi thả texture (`lock::before_destroy`, chỉ test).
+        #[cfg(test)]
+        let before = self.outer.pool().targets.scene_bytes();
+        self.outer.drop_texture();
+        #[cfg(test)]
+        if before > 0 && self.outer.pool().targets.scene_bytes() == 0 {
+            drop_log::push(drop_log::Op::Free(before));
         }
     }
 

@@ -1,8 +1,12 @@
-"""RT1-a mutation kit (WP-RT1 7.4), kept in the repo so the patches can be checked against the report.
+"""WP-RT1 mutation kit (7.4: RT1-a, extended for RT1-b), kept in the repo so the patches can be checked against the
+report.
 
 Same rules and verdicts as `changes/WP-SHADOW-mutations/run.py` (copied after its fix1; differs in the targets, the
-mutants, and in having no comparison-helper `panic!` sites: every RT1-a oracle fails through an assert macro). Every
-oracle is a CPU test of the lib test binary (`gpu::plan::tests`, `gpu::targets::tests`): no GPU is needed.
+mutants, and in having no comparison-helper `panic!` sites: every oracle fails through an assert macro). The RT1-a
+oracles are CPU tests of the lib test binary (`gpu::plan::tests`, `gpu::targets::tests`). The RT1-b oracles (b8) run
+on an adapter: the lib test modules `offscreen::*_tests` (software adapter) and the integration test binary
+`headless` (`tests/headless.rs`). Every oracle run gets `MACON_REQUIRE_GPU=1`, so a missing adapter fails the base
+run (INFRA_ERROR) instead of a silent `SKIPPED`. Oracles run one at a time (one GPU test process, CLAUDE.md).
 
 POSIX only (home1 is Linux): a timeout kills the whole process group (`start_new_session` + `os.killpg`); the kit
 checks the platform first and stops with INFRA_ERROR elsewhere. Run from the root of a COPY of the worktree (e.g.
@@ -19,8 +23,8 @@ that has `.git` (a checkout or worktree). It never deletes anything: cleaning th
    the original bytes in `finally` and check them.
 3. Each oracle run gets one verdict (`classify`):
    - KILLED: exit 101, exactly that one test ran and FAILED, and its test thread panicked at a line of one of the
-     two oracle test files (`TEST_FILES`; no inline `mod tests` is parsed) whose code (comment stripped) invokes
-     an assert macro (`assert!`, `assert_eq!`, `assert_ne!`, `debug_assert*!`);
+     oracle test files (`TEST_FILES`, whole files of test code; no inline `mod tests` is parsed) whose code
+     (comment stripped) invokes an assert macro (`assert!`, `assert_eq!`, `assert_ne!`, `debug_assert*!`);
    - SURVIVED: exactly that one test ran and passed;
    - PASS: same as SURVIVED, on the base tree;
    - BUILD_ERROR: rustc errors;
@@ -38,6 +42,15 @@ are those of `changes/WP-RT1.md` 7.4 that belong to RT1-a (M-24 is RT1-b: the ho
 up are extra mutants of the same two files, one per rule or step that 7.4 does not list; M-43..M-50 cover the fixes
 of the Codex review r1 (one per behaviour change: K12, K3 by physical slot, partial copies, the `TargetId` limit, the
 pinned `R` kept by `ensure_persistent`, `TooLarge` in `acquire` and `ensure_persistent`, saturating byte sums).
+
+RT1-b (b8): M-10..M-12, M-14..M-18, M-20 and M-24 are the RT1-b ids of 7.4; M-51..M-61 are extra mutants, one per
+behaviour of b2..b7 that 7.4 does not list (the legacy timer query set of RA-12, the host clock of headless, the pin
+of `R`, `scene_release_pending`, the idle policy, the three `FrameStats` fields, the repay of `R`, the pass groups,
+the two fallbacks of a rejected plan). M-13 and M-19 are not in the kit (`changes/WP-RT1-mutations.md` gives the
+reason: M-13 also names the golden `viewport_golden_1x`, a release-only case this kit does not run; M-19 is the E-1
+`debug_assert`, which this kit classifies as INFRA_ERROR by design since KILLED needs an assertion of test code). K2
+itself is M-1. fix1: M-62 and M-63 cover the idle deadline checked after every event (Codex rt1b-r2main A), M-64
+the failed ledger change (Codex rt1b-r1).
 """
 import os
 import re
@@ -49,9 +62,17 @@ import time
 ENG = "crates/macon-engine"
 PLAN = f"{ENG}/src/gpu/plan.rs"
 BOOK = f"{ENG}/src/gpu/targets/book.rs"
+# RT1-b (b8).
+CONTEXT = f"{ENG}/src/gpu/context.rs"
+DRAW = f"{ENG}/src/gpu/draw.rs"
+TARGETS = f"{ENG}/src/gpu/targets.rs"
+TIMER = f"{ENG}/src/gpu/timer.rs"
+FRAME_TIMER = f"{ENG}/src/gpu/frame_timer.rs"
+OFFSCREEN = f"{ENG}/src/offscreen.rs"
+HEADLESS = f"{ENG}/src/headless.rs"
 
-# Default per-oracle timeout (s): covers rebuilding the lib test binary after a patch plus the slowest oracle (the
-# random models take about 2 s each on home1).
+# Default per-oracle timeout (s): covers rebuilding the test binary after a patch plus the slowest oracle (the
+# random models take about 2 s each on home1; the GPU oracles a few seconds on the software adapter).
 DEFAULT_TIMEOUT = 1200
 # After a timeout and the kill of the process group: how long (s) to drain the output before dropping the pipe.
 DRAIN_TIMEOUT = 5
@@ -102,11 +123,42 @@ T_LIFE = ("lib", T + "frame_lifecycle_matches_the_model")
 T_PINNED = ("lib", T + "s4_pinned_scene_keeps_its_slot_when_the_desc_changes")
 T_HUGE = ("lib", T + "unrepresentable_descs_are_refused")
 T_SAT = ("lib", T + "byte_sums_of_two_large_slots_saturate")
+T_DEADLINE = ("lib", T + "idle_deadline_is_the_earliest_expiry_of_an_idle_slot")
+
+# RT1-b oracles (b8): GPU tests (software adapter) of the lib test binary and of `tests/headless.rs`.
+SUB = "offscreen::submit_tests::"
+PLT = "offscreen::plan_tests::"
+SPT = "offscreen::scene_pool_tests::"
+RTT = "offscreen::retained_tests::"
+IDT = "offscreen::idle_tests::"
+STT = "offscreen::stats_tests::"
+G_SUBMITS = ("lib", SUB + "offscreen_submits_by_viewport_count_and_level")
+G_PROFILER = ("lib", SUB + "profiler_timer_samples_the_attempt_in_one_submit")
+G_LEGACY = ("lib", SUB + "legacy_timer_times_every_pass_from_the_first_frame")
+G_GROUPS = ("lib", SUB + "profiler_timer_splits_the_sample_by_pass_group")
+G_T2 = ("lib", SUB + "a_discarded_draw_leaves_no_timestamp_pairs")
+G_DEFERRED = ("lib", PLT + "viewport_instances_stay_counted_until_the_frame_is_submitted")
+G_SKIP_VIEWPORT = ("lib", PLT + "a_rejected_viewport_pass_is_skipped_and_counted")
+G_SKIP_ROOT = ("lib", PLT + "a_rejected_root_pass_falls_back_to_direct")
+G_ONCE = ("lib", SPT + "scene_target_is_a_pool_slot_counted_once")
+G_PINNED = ("lib", SPT + "scene_target_is_pinned_while_the_frame_uses_it")
+G_PENDING = ("lib", SPT + "a_pinned_scene_release_waits_for_the_frame_end")
+G_ATTACH = ("lib", SPT + "a_failed_ledger_change_leaves_every_ledger_and_can_be_retried")
+G_LEDGER = ("lib", RTT + "retained_target_bytes_are_exact_in_the_ledger")
+G_TABLE = ("lib", IDT + "table_c_on_the_gpu_matches_the_model")
+G_T_IDLE = ("lib", IDT + "an_idle_target_older_than_t_idle_is_released_at_the_next_frame")
+G_FIELDS = ("lib", STT + "frame_stats_count_created_targets_and_the_transient_peak")
+G_DEBT = ("lib", STT + "pinned_debt_is_reported_and_repaid_before_the_next_frame")
+H_IDLE = ("headless", "virtual_time_releases_an_idle_viewport_texture_after_t_idle")
+H_EVENT = ("headless", "an_event_without_a_frame_releases_an_idle_viewport_texture_after_t_idle")
 
 ALL_ORACLES = [P_RBW, P_RWS, P_LOAD, P_SURF, P_RESOLVE, P_ATTACH, P_COPY, P_SAMPLED, P_UNUSED, P_DEAD, P_UNKNOWN, P_PC,
                P_SPAN, P_ARB, P_SCENE, P_BREAK, T_KEY, T_ORDER, T_LENT, T_TABLE, T_AGES, T_EXPIRE, T_FIRST, T_PINS,
                T_TWO, T_REUSE, T_NOCLOCK, T_S0END, T_S0FIT, T_DEBT, T_RESERVE, T_TRIM, T_FIT, T_DEFER, T_SCENE_DEBT,
-               T_RANDOM, T_LIFE, P_TWO, P_PARTIAL, P_IDS, T_PINNED, T_HUGE, T_SAT]
+               T_RANDOM, T_LIFE, P_TWO, P_PARTIAL, P_IDS, T_PINNED, T_HUGE, T_SAT,
+               G_SUBMITS, G_PROFILER, G_LEGACY, G_GROUPS, G_T2, G_DEFERRED, G_SKIP_VIEWPORT, G_SKIP_ROOT, G_ONCE,
+               G_PINNED, G_PENDING, G_LEDGER, G_TABLE, G_T_IDLE, G_FIELDS, G_DEBT, H_IDLE,
+               T_DEADLINE, H_EVENT, G_ATTACH]
 
 # (id, description, [(file, old, new)], predicted oracles)
 MUTANTS = [
@@ -170,8 +222,8 @@ MUTANTS = [
          "    pub(crate) state: SlotState,\n}",
          "    pub(crate) state: SlotState,\n    pub(crate) kept: Option<Instant>,\n}"),
         (BOOK,
-         "        Self { desc, kind, state }",
-         "        Self {\n            desc,\n            kind,\n            state,\n            kept: None,\n        }"),
+         "            serial: 0,\n            state,\n        }",
+         "            serial: 0,\n            state,\n            kept: None,\n        }"),
         (BOOK,
          "            slot.state = SlotState::InUse { reserved };",
          "            if let SlotState::Idle { since, .. } = slot.state {\n"
@@ -288,6 +340,171 @@ MUTANTS = [
         "    bytes.fold(0, u64::saturating_add)",
         "    bytes.fold(0, u64::wrapping_add)")],
      [T_SAT]),
+    # RT1-b (b8): một đột biến cho mỗi hành vi của b2..b7; oracle là test GPU (adapter phần mềm).
+    ("M-10", "pass viewport submit riêng sau khi encode (hành vi trước b3)", [(DRAW,
+        "                        pass.group,\n"
+        "                        built,\n"
+        "                        viewports,\n"
+        "                    );\n",
+        "                        pass.group,\n"
+        "                        built,\n"
+        "                        viewports,\n"
+        "                    );\n"
+        "                    if pass.group == PassGroup::Viewport {\n"
+        "                        let done = std::mem::replace(\n"
+        "                            &mut encoder,\n"
+        "                            self.core\n"
+        "                                .device\n"
+        "                                .create_command_encoder(&wgpu::CommandEncoderDescriptor::default()),\n"
+        "                        );\n"
+        "                        self.work.submits += 1;\n"
+        "                        self.core.queue.submit([done.finish()]);\n"
+        "                    }\n")],
+     [G_SUBMITS]),
+    ("M-11", "chép ảnh về bằng encoder và submit riêng sau submit của khung (hành vi trước b3)", [
+        (CONTEXT,
+         "    pub(super) work: FrameWork,",
+         "    pub(crate) work: FrameWork,"),
+        (OFFSCREEN,
+         "        self.gpu.encode_in_frame(|_, encoder| {\n"
+         "            encoder.copy_texture_to_buffer(",
+         "        self.gpu.submit_frame(now);\n"
+         "        self.gpu.work.submits += 1;\n"
+         "        let mut own = self\n"
+         "            .gpu\n"
+         "            .core\n"
+         "            .device\n"
+         "            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());\n"
+         "        (|encoder: &mut wgpu::CommandEncoder| {\n"
+         "            encoder.copy_texture_to_buffer("),
+        (OFFSCREEN,
+         "        });\n        self.gpu.submit_frame(now);\n\n        let (sender, receiver)",
+         "        })(&mut own);\n        self.gpu.core.queue.submit([own.finish()]);\n\n        let (sender, receiver)")],
+     [G_SUBMITS, G_PROFILER]),
+    ("M-12", "resolve timestamp của profiler vào encoder riêng, submit riêng sau khung", [(CONTEXT,
+        "        if let (Some(resolved), Some(timer)) = (&resolved, &self.frame_timer) {\n"
+        "            timer.encode_resolve(resolved, &mut encoder);\n"
+        "        }\n"
+        "        if let Some(timer) = &mut self.timer {\n"
+        "            timer.resolve(&mut encoder);\n"
+        "        }\n"
+        "        self.work.submits = self.work.submits.saturating_add(1);\n"
+        "        self.core.queue.submit([encoder.finish()]);\n",
+        "        if let Some(timer) = &mut self.timer {\n"
+        "            timer.resolve(&mut encoder);\n"
+        "        }\n"
+        "        self.work.submits = self.work.submits.saturating_add(1);\n"
+        "        self.core.queue.submit([encoder.finish()]);\n"
+        "        if let (Some(resolved), Some(timer)) = (&resolved, &self.frame_timer) {\n"
+        "            let mut own = self\n"
+        "                .core\n"
+        "                .device\n"
+        "                .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());\n"
+        "            timer.encode_resolve(resolved, &mut own);\n"
+        "            self.work.submits = self.work.submits.saturating_add(1);\n"
+        "            self.core.queue.submit([own.finish()]);\n"
+        "        }\n")],
+     [G_SUBMITS, G_PROFILER]),
+    ("M-14", "bỏ cộng byte instance của viewport đã dựng vào pending_instance (3.5)", [(DRAW,
+        "                    self.acct.pending_instance += content.used();\n",
+        "")],
+     [G_DEFERRED]),
+    ("M-15", "discard_frame không quay vòng timestamp của profiler về mốc", [(CONTEXT,
+        "            frame_timer.rewind(mark);",
+        "            let _ = (mark, frame_timer);")],
+     [G_T2]),
+    ("M-16", "timer cũ: mọi pass dùng cặp 0/1 (hành vi cũ)", [(TIMER,
+        "            self.used += 1;\n            self.used - 1",
+        "            self.used = 1;\n            0")],
+     [G_LEGACY]),
+    ("M-17", "gpu_bytes_held cộng R thêm một lần", [(CONTEXT,
+        "    pub(super) fn gpu_bytes_held(&self) -> u64 {\n"
+        "        self.fixed_bytes()\n"
+        "            .saturating_add(self.targets.bytes())\n",
+        "    pub(super) fn gpu_bytes_held(&self) -> u64 {\n"
+        "        self.fixed_bytes()\n"
+        "            .saturating_add(self.targets.bytes())\n"
+        "            .saturating_add(self.targets.scene_bytes())\n")],
+     [G_ONCE, G_LEDGER]),
+    ("M-18", "thả R không thả ô Scene của pool (drop_persistent không được gọi)", [(TARGETS,
+        "        match self.book.drop_persistent(TargetOwner::Scene, pins) {",
+        "        let _ = pins;\n        match DropOutcome::Absent {")],
+     [G_DEBT]),
+    ("M-20", "pinned_over_quota_bytes luôn 0", [(CONTEXT,
+        "        self.work.pinned_over_quota_bytes = self.work.pinned_over_quota_bytes.max(debt);",
+        "        let _ = debt;")],
+     [G_DEBT]),
+    ("M-24", "pool đọc Instant::now thay nguồn thời gian của host ở cuối khung", [(CONTEXT,
+        "        let end = self.targets.end_frame(now, pins);",
+        "        let _ = now;\n        let end = self.targets.end_frame(Instant::now, pins);")],
+     [G_T_IDLE, H_IDLE]),
+    ("M-51", "timer cũ không lớn query set theo số pass của kế hoạch (RA-12)", [(CONTEXT,
+        "            timer.reserve(&self.core.device, passes);",
+        "            let _ = (timer, passes);")],
+     [G_LEGACY]),
+    ("M-52", "headless đưa đồng hồ thật thay thời gian ảo cho pool (hai chỗ)", [
+        (HEADLESS,
+         "            &|| pacer.now(),\n",
+         "            &Instant::now,\n"),
+        (HEADLESS,
+         "            renderer.fit_memory(|| pacer.now());",
+         "            renderer.fit_memory(Instant::now);")],
+     [H_IDLE]),
+    ("M-53", "khung F không pin R", [(DRAW,
+        "            self.frame_pins.pin_scene();",
+        "            let _ = &self.frame_pins;")],
+     [G_PINNED]),
+    ("M-54", "end_frame bỏ qua yêu cầu thả R đã hoãn", [(TARGETS,
+        "        if std::mem::take(&mut self.scene_release_pending) {",
+        "        if false {")],
+     [G_PENDING]),
+    ("M-55", "pool dùng chính sách cũ thay N_IDLE = 2, T_IDLE = 1 s", [(TARGETS,
+        "            book: PoolBook::new(IdlePolicy::ADR),",
+        "            book: PoolBook::new(IdlePolicy::LEGACY),")],
+     [G_TABLE, G_T_IDLE]),
+    ("M-56", "FrameStats::targets_created luôn 0", [(CONTEXT,
+        "        work.targets_created = self.targets.created().saturating_sub(self.targets_mark);",
+        "        work.targets_created = 0;")],
+     [G_FIELDS]),
+    ("M-57", "transient_peak_bytes không được ghi", [(CONTEXT,
+        "        self.work.transient_peak_bytes = self.work.transient_peak_bytes.max(peak);",
+        "        let _ = peak;")],
+     [G_FIELDS]),
+    ("M-58", "finish_scene không trả nợ hạn mức của R", [(CONTEXT,
+        "        retained.end_attempt(scope_error, pool);\n"
+        "        let (retained, pool) = self.scene_pool();\n"
+        "        retained.fit_to_quota(pool);\n",
+        "        retained.end_attempt(scope_error, pool);\n")],
+     [G_DEBT]),
+    ("M-59", "vòng profiler không ghi nhóm của pass", [(FRAME_TIMER,
+        "                set.groups[*used as usize] = group;",
+        "                let _ = group;")],
+     [G_GROUPS]),
+    ("M-60", "kế hoạch bị từ chối ở viewport: không bỏ nhóm của viewport đó", [(DRAW,
+        "                skipped[child] = true;\n",
+        "")],
+     [G_SKIP_VIEWPORT]),
+    ("M-61", "kế hoạch bị từ chối ở lớp chính: không rơi về D", [(DRAW,
+        "            None => decision = Decision::direct(DirectReason::Disabled),",
+        "            None => {}")],
+     [G_SKIP_ROOT]),
+    # fix1 (Codex rt1b-r2main A): texture rảnh quá T_IDLE được thả ở sự kiện kế tiếp, không chỉ ở khung.
+    ("M-62", "điểm kiểm sau sự kiện bỏ kiểm hạn tuổi (chỉ cắt khi vượt hạn mức)", [(OFFSCREEN,
+        "        if expired || self.gpu.memory_over_quota() {",
+        "        let _ = expired;\n        if self.gpu.memory_over_quota() {")],
+     [H_EVENT]),
+    ("M-63", "end_frame không tính lại mốc hết tuổi lưu sẵn", [(BOOK,
+        "        self.refresh_idle_deadline();\n"
+        "        self.report();\n"
+        "        FrameEnd { debt }",
+        "        self.report();\n"
+        "        FrameEnd { debt }")],
+     [T_DEADLINE, T_RANDOM, H_EVENT]),
+    # fix1 (Codex rt1b-r1 C): đổi sổ lỗi sau khi đã bỏ R thì pool và R rời mọi sổ.
+    ("M-64", "attach_memory lỗi để R ở sổ cũ, pool không sổ (hành vi trước fix1)", [(CONTEXT,
+        "        if attached.is_err() {",
+        "        if false {")],
+     [G_ATTACH]),
 ]
 
 VERDICTS = ["PASS", "KILLED", "SURVIVED", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR"]
@@ -363,9 +580,33 @@ def classify(out, code, timed_out, name, mutated):
     return "INFRA_ERROR", f"panic at {path}:{line} is not an assertion: {text.strip()[:80]}"
 
 
-# The two test files of the oracles. A panic is test code only there: every oracle lives in one of them, and an
+# The test files of the oracles, each one test code from its first line to its last (a `#[cfg(test)]` module in its
+# own file, or an integration test file). A panic is test code only there: every oracle lives in one of them, and an
 # assertion after the closing brace of an inline `mod tests` must not count as a test assertion.
-TEST_FILES = (f"{ENG}/src/gpu/plan/tests.rs", f"{ENG}/src/gpu/targets/tests.rs")
+TEST_FILES = (
+    f"{ENG}/src/gpu/plan/tests.rs",
+    f"{ENG}/src/gpu/targets/tests.rs",
+    # RT1-b (b8).
+    f"{ENG}/src/offscreen/submit_tests.rs",
+    f"{ENG}/src/offscreen/plan_tests.rs",
+    f"{ENG}/src/offscreen/scene_pool_tests.rs",
+    f"{ENG}/src/offscreen/retained_tests.rs",
+    f"{ENG}/src/offscreen/idle_tests.rs",
+    f"{ENG}/src/offscreen/stats_tests.rs",
+    f"{ENG}/tests/headless.rs",
+)
+# Test binary → (file of the oracles of each module prefix). Checked against the real tree by `test_classify.py`.
+ORACLE_SOURCES = {
+    ("lib", "gpu::plan::tests::"): f"{ENG}/src/gpu/plan/tests.rs",
+    ("lib", "gpu::targets::tests::"): f"{ENG}/src/gpu/targets/tests.rs",
+    ("lib", SUB): f"{ENG}/src/offscreen/submit_tests.rs",
+    ("lib", PLT): f"{ENG}/src/offscreen/plan_tests.rs",
+    ("lib", SPT): f"{ENG}/src/offscreen/scene_pool_tests.rs",
+    ("lib", RTT): f"{ENG}/src/offscreen/retained_tests.rs",
+    ("lib", IDT): f"{ENG}/src/offscreen/idle_tests.rs",
+    ("lib", STT): f"{ENG}/src/offscreen/stats_tests.rs",
+    ("headless", ""): f"{ENG}/tests/headless.rs",
+}
 
 
 def in_test_code(path, line):
@@ -384,8 +625,10 @@ def platform_problem(name=os.name, has_killpg=hasattr(os, "killpg")):
 def run_command(cmd, timeout):
     """(output, exit code, timed out) of `cmd`, started in a new session. On timeout: SIGKILL to the whole group
     (cargo and the test binary), then drain the output for at most `DRAIN_TIMEOUT` s; if a process outside the
-    group still holds the pipe, keep the output read so far and close the pipe."""
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+    group still holds the pipe, keep the output read so far and close the pipe. `MACON_REQUIRE_GPU=1`: a GPU oracle
+    without an adapter fails instead of printing `SKIPPED` and passing."""
+    env = dict(os.environ, MACON_REQUIRE_GPU="1")
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, env=env)
     try:
         out, _ = proc.communicate(timeout=timeout)
         return out.decode("utf-8", "replace"), proc.returncode, False

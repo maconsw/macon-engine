@@ -54,7 +54,17 @@ fn resizing_viewport_every_frame_does_not_accumulate_textures() {
     }
     let stats = r.resource_stats();
     eprintln!("resizing 100 frames: {stats:?}");
-    assert_eq!(stats.viewport_textures, 1, "{stats:?}");
+    // Từ WP-RT1 RT1-b bước b5 pool giữ texture rảnh tối đa `N_IDLE = 2` khung (ADR 0015 QĐ-5): một texture
+    // đang dùng cộng tối đa hai texture rảnh, không tăng theo số khung.
+    assert!((1..=3).contains(&stats.viewport_textures), "{stats:?}");
+    // Viewport biến mất quá `N_IDLE` khung: pool không còn texture nào.
+    for _ in 0..3 {
+        r.render(&DisplayList::new(), SIZE, 1.0, Color::BLACK, None)
+            .unwrap();
+    }
+    let stats = r.resource_stats();
+    eprintln!("after 3 empty frames: {stats:?}");
+    assert_eq!(stats.viewport_textures, 0, "{stats:?}");
 }
 
 #[test]

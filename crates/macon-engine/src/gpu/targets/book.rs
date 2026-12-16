@@ -27,13 +27,14 @@ pub(crate) struct IdlePolicy {
 }
 
 impl IdlePolicy {
-    /// Chính sách của ADR 0015 QĐ-5 (`N_IDLE = 2`, `T_IDLE = 1 s`), bật ở RT1-b bước b5.
+    /// Chính sách của ADR 0015 QĐ-5 (`N_IDLE = 2`, `T_IDLE = 1 s`), chính sách của `TargetPool` từ RT1-b bước b5.
     pub(crate) const ADR: Self = Self {
         n_idle: N_IDLE,
         t_idle: T_IDLE,
     };
-    /// Hành vi của `ViewportPool` hôm nay (ô không dùng một khung bị thả; tuổi không bao giờ đạt
-    /// `Duration::MAX`), dùng ở RT1-b bước b2 để tách đổi cấu trúc khỏi đổi hành vi.
+    /// Hành vi của `ViewportPool` cũ (ô không dùng một khung bị thả; tuổi không bao giờ đạt `Duration::MAX`),
+    /// dùng ở RT1-b bước b2–b4 để tách đổi cấu trúc khỏi đổi hành vi; từ b5 chỉ test dùng (đối chứng với `main`).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) const LEGACY: Self = Self {
         n_idle: 0,
         t_idle: Duration::MAX,
@@ -61,6 +62,8 @@ pub(crate) struct TargetUsage(u8);
 
 impl TargetUsage {
     /// Không cờ nào.
+    // Người nhận: chỉ test.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) const NONE: Self = Self(0);
     /// Đích render pass (`RENDER_ATTACHMENT`).
     pub(crate) const ATTACHMENT: Self = Self(1);
@@ -270,12 +273,25 @@ pub(crate) struct Slot {
     pub(crate) desc: TargetDesc,
     /// Loại của lần cấp gần nhất (thống kê).
     pub(crate) kind: TargetKind,
+    /// Số thứ tự lần tạo (duy nhất trong sổ, gán ở `create`): `TargetPool` ghép đối tượng GPU với ô theo số
+    /// này sau mỗi lần sổ thả hay dồn ô.
+    serial: u64,
     pub(crate) state: SlotState,
 }
 
 impl Slot {
     fn new(desc: TargetDesc, kind: TargetKind, state: SlotState) -> Self {
-        Self { desc, kind, state }
+        Self {
+            desc,
+            kind,
+            serial: 0,
+            state,
+        }
+    }
+
+    /// Số thứ tự lần tạo của ô (xem trường `serial`).
+    pub(crate) fn serial(&self) -> u64 {
+        self.serial
     }
 
     /// Vòng đời của ô.
@@ -381,6 +397,13 @@ pub(crate) struct PoolBook<Q> {
     created: u64,
     /// Texture tạo cho ô loại `Viewport`: `viewport_textures_created`.
     viewport_created: u64,
+    /// Số thứ tự cho ô tạo kế tiếp (`Slot::serial`).
+    next_serial: u64,
+    /// Mốc sớm nhất một ô `Idle` hết tuổi (`since + t_idle`), `None` nếu không ô rảnh nào hết tuổi được (không có ô
+    /// rảnh, hoặc mốc tràn `Instant`). Tính lại ở cuối `end_frame`, `fit_to_quota`, `attach`, `detach`: chỉ
+    /// `end_frame` đưa ô vào `Idle`, thao tác khác chỉ bớt ô `Idle`, nên mốc lưu không bao giờ muộn hơn mốc thật (có
+    /// thể sớm hơn: một điểm kiểm thừa, rồi được tính lại). Điểm kiểm sau sự kiện đọc nó, O(1) (WP-RT1 fix1 A).
+    idle_deadline: Option<Instant>,
     /// Giữa `begin_frame` và `end_frame`.
     in_frame: bool,
 }
@@ -394,8 +417,27 @@ impl<Q: Quota> PoolBook<Q> {
             policy,
             created: 0,
             viewport_created: 0,
+            next_serial: 0,
+            idle_deadline: None,
             in_frame: false,
         }
+    }
+
+    /// Bỏ cache đang gắn (ngoài khung): thả mọi ô (đặt trước thuộc cache cũ) rồi bỏ liên kết, để cache mới cùng
+    /// tên đăng ký được ở cùng sổ cái trước khi [`PoolBook::attach`] (`TargetPool::attach`, như `ViewportPool`
+    /// cũ: hủy đăng ký cũ TRƯỚC).
+    pub(crate) fn detach(&mut self) {
+        debug_assert!(
+            !self.in_frame,
+            "detach chỉ gọi ngoài khung (bảng 4.2, S1/S2)"
+        );
+        for i in 0..self.slots.len() {
+            if self.slots[i].is_some() {
+                self.free(i);
+            }
+        }
+        self.memory = None;
+        self.refresh_idle_deadline();
     }
 
     /// Gắn cache mới (ngoài khung). Ô rảnh bị thả (đặt trước thuộc sổ cũ), ô bền bị thả (chủ đã bỏ đăng ký
@@ -411,6 +453,7 @@ impl<Q: Quota> PoolBook<Q> {
             }
         }
         self.memory = Some(memory);
+        self.refresh_idle_deadline();
         self.report();
     }
 
@@ -560,6 +603,7 @@ impl<Q: Quota> PoolBook<Q> {
                 .any(|slot| matches!(slot.state, SlotState::InUse { .. })),
             "còn ô InUse sau end_frame (P-3)"
         );
+        self.refresh_idle_deadline();
         self.report();
         FrameEnd { debt }
     }
@@ -588,7 +632,14 @@ impl<Q: Quota> PoolBook<Q> {
             }
         }
         self.trim(pins);
+        self.refresh_idle_deadline();
         self.report();
+    }
+
+    /// Mốc sớm nhất một ô rảnh có thể hết tuổi (`None`: không ô nào), O(1), không đọc đồng hồ. Không bao giờ
+    /// muộn hơn mốc thật, nên `now < mốc` (hoặc `None`) bảo đảm `fit_to_quota` lúc `now` không thả ô vì tuổi.
+    pub(crate) fn idle_deadline(&self) -> Option<Instant> {
+        self.idle_deadline
     }
 
     /// `true` nếu phần giữ vượt hạn mức hiện tại (chỉ đọc).
@@ -596,6 +647,12 @@ impl<Q: Quota> PoolBook<Q> {
         self.memory
             .as_ref()
             .is_some_and(|memory| self.held() > memory.quota())
+    }
+
+    /// Hạn mức hiện hành của cache của pool; `None` khi chưa gắn (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn quota(&self) -> Option<u64> {
+        self.memory.as_ref().map(Quota::quota)
     }
 
     /// Byte đang đặt trước ở cache của pool (ô `reserved`).
@@ -665,6 +722,24 @@ impl<Q: Quota> PoolBook<Q> {
             .position(|slot| slot.is_some_and(|slot| slot.state == SlotState::Persistent(owner)))
     }
 
+    /// Tính lại `idle_deadline` từ các ô `Idle` (O(số ô), chỉ ở các điểm vốn đã duyệt mọi ô).
+    fn refresh_idle_deadline(&mut self) {
+        self.idle_deadline = self.earliest_idle_expiry();
+    }
+
+    /// `since + t_idle` nhỏ nhất của các ô `Idle` (bỏ ô có mốc tràn `Instant`).
+    fn earliest_idle_expiry(&self) -> Option<Instant> {
+        let t_idle = self.policy.t_idle;
+        self.slots
+            .iter()
+            .flatten()
+            .filter_map(|slot| match slot.state {
+                SlotState::Idle { since, .. } => since.checked_add(t_idle),
+                _ => None,
+            })
+            .min()
+    }
+
     fn has_transient(&self) -> bool {
         self.slots
             .iter()
@@ -673,8 +748,10 @@ impl<Q: Quota> PoolBook<Q> {
     }
 
     /// Đặt ô mới vào chỗ trống đầu tiên (chỉ số các ô khác không đổi), không có thì thêm vào cuối.
-    fn create(&mut self, slot: Slot) -> PoolSlot {
+    fn create(&mut self, mut slot: Slot) -> PoolSlot {
         self.created += 1;
+        slot.serial = self.next_serial;
+        self.next_serial += 1;
         if let Some(free) = self.slots.iter().position(Option::is_none) {
             self.slots[free] = Some(slot);
             PoolSlot::at(free)

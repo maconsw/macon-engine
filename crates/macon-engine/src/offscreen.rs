@@ -275,13 +275,21 @@ impl OffscreenRenderer {
             .map_err(|e| Error::Budget(e.to_string()))
     }
 
-    /// Cho cache của bộ vẽ đuổi về dưới hạn mức hiện tại trong sổ. Cắt pool bỏ texture (huỷ tài
-    /// nguyên GPU) nên giữ khoá GPU như `render`; không có gì để cắt thì không chờ khoá (runner gọi
-    /// sau mỗi sự kiện, không nên chờ bộ vẽ ở luồng khác).
-    pub(crate) fn fit_memory(&mut self) {
-        if self.gpu.memory_over_quota() {
+    /// Cho cache của bộ vẽ đuổi về dưới hạn mức hiện tại trong sổ và thả texture rảnh đã quá `T_IDLE`
+    /// (SDK mục 7.1: "ở khung hay sự kiện kế tiếp"). Thả texture là huỷ tài nguyên GPU nên giữ khoá GPU như
+    /// `render`; không có gì để thả thì không chờ khoá (runner gọi sau mỗi sự kiện, không nên chờ bộ vẽ ở luồng
+    /// khác). Chi phí khi không có gì để thả: O(1), so mốc hết tuổi lưu sẵn của pool với `now` (đọc `now`
+    /// một lần, chỉ khi pool có ô rảnh) và đọc cờ vượt hạn mức. `now`: nguồn thời gian của host cho pool
+    /// target (WP-RT1 3.2; headless truyền đồng hồ của vòng lặp), gọi tối đa một lần.
+    pub(crate) fn fit_memory(&mut self, now: impl FnOnce() -> Instant) {
+        let deadline = self.gpu.idle_deadline();
+        let mut clock = Some(now);
+        let t = deadline.and_then(|_| clock.take()).map(|now| now());
+        let expired = deadline.zip(t).is_some_and(|(deadline, t)| t >= deadline);
+        if expired || self.gpu.memory_over_quota() {
             let _gpu = lock_gpu();
-            self.gpu.fit_memory();
+            self.gpu
+                .fit_memory(move || t.or_else(|| clock.map(|now| now())).expect("đồng hồ"));
         }
     }
 
@@ -302,8 +310,9 @@ impl OffscreenRenderer {
         self.gpu.stats()
     }
 
-    /// Bật/tắt đo thời gian GPU (chỉ cho benchmark; làm chậm khung vì chờ GPU từng lớp). Trả về
-    /// `false` nếu adapter không hỗ trợ timestamp query.
+    /// Bật/tắt đo thời gian GPU (chỉ cho benchmark: mỗi `render` chờ GPU xong để đọc số). Mỗi render pass của
+    /// khung có một cặp timestamp riêng trong lần submit duy nhất của khung; tối đa 2.048 pass mỗi khung được đo,
+    /// pass vượt trần không được đo. Trả về `false` nếu adapter không hỗ trợ timestamp query.
     pub fn set_gpu_timing(&mut self, enabled: bool) -> bool {
         match &mut self.gpu.timer {
             Some(timer) => {
@@ -314,7 +323,7 @@ impl OffscreenRenderer {
         }
     }
 
-    /// Tổng thời gian GPU (ns) của các lớp vẽ từ lần gọi trước; `None` nếu không hỗ trợ.
+    /// Tổng thời gian GPU (ns) của các render pass đã đo từ lần gọi trước; `None` nếu không hỗ trợ.
     pub fn take_gpu_time_ns(&mut self) -> Option<f64> {
         self.gpu.timer.as_mut().map(|t| t.take_total_ns())
     }
@@ -346,6 +355,7 @@ impl OffscreenRenderer {
             scale_factor,
             clear,
             text.as_deref_mut(),
+            &Instant::now,
         );
         let outcome = if result.is_ok() {
             FrameAttemptOutcome::Presented
@@ -358,7 +368,9 @@ impl OffscreenRenderer {
     }
 
     /// Một lần thử khung có id `attempt` do người gọi cấp (headless dùng id của vòng lặp, QĐ-14.1): vẽ như
-    /// `render` và trả kèm bộ đếm/thời gian của lần thử. Không đụng tới `last_frame_stats`.
+    /// `render` và trả kèm bộ đếm/thời gian của lần thử. Không đụng tới `last_frame_stats`. `now` là nguồn thời
+    /// gian của host cho pool target (WP-RT1 3.2): `render` truyền `Instant::now`, headless truyền đồng hồ của
+    /// vòng lặp (ảo ở `TimeMode::Virtual`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_attempt(
         &mut self,
@@ -369,6 +381,7 @@ impl OffscreenRenderer {
         scale_factor: f32,
         clear: Color,
         text: Option<&mut TextSystem>,
+        now: &dyn Fn() -> Instant,
     ) -> (Result<Image, Error>, FrameWork) {
         let _gpu = lock_gpu();
         // Kết quả GPU của các thao tác texture từ lần vẽ trước (ADR 0013 QĐ-5: offscreen phân giải ở
@@ -395,7 +408,7 @@ impl OffscreenRenderer {
         if events {
             self.gpu.scene_events();
         }
-        let result = self.render_locked(list, size, scale_factor, clear, text, through_scene);
+        let result = self.render_locked(list, size, scale_factor, clear, text, through_scene, now);
         // Trong scope: phần resolve timestamp còn treo (lần thử lỗi trước khi đọc ảnh) cũng được bắt lỗi.
         let mut work = self.gpu.end_attempt();
         let out_of_memory = pollster::block_on(memory_scope.pop());
@@ -465,7 +478,7 @@ impl OffscreenRenderer {
     pub(crate) fn scene_ledger(&self) -> (Option<u64>, bool) {
         (
             self.gpu.retained.ledger_held(),
-            self.gpu.retained.has_texture(),
+            self.gpu.has_scene_texture(),
         )
     }
 
@@ -555,7 +568,7 @@ impl OffscreenRenderer {
     }
 
     /// Một lần thử vẽ (đã giữ khoá GPU). `through_scene`: lần thử đi qua máy trạng thái của `R` (xem
-    /// `render`).
+    /// `render`). `now`: nguồn thời gian của host cho pool target (xem `render_attempt`).
     #[allow(clippy::too_many_arguments)]
     fn render_locked(
         &mut self,
@@ -565,6 +578,7 @@ impl OffscreenRenderer {
         clear: Color,
         mut text: Option<&mut TextSystem>,
         through_scene: bool,
+        now: &dyn Fn() -> Instant,
     ) -> Result<Image, Error> {
         if text.is_none() && list.has_text() {
             return Err(Error::Font(
@@ -655,9 +669,11 @@ impl OffscreenRenderer {
             (width, height),
         );
         if needs_redraw {
-            // Atlas glyph vừa đầy và bị xoá: vẽ lại một lần để glyph còn thiếu được nạp lại.
-            // Lần vẽ đầu bị bỏ nên không tính những gì nó đã đếm. Với `R`, đây là một khung riêng của
-            // máy trạng thái (lần vẽ đầu có atlas đầy nên `R` Cũ, lần này gieo lại).
+            // Atlas glyph vừa đầy và bị xoá: vẽ lại một lần để glyph còn thiếu được nạp lại. Lần vẽ đầu bị bỏ
+            // TRƯỚC submit (WP-RT1 3.4: encoder huỷ, vòng timestamp quay về, ô của pool nhả) nên không tính
+            // những gì nó đã đếm. Với `R`, đây là một khung riêng của máy trạng thái (lần vẽ đầu có atlas đầy
+            // nên `R` Cũ, lần này gieo lại).
+            self.gpu.discard_frame(now);
             self.gpu.restore_diagnostics(diagnostics_before);
             needs_redraw = self.gpu.draw_frame(
                 &view,
@@ -671,19 +687,26 @@ impl OffscreenRenderer {
         }
         let dropped = self.gpu.stats().diagnostics.over_budget - over_before;
         let outcome = crate::gpu::drawn_outcome(false, needs_redraw, dropped);
-        crate::gpu::offscreen_result(outcome, dropped)?;
-        // Resolve timestamp của profiler trước lần chờ đọc ảnh, để mẫu GPU của lần thử này về ngay.
-        self.gpu.submit_frame_timing();
-        self.read_back(&texture, width, height, clear.a >= 1.0)
+        if let Err(e) = crate::gpu::offscreen_result(outcome, dropped) {
+            // Lần thử lỗi vẫn gửi lệnh đã ghi (như trước b3: máy trạng thái của `R` đã ghi nhận lần vẽ), không chép
+            // ảnh về.
+            self.gpu.submit_frame(now);
+            self.gpu.collect_legacy_timer();
+            return Err(e);
+        }
+        self.read_back(&texture, width, height, clear.a >= 1.0, now)
     }
 
-    /// Chép target về CPU và đổi sang hợp đồng của [`Image`]. `opaque_clear`: nền xoá có alpha 1.
+    /// Chép target về CPU trong encoder của khung, submit khung MỘT lần (WP-RT1 3.6: vẽ, chép `R`, resolve
+    /// timestamp và chép ảnh về chung một submit), chờ GPU rồi đổi sang hợp đồng của [`Image`]. `opaque_clear`:
+    /// nền xoá có alpha 1. `now`: nguồn thời gian của host cho pool target (cuối khung).
     fn read_back(
-        &self,
+        &mut self,
         texture: &wgpu::Texture,
         width: u32,
         height: u32,
         opaque_clear: bool,
+        now: &dyn Fn() -> Instant,
     ) -> Result<Image, Error> {
         let padded = padded_bytes_per_row(width);
         let buffer = self.gpu.core.device.create_buffer(&wgpu::BufferDescriptor {
@@ -692,28 +715,25 @@ impl OffscreenRenderer {
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let mut encoder = self
-            .gpu
-            .core
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        encoder.copy_texture_to_buffer(
-            texture.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(padded),
-                    rows_per_image: Some(height),
+        self.gpu.encode_in_frame(|_, encoder| {
+            encoder.copy_texture_to_buffer(
+                texture.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(padded),
+                        rows_per_image: Some(height),
+                    },
                 },
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
-        self.gpu.core.queue.submit([encoder.finish()]);
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+        });
+        self.gpu.submit_frame(now);
 
         let (sender, receiver) = mpsc::channel();
         buffer
@@ -731,6 +751,8 @@ impl OffscreenRenderer {
             .recv()
             .map_err(|e| Error::Device(e.to_string()))?
             .map_err(|e| Error::Device(e.to_string()))?;
+        // GPU đã xong khung: timestamp của timer cũ đọc được mà không chờ thêm (C-10).
+        self.gpu.collect_legacy_timer();
         let mut rgba = {
             let view = buffer
                 .slice(..)
@@ -839,13 +861,23 @@ fn unpad_rows(padded: &[u8], width: u32, height: u32, padded_bytes_per_row: u32)
 }
 
 #[cfg(test)]
+mod idle_tests;
+#[cfg(test)]
 mod paint_tests;
 #[cfg(test)]
+mod plan_tests;
+#[cfg(test)]
 mod retained_tests;
+#[cfg(test)]
+mod scene_pool_tests;
 #[cfg(test)]
 mod shadow_random_tests;
 #[cfg(test)]
 mod shadow_tests;
+#[cfg(test)]
+mod stats_tests;
+#[cfg(test)]
+mod submit_tests;
 #[cfg(test)]
 mod texture_tests;
 
@@ -1013,7 +1045,9 @@ mod tests {
         let app = ledger
             .register_cache(CacheDesc::new("app.layers", CacheKind::GpuLayer).with_weight(u32::MAX))
             .unwrap();
-        let mut renderer = waits_for_the_gpu_lock(renderer, "fit_memory", |r| r.fit_memory());
+        let mut renderer = waits_for_the_gpu_lock(renderer, "fit_memory", |r| {
+            r.fit_memory(crate::time::Instant::now)
+        });
         assert_eq!(renderer.resource_stats().viewport_textures, 0);
         // Hạn mức trở lại: giữ texture qua khung, rồi đổi sổ (bỏ texture đang giữ) cũng phải chờ khoá.
         ledger.unregister_cache(app).unwrap();
