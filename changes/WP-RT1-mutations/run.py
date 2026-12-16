@@ -4,8 +4,9 @@ Same rules and verdicts as `changes/WP-SHADOW-mutations/run.py` (copied after it
 mutants, and in having no comparison-helper `panic!` sites: every RT1-a oracle fails through an assert macro). Every
 oracle is a CPU test of the lib test binary (`gpu::plan::tests`, `gpu::targets::tests`): no GPU is needed.
 
-Run from the root of a COPY of the worktree (e.g. the home1 build dir made by `remote-check.sh`), never from the
-worktree itself: mutants patch source files in place (restored in `finally`). The kit refuses to run in a directory
+POSIX only (home1 is Linux): a timeout kills the whole process group (`start_new_session` + `os.killpg`); the kit
+checks the platform first and stops with INFRA_ERROR elsewhere. Run from the root of a COPY of the worktree (e.g.
+the home1 build dir made by `remote-check.sh`), never from the worktree itself: mutants patch source files in place (restored in `finally`). The kit refuses to run in a directory
 that has `.git` (a checkout or worktree). It never deletes anything: cleaning the copy is the launcher's job
 (`remote-check.sh` deletes `target`, old copies are removed by its age sweep).
 
@@ -23,7 +24,8 @@ that has `.git` (a checkout or worktree). It never deletes anything: cleaning th
    - SURVIVED: exactly that one test ran and passed;
    - PASS: same as SURVIVED, on the base tree;
    - BUILD_ERROR: rustc errors;
-   - TIMEOUT: the run exceeded `--timeout` seconds (process group killed);
+   - TIMEOUT: the run exceeded `--timeout` seconds (process group killed; the output is then drained for at most
+     `DRAIN_TIMEOUT` seconds, a process outside the group still holding the pipe does not block the kit);
    - INFRA_ERROR: anything else (test not found, SKIPPED, panic outside an assertion of test code, e.g. a
      `debug_assert!` of the engine, an `unwrap`/`expect`, an index out of bounds, unexpected exit code).
 
@@ -33,8 +35,9 @@ Self-test of `classify` and of every patch site and oracle name against the real
 
 Predictions are written below BEFORE the run (the `oracles` list of each mutant). The ids M-1..M-9 and M-21..M-26
 are those of `changes/WP-RT1.md` 7.4 that belong to RT1-a (M-24 is RT1-b: the host clock in `context.rs`); M-27 and
-up are extra mutants of the same two files, one per rule or step that 7.4 does not list; M-43 and up cover the fixes
-of the Codex review r1, one per behaviour change.
+up are extra mutants of the same two files, one per rule or step that 7.4 does not list; M-43..M-50 cover the fixes
+of the Codex review r1 (one per behaviour change: K12, K3 by physical slot, partial copies, the `TargetId` limit, the
+pinned `R` kept by `ensure_persistent`, `TooLarge` in `acquire` and `ensure_persistent`, saturating byte sums).
 """
 import os
 import re
@@ -50,6 +53,8 @@ BOOK = f"{ENG}/src/gpu/targets/book.rs"
 # Default per-oracle timeout (s): covers rebuilding the lib test binary after a patch plus the slowest oracle (the
 # random models take about 2 s each on home1).
 DEFAULT_TIMEOUT = 1200
+# After a timeout and the kill of the process group: how long (s) to drain the output before dropping the pipe.
+DRAIN_TIMEOUT = 5
 
 P = "gpu::plan::tests::"
 T = "gpu::targets::tests::"
@@ -374,29 +379,50 @@ def in_test_code(path, line):
                for i in range(len(lines) - 1))
 
 
-def run(label, oracle, timeout, mutated):
-    started = time.time()
-    proc = subprocess.Popen(test_cmd(oracle), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                            encoding="utf-8", errors="replace", start_new_session=True)
-    timed_out = False
+def platform_problem(name=os.name, has_killpg=hasattr(os, "killpg")):
+    """None if the kit can run here (POSIX with process groups), else why not."""
+    if name != "posix" or not has_killpg:
+        return f"the kit runs on POSIX only (process groups, os.killpg); this is {sys.platform}"
+    return None
+
+
+def run_command(cmd, timeout):
+    """(output, exit code, timed out) of `cmd`, started in a new session. On timeout: SIGKILL to the whole group
+    (cargo and the test binary), then drain the output for at most `DRAIN_TIMEOUT` s; if a process outside the
+    group still holds the pipe, keep the output read so far and close the pipe."""
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
     try:
         out, _ = proc.communicate(timeout=timeout)
+        return out.decode("utf-8", "replace"), proc.returncode, False
     except subprocess.TimeoutExpired:
-        timed_out = True
-        # cargo and the test binary share the new session: kill the whole group, not only cargo.
-        if hasattr(os, "killpg"):
-            os.killpg(proc.pid, signal.SIGKILL)
-        else:
-            proc.kill()
-        out, _ = proc.communicate()
-    verdict, reason = classify(out, proc.returncode, timed_out, oracle[1], mutated)
+        pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        out, _ = proc.communicate(timeout=DRAIN_TIMEOUT)
+    except subprocess.TimeoutExpired as e:
+        out = e.output or b""
+        proc.stdout.close()
+        try:
+            proc.wait(timeout=DRAIN_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            pass
+    return out.decode("utf-8", "replace"), proc.returncode, True
+
+
+def run(label, oracle, timeout, mutated):
+    started = time.time()
+    out, code, timed_out = run_command(test_cmd(oracle), timeout)
+    verdict, reason = classify(out, code, timed_out, oracle[1], mutated)
     ran = "running 1 test" in out
     lines = [l for l in out.splitlines()
              if l.startswith("MODEL") or "panicked" in l or l.startswith("test result")
              or l.startswith("error") or "SKIPPED" in l]
     site = panic_site(out, oracle[1])
     msg = site[2] if site else []
-    print(f"--- {label} {oracle[1]}: exit {proc.returncode}, ran={ran}, verdict={verdict} ({reason}), "
+    print(f"--- {label} {oracle[1]}: exit {code}, ran={ran}, verdict={verdict} ({reason}), "
           f"{time.time() - started:.0f} s", flush=True)
     for l in lines[-6:]:
         print("    " + l[:400])
@@ -420,6 +446,11 @@ def patched(mid, patches):
 
 
 def main(timeout):
+    problem = platform_problem()
+    if problem:
+        print(f"INFRA_ERROR: {problem}")
+        print("KIT_STATUS=1")
+        return 1
     sys.stdout.reconfigure(line_buffering=True)
     if os.path.exists(".git"):
         print("REFUSED: .git here; run the kit from a copy of the tree (see the module doc)")

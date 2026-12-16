@@ -2,15 +2,20 @@
 
 Chạy từ gốc repo: python -m unittest discover -s changes/WP-RT1-mutations -p "test_*.py"
 
-Hai phần: cây giả (tệp Rust nhỏ dựng trong thư mục tạm, đầu ra cargo giả) cho từng nhánh của bộ phân loại; và mã
+Bốn phần: cây giả (tệp Rust nhỏ dựng trong thư mục tạm, đầu ra cargo giả) cho từng nhánh của bộ phân loại; kiểm
+nền tảng (kit chỉ chạy trên POSIX); đường dọn tiến trình sau timeout (lệnh python giả, chỉ chạy trên POSIX); và mã
 THẬT của repo cho các điểm mà kit dựa vào: mỗi điểm vá khớp đúng một lần (kiểm trong bộ nhớ, không ghi tệp), mỗi
 oracle là một hàm `#[test]` có thật, và mọi oracle dự kiến đều nằm trong danh sách chạy ở lượt nền. Đổi mã mà quên
 kit thì test này đỏ.
 """
 
+import contextlib
+import io
 import os
 import re
+import sys
 import tempfile
+import time
 import unittest
 
 import run
@@ -132,6 +137,56 @@ class FakeTreeTest(unittest.TestCase):
         path = f"{ENG}/src/gpu/targets/tests.rs"
         verdict, _ = self.verdict(path, "assert_eq!(a, b", "x", code=134)
         self.assertEqual(verdict, "INFRA_ERROR")
+
+
+class PlatformTest(unittest.TestCase):
+    """Kit chỉ chạy trên POSIX: kiểm nền tảng trước mọi việc khác."""
+
+    def test_platform_problem(self):
+        self.assertIsNone(run.platform_problem("posix", True))
+        self.assertIn("POSIX", run.platform_problem("nt", False))
+        self.assertIn("POSIX", run.platform_problem("posix", False))
+
+    def test_main_stops_with_infra_error_off_posix(self):
+        original = run.platform_problem
+        run.platform_problem = lambda: "the kit runs on POSIX only"
+        self.addCleanup(setattr, run, "platform_problem", original)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = run.main(1)
+        self.assertEqual(code, 1)
+        self.assertIn("INFRA_ERROR: the kit runs on POSIX only", out.getvalue())
+        self.assertIn("KIT_STATUS=1", out.getvalue())
+        self.assertNotIn("=== BASE", out.getvalue())
+
+
+@unittest.skipUnless(os.name == "posix", "kit chỉ chạy trên POSIX")
+class CleanupTest(unittest.TestCase):
+    """Đường dọn tiến trình sau timeout của `run`: lệnh giả (python), không cargo."""
+
+    def run_fake(self, child):
+        """`run` với lệnh giả: tiến trình cha in `running 1 test`, sinh con chạy `child` (giữ đầu ghi pipe), ngủ."""
+        script = ("import subprocess, sys, time\n"
+                  f"subprocess.Popen([sys.executable, '-c', {child!r}])\n"
+                  "print('running 1 test', flush=True)\n"
+                  "time.sleep(60)\n")
+        original = run.test_cmd
+        run.test_cmd = lambda oracle: [sys.executable, "-c", script]
+        self.addCleanup(setattr, run, "test_cmd", original)
+        started = time.monotonic()
+        verdict = run.run("SELF", ("lib", NAME), 1, mutated=True)
+        return verdict, time.monotonic() - started
+
+    def test_timeout_kills_the_whole_group(self):
+        verdict, elapsed = self.run_fake("import time; time.sleep(60)")
+        self.assertEqual(verdict, "TIMEOUT")
+        self.assertLess(elapsed, 15)
+
+    def test_timeout_does_not_wait_for_a_pipe_holder_outside_the_group(self):
+        # Cháu tự tách phiên (killpg không tới) và giữ pipe 20 s: `run` không được chờ EOF.
+        verdict, elapsed = self.run_fake("import os, time; os.setsid(); time.sleep(20)")
+        self.assertEqual(verdict, "TIMEOUT")
+        self.assertLess(elapsed, 15)
 
 
 class RealTreeTest(unittest.TestCase):
