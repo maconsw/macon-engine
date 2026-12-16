@@ -310,6 +310,19 @@ pub(crate) struct Acquired {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TooLarge;
 
+/// Kết quả `ensure_persistent` khi mô tả biểu diễn được.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ensured {
+    /// Ô của chủ có đúng mô tả đã xin (dùng lại hoặc vừa tạo).
+    Ready(Acquired),
+    /// Mô tả đổi trong khi ô của chủ đang bị pin: ô cũ (mô tả cũ) giữ nguyên tới khi pin nhả; gọi lại sau
+    /// `end_frame` để thay. Khung này dùng ô cũ hoặc đi đường không cần nó.
+    Deferred {
+        /// Ô cũ, vẫn là ô của chủ.
+        kept: PoolSlot,
+    },
+}
+
 /// Kết quả `drop_persistent`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DropOutcome {
@@ -343,6 +356,13 @@ pub(crate) fn pinned_over_quota(
         0
     };
     pool_debt.saturating_add(scene)
+}
+
+/// `true` nếu ô bền của `owner` đang bị pin trong khung (C-18): không thả, không thay.
+fn owner_pinned(owner: TargetOwner, pins: &FramePins) -> bool {
+    match owner {
+        TargetOwner::Scene => pins.scene(),
+    }
 }
 
 /// Tổng cộng bão hoà (byte của sổ; cùng cách với phép tính hạn mức, không tràn).
@@ -455,38 +475,45 @@ impl<Q: Quota> PoolBook<Q> {
         })
     }
 
-    /// Ô bền của `owner` cho `desc`: cùng `desc` thì dùng lại; khác (đổi cỡ) thì thả ô cũ và tạo mới. Mô tả
-    /// không biểu diễn được: `TooLarge`, sổ không đổi.
+    /// Ô bền của `owner` cho `desc`: cùng `desc` thì dùng lại; khác (đổi cỡ) thì thả ô cũ và tạo mới, trừ khi
+    /// ô cũ đang bị pin: khi đó `Deferred`, ô cũ giữ nguyên tới khi pin nhả (bảng 4.2, S4: pin giữ ô vật lý
+    /// của chủ không đổi trong cả khung). Mô tả không biểu diễn được: `TooLarge`, sổ không đổi.
     pub(crate) fn ensure_persistent(
         &mut self,
         owner: TargetOwner,
         desc: TargetDesc,
-    ) -> Result<Acquired, TooLarge> {
+        pins: &FramePins,
+    ) -> Result<Ensured, TooLarge> {
         if desc.checked_bytes().is_none() {
             return Err(TooLarge);
         }
         if let Some(i) = self.find_persistent(owner) {
             if self.slots[i].is_some_and(|slot| slot.desc == desc) {
-                return Ok(Acquired {
+                return Ok(Ensured::Ready(Acquired {
                     slot: PoolSlot::at(i),
                     created: false,
+                }));
+            }
+            if owner_pinned(owner, pins) {
+                return Ok(Ensured::Deferred {
+                    kept: PoolSlot::at(i),
                 });
             }
             self.free(i);
         }
         let slot = self.create(Slot::new(desc, owner.kind(), SlotState::Persistent(owner)));
-        Ok(Acquired {
+        Ok(Ensured::Ready(Acquired {
             slot,
             created: true,
-        })
+        }))
     }
 
-    /// Thả ô bền của `owner`; `R` đang bị pin thì hoãn (bảng 4.2, S4).
+    /// Thả ô bền của `owner`; ô đang bị pin thì hoãn (bảng 4.2, S4).
     pub(crate) fn drop_persistent(&mut self, owner: TargetOwner, pins: &FramePins) -> DropOutcome {
         let Some(i) = self.find_persistent(owner) else {
             return DropOutcome::Absent;
         };
-        if owner == TargetOwner::Scene && pins.scene() {
+        if owner_pinned(owner, pins) {
             return DropOutcome::Deferred;
         }
         self.free(i);

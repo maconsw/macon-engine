@@ -92,11 +92,17 @@ fn new_book(policy: IdlePolicy, quota: Option<&FakeQuota>) -> PoolBook<FakeQuota
     book
 }
 
-/// `ensure_persistent` của `R` (mô tả biểu diễn được: luôn được).
+/// `ensure_persistent` của `R` ngoài pin (mô tả biểu diễn được: luôn `Ready`).
 fn ensure(book: &mut PoolBook<FakeQuota>, desc: TargetDesc) -> Acquired {
-    let got = book.ensure_persistent(TargetOwner::Scene, desc);
-    assert!(got.is_ok(), "ensure_persistent: {got:?}");
-    got.unwrap_or_else(|_| unreachable!())
+    let got = book.ensure_persistent(TargetOwner::Scene, desc, &FramePins::EMPTY);
+    assert!(
+        matches!(got, Ok(Ensured::Ready(_))),
+        "ensure_persistent: {got:?}"
+    );
+    match got {
+        Ok(Ensured::Ready(acquired)) => acquired,
+        _ => unreachable!(),
+    }
 }
 
 /// `end_frame` lúc `t`; trả kết quả và số lần nguồn thời gian bị gọi.
@@ -656,6 +662,48 @@ fn s4_drop_persistent_is_deferred_while_pinned() {
     assert_eq!(book.bytes(), 0);
 }
 
+/// Ca Codex r1: tạo `R` → pin → `ensure_persistent` với mô tả khác. Pin giữ ô vật lý của `R` không đổi trong
+/// cả khung (bảng 4.2, S4): thay bị hoãn (`Deferred`), ô cũ giữ mô tả cũ; sau `end_frame` (pin nhả) lần gọi kế
+/// thay ô.
+#[test]
+fn s4_pinned_scene_keeps_its_slot_when_the_desc_changes() {
+    let clock = Clock::new();
+    let mut book = new_book(IdlePolicy::ADR, None);
+    book.begin_frame();
+    let first = ensure(&mut book, A);
+    let mut pins = FramePins::default();
+    pins.pin_scene();
+    assert_eq!(
+        book.ensure_persistent(TargetOwner::Scene, B, &pins),
+        Ok(Ensured::Deferred { kept: first.slot })
+    );
+    assert_eq!(book.persistent(TargetOwner::Scene), Some(first.slot));
+    assert_eq!(book.persistent_desc(TargetOwner::Scene), Some(A));
+    assert_eq!((book.created(), book.bytes()), (1, A.bytes()));
+    // Cùng mô tả khi đang pin: dùng lại.
+    assert_eq!(
+        book.ensure_persistent(TargetOwner::Scene, A, &pins),
+        Ok(Ensured::Ready(Acquired {
+            slot: first.slot,
+            created: false,
+        }))
+    );
+    end(&mut book, clock.at(0), pins);
+    let replaced = ensure(&mut book, B);
+    assert!(replaced.created);
+    assert_eq!(book.persistent_desc(TargetOwner::Scene), Some(B));
+    assert_eq!((book.created(), book.bytes()), (2, B.bytes()));
+    // Không có `R` mà pin đã bật: tạo (không có ô cũ để giữ).
+    let mut book = new_book(IdlePolicy::ADR, None);
+    book.begin_frame();
+    let mut pins = FramePins::default();
+    pins.pin_scene();
+    assert!(matches!(
+        book.ensure_persistent(TargetOwner::Scene, A, &pins),
+        Ok(Ensured::Ready(Acquired { created: true, .. }))
+    ));
+}
+
 /// Ca Codex r1: mô tả có `w·h·bpp·samples` tràn `u64`. `acquire` và `ensure_persistent` từ chối trước khi ghi
 /// vào sổ (`TooLarge`): không ô, không pin, không đếm tạo.
 #[test]
@@ -673,13 +721,13 @@ fn unrepresentable_descs_are_refused() {
     }
     assert_eq!(pins, FramePins::default());
     assert_eq!(
-        book.ensure_persistent(TargetOwner::Scene, huge),
+        book.ensure_persistent(TargetOwner::Scene, huge, &pins),
         Err(TooLarge)
     );
     // `R` có sẵn: mô tả tràn không thay nó.
     let scene = ensure(&mut book, A);
     assert_eq!(
-        book.ensure_persistent(TargetOwner::Scene, huge),
+        book.ensure_persistent(TargetOwner::Scene, huge, &FramePins::EMPTY),
         Err(TooLarge)
     );
     assert_eq!(book.persistent(TargetOwner::Scene), Some(scene.slot));
@@ -732,8 +780,11 @@ fn byte_sums_of_two_large_slots_saturate() {
     assert_eq!(book.bytes_transient(), u64::MAX);
     assert_eq!(book.held(), 0);
     // Thêm `R` cùng cỡ: `bytes_of` là một ô, tổng vẫn bão hoà.
-    let scene = ensure(&mut book, TargetDesc::scene((1 << 31, 1 << 30)));
-    assert!(scene.created);
+    let scene = TargetDesc::scene((1 << 31, 1 << 30));
+    assert!(matches!(
+        book.ensure_persistent(TargetOwner::Scene, scene, &pins),
+        Ok(Ensured::Ready(_))
+    ));
     assert_eq!(book.bytes_of(TargetOwner::Scene), 1 << 63);
     assert_eq!(book.bytes(), u64::MAX);
     // Với sổ hạn mức: ô thứ hai không đặt trước được (sổ cũng là `u64`) nên bị thả cuối khung.
@@ -1087,13 +1138,25 @@ impl Model {
             .position(|s| s.is_some_and(|s| s.state == MState::Persistent))
     }
 
-    fn ensure_persistent(&mut self, desc: TargetDesc) -> Result<(usize, bool), TooLarge> {
+    /// S4: cùng mô tả thì dùng lại; khác thì thay, trừ khi `R` đang bị pin (hoãn, giữ ô cũ).
+    fn ensure_persistent(&mut self, desc: TargetDesc) -> Result<Ensured, TooLarge> {
         if !representable(desc) {
             return Err(TooLarge);
         }
+        let ready = |i: usize, created| {
+            Ok(Ensured::Ready(Acquired {
+                slot: PoolSlot(i as u32),
+                created,
+            }))
+        };
         if let Some(i) = self.persistent() {
             if self.slots[i].is_some_and(|s| s.desc == desc) {
-                return Ok((i, false));
+                return ready(i, false);
+            }
+            if self.scene_pinned {
+                return Ok(Ensured::Deferred {
+                    kept: PoolSlot(i as u32),
+                });
             }
             self.drop_slot(i);
         }
@@ -1102,7 +1165,7 @@ impl Model {
             kind: TargetKind::Scene,
             state: MState::Persistent,
         });
-        Ok((i, true))
+        ready(i, true)
     }
 
     fn drop_persistent(&mut self, scene_pinned: bool) -> DropOutcome {
@@ -1723,7 +1786,7 @@ fn random_pool_operations_match_the_model() {
     let mut first_frame_forced = 0;
     let mut reads_total = 0u64;
     let mut ops_total = 0u64;
-    let mut refused = 0u64;
+    let (mut deferred, mut refused) = (0u64, 0u64);
     for seed in 0..SEEDS {
         let mut rng = Rng::new(seed);
         let policy = if rng.chance(70) {
@@ -1747,6 +1810,8 @@ fn random_pool_operations_match_the_model() {
             fake = Some(f);
         }
         let mut pins = FramePins::default();
+        // Ô và mô tả của `R` lúc bị pin (hoặc lúc được tạo khi pin đã bật).
+        let mut pinned_scene: Option<(PoolSlot, TargetDesc)> = None;
         // Khoảng 1/4 kịch bản: khung đầu có viewport, rồi thời gian tiến quá T_IDLE.
         let mut script: Vec<Op> = Vec::new();
         if rng.chance(25) {
@@ -1798,9 +1863,10 @@ fn random_pool_operations_match_the_model() {
                     }
                 }
                 Op::EnsurePersistent(desc) => {
-                    let got = book.ensure_persistent(TargetOwner::Scene, desc);
+                    let got = book.ensure_persistent(TargetOwner::Scene, desc, &pins);
                     let want = model.ensure_persistent(desc);
-                    assert_eq!(got.map(|g| (g.slot.0 as usize, g.created)), want, "{at}");
+                    assert_eq!(got, want, "{at}");
+                    deferred += u64::from(matches!(got, Ok(Ensured::Deferred { .. })));
                     refused += u64::from(got.is_err());
                 }
                 Op::PinScene => {
@@ -1890,14 +1956,28 @@ fn random_pool_operations_match_the_model() {
                 }
             }
             compare(&at, &book, fake.as_ref(), &model, reported);
+            // Bảng 4.2, S4: khi `R` bị pin, ô vật lý của nó (chỉ số và mô tả) không đổi tới hết khung.
+            let scene = book
+                .persistent(TargetOwner::Scene)
+                .zip(book.persistent_desc(TargetOwner::Scene));
+            if !pins.scene() {
+                pinned_scene = None;
+            } else if let Some(kept) = pinned_scene {
+                assert_eq!(scene, Some(kept), "{at}: pin giữ ô của R");
+            } else {
+                pinned_scene = scene;
+            }
         }
     }
     println!(
         "MODEL pool random seeds={SEEDS} ops={ops_total} first_frame_forced={first_frame_forced} \
-         clock_reads={reads_total} refused={refused}"
+         clock_reads={reads_total} deferred={deferred} refused={refused}"
     );
     assert!(first_frame_forced >= SEEDS / 5);
-    assert!(refused > 0, "thiếu ca từ chối mô tả");
+    assert!(
+        deferred > 0 && refused > 0,
+        "thiếu ca hoãn thay R hay từ chối mô tả"
+    );
 }
 
 /// Bảng 4.3 viết lại cho mô hình vòng đời: (trạng thái, bước, trạng thái kế); mọi cặp khác bị cấm.
@@ -1989,13 +2069,10 @@ fn frame_lifecycle_matches_the_model() {
                 {
                     scene_book.release(old.bytes());
                 }
-                let got = book.ensure_persistent(TargetOwner::Scene, desc);
-                assert_eq!(
-                    got.map(|g| (g.slot.0 as usize, g.created)),
-                    model.ensure_persistent(desc),
-                    "{at}"
-                );
-                let created = got.is_ok_and(|g| g.created);
+                // `R` chưa bị pin ở đây (pin sau khi cấp): luôn `Ready`.
+                let got = book.ensure_persistent(TargetOwner::Scene, desc, &pins);
+                assert_eq!(got, model.ensure_persistent(desc), "{at}");
+                let created = matches!(got, Ok(Ensured::Ready(Acquired { created: true, .. })));
                 if !created || scene_book.try_reserve(desc.bytes()) {
                     pins.pin_scene();
                     model.scene_pinned = true;

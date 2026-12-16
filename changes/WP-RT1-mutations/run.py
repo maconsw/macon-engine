@@ -91,13 +91,14 @@ T_DEFER = ("lib", T + "s4_drop_persistent_is_deferred_while_pinned")
 T_SCENE_DEBT = ("lib", T + "pinned_over_quota_adds_the_scene_part_only_when_pinned")
 T_RANDOM = ("lib", T + "random_pool_operations_match_the_model")
 T_LIFE = ("lib", T + "frame_lifecycle_matches_the_model")
+T_PINNED = ("lib", T + "s4_pinned_scene_keeps_its_slot_when_the_desc_changes")
 T_HUGE = ("lib", T + "unrepresentable_descs_are_refused")
 T_SAT = ("lib", T + "byte_sums_of_two_large_slots_saturate")
 
 ALL_ORACLES = [P_RBW, P_RWS, P_LOAD, P_SURF, P_RESOLVE, P_ATTACH, P_COPY, P_SAMPLED, P_UNUSED, P_DEAD, P_UNKNOWN, P_PC,
                P_SPAN, P_ARB, P_SCENE, P_BREAK, T_KEY, T_ORDER, T_LENT, T_TABLE, T_AGES, T_EXPIRE, T_FIRST, T_PINS,
                T_TWO, T_REUSE, T_NOCLOCK, T_S0END, T_S0FIT, T_DEBT, T_RESERVE, T_TRIM, T_FIT, T_DEFER, T_SCENE_DEBT,
-               T_RANDOM, T_LIFE, T_HUGE, T_SAT]
+               T_RANDOM, T_LIFE, T_PINNED, T_HUGE, T_SAT]
 
 # (id, description, [(file, old, new)], predicted oracles)
 MUTANTS = [
@@ -234,8 +235,8 @@ MUTANTS = [
         "        if true {")],
      [T_S0FIT, T_RANDOM]),
     ("M-40", "drop_persistent bỏ qua pin của R", [(BOOK,
-        "        if owner == TargetOwner::Scene && pins.scene() {",
-        "        if false {")],
+        "\n        if owner_pinned(owner, pins) {\n            return DropOutcome::Deferred;",
+        "\n        if false {\n            return DropOutcome::Deferred;")],
      [T_DEFER, T_RANDOM]),
     ("M-41", "pinned_over_quota cộng phần R cả khi R không bị pin", [(BOOK,
         "    let scene = if scene_pinned {",
@@ -245,6 +246,10 @@ MUTANTS = [
         "                    }) => t.saturating_duration_since(since) >= self.policy.t_idle,",
         "                    }) => false,")],
      [T_FIT, T_RANDOM]),
+    ("M-47", "ensure_persistent thay R đang bị pin (hành vi trước review r1)", [(BOOK,
+        "            if owner_pinned(owner, pins) {\n                return Ok(Ensured::Deferred {",
+        "            if false {\n                return Ok(Ensured::Deferred {")],
+     [T_PINNED, T_RANDOM]),
     ("M-48", "acquire nhận mô tả tràn u64", [(BOOK,
         "        debug_assert!(self.in_frame, \"acquire chỉ gọi trong khung\");\n"
         "        if desc.checked_bytes().is_none() {",
@@ -252,8 +257,8 @@ MUTANTS = [
         "        if false {")],
      [T_HUGE, T_RANDOM]),
     ("M-49", "ensure_persistent nhận mô tả tràn u64", [(BOOK,
-        "    ) -> Result<Acquired, TooLarge> {\n        if desc.checked_bytes().is_none() {",
-        "    ) -> Result<Acquired, TooLarge> {\n        if false {")],
+        "    ) -> Result<Ensured, TooLarge> {\n        if desc.checked_bytes().is_none() {",
+        "    ) -> Result<Ensured, TooLarge> {\n        if false {")],
      [T_HUGE, T_RANDOM]),
     ("M-50", "tổng byte của sổ cuộn khi tràn (như .sum() bản release)", [(BOOK,
         "    bytes.fold(0, u64::saturating_add)",

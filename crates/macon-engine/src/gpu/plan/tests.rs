@@ -2,7 +2,7 @@
 //! bảng trạng thái một lần thử (4.3).
 
 use super::*;
-use crate::gpu::targets::book::{IdlePolicy, PoolBook, Quota};
+use crate::gpu::targets::book::{Ensured, IdlePolicy, PoolBook, Quota};
 
 /// Hạn mức không dùng: test kế hoạch không gắn cache cho sổ pool.
 struct NoQuota;
@@ -66,10 +66,12 @@ impl Fx {
         self
     }
 
-    /// Đặt `R` với `desc`.
+    /// Đặt `R` với `desc`, ngoài pin của khung (trước khi khung pin nó; phép phá dùng để giả lập sổ lệch).
     fn put_scene(&mut self, desc: TargetDesc) {
-        let got = self.book.ensure_persistent(TargetOwner::Scene, desc);
-        assert!(got.is_ok(), "đặt R: {got:?}");
+        let got = self
+            .book
+            .ensure_persistent(TargetOwner::Scene, desc, &FramePins::EMPTY);
+        assert!(matches!(got, Ok(Ensured::Ready(_))), "đặt R: {got:?}");
     }
 
     fn lend(&mut self, desc: TargetDesc) -> PoolSlot {
@@ -1297,6 +1299,7 @@ fn apply_break(case: &mut SceneCase, which: usize) -> Option<(PlanErrorKind, Opt
             Some((PlanErrorKind::DeadTarget, Some(0)))
         }
         9 if case.path != PlanPath::Direct => {
+            // Sổ lệch: `R` bị thay dù khung đã pin nó (pool đúng thì hoãn, `Deferred`).
             case.fx.put_scene(desc(SURFACE, 1, ATT.union(SAMPLED)));
             Some((PlanErrorKind::CopyMismatch, Some(plan.passes.len() - 1)))
         }

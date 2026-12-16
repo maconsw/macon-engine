@@ -272,7 +272,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `TargetOwner` (`src/gpu/targets/book.rs:138`): `kind` L140
   - `FramePins` (`src/gpu/targets/book.rs:183`): `insert` L191, `contains` L200, `pin_scene` L205, `scene` L210
   - `Slot` (`src/gpu/targets/book.rs:276`): `lifetime` L282
-  - `PoolBook` (`src/gpu/targets/book.rs:368`): `new` L370, `attach` L383, `begin_frame` L398, `acquire` L406, `ensure_persistent` L460, `drop_persistent` L485, `persistent` L497, `release_idle` L502, `end_frame` L514, `fit_to_quota` L542, `over_quota` L568, `held` L575, `bytes` L580, `bytes_of` L585, `bytes_transient` L596, `transient_count` L607, `created` L616, `viewport_created` L621, `slot` L626, `slot_count` L631
+  - `PoolBook` (`src/gpu/targets/book.rs:388`): `new` L390, `attach` L403, `begin_frame` L418, `acquire` L426, `ensure_persistent` L481, `drop_persistent` L512, `persistent` L524, `release_idle` L529, `end_frame` L541, `fit_to_quota` L569, `over_quota` L595, `held` L602, `bytes` L607, `bytes_of` L612, `bytes_transient` L623, `transient_count` L634, `created` L643, `viewport_created` L648, `slot` L653, `slot_count` L658
   - `ShelfPacker` (`src/gpu/text_render.rs:40`): `new` L41, `allocate` L50, `reset` L74
   - `TextRenderer` (`src/gpu/text_render.rs:173`): `new` L174, `color_atlas_bytes` L242, `color_bind_group` L250, `glyphs_dropped` L254, `glyphs_unsupported` L258, `texts_skipped` L262, `uploaded_bytes` L267, `set_counters` L271, `cache_entries` L277, `reset_if_overflowed` L282, `overflowed` L300, `fill_atlas` L307 (test-only), `queue_text` L319
   - `TextureStore` (`src/gpu/textures.rs:105`): `new` L107, `bytes` L121, `max_dimension` L126, `device_lost` L131, `simulate_device_lost` L137 (test-only), `create` L187, `reclaim` L234, `update` L287, `destroy` L339, `info` L363, `publish` L372, `gpu_idle` L393, `upload_pending` L408 (test-only), `idle_count` L414 (test-only), `gpu_texture` L420 (test-only), `status` L426 (test-only), `revision` L435 (test-only), `len` L441 (test-only), `ledger` L447 (test-only), `metadata_len` L454 (test-only)
@@ -287,10 +287,10 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `SceneBudget for NoBudget` (`src/gpu/retained.rs:348`): `hard_fits`, `reserve`, `release`, `drop_texture`, `evict_idle`
   - `SceneBudget for LedgerOnly` (`src/gpu/retained.rs:369`): `hard_fits`, `reserve`, `release`, `drop_texture`, `evict_idle`
   - `Quota for CacheLink` (`src/gpu/targets/book.rs:227`): `quota`, `try_reserve`, `release`, `report`
-  - `PoolState for PoolBook` (`src/gpu/targets/book.rs:796`): `lent`, `persistent_desc`
+  - `PoolState for PoolBook` (`src/gpu/targets/book.rs:823`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 237
+- Test đơn vị trong module (`#[test]`): 238
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
