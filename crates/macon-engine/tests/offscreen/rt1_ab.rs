@@ -329,3 +329,137 @@ fn rt1_ab_images() {
         f.render(&mixed_scene(), SIZE, 1.0, BACKGROUND, Some(&mut text)),
     );
 }
+
+/// Hạn mức `GpuLayer` của hồ sơ mặc định (`Balanced`): 64 MiB.
+const GPU_LAYER_LIMIT: u64 = 64 << 20;
+/// Số khung của ca hạn mức pool thiếu.
+const SQUEEZE_FRAMES: u32 = 24;
+
+/// Khung `frame` (1-based) của ca hạn mức thiếu: nền xám, rồi viewport cỡ A (20×20 dp), B (24×20), C (28×20)
+/// theo chu kỳ 4 khung như `targets::tests::short_quota_frames` (A B C, A B C, B C, C A); nội dung đổi màu
+/// theo khung.
+fn squeeze_scene(frame: u32) -> DisplayList {
+    let mut list = DisplayList::new();
+    list.push_rect(RectPrimitive::new(
+        rect(0.0, 0.0, 120.0, 40.0),
+        Color::rgb(0.5, 0.5, 0.5),
+    ));
+    let sizes: &[f32] = match (frame - 1) % 4 {
+        0 | 1 => &[20.0, 24.0, 28.0],
+        2 => &[24.0, 28.0],
+        _ => &[28.0, 20.0],
+    };
+    let mut x = 2.0;
+    for &w in sizes {
+        let mut content = DisplayList::new();
+        content.push_rect(RectPrimitive::new(
+            rect(2.0, 2.0, w - 4.0, 8.0),
+            Color::rgb(
+                (frame % 5) as f32 / 4.0,
+                0.0,
+                1.0 - (frame % 3) as f32 / 2.0,
+            ),
+        ));
+        list.push_viewport(ViewportPrimitive::new(
+            rect(x, 4.0, w, 20.0),
+            Color::rgb(0.0, 0.0, 1.0),
+            content,
+        ));
+        x += w + 4.0;
+    }
+    list
+}
+
+/// App của ca hạn mức thiếu: đăng ký một cache `GpuLayer` có sàn `64 MiB − 8.000` để hạn mức của
+/// `macon.viewport_pool` còn 4.000 B (phần dư 8.000 chia đôi theo trọng số), giữ được hai trong ba texture; trước
+/// khung 13 đăng ký lại với sàn `64 MiB − 3.840` (hạn mức pool 1.920: một texture) để runner cắt pool sau sự kiện.
+/// Mỗi khung in số texture viewport đã tạo, đang giữ và hạn mức (số texture được phép khác giữa A và B: thứ tự
+/// đặt trước/cắt đã đổi ở b2; ảnh phải giống từng byte).
+struct Squeeze {
+    frames: u32,
+    cache: Option<macon_engine::memory::CacheHandle>,
+}
+
+impl Squeeze {
+    fn squeeze(&mut self, ctx: &mut macon_engine::platform::Context, room: u64) {
+        use macon_engine::memory::{CacheDesc, CacheKind};
+        if let Some(old) = self.cache.take() {
+            ctx.unregister_cache(old).expect("hủy cache ép");
+        }
+        let desc = CacheDesc::new("rt1.squeeze", CacheKind::GpuLayer)
+            .with_min_bytes(GPU_LAYER_LIMIT - room);
+        self.cache = Some(ctx.register_cache(desc).expect("cache ép"));
+    }
+}
+
+impl macon_engine::platform::App for Squeeze {
+    fn event(
+        &mut self,
+        event: macon_engine::platform::PlatformEvent,
+        ctx: &mut macon_engine::platform::Context,
+    ) {
+        use macon_engine::platform::PlatformEvent;
+        const PERIOD: std::time::Duration = std::time::Duration::from_millis(16);
+        match event {
+            PlatformEvent::Resized { .. } => {
+                if self.cache.is_none() {
+                    self.squeeze(ctx, 8_000);
+                    ctx.set_timer_after(PERIOD).expect("hẹn giờ");
+                }
+            }
+            PlatformEvent::Timer(_) => {
+                if self.frames == 12 {
+                    self.squeeze(ctx, 3_840);
+                }
+                ctx.request_redraw();
+                if self.frames + 1 < SQUEEZE_FRAMES {
+                    ctx.set_timer_after(PERIOD).expect("hẹn giờ");
+                }
+            }
+            PlatformEvent::RedrawRequested => {
+                self.frames += 1;
+                let stats = ctx.resource_stats();
+                let memory = ctx.memory_stats();
+                let pool = memory.cache("macon.viewport_pool", 0);
+                println!(
+                    "MEASURED rt1 ab short_pool_quota frame={} viewport_textures={} \
+                     viewport_textures_created={} pool_held={:?} pool_quota={:?}",
+                    self.frames,
+                    stats.viewport_textures,
+                    stats.viewport_textures_created,
+                    pool.map(|c| c.held),
+                    pool.map(|c| c.quota)
+                );
+                ctx.draw(squeeze_scene(self.frames));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Ca hạn mức `macon.viewport_pool` thiếu (PM 2026-12-16, điểm 2 của báo cáo RT1-b phần 1): headless, đồng hồ
+/// ảo, 24 khung nhiều viewport, hạn mức ép cắt ở cuối khung và sau sự kiện. Ghi ảnh từng khung như
+/// `rt1_ab_images`; chạy trên `main` và nhánh rồi so `sha256sum`.
+#[test]
+#[ignore = "ảnh A/B của WP-RT1: chạy tay trên main và trên nhánh, so sha256"]
+fn rt1_ab_short_pool_quota() {
+    use macon_engine::headless::{HeadlessConfig, TimeMode, run};
+    let config = HeadlessConfig::new(Size::new(120.0, 40.0))
+        .with_time(TimeMode::Virtual)
+        .with_duration(Some(std::time::Duration::from_secs(2)))
+        .with_prefer_software(true);
+    let mut frame = 0;
+    run(
+        config,
+        Squeeze {
+            frames: 0,
+            cache: None,
+        },
+        |image| {
+            frame += 1;
+            record(&format!("short_pool_quota_f{frame:02}"), Ok(image.clone()));
+        },
+    )
+    .expect("headless");
+    assert_eq!(frame, SQUEEZE_FRAMES, "số khung");
+}

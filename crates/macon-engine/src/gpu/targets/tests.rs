@@ -1516,6 +1516,253 @@ fn table_c_matches_the_plan_in_the_model_and_the_book() {
     }
 }
 
+/// `ViewportPool` của `main` (`3ec7ca5`, `gpu/viewport.rs`) chép lại trên CPU, chỉ phần sổ: khoá theo cỡ, ô
+/// đầu tiên khớp; cuối khung (1) thả ô không dùng, (2) cắt ô đã đặt trước theo hạn mức THEO CHỈ SỐ TĂNG, rồi
+/// (3) `try_reserve` ô dùng trong khung (được thì giữ, không thì thả), (4) dồn ô. Khác bảng 4.2 (đặt trước
+/// rồi mới cắt, cắt chỉ số lớn trước) khi hạn mức thiếu: báo cáo phần 1 mục 11.7 điểm 2.
+#[derive(Default)]
+struct OldPool {
+    entries: Vec<Option<(TargetDesc, bool, bool)>>,
+    created: u64,
+    fake: Option<FakeQuota>,
+}
+
+impl OldPool {
+    fn held(&self) -> u64 {
+        self.entries
+            .iter()
+            .flatten()
+            .filter(|e| e.2)
+            .map(|e| e.0.bytes())
+            .sum()
+    }
+
+    fn drop_entry(&mut self, slot: usize) {
+        if let Some((desc, _, true)) = self.entries[slot].take()
+            && let Some(fake) = &mut self.fake
+        {
+            fake.release(desc.bytes());
+        }
+    }
+
+    fn trim(&mut self) {
+        let Some(quota) = self.fake.as_ref().map(Quota::quota) else {
+            return;
+        };
+        let mut held = self.held();
+        for slot in 0..self.entries.len() {
+            if held <= quota {
+                break;
+            }
+            if let Some((desc, false, true)) = self.entries[slot] {
+                held -= desc.bytes();
+                self.drop_entry(slot);
+            }
+        }
+    }
+}
+
+impl Pool for OldPool {
+    fn begin(&mut self) {}
+    fn take(&mut self, desc: TargetDesc) -> (usize, bool) {
+        if let Some(slot) = self
+            .entries
+            .iter()
+            .position(|e| e.is_some_and(|e| !e.1 && e.0 == desc))
+        {
+            if let Some(e) = &mut self.entries[slot] {
+                e.1 = true;
+            }
+            return (slot, false);
+        }
+        self.created += 1;
+        let entry = Some((desc, true, false));
+        if let Some(free) = self.entries.iter().position(Option::is_none) {
+            self.entries[free] = entry;
+            (free, true)
+        } else {
+            self.entries.push(entry);
+            (self.entries.len() - 1, true)
+        }
+    }
+    fn end_at(&mut self, _t: Instant) -> (u64, u32) {
+        for slot in 0..self.entries.len() {
+            if self.entries[slot].is_some_and(|e| !e.1) {
+                self.drop_entry(slot);
+            }
+        }
+        for e in self.entries.iter_mut().flatten() {
+            if e.2 {
+                e.1 = false;
+            }
+        }
+        self.trim();
+        for slot in 0..self.entries.len() {
+            let Some((desc, true, _)) = self.entries[slot] else {
+                continue;
+            };
+            let keep = self
+                .fake
+                .as_mut()
+                .is_none_or(|fake| fake.try_reserve(desc.bytes()));
+            if keep {
+                self.entries[slot] = Some((desc, false, true));
+            } else {
+                self.entries[slot] = Some((desc, false, false));
+                self.drop_entry(slot);
+            }
+        }
+        self.entries.retain(Option::is_some);
+        (0, 0)
+    }
+    fn fit_at(&mut self, _t: Instant) -> u32 {
+        self.trim();
+        0
+    }
+    fn viewports_created(&self) -> u64 {
+        self.created
+    }
+    fn transients(&self) -> usize {
+        self.entries.iter().flatten().count()
+    }
+    fn held_bytes(&self) -> u64 {
+        self.fake.as_ref().map_or(0, FakeQuota::held)
+    }
+}
+
+/// Khung của ca hạn mức thiếu: ba cỡ viewport A (1.600 B), B (1.920 B), C (2.240 B), nhiều viewport mỗi khung,
+/// tập và thứ tự đổi theo chu kỳ 4 khung; 24 khung.
+fn short_quota_frames() -> Vec<Vec<TargetDesc>> {
+    const C: TargetDesc = TargetDesc::viewport((28, 20));
+    (0..24)
+        .map(|i| match i % 4 {
+            0 | 1 => vec![A, B, C],
+            2 => vec![B, C],
+            _ => vec![C, A],
+        })
+        .collect()
+}
+
+/// Bên chạy ca hạn mức thiếu: một `Pool` mà test đọc và đổi được hạn mức của sổ.
+trait ShortQuota: Pool {
+    fn quota(&self) -> u64;
+    fn set_quota(&mut self, quota: u64);
+}
+
+impl ShortQuota for Real {
+    fn quota(&self) -> u64 {
+        self.fake.as_ref().map_or(u64::MAX, Quota::quota)
+    }
+    fn set_quota(&mut self, quota: u64) {
+        if let Some(fake) = &self.fake {
+            fake.set_quota(quota);
+        }
+    }
+}
+
+impl ShortQuota for Model {
+    fn quota(&self) -> u64 {
+        self.memory.map_or(u64::MAX, |m| m.quota)
+    }
+    fn set_quota(&mut self, quota: u64) {
+        if let Some(memory) = &mut self.memory {
+            memory.quota = quota;
+        }
+    }
+}
+
+impl ShortQuota for OldPool {
+    fn quota(&self) -> u64 {
+        self.fake.as_ref().map_or(u64::MAX, Quota::quota)
+    }
+    fn set_quota(&mut self, quota: u64) {
+        if let Some(fake) = &self.fake {
+            fake.set_quota(quota);
+        }
+    }
+}
+
+/// Chạy `frames` trên `pool`; hạn mức đổi thành `cut` (nếu có) trước khung 12, rồi `fit_to_quota` (điểm kiểm
+/// sau sự kiện). Trả `viewport_textures_created` và số ô viewport sau mỗi khung; kiểm `held ≤ quota` sau mỗi
+/// khung.
+fn run_short_quota(
+    pool: &mut dyn ShortQuota,
+    cut: Option<u64>,
+    clock: &Clock,
+    frames: &[Vec<TargetDesc>],
+) -> Vec<(u64, usize)> {
+    let mut out = Vec::new();
+    for (i, descs) in frames.iter().enumerate() {
+        let t = clock.at(i as u64 * 16);
+        if i == 12
+            && let Some(cut) = cut
+        {
+            pool.set_quota(cut);
+            pool.fit_at(t);
+            assert!(pool.held_bytes() <= pool.quota(), "sau cắt: held > quota");
+        }
+        pool.begin();
+        for desc in descs {
+            pool.take(*desc);
+        }
+        pool.end_at(t);
+        assert!(pool.held_bytes() <= pool.quota(), "khung {i}: held > quota");
+        out.push((pool.viewports_created(), pool.transients()));
+    }
+    out
+}
+
+/// PM 2026-12-16 (điểm 2 của báo cáo RT1-b phần 1): `IdlePolicy::LEGACY` khi hạn mức của pool thiếu (ép cắt),
+/// nhiều viewport, nhiều khung. Sổ khớp mô hình bảng 4.2 từng khung; số texture tạo và giữ của sổ và của
+/// `ViewportPool` cũ (`OldPool`) được ghi (`MEASURED`), không khẳng định bằng nhau: thứ tự đặt trước/cắt khác
+/// nhau là thay đổi đã chấp nhận (chỉ đổi số texture giữ/tạo lại; ảnh do A/B `rt1_ab_short_pool_quota` kiểm).
+/// Hạn mức: 0, 1.600 (một A), 4.000 (hai ô nhỏ), 5.800 (đủ cả ba: 5.760), và 5.800 cắt về 1.920 trước khung 12.
+#[test]
+fn legacy_short_quota_matches_the_model_and_counts_textures() {
+    let frames = short_quota_frames();
+    let clock = Clock::new();
+    for (start, cut) in [
+        (0, None),
+        (1_600, None),
+        (4_000, None),
+        (5_800, None),
+        (5_800, Some(1_920)),
+    ] {
+        let from_book = run_short_quota(
+            &mut real(IdlePolicy::LEGACY, Some(start)),
+            cut,
+            &clock,
+            &frames,
+        );
+        let from_model = run_short_quota(
+            &mut model(IdlePolicy::LEGACY, Some(start)),
+            cut,
+            &clock,
+            &frames,
+        );
+        let mut old = OldPool {
+            fake: Some(FakeQuota::with_quota(start)),
+            ..OldPool::default()
+        };
+        let from_old = run_short_quota(&mut old, cut, &clock, &frames);
+        let last = |v: &[(u64, usize)]| v.last().copied().unwrap_or_default();
+        println!(
+            "MEASURED rt1 legacy_short_quota quota={start} cut={cut:?} book_created={} book_kept={} \
+             old_created={} old_kept={} differing_frames={}",
+            last(&from_book).0,
+            last(&from_book).1,
+            last(&from_old).0,
+            last(&from_old).1,
+            from_book
+                .iter()
+                .zip(&from_old)
+                .filter(|(a, b)| a != b)
+                .count()
+        );
+        assert_eq!(from_book, from_model, "quota={start} cut={cut:?}");
+    }
+}
+
 /// T-idle-first (3.2, 7.1): khung 1 có viewport, khung 2 không viewport lúc `+gap`, khung 3 có lại. Trả
 /// (số ô viewport và byte giữ sau khung 2, `viewport_textures_created` sau khung 3, số lần đọc đồng hồ ở khung 2).
 fn idle_first(pool: &mut dyn Pool, gap_ms: u64) -> (usize, u64, u64, u32) {

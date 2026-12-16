@@ -291,7 +291,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:893`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 242
+- Test đơn vị trong module (`#[test]`): 243
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
