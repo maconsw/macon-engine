@@ -61,6 +61,15 @@ pub(crate) struct Harvest {
     pub(crate) dropped: u32,
 }
 
+/// Bộ của một lần thử đã kết thúc ghi, chờ resolve và submit (giữa [`FrameTimer::finish_recording`] và
+/// [`FrameTimer::after_submit`]; bộ vẫn ở trạng thái `Recording`, không còn là bộ đang ghi).
+#[must_use]
+pub(crate) struct Resolved {
+    index: usize,
+    attempt: u64,
+    used: u32,
+}
+
 /// Vòng query timestamp của một bộ vẽ.
 pub(crate) struct FrameTimer {
     sets: Vec<QuerySlot>,
@@ -111,8 +120,8 @@ impl FrameTimer {
     }
 
     /// Bắt đầu đo lần thử `attempt`: nhận một bộ rảnh. `false` nếu cả vòng đang bận (lần thử này không
-    /// được đo). Bộ của lần thử trước chưa submit (không xảy ra nếu người gọi luôn gọi `submit`) được trả
-    /// về rảnh.
+    /// được đo). Bộ của lần thử trước chưa kết thúc (không xảy ra nếu người gọi luôn gọi
+    /// `Gpu::submit_frame_timing`) được trả về rảnh.
     pub(crate) fn begin(&mut self, attempt: u64) -> bool {
         self.untimed = 0;
         if let Some(index) = self.recording.take() {
@@ -159,28 +168,45 @@ impl FrameTimer {
         })
     }
 
-    /// Sau lần submit cuối của lần thử: resolve, chép sang buffer đọc về, submit rồi `map_async` (không
-    /// chờ). Lần thử không có pass nào thì trả bộ về rảnh. Gọi lại khi không còn bộ đang ghi thì không làm gì.
-    pub(crate) fn submit(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        let Some(index) = self.recording.take() else {
-            return;
-        };
+    /// Sau lần submit vẽ cuối của lần thử: kết thúc bộ đang ghi. Lần thử không có pass nào thì trả bộ về rảnh
+    /// (`None`); có thì trả bộ cần resolve. Người gọi (`Gpu::submit_frame_timing`) ghi lệnh resolve
+    /// ([`FrameTimer::encode_resolve`]), submit qua `Gpu::submit_frame` (chỗ submit duy nhất, S-1), rồi gọi
+    /// [`FrameTimer::after_submit`]. Gọi lại khi không còn bộ đang ghi thì `None`, không làm gì.
+    pub(crate) fn finish_recording(&mut self) -> Option<Resolved> {
+        let index = self.recording.take()?;
         let set = &mut self.sets[index];
         let SetState::Recording { attempt, used } = set.state else {
             set.state = SetState::Free;
-            return;
+            return None;
         };
         if used == 0 {
             set.state = SetState::Free;
-            return;
+            return None;
         }
-        let bytes = u64::from(used) * 2 * TIMESTAMP_BYTES;
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("frame timer resolve"),
-        });
-        encoder.resolve_query_set(&set.query_set, 0..used * 2, &set.resolve, 0);
+        Some(Resolved {
+            index,
+            attempt,
+            used,
+        })
+    }
+
+    /// Ghi lệnh resolve query và chép sang buffer đọc về của bộ `resolved` vào `encoder`.
+    pub(crate) fn encode_resolve(&self, resolved: &Resolved, encoder: &mut wgpu::CommandEncoder) {
+        let set = &self.sets[resolved.index];
+        let bytes = u64::from(resolved.used) * 2 * TIMESTAMP_BYTES;
+        encoder.resolve_query_set(&set.query_set, 0..resolved.used * 2, &set.resolve, 0);
         encoder.copy_buffer_to_buffer(&set.resolve, 0, &set.readback, 0, bytes);
-        queue.submit([encoder.finish()]);
+    }
+
+    /// Sau khi lệnh resolve của `resolved` đã submit: `map_async` buffer đọc về (không chờ).
+    pub(crate) fn after_submit(&mut self, resolved: Resolved) {
+        let Resolved {
+            index,
+            attempt,
+            used,
+        } = resolved;
+        let set = &mut self.sets[index];
+        let bytes = u64::from(used) * 2 * TIMESTAMP_BYTES;
         let status = Arc::new(AtomicU8::new(MAP_PENDING));
         let callback_status = status.clone();
         set.readback

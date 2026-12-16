@@ -572,12 +572,12 @@ impl Gpu {
         encoder
     }
 
-    /// Resolve timer đồng bộ cũ (nếu bật) và submit `encoder`.
+    /// Resolve timer đồng bộ cũ (nếu bật) và submit `encoder` qua `Gpu::submit_frame`.
     fn submit_layer(&mut self, mut encoder: wgpu::CommandEncoder) {
         if let Some(timer) = &self.timer {
             timer.resolve(&mut encoder);
         }
-        self.core.queue.submit([encoder.finish()]);
+        self.submit_frame(encoder);
         if let Some(timer) = &mut self.timer {
             timer.collect(&self.core.device);
         }

@@ -339,6 +339,10 @@ pub(crate) struct FrameWork {
     pub(crate) primitives: u64,
     pub(crate) batches: u64,
     pub(crate) passes: u32,
+    /// Số lần gửi lệnh lên queue trong lần thử (`Gpu::submit_frame`, WP-RT1 3.4, 3.6). Nội bộ, không ra
+    /// `FrameStats` (Q-1). Không gồm `queue.submit([])` của thang thu hồi texture (`gpu/textures.rs`,
+    /// `wait_idle`): việc đó nằm ngoài lệnh vẽ của khung (RA-17).
+    pub(crate) submits: u32,
     pub(crate) instance_bytes: u64,
     pub(crate) bytes_uploaded: u64,
     pub(crate) buffers_created: u64,

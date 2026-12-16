@@ -248,9 +248,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `BatchPlan` (`src/gpu/batch.rs:48`): `push` L49
   - `InstanceBuffers` (`src/gpu/batch.rs:116`): `create` L119, `draw` L144
   - `PixelRect` (`src/gpu/clip.rs:16`): `new` L18 (test-only), `full` L23, `from_clip` L34, `pixel_box` L48, `intersect` L58, `scissor` L67
-  - `Gpu` (`src/gpu/context.rs:73`): `new` L76, `with_health` L90, `create_benchmark_timer` L129, `begin_attempt` L135, `times` L153, `next_timed_pass` L158, `pass_timestamps` L169, `submit_frame_timing` L180, `timed` L187, `end_attempt` L201, `attach_memory` L237, `fit_memory` L244, `memory_over_quota` L250, `admit` L256, `scene_events` L266, `holds_scene` L277, `finish_scene` L283, `release_idle_viewports` L289, `gpu_bytes_held` L296, `held_without_scene` L302, `create_texture` L345, `update_texture` L355, `destroy_texture` L368, `reclaim_textures` L374, `texture_info` L379, `publish_textures` L384, `damage_reused` L390 (test-only), `fill_glyph_atlas` L396 (test-only), `drop_mark` L408, `paint_fallbacks` L423 (test-only), `shadow_pipeline_created` L429 (test-only), `shadow_budget_fallbacks` L435 (test-only), `paint_pipeline_created` L441 (test-only), `restore_diagnostics` L447, `stats` L461
+  - `Gpu` (`src/gpu/context.rs:73`): `new` L76, `with_health` L90, `create_benchmark_timer` L129, `begin_attempt` L135, `times` L153, `next_timed_pass` L158, `pass_timestamps` L169, `submit_frame` L184, `submit_frame_timing` L190, `timed` L214, `end_attempt` L228, `attach_memory` L264, `fit_memory` L271, `memory_over_quota` L277, `admit` L283, `scene_events` L293, `holds_scene` L304, `finish_scene` L310, `release_idle_viewports` L316, `gpu_bytes_held` L323, `held_without_scene` L329, `create_texture` L372, `update_texture` L382, `destroy_texture` L395, `reclaim_textures` L401, `texture_info` L406, `publish_textures` L411, `damage_reused` L417 (test-only), `fill_glyph_atlas` L423 (test-only), `drop_mark` L435, `paint_fallbacks` L450 (test-only), `shadow_pipeline_created` L456 (test-only), `shadow_budget_fallbacks` L462 (test-only), `paint_pipeline_created` L468 (test-only), `restore_diagnostics` L474, `stats` L488
   - `Gpu` (`src/gpu/draw.rs:176`): `draw` L180, `draw_frame` L201
-  - `FrameTimer` (`src/gpu/frame_timer.rs:75`): `new` L77, `begin` L116, `next_pass` L135, `writes` L153, `submit` L164, `take_untimed` L200, `harvest` L213
+  - `FrameTimer` (`src/gpu/frame_timer.rs:84`): `new` L86, `begin` L125, `next_pass` L144, `writes` L162, `finish_recording` L175, `encode_resolve` L194, `after_submit` L202, `take_untimed` L226, `harvest` L239
   - `PaintFallback` (`src/gpu/paint.rs:79`): `index` L81
   - `EncodedPaint` (`src/gpu/paint.rs:107`): `stop_count` L109, `bytes` L114, `flags` L119
   - `PaintLayer` (`src/gpu/paint.rs:233`): `find` L235, `push` L243, `len` L261
@@ -277,7 +277,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `TextRenderer` (`src/gpu/text_render.rs:173`): `new` L174, `color_atlas_bytes` L242, `color_bind_group` L250, `glyphs_dropped` L254, `glyphs_unsupported` L258, `texts_skipped` L262, `uploaded_bytes` L267, `set_counters` L271, `cache_entries` L277, `reset_if_overflowed` L282, `overflowed` L300, `fill_atlas` L307 (test-only), `queue_text` L319
   - `TextureStore` (`src/gpu/textures.rs:105`): `new` L107, `bytes` L121, `max_dimension` L126, `device_lost` L131, `simulate_device_lost` L137 (test-only), `create` L187, `reclaim` L234, `update` L287, `destroy` L339, `info` L363, `publish` L372, `gpu_idle` L393, `upload_pending` L408 (test-only), `idle_count` L414 (test-only), `gpu_texture` L420 (test-only), `status` L426 (test-only), `revision` L435 (test-only), `len` L441 (test-only), `ledger` L447 (test-only), `metadata_len` L454 (test-only)
   - `GpuTimer` (`src/gpu/timer.rs:17`): `new` L19, `pass_writes` L51, `resolve` L60, `collect` L68, `take_total_ns` L96
-  - `PostMultipliedOutput` (`src/gpu/unpremultiply.rs:51`): `new` L53, `held_bytes` L116, `resized` L125, `settle` L140, `draw` L204, `resolve` L232
+  - `PostMultipliedOutput` (`src/gpu/unpremultiply.rs:51`): `new` L53, `held_bytes` L116, `resized` L125, `settle` L140, `draw` L204, `resolve` L237
   - `ViewportPool` (`src/gpu/viewport.rs:45`): `new` L46, `attach` L70, `fit_to_quota` L99, `over_quota` L106, `acquire` L152, `bytes` L223, `len` L227, `created` L231, `view` L235, `bind_group` L239, `release_idle` L245, `end_frame` L261
 - `impl Trait for Type`:
   - `SceneBudget for SceneRoom` (`src/gpu/draw.rs:151`): `hard_fits`, `reserve`, `release`, `drop_texture`, `evict_idle`
@@ -290,7 +290,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:823`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 241
+- Test đơn vị trong module (`#[test]`): 242
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -404,6 +404,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/offscreen/retained_tests.rs` (test-only): Render target bền vững `R` trên adapter thật (lavapipe/WARP; `MACON_REQUIRE_GPU=1` ở CI): oracle ảnh (bộ vẽ có `R` và bộ vẽ cờ tắt cho cùng ảnh từng byte), cờ tắt không đổi gì, byte `R` trong sổ cái, các sự kiện thật của bảng QĐ-9.1 (đổi cỡ, mất device, hạn mức tụt, trần cứng, lỗi scope, lỗi cấp `R`, atlas đầy), thứ tự trần cứng/sổ, trạng thái ổn định; phép nhận chỗ (`gpu/admit.rs`): `R` bị thả TRƯỚC khi tạo atlas màu / texture viewport / texture của ứng dụng hay bỏ primitive, kiểm bằng nhật ký thứ tự và đỉnh tổng GPU, cùng đột biến. Bảng: `changes/E-D3.md` mục 5.2.
   - `src/offscreen/shadow_random_tests.rs` (test-only): Ngẫu nhiên GPU của bóng (WP-SHADOW kế hoạch 4.4, SHADOW-b): 2.000 ca (500 ca × 4 scale), mỗi ca một ô 24 × 24 dp trên canvas 600 × 480 dp, bọc trong một `ClipGroup` đúng bằng ô (phần bóng ra ngoài ô bị cắt nên các ô không ảnh hưởng nhau). Mỗi scale vẽ HAI lần: nền đục `BG` và nền trong suốt (alpha 0).
   - `src/offscreen/shadow_tests.rs` (test-only): Golden GPU của bóng (WP-SHADOW, kế hoạch 4.2, 4.3): ảnh bộ vẽ offscreen (lavapipe ở home1/CI) so tham chiếu CPU `graphics::shadow_ref` (rect sắc: lời giải đóng erf; rect bo góc: phép chập số) tính tại chỗ trên nền đục, 4 scale; X11 (σ = 0 và ba ca bỏ), X4 (lùi vì ngân sách), bộ đếm bộ nhớ, ngưỡng `SIGMA_IDENTITY_PX`, damage và `R`. Thêm theo Codex shadow-r1: spread hữu hạn rất lớn (kẹp), gradient chắc chắn lùi không giữ byte paint của bóng, thang lùi bóng → paint → hình ở ngân sách sát mép (P-7), `R` bị thả khi nhận chỗ cho bóng, damage qua segment, hai hình có bóng chồng nhau. Thêm theo Codex shadow-r2: bóng trên đích trong suốt (so RGB alpha thẳng ở `a >= 0,25` và alpha). Dòng `MEASURED` in lệch tối đa thật (đơn vị 1/255, sRGB 8 bit).
+  - `src/offscreen/submit_tests.rs` (test-only): Số lần gửi lệnh lên queue của một lần thử offscreen (WP-RT1 b1, bảng 3.6, bất biến S-1): bộ đếm nội bộ `FrameWork::submits`, đếm ở `Gpu::submit_frame`. Mỗi trường hợp in một dòng `MEASURED rt1 submits` để số đo vào được `changes/WP-RT1.md` mục 11.
   - `src/offscreen/texture_tests.rs` (test-only): Texture của ứng dụng trên adapter thật (lavapipe/WARP; `MACON_REQUIRE_GPU=1` ở CI): V4, V5, V6 của ADR 0013, ngân sách, kết quả GPU thật gắn với từng thao tác (lỗi validation thật tiêm trong scope của thao tác), hợp đồng của `make` thật, 1.000 vòng tạo/huỷ, 100.000 vòng tạo/huỷ không vẽ. Bảng: `changes/WP-T2.md` mục 1.
 - API (mục `pub` cấp tệp gốc `src/offscreen.rs`):
   - struct: `Image` L173, `OffscreenConfig` L85, `OffscreenRenderer` L223
@@ -417,7 +418,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `Drop for Serialized` (`src/offscreen.rs:66`): `drop`
 - Phụ thuộc: `display_list`, `error`, `geometry`, `gpu`, `graphics`, `memory`, `profile`, `resource`, `text`, `time`
 - Được dùng bởi: `headless`
-- Test đơn vị trong module (`#[test]`): 95
+- Test đơn vị trong module (`#[test]`): 99
 - Test tích hợp (`tests/`):
   - `offscreen.rs` (theo tên; 30 test)
   - `alpha_pixels.rs` (theo import; 11 test)
@@ -467,14 +468,14 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Trách nhiệm: Profiler khung (ADR 0017 QĐ-14, QĐ-14.1, QĐ-15): số đo của MỘT lần thử khung ([`FrameStats`]), mức đo ([`ProfileLevel`]) và bảng p50/p95/p99 dựng từ một chuỗi `FrameStats` ([`FrameReport`]).
 - Tệp: `src/profile.rs`
 - API (mục `pub` cấp tệp gốc `src/profile.rs`):
-  - struct: `FrameReport` L655, `FrameStats` L231, `GpuSample` L212, `Percentiles` L590
+  - struct: `FrameReport` L659, `FrameStats` L231, `GpuSample` L212, `Percentiles` L594
   - enum: `DirectReason` L173, `FrameAttemptOutcome` L70, `ProfileLevel` L34, `RenderPath` L158, `SceneTargetState` L196
 - Phương thức (`impl Type`):
   - `FrameAttemptOutcome` (`src/profile.rs:98`): `presented` L121, `as_str` L129
-  - `Percentiles` (`src/profile.rs:603`): `of` L613
-  - `FrameReport` (`src/profile.rs:698`): `from_stats` L700
+  - `Percentiles` (`src/profile.rs:607`): `of` L617
+  - `FrameReport` (`src/profile.rs:702`): `from_stats` L704
 - `impl Trait for Type`:
-  - `fmt::Display for FrameReport` (`src/profile.rs:779`): `fmt`
+  - `fmt::Display for FrameReport` (`src/profile.rs:783`): `fmt`
 - Phụ thuộc: `text`, `time`
 - Được dùng bởi: `gpu`, `headless`, `offscreen`, `platform`, `runtime`
 - Test đơn vị trong module (`#[test]`): 12

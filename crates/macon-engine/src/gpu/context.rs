@@ -176,10 +176,37 @@ impl Gpu {
             .or_else(|| pass.and_then(|p| self.frame_timer.as_ref().and_then(|t| t.writes(p))))
     }
 
+    /// Chỗ DUY NHẤT gửi lệnh của khung lên queue (WP-RT1 3.4, bất biến S-1): lệnh vẽ (`draw.rs`), pass chia
+    /// alpha (`unpremultiply.rs`), resolve timestamp của profiler (`frame_timer.rs`) và chép ảnh về
+    /// (`offscreen.rs`) đều đi qua đây, và mỗi lần cộng `FrameWork::submits` của lần thử đang chạy. Ngoài lệnh
+    /// của khung chỉ còn `queue.submit([])` của thang thu hồi texture (`textures.rs`, `wait_idle`), không đếm
+    /// (RA-17). Test `queue_submit_lives_only_in_submit_frame_and_wait_idle` quét nguồn giữ điều này.
+    pub(crate) fn submit_frame(&mut self, encoder: wgpu::CommandEncoder) {
+        self.work.submits = self.work.submits.saturating_add(1);
+        self.core.queue.submit([encoder.finish()]);
+    }
+
     /// Submit phần resolve timestamp của lần thử (gọi sau lần submit vẽ cuối, trước present). Không chờ.
     pub(crate) fn submit_frame_timing(&mut self) {
+        let Some(resolved) = self
+            .frame_timer
+            .as_mut()
+            .and_then(FrameTimer::finish_recording)
+        else {
+            return;
+        };
+        let mut encoder =
+            self.core
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("frame timer resolve"),
+                });
+        if let Some(timer) = &self.frame_timer {
+            timer.encode_resolve(&resolved, &mut encoder);
+        }
+        self.submit_frame(encoder);
         if let Some(timer) = &mut self.frame_timer {
-            timer.submit(&self.core.device, &self.core.queue);
+            timer.after_submit(resolved);
         }
     }
 
@@ -487,6 +514,84 @@ impl Gpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Phần mã không test của `source`: cắt ở module test cuối tệp (`#[cfg(test)]` ngay trước `mod tests {`).
+    /// So theo dòng (đọc được cả tệp CRLF).
+    fn non_test_lines(source: &str) -> Vec<&str> {
+        let lines: Vec<&str> = source.lines().collect();
+        let end = lines
+            .windows(2)
+            .position(|w| {
+                w[0].trim() == "#[cfg(test)]"
+                    && w[1].trim_start().starts_with("mod tests")
+                    && w[1].trim_end().ends_with('{')
+            })
+            .unwrap_or(lines.len());
+        lines[..end].to_vec()
+    }
+
+    /// S-1 (WP-RT1 4.1, 3.6): mã không test chỉ gửi lệnh lên queue ở hai chỗ: `Gpu::submit_frame` (lệnh vẽ của
+    /// khung, đếm `FrameWork::submits`) và `wait_idle` của kho texture (`queue.submit([])` của thang thu hồi).
+    /// Quét MỌI tệp `.rs` dưới `src/` (tệp mới cũng bị quét), bỏ tệp chỉ có test (`tests.rs`, `*_tests.rs`) và
+    /// module test cuối tệp.
+    #[test]
+    fn queue_submit_lives_only_in_submit_frame_and_wait_idle() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = Vec::new();
+        let mut dirs = vec![root.clone()];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).expect("đọc thư mục src") {
+                let path = entry.expect("mục thư mục").path();
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default();
+                if !name.ends_with(".rs") || name == "tests.rs" || name.ends_with("_tests.rs") {
+                    continue;
+                }
+                let source = std::fs::read_to_string(&path).expect("đọc tệp nguồn");
+                let relative = path
+                    .strip_prefix(&root)
+                    .expect("dưới src")
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                let lines = non_test_lines(&source);
+                for (i, line) in lines.iter().enumerate() {
+                    let code = line.trim_start();
+                    if code.starts_with("//") {
+                        continue;
+                    }
+                    if code.contains("queue.submit(") || code.contains(".submit([") {
+                        // Hàm chứa dòng này: dòng `fn` gần nhất phía trên.
+                        let function = lines[..i]
+                            .iter()
+                            .rev()
+                            .find_map(|l| {
+                                let l = l.trim_start();
+                                if l.starts_with("//") {
+                                    return None;
+                                }
+                                let at = l.find("fn ")?;
+                                let rest = &l[at + 3..];
+                                Some(rest[..rest.find('(').unwrap_or(rest.len())].to_owned())
+                            })
+                            .unwrap_or_default();
+                        found.push(format!("{relative}::{function}"));
+                    }
+                }
+            }
+        }
+        found.sort();
+        assert_eq!(
+            found,
+            ["gpu/context.rs::submit_frame", "gpu/textures.rs::wait_idle"],
+            "queue.submit ngoài Gpu::submit_frame và wait_idle"
+        );
+    }
 
     /// QĐ-15: bộ vẽ dựng bằng `Gpu::new` (đường cửa sổ dùng đúng hàm này) không có timer đồng bộ cũ,
     /// nên `GpuTimer::collect` (chờ GPU) không bao giờ chạy trên đường cửa sổ; profiler chỉ dùng vòng không

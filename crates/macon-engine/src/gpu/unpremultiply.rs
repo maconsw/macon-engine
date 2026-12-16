@@ -215,24 +215,29 @@ impl PostMultipliedOutput {
         let staging = self.staging(gpu, size)?;
         let overflowed = gpu.draw(&staging, color, list, text_system, scale, physical);
         let timed = gpu.next_timed_pass();
-        let timestamps = gpu.pass_timestamps(timed);
+        let mut encoder = gpu
+            .core
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         self.resolve(
             &gpu.core.device,
-            &gpu.core.queue,
+            &mut encoder,
             &staging,
             target,
-            timestamps,
+            gpu.pass_timestamps(timed),
         );
+        gpu.submit_frame(encoder);
         gpu.work.passes += 1;
         Some(overflowed)
     }
 
-    /// Chép `source` (premultiplied tuyến tính) lên `target` (alpha thẳng), cùng kích thước, và submit.
-    /// `timestamps`: chỗ ghi timestamp của profiler cho pass này (như mọi pass khác), `None` nếu không đo.
+    /// Ghi vào `encoder` pass chép `source` (premultiplied tuyến tính) lên `target` (alpha thẳng), cùng kích
+    /// thước; người gọi submit (`Gpu::submit_frame`). `timestamps`: chỗ ghi timestamp của profiler cho pass
+    /// này (như mọi pass khác), `None` nếu không đo.
     pub(super) fn resolve(
         &self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
         source: &wgpu::TextureView,
         target: &wgpu::TextureView,
         timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
@@ -245,7 +250,6 @@ impl PostMultipliedOutput {
                 resource: wgpu::BindingResource::TextureView(source),
             }],
         });
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("unpremultiply"),
@@ -265,7 +269,6 @@ impl PostMultipliedOutput {
             pass.set_bind_group(0, &bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
-        queue.submit([encoder.finish()]);
     }
 }
 
@@ -382,7 +385,9 @@ mod tests {
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         );
         let target_view = target.create_view(&wgpu::TextureViewDescriptor::default());
-        output.resolve(&device, &queue, &source, &target_view, None);
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        output.resolve(&device, &mut encoder, &source, &target_view, None);
+        queue.submit([encoder.finish()]);
 
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),

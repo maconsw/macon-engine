@@ -679,7 +679,7 @@ impl OffscreenRenderer {
 
     /// Chép target về CPU và đổi sang hợp đồng của [`Image`]. `opaque_clear`: nền xoá có alpha 1.
     fn read_back(
-        &self,
+        &mut self,
         texture: &wgpu::Texture,
         width: u32,
         height: u32,
@@ -713,7 +713,7 @@ impl OffscreenRenderer {
                 depth_or_array_layers: 1,
             },
         );
-        self.gpu.core.queue.submit([encoder.finish()]);
+        self.gpu.submit_frame(encoder);
 
         let (sender, receiver) = mpsc::channel();
         buffer
@@ -846,6 +846,8 @@ mod retained_tests;
 mod shadow_random_tests;
 #[cfg(test)]
 mod shadow_tests;
+#[cfg(test)]
+mod submit_tests;
 #[cfg(test)]
 mod texture_tests;
 
