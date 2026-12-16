@@ -7,8 +7,9 @@ dòng WP-RT1 mục 4.2; `changes/E-D3.md`, `changes/WP-GRAD.md`, `changes/WP-SHA
 `origin/main` `b77f1d0` (đã có WP-GRAD, WP-SHADOW, E-D3a). Nhánh `feat/wp-rt1-plan`.
 
 **Trạng thái: RT1-a đã cài (mục 10: phần CPU thuần `gpu/plan.rs`, `gpu/targets/book.rs`, mô hình tham chiếu, kit
-đột biến), đã sửa theo Codex review r1 của RT1-a (10.8). RT1-b chưa bắt đầu: kế hoạch và sổ chưa có người gọi lúc
-chạy.** Kế hoạch đã sửa theo Codex review r1 và quyết định PM 2026-12-16 (mục 9, 8.2). Test đo hiện trạng
+đột biến), đã sửa theo Codex review r1 của RT1-a (10.8). RT1-b đã làm b1–b9 (mục 11: viewport và `R` chạy qua kế
+hoạch, một submit mỗi khung, chính sách rảnh của ADR) và đã sửa theo Codex review rt1b-r1/rt1b-r2main (11.19); chờ
+merge (PR #136).** Các mục 0–9 dưới đây là kế hoạch viết TRƯỚC khi cài; chỗ bản cài khác kế hoạch ghi ở mục 10–11. Kế hoạch đã sửa theo Codex review r1 và quyết định PM 2026-12-16 (mục 9, 8.2). Test đo hiện trạng
 `tests/offscreen/rt1_baseline.rs` giữ nguyên (mọi test `#[ignore]`, chỉ in dòng `MEASURED`, không khẳng định hành vi).
 Số ghi "đo" có nguồn ở mục 2.3. Số ghi "suy ra từ mã" chưa được đo; số ghi "mô hình" là giá trị mô hình tham chiếu
 của kế hoạch này sẽ cho, chưa chạy.
@@ -402,7 +403,7 @@ mọi lớp sống tới encode/submit: dữ liệu CPU (`Vec<u8>`) của mọi 
 |---|---|---|
 | Offscreen `render` | `1 + M` + 1 đọc về (+1 timestamp ở `GpuTimings`) (+ `1 + M` nữa nếu vẽ lại) | **1** (vẽ + chép `R` + resolve timestamp + copy đọc về trong một encoder) |
 | Cửa sổ | `1 + M` (+1 `PostMultiplied`) (+1 timestamp) | **1** |
-| Thang thu hồi texture (`gpu/textures.rs:604`, `queue.submit([])` để đẩy upload và chờ) | chỉ khi ngân sách thiếu | giữ nguyên, ngoài encoder của khung. Bộ đếm `submits` đếm nó riêng (`reclaim_submits`) để test "submit = 1" chỉ xét khung không qua thang |
+| Thang thu hồi texture (`gpu/textures.rs:604`, `queue.submit([])` để đẩy upload và chờ) | chỉ khi ngân sách thiếu | giữ nguyên, ngoài encoder của khung. Bản cài (11.16 điểm 5): `queue.submit([])` của `wait_idle` không qua `Gpu::submit_frame` nên KHÔNG vào `FrameWork::submits`; không có bộ đếm `reclaim_submits`. RA-17 giữ bằng test quét nguồn `queue_submit_lives_only_in_submit_frame_and_wait_idle` (`gpu/context.rs`: `queue.submit` chỉ ở `submit_frame` và `wait_idle`) |
 
 **R-1 (thời điểm GPU bắt đầu).** Hôm nay GPU vẽ viewport con trong lúc CPU còn dựng lớp cha. Sau RT1 GPU chỉ bắt đầu
 sau khi CPU dựng và encode xong cả khung. Độ trễ thêm tối đa ≈ min(thời gian GPU của các viewport, thời gian CPU dựng
@@ -516,7 +517,7 @@ toàn bộ mục 3 tìm mọi giá trị đọc ở lần đầu, khi đối tư
 | RA-14 | 3.9 `scene_targets_created` | lần `ensure_persistent` đầu | Đếm khi `created = true`, kể cả lần đầu; P-6 |
 | RA-15 | 3.10 ba trường `FrameStats` | lần thử đầu, mức `Off` | `0` ở `Off` như các bộ đếm khác; ở `Counters` lần đầu có `targets_created` = số texture tạo (≥ 1 nếu có viewport) |
 | RA-16 | 3.4 `scene_release_pending` | yêu cầu bỏ `R` trước khung đầu | Cờ khởi tạo `false`; yêu cầu khi `R` chưa có là không làm gì |
-| RA-17 | 3.6 `reclaim_submits` | thang thu hồi chạy trước mọi khung | Đếm vào lần thử đang mở; ngoài lần thử thì không vào `FrameStats` (như `queue.submit([])` hôm nay). Ghi ở b1 |
+| RA-17 | 3.6 `reclaim_submits` | thang thu hồi chạy trước mọi khung | Kế hoạch: đếm vào lần thử đang mở; ngoài lần thử thì không vào `FrameStats` (như `queue.submit([])` hôm nay). Bản cài: không đếm ở đâu cả (`submits` chỉ đếm `submit_frame`), giữ bằng test quét nguồn (3.6, 11.16 điểm 5) |
 
 ## 4. Bất biến, bảng trạng thái, mô hình tham chiếu
 
