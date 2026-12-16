@@ -401,7 +401,7 @@ bao giờ dùng `--ignored`.
 | **b3** | Vẽ 4x offscreen đường D, bật bằng bộ đặt nội bộ `cfg(test)`: `draw.rs` (`encode_pass` nhận view resolve), `targets.rs`. Khung có viewport hoặc `R` vẫn 1 mẫu cả khung tới b5 | `x4_draws_into_one_attachment_and_matches_off` (đỏ ở số attachment), `x4_keeps_passes_and_submits` | Giải thích 8 pixel lệch 2/255 và các lệch 1/255 ở 2.4 | M |
 | **b4** | Ngân sách: `gpu/admit.rs` (thả attachment rảnh trước; `choose_samples` không đi qua `admit`, 3.5), `context.rs`, `choose_samples` trong `draw.rs`, `effects_degraded` ở `resource/mod.rs`, `profile.rs` | `a_short_budget_draws_single_sample_and_counts_once`, `idle_msaa_never_drops_a_primitive` (hình, glyph, chuỗi chữ dài), `hard_budget_is_never_exceeded_mid_frame`, `wide_format_attachment_respects_the_hard_budget` (7.1) | Mô hình `choose_samples`, gồm "nhánh N4 không thả `R`"; test ngân sách hiện có không đổi số; A/B `Off` 82/82 | L |
 | **b5** | Viewport và `R`: attachment theo cỡ, F resolve vào `R`, `acquire` trước `choose_path`, `choose_path` nhận `msaa`; thả trước khi tạo texture ứng dụng | `same_size_viewports_share_one_attachment`, `x4_retained_equals_x4_direct`, `x4_never_takes_the_partial_path`, `scene_target_wins_the_layer_quota_over_idle_msaa`, `a_refused_attachment_keeps_the_scene_target`, `an_attachment_sheds_the_scene_only_when_that_is_enough` (6.5) | Bảng 3.7 kiểm bằng `targets_created`; một submit mỗi khung; A/B `Off` 82/82 | M |
-| **b6** | API công khai offscreen và headless: mới `graphics/msaa.rs`, `offscreen.rs`, `headless.rs`, `error.rs`, `SDK.md`, CODEMAP. Golden, `rt1_ab`, `tests/clip.rs` chạy thêm ở `X4` | `unsupported_format_is_a_named_error` (hàm thuần), `msaa_defaults_to_off`, doctest | 17/17 golden qua ở `X4` với cùng tệp, **0 tệp golden đổi**; clip theo 3.9; `check_boundaries` | M |
+| **b6** | API công khai offscreen và headless: mới `graphics/msaa.rs`, `offscreen.rs`, `headless.rs`, `error.rs`, `SDK.md`, CODEMAP. Golden, `rt1_ab`, `tests/clip.rs` chạy thêm ở `X4` | `unsupported_format_is_a_named_error` (hàm thuần), `msaa_defaults_to_off`, doctest | 17/17 golden GPU và 4/4 ca `gradient_*` qua ở `X4` với cùng tệp (6.1; `path_*` ngoài cổng), **0 tệp golden đổi**; clip theo 3.9; `check_boundaries` | M |
 | **b7** | Cửa sổ và `PostMultiplied`: `gpu/surface.rs`, `unpremultiply.rs`, `platform/mod.rs`, `runtime/event.rs` | `post_multiplied_x4_matches_off`, `staging_releases_idle_msaa_before_refusing` | Cửa sổ chỉ tạo `Gpu` bằng định dạng đã có số byte (7.1), không có đường tính byte riêng; A/B `Off` 82/82; xem tay một cửa sổ thật (cùng nợ #116) | M |
 | **b8** | Ngẫu nhiên GPU ≥ 2.000 ca và kit đột biến | — | Mục 6.3, 6.4 | L |
 | **b9** | Commit 1: quy tắc 7.3 (cách đo tải, quy tắc kết luận) và parser kèm test. Sau đó mới đo. `RELEASE_NOTES` (dòng "MSAA chưa có"), kết quả vào mục 10 | test của parser cho ba kết luận ở 7.3 | Mục 7; kết luận ABBA theo 7.3 | M |
@@ -416,8 +416,9 @@ module thì đặt kiểu ở `geometry` hoặc `resource` rồi xuất lại t�
 
 ### 6.1 Golden: 0 tệp dự kiến đổi
 
-Mặc định `Off` nên 17 golden GPU và 8 golden CPU **không đổi tệp nào**. Mỗi golden chạy thêm ở `X4`, so với **cùng** tệp
-và cùng dung sai:
+Mặc định `Off` nên 17 golden GPU và 8 golden CPU **không đổi tệp nào**. Cổng b6 chạy thêm ở `X4`, so với **cùng** tệp và
+cùng dung sai, đúng 21 ca: **17 golden GPU** và **4 ca `gradient_*`** (ảnh GPU đối chiếu golden CPU). Bốn ca `path_*`
+không thuộc cổng này: chưa có đường vẽ GPU nào để chạy ở `X4`, nên chúng thuộc WP-PATH, với tham chiếu theo mục 8.
 
 | Golden | Dung sai | 4x so 1x (đo, llvmpipe) | Lý do (suy ra từ mã) |
 |---|---:|---:|---|
@@ -428,7 +429,7 @@ và cùng dung sai:
 | `rtl_arabic_{100,125,150,200}` | 3 | 0 | Như chữ |
 | `rtl_hebrew_{100,125,150,200}` | 3 | 0 | Như chữ |
 | `gradient_*` (4, CPU, so với ảnh GPU) | 3 | 0 ở ảnh GPU | Hàm theo `position.xy` |
-| `path_*` (4, CPU) | — | không có ảnh GPU | Chờ WP-PATH |
+| `path_*` (4, CPU) | — | không có ảnh GPU | **Ngoài cổng b6**; thuộc WP-PATH |
 
 **Quy trình nếu có ảnh đổi:** dừng; nộp ảnh cũ, ảnh mới, ảnh hiệu, số pixel và lệch lớn nhất, lý do cho **từng** ảnh;
 **PM duyệt từng ảnh**; commit golden tách riêng. Không ai chạy `MACON_UPDATE_GOLDEN` trước khi được duyệt, và không nới
