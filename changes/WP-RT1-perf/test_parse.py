@@ -165,6 +165,32 @@ class ParseTest(unittest.TestCase):
         lines[at - 1] = lines[at - 1].replace("order A2,", "order B,")
         self.assert_bad(lines, at, "thứ tự")
 
+    def test_non_finite_or_non_positive_times_are_errors(self):
+        # Codex rt1b-r1 D: `float` nhận `nan`, `inf`; 0 làm phép chia của quy tắc nhiễm lỗi.
+        for bad in ("0.000", "nan", "inf", "-1.5"):
+            lines = log_lines()
+            at = index(lines, "| Timings |", 0)
+            lines[at - 1] = f"| Timings | {bad} | 41.0 | 45.0 | 120 | +0.00 % | 35.0 | +0.00 % |"
+            with self.subTest(bad=bad):
+                self.assert_bad(lines, at, "render:Timings", "hữu hạn và dương")
+        lines = log_lines()
+        at = index(lines, "| M=4 |")
+        lines[at - 1] = "| M=4 | 12.0 | 14.0 | 20.0 | 120 | 0.000 | 1.2 | 1.3 | 120 |"
+        self.assert_bad(lines, at, "vp:encode:M4", "hữu hạn và dương")
+
+    def test_non_finite_or_negative_loads_are_errors(self):
+        for bad in ("nan", "inf", "-0.5"):
+            lines = log_lines()
+            at = index(lines, "== round 1 start")
+            lines[at - 1] = f"== round 1 start, loadavg {bad} 0.1 0.1 1/9 9"
+            with self.subTest(bad=bad):
+                self.assert_bad(lines, at, "tải start", "hữu hạn và không âm")
+        lines = log_lines()
+        at = index(lines, "== round 1 start")
+        lines[at - 1] = "== round 1 start, loadavg 0.00 0.1 0.1 1/9 9"
+        code, out, err = self.run_main(lines)
+        self.assertEqual(code, 0, out + err)
+
     def test_missing_measure_is_an_error_at_the_run_head(self):
         lines = log_lines()
         at = index(lines, "| M=4 |", 6)  # lần chạy thứ 4 của vòng 0 (mỗi lần có hai hàng M=4)

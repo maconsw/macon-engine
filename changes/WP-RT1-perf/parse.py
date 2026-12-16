@@ -18,15 +18,17 @@ IQR, dải, số vòng X chậm hơn, trung vị ms. Bảng A/A' là sàn nhiễ
 không phân giải được.
 
 Kiểm dữ liệu TRƯỚC khi in bảng: đúng `--rounds` vòng `0..N-1`, mỗi vòng đủ sáu lần chạy (A, B, A2 × 1, 2) cùng một
-thứ tự khai báo, không nhãn trùng, mỗi lần chạy đủ mọi số đo và đủ bảy dòng "khung cuối" (bốn mức `overhead`, ba
-cảnh `viewports`; mỗi thứ đúng một lần), mỗi vòng đúng một dòng tải `start` và một dòng `done` đọc được, không có
-dòng `RUN_FAILED`. Thiếu, thừa hay sai dạng ⇒ `PARSE_ERROR <tệp>:<dòng>: <lý do>` ra stderr và stdout, mã thoát 2,
+thứ tự khai báo, không nhãn trùng, mỗi lần chạy đủ mọi số đo (thời gian hữu hạn và dương) và đủ bảy dòng "khung
+cuối" (bốn mức `overhead`, ba cảnh `viewports`; mỗi thứ đúng một lần), mỗi vòng đúng một dòng tải `start` và một
+dòng `done` đọc được (tải hữu hạn và không âm), không có dòng `RUN_FAILED`.
+Thiếu, thừa hay sai dạng ⇒ `PARSE_ERROR <tệp>:<dòng>: <lý do>` ra stderr và stdout, mã thoát 2,
 không in bảng. Dữ liệu đủ: dòng "khung cuối" phải giống nhau giữa mọi lần chạy CÙNG nhãn và giữa A với A2 (cùng
 mã); khác ⇒ in bảng, `FRAME_COUNTERS_SAME=0`, mỗi giá trị lệch kèm vị trí, mã thoát 1. Khác giữa A và B (mã khác
 nhau) không phải lỗi: in `FRAME_COUNTERS_AB` từng dòng khác để báo cáo. Mã 0 chỉ khi dữ liệu đủ VÀ
 `FRAME_COUNTERS_SAME=1`.
 """
 
+import math
 import re
 import statistics
 import sys
@@ -71,9 +73,13 @@ def parse(path):
         if key in runs[cur]:
             fail(n, f"vòng {cur[0]} lần {cur[1]} {cur[2]}: số đo {key} lặp lại (dòng {where[cur][key]})")
         try:
-            runs[cur][key] = float(text)
+            value = float(text)
         except ValueError:
             fail(n, f"vòng {cur[0]} lần {cur[1]} {cur[2]}: số đo {key} không phải số: {text!r}")
+        # `float` nhận `nan`, `inf`; 0 làm phép chia của quy tắc nhiễm và của chênh lỗi (Codex rt1b-r1).
+        if not (math.isfinite(value) and value > 0):
+            fail(n, f"vòng {cur[0]} lần {cur[1]} {cur[2]}: số đo {key} phải hữu hạn và dương: {text!r}")
+        runs[cur][key] = value
         where[cur][key] = n
 
     def frame(n, item, text):
@@ -106,6 +112,8 @@ def parse(path):
                     value = float(m.group(3))
                 except ValueError:
                     fail(n, f"vòng {r}: tải {kind} không phải số: {m.group(3)!r}")
+                if not (math.isfinite(value) and value >= 0):
+                    fail(n, f"vòng {r}: tải {kind} phải hữu hạn và không âm: {m.group(3)!r}")
                 seen = loads.setdefault(r, {})
                 if kind in seen:
                     fail(n, f"vòng {r}: dòng tải {kind} lặp lại (dòng {seen[kind][1]})")
