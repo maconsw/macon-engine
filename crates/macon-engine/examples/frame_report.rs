@@ -1,6 +1,6 @@
 //! Công cụ profiler khung (ADR 0017 R0-PROFILE): in bảng p50/p95/p99 từ chuỗi `FrameStats` và đo chi phí.
 //!
-//! Năm chế độ (đối số đầu):
+//! Sáu chế độ (đối số đầu):
 //!
 //! - `overhead` (mặc định): lưới terminal R×C (mặc định 60×200 = 12.000 ô, tải của `term_grid_bench`) vẽ
 //!   bằng MỘT `OffscreenRenderer`, đổi mức đo `Off`/`Counters`/`Timings`/`GpuTimings` xen kẽ theo khối để
@@ -25,8 +25,15 @@
 //!   theo `attempt_id`), scale 1, σ 16 dp. Cảnh: 100 thẻ 300 × 200 dp bo góc 12 dp (lưới 10 × 10 chồng nhau)
 //!   không bóng, bóng ngoài, bóng trong, cả hai; một bóng ngoài phủ cả đích (hình đặt ngoài đích, offset kéo
 //!   hình bóng về) và một bóng trong phủ cả đích; ở 1920 × 1080 và 2560 × 1440. In thêm số bóng mỗi khung.
+//! - `viewports` (WP-RT1 3.6): cảnh UI 1280 × 720 dp (400 hình) cộng M viewport 200 × 120 dp (30 hình mỗi cái), M
+//!   ∈ {0, 4, 15}. Mức `Timings`: `--frames` khung khởi động mỗi cảnh, rồi `--rounds` vòng, mỗi vòng `--frames`
+//!   khung mỗi cảnh (thứ tự cảnh xoay theo vòng để các cảnh chịu cùng nhiễu nền); in p50/p95/p99 thời gian mỗi lần
+//!   `render` (đồng hồ tường, gồm đọc ảnh về: độ trễ "submit → xong" của offscreen) và `encode_ns`, rồi dòng "khung
+//!   cuối" (primitive, lượt vẽ, pass, byte instance) của mỗi cảnh. Sau đó, mức `GpuTimings` như chế độ `gradient`
+//!   (5 khung khởi động, 200 khung đo, mẫu GPU ghép theo `attempt_id`). Chỉ dùng API có từ trước WP-RT1, nên cùng
+//!   tệp này dựng được trên `main` để so ABBA. Số trên adapter phần mềm không phải số ms của GPU thật.
 //!
-//! `cargo run --release --example frame_report -- [overhead|copy|window|gradient|shadow] [--rows 60] [--cols 200]
+//! `cargo run --release --example frame_report -- [overhead|copy|window|gradient|shadow|viewports] [--rows 60] [--cols 200]
 //! [--frames 60] [--rounds 8] [--software] [--seconds 10] [--level off|counters|timings|gpu]`
 //!
 //! Số đo là của máy chạy, bị nhiễu bởi tải nền; chạy lại vài lần. Không dùng thời gian làm cổng CI.
@@ -41,7 +48,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use macon_engine::Error;
-use macon_engine::display_list::{DisplayList, RectPrimitive, TextPrimitive};
+use macon_engine::display_list::{DisplayList, RectPrimitive, TextPrimitive, ViewportPrimitive};
 use macon_engine::geometry::{Color, Point, Rect, Size};
 use macon_engine::graphics::effect::BoxShadow;
 use macon_engine::graphics::gradient::{
@@ -1020,6 +1027,149 @@ fn run_shadow(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
+// --- viewports: khung UI có M viewport (WP-RT1 3.6) -------------------------------------------
+
+/// Số viewport của các cảnh `viewports` (WP-RT1 3.6).
+const VIEWPORT_COUNTS: [usize; 3] = [0, 4, 15];
+/// Đích của các cảnh `viewports` (dp, scale 1).
+const VIEWPORT_TARGET: Size = Size::new(1280.0, 720.0);
+
+/// Cảnh UI: 400 hình nền (lưới 20 × 20) và `m` viewport 200 × 120 dp (5 cột), mỗi viewport có màu xoá riêng và 30
+/// hình bên trong.
+fn viewport_scene(m: usize) -> DisplayList {
+    let mut list = DisplayList::new();
+    for i in 0..400 {
+        let (col, row) = ((i % 20) as f32, (i / 20) as f32);
+        list.push_rect(RectPrimitive::new(
+            Rect::new(Point::new(col * 64.0, row * 36.0), Size::new(60.0, 32.0)),
+            Color::rgb(0.2 + 0.03 * col, 0.25, 0.3 + 0.02 * row),
+        ));
+    }
+    for k in 0..m {
+        let (col, row) = ((k % 5) as f32, (k / 5) as f32);
+        let mut content = DisplayList::new();
+        for j in 0..30 {
+            let (x, y) = ((j % 6) as f32, (j / 6) as f32);
+            content.push_rect(RectPrimitive::new(
+                Rect::new(
+                    Point::new(4.0 + x * 32.0, 4.0 + y * 22.0),
+                    Size::new(28.0, 18.0),
+                ),
+                Color::rgb(0.9, 0.5 + 0.08 * x, 0.2 + 0.1 * y),
+            ));
+        }
+        list.push_viewport(ViewportPrimitive::new(
+            Rect::new(
+                Point::new(20.0 + col * 250.0, 20.0 + row * 160.0),
+                Size::new(200.0, 120.0),
+            ),
+            Color::rgb(0.1, 0.1, 0.15),
+            content,
+        ));
+    }
+    list
+}
+
+fn run_viewports(args: &Args) -> Result<(), String> {
+    let Some(mut r) = renderer(args.software, ProfileLevel::Timings)? else {
+        return Ok(());
+    };
+    let scenes: Vec<(usize, DisplayList)> = VIEWPORT_COUNTS
+        .iter()
+        .map(|&m| (m, viewport_scene(m)))
+        .collect();
+    let clear = Color::rgb(0.95, 0.95, 0.95);
+    println!(
+        "## viewports: cảnh UI {}x{} (400 hình) cộng M viewport 200x120 (30 hình mỗi cái), mức Timings, {} khung \
+         x {} vòng mỗi cảnh, adapter {}\n",
+        VIEWPORT_TARGET.width,
+        VIEWPORT_TARGET.height,
+        args.frames,
+        args.rounds,
+        r.adapter_name()
+    );
+    // Khởi động: pipeline/driver ấm, texture viewport đã có trong pool.
+    for (_, list) in &scenes {
+        for _ in 0..args.frames {
+            r.render(list, VIEWPORT_TARGET, 1.0, clear, None)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    let n = scenes.len();
+    let mut wall: Vec<Vec<u64>> = vec![Vec::new(); n];
+    let mut encode: Vec<Vec<u64>> = vec![Vec::new(); n];
+    let mut last = vec![FrameStats::default(); n];
+    for round in 0..args.rounds {
+        // Xoay thứ tự cảnh mỗi vòng như chế độ `overhead`.
+        for k in 0..n {
+            let i = (k + round) % n;
+            for _ in 0..args.frames {
+                let t = Instant::now();
+                r.render(&scenes[i].1, VIEWPORT_TARGET, 1.0, clear, None)
+                    .map_err(|e| e.to_string())?;
+                wall[i].push(u64::try_from(t.elapsed().as_nanos()).unwrap_or(u64::MAX));
+                let stats = r.last_frame_stats();
+                encode[i].extend(stats.encode_ns);
+                last[i] = stats;
+            }
+        }
+    }
+    println!(
+        "| viewports | render p50 ms | p95 ms | p99 ms | n | encode p50 ms | encode p95 ms | encode p99 ms | n |"
+    );
+    println!("|---|---:|---:|---:|---:|---:|---:|---:|---:|");
+    for (i, (m, _)) in scenes.iter().enumerate() {
+        println!(
+            "| M={m} | {} | {} |",
+            row(Percentiles::of(wall[i].clone())),
+            row(Percentiles::of(encode[i].clone()))
+        );
+    }
+    println!();
+    for (i, (m, _)) in scenes.iter().enumerate() {
+        let s = last[i];
+        println!(
+            "### viewports M={m} (khung cuối: {} primitive, {} lượt vẽ, {} pass, {} byte instance)",
+            s.primitives, s.batches, s.passes, s.instance_bytes
+        );
+    }
+    let Some(mut g) = renderer(args.software, ProfileLevel::GpuTimings)? else {
+        return Ok(());
+    };
+    println!(
+        "\n## viewports, mức GpuTimings: {GRADIENT_FRAMES} khung đo sau {GRADIENT_WARMUP} khung khởi động mỗi \
+         cảnh\n"
+    );
+    println!(
+        "| viewports | pass | GPU p50 ms | GPU p95 ms | GPU p99 ms | n | CPU p50 ms | CPU p95 ms | CPU p99 ms | n |"
+    );
+    println!("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+    let mut warnings = Vec::new();
+    for (m, list) in &scenes {
+        let measured = measure_scene(&mut g, list, VIEWPORT_TARGET, clear)?;
+        measured.warn(
+            &format!("M={m}"),
+            (VIEWPORT_TARGET.width, VIEWPORT_TARGET.height),
+            &mut warnings,
+        );
+        println!(
+            "| M={m} | {} | {} | {} |",
+            measured.last.passes,
+            row(Percentiles::of(measured.gpu)),
+            row(Percentiles::of(measured.cpu))
+        );
+    }
+    println!(
+        "\nRender: đồng hồ tường của mỗi `render` (gồm chờ đọc ảnh về). GPU: timestamp của khung, ghép theo \
+         `GpuSample::attempt_id`; CPU: `encode_ns + upload_ns`. Số trên adapter phần mềm (llvmpipe/lavapipe, WARP) \
+         KHÔNG phải số ms của GPU thật; ngân sách chỉ nghiệm thu trên GPU thật."
+    );
+    for warning in &warnings {
+        println!("{warning}");
+    }
+    Ok(())
+}
+
 // --- window: FrameReport trên cửa sổ thật -----------------------------------------------------
 
 struct WindowProbe {
@@ -1133,8 +1283,9 @@ fn main() -> ExitCode {
         "window" => run_window(&args),
         "gradient" => run_gradient(&args),
         "shadow" => run_shadow(&args),
+        "viewports" => run_viewports(&args),
         other => Err(format!(
-            "chế độ lạ: {other} (overhead|copy|window|gradient|shadow)"
+            "chế độ lạ: {other} (overhead|copy|window|gradient|shadow|viewports)"
         )),
     };
     match result {
