@@ -5,12 +5,11 @@ QĐ-10), ADR 0019 (Q1, K3, 4.5, mục 9), ADR 0013 R-5, ADR 0014 9.7, ADR 0018 m
 dòng WP-MSAA, WP-PATH; `changes/WP-RT1.md`, `changes/WP-SHADOW.md`, `changes/WP-GRAD.md` (mẫu cấu trúc). Nhánh
 `feat/wp-msaa-plan` từ `origin/main` `3ec7ca5`.
 
-**Trạng thái: kế hoạch, chưa có mã sản phẩm.** Chờ PM và chủ dự án trả lời mục 9.2.
+**Trạng thái: kế hoạch, chưa có mã sản phẩm.** PM đã trả lời (9.4); Q-M1 đến Q-M3 chờ chủ dự án.
 
-**Phần dựa trên RT1-b chưa merge.** `main` `3ec7ca5` mới có RT1-a (`gpu/plan.rs`, `gpu/targets/book.rs`, chưa nối vào
-bộ vẽ). Mọi `tệp:dòng` dưới `crates/macon-engine/src/` trong kế hoạch này đọc ở `origin/feat/wp-rt1-b` **`d9707f2`**
-(PR #136) trừ khi ghi `main`. Dựa trên RT1-b: 2.1–2.3, 3.3–3.8, các bước b1–b9. Không dựa: b0, số học byte, kiểu cấu
-hình. Số dòng có thể xê dịch khi #136 merge; b1 bắt đầu bằng việc kiểm lại bảng 2.1.
+**RT1-b đã merge** (PR #136, `main` `5401a67`). Mọi `tệp:dòng` dưới `crates/macon-engine/src/` trong kế hoạch này đọc ở
+`origin/feat/wp-rt1-b` **`d9707f2`**, trừ khi ghi `main` (khi đó là `3ec7ca5`, trước RT1-b). `crates/` của `5401a67`
+trùng `d9707f2` (`git diff` rỗng) nên số dòng vẫn đúng; b1 kiểm lại bảng 2.1 nếu `main` đã đi tiếp.
 
 **Nhãn nguồn.** "đo" = có lượt chạy ở 2.4. "suy ra từ mã" = chưa chạy. "tính" = số học thuần. "chưa kiểm" = mục 9.3.
 
@@ -648,7 +647,7 @@ và ABBA ở đó chủ yếu để phát hiện hồi quy lớn.
 |---|---|---|
 | R-1 | Scissor lọt cả trên WARP hoặc phần cứng | b0 trước mọi mã; điểm dừng 3.9 |
 | R-2 | home1 không làm bằng chứng clip 4x được | WARP ở CI, RTX; test lọt riêng để phát hiện nếu kiểu lọt đổi |
-| R-3 | #136 đổi trước khi merge | b1 chờ merge, kiểm lại bảng 2.1 |
+| R-3 | `main` đổi các tệp ở bảng 2.1 trước khi b1 bắt đầu (#136 đã merge, không đổi `crates/`) | b1 kiểm lại bảng 2.1 |
 | R-4 | Tạo lại attachment mỗi khung (1440p Balanced có `R`; LowMemory) tốn CPU/driver | đếm bằng `targets_created`; đo RTX; Q-M4 |
 | R-5 | Bỏ primitive vì attachment rảnh | I-6, MS-11, MS-12, ngẫu nhiên có ngân sách thiếu |
 | R-6 | Khung quanh ngưỡng ngân sách nhấp nháy 4x/1x | UI không thấy (ảnh gần như giống); path sẽ thấy ⇒ WP-PATH xem lại độ trễ khi lên lại 4x |
@@ -714,4 +713,12 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
 ## 10. Lịch sử và kết quả
 
 - 2026-12-16: bản đầu. Đọc RT1-b ở `d9707f2`; số đo ở 2.4 lấy từ bản vá trên `4f120e9`.
+- 2026-12-16, fix1 (Codex vòng 1, "cần sửa", không có mục chặn). Năm mục đều đúng khi đối chiếu mã ở `5401a67`:
+  1. Byte theo định dạng thật, sửa ở b1 cho mọi đích; định dạng không có số byte bị từ chối bằng lỗi có tên; ca 8 B/px
+     sát trần (3.3, 3.5, I-5, 7.1, MS-21).
+  2. Tính trước rồi mới thả: `R` chỉ bị thả khi chắc chắn đủ chỗ; hạ mẫu thì giữ `R`; `acquire` đứng trước `choose_path`
+     (3.5, I-7, 6.5, MS-17, MS-22, MS-23).
+  3. Trạng thái bỏ qua đếm theo loại, kèm bằng chứng; ca cố ý đỏ chạy riêng bằng `#[ignore]` (3.9, mục 5).
+  4. Tách ngưỡng nhiễu 3 % khỏi ngân sách +2 %; ba kết luận, hai lượt; "chưa đủ dữ liệu" không phải là đạt (7.2, 7.3).
+  5. Cổng golden của b6 là 21 ca; `path_*` thuộc WP-PATH (6.1).
 - Kết quả b0–b9: chưa có.
