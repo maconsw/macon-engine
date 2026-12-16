@@ -404,7 +404,7 @@ bao giờ dùng `--ignored`.
 | **b6** | API công khai offscreen và headless: mới `graphics/msaa.rs`, `offscreen.rs`, `headless.rs`, `error.rs`, `SDK.md`, CODEMAP. Golden, `rt1_ab`, `tests/clip.rs` chạy thêm ở `X4` | `unsupported_format_is_a_named_error` (hàm thuần), `msaa_defaults_to_off`, doctest | 17/17 golden qua ở `X4` với cùng tệp, **0 tệp golden đổi**; clip theo 3.9; `check_boundaries` | M |
 | **b7** | Cửa sổ và `PostMultiplied`: `gpu/surface.rs`, `unpremultiply.rs`, `platform/mod.rs`, `runtime/event.rs` | `post_multiplied_x4_matches_off`, `staging_releases_idle_msaa_before_refusing` | Cửa sổ chỉ tạo `Gpu` bằng định dạng đã có số byte (7.1), không có đường tính byte riêng; A/B `Off` 82/82; xem tay một cửa sổ thật (cùng nợ #116) | M |
 | **b8** | Ngẫu nhiên GPU ≥ 2.000 ca và kit đột biến | — | Mục 6.3, 6.4 | L |
-| **b9** | Số đo, `RELEASE_NOTES` (dòng "MSAA chưa có"), kết quả vào mục 10 | — | Mục 7 | M |
+| **b9** | Commit 1: quy tắc 7.3 (cách đo tải, quy tắc kết luận) và parser kèm test. Sau đó mới đo. `RELEASE_NOTES` (dòng "MSAA chưa có"), kết quả vào mục 10 | test của parser cho ba kết luận ở 7.3 | Mục 7; kết luận ABBA theo 7.3 | M |
 
 `runtime/` hiện không nhập `graphics`. b7 chạy `check_boundaries.py` ngay khi `WindowConfig` dùng `Msaa`; nếu sinh vòng
 module thì đặt kiểu ở `geometry` hoặc `resource` rồi xuất lại từ `graphics`.
@@ -566,7 +566,7 @@ lớn gần bằng cửa sổ, cỡ lệch vài pixel ⇒ gấp đôi. Hạn m�
 | Số pass, submit | không đổi | không đổi | bộ đếm |
 | Byte | +0 | đúng công thức 7.1 | `ResourceStats`, `transient_peak_bytes` |
 | `targets_created` | không đổi | 0 mỗi khung khi giữ được, +1 mỗi cỡ khi không | `FrameStats` |
-| CPU `render` | không phân biệt được với sàn A/A' | báo số | ABBA |
+| CPU `render` p50 | ≤ +2 % so với `main`, kết luận theo ba mức của 7.3; "chưa đủ dữ liệu" không phải là đạt | báo số, không có ngưỡng | ABBA, hai lượt |
 | GPU khung UI | không đổi | **≤ +0,1 ms trên RTX**: nợ #116, không tuyên bố đạt | `GpuTimings` trên RTX |
 
 llvmpipe chỉ cho tỉ số (2.4). Nó tô bằng CPU nên không suy ra ms RTX từ đó.
@@ -590,11 +590,41 @@ tải_ngoài(vòng) = (Δbusy của /proc/stat − ΔCPU của cây tiến trìn
   vẫn ghi vào log và báo cáo để so.
 - Kiểm thước đo trước khi dùng: bench một mình trên máy rảnh ⇒ gần 0; thêm một tiến trình bận 1 lõi ⇒ khoảng 1,0; thêm
   hai ⇒ khoảng 2,0 và vòng bị loại. Không đạt thì không dùng.
-- Ít hơn 8 vòng sạch ⇒ kết luận "home1 không phân giải được", không lấy số chưa lọc thay thế.
+
+**Quy tắc kết luận, đăng ký cùng commit với cách đo tải, trước lượt đo đầu tiên.** Hai con số 3 % và 2 % làm hai việc
+khác nhau:
+
+| | So cái gì | Dùng để |
+|---|---|---|
+| **3 %** (`NOISE`) | hai lần chạy **cùng nhãn** trong **một** vòng: khoảng cách giữa hai lần chia cho lần nhỏ hơn (`noisy`, `parse.py`) | loại vòng nhiễm, theo từng số đo. Không nói gì về nhanh hay chậm |
+| **+2 %** (ngân sách) | **trung vị qua các vòng sạch** của chênh p50 mỗi vòng: `mean(A₁, A₂) / mean(B₁, B₂) − 1` | quyết A (nhánh, `Off`) có chậm hơn B (`main`) không |
+
+- Vòng sạch = không nhiễm 3 % và `tải_ngoài < 1,0`.
+- Số đo bị ràng buộc: p50 `render` của `overhead` ở bốn mức đo và của `viewports` ở M = 0, 4, 15 (bảy khoá `render:*`,
+  `vp:render:M*` của `parse.py`). p95 và `encode` chỉ báo số.
+- B = `main` ngay trước b1, SHA ghi lúc đăng ký. A = cây cuối, cấu hình `Off`.
+- **Hai lượt** độc lập, mỗi lượt 24 vòng, số lượt định trước. Chỉ lượt hỏng dữ liệu (`PARSE_ERROR`) được chạy lại; mọi
+  lượt đều được báo cáo.
+- Một lượt **đủ phân giải** cho một số đo khi có ≥ 8 vòng sạch ở cả A/B lẫn A/A', và IQR của A/A' trên các vòng sạch nằm
+  trọn trong ±2 %.
+
+Kết luận cho từng số đo, xét từ trên xuống:
+
+| Kết luận | Điều kiện | Merge |
+|---|---|---|
+| **KHÔNG ĐẠT** | cả hai lượt đủ phân giải và cả hai trung vị A/B > +2 %; hoặc cả hai lượt có ≥ 8 vòng sạch và trung vị A/B lớn hơn +2 % lẫn lớn hơn chênh lớn nhất của A/A' trong cùng lượt (hồi quy lớn, thấy được cả khi sàn nhiễu rộng) | dừng b9, tìm nguyên nhân, sửa rồi đo lại; không nới ngưỡng |
+| **ĐẠT** | cả hai lượt đủ phân giải và cả hai trung vị A/B ≤ +2 % | được |
+| **CHƯA ĐỦ DỮ LIỆU** | mọi trường hợp còn lại: ít hơn 8 vòng sạch, sàn A/A' rộng hơn ±2 %, hoặc hai lượt trái nhau | **không** ghi là "đạt". Merge chỉ bằng bằng chứng tất định dưới đây **và** PM duyệt rõ, như RT1-b; ghi nợ đo lại vào #116 |
+
+- Kết luận chung là mức xấu nhất trong bảy số đo: KHÔNG ĐẠT, rồi CHƯA ĐỦ DỮ LIỆU, rồi ĐẠT.
+- Bằng chứng tất định: A/B `Off` 82/82 giống từng byte, số pass, submit, `targets_created`, byte giữ, và mô tả pipeline
+  giống `main` (I-1).
+- Không lấy bảng chưa lọc thay cho bảng đã lọc.
+- b2–b8 merge theo cổng riêng của chúng (bằng chứng tất định); ABBA chỉ chạy ở b9, trên cây cuối.
 
 **home1 không phân giải 2 % khi bận.** Sàn A/A' của RT1-b, chưa lọc: `render` trung vị trong ±1,3 % nhưng IQR −4,2..+5,0
-%; `render` cảnh viewport IQR −12,9..+12,5 %. Vì vậy cổng của I-1 là bằng chứng tất định (ảnh, bộ đếm, mô tả pipeline);
-ABBA chỉ để phát hiện hồi quy lớn.
+%; `render` cảnh viewport IQR −12,9..+12,5 %. Nên CHƯA ĐỦ DỮ LIỆU là kết quả dễ gặp ở home1,
+và ABBA ở đó chủ yếu để phát hiện hồi quy lớn.
 
 ## 8. WP-PATH cần gì từ đây (chỉ giao diện)
 
@@ -676,8 +706,9 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   và các bộ đếm. **Q-M8** Thêm `effects_degraded` ở WP này (QĐ-3 đòi). **Q-M9** Giữ tên `macon.viewport_pool` tới
   WP-LAYER.
 - **Q-M10** Đổi đại lượng tải của ABBA theo 7.3 (ngưỡng +2 % giữ nguyên, không nới); sửa quy tắc phải được đăng ký và
-  commit TRƯỚC khi đo. **Q-M11** Công khai `WindowConfig::with_msaa` ở b7. **Q-M12** Sửa cổng ≤3/255 của WP-PATH theo
-  mục 8: gom với các đề xuất sửa chữ ADR chờ chủ dự án duyệt (C-6, C-7); không tự sửa ADR.
+  commit TRƯỚC khi đo. Phép so với +2 % và cách xử lý khi không đủ phân giải: 7.3. **Q-M11** Công khai
+  `WindowConfig::with_msaa` ở b7. **Q-M12** Sửa cổng ≤3/255 của WP-PATH theo mục 8: gom với các đề xuất sửa chữ ADR chờ
+  chủ dự án duyệt (C-6, C-7); không tự sửa ADR.
 
 ## 10. Lịch sử và kết quả
 
