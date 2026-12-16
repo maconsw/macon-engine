@@ -1,5 +1,6 @@
-//! Vẽ một lớp: dựng instance từ display list (hình, chữ, viewport lồng nhau), gộp lượt vẽ, ghi buffer
-//! và submit. Dùng chung cho bề mặt cửa sổ và vẽ offscreen.
+//! Vẽ một khung: dựng instance từ display list (hình, chữ, viewport lồng nhau), gộp lượt vẽ, dựng và kiểm kế
+//! hoạch khung (`FramePlan`, WP-RT1), ghi buffer và encode mọi pass vào một encoder, submit một lần. Dùng chung
+//! cho bề mặt cửa sổ và vẽ offscreen.
 //!
 //! Damage (ADR 0017 QĐ-8, E-D1): ở lớp chính, mỗi lệnh vừa dựng instance báo biên các quad nó phát ra
 //! cho `DamageTracker` (qua `damage::quad_box`); sau khi dựng, `Gpu::draw_frame` tính damage so với khung
@@ -16,15 +17,23 @@
 //! miền số của bóng (`±2^15` px, rộng/cao `<= 2^15` px) thì bóng bị bỏ và đếm `effects_skipped`, hình vẫn đi
 //! đường thường.
 //!
-//! Một khung đi theo thứ tự: dựng instance (`build_layer`) → damage → chọn đường (bộ vẽ có `R`, ADR 0017
-//! QĐ-9.2; E-D3) → encode (`encode_layer`) lên đích (D) hoặc lên `R` rồi chép `R` sang đích (F) → submit.
+//! Một khung đi theo thứ tự (WP-RT1 3.4): dựng instance (`build_layer`; viewport con được DỰNG, chưa encode,
+//! texture của nó cấp từ `TargetPool` và pin tới hết khung) → damage → chọn đường (bộ vẽ có `R`, ADR 0017
+//! QĐ-9.2; E-D3) → kế hoạch (`FramePlan`: pass của từng viewport, rồi lớp chính lên đích (D) hoặc lên `R` và
+//! chép `R` sang đích (F)) → `FramePlan::validate` (K1–K12) TRƯỚC encode → encode mọi pass vào encoder của khung
+//! (`Gpu::frame`) → người gọi thêm việc của khung (chép ảnh về, pass chia alpha) → một submit
+//! (`Gpu::submit_frame`, cả resolve timestamp) → `TargetPool::end_frame`. Kế hoạch bị từ chối (bản phát hành): bỏ nhóm
+//! của viewport lỗi (`viewports_skipped`), lỗi ở lớp chính thì khung đi D (3.3); bản debug `debug_assert`.
+//!
+//! Byte instance của viewport đã dựng nằm trong `pending_instance` tới khi khung submit (WP-RT1 3.5): dữ liệu
+//! CPU của mọi lớp sống tới encode, nên lớp dựng sau nhận chỗ trên tổng đó.
 
 use crate::damage::{FrameEnv, FrameEvents, PixelBox, quad_box, rect_raster_quad};
 use crate::display_list::{ClipShape, DisplayList, Primitive, RectPrimitive};
 use crate::geometry::Color;
 use crate::graphics::effect::BoxShadow;
 use crate::graphics::gradient::Paint;
-use crate::profile::{DirectReason, add_ns};
+use crate::profile::{DirectReason, RenderPath, SceneTargetState, add_ns};
 use crate::resource::{Accounting, Admission, BYTES_PER_QUAD, Demand};
 use crate::text::TextSystem;
 use crate::time::Instant;
@@ -37,12 +46,19 @@ use super::instance::{clear_value, rect_instance, rect_instance_filled, write_fl
 use super::paint::{
     EncodedPaint, PaintFallback, PaintLayer, encode, exceeds_frame_cap, paint_instance, write_words,
 };
+use super::plan::{
+    FramePlan, LayerIndex, Load, PassGroup, PassWork, PlanEnv, PlanError, PlanPath, PlanStep,
+    Store, TargetRef,
+};
 use super::retained::policy::{Decision, FrameDamage, FrameInput, PathCaps, SceneBudget};
+use super::retained::{SceneHold, ScenePool, SceneStore};
 use super::shadow::{
     BYTES_PER_SHADOW, ShadowKind, clip_quad, effect_chain_bounds, plan_shadow, shadow_instance,
 };
 use super::target::viewport_placement;
-use super::viewport::ViewportPool;
+use super::targets::book::{
+    FramePins, PoolSlot, TargetDesc, TargetFormat, TargetKind, TargetOwner, TargetUsage,
+};
 
 /// Tint của instance blit viewport: màu alpha thẳng nhân vào texel premultiplied (`blit.wgsl`), trắng đục
 /// là ghép nguyên. Chưa có API đặt opacity cho viewport nên là hằng; test trong crate đổi được qua
@@ -60,6 +76,15 @@ pub(crate) fn set_test_blit_tint(tint: [f32; 4]) {
     TEST_BLIT_TINT.with(|t| t.set(tint));
 }
 
+/// Lỗi tiêm vào kế hoạch khung (chỉ test, `Gpu::plan_fault`, dùng một lần) để chạy đường lùi của bản phát
+/// hành khi `FramePlan::validate` từ chối (WP-RT1 3.3): pass của viewport đầu, hoặc pass của lớp chính.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PlanFault {
+    FirstViewport,
+    Root,
+}
+
 /// Dữ liệu instance và kế hoạch vẽ của một lớp đang được dựng.
 struct LayerBuild<'a> {
     rect_bytes: Vec<u8>,
@@ -73,7 +98,9 @@ struct LayerBuild<'a> {
     /// Instance glyph màu (atlas RGBA, pipeline riêng).
     color_bytes: Vec<u8>,
     blit_bytes: Vec<u8>,
-    viewport_slots: Vec<usize>,
+    /// Viewport con đã dựng, theo thứ tự lượt ghép `BatchKind::Viewport` của lớp này (lượt thứ `k` ghép con
+    /// thứ `k`). Chỉ lớp chính có (viewport không lồng).
+    children: Vec<ChildLayer>,
     plan: BatchPlan,
     text_system: Option<&'a mut TextSystem>,
     scale: f32,
@@ -120,8 +147,49 @@ struct BuiltLayer {
     glyph_bytes: Vec<u8>,
     color_bytes: Vec<u8>,
     blit_bytes: Vec<u8>,
-    viewport_slots: Vec<usize>,
     plan: BatchPlan,
+}
+
+/// Viewport đã dựng, chờ encode trong encoder của khung: lớp nội dung, ô của pool (pin tới hết khung), cỡ
+/// texture và nền xoá.
+struct ChildLayer {
+    built: BuiltLayer,
+    slot: PoolSlot,
+    size: (u32, u32),
+    clear: Color,
+}
+
+/// Màu xoá của kế hoạch (premultiplied tuyến tính, QĐ-8): đúng giá trị `clear_value` mà render pass dùng.
+fn clear_rgba(color: Color) -> [f64; 4] {
+    let c = clear_value(color);
+    [c.r, c.g, c.b, c.a]
+}
+
+/// Thao tác nạp của render pass theo kế hoạch.
+fn load_op(load: Load) -> wgpu::LoadOp<wgpu::Color> {
+    match load {
+        Load::Clear([r, g, b, a]) => wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a }),
+        Load::Load => wgpu::LoadOp::Load,
+    }
+}
+
+/// Thao tác lưu của render pass theo kế hoạch.
+fn store_op(store: Store) -> wgpu::StoreOp {
+    match store {
+        Store::Store => wgpu::StoreOp::Store,
+        Store::Discard => wgpu::StoreOp::Discard,
+    }
+}
+
+/// Đường của lớp chính trong kế hoạch theo quyết định của máy trạng thái `R`. E-D3a chưa có P, C
+/// (`PathCaps::default()`): hai nhánh đó chỉ để khớp kiểu, vùng hỏng của P đến ở E-D3b.
+fn plan_path(decision: Decision, physical: (u32, u32)) -> PlanPath {
+    match decision.path {
+        RenderPath::Direct => PlanPath::Direct,
+        RenderPath::RetainedFull => PlanPath::Full,
+        RenderPath::RetainedPartial => PlanPath::Partial(PixelRect::full(physical)),
+        RenderPath::RetainedCopyOnly => PlanPath::Cached,
+    }
 }
 
 impl BuiltLayer {
@@ -137,21 +205,31 @@ impl BuiltLayer {
     }
 }
 
-/// Trần cứng và phép đuổi của bộ vẽ khi cấp `R` (`SceneBudget`; sổ cái và texture do `Retained` tự giữ,
-/// nên `reserve`/`release`/`drop_texture` ở đây không được gọi). Phần giữ tính lại sau mỗi lần đuổi.
+/// Trần cứng, phép đuổi và pool của bộ vẽ khi cấp `R` (`SceneStore`; sổ cái do `Retained` tự giữ, nên
+/// `reserve`/`release` ở đây không được gọi). Phần giữ tính lại sau mỗi lần đuổi.
 struct SceneRoom<'a> {
     acct: &'a Accounting,
-    viewports: &'a mut ViewportPool,
-    /// Phần giữ không gồm `R` lẫn texture viewport.
+    /// Pool (texture viewport và ô `R`) cùng pin của khung (viewport đã dựng): phép đuổi không thả ô bị pin
+    /// (QĐ-14).
+    pool: ScenePool<'a>,
+    /// Phần giữ không gồm `R` lẫn texture của pool.
     rest: u64,
     /// Byte instance của lớp chính vừa dựng.
     live: u64,
 }
 
+impl SceneStore for SceneRoom<'_> {
+    fn pool(&mut self) -> ScenePool<'_> {
+        self.pool.pool()
+    }
+}
+
 impl SceneBudget for SceneRoom<'_> {
     fn hard_fits(&mut self, bytes: u64) -> bool {
         // Cùng phép tính với phép nhận chỗ (`Accounting::admission`); `R` chưa có nên không có gì để thả.
-        let held = self.rest.saturating_add(self.viewports.bytes());
+        let held = self
+            .rest
+            .saturating_add(self.pool.targets.bytes_transient());
         let demand = Demand {
             gpu: bytes,
             instance: 0,
@@ -165,18 +243,20 @@ impl SceneBudget for SceneRoom<'_> {
 
     fn release(&mut self, _bytes: u64) {}
 
-    fn drop_texture(&mut self) {}
+    fn drop_texture(&mut self) {
+        self.pool.drop_texture();
+    }
 
     fn evict_idle(&mut self) {
         // Texture viewport chưa dùng trong khung này (ADR 0015 QĐ-4 bậc 1: pool rảnh trước `R`).
-        self.viewports.release_idle();
+        self.pool.targets.release_idle(self.pool.pins);
     }
 }
 
 impl Gpu {
-    /// Xoá `target` bằng `color` rồi vẽ `list` (dp, nhân `scale` ra pixel vật lý `physical`) và
-    /// submit, luôn theo đường D (bộ vẽ cửa sổ: không có `R`). Trả về `true` nếu atlas glyph hết chỗ
-    /// trong khung này (khung thiếu glyph, cần vẽ lại).
+    /// Xoá `target` bằng `color` rồi vẽ `list` (dp, nhân `scale` ra pixel vật lý `physical`) vào encoder của
+    /// khung, luôn theo đường D (bộ vẽ cửa sổ: không có `R`); người gọi submit (`Gpu::submit_frame`). Trả về
+    /// `true` nếu atlas glyph hết chỗ trong khung này (khung thiếu glyph, cần vẽ lại).
     pub(crate) fn draw(
         &mut self,
         target: &wgpu::TextureView,
@@ -197,6 +277,11 @@ impl Gpu {
     ///
     /// Profiler (QĐ-14): bộ đếm cộng vào `self.work` của lần thử đang chạy; ở mức `Timings` trở lên,
     /// `encode_ns` nhận thời gian cả lời gọi trừ phần `upload_ns` phát sinh trong nó.
+    ///
+    /// Mọi pass của khung (viewport, lớp chính, chép `R`) vào MỘT encoder (WP-RT1 3.4), kể cả khi timer đồng
+    /// bộ cũ bật (mỗi pass một cặp query, `GpuTimer::reserve`). Hàm không submit: encoder nằm ở `Gpu::frame` tới
+    /// khi người gọi thêm việc của khung rồi `Gpu::submit_frame` (một submit) hoặc `Gpu::discard_frame` (vẽ lại
+    /// vì atlas đầy); hai hàm đó gọi `TargetPool::end_frame` (E-1).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw_frame(
         &mut self,
@@ -210,13 +295,20 @@ impl Gpu {
     ) -> bool {
         let started = self.times().then(Instant::now);
         let upload_before = self.work.upload_ns.unwrap_or(0);
+        debug_assert!(
+            self.frame_pins == FramePins::EMPTY && self.frame.is_none(),
+            "khung trước chưa submit hay bỏ (E-1)"
+        );
+        self.begin_plan();
+        self.targets.begin_frame();
         let atlas_reset = self.text.reset_if_overflowed();
         let retained = output.is_some();
         if retained {
             // Sự kiện đầu khung qua điểm duy nhất (`scene_events`; lần thử offscreen đã gọi trước các đường trả
             // sớm, gọi lại ở đây chỉ bắt sự kiện xảy ra sau đó), rồi cờ và đổi cỡ.
             self.scene_events();
-            self.retained.begin_frame(physical);
+            let (retained, pool) = self.scene_pool();
+            retained.begin_frame(physical, pool);
         }
         // Mức `Off`: không ghi và không tính gì cho damage (kể cả biên quad, xem `record_leaf`).
         let tracking = self.attempt_level.counts();
@@ -237,11 +329,14 @@ impl Gpu {
         // Đọc `R` MỘT lần mỗi khung, sau `begin_frame` (có thể vừa bỏ `R`). Không có `output` (cửa sổ, cờ
         // tắt) thì `R` không bao giờ có: không đọc.
         debug_assert!(
-            retained || self.retained.bytes() == 0,
+            retained || self.targets.scene_bytes() == 0,
             "R còn giữ khi không có output"
         );
         let scene_live = retained && self.holds_scene();
-        let built = self.build_layer(list, text_system, scale, physical, true, scene_live);
+        let (built, children) =
+            self.build_layer(list, text_system, scale, physical, true, scene_live);
+        // 3.5: byte instance của viewport đã dựng, giữ trong `pending_instance` tới sau submit.
+        let deferred: u64 = children.iter().map(|child| child.built.used()).sum();
         // Primitive chỉ bị bỏ và atlas chỉ đầy khi dựng instance, nên sự kiện đã đủ ở đây.
         let events = FrameEvents {
             atlas: atlas_reset || self.text.overflowed(),
@@ -276,28 +371,23 @@ impl Gpu {
         } else {
             Decision::direct(DirectReason::Disabled)
         };
+        self.work.damage_fraction = frame_damage.fraction();
+        let (plan, decision, skipped) =
+            self.sealed_plan(&children, decision, output, color, physical);
         self.work.render_path = Some(decision.path);
         self.work.direct_reason = decision.reason;
-        self.work.damage_fraction = frame_damage.fraction();
-        let scene = if decision.writes_scene() {
-            self.retained.view().cloned()
-        } else {
-            None
-        };
-        let mut encoder = self.encode_layer(scene.as_ref().unwrap_or(target), color, built);
-        if decision.copy
-            && let Some(output) = output
-        {
-            self.retained.copy_to(&mut encoder, output);
+        #[cfg(test)]
+        if let Some(hook) = self.mid_frame.take() {
+            hook();
         }
-        self.submit_layer(encoder);
+        self.encode_plan(&plan, target, output, decision, built, children, &skipped);
+        self.acct.pending_instance = self.acct.pending_instance.saturating_sub(deferred);
         if retained {
             // `R` thiếu nội dung khi khung này bỏ primitive hoặc atlas đầy GIỮA khung (glyph thiếu). Atlas đã
             // xoá ở ĐẦU khung (`atlas_reset`, lần vẽ lại) không làm thiếu gì: khung vẽ đủ lên `R`.
             self.retained
                 .record(decision, events.dropped || self.text.overflowed());
         }
-        self.viewports.end_frame();
         if let Some(started) = started {
             let upload = self
                 .work
@@ -333,10 +423,13 @@ impl Gpu {
         self.admit(Item::Frame, live, Demand::default());
         let rest = self
             .held_without_scene()
-            .saturating_sub(self.viewports.bytes());
+            .saturating_sub(self.targets.bytes_transient());
         let mut room = SceneRoom {
             acct: &self.acct,
-            viewports: &mut self.viewports,
+            pool: ScenePool {
+                targets: &mut self.targets,
+                pins: &self.frame_pins,
+            },
             rest,
             live,
         };
@@ -346,31 +439,247 @@ impl Gpu {
             msaa: false,
             caps: PathCaps::default(),
         };
-        self.retained.select(&self.core.device, input, &mut room)
+        let decision = self.retained.select(&self.core.device, input, &mut room);
+        if decision.copy {
+            // F, P, C ghi hoặc đọc `R`: pin tới hết khung (C-18), SAU khi bộ chọn đã lấy ô của nó
+            // (`Retained::sync_texture` gọi `TargetPool::ensure_scene`).
+            self.frame_pins.pin_scene();
+        }
+        decision
     }
 
-    /// Vẽ nội dung một viewport vào texture của nó và submit (trước lớp chứa nó, nên khi lệnh của lớp
-    /// đó chạy thì texture đã sẵn sàng). Atlas glyph chỉ được xoá ở đầu khung (`draw_frame`), không ở
-    /// giữa, để glyph đã xếp trong khung không bị mất.
-    #[allow(clippy::too_many_arguments)]
-    fn draw_layer(
+    /// Kế hoạch của khung đã qua `FramePlan::validate` (3.3, PL-1), cùng quyết định cuối và viewport bị bỏ.
+    /// Kế hoạch bị từ chối là lỗi của bộ vẽ: bản debug `debug_assert`; bản phát hành bỏ NHÓM chứa pass lỗi
+    /// (viewport: pass của nó và lượt ghép trong lớp chính, đếm `viewports_skipped`; lớp chính hoặc chép `R`:
+    /// khung đi D, `R` về Cũ qua `Retained::record`) rồi kiểm lại đúng một lần; còn lỗi thì khung đi D không
+    /// viewport (bảng 4.3). Lý do D của đường lùi là `DirectReason::Disabled` (Q-6: không thêm lý do công khai).
+    fn sealed_plan(
         &mut self,
-        target: &wgpu::TextureView,
+        children: &[ChildLayer],
+        decision: Decision,
+        output: Option<&wgpu::Texture>,
         color: Color,
-        list: &DisplayList,
-        text_system: Option<&mut TextSystem>,
-        scale: f32,
         physical: (u32, u32),
-        scene_live: bool,
+    ) -> (FramePlan, Decision, Vec<bool>) {
+        let mut decision = decision;
+        let mut skipped = vec![false; children.len()];
+        let copy_dst =
+            output.is_some_and(|texture| texture.usage().contains(wgpu::TextureUsages::COPY_DST));
+        let surface = TargetDesc {
+            size: physical,
+            format: TargetFormat::Output,
+            samples: 1,
+            usage: if copy_dst {
+                TargetUsage::ATTACHMENT.union(TargetUsage::COPY_DST)
+            } else {
+                TargetUsage::ATTACHMENT
+            },
+        };
+        let path = plan_path(decision, physical);
+        let mut plan = self.frame_plan(children, &mut skipped, path, color, physical);
+        self.advance(PlanStep::Edit);
+        let injected = self.inject_plan_fault(&mut plan);
+        let checked = self.check_plan(&plan, surface);
+        self.advance(PlanStep::Validate {
+            ok: checked.is_ok(),
+        });
+        let error = match checked {
+            Ok(peak) => {
+                self.note_transient_peak(peak);
+                return (plan, decision, skipped);
+            }
+            Err(error) => error,
+        };
+        debug_assert!(injected, "kế hoạch khung bị từ chối: {error:?}");
+        #[cfg(test)]
+        {
+            self.plan_fallbacks += 1;
+        }
+        let child = error.pass.and_then(|pass| match plan.passes()[pass].work {
+            PassWork::Draw(LayerIndex(layer)) if (layer as usize) < children.len() => {
+                Some(layer as usize)
+            }
+            _ => None,
+        });
+        match child {
+            Some(child) => {
+                skipped[child] = true;
+                self.acct.diagnostics.viewports_skipped += 1;
+            }
+            None => decision = Decision::direct(DirectReason::Disabled),
+        }
+        let path = plan_path(decision, physical);
+        plan = self.frame_plan(children, &mut skipped, path, color, physical);
+        match self.check_plan(&plan, surface) {
+            Ok(peak) => self.note_transient_peak(peak),
+            Err(error) => {
+                debug_assert!(injected, "kế hoạch khung bị từ chối lần hai: {error:?}");
+                for skip in skipped.iter_mut().filter(|skip| !**skip) {
+                    *skip = true;
+                    self.acct.diagnostics.viewports_skipped += 1;
+                }
+                decision = Decision::direct(DirectReason::Disabled);
+                // Kế hoạch không viewport: không có target tạm, đỉnh 0.
+                plan = self.frame_plan(children, &mut skipped, PlanPath::Direct, color, physical);
+            }
+        }
+        self.advance(PlanStep::Revalidate);
+        (plan, decision, skipped)
+    }
+
+    /// Kế hoạch của khung (3.3): pass của từng viewport chưa bị bỏ, theo thứ tự dựng (con trước cha), rồi pass
+    /// của lớp chính theo `path`. Viewport khai không được (`DeclareError`: hết `TargetId`, hay ô đã khai) bị
+    /// bỏ và đếm `viewports_skipped`.
+    fn frame_plan(
+        &mut self,
+        children: &[ChildLayer],
+        skipped: &mut [bool],
+        path: PlanPath,
+        color: Color,
+        physical: (u32, u32),
+    ) -> FramePlan {
+        let mut plan = FramePlan::new();
+        let mut reads = Vec::new();
+        for (i, child) in children.iter().enumerate() {
+            if skipped[i] {
+                continue;
+            }
+            match plan.viewport(
+                TargetDesc::viewport(child.size),
+                child.slot,
+                LayerIndex(i as u32),
+                clear_rgba(child.clear),
+            ) {
+                Ok(target) => reads.push(target),
+                Err(_) => {
+                    skipped[i] = true;
+                    self.acct.diagnostics.viewports_skipped += 1;
+                }
+            }
+        }
+        plan.root(
+            path,
+            LayerIndex(children.len() as u32),
+            clear_rgba(color),
+            reads,
+            physical,
+        );
+        plan
+    }
+
+    /// `FramePlan::validate` với sổ của pool, pin của khung, `R` của `Retained` và mô tả đích `surface`. Kế hoạch
+    /// hợp lệ: trả đỉnh byte target tạm của nó (`Lifetimes::peak_bytes`, 3.3).
+    fn check_plan(&self, plan: &FramePlan, surface: TargetDesc) -> Result<u64, PlanError> {
+        let env = PlanEnv {
+            surface,
+            scene_valid: self.retained.state() == SceneTargetState::Valid,
+            pool: self.targets.book(),
+            pins: &self.frame_pins,
+        };
+        plan.validate(&env).map(|lifetimes| lifetimes.peak_bytes())
+    }
+
+    /// Tiêm lỗi của `Gpu::plan_fault` (chỉ test, dùng một lần) vào `plan`: pass của viewport đầu hoặc pass vẽ
+    /// của lớp chính đọc `Surface` (K5). Trả `true` nếu đã tiêm; bản không test luôn `false`.
+    fn inject_plan_fault(&mut self, plan: &mut FramePlan) -> bool {
+        #[cfg(test)]
+        if let Some(fault) = self.plan_fault.take() {
+            let passes = plan.passes_mut();
+            let pass = match fault {
+                PlanFault::FirstViewport => passes
+                    .iter_mut()
+                    .find(|pass| pass.group == super::plan::PassGroup::Viewport),
+                PlanFault::Root => passes.iter_mut().rev().find(|pass| {
+                    pass.group == super::plan::PassGroup::Scene
+                        && matches!(pass.work, PassWork::Draw(_))
+                }),
+            };
+            if let Some(pass) = pass {
+                pass.reads.push(TargetRef::Surface);
+            }
+            return true;
+        }
+        let _ = plan;
+        false
+    }
+
+    /// Encode mọi pass của `plan` (đã kiểm) vào encoder của khung theo thứ tự (3.4) rồi giữ encoder ở
+    /// `Gpu::frame` (chưa submit). Lớp `i < children.len()` là viewport con thứ `i`; lớp cuối là lớp chính, mà
+    /// lượt ghép viewport thứ `k` vẽ texture của con thứ `k` (bỏ qua nếu con đó bị bỏ, `skipped`).
+    #[allow(clippy::too_many_arguments)]
+    fn encode_plan(
+        &mut self,
+        plan: &FramePlan,
+        target: &wgpu::TextureView,
+        output: Option<&wgpu::Texture>,
+        decision: Decision,
+        built: BuiltLayer,
+        children: Vec<ChildLayer>,
+        skipped: &[bool],
     ) {
-        let built = self.build_layer(list, text_system, scale, physical, false, scene_live);
-        let encoder = self.encode_layer(target, color, built);
-        self.submit_layer(encoder);
+        let root = children.len();
+        let blits: Vec<Option<PoolSlot>> = children
+            .iter()
+            .zip(skipped)
+            .map(|(child, &skip)| (!skip).then_some(child.slot))
+            .collect();
+        let mut layers: Vec<Option<BuiltLayer>> = children
+            .into_iter()
+            .map(|child| Some(child.built))
+            .chain([Some(built)])
+            .collect();
+        let scene = if decision.writes_scene() {
+            self.targets.scene_view().cloned()
+        } else {
+            None
+        };
+        let draws = plan
+            .passes()
+            .iter()
+            .filter(|pass| matches!(pass.work, PassWork::Draw(_)))
+            .count();
+        let mark = self.timer_mark();
+        let mut encoder = self.open_frame(u32::try_from(draws).unwrap_or(u32::MAX));
+        for pass in plan.passes() {
+            match pass.work {
+                PassWork::Draw(LayerIndex(layer)) => {
+                    let layer = layer as usize;
+                    let view = match pass.target {
+                        TargetRef::Surface => Some(target.clone()),
+                        TargetRef::Persistent(TargetOwner::Scene) => scene.clone(),
+                        TargetRef::Transient(id) => plan
+                            .transients()
+                            .get(usize::from(id.0))
+                            .map(|decl| self.targets.view(decl.slot).clone()),
+                    };
+                    let built = layers.get_mut(layer).and_then(Option::take);
+                    let (Some(view), Some(built)) = (view, built) else {
+                        debug_assert!(false, "pass vẽ không có đích hoặc lớp (PL-1)");
+                        continue;
+                    };
+                    let viewports = if layer == root { &blits[..] } else { &[] };
+                    self.encode_pass(
+                        &mut encoder,
+                        &view,
+                        (load_op(pass.load), store_op(pass.store)),
+                        pass.group,
+                        built,
+                        viewports,
+                    );
+                }
+                PassWork::Copy { .. } => {
+                    if let Some(output) = output {
+                        self.targets.copy_scene_to(&mut encoder, output);
+                    }
+                }
+            }
+        }
+        self.hold_frame(encoder, mark);
     }
 
     /// Dựng instance và kế hoạch vẽ của một lớp (khung chính khi `allow_viewports`, hoặc nội dung một
-    /// viewport). Viewport con được vẽ và submit ngay trong lúc dựng. `scene_live`: xem
-    /// `LayerBuild::scene_live`.
+    /// viewport). Viewport con được DỰNG (không encode) trong lúc dựng và trả về theo thứ tự lượt ghép;
+    /// texture của nó cấp từ pool và pin tới hết khung. `scene_live`: xem `LayerBuild::scene_live`.
     #[allow(clippy::too_many_arguments)]
     fn build_layer(
         &mut self,
@@ -380,7 +689,7 @@ impl Gpu {
         physical: (u32, u32),
         allow_viewports: bool,
         scene_live: bool,
-    ) -> BuiltLayer {
+    ) -> (BuiltLayer, Vec<ChildLayer>) {
         let mut build = LayerBuild {
             rect_bytes: Vec::new(),
             paint_rect_bytes: Vec::new(),
@@ -389,7 +698,7 @@ impl Gpu {
             glyph_bytes: Vec::new(),
             color_bytes: Vec::new(),
             blit_bytes: Vec::new(),
-            viewport_slots: Vec::new(),
+            children: Vec::new(),
             plan: BatchPlan::default(),
             text_system,
             scale,
@@ -407,11 +716,11 @@ impl Gpu {
             glyph_bytes,
             color_bytes,
             blit_bytes,
-            viewport_slots,
+            children,
             plan,
             ..
         } = build;
-        BuiltLayer {
+        let built = BuiltLayer {
             rect_bytes,
             paint_rect_bytes,
             paint,
@@ -419,19 +728,24 @@ impl Gpu {
             glyph_bytes,
             color_bytes,
             blit_bytes,
-            viewport_slots,
             plan,
-        }
+        };
+        (built, children)
     }
 
-    /// Ghi buffer instance của `built` và encode một render pass xoá `target` bằng `color` rồi vẽ lớp. Trả
-    /// encoder chưa submit (người gọi có thể thêm lệnh chép, vd. `R` → đích).
-    fn encode_layer(
+    /// Ghi buffer instance của `built` và encode vào `encoder` một render pass lên `target` (`ops` = `load`,
+    /// `store` theo kế hoạch; timestamp của pass vào nhóm `group`, 3.7) rồi vẽ lớp. `viewports`: ô texture của
+    /// lượt ghép viewport thứ `k` (`None`: viewport bị bỏ, lượt ghép không vẽ). Buffer của lớp tạo ở đây và `Vec`
+    /// CPU của lớp thả ngay sau (3.5).
+    fn encode_pass(
         &mut self,
+        encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
-        color: Color,
+        (load, store): (wgpu::LoadOp<wgpu::Color>, wgpu::StoreOp),
+        group: PassGroup,
         built: BuiltLayer,
-    ) -> wgpu::CommandEncoder {
+        viewports: &[Option<PoolSlot>],
+    ) {
         let BuiltLayer {
             rect_bytes,
             paint_rect_bytes,
@@ -440,7 +754,6 @@ impl Gpu {
             glyph_bytes,
             color_bytes,
             blit_bytes,
-            viewport_slots,
             plan,
         } = built;
         self.work.passes += 1;
@@ -494,12 +807,7 @@ impl Gpu {
                 },
             )
         };
-        let timed_pass = self.next_timed_pass();
-
-        let mut encoder = self
-            .core
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let timed_pass = self.next_timed_pass(group);
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("frame"),
@@ -507,10 +815,7 @@ impl Gpu {
                     view: target,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(clear_value(color)),
-                        store: wgpu::StoreOp::Store,
-                    },
+                    ops: wgpu::Operations { load, store },
                 })],
                 timestamp_writes: self.pass_timestamps(timed_pass),
                 ..Default::default()
@@ -531,11 +836,11 @@ impl Gpu {
                         }
                     }
                     (BatchKind::Viewport, _, _) => {
-                        let slot = viewport_slots[next_viewport];
+                        let slot = viewports.get(next_viewport).copied().flatten();
                         next_viewport += 1;
-                        if let Some(buffers) = &blit_buffer {
-                            pass.set_pipeline(&self.viewports.pipeline);
-                            pass.set_bind_group(0, self.viewports.bind_group(slot), &[]);
+                        if let (Some(slot), Some(buffers)) = (slot, &blit_buffer) {
+                            pass.set_pipeline(&self.targets.pipeline);
+                            pass.set_bind_group(0, self.targets.bind_group(slot), &[]);
                             buffers.draw(&mut pass, range);
                         }
                     }
@@ -569,18 +874,6 @@ impl Gpu {
                 }
             }
         }
-        encoder
-    }
-
-    /// Resolve timer đồng bộ cũ (nếu bật) và submit `encoder`.
-    fn submit_layer(&mut self, mut encoder: wgpu::CommandEncoder) {
-        if let Some(timer) = &self.timer {
-            timer.resolve(&mut encoder);
-        }
-        self.core.queue.submit([encoder.finish()]);
-        if let Some(timer) = &mut self.timer {
-            timer.collect(&self.core.device);
-        }
     }
 
     /// Báo một lệnh rời (hình, chữ, viewport) cho damage, với biên quad đã cắt theo clip (`None`: lệnh
@@ -593,8 +886,8 @@ impl Gpu {
     }
 
     /// Thêm các lệnh của `list` vào `build`, mỗi lệnh bị cắt bởi `clip` (giao của mọi clip cha, đã
-    /// nằm trong đích). Nhóm clip và segment đệ quy (nhóm clip với vùng giao nhỏ hơn), viewport vẽ lớp con
-    /// qua `draw_layer`: độ sâu đệ quy không quá độ sâu của list, mà list luôn có độ sâu `<=`
+    /// nằm trong đích). Nhóm clip và segment đệ quy (nhóm clip với vùng giao nhỏ hơn), viewport dựng lớp con
+    /// qua `build_layer`: độ sâu đệ quy không quá độ sâu của list, mà list luôn có độ sâu `<=`
     /// [`MAX_SEGMENT_DEPTH`](crate::display_list::MAX_SEGMENT_DEPTH) (kẹp lúc dựng, không kiểm ở đây).
     fn add_list(&mut self, build: &mut LayerBuild<'_>, list: &DisplayList, clip: PixelRect) {
         #[cfg(test)]
@@ -622,10 +915,17 @@ impl Gpu {
                         // Mỗi glyph và atlas màu (nếu cần tạo) xin chỗ trong phiên này; `R` vắng thì phiên
                         // không đọc `R` và mỗi glyph chỉ so với chỗ tính một lần ở đây.
                         let held = self.held_without_scene();
+                        let mut scene = SceneHold {
+                            retained: &mut self.retained,
+                            pool: ScenePool {
+                                targets: &mut self.targets,
+                                pins: &self.frame_pins,
+                            },
+                        };
                         let mut admit = if live {
-                            Admit::new(&self.acct, &mut self.retained, held, here)
+                            Admit::new(&self.acct, &mut scene, held, here)
                         } else {
-                            Admit::absent(&self.acct, &mut self.retained, held, here)
+                            Admit::absent(&self.acct, &mut scene, held, here)
                         };
                         let queued = self.text.queue_text(
                             &self.core.device,
@@ -680,7 +980,7 @@ impl Gpu {
                     let here = build.used();
                     let fits = if build.live() {
                         let held = self.held_without_scene();
-                        let scene = super::admit::scene_bytes(&self.retained);
+                        let scene = super::admit::scene_bytes(&self.scene_hold());
                         if self.acct.admission(held, scene, here, demand) != Admission::Fits {
                             // Thang ADR 0015 QĐ-4: texture rảnh của khung trước trả lại TRƯỚC khi thả `R`.
                             self.release_idle_viewports();
@@ -702,21 +1002,41 @@ impl Gpu {
                         self.record_leaf(build, || None);
                         continue;
                     }
-                    let slot = self.viewports.acquire(&self.core.device, size);
-                    let view = self.viewports.view(slot);
-                    // Trong lúc vẽ lớp con, lớp này giữ instance đã dựng VÀ chỗ đã dành cho blit.
+                    let Ok(slot) = self.targets.acquire(
+                        &self.core.device,
+                        TargetDesc::viewport(size),
+                        TargetKind::Viewport,
+                        &mut self.frame_pins,
+                    ) else {
+                        // `TooLarge` (không xảy ra: `viewport_placement` kẹp cạnh theo device): xử như vượt
+                        // ngân sách (WP-RT1 3.2).
+                        self.acct.diagnostics.viewports_skipped += 1;
+                        self.acct.diagnostics.over_budget += 1;
+                        self.record_leaf(build, || None);
+                        continue;
+                    };
+                    // Trong lúc dựng lớp con, lớp này giữ instance đã dựng VÀ chỗ đã dành cho blit.
                     let reserved_here = build.used() + blit;
                     self.acct.pending_instance += reserved_here;
-                    self.draw_layer(
-                        &view,
-                        viewport.background,
+                    let (content, nested) = self.build_layer(
                         &viewport.content,
                         build.text_system.as_deref_mut(),
                         build.scale,
                         size,
+                        false,
                         build.scene_live,
                     );
+                    debug_assert!(nested.is_empty(), "viewport lồng đã bị bỏ khi dựng");
                     self.acct.pending_instance -= reserved_here;
+                    // 3.5: byte instance của con sống tới khi khung submit (encode sau); `draw_frame` trừ lại.
+                    // Blit của nó ghi ngay dưới đây vào lớp này, nên không cộng lần nữa.
+                    self.acct.pending_instance += content.used();
+                    build.children.push(ChildLayer {
+                        built: content,
+                        slot,
+                        size,
+                        clear: viewport.background,
+                    });
                     let quad = [dst.0 as f32, dst.1 as f32, size.0 as f32, size.1 as f32];
                     #[cfg(not(test))]
                     let [tr, tg, tb, ta] = BLIT_TINT;
@@ -743,7 +1063,6 @@ impl Gpu {
                         ],
                         &mut build.blit_bytes,
                     );
-                    build.viewport_slots.push(slot);
                     build.plan.push(BatchKind::Viewport, 1, clip);
                     self.record_leaf(build, || quad_box(quad, clip.pixel_box()));
                 }

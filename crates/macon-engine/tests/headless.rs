@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use common::{renderer, skip_required as skip};
 use macon_engine::Error;
-use macon_engine::display_list::{DisplayList, RectPrimitive};
+use macon_engine::display_list::{DisplayList, RectPrimitive, ViewportPrimitive};
 use macon_engine::geometry::{Color, Point, Rect, Size};
 use macon_engine::headless::{HeadlessConfig, HeadlessRunner, InputScript, TimeMode, run};
 use macon_engine::offscreen::Image;
@@ -336,4 +336,167 @@ fn headless_frame_ids_with_real_drawing() {
     assert_eq!(finished[1].passes, 0, "không vẽ thì không có pass");
     let report = FrameReport::from_stats(&finished);
     assert_eq!((report.attempts, report.presented), (6, 3));
+}
+
+/// T-idle-first headless (WP-RT1 7.2, b5): khung 1 (ở mốc ảo `LEAD`) vẽ một viewport; hẹn giờ `gap` ảo; khung 2
+/// không viewport. Pool đo tuổi ô rảnh bằng nguồn thời gian của host (thời gian ảo). `gap = 2 s ≥ T_IDLE`: sau khung 2
+/// ô bị thả (`viewport_textures = 0`, `macon.viewport_pool` giữ 0) dù mới qua một khung (`idle ≤ N_IDLE`); headless
+/// đưa đồng hồ thật cho pool (đột biến M-52) thì ô chỉ rảnh vài ms thật và còn giữ. `gap = 0,5 s`: ô còn giữ sau
+/// khung 2 (`N_IDLE = 2`; chính sách cũ thả ngay); pool đọc `Instant::now` thật ở cuối khung (đột biến M-24) thì
+/// `since` của ô sớm hơn mốc ảo khoảng `LEAD`, ô bị coi quá tuổi và bị thả ở sự kiện hẹn giờ (fix1: điểm kiểm sau
+/// sự kiện thả ô quá tuổi trước khung 2, nên chỉ `LEAD` làm M-24 lộ ra ở đây). Số đọc ở sự kiện hẹn giờ sau mỗi
+/// khung.
+#[test]
+fn virtual_time_releases_an_idle_viewport_texture_after_t_idle() {
+    let _watchdog = common::watchdog!();
+    for (gap, kept) in [
+        (Duration::from_secs(2), false),
+        (Duration::from_millis(500), true),
+    ] {
+        let Some(seen) = idle_viewport_run(gap, true) else {
+            return;
+        };
+        println!(
+            "MEASURED rt1 b5 headless_t_idle gap_ms={} seen={seen:?}",
+            gap.as_millis()
+        );
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert!(
+            seen[0].0 == 1 && seen[0].1 > 0,
+            "sau khung 1 ô được giữ: {seen:?}"
+        );
+        if kept {
+            assert_eq!(seen[1], seen[0], "gap {gap:?}: ô còn giữ sau khung 2");
+        } else {
+            assert_eq!(seen[1], (0, 0), "gap {gap:?}: sau khung 2 ô bị thả");
+        }
+    }
+}
+
+/// SDK mục 7.1: texture rảnh quá `T_IDLE` "bị thả ở khung hay sự kiện kế tiếp" (WP-RT1 fix1 A, Codex
+/// rt1b-r2main). Khung 1 vẽ một viewport rồi KHÔNG có khung nào nữa: hẹn giờ `gap` ảo, rồi một hẹn giờ nữa sau
+/// `PERIOD`. Hạn mức không đổi, nên chỉ hạn tuổi thả ô. `gap = 2 s ≥ T_IDLE`: điểm kiểm sau sự kiện hẹn giờ 1 (không
+/// vẽ) thả ô, sự kiện hẹn giờ 2 thấy `(0, 0)`; bỏ kiểm hạn tuổi ở đường sự kiện (đột biến M-62) thì ô còn giữ vì
+/// không có khung nào. `gap = 0,5 s`: ô còn giữ (tuổi 0,516 s < `T_IDLE`).
+#[test]
+fn an_event_without_a_frame_releases_an_idle_viewport_texture_after_t_idle() {
+    let _watchdog = common::watchdog!();
+    for (gap, kept) in [
+        (Duration::from_secs(2), false),
+        (Duration::from_millis(500), true),
+    ] {
+        let Some(seen) = idle_viewport_run(gap, false) else {
+            return;
+        };
+        println!(
+            "MEASURED rt1 fix1 headless_t_idle_event gap_ms={} seen={seen:?}",
+            gap.as_millis()
+        );
+        assert_eq!(seen.len(), 2, "{seen:?}");
+        assert!(
+            seen[0].0 == 1 && seen[0].1 > 0,
+            "hẹn giờ 1 thấy ô còn giữ: {seen:?}"
+        );
+        if kept {
+            assert_eq!(seen[1], seen[0], "gap {gap:?}: ô còn giữ ở hẹn giờ 2");
+        } else {
+            assert_eq!(seen[1], (0, 0), "gap {gap:?}: sự kiện hẹn giờ 1 thả ô");
+        }
+    }
+}
+
+/// `(viewport_textures, byte macon.viewport_pool giữ)` đọc ở mỗi sự kiện hẹn giờ.
+type IdleSeen = Arc<Mutex<Vec<(usize, u64)>>>;
+
+/// Thời gian ảo trước khung 1: đồng hồ ảo bắt đầu ở `Instant` thật lúc tạo runner, nên tới khung 1 nó đi trước
+/// đồng hồ thật khoảng `LEAD`; mốc đọc nhầm đồng hồ (đột biến M-24) lệch chừng đó thay vì vài ms.
+const LEAD: Duration = Duration::from_secs(30);
+
+/// Khung 1 (sau hẹn giờ `LEAD` ảo) có viewport, hẹn giờ sau `gap` ảo. `second_frame`: hẹn giờ 1 xin khung 2 (không
+/// viewport), khung 2 hẹn giờ 2; ngược lại hẹn giờ 1 hẹn thẳng hẹn giờ 2 sau `PERIOD`, không có khung nào nữa. Số
+/// đọc ở hai sự kiện hẹn giờ. `None` nếu thiếu adapter (đã in SKIPPED).
+fn idle_viewport_run(gap: Duration, second_frame: bool) -> Option<Vec<(usize, u64)>> {
+    struct IdleApp {
+        gap: Duration,
+        second_frame: bool,
+        frames: u32,
+        timers: u32,
+        seen: IdleSeen,
+    }
+    impl IdleApp {
+        fn note(&self, ctx: &Context) {
+            let held = ctx
+                .memory_stats()
+                .caches
+                .iter()
+                .filter(|cache| cache.name == "macon.viewport_pool")
+                .map(|cache| cache.held)
+                .sum();
+            let textures = ctx.resource_stats().viewport_textures;
+            self.seen.lock().unwrap().push((textures, held));
+        }
+    }
+    impl App for IdleApp {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            match event {
+                PlatformEvent::Resized { .. } => {
+                    ctx.set_timer_after(LEAD).unwrap();
+                }
+                PlatformEvent::Timer(_) if self.frames == 0 => ctx.request_redraw(),
+                PlatformEvent::RedrawRequested => {
+                    self.frames += 1;
+                    let mut list = DisplayList::new();
+                    if self.frames == 1 {
+                        let mut content = DisplayList::new();
+                        content.push_rect(RectPrimitive::new(
+                            Rect::new(Point::new(2.0, 2.0), Size::new(6.0, 6.0)),
+                            Color::rgb(1.0, 0.0, 0.0),
+                        ));
+                        list.push_viewport(ViewportPrimitive::new(
+                            Rect::new(Point::new(4.0, 4.0), Size::new(20.0, 20.0)),
+                            Color::rgb(0.0, 0.0, 1.0),
+                            content,
+                        ));
+                    }
+                    ctx.draw(list);
+                    let after = if self.frames == 1 { self.gap } else { PERIOD };
+                    ctx.set_timer_after(after).unwrap();
+                }
+                PlatformEvent::Timer(_) => {
+                    self.timers += 1;
+                    self.note(ctx);
+                    match (self.timers, self.second_frame) {
+                        (1, true) => ctx.request_redraw(),
+                        (1, false) => {
+                            ctx.set_timer_after(PERIOD).unwrap();
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let seen: IdleSeen = Arc::default();
+    let app = IdleApp {
+        gap,
+        second_frame,
+        frames: 0,
+        timers: 0,
+        seen: Arc::clone(&seen),
+    };
+    match run(
+        config(TimeMode::Virtual, Some(LEAD + gap + Duration::from_secs(1))),
+        app,
+        |_| {},
+    ) {
+        Ok(()) => {}
+        Err(Error::NoAdapter(reason)) => {
+            skip(&reason);
+            return None;
+        }
+        Err(e) => panic!("{e}"),
+    }
+    let seen = seen.lock().unwrap().clone();
+    Some(seen)
 }

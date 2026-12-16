@@ -2,8 +2,8 @@
 //! mức `ProfileLevel::GpuTimings`.
 //!
 //! Một vòng `FRAME_TIMER_SETS` bộ (query set, buffer resolve, buffer đọc về). Mỗi lần thử lấy một bộ
-//! rảnh, ghi timestamp đầu/cuối của từng render pass vào đó, rồi sau lần submit cuối của lần thử thì
-//! resolve, chép sang buffer đọc về và gọi `map_async`. Các lần thử sau gọi `device.poll(Poll)` (không
+//! rảnh, ghi timestamp đầu/cuối của từng render pass vào đó; resolve và chép sang buffer đọc về nằm trong
+//! encoder duy nhất của khung (WP-RT1 b3: một submit mỗi khung), rồi sau submit gọi `map_async`. Các lần thử sau gọi `device.poll(Poll)` (không
 //! chờ) và đọc những bộ đã map xong. Module này KHÔNG BAO GIỜ chờ GPU (không `PollType::Wait`):
 //! offscreen có số cùng lần thử chỉ vì bản thân nó đã chờ lúc đọc ảnh về. Cả vòng bận (GPU chậm hơn CPU
 //! nhiều khung) thì lần thử đó không được đo và pass của nó đếm vào `gpu_passes_untimed`.
@@ -11,6 +11,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use super::plan::PassGroup;
 use crate::profile::GpuSample;
 
 /// Số bộ trong vòng: `desired_maximum_frame_latency` của bề mặt (2, `surface.rs`) cộng một.
@@ -49,6 +50,23 @@ struct QuerySlot {
     resolve: wgpu::Buffer,
     readback: wgpu::Buffer,
     state: SetState,
+    /// Nhóm của pass nhận cặp query thứ `i` (WP-RT1 3.7); chỉ `used` phần tử đầu có nghĩa.
+    groups: [PassGroup; MAX_TIMED_PASSES as usize],
+}
+
+/// Thời gian GPU của một mẫu theo nhóm pass (WP-RT1 3.7, QĐ-12): ns và số pass đo được của mỗi nhóm, chỉ số theo
+/// `PassGroup::index`. Nội bộ (Q-3: chưa công khai tới WP-BLUR). `GpuSample::ns` của cùng mẫu là tổng `ns`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GroupTimes {
+    pub(crate) ns: [u64; PassGroup::COUNT],
+    pub(crate) passes: [u32; PassGroup::COUNT],
+}
+
+impl GroupTimes {
+    /// Tổng ns mọi nhóm, cộng bão hoà (`GpuSample::ns`).
+    pub(crate) fn total_ns(&self) -> u64 {
+        self.ns.iter().copied().fold(0, u64::saturating_add)
+    }
 }
 
 /// Mẫu thu được trong một lần `harvest`.
@@ -56,9 +74,29 @@ struct QuerySlot {
 pub(crate) struct Harvest {
     /// Mẫu mới nhất (attempt id lớn nhất).
     pub(crate) newest: Option<GpuSample>,
+    /// Thời gian theo nhóm của mẫu `newest` (mặc định khi không có mẫu).
+    pub(crate) groups: GroupTimes,
     /// Mẫu cũ hơn về cùng lúc (chỉ giữ mẫu mới nhất), cộng bộ đọc lỗi. Không gồm pass không có slot
     /// để đo (vòng đầy): những pass đó đếm ở `gpu_passes_untimed`.
     pub(crate) dropped: u32,
+}
+
+/// Bộ của một lần thử đã kết thúc ghi, chờ resolve và submit (giữa [`FrameTimer::finish_recording`] và
+/// [`FrameTimer::after_submit`]; bộ vẫn ở trạng thái `Recording`, không còn là bộ đang ghi).
+#[must_use]
+pub(crate) struct Resolved {
+    index: usize,
+    attempt: u64,
+    used: u32,
+}
+
+/// Vị trí của lần thử đang đo lúc một lần vẽ bắt đầu ([`FrameTimer::mark`]): số pass đã nhận chỗ và số pass
+/// không đo. Lần vẽ bị bỏ trước submit (vẽ lại vì atlas đầy) quay về đây ([`FrameTimer::rewind`]), để cặp query
+/// của nó (chưa bao giờ được ghi) không bị resolve và pass của nó không bị đếm (WP-RT1 3.7, bất biến T-2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TimerMark {
+    used: u32,
+    untimed: u32,
 }
 
 /// Vòng query timestamp của một bộ vẽ.
@@ -70,6 +108,9 @@ pub(crate) struct FrameTimer {
     period: f32,
     /// Pass của lần thử hiện tại không được đo.
     untimed: u32,
+    /// Số cặp query của lần resolve gần nhất (chỉ test, T-2: pass của lần vẽ bị bỏ không có ở đây).
+    #[cfg(test)]
+    pub(crate) last_submitted: u32,
 }
 
 impl FrameTimer {
@@ -100,6 +141,7 @@ impl FrameTimer {
                     mapped_at_creation: false,
                 }),
                 state: SetState::Free,
+                groups: [PassGroup::Scene; MAX_TIMED_PASSES as usize],
             })
             .collect();
         Some(Self {
@@ -107,12 +149,13 @@ impl FrameTimer {
             recording: None,
             period: queue.get_timestamp_period(),
             untimed: 0,
+            #[cfg(test)]
+            last_submitted: 0,
         })
     }
 
     /// Bắt đầu đo lần thử `attempt`: nhận một bộ rảnh. `false` nếu cả vòng đang bận (lần thử này không
-    /// được đo). Bộ của lần thử trước chưa submit (không xảy ra nếu người gọi luôn gọi `submit`) được trả
-    /// về rảnh.
+    /// được đo). Bộ của lần thử trước chưa kết thúc (lần thử không submit khung nào) được trả về rảnh.
     pub(crate) fn begin(&mut self, attempt: u64) -> bool {
         self.untimed = 0;
         if let Some(index) = self.recording.take() {
@@ -130,15 +173,17 @@ impl FrameTimer {
         true
     }
 
-    /// Chỗ ghi cho render pass kế tiếp của lần thử hiện tại (chỉ số cặp timestamp). `None` nếu không
-    /// đo lần thử này hoặc đã hết chỗ (pass đó được đếm là không đo).
-    pub(crate) fn next_pass(&mut self) -> Option<u32> {
+    /// Chỗ ghi cho render pass kế tiếp của lần thử hiện tại (chỉ số cặp timestamp), pass thuộc nhóm `group`.
+    /// `None` nếu không đo lần thử này hoặc đã hết chỗ (pass đó được đếm là không đo).
+    pub(crate) fn next_pass(&mut self, group: PassGroup) -> Option<u32> {
         let Some(index) = self.recording else {
             self.untimed += 1;
             return None;
         };
-        match &mut self.sets[index].state {
+        let set = &mut self.sets[index];
+        match &mut set.state {
             SetState::Recording { used, .. } if *used < MAX_TIMED_PASSES => {
+                set.groups[*used as usize] = group;
                 *used += 1;
                 Some(*used - 1)
             }
@@ -146,6 +191,30 @@ impl FrameTimer {
                 self.untimed += 1;
                 None
             }
+        }
+    }
+
+    /// Vị trí hiện tại của lần thử (trước lần vẽ). Không có bộ đang ghi (vòng bận, hay lần thử không đo) thì
+    /// số pass đã nhận chỗ là 0.
+    pub(crate) fn mark(&self) -> TimerMark {
+        let used = match self.recording.map(|index| &self.sets[index].state) {
+            Some(SetState::Recording { used, .. }) => *used,
+            _ => 0,
+        };
+        TimerMark {
+            used,
+            untimed: self.untimed,
+        }
+    }
+
+    /// Quay lần thử về `mark` (lần vẽ bị bỏ, không submit). Lần thử đầu của bộ vẽ hay lần thử không đo: không
+    /// đổi gì ngoài số pass không đo (RA-11).
+    pub(crate) fn rewind(&mut self, mark: TimerMark) {
+        self.untimed = mark.untimed;
+        if let Some(index) = self.recording
+            && let SetState::Recording { used, .. } = &mut self.sets[index].state
+        {
+            *used = (*used).min(mark.used);
         }
     }
 
@@ -159,28 +228,49 @@ impl FrameTimer {
         })
     }
 
-    /// Sau lần submit cuối của lần thử: resolve, chép sang buffer đọc về, submit rồi `map_async` (không
-    /// chờ). Lần thử không có pass nào thì trả bộ về rảnh. Gọi lại khi không còn bộ đang ghi thì không làm gì.
-    pub(crate) fn submit(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        let Some(index) = self.recording.take() else {
-            return;
-        };
+    /// Trước submit duy nhất của khung: kết thúc bộ đang ghi. Lần thử không có pass nào thì trả bộ về rảnh
+    /// (`None`); có thì trả bộ cần resolve. Người gọi (`Gpu::submit_frame`, chỗ submit duy nhất, S-1) ghi lệnh
+    /// resolve vào encoder của khung ([`FrameTimer::encode_resolve`]), submit, rồi gọi
+    /// [`FrameTimer::after_submit`]. Gọi lại khi không còn bộ đang ghi thì `None`, không làm gì.
+    pub(crate) fn finish_recording(&mut self) -> Option<Resolved> {
+        let index = self.recording.take()?;
         let set = &mut self.sets[index];
         let SetState::Recording { attempt, used } = set.state else {
             set.state = SetState::Free;
-            return;
+            return None;
         };
         if used == 0 {
             set.state = SetState::Free;
-            return;
+            return None;
         }
-        let bytes = u64::from(used) * 2 * TIMESTAMP_BYTES;
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("frame timer resolve"),
-        });
-        encoder.resolve_query_set(&set.query_set, 0..used * 2, &set.resolve, 0);
+        Some(Resolved {
+            index,
+            attempt,
+            used,
+        })
+    }
+
+    /// Ghi lệnh resolve query và chép sang buffer đọc về của bộ `resolved` vào `encoder`.
+    pub(crate) fn encode_resolve(&self, resolved: &Resolved, encoder: &mut wgpu::CommandEncoder) {
+        let set = &self.sets[resolved.index];
+        let bytes = u64::from(resolved.used) * 2 * TIMESTAMP_BYTES;
+        encoder.resolve_query_set(&set.query_set, 0..resolved.used * 2, &set.resolve, 0);
         encoder.copy_buffer_to_buffer(&set.resolve, 0, &set.readback, 0, bytes);
-        queue.submit([encoder.finish()]);
+    }
+
+    /// Sau khi lệnh resolve của `resolved` đã submit: `map_async` buffer đọc về (không chờ).
+    pub(crate) fn after_submit(&mut self, resolved: Resolved) {
+        let Resolved {
+            index,
+            attempt,
+            used,
+        } = resolved;
+        #[cfg(test)]
+        {
+            self.last_submitted = used;
+        }
+        let set = &mut self.sets[index];
+        let bytes = u64::from(used) * 2 * TIMESTAMP_BYTES;
         let status = Arc::new(AtomicU8::new(MAP_PENDING));
         let callback_status = status.clone();
         set.readback
@@ -194,6 +284,11 @@ impl FrameTimer {
             used,
             status,
         };
+    }
+
+    /// Trả bộ `resolved` về rảnh mà không resolve (lần thử kết thúc mà khung không submit; phòng thủ).
+    pub(crate) fn release(&mut self, resolved: Resolved) {
+        self.sets[resolved.index].state = SetState::Free;
     }
 
     /// Lấy và đặt lại số pass của lần thử hiện tại không được đo.
@@ -231,10 +326,14 @@ impl FrameTimer {
                 MAP_OK => {
                     let bytes = u64::from(used) * 2 * TIMESTAMP_BYTES;
                     if let Ok(view) = set.readback.slice(..bytes).get_mapped_range() {
-                        ready.push(GpuSample {
-                            attempt_id: attempt,
-                            ns: pass_ns(&view, self.period),
-                        });
+                        let groups = group_ns(&view, self.period, &set.groups[..used as usize]);
+                        ready.push((
+                            GpuSample {
+                                attempt_id: attempt,
+                                ns: groups.total_ns(),
+                            },
+                            groups,
+                        ));
                     } else {
                         failed += 1;
                     }
@@ -248,26 +347,32 @@ impl FrameTimer {
     }
 }
 
-/// Tổng (cuối − đầu) của từng cặp timestamp trong `data` (u64 little-endian), đổi sang ns.
-fn pass_ns(data: &[u8], period: f32) -> u64 {
+/// Tổng (cuối − đầu) của từng cặp timestamp trong `data` (u64 little-endian) theo nhóm của pass (`groups[i]` là
+/// nhóm của cặp `i`; cặp không có nhóm không được đếm), đổi sang ns theo từng nhóm.
+fn group_ns(data: &[u8], period: f32, groups: &[PassGroup]) -> GroupTimes {
     let (pairs, _) = data.as_chunks::<16>();
-    let ticks: u64 = pairs
-        .iter()
-        .map(|pair| {
-            let (begin, end) = pair.split_at(8);
-            let read = |bytes: &[u8]| u64::from_le_bytes(bytes.try_into().unwrap_or([0; 8]));
-            read(end).saturating_sub(read(begin))
-        })
-        .fold(0, u64::saturating_add);
-    (ticks as f64 * f64::from(period)).round() as u64
+    let mut ticks = [0u64; PassGroup::COUNT];
+    let mut times = GroupTimes::default();
+    for (pair, group) in pairs.iter().zip(groups) {
+        let (begin, end) = pair.split_at(8);
+        let read = |bytes: &[u8]| u64::from_le_bytes(bytes.try_into().unwrap_or([0; 8]));
+        let i = group.index();
+        ticks[i] = ticks[i].saturating_add(read(end).saturating_sub(read(begin)));
+        times.passes[i] += 1;
+    }
+    for (ns, ticks) in times.ns.iter_mut().zip(ticks) {
+        *ns = (ticks as f64 * f64::from(period)).round() as u64;
+    }
+    times
 }
 
-/// Giữ mẫu có `attempt_id` lớn nhất; mẫu còn lại và bộ lỗi được đếm là bỏ.
-fn newest_sample(ready: Vec<GpuSample>, failed: u32) -> Harvest {
+/// Giữ mẫu có `attempt_id` lớn nhất (cùng thời gian theo nhóm của nó); mẫu còn lại và bộ lỗi được đếm là bỏ.
+fn newest_sample(ready: Vec<(GpuSample, GroupTimes)>, failed: u32) -> Harvest {
     let count = u32::try_from(ready.len()).unwrap_or(u32::MAX);
-    let newest = ready.into_iter().max_by_key(|s| s.attempt_id);
+    let newest = ready.into_iter().max_by_key(|(s, _)| s.attempt_id);
     Harvest {
-        newest,
+        newest: newest.map(|(sample, _)| sample),
+        groups: newest.map(|(_, groups)| groups).unwrap_or_default(),
         dropped: failed.saturating_add(count.saturating_sub(1)),
     }
 }
@@ -280,26 +385,46 @@ mod tests {
         [begin.to_le_bytes(), end.to_le_bytes()].concat()
     }
 
+    const SCENE: PassGroup = PassGroup::Scene;
+    const VIEWPORT: PassGroup = PassGroup::Viewport;
+
     #[test]
-    fn pass_ns_sums_each_pass_and_scales_by_the_period() {
+    fn group_ns_sums_each_pass_into_its_group_and_scales_by_the_period() {
         let data = [pair(100, 160), pair(200, 210)].concat();
-        assert_eq!(pass_ns(&data, 1.0), 70);
-        assert_eq!(pass_ns(&data, 2.5), 175);
+        let both = group_ns(&data, 1.0, &[SCENE, SCENE]);
+        assert_eq!(
+            (both.ns, both.passes, both.total_ns()),
+            ([70, 0], [2, 0], 70)
+        );
+        assert_eq!(group_ns(&data, 2.5, &[SCENE, SCENE]).total_ns(), 175);
+        let split = group_ns(&data, 2.5, &[VIEWPORT, SCENE]);
+        assert_eq!((split.ns, split.passes), ([25, 150], [1, 1]));
         // Timestamp lùi (driver lỗi) không làm tràn số.
-        assert_eq!(pass_ns(&pair(50, 10), 1.0), 0);
+        assert_eq!(group_ns(&pair(50, 10), 1.0, &[SCENE]).ns, [0, 0]);
+        // Chỉ `used` cặp có nhóm được đếm.
+        assert_eq!(group_ns(&data, 1.0, &[VIEWPORT]).passes, [0, 1]);
     }
 
     #[test]
     fn harvest_keeps_the_newest_sample_and_counts_the_rest() {
         let s = |attempt_id, ns| GpuSample { attempt_id, ns };
+        let g = |ns: u64| GroupTimes {
+            ns: [ns, 0],
+            passes: [1, 0],
+        };
         assert_eq!(newest_sample(Vec::new(), 0), Harvest::default());
-        let h = newest_sample(vec![s(3, 30), s(5, 50), s(4, 40)], 1);
+        let h = newest_sample(
+            vec![(s(3, 30), g(30)), (s(5, 50), g(50)), (s(4, 40), g(40))],
+            1,
+        );
         assert_eq!(h.newest, Some(s(5, 50)));
+        assert_eq!(h.groups, g(50), "nhóm của chính mẫu mới nhất");
         assert_eq!(h.dropped, 3);
         assert_eq!(
-            newest_sample(vec![s(7, 1)], 0),
+            newest_sample(vec![(s(7, 1), g(1))], 0),
             Harvest {
                 newest: Some(s(7, 1)),
+                groups: g(1),
                 dropped: 0
             }
         );
@@ -308,7 +433,9 @@ mod tests {
     /// QĐ-15: đường cửa sổ không bao giờ chặn chờ GPU. Phần không phải test của các tệp trên đường vẽ cửa
     /// sổ không được gọi `wait_indefinitely` hay `PollType::Wait`. Chờ đồng bộ chỉ còn ở `offscreen.rs`
     /// (đọc ảnh về) và ở timer cũ `GpuTimer` (`timer.rs`), mà chỉ `OffscreenRenderer` tạo (xem
-    /// `window_gpu_has_no_blocking_timer` ở `context.rs`).
+    /// `window_gpu_has_no_blocking_timer` ở `context.rs`). Từ WP-RT1 b2 gồm cả kế hoạch khung và pool target
+    /// (3.1), và quét cả tệp tới module test cuối tệp (`crate::gpu::non_test_lines`), không dừng ở
+    /// `#[cfg(test)]` đầu tiên (vd. `draw.rs` có mục chỉ test ở đầu tệp).
     #[test]
     fn window_path_sources_never_wait_for_the_gpu() {
         for (name, source) in [
@@ -318,15 +445,16 @@ mod tests {
             ("draw.rs", include_str!("draw.rs")),
             ("context.rs", include_str!("context.rs")),
             ("frame.rs", include_str!("frame.rs")),
+            ("plan.rs", include_str!("plan.rs")),
+            ("targets.rs", include_str!("targets.rs")),
+            ("targets/book.rs", include_str!("targets/book.rs")),
         ] {
-            let code = source
-                .split("#[cfg(test)]")
-                .next()
-                .expect("split luôn có phần đầu");
+            let code = crate::gpu::non_test_lines(source);
+            assert!(code.len() > 20, "{name}: phần mã không test quá ngắn");
             let forbidden = ["wait_indefinitely", concat!("PollType::", "Wait")];
             for word in forbidden {
                 assert!(
-                    !code.lines().any(|line| {
+                    !code.iter().any(|line| {
                         let line = line.trim_start();
                         !line.starts_with("//") && line.contains(word)
                     }),

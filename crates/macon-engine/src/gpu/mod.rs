@@ -7,14 +7,14 @@
 //! - `paint`: buffer paint của gradient (mã hoá, dedupe trong lớp, trần stop của khung, lý do lùi).
 //! - `shadow`: bóng giải tích của hình chữ nhật (quy về pixel, điều kiện bỏ, biên `effect_chain_bounds`,
 //!   instance của `shadow.wgsl`).
-//! - `text_render`, `viewport`, `timer`: atlas glyph, pool texture viewport, đo thời gian GPU đồng bộ (benchmark
-//!   offscreen); `frame_timer`: vòng timestamp không chặn của profiler (ADR 0017 QĐ-15).
+//! - `text_render`, `timer`: atlas glyph, đo thời gian GPU đồng bộ (benchmark offscreen); `frame_timer`: vòng
+//!   timestamp không chặn của profiler (ADR 0017 QĐ-15).
 //! - `textures`: kho texture của ứng dụng (ADR 0013), byte qua sổ của chính kho.
 //! - `retained`: render target bền vững `R` (ADR 0017 QĐ-9, E-D3): máy trạng thái thuần (`retained::policy`),
 //!   texture và cache `macon.scene_target` trong sổ cái bộ nhớ; `admit`: phép nhận chỗ duy nhất của bộ vẽ
 //!   (thả `R` trước khi tạo tài nguyên hay bỏ primitive).
-//! - `plan`, `targets` (WP-RT1, chưa có người gọi lúc chạy): kế hoạch khung kiểm trên CPU trước khi encode
-//!   (`FramePlan`, luật K1–K11) và sổ thuần CPU của pool target (`targets::book`).
+//! - `plan`, `targets` (WP-RT1): kế hoạch khung kiểm trên CPU trước khi encode (`FramePlan`, luật K1–K12) và
+//!   pool target (`TargetPool`: texture viewport, pipeline ghép) dựng trên sổ thuần CPU `targets::book`.
 //! - `lock`: khoá toàn cục tuần tự hoá vòng đời device (offscreen và test đơn vị tạo device).
 //! - `limits_probe` (chỉ test): ĐO-WEBGPU, nhu cầu storage buffer của gradient so với `Limits::default()`.
 //! - `damage_tests` (chỉ test): mô hình CPU tham chiếu của damage, đi cùng đường hình học với `draw`.
@@ -37,8 +37,6 @@ mod limits_probe;
 mod lock;
 mod paint;
 mod pipeline;
-// Người nhận: RT1-b (`draw.rs`, `context.rs` dựng và kiểm kế hoạch khung); RT1-a chỉ dùng trong test.
-#[cfg_attr(not(test), allow(dead_code))]
 mod plan;
 mod recovery;
 mod retained;
@@ -46,14 +44,11 @@ mod scope;
 mod shadow;
 mod surface;
 mod target;
-// Người nhận: RT1-b (`TargetPool` thay `ViewportPool`, `R` thành ô bền); RT1-a chỉ dùng trong test.
-#[cfg_attr(not(test), allow(dead_code))]
 mod targets;
 mod text_render;
 mod textures;
 mod timer;
 mod unpremultiply;
-mod viewport;
 
 pub(crate) use admit::Item as AdmitItem;
 #[cfg(test)]
@@ -62,7 +57,7 @@ pub(crate) use admit::log as admit_log;
 pub(crate) use admit::probe as admit_probe;
 pub(crate) use context::Gpu;
 #[cfg(test)]
-pub(crate) use draw::set_test_blit_tint;
+pub(crate) use draw::{PlanFault, set_test_blit_tint};
 pub(crate) use frame::{drawn_outcome, offscreen_result};
 #[cfg(test)]
 pub(crate) use frame::{
@@ -90,5 +85,21 @@ pub(crate) use retained::{
 pub(crate) use shadow::model as shadow_model;
 pub(crate) use surface::Renderer;
 pub(crate) use target::checked_target_size;
+
+/// Phần mã không test của tệp nguồn `source`: cắt ở module test cuối tệp (`#[cfg(test)]` ngay trước `mod tests
+/// {`). So theo dòng (đọc được cả tệp CRLF). Dùng cho test quét nguồn (S-1, QĐ-15).
+#[cfg(test)]
+pub(crate) fn non_test_lines(source: &str) -> Vec<&str> {
+    let lines: Vec<&str> = source.lines().collect();
+    let end = lines
+        .windows(2)
+        .position(|w| {
+            w[0].trim() == "#[cfg(test)]"
+                && w[1].trim_start().starts_with("mod tests")
+                && w[1].trim_end().ends_with('{')
+        })
+        .unwrap_or(lines.len());
+    lines[..end].to_vec()
+}
 #[cfg(test)]
 pub(crate) use textures::{Fault, FaultPoint, MAX_PENDING_UPLOAD_BYTES, arm_fault};
