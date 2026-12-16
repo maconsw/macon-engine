@@ -661,3 +661,674 @@ fn phase_discarded() {
 fn phase_retired() {
     check_row(PlanPhase::Retired, &[]);
 }
+
+// ------------------------------------------------------------------------- mô hình tham chiếu (4.4)
+
+/// Số kịch bản mỗi phần của mô hình (≥ 2.000, bài học GRAD/SHADOW).
+const SEEDS: u64 = 2_000;
+
+/// xorshift64* (seed cố định; không thêm dependency).
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15).max(1))
+    }
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n.max(1)
+    }
+    fn chance(&mut self, percent: u64) -> bool {
+        self.below(100) < percent
+    }
+    fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+        items[self.below(items.len() as u64) as usize]
+    }
+}
+
+/// Bộ kiểm tham chiếu, viết thẳng theo bảng K1–K11: mỗi pass, từng luật theo thứ tự K1, K11, K5, K3, K2, K4,
+/// K6, K7, K8, K9; nội dung của một target tìm bằng cách quét NGƯỢC các pass trước (O(n²)), không giữ trạng thái
+/// chạy như cài đặt. Khoảng sống và đỉnh tính bằng cách duyệt từng chỉ số pass.
+fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError> {
+    let passes = &plan.passes;
+    let decls = &plan.transients;
+    let n = decls.len();
+    let sources = |p: &PassDesc| -> Vec<TargetRef> {
+        let mut out = p.reads.clone();
+        if let PassWork::Copy { src, .. } = p.work {
+            out.push(src);
+        }
+        out
+    };
+    let refs = |p: &PassDesc| -> Vec<TargetRef> {
+        let mut out = vec![p.target];
+        out.extend(p.resolve_to);
+        out.extend(sources(p));
+        out
+    };
+    let desc = |r: TargetRef| -> Option<TargetDesc> {
+        match r {
+            TargetRef::Surface => Some(env.surface),
+            TargetRef::Transient(id) => decls.get(usize::from(id.0)).map(|d| d.desc),
+            TargetRef::Persistent(owner) => env.pool.persistent_desc(owner),
+        }
+    };
+    let live = |r: TargetRef| -> bool {
+        match r {
+            TargetRef::Surface => true,
+            TargetRef::Transient(id) => decls.get(usize::from(id.0)).is_some_and(|d| {
+                env.pool.lent(d.slot) == Some(d.desc) && env.pins.contains(d.slot)
+            }),
+            TargetRef::Persistent(owner) => env.pool.persistent_desc(owner).is_some(),
+        }
+    };
+    // Nội dung của `r` ngay trước pass `i`: pass gần nhất ghi `r` quyết định.
+    let content_before = |i: usize, r: TargetRef| -> bool {
+        for p in passes[..i].iter().rev() {
+            if p.resolve_to == Some(r) {
+                return true;
+            }
+            if p.target == r {
+                return match p.work {
+                    PassWork::Copy { .. } => true,
+                    PassWork::Draw(_) => p.store == Store::Store,
+                };
+            }
+        }
+        r == TargetRef::Persistent(TargetOwner::Scene) && env.scene_valid
+    };
+    for (i, p) in passes.iter().enumerate() {
+        let fail = |kind| {
+            Err(PlanError {
+                kind,
+                pass: Some(i),
+            })
+        };
+        let is_draw = matches!(p.work, PassWork::Draw(_));
+        let all = refs(p);
+        let src = sources(p);
+        if all
+            .iter()
+            .any(|r| matches!(r, TargetRef::Transient(id) if usize::from(id.0) >= n))
+        {
+            return fail(PlanErrorKind::UnknownTarget);
+        }
+        if all.iter().any(|&r| !live(r)) {
+            return fail(PlanErrorKind::DeadTarget);
+        }
+        if src.contains(&TargetRef::Surface) {
+            return fail(PlanErrorKind::SurfaceRead);
+        }
+        if src.contains(&p.target) || p.resolve_to.is_some_and(|r| src.contains(&r)) {
+            return fail(PlanErrorKind::ReadWriteSame);
+        }
+        if src.iter().any(|&r| !content_before(i, r)) {
+            return fail(PlanErrorKind::ReadBeforeWrite);
+        }
+        if is_draw && p.load == Load::Load && !content_before(i, p.target) {
+            return fail(PlanErrorKind::LoadWithoutContent);
+        }
+        let Some(t) = desc(p.target) else {
+            return fail(PlanErrorKind::DeadTarget);
+        };
+        if let Some(r) = p.resolve_to {
+            let good = is_draw
+                && match desc(r) {
+                    Some(d) => {
+                        t.samples > 1
+                            && d.samples == 1
+                            && d.size == t.size
+                            && d.format == t.format
+                            && d.usage.contains(ATT)
+                    }
+                    None => false,
+                };
+            if !good {
+                return fail(PlanErrorKind::ResolveMismatch);
+            }
+        }
+        if is_draw && (!t.usage.contains(ATT) || t.format != TargetFormat::Output || t.samples != 1)
+        {
+            return fail(PlanErrorKind::AttachmentMismatch);
+        }
+        if let PassWork::Copy { src, rect } = p.work {
+            let good = match desc(src) {
+                Some(s) => {
+                    let b = rect.pixel_box();
+                    let within = |size: (u32, u32)| {
+                        b.x0 >= 0
+                            && b.y0 >= 0
+                            && b.x0 < b.x1
+                            && b.y0 < b.y1
+                            && b.x1 <= i64::from(size.0)
+                            && b.y1 <= i64::from(size.1)
+                    };
+                    s.usage.contains(COPY_SRC)
+                        && t.usage.contains(COPY_DST)
+                        && s.format == t.format
+                        && s.samples == 1
+                        && t.samples == 1
+                        && within(s.size)
+                        && within(t.size)
+                }
+                None => false,
+            };
+            if !good {
+                return fail(PlanErrorKind::CopyMismatch);
+            }
+        }
+        if p.reads
+            .iter()
+            .any(|&r| desc(r).is_none_or(|d| !d.usage.contains(SAMPLED)))
+        {
+            return fail(PlanErrorKind::NotSampled);
+        }
+    }
+    let mut spans = Vec::new();
+    for id in 0..n {
+        let me = TargetRef::Transient(TargetId(id as u16));
+        let written = passes.iter().any(|p| {
+            p.resolve_to == Some(me)
+                || (p.target == me
+                    && (matches!(p.work, PassWork::Copy { .. }) || p.store == Store::Store))
+        });
+        let read = passes.iter().any(|p| sources(p).contains(&me));
+        if !written || !read {
+            return Err(PlanError {
+                kind: PlanErrorKind::UnusedTransient,
+                pass: None,
+            });
+        }
+        let used: Vec<usize> = (0..passes.len())
+            .filter(|&i| refs(&passes[i]).contains(&me))
+            .collect();
+        spans.push((used[0], used[used.len() - 1]));
+    }
+    let peak = (0..passes.len())
+        .map(|i| {
+            spans
+                .iter()
+                .zip(decls)
+                .filter(|((first, last), _)| *first <= i && i <= *last)
+                .map(|(_, d)| d.desc.bytes())
+                .sum::<u64>()
+        })
+        .max()
+        .unwrap_or(0);
+    Ok(Lifetimes {
+        spans,
+        peak_bytes: peak,
+    })
+}
+
+fn random_ref(rng: &mut Rng, n: usize) -> TargetRef {
+    match rng.below(4) {
+        0 => TargetRef::Surface,
+        1 => TargetRef::Persistent(TargetOwner::Scene),
+        // Có thể là id chưa khai (K1).
+        _ => TargetRef::Transient(TargetId(rng.below(n as u64 + 1) as u16)),
+    }
+}
+
+fn random_rect(rng: &mut Rng) -> PixelRect {
+    if rng.chance(60) {
+        return PixelRect::full(SURFACE);
+    }
+    let x0 = rng.below(70) as i64 - 4;
+    let y0 = rng.below(40) as i64 - 4;
+    PixelRect::new(x0, y0, x0 + rng.below(70) as i64, y0 + rng.below(40) as i64)
+}
+
+/// Kế hoạch tuỳ ý (4.4 (1)): 65 % dựng hợp lệ (30 % trong số đó bị phá một trường), còn lại ngẫu nhiên hoàn
+/// toàn; tổng cộng khoảng một nửa hợp lệ (số in ở dòng `MODEL plan arbitrary`).
+fn arbitrary_case(rng: &mut Rng) -> (Fx, FramePlan) {
+    let mut fx = Fx::new();
+    if rng.chance(70) {
+        let size = if rng.chance(85) { SURFACE } else { (32, 32) };
+        let usage = if rng.chance(85) {
+            ATT.union(SAMPLED).union(COPY_SRC)
+        } else {
+            ATT.union(SAMPLED)
+        };
+        fx.book
+            .ensure_persistent(TargetOwner::Scene, desc(size, 1, usage));
+        fx.scene_valid = rng.chance(50);
+    }
+    if rng.chance(25) {
+        fx.surface = desc(SURFACE, 1, ATT);
+    }
+    let constructive = rng.chance(65);
+    let n = rng.below(7) as usize;
+    let mut plan = FramePlan::new();
+    let sizes = [(8, 4), (5, 3), SURFACE];
+    for _ in 0..n {
+        let d = if constructive {
+            TargetDesc::viewport(rng.pick(&sizes))
+        } else {
+            let mut usage = TargetUsage::NONE;
+            for (flag, p) in [(ATT, 85), (SAMPLED, 70), (COPY_SRC, 30), (COPY_DST, 30)] {
+                if rng.chance(p) {
+                    usage = usage.union(flag);
+                }
+            }
+            desc(rng.pick(&sizes), rng.pick(&[1, 1, 1, 4]), usage)
+        };
+        let slot = match if constructive { 3 } else { rng.below(20) } {
+            0 => {
+                fx.book
+                    .acquire(d, TargetKind::Viewport, &mut FramePins::default())
+                    .slot
+            }
+            1 => PoolSlot(99),
+            2 => fx.lend(TargetDesc { samples: 2, ..d }),
+            _ => fx.lend(d),
+        };
+        plan.declare(d, TargetKind::Viewport, slot);
+    }
+    if constructive {
+        let mut unread: Vec<TargetRef> = Vec::new();
+        for id in 0..n {
+            let me = TargetRef::Transient(TargetId(id as u16));
+            let reads: Vec<TargetRef> = unread.iter().copied().filter(|_| rng.chance(30)).collect();
+            unread.retain(|r| !reads.contains(r));
+            plan.push(draw(me, Load::Clear(BG), reads));
+            unread.push(me);
+        }
+        let root = if fx.book.persistent(TargetOwner::Scene).is_some() && rng.chance(50) {
+            PlanPath::Full
+        } else {
+            PlanPath::Direct
+        };
+        plan.root(root, LayerIndex(0), BG, unread, SURFACE);
+        if rng.chance(30) {
+            let i = rng.below(plan.passes.len() as u64) as usize;
+            let pass = &mut plan.passes[i];
+            match rng.below(8) {
+                0 => pass.load = Load::Load,
+                1 => pass.store = Store::Discard,
+                2 => pass.resolve_to = Some(random_ref(rng, n)),
+                3 => pass.reads.push(random_ref(rng, n)),
+                4 => pass.target = random_ref(rng, n),
+                5 => {
+                    let j = rng.below(plan.passes.len() as u64) as usize;
+                    plan.passes.swap(i, j);
+                }
+                // Target tạm không lấy mẫu được (K9): ô mới khớp mô tả mới để K11 vẫn qua.
+                7 if n > 0 => {
+                    let id = rng.below(n as u64) as usize;
+                    let d = TargetDesc {
+                        usage: ATT.union(COPY_SRC),
+                        ..plan.transients[id].desc
+                    };
+                    let slot = fx.lend(d);
+                    plan.transients[id] = TransientDecl {
+                        desc: d,
+                        kind: TargetKind::Viewport,
+                        slot,
+                    };
+                }
+                _ => {
+                    plan.passes.remove(i);
+                }
+            }
+        }
+    } else {
+        for _ in 0..1 + rng.below(12) {
+            let work = if rng.chance(75) {
+                PassWork::Draw(LayerIndex(0))
+            } else {
+                PassWork::Copy {
+                    src: random_ref(rng, n),
+                    rect: random_rect(rng),
+                }
+            };
+            plan.push(PassDesc {
+                target: random_ref(rng, n),
+                load: if rng.chance(50) {
+                    Load::Clear(BG)
+                } else {
+                    Load::Load
+                },
+                store: if rng.chance(80) {
+                    Store::Store
+                } else {
+                    Store::Discard
+                },
+                resolve_to: rng.chance(15).then(|| random_ref(rng, n)),
+                region: PixelRect::full(SURFACE),
+                reads: (0..rng.below(4)).map(|_| random_ref(rng, n)).collect(),
+                work,
+                group: PassGroup::Scene,
+            });
+        }
+    }
+    (fx, plan)
+}
+
+const ALL_KINDS: [PlanErrorKind; 11] = [
+    PlanErrorKind::UnknownTarget,
+    PlanErrorKind::ReadBeforeWrite,
+    PlanErrorKind::ReadWriteSame,
+    PlanErrorKind::LoadWithoutContent,
+    PlanErrorKind::SurfaceRead,
+    PlanErrorKind::ResolveMismatch,
+    PlanErrorKind::AttachmentMismatch,
+    PlanErrorKind::CopyMismatch,
+    PlanErrorKind::NotSampled,
+    PlanErrorKind::UnusedTransient,
+    PlanErrorKind::DeadTarget,
+];
+
+#[test]
+fn arbitrary_plans_match_the_reference_checker() {
+    let mut valid = 0;
+    let mut kinds = [0u32; 11];
+    for seed in 0..SEEDS {
+        let mut rng = Rng::new(seed);
+        let (fx, plan) = arbitrary_case(&mut rng);
+        let got = fx.check(&plan);
+        let env = PlanEnv {
+            surface: fx.surface,
+            scene_valid: fx.scene_valid,
+            pool: &fx.book,
+            pins: &fx.pins,
+        };
+        assert_eq!(got, reference(&plan, &env), "seed {seed}: {plan:?}");
+        match got {
+            Ok(_) => valid += 1,
+            Err(e) => kinds[ALL_KINDS.iter().position(|k| *k == e.kind).unwrap_or(0)] += 1,
+        }
+    }
+    println!("MODEL plan arbitrary seeds={SEEDS} valid={valid} by_kind={kinds:?}");
+    // Khoảng một nửa hợp lệ, và mọi luật đều có ca bị vi phạm.
+    assert!(
+        (SEEDS / 5..=SEEDS * 4 / 5).contains(&valid),
+        "hợp lệ {valid}/{SEEDS}"
+    );
+    for (kind, count) in ALL_KINDS.iter().zip(kinds) {
+        assert!(count > 0, "không ca nào vi phạm {kind:?}");
+    }
+}
+
+/// Một khung từ cảnh (4.4 (2)): viewport cấp một tầng (lồng bị bỏ, cỡ 0 bị bỏ, như `draw.rs`), lớp chính theo
+/// đường. Trả fixture, kế hoạch, số viewport được vẽ và tổng byte của chúng.
+struct SceneCase {
+    fx: Fx,
+    plan: FramePlan,
+    path: PlanPath,
+    drawn: usize,
+    bytes: u64,
+    scene_present: bool,
+}
+
+fn scene_case(rng: &mut Rng) -> SceneCase {
+    let mut fx = Fx::new();
+    let path = match rng.below(4) {
+        0 => PlanPath::Direct,
+        1 => PlanPath::Full,
+        2 => PlanPath::Partial(PixelRect::new(
+            rng.below(8) as i64,
+            rng.below(8) as i64,
+            9 + rng.below(50) as i64,
+            9 + rng.below(20) as i64,
+        )),
+        _ => PlanPath::Cached,
+    };
+    let scene_present = path != PlanPath::Direct && rng.chance(90);
+    if scene_present {
+        fx.book
+            .ensure_persistent(TargetOwner::Scene, TargetDesc::scene(SURFACE));
+        fx.scene_valid = rng.chance(50);
+        fx.pins.pin_scene();
+    }
+    let mut plan = FramePlan::new();
+    let mut reads = Vec::new();
+    let (mut drawn, mut bytes) = (0, 0);
+    // C không dựng lớp nào nên không có viewport.
+    let count = if path == PlanPath::Cached {
+        0
+    } else {
+        rng.below(21)
+    };
+    for v in 0..count {
+        let size = if rng.chance(10) {
+            (0, 1 + rng.below(30) as u32)
+        } else {
+            (1 + rng.below(40) as u32, 1 + rng.below(40) as u32)
+        };
+        // Luật bỏ viewport (cỡ 0, lồng trong viewport) là của `draw.rs` (`viewport_placement`,
+        // `allow_viewports`), không của kế hoạch: bộ sinh này không gọi `viewport` cho chúng, như `draw.rs`. Vị
+        // trí (kể cả ngoài đích) không vào kế hoạch.
+        if size.0 == 0 || size.1 == 0 {
+            continue;
+        }
+        let desc = TargetDesc::viewport(size);
+        let slot = fx.lend(desc);
+        reads.push(plan.viewport(desc, slot, LayerIndex(v as u32 + 1), BG));
+        drawn += 1;
+        bytes += desc.bytes();
+    }
+    plan.root(path, LayerIndex(0), BG, reads, SURFACE);
+    SceneCase {
+        fx,
+        plan,
+        path,
+        drawn,
+        bytes,
+        scene_present,
+    }
+}
+
+impl SceneCase {
+    fn env(&self) -> PlanEnv<'_> {
+        PlanEnv {
+            surface: self.fx.surface,
+            scene_valid: self.fx.scene_valid,
+            pool: &self.fx.book,
+            pins: &self.fx.pins,
+        }
+    }
+}
+
+#[test]
+fn scene_plans_are_valid_exactly_when_their_inputs_are() {
+    for seed in 0..SEEDS {
+        let mut rng = Rng::new(seed ^ 0x5CE7E);
+        let case = scene_case(&mut rng);
+        let got = case.plan.validate(&case.env());
+        assert_eq!(got, reference(&case.plan, &case.env()), "seed {seed}");
+        let passes = case.plan.passes();
+        let draws = passes
+            .iter()
+            .filter(|p| matches!(p.work, PassWork::Draw(_)))
+            .count();
+        let root_draw = usize::from(case.path != PlanPath::Cached);
+        assert_eq!(draws, case.drawn + root_draw, "seed {seed}: số pass Draw");
+        // Pass con đứng trước pass cha: mọi pass `Viewport` trước pass `Scene` đầu tiên.
+        let first_scene = passes
+            .iter()
+            .position(|p| p.group == PassGroup::Scene)
+            .unwrap_or(passes.len());
+        assert!(
+            passes[first_scene..]
+                .iter()
+                .all(|p| p.group == PassGroup::Scene),
+            "seed {seed}: pass viewport sau pass cảnh"
+        );
+        assert_eq!(first_scene, case.drawn, "seed {seed}");
+        if case.path == PlanPath::Direct && case.drawn == 0 {
+            assert_eq!(passes.len(), 1, "seed {seed}");
+            assert_eq!(
+                (passes[0].target, passes[0].load),
+                (TargetRef::Surface, Load::Clear(BG)),
+                "seed {seed}"
+            );
+        }
+        let expected = match case.path {
+            _ if case.path != PlanPath::Direct && !case.scene_present => {
+                Some((PlanErrorKind::DeadTarget, case.drawn))
+            }
+            PlanPath::Partial(_) if !case.fx.scene_valid => {
+                Some((PlanErrorKind::LoadWithoutContent, case.drawn))
+            }
+            PlanPath::Cached if !case.fx.scene_valid => Some((PlanErrorKind::ReadBeforeWrite, 0)),
+            _ => None,
+        };
+        assert_eq!(
+            got.as_ref().err().map(|e| (e.kind, e.pass)),
+            expected.map(|(kind, pass)| (kind, Some(pass))),
+            "seed {seed}"
+        );
+        if let Ok(lifetimes) = got {
+            assert_eq!(lifetimes.peak_bytes(), case.bytes, "seed {seed}: đỉnh");
+            for v in 0..case.drawn {
+                assert_eq!(
+                    lifetimes.span(TargetId(v as u16)),
+                    Some((v, case.drawn)),
+                    "seed {seed}: khoảng sống viewport {v}"
+                );
+            }
+        }
+    }
+}
+
+/// Mười phép phá của 4.4 (3).
+const BREAKS: [&str; 10] = [
+    "đảo thứ tự con/cha",
+    "Clear thành Load",
+    "đọc chính mình",
+    "xoá pass ghi",
+    "Discard trước Load",
+    "khai thừa",
+    "Surface thành nguồn",
+    "resolve_to với 1 mẫu",
+    "ô chết",
+    "Copy thiếu usage",
+];
+
+/// Áp phép phá `which` lên ca hợp lệ; trả lỗi mong đợi, hoặc `None` nếu phép không áp được cho ca này.
+fn apply_break(case: &mut SceneCase, which: usize) -> Option<(PlanErrorKind, Option<usize>)> {
+    let root = case.drawn; // chỉ số pass `Draw` của lớp chính (không có ở C)
+    let has_root_draw = case.path != PlanPath::Cached;
+    let plan = &mut case.plan;
+    match which {
+        0 if case.drawn > 0 && has_root_draw => {
+            let pass = plan.passes.remove(root);
+            plan.passes.insert(0, pass);
+            Some((PlanErrorKind::ReadBeforeWrite, Some(0)))
+        }
+        1 if case.drawn > 0 => {
+            let k = case.drawn - 1;
+            plan.passes[k].load = Load::Load;
+            Some((PlanErrorKind::LoadWithoutContent, Some(k)))
+        }
+        1 if case.path == PlanPath::Direct => {
+            plan.passes[0].load = Load::Load;
+            Some((PlanErrorKind::LoadWithoutContent, Some(0)))
+        }
+        2 if case.drawn > 0 => {
+            let target = plan.passes[0].target;
+            plan.passes[0].reads.push(target);
+            Some((PlanErrorKind::ReadWriteSame, Some(0)))
+        }
+        3 if case.drawn > 0 => {
+            plan.passes.remove(0);
+            Some((PlanErrorKind::ReadBeforeWrite, Some(root - 1)))
+        }
+        4 if case.drawn > 0 => {
+            let mut again = plan.passes[0].clone();
+            plan.passes[0].store = Store::Discard;
+            again.load = Load::Load;
+            plan.passes.insert(1, again);
+            Some((PlanErrorKind::LoadWithoutContent, Some(1)))
+        }
+        5 => {
+            let slot = case.fx.lend(VP);
+            plan.declare(VP, TargetKind::Viewport, slot);
+            Some((PlanErrorKind::UnusedTransient, None))
+        }
+        6 if has_root_draw => {
+            plan.passes[root].reads.push(TargetRef::Surface);
+            Some((PlanErrorKind::SurfaceRead, Some(root)))
+        }
+        6 => {
+            plan.passes[0].work = PassWork::Copy {
+                src: TargetRef::Surface,
+                rect: PixelRect::full(SURFACE),
+            };
+            Some((PlanErrorKind::SurfaceRead, Some(0)))
+        }
+        7 => {
+            plan.passes[0].resolve_to = Some(TargetRef::Surface);
+            Some((PlanErrorKind::ResolveMismatch, Some(0)))
+        }
+        8 if case.drawn > 0 => {
+            let dead = plan.transients[0].slot;
+            let mut pins = FramePins::default();
+            for decl in &plan.transients {
+                if decl.slot != dead {
+                    pins.insert(decl.slot);
+                }
+            }
+            if case.fx.pins.scene() {
+                pins.pin_scene();
+            }
+            case.fx.pins = pins;
+            Some((PlanErrorKind::DeadTarget, Some(0)))
+        }
+        8 if case.path != PlanPath::Direct => {
+            case.fx
+                .book
+                .drop_persistent(TargetOwner::Scene, &FramePins::EMPTY);
+            Some((PlanErrorKind::DeadTarget, Some(0)))
+        }
+        9 if case.path != PlanPath::Direct => {
+            case.fx
+                .book
+                .ensure_persistent(TargetOwner::Scene, desc(SURFACE, 1, ATT.union(SAMPLED)));
+            Some((PlanErrorKind::CopyMismatch, Some(plan.passes.len() - 1)))
+        }
+        _ => None,
+    }
+}
+
+#[test]
+fn broken_scene_plans_are_rejected_with_the_right_rule() {
+    let mut applied = [0u32; 10];
+    for seed in 0..SEEDS {
+        let mut rng = Rng::new(seed ^ 0xB4EA4);
+        let mut case = scene_case(&mut rng);
+        if case.plan.validate(&case.env()).is_err() {
+            continue;
+        }
+        let first = rng.below(10) as usize;
+        let Some((which, expected)) = (0..10)
+            .map(|k| (first + k) % 10)
+            .find_map(|which| apply_break(&mut case, which).map(|e| (which, e)))
+        else {
+            continue;
+        };
+        applied[which] += 1;
+        let got = case.plan.validate(&case.env()).err();
+        assert_eq!(
+            got.map(|e| (e.kind, e.pass)),
+            Some(expected),
+            "seed {seed}: phép phá «{}»",
+            BREAKS[which]
+        );
+        assert_eq!(
+            case.plan.validate(&case.env()),
+            reference(&case.plan, &case.env()),
+            "seed {seed}"
+        );
+    }
+    println!("MODEL plan breaks seeds={SEEDS} applied={applied:?}");
+    for (name, count) in BREAKS.iter().zip(applied) {
+        assert!(count >= 20, "phép phá «{name}» chỉ áp {count} lần");
+    }
+}
