@@ -314,13 +314,55 @@ Tái hiện bằng wgpu thuần (2.4) nên không phải lỗi engine; theo hi�
 mẫu (chưa tra điều khoản đặc tả). Chưa biết WARP, RTX và lavapipe của CI (`docs/research/offscreen-golden.md` ghi LLVM
 22.1.2) có bị không.
 
-- **b0 trả lời trước khi viết gì khác:** test dò scissor chạy ở CI Linux và Windows/WARP.
+- **b0 trả lời trước khi viết gì khác:** phép dò scissor chạy ở CI Linux và Windows/WARP.
+- Phép dò viết bằng wgpu thuần, không gọi mã engine, ở một tệp `tests/common/scissor_probe.rs`; b0 nạp nó vào `src/`
+  bằng `#[path]` (repo đã có mẫu), `tests/clip.rs` dùng qua `common`. Kết quả có ba giá trị: `Sạch`, `LọtĐãBiết` (chỉ
+  một hàng trên, một cột trái), `Khác`.
 - Adapter sạch: mọi test clip chạy ở cả `Off` và `X4`, đòi đúng.
-- Adapter lọt: test clip 4x dùng `common::skip_capability` (in `SKIPPED-CAPABILITY`), **và** một test riêng xác nhận
-  phần sai chỉ nằm ở hàng trên/cột trái. Không nới dung sai chung.
+- Adapter lọt: test clip 4x được bỏ qua theo quy tắc dưới đây. Không nới dung sai chung.
 - **Điểm dừng:** WARP hoặc RTX cũng lọt ⇒ dừng sau b0, báo PM. Hai đường tránh đã cân nhắc, không khuyến nghị khi chưa
   cần: cắt trong shader (đổi shader, thêm dữ liệu mỗi instance) và cắt quad trên CPU (đổi tham số SDF).
 - Ứng dụng chạy trên llvmpipe (máy ảo, CI) bật `X4` sẽ thấy viền clip lem 1 pixel: ghi `SDK.md`.
+
+**Trạng thái bỏ qua: đếm theo loại, không theo chuỗi con.** Giữ đúng cách của CI (`ci.yml:143-144`) và
+`tests/common/mod.rs`:
+
+| Dòng in ra | Nghĩa | Cổng merge |
+|---|---|---|
+| `SKIPPED:` (có dấu hai chấm ngay sau) | thiếu adapter hoặc font | **phải là 0** |
+| `SKIPPED-CAPABILITY: msaa-scissor-leak ...` | adapter lọt scissor ở 4 mẫu, có tên | được phép, chỉ với các test clip 4x và chỉ khi đủ bằng chứng dưới đây |
+| `SKIPPED-CAPABILITY:` khác, đã có trên `main` (vd. không có `TIMESTAMP_QUERY`) | như hôm nay | được phép, số dòng không tăng so với `main` |
+
+Bằng chứng phải đi kèm mỗi lần bỏ qua `msaa-scissor-leak`. Điều 1, 2, 4 do chính test kiểm (thiếu thì test **đỏ**, không
+bỏ qua); điều 3 do người chạy cổng kiểm trong log, thiếu thì lượt đó không tính là qua:
+
+1. Phép dò chạy trong chính lượt đó, trên adapter cùng tên với bộ vẽ, và trả `LọtĐãBiết`. Không quyết theo tên adapter.
+   `Sạch` ⇒ test phải chạy thật; `Khác` ⇒ đỏ.
+2. Dòng in ghi tên test, tên adapter và kết quả dò (số pixel lọt ở hàng trên, cột trái). Mỗi test in đúng một dòng, vì
+   CI trừ số dòng này khỏi số test qua.
+3. Test đi kèm `x4_scissor_leak_is_only_the_top_row_and_left_column` chạy và **qua** trong cùng lượt: vẽ đúng các cảnh
+   bị bỏ qua ở `X4`, so với `Off`, đòi mọi pixel lệch > 1/255 nằm ở hàng/cột kề trên-trái của ô clip.
+4. Mỗi test chạy phần `Off` và đòi đúng **trước** khi xét bỏ qua phần `X4`.
+
+Báo cáo của b6 ghi số dòng `msaa-scissor-leak` kèm danh sách tên test cho từng adapter. Số dự kiến: ≤ 8 ở adapter lọt
+(2.4: 7/8 test đỏ), 0 ở adapter sạch. Clip 4x coi là đã kiểm chỉ khi có ít nhất một adapter `Sạch` chạy thật (Q-M6).
+
+**Ca cố ý đỏ: tách khỏi cổng merge.** b0 có hai test trên cùng phép dò:
+
+- `scissor_probe_is_clean_or_the_known_leak`: chạy mặc định, thuộc cổng. Xanh với `Sạch` và `LọtĐãBiết`, đỏ với `Khác`.
+  In một dòng `MEASURED msaa-scissor ...` (tên adapter, kết quả) thẳng vào `std::io::stderr()`: `cargo test` chỉ giữ lại
+  đầu ra của `eprintln!`, nên dòng này hiện cả ở job Windows (chạy không có `--nocapture`).
+- `scissor_is_exact_at_four_samples`: đòi `Sạch`, mang `#[ignore = "cố ý đỏ khi scissor lọt"]`. `cargo test` mặc định và
+  mọi job CI **không** chạy nó. Chạy riêng, đúng một test, trong một lượt `remote-check.sh` riêng:
+
+  ```sh
+  MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- --ignored --exact \
+    gpu::msaa_probe_tests::scissor_is_exact_at_four_samples --nocapture
+  ```
+
+  Kết quả mong đợi ở home1: `REMOTE_EXIT` khác 0, log có `1 failed` và panic ở đúng dòng `assert` của scissor. Lỗi biên
+  dịch, thiếu adapter hay `0 passed; 0 failed` (gõ sai tên) **không** tính là bằng chứng. Ghi log vào mục 10. Lượt này
+  chứng minh phép kiểm biết đỏ; nó không phải cổng, và mã thoát của nó không gộp với lượt cổng.
 
 ## 4. Bất biến
 
@@ -344,14 +386,16 @@ với target 4 mẫu, K13, loại `MsaaAttachment` và thứ tự cắt; thêm m
 ## 5. Các bước (PR nhỏ, tuần tự trên làn L-DRAW)
 
 Độ lớn là ước lượng dòng mã gồm test: S < 300, M 300–700, L > 700. Cổng chung mỗi bước: lệnh CI ở CLAUDE.md mục 2 chạy
-trên home1 qua `remote-check.sh`, `generate_codemap --check`, 0 dòng `SKIPPED`; cộng cột "Cổng riêng".
+trên home1 qua `remote-check.sh`, `generate_codemap --check`, 0 dòng `SKIPPED:`, và `SKIPPED-CAPABILITY:` chỉ theo 3.9;
+cộng cột "Cổng riêng". Bước GPU của cổng chạy với `MACON_REQUIRE_GPU=1` và `--nocapture` để đếm được các dòng này, không
+bao giờ dùng `--ignored`.
 
 Ảnh A/B, golden và `tests/clip.rs` là test tích hợp, chỉ thấy API công khai. Vì vậy b3–b5 dùng test trong `src/` với bộ
 đặt nội bộ, còn các bộ tích hợp chạy ở `X4` từ b6, khi cấu hình đã công khai.
 
 | Bước | Nội dung và tệp | Test đỏ trước | Cổng riêng | Cỡ |
 |---|---|---|---|---|
-| **b0** | Dò adapter, không đổi sản phẩm. Mới `gpu/msaa_probe_tests.rs`: khả năng định dạng, vị trí 4 mẫu, resolve sRGB (137/187/225 ± 1), scissor 4 mẫu | Không có mã để đỏ (test đặc tả adapter). Chứng minh test biết đỏ: khẳng định "scissor đúng" phải đỏ trên home1 | Kết quả CI Linux **và** WARP ghi vào mục 10. Điểm dừng 3.9 | S |
+| **b0** | Dò adapter, không đổi sản phẩm. Mới `gpu/msaa_probe_tests.rs`, `tests/common/scissor_probe.rs`: khả năng định dạng, vị trí 4 mẫu, resolve sRGB (137/187/225 ± 1), scissor 4 mẫu | Không có mã để đỏ (test đặc tả adapter). Chứng minh phép kiểm biết đỏ: lượt chạy riêng `scissor_is_exact_at_four_samples` (`#[ignore]`) phải đỏ trên home1, ngoài cổng (3.9) | Kết quả CI Linux **và** WARP ghi vào mục 10. Điểm dừng 3.9 | S |
 | **b1** | Byte theo định dạng thật (7.1: `book.rs`, `targets.rs`, `context.rs`, `draw.rs`, `retained/policy.rs`, `surface.rs`). Luật kế hoạch và sổ, CPU thuần: `gpu/plan.rs`, `gpu/targets/book.rs`, test của chúng; `TargetKind::MsaaAttachment`, `TargetDesc::msaa`, cờ `TRANSIENT`, K7/K10/K13, thứ tự cắt | `validate_accepts_a_resolved_multisampled_pass` (nay `AttachmentMismatch`), `validate_rejects_load_store_or_read_of_multisampled`, `idle_msaa_is_trimmed_before_viewports`; `output_bytes_follow_the_target_format` (CPU), `wide_format_viewport_respects_the_hard_budget` (GPU, `Off`) | A/B `Off` 82/82 và byte giữ không đổi ở 4 B/px; mô hình ngẫu nhiên RT1-a mở rộng qua; `validate_checks_resolve_targets` đổi đúng một khẳng định (`:357`, nay đòi K7 từ chối), có lý do | M |
 | **b2** | Tham số `samples` và `PerSamples`: `gpu/pipeline.rs`, `context.rs`, `paint.rs`, `shadow.rs`, `text_render.rs`, `targets.rs`, `draw.rs`. Chưa ai gọi với 4 | `per_samples_creates_each_variant_once`, `off_creates_only_single_sample_pipelines` (bộ đếm test) | **A/B 82/82 giống từng byte với `main`**; số pass, submit không đổi | M |
 | **b3** | Vẽ 4x offscreen đường D, bật bằng bộ đặt nội bộ `cfg(test)`: `draw.rs` (`encode_pass` nhận view resolve), `targets.rs`. Khung có viewport hoặc `R` vẫn 1 mẫu cả khung tới b5 | `x4_draws_into_one_attachment_and_matches_off` (đỏ ở số attachment), `x4_keeps_passes_and_submits` | Giải thích 8 pixel lệch 2/255 và các lệch 1/255 ở 2.4 | M |
@@ -464,9 +508,9 @@ rảnh. Khung 1 ở ngân sách rộng để cả hai có `R`; thả attachment 
 
 | Adapter | Chạy ở | Trong WP |
 |---|---|---|
-| llvmpipe LLVM 15.0.7 | home1 | mọi gate, ngẫu nhiên, đột biến; clip 4x theo nhánh "adapter lọt" |
+| llvmpipe LLVM 15.0.7 | home1 | mọi gate, ngẫu nhiên, đột biến; clip 4x theo nhánh "adapter lọt" (`msaa-scissor-leak`, 3.9) |
 | lavapipe của CI | job `gpu-linux` | b0 cho biết nhánh nào |
-| WARP | job `check` Windows | b0; bằng chứng clip 4x đầu tiên nếu sạch. Lệch SDF do snap đỉnh D3D có từ trước, không gán cho MSAA |
+| WARP | job `check` Windows | b0 (dòng `MEASURED` trong log của job); bằng chứng clip 4x đầu tiên nếu sạch. Lệch SDF do snap đỉnh D3D có từ trước, không gán cho MSAA |
 | RTX 5060 | tay | nợ #116 |
 | Web | chỉ biên dịch | nợ như toàn repo |
 
