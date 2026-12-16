@@ -84,7 +84,10 @@ impl Fx {
     /// Cấp ô và khai target tạm cho `desc`.
     fn declare(&mut self, plan: &mut FramePlan, desc: TargetDesc) -> TargetRef {
         let slot = self.lend(desc);
-        TargetRef::Transient(plan.declare(desc, TargetKind::Viewport, slot))
+        TargetRef::Transient(
+            plan.declare(desc, TargetKind::Viewport, slot)
+                .expect("khai target tạm"),
+        )
     }
 
     fn check(&self, plan: &FramePlan) -> Result<Lifetimes, PlanError> {
@@ -159,8 +162,12 @@ fn viewport_passes_precede_the_root_and_live_until_it() {
     let mut plan = FramePlan::new();
     let a = fx.lend(VP);
     let b = fx.lend(VP2);
-    let ta = plan.viewport(VP, a, LayerIndex(1), BG);
-    let tb = plan.viewport(VP2, b, LayerIndex(2), BG);
+    let ta = plan
+        .viewport(VP, a, LayerIndex(1), BG)
+        .expect("khai viewport");
+    let tb = plan
+        .viewport(VP2, b, LayerIndex(2), BG)
+        .expect("khai viewport");
     plan.root(PlanPath::Direct, LayerIndex(0), BG, vec![ta, tb], SURFACE);
     let groups: Vec<_> = plan.passes().iter().map(|p| p.group).collect();
     assert_eq!(
@@ -472,7 +479,8 @@ fn validate_rejects_unused_transients() {
     let mut fx = Fx::new();
     let mut plan = FramePlan::new();
     let slot = fx.lend(VP);
-    plan.viewport(VP, slot, LayerIndex(1), BG);
+    plan.viewport(VP, slot, LayerIndex(1), BG)
+        .expect("khai viewport");
     plan.root(PlanPath::Direct, LayerIndex(0), BG, Vec::new(), SURFACE);
     assert_eq!(fx.check(&plan), unused);
     // Chỉ ghi bằng `Discard` rồi không đọc: chưa từng có nội dung.
@@ -496,20 +504,26 @@ fn validate_rejects_dead_targets() {
         .expect("cấp ô")
         .slot;
     let mut plan = FramePlan::new();
-    let t = plan.viewport(VP, slot, LayerIndex(1), BG);
+    let t = plan
+        .viewport(VP, slot, LayerIndex(1), BG)
+        .expect("khai viewport");
     plan.root(PlanPath::Direct, LayerIndex(0), BG, vec![t], SURFACE);
     assert_eq!(fx.check(&plan), err(PlanErrorKind::DeadTarget, 0));
     // Khai sai mô tả so với ô.
     let mut fx = Fx::new();
     let slot = fx.lend(VP);
     let mut plan = FramePlan::new();
-    let t = plan.viewport(VP2, slot, LayerIndex(1), BG);
+    let t = plan
+        .viewport(VP2, slot, LayerIndex(1), BG)
+        .expect("khai viewport");
     plan.root(PlanPath::Direct, LayerIndex(0), BG, vec![t], SURFACE);
     assert_eq!(fx.check(&plan), err(PlanErrorKind::DeadTarget, 0));
     // Ô không tồn tại.
     let fx = Fx::new();
     let mut plan = FramePlan::new();
-    let t = plan.viewport(VP, PoolSlot(7), LayerIndex(1), BG);
+    let t = plan
+        .viewport(VP, PoolSlot(7), LayerIndex(1), BG)
+        .expect("khai viewport");
     plan.root(PlanPath::Direct, LayerIndex(0), BG, vec![t], SURFACE);
     assert_eq!(fx.check(&plan), err(PlanErrorKind::DeadTarget, 0));
     // Ô bền: `R` không có trong sổ.
@@ -517,6 +531,77 @@ fn validate_rejects_dead_targets() {
     let mut plan = FramePlan::new();
     plan.root(PlanPath::Full, LayerIndex(0), BG, Vec::new(), SURFACE);
     assert_eq!(fx.check(&plan), err(PlanErrorKind::DeadTarget, 0));
+}
+
+/// Ca Codex r1: cùng một ô `InUse` đã pin khai thành A và B; `Draw(A)`, `Draw(B, reads=[A])`,
+/// `Draw(Surface, reads=[B])`. `declare` từ chối B (K12); nếu khai báo trùng vẫn lọt vào kế hoạch (dựng thẳng
+/// mảng, như cài đặt sai), K3 so theo ô vật lý nên pass 1 vẫn bị từ chối.
+#[test]
+fn two_ids_on_one_slot_are_rejected() {
+    let mut fx = Fx::new();
+    let slot = fx.lend(VP);
+    let mut plan = FramePlan::new();
+    let a = TargetRef::Transient(
+        plan.declare(VP, TargetKind::Viewport, slot)
+            .expect("khai A"),
+    );
+    assert_eq!(
+        plan.declare(VP, TargetKind::Viewport, slot),
+        Err(DeclareError::SlotShared)
+    );
+    assert_eq!(
+        plan.viewport(VP, slot, LayerIndex(1), BG),
+        Err(DeclareError::SlotShared)
+    );
+    assert_eq!(plan.transients().len(), 1, "lỗi khai không đổi kế hoạch");
+    assert!(plan.passes().is_empty(), "lỗi khai không đổi kế hoạch");
+    // Phòng thủ lớp hai: khai báo trùng dựng thẳng.
+    plan.transients.push(TransientDecl {
+        desc: VP,
+        kind: TargetKind::Viewport,
+        slot,
+    });
+    let b = TargetRef::Transient(TargetId(1));
+    plan.push(draw(a, Load::Clear(BG), Vec::new()));
+    plan.push(draw(b, Load::Clear(BG), vec![a]));
+    plan.push(draw(TargetRef::Surface, Load::Clear(BG), vec![b]));
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::ReadWriteSame, 1));
+    // Ô khác thì khai được, và kế hoạch ba pass (đọc ô kia) hợp lệ.
+    let mut plan = FramePlan::new();
+    let a = fx.declare(&mut plan, VP);
+    let b = fx.declare(&mut plan, VP);
+    plan.push(draw(a, Load::Clear(BG), Vec::new()));
+    plan.push(draw(b, Load::Clear(BG), vec![a]));
+    plan.push(draw(TargetRef::Surface, Load::Clear(BG), vec![b]));
+    assert!(fx.check(&plan).is_ok());
+}
+
+/// `TargetId` là `u16`: khai báo thứ 65.536 nhận id cuối, khai báo thứ 65.537 bị từ chối, kế hoạch không đổi.
+#[test]
+fn declare_stops_at_the_last_target_id() {
+    let mut plan = FramePlan::new();
+    for i in 0..65_535 {
+        plan.transients.push(TransientDecl {
+            desc: VP,
+            kind: TargetKind::Viewport,
+            slot: PoolSlot(i),
+        });
+    }
+    assert_eq!(
+        plan.declare(VP, TargetKind::Viewport, PoolSlot(65_535)),
+        Ok(TargetId(65_535))
+    );
+    assert_eq!(plan.transients().len(), MAX_TRANSIENTS);
+    assert_eq!(
+        plan.declare(VP, TargetKind::Viewport, PoolSlot(65_536)),
+        Err(DeclareError::TooMany)
+    );
+    assert_eq!(
+        plan.viewport(VP, PoolSlot(65_537), LayerIndex(1), BG),
+        Err(DeclareError::TooMany)
+    );
+    assert_eq!(plan.transients().len(), MAX_TRANSIENTS);
+    assert!(plan.passes().is_empty());
 }
 
 #[test]
@@ -569,7 +654,9 @@ fn partial_and_cached_plans_need_a_valid_scene() {
     let mut fx = Fx::new().with_scene(false);
     let mut plan = FramePlan::new();
     let slot = fx.lend(VP);
-    let t = plan.viewport(VP, slot, LayerIndex(1), BG);
+    let t = plan
+        .viewport(VP, slot, LayerIndex(1), BG)
+        .expect("khai viewport");
     plan.root(PlanPath::Full, LayerIndex(0), BG, vec![t], SURFACE);
     assert_eq!(plan.passes()[1].target, scene);
     assert_eq!(plan.passes()[1].load, Load::Clear(BG));
@@ -705,7 +792,8 @@ impl Rng {
 
 /// Bộ kiểm tham chiếu, viết thẳng theo bảng K1–K11: mỗi pass, từng luật theo thứ tự K1, K11, K5, K3, K2, K4,
 /// K6, K7, K8, K9; nội dung của một target tìm bằng cách quét NGƯỢC các pass trước (O(n²)), không giữ trạng thái
-/// chạy như cài đặt. Khoảng sống và đỉnh tính bằng cách duyệt từng chỉ số pass.
+/// chạy như cài đặt. K3 so ô vật lý (ô của khai báo, chủ bền, đích). Khoảng sống và đỉnh tính bằng cách duyệt
+/// từng chỉ số pass.
 fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError> {
     let passes = &plan.passes;
     let decls = &plan.transients;
@@ -754,6 +842,14 @@ fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError
         }
         r == TargetRef::Persistent(TargetOwner::Scene) && env.scene_valid
     };
+    // Ô vật lý của `r` (K3): hai id cùng ô là một.
+    let phys = |r: TargetRef| -> (u8, u32) {
+        match r {
+            TargetRef::Surface => (0, 0),
+            TargetRef::Transient(id) => (1, decls[usize::from(id.0)].slot.0),
+            TargetRef::Persistent(TargetOwner::Scene) => (2, 0),
+        }
+    };
     for (i, p) in passes.iter().enumerate() {
         let fail = |kind| {
             Err(PlanError {
@@ -776,7 +872,11 @@ fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError
         if src.contains(&TargetRef::Surface) {
             return fail(PlanErrorKind::SurfaceRead);
         }
-        if src.contains(&p.target) || p.resolve_to.is_some_and(|r| src.contains(&r)) {
+        let writes: Vec<_> = std::iter::once(p.target)
+            .chain(p.resolve_to)
+            .map(phys)
+            .collect();
+        if src.iter().any(|&r| writes.contains(&phys(r))) {
             return fail(PlanErrorKind::ReadWriteSame);
         }
         if src.iter().any(|&r| !content_before(i, r)) {
@@ -897,7 +997,9 @@ fn random_rect(rng: &mut Rng) -> PixelRect {
 }
 
 /// Kế hoạch tuỳ ý (4.4 (1)): 65 % dựng hợp lệ (30 % trong số đó bị phá một trường), còn lại ngẫu nhiên hoàn
-/// toàn; tổng cộng khoảng một nửa hợp lệ (số in ở dòng `MODEL plan arbitrary`).
+/// toàn; tổng cộng khoảng một nửa hợp lệ (số in ở dòng `MODEL plan arbitrary`). Mỗi khai báo sau khai báo đầu có
+/// 10 % khai lại ô của một khai báo trước (`declare` phải từ chối; khai báo trùng vẫn được dựng thẳng vào kế
+/// hoạch để kiểm K3 theo ô vật lý).
 fn arbitrary_case(rng: &mut Rng) -> (Fx, FramePlan) {
     let mut fx = Fx::new();
     if rng.chance(70) {
@@ -917,7 +1019,7 @@ fn arbitrary_case(rng: &mut Rng) -> (Fx, FramePlan) {
     let n = rng.below(7) as usize;
     let mut plan = FramePlan::new();
     let sizes = [(8, 4), (5, 3), SURFACE];
-    for _ in 0..n {
+    for k in 0..n {
         let d = if constructive {
             TargetDesc::viewport(rng.pick(&sizes))
         } else {
@@ -940,7 +1042,29 @@ fn arbitrary_case(rng: &mut Rng) -> (Fx, FramePlan) {
             2 => fx.lend(TargetDesc { samples: 2, ..d }),
             _ => fx.lend(d),
         };
-        plan.declare(d, TargetKind::Viewport, slot);
+        // Hai id một ô (K12): khai lại ô và mô tả của một khai báo trước.
+        let (d, slot) = if k > 0 && rng.chance(10) {
+            let prev = plan.transients[rng.below(k as u64) as usize];
+            (prev.desc, prev.slot)
+        } else {
+            (d, slot)
+        };
+        // Mô hình của `declare`: ô đã khai thì từ chối, không thì id kế tiếp.
+        let want = if plan.transients.iter().any(|t| t.slot == slot) {
+            Err(DeclareError::SlotShared)
+        } else {
+            Ok(TargetId(k as u16))
+        };
+        let got = plan.declare(d, TargetKind::Viewport, slot);
+        assert_eq!(got, want, "declare {k}");
+        if got.is_err() {
+            // Khai báo trùng vẫn vào kế hoạch (dựng thẳng mảng): `validate` chặn bằng K3 theo ô vật lý.
+            plan.transients.push(TransientDecl {
+                desc: d,
+                kind: TargetKind::Viewport,
+                slot,
+            });
+        }
     }
     if constructive {
         let mut unread: Vec<TargetRef> = Vec::new();
@@ -1040,9 +1164,12 @@ const ALL_KINDS: [PlanErrorKind; 11] = [
 fn arbitrary_plans_match_the_reference_checker() {
     let mut valid = 0;
     let mut kinds = [0u32; 11];
+    let mut shared = 0u32;
     for seed in 0..SEEDS {
         let mut rng = Rng::new(seed);
         let (fx, plan) = arbitrary_case(&mut rng);
+        let slots: Vec<PoolSlot> = plan.transients.iter().map(|t| t.slot).collect();
+        shared += u32::from((1..slots.len()).any(|i| slots[..i].contains(&slots[i])));
         let got = fx.check(&plan);
         let env = PlanEnv {
             surface: fx.surface,
@@ -1056,7 +1183,10 @@ fn arbitrary_plans_match_the_reference_checker() {
             Err(e) => kinds[ALL_KINDS.iter().position(|k| *k == e.kind).unwrap_or(0)] += 1,
         }
     }
-    println!("MODEL plan arbitrary seeds={SEEDS} valid={valid} by_kind={kinds:?}");
+    println!(
+        "MODEL plan arbitrary seeds={SEEDS} valid={valid} by_kind={kinds:?} shared_slot={shared}"
+    );
+    assert!(shared > 0, "thiếu ca hai id một ô");
     // Khoảng một nửa hợp lệ, và mọi luật đều có ca bị vi phạm.
     assert!(
         (SEEDS / 5..=SEEDS * 4 / 5).contains(&valid),
@@ -1120,7 +1250,10 @@ fn scene_case(rng: &mut Rng) -> SceneCase {
         }
         let desc = TargetDesc::viewport(size);
         let slot = fx.lend(desc);
-        reads.push(plan.viewport(desc, slot, LayerIndex(v as u32 + 1), BG));
+        reads.push(
+            plan.viewport(desc, slot, LayerIndex(v as u32 + 1), BG)
+                .expect("khai viewport"),
+        );
         drawn += 1;
         bytes += desc.bytes();
     }
@@ -1208,8 +1341,9 @@ fn scene_plans_are_valid_exactly_when_their_inputs_are() {
     }
 }
 
-/// Mười phép phá của 4.4 (3).
-const BREAKS: [&str; 10] = [
+/// Mười phép phá của 4.4 (3), và phép 11 (review r1): khai lại ô của viewport đầu (`declare` từ chối, K12), dựng
+/// thẳng khai báo trùng và thêm pass ghi nó, đọc viewport đầu (K3 theo ô vật lý).
+const BREAKS: [&str; 11] = [
     "đảo thứ tự con/cha",
     "Clear thành Load",
     "đọc chính mình",
@@ -1220,6 +1354,7 @@ const BREAKS: [&str; 10] = [
     "resolve_to với 1 mẫu",
     "ô chết",
     "Copy thiếu usage",
+    "hai id một ô",
 ];
 
 /// Áp phép phá `which` lên ca hợp lệ; trả lỗi mong đợi, hoặc `None` nếu phép không áp được cho ca này.
@@ -1260,7 +1395,8 @@ fn apply_break(case: &mut SceneCase, which: usize) -> Option<(PlanErrorKind, Opt
         }
         5 => {
             let slot = case.fx.lend(VP);
-            plan.declare(VP, TargetKind::Viewport, slot);
+            let id = plan.declare(VP, TargetKind::Viewport, slot);
+            assert_eq!(id, Ok(TargetId(case.drawn as u16)), "khai thừa");
             Some((PlanErrorKind::UnusedTransient, None))
         }
         6 if has_root_draw => {
@@ -1303,22 +1439,37 @@ fn apply_break(case: &mut SceneCase, which: usize) -> Option<(PlanErrorKind, Opt
             case.fx.put_scene(desc(SURFACE, 1, ATT.union(SAMPLED)));
             Some((PlanErrorKind::CopyMismatch, Some(plan.passes.len() - 1)))
         }
+        10 if case.drawn > 0 => {
+            let first = plan.transients[0];
+            assert_eq!(
+                plan.declare(first.desc, first.kind, first.slot),
+                Err(DeclareError::SlotShared),
+                "K12"
+            );
+            plan.transients.push(first);
+            let alias = TargetRef::Transient(TargetId(case.drawn as u16));
+            let mut pass = plan.passes[0].clone();
+            pass.target = alias;
+            pass.reads = vec![plan.passes[0].target];
+            plan.passes.insert(1, pass);
+            Some((PlanErrorKind::ReadWriteSame, Some(1)))
+        }
         _ => None,
     }
 }
 
 #[test]
 fn broken_scene_plans_are_rejected_with_the_right_rule() {
-    let mut applied = [0u32; 10];
+    let mut applied = [0u32; 11];
     for seed in 0..SEEDS {
         let mut rng = Rng::new(seed ^ 0xB4EA4);
         let mut case = scene_case(&mut rng);
         if case.plan.validate(&case.env()).is_err() {
             continue;
         }
-        let first = rng.below(10) as usize;
-        let Some((which, expected)) = (0..10)
-            .map(|k| (first + k) % 10)
+        let first = rng.below(11) as usize;
+        let Some((which, expected)) = (0..11)
+            .map(|k| (first + k) % 11)
             .find_map(|which| apply_break(&mut case, which).map(|e| (which, e)))
         else {
             continue;
@@ -1375,7 +1526,10 @@ fn plan_build_time() {
             let mut plan = FramePlan::new();
             let mut reads = Vec::new();
             for (v, (desc, slot)) in descs.iter().zip(&slots).enumerate() {
-                reads.push(plan.viewport(*desc, *slot, LayerIndex(v as u32 + 1), BG));
+                reads.push(
+                    plan.viewport(*desc, *slot, LayerIndex(v as u32 + 1), BG)
+                        .expect("khai viewport"),
+                );
             }
             plan.root(PlanPath::Direct, LayerIndex(0), BG, reads, SURFACE);
             let lifetimes = fx.check(&plan).expect("kế hoạch hợp lệ");

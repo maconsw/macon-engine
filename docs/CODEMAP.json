@@ -1680,7 +1680,7 @@
         {
           "class": "production",
           "declared": true,
-          "doc": "Kế hoạch khung (ADR 0015 QĐ-7, WP-RT1 3.1 và 3.3): danh sách pass dựng trên CPU, kiểm trước khi encode (luật K1–K11), khoảng sống và đỉnh byte của target tạm, và máy trạng thái một lần thử (bảng 4.3).",
+          "doc": "Kế hoạch khung (ADR 0015 QĐ-7, WP-RT1 3.1 và 3.3): danh sách pass dựng trên CPU, kiểm trước khi encode (luật K1–K11; K12 ở `declare`), khoảng sống và đỉnh byte của target tạm, và máy trạng thái một lần thử (bảng 4.3).",
           "path": "src/gpu/plan.rs"
         },
         {
@@ -2344,17 +2344,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 168,
+          "line": 182,
           "methods": [
             {
               "class": "production",
-              "line": 170,
+              "line": 184,
               "name": "span",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 175,
+              "line": 189,
               "name": "peak_bytes",
               "vis": "pub(crate)"
             }
@@ -2366,53 +2366,53 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 187,
+          "line": 201,
           "methods": [
             {
               "class": "production",
-              "line": 189,
+              "line": 203,
               "name": "new",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 194,
+              "line": 210,
               "name": "declare",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 206,
+              "line": 227,
               "name": "push",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 211,
+              "line": 232,
               "name": "passes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 216,
+              "line": 237,
               "name": "transients",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 222,
+              "line": 244,
               "name": "viewport",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 246,
+              "line": 268,
               "name": "root",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 292,
+              "line": 314,
               "name": "validate",
               "vis": "pub(crate)"
             }
@@ -2424,11 +2424,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 537,
+          "line": 584,
           "methods": [
             {
               "class": "production",
-              "line": 539,
+              "line": 586,
               "name": "step",
               "vis": "pub(crate)"
             }
@@ -3759,7 +3759,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 238
+        "unit": 240
       },
       "used_by": [
         "offscreen",
@@ -9033,7 +9033,7 @@
     }
   ],
   "schema_version": 1,
-  "src_tests": 942,
+  "src_tests": 944,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

@@ -1,5 +1,6 @@
 //! Kế hoạch khung (ADR 0015 QĐ-7, WP-RT1 3.1 và 3.3): danh sách pass dựng trên CPU, kiểm trước khi encode
-//! (luật K1–K11), khoảng sống và đỉnh byte của target tạm, và máy trạng thái một lần thử (bảng 4.3).
+//! (luật K1–K11; K12 ở `declare`), khoảng sống và đỉnh byte của target tạm, và máy trạng thái một lần thử
+//! (bảng 4.3).
 //!
 //! Thuần CPU: không `wgpu`, không đọc đồng hồ. Target tạm là ô của sổ pool (`targets::book`), được khai vào kế
 //! hoạch kèm mô tả và chỉ số ô; phép kiểm đọc sổ qua `PoolState` (K11).
@@ -131,7 +132,7 @@ pub(crate) enum PlanErrorKind {
     UnknownTarget,
     /// K2: đọc target chưa có nội dung.
     ReadBeforeWrite,
-    /// K3: pass đọc chính target nó ghi.
+    /// K3: pass đọc chính target nó ghi hay resolve vào (so theo ô vật lý, không theo id).
     ReadWriteSame,
     /// K4: `Load` khi target chưa có nội dung.
     LoadWithoutContent,
@@ -149,6 +150,19 @@ pub(crate) enum PlanErrorKind {
     UnusedTransient,
     /// K11: ô chết, không `InUse`, không bị pin, sai mô tả, hoặc chủ bền không có ô.
     DeadTarget,
+}
+
+/// Số target tạm tối đa của một kế hoạch: mọi giá trị của `TargetId(u16)`.
+pub(crate) const MAX_TRANSIENTS: usize = 1 << 16;
+
+/// Lý do `declare` từ chối một khai báo (kế hoạch không đổi).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeclareError {
+    /// Kế hoạch đã có `MAX_TRANSIENTS` target tạm: hết `TargetId`.
+    TooMany,
+    /// K12: ô đã được khai cho một `TargetId` khác. Hai id cùng một ô vật lý thì K3 và nội dung theo id
+    /// (K2, K4, K10) không còn đúng.
+    SlotShared,
 }
 
 /// Lỗi đầu tiên của kế hoạch: luật và pass (`None` cho K10, luật trên toàn kế hoạch).
@@ -190,16 +204,23 @@ impl FramePlan {
         Self::default()
     }
 
-    /// Khai target tạm ở ô `slot` của sổ pool.
+    /// Khai target tạm ở ô `slot` của sổ pool. Lỗi thì kế hoạch không đổi: đã có `MAX_TRANSIENTS` target
+    /// (`TooMany`), hoặc `slot` đã được khai (`SlotShared`, K12: mỗi ô vật lý một `TargetId`). Kiểm trùng quét
+    /// các khai báo trước: O(M) mỗi lần, M là số target tạm của khung.
     pub(crate) fn declare(
         &mut self,
         desc: TargetDesc,
         kind: TargetKind,
         slot: PoolSlot,
-    ) -> TargetId {
-        let id = TargetId(u16::try_from(self.transients.len()).unwrap_or(u16::MAX));
+    ) -> Result<TargetId, DeclareError> {
+        let Ok(index) = u16::try_from(self.transients.len()) else {
+            return Err(DeclareError::TooMany);
+        };
+        if self.transients.iter().any(|decl| decl.slot == slot) {
+            return Err(DeclareError::SlotShared);
+        }
         self.transients.push(TransientDecl { desc, kind, slot });
-        id
+        Ok(TargetId(index))
     }
 
     /// Thêm pass vào cuối.
@@ -218,15 +239,16 @@ impl FramePlan {
     }
 
     /// Khai target của một viewport và thêm pass vẽ nó (xoá bằng nền `clear`, lưu); trả tham chiếu để lớp cha
-    /// đưa vào `reads`. Pass con phải đứng trước pass cha (thứ tự hậu tố, 3.3).
+    /// đưa vào `reads`. Pass con phải đứng trước pass cha (thứ tự hậu tố, 3.3). Lỗi của `declare` thì không
+    /// thêm gì.
     pub(crate) fn viewport(
         &mut self,
         desc: TargetDesc,
         slot: PoolSlot,
         layer: LayerIndex,
         clear: [f64; 4],
-    ) -> TargetRef {
-        let id = self.declare(desc, TargetKind::Viewport, slot);
+    ) -> Result<TargetRef, DeclareError> {
+        let id = self.declare(desc, TargetKind::Viewport, slot)?;
         self.push(PassDesc {
             target: TargetRef::Transient(id),
             load: Load::Clear(clear),
@@ -237,7 +259,7 @@ impl FramePlan {
             work: PassWork::Draw(layer),
             group: PassGroup::Viewport,
         });
-        TargetRef::Transient(id)
+        Ok(TargetRef::Transient(id))
     }
 
     /// Thêm pass của lớp chính theo `path` (bảng 3.3): pass `Draw` cuối (đích `Surface` ở D, `R` ở F/P), rồi
@@ -323,10 +345,13 @@ impl FramePlan {
             if pass.sources().any(|r| r == TargetRef::Surface) {
                 return fail(PlanErrorKind::SurfaceRead);
             }
-            // K3
+            // K3, theo ô vật lý: hai id trỏ cùng một ô là cùng một target (phòng thủ sau K12 của `declare`).
+            let writes = self.physical(pass.target);
+            let resolves = pass.resolve_to.map(|r| self.physical(r));
             if pass
                 .sources()
-                .any(|r| r == pass.target || Some(r) == pass.resolve_to)
+                .map(|r| self.physical(r))
+                .any(|r| r == writes || Some(r) == resolves)
             {
                 return fail(PlanErrorKind::ReadWriteSame);
             }
@@ -452,6 +477,19 @@ impl FramePlan {
         }
     }
 
+    /// Ô vật lý của một tham chiếu (K3). Gọi sau K1: id chưa khai không tới đây.
+    fn physical(&self, r: TargetRef) -> Physical {
+        match r {
+            TargetRef::Surface => Physical::Surface,
+            TargetRef::Transient(id) => Physical::Slot(
+                self.transients
+                    .get(id.index())
+                    .map_or(PoolSlot(u32::MAX), |decl| decl.slot),
+            ),
+            TargetRef::Persistent(owner) => Physical::Owner(owner),
+        }
+    }
+
     fn desc(&self, r: TargetRef, env: &PlanEnv<'_>) -> Option<TargetDesc> {
         match r {
             TargetRef::Surface => Some(env.surface),
@@ -464,6 +502,15 @@ impl FramePlan {
 /// `rect` không rỗng và nằm trong đích cỡ `size`.
 fn inside(rect: PixelRect, size: (u32, u32)) -> bool {
     rect.intersect(PixelRect::full(size)) == Some(rect)
+}
+
+/// Ô vật lý mà một `TargetRef` trỏ tới. Ô tạm khác ô bền: K11 đòi ô tạm đang `InUse`, ô bền không bao giờ
+/// `InUse` (P-2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Physical {
+    Surface,
+    Slot(PoolSlot),
+    Owner(TargetOwner),
 }
 
 /// Nội dung hiện có của từng target trong lúc duyệt kế hoạch.
