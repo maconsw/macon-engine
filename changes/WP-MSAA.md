@@ -171,7 +171,8 @@ Phân biệt: **không hỗ trợ** (biết lúc tạo) là lỗi; **thiếu ng�
 
 ### 3.3 `MsaaAttachment`: một ô tạm của pool
 
-- `TargetKind::MsaaAttachment`; `TargetDesc::msaa(size)`: `TargetFormat::Output`, `samples: 4`, `usage: ATTACHMENT`.
+- `TargetKind::MsaaAttachment`; `TargetDesc::msaa(size, format)`: `TargetFormat::Output` mang số byte mỗi pixel thật của
+  đích (7.1), `samples: 4`, `usage: ATTACHMENT`.
 - Thêm cờ `TargetUsage::TRANSIENT` → `TextureUsages::TRANSIENT_ATTACHMENT`, chỉ đặt khi adapter báo
   `transient_saves_memory == Some(true)`: ở `Some(false)`/`None` cờ không đem lại gì mà thêm ràng buộc. Byte vẫn tính đủ
   (QĐ-10).
@@ -207,7 +208,7 @@ dựng lớp → damage → choose_samples → choose_path(msaa = samples > 1) �
 `choose_samples(&children, physical) -> u32`:
 
 1. Cấu hình `Off` ⇒ 1, không đọc gì thêm.
-2. `need` = tổng `16·w·h` trên các cỡ khác nhau (cửa sổ và viewport đã dựng), trừ attachment rảnh cùng khoá.
+2. `need` = tổng `TargetDesc::msaa(..).checked_bytes()` (`4·bpp·w·h`, 7.1) trên các cỡ khác nhau (cửa sổ và viewport đã dựng), trừ attachment rảnh cùng khoá.
 3. Vừa trần cứng ⇒ 4. Không vừa ⇒ thang QĐ-4: thả ô rảnh khác (bước 1), rồi `admit(Item::Msaa)` có thể thả `R` (bước
    3); vẫn không vừa ⇒ **cả khung** 1 mẫu, thả attachment rảnh, `effects_degraded += 1` (một lần mỗi khung).
 4. Mỗi khung vẽ quyết lại từ đầu. Không cần cơ chế thử lại của QĐ-15, vì phép kiểm là số học O(số viewport).
@@ -292,11 +293,13 @@ mẫu (chưa tra điều khoản đặc tả). Chưa biết WARP, RTX và lavapi
 
 ## 4. Bất biến
 
-- **I-1** `Off` ⇒ ảnh, mô tả pipeline, số pass, số submit, `targets_created`, byte giữ: **giống hệt `main`**.
+- **I-1** `Off` ⇒ ảnh, mô tả pipeline, số pass, số submit, `targets_created`, byte giữ: **giống hệt `main`**. Một
+  ngoại lệ có chủ đích: đích 8 B/px, byte viewport trong sổ tăng gấp đôi vì b1 sửa lỗi đếm thiếu (7.1).
 - **I-2** Số pass và số submit không phụ thuộc số mẫu.
 - **I-3** Mọi pass có đích nhiều mẫu: `Clear` + `Discard` + đúng một resolve; không ai đọc attachment.
 - **I-4** Không texture nào ngoài `MsaaAttachment` có `samples > 1`.
-- **I-5** Tổng byte giữ ≤ trần cứng ở mọi thời điểm tạo texture, kể cả giữa khung.
+- **I-5** Tổng byte giữ ≤ trần cứng ở mọi thời điểm tạo texture, kể cả giữa khung, với **mọi** định dạng đích mà bộ vẽ
+  nhận; byte tính theo định dạng thật, không phải hằng 4 B/px (7.1).
 - **I-6** Không primitive, glyph, viewport nào bị bỏ ở `X4` mà không bị bỏ ở `Off` với cùng ngân sách.
 - **I-7** Khung hạ xuống 1 mẫu có ảnh giống từng byte ảnh `Off`; `effects_degraded` tăng đúng 1.
 - **I-8** Số mẫu của pipeline = số mẫu của đích trong kế hoạch.
@@ -317,13 +320,13 @@ trên home1 qua `remote-check.sh`, `generate_codemap --check`, 0 dòng `SKIPPED`
 | Bước | Nội dung và tệp | Test đỏ trước | Cổng riêng | Cỡ |
 |---|---|---|---|---|
 | **b0** | Dò adapter, không đổi sản phẩm. Mới `gpu/msaa_probe_tests.rs`: khả năng định dạng, vị trí 4 mẫu, resolve sRGB (137/187/225 ± 1), scissor 4 mẫu | Không có mã để đỏ (test đặc tả adapter). Chứng minh test biết đỏ: khẳng định "scissor đúng" phải đỏ trên home1 | Kết quả CI Linux **và** WARP ghi vào mục 10. Điểm dừng 3.9 | S |
-| **b1** | Luật kế hoạch và sổ, CPU thuần: `gpu/plan.rs`, `gpu/targets/book.rs`, test của chúng; `TargetKind::MsaaAttachment`, `TargetDesc::msaa`, cờ `TRANSIENT`, K7/K10/K13, thứ tự cắt | `validate_accepts_a_resolved_multisampled_pass` (nay `AttachmentMismatch`), `validate_rejects_load_store_or_read_of_multisampled`, `idle_msaa_is_trimmed_before_viewports` | Mô hình ngẫu nhiên RT1-a mở rộng qua; `validate_checks_resolve_targets` đổi đúng một khẳng định (`:357`, nay đòi K7 từ chối), có lý do | M |
+| **b1** | Byte theo định dạng thật (7.1: `book.rs`, `targets.rs`, `context.rs`, `draw.rs`, `retained/policy.rs`, `surface.rs`). Luật kế hoạch và sổ, CPU thuần: `gpu/plan.rs`, `gpu/targets/book.rs`, test của chúng; `TargetKind::MsaaAttachment`, `TargetDesc::msaa`, cờ `TRANSIENT`, K7/K10/K13, thứ tự cắt | `validate_accepts_a_resolved_multisampled_pass` (nay `AttachmentMismatch`), `validate_rejects_load_store_or_read_of_multisampled`, `idle_msaa_is_trimmed_before_viewports`; `output_bytes_follow_the_target_format` (CPU), `wide_format_viewport_respects_the_hard_budget` (GPU, `Off`) | A/B `Off` 82/82 và byte giữ không đổi ở 4 B/px; mô hình ngẫu nhiên RT1-a mở rộng qua; `validate_checks_resolve_targets` đổi đúng một khẳng định (`:357`, nay đòi K7 từ chối), có lý do | M |
 | **b2** | Tham số `samples` và `PerSamples`: `gpu/pipeline.rs`, `context.rs`, `paint.rs`, `shadow.rs`, `text_render.rs`, `targets.rs`, `draw.rs`. Chưa ai gọi với 4 | `per_samples_creates_each_variant_once`, `off_creates_only_single_sample_pipelines` (bộ đếm test) | **A/B 82/82 giống từng byte với `main`**; số pass, submit không đổi | M |
 | **b3** | Vẽ 4x offscreen đường D, bật bằng bộ đặt nội bộ `cfg(test)`: `draw.rs` (`encode_pass` nhận view resolve), `targets.rs`. Khung có viewport hoặc `R` vẫn 1 mẫu cả khung tới b5 | `x4_draws_into_one_attachment_and_matches_off` (đỏ ở số attachment), `x4_keeps_passes_and_submits` | Giải thích 8 pixel lệch 2/255 và các lệch 1/255 ở 2.4 | M |
-| **b4** | Ngân sách: `gpu/admit.rs` (`Item::Msaa`, thả attachment rảnh trước), `context.rs`, `choose_samples` trong `draw.rs`, `effects_degraded` ở `resource/mod.rs`, `profile.rs` | `a_short_budget_draws_single_sample_and_counts_once`, `idle_msaa_never_drops_a_primitive` (hình, glyph, chuỗi chữ dài), `hard_budget_is_never_exceeded_mid_frame` | Mô hình `choose_samples`; test ngân sách hiện có không đổi số; A/B `Off` 82/82 | L |
+| **b4** | Ngân sách: `gpu/admit.rs` (`Item::Msaa`, thả attachment rảnh trước), `context.rs`, `choose_samples` trong `draw.rs`, `effects_degraded` ở `resource/mod.rs`, `profile.rs` | `a_short_budget_draws_single_sample_and_counts_once`, `idle_msaa_never_drops_a_primitive` (hình, glyph, chuỗi chữ dài), `hard_budget_is_never_exceeded_mid_frame`, `wide_format_attachment_respects_the_hard_budget` (7.1) | Mô hình `choose_samples`; test ngân sách hiện có không đổi số; A/B `Off` 82/82 | L |
 | **b5** | Viewport và `R`: attachment theo cỡ, F resolve vào `R`, `choose_path` nhận `msaa` và byte; thả trước khi tạo texture ứng dụng | `same_size_viewports_share_one_attachment`, `x4_retained_equals_x4_direct`, `x4_never_takes_the_partial_path`, `scene_target_wins_the_layer_quota_over_idle_msaa` | Bảng 3.7 kiểm bằng `targets_created`; một submit mỗi khung; A/B `Off` 82/82 | M |
 | **b6** | API công khai offscreen và headless: mới `graphics/msaa.rs`, `offscreen.rs`, `headless.rs`, `error.rs`, `SDK.md`, CODEMAP. Golden, `rt1_ab`, `tests/clip.rs` chạy thêm ở `X4` | `unsupported_format_is_a_named_error` (hàm thuần), `msaa_defaults_to_off`, doctest | 17/17 golden qua ở `X4` với cùng tệp, **0 tệp golden đổi**; clip theo 3.9; `check_boundaries` | M |
-| **b7** | Cửa sổ và `PostMultiplied`: `gpu/surface.rs`, `unpremultiply.rs`, `platform/mod.rs`, `runtime/event.rs` | `post_multiplied_x4_matches_off`, `staging_releases_idle_msaa_before_refusing` | A/B `Off` 82/82; xem tay một cửa sổ thật (cùng nợ #116) | M |
+| **b7** | Cửa sổ và `PostMultiplied`: `gpu/surface.rs`, `unpremultiply.rs`, `platform/mod.rs`, `runtime/event.rs` | `post_multiplied_x4_matches_off`, `staging_releases_idle_msaa_before_refusing` | Cửa sổ chỉ tạo `Gpu` bằng định dạng đã có số byte (7.1), không có đường tính byte riêng; A/B `Off` 82/82; xem tay một cửa sổ thật (cùng nợ #116) | M |
 | **b8** | Ngẫu nhiên GPU ≥ 2.000 ca và kit đột biến | — | Mục 6.3, 6.4 | L |
 | **b9** | Số đo, `RELEASE_NOTES` (dòng "MSAA chưa có"), kết quả vào mục 10 | — | Mục 7 | M |
 
@@ -375,7 +378,7 @@ Tham chiếu CPU cho **cạnh**: nửa mặt phẳng và tam giác, đếm mẫu
 (14, 6), (2, 10), (10, 14)), trung bình tuyến tính, mã hoá sRGB; dung sai 1/255. Đặt ở `graphics/golden_cpu.rs`,
 b0 dùng, WP-PATH dùng lại. Vị trí lấy theo hiểu biết về Vulkan/D3D; b0 kiểm bằng cách dò từng mẫu.
 
-### 6.4 Đột biến (≥ 15; dự kiến 20)
+### 6.4 Đột biến (≥ 15; dự kiến 21)
 
 Kit `changes/WP-MSAA-mutations/run.py` theo kit RT1 (chạy trên home1, cây không có `.git`): vá trong bộ nhớ, khớp đúng
 một lần, khôi phục ở `finally`, nền phải `PASS`, nhóm tiến trình riêng có timeout. `KILLED` chỉ khi panic ở dòng
@@ -403,6 +406,7 @@ một lần, khôi phục ở `finally`, nền phải `PASS`, nhóm tiến trìn
 | MS-18 | `Off` vẫn tạo pipeline 4x | `off_creates_only_single_sample_pipelines` |
 | MS-19 | Không hỗ trợ mà vẫn trả `true` | `unsupported_format_is_a_named_error` |
 | MS-20 | Staging từ chối trước khi thả attachment | `staging_releases_idle_msaa_before_refusing` |
+| MS-21 | Byte đích lấy hằng 4 B/px thay vì định dạng thật | `wide_format_attachment_respects_the_hard_budget` |
 
 Đột biến chỉ bị wgpu hoặc `debug_assert` bắt (vd. pipeline 1 mẫu trong pass 4 mẫu) ghi là khoảng trống, như M-13/M-19
 của RT1, không tính vào con số.
@@ -421,9 +425,33 @@ của RT1, không tính vào con số.
 
 ### 7.1 Bộ nhớ (tính; kiểm bằng khẳng định số byte ở b1)
 
-`byte = w × h × 4 B/px × 4 mẫu`. Định dạng đích của offscreen (`Rgba8UnormSrgb`) và định dạng sRGB 8 bit của surface đều
-4 B/px, khớp `TargetFormat::Output` (`book.rs:52`). Nếu surface phải lùi về định dạng đầu tiên mà đó là `Rgba16Float` (8
-B/px) thì sổ đếm thiếu một nửa: lỗi có sẵn cho mọi target, 4x làm nó to gấp 4; b7 thêm khẳng định về định dạng.
+`byte = w × h × bpp × 4 mẫu`, `bpp` = số byte mỗi pixel của **định dạng thật** của đích.
+
+**Lỗi có sẵn (đọc mã).** Pool tạo texture bằng định dạng thật (`targets.rs:252`, `format: self.format`) nhưng sổ đếm hằng
+4 B/px ở ba chỗ: `TargetFormat::Output` (`book.rs:52`), phép xin chỗ viewport (`draw.rs:970`), byte `R`
+(`retained/policy.rs:56`). Đích offscreen (`Rgba8UnormSrgb`) và surface sRGB đều 4 B/px nên hôm nay không lộ. Surface không
+có định dạng sRGB thì lấy định dạng đầu tiên (`surface.rs:73-79`), có thể là `Rgba16Float`, `Rgba16Unorm` hoặc
+`Rgba16Snorm` (`wgpu-hal-31.0.1/src/vulkan/conv.rs:168-179`): 8 B/px, sổ đếm thiếu một nửa, trần cứng vỡ. Byte của surface
+và staging đã tính đúng (`surface.rs:469`, `unpremultiply.rs:48`).
+
+**Chốt: tính theo định dạng thật, sửa ở b1, trước khi có attachment nào** (ADR 0015 QĐ-7: "byte theo định dạng và số mẫu,
+không 4 B/px cố định").
+
+- `bpp` đọc một lần lúc tạo bộ vẽ bằng `format.block_copy_size(None)`, cùng hàm mà surface và staging đang dùng; đưa vào
+  `TargetFormat::Output`. Ba chỗ trên, và attachment 4x, đều lấy byte từ `TargetDesc`; không còn hằng 4 nào cho đích.
+- Định dạng không có số byte (`None`) ⇒ `Renderer::new` trả `Err(Error::Surface(..))` nêu tên định dạng, **trước** khi tạo
+  texture nào; không lùi âm thầm về 4. Mười định dạng surface của backend Vulkan đều có số byte, nên đây là lưới an toàn.
+- Không chọn cách từ chối mọi định dạng 8 B/px: cửa sổ đang chạy được ở `Off` sẽ hỏng, và viewport ở `Off` cũng cần sổ đúng.
+
+**Ca sát trần, 8 B/px** (GPU, `src/gpu/`, `Gpu::new` nhận thẳng `Rgba16Float`; llvmpipe có 4x cho định dạng này, 2.4):
+
+| Bước | Test | Ngân sách GPU | Đòi | Đỏ trước vì |
+|---|---|---|---|---|
+| b1 | `output_bytes_follow_the_target_format` | — | 1920 × 1080, 4 mẫu: 66.355.200 B ở 8 B/px, 33.177.600 B ở 4 B/px | sổ chỉ biết 4 B/px |
+| b1 | `wide_format_viewport_respects_the_hard_budget` (`Off`) | phần giữ + instance + `8·w·h`, rồi bớt 1 byte | đủ: vẽ viewport; thiếu 1 byte: bỏ viewport, `viewports_skipped = 1` | `4·w·h` nên vẫn nhận |
+| b4 | `wide_format_attachment_respects_the_hard_budget` (`X4`) | phần giữ + instance + `32·w·h`, rồi bớt 1 byte | đủ: 4 mẫu, `effects_degraded = 0`; thiếu 1 byte: 1 mẫu, `effects_degraded = 1`; cả hai: tổng giữ ≤ trần | chưa có `choose_samples`; sau đó MS-21 giữ test này |
+
+Bảng dưới cho 4 B/px; 8 B/px thì nhân đôi (1440p: 112,5 MiB).
 
 | Cỡ | Attachment 4x | Đích 1 mẫu cùng cỡ |
 |---|---:|---:|
@@ -432,7 +460,7 @@ B/px) thì sổ đếm thiếu một nửa: lỗi có sẵn cho mọi target, 4x
 | 3840 × 2160 | 132.710.400 B = 126,56 MiB | 31,64 MiB |
 | viewport 200 × 120 | 384.000 B = 0,37 MiB | 0,09 MiB |
 
-Hai số của ADR và `ENGINE-FX-PLAN.md` đúng cho cửa sổ. Tổng thật: `Σ 16·w·h` trên **mỗi cỡ khác nhau**. Một viewport lớn
+Hai số của ADR và `ENGINE-FX-PLAN.md` đúng cho cửa sổ. Tổng thật: `Σ 4·bpp·w·h` trên **mỗi cỡ khác nhau**. Một viewport lớn
 gần bằng cửa sổ, cỡ lệch vài pixel ⇒ gấp đôi. Hạn mức `GpuLayer` (QĐ-12): bảng 3.7. `Off`: +0 byte.
 
 ### 7.2 Ngân sách
@@ -535,7 +563,7 @@ ABBA chỉ để phát hiện hồi quy lớn.
 | ms trên GPU thật; giá tạo lại 56,25 MiB mỗi khung | #116 |
 | `TRANSIENT_ATTACHMENT` có giảm bộ nhớ thật trên desktop không | #116; sổ không dựa vào nó |
 | Cửa sổ thật ở 4x, `PostMultiplied` thật | b7 + tay |
-| Surface chọn định dạng không sRGB hoặc 8 B/px | không có máy để thử |
+| Surface thật chọn định dạng không sRGB hoặc 8 B/px | không có máy để thử; sổ và trần kiểm bằng `Gpu` dựng thẳng ở `Rgba16Float` (b1, b4) |
 | Web: chạy thật trong trình duyệt | nợ chung của repo |
 | Đường P với MSAA | E-D3b |
 | Vòng module khi `runtime/` nhập `Msaa` | b7 |
