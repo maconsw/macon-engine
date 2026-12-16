@@ -1,0 +1,826 @@
+# WP-RT1: `TargetPool` + `FramePlan`, một submit mỗi khung, `R` thành `SceneTarget` (kế hoạch, BƯỚC 0)
+
+ADR 0015 (QĐ-3, QĐ-4, QĐ-5, QĐ-6, QĐ-7 kể cả "Ngoại lệ tạm thời E-D3a", QĐ-9, QĐ-10, QĐ-12, QĐ-14, 4.1, 4.2, mục 5,
+6.2, 7, 8 R-1/R-7), ADR 0017 (QĐ-9/9.1/9.2, QĐ-10, QĐ-12, QĐ-15), ADR 0019 (K1, 8.2, mục 9 "Thứ tự trên làn L-DRAW"),
+ADR 0018 QĐ-7 và mục 3 (sẵn sàng cho web), ADR 0013 (H1–H5 qua ADR 0015 QĐ-5); `ENGINE-FX-PLAN.md` (PM, ngoài repo)
+dòng WP-RT1 mục 4.2; `changes/E-D3.md`, `changes/WP-GRAD.md`, `changes/WP-SHADOW.md` (làm mẫu cấu trúc). Mốc:
+`origin/main` `b77f1d0` (đã có WP-GRAD, WP-SHADOW, E-D3a). Nhánh `feat/wp-rt1-plan`.
+
+**Trạng thái: KẾ HOẠCH, đã sửa theo Codex review r1 và quyết định PM 2026-12-16 (mục 9, 8.2). Chưa có mã sản
+phẩm.** Mã duy nhất là test đo hiện trạng `tests/offscreen/rt1_baseline.rs` (mọi test `#[ignore]`, chỉ in dòng
+`MEASURED`, không khẳng định hành vi).
+Số ghi "đo" có nguồn ở mục 2.3. Số ghi "suy ra từ mã" chưa được đo; số ghi "mô hình" là giá trị mô hình tham chiếu
+của kế hoạch này sẽ cho, chưa chạy.
+
+## 0. Quyết định đã có, không đổi trong WP này
+
+- QĐ-7: `TargetPool` thay `ViewportPool`; khoá tái dùng `(size, format, samples, usage)`; mục bền không bao giờ làm mục
+  tạm; mỗi mục giữ texture, view, bind group lấy mẫu; byte theo định dạng và số mẫu.
+- QĐ-7: `FramePlan` dựng trên CPU, **kiểm trước khi encode**, một encoder, **một submit** mỗi khung; khung không hiệu
+  ứng và không bật damage rendering có đúng một pass `Draw` lên `Surface`.
+- QĐ-7 "Ngoại lệ tạm thời E-D3a": WP-RT1 **bắt buộc** chuyển `R` thành `Persistent(TargetOwner::Scene)` của
+  `TargetPool`, giữ máy trạng thái ADR 0017 QĐ-9.1/9.2. Sau WP-RT1, texture `R` chỉ được cấp và thả qua `TargetPool`.
+  Ngoại lệ đóng khi WP-RT1 merge.
+- QĐ-5: mục rảnh của pool được giữ khi đủ bốn điều kiện: đặt trước `GpuLayer` cuối khung, `N_IDLE = 2`, `T_IDLE = 1 s`,
+  trong hạn mức. `N_IDLE`, `T_IDLE` là đề xuất, chốt bằng `targets_created` và số đo của WP này (6.2).
+- QĐ-6: kế hoạch sai là lỗi lập trình: `debug_assert`; bản phát hành bỏ nhóm và đếm, **không panic**.
+- QĐ-3: chỉ nhóm Giữ lại (R, mục rảnh của pool) vào `MemoryLedger` (`GpuLayer`). Nhóm Khung (target đang dùng trong
+  khung) chỉ chịu trần cứng `ResourceBudget`.
+- QĐ-14 "Thuộc WP-RT1": đếm nợ `pinned_over_quota_bytes` vào `FrameStats` và hẹn lần cắt trả nợ.
+- ADR 0017 QĐ-15: vòng timestamp không chặn; query set đủ cho `1 + M` pass, `M` có trần, vượt thì không đo và đếm.
+  Offscreen giữ chế độ đồng bộ cho benchmark; `set_gpu_timing`/`take_gpu_time_ns` không đổi nghĩa.
+- Mục 5 ADR 0015 (đổi hành vi, ghi `docs/RELEASE_NOTES.md`): (3) một submit mỗi khung; (4) mục rảnh sống tới
+  `N_IDLE`/`T_IDLE`.
+- Chủ dự án: WebGPU Core. Không đổi `Cargo.toml`, `Cargo.lock`, `deny.toml`, `.github`, ADR.
+- Bài học GRAD/SHADOW áp dụng: mô hình tham chiếu CPU ngẫu nhiên ≥ 2.000 kịch bản; đột biến ≥ 12 có kit trong repo; bộ
+  đếm tất định; test độc lập adapter, WARP chỉ CI Windows xác nhận; ABBA ≥ 24 vòng và ảnh A/B giống từng byte;
+  số ms của adapter phần mềm (home1: `llvmpipe`) chỉ là ngữ cảnh, không phải nghiệm thu.
+
+## 1. Mâu thuẫn và chỗ ADR không nói (nêu, không chặn)
+
+| # | Chỗ | Vấn đề | Đề xuất (kế hoạch này làm theo đề xuất; PM/chủ dự án đổi được) |
+|---|---|---|---|
+| C-1 | ADR 0015 1.6 bước 4–6 | ADR xếp G2.5 (M-3/M-4/M-9) và G3 **trước** WP-RT1. Cả hai chưa làm: `ResourceLedger` (WP-T1) chỉ có một người dùng là `TextureStore`, và đó là sổ **riêng** của kho (`gpu/textures.rs:48`, `:79`, `:108`). Pool viewport, `R`, atlas vẫn đếm qua `Accounting` + `CacheLink`. "Một sổ mỗi bộ vẽ" (QĐ-1, QĐ-4) chưa có | WP-RT1 **giữ** kế toán `Accounting` + `CacheLink` như PR #97. Không đưa target vào `ResourceLedger`. G3 làm việc đó. Ghi nợ "target chưa qua `ResourceLedger`" vào mục 8.3. ĐỀ XUẤT sửa ADR 0015 1.6: ghi WP-RT1 đã chạy trước G3 và G3 nhận phần "target vào sổ" |
+| C-2 | QĐ-5 `PendingRelease` | Phụ thuộc M-3 (chưa duyệt). Chưa có submit index hay callback hoàn tất ở pool | Dùng phương án lùi QĐ-5: trả byte ngay khi thả đối tượng wgpu, như hôm nay. `pending_release_bytes` (4.2) hoãn tới G3 |
+| C-3 | QĐ-5, QĐ-7, 1.1, 1.2 trích dòng | Số dòng đã cũ: "thả cuối khung `gpu/viewport.rs:154-161`" nay là `:261-266`; "khoá theo kích thước `:49-57`" nay là `:152-160`; "`Entry` `:5-12`" nay là `:9-18`; "mỗi lớp một submit `gpu/draw.rs:99-158`" nay là `:429-584` | ĐỀ XUẤT PM cập nhật trích dẫn khi sửa ADR lần tới. Bảng 2.1 dưới đây dùng số dòng ở `b77f1d0` |
+| C-4 | QĐ-5 điều kiện 2 "`N_IDLE = 2` khung liên tiếp" | ADR không nói mục được giữ khi đã rảnh **đúng** 2 khung hay **dưới** 2 khung. 6.2 viết "`p ≤ N_IDLE + 1` thì số tạo = số kích thước khác nhau", tức mục rảnh 2 khung liên tiếp vẫn được dùng lại ở khung thứ 3 | Định nghĩa: `idle` = số `end_frame` liên tiếp mục không được dùng. Giữ khi `idle ≤ N_IDLE`; bỏ ở `end_frame` làm `idle` thành `N_IDLE + 1`. Khớp 6.2. Hôm nay mã tương đương `N_IDLE = 0` (đo: mục 2.3, chu kỳ `p = 2` tạo 60 texture trong 60 khung) |
+| C-5 | QĐ-5 điều kiện 3 `T_IDLE` | Cần đồng hồ. Offscreen không có vòng sự kiện, và test GPU tích hợp chạy đồng hồ thật: khung chậm (adapter phần mềm bận) có thể vượt 1 s, nên `targets_created` không còn tất định | Pool không tự đọc đồng hồ. Người gọi (host) truyền **nguồn thời gian** `now: impl FnOnce() -> Instant` (kiểu `crate::time::Instant`, ADR 0018 QĐ-2; cùng dạng `FrameProfiler::begin`, `profile.rs:466`): cửa sổ và `OffscreenRenderer::render` truyền `Instant::now`, headless truyền `pacer.now()` (đồng hồ ảo ở `TimeMode::Virtual`). Pool gọi nó **tối đa một lần** mỗi `end_frame`/`fit_to_quota`, và chỉ khi có ô tạm (3.2 "Đồng hồ"). Test trong crate truyền đồng hồ giả; test tích hợp `tests/` dùng headless `TimeMode::Virtual` khi cần số chính xác, còn `render` công khai chỉ khẳng định ca không phụ thuộc `T_IDLE` (`p = 1`) hoặc cận |
+| C-6 | QĐ-7 `PassDesc::reads: SmallVec<[TargetRef; 2]>`, `LayerDesc::effects` | `smallvec` không phải phụ thuộc của crate; cấm đổi `Cargo.toml`. Lớp cha đọc **mọi** viewport con (`M` có thể > 2) | `reads: Vec<TargetRef>`. Pass không đọc gì thì `Vec::new()` không cấp phát. Ngân sách 0,05 ms (6.2) đo cả chi phí này |
+| C-7 | QĐ-7 "Viewport: `Draw` vào `ViewportTarget` rồi `Composite` vào lớp cha" | Nếu `Composite` là **pass riêng**, pass của lớp cha phải chia đôi (`Load` ở phần sau) mỗi lần gặp viewport: `passes` tăng từ `1 + M` lên tới `1 + 3M`, thứ tự trộn đổi, và golden có nguy cơ lệch. Hôm nay blit viewport là một lượt vẽ **trong** pass của lớp cha (`gpu/draw.rs:533-541`) | Ghép viewport = lượt `BatchKind::Viewport` trong pass `Draw` của lớp cha, như hôm nay. Pass cha khai `reads` = các target viewport nó lấy mẫu. `PassWork::Composite` để dành cho lớp/hiệu ứng (WP-LAYER). `passes` giữ `1 + M`. ĐỀ XUẤT sửa chữ QĐ-7: "Composite vào cha" là lượt ghép trong pass của cha hoặc pass riêng, do bộ dựng chọn |
+| C-8 | QĐ-7 `TargetOwner::{Layer, Viewport(ViewportKey), App}`, `PassWork::{Downsample, Blur, Composite}`, `TargetFormat::Rgba16Float` | `LayerKey`, `ViewportKey` chưa tồn tại (E-C1, E-C2). Biến thể không dùng là `dead_code`, mà clippy chạy `-D warnings` | WP-RT1 cài `TargetOwner::Scene`, `PassWork::{Draw, Copy}`, một định dạng (định dạng đích). Mỗi WP sau thêm biến thể của mình. Kiểu là `pub(crate)` nên thêm biến thể không phá gì. Viewport ở WP-RT1 là target **tạm** (`Transient`), loại `ViewportTarget` (QĐ-3), giữ qua khung bằng chính sách mục rảnh |
+| C-9 | QĐ-6 "bản phát hành bỏ nhóm, đếm `effects_skipped`" | WP-RT1 chưa có hiệu ứng. Nhóm sai duy nhất có thể là một viewport | Bỏ pass của viewport đó và lượt ghép của nó, đếm `viewports_skipped` (bộ đếm đã có, cùng nghĩa "viewport không vẽ"). Nhóm hiệu ứng (WP sau) đếm `effects_skipped` như QĐ-6 |
+| C-10 | ADR 0017 QĐ-15 "Offscreen: giữ chế độ đồng bộ hiện có" | Timer đồng bộ cũ (`gpu/timer.rs`) có **2** query, mọi pass ghi chỉ số 0/1, và chờ GPU sau **mỗi** submit (`:35`, `:51-57`, `:68-94`). Với một submit, pass sau ghi đè pass trước | Giữ nghĩa công khai ("tổng thời gian GPU các pass", gom tới lần `take`), đổi cài đặt: `2·n` query, mỗi pass một cặp, resolve một lần mỗi khung trong cùng encoder, đọc sau lần chờ đọc ảnh về đã có. Query set lớn dần khi cần (trần 4.096 query của wgpu, tức 2.048 pass); pass vượt trần không được đo. Hôm nay timer cũ đo mọi pass, nên giới hạn này là mới; ghi tài liệu |
+| C-11 | QĐ-12 "thời gian GPU theo nhóm pass (vẽ cảnh, blur, composite)" | ADR không định nghĩa trường công khai nào cho số theo nhóm | WP-RT1 đo theo nhóm (`Scene`, `Viewport`) **nội bộ**; `GpuSample::ns` giữ nghĩa "tổng mọi pass đo được". Trường công khai theo nhóm: câu hỏi Q-3 (mục 8.2) |
+| C-12 | QĐ-4 "Tên cụ thể, và việc mở rộng `macon.viewport_pool` thành pool của mọi loại target, do WP-RT1 quyết" | Ở WP-RT1, target tạm duy nhất vẫn là viewport | Giữ `macon.viewport_pool` cho mục rảnh của pool, `macon.scene_target` cho `R`. Không đổi tên (đổi tên thấy được trong `MemoryStats`). WP đầu tiên thêm loại target tạm khác (WP-LAYER) quyết đổi tên thành `macon.target_pool` và ghi `RELEASE_NOTES` (Q-4) |
+| C-13 | QĐ-3/QĐ-7 "mọi thứ vẽ vào texture là target của cùng pool" | Đích trung gian của bề mặt `PostMultiplied` (`gpu/unpremultiply.rs:157-197`, byte ở `acct.staging_bytes`) cũng là render target, nằm ngoài pool. ADR không nhắc nó; `TargetOwner` không có biến thể phù hợp | WP-RT1 **không** chuyển nó (chỉ đường cửa sổ, alpha mode hiếm). Pass chia alpha vào **cùng encoder** để giữ một submit. Ghi nợ; Q-5 hỏi có thêm `TargetOwner::Output` ở WP sau không |
+| C-14 | QĐ-12, 4.2: trường công khai | ADR liệt kê trường nhưng không chia WP nào cài trường nào, và không định kiểu (`u32`/`u64`). `ENGINE-FX-PLAN` giao trường `ResourceStats` mới cho WP-T4 | WP-RT1 thêm ba trường `FrameStats` mà kiểm chứng của nó cần: `targets_created`, `transient_peak_bytes`, `pinned_over_quota_bytes` (mục 3.10). `ResourceStats::{gpu_layer_bytes, transient_peak_bytes, pending_release_bytes}` để WP-T4/G3. Q-2 |
+| C-15 | ADR 0015 mục 7 "Mỗi tệp test GPU mới thêm đúng một dòng `GPU_TESTS`" | Cấm đổi `.github` | Test GPU mới là module con của `tests/offscreen.rs` (như `tests/offscreen/paint.rs`), hoặc test trong crate (`src/offscreen/*_tests.rs`, chạy ở bước `--lib` của job `gpu-linux`) |
+| C-16 | ADR 0019 mục 9 (Q1) và ADR 0015 1.6 | 0019: thứ tự ưu tiên ALPHA → GRAD → SHADOW → **MSAA/PATH** → **RT1**. 1.6 của 0015 đề xuất RT1 trước E-D3. STATUS (2026-12-14): "vị trí WP-RT1 vs MSAA/PATH quyết khi lập lịch". PM đã giao RT1 ngay sau SHADOW | Không chặn. WP-RT1 chừa chỗ cho MSAA: `samples` trong khoá, `resolve_to` trong `PassDesc`, kiểm resolve trong `validate` (test bằng mô tả giả). Chưa tạo target nhiều mẫu |
+| C-17 | ADR 0015 R-7 "giữ nguyên hành vi sổ của pool viewport" và mục 5 (4) "mục rảnh sống tới `N_IDLE`" | Hai câu kéo ngược nhau: `N_IDLE = 2` làm `gpu_bytes_held` và `held` của `macon.viewport_pool` cao hơn | Hiểu R-7 là giữ **cách** dùng sổ (đặt trước cuối khung, bị từ chối thì bỏ, cắt theo hạn mức sau sự kiện và cuối khung). Thời gian giữ đổi theo mục 5 (4). Làm `N_IDLE` ở commit riêng (b5, mục 5) để tách thay đổi hành vi khỏi thay đổi cấu trúc |
+| C-18 | ADR 0015 QĐ-14 "R pin cả khung khi đi P hoặc C hoặc có pass đọc cảnh" | Đường F cũng ghi `R` rồi chép (E-D3a có D và F). Thả `R` giữa F là lỗi y như giữa P | Pin `R` từ lúc bộ chọn đường trả đường ghi hay đọc `R` (F, P, C) tới hết khung. Đề xuất sửa chữ QĐ-14 thêm F |
+| C-19 | QĐ-14 "nợ do grant mở" | Target của WP-RT1 không qua `ResourceLedger` (C-1), nên không có grant mở của cache. Mục rảnh không bị pin. Nhưng mục đã đặt trước từ khung trước rồi được dùng lại trong khung (`InUse{reserved: true}`) vẫn nằm trong `held` của `macon.viewport_pool` và bị pin (hôm nay `trim_to_quota` bỏ qua mục `in_use`, `gpu/viewport.rs:123-125`) | Nợ ở WP-RT1 có hai nguồn, đều do mục bị pin khi hạn mức giảm giữa khung: `R` (`macon.scene_target`) và mục pool `InUse{reserved: true}` (`macon.viewport_pool`). Trả ở cuối khung. Phần "nợ do grant mở" thuộc G3 |
+| C-20 | ADR 0015 6.2 "dựng `FramePlan` ≤ 0,05 ms p95 trên máy dev" | Máy dev bị cấm chạy cargo (quy tắc của chủ dự án); chỉ có home1 | Đo trên CPU home1, bản `--release`, ghi rõ máy. Số đó không thay cho máy dev |
+
+## 2. Hiện trạng thật của mã (`b77f1d0`)
+
+### 2.1 Vị trí, vòng đời, đếm byte
+
+| Mục | Hiện trạng (file:dòng) | Khác ADR / ghi chú |
+|---|---|---|
+| `ViewportPool` | `gpu/viewport.rs:32-43` (`entries: Vec<Option<Entry>>`, `created`, `memory: Option<CacheLink>`). `Entry` `:9-18` (texture, view, bind group, `in_use`, `reserved`). Trường `Gpu::viewports` `gpu/context.rs:38-71` | QĐ-7 đòi `TargetPool` cho mọi loại target |
+| Khoá tái dùng | `acquire` `gpu/viewport.rs:152-160`: chỉ so `size` | QĐ-7: `(size, format, samples, usage)`. Hôm nay mọi viewport cùng định dạng và usage nên khoá theo cỡ là đủ đúng, không đủ cho loại target khác |
+| Tạo texture viewport | `:161-207`: `RENDER_ATTACHMENT \| TEXTURE_BINDING`, `sample_count 1`, định dạng của pool, `created += 1` | |
+| Thả cuối khung | `end_frame` `:261-298`, gọi ở `gpu/draw.rs:300` **sau** submit lớp chính. Bước 1 (`:262-266`) thả mọi mục không dùng trong khung; bước 2 (`:267-272`) cắt mục đã đặt trước theo hạn mức hiện tại; bước 3 (`:273-294`) mục dùng trong khung `try_reserve` → giữ hoặc thả; dồn ô `:296` | Mục không dùng 1 khung bị thả: tương đương `N_IDLE = 0` (C-4). Đo ở 2.3 |
+| Thả khi thiếu chỗ | `release_idle` `:245-251` (bậc 1 của thang); gọi từ `gpu/draw.rs:686`, `:695` (nhận chỗ viewport), `:172` (`SceneRoom::evict_idle`), `offscreen.rs:599` (thang đích offscreen) | Không nhận `&FramePins` (QĐ-14): an toàn nhờ cờ `in_use`, không theo cấu trúc |
+| Cắt theo hạn mức | `fit_to_quota` `:99-102` ← `Gpu::fit_memory` `gpu/context.rs:244-247` (sau sự kiện app); `trim_to_quota` `:114-131` | Giữ (PR #97) |
+| `R` sống ở đâu | `gpu/retained.rs`: `Retained {machine, texture: Option<SceneTexture>, memory: Option<CacheLink>, …}`; tạo ở `sync_texture` `:280` (`RENDER_ATTACHMENT \| TEXTURE_BINDING \| COPY_SRC`); chép `copy_to` `:262`; byte `bytes` `:102`; cache `macon.scene_target`; máy trạng thái `gpu/retained/policy.rs` (`SceneMachine`, `K_SCENE = 60` `:48`) | Ngoại lệ E-D3a: phải về `TargetPool` |
+| Trần cứng khi cấp `R` | `SceneRoom` `gpu/draw.rs:142-174` (cài `SceneBudget`; `evict_idle` → `viewports.release_idle()`) | Sau RT1: `SceneRoom` giữ `&mut TargetPool` |
+| Dựng và encode | `draw_frame` `gpu/draw.rs:201-314`; `build_layer` `:375-425`; `encode_layer` `:429-573` (một encoder, một render pass "frame", `LoadOp::Clear`, `Store`, `:504-517`); `submit_layer` `:576-584` | |
+| Viewport | nhánh `Primitive::Viewport` `gpu/draw.rs:654-749`: lồng → `viewports_skipped` `:655-660`; nhận chỗ `:670-704`; `acquire` `:705`; **vẽ đệ quy và submit ngay** `draw_layer` `:710-718` → `:356-369`; instance blit `:720-745`; lượt `BatchKind::Viewport` `:747`, encode `:533-541` | QĐ-7: kế hoạch thay "submit viewport trước lớp cha" |
+| Submit mỗi khung | `queue.submit` trong mã không test: `gpu/draw.rs:580` (mỗi lớp: 1 + M), `gpu/frame_timer.rs:183` (resolve timestamp, chỉ `GpuTimings` có pass đo), `offscreen.rs:716` (đọc ảnh về), `gpu/unpremultiply.rs:268` (pass chia alpha, chỉ cửa sổ `PostMultiplied`), `gpu/textures.rs:604` (`queue.submit([])` trong `wait_idle`, chỉ ở thang thu hồi texture) | Suy ra từ mã (không có bộ đếm submit): offscreen `1 + M` vẽ + 1 đọc về (+1 timestamp ở `GpuTimings`); cửa sổ `1 + M` (+1 `PostMultiplied`) (+1 timestamp). Khung vẽ lại vì atlas đầy (`offscreen.rs:657-671`) nhân đôi phần vẽ |
+| Số pass | `work.passes += 1` ở `gpu/draw.rs:446` (mỗi lớp) và `gpu/unpremultiply.rs:226` (pass chia alpha). Chép `R` → đích không phải render pass, không đếm | Đo: `passes = 1 + M` (2.3) |
+| Timestamp | Vòng không chặn `gpu/frame_timer.rs`: `FRAME_TIMER_SETS = 3` `:17`, `MAX_TIMED_PASSES = 16` `:21`, `next_pass` `:135`, `submit` `:164-197` (encoder và **submit riêng**). Timer đồng bộ cũ `gpu/timer.rs` (2 query `:35`, chỉ số 0/1 `:51-57`, chờ sau mỗi submit `:68-94`), chọn ở `Gpu::pass_timestamps` `gpu/context.rs:169` | C-10 |
+| Đếm byte | `Accounting` `resource/mod.rs:239-254` (`reserved_gpu`, `reserved_cpu`, `pending_instance`, `surface_bytes`, `staging_bytes`); `totals` `:329-341` (instance sống tính vào cả trần GPU và CPU); `Gpu::gpu_bytes_held` `gpu/context.rs:296-299` = `held_without_scene` `:302-305` + `R`; `bytes_outside_textures` `:308-314` = atlas + atlas màu + `viewports.bytes()` + surface + staging; `ViewportPool::bytes` `gpu/viewport.rs:223` (mọi mục, 4 B/px); `held` `:134` (mục đã đặt trước, báo `macon.viewport_pool`) | `R` tính một lần qua `retained.bytes()` |
+| Instance khi có viewport | `pending_instance += reserved_here` trước khi vẽ con, `-=` sau (`gpu/draw.rs:708-719`): byte của lớp con rời sổ khi con đã submit | Hoãn encode làm mọi lớp sống tới submit: mục 3.5 |
+| Thống kê | `ResourceStats::{viewport_textures, viewport_textures_created, scene_target_bytes, scene_targets_created}` `resource/mod.rs:158-173`; `FrameStats::passes` `profile.rs:248`, `gpu_passes_untimed` `:294`, `render_path` `:322` | |
+
+### 2.2 Điều mã khác ADR (tóm tắt)
+
+1. Khoá pool theo cỡ (QĐ-7 đòi bốn trường).
+2. `N_IDLE` hiệu dụng là 0, không có `T_IDLE` (QĐ-5).
+3. `1 + M` submit vẽ, cộng submit riêng cho timestamp, đọc ảnh về, pass chia alpha (QĐ-7 đòi một).
+4. Không có `FramePlan`, không có kiểm trước encode (QĐ-7, QĐ-14 PL1).
+5. Hàm đuổi không nhận `&FramePins` (QĐ-14).
+6. `R` ngoài pool (ngoại lệ E-D3a).
+7. Không có `targets_created`, `transient_peak_bytes`, `pinned_over_quota_bytes` (QĐ-12, QĐ-14).
+
+### 2.3 Số đo hiện trạng (home1, adapter phần mềm `llvmpipe (LLVM 15.0.7, 256 bits)`, bản debug)
+
+Nguồn: `changes/WP-RT1-baseline.md` (trong repo): lệnh tái tạo, tên adapter và mọi dòng `MEASURED` nguyên văn của
+lượt `rt1fix1-gate-1216b` (2026-12-16, home1) trên cây `13af269` (= `b77f1d0` + test đo). Lượt đó chạy gate đầy đủ
+(`MACON_REQUIRE_GPU=1`, không lọc) rồi 4 test đo; `REMOTE_EXIT=0`, không có dòng `SKIPPED`. Tên adapter do chính
+test đo in (`MEASURED rt1 adapter … name=…`), với `with_prefer_software(true)`.
+
+(a) Số pass theo số viewport `M` (khung thứ hai cùng cảnh; mỗi viewport 12×12 dp, một hình bên trong; cộng một hình UI):
+
+| M | 0 | 1 | 2 | 4 | 8 | 15 | 16 | 20 |
+|---|---|---|---|---|---|---|---|---|
+| `passes` (Counters) | 1 | 2 | 3 | 5 | 9 | 16 | 17 | 21 |
+| `batches` | 1 | 3 | 5 | 9 | 17 | 31 | 33 | 41 |
+| `viewport_textures` | 0 | 1 | 2 | 4 | 8 | 15 | 16 | 20 |
+| `gpu_passes_untimed` (GpuTimings, adapter có `TIMESTAMP_QUERY`) | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 5 |
+
+Mọi khung `GpuTimings` có `GpuSample`. Trần 16 pass đo được đúng như `MAX_TIMED_PASSES`.
+
+(b) Có `R` (`with_retained_target(true)`): khung đầu và khung lặp lại đều đi `RetainedFull` (E-D3a chưa có P/C),
+`passes = 1` khi `M = 0`, `passes = 3` khi `M = 2`. Chép `R` → đích không tính là pass. `scene_target_bytes = 102400`
+(320×80×4).
+
+(c) Texture viewport tạo trong 60 khung, một viewport cỡ `(20 + 4·(i mod p)) × 20` dp:
+
+| Kịch bản | p = 1 | p = 2 | p = 3 | p = 5 | p = 60 | có/vắng xen kẽ, vắng 1 khung | vắng 2 | vắng 3 |
+|---|---|---|---|---|---|---|---|---|
+| `viewport_textures_created` **đo** | 1 | 60 | 60 | 60 | 60 | 30 | 20 | 15 |
+| Mô hình sau WP-RT1 (`N_IDLE = 2`, hạn mức đủ, đồng hồ giả, chưa chạy) | 1 | 2 | 3 | 60 | 60 | 1 | 1 | 15 |
+
+(d) 1.000 hình, mức `Timings`, 200 khung sau 10 khung khởi động: `encode_ns` p50 = 3.217.866, p95 = 3.537.953,
+max = 3.712.890; `frame_ns` p50 = 6.896.095, p95 = 7.433.275. **Bản debug, adapter phần mềm**: `encode_ns` gồm dựng
+instance, ghi lệnh và submit (`profile.rs:273`). Số này chỉ là ngữ cảnh. Nó không phải baseline cho 6.2 (6.2 đo
+riêng bước dựng kế hoạch, bản release).
+
+Không đo được hôm nay: số submit (không có bộ đếm; bảng 2.1 là suy ra từ mã), và mọi số ms trên GPU thật (RTX là nợ #116).
+
+## 3. Thiết kế
+
+### 3.1 Module và kiểu (mọi kiểu `pub(crate)`)
+
+- `gpu/plan.rs` (mới, **thuần CPU**, không import `wgpu`): `FramePlan`, `PassDesc`, `TargetRef`, `TargetId`,
+  `Load`, `Store`, `PassWork`, `PassGroup`, `PlanError`, `Lifetimes`. Test ở `gpu/plan/tests.rs`.
+- `gpu/targets.rs` (thay `gpu/viewport.rs`): `TargetPool` (texture, view, bind group, pipeline blit dời từ
+  `ViewportPool`) dựng trên `gpu/targets/book.rs` (**thuần CPU**): `PoolBook`, `TargetDesc`, `TargetFormat`,
+  `TargetUsage`, `TargetLifetime`, `TargetOwner`, `TargetKind`, `FramePins`, chính sách mục rảnh. Test và mô hình
+  tham chiếu ở `gpu/targets/tests.rs`. `book` nói chuyện với hạn mức qua trait `Quota` (cài cho `CacheLink`; test
+  cài sổ giả).
+- `gpu/viewport.rs` bị xoá ở RT1-b. `VIEWPORT_POOL_NAME` dời sang `targets.rs`, giữ giá trị.
+- Ranh giới: `plan.rs` và `book.rs` không dùng `wgpu`, `winit`, `Instant::now` (thời gian vào qua tham số).
+  `check_boundaries.py` không cần đổi (module con của `gpu`). Test `window_path_sources_never_wait_for_the_gpu`
+  (`gpu/frame_timer.rs:313`) thêm `targets.rs`, `plan.rs` vào danh sách tệp không được chờ GPU.
+
+```rust
+// gpu/targets/book.rs
+pub(crate) struct TargetDesc { pub size: (u32, u32), pub format: TargetFormat, pub samples: u32, pub usage: TargetUsage }
+pub(crate) enum TargetFormat { Output }            // định dạng đích của bộ vẽ (pipeline dựng theo nó), 4 B/px
+pub(crate) struct TargetUsage(u8);                 // ATTACHMENT | SAMPLED | COPY_SRC | COPY_DST
+pub(crate) enum TargetLifetime { Transient, Persistent(TargetOwner) }
+pub(crate) enum TargetOwner { Scene }              // WP sau thêm Layer, Viewport, App (C-8)
+pub(crate) enum TargetKind { Viewport, Scene }     // loại QĐ-3 cho thống kê; WP sau thêm EffectTransient, ...
+pub(crate) struct PoolSlot(u32);                   // chỉ số ô, ổn định tới end_frame
+pub(crate) struct FramePins { slots: Vec<bool>, scene: bool }
+impl TargetDesc { pub(crate) fn bytes(&self) -> u64 }   // w·h·bpp(format)·samples, nhân có kiểm tràn
+
+// gpu/plan.rs
+pub(crate) struct TargetId(u16);                   // chỉ số target tạm trong kế hoạch
+pub(crate) enum TargetRef { Surface, Transient(TargetId), Persistent(TargetOwner) }
+pub(crate) enum Load { Clear([f64; 4]), Load }     // màu xoá premultiplied tuyến tính (QĐ-8)
+pub(crate) enum Store { Store, Discard }
+pub(crate) enum PassWork { Draw(LayerIndex), Copy { src: TargetRef, rect: PixelRect } }
+pub(crate) enum PassGroup { Scene, Viewport }      // nhóm timestamp (3.7); WP sau thêm Blur, Composite, ...
+pub(crate) struct PassDesc {
+    pub target: TargetRef, pub load: Load, pub store: Store, pub resolve_to: Option<TargetRef>,
+    pub region: PixelRect, pub reads: Vec<TargetRef>, pub work: PassWork, pub group: PassGroup,
+}
+pub(crate) struct FramePlan { passes: Vec<PassDesc>, transients: Vec<TransientDecl> }
+struct TransientDecl { desc: TargetDesc, kind: TargetKind, slot: PoolSlot }
+impl FramePlan {
+    pub(crate) fn declare(&mut self, desc: TargetDesc, kind: TargetKind, slot: PoolSlot) -> TargetId;
+    pub(crate) fn push(&mut self, pass: PassDesc);
+    pub(crate) fn validate(&self, env: &PlanEnv) -> Result<Lifetimes, PlanError>;
+}
+pub(crate) struct PlanEnv { surface: TargetDesc, scene: Option<SceneEnv> }   // SceneEnv: desc + nội dung hợp lệ?
+```
+
+`PassGroup` không có trong ADR: thêm vì QĐ-12 đòi thời gian theo nhóm pass.
+
+### 3.2 `TargetPool`
+
+**Mục.** Mỗi ô giữ `desc`, `lifetime`, `kind` (loại lần cấp gần nhất, cho thống kê), trạng thái (bảng 4.2), cờ
+`reserved` (đã đặt trước ở cache của mục), và đối tượng GPU (texture, view, bind group nếu `usage` có `SAMPLED`).
+
+**Cấp mục tạm** `acquire(device, desc, kind, pins) -> PoolSlot`: tìm ô `Idle` cùng `desc` đầy đủ (không bao giờ ô
+`Persistent`), chuyển sang `InUse` và ghi vào `pins`. Không có thì tạo texture (`targets_created += 1`; viewport còn
+`viewport_textures_created += 1`). Thứ tự chọn khi có nhiều ô cùng khoá: ô có `idle` nhỏ nhất, rồi chỉ số nhỏ nhất
+(tất định, mô hình dùng cùng luật).
+
+**Mục bền.** `ensure_persistent(device, owner, desc) -> (PoolSlot, created: bool)`: có ô của `owner` cùng `desc` thì
+dùng lại; khác `desc` (đổi cỡ) thì thả ô cũ và tạo mới. `drop_persistent(owner)`, `persistent(owner) ->
+Option<PoolSlot>`. Mục bền **không** qua chính sách mục rảnh và **không** vào `macon.viewport_pool`: chủ của nó
+(`Retained` cho `Scene`) giữ đặt trước ở cache riêng (`macon.scene_target`) và quyết sống chết theo máy trạng thái.
+Pool chỉ giữ đối tượng GPU và đếm byte.
+
+**Đồng hồ.** Kiểu thời điểm là `crate::time::Instant` (không `Option`). Nguồn là tham số `now: impl FnOnce() ->
+Instant` do host truyền (C-5): cửa sổ và `OffscreenRenderer::render` truyền `Instant::now`; headless truyền
+`pacer.now()` qua `render_attempt`/`fit_memory` (`pub(crate)`), nên ở `TimeMode::Virtual` tuổi mục rảnh đo bằng
+thời gian ảo, cùng nguồn `now` mà vòng lặp headless dùng cho hẹn giờ và khung (`headless.rs:1160`, `:1452`). Pool gọi `now`
+**đúng một lần** ở đầu mỗi lần `end_frame`/`fit_to_quota` khi pool có **ít nhất một ô tạm** (`InUse` hoặc `Idle`),
+và **không gọi** khi không có ô tạm nào (khung không viewport, pool rỗng hoặc chỉ có `R`). Ở nhánh không gọi, không
+có quyết định nào phụ thuộc thời gian: không có ô để tính tuổi và không có ô chuyển sang rảnh. Mọi phép so trong một
+lần gọi dùng cùng một giá trị `t = now()`. Tuổi = `t.saturating_duration_since(since)`: đồng hồ đứng thì tuổi
+không tăng, đồng hồ lùi (không xảy ra với `Instant` đơn điệu, nhưng đồng hồ giả có thể) thì tuổi = 0; trong cả hai
+ca ô vẫn bị thả theo `N_IDLE`, nên không có ô nào sống vô hạn.
+
+**`since`.** Trường `since: Instant` chỉ có ở trạng thái `Idle`. Nó là thời điểm **bắt đầu** giữ ô rảnh: giá trị `t`
+của chính lần `end_frame` chuyển ô `InUse → Idle`. Ô `Idle` không dùng trong khung **không** đổi `since`. Ô `Idle`
+được `acquire` lại thì bỏ `since` (`InUse` không có trường thời gian); lần chuyển rảnh sau đặt `since` mới. Không có
+lúc nào ô `Idle` thiếu `since`: ô chỉ vào `Idle` qua bước 2 dưới đây, và bước 2 chỉ chạy khi có ô tạm, tức là khi
+`t` đã được đọc. Ở WP-RT1 không có lần đọc đồng hồ lúc `acquire`, nên "lúc dùng lần cuối" và "lúc chuyển rảnh" là
+cùng một `end_frame`; đột biến M-21–M-23 (7.4) kiểm định nghĩa này.
+
+**Cuối khung** `end_frame(now, pins: FramePins)`, gọi **sau** submit duy nhất (hoặc sau khi bỏ encoder, 3.4), luôn
+đúng một lần mỗi lần `draw_frame` bắt đầu. Nếu không có ô tạm: không đọc đồng hồ, không làm gì (chỉ `report`).
+Nếu có ô tạm thì đọc `t = now()` một lần, rồi:
+0. Đo nợ của pool (3.8): `max(0, held − quota)` phần nằm ở ô `InUse{reserved: true}`. Bước này không dùng `t`.
+1. Ô **đã `Idle` từ trước lần gọi này** (không dùng khung này): `idle += 1`; thả khi `idle > N_IDLE` hoặc
+   tuổi `≥ T_IDLE`. Bước này chạy **trước** bước 2, nên ô vừa dùng trong khung không bị tăng `idle` hay tính tuổi.
+2. Ô `InUse{reserved: false}`: `Quota::try_reserve(bytes)`; được thì `Idle { idle: 0, since: t, reserved: true }`,
+   không thì thả. Ô `InUse{reserved: true}`: `Idle { idle: 0, since: t, reserved: true }`.
+3. Cắt theo hạn mức hiện hành (thứ tự: `idle` lớn trước, rồi `since` cũ trước, rồi chỉ số lớn trước), đến khi
+   `held ≤ quota`.
+4. Dồn ô, `report`.
+
+Khung đầu đời (ví dụ): khung 1 có viewport ⇒ `acquire` tạo ô `InUse{reserved: false}`; `end_frame` thấy một ô tạm,
+đọc `t1`; bước 1 không có ô; bước 2 ⇒ `Idle{0, since: t1}`. Khung 2 lúc `t2 = t1 + 1,5 s` không viewport ⇒ có ô
+tạm nên đọc `t2`; bước 1: `idle = 1 ≤ N_IDLE` nhưng tuổi 1,5 s `≥ T_IDLE` ⇒ thả. Đây là ca kiểm T-idle-first
+(7.1, 7.2).
+
+**Ngoài khung** (sau sự kiện app, áp lực, `attach`): `fit_to_quota(&FramePins::EMPTY, now)`: nếu có ô `Idle` thì đọc
+`t` một lần, thả ô có tuổi `≥ T_IDLE` (không đổi `idle`, vì không có khung), rồi bước 3. Đây là điểm kiểm (3), (4)
+của QĐ-5. WP-RT1 không thêm lần đánh thức nào: app không vẽ và không có sự kiện thì ô rảnh sống quá `T_IDLE` cho tới
+điểm kiểm kế tiếp, nhưng vẫn trong hạn mức (P-1) (rà ở 3.11, mục RA-6).
+
+**Mức `Off`/`Counters` của profiler.** Tài liệu `ProfileLevel` (`profile.rs:35-39`) hứa "không gọi `Instant::now`".
+Đó là lời hứa của **profiler**. Pool là chính sách bộ nhớ, đọc đồng hồ ở mọi mức đo, nhưng chỉ khi có ô tạm (khung
+không viewport không đọc). Commit b5 thêm một câu vào tài liệu `ProfileLevel::Off` và `Counters`: "(lời hứa này là
+của profiler; pool target đọc đồng hồ một lần cuối khung khi đang giữ target tạm, ADR 0015 QĐ-5)".
+
+**Thang từ chối bậc 1** `release_idle(pins)`: thả mọi ô `Idle` (không bao giờ ô trong `pins`, không bao giờ ô bền).
+Mọi hàm đuổi của pool nhận `&FramePins` theo chữ ký (QĐ-14), không có hàm đuổi nào không nhận pin.
+
+**Byte.** `bytes()` = Σ `desc.bytes()` mọi ô (tạm, rảnh, bền). `bytes_of(owner)`, `bytes_transient()`.
+`gpu_bytes_held` sau RT1 = atlas + atlas màu + `targets.bytes()` + surface + staging + texture app, và **bỏ** số
+hạng `retained.bytes()` riêng: `R` tính đúng một lần, qua pool (bất biến B-1, 4.1). `held_without_scene` =
+`gpu_bytes_held − targets.bytes_of(Scene)`.
+
+**Hằng số.** `N_IDLE = 2`, `T_IDLE = 1 s`, `pub(crate)`, ghi "đề xuất ADR 0015 QĐ-5, chốt bằng số đo WP-RT1".
+`PoolBook` nhận chính sách `IdlePolicy { n_idle: u32, t_idle: Duration }` (không `Option`). `book` ở RT1-a đã có
+`since` và nguồn thời gian (mô hình chạy với đồng hồ giả). Commit chuyển cấu trúc (b2) nối nguồn thời gian của host
+ngay từ đầu nhưng dùng `IdlePolicy { n_idle: 0, t_idle: Duration::MAX }`: tuổi không bao giờ đạt `Duration::MAX`,
+nên hành vi đúng như hôm nay. Commit b5 chỉ đổi chính sách thành `2` / `1 s` (mục 5).
+
+**Chừa chỗ.** Lớp (WP-LAYER): `TargetKind::Layer`, mục tạm cùng khoá dùng chung với viewport. Hiệu ứng
+(WP-BLUR): `TargetKind::EffectTransient`, `TargetFormat::Rgba16Float` nếu Q4 của ADR 0019 đòi; bậc hạ chất lượng là
+`desc.size` nhỏ hơn. Render texture (ADR 0013 4.3): `TargetOwner::App(TextureHandle)`. MSAA: `samples > 1` chỉ với
+`usage = ATTACHMENT`, kiểm ở `validate`.
+
+### 3.3 `FramePlan` và phép kiểm CPU
+
+**Dựng.** Kế hoạch dựng **trong lúc** dựng instance (`add_list` hiện có), không thêm một lượt duyệt display list.
+Mỗi lớp (lớp chính, mỗi viewport) cho một `LayerIndex` trỏ vào `Vec<BuiltLayer>` của khung. Thứ tự pass: pass của
+viewport con đứng trước pass của lớp cha (thứ tự hậu tố). Lớp chính là pass `Draw` cuối, đích `Surface` (đường D)
+hoặc `Persistent(Scene)` (F, P); rồi `Copy { src: Persistent(Scene) }` lên `Surface` khi bộ chọn đường đòi chép.
+
+| Khung | Kế hoạch |
+|---|---|
+| D, không viewport | `[Draw(root) → Surface, Clear]` (một pass) |
+| D, M viewport | `[Draw(v1) → T1, Clear] … [Draw(vM) → TM, Clear] [Draw(root) → Surface, Clear, reads T1..TM]` |
+| F | như D nhưng root → `Persistent(Scene)`, rồi `[Copy Scene → Surface]` |
+| P (E-D3b) | `[Draw(root) → Persistent(Scene), Load, region = vùng hỏng]` rồi `Copy`; cần `Scene` hợp lệ |
+| C (E-D3b) | chỉ `[Copy Scene → Surface]`; cần `Scene` hợp lệ |
+
+**Kiểm (`validate`, trước encode).** Trả lỗi đầu tiên theo thứ tự pass, và khoảng sống khi hợp lệ.
+
+| # | Luật | Lỗi |
+|---|---|---|
+| K1 | Mọi `TargetRef::Transient(id)` có `id` đã khai | `UnknownTarget` |
+| K2 | Pass đọc (`reads`, `Copy.src`) target **đã được ghi** (`Store`) bởi pass trước trong kế hoạch, hoặc target bền có nội dung hợp lệ (`PlanEnv`) | `ReadBeforeWrite` |
+| K3 | Không pass nào đọc chính target nó ghi | `ReadWriteSame` |
+| K4 | `Load` trên target tạm chỉ sau một pass `Store` lên nó; `Load` trên `Scene` chỉ khi nội dung hợp lệ; `Load` sau `Discard` là lỗi | `LoadWithoutContent` |
+| K5 | `Surface` không bao giờ được đọc (surface chỉ `RENDER_ATTACHMENT`, `gpu/surface.rs`) | `SurfaceRead` |
+| K6 | `resolve_to` chỉ khi `samples > 1`, cùng cỡ, cùng định dạng, đích resolve 1 mẫu | `ResolveMismatch` |
+| K7 | Pass `Draw` ghi target có `ATTACHMENT`, định dạng `Output`, 1 mẫu (pipeline hôm nay dựng cho đúng tổ hợp đó) | `AttachmentMismatch` |
+| K8 | `Copy`: nguồn có `COPY_SRC`, đích có `COPY_DST` hoặc là `Surface` offscreen có `COPY_DST`; `rect` nằm trong cả hai; nguồn khác đích | `CopyMismatch` |
+| K9 | Target đọc qua bind group có `SAMPLED` | `NotSampled` |
+| K10 | Mọi target tạm đã khai được ghi ít nhất một lần và được đọc ít nhất một lần (không khai thừa) | `UnusedTransient` |
+| K11 | PL1 (QĐ-14): mọi `PoolSlot` trong kế hoạch là ô sống, đang `InUse` và nằm trong `FramePins`; `Persistent(owner)` có ô sống | `DeadTarget` |
+
+**Khoảng sống.** Với mỗi target tạm, `[dùng đầu, dùng cuối]` (dùng = đọc, ghi, resolve). `transient_peak_bytes` =
+max theo chỉ số pass của tổng byte target tạm đang sống. Với viewport hôm nay: mọi target viewport sống tới pass
+cha, nên đỉnh = tổng byte viewport của khung (suy ra từ mã). WP-RT1 **không** dùng chung texture giữa hai target có
+khoảng sống rời nhau (chưa có ca nào); khoảng sống chỉ để tính đỉnh và cho WP-BLUR.
+
+**"Mọi target tạm đều được nhả."** Cấu trúc: `FramePlan` giữ `PoolSlot` của mọi target tạm. `TargetPool::end_frame`
+nhận `FramePins` (gồm mọi ô đã cấp trong khung) và chuyển **mọi** ô `InUse` khỏi trạng thái đó. Bất biến P-3 (4.1):
+sau `end_frame` không còn ô `InUse`. Kế hoạch bị bỏ (3.4) đi cùng đường đó.
+
+**Sai trong bản phát hành.** `validate` lỗi ⇒ `debug_assert!(false, …)`; bản phát hành bỏ **nhóm** chứa pass lỗi:
+với viewport là pass của nó và lượt ghép trong pass cha (bỏ khỏi danh sách lượt, không vẽ texture chưa ghi), đếm
+`viewports_skipped` (C-9). Lỗi ở lớp chính hoặc `Copy` của `R` (không có nhóm để bỏ): rơi về đường D cho khung đó
+(`R` về Cũ qua `SceneEvent` sẵn có), **không** đếm `viewports_skipped` (sai nghĩa). Theo quyết định Q-6 (8.2): không
+thêm bộ đếm công khai nào (không thêm trường ngoài ADR); nếu test cần đếm lần rơi về D thì dùng bộ đếm **nội bộ**
+chỉ có ở test (`#[cfg(test)]`, trong `FrameWork` hoặc `Gpu`). Không panic.
+
+**Chi phí.** Không viewport: 1 pass, 0 target tạm, `validate` O(1). `M` viewport: O(M) pass, O(M) lượt đọc. Không
+`HashMap`; trạng thái "đã ghi" là `Vec<u8>` theo `TargetId`. Ngân sách 6.2: ≤ 0,05 ms p95 cho khung 1.000 primitive.
+
+### 3.4 Luồng một khung: dựng → kiểm → encode → một submit
+
+```
+draw_frame:   scene_events → begin (damage, paint, pins) → build_layer(root) [đệ quy viewport: build, KHÔNG encode]
+              → choose_path (có thể tạo R qua ensure_persistent; pin R nếu F/P/C)
+              → plan.validate → encode mọi pass vào encoder của khung (tạo buffer instance ở đây)
+              → ghi Copy R → đích nếu có
+caller:       [PostMultiplied: pass chia alpha vào CÙNG encoder] [offscreen: copy đích → buffer đọc về vào CÙNG encoder]
+              → timer: resolve query + copy vào CÙNG encoder → Gpu::submit_frame()  (queue.submit DUY NHẤT)
+              → map_async timestamp → targets.end_frame(now, pins) → retained.record / trả nợ (3.8) → present / chờ đọc về
+```
+
+- `Gpu` giữ `frame: Option<FrameEncoder>` (encoder + `FramePins` + mốc timer). `Gpu::submit_frame()` là **chỗ duy
+  nhất** gọi `queue.submit` cho việc vẽ của khung, và đếm `work.submits` (trường `pub(crate)` của `FrameWork`, không
+  công khai; Q-1). `Gpu::discard_frame()` bỏ encoder không submit.
+- **Vẽ lại vì atlas đầy** (`offscreen.rs:657-671`): lần vẽ đầu **không submit**; `discard_frame` bỏ encoder, quay
+  timer về mốc (3.7), `targets.end_frame` nhả ô. Lần vẽ thứ hai dựng kế hoạch mới. Hôm nay lần đầu đã submit (lãng
+  phí GPU); sau RT1 khung vẽ lại vẫn một submit. Máy trạng thái `R` không đổi: lần đầu đã ghi "atlas đầy" ⇒ `R` Cũ,
+  lần hai đi F (`gpu/draw.rs:294-299`, `offscreen.rs:658-661`).
+- **Thứ tự `end_frame`:** hôm nay `viewports.end_frame()` chạy sau submit lớp chính (`gpu/draw.rs:300`). Sau RT1 nó
+  chạy sau `submit_frame` (do người gọi `draw_frame`), vì kế hoạch chưa submit vẫn tham chiếu ô. Bất biến E-1 (4.1).
+- **Atlas glyph:** `write_texture` của glyph chạy ngay khi dựng instance (staging của wgpu) và mọi lệnh vẽ của khung
+  chạy sau submit duy nhất. Đúng khi và chỉ khi trong một khung không ô atlas nào bị ghi hai lần. Hôm nay atlas chỉ bị
+  xoá ở đầu khung (`reset_if_overflowed`, `gpu/draw.rs:213`), và ô chỉ được cấp mới trong khung. Bất biến A-1 (4.1),
+  test GPU T-atlas (7.2).
+- **Bộ đệm `paint` (gradient):** mỗi lớp tạo buffer riêng (`gpu/draw.rs:1002-1027`, `create_buffer_init`), không có
+  buffer dùng chung ghi bằng `write_buffer`, nên hoãn submit không làm lớp sau ghi đè dữ liệu lớp trước (đã `grep`
+  `write_buffer` trong `src/gpu`: không có ở mã không test).
+- **Đối tượng bị thả khi encoder còn mở:** wgpu giữ tài nguyên mà command encoder tham chiếu. Không gọi
+  `Texture::destroy()` (H5 của ADR 0014 9.4); pool chỉ thả handle.
+
+### 3.5 Kế toán instance khi hoãn encode
+
+Hôm nay byte instance của lớp con rời `pending_instance` ngay sau khi con submit (`gpu/draw.rs:709`, `:719`). Sau RT1
+mọi lớp sống tới encode/submit: dữ liệu CPU (`Vec<u8>`) của mọi lớp, rồi buffer GPU của mọi lớp.
+
+- **Thiết kế:** sau khi dựng xong một viewport, `pending_instance += con.used() + blit` và **giữ** tới
+  `submit_frame`/`discard_frame` (đặt lại về 0). Lớp cha nhận chỗ trên tổng đó. Phép tính `Accounting::totals` không
+  đổi (`resource/mod.rs:329-341`). Đây là con số đúng: bộ nhớ đó sống thật.
+- **Hệ quả:** với ngân sách sát và nhiều viewport, khung có thể bỏ primitive hoặc viewport sớm hơn hôm nay. Ảnh của
+  test không đặt ngân sách sát không đổi. Test ngân sách (`tests/budget*.rs`, `qa_p5_budget`, `hardening_repro*`) có
+  thể đổi số `over_budget`/`viewports_skipped` nếu có viewport. Chưa kiểm: RT1-b chạy cả bộ. PM đã quyết (Q-7):
+  chấp nhận đổi hành vi, **nhưng** b2 phải liệt kê **từng** test ngân sách đổi kết quả, mỗi dòng gồm: tên test, chỉ số
+  đổi (`over_budget`, `viewports_skipped`, `primitives_skipped`, lỗi `Budget`…), số **trước** (trên `main`) và
+  **sau** (trên b2), và lý do cụ thể bằng phép tính byte (Σ byte instance của viewport nay nằm trong
+  `pending_instance`). PM duyệt danh sách trước khi đi tiếp b3. **Không** nới ngân sách của test nào để giữ kết quả
+  cũ; test đổi khẳng định chỉ sau khi PM duyệt dòng của nó.
+- Encode tạo buffer của từng lớp rồi thả `Vec` của lớp đó ngay, nên đỉnh CPU lúc encode không vượt đỉnh lúc dựng.
+
+### 3.6 Một submit mỗi khung, R-1 và cách đo
+
+| Đường | Hôm nay (suy ra từ mã) | Sau RT1 |
+|---|---|---|
+| Offscreen `render` | `1 + M` + 1 đọc về (+1 timestamp ở `GpuTimings`) (+ `1 + M` nữa nếu vẽ lại) | **1** (vẽ + chép `R` + resolve timestamp + copy đọc về trong một encoder) |
+| Cửa sổ | `1 + M` (+1 `PostMultiplied`) (+1 timestamp) | **1** |
+| Thang thu hồi texture (`gpu/textures.rs:604`, `queue.submit([])` để đẩy upload và chờ) | chỉ khi ngân sách thiếu | giữ nguyên, ngoài encoder của khung. Bộ đếm `submits` đếm nó riêng (`reclaim_submits`) để test "submit = 1" chỉ xét khung không qua thang |
+
+**R-1 (thời điểm GPU bắt đầu).** Hôm nay GPU vẽ viewport con trong lúc CPU còn dựng lớp cha. Sau RT1 GPU chỉ bắt đầu
+sau khi CPU dựng và encode xong cả khung. Độ trễ thêm tối đa ≈ min(thời gian GPU của các viewport, thời gian CPU dựng
+phần còn lại của khung) (suy luận). Khung không viewport: không đổi (một submit cả trước và sau).
+
+Đo:
+1. Bằng chứng tất định (home1, CI): `submits = 1`, `passes = 1 + M`, ảnh A/B giống từng byte (6).
+2. Số ms (RTX, nợ #116): `examples/frame_report.rs` thêm chế độ `viewports` (M ∈ {0, 4, 15}), ABBA A = `main`,
+   B = nhánh RT1, ≥ 24 vòng, script theo mẫu `changes/WP-SHADOW-perf/run.sh`. Chỉ số: `frame_ns` p50/p95 (offscreen:
+   gồm chờ đọc về, tức là thước đo độ trễ "submit → xong"), `encode_ns`, `GpuSample::ns` ghép theo `attempt_id`
+   (chỉ lấy mẫu của 200 khung đo, vẽ thêm tối đa 8 khung để thu mẫu trễ, như `frame_report.rs:731-804`).
+3. Trên home1: chạy cùng ABBA nhưng **nói thẳng** là adapter phần mềm không phân giải 5 % (như SHADOW-b 11.4).
+
+**Phương án lùi R-1** (ADR 8 R-1 "cho phép chia nhóm submit nếu số đo đòi"): `FrameEncoder::flush()` nội bộ, gọi sau
+nhóm viewport khi `M ≥ M_SPLIT` (hằng nội bộ, mặc định tắt). Chỉ bật khi số RTX đòi và PM duyệt; bộ đếm `submits` cho
+thấy ngay.
+
+### 3.7 Timestamp theo nhóm pass, ghép `attempt_id`
+
+- **Vòng không chặn** (`gpu/frame_timer.rs`): giữ `FRAME_TIMER_SETS`, `MAX_TIMED_PASSES = 16`, `next_pass`. Thêm:
+  mỗi cặp query ghi `PassGroup` (`groups: [PassGroup; MAX_TIMED_PASSES]` trong `TimerSet`); `submit` đổi thành
+  `record_resolve(&mut encoder)` (resolve + copy vào encoder của khung) và `after_submit()` (`map_async`); `harvest`
+  trả thêm tổng ns theo nhóm (nội bộ). `GpuSample { attempt_id, ns }` giữ nguyên nghĩa: `ns` = tổng mọi pass đo được,
+  `attempt_id` = lần thử đã submit. Với một submit, mọi pass của một lần thử nằm trong một submit, nên mẫu luôn đủ
+  pass của lần thử đó (trừ pass vượt trần, đếm `gpu_passes_untimed` như hôm nay).
+- **Mốc và quay lại:** `FrameTimer::mark()` trước lần vẽ, `rewind(mark)` khi `discard_frame`, để cặp query của lần
+  vẽ bị bỏ không bị resolve (query chưa ghi). Bất biến T-2 (4.1).
+- **Timer đồng bộ cũ** (`gpu/timer.rs`, benchmark offscreen): C-10. `pass_writes(i)`, `record_resolve(encoder, n)`,
+  `collect` đọc sau lần chờ đọc ảnh về của `render` (không thêm lần chờ). `take_gpu_time_ns` không đổi chữ ký và nghĩa.
+- **Pass chia alpha** (`PostMultiplied`): đã nhận chỗ ghi timestamp như mọi pass (`gpu/unpremultiply.rs:232`, `:238`,
+  `:261`). RT1 giữ, gắn nhóm `Scene` (pass cuối của cảnh).
+- Số theo nhóm: PM quyết (Q-3) nội bộ tới WP-BLUR; có test trong crate (`Scene + Viewport = ns`).
+
+### 3.8 Quan hệ với `MemoryLedger` và `ResourceLedger`
+
+| Phần | WP-RT1 | Hoãn (WP nào) |
+|---|---|---|
+| Mục rảnh của pool vào `GpuLayer` qua `macon.viewport_pool` (đặt trước cuối khung, bị từ chối thì thả, cắt theo hạn mức sau sự kiện và cuối khung) | Có, giữ đúng cách PR #97; thêm `N_IDLE`/`T_IDLE` | |
+| `R` vào `GpuLayer` qua `macon.scene_target` (`min_bytes`, `try_reserve` trước khi tạo) | Có, không đổi (`Retained` vẫn là chủ của đặt trước) | |
+| Mục đang dùng trong khung (nhóm Khung) | Chỉ trần cứng `Accounting`, không vào `MemoryLedger` | |
+| `FramePins` + mọi hàm đuổi của pool và `R` nhận `&FramePins` | Có (pool, `SceneRoom::evict_idle`, `Retained::fit_to_quota`/`shed_scene`) | LayerCache: WP-LAYER/FXCACHE |
+| `pinned_over_quota_bytes` | Có: cuối khung, trước khi nhả pin, đo `max(0, held(scene_target) − quota)` nếu `R` bị pin; cộng `max(0, held(viewport_pool) − quota)` phần nằm ở mục pool bị pin (`InUse{reserved: true}`, C-19). Ghi `FrameStats`. Rồi **trả**: cắt `R` (về Vắng, `SceneEvent` hạn mức) và cắt pool | Nợ do grant mở: G3 |
+| Lịch cắt trả nợ | Cuối khung (sau submit, khi pin nhả), cộng các điểm hiện có (sau sự kiện app) | Sau `commit` grant: G3 |
+| Yêu cầu bỏ `R` khi `R` bị pin | `scene_release_pending`: hoãn tới đầu khung kế (QĐ-14) | |
+| Target vào `ResourceLedger` (một sổ) | **Không** (C-1) | G3 |
+| `pending_release` của target | Không (C-2) | G3 / M-3 |
+| `B_eff` cho `EffectTransient` (ADR 0019 8.2) | Không | WP-LAYER/WP-BLUR |
+| Huỷ-dựng-lại kế hoạch một lần, `plan_rebuilds` | Không có đường nào cần (không hiệu ứng; `R` chỉ bị thả trước `choose_path`) | WP-LAYER |
+
+Đổi hành vi nhỏ: hôm nay `R` vượt hạn mức chỉ bị cắt ở `fit_memory` (sau sự kiện app); sau RT1 cũng bị cắt ở cuối
+khung. Ghi `RELEASE_NOTES`.
+
+### 3.9 `R` thành `SceneTarget` của pool; E-D3b vẫn chạy
+
+- `Retained` mất trường `texture`; giữ `machine`, `memory` (`macon.scene_target`), `ledger`, `enabled`, `pending`.
+  `sync_texture` → `targets.ensure_persistent(device, TargetOwner::Scene, desc_R)` với
+  `desc_R = { size: physical, format: Output, samples: 1, usage: ATTACHMENT | SAMPLED | COPY_SRC }`, đúng mô tả của
+  ngoại lệ E-D3a. `drop_scene` (máy trạng thái) → `targets.drop_persistent(Scene)`. `scene_targets_created` đếm khi
+  `ensure_persistent` báo `created`. `copy_to` thành pass `Copy` của kế hoạch.
+- `SceneRoom` (`gpu/draw.rs:142-174`) giữ `&mut TargetPool` thay `&mut ViewportPool`; `hard_fits` dùng
+  `targets.bytes_transient()` (thay `viewports.bytes()`); `evict_idle` → `targets.release_idle(pins)`.
+- `SceneHolder` (`gpu/admit.rs`) đọc byte `R` từ pool. `held_without_scene` không còn trừ tay (`gpu/draw.rs:334-336`).
+- Máy trạng thái `gpu/retained/policy.rs` **không đổi**. Test `src/offscreen/retained_tests.rs` (D ≡ F từng byte, byte
+  `R` đúng ở sổ, `R` bị thả trước mọi primitive) phải xanh không sửa khẳng định nào.
+- **E-D3b:** P = pass `Draw` lên `Persistent(Scene)` với `Load`, `region` = hộp bao vùng hỏng (lượt vẽ cắt theo vùng
+  hỏng như E-D3 thiết kế), rồi `Copy`. C = chỉ `Copy`. `PlanEnv::scene.valid` = máy trạng thái báo Hợp lệ. K2/K4 từ
+  chối P/C khi `R` không Hợp lệ. WP-RT1 thêm test CPU cho hai dạng kế hoạch này (chưa có đường thật: `PathCaps`
+  vẫn `default()`, `gpu/draw.rs:347`).
+
+### 3.10 API công khai
+
+Không đổi chữ ký nào. Thêm (struct đã `#[non_exhaustive]`, ADR 0015 QĐ-12 và QĐ-14 đã nêu tên; kiểu do kế hoạch chọn
+vì ADR không ghi):
+
+```rust
+// profile.rs — FrameStats
+pub targets_created: u64,          // texture target tạo trong lần thử (pool: tạm + bền, gồm R); QĐ-12
+pub transient_peak_bytes: u64,     // đỉnh byte target tạm của kế hoạch lần thử; QĐ-12
+pub pinned_over_quota_bytes: u64,  // nợ hạn mức của mục bị pin, đo cuối khung trước khi trả; QĐ-14
+```
+
+Ba trường là bộ đếm tất định ở mức `Counters` trở lên, `0` ở `Off` (như các bộ đếm khác). `FrameStats::passes` giữ
+nghĩa (render pass; pass `Copy` không đếm); tài liệu của nó (`profile.rs:246-248`) thêm câu "chép `R` không phải
+pass". Cập nhật `docs/SDK.md` (mục profiler, viewport), `docs/RELEASE_NOTES.md` (một submit, `N_IDLE`, cắt `R` cuối
+khung, ba trường). Không thêm trường `ResourceStats` (C-14, Q-2). `ResourceStats::{viewport_textures,
+viewport_textures_created}` giữ nghĩa: đếm ô loại `Viewport` của pool (ADR 0015 4.2 cuối).
+
+PM đã quyết (Q-2): thêm ba trường này ở RT1-b (b6); WP-T4 gom các trường còn lại. Số submit (`work.submits`) và
+thời gian GPU theo nhóm pass **không** công khai (Q-1, Q-3).
+
+### 3.11 Rà lỗi cùng loại: ca "chưa có dữ liệu" ở đầu đời (mục 3)
+
+Lỗi chặn của review r1 là một giá trị (`since`) được dùng trước khi có nguồn (đồng hồ chưa đọc ở khung đầu). Đã rà
+toàn bộ mục 3 tìm mọi giá trị đọc ở lần đầu, khi đối tượng vừa tạo, sổ chưa gắn, hay bộ đếm chưa có mẫu:
+
+| # | Chỗ (mục) | Ca đầu đời | Kết luận |
+|---|---|---|---|
+| RA-1 | 3.2 `since` của ô `Idle` | khung đầu chỉ có `InUse`, chưa có mốc rảnh | **Lỗi, đã sửa**: `since` không `Option`, lấy từ `t` đọc ở chính `end_frame` chuyển ô sang `Idle`; luôn có vì bước chuyển chỉ chạy khi đã đọc `t` (3.2 "Đồng hồ", "`since`"), ví dụ khung đầu ở 3.2, ca T-idle-first (7.1, 7.2) |
+| RA-2 | 3.2 thứ tự bước của `end_frame` | bản cũ không nói ô vừa chuyển `Idle` ở bước 1–2 có bị bước 3 tăng `idle` và tính tuổi trong cùng lần gọi không: nếu có thì ô dùng ở khung đầu bị đếm `idle = 1` ngay | **Lỗi cùng loại (không rõ thứ tự), đã sửa**: tính tuổi ô `Idle` cũ **trước**, chuyển ô `InUse` sau |
+| RA-3 | 3.2 đồng hồ đứng, lùi | khung đầu và khung kế cùng `t` (đồng hồ giả chưa tiến, hoặc hai khung trong một tick) | Đã nêu: tuổi = `saturating_duration_since`, ô vẫn bị thả theo `N_IDLE`; thêm vào mô hình (4.4) |
+| RA-4 | 3.2 `fit_to_quota` trước khung đầu | gọi sau sự kiện app khi pool rỗng | Không đọc đồng hồ (không có ô tạm), chỉ bước cắt; không có giá trị nào thiếu |
+| RA-5 | 3.2 b2 → b5 | bước chuyển tiếp có `Idle` không có `since` | Đã loại: `book` có `since` từ RT1-a; b2 dùng `IdlePolicy { 0, Duration::MAX }`, không có trạng thái `since` tuỳ chọn |
+| RA-6 | 3.2 không có khung sau | ô vừa rảnh ở khung cuối rồi app không vẽ nữa | Không phải thiếu dữ liệu mà là thiếu điểm kiểm: ô sống quá `T_IDLE` tới điểm kiểm kế tiếp (khung hoặc `fit_to_quota` sau sự kiện), vẫn trong hạn mức (P-1). Chấp nhận, như QĐ-5 "không thêm đánh thức"; ghi `RELEASE_NOTES` ở b5 |
+| RA-7 | 3.2 `acquire` khi có nhiều ô cùng khoá | luật chọn dùng `idle`; ô `InUse` không có `idle` | Không lỗi: chỉ ô `Idle` là ứng viên, mọi ô `Idle` có `idle` và `since` |
+| RA-8 | 3.2, 3.8 sổ chưa gắn (`memory = None`) | trước `attach_memory` hoặc ở test không có sổ | Bảng 4.2: ô dùng trong khung luôn được giữ, `reserved = false`, chỉ chịu `N_IDLE`/`T_IDLE`; `held` = 0. Offscreen gắn sổ trong `new` (`offscreen.rs:256`) nên không có khung nào chạy trước khi gắn |
+| RA-9 | 3.8 `pinned_over_quota_bytes` khung đầu | `R` chưa có, hoặc cache chưa đăng ký | Nợ = 0 khi không có `CacheLink` hoặc khi cache chưa giữ byte nào; công thức `max(0, held − quota)` không đọc giá trị nào chưa có. Ghi rõ ở b6 |
+| RA-10 | 3.3 `PlanEnv::scene` khung đầu | `R` Vắng: P/C không có nội dung | K2/K4 từ chối P/C; F ghi `R` bằng `Clear` trước `Copy` nên hợp lệ. `ensure_persistent` chạy trước `validate`, nên K11 thấy ô sống. Có ca CPU (7.1) |
+| RA-11 | 3.4 `FrameTimer::mark()`/`rewind` lần thử đầu | chưa bộ query nào được dùng; adapter không có `TIMESTAMP_QUERY` | `mark` của timer mới là vị trí đầu; `rewind` về đó là không làm gì. Không có timer ⇒ `mark`/`rewind` là no-op. Thêm ca T-2 ở lần thử đầu tiên của bộ vẽ (7.2) |
+| RA-12 | 3.7 timer đồng bộ cũ, query set lớn dần | khung đầu tạo set nhỏ (hôm nay 2 query) mà kế hoạch có `1 + M` pass | **Thiếu, đã bổ sung**: cỡ set tính từ `plan.passes.len()` **trước** encode; set nhỏ hơn thì tạo lại set và buffer resolve trước khi pass đầu ghi; pass vượt trần 2.048 không đo (C-10). Ca T-timer với `M = 20` ở **khung đầu** (7.2) |
+| RA-13 | 3.7 vòng không chặn | lần thử đầu chưa có mẫu cũ để thu | Hôm nay đã đúng (`harvest` trả rỗng); không đổi |
+| RA-14 | 3.9 `scene_targets_created` | lần `ensure_persistent` đầu | Đếm khi `created = true`, kể cả lần đầu; P-6 |
+| RA-15 | 3.10 ba trường `FrameStats` | lần thử đầu, mức `Off` | `0` ở `Off` như các bộ đếm khác; ở `Counters` lần đầu có `targets_created` = số texture tạo (≥ 1 nếu có viewport) |
+| RA-16 | 3.4 `scene_release_pending` | yêu cầu bỏ `R` trước khung đầu | Cờ khởi tạo `false`; yêu cầu khi `R` chưa có là không làm gì |
+| RA-17 | 3.6 `reclaim_submits` | thang thu hồi chạy trước mọi khung | Đếm vào lần thử đang mở; ngoài lần thử thì không vào `FrameStats` (như `queue.submit([])` hôm nay). Ghi ở b1 |
+
+## 4. Bất biến, bảng trạng thái, mô hình tham chiếu
+
+### 4.1 Bất biến
+
+| # | Bất biến | Kiểm ở |
+|---|---|---|
+| P-1 | Sau `end_frame` và sau `fit_to_quota`: `held(macon.viewport_pool) ≤ quota` | mô hình, `debug_assert` |
+| P-2 | Ô `Persistent` không bao giờ được `acquire` trả cho yêu cầu tạm | mô hình |
+| P-3 | Sau `end_frame`: không ô nào `InUse`; mọi ô được cấp trong khung đã ở `Idle` hoặc đã thả | mô hình, `debug_assert` |
+| P-4 | Sau `end_frame` có đọc đồng hồ (giá trị `t`): mọi ô `Idle` có `idle ≤ N_IDLE` và `t.saturating_duration_since(since) < T_IDLE` | mô hình |
+| P-10 | Mọi ô `Idle` có `since` (kiểu `Instant`, không `Option`), và `since` = giá trị `t` của lần `end_frame` chuyển ô từ `InUse` sang `Idle` gần nhất; ô `Idle` không dùng thì `since` không đổi | mô hình (mô hình ghi `t` của từng lần chuyển, so với `since` của cài đặt) |
+| P-11 | Mỗi `end_frame`/`fit_to_quota` gọi nguồn thời gian **0 hoặc 1** lần: 1 khi và chỉ khi lúc gọi có ô tạm (`end_frame`) hoặc ô `Idle` (`fit_to_quota`) | mô hình (nguồn thời gian giả đếm số lần gọi) |
+| P-5 | `bytes()` = Σ `w·h·bpp·samples` ô sống; `bytes_of(Scene)` = byte `R` báo ở `ResourceStats::scene_target_bytes` | mô hình, GPU |
+| P-6 | `targets_created` tăng đúng 1 mỗi texture tạo; `viewport_textures_created` chỉ cho ô loại `Viewport` | mô hình |
+| P-7 | Cờ `reserved` ⇔ khoản đặt trước ở cache: Σ byte ô `reserved` = `held` của cache giả (mô hình) / `CacheLink::held` (GPU) | mô hình, GPU |
+| P-8 | Chỉ số ô (`PoolSlot`) không đổi từ `acquire` tới `end_frame` (không dồn giữa khung) | mô hình |
+| P-9 | Không hàm đuổi nào thả ô có trong `FramePins` | mô hình (thử mọi hàm đuổi với pin ngẫu nhiên) |
+| B-1 | `gpu_bytes_held` tính byte `R` đúng một lần | GPU (`retained_target_bytes_are_exact_in_the_ledger`) |
+| PL-1 | Kế hoạch được encode đã qua `validate` (K1–K11) | `debug_assert` trong `encode`, test CPU |
+| E-1 | `targets.end_frame` chạy sau `submit_frame` hoặc `discard_frame`, đúng một lần mỗi `draw_frame` | `debug_assert` (cờ `frame` của `Gpu`), test trong crate |
+| S-1 | Mỗi lần thử vẽ không qua thang thu hồi: `work.submits == 1`; `queue.submit` chỉ xuất hiện ở `Gpu::submit_frame` và `gpu/textures.rs` `wait_idle` (mã không test) | test GPU trong crate; test quét nguồn (như `window_path_sources_never_wait_for_the_gpu`) |
+| A-1 | Trong một khung, không ô atlas glyph nào bị ghi hai lần | `debug_assert` trong `text_render` (đếm lần reset trong khung = 0 sau khi dựng bắt đầu); test GPU T-atlas |
+| T-1 | Mẫu GPU của lần thử `k` chỉ chứa pass của lần thử `k` | test GPU trong crate (như `gpu_sample_matches_the_attempt_that_submitted_it`) |
+| T-2 | Lần vẽ bị bỏ không để lại cặp query nào trong bộ của lần thử | test GPU (atlas đầy ở `GpuTimings`) |
+| D-1 | Nợ `pinned_over_quota_bytes` của khung `f` đã trả trước khi khung `f+1` bắt đầu: sau `end_frame`, `held ≤ quota` cho mọi cache của bộ vẽ | mô hình, GPU (hạn mức giảm giữa khung qua móc test) |
+
+### 4.2 Bảng trạng thái của một ô `TargetPool`
+
+Trạng thái: **S0** (chưa có ô), **S1** `InUse{reserved: false}`, **S2** `InUse{reserved: true}`, **S3** `Idle{idle:
+n, since: s, reserved: r}` (`s: Instant`, luôn có, P-10), **S4** `Persistent(owner)`. `t` là giá trị duy nhất đọc từ
+nguồn thời gian trong lần gọi (3.2 "Đồng hồ"); tuổi = `t.saturating_duration_since(s)`. `InUse` chỉ tồn tại giữa
+`draw_frame` và `end_frame` của nó (P-3). Mỗi cặp (trạng thái, sự kiện) có đúng một dòng; ô "không áp dụng" là cặp
+không thể xảy ra, có `debug_assert` nếu ghi rõ.
+
+| Trạng thái | Sự kiện | Kết quả |
+|---|---|---|
+| S0 | `acquire(desc)`, không ô `Idle` nào khớp | tạo ô ⇒ S1, vào `pins`; `targets_created += 1` (`viewport_textures_created += 1` nếu loại `Viewport`) |
+| S0 | `end_frame` | pool không có ô tạm ⇒ **không** đọc đồng hồ; không đổi gì (P-11) |
+| S0 | `fit_to_quota` ngoài khung | không có ô `Idle` ⇒ không đọc đồng hồ; không đổi gì |
+| S0 | `ensure_persistent(owner, desc)` | tạo ô ⇒ S4, `targets_created += 1`, báo `created` |
+| S0 | `release_idle`, cắt hạn mức, `drop_persistent`, `attach`, đồng hồ đứng/lùi | không đổi gì |
+| S1 | `acquire` (bất kỳ) | không là ứng viên (đang dùng); yêu cầu khác được ô khác hoặc ô mới |
+| S1 | `end_frame` (có ô tạm ⇒ đã đọc `t`) | bước 2: có sổ và `try_reserve` được ⇒ S3 `{0, since: t, reserved: true}`; bị từ chối ⇒ thả; không gắn sổ ⇒ S3 `{0, since: t, reserved: false}` |
+| S1 | `release_idle(pins)` giữa khung | giữ (ô nằm trong `pins`, P-9) |
+| S1 | cắt hạn mức, `fit_to_quota` | không áp dụng ngoài khung (P-3, `debug_assert`); giữa khung: giữ (chưa vào hạn mức) |
+| S1, S2 | `ensure_persistent`, `drop_persistent` | không đổi (chỉ chạm S4 của `owner`) |
+| S1, S2 | `attach` sổ mới | không áp dụng: `attach` chỉ gọi ngoài khung (`debug_assert`) |
+| S1, S2 | đồng hồ đứng/lùi | không áp dụng (`InUse` không có trường thời gian) |
+| S2 | `acquire` (bất kỳ) | không là ứng viên |
+| S2 | `end_frame` | bước 0 đo phần vượt hạn mức nằm ở ô này vào nợ (C-19, 3.8); bước 2 ⇒ S3 `{0, since: t, reserved: true}` |
+| S2 | `release_idle(pins)` giữa khung | giữ (bị pin) |
+| S2 | hạn mức giảm giữa khung | giữ (bị pin); phần vượt tính nợ ở `end_frame`, trả ở bước 3 cùng lần gọi |
+| S3 | `acquire(desc)` khớp khoá đầy đủ | ⇒ S1/S2 theo cờ `r`; bỏ `idle` và `since`; vào `pins`. Nhiều ô khớp: `idle` nhỏ nhất, rồi chỉ số nhỏ nhất |
+| S3 | `acquire` khác khoá | không đổi |
+| S3 | `end_frame`, ô không dùng trong khung | bước 1 (trước bước 2): `idle = n + 1`; thả nếu `n + 1 > N_IDLE` hoặc tuổi `≥ T_IDLE`; ngược lại S3 `{n + 1, since: s}` (`since` **không** đổi) |
+| S3 | `fit_to_quota` ngoài khung | đọc `t` (có ô `Idle`); thả nếu tuổi `≥ T_IDLE`; `idle` không đổi; rồi cắt hạn mức |
+| S3 | cắt hạn mức (bước 3, `fit_to_quota`) | thả theo thứ tự `idle` lớn, `since` cũ, chỉ số lớn, tới khi `held ≤ quota` |
+| S3 | `release_idle(pins)` | thả (ô `Idle` không bao giờ trong `pins`) |
+| S3 | `attach` sổ mới | thả (đặt trước thuộc sổ cũ) |
+| S3 | `ensure_persistent`, `drop_persistent` | không đổi |
+| S3 | đồng hồ đứng (`t = s`) hoặc lùi (`t < s`) | tuổi = 0; ô vẫn bị thả khi `idle > N_IDLE` (không sống vô hạn) |
+| S4 | `acquire` (bất kỳ) | không bao giờ khớp yêu cầu tạm (P-2) |
+| S4 | `end_frame`, `fit_to_quota`, `release_idle`, cắt hạn mức của pool | không đổi; không tính là "ô tạm" khi quyết có đọc đồng hồ không. Chủ tự cắt qua cache của nó (`macon.scene_target`) |
+| S4 | `ensure_persistent(owner, desc)` cùng `desc` | dùng lại, `created = false` |
+| S4 | `ensure_persistent(owner, desc')` khác `desc` | thả ô cũ, tạo ô mới ⇒ S4, `targets_created += 1`, `created = true` |
+| S4 | `drop_persistent(owner)` | thả (nếu `R` bị pin: hoãn tới đầu khung kế, `scene_release_pending`, 3.8) |
+| S4 | `attach` sổ mới | thả (chủ bị bỏ đăng ký trước, như `Gpu::attach_memory`) |
+| S4 | đồng hồ đứng/lùi | không áp dụng |
+
+Bước 0 của `end_frame` (đo nợ, 3.8) chạy trước bước 1; nó không đọc đồng hồ. Không gắn sổ (`memory = None`, chỉ test):
+ô dùng trong khung luôn được giữ (như `gpu/viewport.rs:278`), `reserved = false`, chỉ chịu `N_IDLE`/`T_IDLE`.
+
+Ca khung đầu, đủ cặp: khung 1 (S0 → `acquire` → S1 → `end_frame`, đọc `t1` → S3 `{0, t1}`); khung 2 không viewport
+lúc `t1 + 1,5 s` (S3 → `end_frame`, đọc `t2` → thả vì tuổi). Cùng kịch bản với đồng hồ đứng (`t2 = t1`): S3 `{1,
+t1}`, `{2, t1}`, rồi thả ở khung 4 vì `idle = 3 > N_IDLE`.
+
+### 4.3 Bảng trạng thái của `FramePlan` (một lần thử)
+
+| Trạng thái | Sự kiện hợp lệ | Kế tiếp | Sự kiện cấm (⇒ `debug_assert`) |
+|---|---|---|---|
+| `Building` | `declare`, `push`, `acquire` ô (vào pins), bỏ viewport (nhả ô ngay) | `validate` ⇒ `Sealed` hoặc `Rejected` | `encode`, `submit` |
+| `Sealed` | `encode` | `Encoded` | `push`, `declare` |
+| `Rejected` (bản phát hành) | bỏ nhóm lỗi (C-9) rồi `validate` lại **một** lần | `Sealed`, hoặc khung đi D không viewport | lặp lần hai |
+| `Encoded` | `submit_frame` ⇒ `Submitted`; `discard_frame` (vẽ lại) ⇒ `Discarded` | | `push`, `validate` |
+| `Submitted` | `targets.end_frame`, nhả pin, trả nợ | `Retired` | `encode` thêm |
+| `Discarded` | `targets.end_frame` (ô về `Idle`/thả như thường), timer `rewind` | `Retired` | `submit_frame` |
+| `Retired` | (kế hoạch bị huỷ) | — | mọi thao tác |
+
+### 4.4 Mô hình tham chiếu ngẫu nhiên (CPU, mọi job CI)
+
+Không thêm dependency: PRNG xorshift64* có seed (như test ngẫu nhiên WP-GRAD/SHADOW và `resource/ledger/tests.rs`).
+
+**Mô hình pool** (`gpu/targets/tests.rs`, ≥ 2.000 seed × 200 bước): mô hình là một `Vec` bản ghi `(desc, lifetime,
+state, idle, since, reserved)` viết thẳng theo bảng 4.2, không tối ưu, cộng sổ giả `QuotaBook {quota, held}`. Cài đặt
+`PoolBook` chạy song song trên cùng chuỗi thao tác sinh ngẫu nhiên:
+`begin_frame`; `acquire(desc)` với desc rút từ 6 khoá (2 cỡ × 3 tổ hợp usage/samples, gồm `samples = 4`);
+`ensure_persistent(Scene, desc)` / `drop_persistent`; `set_quota(q)` (tăng, giảm, về 0); `fit_to_quota`;
+`release_idle(pins)`; `end_frame(now)`; `attach` (sổ mới); hạn mức từ chối ngẫu nhiên. Đồng hồ giả là một bước
+thời gian riêng trong chuỗi thao tác: tiến 0–1,5 s (vượt `T_IDLE` thường xuyên), **đứng** (tiến 0, khoảng 1/4 số
+bước) và **lùi** tới 0,5 s (khoảng 1/20 số bước, chỉ đồng hồ giả). Chuỗi luôn bắt đầu từ pool rỗng, nên mọi seed có
+khung đầu đời; khoảng 1/4 seed ép khung đầu có viewport rồi tiến thời gian `> T_IDLE` ở bước kế. Nguồn thời gian
+giả đếm số lần bị gọi. Sau **mỗi** thao tác so: tập ô (khoá, trạng thái, `idle`, `since`, `reserved`), `created`,
+`viewport_created`, `bytes`, `held` sổ giả, số lần đọc đồng hồ; và kiểm P-1…P-11. Mô hình ghi `since` bằng giá trị
+`t` của lần chuyển `InUse → Idle` mà nó tự tính, không đọc của cài đặt. Ca cố định thêm: bảng 6.2 (`p` = 1, 2, 3, 5,
+60, hạn mức đủ và thiếu) với số mô hình ghi sẵn (mục 2.3 bảng (c), dòng "Mô hình"); T-idle-first (3.2: khung đầu có
+viewport, khung 2 lúc `+1,5 s` ⇒ thả ở khung 2); T-idle-stalled (đồng hồ đứng ⇒ thả ở khung 4 do `N_IDLE`);
+T-idle-two-ages (ô A rảnh lúc `t0`, ô B khác khoá rảnh lúc `t0 + 0,8 s`; lúc `t0 + 1,2 s` thả A, giữ B); T-idle-reuse (ô dùng
+liên tục 5 s, vắng một khung, quay lại: không tạo texture mới); T-no-clock (60 khung không viewport, rồi
+`fit_to_quota` với pool rỗng: 0 lần đọc đồng hồ).
+
+**Mô hình kế hoạch** (`gpu/plan/tests.rs`, ≥ 2.000 seed):
+1. *Kế hoạch tuỳ ý:* sinh 1–12 pass trên 0–6 target tạm + `Scene` + `Surface`, load/store/reads/Copy/resolve/samples
+   ngẫu nhiên (khoảng một nửa hợp lệ). Bộ kiểm tham chiếu viết O(n²) thẳng theo bảng K1–K11, chạy từng luật trên từng
+   pass theo thứ tự. So: kết quả `Ok`/`Err(lỗi đầu tiên, pass)`; khi `Ok`, khoảng sống từng target và
+   `transient_peak_bytes` (mô hình tính bằng cách duyệt từng chỉ số pass).
+2. *Kế hoạch từ cảnh:* sinh cây (0–20 viewport, có viewport lồng, viewport ngoài đích, cỡ 0) và đường D/F/P/C với `R`
+   Hợp lệ hoặc không. Hàm dựng kế hoạch thật (bản thuần CPU, không GPU) cho kế hoạch; khẳng định: hợp lệ khi đầu vào
+   hợp lệ (P/C chỉ khi `R` Hợp lệ); số pass `Draw` = 1 + số viewport được vẽ; viewport lồng và viewport cỡ 0 không có
+   pass; pass con đứng trước pass cha; khung D không viewport có đúng một pass, đích `Surface`, `Clear`.
+3. *Chèn lỗi:* lấy kế hoạch hợp lệ của (2), áp một trong 10 phép phá (đảo thứ tự con/cha, đổi `Clear` → `Load`, đọc
+   chính mình, xoá pass ghi, `Discard` trước `Load`, khai thừa, `Surface` thành nguồn, `resolve_to` với 1 mẫu, ô
+   chết, `Copy` thiếu usage) ⇒ phải bị từ chối đúng mã lỗi.
+
+**Mô hình vòng đời khung** (`gpu/targets/tests.rs`, ≥ 2.000 seed): chuỗi lần thử với vẽ lại ngẫu nhiên (atlas đầy),
+bỏ kế hoạch, pin `R`, hạn mức `scene_target` giảm giữa khung. Kiểm bảng 4.3 (thao tác cấm ⇒ lỗi trong mô hình),
+E-1, P-3, D-1, và `pinned_over_quota_bytes` = số mô hình tính.
+
+## 5. Thứ tự commit/PR, cổng, phương án lùi
+
+Mỗi commit: nhỏ, tiếng Anh, mệnh lệnh, ≤ 60 ký tự. Trước khi báo xong mỗi PR: gate đầy đủ trên home1 (không lọc),
+`python tools/generate_codemap.py` + `--check`; PM đẩy và mở PR; CI (gồm `check (windows-latest)`, tức WARP nếu
+runner có) xanh.
+
+### RT1-a — kế hoạch + phần CPU thuần (không đổi hành vi)
+
+| Commit | Nội dung | Cổng của bước |
+|---|---|---|
+| a1 `Add the frame plan and its CPU checks` | `gpu/plan.rs` (kiểu 3.1, `validate` K1–K11, khoảng sống), test đơn vị từng luật | test CPU xanh; `#[cfg_attr(not(test), allow(dead_code))]` có ghi người nhận (RT1-b), như `gpu/textures.rs:70` |
+| a2 `Add a reference model for frame plans` | mô hình 4.4 (1)–(3), ≥ 2.000 seed | 0 lệch |
+| a3 `Add the target pool book` | `gpu/targets.rs` (chỉ `mod book`), `book.rs` (bảng 4.2, `N_IDLE` tham số), `FramePins`, trait `Quota` | test đơn vị |
+| a4 `Add a reference model for the target pool` | mô hình pool + vòng đời khung, ca 6.2 | 0 lệch; bảng (c) mô hình khớp số ghi trong kế hoạch |
+| a5 `Measure frame plan build time` | test `#[ignore]` bản release: dựng + `validate` kế hoạch của khung 1.000 hình (1 pass) và khung 15 viewport, 10.000 lần, p50/p95 | số ghi vào kế hoạch; chạy `cargo test --release` trên home1 |
+| a6 `Record RT1-a results` | `changes/WP-RT1.md` mục 10, CODEMAP | |
+
+Cổng PR RT1-a: gate đầy đủ; không thay đổi ở mã không test ngoài module mới; ≥ 2.000 kịch bản mỗi mô hình, 0 lệch;
+dựng kế hoạch ≤ 0,05 ms p95 (home1, release; C-20). Lùi: revert PR (không có người gọi lúc chạy).
+
+### RT1-b — viewport và `R` chạy qua kế hoạch, một submit
+
+| Commit | Nội dung | Cổng của bước (mỗi bước gate đầy đủ trên home1) |
+|---|---|---|
+| b1 `Count frame submits` | `Gpu::submit_frame` là chỗ submit duy nhất của `draw.rs`/`offscreen.rs`/`unpremultiply.rs`/`frame_timer.rs`; `work.submits`; test quét nguồn; test GPU ghi số hôm nay (`1 + M` …) | số `submits` khớp bảng 3.6 cột "Hôm nay": biến suy luận thành số đo |
+| b2 `Draw viewports through the frame plan` | `TargetPool` thay `ViewportPool` (`N_IDLE = 0`, không `T_IDLE`: hành vi cũ), dựng hai pha, `validate`, encode mọi pass vào **một encoder mỗi `draw_frame`**, kế toán instance 3.5 | golden + mọi test GPU xanh không sửa khẳng định, TRỪ các test ngân sách trong danh sách bị ảnh hưởng (xem dưới); ảnh A/B giống từng byte (mục 6); `viewport_textures_created` bảng (c) **bằng số đo hôm nay**; danh sách test ngân sách đổi (nếu có): từng test, chỉ số, số trước/sau, lý do theo phép tính byte; PM duyệt trước b3; chỉ SAU khi PM duyệt từng test thì sửa đúng các khẳng định đã duyệt (không sửa khẳng định khác), rồi TOÀN BỘ test xanh; không nới ngân sách (Q-7) |
+| b3 `Submit each frame once` | offscreen: copy đọc về, resolve timestamp, timer cũ `2·n` query vào cùng encoder; cửa sổ: pass chia alpha, resolve; vẽ lại khi atlas đầy bỏ encoder + `rewind` | `submits = 1` (offscreen mọi mức đo, M ∈ {0, 1, 15, 16, 20}); `passes = 1 + M`; T-1, T-2; T-timer (7.2): khi `set_gpu_timing(true)` trả `true` thì `take_gpu_time_ns()` là `Some(ns)` với `ns > 0`; khi trả `false` thì `take_gpu_time_ns()` là `None` và test in `SKIPPED-CAPABILITY` (có đếm) |
+| b4 `Move the scene target into the target pool` | `R` = `Persistent(Scene)`; `SceneRoom`, `SceneHolder`; xoá `SceneTexture`; pin `R`; `scene_release_pending` | `retained_tests` xanh không sửa khẳng định; B-1; ảnh A/B |
+| b5 `Keep idle targets for two frames` | `IdlePolicy` thành `N_IDLE = 2`, `T_IDLE = 1 s` (nguồn thời gian của host đã nối từ b2, 3.2); câu làm rõ ở tài liệu `ProfileLevel::{Off, Counters}`; `RELEASE_NOTES` (gồm RA-6) | bảng (c) GPU = dòng "Mô hình" (test trong crate, đồng hồ giả); T-idle-first GPU (trong crate) và headless `TimeMode::Virtual` (7.2); `held` ≤ hạn mức |
+| b6 `Report targets created and pinned debt` | ba trường `FrameStats` công khai (Q-2 đã chốt: thêm ở b6), trả nợ cuối khung, `SDK.md` | test trường; D-1 |
+| b7 `Time frame passes by group` | `PassGroup` trong vòng timestamp | `Scene + Viewport = ns` |
+| b8 `Add the WP-RT1 mutation kit` | `changes/WP-RT1-mutations/run.py` + `test_classify.py` (mẫu SHADOW) | ≥ 12 KILLED, nền PASS |
+| b9 `Add a viewports mode to frame_report` + `Record RT1-b results` | ABBA, số, chưa kiểm | |
+
+Cổng PR RT1-b: gate đầy đủ; golden byte-exact; S-1; `passes = 1` khung không hiệu ứng; mô hình T-pool khớp; kit đột
+biến; ABBA home1 (ghi "không phân giải"); CI Windows xanh. PM đã quyết (Q-8): RT1-b merge khi chưa có số RTX, như
+GRAD/SHADOW, với cổng thay thế là bộ đếm (`submits`, `passes`, `targets_created`) + ảnh A/B giống từng byte với `main`
+(home1) + mô hình ngẫu nhiên (4.4). RTX p95 ≤ +5 % và R-1 là cổng **sau merge**, ghi nợ #116 (8.3).
+
+**Phương án lùi.** b2 lỗi ảnh: dừng, không đi tiếp (b2 là bước rủi ro nhất; giữ `N_IDLE = 0` để mọi khác biệt là do
+cấu trúc). b3 làm lệch timestamp: tách b3 làm hai (đọc về trước, timestamp sau). R-1 xấu trên RTX: `flush` theo nhóm
+(3.6). Revert cả RT1-b: mở lại ngoại lệ E-D3a (PM ghi lại; ADR không phải sửa vì điều kiện đóng là "WP-RT1 merge").
+
+## 6. Ngân sách đo được
+
+| Chỉ số | Mục tiêu | Cách đo | Máy |
+|---|---|---|---|
+| Golden hiện có (viewport, `R`, damage D/F, gradient, shadow) | giữ nguyên | test golden hiện có (dung sai 3/255) **và** ảnh A/B: test `#[ignore]` vẽ bộ cảnh (17 golden GPU, `viewport_scene` 1×/1,25×/1,5×/2×, `profile_scene`, cảnh gradient và bóng của `tests/offscreen/paint.rs` và bóng, `R` bật F, 20 viewport, viewport có chữ) rồi in SHA-256 từng ảnh; chạy trên `main` và trên nhánh, so dòng. CI không có ảnh `main` để so: ở CI chỉ có golden hiện có và so ảnh trong cùng lần chạy (7.3) | A/B với `main`: home1. Golden và so trong cùng lần chạy: home1 + CI |
+| `passes` khung không hiệu ứng, không viewport | 1 | bộ đếm (đo hôm nay: 1) | mọi máy |
+| `passes` với `M` viewport | `1 + M` (không đổi) | bộ đếm (đo hôm nay: `1 + M`) | mọi máy |
+| Số submit mỗi khung có `M` viewport | 1 (hôm nay suy ra `1 + M` + đọc về + timestamp) | `work.submits` (b1) | mọi máy |
+| Dựng kế hoạch 1.000 primitive | ≤ 0,05 ms p95 | a5, release | home1 CPU (C-20) |
+| `targets_created` chu kỳ `p` | = mô hình (bảng 2.3 (c)) | test GPU trong crate, đồng hồ giả; headless `TimeMode::Virtual` | home1 (adapter phần mềm, tên ở 2.3) + CI |
+| Khung không hiệu ứng p95 | ≤ +5 % so `main` | ABBA ≥ 24 vòng `frame_report` | **RTX (nợ #116)**. home1: chạy nhưng ghi thẳng "adapter phần mềm, không phân giải 5 %", nghiệm thu bằng bộ đếm + ảnh A/B |
+| R-1 với M viewport | báo số, không cổng | ABBA chế độ `viewports` | RTX; home1 chỉ ngữ cảnh |
+
+## 7. Kiểm chứng
+
+### 7.1 CPU (mọi job CI)
+
+- Test từng luật K1–K11, khoảng sống, đỉnh; kế hoạch P/C (E-D3b) hợp lệ/không hợp lệ theo `R`.
+- Bảng 4.2 và 4.3: mỗi ô một test.
+- Mô hình 4.4: pool, kế hoạch (3 phần), vòng đời khung; mỗi mô hình ≥ 2.000 seed; seed lỗi in ra để chạy lại.
+- Test quét nguồn S-1 và danh sách tệp không chờ GPU.
+
+### 7.2 GPU (`llvmpipe` home1, job `gpu-linux`; module con `tests/offscreen/*.rs` hoặc `src/offscreen/*_tests.rs`)
+
+- Toàn bộ golden và test GPU hiện có, không sửa khẳng định, ngoại lệ duy nhất là các test ngân sách do b2 liệt kê và PM đã duyệt từng test (Q-7; sau đó toàn bộ xanh) (`tests/offscreen.rs`, `paint.rs`, `retained_tests.rs`,
+  `headless.rs:335-336` khẳng định `passes`, `frame_counters_are_equal_across_two_runs_of_the_same_scene`).
+- T-viewport: ảnh A/B (mục 6).
+- T-submit: `submits = 1` ở offscreen với M ∈ {0, 1, 15, 16, 20}, mọi mức đo, có và không `R`; vẽ lại khi atlas đầy
+  vẫn 1.
+- T-pool GPU: bảng (c) với đồng hồ giả (test trong crate gọi `render_attempt`/`draw_frame` với nguồn thời gian giả);
+  hạn mức thiếu (`MemoryLedger` hạn mức nhỏ) ⇒ `targets_created` và `reserve_denied` khớp mô hình.
+- T-idle-first GPU: (trong crate, đồng hồ giả) khung 1 có viewport, khung 2 không viewport lúc `+1,5 s` ⇒ sau khung
+  2 `viewport_textures = 0` và `held(macon.viewport_pool) = 0`; khung 3 có lại viewport ⇒ `viewport_textures_created
+  = 2`. Cùng kịch bản lúc `+0,5 s` ⇒ texture giữ, khung 3 dùng lại (`created = 1`). (tích hợp, headless
+  `TimeMode::Virtual`) app vẽ viewport ở khung đầu, hẹn giờ 2 s, khung sau không viewport ⇒ `viewport_textures = 0`;
+  bắt đột biến M-24 (pool đọc `Instant::now` thay nguồn của host: thời gian thật chỉ trôi vài ms).
+- T-atlas: khung có chữ trong viewport và ngoài viewport, atlas gần đầy (cảnh `atlas_flood_scene`, `tests/offscreen.rs:298`)
+  ⇒ ảnh bằng ảnh `main` (A/B), `overflowed` như `main`.
+- T-timer: theo khả năng của adapter. Hai lần đo TÁCH RIÊNG, không chạy đồng thời: quy tắc loại trừ hiện tại (mã `gpu/context.rs`: vòng profiler chỉ chạy khi timer cũ tắt; `next_timed_pass` trả `None` khi timer cũ bật) GIỮ NGUYÊN ở WP-RT1, không thay đổi nghĩa timer cũ; nếu sau này muốn chạy đồng thời thì là thay đổi riêng có đặc tả và kiểm tương thích. Nhánh có `TIMESTAMP_QUERY` (`set_gpu_timing(true)` trả `true`): lần 1 tắt timer cũ, `GpuTimings`
+  với M = 0, 4, 16: mẫu của chính lần thử (`attempt_id`), `gpu_passes_untimed` = `max(0, 1 + M − 16)` (đo hôm nay:
+  0, 0, 1); tổng theo nhóm = `ns`; lần 2 bật timer cũ (và tắt `GpuTimings`): `take_gpu_time_ns()` là `Some(ns)`, `ns > 0`, và không panic với M = 20
+  ở **khung đầu** của bộ vẽ (set query lớn dần, RA-12). Nhánh không có (`set_gpu_timing(true)` trả `false`): khẳng
+  định `take_gpu_time_ns()` là `None`, `FrameStats::gpu` là `None` ở `GpuTimings`, khung vẫn ra ảnh và `submits = 1`;
+  rồi `common::skip_capability(..)` in `SKIPPED-CAPABILITY` (CI đếm riêng, không bao giờ xanh giả ở nhánh có số đo).
+  `llvmpipe` trên home1 báo có `TIMESTAMP_QUERY` (2.3 (a) `timestamp_query=true`); WARP chưa biết, CI Windows cho biết.
+- T-pin: hạn mức `macon.scene_target` giảm giữa khung (móc test) ⇒ khung vẫn ra ảnh đúng, `pinned_over_quota_bytes`
+  = số tính, `R` Vắng ở khung sau; `release_idle` gọi giữa khung không thả ô đang dùng.
+- T-lifecycle (phần pool): 1.000 khung đổi cỡ ngẫu nhiên, sổ `macon.viewport_pool` và `gpu_bytes_held` về đúng giá trị
+  khi viewport biến mất quá `N_IDLE` khung.
+
+### 7.3 Độc lập adapter, WARP
+
+CI chỉ có một commit, nên không so được ảnh với ảnh `main` vẽ trên cùng adapter. Test trên CI khẳng định bộ đếm (số
+submit, `passes`, `targets_created`) và so ảnh **trong cùng lần chạy**: viewport vẽ qua kế hoạch so với cùng nội dung
+vẽ thẳng (nền viewport đục, như `viewport_content_is_placed_clipped_and_layered`), và F so với D (`retained_tests`).
+Ảnh A/B với `main` (mục 6) chỉ chạy trên home1. WARP: chỉ job `check (windows-latest)` (`cargo test --workspace`),
+không chạy cục bộ.
+
+### 7.4 Đột biến (≥ 12, mô tả trước; M-21–M-26 là nhóm đồng hồ/`since` thêm sau review r1; kit `changes/WP-RT1-mutations/run.py` theo mẫu SHADOW: vá trong bộ nhớ, đúng một lần khớp, khôi phục ở `finally`, từ chối chạy trong cây có `.git`, phân loại KILLED/SURVIVED/BUILD_ERROR/INFRA_ERROR/TIMEOUT, nền phải PASS)
+
+Chuỗi "cũ" là mã **sẽ viết** ở RT1; kit chốt chuỗi đúng khi cài.
+
+| # | Tệp | Cũ → mới | Test dự kiến đỏ |
+|---|---|---|---|
+| M-1 | `plan.rs` K2 | `if !written[id] {` → `if false {` | `validate_rejects_read_before_write`, mô hình kế hoạch (3) |
+| M-2 | `plan.rs` K3 | điều kiện `reads.contains(&pass.target)` → `false` | `validate_rejects_read_write_same`, mô hình |
+| M-3 | `plan.rs` K4 | `Load::Load if !has_content` → `Load::Load if false` | `validate_rejects_load_without_content`, kế hoạch P khi `R` Cũ |
+| M-4 | `plan.rs` khoảng sống | `last[id] = i` → `last[id] = first[id]` | mô hình (khoảng sống, `transient_peak_bytes`) |
+| M-5 | `book.rs` khoá | so `desc == want` → so `desc.size == want.size` (hành vi cũ) | `acquire_matches_the_full_key`, mô hình pool |
+| M-6 | `book.rs` | bỏ điều kiện `lifetime == Transient` khi tìm ô | `persistent_is_never_lent`, P-2 |
+| M-7 | `book.rs` `N_IDLE` | `idle > N_IDLE` → `idle >= N_IDLE` | ca `p = 3` (3 → 60), mô hình |
+| M-8 | `book.rs` `T_IDLE` | `now - since >= T_IDLE` → `false` | `idle_entries_expire_after_t_idle`, mô hình |
+| M-9 | `book.rs` `release_idle` | bỏ kiểm `pins` | P-9, mô hình |
+| M-10 | `draw.rs` | `draw_layer` gọi lại `submit_layer` cho viewport (hành vi cũ) | T-submit (`submits = 1 + M`), quét nguồn S-1 |
+| M-11 | `offscreen.rs` | đọc về dùng encoder + submit riêng | T-submit |
+| M-12 | `frame_timer.rs` | `record_resolve` vào encoder riêng + submit | T-submit ở `GpuTimings` |
+| M-13 | `draw.rs` thứ tự pass | đẩy pass lớp chính **trước** pass viewport | `validate` (K2) trong debug ⇒ panic test; golden `viewport_golden_1x` |
+| M-14 | `draw.rs` kế toán | bỏ `pending_instance += con.used()` | test ngân sách viewport sát (mới, b2): khẳng định `over_budget` theo phép tính |
+| M-15 | `context.rs` `discard_frame` | bỏ `timer.rewind(mark)` | T-2 |
+| M-16 | `timer.rs` cũ | `pass_writes(i)` → luôn cặp 0/1 (hành vi cũ) | `legacy_timer_times_every_pass` (số cặp resolve = `passes`) |
+| M-17 | `context.rs` | `gpu_bytes_held` cộng thêm `retained` lần nữa | B-1 `retained_target_bytes_are_exact_in_the_ledger` |
+| M-18 | `retained.rs` | `drop_scene` không gọi `drop_persistent` | `retained_target_bytes_are_exact_in_the_ledger`, `retained_target_is_shed_before_any_primitive` |
+| M-19 | `draw.rs` | `targets.end_frame` chuyển lên trước `submit_frame` | E-1 `debug_assert` ⇒ test GPU bất kỳ có viewport |
+| M-20 | `context.rs` nợ | `pinned_over_quota_bytes = debt` → `= 0` | T-pin, mô hình vòng đời |
+| M-21 | `book.rs` bỏ `since` | tuổi tính từ mốc chung của pool (`t` của lần `end_frame` trước) thay vì `since` của ô | T-idle-two-ages, mô hình (P-4, P-10) |
+| M-22 | `book.rs` `since` = lúc pool xử lý ô lần cuối | bước 1 đặt lại `since = t` cho ô `Idle` không dùng, trước phép so tuổi (tức "mốc dùng/chạm lần cuối" thay vì "lúc chuyển rảnh") | T-idle-first (thả ở khung 2 thành thả ở khung 4), mô hình (P-10) |
+| M-23 | `book.rs` không đặt lại `since` khi chuyển rảnh lần sau | `Idle → InUse` giữ `since` cũ, bước 2 không ghi `since = t` nếu đã có (cần trường ẩn trong ô) | T-idle-reuse, mô hình (P-10) |
+| M-24 | `context.rs` / `offscreen.rs` sai đồng hồ | `targets.end_frame(Instant::now, …)` thay nguồn thời gian của host (`now` của `render_attempt`) | T-idle-first headless `TimeMode::Virtual`, T-pool GPU đồng hồ giả |
+| M-25 | `book.rs` thứ tự bước | bước 2 (chuyển `InUse → Idle`) chạy trước bước 1 (tính tuổi) | bảng (c) `p = 3` (3 → 60), mô hình (RA-2) |
+| M-26 | `book.rs` đọc đồng hồ | gọi `now()` cả khi không có ô tạm | T-no-clock (P-11) |
+
+## 8. Rủi ro, câu hỏi, chưa kiểm
+
+### 8.1 Rủi ro
+
+| # | Rủi ro | Giảm |
+|---|---|---|
+| RK-1 | R-1: một submit làm GPU bắt đầu muộn; cảnh nhiều viewport trễ hơn | đo RTX; `flush` theo nhóm (3.6) |
+| RK-2 | Kế toán instance đúng hơn (3.5) đổi kết quả test ngân sách có viewport | b2 chạy cả bộ, liệt kê, PM quyết (Q-7) |
+| RK-3 | Hoãn submit lộ giả định ẩn về thứ tự upload (atlas, buffer) | A-1, T-atlas, ảnh A/B; đã `grep` không có `write_buffer` ở mã không test |
+| RK-4 | `N_IDLE = 2` làm VRAM giữ cao hơn sau khi viewport biến mất | trong hạn mức `GpuLayer` (P-1); `RELEASE_NOTES` |
+| RK-5 | `T_IDLE` làm `targets_created` phụ thuộc đồng hồ trong test tích hợp | C-5: nguồn thời gian do host truyền; số chính xác ở test trong crate với đồng hồ giả và ở headless `TimeMode::Virtual`; `render` công khai chỉ khẳng định ca không phụ thuộc `T_IDLE` |
+| RK-6 | RT1-b chạm `draw.rs`, `context.rs`, `offscreen.rs`, `surface.rs`, `unpremultiply.rs`, `frame_timer.rs`, `timer.rs`, `retained.rs` cùng lúc: va chạm làn L-DRAW (R-7) | làn tuần tự; RT1-b rebase trên `main` mới nhất trước mỗi lượt gate; commit nhỏ theo 5 |
+| RK-7 | Đường cửa sổ (`surface.rs`, `PostMultiplied`) không chạy được trên CI và home1 không có màn hình | test trong crate cho `unpremultiply` (đã có GPU test ở `:400`, `:513`); ví dụ cửa sổ chỉ biên dịch; ghi "chưa kiểm cửa sổ thật" |
+| RK-8 | Timer cũ: 2.048 pass trần mới (C-10) | tài liệu `set_gpu_timing` |
+| RK-9 | wasm32: pool đọc `crate::time::Instant` | đã là seam web (`web-time`); job `wasm` biên dịch |
+
+### 8.2 Câu hỏi cho chủ dự án / PM: PM quyết 2026-12-16
+
+Giữ nguyên câu hỏi; dòng **PM quyết** là quyết định, kế hoạch đã làm theo (chỗ áp dụng ghi trong ngoặc).
+
+- **Q-1** Có công khai số submit (`FrameStats::submits`) không? ADR không có. Mặc định: không, nội bộ.
+  **PM quyết:** không công khai; `work.submits` nội bộ (3.4, 3.10).
+- **Q-2** WP-RT1 thêm ba trường `FrameStats` (3.10) hay để WP-T4 gom mọi trường mới? Mặc định: thêm ở RT1-b (b6),
+  vì T-pool và QĐ-14 cần chúng.
+  **PM quyết:** thêm ba trường ở RT1-b (b6), vì ADR 0015 QĐ-12/QĐ-14 đã nêu và T-pool cần chúng; WP-T4 gom phần còn
+  lại (3.10, C-14).
+- **Q-3** Thời gian GPU theo nhóm pass có ra công khai ở WP-RT1 không, và dạng nào? Mặc định: nội bộ tới WP-BLUR.
+  **PM quyết:** nội bộ tới WP-BLUR (3.7).
+- **Q-4** Đổi tên `macon.viewport_pool` → `macon.target_pool` lúc nào? Mặc định: WP-LAYER (C-12).
+  **PM quyết:** đổi ở WP-LAYER, không đổi ở RT1 (C-12).
+- **Q-5** Đích trung gian `PostMultiplied` có vào pool (thêm `TargetOwner::Output`) ở WP sau không? (C-13)
+  **PM quyết:** vào pool ở một WP sau, không ở RT1 (C-13, 8.3).
+- **Q-6** Kế hoạch sai ở lớp chính (bản phát hành): có cần bộ đếm riêng không, hay chỉ `debug_assert` + rơi về D? (C-9)
+  **PM quyết:** `debug_assert` + rơi về đường D; **chưa** thêm bộ đếm công khai (không thêm trường ngoài ADR); nếu cần
+  đo thì bộ đếm **nội bộ** chỉ cho test (3.3).
+- **Q-7** Nếu kế toán instance đúng (3.5) đổi kết quả test ngân sách: chấp nhận đổi hành vi (khuyến nghị) hay giữ cách
+  đếm cũ và ghi nợ?
+  **PM quyết:** chấp nhận đổi hành vi vì kế toán instance đúng hơn, **nhưng** b2 phải liệt kê **từng** test ngân sách
+  đổi kết quả, với lý do cụ thể và số trước/sau; PM duyệt danh sách; không nới ngân sách (3.5, cổng b2).
+- **Q-8** RT1-b merge khi chưa có số RTX (nợ #116), như WP-GRAD/WP-SHADOW, với cổng thay thế là bộ đếm + ảnh A/B?
+  **PM quyết:** có, như GRAD/SHADOW, với cổng thay thế: bộ đếm + ảnh A/B giống từng byte + số submit/pass + mô hình
+  ngẫu nhiên; nợ #116 ghi lại (cổng RT1-b, 8.3).
+- **Q-9** Chấp nhận định nghĩa `N_IDLE` ở C-4 và pin `R` cả ở đường F (C-18)? (Đề xuất sửa chữ ADR, không sửa trong WP.)
+  **PM quyết:** chấp nhận cả hai. Các đề xuất sửa chữ ADR 0015 (C-1, C-3, C-4, C-7, C-18) do PM gom vào **một** cập
+  nhật ADR duyệt riêng; WP không sửa ADR.
+
+### 8.3 Nợ ghi lại
+
+- Target chưa qua `ResourceLedger` (C-1) → G3.
+- `pending_release_bytes`, `gpu_layer_bytes`, `transient_peak_bytes` của `ResourceStats` → WP-T4/G3.
+- Đích `PostMultiplied` ngoài pool (C-13) → một WP sau (Q-5).
+- RTX: p95 ≤ +5 %, R-1 (#116): cổng sau merge của RT1-b (Q-8).
+- Đề xuất sửa chữ ADR 0015 (C-1, C-3, C-4, C-7, C-18): PM gom vào một cập nhật ADR riêng (Q-9).
+
+### 8.4 Chưa kiểm (đến lúc viết kế hoạch)
+
+| Điều | Vì sao chưa | Kiểm ở |
+|---|---|---|
+| Số submit mỗi khung hôm nay | chưa có bộ đếm; bảng 3.6 suy ra từ mã | b1 |
+| Bước dựng kế hoạch ≤ 0,05 ms | chưa có mã | a5 |
+| Ảnh A/B giống từng byte | chưa có mã | b2–b4 |
+| Test ngân sách có đổi khi đếm instance đúng | chưa có mã | b2 |
+| Mô hình bảng 2.3 (c) | số "Mô hình" là tính tay theo định nghĩa C-4, chưa chạy | a4, b5 |
+| Cửa sổ thật (Windows/Wayland/X11) sau một submit | không có màn hình ở home1/CI | chạy tay ví dụ cửa sổ (chủ dự án) |
+| WARP | chỉ CI Windows | PR RT1-b |
+| RTX | nợ #116 | sau merge |
+| `encode_ns` bản release | số 2.3 (d) là bản debug | a5 / b9 |
+
+Lệch quy tắc giao việc: quy tắc 4 ghi lệnh gate có `grep` và `--skip offscreen_`; quy tắc cứng khác ghi "gate đầy đủ,
+KHÔNG grep". Lượt đo dùng gate đầy đủ không lọc (chặt hơn), có `MACON_REQUIRE_GPU=1`.
+
+## 9. Lịch sử sửa
+
+| Lượt | Phát hiện | Sửa |
+|---|---|---|
+| Codex r1 (chặn) | `since: now` với `now = None` ở khung đầu: không có mốc bắt đầu rảnh để so `T_IDLE` | 3.2 "Đồng hồ", "`since`", thứ tự bước; bảng 4.2 đủ cặp (trạng thái, sự kiện); P-4, P-10, P-11; C-5; mô hình 4.4 (đồng hồ đứng/lùi, khung đầu); T-idle-first (7.2); M-21–M-26; rà cùng loại 3.11 (RA-1–RA-17, hai lỗi cùng loại sửa thêm: RA-2, RA-12) |
+| Codex r1 | Probe bỏ qua mọi lỗi khởi tạo như "no GPU adapter" | `rt1_baseline.rs`: chỉ bỏ qua `Error::NoAdapter`, lỗi khác panic (như `profiled_renderer`); in tên adapter |
+| Codex r1 | T-timer đòi `take_gpu_time_ns() > 0` không xét khả năng adapter | 7.2 T-timer và cổng b3: kiểm số đo khi có `TIMESTAMP_QUERY`, kiểm nhánh `None` và `SKIPPED-CAPABILITY` khi không |
+| Codex r1 | Dẫn log ngoài repo | 2.3 dẫn `changes/WP-RT1-baseline.md` (lệnh, tên adapter, dòng `MEASURED` nguyên văn); đo lại có in tên adapter |
+| Codex r1 (nhỏ) | Bảng 6 ghi A/B "home1 + CI" trái 7.3 | A/B với `main` chỉ home1; CI: golden và so trong cùng lần chạy |
+| PM 2026-12-16 | Q-1–Q-9 | 8.2; áp vào 3.3, 3.5, 3.7, 3.10, cổng b2/b5/RT1-b, 8.3 |
