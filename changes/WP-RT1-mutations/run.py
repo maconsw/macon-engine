@@ -18,9 +18,9 @@ that has `.git` (a checkout or worktree). It never deletes anything: cleaning th
    order), only then write the files; run each PREDICTED oracle test alone (`--exact`, with a timeout); restore
    the original bytes in `finally` and check them.
 3. Each oracle run gets one verdict (`classify`):
-   - KILLED: exit 101, exactly that one test ran and FAILED, and its test thread panicked at a line of TEST code (a
-     test file `*_tests.rs`, `tests.rs`, `tests/`, or below the `#[cfg(test)] mod tests {` of a source file) whose
-     code (comment stripped) invokes an assert macro (`assert!`, `assert_eq!`, `assert_ne!`, `debug_assert*!`);
+   - KILLED: exit 101, exactly that one test ran and FAILED, and its test thread panicked at a line of one of the
+     two oracle test files (`TEST_FILES`; no inline `mod tests` is parsed) whose code (comment stripped) invokes
+     an assert macro (`assert!`, `assert_eq!`, `assert_ne!`, `debug_assert*!`);
    - SURVIVED: exactly that one test ran and passed;
    - PASS: same as SURVIVED, on the base tree;
    - BUILD_ERROR: rustc errors;
@@ -363,20 +363,15 @@ def classify(out, code, timed_out, name, mutated):
     return "INFRA_ERROR", f"panic at {path}:{line} is not an assertion: {text.strip()[:80]}"
 
 
-def is_test_file(path):
-    return path.endswith("_tests.rs") or path.endswith("/tests.rs") or "/tests/" in path
+# The two test files of the oracles. A panic is test code only there: every oracle lives in one of them, and an
+# assertion after the closing brace of an inline `mod tests` must not count as a test assertion.
+TEST_FILES = (f"{ENG}/src/gpu/plan/tests.rs", f"{ENG}/src/gpu/targets/tests.rs")
 
 
 def in_test_code(path, line):
-    """Line `line` (1-based) of `path` is test code: a test file, or below a `#[cfg(test)]` + `mod tests {`."""
-    if is_test_file(path):
-        return True
-    try:
-        lines = read(path).split("\n")[:line]
-    except OSError:
-        return False
-    return any(lines[i].strip() == "#[cfg(test)]" and lines[i + 1].strip() == "mod tests {"
-               for i in range(len(lines) - 1))
+    """Line `line` of `path` is test code: `path` is one of `TEST_FILES` (the line does not matter)."""
+    del line
+    return path in TEST_FILES
 
 
 def platform_problem(name=os.name, has_killpg=hasattr(os, "killpg")):

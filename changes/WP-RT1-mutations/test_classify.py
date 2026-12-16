@@ -53,6 +53,10 @@ mod tests {
         assert!(false);
     }
 }
+
+fn after_tests() {
+    assert!(self.ok, "production sau module test");
+}
 """,
 }
 
@@ -111,8 +115,23 @@ class FakeTreeTest(unittest.TestCase):
         verdict, reason = self.verdict(path, "debug_assert!(self.in_frame", "end_frame không có begin_frame")
         self.assertEqual(verdict, "INFRA_ERROR", reason)
         self.assertIn("outside test code", reason)
+        # Module test nội tuyến không được phân tích: chỉ hai tệp test của oracle tính là mã test.
         verdict, reason = self.verdict(path, "assert!(false)", "assertion failed: false")
-        self.assertEqual(verdict, "KILLED", reason)
+        self.assertEqual(verdict, "INFRA_ERROR", reason)
+
+    def test_assertion_after_the_test_module_is_infra_error(self):
+        # Review r1: assertion production sau dấu `}` đóng `mod tests` từng bị tính là KILLED.
+        path = f"{ENG}/src/gpu/targets/book.rs"
+        verdict, reason = self.verdict(path, "assert!(self.ok", "production sau module test")
+        self.assertEqual(verdict, "INFRA_ERROR", reason)
+        self.assertIn("outside test code", reason)
+
+    def test_only_the_two_oracle_test_files_are_test_code(self):
+        self.assertTrue(run.in_test_code(f"{ENG}/src/gpu/plan/tests.rs", 1))
+        self.assertTrue(run.in_test_code(f"{ENG}/src/gpu/targets/tests.rs", 1))
+        for other in [f"{ENG}/src/gpu/targets/book.rs", f"{ENG}/src/gpu/viewport_tests.rs",
+                      f"{ENG}/tests/offscreen/main.rs", f"{ENG}/src/text/tests.rs"]:
+            self.assertFalse(run.in_test_code(other, 1), other)
 
     def test_unwrap_expect_and_panic_are_infra_error(self):
         verdict, _ = self.verdict(f"{ENG}/src/gpu/targets/book.rs", ".unwrap()", "called `Option::unwrap()`")
