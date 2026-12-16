@@ -2898,7 +2898,13 @@
             },
             {
               "class": "production",
-              "line": 118,
+              "line": 119,
+              "name": "checked_bytes",
+              "vis": "pub(crate)"
+            },
+            {
+              "class": "production",
+              "line": 127,
               "name": "bytes",
               "vis": "pub(crate)"
             }
@@ -2910,11 +2916,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 133,
+          "line": 138,
           "methods": [
             {
               "class": "production",
-              "line": 135,
+              "line": 140,
               "name": "kind",
               "vis": "pub(crate)"
             }
@@ -2926,29 +2932,29 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 178,
+          "line": 183,
           "methods": [
             {
               "class": "production",
-              "line": 186,
+              "line": 191,
               "name": "insert",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 195,
+              "line": 200,
               "name": "contains",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 200,
+              "line": 205,
               "name": "pin_scene",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 205,
+              "line": 210,
               "name": "scene",
               "vis": "pub(crate)"
             }
@@ -2960,11 +2966,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 271,
+          "line": 276,
           "methods": [
             {
               "class": "production",
-              "line": 277,
+              "line": 282,
               "name": "lifetime",
               "vis": "pub(crate)"
             }
@@ -2976,125 +2982,125 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 353,
+          "line": 368,
           "methods": [
             {
               "class": "production",
-              "line": 355,
+              "line": 370,
               "name": "new",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 368,
+              "line": 383,
               "name": "attach",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 383,
+              "line": 398,
               "name": "begin_frame",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 390,
+              "line": 406,
               "name": "acquire",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 440,
+              "line": 460,
               "name": "ensure_persistent",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 458,
+              "line": 485,
               "name": "drop_persistent",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 470,
+              "line": 497,
               "name": "persistent",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 475,
+              "line": 502,
               "name": "release_idle",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 487,
+              "line": 514,
               "name": "end_frame",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 515,
+              "line": 542,
               "name": "fit_to_quota",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 541,
+              "line": 568,
               "name": "over_quota",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 548,
+              "line": 575,
               "name": "held",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 553,
+              "line": 580,
               "name": "bytes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 562,
+              "line": 585,
               "name": "bytes_of",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 572,
+              "line": 596,
               "name": "bytes_transient",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 582,
+              "line": 607,
               "name": "transient_count",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 591,
+              "line": 616,
               "name": "created",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 596,
+              "line": 621,
               "name": "viewport_created",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 601,
+              "line": 626,
               "name": "slot",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 606,
+              "line": 631,
               "name": "slot_count",
               "vis": "pub(crate)"
             }
@@ -3694,29 +3700,29 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 222,
+          "line": 227,
           "methods": [
             {
               "class": "production",
-              "line": 223,
+              "line": 228,
               "name": "quota",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 227,
+              "line": 232,
               "name": "try_reserve",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 231,
+              "line": 236,
               "name": "release",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 235,
+              "line": 240,
               "name": "report",
               "vis": ""
             }
@@ -3728,17 +3734,17 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 772,
+          "line": 796,
           "methods": [
             {
               "class": "production",
-              "line": 773,
+              "line": 797,
               "name": "lent",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 779,
+              "line": 803,
               "name": "persistent_desc",
               "vis": ""
             }
@@ -3753,7 +3759,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 234
+        "unit": 237
       },
       "used_by": [
         "offscreen",
@@ -9027,7 +9033,7 @@
     }
   ],
   "schema_version": 1,
-  "src_tests": 938,
+  "src_tests": 941,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

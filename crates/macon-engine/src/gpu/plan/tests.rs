@@ -61,15 +61,21 @@ impl Fx {
 
     /// Có `R` (ô bền) với nội dung hợp lệ hay không.
     fn with_scene(mut self, valid: bool) -> Self {
-        self.book
-            .ensure_persistent(TargetOwner::Scene, TargetDesc::scene(SURFACE));
+        self.put_scene(TargetDesc::scene(SURFACE));
         self.scene_valid = valid;
         self
+    }
+
+    /// Đặt `R` với `desc`.
+    fn put_scene(&mut self, desc: TargetDesc) {
+        let got = self.book.ensure_persistent(TargetOwner::Scene, desc);
+        assert!(got.is_ok(), "đặt R: {got:?}");
     }
 
     fn lend(&mut self, desc: TargetDesc) -> PoolSlot {
         self.book
             .acquire(desc, TargetKind::Viewport, &mut self.pins)
+            .expect("cấp ô")
             .slot
     }
 
@@ -386,7 +392,7 @@ fn validate_checks_copies() {
     let full = PixelRect::full(SURFACE);
     let case = |surface: TargetDesc, scene_desc: TargetDesc, rect: PixelRect| {
         let mut fx = Fx::new();
-        fx.book.ensure_persistent(TargetOwner::Scene, scene_desc);
+        fx.put_scene(scene_desc);
         fx.scene_valid = true;
         fx.surface = surface;
         let mut plan = FramePlan::new();
@@ -482,7 +488,11 @@ fn validate_rejects_dead_targets() {
     // Ô không bị pin (cấp vào pin khác).
     let mut fx = Fx::new();
     let mut other = FramePins::default();
-    let slot = fx.book.acquire(VP, TargetKind::Viewport, &mut other).slot;
+    let slot = fx
+        .book
+        .acquire(VP, TargetKind::Viewport, &mut other)
+        .expect("cấp ô")
+        .slot;
     let mut plan = FramePlan::new();
     let t = plan.viewport(VP, slot, LayerIndex(1), BG);
     plan.root(PlanPath::Direct, LayerIndex(0), BG, vec![t], SURFACE);
@@ -895,8 +905,7 @@ fn arbitrary_case(rng: &mut Rng) -> (Fx, FramePlan) {
         } else {
             ATT.union(SAMPLED)
         };
-        fx.book
-            .ensure_persistent(TargetOwner::Scene, desc(size, 1, usage));
+        fx.put_scene(desc(size, 1, usage));
         fx.scene_valid = rng.chance(50);
     }
     if rng.chance(25) {
@@ -922,6 +931,7 @@ fn arbitrary_case(rng: &mut Rng) -> (Fx, FramePlan) {
             0 => {
                 fx.book
                     .acquire(d, TargetKind::Viewport, &mut FramePins::default())
+                    .expect("cấp ô")
                     .slot
             }
             1 => PoolSlot(99),
@@ -1081,8 +1091,7 @@ fn scene_case(rng: &mut Rng) -> SceneCase {
     };
     let scene_present = path != PlanPath::Direct && rng.chance(90);
     if scene_present {
-        fx.book
-            .ensure_persistent(TargetOwner::Scene, TargetDesc::scene(SURFACE));
+        fx.put_scene(TargetDesc::scene(SURFACE));
         fx.scene_valid = rng.chance(50);
         fx.pins.pin_scene();
     }
@@ -1288,9 +1297,7 @@ fn apply_break(case: &mut SceneCase, which: usize) -> Option<(PlanErrorKind, Opt
             Some((PlanErrorKind::DeadTarget, Some(0)))
         }
         9 if case.path != PlanPath::Direct => {
-            case.fx
-                .book
-                .ensure_persistent(TargetOwner::Scene, desc(SURFACE, 1, ATT.union(SAMPLED)));
+            case.fx.put_scene(desc(SURFACE, 1, ATT.union(SAMPLED)));
             Some((PlanErrorKind::CopyMismatch, Some(plan.passes.len() - 1)))
         }
         _ => None,

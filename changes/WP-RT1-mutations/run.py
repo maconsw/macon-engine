@@ -33,7 +33,8 @@ Self-test of `classify` and of every patch site and oracle name against the real
 
 Predictions are written below BEFORE the run (the `oracles` list of each mutant). The ids M-1..M-9 and M-21..M-26
 are those of `changes/WP-RT1.md` 7.4 that belong to RT1-a (M-24 is RT1-b: the host clock in `context.rs`); M-27 and
-up are extra mutants of the same two files, one per rule or step that 7.4 does not list.
+up are extra mutants of the same two files, one per rule or step that 7.4 does not list; M-43 and up cover the fixes
+of the Codex review r1, one per behaviour change.
 """
 import os
 import re
@@ -90,11 +91,13 @@ T_DEFER = ("lib", T + "s4_drop_persistent_is_deferred_while_pinned")
 T_SCENE_DEBT = ("lib", T + "pinned_over_quota_adds_the_scene_part_only_when_pinned")
 T_RANDOM = ("lib", T + "random_pool_operations_match_the_model")
 T_LIFE = ("lib", T + "frame_lifecycle_matches_the_model")
+T_HUGE = ("lib", T + "unrepresentable_descs_are_refused")
+T_SAT = ("lib", T + "byte_sums_of_two_large_slots_saturate")
 
 ALL_ORACLES = [P_RBW, P_RWS, P_LOAD, P_SURF, P_RESOLVE, P_ATTACH, P_COPY, P_SAMPLED, P_UNUSED, P_DEAD, P_UNKNOWN, P_PC,
                P_SPAN, P_ARB, P_SCENE, P_BREAK, T_KEY, T_ORDER, T_LENT, T_TABLE, T_AGES, T_EXPIRE, T_FIRST, T_PINS,
                T_TWO, T_REUSE, T_NOCLOCK, T_S0END, T_S0FIT, T_DEBT, T_RESERVE, T_TRIM, T_FIT, T_DEFER, T_SCENE_DEBT,
-               T_RANDOM, T_LIFE]
+               T_RANDOM, T_LIFE, T_HUGE, T_SAT]
 
 # (id, description, [(file, old, new)], predicted oracles)
 MUTANTS = [
@@ -242,6 +245,20 @@ MUTANTS = [
         "                    }) => t.saturating_duration_since(since) >= self.policy.t_idle,",
         "                    }) => false,")],
      [T_FIT, T_RANDOM]),
+    ("M-48", "acquire nhận mô tả tràn u64", [(BOOK,
+        "        debug_assert!(self.in_frame, \"acquire chỉ gọi trong khung\");\n"
+        "        if desc.checked_bytes().is_none() {",
+        "        debug_assert!(self.in_frame, \"acquire chỉ gọi trong khung\");\n"
+        "        if false {")],
+     [T_HUGE, T_RANDOM]),
+    ("M-49", "ensure_persistent nhận mô tả tràn u64", [(BOOK,
+        "    ) -> Result<Acquired, TooLarge> {\n        if desc.checked_bytes().is_none() {",
+        "    ) -> Result<Acquired, TooLarge> {\n        if false {")],
+     [T_HUGE, T_RANDOM]),
+    ("M-50", "tổng byte của sổ cuộn khi tràn (như .sum() bản release)", [(BOOK,
+        "    bytes.fold(0, u64::saturating_add)",
+        "    bytes.fold(0, u64::wrapping_add)")],
+     [T_SAT]),
 ]
 
 VERDICTS = ["PASS", "KILLED", "SURVIVED", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR"]

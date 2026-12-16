@@ -114,13 +114,18 @@ impl TargetDesc {
         }
     }
 
-    /// `w·h·bpp·samples`, nhân có kiểm tràn (tràn thì `u64::MAX`: không bao giờ vừa hạn mức nào).
-    pub(crate) fn bytes(&self) -> u64 {
+    /// `w·h·bpp·samples`, hoặc `None` nếu tích tràn `u64`: mô tả không biểu diễn được, `acquire` và
+    /// `ensure_persistent` từ chối nó (`TooLarge`), nên không ô nào của sổ có mô tả như vậy.
+    pub(crate) fn checked_bytes(&self) -> Option<u64> {
         u64::from(self.size.0)
             .checked_mul(u64::from(self.size.1))
             .and_then(|px| px.checked_mul(self.format.bytes_per_pixel()))
             .and_then(|b| b.checked_mul(u64::from(self.samples)))
-            .unwrap_or(u64::MAX)
+    }
+
+    /// `checked_bytes`, tràn thì `u64::MAX` (không bao giờ vừa hạn mức nào).
+    pub(crate) fn bytes(&self) -> u64 {
+        self.checked_bytes().unwrap_or(u64::MAX)
     }
 }
 
@@ -300,6 +305,11 @@ pub(crate) struct Acquired {
     pub(crate) created: bool,
 }
 
+/// Từ chối cấp ô: mô tả không biểu diễn được (`TargetDesc::checked_bytes` là `None`, tức `w·h·bpp·samples`
+/// tràn `u64`). Sổ không đổi. Người gọi (RT1-b) xử như vượt ngân sách và đếm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TooLarge;
+
 /// Kết quả `drop_persistent`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DropOutcome {
@@ -333,6 +343,11 @@ pub(crate) fn pinned_over_quota(
         0
     };
     pool_debt.saturating_add(scene)
+}
+
+/// Tổng cộng bão hoà (byte của sổ; cùng cách với phép tính hạn mức, không tràn).
+fn saturating_sum(bytes: impl Iterator<Item = u64>) -> u64 {
+    bytes.fold(0, u64::saturating_add)
 }
 
 /// Sổ của pool target. Xem tài liệu module và bảng 4.2 của `changes/WP-RT1.md`.
@@ -386,14 +401,18 @@ impl<Q: Quota> PoolBook<Q> {
     }
 
     /// Cấp ô tạm cho `desc`: ô `Idle` cùng khoá đầy đủ (`idle` nhỏ nhất, rồi chỉ số nhỏ nhất), không có thì
-    /// tạo. Ô được pin trong `pins`. Không bao giờ trả ô bền (P-2).
+    /// tạo. Ô được pin trong `pins`. Không bao giờ trả ô bền (P-2). Mô tả không biểu diễn được: `TooLarge`, sổ
+    /// và `pins` không đổi.
     pub(crate) fn acquire(
         &mut self,
         desc: TargetDesc,
         kind: TargetKind,
         pins: &mut FramePins,
-    ) -> Acquired {
+    ) -> Result<Acquired, TooLarge> {
         debug_assert!(self.in_frame, "acquire chỉ gọi trong khung");
+        if desc.checked_bytes().is_none() {
+            return Err(TooLarge);
+        }
         let best = self
             .slots
             .iter()
@@ -420,38 +439,46 @@ impl<Q: Quota> PoolBook<Q> {
             slot.kind = kind;
             let slot = PoolSlot::at(i);
             pins.insert(slot);
-            return Acquired {
+            return Ok(Acquired {
                 slot,
                 created: false,
-            };
+            });
         }
         if kind == TargetKind::Viewport {
             self.viewport_created += 1;
         }
         let slot = self.create(Slot::new(desc, kind, SlotState::InUse { reserved: false }));
         pins.insert(slot);
-        Acquired {
+        Ok(Acquired {
             slot,
             created: true,
-        }
+        })
     }
 
-    /// Ô bền của `owner` cho `desc`: cùng `desc` thì dùng lại; khác (đổi cỡ) thì thả ô cũ và tạo mới.
-    pub(crate) fn ensure_persistent(&mut self, owner: TargetOwner, desc: TargetDesc) -> Acquired {
+    /// Ô bền của `owner` cho `desc`: cùng `desc` thì dùng lại; khác (đổi cỡ) thì thả ô cũ và tạo mới. Mô tả
+    /// không biểu diễn được: `TooLarge`, sổ không đổi.
+    pub(crate) fn ensure_persistent(
+        &mut self,
+        owner: TargetOwner,
+        desc: TargetDesc,
+    ) -> Result<Acquired, TooLarge> {
+        if desc.checked_bytes().is_none() {
+            return Err(TooLarge);
+        }
         if let Some(i) = self.find_persistent(owner) {
             if self.slots[i].is_some_and(|slot| slot.desc == desc) {
-                return Acquired {
+                return Ok(Acquired {
                     slot: PoolSlot::at(i),
                     created: false,
-                };
+                });
             }
             self.free(i);
         }
         let slot = self.create(Slot::new(desc, owner.kind(), SlotState::Persistent(owner)));
-        Acquired {
+        Ok(Acquired {
             slot,
             created: true,
-        }
+        })
     }
 
     /// Thả ô bền của `owner`; `R` đang bị pin thì hoãn (bảng 4.2, S4).
@@ -546,36 +573,34 @@ impl<Q: Quota> PoolBook<Q> {
 
     /// Byte đang đặt trước ở cache của pool (ô `reserved`).
     pub(crate) fn held(&self) -> u64 {
-        self.slots.iter().flatten().map(Slot::reserved_bytes).sum()
+        saturating_sum(self.slots.iter().flatten().map(Slot::reserved_bytes))
     }
 
-    /// Byte mọi ô (tạm, rảnh, bền).
+    /// Byte mọi ô (tạm, rảnh, bền), cộng bão hoà.
     pub(crate) fn bytes(&self) -> u64 {
-        self.slots
-            .iter()
-            .flatten()
-            .map(|slot| slot.desc.bytes())
-            .sum()
+        saturating_sum(self.slots.iter().flatten().map(|slot| slot.desc.bytes()))
     }
 
-    /// Byte ô bền của `owner`.
+    /// Byte ô bền của `owner`, cộng bão hoà.
     pub(crate) fn bytes_of(&self, owner: TargetOwner) -> u64 {
-        self.slots
-            .iter()
-            .flatten()
-            .filter(|slot| slot.state == SlotState::Persistent(owner))
-            .map(|slot| slot.desc.bytes())
-            .sum()
+        saturating_sum(
+            self.slots
+                .iter()
+                .flatten()
+                .filter(|slot| slot.state == SlotState::Persistent(owner))
+                .map(|slot| slot.desc.bytes()),
+        )
     }
 
-    /// Byte mọi ô tạm (`InUse` và `Idle`).
+    /// Byte mọi ô tạm (`InUse` và `Idle`), cộng bão hoà.
     pub(crate) fn bytes_transient(&self) -> u64 {
-        self.slots
-            .iter()
-            .flatten()
-            .filter(|slot| slot.lifetime() == TargetLifetime::Transient)
-            .map(|slot| slot.desc.bytes())
-            .sum()
+        saturating_sum(
+            self.slots
+                .iter()
+                .flatten()
+                .filter(|slot| slot.lifetime() == TargetLifetime::Transient)
+                .map(|slot| slot.desc.bytes()),
+        )
     }
 
     /// Số ô tạm có loại `kind` (`ResourceStats::viewport_textures` với `Viewport`).
@@ -650,13 +675,13 @@ impl<Q: Quota> PoolBook<Q> {
         let Some(quota) = self.memory.as_ref().map(Quota::quota) else {
             return 0;
         };
-        let pinned: u64 = self
-            .slots
-            .iter()
-            .flatten()
-            .filter(|slot| slot.state == SlotState::InUse { reserved: true })
-            .map(|slot| slot.desc.bytes())
-            .sum();
+        let pinned = saturating_sum(
+            self.slots
+                .iter()
+                .flatten()
+                .filter(|slot| slot.state == SlotState::InUse { reserved: true })
+                .map(|slot| slot.desc.bytes()),
+        );
         pinned.saturating_sub(quota)
     }
 
@@ -727,8 +752,8 @@ impl<Q: Quota> PoolBook<Q> {
         let Some(quota) = self.memory.as_ref().map(Quota::quota) else {
             return;
         };
-        let mut held = self.held();
-        while held > quota {
+        // Tính lại sau mỗi lần thả: `held` cộng bão hoà, trừ dần từ một tổng đã bão hoà thì sai.
+        while self.held() > quota {
             let victim = self
                 .slots
                 .iter()
@@ -749,7 +774,6 @@ impl<Q: Quota> PoolBook<Q> {
             let Some((_, _, i)) = victim else {
                 break;
             };
-            held -= self.slots[i].map_or(0, |slot| slot.reserved_bytes());
             self.free(i);
         }
     }
