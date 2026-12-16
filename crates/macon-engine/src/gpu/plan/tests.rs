@@ -1332,3 +1332,60 @@ fn broken_scene_plans_are_rejected_with_the_right_rule() {
         assert!(count >= 20, "phép phá «{name}» chỉ áp {count} lần");
     }
 }
+
+// ------------------------------------------------------------------------------- đo thời gian (a5)
+
+/// Đo dựng + `validate` kế hoạch (ngân sách ADR 0015 6.2: ≤ 0,05 ms p95), chỉ bản release:
+///
+/// `cargo test -p macon-engine --release --locked --lib plan_build_time -- --ignored --nocapture`
+///
+/// Hai khung: khung 1.000 hình không viewport (kế hoạch 1 pass: hình không vào kế hoạch, chúng là instance của
+/// lớp) và khung 15 viewport (16 pass, 15 target tạm). Ô pool cấp trước (không đo): `acquire` là việc của pool
+/// hôm nay, không của kế hoạch. 10.000 lần đo sau 1.000 lần khởi động, mỗi lần một mẫu.
+#[test]
+#[ignore = "đo thời gian; chạy bản release với --ignored"]
+fn plan_build_time() {
+    const WARMUP: usize = 1_000;
+    const ITERS: usize = 10_000;
+    const BUDGET_NS: u128 = 50_000;
+    if cfg!(debug_assertions) {
+        println!("SKIPPED: plan_build_time chỉ đo bản release");
+        return;
+    }
+    for (case, viewports) in [("frame_1000_shapes", 0u32), ("frame_15_viewports", 15)] {
+        let mut fx = Fx::new();
+        let descs: Vec<TargetDesc> = (0..viewports)
+            .map(|i| TargetDesc::viewport((12 + i, 12)))
+            .collect();
+        let slots: Vec<PoolSlot> = descs.iter().map(|d| fx.lend(*d)).collect();
+        let mut samples = Vec::with_capacity(ITERS);
+        let mut passes = 0;
+        for i in 0..WARMUP + ITERS {
+            let start = crate::time::Instant::now();
+            let mut plan = FramePlan::new();
+            let mut reads = Vec::new();
+            for (v, (desc, slot)) in descs.iter().zip(&slots).enumerate() {
+                reads.push(plan.viewport(*desc, *slot, LayerIndex(v as u32 + 1), BG));
+            }
+            plan.root(PlanPath::Direct, LayerIndex(0), BG, reads, SURFACE);
+            let lifetimes = fx.check(&plan).expect("kế hoạch hợp lệ");
+            std::hint::black_box((&plan, &lifetimes));
+            let elapsed = start.elapsed().as_nanos();
+            passes = plan.passes().len();
+            if i >= WARMUP {
+                samples.push(elapsed);
+            }
+        }
+        samples.sort_unstable();
+        let at = |q: usize| samples[(samples.len() * q / 100).min(samples.len() - 1)];
+        let (p50, p95, max) = (at(50), at(95), samples[samples.len() - 1]);
+        println!(
+            "MEASURED rt1 plan_build case={case} viewports={viewports} passes={passes} iters={ITERS} \
+             p50_ns={p50} p95_ns={p95} max_ns={max}"
+        );
+        assert!(
+            p95 <= BUDGET_NS,
+            "{case}: p95 {p95} ns vượt ngân sách {BUDGET_NS} ns"
+        );
+    }
+}
