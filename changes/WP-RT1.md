@@ -824,3 +824,124 @@ KHÔNG grep". Lượt đo dùng gate đầy đủ không lọc (chặt hơn), c�
 | Codex r1 | Dẫn log ngoài repo | 2.3 dẫn `changes/WP-RT1-baseline.md` (lệnh, tên adapter, dòng `MEASURED` nguyên văn); đo lại có in tên adapter |
 | Codex r1 (nhỏ) | Bảng 6 ghi A/B "home1 + CI" trái 7.3 | A/B với `main` chỉ home1; CI: golden và so trong cùng lần chạy |
 | PM 2026-12-16 | Q-1–Q-9 | 8.2; áp vào 3.3, 3.5, 3.7, 3.10, cổng b2/b5/RT1-b, 8.3 |
+
+## 10. Kết quả RT1-a
+
+Nhánh `feat/wp-rt1-a` tách từ `4ba7b5d`. Mã mới chỉ test dùng: `mod plan;` và `mod targets;` trong `gpu/mod.rs` có
+`#[cfg_attr(not(test), allow(dead_code))]`, ghi người nhận RT1-b. Không đổi mã ngoài hai module mới, không đổi
+`Cargo.toml`/`Cargo.lock`, golden giữ nguyên.
+
+### 10.1 Commit
+
+| Commit | Nội dung |
+|---|---|
+| `7cf72be` Add the target pool book | `gpu/targets.rs` (`mod book`), `gpu/targets/book.rs`, test đơn vị bảng 4.2 (`gpu/targets/tests.rs`) |
+| `3642c29` Add the frame plan and its CPU checks | `gpu/plan.rs` (kiểu 3.1, `validate` K1–K11, khoảng sống, bảng 4.3), test đơn vị từng luật |
+| `327eabb` Add a reference model for frame plans | mô hình 4.4 (1)–(3) |
+| `3369457` Add a reference model for the target pool | mô hình pool (P-1…P-11), bảng (c), ca `T_IDLE`, vòng đời khung |
+| `dc02750` Measure frame plan build time | `plan_build_time` (`#[ignore]`, chỉ bản release) |
+| `d0ba0a8` Add the RT1-a mutation kit | `changes/WP-RT1-mutations/run.py`, `test_classify.py` |
+| a6 Record RT1-a results | mục này, `changes/WP-RT1-mutations.md` |
+
+Thứ tự khác bảng 5: a3 (sổ) đi trước a1 vì `plan.rs` dùng `TargetDesc`, `PoolSlot`, `FramePins`, `PoolState` của
+`book.rs`; mô hình vòng đời (a4) dùng `PlanPhase`/`PlanStep` nên đi sau a1. Kit đột biến bảng 5 xếp ở b8; giao việc
+RT1-a đòi kit ngay, nên kit ở RT1-a chỉ có đột biến của `plan.rs` và `book.rs` (b8 thêm đột biến RT1-b). Mỗi commit sinh
+lại CODEMAP trong cùng commit.
+
+### 10.2 Gate
+
+Mỗi commit có mã chạy gate đầy đủ trên home1, không lọc, tuần tự (checkout sạch từng commit trong worktree tạm
+ngoài repo, lượt `rt1a-gate-<commit>-1216`):
+
+```sh
+cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings && RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked && MACON_REQUIRE_GPU=1 cargo test --workspace --locked && python3 tools/check_boundaries.py && python3 -m unittest discover -s tools -p test_*.py && python3 tools/generate_codemap.py --check && python3 tools/check_user_docs.py && RUSTFLAGS="-D warnings" cargo check -p macon-engine --target wasm32-unknown-unknown --locked
+```
+
+| Commit | `REMOTE_EXIT` | Test qua / đỏ / bỏ qua (mọi binary) | Binary `lib` | Dòng `SKIPPED` |
+|---|---:|---|---:|---:|
+| `7cf72be` | 0 | 1.238 / 0 / 27 | 891 | 0 |
+| `3642c29` | 0 | 1.261 / 0 / 27 | 914 | 0 |
+| `327eabb` | 0 | 1.264 / 0 / 27 | 917 | 0 |
+| `3369457` | 0 | 1.272 / 0 / 27 | 925 | 0 |
+| `dc02750` | 0 | 1.272 / 0 / 28 | 925 | 0 |
+| `d0ba0a8` | 0 | 1.272 / 0 / 28 | 925 | 0 |
+
+Bỏ qua thêm một ở `dc02750` là `plan_build_time` (`#[ignore]`). Ở `d0ba0a8`: `Ranh giới kiến trúc: OK`, `tools`
+282 test OK, `CODEMAP: khớp mã`, `check_user_docs: OK`, wasm32 biên dịch xong. Commit a6 chỉ đổi tài liệu trong
+`changes/` (CODEMAP không đổi; `generate_codemap.py --check`, `check_user_docs.py` chạy lại cục bộ).
+
+### 10.3 Mô hình tham chiếu (home1, lượt `rt1a-dev5-1216`, `cargo test -p macon-engine --locked --lib -- gpu::plan gpu::targets --nocapture`: 71 qua, 0 đỏ, 1 bỏ qua là `plan_build_time`)
+
+| Mô hình | Seed | Dòng `MODEL` |
+|---|---:|---|
+| kế hoạch (1) tuỳ ý so bộ kiểm tham chiếu O(n²) | 2.000 | `valid=835`, mọi loại lỗi K1–K11 xuất hiện: `by_kind=[320, 181, 53, 76, 130, 37, 10, 147, 42, 11, 158]` |
+| kế hoạch (2) từ cảnh (D/F/P/C, 0–20 viewport) | 2.000 | hợp lệ đúng khi đầu vào hợp lệ; khoảng sống và đỉnh byte khớp |
+| kế hoạch (3) phá cảnh hợp lệ, đúng luật và đúng pass | 2.000 | 10 phép phá, mỗi phép ≥ 20 lần: `applied=[158, 121, 119, 106, 122, 290, 163, 134, 116, 88]` |
+| pool: thao tác ngẫu nhiên so mô hình, kiểm P-1…P-11 sau mỗi bước | 2.000 × 200 bước | `ops=400000`, mọi seed qua khung đầu (`first_frame_forced=528`), đồng hồ đứng/lùi, `clock_reads=48738` |
+| vòng đời khung (bảng 4.3 + sổ, nợ, E-1, P-3, D-1) | 2.000 | `redraws=14852`, `frames_with_debt=2427` |
+
+0 lệch. Bảng (c) (2.3), mô hình và sổ thật cùng ra:
+
+| Chính sách | Mô hình | Sổ |
+|---|---|---|
+| ADR (`N_IDLE = 2`, `T_IDLE = 1 s`), hạn mức đủ | `[1, 2, 3, 60, 60, 1, 1, 15]` | như mô hình |
+| ADR, hạn mức 0 | `[60, 60, 60, 60, 60, 30, 20, 15]` | như mô hình |
+| `LEGACY` (`N_IDLE = 0`, không `T_IDLE`), hạn mức đủ | `[1, 60, 60, 60, 60, 30, 20, 15]` = số đo hôm nay (2.3 (c)) | như mô hình |
+| ADR, không gắn sổ | `[1, 2, 3, 60, 60, 1, 1, 15]` | như mô hình |
+
+Dòng "Mô hình" của 2.3 (c) là `[1, 2, 3, 60, 60, 1, 1, 15]`: khớp. Mục "Mô hình bảng 2.3 (c)" của 8.4 đã kiểm ở phía
+CPU; phía GPU vẫn ở b5.
+
+### 10.4 Đột biến
+
+Kit `changes/WP-RT1-mutations/run.py` (mẫu SHADOW sau fix1, self-test `test_classify.py`), lượt home1
+`rt1a-mut2-1216` trên cây `d0ba0a8`: lượt nền 37 oracle `PASS`; 30 đột biến (M-1–M-9, M-21–M-23, M-25, M-26, M-27–M-42),
+59 lần chạy oracle dự kiến, cả 59 `KILLED` tại dòng `assert*!` của mã test; 0 `SURVIVED`, 0 `INFRA_ERROR`;
+`KIT_STATUS=0`, `REMOTE_EXIT=0`. Bảng, chuỗi vá chính xác và dòng panic từng lần chạy: `changes/WP-RT1-mutations.md`.
+
+### 10.5 Số đo a5 (dựng + `validate`, home1 CPU, bản release, lượt `rt1a-a5-1216`)
+
+`cargo test -p macon-engine --release --locked --lib plan_build_time -- --ignored --nocapture`, 10.000 lần sau 1.000
+lần khởi động, ô pool cấp trước (không đo):
+
+```
+MEASURED rt1 plan_build case=frame_1000_shapes viewports=0 passes=1 iters=10000 p50_ns=333 p95_ns=342 max_ns=9869
+MEASURED rt1 plan_build case=frame_15_viewports viewports=15 passes=16 iters=10000 p50_ns=3547 p95_ns=3603 max_ns=8131
+```
+
+| Khung | Pass | p50 | p95 | Ngân sách p95 |
+|---|---:|---:|---:|---:|
+| 1.000 hình, không viewport | 1 | 0,33 µs | 0,34 µs | 50 µs |
+| 15 viewport | 16 | 3,5 µs | 3,6 µs | 50 µs |
+
+Trong ngân sách (C-20: home1, không thay số máy dev). Hình không vào kế hoạch (chúng là instance của lớp), nên khung
+1.000 hình là kế hoạch 1 pass; số đo không phụ thuộc số hình. Chi phí dựng kế hoạch theo số viewport (≈ 0,22 µs mỗi
+viewport ở đây). `encode_ns` bản release (8.4) chưa đo: đó là b9.
+
+### 10.6 Lệch kế hoạch và điều quan sát
+
+- **`PlanEnv`** (3.1 ghi `PlanEnv { surface, scene: Option<SceneEnv> }`): mã có `surface`, `scene_valid`, `pool:
+  &dyn PoolState`, `pins: &FramePins`. Mô tả của `R` lấy từ sổ pool (`persistent_desc(Scene)`), không chép vào
+  `SceneEnv`; K11 cần sổ và pin, nên `PlanEnv` mang chúng. Không đổi luật nào.
+- **Công thức nợ bước 0** (3.2 "`max(0, held − quota)` phần nằm ở ô `InUse{reserved: true}`"): mã tính `max(0,
+  Σ byte InUse{reserved: true} − quota)`, tức phần vượt còn lại sau khi bước 3 cắt hết ô rảnh. Cách đọc khác,
+  `min(max(0, held − quota), Σ byte bị pin)`, tính cả phần mà cắt ô rảnh trả được; ca S2 (`s2_end_frame_measures_debt_then_settles`)
+  phân biệt hai cách (A = 1.600 byte, hạn mức 800, B rảnh 1.920: nợ 800 theo mã, 1.600 theo cách đọc kia; bản cài
+  đầu tiên dùng cách đọc kia và đỏ đúng ở khẳng định này). Đột biến M-35 (nợ = Σ byte bị pin, không trừ hạn mức) đỏ
+  sớm hơn, ở khung đầu của cùng ca (nợ phải 0, ra 1.600). Cần PM/review xác nhận cách đọc trước b6.
+- **Khoá phụ không bao giờ quyết định một mình**: hai ô rảnh cùng `idle` đã chuyển rảnh trong cùng một lần
+  `end_frame`, nên có cùng `since`; khoá `since` của thứ tự cắt (bảng 4.2) chỉ là thừa. Tương tự, theo phân tích tay,
+  khoá `idle` của `acquire` trùng khoá chỉ số. Hai khoá giữ như kế hoạch; không có đột biến nào nhắm riêng chúng
+  (M-37, M-38 đảo cả khoá).
+- **`region`** của pass chưa có luật K nào kiểm (K8 kiểm `rect` của `Copy`, không kiểm `region` của `Draw`). Đề xuất:
+  RT1-b thêm luật "region nằm trong target" nếu cần, hoặc ghi rõ là không kiểm.
+- **Luật bỏ viewport** (cỡ 0, lồng) là của `draw.rs`; bộ sinh của mô hình (2) mô phỏng luật đó (không gọi
+  `FramePlan::viewport` cho chúng). Khi RT1-b nối `draw.rs`, mô hình phải đối chiếu lại.
+- **M-24** (đồng hồ của host) thuộc RT1-b (`context.rs`), không có trong kit RT1-a.
+- Lệch quy tắc giao việc như 8.4: lệnh sau-sửa có `grep` và `--skip offscreen_`; gate ở 10.2 chạy đầy đủ, không lọc.
+
+### 10.7 Chưa kiểm
+
+- Mọi phần GPU (RT1-b): kế hoạch chưa có người gọi lúc chạy.
+- `encode_ns` bản release, RTX, WARP, cửa sổ thật: như 8.4.
+- Số a5 là CPU home1, không phải máy dev (C-20).
