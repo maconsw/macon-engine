@@ -1378,7 +1378,7 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   1. Lời giao việc ghi "attachment TRANSIENT"; 3.3 chỉ đặt cờ khi adapter báo `transient_saves_memory == Some(true)`. Làm
      theo 3.3. Home1 báo `Some(false)`, nên đường có cờ chỉ chạy qua bộ đặt của test (hợp lệ, ảnh không đổi).
   2. Trần "lệch ≤ 1/255" của 6.2 và 6.3 chỉ đúng cho nền đục. Nền trong suốt cần đọc là một mã **texel** (giải thích 1).
-     6.3 đã ghi lại; test mới kiểm theo cách đó.
+     6.3 đã ghi lại; test mới kiểm theo cách đó. (b3 fix1: 6.2 cũng ghi rõ đơn vị này.)
   3. `x4_scissor_leak_is_only_the_top_row_and_left_column` dự kiến ở b6; b3 đã có nó cho cảnh đường D, vì quy tắc bỏ qua
      của 3.9 đòi test đi kèm qua trong cùng lượt.
   4. Attachment chưa xin chỗ trong `ResourceBudget` (N1–N4 là b4). Không ảnh hưởng sản phẩm: sản phẩm chưa bao giờ xin 4
@@ -1401,4 +1401,34 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   `retained_frames_equal_direct_frames` (có viewport hoặc `R`, tới b5 mới vẽ 4 mẫu) có cùng nguyên nhân hay không; test 4
   mẫu trên WARP và lavapipe của CI (chạy khi PM đẩy), gồm phần 4 mẫu của `x4_clips_are_exact_on_the_direct_path`; RTX và
   adapter có `transient_saves_memory = Some(true)` (#116).
+- 2026-12-17, **b3 fix1: sửa sau Codex b3 vòng 1** (kết luận "cần sửa", không chặn: hai mục nên sửa, một mục nhỏ). Cả ba
+  đúng khi đọc lại mã, không bác bỏ mục nào. Không đổi mã sản phẩm: mọi dòng thêm ở `gpu/draw.rs`, `gpu/context.rs`,
+  `gpu/targets.rs` nằm dưới `#[cfg(test)]`.
+
+  | Commit | Nội dung |
+  |---|---|
+  | `3c9d07e` Check the textures each MSAA draw attaches | móc `Gpu::attempt_draws`, hai oracle (mục 1, 2), CODEMAP |
+  | `5bcd4b5` Add the b3 fix1 mutants to the MSAA kit | MS-53 đến MS-57 |
+  | `3cfda31` State the X4 tolerance in texel codes | 6.2, 6.3 (mục 3) |
+  | `82feb96` Record the b3 fix1 mutant run of the MSAA kit | `changes/WP-MSAA-mutations.md` mục "b3 fix1" |
+
+  **Móc của test.** `Gpu::attempt_draws` giữ một danh sách pass cho **mỗi lần vẽ** của lần thử; `begin_attempt` xoá nó,
+  `draw_frame` mở danh sách mới, nên lần vẽ bị bỏ vì atlas đầy vẫn còn. Mỗi pass ghi `sample_count` và `usage` đọc từ
+  texture wgpu của view gắn vào pass, cùng ô của pool sở hữu texture đó (số thứ tự lần tạo và mô tả).
+
+  1. **Test `TRANSIENT`** (`x4_attachment_is_transient_only_when_it_saves_memory`). Trước: chỉ cần một ô nào đó trong pool
+     có đúng cờ. Nay ở từng lượt (theo adapter, ép `true`, ép `false`): usage của texture thật đúng bằng
+     `RENDER_ATTACHMENT`, có hay không có `TRANSIENT_ATTACHMENT`; mô tả của đúng ô đó khớp; và cờ đổi thì ô phải đổi.
+  2. **Test vẽ lại** (`x4_redraw_after_a_full_atlas_reuses_the_attachment`). Trước: chỉ thấy số mẫu của lần vẽ cuối. Nay
+     số mẫu của hai lần vẽ phải là `[[4], [4]]` (`Off`: `[[1], [1]]`) và hai lần vẽ vào cùng một ô của pool.
+  3. **6.2 và 6.3** nay cùng ghi trần là một mã **texel**, kèm quy tắc theo nền (đục: ảnh lệch ≤ 1/255; trong suốt: so bằng
+     `one_texel_code_apart`).
+
+  **Đỏ trước.** Mã sản phẩm đúng nên hai oracle mới không đỏ trên nó; bằng chứng là đột biến. Cùng lượt
+  `msaab3-fix1-kit1-1217`, cùng mã engine, `--only MS-50,MS-53,…,MS-57`: oracle cũ (`1b99344`) để **MS-53, MS-54, MS-56
+  `SURVIVED`**, oracle mới bắt **6/6 `KILLED`** (nền 2/2 `PASS`, `KIT_STATUS=0`). MS-55 và MS-57 oracle cũ cũng bắt được.
+
+  **Chưa kiểm sau fix1:** như b3. Kit chỉ chạy MS-50 và MS-53 đến MS-57 (oracle đổi hoặc mới); self-test kiểm mọi điểm vá
+  khác vẫn khớp đúng một lần. Không chạy lại A/B 82 ảnh: bản không test không có dòng mã nào đổi. Usage đọc được là usage
+  mà engine xin ở wgpu, không phải cách driver cấp bộ nhớ (#116).
 - Kết quả b4–b9: chưa có.
