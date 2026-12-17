@@ -482,16 +482,20 @@ dung sai thay cho duyệt.
 
 `rt1_ab` (82 ảnh) trên `main` và trên nhánh, cùng máy, so SHA-256: **82/82 phải giống**, chạy ở b2, b4, b5, b7 và cây
 cuối. Kèm so số pass, lô vẽ, `instance_bytes`, submit, `targets_created`, byte giữ. `X4` so với `Off` cùng cây: 82/82
-trên adapter đã đo; adapter khác báo số, trần 1/255.
+trên adapter đã đo; adapter khác báo số, trần **một mã ở texel của đích** (texel chứa màu đã nhân alpha), không phải
+1/255 của ảnh đọc về. Nền đục: texel là pixel của ảnh, nên trần trong ảnh là 1/255. Nền trong suốt: `read_back` chia
+alpha, nên một mã texel có thể thành 2/255 trở lên trong ảnh (b3 đo tới 3/255); so theo quy tắc nền trong suốt của 6.3.
 
 ### 6.3 Ngẫu nhiên GPU và tham chiếu CPU
 
 ≥ 2.000 ca, hạt giống cố định: hình, gradient, bóng, chữ, viewport (0–4, cỡ trùng và khác), clip lồng, scale, ngân sách
 (đủ, thiếu vừa, thiếu nhiều), cờ `R`. Mỗi ca vẽ `Off` và `X4`:
 
-- đủ ngân sách: lệch ≤ 1/255; trên adapter lọt, trừ hàng/cột kề trên-trái của clip (đếm và in số pixel bị trừ). Trần
-  này chỉ chốt sau khi b3 giải thích 8 pixel lệch 2/255. b3 đã giải thích (mục 10): trần 1/255 đúng ở **texel** của
-  đích; nền trong suốt thì `read_back` chia alpha, nên một mã texel có thể thành 2/255 hoặc hơn trong ảnh;
+- đủ ngân sách: lệch tối đa **một mã ở texel** của đích, mỗi kênh; trên adapter lọt, trừ hàng/cột kề trên-trái của clip
+  (đếm và in số pixel bị trừ). b3 chốt đơn vị này khi giải thích 8 pixel lệch 2/255 (mục 10). **Quy tắc theo nền** (6.2
+  dùng cùng quy tắc): nền đục thì ảnh lệch ≤ 1/255; nền trong suốt thì `read_back` chia alpha, nên không áp trần 1/255
+  lên ảnh mà kiểm hai pixel có thể do hai texel lệch tối đa một mã (`one_texel_code_apart` của
+  `offscreen/msaa_tests.rs`); ảnh có thể lệch 2/255 hoặc hơn (b3 đo tới 3/255);
 - hạ mẫu: giống từng byte `Off` (I-7), đúng bộ đếm;
 - không primitive nào bị bỏ thêm (I-6).
 
