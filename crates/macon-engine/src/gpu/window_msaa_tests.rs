@@ -215,7 +215,8 @@ fn window_x4_asks_the_real_surface_format() {
         NO_MSAA_FORMAT.with(|f| f.set(no_msaa));
         let built = window_gpu(&adapter, formats, &[alpha], msaa, &health);
         NO_MSAA_FORMAT.with(|f| f.set(None));
-        let got = built.map_err(|e| e.to_string()).map(|w| {
+        // Giữ nguyên biến thể lỗi: API cam kết `Error::Unsupported`, không chỉ một thông điệp.
+        let got = built.map(|w| {
             assert_eq!(w.alpha_mode, alpha, "{case}");
             assert_eq!(
                 w.gpu.targets.format(),
@@ -225,13 +226,12 @@ fn window_x4_asks_the_real_surface_format() {
             (w.format, w.gpu.samples, w.post.is_some())
         });
         match want {
-            Ok(want) => assert_eq!(
-                got,
-                Ok(want),
-                "test=window_x4_asks_the_real_surface_format ca={case} msaa={msaa:?}"
+            Ok(want) => assert!(
+                matches!(&got, Ok(built) if *built == want),
+                "test=window_x4_asks_the_real_surface_format ca={case} msaa={msaa:?}: được {got:?}, kỳ vọng Ok({want:?})"
             ),
             Err(format) => assert!(
-                matches!(&got, Err(message)
+                matches!(&got, Err(Error::Unsupported(message))
                     if message.contains("4x MSAA")
                         && message.contains(&format!("{format:?}"))
                         && message.contains(&name)),
