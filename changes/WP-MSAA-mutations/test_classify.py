@@ -259,14 +259,42 @@ class RealTreeTest(unittest.TestCase):
     def test_mutant_ids_are_unique_and_cover_the_b1_ids_of_the_plan(self):
         ids = [m[0] for m in run.MUTANTS]
         self.assertEqual(len(ids), len(set(ids)))
-        # 6.4: MS-1..MS-8 và MS-21 kiểm được ở b1; MS-9..MS-20, MS-22, MS-23 thuộc b2..b7 nên chưa có.
+        # 6.4: MS-1..MS-8 và MS-21 kiểm được ở b1; MS-9..MS-26 trừ MS-21 thuộc b2..b7 nên chưa có.
         for n in list(range(1, 9)) + [21]:
             self.assertIn(f"MS-{n}", ids)
-        for n in list(range(9, 21)) + [22, 23]:
-            self.assertNotIn(f"MS-{n}", ids)
-        # Đột biến thêm của b1 bắt đầu từ MS-24, không trùng id của 6.4.
-        extra = [i for i in ids if int(i[3:]) not in list(range(1, 9)) + [21]]
-        self.assertTrue(all(int(i[3:]) >= 24 for i in extra), extra)
+        for n in range(9, 27):
+            if n != 21:
+                self.assertNotIn(f"MS-{n}", ids)
+
+    def test_extra_ids_do_not_reuse_ids_of_the_plan(self):
+        # Review b1 r1: kit từng dùng MS-24..MS-26 cho đột biến khác với MS-24..MS-26 của bảng 6.4. Mỗi id một đột
+        # biến: id của kit có trong bảng 6.4 chỉ là các id b1 (MS-1..MS-8, MS-21); id thêm lớn hơn mọi id của bảng.
+        with open(os.path.join("changes", "WP-MSAA.md"), encoding="utf-8") as f:
+            section = f.read().split("\n### 6.4 ", 1)[1].split("\n### ", 1)[0]
+        planned = set(re.findall(r"^\| (MS-\d+) \|", section, re.M))
+        self.assertIn("MS-26", planned, "không đọc được bảng 6.4")
+        b1 = {f"MS-{n}" for n in list(range(1, 9)) + [21]}
+        ids = {m[0] for m in run.MUTANTS}
+        self.assertEqual(ids & planned, b1)
+        top = max(int(i[3:]) for i in planned)
+        extra = ids - b1
+        self.assertTrue(all(int(i[3:]) > top for i in extra), sorted(extra))
+        # Id cũ của kit: đều là id của 6.4 (lý do đổi), không còn trong kit; id mới là đột biến của kit.
+        self.assertTrue(set(run.RENAMED) <= planned)
+        self.assertFalse(set(run.RENAMED) & ids)
+        self.assertTrue(set(run.RENAMED.values()) <= extra)
+
+    def test_report_reads_old_ids_of_a_saved_log(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        log = os.path.join(folder.name, "mut.log")
+        name = run.T_BYTES[1]
+        with open(log, "w", encoding="utf-8") as f:
+            f.write(f"--- MS-25 {name}: exit 101, ran=True, verdict=KILLED (assertion)\n    x\nKIT_STATUS=0\n")
+        blocks, status = run.parse_log(log)
+        self.assertEqual(status, "KIT_STATUS=0")
+        self.assertEqual(blocks[("MS-34", name)][2], "KILLED")
+        self.assertNotIn(("MS-25", name), blocks)
 
     def test_every_oracle_is_predicted_by_some_mutant(self):
         predicted = {o for _, _, _, oracles in run.MUTANTS for o in oracles}

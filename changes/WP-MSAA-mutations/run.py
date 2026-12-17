@@ -37,8 +37,11 @@ Self-test of `classify` and of every patch site and oracle name against the real
 
 Predictions are written below BEFORE the run (the `oracles` list of each mutant). Ids MS-1..MS-8 and MS-21 are those
 of `changes/WP-MSAA.md` 6.4 that b1 can check (MS-21 at b1: the target byte count of the book and of the viewport
-admission; its GPU oracle of 6.4, `wide_format_attachment_respects_the_hard_budget`, comes with b4). MS-24 and up are
-extra b1 mutants, one per behaviour of b1 that 6.4 does not list. MS-9..MS-20, MS-22 and MS-23 belong to b2..b7.
+admission; its GPU oracle of 6.4, `wide_format_attachment_respects_the_hard_budget`, comes with b4). The other ids are
+extra b1 mutants, one per behaviour of b1 that 6.4 does not list, numbered after every id of 6.4 (MS-27 and up); an
+id names ONE mutant (checked against the 6.4 table by `test_classify.py`). MS-9..MS-26 except MS-21 belong to b2..b7.
+Until msaab1-fix1 the kit named three extra mutants MS-24, MS-25, MS-26, ids that 6.4 now uses for other mutants;
+they are MS-33, MS-34, MS-35 (`RENAMED`; `--report` maps the old ids of a saved log).
 """
 import os
 import re
@@ -77,6 +80,10 @@ T_RANDOM = ("lib", T + "random_pool_operations_match_the_model")
 G_WIDE = ("lib", F + "wide_format_viewport_respects_the_hard_budget")
 
 ALL_ORACLES = [P_ACCEPT, P_K13, P_LIMITS, P_ARB, T_BYTES, T_SIZE, T_KEY, T_FLAGS, T_TRIM, T_RANDOM, G_WIDE]
+
+# Old kit id → current id (msaab1-fix1): the runs `msaab1-kit-1217`, `msaab1-kit2-1217`, `msaab1-kit3-1217` logged
+# the old ids, which 6.4 of the plan now gives to other mutants.
+RENAMED = {"MS-24": "MS-33", "MS-25": "MS-34", "MS-26": "MS-35"}
 
 K13_OPS = ("                && !(matches!(pass.load, Load::Clear(_))\n"
            "                    && pass.store == Store::Discard\n"
@@ -125,19 +132,6 @@ MUTANTS = [
         "            Self::Output { bytes_per_pixel } => bytes_per_pixel as u64,",
         "            Self::Output { .. } => 4,")],
      [T_BYTES, G_WIDE]),
-    ("MS-24", "Phép xin chỗ viewport lấy hằng 4 B/px (`draw.rs`)", [(DRAW,
-        "                    let new_bytes = desc.bytes();",
-        "                    let new_bytes = u64::from(size.0) * u64::from(size.1) * 4;")],
-     [G_WIDE]),
-    ("MS-25", "Byte của `R` lấy hằng 4 B/px (`scene_bytes`)", [(POLICY,
-        "    TargetDesc::scene(size, format).bytes()",
-        "    let _ = format;\n    TargetDesc::scene(size, TargetFormat::Output { bytes_per_pixel: 4 }).bytes()")],
-     [T_BYTES]),
-    ("MS-26", "`output_format` lùi âm thầm về 4 B/px khi định dạng không có số byte", [(TARGETS,
-        "        Some(bytes_per_pixel) if bytes_per_pixel > 0 && format.block_dimensions() == (1, 1) => {",
-        "        None => Ok(TargetFormat::Output { bytes_per_pixel: 4 }),\n"
-        "        Some(bytes_per_pixel) if bytes_per_pixel > 0 && format.block_dimensions() == (1, 1) => {")],
-     [T_BYTES]),
     ("MS-27", "`output_format` nhận định dạng nén (byte mỗi khối coi như mỗi pixel)", [(TARGETS,
         "        Some(bytes_per_pixel) if bytes_per_pixel > 0 && format.block_dimensions() == (1, 1) => {",
         "        Some(bytes_per_pixel) if bytes_per_pixel > 0 => {")],
@@ -168,6 +162,20 @@ MUTANTS = [
         "    pub(crate) const TRANSIENT: Self = Self(16);",
         "    pub(crate) const TRANSIENT: Self = Self(8);")],
      [T_FLAGS]),
+    # MS-33..MS-35: MS-24..MS-26 của kit tới lượt `msaab1-kit3-1217` (`RENAMED`), cùng điểm vá.
+    ("MS-33", "Phép xin chỗ viewport lấy hằng 4 B/px (`draw.rs`)", [(DRAW,
+        "                    let new_bytes = desc.bytes();",
+        "                    let new_bytes = u64::from(size.0) * u64::from(size.1) * 4;")],
+     [G_WIDE]),
+    ("MS-34", "Byte của `R` lấy hằng 4 B/px (`scene_bytes`)", [(POLICY,
+        "    TargetDesc::scene(size, format).bytes()",
+        "    let _ = format;\n    TargetDesc::scene(size, TargetFormat::Output { bytes_per_pixel: 4 }).bytes()")],
+     [T_BYTES]),
+    ("MS-35", "`output_format` lùi âm thầm về 4 B/px khi định dạng không có số byte", [(TARGETS,
+        "        Some(bytes_per_pixel) if bytes_per_pixel > 0 && format.block_dimensions() == (1, 1) => {",
+        "        None => Ok(TargetFormat::Output { bytes_per_pixel: 4 }),\n"
+        "        Some(bytes_per_pixel) if bytes_per_pixel > 0 && format.block_dimensions() == (1, 1) => {")],
+     [T_BYTES]),
 ]
 
 VERDICTS = ["PASS", "KILLED", "SURVIVED", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR"]
@@ -402,13 +410,16 @@ def main(timeout):
 
 
 def parse_log(path):
-    """Blocks of a run log: {(label, test name): (exit code, ran, verdict, [detail lines])} plus KIT_STATUS."""
+    """Blocks of a run log: {(label, test name): (exit code, ran, verdict, [detail lines])} plus KIT_STATUS. A label
+    with an old id (`RENAMED`, logs before msaab1-fix1) is read as its current id."""
     blocks, status, key = {}, None, None
     head_re = re.compile(r"^--- (\S+) (\S+): exit (-?\d+), ran=(True|False), verdict=(\w+)")
-    for line in open(path, encoding="utf-8", errors="replace").read().splitlines():
+    with open(path, encoding="utf-8", errors="replace") as f:
+        text = f.read()
+    for line in text.splitlines():
         m = head_re.match(line)
         if m:
-            key = (m.group(1), m.group(2))
+            key = (RENAMED.get(m.group(1), m.group(1)), m.group(2))
             blocks[key] = (int(m.group(3)), m.group(4) == "True", m.group(5), [])
         elif line.startswith("    ") and key:
             blocks[key][3].append(line[4:])
