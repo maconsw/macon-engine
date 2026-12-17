@@ -2016,7 +2016,7 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
      Bảy test: `clip_inside_a_viewport_only_applies_inside_it`, `clip_partly_or_fully_outside_the_target_does_not_fail`, `clip_with_text_rect_and_viewport_cuts_all_of_them`,
      `group_does_not_affect_later_or_earlier_primitives_and_keeps_order`, `nested_clips_show_only_the_intersection`, `nothing_outside_the_clip_changes_at_every_dpi`,
      `viewport_is_cut_by_outer_clip_and_matches_viewport_rounding`. Lượt WARP có một test đỏ, nên bằng chứng sạch đầy đủ chỉ tính SAU khi CI của đầu nhánh đã sửa xanh:
-     **log CI của <head cuối>: PM bổ sung.**
+     **Log CI của đầu `d027538` (run 50051131143, 6/6 job xanh):** cả hai adapter sạch chạy đủ 7/7 test clip ở `X4` và in `PASS msaa-scissor-exact`; `probe=Clean` ở cả hai (`top_row=0 left_column=0`). Trên WARP, 6 test có `pixels_off_by_one_code=0`; riêng `group_does_not_affect_later_or_earlier_primitives_and_keeps_order` ở `X4` scale 2 có `pixels_off_by_one_code=52 past_the_absolute_threshold=40`: đúng chênh một mã so với `Off` mà quy tắc §6.3 cho phép ở nền đục (ca đỏ của lượt trước), không có pixel nào lệch quá một mã so với ảnh `Off`. Đây là số đo thật, xác nhận suy luận 27/28 ở trên.
   2. **Số đo của 24 khung headless** (`rt1_ab.rs`) từng là `FrameStats::default()`. Nay đọc `Context::frame_stats` sau từng khung, gồm khung cuối (thêm một lần hẹn giờ chỉ để đọc), đòi
      đúng id của khung và `passes > 0`, đòi tổng từng khung bằng `Diagnostics`, và kiểm riêng khung 24. Đo lại ở home1: 82/82 ảnh giống từng byte; tổng 82 khung ở `X4` là 416 pass, 778 lô,
      164.064 `instance_bytes`, bằng `Off` ở từng khung và bằng bảng A/B của b6.
