@@ -824,7 +824,7 @@ và ABBA ở đó chủ yếu để phát hiện hồi quy lớn.
 | Tám pixel lệch 2/255 và các lệch 1/255 của bộ bóng ngẫu nhiên: **đã giải thích ở b3** (mục 10). Các lệch 1/255 của `random_gradient_rects`, `blit_tint_below_one`, `retained_frames_equal_direct_frames` (có viewport hoặc `R`): **đã giải thích ở b5**, cùng nguyên nhân | xong (b5) |
 | ms trên GPU thật; giá tạo lại 56,25 MiB mỗi khung | #116 |
 | `TRANSIENT_ATTACHMENT` có giảm bộ nhớ thật trên desktop không | #116; sổ không dựa vào nó |
-| Cửa sổ thật ở 4x, `PostMultiplied` thật | b7 có mã và test không cửa sổ; **xem tay một cửa sổ thật: nợ #116/người ngồi máy** |
+| Cửa sổ thật ở 4x, `PostMultiplied` thật | b7 có mã và test không cửa sổ; b7 fix1 thêm test quét nguồn cho điểm nối `platform` → `Renderer::new` (MS-144); **xem tay một cửa sổ thật: CHƯA LÀM, nợ #116/người ngồi máy** (thủ tục ở mục 10, b7 fix1) |
 | Surface thật chọn định dạng không sRGB hoặc 8 B/px | không có máy để thử; sổ và trần kiểm bằng `Gpu` dựng thẳng ở `Rgba16Float` (b1, b4) |
 | Web: chạy thật trong trình duyệt | nợ chung của repo |
 | Đường P với MSAA | E-D3b |
@@ -2165,8 +2165,80 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   - **Xem tay một cửa sổ thật** ở `X4` (thường và `PostMultiplied`): **nợ #116 / người ngồi máy**. Không chạy cửa sổ trên máy chủ dự án; home1 không có màn
     hình. Chưa ai thấy một khung `X4` thật nào được present.
   - `platform::run` truyền `config.msaa` cho `Renderer::new` và `Renderer::render` gọi `settle_frame`: chỉ chạy khi có cửa sổ; không đột biến nào chạm
-    tới (khoảng trống của kit).
+    tới (khoảng trống của kit). b7 fix1: điểm gọi `Renderer::new` nay có test quét nguồn và MS-144; lời gọi `settle_frame` vẫn là khoảng trống.
   - Surface thật báo định dạng không sRGB hay 8 B/px; adapter thật không có 4 mẫu ở định dạng surface (chỉ có móc test `NO_MSAA_FORMAT`).
   - WARP và lavapipe của CI cho các test mới (chờ PM đẩy); RTX (#116); trình duyệt (wasm chỉ biên dịch).
   - Giá tạo lại attachment cỡ cửa sổ mỗi khung, và bộ nhớ GPU thật khi nhiều khung đang bay (7.1, Q-M13): #116.
+- 2026-12-17, **b7 fix1 (Codex b7 vòng 1, `results/codex-review-msaab7-r1.md` của PM).** Codex CHẶN vì chưa ai xem một cửa sổ thật ở `X4`,
+  và nêu ba điểm nên sửa. Từng điểm đã kiểm bằng mã thật; không điểm nào sai. Không đổi mã sản phẩm, API công khai, golden, shader, `Cargo.*`,
+  `deny.toml`, `.github`, ADR.
+
+  | Commit | Nội dung |
+  |---|---|
+  | `12c6d0e` Check that platform passes the window Msaa to the renderer | test quét nguồn `platform_passes_the_window_msaa_to_the_renderer`; `//!` của `window_msaa_tests.rs`; CODEMAP |
+  | `48bc26d` Match the Unsupported variant in the window format test | `window_x4_asks_the_real_surface_format` |
+  | `4173bf2` Add the platform Msaa mutant to the MSAA kit | MS-144 |
+  | `86da633` Drop a dead loop from the MSAA kit self-test | `test_classify.py` |
+  | `16f65e4` Count MSAA attachment bytes by pixel format in the SDK | `SDK.md` mục MSAA |
+
+  **Điểm chặn: xem tay một cửa sổ thật ở `X4` và `PostMultiplied` = CHƯA LÀM.** Đây là nợ đã có trong kế hoạch (hàng b7 của mục 5: "xem tay một
+  cửa sổ thật (cùng nợ #116)"), là cổng của nợ #116, **không đánh dấu xong**. Cần người ngồi máy: home1 không có màn hình ảo (PM đã kiểm: không
+  Xvfb/Xvnc/Weston, không `DISPLAY`, không cài thêm được), máy chủ dự án cấm chạy test. Không chạy cửa sổ nào trong fix1, không có kết quả nào
+  về cửa sổ thật. **PM đã quyết giữ nợ này mở. Câu hỏi cho chủ dự án: có cho merge b7 (#147) khi nợ này còn mở không?**
+
+  Thủ tục cho người làm (máy có màn hình và GPU thật; sửa ví dụ tạm thời, KHÔNG commit):
+  1. Ở checkout của nhánh, sửa `crates/macon-engine/examples/rects.rs` (cửa sổ có hình bo góc, viền và chữ): thêm
+     `use macon_engine::graphics::msaa::Msaa;`; đổi `WindowConfig::new("Macon rects", Size::new(600.0, 300.0))` thành
+     `WindowConfig::new("Macon rects", Size::new(600.0, 300.0)).with_msaa(Msaa::X4)`; ở đầu nhánh `PlatformEvent::RedrawRequested` thêm
+     `let stats = ctx.resource_stats(); println!("gpu_bytes_held={} effects_degraded={}", stats.gpu_bytes_held, stats.diagnostics.effects_degraded);`
+     (số đọc ở đầu khung là của khung trước: dùng các dòng từ khung thứ hai).
+  2. `cargo run -p macon-engine --example rects`. Quan sát và ghi: cửa sổ mở được hay `platform::run` trả `Error::Unsupported` (ghi nguyên văn);
+     hình và chữ có đúng không (không mất hình, không sọc, không đen); kéo đổi cỡ vài lần, thu nhỏ rồi mở lại: có treo, có lỗi validation của wgpu
+     trên stderr không; `effects_degraded` có đứng yên ở 0 không (ngân sách mặc định).
+  3. Bỏ `.with_msaa(Msaa::X4)`, chạy lại, để cửa sổ ở cùng cỡ: so ảnh hai lần (chụp màn hình nếu được; mép bo góc có thể khác rất ít, nội dung phải
+     như nhau). Ghi chênh `gpu_bytes_held` giữa `X4` và `Off` ở cùng cỡ. Kỳ vọng tính (chưa đo): khoảng `rộng × cao × byte mỗi pixel × 4` của bề mặt
+     theo cỡ vật lý, khi attachment được giữ qua khung; ví dụ 600 × 300 ở scale 1, định dạng 4 B/pixel: 2.880.000 B. Chênh 0 hoặc lệch xa cũng là
+     kết quả, ghi nguyên.
+  4. `PostMultiplied`: engine chọn alpha mode theo thứ tự `Opaque`, `PreMultiplied`, `PostMultiplied`, `Inherit` (`surface.rs`, `choose_alpha_mode`),
+     nên chỉ tới được trên bề mặt không báo `Opaque` lẫn `PreMultiplied`. Engine không có API công khai báo mode đã chọn. Máy không tới được đường này
+     thì ghi "không tới được `PostMultiplied` trên <máy>"; điều đó KHÔNG đóng nợ.
+  5. Ghi vào mục 10 của tệp này (dòng mới dưới b7 fix1: ngày, người, OS, trình ghép, GPU, driver, backend, scale, kết quả từng bước 2 đến 4) và vào
+     #116. Chỉ khi có kết quả ở cả `X4` thường và `PostMultiplied` (hoặc chủ dự án chấp nhận thiếu một ca) mới đóng nợ này.
+
+  **(1) Điểm nối `platform` → `Renderer::new` không cần cửa sổ.** Codex đúng: trước fix1, đổi `self.config.msaa` thành `Msaa::Off` ở
+  `platform/mod.rs` không làm test nào đỏ. Chọn test quét nguồn (tiền lệ: `gpu::non_test_lines`, các test quét nguồn của `frame_timer`, `context`) thay
+  vì tách điểm nối thành hàm thuần: không đổi một dòng mã sản phẩm nào (không phải chạy lại A/B `Off`), và đột biến vá đúng dòng Codex nêu. Test
+  `platform_passes_the_window_msaa_to_the_renderer` (CPU, ở `window_msaa_tests.rs`, tệp mà kit đã đọc): phần mã không test của `platform/mod.rs`, bỏ
+  comment, gọi `Renderer::new` đúng một lần, ba đối số, đối số cuối (bỏ khoảng trắng) là `self.config.msaa`; và `Runner` giữ `config` mà `run` nhận
+  (dòng `config,` đúng một lần). **Đỏ bằng đột biến MS-144** (`self.config.msaa` → `crate::graphics::msaa::Msaa::Off`; viết đủ đường dẫn vì
+  `platform/mod.rs` không nhập `Msaa`): `KILLED` ở `window_msaa_tests.rs:136`, thông điệp nêu ba đối số thấy được. Giới hạn: test đọc nguồn, không chạy
+  `platform::run`; lời gọi `settle_frame` trong `Renderer::render` vẫn không có đột biến nào chạm.
+
+  **(2) `window_x4_asks_the_real_surface_format` giữ biến thể lỗi.** Codex đúng: `built.map_err(|e| e.to_string())` làm một biến thể khác cùng thông
+  điệp vẫn qua. Nay nhánh lỗi khớp thẳng `Err(Error::Unsupported(message))` rồi kiểm `4x MSAA`, tên định dạng và tên adapter trong `message`; nhánh
+  đúng so bằng `matches!(&got, Ok(built) if *built == want)` (cùng một dạng `assert!` cho hai nhánh; `assert_eq!` cũng dùng được vì `Error` có `PartialEq`). MS-134 đến MS-136 chạy lại với oracle mới: 3/3 `KILLED`
+  (MS-134 ở nhánh `Error::Unsupported`, dòng 233). Không có đột biến riêng cho "biến thể khác, cùng thông điệp" (mã sản phẩm hôm nay chỉ trả
+  `Error::Unsupported` ở đó).
+
+  **(3) `SDK.md`, mục MSAA.** Codex đúng: công thức `rộng × cao × 4 byte × 4 mẫu` sai cho bề mặt 8 B/pixel. Nay là
+  `rộng × cao × byte mỗi pixel của định dạng đích × 4 mẫu`; các số cũ ghi rõ là của định dạng 4 B/pixel; thêm ca 8 B/pixel (vd. `Rgba16Float`, bề mặt
+  không báo định dạng sRGB nào): 63,3 MiB ở 1920 × 1080 (66.355.200 B), 112,5 MiB ở 2560 × 1440 (117.964.800 B), khớp 7.1 ("8 B/px thì nhân đôi
+  (1440p: 112,5 MiB)") và test `output_bytes_follow_the_target_format` (66.355.200 B). Câu "mỗi cửa sổ `X4` giữ thêm" thành "mỗi khung … cần thêm", kèm
+  điều kiện giữ qua khung theo hạn mức `GpuLayer` (không còn chỗ thì tạo lại mỗi khung).
+
+  **(4) `test_classify.py`.** Codex đúng: `PLANNED_IN_KIT = list(range(1, 27))` làm `if n not in PLANNED_IN_KIT` trong `for n in range(9, 27)` luôn sai.
+  Bỏ vòng đó; test đổi tên thành `test_mutant_ids_are_unique_and_cover_every_id_of_the_plan`; chú thích của `PLANNED_IN_KIT` thêm b6 (MS-19), b7
+  (MS-20). Thử đỏ (Windows, `unittest.mock.patch.object(run, "MUTANTS", ..)` bỏ một id, chạy riêng test này): nền 0 lỗi; bỏ MS-20, MS-9 hoặc MS-1 thì
+  mỗi lần 1 lỗi (`AssertionError: 'MS-20' not found in [...]`, tương tự). Self-test cả bộ: 27 test, OK, 2 bỏ qua (chỉ chạy trên POSIX).
+
+  **Kiểm** (home1, `msaab7f1-check-1`, cây làm việc có nội dung của `16f65e4`): `cargo fmt --check && cargo clippy --workspace --all-targets --locked
+  -- -D warnings && MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- --nocapture --test-threads=1 window_msaa_tests` rồi kit
+  `--only MS-134,MS-135,MS-136,MS-144`: 6 test qua (`post_multiplied_x4_matches_off` vẫn 0 pixel lệch), kit nền 2/2 `PASS`, **4/4 `KILLED`**,
+  `KIT_STATUS=0`, `REMOTE_EXIT=0` (`changes/WP-MSAA-mutations.md` mục "b7 fix1"). MS-20, MS-137 đến MS-143 không chạy lại: mã sản phẩm và oracle của
+  chúng không đổi từ `b40c356`. A/B `Off` không chạy lại: không đổi mã sản phẩm.
+
+  **Bác bỏ:** không có.
+
+  **Chưa kiểm sau fix1:** cửa sổ thật ở `X4` và `PostMultiplied` (nợ trên, chờ người); lời gọi `settle_frame` của `Renderer::render` (không có đột
+  biến); một `WindowConfig` bị đổi ở chỗ khác trước `Runner::create` (test quét chỉ thấy dòng `config,`); CI của các commit fix1 (chưa đẩy).
 - Kết quả b8, b9: chưa có.

@@ -4231,3 +4231,55 @@ Tệp `crates/macon-engine/src/runtime/event.rs`, thay đúng một lần khớp
   ```
 
 Dòng kết luận của lượt: `KIT_STATUS=0`.
+
+## b7 fix1: điểm nối `platform` → `Renderer::new`
+
+Codex b7 vòng 1: test vẫn xanh nếu `platform/mod.rs` truyền `Msaa::Off` thay cho `self.config.msaa` khi tạo `Renderer`, vì dòng đó chỉ chạy khi có
+cửa sổ thật. Oracle mới `platform_passes_the_window_msaa_to_the_renderer` (`src/gpu/window_msaa_tests.rs`, CPU) quét phần mã không test của
+`platform/mod.rs` (`gpu::non_test_lines`, bỏ comment): đúng một lời gọi `Renderer::new`, ba đối số, đối số cuối là `self.config.msaa`, và `Runner`
+giữ `config` mà `run` nhận. **1 đột biến mới:** MS-144, liền sau MS-143. Cũng chạy lại MS-134, MS-135, MS-136 vì oracle của chúng
+(`window_x4_asks_the_real_surface_format`) đổi: nhánh lỗi nay khớp thẳng `Error::Unsupported(message)`, nhánh đúng so bằng `matches!`.
+
+```sh
+python3 changes/WP-MSAA-mutations/run.py --only MS-134,MS-135,MS-136,MS-144    # msaab7f1-check-1
+```
+
+| Lượt | Nền | Cặp | Ghi chú |
+|---|---|---|---|
+| `msaab7f1-check-1` (home1, llvmpipe LLVM 15.0.7, cây làm việc bằng nội dung `16f65e4`) | 2/2 `PASS` | `KILLED` **4/4**, `KIT_STATUS=0`, `REMOTE_EXIT=0` | cùng lượt: fmt, clippy `-D warnings`, 6 test `window_msaa_tests` qua; self-test của kit (Windows): 27 test, 2 bỏ qua (chỉ chạy trên POSIX) |
+
+| đột biến | mô tả | oracle | kết quả (dòng panic) |
+|---|---|---|---|
+| MS-134 | Cửa sổ `X4` không hỏi khả năng 4 mẫu của định dạng | `window_x4_asks_the_real_surface_format` | `KILLED` (`window_msaa_tests.rs:233`, nhánh `Error::Unsupported`) |
+| MS-135 | Cửa sổ hỏi khả năng của định dạng offscreen thay vì định dạng bề mặt | `window_x4_asks_the_real_surface_format` | `KILLED` (`window_msaa_tests.rs:229`) |
+| MS-136 | Cửa sổ không đặt số mẫu của cấu hình | `window_x4_asks_the_real_surface_format` | `KILLED` (`window_msaa_tests.rs:229`) |
+| MS-144 | `platform` tạo bộ vẽ cửa sổ bằng `Msaa::Off` thay vì `WindowConfig::msaa` | `platform_passes_the_window_msaa_to_the_renderer` | `KILLED` (`window_msaa_tests.rs:136`) |
+
+Ghi chú. Oracle này đọc NGUỒN, không chạy `platform::run`: nó bắt việc đổi đối số ở điểm gọi (MS-144) và việc `Runner` không giữ `config`, không bắt
+một `WindowConfig` bị đổi ở nơi khác trước khi tới đó, và không thay cho việc xem tay một cửa sổ thật (nợ #116, `changes/WP-MSAA.md` mục 10).
+
+#### MS-144: `platform` tạo bộ vẽ cửa sổ bằng `Msaa::Off` thay vì `WindowConfig::msaa`
+
+Tệp `crates/macon-engine/src/platform/mod.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-            Renderer::new(window.clone(), (size.width, size.height), self.config.msaa)?;
++            Renderer::new(window.clone(), (size.width, size.height), crate::graphics::msaa::Msaa::Off)?;
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::window_msaa_tests::platform_passes_the_window_msaa_to_the_renderer --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::window_msaa_tests::platform_passes_the_window_msaa_to_the_renderer' (69642) panicked at crates/macon-engine/src/gpu/window_msaa_tests.rs:136:5:
+  assertion `left == right` failed: test=platform_passes_the_window_msaa_to_the_renderer tệp=platform/mod.rs: số mẫu của bộ vẽ cửa sổ phải là `WindowConfig::msaa` của cấu hình, được ["window.clone()", "(size.width,size.height)", "crate::graphics::msaa::Msaa::Off"]
+    left: "crate::graphics::msaa::Msaa::Off"
+   right: "self.config.msaa"
+  ```
+
+Thông điệp đỏ của ba đột biến chạy lại (dòng `test=` của log):
+
+- MS-134: `ca=chính định dạng của bề mặt không có 4 mẫu msaa=X4: được Ok((Bgra8UnormSrgb, 4, false)), kỳ vọng Error::Unsupported nêu Bgra8UnormSrgb và adapter "llvmpipe (LLVM 15.0.7, 256 bits)"`
+- MS-135: `ca=bề mặt sRGB, định dạng offscreen không có 4 mẫu msaa=X4: được Err(Unsupported("4x MSAA with resolve for target format Bgra8UnormSrgb on adapter \"llvmpipe (LLVM 15.0.7, 256 bits)\"")), kỳ vọng Ok((Bgra8UnormSrgb, 4, false))`
+- MS-136: `ca=bề mặt sRGB, định dạng offscreen không có 4 mẫu msaa=X4: được Ok((Bgra8UnormSrgb, 1, false)), kỳ vọng Ok((Bgra8UnormSrgb, 4, false))`
+
+Dòng kết luận của lượt: `KIT_STATUS=0`.
