@@ -70,6 +70,8 @@ pub fn renderer_with(config: OffscreenConfig) -> Option<OffscreenRenderer> {
 /// Bộ vẽ ở một mức MSAA. [`MsaaRenderer::render`] đòi khung thật sự vẽ ở mức đó, để ca `X4` không xanh vì đã hạ xuống 1
 /// mẫu.
 pub struct MsaaRenderer {
+    /// Tên test, cho [`MsaaRenderer::case`]: mặc định là tên luồng (libtest đặt theo tên test).
+    pub test: String,
     pub msaa: Msaa,
     pub prefer_software: bool,
     pub r: OffscreenRenderer,
@@ -81,7 +83,9 @@ impl MsaaRenderer {
         let config = OffscreenConfig::new()
             .with_prefer_software(prefer_software)
             .with_msaa(msaa);
+        let thread = std::thread::current();
         Some(Self {
+            test: thread.name().unwrap_or("?").to_owned(),
             msaa,
             prefer_software,
             r: renderer_with(config)?,
@@ -101,6 +105,17 @@ impl MsaaRenderer {
         }
     }
 
+    /// Ca đang chạy, cho thông báo của mọi khẳng định: test, mức MSAA, scale và adapter. Log CI là bằng chứng duy nhất trên
+    /// adapter mà máy dev không có (WARP), nên thông báo phải tự đủ.
+    pub fn case(&self, scale: f32) -> String {
+        format!(
+            "test={} msaa={:?} scale={scale} adapter=\"{}\"",
+            self.test,
+            self.msaa,
+            self.r.adapter_name()
+        )
+    }
+
     /// Vẽ một khung phải thành công ở đúng mức MSAA đã cấu hình.
     pub fn render(
         &mut self,
@@ -110,19 +125,19 @@ impl MsaaRenderer {
         clear: Color,
         text: Option<&mut TextSystem>,
     ) -> Image {
+        let case = self.case(scale);
         let image = self
             .r
             .render(list, size, scale, clear, text)
-            .unwrap_or_else(|e| panic!("{}: render: {e}", self.label()));
+            .unwrap_or_else(|e| panic!("{case}: render: {e}"));
         // Attachment cỡ đích (16 byte mỗi pixel) nằm trong đỉnh byte target tạm của khung khi và chỉ khi khung vẽ ở 4 mẫu.
         let stats = self.r.last_frame_stats();
         let attachment = u64::from(image.width) * u64::from(image.height) * 16;
-        assert_eq!(stats.effects_degraded, 0, "{}: khung bị hạ", self.label());
+        assert_eq!(stats.effects_degraded, 0, "{case}: khung bị hạ");
         assert_eq!(
             stats.transient_peak_bytes >= attachment,
             self.msaa == Msaa::X4,
-            "{}: đỉnh target tạm {} byte, attachment {attachment} byte",
-            self.label(),
+            "{case}: đỉnh target tạm {} byte, attachment {attachment} byte",
             stats.transient_peak_bytes
         );
         image

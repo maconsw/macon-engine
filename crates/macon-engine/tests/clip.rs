@@ -4,12 +4,18 @@
 //! Mỗi test chạy ở `Msaa::Off` rồi `Msaa::X4`, cùng khẳng định (WP-MSAA 3.9). Adapter có scissor 4 mẫu lọt kiểu đã biết
 //! (llvmpipe cũ; dò trong chính lượt này bằng `common::probe_scissor_of`) thì phần `X4` được bỏ qua bằng đúng một dòng
 //! `SKIPPED-CAPABILITY: msaa-scissor-leak` mỗi test, và `x4_scissor_leak_is_only_the_top_row_and_left_column` kiểm chính các
-//! cảnh đó. Không nới dung sai nào.
+//! cảnh đó.
+//!
+//! Chuẩn của pixel `X4` là pixel `Off` của cùng cảnh, cùng adapter, vẽ trong cùng lượt ([`judge`]): pixel `Off` phải đúng theo
+//! ngưỡng tuyệt đối, và pixel `X4` lệch nó tối đa một mã (WP-MSAA 6.3, đích đục). Không áp thẳng ngưỡng tuyệt đối lên
+//! `X4`: nền 0,1 nằm đúng giữa mã 25 và 26, nên trên WARP một pixel nền kề cạnh hình đã là 27 ở `Off` và 28 ở `X4`.
 //!
 //! Các test chạy lần lượt ([`alone`]): phép dò dùng wgpu thuần, không qua khoá GPU của engine.
 
 mod common;
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use common::scissor_probe::{Verdict, line};
@@ -70,8 +76,58 @@ fn is_red(p: [u8; 4]) -> bool {
     p[0] > 250 && p[1] < 5 && p[2] < 5
 }
 
+fn is_green(p: [u8; 4]) -> bool {
+    p[1] > 250 && p[0] < 5 && p[2] < 5
+}
+
+fn is_blue(p: [u8; 4]) -> bool {
+    p[2] > 250 && p[0] < 5 && p[1] < 5
+}
+
 fn is_background(p: [u8; 4]) -> bool {
     p[..3].iter().all(|c| c.abs_diff(26) <= 1)
+}
+
+/// Màu mà một pixel phải có: tên để in, và phép thử tuyệt đối.
+type Want = (&'static str, fn([u8; 4]) -> bool);
+const WANT_RED: Want = ("đỏ [255, 0, 0]", is_red);
+const WANT_GREEN: Want = ("xanh lá [0, 255, 0]", is_green);
+const WANT_BLUE: Want = ("xanh dương [0, 0, 255]", is_blue);
+const WANT_BACKGROUND: Want = ("nền [26, 26, 26] +-1", is_background);
+
+/// Trần của `X4` so với `Off` trên đích đục: một mã ở texel, tức một mã trong ảnh (WP-MSAA 6.3).
+fn one_code_apart(a: [u8; 4], b: [u8; 4]) -> bool {
+    (0..4).all(|c| a[c].abs_diff(b[c]) <= 1)
+}
+
+/// Phán một pixel: `off` phải đúng `want`; `x4` (khi đang xét `X4`) phải lệch `off` tối đa một mã. `Err` nêu giá trị kỳ vọng
+/// và giá trị thật.
+fn judge(off: [u8; 4], x4: Option<[u8; 4]>, (name, ok): Want) -> Result<(), String> {
+    if !ok(off) {
+        return Err(format!("Off {off:?}, X4 {x4:?}: Off phải là {name}"));
+    }
+    match x4 {
+        Some(p) if !one_code_apart(off, p) => Err(format!(
+            "Off {off:?}, X4 {p:?}: X4 phải lệch Off tối đa 1 mã mỗi kênh (màu đúng: {name})"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Pixel `(0,48)` của cảnh nhóm ở scale 2 trên WARP (CI Windows của b6): `X4` là 28, `Off` là 27 (suy ra: `Off` qua ngưỡng 27,
+/// và `x4_scissor_leak_is_only_the_top_row_and_left_column` đòi hai mức lệch tối đa 1). Một mã thì qua; hai mã, `Off` sai,
+/// hay một mẫu đỏ lọt (nền + 1/4 đỏ = mã 139) thì không.
+#[test]
+fn an_x4_pixel_is_judged_by_the_off_pixel_of_the_same_adapter() {
+    let judged = |off, x4| judge(off, x4, WANT_BACKGROUND).is_ok();
+    let (off, x4) = ([25, 25, 27, 255], [25, 25, 28, 255]);
+    assert!(!is_background(x4), "ngưỡng tuyệt đối từ chối pixel này");
+    assert!(judged(off, Some(x4)), "một mã so với Off");
+    assert!(judged(off, None) && !judged(x4, None), "Off: ngưỡng cũ");
+    assert!(!judged([25, 25, 26, 255], Some(x4)), "hai mã so với Off");
+    assert!(!judged(x4, Some(x4)), "Off sai thì X4 giống Off vẫn đỏ");
+    assert!(!judged([25, 25, 25, 255], Some([139, 20, 20, 255])));
+    assert!(!judged([26, 26, 26, 255], Some([26, 26, 26, 253])), "alpha");
 }
 
 /// Codex b6 vòng 1: kết quả dò từng được nhớ một lần cho cả tiến trình, nên bộ vẽ trên adapter khác dùng nhầm kết quả đó.
@@ -109,34 +165,129 @@ fn alone() -> MutexGuard<'static, ()> {
     GPU.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Các pixel `X4` khác `Off` (đều trong một mã) của một test.
+#[derive(Default)]
+struct OneCode {
+    /// Số pixel khác `Off`.
+    differing: usize,
+    /// Trong đó, số pixel mà ngưỡng tuyệt đối sẽ từ chối ở `X4`.
+    past_absolute: usize,
+    /// Pixel đầu tiên của nhóm thứ hai.
+    first: Option<String>,
+}
+
+/// Bộ vẽ của một test clip ở mức đang xét. Ở `X4`, mỗi cảnh cũng được vẽ lại bằng bộ vẽ `Off`.
+struct Bench {
+    off: (MsaaRenderer, TextSystem),
+    x4: Option<(MsaaRenderer, TextSystem)>,
+    one_code: Rc<RefCell<OneCode>>,
+}
+
+impl Bench {
+    /// Vẽ `list` ở mức đang xét.
+    fn shot(&mut self, list: &DisplayList, scale: f32) -> Shot {
+        let mut draw =
+            |(r, text): &mut (MsaaRenderer, TextSystem)| render(r, list, scale, Some(text));
+        let off = draw(&mut self.off);
+        let x4 = self.x4.as_mut().map(&mut draw);
+        let case = self.x4.as_ref().unwrap_or(&self.off).0.case(scale);
+        if let Some(x4) = &x4 {
+            assert_eq!((off.width, off.height), (x4.width, x4.height), "{case}");
+        }
+        Shot {
+            case,
+            off,
+            x4,
+            one_code: Rc::clone(&self.one_code),
+        }
+    }
+}
+
+/// Một cảnh đã vẽ: ảnh `Off`, và ảnh `X4` khi đang xét `X4`.
+struct Shot {
+    case: String,
+    off: Image,
+    x4: Option<Image>,
+    one_code: Rc<RefCell<OneCode>>,
+}
+
+impl Shot {
+    /// Ảnh ở mức đang xét.
+    fn image(&self) -> &Image {
+        self.x4.as_ref().unwrap_or(&self.off)
+    }
+
+    /// Mọi pixel `(x, y)` của ảnh phải đúng `want(x, y)` theo [`judge`].
+    fn expect(&self, want: impl Fn(u32, u32) -> Want) {
+        for y in 0..self.off.height {
+            for x in 0..self.off.width {
+                let off = self.off.pixel(x, y);
+                let x4 = self.x4.as_ref().map(|image| image.pixel(x, y));
+                let want = want(x, y);
+                let judged = judge(off, x4, want);
+                assert!(judged.is_ok(), "{}: ({x},{y}) {judged:?}", self.case);
+                let Some(p) = x4.filter(|p| *p != off) else {
+                    continue;
+                };
+                let mut seen = self.one_code.borrow_mut();
+                seen.differing += 1;
+                if !(want.1)(p) {
+                    seen.past_absolute += 1;
+                    seen.first.get_or_insert_with(|| {
+                        format!("{}: ({x},{y}) Off {off:?} X4 {p:?}", self.case)
+                    });
+                }
+            }
+        }
+    }
+}
+
 /// Chạy `check` ở `Msaa::Off`, rồi ở `Msaa::X4` nếu scissor 4 mẫu của adapter sạch. Adapter lọt kiểu đã biết: bỏ qua phần
-/// `X4`, in một dòng kèm bốn bằng chứng của 3.9. Lọt kiểu khác: đỏ.
-fn at_every_msaa(test: &str, mut check: impl FnMut(&mut MsaaRenderer)) {
+/// `X4`, in một dòng kèm bốn bằng chứng của 3.9. Lọt kiểu khác: đỏ. Phần `X4` chạy thật thì in thêm số pixel lệch `Off`.
+fn at_every_msaa(test: &str, mut check: impl FnMut(&mut Bench)) {
     let (Some(mut off), Some(mut x4)) = (
         MsaaRenderer::new(false, Msaa::Off),
         MsaaRenderer::new(false, Msaa::X4),
     ) else {
         return;
     };
-    check(&mut off);
+    test.clone_into(&mut off.test);
+    test.clone_into(&mut x4.test);
+    let mut bench = Bench {
+        off: (off, test_text()),
+        x4: None,
+        one_code: Rc::default(),
+    };
+    check(&mut bench);
     let (adapter, report) = probe_scissor_of(&x4);
     match &report.verdict {
         Verdict::Clean => {
-            check(&mut x4);
+            bench.x4 = Some((x4, test_text()));
+            check(&mut bench);
+            let seen = bench.one_code.borrow();
+            line(&format!(
+                "MEASURED msaa-clip-one-code test={test} {adapter} pixels_off_by_one_code={} \
+                 past_the_absolute_threshold={} first=[{}]",
+                seen.differing,
+                seen.past_absolute,
+                seen.first.as_deref().unwrap_or("-")
+            ));
             line(&format!("PASS msaa-scissor-exact test={test} {adapter}"));
         }
         Verdict::KnownLeak => line(&format!(
             "SKIPPED-CAPABILITY: msaa-scissor-leak test={test} skipped=exact-clip-at-4-samples \
              {adapter} probe=known-leak top_row={} left_column={} corner={} values={} \
-             evidence: (1) probe ran in this run on this adapter, the one of the renderer; (2) this line; (3) \
-             x4_scissor_leak_is_only_the_top_row_and_left_column must pass in the same run; (4) the \
-             same checks passed at Msaa::Off before the probe",
+             evidence: (1) the probe ran in this run on this adapter, the one of the renderer; (2) this \
+             line; (3) x4_scissor_leak_is_only_the_top_row_and_left_column must pass in the same run; (4) \
+             the same checks passed at Msaa::Off before the probe",
             report.leak.top_row,
             report.leak.left_column,
             report.leak.corner,
             report.leak.values_text()
         )),
-        Verdict::Other(detail) => panic!("{adapter}: scissor 4 mẫu lệch kiểu lạ: {detail}"),
+        Verdict::Other(detail) => {
+            panic!("test={test} {adapter}: scissor 4 mẫu lệch kiểu lạ: {detail}")
+        }
     }
 }
 
@@ -165,18 +316,15 @@ fn red_in(area: Rect, cover: Rect) -> DisplayList {
 /// Vùng phủ cả đích (dp).
 const WHOLE: Rect = Rect::new(Point::new(0.0, 0.0), SIZE);
 
-/// Mọi pixel: trong `area` thì `want_inside`, ngoài thì đúng nền.
-fn assert_only_inside(img: &Image, area: Area, want_inside: fn([u8; 4]) -> bool) {
-    for y in 0..img.height {
-        for x in 0..img.width {
-            let p = img.pixel(x, y);
-            if inside(area, x, y) {
-                assert!(want_inside(p), "({x},{y}) inside clip is {p:?}");
-            } else {
-                assert!(is_background(p), "({x},{y}) outside clip changed: {p:?}");
-            }
+/// Mọi pixel: trong `area` là đỏ, ngoài thì đúng nền.
+fn assert_red_only_inside(shot: &Shot, area: Area) {
+    shot.expect(|x, y| {
+        if inside(area, x, y) {
+            WANT_RED
+        } else {
+            WANT_BACKGROUND
         }
-    }
+    });
 }
 
 /// Một ô clip có gốc và cạnh lẻ.
@@ -186,10 +334,10 @@ const SINGLE: Rect = Rect::new(Point::new(10.4, 10.5), Size::new(40.0, 30.0));
 fn nothing_outside_the_clip_changes_at_every_dpi() {
     let _wd = common::watchdog!(300);
     let _gpu = alone();
-    at_every_msaa("nothing_outside_the_clip_changes_at_every_dpi", |r| {
+    at_every_msaa("nothing_outside_the_clip_changes_at_every_dpi", |b| {
         for scale in SCALES {
-            let img = render(r, &red_in(SINGLE, WHOLE), scale, None);
-            assert_only_inside(&img, pixels(SINGLE, scale), is_red);
+            let shot = b.shot(&red_in(SINGLE, WHOLE), scale);
+            assert_red_only_inside(&shot, pixels(SINGLE, scale));
         }
     });
 }
@@ -207,12 +355,12 @@ fn nested_scene(scale: f32) -> (DisplayList, Area) {
 fn nested_clips_show_only_the_intersection() {
     let _wd = common::watchdog!(300);
     let _gpu = alone();
-    at_every_msaa("nested_clips_show_only_the_intersection", |r| {
+    at_every_msaa("nested_clips_show_only_the_intersection", |b| {
         for scale in SCALES {
             let (list, area) = nested_scene(scale);
-            let img = render(r, &list, scale, None);
-            assert!(area.0 < area.2 && area.1 < area.3);
-            assert_only_inside(&img, area, is_red);
+            let shot = b.shot(&list, scale);
+            assert!(area.0 < area.2 && area.1 < area.3, "{}", shot.case);
+            assert_red_only_inside(&shot, area);
         }
     });
 }
@@ -235,42 +383,32 @@ fn group_does_not_affect_later_or_earlier_primitives_and_keeps_order() {
     let _wd = common::watchdog!(300);
     let _gpu = alone();
     let test = "group_does_not_affect_later_or_earlier_primitives_and_keeps_order";
-    at_every_msaa(test, |r| {
+    at_every_msaa(test, |b| {
         for scale in SCALES {
-            let img = render(r, &group_scene(), scale, None);
-            assert_group_order(&img, scale);
+            assert_group_order(&b.shot(&group_scene(), scale), scale);
         }
     });
 }
 
-fn assert_group_order(img: &Image, scale: f32) {
+fn assert_group_order(shot: &Shot, scale: f32) {
     let clip_px = pixels(GROUP, scale);
     let blue_rows = (24.0 * scale).ceil() as u32;
-    let green = (
-        (32.0 * scale).round() as u32,
-        (32.0 * scale).round() as u32 + (8.0 * scale).ceil() as u32,
-    );
-    for y in 0..img.height {
-        for x in 0..img.width {
-            let p = img.pixel(x, y);
-            let expected_green = y >= green.0 && y < green.1;
-            if expected_green {
-                // Primitive sau nhóm nằm trên cùng và không bị clip của nhóm cắt.
-                assert!(p[1] > 250 && p[0] < 5 && p[2] < 5, "({x},{y}) {p:?}");
-            } else if y < blue_rows {
-                // Primitive trước nhóm không bị clip cắt, nhóm đè lên nó trong vùng clip.
-                if inside(clip_px, x, y) {
-                    assert!(is_red(p), "({x},{y}) {p:?}");
-                } else {
-                    assert!(p[2] > 250 && p[0] < 5 && p[1] < 5, "({x},{y}) {p:?}");
-                }
-            } else if inside(clip_px, x, y) {
-                assert!(is_red(p), "({x},{y}) {p:?}");
-            } else {
-                assert!(is_background(p), "({x},{y}) {p:?}");
-            }
+    let top = (32.0 * scale).round() as u32;
+    let green_rows = top..top + (8.0 * scale).ceil() as u32;
+    shot.expect(|x, y| {
+        if green_rows.contains(&y) {
+            // Primitive sau nhóm nằm trên cùng và không bị clip của nhóm cắt.
+            WANT_GREEN
+        } else if inside(clip_px, x, y) {
+            // Nhóm đè lên primitive trước nó, trong vùng clip.
+            WANT_RED
+        } else if y < blue_rows {
+            // Primitive trước nhóm không bị clip cắt.
+            WANT_BLUE
+        } else {
+            WANT_BACKGROUND
         }
-    }
+    });
 }
 
 /// Ô clip của nhóm có chữ, hình và viewport.
@@ -297,24 +435,29 @@ fn mixed_scene() -> DisplayList {
 fn clip_with_text_rect_and_viewport_cuts_all_of_them() {
     let _wd = common::watchdog!(300);
     let _gpu = alone();
-    at_every_msaa("clip_with_text_rect_and_viewport_cuts_all_of_them", |r| {
-        let mut text = test_text();
+    at_every_msaa("clip_with_text_rect_and_viewport_cuts_all_of_them", |b| {
         for scale in SCALES {
-            let img = render(r, &mixed_scene(), scale, Some(&mut text));
+            let shot = b.shot(&mixed_scene(), scale);
             let clip_px = pixels(MIXED, scale);
-            let mut text_pixels = 0;
-            for y in 0..img.height {
-                for x in 0..img.width {
-                    let p = img.pixel(x, y);
-                    if inside(clip_px, x, y) {
-                        // Viewport bị rect đỏ che; chữ trắng nằm trên cùng.
-                        text_pixels += usize::from(p[0] > 200 && p[1] > 200 && p[2] > 200);
-                    } else {
-                        assert!(is_background(p), "({x},{y}) outside clip changed: {p:?}");
-                    }
+            // Trong clip: viewport bị rect đỏ che, chữ trắng nằm trên cùng (màu nào cũng được, `X4` vẫn phải giống `Off`).
+            shot.expect(|x, y| {
+                if inside(clip_px, x, y) {
+                    ("đỏ hoặc chữ trắng", |_| true)
+                } else {
+                    WANT_BACKGROUND
                 }
-            }
-            assert!(text_pixels > 20, "text should be visible inside the clip");
+            });
+            let image = shot.image();
+            let white = |x, y| image.pixel(x, y)[..3].iter().all(|c| *c > 200);
+            let text_pixels = (0..image.height)
+                .flat_map(|y| (0..image.width).map(move |x| (x, y)))
+                .filter(|&(x, y)| inside(clip_px, x, y) && white(x, y))
+                .count();
+            assert!(
+                text_pixels > 20,
+                "{}: chữ phải hiện trong clip, chỉ thấy {text_pixels} pixel trắng",
+                shot.case
+            );
         }
     });
 }
@@ -341,17 +484,17 @@ fn viewport_is_cut_by_outer_clip_and_matches_viewport_rounding() {
     let _wd = common::watchdog!(300);
     let _gpu = alone();
     let test = "viewport_is_cut_by_outer_clip_and_matches_viewport_rounding";
-    at_every_msaa(test, |r| {
+    at_every_msaa(test, |bench| {
         for scale in SCALES {
             // Clip trùng đúng viewport: ảnh ghép phải khớp từng pixel với một hình tô cùng clip.
-            let a = render(r, &viewport_only(), scale, None);
-            let b = render(r, &red_in(VIEWPORT, WHOLE), scale, None);
-            assert_eq!(a.max_channel_diff(&b), Some(0), "scale {scale}");
+            let a = bench.shot(&viewport_only(), scale);
+            let b = bench.shot(&red_in(VIEWPORT, WHOLE), scale);
+            let diff = a.image().max_channel_diff(b.image());
+            assert_eq!(diff, Some(0), "{}: viewport và hình cùng clip", a.case);
 
             // Clip nhỏ hơn viewport: chỉ phần giao của ảnh ghép hiện ra.
             let (list, want) = cut_viewport_scene(scale);
-            let img = render(r, &list, scale, None);
-            assert_only_inside(&img, want, is_red);
+            assert_red_only_inside(&bench.shot(&list, scale), want);
         }
     });
 }
@@ -374,22 +517,18 @@ fn clip_in_viewport_scene(scale: f32) -> (DisplayList, Area, Area) {
 fn clip_inside_a_viewport_only_applies_inside_it() {
     let _wd = common::watchdog!(300);
     let _gpu = alone();
-    at_every_msaa("clip_inside_a_viewport_only_applies_inside_it", |r| {
+    at_every_msaa("clip_inside_a_viewport_only_applies_inside_it", |b| {
         for scale in SCALES {
             let (list, vp_px, red_px) = clip_in_viewport_scene(scale);
-            let img = render(r, &list, scale, None);
-            for y in 0..img.height {
-                for x in 0..img.width {
-                    let p = img.pixel(x, y);
-                    if inside(red_px, x, y) {
-                        assert!(is_red(p), "({x},{y}) {p:?}");
-                    } else if inside(vp_px, x, y) {
-                        assert!(p[2] > 250 && p[0] < 5 && p[1] < 5, "({x},{y}) {p:?}");
-                    } else {
-                        assert!(is_background(p), "({x},{y}) {p:?}");
-                    }
+            b.shot(&list, scale).expect(|x, y| {
+                if inside(red_px, x, y) {
+                    WANT_RED
+                } else if inside(vp_px, x, y) {
+                    WANT_BLUE
+                } else {
+                    WANT_BACKGROUND
                 }
-            }
+            });
         }
     });
 }
@@ -416,9 +555,11 @@ fn disjoint_nested_clips_draw_nothing_and_skip_the_text() {
             return;
         };
         let img = render(&mut r, &list, 1.25, Some(&mut test_text()));
-        assert!(img.rgba.chunks(4).all(is_background_slice), "{}", r.label());
-        assert_eq!(r.r.resource_stats().glyph_cache_entries, 0);
-        assert_eq!(r.r.last_frame_stats().batches, 0, "không lệnh vẽ nào");
+        let case = r.case(1.25);
+        let wrong = img.rgba.chunks(4).find(|p| !is_background_slice(p));
+        assert_eq!(wrong, None, "{case}: mọi pixel phải là nền");
+        assert_eq!(r.r.resource_stats().glyph_cache_entries, 0, "{case}");
+        assert_eq!(r.r.last_frame_stats().batches, 0, "{case}: không lệnh vẽ");
     }
 }
 
@@ -446,11 +587,11 @@ fn clip_partly_or_fully_outside_the_target_does_not_fail() {
     let _wd = common::watchdog!(300);
     let _gpu = alone();
     let test = "clip_partly_or_fully_outside_the_target_does_not_fail";
-    at_every_msaa(test, |r| {
+    at_every_msaa(test, |b| {
         for scale in SCALES {
             for area in OUTSIDE {
-                let img = render(r, &red_in(area, HUGE), scale, None);
-                assert_only_inside(&img, on_target(pixels(area, scale), scale), is_red);
+                let shot = b.shot(&red_in(area, HUGE), scale);
+                assert_red_only_inside(&shot, on_target(pixels(area, scale), scale));
             }
         }
     });
@@ -513,11 +654,12 @@ fn x4_scissor_leak_is_only_the_top_row_and_left_column() {
         for (name, list, area) in clipped_scenes(scale) {
             let a = render(&mut off, &list, scale, Some(&mut text_off));
             let b = render(&mut x4, &list, scale, Some(&mut text_x4));
-            assert_eq!((a.width, a.height), (b.width, b.height), "{name}");
+            let case = x4.case(scale);
+            assert_eq!((a.width, a.height), (b.width, b.height), "{case} {name}");
             for y in 0..a.height {
                 for x in 0..a.width {
                     let (p, q) = (a.pixel(x, y), b.pixel(x, y));
-                    if (0..4).all(|c| p[c].abs_diff(q[c]) <= 1) {
+                    if one_code_apart(p, q) {
                         continue;
                     }
                     let (px, py) = (i64::from(x), i64::from(y));
@@ -527,7 +669,7 @@ fn x4_scissor_leak_is_only_the_top_row_and_left_column() {
                         area.is_some_and(|(x0, y0, _, y1)| px == x0 - 1 && py >= y0 - 1 && py < y1);
                     assert!(
                         top || left,
-                        "{name} scale {scale}: ({x},{y}) lệch ngoài hàng trên/cột trái của {area:?}: \
+                        "{case} {name}: ({x},{y}) lệch ngoài hàng trên/cột trái của {area:?}: \
                          Off {p:?}, X4 {q:?}"
                     );
                     top_row += usize::from(top);
@@ -544,8 +686,8 @@ fn x4_scissor_leak_is_only_the_top_row_and_left_column() {
          top_row={top_row} left_column={left_column}"
     ));
     match verdict {
-        Verdict::Clean => assert_eq!((top_row, left_column), (0, 0)),
-        Verdict::KnownLeak => assert!(top_row > 0 && left_column > 0),
+        Verdict::Clean => assert_eq!((top_row, left_column), (0, 0), "{adapter}"),
+        Verdict::KnownLeak => assert!(top_row > 0 && left_column > 0, "{adapter}"),
         Verdict::Other(detail) => panic!("{adapter}: scissor 4 mẫu lệch kiểu lạ: {detail}"),
     }
 }
