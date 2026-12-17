@@ -1103,4 +1103,87 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
 
   **Chưa kiểm sau fix1:** như b1 (surface 8 B/px thật, `staging_bytes`, RTX, cờ `TRANSIENT` chưa được đặt). Từng commit
   trung gian của fix1 chưa chạy cổng riêng; chỉ đầu nhánh `9ffab48` được kiểm.
-- Kết quả b2–b9: chưa có.
+- 2026-12-17, **b2: pipeline theo số mẫu** (nhánh `feat/wp-msaa-b2` từ `origin/main` `49444fd`, sau #141; chưa đẩy).
+  Mọi đường vẽ vẫn 1 mẫu: không API công khai, không attachment, không shader mới.
+
+  | Commit | Nội dung |
+  |---|---|
+  | `2c11d56` Build draw pipelines per sample count on demand | `PerSamples<T>` (`pipeline.rs`); bốn hàm `create_*_pipeline` nhận `samples` (`MultisampleState { count: samples, .. }`, 1 mẫu đúng giá trị mặc định cũ); `GpuCore::rect_pipelines`, `TextRenderer::{pipelines, color_pipelines}`, `TargetPool::pipelines` tạo biến thể 1 mẫu cùng bộ vẽ; `PaintState`, `ShadowState` giữ bảng lười; `encode_plan` lấy số mẫu từ mô tả đích trong kế hoạch, `encode_pass` chọn biến thể theo số đó; ba test mới ở `gpu/pipeline_tests.rs` |
+  | `4f64ff4` Add the b2 pipeline mutants to the MSAA kit | MS-18, MS-37–MS-41, oracle mới, tuỳ chọn `--only` của kit, self-test |
+  | `ad1d9e7` Record the b2 mutant run of the MSAA kit | `changes/WP-MSAA-mutations.md` mục "b2" |
+  | `3987c99` Regenerate the codemap for the b2 pipeline tables | CODEMAP (chỉ phần riêng của `gpu`; 269 test đơn vị) |
+
+  **Đối chiếu bảng 2.1 ở `49444fd`.** `pipeline.rs:11/54, :72/129, :145/190, :222/269`, `paint.rs:317-319`,
+  `shadow.rs:395-397`, `text_render.rs:207, :214`, `draw.rs:1220, :1311` khớp. Lệch số dòng do b1: `context.rs:137` nay
+  `:140`, `targets.rs:58` nay `:87`. Không lệch nội dung.
+
+  **Lệch so với 3.8** (không đổi ý; nêu để PM duyệt):
+  1. **Biến thể lười tạo ở `encode_pass`, không ở lúc dựng lớp.** `main` tạo pipeline gradient và bóng lúc dựng
+     (`draw.rs:1220`, `:1311`), trước khi biết số mẫu của pass: từ b4, `choose_samples` chạy **sau** khi dựng (3.5). Nay
+     `encode_pass` gọi `ensure_pipeline(device, samples)` khi lớp có byte gradient/bóng, với `samples` lấy từ mô tả đích
+     của pass trong kế hoạch (`TargetDesc::samples` của target tạm hay của `R`; `Surface` là hằng `SURFACE_SAMPLES = 1`,
+     cùng hằng mà `sealed_plan` đặt vào mô tả đích). Vậy I-8 đúng theo cấu trúc, không có số 1 viết cứng ở chỗ dựng.
+     Điều kiện tương đương: lớp có byte bóng ⇔ có bóng được nhận ở lúc dựng; lớp có byte paint ⇔ có gradient không lùi.
+     Khác duy nhất: lớp đã dựng mà pass của nó không được encode (viewport bị đường lùi của kế hoạch bỏ) nay không tạo
+     pipeline, nên số pipeline chỉ có thể bằng hoặc ít hơn `main`. Thời gian tạo lần đầu nay tính vào phần encode thay
+     vì phần dựng (chỉ khung đầu cần pipeline đó; `FrameStats` không đổi kiểu).
+  2. `ensure` trả `Option<&T>` (3.8 phác `&T`): số mẫu ngoài {1, 4} là lỗi lập trình (`debug_assert`), bản phát hành trả
+     `None`, không tạo gì; K7 đã chặn số mẫu đó ở kế hoạch. Pipeline thiếu ở `encode_pass` thì lô đó không vẽ, như
+     gradient/bóng hôm nay; `encode_pass` có `debug_assert` rằng bốn pipeline tạo sớm có biến thể của số mẫu của pass.
+  3. **Móc đếm chỉ `cfg(test)`**: `pipeline::multisample(samples)`, hàm duy nhất dựng `MultisampleState` cho bốn hàm
+     `create_*`, cộng một bộ đếm `thread_local` (`created_pipelines()`: 1 mẫu, nhiều mẫu). Bản phát hành không có bộ đếm.
+     Không tránh được nếu muốn đếm **lời gọi tạo thật** ở cả `main` lẫn HEAD (wgpu chỉ có bộ đếm nội bộ khi bật feature
+     `counters`, mà không được đổi `Cargo.toml`).
+  4. Test thứ ba ngoài bảng mục 5: `each_pipeline_builds_for_one_and_four_samples`. Không có nó thì không test nào thấy
+     tham số `samples` bị bỏ qua (MS-39, MS-40). Test gọi `create_*` với 4 mẫu; mã sản phẩm vẫn chưa gọi với 4.
+  5. `shadow_pipeline_created`, `paint_pipeline_created` (chỉ test) nay đúng khi có **bất kỳ** biến thể nào, để các
+     khẳng định "không tạo pipeline" cũ cũng bắt biến thể 4 mẫu. Trường pipeline của `TextRenderer`, `TargetPool` hẹp
+     lại từ `pub(crate)` thành `pub(super)` (chỉ `gpu` dùng).
+  6. `pipeline.rs` nay nhập `targets::book::MSAA_SAMPLES` (sổ thuần CPU, không nhập `pipeline`); không thành vòng giữa
+     module cấp cao (`check_boundaries` xét `crate::x`), và trong `gpu` không có vòng tệp.
+
+  **Đỏ trước** (home1, `remote-check.sh`; test mới trên mã cũ `49444fd`):
+
+  | Lượt | Cây | Lệnh | Kết quả |
+  |---|---|---|---|
+  | `msaab2-red-1217` | `49444fd` + `gpu/pipeline_tests.rs` (hai test của bảng mục 5) + dòng `mod` | `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- --exact gpu::pipeline_tests::per_samples_creates_each_variant_once gpu::pipeline_tests::off_creates_only_single_sample_pipelines --nocapture` | `REMOTE_EXIT=101`, 7 lỗi biên dịch, đều ở test mới: E0432 không có `PerSamples`, `created_pipelines`; E0609 không có `rect_pipelines`, `pipelines`, `color_pipelines`; E0061 `paint.pipeline()`, `shadow.pipeline()` không nhận số mẫu |
+  | `msaab2-red2-1217` | `49444fd` + tệp test đủ ba test | như trên, thêm `gpu::pipeline_tests::each_pipeline_builds_for_one_and_four_samples` | `REMOTE_EXIT=101`, 13 lỗi biên dịch: 7 lỗi trên, cộng E0061 ở sáu lời gọi `create_*_pipeline` (2 → 3 và 5 → 6 tham số) |
+
+  Không có đỏ lúc chạy trên mã cũ: API cần kiểm chưa có. Bằng chứng các test biết đỏ khi hành vi sai là kit (dưới).
+  **Xanh:** `msaab2-green-1217` (fmt, clippy `-D warnings`, `gpu::pipeline_tests offscreen::paint_tests
+  offscreen::shadow_tests gpu::format_tests`): 31 qua, `REMOTE_EXIT=0`.
+
+  **Số pipeline ở `Off`** (đo bằng test, cùng cảnh: hình, gradient, bóng, chữ, viewport; ba khung; adapter phần mềm):
+
+  | Cây | Lượt | Lúc tạo bộ vẽ | Sau ba khung | 1 mẫu | nhiều mẫu |
+  |---|---|---:|---:|---:|---:|
+  | `main` `49444fd` + bộ đếm `cfg(test)` cùng chỗ (bốn `multisample:` thay bằng hàm đếm; cây tạm, đã xoá) | `msaab2-count-main-1217` | 4 | 6 | 6 | 0 |
+  | HEAD (`off_creates_only_single_sample_pipelines`) | `msaab2-green-1217`, cổng | 4 | 6 | 6 | 0 |
+
+  **Kit** (`changes/WP-MSAA-mutations.md` mục "b2"): MS-18 (mã của 6.4) và MS-37–MS-41 (mã kế tiếp sau MS-36, số lớn
+  nhất đã dùng ở 6.4 và kit). Lượt `msaab2-kit-1217` ở `4f64ff4`, `run.py --only MS-18,MS-37,MS-38,MS-39,MS-40,MS-41`:
+  self-test 24/24, nền 3/3 `PASS`, **6 đột biến, 7/7 lần chạy oracle `KILLED`**, `KIT_STATUS=0`. Chưa chạy lại cả kit
+  (MS-1..MS-36): trong các tệp có điểm vá của chúng, b2 chỉ đổi `draw.rs` (MS-33) và `targets.rs` (MS-27, MS-35), không ở
+  dòng vá; self-test (cả hai lượt, cục bộ và home1) kiểm mọi điểm vá vẫn khớp đúng một lần.
+
+  **A/B `Off`** (`MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --test offscreen rt1_ab -- --ignored
+  --nocapture --test-threads=1` rồi `sha256sum`): `msaab2-ab-main-1217` trên `49444fd` sạch (`git archive`), phía HEAD
+  trong lượt cổng `msaab2-gate-1217` trên `3987c99`; cả hai `2 passed`, 82 tệp (81 ảnh và `flood_first.err`): **82/82
+  giống từng SHA-256**.
+
+  **Số pass, submit, API.** `offscreen::submit_tests` (khẳng định `submits = 1`, `passes = 1 + M`, theo nhóm) qua trong
+  cổng, không đổi test. `git diff 49444fd -- crates` không thêm hay bớt dòng `pub` không giới hạn nào; CODEMAP chỉ đổi
+  mô-đun riêng `gpu`. `FrameStats`, `Cargo.toml`, `Cargo.lock`, shader, `.github`, ADR không đổi.
+
+  **Cổng ở `3987c99`** (`msaab2-gate-1217`, `REMOTE_EXIT=0`, log đọc nguyên): fmt, clippy `-D warnings`, `cargo doc`
+  `-D warnings`, `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture` (37 khối `test result: ok`, 1.328
+  qua = 1.325 + 3 test mới, 0 đỏ, 32 bỏ qua `#[ignore]`), `check_boundaries`, 282 test của `tools/`, `generate_codemap
+  --check`, `check_user_docs`, wasm32: `GATE_EXIT=0`. Log không có `FAILED`. `SKIPPED:` **0**. `SKIPPED-CAPABILITY:` 2,
+  như b1: `msaa-scissor-leak` của `scissor_probe_is_clean_or_the_known_leak` và VRAM của `tests/budget.rs`. Các dòng
+  `panicked` là test `should_panic`/`catch_unwind` (như b1, cộng hai ca `retained_tests` có `catch_unwind`); các dòng
+  `error[E0639]`/`E0004`/`E0599` là doctest `compile_fail`; dòng "check_user_docs: 1 vi phạm" nằm giữa đầu ra của
+  test `tools/` (ca cố ý), lệnh thật in `check_user_docs: OK`. Sau `3987c99` chỉ tài liệu này đổi.
+
+  **Chưa kiểm sau b2:** đường nào vẽ 4 mẫu (b3); số mẫu mà `encode_plan` đọc từ kế hoạch chưa có đột biến hay test
+  phân biệt được (mọi đích 1 mẫu tới b3); test GPU mới trên WARP và lavapipe CI (chạy khi PM đẩy); RTX (#116).
+- Kết quả b3–b9: chưa có.
