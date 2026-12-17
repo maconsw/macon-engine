@@ -482,7 +482,8 @@ MUTANTS = [
     ("MS-11", "Attachment rảnh không được thả khi dựng hình", [(DRAW,
         "                if !self.acct.gpu_short(held, 0, here, demand)\n",
         "                if cfg!(all())\n                    || !self.acct.gpu_short(held, 0, here, demand)\n")],
-     [OB_IDLE]),
+     # b8: also the I-6 counters of the random suite.
+     [OB_IDLE, RS_RANDOM]),
     ("MS-12", "Chuỗi chữ dài bị cắt trước khi thả attachment rảnh", [(TEXT,
         "        if cut.is_some() && admit.reclaim(past(fits)) {\n",
         "        if cut.is_some() && cfg!(any()) && admit.reclaim(past(fits)) {\n")],
@@ -508,11 +509,13 @@ MUTANTS = [
     ("MS-22", "Nhánh N4 thả `R`", [(DRAW,
         "            SampleChoice::Single => {\n",
         "            SampleChoice::Single => {\n                self.scene_hold().shed_scene();\n")],
-     [OB_N4, SC_N4]),
+     # b8: also the 6.5 case `B = đủ − 1` of the random suite.
+     [OB_N4, SC_N4, RS_RANDOM]),
     ("MS-23", "Nhánh N3 không thả `R`", [(DRAW,
         "                self.release_idle_viewports();\n                self.scene_hold().shed_scene();\n",
         "                self.release_idle_viewports();\n")],
-     [OB_N3, SC_N3]),
+     # b8: also the 6.5 case `B = đủ` of the random suite.
+     [OB_N3, SC_N3, RS_RANDOM]),
     ("MS-25", "Tổng attachment của `choose_samples` cộng quấn vòng", [
         (SAMPLES, "        all = all.checked_add(bytes)?;\n", "        all = all.wrapping_add(bytes);\n"),
         (SAMPLES, "            missing = missing.checked_add(bytes)?;\n",
