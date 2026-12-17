@@ -93,6 +93,19 @@ pub(crate) enum PlanFault {
     Root,
 }
 
+/// Đích THẬT của một pass vẽ đã encode (chỉ test, `Gpu::attempt_draws`): đọc từ chính texture của view gắn vào pass,
+/// không từ mô tả trong kế hoạch. Không giữ handle nào, nên không đổi lúc texture bị thả.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DrawnPass {
+    /// `sample_count` và `usage` của texture wgpu.
+    pub(crate) samples: u32,
+    pub(crate) usage: wgpu::TextureUsages,
+    /// Ô của pool sở hữu texture đó: số thứ tự lần tạo (`Slot::serial`) và mô tả trong sổ. `None`: texture không của
+    /// pool (đích của khung).
+    pub(crate) slot: Option<(u64, TargetDesc)>,
+}
+
 /// Dữ liệu instance và kế hoạch vẽ của một lớp đang được dựng.
 struct LayerBuild<'a> {
     rect_bytes: Vec<u8>,
@@ -325,7 +338,10 @@ impl Gpu {
         self.begin_plan();
         self.targets.begin_frame();
         #[cfg(test)]
-        self.drawn_samples.clear();
+        {
+            self.drawn_samples.clear();
+            self.attempt_draws.push(Vec::new());
+        }
         let atlas_reset = self.text.reset_if_overflowed();
         let retained = output.is_some();
         if retained {
@@ -838,7 +854,18 @@ impl Gpu {
         let samples = target.samples;
         self.work.passes += 1;
         #[cfg(test)]
-        self.drawn_samples.push(samples);
+        {
+            self.drawn_samples.push(samples);
+            let texture = target.view.texture();
+            let drawn = DrawnPass {
+                samples: texture.sample_count(),
+                usage: texture.usage(),
+                slot: self.targets.slot_of(texture),
+            };
+            if let Some(passes) = self.attempt_draws.last_mut() {
+                passes.push(drawn);
+            }
+        }
         self.work.batches += plan.batches.len() as u64;
         self.work.instance_bytes += (rect_bytes.len()
             + paint_rect_bytes.len()

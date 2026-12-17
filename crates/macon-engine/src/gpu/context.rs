@@ -105,6 +105,10 @@ pub(crate) struct Gpu {
     /// Số mẫu của từng pass vẽ đã encode ở lần vẽ gần nhất, theo thứ tự (chỉ test, WP-MSAA I-8).
     #[cfg(test)]
     pub(crate) drawn_samples: Vec<u32>,
+    /// Đích thật của từng pass vẽ đã encode, theo TỪNG LẦN VẼ của lần thử gần nhất (chỉ test, WP-MSAA b3): phần tử
+    /// thứ hai là lần vẽ lại vì atlas đầy; lần vẽ bị bỏ vẫn còn ở đây. `begin_attempt` xoá.
+    #[cfg(test)]
+    pub(crate) attempt_draws: Vec<Vec<super::draw::DrawnPass>>,
     /// Lỗi tiêm vào kế hoạch của lần vẽ kế tiếp (chỉ test; `draw_frame` lấy ra, dùng một lần).
     #[cfg(test)]
     pub(crate) plan_fault: Option<super::draw::PlanFault>,
@@ -184,6 +188,8 @@ impl Gpu {
             #[cfg(test)]
             drawn_samples: Vec::new(),
             #[cfg(test)]
+            attempt_draws: Vec::new(),
+            #[cfg(test)]
             plan_fault: None,
             #[cfg(test)]
             plan_fallbacks: 0,
@@ -205,6 +211,8 @@ impl Gpu {
     pub(crate) fn begin_attempt(&mut self, attempt: u64, level: ProfileLevel) {
         self.attempt_level = level;
         self.work = FrameWork::default();
+        #[cfg(test)]
+        self.attempt_draws.clear();
         self.buffers_mark = self.acct.buffers_created.load(Ordering::Relaxed);
         self.targets_mark = self.targets.created();
         self.atlas_mark = self.text.uploaded_bytes();

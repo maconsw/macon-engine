@@ -415,8 +415,8 @@ fn x4_rejected_root_falls_back_to_one_sample() {
     close(&expected, &image, "khung kế");
 }
 
-/// Atlas glyph đầy giữa khung: lần thử vẽ hai lần, cả hai ở 4 mẫu, mà chỉ tạo một attachment (lần vẽ lại dùng lại ô vừa
-/// rảnh), và ảnh giống `Off`.
+/// Atlas glyph đầy giữa khung: lần thử vẽ hai lần, CẢ HAI ở 4 mẫu (đọc từ texture thật của từng lần vẽ, kể cả lần bị
+/// bỏ), mà chỉ tạo một attachment: lần vẽ lại vẽ vào đúng ô mà lần đầu đã được cấp. Ảnh giống `Off`.
 #[test]
 fn x4_redraw_after_a_full_atlas_reuses_the_attachment() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -431,8 +431,22 @@ fn x4_redraw_after_a_full_atlas_reuses_the_attachment() {
     let (b, x4_work) = attempt(&mut x4, ProfileLevel::Counters, &list, 1.0, &mut text_x4);
     assert_eq!((off_work.passes, x4_work.passes), (2, 2), "hai lần vẽ");
     assert_eq!(x4_work.submits, 1);
+    let samples = |r: &OffscreenRenderer| -> Vec<Vec<u32>> {
+        let draws = r.gpu.attempt_draws.iter();
+        draws
+            .map(|passes| passes.iter().map(|pass| pass.samples).collect())
+            .collect()
+    };
+    assert_eq!(samples(&off), [[1], [1]], "Off: hai lần vẽ");
+    assert_eq!(
+        samples(&x4),
+        [[MSAA_SAMPLES], [MSAA_SAMPLES]],
+        "cả lần vẽ bị bỏ lẫn lần vẽ lại ở 4 mẫu"
+    );
+    let slots: Vec<_> = x4.gpu.attempt_draws.iter().map(|d| d[0].slot).collect();
+    assert!(slots[0].is_some(), "vẽ vào ô của pool: {slots:?}");
+    assert_eq!(slots[0], slots[1], "lần vẽ lại dùng ô đã cấp");
     assert_eq!(x4_work.targets_created, 1, "một attachment cho hai lần vẽ");
-    assert_eq!(x4.gpu.drawn_samples, [MSAA_SAMPLES]);
     close(&a, &b, "vẽ lại vì atlas đầy");
 }
 
@@ -574,8 +588,9 @@ fn one_texel_code_becomes_two_image_codes_on_a_transparent_target() {
 }
 
 /// 3.3: attachment chỉ mang cờ `TRANSIENT` khi adapter báo cờ đó tiết kiệm bộ nhớ thật; byte trong sổ tính đủ trong cả hai
-/// trường hợp (QĐ-10). Cờ bật thì khung vẫn hợp lệ với wgpu (`Clear`, `Discard`, resolve; lỗi validation làm `render` trả
-/// lỗi) và ảnh không đổi.
+/// trường hợp (QĐ-10). Mỗi lượt kiểm đúng texture mà pass vừa vẽ gắn vào (usage của wgpu và mô tả của ô sở hữu nó), không
+/// kiểm cả pool: ô của lượt trước còn rảnh trong pool, nên "có ô nào đó đúng cờ" vẫn đúng khi pass dùng nhầm ô. Cờ bật
+/// thì khung vẫn hợp lệ với wgpu (`Clear`, `Discard`, resolve; lỗi validation làm `render` trả lỗi) và ảnh không đổi.
 #[test]
 fn x4_attachment_is_transient_only_when_it_saves_memory() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -587,6 +602,7 @@ fn x4_attachment_is_transient_only_when_it_saves_memory() {
     let (expected, _) = attempt(&mut off, ProfileLevel::Counters, &list, 1.0, &mut text_off);
     let saves = x4.gpu.core.device.adapter_info().transient_saves_memory;
     let mut bytes = Vec::new();
+    let mut previous: Option<(bool, u64)> = None;
     for forced in [None, Some(true), Some(false)] {
         if let Some(enabled) = forced {
             x4.gpu.set_transient_attachments(enabled);
@@ -595,18 +611,41 @@ fn x4_attachment_is_transient_only_when_it_saves_memory() {
         let transient = forced.unwrap_or(saves == Some(true));
         let targets = x4.gpu.msaa_targets();
         println!(
-            "MEASURED msaa b3 transient adapter_saves={saves:?} forced={forced:?} targets={targets:?} peak={}",
-            work.transient_peak_bytes
+            "MEASURED msaa b3 transient adapter_saves={saves:?} forced={forced:?} targets={targets:?} \
+             draws={:?} peak={}",
+            x4.gpu.attempt_draws, work.transient_peak_bytes
         );
-        let usage = if transient {
-            TargetUsage::ATTACHMENT.union(TargetUsage::TRANSIENT)
+        let (usage, wgpu_usage) = if transient {
+            (
+                TargetUsage::ATTACHMENT.union(TargetUsage::TRANSIENT),
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
+            )
         } else {
-            TargetUsage::ATTACHMENT
+            (
+                TargetUsage::ATTACHMENT,
+                wgpu::TextureUsages::RENDER_ATTACHMENT,
+            )
         };
+        let draws = &x4.gpu.attempt_draws;
         assert!(
-            targets.iter().any(|t| t.usage == usage),
-            "{forced:?}: {targets:?}"
+            draws.len() == 1 && draws[0].len() == 1,
+            "{forced:?}: một lần vẽ, một pass: {draws:?}"
         );
+        let pass = draws[0][0];
+        assert_eq!(
+            (pass.samples, pass.usage),
+            (MSAA_SAMPLES, wgpu_usage),
+            "{forced:?}: texture thật của pass"
+        );
+        assert!(pass.slot.is_some(), "{forced:?}: pass vẽ vào ô của pool");
+        let (serial, desc) = pass.slot.expect("đã khẳng định ở trên");
+        assert_eq!(desc.usage, usage, "{forced:?}: mô tả của ô pass vẽ vào");
+        if let Some((before, old)) = previous
+            && before != transient
+        {
+            assert_ne!(serial, old, "{forced:?}: cờ đổi mà vẫn dùng ô cũ");
+        }
+        previous = Some((transient, serial));
         if forced.is_none() {
             assert_eq!(targets.len(), 1, "{targets:?}");
         }

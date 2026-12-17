@@ -398,6 +398,17 @@ impl TargetPool {
         self.transient_attachments = enabled;
     }
 
+    /// Ô đang sở hữu `texture` (chỉ test): số thứ tự lần tạo và mô tả trong sổ; `None` nếu texture không của pool.
+    #[cfg(test)]
+    pub(super) fn slot_of(&self, texture: &wgpu::Texture) -> Option<(u64, TargetDesc)> {
+        let i = self
+            .gpu
+            .iter()
+            .position(|target| target.as_ref().is_some_and(|t| t.texture == *texture))?;
+        let slot = self.book.slot(PoolSlot(i as u32))?;
+        Some((slot.serial(), slot.desc))
+    }
+
     /// Định dạng của mọi target của pool (định dạng đích, số byte mỗi pixel thật).
     pub(crate) fn output(&self) -> TargetFormat {
         self.output
