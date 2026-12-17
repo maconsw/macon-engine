@@ -43,9 +43,7 @@ pub(crate) enum Load {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Store {
     Store,
-    // Người nhận: WP-MSAA b3 (attachment nhiều mẫu, K13), WP-BLUR (pass trung gian không lưu); hôm nay chỉ
-    // test luật K4 và K13.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Bỏ nội dung sau pass: attachment nhiều mẫu (K13), chỉ ảnh đã resolve được giữ.
     Discard,
 }
 
@@ -298,7 +296,9 @@ impl FramePlan {
 
     /// Thêm pass của lớp chính theo `path` (bảng 3.3): pass `Draw` cuối (đích `Surface` ở D, `R` ở F/P), rồi
     /// `Copy` của `R` lên đích ở F/P/C. `reads`: target viewport lớp chính lấy mẫu. `surface_size`: cỡ đích
-    /// (cũng là cỡ `R`), vùng chép là cả đích.
+    /// (cũng là cỡ `R`), vùng chép là cả đích. `attachment`: target nhiều mẫu đã khai mà pass `Draw` vẽ vào
+    /// (`Discard`) rồi resolve vào đích thật của nó (WP-MSAA 3.3); `None`: vẽ thẳng, 1 mẫu. P nạp nội dung cũ nên
+    /// không đi cùng attachment (K13 từ chối, I-9).
     pub(crate) fn root(
         &mut self,
         path: PlanPath,
@@ -306,18 +306,25 @@ impl FramePlan {
         clear: [f64; 4],
         reads: Vec<TargetRef>,
         surface_size: (u32, u32),
+        attachment: Option<TargetId>,
     ) {
         let full = PixelRect::full(surface_size);
         let scene = TargetRef::Persistent(TargetOwner::Scene);
-        let draw = |target, load, region, reads| PassDesc {
-            target,
-            load,
-            store: Store::Store,
-            resolve_to: None,
-            region,
-            reads,
-            work: PassWork::Draw(layer),
-            group: PassGroup::Scene,
+        let draw = |output, load, region, reads| {
+            let (target, store, resolve_to) = match attachment {
+                Some(id) => (TargetRef::Transient(id), Store::Discard, Some(output)),
+                None => (output, Store::Store, None),
+            };
+            PassDesc {
+                target,
+                load,
+                store,
+                resolve_to,
+                region,
+                reads,
+                work: PassWork::Draw(layer),
+                group: PassGroup::Scene,
+            }
         };
         match path {
             PlanPath::Direct => {

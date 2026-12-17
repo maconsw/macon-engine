@@ -133,7 +133,7 @@ impl FrameDamage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FrameInput {
     pub(crate) damage: FrameDamage,
-    /// MSAA bật (QĐ-10). Engine chưa có MSAA: luôn `false` ngoài test.
+    /// Pass lớp chính của khung vẽ nhiều mẫu (QĐ-10). Khung có `R` vẽ 1 mẫu tới WP-MSAA b5: luôn `false` ngoài test.
     pub(crate) msaa: bool,
     pub(crate) caps: PathCaps,
 }

@@ -13,8 +13,8 @@
 //! - `retained`: render target bền vững `R` (ADR 0017 QĐ-9, E-D3): máy trạng thái thuần (`retained::policy`),
 //!   texture và cache `macon.scene_target` trong sổ cái bộ nhớ; `admit`: phép nhận chỗ duy nhất của bộ vẽ
 //!   (thả `R` trước khi tạo tài nguyên hay bỏ primitive).
-//! - `plan`, `targets` (WP-RT1): kế hoạch khung kiểm trên CPU trước khi encode (`FramePlan`, luật K1–K12) và
-//!   pool target (`TargetPool`: texture viewport, pipeline ghép) dựng trên sổ thuần CPU `targets::book`.
+//! - `plan`, `targets` (WP-RT1): kế hoạch khung kiểm trên CPU trước khi encode (`FramePlan`, luật K1–K13) và
+//!   pool target (`TargetPool`: texture viewport, attachment nhiều mẫu, pipeline ghép) dựng trên sổ thuần CPU `targets::book`.
 //! - `lock`: khoá toàn cục tuần tự hoá vòng đời device (offscreen và test đơn vị tạo device).
 //! - `limits_probe` (chỉ test): ĐO-WEBGPU, nhu cầu storage buffer của gradient so với `Limits::default()`.
 //! - `msaa_probe_tests` (chỉ test, WP-MSAA b0): dò khả năng 4 mẫu của adapter bằng wgpu thuần (định dạng, vị trí
@@ -44,7 +44,7 @@ mod instance;
 mod limits_probe;
 mod lock;
 #[cfg(test)]
-mod msaa_probe_tests;
+pub(crate) mod msaa_probe_tests;
 mod paint;
 mod pipeline;
 #[cfg(test)]
@@ -97,6 +97,8 @@ pub(crate) use retained::{
 pub(crate) use shadow::model as shadow_model;
 pub(crate) use surface::Renderer;
 pub(crate) use target::checked_target_size;
+#[cfg(test)]
+pub(crate) use targets::book::{MSAA_SAMPLES, TargetDesc, TargetUsage};
 
 /// Phần mã không test của tệp nguồn `source`: cắt ở module test cuối tệp (`#[cfg(test)]` ngay trước `mod tests
 /// {`). So theo dòng (đọc được cả tệp CRLF). Dùng cho test quét nguồn (S-1, QĐ-15).

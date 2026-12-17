@@ -40,6 +40,12 @@ pub(crate) fn output_format(format: wgpu::TextureFormat) -> Result<TargetFormat,
     }
 }
 
+/// Có đặt `TRANSIENT_ATTACHMENT` cho attachment nhiều mẫu không, theo câu trả lời của adapter (WP-MSAA 3.3): chỉ
+/// khi nó báo chắc chắn tiết kiệm. `Some(false)` hay không biết (`None`): cờ không đem lại gì mà thêm ràng buộc.
+fn saves_memory(transient_saves_memory: Option<bool>) -> bool {
+    transient_saves_memory == Some(true)
+}
+
 /// Đối tượng GPU của một ô.
 struct GpuTarget {
     /// `Slot::serial` của ô sở hữu.
@@ -64,6 +70,9 @@ pub(crate) struct TargetPool {
     format: wgpu::TextureFormat,
     /// `format` kèm số byte mỗi pixel thật (`output_format`): định dạng của mọi mô tả target của pool.
     output: TargetFormat,
+    /// Adapter báo `TRANSIENT_ATTACHMENT` giảm bộ nhớ thật (`transient_saves_memory == Some(true)`): chỉ khi đó
+    /// attachment nhiều mẫu mang cờ `TRANSIENT` (WP-MSAA 3.3).
+    transient_attachments: bool,
     book: PoolBook<CacheLink>,
     /// Cùng độ dài và chỉ số với mảng ô của sổ; `None` ở chỗ trống.
     gpu: Vec<Option<GpuTarget>>,
@@ -85,29 +94,45 @@ impl TargetPool {
             "output khác định dạng"
         );
         let layout = texture_sampler_layout(device);
-        let mut pipelines = PerSamples::default();
-        pipelines.ensure(1, |samples| {
+        // Ghép 1:1 nên lọc tuyến tính hay gần nhất cho cùng kết quả; dùng mặc định (gần nhất).
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
+        let mut pool = Self {
+            pipelines: PerSamples::default(),
+            layout,
+            sampler,
+            format,
+            output,
+            transient_attachments: saves_memory(device.adapter_info().transient_saves_memory),
+            book: PoolBook::new(IdlePolicy::ADR),
+            gpu: Vec::new(),
+            scene_release_pending: false,
+        };
+        pool.ensure_pipeline(device, 1);
+        pool
+    }
+
+    /// Tạo biến thể `samples` mẫu của pipeline ghép viewport nếu chưa có (WP-MSAA 3.8).
+    pub(super) fn ensure_pipeline(&mut self, device: &wgpu::Device, samples: u32) {
+        self.pipelines.ensure(samples, |samples| {
             create_textured_quad_pipeline(
                 device,
-                format,
-                &layout,
+                self.format,
+                &self.layout,
                 "viewport blit",
                 include_str!("blit.wgsl"),
                 samples,
             )
         });
-        // Ghép 1:1 nên lọc tuyến tính hay gần nhất cho cùng kết quả; dùng mặc định (gần nhất).
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
-        Self {
-            pipelines,
-            layout,
-            sampler,
-            format,
-            output,
-            book: PoolBook::new(IdlePolicy::ADR),
-            gpu: Vec::new(),
-            scene_release_pending: false,
+    }
+
+    /// Mô tả attachment nhiều mẫu cỡ `size` (khác 0) của pool: `TargetDesc::msaa` theo định dạng đích, thêm
+    /// `TRANSIENT` khi adapter báo cờ đó tiết kiệm bộ nhớ thật. Byte tính đủ trong cả hai trường hợp (QĐ-10).
+    pub(crate) fn msaa_desc(&self, size: (u32, u32)) -> TargetDesc {
+        let mut desc = TargetDesc::msaa(size, self.output);
+        if self.transient_attachments {
+            desc.usage = desc.usage.union(TargetUsage::TRANSIENT);
         }
+        desc
     }
 
     /// Gắn pool vào `ledger` (ngoài khung): mọi ô bị thả (đặt trước thuộc sổ cũ), hủy đăng ký cũ TRƯỚC (cùng
@@ -160,7 +185,12 @@ impl TargetPool {
                 .slot(slot)
                 .map(book::Slot::serial)
                 .expect("ô vừa tạo có trong sổ");
-            let target = self.create(device, desc, serial, "viewport");
+            let label = match kind {
+                TargetKind::Viewport => "viewport",
+                TargetKind::Scene => "scene target",
+                TargetKind::MsaaAttachment => "msaa attachment",
+            };
+            let target = self.create(device, desc, serial, label);
             self.place(slot, target);
         }
         Ok(slot)
@@ -353,6 +383,30 @@ impl TargetPool {
     /// không đụng GPU (người gọi quyết có cần khoá GPU không).
     pub(crate) fn over_quota(&self) -> bool {
         self.book.over_quota()
+    }
+
+    /// Định dạng wgpu của đích (chỉ test: bộ đặt số mẫu tạo biến thể pipeline hình cùng định dạng).
+    #[cfg(test)]
+    pub(super) fn format(&self) -> wgpu::TextureFormat {
+        self.format
+    }
+
+    /// Coi như adapter báo cờ `TRANSIENT_ATTACHMENT` có (hay không) tiết kiệm bộ nhớ (chỉ test: adapter phần mềm
+    /// luôn báo không).
+    #[cfg(test)]
+    pub(super) fn set_transient_attachments(&mut self, enabled: bool) {
+        self.transient_attachments = enabled;
+    }
+
+    /// Ô đang sở hữu `texture` (chỉ test): số thứ tự lần tạo và mô tả trong sổ; `None` nếu texture không của pool.
+    #[cfg(test)]
+    pub(super) fn slot_of(&self, texture: &wgpu::Texture) -> Option<(u64, TargetDesc)> {
+        let i = self
+            .gpu
+            .iter()
+            .position(|target| target.as_ref().is_some_and(|t| t.texture == *texture))?;
+        let slot = self.book.slot(PoolSlot(i as u32))?;
+        Some((slot.serial(), slot.desc))
     }
 
     /// Định dạng của mọi target của pool (định dạng đích, số byte mỗi pixel thật).

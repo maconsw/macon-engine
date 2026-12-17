@@ -28,9 +28,10 @@ use scissor_probe::{
     UNORM_RESOLVE, Verdict, classify_scene, line, probe_scissor, quad,
 };
 
-/// Dùng chung tệp dò với test tích hợp (`tests/common`), không gọi mã engine.
+/// Dùng chung tệp dò với test tích hợp (`tests/common`), không gọi mã engine. Test offscreen của crate
+/// (`offscreen::msaa_tests`) dò qua chính module này: nạp tệp hai lần trong một crate là `clippy::duplicate_mod`.
 #[path = "../../tests/common/scissor_probe.rs"]
-mod scissor_probe;
+pub(crate) mod scissor_probe;
 
 /// Định dạng đích của bộ vẽ offscreen (`offscreen.rs` `FORMAT`, riêng tư nên nhắc lại ở đây).
 const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -393,8 +394,8 @@ fn scissor_probe_is_clean_or_the_known_leak() {
              (2) this line names the test, the adapter and the leaked pixels of the top row and left column; \
              (3) every deviating pixel of the {scenes} probe scenes lies in the adjacent top row or left column \
              at a 1-3 sample coverage level {:?} +-{LEVEL_TOLERANCE} \
-             (asserted by this test; the engine-scene check x4_scissor_leak_is_only_the_top_row_and_left_column \
-             comes with b6); (4) all {scenes} scenes are exact at 1 sample, asserted before the 4-sample part",
+             (asserted by this test; the engine scenes on the direct path are checked by \
+             offscreen::msaa_tests::x4_scissor_leak_is_only_the_top_row_and_left_column); (4) all {scenes} scenes are exact at 1 sample, asserted before the 4-sample part",
             leaking.join(" | "),
             &scissor_probe::resolve_levels(TARGET_FORMAT)[..3]
         ));

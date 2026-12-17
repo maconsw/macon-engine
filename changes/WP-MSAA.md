@@ -117,11 +117,11 @@ không đổi `pipeline.rs`, `draw.rs`, `plan.rs` hay shader (`git diff --name-o
 | 4 golden CPU gradient (so với ảnh GPU, ≤3) ở 4x | qua, ảnh GPU không đổi |
 | Mọi ảnh test có ở cả hai số mẫu (3.458) | 3.390 giống từng byte |
 | Lệch ≤ 1/255, không do clip | `random_gradient_rects` (3 ảnh, ≤ 16 px), `blit_tint_below_one` (2 ảnh, 31 px), một số ảnh `retained_frames_equal_direct_frames` (24 px mỗi ảnh) |
-| Resolve 4 mẫu bằng nhau, dải 256 mã | RGB lệch 0, alpha lệch 0 ⇒ lệch 1/255 ở trên không do resolve; giả thuyết: làm tròn khi trộn nhiều lớp (chưa kiểm) |
+| Resolve 4 mẫu bằng nhau, dải 256 mã | RGB lệch 0, alpha lệch 0 ⇒ lệch 1/255 ở trên không do resolve; giả thuyết: làm tròn khi trộn nhiều lớp (chưa kiểm; b3: một phần đúng, gốc là `local` nội suy của `rect.wgsl`, mục 10) |
 | Resolve sRGB, phủ 1/4, 2/4, 3/4 | 137/187/225 ⇒ trung bình **tuyến tính** (tính: 136,96/187,52/224,61). Định dạng `Unorm`: 64/128/191 |
 | Khả năng định dạng (`Rgba8`/`Bgra8` Unorm và sRGB, `Rgba16Float`, `Rgb10a2Unorm`) | chỉ `MULTISAMPLE_X4` và `MULTISAMPLE_RESOLVE`; không X2, X8, X16; `transient_saves_memory = Some(false)` |
 | **Scissor**, wgpu thuần, không mã engine, quad và một tam giác lớn, 5 hình | 1 mẫu: đúng. 4 mẫu: **lọt đúng một hàng trên và một cột trái** (giá trị 187 = nửa độ phủ; góc 137 = một phần tư); không sai bên trong, phải, dưới; scissor ở gốc (0, 0) không lọt |
-| Hệ quả trong engine ở 4x | 7/8 test `tests/clip.rs` **đỏ**, `random_shadows_match_the_reference` **đỏ**; lệch tới 255. Trong 8 ảnh bóng ngẫu nhiên (45.343 pixel lệch > 1/255), mọi pixel nằm đúng hàng/cột kề trên-trái của ô clip, trừ **8 pixel lệch 2/255 chưa rõ nguyên nhân** |
+| Hệ quả trong engine ở 4x | 7/8 test `tests/clip.rs` **đỏ**, `random_shadows_match_the_reference` **đỏ**; lệch tới 255. Trong 8 ảnh bóng ngẫu nhiên (45.343 pixel lệch > 1/255), mọi pixel nằm đúng hàng/cột kề trên-trái của ô clip, trừ **8 pixel lệch 2/255 chưa rõ nguyên nhân** (b3 đã giải thích, mục 10) |
 | Số pass (cảnh `viewports`, M = 0/4/15) | 1/5/16 ở cả hai số mẫu |
 | Thời gian `render` 4x/1x, `frame_report` bản release, 6 vòng xen kẽ, loadavg 10–16 | `overhead` ×2,1 (2,0–2,7); `viewports` ×3,2–3,8 (2,6–4,5) |
 
@@ -482,15 +482,20 @@ dung sai thay cho duyệt.
 
 `rt1_ab` (82 ảnh) trên `main` và trên nhánh, cùng máy, so SHA-256: **82/82 phải giống**, chạy ở b2, b4, b5, b7 và cây
 cuối. Kèm so số pass, lô vẽ, `instance_bytes`, submit, `targets_created`, byte giữ. `X4` so với `Off` cùng cây: 82/82
-trên adapter đã đo; adapter khác báo số, trần 1/255.
+trên adapter đã đo; adapter khác báo số, trần **một mã ở texel của đích** (texel chứa màu đã nhân alpha), không phải
+1/255 của ảnh đọc về. Nền đục: texel là pixel của ảnh, nên trần trong ảnh là 1/255. Nền trong suốt: `read_back` chia
+alpha, nên một mã texel có thể thành 2/255 trở lên trong ảnh (b3 đo tới 3/255); so theo quy tắc nền trong suốt của 6.3.
 
 ### 6.3 Ngẫu nhiên GPU và tham chiếu CPU
 
 ≥ 2.000 ca, hạt giống cố định: hình, gradient, bóng, chữ, viewport (0–4, cỡ trùng và khác), clip lồng, scale, ngân sách
 (đủ, thiếu vừa, thiếu nhiều), cờ `R`. Mỗi ca vẽ `Off` và `X4`:
 
-- đủ ngân sách: lệch ≤ 1/255; trên adapter lọt, trừ hàng/cột kề trên-trái của clip (đếm và in số pixel bị trừ). Trần
-  này chỉ chốt sau khi b3 giải thích 8 pixel lệch 2/255;
+- đủ ngân sách: lệch tối đa **một mã ở texel** của đích, mỗi kênh; trên adapter lọt, trừ hàng/cột kề trên-trái của clip
+  (đếm và in số pixel bị trừ). b3 chốt đơn vị này khi giải thích 8 pixel lệch 2/255 (mục 10). **Quy tắc theo nền** (6.2
+  dùng cùng quy tắc): nền đục thì ảnh lệch ≤ 1/255; nền trong suốt thì `read_back` chia alpha, nên không áp trần 1/255
+  lên ảnh mà kiểm hai pixel có thể do hai texel lệch tối đa một mã (`one_texel_code_apart` của
+  `offscreen/msaa_tests.rs`); ảnh có thể lệch 2/255 hoặc hơn (b3 đo tới 3/255);
 - hạ mẫu: giống từng byte `Off` (I-7), đúng bộ đếm;
 - không primitive nào bị bỏ thêm (I-6).
 
@@ -779,7 +784,7 @@ và ABBA ở đó chủ yếu để phát hiện hồi quy lớn.
 | Resolve sRGB tuyến tính trên RTX, trình duyệt (WARP, lavapipe CI: đã đo ở b0, mục 10) | RTX: #116; web: nợ |
 | Vị trí 4 mẫu chuẩn trên RTX (llvmpipe home1, lavapipe CI, WARP: đúng bảng chuẩn, mục 10) | #116 |
 | Golden và A/B ở 4x khi home1 không có tiến trình GPU khác | b6 |
-| Tám pixel lệch 2/255 ở ảnh bóng ngẫu nhiên; nguyên nhân các lệch 1/255 | b3 |
+| Tám pixel lệch 2/255 và các lệch 1/255 của bộ bóng ngẫu nhiên: **đã giải thích ở b3** (mục 10). Các lệch 1/255 của `random_gradient_rects`, `blit_tint_below_one`, `retained_frames_equal_direct_frames` (có viewport hoặc `R`) chưa đo lại | b5 |
 | ms trên GPU thật; giá tạo lại 56,25 MiB mỗi khung | #116 |
 | `TRANSIENT_ATTACHMENT` có giảm bộ nhớ thật trên desktop không | #116; sổ không dựa vào nó |
 | Cửa sổ thật ở 4x, `PostMultiplied` thật | b7 + tay |
@@ -1261,4 +1266,180 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   **Chưa kiểm sau fix1:** như b2. Kit chỉ chạy MS-18, MS-37, MS-41, MS-42 (oracle đổi hoặc mới); MS-38..MS-40 và
   MS-1..MS-36 không chạy lại (oracle và điểm vá không đổi; self-test kiểm mọi điểm vá vẫn khớp đúng một lần). Submit của
   hai cây chỉ so qua khẳng định của `submit_tests`, không qua số đo trên cảnh của `rt1_ab`.
-- Kết quả b3–b9: chưa có.
+- 2026-12-17, **b3: vẽ 4x offscreen trên đường D** (nhánh `feat/wp-msaa-b3` từ `origin/main` `b8633d5`, sau #142; chưa
+  đẩy). Mã sản phẩm vẫn xin 1 mẫu: số mẫu 4 chỉ bật bằng `Gpu::set_samples`, có ở bản `cfg(test)`. Không API công khai,
+  không đổi shader.
+
+  | Commit | Nội dung |
+  |---|---|
+  | `9dd8ade` Let the plan root draw into an MSAA attachment | `FramePlan::root` nhận `attachment: Option<TargetId>`: pass lớp chính vẽ vào nó với `Clear`, `Discard` và resolve vào đích; `None` như cũ. Mô hình ngẫu nhiên của kế hoạch sinh thêm lớp chính 4 mẫu |
+  | `aa397ad` Draw 4x offscreen frames on the direct path | `Gpu::msaa_attachment` (chọn và `acquire` trước `choose_path`), `encode_pass` nhận `DrawTarget` (view, số mẫu, view resolve), `TargetPool::msaa_desc` và cờ `TRANSIENT`, test `offscreen/msaa_tests.rs`, CODEMAP |
+  | `3bf8a5c` Add the b3 drawing mutants to the MSAA kit | MS-43 đến MS-52 và oracle của chúng |
+  | `e4169a2` Record the b3 mutant run of the MSAA kit | `changes/WP-MSAA-mutations.md` mục "b3" |
+
+  **Cách chạy.** Khung không viewport, không `R`: xin một attachment 4 mẫu cỡ đích từ pool, vẽ lớp chính vào đó và resolve
+  trong cùng pass. Attachment là ô tạm bình thường của pool: thả ở `end_frame`, khung sau dùng lại, quá hạn thì bị thả theo
+  luật b1. Khung có viewport hoặc `R`: 1 mẫu cả khung. Pass lớp chính bị `validate` từ chối: kế hoạch lùi là D và 1 mẫu
+  (3.4).
+
+  **Đỏ trước** (home1). Cột "mã cũ" là cây có bộ đặt của test nhưng đường vẽ như trước b3 (không xin attachment). Lệnh:
+  `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- offscreen::msaa_tests --nocapture --test-threads=1`.
+  Lượt `msaab3-red-1217` chạy trước khi có mã mới (bảy test đầu tiên: 1 qua, 6 đỏ, `REMOTE_EXIT=101`). Lượt
+  `msaab3-ab-1217` chạy lại cả 11 test trên `3bf8a5c` với điều kiện xin attachment bị tắt: 2 qua, 9 đỏ, mã thoát 101.
+
+  | Test | Mã cũ | Mã mới |
+  |---|---|---|
+  | `x4_draws_into_one_attachment_and_matches_off` | đỏ: số attachment tạo mới 0 ≠ 1 | xanh |
+  | `x4_keeps_passes_and_submits` | đỏ: số mẫu đã vẽ `[1]` ≠ `[4]` | xanh |
+  | `x4_frames_with_viewports_or_a_scene_stay_single_sampled` | đỏ: `[1]` ≠ `[4]` ở khung không viewport | xanh |
+  | `x4_rejected_root_falls_back_to_one_sample` | đỏ: khung kế `[1]` ≠ `[4]` | xanh |
+  | `x4_redraw_after_a_full_atlas_reuses_the_attachment` | đỏ: 0 ≠ 1 attachment | xanh |
+  | `x4_scissor_leak_is_only_the_top_row_and_left_column` | đỏ: `[1]` ≠ `[4]` | xanh |
+  | `x4_resolves_and_stays_valid_on_a_transparent_target` | đỏ: `[1]` ≠ `[4]` (chỉ ở lượt sau) | xanh |
+  | `x4_random_layers_match_off_within_one_texel_code` | đỏ: `[1]` ≠ `[4]` (chỉ ở lượt sau) | xanh |
+  | `x4_attachment_is_transient_only_when_it_saves_memory` | đỏ: không có attachment (chỉ ở lượt sau) | xanh |
+  | `x4_clips_are_exact_on_the_direct_path` | **không đỏ** trên home1: phần 4 mẫu bị bỏ qua vì adapter lọt scissor | xanh, `SKIPPED-CAPABILITY` |
+  | `one_texel_code_becomes_two_image_codes_on_a_transparent_target` | không đỏ: kiểm phép chia alpha trên CPU | xanh |
+
+  Sáu test viết **sau** mã mới: ba test ghi "chỉ ở lượt sau", `one_texel_code_…`, và hai test CPU của kế hoạch và pool
+  (`root_draws_into_the_attachment_and_resolves`, `transient_attachments_need_a_certain_saving`). Hai test cuối gọi tham số
+  và hàm chưa có trên mã cũ, nên không chạy được ở đó; bằng chứng chúng biết đỏ là MS-47, MS-48, MS-49.
+
+  **Giải thích pixel lệch (2.4).** Bộ bóng ngẫu nhiên của 2.4 vẽ lại bằng engine ở 4 mẫu cho **đúng 8 pixel lệch
+  2/255**, cộng 6 pixel lệch 1/255, sau khi trừ hàng và cột lọt scissor (8 ảnh, 5,03 triệu pixel được so):
+
+  | Scale, nền | Pixel | Ca | Kênh | Texel 1 mẫu → 4 mẫu | Lệch trong ảnh |
+  |---|---|---:|---|---|---:|
+  | 1, đục | (589, 316) | 349 | B | 148 → 149 | 1 |
+  | 1,25, đục | (150, 433) | 355 | R | 135 → 136 | 1 |
+  | 1,25, trong suốt | (235, 81) | 57 | A | 210 → 211 | 1 |
+  | 1,25, trong suốt | (330…334, 344), 5 pixel | 286 | G | 163 → 162 | **2** |
+  | 2, trong suốt | (630, 24), (631, 24) | 13 | R | 131 → 130 | 1 |
+  | 2, trong suốt | (700, 265) | 139 | R | 47 → 46 | **2** |
+  | 2, trong suốt | (924, 680) | 369 | G | 89 → 88 | **2** |
+  | 2, trong suốt | (597, 889) | 462 | R | 75 → 76 | **2** |
+  | 2, trong suốt | (236, 934) | 479 | A | 222 → 223 | 1 |
+
+  (Texel lấy ở lớp đầu tiên làm hai ảnh khác nhau; các lớp vẽ sau có thể đổi giá trị cuối.)
+
+  1. **2/255 chỉ là một mã texel.** Cả 14 pixel lệch đúng một mã ở texel của đích. Cả 8 pixel 2/255 ở nền trong suốt, nơi
+     `read_back` chia màu cho alpha: ở ca 286, texel 161 và 160 với alpha 186 thành 186 và 184.
+  2. **Lớp gây lệch luôn là hình đặc** (`rect.wgsl`). Shader này tính độ phủ từ `local`, giá trị nội suy từ đỉnh. Đo bằng
+     shader in bit: giữa 1 và 4 mẫu, `local` khác bit ở 16–31% số pixel, tối đa 1,4e-4 px; `position.xy` giống từng bit.
+     Gradient và bóng chỉ dùng `position.xy`, nên không lệch.
+  3. **Sai khác nhỏ đó đổi mã khi màu nằm sát ranh giới làm tròn sRGB.** llvmpipe đặt ranh giới lệch tới ±0,158 mã so với
+     lý thuyết, như nhau ở 1 và 4 mẫu; trộn với nền khác 0 dịch thêm (đo tới −0,087 mã). 13/14 pixel khớp ranh giới đo
+     được. Pixel (589, 316) còn cách ranh giới đo được 0,027 mã, nhiều hơn sai khác của `local` giải thích được về số.
+  4. **Thí nghiệm nhân quả** (`msaab3-exp1-1217`, bản sao ngoài repo, đã xoá): thay `in.local` trong `rect.wgsl` bằng
+     `in.position.xy - (in.rect.xy + half_size)` thì mất **14/14** pixel lệch của bộ này, kể cả (589, 316), và **28/28**
+     pixel lệch của bộ ngẫu nhiên mới. Trả shader cũ thì 14 pixel trở lại đúng toạ độ.
+
+  Vậy lệch không do resolve, không do scissor và không do lỗi đường vẽ 4 mẫu. Giả thuyết của 2.4 ("làm tròn khi trộn nhiều
+  lớp") đúng một phần: làm tròn khuếch đại, nhưng nguồn là `local`. Test mới
+  `x4_random_layers_match_off_within_one_texel_code` giữ trần này trên 2.000 ô (500 ô × 4 scale, hai nền): 5/2/7/5/4/2/2/1
+  pixel lệch, tối đa 1/255 ở nền đục và 3/255 ở nền trong suốt, luôn trong một mã texel. Cảnh của
+  `x4_draws_into_one_attachment_and_matches_off`: 0 pixel lệch ở cả bốn scale.
+
+  **Scissor (3.9).** `x4_clips_are_exact_on_the_direct_path` đòi 20 cảnh clip đúng ở 1 mẫu, dò scissor trên device của
+  chính bộ vẽ, rồi đòi 4 mẫu giống `Off`. Trên home1 phép dò báo lọt nên phần 4 mẫu in một dòng
+  `SKIPPED-CAPABILITY: msaa-scissor-leak`. Test đi kèm chạy thật ở đó: mọi pixel lệch nằm ở hàng trên hoặc cột trái kề ô
+  clip (531 + 375 + 10 góc; giá trị 137 và 187).
+
+  **Số đo giữa `Off` và `X4`** (`x4_keeps_passes_and_submits`, ba mức đo): pass, submit, lô vẽ, byte instance và số buffer
+  bằng nhau: đường D 1/1/6/1.392/5; bốn viewport 5/1/9/576/6; `R` 1/1/6/1.392/5. Byte attachment ở bốn scale của vùng
+  160 × 96: 245.760, 384.000, 552.960, 983.040 (= rộng × cao × 4 × 4).
+
+  **A/B hai cây `Off`** (`msaab3-ab-1217`, cùng lượt, llvmpipe 15.0.7; `main` `b8633d5` và HEAD `3bf8a5c` lấy bằng
+  `git archive`). Lệnh như 6.2. Cách đo như b2 fix1, ở bản sao ngoài repo: tệp `rt1_ab.rs` tạm in `last_frame_stats()` và
+  `resource_stats()` sau mỗi ca. Thêm một dòng in ở chỗ submit duy nhất của khung (`context.rs`), giống nhau ở hai bản sao,
+  để lần này đo được cả submit. Cả hai `2 passed`; **82/82 tệp giống từng SHA-256**; **307/307 dòng số đo giống**.
+
+  | Chỉ số, tổng 58 ca | `main` `b8633d5` | HEAD `3bf8a5c` | Ghi chú |
+  |---|---:|---:|---|
+  | số pass | 332 | 332 | |
+  | lô vẽ | 634 | 634 | |
+  | `instance_bytes` | 154.848 | 154.848 | |
+  | submit | 58 | 58 | 1 mỗi ca; thêm 24 khung headless: 24 và 24 |
+  | `targets_created` | 126 | 126 | |
+  | `transient_peak_bytes` | 1.116.300 | 1.116.300 | |
+  | `scene_target_bytes` | 1.100.800 | 1.100.800 | lớn nhất 230.400 |
+  | byte giữ (`gpu_bytes_held`), cộng các ca | 246.843.364 | 246.843.364 | lớn nhất 4.462.144 |
+  | `effects_skipped` | 0 | 0 | |
+
+  **Kit** (`changes/WP-MSAA-mutations.md` mục "b3"): chỉ chạy phần mới, `--only MS-43,…,MS-52` (`msaab3-kit2-1217`). Nền
+  8/8 `PASS`, **10 đột biến, 12/12 lần chạy oracle `KILLED`**, `KIT_STATUS=0`. Lượt đầu (`msaab3-kit1-1217`) có hai
+  `INFRA_ERROR` (MS-43, MS-51), sửa bằng một test nền trong suốt. Chưa chạy lại MS-1 đến MS-42; self-test kiểm mọi điểm vá
+  của chúng vẫn khớp đúng một lần. Self-test của kit RT1 và SHADOW cũng qua.
+
+  **Mô hình ngẫu nhiên.** Mô hình kế hoạch của b1 sinh thêm lớp chính 4 mẫu: 202 kế hoạch D hợp lệ, 178 kế hoạch F hợp lệ,
+  213 kế hoạch P bị từ chối đúng luật. Bộ ngẫu nhiên GPU đủ của 6.3 (viewport, ngân sách, `R`) vẫn thuộc b8.
+
+  **Lệch so với kế hoạch và lời giao việc** (nêu để PM duyệt):
+  1. Lời giao việc ghi "attachment TRANSIENT"; 3.3 chỉ đặt cờ khi adapter báo `transient_saves_memory == Some(true)`. Làm
+     theo 3.3. Home1 báo `Some(false)`, nên đường có cờ chỉ chạy qua bộ đặt của test (hợp lệ, ảnh không đổi).
+  2. Trần "lệch ≤ 1/255" của 6.2 và 6.3 chỉ đúng cho nền đục. Nền trong suốt cần đọc là một mã **texel** (giải thích 1).
+     6.3 đã ghi lại; test mới kiểm theo cách đó. (b3 fix1: 6.2 cũng ghi rõ đơn vị này.)
+  3. `x4_scissor_leak_is_only_the_top_row_and_left_column` dự kiến ở b6; b3 đã có nó cho cảnh đường D, vì quy tắc bỏ qua
+     của 3.9 đòi test đi kèm qua trong cùng lượt.
+  4. Attachment chưa xin chỗ trong `ResourceBudget` (N1–N4 là b4). Không ảnh hưởng sản phẩm: sản phẩm chưa bao giờ xin 4
+     mẫu.
+  5. Comment của `paint_rect.wgsl` nhắc kiểm lại khi có MSAA. Đã kiểm: `position.xy` vẫn là tâm pixel ở 4 mẫu. Không sửa
+     comment vì b3 không được đổi shader.
+
+  **Đề xuất ngoài phạm vi:** cho `rect.wgsl` dùng `position.xy` như `paint_rect.wgsl`. Thí nghiệm ở trên cho thấy mọi lệch
+  giữa `Off` và `X4` đã đo biến mất. Đổi shader có thể đổi ảnh `Off`, nên cần một bước riêng có A/B và golden.
+
+  **Cổng ở `202c7fb`** (`msaab3-gate-1217`, `REMOTE_EXIT=0`, log không lọc): fmt, clippy `-D warnings`, `cargo doc`
+  `-D warnings`, `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture` (37 khối `test result: ok`, 1.341 qua
+  = 1.328 + 13 test mới, 0 đỏ, 32 bỏ qua `#[ignore]`), `check_boundaries`, 282 test của `tools/`, `generate_codemap
+  --check`, `check_user_docs`, wasm32: `GATE_EXIT=0`. Log không có `FAILED`. `SKIPPED:` **0**. `SKIPPED-CAPABILITY:` 3: hai
+  dòng như b2, thêm `msaa-scissor-leak` của `x4_clips_are_exact_on_the_direct_path`. Các dòng `panicked` là test
+  `should_panic` hay `catch_unwind`, các dòng `error[E…]` là doctest `compile_fail`, như b2. Sau `202c7fb` chỉ tài
+  liệu này đổi.
+
+  **Chưa kiểm sau b3:** các lệch 1/255 của `random_gradient_rects`, `blit_tint_below_one`,
+  `retained_frames_equal_direct_frames` (có viewport hoặc `R`, tới b5 mới vẽ 4 mẫu) có cùng nguyên nhân hay không; test 4
+  mẫu trên WARP và lavapipe của CI (chạy khi PM đẩy), gồm phần 4 mẫu của `x4_clips_are_exact_on_the_direct_path`; RTX và
+  adapter có `transient_saves_memory = Some(true)` (#116).
+- 2026-12-17, **b3 fix1: sửa sau Codex b3 vòng 1** (kết luận "cần sửa", không chặn: hai mục nên sửa, một mục nhỏ). Cả ba
+  đúng khi đọc lại mã, không bác bỏ mục nào. Không đổi mã sản phẩm: mọi dòng thêm ở `gpu/draw.rs`, `gpu/context.rs`,
+  `gpu/targets.rs` nằm dưới `#[cfg(test)]`.
+
+  | Commit | Nội dung |
+  |---|---|
+  | `3c9d07e` Check the textures each MSAA draw attaches | móc `Gpu::attempt_draws`, hai oracle (mục 1, 2), CODEMAP |
+  | `5bcd4b5` Add the b3 fix1 mutants to the MSAA kit | MS-53 đến MS-57 |
+  | `3cfda31` State the X4 tolerance in texel codes | 6.2, 6.3 (mục 3) |
+  | `82feb96` Record the b3 fix1 mutant run of the MSAA kit | `changes/WP-MSAA-mutations.md` mục "b3 fix1" |
+
+  **Móc của test.** `Gpu::attempt_draws` giữ một danh sách pass cho **mỗi lần vẽ** của lần thử; `begin_attempt` xoá nó,
+  `draw_frame` mở danh sách mới, nên lần vẽ bị bỏ vì atlas đầy vẫn còn. Mỗi pass ghi `sample_count` và `usage` đọc từ
+  texture wgpu của view gắn vào pass, cùng ô của pool sở hữu texture đó (số thứ tự lần tạo và mô tả).
+
+  1. **Test `TRANSIENT`** (`x4_attachment_is_transient_only_when_it_saves_memory`). Trước: chỉ cần một ô nào đó trong pool
+     có đúng cờ. Nay ở từng lượt (theo adapter, ép `true`, ép `false`): usage của texture thật đúng bằng
+     `RENDER_ATTACHMENT`, có hay không có `TRANSIENT_ATTACHMENT`; mô tả của đúng ô đó khớp; và cờ đổi thì ô phải đổi.
+  2. **Test vẽ lại** (`x4_redraw_after_a_full_atlas_reuses_the_attachment`). Trước: chỉ thấy số mẫu của lần vẽ cuối. Nay
+     số mẫu của hai lần vẽ phải là `[[4], [4]]` (`Off`: `[[1], [1]]`) và hai lần vẽ vào cùng một ô của pool.
+  3. **6.2 và 6.3** nay cùng ghi trần là một mã **texel**, kèm quy tắc theo nền (đục: ảnh lệch ≤ 1/255; trong suốt: so bằng
+     `one_texel_code_apart`).
+
+  **Đỏ trước.** Mã sản phẩm đúng nên hai oracle mới không đỏ trên nó; bằng chứng là đột biến. Cùng lượt
+  `msaab3-fix1-kit1-1217`, cùng mã engine, `--only MS-50,MS-53,…,MS-57`: oracle cũ (`1b99344`) để **MS-53, MS-54, MS-56
+  `SURVIVED`**, oracle mới bắt **6/6 `KILLED`** (nền 2/2 `PASS`, `KIT_STATUS=0`). MS-55 và MS-57 oracle cũ cũng bắt được.
+
+  **Ô của lượt trước không phải lúc nào cũng còn.** Trong kit (test chạy riêng, cỡ 0,5 s), ô thường của lượt đầu còn trong
+  pool ở lượt ba, nên oracle cũ để sống MS-53. Trong lượt cổng (nhiều test song song), số đo cho thấy mỗi lượt pool chỉ còn
+  một ô. Theo luật pool, ô rảnh bị thả khi tuổi tới `T_IDLE` = 1 s; đó là cách giải thích khớp nhất, chưa đo riêng. Vậy lỗi
+  của oracle cũ còn tuỳ tốc độ máy. Oracle mới nhìn đúng ô mà pass vẽ vào nên không phụ thuộc điều này.
+
+  **Cổng ở `b16e08f`** (`msaab3-fix1-gate-1217`, một lượt, `REMOTE_EXIT=0`, log không lọc): các lệnh như cổng b3, gồm fmt,
+  clippy, `cargo doc`, `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture` (37 khối `test result: ok`,
+  1.341 qua như b3 vì không thêm test, 0 đỏ, 32 bỏ qua `#[ignore]`), `check_boundaries`, 282 test của `tools/`,
+  `generate_codemap --check`, `check_user_docs`, wasm32: `GATE_EXIT=0`. Log không có `FAILED`. `SKIPPED:` **0**.
+  `SKIPPED-CAPABILITY:` 3, như b3. Sau `b16e08f` chỉ tài liệu này đổi.
+
+  **Chưa kiểm sau fix1:** như b3. Kit chỉ chạy MS-50 và MS-53 đến MS-57 (oracle đổi hoặc mới); self-test kiểm mọi điểm vá
+  khác vẫn khớp đúng một lần. Không chạy lại A/B 82 ảnh: bản không test không có dòng mã nào đổi. Usage đọc được là usage
+  mà engine xin ở wgpu, không phải cách driver cấp bộ nhớ (#116).
+- Kết quả b4–b9: chưa có.

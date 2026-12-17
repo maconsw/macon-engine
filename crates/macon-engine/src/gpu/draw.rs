@@ -20,10 +20,14 @@
 //! Một khung đi theo thứ tự (WP-RT1 3.4): dựng instance (`build_layer`; viewport con được DỰNG, chưa encode,
 //! texture của nó cấp từ `TargetPool` và pin tới hết khung) → damage → chọn đường (bộ vẽ có `R`, ADR 0017
 //! QĐ-9.2; E-D3) → kế hoạch (`FramePlan`: pass của từng viewport, rồi lớp chính lên đích (D) hoặc lên `R` và
-//! chép `R` sang đích (F)) → `FramePlan::validate` (K1–K12) TRƯỚC encode → encode mọi pass vào encoder của khung
+//! chép `R` sang đích (F)) → `FramePlan::validate` (K1–K13) TRƯỚC encode → encode mọi pass vào encoder của khung
 //! (`Gpu::frame`) → người gọi thêm việc của khung (chép ảnh về, pass chia alpha) → một submit
 //! (`Gpu::submit_frame`, cả resolve timestamp) → `TargetPool::end_frame`. Kế hoạch bị từ chối (bản phát hành): bỏ nhóm
 //! của viewport lỗi (`viewports_skipped`), lỗi ở lớp chính thì khung đi D (3.3); bản debug `debug_assert`.
+//!
+//! Vẽ nhiều mẫu (WP-MSAA b3): khung D không có viewport có thể vẽ lớp chính vào một attachment 4 mẫu của pool
+//! (`Gpu::msaa_attachment`, cấp và pin ngay trước khi chọn đường) rồi resolve vào đích trong cùng pass; số pass và số
+//! submit không đổi. Mã sản phẩm hôm nay luôn xin 1 mẫu (`Gpu::samples`).
 //!
 //! Byte instance của viewport đã dựng nằm trong `pending_instance` tới khi khung submit (WP-RT1 3.5): dữ liệu
 //! CPU của mọi lớp sống tới encode, nên lớp dựng sau nhận chỗ trên tổng đó.
@@ -57,7 +61,7 @@ use super::shadow::{
 };
 use super::target::viewport_placement;
 use super::targets::book::{
-    FramePins, PoolSlot, PoolState, TargetDesc, TargetKind, TargetOwner, TargetUsage,
+    FramePins, MSAA_SAMPLES, PoolSlot, PoolState, TargetDesc, TargetKind, TargetOwner, TargetUsage,
 };
 
 /// Số mẫu của đích `Surface` trong kế hoạch (mô tả `surface` của `sealed_plan`): swapchain và đích offscreen luôn 1
@@ -87,6 +91,19 @@ pub(crate) fn set_test_blit_tint(tint: [f32; 4]) {
 pub(crate) enum PlanFault {
     FirstViewport,
     Root,
+}
+
+/// Đích THẬT của một pass vẽ đã encode (chỉ test, `Gpu::attempt_draws`): đọc từ chính texture của view gắn vào pass,
+/// không từ mô tả trong kế hoạch. Không giữ handle nào, nên không đổi lúc texture bị thả.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DrawnPass {
+    /// `sample_count` và `usage` của texture wgpu.
+    pub(crate) samples: u32,
+    pub(crate) usage: wgpu::TextureUsages,
+    /// Ô của pool sở hữu texture đó: số thứ tự lần tạo (`Slot::serial`) và mô tả trong sổ. `None`: texture không của
+    /// pool (đích của khung).
+    pub(crate) slot: Option<(u64, TargetDesc)>,
 }
 
 /// Dữ liệu instance và kế hoạch vẽ của một lớp đang được dựng.
@@ -161,6 +178,21 @@ struct ChildLayer {
     slot: PoolSlot,
     size: (u32, u32),
     clear: Color,
+}
+
+/// Attachment nhiều mẫu của lớp chính trong khung (WP-MSAA 3.3): mô tả và ô của pool, pin tới hết khung.
+#[derive(Clone, Copy)]
+struct MsaaAttachment {
+    desc: TargetDesc,
+    slot: PoolSlot,
+}
+
+/// Đích của một pass vẽ lúc encode, theo kế hoạch: view được vẽ vào, số mẫu của nó, và view 1 mẫu mà pass resolve
+/// vào (chỉ khi đích nhiều mẫu, K13).
+struct DrawTarget {
+    view: wgpu::TextureView,
+    samples: u32,
+    resolve: Option<wgpu::TextureView>,
 }
 
 /// Màu xoá của kế hoạch (premultiplied tuyến tính, QĐ-8): đúng giá trị `clear_value` mà render pass dùng.
@@ -305,6 +337,11 @@ impl Gpu {
         );
         self.begin_plan();
         self.targets.begin_frame();
+        #[cfg(test)]
+        {
+            self.drawn_samples.clear();
+            self.attempt_draws.push(Vec::new());
+        }
         let atlas_reset = self.text.reset_if_overflowed();
         let retained = output.is_some();
         if retained {
@@ -370,6 +407,8 @@ impl Gpu {
                 self.last_damage = damage;
             }
         }
+        // 3.5: chọn số mẫu và pin attachment TRƯỚC khi chọn đường.
+        let attachment = self.msaa_attachment(&children, retained, physical);
         let decision = if retained {
             self.choose_path(frame_damage, built.used())
         } else {
@@ -377,7 +416,7 @@ impl Gpu {
         };
         self.work.damage_fraction = frame_damage.fraction();
         let (plan, decision, skipped) =
-            self.sealed_plan(&children, decision, output, color, physical);
+            self.sealed_plan(&children, decision, output, color, physical, attachment);
         self.work.render_path = Some(decision.path);
         self.work.direct_reason = decision.reason;
         #[cfg(test)]
@@ -405,6 +444,32 @@ impl Gpu {
             );
         }
         self.text.overflowed()
+    }
+
+    /// Attachment nhiều mẫu cho pass lớp chính của khung, cấp từ pool và pin tới hết khung; `None`: cả khung vẽ 1
+    /// mẫu. WP-MSAA b3: chỉ khung không có viewport và không có `R` (đường D) vẽ nhiều mẫu; khung khác 1 mẫu tới
+    /// b5. Chưa xin chỗ trong `ResourceBudget` (b4, N1–N4): mã sản phẩm không bao giờ xin nhiều mẫu
+    /// (`Gpu::samples` = 1). Mô tả không biểu diễn được (`TooLarge`): 1 mẫu.
+    fn msaa_attachment(
+        &mut self,
+        children: &[ChildLayer],
+        retained: bool,
+        physical: (u32, u32),
+    ) -> Option<MsaaAttachment> {
+        if self.samples != MSAA_SAMPLES || retained || !children.is_empty() {
+            return None;
+        }
+        let desc = self.targets.msaa_desc(physical);
+        let slot = self
+            .targets
+            .acquire(
+                &self.core.device,
+                desc,
+                TargetKind::MsaaAttachment,
+                &mut self.frame_pins,
+            )
+            .ok()?;
+        Some(MsaaAttachment { desc, slot })
     }
 
     /// Chọn đường cho khung (bộ vẽ có `R`), sau khi dựng instance (`live` byte) và tính damage.
@@ -439,7 +504,7 @@ impl Gpu {
         };
         let input = FrameInput {
             damage,
-            // Engine chưa có MSAA (QĐ-10); E-D3a chưa có đường P, C.
+            // Khung có `R` vẽ 1 mẫu tới WP-MSAA b5 (`Gpu::msaa_attachment`, QĐ-10); E-D3a chưa có đường P, C.
             msaa: false,
             caps: PathCaps::default(),
         };
@@ -457,6 +522,8 @@ impl Gpu {
     /// (viewport: pass của nó và lượt ghép trong lớp chính, đếm `viewports_skipped`; lớp chính hoặc chép `R`:
     /// khung đi D, `R` về Cũ qua `Retained::record`) rồi kiểm lại đúng một lần; còn lỗi thì khung đi D không
     /// viewport (bảng 4.3). Lý do D của đường lùi là `DirectReason::Disabled` (Q-6: không thêm lý do công khai).
+    /// `attachment`: attachment nhiều mẫu của lớp chính; lỗi ở lớp chính thì kế hoạch lùi bỏ nó (D và 1 mẫu, WP-MSAA
+    /// 3.4).
     fn sealed_plan(
         &mut self,
         children: &[ChildLayer],
@@ -464,6 +531,7 @@ impl Gpu {
         output: Option<&wgpu::Texture>,
         color: Color,
         physical: (u32, u32),
+        attachment: Option<MsaaAttachment>,
     ) -> (FramePlan, Decision, Vec<bool>) {
         let mut decision = decision;
         let mut skipped = vec![false; children.len()];
@@ -480,7 +548,7 @@ impl Gpu {
             },
         };
         let path = plan_path(decision, physical);
-        let mut plan = self.frame_plan(children, &mut skipped, path, color, physical);
+        let mut plan = self.frame_plan(children, &mut skipped, path, color, physical, attachment);
         self.advance(PlanStep::Edit);
         let injected = self.inject_plan_fault(&mut plan);
         let checked = self.check_plan(&plan, surface);
@@ -512,8 +580,10 @@ impl Gpu {
             }
             None => decision = Decision::direct(DirectReason::Disabled),
         }
+        // Lỗi ở lớp chính: kế hoạch lùi 1 mẫu, để nó là kế hoạch đơn giản nhất (WP-MSAA 3.4).
+        let attachment = attachment.filter(|_| child.is_some());
         let path = plan_path(decision, physical);
-        plan = self.frame_plan(children, &mut skipped, path, color, physical);
+        plan = self.frame_plan(children, &mut skipped, path, color, physical, attachment);
         match self.check_plan(&plan, surface) {
             Ok(peak) => self.note_transient_peak(peak),
             Err(error) => {
@@ -523,8 +593,9 @@ impl Gpu {
                     self.acct.diagnostics.viewports_skipped += 1;
                 }
                 decision = Decision::direct(DirectReason::Disabled);
-                // Kế hoạch không viewport: không có target tạm, đỉnh 0.
-                plan = self.frame_plan(children, &mut skipped, PlanPath::Direct, color, physical);
+                // Kế hoạch không viewport, 1 mẫu: không có target tạm, đỉnh 0.
+                let path = PlanPath::Direct;
+                plan = self.frame_plan(children, &mut skipped, path, color, physical, None);
             }
         }
         self.advance(PlanStep::Revalidate);
@@ -532,8 +603,9 @@ impl Gpu {
     }
 
     /// Kế hoạch của khung (3.3): pass của từng viewport chưa bị bỏ, theo thứ tự dựng (con trước cha), rồi pass
-    /// của lớp chính theo `path`. Viewport khai không được (`DeclareError`: hết `TargetId`, hay ô đã khai) bị
-    /// bỏ và đếm `viewports_skipped`.
+    /// của lớp chính theo `path`, vẽ vào `attachment` rồi resolve nếu có. Viewport khai không được (`DeclareError`:
+    /// hết `TargetId`, hay ô đã khai) bị bỏ và đếm `viewports_skipped`; attachment khai không được thì lớp chính vẽ
+    /// thẳng, 1 mẫu.
     fn frame_plan(
         &mut self,
         children: &[ChildLayer],
@@ -541,6 +613,7 @@ impl Gpu {
         path: PlanPath,
         color: Color,
         physical: (u32, u32),
+        attachment: Option<MsaaAttachment>,
     ) -> FramePlan {
         let mut plan = FramePlan::new();
         let mut reads = Vec::new();
@@ -561,12 +634,17 @@ impl Gpu {
                 }
             }
         }
+        let attachment = attachment.and_then(|a| {
+            plan.declare(a.desc, TargetKind::MsaaAttachment, a.slot)
+                .ok()
+        });
         plan.root(
             path,
             LayerIndex(children.len() as u32),
             clear_rgba(color),
             reads,
             physical,
+            attachment,
         );
         plan
     }
@@ -648,8 +726,8 @@ impl Gpu {
             match pass.work {
                 PassWork::Draw(LayerIndex(layer)) => {
                     let layer = layer as usize;
-                    // Đích và số mẫu của nó theo mô tả trong kế hoạch (I-8: pipeline của pass theo số mẫu này).
-                    let drawn = match pass.target {
+                    // View và số mẫu của một target theo mô tả trong kế hoạch.
+                    let view_of = |r: TargetRef| match r {
                         TargetRef::Surface => Some((target.clone(), SURFACE_SAMPLES)),
                         TargetRef::Persistent(owner @ TargetOwner::Scene) => scene
                             .clone()
@@ -660,15 +738,21 @@ impl Gpu {
                             .get(usize::from(id.0))
                             .map(|decl| (self.targets.view(decl.slot).clone(), decl.desc.samples)),
                     };
+                    // Số mẫu của pass là số mẫu của đích nó vẽ vào (I-8), không phải của đích resolve.
+                    let drawn = view_of(pass.target).map(|(view, samples)| DrawTarget {
+                        view,
+                        samples,
+                        resolve: pass.resolve_to.and_then(view_of).map(|(view, _)| view),
+                    });
                     let built = layers.get_mut(layer).and_then(Option::take);
-                    let (Some((view, samples)), Some(built)) = (drawn, built) else {
+                    let (Some(drawn), Some(built)) = (drawn, built) else {
                         debug_assert!(false, "pass vẽ không có đích hoặc lớp (PL-1)");
                         continue;
                     };
                     let viewports = if layer == root { &blits[..] } else { &[] };
                     self.encode_pass(
                         &mut encoder,
-                        (&view, samples),
+                        &drawn,
                         (load_op(pass.load), store_op(pass.store)),
                         pass.group,
                         built,
@@ -741,16 +825,17 @@ impl Gpu {
         (built, children)
     }
 
-    /// Ghi buffer instance của `built` và encode vào `encoder` một render pass lên `target` có `samples` mẫu
-    /// (`ops` = `load`, `store` theo kế hoạch; timestamp của pass vào nhóm `group`, 3.7) rồi vẽ lớp bằng biến thể
-    /// `samples` mẫu của mọi pipeline (WP-MSAA 3.8, I-8). Biến thể gradient và bóng tạo lười ở đây, ở pass đầu tiên
-    /// cần chúng với số mẫu đó; bốn pipeline còn lại có biến thể 1 mẫu từ lúc tạo bộ vẽ. `viewports`: ô texture
+    /// Ghi buffer instance của `built` và encode vào `encoder` một render pass lên `target`, resolve vào
+    /// `target.resolve` nếu có (`load`, `store` theo kế hoạch; timestamp của pass vào nhóm `group`, 3.7), rồi vẽ lớp
+    /// bằng biến thể `target.samples` mẫu của mọi pipeline (WP-MSAA 3.8, I-8). Biến thể gradient và bóng tạo lười ở
+    /// đây, ở pass đầu tiên cần chúng với số mẫu đó; bốn pipeline còn lại có biến thể 1 mẫu từ lúc tạo bộ vẽ, biến
+    /// thể 4 mẫu từ lúc số mẫu được bật. `viewports`: ô texture
     /// của lượt ghép viewport thứ `k` (`None`: viewport bị bỏ, lượt ghép không vẽ). Buffer của lớp tạo ở đây và
     /// `Vec` CPU của lớp thả ngay sau (3.5).
     fn encode_pass(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
-        (target, samples): (&wgpu::TextureView, u32),
+        target: &DrawTarget,
         (load, store): (wgpu::LoadOp<wgpu::Color>, wgpu::StoreOp),
         group: PassGroup,
         built: BuiltLayer,
@@ -766,7 +851,21 @@ impl Gpu {
             blit_bytes,
             plan,
         } = built;
+        let samples = target.samples;
         self.work.passes += 1;
+        #[cfg(test)]
+        {
+            self.drawn_samples.push(samples);
+            let texture = target.view.texture();
+            let drawn = DrawnPass {
+                samples: texture.sample_count(),
+                usage: texture.usage(),
+                slot: self.targets.slot_of(texture),
+            };
+            if let Some(passes) = self.attempt_draws.last_mut() {
+                passes.push(drawn);
+            }
+        }
         self.work.batches += plan.batches.len() as u64;
         self.work.instance_bytes += (rect_bytes.len()
             + paint_rect_bytes.len()
@@ -835,9 +934,9 @@ impl Gpu {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("frame"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
+                    view: &target.view,
                     depth_slice: None,
-                    resolve_target: None,
+                    resolve_target: target.resolve.as_ref(),
                     ops: wgpu::Operations { load, store },
                 })],
                 timestamp_writes: self.pass_timestamps(timed_pass),

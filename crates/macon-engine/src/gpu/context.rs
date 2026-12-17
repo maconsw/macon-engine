@@ -23,6 +23,8 @@ use super::plan::{PassGroup, PlanPhase, PlanStep};
 use super::retained::{Retained, SceneHold, ScenePool};
 use super::shadow::ShadowState;
 use super::targets::book::{FramePins, pinned_over_quota};
+#[cfg(test)]
+use super::targets::book::{PoolSlot, TargetDesc};
 use super::targets::{TargetPool, output_format};
 use super::text_render::TextRenderer;
 use super::textures::{Published, TextureStore};
@@ -88,6 +90,9 @@ pub(crate) struct Gpu {
     targets_mark: u64,
     atlas_mark: u64,
     effects_mark: u64,
+    /// Số mẫu mà lớp chính xin: 1 (`Off`) hoặc `MSAA_SAMPLES`. Khung chỉ vẽ nhiều mẫu khi đi được đường đó
+    /// (`Gpu::msaa_attachment`, WP-MSAA b3). Mã sản phẩm luôn để 1; b6 nối cấu hình công khai vào đây.
+    pub(super) samples: u32,
     /// Bản ghi damage của lớp chính (ADR 0017 QĐ-8): khung trước và khung đang dựng.
     pub(super) damage: DamageTracker,
     /// Render target bền vững `R` (ADR 0017 QĐ-9, E-D3). Chỉ bộ vẽ offscreen bật; byte của nó nằm trong
@@ -97,6 +102,13 @@ pub(crate) struct Gpu {
     /// đây (`FrameStats` chỉ có tổng).
     #[cfg(test)]
     pub(crate) last_damage: Damage,
+    /// Số mẫu của từng pass vẽ đã encode ở lần vẽ gần nhất, theo thứ tự (chỉ test, WP-MSAA I-8).
+    #[cfg(test)]
+    pub(crate) drawn_samples: Vec<u32>,
+    /// Đích thật của từng pass vẽ đã encode, theo TỪNG LẦN VẼ của lần thử gần nhất (chỉ test, WP-MSAA b3): phần tử
+    /// thứ hai là lần vẽ lại vì atlas đầy; lần vẽ bị bỏ vẫn còn ở đây. `begin_attempt` xoá.
+    #[cfg(test)]
+    pub(crate) attempt_draws: Vec<Vec<super::draw::DrawnPass>>,
     /// Lỗi tiêm vào kế hoạch của lần vẽ kế tiếp (chỉ test; `draw_frame` lấy ra, dùng một lần).
     #[cfg(test)]
     pub(crate) plan_fault: Option<super::draw::PlanFault>,
@@ -168,10 +180,15 @@ impl Gpu {
             targets_mark: 0,
             atlas_mark: 0,
             effects_mark: 0,
+            samples: 1,
             damage: DamageTracker::default(),
             retained: Retained::new(output),
             #[cfg(test)]
             last_damage: Damage::default(),
+            #[cfg(test)]
+            drawn_samples: Vec::new(),
+            #[cfg(test)]
+            attempt_draws: Vec::new(),
             #[cfg(test)]
             plan_fault: None,
             #[cfg(test)]
@@ -194,6 +211,8 @@ impl Gpu {
     pub(crate) fn begin_attempt(&mut self, attempt: u64, level: ProfileLevel) {
         self.attempt_level = level;
         self.work = FrameWork::default();
+        #[cfg(test)]
+        self.attempt_draws.clear();
         self.buffers_mark = self.acct.buffers_created.load(Ordering::Relaxed);
         self.targets_mark = self.targets.created();
         self.atlas_mark = self.text.uploaded_bytes();
@@ -690,6 +709,37 @@ impl Gpu {
             self.targets.bytes_transient(),
             self.targets.bytes(),
         )
+    }
+
+    /// Đặt số mẫu mà lớp chính xin cho các lần vẽ sau (chỉ test, WP-MSAA b3: chưa có cấu hình công khai) và tạo
+    /// biến thể đó của bốn pipeline tạo sớm (3.8); gradient và bóng tạo lười ở pass đầu cần chúng.
+    #[cfg(test)]
+    pub(crate) fn set_samples(&mut self, samples: u32) {
+        let format = self.targets.format();
+        let device = &self.core.device;
+        self.core
+            .rect_pipelines
+            .ensure(samples, |n| create_rect_pipeline(device, format, n));
+        self.text.ensure_pipelines(device, format, samples);
+        self.targets.ensure_pipeline(device, samples);
+        self.samples = samples;
+    }
+
+    /// Coi như adapter báo `TRANSIENT_ATTACHMENT` có (hay không) tiết kiệm bộ nhớ (chỉ test, WP-MSAA 3.3).
+    #[cfg(test)]
+    pub(crate) fn set_transient_attachments(&mut self, enabled: bool) {
+        self.targets.set_transient_attachments(enabled);
+    }
+
+    /// Mô tả của mọi ô nhiều mẫu trong pool (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn msaa_targets(&self) -> Vec<TargetDesc> {
+        let book = self.targets.book();
+        (0..book.slot_count())
+            .filter_map(|i| book.slot(PoolSlot(i as u32)))
+            .map(|slot| slot.desc)
+            .filter(|desc| desc.samples > 1)
+            .collect()
     }
 
     /// Một khung giả pin `R` (chỉ test, 3.8, P-12): trong khung xin `R` cỡ khác rồi thả `R`; trả (đổi cỡ bị hoãn,

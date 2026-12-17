@@ -568,6 +568,15 @@ fn s3_trim_drops_most_idle_then_highest_slot() {
     // (3.2 bước 3) không bao giờ phân định một mình; nó chỉ để thứ tự tất định.
 }
 
+/// WP-MSAA 3.3: attachment chỉ mang `TRANSIENT` khi adapter báo chắc chắn tiết kiệm bộ nhớ; báo không, hay không biết, thì
+/// không.
+#[test]
+fn transient_attachments_need_a_certain_saving() {
+    assert!(super::saves_memory(Some(true)));
+    assert!(!super::saves_memory(Some(false)));
+    assert!(!super::saves_memory(None), "không biết: không đặt cờ");
+}
+
 /// WP-MSAA 3.7: khi cắt theo hạn mức, attachment nhiều mẫu rảnh bị thả TRƯỚC mọi ô rảnh khác (to nhất, không
 /// giữ nội dung), bất kể `idle`, `since` hay chỉ số; giữa các attachment, rồi giữa các ô còn lại, thứ tự cũ
 /// (idle lớn, since cũ, chỉ số lớn) giữ nguyên. Hai ca mà thứ tự cũ thả viewport trước: attachment ở chỉ số nhỏ

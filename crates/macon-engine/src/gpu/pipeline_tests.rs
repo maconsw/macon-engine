@@ -2,7 +2,7 @@
 //! và chỉ khi được hỏi; bộ vẽ ở cấu hình `Off` (cấu hình duy nhất trước b6) chỉ tạo biến thể 1 mẫu, mỗi loại một
 //! lần. Số pipeline đếm bằng bộ đếm chỉ có ở bản test của `gpu::pipeline` (`created_pipelines`): mỗi lời gọi
 //! `create_render_pipeline` của các hàm `create_*_pipeline` cộng một, theo số mẫu. Mỗi hàm `create_*_pipeline`
-//! dựng được pipeline dùng trong pass có đúng số mẫu được hỏi (chưa đường vẽ nào gọi với 4 mẫu trước b3).
+//! dựng được pipeline dùng trong pass có đúng số mẫu được hỏi (đường vẽ 4 mẫu: `offscreen::msaa_tests`, b3).
 //!
 //! Test GPU dựng bộ vẽ bằng `Gpu::new` trên adapter phần mềm (như `format_tests`), đích `Rgba8UnormSrgb` như
 //! đích offscreen công khai.
