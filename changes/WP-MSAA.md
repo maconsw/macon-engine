@@ -2032,5 +2032,9 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   **Kit** (`msaab6f1-kit-1`, `--only MS-130,MS-131,MS-132,MS-133`): nền 3/3 `PASS`, **4/4 `KILLED`**. Với `rt1_ab.rs` CŨ của `ae30e99`, MS-130 và MS-131 **`SURVIVED`**: đúng lỗ hổng Codex nêu.
   MS-129 chạy lại vì các test ảnh đổi: 6/6 `KILLED`. Self-test: 27 test qua. A/B `Off` không chạy lại: `git diff ae30e99 -- crates/macon-engine/src` rỗng.
 
+  **Cổng ở `88e0fe4`** (`msaab6f1-gate-1`, một lượt, `REMOTE_EXIT=0`, log không lọc), các lệnh như b6: 37 khối test đều ok, **1.402 qua** = 1.400 + 2 test mới, 0 đỏ, 32 bỏ qua `#[ignore]`; 282 test của
+  `tools/`; `check_boundaries`, `generate_codemap --check`, `check_user_docs`, wasm32 đều qua. `FAILED` 0, `SKIPPED:` **0**, `SKIPPED-CAPABILITY:` **10** như b6 (7 dòng `msaa-scissor-leak` của
+  `tests/clip.rs`, 2 của `lib`, 1 khác). 0 tệp golden đổi. Sau `88e0fe4` chỉ đoạn này của tài liệu đổi.
+
   **Chưa kiểm sau fix1:** job Windows (WARP) và lavapipe của CI ở đầu nhánh mới (chờ PM đẩy); còn lại như b6.
 - Kết quả b7–b9: chưa có.
