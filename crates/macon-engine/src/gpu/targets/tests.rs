@@ -906,6 +906,9 @@ fn output_bytes_follow_the_target_format() {
     };
     assert_eq!(four(wide).bytes(), 66_355_200);
     assert_eq!(four(srgb).bytes(), 33_177_600);
+    assert_eq!(TargetDesc::msaa(size, wide), four(wide));
+    assert_eq!(TargetDesc::msaa(size, wide).bytes(), 66_355_200);
+    assert_eq!(TargetDesc::msaa(size, srgb).bytes(), 33_177_600);
     assert_eq!(TargetDesc::viewport(size, wide).bytes(), 16_588_800);
     assert_eq!(TargetDesc::scene(size, wide).bytes(), 16_588_800);
     assert_eq!(scene_bytes(size, wide), 16_588_800);
@@ -927,6 +930,7 @@ fn target_usage_flags_are_distinct_bits() {
         TargetUsage::SAMPLED,
         TargetUsage::COPY_SRC,
         TargetUsage::COPY_DST,
+        TargetUsage::TRANSIENT,
     ];
     for (i, a) in flags.iter().enumerate() {
         for (j, b) in flags.iter().enumerate() {

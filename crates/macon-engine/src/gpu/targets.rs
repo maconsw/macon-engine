@@ -263,6 +263,10 @@ impl TargetPool {
             (TargetUsage::SAMPLED, wgpu::TextureUsages::TEXTURE_BINDING),
             (TargetUsage::COPY_SRC, wgpu::TextureUsages::COPY_SRC),
             (TargetUsage::COPY_DST, wgpu::TextureUsages::COPY_DST),
+            (
+                TargetUsage::TRANSIENT,
+                wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
+            ),
         ] {
             if desc.usage.contains(flag) {
                 usage |= wgpu_flag;

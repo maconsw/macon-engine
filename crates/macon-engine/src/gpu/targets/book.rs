@@ -59,6 +59,9 @@ impl TargetFormat {
     }
 }
 
+/// Số mẫu của attachment nhiều mẫu (WP-MSAA 3.1: chỉ 1 và 4, WebGPU Core bảo đảm 4 và resolve).
+pub(crate) const MSAA_SAMPLES: u32 = 4;
+
 /// Tập cờ usage của target (độc lập `wgpu`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TargetUsage(u8);
@@ -76,6 +79,9 @@ impl TargetUsage {
     pub(crate) const COPY_SRC: Self = Self(4);
     /// Đích chép (`COPY_DST`).
     pub(crate) const COPY_DST: Self = Self(8);
+    /// Attachment tạm không lưu nội dung (`TRANSIENT_ATTACHMENT`, WP-MSAA 3.3): chỉ ở attachment nhiều mẫu, chỉ
+    /// đặt khi adapter báo nó tiết kiệm bộ nhớ thật. Byte vẫn tính đủ (ADR 0015 QĐ-10).
+    pub(crate) const TRANSIENT: Self = Self(16);
 
     /// Hợp hai tập cờ.
     pub(crate) const fn union(self, other: Self) -> Self {
@@ -117,6 +123,20 @@ impl TargetDesc {
             usage: TargetUsage::ATTACHMENT
                 .union(TargetUsage::SAMPLED)
                 .union(TargetUsage::COPY_SRC),
+        }
+    }
+
+    /// Attachment nhiều mẫu (`MsaaAttachment`, WP-MSAA 3.3) cỡ `size` của đích định dạng `format`: `MSAA_SAMPLES`
+    /// mẫu, chỉ `ATTACHMENT` (không ai đọc, chép hay lấy mẫu nó: K13); mỗi pass `Clear`, `Discard`, resolve vào
+    /// đích 1 mẫu cùng cỡ. Byte `w·h·bpp·4` (7.1).
+    // Người nhận: WP-MSAA b3 (vẽ 4 mẫu); hôm nay chỉ test.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) const fn msaa(size: (u32, u32), format: TargetFormat) -> Self {
+        Self {
+            size,
+            format,
+            samples: MSAA_SAMPLES,
+            usage: TargetUsage::ATTACHMENT,
         }
     }
 
@@ -162,6 +182,10 @@ pub(crate) enum TargetLifetime {
 pub(crate) enum TargetKind {
     Viewport,
     Scene,
+    /// Attachment nhiều mẫu (WP-MSAA 3.3, nhóm Khung của QĐ-3), mô tả `TargetDesc::msaa`.
+    // Người nhận: WP-MSAA b3; hôm nay chỉ test.
+    #[cfg_attr(not(test), allow(dead_code))]
+    MsaaAttachment,
 }
 
 /// Chỉ số ô; ổn định từ lúc cấp tới `end_frame` (không dồn ô giữa khung, P-8).

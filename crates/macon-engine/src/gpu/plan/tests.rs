@@ -20,6 +20,8 @@ impl Quota for NoQuota {
 
 /// Định dạng đích của các test kế hoạch: 4 byte mỗi pixel (`Rgba8UnormSrgb`).
 const FMT: TargetFormat = TargetFormat::Output { bytes_per_pixel: 4 };
+/// Đích 8 byte mỗi pixel (`Rgba16Float`), WP-MSAA 7.1.
+const WIDE: TargetFormat = TargetFormat::Output { bytes_per_pixel: 8 };
 const SURFACE: (u32, u32) = (64, 32);
 const BG: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
 const ATT: TargetUsage = TargetUsage::ATTACHMENT;
@@ -344,7 +346,8 @@ fn validate_checks_resolve_targets() {
     pass.resolve_to = Some(TargetRef::Surface);
     plan.push(pass);
     assert_eq!(fx.check(&plan), err(PlanErrorKind::ResolveMismatch, 0));
-    // Đích 4 mẫu, resolve vào target 1 mẫu cùng cỡ: K6 nhận; K7 từ chối (pipeline 1 mẫu, chừa chỗ MSAA).
+    // Đích 4 mẫu, resolve vào target 1 mẫu cùng cỡ: K6 nhận; K7 nhận 4 mẫu (WP-MSAA b1); K13 từ chối vì pass
+    // lưu (`Store`) attachment nhiều mẫu thay vì `Discard`.
     let resolve_case = |resolve: TargetDesc| {
         let mut fx = Fx::new();
         let mut plan = FramePlan::new();
@@ -356,7 +359,7 @@ fn validate_checks_resolve_targets() {
         plan.push(draw(TargetRef::Surface, Load::Clear(BG), vec![r]));
         kind_of(fx.check(&plan))
     };
-    assert_eq!(resolve_case(VP), Some(PlanErrorKind::AttachmentMismatch));
+    assert_eq!(resolve_case(VP), Some(PlanErrorKind::MultisampleMisuse));
     // Khác cỡ, đích resolve nhiều mẫu, đích resolve không phải attachment.
     assert_eq!(
         resolve_case(TargetDesc::viewport((8, 5), FMT)),
@@ -381,6 +384,190 @@ fn validate_checks_resolve_targets() {
     pass.resolve_to = Some(TargetRef::Surface);
     plan.push(pass);
     assert_eq!(fx.check(&plan), err(PlanErrorKind::ResolveMismatch, 0));
+}
+
+/// Pass `Clear` + `Discard` + resolve trên đích 4 mẫu (WP-MSAA 3.4): hợp lệ vào viewport, vào đích của khung
+/// (đường D), vào `R` (đường F, rồi chép), và hai pass cùng cỡ dùng lần lượt MỘT attachment (3.3). Attachment
+/// sống đúng ở pass của nó và có trong đỉnh byte. Đỏ trước b1: K7 đòi 1 mẫu (`AttachmentMismatch`).
+#[test]
+fn validate_accepts_a_resolved_multisampled_pass() {
+    let resolved = |msaa: TargetRef, to: TargetRef, reads: Vec<TargetRef>| {
+        let mut pass = draw(msaa, Load::Clear(BG), reads);
+        pass.store = Store::Discard;
+        pass.resolve_to = Some(to);
+        pass
+    };
+    // Vào viewport, rồi lớp chính lấy mẫu viewport.
+    let mut fx = Fx::new();
+    let mut plan = FramePlan::new();
+    let msaa_desc = desc((8, 4), 4, ATT);
+    let msaa = fx.declare(&mut plan, msaa_desc);
+    let vp = fx.declare(&mut plan, VP);
+    plan.push(resolved(msaa, vp, Vec::new()));
+    plan.push(draw(TargetRef::Surface, Load::Clear(BG), vec![vp]));
+    let lifetimes = fx.check(&plan).expect("hợp lệ");
+    assert_eq!(lifetimes.span(TargetId(0)), Some((0, 0)));
+    assert_eq!(lifetimes.span(TargetId(1)), Some((0, 1)));
+    assert_eq!(lifetimes.peak_bytes(), msaa_desc.bytes() + VP.bytes());
+    assert_eq!(msaa_desc.bytes(), 4 * VP.bytes());
+    // Đường D: resolve thẳng vào đích của khung, lớp chính lấy mẫu viewport đã vẽ.
+    let mut fx = Fx::new();
+    let mut plan = FramePlan::new();
+    let window = fx.declare(&mut plan, desc(SURFACE, 4, ATT));
+    let vp = fx.declare(&mut plan, VP);
+    plan.push(draw(vp, Load::Clear(BG), Vec::new()));
+    plan.push(resolved(window, TargetRef::Surface, vec![vp]));
+    assert!(fx.check(&plan).is_ok(), "{:?}", fx.check(&plan));
+    // Đường F: resolve vào `R` (ghi toàn cỡ ⇒ có nội dung), rồi chép `R` lên đích.
+    let mut fx = Fx::new().with_scene(false);
+    let mut plan = FramePlan::new();
+    let window = fx.declare(&mut plan, desc(SURFACE, 4, ATT));
+    let scene = TargetRef::Persistent(TargetOwner::Scene);
+    plan.push(resolved(window, scene, Vec::new()));
+    plan.push(copy(scene, TargetRef::Surface, PixelRect::full(SURFACE)));
+    assert!(fx.check(&plan).is_ok(), "{:?}", fx.check(&plan));
+    // Hai viewport cùng cỡ dùng lần lượt cùng một attachment.
+    let mut fx = Fx::new();
+    let mut plan = FramePlan::new();
+    let msaa = fx.declare(&mut plan, msaa_desc);
+    let a = fx.declare(&mut plan, VP);
+    let b = fx.declare(&mut plan, VP);
+    plan.push(resolved(msaa, a, Vec::new()));
+    plan.push(resolved(msaa, b, Vec::new()));
+    plan.push(draw(TargetRef::Surface, Load::Clear(BG), vec![a, b]));
+    let lifetimes = fx.check(&plan).expect("hợp lệ");
+    assert_eq!(lifetimes.span(TargetId(0)), Some((0, 1)));
+    assert_eq!(lifetimes.peak_bytes(), msaa_desc.bytes() + 2 * VP.bytes());
+}
+
+/// K13 (WP-MSAA 3.4, I-3): pass vẽ vào attachment nhiều mẫu phải `Clear`, `Discard`, resolve; không ai lấy mẫu
+/// nó. `Load` trên attachment tạm là K4 (nó không bao giờ có nội dung); `Load` trên `R` 4 mẫu hợp lệ (có nội
+/// dung) là K13. Mỗi vi phạm là pass duy nhất sai trong một kế hoạch hợp lệ.
+#[test]
+fn validate_rejects_load_store_or_read_of_multisampled() {
+    let msaa_desc = TargetDesc::msaa((8, 4), FMT);
+    assert_eq!(msaa_desc, desc((8, 4), 4, ATT));
+    // Kế hoạch hợp lệ (attachment resolve vào viewport, lớp chính đọc viewport), rồi phá pass 0 bằng `poke`.
+    let case = |poke: &dyn Fn(&mut PassDesc)| {
+        let mut fx = Fx::new();
+        let mut plan = FramePlan::new();
+        let slot = fx.lend(msaa_desc);
+        let msaa = TargetRef::Transient(
+            plan.declare(msaa_desc, TargetKind::MsaaAttachment, slot)
+                .expect("khai attachment"),
+        );
+        let vp = fx.declare(&mut plan, VP);
+        let mut pass = draw(msaa, Load::Clear(BG), Vec::new());
+        pass.store = Store::Discard;
+        pass.resolve_to = Some(vp);
+        poke(&mut pass);
+        plan.push(pass);
+        plan.push(draw(TargetRef::Surface, Load::Clear(BG), vec![vp]));
+        fx.check(&plan)
+    };
+    assert!(case(&|_| {}).is_ok());
+    // Lưu.
+    assert_eq!(
+        case(&|pass| pass.store = Store::Store),
+        err(PlanErrorKind::MultisampleMisuse, 0)
+    );
+    // Không resolve.
+    assert_eq!(
+        case(&|pass| pass.resolve_to = None),
+        err(PlanErrorKind::MultisampleMisuse, 0)
+    );
+    // Nạp: attachment tạm không có nội dung (K4).
+    assert_eq!(
+        case(&|pass| pass.load = Load::Load),
+        err(PlanErrorKind::LoadWithoutContent, 0)
+    );
+    // Nạp `R` 4 mẫu có nội dung hợp lệ: K4 qua, K13 từ chối.
+    let mut fx = Fx::new();
+    fx.put_scene(desc(SURFACE, 4, ATT));
+    fx.scene_valid = true;
+    let mut plan = FramePlan::new();
+    let mut pass = draw(
+        TargetRef::Persistent(TargetOwner::Scene),
+        Load::Load,
+        Vec::new(),
+    );
+    pass.store = Store::Discard;
+    pass.resolve_to = Some(TargetRef::Surface);
+    plan.push(pass);
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::MultisampleMisuse, 0));
+    // Lấy mẫu attachment ở pass sau: K13 đứng trước K2.
+    let mut fx = Fx::new();
+    let mut plan = FramePlan::new();
+    let slot = fx.lend(msaa_desc);
+    let msaa = TargetRef::Transient(
+        plan.declare(msaa_desc, TargetKind::MsaaAttachment, slot)
+            .expect("khai attachment"),
+    );
+    let vp = fx.declare(&mut plan, VP);
+    let mut pass = draw(msaa, Load::Clear(BG), Vec::new());
+    pass.store = Store::Discard;
+    pass.resolve_to = Some(vp);
+    plan.push(pass);
+    plan.push(draw(TargetRef::Surface, Load::Clear(BG), vec![vp, msaa]));
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::MultisampleMisuse, 1));
+}
+
+/// K7 sau b1: số mẫu chỉ 1 hoặc 4; target 4 mẫu chỉ `ATTACHMENT` (cộng `TRANSIENT`); `TRANSIENT` không ở target 1
+/// mẫu; định dạng của đích vẽ là định dạng đích của bộ vẽ (8 B/px khác 4 B/px). K10 của target nhiều mẫu: khai
+/// mà không pass nào resolve từ nó là không dùng.
+#[test]
+fn validate_limits_sample_counts_usage_and_format() {
+    let case = |target: TargetDesc, surface_format: TargetFormat| {
+        let mut fx = Fx::new();
+        fx.surface.format = surface_format;
+        let mut plan = FramePlan::new();
+        let t = fx.declare(&mut plan, target);
+        let r = fx.declare(&mut plan, TargetDesc::viewport(target.size, target.format));
+        let mut pass = draw(t, Load::Clear(BG), Vec::new());
+        pass.store = Store::Discard;
+        pass.resolve_to = Some(r);
+        plan.push(pass);
+        plan.push(draw(TargetRef::Surface, Load::Clear(BG), vec![r]));
+        kind_of(fx.check(&plan))
+    };
+    let wide = WIDE;
+    let transient = ATT.union(TargetUsage::TRANSIENT);
+    assert_eq!(case(desc((8, 4), 4, ATT), FMT), None);
+    assert_eq!(case(desc((8, 4), 4, transient), FMT), None);
+    assert_eq!(case(TargetDesc::msaa((8, 4), wide), wide), None);
+    // K6 nhận cả 2 và 8 mẫu (đích nhiều mẫu, resolve 1 mẫu cùng cỡ): K7 là luật từ chối.
+    for (samples, usage, surface) in [
+        (2, ATT, FMT),
+        (8, ATT, FMT),
+        (4, ATT.union(SAMPLED), FMT),
+        (4, ATT.union(COPY_SRC), FMT),
+        (4, ATT, wide),
+    ] {
+        assert_eq!(
+            case(desc((8, 4), samples, usage), surface),
+            Some(PlanErrorKind::AttachmentMismatch),
+            "{samples} mẫu, {usage:?}, {surface:?}"
+        );
+    }
+    // `TRANSIENT` trên target 1 mẫu.
+    let mut fx = Fx::new();
+    let mut plan = FramePlan::new();
+    let t = fx.declare(&mut plan, desc((8, 4), 1, transient.union(SAMPLED)));
+    plan.push(draw(t, Load::Clear(BG), Vec::new()));
+    plan.push(draw(TargetRef::Surface, Load::Clear(BG), vec![t]));
+    assert_eq!(fx.check(&plan), err(PlanErrorKind::AttachmentMismatch, 0));
+    // Attachment khai mà không vẽ: không pass nào resolve từ nó (K10).
+    let mut fx = Fx::new();
+    let mut plan = FramePlan::new();
+    fx.declare(&mut plan, TargetDesc::msaa((8, 4), FMT));
+    plan.root(PlanPath::Direct, LayerIndex(0), BG, Vec::new(), SURFACE);
+    assert_eq!(
+        fx.check(&plan),
+        Err(PlanError {
+            kind: PlanErrorKind::UnusedTransient,
+            pass: None,
+        })
+    );
 }
 
 #[test]
@@ -841,8 +1028,8 @@ impl Rng {
     }
 }
 
-/// Bộ kiểm tham chiếu, viết thẳng theo bảng K1–K11: mỗi pass, từng luật theo thứ tự K1, K11, K5, K3, K2, K4,
-/// K6, K7, K8, K9; nội dung của một target tìm bằng cách quét NGƯỢC các pass trước (O(n²)), không giữ trạng thái
+/// Bộ kiểm tham chiếu, viết thẳng theo bảng K1–K11 và K13 (WP-MSAA 3.4): mỗi pass, từng luật theo thứ tự K1,
+/// K11, K5, K3, K13 (lấy mẫu), K2, K4, K6, K7, K13 (thao tác), K8, K9; nội dung của một target tìm bằng cách quét NGƯỢC các pass trước (O(n²)), không giữ trạng thái
 /// chạy như cài đặt: pass gần nhất ghi target quyết định, trừ `Copy` vùng con (không phủ cả đích theo `pixel_box`)
 /// không quyết định gì, nên quét tiếp. K3 so ô vật lý (ô của khai báo, chủ bền, đích). Khoảng sống và đỉnh tính
 /// bằng cách duyệt từng chỉ số pass.
@@ -940,6 +1127,13 @@ fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError
         if src.iter().any(|&r| writes.contains(&phys(r))) {
             return fail(PlanErrorKind::ReadWriteSame);
         }
+        // K13 (lấy mẫu): bind group không đọc target nhiều mẫu.
+        if p.reads
+            .iter()
+            .any(|&r| desc(r).is_some_and(|d| d.samples != 1))
+        {
+            return fail(PlanErrorKind::MultisampleMisuse);
+        }
         if src.iter().any(|&r| !content_before(i, r)) {
             return fail(PlanErrorKind::ReadBeforeWrite);
         }
@@ -965,8 +1159,23 @@ fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError
                 return fail(PlanErrorKind::ResolveMismatch);
             }
         }
-        if is_draw && (!t.usage.contains(ATT) || t.format != env.surface.format || t.samples != 1) {
+        // K7: 1 mẫu không `TRANSIENT`; 4 mẫu không cờ đọc/chép nào; số mẫu khác bị từ chối.
+        let pipeline_fits = match t.samples {
+            1 => !t.usage.contains(TargetUsage::TRANSIENT),
+            4 => [SAMPLED, COPY_SRC, COPY_DST]
+                .iter()
+                .all(|&flag| !t.usage.contains(flag)),
+            _ => false,
+        };
+        if is_draw && (!t.usage.contains(ATT) || t.format != env.surface.format || !pipeline_fits) {
             return fail(PlanErrorKind::AttachmentMismatch);
+        }
+        // K13 (thao tác): vẽ vào target nhiều mẫu thì xoá, bỏ, resolve.
+        if is_draw
+            && t.samples != 1
+            && (p.load == Load::Load || p.store == Store::Store || p.resolve_to.is_none())
+        {
+            return fail(PlanErrorKind::MultisampleMisuse);
         }
         if let PassWork::Copy { src, rect } = p.work {
             let good = match desc(src) {
@@ -1002,7 +1211,7 @@ fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError
         }
     }
     let mut spans = Vec::new();
-    for id in 0..n {
+    for (id, decl) in decls.iter().enumerate() {
         let me = TargetRef::Transient(TargetId(id as u16));
         // Được ghi: có nội dung ngay sau một pass ghi hay resolve vào nó.
         let written = (0..passes.len()).any(|i| {
@@ -1010,7 +1219,16 @@ fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError
                 && content_before(i + 1, me)
         });
         let read = passes.iter().any(|p| sources(p).contains(&me));
-        if !written || !read {
+        // Target nhiều mẫu: được dùng khi có pass vẽ vào nó và resolve (mọi pass đã hợp lệ ở đây).
+        let resolved_from = passes
+            .iter()
+            .any(|p| p.target == me && p.resolve_to.is_some());
+        let used = if decl.desc.samples != 1 {
+            resolved_from
+        } else {
+            written && read
+        };
+        if !used {
             return Err(PlanError {
                 kind: PlanErrorKind::UnusedTransient,
                 pass: None,
@@ -1061,8 +1279,16 @@ fn random_rect(rng: &mut Rng) -> PixelRect {
 /// 10 % khai lại ô của một khai báo trước (`declare` phải từ chối; khai báo trùng vẫn được dựng thẳng vào kế
 /// hoạch để kiểm K3 theo ô vật lý). Kế hoạch dựng có `R` thì 30 % thêm một target chép từ `R` (cả đích hay vùng
 /// con, `random_rect`) rồi được lớp chính lấy mẫu.
+///
+/// WP-MSAA b1: 15 % kịch bản có đích 8 B/px (mọi mô tả dựng theo nó; mô tả ngẫu nhiên đôi khi lệch định dạng);
+/// kế hoạch dựng vẽ 30 % viewport qua attachment 4 mẫu (`Clear` + `Discard` + resolve, viewport cùng cỡ dùng
+/// chung một attachment, 20 % có `TRANSIENT`); `R` 4 mẫu chỉ `ATTACHMENT` ở 10 % kịch bản có `R`; mô tả ngẫu
+/// nhiên có `TRANSIENT`; phép phá thêm `Store` trên pass bất kỳ.
 fn arbitrary_case(rng: &mut Rng) -> (Fx, FramePlan) {
     let mut fx = Fx::new();
+    let fmt = if rng.chance(15) { WIDE } else { FMT };
+    let other = if fmt == FMT { WIDE } else { FMT };
+    let with_format = |d: TargetDesc, format: TargetFormat| TargetDesc { format, ..d };
     if rng.chance(70) {
         let size = if rng.chance(85) { SURFACE } else { (32, 32) };
         let usage = if rng.chance(85) {
@@ -1070,27 +1296,43 @@ fn arbitrary_case(rng: &mut Rng) -> (Fx, FramePlan) {
         } else {
             ATT.union(SAMPLED)
         };
-        fx.put_scene(desc(size, 1, usage));
+        let scene = if rng.chance(10) {
+            desc(size, 4, ATT)
+        } else {
+            desc(size, 1, usage)
+        };
+        fx.put_scene(with_format(scene, fmt));
         fx.scene_valid = rng.chance(50);
     }
     if rng.chance(25) {
         fx.surface = desc(SURFACE, 1, ATT);
     }
+    fx.surface.format = fmt;
     let constructive = rng.chance(65);
     let n = rng.below(7) as usize;
     let mut plan = FramePlan::new();
     let sizes = [(8, 4), (5, 3), SURFACE];
     for k in 0..n {
         let d = if constructive {
-            TargetDesc::viewport(rng.pick(&sizes), FMT)
+            TargetDesc::viewport(rng.pick(&sizes), fmt)
         } else {
             let mut usage = TargetUsage::NONE;
-            for (flag, p) in [(ATT, 85), (SAMPLED, 70), (COPY_SRC, 30), (COPY_DST, 30)] {
+            for (flag, p) in [
+                (ATT, 85),
+                (SAMPLED, 70),
+                (COPY_SRC, 30),
+                (COPY_DST, 30),
+                (TargetUsage::TRANSIENT, 15),
+            ] {
                 if rng.chance(p) {
                     usage = usage.union(flag);
                 }
             }
-            desc(rng.pick(&sizes), rng.pick(&[1, 1, 1, 4]), usage)
+            let format = rng.pick(&[fmt, fmt, fmt, other]);
+            with_format(
+                desc(rng.pick(&sizes), rng.pick(&[1, 1, 1, 4]), usage),
+                format,
+            )
         };
         let slot = match if constructive { 3 } else { rng.below(20) } {
             0 => {
@@ -1129,16 +1371,44 @@ fn arbitrary_case(rng: &mut Rng) -> (Fx, FramePlan) {
     }
     if constructive {
         let mut unread: Vec<TargetRef> = Vec::new();
+        // Attachment 4 mẫu theo cỡ: viewport cùng cỡ dùng lần lượt một attachment (WP-MSAA 3.3).
+        let mut attachments: Vec<((u32, u32), TargetRef)> = Vec::new();
         for id in 0..n {
             let me = TargetRef::Transient(TargetId(id as u16));
             let reads: Vec<TargetRef> = unread.iter().copied().filter(|_| rng.chance(30)).collect();
             unread.retain(|r| !reads.contains(r));
+            let size = plan.transients[id].desc.size;
+            if rng.chance(30) {
+                let shared = attachments.iter().find(|(s, _)| *s == size).map(|a| a.1);
+                let msaa = match shared {
+                    Some(msaa) => Some(msaa),
+                    None => {
+                        let mut d = TargetDesc::msaa(size, fmt);
+                        if rng.chance(20) {
+                            d.usage = d.usage.union(TargetUsage::TRANSIENT);
+                        }
+                        let slot = fx.lend(d);
+                        plan.declare(d, TargetKind::MsaaAttachment, slot)
+                            .ok()
+                            .map(TargetRef::Transient)
+                    }
+                };
+                if let Some(msaa) = msaa {
+                    attachments.push((size, msaa));
+                    let mut pass = draw(msaa, Load::Clear(BG), reads);
+                    pass.store = Store::Discard;
+                    pass.resolve_to = Some(me);
+                    plan.push(pass);
+                    unread.push(me);
+                    continue;
+                }
+            }
             plan.push(draw(me, Load::Clear(BG), reads));
             unread.push(me);
         }
         // Target chép từ `R` (cả đích hay vùng con) rồi được lớp chính lấy mẫu: vùng con là K2 ở lớp chính.
         if fx.book.persistent(TargetOwner::Scene).is_some() && rng.chance(30) {
-            let d = desc(SURFACE, 1, ATT.union(SAMPLED).union(COPY_DST));
+            let d = with_format(desc(SURFACE, 1, ATT.union(SAMPLED).union(COPY_DST)), fmt);
             let slot = fx.lend(d);
             if let Ok(id) = plan.declare(d, TargetKind::Viewport, slot) {
                 let me = TargetRef::Transient(id);
@@ -1156,7 +1426,8 @@ fn arbitrary_case(rng: &mut Rng) -> (Fx, FramePlan) {
         if rng.chance(30) {
             let i = rng.below(plan.passes.len() as u64) as usize;
             let pass = &mut plan.passes[i];
-            match rng.below(8) {
+            match rng.below(9) {
+                8 => pass.store = Store::Store,
                 0 => pass.load = Load::Load,
                 1 => pass.store = Store::Discard,
                 2 => pass.resolve_to = Some(random_ref(rng, n)),
@@ -1218,7 +1489,7 @@ fn arbitrary_case(rng: &mut Rng) -> (Fx, FramePlan) {
     (fx, plan)
 }
 
-const ALL_KINDS: [PlanErrorKind; 11] = [
+const ALL_KINDS: [PlanErrorKind; 12] = [
     PlanErrorKind::UnknownTarget,
     PlanErrorKind::ReadBeforeWrite,
     PlanErrorKind::ReadWriteSame,
@@ -1230,13 +1501,16 @@ const ALL_KINDS: [PlanErrorKind; 11] = [
     PlanErrorKind::NotSampled,
     PlanErrorKind::UnusedTransient,
     PlanErrorKind::DeadTarget,
+    PlanErrorKind::MultisampleMisuse,
 ];
 
 #[test]
 fn arbitrary_plans_match_the_reference_checker() {
     let mut valid = 0;
-    let mut kinds = [0u32; 11];
+    let mut kinds = [0u32; 12];
     let (mut shared, mut partial) = (0u32, 0u32);
+    // Kế hoạch hợp lệ có pass vẽ vào attachment 4 mẫu (WP-MSAA b1), và kế hoạch hợp lệ với đích 8 B/px.
+    let (mut msaa_valid, mut wide_valid) = (0u32, 0u32);
     for seed in 0..SEEDS {
         let mut rng = Rng::new(seed);
         let (fx, plan) = arbitrary_case(&mut rng);
@@ -1254,18 +1528,30 @@ fn arbitrary_plans_match_the_reference_checker() {
             pins: &fx.pins,
         };
         assert_eq!(got, reference(&plan, &env), "seed {seed}: {plan:?}");
+        let multisampled = plan.passes.iter().any(|p| {
+            matches!(p.target, TargetRef::Transient(TargetId(id))
+                if plan.transients.get(usize::from(id)).is_some_and(|t| t.desc.samples > 1))
+        });
         match got {
-            Ok(_) => valid += 1,
+            Ok(_) => {
+                valid += 1;
+                msaa_valid += u32::from(multisampled);
+                wide_valid += u32::from(fx.surface.format == WIDE);
+            }
             Err(e) => kinds[ALL_KINDS.iter().position(|k| *k == e.kind).unwrap_or(0)] += 1,
         }
     }
     println!(
         "MODEL plan arbitrary seeds={SEEDS} valid={valid} by_kind={kinds:?} shared_slot={shared} \
-         partial_copy={partial}"
+         partial_copy={partial} msaa_valid={msaa_valid} wide_valid={wide_valid}"
     );
     assert!(
         shared > 0 && partial > 0,
         "thiếu ca hai id một ô hay chép vùng con"
+    );
+    assert!(
+        msaa_valid > 0 && wide_valid > 0,
+        "thiếu kế hoạch hợp lệ có attachment 4 mẫu hay đích 8 B/px"
     );
     // Khoảng một nửa hợp lệ, và mọi luật đều có ca bị vi phạm.
     assert!(
