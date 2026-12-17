@@ -79,7 +79,10 @@ pub(super) fn image(result: Result<Image, Error>, what: &str) -> Image {
 
 /// Số lần hạ mẫu: (của lần thử vừa xong, cộng dồn của bộ vẽ).
 pub(super) fn degraded(r: &OffscreenRenderer, work: &FrameWork) -> (u64, u64) {
-    (work.effects_degraded, r.gpu.acct.effects_degraded)
+    (
+        work.effects_degraded,
+        r.resource_stats().diagnostics.effects_degraded,
+    )
 }
 
 /// Byte đích offscreen và buffer đọc về (mỗi hàng đệm tới bội của 256).
@@ -270,9 +273,12 @@ fn idle_msaa_yields_to(case: &IdleCase) -> bool {
         let a = image(a, &format!("{what}: Off"));
         let b = image(b, &what);
         assert_eq!(
-            x4.resource_stats().diagnostics,
+            crate::resource::Diagnostics {
+                effects_degraded: 0,
+                ..x4.resource_stats().diagnostics
+            },
             off.resource_stats().diagnostics,
-            "{what}: bộ đếm như Off"
+            "{what}: bộ đếm như Off, trừ số lần hạ mẫu"
         );
         assert_eq!(x4.gpu.drawn_samples.len() as u32, work.passes, "{what}");
         if before == LARGER {

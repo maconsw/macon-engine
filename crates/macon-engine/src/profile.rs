@@ -262,6 +262,9 @@ pub struct FrameStats {
     /// Số hiệu ứng vẽ bằng phương án lùi trong lần thử (cùng nghĩa với `Diagnostics::effects_skipped`,
     /// tính hiệu trong lần thử; lần thử vẽ lại sau khi atlas glyph đầy chỉ đếm lần vẽ sau).
     pub effects_skipped: u64,
+    /// 1 nếu lần thử xin `Msaa::X4` mà phải vẽ cả khung ở 1 mẫu (cùng nghĩa với `Diagnostics::effects_degraded`, của
+    /// riêng lần thử này; lần thử vẽ lại sau khi atlas glyph đầy vẫn chỉ đếm một). Luôn 0 ở `Msaa::Off`.
+    pub effects_degraded: u64,
     /// Số bóng giải tích (`RectPrimitive::shadow`, `inner_shadow`; ngoài + trong) đã vẽ trong lần thử. Bóng bị
     /// bỏ (alpha 0, hình bóng rỗng, bóng sắc không lệch; quad nằm ngoài clip) hay đi phương án lùi vì ngân
     /// sách (`effects_skipped`) không tính. Lần thử vẽ lại sau khi atlas glyph đầy chỉ đếm lần vẽ sau.
@@ -335,13 +338,13 @@ pub struct FrameStats {
     pub scene_target: SceneTargetState,
     /// Byte của `R` đang giữ sau lần thử (`rộng × cao × 4`; 0 khi Vắng hoặc ở mức `Off`).
     pub scene_target_bytes: u64,
-    /// Số texture render target bộ vẽ tạo trong lần thử (ADR 0015 QĐ-12): texture viewport cộng `R` (mọi ô của
-    /// pool target, tạm và bền). Khung dùng lại texture giữ từ khung trước không tạo gì (`0`). `0` ở mức `Off`.
+    /// Số texture render target bộ vẽ tạo trong lần thử (ADR 0015 QĐ-12): texture viewport, attachment nhiều mẫu (chỉ ở
+    /// `Msaa::X4`) và `R` (mọi ô của pool target, tạm và bền). Khung dùng lại texture giữ từ khung trước không tạo gì (`0`). `0` ở mức `Off`.
     pub targets_created: u64,
-    /// Đỉnh byte target tạm (texture viewport) mà kế hoạch của lần thử cần cùng lúc (ADR 0015 QĐ-12): tại mỗi
+    /// Đỉnh byte target tạm (texture viewport, và attachment nhiều mẫu ở `Msaa::X4`) mà kế hoạch của lần thử cần cùng lúc (ADR 0015 QĐ-12): tại mỗi
     /// pass, tổng byte các target tạm đang trong khoảng sống của nó (từ lần dùng đầu tới lần dùng cuối trong
     /// kế hoạch), lấy lớn nhất; lần thử vẽ lại (atlas glyph đầy) lấy lớn nhất của hai lần vẽ. `R` không tính.
-    /// `0` ở mức `Off` hoặc khi không có viewport.
+    /// `0` ở mức `Off`, và ở `Msaa::Off` khi không có viewport.
     pub transient_peak_bytes: u64,
     /// Nợ hạn mức của target bị pin (ADR 0015 QĐ-14), đo cuối khung TRƯỚC khi trả: phần byte vượt hạn mức
     /// `GpuLayer` mà không trả được trong khung vì target đang được khung dùng, tức `max(0, held − quota)` của
@@ -366,7 +369,7 @@ pub(crate) struct FrameWork {
     pub(crate) buffers_created: u64,
     pub(crate) effects_skipped: u64,
     /// 1 nếu lần vẽ cuối của lần thử xin nhiều mẫu mà vẽ 1 mẫu vì thiếu chỗ hoặc đang chờ sau lỗi cấp attachment
-    /// (WP-MSAA b4; đặt lại ở đầu mỗi lần vẽ, như `shadows`). Nội bộ, chưa ra `FrameStats`.
+    /// (WP-MSAA b4; đặt lại ở đầu mỗi lần vẽ, như `shadows`).
     pub(crate) effects_degraded: u64,
     /// Bóng đã vẽ trong lần vẽ cuối của lần thử (đặt lại ở đầu mỗi lần vẽ, `Gpu::draw_frame`).
     pub(crate) shadows: u32,
@@ -561,6 +564,7 @@ impl FrameProfiler {
             bytes_uploaded: pick(work.bytes_uploaded),
             buffers_created: pick(work.buffers_created),
             effects_skipped: pick(work.effects_skipped),
+            effects_degraded: pick(work.effects_degraded),
             shadows: if counted { work.shadows } else { 0 },
             shapes: pick(text.shapes.saturating_sub(attempt.text.shapes)),
             layout_cache_hits: pick(text.hits.saturating_sub(attempt.text.hits)),

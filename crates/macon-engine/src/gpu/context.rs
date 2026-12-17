@@ -478,8 +478,9 @@ impl Gpu {
             .diagnostics
             .effects_skipped
             .saturating_sub(self.effects_mark);
-        self.acct.effects_degraded = self
-            .acct
+        // Cộng ở đây, không lúc vẽ: lần thử vẽ lại chỉ đếm một lần, và `restore_diagnostics` không trả lại nó.
+        let diagnostics = &mut self.acct.diagnostics;
+        diagnostics.effects_degraded = diagnostics
             .effects_degraded
             .saturating_add(work.effects_degraded);
         work.bytes_uploaded = work
