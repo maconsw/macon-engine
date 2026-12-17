@@ -1,7 +1,6 @@
 //! Vẽ 4 mẫu offscreen (WP-MSAA b3, `changes/WP-MSAA.md` 3.3, 3.4, mục 5): đường D vẽ lớp chính vào MỘT attachment 4 mẫu của
 //! pool rồi resolve vào đích 1 mẫu trong cùng pass; số pass, submit; đường lùi của kế hoạch; ảnh so với `Off`; clip. Khung có
-//! viewport hoặc `R` (b5) có thêm `msaa_scene_tests`. Bật bằng bộ đặt chỉ có ở bản test (`Gpu::set_samples`): chưa có
-//! cấu hình công khai.
+//! viewport hoặc `R` (b5) có thêm `msaa_scene_tests`. Bật bằng cấu hình công khai (`OffscreenConfig::with_msaa`, b6).
 //!
 //! Test đơn vị của crate trên adapter phần mềm, như `submit_tests`. Mỗi test bật `test_watchdog` ở dòng đầu. Test clip
 //! dò scissor 4 mẫu của chính device của bộ vẽ bằng phép dò dùng chung (`gpu::msaa_probe_tests::scissor_probe`) và bỏ
@@ -27,14 +26,10 @@ const BACKGROUND: Color = Color::rgb(0.12, 0.14, 0.18);
 fn renderer(samples: u32, retained: bool) -> Option<OffscreenRenderer> {
     let config = OffscreenConfig::new()
         .with_prefer_software(true)
-        .with_retained_target(retained);
+        .with_retained_target(retained)
+        .with_msaa(if samples == 1 { Msaa::Off } else { Msaa::X4 });
     match OffscreenRenderer::new(config) {
-        Ok(mut renderer) => {
-            if samples != 1 {
-                renderer.gpu.set_samples(samples);
-            }
-            Some(renderer)
-        }
+        Ok(renderer) => Some(renderer),
         Err(e @ Error::NoAdapter(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
             eprintln!("SKIPPED: {e}");
             None
@@ -220,6 +215,67 @@ pub(super) fn close(off: &Image, x4: &Image, what: &str) -> (usize, u8) {
         }
     }
     (differing, max)
+}
+
+/// Adapter không có 4 mẫu ở định dạng đích (móc test; adapter thật nào cũng có): cấu hình `X4` là `Error::Unsupported` nêu
+/// tên adapter và định dạng, ở offscreen và ở headless (khung đầu); `Off` không hỏi khả năng nên vẫn vẽ.
+#[test]
+fn x4_without_adapter_support_is_unsupported_and_off_still_draws() {
+    use crate::headless::{HeadlessConfig, TimeMode, run};
+    use crate::platform::{Context, PlatformEvent};
+
+    struct OneFrame;
+    impl crate::platform::App for OneFrame {
+        fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+            match event {
+                PlatformEvent::Resized { .. } => ctx.request_redraw(),
+                PlatformEvent::RedrawRequested => {
+                    ctx.clear(Color::WHITE);
+                    ctx.exit();
+                }
+                _ => {}
+            }
+        }
+    }
+    /// Gỡ móc kể cả khi test đỏ.
+    struct Unhook;
+    impl Drop for Unhook {
+        fn drop(&mut self) {
+            OffscreenRenderer::pretend_no_msaa(false);
+        }
+    }
+
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(supported) = renderer(MSAA_SAMPLES, false) else {
+        return;
+    };
+    let adapter = supported.adapter_name().to_owned();
+    OffscreenRenderer::pretend_no_msaa(true);
+    let _unhook = Unhook;
+    let offscreen = |msaa| {
+        let config = OffscreenConfig::new()
+            .with_prefer_software(true)
+            .with_msaa(msaa);
+        OffscreenRenderer::new(config).map(|_| ())
+    };
+    let headless = |msaa| {
+        let config = HeadlessConfig::new(AREA)
+            .with_time(TimeMode::Virtual)
+            .with_prefer_software(true)
+            .with_max_events(100)
+            .with_msaa(msaa);
+        let mut frames = 0;
+        run(config, OneFrame, |_| frames += 1).map(|()| frames)
+    };
+    assert_eq!(offscreen(Msaa::Off), Ok(()));
+    assert_eq!(headless(Msaa::Off), Ok(1));
+    for error in [offscreen(Msaa::X4), headless(Msaa::X4).map(|_| ())] {
+        assert!(
+            matches!(&error, Err(Error::Unsupported(detail))
+                if detail.contains(&adapter) && detail.contains("Rgba8UnormSrgb")),
+            "{error:?}"
+        );
+    }
 }
 
 /// Cổng b3: khung đi D ở 4 mẫu tạo đúng MỘT texture, là attachment 4 mẫu cỡ đích của pool, dùng lại nó ở khung sau, và

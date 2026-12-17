@@ -102,6 +102,7 @@ pub(crate) use surface::Renderer;
 pub(crate) use target::checked_target_size;
 #[cfg(test)]
 pub(crate) use targets::book::{MSAA_SAMPLES, TargetDesc, TargetUsage};
+pub(crate) use targets::require_msaa;
 
 /// Phần mã không test của tệp nguồn `source`: cắt ở module test cuối tệp (`#[cfg(test)]` ngay trước `mod tests
 /// {`). So theo dòng (đọc được cả tệp CRLF). Dùng cho test quét nguồn (S-1, QĐ-15).

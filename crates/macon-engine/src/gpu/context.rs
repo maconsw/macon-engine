@@ -92,7 +92,7 @@ pub(crate) struct Gpu {
     atlas_mark: u64,
     effects_mark: u64,
     /// Số mẫu mà khung xin cho mọi pass vẽ: 1 (`Off`) hoặc `MSAA_SAMPLES`. Khung vẽ nhiều mẫu khi đủ chỗ cho mọi
-    /// attachment của nó (`Gpu::msaa_attachments`). Mã sản phẩm luôn để 1; b6 nối cấu hình công khai vào đây.
+    /// attachment của nó (`Gpu::msaa_attachments`). Đặt bằng `Gpu::set_samples` theo `Msaa` của cấu hình.
     pub(super) samples: u32,
     /// Chờ sau khi cấp attachment nhiều mẫu lỗi (WP-MSAA b4).
     pub(super) attachment_retry: AttachmentRetry,
@@ -766,9 +766,9 @@ impl Gpu {
         )
     }
 
-    /// Đặt số mẫu mà lớp chính xin cho các lần vẽ sau (chỉ test, WP-MSAA b3: chưa có cấu hình công khai) và tạo
-    /// biến thể đó của bốn pipeline tạo sớm (3.8); gradient và bóng tạo lười ở pass đầu cần chúng.
-    #[cfg(test)]
+    /// Đặt số mẫu (`Msaa::samples`) mà các lần vẽ sau xin và tạo biến thể đó của bốn pipeline tạo sớm (WP-MSAA 3.8);
+    /// gradient và bóng tạo lười ở pass đầu cần chúng. Biến thể đã có thì không tạo lại. Gọi khi tạo bộ vẽ, sau khi
+    /// `require_msaa` đã chấp nhận định dạng đích.
     pub(crate) fn set_samples(&mut self, samples: u32) {
         let format = self.targets.format();
         let device = &self.core.device;

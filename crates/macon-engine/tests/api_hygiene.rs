@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use macon_engine::ResourceBudget;
 use macon_engine::geometry::Size;
+use macon_engine::graphics::msaa::Msaa;
 use macon_engine::headless::{DEFAULT_MAX_EVENTS, HeadlessConfig, TimeMode};
 use macon_engine::input::PhysicalKey;
 use macon_engine::offscreen::OffscreenConfig;
@@ -46,6 +47,44 @@ fn offscreen_config_with_profile_level() {
     );
 }
 
+/// WP-MSAA 3.1: không chọn gì thì không có MSAA, ở mọi cấu hình bộ vẽ.
+#[test]
+fn msaa_defaults_to_off() {
+    assert_eq!(Msaa::default(), Msaa::Off);
+    assert_eq!(OffscreenConfig::new().msaa, Msaa::Off);
+    assert_eq!(OffscreenConfig::default().msaa, Msaa::Off);
+    assert_eq!(HeadlessConfig::new(SIZE).msaa, Msaa::Off);
+}
+
+#[test]
+fn offscreen_config_with_msaa() {
+    let config = OffscreenConfig::new()
+        .with_prefer_software(true)
+        .with_msaa(Msaa::X4);
+    assert_eq!(config.msaa, Msaa::X4);
+    assert!(config.prefer_software, "setter khác giữ nguyên");
+    assert_eq!(
+        config.with_msaa(Msaa::Off),
+        OffscreenConfig::new().with_prefer_software(true)
+    );
+}
+
+/// `Msaa` là `#[non_exhaustive]`: từ NGOÀI crate, `_` luôn tới được dù đã liệt kê đủ biến thể. Bỏ thuộc tính đó thì tệp
+/// này không biên dịch được (như `classify` của `PhysicalKey`).
+#[deny(unreachable_patterns)]
+fn msaa_name(msaa: Msaa) -> &'static str {
+    match msaa {
+        Msaa::Off => "off",
+        Msaa::X4 => "x4",
+        _ => "future",
+    }
+}
+
+#[test]
+fn msaa_has_two_named_levels() {
+    assert_eq!([msaa_name(Msaa::Off), msaa_name(Msaa::X4)], ["off", "x4"]);
+}
+
 #[test]
 fn headless_config_new_keeps_defaults() {
     let config = HeadlessConfig::new(SIZE);
@@ -64,13 +103,15 @@ fn headless_config_with_setters_assign_each_field() {
         .with_time(TimeMode::Virtual)
         .with_duration(Some(Duration::from_millis(1500)))
         .with_prefer_software(true)
-        .with_max_events(42);
+        .with_max_events(42)
+        .with_msaa(Msaa::X4);
     assert_eq!(config.size, SIZE);
     assert_eq!(config.scale_factor, 2.5);
     assert_eq!(config.time, TimeMode::Virtual);
     assert_eq!(config.duration, Some(Duration::from_millis(1500)));
     assert!(config.prefer_software);
     assert_eq!(config.max_events, 42);
+    assert_eq!(config.msaa, Msaa::X4);
 }
 
 /// So từng trường (không dựng literal) để test vẫn biên dịch khi struct thành `#[non_exhaustive]`.
@@ -90,6 +131,9 @@ fn assert_same_except(c: &HeadlessConfig, base: &HeadlessConfig, changed: &str) 
     }
     if changed != "max_events" {
         assert_eq!(c.max_events, base.max_events);
+    }
+    if changed != "msaa" {
+        assert_eq!(c.msaa, base.msaa);
     }
 }
 
@@ -116,6 +160,10 @@ fn headless_config_each_setter_changes_only_its_field() {
     let c = base.with_max_events(7);
     assert_eq!(c.max_events, 7);
     assert_same_except(&c, &base, "max_events");
+
+    let c = base.with_msaa(Msaa::X4);
+    assert_eq!(c.msaa, Msaa::X4);
+    assert_same_except(&c, &base, "msaa");
 }
 
 #[test]
@@ -157,7 +205,9 @@ fn resource_budget_default_is_one_gib_each() {
 
 /// Bảo vệ hợp đồng `const fn`: các hàm dưới đây phải dùng được trong ngữ cảnh hằng số (nếu ai bỏ
 /// `const` thì tệp này không còn biên dịch được).
-const CONST_OFFSCREEN: OffscreenConfig = OffscreenConfig::new().with_prefer_software(true);
+const CONST_OFFSCREEN: OffscreenConfig = OffscreenConfig::new()
+    .with_prefer_software(true)
+    .with_msaa(Msaa::X4);
 const CONST_BUDGET: ResourceBudget = ResourceBudget::new(1, 2)
     .with_max_gpu_bytes(3)
     .with_max_cpu_bytes(4);
@@ -167,6 +217,7 @@ fn const_builders_work_in_const_context() {
     // Kiểm ngay lúc biên dịch: giá trị hằng phải đúng.
     const {
         assert!(CONST_OFFSCREEN.prefer_software);
+        assert!(matches!(CONST_OFFSCREEN.msaa, Msaa::X4));
         assert!(CONST_BUDGET.max_gpu_bytes == 3);
         assert!(CONST_BUDGET.max_cpu_bytes == 4);
     }

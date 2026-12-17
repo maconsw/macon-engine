@@ -3,6 +3,9 @@
 //! lần bỏ qua thành test FAIL, tránh báo xanh giả khi không có adapter hoặc font.
 
 mod common;
+/// Cấu hình `Msaa` công khai và bộ đếm `effects_degraded` (WP-MSAA b6).
+#[path = "offscreen/msaa.rs"]
+mod msaa;
 /// Gradient của hình chữ nhật (WP-GRAD): module con để dùng chung mục `offscreen` trong danh sách test GPU.
 #[path = "offscreen/paint.rs"]
 mod paint;

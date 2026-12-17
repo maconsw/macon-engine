@@ -9,6 +9,7 @@
 use std::cmp::Reverse;
 use std::time::Duration;
 
+use crate::graphics::msaa::Msaa;
 use crate::memory::CacheLink;
 use crate::time::Instant;
 
@@ -60,7 +61,7 @@ impl TargetFormat {
 }
 
 /// Số mẫu của attachment nhiều mẫu (WP-MSAA 3.1: chỉ 1 và 4, WebGPU Core bảo đảm 4 và resolve).
-pub(crate) const MSAA_SAMPLES: u32 = 4;
+pub(crate) const MSAA_SAMPLES: u32 = Msaa::X4.samples();
 
 /// Tập cờ usage của target (độc lập `wgpu`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

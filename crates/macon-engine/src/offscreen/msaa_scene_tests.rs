@@ -1,6 +1,6 @@
 //! Vẽ 4 mẫu offscreen khi khung có viewport hoặc có `R` (WP-MSAA b5, `changes/WP-MSAA.md` 3.5–3.7, 6.5): attachment theo
 //! cỡ dùng chung, đường F resolve vào `R`, `R` và ngân sách, hạn mức lớp (bảng 3.7), đổi số mẫu giữa hai khung, và chuỗi
-//! khung ngẫu nhiên. Bật 4 mẫu bằng bộ đặt chỉ có ở bản test, như `msaa_tests`.
+//! khung ngẫu nhiên. Bật 4 mẫu như `msaa_budget_tests`.
 //!
 //! Trần của mỗi ca tính bằng số học của chính test, như `msaa_budget_tests`.
 

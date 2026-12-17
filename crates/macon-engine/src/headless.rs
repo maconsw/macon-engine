@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use crate::error::Error;
 use crate::geometry::{Color, Size};
+use crate::graphics::msaa::Msaa;
 use crate::memory::MemoryLedger;
 use crate::offscreen::{Image, OffscreenConfig, OffscreenRenderer};
 use crate::profile::{FrameAttemptOutcome, FrameProfiler, FrameWork, TextCounters};
@@ -72,6 +73,8 @@ pub struct HeadlessConfig {
     /// Vượt thì `Error::Budget` thay vì chạy mãi: chặn app tự xin khung hoặc tự hẹn `0 ms` liên
     /// tục, khi đồng hồ ảo không tiến nên `duration` không bao giờ tới.
     pub max_events: u64,
+    /// Số mẫu mỗi pixel khi vẽ. Mặc định `Msaa::Off`. Xem [`HeadlessConfig::with_msaa`].
+    pub msaa: Msaa,
 }
 
 /// `max_events` mặc định: đủ cho vài giờ ảo ở 60 Hz, vẫn dừng nhanh khi app lặp vô hạn.
@@ -92,6 +95,7 @@ impl HeadlessConfig {
     /// ```
     /// use std::time::Duration;
     /// use macon_engine::geometry::Size;
+    /// use macon_engine::graphics::msaa::Msaa;
     /// use macon_engine::headless::{HeadlessConfig, TimeMode};
     ///
     /// let config = HeadlessConfig::new(Size::new(320.0, 200.0))
@@ -99,13 +103,15 @@ impl HeadlessConfig {
     ///     .with_time(TimeMode::Virtual)
     ///     .with_duration(Some(Duration::from_secs(3)))
     ///     .with_prefer_software(true)
-    ///     .with_max_events(500);
+    ///     .with_max_events(500)
+    ///     .with_msaa(Msaa::X4);
     /// assert_eq!(config.size, Size::new(320.0, 200.0));
     /// assert_eq!(config.scale_factor, 2.0);
     /// assert_eq!(config.time, TimeMode::Virtual);
     /// assert_eq!(config.duration, Some(Duration::from_secs(3)));
     /// assert!(config.prefer_software);
     /// assert_eq!(config.max_events, 500);
+    /// assert_eq!(config.msaa, Msaa::X4);
     /// ```
     pub fn new(size: Size) -> Self {
         Self {
@@ -115,6 +121,7 @@ impl HeadlessConfig {
             duration: None,
             prefer_software: false,
             max_events: DEFAULT_MAX_EVENTS,
+            msaa: Msaa::Off,
         }
     }
 
@@ -150,6 +157,14 @@ impl HeadlessConfig {
     #[must_use]
     pub const fn with_max_events(mut self, max_events: u64) -> Self {
         self.max_events = max_events;
+        self
+    }
+
+    /// Đặt số mẫu mỗi pixel (MSAA) cho mọi khung, như `OffscreenConfig::with_msaa`. Adapter không hỗ trợ
+    /// [`Msaa::X4`] thì lượt chạy trả [`Error::Unsupported`] ở khung đầu được vẽ (bộ vẽ tạo lười ở đó).
+    #[must_use]
+    pub const fn with_msaa(mut self, msaa: Msaa) -> Self {
+        self.msaa = msaa;
         self
     }
 }
@@ -1284,7 +1299,8 @@ impl<A: App, F: FnMut(&Image), P: Pacer, C: ClipboardBackend> Driver<'_, A, F, P
             none => {
                 let config = OffscreenConfig::new()
                     .with_prefer_software(self.config.prefer_software)
-                    .with_profile_level(self.profiler.level());
+                    .with_profile_level(self.profiler.level())
+                    .with_msaa(self.config.msaa);
                 let mut created = match OffscreenRenderer::new(config) {
                     Ok(created) => created,
                     Err(e) => return (Err(e), FrameWork::default()),

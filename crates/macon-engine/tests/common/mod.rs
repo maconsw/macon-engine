@@ -39,10 +39,16 @@ pub fn skip_capability(reason: &str) {
 }
 
 pub fn renderer(prefer_software: bool) -> Option<OffscreenRenderer> {
-    match OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(prefer_software)) {
+    renderer_with(OffscreenConfig::new().with_prefer_software(prefer_software))
+}
+
+/// Bộ vẽ theo `config`, hoặc `None` khi máy không có adapter (đã `skip_required`).
+pub fn renderer_with(config: OffscreenConfig) -> Option<OffscreenRenderer> {
+    match OffscreenRenderer::new(config) {
         Ok(renderer) => {
             eprintln!(
-                "adapter (prefer_software={prefer_software}): {}",
+                "adapter (prefer_software={}): {}",
+                config.prefer_software,
                 renderer.adapter_name()
             );
             Some(renderer)

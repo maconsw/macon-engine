@@ -1,7 +1,7 @@
 //! Ngân sách của vẽ 4 mẫu offscreen (WP-MSAA b4, `changes/WP-MSAA.md` 3.5, mục 4): khung xin chỗ cho attachment qua bốn
 //! nhánh N1–N4, hạ cả khung xuống 1 mẫu khi thiếu chỗ (đếm một lần mỗi lần thử), attachment rảnh không bao giờ làm
-//! bỏ primitive, và tổng byte giữ không vượt trần ở thời điểm nào. Bật 4 mẫu bằng bộ đặt chỉ có ở bản test, như
-//! `msaa_tests`.
+//! bỏ primitive, và tổng byte giữ không vượt trần ở thời điểm nào. Bật 4 mẫu bằng `OffscreenConfig::with_msaa`; ca đổi số
+//! mẫu giữa hai khung gọi thẳng `Gpu::set_samples`.
 //!
 //! Trần của mỗi ca tính ở đây bằng số học của chính test (đích + buffer đọc về + phần giữ cố định + instance +
 //! attachment), không gọi phép nhận chỗ của engine.
@@ -33,14 +33,10 @@ pub(super) static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 pub(super) fn renderer(samples: u32, retained: bool) -> Option<OffscreenRenderer> {
     let config = OffscreenConfig::new()
         .with_prefer_software(true)
-        .with_retained_target(retained);
+        .with_retained_target(retained)
+        .with_msaa(if samples == 1 { Msaa::Off } else { Msaa::X4 });
     match OffscreenRenderer::new(config) {
-        Ok(mut renderer) => {
-            if samples != 1 {
-                renderer.gpu.set_samples(samples);
-            }
-            Some(renderer)
-        }
+        Ok(renderer) => Some(renderer),
         Err(e @ Error::NoAdapter(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
             eprintln!("SKIPPED: {e}");
             None
