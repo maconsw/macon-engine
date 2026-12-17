@@ -19,7 +19,8 @@ staging target; GPU tests on the software adapter, one CPU test) and two tests o
 is reached there. b7 fix1 adds one CPU test of that file that reads `platform/mod.rs` (MS-144). b8 adds the GPU random
 suite `offscreen::msaa_random_tests` (2,000 cases `Off` vs `X4`), the CPU edge reference of `graphics::golden_cpu` (its
 three CPU tests) and two tests of `gpu::msaa_probe_tests` (the constants of `scissor_probe.rs` against that reference,
-CPU; random edges at 4 samples against it, GPU); two b8 mutants patch the random suite itself (its leak zone).
+CPU; random edges at 4 samples against it, GPU); two b8 mutants patch the random suite itself (its leak zone). b8 fix1
+adds three CPU oracles (a half plane along a side of the square; the leak zone; the leak exception of the suite).
 
 POSIX only (home1 is Linux): a timeout kills the whole process group (`start_new_session` + `os.killpg`); the kit
 checks the platform first and stops with INFRA_ERROR elsewhere. Run from the root of a COPY of the worktree (e.g.
@@ -60,7 +61,7 @@ admission; its GPU oracle of 6.4, `wide_format_attachment_respects_the_hard_budg
 of 6.4 that b2 can check. b4 can check MS-9, MS-10, MS-11, MS-12, MS-13, MS-15, MS-22,
 MS-23 and MS-25; b5 can check MS-14, MS-16, MS-17, MS-24 and MS-26; b6 can check MS-19. The other ids are extra
 mutants, one per behaviour that 6.4 does not list, numbered after every id used so far by 6.4 and the kit (b1:
-MS-27..MS-36; b2: MS-37 and up; b4: MS-58 and up; b4 fix1: MS-81 and up; b5: MS-90 and up; b5 fix1: MS-107 and up; b6: MS-106, kept for it by 6.4, and MS-112 and up; b6 fix1: MS-130 and up; b7: MS-134 and up; b7 fix1: MS-144; b8: MS-145 and up); an id names ONE mutant (checked against the 6.4 table by
+MS-27..MS-36; b2: MS-37 and up; b4: MS-58 and up; b4 fix1: MS-81 and up; b5: MS-90 and up; b5 fix1: MS-107 and up; b6: MS-106, kept for it by 6.4, and MS-112 and up; b6 fix1: MS-130 and up; b7: MS-134 and up; b7 fix1: MS-144; b8: MS-145 and up; b8 fix1: MS-155 and up); an id names ONE mutant (checked against the 6.4 table by
 `test_classify.py`). MS-20 belongs to b7. Ids of mutants that no longer make sense
 are in `RETIRED` and never come back.
 Until msaab1-fix1 the kit named three extra mutants MS-24, MS-25, MS-26, ids that 6.4 now uses for other mutants;
@@ -231,6 +232,10 @@ GC_MASKS = ("lib", GC + "sample_masks_follow_the_standard_positions")
 GC_EXACT = ("lib", GC + "half_planes_and_edge_images_are_exact")
 MP_CONSTANTS = ("lib", MP + "probe_constants_match_the_cpu_reference")
 MP_EDGES = ("lib", MP + "edges_match_the_cpu_reference_at_four_samples")
+# b8 fix1 (Codex b8 round 1): CPU tests of the half plane along a side, of the leak zone and of the leak exception.
+GC_SIDE = ("lib", GC + "half_planes_along_a_side_cover_the_whole_square")
+RS_ZONE = ("lib", RS + "leak_zone_is_the_row_above_and_the_column_left_of_each_scissor")
+RS_PIXEL = ("lib", RS + "only_a_partial_cover_inside_the_zone_is_excused")
 
 ALL_ORACLES = [P_ACCEPT, P_K13, P_LIMITS, P_ARB, P_RESOLVE, T_BYTES, T_SIZE, T_KEY, T_FLAGS, T_TRIM, T_RANDOM,
                G_WIDE, PT_ONCE, PT_OFF, PT_BUILDS, P_ROOT, T_SAVES, OM_DRAWS, OM_CLEAR, OM_COUNTS, OM_CHILD,
@@ -241,7 +246,8 @@ ALL_ORACLES = [P_ACCEPT, P_K13, P_LIMITS, P_ARB, P_RESOLVE, T_BYTES, T_SIZE, T_K
                SC_BUDGET, SC_APP, SC_RANDOM, SC_IDS, SC_STAY, T_UNSUPPORTED, OM_UNSUPPORTED, M_COUNTS, M_LEVEL, M_ALLOC,
                M_HEADLESS, H_DEFAULT, H_OFFSCREEN, H_HEADLESS, I_AB, I_SHAPES, I_GRADIENT, I_EMOJI, I_RTL, I_CLIP,
                C_JUDGE, C_PROBE, W_FORMAT, W_FAILED, W_POST, W_STAGING, W_BYTES, H_WINDOW,
-               W_PLATFORM, RS_RANDOM, GC_LEVELS, GC_MASKS, GC_EXACT, MP_CONSTANTS, MP_EDGES]
+               W_PLATFORM, RS_RANDOM, GC_LEVELS, GC_MASKS, GC_EXACT, MP_CONSTANTS, MP_EDGES, GC_SIDE, RS_ZONE,
+               RS_PIXEL]
 
 # Old kit id → current id (msaab1-fix1): the runs `msaab1-kit-1217`, `msaab1-kit2-1217`, `msaab1-kit3-1217` logged
 # the old ids, which 6.4 of the plan now gives to other mutants. Only for logs without `KIT_IDS` (b4).
@@ -994,18 +1000,34 @@ MUTANTS = [
         "pub(crate) const SAMPLE_UNIT: i64 = 16;\n",
         "pub(crate) const SAMPLE_UNIT: i64 = 8;\n")],
      [MP_EDGES]),
+    # b8 fix1: RS_ZONE kills these two on every adapter; RS_RANDOM only on an adapter with the known leak.
     ("MS-152", "Bộ ngẫu nhiên không trừ pixel nào trên adapter lọt scissor", [(RANDOM_SUITE,
         "            mark(x, y0 - 1);\n",
         "            let _ = (x, y0);\n"),
         (RANDOM_SUITE, "            mark(x0 - 1, y);\n", "            let _ = (x0, y);\n")],
-     [RS_RANDOM]),
+     [RS_ZONE, RS_RANDOM]),
     ("MS-153", "Vùng trừ của bộ ngẫu nhiên dời xuống một hàng (hàng trên cùng của scissor thay vì hàng kề trên)",
      [(RANDOM_SUITE, "            mark(x, y0 - 1);\n", "            mark(x, y0);\n")],
-     [RS_RANDOM]),
+     [RS_ZONE, RS_RANDOM]),
     ("MS-154", "Tham chiếu CPU coi mẫu nằm đúng trên cạnh là được phủ (không bỏ ca hoà)", [(GOLDEN_CPU,
         "            (false, true) => None,\n",
         "            (false, true) => Some(true),\n")],
      [GC_MASKS]),
+    # b8 fix1 (Codex b8 round 1). The GPU edge test draws the polygon the CPU returns, so only a CPU test with a mask
+    # computed by hand sees MS-155; the random suite never sees MS-156, MS-157 (a wider zone or a looser exception only
+    # excuses more), so CPU tests of the zone and of the exception are their oracles.
+    ("MS-155", "Nửa mặt phẳng của tham chiếu CPU bỏ góc nằm trên đường cắt (hai đầu mút cùng một cạnh)", [(GOLDEN_CPU,
+        "        points.extend(corners.into_iter().filter(|&c| edge(p, q, c) >= 0));\n",
+        "        points.extend(corners.into_iter().filter(|&c| edge(p, q, c) > 0));\n")],
+     [GC_SIDE]),
+    ("MS-156", "Vùng trừ của bộ ngẫu nhiên rộng hơn: thêm cả hàng trên cùng của scissor", [(RANDOM_SUITE,
+        "            mark(x, y0 - 1);\n",
+        "            mark(x, y0 - 1);\n            mark(x, y0);\n")],
+     [RS_ZONE]),
+    ("MS-157", "Bộ ngẫu nhiên tha mọi lệch trong vùng trừ (không đòi độ phủ một phần)", [(RANDOM_SUITE,
+        "    } else if in_zone && leak_like(off, x4) {\n",
+        "    } else if in_zone {\n")],
+     [RS_PIXEL]),
 ]
 
 VERDICTS = ["PASS", "KILLED", "SURVIVED", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR"]
