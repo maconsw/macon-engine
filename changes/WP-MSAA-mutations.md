@@ -1,9 +1,9 @@
-# WP-MSAA: bảng đột biến (6.4, bước b1)
+# WP-MSAA: bảng đột biến (6.4, bước b1 và b2)
 
 Bảng đầy đủ cho `WP-MSAA.md` mục 6.4 và 10 (b1): mỗi đột biến, tệp, chuỗi thay thế CHÍNH XÁC (cũ → mới, thay đúng
 một lần khớp), lệnh chạy riêng từng oracle dự kiến (`--exact`) và kết quả thật của lượt. Bộ vá là
 [`WP-MSAA-mutations/run.py`](WP-MSAA-mutations/run.py), chép từ kit RT1 (cùng luật phân loại: `KILLED` chỉ khi test
-oracle panic ở một dòng `assert*!` của tệp test oracle). 19 đột biến:
+oracle panic ở một dòng `assert*!` của tệp test oracle). 19 đột biến ở b1, thêm 6 ở b2 (mục "b2" cuối tệp):
 
 - Mã của 6.4 kiểm được ở b1: MS-1 đến MS-8, MS-21 (MS-21 ở b1: byte đích của sổ; oracle GPU của 6.4,
   `wide_format_attachment_respects_the_hard_budget`, có từ b4). MS-9 đến MS-26 trừ MS-21 thuộc b2–b7.
@@ -690,3 +690,194 @@ Tệp `crates/macon-engine/src/gpu/plan.rs`, thay đúng một lần khớp (dò
   ```
 
 Dòng kết luận của lượt: `KIT_STATUS=0`.
+
+## b2: pipeline theo số mẫu
+
+Sáu đột biến của b2 (`PerSamples`, tham số `samples` của `create_*_pipeline`, biến thể lười tạo ở `encode_pass`):
+
+- **MS-18** là mã của 6.4 ("`Off` vẫn tạo pipeline 4x", oracle `off_creates_only_single_sample_pipelines`): dùng đúng
+  mã đã định cho phép đó, không phải mã tái dùng. Self-test nay đòi mã của 6.4 có trong kit đúng là MS-1..MS-8, MS-18,
+  MS-21.
+- **MS-37 đến MS-41**: mỗi cái một hành vi của b2 mà 6.4 không liệt kê; mã tiếp liền sau số lớn nhất đã dùng (MS-36
+  của kit b1 fix1; lớn nhất của 6.4 là MS-26). Self-test `test_b2_extra_ids_follow_every_id_of_b1` đòi dãy liền.
+
+Oracle mới, cùng binary `lib`, tệp test riêng `gpu/pipeline_tests.rs` (thêm vào `TEST_FILES`, `ORACLE_SOURCES`):
+`per_samples_creates_each_variant_once` (CPU), `off_creates_only_single_sample_pipelines` và
+`each_pipeline_builds_for_one_and_four_samples` (GPU, adapter phần mềm). Kit thêm tuỳ chọn `--only <mã,...>`: chỉ chạy
+các đột biến đó và lượt nền của đúng các oracle chúng dự đoán (`select`; mã lạ ⇒ `INFRA_ERROR`, không chạy gì).
+
+Lượt `msaab2-kit-1217` ở `4f64ff4` (home1, Python 3.10.12):
+
+```sh
+python3 -m unittest discover -s changes/WP-MSAA-mutations -p test_*.py
+python3 changes/WP-MSAA-mutations/run.py --only MS-18,MS-37,MS-38,MS-39,MS-40,MS-41 > mut.log
+```
+
+Self-test 24/24 qua. Nền 3/3 `PASS`; **7/7 lần chạy oracle `KILLED`**; `KIT_STATUS=0`, `REMOTE_EXIT=0`.
+
+| đột biến | mô tả | oracle | kết quả |
+|---|---|---|---|
+| MS-18 | `Off` vẫn tạo pipeline 4x (bộ vẽ tạo thêm biến thể 4 mẫu của pipeline hình) | `off_creates_only_single_sample_pipelines` | `KILLED` (`:200`, nhiều mẫu 1 ≠ 0) |
+| MS-37 | `PerSamples::ensure` tạo lại biến thể ở mỗi lần hỏi | `per_samples_creates_each_variant_once` | `KILLED` (`:45`, 3 ≠ 1) |
+| MS-37 | như trên | `off_creates_only_single_sample_pipelines` | `KILLED` (`:201`, 10 ≠ 6) |
+| MS-38 | `ensure` 4 mẫu dùng ô của 1 mẫu | `per_samples_creates_each_variant_once` | `KILLED` (`:48`, `Some(10)` ≠ `Some(40)`) |
+| MS-39 | trạng thái multisample bỏ qua số mẫu | `each_pipeline_builds_for_one_and_four_samples` | `KILLED` (`:299`, wgpu: "Incompatible sample count", pipeline `rect`) |
+| MS-40 | pipeline quad có texture bỏ qua số mẫu | `each_pipeline_builds_for_one_and_four_samples` | `KILLED` (`:299`, như trên, pipeline `text`) |
+| MS-41 | pass có bóng không tạo biến thể pipeline bóng | `off_creates_only_single_sample_pipelines` | `KILLED` (`:201`, 5 ≠ 6) |
+
+Lỗi validation của MS-39, MS-40 do chính test bắt bằng error scope rồi đòi bằng `assert_eq!`, nên là `KILLED` (panic ở
+dòng khẳng định của tệp test), không phải `INFRA_ERROR`.
+
+**Khoảng trống (không tính vào con số).** Số mẫu mà `encode_plan` đọc từ mô tả đích của kế hoạch (`TargetDesc::samples`
+của target tạm, của `R`, hằng `SURFACE_SAMPLES`) chưa có đột biến: ở b2 mọi đích đều 1 mẫu, nên thay bằng hằng 1 không
+đổi gì quan sát được. b3 (đích 4 mẫu đầu tiên) có test bắt được.
+
+### MS-18: `Off` vẫn tạo pipeline 4x (bộ vẽ tạo thêm biến thể 4 mẫu của pipeline hình)
+
+Tệp `crates/macon-engine/src/gpu/context.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-        rect_pipelines.ensure(1, |samples| create_rect_pipeline(&device, format, samples));
++        rect_pipelines.ensure(1, |samples| create_rect_pipeline(&device, format, samples));
++        rect_pipelines.ensure(super::targets::book::MSAA_SAMPLES, |samples| {
++            create_rect_pipeline(&device, format, samples)
++        });
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::pipeline_tests::off_creates_only_single_sample_pipelines --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::pipeline_tests::off_creates_only_single_sample_pipelines' (2862450) panicked at crates/macon-engine/src/gpu/pipeline_tests.rs:200:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 993 filtered out; finished in 0.30s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'gpu::pipeline_tests::off_creates_only_single_sample_pipelines' (2862450) panicked at crates/macon-engine/src/gpu/pipeline_tests.rs:200:5:
+  assertion `left == right` failed: Off: không tạo pipeline nhiều mẫu
+    left: 1
+   right: 0
+  ```
+
+### MS-37: `PerSamples::ensure` tạo lại biến thể ở mỗi lần hỏi (không nhớ)
+
+Tệp `crates/macon-engine/src/gpu/pipeline.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-        Some(slot.get_or_insert_with(|| create(samples)))
++        *slot = Some(create(samples));
++        slot.as_ref()
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::pipeline_tests::per_samples_creates_each_variant_once --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::pipeline_tests::per_samples_creates_each_variant_once' (2862692) panicked at crates/macon-engine/src/gpu/pipeline_tests.rs:45:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 993 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'gpu::pipeline_tests::per_samples_creates_each_variant_once' (2862692) panicked at crates/macon-engine/src/gpu/pipeline_tests.rs:45:5:
+  assertion `left == right` failed: 1 mẫu: tạo đúng một lần
+    left: 3
+   right: 1
+  ```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::pipeline_tests::off_creates_only_single_sample_pipelines --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::pipeline_tests::off_creates_only_single_sample_pipelines' (2862705) panicked at crates/macon-engine/src/gpu/pipeline_tests.rs:201:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 993 filtered out; finished in 0.34s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'gpu::pipeline_tests::off_creates_only_single_sample_pipelines' (2862705) panicked at crates/macon-engine/src/gpu/pipeline_tests.rs:201:5:
+  assertion `left == right` failed: Off: mỗi loại pipeline đúng một lần
+    left: 10
+   right: 6
+  ```
+
+### MS-38: `PerSamples::ensure` 4 mẫu dùng ô của 1 mẫu
+
+Tệp `crates/macon-engine/src/gpu/pipeline.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-            MSAA_SAMPLES => Some(&mut self.four),
++            MSAA_SAMPLES => Some(&mut self.one),
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::pipeline_tests::per_samples_creates_each_variant_once --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::pipeline_tests::per_samples_creates_each_variant_once' (2862947) panicked at crates/macon-engine/src/gpu/pipeline_tests.rs:48:9:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 993 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'gpu::pipeline_tests::per_samples_creates_each_variant_once' (2862947) panicked at crates/macon-engine/src/gpu/pipeline_tests.rs:48:9:
+  assertion `left == right` failed
+    left: Some(10)
+   right: Some(40)
+  ```
+
+### MS-39: Trạng thái multisample bỏ qua số mẫu (mọi pipeline 1 mẫu)
+
+Tệp `crates/macon-engine/src/gpu/pipeline.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-        count: samples,
++        count: 1,
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::pipeline_tests::each_pipeline_builds_for_one_and_four_samples --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::pipeline_tests::each_pipeline_builds_for_one_and_four_samples' (2863127) panicked at crates/macon-engine/src/gpu/pipeline_tests.rs:299:9:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 993 filtered out; finished in 0.35s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'gpu::pipeline_tests::each_pipeline_builds_for_one_and_four_samples' (2863127) panicked at crates/macon-engine/src/gpu/pipeline_tests.rs:299:9:
+  assertion `left == right` failed: pipeline 4 mẫu trong pass 4 mẫu
+    left: Some("Validation Error\n\nCaused by:\n  In CommandEncoder::finish\n    In a set_pipeline command\n      Render pipeline targets are incompatible with render pass\n        Incompatible sample count: the RenderPass uses textures with sample count 4 but the RenderPipeline with 'rect' label uses attachments with format 1\n")
+   right: None
+  ```
+
+### MS-40: Pipeline quad có texture (chữ, chữ màu, ghép) bỏ qua số mẫu
+
+Tệp `crates/macon-engine/src/gpu/pipeline.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-    wgsl: &str,
+-    samples: u32,
+-) -> wgpu::RenderPipeline {
++    wgsl: &str,
++    samples: u32,
++) -> wgpu::RenderPipeline {
++    let _ = samples;
++    let samples = 1;
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::pipeline_tests::each_pipeline_builds_for_one_and_four_samples --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::pipeline_tests::each_pipeline_builds_for_one_and_four_samples' (2863369) panicked at crates/macon-engine/src/gpu/pipeline_tests.rs:299:9:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 993 filtered out; finished in 0.27s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'gpu::pipeline_tests::each_pipeline_builds_for_one_and_four_samples' (2863369) panicked at crates/macon-engine/src/gpu/pipeline_tests.rs:299:9:
+  assertion `left == right` failed: pipeline 4 mẫu trong pass 4 mẫu
+    left: Some("Validation Error\n\nCaused by:\n  In CommandEncoder::finish\n    In a set_pipeline command\n      Render pipeline targets are incompatible with render pass\n        Incompatible sample count: the RenderPass uses textures with sample count 4 but the RenderPipeline with 'text' label uses attachments with format 1\n")
+   right: None
+  ```
+
+### MS-41: Pass có bóng không tạo biến thể pipeline bóng của số mẫu của nó
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-        if !shadow_bytes.is_empty() {
+-            self.shadow.ensure_pipeline(&self.core.device, samples);
+-        }
++
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::pipeline_tests::off_creates_only_single_sample_pipelines --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::pipeline_tests::off_creates_only_single_sample_pipelines' (2863590) panicked at crates/macon-engine/src/gpu/pipeline_tests.rs:201:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 993 filtered out; finished in 0.17s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'gpu::pipeline_tests::off_creates_only_single_sample_pipelines' (2863590) panicked at crates/macon-engine/src/gpu/pipeline_tests.rs:201:5:
+  assertion `left == right` failed: Off: mỗi loại pipeline đúng một lần
+    left: 5
+   right: 6
+  ```
