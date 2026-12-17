@@ -178,7 +178,9 @@ ALL_ORACLES = [P_ACCEPT, P_K13, P_LIMITS, P_ARB, P_RESOLVE, T_BYTES, T_SIZE, T_K
 RENAMED = {"MS-24": "MS-33", "MS-25": "MS-34", "MS-26": "MS-35"}
 # Ids used once and never again: the mutants asked frames with a viewport (MS-44) or with `R` (MS-45) to draw at 4 samples,
 # which is what the code does since b5; their oracle went away with that limit.
-RETIRED = ("MS-44", "MS-45")
+# `--report` still shows their runs of an old log, with these descriptions.
+RETIRED = {"MS-44": "Khung có viewport cũng vẽ lớp chính 4 mẫu (phạm vi b5)",
+           "MS-45": "Khung có `R` cũng vẽ lớp chính 4 mẫu (phạm vi b5)"}
 # First line of every run log since b4: its ids are those of 6.4 and of `MUTANTS`.
 KIT_IDS = "KIT_IDS=6.4"
 
@@ -1011,9 +1013,20 @@ def fenced(lines, lang=""):
     return [f"```{lang}"] + [l.replace("```", "'''") for l in lines] + ["```"]
 
 
+def past_runs(blocks):
+    """[(id, description, test name)] of the mutant runs of a log that the current kit does not predict: ids in
+    `RETIRED`, or an oracle the mutant no longer has. The report lists them, so its totals are those of its rows."""
+    now = {(mid, oracle[1]) for mid, _, _, oracles in MUTANTS for oracle in oracles}
+    known = {**{mid: desc for mid, desc, _, _ in MUTANTS}, **RETIRED}
+    return [(mid, f"{known.get(mid, 'không rõ')} (lượt cũ, không còn trong kit)", name)
+            for mid, name in blocks if mid != "BASE" and (mid, name) not in now]
+
+
 def report(path):
-    """Markdown: every mutant with its exact patches, commands and the verdict recorded in the log `path`."""
+    """Markdown: every mutant with its exact patches, commands and the verdict recorded in the log `path`, then the
+    runs of the log that are no longer in the kit (`past_runs`)."""
     blocks, status = parse_log(path)
+    past = past_runs(blocks)
     counts = {}
     for (label, _), (_, _, verdict, _) in blocks.items():
         if label != "BASE":
@@ -1025,6 +1038,7 @@ def report(path):
         for oracle in oracles:
             verdict = blocks.get((mid, oracle[1]), (None, False, "KHÔNG CHẠY", []))[2]
             out.append(f"| {mid} | {desc} | `{oracle[1]}` | `{verdict}` |")
+    out += [f"| {mid} | {desc} | `{name}` | `{blocks[(mid, name)][2]}` |" for mid, desc, name in past]
     out += ["", "## Lượt nền (cây không đột biến)", ""]
     out += ["| oracle | nhị phân | exit | chạy 1 test | loại | dòng `test result` |", "|---|---|---:|---|---|---|"]
     for binary, name in ALL_ORACLES:
@@ -1046,6 +1060,13 @@ def report(path):
             detail = [l[2:] if l.startswith("| ") else l for l in lines]
             if detail:
                 out += ["  " + l for l in fenced(detail)] + [""]
+    for mid, desc, name in past:
+        code, ran, verdict, lines = blocks[(mid, name)]
+        out += [f"### {mid}: {desc}", "",
+                f"- `{name}`: **{verdict}**, exit {code}, chạy 1 test: {'có' if ran else 'không'}.", ""]
+        detail = [l[2:] if l.startswith("| ") else l for l in lines]
+        if detail:
+            out += ["  " + l for l in fenced(detail)] + [""]
     out += [f"Dòng kết luận của lượt: `{status}`."]
     return "\n".join(out) + "\n"
 

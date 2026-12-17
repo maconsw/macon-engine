@@ -359,6 +359,31 @@ class RealTreeTest(unittest.TestCase):
         blocks, _ = run.parse_log(log)
         self.assertEqual(list(blocks), [("MS-25", name)])
 
+    def test_report_totals_match_its_rows_for_retired_mutants(self):
+        # Codex b5 vòng 1: log của b3 còn MS-44, MS-45 (đã bỏ ở b5) và oracle đã bỏ; `--report` từng đếm chúng ở dòng
+        # tổng mà không in hàng nào.
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        log = os.path.join(folder.name, "mut.log")
+        gone = "offscreen::msaa_tests::x4_frames_with_viewports_or_a_scene_stay_single_sampled"
+        cases = [("MS-43", run.OM_CLEAR[1], "KILLED"), ("MS-44", gone, "KILLED"), ("MS-44", run.OM_COUNTS[1], "KILLED"),
+                 ("MS-45", gone, "KILLED"), ("MS-46", run.OM_FALLBACK[1], "SURVIVED"), ("MS-46", gone, "KILLED")]
+        with open(log, "w", encoding="utf-8") as f:
+            f.write(f"--- BASE {gone}: exit 0, ran=True, verdict=PASS (the one test passed)\n")
+            for mid, name, verdict in cases:
+                f.write(f"--- {mid} {name}: exit 101, ran=True, verdict={verdict} (x)\n    chi tiết {mid}\n")
+            f.write("KIT_STATUS=1\n")
+        text = run.report(log)
+        total = {v: int(n) for v, n in re.findall(r"`(\w+)` (\d+)", text.split("\n", 1)[0])}
+        self.assertEqual(total, {"KILLED": 5, "SURVIVED": 1})
+        summary = text.split("## Bảng tóm tắt", 1)[1].split("\n## ", 1)[0]
+        rows = re.findall(r"^\| (MS-\d+) \| .* \| `([^`]+)` \| `(\w+)` \|$", summary, re.M)
+        self.assertEqual(sorted(rows), sorted(cases))
+        # Chi tiết của từng lần chạy cũng có, kể cả của mã và oracle đã bỏ.
+        self.assertEqual(text.count("chi tiết MS-44"), 2)
+        self.assertEqual(text.count("chi tiết MS-45"), 1)
+        self.assertEqual(text.count("chi tiết MS-46"), 2)
+
     def test_b2_extra_ids_follow_every_id_of_b1(self):
         # b2: đột biến thêm lấy id liền sau id lớn nhất đã dùng (MS-36 của kit b1 fix1), mỗi phép một id.
         b2 = [m[0] for m in run.MUTANTS if m[0] not in {f"MS-{n}" for n in PLANNED_IN_KIT}
