@@ -367,7 +367,8 @@ class RealTreeTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             run.select(["MS-18", "MS-99"])
 
-    def test_main_rejects_an_unknown_only_id(self):
+    def main_in_empty_folder(self, only):
+        """(mã thoát, đầu ra) của `run.main(1, only)` trong thư mục tạm không có `.git`, nền tảng coi như POSIX."""
         original = run.platform_problem
         run.platform_problem = lambda: None
         self.addCleanup(setattr, run, "platform_problem", original)
@@ -378,10 +379,29 @@ class RealTreeTest(unittest.TestCase):
         self.addCleanup(os.chdir, cwd)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            code = run.main(1, ["MS-99"])
+            code = run.main(1, only)
+        return code, out.getvalue()
+
+    def test_main_rejects_an_unknown_only_id(self):
+        code, out = self.main_in_empty_folder(["MS-99"])
         self.assertEqual(code, 1)
-        self.assertIn("INFRA_ERROR: unknown mutant ids: MS-99", out.getvalue())
-        self.assertNotIn("=== BASE", out.getvalue())
+        self.assertIn("INFRA_ERROR: unknown mutant ids: MS-99", out)
+        self.assertNotIn("=== BASE", out)
+
+    def test_main_rejects_an_only_list_without_ids(self):
+        # Codex b2 vòng 1: `--only ""` và `--only ",,,"` thành danh sách rỗng; kit từng chạy 0 oracle nền, 0 đột
+        # biến và in KIT_STATUS=0.
+        for value in ["", ",,,"]:
+            self.assertEqual(run.only_ids(value), [], repr(value))
+            with self.assertRaises(ValueError, msg=repr(value)):
+                run.select(run.only_ids(value))
+            code, out = self.main_in_empty_folder(run.only_ids(value))
+            self.assertEqual(code, 1, f"{value!r}: {out}")
+            self.assertIn("INFRA_ERROR: --only names no mutant id", out, repr(value))
+            self.assertIn("KIT_STATUS=1", out, repr(value))
+            self.assertNotIn("KIT_STATUS=0", out, repr(value))
+            self.assertNotIn("=== BASE", out, repr(value))
+        self.assertEqual(run.only_ids("MS-18,,MS-39,"), ["MS-18", "MS-39"])
 
     def test_every_oracle_is_predicted_by_some_mutant(self):
         predicted = {o for _, _, _, oracles in run.MUTANTS for o in oracles}

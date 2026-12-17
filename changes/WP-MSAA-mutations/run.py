@@ -389,11 +389,20 @@ def patched(mid, patches):
     return files
 
 
+def only_ids(text):
+    """Ids of an `--only` value: comma-separated, empty items dropped (`--only ""` and `--only ",,,"` give `[]`,
+    which `select` rejects)."""
+    return [i for i in text.split(",") if i]
+
+
 def select(only):
     """(mutants, base oracles) of a run: every mutant and every oracle, or (`only`: ids) those mutants and the
-    oracles they predict, in kit order. Raises ValueError on an unknown id."""
+    oracles they predict, in kit order. Raises ValueError on an unknown id and on an empty `only` (a run of 0
+    mutants and 0 oracles would print KIT_STATUS=0)."""
     if only is None:
         return MUTANTS, ALL_ORACLES
+    if not only:
+        raise ValueError("--only names no mutant id")
     known = {m[0] for m in MUTANTS}
     unknown = sorted(set(only) - known)
     if unknown:
@@ -556,7 +565,7 @@ if __name__ == "__main__":
         if args[0] == "--timeout" and len(args) > 1:
             limit = int(args[1])
         elif args[0] == "--only" and len(args) > 1:
-            chosen = [i for i in args[1].split(",") if i]
+            chosen = only_ids(args[1])
         else:
             print(f"INFRA_ERROR: unknown arguments {args}")
             print("KIT_STATUS=1")
