@@ -13,6 +13,7 @@ import contextlib
 import io
 import os
 import re
+import signal
 import sys
 import tempfile
 import time
@@ -197,27 +198,78 @@ class PlatformTest(unittest.TestCase):
         self.assertNotIn("=== BASE", out.getvalue())
 
 
+def process_gone(pid):
+    """Tiến trình `pid` không còn chạy: không tồn tại, hoặc là zombie chờ được thu (Linux, `/proc`)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as f:
+            return f.read().rsplit(")", 1)[1].split()[0] == "Z"
+    except (OSError, IndexError):
+        return False
+
+
+def kill_quietly(pid):
+    """Dọn tiến trình con nếu kit để sót (test đỏ): SIGKILL, bỏ qua lỗi."""
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
 @unittest.skipUnless(os.name == "posix", "kit chỉ chạy trên POSIX")
 class CleanupTest(unittest.TestCase):
     """Đường dọn tiến trình sau timeout của `run`: lệnh giả (python), không cargo."""
 
-    def run_fake(self, child):
-        """`run` với lệnh giả: tiến trình cha in `running 1 test`, sinh con chạy `child` (giữ đầu ghi pipe), ngủ."""
-        script = ("import subprocess, sys, time\n"
+    def run_fake(self, child, timeout=1, ready=None):
+        """`run` với lệnh giả: tiến trình cha sinh con chạy `child` (giữ đầu ghi pipe), chờ tệp `ready` (nếu có,
+        tối đa 10 s), in `running 1 test`, ngủ. Trả (loại, thời gian chạy)."""
+        wait = ""
+        if ready:
+            wait = ("deadline = time.monotonic() + 10\n"
+                    f"while not os.path.exists({ready!r}) and time.monotonic() < deadline:\n"
+                    "    time.sleep(0.01)\n")
+        script = ("import os, subprocess, sys, time\n"
                   f"subprocess.Popen([sys.executable, '-c', {child!r}])\n"
-                  "print('running 1 test', flush=True)\n"
+                  + wait
+                  + "print('running 1 test', flush=True)\n"
                   "time.sleep(60)\n")
         original = run.test_cmd
         run.test_cmd = lambda oracle: [sys.executable, "-c", script]
         self.addCleanup(setattr, run, "test_cmd", original)
         started = time.monotonic()
-        verdict = run.run("SELF", ("lib", NAME), 1, mutated=True)
+        verdict = run.run("SELF", ("lib", NAME), timeout, mutated=True)
         return verdict, time.monotonic() - started
 
     def test_timeout_kills_the_whole_group(self):
-        verdict, elapsed = self.run_fake("import time; time.sleep(60)")
+        # Review b1 r1: chỉ đòi TIMEOUT và thời gian thì vẫn xanh khi chỉ tiến trình cha bị giết (nhánh bỏ chờ pipe
+        # trả về sau ~`DRAIN_TIMEOUT`). Con ghi pid của nó vào tệp trước khi cha in dòng đầu (đồng bộ: con chắc chắn
+        # đã chạy trước timeout), rồi test đòi con đã dừng.
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        ready = os.path.join(folder.name, "child.pid")
+        child = ("import os, time\n"
+                 f"with open({ready!r} + '.tmp', 'w') as f:\n"
+                 "    f.write(str(os.getpid()))\n"
+                 f"os.replace({ready!r} + '.tmp', {ready!r})\n"
+                 "time.sleep(60)\n")
+        timeout = 3
+        verdict, elapsed = self.run_fake(child, timeout=timeout, ready=ready)
         self.assertEqual(verdict, "TIMEOUT")
-        self.assertLess(elapsed, 15)
+        self.assertTrue(os.path.exists(ready), "tiến trình con chưa khởi chạy trước timeout")
+        with open(ready) as f:
+            pid = int(f.read())
+        self.addCleanup(kill_quietly, pid)
+        deadline = time.monotonic() + 5
+        while not process_gone(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(process_gone(pid), f"tiến trình con {pid} còn chạy sau timeout")
+        # Cả nhóm bị giết thì pipe đóng ngay: không phải chờ hết `DRAIN_TIMEOUT`.
+        self.assertLess(elapsed, timeout + run.DRAIN_TIMEOUT - 1)
 
     def test_timeout_does_not_wait_for_a_pipe_holder_outside_the_group(self):
         # Cháu tự tách phiên (killpg không tới) và giữ pipe 20 s: `run` không được chờ EOF.
