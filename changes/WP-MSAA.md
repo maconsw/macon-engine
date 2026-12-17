@@ -1864,6 +1864,7 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   | `7d954c4` Add the b6 mutants to the MSAA kit | MS-19, MS-106, MS-112 đến MS-128 |
   | `2ff5c33` Fail the b6 oracles at an assertion | hai test dừng ở `expect` hoặc lúc biên dịch |
   | `2e715bb` Prove the X4 image tests can fail | MS-129 |
+  | `e3b0927` State that the X4 tolerance is for opaque targets | chỉ rustdoc của `Msaa` (sau lượt A/B) |
 
   **Mọi dòng `pub` thêm vào** (`git diff a177fce HEAD -- crates/macon-engine/src`; không dòng `pub` nào bị bớt, đổi tên hay đổi chữ ký):
 
@@ -1895,6 +1896,19 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
 
   Cả bốn là lỗi biên dịch đúng nguyên nhân (API chưa có), không phải khẳng định đỏ lúc chạy; khẳng định biết đỏ là nhờ kit. Sau khi có mã, cả bốn xanh.
 
+  **Golden ở `X4`** (cổng `msaab6-gate-1`, home1, adapter phần mềm và mặc định đều là llvmpipe LLVM 15.0.7): **17/17 golden GPU và 4/4 ca `gradient_*` qua với cùng tệp, cùng dung sai 3;
+  0 tệp golden đổi.** Ảnh `X4` của 17 golden GPU giống ảnh `Off` từng byte (0 pixel lệch).
+
+  | Golden | Lệch lớn nhất so với tệp, ở `X4` | Pixel `X4` khác `Off` |
+  |---|---:|---:|
+  | `shapes_1x`, `shapes_1_25x`, `shapes_1_5x` | 1/255 | 0 |
+  | `text_1x`, `text_1_5x`, `text_2x` (cả NFC và NFD) | 1/255 | 0 |
+  | `viewport_1x` | 0 | 0 |
+  | `emoji_1x`, `emoji_2x` | 1/255 | 0 |
+  | `rtl_hebrew_100, 125, 150, 200`, `rtl_arabic_100, 125, 150` | 1/255 | 0 |
+  | `rtl_arabic_200` | 2/255 | 0 |
+  | `gradient_1x`, `1_25x`, `1_5x`, `2x` (so với golden CPU) | 1/255 | test không in số này; 0 pixel quá dung sai, như `Off` |
+
   **`X4` so với `Off`** (`x4_matches_off_in_every_ab_case`, chạy mặc định, llvmpipe LLVM 15.0.7): 82/82 ảnh giống từng byte, 0 pixel lệch, số pass, lô vẽ và
   `instance_bytes` bằng nhau, 0 khung bị hạ. Trần cho adapter khác: một mã ở texel của đích (6.2).
 
@@ -1924,6 +1938,10 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   **Kit** (`changes/WP-MSAA-mutations.md` mục "b6"): **20 đột biến, 32/32 cặp `KILLED`** (MS-19, MS-106, MS-112 đến MS-129). Lượt đầu 24/26: hai cặp còn lại không sống mà dừng sai chỗ
   (`expect`, lỗi biên dịch); sửa hai test rồi chạy lại. MS-129 (pipeline 4 mẫu chỉ ghi 3 mẫu) chứng minh các test ảnh viết sau mã biết đỏ: `rt1_ab`, golden hình, gradient, emoji,
   chữ RTL, clip. Đột biến cũ không chạy lại. Self-test của kit: 26 test qua.
+
+  **Cổng ở `deead5c`** (`msaab6-gate-1`, một lượt, `REMOTE_EXIT=0`, log không lọc), các lệnh như b5: 37 khối test đều ok, **1.400 qua** (b5 fix1: 1.386), 0 đỏ, 32 bỏ qua `#[ignore]`;
+  282 test của `tools/`; `check_boundaries`, `generate_codemap --check`, `check_user_docs`, wasm32 đều qua. `FAILED` 0, `SKIPPED:` **0**, `SKIPPED-CAPABILITY:` **10** = 3 như b5 + 7 dòng
+  clip ở trên. Các dòng `panicked` là test `should_panic` hay `catch_unwind` có từ trước. Sau `deead5c` chỉ đoạn này và bảng golden của tài liệu đổi.
 
   **Lệch so với kế hoạch, và chỗ kế hoạch chưa nói** (không có mâu thuẫn chặn):
   1. Bộ đếm nội bộ `Accounting::effects_degraded` của b4 **bị bỏ**, `Gpu::end_attempt` cộng thẳng vào `Diagnostics`: giữ cả hai là hai nguồn cho một số.
