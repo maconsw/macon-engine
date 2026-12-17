@@ -408,8 +408,26 @@ impl PathPrimitive {
   N1–N4 của WP-MSAA 3.5 (tính trước rồi mới thả; `R` chỉ thả ở N3). N4 ⇒ các pass đó 1 mẫu, `effects_degraded += 1` một
   lần mỗi khung. Lớp không path luôn 1 mẫu, không attachment. Pipeline 4x của các loại khác (hình, chữ, blit…) cũng cần
   cho pass có path: tạo lười ở khung `Auto` đầu có path.
-- Khung không có path ở `Auto`: không attachment, không pipeline 4x, đường chọn `msaa = false` (P được phép khi E-D3b có
-  P). Khung có path: `msaa = true` ⇒ F (I-9 của WP-MSAA).
+- Khung không có path ở `Auto`: không attachment, không pipeline 4x.
+- **Đường vẽ của `R` theo số mẫu hiệu lực của pass gốc** (I-9 của WP-MSAA, Q-M14), không theo cấu hình và không theo "khung có
+  path": `choose_path` nhận `msaa = (số mẫu của pass gốc > 1)`, sau khi đã chọn nhánh N1–N4. Chỉ pass gốc vẽ vào `R`; viewport con
+  vẽ lại toàn bộ mỗi khung vào texture riêng và đã resolve trước khi blit (WP-MSAA 3.5), nên số mẫu của nó không đụng tới `R`.
+
+  | Cấu hình | Path nằm ở | Nhánh | Pass gốc | Pass viewport có path | `msaa` | Đường khi `R` Hợp lệ, damage nhỏ |
+  |---|---|---|---|---|---|---|
+  | `X4` | bất kỳ, kể cả không có | N1, N2 | 4 | 4 | `true` | F |
+  | `X4` | bất kỳ, kể cả không có | N4 | 1 | 1 | `false` | P nếu `R` đã vẽ ở 1 mẫu; F nếu `R` còn ở 4 mẫu (I-10) |
+  | `Auto` | lớp gốc | N1, N2 | 4 | 4 | `true` | F |
+  | `Auto` | lớp gốc | N4 | 1 | 1 | `false` | như hàng 2 |
+  | `Auto` | chỉ viewport con | N1, N2 | **1** | 4 | `false` | như hàng 2 |
+  | `Auto` | chỉ viewport con | N4 | 1 | 1 | `false` | như hàng 2 |
+  | `Auto` | không có | — | 1 | — | `false` | như hàng 2 |
+  | `Off` | bất kỳ | — | 1 | 1 | `false` | P |
+
+  Nhánh N3 thả `R` nên khung đi D hoặc F, không có gì để chọn. "P" là được phép khi E-D3b bật năng lực P; tới đó mọi hàng là F.
+  Test CPU ở b5 (năng lực P giả, hàm thuần đổi số mẫu từng pass thành `FrameInput`): `root_samples_decide_the_retained_path` chạy
+  mọi hàng của bảng, gồm N4 ở `X4` và ở `Auto`; `auto_path_only_in_a_child_viewport_keeps_the_root_single_sampled` (pass gốc 1
+  mẫu, pass con 4 mẫu, đi P; thêm hay bỏ path trong viewport con không làm `R` phải vẽ lại vì số mẫu).
 - **Khuyến nghị mặc định sau WP-PATH: `Auto`** (Q-P3). Lý do: UI không path giống từng byte (WP-MSAA đo 82/82 ảnh giống
   giữa 1x và 4x), chỉ trả bộ nhớ khi có path, và path ở `Off` lệch trung bình 65/255 ở pixel mép (2.4). Rủi ro: lần đầu có
   path, một attachment cỡ cửa sổ xuất hiện (31,64 MiB ở 1080p, 56,25 MiB ở 1440p, WP-MSAA 7.1); quanh ngưỡng ngân sách,
@@ -455,7 +473,7 @@ impl PathPrimitive {
   nhánh không so (`damage.rs` mục "Dùng lại nhánh không đổi").
 - Chi phí so phần rời: path rời (không trong segment) đổi `Arc` mỗi khung bị so nội dung O(số đoạn) mỗi khung. Ghi
   `SDK.md`: path lớn nên nằm trong segment hoặc giữ `Arc`.
-- `R`/F: path vẽ lên `R` như mọi primitive. P: tắt khi pass có path ở 4 mẫu (I-9 của WP-MSAA). Ở `Off`, rasterize tam giác
+- `R`/F: path vẽ lên `R` như mọi primitive. P: tắt khi **pass gốc** vẽ ở 4 mẫu (3.10; I-9 của WP-MSAA). Ở `Off`, rasterize tam giác
   không phụ thuộc scissor (ADR 0017 `:603`), nên P (khi E-D3b có) không cần luật riêng cho path; oracle của E-D3b phải có
   path.
 
@@ -601,8 +619,8 @@ b5 sau WP-MSAA b6 (cấu hình công khai) và b0 (kết quả scissor).
 | **b2** | Phần CPU của bộ vẽ path, chưa nối vào `draw.rs`: mới `gpu/path.rs` (`PathKey`, `PathCache` LRU, tolerance hiệu lực, cull, ghi đỉnh NDC/chỉ số đã cộng gốc/bản ghi), `gpu/paint.rs` (`push_record`, `encode_translated`), `graphics/path.rs` (`PathId`, `Path::eq` lối tắt, hộp bao `pub(crate)`, đồng hồ công trong `overlapping_pairs`) | `cache_hits_on_the_same_arc_and_misses_on_a_new_one`, `cache_key_separates_scale_and_style`, `cache_stays_within_cap_or_working_set`, `cache_never_keeps_path_data_alive`, `cache_charges_capacity_and_entry_overhead`, `a_new_path_never_hits_a_dead_paths_entry`, `huge_path_gets_a_coarser_tolerance_not_an_error`, `culled_path_is_never_tessellated`, `vertices_carry_the_offset_and_rebased_indices`, `translated_gradient_header_matches_a_translated_gradient` (so `sample`), `frame_budget_defers_misses_and_counts_them`, `first_miss_of_a_frame_always_runs`, `failed_tessellation_is_cached_and_not_rerun`, nhóm hội tụ và nhóm hạch toán của 3.5 (3.4, 3.5) | Thuần CPU; không đổi hành vi (A/B không cần) | M |
 | **b3** | API công khai + vẽ 1 mẫu, màu đặc: `display_list.rs`, `graphics/path.rs` (`PathStyle`, bỏ `allow(dead_code)`), `gpu/batch.rs` (`BatchKind::Path`), `gpu/pipeline.rs` (`create_path_pipeline`), mới `gpu/path.wgsl`, `gpu/draw.rs` (nhánh `add_list`, byte lớp, `encode_pass` với `draw_indexed`), `gpu/paint.rs` (layout dùng chung), `resource/mod.rs` (`paths_dropped`), `gpu/context.rs` (`drop_mark`), `damage/model.rs`, nhánh path của `add_list` gọi `record_leaf` với hộp bao lưới (3.12), kênh "xin khung tiếp" cho path hoãn (3.5); `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | `path_cells_match_the_aliased_reference` (6 ô × 4 scale, `tests/offscreen/path.rs`), bốn ca cạnh của 3.14 ở `Off`, `half_snap_edge_matches_one_snap_state`, `many_faint_layers_stay_in_the_blend_interval`, `path_free_lists_create_no_path_pipeline`, `two_paths_share_one_draw_and_keep_colours`, `short_budget_drops_a_path_and_errs`, `nan_stroke_width_drops_without_error`, `huge_coordinates_are_counted_not_panicking`, `offset_moves_the_mesh_not_the_cache`, `path_in_headless_matches_offscreen`, `retained_equals_direct_with_paths_off`, `changed_loose_path_damages_its_mesh_bounds`, `deferred_paths_appear_within_the_bound`, `self_requested_redraws_stop_within_the_bound`, `offscreen_ignores_the_frame_budget` | **A/B `rt1_ab` 82/82 giống từng byte với `main`** + bộ đếm I-P1; **F == D từng byte với path ở `Off`**; golden 17 GPU và 8 CPU không đổi; doctest `PathPrimitive` | L |
 | **b4** | Paint trên path: `gpu/path.rs`, `gpu/path.wgsl` (nhánh gradient), `gpu/draw.rs` (thứ tự quyết định 3.8: chỗ bản ghi trước gradient), móc `#[cfg(test)]` đặt `byte_cap` | `gradient_path_matches_the_reference` (golden `path_paint_*`), `gradient_follows_the_offset`, `path_gradient_falls_back_to_colour` (trần stop, ngân sách, device không hỗ trợ qua móc chỉ-test), `semi_transparent_gradient_stroke_crossing` (giá trị tính ở 6.1), `paint_buffer_with_31_bytes_left_drops_the_path`, `paint_buffer_with_32_bytes_left_draws_a_solid_record` | A/B 82/82; `effects_skipped`, `paths_dropped` đúng số | M |
-| **b5** | MSAA: cờ "lớp có path", `Msaa::Auto` nếu Q-P3 duyệt (`graphics/msaa.rs`), `choose_samples` theo pass, pipeline 4x lười cho pass có path | `path_cells_match_the_msaa4_reference` (`X4` và `Auto`), bốn ca cạnh của 3.14 và `half_snap_edge_matches_one_snap_state` ở `X4`, `degrading_to_one_sample_redraws_every_path` (xanh ngay tới khi E-D3b có P/C: canh chừng, WP-MSAA 6.5), `auto_gives_attachments_only_to_path_layers` (`targets_created`), `auto_path_free_frames_equal_off` (A/B 82/82 ở `Auto`), `auto_short_budget_draws_paths_aliased_and_counts_once` (ảnh = `Off`, `effects_degraded` = 1), clip 4x theo WP-MSAA 3.9 | Thống kê so 16 điểm trong ngân sách 6.1; số dòng `msaa-scissor-leak` báo theo adapter | L |
-| **b6** | Damage và `R` phần còn lại (biên lưới và F == D ở `Off` đã có từ b3): segment, `X4`, P, bộ đếm so nội dung | `changed_path_in_segment_damages_only_its_bounds`, `retained_equals_direct_with_paths_x4`, `path_frames_never_take_the_partial_path_at_four_samples`, `unchanged_path_arc_skips_content_compare` (bộ đếm so) | Ảnh F == D từng byte | M |
+| **b5** | MSAA: cờ "lớp có path", `Msaa::Auto` nếu Q-P3 duyệt (`graphics/msaa.rs`), `choose_samples` theo pass, pipeline 4x lười cho pass có path | `path_cells_match_the_msaa4_reference` (`X4` và `Auto`), bốn ca cạnh của 3.14 và `half_snap_edge_matches_one_snap_state` ở `X4`, `degrading_to_one_sample_redraws_every_path` (xanh ngay tới khi E-D3b có P/C: canh chừng, WP-MSAA 6.5), `auto_gives_attachments_only_to_path_layers` (`targets_created`), `root_samples_decide_the_retained_path` và `auto_path_only_in_a_child_viewport_keeps_the_root_single_sampled` (CPU, 3.10), `auto_path_free_frames_equal_off` (A/B 82/82 ở `Auto`), `auto_short_budget_draws_paths_aliased_and_counts_once` (ảnh = `Off`, `effects_degraded` = 1), clip 4x theo WP-MSAA 3.9 | Thống kê so 16 điểm trong ngân sách 6.1; số dòng `msaa-scissor-leak` báo theo adapter | L |
+| **b6** | Damage và `R` phần còn lại (biên lưới và F == D ở `Off` đã có từ b3): segment, `X4`, P, bộ đếm so nội dung | `changed_path_in_segment_damages_only_its_bounds`, `retained_equals_direct_with_paths_x4`, `a_four_sample_root_pass_never_takes_the_partial_path`, `unchanged_path_arc_skips_content_compare` (bộ đếm so) | Ảnh F == D từng byte | M |
 | **b7** | Ngẫu nhiên GPU ≥ 2.000 ca + oracle CPU: `tests/offscreen/path_random.rs`, `src/offscreen/path_tests.rs` (móc nội bộ) | — | 6.4 | L |
 | **b8** | Kit đột biến `changes/WP-PATH-mutations/run.py` (theo kit RT1) | — | 6.5: ≥ 15 KILLED | M |
 | **b9** | Commit 1: quy tắc đo (dùng lại WP-MSAA 7.3) và chế độ `path` của `examples/frame_report.rs`, đăng ký **trước** khi đo. Rồi đo; kết quả vào mục 10 | test của parser (nếu đổi) | Mục 7 | M |
@@ -709,7 +727,7 @@ b4, b5 (cả `Off` và `Auto`), b6 và cây cuối. Kèm so số pass, lượt, 
 - **Oracle 3 (bộ đếm):** `paths_dropped`, `over_budget`, `effects_skipped` đúng lớp ca (3.15); không panic; ảnh hữu hạn.
 - **Oracle 4 (bội):** lưới tô bội = 1 (I-P8); lưới nét: báo phần trăm mẫu bội > 1 (không cổng, số vào mục 10).
 
-### 6.5 Kit đột biến (≥ 15; dự kiến 41)
+### 6.5 Kit đột biến (≥ 15; dự kiến 42)
 
 Kit `changes/WP-PATH-mutations/run.py` theo kit RT1 (`changes/WP-RT1-mutations/run.py`): chạy trên home1, cây không có
 `.git`, vá trong bộ nhớ, khớp đúng một lần, khôi phục ở `finally`, nền phải `PASS`, nhóm tiến trình riêng có timeout;
@@ -758,6 +776,7 @@ Kit `changes/WP-PATH-mutations/run.py` theo kit RT1 (`changes/WP-RT1-mutations/r
 | PA-39 | Tham chiếu trộn số thực, chỉ lượng tử một lần ở cuối | `many_faint_layers_stay_in_the_blend_interval` |
 | PA-40 | Tham chiếu lưu alpha bằng mã sRGB | `alpha_channel_is_stored_linear` |
 | PA-41 | Khoảng trộn chỉ dời ngưỡng ở lần trộn cuối | `blend_interval_contains_every_rounding` |
+| PA-42 | `msaa` gửi bộ chọn đường là "có pass nào 4 mẫu" thay vì số mẫu của pass gốc | `auto_path_only_in_a_child_viewport_keeps_the_root_single_sampled` |
 
 Đột biến chỉ wgpu hay `debug_assert` bắt ghi là khoảng trống, không tính.
 

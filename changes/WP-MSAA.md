@@ -205,6 +205,10 @@ Vị trí trong `draw_frame`, ngay trước `choose_path` (`draw.rs:411`):
 dựng lớp → damage → choose_samples → acquire + pin attachment → choose_path(msaa = samples > 1) → sealed_plan → encode
 ```
 
+`samples` đưa vào `choose_path` là **số mẫu hiệu lực của pass gốc**, tức sau khi đã chọn nhánh N1–N4, không phải cấu hình (I-9).
+Trong WP này mọi pass của khung chung một số mẫu nên hai cách như nhau; với `Auto` của WP-PATH (3.10 ở đó) thì khác. Phép đổi số
+mẫu thành `FrameInput::msaa` là một hàm thuần để test CPU chạm được.
+
 `choose_samples(&children, physical, live) -> u32`:
 
 1. Cấu hình `Off` ⇒ 1, không đọc gì thêm.
@@ -283,7 +287,7 @@ Ghi chú cho E-D3b: khi có đường C (`caps.copy_only`), khung `a = 0` không
 `choose_samples`, nếu không có thể thả `R` (nhánh N3) vì một attachment không cần. Nhưng cũng không được bỏ qua hẳn (I-10):
 
 - `content_samples` = 4: đi C, không cần attachment.
-- `content_samples` = 1 mà cấu hình `X4`: tính nhánh, không thả gì. N1 hoặc N2 ⇒ khung này đi F ở 4 mẫu; N3 hoặc N4 ⇒ đi C,
+- `content_samples` = 1 mà cấu hình muốn pass gốc 4 mẫu (`X4`; hoặc `Auto` khi lớp gốc có path, WP-PATH): tính nhánh, không thả gì. N1 hoặc N2 ⇒ khung này đi F ở 4 mẫu; N3 hoặc N4 ⇒ đi C,
   ảnh vẫn 1 mẫu, `effects_degraded += 1`.
 
 ### 3.6 Tương tác
@@ -291,7 +295,7 @@ Ghi chú cho E-D3b: khi có đường C (`caps.copy_only`), khung `a = 0` không
 | Với | Cách làm |
 |---|---|
 | `R`, đường F | `R` 1 mẫu; pass gốc resolve vào `Persistent(Scene)`; `R` hợp lệ như thường vì resolve ghi toàn cỡ. Lệnh chép `R → Surface` không đổi |
-| `R`, đường P | Tắt (`msaa: true` ⇒ F). Khi E-D3b có P: attachment `Discard` không giữ nội dung cũ, nên P phải vẽ `R` vào attachment trước, hoặc giữ attachment (`Store`, +56,25 MiB sống mãi ở 1440p). Cộng với C-12, oracle sẽ đỏ trên llvmpipe. Để E-D3b quyết; mặc định P tắt |
+| `R`, đường P | Tắt khi pass gốc vẽ ở 4 mẫu (`msaa: true` ⇒ F, I-9). Khi E-D3b có P mà muốn dùng ở 4 mẫu: attachment `Discard` không giữ nội dung cũ, nên P phải vẽ `R` vào attachment trước, hoặc giữ attachment (`Store`, +56,25 MiB sống mãi ở 1440p). Cộng với C-12, oracle sẽ đỏ trên llvmpipe. Để E-D3b quyết; mặc định P tắt |
 | Viewport | Mỗi lớp viewport vẽ 4x rồi resolve vào texture của nó; blit trong lớp cha dùng biến thể 4x |
 | Gradient, bóng, chữ | Không đổi shader. Không dùng `@interpolate(.., sample)` hay `sample_index`: chúng bật sample shading và làm sai `position.xy`. WP-PATH cũng phải giữ ràng buộc này |
 | Đọc về offscreen | Đọc từ đích đã resolve, sau pass; đường chép không đổi |
@@ -411,7 +415,8 @@ Báo cáo của b6 ghi số dòng `msaa-scissor-leak` kèm danh sách tên test 
 - **I-7** Khung hạ xuống 1 mẫu có ảnh giống từng byte ảnh `Off`; `effects_degraded` tăng đúng 1; `R` đang giữ thì
   vẫn giữ (chỉ nhánh N3 của 3.5 thả `R` vì attachment).
 - **I-8** Số mẫu của pipeline = số mẫu của đích trong kế hoạch.
-- **I-9** MSAA bật ⇒ không bao giờ đi P.
+- **I-9** Pass gốc vẽ ở 4 mẫu ⇒ không đi P. Xét theo số mẫu **hiệu lực của pass gốc** trong khung đó, không theo cấu hình (Q-M14):
+  khung `X4` rơi vào N4 có pass gốc 1 mẫu, nên được đi P khi `R` cũng đã vẽ ở 1 mẫu; `R` còn ở 4 mẫu thì F (I-10).
 - **I-10** Số mẫu là một phần phiên bản nội dung của `R`: khung có số mẫu khác số mẫu đã vẽ `R` thì vẽ lại toàn bộ (F hoặc
   D), không dùng lại pixel nào của `R` (3.5).
 - **I-11** Tiền đề của N1–N4: mọi tổng chống tràn (tràn ⇒ 1 mẫu), `rảnh ≤ giữ` từ cùng một ảnh chụp sổ, cỡ khác 0, và chỉ một
@@ -438,7 +443,7 @@ bao giờ dùng `--ignored`.
 | **b2** | Tham số `samples` và `PerSamples`: `gpu/pipeline.rs`, `context.rs`, `paint.rs`, `shadow.rs`, `text_render.rs`, `targets.rs`, `draw.rs`. Chưa ai gọi với 4 | `per_samples_creates_each_variant_once`, `off_creates_only_single_sample_pipelines` (bộ đếm test) | **A/B 82/82 giống từng byte với `main`**; số pass, submit không đổi | M |
 | **b3** | Vẽ 4x offscreen đường D, bật bằng bộ đặt nội bộ `cfg(test)`: `draw.rs` (`encode_pass` nhận view resolve), `targets.rs`. Khung có viewport hoặc `R` vẫn 1 mẫu cả khung tới b5 | `x4_draws_into_one_attachment_and_matches_off` (đỏ ở số attachment), `x4_keeps_passes_and_submits` | Giải thích 8 pixel lệch 2/255 và các lệch 1/255 ở 2.4 | M |
 | **b4** | Ngân sách: `gpu/admit.rs` (thả attachment rảnh trước; `choose_samples` không đi qua `admit`, 3.5), `context.rs`, `choose_samples` trong `draw.rs`, `effects_degraded` ở `resource/mod.rs`, `profile.rs` | `a_short_budget_draws_single_sample_and_counts_once`, `idle_msaa_never_drops_a_primitive` (hình, glyph, chuỗi chữ dài), `hard_budget_is_never_exceeded_mid_frame`, `wide_format_attachment_respects_the_hard_budget` (7.1), `choose_samples_overflow_falls_back_to_one_sample` (CPU, I-11) | Mô hình `choose_samples`, gồm "nhánh N4 không thả `R`", vét cạn trần `−1`/`0`/`+1` quanh mỗi nhánh với cỡ trùng, ô bị pin, `reserved_gpu`, `pending_instance` (I-11); test ngân sách hiện có không đổi số; A/B `Off` 82/82 | L |
-| **b5** | Viewport và `R`: attachment theo cỡ, F resolve vào `R`, `acquire` trước `choose_path`, `choose_path` nhận `msaa`; thả trước khi tạo texture ứng dụng | `same_size_viewports_share_one_attachment`, `x4_retained_equals_x4_direct`, `x4_never_takes_the_partial_path`, `scene_target_wins_the_layer_quota_over_idle_msaa`, `a_refused_attachment_keeps_the_scene_target`, `an_attachment_sheds_the_scene_only_when_that_is_enough` (6.5), `a_sample_change_never_reuses_the_scene_content` (CPU) và `four_to_one_samples_redraws_everything` (GPU) (6.5) | Bảng 3.7 kiểm bằng `targets_created`; một submit mỗi khung; A/B `Off` 82/82 | M |
+| **b5** | Viewport và `R`: attachment theo cỡ, F resolve vào `R`, `acquire` trước `choose_path`, `choose_path` nhận `msaa`; thả trước khi tạo texture ứng dụng | `same_size_viewports_share_one_attachment`, `x4_retained_equals_x4_direct`, `x4_never_takes_the_partial_path`, `scene_target_wins_the_layer_quota_over_idle_msaa`, `a_refused_attachment_keeps_the_scene_target`, `an_attachment_sheds_the_scene_only_when_that_is_enough` (6.5), `a_sample_change_never_reuses_the_scene_content`, `a_degraded_root_pass_may_take_the_partial_path` (CPU) và `four_to_one_samples_redraws_everything` (GPU) (6.5) | Bảng 3.7 kiểm bằng `targets_created`; một submit mỗi khung; A/B `Off` 82/82 | M |
 | **b6** | API công khai offscreen và headless: mới `graphics/msaa.rs`, `offscreen.rs`, `headless.rs`, `error.rs`, `SDK.md`, CODEMAP. Golden, `rt1_ab`, `tests/clip.rs` chạy thêm ở `X4` | `unsupported_format_is_a_named_error` (hàm thuần), `msaa_defaults_to_off`, doctest | 17/17 golden GPU và 4/4 ca `gradient_*` qua ở `X4` với cùng tệp (6.1; `path_*` ngoài cổng), **0 tệp golden đổi**; clip theo 3.9; `check_boundaries` | M |
 | **b7** | Cửa sổ và `PostMultiplied`: `gpu/surface.rs`, `unpremultiply.rs`, `platform/mod.rs`, `runtime/event.rs` | `post_multiplied_x4_matches_off`, `staging_releases_idle_msaa_before_refusing` | Cửa sổ chỉ tạo `Gpu` bằng định dạng đã có số byte (7.1), không có đường tính byte riêng; A/B `Off` 82/82; xem tay một cửa sổ thật (cùng nợ #116) | M |
 | **b8** | Ngẫu nhiên GPU ≥ 2.000 ca và kit đột biến | — | Mục 6.3, 6.4 | L |
@@ -500,7 +505,7 @@ khi b8 viết bộ ngẫu nhiên này; WP-PATH dùng lại. Vị trí lấy theo
 `graphics/golden_cpu.rs`, `msaa_probe_tests` chuyển sang dùng chúng và thêm một test đối chiếu các hằng của
 `scissor_probe.rs` với phép tính đó. `scissor_probe.rs` vẫn giữ hằng riêng vì nó không gọi mã engine (3.9).
 
-### 6.4 Đột biến (≥ 15; dự kiến 25)
+### 6.4 Đột biến (≥ 15; dự kiến 26)
 
 Kit `changes/WP-MSAA-mutations/run.py` theo kit RT1 (chạy trên home1, cây không có `.git`): vá trong bộ nhớ, khớp đúng
 một lần, khôi phục ở `finally`, nền phải `PASS`, nhóm tiến trình riêng có timeout. `KILLED` chỉ khi panic ở dòng
@@ -533,6 +538,7 @@ một lần, khôi phục ở `finally`, nền phải `PASS`, nhóm tiến trìn
 | MS-23 | Nhánh N3 không thả `R` | `an_attachment_sheds_the_scene_only_when_that_is_enough` |
 | MS-24 | `select` bỏ qua `content_samples` | `a_sample_change_never_reuses_the_scene_content` |
 | MS-25 | Tổng attachment của `choose_samples` cộng quấn vòng (`wrapping_add`) | `choose_samples_overflow_falls_back_to_one_sample` |
+| MS-26 | `msaa` gửi bộ chọn đường lấy từ cấu hình thay vì số mẫu hiệu lực | `a_degraded_root_pass_may_take_the_partial_path` |
 
 Đột biến chỉ bị wgpu hoặc `debug_assert` bắt (vd. pipeline 1 mẫu trong pass 4 mẫu) ghi là khoảng trống, như M-13/M-19
 của RT1, không tính vào con số.
@@ -557,6 +563,9 @@ rảnh. Khung 1 ở ngân sách rộng để cả hai có `R`; thả attachment 
 - `a_sample_change_never_reuses_the_scene_content` (CPU, `retained/tests.rs`, năng lực P và C giả): `R` Hợp lệ vẽ ở 4 mẫu,
   khung sau 1 mẫu với damage nhỏ, rồi damage rỗng: đòi F ở cả hai; chiều 1 → 4 cũng vậy; không đổi số mẫu thì vẫn được P/C.
   Đỏ trước: mã hôm nay trả P và C. Mô hình tham chiếu ngẫu nhiên của `R` thêm trường số mẫu.
+- `a_degraded_root_pass_may_take_the_partial_path` (CPU, cùng năng lực giả, I-9): cấu hình `X4`, ba khung liên tiếp damage nhỏ, ngân
+  sách cho nhánh N1, N4, N4. Đòi F (pass gốc 4 mẫu), F (N4, nhưng `R` còn ở 4 mẫu), P (N4, `R` đã ở 1 mẫu). Đọc I-9 theo cấu hình thì
+  khung thứ ba ra F, test đỏ (MS-26).
 - `four_to_one_samples_redraws_everything` (GPU): khung 1 ở 4 mẫu, hạ ngân sách tới N4, khung 2 chỉ đổi một hình nhỏ; so từng
   byte với `Off`, và đòi `scene_seeds` tăng 1. Test này **xanh ngay từ đầu** vì hôm nay mọi khung có `R` đi F; nó canh chừng cho
   E-D3b, không phải bằng chứng đỏ trước. Ảnh UI giống nhau ở 4 và 1 mẫu (2.4), nên ca phân biệt được bằng **ảnh** thuộc
@@ -703,7 +712,7 @@ và ABBA ở đó chủ yếu để phát hiện hồi quy lớn.
 - `create_*_pipeline(.., samples)` và `PerSamples`: thêm pipeline path là thêm một trường.
 - Số mẫu thuộc **pass** trong kế hoạch, không phải biến toàn cục. WP-PATH có thể cho `choose_samples` nhận cờ "lớp có
   path" để khung và viewport không có path vẫn 1 mẫu: UI gần như không đổi ảnh (2.4) mà tiết kiệm toàn bộ 7.1. Khi đó
-  mới nên xét mặc định `X4` (Q-M3).
+  mới nên xét mặc định `X4` (Q-M3). Đường vẽ của `R` khi đó theo số mẫu của pass gốc (I-9), không theo việc khung có path.
 - Tham chiếu CPU 4 mẫu (6.3). Cổng "≤3/255" của `ENGINE-FX-PLAN.md:134` không đạt được với tham chiếu 16 điểm (C-13).
   Khuyến nghị: bật MSAA so với tham chiếu **cùng 4 vị trí**, ≤ 3/255; tắt MSAA có tham chiếu 1 mẫu riêng; golden 16 điểm
   giữ làm chuẩn nhìn mắt, kèm thống kê lệch.
@@ -790,7 +799,8 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   chủ dự án duyệt (C-6, C-7); không tự sửa ADR.
 
 - **Q-M13** (PM, 2026-12-17): trần tính theo sổ (byte danh nghĩa đang sở hữu), phần tài nguyên đang chờ GPU nằm ngoài sổ: **có**; ghi rõ trong rustdoc.
-  **Q-M14** (PM, 2026-12-17): I-9 đọc "MSAA bật" theo **số mẫu của khung**, không theo cấu hình: **có**. Q-P19 của WP-PATH
+  **Q-M14** (PM, 2026-12-17): I-9 đọc "MSAA bật" theo **số mẫu của khung**, không theo cấu hình: **có**. Khi các pass của một
+  khung khác số mẫu (`Auto`), "số mẫu của khung" là số mẫu của pass gốc, như `content_samples` của I-10. Q-P19 của WP-PATH
   (cache lưới vượt 8 MiB khi chính khung đang vẽ cần nhiều hơn) là của chủ dự án; khuyến nghị có.
 
 ## 10. Lịch sử và kết quả
