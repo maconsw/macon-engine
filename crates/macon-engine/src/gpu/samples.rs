@@ -59,6 +59,7 @@ fn branch<Q: Quota>(
     // `mới`: attachment chưa có ô rảnh cùng khoá; `đủ`: mọi cỡ (sau khi thả ô rảnh thì phải tạo lại hết).
     let (mut missing, mut all) = (0_u64, 0_u64);
     for (i, desc) in attachments.iter().enumerate() {
+        // Tới v(v − 1)/2 phép so khi `v` mô tả khác nhau hết; b4 chỉ truyền một. b5 phải xét lại (WP-MSAA 3.5).
         if attachments[..i].contains(desc) {
             continue;
         }
