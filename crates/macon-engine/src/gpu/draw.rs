@@ -567,6 +567,7 @@ impl Gpu {
             clear_rgba(color),
             reads,
             physical,
+            None,
         );
         plan
     }
