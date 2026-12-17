@@ -783,6 +783,33 @@ Kết luận cho từng số đo, xét từ trên xuống:
 %; `render` cảnh viewport IQR −12,9..+12,5 %. Nên CHƯA ĐỦ DỮ LIỆU là kết quả dễ gặp ở home1,
 và ABBA ở đó chủ yếu để phát hiện hồi quy lớn.
 
+**Đăng ký b9 (2026-12-18, cùng commit với công cụ, TRƯỚC lượt đo đầu tiên và trước phép kiểm thước đo).**
+
+- **B** = `d13ad55` (merge #140): commit liền trước merge của PR #141 (b1) trên `main`, tìm bằng
+  `git log --first-parent origin/main`. Không có commit nào khác giữa `d13ad55` và `49444fd` (merge #141). So với `2afadaa`
+  (merge #139, dùng làm "`main` trước b1" ở b5 fix1), `d13ad55` không đổi gì dưới `crates/`.
+- **A** = `9e6ad9c` (`origin/main`, merge #150, sau b8), cấu hình mặc định `Off` (`frame_report` không đặt `Msaa`).
+  `examples/frame_report.rs` và `Cargo.lock` của A và B giống hệt (`git diff d13ad55 9e6ad9c` chỉ thêm
+  `examples/msaa_window.rs` trong `examples/`), nên khác với RT1, B không cần chép tệp nào từ A.
+- Công cụ: `changes/WP-MSAA-perf/` (`prepare.sh` dựng cây ngoài repo; `run.sh` chế độ `abba` và `gauge`; `parse.py`;
+  `test_parse.py`). Lịch, bench, `NOISE`, `LOAD` như `changes/WP-RT1-perf`; `changes/WP-RT1-perf` không đổi, số RT1-b
+  không tính lại.
+- **Cách đọc `tải_ngoài`** (`parse.py`): mỗi vòng hai ảnh chụp ghi bằng builtin của bash (không fork) ngay trước lần chạy
+  đầu và ngay sau lần chạy cuối của vòng; `busy` = tám cột đầu của dòng `cpu` trừ `idle`, `iowait`; CPU của cây bench =
+  `utime + stime + cutime + cstime` của chính shell `run.sh` (cột 14–17 của `/proc/<pid>/stat`); Δt từ `/proc/uptime`.
+  Vòng bị loại vì tải khi `tải_ngoài ≥ 1,0`; loadavg 1 phút thô (lớn nhất của hai ảnh chụp, như RT1) chỉ in ra.
+- **Chờ lúc bắt đầu**: như RT1, chờ loadavg 1 phút < 0,30 tối đa 30 phút; khác RT1, hết giờ chờ thì **vẫn đo** và ghi
+  `LOAD_WAIT=timeout` (vòng nhiễm đã do `tải_ngoài` loại; bỏ cả lượt thì mất một trong hai lượt định trước).
+- **Kiểm thước đo** (`MODE=gauge`, 6 vòng cùng lịch và cùng bench, k = 0 1 2 2 1 0 tiến trình bận một lõi, ghim lõi 0..k−1,
+  ngoài 4 lõi của bench). Đạt khi **mọi** vòng nằm trong dải: k = 0 ⇒ `tải_ngoài` < 0,25; k = 1 ⇒ 0,75..1,25; k = 2 ⇒
+  1,75..2,25 (nên vòng bị loại). Không đạt ⇒ không dùng đại lượng này, dừng và báo PM.
+- **Diễn giải đã chốt trong mã** (chữ ở trên không nói rõ): "vòng sạch" tính riêng cho từng số đo và từng phép so (A/B
+  và A/A'); "cả hai lượt có ≥ 8 vòng sạch" ở nhánh hồi quy lớn nghĩa là ≥ 8 ở cả A/B lẫn A/A'; "chênh lớn nhất của A/A'"
+  là |chênh| lớn nhất trên các vòng sạch A/A' (bề rộng sàn về cả hai phía); IQR là phân vị 0,25 và 0,75 nội suy tuyến
+  tính (hàm `quantile` của RT1); biên được nhận: trung vị A/B đúng +2 % là ĐẠT, IQR chạm đúng ±2 % là đủ phân giải.
+- Mỗi kết luận có ca tính tay trong `test_parse.py` (hàm thuần và log đầy đủ 24 vòng × 2 lượt). Lượt thứ nhất và thứ hai
+  là hai lần gọi `remote-check.sh` riêng, mỗi lần dựng lại cả ba cây.
+
 ## 8. WP-PATH cần gì từ đây (chỉ giao diện)
 
 - `create_*_pipeline(.., samples)` và `PerSamples`: thêm pipeline path là thêm một trường.
