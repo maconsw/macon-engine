@@ -48,11 +48,12 @@ Self-test of `classify` and of every patch site and oracle name against the real
 Predictions are written below BEFORE the run (the `oracles` list of each mutant). Ids MS-1..MS-8 and MS-21 are those
 of `changes/WP-MSAA.md` 6.4 that b1 can check (MS-21 at b1: the target byte count of the book and of the viewport
 admission; its GPU oracle of 6.4, `wide_format_attachment_respects_the_hard_budget`, comes with b4); MS-18 is the one
-of 6.4 that b2 can check. b4 can check MS-9, MS-10 (by the CPU model: frames with
-viewports draw at 4 samples from b5), MS-11, MS-12, MS-13, MS-15, MS-22, MS-23 and MS-25. The other ids are extra
+of 6.4 that b2 can check. b4 can check MS-9, MS-10, MS-11, MS-12, MS-13, MS-15, MS-22,
+MS-23 and MS-25; b5 can check MS-14, MS-16, MS-17, MS-24 and MS-26. The other ids are extra
 mutants, one per behaviour that 6.4 does not list, numbered after every id used so far by 6.4 and the kit (b1:
-MS-27..MS-36; b2: MS-37 and up; b4: MS-58 and up; b4 fix1: MS-81 and up); an id names ONE mutant (checked against the 6.4 table by
-`test_classify.py`). The remaining ids of MS-14..MS-26 belong to b5..b7.
+MS-27..MS-36; b2: MS-37 and up; b4: MS-58 and up; b4 fix1: MS-81 and up; b5: MS-90 and up); an id names ONE mutant (checked against the 6.4 table by
+`test_classify.py`). MS-19 and MS-20 belong to b6 and b7. Ids of mutants that no longer make sense
+are in `RETIRED` and never come back.
 Until msaab1-fix1 the kit named three extra mutants MS-24, MS-25, MS-26, ids that 6.4 now uses for other mutants;
 they are MS-33, MS-34, MS-35 (`RENAMED`; `--report` maps the old ids of a saved log). b4 reaches MS-25 of 6.4, so every
 log since b4 carries the line `KIT_IDS=6.4` and its ids are read as they are.

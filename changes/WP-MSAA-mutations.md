@@ -1,10 +1,11 @@
-# WP-MSAA: bảng đột biến (6.4, bước b1 đến b4 fix1)
+# WP-MSAA: bảng đột biến (6.4, bước b1 đến b5)
 
 Bảng đầy đủ cho `WP-MSAA.md` mục 6.4 và 10 (b1): mỗi đột biến, tệp, chuỗi thay thế CHÍNH XÁC (cũ → mới, thay đúng
 một lần khớp), lệnh chạy riêng từng oracle dự kiến (`--exact`) và kết quả thật của lượt. Bộ vá là
 [`WP-MSAA-mutations/run.py`](WP-MSAA-mutations/run.py), chép từ kit RT1 (cùng luật phân loại: `KILLED` chỉ khi test
 oracle panic ở một dòng `assert*!` của tệp test oracle). 19 đột biến ở b1, thêm 7 ở b2, 10 ở b3, 5 ở b3 fix1, 32 ở
-b4 và 9 ở b4 fix1 (các mục "b2", "b2 fix1", "b3", "b3 fix1", "b4", "b4 fix1" cuối tệp):
+b4, 9 ở b4 fix1 và 21 ở b5 (các mục "b2", "b2 fix1", "b3", "b3 fix1", "b4", "b4 fix1", "b5" cuối tệp; MS-44, MS-45 của b3 đã
+bỏ ở b5):
 
 - Mã của 6.4 kiểm được ở b1: MS-1 đến MS-8, MS-21 (MS-21 ở b1: byte đích của sổ; oracle GPU của 6.4,
   `wide_format_attachment_respects_the_hard_budget`, có từ b4). MS-9 đến MS-26 trừ MS-21 thuộc b2–b7.
@@ -2965,3 +2966,544 @@ Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp (dò
     left: ([1], 1)
    right: ([4], 0)
   ```
+
+## b5: viewport và `R` ở 4 mẫu
+
+**21 đột biến mới**: MS-14, MS-16, MS-17, MS-24, MS-26 của 6.4, và **MS-90 đến MS-105**, liền sau số lớn nhất đã dùng (MS-89),
+mỗi phép một mã. 18 đột biến cũ chạy lại vì điểm vá hay oracle đổi. Hai đột biến **bỏ, mã không dùng lại**: MS-44 và MS-45 ("khung có
+viewport" và "khung có `R`" cũng vẽ 4 mẫu) nay là hành vi đúng; oracle của chúng,
+`x4_frames_with_viewports_or_a_scene_stay_single_sampled`, đã xoá (`RETIRED` trong `run.py`; self-test kiểm).
+
+| Lượt | Mã | Nền | Lần chạy oracle | `KIT_STATUS` |
+|---|---|---|---|---|
+| `b5-kit-1` | MS-14, 16, 17, 24, 26, MS-90 đến MS-104 | 22/22 `PASS` | 34 `KILLED`, 3 `INFRA_ERROR`, 1 `SURVIVED` | 1 |
+| `b5-kit-2` | MS-105; chạy lại MS-9, 10, 13, 15, 22, 23, 24, 46, 47, 48, 52, 53, 55, 56, 57, 58, 78, 87, 90, 92 | 25/25 `PASS` | 39 `KILLED`, 1 `SURVIVED` (MS-22) | 1 |
+| `b5-kit-3` | MS-22, MS-66 | 2/2 `PASS` | 3/3 `KILLED` | 0 |
+
+Lấy lượt sau cùng của mỗi cặp: phần mới **21 đột biến, 38/38 cặp `KILLED`**; phần chạy lại 18 đột biến, 31/31 cặp. Mã engine
+giống nhau ở ba lượt; giữa các lượt chỉ test và kit đổi. Các đột biến khác của kit không chạy lại ở b5 (self-test xác nhận điểm vá
+của chúng vẫn khớp đúng một lần).
+
+**Những lần không `KILLED`, và việc làm sau đó.**
+
+- `reference_model_matches_on_random_sequences` với MS-24, MS-90, MS-92: `INFRA_ERROR`. Mô hình thấy lệch, nhưng test báo bằng
+  `panic!` nên kit không tính. Test nay dùng `assert!`; lượt sau cả ba `KILLED`.
+- `the_scene_remembers_the_samples_it_was_drawn_with` với MS-92: `SURVIVED`. Test bắt đầu từ `R` chưa có nội dung, mà giá trị đầu
+  của `content_samples` trùng giá trị đúng. Test nay vẽ trước một khung 4 mẫu; đột biến nó nhắm tới là MS-105 (ghi số mẫu mà bộ
+  chọn nhận), bị bắt. MS-92 thuộc về hai oracle khác.
+- `a_refused_attachment_keeps_the_scene_target_and_other_idle_slots` với MS-22: `SURVIVED`, do b5 viết lại test này bằng khung thật:
+  `R` bị thả rồi được cấp lại ngay trong khung nên số byte cuối khung không đổi. Test nay đòi `R` chỉ được cấp một lần; bị bắt.
+  Oracle của 6.4, `a_refused_attachment_keeps_the_scene_target`, bắt được ngay ở lượt đầu.
+
+**Oracle khác với dự kiến của 6.4.** MS-26: `a_degraded_root_pass_may_take_the_partial_path` chạy bộ chọn một mình nên không thấy
+`draw.rs` gửi gì; oracle là `four_to_one_samples_redraws_everything`. MS-91 là dạng mà test CPU kia thấy được. MS-16: chỉ gửi 1 mẫu cho
+bộ chọn thì I-10 vẫn chặn (nội dung `R` ở 4 mẫu ⇒ F), nên đột biến đổi cả số mẫu ghi lại; hai luật che nhau, và MS-90 bỏ riêng luật I-9.
+
+**Test viết sau mã, hoặc xanh ngay ở lượt đỏ, nay đã được chứng minh biết đỏ:**
+
+| Test | Đột biến |
+|---|---|
+| `x4_never_takes_the_partial_path` (đỏ ở lượt đầu vì cách dựng ca, không vì mã cũ) | MS-16, MS-90 |
+| `only_the_single_branch_lowers_the_samples` | MS-91 |
+| `the_scene_remembers_the_samples_it_was_drawn_with` | MS-105 |
+| `x4_rejected_viewport_keeps_the_other_passes` | MS-101 |
+| `x4_rejected_root_falls_back_to_one_sample` (thêm ca viewport và `R`) | MS-46 |
+| `viewports_of_one_size_resolve_from_one_attachment` | MS-47, MS-48 |
+
+### Kết quả phần mới
+
+| đột biến | mô tả | oracle | kết quả (dòng panic) |
+|---|---|---|---|
+| MS-14 | Hạ mẫu đếm mỗi pass thay vì mỗi khung | `the_budget_counts_each_attachment_size_once` | `KILLED` (`offscreen/msaa_scene_tests.rs:515`) |
+| MS-14 | Hạ mẫu đếm mỗi pass thay vì mỗi khung | `random_frames_with_viewports_and_a_scene_match_off` | `KILLED` (`offscreen/msaa_scene_tests.rs:642`) |
+| MS-16 | Bộ chọn đường và nội dung `R` đều nhận 1 mẫu (`msaa: false`) | `x4_never_takes_the_partial_path` | `KILLED` (`offscreen/msaa_scene_tests.rs:228`) |
+| MS-17 | Cấp attachment SAU khi chọn đường | `an_attachment_sheds_the_scene_only_when_that_is_enough` | `KILLED` (`offscreen/msaa_scene_tests.rs:385`) |
+| MS-24 | `select` bỏ qua số mẫu của nội dung `R` | `a_sample_change_never_reuses_the_scene_content` | `KILLED` (`gpu/retained/tests.rs:830`) |
+| MS-24 | `select` bỏ qua số mẫu của nội dung `R` | `a_degraded_root_pass_may_take_the_partial_path` | `KILLED` (`gpu/retained/tests.rs:890`) |
+| MS-24 | `select` bỏ qua số mẫu của nội dung `R` | `reference_model_matches_on_random_sequences` | `KILLED` (`gpu/retained/tests.rs:1571`) |
+| MS-24 | `select` bỏ qua số mẫu của nội dung `R` | `four_to_one_samples_redraws_everything` | `KILLED` (`offscreen/msaa_scene_tests.rs:461`) |
+| MS-26 | Bộ chọn đường nhận số mẫu cấu hình, không phải số mẫu hiệu lực | `four_to_one_samples_redraws_everything` | `KILLED` (`offscreen/msaa_scene_tests.rs:474`) |
+| MS-90 | `select` cho đường P ở lớp chính nhiều mẫu (bỏ điều kiện của I-9) | `x4_never_takes_the_partial_path` | `KILLED` (`offscreen/msaa_scene_tests.rs:228`) |
+| MS-90 | `select` cho đường P ở lớp chính nhiều mẫu (bỏ điều kiện của I-9) | `a_degraded_root_pass_may_take_the_partial_path` | `KILLED` (`gpu/retained/tests.rs:890`) |
+| MS-90 | `select` cho đường P ở lớp chính nhiều mẫu (bỏ điều kiện của I-9) | `reference_model_matches_on_random_sequences` | `KILLED` (`gpu/retained/tests.rs:1571`) |
+| MS-91 | Số mẫu hiệu lực của nhánh N4 là số mẫu đã xin | `only_the_single_branch_lowers_the_samples` | `KILLED` (`gpu/samples/tests.rs:332`) |
+| MS-91 | Số mẫu hiệu lực của nhánh N4 là số mẫu đã xin | `a_degraded_root_pass_may_take_the_partial_path` | `KILLED` (`gpu/retained/tests.rs:889`) |
+| MS-92 | Khung ghi `R` không ghi lại số mẫu của nội dung | `a_sample_change_never_reuses_the_scene_content` | `KILLED` (`gpu/retained/tests.rs:824`) |
+| MS-92 | Khung ghi `R` không ghi lại số mẫu của nội dung | `reference_model_matches_on_random_sequences` | `KILLED` (`gpu/retained/tests.rs:1571`) |
+| MS-93 | Attachment đang dùng không nhường hạn mức khi `R` xin chỗ | `scene_target_wins_the_layer_quota_over_idle_msaa` | `KILLED` (`offscreen/msaa_scene_tests.rs:279`) |
+| MS-94 | Cuối khung attachment giữ đặt trước cũ thay vì xin lại sau ô 1 mẫu | `attachments_ask_for_the_quota_last` | `KILLED` (`gpu/targets/tests.rs:686`) |
+| MS-94 | Cuối khung attachment giữ đặt trước cũ thay vì xin lại sau ô 1 mẫu | `random_pool_operations_match_the_model` | `KILLED` (`gpu/targets/tests.rs:2378`) |
+| MS-95 | Cuối khung attachment xin hạn mức trước ô 1 mẫu | `attachments_ask_for_the_quota_last` | `KILLED` (`gpu/targets/tests.rs:686`) |
+| MS-95 | Cuối khung attachment xin hạn mức trước ô 1 mẫu | `random_pool_operations_match_the_model` | `KILLED` (`gpu/targets/tests.rs:2378`) |
+| MS-96 | `unreserve_msaa` trả cả đặt trước của texture viewport đang dùng | `an_attachment_in_use_gives_its_reservation_back` | `KILLED` (`gpu/targets/tests.rs:717`) |
+| MS-96 | `unreserve_msaa` trả cả đặt trước của texture viewport đang dùng | `random_pool_operations_match_the_model` | `KILLED` (`gpu/targets/tests.rs:2378`) |
+| MS-97 | Khử trùng cỡ so từng đôi | `distinct_sizes_do_not_cost_a_comparison_per_pair` | `KILLED` (`gpu/samples/tests.rs:319`) |
+| MS-98 | Mỗi viewport một attachment riêng dù cùng cỡ | `same_size_viewports_share_one_attachment` | `KILLED` (`offscreen/msaa_scene_tests.rs:121`) |
+| MS-98 | Mỗi viewport một attachment riêng dù cùng cỡ | `the_budget_counts_each_attachment_size_once` | `KILLED` (`offscreen/msaa_scene_tests.rs:508`) |
+| MS-99 | Viewport vẽ 1 mẫu trong khung 4 mẫu | `same_size_viewports_share_one_attachment` | `KILLED` (`offscreen/msaa_scene_tests.rs:101`) |
+| MS-99 | Viewport vẽ 1 mẫu trong khung 4 mẫu | `x4_retained_equals_x4_direct` | `KILLED` (`offscreen/msaa_scene_tests.rs:181`) |
+| MS-99 | Viewport vẽ 1 mẫu trong khung 4 mẫu | `x4_keeps_passes_and_submits` | `KILLED` (`offscreen/msaa_tests.rs:354`) |
+| MS-100 | Lớp chính vẽ lên `R` (F) ở 1 mẫu | `same_size_viewports_share_one_attachment` | `KILLED` (`offscreen/msaa_scene_tests.rs:101`) |
+| MS-100 | Lớp chính vẽ lên `R` (F) ở 1 mẫu | `x4_retained_equals_x4_direct` | `KILLED` (`offscreen/msaa_scene_tests.rs:182`) |
+| MS-101 | Lỗi kế hoạch ở một viewport hạ cả khung xuống 1 mẫu | `x4_rejected_viewport_keeps_the_other_passes` | `KILLED` (`offscreen/msaa_tests.rs:427`) |
+| MS-102 | Tạo texture ứng dụng không thả attachment rảnh (không qua phép nhận chỗ) | `an_app_texture_takes_the_room_of_idle_msaa` | `KILLED` (`offscreen/msaa_scene_tests.rs:547`) |
+| MS-103 | Khi chọn số mẫu, texture viewport đã dựng trong khung không tính vào phần giữ | `the_budget_counts_each_attachment_size_once` | `KILLED` (`offscreen/msaa_scene_tests.rs:508`) |
+| MS-103 | Khi chọn số mẫu, texture viewport đã dựng trong khung không tính vào phần giữ | `hard_budget_is_never_exceeded_mid_frame` | `KILLED` (`offscreen/msaa_budget_tests.rs:508`) |
+| MS-104 | Attachment không được giữ sang khung sau dù còn hạn mức | `attachments_stay_between_frames_as_the_layer_quota_allows` | `KILLED` (`offscreen/msaa_scene_tests.rs:327`) |
+| MS-104 | Attachment không được giữ sang khung sau dù còn hạn mức | `same_size_viewports_share_one_attachment` | `KILLED` (`offscreen/msaa_scene_tests.rs:126`) |
+| MS-105 | Nội dung `R` ghi theo số mẫu mà bộ chọn nhận, không theo số mẫu đã encode | `the_scene_remembers_the_samples_it_was_drawn_with` | `KILLED` (`gpu/retained/tests.rs:863`) |
+
+### Kết quả phần chạy lại
+
+| đột biến | mô tả | oracle | kết quả (dòng panic) |
+|---|---|---|---|
+| MS-46 | Kế hoạch lùi vì lỗi ở lớp chính vẫn giữ attachment (3.4: D và 1 mẫu) | `x4_rejected_root_falls_back_to_one_sample` | `KILLED` (`offscreen/msaa_tests.rs:381`) |
+| MS-47 | Pass lớp chính lưu attachment (`Store`) thay vì `Discard` | `root_draws_into_the_attachment_and_resolves` | `KILLED` (`gpu/plan/tests.rs:1016`) |
+| MS-47 | Pass lớp chính lưu attachment (`Store`) thay vì `Discard` | `viewports_of_one_size_resolve_from_one_attachment` | `KILLED` (`gpu/plan/tests.rs:1076`) |
+| MS-48 | Kế hoạch bỏ đích resolve của pass lớp chính | `root_draws_into_the_attachment_and_resolves` | `KILLED` (`gpu/plan/tests.rs:1011`) |
+| MS-48 | Kế hoạch bỏ đích resolve của pass lớp chính | `viewports_of_one_size_resolve_from_one_attachment` | `KILLED` (`gpu/plan/tests.rs:1075`) |
+| MS-52 | Attachment cấp dưới loại `Viewport` (sai thống kê) | `x4_draws_into_one_attachment_and_matches_off` | `KILLED` (`offscreen/msaa_tests.rs:273`) |
+| MS-53 | Attachment giữ cờ `TRANSIENT` của lượt trước: dùng lại ô cũ có cờ khi lượt này không xin cờ | `x4_attachment_is_transient_only_when_it_saves_memory` | `KILLED` (`offscreen/msaa_tests.rs:709`) |
+| MS-55 | Lần vẽ lại vì atlas đầy rơi về 1 mẫu | `x4_redraw_after_a_full_atlas_reuses_the_attachment` | `KILLED` (`offscreen/msaa_tests.rs:462`) |
+| MS-56 | Lần vẽ đầu (atlas đầy giữa khung, bị bỏ) vẽ 1 mẫu, lần vẽ lại 4 mẫu | `x4_redraw_after_a_full_atlas_reuses_the_attachment` | `KILLED` (`offscreen/msaa_tests.rs:462`) |
+| MS-57 | Lần vẽ lại không dùng lại ô vừa rảnh mà tạo attachment mới | `x4_redraw_after_a_full_atlas_reuses_the_attachment` | `KILLED` (`offscreen/msaa_tests.rs:469`) |
+| MS-9 | `choose_samples` chỉ tính attachment đầu tiên (quên cỡ của viewport) | `choose_samples_matches_the_model_around_every_threshold` | `KILLED` (`gpu/samples/tests.rs:206`) |
+| MS-9 | `choose_samples` chỉ tính attachment đầu tiên (quên cỡ của viewport) | `choose_samples_overflow_falls_back_to_one_sample` | `KILLED` (`gpu/samples/tests.rs:247`) |
+| MS-9 | `choose_samples` chỉ tính attachment đầu tiên (quên cỡ của viewport) | `the_budget_counts_each_attachment_size_once` | `KILLED` (`offscreen/msaa_scene_tests.rs:508`) |
+| MS-9 | `choose_samples` chỉ tính attachment đầu tiên (quên cỡ của viewport) | `hard_budget_is_never_exceeded_mid_frame` | `KILLED` (`offscreen/msaa_budget_tests.rs:508`) |
+| MS-10 | Phép chọn số mẫu đếm cỡ trùng nhiều lần (mỗi viewport một attachment) | `the_budget_counts_each_attachment_size_once` | `KILLED` (`offscreen/msaa_scene_tests.rs:510`) |
+| MS-13 | Hạ mẫu không đếm | `a_short_budget_draws_single_sample_and_counts_once` | `KILLED` (`offscreen/msaa_budget_tests.rs:206`) |
+| MS-13 | Hạ mẫu không đếm | `wide_format_attachment_respects_the_hard_budget` | `KILLED` (`gpu/format_tests.rs:148`) |
+| MS-15 | Hạ mẫu nhưng vẫn tạo attachment | `a_short_budget_draws_single_sample_and_counts_once` | `KILLED` (`offscreen/msaa_budget_tests.rs:207`) |
+| MS-15 | Hạ mẫu nhưng vẫn tạo attachment | `wide_format_attachment_respects_the_hard_budget` | `KILLED` (`gpu/format_tests.rs:145`) |
+| MS-22 | Nhánh N4 thả `R` | `a_refused_attachment_keeps_the_scene_target_and_other_idle_slots` | `KILLED` (`offscreen/msaa_budget_tests.rs:919`) |
+| MS-22 | Nhánh N4 thả `R` | `a_refused_attachment_keeps_the_scene_target` | `KILLED` (`offscreen/msaa_scene_tests.rs:410`) |
+| MS-23 | Nhánh N3 không thả `R` | `an_attachment_releases_idle_slots_then_the_scene_only_when_that_is_enough` | `KILLED` (`offscreen/msaa_budget_tests.rs:899`) |
+| MS-23 | Nhánh N3 không thả `R` | `an_attachment_sheds_the_scene_only_when_that_is_enough` | `KILLED` (`offscreen/msaa_scene_tests.rs:385`) |
+| MS-58 | Hạ mẫu đếm mỗi lần vẽ: lần vẽ lại vì atlas đầy đếm hai | `a_short_budget_draws_single_sample_and_counts_once` | `KILLED` (`offscreen/msaa_budget_tests.rs:225`) |
+| MS-66 | N4 giữ attachment rảnh | `a_refused_attachment_keeps_the_scene_target_and_other_idle_slots` | `KILLED` (`offscreen/msaa_budget_tests.rs:916`) |
+| MS-78 | Attachment được cấp dù phép chọn từ chối (b3: không xin chỗ) | `hard_budget_is_never_exceeded_mid_frame` | `KILLED` (`offscreen/msaa_budget_tests.rs:508`) |
+| MS-78 | Attachment được cấp dù phép chọn từ chối (b3: không xin chỗ) | `a_short_budget_draws_single_sample_and_counts_once` | `KILLED` (`offscreen/msaa_budget_tests.rs:205`) |
+| MS-78 | Attachment được cấp dù phép chọn từ chối (b3: không xin chỗ) | `wide_format_attachment_respects_the_hard_budget` | `KILLED` (`gpu/format_tests.rs:144`) |
+| MS-78 | Attachment được cấp dù phép chọn từ chối (b3: không xin chỗ) | `random_frames_with_viewports_and_a_scene_match_off` | `KILLED` (`offscreen/msaa_scene_tests.rs:612`) |
+| MS-87 | `release_idle_msaa` luôn duyệt mọi ô, kể cả ở `Off` | `release_idle_msaa_scans_nothing_without_attachments` | `KILLED` (`gpu/targets/tests.rs:1056`) |
+| MS-87 | `release_idle_msaa` luôn duyệt mọi ô, kể cả ở `Off` | `idle_viewports_yield_to_a_rect_only_when_msaa_is_requested` | `KILLED` (`offscreen/msaa_budget_tests.rs:398`) |
+
+### Điểm vá của phần mới
+
+#### MS-14: Hạ mẫu đếm mỗi pass thay vì mỗi khung
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-        let (attachments, samples) = self.msaa_attachments(&children, physical, built.used());
++        let (attachments, samples) = self.msaa_attachments(&children, physical, built.used());
++        self.work.effects_degraded *= children.len() as u64 + 1;
+```
+
+#### MS-16: Bộ chọn đường và nội dung `R` đều nhận 1 mẫu (`msaa: false`)
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-            samples,
+-            caps,
++            samples: samples.min(1),
++            caps,
+```
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-        let root_samples = plan.root_samples();
++        let root_samples = plan.root_samples().min(1);
+```
+
+#### MS-17: Cấp attachment SAU khi chọn đường
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-        let (attachments, samples) = self.msaa_attachments(&children, physical, built.used());
+-        let decision = if retained {
+-            self.choose_path(frame_damage, built.used(), samples)
+-        } else {
+-            Decision::direct(DirectReason::Disabled)
+-        };
++        let decision = if retained {
++            self.choose_path(frame_damage, built.used(), self.samples)
++        } else {
++            Decision::direct(DirectReason::Disabled)
++        };
++        let (attachments, _) = self.msaa_attachments(&children, physical, built.used());
+```
+
+#### MS-24: `select` bỏ qua số mẫu của nội dung `R`
+
+Tệp `crates/macon-engine/src/gpu/retained/policy.rs`, thay đúng một lần khớp:
+
+```diff
+-        if self.content_samples != input.samples && !reuse_across_samples {
++        if self.content_samples != input.samples && !reuse_across_samples && cfg!(any()) {
+```
+
+#### MS-26: Bộ chọn đường nhận số mẫu cấu hình, không phải số mẫu hiệu lực
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-            self.choose_path(frame_damage, built.used(), samples)
++            self.choose_path(frame_damage, built.used(), self.samples)
+```
+
+#### MS-90: `select` cho đường P ở lớp chính nhiều mẫu (bỏ điều kiện của I-9)
+
+Tệp `crates/macon-engine/src/gpu/retained/policy.rs`, thay đúng một lần khớp:
+
+```diff
+-        if input.samples > 1 || !input.caps.partial {
++        if !input.caps.partial {
+```
+
+#### MS-91: Số mẫu hiệu lực của nhánh N4 là số mẫu đã xin
+
+Tệp `crates/macon-engine/src/gpu/samples.rs`, thay đúng một lần khớp:
+
+```diff
+-            Self::Single => 1,
++            Self::Single => requested,
+```
+
+#### MS-92: Khung ghi `R` không ghi lại số mẫu của nội dung
+
+Tệp `crates/macon-engine/src/gpu/retained/policy.rs`, thay đúng một lần khớp:
+
+```diff
+-            self.content_samples = samples;
++            let _ = samples;
+```
+
+#### MS-93: Attachment đang dùng không nhường hạn mức khi `R` xin chỗ
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-        self.pool.targets.unreserve_msaa();
+```
+
+#### MS-94: Cuối khung attachment giữ đặt trước cũ thay vì xin lại sau ô 1 mẫu
+
+Tệp `crates/macon-engine/src/gpu/targets/book.rs`, thay đúng một lần khớp:
+
+```diff
+-        self.unreserve_msaa();
+-        self.retire_where(t, |desc| desc.samples == 1);
++        self.retire_where(t, |desc| desc.samples == 1);
+```
+
+#### MS-95: Cuối khung attachment xin hạn mức trước ô 1 mẫu
+
+Tệp `crates/macon-engine/src/gpu/targets/book.rs`, thay đúng một lần khớp:
+
+```diff
+-        self.retire_where(t, |desc| desc.samples == 1);
++        self.retire_where(t, |desc| desc.samples > 1);
++        self.retire_where(t, |desc| desc.samples == 1);
+```
+
+#### MS-96: `unreserve_msaa` trả cả đặt trước của texture viewport đang dùng
+
+Tệp `crates/macon-engine/src/gpu/targets/book.rs`, thay đúng một lần khớp:
+
+```diff
+-            if slot.desc.samples > 1 && slot.state == (SlotState::InUse { reserved: true }) {
++            if slot.state == (SlotState::InUse { reserved: true }) {
+```
+
+#### MS-97: Khử trùng cỡ so từng đôi
+
+Tệp `crates/macon-engine/src/gpu/samples.rs`, thay đúng một lần khớp:
+
+```diff
+-    items.sort_unstable();
+-    items.dedup();
++    let mut out: Vec<T> = Vec::new();
++    for item in items.drain(..) {
++        if !out.contains(&item) {
++            out.push(item);
++        }
++    }
++    out.sort_unstable();
++    items = out;
+```
+
+#### MS-98: Mỗi viewport một attachment riêng dù cùng cỡ
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-        let mut attachments = Vec::with_capacity(descs.len());
++        let all = children.iter().map(|child| child.size).chain([physical]);
++        let mut descs: Vec<TargetDesc> = all.map(|size| self.targets.msaa_desc(size)).collect();
++        descs.sort_unstable_by_key(|desc| desc.size);
++        let mut attachments = Vec::with_capacity(descs.len());
+```
+
+#### MS-99: Viewport vẽ 1 mẫu trong khung 4 mẫu
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-                    if let Some(id) = attach(&mut plan, child.size) {
++                    if let Some(id) = None::<TargetId> {
+```
+
+#### MS-100: Lớp chính vẽ lên `R` (F) ở 1 mẫu
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-            PlanPath::Cached => None,
++            PlanPath::Cached | PlanPath::Full => None,
+```
+
+#### MS-101: Lỗi kế hoạch ở một viewport hạ cả khung xuống 1 mẫu
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-        let attachments = if child.is_some() { attachments } else { &[] };
++        let attachments: &[MsaaAttachment] = &[];
+```
+
+#### MS-102: Tạo texture ứng dụng không thả attachment rảnh (không qua phép nhận chỗ)
+
+Tệp `crates/macon-engine/src/gpu/context.rs`, thay đúng một lần khớp:
+
+```diff
+-        self.admit(Item::AppTexture, 0, Demand { gpu, instance: 0 });
++        let _ = (gpu, Item::AppTexture);
+```
+
+#### MS-103: Khi chọn số mẫu, texture viewport đã dựng trong khung không tính vào phần giữ
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-                self.held_outside_pool(),
++                self.held_outside_pool()
++                    .saturating_sub(self.targets.bytes_transient()),
+```
+
+#### MS-104: Attachment không được giữ sang khung sau dù còn hạn mức
+
+Tệp `crates/macon-engine/src/gpu/targets/book.rs`, thay đúng một lần khớp:
+
+```diff
+-            self.retire_where(t, |desc| desc.samples > 1);
++            self.retire_where(t, |desc| desc.samples > 1);
++            self.release_idle_msaa(&FramePins::EMPTY);
+```
+
+#### MS-105: Nội dung `R` ghi theo số mẫu mà bộ chọn nhận, không theo số mẫu đã encode
+
+Tệp `crates/macon-engine/src/gpu/retained/policy.rs`, thay đúng một lần khớp:
+
+```diff
+-            self.content_samples = samples;
++            let _ = samples;
+```
+
+Tệp `crates/macon-engine/src/gpu/retained/policy.rs`, thay đúng một lần khớp:
+
+```diff
+-        if self.content_samples != input.samples && !reuse_across_samples {
++        let drawn = std::mem::replace(&mut self.content_samples, input.samples);
++        if drawn != input.samples && !reuse_across_samples {
+```
+
+### Điểm vá đã đổi của đột biến cũ
+
+Cùng phép đột biến, đặt lại vào mã của b5. MS-10 chuyển sang `draw.rs`, nơi b5 gộp cỡ trùng; MS-22, MS-23, MS-66 giữ điểm vá cũ.
+
+#### MS-46: Kế hoạch lùi vì lỗi ở lớp chính vẫn giữ attachment (3.4: D và 1 mẫu)
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-        let attachments = if child.is_some() { attachments } else { &[] };
+```
+
+#### MS-47: Pass lớp chính lưu attachment (`Store`) thay vì `Discard`
+
+Tệp `crates/macon-engine/src/gpu/plan.rs`, thay đúng một lần khớp:
+
+```diff
+-                store: Store::Discard,
+-                ..self
++                store: Store::Store,
++                ..self
+```
+
+#### MS-48: Kế hoạch bỏ đích resolve của pass lớp chính
+
+Tệp `crates/macon-engine/src/gpu/plan.rs`, thay đúng một lần khớp:
+
+```diff
+-                resolve_to: Some(self.target),
++                resolve_to: None,
+```
+
+#### MS-52: Attachment cấp dưới loại `Viewport` (sai thống kê)
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-                TargetKind::MsaaAttachment,
+-                &mut self.frame_pins,
+-            ) else {
++                TargetKind::Viewport,
++                &mut self.frame_pins,
++            ) else {
+```
+
+#### MS-53: Attachment giữ cờ `TRANSIENT` của lượt trước: dùng lại ô cũ có cờ khi lượt này không xin cờ
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-            .map(|size| self.targets.msaa_desc(size))
++            .map(|size| {
++                let desc = self.targets.msaa_desc(size);
++                let book = self.targets.book();
++                (0..book.slot_count())
++                    .filter_map(|i| book.slot(PoolSlot(i as u32)))
++                    .map(|slot| slot.desc)
++                    .find(|old| {
++                        (old.size, old.samples) == (desc.size, desc.samples)
++                            && old.usage.contains(TargetUsage::TRANSIENT)
++                    })
++                    .unwrap_or(desc)
++            })
+```
+
+#### MS-55: Lần vẽ lại vì atlas đầy rơi về 1 mẫu
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-        let (attachments, samples) = self.msaa_attachments(&children, physical, built.used());
++        let (attachments, samples) = if atlas_reset {
++            (Vec::new(), 1)
++        } else {
++            self.msaa_attachments(&children, physical, built.used())
++        };
+```
+
+#### MS-56: Lần vẽ đầu (atlas đầy giữa khung, bị bỏ) vẽ 1 mẫu, lần vẽ lại 4 mẫu
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-        if self.samples != MSAA_SAMPLES {
++        if self.samples != MSAA_SAMPLES || self.text.overflowed() {
+```
+
+#### MS-57: Lần vẽ lại không dùng lại ô vừa rảnh mà tạo attachment mới
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-        let (attachments, samples) = self.msaa_attachments(&children, physical, built.used());
++        if atlas_reset {
++            self.targets.release_idle(&self.frame_pins);
++        }
++        let (attachments, samples) = self.msaa_attachments(&children, physical, built.used());
+```
+
+#### MS-9: `choose_samples` chỉ tính attachment đầu tiên (quên cỡ của viewport)
+
+Tệp `crates/macon-engine/src/gpu/samples.rs`, thay đúng một lần khớp:
+
+```diff
+-    for desc in attachments {
++    for desc in attachments.iter().take(1) {
+```
+
+#### MS-10: Phép chọn số mẫu đếm cỡ trùng nhiều lần (mỗi viewport một attachment)
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-        let samples = self.grant_attachments(&descs, live);
++        let all = children.iter().map(|child| child.size).chain([physical]);
++        let all: u64 = all.map(|size| self.targets.msaa_desc(size).bytes()).sum();
++        let once: u64 = descs.iter().map(TargetDesc::bytes).sum();
++        let samples = self.grant_attachments(&descs, live + all - once);
+```
+
+#### MS-13: Hạ mẫu không đếm
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-                self.release_idle_attachments();
+-                self.work.effects_degraded = 1;
++                self.release_idle_attachments();
+```
+
+#### MS-15: Hạ mẫu nhưng vẫn tạo attachment
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-        if samples == 1 {
+-            return (Vec::new(), 1);
++        if samples == 1 {
++            for desc in descs {
++                let _ = self.targets.acquire(
++                    &self.core.device,
++                    desc,
++                    TargetKind::MsaaAttachment,
++                    &mut self.frame_pins,
++                );
++            }
++            return (Vec::new(), 1);
+```
+
+#### MS-58: Hạ mẫu đếm mỗi lần vẽ: lần vẽ lại vì atlas đầy đếm hai
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-        self.work.effects_degraded = 0;
+```
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-                self.release_idle_attachments();
+-                self.work.effects_degraded = 1;
++                self.release_idle_attachments();
++                self.work.effects_degraded += 1;
+```
+
+#### MS-78: Attachment được cấp dù phép chọn từ chối (b3: không xin chỗ)
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-        let samples = self.grant_attachments(&descs, live);
++        let samples = self.grant_attachments(&descs, live).max(self.samples);
+```
+
+#### MS-87: `release_idle_msaa` luôn duyệt mọi ô, kể cả ở `Off`
+
+Tệp `crates/macon-engine/src/gpu/targets/book.rs`, thay đúng một lần khớp:
+
+```diff
+-        if self.msaa_slots == 0 {
+-            return 0;
++        if self.msaa_slots == 0 && cfg!(any()) {
++            return 0;
+```
