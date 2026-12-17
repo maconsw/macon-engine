@@ -124,7 +124,8 @@ fn physical_to_logical(physical: PhysicalSize<u32>, scale_factor: f64) -> Size {
 /// Mở cửa sổ và chạy vòng lặp tới khi `App` gọi `exit` hoặc cửa sổ đóng.
 ///
 /// Trên `wasm32` trả `Error::EventLoop` ngay (chưa hỗ trợ trên web, ADR 0018 E-W1): vòng lặp này chặn luồng và
-/// khởi tạo GPU đồng bộ.
+/// khởi tạo GPU đồng bộ. Trả `Error::Unsupported` nếu `config.msaa` là `Msaa::X4` mà adapter không vẽ được 4 mẫu ở
+/// định dạng của bề mặt cửa sổ (xem [`WindowConfig::with_msaa`]).
 pub fn run(config: WindowConfig, app: impl App) -> Result<(), Error> {
     // `cfg!` (không phải `#[cfg]`): phần dưới vẫn được biên dịch trên wasm32 nên không sinh cảnh báo mã chết.
     if cfg!(target_arch = "wasm32") {
@@ -223,7 +224,8 @@ impl<A: App> Runner<A> {
         );
         window.set_ime_allowed(DEFAULT_IME_ALLOWED);
         let size = window.inner_size();
-        let mut renderer = Renderer::new(window.clone(), (size.width, size.height))?;
+        let mut renderer =
+            Renderer::new(window.clone(), (size.width, size.height), self.config.msaa)?;
         renderer
             .attach_memory(&self.memory)
             .map_err(|e| Error::Budget(e.to_string()))?;

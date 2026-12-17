@@ -1,6 +1,7 @@
 //! Sự kiện nền tảng theo kiểu của Macon, `App` và cấu hình cửa sổ. Không biết `winit`.
 
 use crate::geometry::{Point, Size};
+use crate::graphics::msaa::Msaa;
 use crate::memory::MemoryPressure;
 use crate::runtime::clipboard::ClipboardError;
 use crate::runtime::context::Context;
@@ -47,6 +48,8 @@ pub struct WindowConfig {
     pub title: String,
     /// Kích thước vùng client ban đầu (dp).
     pub size: Size,
+    /// Số mẫu mỗi pixel khi vẽ cửa sổ. Mặc định `Msaa::Off`. Xem [`WindowConfig::with_msaa`].
+    pub msaa: Msaa,
 }
 
 impl WindowConfig {
@@ -66,6 +69,7 @@ impl WindowConfig {
         Self {
             title: title.into(),
             size,
+            msaa: Msaa::Off,
         }
     }
 
@@ -80,6 +84,26 @@ impl WindowConfig {
     #[must_use]
     pub const fn with_size(mut self, size: Size) -> Self {
         self.size = size;
+        self
+    }
+
+    /// Đặt số mẫu mỗi pixel (MSAA) cho mọi khung của cửa sổ. [`Msaa::X4`] cần adapter vẽ được 4 mẫu và resolve ở định
+    /// dạng THẬT của bề mặt cửa sổ (định dạng mà bề mặt chọn, có thể khác định dạng của `OffscreenConfig`): không thì
+    /// `platform::run` trả [`crate::Error::Unsupported`] nêu tên adapter và định dạng, không lùi âm thầm về `Off`.
+    /// Giao diện thường không cần `X4` (xem [`Msaa`]).
+    ///
+    /// ```
+    /// use macon_engine::geometry::Size;
+    /// use macon_engine::graphics::msaa::Msaa;
+    /// use macon_engine::platform::WindowConfig;
+    ///
+    /// let config = WindowConfig::new("Xin chào", Size::new(800.0, 600.0)).with_msaa(Msaa::X4);
+    /// assert_eq!(config.msaa, Msaa::X4);
+    /// assert_eq!(WindowConfig::new("Xin chào", Size::new(800.0, 600.0)).msaa, Msaa::Off);
+    /// ```
+    #[must_use]
+    pub const fn with_msaa(mut self, msaa: Msaa) -> Self {
+        self.msaa = msaa;
         self
     }
 }

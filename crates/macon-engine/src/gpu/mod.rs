@@ -26,6 +26,9 @@
 //!   định dạng thật.
 //! - `pipeline_tests` (chỉ test, WP-MSAA b2): bảng pipeline theo số mẫu (`PerSamples`) và số pipeline bộ vẽ tạo
 //!   ở cấu hình `Off`.
+//! - `window_msaa_tests` (chỉ test, WP-MSAA b7): đường cửa sổ ở `Msaa::X4` không cần cửa sổ thật: khả năng 4 mẫu
+//!   của định dạng bề mặt thật, attachment tạo trong khung lỗi, bề mặt `PostMultiplied` (ảnh so với `Off`, đích trung
+//!   gian và attachment rảnh).
 //!
 //! Module riêng tư: bên ngoài chỉ dùng các tên `pub(crate)` re-export ở đây. Phụ thuộc trong module đi một
 //! chiều từ `surface`/`draw` xuống các module lá (`instance`, `target`, `recovery`, `pipeline`, `batch`).
@@ -64,6 +67,8 @@ mod text_render;
 mod textures;
 mod timer;
 mod unpremultiply;
+#[cfg(test)]
+mod window_msaa_tests;
 
 pub(crate) use admit::Item as AdmitItem;
 #[cfg(test)]

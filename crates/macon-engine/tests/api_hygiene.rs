@@ -54,6 +54,7 @@ fn msaa_defaults_to_off() {
     assert_eq!(OffscreenConfig::new().msaa, Msaa::Off);
     assert_eq!(OffscreenConfig::default().msaa, Msaa::Off);
     assert_eq!(HeadlessConfig::new(SIZE).msaa, Msaa::Off);
+    assert_eq!(WindowConfig::new("t", SIZE).msaa, Msaa::Off);
 }
 
 #[test]
@@ -179,6 +180,21 @@ fn window_config_new_and_setters() {
     let changed = config.with_title("u").with_size(other);
     assert_eq!(changed.title, "u");
     assert_eq!(changed.size, other);
+    assert_eq!(changed.msaa, Msaa::Off, "setter khác không bật MSAA");
+}
+
+/// WP-MSAA b7 (Q-M11): `with_msaa` chỉ đổi trường `msaa`; đặt lại `Off` thì cấu hình như chưa đặt.
+#[test]
+fn window_config_with_msaa() {
+    let base = WindowConfig::new("t", SIZE).with_size(Size::new(640.0, 480.0));
+    let config = base.clone().with_msaa(Msaa::X4);
+    assert_eq!(config.msaa, Msaa::X4);
+    assert_eq!(
+        (config.title.as_str(), config.size),
+        ("t", base.size),
+        "setter khác giữ nguyên"
+    );
+    assert_eq!(config.with_msaa(Msaa::Off), base);
 }
 
 #[test]
