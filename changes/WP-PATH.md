@@ -297,10 +297,18 @@ impl PathPrimitive {
   - **Path bị hoãn**: không vẽ ở khung này, `paths_deferred += 1`, `record_leaf(None)` và `drop_mark` (khung coi như có
     primitive bị bỏ: damage toàn khung kế tiếp, `R` Cũ, như hàng "bỏ" của 3.12). Không cộng `over_budget`, không
     `paths_dropped`.
-  - **Hội tụ**: list, scale và kiểu không đổi, cửa sổ không chuyển sang `Hidden` ⇒ mọi path có kết quả sau tối đa `N` khung, `N` =
-    số path chưa có kết quả ở khung đầu. Chứng minh: kết quả của mọi path trong list được ghim (3.4) nên không mất; mỗi khung có
-    path trượt thì path trượt đầu tiên chạy xong và thành một mục (lưới, lỗi hoặc cỡ); vậy số path chưa có kết quả giảm ít nhất
-    1 mỗi khung. Bản trước không ghim nên **sai**. Mô phỏng (A.8), trần 8 MiB, mỗi path vượt ngân sách khung:
+  - **Hội tụ**: mọi path có kết quả sau tối đa `N` khung, `N` = số path trượt cache ở khung đầu (gồm mục cỡ nay đã vừa chỗ), **với
+    điều kiện** suốt `N` khung đó:
+    1. list (gồm kiểu, `offset`, clip), scale và cỡ đích không đổi: đổi scale hay kiểu là đổi `PathKey`, đổi cỡ đích làm path đang bị
+       cull thành thấy được;
+    2. cửa sổ không chuyển sang `Hidden` (chuyển là xoá cache, 3.4);
+    3. không path nào bị từ chối chỗ (ngân sách instance và `max_buffer_size` đủ cho cả list).
+
+    Chứng minh: theo 1 và 2, kết quả của mọi path trong list được ghim nên không mất; theo 3, không có mục cỡ mới và không lưới nào đổi
+    thành mục cỡ, nên không path nào trượt lại; mỗi khung có path trượt thì path trượt đầu tiên chạy xong và thành một mục (lưới hoặc
+    lỗi). Vậy số path trượt giảm ít nhất 1 mỗi khung. Mất một điều kiện thì đếm lại từ khung kế tiếp với `N` mới. Phản ví dụ (A.11):
+    bốn path đổi scale ở khung 3 ⇒ đủ ở khung 6, không phải 4; list có path bị từ chối chỗ ⇒ 3 khung dù `N` = 2, vì path đứng trước
+    vừa có lưới lấy chỗ của path giữa và nhả chỗ cho một mục cỡ phía sau. Bản trước không ghim nên **sai**. Mô phỏng (A.8), trần 8 MiB, mỗi path vượt ngân sách khung:
 
     | Danh sách | Bản trước, 1.000 khung | Có ghim |
     |---|---|---|
@@ -309,10 +317,11 @@ impl PathPrimitive {
     | mười lưới 1 MiB | 0 khung đủ, path thứ mười không bao giờ hiện | đủ từ khung 10, cache 10 MiB |
     | tám lưới 1 MiB (vừa trần) | đủ từ khung 8 | đủ từ khung 8 |
 
-  - **Redraw tự xin phải dừng.** Bộ vẽ chỉ xin khung tiếp khi khung này có path hoãn **và** số khung tự xin liên tiếp chưa vượt số
-    path hoãn ở khung đầu chuỗi. Theo phần hội tụ, van này không bao giờ chạm; nó chặn vòng redraw vô hạn khi có lỗi hoặc cache bị
-    xoá liên tục. Chạm van: dừng xin, ảnh thiếu path, `paths_deferred` còn lớn hơn 0 nên ứng dụng thấy được. Khung do ứng dụng xin
-    bắt đầu chuỗi mới.
+  - **Redraw tự xin phải dừng** (bảo đảm riêng, **không** cần điều kiện nào của phần hội tụ). Một *chuỗi redraw* bắt đầu ở khung
+    không do bộ vẽ tự xin (ứng dụng xin, đổi scale, đổi cỡ) và gồm các khung tự xin liền sau. Bộ vẽ chỉ xin khung tiếp khi khung này
+    có path hoãn **và** số khung đã tự xin trong chuỗi còn nhỏ hơn số path hoãn ở khung đầu chuỗi. Vậy số khung tự xin của **mỗi
+    chuỗi** ≤ số path hoãn ở khung đầu chuỗi đó; số chuỗi thì do bên ngoài quyết. Đủ điều kiện hội tụ thì chuỗi vẽ xong trước khi
+    chạm van. Thiếu điều kiện thì van có thể chạm: dừng xin, ảnh thiếu path, `paths_deferred` còn lớn hơn 0 nên ứng dụng thấy được.
   - **Ai xin khung kế tiếp**: hôm nay bộ vẽ không tự xin khung; yêu cầu redraw đi từ lệnh của ứng dụng
     (`headless.rs:1242-1253`, `outcome.request_redraw`). Hoãn cần một kênh mới "khung chưa đủ, xin khung tiếp" từ bộ vẽ
     tới vòng lặp cửa sổ và headless. b3 đọc mã vòng lặp (`platform`, `headless`) để chọn chỗ nối trong ranh giới của
@@ -325,7 +334,8 @@ impl PathPrimitive {
     `deferred_paths_appear_within_the_bound` (số khung ≤ `N`), `offscreen_ignores_the_frame_budget`. Thêm cho hội tụ (b2):
     `an_oversized_mesh_does_not_starve_the_next_path` (`[A, B]`, lưới A lớn hơn trần), `a_working_set_above_the_cap_converges` (ba
     lưới 5/8 trần), `a_zero_cap_cache_still_converges`, `a_changing_list_does_not_starve_an_old_miss`,
-    `a_rejected_mesh_is_not_tessellated_again`. Cho hạch toán (b2): `overlap_count_stops_at_the_remaining_budget`,
+    `a_rejected_mesh_is_not_tessellated_again`, `a_scale_change_or_hidden_restarts_the_bound` (đổi scale, rồi `Hidden`, giữa lúc còn path
+    hoãn: đủ trong `N` khung **tính từ lúc đổi**). Cho hạch toán (b2): `overlap_count_stops_at_the_remaining_budget`,
     `deferral_is_never_cached_as_an_error`, `work_units_saturate`, `a_miss_is_deferred_only_for_the_work_left` (đo `u` của A và B khi
     chạy riêng; B có `tests > 0`. Ngân sách đúng `u_A + u_B`: cả hai chạy, `tessellate_units` = ngân sách. Bớt 1 đơn vị: B hoãn,
     `tessellate_units = u_A + u_kiểm_B`). Trần cache trong test đặt nhỏ bằng tham số, không dựng lưới
@@ -610,14 +620,17 @@ impl PathPrimitive {
 - **I-P4** Không path nào bị bỏ hay hoãn mà không đếm (`paths_dropped`, `paths_deferred`); `Err(Budget)` của offscreen khi
   và chỉ khi có `over_budget` (như hôm nay).
 - **I-P5** Path không đổi (`PathId`, kiểu, scale) ⇒ không tessellate lại khi còn trong cache, kể cả khi kết quả là `Err`
-  (`path_cache_misses` = 0 từ khung 2).
+  (`path_cache_misses` = 0 từ khung 2). Ngoại lệ: mục cỡ nay đã vừa chỗ thì tessellate lại để có lưới (3.4).
 - **I-P9** Công tessellation một khung, tính bằng đơn vị của 3.5 và gồm cả kiểm trước, ≤ ngân sách + công của tối đa hai path
   đơn lẻ. Không phát biểu gì về ms.
 - **I-P6** Byte cache sau mỗi khung ≤ `max(PATH_CACHE_BYTES, B_dùng)`, `B_dùng` = byte thực được hạch toán của tập dùng ở khung đó:
   `Σ (8·capacity(positions) + 4·capacity(indices) + PATH_ENTRY_BYTES)`, gồm cả mục lỗi và mục cỡ (3.4). Không suy `B_dùng` từ byte path
   của khung. Byte khung ≤ trần cứng ở mọi lần tạo buffer.
 - **I-P10** Cache không giữ sống dữ liệu `Path` nào: thả bản `Path` cuối của ứng dụng là giải phóng nó (3.4).
-- **I-P11** List không đổi ⇒ mọi path có kết quả sau tối đa `N` khung, và số khung bộ vẽ tự xin luôn hữu hạn (3.5).
+- **I-P11** Hai bảo đảm riêng (3.5):
+  - *hội tụ, có điều kiện*: list (gồm kiểu, clip), scale và cỡ đích không đổi, cửa sổ không chuyển sang `Hidden`, không path nào bị từ
+    chối chỗ ⇒ mọi path có kết quả sau tối đa `N` khung, `N` = số path trượt cache ở khung đầu;
+  - *redraw, không điều kiện*: trong mỗi chuỗi redraw, số khung bộ vẽ tự xin ≤ số path hoãn ở khung đầu chuỗi.
 - **I-P7** `Auto`: pass không có path luôn 1 mẫu và không có attachment; pass có path 4 mẫu trừ khi N4; N4 ⇒ ảnh giống
   từng byte ảnh `Off` cùng list (I-7 của WP-MSAA).
 - **I-P8** Lưới tô của lyon không chồng (bội mẫu = 1).
@@ -856,7 +869,7 @@ dừng bước, tìm nguyên nhân hoặc đề xuất hạ trần cho PM; khôn
 | R-7 | Golden mới vượt trần 100 KiB | dừng, hỏi PM |
 | R-8 | Snap đỉnh của adapter thô (`b < 8`) hoặc luật hoà khác top-left: tham chiếu lệch, nhiều mẫu không chắc | b0 dò `b` và luật hoà; tham chiếu theo adapter; trần ≤ 1 % mẫu mỗi chế độ (3.14) chỉ cho tập golden và chỉ có bằng chứng với `b = 8`: `b < 8` ⇒ dừng, hỏi PM |
 | R-9 | Lưới lyon có cạnh chữ T (T-junction): khe hoặc chồng ở mẫu nằm đúng cạnh | oracle 2 và 4 (6.4) bắt; chưa kiểm |
-| R-10 | Path hoãn (3.5) làm hình hiện trễ vài khung khi nhiều path mới cùng lúc | đếm `paths_deferred`; chặn `N` khung cho `N` path (I-P11); đo b0/b9 |
+| R-10 | Path hoãn (3.5) làm hình hiện trễ vài khung khi nhiều path mới cùng lúc | đếm `paths_deferred`; chặn `N` khung cho `N` path khi đủ điều kiện của I-P11, số khung tự xin luôn bị chặn; đo b0/b9 |
 | R-12 | Tập đang dùng lớn hơn 8 MiB làm cache phình theo cảnh. Phần độ dài lưới ≤ byte path đã nhận chỗ của khung; phần **không** bị byte đó chặn: capacity dư, metadata mỗi mục, mục lỗi và mục cỡ (200.000 path lỗi: 12,21 MiB với 0 byte nhận chỗ, A.10) | `path_cache_bytes`; mục rời list bị thu hồi ngay cuối khung kế; Q-P19 |
 | R-11 | Kênh "xin khung tiếp" cho path hoãn chạm ranh giới `runtime`/`gpu` | b3 đọc mã vòng lặp trước khi viết; Q-P18 |
 
@@ -1505,3 +1518,45 @@ triangle: cache 100 admitted 80 ; cache > admitted for V = [3, 4, 5, 6, 7]
 131073 error entries: 8388672 B = 8.0 MiB, admitted 0, above cap True
 200000 error entries: 12800000 B = 12.21 MiB, admitted 0, above cap True
 ```
+
+### A.11 Điều kiện của hội tụ (3.5, I-P11, vòng sửa 1 của 2026-12-17)
+
+Mỗi path là `(tên, byte cần)`; mỗi khung chỉ một path trượt chạy được (path nào cũng vượt ngân sách công). `state` là cache do list
+trước để lại. In từng khung `(path vẽ được, số path trượt, số path hoãn)` tới khung không còn hoãn. `room 11`: không đủ chỗ cho cả
+list; `room 18`: đủ. Dòng cuối: bốn path, kết quả mất ở khung 3 (đổi scale hoặc `Hidden`).
+
+```python
+def run(paths,room,state,frames=12,reset=None):
+    out=[]
+    for f in range(1,frames+1):
+        if f==reset: state={}
+        left=room; ran=False; miss=deferred=0; drawn=''
+        for name,size in paths:
+            s=state.get(name)
+            if s=='size' and size>left: continue
+            if s!='mesh':
+                miss+=1
+                if ran: deferred+=1; continue
+                ran=True
+            if size<=left: left-=size; state[name]='mesh'; drawn+=name
+            else: state[name]='size'
+        out.append((drawn,miss,deferred))
+        if deferred==0 and (reset is None or f>=reset): return out
+    return out
+P=[('A',1),('B',6),('C',7),('D',4)]; OLD=lambda:{'C':'mesh','D':'size'}
+print('room 11',run(P,11,OLD()))
+print('room 18',run(P,18,OLD()))
+Q=[(c,1) for c in 'ABCD']
+print('same list:',len(run(Q,99,{})),'frames; results lost at frame 3:',len(run(Q,99,{},reset=3)),'frames')
+```
+
+Kết quả (máy dev, Python 3.10, 2026-12-17):
+
+```text
+room 11 [('AC', 2, 1), ('AB', 2, 1), ('ABD', 1, 0)]
+room 18 [('AC', 3, 2), ('ABC', 2, 1), ('ABCD', 1, 0)]
+same list: 4 frames; results lost at frame 3: 6 frames
+```
+
+`room 11` có 2 path trượt ở khung đầu mà cần 3 khung: ở khung 2, B có lưới làm C hết chỗ, và D (mục cỡ) lại vừa.
+Khung đầu chỉ hoãn 1 path nên van redraw dừng sau khung 2: D hiện ở khung kế tiếp do bên ngoài xin, và tới đó `paths_deferred` = 1.
