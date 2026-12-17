@@ -799,8 +799,9 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   chủ dự án duyệt (C-6, C-7); không tự sửa ADR.
 
 - **Q-M13** (PM, 2026-12-17): trần tính theo sổ (byte danh nghĩa đang sở hữu), phần tài nguyên đang chờ GPU nằm ngoài sổ: **có**; ghi rõ trong rustdoc.
-  **Q-M14** (PM, 2026-12-17): I-9 đọc "MSAA bật" theo **số mẫu của khung**, không theo cấu hình: **có**. Khi các pass của một
-  khung khác số mẫu (`Auto`), "số mẫu của khung" là số mẫu của pass gốc, như `content_samples` của I-10. Q-P19 của WP-PATH
+  **Q-M14** (PM, 2026-12-17): I-9 đọc "MSAA bật" theo **số mẫu của khung**, không theo cấu hình: **có**.
+  (Diễn giải của kế hoạch, không phải lời PM: khi các pass của một khung khác số mẫu, như ở `Auto`, "số mẫu của khung" là số mẫu của
+  pass gốc, như `content_samples` của I-10.) Q-P19 của WP-PATH
   (cache lưới vượt 8 MiB khi chính khung đang vẽ cần nhiều hơn) là của chủ dự án; khuyến nghị có.
 
 ## 10. Lịch sử và kết quả
