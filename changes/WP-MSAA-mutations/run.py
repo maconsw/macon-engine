@@ -116,7 +116,7 @@ MUTANTS = [
         "                .any(|&r| self.desc(r, env).is_some_and(|d| d.samples > 1))",
         "                .any(|_| false)")],
      [P_K13, P_ARB]),
-    ("MS-6", "Byte của target tính như 1 mẫu (`TargetDesc::msaa` 33.177.600 B ở 1080p, 8 B/px)", [(BOOK,
+    ("MS-6", "Byte của target tính như 1 mẫu (`TargetDesc::msaa` ở 1080p, 8 B/px phải là 66.355.200 B)", [(BOOK,
         "            .and_then(|b| b.checked_mul(u64::from(self.samples)))",
         "            .and_then(|b| b.checked_mul(1))")],
      [T_BYTES, T_SIZE, P_ACCEPT]),
