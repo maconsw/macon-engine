@@ -52,7 +52,8 @@ fn renderer(msaa: Msaa, level: ProfileLevel) -> Option<OffscreenRenderer> {
 
 fn draw(r: &mut OffscreenRenderer) -> (Image, FrameStats) {
     let image = r.render(&scene(), size(TARGET), 1.0, BACKGROUND, None);
-    (image.expect("render"), r.last_frame_stats())
+    assert!(image.is_ok(), "khung phải vẽ được: {:?}", image.err());
+    (image.expect("đã khẳng định ở trên"), r.last_frame_stats())
 }
 
 /// Số mẫu đã cấu hình tới được bộ vẽ: `X4` tạo thêm đúng hai attachment (cỡ viewport và cỡ đích, 16 byte mỗi pixel), tính

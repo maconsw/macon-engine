@@ -217,10 +217,10 @@ fn const_builders_work_in_const_context() {
     // Kiểm ngay lúc biên dịch: giá trị hằng phải đúng.
     const {
         assert!(CONST_OFFSCREEN.prefer_software);
-        assert!(matches!(CONST_OFFSCREEN.msaa, Msaa::X4));
         assert!(CONST_BUDGET.max_gpu_bytes == 3);
         assert!(CONST_BUDGET.max_cpu_bytes == 4);
     }
+    assert_eq!(CONST_OFFSCREEN.msaa, Msaa::X4);
 }
 
 /// Danh sách MỌI biến thể không mang dữ liệu của `PhysicalKey` (hai biến thể mang mã là `Unnamed` và
