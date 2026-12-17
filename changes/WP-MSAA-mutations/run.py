@@ -12,7 +12,8 @@ a `debug_assert` of `read_back` (INFRA_ERROR), so the mutants that do that are j
 b3 fix1 adds the redraw test of that file (MS-55 to MS-57). b4 adds the CPU model of `gpu::samples::tests`, the CPU tests
 of `gpu::admit::attachment_tests`, the GPU tests of `offscreen::msaa_budget_tests` and one more of `gpu::format_tests`.
 b6 adds the first oracles outside the lib test binary: `tests/offscreen/msaa.rs` (GPU, public API),
-`tests/api_hygiene.rs` (CPU) and, for MS-129, one test of each image suite that now also runs at `X4`.
+`tests/api_hygiene.rs` (CPU) and, for MS-129, one test of each image suite that now also runs at `X4`. b6 fix1 adds two
+CPU tests of `tests/clip.rs` and drops `MACON_UPDATE_GOLDEN` from the environment of every oracle (`run_command`).
 
 POSIX only (home1 is Linux): a timeout kills the whole process group (`start_new_session` + `os.killpg`); the kit
 checks the platform first and stops with INFRA_ERROR elsewhere. Run from the root of a COPY of the worktree (e.g.
@@ -53,7 +54,7 @@ admission; its GPU oracle of 6.4, `wide_format_attachment_respects_the_hard_budg
 of 6.4 that b2 can check. b4 can check MS-9, MS-10, MS-11, MS-12, MS-13, MS-15, MS-22,
 MS-23 and MS-25; b5 can check MS-14, MS-16, MS-17, MS-24 and MS-26; b6 can check MS-19. The other ids are extra
 mutants, one per behaviour that 6.4 does not list, numbered after every id used so far by 6.4 and the kit (b1:
-MS-27..MS-36; b2: MS-37 and up; b4: MS-58 and up; b4 fix1: MS-81 and up; b5: MS-90 and up; b5 fix1: MS-107 and up; b6: MS-106, kept for it by 6.4, and MS-112 and up); an id names ONE mutant (checked against the 6.4 table by
+MS-27..MS-36; b2: MS-37 and up; b4: MS-58 and up; b4 fix1: MS-81 and up; b5: MS-90 and up; b5 fix1: MS-107 and up; b6: MS-106, kept for it by 6.4, and MS-112 and up; b6 fix1: MS-130 and up); an id names ONE mutant (checked against the 6.4 table by
 `test_classify.py`). MS-20 belongs to b7. Ids of mutants that no longer make sense
 are in `RETIRED` and never come back.
 Until msaab1-fix1 the kit named three extra mutants MS-24, MS-25, MS-26, ids that 6.4 now uses for other mutants;
@@ -83,6 +84,8 @@ PROFILE = f"{ENG}/src/profile.rs"
 MSAA = f"{ENG}/src/graphics/msaa.rs"
 OFFSCREEN = f"{ENG}/src/offscreen.rs"
 HEADLESS = f"{ENG}/src/headless.rs"
+CLIP = f"{ENG}/tests/clip.rs"
+COMMON = f"{ENG}/tests/common/mod.rs"
 
 # Default per-oracle timeout (s): covers rebuilding the test binary after a patch plus the slowest oracle (the
 # random models take a few seconds each on home1; the GPU oracle a few seconds on the software adapter).
@@ -189,6 +192,9 @@ I_GRADIENT = ("offscreen", "paint::gradient_rects_match_the_cpu_golden_at_every_
 I_EMOJI = ("text_color", "colour_emoji_matches_golden_at_1x")
 I_RTL = ("text_rtl_golden", "hebrew_matches_golden_at_100_125_150_200_percent")
 I_CLIP = ("clip", "x4_scissor_leak_is_only_the_top_row_and_left_column")
+# b6 fix1: the rules of the clip tests, on fixed pixels and fake adapters (CPU).
+C_JUDGE = ("clip", "an_x4_pixel_is_judged_by_the_off_pixel_of_the_same_adapter")
+C_PROBE = ("clip", "a_probe_result_is_only_used_for_the_adapter_it_ran_on")
 H_DEFAULT = ("api_hygiene", "msaa_defaults_to_off")
 H_OFFSCREEN = ("api_hygiene", "offscreen_config_with_msaa")
 H_HEADLESS = ("api_hygiene", "headless_config_each_setter_changes_only_its_field")
@@ -200,7 +206,8 @@ ALL_ORACLES = [P_ACCEPT, P_K13, P_LIMITS, P_ARB, P_RESOLVE, T_BYTES, T_SIZE, T_K
                OB_SAME, OB_RETRY, OB_REDRAW, OB_N4, OB_N3, S_DISTINCT, S_EFFECTIVE, P_SHARED, T_LAST, T_YIELD, R_CHANGE,
                R_DEGRADED, R_DRAWN, R_MODEL, SC_SHARE, SC_DIRECT, SC_PARTIAL, SC_QUOTA, SC_TABLE, SC_N4, SC_N3, SC_FOUR,
                SC_BUDGET, SC_APP, SC_RANDOM, SC_IDS, SC_STAY, T_UNSUPPORTED, OM_UNSUPPORTED, M_COUNTS, M_LEVEL, M_ALLOC,
-               M_HEADLESS, H_DEFAULT, H_OFFSCREEN, H_HEADLESS, I_AB, I_SHAPES, I_GRADIENT, I_EMOJI, I_RTL, I_CLIP]
+               M_HEADLESS, H_DEFAULT, H_OFFSCREEN, H_HEADLESS, I_AB, I_SHAPES, I_GRADIENT, I_EMOJI, I_RTL, I_CLIP,
+               C_JUDGE, C_PROBE]
 
 # Old kit id → current id (msaab1-fix1): the runs `msaab1-kit-1217`, `msaab1-kit2-1217`, `msaab1-kit3-1217` logged
 # the old ids, which 6.4 of the plan now gives to other mutants. Only for logs without `KIT_IDS` (b4).
@@ -840,6 +847,31 @@ MUTANTS = [
         "        count: samples,\n",
         "        count: samples,\n        mask: if samples == 1 { !0 } else { 0b0111 },\n")],
      [I_AB, I_SHAPES, I_GRADIENT, I_EMOJI, I_RTL, I_CLIP]),
+    # b6 fix1 (Codex b6 round 1, and the red Windows job). MS-130 and MS-131 are invisible to a test that reads no stats
+    # of the headless frames; MS-132 and MS-133 patch the rules of the clip tests themselves, because the 4-sample half
+    # of those tests is skipped on home1 (known scissor leak).
+    ("MS-130", "Khung headless thứ 24 (khung cuối của ca hạn mức thiếu) không đủ ngân sách cho attachment", [(HEADLESS,
+        "        let list = commands.list.take().unwrap_or_default();\n",
+        "        let list = commands.list.take().unwrap_or_default();\n"
+        "        if attempt == 24 {\n"
+        "            let held = renderer.resource_stats().gpu_bytes_held;\n"
+        "            renderer.set_budget(ResourceBudget::new(held + 60_000, u64::MAX));\n"
+        "        }\n")],
+     [I_AB]),
+    ("MS-131", "Khung headless ở `X4` báo thừa một pass", [(HEADLESS,
+        "        (result.map(Some), work)\n",
+        "        let extra = u32::from(self.config.msaa != Msaa::Off);\n"
+        "        let passes = work.passes + extra;\n"
+        "        (result.map(Some), FrameWork { passes, ..work })\n")],
+     [I_AB]),
+    ("MS-132", "Test clip nhận pixel `X4` lệch `Off` hai mã", [(CLIP,
+        "    (0..4).all(|c| a[c].abs_diff(b[c]) <= 1)\n",
+        "    (0..4).all(|c| a[c].abs_diff(b[c]) <= 2)\n")],
+     [C_JUDGE]),
+    ("MS-133", "Kết quả dò scissor của adapter đầu tiên dùng cho mọi adapter", [(COMMON,
+        "        if let Some((_, known)) = self.0.iter().find(|(known, _)| known == id) {\n",
+        "        if let Some((_, known)) = self.0.iter().find(|(known, _)| known == id || cfg!(all())) {\n")],
+     [C_PROBE]),
 ]
 
 VERDICTS = ["PASS", "KILLED", "SURVIVED", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR"]
