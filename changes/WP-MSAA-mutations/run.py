@@ -1,0 +1,468 @@
+"""WP-MSAA mutation kit (6.4), started at b1; kept in the repo so the patches can be checked against the report.
+
+Copied from `changes/WP-RT1-mutations/run.py` (same rules, verdicts, classifier, timeout and restore path); differs
+only in the targets, the oracles and the mutants. b1 oracles: CPU tests of the lib test binary (`gpu::plan::tests`,
+`gpu::targets::tests`) and one GPU test of the lib (`gpu::format_tests`, software adapter). Every oracle run gets
+`MACON_REQUIRE_GPU=1`, so a missing adapter fails the base run (INFRA_ERROR) instead of a silent `SKIPPED`. Oracles
+run one at a time (one GPU test process, CLAUDE.md).
+
+POSIX only (home1 is Linux): a timeout kills the whole process group (`start_new_session` + `os.killpg`); the kit
+checks the platform first and stops with INFRA_ERROR elsewhere. Run from the root of a COPY of the worktree (e.g.
+the home1 build dir made by `remote-check.sh`), never from the worktree itself: mutants patch source files in place
+(restored in `finally`). The kit refuses to run in a directory that has `.git` (a checkout or worktree). It never
+deletes anything: cleaning the copy is the launcher's job.
+
+    python3 changes/WP-MSAA-mutations/run.py > mut.log; rc=$?; cat mut.log; exit $rc
+    python3 changes/WP-MSAA-mutations/run.py --report mut.log   # Markdown table from the kit + a run log
+
+1. Base: every oracle test must be PASS on the unmutated tree.
+2. Each mutant: check EVERY patch site in memory first (literal replace, exactly one match per site, applied in
+   order), only then write the files; run each PREDICTED oracle test alone (`--exact`, with a timeout); restore
+   the original bytes in `finally` and check them.
+3. Each oracle run gets one verdict (`classify`):
+   - KILLED: exit 101, exactly that one test ran and FAILED, and its test thread panicked at a line of one of the
+     oracle test files (`TEST_FILES`, whole files of test code; no inline `mod tests` is parsed) whose code
+     (comment stripped) invokes an assert macro (`assert!`, `assert_eq!`, `assert_ne!`, `debug_assert*!`);
+   - SURVIVED: exactly that one test ran and passed;
+   - PASS: same as SURVIVED, on the base tree;
+   - BUILD_ERROR: rustc errors;
+   - TIMEOUT: the run exceeded `--timeout` seconds (process group killed; the output is then drained for at most
+     `DRAIN_TIMEOUT` seconds);
+   - INFRA_ERROR: anything else (test not found, SKIPPED, panic outside an assertion of test code, e.g. a wgpu
+     validation error, a `debug_assert!` of the engine, an `unwrap`/`expect`, unexpected exit code).
+4. Print a table; KIT_STATUS=0 only if every base run is PASS and every predicted oracle run is KILLED.
+
+Self-test of `classify` and of every patch site and oracle name against the real tree (no cargo):
+`python -m unittest discover -s changes/WP-MSAA-mutations -p "test_*.py"` from the repo root.
+
+Predictions are written below BEFORE the run (the `oracles` list of each mutant). Ids MS-1..MS-8 and MS-21 are those
+of `changes/WP-MSAA.md` 6.4 that b1 can check (MS-21 at b1: the target byte count of the book and of the viewport
+admission; its GPU oracle of 6.4, `wide_format_attachment_respects_the_hard_budget`, comes with b4). MS-24 and up are
+extra b1 mutants, one per behaviour of b1 that 6.4 does not list. MS-9..MS-20, MS-22 and MS-23 belong to b2..b7.
+"""
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+
+ENG = "crates/macon-engine"
+PLAN = f"{ENG}/src/gpu/plan.rs"
+BOOK = f"{ENG}/src/gpu/targets/book.rs"
+TARGETS = f"{ENG}/src/gpu/targets.rs"
+DRAW = f"{ENG}/src/gpu/draw.rs"
+POLICY = f"{ENG}/src/gpu/retained/policy.rs"
+
+# Default per-oracle timeout (s): covers rebuilding the test binary after a patch plus the slowest oracle (the
+# random models take a few seconds each on home1; the GPU oracle a few seconds on the software adapter).
+DEFAULT_TIMEOUT = 1200
+# After a timeout and the kill of the process group: how long (s) to drain the output before dropping the pipe.
+DRAIN_TIMEOUT = 5
+
+P = "gpu::plan::tests::"
+T = "gpu::targets::tests::"
+F = "gpu::format_tests::"
+# Oracle tests: (binary, exact path). Every oracle is in the lib test binary.
+P_ACCEPT = ("lib", P + "validate_accepts_a_resolved_multisampled_pass")
+P_K13 = ("lib", P + "validate_rejects_load_store_or_read_of_multisampled")
+P_LIMITS = ("lib", P + "validate_limits_sample_counts_usage_and_format")
+P_UNUSED = ("lib", P + "validate_rejects_unused_transients")
+P_ARB = ("lib", P + "arbitrary_plans_match_the_reference_checker")
+T_BYTES = ("lib", T + "output_bytes_follow_the_target_format")
+T_SIZE = ("lib", T + "target_bytes_follow_size_format_and_samples")
+T_KEY = ("lib", T + "acquire_matches_the_full_key")
+T_FLAGS = ("lib", T + "target_usage_flags_are_distinct_bits")
+T_TRIM = ("lib", T + "idle_msaa_is_trimmed_before_viewports")
+T_RANDOM = ("lib", T + "random_pool_operations_match_the_model")
+G_WIDE = ("lib", F + "wide_format_viewport_respects_the_hard_budget")
+
+ALL_ORACLES = [P_ACCEPT, P_K13, P_LIMITS, P_UNUSED, P_ARB, T_BYTES, T_SIZE, T_KEY, T_FLAGS, T_TRIM, T_RANDOM, G_WIDE]
+
+K13_OPS = ("                && !(matches!(pass.load, Load::Clear(_))\n"
+           "                    && pass.store == Store::Discard\n"
+           "                    && pass.resolve_to.is_some())\n")
+
+# (id, description, [(file, old, new)], predicted oracles).
+MUTANTS = [
+    ("MS-1", "K7 nhận mọi số mẫu (2, 8 như 4)", [(PLAN,
+        "                _ => false,\n            };",
+        "                _ => TargetUsage::ATTACHMENT\n"
+        "                    .union(TargetUsage::TRANSIENT)\n"
+        "                    .contains(target.usage),\n            };")],
+     [P_LIMITS, P_ARB]),
+    ("MS-2", "K10 miễn luôn target 1 mẫu", [(PLAN,
+        "                !written[id] || !read[id]",
+        "                false")],
+     [P_UNUSED, P_ARB]),
+    ("MS-3", "K13 bỏ kiểm `Discard`", [(PLAN,
+        "                    && pass.store == Store::Discard\n                    && pass.resolve_to.is_some())",
+        "                    && pass.resolve_to.is_some())")],
+     [P_K13, P_ARB]),
+    ("MS-4", "K13 bỏ kiểm resolve", [(PLAN,
+        "                    && pass.store == Store::Discard\n                    && pass.resolve_to.is_some())",
+        "                    && pass.store == Store::Discard)")],
+     [P_K13, P_ARB]),
+    ("MS-5", "K13 bỏ kiểm đọc (attachment trong `reads`)", [(PLAN,
+        "                .any(|&r| self.desc(r, env).is_some_and(|d| d.samples > 1))",
+        "                .any(|_| false)")],
+     [P_K13, P_ARB]),
+    ("MS-6", "Byte của target tính như 1 mẫu (`TargetDesc::msaa` 33.177.600 B ở 1080p, 8 B/px)", [(BOOK,
+        "            .and_then(|b| b.checked_mul(u64::from(self.samples)))",
+        "            .and_then(|b| b.checked_mul(1))")],
+     [T_BYTES, T_SIZE, P_ACCEPT]),
+    ("MS-7", "Thứ tự cắt: không ưu tiên attachment rảnh trước viewport", [(BOOK,
+        "                        Some((desc.samples > 1, *idle, Reverse(*since), i))",
+        "                        Some((false, *idle, Reverse(*since), i))")],
+     [T_TRIM, T_RANDOM]),
+    ("MS-8", "Khoá pool bỏ `samples`", [(BOOK,
+        "                if slot.desc != desc {",
+        "                if (slot.desc.size, slot.desc.format, slot.desc.usage) != (desc.size, desc.format, desc.usage) {")],
+     [T_KEY]),
+    ("MS-21", "Byte đích lấy hằng 4 B/px thay vì định dạng thật (sổ)", [(BOOK,
+        "            Self::Output { bytes_per_pixel } => bytes_per_pixel as u64,",
+        "            Self::Output { .. } => 4,")],
+     [T_BYTES, G_WIDE]),
+    ("MS-24", "Phép xin chỗ viewport lấy hằng 4 B/px (`draw.rs`)", [(DRAW,
+        "                    let new_bytes = desc.bytes();",
+        "                    let new_bytes = u64::from(size.0) * u64::from(size.1) * 4;")],
+     [G_WIDE]),
+    ("MS-25", "Byte của `R` lấy hằng 4 B/px (`scene_bytes`)", [(POLICY,
+        "    TargetDesc::scene(size, format).bytes()",
+        "    let _ = format;\n    TargetDesc::scene(size, TargetFormat::Output { bytes_per_pixel: 4 }).bytes()")],
+     [T_BYTES]),
+    ("MS-26", "`output_format` lùi âm thầm về 4 B/px khi định dạng không có số byte", [(TARGETS,
+        "        Some(bytes_per_pixel) if bytes_per_pixel > 0 && format.block_dimensions() == (1, 1) => {",
+        "        None => Ok(TargetFormat::Output { bytes_per_pixel: 4 }),\n"
+        "        Some(bytes_per_pixel) if bytes_per_pixel > 0 && format.block_dimensions() == (1, 1) => {")],
+     [T_BYTES]),
+    ("MS-27", "`output_format` nhận định dạng nén (byte mỗi khối coi như mỗi pixel)", [(TARGETS,
+        "        Some(bytes_per_pixel) if bytes_per_pixel > 0 && format.block_dimensions() == (1, 1) => {",
+        "        Some(bytes_per_pixel) if bytes_per_pixel > 0 => {")],
+     [T_BYTES]),
+    ("MS-28", "K7 cho `TRANSIENT` trên target 1 mẫu", [(PLAN,
+        "                1 => !target.usage.contains(TargetUsage::TRANSIENT),",
+        "                1 => true,")],
+     [P_LIMITS, P_ARB]),
+    ("MS-29", "K7 cho target 4 mẫu mọi usage (vd. `SAMPLED`, `COPY_SRC`)", [(PLAN,
+        "                MSAA_SAMPLES => TargetUsage::ATTACHMENT\n"
+        "                    .union(TargetUsage::TRANSIENT)\n"
+        "                    .contains(target.usage),",
+        "                MSAA_SAMPLES => true,")],
+     [P_LIMITS, P_ARB]),
+    ("MS-30", "K10 của target nhiều mẫu không đòi resolve", [(PLAN,
+        "                !resolved[id]",
+        "                false")],
+     [P_LIMITS, P_ARB]),
+    ("MS-31", "K13 bỏ kiểm `Clear` (cho `Load` vào attachment nhiều mẫu)", [(PLAN,
+        K13_OPS,
+        "                && !(pass.store == Store::Discard\n"
+        "                    && pass.resolve_to.is_some())\n")],
+     [P_K13, P_ARB]),
+    ("MS-32", "Cờ `TRANSIENT` trùng bit với `COPY_DST`", [(BOOK,
+        "    pub(crate) const TRANSIENT: Self = Self(16);",
+        "    pub(crate) const TRANSIENT: Self = Self(8);")],
+     [T_FLAGS]),
+]
+
+VERDICTS = ["PASS", "KILLED", "SURVIVED", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR"]
+# An assert macro invocation (in code, after stripping a `//` comment).
+ASSERT_RE = re.compile(r"\b(?:debug_)?assert(?:_eq|_ne)?!\s*[(\[{]")
+
+
+def test_cmd(oracle):
+    binary, name = oracle
+    cmd = ["cargo", "test", "-p", "macon-engine", "--locked"]
+    cmd += ["--lib"] if binary == "lib" else ["--test", binary]
+    return cmd + ["--", "--exact", name, "--nocapture"]
+
+
+def read(path):
+    with open(path, encoding="utf-8", newline="") as f:
+        return f.read()
+
+
+def write(path, text):
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
+
+
+def panic_site(out, name):
+    """(path, line, [panic line + up to 3 message lines]) of the first panic of the test thread `name`, or None."""
+    lines = out.splitlines()
+    pat = re.compile(r"^thread '" + re.escape(name) + r"' (?:\(\d+\) )?panicked at (.+?):(\d+):\d+:")
+    for i, line in enumerate(lines):
+        m = pat.match(line)
+        if m:
+            return m.group(1).replace("\\", "/"), int(m.group(2)), lines[i:i + 4]
+    return None
+
+
+def source_line(path, line):
+    """Line `line` (1-based) of `path` in the tree as it is NOW (patched, while the mutant is applied)."""
+    try:
+        return read(path).split("\n")[line - 1]
+    except (OSError, IndexError):
+        return ""
+
+
+def classify(out, code, timed_out, name, mutated):
+    """(verdict, reason) of one oracle run; see the module doc. `mutated`: the run is on a mutant."""
+    if timed_out:
+        return "TIMEOUT", "process group killed after the timeout"
+    if re.search(r"^error(\[E\d+\])?: ", out, re.M) and "running 1 test" not in out:
+        return "BUILD_ERROR", "rustc error before the test ran"
+    if "SKIPPED" in out:
+        return "INFRA_ERROR", "test printed SKIPPED"
+    ran_one = "running 1 test" in out
+    if code == 0:
+        if ran_one and re.search(r"^test " + re.escape(name) + r" \.\.\. ok$", out, re.M) \
+                and "test result: ok. 1 passed" in out:
+            return ("SURVIVED" if mutated else "PASS"), "the one test passed"
+        return "INFRA_ERROR", "exit 0 but the test did not run exactly once"
+    if not (ran_one and re.search(r"^test " + re.escape(name) + r" \.\.\. FAILED$", out, re.M)):
+        return "INFRA_ERROR", f"exit {code} without the test failing (did it run?)"
+    site = panic_site(out, name)
+    if site is None:
+        return "INFRA_ERROR", "test failed without a panic of its thread"
+    path, line, _message = site
+    if code != 101:
+        return "INFRA_ERROR", f"unexpected exit {code} (crash?)"
+    if not path.startswith(f"{ENG}/"):
+        return "INFRA_ERROR", f"panic outside macon-engine at {path}:{line}"
+    text = source_line(path, line)
+    if ASSERT_RE.search(text.split("//")[0]):
+        if in_test_code(path, line):
+            return "KILLED", f"assertion at {path}:{line}"
+        return "INFRA_ERROR", f"assertion outside test code at {path}:{line}"
+    return "INFRA_ERROR", f"panic at {path}:{line} is not an assertion: {text.strip()[:80]}"
+
+
+# The test files of the oracles, each one test code from its first line to its last (a `#[cfg(test)]` module in its
+# own file). A panic is test code only there: every oracle lives in one of them.
+TEST_FILES = (
+    f"{ENG}/src/gpu/plan/tests.rs",
+    f"{ENG}/src/gpu/targets/tests.rs",
+    f"{ENG}/src/gpu/format_tests.rs",
+)
+# Test binary → (file of the oracles of each module prefix). Checked against the real tree by `test_classify.py`.
+ORACLE_SOURCES = {
+    ("lib", P): f"{ENG}/src/gpu/plan/tests.rs",
+    ("lib", T): f"{ENG}/src/gpu/targets/tests.rs",
+    ("lib", F): f"{ENG}/src/gpu/format_tests.rs",
+}
+
+
+def in_test_code(path, line):
+    """Line `line` of `path` is test code: `path` is one of `TEST_FILES` (the line does not matter)."""
+    del line
+    return path in TEST_FILES
+
+
+def platform_problem(name=os.name, has_killpg=hasattr(os, "killpg")):
+    """None if the kit can run here (POSIX with process groups), else why not."""
+    if name != "posix" or not has_killpg:
+        return f"the kit runs on POSIX only (process groups, os.killpg); this is {sys.platform}"
+    return None
+
+
+def run_command(cmd, timeout):
+    """(output, exit code, timed out) of `cmd`, started in a new session. On timeout: SIGKILL to the whole group
+    (cargo and the test binary), then drain the output for at most `DRAIN_TIMEOUT` s; if a process outside the
+    group still holds the pipe, keep the output read so far and close the pipe. `MACON_REQUIRE_GPU=1`: a GPU oracle
+    without an adapter fails instead of printing `SKIPPED` and passing."""
+    env = dict(os.environ, MACON_REQUIRE_GPU="1")
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, env=env)
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+        return out.decode("utf-8", "replace"), proc.returncode, False
+    except subprocess.TimeoutExpired:
+        pass
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    try:
+        out, _ = proc.communicate(timeout=DRAIN_TIMEOUT)
+    except subprocess.TimeoutExpired as e:
+        out = e.output or b""
+        proc.stdout.close()
+        try:
+            proc.wait(timeout=DRAIN_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            pass
+    return out.decode("utf-8", "replace"), proc.returncode, True
+
+
+def run(label, oracle, timeout, mutated):
+    started = time.time()
+    out, code, timed_out = run_command(test_cmd(oracle), timeout)
+    verdict, reason = classify(out, code, timed_out, oracle[1], mutated)
+    ran = "running 1 test" in out
+    lines = [l for l in out.splitlines()
+             if l.startswith("MODEL") or "panicked" in l or l.startswith("test result")
+             or l.startswith("error") or "SKIPPED" in l]
+    site = panic_site(out, oracle[1])
+    msg = site[2] if site else []
+    print(f"--- {label} {oracle[1]}: exit {code}, ran={ran}, verdict={verdict} ({reason}), "
+          f"{time.time() - started:.0f} s", flush=True)
+    for l in lines[-6:]:
+        print("    " + l[:400])
+    for l in msg:
+        print("    | " + l[:600])
+    return verdict
+
+
+def patched(mid, patches):
+    """{path: (original, mutated)} after checking EVERY site in memory; raises ValueError, touching nothing."""
+    files = {}
+    for path, old, new in patches:
+        original, cur = files.get(path, (None, None))
+        if original is None:
+            original = cur = read(path)
+        n = cur.count(old)
+        if n != 1:
+            raise ValueError(f"{mid}: {n} matches in {path} for {old!r}")
+        files[path] = (original, cur.replace(old, new, 1))
+    return files
+
+
+def main(timeout):
+    problem = platform_problem()
+    if problem:
+        print(f"INFRA_ERROR: {problem}")
+        print("KIT_STATUS=1")
+        return 1
+    sys.stdout.reconfigure(line_buffering=True)
+    if os.path.exists(".git"):
+        print("REFUSED: .git here; run the kit from a copy of the tree (see the module doc)")
+        print("KIT_STATUS=1")
+        return 1
+    pristine = {path: read(path) for path in {p for _, _, patches, _ in MUTANTS for p, _, _ in patches}}
+    status = 0
+    print(f"=== BASE (timeout {timeout} s per run)")
+    for oracle in ALL_ORACLES:
+        verdict = run("BASE", oracle, timeout, mutated=False)
+        if verdict != "PASS":
+            print(f"BASE {verdict} {oracle[1]}")
+            status = 1
+    if status:
+        print("KIT_STATUS=1 (base not green)")
+        return 1
+    table = []
+    for mid, desc, patches, oracles in MUTANTS:
+        print(f"=== MUTANT {mid}: {desc}")
+        try:
+            files = patched(mid, patches)
+        except ValueError as e:
+            print(f"PATCH_ERROR {e}")
+            table.append((mid, desc, [(o[1], "PATCH_ERROR") for o in oracles]))
+            status = 1
+            continue
+        results = []
+        try:
+            for path, (_, text) in files.items():
+                write(path, text)
+            for oracle in oracles:
+                verdict = run(mid, oracle, timeout, mutated=True)
+                results.append((oracle[1], verdict))
+                if verdict != "KILLED":
+                    status = 1
+        finally:
+            # Every file, even if one write fails; checked just below and again against `pristine` at the end.
+            for path, (original, _) in files.items():
+                try:
+                    write(path, original)
+                except OSError as e:
+                    print(f"RESTORE_ERROR {path}: {e}")
+        for path, (original, _) in files.items():
+            if read(path) != original:
+                print(f"RESTORE_FAILED {path}")
+                print("KIT_STATUS=1 (restore failed)")
+                return 1
+        table.append((mid, desc, results))
+    for path, text in pristine.items():
+        if read(path) != text:
+            print(f"RESTORE_FAILED {path}")
+            status = 1
+    print("\n=== TABLE")
+    counts = {}
+    for mid, desc, results in table:
+        for name, verdict in results:
+            counts[verdict] = counts.get(verdict, 0) + 1
+            print(f"MUTANT {mid} | {desc} | {name} | {verdict}")
+    print("COUNTS " + ", ".join(f"{v}={counts[v]}" for v in VERDICTS + ["PATCH_ERROR"] if v in counts))
+    print(f"KIT_STATUS={status}")
+    return status
+
+
+def parse_log(path):
+    """Blocks of a run log: {(label, test name): (exit code, ran, verdict, [detail lines])} plus KIT_STATUS."""
+    blocks, status, key = {}, None, None
+    head_re = re.compile(r"^--- (\S+) (\S+): exit (-?\d+), ran=(True|False), verdict=(\w+)")
+    for line in open(path, encoding="utf-8", errors="replace").read().splitlines():
+        m = head_re.match(line)
+        if m:
+            key = (m.group(1), m.group(2))
+            blocks[key] = (int(m.group(3)), m.group(4) == "True", m.group(5), [])
+        elif line.startswith("    ") and key:
+            blocks[key][3].append(line[4:])
+        else:
+            key = None
+            if line.startswith("KIT_STATUS="):
+                status = line
+    return blocks, status
+
+
+def fenced(lines, lang=""):
+    return [f"```{lang}"] + [l.replace("```", "'''") for l in lines] + ["```"]
+
+
+def report(path):
+    """Markdown: every mutant with its exact patches, commands and the verdict recorded in the log `path`."""
+    blocks, status = parse_log(path)
+    counts = {}
+    for (label, _), (_, _, verdict, _) in blocks.items():
+        if label != "BASE":
+            counts[verdict] = counts.get(verdict, 0) + 1
+    out = ["Đếm theo loại (lần chạy oracle dự kiến trên đột biến): "
+           + ", ".join(f"`{v}` {counts[v]}" for v in VERDICTS if v in counts) + ".", ""]
+    out += ["## Bảng tóm tắt", "", "| đột biến | mô tả | oracle | kết quả |", "|---|---|---|---|"]
+    for mid, desc, _, oracles in MUTANTS:
+        for oracle in oracles:
+            verdict = blocks.get((mid, oracle[1]), (None, False, "KHÔNG CHẠY", []))[2]
+            out.append(f"| {mid} | {desc} | `{oracle[1]}` | `{verdict}` |")
+    out += ["", "## Lượt nền (cây không đột biến)", ""]
+    out += ["| oracle | nhị phân | exit | chạy 1 test | loại | dòng `test result` |", "|---|---|---:|---|---|---|"]
+    for binary, name in ALL_ORACLES:
+        code, ran, verdict, lines = blocks.get(("BASE", name), (None, False, "KHÔNG CHẠY", []))
+        result = next((l for l in lines if l.startswith("test result")), "—")
+        out.append(f"| `{name}` | `{binary}` | {code} | {'có' if ran else 'KHÔNG'} | `{verdict}` | `{result}` |")
+    out += ["", "## Đột biến", ""]
+    for mid, desc, patches, oracles in MUTANTS:
+        out += [f"### {mid}: {desc}", ""]
+        for path_, old, new in patches:
+            out += [f"Tệp `{path_}`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):", ""]
+            out += fenced([f"-{l}" for l in old.rstrip("\n").split("\n")]
+                          + [f"+{l}" for l in new.rstrip("\n").split("\n")], "diff")
+            out.append("")
+        for oracle in oracles:
+            cmd = " ".join(test_cmd(oracle))
+            code, ran, verdict, lines = blocks.get((mid, oracle[1]), (None, False, "KHÔNG CHẠY", []))
+            out += [f"- `{cmd}`: **{verdict}**, exit {code}, chạy 1 test: {'có' if ran else 'không'}.", ""]
+            detail = [l[2:] if l.startswith("| ") else l for l in lines]
+            if detail:
+                out += ["  " + l for l in fenced(detail)] + [""]
+    out += [f"Dòng kết luận của lượt: `{status}`."]
+    return "\n".join(out) + "\n"
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["--report"]:
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stdout.write(report(sys.argv[2]))
+        sys.exit(0)
+    limit = DEFAULT_TIMEOUT
+    if sys.argv[1:2] == ["--timeout"]:
+        limit = int(sys.argv[2])
+    sys.exit(main(limit))
