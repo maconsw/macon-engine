@@ -236,12 +236,24 @@ impl Lifetimes {
 pub(crate) struct FramePlan {
     passes: Vec<PassDesc>,
     transients: Vec<TransientDecl>,
+    /// Trần số target tạm, thấp hơn `MAX_TRANSIENTS` (chỉ test: hết `TargetId` mà không cần 65.536 texture).
+    #[cfg(test)]
+    limit: Option<usize>,
 }
 
 impl FramePlan {
     /// Kế hoạch rỗng.
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// Kế hoạch rỗng chỉ nhận `limit` target tạm (chỉ test); `None`: như [`FramePlan::new`].
+    #[cfg(test)]
+    pub(crate) fn limited(limit: Option<usize>) -> Self {
+        Self {
+            limit,
+            ..Self::default()
+        }
     }
 
     /// Khai target tạm ở ô `slot` của sổ pool. Lỗi thì kế hoạch không đổi: đã có `MAX_TRANSIENTS` target
@@ -256,6 +268,10 @@ impl FramePlan {
         let Ok(index) = u16::try_from(self.transients.len()) else {
             return Err(DeclareError::TooMany);
         };
+        #[cfg(test)]
+        if self.limit.is_some_and(|limit| usize::from(index) >= limit) {
+            return Err(DeclareError::TooMany);
+        }
         if self.transients.iter().any(|decl| decl.slot == slot) {
             return Err(DeclareError::SlotShared);
         }

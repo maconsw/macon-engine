@@ -14,7 +14,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::display_list::{RectPrimitive, SegmentKey, SegmentPrimitive, ViewportPrimitive};
 use crate::geometry::{Point, Rect};
-use crate::gpu::{MSAA_SAMPLES, PathCaps, admit_log, scene_select_log};
+use crate::gpu::{MSAA_SAMPLES, PathCaps, PlanFault, admit_log, scene_select_log};
 use crate::memory::MemoryProfile;
 use crate::profile::{DirectReason, RenderPath, SceneTargetState};
 
@@ -542,6 +542,97 @@ fn the_budget_counts_each_attachment_size_once() {
             }
         }
     }
+}
+
+/// Số viewport mà bộ vẽ đã bỏ tới giờ.
+fn viewports_skipped(r: &OffscreenRenderer) -> u64 {
+    r.resource_stats().diagnostics.viewports_skipped
+}
+
+/// I-8, I-9 ở giới hạn `TargetId`: kế hoạch 4 mẫu cần 8 target tạm (năm viewport, ba cỡ attachment), kế hoạch 1 mẫu cần 5.
+/// Thiếu id cho BẤT KỲ target nào của kế hoạch 4 mẫu (attachment của lớp chính, của viewport, hay chính texture viewport)
+/// thì CẢ khung vẽ 1 mẫu: ảnh giống `Off` từng byte, đếm hạ mẫu một lần, không bỏ viewport nào mà `Off` vẽ. Giới hạn thật
+/// (65.536) kiểm ở `declare_stops_at_the_last_target_id`; ở đây trần hạ xuống bằng `Gpu::target_ids`.
+#[test]
+fn a_refused_target_id_draws_the_whole_frame_at_one_sample() {
+    const IDS: usize = FIVE.len() + 3;
+    let _watchdog = crate::gpu::test_watchdog();
+    let scene = with(direct_scene(), &viewports(&FIVE));
+    for retained in [false, true] {
+        // 8: vừa đủ. 7: thiếu attachment của lớp chính. 6, 5: viewport thứ năm, thứ tư. 4: attachment của cỡ 20 × 10, và cả
+        // `Off` cũng bỏ một viewport. 1: attachment của viewport đầu.
+        for limit in [IDS, 7, 6, 5, 4, 1] {
+            let Some((mut off, mut x4)) = pair(retained) else {
+                return;
+            };
+            let (mut text_off, mut text_x4) = (text_system(), text_system());
+            let mut lowered = 0;
+            let frames = [None, Some(limit), Some(limit), None];
+            for (frame, limit) in frames.into_iter().enumerate() {
+                let what = format!("R {retained}, trần {limit:?}, khung {frame}");
+                for r in [&mut off, &mut x4] {
+                    r.gpu.target_ids = limit;
+                }
+                let list = with(scene.clone(), &mark(frame as f32 * 0.25));
+                let (a, off_work) = draw(&mut off, &list, SIZE, &mut text_off);
+                let (b, work) = draw(&mut x4, &list, SIZE, &mut text_x4);
+                let (a, b) = (image(a, &what), image(b, &what));
+                let fits = limit.is_none_or(|ids| ids >= IDS);
+                let passes = limit.map_or(FIVE.len(), |ids| ids.min(FIVE.len())) + 1;
+                let samples = if fits { MSAA_SAMPLES } else { 1 };
+                lowered += u64::from(!fits);
+                assert_eq!(x4.gpu.drawn_samples, vec![samples; passes], "{what}");
+                assert_eq!(
+                    degraded(&x4, &work),
+                    (u64::from(!fits), lowered),
+                    "{what}: hạ mẫu"
+                );
+                assert_eq!(
+                    viewports_skipped(&x4),
+                    viewports_skipped(&off),
+                    "{what}: viewport bị bỏ"
+                );
+                assert_eq!(
+                    (work.submits, work.passes, work.render_path),
+                    (1, off_work.passes, off_work.render_path),
+                    "{what}"
+                );
+                if fits {
+                    close(&a, &b, &what);
+                } else {
+                    assert_eq!(
+                        work.transient_peak_bytes, off_work.transient_peak_bytes,
+                        "{what}: kế hoạch 1 mẫu không có attachment"
+                    );
+                    same(&a, &b, &what);
+                }
+            }
+        }
+    }
+}
+
+/// Một quyết định số mẫu cho cả khung: kế hoạch 4 mẫu thiếu id nên khung xuống 1 mẫu, rồi `validate` từ chối pass của
+/// viewport đầu. Kế hoạch lùi bớt một viewport nên nay đủ id cho 4 mẫu, nhưng khung đã hạ mẫu (và đã đếm) vẫn vẽ 1 mẫu.
+#[test]
+fn a_frame_lowered_by_target_ids_stays_at_one_sample() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some((mut off, mut x4)) = pair(false) else {
+        return;
+    };
+    let (mut text_off, mut text_x4) = (text_system(), text_system());
+    let list = with(direct_scene(), &viewports(&FIVE));
+    for r in [&mut off, &mut x4] {
+        r.gpu.target_ids = Some(FIVE.len() - 1 + 3);
+        r.gpu.plan_fault = Some(PlanFault::FirstViewport);
+    }
+    let (a, _) = draw(&mut off, &list, SIZE, &mut text_off);
+    let (b, work) = draw(&mut x4, &list, SIZE, &mut text_x4);
+    let (a, b) = (image(a, "Off"), image(b, "4 mẫu"));
+    assert_eq!(x4.gpu.plan_fallbacks, 1);
+    assert_eq!(x4.gpu.drawn_samples, [1; FIVE.len()]);
+    assert_eq!(degraded(&x4, &work), (1, 1));
+    assert_eq!((viewports_skipped(&off), viewports_skipped(&x4)), (1, 1));
+    same(&a, &b, "kế hoạch lùi");
 }
 
 /// Tạo texture của ứng dụng lấy chỗ của attachment rảnh trước: khung có viewport và `R` để lại hai attachment rảnh, texture

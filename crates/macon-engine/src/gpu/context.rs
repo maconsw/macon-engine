@@ -118,6 +118,9 @@ pub(crate) struct Gpu {
     /// Số lần kế hoạch bị `validate` từ chối và khung đi đường lùi (chỉ test, Q-6: không công khai).
     #[cfg(test)]
     pub(crate) plan_fallbacks: u64,
+    /// Trần số target tạm của mỗi kế hoạch khung (chỉ test, `FramePlan::limited`); `None`: `MAX_TRANSIENTS`.
+    #[cfg(test)]
+    pub(crate) target_ids: Option<usize>,
     /// Năng lực đường P, C mà bộ chọn nhận (chỉ test; mã sản phẩm luôn `PathCaps::default()`, E-D3a).
     #[cfg(test)]
     pub(crate) path_caps: super::retained::policy::PathCaps,
@@ -200,6 +203,8 @@ impl Gpu {
             plan_fault: None,
             #[cfg(test)]
             plan_fallbacks: 0,
+            #[cfg(test)]
+            target_ids: None,
             #[cfg(test)]
             path_caps: super::retained::policy::PathCaps::default(),
             #[cfg(test)]
