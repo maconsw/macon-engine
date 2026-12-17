@@ -135,9 +135,14 @@ class FakeTreeTest(unittest.TestCase):
         self.assertTrue(run.in_test_code(f"{ENG}/src/gpu/plan/tests.rs", 1))
         self.assertTrue(run.in_test_code(f"{ENG}/src/gpu/targets/tests.rs", 1))
         self.assertTrue(run.in_test_code(f"{ENG}/src/gpu/format_tests.rs", 1))
+        # b8: bộ ngẫu nhiên, tham chiếu CPU (cả tệp sau `#[cfg(test)]`) và tệp dò có oracle; tệp dò nạp bằng `#[path]`
+        # (`tests/common/scissor_probe.rs`) không chứa oracle nên không phải mã test của kit.
+        for oracle_file in ["src/offscreen/msaa_random_tests.rs", "src/graphics/golden_cpu.rs",
+                            "src/gpu/msaa_probe_tests.rs"]:
+            self.assertTrue(run.in_test_code(f"{ENG}/{oracle_file}", 1), oracle_file)
         for other in [f"{ENG}/src/gpu/targets/book.rs", f"{ENG}/src/gpu/plan.rs", f"{ENG}/src/gpu/targets.rs",
                       f"{ENG}/src/gpu/draw.rs", f"{ENG}/src/gpu/retained/policy.rs",
-                      f"{ENG}/src/gpu/msaa_probe_tests.rs",
+                      f"{ENG}/tests/common/scissor_probe.rs", f"{ENG}/src/gpu/retained.rs",
                       f"{ENG}/tests/offscreen/main.rs", f"{ENG}/src/offscreen/submit_tests.rs"]:
             self.assertFalse(run.in_test_code(other, 1), other)
 
