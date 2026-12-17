@@ -4102,17 +4102,17 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 927,
+          "line": 931,
           "methods": [
             {
               "class": "production",
-              "line": 928,
+              "line": 932,
               "name": "lent",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 934,
+              "line": 938,
               "name": "persistent_desc",
               "vis": ""
             }
@@ -4127,7 +4127,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 263
+        "unit": 264
       },
       "used_by": [
         "offscreen",
@@ -9431,7 +9431,7 @@
     }
   ],
   "schema_version": 1,
-  "src_tests": 988,
+  "src_tests": 989,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",

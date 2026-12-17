@@ -877,8 +877,9 @@ impl<Q: Quota> PoolBook<Q> {
         }
     }
 
-    /// Bước 3: thả ô `Idle` đã đặt trước, không bị pin, theo thứ tự `idle` lớn, `since` cũ, chỉ số lớn, tới
-    /// khi `held ≤ quota`. Không gắn cache thì không làm gì.
+    /// Bước 3: thả ô `Idle` đã đặt trước, không bị pin, tới khi `held ≤ quota`: ô nhiều mẫu (attachment
+    /// `MsaaAttachment`, to nhất và không giữ nội dung; WP-MSAA 3.7) trước mọi ô khác, rồi theo thứ tự `idle`
+    /// lớn, `since` cũ, chỉ số lớn. Không gắn cache thì không làm gì.
     fn trim(&mut self, pins: &FramePins) {
         let Some(quota) = self.memory.as_ref().map(Quota::quota) else {
             return;
@@ -891,6 +892,7 @@ impl<Q: Quota> PoolBook<Q> {
                 .enumerate()
                 .filter_map(|(i, slot)| match slot {
                     Some(Slot {
+                        desc,
                         state:
                             SlotState::Idle {
                                 idle,
@@ -898,11 +900,13 @@ impl<Q: Quota> PoolBook<Q> {
                                 reserved: true,
                             },
                         ..
-                    }) if !pins.contains(PoolSlot::at(i)) => Some((*idle, Reverse(*since), i)),
+                    }) if !pins.contains(PoolSlot::at(i)) => {
+                        Some((desc.samples > 1, *idle, Reverse(*since), i))
+                    }
                     _ => None,
                 })
                 .max();
-            let Some((_, _, i)) = victim else {
+            let Some((_, _, _, i)) = victim else {
                 break;
             };
             self.free(i);
