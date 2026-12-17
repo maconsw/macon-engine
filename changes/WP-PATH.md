@@ -6,7 +6,8 @@ ADR 0018 mục 3; `ENGINE-FX-PLAN.md` (PM, ngoài repo) dòng WP-PATH (`:134`), 
 `changes/WP-RT1.md` (mẫu cấu trúc, buffer paint, golden, kit đột biến). Nhánh `feat/wp-path-plan` từ `origin/main`
 `3acba33`.
 
-**Trạng thái: kế hoạch, chưa có mã sản phẩm.** Chưa chạy cargo nào cho kế hoạch này: home1 đang dành cho một lượt đo
+**Trạng thái: kế hoạch đã được duyệt, chưa có mã sản phẩm.** Chủ dự án duyệt Q-P1 đến Q-P12, Q-P18 và Q-P19 theo khuyến nghị
+(2026-12-17, 8.5); PM đã trả lời Q-P13 đến Q-P17 (8.4). Chưa chạy cargo nào cho kế hoạch này: home1 đang dành cho một lượt đo
 của repo khác, máy dev không chạy cargo (đề bài). Mọi số cần GPU hay cần chạy Rust ghi "chưa đo: cần home1" và nằm trong
 bước b0.
 
@@ -961,8 +962,29 @@ dừng bước, tìm nguyên nhân hoặc đề xuất hạ trần cho PM; khôn
 Câu của PM (Q-P13 đến Q-P17) được trả lời theo khuyến nghị: **Q-P13** có (đếm `paths_dropped`, offscreen `Ok`);
 **Q-P14** có, ghi nợ ADR 0015 (C-P5) vào lô chữ ADR chờ chủ dự án duyệt; **Q-P15** có (test GPU ở module con, không đổi
 `.github`); **Q-P16** có, merge trước khi có số RTX bằng bằng chứng tất định (nợ #116); **Q-P17** có (không ring/arena ở V1).
-Các câu Q-P1 đến Q-P12 là của chủ dự án: kế hoạch tiếp tục với khuyến nghị làm mặc định, đổi sau là rẻ. Mọi sửa chữ ADR
-(C-P1 đến C-P6, C-13) gom vào lô chờ chủ dự án duyệt, không tự sửa ADR.
+Các câu Q-P1 đến Q-P12 là của chủ dự án: kế hoạch tiếp tục với khuyến nghị làm mặc định, đổi sau là rẻ (nay đã trả lời: 8.5).
+Mọi sửa chữ ADR (C-P1 đến C-P6, C-13) gom vào lô chờ chủ dự án duyệt, không tự sửa ADR.
+
+### 8.5 Quyết định của chủ dự án (2026-12-17)
+
+Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuyến nghị** ở 8.2:
+
+| Câu | Quyết định |
+|---|---|
+| Q-P1 | Duyệt như khuyến nghị: V1 có tô và nét (nối, đầu, miter limit), không nét đứt |
+| Q-P2 | Duyệt như khuyến nghị: không thêm phụ thuộc mới |
+| Q-P3 | `Msaa::Auto`: thêm ở WP-PATH, đặt mặc định sau WP-PATH nếu QC đạt |
+| Q-P4 | Duyệt như khuyến nghị: ở `Off` path răng cưa, không phủ giải tích ở V1 |
+| Q-P5 | Duyệt như khuyến nghị: cổng ≤ 3/255 thành G-1 đến G-4 (6.1) |
+| Q-P6 | Duyệt như khuyến nghị: chấp nhận nét màu alpha trộn nhiều lần ở V1, ghi tài liệu |
+| Q-P7 | Duyệt như khuyến nghị: có `offset` trong `PathPrimitive` |
+| Q-P8 | Duyệt như khuyến nghị: toạ độ `paint` theo hệ của path, dịch cùng `offset` |
+| Q-P9 | Duyệt như khuyến nghị: hạn mức nội bộ và `CacheKind::Other` ở V1 |
+| Q-P10 | Duyệt như khuyến nghị: `FillRule`, `LineJoin`, `LineCap` thành `#[non_exhaustive]`, cùng PR b3 |
+| Q-P11 | Duyệt như khuyến nghị: trường công khai `Diagnostics::paths_dropped` |
+| Q-P12 | Duyệt như khuyến nghị: b0 đo trường hợp xấu nhất > 16 ms thì hạ trần theo số đo |
+| Q-P18 | Duyệt như khuyến nghị: hoãn path khi hết ngân sách công của khung, offscreen công khai không áp ngân sách đó, `paths_deferred` công khai. Nếu cần kiểu API công khai mới để xin khung tiếp theo thì **phải trình chữ ký trước khi viết** |
+| Q-P19 | Duyệt như khuyến nghị: cache lưới được vượt 8 MiB khi chính khung đang vẽ cần nhiều hơn |
 
 ## 9. WP-LAYER / WP-BLUR cần gì từ path (chỉ ghi)
 
@@ -1027,6 +1049,9 @@ Các câu Q-P1 đến Q-P12 là của chủ dự án: kế hoạch tiếp tục 
   4. 3.5, I-P5, I-P11, R-10: tách hội tụ (có điều kiện) khỏi cận redraw (không điều kiện, theo từng chuỗi). Tự thấy thêm hai điều kiện
      mà 3.5 cũng thiếu: cỡ đích không đổi (cull), không path nào bị từ chối chỗ (A.11: 3 khung dù `N` = 2).
   5. 3.4, b2, PA-33: va chạm địa chỉ giả qua móc chỉ-test; b2 chạy tay PA-33 để chứng minh test biết đỏ.
+- 2026-12-18, **ghi quyết định của chủ dự án** (8.5) và cập nhật trạng thái, 8.4. Chỉ tài liệu. Cùng PR (chủ dự án xem trước khi
+  merge): sửa chữ C-P4, C-P5, C-P6 ở ADR 0015 (sửa 14) và C-P3 ở ADR 0019 (sửa 9). C-P1, C-P2 nằm ở `ENGINE-FX-PLAN.md`
+  (ngoài repo), PM sửa riêng.
 - Kết quả b0–b9: chưa có.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
