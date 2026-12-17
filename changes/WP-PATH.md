@@ -847,17 +847,77 @@ dừng bước, tìm nguyên nhân hoặc đề xuất hạ trần cho PM; khôn
 | Khung không path: ảnh, bộ đếm | 82/82 giống `main`; I-P1 | 6.3 | tất định, mọi bước từ b3 |
 | Khung không path: CPU `render` p50 | ≤ +2 % so `main`, ba kết luận, hai lượt | ABBA theo WP-MSAA 7.3 (`tải_ngoài`, `NOISE = 0.03`, `LOAD = 1.0`, `changes/WP-RT1-perf/parse.py:44-45`), 7 khoá `render:*`, `vp:render:M*`; "chưa đủ dữ liệu" không phải là đạt | b9 |
 | Bộ nhớ khung của path | đúng `12·V + 4·I + 32` + byte paint mới | bộ đếm `path_vertices`, `path_indices`, `instance_bytes` | tất định, b3 |
-| Ví dụ (tính, ước theo cấu trúc dải của lyon, 2 đỉnh mỗi điểm): nét polyline 10.000 đoạn | V ≈ 20.002, I ≈ 60.000 ⇒ ≈ 480 KB ≈ 0,46 MiB mỗi khung | b0 đo V, I thật | chưa đo: cần home1 |
+| Ví dụ: nét polyline 10.000 đoạn (Miter/Butt, rộng 2) | **đo b0**: V = 30.665, I = 63.351 ⇒ 621.416 B ≈ 0,59 MiB mỗi khung (ước cũ theo dải 2 đỉnh mỗi điểm: V ≈ 20.002, I ≈ 60.000, 0,46 MiB) | bench b0 (mục 10) | đã đo |
 | Cache CPU | ≤ `max(PATH_CACHE_BYTES = 8 MiB, B_dùng)`, byte hạch toán thật (I-P6; đề xuất, Q-P19) | `path_cache_bytes` sau chuỗi thao tác ngẫu nhiên, gồm path lỗi và path bị từ chối chỗ | tất định |
-| Tessellation khi trượt cache | đề xuất ban đầu: tô ≤ 1 µs/đoạn, nét Butt/Miter ≤ 2 µs/đoạn (release, home1) | bench b0, rồi `frame_report path` (b9) | chưa đo: cần home1 |
-| Một path ở trần chặn (trường hợp xấu nhất) | đề xuất: ≤ 16 ms (release, home1); hơn ⇒ đề xuất hạ trần (Q-P12) | `stress_*` (b0) | chưa đo; comment mã ghi khoảng 0,25 s (C-P8) |
-| Công tessellation cộng dồn mỗi khung | `FRAME_TESSELLATION_UNITS` ≈ 4 ms release home1 (đề xuất): ngân sách **công**, không phải deadline; trọng số `w_0`, `w_n`, `w_s`, `w_p`, `w_t` từ µs/đơn vị | bench b0 (µs theo `n`, `steps`, `pairs`, `tests`); `tessellate_units` tất định | chưa đo: b0 cần home1 |
-| Nhiều path trượt cache cùng khung (100 path × 1.000 đoạn khác `Arc` mỗi khung; 10 path ở trần chặn) | `tessellate_units` ≤ ngân sách + hai path đơn lẻ (I-P9, tất định); `render` lớn nhất mỗi khung và `paths_deferred` báo số | `frame_report path` (b9), bench b0 | chưa đo: b0/b9 cần home1 |
-| Khung có path, cache trúng: CPU thêm | đề xuất: ≤ 0,1 µs/đỉnh (chép, dịch, NDC) | `tessellate_ns`, `encode_ns` ở mức `Timings` | chưa đo |
+| Tessellation khi trượt cache | **chốt**: nét Butt/Miter của polyline ≤ 2 µs/đoạn (đo 0,12–0,14 ở 1.000–100.000 đoạn). **Đề xuất đổi** (PM duyệt): bỏ "tô ≤ 1 µs/đoạn" và "nét Bézier ≤ 2 µs/đoạn" (đo: tô 0,63–24 µs/đoạn polyline, 3,6–33 Bézier; nét Bézier tới 2,35), thay bằng: mọi ca bench có `ns đo ≤ u` của mô hình công (khối dưới bảng) | bench b0; b9 so `tessellate_ns` với `tessellate_units` | nét polyline: chốt; phần còn lại chờ PM |
+| Một path (trường hợp xấu nhất) | **chốt**: ≤ 16 ms (release, home1), không nới. Đo b0: **không đạt** (236–929 ms ở các trần hôm nay; 2,34–2,37 s ở path không chạm trần nào) ⇒ Q-P12: đề xuất `U_PATH` và trần thô mới (hai hàng dưới) | `stress_*`, bench b0 (mục 10) | đã đo, không đạt; đề xuất chờ PM |
+| Trần công mỗi path `U_PATH` (mới) | **đề xuất** 16.000.000 đơn vị: `u` (mô hình dưới bảng) vượt ⇒ `Err(Budget)` ở mọi chế độ, vào cache như lỗi khác; phần kiểm trước cộng dồn và dừng ngay khi vượt | bench b0: mọi cấu hình đo có `u ≤ U_PATH` tốn ≤ 15,05 ms | chờ PM (thiết kế mới) |
+| Trần thô (chốt chặn cuối, Q-P12) | **đề xuất**: `MAX_CROSSING_PAIRS` 65.536 → 4.096 và chỉ đếm **cặp xa** (hai đoạn không chung đầu mút); `MAX_FLATTEN_STEPS` 2^21 → 2^18; giữ `MAX_OVERLAP_TESTS` = 4.194.304 (đo 7,3–7,9 ms), `MAX_MESH_VERTICES`, `MAX_MESH_INDICES` | bench b0 | chờ PM |
+| Công tessellation cộng dồn mỗi khung | **chốt** `FRAME_TESSELLATION_UNITS` = 4.000.000 đơn vị, 1 đơn vị = 1 ns release home1 (tức 4 ms như đã đăng ký): ngân sách **công**, không phải deadline; trọng số ở khối dưới bảng | bench b0 (mục 10); `tessellate_units` tất định | chốt; hạng mới của mô hình chờ PM |
+| Nhiều path trượt cache cùng khung (100 path × 1.000 đoạn khác `Arc` mỗi khung; 10 path ở trần chặn) | `tessellate_units` ≤ ngân sách + hai path đơn lẻ (I-P9, tất định); `render` lớn nhất mỗi khung và `paths_deferred` báo số. Bench b0 (không ngân sách): 100 tô 63,9–76,1 ms, 100 nét Miter 12,1–13,2 ms, 100 nét Bézier `s2` 185–237 ms, 10 path W1 2,51–2,59 s; theo mô hình: 5 / 19 / 1 path mỗi khung ⇒ 20 / 6 / 100 khung (tính) | `frame_report path` (b9), bench b0 | phần bench đã đo; `render`, `paths_deferred`: b9 |
+| Khung có path, cache trúng: CPU thêm | đề xuất: ≤ 0,1 µs/đỉnh (chép, dịch, NDC) | `tessellate_ns`, `encode_ns` ở mức `Timings` | chưa đo: b0 chưa có cache (b2); đo ở b9 |
 | Số draw call | = số lượt `Path` sau gộp (vd. 100 path liên tiếp cùng clip ⇒ 1) | `FrameStats::batches` | tất định |
 | Số pass | không đổi vì path | `FrameStats::passes` | tất định |
 | Bộ nhớ MSAA | đúng công thức WP-MSAA 7.1, chỉ cho cỡ của lớp có path (`Auto`) | `ResourceStats`, `transient_peak_bytes` | tất định, b5 |
 | GPU: biểu đồ 10.000 đoạn | ≤ 0,5 ms (1080p, RTX) (`ENGINE-FX-PLAN.md:134`) | `GpuTimings` trên RTX | nợ #116; llvmpipe chỉ cho tỉ số, không suy ms RTX |
+
+**Chốt ở b0 (2026-12-18; số đo và tên lượt ở mục 10).** "Chốt" là ngưỡng đã có số và không đổi gì đã đăng ký; "đề xuất" là chỗ
+số đo đòi đổi một ngân sách hoặc thiết kế đã đăng ký, chờ PM duyệt (D-1 đến D-4 ở cuối khối). Không ngưỡng nào bị nới.
+
+- **Đơn vị**: 1 đơn vị công = 1 ns release trên home1 (tất định khi chạy: chỉ đếm, không đo giờ). `FRAME_TESSELLATION_UNITS` =
+  4.000.000 (**chốt**). Mọi phép nhân, cộng bão hoà như 3.5.
+- **Mô hình** (đề xuất thay dòng `u` của 3.5, chưa sửa 3.5; ba hạng cuối của tô và hạng cuối của nét là mới, D-1):
+  - tô: `u = w_0 + w_n·n + w_t·tests + w_s·steps + w_a·A + w_p·far + ⌊far²/16⌋`;
+  - nét: `u = w_0 + w_n·n + w_s·steps_gốc + w_r·steps_thêm`.
+
+  `far` = cặp mà `overlapping_pairs` đếm **và** hai đoạn không chung đầu mút nào (thay `pairs`: chỗ nối của hai Bézier kề nhau
+  hôm nay là một cặp nhưng gần như không tốn gì; sao 363 đỉnh: 65.340 cặp, đều là cặp xa; chuỗi 20.000 cung: 20.001 cặp, 0 cặp
+  xa). `A` = hoạt động quét (mục 10, (6)). `steps_gốc` = `Prepared::steps`, `steps_thêm` = `stroke_extra_steps`. Tách theo lúc tiêu:
+  `u_kiểm = w_0 + w_n·n + w_t·tests + công đếm A`, phần còn lại là `u_lyon`.
+
+  | Trọng số | Tô | Nét | Từ số đo nào |
+  |---|---|---|---|
+  | `w_0` | 8.000 | 8.000 | phí nền một path 1–5 µs |
+  | `w_n` | 150 | 100 | `prepare` 25 (thẳng) – 89 (Bézier) ns/đoạn; tô thêm sắp xếp ≈ 53 ns/đoạn |
+  | `w_t` | 3 | — | đếm cặp 1,76 ns/phép so (W6) cộng phần sắp xếp |
+  | `w_s` | 220 | 100 (`steps_gốc`) | tô: vòng tròn 99.998 đỉnh 140 ns/bước phần lyon; nét: polyline 122–132 ns/đoạn, Bézier ≈ 95 ns/bước |
+  | `w_a` (mới) | 7 | — | lyon 4,3–4,4 ns mỗi đơn vị `A` |
+  | `w_p` (trên `far`) | 1.300 | — | sao: 1,06 µs/cặp ở 1.769 cặp |
+  | `⌊far²/16⌋` (mới) | có | — | sao: chi phí mỗi cặp tăng tới 3,74 µs ở 61.074 cặp |
+  | `w_r` (mới) | — | 30 | phần Round thêm của polyline ≈ 25 ns/bước |
+  | công đếm `A` trong `u_kiểm` | chưa chốt | — | bản đo 42–164 ns/bước (gồm làm phẳng); b2 đo bản trong mã rồi chốt, tạm 170·`steps` |
+
+  Trọng số của các hạng đã đăng ký (`w_0`, `w_n`, `w_t`, `w_s` tách tô/nét) **chốt** theo bảng; `w_p` đi cùng D-1 vì nó tính trên
+  `far`; `w_a`, `w_r` và hạng bậc hai chờ D-1.
+
+  Cách tính: quy hoạch tuyến tính trên trung vị từng cấu hình ≥ 0,1 ms của M2: cực tiểu tỉ số lớn nhất `u`/ns với ràng buộc
+  `u ≥ ns` ở mọi cấu hình, rồi làm tròn lên. Kiểm lại: tô `u`/ns = 1,03–2,50 (87 cấu hình M2, trung vị 1,69), 1,01–6,72 (94 cấu hình
+  M3 vòng 1, gồm chuỗi cung; 6,72 ở chuỗi cung `t0,05` vì `steps` ước 3 bước cho mỗi cung dài 0,3 px), 1,03–6,70 (47 cấu hình M4, 3 vòng); nét 1,00–5,00 (62 cấu hình
+  M2; 5,00 ở nét Round trên Bézier, `stroke_extra_steps` đếm thừa). So với lần lặp chậm nhất thay vì trung vị: 0,74–0,80 (tô), 0,87 (nét).
+  Mô hình không phải cận ms (3.5); hình chưa đo (vd. răng lược toàn cạnh dọc) có thể vượt.
+- **`U_PATH` = 16.000.000** (đề xuất, D-2). Trên các cấu hình đã đo, path có `u ≤ U_PATH` tốn tối đa 15,05 ms (tô) và 10,08 ms
+  (nét). Cái giá: path tốn ≤ 16 ms mà bị từ chối, hôm nay vẫn vẽ được: tô loops16 (11,6 ms), sao chữ S 101 (12,7 ms), chuỗi 20.000
+  cung ở `t0,05` (6,1 ms); nét 12 cấu hình 6,1–14,8 ms, gồm polyline 100.000 đoạn Miter (12,9–13,2 ms) và nét Round trên Bézier. Sửa
+  `stroke_extra_steps` (chỉ tính cung ở chỗ nối giữa các đoạn, không ở mỗi bước làm phẳng) gỡ được phần Round; b2 sửa rồi khớp lại `w_r`.
+- **Trần thô** (đề xuất theo Q-P12, D-3; vẫn là chốt chặn cuối nếu mô hình sai):
+  - `MAX_CROSSING_PAIRS` 65.536 → **4.096, đếm trên `far`**. Sao 4.004 cặp xa: 5,49–5,51 ms; 8.384: 14,9–15,3 ms; W1 65.340: 236–265 ms.
+    Đếm trên `far` để chuỗi Bézier kề nhau không bị trần cặp từ chối (chúng bị `A` và `U_PATH` chặn nếu đắt). Test
+    `stress_chain_of_adjacent_curves_is_accepted_up_to_the_pair_cap` đổi lý do: chuỗi 70.000 cung bị `U_PATH` từ chối (`w_n·n` đã
+    vượt 10,5e6, cộng `w_s·steps` > 16e6), không phải trần cặp.
+  - `MAX_FLATTEN_STEPS` 2^21 → **2^18**. Ở 2^21, W4 và W5 chạy lyon 47–929 ms rồi mới trả `Err` ở trần đỉnh. 2^18 vẫn giữ nét Round
+    Bézier 1.000 đoạn `s2 t0,05` (208.206 bước ước, 1,8 ms); xuống 2^17 (polyline nét 131.072 đoạn ≈ 16–17 ms) chỉ sau khi sửa
+    `stroke_extra_steps`.
+  - Giữ `MAX_OVERLAP_TESTS` = 4.194.304: kiểm trước ở trần tốn 7,3 ms (W6, tổng 7,7–8,0 ms), dưới 16 ms; comment mã "vài chục ms" cao
+    hơn số đo. Giữ `MAX_MESH_VERTICES`, `MAX_MESH_INDICES`, `MAX_PATH_SEGMENTS`.
+- **Nếu PM không duyệt D-1/D-2**: chỉ hạ hai trần thô thì **không** đưa tô về 16 ms: W7 có 99.999 bước, 0 cặp mà tốn 2,34 s. Muốn
+  thế phải tách trần bước riêng cho tô ở khoảng 4.096 (vùng nhiễu mạnh: 3.000 bước 3,2 ms, 6.000 bước 9,9 ms, 10.000 bước 24,3 ms),
+  khi đó vòng tròn 10.000 đỉnh (2,1 ms) và tô Bézier 1.000 đoạn ở `t0,05` (18.498 bước, 4,8 ms) bị từ chối, và vẫn không có cận cho
+  hình chưa đo. Không khuyến nghị.
+- **Quyết định cần PM** (b0 không sửa mã sản phẩm; b2 làm theo câu trả lời, b1 không phụ thuộc):
+  - **D-1** thêm `A`, `far`, `⌊far²/16⌋`, `w_r` vào mô hình 3.5 (đổi thiết kế đã đăng ký; tách `w_s` tô/nét chỉ là chọn trọng số, đã chốt);
+  - **D-2** `U_PATH` = 16.000.000 (lỗi `Budget` mới; đổi hành vi với các path liệt kê ở trên);
+  - **D-3** `MAX_CROSSING_PAIRS` = 4.096 trên `far`, `MAX_FLATTEN_STEPS` = 2^18 (sửa `graphics/path.rs` và test `stress_*` ở b2);
+  - **D-4** bỏ ngưỡng µs/đoạn cho tô và nét Bézier, thay bằng `ns ≤ u` ở hàng "Tessellation khi trượt cache".
 
 - **Cách đo b0** (home1, khi được dùng): bản release, `taskset`, `LP_NUM_THREADS=4` như các lượt trước; mỗi số 5 lần, báo
   trung vị và khoảng; ghi loadavg và `tải_ngoài` (WP-MSAA 7.3) kèm từng lượt. Một lượt chạy khi có tiến trình cargo/GPU khác
