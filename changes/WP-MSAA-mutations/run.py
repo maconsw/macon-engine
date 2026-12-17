@@ -71,6 +71,7 @@ P_ACCEPT = ("lib", P + "validate_accepts_a_resolved_multisampled_pass")
 P_K13 = ("lib", P + "validate_rejects_load_store_or_read_of_multisampled")
 P_LIMITS = ("lib", P + "validate_limits_sample_counts_usage_and_format")
 P_ARB = ("lib", P + "arbitrary_plans_match_the_reference_checker")
+P_RESOLVE = ("lib", P + "validate_rejects_a_transient_resolve_target")
 T_BYTES = ("lib", T + "output_bytes_follow_the_target_format")
 T_SIZE = ("lib", T + "target_bytes_follow_size_format_and_samples")
 T_KEY = ("lib", T + "acquire_matches_the_full_key")
@@ -79,7 +80,8 @@ T_TRIM = ("lib", T + "idle_msaa_is_trimmed_before_viewports")
 T_RANDOM = ("lib", T + "random_pool_operations_match_the_model")
 G_WIDE = ("lib", F + "wide_format_viewport_respects_the_hard_budget")
 
-ALL_ORACLES = [P_ACCEPT, P_K13, P_LIMITS, P_ARB, T_BYTES, T_SIZE, T_KEY, T_FLAGS, T_TRIM, T_RANDOM, G_WIDE]
+ALL_ORACLES = [P_ACCEPT, P_K13, P_LIMITS, P_ARB, P_RESOLVE, T_BYTES, T_SIZE, T_KEY, T_FLAGS, T_TRIM, T_RANDOM,
+               G_WIDE]
 
 # Old kit id → current id (msaab1-fix1): the runs `msaab1-kit-1217`, `msaab1-kit2-1217`, `msaab1-kit3-1217` logged
 # the old ids, which 6.4 of the plan now gives to other mutants.
@@ -176,6 +178,11 @@ MUTANTS = [
         "        None => Ok(TargetFormat::Output { bytes_per_pixel: 4 }),\n"
         "        Some(bytes_per_pixel) if bytes_per_pixel > 0 && format.block_dimensions() == (1, 1) => {")],
      [T_BYTES]),
+    # msaab1-fix1 (Codex b1 vòng 1): K6 không kiểm `TRANSIENT` của đích resolve.
+    ("MS-36", "K6 cho `TRANSIENT` trên đích resolve 1 mẫu", [(PLAN,
+        "                            && !r.usage.contains(TargetUsage::TRANSIENT)\n",
+        "")],
+     [P_RESOLVE, P_ARB]),
 ]
 
 VERDICTS = ["PASS", "KILLED", "SURVIVED", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR"]
