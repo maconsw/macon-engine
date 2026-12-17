@@ -313,6 +313,9 @@ Tái hiện bằng wgpu thuần (2.4) nên không phải lỗi engine; theo hi�
 mẫu (chưa tra điều khoản đặc tả). Chưa biết WARP, RTX và lavapipe của CI (`docs/research/offscreen-golden.md` ghi LLVM
 22.1.2) có bị không.
 
+**b0 đã đo (mục 10, CI run 49941845166 ở `2f20445`):** WARP và lavapipe LLVM 22.1.2 của CI **sạch**; chỉ llvmpipe cũ
+của home1 (LLVM 15.0.7, Mesa 23.2.1) lọt. Điểm dừng dưới đây **không** kích hoạt. RTX chưa kiểm (#116).
+
 - **b0 trả lời trước khi viết gì khác:** phép dò scissor chạy ở CI Linux và Windows/WARP.
 - Phép dò viết bằng wgpu thuần, không gọi mã engine, ở một tệp `tests/common/scissor_probe.rs`; b0 nạp nó vào `src/`
   bằng `#[path]` (repo đã có mẫu), `tests/clip.rs` dùng qua `common`. Kết quả có ba giá trị: `Sạch`, `LọtĐãBiết` (chỉ
@@ -451,8 +454,15 @@ trên adapter đã đo; adapter khác báo số, trần 1/255.
 - không primitive nào bị bỏ thêm (I-6).
 
 Tham chiếu CPU cho **cạnh**: nửa mặt phẳng và tam giác, đếm mẫu trong 4 vị trí chuẩn (đơn vị 1/16 pixel: (6, 2),
-(14, 6), (2, 10), (10, 14)), trung bình tuyến tính, mã hoá sRGB; dung sai 1/255. Đặt ở `graphics/golden_cpu.rs`,
-b0 dùng, WP-PATH dùng lại. Vị trí lấy theo hiểu biết về Vulkan/D3D; b0 kiểm bằng cách dò từng mẫu.
+(14, 6), (2, 10), (10, 14)), trung bình tuyến tính, mã hoá sRGB; dung sai 1/255. Đặt ở `graphics/golden_cpu.rs`
+khi b8 viết bộ ngẫu nhiên này; WP-PATH dùng lại. Vị trí lấy theo hiểu biết về Vulkan/D3D.
+
+**b0 chưa dùng tham chiếu CPU dùng chung** (sửa sau Codex b0 vòng 1). b0 kiểm bằng hằng khai báo tại chỗ: bảng vị trí
+`STANDARD_POSITIONS` ở `gpu/msaa_probe_tests.rs`, so với vị trí dò từng mẫu trên adapter; mức resolve 1..4 mẫu
+`SRGB_RESOLVE` (137/187/225/255), `UNORM_RESOLVE` (64/128/191/255) và dung sai `LEVEL_TOLERANCE` (1) ở
+`tests/common/scissor_probe.rs`, tính tay (giá trị thực ghi trong comment). b8 đưa bảng vị trí và phép tính mức vào
+`graphics/golden_cpu.rs`, `msaa_probe_tests` chuyển sang dùng chúng và thêm một test đối chiếu các hằng của
+`scissor_probe.rs` với phép tính đó. `scissor_probe.rs` vẫn giữ hằng riêng vì nó không gọi mã engine (3.9).
 
 ### 6.4 Đột biến (≥ 15; dự kiến 23)
 
@@ -509,8 +519,8 @@ rảnh. Khung 1 ở ngân sách rộng để cả hai có `R`; thả attachment 
 | Adapter | Chạy ở | Trong WP |
 |---|---|---|
 | llvmpipe LLVM 15.0.7 | home1 | mọi gate, ngẫu nhiên, đột biến; clip 4x theo nhánh "adapter lọt" (`msaa-scissor-leak`, 3.9) |
-| lavapipe của CI | job `gpu-linux` | b0 cho biết nhánh nào |
-| WARP | job `check` Windows | b0 (dòng `MEASURED` trong log của job); bằng chứng clip 4x đầu tiên nếu sạch. Lệch SDF do snap đỉnh D3D có từ trước, không gán cho MSAA |
+| lavapipe của CI | job `gpu-linux` | b0 đo: **sạch** (LLVM 22.1.2, mục 10); clip 4x chạy thật từ b6 |
+| WARP | job `check` Windows | b0 đo: **sạch** (mục 10); bằng chứng clip 4x đầu tiên từ b6. Lệch SDF do snap đỉnh D3D có từ trước, không gán cho MSAA |
 | RTX 5060 | tay | nợ #116 |
 | Web | chỉ biên dịch | nợ như toàn repo |
 
@@ -679,10 +689,10 @@ và ABBA ở đó chủ yếu để phát hiện hồi quy lớn.
 
 | Điều | Kiểm ở |
 |---|---|
-| Scissor 4 mẫu trên WARP, RTX, lavapipe của CI | b0; RTX: #116 |
-| Điều khoản đặc tả về scissor khi nhiều mẫu | b0 |
-| Resolve sRGB tuyến tính trên WARP, RTX, trình duyệt | b0; RTX: #116; web: nợ |
-| Vị trí 4 mẫu chuẩn trên từng adapter | b0 |
+| Scissor 4 mẫu trên RTX (WARP, lavapipe của CI: đã đo ở b0, sạch, mục 10) | #116 |
+| Điều khoản đặc tả về scissor khi nhiều mẫu | chưa tra (b0 không tra được); không chặn vì WARP và lavapipe CI sạch |
+| Resolve sRGB tuyến tính trên RTX, trình duyệt (WARP, lavapipe CI: đã đo ở b0, mục 10) | RTX: #116; web: nợ |
+| Vị trí 4 mẫu chuẩn trên RTX (llvmpipe home1, lavapipe CI, WARP: đúng bảng chuẩn, mục 10) | #116 |
 | Golden và A/B ở 4x khi home1 không có tiến trình GPU khác | b6 |
 | Tám pixel lệch 2/255 ở ảnh bóng ngẫu nhiên; nguyên nhân các lệch 1/255 | b3 |
 | ms trên GPU thật; giá tạo lại 56,25 MiB mỗi khung | #116 |
@@ -773,7 +783,67 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   được xanh giả": bước đó chỉ đọc `gpu-test.log`, còn test của lib ghi vào `lib-test.log`. Vì cùng lý do, dòng
   `msaa-scissor-leak` của lib không bị trừ vào số test GPU qua; đúng vì test lib cũng không được cộng vào số đó.
 
-  **Chưa kiểm sau b0:** WARP (cần CI Windows); lavapipe LLVM 22 của CI (cần CI Linux); RTX (nợ #116, chạy tay cùng
-  bộ test: adapter mặc định được dò riêng nếu khác adapter phần mềm); điều khoản đặc tả về scissor khi nhiều mẫu (không
-  tra được trong lượt này); trình duyệt (nợ chung). b1 chưa bắt đầu cho tới khi có kết quả WARP.
+  **Chưa kiểm sau b0** (cập nhật ở mục kết quả CI bên dưới): RTX (nợ #116, chạy tay cùng bộ test: adapter mặc định
+  được dò riêng nếu khác adapter phần mềm); điều khoản đặc tả về scissor khi nhiều mẫu (không tra được trong lượt
+  này); trình duyệt (nợ chung). WARP và lavapipe LLVM 22 của CI: **đã đo**, xem dưới.
+- 2026-12-17, **b0: kết quả CI** ở đầu nhánh `2f20445`, GitHub Actions run 49941845166, mọi job xanh. Nguồn: dòng
+  `MEASURED msaa-*` và `PASS msaa-scissor-exact` trong log của job `check (windows-latest)`, bước `Run cargo test
+  --workspace --locked` (WARP, 00:35:15–00:35:16Z), và job `gpu offscreen tests (ubuntu, lavapipe)`, bước "Test đơn vị
+  cần font (không được bỏ qua)" (00:33:31–00:33:32Z). Ở mỗi job chỉ một adapter được dò (adapter mặc định trùng adapter
+  phần mềm, bỏ trùng). Job `check (ubuntu-latest)` không có adapter (`NOTE msaa-probe: no default adapter`), không đo.
+
+  | Phép dò | llvmpipe LLVM 15.0.7, Mesa 23.2.1, Vulkan (home1, đo ở `512a01b`) | llvmpipe LLVM 22.1.2, Mesa 26.2.4, Vulkan (CI Linux) | WARP `Microsoft Basic Render Driver`, Dx12, `Cpu`, driver 10.0.26100.33648 (CI Windows) |
+  |---|---|---|---|
+  | Định dạng (cả 6 định dạng, cùng cờ) | `x4\|resolve` | `x4\|x8\|resolve` | `x2\|x4\|x8\|x16\|resolve` |
+  | `transient_saves_memory` | `Some(false)` | `Some(false)` | `Some(false)` |
+  | Vị trí 4 mẫu | đúng bảng chuẩn | đúng bảng chuẩn | đúng bảng chuẩn |
+  | Resolve `Rgba8UnormSrgb`, `Bgra8UnormSrgb` (phủ 1..4) | 137/187/225/255 | 137/187/225/255 | 137/**188**/225/255: 188 nằm trong 187 ± 1, **đạt** |
+  | Resolve `Rgba8Unorm` | 64/128/191/255 | 64/128/191/255 | 64/128/191/255 |
+  | Scissor 4 mẫu, 12 cảnh | **`known-leak`** (102 hàng trên, 52 cột trái, 8 góc) | **`clean`**, 0 pixel lọt, `PASS msaa-scissor-exact` | **`clean`**, 0 pixel lọt, `PASS msaa-scissor-exact` |
+
+  Giá trị thực của 2/4 mẫu là 187,52 (tính), nên 188 của WARP là làm tròn khác, không phải mô hình khác.
+
+  **Kết luận.** Scissor lọt ở 4 mẫu chỉ có ở llvmpipe cũ (Mesa 23.2.1, LLVM 15.0.7) của home1; WARP và lavapipe mới
+  của CI sạch. Điểm dừng 3.9 (WARP hoặc RTX cũng lọt) **không** kích hoạt; điều kiện bắt đầu b1 (có kết quả WARP) đã
+  đủ. Hệ quả cho kế hoạch, theo
+  3.9 đã chốt, không đổi quy tắc:
+
+  - Cổng `SKIPPED-CAPABILITY: msaa-scissor-leak` vẫn giữ, chỉ cho adapter mà phép dò trả `known-leak` trong chính lượt
+    đó (hôm nay: llvmpipe LLVM 15 của home1). Không quyết theo tên adapter.
+  - b6: `tests/clip.rs` ở `X4` trên home1 sẽ không đúng từng pixel. Mỗi test chạy và đòi đúng phần `Off` trước, rồi bỏ
+    qua phần `X4` bằng đúng một dòng `msaa-scissor-leak` kèm bốn bằng chứng; test đi kèm
+    `x4_scissor_leak_is_only_the_top_row_and_left_column` phải chạy và qua trong cùng lượt. Dự kiến ≤ 8 dòng trên home1,
+    0 trên WARP và lavapipe CI. Phép dò trả `other` là đỏ, không bỏ qua.
+  - Trên WARP và lavapipe CI, test clip `X4` chạy thật và phải đúng; đây là bằng chứng clip 4x (Q-M6: cần ít nhất một
+    adapter `Sạch` chạy thật). Không nới dung sai chung.
+  - RTX chưa kiểm (nợ #116). Nếu RTX lọt thì vẫn là điểm dừng 3.9, báo PM.
+- 2026-12-17, **b0 fix1** (Codex b0 vòng 1: 1 mục chặn quy trình, 3 nên sửa, 2 nhỏ; đối chiếu mã ở `2f20445`):
+  1. Bộ phân loại scissor chỉ loại pixel 255 rồi đếm mọi mức xám khác ở hàng trên/cột trái là lọt đã biết: đúng
+     (`scissor_probe.rs:359`). Nay `classify_scene` nhận mức resolve của định dạng đích (`resolve_levels`) và chỉ nhận
+     pixel lọt bằng mức 1..3 mẫu ± 1 (sRGB: 137/187/225); mức khác trả `Err`, phép dò ra `other`. Hằng resolve chuyển từ
+     `msaa_probe_tests.rs` về `scissor_probe.rs` để hai nơi dùng chung. Dòng bằng chứng `msaa-scissor-leak` ghi thêm
+     mức đã kiểm.
+  2. Hạn chót của lần chờ đọc GPU (`wait_indefinitely`): **đã bao phủ, không đổi mã**. `test_gpu()` (`gpu/lock.rs:261`)
+     gọi `guarded` (`:228`): watchdog bật ở pha chờ trước `lock_gpu`, chuyển sang pha chạy khi giữ khoá (`:237`), và
+     sống tới khi guard bị huỷ ở cuối test. `watch` (`:172-202`) `abort()` khi pha chạy quá `TEST_DEADLINE_SECS` = 120 s
+     (`:110`). Mọi lời gọi `render` (và `request_device`) của test dò nằm trong phạm vi guard; test không gọi `lock_gpu`
+     lần nữa nên không cần `test_watchdog()`. Ghi điều này vào `//!` của `msaa_probe_tests.rs` và tài liệu `render`.
+  3. `classify_scene(&[], ..)` trả `Ok`: đúng. Nay nhận cỡ đích `(width, height)` và trả `Err` khi số pixel khác
+     `width × height` (rỗng, thiếu hàng, thiếu/thừa một pixel).
+  4. Mục 6.3 sửa: b0 dùng hằng tại chỗ, tham chiếu CPU dùng chung vào `golden_cpu.rs` ở b8.
+  5. Kết quả CI ghi ở mục trên; 3.9, 6.6, 9.3 cập nhật.
+
+  **Đỏ trước** (mục 1, 3; lượt `msaab0-fix1-red-1217`, test mới trên mã cũ, gọi theo chữ ký cũ):
+  `cargo test -p macon-engine --lib --locked -- gpu::msaa_probe_tests::classify_` ⇒ `REMOTE_EXIT=101`, `5 passed;
+  2 failed`: `classify_rejects_a_leak_at_an_invalid_coverage_level` (hàng trên = 1 được nhận) và
+  `classify_rejects_an_image_of_the_wrong_size` (0 pixel được nhận). Sau sửa (lượt `msaab0-fix1-green-1217`, clippy
+  rồi `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- gpu::msaa_probe_tests --nocapture`):
+  `REMOTE_EXIT=0`, 11 qua, 2 bỏ qua `#[ignore]`; home1 vẫn `known-leak` 102/52/8, giá trị 137 × 8, 187 × 154.
+
+  **Ca cố ý đỏ chạy lại** ở `fba580a` (mã test giống đầu nhánh fix1):
+
+  | Lượt | Test | Kết quả |
+  |---|---|---|
+  | `msaab0-fix1-red-scissor-1217` | `scissor_is_exact_at_four_samples` | `REMOTE_EXIT=101`, `0 passed; 1 failed`, panic ở `msaa_probe_tests.rs:414` (`assert_eq!` đòi `Clean`): `left: KnownLeak`, `right: Clean` |
+  | `msaab0-fix1-red-resolve-1217` | `srgb_resolve_averages_encoded_codes` | `REMOTE_EXIT=101`, `0 passed; 1 failed`, panic ở `msaa_probe_tests.rs:300`: phủ 1/4 = 137, mong đợi 64 ± 1 |
 - Kết quả b1–b9: chưa có.
