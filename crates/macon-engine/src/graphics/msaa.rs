@@ -3,7 +3,7 @@
 /// Số mẫu mỗi pixel khi vẽ hình học. Mặc định [`Msaa::Off`]; engine không tự bật ở đâu cả.
 ///
 /// Hình chữ nhật, bo góc, viền, chữ và bóng của engine tự khử răng cưa bằng shader, nên chúng trông NHƯ NHAU ở `Off` và
-/// `X4` (lệch tối đa một mã màu 8 bit): `X4` tốn thêm bộ nhớ và băng thông mà giao diện thường không được gì. Nó dành cho
+/// `X4` (lệch tối đa một mã màu 8 bit trên nền đục): `X4` tốn thêm bộ nhớ và băng thông mà giao diện thường không được gì. Nó dành cho
 /// hình học có cạnh là cạnh tam giác.
 ///
 /// `X4` cần adapter hỗ trợ 4 mẫu và resolve ở định dạng đích; không có thì tạo bộ vẽ trả [`crate::Error::Unsupported`],
