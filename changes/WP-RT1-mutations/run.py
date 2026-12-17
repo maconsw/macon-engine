@@ -263,8 +263,9 @@ MUTANTS = [
         "                let _ = is_draw;")],
      [P_SAMPLED, P_ARB]),
     ("M-32", "K10 chỉ đòi được ghi, không đòi được đọc", [(PLAN,
-        "        if (0..n).any(|id| !written[id] || !read[id]) {",
-        "        if (0..n).any(|id| !written[id]) {")],
+        # WP-MSAA b1: K10 nay tách theo số mẫu; cùng nghĩa ở nhánh 1 mẫu.
+        "                !written[id] || !read[id]",
+        "                !written[id]")],
      [P_UNUSED, P_ARB]),
     ("M-33", "K11 bỏ kiểm pin của ô", [(PLAN,
         "                env.pool.lent(decl.slot) == Some(decl.desc) && env.pins.contains(decl.slot)",
