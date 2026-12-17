@@ -5,8 +5,9 @@ QĐ-10), ADR 0019 (Q1, K3, 4.5, mục 9), ADR 0013 R-5, ADR 0014 9.7, ADR 0018 m
 dòng WP-MSAA, WP-PATH; `changes/WP-RT1.md`, `changes/WP-SHADOW.md`, `changes/WP-GRAD.md` (mẫu cấu trúc). Nhánh
 `feat/wp-msaa-plan` từ `origin/main` `3ec7ca5`.
 
-**Trạng thái: b0 đến b8 đã có mã (mục 10; b8 kèm fix1 sau Codex b8 vòng 1); b8 còn chờ phần xác minh trên WARP và lavapipe
-của CI; b9 chưa.** PM đã trả lời (9.4); Q-M1 đến Q-M3 vẫn chờ chủ dự án, b6 và b7 làm theo khuyến nghị.
+**Trạng thái: b0 đến b8 đã merge (mục 10; b8 kèm fix1, PR #150); kết quả WARP và lavapipe của CI cho b8 chưa ghi vào tệp
+này; b9 chưa.** PM đã trả lời (9.4). Chủ dự án đã duyệt Q-M1, Q-M2, Q-M3 và Q-M11 theo khuyến nghị (2026-12-17, 9.5). Nợ GPU
+thật và cửa sổ thật vẫn mở ở #116.
 
 **RT1-b đã merge** (PR #136, `main` `5401a67`). Mọi `tệp:dòng` dưới `crates/macon-engine/src/` trong kế hoạch này đọc ở
 `origin/feat/wp-rt1-b` **`d9707f2`**, trừ khi ghi `main` (khi đó là `3ec7ca5`, trước RT1-b). `crates/` của `5401a67`
@@ -850,7 +851,7 @@ và ABBA ở đó chủ yếu để phát hiện hồi quy lớn.
 | Tám pixel lệch 2/255 và các lệch 1/255 của bộ bóng ngẫu nhiên: **đã giải thích ở b3** (mục 10). Các lệch 1/255 của `random_gradient_rects`, `blit_tint_below_one`, `retained_frames_equal_direct_frames` (có viewport hoặc `R`): **đã giải thích ở b5**, cùng nguyên nhân | xong (b5) |
 | ms trên GPU thật; giá tạo lại 56,25 MiB mỗi khung | #116 |
 | `TRANSIENT_ATTACHMENT` có giảm bộ nhớ thật trên desktop không | #116; sổ không dựa vào nó |
-| Cửa sổ thật ở 4x, `PostMultiplied` thật | b7 có mã và test không cửa sổ; b7 fix1 thêm test quét nguồn cho điểm nối `platform` → `Renderer::new` (MS-144); **xem tay một cửa sổ thật: CHƯA LÀM, nợ #116/người ngồi máy** (thủ tục ở mục 10, b7 fix1) |
+| Cửa sổ thật ở 4x, `PostMultiplied` thật | b7 có mã và test không cửa sổ; b7 fix1 thêm test quét nguồn cho điểm nối `platform` → `Renderer::new` (MS-144); **xem tay: `X4` thường đã xem 2026-12-17 (9.5); `PostMultiplied` chưa, đổi cỡ chưa kiểm chính thức: nợ #116 còn mở** (thủ tục ở mục 10, b7 fix1) |
 | Surface thật chọn định dạng không sRGB hoặc 8 B/px | không có máy để thử; sổ và trần kiểm bằng `Gpu` dựng thẳng ở `Rgba16Float` (b1, b4) |
 | Web: chạy thật trong trình duyệt | nợ chung của repo |
 | Đường P với MSAA | E-D3b |
@@ -861,8 +862,8 @@ và ABBA ở đó chủ yếu để phát hiện hồi quy lớn.
 
 ### 9.4 Trả lời của PM (2026-12-16)
 
-Các câu của PM được trả lời theo khuyến nghị; các câu của chủ dự án (Q-M1 đến Q-M3) chờ chủ dự án, kế hoạch tiếp tục
-với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định chỉ là một hằng).
+Các câu của PM được trả lời theo khuyến nghị; các câu của chủ dự án (Q-M1 đến Q-M3) khi đó còn chờ, kế hoạch tiếp tục
+với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định chỉ là một hằng). Chủ dự án đã trả lời: 9.5.
 
 - **Q-M4** Giữ attachment rảnh qua khung theo chính sách pool; `R` ưu tiên. **Q-M5** Không hỗ trợ 4x: lỗi có tên
   (`Error::Unsupported`), không lùi âm thầm. **Q-M6** Chấp nhận bằng chứng clip 4x từ WARP hoặc RTX khi llvmpipe lọt,
@@ -881,6 +882,20 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   (Diễn giải của kế hoạch, không phải lời PM: khi các pass của một khung khác số mẫu, như ở `Auto`, "số mẫu của khung" là số mẫu của
   pass gốc, như `content_samples` của I-10.) Q-P19 của WP-PATH
   (cache lưới vượt 8 MiB khi chính khung đang vẽ cần nhiều hơn) là của chủ dự án; khuyến nghị có.
+
+### 9.5 Quyết định của chủ dự án (2026-12-17)
+
+Chủ dự án duyệt 2026-12-17, theo khuyến nghị ở 9.2:
+
+- **Q-M1** Mặc định `Off`.
+- **Q-M2** Chỉ `Off` và `X4`.
+- **Q-M3** Engine không tự bật 4x trong WP-MSAA. Phần "4x chỉ ở pass có path" thuộc WP-PATH (Q-P3 ở đó, duyệt cùng ngày).
+- **Q-M11** Công khai `WindowConfig::with_msaa` (đã có từ b7).
+- Cho hoàn thành b8 và b9.
+- **Nợ GPU thật và cửa sổ thật giữ mở ở #116.** Đã có tới nay (xem tay 2026-12-17, Windows 11, PM chuyển lại; GPU, driver,
+  backend và scale không được ghi kèm): cửa sổ `X4` mở được, không lỗi, nhìn như `Off`; chênh `gpu_bytes_held` giữa `X4` và
+  `Off` đúng bằng 600 × 300 × 4 B × 4 = 2.880.000 B, như kỳ vọng tính ở mục 10 (b7 fix1, bước 3). Còn thiếu: `PostMultiplied`
+  chưa xem; đổi cỡ chưa kiểm chính thức; số đo trên GPU thật.
 
 ## 10. Lịch sử và kết quả
 
@@ -2438,4 +2453,7 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   **Chưa kiểm:** WARP và lavapipe của CI (PR #150 đang chạy ở `5d9cd0e`; trên adapter sạch kit ghi `NOT_APPLICABLE` cho hai cặp `LEAK_ONLY`, chưa
   chạy thật ở đó); build riêng từng commit (chỉ HEAD được build; `a01ba57` và `e7d9b93` là trạng thái trung gian của cùng tệp); ràng buộc 3/4 cho
   pixel thuộc vùng của hai scissor (xem mục 4); MS-88 với bộ ngẫu nhiên; RTX (#116).
+- 2026-12-18, **ghi quyết định của chủ dự án** (9.5) và cập nhật trạng thái, 9.3, 9.4. Chỉ tài liệu. Các chỗ "chờ chủ dự án" ở b6 và b7
+  phía trên là trạng thái lúc đó. Cùng PR: sửa chữ C-6, C-7 ở ADR 0015 (sửa 14; chủ dự án xem trước khi merge). C-13 nằm ở
+  `ENGINE-FX-PLAN.md` (ngoài repo), PM sửa riêng.
 - Kết quả b9: chưa có.
