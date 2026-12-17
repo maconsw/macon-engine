@@ -21,7 +21,7 @@ use crate::memory::{CacheDesc, CacheError, CacheKind, CacheLink, MemoryLedger};
 use crate::profile::{DirectReason, SceneTargetState};
 
 use super::targets::TargetPool;
-use super::targets::book::{Ensured, FramePins};
+use super::targets::book::{Ensured, FramePins, TargetFormat};
 use policy::{Decision, FrameOutcome, SceneBudget, SceneCounters, SceneEvent, SceneMachine};
 
 /// Tên cache của `R` trong sổ cái bộ nhớ (bản thể 0, loại `GpuLayer`).
@@ -82,9 +82,10 @@ pub(crate) struct Retained {
 }
 
 impl Retained {
-    pub(crate) fn new() -> Self {
+    /// Chưa có `R`, cờ tắt; `format` là định dạng đích của bộ vẽ (định dạng của `R`).
+    pub(crate) fn new(format: TargetFormat) -> Self {
         Self {
-            machine: SceneMachine::default(),
+            machine: SceneMachine::new(format),
             memory: None,
             ledger: None,
             enabled: false,

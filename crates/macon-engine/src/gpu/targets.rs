@@ -13,16 +13,32 @@ pub(super) mod book;
 mod tests;
 
 use super::pipeline::{create_textured_quad_pipeline, texture_sampler_layout};
+use crate::error::Error;
 use crate::memory::{CacheDesc, CacheError, CacheKind, CacheLink, MemoryLedger};
 use crate::time::Instant;
 
 use book::{
     Acquired, DropOutcome, Ensured, FrameEnd, FramePins, IdlePolicy, PoolBook, PoolSlot,
-    TargetDesc, TargetKind, TargetOwner, TargetUsage, TooLarge,
+    TargetDesc, TargetFormat, TargetKind, TargetOwner, TargetUsage, TooLarge,
 };
 
 /// Tên của pool trong sổ cái bộ nhớ (bản thể 0, loại `GpuLayer`). Giữ tên của `ViewportPool` cũ.
 pub(crate) const VIEWPORT_POOL_NAME: &str = "macon.viewport_pool";
+
+/// Định dạng target của đích `format`, mang số byte mỗi pixel THẬT (`block_copy_size`, cùng hàm mà byte của
+/// surface và đích trung gian dùng; WP-MSAA 7.1). Định dạng không có số byte mỗi pixel (depth/stencil gộp,
+/// định dạng nén: số của chúng là byte mỗi khối) bị từ chối bằng `Error::Surface` nêu tên định dạng: người tạo
+/// bộ vẽ gọi hàm này TRƯỚC khi tạo texture nào, và không bao giờ lùi âm thầm về một số byte đoán.
+pub(crate) fn output_format(format: wgpu::TextureFormat) -> Result<TargetFormat, Error> {
+    match format.block_copy_size(None) {
+        Some(bytes_per_pixel) if bytes_per_pixel > 0 && format.block_dimensions() == (1, 1) => {
+            Ok(TargetFormat::Output { bytes_per_pixel })
+        }
+        _ => Err(Error::Surface(format!(
+            "output format {format:?} has no per-pixel byte size; target memory cannot be counted"
+        ))),
+    }
+}
 
 /// Đối tượng GPU của một ô.
 struct GpuTarget {
@@ -45,6 +61,8 @@ pub(crate) struct TargetPool {
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     format: wgpu::TextureFormat,
+    /// `format` kèm số byte mỗi pixel thật (`output_format`): định dạng của mọi mô tả target của pool.
+    output: TargetFormat,
     book: PoolBook<CacheLink>,
     /// Cùng độ dài và chỉ số với mảng ô của sổ; `None` ở chỗ trống.
     gpu: Vec<Option<GpuTarget>>,
@@ -53,7 +71,18 @@ pub(crate) struct TargetPool {
 }
 
 impl TargetPool {
-    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    /// Pool cho đích `format`; `output` là `output_format(format)` (người tạo bộ vẽ đã kiểm trước khi tạo
+    /// texture nào).
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        output: TargetFormat,
+    ) -> Self {
+        debug_assert_eq!(
+            output_format(format).ok(),
+            Some(output),
+            "output khác định dạng"
+        );
         let layout = texture_sampler_layout(device);
         let pipeline = create_textured_quad_pipeline(
             device,
@@ -69,6 +98,7 @@ impl TargetPool {
             layout,
             sampler,
             format,
+            output,
             book: PoolBook::new(IdlePolicy::ADR),
             gpu: Vec::new(),
             scene_release_pending: false,
@@ -140,7 +170,7 @@ impl TargetPool {
         size: (u32, u32),
         pins: &FramePins,
     ) -> Result<Ensured, TooLarge> {
-        let desc = TargetDesc::scene(size);
+        let desc = TargetDesc::scene(size, self.output);
         let ensured = self
             .book
             .ensure_persistent(TargetOwner::Scene, desc, pins)?;
@@ -316,7 +346,12 @@ impl TargetPool {
         self.book.over_quota()
     }
 
-    /// Tổng byte texture của mọi ô (4 byte/pixel), gồm `R`.
+    /// Định dạng của mọi target của pool (định dạng đích, số byte mỗi pixel thật).
+    pub(crate) fn output(&self) -> TargetFormat {
+        self.output
+    }
+
+    /// Tổng byte texture của mọi ô (theo định dạng thật và số mẫu), gồm `R`.
     pub(crate) fn bytes(&self) -> u64 {
         self.book.bytes()
     }

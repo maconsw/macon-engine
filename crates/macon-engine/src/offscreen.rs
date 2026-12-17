@@ -251,7 +251,7 @@ impl OffscreenRenderer {
             ..Default::default()
         }))
         .map_err(|e| Error::Device(e.to_string()))?;
-        let mut gpu = Gpu::new(device, queue, FORMAT);
+        let mut gpu = Gpu::new(device, queue, FORMAT)?;
         // Dùng độc lập: pool viewport và `R` giữ một sổ cái riêng với hồ sơ mặc định (ADR 0017 QĐ-12).
         gpu.attach_memory(&MemoryLedger::new())
             .map_err(|e| Error::Budget(e.to_string()))?;

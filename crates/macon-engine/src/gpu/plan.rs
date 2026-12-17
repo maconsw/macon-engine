@@ -7,7 +7,7 @@
 
 use super::clip::PixelRect;
 use super::targets::book::{
-    FramePins, PoolSlot, PoolState, TargetDesc, TargetFormat, TargetKind, TargetOwner, TargetUsage,
+    FramePins, PoolSlot, PoolState, TargetDesc, TargetKind, TargetOwner, TargetUsage,
 };
 
 #[cfg(test)]
@@ -409,7 +409,7 @@ impl FramePlan {
             // K7
             if is_draw
                 && !(target.usage.contains(TargetUsage::ATTACHMENT)
-                    && target.format == TargetFormat::Output
+                    && target.format == env.surface.format
                     && target.samples == 1)
             {
                 return fail(PlanErrorKind::AttachmentMismatch);

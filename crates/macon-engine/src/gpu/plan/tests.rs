@@ -2,7 +2,7 @@
 //! bảng trạng thái một lần thử (4.3).
 
 use super::*;
-use crate::gpu::targets::book::{Ensured, IdlePolicy, PoolBook, Quota};
+use crate::gpu::targets::book::{Ensured, IdlePolicy, PoolBook, Quota, TargetFormat};
 
 /// Hạn mức không dùng: test kế hoạch không gắn cache cho sổ pool.
 struct NoQuota;
@@ -18,6 +18,8 @@ impl Quota for NoQuota {
     fn report(&mut self, _: u64, _: u64) {}
 }
 
+/// Định dạng đích của các test kế hoạch: 4 byte mỗi pixel (`Rgba8UnormSrgb`).
+const FMT: TargetFormat = TargetFormat::Output { bytes_per_pixel: 4 };
 const SURFACE: (u32, u32) = (64, 32);
 const BG: [f64; 4] = [0.0, 0.0, 0.0, 1.0];
 const ATT: TargetUsage = TargetUsage::ATTACHMENT;
@@ -28,7 +30,7 @@ const COPY_DST: TargetUsage = TargetUsage::COPY_DST;
 fn desc(size: (u32, u32), samples: u32, usage: TargetUsage) -> TargetDesc {
     TargetDesc {
         size,
-        format: TargetFormat::Output,
+        format: FMT,
         samples,
         usage,
     }
@@ -61,7 +63,7 @@ impl Fx {
 
     /// Có `R` (ô bền) với nội dung hợp lệ hay không.
     fn with_scene(mut self, valid: bool) -> Self {
-        self.put_scene(TargetDesc::scene(SURFACE));
+        self.put_scene(TargetDesc::scene(SURFACE, FMT));
         self.scene_valid = valid;
         self
     }
@@ -137,8 +139,8 @@ fn kind_of(result: Result<Lifetimes, PlanError>) -> Option<PlanErrorKind> {
     result.err().map(|e| e.kind)
 }
 
-const VP: TargetDesc = TargetDesc::viewport((8, 4));
-const VP2: TargetDesc = TargetDesc::viewport((5, 3));
+const VP: TargetDesc = TargetDesc::viewport((8, 4), FMT);
+const VP2: TargetDesc = TargetDesc::viewport((5, 3), FMT);
 
 #[test]
 fn direct_frame_without_viewports_is_one_clear_pass_to_the_surface() {
@@ -357,7 +359,7 @@ fn validate_checks_resolve_targets() {
     assert_eq!(resolve_case(VP), Some(PlanErrorKind::AttachmentMismatch));
     // Khác cỡ, đích resolve nhiều mẫu, đích resolve không phải attachment.
     assert_eq!(
-        resolve_case(TargetDesc::viewport((8, 5))),
+        resolve_case(TargetDesc::viewport((8, 5), FMT)),
         Some(PlanErrorKind::ResolveMismatch)
     );
     assert_eq!(
@@ -408,7 +410,7 @@ fn validate_checks_copies() {
         plan.push(copy(scene, TargetRef::Surface, rect));
         kind_of(fx.check(&plan))
     };
-    let scene_desc = TargetDesc::scene(SURFACE);
+    let scene_desc = TargetDesc::scene(SURFACE, FMT);
     assert_eq!(case(offscreen_surface(), scene_desc, full), None);
     // Nguồn thiếu `COPY_SRC`.
     assert_eq!(
@@ -426,7 +428,7 @@ fn validate_checks_copies() {
     );
     // Vùng ngoài nguồn (nguồn nhỏ hơn đích), ngoài đích, rỗng.
     assert_eq!(
-        case(offscreen_surface(), TargetDesc::scene((32, 32)), full),
+        case(offscreen_surface(), TargetDesc::scene((32, 32), FMT), full),
         Some(PlanErrorKind::CopyMismatch)
     );
     assert_eq!(
@@ -963,8 +965,7 @@ fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError
                 return fail(PlanErrorKind::ResolveMismatch);
             }
         }
-        if is_draw && (!t.usage.contains(ATT) || t.format != TargetFormat::Output || t.samples != 1)
-        {
+        if is_draw && (!t.usage.contains(ATT) || t.format != env.surface.format || t.samples != 1) {
             return fail(PlanErrorKind::AttachmentMismatch);
         }
         if let PassWork::Copy { src, rect } = p.work {
@@ -1081,7 +1082,7 @@ fn arbitrary_case(rng: &mut Rng) -> (Fx, FramePlan) {
     let sizes = [(8, 4), (5, 3), SURFACE];
     for k in 0..n {
         let d = if constructive {
-            TargetDesc::viewport(rng.pick(&sizes))
+            TargetDesc::viewport(rng.pick(&sizes), FMT)
         } else {
             let mut usage = TargetUsage::NONE;
             for (flag, p) in [(ATT, 85), (SAMPLED, 70), (COPY_SRC, 30), (COPY_DST, 30)] {
@@ -1302,7 +1303,7 @@ fn scene_case(rng: &mut Rng) -> SceneCase {
     };
     let scene_present = path != PlanPath::Direct && rng.chance(90);
     if scene_present {
-        fx.put_scene(TargetDesc::scene(SURFACE));
+        fx.put_scene(TargetDesc::scene(SURFACE, FMT));
         fx.scene_valid = rng.chance(50);
         fx.pins.pin_scene();
     }
@@ -1327,7 +1328,7 @@ fn scene_case(rng: &mut Rng) -> SceneCase {
         if size.0 == 0 || size.1 == 0 {
             continue;
         }
-        let desc = TargetDesc::viewport(size);
+        let desc = TargetDesc::viewport(size, FMT);
         let slot = fx.lend(desc);
         reads.push(
             plan.viewport(desc, slot, LayerIndex(v as u32 + 1), BG)
@@ -1595,7 +1596,7 @@ fn plan_build_time() {
     for (case, viewports) in [("frame_1000_shapes", 0u32), ("frame_15_viewports", 15)] {
         let mut fx = Fx::new();
         let descs: Vec<TargetDesc> = (0..viewports)
-            .map(|i| TargetDesc::viewport((12 + i, 12)))
+            .map(|i| TargetDesc::viewport((12 + i, 12), FMT))
             .collect();
         let slots: Vec<PoolSlot> = descs.iter().map(|d| fx.lend(*d)).collect();
         let mut samples = Vec::with_capacity(ITERS);

@@ -34,6 +34,7 @@
 //! thả `R` và trả sổ (Vắng), rồi [`RETRY_AFTER_FRAMES`] khung muốn cấp `R` đi D `NoBudget` (hoặc tới khi
 //! `ResourceBudget` đổi). Lỗi scope ở khung ghi vào `R` đã có giữ hành vi ADR: Cũ.
 
+use crate::gpu::targets::book::{TargetDesc, TargetFormat};
 use crate::profile::{DirectReason, RenderPath, SceneTargetState};
 
 /// `T_partial` tạm (phần trăm diện tích khung): `a ≥ T_partial` là damage lớn. Số của brief E-D3, chưa đo.
@@ -51,12 +52,11 @@ pub(crate) const K_SCENE: u32 = 60;
 /// trước khi thử cấp lại, trừ khi `ResourceBudget` đổi. TẠM tới E-D4 (PM, Codex ed3a-r1 #3); chưa đo.
 pub(crate) const RETRY_AFTER_FRAMES: u32 = 8;
 
-/// Byte của `R` cỡ `size` (4 byte mỗi pixel: định dạng sRGB 8 bit của đích).
+/// Byte của `R` cỡ `size`, định dạng `format` (số byte mỗi pixel thật của đích, WP-MSAA 7.1): byte của mô tả
+/// `TargetDesc::scene` mà pool cấp, tràn thì `u64::MAX` (không bao giờ vừa).
 #[inline]
-pub(crate) fn scene_bytes(size: (u32, u32)) -> u64 {
-    u64::from(size.0)
-        .saturating_mul(u64::from(size.1))
-        .saturating_mul(4)
+pub(crate) fn scene_bytes(size: (u32, u32), format: TargetFormat) -> u64 {
+    TargetDesc::scene(size, format).bytes()
 }
 
 /// Hai lớp kiểm khi cấp `R`, theo thứ tự của ADR 0015 QĐ-4 (trần cứng trước, hạn mức mềm sau).
@@ -221,9 +221,11 @@ pub(crate) struct SceneCounters {
 }
 
 /// Máy trạng thái của `R` cho một bộ vẽ.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(crate) struct SceneMachine {
     state: SceneState,
+    /// Định dạng đích của bộ vẽ (định dạng của `R`, số byte mỗi pixel thật).
+    format: TargetFormat,
     /// Cỡ của `R` (khi khác Vắng).
     size: (u32, u32),
     /// Cỡ đích của khung trước (mọi khung, kể cả cờ tắt); `None` trước khung đầu.
@@ -262,6 +264,27 @@ enum SceneState {
 }
 
 impl SceneMachine {
+    /// Máy ở trạng thái Vắng cho bộ vẽ có định dạng đích `format`.
+    pub(crate) fn new(format: TargetFormat) -> Self {
+        Self {
+            state: SceneState::Absent,
+            format,
+            size: (0, 0),
+            last_size: None,
+            resizing: false,
+            enabled: false,
+            scene_reads: false,
+            since_scene_read: None,
+            streak: 0,
+            counters: SceneCounters::default(),
+            fresh: false,
+            retry_in: 0,
+            budget_key: (0, 0),
+            failed_key: (0, 0),
+            device_lost: false,
+        }
+    }
+
     /// Trạng thái công khai của `R`.
     pub(crate) fn state(&self) -> SceneTargetState {
         match self.state {
@@ -280,7 +303,7 @@ impl SceneMachine {
     /// Byte `R` đang giữ (0 khi Vắng).
     #[inline]
     pub(crate) fn bytes(&self) -> u64 {
-        self.size().map_or(0, scene_bytes)
+        self.size().map_or(0, |size| scene_bytes(size, self.format))
     }
 
     /// Bộ đếm cộng dồn.
@@ -497,7 +520,7 @@ impl SceneMachine {
     /// Cấp `R` cỡ `size` theo thứ tự QĐ-9.1: trần cứng rồi sổ cái; từ chối ⇒ đuổi mục rảnh rồi hỏi lại
     /// một lần. `true`: đã cấp (trạng thái Cũ, byte đã đặt trước ở sổ).
     fn allocate(&mut self, size: (u32, u32), budget: &mut impl SceneBudget) -> bool {
-        let bytes = scene_bytes(size);
+        let bytes = scene_bytes(size, self.format);
         let mut granted = Self::try_place(bytes, budget);
         #[cfg(test)]
         let retry = !mutated(Mutation::NoRetryAfterEvict);

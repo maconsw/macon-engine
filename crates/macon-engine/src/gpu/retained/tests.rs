@@ -6,6 +6,7 @@ use super::policy::{
     Decision, FrameDamage, FrameInput, FrameOutcome, K_SCENE, MUTATION, Mutation, N_LARGE_STREAK,
     PathCaps, RESERVE_FIRST, RETRY_AFTER_FRAMES, SceneBudget, SceneEvent, SceneMachine,
 };
+use crate::gpu::targets::book::TargetFormat;
 use crate::profile::{DirectReason, RenderPath, SceneTargetState};
 
 // --- Ngân sách giả --------------------------------------------------------------------------------
@@ -155,6 +156,8 @@ impl SceneBudget for Fake {
 
 // --- Bộ dựng đầu vào ------------------------------------------------------------------------------
 
+/// Định dạng đích của các test máy `R`: 4 byte mỗi pixel (`Rgba8UnormSrgb`).
+const FMT: TargetFormat = TargetFormat::Output { bytes_per_pixel: 4 };
 const SIZE: (u32, u32) = (8, 4);
 const TOTAL: u64 = 32;
 const BYTES: u64 = 8 * 4 * 4;
@@ -195,7 +198,7 @@ struct Harness {
 impl Harness {
     fn new() -> Self {
         Self {
-            m: SceneMachine::default(),
+            m: SceneMachine::new(FMT),
             f: Fake::new(),
         }
     }
@@ -1198,7 +1201,7 @@ const EVENTS: [SceneEvent; 5] = [
 /// đó không so thứ tự lời gọi, chỉ so kết quả (phải như thứ tự chuẩn).
 fn run_seed(seed: u64, reserve_first: bool) -> Result<Coverage, String> {
     let mut rng = Rng::new(seed);
-    let mut m = SceneMachine::default();
+    let mut m = SceneMachine::new(FMT);
     let mut f = Fake::new();
     let mut o = Oracle::new();
     let mut cov = Coverage::default();

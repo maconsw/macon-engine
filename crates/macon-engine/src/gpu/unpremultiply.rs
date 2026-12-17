@@ -664,7 +664,7 @@ mod tests {
         let Some((device, queue)) = software_device() else {
             return;
         };
-        let mut gpu = Gpu::new(device.clone(), queue.clone(), FORMAT);
+        let mut gpu = Gpu::new(device.clone(), queue.clone(), FORMAT).expect("bộ vẽ");
         gpu.attach_memory(&crate::memory::MemoryLedger::new())
             .expect("ledger");
         let mut post = PostMultipliedOutput::new(&device, FORMAT);
@@ -743,7 +743,7 @@ mod tests {
         let Some((device, queue)) = software_device() else {
             return;
         };
-        let mut gpu = Gpu::new(device.clone(), queue.clone(), FORMAT);
+        let mut gpu = Gpu::new(device.clone(), queue.clone(), FORMAT).expect("bộ vẽ");
         let mut post = PostMultipliedOutput::new(&device, FORMAT);
         let fixed = gpu.gpu_bytes_held();
         let over = (device.limits().max_texture_dimension_2d + 1, 1);
@@ -856,7 +856,7 @@ mod tests {
         let Some((device, queue)) = software_device() else {
             return;
         };
-        let mut gpu = Gpu::new(device.clone(), queue.clone(), FORMAT);
+        let mut gpu = Gpu::new(device.clone(), queue.clone(), FORMAT).expect("bộ vẽ");
         let mut post = PostMultipliedOutput::new(&device, FORMAT);
         for attempt in 1..=2 {
             gpu.begin_attempt(attempt, crate::profile::ProfileLevel::Counters);
@@ -885,7 +885,7 @@ mod tests {
         let Some((device, queue)) = software_device() else {
             return;
         };
-        let mut gpu = Gpu::new(device.clone(), queue, FORMAT);
+        let mut gpu = Gpu::new(device.clone(), queue, FORMAT).expect("bộ vẽ");
         let mut post = PostMultipliedOutput::new(&device, FORMAT);
         let fixed = gpu.gpu_bytes_held();
         let list = DisplayList::new();

@@ -68,8 +68,10 @@ impl Quota for FakeQuota {
     }
 }
 
-const A: TargetDesc = TargetDesc::viewport((20, 20));
-const B: TargetDesc = TargetDesc::viewport((24, 20));
+/// Định dạng đích của các test sổ: 4 byte mỗi pixel (`Rgba8UnormSrgb`).
+const FMT: TargetFormat = TargetFormat::Output { bytes_per_pixel: 4 };
+const A: TargetDesc = TargetDesc::viewport((20, 20), FMT);
+const B: TargetDesc = TargetDesc::viewport((24, 20), FMT);
 const MS: u64 = 1_000_000;
 
 /// Đồng hồ giả: mốc gốc cố định, thời điểm = gốc + `ms`.
@@ -193,7 +195,7 @@ fn s0_end_frame_does_not_read_the_clock() {
     book.begin_frame();
     assert_eq!(end(&mut book, clock.at(0), FramePins::default()).1, 0);
     // Chỉ có ô bền (`R`): vẫn không có ô tạm.
-    ensure(&mut book, TargetDesc::scene((32, 32)));
+    ensure(&mut book, TargetDesc::scene((32, 32), FMT));
     book.begin_frame();
     assert_eq!(end(&mut book, clock.at(5), FramePins::default()).1, 0);
     assert_eq!(book.slot_count(), 1);
@@ -210,7 +212,7 @@ fn s0_fit_to_quota_does_not_read_the_clock() {
 #[test]
 fn s0_ensure_persistent_creates_a_slot() {
     let mut book = new_book(IdlePolicy::ADR, None);
-    let desc = TargetDesc::scene((32, 16));
+    let desc = TargetDesc::scene((32, 16), FMT);
     let got = ensure(&mut book, desc);
     assert!(got.created);
     assert_eq!(
@@ -303,7 +305,7 @@ fn s1_s2_ignore_persistent_events() {
     let got = book
         .acquire(A, TargetKind::Viewport, &mut pins)
         .expect("cấp ô");
-    ensure(&mut book, TargetDesc::scene(A.size));
+    ensure(&mut book, TargetDesc::scene(A.size, FMT));
     book.drop_persistent(TargetOwner::Scene, &pins);
     assert_eq!(
         state(&book, got.slot),
@@ -541,8 +543,8 @@ fn s3_trim_drops_most_idle_then_highest_slot() {
     let clock = Clock::new();
     let quota = FakeQuota::with_quota(1 << 20);
     let mut book = new_book(IdlePolicy::ADR, Some(&quota));
-    let c = TargetDesc::viewport((16, 20));
-    let d = TargetDesc::viewport((12, 20));
+    let c = TargetDesc::viewport((16, 20), FMT);
+    let d = TargetDesc::viewport((12, 20), FMT);
     // Ô 0 = A (idle 2), ô 1 = B và ô 2 = C (idle 1, cùng since), ô 3 = D (idle 0).
     frame(&mut book, clock.at(0), &[A]);
     frame(&mut book, clock.at(16), &[B, c]);
@@ -583,7 +585,7 @@ fn s3_s4_attach_drops_them() {
     let old = FakeQuota::with_quota(1 << 20);
     let mut book = new_book(IdlePolicy::ADR, Some(&old));
     frame(&mut book, clock.at(0), &[A]);
-    ensure(&mut book, TargetDesc::scene((8, 8)));
+    ensure(&mut book, TargetDesc::scene((8, 8), FMT));
     let new = FakeQuota::with_quota(1 << 20);
     book.attach(new.clone());
     assert_eq!(old.held(), 0);
@@ -640,7 +642,7 @@ fn s4_is_untouched_by_pool_events() {
     let clock = Clock::new();
     let quota = FakeQuota::with_quota(0);
     let mut book = new_book(IdlePolicy::ADR, Some(&quota));
-    let scene = ensure(&mut book, TargetDesc::scene((8, 8)));
+    let scene = ensure(&mut book, TargetDesc::scene((8, 8), FMT));
     for t in [0, 2000, 4000] {
         frame(&mut book, clock.at(t), &[]);
     }
@@ -741,7 +743,7 @@ fn s4_pinned_scene_keeps_its_slot_when_the_desc_changes() {
 /// vào sổ (`TooLarge`): không ô, không pin, không đếm tạo.
 #[test]
 fn unrepresentable_descs_are_refused() {
-    let huge = TargetDesc::viewport((u32::MAX, u32::MAX));
+    let huge = TargetDesc::viewport((u32::MAX, u32::MAX), FMT);
     let quota = FakeQuota::with_quota(u64::MAX);
     let mut book = new_book(IdlePolicy::ADR, Some(&quota));
     book.begin_frame();
@@ -775,15 +777,15 @@ fn unrepresentable_descs_are_refused() {
 /// Biên của `checked_bytes`: `2^31 × (2^31 − 1) × 4` vừa `u64`, `2^31 × 2^31 × 4 = 2^64` tràn; số mẫu nhân vào.
 #[test]
 fn checked_bytes_stops_at_u64() {
-    let fits = TargetDesc::viewport((1 << 31, (1 << 31) - 1));
+    let fits = TargetDesc::viewport((1 << 31, (1 << 31) - 1), FMT);
     assert_eq!(fits.checked_bytes(), Some((1u64 << 33) * ((1 << 31) - 1)));
     assert_eq!(fits.bytes(), (1u64 << 33) * ((1 << 31) - 1));
-    let over = TargetDesc::viewport((1 << 31, 1 << 31));
+    let over = TargetDesc::viewport((1 << 31, 1 << 31), FMT);
     assert_eq!(over.checked_bytes(), None);
     assert_eq!(over.bytes(), u64::MAX);
     let samples = TargetDesc {
         samples: 2,
-        ..TargetDesc::viewport((1 << 31, 1 << 30))
+        ..TargetDesc::viewport((1 << 31, 1 << 30), FMT)
     };
     assert_eq!(samples.checked_bytes(), None);
     // Vừa `u64`: được cấp.
@@ -797,7 +799,7 @@ fn checked_bytes_stops_at_u64() {
 /// Ca Codex r1: hai ô hợp lệ, mỗi ô `2^63` byte, cùng khung: tổng của sổ cộng bão hoà (không panic, không cuộn).
 #[test]
 fn byte_sums_of_two_large_slots_saturate() {
-    let big = TargetDesc::viewport((1 << 31, 1 << 30));
+    let big = TargetDesc::viewport((1 << 31, 1 << 30), FMT);
     assert_eq!(big.checked_bytes(), Some(1 << 63));
     let mut book = new_book(IdlePolicy::ADR, None);
     book.begin_frame();
@@ -813,7 +815,7 @@ fn byte_sums_of_two_large_slots_saturate() {
     assert_eq!(book.bytes_transient(), u64::MAX);
     assert_eq!(book.held(), 0);
     // Thêm `R` cùng cỡ: `bytes_of` là một ô, tổng vẫn bão hoà.
-    let scene = TargetDesc::scene((1 << 31, 1 << 30));
+    let scene = TargetDesc::scene((1 << 31, 1 << 30), FMT);
     assert!(matches!(
         book.ensure_persistent(TargetOwner::Scene, scene, &pins),
         Ok(Ensured::Ready(_))
@@ -843,7 +845,7 @@ fn release_idle_never_frees_pinned_slots() {
         .expect("cấp ô");
     let c = book
         .acquire(
-            TargetDesc::viewport((4, 4)),
+            TargetDesc::viewport((4, 4), FMT),
             TargetKind::Viewport,
             &mut pins,
         )
@@ -866,7 +868,7 @@ fn release_idle_never_frees_pinned_slots() {
 
 #[test]
 fn target_bytes_follow_size_format_and_samples() {
-    assert_eq!(TargetDesc::viewport((3, 5)).bytes(), 60);
+    assert_eq!(TargetDesc::viewport((3, 5), FMT).bytes(), 60);
     assert_eq!(TargetDesc { samples: 4, ..A }.bytes(), 20 * 20 * 4 * 4);
     let huge = TargetDesc {
         size: (u32::MAX, u32::MAX),
@@ -875,12 +877,47 @@ fn target_bytes_follow_size_format_and_samples() {
     };
     assert_eq!(huge.bytes(), u64::MAX);
     assert!(
-        TargetDesc::scene((1, 1))
+        TargetDesc::scene((1, 1), FMT)
             .usage
             .contains(TargetUsage::COPY_SRC)
     );
     assert!(!A.usage.contains(TargetUsage::COPY_SRC));
     assert!(A.usage.contains(TargetUsage::NONE));
+}
+
+/// WP-MSAA 7.1: byte của mọi đích theo định dạng thật của bộ vẽ (`output_format`), không hằng 4 B/px.
+/// Tính tay: 1920 × 1080 × 4 mẫu = 8.294.400 mẫu; × 8 B = 66.355.200 B, × 4 B = 33.177.600 B (31,64 MiB, bảng
+/// 7.1). `R` và viewport cùng cỡ 1 mẫu: 16.588.800 B ở 8 B/px. Định dạng không có số byte mỗi pixel bị từ chối
+/// có tên. Đỏ trước b1: `TargetFormat` không mang số byte, sổ chỉ biết 4 B/px.
+#[test]
+fn output_bytes_follow_the_target_format() {
+    use crate::error::Error;
+    use crate::gpu::retained::policy::scene_bytes;
+    use crate::gpu::targets::output_format;
+    let wide = output_format(wgpu::TextureFormat::Rgba16Float).expect("8 B/px");
+    let srgb = output_format(wgpu::TextureFormat::Bgra8UnormSrgb).expect("4 B/px");
+    assert_eq!(wide, TargetFormat::Output { bytes_per_pixel: 8 });
+    assert_eq!(srgb, FMT);
+    let size = (1920, 1080);
+    let four = |format| TargetDesc {
+        samples: 4,
+        usage: TargetUsage::ATTACHMENT,
+        ..TargetDesc::viewport(size, format)
+    };
+    assert_eq!(four(wide).bytes(), 66_355_200);
+    assert_eq!(four(srgb).bytes(), 33_177_600);
+    assert_eq!(TargetDesc::viewport(size, wide).bytes(), 16_588_800);
+    assert_eq!(TargetDesc::scene(size, wide).bytes(), 16_588_800);
+    assert_eq!(scene_bytes(size, wide), 16_588_800);
+    assert_eq!(scene_bytes(size, srgb), 8_294_400);
+    for format in [
+        wgpu::TextureFormat::Depth24PlusStencil8,
+        wgpu::TextureFormat::Bc1RgbaUnormSrgb,
+    ] {
+        let got = output_format(format);
+        let named = matches!(&got, Err(Error::Surface(m)) if m.contains(&format!("{format:?}")));
+        assert!(named, "{format:?}: {got:?}");
+    }
 }
 
 #[test]
@@ -1485,12 +1522,12 @@ fn table_c_frames(column: usize) -> Vec<Option<TargetDesc>> {
             // p = 1, 2, 3, 5, 60: cỡ (20 + 4·(i mod p)) × 20.
             0..=4 => {
                 let p = [1, 2, 3, 5, 60][column];
-                Some(TargetDesc::viewport((20 + 4 * (i % p), 20)))
+                Some(TargetDesc::viewport((20 + 4 * (i % p), 20), FMT))
             }
             // Có/vắng xen kẽ, vắng 1, 2, 3 khung.
             _ => {
                 let gap = column as u32 - 4;
-                (i % (gap + 1) == 0).then_some(TargetDesc::viewport((20, 20)))
+                (i % (gap + 1) == 0).then_some(TargetDesc::viewport((20, 20), FMT))
             }
         })
         .collect()
@@ -1666,7 +1703,7 @@ impl Pool for OldPool {
 /// Khung của ca hạn mức thiếu: ba cỡ viewport A (1.600 B), B (1.920 B), C (2.240 B), nhiều viewport mỗi khung,
 /// tập và thứ tự đổi theo chu kỳ 4 khung; 24 khung.
 fn short_quota_frames() -> Vec<Vec<TargetDesc>> {
-    const C: TargetDesc = TargetDesc::viewport((28, 20));
+    const C: TargetDesc = TargetDesc::viewport((28, 20), FMT);
     (0..24)
         .map(|i| match i % 4 {
             0 | 1 => vec![A, B, C],
@@ -1932,7 +1969,7 @@ enum Op {
 fn keys() -> [TargetDesc; 6] {
     let mut out = [A; 6];
     for (i, size) in [(20, 20), (24, 20)].into_iter().enumerate() {
-        let base = TargetDesc::viewport(size);
+        let base = TargetDesc::viewport(size, FMT);
         out[3 * i] = base;
         out[3 * i + 1] = TargetDesc {
             usage: base.usage.union(TargetUsage::COPY_SRC),
@@ -1959,14 +1996,14 @@ fn clock_step(rng: &mut Rng) -> Op {
 }
 
 /// Mô tả không biểu diễn được: `w·h·4` tràn `u64`.
-const HUGE: TargetDesc = TargetDesc::viewport((u32::MAX, u32::MAX));
+const HUGE: TargetDesc = TargetDesc::viewport((u32::MAX, u32::MAX), FMT);
 
 /// Mô tả `R` của thao tác `EnsurePersistent`: 5 % không biểu diễn được.
 fn scene_desc(rng: &mut Rng) -> TargetDesc {
     if rng.chance(5) {
-        TargetDesc::scene((u32::MAX, u32::MAX))
+        TargetDesc::scene((u32::MAX, u32::MAX), FMT)
     } else {
-        TargetDesc::scene(rng.pick(&SCENE_SIZES))
+        TargetDesc::scene(rng.pick(&SCENE_SIZES), FMT)
     }
 }
 
@@ -2357,7 +2394,7 @@ fn frame_lifecycle_matches_the_model() {
             }
             // Đường F: tạo hay dùng lại `R`, đặt trước ở `macon.scene_target`, pin cả khung (C-18).
             if rng.chance(50) {
-                let desc = TargetDesc::scene(rng.pick(&SCENE_SIZES));
+                let desc = TargetDesc::scene(rng.pick(&SCENE_SIZES), FMT);
                 if let Some(old) = book.persistent_desc(TargetOwner::Scene)
                     && old != desc
                 {

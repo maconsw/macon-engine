@@ -41,17 +41,20 @@ impl IdlePolicy {
     };
 }
 
-/// Định dạng target. WP-RT1 chỉ có định dạng đích của bộ vẽ (pipeline dựng theo nó), 4 byte mỗi pixel.
+/// Định dạng target. WP-RT1 chỉ có định dạng đích của bộ vẽ (pipeline dựng theo nó). Mang số byte mỗi pixel
+/// THẬT của định dạng đó (WP-MSAA 7.1): đọc một lần lúc tạo bộ vẽ (`targets::output_format`), không có hằng
+/// 4 B/px nào cho đích.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TargetFormat {
-    Output,
+    /// Định dạng đích của bộ vẽ, `bytes_per_pixel` byte mỗi pixel của một mẫu.
+    Output { bytes_per_pixel: u32 },
 }
 
 impl TargetFormat {
     /// Byte mỗi pixel của một mẫu.
     pub(crate) const fn bytes_per_pixel(self) -> u64 {
         match self {
-            Self::Output => 4,
+            Self::Output { bytes_per_pixel } => bytes_per_pixel as u64,
         }
     }
 }
@@ -96,20 +99,20 @@ pub(crate) struct TargetDesc {
 
 impl TargetDesc {
     /// Target của một viewport: đích render pass, lấy mẫu khi ghép vào lớp cha.
-    pub(crate) const fn viewport(size: (u32, u32)) -> Self {
+    pub(crate) const fn viewport(size: (u32, u32), format: TargetFormat) -> Self {
         Self {
             size,
-            format: TargetFormat::Output,
+            format,
             samples: 1,
             usage: TargetUsage::ATTACHMENT.union(TargetUsage::SAMPLED),
         }
     }
 
     /// Render target bền vững `R` (mô tả của ngoại lệ E-D3a): thêm `COPY_SRC` để chép lên đích.
-    pub(crate) const fn scene(size: (u32, u32)) -> Self {
+    pub(crate) const fn scene(size: (u32, u32), format: TargetFormat) -> Self {
         Self {
             size,
-            format: TargetFormat::Output,
+            format,
             samples: 1,
             usage: TargetUsage::ATTACHMENT
                 .union(TargetUsage::SAMPLED)
