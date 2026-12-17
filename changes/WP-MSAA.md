@@ -415,8 +415,10 @@ Báo cáo của b6 ghi số dòng `msaa-scissor-leak` kèm danh sách tên test 
 - **I-5** Tổng byte giữ ≤ trần cứng ở mọi thời điểm tạo texture, kể cả giữa khung, với **mọi** định dạng đích mà bộ vẽ
   nhận; byte tính theo định dạng thật, không phải hằng 4 B/px (7.1). "Byte giữ" là byte danh nghĩa của tài nguyên bộ vẽ
   đang **sở hữu** theo sổ, không phải bộ nhớ GPU thật (7.1, "Trần này là trần của sổ").
-- **I-6** Không primitive, glyph, viewport nào bị bỏ ở `X4` mà không bị bỏ ở `Off` với cùng ngân sách. Ngoại lệ đã đo ở b4
-  fix1, chờ PM quyết (mục 10): khung mà chính `Off` cũng bỏ bớt, và pool còn texture viewport rảnh.
+- **I-6** Cùng ngân sách: khung mà `Off` vẽ đủ thì `X4` vẽ đủ; khung mà `Off` bỏ bớt thì `X4` không bỏ primitive, glyph hay
+  viewport nào đứng trước primitive đầu tiên mà `Off` bỏ (PM chốt phương án (a), 2026-12-17, mục 10: khi thiếu chỗ cho một
+  hình, `X4` thả texture viewport rảnh còn `Off` bỏ hình, nên `X4` có thể bỏ một glyph cuối mà `Off` vẽ được; đã đo 1 ca
+  trong 516 ca trần ngân sách; sản phẩm chưa chạm tới vì số mẫu luôn 1 tới b6).
 - **I-7** Khung hạ xuống 1 mẫu có ảnh giống từng byte ảnh `Off`; `effects_degraded` tăng đúng 1; `R` đang giữ thì
   vẫn giữ (chỉ nhánh N3 của 3.5 thả `R` vì attachment).
 - **I-8** Số mẫu của pipeline = số mẫu của đích trong kế hoạch.
@@ -1594,7 +1596,7 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   ở bộ vẽ 4 mẫu), không phải của attachment. Sản phẩm chưa chạm tới (số mẫu luôn 1 tới b6). Test ghim đúng dạng ngoại lệ này và
   đỏ nếu nó đổi dạng hoặc biến mất. Không tự sửa, vì mọi cách đều đổi một điều đã duyệt:
 
-  - **(a) Khuyến nghị:** giữ mã, sửa chữ I-6: khung `Off` vẽ đủ thì `X4` vẽ đủ; khung `Off` bỏ bớt thì `X4` không bỏ primitive
+  - **(a) PM CHỐT 2026-12-17** (khuyến nghị của agent; I-6 đã sửa theo đây; b8 kiểm bằng bộ ngẫu nhiên, đòi dạng này): giữ mã, sửa chữ I-6: khung `Off` vẽ đủ thì `X4` vẽ đủ; khung `Off` bỏ bớt thì `X4` không bỏ primitive
     nào đứng trước primitive đầu tiên mà `Off` bỏ.
   - (b) `X4` không thả texture viewport rảnh cho hình và glyph, như `Off`: trái thang 3.5. Vẫn còn ngoại lệ khi N2 hoặc N3 của
     khung trước đã thả texture rảnh mà `Off` còn giữ (suy ra từ mã, chưa đo).
