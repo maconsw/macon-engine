@@ -1040,10 +1040,12 @@ Các câu Q-P1 đến Q-P12 là của chủ dự án: kế hoạch tiếp tục 
   | `path-b0-m1-1218` | `run.sh`, `ROUNDS=5`: dựng release một lần; chờ loadavg < 1,0; `size_of`, diện tích chồng, ba phép dò GPU; rồi 5 vòng (stress, bench) | 0 |
   | `path-b0-m2-1218` | như trên, `ROUNDS=3` (lượt lặp độc lập) | 0 |
   | `path-b0-ovchk-1218` | `cargo test -p macon-engine --locked --lib graphics::path::b0_bench::overlap -- --nocapture --test-threads=1` (đối chứng bộ đếm chồng, không đo giờ) | 0 |
+  | `path-b0-m3-1218` | như M2, kit thêm số `shared` (cặp chung đầu mút) và chuỗi cung kề nhau. **Bị dừng ở phía máy dev sau 600 s** (giới hạn thời gian chạy nền của công cụ, đặt thiếu), giữa vòng 2: không có `REMOTE_EXIT`. Chỉ dùng vòng 1 (đủ mọi cấu hình) cho số `shared` (tất định) và để đối chiếu; lượt M4 kiểm lúc bắt đầu thấy không còn tiến trình nào của M3 trên home1 | không có |
+  | `path-b0-m4-1218` | `run.sh` với `ROUNDS=3 SKIP_STRESS=1 BENCH=timed_activity_and_caps` (3 vòng phần hoạt động quét, trần và chuỗi cung) | 0 |
 
   **Cách đo.** Mọi phép đo dưới `taskset -c 24-27`, `--test-threads=1`, bản release; phép dò GPU thêm `MACON_REQUIRE_GPU=1
   LP_NUM_THREADS=4`. rustc 1.100.1, home1 28 lõi. Mỗi lệnh bọc bởi `runm.py` (dòng `LOAD`): `tải_ngoài` (WP-MSAA 7.3) 0,002–0,159
-  lõi ở M1, 0,008–0,122 lõi ở M2; loadavg 1 phút 0,84–1,05 trước và sau mọi lệnh; không có tiến trình cargo/GPU nào khác chạy
+  lõi ở M1, 0,008–0,122 lõi ở M2, −0,037–0,159 lõi ở M3, M4; loadavg 1 phút 0,84–1,13 trước và sau mọi lệnh; không có tiến trình cargo/GPU nào khác chạy
   cùng. Mỗi cấu hình bench: trong một vòng lặp 3–30 lần (tới khi đủ khoảng 0,2 s) lấy trung vị; bảng dưới báo **trung vị qua các
   vòng [nhỏ nhất..lớn nhất]**, 5 vòng M1 và 3 vòng M2. Hai lượt lệch nhau ≤ 8 % ở mọi cấu hình bench trừ hai: nét Bézier 10.000
   đoạn `s2 t0,05` (M1 18,10 ms, M2 23,49 ms, +30 %) và khung 100 nét Bézier `s2` (M1 219,5–220,1 ms, M2 185,4–186,6 ms, −16 %);
@@ -1154,7 +1156,7 @@ Các câu Q-P1 đến Q-P12 là của chủ dự án: kế hoạch tiếp tục 
     test G-1/G-2 phải dò trên adapter đang chạy; b1 thêm phép dò `b`, luật hoà và `ε_q` vào bộ dò dùng chung để CI in số.
 
   **(6) Mô hình công và trọng số.** Từ 155 cấu hình không lỗi của M2 (91 tô, 64 nét) và 20 cấu hình `Err`; M1 cho cùng số tới ≤ 8 %
-  (trừ hai ca ở trên). Đơn vị: **1 đơn vị = 1 ns release trên home1.**
+  (trừ hai ca ở trên); M3 vòng 1 và M4 (3 vòng) thêm chuỗi cung và số `shared`. Đơn vị: **1 đơn vị = 1 ns release trên home1.**
   - **Phí nền** (tam giác, tô hay nét): 1–5 µs mỗi path, gồm cấp phát `Mesh`. `prepare`: 25 ns/đoạn thẳng, 89 ns/đoạn Bézier;
     sắp xếp trong kiểm trước ≈ 53 ns/đoạn; đếm cặp ≈ 1,76 ns/phép so (W6: 7,3 ms cho 4.148.760 phép so).
   - **Công của lyon khi tô không tuyến tính theo `steps` và `pairs`** (bảng chưa kiểm của 8.3: câu trả lời là **không**). Cùng
@@ -1163,20 +1165,21 @@ Các câu Q-P1 đến Q-P12 là của chủ dự án: kế hoạch tiếp tục 
     được trước lyon: làm phẳng, sắp xếp y, hai tìm kiếm nhị phân mỗi cạnh). Với vùng tô, lyon tốn ≈ 4,3–4,4 ns mỗi đơn vị `A`
     (`A` = 1,97e6 / 7,94e7 / 5,37e8 ở ba ca trên). `A` nằm giữa `n` và `n²`. Với sao, chi phí mỗi cặp tăng theo số cặp:
     1,06 µs/cặp ở 1.769 cặp, 1,37 ở 4.004, 1,79 ở 8.384, 3,74 ở 61.074.
+  - **Phần lớn "cặp" của đường cong là chỗ nối kề nhau, và chúng gần như không tốn gì.** `overlapping_pairs` đếm mỗi chỗ nối hai
+    Bézier là một cặp (comment ở `graphics/path.rs:547-552`). Số cặp chung đầu mút (`shared`, M3/M4): chuỗi cung 20.000 có 20.001 cặp
+    thì 20.001 là chung đầu mút, tô hết 5,94 ms [5,93..5,95] (`t0,5`, 3 vòng M4); chuỗi Bézier 1.000–10.000 đoạn và lưới vòng: mọi cặp
+    đều chung đầu mút; sao: 0 cặp chung (cạnh thẳng kề nhau đã bị `only_touches` loại); sao chữ S 101: 101 trong 5.050. Hạng cặp của
+    mô hình vì vậy tính trên **cặp xa** `far = pairs − shared`. Chuỗi cung (M4, 3 vòng, `t0,5`): 2.000 cung 0,571 ms, 5.000 cung
+    1,441 ms, 20.000 cung 5,936 ms, 60.000 cung 18,52 ms [18,47..18,52]; ở `t0,05` gần như không đổi (lyon làm phẳng cung 0,3 px
+    thành một đoạn, trong khi `steps` ước gấp 3).
   - **Mô hình 3.5 như đã đăng ký** (`w_0 + w_n·n + w_s·steps + w_p·pairs + w_t·tests`), khớp tốt nhất bằng bình phương tối thiểu
     trên 89 cấu hình tô ≥ 0,1 ms: dự đoán / đo từ **0,014** đến 1,67. Tức có path tốn gấp 70 lần số mô hình cho phép; không bộ trọng
     số nào của mô hình đó chặn được thời gian tô.
-  - **Mô hình đề xuất** (trọng số nguyên, chọn bằng quy hoạch tuyến tính để dự đoán ≥ đo ở mọi cấu hình ≥ 0,1 ms, rồi làm tròn lên):
-    - tô: `u = 8.000 + 150·n + 3·tests + 220·steps + 7·A + 1.200·pairs + ⌊pairs²/16⌋`;
-    - nét: `u = 8.000 + 100·n + 100·steps_gốc + 30·steps_thêm`, `steps_gốc` = `Prepared::steps`, `steps_thêm` = phần
-      `stroke_extra_steps` (nối và đầu Round).
-
-    Kiểm trên M2 (trung vị mỗi cấu hình, cấu hình ≥ 0,1 ms): tô `u`/ns = 0,97..2,53 (trung vị 1,69, 89 cấu hình); nét 1,00..5,00
-    (trung vị 1,55, 62 cấu hình). So với lần lặp chậm nhất thay vì trung vị: 0,74 (tô), 0,87 (nét). `u` dưới 1 nghĩa là mô hình
-    hứa ít hơn thực tế; đây là mô hình công, không phải cận ms (3.5). Nét Round trên đường cong bị đếm thừa: `stroke_extra_steps`
-    tính `steps × cung` cho nối Round, nhưng lyon chỉ thêm cung ở chỗ nối giữa các đoạn (V của Round chỉ hơn Miter 3–14 % trên chuỗi
-    Bézier, trong khi `steps` gấp 8 lần), nên tỉ số 5,00 rơi vào nét Round trên Bézier. Chưa tính: công đếm `A` trong kiểm trước,
-    42–164 ns mỗi bước trong bản đo (gồm làm phẳng), phải cộng vào `u_kiểm`.
+  - **Mô hình đề xuất**: công thức, trọng số, cách tính và kết quả kiểm ở khối "Chốt ở b0" của mục 7. Tóm tắt: thêm `A`, cặp xa
+    `far` thay `pairs`, `⌊far²/16⌋` và tách `w_s` tô/nét; trên trung vị từng cấu hình ≥ 0,1 ms, `u`/ns = 1,03–2,50 (tô, M2), 1,03–6,70
+    (tô, M4), 1,00–5,00 (nét, M2). Lần lặp chậm nhất: 0,74–0,80 (tô), 0,87 (nét). Nét Round trên đường cong bị đếm thừa:
+    `stroke_extra_steps` tính `steps × cung` cho nối Round, nhưng V của Round chỉ hơn Miter 3–14 % trên chuỗi Bézier trong khi `steps`
+    gấp 8 lần, nên tỉ số 5,00 rơi vào đó. Chưa tính: công đếm `A` trong kiểm trước, 42–164 ns mỗi bước trong bản đo (gồm làm phẳng).
   - **Khung nhiều path trượt cache** (bench, chưa có bộ vẽ, chưa có ngân sách; 8 vòng, mỗi vòng 7 lần lặp; trung vị M1 / M2):
 
     | Khung | ms mỗi khung | `u` mỗi path (mô hình đề xuất) | Path mỗi khung ở 4.000.000 đơn vị ⇒ số khung để đủ (tính) |
@@ -1187,15 +1190,17 @@ Các câu Q-P1 đến Q-P12 là của chủ dự án: kế hoạch tiếp tục 
     | 10 path W1 (sao 363, trần cặp) | 2.512,7–2.579,2 | không tessellate: `Err` ở đếm cặp nếu trần cặp hạ (mục 7) | trần hôm nay: mỗi khung một path 236–265 ms ⇒ 10 khung giật; trần đề xuất: 10 path trả `Err` trong kiểm trước (≤ 0,27 ms mỗi path, đo ở W1b với trần hôm nay; trần thấp hơn dừng sớm hơn), một khung |
 
   **Mâu thuẫn giữa kế hoạch và số đo** (không phải giữa kế hoạch và mã; mã khớp kế hoạch ở mọi chỗ b0 chạm tới):
-  1. Mô hình công của 3.5 thiếu hạng hoạt động quét và hạng bậc hai theo `pairs`; với các hạng đã đăng ký, công tô bị đánh giá thấp
-     tới 70 lần. Cần thêm `A` (tính mới trong kiểm trước) và `⌊pairs²/16⌋`; đổi thiết kế đã đăng ký ⇒ **PM duyệt** trước b2.
+  1. Mô hình công của 3.5 thiếu hạng hoạt động quét và hạng bậc hai theo số cặp, và hạng `pairs` tính cả chỗ nối kề nhau vốn rẻ;
+     với các hạng đã đăng ký, công tô bị đánh giá thấp tới 70 lần. Cần thêm `A` (tính mới trong kiểm trước), đếm cặp xa và
+     `⌊far²/16⌋`; đổi thiết kế đã đăng ký ⇒ **PM duyệt** trước b2 (D-1 của mục 7).
   2. `w_s` phải tách tô (220) và nét (100, cộng 30 cho phần nét thêm); `stroke_extra_steps` đếm thừa nối Round trên đường cong tới
      8 lần, nên trần bước từ chối oan nét Round trên Bézier (vd. 1.000 đoạn `s2 t0,05`: 208.206 bước ước, 1,8 ms thật).
   3. Ngưỡng đề xuất "tô ≤ 1 µs/đoạn" không đạt từ 10.000 đoạn và với mọi chuỗi Bézier; "nét Butt/Miter ≤ 2 µs/đoạn" đạt với polyline
      (0,13–0,14) nhưng không đạt ở nét Bézier 10.000 đoạn `s2 t0,05` của M2 (2,35). Công tô không tỉ lệ với số đoạn nên ngưỡng theo
      đoạn không dùng được cho tô.
   4. Một path ở trần chặn ≤ 16 ms không đạt (236–929 ms; 2,34 s ở path không chạm trần nào). Hạ riêng `MAX_CROSSING_PAIRS` và
-     `MAX_FLATTEN_STEPS` không đủ cho tô: W7 chỉ có 99.999 bước, 0 cặp. Đề xuất ở mục 7.
+     `MAX_FLATTEN_STEPS` không đủ cho tô: W7 chỉ có 99.999 bước, 0 cặp. Hạ `MAX_CROSSING_PAIRS` trên số cặp hôm nay còn từ chối oan
+     chuỗi Bézier kề nhau (chuỗi 20.000 cung: 20.001 cặp, 6 ms). Đề xuất ở mục 7 (D-2, D-3).
   5. `ε_q` đo được 0,40, không phải 0,1 (xem (5)).
 
   **Không đo được ở b0**: snap, luật hoà và `ε_q` của WARP và lavapipe CI (cần CI, b0 không commit mã); mọi số trên RTX (#116);
