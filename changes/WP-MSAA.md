@@ -2237,6 +2237,12 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   `KIT_STATUS=0`, `REMOTE_EXIT=0` (`changes/WP-MSAA-mutations.md` mục "b7 fix1"). MS-20, MS-137 đến MS-143 không chạy lại: mã sản phẩm và oracle của
   chúng không đổi từ `b40c356`. A/B `Off` không chạy lại: không đổi mã sản phẩm.
 
+  **Gate đầy đủ** (home1, `msaab7f1-gate-1` ở `82dfe03`, lệnh gate của nhiệm vụ nguyên văn, không lọc, thêm `&& echo GATE_EXIT=0`):
+  **`GATE_EXIT=0`, `REMOTE_EXIT=0`.** `cargo test`: 37 dòng kết quả, **1410 qua, 0 đỏ, 32 bỏ qua** (`#[ignore]` có sẵn; so với gate b7: thêm đúng
+  test mới); số dòng `SKIPPED:` = **0**; `SKIPPED-CAPABILITY`: 10 dòng, như gate b7 lần 2. Unittest công cụ 282 qua; `Ranh giới kiến trúc: OK`;
+  `CODEMAP: khớp mã`; `check_user_docs: OK` (dòng "1 vi phạm" là của một unittest dựng tệp giả); wasm `cargo check` qua. Adapter: llvmpipe LLVM 15.0.7.
+  Commit sau gate chỉ ghi đoạn này.
+
   **Bác bỏ:** không có.
 
   **Chưa kiểm sau fix1:** cửa sổ thật ở `X4` và `PostMultiplied` (nợ trên, chờ người); lời gọi `settle_frame` của `Renderer::render` (không có đột
