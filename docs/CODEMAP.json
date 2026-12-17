@@ -1149,7 +1149,7 @@
           {
             "file": "tests/api_hygiene.rs",
             "match": "import",
-            "tests": 15
+            "tests": 16
           },
           {
             "file": "tests/budget.rs",
@@ -5088,7 +5088,7 @@
           {
             "file": "tests/api_hygiene.rs",
             "match": "import",
-            "tests": 15
+            "tests": 16
           },
           {
             "file": "tests/clip.rs",
@@ -5108,7 +5108,7 @@
         "gpu",
         "headless",
         "offscreen",
-        "platform"
+        "runtime"
       ],
       "visibility": "pub"
     },
@@ -5420,7 +5420,7 @@
           {
             "file": "tests/api_hygiene.rs",
             "match": "import",
-            "tests": 15
+            "tests": 16
           }
         ],
         "unit": 75
@@ -6178,7 +6178,7 @@
           {
             "file": "tests/api_hygiene.rs",
             "match": "import",
-            "tests": 15
+            "tests": 16
           },
           {
             "file": "tests/budget.rs",
@@ -6248,7 +6248,7 @@
         {
           "class": "production",
           "kind": "fn",
-          "line": 128,
+          "line": 129,
           "name": "run",
           "path": "src/platform/mod.rs",
           "vis": "pub"
@@ -6298,7 +6298,6 @@
         "error",
         "geometry",
         "gpu",
-        "graphics",
         "memory",
         "profile",
         "resource",
@@ -6375,11 +6374,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 171,
+          "line": 172,
           "methods": [
             {
               "class": "production",
-              "line": 172,
+              "line": 173,
               "name": "wake",
               "vis": ""
             }
@@ -6391,35 +6390,35 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 431,
+          "line": 429,
           "methods": [
             {
               "class": "production",
-              "line": 432,
+              "line": 430,
               "name": "resumed",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 462,
+              "line": 460,
               "name": "user_event",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 466,
+              "line": 464,
               "name": "new_events",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 472,
+              "line": 470,
               "name": "about_to_wait",
               "vis": ""
             },
             {
               "class": "production",
-              "line": 484,
+              "line": 482,
               "name": "window_event",
               "vis": ""
             }
@@ -6442,7 +6441,7 @@
           {
             "file": "tests/api_hygiene.rs",
             "match": "import",
-            "tests": 15
+            "tests": 16
           },
           {
             "file": "tests/headless.rs",
@@ -6633,7 +6632,7 @@
           {
             "file": "tests/api_hygiene.rs",
             "match": "import",
-            "tests": 15
+            "tests": 16
           },
           {
             "file": "tests/headless.rs",
@@ -7640,7 +7639,7 @@
           {
             "file": "tests/api_hygiene.rs",
             "match": "import",
-            "tests": 15
+            "tests": 16
           },
           {
             "file": "tests/budget.rs",
@@ -7774,6 +7773,7 @@
         "display_list",
         "error",
         "geometry",
+        "graphics",
         "memory",
         "profile",
         "resource",
@@ -8141,24 +8141,30 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 52,
+          "line": 55,
           "methods": [
             {
               "class": "production",
-              "line": 65,
+              "line": 68,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 74,
+              "line": 78,
               "name": "with_title",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 81,
+              "line": 85,
               "name": "with_size",
+              "vis": "pub"
+            },
+            {
+              "class": "production",
+              "line": 105,
+              "name": "with_msaa",
               "vis": "pub"
             }
           ],
@@ -8169,23 +8175,23 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 328,
+          "line": 352,
           "methods": [
             {
               "class": "production",
-              "line": 372,
+              "line": 396,
               "name": "key",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 406,
+              "line": 430,
               "name": "key_with_physical",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 445,
+              "line": 469,
               "name": "with_text",
               "vis": "pub"
             }
@@ -8616,7 +8622,7 @@
           {
             "file": "tests/api_hygiene.rs",
             "match": "import",
-            "tests": 15
+            "tests": 16
           },
           {
             "file": "tests/headless.rs",
