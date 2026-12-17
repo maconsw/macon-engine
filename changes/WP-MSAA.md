@@ -2334,6 +2334,25 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
 
   **Mâu thuẫn plan–mã:** không thấy. **Bác bỏ:** không có phát hiện nào cần bác bỏ.
 
+  **Gate đầy đủ** (home1, `eng-msaa-b8-gate1` ở `b03cb97`, lệnh gate của nhiệm vụ nguyên văn, không lọc, thêm `&& echo GATE_EXIT=0`):
+  **`GATE_EXIT=0`, `REMOTE_EXIT=0`.** `cargo test`: 37 dòng kết quả, **1416 qua, 0 đỏ, 32 bỏ qua** (`#[ignore]` có sẵn; so với gate b7 fix1: thêm
+  đúng 6 test mới); số dòng `SKIPPED:` = **0**; `SKIPPED-CAPABILITY`: 10 dòng, như gate b7 fix1 (9 dòng `msaa-scissor-leak`: `scissor_probe_is_clean_or_the_known_leak`,
+  `x4_clips_are_exact_on_the_direct_path`, 7 test của `tests/clip.rs`; 1 dòng adapter phần mềm không có VRAM riêng). Unittest công cụ 282 qua;
+  `Ranh giới kiến trúc: OK`; `CODEMAP: khớp mã`; `check_user_docs: OK` (dòng "1 vi phạm" là của một unittest dựng tệp giả); wasm `cargo check` qua.
+  Adapter: llvmpipe LLVM 15.0.7. Dòng đo của gate:
+
+  - bộ ngẫu nhiên: `seed=0x5eed0b084a4a2000 cases=2000 probe=["KnownLeak", "KnownLeak"] seconds=182.0 four=1048 single=639 refused=0 off_dropped=320
+    traded=2 repeated=495 unequal_drops=0 scene_exact=46 scene_short=53 scene_with_views_and_idle=85 scene_kept_at_n1_n2=155 scene_kept_with_idle=147
+    transparent_four=276 viewports=[377, 403, 401, 415, 404] shared_size=960 clipped=1634 texts=1447 differing_images=52 differing_pixels=175
+    max_diff_opaque=1 max_diff_transparent=4 compared_pixels=11764608 zone_pixels=84022 excluded_pixels=9146`. **Pixel bị trừ (clip lọt): 9.146**
+    trên 11.764.608 pixel so ở 4 mẫu (vùng trừ 84.022 pixel); `max_diff_transparent` là lệch trong ảnh, đã qua `one_texel_code_apart`;
+  - cạnh: mỗi định dạng `pixels=114688 partial_pixels=4950 rejected_ties=29`, `max_diff=1` (hai định dạng sRGB), `max_diff=0` (`Rgba8Unorm`).
+
+  **Thời gian bộ 2.000 ca (home1): 43,1 s khi chạy một mình** (`--test-threads=1`, lượt `eng-msaa-b8-r5`); **182,0 s trong gate**, chạy song song
+  với các test khác của binary lib (llvmpipe dùng CPU, khoá GPU dùng chung); binary lib cả lượt 217,1 s. Con số trong gate sát ngưỡng "~3 phút" của
+  nhiệm vụ: **không chia theo hạt giống, không `#[ignore]`; câu hỏi cho PM** (giữ nguyên, giảm số ca mỗi làn, hay chấp nhận như hiện tại). Commit sau
+  gate chỉ ghi đoạn này.
+
   **Chưa kiểm:** WARP và lavapipe của CI cho ba test mới (chờ PM đẩy; trên adapter sạch bộ ngẫu nhiên không trừ pixel nào, MS-152/MS-153 sẽ sống ở
-  đó); RTX (#116); cửa sổ thật (nợ của b7, không đổi); build riêng từng commit (gate chỉ chạy ở HEAD).
+  đó; thời gian trên runner CI chưa đo); RTX (#116); cửa sổ thật (nợ của b7, không đổi); build riêng từng commit (gate chỉ chạy ở HEAD).
 - Kết quả b9: chưa có.
