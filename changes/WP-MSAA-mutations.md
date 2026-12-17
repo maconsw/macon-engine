@@ -4,7 +4,7 @@ Bảng đầy đủ cho `WP-MSAA.md` mục 6.4 và 10 (b1): mỗi đột biến,
 một lần khớp), lệnh chạy riêng từng oracle dự kiến (`--exact`) và kết quả thật của lượt. Bộ vá là
 [`WP-MSAA-mutations/run.py`](WP-MSAA-mutations/run.py), chép từ kit RT1 (cùng luật phân loại: `KILLED` chỉ khi test
 oracle panic ở một dòng `assert*!` của tệp test oracle). 19 đột biến ở b1, thêm 7 ở b2, 10 ở b3, 5 ở b3 fix1, 32 ở
-b4, 9 ở b4 fix1 và 21 ở b5 (các mục "b2", "b2 fix1", "b3", "b3 fix1", "b4", "b4 fix1", "b5" cuối tệp; MS-44, MS-45 của b3 đã
+b4, 9 ở b4 fix1, 21 ở b5 và 5 ở b5 fix1 (các mục "b2", "b2 fix1", "b3", "b3 fix1", "b4", "b4 fix1", "b5", "b5 fix1" cuối tệp; MS-44, MS-45 của b3 đã
 bỏ ở b5):
 
 - Mã của 6.4 kiểm được ở b1: MS-1 đến MS-8, MS-21 (MS-21 ở b1: byte đích của sổ; oracle GPU của 6.4,
@@ -3506,4 +3506,138 @@ Tệp `crates/macon-engine/src/gpu/targets/book.rs`, thay đúng một lần kh�
 -            return 0;
 +        if self.msaa_slots == 0 && cfg!(any()) {
 +            return 0;
+```
+
+## b5 fix1: khai báo bị từ chối, ảnh của đường P
+
+**5 đột biến mới, MS-107 đến MS-111**, liền sau số lớn nhất của 6.4 (MS-106, dành cho b6). 6 đột biến cũ chạy lại: MS-46, MS-99, MS-100,
+MS-101 vì điểm vá đổi, MS-24, MS-26 vì oracle `four_to_one_samples_redraws_everything` đổi. Một lượt, `b5f1-kit-1`, trên mã của `2a255ae`:
+
+```sh
+python3 changes/WP-MSAA-mutations/run.py --only MS-24,MS-26,MS-46,MS-99,MS-100,MS-101,MS-107,MS-108,MS-109,MS-110,MS-111
+```
+
+Nền 11/11 `PASS`; phần mới **7/7 cặp `KILLED`**, phần chạy lại 12/12; `KIT_STATUS=0`. Các đột biến khác không chạy lại.
+
+MS-111 chứng minh phép so ảnh mới: bộ chọn vẫn báo P, khung vẫn vẽ `Ok`, chỉ ảnh sai. Bản cũ của test chỉ đọc `render_path` nên không thấy
+được (suy ra từ mã test; không chạy bản cũ với MS-111).
+
+`run.py --report` nay in cả lần chạy của mã đã bỏ (`RETIRED`) và của oracle đã bỏ, nên dòng tổng của log cũ khớp số hàng.
+
+### Kết quả phần mới
+
+| đột biến | mô tả | oracle | kết quả (dòng panic) |
+|---|---|---|---|
+| MS-107 | Lỗi khai báo attachment bị nuốt: pass đó vẽ 1 mẫu trong khung 4 mẫu | `a_refused_target_id_draws_the_whole_frame_at_one_sample` | `KILLED` (`offscreen/msaa_scene_tests.rs:584`) |
+| MS-107 | Lỗi khai báo attachment bị nuốt: pass đó vẽ 1 mẫu trong khung 4 mẫu | `a_frame_lowered_by_target_ids_stays_at_one_sample` | `KILLED` (`offscreen/msaa_scene_tests.rs:632`) |
+| MS-108 | Hạ mẫu vì không khai được target mà không đếm | `a_refused_target_id_draws_the_whole_frame_at_one_sample` | `KILLED` (`offscreen/msaa_scene_tests.rs:585`) |
+| MS-108 | Hạ mẫu vì không khai được target mà không đếm | `a_frame_lowered_by_target_ids_stays_at_one_sample` | `KILLED` (`offscreen/msaa_scene_tests.rs:633`) |
+| MS-109 | Kế hoạch 4 mẫu không khai được một viewport thì bỏ viewport đó, không hạ mẫu | `a_refused_target_id_draws_the_whole_frame_at_one_sample` | `KILLED` (`offscreen/msaa_scene_tests.rs:584`) |
+| MS-110 | Kế hoạch lùi sau `validate` thử lại 4 mẫu dù khung đã hạ mẫu | `a_frame_lowered_by_target_ids_stays_at_one_sample` | `KILLED` (`offscreen/msaa_scene_tests.rs:632`) |
+| MS-111 | Đường P không vẽ gì lên `R` (chỉ chép nội dung cũ) dù bộ chọn báo P | `four_to_one_samples_redraws_everything` | `KILLED` (`offscreen/msaa_scene_tests.rs:493`) |
+
+### Chạy lại
+
+| đột biến | mô tả | oracle | kết quả (dòng panic) |
+|---|---|---|---|
+| MS-24 | `select` bỏ qua số mẫu của nội dung `R` | `a_sample_change_never_reuses_the_scene_content` | `KILLED` (`gpu/retained/tests.rs:830`) |
+| MS-24 | `select` bỏ qua số mẫu của nội dung `R` | `a_degraded_root_pass_may_take_the_partial_path` | `KILLED` (`gpu/retained/tests.rs:890`) |
+| MS-24 | `select` bỏ qua số mẫu của nội dung `R` | `reference_model_matches_on_random_sequences` | `KILLED` (`gpu/retained/tests.rs:1571`) |
+| MS-24 | `select` bỏ qua số mẫu của nội dung `R` | `four_to_one_samples_redraws_everything` | `KILLED` (`offscreen/msaa_scene_tests.rs:478`) |
+| MS-26 | Bộ chọn đường nhận số mẫu cấu hình, không phải số mẫu hiệu lực | `four_to_one_samples_redraws_everything` | `KILLED` (`offscreen/msaa_scene_tests.rs:492`) |
+| MS-46 | Kế hoạch lùi vì lỗi ở lớp chính vẫn giữ attachment (3.4: D và 1 mẫu) | `x4_rejected_root_falls_back_to_one_sample` | `KILLED` (`offscreen/msaa_tests.rs:381`) |
+| MS-99 | Viewport vẽ 1 mẫu trong khung 4 mẫu | `same_size_viewports_share_one_attachment` | `KILLED` (`offscreen/msaa_scene_tests.rs:101`) |
+| MS-99 | Viewport vẽ 1 mẫu trong khung 4 mẫu | `x4_retained_equals_x4_direct` | `KILLED` (`offscreen/msaa_scene_tests.rs:181`) |
+| MS-99 | Viewport vẽ 1 mẫu trong khung 4 mẫu | `x4_keeps_passes_and_submits` | `KILLED` (`offscreen/msaa_tests.rs:354`) |
+| MS-100 | Lớp chính vẽ lên `R` (F) ở 1 mẫu | `same_size_viewports_share_one_attachment` | `KILLED` (`offscreen/msaa_scene_tests.rs:101`) |
+| MS-100 | Lớp chính vẽ lên `R` (F) ở 1 mẫu | `x4_retained_equals_x4_direct` | `KILLED` (`offscreen/msaa_scene_tests.rs:182`) |
+| MS-101 | Lỗi kế hoạch ở một viewport hạ cả khung xuống 1 mẫu | `x4_rejected_viewport_keeps_the_other_passes` | `KILLED` (`offscreen/msaa_tests.rs:427`) |
+
+#### MS-107: Lỗi khai báo attachment bị nuốt: pass đó vẽ 1 mẫu trong khung 4 mẫu
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-                declared[i] = Some(plan.declare(desc, TargetKind::MsaaAttachment, slot)?);
++                declared[i] = plan.declare(desc, TargetKind::MsaaAttachment, slot).ok();
+```
+
+#### MS-108: Hạ mẫu vì không khai được target mà không đếm
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-        *attachments = &[];
+-        self.work.effects_degraded = 1;
++        *attachments = &[];
+```
+
+#### MS-109: Kế hoạch 4 mẫu không khai được một viewport thì bỏ viewport đó, không hạ mẫu
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-                Err(_) if !list.is_empty() => {
++                Err(_) if !list.is_empty() && cfg!(any()) => {
+```
+
+#### MS-110: Kế hoạch lùi sau `validate` thử lại 4 mẫu dù khung đã hạ mẫu
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-        *attachments = &[];
+-        self.work.effects_degraded = 1;
+-        self.frame_plan(children, skipped, path, color, physical, attachments)
++        let _ = attachments;
++        self.work.effects_degraded = 1;
++        self.frame_plan(children, skipped, path, color, physical, &mut &[][..])
+```
+
+#### MS-111: Đường P không vẽ gì lên `R` (chỉ chép nội dung cũ) dù bộ chọn báo P
+
+Tệp `crates/macon-engine/src/gpu/plan.rs`, thay đúng một lần khớp:
+
+```diff
+-            PlanPath::Partial(region) => self.push(draw(scene, Load::Load, region, reads)),
++            PlanPath::Partial(_) => {}
+```
+
+#### MS-46 (điểm vá mới): Kế hoạch lùi vì lỗi ở lớp chính vẫn giữ attachment (3.4: D và 1 mẫu)
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-        if child.is_none() {
+-            attachments = &[];
+-        }
+```
+
+#### MS-99 (điểm vá mới): Viewport vẽ 1 mẫu trong khung 4 mẫu
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-                if let Some(id) = attach(&mut plan, child.size)? {
++                if let Some(id) = None::<TargetId> {
+```
+
+#### MS-100 (điểm vá mới): Lớp chính vẽ lên `R` (F) ở 1 mẫu
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-            PlanPath::Cached => Ok(None),
++            PlanPath::Cached | PlanPath::Full => Ok(None),
+```
+
+#### MS-101 (điểm vá mới): Lỗi kế hoạch ở một viewport hạ cả khung xuống 1 mẫu
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
+
+```diff
+-        if child.is_none() {
+-            attachments = &[];
+-        }
++        attachments = &[];
 ```

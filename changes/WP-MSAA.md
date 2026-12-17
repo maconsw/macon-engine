@@ -197,6 +197,11 @@ wgpu-core kiểm phần lớn điều này lúc encode (`command/render.rs:1622-
 trước khi encode. Lỗi mới: `PlanErrorKind::MultisampleMisuse`. Đường lùi bản phát hành (`sealed_plan`, `draw.rs:456`):
 pass viewport lỗi ⇒ bỏ viewport như nay; pass gốc lỗi ⇒ D **và 1 mẫu**, để kế hoạch lùi là kế hoạch đơn giản nhất.
 
+**Khai báo bị từ chối (b5 fix1).** `declare` từ chối một target của kế hoạch 4 mẫu (hết `TargetId`, hay ô đã khai), dù là
+attachment hay texture viewport ⇒ dựng lại kế hoạch **cả khung ở 1 mẫu**, `effects_degraded` = 1, và mọi kế hoạch còn lại của
+khung cũng 1 mẫu (`Gpu::single_sample_plan`). Không pass nào được rơi riêng về 1 mẫu (I-8, I-9), và attachment không được chiếm id
+làm mất một viewport mà `Off` vẽ. Chỉ kế hoạch 1 mẫu mới bỏ viewport khai không được (`viewports_skipped`), như `Off`.
+
 ### 3.5 Chọn số mẫu mỗi khung
 
 Vị trí trong `draw_frame`, ngay trước `choose_path` (`draw.rs:411`):
@@ -465,7 +470,7 @@ bao giờ dùng `--ignored`.
 | **b2** | Tham số `samples` và `PerSamples`: `gpu/pipeline.rs`, `context.rs`, `paint.rs`, `shadow.rs`, `text_render.rs`, `targets.rs`, `draw.rs`. Chưa ai gọi với 4 | `per_samples_creates_each_variant_once`, `off_creates_only_single_sample_pipelines` (bộ đếm test) | **A/B 82/82 giống từng byte với `main`**; số pass, submit không đổi | M |
 | **b3** | Vẽ 4x offscreen đường D, bật bằng bộ đặt nội bộ `cfg(test)`: `draw.rs` (`encode_pass` nhận view resolve), `targets.rs`. Khung có viewport hoặc `R` vẫn 1 mẫu cả khung tới b5 | `x4_draws_into_one_attachment_and_matches_off` (đỏ ở số attachment), `x4_keeps_passes_and_submits` | Giải thích 8 pixel lệch 2/255 và các lệch 1/255 ở 2.4 | M |
 | **b4** | Ngân sách: `gpu/admit.rs` (thả attachment rảnh trước; `choose_samples` không đi qua `admit`, 3.5), `context.rs`, `choose_samples` trong `draw.rs`, `effects_degraded` ở `resource/mod.rs`, `profile.rs` | `a_short_budget_draws_single_sample_and_counts_once`, `idle_msaa_never_drops_a_primitive` (hình, glyph, chuỗi chữ dài), `hard_budget_is_never_exceeded_mid_frame`, `wide_format_attachment_respects_the_hard_budget` (7.1), `choose_samples_overflow_falls_back_to_one_sample` (CPU, I-11) | Mô hình `choose_samples`, gồm "nhánh N4 không thả `R`", vét cạn trần `−1`/`0`/`+1` quanh mỗi nhánh với cỡ trùng, ô bị pin, `reserved_gpu`, `pending_instance` (I-11); test ngân sách hiện có không đổi số; A/B `Off` 82/82 | L |
-| **b5** | Viewport và `R`: attachment theo cỡ, F resolve vào `R`, `acquire` trước `choose_path`, `choose_path` nhận `msaa`; thả trước khi tạo texture ứng dụng; khử trùng mô tả attachment không còn là `v²` theo số viewport (3.5) | `same_size_viewports_share_one_attachment`, `x4_retained_equals_x4_direct`, `x4_never_takes_the_partial_path`, `scene_target_wins_the_layer_quota_over_idle_msaa`, `a_refused_attachment_keeps_the_scene_target`, `an_attachment_sheds_the_scene_only_when_that_is_enough` (6.5), `a_sample_change_never_reuses_the_scene_content`, `a_degraded_root_pass_may_take_the_partial_path` (CPU) và `four_to_one_samples_redraws_everything` (GPU) (6.5) | Bảng 3.7 kiểm bằng `targets_created`; một submit mỗi khung; A/B `Off` 82/82 | M |
+| **b5** | Viewport và `R`: attachment theo cỡ, F resolve vào `R`, `acquire` trước `choose_path`, `choose_path` nhận số mẫu hiệu lực (`samples: u32`, 3.5); thả trước khi tạo texture ứng dụng; khử trùng mô tả attachment không còn là `v²` theo số viewport (3.5) | `same_size_viewports_share_one_attachment`, `x4_retained_equals_x4_direct`, `x4_never_takes_the_partial_path`, `scene_target_wins_the_layer_quota_over_idle_msaa`, `a_refused_attachment_keeps_the_scene_target`, `an_attachment_sheds_the_scene_only_when_that_is_enough` (6.5), `a_sample_change_never_reuses_the_scene_content`, `a_degraded_root_pass_may_take_the_partial_path` (CPU) và `four_to_one_samples_redraws_everything` (GPU) (6.5) | Bảng 3.7 kiểm bằng `targets_created`; một submit mỗi khung; A/B `Off` 82/82 | M |
 | **b6** | API công khai offscreen và headless: mới `graphics/msaa.rs`, `offscreen.rs`, `headless.rs`, `error.rs`, `SDK.md`, CODEMAP. **Trường công khai `effects_degraded`** ở `Diagnostics` (tích luỹ, `resource/mod.rs`) và `FrameStats` (của lần thử, `profile.rs`), nối từ bộ đếm nội bộ của b4 (C-2, Q-M8; PM, 2026-12-17). Golden, `rt1_ab`, `tests/clip.rs` chạy thêm ở `X4` | `unsupported_format_is_a_named_error` (hàm thuần), `msaa_defaults_to_off`, `effects_degraded_is_public_and_counts_each_frame_once` (API công khai: `X4` thiếu một byte, có viewport: `FrameStats` = 1 mỗi khung, `Diagnostics` cộng dồn; `Off`: 0), doctest | 17/17 golden GPU và 4/4 ca `gradient_*` qua ở `X4` với cùng tệp (6.1; `path_*` ngoài cổng), **0 tệp golden đổi**; clip theo 3.9; `check_boundaries`; đột biến MS-106 (6.4) bị bắt | M |
 | **b7** | Cửa sổ và `PostMultiplied`: `gpu/surface.rs`, `unpremultiply.rs`, `platform/mod.rs`, `runtime/event.rs` | `post_multiplied_x4_matches_off`, `staging_releases_idle_msaa_before_refusing` | Cửa sổ chỉ tạo `Gpu` bằng định dạng đã có số byte (7.1), không có đường tính byte riêng; A/B `Off` 82/82; xem tay một cửa sổ thật (cùng nợ #116) | M |
 | **b8** | Ngẫu nhiên GPU ≥ 2.000 ca và kit đột biến | — | Mục 6.3, 6.4 | L |
@@ -574,10 +579,10 @@ loại `classify` của kit):
 | MS-25 | Tổng attachment của `choose_samples` cộng quấn vòng (`wrapping_add`) | `choose_samples_overflow_falls_back_to_one_sample` |
 | MS-26 | `msaa` gửi bộ chọn đường lấy từ cấu hình thay vì số mẫu hiệu lực | `a_degraded_root_pass_may_take_the_partial_path`; sửa ở b5: test này chạy bộ chọn một mình, không thấy `draw.rs`, nên oracle là `four_to_one_samples_redraws_everything` (khung thứ ba phải đi P) |
 
-Mã MS-27 đến MS-105 là đột biến thêm của kit (`changes/WP-MSAA-mutations.md`). MS-44, MS-45 đã bỏ ở b5 và không dùng lại: chúng
+Mã MS-27 đến MS-105 và MS-107 đến MS-111 là đột biến thêm của kit (`changes/WP-MSAA-mutations.md`). MS-44, MS-45 đã bỏ ở b5 và không dùng lại: chúng
 bắt khung có viewport hoặc `R` vẽ 4 mẫu, nay là hành vi đúng. **MS-106 dành
 cho b6:** trường công khai `effects_degraded` không được nối (`FrameStats` hoặc `Diagnostics` luôn 0), oracle
-`effects_degraded_is_public_and_counts_each_frame_once`. Đột biến thêm tiếp theo lấy từ MS-107.
+`effects_degraded_is_public_and_counts_each_frame_once`. Đột biến thêm tiếp theo lấy từ MS-112.
 
 Đột biến chỉ bị lỗi thoát ra trực tiếp bắt (trường hợp đầu ở trên: lỗi validation không test nào bắt qua error scope,
 vd. pipeline 1 mẫu trong pass 4 mẫu ở đường vẽ thật; hay `debug_assert` của engine) ghi là khoảng trống, như M-13/M-19
@@ -1770,4 +1775,72 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
 
   **Chưa kiểm sau b5:** test 4 mẫu trên WARP và lavapipe của CI (chạy khi PM đẩy), nơi scissor sạch; RTX và giá tạo lại attachment mỗi khung
   (#116); đường cửa sổ (b7); năng lực P, C thật (E-D3b). Giá CPU của `choose_samples` vẫn chưa đo.
+- 2026-12-17, **b5 fix1: Codex vòng 1** (không chặn; hai điểm nên sửa, hai điểm nhỏ; cả bốn đúng). Không đổi API công khai, `Cargo.*`, shader.
+
+  | Commit | Nội dung |
+  |---|---|
+  | `0b2845b` Check the image of the last frame after a sample change | mục 2 |
+  | `3508b0a` List retired mutants in the MSAA kit report | mục 3 |
+  | `891a17c` Draw the whole frame at one sample on a refused target | mục 1, hai test, CODEMAP |
+  | `2a255ae` Add the b5 fix1 mutants to the MSAA kit | MS-107 đến MS-111; điểm vá của MS-46, 99, 100, 101 theo mã mới |
+
+  1. **Lỗi khai báo attachment từng bị nuốt** (`plan.declare(..).ok()`): viewport vẽ 4 mẫu, lớp chính vẽ 1 mẫu, không đếm. Nay cả khung
+     1 mẫu, đếm một lần (3.4). Luật áp dụng cả khi chính **texture viewport** không khai được vì attachment đã chiếm id: trước đây viewport đó
+     bị bỏ dù `Off` vẽ được. Số mẫu của từng pass vẫn khớp đích của nó (I-8 theo nghĩa pipeline không vỡ); cái bị vi phạm là một số mẫu cho cả
+     khung. Sản phẩm chưa chạm tới: luôn 1 mẫu tới b6, và một khung phải có ít nhất 32.768 viewport (mỗi cái một cỡ riêng, tốn hai id;
+     65.535 nếu chung một cỡ khác cỡ đích).
+     Đường C không đổi: nó không vẽ lớp chính nên không khai attachment của lớp chính. Khung hạ theo cách này đã qua `choose_path` với 4 mẫu nên
+     đi F hoặc D, không bao giờ P: vẽ lại nhiều hơn cần, không sai ảnh.
+  2. **Khung cuối của `four_to_one_samples_redraws_everything`** nay đòi `Ok` và so ảnh với `Off`. Ca có năng lực P dùng cảnh đục, mép nguyên
+     pixel. Với cảnh cũ (chữ, bóng, mép bo) ảnh P lệch `Off` tới **40/255** (đo ở `b5f1-red-1`), không phải lỗi MSAA: đường P hôm nay nạp `R`
+     rồi vẽ đè cả danh sách, chưa cắt vùng và chưa xoá nền vùng hỏng (E-D3b, sản phẩm tắt P).
+  3. `run.py --report` in thêm hàng và chi tiết cho lần chạy không còn trong kit (mã trong `RETIRED`, hay oracle đã bỏ), nên dòng tổng khớp số hàng.
+  4. Hàng b5 của mục 5: `choose_path` nhận số mẫu hiệu lực.
+
+  **Đỏ trước** (home1, `b5f1-red-1`: mã cũ, test mới và trần `TargetId` chỉ có ở bản test):
+  `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- --nocapture --test-threads=1 a_refused_target_id
+  a_frame_lowered_by_target four_to_one_samples`, mã thoát 101, 1 qua, 2 đỏ.
+
+  | Test | Kết quả với mã cũ |
+  |---|---|
+  | `a_refused_target_id_draws_the_whole_frame_at_one_sample` | trần 7 id: số mẫu `[4, 4, 4, 4, 4, 1]`, đòi `[1; 6]` |
+  | `a_frame_lowered_by_target_ids_stays_at_one_sample` | `[4; 5]`, đòi `[1; 5]` |
+  | `four_to_one_samples_redraws_everything` | xanh (mã sản phẩm đúng, test trước đây yếu); bằng chứng là MS-111 |
+  | self-test `test_report_totals_match_its_rows_for_retired_mutants` | đỏ: thiếu hàng của MS-44, MS-45 và oracle đã bỏ |
+
+  Trần thật (65.536) vẫn chỉ kiểm trên CPU (`declare_stops_at_the_last_target_id`); hai test GPU hạ trần xuống 1–8 id bằng `Gpu::target_ids`.
+
+  **Kit** (`b5f1-kit-1`, `--only MS-24,MS-26,MS-46,MS-99,MS-100,MS-101,MS-107,MS-108,MS-109,MS-110,MS-111`): nền 11/11 `PASS`; phần mới **5 đột
+  biến, 7/7 cặp `KILLED`**; 6 đột biến cũ có điểm vá hay oracle đổi, 12/12 cặp. Self-test: 26 test qua.
+
+  **A/B `Off` SẠCH cho cả chuỗi b1–b5** (`b5f1-ab-2`, PM yêu cầu vì các lượt b2–b4 không có bằng chứng nhị phân thuộc cây nào): `main` trước b1
+  là `2afadaa` (merge #139), nhánh là `2a255ae`; sau đó chỉ tài liệu đổi. **82/82 tệp giống từng SHA-256, 82/82 dòng số đo giống.** Không phải bisect.
+
+  ```sh
+  # hai cây bằng `git archive` vào một thư mục ngoài repo, rồi trong thư mục đó, với t = main rồi t = head:
+  export CARGO_TARGET_DIR=$PWD/target/$t      # mỗi cây một thư mục riêng
+  (cd $t && cargo test -p macon-engine --locked --test offscreen --no-run)
+  (cd $t && MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --test offscreen rt1_ab -- --ignored --nocapture --test-threads=1)
+  (cd $CARGO_TARGET_DIR/tmp/rt1-ab && sha256sum *)
+  ```
+
+  Nhị phân thuộc cây nào, kiểm trước khi chạy: dòng `Compiling macon-engine (…/main/…)` rồi `(…/head/…)`; SHA-256 của hai nhị phân khác nhau
+  (`87a27c24…`, `f79833d7…`); đường dẫn cây nằm trong chính nhị phân; và mỗi dòng số đo in `CARGO_MANIFEST_DIR`. Tên băm của nhị phân ở hai
+  cây lại **giống nhau** (`offscreen-7f56e2f8f91384ba`), nên dùng chung thư mục thì chúng đè lên nhau: đúng cái bẫy của `b5-ab-px-1`.
+  `tests/offscreen/rt1_ab.rs` và `Cargo.lock` của hai cây giống hệt. Số đo in quanh `OffscreenRenderer::render_attempt` của bản sao, nên có đủ
+  cả 58 ca và 24 khung headless; vì vậy các tổng lớn hơn bảng của b4 fix1 và b5, vốn chỉ cộng 58 ca.
+
+  | Chỉ số, tổng 82 khung | `main` `2afadaa` (trước b1) | nhánh `2a255ae` |
+  |---|---:|---:|
+  | submit | 82 | 82 |
+  | số pass | 416 | 416 |
+  | lô vẽ | 778 | 778 |
+  | `instance_bytes` | 164.064 | 164.064 |
+  | `targets_created` | 161 | 161 |
+  | `transient_peak_bytes` | 1.233.420 | 1.233.420 |
+  | `scene_target_bytes` | 1.100.800 | 1.100.800 |
+  | byte giữ (`gpu_bytes_held`), cộng các khung | 347.568.100 | 347.568.100 |
+  | `effects_skipped` | 0 | 0 |
+
+  Lượt này so hai đầu chuỗi, nên thay được kết luận của các A/B b1–b4 cho HEAD; nó không chứng minh riêng từng commit ở giữa.
 - Kết quả b6–b9: chưa có.
