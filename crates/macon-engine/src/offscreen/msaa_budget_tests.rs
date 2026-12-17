@@ -225,81 +225,117 @@ fn a_short_budget_draws_single_sample_and_counts_once() {
     }
 }
 
-/// I-6: attachment rảnh của khung trước được thả TRƯỚC khi bỏ bất kỳ primitive nào. Mỗi ca: khung đầu để lại một
-/// attachment rảnh; trần của khung sau vừa với `Off`, và chỉ vừa với bộ vẽ 4 mẫu khi attachment đó được thả. Attachment
-/// rảnh cùng cỡ thì sau khi thả không còn chỗ cho attachment mới (1 mẫu, đếm một lần); cỡ lớn hơn thì còn (4 mẫu).
+/// Một ca của I-6: attachment rảnh của khung trước được thả TRƯỚC khi bỏ bất kỳ primitive nào.
+struct IdleCase {
+    name: &'static str,
+    list: DisplayList,
+    emoji: bool,
+    /// Byte mà khung cần ngoài phần giữ và đích.
+    need: u64,
+    /// Phần thiếu của bộ vẽ 4 mẫu khi attachment rảnh chưa được thả.
+    gap: u64,
+}
+
+/// Khung đầu để lại một attachment rảnh; trần của khung sau vừa với `Off`, và chỉ vừa với bộ vẽ 4 mẫu khi attachment đó
+/// được thả. Attachment rảnh cùng cỡ thì sau khi thả không còn chỗ cho attachment mới (1 mẫu, đếm một lần); cỡ lớn hơn thì
+/// còn (4 mẫu). `false`: không có adapter.
+fn idle_msaa_yields_to(case: &IdleCase) -> bool {
+    let IdleCase { name, list, .. } = case;
+    for before in [SIZE, LARGER] {
+        let what = format!("{name}, attachment rảnh {before:?}");
+        let (Some(mut off), Some(mut x4)) = (renderer(1, false), renderer(MSAA_SAMPLES, false))
+        else {
+            return false;
+        };
+        let font = || {
+            let data = if case.emoji { EMOJI } else { FONT };
+            TextSystem::with_font_data(data.to_vec()).expect("font thử")
+        };
+        let (mut text_off, mut text_x4) = (font(), font());
+        let (first, _) = draw(&mut x4, &rects(1), before, &mut text_x4);
+        image(first, &what);
+        let idle = attachment_bytes(before);
+        assert_eq!(x4.gpu.pool_bytes().2, idle, "{what}: attachment rảnh");
+        // `Off` vừa. Bộ vẽ 4 mẫu: attachment rảnh vừa lúc bắt đầu dựng, nhưng không vừa cùng cả nhu cầu.
+        let budget = fixed_bytes(&off) + target_bytes(SIZE) + idle + case.need - case.gap;
+        let budget = ResourceBudget::new(budget, u64::MAX);
+        let held_at_start = fixed_bytes(&x4) + target_bytes(SIZE) + idle;
+        assert!(held_at_start <= budget.max_gpu_bytes, "{what}: ca rỗng");
+        off.set_budget(budget);
+        x4.set_budget(budget);
+        let (a, _) = draw(&mut off, list, SIZE, &mut text_off);
+        let (b, work) = draw(&mut x4, list, SIZE, &mut text_x4);
+        let a = image(a, &format!("{what}: Off"));
+        let b = image(b, &what);
+        assert_eq!(
+            x4.resource_stats().diagnostics,
+            off.resource_stats().diagnostics,
+            "{what}: bộ đếm như Off"
+        );
+        let four = *name != "viewport" && before == LARGER;
+        if four {
+            assert_eq!(x4.gpu.drawn_samples, [MSAA_SAMPLES], "{what}");
+            assert_eq!(degraded(&x4, &work), (0, 0), "{what}");
+            close(&a, &b, &what);
+        } else {
+            assert!(x4.gpu.drawn_samples.iter().all(|&n| n == 1), "{what}");
+            let expected = u64::from(*name != "viewport");
+            assert_eq!(degraded(&x4, &work), (expected, expected), "{what}");
+            assert!(
+                x4.gpu.msaa_targets().is_empty(),
+                "{what}: attachment đã thả"
+            );
+            same(&a, &b, &what);
+        }
+    }
+    true
+}
+
+/// I-6 cho hình, glyph, glyph màu (atlas màu tạo lười) và viewport, theo thứ tự đó: test dừng ở ca đỏ đầu tiên. Thiếu
+/// một byte; viewport thiếu ngay ở texture của nó, trước nội dung. Chuỗi chữ dài có test riêng ngay dưới.
 #[test]
 fn idle_msaa_never_drops_a_primitive() {
     let _watchdog = crate::gpu::test_watchdog();
-    let long = "Đ".repeat(400);
-    // (tên, list, dùng font emoji, byte mà khung cần ngoài phần giữ và đích).
+    let case = |name, list, emoji, need, gap| IdleCase {
+        name,
+        list,
+        emoji,
+        need,
+        gap,
+    };
+    let view = 40 * 30 * 4 + 2 * QUAD;
     let cases = [
-        ("hình", rects(40), false, 40 * QUAD),
-        ("glyph", text("ABCDEFGHIJ"), false, 10 * QUAD),
-        ("chuỗi chữ dài", text(&long), false, 400 * QUAD),
-        ("glyph màu", text("😀😀"), true, 4 * 1024 * 1024 + 2 * QUAD),
-        (
-            "viewport",
-            viewport((40, 30)),
-            false,
-            40 * 30 * 4 + 2 * QUAD,
+        case("hình", rects(40), false, 40 * QUAD, 1),
+        case("glyph", text("ABCDEFGHIJ"), false, 10 * QUAD, 1),
+        case(
+            "glyph màu",
+            text("😀😀"),
+            true,
+            4 * 1024 * 1024 + 2 * QUAD,
+            1,
         ),
+        case("viewport", viewport((40, 30)), false, view, QUAD + 1),
     ];
-    for (name, list, emoji, need) in cases {
-        for before in [SIZE, LARGER] {
-            let what = format!("{name}, attachment rảnh {before:?}");
-            let (Some(mut off), Some(mut x4)) = (renderer(1, false), renderer(MSAA_SAMPLES, false))
-            else {
-                return;
-            };
-            let font = || {
-                let data = if emoji { EMOJI } else { FONT };
-                TextSystem::with_font_data(data.to_vec()).expect("font thử")
-            };
-            let (mut text_off, mut text_x4) = (font(), font());
-            let (first, _) = draw(&mut x4, &rects(1), before, &mut text_x4);
-            image(first, &what);
-            let idle = attachment_bytes(before);
-            assert_eq!(x4.gpu.pool_bytes().2, idle, "{what}: attachment rảnh");
-            // `Off` vừa. Bộ vẽ 4 mẫu: attachment rảnh vừa lúc bắt đầu dựng, nhưng không vừa cùng cả nhu cầu: thiếu một byte;
-            // chuỗi dài thiếu 300 glyph; viewport thiếu ngay ở texture của nó, trước nội dung.
-            let gap = match name {
-                "chuỗi chữ dài" => 300 * QUAD,
-                "viewport" => QUAD + 1,
-                _ => 1,
-            };
-            let budget = fixed_bytes(&off) + target_bytes(SIZE) + idle + need - gap;
-            let budget = ResourceBudget::new(budget, u64::MAX);
-            let held_at_start = fixed_bytes(&x4) + target_bytes(SIZE) + idle;
-            assert!(held_at_start <= budget.max_gpu_bytes, "{what}: ca rỗng");
-            off.set_budget(budget);
-            x4.set_budget(budget);
-            let (a, _) = draw(&mut off, &list, SIZE, &mut text_off);
-            let (b, work) = draw(&mut x4, &list, SIZE, &mut text_x4);
-            let a = image(a, &format!("{what}: Off"));
-            let b = image(b, &what);
-            assert_eq!(
-                x4.resource_stats().diagnostics,
-                off.resource_stats().diagnostics,
-                "{what}: bộ đếm như Off"
-            );
-            let four = name != "viewport" && before == LARGER;
-            if four {
-                assert_eq!(x4.gpu.drawn_samples, [MSAA_SAMPLES], "{what}");
-                assert_eq!(degraded(&x4, &work), (0, 0), "{what}");
-                close(&a, &b, &what);
-            } else {
-                assert!(x4.gpu.drawn_samples.iter().all(|&n| n == 1), "{what}");
-                let expected = u64::from(name != "viewport");
-                assert_eq!(degraded(&x4, &work), (expected, expected), "{what}");
-                assert!(
-                    x4.gpu.msaa_targets().is_empty(),
-                    "{what}: attachment đã thả"
-                );
-                same(&a, &b, &what);
-            }
+    for case in &cases {
+        if !idle_msaa_yields_to(case) {
+            return;
         }
     }
+}
+
+/// I-6 cho một chuỗi chữ dài: `Admit::room` cắt chuỗi TRƯỚC khi dàn, nên attachment rảnh phải được thả và chỗ tính lại
+/// trước lúc cắt (3.5). Thiếu 300 trong 400 glyph. Test riêng, để đột biến của đường cắt (MS-12, MS-79) bị bắt ở chính ca
+/// này.
+#[test]
+fn idle_msaa_never_cuts_a_long_text() {
+    let _watchdog = crate::gpu::test_watchdog();
+    idle_msaa_yields_to(&IdleCase {
+        name: "chuỗi chữ dài",
+        list: text(&"Đ".repeat(400)),
+        emoji: false,
+        need: 400 * QUAD,
+        gap: 300 * QUAD,
+    });
 }
 
 /// `R` đang giữ và một attachment rảnh (cờ `R` vừa bật): hình chỉ vừa khi có gì đó được thả ⇒ attachment rảnh bị thả,
