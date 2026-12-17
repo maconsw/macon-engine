@@ -1,10 +1,10 @@
-# WP-MSAA: bảng đột biến (6.4, bước b1 đến b3)
+# WP-MSAA: bảng đột biến (6.4, bước b1 đến b3 fix1)
 
 Bảng đầy đủ cho `WP-MSAA.md` mục 6.4 và 10 (b1): mỗi đột biến, tệp, chuỗi thay thế CHÍNH XÁC (cũ → mới, thay đúng
 một lần khớp), lệnh chạy riêng từng oracle dự kiến (`--exact`) và kết quả thật của lượt. Bộ vá là
 [`WP-MSAA-mutations/run.py`](WP-MSAA-mutations/run.py), chép từ kit RT1 (cùng luật phân loại: `KILLED` chỉ khi test
-oracle panic ở một dòng `assert*!` của tệp test oracle). 19 đột biến ở b1, thêm 7 ở b2 và 10 ở b3 (các mục "b2",
-"b2 fix1", "b3" cuối tệp):
+oracle panic ở một dòng `assert*!` của tệp test oracle). 19 đột biến ở b1, thêm 7 ở b2, 10 ở b3 và 5 ở b3 fix1 (các
+mục "b2", "b2 fix1", "b3", "b3 fix1" cuối tệp):
 
 - Mã của 6.4 kiểm được ở b1: MS-1 đến MS-8, MS-21 (MS-21 ở b1: byte đích của sổ; oracle GPU của 6.4,
   `wide_format_attachment_respects_the_hard_budget`, có từ b4). MS-9 đến MS-26 trừ MS-21 thuộc b2–b7.
@@ -1206,4 +1206,175 @@ Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp (dò
   assertion `left == right` failed: scale 1 khung 0: attachment không tính là texture viewport
     left: (1, 1)
    right: (0, 0)
+  ```
+
+## b3 fix1: texture thật của từng lần vẽ
+
+Codex b3 vòng 1 chỉ ra hai oracle yếu: test `TRANSIENT` nhận bất kỳ ô nào của pool có đúng cờ, và test vẽ lại chỉ thấy số
+mẫu của lần vẽ cuối. Hai test nay đọc `Gpu::attempt_draws` (chỉ có ở bản test): với **từng lần vẽ** của lần thử, số mẫu và
+usage của chính texture wgpu mà pass gắn vào, cùng ô của pool sở hữu nó.
+
+Năm đột biến mới, **MS-53 đến MS-57** (mã lớn nhất đã dùng là MS-52 của kit; 6.4 là MS-26). Lượt `msaab3-fix1-kit1-1217`
+(home1, một lời gọi) chạy kit hai lần: với oracle mới, rồi với `offscreen/msaa_tests.rs` của `1b99344` chép đè (mã engine,
+kit và điểm vá như nhau). MS-50 chạy lại vì oracle của nó đổi. Lệnh của mỗi lần:
+
+```sh
+python3 changes/WP-MSAA-mutations/run.py --only MS-50,MS-53,MS-54,MS-55,MS-56,MS-57
+```
+
+Self-test 25/25 qua. Oracle mới: nền 2/2 `PASS`, **6/6 `KILLED`**, `KIT_STATUS=0`. Oracle cũ: nền 2/2 `PASS`, 3 `KILLED`,
+**3 `SURVIVED`**, `KIT_STATUS=1`.
+
+| đột biến | mô tả | oracle | oracle cũ | oracle mới |
+|---|---|---|---|---|
+| MS-50 | attachment không bao giờ `TRANSIENT` | `x4_attachment_is_transient_only_when_it_saves_memory` | `KILLED` (`:606`) | `KILLED` (`:635`, lượt `true`) |
+| MS-53 | giữ ô có cờ `TRANSIENT` của lượt trước | như trên | **`SURVIVED`** | `KILLED` (`:635`, lượt `true` → `false`) |
+| MS-54 | texture không nhận `TRANSIENT_ATTACHMENT` dù mô tả có cờ | như trên | **`SURVIVED`** | `KILLED` (`:635`, lượt `true`) |
+| MS-55 | lần vẽ lại rơi về 1 mẫu | `x4_redraw_after_a_full_atlas_reuses_the_attachment` | `KILLED` (`:435`) | `KILLED` (`:441`, `[[4], [1]]`) |
+| MS-56 | lần vẽ đầu (bị bỏ) 1 mẫu, lần vẽ lại 4 mẫu | như trên | **`SURVIVED`** | `KILLED` (`:441`, `[[1], [4]]`) |
+| MS-57 | lần vẽ lại tạo attachment mới thay vì dùng ô vừa rảnh | như trên | `KILLED` (`:434`, 2 ≠ 1) | `KILLED` (`:448`, ô 0 ≠ ô 1) |
+
+MS-53, MS-54, MS-56 là ba lỗi mà oracle cũ để lọt. MS-55, MS-57 oracle cũ đã bắt; giữ lại vì chúng kiểm hai khẳng định
+mới (số mẫu từng lần vẽ, cùng một ô).
+
+### MS-50 (chạy lại): Attachment không bao giờ mang `TRANSIENT`
+
+Tệp `crates/macon-engine/src/gpu/targets.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-        if self.transient_attachments {
++        if self.transient_attachments && cfg!(any()) {
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_tests::x4_attachment_is_transient_only_when_it_saves_memory --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_tests::x4_attachment_is_transient_only_when_it_saves_memory' (3240786) panicked at crates/macon-engine/src/offscreen/msaa_tests.rs:635:9:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1006 filtered out; finished in 0.53s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'offscreen::msaa_tests::x4_attachment_is_transient_only_when_it_saves_memory' (3240786) panicked at crates/macon-engine/src/offscreen/msaa_tests.rs:635:9:
+  assertion `left == right` failed: Some(true): texture thật của pass
+    left: (4, TextureUsages(RENDER_ATTACHMENT))
+   right: (4, TextureUsages(RENDER_ATTACHMENT | TRANSIENT_ATTACHMENT))
+  ```
+
+### MS-53: Attachment giữ cờ `TRANSIENT` của lượt trước: dùng lại ô cũ có cờ khi lượt này không xin cờ
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-        let desc = self.targets.msaa_desc(physical);
++        let desc = self.targets.msaa_desc(physical);
++        let book = self.targets.book();
++        let desc = (0..book.slot_count())
++            .filter_map(|i| book.slot(PoolSlot(i as u32)))
++            .map(|slot| slot.desc)
++            .find(|old| {
++                (old.size, old.samples) == (desc.size, desc.samples)
++                    && old.usage.contains(TargetUsage::TRANSIENT)
++            })
++            .unwrap_or(desc);
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_tests::x4_attachment_is_transient_only_when_it_saves_memory --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_tests::x4_attachment_is_transient_only_when_it_saves_memory' (3241085) panicked at crates/macon-engine/src/offscreen/msaa_tests.rs:635:9:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1006 filtered out; finished in 0.55s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'offscreen::msaa_tests::x4_attachment_is_transient_only_when_it_saves_memory' (3241085) panicked at crates/macon-engine/src/offscreen/msaa_tests.rs:635:9:
+  assertion `left == right` failed: Some(false): texture thật của pass
+    left: (4, TextureUsages(RENDER_ATTACHMENT | TRANSIENT_ATTACHMENT))
+   right: (4, TextureUsages(RENDER_ATTACHMENT))
+  ```
+
+### MS-54: Texture của ô không nhận cờ `TRANSIENT_ATTACHMENT` dù mô tả có cờ
+
+Tệp `crates/macon-engine/src/gpu/targets.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-                wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
++                wgpu::TextureUsages::empty(),
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_tests::x4_attachment_is_transient_only_when_it_saves_memory --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_tests::x4_attachment_is_transient_only_when_it_saves_memory' (3241382) panicked at crates/macon-engine/src/offscreen/msaa_tests.rs:635:9:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1006 filtered out; finished in 0.52s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'offscreen::msaa_tests::x4_attachment_is_transient_only_when_it_saves_memory' (3241382) panicked at crates/macon-engine/src/offscreen/msaa_tests.rs:635:9:
+  assertion `left == right` failed: Some(true): texture thật của pass
+    left: (4, TextureUsages(RENDER_ATTACHMENT))
+   right: (4, TextureUsages(RENDER_ATTACHMENT | TRANSIENT_ATTACHMENT))
+  ```
+
+### MS-55: Lần vẽ lại vì atlas đầy rơi về 1 mẫu
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-        let attachment = self.msaa_attachment(&children, retained, physical);
++        let attachment = if atlas_reset {
++            None
++        } else {
++            self.msaa_attachment(&children, retained, physical)
++        };
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_tests::x4_redraw_after_a_full_atlas_reuses_the_attachment --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_tests::x4_redraw_after_a_full_atlas_reuses_the_attachment' (3241679) panicked at crates/macon-engine/src/offscreen/msaa_tests.rs:441:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1006 filtered out; finished in 0.52s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'offscreen::msaa_tests::x4_redraw_after_a_full_atlas_reuses_the_attachment' (3241679) panicked at crates/macon-engine/src/offscreen/msaa_tests.rs:441:5:
+  assertion `left == right` failed: cả lần vẽ bị bỏ lẫn lần vẽ lại ở 4 mẫu
+    left: [[4], [1]]
+   right: [[4], [4]]
+  ```
+
+### MS-56: Lần vẽ đầu (atlas đầy giữa khung, bị bỏ) vẽ 1 mẫu, lần vẽ lại 4 mẫu
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-        if self.samples != MSAA_SAMPLES || retained || !children.is_empty() {
++        if self.samples != MSAA_SAMPLES || retained || !children.is_empty() || self.text.overflowed() {
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_tests::x4_redraw_after_a_full_atlas_reuses_the_attachment --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_tests::x4_redraw_after_a_full_atlas_reuses_the_attachment' (3241957) panicked at crates/macon-engine/src/offscreen/msaa_tests.rs:441:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1006 filtered out; finished in 0.73s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'offscreen::msaa_tests::x4_redraw_after_a_full_atlas_reuses_the_attachment' (3241957) panicked at crates/macon-engine/src/offscreen/msaa_tests.rs:441:5:
+  assertion `left == right` failed: cả lần vẽ bị bỏ lẫn lần vẽ lại ở 4 mẫu
+    left: [[1], [4]]
+   right: [[4], [4]]
+  ```
+
+### MS-57: Lần vẽ lại không dùng lại ô vừa rảnh mà tạo attachment mới
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-        let attachment = self.msaa_attachment(&children, retained, physical);
++        if atlas_reset {
++            self.targets.release_idle(&self.frame_pins);
++        }
++        let attachment = self.msaa_attachment(&children, retained, physical);
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_tests::x4_redraw_after_a_full_atlas_reuses_the_attachment --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_tests::x4_redraw_after_a_full_atlas_reuses_the_attachment' (3242257) panicked at crates/macon-engine/src/offscreen/msaa_tests.rs:448:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1006 filtered out; finished in 0.54s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'offscreen::msaa_tests::x4_redraw_after_a_full_atlas_reuses_the_attachment' (3242257) panicked at crates/macon-engine/src/offscreen/msaa_tests.rs:448:5:
+  assertion `left == right` failed: lần vẽ lại dùng ô đã cấp
+    left: Some((0, TargetDesc { size: (160, 96), format: Output { bytes_per_pixel: 4 }, samples: 4, usage: TargetUsage(1) }))
+   right: Some((1, TargetDesc { size: (160, 96), format: Output { bytes_per_pixel: 4 }, samples: 4, usage: TargetUsage(1) }))
   ```
