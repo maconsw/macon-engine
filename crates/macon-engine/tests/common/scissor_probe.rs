@@ -287,7 +287,8 @@ pub fn render(
 pub enum Verdict {
     /// Mọi cảnh 4 mẫu đúng từng pixel như 1 mẫu.
     Clean,
-    /// Chỉ lệch ở hàng kề trên và cột kề trái của ô scissor, với độ phủ một phần (kiểu lọt đã biết của llvmpipe).
+    /// Chỉ lệch ở hàng kề trên và cột kề trái của ô scissor, với mức phủ 1..3 mẫu của định dạng đích (kiểu lọt đã biết
+    /// của llvmpipe).
     KnownLeak,
     /// Lệch kiểu khác (mô tả pixel đầu tiên); test cổng đỏ.
     Other(String),
@@ -325,15 +326,44 @@ impl Leak {
     }
 }
 
-/// So ảnh một cảnh scissor (`width` pixel mỗi hàng; trong `rect` là trắng, ngoài là nền đen, mọi pixel đục) với kỳ
-/// vọng. Pixel lệch chỉ được chấp nhận khi nằm ở hàng kề trên hoặc cột kề trái của `rect` và có độ phủ một phần (xám,
-/// không đen, không trắng); khi đó cộng vào `leak`. Mọi lệch khác trả `Err` mô tả pixel đầu tiên.
+/// Mức resolve khi phủ 1, 2, 3, 4 mẫu trắng trên nền đen của đích sRGB: trung bình tuyến tính rồi mã hoá (tính:
+/// 136,96 / 187,52 / 224,61 / 255; mục 2.4 đo 137/187/225 trên llvmpipe). Dung sai [`LEVEL_TOLERANCE`].
+pub const SRGB_RESOLVE: [u8; 4] = [137, 187, 225, 255];
+/// Như [`SRGB_RESOLVE`] cho định dạng `Unorm` (trung bình thẳng trên mã: 63,75 / 127,5 / 191,25 / 255).
+pub const UNORM_RESOLVE: [u8; 4] = [64, 128, 191, 255];
+/// Dung sai của mỗi mức resolve (mã 8 bit).
+pub const LEVEL_TOLERANCE: u8 = 1;
+
+/// Mức resolve 1..4 mẫu của `format` ([`SRGB_RESOLVE`] hoặc [`UNORM_RESOLVE`]). Panic với định dạng khác: phép dò
+/// không biết mức phủ của nó.
+pub fn resolve_levels(format: wgpu::TextureFormat) -> [u8; 4] {
+    use wgpu::TextureFormat as F;
+    match format {
+        F::Rgba8UnormSrgb | F::Bgra8UnormSrgb => SRGB_RESOLVE,
+        F::Rgba8Unorm | F::Bgra8Unorm => UNORM_RESOLVE,
+        other => panic!("phép dò không biết mức resolve của {other:?}"),
+    }
+}
+
+/// So ảnh một cảnh scissor (đích `width × height`; trong `rect` là trắng, ngoài là nền đen, mọi pixel đục) với kỳ
+/// vọng. `levels` là mức resolve 1..4 mẫu của định dạng đích ([`resolve_levels`]). Ảnh phải có đúng `width × height`
+/// pixel. Pixel lệch chỉ được chấp nhận khi nằm ở hàng kề trên hoặc cột kề trái của `rect` và có độ phủ một phần: xám
+/// bằng một trong ba mức 1..3 mẫu ± [`LEVEL_TOLERANCE`]; khi đó cộng vào `leak`. Mọi lệch khác (kể cả cỡ ảnh sai) trả
+/// `Err` mô tả pixel đầu tiên.
 pub fn classify_scene(
     pixels: &[[u8; 4]],
-    width: u32,
+    (width, height): (u32, u32),
     rect: PixelRect,
+    levels: [u8; 4],
     leak: &mut Leak,
 ) -> Result<(), String> {
+    let expected = width as usize * height as usize;
+    if expected == 0 || pixels.len() != expected {
+        return Err(format!(
+            "ảnh có {} pixel, đích {width} × {height} cần {expected}",
+            pixels.len()
+        ));
+    }
     for (i, p) in pixels.iter().enumerate() {
         let (x, y) = (i as u32 % width, i as u32 / width);
         if p[3] != 255 || p[0] != p[1] || p[1] != p[2] {
@@ -359,6 +389,15 @@ pub fn classify_scene(
         if v == 255 {
             return Err(format!(
                 "pixel ({x}, {y}) = 255 ngoài scissor {rect:?}: phủ đủ, scissor lệch cả pixel"
+            ));
+        }
+        if !levels[..3]
+            .iter()
+            .any(|&level| v.abs_diff(level) <= LEVEL_TOLERANCE)
+        {
+            return Err(format!(
+                "pixel ({x}, {y}) = {v} ngoài scissor {rect:?}: không phải mức phủ 1..3 mẫu {:?} ± {LEVEL_TOLERANCE}",
+                &levels[..3]
             ));
         }
         match (top, left) {
@@ -417,6 +456,7 @@ pub fn probe_scissor(
     queue: &wgpu::Queue,
     format: wgpu::TextureFormat,
 ) -> ScissorReport {
+    let levels = resolve_levels(format);
     let scenes: Vec<(PixelRect, bool)> = SCISSOR_CASES
         .iter()
         .flat_map(|&rect| [(rect, true), (rect, false)])
@@ -431,7 +471,7 @@ pub fn probe_scissor(
             &[scissor_scene(rect, big)],
         );
         let mut leak = Leak::default();
-        let result = classify_scene(&pixels, SCISSOR_SIZE.0, rect, &mut leak);
+        let result = classify_scene(&pixels, SCISSOR_SIZE, rect, levels, &mut leak);
         assert!(
             result.is_ok() && leak.total() == 0,
             "scissor 1 mẫu sai ({rect:?}, tam giác lớn: {big}): {result:?}, {leak:?}"
@@ -447,7 +487,7 @@ pub fn probe_scissor(
             4,
             &[scissor_scene(rect, big)],
         );
-        if let Err(detail) = classify_scene(&pixels, SCISSOR_SIZE.0, rect, &mut leak) {
+        if let Err(detail) = classify_scene(&pixels, SCISSOR_SIZE, rect, levels, &mut leak) {
             return ScissorReport {
                 verdict: Verdict::Other(format!("tam giác lớn: {big}; {detail}")),
                 leak,

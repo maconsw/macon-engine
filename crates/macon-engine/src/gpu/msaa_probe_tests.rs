@@ -19,8 +19,8 @@
 //! test mỗi lượt, để chứng minh phép kiểm biết đỏ (mục 10 ghi lệnh và kết quả).
 
 use scissor_probe::{
-    Draw, Leak, PixelRect, SCISSOR_CASES, ScissorReport, Verdict, classify_scene, line,
-    probe_scissor, quad,
+    Draw, LEVEL_TOLERANCE, Leak, PixelRect, SCISSOR_CASES, SRGB_RESOLVE, ScissorReport,
+    UNORM_RESOLVE, Verdict, classify_scene, line, probe_scissor, quad,
 };
 
 /// Dùng chung tệp dò với test tích hợp (`tests/common`), không gọi mã engine.
@@ -46,12 +46,6 @@ const REPORTED_FORMATS: [wgpu::TextureFormat; 4] = [
 
 /// Vị trí chuẩn của 4 mẫu, đơn vị 1/16 pixel, theo chỉ số mẫu (6.3).
 const STANDARD_POSITIONS: [(u32, u32); 4] = [(6, 2), (14, 6), (2, 10), (10, 14)];
-
-/// Kỳ vọng resolve khi phủ 1, 2, 3, 4 mẫu trắng trên nền đen. sRGB: trung bình tuyến tính rồi mã hoá (tính:
-/// 136,96 / 187,52 / 224,61 / 255; mục 2.4 đo 137/187/225 trên llvmpipe). `Unorm`: 63,75 / 127,5 / 191,25 / 255.
-const SRGB_RESOLVE: [u8; 4] = [137, 187, 225, 255];
-/// Như [`SRGB_RESOLVE`] cho định dạng `Unorm` (trung bình thẳng trên mã).
-const UNORM_RESOLVE: [u8; 4] = [64, 128, 191, 255];
 
 /// Một adapter đã mở device để dò.
 struct Probe {
@@ -217,7 +211,10 @@ fn sample_positions(probe: &Probe) -> [(u32, u32); 4] {
             .map(|k| {
                 let p = pixels[(row * width + k) as usize];
                 assert!(
-                    p[..3] == [0; 3] || p[..3].iter().all(|c| c.abs_diff(SRGB_RESOLVE[0]) <= 1),
+                    p[..3] == [0; 3]
+                        || p[..3]
+                            .iter()
+                            .all(|c| c.abs_diff(SRGB_RESOLVE[0]) <= LEVEL_TOLERANCE),
                     "{}: vị trí mẫu, hàng {row} cột {k} = {p:?}: không phải 0 hay 1/4 mẫu",
                     probe.label
                 );
@@ -296,7 +293,7 @@ fn check_resolve(probe: &Probe, format: wgpu::TextureFormat, expected: [u8; 4]) 
     ));
     for (k, (p, want)) in got.iter().zip(expected).enumerate() {
         assert!(
-            p[..3].iter().all(|c| c.abs_diff(want) <= 1) && p[3] == 255,
+            p[..3].iter().all(|c| c.abs_diff(want) <= LEVEL_TOLERANCE) && p[3] == 255,
             "{}: {format:?} phủ {}/4 mẫu = {p:?}, mong đợi {want} ± 1, alpha 255",
             probe.label,
             k + 1
@@ -390,9 +387,11 @@ fn scissor_probe_is_clean_or_the_known_leak() {
              evidence: (1) probe ran in this run on this adapter and returned known-leak, not decided by name; \
              (2) this line names the test, the adapter and the leaked pixels of the top row and left column; \
              (3) every deviating pixel of the {scenes} probe scenes lies in the adjacent top row or left column \
+             at a 1-3 sample coverage level {:?} +-{LEVEL_TOLERANCE} \
              (asserted by this test; the engine-scene check x4_scissor_leak_is_only_the_top_row_and_left_column \
              comes with b6); (4) all {scenes} scenes are exact at 1 sample, asserted before the 4-sample part",
-            leaking.join(" | ")
+            leaking.join(" | "),
+            &scissor_probe::resolve_levels(TARGET_FORMAT)[..3]
         ));
     }
 }
@@ -443,7 +442,7 @@ const RECT: PixelRect = PixelRect::new(5, 7, 10, 6);
 fn classify_accepts_an_exact_scene() {
     let mut leak = Leak::default();
     assert_eq!(
-        classify_scene(&exact_scene(RECT), 32, RECT, &mut leak),
+        classify_scene(&exact_scene(RECT), (32, 32), RECT, SRGB_RESOLVE, &mut leak),
         Ok(())
     );
     assert_eq!(leak, Leak::default());
@@ -461,7 +460,10 @@ fn classify_counts_the_known_leak() {
     }
     set(&mut pixels, RECT.x - 1, RECT.y - 1, 137);
     let mut leak = Leak::default();
-    assert_eq!(classify_scene(&pixels, 32, RECT, &mut leak), Ok(()));
+    assert_eq!(
+        classify_scene(&pixels, (32, 32), RECT, SRGB_RESOLVE, &mut leak),
+        Ok(())
+    );
     assert_eq!((leak.top_row, leak.left_column, leak.corner), (10, 6, 1));
     assert_eq!(leak.values_text(), "137x1,187x16");
 }
@@ -473,22 +475,70 @@ fn classify_rejects_a_clip_shifted_by_one_pixel() {
     for x in RECT.x..RECT.x + RECT.width {
         set(&mut pixels, x, RECT.y - 1, 255);
     }
-    assert!(classify_scene(&pixels, 32, RECT, &mut Leak::default()).is_err());
+    assert!(classify_scene(&pixels, (32, 32), RECT, SRGB_RESOLVE, &mut Leak::default()).is_err());
 }
 
 #[test]
 fn classify_rejects_a_leak_below_or_right() {
     let mut below = exact_scene(RECT);
     set(&mut below, RECT.x, RECT.y + RECT.height, 187);
-    assert!(classify_scene(&below, 32, RECT, &mut Leak::default()).is_err());
+    assert!(classify_scene(&below, (32, 32), RECT, SRGB_RESOLVE, &mut Leak::default()).is_err());
     let mut right = exact_scene(RECT);
     set(&mut right, RECT.x + RECT.width, RECT.y, 187);
-    assert!(classify_scene(&right, 32, RECT, &mut Leak::default()).is_err());
+    assert!(classify_scene(&right, (32, 32), RECT, SRGB_RESOLVE, &mut Leak::default()).is_err());
 }
 
 #[test]
 fn classify_rejects_a_partial_pixel_inside() {
     let mut pixels = exact_scene(RECT);
     set(&mut pixels, RECT.x, RECT.y, 187);
-    assert!(classify_scene(&pixels, 32, RECT, &mut Leak::default()).is_err());
+    assert!(classify_scene(&pixels, (32, 32), RECT, SRGB_RESOLVE, &mut Leak::default()).is_err());
+}
+
+/// Xám đúng hàng trên/cột trái nhưng không phải mức phủ từng phần của đích sRGB (137/187/225 ± 1) thì không phải kiểu
+/// lọt đã biết: bộ phân loại trả `Err`, phép dò ra `Other`.
+#[test]
+fn classify_rejects_a_leak_at_an_invalid_coverage_level() {
+    for v in [1, 100, 160, 200, 240] {
+        let mut top = exact_scene(RECT);
+        set(&mut top, RECT.x + 2, RECT.y - 1, v);
+        assert!(
+            classify_scene(&top, (32, 32), RECT, SRGB_RESOLVE, &mut Leak::default()).is_err(),
+            "hàng trên = {v}"
+        );
+        let mut left = exact_scene(RECT);
+        set(&mut left, RECT.x - 1, RECT.y + 2, v);
+        assert!(
+            classify_scene(&left, (32, 32), RECT, SRGB_RESOLVE, &mut Leak::default()).is_err(),
+            "cột trái = {v}"
+        );
+    }
+    // Biên ± 1 của các mức vẫn nhận (WARP đo 188 cho 2/4 mẫu).
+    for v in [136, 138, 186, 188, 224, 226] {
+        let mut pixels = exact_scene(RECT);
+        set(&mut pixels, RECT.x + 2, RECT.y - 1, v);
+        let mut leak = Leak::default();
+        assert_eq!(
+            classify_scene(&pixels, (32, 32), RECT, SRGB_RESOLVE, &mut leak),
+            Ok(()),
+            "hàng trên = {v}"
+        );
+        assert_eq!(leak.top_row, 1);
+    }
+}
+
+/// Ảnh rỗng, thiếu hoặc thừa pixel so với cỡ đích là lỗi, không phải "không lọt".
+#[test]
+fn classify_rejects_an_image_of_the_wrong_size() {
+    let full = exact_scene(RECT);
+    for pixels in [&full[..0], &full[..32 * 31], &full[..full.len() - 1]] {
+        assert!(
+            classify_scene(pixels, (32, 32), RECT, SRGB_RESOLVE, &mut Leak::default()).is_err(),
+            "{} pixel",
+            pixels.len()
+        );
+    }
+    let mut extra = full.clone();
+    extra.push([0, 0, 0, 255]);
+    assert!(classify_scene(&extra, (32, 32), RECT, SRGB_RESOLVE, &mut Leak::default()).is_err());
 }
