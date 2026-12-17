@@ -5,7 +5,10 @@ only in the targets, the oracles and the mutants. b1 oracles: CPU tests of the l
 `gpu::targets::tests`) and one GPU test of the lib (`gpu::format_tests`, software adapter). Every oracle run gets
 `MACON_REQUIRE_GPU=1`, so a missing adapter fails the base run (INFRA_ERROR) instead of a silent `SKIPPED`. Oracles
 run one at a time (one GPU test process, CLAUDE.md). b2 adds the tests of `gpu::pipeline_tests` (one CPU test of the
-`PerSamples` table, two GPU tests on the software adapter).
+`PerSamples` table, two GPU tests on the software adapter). b3 adds the GPU tests of `offscreen::msaa_tests` (4-sample
+direct path); its clip tests are not oracles: on an adapter with the known scissor leak they print
+`SKIPPED-CAPABILITY`, which the classifier treats as INFRA_ERROR. A target left unwritten on an opaque background trips
+a `debug_assert` of `read_back` (INFRA_ERROR), so the mutants that do that are judged by the transparent-target test.
 
 POSIX only (home1 is Linux): a timeout kills the whole process group (`start_new_session` + `os.killpg`); the kit
 checks the platform first and stops with INFRA_ERROR elsewhere. Run from the root of a COPY of the worktree (e.g.
@@ -75,6 +78,7 @@ P = "gpu::plan::tests::"
 T = "gpu::targets::tests::"
 F = "gpu::format_tests::"
 PT = "gpu::pipeline_tests::"
+OM = "offscreen::msaa_tests::"
 # Oracle tests: (binary, exact path). Every oracle is in the lib test binary.
 P_ACCEPT = ("lib", P + "validate_accepts_a_resolved_multisampled_pass")
 P_K13 = ("lib", P + "validate_rejects_load_store_or_read_of_multisampled")
@@ -91,9 +95,18 @@ G_WIDE = ("lib", F + "wide_format_viewport_respects_the_hard_budget")
 PT_ONCE = ("lib", PT + "per_samples_creates_each_variant_once")
 PT_OFF = ("lib", PT + "off_creates_only_single_sample_pipelines")
 PT_BUILDS = ("lib", PT + "each_pipeline_builds_for_one_and_four_samples")
+P_ROOT = ("lib", P + "root_draws_into_the_attachment_and_resolves")
+T_SAVES = ("lib", T + "transient_attachments_need_a_certain_saving")
+OM_DRAWS = ("lib", OM + "x4_draws_into_one_attachment_and_matches_off")
+OM_CLEAR = ("lib", OM + "x4_resolves_and_stays_valid_on_a_transparent_target")
+OM_COUNTS = ("lib", OM + "x4_keeps_passes_and_submits")
+OM_SINGLE = ("lib", OM + "x4_frames_with_viewports_or_a_scene_stay_single_sampled")
+OM_FALLBACK = ("lib", OM + "x4_rejected_root_falls_back_to_one_sample")
+OM_TRANSIENT = ("lib", OM + "x4_attachment_is_transient_only_when_it_saves_memory")
 
 ALL_ORACLES = [P_ACCEPT, P_K13, P_LIMITS, P_ARB, P_RESOLVE, T_BYTES, T_SIZE, T_KEY, T_FLAGS, T_TRIM, T_RANDOM,
-               G_WIDE, PT_ONCE, PT_OFF, PT_BUILDS]
+               G_WIDE, PT_ONCE, PT_OFF, PT_BUILDS, P_ROOT, T_SAVES, OM_DRAWS, OM_CLEAR, OM_COUNTS, OM_SINGLE,
+               OM_FALLBACK, OM_TRANSIENT]
 
 # Old kit id → current id (msaab1-fix1): the runs `msaab1-kit-1217`, `msaab1-kit2-1217`, `msaab1-kit3-1217` logged
 # the old ids, which 6.4 of the plan now gives to other mutants.
@@ -238,6 +251,47 @@ MUTANTS = [
          "            shadow: ShadowState::new(format),\n",
          "            shadow,\n")],
      [PT_OFF]),
+    # b3: vẽ 4 mẫu offscreen trên đường D.
+    ("MS-43", "Pass vẽ vào attachment mà không resolve (`resolve_target: None`)", [(DRAW,
+        "                    resolve_target: target.resolve.as_ref(),",
+        "                    resolve_target: None,")],
+     [OM_CLEAR]),
+    ("MS-44", "Khung có viewport cũng vẽ lớp chính 4 mẫu (phạm vi b5)", [(DRAW,
+        "        if self.samples != MSAA_SAMPLES || retained || !children.is_empty() {",
+        "        let _ = children;\n        if self.samples != MSAA_SAMPLES || retained {")],
+     [OM_SINGLE, OM_COUNTS]),
+    ("MS-45", "Khung có `R` cũng vẽ lớp chính 4 mẫu (phạm vi b5)", [(DRAW,
+        "        if self.samples != MSAA_SAMPLES || retained || !children.is_empty() {",
+        "        let _ = retained;\n        if self.samples != MSAA_SAMPLES || !children.is_empty() {")],
+     [OM_SINGLE, OM_COUNTS]),
+    ("MS-46", "Kế hoạch lùi vì lỗi ở lớp chính vẫn giữ attachment (3.4: D và 1 mẫu)", [(DRAW,
+        "        let attachment = attachment.filter(|_| child.is_some());\n",
+        "")],
+     [OM_FALLBACK]),
+    ("MS-47", "Pass lớp chính lưu attachment (`Store`) thay vì `Discard`", [(PLAN,
+        "(TargetRef::Transient(id), Store::Discard, Some(output))",
+        "(TargetRef::Transient(id), Store::Store, Some(output))")],
+     [P_ROOT]),
+    ("MS-48", "Kế hoạch bỏ đích resolve của pass lớp chính", [(PLAN,
+        "(TargetRef::Transient(id), Store::Discard, Some(output))",
+        "(TargetRef::Transient(id), Store::Discard, Some(output).filter(|_| false))")],
+     [P_ROOT]),
+    ("MS-49", "Adapter không biết cờ có tiết kiệm không (`None`) vẫn đặt `TRANSIENT`", [(TARGETS,
+        "    transient_saves_memory == Some(true)\n",
+        "    transient_saves_memory != Some(false)\n")],
+     [T_SAVES]),
+    ("MS-50", "Attachment không bao giờ mang `TRANSIENT`", [(TARGETS,
+        "        if self.transient_attachments {\n",
+        "        if self.transient_attachments && cfg!(any()) {\n")],
+     [OM_TRANSIENT]),
+    ("MS-51", "Pipeline theo số mẫu bộ vẽ xin, không theo đích của pass trong kế hoạch (I-8)", [(DRAW,
+        "        let samples = target.samples;\n",
+        "        let samples = self.samples;\n")],
+     [OM_CLEAR]),
+    ("MS-52", "Attachment cấp dưới loại `Viewport` (sai thống kê)", [(DRAW,
+        "                TargetKind::MsaaAttachment,\n                &mut self.frame_pins,",
+        "                TargetKind::Viewport,\n                &mut self.frame_pins,")],
+     [OM_DRAWS]),
 ]
 
 VERDICTS = ["PASS", "KILLED", "SURVIVED", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR"]
@@ -320,6 +374,7 @@ TEST_FILES = (
     f"{ENG}/src/gpu/targets/tests.rs",
     f"{ENG}/src/gpu/format_tests.rs",
     f"{ENG}/src/gpu/pipeline_tests.rs",
+    f"{ENG}/src/offscreen/msaa_tests.rs",
 )
 # Test binary → (file of the oracles of each module prefix). Checked against the real tree by `test_classify.py`.
 ORACLE_SOURCES = {
@@ -327,6 +382,7 @@ ORACLE_SOURCES = {
     ("lib", T): f"{ENG}/src/gpu/targets/tests.rs",
     ("lib", F): f"{ENG}/src/gpu/format_tests.rs",
     ("lib", PT): f"{ENG}/src/gpu/pipeline_tests.rs",
+    ("lib", OM): f"{ENG}/src/offscreen/msaa_tests.rs",
 }
 
 
