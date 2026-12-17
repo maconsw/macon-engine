@@ -365,6 +365,9 @@ pub(crate) struct FrameWork {
     pub(crate) bytes_uploaded: u64,
     pub(crate) buffers_created: u64,
     pub(crate) effects_skipped: u64,
+    /// 1 nếu lần vẽ cuối của lần thử xin nhiều mẫu mà vẽ 1 mẫu vì thiếu chỗ hoặc đang chờ sau lỗi cấp attachment
+    /// (WP-MSAA b4; đặt lại ở đầu mỗi lần vẽ, như `shadows`). Nội bộ, chưa ra `FrameStats`.
+    pub(crate) effects_degraded: u64,
     /// Bóng đã vẽ trong lần vẽ cuối của lần thử (đặt lại ở đầu mỗi lần vẽ, `Gpu::draw_frame`).
     pub(crate) shadows: u32,
     pub(crate) encode_ns: Option<u64>,

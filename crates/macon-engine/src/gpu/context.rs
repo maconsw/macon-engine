@@ -21,6 +21,7 @@ use super::paint::{PaintFallback, PaintState};
 use super::pipeline::{PerSamples, create_rect_pipeline};
 use super::plan::{PassGroup, PlanPhase, PlanStep};
 use super::retained::{Retained, SceneHold, ScenePool};
+use super::samples::AttachmentRetry;
 use super::shadow::ShadowState;
 use super::targets::book::{FramePins, pinned_over_quota};
 #[cfg(test)]
@@ -93,6 +94,8 @@ pub(crate) struct Gpu {
     /// Số mẫu mà lớp chính xin: 1 (`Off`) hoặc `MSAA_SAMPLES`. Khung chỉ vẽ nhiều mẫu khi đi được đường đó
     /// (`Gpu::msaa_attachment`, WP-MSAA b3). Mã sản phẩm luôn để 1; b6 nối cấu hình công khai vào đây.
     pub(super) samples: u32,
+    /// Chờ sau khi cấp attachment nhiều mẫu lỗi (WP-MSAA b4).
+    pub(super) attachment_retry: AttachmentRetry,
     /// Bản ghi damage của lớp chính (ADR 0017 QĐ-8): khung trước và khung đang dựng.
     pub(super) damage: DamageTracker,
     /// Render target bền vững `R` (ADR 0017 QĐ-9, E-D3). Chỉ bộ vẽ offscreen bật; byte của nó nằm trong
@@ -181,6 +184,7 @@ impl Gpu {
             atlas_mark: 0,
             effects_mark: 0,
             samples: 1,
+            attachment_retry: AttachmentRetry::default(),
             damage: DamageTracker::default(),
             retained: Retained::new(output),
             #[cfg(test)]
@@ -463,6 +467,10 @@ impl Gpu {
             .diagnostics
             .effects_skipped
             .saturating_sub(self.effects_mark);
+        self.acct.effects_degraded = self
+            .acct
+            .effects_degraded
+            .saturating_add(work.effects_degraded);
         work.bytes_uploaded = work
             .instance_bytes
             .saturating_add(self.text.uploaded_bytes().saturating_sub(self.atlas_mark));
@@ -548,12 +556,15 @@ impl Gpu {
     /// ed3a-r4 #2.
     pub(crate) fn scene_events(&mut self) {
         let lost = self.textures.device_lost();
-        let budget = (
-            self.acct.budget.max_gpu_bytes,
-            self.acct.budget.max_cpu_bytes,
-        );
+        let budget = self.budget_key();
         let (retained, pool) = self.scene_pool();
         retained.frame_events(lost, budget, pool);
+    }
+
+    /// Ngân sách hiện tại `(GPU, CPU)`: đổi thì phép cấp vừa lỗi (`R`, attachment) được thử lại ngay.
+    pub(super) fn budget_key(&self) -> (u64, u64) {
+        let budget = self.acct.budget;
+        (budget.max_gpu_bytes, budget.max_cpu_bytes)
     }
 
     /// `R` có đang giữ không: lần đọc `R` để quyết định (đếm ở `admit::probe` khi test). Bộ vẽ đọc nhiều
@@ -584,6 +595,16 @@ impl Gpu {
         (self.retained.state(), self.targets.scene_bytes())
     }
 
+    /// Kết cục của lần thử đối với attachment nhiều mẫu (`scope_error`: error scope của lần thử báo lỗi). Lần thử vừa TẠO
+    /// attachment mà lỗi: coi là lỗi cấp (GPU hết bộ nhớ dù sổ còn chỗ), thả attachment rảnh (texture có thể hỏng) và vẽ
+    /// 1 mẫu một số khung (`AttachmentRetry`). `Off` không tạo attachment: không làm gì.
+    pub(crate) fn finish_attachments(&mut self, scope_error: bool) {
+        let budget = self.budget_key();
+        if self.attachment_retry.end_attempt(scope_error, budget) {
+            self.release_idle_attachments();
+        }
+    }
+
     /// Thả attachment nhiều mẫu rảnh (không bị pin) của pool, trả số byte đã thả: bậc đầu của thang khi thiếu chỗ
     /// (WP-MSAA 3.5), trước texture viewport rảnh và trước `R`.
     pub(super) fn release_idle_attachments(&mut self) -> u64 {
@@ -591,7 +612,7 @@ impl Gpu {
     }
 
     /// Trả texture viewport đang rảnh cho GPU (khung trước dùng, khung này chưa cần): mọi ô của pool không bị
-    /// pin trong khung đang vẽ (ngoài khung: mọi ô tạm).
+    /// pin trong khung đang vẽ (ngoài khung: mọi ô tạm), gồm cả attachment nhiều mẫu rảnh.
     pub(crate) fn release_idle_viewports(&mut self) {
         self.targets.release_idle(&self.frame_pins);
     }
@@ -609,9 +630,13 @@ impl Gpu {
     /// [`Gpu::gpu_bytes_held`] trừ `R` (phần thả được): đầu vào của phép nhận chỗ [`Gpu::admit`]. Pool chỉ góp
     /// ô tạm (`held_without_scene = gpu_bytes_held − bytes(R)`, 3.2).
     pub(super) fn held_without_scene(&self) -> u64 {
-        self.fixed_bytes()
+        self.held_outside_pool()
             .saturating_add(self.targets.bytes_transient())
-            .saturating_add(self.textures.bytes())
+    }
+
+    /// Byte GPU giữ ngoài pool target: phần cố định và texture của ứng dụng.
+    pub(super) fn held_outside_pool(&self) -> u64 {
+        self.fixed_bytes().saturating_add(self.textures.bytes())
     }
 
     /// Byte GPU cố định ngoài pool và ngoài texture của ứng dụng: atlas glyph, atlas màu, surface, staging.
@@ -752,6 +777,13 @@ impl Gpu {
             .map(|slot| slot.desc)
             .filter(|desc| desc.samples > 1)
             .collect()
+    }
+
+    /// Xin chỗ cho một attachment cỡ `size` giữa hai khung (chỉ test: khung có `R` chưa vẽ nhiều mẫu tới b5).
+    #[cfg(test)]
+    pub(crate) fn grant_attachment_of(&mut self, size: (u32, u32), live: u64) -> bool {
+        let desc = self.targets.msaa_desc(size);
+        self.grant_attachments(&[desc], live)
     }
 
     /// Một khung giả pin `R` (chỉ test, 3.8, P-12): trong khung xin `R` cỡ khác rồi thả `R`; trả (đổi cỡ bị hoãn,

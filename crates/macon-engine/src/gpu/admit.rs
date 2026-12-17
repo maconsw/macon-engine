@@ -276,6 +276,13 @@ impl<'a, S: SceneHolder> Admit<'a, S> {
     }
 }
 
+/// Nhật ký test: attachment nhiều mẫu vừa cấp, `total` là tổng GPU thật sau bước đó.
+#[cfg(test)]
+pub(super) fn note_attachment(total: u64, max: u64) {
+    log::peak(total, false, max);
+    log::push(log::Step::Grant(Item::Attachment), total, max);
+}
+
 #[cfg(test)]
 use super::retained::policy::{Mutation, mutated};
 

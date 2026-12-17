@@ -424,6 +424,7 @@ impl OffscreenRenderer {
         if through_scene {
             (work.scene_target, work.scene_target_bytes) = self.gpu.finish_scene(scope_error);
         }
+        self.gpu.finish_attachments(scope_error);
         let result = match (out_of_memory, validation) {
             (Some(e), _) => Err(Error::Budget(format!("GPU out of memory: {e}"))),
             (None, Some(e)) => Err(Error::Device(format!("GPU validation error: {e}"))),
@@ -862,6 +863,8 @@ fn unpad_rows(padded: &[u8], width: u32, height: u32, padded_bytes_per_row: u32)
 
 #[cfg(test)]
 mod idle_tests;
+#[cfg(test)]
+mod msaa_budget_tests;
 #[cfg(test)]
 mod msaa_tests;
 #[cfg(test)]
