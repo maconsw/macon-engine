@@ -328,7 +328,7 @@ fn idle_msaa_is_released_before_the_scene_target() {
 }
 
 /// Texture viewport rảnh chiếm chỗ của một hình: bộ vẽ 4 mẫu thả nó trước khi bỏ hình (3.5), còn `Off` giữ nguyên hành vi
-/// có từ trước (giữ texture, bỏ hình).
+/// có từ trước (giữ texture, bỏ hình) và không duyệt ô nào của pool để tìm attachment.
 #[test]
 fn idle_viewports_yield_to_a_rect_only_when_msaa_is_requested() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -343,7 +343,11 @@ fn idle_viewports_yield_to_a_rect_only_when_msaa_is_requested() {
         assert_eq!(r.gpu.pool_bytes(), (0, view, view));
         let budget = fixed_bytes(&r) + target_bytes(SIZE) + view + 40 * QUAD - 1;
         r.set_budget(ResourceBudget::new(budget, u64::MAX));
+        let scanned = r.gpu.pool_slots_scanned();
         let (result, work) = draw(&mut r, &rects(40), SIZE, &mut text);
+        if samples == 1 {
+            assert_eq!(r.gpu.pool_slots_scanned(), scanned, "Off: không duyệt ô");
+        }
         let dropped = r.resource_stats().diagnostics.rects_dropped;
         let kept = r.gpu.pool_bytes().2;
         let got = (result.is_ok(), dropped, kept, degraded(&r, &work).0);

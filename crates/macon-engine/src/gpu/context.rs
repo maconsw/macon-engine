@@ -739,6 +739,12 @@ impl Gpu {
         (book.held(), book.quota().unwrap_or(u64::MAX))
     }
 
+    /// Số ô mà các lần thả ô rảnh của pool đã duyệt, cộng dồn (chỉ test: khối lượng việc tất định).
+    #[cfg(test)]
+    pub(crate) fn pool_slots_scanned(&self) -> u64 {
+        self.targets.book().slots_scanned()
+    }
+
     /// Byte ô `R` của pool, byte ô tạm và byte mọi ô (chỉ test, B-1).
     #[cfg(test)]
     pub(crate) fn pool_bytes(&self) -> (u64, u64, u64) {

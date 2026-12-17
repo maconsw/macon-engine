@@ -962,6 +962,31 @@ fn release_idle_msaa_frees_only_unpinned_attachments() {
     end(&mut book, clock.at(1), pins);
 }
 
+/// Không giữ ô nhiều mẫu nào (luôn vậy ở `Off`) thì `release_idle_msaa` không duyệt ô nào, dù pool có bao nhiêu texture
+/// viewport rảnh; có một attachment thì duyệt, và thôi duyệt ngay khi nó đã thả. Attachment bị hạn mức từ chối cuối khung
+/// cũng rời bộ đếm.
+#[test]
+fn release_idle_msaa_scans_nothing_without_attachments() {
+    let clock = Clock::new();
+    let quota = FakeQuota::with_quota(u64::MAX);
+    let mut book = new_book(IdlePolicy::ADR, Some(&quota));
+    let m = TargetDesc::msaa((10, 10), FMT);
+    let pins = FramePins::default();
+    frame(&mut book, clock.at(0), &[A, A, B]);
+    assert_eq!(book.release_idle_msaa(&pins), 0);
+    assert_eq!(book.slots_scanned(), 0, "chỉ có viewport");
+    frame(&mut book, clock.at(1), &[A, A, B, m]);
+    assert_eq!(book.release_idle_msaa(&pins), m.bytes());
+    assert_eq!(book.slots_scanned(), 4, "có một attachment");
+    assert_eq!(book.release_idle_msaa(&pins), 0);
+    assert_eq!(book.slots_scanned(), 4, "attachment đã thả");
+    quota.set_deny(true);
+    frame(&mut book, clock.at(2), &[m]);
+    assert!(!book.has_idle(&m), "bị hạn mức từ chối");
+    assert_eq!(book.release_idle_msaa(&pins), 0);
+    assert_eq!(book.slots_scanned(), 4, "attachment bị từ chối");
+}
+
 #[test]
 fn release_idle_never_frees_pinned_slots() {
     let clock = Clock::new();
@@ -2244,6 +2269,9 @@ fn compare(
     );
     let bytes: u64 = model.slots.iter().flatten().map(|s| s.desc.bytes()).sum();
     assert_eq!(book.bytes(), bytes, "{at}: byte");
+    let slots = model.slots.iter().flatten();
+    let msaa = slots.filter(|s| s.desc.samples > 1).count();
+    assert_eq!(book.msaa_slots(), msaa, "{at}: số ô nhiều mẫu");
     let scene: u64 = model
         .slots
         .iter()
