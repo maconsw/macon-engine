@@ -846,4 +846,76 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   |---|---|---|
   | `msaab0-fix1-red-scissor-1217` | `scissor_is_exact_at_four_samples` | `REMOTE_EXIT=101`, `0 passed; 1 failed`, panic ở `msaa_probe_tests.rs:414` (`assert_eq!` đòi `Clean`): `left: KnownLeak`, `right: Clean` |
   | `msaab0-fix1-red-resolve-1217` | `srgb_resolve_averages_encoded_codes` | `REMOTE_EXIT=101`, `0 passed; 1 failed`, panic ở `msaa_probe_tests.rs:300`: phủ 1/4 = 137, mong đợi 64 ± 1 |
-- Kết quả b1–b9: chưa có.
+- 2026-12-17, **b1: byte theo định dạng thật, luật kế hoạch và sổ** (nhánh `feat/wp-msaa-b1` từ `2afadaa`, chưa đẩy).
+
+  | Commit | Nội dung |
+  |---|---|
+  | `7fb98b0` Count target bytes by the real output format | `TargetFormat::Output { bytes_per_pixel }`; `targets::output_format` (`block_copy_size(None)`, khối 1 × 1, nếu không thì `Error::Surface` nêu tên định dạng); `Gpu::new`/`with_health` trả `Result` và gọi `output_format` trước texture đầu tiên (atlas); `TargetPool` giữ định dạng; viewport (`draw.rs`, cả `frame_plan`), `R` (`SceneMachine::new(format)`, `scene_bytes`), surface (`surface_estimate` không còn `unwrap_or(4)`) đều lấy byte từ `TargetDesc`; K7 so định dạng đích với định dạng của bộ vẽ |
+  | `86dd507` Add multisample rules to the frame plan | `MSAA_SAMPLES`, `TargetUsage::TRANSIENT` (→ `TRANSIENT_ATTACHMENT`), `TargetDesc::msaa`, `TargetKind::MsaaAttachment`, `PlanErrorKind::MultisampleMisuse`; K7, K10, K13; mô hình tham chiếu và bộ sinh ngẫu nhiên của `plan/tests.rs` |
+  | `a9e1607` Trim idle multisampled slots before other slots | khoá chọn ô bị cắt `(nhiều mẫu, idle, Reverse(since), ô)`; mô hình sổ cắt nhóm nhiều mẫu trước, khoá có attachment và 8 B/px |
+  | `a298192` Point the RT1 kit K10 mutant at the split K10 rule | điểm vá M-32 của kit RT1 theo K10 mới (cùng nghĩa); self-test kit RT1 lại xanh |
+  | `adc0970`, `a6bbcbe` | kit đột biến WP-MSAA và sửa MS-2/MS-30 sau lượt 1 (`changes/WP-MSAA-mutations.md`) |
+  | `a52cfe2` Widen MSAA coverage of the plan tests | bộ sinh ngẫu nhiên thêm số mẫu 2/8, pass nhiều mẫu không resolve, pass vào `R` 4 mẫu; `assert!` trước `expect` trong `validate_accepts_a_resolved_multisampled_pass` |
+
+  **Luật sau b1** (đọc mã `plan.rs`). Thứ tự kiểm: K1, K11, K5, K3, **K13 lấy mẫu** (target nhiều mẫu trong `reads`),
+  K2, K4, K6, K7, **K13 thao tác** (pass vẽ vào target nhiều mẫu phải `Load::Clear`, `Store::Discard`,
+  `resolve_to = Some`), K8, K9; K10 ở cuối. K7: `ATTACHMENT`, định dạng bằng định dạng đích, và số mẫu 1 (không
+  `TRANSIENT`) hoặc 4 (usage chỉ trong `ATTACHMENT | TRANSIENT`); số mẫu khác bị từ chối. K10: target 1 mẫu phải được
+  ghi và được đọc; target nhiều mẫu phải có ít nhất một pass resolve từ nó.
+
+  **Lệch so với bảng 3.4** (không đổi ý, chỉ chỗ đặt luật; nêu để PM duyệt):
+  1. "Không có `SAMPLED`/`COPY_*`" của K13 nằm ở K7 (`AttachmentMismatch`), để các ca K7 cũ giữ nguyên loại lỗi.
+  2. K13 tách hai nửa: lấy mẫu đứng trước K2 (đọc attachment là K13, không phải `ReadBeforeWrite`), thao tác đứng sau
+     K7. Target nhiều mẫu làm nguồn hay đích `Copy` vẫn là K8 như trước (`validate_checks_copies` không đổi).
+  3. `Load` trên attachment tạm là K4 (nó không bao giờ có nội dung, như 3.4 đoán); `Load` trên `R` 4 mẫu có nội dung là
+     K13.
+  4. Luật thêm: `TRANSIENT` chỉ hợp lệ trên target nhiều mẫu (K7). Chọn đặt cờ theo `transient_saves_memory` là việc
+     của b3.
+  5. `output_format` từ chối cả định dạng nén (`block_dimensions() != (1, 1)`: số của `block_copy_size` là byte mỗi
+     khối), không chỉ `None`.
+  6. `Gpu::new`/`with_health` (nội bộ, `pub(crate)`) trả `Result`; `Renderer::new` tạo `Gpu` trước
+     `PostMultipliedOutput` để định dạng bị từ chối trước mọi texture.
+  7. Hàng b1 của mục 5 ghi `validate_checks_resolve_targets` `:357` "nay đòi K7 từ chối". Sau b1, K7 nhận đích 4 mẫu,
+     nên ca đó (pass `Store` vào đích 4 mẫu, resolve vào viewport) bị **K13** từ chối: khẳng định đổi từ
+     `AttachmentMismatch` sang `MultisampleMisuse`, comment ghi lý do. Các dòng khác của test chỉ đổi cơ học (thêm
+     tham số định dạng cho `TargetDesc::viewport`).
+
+  **Đỏ trước** (home1; mỗi lượt là mã của commit cha cộng đúng test mới, trong worktree tạm, lệnh qua
+  `remote-check.sh`):
+
+  | Lượt | Cây | Lệnh | Kết quả |
+  |---|---|---|---|
+  | `msaab1-red-wide2-1217` | `2afadaa` + `gpu/format_tests.rs` (gọi `Gpu::new` theo chữ ký cũ) | `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- --exact gpu::format_tests::wide_format_viewport_respects_the_hard_budget --nocapture` | `REMOTE_EXIT=101`, `0 passed; 1 failed`: ca thiếu 1 byte, `left: 0`, `right: 1` ("thiếu 1 byte: viewport bị bỏ"): sổ đếm `4·w·h` nên vẫn nhận. Lượt trước đó `msaab1-red-wide-1217` (ca đủ chạy trước): panic "sổ đếm theo định dạng thật" `left: 512`, `right: 1024` |
+  | `msaab1-red-bytes-1217` | `2afadaa` + test | `cargo test -p macon-engine --lib --locked -- --exact gpu::targets::tests::output_bytes_follow_the_target_format` | `REMOTE_EXIT=101`, 8 lỗi biên dịch, đều ở test mới: E0432 không có `output_format`, E0559 `TargetFormat::Output` không có trường `bytes_per_pixel`, E0061 `viewport`/`scene`/`scene_bytes` nhận 1 tham số |
+  | `msaab1-red-accepts2-1217` | `7fb98b0` + test | `cargo test -p macon-engine --lib --locked -- --exact gpu::plan::tests::validate_accepts_a_resolved_multisampled_pass` | `REMOTE_EXIT=101`, `0 passed; 1 failed`: `PlanError { kind: AttachmentMismatch, pass: Some(0) }` |
+  | `msaab1-red-k13-1217` | `7fb98b0` + test | `... -- --exact gpu::plan::tests::validate_rejects_load_store_or_read_of_multisampled` | `REMOTE_EXIT=101`, 7 lỗi biên dịch E0599: không có `TargetDesc::msaa`, `TargetKind::MsaaAttachment`, `PlanErrorKind::MultisampleMisuse` |
+  | `msaab1-red-trim-1217` | `86dd507` (trước amend: `c7c2be9`) + test | `cargo test -p macon-engine --lib --locked -- --exact gpu::targets::tests::idle_msaa_is_trimmed_before_viewports gpu::plan::tests::arbitrary_plans_match_the_reference_checker --nocapture` | `REMOTE_EXIT=101`: `idle_msaa_is_trimmed_before_viewports` panic "viewport còn vừa hạn mức thì giữ" (sổ cắt viewport có idle lớn hơn). Lượt này cũng lộ lỗi chỉ số ở bộ đếm của `arbitrary_plans_match_the_reference_checker` (id chưa khai, K1); sửa bằng `get(..)` và gộp vào `86dd507` |
+
+  **Xanh từng bước:** `msaab1-c1-green-1217` (fmt, clippy, `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib`:
+  970 qua, 0 đỏ), `msaab1-c2-green2-1217` (107 qua ở `gpu::plan gpu::targets gpu::retained`; lượt trước đỏ clippy
+  `needless_range_loop` ở mô hình), `msaab1-c3-green-1217` (108 qua), đều `REMOTE_EXIT=0`.
+
+  **Mô hình ngẫu nhiên RT1-a** (lượt `msaab1-kit3-1217`, nền của kit): kế hoạch, 2.000 seed: `valid=612`, mọi loại lỗi
+  có ca, `msaa_valid=291` (hợp lệ có attachment 4 mẫu), `wide_valid=90` (8 B/px), `odd_samples=102`, `unresolved=22`,
+  `scene_load=4`, `scene_resolved=13`. Sổ, 400.000 thao tác: khoá có attachment 4 mẫu và 8 B/px,
+  `msaa_trimmed_first=1007`.
+
+  **Kit đột biến** (`changes/WP-MSAA-mutations.md`): 18 đột biến (MS-1–MS-8, MS-21, MS-24–MS-32). Lượt cuối
+  `msaab1-kit3-1217` ở `a6bbcbe`: nền 11/11 `PASS`, **30/30 lần chạy oracle `KILLED`**, `KIT_STATUS=0`. Lượt 1 có 4
+  `SURVIVED` (bộ sinh ngẫu nhiên thiếu ca, đã bổ sung) và 2 `INFRA_ERROR` (panic chỉ số `plan.rs:535` khi K10 bị tắt);
+  MS-30 bản đầu (`false`) chỉ lộ bằng panic đó, là khoảng trống, đã thay bằng đột biến quan sát được.
+
+  **A/B `Off`** (`tests/offscreen/rt1_ab.rs`, `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --test offscreen
+  rt1_ab -- --ignored --nocapture --test-threads=1` rồi `sha256sum target/tmp/rt1-ab/*`): `msaab1-ab-main-1217` trên
+  `2afadaa`, `msaab1-ab-head-1217` trên `a6bbcbe`, cả hai `2 passed`, `REMOTE_EXIT=0`: **82/82 tệp giống từng SHA-256**
+  (81 ảnh và `flood_first.err`).
+
+  **API công khai.** `git diff 2afadaa` của `crates/` không thêm hay bớt dòng `pub` không giới hạn nào; trong
+  `CODEMAP.json` chỉ mô-đun riêng `gpu` đổi (mục `pub(crate)`, số dòng). `FrameStats` không đổi. Byte ở 4 B/px không
+  đổi: `TargetDesc` 4 B/px cho cùng số (`output_bytes_follow_the_target_format`, `target_bytes_follow_size_format_and_samples`),
+  các test ngân sách hiện có không đổi số.
+
+  **Chưa kiểm sau b1:** surface 8 B/px thật (cửa sổ, cần adapter trả định dạng không sRGB; đường này chỉ có kiểm bằng
+  hàm `output_format` và ca GPU offscreen `Rgba16Float`); `unpremultiply.rs` `staging_bytes` vẫn lùi `unwrap_or(4)`
+  (ngoài danh sách tệp của b1; định dạng đến đó đã qua `output_format` nên không đạt tới nhánh lùi, sửa ở b7); RTX
+  (nợ #116); cờ `TRANSIENT` chưa được đặt ở đâu (b3).
