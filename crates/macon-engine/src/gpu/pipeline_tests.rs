@@ -140,9 +140,19 @@ fn variants(gpu: &Gpu) -> [(&'static str, bool, bool); 6] {
     std::array::from_fn(|i| (names[i], one[i], four[i]))
 }
 
-/// I-1, MS-18: ở `Off`, bộ vẽ vẽ ba khung dùng đủ sáu loại pipeline mà chỉ tạo biến thể 1 mẫu, mỗi loại đúng một
-/// lần (6 pipeline, như `main`: bốn tạo cùng bộ vẽ, gradient và bóng tạo ở khung đầu cần chúng); không biến thể 4
-/// mẫu nào được tạo. In một dòng `MEASURED msaa pipelines` để ghi số đếm vào `changes/WP-MSAA.md` mục 10.
+/// Biến thể 1 mẫu của hai pipeline tạo lười (gradient, bóng): `(có gradient, có bóng)`.
+fn lazy_single_sample(gpu: &Gpu) -> (bool, bool) {
+    (
+        gpu.paint.pipeline(1).is_some(),
+        gpu.shadow.pipeline(1).is_some(),
+    )
+}
+
+/// I-1, MS-18, MS-42: ở `Off`, bộ vẽ vẽ ba khung dùng đủ sáu loại pipeline mà chỉ tạo biến thể 1 mẫu, mỗi loại
+/// đúng một lần (6 pipeline, như `main`). Theo từng thời điểm: ngay sau `Gpu::new` đúng bốn pipeline 1 mẫu (hình,
+/// chữ, chữ màu, ghép) và hai ô gradient, bóng còn rỗng; sau khung đầu (có gradient và bóng) hai biến thể đó đã có
+/// và tổng là 6; hai khung sau không tạo thêm. Không biến thể 4 mẫu nào được tạo. In một dòng
+/// `MEASURED msaa pipelines` để ghi số đếm vào `changes/WP-MSAA.md` mục 10.
 #[test]
 fn off_creates_only_single_sample_pipelines() {
     let _gpu = crate::gpu::test_gpu();
@@ -150,8 +160,22 @@ fn off_creates_only_single_sample_pipelines() {
         return;
     };
     let before = created_pipelines();
+    let created_since = |before: (u64, u64)| {
+        let now = created_pipelines();
+        (now.0 - before.0, now.1 - before.1)
+    };
     let mut gpu = Gpu::new(device.clone(), queue.clone(), FORMAT).expect("bộ vẽ");
-    let at_creation = created_pipelines();
+    let at_creation = created_since(before);
+    assert_eq!(
+        at_creation,
+        (KINDS - 2, 0),
+        "ngay sau Gpu::new: đúng bốn pipeline 1 mẫu (hình, chữ, chữ màu, ghép), không pipeline nhiều mẫu"
+    );
+    assert_eq!(
+        lazy_single_sample(&gpu),
+        (false, false),
+        "ngay sau Gpu::new: gradient và bóng chưa tạo (tạo ở khung đầu cần chúng)"
+    );
     let mut text =
         TextSystem::with_font_data(crate::gpu::damage_tests::FONT.to_vec()).expect("font thử");
     let target = device.create_texture(&wgpu::TextureDescriptor {
@@ -171,6 +195,7 @@ fn off_creates_only_single_sample_pipelines() {
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let list = every_pipeline_scene();
+    let mut after_first_frame = (0, 0);
     for frame in 0..3 {
         let ((), errors) = with_frame_scopes(&device, || {
             let atlas_full = gpu.draw(&view, Color::BLACK, &list, Some(&mut text), 1.0, SURFACE);
@@ -178,6 +203,20 @@ fn off_creates_only_single_sample_pipelines() {
             gpu.submit_frame(&crate::time::Instant::now);
         });
         assert_eq!(errors, Default::default(), "khung {frame} không lỗi GPU");
+        assert_eq!(
+            lazy_single_sample(&gpu),
+            (true, true),
+            "sau khung {frame} (có gradient và bóng): đã có biến thể 1 mẫu của gradient và bóng"
+        );
+        let created = created_since(before);
+        if frame == 0 {
+            after_first_frame = created;
+        }
+        assert_eq!(
+            created,
+            (KINDS, 0),
+            "sau khung {frame}: mỗi loại pipeline đúng một biến thể 1 mẫu, không tạo thêm ở khung sau"
+        );
     }
     let stats = gpu.stats();
     assert_eq!(
@@ -188,17 +227,16 @@ fn off_creates_only_single_sample_pipelines() {
         (0, 0),
         "cảnh vẽ đủ gradient, bóng và viewport"
     );
-    let after = created_pipelines();
-    let created = (after.0 - before.0, after.1 - before.1);
+    let created = created_since(before);
     println!(
-        "MEASURED msaa pipelines off at_creation={} after_three_frames={} single_sample={} multisample={}",
-        at_creation.0 - before.0 + at_creation.1 - before.1,
+        "MEASURED msaa pipelines off at_creation={} after_first_frame={} after_three_frames={} \
+         single_sample={} multisample={}",
+        at_creation.0 + at_creation.1,
+        after_first_frame.0 + after_first_frame.1,
         created.0 + created.1,
         created.0,
         created.1
     );
-    assert_eq!(created.1, 0, "Off: không tạo pipeline nhiều mẫu");
-    assert_eq!(created.0, KINDS, "Off: mỗi loại pipeline đúng một lần");
     for (name, one, four) in variants(&gpu) {
         assert!(one, "{name}: thiếu biến thể 1 mẫu");
         assert!(!four, "{name}: Off có biến thể 4 mẫu");
