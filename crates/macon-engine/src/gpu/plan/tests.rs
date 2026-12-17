@@ -386,6 +386,38 @@ fn validate_checks_resolve_targets() {
     assert_eq!(fx.check(&plan), err(PlanErrorKind::ResolveMismatch, 0));
 }
 
+/// K6 (WP-MSAA 3.4): đích resolve là target 1 mẫu nên không được có `TRANSIENT` (cùng luật K7 đặt cho đích vẽ 1
+/// mẫu). Xuất phát từ kế hoạch hợp lệ resolve vào viewport, chỉ thêm `TRANSIENT` vào mô tả viewport và ô pool của
+/// nó: K9 vẫn thấy `SAMPLED`, K10 vẫn thấy viewport được ghi rồi đọc, K7 chỉ xét đích vẽ (attachment 4 mẫu), nên chỉ
+/// K6 bắt được. Đỏ trước msaab1-fix1: kế hoạch được nhận.
+#[test]
+fn validate_rejects_a_transient_resolve_target() {
+    let case = |resolve: TargetDesc| {
+        let mut fx = Fx::new();
+        let mut plan = FramePlan::new();
+        let msaa_desc = TargetDesc::msaa((8, 4), FMT);
+        let slot = fx.lend(msaa_desc);
+        let msaa = TargetRef::Transient(
+            plan.declare(msaa_desc, TargetKind::MsaaAttachment, slot)
+                .expect("khai attachment"),
+        );
+        let vp = fx.declare(&mut plan, resolve);
+        let mut pass = draw(msaa, Load::Clear(BG), Vec::new());
+        pass.store = Store::Discard;
+        pass.resolve_to = Some(vp);
+        plan.push(pass);
+        plan.push(draw(TargetRef::Surface, Load::Clear(BG), vec![vp]));
+        fx.check(&plan)
+    };
+    let checked = case(VP);
+    assert!(checked.is_ok(), "hợp lệ: {checked:?}");
+    let transient = TargetDesc {
+        usage: VP.usage.union(TargetUsage::TRANSIENT),
+        ..VP
+    };
+    assert_eq!(case(transient), err(PlanErrorKind::ResolveMismatch, 0));
+}
+
 /// Pass `Clear` + `Discard` + resolve trên đích 4 mẫu (WP-MSAA 3.4): hợp lệ vào viewport, vào đích của khung
 /// (đường D), vào `R` (đường F, rồi chép), và hai pass cùng cỡ dùng lần lượt MỘT attachment (3.3). Attachment
 /// sống đúng ở pass của nó và có trong đỉnh byte. Đỏ trước b1: K7 đòi 1 mẫu (`AttachmentMismatch`).
@@ -1157,6 +1189,7 @@ fn reference(plan: &FramePlan, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError
                             && d.size == t.size
                             && d.format == t.format
                             && d.usage.contains(ATT)
+                            && !d.usage.contains(TargetUsage::TRANSIENT)
                     }
                     None => false,
                 };
@@ -1287,8 +1320,8 @@ fn random_rect(rng: &mut Rng) -> PixelRect {
 ///
 /// WP-MSAA b1: 15 % kịch bản có đích 8 B/px (mọi mô tả dựng theo nó; mô tả ngẫu nhiên đôi khi lệch định dạng);
 /// kế hoạch dựng vẽ 30 % viewport qua attachment 4 mẫu (`Clear` + `Discard` + resolve, viewport cùng cỡ dùng
-/// chung một attachment, 20 % có `TRANSIENT`); `R` 4 mẫu chỉ `ATTACHMENT` ở 10 % kịch bản có `R`; mô tả ngẫu
-/// nhiên có `TRANSIENT`; phép phá thêm `Store` trên pass bất kỳ.
+/// chung một attachment, 20 % có `TRANSIENT`; 10 % đích resolve có `TRANSIENT`, K6 từ chối); `R` 4 mẫu chỉ
+/// `ATTACHMENT` ở 10 % kịch bản có `R`; mô tả ngẫu nhiên có `TRANSIENT`; phép phá thêm `Store` trên pass bất kỳ.
 fn arbitrary_case(rng: &mut Rng) -> (Fx, FramePlan) {
     let mut fx = Fx::new();
     let fmt = if rng.chance(15) { WIDE } else { FMT };
@@ -1405,6 +1438,20 @@ fn arbitrary_case(rng: &mut Rng) -> (Fx, FramePlan) {
                     }
                 };
                 if let Some(msaa) = msaa {
+                    // Đích resolve có `TRANSIENT` (K6 từ chối, msaab1-fix1): mô tả và ô mới khớp nhau để K11 vẫn qua.
+                    if rng.chance(10) {
+                        let old = plan.transients[id].desc;
+                        let d = TargetDesc {
+                            usage: old.usage.union(TargetUsage::TRANSIENT),
+                            ..old
+                        };
+                        let slot = fx.lend(d);
+                        plan.transients[id] = TransientDecl {
+                            desc: d,
+                            kind: TargetKind::Viewport,
+                            slot,
+                        };
+                    }
                     attachments.push((size, msaa));
                     let mut pass = draw(msaa, Load::Clear(BG), reads);
                     pass.store = Store::Discard;

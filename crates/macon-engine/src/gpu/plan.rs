@@ -154,7 +154,8 @@ pub(crate) enum PlanErrorKind {
     LoadWithoutContent,
     /// K5: đọc `Surface`.
     SurfaceRead,
-    /// K6: resolve sai (số mẫu, cỡ, định dạng, usage, hoặc trên pass chép).
+    /// K6: resolve sai (số mẫu, cỡ, định dạng, usage: đích resolve thiếu `ATTACHMENT` hoặc có `TRANSIENT`; hoặc
+    /// trên pass chép).
     ResolveMismatch,
     /// K7: đích của pass `Draw` không hợp pipeline: thiếu `ATTACHMENT`, định dạng khác định dạng đích, số mẫu
     /// ngoài {1, `MSAA_SAMPLES`}, `TRANSIENT` trên target 1 mẫu, hoặc target nhiều mẫu có usage ngoài
@@ -413,7 +414,8 @@ impl FramePlan {
             let Some(target) = self.desc(pass.target, env) else {
                 return fail(PlanErrorKind::DeadTarget);
             };
-            // K6
+            // K6. Đích resolve là target 1 mẫu: như K7 với đích vẽ 1 mẫu, không được có `TRANSIENT` (K7 chỉ xét
+            // `pass.target`, nên đích resolve phải được kiểm ở đây).
             if let Some(resolve) = pass.resolve_to {
                 let ok = is_draw
                     && self.desc(resolve, env).is_some_and(|r| {
@@ -422,6 +424,7 @@ impl FramePlan {
                             && r.size == target.size
                             && r.format == target.format
                             && r.usage.contains(TargetUsage::ATTACHMENT)
+                            && !r.usage.contains(TargetUsage::TRANSIENT)
                     });
                 if !ok {
                     return fail(PlanErrorKind::ResolveMismatch);
