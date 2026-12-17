@@ -4,9 +4,9 @@
 
 mod common;
 
+use common::golden;
 use macon_engine::display_list::{DisplayList, TextPrimitive};
 use macon_engine::geometry::{Color, Point, Size};
-use macon_engine::offscreen::Image;
 use macon_engine::text::{TextStyle, TextSystem};
 
 const HEBREW: &[u8] = include_bytes!("fonts/MaconTestHebrew.ttf");
@@ -31,69 +31,18 @@ fn scene(lines: [&str; 2]) -> DisplayList {
     list
 }
 
-fn golden_path(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("golden")
-        .join(name)
-}
-
-fn read_png(path: &std::path::Path) -> Image {
-    let file = std::fs::File::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let mut reader = png::Decoder::new(std::io::BufReader::new(file))
-        .read_info()
-        .expect("png header");
-    let mut rgba = vec![0; reader.output_buffer_size().expect("png size")];
-    let info = reader.next_frame(&mut rgba).expect("png data");
-    assert_eq!(
-        info.color_type,
-        png::ColorType::Rgba,
-        "golden must be RGBA8"
-    );
-    rgba.truncate(info.buffer_size());
-    Image {
-        width: info.width,
-        height: info.height,
-        rgba,
-    }
-}
-
-/// So cảnh với golden `<script>_<dpi>.png` trên adapter phần mềm và mặc định.
-/// `MACON_UPDATE_GOLDEN=1` ghi lại golden từ adapter phần mềm.
+/// So cảnh với golden `rtl_<script>_<dpi>.png` trên adapter phần mềm và mặc định, ở `Msaa::Off` và `Msaa::X4`.
 fn check(script: &str, font: &[u8], lines: [&str; 2]) {
-    let (Some(mut default), Some(mut software)) = (common::renderer(false), common::renderer(true))
-    else {
+    let Some(mut renderers) = golden::renderers() else {
         return;
     };
     let mut system = TextSystem::with_font_data(font.to_vec()).expect("font");
     let list = scene(lines);
     for (scale, dpi) in SCALES {
         let name = format!("rtl_{script}_{dpi}.png");
-        let render = |r: &mut macon_engine::offscreen::OffscreenRenderer, s: &mut TextSystem| {
-            r.render(&list, SIZE, scale, BACKGROUND, Some(s))
-                .expect("render")
-        };
-        let from_software = render(&mut software, &mut system);
-        if std::env::var_os("MACON_UPDATE_GOLDEN").is_some() {
-            let path = golden_path(&name);
-            std::fs::create_dir_all(path.parent().expect("parent")).expect("create golden dir");
-            from_software.write_png(&path).expect("write golden");
-            eprintln!("UPDATED {}", path.display());
-        }
-        let golden = read_png(&golden_path(&name));
-        for (label, image) in [
-            ("software", from_software),
-            ("default", render(&mut default, &mut system)),
-        ] {
-            let diff = image
-                .max_channel_diff(&golden)
-                .unwrap_or_else(|| panic!("{label}: size differs from golden {name}"));
-            eprintln!("MEASURED {name} {label}: max channel diff {diff}/255");
-            assert!(
-                diff <= GOLDEN_TOLERANCE,
-                "{label} differs from {name} by {diff}/255 (tolerance {GOLDEN_TOLERANCE})"
-            );
-        }
+        golden::check(&mut renderers, &name, GOLDEN_TOLERANCE, |r| {
+            r.render(&list, SIZE, scale, BACKGROUND, Some(&mut system))
+        });
     }
 }
 

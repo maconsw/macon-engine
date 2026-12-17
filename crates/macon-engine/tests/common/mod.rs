@@ -8,9 +8,11 @@
 //!   hạn watchdog in tên test, các test đang chạy và (Linux) trạng thái + CPU từng luồng, rồi `abort()` để CI báo lỗi
 //!   thay vì chờ tới timeout của job. Chạy với `--nocapture` để thấy bản dump. Đổi hạn bằng `MACON_TEST_TIMEOUT_SECS`.
 //! - `scissor_probe`: phép dò scissor 4 mẫu bằng wgpu thuần (WP-MSAA 3.9), dùng chung với
-//!   `src/gpu/msaa_probe_tests.rs`; test clip 4x dùng từ b6.
+//!   `src/gpu/msaa_probe_tests.rs`; `tests/clip.rs` gọi qua [`probe_scissor_of`].
+//! - `golden`: so với ảnh golden ở cả `Msaa::Off` và `Msaa::X4`.
 #![allow(dead_code)]
 
+pub mod golden;
 pub mod scissor_probe;
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,7 +20,11 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use macon_engine::Error;
-use macon_engine::offscreen::{OffscreenConfig, OffscreenRenderer};
+use macon_engine::display_list::DisplayList;
+use macon_engine::geometry::{Color, Size};
+use macon_engine::graphics::msaa::Msaa;
+use macon_engine::offscreen::{Image, OffscreenConfig, OffscreenRenderer};
+use macon_engine::text::TextSystem;
 
 pub fn gpu_required() -> bool {
     std::env::var_os("MACON_REQUIRE_GPU").is_some()
@@ -59,6 +65,88 @@ pub fn renderer_with(config: OffscreenConfig) -> Option<OffscreenRenderer> {
         }
         Err(other) => panic!("unexpected error: {other}"),
     }
+}
+
+/// Bộ vẽ ở một mức MSAA. [`MsaaRenderer::render`] đòi khung thật sự vẽ ở mức đó, để ca `X4` không xanh vì đã hạ xuống 1
+/// mẫu.
+pub struct MsaaRenderer {
+    pub msaa: Msaa,
+    pub prefer_software: bool,
+    pub r: OffscreenRenderer,
+}
+
+impl MsaaRenderer {
+    /// `None` khi máy không có adapter (đã `skip_required`).
+    pub fn new(prefer_software: bool, msaa: Msaa) -> Option<Self> {
+        let config = OffscreenConfig::new()
+            .with_prefer_software(prefer_software)
+            .with_msaa(msaa);
+        Some(Self {
+            msaa,
+            prefer_software,
+            r: renderer_with(config)?,
+        })
+    }
+
+    /// `software`, `default`, `software x4` hoặc `default x4`.
+    pub fn label(&self) -> String {
+        let adapter = if self.prefer_software {
+            "software"
+        } else {
+            "default"
+        };
+        match self.msaa {
+            Msaa::Off => adapter.to_owned(),
+            _ => format!("{adapter} x4"),
+        }
+    }
+
+    /// Vẽ một khung phải thành công ở đúng mức MSAA đã cấu hình.
+    pub fn render(
+        &mut self,
+        list: &DisplayList,
+        size: Size,
+        scale: f32,
+        clear: Color,
+        text: Option<&mut TextSystem>,
+    ) -> Image {
+        let image = self
+            .r
+            .render(list, size, scale, clear, text)
+            .unwrap_or_else(|e| panic!("{}: render: {e}", self.label()));
+        // Attachment cỡ đích (16 byte mỗi pixel) nằm trong đỉnh byte target tạm của khung khi và chỉ khi khung vẽ ở 4 mẫu.
+        let stats = self.r.last_frame_stats();
+        let attachment = u64::from(image.width) * u64::from(image.height) * 16;
+        assert_eq!(stats.effects_degraded, 0, "{}: khung bị hạ", self.label());
+        assert_eq!(
+            stats.transient_peak_bytes >= attachment,
+            self.msaa == Msaa::X4,
+            "{}: đỉnh target tạm {} byte, attachment {attachment} byte",
+            self.label(),
+            stats.transient_peak_bytes
+        );
+        image
+    }
+}
+
+/// Dò scissor 4 mẫu ở định dạng của ảnh offscreen trên một device riêng của CÙNG adapter với `renderer` (cùng cách xin, và tên
+/// phải trùng). Không qua khoá GPU của engine: bên gọi phải bảo đảm không test nào khác trong tiến trình đang dùng GPU.
+pub fn probe_scissor_of(renderer: &MsaaRenderer) -> scissor_probe::ScissorReport {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        force_fallback_adapter: renderer.prefer_software,
+        ..Default::default()
+    }))
+    .expect("adapter của phép dò");
+    assert_eq!(
+        adapter.get_info().name,
+        renderer.r.adapter_name(),
+        "phép dò phải chạy trên adapter của bộ vẽ"
+    );
+    let (device, queue) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+            .expect("device của phép dò");
+    scissor_probe::probe_scissor(&device, &queue, wgpu::TextureFormat::Rgba8UnormSrgb)
 }
 
 struct Entry {

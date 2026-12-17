@@ -16,7 +16,8 @@ use macon_engine::offscreen::{Image, OffscreenConfig, OffscreenRenderer};
 use macon_engine::profile::ProfileLevel;
 use macon_engine::{Error, ResourceBudget};
 
-use super::{BACKGROUND, golden_path, read_png};
+use super::BACKGROUND;
+use crate::common::golden::{self, golden_path, read_png};
 use crate::common::{self, renderer};
 
 /// Ngẫu nhiên GPU 2.000 ca (WP-GRAD 4.3): dùng tham chiếu CPU của module này.
@@ -417,7 +418,8 @@ fn renderers() -> Option<[(&'static str, OffscreenRenderer); 2]> {
 // ---------------------------------------------------------------- golden CPU
 
 /// 4.2: 8 ô của golden CPU (`tests/golden/cpu/gradient_*.png`) ở 4 scale. Biên ô rơi đúng biên pixel ở
-/// cả 4 scale (40 × 24 dp), nên ảnh GPU so thẳng với PNG đã lưu: ≤ 3/255, 0 pixel ngoài dung sai.
+/// cả 4 scale (40 × 24 dp), nên ảnh GPU so thẳng với PNG đã lưu: ≤ 3/255, 0 pixel ngoài dung sai. Chạy ở `Msaa::Off` và
+/// `Msaa::X4` (WP-MSAA 6.1).
 ///
 /// Ngoại lệ duy nhất: pixel có tâm nằm ĐÚNG trên chỗ nối `Repeat`/chuyển cứng (`on_discontinuity`): không
 /// có màu đúng để so. Số pixel đó được tính trước bằng số học (ô 3, đường chéo `14x + 8y` với tâm pixel
@@ -426,27 +428,26 @@ fn renderers() -> Option<[(&'static str, OffscreenRenderer); 2]> {
 #[test]
 fn gradient_rects_match_the_cpu_golden_at_every_scale() {
     let _watchdog = common::watchdog!(300);
-    let Some(mut renderers) = renderers() else {
+    let Some(mut renderers) = golden::renderers() else {
         return;
     };
     let cells = golden_cells();
     let list = list_of(&cell_shapes(&cells));
     let expected_unchecked = [0, 4, 0, 0];
     for ((scale, name), expected_unchecked) in SCALES.into_iter().zip(expected_unchecked) {
-        let golden = read_png(&golden_path(&format!("cpu/gradient_{name}.png")));
-        for (label, r) in &mut renderers {
-            let image = r
-                .render(&list, GRID, scale, BACKGROUND, None)
-                .expect("render");
+        let expected = read_png(&golden_path(&format!("cpu/gradient_{name}.png")));
+        for r in &mut renderers {
+            let label = r.label();
+            let image = r.render(&list, GRID, scale, BACKGROUND, None);
             assert_eq!(
-                r.resource_stats().diagnostics.effects_skipped,
+                r.r.resource_stats().diagnostics.effects_skipped,
                 0,
                 "{label}: không gradient nào được lùi"
             );
             let unchecked = compare(
                 &format!("gradient_{name} {label}"),
                 &image,
-                &golden,
+                &expected,
                 TOLERANCE,
                 |x, y, _| {
                     if on_discontinuity(&cells, scale, x, y) {

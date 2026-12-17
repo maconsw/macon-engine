@@ -16,6 +16,7 @@ mod rt1_ab;
 #[path = "offscreen/rt1_baseline.rs"]
 mod rt1_baseline;
 
+use common::golden;
 use common::{renderer, skip_required as skip};
 use macon_engine::Error;
 use macon_engine::display_list::{DisplayList, RectPrimitive, TextPrimitive, ViewportPrimitive};
@@ -218,35 +219,8 @@ fn text_paints_pixels_inside_its_box_only() {
 /// (2) + 1 làm biên vì mới đo một cặp adapter. Chi tiết và giới hạn: `docs/research/offscreen-golden.md`.
 const GOLDEN_TOLERANCE: u8 = 3;
 
-fn golden_path(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("golden")
-        .join(name)
-}
-
-fn read_png(path: &std::path::Path) -> Image {
-    let file = std::fs::File::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let mut reader = png::Decoder::new(std::io::BufReader::new(file))
-        .read_info()
-        .expect("png header");
-    let mut rgba = vec![0; reader.output_buffer_size().expect("png size")];
-    let info = reader.next_frame(&mut rgba).expect("png data");
-    assert_eq!(
-        info.color_type,
-        png::ColorType::Rgba,
-        "golden must be RGBA8"
-    );
-    rgba.truncate(info.buffer_size());
-    Image {
-        width: info.width,
-        height: info.height,
-        rgba,
-    }
-}
-
-/// So `shapes_scene` ở `scale` với golden `name` trên cả adapter mặc định lẫn phần mềm.
-/// Đặt `MACON_UPDATE_GOLDEN=1` để ghi lại golden từ adapter phần mềm (ổn định hơn GPU thật).
+/// So `scene` ở `scale` với golden `name` trên cả adapter mặc định lẫn phần mềm, ở `Msaa::Off` và `Msaa::X4`
+/// (`common::golden::check`).
 fn check_golden(name: &str, scale: f32, scene: fn() -> DisplayList) {
     check_golden_with(name, scale, SIZE, GOLDEN_TOLERANCE, None, scene);
 }
@@ -261,34 +235,12 @@ fn check_golden_with(
     mut text: Option<&mut TextSystem>,
     scene: fn() -> DisplayList,
 ) {
-    let (Some(mut default), Some(mut software)) = (renderer(false), renderer(true)) else {
+    let Some(mut renderers) = golden::renderers() else {
         return;
     };
-    let mut render = |r: &mut OffscreenRenderer| {
+    golden::check(&mut renderers, name, tolerance, |r| {
         r.render(&scene(), size, scale, BACKGROUND, text.as_deref_mut())
-            .expect("render")
-    };
-    let from_software = render(&mut software);
-    if std::env::var_os("MACON_UPDATE_GOLDEN").is_some() {
-        let path = golden_path(name);
-        std::fs::create_dir_all(path.parent().expect("parent")).expect("create golden dir");
-        from_software.write_png(&path).expect("write golden");
-        eprintln!("UPDATED {}", path.display());
-    }
-    let golden = read_png(&golden_path(name));
-    for (label, image) in [
-        ("software", from_software),
-        ("default", render(&mut default)),
-    ] {
-        let diff = image
-            .max_channel_diff(&golden)
-            .unwrap_or_else(|| panic!("{label}: size differs from golden {name}"));
-        eprintln!("MEASURED {name} {label}: max channel diff {diff}/255");
-        assert!(
-            diff <= tolerance,
-            "{label} differs from {name} by {diff}/255 (tolerance {tolerance})"
-        );
-    }
+    });
 }
 
 #[test]
