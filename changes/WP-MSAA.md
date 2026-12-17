@@ -915,6 +915,14 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   đổi: `TargetDesc` 4 B/px cho cùng số (`output_bytes_follow_the_target_format`, `target_bytes_follow_size_format_and_samples`),
   các test ngân sách hiện có không đổi số.
 
+  **Cổng ở `a68b17f`** (`msaab1-gate-1217`, `REMOTE_EXIT=0`, log đọc nguyên, không lọc): fmt, clippy `-D warnings`,
+  `cargo doc` `-D warnings`, `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture` (37 khối `test result:
+  ok`, 1.323 qua, 0 đỏ, 32 bỏ qua `#[ignore]`), `check_boundaries`, 282 test của `tools/`, `generate_codemap --check`,
+  `check_user_docs`, wasm32. `SKIPPED:` **0**; `SKIPPED-CAPABILITY:` 2, đều có sẵn: `msaa-scissor-leak` của
+  `scissor_probe_is_clean_or_the_known_leak` (b0) và dòng VRAM của `tests/budget.rs`. Các dòng `error[E0639]` của log
+  là doctest `compile_fail`; các dòng `panicked` là test `should_panic` hay `catch_unwind`. Sau `a68b17f` chỉ tài liệu
+  này đổi.
+
   **Chưa kiểm sau b1:** surface 8 B/px thật (cửa sổ, cần adapter trả định dạng không sRGB; đường này chỉ có kiểm bằng
   hàm `output_format` và ca GPU offscreen `Rgba16Float`); `unpremultiply.rs` `staging_bytes` vẫn lùi `unwrap_or(4)`
   (ngoài danh sách tệp của b1; định dạng đến đó đã qua `output_format` nên không đạt tới nhánh lùi, sửa ở b7); RTX
