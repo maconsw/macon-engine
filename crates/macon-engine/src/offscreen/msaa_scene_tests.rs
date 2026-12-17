@@ -439,13 +439,30 @@ fn an_attachment_sheds_the_scene_only_when_that_is_enough() {
     }
 }
 
+/// Hai hình đục, mép nguyên pixel: vẽ đè lên chính nó cho đúng ảnh cũ. Đường P hôm nay nạp `R` rồi vẽ lại cả danh sách mà
+/// không cắt vùng, không xoá nền vùng hỏng (việc của E-D3b), nên chỉ cảnh như vậy mới cho ảnh P giống ảnh vẽ từ đầu.
+fn opaque_scene() -> DisplayList {
+    let mut list = DisplayList::new();
+    for (x, color) in [
+        (4.0, Color::rgb(0.2, 0.5, 0.9)),
+        (60.0, Color::rgb(0.9, 0.4, 0.1)),
+    ] {
+        list.push_rect(RectPrimitive::new(
+            Rect::new(Point::new(x, 8.0), Size::new(40.0, 24.0)),
+            color,
+        ));
+    }
+    list
+}
+
 /// I-10 trên GPU: `R` vẽ ở 4 mẫu, rồi ngân sách hạ tới N4 và chỉ một hình nhỏ đổi. Khung 1 mẫu phải vẽ lại toàn bộ (F,
-/// `scene_seeds` + 1) và giống `Off` từng byte, kể cả khi đường P có năng lực: khi đó khung 1 mẫu KẾ TIẾP mới được đi P.
+/// `scene_seeds` + 1) và giống `Off` từng byte, kể cả khi đường P có năng lực: khi đó khung 1 mẫu KẾ TIẾP mới được đi P, và
+/// nó vẽ thành công: ảnh giống `Off` từng byte.
 #[test]
 fn four_to_one_samples_redraws_everything() {
     let _watchdog = crate::gpu::test_watchdog();
-    let scene = |shade| with(direct_scene(), &mark(shade));
-    for partial in [false, true] {
+    for (partial, base) in [(false, direct_scene()), (true, opaque_scene())] {
+        let scene = |shade| with(base.clone(), &mark(shade));
         let Some(mut case) = Short::new(&scene(0.0), -1) else {
             return;
         };
@@ -465,13 +482,16 @@ fn four_to_one_samples_redraws_everything() {
             "{what}: gieo lại R"
         );
         same(&a, &b, &what);
-        let (_, work) = draw(&mut case.x4, &scene(0.5), SIZE, &mut case.texts[1]);
+        let what = format!("{what}, khung sau");
+        let ([(a, _), (b, work)], _) = case.frame(&scene(0.5), &what);
         let expected = if partial {
             RenderPath::RetainedPartial
         } else {
             RenderPath::RetainedFull
         };
-        assert_eq!(work.render_path, Some(expected), "{what}: khung sau");
+        assert_eq!(work.render_path, Some(expected), "{what}");
+        assert_eq!(case.x4.gpu.drawn_samples, [1], "{what}");
+        same(&a, &b, &what);
     }
 }
 
