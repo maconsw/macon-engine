@@ -1195,4 +1195,70 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
 
   **Chưa kiểm sau b2:** đường nào vẽ 4 mẫu (b3); số mẫu mà `encode_plan` đọc từ kế hoạch chưa có đột biến hay test
   phân biệt được (mọi đích 1 mẫu tới b3); test GPU mới trên WARP và lavapipe CI (chạy khi PM đẩy); RTX (#116).
+- 2026-12-17, **b2 fix1** (Codex b2 vòng 1: không chặn, 3 nên sửa + 1 nhỏ, đều ở test, tài liệu, công cụ). Không đổi mã
+  sản phẩm, API, ảnh `Off`.
+
+  | Commit | Nội dung |
+  |---|---|
+  | `b5d06cd` Reject an empty --only list in the MSAA kit | mục 1: `--only ""`, `--only ",,,"` ⇒ `INFRA_ERROR`, mã thoát 1 (`only_ids`, `select`); self-test mới |
+  | `06bf33c` Check pipeline counts right after the renderer starts | mục 2: `off_creates_only_single_sample_pipelines` khẳng định theo thời điểm |
+  | `9e969df` Add the early lazy pipeline mutant to the MSAA kit | mục 2: MS-42 |
+  | `dbdf721` State both validation error cases of the kit rules | mục 4: 6.4, doc của `run.py`, `changes/WP-MSAA-mutations.md` |
+  | `49bda0e` Record the b2 fix1 mutant run of the MSAA kit | `changes/WP-MSAA-mutations.md` mục "b2 fix1" |
+
+  CODEMAP không đổi (`generate_codemap.py` chạy lại, `--check` khớp): không thêm test, mục `pub` hay module.
+
+  1. **Kit nhận `--only` rỗng** (đúng: `[i for i in ... if i]` cho `[]`, `select([])` trả hai danh sách rỗng, kit in
+     `KIT_STATUS=0`). `select` nay từ chối danh sách rỗng; `main` in `INFRA_ERROR: --only names no mutant id`,
+     `KIT_STATUS=1`, trả 1, không chạy lượt nền. Self-test `test_main_rejects_an_only_list_without_ids` (hai đầu vào).
+  2. **Oracle `at_creation` không khẳng định gì** (đúng: chỉ in). Nay: ngay sau `Gpu::new` số đếm là `(4, 0)` và ô
+     gradient, bóng rỗng; sau mỗi khung (khung đầu có gradient và bóng) hai biến thể đó có và số đếm `(6, 0)`, nên khung
+     sau không tạo thêm. MS-42 (mã kế tiếp sau MS-41) chuyển việc tạo gradient, bóng vào lúc dựng bộ vẽ.
+  3. **A/B thiếu số đo** (đúng). Đo hai cây, bảng dưới.
+  4. **6.4 lệch bộ phân loại** (đúng: 6.4 gọi lỗi validation là `INFRA_ERROR`, kit tính MS-39/MS-40 là `KILLED`). 6.4 nay
+     nêu hai trường hợp: lỗi thoát ra trực tiếp là `INFRA_ERROR`; test bắt lỗi qua error scope rồi thất bại ở `assert*!`
+     của tệp oracle là `KILLED`. `classify` không đổi.
+
+  **Đỏ trước.** Mục 1 (`msaab2-fix1-a-1217`, home1): self-test trên bản kit bỏ phép kiểm (bản sao ngoài repo) ⇒ đỏ,
+  `FAIL: test_main_rejects_an_only_list_without_ids`, `AssertionError: ValueError not raised : ''`; bản thật 25/25 qua;
+  `run.py --only ""` và `--only ",,,"` mỗi lệnh thoát 1 với `INFRA_ERROR`. Mục 2: test mới không đỏ trên mã sản phẩm hiện
+  tại (mã đúng); bằng chứng là kit cùng lượt: oracle cũ (`475c392`) để MS-42 **`SURVIVED`** (`KIT_STATUS=1`), oracle mới
+  **`KILLED`** ở `pipeline_tests.rs:169` (`(6, 0)` ≠ `(4, 0)`). MS-18, MS-37, MS-41 chạy lại với oracle mới: `KILLED`
+  (nền 2/2 `PASS`, 5/5 `KILLED`, `KIT_STATUS=0`). Chi tiết ở `changes/WP-MSAA-mutations.md` mục "b2 fix1".
+
+  **A/B hai cây `Off`** (`msaab2-fix1-a-1217`, cùng lượt, cùng máy home1, llvmpipe 15.0.7; `main` `49444fd` lấy bằng
+  `git archive`, HEAD là `9e969df`, trùng từng tệp). Không thêm mã sản phẩm: cả hai bản sao (ngoài repo, đã xoá) thay
+  `tests/offscreen/rt1_ab.rs` bằng cùng một tệp tạm, trong đó mỗi lời gọi `render` của `rt1_ab_images` đi qua một hàm in
+  `last_frame_stats()` và `resource_stats()` (API công khai, mức đo mặc định `Counters`) sau mỗi ca. Lệnh như 6.2:
+  `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --test offscreen rt1_ab -- --ignored --nocapture
+  --test-threads=1`; cả hai `2 passed`, 82 tệp, **82/82 giống từng SHA-256**. So từng dòng số đo (58 ca của
+  `rt1_ab_images`: một dòng số chọn lọc, một dòng `Debug` đủ hai struct; 82 dòng ca, 23 dòng `short_pool_quota`, 2 dòng
+  adapter): **223/223 dòng giống** (`diff` rỗng). Tổng trên 58 ca, hai cây cùng số:
+
+  | Chỉ số (nguồn) | `main` `49444fd` | HEAD | Ghi chú |
+  |---|---:|---:|---|
+  | số pass (`FrameStats::passes`) | 332 | 332 | |
+  | lô vẽ (`FrameStats::batches`) | 634 | 634 | |
+  | `instance_bytes` | 154.848 | 154.848 | |
+  | `targets_created` | 126 | 126 | 37/58 ca tạo target |
+  | đỉnh target tạm (`transient_peak_bytes`, cộng các ca) | 1.116.300 | 1.116.300 | |
+  | byte `R` cuối lần thử (`FrameStats::scene_target_bytes`, cộng) | 1.100.800 | 1.100.800 | lớn nhất 230.400 |
+  | byte giữ (`ResourceStats::gpu_bytes_held`) | lớn nhất 4.462.144 | lớn nhất 4.462.144 | từng ca giống nhau |
+  | `effects_skipped` | 0 | 0 | |
+  | submit | không đo | không đo | bộ đếm nội bộ `FrameWork::submits`, không có ở API công khai |
+
+  Submit không đo bằng tệp tạm vì phải thêm mã vào crate. Thay vào đó: `offscreen::submit_tests` (không đổi từ
+  `49444fd`, khẳng định đúng `submits = 1`, `passes = 1 + M` theo nhóm) qua ở cổng HEAD dưới đây và ở cổng b1 fix1
+  (`9ffab48`, `crates/` trùng `49444fd`), nên hai cây cùng số submit trên các cảnh của test đó.
+
+  **Cổng ở `49bda0e`** (`msaab2-fix1-gate-1217`, `REMOTE_EXIT=0`, log đọc nguyên, không lọc): fmt, clippy `-D warnings`,
+  `cargo doc` `-D warnings`, `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture` (37 khối `test result:
+  ok`, 1.328 qua, 0 đỏ, 32 bỏ qua `#[ignore]`; không thêm test), `check_boundaries`, 282 test của `tools/`,
+  `generate_codemap --check`, `check_user_docs`, wasm32. Log không có `FAILED`. `SKIPPED:` **0**.
+  `SKIPPED-CAPABILITY:` 2, như b2. Dòng đo: `MEASURED msaa pipelines off at_creation=4 after_first_frame=6
+  after_three_frames=6 single_sample=6 multisample=0`. Sau `49bda0e` chỉ tài liệu này đổi.
+
+  **Chưa kiểm sau fix1:** như b2. Kit chỉ chạy MS-18, MS-37, MS-41, MS-42 (oracle đổi hoặc mới); MS-38..MS-40 và
+  MS-1..MS-36 không chạy lại (oracle và điểm vá không đổi; self-test kiểm mọi điểm vá vẫn khớp đúng một lần). Submit của
+  hai cây chỉ so qua khẳng định của `submit_tests`, không qua số đo trên cảnh của `rt1_ab`.
 - Kết quả b3–b9: chưa có.
