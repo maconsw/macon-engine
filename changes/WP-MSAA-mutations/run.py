@@ -51,7 +51,7 @@ admission; its GPU oracle of 6.4, `wide_format_attachment_respects_the_hard_budg
 of 6.4 that b2 can check. b4 can check MS-9, MS-10 (by the CPU model: frames with
 viewports draw at 4 samples from b5), MS-11, MS-12, MS-13, MS-15, MS-22, MS-23 and MS-25. The other ids are extra
 mutants, one per behaviour that 6.4 does not list, numbered after every id used so far by 6.4 and the kit (b1:
-MS-27..MS-36; b2: MS-37 and up; b4: MS-58 and up); an id names ONE mutant (checked against the 6.4 table by
+MS-27..MS-36; b2: MS-37 and up; b4: MS-58 and up; b4 fix1: MS-81 and up); an id names ONE mutant (checked against the 6.4 table by
 `test_classify.py`). The remaining ids of MS-14..MS-26 belong to b5..b7.
 Until msaab1-fix1 the kit named three extra mutants MS-24, MS-25, MS-26, ids that 6.4 now uses for other mutants;
 they are MS-33, MS-34, MS-35 (`RENAMED`; `--report` maps the old ids of a saved log). b4 reaches MS-25 of 6.4, so every
@@ -119,14 +119,19 @@ OM_REDRAW = ("lib", OM + "x4_redraw_after_a_full_atlas_reuses_the_attachment")
 S_MODEL = ("lib", S + "choose_samples_matches_the_model_around_every_threshold")
 S_OVERFLOW = ("lib", S + "choose_samples_overflow_falls_back_to_one_sample")
 S_RETRY = ("lib", S + "a_failed_attachment_blocks_a_fixed_number_of_frames")
+S_DRAWS = ("lib", S + "every_draw_of_an_attempt_shares_one_waiting_decision")
 A_ORDER = ("lib", A + "idle_attachments_are_released_before_the_scene_target")
 A_STAY = ("lib", A + "idle_attachments_stay_when_releasing_them_cannot_help")
 A_ROOM = ("lib", A + "reclaiming_attachments_widens_the_room_before_text_is_cut")
 A_RANDOM = ("lib", A + "random_sessions_release_attachments_then_the_scene_target")
 T_RELEASE = ("lib", T + "release_idle_msaa_frees_only_unpinned_attachments")
+T_SCAN = ("lib", T + "release_idle_msaa_scans_nothing_without_attachments")
 G_ATTACH = ("lib", F + "wide_format_attachment_respects_the_hard_budget")
 OB_SHORT = ("lib", OB + "a_short_budget_draws_single_sample_and_counts_once")
 OB_IDLE = ("lib", OB + "idle_msaa_never_drops_a_primitive")
+OB_LONG = ("lib", OB + "idle_msaa_never_cuts_a_long_text")
+OB_SAME = ("lib", OB + "x4_drops_the_primitives_that_off_drops")
+OB_REDRAW = ("lib", OB + "a_redraw_spends_one_waiting_frame")
 OB_SCENE = ("lib", OB + "idle_msaa_is_released_before_the_scene_target")
 OB_RECT = ("lib", OB + "idle_viewports_yield_to_a_rect_only_when_msaa_is_requested")
 OB_VIEW = ("lib", OB + "a_viewport_takes_the_room_of_idle_msaa_first")
@@ -137,8 +142,9 @@ OB_N3 = ("lib", OB + "an_attachment_releases_idle_slots_then_the_scene_only_when
 
 ALL_ORACLES = [P_ACCEPT, P_K13, P_LIMITS, P_ARB, P_RESOLVE, T_BYTES, T_SIZE, T_KEY, T_FLAGS, T_TRIM, T_RANDOM,
                G_WIDE, PT_ONCE, PT_OFF, PT_BUILDS, P_ROOT, T_SAVES, OM_DRAWS, OM_CLEAR, OM_COUNTS, OM_SINGLE,
-               OM_FALLBACK, OM_TRANSIENT, OM_REDRAW, S_MODEL, S_OVERFLOW, S_RETRY, A_ORDER, A_STAY, A_ROOM, A_RANDOM,
-               T_RELEASE, G_ATTACH, OB_SHORT, OB_IDLE, OB_SCENE, OB_RECT, OB_VIEW, OB_HARD, OB_RETRY, OB_N4, OB_N3]
+               OM_FALLBACK, OM_TRANSIENT, OM_REDRAW, S_MODEL, S_OVERFLOW, S_RETRY, S_DRAWS, A_ORDER, A_STAY, A_ROOM,
+               A_RANDOM, T_RELEASE, T_SCAN, G_ATTACH, OB_SHORT, OB_IDLE, OB_LONG, OB_SCENE, OB_RECT, OB_VIEW, OB_HARD,
+               OB_SAME, OB_RETRY, OB_REDRAW, OB_N4, OB_N3]
 
 # Old kit id → current id (msaab1-fix1): the runs `msaab1-kit-1217`, `msaab1-kit2-1217`, `msaab1-kit3-1217` logged
 # the old ids, which 6.4 of the plan now gives to other mutants. Only for logs without `KIT_IDS` (b4).
@@ -379,7 +385,8 @@ MUTANTS = [
     ("MS-12", "Chuỗi chữ dài bị cắt trước khi thả attachment rảnh", [(TEXT,
         "        if cut.is_some() && admit.reclaim(past(fits)) {\n",
         "        if cut.is_some() && cfg!(any()) && admit.reclaim(past(fits)) {\n")],
-     [OB_IDLE]),
+     # b4 fix1: OB_LONG runs the long string alone; OB_IDLE stops at its glyph case (also cut, 1 glyph short).
+     [OB_LONG, OB_IDLE]),
     ("MS-13", "Hạ mẫu không đếm", [(DRAW,
         "                self.work.effects_degraded = 1;\n",
         "")],
@@ -503,13 +510,56 @@ MUTANTS = [
     ("MS-79", "Phiên chữ không tính lại chỗ sau khi thả ô rảnh", [(ADMIT,
         "        if released {\n            self.room = session_room(self.acct, self.held, self.used_here);\n        }\n",
         "")],
-     [A_ROOM, OB_IDLE]),
+     [A_ROOM, OB_LONG, OB_IDLE]),
     ("MS-80", "`release_idle_msaa` thả cả attachment đang bị pin", [(BOOK,
         "            if transient && !pins.contains(PoolSlot::at(i)) {\n",
         "            let pinned = pins.contains(PoolSlot::at(i));\n"
         "            let multisampled = self.slots[i].is_some_and(|slot| slot.desc.samples > 1);\n"
         "            if transient && (!pinned || multisampled) {\n")],
      [T_RELEASE]),
+    # b4 fix1 (Codex b4 r1).
+    ("MS-81", "Mỗi lượt vẽ bớt một khung chờ: lượt vẽ lại của lần thử quyết lại", [(SAMPLES,
+        "        self.decided = Some(waiting);\n",
+        "")],
+     [S_DRAWS, OB_REDRAW]),
+    ("MS-82", "Quyết định chờ của lần thử trước không bị xoá ở đầu lần thử", [(SAMPLES,
+        "        self.decided = None;\n",
+        "")],
+     [S_RETRY, S_DRAWS, OB_RETRY]),
+    ("MS-83", "`R` vắng: phép nhận chỗ bỏ glyph mà không thả ô rảnh", [(ADMIT,
+        "(self.reclaim(demand) && self.fits_room(demand))",
+        "(cfg!(any()) && self.reclaim(demand) && self.fits_room(demand))")],
+     [A_RANDOM, OB_IDLE]),
+    ("MS-84", "Bộ đếm ô nhiều mẫu luôn 0: attachment rảnh không bao giờ được thả riêng", [
+        (BOOK, "        self.msaa_slots += usize::from(slot.desc.samples > 1);\n", ""),
+        (BOOK, "            self.msaa_slots -= usize::from(slot.desc.samples > 1);\n", "")],
+     # Run 1 also predicted OB_IDLE: it survived. The 4-sample renderer then frees every idle slot at the next step of the
+     # ladder, attachments included, so nothing is dropped; only the release ORDER changes (OB_N4).
+     [T_RELEASE, T_SCAN, T_RANDOM, OB_N4]),
+    ("MS-85", "Thả ô nhiều mẫu không trừ bộ đếm", [(BOOK,
+        "            self.msaa_slots -= usize::from(slot.desc.samples > 1);\n",
+        "")],
+     [T_SCAN, T_RANDOM]),
+    ("MS-86", "Ô bị hạn mức từ chối cuối khung bị bỏ mà không qua `free`", [(BOOK,
+        "                None => self.free(i),\n",
+        "                None => self.slots[i] = None,\n")],
+     [T_SCAN, T_RANDOM]),
+    ("MS-87", "`release_idle_msaa` luôn duyệt mọi ô, kể cả ở `Off`", [(BOOK,
+        "        if self.msaa_slots == 0 {\n",
+        "        if self.msaa_slots == 0 && cfg!(any()) {\n")],
+     [T_SCAN, OB_RECT]),
+    ("MS-88", "Bộ vẽ 4 mẫu đòi dư một quad cho mỗi hình: bỏ một hình để vẽ một glyph sau nó", [(DRAW,
+        "                if self.acct.headroom(held, here) >= bytes {\n",
+        "                if self.acct.headroom(held, here) >= bytes + u64::from(self.samples - 1) * 22 {\n")],
+     [OB_SAME, OB_HARD]),
+    # The total stays equal, so only the per-counter comparison of OB_HARD can see it.
+    ("MS-89", "Bộ vẽ 4 mẫu đếm glyph bị bỏ vì ngân sách vào cả bộ đếm hình (tổng không đổi)", [(DRAW,
+        "                        self.acct.diagnostics.over_budget += queued.over_budget;\n",
+        "                        self.acct.diagnostics.over_budget += queued.over_budget;\n"
+        "                        if self.samples > 1 {\n"
+        "                            self.acct.diagnostics.rects_dropped += queued.over_budget;\n"
+        "                        }\n")],
+     [OB_HARD]),
 ]
 
 VERDICTS = ["PASS", "KILLED", "SURVIVED", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR"]
