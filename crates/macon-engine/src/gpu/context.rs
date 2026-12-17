@@ -18,7 +18,7 @@ use crate::time::Instant;
 use super::admit::{Admit, Item};
 use super::frame_timer::{FrameTimer, GroupTimes, TimerMark};
 use super::paint::{PaintFallback, PaintState};
-use super::pipeline::create_rect_pipeline;
+use super::pipeline::{PerSamples, create_rect_pipeline};
 use super::plan::{PassGroup, PlanPhase, PlanStep};
 use super::retained::{Retained, SceneHold, ScenePool};
 use super::shadow::ShadowState;
@@ -41,7 +41,8 @@ pub(super) struct FrameEncoder {
 pub(crate) struct GpuCore {
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
-    pub(super) rect_pipeline: wgpu::RenderPipeline,
+    /// Pipeline hình màu đặc theo số mẫu (WP-MSAA 3.8): biến thể 1 mẫu tạo cùng bộ vẽ.
+    pub(super) rect_pipelines: PerSamples<wgpu::RenderPipeline>,
 }
 
 /// Một bộ vẽ: `GpuCore` cộng trạng thái RIÊNG của nó (atlas chữ, pool viewport, kế toán ngân sách).
@@ -137,7 +138,8 @@ impl Gpu {
         health: Arc<GpuHealth>,
     ) -> Result<Self, Error> {
         let output = output_format(format)?;
-        let rect_pipeline = create_rect_pipeline(&device, format);
+        let mut rect_pipelines = PerSamples::default();
+        rect_pipelines.ensure(1, |samples| create_rect_pipeline(&device, format, samples));
         let text = TextRenderer::new(&device, format);
         let targets = TargetPool::new(&device, format, output);
         let paint = PaintState::new(&device, format);
@@ -146,7 +148,7 @@ impl Gpu {
             core: GpuCore {
                 device,
                 queue,
-                rect_pipeline,
+                rect_pipelines,
             },
             text,
             targets,
@@ -754,10 +756,12 @@ impl Gpu {
         self.paint.fallbacks(reason)
     }
 
-    /// Pipeline bóng đã được tạo chưa (chỉ test).
+    /// Có biến thể nào (1 hay 4 mẫu) của pipeline bóng đã được tạo chưa (chỉ test).
     #[cfg(test)]
     pub(crate) fn shadow_pipeline_created(&self) -> bool {
-        self.shadow.pipeline().is_some()
+        [1, super::targets::book::MSAA_SAMPLES]
+            .into_iter()
+            .any(|samples| self.shadow.pipeline(samples).is_some())
     }
 
     /// Số bóng bỏ vì ngân sách (cộng dồn; chỉ test).
@@ -766,10 +770,12 @@ impl Gpu {
         self.shadow.budget_fallbacks()
     }
 
-    /// Pipeline gradient đã được tạo chưa (chỉ test).
+    /// Có biến thể nào (1 hay 4 mẫu) của pipeline gradient đã được tạo chưa (chỉ test).
     #[cfg(test)]
     pub(crate) fn paint_pipeline_created(&self) -> bool {
-        self.paint.pipeline().is_some()
+        [1, super::targets::book::MSAA_SAMPLES]
+            .into_iter()
+            .any(|samples| self.paint.pipeline(samples).is_some())
     }
 
     /// Đặt lại bộ đếm chẩn đoán về `snapshot` (lấy từ `stats().diagnostics`): dùng khi một lần vẽ

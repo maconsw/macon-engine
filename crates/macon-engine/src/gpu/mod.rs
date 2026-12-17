@@ -22,6 +22,8 @@
 //! - `damage_tests` (chỉ test): mô hình CPU tham chiếu của damage, đi cùng đường hình học với `draw`.
 //! - `format_tests` (chỉ test, WP-MSAA b1): trần cứng với đích 8 byte mỗi pixel (`Rgba16Float`), byte theo
 //!   định dạng thật.
+//! - `pipeline_tests` (chỉ test, WP-MSAA b2): bảng pipeline theo số mẫu (`PerSamples`) và số pipeline bộ vẽ tạo
+//!   ở cấu hình `Off`.
 //!
 //! Module riêng tư: bên ngoài chỉ dùng các tên `pub(crate)` re-export ở đây. Phụ thuộc trong module đi một
 //! chiều từ `surface`/`draw` xuống các module lá (`instance`, `target`, `recovery`, `pipeline`, `batch`).
@@ -45,6 +47,8 @@ mod lock;
 mod msaa_probe_tests;
 mod paint;
 mod pipeline;
+#[cfg(test)]
+mod pipeline_tests;
 mod plan;
 mod recovery;
 mod retained;

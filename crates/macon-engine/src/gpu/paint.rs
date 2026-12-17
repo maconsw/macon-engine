@@ -37,7 +37,7 @@ use std::collections::HashMap;
 
 use crate::graphics::gradient::{GradientStop, LinearGradient, Paint, RadialGradient, Spread};
 
-use super::pipeline::{PaintPipeline, create_paint_rect_pipeline};
+use super::pipeline::{PaintPipeline, PerSamples, create_paint_rect_pipeline};
 
 /// Trần tổng số stop **mới tải** (gradient đã dedupe không cộng) của mọi lớp trong một khung. Gradient làm
 /// tổng vượt trần đi phương án lùi (`fill`), theo thứ tự vẽ.
@@ -263,13 +263,14 @@ impl PaintLayer {
     }
 }
 
-/// Trạng thái gradient của một bộ vẽ: hỗ trợ của device (đọc một lần khi tạo), pipeline (tạo lười ở hình
-/// gradient đầu tiên được vẽ), stop đã tải trong khung đang vẽ và bộ đếm lùi theo lý do (cộng dồn).
+/// Trạng thái gradient của một bộ vẽ: hỗ trợ của device (đọc một lần khi tạo), pipeline theo số mẫu (mỗi biến
+/// thể tạo lười ở pass đầu tiên có gradient với số mẫu đó, WP-MSAA 3.8), stop đã tải trong khung đang vẽ và bộ đếm
+/// lùi theo lý do (cộng dồn).
 pub(super) struct PaintState {
     supported: bool,
     byte_cap: u64,
     format: wgpu::TextureFormat,
-    pipeline: Option<PaintPipeline>,
+    pipelines: PerSamples<PaintPipeline>,
     /// Stop đã tải (sau dedupe) của mọi lớp trong khung đang vẽ.
     pub(super) frame_stops: u64,
     fallbacks: [u64; 3],
@@ -282,7 +283,7 @@ impl PaintState {
             supported: device_supports_paint(&limits),
             byte_cap: layer_byte_cap(&limits),
             format,
-            pipeline: None,
+            pipelines: PerSamples::default(),
             frame_stops: 0,
             fallbacks: [0; 3],
         }
@@ -313,16 +314,18 @@ impl PaintState {
         self.fallbacks[reason.index()]
     }
 
-    /// Tạo pipeline nếu chưa có (lỗi validation rơi vào error scope của khung như mọi tài nguyên).
-    pub(super) fn ensure_pipeline(&mut self, device: &wgpu::Device) {
-        if self.pipeline.is_none() {
-            self.pipeline = Some(create_paint_rect_pipeline(device, self.format));
-        }
+    /// Tạo biến thể `samples` mẫu của pipeline nếu chưa có (lỗi validation rơi vào error scope của khung như mọi
+    /// tài nguyên).
+    pub(super) fn ensure_pipeline(&mut self, device: &wgpu::Device, samples: u32) {
+        let format = self.format;
+        self.pipelines.ensure(samples, |samples| {
+            create_paint_rect_pipeline(device, format, samples)
+        });
     }
 
-    /// Pipeline, nếu đã tạo.
-    pub(super) fn pipeline(&self) -> Option<&PaintPipeline> {
-        self.pipeline.as_ref()
+    /// Biến thể `samples` mẫu của pipeline, nếu đã tạo.
+    pub(super) fn pipeline(&self, samples: u32) -> Option<&PaintPipeline> {
+        self.pipelines.get(samples)
     }
 }
 

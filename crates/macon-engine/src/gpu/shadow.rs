@@ -374,11 +374,12 @@ pub(super) fn shadow_instance(
     out
 }
 
-/// Trạng thái bóng của một bộ vẽ: pipeline (tạo lười ở bóng đầu tiên được vẽ) và số bóng bỏ vì ngân sách
-/// (cộng dồn, góp vào `Gpu::drop_mark`: lùi phụ thuộc trạng thái ngoài list).
+/// Trạng thái bóng của một bộ vẽ: pipeline theo số mẫu (mỗi biến thể tạo lười ở pass đầu tiên có bóng với số
+/// mẫu đó, WP-MSAA 3.8) và số bóng bỏ vì ngân sách (cộng dồn, góp vào `Gpu::drop_mark`: lùi phụ thuộc trạng thái
+/// ngoài list).
 pub(super) struct ShadowState {
     format: wgpu::TextureFormat,
-    pipeline: Option<wgpu::RenderPipeline>,
+    pipelines: super::pipeline::PerSamples<wgpu::RenderPipeline>,
     budget_fallbacks: u64,
 }
 
@@ -386,21 +387,23 @@ impl ShadowState {
     pub(super) fn new(format: wgpu::TextureFormat) -> Self {
         Self {
             format,
-            pipeline: None,
+            pipelines: super::pipeline::PerSamples::default(),
             budget_fallbacks: 0,
         }
     }
 
-    /// Tạo pipeline nếu chưa có (lỗi validation rơi vào error scope của khung như mọi tài nguyên).
-    pub(super) fn ensure_pipeline(&mut self, device: &wgpu::Device) {
-        if self.pipeline.is_none() {
-            self.pipeline = Some(super::pipeline::create_shadow_pipeline(device, self.format));
-        }
+    /// Tạo biến thể `samples` mẫu của pipeline nếu chưa có (lỗi validation rơi vào error scope của khung như mọi
+    /// tài nguyên).
+    pub(super) fn ensure_pipeline(&mut self, device: &wgpu::Device, samples: u32) {
+        let format = self.format;
+        self.pipelines.ensure(samples, |samples| {
+            super::pipeline::create_shadow_pipeline(device, format, samples)
+        });
     }
 
-    /// Pipeline, nếu đã tạo.
-    pub(super) fn pipeline(&self) -> Option<&wgpu::RenderPipeline> {
-        self.pipeline.as_ref()
+    /// Biến thể `samples` mẫu của pipeline, nếu đã tạo.
+    pub(super) fn pipeline(&self, samples: u32) -> Option<&wgpu::RenderPipeline> {
+        self.pipelines.get(samples)
     }
 
     /// Đếm `count` bóng bỏ vì ngân sách.

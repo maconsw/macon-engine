@@ -1,0 +1,309 @@
+//! Pipeline vẽ theo số mẫu (WP-MSAA b2, mục 3.8): bảng `PerSamples` tạo mỗi biến thể (1 hoặc 4 mẫu) đúng một lần
+//! và chỉ khi được hỏi; bộ vẽ ở cấu hình `Off` (cấu hình duy nhất trước b6) chỉ tạo biến thể 1 mẫu, mỗi loại một
+//! lần. Số pipeline đếm bằng bộ đếm chỉ có ở bản test của `gpu::pipeline` (`created_pipelines`): mỗi lời gọi
+//! `create_render_pipeline` của các hàm `create_*_pipeline` cộng một, theo số mẫu. Mỗi hàm `create_*_pipeline`
+//! dựng được pipeline dùng trong pass có đúng số mẫu được hỏi (chưa đường vẽ nào gọi với 4 mẫu trước b3).
+//!
+//! Test GPU dựng bộ vẽ bằng `Gpu::new` trên adapter phần mềm (như `format_tests`), đích `Rgba8UnormSrgb` như
+//! đích offscreen công khai.
+
+use std::cell::Cell;
+
+use super::context::Gpu;
+use super::pipeline::{
+    PerSamples, create_paint_rect_pipeline, create_rect_pipeline, create_shadow_pipeline,
+    create_textured_quad_pipeline, created_pipelines, texture_sampler_layout,
+};
+use super::scope::with_frame_scopes;
+use super::targets::book::MSAA_SAMPLES;
+use crate::display_list::{DisplayList, RectPrimitive, TextPrimitive, ViewportPrimitive};
+use crate::geometry::{Color, Point, Rect, Size};
+use crate::graphics::effect::BoxShadow;
+use crate::graphics::gradient::{GradientStop, LinearGradient, Paint, Spread};
+use crate::text::{TextStyle, TextSystem};
+
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+const SURFACE: (u32, u32) = (96, 48);
+/// Số loại pipeline vẽ của bộ vẽ (2.1): hình, gradient, bóng, chữ, chữ màu, ghép viewport.
+const KINDS: u64 = 6;
+
+/// Mỗi số mẫu được hỏi nhiều lần: hàm tạo chạy đúng một lần cho mỗi số mẫu, nhận đúng số mẫu được hỏi, và hỏi
+/// một số mẫu không tạo số mẫu kia.
+#[test]
+fn per_samples_creates_each_variant_once() {
+    let calls = Cell::new(0u32);
+    let create = |samples: u32| {
+        calls.set(calls.get() + 1);
+        samples * 10
+    };
+    let mut table = PerSamples::default();
+    assert_eq!(table.get(1), None, "bảng mới rỗng");
+    assert_eq!(table.get(4), None, "bảng mới rỗng");
+    for _ in 0..3 {
+        assert_eq!(table.ensure(1, create), Some(&10));
+    }
+    assert_eq!(calls.get(), 1, "1 mẫu: tạo đúng một lần");
+    assert_eq!(table.get(4), None, "hỏi 1 mẫu không tạo 4 mẫu");
+    for _ in 0..3 {
+        assert_eq!(table.ensure(4, create), Some(&40));
+    }
+    assert_eq!(calls.get(), 2, "4 mẫu: tạo đúng một lần");
+    assert_eq!((table.get(1), table.get(4)), (Some(&10), Some(&40)));
+    assert_eq!(table.ensure(1, create), Some(&10));
+    assert_eq!(calls.get(), 2, "có rồi thì không tạo lại");
+}
+
+fn software_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        force_fallback_adapter: true,
+        ..Default::default()
+    })) else {
+        assert!(
+            std::env::var_os("MACON_REQUIRE_GPU").is_none(),
+            "MACON_REQUIRE_GPU set but no software adapter"
+        );
+        println!("SKIPPED: no software adapter");
+        return None;
+    };
+    Some(pollster::block_on(adapter.request_device(&Default::default())).expect("device"))
+}
+
+fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect::new(Point::new(x, y), Size::new(w, h))
+}
+
+/// Cảnh dùng mọi loại pipeline: hình màu đặc, hình gradient, hình có bóng, chữ và một viewport (ghép). Chữ màu
+/// không cần glyph màu: pipeline của nó tạo cùng bộ vẽ.
+fn every_pipeline_scene() -> DisplayList {
+    let mut list = DisplayList::new();
+    list.push_rect(RectPrimitive::new(rect(2.0, 2.0, 20.0, 10.0), Color::WHITE));
+    let gradient = LinearGradient::new(
+        Point::new(24.0, 0.0),
+        Point::new(44.0, 0.0),
+        vec![
+            GradientStop::new(0.0, Color::rgb(1.0, 0.0, 0.0)),
+            GradientStop::new(1.0, Color::rgb(0.0, 0.0, 1.0)),
+        ],
+        Spread::Clamp,
+    )
+    .expect("gradient");
+    list.push_rect(
+        RectPrimitive::new(rect(24.0, 2.0, 20.0, 10.0), Color::WHITE)
+            .with_paint(Paint::Linear(gradient)),
+    );
+    list.push_rect(
+        RectPrimitive::new(rect(50.0, 4.0, 16.0, 8.0), Color::rgb(0.9, 0.9, 0.2)).with_shadow(
+            BoxShadow::new(Point::new(2.0, 2.0), 2.0, Color::new(0.0, 0.0, 0.0, 0.6)),
+        ),
+    );
+    list.push_text(TextPrimitive::new(
+        Point::new(2.0, 20.0),
+        "Đặng",
+        Color::WHITE,
+        TextStyle::new(14.0),
+    ));
+    let mut content = DisplayList::new();
+    content.push_rect(RectPrimitive::new(
+        rect(2.0, 2.0, 8.0, 8.0),
+        Color::rgb(0.0, 1.0, 0.0),
+    ));
+    list.push_viewport(ViewportPrimitive::new(
+        rect(60.0, 20.0, 24.0, 20.0),
+        Color::rgb(0.2, 0.2, 0.3),
+        content,
+    ));
+    list
+}
+
+/// Biến thể đang có của sáu bảng pipeline: `(tên, có 1 mẫu, có 4 mẫu)`.
+fn variants(gpu: &Gpu) -> [(&'static str, bool, bool); 6] {
+    let has = |samples| {
+        [
+            gpu.core.rect_pipelines.get(samples).is_some(),
+            gpu.paint.pipeline(samples).is_some(),
+            gpu.shadow.pipeline(samples).is_some(),
+            gpu.text.pipelines.get(samples).is_some(),
+            gpu.text.color_pipelines.get(samples).is_some(),
+            gpu.targets.pipelines.get(samples).is_some(),
+        ]
+    };
+    let (one, four) = (has(1), has(4));
+    let names = [
+        "rect",
+        "paint rect",
+        "shadow",
+        "text",
+        "text color",
+        "viewport blit",
+    ];
+    std::array::from_fn(|i| (names[i], one[i], four[i]))
+}
+
+/// I-1, MS-18: ở `Off`, bộ vẽ vẽ ba khung dùng đủ sáu loại pipeline mà chỉ tạo biến thể 1 mẫu, mỗi loại đúng một
+/// lần (6 pipeline, như `main`: bốn tạo cùng bộ vẽ, gradient và bóng tạo ở khung đầu cần chúng); không biến thể 4
+/// mẫu nào được tạo. In một dòng `MEASURED msaa pipelines` để ghi số đếm vào `changes/WP-MSAA.md` mục 10.
+#[test]
+fn off_creates_only_single_sample_pipelines() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some((device, queue)) = software_device() else {
+        return;
+    };
+    let before = created_pipelines();
+    let mut gpu = Gpu::new(device.clone(), queue.clone(), FORMAT).expect("bộ vẽ");
+    let at_creation = created_pipelines();
+    let mut text =
+        TextSystem::with_font_data(crate::gpu::damage_tests::FONT.to_vec()).expect("font thử");
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("pipeline test output"),
+        size: wgpu::Extent3d {
+            width: SURFACE.0,
+            height: SURFACE.1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let list = every_pipeline_scene();
+    for frame in 0..3 {
+        let ((), errors) = with_frame_scopes(&device, || {
+            let atlas_full = gpu.draw(&view, Color::BLACK, &list, Some(&mut text), 1.0, SURFACE);
+            assert!(!atlas_full, "khung {frame}: atlas glyph không đầy");
+            gpu.submit_frame(&crate::time::Instant::now);
+        });
+        assert_eq!(errors, Default::default(), "khung {frame} không lỗi GPU");
+    }
+    let stats = gpu.stats();
+    assert_eq!(
+        (
+            stats.diagnostics.effects_skipped,
+            stats.diagnostics.viewports_skipped
+        ),
+        (0, 0),
+        "cảnh vẽ đủ gradient, bóng và viewport"
+    );
+    let after = created_pipelines();
+    let created = (after.0 - before.0, after.1 - before.1);
+    println!(
+        "MEASURED msaa pipelines off at_creation={} after_three_frames={} single_sample={} multisample={}",
+        at_creation.0 - before.0 + at_creation.1 - before.1,
+        created.0 + created.1,
+        created.0,
+        created.1
+    );
+    assert_eq!(created.1, 0, "Off: không tạo pipeline nhiều mẫu");
+    assert_eq!(created.0, KINDS, "Off: mỗi loại pipeline đúng một lần");
+    for (name, one, four) in variants(&gpu) {
+        assert!(one, "{name}: thiếu biến thể 1 mẫu");
+        assert!(!four, "{name}: Off có biến thể 4 mẫu");
+    }
+}
+
+/// Mỗi pipeline của `create_*_pipeline` (`samples` mẫu) trong một pass vẽ lên đích `pass_samples` mẫu: lỗi
+/// validation của wgpu, nếu có.
+fn pipelines_in_pass(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    samples: u32,
+    pass_samples: u32,
+) -> Option<String> {
+    let layout = texture_sampler_layout(device);
+    let ((), errors) = with_frame_scopes(device, || {
+        let pipelines = [
+            create_rect_pipeline(device, FORMAT, samples),
+            create_paint_rect_pipeline(device, FORMAT, samples).pipeline,
+            create_shadow_pipeline(device, FORMAT, samples),
+            create_textured_quad_pipeline(
+                device,
+                FORMAT,
+                &layout,
+                "text",
+                include_str!("text.wgsl"),
+                samples,
+            ),
+            create_textured_quad_pipeline(
+                device,
+                FORMAT,
+                &layout,
+                "text color",
+                include_str!("text_color.wgsl"),
+                samples,
+            ),
+            create_textured_quad_pipeline(
+                device,
+                FORMAT,
+                &layout,
+                "viewport blit",
+                include_str!("blit.wgsl"),
+                samples,
+            ),
+        ];
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("pipeline samples target"),
+            size: wgpu::Extent3d {
+                width: 8,
+                height: 8,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: pass_samples,
+            dimension: wgpu::TextureDimension::D2,
+            format: FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("pipeline samples"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Discard,
+                    },
+                })],
+                ..Default::default()
+            });
+            for pipeline in &pipelines {
+                pass.set_pipeline(pipeline);
+            }
+        }
+        queue.submit([encoder.finish()]);
+    });
+    assert!(!errors.out_of_memory, "không hết bộ nhớ");
+    errors.validation
+}
+
+/// Mọi hàm `create_*_pipeline` dùng số mẫu được hỏi: pipeline 1 mẫu và 4 mẫu (hình, gradient, bóng, chữ, chữ màu,
+/// ghép) đặt được trong pass có cùng số mẫu mà wgpu không báo lỗi. Đối chứng: pipeline 1 mẫu trong pass 4 mẫu là
+/// lỗi validation, nên phép kiểm thấy được số mẫu sai.
+#[test]
+fn each_pipeline_builds_for_one_and_four_samples() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some((device, queue)) = software_device() else {
+        return;
+    };
+    for samples in [1, MSAA_SAMPLES] {
+        let error = pipelines_in_pass(&device, &queue, samples, samples);
+        assert_eq!(
+            error, None,
+            "pipeline {samples} mẫu trong pass {samples} mẫu"
+        );
+    }
+    let mismatch = pipelines_in_pass(&device, &queue, 1, MSAA_SAMPLES);
+    assert!(
+        mismatch.is_some(),
+        "đối chứng: pipeline 1 mẫu trong pass 4 mẫu phải là lỗi validation"
+    );
+}
