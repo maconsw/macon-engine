@@ -1428,6 +1428,17 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   `msaab3-fix1-kit1-1217`, cùng mã engine, `--only MS-50,MS-53,…,MS-57`: oracle cũ (`1b99344`) để **MS-53, MS-54, MS-56
   `SURVIVED`**, oracle mới bắt **6/6 `KILLED`** (nền 2/2 `PASS`, `KIT_STATUS=0`). MS-55 và MS-57 oracle cũ cũng bắt được.
 
+  **Ô của lượt trước không phải lúc nào cũng còn.** Trong kit (test chạy riêng, cỡ 0,5 s), ô thường của lượt đầu còn trong
+  pool ở lượt ba, nên oracle cũ để sống MS-53. Trong lượt cổng (nhiều test song song), số đo cho thấy mỗi lượt pool chỉ còn
+  một ô. Theo luật pool, ô rảnh bị thả khi tuổi tới `T_IDLE` = 1 s; đó là cách giải thích khớp nhất, chưa đo riêng. Vậy lỗi
+  của oracle cũ còn tuỳ tốc độ máy. Oracle mới nhìn đúng ô mà pass vẽ vào nên không phụ thuộc điều này.
+
+  **Cổng ở `b16e08f`** (`msaab3-fix1-gate-1217`, một lượt, `REMOTE_EXIT=0`, log không lọc): các lệnh như cổng b3, gồm fmt,
+  clippy, `cargo doc`, `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture` (37 khối `test result: ok`,
+  1.341 qua như b3 vì không thêm test, 0 đỏ, 32 bỏ qua `#[ignore]`), `check_boundaries`, 282 test của `tools/`,
+  `generate_codemap --check`, `check_user_docs`, wasm32: `GATE_EXIT=0`. Log không có `FAILED`. `SKIPPED:` **0**.
+  `SKIPPED-CAPABILITY:` 3, như b3. Sau `b16e08f` chỉ tài liệu này đổi.
+
   **Chưa kiểm sau fix1:** như b3. Kit chỉ chạy MS-50 và MS-53 đến MS-57 (oracle đổi hoặc mới); self-test kiểm mọi điểm vá
   khác vẫn khớp đúng một lần. Không chạy lại A/B 82 ảnh: bản không test không có dòng mã nào đổi. Usage đọc được là usage
   mà engine xin ở wgpu, không phải cách driver cấp bộ nhớ (#116).
