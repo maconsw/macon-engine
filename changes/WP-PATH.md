@@ -259,7 +259,9 @@ impl PathPrimitive {
     sắp xếp); `steps` (ước lượng làm phẳng, cộng phần nét), `pairs` (cặp chồng khi tô), `tests` (phép so hộp bao lúc đếm cặp)
     là các số `graphics/path.rs` tính **trước khi gọi lyon** (`Prepared::steps`, `:512-517`; `overlapping_pairs`, `:553-606`;
     `stroke_extra_steps`, `:904`). Trọng số nguyên chốt ở b0 từ µs/đơn vị đo trên home1. Mọi phép nhân, cộng đều bão hoà. Path
-    lỗi (`Err`) cũng tốn `u` của phần đã chạy.
+    lỗi (`Err`) cũng tốn `u` của phần đã chạy. Tách theo lúc tiêu: `u = u_kiểm + u_lyon`, `u_kiểm = w_0 + w_n × n + w_t × tests`
+    (tiêu trong lúc kiểm trước), `u_lyon = w_s × steps + w_p × pairs` (chưa tiêu, chỉ biết sau kiểm trước). Nét không đếm cặp nên
+    `tests = pairs = 0`. Mỗi đơn vị vào `used` đúng một lần.
   - **Phần kiểm trước cũng phải bị chặn.** Đếm cặp là O(n²) và tự nó chỉ dừng ở `MAX_OVERLAP_TESTS` = 4.194.304 phép so, "vài
     chục ms" theo comment của mã (`path.rs:70-72`): đã vượt cả ngân sách 4 ms **trước khi** biết `u`. Tính: 2.896 cạnh nằm ngang
     xếp chồng cho 4.191.960 phép so mà gần như không có cặp nào. Hôm nay `tests` là biến cục bộ, hàm không trả ra. b2 truyền một
@@ -267,8 +269,11 @@ impl PathPrimitive {
   - **Ngân sách** `FRAME_TESSELLATION_UNITS` (đề xuất: tương đương 4 ms release trên home1; chốt ở b0, mục 7).
     `used` = công đã tiêu trong khung (mọi lớp, cả nội dung viewport). Với mỗi path trượt cache, theo thứ tự:
     1. `used > 0` và `used + w_0 + w_n × n > ngân sách` ⇒ **hoãn** ngay, O(1), không chạm vào đoạn nào;
-    2. chạy kiểm trước, mỗi đơn vị cộng vào `used` **khi nó xảy ra**; chạm ngân sách ⇒ dừng, **hoãn** (phần đã chạy vẫn tính);
-    3. biết `u`: vượt phần còn lại ⇒ **hoãn**; không thì gọi lyon.
+    2. chạy kiểm trước, mỗi đơn vị của `u_kiểm` cộng vào `used` **khi nó xảy ra**; đơn vị kế tiếp sẽ làm `used` vượt ngân sách ⇒
+       dừng, **hoãn** (phần đã chạy vẫn tính);
+    3. biết `u_lyon`: `used + u_lyon > ngân sách` ⇒ **hoãn**; không thì cộng `u_lyon` vào `used` rồi gọi lyon. Chỉ so `u_lyon`, vì
+       `u_kiểm` đã nằm trong `used`. Bản trước so cả `u`, tức tính `u_kiểm` hai lần và hoãn oan. Tính (A.9): path A tốn 400, path B
+       có `u_kiểm = 300`, `u_lyon = 300`, ngân sách 1.000 ⇒ B vừa khít (`used` = 1.000), quy tắc cũ lại hoãn B và đòi ngân sách 1.300.
 
     Path trượt **đầu tiên** của khung bỏ qua cả ba phép chặn (bảo đảm tiến triển). Thêm một ngoại lệ chống bỏ đói: path đã bị hoãn
     `DEFER_MAX = 4` khung liền cũng được chạy, tối đa **một** path như vậy mỗi khung, path cũ nhất trước. Thiếu nó thì danh sách
@@ -309,7 +314,9 @@ impl PathPrimitive {
     `an_oversized_mesh_does_not_starve_the_next_path` (`[A, B]`, lưới A lớn hơn trần), `a_working_set_above_the_cap_converges` (ba
     lưới 5/8 trần), `a_zero_cap_cache_still_converges`, `a_changing_list_does_not_starve_an_old_miss`,
     `a_rejected_mesh_is_not_tessellated_again`. Cho hạch toán (b2): `overlap_count_stops_at_the_remaining_budget`,
-    `deferral_is_never_cached_as_an_error`, `work_units_saturate`. Trần cache trong test đặt nhỏ bằng tham số, không dựng lưới
+    `deferral_is_never_cached_as_an_error`, `work_units_saturate`, `a_miss_is_deferred_only_for_the_work_left` (đo `u` của A và B khi
+    chạy riêng; B có `tests > 0`. Ngân sách đúng `u_A + u_B`: cả hai chạy, `tessellate_units` = ngân sách. Bớt 1 đơn vị: B hoãn,
+    `tessellate_units = u_A + u_kiểm_B`). Trần cache trong test đặt nhỏ bằng tham số, không dựng lưới
     9 MiB thật. Van redraw (b3): `self_requested_redraws_stop_within_the_bound` (móc chỉ-test xoá cache mỗi khung).
   - Đo (chưa đo: b0/b9 cần home1): khung có 100 path khác `Arc` mỗi khung, 1.000 đoạn mỗi path (tô và nét), và khung có
     10 path ở trần chặn, cùng trượt cache; báo `tessellate_units`, `tessellate_ns`, `paths_deferred`, `render` p50 và lớn
@@ -727,7 +734,7 @@ b4, b5 (cả `Off` và `Auto`), b6 và cây cuối. Kèm so số pass, lượt, 
 - **Oracle 3 (bộ đếm):** `paths_dropped`, `over_budget`, `effects_skipped` đúng lớp ca (3.15); không panic; ảnh hữu hạn.
 - **Oracle 4 (bội):** lưới tô bội = 1 (I-P8); lưới nét: báo phần trăm mẫu bội > 1 (không cổng, số vào mục 10).
 
-### 6.5 Kit đột biến (≥ 15; dự kiến 42)
+### 6.5 Kit đột biến (≥ 15; dự kiến 43)
 
 Kit `changes/WP-PATH-mutations/run.py` theo kit RT1 (`changes/WP-RT1-mutations/run.py`): chạy trên home1, cây không có
 `.git`, vá trong bộ nhớ, khớp đúng một lần, khôi phục ở `finally`, nền phải `PASS`, nhóm tiến trình riêng có timeout;
@@ -777,6 +784,7 @@ Kit `changes/WP-PATH-mutations/run.py` theo kit RT1 (`changes/WP-RT1-mutations/r
 | PA-40 | Tham chiếu lưu alpha bằng mã sRGB | `alpha_channel_is_stored_linear` |
 | PA-41 | Khoảng trộn chỉ dời ngưỡng ở lần trộn cuối | `blend_interval_contains_every_rounding` |
 | PA-42 | `msaa` gửi bộ chọn đường là "có pass nào 4 mẫu" thay vì số mẫu của pass gốc | `auto_path_only_in_a_child_viewport_keeps_the_root_single_sampled` |
+| PA-43 | Bước 3 của ngân sách so cả `u` thay vì `u_lyon` | `a_miss_is_deferred_only_for_the_work_left` |
 
 Đột biến chỉ wgpu hay `debug_assert` bắt ghi là khoảng trống, không tính.
 
@@ -1431,3 +1439,32 @@ tests 2897 4194856 False
 ```
 
 Giới hạn: mô hình chỉ có quy tắc của 3.4 và 3.5 (không có `DEFER_MAX`, không có lỗi hay mục cỡ); b2 kiểm trên mã thật.
+
+### A.9 Ngân sách chỉ so phần công chưa tính (3.5, vòng sửa 1 của 2026-12-17)
+
+Mỗi path là `(tên, w_0 + w_n × n, w_t × tests, u_lyon)`. `old`: bước 3 so cả `u`; `new`: chỉ so `u_lyon`. In path chạy được và `used`.
+
+```python
+def frame(paths,budget,whole):
+    used=0; ran=[]
+    for name,flat,tests,tess in paths:
+        free=used==0
+        if not free and used+flat>budget: continue
+        if not free and used+flat+tests>budget: used=budget; continue
+        used+=flat+tests; left=flat+tests+tess if whole else tess
+        if not free and used+left>budget: continue
+        used+=tess; ran.append(name)
+    return ''.join(ran),used
+L=[('A',110,90,200),('B',110,190,300)]
+for b in (1000,999): print('budget',b,'old',frame(L,b,True),'new',frame(L,b,False))
+need=lambda whole:next(b for b in range(5000) if 'B' in frame(L,b,whole)[0])
+print('smallest budget that runs B: old',need(True),'new',need(False))
+```
+
+Kết quả (máy dev, Python 3.10, 2026-12-17):
+
+```text
+budget 1000 old ('A', 700) new ('AB', 1000)
+budget 999 old ('A', 700) new ('A', 700)
+smallest budget that runs B: old 1300 new 1000
+```
