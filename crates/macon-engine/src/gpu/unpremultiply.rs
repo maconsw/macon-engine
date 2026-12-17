@@ -299,9 +299,16 @@ impl PostMultipliedOutput {
     }
 }
 
-/// Test của module; các hàm dựng cảnh, khung và đọc ảnh cũng dùng cho `gpu::window_msaa_tests` (WP-MSAA b7).
+/// Các hàm dựng cảnh, khung và đọc ảnh của `tests`, dùng lại ở `gpu::window_msaa_tests` (WP-MSAA b7). `tests` vẫn là
+/// `mod tests` riêng tư ở cuối tệp: các test quét mã (`gpu::non_test_lines`) dừng ở đó.
 #[cfg(test)]
-pub(super) mod tests {
+pub(super) use tests::{
+    FORMAT, assert_straight_pixels, frame, frame_with, half_green, pass_table, read_rgba,
+    rgba_bytes, software_device,
+};
+
+#[cfg(test)]
+mod tests {
     use super::*;
 
     /// Định dạng đại diện cho bề mặt `PostMultiplied` sRGB (đích trung gian cùng định dạng).
@@ -318,7 +325,7 @@ pub(super) mod tests {
     }
 
     /// Mô hình độc lập: mã sRGB THỰC (chưa làm tròn) của giá trị tuyến tính `l` (kẹp vào `[0, 1]`).
-    pub(in crate::gpu) fn model_enc(l: f64) -> f64 {
+    fn model_enc(l: f64) -> f64 {
         let l = l.clamp(0.0, 1.0);
         255.0
             * if l <= 0.003_130_8 {

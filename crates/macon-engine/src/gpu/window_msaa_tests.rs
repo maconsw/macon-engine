@@ -15,11 +15,10 @@ use std::sync::Arc;
 use super::context::Gpu;
 use super::retained::policy::RETRY_AFTER_FRAMES;
 use super::surface::{NO_MSAA_FORMAT, window_gpu};
-use super::unpremultiply::tests::{
-    FORMAT, assert_straight_pixels, frame, frame_with, half_green, pass_table, read_rgba,
-    rgba_bytes, software_device,
+use super::unpremultiply::{
+    FORMAT, PostMultipliedOutput, assert_straight_pixels, frame, frame_with, half_green,
+    pass_table, read_rgba, rgba_bytes, software_device, staging_bytes_per_pixel,
 };
-use super::unpremultiply::{PostMultipliedOutput, staging_bytes_per_pixel};
 use crate::display_list::{DisplayList, RectPrimitive, ViewportPrimitive};
 use crate::error::Error;
 use crate::geometry::{Color, Point, Rect, Size};
