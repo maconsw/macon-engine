@@ -223,7 +223,11 @@ impl<A: App> Runner<A> {
         );
         window.set_ime_allowed(DEFAULT_IME_ALLOWED);
         let size = window.inner_size();
-        let mut renderer = Renderer::new(window.clone(), (size.width, size.height))?;
+        let mut renderer = Renderer::new(
+            window.clone(),
+            (size.width, size.height),
+            crate::graphics::msaa::Msaa::Off,
+        )?;
         renderer
             .attach_memory(&self.memory)
             .map_err(|e| Error::Budget(e.to_string()))?;

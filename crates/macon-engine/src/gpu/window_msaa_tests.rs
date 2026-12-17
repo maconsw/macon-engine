@@ -1,0 +1,413 @@
+//! Đường cửa sổ ở `Msaa::X4` (WP-MSAA b7), kiểm không cần cửa sổ thật: home1 và CI không có màn hình, nên mọi test ở
+//! đây gọi đúng các hàm mà `Renderer` gọi, trên adapter phần mềm và texture đại diện cho bề mặt.
+//!
+//! - `window_gpu`: định dạng mà bề mặt chọn là định dạng được hỏi khả năng 4 mẫu (`require_msaa`), là định dạng đích của
+//!   bộ vẽ, và số mẫu của cấu hình được đặt.
+//! - `settle_frame`: attachment tạo trong một khung có error scope lỗi bị thả, rồi vài khung vẽ 1 mẫu (như offscreen).
+//! - Bề mặt `PostMultiplied`: ảnh `X4` so với `Off` theo quy tắc một mã texel của nền trong suốt (6.3), và đích trung gian
+//!   không bị từ chối khi chỉ attachment rảnh của khung trước làm thiếu chỗ (3.6, 3.7).
+//!
+//! Không có ở đây (cần cửa sổ thật): `Surface::configure`, `get_current_texture`, `present`, và việc `platform::run` truyền
+//! `WindowConfig::msaa` cho `Renderer::new`.
+
+use std::sync::Arc;
+
+use super::context::Gpu;
+use super::retained::policy::RETRY_AFTER_FRAMES;
+use super::surface::{NO_MSAA_FORMAT, window_gpu};
+use super::unpremultiply::tests::{
+    FORMAT, assert_straight_pixels, frame, frame_with, half_green, pass_table, read_rgba,
+    rgba_bytes, software_device,
+};
+use super::unpremultiply::{PostMultipliedOutput, staging_bytes_per_pixel};
+use crate::display_list::{DisplayList, RectPrimitive, ViewportPrimitive};
+use crate::error::Error;
+use crate::geometry::{Color, Point, Rect, Size};
+use crate::graphics::msaa::Msaa;
+use crate::memory::MemoryLedger;
+use crate::profile::ProfileLevel;
+use crate::resource::{GpuHealth, ResourceBudget};
+
+/// Adapter phần mềm; `None` (in `SKIPPED`) nếu máy không có, trừ khi `MACON_REQUIRE_GPU`.
+fn software_adapter() -> Option<wgpu::Adapter> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        force_fallback_adapter: true,
+        ..Default::default()
+    })) else {
+        assert!(
+            std::env::var_os("MACON_REQUIRE_GPU").is_none(),
+            "MACON_REQUIRE_GPU set but no software adapter"
+        );
+        println!("SKIPPED: no software adapter");
+        return None;
+    };
+    Some(adapter)
+}
+
+/// Bộ vẽ ở định dạng `FORMAT` với số mẫu `samples`, gắn sổ cái bộ nhớ như cửa sổ (`Renderer::attach_memory`), và pass
+/// chia alpha của bề mặt `PostMultiplied` cùng định dạng.
+fn post_multiplied_gpu(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    samples: u32,
+) -> (Gpu, PostMultipliedOutput) {
+    let mut gpu = Gpu::new(device.clone(), queue.clone(), FORMAT).expect("bộ vẽ");
+    gpu.set_samples(samples);
+    gpu.attach_memory(&MemoryLedger::new()).expect("ledger");
+    let post = PostMultipliedOutput::new(device, FORMAT).expect("định dạng có số byte");
+    (gpu, post)
+}
+
+/// Định dạng không có số byte mỗi pixel (depth/stencil gộp, định dạng nén) là lỗi có tên ở đích trung gian của bề mặt
+/// `PostMultiplied`, cùng hàm với mọi target của bộ vẽ (`output_format`, 7.1); trước b7 nó âm thầm thành 4 byte mỗi pixel.
+#[test]
+fn staging_format_without_a_byte_size_is_a_named_error() {
+    use wgpu::TextureFormat::{Bc1RgbaUnormSrgb, Depth24PlusStencil8, Rgba8UnormSrgb, Rgba16Float};
+    assert_eq!(staging_bytes_per_pixel(Rgba8UnormSrgb).ok(), Some(4));
+    assert_eq!(staging_bytes_per_pixel(Rgba16Float).ok(), Some(8));
+    for format in [Depth24PlusStencil8, Bc1RgbaUnormSrgb] {
+        let got = staging_bytes_per_pixel(format);
+        assert!(
+            matches!(&got, Err(Error::Surface(message)) if message.contains(&format!("{format:?}"))),
+            "test=staging_format_without_a_byte_size_is_a_named_error định dạng {format:?}: được {got:?}, \
+             kỳ vọng Error::Surface nêu tên định dạng"
+        );
+    }
+}
+
+/// `window_gpu` (đường `Renderer::new`) hỏi khả năng 4 mẫu của CHÍNH định dạng mà bề mặt chọn, không phải định dạng của
+/// offscreen (`Rgba8UnormSrgb`), đặt số mẫu của cấu hình, và tạo pass chia alpha khi bề mặt là `PostMultiplied`. Adapter
+/// thật nào cũng có 4 mẫu ở các định dạng này, nên ca "không có" dùng móc `NO_MSAA_FORMAT`; `Off` không hỏi gì (móc đặt
+/// trên đúng định dạng của bề mặt mà vẫn tạo được).
+#[test]
+fn window_x4_asks_the_real_surface_format() {
+    use wgpu::CompositeAlphaMode::{Opaque, PostMultiplied};
+    use wgpu::TextureFormat::{Bgra8UnormSrgb, Rgba8Unorm, Rgba8UnormSrgb, Rgba16Float};
+    let _gpu = crate::gpu::test_gpu();
+    let Some(adapter) = software_adapter() else {
+        return;
+    };
+    let name = adapter.get_info().name;
+    let health = Arc::new(GpuHealth::default());
+    // (ca, định dạng của bề mặt, alpha mode, cấu hình, định dạng mà adapter coi như không có 4 mẫu,
+    //  kỳ vọng: `Ok((định dạng đích, số mẫu, có pass chia alpha))`, hoặc `Err(định dạng phải nêu trong lỗi)`)
+    let cases = [
+        (
+            "bề mặt sRGB, định dạng offscreen không có 4 mẫu",
+            &[Rgba8Unorm, Bgra8UnormSrgb][..],
+            Opaque,
+            Msaa::X4,
+            Some(Rgba8UnormSrgb),
+            Ok((Bgra8UnormSrgb, 4, false)),
+        ),
+        (
+            "chính định dạng của bề mặt không có 4 mẫu",
+            &[Rgba8Unorm, Bgra8UnormSrgb][..],
+            Opaque,
+            Msaa::X4,
+            Some(Bgra8UnormSrgb),
+            Err(Bgra8UnormSrgb),
+        ),
+        (
+            "Off không hỏi khả năng",
+            &[Rgba8Unorm, Bgra8UnormSrgb][..],
+            Opaque,
+            Msaa::Off,
+            Some(Bgra8UnormSrgb),
+            Ok((Bgra8UnormSrgb, 1, false)),
+        ),
+        (
+            "bề mặt không sRGB, 8 byte mỗi pixel",
+            &[Rgba16Float][..],
+            Opaque,
+            Msaa::X4,
+            Some(Rgba8UnormSrgb),
+            Ok((Rgba16Float, 4, false)),
+        ),
+        (
+            "bề mặt không sRGB không có 4 mẫu",
+            &[Rgba16Float][..],
+            Opaque,
+            Msaa::X4,
+            Some(Rgba16Float),
+            Err(Rgba16Float),
+        ),
+        (
+            "bề mặt PostMultiplied",
+            &[Bgra8UnormSrgb][..],
+            PostMultiplied,
+            Msaa::X4,
+            None,
+            Ok((Bgra8UnormSrgb, 4, true)),
+        ),
+    ];
+    for (case, formats, alpha, msaa, no_msaa, want) in cases {
+        NO_MSAA_FORMAT.with(|f| f.set(no_msaa));
+        let built = window_gpu(&adapter, formats, &[alpha], msaa, &health);
+        NO_MSAA_FORMAT.with(|f| f.set(None));
+        let got = built.map_err(|e| e.to_string()).map(|w| {
+            assert_eq!(w.alpha_mode, alpha, "{case}");
+            assert_eq!(
+                w.gpu.targets.format(),
+                w.format,
+                "{case}: định dạng đích của bộ vẽ"
+            );
+            (w.format, w.gpu.samples, w.post.is_some())
+        });
+        match want {
+            Ok(want) => assert_eq!(
+                got,
+                Ok(want),
+                "test=window_x4_asks_the_real_surface_format ca={case} msaa={msaa:?}"
+            ),
+            Err(format) => assert!(
+                matches!(&got, Err(message)
+                    if message.contains("4x MSAA")
+                        && message.contains(&format!("{format:?}"))
+                        && message.contains(&name)),
+                "test=window_x4_asks_the_real_surface_format ca={case} msaa={msaa:?}: được {got:?}, kỳ vọng \
+                 Error::Unsupported nêu {format:?} và adapter {name:?}"
+            ),
+        }
+    }
+    let empty = window_gpu(&adapter, &[], &[Opaque], Msaa::X4, &health).map(|_| ());
+    assert!(
+        matches!(empty, Err(Error::Surface(_))),
+        "bề mặt không báo định dạng nào: {empty:?}"
+    );
+}
+
+/// Đường cửa sổ gọi `Gpu::finish_attachments` sau error scope của khung (`surface::settle_frame`, như offscreen): khung vừa
+/// TẠO attachment mà scope lỗi thì attachment bị thả ngay, và `RETRY_AFTER_FRAMES` lần thử sau vẽ 1 mẫu thay vì lỗi lại y
+/// hệt mỗi khung; sau đó 4 mẫu lại. Mỗi khung là một lần thử (`begin_attempt`/`end_attempt`, như vòng lặp của
+/// `platform`). Ảnh của mọi khung không lỗi là alpha thẳng của mô hình.
+#[test]
+fn a_failed_window_frame_releases_its_new_attachment() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some((device, queue)) = software_device() else {
+        return;
+    };
+    let (mut gpu, mut post) = post_multiplied_gpu(&device, &queue, 4);
+    let size = (128, 96);
+    gpu.begin_attempt(1, ProfileLevel::Counters);
+    let (drawn, errors, _) = frame(&device, &mut gpu, &mut post, size, true);
+    gpu.end_attempt();
+    assert_eq!(drawn, Some(false));
+    assert!(errors.validation.is_some(), "khung 1 phải lỗi: {errors:?}");
+    assert_eq!(gpu.drawn_samples, [4], "khung 1 vẽ 4 mẫu, tạo attachment");
+    assert!(
+        gpu.msaa_targets().is_empty(),
+        "attachment tạo trong khung lỗi phải được thả: {:?}",
+        gpu.msaa_targets()
+    );
+    let mut samples = Vec::new();
+    for attempt in 2..=u64::from(RETRY_AFTER_FRAMES) + 2 {
+        gpu.begin_attempt(attempt, ProfileLevel::Counters);
+        let (drawn, errors, target) = frame(&device, &mut gpu, &mut post, size, false);
+        gpu.end_attempt();
+        assert_eq!((drawn, errors), (Some(false), Default::default()));
+        assert_straight_pixels(&device, &queue, &target, "sau khung lỗi");
+        samples.extend(gpu.drawn_samples.iter().copied());
+    }
+    let mut want = vec![1; RETRY_AFTER_FRAMES as usize];
+    want.push(4);
+    assert_eq!(samples, want, "số mẫu các khung sau khung lỗi");
+}
+
+/// Hai pixel của bề mặt `PostMultiplied` (alpha thẳng, sau pass chia) có thể đến từ hai texel nhân trước của đích trung
+/// gian lệch nhau tối đa một mã mỗi kênh không (quy tắc nền trong suốt của 6.3, như `one_texel_code_apart` của
+/// `offscreen/msaa_tests.rs`). Phép chia là bảng `table` của chính pass trên adapter này (`pass_table`), không phải mô
+/// hình: kênh RGB của texel `(mã, α)` thành `table[(α · 256 + mã) · 4]`; alpha đi qua nguyên vẹn.
+fn one_texel_code_apart(table: &[u8], off: [u8; 4], x4: [u8; 4]) -> bool {
+    let straight = |code: u8, alpha: u8| table[(usize::from(alpha) * 256 + usize::from(code)) * 4];
+    off[3].abs_diff(x4[3]) <= 1
+        && (0..3).all(|c| {
+            (0..=255_u8)
+                .filter(|&code| straight(code, off[3]) == off[c])
+                .any(|code| {
+                    (code.saturating_sub(1)..=code.saturating_add(1))
+                        .any(|near| straight(near, x4[3]) == x4[c])
+                })
+        })
+}
+
+/// Cảnh có mép phủ một phần và nhiều mức alpha, trên nền trong suốt một phần: hình bo góc ở toạ độ lẻ, hình chồng
+/// hình, một hình đục.
+fn edges_scene() -> DisplayList {
+    let mut list = DisplayList::new();
+    for (origin, size, color, radius) in [
+        (
+            (4.3, 5.7),
+            (40.0, 30.0),
+            Color::new(0.0, 1.0, 0.0, 0.5),
+            7.5,
+        ),
+        (
+            (30.25, 20.5),
+            (50.0, 40.0),
+            Color::new(0.9, 0.1, 0.2, 0.75),
+            12.0,
+        ),
+        (
+            (60.6, 10.4),
+            (20.0, 50.0),
+            Color::new(0.0, 0.0, 1.0, 1.0),
+            3.3,
+        ),
+    ] {
+        list.push_rect(
+            RectPrimitive::new(
+                Rect::new(Point::new(origin.0, origin.1), Size::new(size.0, size.1)),
+                color,
+            )
+            .rounded(radius),
+        );
+    }
+    list
+}
+
+/// Bề mặt `PostMultiplied` ở `X4` (3.6): khung resolve vào đích trung gian (màu nhân trước), pass chia alpha vẫn 1 mẫu,
+/// nên ảnh trên bề mặt như `Off`: giống từng byte, hoặc trên adapter khác lệch tối đa một mã ở texel nhân trước
+/// (`one_texel_code_apart`). Hai bộ vẽ trên cùng adapter, cùng cảnh có mép và alpha, ở scale 1 và 1,5; bộ vẽ `X4` phải
+/// thật sự vẽ 4 mẫu (`drawn_samples`). In số pixel lệch mỗi scale.
+#[test]
+fn post_multiplied_x4_matches_off() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some((device, queue)) = software_device() else {
+        return;
+    };
+    let (mut off, mut off_post) = post_multiplied_gpu(&device, &queue, 1);
+    let (mut x4, mut x4_post) = post_multiplied_gpu(&device, &queue, 4);
+    let table = pass_table(&device, &queue, &off_post);
+    let size = (128, 96);
+    let clear = Color::new(1.0, 0.5, 0.0, 0.4);
+    let list = edges_scene();
+    for scale in [1.0_f32, 1.5] {
+        let mut images = Vec::new();
+        for (gpu, post, samples) in [(&mut off, &mut off_post, 1), (&mut x4, &mut x4_post, 4)] {
+            let (drawn, errors, target) =
+                frame_with(&device, gpu, post, size, &list, clear, scale, false);
+            assert_eq!(
+                (drawn, errors),
+                (Some(false), Default::default()),
+                "scale={scale}"
+            );
+            assert_eq!(gpu.drawn_samples, [samples], "scale={scale}: số mẫu đã vẽ");
+            images.push(read_rgba(&device, &queue, &target));
+        }
+        let (mut differing, mut partial) = (0, 0);
+        for (i, (a, b)) in images[0]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(images[1].as_chunks::<4>().0)
+            .enumerate()
+        {
+            let (x, y) = (i % size.0 as usize, i / size.0 as usize);
+            partial += usize::from(a[3] != 0 && a[3] != 255);
+            if a == b {
+                continue;
+            }
+            differing += 1;
+            assert!(
+                one_texel_code_apart(&table, *a, *b),
+                "test=post_multiplied_x4_matches_off msaa=X4 scale={scale} pixel=({x}, {y}): Off {a:?}, X4 {b:?}: \
+                 X4 phải giống Off hoặc lệch tối đa một mã ở texel nhân trước của đích trung gian (6.3, nền trong suốt)"
+            );
+        }
+        assert!(partial > 0, "scale={scale}: cảnh phải có alpha một phần");
+        println!(
+            "MEASURED msaa post-multiplied scale={scale} pixels={} alpha_partial={partial} differing={differing}",
+            images[0].len() / 4
+        );
+    }
+}
+
+/// Đích trung gian của bề mặt `PostMultiplied` (3.6, 3.7): khi tạo nó vượt trần cứng chỉ vì attachment nhiều mẫu RẢNH của
+/// khung trước, attachment đó được thả TRƯỚC khi từ chối, rồi đích trung gian được tạo; thiếu dù đã thả thì vẫn từ chối
+/// (attachment vẫn đã thả). Ô rảnh khác của pool (texture viewport) giữ nguyên, như `Off`. Gọi `staging` đúng chỗ
+/// `Renderer` gọi: sau `resized` (cấu hình bề mặt cỡ mới), ngoài khung. Byte tính độc lập: attachment `4 mẫu × 4 B ×
+/// rộng × cao`, viewport `8 × 8 × 4`.
+#[test]
+fn staging_releases_idle_msaa_before_refusing() {
+    let _gpu = crate::gpu::test_gpu();
+    let Some((device, queue)) = software_device() else {
+        return;
+    };
+    let (mut gpu, mut post) = post_multiplied_gpu(&device, &queue, 4);
+    let (a, b) = ((128, 96), (64, 48));
+    let viewport = rgba_bytes((8, 8));
+    let attachments = 4 * (rgba_bytes(a) + viewport);
+    let red = Color::new(1.0, 0.0, 0.0, 0.5);
+    let scene = |size| {
+        let mut list = half_green(size);
+        list.push_viewport(ViewportPrimitive::new(
+            Rect::new(Point::new(0.0, 0.0), Size::new(8.0, 8.0)),
+            Color::new(0.0, 0.0, 1.0, 1.0),
+            DisplayList::new(),
+        ));
+        list
+    };
+    // Khung ở cỡ `a`, ngân sách rộng: viewport và lớp chính vẽ 4 mẫu; sau khung hai attachment và texture viewport rảnh.
+    // Trả phần giữ không gồm đích trung gian và attachment (`base`), sau khi bề mặt đổi sang cỡ `b`.
+    let first_frame = |gpu: &mut Gpu, post: &mut PostMultipliedOutput| {
+        gpu.acct.budget = ResourceBudget::new(u64::MAX, u64::MAX);
+        post.resized(a, &mut gpu.acct);
+        let (drawn, errors, _) = frame_with(&device, gpu, post, a, &scene(a), red, 1.0, false);
+        assert_eq!((drawn, errors), (Some(false), Default::default()));
+        assert_eq!(gpu.drawn_samples, [4, 4], "khung cỡ a vẽ 4 mẫu");
+        assert_eq!(gpu.msaa_targets().len(), 2, "hai attachment rảnh");
+        let held = gpu.gpu_bytes_held();
+        post.resized(b, &mut gpu.acct);
+        let base = held - rgba_bytes(a) - attachments;
+        assert_eq!(
+            gpu.gpu_bytes_held(),
+            base + attachments,
+            "đổi cỡ thả đích trung gian"
+        );
+        base
+    };
+    // (ca, ngân sách so với `base + ảnh b`, đích trung gian được tạo)
+    for (case, short, created) in [("thiếu 1 byte", 1, false), ("vừa đúng trần", 0, true)] {
+        let base = first_frame(&mut gpu, &mut post);
+        let before = post.created;
+        let budget = base + rgba_bytes(b) - short;
+        gpu.acct.budget = ResourceBudget::new(budget, u64::MAX);
+        let view = post.staging(&mut gpu, b);
+        let what = format!("test=staging_releases_idle_msaa_before_refusing msaa=X4 ca={case}");
+        assert_eq!(view.is_some(), created, "{what}: đích trung gian");
+        assert!(
+            gpu.msaa_targets().is_empty(),
+            "{what}: attachment rảnh phải được thả: {:?}",
+            gpu.msaa_targets()
+        );
+        assert_eq!(
+            gpu.pool_bytes().1,
+            viewport,
+            "{what}: texture viewport rảnh giữ nguyên"
+        );
+        let staging = if created { rgba_bytes(b) } else { 0 };
+        assert_eq!(
+            (post.held_bytes(), gpu.acct.staging_bytes),
+            (staging, staging),
+            "{what}: byte đích trung gian"
+        );
+        assert_eq!(
+            post.created,
+            before + u64::from(created),
+            "{what}: số cấp phát"
+        );
+        assert!(gpu.gpu_bytes_held() <= budget, "{what}: phần giữ ≤ trần");
+    }
+    // Khung cỡ `b` trên đích trung gian vừa tạo, thêm chỗ cho instance nhưng không đủ cho attachment cỡ `b`: cả khung 1
+    // mẫu, ảnh đúng.
+    let base = gpu.gpu_bytes_held() - rgba_bytes(b);
+    gpu.acct.budget = ResourceBudget::new(base + rgba_bytes(b) + 4096, u64::MAX);
+    let (drawn, errors, target) =
+        frame_with(&device, &mut gpu, &mut post, b, &scene(b), red, 1.0, false);
+    assert_eq!((drawn, errors), (Some(false), Default::default()));
+    assert_eq!(gpu.drawn_samples, [1, 1], "khung cỡ b hạ xuống 1 mẫu");
+    assert_eq!(post.created, 3, "đích trung gian cỡ b dùng lại");
+    assert_straight_pixels(&device, &queue, &target, "khung cỡ b");
+}

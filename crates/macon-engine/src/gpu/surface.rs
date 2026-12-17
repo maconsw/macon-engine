@@ -5,6 +5,7 @@ use std::sync::Arc;
 use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::Color;
+use crate::graphics::msaa::Msaa;
 use crate::profile::{FrameAttemptOutcome, FrameWork, ProfileLevel};
 use crate::resource::{GpuHealth, ResourceBudget, ResourceStats, surface_bytes_estimate};
 use crate::text::TextSystem;
@@ -18,6 +19,7 @@ use super::frame::{
 use super::recovery::{MAX_FRAME_RETRIES, recovery_after, should_retry};
 use super::scope::with_frame_scopes;
 use super::target::is_drawable;
+use super::targets::require_msaa;
 use super::unpremultiply::PostMultipliedOutput;
 use crate::runtime::frame::FrameOutcome;
 
@@ -48,10 +50,13 @@ pub(crate) struct Renderer {
 }
 
 impl Renderer {
-    /// `window` là đích của bề mặt (cửa sổ do `platform` sở hữu); `size` là kích thước vật lý hiện tại của nó.
+    /// `window` là đích của bề mặt (cửa sổ do `platform` sở hữu); `size` là kích thước vật lý hiện tại của nó; `msaa`
+    /// là số mẫu của mọi khung (`WindowConfig::msaa`). `Error::Unsupported` nếu `msaa` là `Msaa::X4` mà adapter không vẽ
+    /// được 4 mẫu ở định dạng mà bề mặt chọn (`window_gpu`).
     pub(crate) fn new(
         window: impl Into<wgpu::SurfaceTarget<'static>>,
         size: (u32, u32),
+        msaa: Msaa,
     ) -> Result<Self, Error> {
         // Xin adapter/device bằng `block_on` không chạy được trên web (ADR 0018, E-W1): báo lỗi thay vì panic.
         if cfg!(target_arch = "wasm32") {
@@ -66,31 +71,14 @@ impl Renderer {
             ..Default::default()
         }))
         .map_err(|e| Error::NoAdapter(e.to_string()))?;
-        // Profiler (ADR 0017 Q4): xin `TIMESTAMP_QUERY` khi adapter có, như offscreen; hồ sơ device của
-        // ADR 0014 (mục 9.7) coi nó là feature tuỳ chọn. Không có thì `FrameStats::gpu` luôn `None`.
-        let timestamps = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_features: timestamps,
-            ..Default::default()
-        }))
-        .map_err(|e| Error::Device(e.to_string()))?;
-
         let health = Arc::new(GpuHealth::default());
-        attach_health(&device, &health);
         let caps = surface.get_capabilities(&adapter);
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(|f| f.remove_srgb_suffix() != *f)
-            .or_else(|| caps.formats.first().copied())
-            .ok_or_else(|| Error::Surface("surface reports no supported formats".into()))?;
-        let alpha_mode = choose_alpha_mode(&caps.alpha_modes);
-        // Bộ vẽ trước mọi đối tượng khác: định dạng không có số byte mỗi pixel bị từ chối ở đây, trước khi tạo
-        // texture nào (WP-MSAA 7.1).
-        let gpu = Gpu::with_health(device, queue, format, Arc::clone(&health))?;
-        let post = needs_unpremultiply(alpha_mode)
-            .then(|| PostMultipliedOutput::new(&gpu.core.device, format));
+        let WindowGpu {
+            gpu,
+            format,
+            alpha_mode,
+            post,
+        } = window_gpu(&adapter, &caps.formats, &caps.alpha_modes, msaa, &health)?;
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
@@ -225,10 +213,7 @@ impl Renderer {
             (uncaptured > 0).then(|| format!("{uncaptured} uncaptured GPU error(s)"));
         let validation = errors.validation.or(uncaptured_message);
         let scope_failed = errors.out_of_memory || validation.is_some();
-        // `PostMultiplied`: đích trung gian tạo trong scope vừa lỗi bị thả ngay (cùng byte trong sổ).
-        if let Some(post) = &mut self.post {
-            post.settle(scope_failed, &mut self.gpu.acct);
-        }
+        settle_frame(&mut self.gpu, self.post.as_mut(), scope_failed);
         let presented = step.is_ok();
         let mut early_attempt = FrameAttemptOutcome::Failed;
         let mut early_hard = false;
@@ -367,6 +352,106 @@ impl Renderer {
             dropped,
         })
     }
+}
+
+/// Bộ vẽ của một cửa sổ và cách bề mặt sẽ được cấu hình, trước khi có cấu hình bề mặt.
+pub(super) struct WindowGpu {
+    pub(super) gpu: Gpu,
+    /// Định dạng của bề mặt, cũng là định dạng đích của `gpu`.
+    pub(super) format: wgpu::TextureFormat,
+    pub(super) alpha_mode: wgpu::CompositeAlphaMode,
+    /// Chỉ bề mặt `PostMultiplied` (`needs_unpremultiply`).
+    pub(super) post: Option<PostMultipliedOutput>,
+}
+
+/// Định dạng của bề mặt có `formats` (capabilities): định dạng sRGB đầu tiên, không có thì định dạng đầu tiên.
+fn surface_format(formats: &[wgpu::TextureFormat]) -> Result<wgpu::TextureFormat, Error> {
+    formats
+        .iter()
+        .copied()
+        .find(|f| f.remove_srgb_suffix() != *f)
+        .or_else(|| formats.first().copied())
+        .ok_or_else(|| Error::Surface("surface reports no supported formats".into()))
+}
+
+/// Khả năng của định dạng `format` trên `adapter`. Bản test có móc `NO_MSAA_FORMAT`: adapter coi như không có 4 mẫu ở
+/// đúng định dạng đó (adapter thật nào cũng có, WP-MSAA 3.1).
+fn surface_features(
+    adapter: &wgpu::Adapter,
+    format: wgpu::TextureFormat,
+) -> wgpu::TextureFormatFeatureFlags {
+    let flags = adapter.get_texture_format_features(format).flags;
+    #[cfg(test)]
+    if NO_MSAA_FORMAT.with(std::cell::Cell::get) == Some(format) {
+        return flags - wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4;
+    }
+    flags
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Móc test của `surface_features`: định dạng mà adapter coi như không vẽ được 4 mẫu.
+    pub(super) static NO_MSAA_FORMAT: std::cell::Cell<Option<wgpu::TextureFormat>> = const { std::cell::Cell::new(None) };
+}
+
+/// Bộ vẽ của cửa sổ trên `adapter`, cho bề mặt có `formats` và `alpha_modes` (capabilities). Chọn định dạng
+/// (`surface_format`); `Msaa::X4` hỏi khả năng của CHÍNH định dạng đó (`require_msaa`, WP-MSAA 3.2: cửa sổ có thể chọn
+/// định dạng khác của offscreen) TRƯỚC khi xin device, không hỗ trợ thì `Error::Unsupported` nêu tên adapter và định
+/// dạng; `Msaa::Off` không hỏi gì. Rồi xin device, gắn `health`, tạo `Gpu` (định dạng không có số byte mỗi pixel bị
+/// từ chối ở đó, trước texture nào: 7.1, không có đường tính byte riêng cho cửa sổ), đặt số mẫu, và tạo pass chia
+/// alpha nếu bề mặt là `PostMultiplied`.
+pub(super) fn window_gpu(
+    adapter: &wgpu::Adapter,
+    formats: &[wgpu::TextureFormat],
+    alpha_modes: &[wgpu::CompositeAlphaMode],
+    msaa: Msaa,
+    health: &Arc<GpuHealth>,
+) -> Result<WindowGpu, Error> {
+    let format = surface_format(formats)?;
+    if msaa != Msaa::Off {
+        require_msaa(
+            surface_features(adapter, format),
+            &adapter.get_info().name,
+            format,
+        )?;
+    }
+    // Profiler (ADR 0017 Q4): xin `TIMESTAMP_QUERY` khi adapter có, như offscreen; hồ sơ device của
+    // ADR 0014 (mục 9.7) coi nó là feature tuỳ chọn. Không có thì `FrameStats::gpu` luôn `None`.
+    let timestamps = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: timestamps,
+        ..Default::default()
+    }))
+    .map_err(|e| Error::Device(e.to_string()))?;
+    attach_health(&device, health);
+    let alpha_mode = choose_alpha_mode(alpha_modes);
+    // Bộ vẽ trước mọi đối tượng khác: định dạng không có số byte mỗi pixel bị từ chối ở đây, trước khi tạo
+    // texture nào (WP-MSAA 7.1).
+    let mut gpu = Gpu::with_health(device, queue, format, Arc::clone(health))?;
+    gpu.set_samples(msaa.samples());
+    let post = needs_unpremultiply(alpha_mode)
+        .then(|| PostMultipliedOutput::new(&gpu.core.device, format))
+        .transpose()?;
+    Ok(WindowGpu {
+        gpu,
+        format,
+        alpha_mode,
+        post,
+    })
+}
+
+/// Sau error scope của khung (`scope_failed`: scope báo lỗi): đích trung gian `PostMultiplied` tạo trong scope lỗi bị thả
+/// (`PostMultipliedOutput::settle`), và attachment nhiều mẫu vừa tạo trong scope lỗi bị thả rồi vài khung vẽ 1 mẫu
+/// (`Gpu::finish_attachments`, như offscreen). `Renderer::render` và test của đường cửa sổ cùng gọi hàm này.
+pub(super) fn settle_frame(
+    gpu: &mut Gpu,
+    post: Option<&mut PostMultipliedOutput>,
+    scope_failed: bool,
+) {
+    if let Some(post) = post {
+        post.settle(scope_failed, &mut gpu.acct);
+    }
+    gpu.finish_attachments(scope_failed);
 }
 
 /// Khung đã vẽ xong nhưng chưa present.
