@@ -16,7 +16,7 @@ b6 adds the first oracles outside the lib test binary: `tests/offscreen/msaa.rs`
 CPU tests of `tests/clip.rs` and drops `MACON_UPDATE_GOLDEN` from the environment of every oracle (`run_command`).
 b7 adds `gpu::window_msaa_tests` (the window path without a window: `window_gpu`, `settle_frame`, the `PostMultiplied`
 staging target; GPU tests on the software adapter, one CPU test) and two tests of `tests/api_hygiene.rs`; MS-20 of 6.4
-is reached there.
+is reached there. b7 fix1 adds one CPU test of that file that reads `platform/mod.rs` (MS-144).
 
 POSIX only (home1 is Linux): a timeout kills the whole process group (`start_new_session` + `os.killpg`); the kit
 checks the platform first and stops with INFRA_ERROR elsewhere. Run from the root of a COPY of the worktree (e.g.
@@ -57,7 +57,7 @@ admission; its GPU oracle of 6.4, `wide_format_attachment_respects_the_hard_budg
 of 6.4 that b2 can check. b4 can check MS-9, MS-10, MS-11, MS-12, MS-13, MS-15, MS-22,
 MS-23 and MS-25; b5 can check MS-14, MS-16, MS-17, MS-24 and MS-26; b6 can check MS-19. The other ids are extra
 mutants, one per behaviour that 6.4 does not list, numbered after every id used so far by 6.4 and the kit (b1:
-MS-27..MS-36; b2: MS-37 and up; b4: MS-58 and up; b4 fix1: MS-81 and up; b5: MS-90 and up; b5 fix1: MS-107 and up; b6: MS-106, kept for it by 6.4, and MS-112 and up; b6 fix1: MS-130 and up); an id names ONE mutant (checked against the 6.4 table by
+MS-27..MS-36; b2: MS-37 and up; b4: MS-58 and up; b4 fix1: MS-81 and up; b5: MS-90 and up; b5 fix1: MS-107 and up; b6: MS-106, kept for it by 6.4, and MS-112 and up; b6 fix1: MS-130 and up; b7: MS-134 and up; b7 fix1: MS-144); an id names ONE mutant (checked against the 6.4 table by
 `test_classify.py`). MS-20 belongs to b7. Ids of mutants that no longer make sense
 are in `RETIRED` and never come back.
 Until msaab1-fix1 the kit named three extra mutants MS-24, MS-25, MS-26, ids that 6.4 now uses for other mutants;
@@ -90,6 +90,7 @@ HEADLESS = f"{ENG}/src/headless.rs"
 SURFACE = f"{ENG}/src/gpu/surface.rs"
 UNPREMULTIPLY = f"{ENG}/src/gpu/unpremultiply.rs"
 EVENT = f"{ENG}/src/runtime/event.rs"
+PLATFORM = f"{ENG}/src/platform/mod.rs"
 CLIP = f"{ENG}/tests/clip.rs"
 COMMON = f"{ENG}/tests/common/mod.rs"
 
@@ -212,6 +213,8 @@ W_POST = ("lib", W + "post_multiplied_x4_matches_off")
 W_STAGING = ("lib", W + "staging_releases_idle_msaa_before_refusing")
 W_BYTES = ("lib", W + "staging_format_without_a_byte_size_is_a_named_error")
 H_WINDOW = ("api_hygiene", "window_config_with_msaa")
+# b7 fix1: the call of `Renderer::new` in `platform`, read from the source (CPU, no window).
+W_PLATFORM = ("lib", W + "platform_passes_the_window_msaa_to_the_renderer")
 
 ALL_ORACLES = [P_ACCEPT, P_K13, P_LIMITS, P_ARB, P_RESOLVE, T_BYTES, T_SIZE, T_KEY, T_FLAGS, T_TRIM, T_RANDOM,
                G_WIDE, PT_ONCE, PT_OFF, PT_BUILDS, P_ROOT, T_SAVES, OM_DRAWS, OM_CLEAR, OM_COUNTS, OM_CHILD,
@@ -221,7 +224,8 @@ ALL_ORACLES = [P_ACCEPT, P_K13, P_LIMITS, P_ARB, P_RESOLVE, T_BYTES, T_SIZE, T_K
                R_DEGRADED, R_DRAWN, R_MODEL, SC_SHARE, SC_DIRECT, SC_PARTIAL, SC_QUOTA, SC_TABLE, SC_N4, SC_N3, SC_FOUR,
                SC_BUDGET, SC_APP, SC_RANDOM, SC_IDS, SC_STAY, T_UNSUPPORTED, OM_UNSUPPORTED, M_COUNTS, M_LEVEL, M_ALLOC,
                M_HEADLESS, H_DEFAULT, H_OFFSCREEN, H_HEADLESS, I_AB, I_SHAPES, I_GRADIENT, I_EMOJI, I_RTL, I_CLIP,
-               C_JUDGE, C_PROBE, W_FORMAT, W_FAILED, W_POST, W_STAGING, W_BYTES, H_WINDOW]
+               C_JUDGE, C_PROBE, W_FORMAT, W_FAILED, W_POST, W_STAGING, W_BYTES, H_WINDOW,
+               W_PLATFORM]
 
 # Old kit id → current id (msaab1-fix1): the runs `msaab1-kit-1217`, `msaab1-kit2-1217`, `msaab1-kit3-1217` logged
 # the old ids, which 6.4 of the plan now gives to other mutants. Only for logs without `KIT_IDS` (b4).
@@ -932,6 +936,11 @@ MUTANTS = [
         "            msaa: Msaa::Off,\n",
         "            msaa: Msaa::X4,\n")],
      [H_DEFAULT]),
+    # b7 fix1 (Codex b7 round 1): no test opened a window, so a `platform` that passed `Off` stayed green.
+    ("MS-144", "`platform` tạo bộ vẽ cửa sổ bằng `Msaa::Off` thay vì `WindowConfig::msaa`", [(PLATFORM,
+        "Renderer::new(window.clone(), (size.width, size.height), self.config.msaa)?;\n",
+        "Renderer::new(window.clone(), (size.width, size.height), crate::graphics::msaa::Msaa::Off)?;\n")],
+     [W_PLATFORM]),
 ]
 
 VERDICTS = ["PASS", "KILLED", "SURVIVED", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR"]
