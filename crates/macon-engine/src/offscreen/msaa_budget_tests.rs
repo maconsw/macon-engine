@@ -1,5 +1,5 @@
-//! Ngân sách của vẽ 4 mẫu offscreen (WP-MSAA b4, `changes/WP-MSAA.md` 3.5, mục 4): khung D xin chỗ cho attachment qua
-//! bốn nhánh N1–N4, hạ cả khung xuống 1 mẫu khi thiếu chỗ (đếm một lần mỗi lần thử), attachment rảnh không bao giờ làm
+//! Ngân sách của vẽ 4 mẫu offscreen (WP-MSAA b4, `changes/WP-MSAA.md` 3.5, mục 4): khung xin chỗ cho attachment qua bốn
+//! nhánh N1–N4, hạ cả khung xuống 1 mẫu khi thiếu chỗ (đếm một lần mỗi lần thử), attachment rảnh không bao giờ làm
 //! bỏ primitive, và tổng byte giữ không vượt trần ở thời điểm nào. Bật 4 mẫu bằng bộ đặt chỉ có ở bản test, như
 //! `msaa_tests`.
 //!
@@ -19,16 +19,18 @@ use crate::text::TextStyle;
 
 /// Font chỉ có emoji màu (CBDT): mọi glyph cần atlas màu.
 const EMOJI: &[u8] = include_bytes!("../../tests/fonts/MaconTestEmoji.ttf");
-const QUAD: u64 = BYTES_PER_QUAD as u64;
-const BACKGROUND: Color = Color::rgb(0.12, 0.14, 0.18);
+pub(super) const QUAD: u64 = BYTES_PER_QUAD as u64;
+pub(super) const BACKGROUND: Color = Color::rgb(0.12, 0.14, 0.18);
 /// Cỡ đích của phần lớn ca (dp = pixel ở scale 1), và một cỡ lớn hơn cho khung trước.
-const SIZE: (u32, u32) = (160, 96);
+pub(super) const SIZE: (u32, u32) = (160, 96);
 const LARGER: (u32, u32) = (200, 120);
+/// Cỡ đích nhỏ: attachment của nó không đủ chỗ cho attachment của một khung `SIZE`.
+const SMALL: (u32, u32) = (64, 48);
 
 /// Đồng hồ đứng yên: ô rảnh của pool chỉ già theo số khung, không theo tốc độ máy (`T_IDLE`).
-static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+pub(super) static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
-fn renderer(samples: u32, retained: bool) -> Option<OffscreenRenderer> {
+pub(super) fn renderer(samples: u32, retained: bool) -> Option<OffscreenRenderer> {
     let config = OffscreenConfig::new()
         .with_prefer_software(true)
         .with_retained_target(retained);
@@ -47,11 +49,11 @@ fn renderer(samples: u32, retained: bool) -> Option<OffscreenRenderer> {
     }
 }
 
-fn text_system() -> TextSystem {
+pub(super) fn text_system() -> TextSystem {
     TextSystem::with_font_data(FONT.to_vec()).expect("font thử")
 }
 
-fn draw(
+pub(super) fn draw(
     r: &mut OffscreenRenderer,
     list: &DisplayList,
     size: (u32, u32),
@@ -70,34 +72,34 @@ fn draw(
 }
 
 /// Ảnh của một lần thử phải thành công (đỏ ở `assert!`, không ở `expect`).
-fn image(result: Result<Image, Error>, what: &str) -> Image {
+pub(super) fn image(result: Result<Image, Error>, what: &str) -> Image {
     assert!(result.is_ok(), "{what}: {:?}", result.as_ref().err());
     result.expect("đã khẳng định ở trên")
 }
 
 /// Số lần hạ mẫu: (của lần thử vừa xong, cộng dồn của bộ vẽ).
-fn degraded(r: &OffscreenRenderer, work: &FrameWork) -> (u64, u64) {
+pub(super) fn degraded(r: &OffscreenRenderer, work: &FrameWork) -> (u64, u64) {
     (work.effects_degraded, r.gpu.acct.effects_degraded)
 }
 
 /// Byte đích offscreen và buffer đọc về (mỗi hàng đệm tới bội của 256).
-fn target_bytes((w, h): (u32, u32)) -> u64 {
+pub(super) fn target_bytes((w, h): (u32, u32)) -> u64 {
     let row = (u64::from(w) * 4).next_multiple_of(256);
     u64::from(w) * u64::from(h) * 4 + row * u64::from(h)
 }
 
 /// Byte attachment 4 mẫu, 4 byte mỗi pixel.
-fn attachment_bytes((w, h): (u32, u32)) -> u64 {
+pub(super) fn attachment_bytes((w, h): (u32, u32)) -> u64 {
     u64::from(w) * u64::from(h) * 4 * 4
 }
 
 /// Phần giữ ngoài pool (atlas glyph và atlas màu nếu đã có).
-fn fixed_bytes(r: &OffscreenRenderer) -> u64 {
+pub(super) fn fixed_bytes(r: &OffscreenRenderer) -> u64 {
     r.resource_stats().gpu_bytes_held - r.gpu.pool_bytes().2
 }
 
 /// `n` hình 6 × 6 trải trên đích.
-fn rects(n: usize) -> DisplayList {
+pub(super) fn rects(n: usize) -> DisplayList {
     let mut list = DisplayList::new();
     for i in 0..n {
         let (x, y) = ((i % 15) as f32 * 10.0, (i / 15 % 9) as f32 * 10.0);
@@ -113,7 +115,7 @@ fn rects(n: usize) -> DisplayList {
 }
 
 /// Một dòng chữ; chuỗi không có dấu cách nên mỗi ký tự là một glyph.
-fn text(content: &str) -> DisplayList {
+pub(super) fn text(content: &str) -> DisplayList {
     let mut list = DisplayList::new();
     list.push_text(TextPrimitive::new(
         Point::new(2.0, 20.0),
@@ -125,7 +127,7 @@ fn text(content: &str) -> DisplayList {
 }
 
 /// `list` rồi `more` (cùng thứ tự vẽ).
-fn with(mut list: DisplayList, more: &DisplayList) -> DisplayList {
+pub(super) fn with(mut list: DisplayList, more: &DisplayList) -> DisplayList {
     for primitive in more.iter() {
         list.push(primitive.clone());
     }
@@ -152,7 +154,7 @@ fn viewport(size: (u32, u32)) -> DisplayList {
 }
 
 /// Khung 1 mẫu: ảnh giống `Off` từng byte (I-7).
-fn same(off: &Image, x4: &Image, what: &str) {
+pub(super) fn same(off: &Image, x4: &Image, what: &str) {
     assert_eq!((off.width, off.height), (x4.width, x4.height), "{what}");
     assert_eq!(
         off.max_channel_diff(x4),
@@ -272,15 +274,15 @@ fn idle_msaa_yields_to(case: &IdleCase) -> bool {
             off.resource_stats().diagnostics,
             "{what}: bộ đếm như Off"
         );
-        let four = *name != "viewport" && before == LARGER;
-        if four {
-            assert_eq!(x4.gpu.drawn_samples, [MSAA_SAMPLES], "{what}");
+        assert_eq!(x4.gpu.drawn_samples.len() as u32, work.passes, "{what}");
+        if before == LARGER {
+            let samples = &x4.gpu.drawn_samples;
+            assert!(samples.iter().all(|&n| n == MSAA_SAMPLES), "{what}");
             assert_eq!(degraded(&x4, &work), (0, 0), "{what}");
             close(&a, &b, &what);
         } else {
             assert!(x4.gpu.drawn_samples.iter().all(|&n| n == 1), "{what}");
-            let expected = u64::from(*name != "viewport");
-            assert_eq!(degraded(&x4, &work), (expected, expected), "{what}");
+            assert_eq!(degraded(&x4, &work), (1, 1), "{what}");
             assert!(
                 x4.gpu.msaa_targets().is_empty(),
                 "{what}: attachment đã thả"
@@ -338,8 +340,8 @@ fn idle_msaa_never_cuts_a_long_text() {
     });
 }
 
-/// `R` đang giữ và một attachment rảnh (cờ `R` vừa bật): hình chỉ vừa khi có gì đó được thả ⇒ attachment rảnh bị thả,
-/// `R` ở lại (thứ tự 3.5: attachment rảnh, ô rảnh khác, rồi `R`).
+/// `R` đang giữ và một attachment rảnh cỡ khác: hình chỉ vừa khi có gì đó được thả ⇒ attachment rảnh bị thả, `R` ở lại (thứ
+/// tự 3.5: attachment rảnh, ô rảnh khác, rồi `R`). Chỗ vừa thả đủ cho attachment của khung: vẽ 4 mẫu.
 #[test]
 fn idle_msaa_is_released_before_the_scene_target() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -347,10 +349,13 @@ fn idle_msaa_is_released_before_the_scene_target() {
         return;
     };
     let mut text = text_system();
-    image(draw(&mut x4, &rects(1), SIZE, &mut text).0, "4 mẫu");
-    let idle = attachment_bytes(SIZE);
+    image(draw(&mut x4, &rects(1), LARGER, &mut text).0, "4 mẫu");
+    let idle = attachment_bytes(LARGER);
     x4.set_retained_target(true);
+    // Khung cấp `R` vẽ 1 mẫu: pool không có attachment nào khác.
+    x4.gpu.set_samples(1);
     image(draw(&mut x4, &rects(1), SIZE, &mut text).0, "cấp R");
+    x4.gpu.set_samples(MSAA_SAMPLES);
     let scene = u64::from(SIZE.0) * u64::from(SIZE.1) * 4;
     assert_eq!(x4.gpu.pool_bytes(), (scene, idle, scene + idle));
     let budget = fixed_bytes(&x4) + target_bytes(SIZE) + scene + idle + 40 * QUAD - 1;
@@ -360,7 +365,13 @@ fn idle_msaa_is_released_before_the_scene_target() {
     let log = admit_log::take();
     assert_eq!(log.count(|s| s == admit_log::Step::Shed), 0, "{log:?}");
     assert_eq!(log.over, 0, "{log:?}");
-    assert_eq!(x4.gpu.pool_bytes(), (scene, 0, scene), "giữ R");
+    let drawn = attachment_bytes(SIZE);
+    assert_eq!(
+        x4.gpu.pool_bytes(),
+        (scene, drawn, scene + drawn),
+        "giữ R, thả attachment rảnh"
+    );
+    assert_eq!(x4.gpu.drawn_samples, [MSAA_SAMPLES]);
 }
 
 /// Texture viewport rảnh chiếm chỗ của một hình: bộ vẽ 4 mẫu thả nó trước khi bỏ hình (3.5), còn `Off` giữ nguyên hành vi
@@ -375,7 +386,9 @@ fn idle_viewports_yield_to_a_rect_only_when_msaa_is_requested() {
         };
         let mut text = text_system();
         let list = viewport((40, 30));
+        r.gpu.set_samples(1);
         image(draw(&mut r, &list, SIZE, &mut text).0, "viewport");
+        r.gpu.set_samples(samples);
         assert_eq!(r.gpu.pool_bytes(), (0, view, view));
         let budget = fixed_bytes(&r) + target_bytes(SIZE) + view + 40 * QUAD - 1;
         r.set_budget(ResourceBudget::new(budget, u64::MAX));
@@ -397,7 +410,8 @@ fn idle_viewports_yield_to_a_rect_only_when_msaa_is_requested() {
 }
 
 /// Texture của một viewport mới chỉ thiếu chỗ của attachment rảnh: attachment bị thả, texture viewport rảnh khác ở lại
-/// (bậc đầu của thang), khi `R` vắng và khi `R` đang giữ (`R` cũng ở lại).
+/// (bậc đầu của thang), khi `R` vắng và khi `R` đang giữ (`R` cũng ở lại). Attachment đó nhỏ hơn attachment mà khung cần, nên
+/// khung hạ xuống 1 mẫu (N4: không thả thêm gì).
 #[test]
 fn a_viewport_takes_the_room_of_idle_msaa_first() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -406,13 +420,15 @@ fn a_viewport_takes_the_room_of_idle_msaa_first() {
             return;
         };
         let mut text = text_system();
-        image(draw(&mut x4, &rects(1), SIZE, &mut text).0, "attachment");
+        image(draw(&mut x4, &rects(1), SMALL, &mut text).0, "attachment");
         x4.set_retained_target(retained);
         let list = viewport((40, 30));
+        x4.gpu.set_samples(1);
         image(draw(&mut x4, &list, SIZE, &mut text).0, "viewport");
+        x4.gpu.set_samples(MSAA_SAMPLES);
         let scene = u64::from(retained) * u64::from(SIZE.0) * u64::from(SIZE.1) * 4;
         let (view, new) = (40 * 30 * 4, 50 * 30 * 4);
-        let idle = attachment_bytes(SIZE) + view;
+        let idle = attachment_bytes(SMALL) + view;
         assert_eq!(x4.gpu.pool_bytes(), (scene, idle, scene + idle));
         let budget = fixed_bytes(&x4) + target_bytes(SIZE) + scene + idle + new;
         x4.set_budget(ResourceBudget::new(budget, u64::MAX));
@@ -421,14 +437,15 @@ fn a_viewport_takes_the_room_of_idle_msaa_first() {
         let kept = view + new;
         let what = format!("R {retained}");
         assert_eq!(x4.gpu.pool_bytes(), (scene, kept, scene + kept), "{what}");
+        assert_eq!(x4.gpu.drawn_samples, [1, 1], "{what}");
     }
 }
 
 /// PRNG tất định (xorshift64*), như các test ngẫu nhiên khác của crate.
-struct Rng(u64);
+pub(super) struct Rng(pub(super) u64);
 
 impl Rng {
-    fn below(&mut self, n: u64) -> u64 {
+    pub(super) fn below(&mut self, n: u64) -> u64 {
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
         self.0 ^= self.0 >> 27;
@@ -526,7 +543,14 @@ fn hard_budget_is_never_exceeded_mid_frame() {
         short += u32::from(degraded(&x4, &work).0 == 1);
         assert!(degraded(&x4, &work).0 <= 1, "{what}");
         if let (Ok(a), Ok(b)) = (a, b) {
-            if x4.gpu.drawn_samples == [MSAA_SAMPLES] {
+            assert!(
+                x4.gpu
+                    .drawn_samples
+                    .iter()
+                    .all(|n| *n == x4.gpu.drawn_samples[0]),
+                "{what}: một số mẫu cho cả khung"
+            );
+            if x4.gpu.drawn_samples[0] == MSAA_SAMPLES {
                 four += 1;
                 close(&a, &b, &what);
             } else {
@@ -681,12 +705,18 @@ fn x4_drops_the_primitives_that_off_drops() {
             let held = idle_view.map_or(0, |(w, h)| u64::from(w) * u64::from(h) * 4);
             let mut extra = 0;
             while extra <= need + held {
-                for (r, text) in [(&mut off, &mut text_off), (&mut x4, &mut text_x4)] {
+                for (r, text, samples) in [
+                    (&mut off, &mut text_off, 1),
+                    (&mut x4, &mut text_x4, MSAA_SAMPLES),
+                ] {
                     r.set_budget(ResourceBudget::default());
                     r.gpu.release_idle_viewports();
                     image(draw(r, &rects(1), small, text).0, "attachment");
                     if let Some(size) = idle_view {
+                        // 1 mẫu: chỉ để lại texture viewport, không để lại attachment của khung đó.
+                        r.gpu.set_samples(1);
                         image(draw(r, &viewport(size), SIZE, text).0, "viewport");
+                        r.gpu.set_samples(samples);
                     }
                 }
                 let idle = attachment_bytes(small) + held;
@@ -817,30 +847,61 @@ fn a_redraw_spends_one_waiting_frame() {
 
 // ---------------------------------------------------------------- hành động của từng nhánh (N1–N4) khi `R` đang giữ
 
-/// Bộ vẽ 4 mẫu đang giữ `R` cỡ `SIZE`, một texture viewport rảnh và một attachment rảnh cỡ `LARGER`; trả bộ vẽ, byte `R`,
-/// byte viewport. Khung có `R` chưa vẽ 4 mẫu (b5), nên các test dưới gọi thẳng phép chọn của bộ vẽ ở giữa hai khung.
-fn loaded_pool() -> Option<(OffscreenRenderer, u64, u64)> {
-    let mut x4 = renderer(MSAA_SAMPLES, false)?;
-    let mut text = text_system();
-    image(draw(&mut x4, &rects(1), LARGER, &mut text).0, "attachment");
-    x4.set_retained_target(true);
-    let list = viewport((40, 30));
-    image(draw(&mut x4, &list, SIZE, &mut text).0, "R và viewport");
-    let (scene, view) = (u64::from(SIZE.0) * u64::from(SIZE.1) * 4, 40 * 30 * 4);
-    let transient = attachment_bytes(LARGER) + view;
-    assert_eq!(
-        x4.gpu.pool_bytes(),
-        (scene, transient, scene + transient),
-        "pool của ca"
-    );
-    Some((x4, scene, view))
+/// Bộ vẽ 4 mẫu giữa hai khung, đang giữ `R` cỡ `SIZE`, một texture viewport rảnh và một attachment rảnh cỡ `SMALL`.
+struct LoadedPool {
+    x4: OffscreenRenderer,
+    text: TextSystem,
+    scene: u64,
+    view: u64,
+    /// Byte mọi ô rảnh.
+    idle: u64,
 }
 
-/// Xin chỗ cho một attachment cỡ `SIZE` ở trần `fixed + extra`, `live` byte instance.
-fn grant(x4: &mut OffscreenRenderer, extra: u64, live: u64) -> bool {
-    let max = fixed_bytes(x4) + extra;
-    x4.set_budget(ResourceBudget::new(max, u64::MAX));
-    x4.gpu.grant_attachment_of(SIZE, live)
+impl LoadedPool {
+    /// Số hình của khung được xét.
+    const RECTS: usize = 7;
+
+    fn new() -> Option<Self> {
+        let mut x4 = renderer(MSAA_SAMPLES, false)?;
+        let mut text = text_system();
+        image(draw(&mut x4, &rects(1), SMALL, &mut text).0, "attachment");
+        x4.set_retained_target(true);
+        // Khung 1 mẫu: để lại `R` và texture viewport, không để lại attachment.
+        x4.gpu.set_samples(1);
+        let list = viewport((40, 30));
+        image(draw(&mut x4, &list, SIZE, &mut text).0, "R và viewport");
+        x4.gpu.set_samples(MSAA_SAMPLES);
+        let (scene, view) = (u64::from(SIZE.0) * u64::from(SIZE.1) * 4, 40 * 30 * 4);
+        let idle = attachment_bytes(SMALL) + view;
+        assert_eq!(
+            x4.gpu.pool_bytes(),
+            (scene, idle, scene + idle),
+            "pool của ca"
+        );
+        Some(Self {
+            x4,
+            text,
+            scene,
+            view,
+            idle,
+        })
+    }
+
+    /// Vẽ một khung `RECTS` hình cỡ `SIZE`, trần = phần giữ ngoài pool + đích + instance + một attachment cỡ `SIZE` + `pool`.
+    /// Trả số mẫu đã vẽ, số lần hạ, và byte pool sau khung `(R, tạm)`.
+    fn frame(&mut self, pool: u64, short: u64) -> (Vec<u32>, u64, (u64, u64)) {
+        let need = Self::RECTS as u64 * QUAD + attachment_bytes(SIZE) + pool - short;
+        let max = fixed_bytes(&self.x4) + target_bytes(SIZE) + need;
+        self.x4.set_budget(ResourceBudget::new(max, u64::MAX));
+        admit_log::start();
+        let list = rects(Self::RECTS);
+        let (result, work) = draw(&mut self.x4, &list, SIZE, &mut self.text);
+        assert_eq!(admit_log::take().over, 0, "vượt trần giữa khung");
+        image(result, "khung được xét");
+        let (scene, transient, _) = self.x4.gpu.pool_bytes();
+        let samples = self.x4.gpu.drawn_samples.clone();
+        (samples, degraded(&self.x4, &work).0, (scene, transient))
+    }
 }
 
 /// N4 (không vừa kể cả khi thả hết): GIỮ `R` và texture viewport rảnh, chỉ thả attachment rảnh. Dùng phép nhận chỗ chung
@@ -848,34 +909,31 @@ fn grant(x4: &mut OffscreenRenderer, extra: u64, live: u64) -> bool {
 #[test]
 fn a_refused_attachment_keeps_the_scene_target_and_other_idle_slots() {
     let _watchdog = crate::gpu::test_watchdog();
-    let Some((mut x4, scene, view)) = loaded_pool() else {
+    let Some(mut pool) = LoadedPool::new() else {
         return;
     };
-    let live = 7 * QUAD;
-    assert!(!grant(&mut x4, live + attachment_bytes(SIZE) - 1, live));
-    assert_eq!(x4.gpu.pool_bytes(), (scene, view, scene + view));
-    assert!(x4.gpu.retained.state() != SceneTargetState::Absent);
+    let got = pool.frame(0, 1);
+    assert_eq!(got, (vec![1], 1, (pool.scene, pool.view)));
+    assert!(pool.x4.gpu.retained.state() != SceneTargetState::Absent);
 }
 
 /// N1 không thả gì; N2 (vừa khi thả ô rảnh) giữ `R`; N3 (chỉ vừa khi thả cả `R`) thả ô rảnh và `R`.
 #[test]
 fn an_attachment_releases_idle_slots_then_the_scene_only_when_that_is_enough() {
     let _watchdog = crate::gpu::test_watchdog();
-    let live = 7 * QUAD;
-    let want = live + attachment_bytes(SIZE);
-    let Some((mut x4, scene, view)) = loaded_pool() else {
+    let new = attachment_bytes(SIZE);
+    for (name, short) in [("N1", 0), ("N2", 1)] {
+        let Some(mut pool) = LoadedPool::new() else {
+            return;
+        };
+        let got = pool.frame(pool.scene + pool.idle, short);
+        let kept = if short == 0 { pool.idle } else { 0 };
+        assert_eq!(got, (vec![4], 0, (pool.scene, kept + new)), "{name}");
+    }
+    let Some(mut pool) = LoadedPool::new() else {
         return;
     };
-    let idle = attachment_bytes(LARGER) + view;
-    let all = (scene, idle, scene + idle);
-    assert!(grant(&mut x4, want + scene + idle, live), "N1");
-    assert_eq!(x4.gpu.pool_bytes(), all, "N1 giữ mọi ô");
-    assert!(grant(&mut x4, want + scene + idle - 1, live), "N2");
-    assert_eq!(x4.gpu.pool_bytes(), (scene, 0, scene), "N2 giữ R");
-    let Some((mut x4, scene, _)) = loaded_pool() else {
-        return;
-    };
-    assert!(grant(&mut x4, want + scene - 1, live), "N3");
-    assert_eq!(x4.gpu.pool_bytes(), (0, 0, 0), "N3 thả ô rảnh và R");
-    assert!(x4.gpu.retained.state() == SceneTargetState::Absent);
+    let got = pool.frame(pool.scene, 1);
+    assert_eq!(got, (vec![4], 0, (0, new)), "N3 thả ô rảnh và R");
+    assert!(pool.x4.gpu.retained.state() == SceneTargetState::Absent);
 }

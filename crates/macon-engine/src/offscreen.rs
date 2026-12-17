@@ -866,6 +866,8 @@ mod idle_tests;
 #[cfg(test)]
 mod msaa_budget_tests;
 #[cfg(test)]
+mod msaa_scene_tests;
+#[cfg(test)]
 mod msaa_tests;
 #[cfg(test)]
 mod paint_tests;

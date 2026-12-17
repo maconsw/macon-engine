@@ -1037,6 +1037,52 @@ fn root_draws_into_the_attachment_and_resolves() {
     );
 }
 
+/// Viewport nhiều mẫu (WP-MSAA b5, 3.3): hai viewport cùng cỡ và lớp chính, khung 4 mẫu. Mỗi pass viewport vẽ vào attachment
+/// cùng cỡ với `Clear` và `Discard` rồi resolve vào texture của CHÍNH nó; hai pass cùng cỡ dùng MỘT `TargetId`, sống từ
+/// pass đầu tới pass cuối dùng nó, nên đỉnh byte chỉ tính nó một lần. Số pass không đổi.
+#[test]
+fn viewports_of_one_size_resolve_from_one_attachment() {
+    let (small, large) = (
+        TargetDesc::msaa(VP.size, FMT),
+        TargetDesc::msaa(SURFACE, FMT),
+    );
+    let mut fx = Fx::new();
+    let mut plan = FramePlan::new();
+    let mut attachments = Vec::new();
+    let mut targets = Vec::new();
+    for layer in [1, 2] {
+        let slot = fx.lend(VP);
+        let target = plan.viewport(VP, slot, LayerIndex(layer), BG);
+        targets.push(target.expect("khai viewport"));
+        let id = attach(&mut fx, &mut plan, &mut attachments, VP.size);
+        plan.draw_last_through(id);
+    }
+    let root = attach(&mut fx, &mut plan, &mut attachments, SURFACE);
+    let reads = targets.clone();
+    plan.root(
+        PlanPath::Direct,
+        LayerIndex(0),
+        BG,
+        reads,
+        SURFACE,
+        Some(root),
+    );
+    assert_eq!(attachments.len(), 2);
+    let shared = attachments[0].1;
+    assert_eq!(plan.passes().len(), 3);
+    for (pass, target) in plan.passes().iter().zip(&targets) {
+        assert_eq!(pass.target, TargetRef::Transient(shared));
+        assert_eq!(pass.resolve_to, Some(*target));
+        assert_eq!((pass.load, pass.store), (Load::Clear(BG), Store::Discard));
+    }
+    assert_eq!(plan.root_samples(), MSAA_SAMPLES);
+    let lifetimes = fx.check(&plan).expect("hợp lệ");
+    assert_eq!(lifetimes.span(shared), Some((0, 1)));
+    assert_eq!(lifetimes.span(root), Some((2, 2)));
+    let peak = (2 * VP.bytes() + small.bytes()).max(2 * VP.bytes() + large.bytes());
+    assert_eq!(lifetimes.peak_bytes(), peak);
+}
+
 #[test]
 fn first_error_follows_pass_order() {
     // Pass 1 sai K9, pass 2 sai K5: báo pass 1.
@@ -1810,16 +1856,74 @@ fn arbitrary_plans_match_the_reference_checker() {
 }
 
 /// Một khung từ cảnh (4.4 (2)): viewport cấp một tầng (lồng bị bỏ, cỡ 0 bị bỏ, như `draw.rs`), lớp chính theo
-/// đường. Trả fixture, kế hoạch, số viewport được vẽ và tổng byte của chúng.
+/// đường. Trả fixture, kế hoạch và số viewport được vẽ.
 struct SceneCase {
     fx: Fx,
     plan: FramePlan,
     path: PlanPath,
     drawn: usize,
-    bytes: u64,
     scene_present: bool,
-    /// Attachment 4 mẫu của lớp chính (WP-MSAA b3), khai sau các viewport như `draw.rs`.
-    attachment: Option<TargetId>,
+    /// Cỡ đích của từng pass vẽ, theo thứ tự (các viewport rồi lớp chính).
+    sizes: Vec<(u32, u32)>,
+    /// Target của từng viewport.
+    targets: Vec<TargetRef>,
+    /// Attachment 4 mẫu theo cỡ (WP-MSAA b5: cả khung 4 mẫu, pass cùng cỡ dùng chung), khai ở pass đầu tiên dùng nó như
+    /// `draw.rs`; rỗng: khung 1 mẫu.
+    attachments: Vec<((u32, u32), TargetId)>,
+}
+
+impl SceneCase {
+    /// Attachment của pass vẽ cỡ `size`.
+    fn attachment(&self, size: (u32, u32)) -> Option<TargetId> {
+        self.attachments
+            .iter()
+            .find(|(s, _)| *s == size)
+            .map(|(_, id)| *id)
+    }
+
+    /// Đỉnh byte tính thẳng: ở pass thứ `i`, mọi texture viewport đã vẽ (sống tới lớp chính) cộng mọi attachment có pass
+    /// cùng cỡ ở cả hai phía của `i` (kể cả `i`).
+    fn peak(&self) -> u64 {
+        let textures = |i: usize| -> u64 {
+            let drawn = &self.sizes[..self.drawn.min(i + 1)];
+            drawn
+                .iter()
+                .map(|&s| TargetDesc::viewport(s, FMT).bytes())
+                .sum()
+        };
+        let attachments = |i: usize| -> u64 {
+            let alive =
+                |s: &(u32, u32)| self.sizes[..=i].contains(s) && self.sizes[i..].contains(s);
+            self.attachments
+                .iter()
+                .filter(|(s, _)| alive(s))
+                .map(|(s, _)| TargetDesc::msaa(*s, FMT).bytes())
+                .sum()
+        };
+        (0..self.sizes.len())
+            .map(|i| textures(i) + attachments(i))
+            .max()
+            .unwrap_or(0)
+    }
+}
+
+/// Attachment cỡ `size` của khung 4 mẫu: khai ở lần dùng đầu, các pass sau cùng cỡ dùng lại.
+fn attach(
+    fx: &mut Fx,
+    plan: &mut FramePlan,
+    attachments: &mut Vec<((u32, u32), TargetId)>,
+    size: (u32, u32),
+) -> TargetId {
+    if let Some((_, id)) = attachments.iter().find(|(s, _)| *s == size) {
+        return *id;
+    }
+    let desc = TargetDesc::msaa(size, FMT);
+    let slot = fx.lend(desc);
+    let id = plan
+        .declare(desc, TargetKind::MsaaAttachment, slot)
+        .expect("khai attachment");
+    attachments.push((size, id));
+    id
 }
 
 fn scene_case(rng: &mut Rng) -> SceneCase {
@@ -1843,7 +1947,8 @@ fn scene_case(rng: &mut Rng) -> SceneCase {
     }
     let mut plan = FramePlan::new();
     let mut reads = Vec::new();
-    let (mut drawn, mut bytes) = (0, 0);
+    let (mut sizes, mut attachments) = (Vec::new(), Vec::new());
+    let msaa = rng.chance(40);
     // C không dựng lớp nào nên không có viewport.
     let count = if path == PlanPath::Cached {
         0
@@ -1853,6 +1958,9 @@ fn scene_case(rng: &mut Rng) -> SceneCase {
     for v in 0..count {
         let size = if rng.chance(10) {
             (0, 1 + rng.below(30) as u32)
+        } else if rng.chance(50) {
+            // Cỡ lặp lại, gồm cả cỡ đích: dùng chung attachment.
+            rng.pick(&[(8, 4), (5, 3), SURFACE])
         } else {
             (1 + rng.below(40) as u32, 1 + rng.below(40) as u32)
         };
@@ -1868,27 +1976,31 @@ fn scene_case(rng: &mut Rng) -> SceneCase {
             plan.viewport(desc, slot, LayerIndex(v as u32 + 1), BG)
                 .expect("khai viewport"),
         );
-        drawn += 1;
-        bytes += desc.bytes();
+        sizes.push(size);
+        if msaa {
+            let id = attach(&mut fx, &mut plan, &mut attachments, size);
+            plan.draw_last_through(id);
+        }
     }
-    // Lớp chính 4 mẫu: attachment cỡ đích (byte của nó vào `bytes`: mọi target tạm cùng sống ở pass lớp chính). C
-    // không có pass vẽ nên không có attachment.
-    let attachment = (path != PlanPath::Cached && rng.chance(40)).then(|| {
-        let desc = TargetDesc::msaa(SURFACE, FMT);
-        bytes += desc.bytes();
-        let slot = fx.lend(desc);
-        plan.declare(desc, TargetKind::MsaaAttachment, slot)
-            .expect("khai attachment")
-    });
+    let drawn = sizes.len();
+    // C không có pass vẽ lớp chính nên không có attachment của nó.
+    let attachment = if path == PlanPath::Cached {
+        None
+    } else {
+        sizes.push(SURFACE);
+        msaa.then(|| attach(&mut fx, &mut plan, &mut attachments, SURFACE))
+    };
+    let targets = reads.clone();
     plan.root(path, LayerIndex(0), BG, reads, SURFACE, attachment);
     SceneCase {
         fx,
         plan,
         path,
         drawn,
-        bytes,
         scene_present,
-        attachment,
+        sizes,
+        targets,
+        attachments,
     }
 }
 
@@ -1906,6 +2018,7 @@ impl SceneCase {
 #[test]
 fn scene_plans_are_valid_exactly_when_their_inputs_are() {
     let (mut msaa_direct, mut msaa_full, mut msaa_partial) = (0, 0, 0);
+    let (mut msaa_viewports, mut shared, mut shared_with_root) = (0, 0, 0);
     for seed in 0..SEEDS {
         let mut rng = Rng::new(seed ^ 0x5CE7E);
         let case = scene_case(&mut rng);
@@ -1940,22 +2053,27 @@ fn scene_plans_are_valid_exactly_when_their_inputs_are() {
                 PlanPath::Direct => TargetRef::Surface,
                 _ => TargetRef::Persistent(TargetOwner::Scene),
             };
-            let expected = match case.attachment {
-                Some(id) => (TargetRef::Transient(id), Store::Discard, Some(output)),
-                None => (output, Store::Store, None),
-            };
-            let root = &passes[case.drawn];
-            assert_eq!(
-                (root.target, root.store, root.resolve_to),
-                expected,
-                "seed {seed}"
-            );
+            // Như pass của lớp chính: mỗi viewport vẽ thẳng vào target của nó, hoặc qua attachment CÙNG CỠ.
+            let outputs = case.targets.iter().copied().chain([output]);
+            for ((pass, output), size) in passes.iter().zip(outputs).zip(&case.sizes) {
+                let expected = match case.attachment(*size) {
+                    Some(id) => (TargetRef::Transient(id), Store::Discard, Some(output)),
+                    None => (output, Store::Store, None),
+                };
+                assert_eq!(
+                    (pass.target, pass.store, pass.resolve_to),
+                    expected,
+                    "seed {seed}"
+                );
+            }
         }
+        let samples = if case.attachments.is_empty() { 1 } else { 4 };
+        assert_eq!(case.plan.root_samples(), samples, "seed {seed}");
         let expected = match case.path {
             _ if case.path != PlanPath::Direct && !case.scene_present => {
                 Some((PlanErrorKind::DeadTarget, case.drawn))
             }
-            PlanPath::Partial(_) if !case.fx.scene_valid || case.attachment.is_some() => {
+            PlanPath::Partial(_) if !case.fx.scene_valid || !case.attachments.is_empty() => {
                 Some((PlanErrorKind::LoadWithoutContent, case.drawn))
             }
             PlanPath::Cached if !case.fx.scene_valid => Some((PlanErrorKind::ReadBeforeWrite, 0)),
@@ -1966,7 +2084,13 @@ fn scene_plans_are_valid_exactly_when_their_inputs_are() {
             expected.map(|(kind, pass)| (kind, Some(pass))),
             "seed {seed}"
         );
-        if case.attachment.is_some() {
+        if !case.attachments.is_empty() {
+            let viewports = &case.sizes[..case.drawn];
+            if got.is_ok() {
+                msaa_viewports += u32::from(case.drawn > 0);
+                shared += u32::from(case.attachments.len() < case.sizes.len());
+                shared_with_root += u32::from(viewports.contains(&SURFACE));
+            }
             match (case.path, got.is_ok()) {
                 (PlanPath::Direct, true) => msaa_direct += 1,
                 (PlanPath::Full, true) => msaa_full += 1,
@@ -1975,17 +2099,22 @@ fn scene_plans_are_valid_exactly_when_their_inputs_are() {
             }
         }
         if let Ok(lifetimes) = got {
-            assert_eq!(lifetimes.peak_bytes(), case.bytes, "seed {seed}: đỉnh");
-            if let Some(id) = case.attachment {
+            assert_eq!(lifetimes.peak_bytes(), case.peak(), "seed {seed}: đỉnh");
+            for (size, id) in &case.attachments {
+                let first = case.sizes.iter().position(|s| s == size);
+                let last = case.sizes.iter().rposition(|s| s == size);
                 assert_eq!(
-                    lifetimes.span(id),
-                    Some((case.drawn, case.drawn)),
-                    "seed {seed}: khoảng sống attachment"
+                    lifetimes.span(*id),
+                    first.zip(last),
+                    "seed {seed}: khoảng sống attachment {size:?}"
                 );
             }
-            for v in 0..case.drawn {
+            for (v, target) in case.targets.iter().enumerate() {
+                let TargetRef::Transient(id) = *target else {
+                    panic!("seed {seed}: target của viewport {v} là {target:?}");
+                };
                 assert_eq!(
-                    lifetimes.span(TargetId(v as u16)),
+                    lifetimes.span(id),
                     Some((v, case.drawn)),
                     "seed {seed}: khoảng sống viewport {v}"
                 );
@@ -1994,7 +2123,12 @@ fn scene_plans_are_valid_exactly_when_their_inputs_are() {
     }
     println!(
         "MODEL plan scene seeds={SEEDS} msaa_direct={msaa_direct} msaa_full={msaa_full} \
-         msaa_partial_rejected={msaa_partial}"
+         msaa_partial_rejected={msaa_partial} msaa_viewports={msaa_viewports} shared={shared} \
+         shared_with_root={shared_with_root}"
+    );
+    assert!(
+        msaa_viewports > 100 && shared > 100 && shared_with_root > 100,
+        "thiếu khung 4 mẫu có viewport, cỡ dùng chung, hay viewport cỡ đích"
     );
     assert!(
         msaa_direct > 0 && msaa_full > 0 && msaa_partial > 0,
@@ -2057,7 +2191,7 @@ fn apply_break(case: &mut SceneCase, which: usize) -> Option<(PlanErrorKind, Opt
         5 => {
             let slot = case.fx.lend(VP);
             let id = plan.declare(VP, TargetKind::Viewport, slot);
-            let declared = case.drawn + usize::from(case.attachment.is_some());
+            let declared = case.drawn + case.attachments.len();
             assert_eq!(id, Ok(TargetId(declared as u16)), "khai thừa");
             Some((PlanErrorKind::UnusedTransient, None))
         }
@@ -2072,8 +2206,8 @@ fn apply_break(case: &mut SceneCase, which: usize) -> Option<(PlanErrorKind, Opt
             };
             Some((PlanErrorKind::SurfaceRead, Some(0)))
         }
-        // Pass đầu là lớp chính 4 mẫu thì resolve của nó đúng: phép này chỉ áp cho pass 1 mẫu.
-        7 if case.drawn > 0 || case.attachment.is_none() => {
+        // Pass 4 mẫu thì resolve của nó đúng: phép này chỉ áp cho pass 1 mẫu.
+        7 if case.attachments.is_empty() => {
             plan.passes[0].resolve_to = Some(TargetRef::Surface);
             Some((PlanErrorKind::ResolveMismatch, Some(0)))
         }
@@ -2113,7 +2247,9 @@ fn apply_break(case: &mut SceneCase, which: usize) -> Option<(PlanErrorKind, Opt
             plan.transients.push(first);
             let mut pass = plan.passes[0].clone();
             pass.target = alias;
-            pass.reads = vec![plan.passes[0].target];
+            pass.store = Store::Store;
+            pass.resolve_to = None;
+            pass.reads = vec![case.targets[0]];
             plan.passes.insert(1, pass);
             Some((PlanErrorKind::ReadWriteSame, Some(1)))
         }

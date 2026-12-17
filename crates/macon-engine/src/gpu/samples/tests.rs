@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use super::{AttachmentRetry, SampleChoice, choose_samples};
+use super::{AttachmentRetry, SampleChoice, choose_samples, distinct};
 use crate::gpu::retained::policy::RETRY_AFTER_FRAMES;
 use crate::gpu::targets::book::*;
 use crate::memory::CacheLink;
@@ -54,6 +54,14 @@ fn book(idle: &[TargetDesc], lent: &[TargetDesc], scene: bool) -> (Book, FramePi
         assert!(got.is_ok_and(|acquired| !acquired.created), "{got:?}");
     }
     (book, pins)
+}
+
+/// Danh sách mà bộ vẽ đưa vào `choose_samples` khi các pass của khung cần `wanted`: mỗi cỡ một mô tả (`distinct`).
+fn one_per_size(wanted: &[TargetDesc]) -> Vec<TargetDesc> {
+    distinct(wanted.iter().map(|desc| desc.size).collect())
+        .into_iter()
+        .map(|size| TargetDesc::msaa(size, FMT))
+        .collect()
 }
 
 fn sum(descs: &BTreeSet<(u32, u32)>) -> u128 {
@@ -110,14 +118,8 @@ impl Case<'_> {
 
     fn choose(&self, max_gpu: u64, max_cpu: u64) -> SampleChoice {
         let a = self.acct(max_gpu, max_cpu);
-        choose_samples(
-            &a,
-            self.book,
-            self.pins,
-            self.outside,
-            self.live,
-            self.wanted,
-        )
+        let wanted = one_per_size(self.wanted);
+        choose_samples(&a, self.book, self.pins, self.outside, self.live, &wanted)
     }
 }
 
@@ -229,7 +231,7 @@ fn choose_samples_overflow_falls_back_to_one_sample() {
     let (empty, pins) = book(&[], &[], false);
     let a = acct(u64::MAX, u64::MAX);
     let choose = |a: &Accounting, outside, live, wanted: &[TargetDesc]| {
-        choose_samples(a, &empty, &pins, outside, live, wanted)
+        choose_samples(a, &empty, &pins, outside, live, &one_per_size(wanted))
     };
     let half = (1 << 63) - 1;
     // Đối chứng: không tràn thì vừa trần `u64::MAX`.
@@ -263,6 +265,71 @@ fn choose_samples_overflow_falls_back_to_one_sample() {
     let (scene, pins) = book(&[], &[], true);
     let got = choose_samples(&a, &scene, &pins, half, 0, &[big]);
     assert_eq!(got, single, "R");
+}
+
+/// Khoá đếm số phép so (cả `==` lẫn thứ tự) của phép khử trùng.
+#[derive(Debug, Clone, Copy)]
+struct Counted(u32);
+
+thread_local! {
+    static COMPARISONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+impl Ord for Counted {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        COMPARISONS.with(|n| n.set(n.get() + 1));
+        self.0.cmp(&other.0)
+    }
+}
+
+impl PartialOrd for Counted {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Counted {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Counted {}
+
+/// Khử trùng cỡ attachment không còn bậc hai theo số viewport (3.5, điều kiện của b5): với `v` cỡ khác nhau hết, số phép so
+/// không quá `2·v·(log2 v + 1)`, trong khi so từng đôi cần `v(v − 1)/2`. `v = 16` là lớp chính cộng 15 viewport, số lớn
+/// nhất của bộ cảnh đo hiệu năng. Kết quả tăng dần, không trùng.
+#[test]
+fn distinct_sizes_do_not_cost_a_comparison_per_pair() {
+    for v in [2_u32, 16, 64, 1_000, 10_000] {
+        for copies in [1, 3] {
+            // Thứ tự xáo tất định: nhân với một số lẻ nguyên tố cùng nhau với `v`.
+            let items: Vec<Counted> = (0..v * copies).map(|i| Counted(i * 7_919 % v)).collect();
+            let n = u64::from(v * copies);
+            COMPARISONS.with(|c| c.set(0));
+            let got = distinct(items);
+            let cost = COMPARISONS.with(std::cell::Cell::get);
+            let got: Vec<u32> = got.iter().map(|c| c.0).collect();
+            assert_eq!(got, (0..v).collect::<Vec<_>>(), "v {v} × {copies}");
+            let bound = 2 * n * u64::from(n.ilog2() + 1);
+            println!(
+                "MEASURED msaa b5 dedup sizes={v} copies={copies} comparisons={cost} bound={bound} pairs={}",
+                n * (n - 1) / 2
+            );
+            assert!(
+                cost <= bound,
+                "v {v} × {copies}: {cost} phép so, trần {bound}"
+            );
+        }
+    }
+}
+
+/// Số mẫu hiệu lực của khung: 1 khi và chỉ khi nhánh là N4.
+#[test]
+fn only_the_single_branch_lowers_the_samples() {
+    use SampleChoice::{Keep, ReleaseIdle, ReleaseIdleAndScene, Single};
+    let got = [Keep, ReleaseIdle, ReleaseIdleAndScene, Single].map(|choice| choice.samples(4));
+    assert_eq!(got, [4, 4, 4, 1]);
 }
 
 /// Chờ sau khi cấp attachment lỗi: đúng [`RETRY_AFTER_FRAMES`] khung, chỉ khi lần thử lỗi đã TẠO attachment, và hết

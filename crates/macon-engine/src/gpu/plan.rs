@@ -95,6 +95,20 @@ pub(crate) struct PassDesc {
 }
 
 impl PassDesc {
+    /// Pass vẽ 1 mẫu này, đổi sang vẽ vào attachment nhiều mẫu `attachment` (bỏ nội dung sau pass) rồi resolve vào đích
+    /// cũ trong cùng pass (I-3); `None`: giữ nguyên.
+    fn through(self, attachment: Option<TargetId>) -> Self {
+        match attachment {
+            Some(id) => Self {
+                resolve_to: Some(self.target),
+                target: TargetRef::Transient(id),
+                store: Store::Discard,
+                ..self
+            },
+            None => self,
+        }
+    }
+
     /// Mọi target pass đọc: `reads` và nguồn chép.
     fn sources(&self) -> impl Iterator<Item = TargetRef> + '_ {
         let copy = match self.work {
@@ -294,6 +308,28 @@ impl FramePlan {
         Ok(TargetRef::Transient(id))
     }
 
+    /// Pass vừa thêm vẽ qua attachment nhiều mẫu `attachment` đã khai: viewport khai đích TRƯỚC attachment, nên đích khai
+    /// không được thì không có attachment thừa (K10).
+    pub(crate) fn draw_last_through(&mut self, attachment: TargetId) {
+        if let Some(pass) = self.passes.pop() {
+            self.passes.push(pass.through(Some(attachment)));
+        }
+    }
+
+    /// Số mẫu mà pass của lớp chính vẽ ở kế hoạch này (số mẫu của attachment nó vẽ vào); 1 khi nó vẽ thẳng lên đích hay
+    /// lên `R`, hoặc khi không có pass vẽ lớp chính (C).
+    pub(crate) fn root_samples(&self) -> u32 {
+        self.passes
+            .iter()
+            .rev()
+            .find(|pass| pass.group == PassGroup::Scene && matches!(pass.work, PassWork::Draw(_)))
+            .and_then(|pass| match pass.target {
+                TargetRef::Transient(id) => self.transients.get(id.index()),
+                TargetRef::Surface | TargetRef::Persistent(_) => None,
+            })
+            .map_or(1, |decl| decl.desc.samples)
+    }
+
     /// Thêm pass của lớp chính theo `path` (bảng 3.3): pass `Draw` cuối (đích `Surface` ở D, `R` ở F/P), rồi
     /// `Copy` của `R` lên đích ở F/P/C. `reads`: target viewport lớp chính lấy mẫu. `surface_size`: cỡ đích
     /// (cũng là cỡ `R`), vùng chép là cả đích. `attachment`: target nhiều mẫu đã khai mà pass `Draw` vẽ vào
@@ -310,21 +346,18 @@ impl FramePlan {
     ) {
         let full = PixelRect::full(surface_size);
         let scene = TargetRef::Persistent(TargetOwner::Scene);
-        let draw = |output, load, region, reads| {
-            let (target, store, resolve_to) = match attachment {
-                Some(id) => (TargetRef::Transient(id), Store::Discard, Some(output)),
-                None => (output, Store::Store, None),
-            };
+        let draw = |target, load, region, reads| {
             PassDesc {
                 target,
                 load,
-                store,
-                resolve_to,
+                store: Store::Store,
+                resolve_to: None,
                 region,
                 reads,
                 work: PassWork::Draw(layer),
                 group: PassGroup::Scene,
             }
+            .through(attachment)
         };
         match path {
             PlanPath::Direct => {

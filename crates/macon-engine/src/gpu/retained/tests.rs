@@ -6,8 +6,13 @@ use super::policy::{
     Decision, FrameDamage, FrameInput, FrameOutcome, K_SCENE, MUTATION, Mutation, N_LARGE_STREAK,
     PathCaps, RESERVE_FIRST, RETRY_AFTER_FRAMES, SceneBudget, SceneEvent, SceneMachine,
 };
-use crate::gpu::targets::book::{MSAA_SAMPLES, TargetFormat};
+use crate::gpu::samples::choose_samples;
+use crate::gpu::targets::book::{
+    FramePins, IdlePolicy, MSAA_SAMPLES, PoolBook, TargetDesc, TargetFormat,
+};
+use crate::memory::CacheLink;
 use crate::profile::{DirectReason, RenderPath, SceneTargetState};
+use crate::resource::{Accounting, ResourceBudget};
 
 // --- Ngân sách giả --------------------------------------------------------------------------------
 
@@ -857,6 +862,37 @@ fn the_scene_remembers_the_samples_it_was_drawn_with() {
     assert_eq!(
         h.frame(true, input_at(damage(0), 1), CLEAN),
         retained(RenderPath::RetainedCopyOnly)
+    );
+}
+
+/// I-9 đọc theo số mẫu HIỆU LỰC của pass lớp chính: cấu hình 4 mẫu, ba khung damage nhỏ liên tiếp, ngân sách cho nhánh N1
+/// rồi N4, N4 (`choose_samples` thật). F (4 mẫu), F (1 mẫu nhưng `R` còn ở 4 mẫu, I-10), rồi P (1 mẫu, `R` đã ở 1 mẫu).
+#[test]
+fn a_degraded_root_pass_may_take_the_partial_path() {
+    let book = PoolBook::<CacheLink>::new(IdlePolicy::ADR);
+    let attachment = TargetDesc::msaa(SIZE, FMT);
+    let effective = |max_gpu: u64| {
+        let acct = Accounting {
+            budget: ResourceBudget::new(max_gpu, u64::MAX),
+            ..Accounting::default()
+        };
+        choose_samples(&acct, &book, &FramePins::EMPTY, 0, 0, &[attachment]).samples(MSAA_SAMPLES)
+    };
+    let mut h = Harness::new();
+    // `R` đã Hợp lệ ở 4 mẫu, để khung đầu của ba khung đi F chỉ vì I-9.
+    h.frame(true, input_at(damage(SMALL), MSAA_SAMPLES), CLEAN);
+    let enough = attachment.bytes();
+    let paths = [enough, enough - 1, enough - 1].map(|max_gpu| {
+        let input = input_at(damage(SMALL), effective(max_gpu));
+        h.frame(true, input, CLEAN).path
+    });
+    assert_eq!(
+        paths,
+        [
+            RenderPath::RetainedFull,
+            RenderPath::RetainedFull,
+            RenderPath::RetainedPartial
+        ]
     );
 }
 
