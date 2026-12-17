@@ -15,6 +15,11 @@
 //!    `KnownLeak` ⇒ in một dòng `SKIPPED-CAPABILITY: msaa-scissor-leak` kèm bốn bằng chứng của 3.9, test vẫn xanh;
 //!    `Other` ⇒ đỏ.
 //!
+//! Hạn chót: mỗi test GPU giữ `test_gpu()` tới cuối test. Watchdog của nó bật trước khi chờ khoá và chuyển sang pha
+//! chạy khi đã giữ khoá, nên mọi lần chờ đọc GPU không hạn trong `scissor_probe::render` (và `request_device`) nằm
+//! trong hạn `TEST_DEADLINE_SECS`; quá hạn thì in `HANG:` rồi `abort()` (`gpu/lock.rs`, `test_gpu`). Không cần
+//! `test_watchdog()`: test không gọi `lock_gpu` lần nữa.
+//!
 //! Hai test `#[ignore]` là ca cố ý đỏ, ngoài cổng merge (cổng không bao giờ chạy `--ignored`): chạy riêng, đúng một
 //! test mỗi lượt, để chứng minh phép kiểm biết đỏ (mục 10 ghi lệnh và kết quả).
 

@@ -89,6 +89,10 @@ fn fs_main() -> @location(0) vec4<f32> {
 /// đen đục (`Clear`), rồi đọc về. Với `samples > 1`: attachment nhiều mẫu `Clear` + `Discard`, resolve vào texture
 /// 1 mẫu trong cùng pass (cách WP-MSAA định làm, 3.3); `samples == 1`: vẽ thẳng vào texture đó. Trả về từng pixel
 /// (thứ tự byte của `format`), hàng trên trước. Lỗi validation của wgpu là panic: phép dò hỏng, không phải kết quả.
+///
+/// Đọc ảnh chờ GPU không hạn (`PollType::wait_indefinitely`), nên bên gọi phải có hạn chót: test đơn vị giữ
+/// `crate::gpu::test_gpu()` suốt test (watchdog đã ở pha chạy, `abort()` sau `TEST_DEADLINE_SECS` = 120 s,
+/// `gpu/lock.rs`); test tích hợp đăng ký `common::watchdog!()`.
 pub fn render(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
