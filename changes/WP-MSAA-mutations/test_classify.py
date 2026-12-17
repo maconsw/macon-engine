@@ -24,7 +24,7 @@ import run
 
 ENG = run.ENG
 # Id của bảng 6.4 đã tới bước của chúng: b1 (MS-1..MS-8, MS-21), b2 (MS-18), b4 (MS-9..MS-13, MS-15, MS-22, MS-23,
-# MS-25), b5 (MS-14, MS-16, MS-17, MS-24, MS-26).
+# MS-25), b5 (MS-14, MS-16, MS-17, MS-24, MS-26), b6 (MS-19), b7 (MS-20): từ b7 là mọi id của bảng.
 PLANNED_IN_KIT = list(range(1, 27))
 NAME = "gpu::targets::tests::random_pool_operations_match_the_model"
 REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
@@ -324,16 +324,14 @@ class RealTreeTest(unittest.TestCase):
             source = run.read(run.ORACLE_SOURCES[(binary, prefix)])
             self.assertRegex(source, r"#\[test\]\n(?:#\[[^\n]*\]\n)*fn " + re.escape(fn) + r"\(\)", name)
 
-    def test_mutant_ids_are_unique_and_cover_the_b1_ids_of_the_plan(self):
+    def test_mutant_ids_are_unique_and_cover_every_id_of_the_plan(self):
         ids = [m[0] for m in run.MUTANTS]
         self.assertEqual(len(ids), len(set(ids)))
         # 6.4: MS-1..MS-8 và MS-21 kiểm được ở b1, MS-18 ở b2, MS-9..MS-13, MS-15, MS-22,
-        # MS-23, MS-25 ở b4, MS-14, MS-16, MS-17, MS-24, MS-26 ở b5, MS-19 ở b6, MS-20 ở b7.
+        # MS-23, MS-25 ở b4, MS-14, MS-16, MS-17, MS-24, MS-26 ở b5, MS-19 ở b6, MS-20 ở b7: kit có đủ mọi id của bảng.
+        # (Codex b7 vòng 1: vòng "id chưa tới bước thì không có trong kit" không còn kiểm gì từ khi mọi id đã tới; bỏ.)
         for n in PLANNED_IN_KIT:
             self.assertIn(f"MS-{n}", ids)
-        for n in range(9, 27):
-            if n not in PLANNED_IN_KIT:
-                self.assertNotIn(f"MS-{n}", ids)
 
     def test_extra_ids_do_not_reuse_ids_of_the_plan(self):
         # Review b1 r1: kit từng dùng MS-24..MS-26 cho đột biến khác với MS-24..MS-26 của bảng 6.4. Mỗi id một đột
