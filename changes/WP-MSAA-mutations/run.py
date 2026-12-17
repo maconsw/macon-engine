@@ -9,6 +9,7 @@ run one at a time (one GPU test process, CLAUDE.md). b2 adds the tests of `gpu::
 direct path); its clip tests are not oracles: on an adapter with the known scissor leak they print
 `SKIPPED-CAPABILITY`, which the classifier treats as INFRA_ERROR. A target left unwritten on an opaque background trips
 a `debug_assert` of `read_back` (INFRA_ERROR), so the mutants that do that are judged by the transparent-target test.
+b3 fix1 adds the redraw test of that file (MS-55 to MS-57).
 
 POSIX only (home1 is Linux): a timeout kills the whole process group (`start_new_session` + `os.killpg`); the kit
 checks the platform first and stops with INFRA_ERROR elsewhere. Run from the root of a COPY of the worktree (e.g.
@@ -103,10 +104,11 @@ OM_COUNTS = ("lib", OM + "x4_keeps_passes_and_submits")
 OM_SINGLE = ("lib", OM + "x4_frames_with_viewports_or_a_scene_stay_single_sampled")
 OM_FALLBACK = ("lib", OM + "x4_rejected_root_falls_back_to_one_sample")
 OM_TRANSIENT = ("lib", OM + "x4_attachment_is_transient_only_when_it_saves_memory")
+OM_REDRAW = ("lib", OM + "x4_redraw_after_a_full_atlas_reuses_the_attachment")
 
 ALL_ORACLES = [P_ACCEPT, P_K13, P_LIMITS, P_ARB, P_RESOLVE, T_BYTES, T_SIZE, T_KEY, T_FLAGS, T_TRIM, T_RANDOM,
                G_WIDE, PT_ONCE, PT_OFF, PT_BUILDS, P_ROOT, T_SAVES, OM_DRAWS, OM_CLEAR, OM_COUNTS, OM_SINGLE,
-               OM_FALLBACK, OM_TRANSIENT]
+               OM_FALLBACK, OM_TRANSIENT, OM_REDRAW]
 
 # Old kit id → current id (msaab1-fix1): the runs `msaab1-kit-1217`, `msaab1-kit2-1217`, `msaab1-kit3-1217` logged
 # the old ids, which 6.4 of the plan now gives to other mutants.
@@ -292,6 +294,43 @@ MUTANTS = [
         "                TargetKind::MsaaAttachment,\n                &mut self.frame_pins,",
         "                TargetKind::Viewport,\n                &mut self.frame_pins,")],
      [OM_DRAWS]),
+    # b3 fix1 (Codex b3 r1). The oracles of 202c7fb let MS-53, MS-54 and MS-56 survive (see the report).
+    ("MS-53", "Attachment giữ cờ `TRANSIENT` của lượt trước: dùng lại ô cũ có cờ khi lượt này không xin cờ", [(DRAW,
+        "        let desc = self.targets.msaa_desc(physical);\n",
+        "        let desc = self.targets.msaa_desc(physical);\n"
+        "        let book = self.targets.book();\n"
+        "        let desc = (0..book.slot_count())\n"
+        "            .filter_map(|i| book.slot(PoolSlot(i as u32)))\n"
+        "            .map(|slot| slot.desc)\n"
+        "            .find(|old| {\n"
+        "                (old.size, old.samples) == (desc.size, desc.samples)\n"
+        "                    && old.usage.contains(TargetUsage::TRANSIENT)\n"
+        "            })\n"
+        "            .unwrap_or(desc);\n")],
+     [OM_TRANSIENT]),
+    ("MS-54", "Texture của ô không nhận cờ `TRANSIENT_ATTACHMENT` dù mô tả có cờ", [(TARGETS,
+        "                wgpu::TextureUsages::TRANSIENT_ATTACHMENT,\n",
+        "                wgpu::TextureUsages::empty(),\n")],
+     [OM_TRANSIENT]),
+    ("MS-55", "Lần vẽ lại vì atlas đầy rơi về 1 mẫu", [(DRAW,
+        "        let attachment = self.msaa_attachment(&children, retained, physical);\n",
+        "        let attachment = if atlas_reset {\n"
+        "            None\n"
+        "        } else {\n"
+        "            self.msaa_attachment(&children, retained, physical)\n"
+        "        };\n")],
+     [OM_REDRAW]),
+    ("MS-56", "Lần vẽ đầu (atlas đầy giữa khung, bị bỏ) vẽ 1 mẫu, lần vẽ lại 4 mẫu", [(DRAW,
+        "        if self.samples != MSAA_SAMPLES || retained || !children.is_empty() {",
+        "        if self.samples != MSAA_SAMPLES || retained || !children.is_empty() || self.text.overflowed() {")],
+     [OM_REDRAW]),
+    ("MS-57", "Lần vẽ lại không dùng lại ô vừa rảnh mà tạo attachment mới", [(DRAW,
+        "        let attachment = self.msaa_attachment(&children, retained, physical);\n",
+        "        if atlas_reset {\n"
+        "            self.targets.release_idle(&self.frame_pins);\n"
+        "        }\n"
+        "        let attachment = self.msaa_attachment(&children, retained, physical);\n")],
+     [OM_REDRAW]),
 ]
 
 VERDICTS = ["PASS", "KILLED", "SURVIVED", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR"]
