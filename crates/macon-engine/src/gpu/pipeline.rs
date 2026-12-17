@@ -1,16 +1,106 @@
 //! Pipeline render dùng chung: hình chữ nhật (màu đặc, và gradient với pipeline riêng), bóng giải tích
-//! (pipeline riêng) và quad có texture (atlas glyph, viewport).
+//! (pipeline riêng) và quad có texture (atlas glyph, viewport). Mỗi hàm `create_*_pipeline` nhận số mẫu của đích
+//! (WP-MSAA 3.8); chủ của pipeline giữ các biến thể trong một bảng [`PerSamples`].
+
+#[cfg(test)]
+use std::cell::Cell;
 
 use crate::resource::{BYTES_PER_QUAD, FLOATS_PER_QUAD};
+
+use super::targets::book::MSAA_SAMPLES;
 
 /// Blend của MỌI pipeline: nguồn premultiplied tuyến tính, `out = Cs + Cd·(1 − As)` trên cả RGB lẫn A.
 /// Mọi shader trả premultiplied tuyến tính, giá trị xoá cũng nhân alpha (`instance::clear_value`), nên
 /// texture trung gian (viewport) chứa premultiplied và được ghép mà không nhân alpha lần nữa.
 const BLEND: wgpu::BlendState = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
 
+/// Các biến thể theo số mẫu của MỘT loại pipeline (WP-MSAA 3.8): khoá là số mẫu, định dạng cố định theo bộ vẽ
+/// nên không vào khoá. Chỉ 1 và [`MSAA_SAMPLES`] (luật K7 của kế hoạch từ chối đích có số mẫu khác). Mỗi biến thể
+/// được tạo đúng một lần, ở lần đầu được hỏi, và giữ tới hết đời bộ vẽ.
+pub(super) struct PerSamples<T> {
+    one: Option<T>,
+    four: Option<T>,
+}
+
+impl<T> Default for PerSamples<T> {
+    fn default() -> Self {
+        Self {
+            one: None,
+            four: None,
+        }
+    }
+}
+
+impl<T> PerSamples<T> {
+    /// Ô của `samples`; `None` nếu số mẫu không được hỗ trợ.
+    fn slot_mut(&mut self, samples: u32) -> Option<&mut Option<T>> {
+        match samples {
+            1 => Some(&mut self.one),
+            MSAA_SAMPLES => Some(&mut self.four),
+            _ => None,
+        }
+    }
+
+    /// Biến thể `samples`, tạo bằng `create(samples)` nếu chưa có (lỗi validation của lần tạo rơi vào error scope
+    /// của khung như mọi tài nguyên). Số mẫu khác 1 và [`MSAA_SAMPLES`] là lỗi lập trình: `debug_assert`, bản phát
+    /// hành trả `None` và không tạo gì.
+    pub(super) fn ensure(&mut self, samples: u32, create: impl FnOnce(u32) -> T) -> Option<&T> {
+        let Some(slot) = self.slot_mut(samples) else {
+            debug_assert!(
+                false,
+                "pipeline {samples} mẫu: chỉ có 1 hoặc {MSAA_SAMPLES}"
+            );
+            return None;
+        };
+        Some(slot.get_or_insert_with(|| create(samples)))
+    }
+
+    /// Biến thể `samples`, nếu đã tạo.
+    pub(super) fn get(&self, samples: u32) -> Option<&T> {
+        match samples {
+            1 => self.one.as_ref(),
+            MSAA_SAMPLES => self.four.as_ref(),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Số pipeline vẽ đã tạo trên luồng này: (1 mẫu, nhiều mẫu). Chỉ bản test (`pipeline_tests`).
+    static CREATED: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+}
+
+/// Số pipeline vẽ mà các hàm `create_*_pipeline` đã tạo trên luồng gọi, (1 mẫu, nhiều mẫu); chỉ bản test. Bộ vẽ
+/// tạo pipeline trên luồng của người gọi, nên test đọc hiệu hai lần gọi mà không bị test khác chen vào.
+#[cfg(test)]
+pub(super) fn created_pipelines() -> (u64, u64) {
+    CREATED.with(Cell::get)
+}
+
+/// Trạng thái multisample của pipeline vẽ cho đích `samples` mẫu: `MultisampleState::default()` với `count =
+/// samples` (1 mẫu: đúng giá trị mặc định cũ). Mọi hàm `create_*_pipeline` gọi hàm này đúng một lần mỗi
+/// pipeline; bản test đếm ở đây.
+fn multisample(samples: u32) -> wgpu::MultisampleState {
+    #[cfg(test)]
+    CREATED.with(|created| {
+        let (one, many) = created.get();
+        created.set(if samples == 1 {
+            (one + 1, many)
+        } else {
+            (one, many + 1)
+        });
+    });
+    wgpu::MultisampleState {
+        count: samples,
+        ..Default::default()
+    }
+}
+
 pub(super) fn create_rect_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
+    samples: u32,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("rect"),
@@ -51,7 +141,7 @@ pub(super) fn create_rect_pipeline(
         }),
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
+        multisample: multisample(samples),
         multiview_mask: None,
         cache: None,
     })
@@ -72,6 +162,7 @@ const PAINT_RECT_WGSL: &str = concat!(include_str!("rect.wgsl"), include_str!("p
 pub(super) fn create_paint_rect_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
+    samples: u32,
 ) -> PaintPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("paint rect"),
@@ -126,7 +217,7 @@ pub(super) fn create_paint_rect_pipeline(
         }),
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
+        multisample: multisample(samples),
         multiview_mask: None,
         cache: None,
     });
@@ -145,6 +236,7 @@ const SHADOW_WGSL: &str = concat!(include_str!("rect.wgsl"), include_str!("shado
 pub(super) fn create_shadow_pipeline(
     device: &wgpu::Device,
     format: wgpu::TextureFormat,
+    samples: u32,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("shadow"),
@@ -187,7 +279,7 @@ pub(super) fn create_shadow_pipeline(
         }),
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
+        multisample: multisample(samples),
         multiview_mask: None,
         cache: None,
     })
@@ -225,6 +317,7 @@ pub(super) fn create_textured_quad_pipeline(
     bind_group_layout: &wgpu::BindGroupLayout,
     label: &str,
     wgsl: &str,
+    samples: u32,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
@@ -266,7 +359,7 @@ pub(super) fn create_textured_quad_pipeline(
         }),
         primitive: wgpu::PrimitiveState::default(),
         depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
+        multisample: multisample(samples),
         multiview_mask: None,
         cache: None,
     })

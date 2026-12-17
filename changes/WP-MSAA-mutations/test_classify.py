@@ -22,6 +22,8 @@ import unittest
 import run
 
 ENG = run.ENG
+# Id của bảng 6.4 đã tới bước của chúng: b1 (MS-1..MS-8, MS-21), b2 (MS-18).
+PLANNED_IN_KIT = list(range(1, 9)) + [18, 21]
 NAME = "gpu::targets::tests::random_pool_operations_match_the_model"
 REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
@@ -311,25 +313,26 @@ class RealTreeTest(unittest.TestCase):
     def test_mutant_ids_are_unique_and_cover_the_b1_ids_of_the_plan(self):
         ids = [m[0] for m in run.MUTANTS]
         self.assertEqual(len(ids), len(set(ids)))
-        # 6.4: MS-1..MS-8 và MS-21 kiểm được ở b1; MS-9..MS-26 trừ MS-21 thuộc b2..b7 nên chưa có.
-        for n in list(range(1, 9)) + [21]:
+        # 6.4: MS-1..MS-8 và MS-21 kiểm được ở b1, MS-18 ở b2; MS-9..MS-26 còn lại thuộc b3..b7 nên chưa có.
+        for n in PLANNED_IN_KIT:
             self.assertIn(f"MS-{n}", ids)
         for n in range(9, 27):
-            if n != 21:
+            if n not in PLANNED_IN_KIT:
                 self.assertNotIn(f"MS-{n}", ids)
 
     def test_extra_ids_do_not_reuse_ids_of_the_plan(self):
         # Review b1 r1: kit từng dùng MS-24..MS-26 cho đột biến khác với MS-24..MS-26 của bảng 6.4. Mỗi id một đột
-        # biến: id của kit có trong bảng 6.4 chỉ là các id b1 (MS-1..MS-8, MS-21); id thêm lớn hơn mọi id của bảng.
+        # biến: id của kit có trong bảng 6.4 chỉ là các id đã tới bước của chúng (b1: MS-1..MS-8, MS-21; b2:
+        # MS-18); id thêm lớn hơn mọi id của bảng.
         with open(os.path.join("changes", "WP-MSAA.md"), encoding="utf-8") as f:
             section = f.read().split("\n### 6.4 ", 1)[1].split("\n### ", 1)[0]
         planned = set(re.findall(r"^\| (MS-\d+) \|", section, re.M))
         self.assertIn("MS-26", planned, "không đọc được bảng 6.4")
-        b1 = {f"MS-{n}" for n in list(range(1, 9)) + [21]}
+        reached = {f"MS-{n}" for n in PLANNED_IN_KIT}
         ids = {m[0] for m in run.MUTANTS}
-        self.assertEqual(ids & planned, b1)
+        self.assertEqual(ids & planned, reached)
         top = max(int(i[3:]) for i in planned)
-        extra = ids - b1
+        extra = ids - reached
         self.assertTrue(all(int(i[3:]) > top for i in extra), sorted(extra))
         # Id cũ của kit: đều là id của 6.4 (lý do đổi), không còn trong kit; id mới là đột biến của kit.
         self.assertTrue(set(run.RENAMED) <= planned)
@@ -347,6 +350,58 @@ class RealTreeTest(unittest.TestCase):
         self.assertEqual(status, "KIT_STATUS=0")
         self.assertEqual(blocks[("MS-34", name)][2], "KILLED")
         self.assertNotIn(("MS-25", name), blocks)
+
+    def test_b2_extra_ids_follow_every_id_of_b1(self):
+        # b2: đột biến thêm lấy id liền sau id lớn nhất đã dùng (MS-36 của kit b1 fix1), mỗi phép một id.
+        b2 = [m[0] for m in run.MUTANTS if m[0] not in {f"MS-{n}" for n in PLANNED_IN_KIT}
+              and int(m[0][3:]) > 36]
+        self.assertEqual(b2, [f"MS-{n}" for n in range(37, 37 + len(b2))])
+        self.assertTrue(b2)
+
+    def test_only_selects_mutants_and_their_oracles(self):
+        mutants, oracles = run.select(None)
+        self.assertEqual((mutants, oracles), (run.MUTANTS, run.ALL_ORACLES))
+        mutants, oracles = run.select(["MS-39", "MS-18"])
+        self.assertEqual([m[0] for m in mutants], ["MS-18", "MS-39"])
+        self.assertEqual(oracles, [run.PT_OFF, run.PT_BUILDS])
+        with self.assertRaises(ValueError):
+            run.select(["MS-18", "MS-99"])
+
+    def main_in_empty_folder(self, only):
+        """(mã thoát, đầu ra) của `run.main(1, only)` trong thư mục tạm không có `.git`, nền tảng coi như POSIX."""
+        original = run.platform_problem
+        run.platform_problem = lambda: None
+        self.addCleanup(setattr, run, "platform_problem", original)
+        cwd = os.getcwd()
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        os.chdir(folder.name)
+        self.addCleanup(os.chdir, cwd)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = run.main(1, only)
+        return code, out.getvalue()
+
+    def test_main_rejects_an_unknown_only_id(self):
+        code, out = self.main_in_empty_folder(["MS-99"])
+        self.assertEqual(code, 1)
+        self.assertIn("INFRA_ERROR: unknown mutant ids: MS-99", out)
+        self.assertNotIn("=== BASE", out)
+
+    def test_main_rejects_an_only_list_without_ids(self):
+        # Codex b2 vòng 1: `--only ""` và `--only ",,,"` thành danh sách rỗng; kit từng chạy 0 oracle nền, 0 đột
+        # biến và in KIT_STATUS=0.
+        for value in ["", ",,,"]:
+            self.assertEqual(run.only_ids(value), [], repr(value))
+            with self.assertRaises(ValueError, msg=repr(value)):
+                run.select(run.only_ids(value))
+            code, out = self.main_in_empty_folder(run.only_ids(value))
+            self.assertEqual(code, 1, f"{value!r}: {out}")
+            self.assertIn("INFRA_ERROR: --only names no mutant id", out, repr(value))
+            self.assertIn("KIT_STATUS=1", out, repr(value))
+            self.assertNotIn("KIT_STATUS=0", out, repr(value))
+            self.assertNotIn("=== BASE", out, repr(value))
+        self.assertEqual(run.only_ids("MS-18,,MS-39,"), ["MS-18", "MS-39"])
 
     def test_every_oracle_is_predicted_by_some_mutant(self):
         predicted = {o for _, _, _, oracles in run.MUTANTS for o in oracles}

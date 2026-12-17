@@ -12,7 +12,7 @@ pub(super) mod book;
 #[cfg(test)]
 mod tests;
 
-use super::pipeline::{create_textured_quad_pipeline, texture_sampler_layout};
+use super::pipeline::{PerSamples, create_textured_quad_pipeline, texture_sampler_layout};
 use crate::error::Error;
 use crate::memory::{CacheDesc, CacheError, CacheKind, CacheLink, MemoryLedger};
 use crate::time::Instant;
@@ -57,7 +57,8 @@ struct GpuTarget {
 /// `end_frame` và chưa quá `T_IDLE = 1 s` kể từ lúc chuyển rảnh (tuổi đo bằng nguồn thời gian của host). b2–b4
 /// dùng `IdlePolicy::LEGACY` (hành vi `ViewportPool` cũ) để tách đổi cấu trúc khỏi đổi hành vi.
 pub(crate) struct TargetPool {
-    pub(crate) pipeline: wgpu::RenderPipeline,
+    /// Pipeline ghép viewport theo số mẫu của lớp CHA (WP-MSAA 3.8): biến thể 1 mẫu tạo cùng pool.
+    pub(super) pipelines: PerSamples<wgpu::RenderPipeline>,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     format: wgpu::TextureFormat,
@@ -84,17 +85,21 @@ impl TargetPool {
             "output khác định dạng"
         );
         let layout = texture_sampler_layout(device);
-        let pipeline = create_textured_quad_pipeline(
-            device,
-            format,
-            &layout,
-            "viewport blit",
-            include_str!("blit.wgsl"),
-        );
+        let mut pipelines = PerSamples::default();
+        pipelines.ensure(1, |samples| {
+            create_textured_quad_pipeline(
+                device,
+                format,
+                &layout,
+                "viewport blit",
+                include_str!("blit.wgsl"),
+                samples,
+            )
+        });
         // Ghép 1:1 nên lọc tuyến tính hay gần nhất cho cùng kết quả; dùng mặc định (gần nhất).
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
         Self {
-            pipeline,
+            pipelines,
             layout,
             sampler,
             format,

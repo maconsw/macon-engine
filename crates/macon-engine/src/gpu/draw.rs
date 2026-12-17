@@ -56,7 +56,13 @@ use super::shadow::{
     BYTES_PER_SHADOW, ShadowKind, clip_quad, effect_chain_bounds, plan_shadow, shadow_instance,
 };
 use super::target::viewport_placement;
-use super::targets::book::{FramePins, PoolSlot, TargetDesc, TargetKind, TargetOwner, TargetUsage};
+use super::targets::book::{
+    FramePins, PoolSlot, PoolState, TargetDesc, TargetKind, TargetOwner, TargetUsage,
+};
+
+/// Số mẫu của đích `Surface` trong kế hoạch (mô tả `surface` của `sealed_plan`): swapchain và đích offscreen luôn 1
+/// mẫu; khi vẽ nhiều mẫu, chúng là đích resolve (WP-MSAA 3.3).
+const SURFACE_SAMPLES: u32 = 1;
 
 /// Tint của instance blit viewport: màu alpha thẳng nhân vào texel premultiplied (`blit.wgsl`), trắng đục
 /// là ghép nguyên. Chưa có API đặt opacity cho viewport nên là hằng; test trong crate đổi được qua
@@ -466,7 +472,7 @@ impl Gpu {
         let surface = TargetDesc {
             size: physical,
             format: self.targets.output(),
-            samples: 1,
+            samples: SURFACE_SAMPLES,
             usage: if copy_dst {
                 TargetUsage::ATTACHMENT.union(TargetUsage::COPY_DST)
             } else {
@@ -642,23 +648,27 @@ impl Gpu {
             match pass.work {
                 PassWork::Draw(LayerIndex(layer)) => {
                     let layer = layer as usize;
-                    let view = match pass.target {
-                        TargetRef::Surface => Some(target.clone()),
-                        TargetRef::Persistent(TargetOwner::Scene) => scene.clone(),
+                    // Đích và số mẫu của nó theo mô tả trong kế hoạch (I-8: pipeline của pass theo số mẫu này).
+                    let drawn = match pass.target {
+                        TargetRef::Surface => Some((target.clone(), SURFACE_SAMPLES)),
+                        TargetRef::Persistent(owner @ TargetOwner::Scene) => scene
+                            .clone()
+                            .zip(self.targets.book().persistent_desc(owner))
+                            .map(|(view, desc)| (view, desc.samples)),
                         TargetRef::Transient(id) => plan
                             .transients()
                             .get(usize::from(id.0))
-                            .map(|decl| self.targets.view(decl.slot).clone()),
+                            .map(|decl| (self.targets.view(decl.slot).clone(), decl.desc.samples)),
                     };
                     let built = layers.get_mut(layer).and_then(Option::take);
-                    let (Some(view), Some(built)) = (view, built) else {
+                    let (Some((view, samples)), Some(built)) = (drawn, built) else {
                         debug_assert!(false, "pass vẽ không có đích hoặc lớp (PL-1)");
                         continue;
                     };
                     let viewports = if layer == root { &blits[..] } else { &[] };
                     self.encode_pass(
                         &mut encoder,
-                        &view,
+                        (&view, samples),
                         (load_op(pass.load), store_op(pass.store)),
                         pass.group,
                         built,
@@ -731,14 +741,16 @@ impl Gpu {
         (built, children)
     }
 
-    /// Ghi buffer instance của `built` và encode vào `encoder` một render pass lên `target` (`ops` = `load`,
-    /// `store` theo kế hoạch; timestamp của pass vào nhóm `group`, 3.7) rồi vẽ lớp. `viewports`: ô texture của
-    /// lượt ghép viewport thứ `k` (`None`: viewport bị bỏ, lượt ghép không vẽ). Buffer của lớp tạo ở đây và `Vec`
-    /// CPU của lớp thả ngay sau (3.5).
+    /// Ghi buffer instance của `built` và encode vào `encoder` một render pass lên `target` có `samples` mẫu
+    /// (`ops` = `load`, `store` theo kế hoạch; timestamp của pass vào nhóm `group`, 3.7) rồi vẽ lớp bằng biến thể
+    /// `samples` mẫu của mọi pipeline (WP-MSAA 3.8, I-8). Biến thể gradient và bóng tạo lười ở đây, ở pass đầu tiên
+    /// cần chúng với số mẫu đó; bốn pipeline còn lại có biến thể 1 mẫu từ lúc tạo bộ vẽ. `viewports`: ô texture
+    /// của lượt ghép viewport thứ `k` (`None`: viewport bị bỏ, lượt ghép không vẽ). Buffer của lớp tạo ở đây và
+    /// `Vec` CPU của lớp thả ngay sau (3.5).
     fn encode_pass(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView,
+        (target, samples): (&wgpu::TextureView, u32),
         (load, store): (wgpu::LoadOp<wgpu::Color>, wgpu::StoreOp),
         group: PassGroup,
         built: BuiltLayer,
@@ -763,6 +775,19 @@ impl Gpu {
             + glyph_bytes.len()
             + color_bytes.len()
             + blit_bytes.len()) as u64;
+        if !paint.bytes.is_empty() {
+            self.paint.ensure_pipeline(&self.core.device, samples);
+        }
+        if !shadow_bytes.is_empty() {
+            self.shadow.ensure_pipeline(&self.core.device, samples);
+        }
+        debug_assert!(
+            self.core.rect_pipelines.get(samples).is_some()
+                && self.text.pipelines.get(samples).is_some()
+                && self.text.color_pipelines.get(samples).is_some()
+                && self.targets.pipelines.get(samples).is_some(),
+            "pass {samples} mẫu: bộ vẽ chưa tạo biến thể này của pipeline hình, chữ, ghép"
+        );
         let (rect_buffer, glyph_buffer, color_buffer, blit_buffer) = self.timed(
             |work| &mut work.upload_ns,
             |gpu| {
@@ -783,7 +808,7 @@ impl Gpu {
                 |gpu| {
                     (
                         gpu.instance_buffers("paint rect instances", &paint_rect_bytes),
-                        gpu.paint_bind_group(&paint.bytes),
+                        gpu.paint_bind_group(&paint.bytes, samples),
                     )
                 },
             )
@@ -825,10 +850,12 @@ impl Gpu {
                 pass.set_scissor_rect(x, y, width, height);
                 match (batch.kind, &rect_buffer, &glyph_buffer) {
                     (BatchKind::ColorGlyph, _, _) => {
-                        if let (Some(buffers), Some(bind_group)) =
-                            (&color_buffer, self.text.color_bind_group())
-                        {
-                            pass.set_pipeline(&self.text.color_pipeline);
+                        if let (Some(buffers), Some(bind_group), Some(pipeline)) = (
+                            &color_buffer,
+                            self.text.color_bind_group(),
+                            self.text.color_pipelines.get(samples),
+                        ) {
+                            pass.set_pipeline(pipeline);
                             pass.set_bind_group(0, bind_group, &[]);
                             buffers.draw(&mut pass, range);
                         }
@@ -836,20 +863,26 @@ impl Gpu {
                     (BatchKind::Viewport, _, _) => {
                         let slot = viewports.get(next_viewport).copied().flatten();
                         next_viewport += 1;
-                        if let (Some(slot), Some(buffers)) = (slot, &blit_buffer) {
-                            pass.set_pipeline(&self.targets.pipeline);
+                        if let (Some(slot), Some(buffers), Some(pipeline)) =
+                            (slot, &blit_buffer, self.targets.pipelines.get(samples))
+                        {
+                            pass.set_pipeline(pipeline);
                             pass.set_bind_group(0, self.targets.bind_group(slot), &[]);
                             buffers.draw(&mut pass, range);
                         }
                     }
                     (BatchKind::Rect, Some(buffers), _) => {
-                        pass.set_pipeline(&self.core.rect_pipeline);
-                        buffers.draw(&mut pass, range);
+                        if let Some(pipeline) = self.core.rect_pipelines.get(samples) {
+                            pass.set_pipeline(pipeline);
+                            buffers.draw(&mut pass, range);
+                        }
                     }
                     (BatchKind::PaintRect, _, _) => {
-                        if let (Some(buffers), Some(group), Some(paint)) =
-                            (&paint_rect_buffer, &paint_group, self.paint.pipeline())
-                        {
+                        if let (Some(buffers), Some(group), Some(paint)) = (
+                            &paint_rect_buffer,
+                            &paint_group,
+                            self.paint.pipeline(samples),
+                        ) {
                             pass.set_pipeline(&paint.pipeline);
                             pass.set_bind_group(0, group, &[]);
                             buffers.draw(&mut pass, range);
@@ -857,16 +890,18 @@ impl Gpu {
                     }
                     (BatchKind::Shadow, _, _) => {
                         if let (Some(buffers), Some(pipeline)) =
-                            (&shadow_buffer, self.shadow.pipeline())
+                            (&shadow_buffer, self.shadow.pipeline(samples))
                         {
                             pass.set_pipeline(pipeline);
                             buffers.draw(&mut pass, range);
                         }
                     }
                     (BatchKind::Glyph, _, Some(buffers)) => {
-                        pass.set_pipeline(&self.text.pipeline);
-                        pass.set_bind_group(0, &self.text.bind_group, &[]);
-                        buffers.draw(&mut pass, range);
+                        if let Some(pipeline) = self.text.pipelines.get(samples) {
+                            pass.set_pipeline(pipeline);
+                            pass.set_bind_group(0, &self.text.bind_group, &[]);
+                            buffers.draw(&mut pass, range);
+                        }
                     }
                     _ => {}
                 }
@@ -1216,9 +1251,7 @@ impl Gpu {
             let demand = BYTES_PER_QUAD as u64
                 + self.new_paint_bytes(build, rect)
                 + BYTES_PER_SHADOW as u64 * count;
-            if self.instance_fits(build, here, demand) {
-                self.shadow.ensure_pipeline(&self.core.device);
-            } else {
+            if !self.instance_fits(build, here, demand) {
                 self.acct.diagnostics.effects_skipped += count;
                 self.shadow.record_budget_fallback(count);
                 outer = None;
@@ -1308,7 +1341,6 @@ impl Gpu {
                     build.paint.push(paint)
                 }
             };
-            self.paint.ensure_pipeline(&self.core.device);
             let words = paint_instance(&solid, header, paint, rect.border.is_some());
             write_words(&words, &mut build.paint_rect_bytes);
             build.plan.push(BatchKind::PaintRect, 1, clip);
@@ -1316,11 +1348,12 @@ impl Gpu {
         Some([solid[0], solid[1], solid[2], solid[3]])
     }
 
-    /// Buffer paint (`STORAGE`, chỉ đọc ở fragment) của một lớp và bind group của nó; `None` nếu lớp không
-    /// có gradient hoặc pipeline chưa có. Buffer tính vào `buffers_created`.
-    fn paint_bind_group(&self, bytes: &[u8]) -> Option<wgpu::BindGroup> {
+    /// Buffer paint (`STORAGE`, chỉ đọc ở fragment) của một lớp và bind group của nó, theo layout của biến thể
+    /// `samples` mẫu của pipeline gradient; `None` nếu lớp không có gradient hoặc biến thể đó chưa có. Buffer tính
+    /// vào `buffers_created`.
+    fn paint_bind_group(&self, bytes: &[u8], samples: u32) -> Option<wgpu::BindGroup> {
         use wgpu::util::DeviceExt;
-        let pipeline = self.paint.pipeline().filter(|_| !bytes.is_empty())?;
+        let pipeline = self.paint.pipeline(samples).filter(|_| !bytes.is_empty())?;
         self.acct
             .buffers_created
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);

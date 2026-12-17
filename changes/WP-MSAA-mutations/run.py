@@ -4,7 +4,8 @@ Copied from `changes/WP-RT1-mutations/run.py` (same rules, verdicts, classifier,
 only in the targets, the oracles and the mutants. b1 oracles: CPU tests of the lib test binary (`gpu::plan::tests`,
 `gpu::targets::tests`) and one GPU test of the lib (`gpu::format_tests`, software adapter). Every oracle run gets
 `MACON_REQUIRE_GPU=1`, so a missing adapter fails the base run (INFRA_ERROR) instead of a silent `SKIPPED`. Oracles
-run one at a time (one GPU test process, CLAUDE.md).
+run one at a time (one GPU test process, CLAUDE.md). b2 adds the tests of `gpu::pipeline_tests` (one CPU test of the
+`PerSamples` table, two GPU tests on the software adapter).
 
 POSIX only (home1 is Linux): a timeout kills the whole process group (`start_new_session` + `os.killpg`); the kit
 checks the platform first and stops with INFRA_ERROR elsewhere. Run from the root of a COPY of the worktree (e.g.
@@ -13,9 +14,11 @@ the home1 build dir made by `remote-check.sh`), never from the worktree itself: 
 deletes anything: cleaning the copy is the launcher's job.
 
     python3 changes/WP-MSAA-mutations/run.py > mut.log; rc=$?; cat mut.log; exit $rc
+    python3 changes/WP-MSAA-mutations/run.py --only MS-18,MS-37 > mut.log   # those mutants and their oracles
     python3 changes/WP-MSAA-mutations/run.py --report mut.log   # Markdown table from the kit + a run log
 
-1. Base: every oracle test must be PASS on the unmutated tree.
+1. Base: every oracle test must be PASS on the unmutated tree (with `--only`: every oracle predicted for the chosen
+   mutants).
 2. Each mutant: check EVERY patch site in memory first (literal replace, exactly one match per site, applied in
    order), only then write the files; run each PREDICTED oracle test alone (`--exact`, with a timeout); restore
    the original bytes in `finally` and check them.
@@ -29,7 +32,9 @@ deletes anything: cleaning the copy is the launcher's job.
    - TIMEOUT: the run exceeded `--timeout` seconds (process group killed; the output is then drained for at most
      `DRAIN_TIMEOUT` seconds);
    - INFRA_ERROR: anything else (test not found, SKIPPED, panic outside an assertion of test code, e.g. a wgpu
-     validation error, a `debug_assert!` of the engine, an `unwrap`/`expect`, unexpected exit code).
+     validation error that escapes, a `debug_assert!` of the engine, an `unwrap`/`expect`, unexpected exit code).
+     A validation error that the oracle captures in an error scope and then fails an assertion of its test file
+     on is KILLED (6.4 of the plan: the two cases).
 4. Print a table; KIT_STATUS=0 only if every base run is PASS and every predicted oracle run is KILLED.
 
 Self-test of `classify` and of every patch site and oracle name against the real tree (no cargo):
@@ -37,9 +42,10 @@ Self-test of `classify` and of every patch site and oracle name against the real
 
 Predictions are written below BEFORE the run (the `oracles` list of each mutant). Ids MS-1..MS-8 and MS-21 are those
 of `changes/WP-MSAA.md` 6.4 that b1 can check (MS-21 at b1: the target byte count of the book and of the viewport
-admission; its GPU oracle of 6.4, `wide_format_attachment_respects_the_hard_budget`, comes with b4). The other ids are
-extra b1 mutants, one per behaviour of b1 that 6.4 does not list, numbered after every id of 6.4 (MS-27 and up); an
-id names ONE mutant (checked against the 6.4 table by `test_classify.py`). MS-9..MS-26 except MS-21 belong to b2..b7.
+admission; its GPU oracle of 6.4, `wide_format_attachment_respects_the_hard_budget`, comes with b4); MS-18 is the one
+of 6.4 that b2 can check. The other ids are extra mutants, one per behaviour that 6.4 does not list, numbered after
+every id used so far by 6.4 and the kit (b1: MS-27..MS-36; b2: MS-37 and up); an id names ONE mutant (checked against
+the 6.4 table by `test_classify.py`). MS-9..MS-26 except MS-18 and MS-21 belong to b3..b7.
 Until msaab1-fix1 the kit named three extra mutants MS-24, MS-25, MS-26, ids that 6.4 now uses for other mutants;
 they are MS-33, MS-34, MS-35 (`RENAMED`; `--report` maps the old ids of a saved log).
 """
@@ -55,6 +61,8 @@ PLAN = f"{ENG}/src/gpu/plan.rs"
 BOOK = f"{ENG}/src/gpu/targets/book.rs"
 TARGETS = f"{ENG}/src/gpu/targets.rs"
 DRAW = f"{ENG}/src/gpu/draw.rs"
+PIPELINE = f"{ENG}/src/gpu/pipeline.rs"
+CONTEXT = f"{ENG}/src/gpu/context.rs"
 POLICY = f"{ENG}/src/gpu/retained/policy.rs"
 
 # Default per-oracle timeout (s): covers rebuilding the test binary after a patch plus the slowest oracle (the
@@ -66,6 +74,7 @@ DRAIN_TIMEOUT = 5
 P = "gpu::plan::tests::"
 T = "gpu::targets::tests::"
 F = "gpu::format_tests::"
+PT = "gpu::pipeline_tests::"
 # Oracle tests: (binary, exact path). Every oracle is in the lib test binary.
 P_ACCEPT = ("lib", P + "validate_accepts_a_resolved_multisampled_pass")
 P_K13 = ("lib", P + "validate_rejects_load_store_or_read_of_multisampled")
@@ -79,9 +88,12 @@ T_FLAGS = ("lib", T + "target_usage_flags_are_distinct_bits")
 T_TRIM = ("lib", T + "idle_msaa_is_trimmed_before_viewports")
 T_RANDOM = ("lib", T + "random_pool_operations_match_the_model")
 G_WIDE = ("lib", F + "wide_format_viewport_respects_the_hard_budget")
+PT_ONCE = ("lib", PT + "per_samples_creates_each_variant_once")
+PT_OFF = ("lib", PT + "off_creates_only_single_sample_pipelines")
+PT_BUILDS = ("lib", PT + "each_pipeline_builds_for_one_and_four_samples")
 
 ALL_ORACLES = [P_ACCEPT, P_K13, P_LIMITS, P_ARB, P_RESOLVE, T_BYTES, T_SIZE, T_KEY, T_FLAGS, T_TRIM, T_RANDOM,
-               G_WIDE]
+               G_WIDE, PT_ONCE, PT_OFF, PT_BUILDS]
 
 # Old kit id → current id (msaab1-fix1): the runs `msaab1-kit-1217`, `msaab1-kit2-1217`, `msaab1-kit3-1217` logged
 # the old ids, which 6.4 of the plan now gives to other mutants.
@@ -183,6 +195,49 @@ MUTANTS = [
         "                            && !r.usage.contains(TargetUsage::TRANSIENT)\n",
         "")],
      [P_RESOLVE, P_ARB]),
+    # b2 (`PerSamples`, tham số `samples` của `create_*_pipeline`). MS-18 là id của 6.4; MS-37.. là đột biến thêm.
+    ("MS-18", "`Off` vẫn tạo pipeline 4x (bộ vẽ tạo thêm biến thể 4 mẫu của pipeline hình)", [(CONTEXT,
+        "        rect_pipelines.ensure(1, |samples| create_rect_pipeline(&device, format, samples));\n",
+        "        rect_pipelines.ensure(1, |samples| create_rect_pipeline(&device, format, samples));\n"
+        "        rect_pipelines.ensure(super::targets::book::MSAA_SAMPLES, |samples| {\n"
+        "            create_rect_pipeline(&device, format, samples)\n"
+        "        });\n")],
+     [PT_OFF]),
+    ("MS-37", "`PerSamples::ensure` tạo lại biến thể ở mỗi lần hỏi (không nhớ)", [(PIPELINE,
+        "        Some(slot.get_or_insert_with(|| create(samples)))",
+        "        *slot = Some(create(samples));\n        slot.as_ref()")],
+     [PT_ONCE, PT_OFF]),
+    ("MS-38", "`PerSamples::ensure` 4 mẫu dùng ô của 1 mẫu", [(PIPELINE,
+        "            MSAA_SAMPLES => Some(&mut self.four),",
+        "            MSAA_SAMPLES => Some(&mut self.one),")],
+     [PT_ONCE]),
+    ("MS-39", "Trạng thái multisample bỏ qua số mẫu (mọi pipeline 1 mẫu)", [(PIPELINE,
+        "        count: samples,\n",
+        "        count: 1,\n")],
+     [PT_BUILDS]),
+    ("MS-40", "Pipeline quad có texture (chữ, chữ màu, ghép) bỏ qua số mẫu", [(PIPELINE,
+        "    wgsl: &str,\n    samples: u32,\n) -> wgpu::RenderPipeline {\n",
+        "    wgsl: &str,\n    samples: u32,\n) -> wgpu::RenderPipeline {\n    let _ = samples;\n    let samples = 1;\n")],
+     [PT_BUILDS]),
+    ("MS-41", "Pass có bóng không tạo biến thể pipeline bóng của số mẫu của nó", [(DRAW,
+        "        if !shadow_bytes.is_empty() {\n"
+        "            self.shadow.ensure_pipeline(&self.core.device, samples);\n"
+        "        }\n",
+        "")],
+     [PT_OFF]),
+    # msaab2-fix1 (Codex b2 vòng 1): oracle cũ chỉ đếm sau ba khung (vẫn 6), nên không thấy pipeline tạo lười bị
+    # chuyển sang tạo cùng bộ vẽ; oracle nay khẳng định số đếm ngay sau `Gpu::new`.
+    ("MS-42", "Gradient và bóng tạo biến thể 1 mẫu ngay khi dựng bộ vẽ (không chờ khung đầu cần chúng)", [
+        (CONTEXT,
+         "        let paint = PaintState::new(&device, format);\n",
+         "        let mut paint = PaintState::new(&device, format);\n"
+         "        paint.ensure_pipeline(&device, 1);\n"
+         "        let mut shadow = ShadowState::new(format);\n"
+         "        shadow.ensure_pipeline(&device, 1);\n"),
+        (CONTEXT,
+         "            shadow: ShadowState::new(format),\n",
+         "            shadow,\n")],
+     [PT_OFF]),
 ]
 
 VERDICTS = ["PASS", "KILLED", "SURVIVED", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR"]
@@ -264,12 +319,14 @@ TEST_FILES = (
     f"{ENG}/src/gpu/plan/tests.rs",
     f"{ENG}/src/gpu/targets/tests.rs",
     f"{ENG}/src/gpu/format_tests.rs",
+    f"{ENG}/src/gpu/pipeline_tests.rs",
 )
 # Test binary → (file of the oracles of each module prefix). Checked against the real tree by `test_classify.py`.
 ORACLE_SOURCES = {
     ("lib", P): f"{ENG}/src/gpu/plan/tests.rs",
     ("lib", T): f"{ENG}/src/gpu/targets/tests.rs",
     ("lib", F): f"{ENG}/src/gpu/format_tests.rs",
+    ("lib", PT): f"{ENG}/src/gpu/pipeline_tests.rs",
 }
 
 
@@ -347,10 +404,39 @@ def patched(mid, patches):
     return files
 
 
-def main(timeout):
+def only_ids(text):
+    """Ids of an `--only` value: comma-separated, empty items dropped (`--only ""` and `--only ",,,"` give `[]`,
+    which `select` rejects)."""
+    return [i for i in text.split(",") if i]
+
+
+def select(only):
+    """(mutants, base oracles) of a run: every mutant and every oracle, or (`only`: ids) those mutants and the
+    oracles they predict, in kit order. Raises ValueError on an unknown id and on an empty `only` (a run of 0
+    mutants and 0 oracles would print KIT_STATUS=0)."""
+    if only is None:
+        return MUTANTS, ALL_ORACLES
+    if not only:
+        raise ValueError("--only names no mutant id")
+    known = {m[0] for m in MUTANTS}
+    unknown = sorted(set(only) - known)
+    if unknown:
+        raise ValueError(f"unknown mutant ids: {', '.join(unknown)}")
+    mutants = [m for m in MUTANTS if m[0] in only]
+    predicted = {o for m in mutants for o in m[3]}
+    return mutants, [o for o in ALL_ORACLES if o in predicted]
+
+
+def main(timeout, only=None):
     problem = platform_problem()
     if problem:
         print(f"INFRA_ERROR: {problem}")
+        print("KIT_STATUS=1")
+        return 1
+    try:
+        mutants, oracles = select(only)
+    except ValueError as e:
+        print(f"INFRA_ERROR: {e}")
         print("KIT_STATUS=1")
         return 1
     sys.stdout.reconfigure(line_buffering=True)
@@ -358,10 +444,12 @@ def main(timeout):
         print("REFUSED: .git here; run the kit from a copy of the tree (see the module doc)")
         print("KIT_STATUS=1")
         return 1
-    pristine = {path: read(path) for path in {p for _, _, patches, _ in MUTANTS for p, _, _ in patches}}
+    pristine = {path: read(path) for path in {p for _, _, patches, _ in mutants for p, _, _ in patches}}
     status = 0
+    if only is not None:
+        print(f"=== ONLY {','.join(m[0] for m in mutants)}")
     print(f"=== BASE (timeout {timeout} s per run)")
-    for oracle in ALL_ORACLES:
+    for oracle in oracles:
         verdict = run("BASE", oracle, timeout, mutated=False)
         if verdict != "PASS":
             print(f"BASE {verdict} {oracle[1]}")
@@ -370,20 +458,20 @@ def main(timeout):
         print("KIT_STATUS=1 (base not green)")
         return 1
     table = []
-    for mid, desc, patches, oracles in MUTANTS:
+    for mid, desc, patches, predicted in mutants:
         print(f"=== MUTANT {mid}: {desc}")
         try:
             files = patched(mid, patches)
         except ValueError as e:
             print(f"PATCH_ERROR {e}")
-            table.append((mid, desc, [(o[1], "PATCH_ERROR") for o in oracles]))
+            table.append((mid, desc, [(o[1], "PATCH_ERROR") for o in predicted]))
             status = 1
             continue
         results = []
         try:
             for path, (_, text) in files.items():
                 write(path, text)
-            for oracle in oracles:
+            for oracle in predicted:
                 verdict = run(mid, oracle, timeout, mutated=True)
                 results.append((oracle[1], verdict))
                 if verdict != "KILLED":
@@ -486,6 +574,16 @@ if __name__ == "__main__":
         sys.stdout.write(report(sys.argv[2]))
         sys.exit(0)
     limit = DEFAULT_TIMEOUT
-    if sys.argv[1:2] == ["--timeout"]:
-        limit = int(sys.argv[2])
-    sys.exit(main(limit))
+    chosen = None
+    args = sys.argv[1:]
+    while args:
+        if args[0] == "--timeout" and len(args) > 1:
+            limit = int(args[1])
+        elif args[0] == "--only" and len(args) > 1:
+            chosen = only_ids(args[1])
+        else:
+            print(f"INFRA_ERROR: unknown arguments {args}")
+            print("KIT_STATUS=1")
+            sys.exit(1)
+        args = args[2:]
+    sys.exit(main(limit, chosen))

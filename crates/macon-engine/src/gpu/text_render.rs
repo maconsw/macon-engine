@@ -7,7 +7,7 @@ use cosmic_text::CacheKey;
 
 use super::admit::{Admit, Item, SceneHolder};
 use super::instance::{linear_rgba, write_floats};
-use super::pipeline::{create_textured_quad_pipeline, texture_sampler_layout};
+use super::pipeline::{PerSamples, create_textured_quad_pipeline, texture_sampler_layout};
 use crate::damage::{PixelBox, add_glyph_ink};
 use crate::display_list::TextPrimitive;
 use crate::resource::{BYTES_PER_QUAD, Demand, FLOATS_PER_QUAD};
@@ -145,9 +145,11 @@ pub(super) fn glyph_quad(
 const MAX_CACHE_ENTRIES: usize = 4096;
 
 pub(crate) struct TextRenderer {
-    pub(crate) pipeline: wgpu::RenderPipeline,
+    /// Pipeline chữ mặt nạ theo số mẫu (WP-MSAA 3.8): biến thể 1 mẫu tạo cùng bộ vẽ.
+    pub(super) pipelines: PerSamples<wgpu::RenderPipeline>,
     pub(crate) bind_group: wgpu::BindGroup,
-    pub(crate) color_pipeline: wgpu::RenderPipeline,
+    /// Pipeline chữ màu theo số mẫu, như `pipelines`.
+    pub(super) color_pipelines: PerSamples<wgpu::RenderPipeline>,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     color_atlas: Option<ColorAtlas>,
@@ -204,24 +206,32 @@ impl TextRenderer {
                 },
             ],
         });
-        let pipeline = create_textured_quad_pipeline(
-            device,
-            format,
-            &layout,
-            "text",
-            include_str!("text.wgsl"),
-        );
-        let color_pipeline = create_textured_quad_pipeline(
-            device,
-            format,
-            &layout,
-            "text color",
-            include_str!("text_color.wgsl"),
-        );
+        let mut pipelines = PerSamples::default();
+        pipelines.ensure(1, |samples| {
+            create_textured_quad_pipeline(
+                device,
+                format,
+                &layout,
+                "text",
+                include_str!("text.wgsl"),
+                samples,
+            )
+        });
+        let mut color_pipelines = PerSamples::default();
+        color_pipelines.ensure(1, |samples| {
+            create_textured_quad_pipeline(
+                device,
+                format,
+                &layout,
+                "text color",
+                include_str!("text_color.wgsl"),
+                samples,
+            )
+        });
         Self {
-            pipeline,
+            pipelines,
             bind_group,
-            color_pipeline,
+            color_pipelines,
             layout,
             sampler,
             color_atlas: None,
