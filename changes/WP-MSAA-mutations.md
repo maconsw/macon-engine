@@ -1,4 +1,4 @@
-# WP-MSAA: bảng đột biến (6.4, bước b1 đến b7)
+# WP-MSAA: bảng đột biến (6.4, bước b1 đến b8)
 
 Bảng đầy đủ cho `WP-MSAA.md` mục 6.4 và 10 (b1): mỗi đột biến, tệp, chuỗi thay thế CHÍNH XÁC (cũ → mới, thay đúng
 một lần khớp), lệnh chạy riêng từng oracle dự kiến (`--exact`) và kết quả thật của lượt. Bộ vá là

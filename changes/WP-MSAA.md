@@ -5,7 +5,8 @@ QĐ-10), ADR 0019 (Q1, K3, 4.5, mục 9), ADR 0013 R-5, ADR 0014 9.7, ADR 0018 m
 dòng WP-MSAA, WP-PATH; `changes/WP-RT1.md`, `changes/WP-SHADOW.md`, `changes/WP-GRAD.md` (mẫu cấu trúc). Nhánh
 `feat/wp-msaa-plan` từ `origin/main` `3ec7ca5`.
 
-**Trạng thái: b0 đến b7 đã có mã (mục 10); b8, b9 chưa.** PM đã trả lời (9.4); Q-M1 đến Q-M3 vẫn chờ chủ dự án, b6 và b7 làm theo khuyến nghị.
+**Trạng thái: b0 đến b8 đã có mã (mục 10; b8 kèm fix1 sau Codex b8 vòng 1); b8 còn chờ phần xác minh trên WARP và lavapipe
+của CI; b9 chưa.** PM đã trả lời (9.4); Q-M1 đến Q-M3 vẫn chờ chủ dự án, b6 và b7 làm theo khuyến nghị.
 
 **RT1-b đã merge** (PR #136, `main` `5401a67`). Mọi `tệp:dòng` dưới `crates/macon-engine/src/` trong kế hoạch này đọc ở
 `origin/feat/wp-rt1-b` **`d9707f2`**, trừ khi ghi `main` (khi đó là `3ec7ca5`, trước RT1-b). `crates/` của `5401a67`
