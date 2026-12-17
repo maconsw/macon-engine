@@ -433,7 +433,7 @@ impl Gpu {
             // `R` thiếu nội dung khi khung này bỏ primitive hoặc atlas đầy GIỮA khung (glyph thiếu). Atlas đã
             // xoá ở ĐẦU khung (`atlas_reset`, lần vẽ lại) không làm thiếu gì: khung vẽ đủ lên `R`.
             self.retained
-                .record(decision, events.dropped || self.text.overflowed());
+                .record(decision, events.dropped || self.text.overflowed(), 1);
         }
         if let Some(started) = started {
             let upload = self
@@ -556,8 +556,7 @@ impl Gpu {
         };
         let input = FrameInput {
             damage,
-            // Khung có `R` vẽ 1 mẫu tới WP-MSAA b5 (`Gpu::msaa_attachment`, QĐ-10); E-D3a chưa có đường P, C.
-            msaa: false,
+            samples: 1,
             caps: PathCaps::default(),
         };
         let decision = self.retained.select(&self.core.device, input, &mut room);
