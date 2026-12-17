@@ -91,8 +91,8 @@ pub(crate) struct Gpu {
     targets_mark: u64,
     atlas_mark: u64,
     effects_mark: u64,
-    /// Số mẫu mà lớp chính xin: 1 (`Off`) hoặc `MSAA_SAMPLES`. Khung chỉ vẽ nhiều mẫu khi đi được đường đó
-    /// (`Gpu::msaa_attachment`, WP-MSAA b3). Mã sản phẩm luôn để 1; b6 nối cấu hình công khai vào đây.
+    /// Số mẫu mà khung xin cho mọi pass vẽ: 1 (`Off`) hoặc `MSAA_SAMPLES`. Khung vẽ nhiều mẫu khi đủ chỗ cho mọi
+    /// attachment của nó (`Gpu::msaa_attachments`). Mã sản phẩm luôn để 1; b6 nối cấu hình công khai vào đây.
     pub(super) samples: u32,
     /// Chờ sau khi cấp attachment nhiều mẫu lỗi (WP-MSAA b4).
     pub(super) attachment_retry: AttachmentRetry,
@@ -118,6 +118,12 @@ pub(crate) struct Gpu {
     /// Số lần kế hoạch bị `validate` từ chối và khung đi đường lùi (chỉ test, Q-6: không công khai).
     #[cfg(test)]
     pub(crate) plan_fallbacks: u64,
+    /// Trần số target tạm của mỗi kế hoạch khung (chỉ test, `FramePlan::limited`); `None`: `MAX_TRANSIENTS`.
+    #[cfg(test)]
+    pub(crate) target_ids: Option<usize>,
+    /// Năng lực đường P, C mà bộ chọn nhận (chỉ test; mã sản phẩm luôn `PathCaps::default()`, E-D3a).
+    #[cfg(test)]
+    pub(crate) path_caps: super::retained::policy::PathCaps,
     /// Số khung mà `R` bị pin tới `end_frame` (chỉ test, C-18).
     #[cfg(test)]
     pub(crate) scene_pinned_frames: u64,
@@ -197,6 +203,10 @@ impl Gpu {
             plan_fault: None,
             #[cfg(test)]
             plan_fallbacks: 0,
+            #[cfg(test)]
+            target_ids: None,
+            #[cfg(test)]
+            path_caps: super::retained::policy::PathCaps::default(),
             #[cfg(test)]
             scene_pinned_frames: 0,
             #[cfg(test)]
@@ -784,13 +794,6 @@ impl Gpu {
             .map(|slot| slot.desc)
             .filter(|desc| desc.samples > 1)
             .collect()
-    }
-
-    /// Xin chỗ cho một attachment cỡ `size` giữa hai khung (chỉ test: khung có `R` chưa vẽ nhiều mẫu tới b5).
-    #[cfg(test)]
-    pub(crate) fn grant_attachment_of(&mut self, size: (u32, u32), live: u64) -> bool {
-        let desc = self.targets.msaa_desc(size);
-        self.grant_attachments(&[desc], live)
     }
 
     /// Một khung giả pin `R` (chỉ test, 3.8, P-12): trong khung xin `R` cỡ khác rồi thả `R`; trả (đổi cỡ bị hoãn,

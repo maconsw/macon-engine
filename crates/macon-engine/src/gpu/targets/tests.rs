@@ -655,6 +655,85 @@ fn idle_msaa_is_trimmed_before_viewports() {
     assert!(alive(&book, both[0]) && !alive(&book, both[1]));
 }
 
+/// WP-MSAA 3.7 (b5): cuối khung, ô 1 mẫu xin hạn mức TRƯỚC attachment, bất kể chỉ số và bất kể attachment đã được đặt trước
+/// từ khung cũ. Hạn mức chỉ đủ một trong hai thì texture viewport được giữ, attachment phải tạo lại ở khung sau.
+#[test]
+fn attachments_ask_for_the_quota_last() {
+    let clock = Clock::new();
+    let msaa = TargetDesc::msaa((20, 20), FMT);
+    let viewport = (A, TargetKind::Viewport);
+    let attachment = (msaa, TargetKind::MsaaAttachment);
+    for (name, first) in [
+        ("cùng mới", None),
+        ("attachment đã đặt trước", Some(attachment)),
+        ("viewport đã đặt trước", Some(viewport)),
+    ] {
+        let quota = FakeQuota::with_quota(msaa.bytes() + A.bytes() - 1);
+        let mut book = new_book(IdlePolicy::ADR, Some(&quota));
+        if let Some((desc, kind)) = first {
+            book.begin_frame();
+            let mut pins = FramePins::default();
+            book.acquire(desc, kind, &mut pins).expect("cấp ô");
+            end(&mut book, clock.at(0), pins);
+            assert_eq!(book.held(), desc.bytes(), "{name}");
+        }
+        book.begin_frame();
+        let mut pins = FramePins::default();
+        for (desc, kind) in [attachment, viewport] {
+            book.acquire(desc, kind, &mut pins).expect("cấp ô");
+        }
+        end(&mut book, clock.at(16), pins);
+        assert!(book.has_idle(&A), "{name}: texture viewport được giữ");
+        assert!(!book.has_idle(&msaa), "{name}: attachment phải nhường");
+        assert_eq!(quota.held(), A.bytes(), "{name}");
+    }
+}
+
+/// `unreserve_msaa` (b5: nhường hạn mức cho `R` giữa khung): chỉ trả đặt trước của attachment ĐANG DÙNG; ô vẫn sống, vẫn bị
+/// pin, ô khác không đổi. `end_frame` xin lại: còn chỗ thì lại được giữ như trước.
+#[test]
+fn an_attachment_in_use_gives_its_reservation_back() {
+    let clock = Clock::new();
+    let (used, idle_desc) = (
+        TargetDesc::msaa((20, 20), FMT),
+        TargetDesc::msaa((24, 20), FMT),
+    );
+    let quota = FakeQuota::with_quota(1 << 20);
+    let mut book = new_book(IdlePolicy::ADR, Some(&quota));
+    frame(&mut book, clock.at(0), &[used, idle_desc, A]);
+    let all = used.bytes() + idle_desc.bytes() + A.bytes();
+    assert_eq!(quota.held(), all);
+    book.begin_frame();
+    let mut pins = FramePins::default();
+    let slot = book
+        .acquire(used, TargetKind::MsaaAttachment, &mut pins)
+        .expect("cấp ô")
+        .slot;
+    let viewport = book
+        .acquire(A, TargetKind::Viewport, &mut pins)
+        .expect("cấp ô")
+        .slot;
+    book.unreserve_msaa();
+    assert_eq!(quota.held(), all - used.bytes());
+    assert_eq!(
+        state(&book, slot),
+        Some(SlotState::InUse { reserved: false })
+    );
+    assert_eq!(
+        state(&book, viewport),
+        Some(SlotState::InUse { reserved: true })
+    );
+    assert!(book.has_idle(&idle_desc));
+    book.unreserve_msaa();
+    assert_eq!(
+        quota.held(),
+        all - used.bytes(),
+        "gọi lại không trả hai lần"
+    );
+    end(&mut book, clock.at(16), pins);
+    assert_eq!(quota.held(), all, "xin lại ở end_frame");
+}
+
 #[test]
 fn s3_release_idle_drops_it() {
     let clock = Clock::new();
@@ -1436,6 +1515,25 @@ impl Model {
         }
     }
 
+    /// Trả đặt trước của mọi ô nhiều mẫu đang dùng (b5). Trả số ô đã trả.
+    fn unreserve_msaa(&mut self) -> u64 {
+        let mut returned = 0;
+        for i in 0..self.slots.len() {
+            if let Some(slot) = self.slots[i].as_mut()
+                && slot.desc.samples != 1
+                && slot.state == (MState::InUse { reserved: true })
+            {
+                slot.state = MState::InUse { reserved: false };
+                let bytes = slot.desc.bytes();
+                if let Some(m) = self.memory.as_mut() {
+                    m.held -= bytes;
+                }
+                returned += 1;
+            }
+        }
+        returned
+    }
+
     /// Bước 3: cắt ô `Idle` đã đặt trước, không bị pin: hết các ô nhiều mẫu (WP-MSAA 3.7) rồi mới tới ô khác;
     /// trong mỗi nhóm theo khoá (idle lớn, since cũ, chỉ số lớn).
     fn trim(&mut self, pinned: &[usize]) {
@@ -1526,8 +1624,21 @@ impl Model {
                     };
                 }
             }
-            // S1, S2.
-            for i in 0..self.slots.len() {
+            // S1, S2. Attachment nhiều mẫu nhường (WP-MSAA 3.7): trả đặt trước, rồi xin sau mọi ô 1 mẫu.
+            self.unreserve_msaa();
+            let in_use = |multisampled: bool| {
+                let slots = self.slots.iter().enumerate();
+                slots
+                    .filter(move |(_, s)| {
+                        s.is_some_and(|s| {
+                            matches!(s.state, MState::InUse { .. })
+                                && (s.desc.samples != 1) == multisampled
+                        })
+                    })
+                    .map(|(i, _)| i)
+            };
+            let order: Vec<usize> = in_use(false).chain(in_use(true)).collect();
+            for i in order {
                 let Some(slot) = self.slots[i] else {
                     continue;
                 };
@@ -2150,6 +2261,8 @@ enum Op {
     Deny(bool),
     Fit,
     ReleaseIdle,
+    /// Attachment đang dùng trả đặt trước cho `R` (WP-MSAA b5).
+    UnreserveMsaa,
     End,
     Attach(u64),
     /// Đồng hồ giả (ms): tiến, đứng (0) hoặc lùi (âm).
@@ -2220,7 +2333,8 @@ fn random_op(rng: &mut Rng, in_frame: bool) -> Op {
             60..=67 => clock_step(rng),
             68..=75 => Op::SetQuota(rng.pick(&QUOTAS)),
             76..=79 => Op::Deny(rng.chance(50)),
-            80..=84 => Op::ReleaseIdle,
+            80..=82 => Op::ReleaseIdle,
+            83..=84 => Op::UnreserveMsaa,
             85..=89 => Op::Fit,
             90..=93 => Op::EnsurePersistent(scene_desc(rng)),
             94..=96 => Op::PinScene,
@@ -2316,7 +2430,7 @@ fn random_pool_operations_match_the_model() {
     let mut reads_total = 0u64;
     let mut ops_total = 0u64;
     let (mut deferred, mut refused) = (0u64, 0u64);
-    let mut msaa_first = 0u64;
+    let (mut msaa_first, mut unreserved) = (0u64, 0u64);
     for seed in 0..SEEDS {
         let mut rng = Rng::new(seed);
         let policy = if rng.chance(70) {
@@ -2447,6 +2561,10 @@ fn random_pool_operations_match_the_model() {
                         );
                     }
                 }
+                Op::UnreserveMsaa => {
+                    book.unreserve_msaa();
+                    unreserved += model.unreserve_msaa();
+                }
                 Op::End => {
                     let (out, reads) = end(&mut book, now, std::mem::take(&mut pins));
                     let (debt, want_reads) = model.end(now);
@@ -2502,10 +2620,15 @@ fn random_pool_operations_match_the_model() {
     }
     println!(
         "MODEL pool random seeds={SEEDS} ops={ops_total} first_frame_forced={first_frame_forced} \
-         clock_reads={reads_total} deferred={deferred} refused={refused} msaa_trimmed_first={msaa_first}"
+         clock_reads={reads_total} deferred={deferred} refused={refused} msaa_trimmed_first={msaa_first} \
+         msaa_unreserved={unreserved}"
     );
     assert!(first_frame_forced >= SEEDS / 5);
     assert!(msaa_first > 0, "thiếu ca cắt attachment trước ô rảnh khác");
+    assert!(
+        unreserved > 0,
+        "thiếu ca attachment trả đặt trước giữa khung"
+    );
     assert!(
         deferred > 0 && refused > 0,
         "thiếu ca hoãn thay R hay từ chối mô tả"

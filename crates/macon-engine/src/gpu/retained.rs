@@ -78,7 +78,16 @@ pub(crate) struct Retained {
     /// Cờ damage rendering của bộ vẽ (`OffscreenConfig::with_retained_target`).
     enabled: bool,
     /// Quyết định của lần vẽ gần nhất, chờ kết cục (lỗi scope chỉ biết sau khi bộ vẽ lấy kết quả scope).
-    pending: Option<(Decision, bool)>,
+    pending: Option<Pending>,
+}
+
+/// Lần vẽ đã encode, chờ biết error scope.
+#[derive(Clone, Copy)]
+struct Pending {
+    decision: Decision,
+    dropped: bool,
+    /// Số mẫu của pass lớp chính trong kế hoạch đã encode.
+    samples: u32,
 }
 
 impl Retained {
@@ -281,21 +290,27 @@ impl Retained {
         decision
     }
 
-    /// Ghi nhận quyết định của lần vẽ vừa encode; kết cục chốt ở [`Retained::settle_pending`].
-    pub(crate) fn record(&mut self, decision: Decision, dropped: bool) {
+    /// Ghi nhận quyết định của lần vẽ vừa encode, với số mẫu `samples` của pass lớp chính trong kế hoạch CUỐI; kết cục
+    /// chốt ở [`Retained::settle_pending`].
+    pub(crate) fn record(&mut self, decision: Decision, dropped: bool, samples: u32) {
         self.settle_pending(false);
-        self.pending = Some((decision, dropped));
+        self.pending = Some(Pending {
+            decision,
+            dropped,
+            samples,
+        });
     }
 
     /// Chốt kết cục của lần vẽ đang chờ (`scope_error`: error scope báo lỗi trong lần thử).
     pub(crate) fn settle_pending(&mut self, scope_error: bool) {
-        if let Some((decision, dropped)) = self.pending.take() {
+        if let Some(pending) = self.pending.take() {
             self.machine.finish(
-                decision,
+                pending.decision,
                 FrameOutcome {
                     scope_error,
-                    dropped,
+                    dropped: pending.dropped,
                 },
+                pending.samples,
             );
         }
     }

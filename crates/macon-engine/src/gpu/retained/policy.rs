@@ -133,8 +133,9 @@ impl FrameDamage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FrameInput {
     pub(crate) damage: FrameDamage,
-    /// Pass lớp chính của khung vẽ nhiều mẫu (QĐ-10). Khung có `R` vẽ 1 mẫu tới WP-MSAA b5: luôn `false` ngoài test.
-    pub(crate) msaa: bool,
+    /// Số mẫu HIỆU LỰC của pass lớp chính trong khung này (`SampleChoice::samples`), không phải số mẫu cấu hình: khung bị
+    /// hạ mẫu là 1 (WP-MSAA I-9).
+    pub(crate) samples: u32,
     pub(crate) caps: PathCaps,
 }
 
@@ -228,6 +229,9 @@ pub(crate) struct SceneMachine {
     format: TargetFormat,
     /// Cỡ của `R` (khi khác Vắng).
     size: (u32, u32),
+    /// Số mẫu mà nội dung `R` đã được vẽ (WP-MSAA I-10): phần của phiên bản nội dung. `finish` ghi ở mọi khung ghi `R`;
+    /// chỉ có nghĩa khi `R` Hợp lệ.
+    content_samples: u32,
     /// Cỡ đích của khung trước (mọi khung, kể cả cờ tắt); `None` trước khung đầu.
     last_size: Option<(u32, u32)>,
     /// Khung đang chạy có đổi cỡ so với khung trước.
@@ -270,6 +274,7 @@ impl SceneMachine {
             state: SceneState::Absent,
             format,
             size: (0, 0),
+            content_samples: 1,
             last_size: None,
             resizing: false,
             enabled: false,
@@ -489,6 +494,14 @@ impl SceneMachine {
         if self.state == SceneState::Stale && !partial_when_stale {
             return Decision::retained(RenderPath::RetainedFull);
         }
+        #[cfg(test)]
+        let reuse_across_samples = mutated(Mutation::ReuseAcrossSamples);
+        #[cfg(not(test))]
+        let reuse_across_samples = false;
+        // Hai số mẫu cho ảnh lệch nhau tới một mã: P, C trên nội dung của số mẫu khác sẽ trộn hai ảnh (I-10).
+        if self.content_samples != input.samples && !reuse_across_samples {
+            return Decision::retained(RenderPath::RetainedFull);
+        }
         if !self.enabled || large {
             return Decision::retained(RenderPath::RetainedFull);
         }
@@ -499,7 +512,7 @@ impl SceneMachine {
                 Decision::retained(RenderPath::RetainedFull)
             };
         }
-        if input.msaa || !input.caps.partial {
+        if input.samples > 1 || !input.caps.partial {
             return Decision::retained(RenderPath::RetainedFull);
         }
         Decision::retained(RenderPath::RetainedPartial)
@@ -593,8 +606,8 @@ impl SceneMachine {
         budget.hard_fits(bytes) && budget.reserve(bytes)
     }
 
-    /// Cuối khung: cập nhật trạng thái theo đường đã đi và kết cục.
-    pub(crate) fn finish(&mut self, decision: Decision, outcome: FrameOutcome) {
+    /// Cuối khung: cập nhật trạng thái theo đường đã đi và kết cục. `samples`: số mẫu của pass lớp chính đã encode.
+    pub(crate) fn finish(&mut self, decision: Decision, outcome: FrameOutcome, samples: u32) {
         if decision.path == RenderPath::RetainedFull {
             self.counters.seeds += 1;
         }
@@ -612,6 +625,9 @@ impl SceneMachine {
             }
             self.state = SceneState::Stale;
             return;
+        }
+        if decision.writes_scene() {
+            self.content_samples = samples;
         }
         #[cfg(test)]
         let scope_error = outcome.scope_error && !mutated(Mutation::NoStaleOnScopeError);
@@ -656,6 +672,8 @@ pub(crate) enum Mutation {
     NoRetryAfterEvict,
     /// `chuỗi_lớn` không về 0 khi damage nhỏ.
     StreakNeverResets,
+    /// Dùng lại nội dung `R` vẽ ở số mẫu khác số mẫu của khung (WP-MSAA I-10).
+    ReuseAcrossSamples,
     /// Mất device không bỏ `R`.
     KeepOnDeviceLost,
     /// Hạn mức tụt không bỏ `R`.

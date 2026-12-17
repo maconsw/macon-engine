@@ -1,7 +1,7 @@
-//! Vẽ 4 mẫu offscreen trên đường D (WP-MSAA b3, `changes/WP-MSAA.md` 3.3, 3.4, mục 5): khung không có viewport và
-//! không có `R` vẽ lớp chính vào MỘT attachment 4 mẫu của pool rồi resolve vào đích 1 mẫu trong cùng pass; khung có
-//! viewport hoặc `R` vẫn 1 mẫu cả khung (tới b5). Bật bằng bộ đặt chỉ có ở bản test (`Gpu::set_samples`): chưa có cấu
-//! hình công khai.
+//! Vẽ 4 mẫu offscreen (WP-MSAA b3, `changes/WP-MSAA.md` 3.3, 3.4, mục 5): đường D vẽ lớp chính vào MỘT attachment 4 mẫu của
+//! pool rồi resolve vào đích 1 mẫu trong cùng pass; số pass, submit; đường lùi của kế hoạch; ảnh so với `Off`; clip. Khung có
+//! viewport hoặc `R` (b5) có thêm `msaa_scene_tests`. Bật bằng bộ đặt chỉ có ở bản test (`Gpu::set_samples`): chưa có
+//! cấu hình công khai.
 //!
 //! Test đơn vị của crate trên adapter phần mềm, như `submit_tests`. Mỗi test bật `test_watchdog` ở dòng đầu. Test clip
 //! dò scissor 4 mẫu của chính device của bộ vẽ bằng phép dò dùng chung (`gpu::msaa_probe_tests::scissor_probe`) và bỏ
@@ -101,7 +101,7 @@ fn stops(colors: &[Color]) -> Vec<GradientStop> {
 
 /// Cảnh đường D dùng mọi pipeline của lớp chính trừ ghép viewport: hình đặc bo góc có viền, gradient tuyến tính và
 /// xuyên tâm, bóng ngoài và trong, chữ.
-fn direct_scene() -> DisplayList {
+pub(super) fn direct_scene() -> DisplayList {
     let mut list = DisplayList::new();
     list.push_rect(
         RectPrimitive::new(rect(4.3, 4.6, 40.0, 24.0), Color::rgb(0.2, 0.5, 0.9))
@@ -202,7 +202,7 @@ fn one_texel_code_apart(a: [u8; 4], b: [u8; 4]) -> bool {
 
 /// So ảnh 4 mẫu với ảnh `Off`: mỗi pixel lệch tối đa một mã ở texel (trần của kế hoạch, 2.4 và 6.2; nguyên nhân ở
 /// `x4_random_layers_match_off_within_one_texel_code`). Trả số pixel khác byte và lệch lớn nhất trong ảnh.
-fn close(off: &Image, x4: &Image, what: &str) -> (usize, u8) {
+pub(super) fn close(off: &Image, x4: &Image, what: &str) -> (usize, u8) {
     assert_eq!((off.width, off.height), (x4.width, x4.height), "{what}");
     let (mut differing, mut max) = (0, 0);
     for y in 0..off.height {
@@ -284,8 +284,8 @@ fn x4_draws_into_one_attachment_and_matches_off() {
     }
 }
 
-/// Nền trong suốt: pass 4 mẫu resolve vào đích, pass 1 mẫu dùng pipeline 1 mẫu (I-8), cả hai không có lỗi wgpu và cho
-/// ảnh của `Off`. Nền trong suốt là cần thiết: ở nền đục, đích không được vẽ làm `debug_assert` của `read_back` ("nền
+/// Nền trong suốt: pass 4 mẫu của lớp chính và của viewport resolve vào đích của nó bằng pipeline 4 mẫu (I-8), không có lỗi
+/// wgpu và cho ảnh của `Off`. Nền trong suốt là cần thiết: ở nền đục, đích không được vẽ làm `debug_assert` của `read_back` ("nền
 /// xoá đục") panic trước, và test không thấy được lỗi hay ảnh.
 #[test]
 fn x4_resolves_and_stays_valid_on_a_transparent_target() {
@@ -298,7 +298,7 @@ fn x4_resolves_and_stays_valid_on_a_transparent_target() {
     let level = ProfileLevel::Counters;
     for (what, list, samples) in [
         ("đường D, 4 mẫu", direct_scene(), vec![MSAA_SAMPLES]),
-        ("viewport, 1 mẫu", viewport_scene(1), vec![1, 1]),
+        ("viewport, 4 mẫu", viewport_scene(1), vec![MSAA_SAMPLES; 2]),
     ] {
         let (a, _) = attempt_on(&mut off, level, &list, 1.0, clear, &mut text_off);
         let (b, _) = attempt_on(&mut x4, level, &list, 1.0, clear, &mut text_x4);
@@ -308,15 +308,21 @@ fn x4_resolves_and_stays_valid_on_a_transparent_target() {
     }
 }
 
-/// I-2: số pass, submit, lô vẽ và byte instance không phụ thuộc số mẫu: khung D (vẽ ở 4 mẫu thật), khung có viewport
-/// và khung có `R`, ở ba mức đo.
+/// I-2: số pass, submit, lô vẽ và byte instance không phụ thuộc số mẫu: khung D, khung có viewport và khung có `R`
+/// (cả ba vẽ ở 4 mẫu thật), ở ba mức đo.
 #[test]
 fn x4_keeps_passes_and_submits() {
     let _watchdog = crate::gpu::test_watchdog();
     for (name, retained, list, passes, samples) in [
         ("đường D", false, direct_scene(), 1, vec![MSAA_SAMPLES]),
-        ("4 viewport", false, viewport_scene(4), 5, vec![1; 5]),
-        ("R", true, direct_scene(), 1, vec![1]),
+        (
+            "4 viewport",
+            false,
+            viewport_scene(4),
+            5,
+            vec![MSAA_SAMPLES; 5],
+        ),
+        ("R", true, direct_scene(), 1, vec![MSAA_SAMPLES]),
     ] {
         let Some((mut off, mut x4)) = pair(retained) else {
             return;
@@ -352,67 +358,82 @@ fn x4_keeps_passes_and_submits() {
     }
 }
 
-/// Phạm vi b3: khung có viewport hoặc có `R` vẫn 1 mẫu CẢ KHUNG (không tạo attachment nào) và giống từng byte `Off`;
-/// cùng bộ vẽ, khung kế không còn viewport thì vẽ 4 mẫu.
+/// 3.4: pass lớp chính bị `validate` từ chối ở khung 4 mẫu ⇒ bản phát hành lùi về D và 1 mẫu cho CẢ khung: kế hoạch lùi
+/// không có attachment nào (đỉnh byte như `Off`), ảnh giống từng byte `Off`. Khung kế (không lỗi) lại vẽ 4 mẫu. Khung không
+/// viewport, có viewport, và có `R`.
 #[test]
-fn x4_frames_with_viewports_or_a_scene_stay_single_sampled() {
+fn x4_rejected_root_falls_back_to_one_sample() {
     let _watchdog = crate::gpu::test_watchdog();
-    for retained in [false, true] {
+    for (name, retained, list, passes) in [
+        ("đường D", false, direct_scene(), 1),
+        ("viewport", false, viewport_scene(2), 3),
+        ("R", true, direct_scene(), 1),
+    ] {
         let Some((mut off, mut x4)) = pair(retained) else {
             return;
         };
         let (mut text_off, mut text_x4) = (text_system(), text_system());
-        for m in [1, 3] {
-            let list = viewport_scene(m);
-            let what = format!("R={retained} M={m}");
-            let (a, _) = attempt(&mut off, ProfileLevel::Counters, &list, 1.5, &mut text_off);
-            let (b, _) = attempt(&mut x4, ProfileLevel::Counters, &list, 1.5, &mut text_x4);
-            assert_eq!(x4.gpu.drawn_samples, vec![1; m + 1], "{what}");
-            assert!(x4.gpu.msaa_targets().is_empty(), "{what}");
-            same(&a, &b, &what);
-        }
-        let list = direct_scene();
-        let (a, _) = attempt(&mut off, ProfileLevel::Counters, &list, 1.5, &mut text_off);
-        let (b, _) = attempt(&mut x4, ProfileLevel::Counters, &list, 1.5, &mut text_x4);
-        let expected = if retained { 1 } else { MSAA_SAMPLES };
+        let level = ProfileLevel::Counters;
+        let (expected, off_work) = attempt(&mut off, level, &list, 1.0, &mut text_off);
+        x4.gpu.plan_fault = Some(PlanFault::Root);
+        let (image, work) = attempt(&mut x4, level, &list, 1.0, &mut text_x4);
+        assert_eq!(x4.gpu.plan_fallbacks, 1, "{name}");
         assert_eq!(
             x4.gpu.drawn_samples,
-            [expected],
-            "R={retained}, không viewport"
+            vec![1; passes],
+            "{name}: kế hoạch lùi vẽ 1 mẫu"
         );
-        assert_eq!(x4.gpu.msaa_targets().len(), usize::from(!retained));
-        let what = format!("R={retained}, không viewport");
-        if retained {
-            same(&a, &b, &what);
-        } else {
-            close(&a, &b, &what);
-        }
+        assert_eq!(
+            work.transient_peak_bytes, off_work.transient_peak_bytes,
+            "{name}: kế hoạch lùi không có attachment"
+        );
+        same(&expected, &image, name);
+        let (image, _) = attempt(&mut x4, level, &list, 1.0, &mut text_x4);
+        assert_eq!(
+            x4.gpu.drawn_samples,
+            vec![MSAA_SAMPLES; passes],
+            "{name}: khung kế vẽ 4 mẫu"
+        );
+        close(&expected, &image, name);
     }
 }
 
-/// 3.4: pass lớp chính bị `validate` từ chối ở khung 4 mẫu ⇒ bản phát hành lùi về D và 1 mẫu: kế hoạch lùi không có
-/// attachment, ảnh giống từng byte `Off`. Khung kế (không lỗi) lại vẽ 4 mẫu.
+/// 3.4: pass của MỘT viewport bị từ chối ⇒ chỉ viewport đó bị bỏ (như `Off` ở cùng lỗi); viewport còn lại và lớp chính giữ 4
+/// mẫu, và attachment của cỡ không còn ai dùng không nằm lại trong kế hoạch (K10: kế hoạch lùi phải hợp lệ).
 #[test]
-fn x4_rejected_root_falls_back_to_one_sample() {
+fn x4_rejected_viewport_keeps_the_other_passes() {
     let _watchdog = crate::gpu::test_watchdog();
     let Some((mut off, mut x4)) = pair(false) else {
         return;
     };
     let (mut text_off, mut text_x4) = (text_system(), text_system());
-    let list = direct_scene();
-    let (expected, _) = attempt(&mut off, ProfileLevel::Counters, &list, 1.0, &mut text_off);
-    x4.gpu.plan_fault = Some(PlanFault::Root);
-    let (image, work) = attempt(&mut x4, ProfileLevel::Counters, &list, 1.0, &mut text_x4);
+    // Viewport đầu có cỡ riêng, hai cái sau cùng cỡ.
+    let mut list = DisplayList::new();
+    list.push_viewport(ViewportPrimitive::new(
+        rect(60.0, 20.0, 20.0, 10.0),
+        Color::rgb(0.1, 0.7, 0.2),
+        DisplayList::new(),
+    ));
+    for primitive in viewport_scene(2).iter() {
+        list.push(primitive.clone());
+    }
+    let level = ProfileLevel::Counters;
+    for r in [&mut off, &mut x4] {
+        r.gpu.plan_fault = Some(PlanFault::FirstViewport);
+    }
+    let (a, _) = attempt(&mut off, level, &list, 1.0, &mut text_off);
+    let (b, work) = attempt(&mut x4, level, &list, 1.0, &mut text_x4);
     assert_eq!(x4.gpu.plan_fallbacks, 1);
-    assert_eq!(x4.gpu.drawn_samples, [1], "kế hoạch lùi vẽ 1 mẫu");
+    assert_eq!(x4.gpu.drawn_samples, [MSAA_SAMPLES; 3]);
+    let skipped = |r: &OffscreenRenderer| r.resource_stats().diagnostics.viewports_skipped;
+    assert_eq!((skipped(&off), skipped(&x4)), (1, 1));
+    let side = 12 * 12 * 4;
     assert_eq!(
-        work.transient_peak_bytes, 0,
-        "kế hoạch lùi không có attachment"
+        work.transient_peak_bytes,
+        2 * side + 160 * 96 * 4 * 4,
+        "đỉnh: hai texture viewport và attachment lớp chính"
     );
-    same(&expected, &image, "kế hoạch lùi");
-    let (image, _) = attempt(&mut x4, ProfileLevel::Counters, &list, 1.0, &mut text_x4);
-    assert_eq!(x4.gpu.drawn_samples, [MSAA_SAMPLES], "khung kế vẽ 4 mẫu");
-    close(&expected, &image, "khung kế");
+    close(&a, &b, "bỏ một viewport");
 }
 
 /// Atlas glyph đầy giữa khung: lần thử vẽ hai lần, CẢ HAI ở 4 mẫu (đọc từ texture thật của từng lần vẽ, kể cả lần bị
@@ -563,6 +584,59 @@ fn x4_random_layers_match_off_within_one_texel_code() {
             }
         }
     }
+}
+
+/// Như trên khi có hai lần resolve nối nhau (b5): mỗi viewport vẽ 25 ô ngẫu nhiên ở 4 mẫu, resolve vào texture của nó, rồi
+/// được ghép (tint `1` và `0,5`) vào lớp chính 4 mẫu cùng các hình khác, resolve vào `R` rồi chép ra đích. Nền viewport đục
+/// hay trong suốt. Mỗi pixel vẫn lệch `Off` tối đa một mã ở texel.
+#[test]
+fn x4_random_viewports_match_off_within_one_texel_code() {
+    const SIDE: f32 = TILE * 5.0;
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some((mut off, mut x4)) = pair(true) else {
+        return;
+    };
+    let mut rng = Rng(0x5eed_0b05_4a4a_0001);
+    for scale in SCALES {
+        let mut list = DisplayList::new();
+        for v in 0..20 {
+            let mut content = DisplayList::new();
+            for i in 0..25 {
+                let (x, y) = ((i % 5) as f32 * TILE, (i / 5) as f32 * TILE);
+                for _ in 0..1 + (rng.unit() * 3.0) as usize {
+                    content.push_rect(random_shape(&mut rng, x, y));
+                }
+            }
+            let alpha = if v % 2 == 0 { 1.0 } else { rng.unit() };
+            let (x, y) = ((v % 5) as f32 * SIDE, (v / 5) as f32 * SIDE);
+            let area = rect(x, y, SIDE, SIDE);
+            list.push_viewport(ViewportPrimitive::new(area, rng.color(alpha), content));
+        }
+        for i in 0..TILES / 2 {
+            let (x, y) = ((i % TILE_COLS) as f32 * TILE, (i / TILE_COLS) as f32 * TILE);
+            list.push_rect(random_shape(&mut rng, x, y));
+        }
+        for tint in [1.0, 0.5] {
+            crate::gpu::set_test_blit_tint([1.0, 1.0, 1.0, tint]);
+            for (name, clear) in [
+                ("đục", BACKGROUND),
+                ("trong suốt", Color::new(0.0, 0.0, 0.0, 0.0)),
+            ] {
+                let a = off.render(&list, CANVAS, scale, clear, None).expect("Off");
+                let b = x4.render(&list, CANVAS, scale, clear, None).expect("4 mẫu");
+                assert_eq!(x4.gpu.drawn_samples, [MSAA_SAMPLES; 21]);
+                assert_eq!(x4.last_frame_stats().effects_skipped, 0, "vẽ đủ hiệu ứng");
+                let what = format!("viewport, scale {scale}, tint {tint}, nền {name}");
+                let (differing, max) = close(&a, &b, &what);
+                println!(
+                    "MEASURED msaa b5 random viewports scale={scale} tint={tint} background=\"{name}\" \
+                     pixels={} differing={differing} max_image_diff={max}",
+                    a.width * a.height
+                );
+            }
+        }
+    }
+    crate::gpu::set_test_blit_tint([1.0; 4]);
 }
 
 /// Phép so `one_texel_code_apart` đúng ở các ca tính tay của 2.4: 161 và 160 với alpha 186 ra 186 và 184 (một mã texel);

@@ -22,9 +22,20 @@ pub(crate) enum SampleChoice {
     Single,
 }
 
-/// Chọn nhánh cho khung cần các attachment `attachments` (mỗi pass nhiều mẫu một mô tả; mô tả trùng dùng chung MỘT ô,
-/// vì mỗi attachment chỉ sống trong pass của nó). `outside`: byte GPU bộ vẽ giữ ngoài pool (`held_without_scene` trừ ô
-/// tạm); `live`: byte instance của lớp chính (của viewport con đã nằm trong `pending_instance`). Mọi phép so đi qua
+impl SampleChoice {
+    /// Số mẫu HIỆU LỰC của khung xin `requested` mẫu: 1 ở nhánh [`SampleChoice::Single`], không thì đúng số đã xin. Đây là
+    /// số mẫu mà bộ chọn đường của `R` nhận (I-9, `FrameInput::samples`), không phải cấu hình.
+    pub(crate) fn samples(self, requested: u32) -> u32 {
+        match self {
+            Self::Single => 1,
+            Self::Keep | Self::ReleaseIdle | Self::ReleaseIdleAndScene => requested,
+        }
+    }
+}
+
+/// Chọn nhánh cho khung cần các attachment `attachments`: mỗi CỠ một mô tả, tăng dần theo cỡ ([`distinct`]), vì các pass
+/// cùng cỡ dùng chung một ô (mỗi attachment chỉ sống trong pass của nó). `outside`: byte GPU bộ vẽ giữ ngoài pool
+/// (`held_without_scene` trừ ô tạm); `live`: byte instance của lớp chính (của viewport con đã nằm trong `pending_instance`). Mọi phép so đi qua
 /// [`Accounting::checked_admission`], nên gồm cả `reserved_gpu`, `pending_instance` và phía CPU. Chỉ đọc.
 ///
 /// Không đi qua `Admit::admit`: hàm đó thả `R` cả khi từ chối (đúng cho primitive, vì bỏ primitive là mất nội dung);
@@ -47,6 +58,14 @@ pub(crate) fn choose_samples<Q: Quota>(
     branch(acct, book, pins, outside, live, attachments).unwrap_or(SampleChoice::Single)
 }
 
+/// Các phần tử khác nhau của `items`, tăng dần: `O(n log n)` phép so, không so từng đôi (3.5: số viewport của một khung
+/// không bị chặn).
+pub(super) fn distinct<T: Ord>(mut items: Vec<T>) -> Vec<T> {
+    items.sort_unstable();
+    items.dedup();
+    items
+}
+
 /// [`choose_samples`], với `None` là tràn số hoặc không vừa nhánh nào (N4).
 fn branch<Q: Quota>(
     acct: &Accounting,
@@ -56,13 +75,13 @@ fn branch<Q: Quota>(
     live: u64,
     attachments: &[TargetDesc],
 ) -> Option<SampleChoice> {
+    debug_assert!(
+        attachments.is_sorted_by(|a, b| a.size < b.size),
+        "mỗi cỡ một mô tả, tăng dần: {attachments:?}"
+    );
     // `mới`: attachment chưa có ô rảnh cùng khoá; `đủ`: mọi cỡ (sau khi thả ô rảnh thì phải tạo lại hết).
     let (mut missing, mut all) = (0_u64, 0_u64);
-    for (i, desc) in attachments.iter().enumerate() {
-        // Tới v(v − 1)/2 phép so khi `v` mô tả khác nhau hết; b4 chỉ truyền một. b5 phải xét lại (WP-MSAA 3.5).
-        if attachments[..i].contains(desc) {
-            continue;
-        }
+    for desc in attachments {
         let bytes = desc.checked_bytes()?;
         all = all.checked_add(bytes)?;
         if !book.has_idle(desc) {

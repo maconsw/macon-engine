@@ -48,11 +48,12 @@ Self-test of `classify` and of every patch site and oracle name against the real
 Predictions are written below BEFORE the run (the `oracles` list of each mutant). Ids MS-1..MS-8 and MS-21 are those
 of `changes/WP-MSAA.md` 6.4 that b1 can check (MS-21 at b1: the target byte count of the book and of the viewport
 admission; its GPU oracle of 6.4, `wide_format_attachment_respects_the_hard_budget`, comes with b4); MS-18 is the one
-of 6.4 that b2 can check. b4 can check MS-9, MS-10 (by the CPU model: frames with
-viewports draw at 4 samples from b5), MS-11, MS-12, MS-13, MS-15, MS-22, MS-23 and MS-25. The other ids are extra
+of 6.4 that b2 can check. b4 can check MS-9, MS-10, MS-11, MS-12, MS-13, MS-15, MS-22,
+MS-23 and MS-25; b5 can check MS-14, MS-16, MS-17, MS-24 and MS-26. The other ids are extra
 mutants, one per behaviour that 6.4 does not list, numbered after every id used so far by 6.4 and the kit (b1:
-MS-27..MS-36; b2: MS-37 and up; b4: MS-58 and up; b4 fix1: MS-81 and up); an id names ONE mutant (checked against the 6.4 table by
-`test_classify.py`). The remaining ids of MS-14..MS-26 belong to b5..b7.
+MS-27..MS-36; b2: MS-37 and up; b4: MS-58 and up; b4 fix1: MS-81 and up; b5: MS-90 and up; b5 fix1: MS-107 and up, MS-106 is kept for b6); an id names ONE mutant (checked against the 6.4 table by
+`test_classify.py`). MS-19 and MS-20 belong to b6 and b7. Ids of mutants that no longer make sense
+are in `RETIRED` and never come back.
 Until msaab1-fix1 the kit named three extra mutants MS-24, MS-25, MS-26, ids that 6.4 now uses for other mutants;
 they are MS-33, MS-34, MS-35 (`RENAMED`; `--report` maps the old ids of a saved log). b4 reaches MS-25 of 6.4, so every
 log since b4 carries the line `KIT_IDS=6.4` and its ids are read as they are.
@@ -91,6 +92,8 @@ OM = "offscreen::msaa_tests::"
 OB = "offscreen::msaa_budget_tests::"
 S = "gpu::samples::tests::"
 A = "gpu::admit::attachment_tests::"
+SC = "offscreen::msaa_scene_tests::"
+R = "gpu::retained::tests::"
 # Oracle tests: (binary, exact path). Every oracle is in the lib test binary.
 P_ACCEPT = ("lib", P + "validate_accepts_a_resolved_multisampled_pass")
 P_K13 = ("lib", P + "validate_rejects_load_store_or_read_of_multisampled")
@@ -112,8 +115,8 @@ T_SAVES = ("lib", T + "transient_attachments_need_a_certain_saving")
 OM_DRAWS = ("lib", OM + "x4_draws_into_one_attachment_and_matches_off")
 OM_CLEAR = ("lib", OM + "x4_resolves_and_stays_valid_on_a_transparent_target")
 OM_COUNTS = ("lib", OM + "x4_keeps_passes_and_submits")
-OM_SINGLE = ("lib", OM + "x4_frames_with_viewports_or_a_scene_stay_single_sampled")
 OM_FALLBACK = ("lib", OM + "x4_rejected_root_falls_back_to_one_sample")
+OM_CHILD = ("lib", OM + "x4_rejected_viewport_keeps_the_other_passes")
 OM_TRANSIENT = ("lib", OM + "x4_attachment_is_transient_only_when_it_saves_memory")
 OM_REDRAW = ("lib", OM + "x4_redraw_after_a_full_atlas_reuses_the_attachment")
 S_MODEL = ("lib", S + "choose_samples_matches_the_model_around_every_threshold")
@@ -140,15 +143,46 @@ OB_RETRY = ("lib", OB + "a_failed_attachment_waits_before_it_is_retried")
 OB_N4 = ("lib", OB + "a_refused_attachment_keeps_the_scene_target_and_other_idle_slots")
 OB_N3 = ("lib", OB + "an_attachment_releases_idle_slots_then_the_scene_only_when_that_is_enough")
 
+# b5: viewports and the scene target at 4 samples.
+S_DISTINCT = ("lib", S + "distinct_sizes_do_not_cost_a_comparison_per_pair")
+S_EFFECTIVE = ("lib", S + "only_the_single_branch_lowers_the_samples")
+P_SHARED = ("lib", P + "viewports_of_one_size_resolve_from_one_attachment")
+T_LAST = ("lib", T + "attachments_ask_for_the_quota_last")
+T_YIELD = ("lib", T + "an_attachment_in_use_gives_its_reservation_back")
+R_CHANGE = ("lib", R + "a_sample_change_never_reuses_the_scene_content")
+R_DEGRADED = ("lib", R + "a_degraded_root_pass_may_take_the_partial_path")
+R_DRAWN = ("lib", R + "the_scene_remembers_the_samples_it_was_drawn_with")
+R_MODEL = ("lib", R + "reference_model_matches_on_random_sequences")
+SC_SHARE = ("lib", SC + "same_size_viewports_share_one_attachment")
+SC_DIRECT = ("lib", SC + "x4_retained_equals_x4_direct")
+SC_PARTIAL = ("lib", SC + "x4_never_takes_the_partial_path")
+SC_QUOTA = ("lib", SC + "scene_target_wins_the_layer_quota_over_idle_msaa")
+SC_TABLE = ("lib", SC + "attachments_stay_between_frames_as_the_layer_quota_allows")
+SC_N4 = ("lib", SC + "a_refused_attachment_keeps_the_scene_target")
+SC_N3 = ("lib", SC + "an_attachment_sheds_the_scene_only_when_that_is_enough")
+SC_FOUR = ("lib", SC + "four_to_one_samples_redraws_everything")
+SC_BUDGET = ("lib", SC + "the_budget_counts_each_attachment_size_once")
+SC_APP = ("lib", SC + "an_app_texture_takes_the_room_of_idle_msaa")
+SC_RANDOM = ("lib", SC + "random_frames_with_viewports_and_a_scene_match_off")
+SC_IDS = ("lib", SC + "a_refused_target_id_draws_the_whole_frame_at_one_sample")
+SC_STAY = ("lib", SC + "a_frame_lowered_by_target_ids_stays_at_one_sample")
+
 ALL_ORACLES = [P_ACCEPT, P_K13, P_LIMITS, P_ARB, P_RESOLVE, T_BYTES, T_SIZE, T_KEY, T_FLAGS, T_TRIM, T_RANDOM,
-               G_WIDE, PT_ONCE, PT_OFF, PT_BUILDS, P_ROOT, T_SAVES, OM_DRAWS, OM_CLEAR, OM_COUNTS, OM_SINGLE,
+               G_WIDE, PT_ONCE, PT_OFF, PT_BUILDS, P_ROOT, T_SAVES, OM_DRAWS, OM_CLEAR, OM_COUNTS, OM_CHILD,
                OM_FALLBACK, OM_TRANSIENT, OM_REDRAW, S_MODEL, S_OVERFLOW, S_RETRY, S_DRAWS, A_ORDER, A_STAY, A_ROOM,
                A_RANDOM, T_RELEASE, T_SCAN, G_ATTACH, OB_SHORT, OB_IDLE, OB_LONG, OB_SCENE, OB_RECT, OB_VIEW, OB_HARD,
-               OB_SAME, OB_RETRY, OB_REDRAW, OB_N4, OB_N3]
+               OB_SAME, OB_RETRY, OB_REDRAW, OB_N4, OB_N3, S_DISTINCT, S_EFFECTIVE, P_SHARED, T_LAST, T_YIELD, R_CHANGE,
+               R_DEGRADED, R_DRAWN, R_MODEL, SC_SHARE, SC_DIRECT, SC_PARTIAL, SC_QUOTA, SC_TABLE, SC_N4, SC_N3, SC_FOUR,
+               SC_BUDGET, SC_APP, SC_RANDOM, SC_IDS, SC_STAY]
 
 # Old kit id → current id (msaab1-fix1): the runs `msaab1-kit-1217`, `msaab1-kit2-1217`, `msaab1-kit3-1217` logged
 # the old ids, which 6.4 of the plan now gives to other mutants. Only for logs without `KIT_IDS` (b4).
 RENAMED = {"MS-24": "MS-33", "MS-25": "MS-34", "MS-26": "MS-35"}
+# Ids used once and never again: the mutants asked frames with a viewport (MS-44) or with `R` (MS-45) to draw at 4 samples,
+# which is what the code does since b5; their oracle went away with that limit.
+# `--report` still shows their runs of an old log, with these descriptions.
+RETIRED = {"MS-44": "Khung có viewport cũng vẽ lớp chính 4 mẫu (phạm vi b5)",
+           "MS-45": "Khung có `R` cũng vẽ lớp chính 4 mẫu (phạm vi b5)"}
 # First line of every run log since b4: its ids are those of 6.4 and of `MUTANTS`.
 KIT_IDS = "KIT_IDS=6.4"
 
@@ -296,26 +330,18 @@ MUTANTS = [
         "                    resolve_target: target.resolve.as_ref(),",
         "                    resolve_target: None,")],
      [OM_CLEAR]),
-    ("MS-44", "Khung có viewport cũng vẽ lớp chính 4 mẫu (phạm vi b5)", [(DRAW,
-        "        if self.samples != MSAA_SAMPLES || retained || !children.is_empty() {",
-        "        let _ = children;\n        if self.samples != MSAA_SAMPLES || retained {")],
-     [OM_SINGLE, OM_COUNTS]),
-    ("MS-45", "Khung có `R` cũng vẽ lớp chính 4 mẫu (phạm vi b5)", [(DRAW,
-        "        if self.samples != MSAA_SAMPLES || retained || !children.is_empty() {",
-        "        let _ = retained;\n        if self.samples != MSAA_SAMPLES || !children.is_empty() {")],
-     [OM_SINGLE, OM_COUNTS]),
     ("MS-46", "Kế hoạch lùi vì lỗi ở lớp chính vẫn giữ attachment (3.4: D và 1 mẫu)", [(DRAW,
-        "        let attachment = attachment.filter(|_| child.is_some());\n",
+        "        if child.is_none() {\n            attachments = &[];\n        }\n",
         "")],
      [OM_FALLBACK]),
     ("MS-47", "Pass lớp chính lưu attachment (`Store`) thay vì `Discard`", [(PLAN,
-        "(TargetRef::Transient(id), Store::Discard, Some(output))",
-        "(TargetRef::Transient(id), Store::Store, Some(output))")],
-     [P_ROOT]),
+        "                store: Store::Discard,\n                ..self\n",
+        "                store: Store::Store,\n                ..self\n")],
+     [P_ROOT, P_SHARED]),
     ("MS-48", "Kế hoạch bỏ đích resolve của pass lớp chính", [(PLAN,
-        "(TargetRef::Transient(id), Store::Discard, Some(output))",
-        "(TargetRef::Transient(id), Store::Discard, Some(output).filter(|_| false))")],
-     [P_ROOT]),
+        "                resolve_to: Some(self.target),\n",
+        "                resolve_to: None,\n")],
+     [P_ROOT, P_SHARED]),
     ("MS-49", "Adapter không biết cờ có tiết kiệm không (`None`) vẫn đặt `TRANSIENT`", [(TARGETS,
         "    transient_saves_memory == Some(true)\n",
         "    transient_saves_memory != Some(false)\n")],
@@ -329,55 +355,62 @@ MUTANTS = [
         "        let samples = self.samples;\n")],
      [OM_CLEAR]),
     ("MS-52", "Attachment cấp dưới loại `Viewport` (sai thống kê)", [(DRAW,
-        "                TargetKind::MsaaAttachment,\n                &mut self.frame_pins,",
-        "                TargetKind::Viewport,\n                &mut self.frame_pins,")],
+        "                TargetKind::MsaaAttachment,\n                &mut self.frame_pins,\n            ) else {",
+        "                TargetKind::Viewport,\n                &mut self.frame_pins,\n            ) else {")],
      [OM_DRAWS]),
     # b3 fix1 (Codex b3 r1). The oracles of 202c7fb let MS-53, MS-54 and MS-56 survive (see the report).
     ("MS-53", "Attachment giữ cờ `TRANSIENT` của lượt trước: dùng lại ô cũ có cờ khi lượt này không xin cờ", [(DRAW,
-        "        let desc = self.targets.msaa_desc(physical);\n",
-        "        let desc = self.targets.msaa_desc(physical);\n"
-        "        let book = self.targets.book();\n"
-        "        let desc = (0..book.slot_count())\n"
-        "            .filter_map(|i| book.slot(PoolSlot(i as u32)))\n"
-        "            .map(|slot| slot.desc)\n"
-        "            .find(|old| {\n"
-        "                (old.size, old.samples) == (desc.size, desc.samples)\n"
-        "                    && old.usage.contains(TargetUsage::TRANSIENT)\n"
-        "            })\n"
-        "            .unwrap_or(desc);\n")],
+        "            .map(|size| self.targets.msaa_desc(size))\n",
+        "            .map(|size| {\n"
+        "                let desc = self.targets.msaa_desc(size);\n"
+        "                let book = self.targets.book();\n"
+        "                (0..book.slot_count())\n"
+        "                    .filter_map(|i| book.slot(PoolSlot(i as u32)))\n"
+        "                    .map(|slot| slot.desc)\n"
+        "                    .find(|old| {\n"
+        "                        (old.size, old.samples) == (desc.size, desc.samples)\n"
+        "                            && old.usage.contains(TargetUsage::TRANSIENT)\n"
+        "                    })\n"
+        "                    .unwrap_or(desc)\n"
+        "            })\n")],
      [OM_TRANSIENT]),
     ("MS-54", "Texture của ô không nhận cờ `TRANSIENT_ATTACHMENT` dù mô tả có cờ", [(TARGETS,
         "                wgpu::TextureUsages::TRANSIENT_ATTACHMENT,\n",
         "                wgpu::TextureUsages::empty(),\n")],
      [OM_TRANSIENT]),
     ("MS-55", "Lần vẽ lại vì atlas đầy rơi về 1 mẫu", [(DRAW,
-        "        let attachment = self.msaa_attachment(&children, retained, physical, built.used());\n",
-        "        let attachment = if atlas_reset {\n"
-        "            None\n"
+        "        let (attachments, samples) = self.msaa_attachments(&children, physical, built.used());\n",
+        "        let (attachments, samples) = if atlas_reset {\n"
+        "            (Vec::new(), 1)\n"
         "        } else {\n"
-        "            self.msaa_attachment(&children, retained, physical, built.used())\n"
+        "            self.msaa_attachments(&children, physical, built.used())\n"
         "        };\n")],
      [OM_REDRAW]),
     ("MS-56", "Lần vẽ đầu (atlas đầy giữa khung, bị bỏ) vẽ 1 mẫu, lần vẽ lại 4 mẫu", [(DRAW,
-        "        if self.samples != MSAA_SAMPLES || retained || !children.is_empty() {",
-        "        if self.samples != MSAA_SAMPLES || retained || !children.is_empty() || self.text.overflowed() {")],
+        "        if self.samples != MSAA_SAMPLES {",
+        "        if self.samples != MSAA_SAMPLES || self.text.overflowed() {")],
      [OM_REDRAW]),
     ("MS-57", "Lần vẽ lại không dùng lại ô vừa rảnh mà tạo attachment mới", [(DRAW,
-        "        let attachment = self.msaa_attachment(&children, retained, physical, built.used());\n",
+        "        let (attachments, samples) = self.msaa_attachments(&children, physical, built.used());\n",
         "        if atlas_reset {\n"
         "            self.targets.release_idle(&self.frame_pins);\n"
         "        }\n"
-        "        let attachment = self.msaa_attachment(&children, retained, physical, built.used());\n")],
+        "        let (attachments, samples) = self.msaa_attachments(&children, physical, built.used());\n")],
      [OM_REDRAW]),
     # b4: ngân sách. MS-9..MS-13, MS-15, MS-22, MS-23, MS-25 là id của 6.4; MS-58.. là đột biến thêm.
     ("MS-9", "`choose_samples` chỉ tính attachment đầu tiên (quên cỡ của viewport)", [(SAMPLES,
-        "    for (i, desc) in attachments.iter().enumerate() {\n",
-        "    for (i, desc) in attachments.iter().enumerate().take(1) {\n")],
-     [S_MODEL, S_OVERFLOW]),
-    ("MS-10", "`choose_samples` đếm cỡ trùng nhiều lần", [(SAMPLES,
-        "        if attachments[..i].contains(desc) {\n",
-        "        if attachments[..i].contains(desc) && cfg!(any()) {\n")],
-     [S_MODEL, S_OVERFLOW]),
+        "    for desc in attachments {\n",
+        "    for desc in attachments.iter().take(1) {\n")],
+     # b4 had no frame with two attachments: S_MODEL and S_OVERFLOW stood in for the oracle of 6.4, OB_HARD (b5).
+     [S_MODEL, S_OVERFLOW, SC_BUDGET, OB_HARD]),
+    # b5 moved the merge of equal sizes out of `choose_samples` (`distinct`), so the mutant counts them where they merge.
+    ("MS-10", "Phép chọn số mẫu đếm cỡ trùng nhiều lần (mỗi viewport một attachment)", [(DRAW,
+        "        let samples = self.grant_attachments(&descs, live);\n",
+        "        let all = children.iter().map(|child| child.size).chain([physical]);\n"
+        "        let all: u64 = all.map(|size| self.targets.msaa_desc(size).bytes()).sum();\n"
+        "        let once: u64 = descs.iter().map(TargetDesc::bytes).sum();\n"
+        "        let samples = self.grant_attachments(&descs, live + all - once);\n")],
+     [SC_BUDGET]),
     ("MS-11", "Attachment rảnh không được thả khi dựng hình", [(DRAW,
         "                if !self.acct.gpu_short(held, 0, here, demand)\n",
         "                if cfg!(all())\n                    || !self.acct.gpu_short(held, 0, here, demand)\n")],
@@ -388,28 +421,30 @@ MUTANTS = [
      # b4 fix1: OB_LONG runs the long string alone; OB_IDLE stops at its glyph case (also cut, 1 glyph short).
      [OB_LONG, OB_IDLE]),
     ("MS-13", "Hạ mẫu không đếm", [(DRAW,
-        "                self.work.effects_degraded = 1;\n",
-        "")],
+        "                self.release_idle_attachments();\n                self.work.effects_degraded = 1;\n",
+        "                self.release_idle_attachments();\n")],
      [OB_SHORT, G_ATTACH]),
     ("MS-15", "Hạ mẫu nhưng vẫn tạo attachment", [(DRAW,
-        "        if !self.grant_attachments(&[desc], live) {\n            return None;\n",
-        "        if !self.grant_attachments(&[desc], live) {\n"
-        "            let _ = self.targets.acquire(\n"
-        "                &self.core.device,\n"
-        "                desc,\n"
-        "                TargetKind::MsaaAttachment,\n"
-        "                &mut self.frame_pins,\n"
-        "            );\n"
-        "            return None;\n")],
+        "        if samples == 1 {\n            return (Vec::new(), 1);\n",
+        "        if samples == 1 {\n"
+        "            for desc in descs {\n"
+        "                let _ = self.targets.acquire(\n"
+        "                    &self.core.device,\n"
+        "                    desc,\n"
+        "                    TargetKind::MsaaAttachment,\n"
+        "                    &mut self.frame_pins,\n"
+        "                );\n"
+        "            }\n"
+        "            return (Vec::new(), 1);\n")],
      [OB_SHORT, G_ATTACH]),
     ("MS-22", "Nhánh N4 thả `R`", [(DRAW,
         "            SampleChoice::Single => {\n",
         "            SampleChoice::Single => {\n                self.scene_hold().shed_scene();\n")],
-     [OB_N4]),
+     [OB_N4, SC_N4]),
     ("MS-23", "Nhánh N3 không thả `R`", [(DRAW,
         "                self.release_idle_viewports();\n                self.scene_hold().shed_scene();\n",
         "                self.release_idle_viewports();\n")],
-     [OB_N3]),
+     [OB_N3, SC_N3]),
     ("MS-25", "Tổng attachment của `choose_samples` cộng quấn vòng", [
         (SAMPLES, "        all = all.checked_add(bytes)?;\n", "        all = all.wrapping_add(bytes);\n"),
         (SAMPLES, "            missing = missing.checked_add(bytes)?;\n",
@@ -417,7 +452,8 @@ MUTANTS = [
      [S_OVERFLOW]),
     ("MS-58", "Hạ mẫu đếm mỗi lần vẽ: lần vẽ lại vì atlas đầy đếm hai", [
         (DRAW, "        self.work.effects_degraded = 0;\n", ""),
-        (DRAW, "                self.work.effects_degraded = 1;\n", "                self.work.effects_degraded += 1;\n")],
+        (DRAW, "                self.release_idle_attachments();\n                self.work.effects_degraded = 1;\n",
+         "                self.release_idle_attachments();\n                self.work.effects_degraded += 1;\n")],
      [OB_SHORT]),
     ("MS-59", "Phép so của số mẫu cộng bão hoà (bỏ kiểm tràn của `checked_admission`)", [(RESOURCE,
         "        self.reserved_cpu.checked_add(live)?;\n"
@@ -504,9 +540,9 @@ MUTANTS = [
         "                            && (cfg!(all())\n                                || self.release_idle_attachments() == 0\n")],
      [OB_VIEW]),
     ("MS-78", "Attachment được cấp dù phép chọn từ chối (b3: không xin chỗ)", [(DRAW,
-        "        if !self.grant_attachments(&[desc], live) {\n",
-        "        if !self.grant_attachments(&[desc], live) && cfg!(any()) {\n")],
-     [OB_HARD, OB_SHORT, G_ATTACH]),
+        "        let samples = self.grant_attachments(&descs, live);\n",
+        "        let samples = self.grant_attachments(&descs, live).max(self.samples);\n")],
+     [OB_HARD, OB_SHORT, G_ATTACH, SC_RANDOM]),
     ("MS-79", "Phiên chữ không tính lại chỗ sau khi thả ô rảnh", [(ADMIT,
         "        if released {\n            self.room = session_room(self.acct, self.held, self.used_here);\n        }\n",
         "")],
@@ -545,8 +581,8 @@ MUTANTS = [
         "                None => self.slots[i] = None,\n")],
      [T_SCAN, T_RANDOM]),
     ("MS-87", "`release_idle_msaa` luôn duyệt mọi ô, kể cả ở `Off`", [(BOOK,
-        "        if self.msaa_slots == 0 {\n",
-        "        if self.msaa_slots == 0 && cfg!(any()) {\n")],
+        "        if self.msaa_slots == 0 {\n            return 0;\n",
+        "        if self.msaa_slots == 0 && cfg!(any()) {\n            return 0;\n")],
      [T_SCAN, OB_RECT]),
     ("MS-88", "Bộ vẽ 4 mẫu đòi dư một quad cho mỗi hình: bỏ một hình để vẽ một glyph sau nó", [(DRAW,
         "                if self.acct.headroom(held, here) >= bytes {\n",
@@ -560,6 +596,143 @@ MUTANTS = [
         "                            self.acct.diagnostics.rects_dropped += queued.over_budget;\n"
         "                        }\n")],
      [OB_HARD]),
+    # b5: viewports and `R`. MS-14, MS-16, MS-17, MS-24, MS-26 are ids of 6.4; MS-90.. are extra.
+    ("MS-14", "Hạ mẫu đếm mỗi pass thay vì mỗi khung", [(DRAW,
+        "        let (attachments, samples) = self.msaa_attachments(&children, physical, built.used());\n",
+        "        let (attachments, samples) = self.msaa_attachments(&children, physical, built.used());\n"
+        "        self.work.effects_degraded *= children.len() as u64 + 1;\n")],
+     [SC_BUDGET, SC_RANDOM]),
+    # Sending 1 alone is hidden by I-10 (the content of `R` is at 4 samples: F anyway), so the recorded number is 1 too.
+    ("MS-16", "Bộ chọn đường và nội dung `R` đều nhận 1 mẫu (`msaa: false`)", [
+        (DRAW, "            samples,\n            caps,\n", "            samples: samples.min(1),\n            caps,\n"),
+        (DRAW, "        let root_samples = plan.root_samples();\n",
+         "        let root_samples = plan.root_samples().min(1);\n")],
+     [SC_PARTIAL]),
+    ("MS-17", "Cấp attachment SAU khi chọn đường", [(DRAW,
+        "        let (attachments, samples) = self.msaa_attachments(&children, physical, built.used());\n"
+        "        let decision = if retained {\n"
+        "            self.choose_path(frame_damage, built.used(), samples)\n"
+        "        } else {\n"
+        "            Decision::direct(DirectReason::Disabled)\n"
+        "        };\n",
+        "        let decision = if retained {\n"
+        "            self.choose_path(frame_damage, built.used(), self.samples)\n"
+        "        } else {\n"
+        "            Decision::direct(DirectReason::Disabled)\n"
+        "        };\n"
+        "        let (attachments, _) = self.msaa_attachments(&children, physical, built.used());\n")],
+     [SC_N3]),
+    ("MS-24", "`select` bỏ qua số mẫu của nội dung `R`", [(POLICY,
+        "        if self.content_samples != input.samples && !reuse_across_samples {\n",
+        "        if self.content_samples != input.samples && !reuse_across_samples && cfg!(any()) {\n")],
+     [R_CHANGE, R_DEGRADED, R_MODEL, SC_FOUR]),
+    # R_DEGRADED (6.4) runs the selector alone and cannot see what `draw.rs` sends; MS-91 is the form it sees.
+    ("MS-26", "Bộ chọn đường nhận số mẫu cấu hình, không phải số mẫu hiệu lực", [(DRAW,
+        "            self.choose_path(frame_damage, built.used(), samples)\n",
+        "            self.choose_path(frame_damage, built.used(), self.samples)\n")],
+     [SC_FOUR]),
+    ("MS-90", "`select` cho đường P ở lớp chính nhiều mẫu (bỏ điều kiện của I-9)", [(POLICY,
+        "        if input.samples > 1 || !input.caps.partial {\n",
+        "        if !input.caps.partial {\n")],
+     [SC_PARTIAL, R_DEGRADED, R_MODEL]),
+    ("MS-91", "Số mẫu hiệu lực của nhánh N4 là số mẫu đã xin", [(SAMPLES,
+        "            Self::Single => 1,\n",
+        "            Self::Single => requested,\n")],
+     [S_EFFECTIVE, R_DEGRADED]),
+    ("MS-92", "Khung ghi `R` không ghi lại số mẫu của nội dung", [(POLICY,
+        "            self.content_samples = samples;\n",
+        "            let _ = samples;\n")],
+     [R_CHANGE, R_MODEL]),
+    ("MS-93", "Attachment đang dùng không nhường hạn mức khi `R` xin chỗ", [(DRAW,
+        "        self.pool.targets.unreserve_msaa();\n",
+        "")],
+     [SC_QUOTA]),
+    ("MS-94", "Cuối khung attachment giữ đặt trước cũ thay vì xin lại sau ô 1 mẫu", [(BOOK,
+        "        self.unreserve_msaa();\n        self.retire_where(t, |desc| desc.samples == 1);\n",
+        "        self.retire_where(t, |desc| desc.samples == 1);\n")],
+     [T_LAST, T_RANDOM]),
+    ("MS-95", "Cuối khung attachment xin hạn mức trước ô 1 mẫu", [(BOOK,
+        "        self.retire_where(t, |desc| desc.samples == 1);\n",
+        "        self.retire_where(t, |desc| desc.samples > 1);\n"
+        "        self.retire_where(t, |desc| desc.samples == 1);\n")],
+     [T_LAST, T_RANDOM]),
+    ("MS-96", "`unreserve_msaa` trả cả đặt trước của texture viewport đang dùng", [(BOOK,
+        "            if slot.desc.samples > 1 && slot.state == (SlotState::InUse { reserved: true }) {\n",
+        "            if slot.state == (SlotState::InUse { reserved: true }) {\n")],
+     [T_YIELD, T_RANDOM]),
+    ("MS-97", "Khử trùng cỡ so từng đôi", [(SAMPLES,
+        "    items.sort_unstable();\n    items.dedup();\n",
+        "    let mut out: Vec<T> = Vec::new();\n"
+        "    for item in items.drain(..) {\n"
+        "        if !out.contains(&item) {\n"
+        "            out.push(item);\n"
+        "        }\n"
+        "    }\n"
+        "    out.sort_unstable();\n"
+        "    items = out;\n")],
+     [S_DISTINCT]),
+    ("MS-98", "Mỗi viewport một attachment riêng dù cùng cỡ", [(DRAW,
+        "        let mut attachments = Vec::with_capacity(descs.len());\n",
+        "        let all = children.iter().map(|child| child.size).chain([physical]);\n"
+        "        let mut descs: Vec<TargetDesc> = all.map(|size| self.targets.msaa_desc(size)).collect();\n"
+        "        descs.sort_unstable_by_key(|desc| desc.size);\n"
+        "        let mut attachments = Vec::with_capacity(descs.len());\n")],
+     [SC_SHARE, SC_BUDGET]),
+    ("MS-99", "Viewport vẽ 1 mẫu trong khung 4 mẫu", [(DRAW,
+        "                if let Some(id) = attach(&mut plan, child.size)? {\n",
+        "                if let Some(id) = None::<TargetId> {\n")],
+     [SC_SHARE, SC_DIRECT, OM_COUNTS]),
+    ("MS-100", "Lớp chính vẽ lên `R` (F) ở 1 mẫu", [(DRAW,
+        "            PlanPath::Cached => Ok(None),\n",
+        "            PlanPath::Cached | PlanPath::Full => Ok(None),\n")],
+     [SC_SHARE, SC_DIRECT]),
+    ("MS-101", "Lỗi kế hoạch ở một viewport hạ cả khung xuống 1 mẫu", [(DRAW,
+        "        if child.is_none() {\n            attachments = &[];\n        }\n",
+        "        attachments = &[];\n")],
+     [OM_CHILD]),
+    ("MS-102", "Tạo texture ứng dụng không thả attachment rảnh (không qua phép nhận chỗ)", [(CONTEXT,
+        "        self.admit(Item::AppTexture, 0, Demand { gpu, instance: 0 });\n",
+        "        let _ = (gpu, Item::AppTexture);\n")],
+     [SC_APP]),
+    ("MS-103", "Khi chọn số mẫu, texture viewport đã dựng trong khung không tính vào phần giữ", [(DRAW,
+        "                self.held_outside_pool(),\n",
+        "                self.held_outside_pool()\n"
+        "                    .saturating_sub(self.targets.bytes_transient()),\n")],
+     [SC_BUDGET, OB_HARD]),
+    ("MS-104", "Attachment không được giữ sang khung sau dù còn hạn mức", [(BOOK,
+        "            self.retire_where(t, |desc| desc.samples > 1);\n",
+        "            self.retire_where(t, |desc| desc.samples > 1);\n"
+        "            self.release_idle_msaa(&FramePins::EMPTY);\n")],
+     [SC_TABLE, SC_SHARE]),
+    ("MS-105", "Nội dung `R` ghi theo số mẫu mà bộ chọn nhận, không theo số mẫu đã encode", [
+        (POLICY, "            self.content_samples = samples;\n", "            let _ = samples;\n"),
+        (POLICY, "        if self.content_samples != input.samples && !reuse_across_samples {\n",
+         "        let drawn = std::mem::replace(&mut self.content_samples, input.samples);\n"
+         "        if drawn != input.samples && !reuse_across_samples {\n")],
+     [R_DRAWN]),
+    # b5 fix1 (Codex b5 round 1). MS-106 is taken by b6 (6.4).
+    ("MS-107", "Lỗi khai báo attachment bị nuốt: pass đó vẽ 1 mẫu trong khung 4 mẫu", [(DRAW,
+        "                declared[i] = Some(plan.declare(desc, TargetKind::MsaaAttachment, slot)?);\n",
+        "                declared[i] = plan.declare(desc, TargetKind::MsaaAttachment, slot).ok();\n")],
+     [SC_IDS, SC_STAY]),
+    ("MS-108", "Hạ mẫu vì không khai được target mà không đếm", [(DRAW,
+        "        *attachments = &[];\n        self.work.effects_degraded = 1;\n",
+        "        *attachments = &[];\n")],
+     [SC_IDS, SC_STAY]),
+    ("MS-109", "Kế hoạch 4 mẫu không khai được một viewport thì bỏ viewport đó, không hạ mẫu", [(DRAW,
+        "                Err(_) if !list.is_empty() => {\n",
+        "                Err(_) if !list.is_empty() && cfg!(any()) => {\n")],
+     [SC_IDS]),
+    ("MS-110", "Kế hoạch lùi sau `validate` thử lại 4 mẫu dù khung đã hạ mẫu", [(DRAW,
+        "        *attachments = &[];\n        self.work.effects_degraded = 1;\n"
+        "        self.frame_plan(children, skipped, path, color, physical, attachments)\n",
+        "        let _ = attachments;\n        self.work.effects_degraded = 1;\n"
+        "        self.frame_plan(children, skipped, path, color, physical, &mut &[][..])\n")],
+     [SC_STAY]),
+    ("MS-111", "Đường P không vẽ gì lên `R` (chỉ chép nội dung cũ) dù bộ chọn báo P", [(PLAN,
+        "            PlanPath::Partial(region) => self.push(draw(scene, Load::Load, region, reads)),\n",
+        "            PlanPath::Partial(_) => {}\n")],
+     [SC_FOUR]),
 ]
 
 VERDICTS = ["PASS", "KILLED", "SURVIVED", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR"]
@@ -646,6 +819,8 @@ TEST_FILES = (
     f"{ENG}/src/offscreen/msaa_budget_tests.rs",
     f"{ENG}/src/gpu/samples/tests.rs",
     f"{ENG}/src/gpu/admit/attachment_tests.rs",
+    f"{ENG}/src/offscreen/msaa_scene_tests.rs",
+    f"{ENG}/src/gpu/retained/tests.rs",
 )
 # Test binary → (file of the oracles of each module prefix). Checked against the real tree by `test_classify.py`.
 ORACLE_SOURCES = {
@@ -657,6 +832,8 @@ ORACLE_SOURCES = {
     ("lib", OB): f"{ENG}/src/offscreen/msaa_budget_tests.rs",
     ("lib", S): f"{ENG}/src/gpu/samples/tests.rs",
     ("lib", A): f"{ENG}/src/gpu/admit/attachment_tests.rs",
+    ("lib", SC): f"{ENG}/src/offscreen/msaa_scene_tests.rs",
+    ("lib", R): f"{ENG}/src/gpu/retained/tests.rs",
 }
 
 
@@ -861,9 +1038,20 @@ def fenced(lines, lang=""):
     return [f"```{lang}"] + [l.replace("```", "'''") for l in lines] + ["```"]
 
 
+def past_runs(blocks):
+    """[(id, description, test name)] of the mutant runs of a log that the current kit does not predict: ids in
+    `RETIRED`, or an oracle the mutant no longer has. The report lists them, so its totals are those of its rows."""
+    now = {(mid, oracle[1]) for mid, _, _, oracles in MUTANTS for oracle in oracles}
+    known = {**{mid: desc for mid, desc, _, _ in MUTANTS}, **RETIRED}
+    return [(mid, f"{known.get(mid, 'không rõ')} (lượt cũ, không còn trong kit)", name)
+            for mid, name in blocks if mid != "BASE" and (mid, name) not in now]
+
+
 def report(path):
-    """Markdown: every mutant with its exact patches, commands and the verdict recorded in the log `path`."""
+    """Markdown: every mutant with its exact patches, commands and the verdict recorded in the log `path`, then the
+    runs of the log that are no longer in the kit (`past_runs`)."""
     blocks, status = parse_log(path)
+    past = past_runs(blocks)
     counts = {}
     for (label, _), (_, _, verdict, _) in blocks.items():
         if label != "BASE":
@@ -875,6 +1063,7 @@ def report(path):
         for oracle in oracles:
             verdict = blocks.get((mid, oracle[1]), (None, False, "KHÔNG CHẠY", []))[2]
             out.append(f"| {mid} | {desc} | `{oracle[1]}` | `{verdict}` |")
+    out += [f"| {mid} | {desc} | `{name}` | `{blocks[(mid, name)][2]}` |" for mid, desc, name in past]
     out += ["", "## Lượt nền (cây không đột biến)", ""]
     out += ["| oracle | nhị phân | exit | chạy 1 test | loại | dòng `test result` |", "|---|---|---:|---|---|---|"]
     for binary, name in ALL_ORACLES:
@@ -896,6 +1085,13 @@ def report(path):
             detail = [l[2:] if l.startswith("| ") else l for l in lines]
             if detail:
                 out += ["  " + l for l in fenced(detail)] + [""]
+    for mid, desc, name in past:
+        code, ran, verdict, lines = blocks[(mid, name)]
+        out += [f"### {mid}: {desc}", "",
+                f"- `{name}`: **{verdict}**, exit {code}, chạy 1 test: {'có' if ran else 'không'}.", ""]
+        detail = [l[2:] if l.startswith("| ") else l for l in lines]
+        if detail:
+            out += ["  " + l for l in fenced(detail)] + [""]
     out += [f"Dòng kết luận của lượt: `{status}`."]
     return "\n".join(out) + "\n"
 

@@ -374,6 +374,12 @@ impl TargetPool {
         freed
     }
 
+    /// Trả đặt trước của attachment nhiều mẫu đang dùng trong khung (`PoolBook::unreserve_msaa`): nhường hạn mức lớp cho
+    /// `R` mà không thả texture nào.
+    pub(crate) fn unreserve_msaa(&mut self) {
+        self.book.unreserve_msaa();
+    }
+
     /// Cuối khung, sau submit (3.2, E-1): nhả `pins`, chuyển ô đã dùng sang rảnh (đặt trước được thì giữ),
     /// thả ô rảnh theo chính sách, cắt theo hạn mức, dồn ô. `now` là nguồn thời gian của host, đọc tối đa một
     /// lần và chỉ khi pool có ô tạm (P-11). Trả nợ hạn mức của pool đo trước khi nhả pin (đã trả trong cùng

@@ -6,8 +6,13 @@ use super::policy::{
     Decision, FrameDamage, FrameInput, FrameOutcome, K_SCENE, MUTATION, Mutation, N_LARGE_STREAK,
     PathCaps, RESERVE_FIRST, RETRY_AFTER_FRAMES, SceneBudget, SceneEvent, SceneMachine,
 };
-use crate::gpu::targets::book::TargetFormat;
+use crate::gpu::samples::choose_samples;
+use crate::gpu::targets::book::{
+    FramePins, IdlePolicy, MSAA_SAMPLES, PoolBook, TargetDesc, TargetFormat,
+};
+use crate::memory::CacheLink;
 use crate::profile::{DirectReason, RenderPath, SceneTargetState};
+use crate::resource::{Accounting, ResourceBudget};
 
 // --- Ngân sách giả --------------------------------------------------------------------------------
 
@@ -173,11 +178,19 @@ fn damage(px: u64) -> FrameDamage {
 fn input(damage: FrameDamage) -> FrameInput {
     FrameInput {
         damage,
-        msaa: false,
+        samples: 1,
         caps: PathCaps {
             partial: true,
             copy_only: true,
         },
+    }
+}
+
+/// Như [`input`], với pass lớp chính `samples` mẫu.
+fn input_at(damage: FrameDamage, samples: u32) -> FrameInput {
+    FrameInput {
+        samples,
+        ..input(damage)
     }
 }
 
@@ -221,7 +234,7 @@ impl Harness {
         self.m.begin_frame(enabled, b, size, &mut self.f);
         let d = self.m.select(input, &mut self.f);
         self.f.sync(self.m.bytes());
-        self.m.finish(d, outcome);
+        self.m.finish(d, outcome, input.samples);
         d
     }
 
@@ -753,14 +766,15 @@ fn selector_branches() {
         retained(RenderPath::RetainedFull)
     );
 
-    // MSAA hoặc không có năng lực P ⇒ F.
+    // Lớp chính 4 mẫu ⇒ F dù `R` cũng ở 4 mẫu (I-9); không có năng lực P ⇒ F.
     let mut h = Harness::at(SceneTargetState::Valid);
-    let mut msaa = input(damage(SMALL));
-    msaa.msaa = true;
-    assert_eq!(
-        h.frame(true, msaa, CLEAN),
-        retained(RenderPath::RetainedFull)
-    );
+    for _ in 0..3 {
+        assert_eq!(
+            h.frame(true, input_at(damage(SMALL), MSAA_SAMPLES), CLEAN),
+            retained(RenderPath::RetainedFull)
+        );
+    }
+    let mut h = Harness::at(SceneTargetState::Valid);
     let mut no_partial = input(damage(SMALL));
     no_partial.caps.partial = false;
     assert_eq!(
@@ -786,13 +800,101 @@ fn selector_branches() {
             true,
             FrameInput {
                 damage: damage(px),
-                msaa: false,
+                samples: 1,
                 caps: PathCaps::default(),
             },
             CLEAN,
         );
         assert_eq!(d, retained(RenderPath::RetainedFull), "px = {px}");
     }
+}
+
+/// I-10: `R` vẽ ở số mẫu khác số mẫu của khung thì không được dùng lại pixel nào: khung đi F dù damage nhỏ (không P) hay
+/// rỗng (không C), ở cả hai chiều; texture `R` giữ nguyên. Vẽ lại xong thì P, C lại được dùng như thường, và khung không
+/// đổi số mẫu không bao giờ phải vẽ lại vì luật này.
+#[test]
+fn a_sample_change_never_reuses_the_scene_content() {
+    for (before, after) in [(MSAA_SAMPLES, 1), (1, MSAA_SAMPLES)] {
+        for px in [SMALL, 0] {
+            let what = format!("{before} → {after} mẫu, damage {px}");
+            let mut h = Harness::new();
+            h.frame(true, input_at(damage(SMALL), before), CLEAN);
+            assert_eq!(h.m.state(), SceneTargetState::Valid, "{what}");
+            // Không đổi số mẫu: C được dùng lại ảnh ở cả 1 lẫn 4 mẫu.
+            assert_eq!(
+                h.frame(true, input_at(damage(0), before), CLEAN),
+                retained(RenderPath::RetainedCopyOnly),
+                "{what}: chưa đổi"
+            );
+            let d = h.frame(true, input_at(damage(px), after), CLEAN);
+            assert_eq!(d, retained(RenderPath::RetainedFull), "{what}");
+            assert_eq!(h.m.counters().created, 1, "{what}: giữ texture R");
+            assert_eq!((h.f.held, h.f.live), (BYTES, BYTES), "{what}");
+            // `R` nay ở `after`: damage rỗng đi C; damage nhỏ đi P chỉ ở 1 mẫu (I-9).
+            assert_eq!(
+                h.frame(true, input_at(damage(0), after), CLEAN),
+                retained(RenderPath::RetainedCopyOnly),
+                "{what}: đã vẽ lại"
+            );
+            let path = match after {
+                1 => RenderPath::RetainedPartial,
+                _ => RenderPath::RetainedFull,
+            };
+            assert_eq!(
+                h.frame(true, input_at(damage(SMALL), after), CLEAN),
+                retained(path),
+                "{what}: đã vẽ lại"
+            );
+        }
+    }
+}
+
+/// Số mẫu của nội dung `R` là số mẫu đã ENCODE, không phải số mẫu bộ chọn nhận: kế hoạch lùi có thể vẽ lớp chính 1 mẫu
+/// trong khung xin 4 mẫu.
+#[test]
+fn the_scene_remembers_the_samples_it_was_drawn_with() {
+    let mut h = Harness::new();
+    h.frame(true, input_at(damage(SMALL), MSAA_SAMPLES), CLEAN);
+    h.f.arm(Grant::YES);
+    h.m.begin_frame(true, false, SIZE, &mut h.f);
+    let d = h.m.select(input_at(damage(SMALL), MSAA_SAMPLES), &mut h.f);
+    h.f.sync(h.m.bytes());
+    h.m.finish(d, CLEAN, 1);
+    assert_eq!(
+        h.frame(true, input_at(damage(0), 1), CLEAN),
+        retained(RenderPath::RetainedCopyOnly)
+    );
+}
+
+/// I-9 đọc theo số mẫu HIỆU LỰC của pass lớp chính: cấu hình 4 mẫu, ba khung damage nhỏ liên tiếp, ngân sách cho nhánh N1
+/// rồi N4, N4 (`choose_samples` thật). F (4 mẫu), F (1 mẫu nhưng `R` còn ở 4 mẫu, I-10), rồi P (1 mẫu, `R` đã ở 1 mẫu).
+#[test]
+fn a_degraded_root_pass_may_take_the_partial_path() {
+    let book = PoolBook::<CacheLink>::new(IdlePolicy::ADR);
+    let attachment = TargetDesc::msaa(SIZE, FMT);
+    let effective = |max_gpu: u64| {
+        let acct = Accounting {
+            budget: ResourceBudget::new(max_gpu, u64::MAX),
+            ..Accounting::default()
+        };
+        choose_samples(&acct, &book, &FramePins::EMPTY, 0, 0, &[attachment]).samples(MSAA_SAMPLES)
+    };
+    let mut h = Harness::new();
+    // `R` đã Hợp lệ ở 4 mẫu, để khung đầu của ba khung đi F chỉ vì I-9.
+    h.frame(true, input_at(damage(SMALL), MSAA_SAMPLES), CLEAN);
+    let enough = attachment.bytes();
+    let paths = [enough, enough - 1, enough - 1].map(|max_gpu| {
+        let input = input_at(damage(SMALL), effective(max_gpu));
+        h.frame(true, input, CLEAN).path
+    });
+    assert_eq!(
+        paths,
+        [
+            RenderPath::RetainedFull,
+            RenderPath::RetainedFull,
+            RenderPath::RetainedPartial
+        ]
+    );
 }
 
 #[test]
@@ -872,6 +974,9 @@ struct Oracle {
     alloc_failures: u64,
     waits: u64,
     waits_cleared: u64,
+    /// Số mẫu mà `R` đã được vẽ (I-10), và số khung phải vẽ lại chỉ vì nó khác số mẫu của khung.
+    r_samples: u32,
+    resampled: u64,
     /// Đã mất device (chốt; bảng 4.1: Vắng được GIỮ sau sự kiện, Codex ed3a-r4).
     lost: bool,
 }
@@ -904,6 +1009,8 @@ impl Oracle {
             alloc_failures: 0,
             waits: 0,
             waits_cleared: 0,
+            r_samples: 1,
+            resampled: 0,
             lost: false,
         }
     }
@@ -1032,13 +1139,16 @@ impl Oracle {
             St::Valid => {
                 if !self.enabled || full || large {
                     retained(RenderPath::RetainedFull)
+                } else if self.r_samples != input.samples {
+                    self.resampled += 1;
+                    retained(RenderPath::RetainedFull)
                 } else if empty {
                     if input.caps.copy_only {
                         retained(RenderPath::RetainedCopyOnly)
                     } else {
                         retained(RenderPath::RetainedFull)
                     }
-                } else if input.msaa || !input.caps.partial {
+                } else if input.samples == 4 || !input.caps.partial {
                     retained(RenderPath::RetainedFull)
                 } else {
                     retained(RenderPath::RetainedPartial)
@@ -1047,7 +1157,14 @@ impl Oracle {
         }
     }
 
-    fn finish(&mut self, d: Decision, outcome: FrameOutcome) {
+    /// `drawn`: số mẫu đã encode của pass lớp chính.
+    fn finish(&mut self, d: Decision, outcome: FrameOutcome, drawn: u32) {
+        if matches!(
+            d.path,
+            RenderPath::RetainedFull | RenderPath::RetainedPartial
+        ) {
+            self.r_samples = drawn;
+        }
         if d.path == RenderPath::RetainedFull {
             self.seeds += 1;
         }
@@ -1120,6 +1237,8 @@ struct Coverage {
     /// Số lần phát `DeviceLost` (kể cả phát lại), và số khung chạy sau khi mất device.
     device_lost: u64,
     lost_frames: u64,
+    /// Số khung đi F chỉ vì `R` vẽ ở số mẫu khác (I-10).
+    resampled: u64,
     /// Số lần thử trả sớm (chỉ sự kiện đầu lần thử, không khung).
     early: u64,
 }
@@ -1155,6 +1274,7 @@ impl Coverage {
         self.live_checks += o.live_checks;
         self.device_lost += o.device_lost;
         self.lost_frames += o.lost_frames;
+        self.resampled += o.resampled;
         self.early += o.early;
     }
 }
@@ -1214,6 +1334,8 @@ fn run_seed(seed: u64, reserve_first: bool) -> Result<Coverage, String> {
     let mut lose = Rng::new(seed ^ 0x5EED_1057);
     let lost_step = lose.pct(30).then(|| lose.below(steps));
     let mut created_at_loss = None;
+    // Số mẫu đã encode khác số mẫu bộ chọn nhận (kế hoạch lùi): luồng ngẫu nhiên riêng.
+    let mut fallback = Rng::new(seed ^ 0x4A4A);
     for step in 0..steps {
         let ctx = |what: &str| format!("seed {seed} bước {step}: {what}");
         if lost_step == Some(step) || (o.lost && lose.pct(5)) {
@@ -1277,7 +1399,7 @@ fn run_seed(seed: u64, reserve_first: bool) -> Result<Coverage, String> {
             let total = u64::from(size.0) * u64::from(size.1);
             let input = FrameInput {
                 damage: random_damage(&mut rng, total),
-                msaa: rng.pct(10),
+                samples: if rng.pct(10) { 4 } else { 1 },
                 caps: PathCaps {
                     partial: rng.pct(60),
                     copy_only: rng.pct(60),
@@ -1324,8 +1446,9 @@ fn run_seed(seed: u64, reserve_first: bool) -> Result<Coverage, String> {
             if o.lost {
                 cov.lost_frames += 1;
             }
-            m.finish(d, outcome);
-            o.finish(d, outcome);
+            let drawn = if fallback.pct(10) { 1 } else { input.samples };
+            m.finish(d, outcome, drawn);
+            o.finish(d, outcome, drawn);
             // Cuối lần thử: lỗi cấp `R` (lỗi scope ở lần thử vừa cấp `R`).
             f.arm(Grant::YES);
             let mut end_log = Vec::new();
@@ -1405,6 +1528,7 @@ fn run_seed(seed: u64, reserve_first: bool) -> Result<Coverage, String> {
     cov.waits = o.waits;
     cov.waits_cleared = o.waits_cleared;
     cov.frees = f.frees;
+    cov.resampled = o.resampled;
     Ok(cov)
 }
 
@@ -1443,10 +1567,9 @@ fn run_all() -> Result<Coverage, String> {
 
 #[test]
 fn reference_model_matches_on_random_sequences() {
-    let cov = match run_all() {
-        Ok(cov) => cov,
-        Err(e) => panic!("{e}"),
-    };
+    let result = run_all();
+    assert!(result.is_ok(), "{}", result.err().unwrap_or_default());
+    let cov = result.unwrap_or_default();
     eprintln!("độ phủ mô hình tham chiếu ({SEEDS} chuỗi): {cov:?}");
     for (name, n) in [
         ("F", cov.full),
@@ -1466,6 +1589,7 @@ fn reference_model_matches_on_random_sequences() {
         ("mất device", cov.device_lost),
         ("khung sau khi mất device", cov.lost_frames),
         ("lần thử trả sớm", cov.early),
+        ("vẽ lại vì số mẫu đổi", cov.resampled),
     ] {
         assert!(n > 0, "nhánh {name} chưa được phủ");
     }
@@ -1501,6 +1625,7 @@ fn every_mutation_is_caught_by_the_reference_model() {
         Mutation::LedgerBeforeHardNoRelease,
         Mutation::NoRetryAfterEvict,
         Mutation::StreakNeverResets,
+        Mutation::ReuseAcrossSamples,
         Mutation::KeepOnDeviceLost,
         Mutation::KeepOnQuotaDrop,
         Mutation::KeepOnDisable,
@@ -1519,5 +1644,5 @@ fn every_mutation_is_caught_by_the_reference_model() {
         eprintln!("bắt được {line}");
     }
     assert_eq!(caught.len(), mutations.len());
-    assert_eq!(caught.len(), 18);
+    assert_eq!(caught.len(), 19);
 }

@@ -88,7 +88,7 @@ pub(crate) use paint::PaintFallback;
 pub(crate) use recovery::{MAX_FRAME_RETRIES, recovery_after};
 #[cfg(test)]
 pub(crate) use retained::policy::{
-    MUTATION, Mutation, RETRY_AFTER_FRAMES, mutated as retained_mutated,
+    MUTATION, Mutation, PathCaps, RETRY_AFTER_FRAMES, mutated as retained_mutated,
 };
 #[cfg(test)]
 pub(crate) use retained::{

@@ -23,8 +23,8 @@ import run
 
 ENG = run.ENG
 # Id của bảng 6.4 đã tới bước của chúng: b1 (MS-1..MS-8, MS-21), b2 (MS-18), b4 (MS-9..MS-13, MS-15, MS-22, MS-23,
-# MS-25).
-PLANNED_IN_KIT = list(range(1, 14)) + [15, 18, 21, 22, 23, 25]
+# MS-25), b5 (MS-14, MS-16, MS-17, MS-24, MS-26).
+PLANNED_IN_KIT = list(range(1, 19)) + list(range(21, 27))
 NAME = "gpu::targets::tests::random_pool_operations_match_the_model"
 REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
@@ -136,7 +136,7 @@ class FakeTreeTest(unittest.TestCase):
         self.assertTrue(run.in_test_code(f"{ENG}/src/gpu/format_tests.rs", 1))
         for other in [f"{ENG}/src/gpu/targets/book.rs", f"{ENG}/src/gpu/plan.rs", f"{ENG}/src/gpu/targets.rs",
                       f"{ENG}/src/gpu/draw.rs", f"{ENG}/src/gpu/retained/policy.rs",
-                      f"{ENG}/src/gpu/retained/tests.rs", f"{ENG}/src/gpu/msaa_probe_tests.rs",
+                      f"{ENG}/src/gpu/msaa_probe_tests.rs",
                       f"{ENG}/tests/offscreen/main.rs", f"{ENG}/src/offscreen/submit_tests.rs"]:
             self.assertFalse(run.in_test_code(other, 1), other)
 
@@ -315,7 +315,7 @@ class RealTreeTest(unittest.TestCase):
         ids = [m[0] for m in run.MUTANTS]
         self.assertEqual(len(ids), len(set(ids)))
         # 6.4: MS-1..MS-8 và MS-21 kiểm được ở b1, MS-18 ở b2, MS-9..MS-13, MS-15, MS-22,
-        # MS-23, MS-25 ở b4; id còn lại của MS-14..MS-26 thuộc b5..b7 nên chưa có.
+        # MS-23, MS-25 ở b4, MS-14, MS-16, MS-17, MS-24, MS-26 ở b5; MS-19, MS-20 thuộc b6 nên chưa có.
         for n in PLANNED_IN_KIT:
             self.assertIn(f"MS-{n}", ids)
         for n in range(9, 27):
@@ -359,11 +359,41 @@ class RealTreeTest(unittest.TestCase):
         blocks, _ = run.parse_log(log)
         self.assertEqual(list(blocks), [("MS-25", name)])
 
+    def test_report_totals_match_its_rows_for_retired_mutants(self):
+        # Codex b5 vòng 1: log của b3 còn MS-44, MS-45 (đã bỏ ở b5) và oracle đã bỏ; `--report` từng đếm chúng ở dòng
+        # tổng mà không in hàng nào.
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        log = os.path.join(folder.name, "mut.log")
+        gone = "offscreen::msaa_tests::x4_frames_with_viewports_or_a_scene_stay_single_sampled"
+        cases = [("MS-43", run.OM_CLEAR[1], "KILLED"), ("MS-44", gone, "KILLED"), ("MS-44", run.OM_COUNTS[1], "KILLED"),
+                 ("MS-45", gone, "KILLED"), ("MS-46", run.OM_FALLBACK[1], "SURVIVED"), ("MS-46", gone, "KILLED")]
+        with open(log, "w", encoding="utf-8") as f:
+            f.write(f"--- BASE {gone}: exit 0, ran=True, verdict=PASS (the one test passed)\n")
+            for mid, name, verdict in cases:
+                f.write(f"--- {mid} {name}: exit 101, ran=True, verdict={verdict} (x)\n    chi tiết {mid}\n")
+            f.write("KIT_STATUS=1\n")
+        text = run.report(log)
+        total = {v: int(n) for v, n in re.findall(r"`(\w+)` (\d+)", text.split("\n", 1)[0])}
+        self.assertEqual(total, {"KILLED": 5, "SURVIVED": 1})
+        summary = text.split("## Bảng tóm tắt", 1)[1].split("\n## ", 1)[0]
+        rows = re.findall(r"^\| (MS-\d+) \| .* \| `([^`]+)` \| `(\w+)` \|$", summary, re.M)
+        self.assertEqual(sorted(rows), sorted(cases))
+        # Chi tiết của từng lần chạy cũng có, kể cả của mã và oracle đã bỏ.
+        self.assertEqual(text.count("chi tiết MS-44"), 2)
+        self.assertEqual(text.count("chi tiết MS-45"), 1)
+        self.assertEqual(text.count("chi tiết MS-46"), 2)
+
     def test_b2_extra_ids_follow_every_id_of_b1(self):
         # b2: đột biến thêm lấy id liền sau id lớn nhất đã dùng (MS-36 của kit b1 fix1), mỗi phép một id.
         b2 = [m[0] for m in run.MUTANTS if m[0] not in {f"MS-{n}" for n in PLANNED_IN_KIT}
               and int(m[0][3:]) > 36]
-        self.assertEqual(b2, [f"MS-{n}" for n in range(37, 37 + len(b2))])
+        # Id đã bỏ (`RETIRED`) không dùng lại và không còn trong kit.
+        self.assertFalse(set(run.RETIRED) & {m[0] for m in run.MUTANTS})
+        # MS-106 là mã 6.4 dành cho b6: chưa có trong kit.
+        away = set(run.RETIRED) | {"MS-106"}
+        top = 37 + len(b2) + len(away)
+        self.assertEqual(b2, [f"MS-{n}" for n in range(37, top) if f"MS-{n}" not in away])
         self.assertTrue(b2)
 
     def test_only_selects_mutants_and_their_oracles(self):
@@ -373,7 +403,7 @@ class RealTreeTest(unittest.TestCase):
         self.assertEqual([m[0] for m in mutants], ["MS-18", "MS-39"])
         self.assertEqual(oracles, [run.PT_OFF, run.PT_BUILDS])
         with self.assertRaises(ValueError):
-            run.select(["MS-18", "MS-99"])
+            run.select(["MS-18", "MS-999"])
 
     def main_in_empty_folder(self, only):
         """(mã thoát, đầu ra) của `run.main(1, only)` trong thư mục tạm không có `.git`, nền tảng coi như POSIX."""
@@ -391,9 +421,9 @@ class RealTreeTest(unittest.TestCase):
         return code, out.getvalue()
 
     def test_main_rejects_an_unknown_only_id(self):
-        code, out = self.main_in_empty_folder(["MS-99"])
+        code, out = self.main_in_empty_folder(["MS-999"])
         self.assertEqual(code, 1)
-        self.assertIn("INFRA_ERROR: unknown mutant ids: MS-99", out)
+        self.assertIn("INFRA_ERROR: unknown mutant ids: MS-999", out)
         self.assertNotIn("=== BASE", out)
 
     def test_main_rejects_an_only_list_without_ids(self):
