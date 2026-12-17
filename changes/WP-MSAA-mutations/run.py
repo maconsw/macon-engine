@@ -9,7 +9,8 @@ run one at a time (one GPU test process, CLAUDE.md). b2 adds the tests of `gpu::
 direct path); its clip tests are not oracles: on an adapter with the known scissor leak they print
 `SKIPPED-CAPABILITY`, which the classifier treats as INFRA_ERROR. A target left unwritten on an opaque background trips
 a `debug_assert` of `read_back` (INFRA_ERROR), so the mutants that do that are judged by the transparent-target test.
-b3 fix1 adds the redraw test of that file (MS-55 to MS-57).
+b3 fix1 adds the redraw test of that file (MS-55 to MS-57). b4 adds the CPU model of `gpu::samples::tests`, the CPU tests
+of `gpu::admit::attachment_tests`, the GPU tests of `offscreen::msaa_budget_tests` and one more of `gpu::format_tests`.
 
 POSIX only (home1 is Linux): a timeout kills the whole process group (`start_new_session` + `os.killpg`); the kit
 checks the platform first and stops with INFRA_ERROR elsewhere. Run from the root of a COPY of the worktree (e.g.
@@ -47,11 +48,14 @@ Self-test of `classify` and of every patch site and oracle name against the real
 Predictions are written below BEFORE the run (the `oracles` list of each mutant). Ids MS-1..MS-8 and MS-21 are those
 of `changes/WP-MSAA.md` 6.4 that b1 can check (MS-21 at b1: the target byte count of the book and of the viewport
 admission; its GPU oracle of 6.4, `wide_format_attachment_respects_the_hard_budget`, comes with b4); MS-18 is the one
-of 6.4 that b2 can check. The other ids are extra mutants, one per behaviour that 6.4 does not list, numbered after
-every id used so far by 6.4 and the kit (b1: MS-27..MS-36; b2: MS-37 and up); an id names ONE mutant (checked against
-the 6.4 table by `test_classify.py`). MS-9..MS-26 except MS-18 and MS-21 belong to b3..b7.
+of 6.4 that b2 can check. b4 can check MS-9, MS-10 (by the CPU model: frames with
+viewports draw at 4 samples from b5), MS-11, MS-12, MS-13, MS-15, MS-22, MS-23 and MS-25. The other ids are extra
+mutants, one per behaviour that 6.4 does not list, numbered after every id used so far by 6.4 and the kit (b1:
+MS-27..MS-36; b2: MS-37 and up; b4: MS-58 and up); an id names ONE mutant (checked against the 6.4 table by
+`test_classify.py`). The remaining ids of MS-14..MS-26 belong to b5..b7.
 Until msaab1-fix1 the kit named three extra mutants MS-24, MS-25, MS-26, ids that 6.4 now uses for other mutants;
-they are MS-33, MS-34, MS-35 (`RENAMED`; `--report` maps the old ids of a saved log).
+they are MS-33, MS-34, MS-35 (`RENAMED`; `--report` maps the old ids of a saved log). b4 reaches MS-25 of 6.4, so every
+log since b4 carries the line `KIT_IDS=6.4` and its ids are read as they are.
 """
 import os
 import re
@@ -68,6 +72,10 @@ DRAW = f"{ENG}/src/gpu/draw.rs"
 PIPELINE = f"{ENG}/src/gpu/pipeline.rs"
 CONTEXT = f"{ENG}/src/gpu/context.rs"
 POLICY = f"{ENG}/src/gpu/retained/policy.rs"
+SAMPLES = f"{ENG}/src/gpu/samples.rs"
+ADMIT = f"{ENG}/src/gpu/admit.rs"
+TEXT = f"{ENG}/src/gpu/text_render.rs"
+RESOURCE = f"{ENG}/src/resource/mod.rs"
 
 # Default per-oracle timeout (s): covers rebuilding the test binary after a patch plus the slowest oracle (the
 # random models take a few seconds each on home1; the GPU oracle a few seconds on the software adapter).
@@ -80,6 +88,9 @@ T = "gpu::targets::tests::"
 F = "gpu::format_tests::"
 PT = "gpu::pipeline_tests::"
 OM = "offscreen::msaa_tests::"
+OB = "offscreen::msaa_budget_tests::"
+S = "gpu::samples::tests::"
+A = "gpu::admit::attachment_tests::"
 # Oracle tests: (binary, exact path). Every oracle is in the lib test binary.
 P_ACCEPT = ("lib", P + "validate_accepts_a_resolved_multisampled_pass")
 P_K13 = ("lib", P + "validate_rejects_load_store_or_read_of_multisampled")
@@ -105,14 +116,35 @@ OM_SINGLE = ("lib", OM + "x4_frames_with_viewports_or_a_scene_stay_single_sample
 OM_FALLBACK = ("lib", OM + "x4_rejected_root_falls_back_to_one_sample")
 OM_TRANSIENT = ("lib", OM + "x4_attachment_is_transient_only_when_it_saves_memory")
 OM_REDRAW = ("lib", OM + "x4_redraw_after_a_full_atlas_reuses_the_attachment")
+S_MODEL = ("lib", S + "choose_samples_matches_the_model_around_every_threshold")
+S_OVERFLOW = ("lib", S + "choose_samples_overflow_falls_back_to_one_sample")
+S_RETRY = ("lib", S + "a_failed_attachment_blocks_a_fixed_number_of_frames")
+A_ORDER = ("lib", A + "idle_attachments_are_released_before_the_scene_target")
+A_STAY = ("lib", A + "idle_attachments_stay_when_releasing_them_cannot_help")
+A_ROOM = ("lib", A + "reclaiming_attachments_widens_the_room_before_text_is_cut")
+A_RANDOM = ("lib", A + "random_sessions_release_attachments_then_the_scene_target")
+T_RELEASE = ("lib", T + "release_idle_msaa_frees_only_unpinned_attachments")
+G_ATTACH = ("lib", F + "wide_format_attachment_respects_the_hard_budget")
+OB_SHORT = ("lib", OB + "a_short_budget_draws_single_sample_and_counts_once")
+OB_IDLE = ("lib", OB + "idle_msaa_never_drops_a_primitive")
+OB_SCENE = ("lib", OB + "idle_msaa_is_released_before_the_scene_target")
+OB_RECT = ("lib", OB + "idle_viewports_yield_to_a_rect_only_when_msaa_is_requested")
+OB_VIEW = ("lib", OB + "a_viewport_takes_the_room_of_idle_msaa_first")
+OB_HARD = ("lib", OB + "hard_budget_is_never_exceeded_mid_frame")
+OB_RETRY = ("lib", OB + "a_failed_attachment_waits_before_it_is_retried")
+OB_N4 = ("lib", OB + "a_refused_attachment_keeps_the_scene_target_and_other_idle_slots")
+OB_N3 = ("lib", OB + "an_attachment_releases_idle_slots_then_the_scene_only_when_that_is_enough")
 
 ALL_ORACLES = [P_ACCEPT, P_K13, P_LIMITS, P_ARB, P_RESOLVE, T_BYTES, T_SIZE, T_KEY, T_FLAGS, T_TRIM, T_RANDOM,
                G_WIDE, PT_ONCE, PT_OFF, PT_BUILDS, P_ROOT, T_SAVES, OM_DRAWS, OM_CLEAR, OM_COUNTS, OM_SINGLE,
-               OM_FALLBACK, OM_TRANSIENT, OM_REDRAW]
+               OM_FALLBACK, OM_TRANSIENT, OM_REDRAW, S_MODEL, S_OVERFLOW, S_RETRY, A_ORDER, A_STAY, A_ROOM, A_RANDOM,
+               T_RELEASE, G_ATTACH, OB_SHORT, OB_IDLE, OB_SCENE, OB_RECT, OB_VIEW, OB_HARD, OB_RETRY, OB_N4, OB_N3]
 
 # Old kit id → current id (msaab1-fix1): the runs `msaab1-kit-1217`, `msaab1-kit2-1217`, `msaab1-kit3-1217` logged
-# the old ids, which 6.4 of the plan now gives to other mutants.
+# the old ids, which 6.4 of the plan now gives to other mutants. Only for logs without `KIT_IDS` (b4).
 RENAMED = {"MS-24": "MS-33", "MS-25": "MS-34", "MS-26": "MS-35"}
+# First line of every run log since b4: its ids are those of 6.4 and of `MUTANTS`.
+KIT_IDS = "KIT_IDS=6.4"
 
 K13_OPS = ("                && !(matches!(pass.load, Load::Clear(_))\n"
            "                    && pass.store == Store::Discard\n"
@@ -160,7 +192,7 @@ MUTANTS = [
     ("MS-21", "Byte đích lấy hằng 4 B/px thay vì định dạng thật (sổ)", [(BOOK,
         "            Self::Output { bytes_per_pixel } => bytes_per_pixel as u64,",
         "            Self::Output { .. } => 4,")],
-     [T_BYTES, G_WIDE]),
+     [T_BYTES, G_WIDE, G_ATTACH]),
     ("MS-27", "`output_format` nhận định dạng nén (byte mỗi khối coi như mỗi pixel)", [(TARGETS,
         "        Some(bytes_per_pixel) if bytes_per_pixel > 0 && format.block_dimensions() == (1, 1) => {",
         "        Some(bytes_per_pixel) if bytes_per_pixel > 0 => {")],
@@ -313,11 +345,11 @@ MUTANTS = [
         "                wgpu::TextureUsages::empty(),\n")],
      [OM_TRANSIENT]),
     ("MS-55", "Lần vẽ lại vì atlas đầy rơi về 1 mẫu", [(DRAW,
-        "        let attachment = self.msaa_attachment(&children, retained, physical);\n",
+        "        let attachment = self.msaa_attachment(&children, retained, physical, built.used());\n",
         "        let attachment = if atlas_reset {\n"
         "            None\n"
         "        } else {\n"
-        "            self.msaa_attachment(&children, retained, physical)\n"
+        "            self.msaa_attachment(&children, retained, physical, built.used())\n"
         "        };\n")],
      [OM_REDRAW]),
     ("MS-56", "Lần vẽ đầu (atlas đầy giữa khung, bị bỏ) vẽ 1 mẫu, lần vẽ lại 4 mẫu", [(DRAW,
@@ -325,12 +357,159 @@ MUTANTS = [
         "        if self.samples != MSAA_SAMPLES || retained || !children.is_empty() || self.text.overflowed() {")],
      [OM_REDRAW]),
     ("MS-57", "Lần vẽ lại không dùng lại ô vừa rảnh mà tạo attachment mới", [(DRAW,
-        "        let attachment = self.msaa_attachment(&children, retained, physical);\n",
+        "        let attachment = self.msaa_attachment(&children, retained, physical, built.used());\n",
         "        if atlas_reset {\n"
         "            self.targets.release_idle(&self.frame_pins);\n"
         "        }\n"
-        "        let attachment = self.msaa_attachment(&children, retained, physical);\n")],
+        "        let attachment = self.msaa_attachment(&children, retained, physical, built.used());\n")],
      [OM_REDRAW]),
+    # b4: ngân sách. MS-9..MS-13, MS-15, MS-22, MS-23, MS-25 là id của 6.4; MS-58.. là đột biến thêm.
+    ("MS-9", "`choose_samples` chỉ tính attachment đầu tiên (quên cỡ của viewport)", [(SAMPLES,
+        "    for (i, desc) in attachments.iter().enumerate() {\n",
+        "    for (i, desc) in attachments.iter().enumerate().take(1) {\n")],
+     [S_MODEL, S_OVERFLOW]),
+    ("MS-10", "`choose_samples` đếm cỡ trùng nhiều lần", [(SAMPLES,
+        "        if attachments[..i].contains(desc) {\n",
+        "        if attachments[..i].contains(desc) && cfg!(any()) {\n")],
+     [S_MODEL, S_OVERFLOW]),
+    ("MS-11", "Attachment rảnh không được thả khi dựng hình", [(DRAW,
+        "                if !self.acct.gpu_short(held, 0, here, demand)\n",
+        "                if cfg!(all())\n                    || !self.acct.gpu_short(held, 0, here, demand)\n")],
+     [OB_IDLE]),
+    ("MS-12", "Chuỗi chữ dài bị cắt trước khi thả attachment rảnh", [(TEXT,
+        "        if cut.is_some() && admit.reclaim(past(fits)) {\n",
+        "        if cut.is_some() && cfg!(any()) && admit.reclaim(past(fits)) {\n")],
+     [OB_IDLE]),
+    ("MS-13", "Hạ mẫu không đếm", [(DRAW,
+        "                self.work.effects_degraded = 1;\n",
+        "")],
+     [OB_SHORT, G_ATTACH]),
+    ("MS-15", "Hạ mẫu nhưng vẫn tạo attachment", [(DRAW,
+        "        if !self.grant_attachments(&[desc], live) {\n            return None;\n",
+        "        if !self.grant_attachments(&[desc], live) {\n"
+        "            let _ = self.targets.acquire(\n"
+        "                &self.core.device,\n"
+        "                desc,\n"
+        "                TargetKind::MsaaAttachment,\n"
+        "                &mut self.frame_pins,\n"
+        "            );\n"
+        "            return None;\n")],
+     [OB_SHORT, G_ATTACH]),
+    ("MS-22", "Nhánh N4 thả `R`", [(DRAW,
+        "            SampleChoice::Single => {\n",
+        "            SampleChoice::Single => {\n                self.scene_hold().shed_scene();\n")],
+     [OB_N4]),
+    ("MS-23", "Nhánh N3 không thả `R`", [(DRAW,
+        "                self.release_idle_viewports();\n                self.scene_hold().shed_scene();\n",
+        "                self.release_idle_viewports();\n")],
+     [OB_N3]),
+    ("MS-25", "Tổng attachment của `choose_samples` cộng quấn vòng", [
+        (SAMPLES, "        all = all.checked_add(bytes)?;\n", "        all = all.wrapping_add(bytes);\n"),
+        (SAMPLES, "            missing = missing.checked_add(bytes)?;\n",
+         "            missing = missing.wrapping_add(bytes);\n")],
+     [S_OVERFLOW]),
+    ("MS-58", "Hạ mẫu đếm mỗi lần vẽ: lần vẽ lại vì atlas đầy đếm hai", [
+        (DRAW, "        self.work.effects_degraded = 0;\n", ""),
+        (DRAW, "                self.work.effects_degraded = 1;\n", "                self.work.effects_degraded += 1;\n")],
+     [OB_SHORT]),
+    ("MS-59", "Phép so của số mẫu cộng bão hoà (bỏ kiểm tràn của `checked_admission`)", [(RESOURCE,
+        "        self.reserved_cpu.checked_add(live)?;\n"
+        "        self.reserved_gpu\n"
+        "            .checked_add(held)?\n"
+        "            .checked_add(scene)?\n"
+        "            .checked_add(live)?\n"
+        "            .checked_add(demand.gpu)?;\n",
+        "        let _ = live;\n")],
+     [S_OVERFLOW]),
+    ("MS-60", "N1 đếm cả attachment đã có ô rảnh cùng khoá", [(SAMPLES,
+        "        if !book.has_idle(desc) {\n",
+        "        if !book.has_idle(desc) || cfg!(all()) {\n")],
+     [S_MODEL]),
+    ("MS-61", "Ô đang cấp (bị pin) tính như ô rảnh dùng lại được", [(BOOK,
+        "            .any(|slot| slot.desc == *desc && matches!(slot.state, SlotState::Idle { .. }))",
+        "            .any(|slot| slot.desc == *desc)")],
+     [S_MODEL, T_RELEASE]),
+    ("MS-62", "N2 và N3 không trừ ô rảnh", [(SAMPLES,
+        "    let held = held.checked_sub(transient.idle)?;\n",
+        "")],
+     [S_MODEL]),
+    ("MS-63", "Phần rảnh gồm cả ô bị pin", [(BOOK,
+        "            if !pins.contains(PoolSlot::at(i)) {\n                out.idle",
+        "            if !pins.contains(PoolSlot::at(i)) || cfg!(all()) {\n                out.idle")],
+     [S_MODEL, T_RELEASE]),
+    ("MS-64", "N2 chỉ thả attachment rảnh, không thả ô rảnh khác", [(DRAW,
+        "            SampleChoice::ReleaseIdle => self.release_idle_viewports(),\n",
+        "            SampleChoice::ReleaseIdle => {\n"
+        "                self.release_idle_attachments();\n"
+        "            }\n")],
+     [OB_N3]),
+    ("MS-65", "N4 thả mọi ô rảnh, không chỉ attachment", [(DRAW,
+        "                self.release_idle_attachments();\n                self.work",
+        "                self.release_idle_viewports();\n                self.work")],
+     [OB_N4]),
+    ("MS-66", "N4 giữ attachment rảnh", [(DRAW,
+        "                self.release_idle_attachments();\n                self.work",
+        "                self.work")],
+     [OB_N4]),
+    ("MS-67", "Cấp attachment lỗi thì khung sau thử lại ngay", [(SAMPLES,
+        "            self.wait = RETRY_AFTER_FRAMES;\n",
+        "            self.wait = RETRY_AFTER_FRAMES - RETRY_AFTER_FRAMES;\n")],
+     [S_RETRY, OB_RETRY]),
+    ("MS-68", "Attachment của lần cấp lỗi được giữ để dùng lại", [(CONTEXT,
+        "        if self.attachment_retry.end_attempt(scope_error, budget) {\n",
+        "        if self.attachment_retry.end_attempt(scope_error, budget) && cfg!(any()) {\n")],
+     [OB_RETRY]),
+    ("MS-69", "Mọi lỗi scope đều tính là lỗi cấp attachment", [(SAMPLES,
+        "        let failed = std::mem::take(&mut self.fresh) && scope_error;\n",
+        "        let failed = (std::mem::take(&mut self.fresh) || cfg!(all())) && scope_error;\n")],
+     [S_RETRY, OB_RETRY]),
+    ("MS-70", "Ngân sách đổi không kết thúc thời gian chờ", [(SAMPLES,
+        "        if budget != self.failed_budget {\n",
+        "        if budget != self.failed_budget && cfg!(any()) {\n")],
+     [S_RETRY, OB_RETRY]),
+    ("MS-71", "`R` đang giữ: thả `R` mà không thử ô rảnh trước", [(ADMIT,
+        "        if verdict != Admission::Fits && self.reclaim(demand) {\n",
+        "        if verdict != Admission::Fits && cfg!(any()) && self.reclaim(demand) {\n")],
+     [A_ORDER, A_RANDOM, OB_SCENE]),
+    ("MS-72", "Chỉ thiếu CPU cũng thả attachment rảnh", [(RESOURCE,
+        "        gpu.saturating_add(scene) > self.budget.max_gpu_bytes\n    }\n",
+        "        gpu.saturating_add(scene) > self.budget.max_gpu_bytes\n"
+        "            || self.headroom_split(held, used_here).1 < demand.instance\n    }\n")],
+     [A_STAY, A_RANDOM]),
+    ("MS-73", "`Off` cũng thả texture viewport rảnh khi thiếu chỗ cho một hình (đổi hành vi `Off`)", [(TARGETS,
+        "            0 if samples > 1 => self.release_idle(pins),\n",
+        "            0 if samples > 0 => self.release_idle(pins),\n")],
+     [OB_RECT]),
+    ("MS-74", "Bộ vẽ 4 mẫu bỏ hình thay vì thả texture viewport rảnh", [(TARGETS,
+        "            0 if samples > 1 => self.release_idle(pins),\n",
+        "            0 if samples > 4 => self.release_idle(pins),\n")],
+     [OB_RECT]),
+    ("MS-75", "Instance đã dựng không tính vào chỗ của attachment", [(DRAW,
+        "                live,\n                attachments,\n",
+        "                live - live,\n                attachments,\n")],
+     [OB_SHORT, G_ATTACH]),
+    ("MS-76", "`R` vắng: viewport thả mọi ô rảnh ngay, không thử attachment trước", [(DRAW,
+        "                        fits(self) || (self.release_idle_attachments() > 0 && fits(self)) || {\n",
+        "                        fits(self) || {\n")],
+     [OB_VIEW]),
+    ("MS-77", "`R` còn: viewport thả mọi ô rảnh ngay, không thử attachment trước", [(DRAW,
+        "                            && (self.release_idle_attachments() == 0\n",
+        "                            && (cfg!(all())\n                                || self.release_idle_attachments() == 0\n")],
+     [OB_VIEW]),
+    ("MS-78", "Attachment được cấp dù phép chọn từ chối (b3: không xin chỗ)", [(DRAW,
+        "        if !self.grant_attachments(&[desc], live) {\n",
+        "        if !self.grant_attachments(&[desc], live) && cfg!(any()) {\n")],
+     [OB_HARD, OB_SHORT, G_ATTACH]),
+    ("MS-79", "Phiên chữ không tính lại chỗ sau khi thả ô rảnh", [(ADMIT,
+        "        if released {\n            self.room = session_room(self.acct, self.held, self.used_here);\n        }\n",
+        "")],
+     [A_ROOM, OB_IDLE]),
+    ("MS-80", "`release_idle_msaa` thả cả attachment đang bị pin", [(BOOK,
+        "            if transient && !pins.contains(PoolSlot::at(i)) {\n",
+        "            let pinned = pins.contains(PoolSlot::at(i));\n"
+        "            let multisampled = self.slots[i].is_some_and(|slot| slot.desc.samples > 1);\n"
+        "            if transient && (!pinned || multisampled) {\n")],
+     [T_RELEASE]),
 ]
 
 VERDICTS = ["PASS", "KILLED", "SURVIVED", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR"]
@@ -414,6 +593,9 @@ TEST_FILES = (
     f"{ENG}/src/gpu/format_tests.rs",
     f"{ENG}/src/gpu/pipeline_tests.rs",
     f"{ENG}/src/offscreen/msaa_tests.rs",
+    f"{ENG}/src/offscreen/msaa_budget_tests.rs",
+    f"{ENG}/src/gpu/samples/tests.rs",
+    f"{ENG}/src/gpu/admit/attachment_tests.rs",
 )
 # Test binary → (file of the oracles of each module prefix). Checked against the real tree by `test_classify.py`.
 ORACLE_SOURCES = {
@@ -422,6 +604,9 @@ ORACLE_SOURCES = {
     ("lib", F): f"{ENG}/src/gpu/format_tests.rs",
     ("lib", PT): f"{ENG}/src/gpu/pipeline_tests.rs",
     ("lib", OM): f"{ENG}/src/offscreen/msaa_tests.rs",
+    ("lib", OB): f"{ENG}/src/offscreen/msaa_budget_tests.rs",
+    ("lib", S): f"{ENG}/src/gpu/samples/tests.rs",
+    ("lib", A): f"{ENG}/src/gpu/admit/attachment_tests.rs",
 }
 
 
@@ -541,6 +726,7 @@ def main(timeout, only=None):
         return 1
     pristine = {path: read(path) for path in {p for _, _, patches, _ in mutants for p, _, _ in patches}}
     status = 0
+    print(KIT_IDS)
     if only is not None:
         print(f"=== ONLY {','.join(m[0] for m in mutants)}")
     print(f"=== BASE (timeout {timeout} s per run)")
@@ -601,15 +787,16 @@ def main(timeout, only=None):
 
 def parse_log(path):
     """Blocks of a run log: {(label, test name): (exit code, ran, verdict, [detail lines])} plus KIT_STATUS. A label
-    with an old id (`RENAMED`, logs before msaab1-fix1) is read as its current id."""
+    with an old id (`RENAMED`, logs before msaab1-fix1, which have no `KIT_IDS` line) is read as its current id."""
     blocks, status, key = {}, None, None
     head_re = re.compile(r"^--- (\S+) (\S+): exit (-?\d+), ran=(True|False), verdict=(\w+)")
     with open(path, encoding="utf-8", errors="replace") as f:
         text = f.read()
+    renamed = {} if KIT_IDS in text.splitlines() else RENAMED
     for line in text.splitlines():
         m = head_re.match(line)
         if m:
-            key = (RENAMED.get(m.group(1), m.group(1)), m.group(2))
+            key = (renamed.get(m.group(1), m.group(1)), m.group(2))
             blocks[key] = (int(m.group(3)), m.group(4) == "True", m.group(5), [])
         elif line.startswith("    ") and key:
             blocks[key][3].append(line[4:])
