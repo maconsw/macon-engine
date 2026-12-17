@@ -1,6 +1,6 @@
 //! Cấu hình công khai `Msaa` ở offscreen và headless (WP-MSAA b6, `changes/WP-MSAA.md` 3.1, 3.2, 3.5), chỉ qua API công
-//! khai: số mẫu đã cấu hình tới được bộ vẽ, và khung phải hạ xuống 1 mẫu được đếm ở `FrameStats::effects_degraded` (của
-//! lần thử) và `Diagnostics::effects_degraded` (cộng dồn).
+//! khai: số mẫu đã cấu hình tới được bộ vẽ, và khung phải hạ xuống 1 mẫu được đếm ở `Diagnostics::effects_degraded` (cộng
+//! dồn, ở mọi mức đo) và `FrameStats::effects_degraded` (của lần thử, từ mức `ProfileLevel::Counters` trở lên).
 
 use std::sync::{Arc, Mutex};
 
