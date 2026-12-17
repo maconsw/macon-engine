@@ -316,6 +316,12 @@ impl Accounting {
         }
     }
 
+    /// Phía GPU có thiếu chỗ cho `demand` khi vẫn giữ `R` (`scene` byte) không: chỉ khi đó thả byte GPU mới giúp được.
+    pub(crate) fn gpu_short(&self, held: u64, scene: u64, used_here: u64, demand: Demand) -> bool {
+        let (gpu, _) = self.totals(held, used_here, demand);
+        gpu.saturating_add(scene) > self.budget.max_gpu_bytes
+    }
+
     /// `demand` có vừa trần khi KHÔNG có `R` không: cùng phép tính với [`Accounting::admission`] (`scene =
     /// 0`), không bộ đếm. Phép kiểm texture viewport của bộ vẽ khi `R` vắng (như trước E-D3).
     pub(crate) fn fits(&self, held: u64, used_here: u64, demand: Demand) -> bool {

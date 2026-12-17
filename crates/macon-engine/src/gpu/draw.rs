@@ -1053,6 +1053,7 @@ impl Gpu {
                                 targets: &mut self.targets,
                                 pins: &self.frame_pins,
                             },
+                            samples: self.samples,
                         };
                         let mut admit = if live {
                             Admit::new(&self.acct, &mut scene, held, here)
@@ -1115,17 +1116,25 @@ impl Gpu {
                     let fits = if build.live() {
                         let held = self.held_without_scene();
                         let scene = super::admit::scene_bytes(&self.scene_hold());
-                        if self.acct.admission(held, scene, here, demand) != Admission::Fits {
-                            // Thang ADR 0015 QĐ-4: texture rảnh của khung trước trả lại TRƯỚC khi thả `R`.
+                        let short = |gpu: &Self, held| {
+                            gpu.acct.admission(held, scene, here, demand) != Admission::Fits
+                        };
+                        if short(self, held)
+                            && (self.release_idle_attachments() == 0
+                                || short(self, self.held_without_scene()))
+                        {
+                            // Thang ADR 0015 QĐ-4: texture rảnh của khung trước trả lại TRƯỚC khi thả `R`; attachment
+                            // rảnh trước nữa (WP-MSAA 3.5).
                             self.release_idle_viewports();
                         }
                         // Chỉ vừa khi không có `R` ⇒ `R` bị thả TRƯỚC khi tạo texture.
                         self.admit(Item::Viewport, here, demand)
                     } else {
-                        // `R` vắng: như trước E-D3 (texture rảnh của khung trước trả lại rồi thử lại).
+                        // `R` vắng: như trước E-D3 (texture rảnh của khung trước trả lại rồi thử lại), attachment rảnh
+                        // đi trước.
                         let fits =
                             |gpu: &Self| gpu.acct.fits(gpu.held_without_scene(), here, demand);
-                        fits(self) || {
+                        fits(self) || (self.release_idle_attachments() > 0 && fits(self)) || {
                             self.release_idle_viewports();
                             fits(self)
                         }
@@ -1231,13 +1240,29 @@ impl Gpu {
     }
 
     /// Có chỗ cho `bytes` byte instance mới ở lớp `build` (đã dựng `here` byte) không: phép nhận chỗ đầy đủ
-    /// khi `R` sống (có thể thả `R`), phép kiểm trước E-D3 khi `R` vắng (không đọc `R`).
+    /// khi `R` sống (có thể thả `R`), phép kiểm trước E-D3 khi `R` vắng (không đọc `R`). Thiếu chỗ GPU thì ô rảnh
+    /// của pool được thả từng bậc rồi xét lại (WP-MSAA I-6, `TargetPool::release_next_idle`; nhánh `R` sống: trong `Admit`).
+    /// `Off` không có gì để thả ở đây.
     #[inline]
     fn instance_fits(&mut self, build: &LayerBuild<'_>, here: u64, bytes: u64) -> bool {
         if build.live() {
             self.admit(Item::Rect, here, Demand::instance(bytes))
         } else {
-            self.acct.headroom(self.held_without_scene(), here) >= bytes
+            let demand = Demand::instance(bytes);
+            loop {
+                let held = self.held_without_scene();
+                if self.acct.headroom(held, here) >= bytes {
+                    return true;
+                }
+                if !self.acct.gpu_short(held, 0, here, demand)
+                    || self
+                        .targets
+                        .release_next_idle(self.samples, &self.frame_pins)
+                        == 0
+                {
+                    return false;
+                }
+            }
         }
     }
 

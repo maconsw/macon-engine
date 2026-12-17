@@ -536,6 +536,7 @@ impl Gpu {
                 targets: &mut self.targets,
                 pins: &self.frame_pins,
             },
+            samples: self.samples,
         };
         Admit::new(&self.acct, &mut scene, held, used_here).admit(item, demand)
     }
@@ -563,8 +564,13 @@ impl Gpu {
 
     /// `R` cùng pool, cho phép nhận chỗ (`gpu/admit.rs`).
     pub(super) fn scene_hold(&mut self) -> SceneHold<'_> {
+        let samples = self.samples;
         let (retained, pool) = self.scene_pool();
-        SceneHold { retained, pool }
+        SceneHold {
+            retained,
+            pool,
+            samples,
+        }
     }
 
     /// Kết cục của lần thử đối với `R` (`scope_error`: error scope của lần thử báo lỗi; lỗi ở lần thử vừa
@@ -576,6 +582,12 @@ impl Gpu {
         let (retained, pool) = self.scene_pool();
         retained.fit_to_quota(pool);
         (self.retained.state(), self.targets.scene_bytes())
+    }
+
+    /// Thả attachment nhiều mẫu rảnh (không bị pin) của pool, trả số byte đã thả: bậc đầu của thang khi thiếu chỗ
+    /// (WP-MSAA 3.5), trước texture viewport rảnh và trước `R`.
+    pub(super) fn release_idle_attachments(&mut self) -> u64 {
+        self.targets.release_idle_msaa(&self.frame_pins)
     }
 
     /// Trả texture viewport đang rảnh cho GPU (khung trước dùng, khung này chưa cần): mọi ô của pool không bị

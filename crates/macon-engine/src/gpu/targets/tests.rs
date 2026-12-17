@@ -919,6 +919,49 @@ fn byte_sums_of_two_large_slots_saturate() {
     );
 }
 
+/// WP-MSAA 3.5: `release_idle_msaa` chỉ thả attachment nhiều mẫu rảnh (không đụng ô bị pin, texture viewport rảnh, `R`) và
+/// trả đúng số byte; `release_idle` thả nốt ô rảnh còn lại; cả hai trả byte đặt trước về sổ. `transient_bytes` đếm ô bị
+/// pin vào tổng, không vào phần rảnh; `has_idle` không tính ô đang cấp.
+#[test]
+fn release_idle_msaa_frees_only_unpinned_attachments() {
+    let clock = Clock::new();
+    let quota = FakeQuota::with_quota(u64::MAX);
+    let mut book = new_book(IdlePolicy::ADR, Some(&quota));
+    let (m, other) = (
+        TargetDesc::msaa((10, 10), FMT),
+        TargetDesc::msaa((6, 5), FMT),
+    );
+    ensure(&mut book, TargetDesc::scene((30, 30), FMT));
+    frame(&mut book, clock.at(0), &[A, m, m, other]);
+    let held = A.bytes() + 2 * m.bytes() + other.bytes();
+    assert_eq!(quota.held(), held);
+    book.begin_frame();
+    let mut pins = FramePins::default();
+    let lent = book
+        .acquire(m, TargetKind::MsaaAttachment, &mut pins)
+        .expect("ô cùng khoá");
+    let lent_other = book
+        .acquire(other, TargetKind::MsaaAttachment, &mut pins)
+        .expect("ô cùng khoá");
+    assert!(!lent.created && !lent_other.created);
+    assert_eq!(
+        book.transient_bytes(&pins),
+        Some(TransientBytes {
+            total: held,
+            idle: A.bytes() + m.bytes()
+        })
+    );
+    assert!(book.has_idle(&m) && !book.has_idle(&other));
+    assert_eq!(book.release_idle_msaa(&pins), m.bytes());
+    assert_eq!(quota.held(), held - m.bytes());
+    assert!(book.has_idle(&A) && !book.has_idle(&m));
+    assert_eq!(book.release_idle_msaa(&pins), 0);
+    assert_eq!(book.release_idle(&pins), A.bytes());
+    assert_eq!(quota.held(), m.bytes() + other.bytes());
+    assert_eq!(book.bytes_of(TargetOwner::Scene), 30 * 30 * 4);
+    end(&mut book, clock.at(1), pins);
+}
+
 #[test]
 fn release_idle_never_frees_pinned_slots() {
     let clock = Clock::new();

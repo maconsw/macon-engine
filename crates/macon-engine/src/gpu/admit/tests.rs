@@ -30,6 +30,10 @@ impl SceneHolder for FakeScene {
     fn shed_scene(&mut self) {
         self.bytes = 0;
     }
+
+    fn shed_idle(&mut self) -> u64 {
+        0
+    }
 }
 
 fn acct(max_gpu: u64, max_cpu: u64) -> Accounting {
@@ -167,7 +171,7 @@ fn random_demand(rng: &mut Rng, item: Item, max_gpu: u64) -> Demand {
             gpu: gpu(rng),
             instance: 0,
         },
-        Item::Frame => Demand::default(),
+        Item::Frame | Item::Attachment => Demand::default(),
     }
 }
 
@@ -280,6 +284,10 @@ impl SceneHolder for SharedScene {
 
     fn shed_scene(&mut self) {
         self.0.set(0);
+    }
+
+    fn shed_idle(&mut self) -> u64 {
+        0
     }
 }
 

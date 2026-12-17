@@ -9,6 +9,13 @@
 //! - không vừa kể cả khi thả `R` ⇒ bỏ; nếu `R` góp vào phần thiếu GPU thì thả `R` TRƯỚC khi bỏ (QĐ-9.1
 //!   "thả `R` trước khi bỏ bất kỳ primitive nào"). Thiếu chỉ ở CPU thì giữ `R` (thả không giúp gì).
 //!
+//! Ô rảnh của pool (WP-MSAA b4, 3.5) đứng TRƯỚC `R` trong thang: attachment nhiều mẫu rảnh của khung trước, rồi, ở bộ vẽ
+//! xin nhiều mẫu, ô rảnh khác (texture viewport). `Off` không có attachment nào, nên không bước nào được bị bỏ, và `R`
+//! không bị thả, vì chúng. Khi một bước thiếu chỗ GPU (tính cả `R`), phiên thả từng bậc ([`Admit::reclaim`]), tính lại
+//! chỗ rồi xét bước như trên. Ở `Off` không có gì để thả ở đây: hành vi, số lần đọc `R` và gọi [`Accounting::admission`]
+//! như trước (texture viewport rảnh của `Off` chỉ được thả ở nơi cần texture: viewport, đích). Phép chọn số mẫu của khung
+//! KHÔNG đi qua đây (`gpu/samples.rs`).
+//!
 //! Phép tính thuần nằm ở [`Accounting::admission`]; ở đây là phần hành động (thả `R`) và nhật ký test.
 //! Mọi nơi kiểm chỗ trong lúc vẽ (hình, glyph, atlas màu, texture viewport, đích offscreen, texture của ứng
 //! dụng, kiểm cuối sau khi dựng) đi qua đây; không còn phép kiểm riêng.
@@ -37,6 +44,9 @@ pub(crate) trait SceneHolder {
     fn scene_bytes(&self) -> u64;
     /// Thả `R` vì trần cứng (`SceneEvent::HardBudget`): thả texture, trả byte về sổ.
     fn shed_scene(&mut self);
+    /// Thả bậc ô rảnh kế tiếp của pool (attachment nhiều mẫu rảnh, rồi ô rảnh khác nếu bộ vẽ xin nhiều mẫu); trả số
+    /// byte đã thả, vốn nằm trong phần giữ của phiên. 0: không còn gì để thả.
+    fn shed_idle(&mut self) -> u64;
 }
 
 /// Loại bước đang xin chỗ (chỉ để ghi nhật ký test và đọc mã).
@@ -56,6 +66,9 @@ pub(crate) enum Item {
     AppTexture,
     /// Kiểm cuối sau khi dựng instance (trước khi encode và tạo buffer instance GPU).
     Frame,
+    /// Attachment nhiều mẫu của khung, do phép chọn số mẫu cấp (chỉ nhật ký test: nó không qua phép nhận chỗ này).
+    #[cfg(test)]
+    Attachment,
 }
 
 /// Một phiên xin chỗ: ngân sách, thứ giữ `R`, phần giữ (KHÔNG gồm `R`) và instance đã dựng của lớp.
@@ -73,6 +86,8 @@ pub(crate) struct Admit<'a, S: SceneHolder> {
     /// `used_here`), `None` khi phần đã có (không nhu cầu) đã vượt trần: tính lúc mở phiên và sau mỗi lần
     /// nhận thứ cấp GPU; nhánh "`R` vắng" so với nó.
     room: Option<(u64, u64)>,
+    /// Không còn ô rảnh nào để thả: không hỏi lại trong phiên (ô chỉ chuyển rảnh ở cuối khung).
+    exhausted: bool,
 }
 
 /// Chỗ của phiên (xem [`Admit::room`]): `None` khi phần đã có vượt trần (kể cả nhu cầu 0 cũng không vừa).
@@ -107,7 +122,43 @@ impl<'a, S: SceneHolder> Admit<'a, S> {
             used_here,
             scene_now: now,
             room: session_room(acct, held, used_here),
+            exhausted: false,
         }
+    }
+
+    /// Thiếu chỗ GPU cho `demand` (tính cả `R`) ⇒ thả ô rảnh của pool từng bậc tới khi đủ hoặc hết, tính lại chỗ.
+    /// `true`: có thứ được thả, người gọi xét lại. Gọi TRƯỚC khi cắt chuỗi chữ dài theo [`Admit::room`]; [`Admit::admit`]
+    /// tự gọi trước khi bỏ bước hay thả `R`. Chỉ thiếu CPU: không thả (không giúp gì).
+    pub(crate) fn reclaim(&mut self, demand: Demand) -> bool {
+        let mut released = false;
+        while !self.exhausted
+            && self
+                .acct
+                .gpu_short(self.held, self.scene_now, self.used_here, demand)
+        {
+            let freed = self.scene.shed_idle();
+            if freed == 0 {
+                self.exhausted = true;
+                break;
+            }
+            debug_assert!(freed <= self.held, "ô rảnh nằm ngoài phần giữ");
+            self.held = self.held.saturating_sub(freed);
+            released = true;
+            #[cfg(test)]
+            log::push(log::Step::ReleaseIdle, 0, self.acct.budget.max_gpu_bytes);
+        }
+        if released {
+            self.room = session_room(self.acct, self.held, self.used_here);
+        }
+        released
+    }
+
+    /// Nhu cầu vừa chỗ của phiên khi `R` vắng.
+    #[inline]
+    fn fits_room(&self, demand: Demand) -> bool {
+        self.room.is_some_and(|(gpu_room, cpu_room)| {
+            demand.instance.saturating_add(demand.gpu) <= gpu_room && demand.instance <= cpu_room
+        })
     }
 
     /// Byte instance tối đa còn có thể vừa (không tính `R`), `(gpu, cpu)`: để cắt trước chuỗi chữ dài.
@@ -127,10 +178,7 @@ impl<'a, S: SceneHolder> Admit<'a, S> {
             // Nhánh "`R` vắng": phép so trước E-D3 (instance và thứ cấp GPU vừa chỗ GPU, instance vừa chỗ
             // CPU). Trùng `admission(held, 0, ..) == Fits` khi các tổng không tràn `u64` (test
             // `absent_branch_matches_the_admission`).
-            let ok = self.room.is_some_and(|(gpu_room, cpu_room)| {
-                demand.instance.saturating_add(demand.gpu) <= gpu_room
-                    && demand.instance <= cpu_room
-            });
+            let ok = self.fits_room(demand) || (self.reclaim(demand) && self.fits_room(demand));
             #[cfg(test)]
             self.observe(item, demand, ok);
             #[cfg(not(test))]
@@ -149,8 +197,8 @@ impl<'a, S: SceneHolder> Admit<'a, S> {
         self.room = session_room(self.acct, self.held, self.used_here);
     }
 
-    /// [`Admit::admit`] khi `R` đang giữ: phép nhận chỗ đầy đủ, thả `R` trước nếu cần.
-    fn admit_with_scene(&mut self, item: Item, demand: Demand) -> bool {
+    /// Phép nhận chỗ đầy đủ với phần giữ và `R` hiện tại, kèm byte `R` thả được.
+    fn verdict(&self, demand: Demand) -> (Admission, u64) {
         let scene = self.scene_now;
         #[cfg(test)]
         let (held, scene_free) = if mutated(Mutation::AdmitCountsScene) {
@@ -164,6 +212,16 @@ impl<'a, S: SceneHolder> Admit<'a, S> {
         let verdict = self
             .acct
             .admission(held, scene_free, self.used_here, demand);
+        (verdict, scene_free)
+    }
+
+    /// [`Admit::admit`] khi `R` đang giữ: phép nhận chỗ đầy đủ; thiếu chỗ thì thả ô rảnh rồi xét lại, sau đó
+    /// mới tới `R`.
+    fn admit_with_scene(&mut self, item: Item, demand: Demand) -> bool {
+        let (mut verdict, mut scene_free) = self.verdict(demand);
+        if verdict != Admission::Fits && self.reclaim(demand) {
+            (verdict, scene_free) = self.verdict(demand);
+        }
         let (ok, shed) = match verdict {
             Admission::Fits => (true, false),
             Admission::FitsAfterShed => (true, true),
@@ -233,6 +291,8 @@ pub(crate) mod log {
     pub(crate) enum Step {
         /// `R` bị thả (trần cứng).
         Shed,
+        /// Một bậc ô rảnh của pool bị thả (trước `R`).
+        ReleaseIdle,
         /// Bước được nhận (chỉ bước cấp GPU cố định, và kiểm cuối `Frame`).
         Grant(Item),
         /// Bước bị bỏ vì thiếu chỗ.
@@ -341,5 +401,7 @@ pub(crate) mod probe {
     }
 }
 
+#[cfg(test)]
+mod attachment_tests;
 #[cfg(test)]
 mod tests;

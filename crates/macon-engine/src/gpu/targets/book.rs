@@ -339,6 +339,15 @@ impl Slot {
     }
 }
 
+/// Byte ô tạm của sổ ở MỘT thời điểm ([`PoolBook::transient_bytes`]), cộng có kiểm tràn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TransientBytes {
+    /// Mọi ô tạm (như `bytes_transient`).
+    pub(crate) total: u64,
+    /// Phần không bị pin (phần mà `release_idle` thả): luôn `≤ total`.
+    pub(crate) idle: u64,
+}
+
 /// Kết quả cấp ô.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Acquired {
@@ -595,14 +604,31 @@ impl<Q: Quota> PoolBook<Q> {
     }
 
     /// Bậc 1 của thang từ chối: thả mọi ô tạm không bị pin (tức mọi ô `Idle`). Không bao giờ ô bền.
-    pub(crate) fn release_idle(&mut self, pins: &FramePins) {
+    /// Trả số byte đã thả.
+    pub(crate) fn release_idle(&mut self, pins: &FramePins) -> u64 {
+        self.release_idle_where(pins, |_| true)
+    }
+
+    /// Bậc 0 của thang từ chối (WP-MSAA 3.5): thả mọi attachment nhiều mẫu rảnh (không bị pin), trả số byte đã thả.
+    /// `Off` không bao giờ có ô như vậy.
+    pub(crate) fn release_idle_msaa(&mut self, pins: &FramePins) -> u64 {
+        self.release_idle_where(pins, |desc| desc.samples > 1)
+    }
+
+    /// Thả mọi ô tạm không bị pin mà `pick` nhận; trả số byte đã thả.
+    fn release_idle_where(&mut self, pins: &FramePins, pick: impl Fn(&TargetDesc) -> bool) -> u64 {
+        let mut freed = 0_u64;
         for i in 0..self.slots.len() {
-            let transient =
-                self.slots[i].is_some_and(|slot| slot.lifetime() == TargetLifetime::Transient);
+            let transient = self.slots[i]
+                .filter(|slot| slot.lifetime() == TargetLifetime::Transient && pick(&slot.desc));
+            let bytes = transient.map_or(0, |slot| slot.desc.bytes());
+            let transient = transient.is_some();
             if transient && !pins.contains(PoolSlot::at(i)) {
+                freed = freed.saturating_add(bytes);
                 self.free(i);
             }
         }
+        freed
     }
 
     /// Cuối khung (3.2), sau submit duy nhất hoặc sau khi bỏ encoder. Nhận pin của khung; sau lần gọi không
@@ -716,6 +742,32 @@ impl<Q: Quota> PoolBook<Q> {
                 .filter(|slot| slot.lifetime() == TargetLifetime::Transient)
                 .map(|slot| slot.desc.bytes()),
         )
+    }
+
+    /// Byte ô tạm và phần không bị pin của nó, từ một lần duyệt sổ, để `rảnh ≤ giữ` đúng theo cấu trúc (WP-MSAA I-11);
+    /// `None`: tổng tràn `u64`.
+    pub(crate) fn transient_bytes(&self, pins: &FramePins) -> Option<TransientBytes> {
+        let mut out = TransientBytes { total: 0, idle: 0 };
+        for (i, slot) in self.slots.iter().enumerate() {
+            let Some(slot) = slot else { continue };
+            if slot.lifetime() != TargetLifetime::Transient {
+                continue;
+            }
+            let bytes = slot.desc.checked_bytes()?;
+            out.total = out.total.checked_add(bytes)?;
+            if !pins.contains(PoolSlot::at(i)) {
+                out.idle = out.idle.checked_add(bytes)?;
+            }
+        }
+        Some(out)
+    }
+
+    /// Có ô rảnh đúng khoá `desc` không: `acquire(desc)` sẽ dùng lại nó thay vì tạo texture.
+    pub(crate) fn has_idle(&self, desc: &TargetDesc) -> bool {
+        self.slots
+            .iter()
+            .flatten()
+            .any(|slot| slot.desc == *desc && matches!(slot.state, SlotState::Idle { .. }))
     }
 
     /// Số ô tạm có loại `kind` (`ResourceStats::viewport_textures` với `Viewport`).

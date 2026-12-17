@@ -373,19 +373,28 @@ impl TextRenderer {
         // Ngân sách: mỗi glyph tối đa một instance, nên không cần dàn nhiều ký tự hơn số instance còn
         // được ghi (kể cả khi thả `R`). Cắt chuỗi ở ranh giới ký tự trước khi dàn (dàn chuỗi 1e6 ký tự tốn
         // hàng trăm MB). Instance phải vừa CẢ hai ngân sách GPU và CPU.
-        let (room_gpu, room_cpu) = admit.room();
-        let max_bytes = room_gpu.min(room_cpu);
-        let allowed = usize::try_from(max_bytes / BYTES_PER_QUAD as u64).unwrap_or(usize::MAX);
+        let allowed = |(room_gpu, room_cpu): (u64, u64)| {
+            usize::try_from(room_gpu.min(room_cpu) / BYTES_PER_QUAD as u64).unwrap_or(usize::MAX)
+        };
+        // Nhu cầu của ký tự đầu tiên vượt chỗ.
+        let past = |allowed: usize| {
+            let quads = (allowed as u64).saturating_add(1);
+            Demand::instance(quads.saturating_mul(BYTES_PER_QUAD as u64))
+        };
+        let mut fits = allowed(admit.room());
+        let mut cut = text.text.char_indices().nth(fits);
+        if cut.is_some() && admit.reclaim(past(fits)) {
+            // Attachment rảnh của khung trước chiếm chỗ: đã thả, tính lại TRƯỚC khi cắt (WP-MSAA 3.5).
+            fits = allowed(admit.room());
+            cut = text.text.char_indices().nth(fits);
+        }
         let mut over_budget = 0_u64;
-        let source = match text.text.char_indices().nth(allowed) {
+        let source = match cut {
             Some((cut, _)) => {
                 // Ký tự bị cắt cũng là bị bỏ: ký tự đầu tiên bị cắt xin chỗ qua phép nhận chỗ như mọi glyph.
                 // Nó không vừa kể cả khi thả `R` (vượt `room`), nên bị từ chối; nếu `R` góp vào phần thiếu
                 // GPU thì `R` được thả TRƯỚC khi cắt (bất biến của `gpu/admit.rs`).
-                let first_cut = (allowed as u64)
-                    .saturating_add(1)
-                    .saturating_mul(BYTES_PER_QUAD as u64);
-                admit.admit(Item::Glyph, Demand::instance(first_cut));
+                admit.admit(Item::Glyph, past(fits));
                 over_budget += text.text[cut..].chars().count() as u64;
                 &text.text[..cut]
             }
