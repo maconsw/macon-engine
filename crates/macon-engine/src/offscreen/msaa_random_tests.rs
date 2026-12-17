@@ -11,9 +11,10 @@
 //!
 //! - **4 mẫu**: mỗi pixel lệch `Off` tối đa MỘT mã ở texel của đích, theo quy tắc nền của 6.3: nền đục ⇒ ảnh lệch ≤ 1/255
 //!   mỗi kênh; nền trong suốt ⇒ không áp trần 1/255 lên ảnh mà đòi hai pixel đến được từ hai texel lệch tối đa một mã
-//!   (`msaa_tests::one_texel_code_apart`). Adapter lọt scissor (phép dò trả `KnownLeak` trên device của chính bộ vẽ): trừ
-//!   hàng kề trên và cột kề trái của mọi scissor mà cảnh dùng (tính như `gpu/clip.rs` `PixelRect::from_clip` và
-//!   `gpu/target.rs` `viewport_placement`), đếm và in số pixel bị trừ; adapter sạch: không trừ gì.
+//!   (`msaa_tests::one_texel_code_apart`). Adapter lọt scissor (phép dò trả `KnownLeak` trên device của chính bộ vẽ): pixel
+//!   ngoài quy tắc đó chỉ được tha khi nằm ở hàng kề trên hay cột kề trái của một scissor mà cảnh dùng (tính như
+//!   `gpu/clip.rs` `PixelRect::from_clip` và `gpu/target.rs` `viewport_placement`) VÀ lệch đúng kiểu mà phép dò chứng minh:
+//!   phủ một phần, tối đa 3 trong 4 mẫu ([`leak_like`]); đếm và in số pixel được tha. Adapter sạch: không tha gì.
 //! - **hạ mẫu**: ảnh giống từng byte `Off` (I-7), `effects_degraded` = 1 cho khung và cộng dồn đúng.
 //! - **I-6**: `Off` vẽ đủ ⇒ `X4` vẽ đủ (cùng số pass, cùng byte instance); `Off` bỏ bớt ⇒ không bộ đếm nào của `X4` lớn hơn
 //!   của `Off` (sáu bộ đếm: `over_budget`, `rects_dropped`, `viewports_skipped`, `glyphs_dropped`, `texts_skipped`, và
@@ -416,11 +417,75 @@ struct Judged {
     differing: u64,
     /// Lệch lớn nhất (mã của ảnh) trong số đó.
     max: u8,
-    /// Pixel ngoài một mã texel nằm trong vùng bị trừ (adapter lọt).
+    /// Pixel ngoài một mã texel được tha vì lọt scissor (trong vùng trừ, lệch kiểu [`leak_like`]).
     excluded: u64,
 }
 
-/// So `x4` với `off` theo quy tắc nền của 6.3; pixel ngoài quy tắc chỉ được tha khi nằm trong `zone`.
+/// Phán quyết cho một pixel `X4` so với pixel `Off` cùng chỗ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PixelVerdict {
+    /// Giống từng byte.
+    Same,
+    /// Trong một mã texel theo quy tắc nền của 6.3.
+    Within,
+    /// Ngoài quy tắc đó, nhưng trong vùng trừ và lệch đúng kiểu lọt đã biết: được tha.
+    Leak,
+    /// Sai: test đỏ.
+    Wrong,
+}
+
+/// Mã texel (sRGB, đã nhân alpha) cho ra kênh `c` của pixel ảnh `p` sau `read_back` (`straight_channel`).
+fn texel_codes(p: [u8; 4], c: usize) -> impl Iterator<Item = u8> {
+    (0..=255_u8).filter(move |&code| straight_channel(code, p[3]) == p[c])
+}
+
+/// Pixel `x4` có thể là pixel `off` bị lọt scissor kiểu phép dò chứng minh không (3.9, `tests/common/scissor_probe.rs`
+/// `classify_scene`: pixel lọt có độ phủ một phần, 1..3 trong 4 mẫu, không bao giờ đủ 4). Mẫu không bị lọt giữ giá trị của
+/// `Off`; mẫu bị lọt có giá trị bất kỳ trong `[0, 1]`; resolve lấy trung bình tuyến tính (texel đã nhân alpha, hợp màu là
+/// tuyến tính nên qua cả blit viewport). Vậy mỗi kênh tuyến tính của texel `X4` nằm trong `[v/4, v/4 + 3/4]` với `v` của
+/// texel `Off`: lệch quá phần đó (vd. `Off` đen, `X4` trắng: phủ đủ 4 mẫu) không phải kiểu lọt đã biết. Dung sai hai mã
+/// phía `X4` (mức của phép dò ± 1 mã, cộng làm tròn). Pixel thuộc vùng của hai scissor (hàng trên của một cái, cột trái của
+/// cái kia): phép dò chỉ đo từng scissor; với bảng vị trí chuẩn, mẫu 0 ở góc trên-trái không lọt ở hàng trên (lọt các mẫu
+/// dưới) lẫn cột trái (lọt các mẫu phải), nên vẫn tối đa 3 mẫu: suy ra từ số đo 187/137 của 2.4, chưa có phép dò riêng.
+fn leak_like(off: [u8; 4], x4: [u8; 4]) -> bool {
+    const SLACK: u8 = 2;
+    let within = |v: f32, code: u8| {
+        srgb8_to_linear(code.saturating_add(SLACK)) >= v / 4.0
+            && srgb8_to_linear(code.saturating_sub(SLACK)) <= v / 4.0 + 0.75
+    };
+    let (a, b) = (f32::from(off[3]) / 255.0, f32::from(x4[3]) / 255.0);
+    let slack = f32::from(SLACK) / 255.0;
+    b + slack >= a / 4.0
+        && b - slack <= a / 4.0 + 0.75
+        && (0..3).all(|c| {
+            texel_codes(off, c).any(|t| {
+                let v = srgb8_to_linear(t);
+                texel_codes(x4, c).any(|u| within(v, u))
+            })
+        })
+}
+
+/// Phán quyết theo quy tắc nền của 6.3 (`opaque`: nền đục); `in_zone`: pixel ở vùng trừ của adapter lọt (adapter sạch: luôn
+/// `false`).
+fn pixel_verdict(off: [u8; 4], x4: [u8; 4], opaque: bool, in_zone: bool) -> PixelVerdict {
+    if off == x4 {
+        return PixelVerdict::Same;
+    }
+    let within = if opaque {
+        (0..4).all(|c| off[c].abs_diff(x4[c]) <= 1)
+    } else {
+        one_texel_code_apart(off, x4)
+    };
+    if within {
+        PixelVerdict::Within
+    } else if in_zone && leak_like(off, x4) {
+        PixelVerdict::Leak
+    } else {
+        PixelVerdict::Wrong
+    }
+}
+
+/// So `x4` với `off` theo quy tắc nền của 6.3; pixel ngoài quy tắc chỉ được tha khi nằm trong `zone` và lệch kiểu lọt.
 fn judge(off: &Image, x4: &Image, opaque: bool, zone: &[bool], what: &str) -> Judged {
     assert_eq!(
         (off.width, off.height),
@@ -431,29 +496,26 @@ fn judge(off: &Image, x4: &Image, opaque: bool, zone: &[bool], what: &str) -> Ju
     for y in 0..off.height {
         for x in 0..off.width {
             let (a, b) = (off.pixel(x, y), x4.pixel(x, y));
-            if a == b {
-                continue;
-            }
-            let within = if opaque {
-                (0..4).all(|c| a[c].abs_diff(b[c]) <= 1)
-            } else {
-                one_texel_code_apart(a, b)
-            };
-            if !within && zone[(y * off.width + x) as usize] {
-                judged.excluded += 1;
-                continue;
-            }
+            let in_zone = zone[(y * off.width + x) as usize];
+            let verdict = pixel_verdict(a, b, opaque, in_zone);
             assert!(
-                within,
-                "{what} pixel=({x}, {y}) Off={a:?} X4={b:?}: X4 phải lệch Off tối đa một mã ở texel của đích ({})",
+                verdict != PixelVerdict::Wrong,
+                "{what} pixel=({x}, {y}) Off={a:?} X4={b:?} vùng trừ={in_zone}: X4 phải lệch Off tối đa một mã ở texel của \
+                 đích ({}); trong vùng trừ của adapter lọt chỉ tha độ phủ một phần (tối đa 3/4 mẫu)",
                 if opaque {
                     "nền đục: ảnh lệch <= 1/255 mỗi kênh"
                 } else {
                     "nền trong suốt: hai pixel đến từ hai texel lệch <= 1 mã"
                 }
             );
-            judged.differing += 1;
-            judged.max = (0..4).fold(judged.max, |m, c| m.max(a[c].abs_diff(b[c])));
+            match verdict {
+                PixelVerdict::Within => {
+                    judged.differing += 1;
+                    judged.max = (0..4).fold(judged.max, |m, c| m.max(a[c].abs_diff(b[c])));
+                }
+                PixelVerdict::Leak => judged.excluded += 1,
+                PixelVerdict::Same | PixelVerdict::Wrong => {}
+            }
         }
     }
     judged
@@ -893,4 +955,124 @@ fn random_cases_match_off_within_one_texel_code() {
             && t.texts > 500,
         "bộ ca lệch: {tally:?}"
     );
+}
+
+/// Vùng trừ đúng là hàng kề trên và cột kề trái (kể cả góc) của scissor: không thiếu, không dời, không rộng hơn (Codex b8
+/// vòng 1: bộ ngẫu nhiên chỉ thấy vùng thiếu hay dời, và chỉ trên adapter lọt). Toạ độ kỳ vọng tính tay. CPU, mọi adapter.
+#[test]
+fn leak_zone_is_the_row_above_and_the_column_left_of_each_scissor() {
+    let marked = |clips: &[Clip], scale: f32, size: (u32, u32)| -> Vec<(u32, u32)> {
+        leak_zone(clips, scale, size)
+            .iter()
+            .enumerate()
+            .filter(|(_, z)| **z)
+            .map(|(i, _)| (i as u32 % size.0, i as u32 / size.0))
+            .collect()
+    };
+    let main = |chain: Vec<Rect>| Clip {
+        viewport: None,
+        chain,
+    };
+    // Lớp chính, scale 1: scissor [2, 6) × [3, 5).
+    assert_eq!(
+        marked(&[main(vec![rect(2.0, 3.0, 4.0, 2.0)])], 1.0, (10, 8)),
+        [(1, 2), (2, 2), (3, 2), (4, 2), (5, 2), (1, 3), (1, 4)]
+    );
+    // Hai mức lồng: scissor là giao [0, 8)² ∩ [4, 14) × [3, 13) = [4, 8) × [3, 8).
+    let nested = main(vec![rect(0.0, 0.0, 8.0, 8.0), rect(4.0, 3.0, 10.0, 10.0)]);
+    assert_eq!(
+        marked(&[nested], 1.0, (10, 10)),
+        [
+            (3, 2),
+            (4, 2),
+            (5, 2),
+            (6, 2),
+            (7, 2),
+            (3, 3),
+            (3, 4),
+            (3, 5),
+            (3, 6),
+            (3, 7)
+        ]
+    );
+    // Clip trong viewport gốc (2, 1) cỡ 6 × 6: scissor [1, 4)² của texture viewport, dời về đích thành [3, 6) × [2, 5).
+    let inside = Clip {
+        viewport: Some(rect(2.0, 1.0, 6.0, 6.0)),
+        chain: vec![rect(1.0, 1.0, 3.0, 3.0)],
+    };
+    assert_eq!(
+        marked(&[inside], 1.0, (10, 8)),
+        [(2, 1), (3, 1), (4, 1), (5, 1), (2, 2), (2, 3), (2, 4)]
+    );
+    // Scale 2: (1, 1) cỡ 2 × 1 dp thành [2, 6) × [2, 4).
+    assert_eq!(
+        marked(&[main(vec![rect(1.0, 1.0, 2.0, 1.0)])], 2.0, (8, 6)),
+        [(1, 1), (2, 1), (3, 1), (4, 1), (5, 1), (1, 2), (1, 3)]
+    );
+    // Scissor ở gốc đích: hàng và cột kề nằm ngoài ảnh. Chuỗi rỗng giao (hai hình rời): không scissor nào.
+    let none: Vec<(u32, u32)> = Vec::new();
+    assert_eq!(
+        marked(&[main(vec![rect(0.0, 0.0, 3.0, 3.0)])], 1.0, (6, 6)),
+        none
+    );
+    let disjoint = main(vec![rect(0.0, 0.0, 2.0, 2.0), rect(4.0, 4.0, 2.0, 2.0)]);
+    assert_eq!(marked(&[disjoint], 1.0, (8, 8)), none);
+}
+
+/// Trong vùng trừ chỉ tha độ phủ một phần (tối đa 3 trong 4 mẫu, [`leak_like`]), không tha mọi lệch (Codex b8 vòng 1: `Off`
+/// đen, `X4` trắng từng được tha). Giá trị kỳ vọng tính tay từ mức resolve sRGB (1..3 mẫu: tuyến tính 0,25 / 0,5 / 0,75 =
+/// mã 137 / 188 / 225; phép dò cho ± 1). CPU, mọi adapter.
+#[test]
+fn only_a_partial_cover_inside_the_zone_is_excused() {
+    use PixelVerdict::{Leak, Same, Within, Wrong};
+    let grey = |v: u8| [v, v, v, 255];
+    let (black, white) = (grey(0), grey(255));
+    // Phủ đủ 4 mẫu không phải kiểu lọt đã biết, kể cả trong vùng trừ.
+    assert_eq!(pixel_verdict(black, white, true, true), Wrong);
+    assert_eq!(pixel_verdict(white, black, true, true), Wrong);
+    // Trắng lọt 1, 2, 3 mẫu lên nền đen (mức ± 1): tha, nhưng chỉ trong vùng trừ.
+    for v in [136, 137, 138, 187, 188, 189, 224, 225, 226] {
+        assert_eq!(pixel_verdict(black, grey(v), true, true), Leak, "đen → {v}");
+        assert_eq!(
+            pixel_verdict(black, grey(v), true, false),
+            Wrong,
+            "đen → {v}"
+        );
+    }
+    // Đen lọt 1, 2, 3 mẫu lên nền trắng.
+    for v in [225, 188, 137] {
+        assert_eq!(
+            pixel_verdict(white, grey(v), true, true),
+            Leak,
+            "trắng → {v}"
+        );
+    }
+    // Quá 3/4 mẫu ở phía nào cũng sai: trắng lên đen tới 228 (tuyến tính 0,76 > 0,75), đen lên trắng còn 100 (0,13 < 0,25).
+    assert_eq!(pixel_verdict(black, grey(228), true, true), Wrong);
+    assert_eq!(pixel_verdict(white, grey(100), true, true), Wrong);
+    // Màu: đỏ đặc lọt một mẫu lên nền (40, 50, 60): tuyến tính (3 · nền + đỏ) / 4 = mã (141, 43, 52).
+    assert_eq!(
+        pixel_verdict([40, 50, 60, 255], [141, 43, 52, 255], true, true),
+        Leak
+    );
+    // Quy tắc nền vẫn đi trước: giống, và lệch một mã.
+    assert_eq!(
+        pixel_verdict([40, 50, 60, 255], [40, 50, 60, 255], true, false),
+        Same
+    );
+    assert_eq!(
+        pixel_verdict([40, 50, 60, 255], [41, 50, 60, 255], true, false),
+        Within
+    );
+    // Nền trong suốt (ảnh đã chia alpha): trắng đặc lọt 3 mẫu lên texel rỗng là alpha 0,75, trắng thẳng; 4 mẫu (alpha 1) sai.
+    let clear = [0, 0, 0, 0];
+    assert_eq!(
+        pixel_verdict(clear, [255, 255, 255, 191], false, true),
+        Leak
+    );
+    assert_eq!(
+        pixel_verdict(clear, [255, 255, 255, 191], false, false),
+        Wrong
+    );
+    assert_eq!(pixel_verdict(clear, white, false, true), Wrong);
 }
