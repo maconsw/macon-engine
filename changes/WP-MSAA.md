@@ -30,7 +30,7 @@ trùng `d9707f2` (`git diff` rỗng) nên số dòng vẫn đúng; b1 kiểm l�
 | # | Nguồn | Vấn đề | Cách xử lý trong kế hoạch |
 |---|---|---|---|
 | C-1 | `gpu/plan.rs` K7 (`:409-416`), K10 (`:476-482`) | Phép kiểm của RT1 **từ chối** mọi attachment nhiều mẫu: K7 đòi `samples == 1`, K10 đòi target tạm phải được ghi **và đọc** (attachment `Discard` không bao giờ được đọc) | Sửa luật ở b1 (3.4). Không phải lỗi của RT1: `plan/tests.rs:345` ghi rõ là "chừa chỗ MSAA" |
-| C-2 | ADR 0015 QĐ-3, 4.2; ADR 0019 4.5 | `effects_degraded` chỉ có trong ADR; mã chỉ có `effects_skipped` | Thêm ở b4 vào `Diagnostics` và `FrameStats` (Q-M8) |
+| C-2 | ADR 0015 QĐ-3, 4.2; ADR 0019 4.5 | `effects_degraded` chỉ có trong ADR; mã chỉ có `effects_skipped` | b4 thêm bộ đếm nội bộ (`Accounting`, `FrameWork`); đưa vào `Diagnostics` và `FrameStats` ở b6, cùng API công khai (Q-M8; mục 10, b4, lệch 1) |
 | C-3 | ADR 0015 QĐ-3 `:134` và QĐ-5 | Vòng đời "Trong khung", nhưng QĐ-5 và `resource/ledger.rs:23` cho mục rảnh của pool **mọi** loại ở lại theo `N_IDLE`/`T_IDLE`, tính vào `GpuLayer` | Đúng ở hai thời điểm: trong khung là nhóm Khung, rảnh qua khung là nhóm Giữ lại. Xem 3.7, Q-M4 |
 | C-4 | ADR 0015 `:575` | "MSAA 4x không vừa nếu bị tính vào `GpuLayer`". Đúng khi cộng `R`: 56,25 + 14,06 = 70,31 MiB > 64 MiB (Balanced, 1440p). Một mình 56,25 < 64 thì vừa | 3.7: `R` được ưu tiên; attachment không giữ được thì tạo lại mỗi khung |
 | C-5 | ADR 0015 `:567` | Bảng chỉ tính attachment cỡ cửa sổ. Viewport vẽ hình nên cũng cần attachment **cỡ của nó** (resolve đòi cùng cỡ) | Công thức đủ ở 7.1 |
@@ -794,7 +794,7 @@ và ABBA ở đó chủ yếu để phát hiện hồi quy lớn.
 | Vòng module khi `runtime/` nhập `Msaa` | b7 |
 | Cách đo tải 7.3 | b9, trước khi đo |
 | Bộ nhớ GPU thật khi attachment tạo lại mỗi khung, nhiều khung đang bay (7.1) | #116 |
-| GPU hết bộ nhớ thật khi tạo attachment dù sổ còn chỗ: error scope làm hỏng khung, và khung sau thử lại y hệt. `R` có thời gian chờ (`RETRY_AFTER_FRAMES`), attachment chưa có gì tương đương | b4 chốt (đề xuất: như `R`, đi 1 mẫu trong cùng số khung chờ, đếm `effects_degraded`) |
+| GPU hết bộ nhớ thật khi tạo attachment dù sổ còn chỗ: error scope làm hỏng khung, và khung sau thử lại y hệt. `R` có thời gian chờ (`RETRY_AFTER_FRAMES`), attachment chưa có gì tương đương | **đã chốt ở b4** như đề xuất (`AttachmentRetry`, mục 10): offscreen. Cửa sổ: nối ở b7 |
 
 ### 9.4 Trả lời của PM (2026-12-16)
 
@@ -1442,4 +1442,103 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   **Chưa kiểm sau fix1:** như b3. Kit chỉ chạy MS-50 và MS-53 đến MS-57 (oracle đổi hoặc mới); self-test kiểm mọi điểm vá
   khác vẫn khớp đúng một lần. Không chạy lại A/B 82 ảnh: bản không test không có dòng mã nào đổi. Usage đọc được là usage
   mà engine xin ở wgpu, không phải cách driver cấp bộ nhớ (#116).
-- Kết quả b4–b9: chưa có.
+- 2026-12-17, **b4: ngân sách cho 4x** (nhánh `feat/wp-msaa-b4`, từ `main` `d18b945`). Vẫn chỉ đường D offscreen, vẫn bật
+  bằng bộ đặt `cfg(test)`. Không đổi API công khai, `Cargo.*`, `.github`, ADR, shader.
+
+  | Commit | Nội dung |
+  |---|---|
+  | `312fd44` Release idle MSAA attachments before dropping work | thứ tự thả attachment rảnh → ô rảnh khác → `R` trong `Admit`, hình, glyph, chữ dài, viewport |
+  | `89adff6` Choose the sample count within the budget | `gpu/samples.rs` (N1–N4, `AttachmentRetry`), `Gpu::grant_attachments`, `effects_degraded` |
+  | `7129fba` Regenerate the codemap for the b4 budget | CODEMAP |
+  | `1d5799f` Add the b4 budget mutants to the MSAA kit | MS-9 đến MS-13, 15, 22, 23, 25, MS-58 đến MS-80 |
+  | `68a6f06` Record the b4 mutant runs of the MSAA kit | `changes/WP-MSAA-mutations.md` mục "b4" |
+
+  **Cách làm.** `choose_samples` (thuần CPU, chỉ đọc sổ) trả `Keep`, `ReleaseIdle`, `ReleaseIdleAndScene` hoặc `Single`
+  (N1–N4). `Gpu::grant_attachments` làm phần thả của nhánh, rồi attachment được cấp và pin trước `choose_path`. Mọi tổng của
+  `choose_samples` có kiểm tràn (`Accounting::checked_admission`, `PoolBook::transient_bytes`); tràn là `Single`. `rảnh` và
+  `giữ` lấy từ cùng một lần duyệt sổ, kèm `debug_assert!`. Rustdoc của hàm ghi đủ bốn tiền đề I-11, gồm việc phải đổi nếu
+  dựng lớp song song.
+
+  **Đỏ trước** (home1, `msaab4-red1-1217`, mã cũ cùng test mới, `REMOTE_EXIT=101`):
+  `cargo test -p macon-engine --locked --lib -- --nocapture --test-threads=1 msaa_budget_tests wide_format_attachment`:
+  0 qua, 6 đỏ. Trường đếm chưa có ở mã cũ, nên **riêng lượt này** hàm đọc bộ đếm của test trả hằng và hai khẳng định bộ đếm
+  ở `format_tests.rs` được bỏ.
+
+  | Test | Kết quả với mã cũ |
+  |---|---|
+  | `a_short_budget_draws_single_sample_and_counts_once` | thiếu 1 byte vẫn vẽ `[4]`, đòi `[1]` |
+  | `idle_msaa_never_drops_a_primitive` | ca hình: "1 primitives/glyphs/viewports dropped". Test dừng ở ca đầu; glyph và chuỗi chữ dài không có bằng chứng đỏ riêng ở lượt này (chuỗi dài: MS-12, MS-79) |
+  | `hard_budget_is_never_exceeded_mid_frame` | tổng 4.350.208 > trần 4.251.941 ngay khung 0 |
+  | `wide_format_attachment_respects_the_hard_budget` | thiếu 1 byte vẫn vẽ `[4]`, đòi `[1]` |
+  | `idle_msaa_is_released_before_the_scene_target` | `R` bị thả (1 ≠ 0) trong khi còn attachment rảnh |
+  | `a_failed_attachment_waits_before_it_is_retried` | attachment của lần cấp lỗi không bị thả |
+  | `choose_samples_overflow_falls_back_to_one_sample`, mô hình `choose_samples`, `attachment_tests`, hai test `grant_attachments` | `cargo test … --lib --no-run`: 8 lỗi biên dịch, các lỗi đọc được đều là thiếu đúng mục mới (`choose_samples`, `SampleChoice`, `AttachmentRetry`, `grant_attachment_of`, bước và phương thức mới của `Admit`) |
+
+  Ba test viết sau mã (`release_idle_msaa_frees_only_unpinned_attachments`,
+  `idle_viewports_yield_to_a_rect_only_when_msaa_is_requested`, `a_viewport_takes_the_room_of_idle_msaa_first`) được chứng
+  minh biết đỏ bằng MS-61, 63, 80; MS-73, 74; MS-76, 77.
+
+  **Mô hình `choose_samples`** (`choose_samples_matches_the_model_around_every_threshold`, so với mô hình `u128`): **76.032
+  ca**, vét cạn trần `−1`/`0`/`+1` quanh mỗi ngưỡng N1, N2, N3, với cỡ trùng, ô rảnh, ô bị pin, `R`, `reserved_gpu`,
+  `pending_instance`; gồm cả ca thiếu ngân sách CPU. Phân bố của các ca theo ngân sách GPU: N1 9.600, N2 7.680, N3 5.184, N4
+  5.184. Kèm mô hình ngẫu nhiên của `Admit`: 3.000 phiên × 12 bước (attachment thả 3.106 lần, `R` thả 1.627 lần).
+
+  **GPU ngẫu nhiên có ngân sách** (`hard_budget_is_never_exceeded_mid_frame`): 400 khung, trong đó 332 khung cả hai bộ vẽ đều vẽ
+  đủ (89 ở 4 mẫu, 243 ở 1 mẫu); 225 lần hạ mẫu, 1 khung bị từ chối, 67 khung `Off` bỏ bớt hình. Tổng giữ không vượt trần ở lần xin chỗ nào, với cả lúc cấp attachment. Khung `Off` vẽ
+  đủ thì `X4` cũng vẽ đủ (I-6). Bộ 2.000 ca của 6.3 vẫn thuộc b8.
+
+  **Chốt mục 9.3 (GPU hết bộ nhớ thật).** Lần thử vừa **tạo** attachment mà gặp lỗi scope: thả attachment rảnh, rồi 8 lần vẽ
+  sau (`RETRY_AFTER_FRAMES`, như `R`) đi 1 mẫu và được đếm. `ResourceBudget` đổi thì thử lại ngay. Lỗi ở khung dùng lại
+  attachment cũ không tính. Test giả lập lỗi qua móc có sẵn; chưa có lần hết bộ nhớ thật nào.
+
+  **Lệch so với kế hoạch và lời giao việc** (nêu để PM duyệt):
+  1. **`effects_degraded` chỉ nội bộ.** C-2 và Q-M8 đặt nó vào `Diagnostics` và `FrameStats`, là kiểu công khai; lời giao
+     việc cấm thêm trường công khai ở b4. Vậy b4 đếm ở `Accounting` (tích luỹ) và `FrameWork` (mỗi lần thử). Phần công khai
+     cần vào b6; **hàng b6 của mục 5 chưa ghi việc này**, chờ PM thêm.
+  2. **Phần thuần của `choose_samples` ở tệp mới `gpu/samples.rs`**, không ở `draw.rs` như bảng mục 5, để mô hình CPU chạy
+     không cần GPU. Hành động vẫn ở `draw.rs`.
+  3. **"Ô rảnh khác → `R` trước khi bỏ primitive" (3.5) chỉ áp cho bộ vẽ xin 4 mẫu**, ở đường dựng hình và glyph. `Off` hôm
+     nay bỏ hình trong khi còn texture viewport rảnh (có từ trước; MS-73 giữ hành vi đó). Đổi nó là đổi `Off`, trái I-1. Hệ
+     quả: cùng ngân sách, `X4` có lúc bỏ **ít** hơn `Off` (12/400 khung ngẫu nhiên). Đề xuất một việc riêng cho `Off`.
+  4. **Đường cấp texture của ứng dụng và đích offscreen cũng thả attachment rảnh**, vì chúng đi qua cùng `Admit`. Một phần
+     việc "thả trước khi tạo texture ứng dụng" của b5 vậy đã có; b5 vẫn phải có test riêng cho nó.
+  5. **Khung có viewport hoặc `R` vẽ 1 mẫu nhưng không tính là hạ mẫu**: chúng chưa xin (b5). Vì thế nhánh N3 và "N4 giữ `R`"
+     chưa chạy trong một khung thật; hai test gọi thẳng `grant_attachments` giữa hai khung, trên pool thật đang giữ `R`.
+  6. **Tràn số ở bất kỳ tổng nào đều là 1 mẫu**, kể cả tổng có `R` mà thả `R` đi thì hết tràn. Chặt hơn cần thiết, đúng chữ
+     I-11.
+  7. MS-9 bị mô hình CPU bắt thay vì `hard_budget_is_never_exceeded_mid_frame` (6.4): tới b5 mỗi khung chỉ có một cỡ. MS-22
+     và MS-23 dùng hai test của điểm 5 thay cho hai test của 6.5, vốn thuộc b5.
+
+  **A/B hai cây `Off`** (`msaab4-ab-1217`, cùng lượt, llvmpipe; `main` `d18b945` và HEAD `1d5799f` lấy bằng `git archive`).
+  Lệnh như 6.2, cách đo như b3: bản sao tạm, `rt1_ab.rs` in `last_frame_stats()` và `resource_stats()` sau mỗi ca, thêm một
+  dòng in ở chỗ submit duy nhất của khung. Cả hai `2 passed`; **82/82 tệp giống từng SHA-256**; **307/307 dòng số đo giống**.
+
+  | Chỉ số, tổng 58 ca | `main` `d18b945` | HEAD `1d5799f` | Ghi chú |
+  |---|---:|---:|---|
+  | số pass | 332 | 332 | |
+  | lô vẽ | 634 | 634 | |
+  | `instance_bytes` | 154.848 | 154.848 | |
+  | submit | 58 | 58 | 1 mỗi ca; thêm 24 khung headless: 24 và 24 |
+  | `targets_created` | 126 | 126 | |
+  | `transient_peak_bytes` | 1.116.300 | 1.116.300 | |
+  | `scene_target_bytes` | 1.100.800 | 1.100.800 | lớn nhất 230.400 |
+  | byte giữ (`gpu_bytes_held`), cộng các ca | 246.843.364 | 246.843.364 | lớn nhất 4.462.144 |
+  | `effects_skipped` | 0 | 0 | |
+
+  **Kit** (`changes/WP-MSAA-mutations.md` mục "b4"): chỉ phần mới, bốn lượt ngắn. **32 đột biến mới, 48/48 cặp đột biến và
+  oracle `KILLED`**; thêm MS-21 (3/3) và bốn đột biến b3 có dòng vá đổi (6/6). MS-58 sống ở một lượt vì ca kiểm chưa ép cả
+  hai lần vẽ thiếu chỗ; sửa test rồi chạy lại thì bị bắt. Self-test của kit MSAA, RT1, SHADOW qua.
+
+  **Cổng ở `1d5799f`** (`msaab4-gate-1217`, một lượt, `REMOTE_EXIT=0`, log không lọc): fmt, clippy `-D warnings`,
+  `cargo doc` `-D warnings`, `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture` (37 khối đều ok, **1.359
+  qua** = 1.341 + 18 test mới, 0 đỏ, 32 bỏ qua `#[ignore]`), `check_boundaries`, 282 test của `tools/`, `generate_codemap
+  --check`, `check_user_docs`, wasm32: `GATE_EXIT=0`. Log không có `FAILED`. `SKIPPED:` **0**. `SKIPPED-CAPABILITY:` 3, như
+  b3: hai dòng `msaa-scissor-leak`, một dòng không có VRAM riêng. Các dòng `panicked` là test `should_panic` hay
+  `catch_unwind`, các dòng `error[E…]` là doctest `compile_fail`. Dòng `test result` của `image_decode` bị stdout của test
+  chen vào giữa, nên đếm bằng `grep "test result: ok"` chỉ thấy 36 khối. Sau `1d5799f` chỉ hai tài liệu trong `changes/`
+  đổi.
+
+  **Chưa kiểm sau b4:** nhánh N3 và N4 trong một khung thật có `R` (b5); nhiều cỡ attachment trong một khung (b5); GPU hết bộ
+  nhớ thật; đường cửa sổ chưa gọi `finish_attachments` (b7, hôm nay luôn 1 mẫu); test 4 mẫu trên WARP và lavapipe của CI
+  (chạy khi PM đẩy); RTX (#116). Chưa đo giá CPU của `choose_samples`.
+- Kết quả b5–b9: chưa có.
