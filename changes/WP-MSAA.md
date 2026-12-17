@@ -1762,6 +1762,12 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   **Kit** (`changes/WP-MSAA-mutations.md` mục "b5"): 21 đột biến mới, **38/38 cặp `KILLED`**; 18 đột biến cũ có điểm vá hay oracle đổi, 31/31 cặp.
   Lượt đầu để lộ ba chỗ test yếu, đã sửa rồi chạy lại. Self-test của kit qua.
 
+  **Cổng ở `c823b08`** (`b5-gate-1`, một lượt, `REMOTE_EXIT=0`, log không lọc; chạy trên commit có cùng cây `5ec8538`, sau đó hai commit tài
+  liệu được tách lại): các lệnh như b4, 37 khối test đều ok, **1.384 qua** = 1.364 + 20 test mới (trừ một test bỏ), 0 đỏ, 32 bỏ qua
+  `#[ignore]`; 282 test của `tools/`; `check_boundaries`, `generate_codemap --check`, `check_user_docs`, wasm32 đều qua. `FAILED` 0,
+  `SKIPPED:` **0**, `SKIPPED-CAPABILITY:` 3 như b4 (hai dòng `msaa-scissor-leak`, một dòng không có VRAM riêng). Các dòng `panicked` là
+  test `should_panic` hay `catch_unwind`. Sau `c823b08` chỉ đoạn này của tài liệu đổi.
+
   **Chưa kiểm sau b5:** test 4 mẫu trên WARP và lavapipe của CI (chạy khi PM đẩy), nơi scissor sạch; RTX và giá tạo lại attachment mỗi khung
   (#116); đường cửa sổ (b7); năng lực P, C thật (E-D3b). Giá CPU của `choose_samples` vẫn chưa đo.
 - Kết quả b6–b9: chưa có.
