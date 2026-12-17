@@ -595,11 +595,15 @@ impl Convex {
 
 /// Nửa mặt phẳng ở phía `edge > 0` của đường `p → q` (y hướng xuống: bên PHẢI khi nhìn theo hướng `p → q`), cắt bởi hình
 /// vuông `[lo, hi]²` (đơn vị 1/16 pixel). `p` và `q` phải nằm trên biên hình vuông và khác nhau; đỉnh của đa giác là `p`,
-/// `q` và các góc ở phía đó, nên đều ở lưới.
+/// `q` và các góc ở phía đó hoặc nằm TRÊN đường cắt, nên đều ở lưới. Góc nằm trên đường chỉ có khi `p`, `q` cùng một cạnh
+/// (đường chạy dọc cạnh, kể cả khi một đầu mút là góc): bỏ góc đó thì đa giác có một cạnh xiên và mất một phần hình (Codex
+/// b8 vòng 1). Không góc nào ở hẳn phía `edge > 0` thì hình rỗng: trả đúng `p`, `q` (dưới ba đỉnh).
 pub(crate) fn half_plane(p: UnitPoint, q: UnitPoint, lo: i64, hi: i64) -> Convex {
     let corners = [[lo, lo], [hi, lo], [hi, hi], [lo, hi]];
     let mut points = vec![p, q];
-    points.extend(corners.into_iter().filter(|&c| edge(p, q, c) > 0));
+    if corners.iter().any(|&c| edge(p, q, c) > 0) {
+        points.extend(corners.into_iter().filter(|&c| edge(p, q, c) >= 0));
+    }
     // Sắp theo góc quanh trọng tâm để đỉnh đi theo một chiều (đa giác lồi).
     let n = points.len() as f64;
     let cx = points.iter().map(|v| v[0] as f64).sum::<f64>() / n;
@@ -695,6 +699,51 @@ fn half_planes_and_edge_images_are_exact() {
     assert_eq!(image, Some(vec![(188, 2), (0, 0)]));
     let image = edge_image(&[left_half(8)], (1, 1), STANDARD_POSITIONS, Encoding::Unorm);
     assert_eq!(image, Some(vec![(128, 2)]));
+}
+
+/// Hai đầu mút trên cùng một cạnh (Codex b8 vòng 1): đường cắt chạy dọc cạnh, phía `edge > 0` là cả hình vuông, hay rỗng
+/// khi đi ngược chiều. Hình vuông `[0, 16]²` là đúng pixel (0, 0) và bốn mẫu (đơn vị 1/16: (6, 2), (14, 6), (2, 10),
+/// (10, 14)) nằm hẳn bên trong, nên mặt nạ kỳ vọng tính tay từ toạ độ mẫu, không từ đa giác sinh ra: `0b1111` hay `0`.
+#[test]
+fn half_planes_along_a_side_cover_the_whole_square() {
+    // Mỗi cặp đi theo chiều để `edge > 0` là phía trong: dọc cạnh trên theo +x (`edge` = 8·y), cạnh phải theo +y
+    // (`edge` = −8·(x − 16)), cạnh dưới theo −x, cạnh trái theo −y; hai cặp có một đầu mút là góc, như bộ cạnh GPU sinh
+    // được (`random_half_plane` lấy điểm biên kể cả góc).
+    let along = [
+        ([0, 0], [8, 0]),
+        ([8, 0], [16, 0]),
+        ([16, 0], [16, 8]),
+        ([16, 4], [16, 12]),
+        ([16, 16], [0, 16]),
+        ([0, 12], [0, 4]),
+    ];
+    for (p, q) in along {
+        let shape = half_plane(p, q, 0, 16);
+        assert_eq!(
+            shape.sample_mask(0, 0, STANDARD_POSITIONS),
+            Some(0b1111),
+            "{p:?} → {q:?}: {shape:?}"
+        );
+        // Ví dụ của Codex: mẫu 1 ở (14, 6) và một điểm sát góc đối diện đầu mút phải ở trong hình.
+        assert_eq!(
+            shape.contains([14, 6]),
+            Some(true),
+            "{p:?} → {q:?}: {shape:?}"
+        );
+        assert_eq!(
+            shape.contains([15, 1]),
+            Some(true),
+            "{p:?} → {q:?}: {shape:?}"
+        );
+        // Ngược chiều: phía `edge > 0` nằm ngoài hình vuông, không mẫu nào.
+        let outside = half_plane(q, p, 0, 16);
+        assert_eq!(
+            outside.sample_mask(0, 0, STANDARD_POSITIONS),
+            Some(0),
+            "{q:?} → {p:?}: {outside:?}"
+        );
+        assert!(outside.0.len() < 3, "{q:?} → {p:?}: {outside:?}");
+    }
 }
 
 /// Nửa mặt phẳng `x < x0` (đơn vị 1/16) trong hình vuông `[-32, 48]²`.
