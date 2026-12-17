@@ -453,8 +453,8 @@ impl Gpu {
     /// Attachment nhiều mẫu cho pass lớp chính của khung, cấp từ pool và pin tới hết khung; `None`: cả khung vẽ 1
     /// mẫu. WP-MSAA b3: chỉ khung không có viewport và không có `R` (đường D) vẽ nhiều mẫu; khung khác 1 mẫu tới
     /// b5 và không tính là hạ mẫu. Xin chỗ qua [`Gpu::grant_attachments`] với `live` byte instance của lớp chính; không
-    /// đủ, hoặc đang chờ sau một lần cấp lỗi (`AttachmentRetry`): 1 mẫu, đếm. Mã sản phẩm không bao giờ xin nhiều mẫu
-    /// (`Gpu::samples` = 1).
+    /// đủ, hoặc đang chờ sau một lần cấp lỗi (`AttachmentRetry`, một quyết định cho mọi lượt vẽ của lần thử): 1 mẫu, đếm.
+    /// Mã sản phẩm không bao giờ xin nhiều mẫu (`Gpu::samples` = 1).
     fn msaa_attachment(
         &mut self,
         children: &[ChildLayer],

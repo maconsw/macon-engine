@@ -89,26 +89,38 @@ fn branch<Q: Quota>(
 }
 
 /// Chờ sau khi cấp attachment lỗi: sổ còn chỗ mà GPU báo lỗi ở lần thử vừa TẠO attachment (hết bộ nhớ thật), thì
-/// [`RETRY_AFTER_FRAMES`] lần vẽ sau đi 1 mẫu thay vì lỗi lại y hệt mỗi khung; `ResourceBudget` đổi thì thử lại ngay.
-/// Cùng luật với `R` (`SceneMachine::end_attempt`).
+/// [`RETRY_AFTER_FRAMES`] lần thử sau đi 1 mẫu thay vì lỗi lại y hệt mỗi khung; `ResourceBudget` đổi thì thử lại ngay.
+/// Cùng luật với `R` (`SceneMachine::end_attempt`), nhưng đếm theo LẦN THỬ khung: lần thử vẽ hai lượt (atlas glyph đầy)
+/// hỏi hai lần, được cùng một câu trả lời và chỉ bớt một.
 #[derive(Debug, Default)]
 pub(crate) struct AttachmentRetry {
     /// Lần thử đang chạy đã tạo attachment mới.
     fresh: bool,
-    /// Số lần vẽ còn phải chờ.
+    /// Số lần thử còn phải chờ.
     wait: u32,
+    /// Câu trả lời của lần thử đang chạy; `None`: chưa hỏi.
+    decided: Option<bool>,
     /// Ngân sách `(GPU, CPU)` lúc lỗi.
     failed_budget: (u64, u64),
 }
 
 impl AttachmentRetry {
-    /// Lần vẽ này có phải chờ không (một lần gọi mỗi lần vẽ xin nhiều mẫu; mỗi lần chờ bớt một).
+    /// Đầu lần thử (`Gpu::begin_attempt`): lượt vẽ đầu tiên xin nhiều mẫu sẽ quyết lại.
+    pub(crate) fn begin_attempt(&mut self) {
+        self.decided = None;
+    }
+
+    /// Lần thử này có phải chờ không. Gọi ở mỗi lượt vẽ xin nhiều mẫu; chỉ lần gọi đầu của lần thử quyết và bớt một.
     pub(crate) fn blocks(&mut self, budget: (u64, u64)) -> bool {
+        if let Some(waiting) = self.decided {
+            return waiting;
+        }
         if budget != self.failed_budget {
             self.wait = 0;
         }
         let waiting = self.wait > 0;
         self.wait = self.wait.saturating_sub(1);
+        self.decided = Some(waiting);
         waiting
     }
 

@@ -537,6 +537,53 @@ fn a_failed_attachment_waits_before_it_is_retried() {
     assert_eq!(step(&mut x4, "ngân sách đổi"), four);
 }
 
+/// Một lần thử khung tiêu đúng MỘT khung chờ, kể cả khi nó vẽ hai lượt vì atlas glyph đầy: cả hai lượt 1 mẫu dù ngân sách
+/// đủ cho 4 mẫu, và khung kế tiếp mới thử cấp lại. Lần vẽ lại rơi vào khung chờ cuối (còn chờ 1), rồi vào khung chờ đầu:
+/// tổng số khung chờ luôn là [`RETRY_AFTER_FRAMES`].
+#[test]
+fn a_redraw_spends_one_waiting_frame() {
+    let _watchdog = crate::gpu::test_watchdog();
+    for redrawn in [RETRY_AFTER_FRAMES - 1, 0] {
+        let Some(mut x4) = renderer(MSAA_SAMPLES, false) else {
+            return;
+        };
+        let mut text_x4 = text_system();
+        let list = rects(5);
+        OffscreenRenderer::force_scope_error();
+        image(draw(&mut x4, &list, SIZE, &mut text_x4).0, "tạo lỗi");
+        let passes = |x4: &OffscreenRenderer| -> Vec<Vec<u32>> {
+            let draws = x4.gpu.attempt_draws.iter();
+            draws
+                .map(|passes| passes.iter().map(|pass| pass.samples).collect())
+                .collect()
+        };
+        for i in 0..RETRY_AFTER_FRAMES {
+            let what = format!("vẽ lại ở khung chờ {redrawn}, khung chờ {i}");
+            let (result, work) = if i == redrawn {
+                x4.gpu.fill_glyph_atlas();
+                let list = with(rects(5), &text("Đặngqz"));
+                draw(&mut x4, &list, SIZE, &mut text_x4)
+            } else {
+                draw(&mut x4, &list, SIZE, &mut text_x4)
+            };
+            image(result, &what);
+            let draws = if i == redrawn { 2 } else { 1 };
+            assert_eq!(passes(&x4), vec![vec![1]; draws], "{what}");
+            assert_eq!(work.effects_degraded, 1, "{what}: đếm một lần");
+            assert_eq!(work.targets_created, 0, "{what}: không tạo attachment");
+        }
+        let (result, work) = draw(&mut x4, &list, SIZE, &mut text_x4);
+        image(result, "thử lại");
+        let what = format!("vẽ lại ở khung chờ {redrawn}: khung kế tiếp thử lại");
+        assert_eq!(passes(&x4), [[MSAA_SAMPLES]], "{what}");
+        assert_eq!(
+            (work.effects_degraded, work.targets_created),
+            (0, 1),
+            "{what}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------- hành động của từng nhánh (N1–N4) khi `R` đang giữ
 
 /// Bộ vẽ 4 mẫu đang giữ `R` cỡ `SIZE`, một texture viewport rảnh và một attachment rảnh cỡ `LARGER`; trả bộ vẽ, byte `R`,

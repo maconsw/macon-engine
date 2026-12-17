@@ -215,6 +215,7 @@ impl Gpu {
     pub(crate) fn begin_attempt(&mut self, attempt: u64, level: ProfileLevel) {
         self.attempt_level = level;
         self.work = FrameWork::default();
+        self.attachment_retry.begin_attempt();
         #[cfg(test)]
         self.attempt_draws.clear();
         self.buffers_mark = self.acct.buffers_created.load(Ordering::Relaxed);

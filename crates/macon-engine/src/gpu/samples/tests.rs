@@ -271,12 +271,17 @@ fn choose_samples_overflow_falls_back_to_one_sample() {
 fn a_failed_attachment_blocks_a_fixed_number_of_frames() {
     let key = (100, 200);
     let mut retry = AttachmentRetry::default();
-    assert!(!retry.blocks(key));
+    // Mỗi lần hỏi ở đây là một lần thử riêng.
+    let blocks = |retry: &mut AttachmentRetry, budget| {
+        retry.begin_attempt();
+        retry.blocks(budget)
+    };
+    assert!(!blocks(&mut retry, key));
     assert!(
         !retry.end_attempt(true, key),
         "không tạo gì: không phải lỗi cấp"
     );
-    assert!(!retry.blocks(key));
+    assert!(!blocks(&mut retry, key));
     retry.created();
     assert!(!retry.end_attempt(false, key), "không lỗi");
     assert!(
@@ -286,12 +291,34 @@ fn a_failed_attachment_blocks_a_fixed_number_of_frames() {
     retry.created();
     assert!(retry.end_attempt(true, key));
     for i in 0..RETRY_AFTER_FRAMES {
-        assert!(retry.blocks(key), "khung {i}");
+        assert!(blocks(&mut retry, key), "khung {i}");
     }
-    assert!(!retry.blocks(key));
+    assert!(!blocks(&mut retry, key));
     retry.created();
     assert!(retry.end_attempt(true, key));
-    assert!(retry.blocks(key));
-    assert!(!retry.blocks((101, 200)), "ngân sách đổi");
-    assert!(!retry.blocks(key), "đã hết chờ");
+    assert!(blocks(&mut retry, key));
+    assert!(!blocks(&mut retry, (101, 200)), "ngân sách đổi");
+    assert!(!blocks(&mut retry, key), "đã hết chờ");
+}
+
+/// Lần thử vẽ hai lượt: lượt sau được đúng câu trả lời của lượt đầu và không bớt thêm, ở mọi vị trí của khung chờ, kể cả
+/// khung cuối (còn 1) và khung không chờ.
+#[test]
+fn every_draw_of_an_attempt_shares_one_waiting_decision() {
+    let key = (100, 200);
+    for redrawn in 0..=RETRY_AFTER_FRAMES {
+        let mut retry = AttachmentRetry::default();
+        retry.begin_attempt();
+        retry.created();
+        assert!(retry.end_attempt(true, key));
+        for i in 0..=RETRY_AFTER_FRAMES {
+            let waiting = i < RETRY_AFTER_FRAMES;
+            retry.begin_attempt();
+            for draw in 0..=u32::from(i == redrawn) {
+                let what = format!("vẽ lại ở khung {redrawn}, khung {i}, lượt {draw}");
+                assert_eq!(retry.blocks(key), waiting, "{what}");
+            }
+            assert!(!retry.end_attempt(false, key));
+        }
+    }
 }
