@@ -627,6 +627,22 @@ impl<Q: Quota> PoolBook<Q> {
         self.release_idle_where(pins, |desc| desc.samples > 1)
     }
 
+    /// Trả đặt trước của mọi attachment nhiều mẫu đang dùng trong khung; ô vẫn sống và vẫn bị pin (như ô chưa đặt trước),
+    /// `end_frame` xin lại. Không có ô nhiều mẫu nào (`Off`): O(1), không duyệt ô nào.
+    pub(crate) fn unreserve_msaa(&mut self) {
+        if self.msaa_slots == 0 {
+            return;
+        }
+        for slot in self.slots.iter_mut().flatten() {
+            if slot.desc.samples > 1 && slot.state == (SlotState::InUse { reserved: true }) {
+                slot.state = SlotState::InUse { reserved: false };
+                if let Some(memory) = self.memory.as_mut() {
+                    memory.release(slot.desc.bytes());
+                }
+            }
+        }
+    }
+
     /// Thả mọi ô tạm không bị pin mà `pick` nhận; trả số byte đã thả.
     fn release_idle_where(&mut self, pins: &FramePins, pick: impl Fn(&TargetDesc) -> bool) -> u64 {
         let mut freed = 0_u64;
@@ -932,10 +948,20 @@ impl<Q: Quota> PoolBook<Q> {
     }
 
     /// Bước 2: ô `InUse` chuyển `Idle { idle: 0, since: t }`. Chưa đặt trước thì `try_reserve` (bị từ chối
-    /// thì thả); không gắn cache thì giữ, `reserved = false`.
+    /// thì thả); không gắn cache thì giữ, `reserved = false`. Attachment nhiều mẫu trả đặt trước cũ và xin lại SAU mọi ô 1
+    /// mẫu: to nhất và không giữ nội dung, nên thiếu hạn mức thì nó nhường (WP-MSAA 3.7).
     fn retire_in_use(&mut self, t: Instant) {
+        self.unreserve_msaa();
+        self.retire_where(t, |desc| desc.samples == 1);
+        if self.msaa_slots > 0 {
+            self.retire_where(t, |desc| desc.samples > 1);
+        }
+    }
+
+    /// Bước 2 cho các ô mà `pick` nhận.
+    fn retire_where(&mut self, t: Instant, pick: impl Fn(&TargetDesc) -> bool) {
         for i in 0..self.slots.len() {
-            let Some(slot) = self.slots[i] else {
+            let Some(slot) = self.slots[i].filter(|slot| pick(&slot.desc)) else {
                 continue;
             };
             let SlotState::InUse { reserved } = slot.state else {
