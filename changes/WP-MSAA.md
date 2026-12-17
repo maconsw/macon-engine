@@ -1620,6 +1620,10 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   **Kit** (`changes/WP-MSAA-mutations.md` mục "b4 fix1"), hai lượt ngắn: 9 đột biến mới, **20/20 cặp `KILLED`**; chạy lại 6 đột
   biến của b4, 12/12. MS-84 sống ở lượt đầu với một oracle dự đoán sai; đổi oracle, lượt sau bị bắt.
 
+  **Cổng ở `f6e5a5c`** (`msaab4f1-gate`, một lượt, `REMOTE_EXIT=0`, log không lọc), các lệnh như b4: 37 khối test đều ok,
+  **1.364 qua** = 1.359 + 5 test mới, 0 đỏ, 32 bỏ qua `#[ignore]`; 282 test của `tools/`. `FAILED` 0, `SKIPPED:` **0**,
+  `SKIPPED-CAPABILITY:` 3 như b4. Sau `f6e5a5c` chỉ đoạn này của tài liệu đổi.
+
   **Chưa kiểm sau fix1:** như b4. Thêm: atlas màu (4 MiB) không có trong phép so danh tính primitive, và phép so đó không có ca
   `R` đang giữ. Thời gian chờ của `R` (`SceneMachine::select`) cũng trừ ở mỗi lượt vẽ, có từ E-D3 (đọc mã, chưa dựng
   test) và không thuộc việc này; không đổi, nêu để PM quyết.
