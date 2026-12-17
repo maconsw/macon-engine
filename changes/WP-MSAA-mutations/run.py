@@ -51,7 +51,7 @@ admission; its GPU oracle of 6.4, `wide_format_attachment_respects_the_hard_budg
 of 6.4 that b2 can check. b4 can check MS-9, MS-10, MS-11, MS-12, MS-13, MS-15, MS-22,
 MS-23 and MS-25; b5 can check MS-14, MS-16, MS-17, MS-24 and MS-26. The other ids are extra
 mutants, one per behaviour that 6.4 does not list, numbered after every id used so far by 6.4 and the kit (b1:
-MS-27..MS-36; b2: MS-37 and up; b4: MS-58 and up; b4 fix1: MS-81 and up; b5: MS-90 and up); an id names ONE mutant (checked against the 6.4 table by
+MS-27..MS-36; b2: MS-37 and up; b4: MS-58 and up; b4 fix1: MS-81 and up; b5: MS-90 and up; b5 fix1: MS-107 and up, MS-106 is kept for b6); an id names ONE mutant (checked against the 6.4 table by
 `test_classify.py`). MS-19 and MS-20 belong to b6 and b7. Ids of mutants that no longer make sense
 are in `RETIRED` and never come back.
 Until msaab1-fix1 the kit named three extra mutants MS-24, MS-25, MS-26, ids that 6.4 now uses for other mutants;
@@ -164,6 +164,8 @@ SC_FOUR = ("lib", SC + "four_to_one_samples_redraws_everything")
 SC_BUDGET = ("lib", SC + "the_budget_counts_each_attachment_size_once")
 SC_APP = ("lib", SC + "an_app_texture_takes_the_room_of_idle_msaa")
 SC_RANDOM = ("lib", SC + "random_frames_with_viewports_and_a_scene_match_off")
+SC_IDS = ("lib", SC + "a_refused_target_id_draws_the_whole_frame_at_one_sample")
+SC_STAY = ("lib", SC + "a_frame_lowered_by_target_ids_stays_at_one_sample")
 
 ALL_ORACLES = [P_ACCEPT, P_K13, P_LIMITS, P_ARB, P_RESOLVE, T_BYTES, T_SIZE, T_KEY, T_FLAGS, T_TRIM, T_RANDOM,
                G_WIDE, PT_ONCE, PT_OFF, PT_BUILDS, P_ROOT, T_SAVES, OM_DRAWS, OM_CLEAR, OM_COUNTS, OM_CHILD,
@@ -171,7 +173,7 @@ ALL_ORACLES = [P_ACCEPT, P_K13, P_LIMITS, P_ARB, P_RESOLVE, T_BYTES, T_SIZE, T_K
                A_RANDOM, T_RELEASE, T_SCAN, G_ATTACH, OB_SHORT, OB_IDLE, OB_LONG, OB_SCENE, OB_RECT, OB_VIEW, OB_HARD,
                OB_SAME, OB_RETRY, OB_REDRAW, OB_N4, OB_N3, S_DISTINCT, S_EFFECTIVE, P_SHARED, T_LAST, T_YIELD, R_CHANGE,
                R_DEGRADED, R_DRAWN, R_MODEL, SC_SHARE, SC_DIRECT, SC_PARTIAL, SC_QUOTA, SC_TABLE, SC_N4, SC_N3, SC_FOUR,
-               SC_BUDGET, SC_APP, SC_RANDOM]
+               SC_BUDGET, SC_APP, SC_RANDOM, SC_IDS, SC_STAY]
 
 # Old kit id → current id (msaab1-fix1): the runs `msaab1-kit-1217`, `msaab1-kit2-1217`, `msaab1-kit3-1217` logged
 # the old ids, which 6.4 of the plan now gives to other mutants. Only for logs without `KIT_IDS` (b4).
@@ -329,7 +331,7 @@ MUTANTS = [
         "                    resolve_target: None,")],
      [OM_CLEAR]),
     ("MS-46", "Kế hoạch lùi vì lỗi ở lớp chính vẫn giữ attachment (3.4: D và 1 mẫu)", [(DRAW,
-        "        let attachments = if child.is_some() { attachments } else { &[] };\n",
+        "        if child.is_none() {\n            attachments = &[];\n        }\n",
         "")],
      [OM_FALLBACK]),
     ("MS-47", "Pass lớp chính lưu attachment (`Store`) thay vì `Discard`", [(PLAN,
@@ -677,16 +679,16 @@ MUTANTS = [
         "        let mut attachments = Vec::with_capacity(descs.len());\n")],
      [SC_SHARE, SC_BUDGET]),
     ("MS-99", "Viewport vẽ 1 mẫu trong khung 4 mẫu", [(DRAW,
-        "                    if let Some(id) = attach(&mut plan, child.size) {\n",
-        "                    if let Some(id) = None::<TargetId> {\n")],
+        "                if let Some(id) = attach(&mut plan, child.size)? {\n",
+        "                if let Some(id) = None::<TargetId> {\n")],
      [SC_SHARE, SC_DIRECT, OM_COUNTS]),
     ("MS-100", "Lớp chính vẽ lên `R` (F) ở 1 mẫu", [(DRAW,
-        "            PlanPath::Cached => None,\n",
-        "            PlanPath::Cached | PlanPath::Full => None,\n")],
+        "            PlanPath::Cached => Ok(None),\n",
+        "            PlanPath::Cached | PlanPath::Full => Ok(None),\n")],
      [SC_SHARE, SC_DIRECT]),
     ("MS-101", "Lỗi kế hoạch ở một viewport hạ cả khung xuống 1 mẫu", [(DRAW,
-        "        let attachments = if child.is_some() { attachments } else { &[] };\n",
-        "        let attachments: &[MsaaAttachment] = &[];\n")],
+        "        if child.is_none() {\n            attachments = &[];\n        }\n",
+        "        attachments = &[];\n")],
      [OM_CHILD]),
     ("MS-102", "Tạo texture ứng dụng không thả attachment rảnh (không qua phép nhận chỗ)", [(CONTEXT,
         "        self.admit(Item::AppTexture, 0, Demand { gpu, instance: 0 });\n",
@@ -708,6 +710,29 @@ MUTANTS = [
          "        let drawn = std::mem::replace(&mut self.content_samples, input.samples);\n"
          "        if drawn != input.samples && !reuse_across_samples {\n")],
      [R_DRAWN]),
+    # b5 fix1 (Codex b5 round 1). MS-106 is taken by b6 (6.4).
+    ("MS-107", "Lỗi khai báo attachment bị nuốt: pass đó vẽ 1 mẫu trong khung 4 mẫu", [(DRAW,
+        "                declared[i] = Some(plan.declare(desc, TargetKind::MsaaAttachment, slot)?);\n",
+        "                declared[i] = plan.declare(desc, TargetKind::MsaaAttachment, slot).ok();\n")],
+     [SC_IDS, SC_STAY]),
+    ("MS-108", "Hạ mẫu vì không khai được target mà không đếm", [(DRAW,
+        "        *attachments = &[];\n        self.work.effects_degraded = 1;\n",
+        "        *attachments = &[];\n")],
+     [SC_IDS, SC_STAY]),
+    ("MS-109", "Kế hoạch 4 mẫu không khai được một viewport thì bỏ viewport đó, không hạ mẫu", [(DRAW,
+        "                Err(_) if !list.is_empty() => {\n",
+        "                Err(_) if !list.is_empty() && cfg!(any()) => {\n")],
+     [SC_IDS]),
+    ("MS-110", "Kế hoạch lùi sau `validate` thử lại 4 mẫu dù khung đã hạ mẫu", [(DRAW,
+        "        *attachments = &[];\n        self.work.effects_degraded = 1;\n"
+        "        self.frame_plan(children, skipped, path, color, physical, attachments)\n",
+        "        let _ = attachments;\n        self.work.effects_degraded = 1;\n"
+        "        self.frame_plan(children, skipped, path, color, physical, &mut &[][..])\n")],
+     [SC_STAY]),
+    ("MS-111", "Đường P không vẽ gì lên `R` (chỉ chép nội dung cũ) dù bộ chọn báo P", [(PLAN,
+        "            PlanPath::Partial(region) => self.push(draw(scene, Load::Load, region, reads)),\n",
+        "            PlanPath::Partial(_) => {}\n")],
+     [SC_FOUR]),
 ]
 
 VERDICTS = ["PASS", "KILLED", "SURVIVED", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR"]

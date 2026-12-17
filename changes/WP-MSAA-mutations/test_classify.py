@@ -390,8 +390,10 @@ class RealTreeTest(unittest.TestCase):
               and int(m[0][3:]) > 36]
         # Id đã bỏ (`RETIRED`) không dùng lại và không còn trong kit.
         self.assertFalse(set(run.RETIRED) & {m[0] for m in run.MUTANTS})
-        top = 37 + len(b2) + len(run.RETIRED)
-        self.assertEqual(b2, [f"MS-{n}" for n in range(37, top) if f"MS-{n}" not in run.RETIRED])
+        # MS-106 là mã 6.4 dành cho b6: chưa có trong kit.
+        away = set(run.RETIRED) | {"MS-106"}
+        top = 37 + len(b2) + len(away)
+        self.assertEqual(b2, [f"MS-{n}" for n in range(37, top) if f"MS-{n}" not in away])
         self.assertTrue(b2)
 
     def test_only_selects_mutants_and_their_oracles(self):
