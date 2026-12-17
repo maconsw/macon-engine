@@ -206,32 +206,10 @@ impl TextRenderer {
                 },
             ],
         });
-        let mut pipelines = PerSamples::default();
-        pipelines.ensure(1, |samples| {
-            create_textured_quad_pipeline(
-                device,
-                format,
-                &layout,
-                "text",
-                include_str!("text.wgsl"),
-                samples,
-            )
-        });
-        let mut color_pipelines = PerSamples::default();
-        color_pipelines.ensure(1, |samples| {
-            create_textured_quad_pipeline(
-                device,
-                format,
-                &layout,
-                "text color",
-                include_str!("text_color.wgsl"),
-                samples,
-            )
-        });
-        Self {
-            pipelines,
+        let mut text = Self {
+            pipelines: PerSamples::default(),
             bind_group,
-            color_pipelines,
+            color_pipelines: PerSamples::default(),
             layout,
             sampler,
             color_atlas: None,
@@ -245,7 +223,38 @@ impl TextRenderer {
             uploaded_bytes: 0,
             glyphs_unsupported: 0,
             unsupported: std::collections::HashSet::new(),
-        }
+        };
+        text.ensure_pipelines(device, format, 1);
+        text
+    }
+
+    /// Tạo biến thể `samples` mẫu của hai pipeline chữ (mặt nạ, màu) cho đích `format` nếu chưa có (WP-MSAA 3.8).
+    pub(super) fn ensure_pipelines(
+        &mut self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        samples: u32,
+    ) {
+        self.pipelines.ensure(samples, |samples| {
+            create_textured_quad_pipeline(
+                device,
+                format,
+                &self.layout,
+                "text",
+                include_str!("text.wgsl"),
+                samples,
+            )
+        });
+        self.color_pipelines.ensure(samples, |samples| {
+            create_textured_quad_pipeline(
+                device,
+                format,
+                &self.layout,
+                "text color",
+                include_str!("text_color.wgsl"),
+                samples,
+            )
+        });
     }
 
     /// Byte GPU của atlas màu: 0 cho tới khi có glyph màu đầu tiên.
