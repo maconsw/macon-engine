@@ -980,8 +980,10 @@ def run_command(cmd, timeout):
     """(output, exit code, timed out) of `cmd`, started in a new session. On timeout: SIGKILL to the whole group
     (cargo and the test binary), then drain the output for at most `DRAIN_TIMEOUT` s; if a process outside the
     group still holds the pipe, keep the output read so far and close the pipe. `MACON_REQUIRE_GPU=1`: a GPU oracle
-    without an adapter fails instead of printing `SKIPPED` and passing."""
+    without an adapter fails instead of printing `SKIPPED` and passing. `MACON_UPDATE_GOLDEN` never reaches the child:
+    with it the golden oracles would overwrite the reference images instead of only comparing with them."""
     env = dict(os.environ, MACON_REQUIRE_GPU="1")
+    env.pop("MACON_UPDATE_GOLDEN", None)
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, env=env)
     try:
         out, _ = proc.communicate(timeout=timeout)

@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 import run
 
@@ -149,6 +150,16 @@ class FakeTreeTest(unittest.TestCase):
         script = "import os, sys; print('running 1 test'); sys.exit(0 if os.environ.get('MACON_REQUIRE_GPU') == '1' else 3)"
         out, code, timed_out = run.run_command([sys.executable, "-c", script], 30)
         self.assertEqual((code, timed_out), (0, False), out)
+
+    def test_oracles_never_see_the_golden_update_flag(self):
+        # Codex b6 vòng 1: oracle golden của MS-129 ghi đè ảnh chuẩn khi tiến trình có MACON_UPDATE_GOLDEN (`tests/common/golden.rs`).
+        # Biến đặt sẵn ở nơi gọi kit không được tới tiến trình con; môi trường của chính kit thì không đổi.
+        script = "import os; print(sorted(k for k in os.environ if k.upper().startswith('MACON_')))"
+        with unittest.mock.patch.dict(os.environ, {"MACON_UPDATE_GOLDEN": "1", "MACON_TEST_TIMEOUT_SECS": "300"}):
+            out, code, timed_out = run.run_command([sys.executable, "-c", script], 30)
+            self.assertEqual(os.environ["MACON_UPDATE_GOLDEN"], "1")
+        self.assertEqual((code, timed_out), (0, False), out)
+        self.assertEqual(out.strip(), "['MACON_REQUIRE_GPU', 'MACON_TEST_TIMEOUT_SECS']")
 
     def test_every_oracle_runs_alone_in_its_own_test_binary(self):
         for oracle in run.ALL_ORACLES:
