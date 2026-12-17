@@ -24,7 +24,7 @@ import run
 ENG = run.ENG
 # Id của bảng 6.4 đã tới bước của chúng: b1 (MS-1..MS-8, MS-21), b2 (MS-18), b4 (MS-9..MS-13, MS-15, MS-22, MS-23,
 # MS-25), b5 (MS-14, MS-16, MS-17, MS-24, MS-26).
-PLANNED_IN_KIT = list(range(1, 19)) + list(range(21, 27))
+PLANNED_IN_KIT = list(range(1, 20)) + list(range(21, 27))
 NAME = "gpu::targets::tests::random_pool_operations_match_the_model"
 REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
@@ -149,10 +149,11 @@ class FakeTreeTest(unittest.TestCase):
         out, code, timed_out = run.run_command([sys.executable, "-c", script], 30)
         self.assertEqual((code, timed_out), (0, False), out)
 
-    def test_every_oracle_runs_in_the_lib_test_binary(self):
+    def test_every_oracle_runs_alone_in_its_own_test_binary(self):
         for oracle in run.ALL_ORACLES:
             cmd = run.test_cmd(oracle)
-            self.assertEqual(cmd[:6], ["cargo", "test", "-p", "macon-engine", "--locked", "--lib"], oracle[1])
+            target = ["--lib"] if oracle[0] == "lib" else ["--test", oracle[0]]
+            self.assertEqual(cmd[:-3], ["cargo", "test", "-p", "macon-engine", "--locked", *target, "--"], oracle[1])
             self.assertEqual(cmd[-3:], ["--exact", oracle[1], "--nocapture"])
 
     def test_unwrap_expect_and_panic_are_infra_error(self):
@@ -303,7 +304,7 @@ class RealTreeTest(unittest.TestCase):
                 self.assertIn(oracle, run.ALL_ORACLES, f"{mid}: {oracle[1]} không chạy ở lượt nền")
         self.assertEqual(len(run.ALL_ORACLES), len(set(run.ALL_ORACLES)))
         for binary, name in run.ALL_ORACLES:
-            self.assertEqual(binary, "lib", name)
+            self.assertIn(binary, ("lib", "offscreen", "api_hygiene"), name)
             # Tiền tố dài nhất khớp: mỗi oracle thuộc đúng một tệp test của kit.
             prefix = max((p for b, p in run.ORACLE_SOURCES if b == binary and name.startswith(p)), key=len)
             fn = name[len(prefix):]
@@ -315,7 +316,7 @@ class RealTreeTest(unittest.TestCase):
         ids = [m[0] for m in run.MUTANTS]
         self.assertEqual(len(ids), len(set(ids)))
         # 6.4: MS-1..MS-8 và MS-21 kiểm được ở b1, MS-18 ở b2, MS-9..MS-13, MS-15, MS-22,
-        # MS-23, MS-25 ở b4, MS-14, MS-16, MS-17, MS-24, MS-26 ở b5; MS-19, MS-20 thuộc b6 nên chưa có.
+        # MS-23, MS-25 ở b4, MS-14, MS-16, MS-17, MS-24, MS-26 ở b5, MS-19 ở b6; MS-20 thuộc b7 nên chưa có.
         for n in PLANNED_IN_KIT:
             self.assertIn(f"MS-{n}", ids)
         for n in range(9, 27):
@@ -390,8 +391,7 @@ class RealTreeTest(unittest.TestCase):
               and int(m[0][3:]) > 36]
         # Id đã bỏ (`RETIRED`) không dùng lại và không còn trong kit.
         self.assertFalse(set(run.RETIRED) & {m[0] for m in run.MUTANTS})
-        # MS-106 là mã 6.4 dành cho b6: chưa có trong kit.
-        away = set(run.RETIRED) | {"MS-106"}
+        away = set(run.RETIRED)
         top = 37 + len(b2) + len(away)
         self.assertEqual(b2, [f"MS-{n}" for n in range(37, top) if f"MS-{n}" not in away])
         self.assertTrue(b2)
