@@ -11,6 +11,6 @@ pub mod path;
 pub mod texture;
 
 #[cfg(test)]
-mod golden_cpu;
+pub(crate) mod golden_cpu;
 #[cfg(test)]
 pub(crate) mod shadow_ref;

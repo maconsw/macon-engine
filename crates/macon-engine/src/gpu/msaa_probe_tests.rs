@@ -7,13 +7,20 @@
 //! 1. `msaa-format`: cờ khả năng của các định dạng; `Rgba8UnormSrgb` (đích offscreen, `offscreen.rs` `FORMAT`) và
 //!    `Bgra8UnormSrgb` (định dạng sRGB thường gặp của surface) phải có `MULTISAMPLE_X4` và `MULTISAMPLE_RESOLVE`
 //!    (WebGPU Core bảo đảm, 3.1); định dạng khác chỉ in.
-//! 2. `msaa-positions`: vị trí từng mẫu (đơn vị 1/16 pixel), so với bảng chuẩn (6, 2), (14, 6), (2, 10), (10, 14).
-//!    Lệch bảng chuẩn là phát hiện, chỉ in; mẫu không định vị được (ngoài pixel, không đơn điệu) là phép dò hỏng.
-//! 3. `msaa-resolve`: phủ 1/4..4/4 mẫu màu trắng trên nền đen; sRGB phải ra 137/187/225/255 ± 1 (trung bình tuyến
-//!    tính), `Unorm` 64/128/191/255 ± 1.
+//! 2. `msaa-positions`: vị trí từng mẫu (đơn vị 1/16 pixel), so với bảng chuẩn (6, 2), (14, 6), (2, 10), (10, 14)
+//!    (`graphics::golden_cpu::STANDARD_POSITIONS`). Lệch bảng chuẩn là phát hiện, chỉ in; mẫu không định vị được (ngoài
+//!    pixel, không đơn điệu) là phép dò hỏng.
+//! 3. `msaa-resolve`: phủ 1/4..4/4 mẫu màu trắng trên nền đen; sRGB phải ra mức của tham chiếu CPU
+//!    (`golden_cpu::resolve_levels`, trung bình tuyến tính: 137/188/225/255) ± 1, `Unorm` 64/128/191/255 ± 1.
 //! 4. `msaa-scissor`: phép dò ở `tests/common/scissor_probe.rs` (nạp bằng `#[path]`). `Clean` ⇒ in `PASS`;
 //!    `KnownLeak` ⇒ in một dòng `SKIPPED-CAPABILITY: msaa-scissor-leak` kèm bốn bằng chứng của 3.9, test vẫn xanh;
 //!    `Other` ⇒ đỏ.
+//! 5. `msaa-edges` (b8, 6.3): nửa mặt phẳng và tam giác ngẫu nhiên (hạt giống cố định) vẽ ở 4 mẫu, so từng pixel với
+//!    tham chiếu CPU của cạnh (`golden_cpu::edge_image`), dung sai 1/255. Adapter có vị trí mẫu khác bảng chuẩn thì đỏ:
+//!    tham chiếu không áp được ở đó (b0 đo: llvmpipe LLVM 15 và 22, WARP đều đúng bảng).
+//!
+//! Hằng của `scissor_probe.rs` (không gọi mã engine nên giữ bản riêng) được đối chiếu với tham chiếu CPU ở
+//! `probe_constants_match_the_cpu_reference`.
 //!
 //! Hạn chót: mỗi test GPU giữ `test_gpu()` tới cuối test. Watchdog của nó bật trước khi chờ khoá và chuyển sang pha
 //! chạy khi đã giữ khoá, nên mọi lần chờ đọc GPU không hạn trong `scissor_probe::render` (và `request_device`) nằm
@@ -27,6 +34,8 @@ use scissor_probe::{
     Draw, LEVEL_TOLERANCE, Leak, PixelRect, SCISSOR_CASES, SRGB_RESOLVE, ScissorReport,
     UNORM_RESOLVE, Verdict, classify_scene, line, probe_scissor, quad,
 };
+
+use crate::graphics::golden_cpu::{self, Convex, Encoding, STANDARD_POSITIONS};
 
 /// Dùng chung tệp dò với test tích hợp (`tests/common`), không gọi mã engine. Test offscreen của crate
 /// (`offscreen::msaa_tests`) dò qua chính module này: nạp tệp hai lần trong một crate là `clippy::duplicate_mod`.
@@ -49,9 +58,6 @@ const REPORTED_FORMATS: [wgpu::TextureFormat; 4] = [
     wgpu::TextureFormat::Rgba16Float,
     wgpu::TextureFormat::Rgb10a2Unorm,
 ];
-
-/// Vị trí chuẩn của 4 mẫu, đơn vị 1/16 pixel, theo chỉ số mẫu (6.3).
-const STANDARD_POSITIONS: [(u32, u32); 4] = [(6, 2), (14, 6), (2, 10), (10, 14)];
 
 /// Một adapter đã mở device để dò.
 struct Probe {
@@ -180,8 +186,10 @@ fn msaa_formats_support_four_samples_and_resolve() {
 /// Đo vị trí 4 mẫu trên `probe`. Đích 16 × 8, `TARGET_FORMAT`; hàng `2i + trục` chỉ ghi mẫu `i` (mặt nạ pipeline
 /// `1 << i`). Ở cột `k`, hình phủ từ mép trái (trục x) hoặc mép trên (trục y) của pixel tới `(k + 0,5)/16` pixel, phủ
 /// trọn trục kia. Mẫu được phủ ⇒ pixel ra 137 (1/4 tuyến tính) thay vì 0. Vị trí của mẫu trên trục = cột đầu tiên được
-/// phủ: mọi cột từ đó về sau phải được phủ, mọi cột trước không. Panic nếu không đúng (phép dò hỏng).
+/// phủ: mọi cột từ đó về sau phải được phủ, mọi cột trước không. Panic nếu không đúng (phép dò hỏng). Mức 1/4 mẫu lấy từ
+/// tham chiếu CPU.
 fn sample_positions(probe: &Probe) -> [(u32, u32); 4] {
+    let quarter = golden_cpu::resolve_levels(Encoding::Srgb)[0];
     let (width, height) = (16_u32, 8_u32);
     let draws: Vec<Draw> = (0..8_u32)
         .map(|row| {
@@ -220,7 +228,7 @@ fn sample_positions(probe: &Probe) -> [(u32, u32); 4] {
                     p[..3] == [0; 3]
                         || p[..3]
                             .iter()
-                            .all(|c| c.abs_diff(SRGB_RESOLVE[0]) <= LEVEL_TOLERANCE),
+                            .all(|c| c.abs_diff(quarter) <= golden_cpu::LEVEL_TOLERANCE),
                     "{}: vị trí mẫu, hàng {row} cột {k} = {p:?}: không phải 0 hay 1/4 mẫu",
                     probe.label
                 );
@@ -286,7 +294,8 @@ fn resolve_coverage(probe: &Probe, format: wgpu::TextureFormat) -> Vec<[u8; 4]> 
     scissor_probe::render(&probe.device, &probe.queue, format, (4, 1), 4, &draws)
 }
 
-/// In kết quả resolve của `format` rồi đòi mỗi pixel `k`: RGB trong `expected[k]` ± 1, alpha 255.
+/// In kết quả resolve của `format` rồi đòi mỗi pixel `k`: RGB trong `expected[k]` ± 1, alpha 255. `expected`: mức của
+/// tham chiếu CPU (`golden_cpu::resolve_levels`).
 fn check_resolve(probe: &Probe, format: wgpu::TextureFormat, expected: [u8; 4]) {
     let got = resolve_coverage(probe, format);
     let text = |v: &[u8]| v.iter().map(u8::to_string).collect::<Vec<_>>().join(",");
@@ -299,7 +308,10 @@ fn check_resolve(probe: &Probe, format: wgpu::TextureFormat, expected: [u8; 4]) 
     ));
     for (k, (p, want)) in got.iter().zip(expected).enumerate() {
         assert!(
-            p[..3].iter().all(|c| c.abs_diff(want) <= LEVEL_TOLERANCE) && p[3] == 255,
+            p[..3]
+                .iter()
+                .all(|c| c.abs_diff(want) <= golden_cpu::LEVEL_TOLERANCE)
+                && p[3] == 255,
             "{}: {format:?} phủ {}/4 mẫu = {p:?}, mong đợi {want} ± 1, alpha 255",
             probe.label,
             k + 1
@@ -313,11 +325,11 @@ fn four_sample_resolve_of_srgb_is_linear() {
     let _gpu = crate::gpu::test_gpu();
     for probe in probes() {
         for format in REQUIRED_FORMATS {
-            check_resolve(&probe, format, SRGB_RESOLVE);
+            check_resolve(&probe, format, golden_cpu::resolve_levels(Encoding::Srgb));
         }
         let unorm = wgpu::TextureFormat::Rgba8Unorm;
         if x4_and_resolve(probe.adapter.get_texture_format_features(unorm).flags) {
-            check_resolve(&probe, unorm, UNORM_RESOLVE);
+            check_resolve(&probe, unorm, golden_cpu::resolve_levels(Encoding::Unorm));
         }
     }
 }
@@ -329,7 +341,253 @@ fn four_sample_resolve_of_srgb_is_linear() {
 fn srgb_resolve_averages_encoded_codes() {
     let _gpu = crate::gpu::test_gpu();
     for probe in probes() {
-        check_resolve(&probe, TARGET_FORMAT, UNORM_RESOLVE);
+        check_resolve(
+            &probe,
+            TARGET_FORMAT,
+            golden_cpu::resolve_levels(Encoding::Unorm),
+        );
+    }
+}
+
+/// Hằng của phép dò dùng chung (`tests/common/scissor_probe.rs`, giữ bản riêng vì không gọi mã engine) khớp tham chiếu CPU:
+/// mỗi mức resolve 1..4 mẫu cách mức tính được tối đa [`golden_cpu::LEVEL_TOLERANCE`] (hằng sRGB 2/4 là 187, giá trị đo trên
+/// llvmpipe; tính được 187,52 → 188), cùng dung sai, và `resolve_levels` của phép dò trả đúng hằng của định dạng.
+#[test]
+fn probe_constants_match_the_cpu_reference() {
+    use wgpu::TextureFormat as F;
+    for (name, constants, encoding) in [
+        ("SRGB_RESOLVE", SRGB_RESOLVE, Encoding::Srgb),
+        ("UNORM_RESOLVE", UNORM_RESOLVE, Encoding::Unorm),
+    ] {
+        let computed = golden_cpu::resolve_levels(encoding);
+        for (k, (constant, level)) in constants.iter().zip(computed).enumerate() {
+            assert!(
+                constant.abs_diff(level) <= golden_cpu::LEVEL_TOLERANCE,
+                "{name}[{k}] = {constant}, tham chiếu CPU {level} ({} mẫu, {encoding:?})",
+                k + 1
+            );
+        }
+    }
+    assert_eq!(LEVEL_TOLERANCE, golden_cpu::LEVEL_TOLERANCE);
+    for (format, constants) in [
+        (F::Rgba8UnormSrgb, SRGB_RESOLVE),
+        (F::Bgra8UnormSrgb, SRGB_RESOLVE),
+        (F::Rgba8Unorm, UNORM_RESOLVE),
+        (F::Bgra8Unorm, UNORM_RESOLVE),
+    ] {
+        assert_eq!(
+            scissor_probe::resolve_levels(format),
+            constants,
+            "{format:?}"
+        );
+    }
+}
+
+/// PRNG tất định (xorshift64*), như các test ngẫu nhiên khác của crate.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 16) % n
+    }
+
+    /// Số nguyên trong `[lo, hi]`.
+    fn within(&mut self, lo: i64, hi: i64) -> i64 {
+        lo + self.below((hi - lo + 1) as u64) as i64
+    }
+}
+
+/// Hạt giống của bộ cạnh ngẫu nhiên.
+const EDGE_SEED: u64 = 0x5eed_0b08_ed6e_0001;
+/// Số ảnh nửa mặt phẳng (32 × 32, mỗi ảnh một đường) và số ảnh tam giác (64 × 64, 16 ô 16 × 16, mỗi ô một tam giác) mỗi
+/// định dạng.
+const HALF_PLANES: usize = 48;
+const TRIANGLE_IMAGES: usize = 16;
+
+/// Một điểm lưới 1/16 trên biên hình vuông `[lo, hi]²`, ở cạnh `side` (0 trên, 1 phải, 2 dưới, 3 trái).
+fn border_point(rng: &mut Rng, side: u64, lo: i64, hi: i64) -> golden_cpu::UnitPoint {
+    let t = rng.within(lo, hi);
+    match side {
+        0 => [t, lo],
+        1 => [hi, t],
+        2 => [t, hi],
+        _ => [lo, t],
+    }
+}
+
+/// Nửa mặt phẳng ngẫu nhiên trên đích `size` (cạnh là lũy thừa của 2, để đỉnh đổi sang toạ độ chuẩn hoá không làm tròn):
+/// đường nối hai điểm lưới trên hai cạnh khác nhau của chính đích `[0, size]²` (pixel), phía `edge > 0`. Đỉnh không ra
+/// ngoài khung nhìn: GPU cắt hình vượt khung nhìn bằng số thực, đỉnh mới lệch lưới rồi bị làm tròn về lưới 1/256 của bộ
+/// dựng hình, nên cạnh dịch tới ~0,002 pixel (lượt đầu trên llvmpipe: một mẫu cách cạnh 0,0002 pixel đổi phía). Trả hình
+/// và ảnh tham chiếu; bỏ (đếm vào `ties`) mọi ca có mẫu nằm đúng trên đường.
+fn random_half_plane(
+    rng: &mut Rng,
+    size: u32,
+    encoding: Encoding,
+    ties: &mut usize,
+) -> (Convex, Vec<(u8, u32)>) {
+    let unit = golden_cpu::SAMPLE_UNIT;
+    let (lo, hi) = (0, i64::from(size) * unit);
+    loop {
+        let side = rng.below(4);
+        let other = (side + 1 + rng.below(3)) % 4;
+        let (p, q) = (
+            border_point(rng, side, lo, hi),
+            border_point(rng, other, lo, hi),
+        );
+        if p == q {
+            continue;
+        }
+        let shape = golden_cpu::half_plane(p, q, lo, hi);
+        if shape.0.len() < 3 {
+            // Đường chạy dọc biên, phía `edge > 0` không có góc nào: không có hình.
+            continue;
+        }
+        match golden_cpu::edge_image(
+            std::slice::from_ref(&shape),
+            (size, size),
+            STANDARD_POSITIONS,
+            encoding,
+        ) {
+            Some(reference) => return (shape, reference),
+            None => *ties += 1,
+        }
+    }
+}
+
+/// Tam giác ngẫu nhiên trong ô 16 × 16 pixel có gốc `(cx, cy)` (pixel), đỉnh ở lưới 1/16, không suy biến, không mẫu nào
+/// của ô nằm đúng trên cạnh (ca hoà bị bỏ, đếm vào `ties`).
+fn random_triangle(rng: &mut Rng, (cx, cy): (u32, u32), ties: &mut usize) -> Convex {
+    let unit = golden_cpu::SAMPLE_UNIT;
+    let (x0, y0) = (i64::from(cx) * unit, i64::from(cy) * unit);
+    let span = 16 * unit;
+    loop {
+        let v = [(); 3].map(|()| [x0 + rng.within(0, span), y0 + rng.within(0, span)]);
+        let area =
+            (v[1][0] - v[0][0]) * (v[2][1] - v[0][1]) - (v[1][1] - v[0][1]) * (v[2][0] - v[0][0]);
+        if area == 0 {
+            continue;
+        }
+        let shape = Convex(v.to_vec());
+        let tie = (cy..cy + 16)
+            .any(|y| (cx..cx + 16).any(|x| shape.sample_mask(x, y, STANDARD_POSITIONS).is_none()));
+        if !tie {
+            return shape;
+        }
+        *ties += 1;
+    }
+}
+
+/// Đỉnh pixel của đa giác lồi `shape`, chia quạt từ đỉnh đầu. Cạnh trong của quạt đi qua đích; luật raster của GPU phủ mỗi
+/// mẫu trên cạnh chung đúng một lần, và hai tam giác đều trắng, không trộn, nên hợp vẫn là đa giác.
+fn fan(shape: &Convex) -> Vec<[f32; 2]> {
+    let pixels = shape.pixels();
+    (1..pixels.len() - 1)
+        .flat_map(|i| [pixels[0], pixels[i], pixels[i + 1]])
+        .collect()
+}
+
+/// So ảnh GPU (`pixels`, trắng trên nền đen nên thứ tự kênh không quan trọng) với ảnh tham chiếu: RGB lệch tối đa
+/// [`golden_cpu::LEVEL_TOLERANCE`], alpha 255. Trả (số pixel phủ một phần, lệch lớn nhất).
+fn compare_edges(
+    what: &str,
+    size: u32,
+    pixels: &[[u8; 4]],
+    reference: &[(u8, u32)],
+) -> (usize, u8) {
+    assert_eq!(pixels.len(), reference.len(), "{what}: cỡ ảnh");
+    let (mut partial, mut worst) = (0, 0);
+    for (i, (p, &(want, covered))) in pixels.iter().zip(reference).enumerate() {
+        let diff = p[..3].iter().map(|c| c.abs_diff(want)).max().unwrap_or(0);
+        assert!(
+            diff <= golden_cpu::LEVEL_TOLERANCE && p[3] == 255,
+            "{what}: pixel ({}, {}) = {p:?}, tham chiếu CPU {want} ({covered}/4 mẫu) ± {}",
+            i as u32 % size,
+            i as u32 / size,
+            golden_cpu::LEVEL_TOLERANCE
+        );
+        partial += usize::from((1..4).contains(&covered));
+        worst = worst.max(diff);
+    }
+    (partial, worst)
+}
+
+/// 6.3: tham chiếu CPU của cạnh khớp GPU ở 4 mẫu. Trên mỗi adapter: vị trí mẫu đo được phải là bảng chuẩn (không thì
+/// tham chiếu không áp được: đỏ); rồi [`HALF_PLANES`] nửa mặt phẳng và `16 ×` [`TRIANGLE_IMAGES`] tam giác ngẫu nhiên
+/// (hạt giống [`EDGE_SEED`]), trắng trên nền đen, vẽ ở 4 mẫu bằng wgpu thuần, so từng pixel với `golden_cpu::edge_image`,
+/// dung sai 1/255: sRGB (trung bình tuyến tính, cả `Rgba8UnormSrgb` và `Bgra8UnormSrgb`) và `Rgba8Unorm` nếu có 4 mẫu.
+#[test]
+fn edges_match_the_cpu_reference_at_four_samples() {
+    let _gpu = crate::gpu::test_gpu();
+    for probe in probes() {
+        let found = sample_positions(&probe);
+        assert_eq!(
+            found, STANDARD_POSITIONS,
+            "{}: vị trí 4 mẫu khác bảng chuẩn của tham chiếu CPU",
+            probe.label
+        );
+        let unorm = wgpu::TextureFormat::Rgba8Unorm;
+        let mut formats = vec![
+            (wgpu::TextureFormat::Rgba8UnormSrgb, Encoding::Srgb),
+            (wgpu::TextureFormat::Bgra8UnormSrgb, Encoding::Srgb),
+        ];
+        if x4_and_resolve(probe.adapter.get_texture_format_features(unorm).flags) {
+            formats.push((unorm, Encoding::Unorm));
+        }
+        for (format, encoding) in formats {
+            let mut rng = Rng(EDGE_SEED);
+            let (mut ties, mut partial, mut worst, mut pixels) = (0, 0, 0, 0);
+            for i in 0..HALF_PLANES {
+                let (shape, reference) = random_half_plane(&mut rng, 32, encoding, &mut ties);
+                let draws = [Draw {
+                    mask: !0,
+                    scissor: None,
+                    triangles: fan(&shape),
+                }];
+                let got =
+                    scissor_probe::render(&probe.device, &probe.queue, format, (32, 32), 4, &draws);
+                let what = format!(
+                    "{} {format:?} seed={EDGE_SEED:#x} nửa mặt phẳng {i} {:?}",
+                    probe.label, shape.0
+                );
+                let (p, w) = compare_edges(&what, 32, &got, &reference);
+                (partial, worst, pixels) = (partial + p, worst.max(w), pixels + got.len());
+            }
+            for i in 0..TRIANGLE_IMAGES {
+                let shapes: Vec<Convex> = (0..16)
+                    .map(|cell| {
+                        random_triangle(&mut rng, (cell % 4 * 16, cell / 4 * 16), &mut ties)
+                    })
+                    .collect();
+                let reference =
+                    golden_cpu::edge_image(&shapes, (64, 64), STANDARD_POSITIONS, encoding);
+                assert!(reference.is_some(), "ô rời nhau: không hoà ở ô khác");
+                let reference = reference.unwrap_or_default();
+                let draws = [Draw {
+                    mask: !0,
+                    scissor: None,
+                    triangles: shapes.iter().flat_map(Convex::pixels).collect(),
+                }];
+                let got =
+                    scissor_probe::render(&probe.device, &probe.queue, format, (64, 64), 4, &draws);
+                let what = format!(
+                    "{} {format:?} seed={EDGE_SEED:#x} ảnh tam giác {i}",
+                    probe.label
+                );
+                let (p, w) = compare_edges(&what, 64, &got, &reference);
+                (partial, worst, pixels) = (partial + p, worst.max(w), pixels + got.len());
+            }
+            line(&format!(
+                "MEASURED msaa-edges {} format={format:?} seed={EDGE_SEED:#x} half_planes={HALF_PLANES} \
+                 triangles={} rejected_ties={ties} pixels={pixels} partial_pixels={partial} max_diff={worst}",
+                probe.label,
+                16 * TRIANGLE_IMAGES
+            ));
+            assert!(partial > 1000, "bộ cạnh quá ít pixel mép: {partial}");
+        }
     }
 }
 
