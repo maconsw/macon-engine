@@ -1650,4 +1650,118 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   **Chưa kiểm sau fix1:** như b4. Thêm: atlas màu (4 MiB) không có trong phép so danh tính primitive, và phép so đó không có ca
   `R` đang giữ. Thời gian chờ của `R` (`SceneMachine::select`) cũng trừ ở mỗi lượt vẽ, có từ E-D3 (đọc mã, chưa dựng
   test) và không thuộc việc này; không đổi, nêu để PM quyết.
-- Kết quả b5–b9: chưa có.
+- 2026-12-17, **b5: viewport và `R` ở 4 mẫu** (nhánh `feat/wp-msaa-b5`, từ `main` `8266480`). Vẫn bật bằng bộ đặt
+  `cfg(test)`; sản phẩm luôn 1 mẫu. Không đổi API công khai, `FrameStats`, `Cargo.*`, `.github`, ADR, shader.
+
+  | Commit | Nội dung |
+  |---|---|
+  | `c2576f9` Ask the layer quota for MSAA attachments last | cuối khung attachment xin hạn mức sau mọi ô 1 mẫu; `PoolBook::unreserve_msaa` |
+  | `2530596` Make the sample count part of the scene content version | I-10: `content_samples`, `FrameInput::samples` |
+  | `7b7fbac` Draw viewports and the scene target at four samples | attachment theo cỡ, F resolve vào `R`, cấp và pin trước `choose_path`, khử trùng `O(v log v)` |
+  | `963ead3` Regenerate the codemap for MSAA step b5 | CODEMAP |
+  | `08735da` Tighten the MSAA refusal and scene content tests | ba test chặt hơn, theo kết quả kit |
+  | `f9d1fac` Add the b5 mutants to the MSAA kit | MS-14, 16, 17, 24, 26, MS-90 đến MS-105; bỏ MS-44, MS-45 |
+  | `049cb51` Record the b5 mutant runs of the MSAA kit | `changes/WP-MSAA-mutations.md` mục "b5" |
+
+  Hai commit đầu được kiểm riêng (`b5-steps-1`: fmt, clippy `-D warnings`, test `gpu::`, `msaa_`, `offscreen::retained_tests`: 332 và 334 qua).
+
+  **Cách làm.** `Gpu::msaa_attachments` gom cỡ của mọi viewport và của lớp chính, bỏ cỡ trùng, xin chỗ cho cả nhóm, rồi cấp và pin
+  mỗi cỡ một attachment, trước `choose_path`. Không đủ chỗ thì mọi pass của khung 1 mẫu. Kế hoạch khai một attachment ở pass đầu
+  tiên dùng nó; mỗi pass `Clear`, `Discard` và resolve vào đích thật (texture viewport, đích, hay `R`). Số mẫu ghi vào `R` là số mẫu
+  của pass gốc trong kế hoạch **cuối**, nên kế hoạch lùi 1 mẫu cũng ghi đúng.
+
+  **Đỏ trước** (home1, `b5-red-1`, mã cũ cùng test mới, `REMOTE_EXIT=101`, 79 qua, 19 đỏ):
+  `cargo test -p macon-engine --lib --locked -- --nocapture --test-threads=1 msaa_scene_tests distinct_sizes_do_not_cost
+  only_the_single_branch attachments_ask_for_the_quota_last an_attachment_in_use_gives a_sample_change_never
+  the_scene_remembers_the_samples a_degraded_root_pass gpu::targets::tests gpu::retained::tests`.
+
+  | Test | Kết quả với mã cũ |
+  |---|---|
+  | `same_size_viewports_share_one_attachment` | số mẫu `[1; 6]`, đòi `[4; 6]` |
+  | `x4_retained_equals_x4_direct` | đường F vẽ `[1]`, đòi `[4]` |
+  | `x4_never_takes_the_partial_path` | đỏ ở ca đối chứng 1 mẫu vì cách dựng ca, **không** phải vì mã cũ; bằng chứng là MS-16, MS-90 |
+  | `scene_target_wins_the_layer_quota_over_idle_msaa` | `[1, 1]`, đòi `[4, 4]` |
+  | `a_refused_attachment_keeps_the_scene_target`, `an_attachment_sheds_the_scene_only_when_that_is_enough`, `four_to_one_samples_redraws_everything` | khung đầu vẽ `[1]`, đòi `[4]` |
+  | `a_sample_change_never_reuses_the_scene_content` | 4 → 1 mẫu, damage nhỏ: P, đòi F |
+  | `a_degraded_root_pass_may_take_the_partial_path` | F, P, P; đòi F, F, P |
+  | `reference_model_matches_on_random_sequences` | seed 1 bước 47: mã đi C, mô hình đòi F |
+  | `attachments_stay_between_frames_as_the_layer_quota_allows` (bảng 3.7) | có `R`: `[1]`, đòi `[4]` |
+  | `the_budget_counts_each_attachment_size_once` | `[1; 6]`, đòi `[4; 6]` |
+  | `an_app_texture_takes_the_room_of_idle_msaa` | pool tạm 4.800 byte, đòi 269.760 (chưa có attachment nào) |
+  | `random_frames_with_viewports_and_a_scene_match_off` | không đếm hạ mẫu, đòi 1 |
+  | `attachments_ask_for_the_quota_last`, `an_attachment_in_use_gives_its_reservation_back`, `random_pool_operations_match_the_model`, `frame_lifecycle_matches_the_model` | attachment giữ chỗ của texture viewport; tập ô khác mô hình |
+  | `distinct_sizes_do_not_cost_a_comparison_per_pair` | dừng ở khẳng định thứ tự, trước phép đếm; bằng chứng về số phép so là MS-97 |
+
+  `only_the_single_branch_lowers_the_samples` và `the_scene_remembers_the_samples_it_was_drawn_with` xanh ngay ở lượt này; các test
+  viết sau mã và đột biến chứng minh từng cái ở `changes/WP-MSAA-mutations.md` mục "b5".
+
+  **Bảng 3.7** đo bằng `targets_created` ở ba hồ sơ, hai cỡ, có và không có `R`: 12 dòng. `R` được giữ ở mọi dòng. Một ô của bảng
+  sai, đã sửa ở 3.7 (Balanced, 1080p, có `R`). Mọi khung một submit, cùng số pass với `Off`.
+
+  **Pixel lệch so với `Off`** (không nới ngưỡng):
+
+  - Cảnh của `same_size_viewports…` và `x4_retained_equals_x4_direct` (mọi pipeline, năm viewport, scale 1 và 1,5, nền đục và trong
+    suốt): **0 pixel lệch**. F và D ở 4 mẫu giống **từng byte**.
+  - Test mới `x4_random_viewports_match_off_within_one_texel_code`: 20 viewport × 25 ô ngẫu nhiên, tint ghép 1 và 0,5, hai nền, bốn
+    scale, 16 ảnh: 0–5 pixel lệch mỗi ảnh. Nền đục tối đa 1/255, nền trong suốt tối đa 2/255; mọi pixel trong một mã texel.
+  - Ba test mà 9.3 giao cho b5, đo trên bản sao ngoài repo ép mọi lần `render` vẽ 1 rồi 4 mẫu (`b5-px-3`). "Đổi `local`": bản sao tính
+    `local` của `rect.wgsl` từ `position.xy` thay cho giá trị nội suy, ở cả 1 và 4 mẫu.
+
+    | Test | Ảnh / pixel | Lệch `Off` và 4 mẫu | Sau khi đổi `local` |
+    |---|---:|---|---|
+    | `random_gradient_rects_match_the_cpu_reference` | 8 / 5.076.000 | 20 pixel, 1/255 | **0** |
+    | `blit_tint_below_one_scales_premultiplied_rgba` | 3 / 9.216 | 62 pixel, 1/255 | **0** |
+    | `retained_frames_equal_direct_frames` | 324 / 6.531.000 | 528 pixel, 1/255; **12 pixel, tới 168/255** | 12 pixel đó còn nguyên |
+
+    Vậy mọi lệch 1/255 có **cùng nguyên nhân như b3**: độ phủ của `rect.wgsl` lấy từ `local` nội suy, và phép nội suy ở pass 4 mẫu
+    làm tròn khác vài đơn vị cuối. 12 pixel kia là **scissor lọt của llvmpipe** (C-12, 3.9), không phải engine: sáu ảnh, mỗi ảnh hai
+    pixel (101, 78) và (102, 78), ngay trên scissor `[76,79 27×1]` ghi từ chính pass đó, mang màu của hình bị cắt. Test đó so bộ vẽ có
+    `R` với bộ vẽ không `R`; ở 4 mẫu nó vẫn qua từng byte.
+
+  **Mô hình và ngẫu nhiên.** `choose_samples`: 76.032 ca như b4, nay qua khử trùng. Sổ pool: 2.000 seed, 400.000 phép, thêm phép
+  `unreserve_msaa` (66 lần có tác dụng). Máy trạng thái của `R`: 3.000 chuỗi, thêm số mẫu (F vì đổi số mẫu 2.462 lần). Kế hoạch:
+  2.000 seed, 370 kế hoạch có viewport 4 mẫu, 309 có cỡ dùng chung, 250 dùng chung với lớp chính; 11 kiểu phá kế hoạch đều bị từ chối.
+  GPU có viewport và ngân sách, có và không `R`: 600 khung, 256 ở 4 mẫu, 265 hạ xuống 1 mẫu và giống `Off` từng byte, 79 khung `Off` bỏ bớt, 3 khung
+  rơi vào ngoại lệ đã chốt của I-6; không lần nào vượt trần. `hard_budget_is_never_exceeded_mid_frame` (400 khung) nay có viewport ở 4
+  mẫu: 299 lần hạ mẫu, 1 khung bị từ chối. Bộ 2.000 ca của 6.3 vẫn thuộc b8.
+
+  **Lệch so với kế hoạch, và điều PM cần biết:**
+  1. **Bảng 3.7 sai một ô** (Balanced, 1080p, có `R`): attachment được tạo lại mỗi khung, không được giữ. Giữ được thì phải tăng trọng
+     số hay sàn của pool trong sổ; việc đó đổi số liệu của `Off` hoặc làm `R` 1440p mất chỗ, nên không làm. Balanced là hồ sơ
+     mặc định, nên giá tạo lại 31,64 MiB mỗi khung trên RTX (#116) đáng đo trước khi khuyên bật `X4` cùng `R`.
+  2. **Attachment đang dùng trả phần đặt trước cho sổ khi `R` xin chỗ.** Kế hoạch chỉ nói thứ tự cắt của ô rảnh. Không có bước này thì sau một
+     khung đổi cỡ, `R` bị từ chối mãi (MS-93).
+  3. **`FrameInput::msaa` thành `samples: u32`**: I-10 cần so con số. MS-16 vì thế phải đổi hai chỗ mới sống được qua I-10.
+  4. **Lỗi kế hoạch ở lớp chính hạ cả khung, gồm mọi viewport, xuống 1 mẫu** và không tính vào `effects_degraded`, như b3: đó là đường lùi
+     khi engine có lỗi, không phải thiếu ngân sách. Lỗi ở một viewport chỉ bỏ viewport đó, phần còn lại giữ 4 mẫu.
+  5. Thả attachment rảnh trước khi tạo texture ứng dụng đã có từ b4 (lệch 4 ở đó); b5 chỉ thêm test có tên và MS-102.
+  6. Ghi chú cho E-D3b: đường C hiện vẫn cấp attachment mà không dùng. Chưa chạm tới (C chỉ bật ở test CPU), phải làm theo ghi chú cuối 3.5.
+  7. Theo quyết định của PM, trường công khai `effects_degraded` vào hàng b6 (kèm test có tên và MS-106). b5 không thêm trường nào.
+
+  **A/B hai cây `Off`** (`b5-ab-px-2`, cùng lượt, llvmpipe; `main` `8266480` và nhánh `963ead3` lấy bằng `git archive`; sau `963ead3` chỉ
+  test, kit và tài liệu đổi). Lệnh và cách đo như b4 fix1. Cả hai `2 passed`; **82/82 tệp giống từng SHA-256**; 58/58 dòng thống kê giống.
+
+  | Chỉ số, tổng các ca | `main` `8266480` | nhánh `963ead3` |
+  |---|---:|---:|
+  | submit (58 ca và 24 khung headless) | 82 | 82 |
+  | số pass | 332 | 332 |
+  | lô vẽ | 634 | 634 |
+  | `instance_bytes` | 154.848 | 154.848 |
+  | `targets_created` | 126 | 126 |
+  | `transient_peak_bytes` | 1.116.300 | 1.116.300 |
+  | `scene_target_bytes` | 1.100.800 | 1.100.800 |
+  | byte giữ (`gpu_bytes_held`), cộng các ca | 246.843.364 | 246.843.364 |
+  | `effects_skipped` | 0 | 0 |
+
+  **Cảnh báo về cách đo A/B.** Lượt đầu (`b5-ab-px-1`) **vô hiệu và đã bỏ**: hai cây dùng chung `CARGO_TARGET_DIR`, cargo coi cây sau là đã biên
+  dịch và chạy lại đúng nhị phân của cây trước, nên "82/82 giống" không chứng minh gì. Lượt dùng được chạy `cargo clean -p macon-engine`
+  khi đổi cây, và mỗi dòng đo in `CARGO_MANIFEST_DIR` để chứng minh nhị phân thuộc cây nào. Các lượt A/B trước b5 dùng chung thư mục như
+  vậy thì không có bằng chứng này; chưa kiểm được từng lượt vì log đã xoá. Để bù, lượt này so thêm `d18b945` (`main` trước b4): cũng 82/82 và 58/58 dòng
+  giống, nên kết luận `Off` không đổi qua b4 và b5 vẫn đứng. b8 và b7 phải giữ cách đo này.
+
+  **Kit** (`changes/WP-MSAA-mutations.md` mục "b5"): 21 đột biến mới, **38/38 cặp `KILLED`**; 18 đột biến cũ có điểm vá hay oracle đổi, 31/31 cặp.
+  Lượt đầu để lộ ba chỗ test yếu, đã sửa rồi chạy lại. Self-test của kit qua.
+
+  **Chưa kiểm sau b5:** test 4 mẫu trên WARP và lavapipe của CI (chạy khi PM đẩy), nơi scissor sạch; RTX và giá tạo lại attachment mỗi khung
+  (#116); đường cửa sổ (b7); năng lực P, C thật (E-D3b). Giá CPU của `choose_samples` vẫn chưa đo.
+- Kết quả b6–b9: chưa có.
