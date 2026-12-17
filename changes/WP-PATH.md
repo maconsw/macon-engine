@@ -414,6 +414,11 @@ impl PathPrimitive {
   giữa 1x và 4x), chỉ trả bộ nhớ khi có path, và path ở `Off` lệch trung bình 65/255 ở pixel mép (2.4). Rủi ro: lần đầu có
   path, một attachment cỡ cửa sổ xuất hiện (31,64 MiB ở 1080p, 56,25 MiB ở 1440p, WP-MSAA 7.1); quanh ngưỡng ngân sách,
   path đổi giữa mượt và răng cưa (WP-MSAA R-6). V1 không có độ trễ chống nhấp nháy; đo ở b5.
+- **Đổi số mẫu giữa hai khung** (WP-MSAA I-10): `R` vẽ ở số mẫu khác thì phải vẽ lại toàn bộ. Với `Auto`, số mẫu của `R` là
+  của **pass gốc**, nên thêm path đầu tiên hay xoá path cuối cùng của lớp gốc cũng là đổi số mẫu. Path là primitive đầu tiên
+  mà ảnh 4 mẫu khác ảnh 1 mẫu, nên chỉ ở đây lỗi này mới thấy được bằng ảnh: b5 thêm
+  `degrading_to_one_sample_redraws_every_path` (khung 1 ở 4 mẫu, hạ ngân sách tới N4, khung 2 chỉ đổi một path nhỏ ở góc khác;
+  ảnh phải giống từng byte `Off`, path không đổi cũng vậy).
 - **`Off` không có phủ giải tích** (Q-P4). Các cách đã cân nhắc: (a) dải viền 1 px quanh mép (kiểu NanoVG): lyon không
   sinh, phải tự dựng; hỏng với lỗ, tự cắt, nét mảnh; chồng với phần tô gây trộn hai lần; (b) độ phủ chính xác mỗi pixel
   (kiểu Vello): cần compute shader, trái ADR 0015 Q11; (c) siêu mẫu 4x không MSAA: tốn hơn MSAA. Không cách nào rẻ và đúng
@@ -427,7 +432,10 @@ impl PathPrimitive {
   tự vẽ (định nghĩa ở 6.1, dùng chung cho màu đặc G-1/G-2 và gradient G-4), nên cổng không che lỗi khác; ca tự cắt có giá
   trị tính tay (6.1) và golden riêng (`path_alpha_msaa4_1x`, 6.2) cho PM thấy giới hạn. Diện tích chồng đo ở b0.
 - Đọc về offscreen đích trong suốt: chia alpha trên CPU (hợp đồng `docs/SDK.md:439`); pixel mép có alpha `k/4` chịu sai số
-  làm tròn đã ghi ở đó. Test so trên nền đặc như golden.
+  làm tròn đã ghi ở đó. Test so trên nền đặc như golden: 3/255 của G-1/G-2/G-4 **chỉ** nói về nền đặc, trước phép chia alpha.
+  Chia cho alpha khuếch đại sai số tuyến tính `1/α` lần (4 lần ở alpha 1/4), nên ca nền trong suốt so ảnh premultiplied với tham
+  chiếu premultiplied, không lấy dung sai của nền đặc áp cho ảnh đã chia.
+- Nhiều lớp alpha nhỏ chồng nhau cộng dồn sai số lượng tử: xem "Khoảng trộn" ở 6.1.
 
 ### 3.12 Damage, retained `R`
 
@@ -478,27 +486,54 @@ impl PathPrimitive {
 - **Tham chiếu CPU rasterize như phần cứng** (b1, thay dải ε cũ):
   1. Đỉnh lấy từ **cùng giá trị NDC `f32`** bộ vẽ ghi vào buffer, đổi về pixel bằng `f64`, rồi **snap** về lưới `1/2^b` px
      (làm tròn gần nhất; `b` của adapter đo ở b0, dự kiến 8).
-  2. Hàm cạnh tính **nguyên** (`i64`/`i128` trên toạ độ đã snap), không sai số.
+  2. Hàm cạnh tính **nguyên** bằng `i128` trên toạ độ đã snap, không sai số. `i64` không đủ cho cả miền: ở `±1e7` px và `b = 8`
+     một tích đã tới 2,6e19, vượt `2^63` ≈ 9,2e18 (A.6); `i64` chỉ an toàn khi `|toạ độ| < 2^22` px.
   3. Mẫu có hàm cạnh = 0 quyết bằng **luật hoà của adapter** (b0 dò; mặc định top-left: với tam giác xoay dương trong hệ
      y xuống, cạnh `u → v` gồm điểm trên nó khi `dy < 0`, hoặc `dy = 0` và `dx > 0`). Hai tam giác chung cạnh chéo qua tâm
      pixel: mỗi tâm thuộc đúng một tam giác (A.4, kết quả `[1, 1, 1, 1]`). Mẫu trên cạnh **không bị loại**.
+- **Tiền đề của tham chiếu** (không phải hệ quả của việc bật MSAA). Tham chiếu chỉ đúng trên adapter có đủ ba điều:
+  1. *Bốn mẫu ở vị trí chuẩn.* **Đã đo** ở WP-MSAA b0 (`changes/WP-MSAA.md` mục 10): llvmpipe LLVM 15 (home1), lavapipe LLVM 22
+     (CI Linux) và WARP (CI Windows) đều trả `(6,2) (14,6) (2,10) (10,14)`/16. RTX: chưa đo (#116). Vị trí khác thì tham chiếu
+     sai dù GPU đúng: dải `x ∈ [0; 3/16)` phủ một mẫu chuẩn (137 trên nền đen) nhưng không phủ mẫu nào của lưới 2×2 ở
+     `1/4`, `3/4` (0).
+  2. *Snap về lưới `1/2^b`, làm tròn gần nhất.* Chưa đo; b0 dò `b`.
+  3. *Một luật hoà cố định.* Chưa đo; b0 dò.
+
+  Vài phép dò không chứng minh mọi phép viewport transform và snap đều theo mô hình; bộ ngẫu nhiên b7 mới là chỗ mô hình bị
+  bác nếu sai. Test G-1/G-2 gọi phép dò vị trí mẫu trên chính adapter đang chạy trước khi so; khác bảng chuẩn ⇒ **đỏ** với lý do
+  riêng, không so tiếp.
 - **Mẫu không chắc** (thay ε): GPU đổi NDC `f32` về pixel bằng `f32`, lệch so với `f64` tối đa
   `δ(v) = 2^−22 × max(|x_v|, |y_v|, W, H)` px (hai phép làm tròn `f32`, mỗi phép ≤ `2^−24 × max(|x|, W)`, nhân 2 dự phòng).
   Toạ độ đỉnh **không chắc** khi cách điểm giữa hai nút snap < `δ(v)` (GPU có thể snap sang nút bên kia). Đỉnh trên lưới
   1/4 px (dp nguyên ở 4 scale) cách điểm giữa `2^−9` px > `δ` khi `max(…) ≤ 2^13`: luôn chắc chắn (A.4: 5.972/5.972). Mẫu
   **không chắc** khi cách (Euclid) một **cạnh biên** có đầu mút không chắc ít hơn `r = √2 × 2^−b × ⌊1 + δ/2^−b⌋` px
-  (snap hai bên lệch nhau tối đa `⌊1 + δ/2^−b⌋` nút mỗi trục). **Cạnh biên** = cặp chỉ số đỉnh (không thứ tự) thuộc
-  đúng một tam giác của lưới: cạnh trong dùng chung đỉnh nên dời cả hai tam giác cùng nhau, không đổi độ phủ; cạnh chồng
-  của nét (không chung chỉ số) là cạnh biên.
+  (snap hai bên lệch nhau tối đa `⌊1 + δ/2^−b⌋` nút mỗi trục). **Cạnh trong** = cặp chỉ số đỉnh (không thứ tự)
+  thuộc **đúng hai** tam giác mà hai đỉnh còn lại nằm ở **hai phía khác nhau, khác 0** của cạnh; chỉ khi đó dời cạnh mới không
+  đổi bội. Mọi cạnh khác là **cạnh biên**: dùng một lần, dùng từ ba lần trở lên, hai tam giác cùng phía, hoặc có tam giác suy
+  biến. Cạnh chồng của nét (không chung chỉ số) cũng là cạnh biên. Bản trước chỉ đếm số lần dùng: **sai**. Phản ví dụ:
+  `A(0,0) B(1,0) C(0,1) D(1,1)`, tam giác `ABC` và `ABD` dùng chung `AB` nhưng cùng phía; bội dưới `AB` là 0, trên `AB` là 2 (A.6).
+  Chưa biết lyon có sinh cấu hình này không (nét gập ngược là chỗ đáng ngờ): b1 đếm số cạnh cùng phía trên lưới ngẫu nhiên.
 - **Trần loại, riêng từng chế độ lấy mẫu.** Pixel có ít nhất một mẫu không chắc bị loại khỏi phép so và đếm. Tỉ lệ loại
   tính **trên mẫu của chính chế độ đó**: `số mẫu không chắc / số mẫu cách một cạnh biên ≤ 1 px`, với mẫu = 4 vị trí chuẩn ở
-  `X4`/`Auto`, tâm pixel ở `Off`. Cổng: tỉ lệ ≤ 1 % ở mỗi chế độ, mỗi ô, mỗi scale. Bằng chứng (tính, A.4, đoạn ngẫu nhiên
+  `X4`/`Auto`, tâm pixel ở `Off`. **Cổng này chỉ áp cho tập đã chọn**: 6 ô golden × 4 scale × 2 chế độ, tỉ lệ ≤ 1 % ở từng
+  mục. Nó phát hiện bộ so loại quá tay; nó **không** phải tính chất của mọi path hợp lệ. Phản ví dụ (A.6, đích rộng 4096,
+  `b = 8`): hình chữ nhật `x ∈ [10,5 + 1/512; 20]`, `y ∈ [0; 1000]` có cạnh trái nằm đúng giữa hai nút snap, ở `Off` loại 1.000
+  trong 4.036 mẫu (**24,8 %**); cùng hình ở `x = 10,375 + 1/512` loại 6,2 % mẫu ở `X4`. Vì vậy:
+  - bộ ngẫu nhiên (6.4) in tỉ lệ gộp và tỉ lệ lớn nhất, không đặt cổng 1 % cho từng ca;
+  - hình chữ nhật trên thành ca riêng `half_snap_edge_matches_one_snap_state`: không loại, đòi **cả cột** pixel khớp đúng một
+    trong hai tham chiếu (cạnh snap sang trái hoặc sang phải), cho `Off` và `X4`;
+  - báo cả tỉ lệ **pixel**: ở `X4` một pixel bị loại khi bất kỳ mẫu nào trong bốn mẫu không chắc, nên tỉ lệ pixel gần gấp ba
+    tỉ lệ mẫu trong A.6 (1024 px: 0,61 % so với 0,21 %; 4096 px: 1,36 % so với 0,47 %);
+  - G-4 báo **hợp** của hai mặt nạ loại (mẫu không chắc và gián đoạn gradient), không báo riêng từng cái.
+
+  Bằng chứng cho tập đã chọn (tính, A.4, đoạn ngẫu nhiên
   đầu mút thực, `b = 8`): đích 1024 px: 23,3 % đỉnh không chắc, tỉ lệ loại X4 0,212 %, Off 0,201 %; đích 4096 px: 74,0 % đỉnh
   không chắc, X4 0,474 %, Off 0,484 %. Trần cũ (pixel có mẫu cách cạnh < 2/256 px, trên pixel mép) **không khả thi cả với
   ảnh đúng**: mô hình 2.4 cho 6,51 % pixel mép 16 điểm bị loại ở X4 (4,90 % mọi pixel bị cắt), 1,19 % ở Off; và một cạnh
   đứng tại `x = k + 0,5` loại 100 % pixel dọc cạnh ở Off.
 - **Miền chính xác** (ghi rustdoc, như gradient): mọi đỉnh và cỡ đích `≤ 2^13` px ⇒ `δ ≤ 2^−9` (đỉnh trên lưới vẫn chắc chắn vì phép so là `<`), `r = √2 × 2^−b`, GPU khớp
-  tham chiếu ≤ 3/255 ở mọi pixel trừ pixel có mẫu không chắc, và tỉ lệ loại theo A.4. Ngoài miền: `r` lớn dần, ảnh hữu hạn,
+  tham chiếu theo G-1/G-2 ở mọi pixel trừ pixel có mẫu không chắc; tỉ lệ pixel bị loại phụ thuộc hình, không có cận chung. Ngoài
+  miền: `r` lớn dần, ảnh hữu hạn,
   không panic; test ngoài miền chỉ kiểm hữu hạn và bộ đếm, không kiểm G-1.
 - **Ca bắt buộc** (b1 CPU, b3 `Off`, b5 `X4`): `edge_through_a_standard_sample` (cạnh `(0,0)–(24,8)` px: qua mẫu `(6,2)/16`
   mỗi 3 px), `diagonal_through_pixel_centres` (tam giác `(0,0) (40,40) (0,40)` ở 1x: cạnh chéo qua mọi tâm `(k+½, k+½)`),
@@ -532,8 +567,9 @@ impl PathPrimitive {
 - **I-P1** Display list không có path ⇒ ảnh, mô tả pipeline (không pipeline path nào được tạo), số pass, số submit, số
   lượt, `instance_bytes`, `buffers_created`, `targets_created`, byte giữ: **giống hệt `main`**, ở `Off` và ở `Auto`.
 - **I-P2** Path không thêm pass. Số lượt vẽ = số lượt `Path` sau gộp (tất định theo list và clip).
-- **I-P3** Ảnh GPU của một path = tham chiếu CPU của **cùng lưới** (cùng số mẫu) ≤ 3/255, trừ pixel có mẫu không chắc (3.14, đếm,
-  tỉ lệ ≤ 1 % mỗi chế độ). Mẫu nằm đúng trên cạnh quyết bằng luật hoà, không bị loại.
+- **I-P3** Trên nền đặc và adapter thoả tiền đề của 3.14: ảnh GPU của một path = tham chiếu CPU của **cùng lưới** (cùng số mẫu)
+  ≤ 3/255 ở pixel có mỗi mẫu nhận tối đa 2 lần trộn, và nằm trong khoảng trộn (6.1) ở pixel có nhiều lần trộn hơn; trừ pixel có
+  mẫu không chắc (đếm; ≤ 1 % mẫu chỉ là cổng của tập golden). Mẫu nằm đúng trên cạnh quyết bằng luật hoà, không bị loại.
 - **I-P4** Không path nào bị bỏ hay hoãn mà không đếm (`paths_dropped`, `paths_deferred`); `Err(Budget)` của offscreen khi
   và chỉ khi có `over_budget` (như hôm nay).
 - **I-P5** Path không đổi (`PathId`, kiểu, scale) ⇒ không tessellate lại khi còn trong cache, kể cả khi kết quả là `Err`
@@ -560,12 +596,12 @@ b5 sau WP-MSAA b6 (cấu hình công khai) và b0 (kết quả scissor).
 
 | Bước | Nội dung và tệp | Test đỏ trước | Cổng riêng | Cỡ |
 |---|---|---|---|---|
-| **b0** | **Dò/đo, cần home1; không đổi sản phẩm.** (1) `cargo test --release -p macon-engine --lib graphics::path::tests::stress -- --nocapture`: thời gian các ca có sẵn. (2) Bench tạm (module `cfg(test)` trong `src/graphics/`, **không commit**, như snippet ĐO-RAM): µs/đoạn, đỉnh/đoạn, chỉ số/đoạn cho polyline tô và nét (Butt/Miter, Round/Round) N = 1.000/10.000/100.000, chuỗi Bézier, ở tolerance 0,05 và 0,1, scale 1 và 2; trường hợp xấu nhất ở `MAX_CROSSING_PAIRS`, `MAX_FLATTEN_STEPS`. (3) ĐO-RAM: `size_of::<PathPrimitive>()`, `Primitive`. (4) Diện tích chồng (bội > 1) của lưới nét trong 6 ô golden. (5) Snap điểm con (`b`), luật hoà (dò bằng bốn ca cạnh của 3.14) và vị trí mẫu của llvmpipe, và WARP qua CI (dùng phép dò của WP-MSAA b0 nếu đã có). (6) µs theo `n`, `steps`, `pairs`, `tests` và phí nền mỗi lần trượt để chốt trọng số và `FRAME_TESSELLATION_UNITS` (3.5); khung nhiều path trượt cache (mục 7) | Không có mã sản phẩm để đỏ | Log có tên lượt và `REMOTE_EXIT=0`; số ghi vào mục 10; **ngưỡng mục 7 chốt và commit trước b1**; `git diff` của `crates/` rỗng | S |
-| **b1** | Tham chiếu CPU (L-CPU, chỉ test): `graphics/golden_cpu.rs` (hoặc `graphics/path_ref.rs` `cfg(test)`): mẫu 16/4/1, rasterize như 3.14 (snap `1/2^b`, hàm cạnh nguyên, luật hoà, mẫu không chắc), đếm bội, trộn từng tam giác tại từng mẫu (6.1); oracle số vòng quấn độc lập (6.4); golden CPU mới `path_msaa4_*`, `path_aliased_*` (6.2, **PM duyệt từng ảnh trước khi commit**) | `four_sample_reference_counts_the_standard_positions` (nửa mặt phẳng biết trước), `aliased_reference_samples_the_pixel_centre`, `fill_meshes_never_overlap` (bội = 1, 2.000 lưới ngẫu nhiên), `winding_oracle_agrees_with_lyon_away_from_edges`, `msaa4_vs_16_point_statistics_are_recorded` (số của 6 ô, nối 6.1), bốn ca cạnh của 3.14 (gồm `shared_diagonal_counts_each_centre_once`), `uncertain_samples_stay_under_one_percent_per_mode` (6 ô × 4 scale, X4 và Off), `per_sample_blend_counts_overlap_twice` (pixel bội 2/1/1 của ca tự cắt 6.1) | Tổng `tests/golden/cpu/` < 100 KiB (vượt ⇒ dừng, hỏi PM, không sửa trần); ảnh mới nộp PM | M |
+| **b0** | **Dò/đo, cần home1; không đổi sản phẩm.** (1) `cargo test --release -p macon-engine --lib graphics::path::tests::stress -- --nocapture`: thời gian các ca có sẵn. (2) Bench tạm (module `cfg(test)` trong `src/graphics/`, **không commit**, như snippet ĐO-RAM): µs/đoạn, đỉnh/đoạn, chỉ số/đoạn cho polyline tô và nét (Butt/Miter, Round/Round) N = 1.000/10.000/100.000, chuỗi Bézier, ở tolerance 0,05 và 0,1, scale 1 và 2; trường hợp xấu nhất ở `MAX_CROSSING_PAIRS`, `MAX_FLATTEN_STEPS`. (3) ĐO-RAM: `size_of::<PathPrimitive>()`, `Primitive`. (4) Diện tích chồng (bội > 1) của lưới nét trong 6 ô golden. (5) Snap điểm con (`b`), luật hoà (dò bằng bốn ca cạnh của 3.14) của llvmpipe, và WARP qua CI (vị trí mẫu: WP-MSAA b0 đã đo, dùng lại phép dò); sai số của **một** lần trộn sRGB 8 bit so với giá trị thực (`ε_q` của 6.1). (6) µs theo `n`, `steps`, `pairs`, `tests` và phí nền mỗi lần trượt để chốt trọng số và `FRAME_TESSELLATION_UNITS` (3.5); khung nhiều path trượt cache (mục 7) | Không có mã sản phẩm để đỏ | Log có tên lượt và `REMOTE_EXIT=0`; số ghi vào mục 10; **ngưỡng mục 7 chốt và commit trước b1**; `git diff` của `crates/` rỗng | S |
+| **b1** | Tham chiếu CPU (L-CPU, chỉ test): `graphics/golden_cpu.rs` (hoặc `graphics/path_ref.rs` `cfg(test)`): mẫu 16/4/1, rasterize như 3.14 (snap `1/2^b`, hàm cạnh nguyên, luật hoà, mẫu không chắc), đếm bội, trộn từng tam giác tại từng mẫu (6.1); oracle số vòng quấn độc lập (6.4); golden CPU mới `path_msaa4_*`, `path_aliased_*` (6.2, **PM duyệt từng ảnh trước khi commit**) | `four_sample_reference_counts_the_standard_positions` (nửa mặt phẳng biết trước), `aliased_reference_samples_the_pixel_centre`, `fill_meshes_never_overlap` (bội = 1, 2.000 lưới ngẫu nhiên), `winding_oracle_agrees_with_lyon_away_from_edges`, `msaa4_vs_16_point_statistics_are_recorded` (số của 6 ô, nối 6.1), bốn ca cạnh của 3.14 (gồm `shared_diagonal_counts_each_centre_once`), `uncertain_samples_stay_under_one_percent_per_mode` (6 ô × 4 scale, X4 và Off), `per_sample_blend_counts_overlap_twice` (pixel bội 2/1/1 của ca tự cắt 6.1), `same_side_shared_edge_is_a_boundary_edge`, `edge_function_is_exact_at_the_coordinate_limit` (`i128`, ±1e7 px), `blend_interval_contains_every_rounding`, `alpha_channel_is_stored_linear` | Tổng `tests/golden/cpu/` < 100 KiB (vượt ⇒ dừng, hỏi PM, không sửa trần); ảnh mới nộp PM | M |
 | **b2** | Phần CPU của bộ vẽ path, chưa nối vào `draw.rs`: mới `gpu/path.rs` (`PathKey`, `PathCache` LRU, tolerance hiệu lực, cull, ghi đỉnh NDC/chỉ số đã cộng gốc/bản ghi), `gpu/paint.rs` (`push_record`, `encode_translated`), `graphics/path.rs` (`PathId`, `Path::eq` lối tắt, hộp bao `pub(crate)`, đồng hồ công trong `overlapping_pairs`) | `cache_hits_on_the_same_arc_and_misses_on_a_new_one`, `cache_key_separates_scale_and_style`, `cache_stays_within_cap_or_working_set`, `cache_never_keeps_path_data_alive`, `cache_charges_capacity_and_entry_overhead`, `a_new_path_never_hits_a_dead_paths_entry`, `huge_path_gets_a_coarser_tolerance_not_an_error`, `culled_path_is_never_tessellated`, `vertices_carry_the_offset_and_rebased_indices`, `translated_gradient_header_matches_a_translated_gradient` (so `sample`), `frame_budget_defers_misses_and_counts_them`, `first_miss_of_a_frame_always_runs`, `failed_tessellation_is_cached_and_not_rerun`, nhóm hội tụ và nhóm hạch toán của 3.5 (3.4, 3.5) | Thuần CPU; không đổi hành vi (A/B không cần) | M |
-| **b3** | API công khai + vẽ 1 mẫu, màu đặc: `display_list.rs`, `graphics/path.rs` (`PathStyle`, bỏ `allow(dead_code)`), `gpu/batch.rs` (`BatchKind::Path`), `gpu/pipeline.rs` (`create_path_pipeline`), mới `gpu/path.wgsl`, `gpu/draw.rs` (nhánh `add_list`, byte lớp, `encode_pass` với `draw_indexed`), `gpu/paint.rs` (layout dùng chung), `resource/mod.rs` (`paths_dropped`), `gpu/context.rs` (`drop_mark`), `damage/model.rs`, nhánh path của `add_list` gọi `record_leaf` với hộp bao lưới (3.12), kênh "xin khung tiếp" cho path hoãn (3.5); `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | `path_cells_match_the_aliased_reference` (6 ô × 4 scale, `tests/offscreen/path.rs`), bốn ca cạnh của 3.14 ở `Off`, `path_free_lists_create_no_path_pipeline`, `two_paths_share_one_draw_and_keep_colours`, `short_budget_drops_a_path_and_errs`, `nan_stroke_width_drops_without_error`, `huge_coordinates_are_counted_not_panicking`, `offset_moves_the_mesh_not_the_cache`, `path_in_headless_matches_offscreen`, `retained_equals_direct_with_paths_off`, `changed_loose_path_damages_its_mesh_bounds`, `deferred_paths_appear_within_the_bound`, `self_requested_redraws_stop_within_the_bound`, `offscreen_ignores_the_frame_budget` | **A/B `rt1_ab` 82/82 giống từng byte với `main`** + bộ đếm I-P1; **F == D từng byte với path ở `Off`**; golden 17 GPU và 8 CPU không đổi; doctest `PathPrimitive` | L |
+| **b3** | API công khai + vẽ 1 mẫu, màu đặc: `display_list.rs`, `graphics/path.rs` (`PathStyle`, bỏ `allow(dead_code)`), `gpu/batch.rs` (`BatchKind::Path`), `gpu/pipeline.rs` (`create_path_pipeline`), mới `gpu/path.wgsl`, `gpu/draw.rs` (nhánh `add_list`, byte lớp, `encode_pass` với `draw_indexed`), `gpu/paint.rs` (layout dùng chung), `resource/mod.rs` (`paths_dropped`), `gpu/context.rs` (`drop_mark`), `damage/model.rs`, nhánh path của `add_list` gọi `record_leaf` với hộp bao lưới (3.12), kênh "xin khung tiếp" cho path hoãn (3.5); `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | `path_cells_match_the_aliased_reference` (6 ô × 4 scale, `tests/offscreen/path.rs`), bốn ca cạnh của 3.14 ở `Off`, `half_snap_edge_matches_one_snap_state`, `many_faint_layers_stay_in_the_blend_interval`, `path_free_lists_create_no_path_pipeline`, `two_paths_share_one_draw_and_keep_colours`, `short_budget_drops_a_path_and_errs`, `nan_stroke_width_drops_without_error`, `huge_coordinates_are_counted_not_panicking`, `offset_moves_the_mesh_not_the_cache`, `path_in_headless_matches_offscreen`, `retained_equals_direct_with_paths_off`, `changed_loose_path_damages_its_mesh_bounds`, `deferred_paths_appear_within_the_bound`, `self_requested_redraws_stop_within_the_bound`, `offscreen_ignores_the_frame_budget` | **A/B `rt1_ab` 82/82 giống từng byte với `main`** + bộ đếm I-P1; **F == D từng byte với path ở `Off`**; golden 17 GPU và 8 CPU không đổi; doctest `PathPrimitive` | L |
 | **b4** | Paint trên path: `gpu/path.rs`, `gpu/path.wgsl` (nhánh gradient), `gpu/draw.rs` (thứ tự quyết định 3.8: chỗ bản ghi trước gradient), móc `#[cfg(test)]` đặt `byte_cap` | `gradient_path_matches_the_reference` (golden `path_paint_*`), `gradient_follows_the_offset`, `path_gradient_falls_back_to_colour` (trần stop, ngân sách, device không hỗ trợ qua móc chỉ-test), `semi_transparent_gradient_stroke_crossing` (giá trị tính ở 6.1), `paint_buffer_with_31_bytes_left_drops_the_path`, `paint_buffer_with_32_bytes_left_draws_a_solid_record` | A/B 82/82; `effects_skipped`, `paths_dropped` đúng số | M |
-| **b5** | MSAA: cờ "lớp có path", `Msaa::Auto` nếu Q-P3 duyệt (`graphics/msaa.rs`), `choose_samples` theo pass, pipeline 4x lười cho pass có path | `path_cells_match_the_msaa4_reference` (`X4` và `Auto`), bốn ca cạnh của 3.14 ở `X4`, `auto_gives_attachments_only_to_path_layers` (`targets_created`), `auto_path_free_frames_equal_off` (A/B 82/82 ở `Auto`), `auto_short_budget_draws_paths_aliased_and_counts_once` (ảnh = `Off`, `effects_degraded` = 1), clip 4x theo WP-MSAA 3.9 | Thống kê so 16 điểm trong ngân sách 6.1; số dòng `msaa-scissor-leak` báo theo adapter | L |
+| **b5** | MSAA: cờ "lớp có path", `Msaa::Auto` nếu Q-P3 duyệt (`graphics/msaa.rs`), `choose_samples` theo pass, pipeline 4x lười cho pass có path | `path_cells_match_the_msaa4_reference` (`X4` và `Auto`), bốn ca cạnh của 3.14 và `half_snap_edge_matches_one_snap_state` ở `X4`, `degrading_to_one_sample_redraws_every_path` (xanh ngay tới khi E-D3b có P/C: canh chừng, WP-MSAA 6.5), `auto_gives_attachments_only_to_path_layers` (`targets_created`), `auto_path_free_frames_equal_off` (A/B 82/82 ở `Auto`), `auto_short_budget_draws_paths_aliased_and_counts_once` (ảnh = `Off`, `effects_degraded` = 1), clip 4x theo WP-MSAA 3.9 | Thống kê so 16 điểm trong ngân sách 6.1; số dòng `msaa-scissor-leak` báo theo adapter | L |
 | **b6** | Damage và `R` phần còn lại (biên lưới và F == D ở `Off` đã có từ b3): segment, `X4`, P, bộ đếm so nội dung | `changed_path_in_segment_damages_only_its_bounds`, `retained_equals_direct_with_paths_x4`, `path_frames_never_take_the_partial_path_at_four_samples`, `unchanged_path_arc_skips_content_compare` (bộ đếm so) | Ảnh F == D từng byte | M |
 | **b7** | Ngẫu nhiên GPU ≥ 2.000 ca + oracle CPU: `tests/offscreen/path_random.rs`, `src/offscreen/path_tests.rs` (móc nội bộ) | — | 6.4 | L |
 | **b8** | Kit đột biến `changes/WP-PATH-mutations/run.py` (theo kit RT1) | — | 6.5: ≥ 15 KILLED | M |
@@ -580,18 +616,33 @@ b5 sau WP-MSAA b6 (cấu hình công khai) và b0 (kết quả scissor).
 
 | Cổng | So với | Dung sai | Loại trừ | Bằng chứng khả thi |
 |---|---|---|---|---|
-| **G-1** path ở `X4`/`Auto` | tham chiếu CPU **cùng lưới, cùng 4 vị trí** `(6,2) (14,6) (2,10) (10,14)`/16, rasterize như 3.14 (snap, hàm cạnh nguyên, luật hoà), trộn từng tam giác tại từng mẫu (định nghĩa ở dưới) | ≤ 3/255 mọi kênh, **0 pixel ngoài dung sai** | pixel có mẫu không chắc (3.14), đếm; tỉ lệ mẫu không chắc ≤ 1 % trên **mẫu X4** cách cạnh biên ≤ 1 px | 2.4: mô hình lượng tử ≤ 1; GPU đo resolve lệch thêm ≤ 1 (WP-MSAA 2.4) |
-| **G-2** path ở `Off` | tham chiếu CPU cùng lưới, 1 mẫu ở tâm, rasterize như 3.14 | ≤ 3/255, 0 pixel ngoài dung sai | như G-1; tỉ lệ ≤ 1 % trên **tâm pixel** cách cạnh biên ≤ 1 px (tâm nằm đúng trên cạnh: luật hoà, không loại) | mỗi pixel là mực hoặc nền |
-| **G-3** chuẩn nhìn mắt | golden 16 điểm có sẵn `path_*` | không phải dung sai từng pixel. Tập `P` = pixel mà G-1 **không** loại (cùng tập với G-1). (a) pixel của `P` mà 16 điểm phủ 0 hoặc 16 **và** 4 mẫu cùng phủ: ≤ 3/255; (b) pixel của `P` mà 16 điểm phủ một phần: trung bình lệch ≤ `m₄(P) + 3`, lớn nhất ≤ `M₄(P) + 3`, với `m₄(P)`, `M₄(P)` = thống kê **tham chiếu 4 mẫu so 16 điểm trên cùng lưới, trên đúng tập `P`**, tính tất định cùng lần chạy | pixel G-1 loại (không tính vào cả hai vế) | suy từ G-1: mỗi pixel của `P` có `|GPU − ref₄| ≤ 3` mỗi kênh ⇒ `|d(GPU, 16) − d(ref₄, 16)| ≤ 3` (bất đẳng thức tam giác, chuẩn max kênh) ⇒ trung bình và lớn nhất lệch ≤ 3 |
-| **G-4** gradient trên path | tham chiếu G-1 (hoặc G-2 ở `Off`) với màu nguồn mỗi tam giác = `sample(tâm pixel)` cho **mọi mẫu của pixel**, trộn source-over theo bội tại từng mẫu rồi resolve (định nghĩa ở dưới) | ≤ 3/255 | như G-1/G-2, và pixel gần điểm gián đoạn của gradient (quy tắc WP-GRAD 2.6) | như G-1 + WP-GRAD; ca tự cắt tính được ở dưới |
+| **G-1** path ở `X4`/`Auto` | tham chiếu CPU **cùng lưới, cùng 4 vị trí** `(6,2) (14,6) (2,10) (10,14)`/16, rasterize như 3.14 (snap, hàm cạnh nguyên, luật hoà), trộn từng tam giác tại từng mẫu (định nghĩa ở dưới) | ≤ 3/255 mọi kênh khi mỗi mẫu nhận ≤ 2 lần trộn; nhiều hơn: ≤ 3/255 **hoặc** trong khoảng trộn ± 1 (ở dưới). **0 pixel ngoài dung sai** | pixel có mẫu không chắc (3.14), đếm; trên tập golden: ≤ 1 % **mẫu X4** cách cạnh biên ≤ 1 px | A.7: lệch ≤ 2 sau 2 lần trộn, cộng resolve ≤ 1 (WP-MSAA mục 10) |
+| **G-2** path ở `Off` | tham chiếu CPU cùng lưới, 1 mẫu ở tâm, rasterize như 3.14 | như G-1, 0 pixel ngoài dung sai | như G-1; trên tập golden: ≤ 1 % **tâm pixel** cách cạnh biên ≤ 1 px (tâm nằm đúng trên cạnh: luật hoà, không loại) | mỗi pixel là mực hoặc nền (màu đặc) |
+| **G-3** chuẩn nhìn mắt | golden 16 điểm có sẵn `path_*` | không phải dung sai từng pixel. Tập `P` = pixel mà G-1 **không** loại (cùng tập với G-1). (a) pixel của `P` mà 16 điểm phủ 0 hoặc 16 **và** 4 mẫu cùng phủ: ≤ 3/255; (b) pixel của `P` mà 16 điểm phủ một phần: trung bình lệch ≤ `m₄(P) + 3`, lớn nhất ≤ `M₄(P) + 3`, với `m₄(P)`, `M₄(P)` = thống kê **tham chiếu 4 mẫu so 16 điểm trên cùng lưới, trên đúng tập `P`**, tính tất định cùng lần chạy | pixel G-1 loại (không tính vào cả hai vế) | suy từ G-1 (6 ô dùng mực đục, alpha 1, nên không tích luỹ sai số trộn và luôn thuộc ca 3/255): mỗi pixel của `P` có `|GPU − ref₄| ≤ 3` mỗi kênh ⇒ `|d(GPU, 16) − d(ref₄, 16)| ≤ 3` (bất đẳng thức tam giác, chuẩn max kênh) ⇒ trung bình và lớn nhất lệch ≤ 3 |
+| **G-4** gradient trên path | tham chiếu G-1 (hoặc G-2 ở `Off`) với màu nguồn mỗi tam giác = `sample(tâm pixel)` cho **mọi mẫu của pixel**, trộn source-over theo bội tại từng mẫu rồi resolve (định nghĩa ở dưới) | như G-1 | **hợp** của mặt nạ G-1/G-2 và pixel gần điểm gián đoạn của gradient (quy tắc WP-GRAD 2.6), báo một con số chung | như G-1 + WP-GRAD; ca tự cắt tính được ở dưới |
 
 - **Phép trộn tham chiếu (G-1, G-2, G-4)**: mỗi mẫu `s` bắt đầu bằng màu nền (mã sRGB 8 bit như đích). Duyệt tam giác theo
   thứ tự chỉ số (thứ tự GPU vẽ trong một `draw_indexed`); tam giác phủ `s` (3.14) trộn
-  `dst = src + (1 − src.a) × dst` trong Linear premultiplied, rồi lưu lại mã sRGB 8 bit (như attachment `Rgba8UnormSrgb`
-  lưu mỗi mẫu). `src` = màu bản ghi (màu đặc) hoặc `sample(tâm pixel)` của gradient: fragment shader chạy một lần mỗi pixel
+  `dst = src + (1 − src.a) × dst` trong Linear premultiplied, rồi lưu lại 8 bit đúng như attachment `Rgba8UnormSrgb`: RGB là mã
+  sRGB, **alpha tuyến tính**. `src` = màu bản ghi (màu đặc) hoặc `sample(tâm pixel)` của gradient: fragment shader chạy một lần mỗi pixel
   mỗi tam giác ở tâm (không sample shading, 3.7), nên mọi mẫu được tam giác đó phủ nhận cùng một `src`. Resolve: trung bình
   Linear của các mẫu, mã hoá 8 bit. **Không** dùng `độ phủ × màu`: ở chỗ nét chồng, hai tam giác alpha 0,5 cho alpha 0,75,
   còn nhân độ phủ hình học cho 0,5 (bản đầu sai ở đây, và 3.8 viết theo bản đầu: đã sửa).
+- **Khoảng trộn (nhiều lớp).** Lập luận "mỗi bước lệch rất ít nên tổng ≤ 3" không đúng khi trộn nhiều lần. Nếu mỗi lần trộn
+  lệch tối đa `ε`, tổng bị chặn bởi `ε·[1 − (1 − α)^m]/α`: hệ số 1,5 ở `α = 0,5, m = 2`, nhưng **63,4** ở `α = 0,01, m = 100`.
+  Lượng tử 8 bit còn làm màu **đứng lại** trước khi tới đích, và chỗ đứng phụ thuộc cách làm tròn. Tính (A.7), trắng
+  `α = 0,01` trên nền 0,1: sau 100 lớp, tham chiếu 8 bit ra 212 và đứng ở đó; chỉ xê dịch ngưỡng làm tròn `±0,1` mã đã cho
+  204..219. Sau 400 lớp phép tính số thực ra 253.
+
+  Cách so: tham chiếu chạy thêm hai lần, ngưỡng làm tròn dời `−ε_q` và `+ε_q`, cho `lo` và `hi` tại từng mẫu. Phép trộn đơn điệu
+  theo `dst`, nên mọi cách làm tròn có sai số trong `±ε_q` đều rơi vào `[lo, hi]`. Pixel qua khi lệch ≤ 3/255 so với tham chiếu,
+  **hoặc** nằm trong `[resolve(lo) − 1, resolve(hi) + 1]`. `ε_q = 0,1` mã là **giả định**, b0 đo (bảng chưa kiểm). Với giả định
+  đó, lệch lớn nhất trên lưới thử là 1, 2, 3, 4 mã sau 1, 2, 3, 4 lần trộn: 3/255 (gồm 1 của resolve) chỉ có bằng chứng cho
+  **≤ 2 lần trộn**. Đây không phải nới dung sai chung: pixel ≤ 2 lần trộn vẫn 3/255, và test in số pixel chỉ qua nhờ khoảng.
+  Số lần trộn đếm **mọi** lần trộn lên mẫu đó, kể cả từ nhiều path chồng nhau, không chỉ bội trong một lưới; một lớp alpha 1
+  ghi đè hết nên đếm lại từ đó.
+- **Ca nhiều lớp** (`many_faint_layers_stay_in_the_blend_interval`, b3): 400 path chữ nhật `α = 0,01` chồng khít, trắng trên nền
+  tối và tối trên nền trắng; GPU phải trong khoảng. Tham chiếu trộn số thực không lượng tử (253) nằm ngoài khoảng nên bị bắt.
 - **Ca tự cắt tính được** (`semi_transparent_gradient_stroke_crossing`, b4, mọi chế độ; tính, phụ lục A.5): nét qua
   `(10,10) → (50,50) → (50,10) → (10,50)` dp, rộng 8, `Butt`, scale 1, gradient tuyến tính `(10,0) → (50,0)` từ sRGB
   `(1,0,0)` alpha 0,5 tới `(0,0,1)` alpha 0,5, nền 0,1 đặc. Pixel `(29,29)` (bội 2 ở cả bốn góc pixel, `t = 0,4875`):
@@ -599,8 +650,8 @@ b5 sau WP-MSAA b6 (cấu hình công khai) và b0 (kết quả scissor).
   `[140, 16, 137]` (lệch 27). Pixel bội 1: `(19,19)` → `[167, 16, 99]`, `(40,19)` → `[99, 16, 167]` (ba cách trùng nhau).
   Test đòi GPU ≤ 3/255 so số "lưu 8 bit", và tham chiếu CPU đếm bội từ **lưới thật** của lyon tại ba pixel đó đúng 2, 1, 1
   (nếu lyon chèn thêm tam giác chồng ở giữa đoạn thẳng thì ca này đỏ ở b1: ghi lại, chọn pixel khác, không nới).
-- Không nới: 3/255 giữ như mọi golden; số pixel loại có trần theo chế độ (3.14); ngân sách G-3 suy từ G-1 trên cùng tập.
-  G-3 không bắt thêm lỗi nào ngoài G-1 (nó là hệ quả); nó ghi số nhìn mắt cho PM và bắt lỗi của chính bộ so (tập pixel lệch,
+- Không nới: 3/255 giữ như mọi golden ở pixel ≤ 2 lần trộn; số pixel loại luôn được đếm, có trần trên tập golden (3.14);
+  ngân sách G-3 suy từ G-1 trên cùng tập. G-3 không bắt thêm lỗi nào ngoài G-1 (nó là hệ quả); nó ghi số nhìn mắt cho PM và bắt lỗi của chính bộ so (tập pixel lệch,
   thống kê tính sai). Bản đầu ghi trung bình `m₄ + 1` mà không có chứng minh: sai, đã bỏ.
 - Số dự kiến của G-3 (b) từ mô hình nửa mặt phẳng (2.4, mực golden; A.5): tham chiếu 4 mẫu so 16 điểm trung bình 17,09, lớn
   nhất 71; GPU mô hình (lưu 8 bit mỗi mẫu) so 16 điểm trung bình 17,20, lớn nhất 71; lệch từng pixel giữa hai số trong
@@ -642,14 +693,23 @@ b4, b5 (cả `Off` và `Auto`), b6 và cây cuối. Kèm so số pass, lượt, 
   bị gán NaN/∞/âm. NaN/∞ ở toạ độ và path rỗng: `PathBuilder` từ chối (kiểm ở
   `graphics/path.rs:127-142`; test có sẵn `rejects_empty_single_point_and_coincident_paths`, `:1006`), nên không vào được
   display list.
-- **Oracle 1 (GPU = tham chiếu cùng lưới):** G-1/G-2/G-4, ≥ 2.000 ca GPU (4 scale × ≥ 500), nhiều ca mỗi `render`.
-- **Oracle 2 (lưới = hình, độc lập với lyon):** tô: số vòng quấn của path làm phẳng ở 0,01 px tại từng mẫu, theo luật tô;
-  mẫu cách biên > tolerance hiệu lực + `r` (3.14) phải khớp lưới **100 %**. Nét `Round/Round`: trong ⇔ khoảng cách tới đường tâm ≤
-  w/2; kiểu khác chỉ so mẫu cách đầu mút và chỗ nối > `w × miter_limit`. CPU, mọi job CI.
+- **Oracle 1 (GPU = tham chiếu cùng lưới):** G-1/G-2/G-4, ≥ 2.000 ca GPU (4 scale × ≥ 500), nhiều ca mỗi `render`. Bộ sinh thêm
+  toạ độ ở giữa hai nút snap và cụm hàng trăm lớp alpha nhỏ. In tỉ lệ loại gộp, tỉ lệ lớn nhất của một ca, và số pixel chỉ qua nhờ
+  khoảng trộn.
+- **Oracle 2 (lưới = hình, độc lập với lyon):** tô: số vòng quấn của path làm phẳng ở `τ_o = 0,01` px tại từng mẫu, theo luật tô.
+  Nét `Round/Round`: trong ⇔ khoảng cách tới đường tâm (cũng làm phẳng ở `τ_o`) ≤ w/2; kiểu khác chỉ so mẫu cách đầu mút và chỗ
+  nối > `w × miter_limit`. CPU, mọi job CI. Mẫu cách biên **của oracle** hơn khoảng an toàn phải khớp lưới **100 %**:
+  - tô: `tolerance hiệu lực + τ_o + r + ρ`; nét: `2 × tolerance hiệu lực + τ_o + r + ρ` (một lần cho đường tâm, một lần cho cung
+    nối/đầu tròn); `ρ = 2^−23 × max |toạ độ|` cho đỉnh `f32`.
+  - Oracle cũng là xấp xỉ, nên hai đường có thể lệch về hai phía của đường thật: cách nhau tới 0,06 px ở tolerance 0,05. Ngưỡng của
+    bản trước (`tolerance hiệu lực + r` = 0,0555 ở `b = 8`) nhỏ hơn thế, tức có thể đỏ oan (tính, A.6).
+  - Mẫu trong khoảng an toàn không so, chỉ đếm. Giả định: lyon làm phẳng trong đúng tolerance đã xin, tính theo từng điểm dọc
+    đường cong; b1 đỏ thì tìm ca nhỏ nhất và ghi lại, không nới. Oracle có chứng nhận (chia đường cong tới khi phân định được
+    từng mẫu) tốt hơn nhưng để sau.
 - **Oracle 3 (bộ đếm):** `paths_dropped`, `over_budget`, `effects_skipped` đúng lớp ca (3.15); không panic; ảnh hữu hạn.
 - **Oracle 4 (bội):** lưới tô bội = 1 (I-P8); lưới nét: báo phần trăm mẫu bội > 1 (không cổng, số vào mục 10).
 
-### 6.5 Kit đột biến (≥ 15; dự kiến 36)
+### 6.5 Kit đột biến (≥ 15; dự kiến 41)
 
 Kit `changes/WP-PATH-mutations/run.py` theo kit RT1 (`changes/WP-RT1-mutations/run.py`): chạy trên home1, cây không có
 `.git`, vá trong bộ nhớ, khớp đúng một lần, khôi phục ở `finally`, nền phải `PASS`, nhóm tiến trình riêng có timeout;
@@ -693,6 +753,11 @@ Kit `changes/WP-PATH-mutations/run.py` theo kit RT1 (`changes/WP-RT1-mutations/r
 | PA-34 | Đếm cặp không tính công, không dừng theo ngân sách | `overlap_count_stops_at_the_remaining_budget` |
 | PA-35 | Bỏ ngoại lệ `DEFER_MAX` | `a_changing_list_does_not_starve_an_old_miss` |
 | PA-36 | Bỏ van redraw | `self_requested_redraws_stop_within_the_bound` |
+| PA-37 | Cạnh dùng hai lần luôn là cạnh trong, không xét phía | `same_side_shared_edge_is_a_boundary_edge` |
+| PA-38 | Hàm cạnh của tham chiếu dùng `i64` quấn vòng | `edge_function_is_exact_at_the_coordinate_limit` |
+| PA-39 | Tham chiếu trộn số thực, chỉ lượng tử một lần ở cuối | `many_faint_layers_stay_in_the_blend_interval` |
+| PA-40 | Tham chiếu lưu alpha bằng mã sRGB | `alpha_channel_is_stored_linear` |
+| PA-41 | Khoảng trộn chỉ dời ngưỡng ở lần trộn cuối | `blend_interval_contains_every_rounding` |
 
 Đột biến chỉ wgpu hay `debug_assert` bắt ghi là khoảng trống, không tính.
 
@@ -703,7 +768,8 @@ Kit `changes/WP-PATH-mutations/run.py` theo kit RT1 (`changes/WP-RT1-mutations/r
 | llvmpipe LLVM 15.0.7 | home1 | mọi cổng, ngẫu nhiên, đột biến; clip 4x theo nhánh "lọt" (WP-MSAA 3.9) |
 | lavapipe của CI | job `gpu-linux` | cổng `tests/offscreen.rs` |
 | WARP | job `check` Windows | snap 8 bit và top-left dự kiến (D3D bắt buộc); `b`, luật hoà theo b0 |
-| RTX 5060 | tay | ms: nợ #116 |
+| cả ba adapter trên | WP-MSAA b0 | vị trí 4 mẫu **đã đo**: đúng bảng chuẩn |
+| RTX 5060 | tay | vị trí mẫu, `b`, luật hoà phải dò trước khi tin G-1 ở đó; ms: nợ #116 |
 | Web | chỉ biên dịch | nợ chung |
 
 ## 7. Ngân sách và cách đo
@@ -747,7 +813,7 @@ dừng bước, tìm nguyên nhân hoặc đề xuất hạ trần cho PM; khôn
 | R-5 | Scissor lọt ở llvmpipe 4x (C-12 WP-MSAA) | quy tắc 3.9 WP-MSAA; bằng chứng WARP |
 | R-6 | WP-MSAA đổi giao diện khi cài | b3/b5 kiểm lại 3.7, 3.10 trước khi bắt đầu |
 | R-7 | Golden mới vượt trần 100 KiB | dừng, hỏi PM |
-| R-8 | Snap đỉnh của adapter thô (`b < 8`) hoặc luật hoà khác top-left: tham chiếu lệch, nhiều mẫu không chắc | b0 dò `b` và luật hoà; tham chiếu theo adapter; trần ≤ 1 % mẫu mỗi chế độ (3.14) chỉ có bằng chứng cho `b = 8`: `b < 8` ⇒ dừng, hỏi PM |
+| R-8 | Snap đỉnh của adapter thô (`b < 8`) hoặc luật hoà khác top-left: tham chiếu lệch, nhiều mẫu không chắc | b0 dò `b` và luật hoà; tham chiếu theo adapter; trần ≤ 1 % mẫu mỗi chế độ (3.14) chỉ cho tập golden và chỉ có bằng chứng với `b = 8`: `b < 8` ⇒ dừng, hỏi PM |
 | R-9 | Lưới lyon có cạnh chữ T (T-junction): khe hoặc chồng ở mẫu nằm đúng cạnh | oracle 2 và 4 (6.4) bắt; chưa kiểm |
 | R-10 | Path hoãn (3.5) làm hình hiện trễ vài khung khi nhiều path mới cùng lúc | đếm `paths_deferred`; chặn `N` khung cho `N` path (I-P11); đo b0/b9 |
 | R-12 | Tập đang dùng lớn hơn 8 MiB làm cache phình theo cảnh (tối đa bằng byte path của khung) | `path_cache_bytes`; mục rời list bị thu hồi ngay cuối khung kế; Q-P19 |
@@ -800,7 +866,11 @@ dừng bước, tìm nguyên nhân hoặc đề xuất hạ trần cho PM; khôn
 | Thời gian tessellation, đỉnh/chỉ số mỗi đoạn, trường hợp xấu nhất ở trần | b0 |
 | `size_of` của `PathPrimitive`, `Primitive` sau thay đổi | b0 |
 | Diện tích chồng của nét lyon | b0, b1 |
-| Snap điểm con, luật hoà, vị trí mẫu của llvmpipe, lavapipe CI, WARP | b0 |
+| Snap điểm con, luật hoà của llvmpipe, lavapipe CI, WARP (vị trí mẫu: **đã đo**, WP-MSAA mục 10) | b0 |
+| Vị trí mẫu, snap, luật hoà của RTX | #116 |
+| Sai số một lần trộn sRGB 8 bit của từng adapter (`ε_q = 0,1` mã là giả định) | b0; lớn hơn 0,1 thì tính lại A.7 trước b1 |
+| Lyon có sinh hai tam giác cùng phía một cạnh không | b1 (đếm) |
+| Lyon giữ tolerance đã xin theo từng điểm của đường cong | b1 (oracle 2) |
 | Tỉ lệ mẫu không chắc trên 6 ô thật (mô hình A.4 chỉ có đoạn thẳng ngẫu nhiên) | b1 |
 | Lyon không chèn tam giác chồng giữa đoạn thẳng của nét (bội 2/1/1 ở ca tự cắt) | b1 |
 | Trọng số công `w_0`, `w_n`, `w_s`, `w_p`, `w_t`, `FRAME_TESSELLATION_UNITS` | b0 |
@@ -862,6 +932,24 @@ Các câu Q-P1 đến Q-P12 là của chủ dự án: kế hoạch tiếp tục 
   6. 3.12, mục 5: biên lưới qua `record_leaf` và F == D có path ở `Off` chuyển vào b3 (nhánh `match` không có `_`, nên b3
      phải viết nhánh path; `record_leaf(None)` cho path đã vẽ làm F sai).
   7. Mục trả lời PM đổi 8.1 → 8.4; A.1 có script thật (chạy lại: khớp 2.3 và tổng 13.696 B).
+- 2026-12-17, **sửa theo phân tích thuật toán** (nguồn: Codex `gpt-6.1-sol`, reasoning xhigh, 2026-12-17, tệp
+  `pm/macon-engine/results/codex-sol-algo-answer.md`, mục B; đó là suy luận của một mô hình, từng ý đã đối chiếu mã ở
+  `2afadaa` và tính lại bằng Python cục bộ, A.6–A.8; không chạy cargo). Cả tám ý đều đúng, hai ý đã được xử lý một phần:
+  1. **B1** cam kết "`N` path hiện sau `N` khung" sai khi tập lưới lớn hơn cache: ghim tập đang dùng, chống bỏ đói, van redraw
+     (3.4, 3.5, I-P6, I-P10, I-P11, Q-P19, PA-32, PA-35, PA-36).
+  2. **B2** ngân sách là mô hình công, không phải cận ms; kiểm trước O(n²) phải tự dừng (3.5, I-P9, PA-34). Bản trước đã cộng
+     công kiểm trước vào cận, nhưng không chặn nó theo khung.
+  3. **B3** cache giữ sống dữ liệu path: khoá bằng `PathId`, không giữ `Arc` (3.1, 3.4, PA-33). Tham chiếu yếu không đủ với
+     `Arc<[_]>`.
+  4. **B4** tiền đề của tham chiếu ghi rõ, kèm số đo vị trí mẫu của WP-MSAA b0; hàm cạnh dùng `i128` (3.14, 6.6, PA-38). Bản
+     trước đã giao b0 dò `b` và luật hoà.
+  5. **B5** trần 1 % chỉ cho tập golden; phản ví dụ 24,8 % thành ca test (3.14, 6.1).
+  6. **B6** cạnh trong cần hai tam giác ở hai phía (3.14, PA-37).
+  7. **B7** khoảng trộn cho pixel có trên 2 lần trộn; alpha lưu tuyến tính (3.11, 6.1, PA-39 đến PA-41).
+  8. **B8** khoảng an toàn của oracle 2 gồm cả sai số của oracle; nét cần hai lần tolerance (6.4).
+
+  Tự thấy khi đối chiếu: `CacheKind::Other` có hạn mức vô hạn nên "hạn mức hạ ⇒ xoá" của bản trước không bao giờ chạy (3.4).
+  Ý tưởng ghi coverage hợp vào stencil để nét alpha không tối ở chỗ chồng trùng với phương án đã có ở Q-P6, không đổi gì.
 - Kết quả b0–b9: chưa có.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
@@ -1177,6 +1265,106 @@ b pixel (40, 19) corners [1, 1, 1, 1] t=0.7625 exact [99, 16, 167] 8bit [99, 16,
 
 Giới hạn: (b) tính bội từ hình học hai dải nét thẳng (khoảng cách tới đường tâm < 4), không từ lưới lyon; bội ở bốn góc
 bằng nhau nên mọi mẫu trong pixel cùng bội. b1 kiểm bội trên lưới thật (`per_sample_blend_counts_overlap_twice`).
+
+### A.6 Phản ví dụ của tham chiếu và oracle (3.14, 6.4, sửa 2026-12-17)
+
+In: (a) tỉ lệ loại của hình chữ nhật có cạnh trái giữa hai nút snap; (b) tỉ lệ mẫu so với tỉ lệ pixel trên mô hình A.4 (d);
+(c) dải `[0; 3/16)` trên hai bảng vị trí mẫu, và cỡ tích của hàm cạnh; (d) bội hai bên cạnh chung cùng phía; (e) ngưỡng của
+oracle 2.
+
+```python
+import math,random
+M4=[(6/16,2/16),(14/16,6/16),(2/16,10/16),(10/16,14/16)]; C1=[(.5,.5)]; MODES=(('X4',M4),('Off',C1))
+STEP=2.0**-8; R=math.sqrt(2)*STEP
+delta=lambda v,W:2.0**-22*max(abs(v[0]),abs(v[1]),W)
+unsure=lambda v,W:any(abs((c/STEP)%1-0.5)*STEP<delta(v,W) for c in v)
+def dist(p,a,b):
+    ax,ay=b[0]-a[0],b[1]-a[1]; t=((p[0]-a[0])*ax+(p[1]-a[1])*ay)/(ax*ax+ay*ay); t=min(max(t,0),1)
+    return math.hypot(p[0]-a[0]-t*ax,p[1]-a[1]-t*ay)
+def scan(edges,W,acc):
+    xs=[v[0] for e in edges for v in e]; ys=[v[1] for e in edges for v in e]
+    for m,pts in MODES:
+        for py in range(int(min(ys))-2,int(max(ys))+3):
+            for px in range(int(min(xs))-2,int(max(xs))+3):
+                near=flag=0
+                for sx,sy in pts:
+                    d=[(dist((px+sx,py+sy),a,b),unsure(a,W) or unsure(b,W)) for a,b in edges]
+                    near+=any(x<=1 for x,_ in d); flag+=any(u and x<R for x,u in d)
+                c=acc[m]; c[0]+=near; c[1]+=flag; c[2]+=near>0; c[3]+=flag>0
+new=lambda:{'X4':[0]*4,'Off':[0]*4}
+show=lambda acc:'  '.join(f'{m}: samples {c[1]}/{c[0]} = {100*c[1]/c[0]:.3f}%, pixels {100*c[3]/c[2]:.3f}%' for m,c in acc.items())
+for x in (10.5,10.375):
+    v=[(x+1/512,0),(20,0),(20,1000),(x+1/512,1000)]; acc=new(); scan([(v[i],v[(i+1)%4]) for i in range(4)],4096,acc); print('a x0 =',x,'+ 1/512 ',show(acc))
+for W in (1024,4096):
+    random.seed(11); acc=new()
+    for _ in range(6000):
+        a=(random.uniform(8,W-48),random.uniform(8,W-48)); L=random.uniform(2,40); th=random.uniform(0,2*math.pi)
+        scan([(a,(a[0]+L*math.cos(th),a[1]+L*math.sin(th)))],W,acc)
+    print('b W =',W,show(acc))
+G2=[(x,y) for x in (.25,.75) for y in (.25,.75)]
+print('c strip: standard',sum(x<3/16 for x,_ in M4),' 2x2 grid',sum(x<3/16 for x,_ in G2)); D=2*10**7*256
+print('c largest product',D*D,' i64 max',2**63-1,' 2*(2*(2^22-1)*256)^2 fits',2*(2*(2**22-1)*256)**2<2**63)
+def inside(t,p):
+    e=[(t[(i+1)%3][0]-t[i][0])*(p[1]-t[i][1])-(t[(i+1)%3][1]-t[i][1])*(p[0]-t[i][0]) for i in range(3)]
+    return all(v>0 for v in e) or all(v<0 for v in e)
+T=[((0,0),(1,0),(0,1)),((0,0),(1,0),(1,1))]
+print('d multiplicity below/above AB',*[sum(inside(t,(.5,y)) for t in T) for y in (-.01,.01)])
+print(f'e old threshold {0.05+R:.4f}  possible gap {0.05+0.01:.4f}  new threshold (fill) {0.05+0.01+R:.4f}')
+```
+
+Kết quả (máy dev, Python 3.10, 2026-12-17):
+
+```text
+a x0 = 10.5 + 1/512  X4: samples 0/16149 = 0.000%, pixels 0.000%  Off: samples 1000/4036 = 24.777%, pixels 24.777%
+a x0 = 10.375 + 1/512  X4: samples 1000/16149 = 6.192%, pixels 19.849%  Off: samples 0/4038 = 0.000%, pixels 0.000%
+b W = 1024 X4: samples 2284/1077094 = 0.212%, pixels 0.606%  Off: samples 542/269323 = 0.201%, pixels 0.201%
+b W = 4096 X4: samples 5109/1077472 = 0.474%, pixels 1.357%  Off: samples 1303/269321 = 0.484%, pixels 0.484%
+c strip: standard 1  2x2 grid 0
+c largest product 26214400000000000000  i64 max 9223372036854775807  2*(2*(2^22-1)*256)^2 fits True
+d multiplicity below/above AB 0 2
+e old threshold 0.0555  possible gap 0.0600  new threshold (fill) 0.0655
+```
+
+### A.7 Sai số cộng dồn khi trộn nhiều lần (6.1, sửa 2026-12-17)
+
+Một kênh, attachment sRGB 8 bit, trộn `m` lần cùng màu. `lo`, `mid`, `hi`: ngưỡng làm tròn dời −0,1, 0, +0,1 mã; `exact`: số thực,
+không lượng tử. Cuối cùng: lệch lớn nhất `|mid − lo|`, `|hi − mid|` trên lưới 18 mực × 18 nền × 11 alpha.
+
+```python
+import math
+s2l=lambda c:c/12.92 if c<=0.04045 else ((c+0.055)/1.055)**2.4
+def code(l):
+    l=min(max(l,0.0),1.0); return 255*(l*12.92 if l<=0.0031308 else 1.055*l**(1/2.4)-0.055)
+DEC=[s2l(i/255) for i in range(256)]; EPS=0.1
+q=lambda l,o=0.0:max(0,min(255,math.floor(code(l)+0.5+o)))
+def run(a,m,ink,bg):
+    lo=mid=hi=q(s2l(bg)); ex=s2l(bg); s=s2l(ink)*a
+    for _ in range(m):
+        lo=q(s+(1-a)*DEC[lo],-EPS); mid=q(s+(1-a)*DEC[mid]); hi=q(s+(1-a)*DEC[hi],EPS); ex=s+(1-a)*ex
+    return lo,mid,hi,round(code(ex),1)
+for a,m in ((.5,2),(.1,10),(.01,100)): print(f'factor a={a} m={m}: {(1-(1-a)**m)/a:.2f}')
+for ink,bg in ((1.0,0.1),(0.1,1.0)):
+    for a in (0.5,0.1,0.01): print('ink',ink,'bg',bg,'a',a,{m:run(a,m,ink,bg) for m in (1,2,10,100,400)})
+G=range(0,256,15); A=(1/255,2/255,5/255,.05,.1,.2,.3,.5,.7,.9,1.0)
+print('worst',{m:max(max(h-c,c-l) for i in G for b in G for a in A for l,c,h,_ in [run(a,m,i/255,b/255)]) for m in (1,2,3,4,8,16)})
+```
+
+Kết quả (máy dev, Python 3.10, 2026-12-17):
+
+```text
+factor a=0.5 m=2: 1.50
+factor a=0.1 m=10: 6.51
+factor a=0.01 m=100: 63.40
+ink 1.0 bg 0.1 a 0.5 {1: (188, 188, 188, 188.4), 2: (225, 225, 225, 224.9), 10: (254, 255, 255, 254.9), 100: (254, 255, 255, 255.0), 400: (254, 255, 255, 255.0)}
+ink 1.0 bg 0.1 a 0.1 {1: (93, 93, 93, 92.8), 2: (123, 123, 123, 123.0), 10: (211, 212, 212, 211.5), 100: (250, 251, 252, 255.0), 400: (250, 251, 252, 255.0)}
+ink 1.0 bg 0.1 a 0.01 {1: (39, 39, 39, 38.6), 2: (48, 48, 49, 48.1), 10: (91, 91, 92, 91.0), 100: (204, 212, 219, 209.0), 400: (204, 212, 219, 253.0)}
+ink 0.1 bg 1.0 a 0.5 {1: (188, 188, 188, 188.4), 2: (138, 139, 139, 138.8), 10: (27, 27, 27, 27.0), 100: (26, 26, 26, 25.5), 400: (26, 26, 26, 25.5)}
+ink 0.1 bg 1.0 a 0.1 {1: (243, 244, 244, 243.6), 2: (232, 233, 233, 232.6), 10: (159, 161, 162, 160.8), 100: (29, 30, 32, 25.5), 400: (29, 30, 32, 25.5)}
+ink 0.1 bg 1.0 a 0.01 {1: (254, 254, 254, 253.9), 2: (253, 253, 253, 252.8), 10: (245, 245, 245, 244.1), 100: (155, 155, 155, 164.2), 400: (91, 113, 135, 46.4)}
+worst {1: 1, 2: 2, 3: 3, 4: 4, 8: 8, 16: 16}
+```
+
+Giới hạn: `±0,1` mã là giả định về phần cứng, không phải số đo; lưới thử không phải chứng minh cho mọi màu.
 
 ### A.8 Hội tụ của cache lưới (3.4, 3.5, sửa 2026-12-17)
 
