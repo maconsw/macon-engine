@@ -67,7 +67,6 @@ F = "gpu::format_tests::"
 P_ACCEPT = ("lib", P + "validate_accepts_a_resolved_multisampled_pass")
 P_K13 = ("lib", P + "validate_rejects_load_store_or_read_of_multisampled")
 P_LIMITS = ("lib", P + "validate_limits_sample_counts_usage_and_format")
-P_UNUSED = ("lib", P + "validate_rejects_unused_transients")
 P_ARB = ("lib", P + "arbitrary_plans_match_the_reference_checker")
 T_BYTES = ("lib", T + "output_bytes_follow_the_target_format")
 T_SIZE = ("lib", T + "target_bytes_follow_size_format_and_samples")
@@ -77,7 +76,7 @@ T_TRIM = ("lib", T + "idle_msaa_is_trimmed_before_viewports")
 T_RANDOM = ("lib", T + "random_pool_operations_match_the_model")
 G_WIDE = ("lib", F + "wide_format_viewport_respects_the_hard_budget")
 
-ALL_ORACLES = [P_ACCEPT, P_K13, P_LIMITS, P_UNUSED, P_ARB, T_BYTES, T_SIZE, T_KEY, T_FLAGS, T_TRIM, T_RANDOM, G_WIDE]
+ALL_ORACLES = [P_ACCEPT, P_K13, P_LIMITS, P_ARB, T_BYTES, T_SIZE, T_KEY, T_FLAGS, T_TRIM, T_RANDOM, G_WIDE]
 
 K13_OPS = ("                && !(matches!(pass.load, Load::Clear(_))\n"
            "                    && pass.store == Store::Discard\n"
@@ -91,10 +90,13 @@ MUTANTS = [
         "                    .union(TargetUsage::TRANSIENT)\n"
         "                    .contains(target.usage),\n            };")],
      [P_LIMITS, P_ARB]),
+    # Lượt 1 (`msaab1-kit-1217`) dự đoán thêm `validate_rejects_unused_transients`: INFRA_ERROR, vì ca đầu của nó
+    # (target khai mà không ghi) làm `validate` panic chỉ số ở `plan.rs` (`first[id]` = `usize::MAX`, K10 là chốt
+    # chặn) trước khi tới khẳng định. Bỏ dự đoán đó; xem `changes/WP-MSAA.md` mục 10.
     ("MS-2", "K10 miễn luôn target 1 mẫu", [(PLAN,
         "                !written[id] || !read[id]",
         "                false")],
-     [P_UNUSED, P_ARB]),
+     [P_ARB]),
     ("MS-3", "K13 bỏ kiểm `Discard`", [(PLAN,
         "                    && pass.store == Store::Discard\n                    && pass.resolve_to.is_some())",
         "                    && pass.resolve_to.is_some())")],
@@ -150,10 +152,13 @@ MUTANTS = [
         "                    .contains(target.usage),",
         "                MSAA_SAMPLES => true,")],
      [P_LIMITS, P_ARB]),
-    ("MS-30", "K10 của target nhiều mẫu không đòi resolve", [(PLAN,
+    # Lượt 1 dùng `false` (không đòi gì): attachment khai mà không vẽ thì `validate` panic chỉ số ở `plan.rs`
+    # (INFRA_ERROR), còn attachment được vẽ thì luôn đã resolve (K13), nên đột biến đó chỉ lộ bằng panic của engine.
+    # Nay: target nhiều mẫu dùng luật của target 1 mẫu (đòi được đọc), quan sát được qua kế hoạch hợp lệ.
+    ("MS-30", "K10 của target nhiều mẫu dùng luật 1 mẫu (đòi được đọc thay vì được resolve)", [(PLAN,
         "                !resolved[id]",
-        "                false")],
-     [P_LIMITS, P_ARB]),
+        "                !written[id] || !read[id]")],
+     [P_ACCEPT, P_ARB]),
     ("MS-31", "K13 bỏ kiểm `Clear` (cho `Load` vào attachment nhiều mẫu)", [(PLAN,
         K13_OPS,
         "                && !(pass.store == Store::Discard\n"
