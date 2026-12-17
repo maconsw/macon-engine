@@ -415,7 +415,8 @@ Báo cáo của b6 ghi số dòng `msaa-scissor-leak` kèm danh sách tên test 
 - **I-5** Tổng byte giữ ≤ trần cứng ở mọi thời điểm tạo texture, kể cả giữa khung, với **mọi** định dạng đích mà bộ vẽ
   nhận; byte tính theo định dạng thật, không phải hằng 4 B/px (7.1). "Byte giữ" là byte danh nghĩa của tài nguyên bộ vẽ
   đang **sở hữu** theo sổ, không phải bộ nhớ GPU thật (7.1, "Trần này là trần của sổ").
-- **I-6** Không primitive, glyph, viewport nào bị bỏ ở `X4` mà không bị bỏ ở `Off` với cùng ngân sách.
+- **I-6** Không primitive, glyph, viewport nào bị bỏ ở `X4` mà không bị bỏ ở `Off` với cùng ngân sách. Ngoại lệ đã đo ở b4
+  fix1, chờ PM quyết (mục 10): khung mà chính `Off` cũng bỏ bớt, và pool còn texture viewport rảnh.
 - **I-7** Khung hạ xuống 1 mẫu có ảnh giống từng byte ảnh `Off`; `effects_degraded` tăng đúng 1; `R` đang giữ thì
   vẫn giữ (chỉ nhánh N3 của 3.5 thả `R` vì attachment).
 - **I-8** Số mẫu của pipeline = số mẫu của đích trong kế hoạch.
@@ -1471,7 +1472,7 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   | Test | Kết quả với mã cũ |
   |---|---|
   | `a_short_budget_draws_single_sample_and_counts_once` | thiếu 1 byte vẫn vẽ `[4]`, đòi `[1]` |
-  | `idle_msaa_never_drops_a_primitive` | ca hình: "1 primitives/glyphs/viewports dropped". Test dừng ở ca đầu; glyph và chuỗi chữ dài không có bằng chứng đỏ riêng ở lượt này (chuỗi dài: MS-12, MS-79) |
+  | `idle_msaa_never_drops_a_primitive` | ca hình: "1 primitives/glyphs/viewports dropped". Test dừng ở ca đầu; glyph và chuỗi chữ dài không có bằng chứng đỏ riêng ở lượt này. Sửa ở fix1: MS-12, MS-79 ở b4 chỉ chứng minh ca glyph; chuỗi dài có test riêng từ fix1 |
   | `hard_budget_is_never_exceeded_mid_frame` | tổng 4.350.208 > trần 4.251.941 ngay khung 0 |
   | `wide_format_attachment_respects_the_hard_budget` | thiếu 1 byte vẫn vẽ `[4]`, đòi `[1]` |
   | `idle_msaa_is_released_before_the_scene_target` | `R` bị thả (1 ≠ 0) trong khi còn attachment rảnh |
@@ -1491,8 +1492,8 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   đủ (89 ở 4 mẫu, 243 ở 1 mẫu); 225 lần hạ mẫu, 1 khung bị từ chối, 67 khung `Off` bỏ bớt hình. Tổng giữ không vượt trần ở lần xin chỗ nào, với cả lúc cấp attachment. Khung `Off` vẽ
   đủ thì `X4` cũng vẽ đủ (I-6). Bộ 2.000 ca của 6.3 vẫn thuộc b8.
 
-  **Chốt mục 9.3 (GPU hết bộ nhớ thật).** Lần thử vừa **tạo** attachment mà gặp lỗi scope: thả attachment rảnh, rồi 8 lần vẽ
-  sau (`RETRY_AFTER_FRAMES`, như `R`) đi 1 mẫu và được đếm. `ResourceBudget` đổi thì thử lại ngay. Lỗi ở khung dùng lại
+  **Chốt mục 9.3 (GPU hết bộ nhớ thật).** Lần thử vừa **tạo** attachment mà gặp lỗi scope: thả attachment rảnh, rồi 8 lần thử
+  khung sau (`RETRY_AFTER_FRAMES`, như `R`) đi 1 mẫu và được đếm (mỗi lần thử một lần, kể cả khi vẽ lại: fix1). `ResourceBudget` đổi thì thử lại ngay. Lỗi ở khung dùng lại
   attachment cũ không tính. Test giả lập lỗi qua móc có sẵn; chưa có lần hết bộ nhớ thật nào.
 
   **Lệch so với kế hoạch và lời giao việc** (nêu để PM duyệt):
@@ -1545,4 +1546,81 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   **Chưa kiểm sau b4:** nhánh N3 và N4 trong một khung thật có `R` (b5); nhiều cỡ attachment trong một khung (b5); GPU hết bộ
   nhớ thật; đường cửa sổ chưa gọi `finish_attachments` (b7, hôm nay luôn 1 mẫu); test 4 mẫu trên WARP và lavapipe của CI
   (chạy khi PM đẩy); RTX (#116). Chưa đo giá CPU của `choose_samples`.
+- 2026-12-17, **b4 fix1** (Codex b4 vòng 1: cần sửa, không có mục chặn; ba "nên sửa", hai "nhỏ"). Đối chiếu từng mục với mã ở
+  `9adade0`: cả năm đều đúng. Không đổi API công khai.
+
+  | Commit | Nội dung |
+  |---|---|
+  | `8b6ed39` Spend one waiting frame per MSAA frame attempt | `AttachmentRetry` quyết một lần mỗi lần thử |
+  | `18e4b21` Skip the MSAA release scan when no slot is MSAA | bộ đếm `msaa_slots` của sổ |
+  | `ba3ce44` Test the long text MSAA budget case on its own | `idle_msaa_never_cuts_a_long_text` |
+  | `6e05856` Compare what X4 and Off drop item by item | so từng bộ đếm, `x4_drops_the_primitives_that_off_drops` |
+  | `ad3c93a` State the real cost of choosing the sample count | 3.5, điều kiện của b5 |
+  | `5a51639` Regenerate the codemap for the b4 fixes | CODEMAP |
+  | `ffad41e` Add the b4 fix mutants to the MSAA kit | MS-81 đến MS-89 |
+
+  1. **Khung chờ đếm theo lần thử.** `blocks()` trừ ở mỗi lượt vẽ, nên lần thử vẽ hai lượt (atlas đầy) tiêu hai khung chờ;
+     ở khung chờ cuối, lượt vẽ lại được cấp attachment ngay. Nay `Gpu::begin_attempt` mở một quyết định mới, lượt vẽ đầu xin
+     nhiều mẫu quyết và trừ một, lượt sau nhận lại đúng câu trả lời đó. Phép chọn N1–N4 vẫn tính riêng cho từng lượt, vì số
+     byte instance của hai lượt khác nhau. **Đỏ trước** (`msaab4f1-red1`, mã `9adade0` cùng test mới,
+     `cargo test -p macon-engine --locked --lib --no-fail-fast -- --nocapture --test-threads=1 msaa_budget_tests`,
+     `REMOTE_EXIT=101`, 11 qua 1 đỏ): `a_redraw_spends_one_waiting_frame`, "vẽ lại ở khung chờ 7": `[[1], [4]]`, đòi
+     `[[1], [1]]`. Test kiểm cả khung kế tiếp (mới tạo attachment, đúng một) và ca vẽ lại ở khung chờ đầu (vẫn đủ 8 khung).
+  2. **Ca chuỗi chữ dài chạy riêng.** MS-12 ở b4 chỉ làm đỏ ca glyph. Bảng "ca nào có bằng chứng đỏ" ở
+     `changes/WP-MSAA-mutations.md` mục "b4 fix1"; ca viewport của `idle_msaa_never_drops_a_primitive` vẫn không có.
+  3. **So từng bộ đếm ở mọi khung**: 400 khung của `hard_budget_is_never_exceeded_mid_frame` vẫn qua. Danh tính primitive:
+     test mới đọc ảnh của khung bỏ bớt (`render` trả lỗi, nên test vẽ thẳng bằng `Gpu::draw_frame`), 516 ca trần, `Off` bỏ
+     bớt ở 331 ca. Không có texture viewport rảnh: hai bộ vẽ bỏ **đúng cùng tập**. Có texture viewport rảnh: **1 ca `X4` bỏ
+     một glyph mà `Off` vẽ** (dưới).
+  4. **`Off` không duyệt ô.** Sổ đếm số ô nhiều mẫu: `create` cộng, `free` trừ, và mọi đường bỏ ô nay đi qua `free` (trước đó
+     `retire_in_use` bỏ thẳng). Bằng 0 thì `release_idle_msaa` trả ngay. Đo (`msaab4f1-ab`, release, một triệu lời gọi, nhỏ
+     nhất trong 9 vòng, home1), ns mỗi lời gọi:
+
+     | Texture viewport rảnh | duyệt như `9adade0` | HEAD |
+     |---:|---:|---:|
+     | 1 | 8,05 | 1,50 |
+     | 8 | 13,30 | 0,94 |
+     | 32 | 43,56 | 0,94 |
+     | 128 | 156,03 | 0,94 |
+
+     Lời gọi chỉ xảy ra khi thiếu chỗ GPU. `main` không có lời gọi này, nên phần `Off` thêm so với `main` là khoảng 1 ns mỗi
+     bước thiếu chỗ, và một phép so mỗi lần tạo hay thả texture.
+  5. **Độ phức tạp** của khử trùng là `v(v − 1)/2` phép so, không phải `v`: sửa 3.5, ghi thành điều kiện của b5.
+
+  **Cần PM quyết: ngoại lệ của I-6.** Cảnh: hai viewport trước, 20 hình và 10 glyph sau, một texture viewport rảnh `24 × 20`,
+  trần dư 4.760 byte. Hình bên trong viewport đầu thiếu chỗ. `Off` bỏ hình đó và giữ texture rảnh. `X4` thả texture rảnh rồi
+  vẽ hình, nên 64 byte của hình làm thiếu chỗ glyph cuối cùng. `Off` bỏ hình trong viewport 0, viewport 1 và hình của nó; `X4`
+  bỏ glyph 9, viewport 1 và hình của nó. Đây là hệ quả của lệch 3 ở b4 (thang 3.5: ô rảnh khác đi trước khi bỏ primitive, chỉ
+  ở bộ vẽ 4 mẫu), không phải của attachment. Sản phẩm chưa chạm tới (số mẫu luôn 1 tới b6). Test ghim đúng dạng ngoại lệ này và
+  đỏ nếu nó đổi dạng hoặc biến mất. Không tự sửa, vì mọi cách đều đổi một điều đã duyệt:
+
+  - **(a) Khuyến nghị:** giữ mã, sửa chữ I-6: khung `Off` vẽ đủ thì `X4` vẽ đủ; khung `Off` bỏ bớt thì `X4` không bỏ primitive
+    nào đứng trước primitive đầu tiên mà `Off` bỏ.
+  - (b) `X4` không thả texture viewport rảnh cho hình và glyph, như `Off`: trái thang 3.5. Vẫn còn ngoại lệ khi N2 hoặc N3 của
+    khung trước đã thả texture rảnh mà `Off` còn giữ (suy ra từ mã, chưa đo).
+  - (c) `Off` cũng theo thang 3.5 (việc riêng đã đề xuất ở lệch 3): đổi `Off`, trái I-1.
+
+  **A/B hai cây `Off`** (`msaab4f1-ab`, cùng lượt, llvmpipe; `main` `d18b945` và HEAD `ffad41e` lấy bằng `git archive`). Cách đo
+  như b4, nhưng dòng số đo in ngay trong `OffscreenRenderer::render` của bản sao (58 ca; 24 khung headless chỉ có dòng
+  submit). Cả hai `2 passed`;
+  **82/82 tệp giống từng SHA-256**; **249/249 dòng số đo giống**.
+
+  | Chỉ số, tổng các ca | `main` `d18b945` | HEAD `ffad41e` |
+  |---|---:|---:|
+  | submit (58 ca và 24 khung headless) | 82 | 82 |
+  | số pass | 332 | 332 |
+  | lô vẽ | 634 | 634 |
+  | `instance_bytes` | 154.848 | 154.848 |
+  | `targets_created` | 126 | 126 |
+  | `transient_peak_bytes` | 1.116.300 | 1.116.300 |
+  | `scene_target_bytes` | 1.100.800 | 1.100.800 |
+  | byte giữ (`gpu_bytes_held`), cộng các ca | 246.843.364 | 246.843.364 |
+  | `effects_skipped` | 0 | 0 |
+
+  **Kit** (`changes/WP-MSAA-mutations.md` mục "b4 fix1"), hai lượt ngắn: 9 đột biến mới, **20/20 cặp `KILLED`**; chạy lại 6 đột
+  biến của b4, 12/12. MS-84 sống ở lượt đầu với một oracle dự đoán sai; đổi oracle, lượt sau bị bắt.
+
+  **Chưa kiểm sau fix1:** như b4. Thêm: atlas màu (4 MiB) không có trong phép so danh tính primitive, và phép so đó không có ca
+  `R` đang giữ. Thời gian chờ của `R` (`SceneMachine::select`) cũng trừ ở mỗi lượt vẽ, có từ E-D3 (đọc mã, chưa dựng
+  test) và không thuộc việc này; không đổi, nêu để PM quyết.
 - Kết quả b5–b9: chưa có.

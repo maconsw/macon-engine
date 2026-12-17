@@ -1,10 +1,10 @@
-# WP-MSAA: bảng đột biến (6.4, bước b1 đến b4)
+# WP-MSAA: bảng đột biến (6.4, bước b1 đến b4 fix1)
 
 Bảng đầy đủ cho `WP-MSAA.md` mục 6.4 và 10 (b1): mỗi đột biến, tệp, chuỗi thay thế CHÍNH XÁC (cũ → mới, thay đúng
 một lần khớp), lệnh chạy riêng từng oracle dự kiến (`--exact`) và kết quả thật của lượt. Bộ vá là
 [`WP-MSAA-mutations/run.py`](WP-MSAA-mutations/run.py), chép từ kit RT1 (cùng luật phân loại: `KILLED` chỉ khi test
-oracle panic ở một dòng `assert*!` của tệp test oracle). 19 đột biến ở b1, thêm 7 ở b2, 10 ở b3, 5 ở b3 fix1 và 32 ở
-b4 (các mục "b2", "b2 fix1", "b3", "b3 fix1", "b4" cuối tệp):
+oracle panic ở một dòng `assert*!` của tệp test oracle). 19 đột biến ở b1, thêm 7 ở b2, 10 ở b3, 5 ở b3 fix1, 32 ở
+b4 và 9 ở b4 fix1 (các mục "b2", "b2 fix1", "b3", "b3 fix1", "b4", "b4 fix1" cuối tệp):
 
 - Mã của 6.4 kiểm được ở b1: MS-1 đến MS-8, MS-21 (MS-21 ở b1: byte đích của sổ; oracle GPU của 6.4,
   `wide_format_attachment_respects_the_hard_budget`, có từ b4). MS-9 đến MS-26 trừ MS-21 thuộc b2–b7.
@@ -1421,7 +1421,7 @@ hai lần vẽ là `[[1], [1]]`, để tiền đề của ca cũng được ki�
 | MS-10 | `choose_samples` đếm cỡ trùng nhiều lần | `choose_samples_matches_the_model_around_every_threshold` | `KILLED` (`gpu/samples/tests.rs:204`) |
 | MS-10 | `choose_samples` đếm cỡ trùng nhiều lần | `choose_samples_overflow_falls_back_to_one_sample` | `KILLED` (`gpu/samples/tests.rs:238`) |
 | MS-11 | Attachment rảnh không được thả khi dựng hình | `idle_msaa_never_drops_a_primitive` | `KILLED` (`offscreen/msaa_budget_tests.rs:74`) |
-| MS-12 | Chuỗi chữ dài bị cắt trước khi thả attachment rảnh | `idle_msaa_never_drops_a_primitive` | `KILLED` (`offscreen/msaa_budget_tests.rs:74`) |
+| MS-12 | Chuỗi chữ dài bị cắt trước khi thả attachment rảnh | `idle_msaa_never_drops_a_primitive` | `KILLED` (`offscreen/msaa_budget_tests.rs:74`), ở ca **glyph**, không phải ca chuỗi dài: xem "b4 fix1" |
 | MS-13 | Hạ mẫu không đếm | `a_short_budget_draws_single_sample_and_counts_once` | `KILLED` (`offscreen/msaa_budget_tests.rs:204`) |
 | MS-13 | Hạ mẫu không đếm | `wide_format_attachment_respects_the_hard_budget` | `KILLED` (`gpu/format_tests.rs:148`) |
 | MS-15 | Hạ mẫu nhưng vẫn tạo attachment | `a_short_budget_draws_single_sample_and_counts_once` | `KILLED` (`offscreen/msaa_budget_tests.rs:205`) |
@@ -1465,7 +1465,7 @@ hai lần vẽ là `[[1], [1]]`, để tiền đề của ca cũng được ki�
 | MS-78 | Attachment được cấp dù phép chọn từ chối (b3: không xin chỗ) | `a_short_budget_draws_single_sample_and_counts_once` | `KILLED` (`offscreen/msaa_budget_tests.rs:203`) |
 | MS-78 | Attachment được cấp dù phép chọn từ chối (b3: không xin chỗ) | `wide_format_attachment_respects_the_hard_budget` | `KILLED` (`gpu/format_tests.rs:144`) |
 | MS-79 | Phiên chữ không tính lại chỗ sau khi thả ô rảnh | `reclaiming_attachments_widens_the_room_before_text_is_cut` | `KILLED` (`gpu/admit/attachment_tests.rs:120`) |
-| MS-79 | Phiên chữ không tính lại chỗ sau khi thả ô rảnh | `idle_msaa_never_drops_a_primitive` | `KILLED` (`offscreen/msaa_budget_tests.rs:74`) |
+| MS-79 | Phiên chữ không tính lại chỗ sau khi thả ô rảnh | `idle_msaa_never_drops_a_primitive` | `KILLED` (`offscreen/msaa_budget_tests.rs:74`), ở ca **glyph**: xem "b4 fix1" |
 | MS-80 | `release_idle_msaa` thả cả attachment đang bị pin | `release_idle_msaa_frees_only_unpinned_attachments` | `KILLED` (`gpu/targets/tests.rs:955`) |
 | MS-44 | Khung có viewport cũng vẽ lớp chính 4 mẫu (phạm vi b5) | `x4_frames_with_viewports_or_a_scene_stay_single_sampled` | `KILLED` (`offscreen/msaa_tests.rs:370`) |
 | MS-44 | Khung có viewport cũng vẽ lớp chính 4 mẫu (phạm vi b5) | `x4_keeps_passes_and_submits` | `KILLED` (`offscreen/msaa_tests.rs:348`) |
@@ -2432,4 +2432,536 @@ Tệp `crates/macon-engine/src/gpu/targets/book.rs`, thay đúng một lần kh�
   assertion `left == right` failed
     left: 3680
    right: 1600
+  ```
+
+## b4 fix1: khung chờ theo lần thử, ca chữ dài riêng, từng bộ đếm
+
+Chín đột biến mới **MS-81 đến MS-89**, liền sau số lớn nhất đã dùng (MS-80; 6.4 dừng ở MS-26), mỗi phép một mã. Chạy lại
+sáu đột biến của b4 có oracle hay đoạn mã quanh điểm vá vừa đổi: MS-11, MS-12, MS-67, MS-69, MS-70, MS-79.
+
+| Lượt | Mã | Nền | Lần chạy oracle | `KIT_STATUS` |
+|---|---|---|---|---|
+| `msaab4f1-kit1` | MS-81 đến MS-88 | 12/12 `PASS` | 18 `KILLED`, **1 `SURVIVED`** (MS-84) | 1 |
+| `msaab4f1-kit2` | MS-11, 12, 67, 69, 70, 79, 84, 89 | 10/10 `PASS` | 17/17 `KILLED` | 0 |
+
+Lấy lượt sau cùng của mỗi cặp: **15 đột biến, 32/32 cặp `KILLED`**; riêng phần mới 9 đột biến, 20/20. Mã engine và test giống
+nhau ở hai lượt (giữa hai lượt chỉ dời một dòng chú thích của `gpu/samples.rs`).
+
+**MS-84 sống ở lượt đầu với `idle_msaa_never_drops_a_primitive`: dự đoán sai, không phải lỗ phủ.** Bộ đếm luôn 0 thì bậc
+"attachment" trả 0, và bộ vẽ 4 mẫu đi tiếp bậc "mọi ô rảnh", vốn gồm cả attachment: không primitive nào bị bỏ, chỉ THỨ TỰ thả
+sai. Oracle GPU đúng là `a_refused_attachment_keeps_the_scene_target_and_other_idle_slots` (attachment phải bị thả riêng).
+
+**MS-12 (Codex b4 vòng 1, đúng).** Ở b4 nó chỉ bị `idle_msaa_never_drops_a_primitive` bắt, và bắt ở ca **glyph** (10 glyph,
+thiếu 1: chuỗi ngắn cũng bị cắt), nên ca chuỗi dài chưa từng có bằng chứng. Ca chuỗi dài nay là test riêng
+`idle_msaa_never_cuts_a_long_text`; MS-12 và MS-79 đều bị bắt ở đó với "300 primitives/glyphs/viewports dropped".
+
+Bằng chứng đỏ của từng ca trong `idle_msaa_never_drops_a_primitive` (test dừng ở ca đỏ đầu tiên, theo thứ tự hình, glyph,
+glyph màu, viewport):
+
+| Ca | Đột biến làm đỏ đúng ca này |
+|---|---|
+| hình | MS-11 |
+| glyph | MS-12, MS-79: đường cắt chuỗi. Đường xin chỗ từng glyph trong chuỗi **không** bị cắt không có bằng chứng ở ca này; nó được kiểm ở ca glyph màu và ở mô hình CPU `random_sessions_release_attachments_then_the_scene_target` (MS-83) |
+| glyph màu | MS-83 (chỗ của atlas màu) |
+| viewport | không có. Thứ tự thả trước viewport có test riêng `a_viewport_takes_the_room_of_idle_msaa_first` (MS-76, MS-77) |
+
+**MS-88, MS-89 và phép so từng bộ đếm.** MS-88 bị phép so ảnh bắt, và bị `hard_budget_is_never_exceeded_mid_frame` bắt ở khung
+`Off` không bỏ gì, nên chưa chứng minh phép so từng loại. MS-89 giữ nguyên tổng: thông báo là "bỏ (17, 17, 0, 17), Off (17, 0,
+0, 17)" (tổng, hình, viewport, glyph), phép so cũ trên tổng không thấy được.
+
+| đột biến | mô tả | oracle | kết quả (dòng panic) |
+|---|---|---|---|
+| MS-81 | Mỗi lượt vẽ bớt một khung chờ: lượt vẽ lại của lần thử quyết lại | `every_draw_of_an_attempt_shares_one_waiting_decision` | `KILLED` (`gpu/samples/tests.rs:319`) |
+| MS-81 | Mỗi lượt vẽ bớt một khung chờ: lượt vẽ lại của lần thử quyết lại | `a_redraw_spends_one_waiting_frame` | `KILLED` (`offscreen/msaa_budget_tests.rs:802`) |
+| MS-82 | Quyết định chờ của lần thử trước không bị xoá ở đầu lần thử | `a_failed_attachment_blocks_a_fixed_number_of_frames` | `KILLED` (`gpu/samples/tests.rs:294`) |
+| MS-82 | Quyết định chờ của lần thử trước không bị xoá ở đầu lần thử | `every_draw_of_an_attempt_shares_one_waiting_decision` | `KILLED` (`gpu/samples/tests.rs:319`) |
+| MS-82 | Quyết định chờ của lần thử trước không bị xoá ở đầu lần thử | `a_failed_attachment_waits_before_it_is_retried` | `KILLED` (`offscreen/msaa_budget_tests.rs:756`) |
+| MS-83 | `R` vắng: phép nhận chỗ bỏ glyph mà không thả ô rảnh | `random_sessions_release_attachments_then_the_scene_target` | `KILLED` (`gpu/admit/attachment_tests.rs:179`) |
+| MS-83 | `R` vắng: phép nhận chỗ bỏ glyph mà không thả ô rảnh | `idle_msaa_never_drops_a_primitive` | `KILLED` (`offscreen/msaa_budget_tests.rs:74`) |
+| MS-84 | Bộ đếm ô nhiều mẫu luôn 0: attachment rảnh không bao giờ được thả riêng | `release_idle_msaa_frees_only_unpinned_attachments` | `KILLED` (`gpu/targets/tests.rs:955`) |
+| MS-84 | Bộ đếm ô nhiều mẫu luôn 0: attachment rảnh không bao giờ được thả riêng | `release_idle_msaa_scans_nothing_without_attachments` | `KILLED` (`gpu/targets/tests.rs:979`) |
+| MS-84 | Bộ đếm ô nhiều mẫu luôn 0: attachment rảnh không bao giờ được thả riêng | `random_pool_operations_match_the_model` | `KILLED` (`gpu/targets/tests.rs:2274`) |
+| MS-84 | Bộ đếm ô nhiều mẫu luôn 0: attachment rảnh không bao giờ được thả riêng | `a_refused_attachment_keeps_the_scene_target_and_other_idle_slots` | `KILLED` (`offscreen/msaa_budget_tests.rs:856`) |
+| MS-85 | Thả ô nhiều mẫu không trừ bộ đếm | `release_idle_msaa_scans_nothing_without_attachments` | `KILLED` (`gpu/targets/tests.rs:982`) |
+| MS-85 | Thả ô nhiều mẫu không trừ bộ đếm | `random_pool_operations_match_the_model` | `KILLED` (`gpu/targets/tests.rs:2274`) |
+| MS-86 | Ô bị hạn mức từ chối cuối khung bị bỏ mà không qua `free` | `release_idle_msaa_scans_nothing_without_attachments` | `KILLED` (`gpu/targets/tests.rs:987`) |
+| MS-86 | Ô bị hạn mức từ chối cuối khung bị bỏ mà không qua `free` | `random_pool_operations_match_the_model` | `KILLED` (`gpu/targets/tests.rs:2274`) |
+| MS-87 | `release_idle_msaa` luôn duyệt mọi ô, kể cả ở `Off` | `release_idle_msaa_scans_nothing_without_attachments` | `KILLED` (`gpu/targets/tests.rs:977`) |
+| MS-87 | `release_idle_msaa` luôn duyệt mọi ô, kể cả ở `Off` | `idle_viewports_yield_to_a_rect_only_when_msaa_is_requested` | `KILLED` (`offscreen/msaa_budget_tests.rs:385`) |
+| MS-88 | Bộ vẽ 4 mẫu đòi dư một quad cho mỗi hình: bỏ một hình để vẽ một glyph sau nó | `x4_drops_the_primitives_that_off_drops` | `KILLED` (`offscreen/msaa_budget_tests.rs:715`) |
+| MS-88 | Bộ vẽ 4 mẫu đòi dư một quad cho mỗi hình: bỏ một hình để vẽ một glyph sau nó | `hard_budget_is_never_exceeded_mid_frame` | `KILLED` (`offscreen/msaa_budget_tests.rs:507`) |
+| MS-89 | Bộ vẽ 4 mẫu đếm glyph bị bỏ vì ngân sách vào cả bộ đếm hình (tổng không đổi) | `hard_budget_is_never_exceeded_mid_frame` | `KILLED` (`offscreen/msaa_budget_tests.rs:507`) |
+| MS-12 | Chuỗi chữ dài bị cắt trước khi thả attachment rảnh | `idle_msaa_never_cuts_a_long_text` | `KILLED` (`offscreen/msaa_budget_tests.rs:74`) |
+| MS-12 | Chuỗi chữ dài bị cắt trước khi thả attachment rảnh | `idle_msaa_never_drops_a_primitive` | `KILLED` (`offscreen/msaa_budget_tests.rs:74`) |
+| MS-79 | Phiên chữ không tính lại chỗ sau khi thả ô rảnh | `reclaiming_attachments_widens_the_room_before_text_is_cut` | `KILLED` (`gpu/admit/attachment_tests.rs:120`) |
+| MS-79 | Phiên chữ không tính lại chỗ sau khi thả ô rảnh | `idle_msaa_never_cuts_a_long_text` | `KILLED` (`offscreen/msaa_budget_tests.rs:74`) |
+| MS-79 | Phiên chữ không tính lại chỗ sau khi thả ô rảnh | `idle_msaa_never_drops_a_primitive` | `KILLED` (`offscreen/msaa_budget_tests.rs:74`) |
+| MS-11 | Attachment rảnh không được thả khi dựng hình | `idle_msaa_never_drops_a_primitive` | `KILLED` (`offscreen/msaa_budget_tests.rs:74`) |
+| MS-67 | Cấp attachment lỗi thì khung sau thử lại ngay | `a_failed_attachment_blocks_a_fixed_number_of_frames` | `KILLED` (`gpu/samples/tests.rs:294`) |
+| MS-67 | Cấp attachment lỗi thì khung sau thử lại ngay | `a_failed_attachment_waits_before_it_is_retried` | `KILLED` (`offscreen/msaa_budget_tests.rs:756`) |
+| MS-69 | Mọi lỗi scope đều tính là lỗi cấp attachment | `a_failed_attachment_blocks_a_fixed_number_of_frames` | `KILLED` (`gpu/samples/tests.rs:280`) |
+| MS-69 | Mọi lỗi scope đều tính là lỗi cấp attachment | `a_failed_attachment_waits_before_it_is_retried` | `KILLED` (`offscreen/msaa_budget_tests.rs:761`) |
+| MS-70 | Ngân sách đổi không kết thúc thời gian chờ | `a_failed_attachment_blocks_a_fixed_number_of_frames` | `KILLED` (`gpu/samples/tests.rs:300`) |
+| MS-70 | Ngân sách đổi không kết thúc thời gian chờ | `a_failed_attachment_waits_before_it_is_retried` | `KILLED` (`offscreen/msaa_budget_tests.rs:768`) |
+
+### MS-81: Mỗi lượt vẽ bớt một khung chờ: lượt vẽ lại của lần thử quyết lại
+
+Tệp `crates/macon-engine/src/gpu/samples.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-        self.decided = Some(waiting);
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::samples::tests::every_draw_of_an_attempt_shares_one_waiting_decision --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::samples::tests::every_draw_of_an_attempt_shares_one_waiting_decision' panicked at crates/macon-engine/src/gpu/samples/tests.rs:319:17:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  assertion `left == right` failed: vẽ lại ở khung 0, khung 7, lượt 0
+    left: false
+   right: true
+  ```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_budget_tests::a_redraw_spends_one_waiting_frame --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_budget_tests::a_redraw_spends_one_waiting_frame' panicked at crates/macon-engine/src/offscreen/msaa_budget_tests.rs:802:13:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.27s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  assertion `left == right` failed: vẽ lại ở khung chờ 7, khung chờ 7
+    left: [[1], [4]]
+   right: [[1], [1]]
+  ```
+
+### MS-82: Quyết định chờ của lần thử trước không bị xoá ở đầu lần thử
+
+Tệp `crates/macon-engine/src/gpu/samples.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-        self.decided = None;
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::samples::tests::a_failed_attachment_blocks_a_fixed_number_of_frames --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::samples::tests::a_failed_attachment_blocks_a_fixed_number_of_frames' panicked at crates/macon-engine/src/gpu/samples/tests.rs:294:9:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  khung 0
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+  test gpu::samples::tests::a_failed_attachment_blocks_a_fixed_number_of_frames ... FAILED
+  ```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::samples::tests::every_draw_of_an_attempt_shares_one_waiting_decision --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::samples::tests::every_draw_of_an_attempt_shares_one_waiting_decision' panicked at crates/macon-engine/src/gpu/samples/tests.rs:319:17:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  assertion `left == right` failed: vẽ lại ở khung 0, khung 8, lượt 0
+    left: true
+   right: false
+  ```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_budget_tests::a_failed_attachment_waits_before_it_is_retried --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_budget_tests::a_failed_attachment_waits_before_it_is_retried' panicked at crates/macon-engine/src/offscreen/msaa_budget_tests.rs:756:9:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.21s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  assertion `left == right` failed: khung chờ 0
+    left: ([4], 0)
+   right: ([1], 1)
+  ```
+
+### MS-83: `R` vắng: phép nhận chỗ bỏ glyph mà không thả ô rảnh
+
+Tệp `crates/macon-engine/src/gpu/admit.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-(self.reclaim(demand) && self.fits_room(demand))
++(cfg!(any()) && self.reclaim(demand) && self.fits_room(demand))
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::admit::attachment_tests::random_sessions_release_attachments_then_the_scene_target --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::admit::attachment_tests::random_sessions_release_attachments_then_the_scene_target' panicked at crates/macon-engine/src/gpu/admit/attachment_tests.rs:179:13:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  assertion `left == right` failed: seed 6 bước 2 Demand { gpu: 2020, instance: 192 }
+    left: false
+   right: true
+  ```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_budget_tests::idle_msaa_never_drops_a_primitive --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_budget_tests::idle_msaa_never_drops_a_primitive' panicked at crates/macon-engine/src/offscreen/msaa_budget_tests.rs:74:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 1.65s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  glyph màu, attachment rảnh (160, 96): Some(Budget("1 primitives/glyphs/viewports dropped: scene exceeds the resource budget"))
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+  test offscreen::msaa_budget_tests::idle_msaa_never_drops_a_primitive ... FAILED
+  ```
+
+### MS-84: Bộ đếm ô nhiều mẫu luôn 0: attachment rảnh không bao giờ được thả riêng
+
+Tệp `crates/macon-engine/src/gpu/targets/book.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-        self.msaa_slots += usize::from(slot.desc.samples > 1);
+```
+
+Tệp `crates/macon-engine/src/gpu/targets/book.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-            self.msaa_slots -= usize::from(slot.desc.samples > 1);
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::targets::tests::release_idle_msaa_frees_only_unpinned_attachments --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::targets::tests::release_idle_msaa_frees_only_unpinned_attachments' panicked at crates/macon-engine/src/gpu/targets/tests.rs:955:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  assertion `left == right` failed
+    left: 0
+   right: 1600
+  ```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::targets::tests::release_idle_msaa_scans_nothing_without_attachments --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::targets::tests::release_idle_msaa_scans_nothing_without_attachments' panicked at crates/macon-engine/src/gpu/targets/tests.rs:979:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  assertion `left == right` failed
+    left: 0
+   right: 1600
+  ```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::targets::tests::random_pool_operations_match_the_model --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::targets::tests::random_pool_operations_match_the_model' panicked at crates/macon-engine/src/gpu/targets/tests.rs:2274:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  assertion `left == right` failed: seed 0 bước 39 Acquire(TargetDesc { size: (20, 20), format: Output { bytes_per_pixel: 8 }, samples: 4, usage: TargetUsage(1) }, MsaaAttachment): số ô nhiều mẫu
+    left: 0
+   right: 1
+  ```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_budget_tests::a_refused_attachment_keeps_the_scene_target_and_other_idle_slots --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_budget_tests::a_refused_attachment_keeps_the_scene_target_and_other_idle_slots' panicked at crates/macon-engine/src/offscreen/msaa_budget_tests.rs:856:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.24s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  assertion `left == right` failed
+    left: (61440, 388800, 450240)
+   right: (61440, 4800, 66240)
+  ```
+
+### MS-85: Thả ô nhiều mẫu không trừ bộ đếm
+
+Tệp `crates/macon-engine/src/gpu/targets/book.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-            self.msaa_slots -= usize::from(slot.desc.samples > 1);
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::targets::tests::release_idle_msaa_scans_nothing_without_attachments --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::targets::tests::release_idle_msaa_scans_nothing_without_attachments' panicked at crates/macon-engine/src/gpu/targets/tests.rs:982:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  assertion `left == right` failed: attachment đã thả
+    left: 8
+   right: 4
+  ```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::targets::tests::random_pool_operations_match_the_model --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::targets::tests::random_pool_operations_match_the_model' panicked at crates/macon-engine/src/gpu/targets/tests.rs:2274:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  assertion `left == right` failed: seed 0 bước 41 End: số ô nhiều mẫu
+    left: 1
+   right: 0
+  ```
+
+### MS-86: Ô bị hạn mức từ chối cuối khung bị bỏ mà không qua `free`
+
+Tệp `crates/macon-engine/src/gpu/targets/book.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-                None => self.free(i),
++                None => self.slots[i] = None,
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::targets::tests::release_idle_msaa_scans_nothing_without_attachments --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::targets::tests::release_idle_msaa_scans_nothing_without_attachments' panicked at crates/macon-engine/src/gpu/targets/tests.rs:987:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  assertion `left == right` failed: attachment bị từ chối
+    left: 7
+   right: 4
+  ```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::targets::tests::random_pool_operations_match_the_model --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::targets::tests::random_pool_operations_match_the_model' panicked at crates/macon-engine/src/gpu/targets/tests.rs:2274:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  assertion `left == right` failed: seed 0 bước 41 End: số ô nhiều mẫu
+    left: 1
+   right: 0
+  ```
+
+### MS-87: `release_idle_msaa` luôn duyệt mọi ô, kể cả ở `Off`
+
+Tệp `crates/macon-engine/src/gpu/targets/book.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-        if self.msaa_slots == 0 {
++        if self.msaa_slots == 0 && cfg!(any()) {
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::targets::tests::release_idle_msaa_scans_nothing_without_attachments --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::targets::tests::release_idle_msaa_scans_nothing_without_attachments' panicked at crates/macon-engine/src/gpu/targets/tests.rs:977:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  assertion `left == right` failed: chỉ có viewport
+    left: 3
+   right: 0
+  ```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_budget_tests::idle_viewports_yield_to_a_rect_only_when_msaa_is_requested --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_budget_tests::idle_viewports_yield_to_a_rect_only_when_msaa_is_requested' panicked at crates/macon-engine/src/offscreen/msaa_budget_tests.rs:385:13:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.13s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  assertion `left == right` failed: Off: không duyệt ô
+    left: 1
+   right: 0
+  ```
+
+### MS-88: Bộ vẽ 4 mẫu đòi dư một quad cho mỗi hình: bỏ một hình để vẽ một glyph sau nó
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-                if self.acct.headroom(held, here) >= bytes {
++                if self.acct.headroom(held, here) >= bytes + u64::from(self.samples - 1) * 22 {
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_budget_tests::x4_drops_the_primitives_that_off_drops --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_budget_tests::x4_drops_the_primitives_that_off_drops' panicked at crates/macon-engine/src/offscreen/msaa_budget_tests.rs:715:21:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.36s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  viewport trước false, viewport rảnh None, dư 0: X4 bỏ ["hình 0.0", "hình 1.0", "hình 0.1", "hình 1.1", "hình 0.2", "hình 1.2", "glyph 2", "hình 0.3", "hình 1.3", "glyph 3", "hình 0.4", "hình 1.4", "glyph 4", "viewport 0", "hình trong viewport 0", "viewport 1", "hình trong viewport 1", "hình 0.5", "h
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+  test offscreen::msaa_budget_tests::x4_drops_the_primitives_that_off_drops ... FAILED
+  ```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_budget_tests::hard_budget_is_never_exceeded_mid_frame --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_budget_tests::hard_budget_is_never_exceeded_mid_frame' panicked at crates/macon-engine/src/offscreen/msaa_budget_tests.rs:507:9:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.27s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  khung 0 cỡ (128, 64) trần 4265536 nhu cầu 5696: bỏ (1, 1, 0, 0), Off (0, 0, 0, 0)
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+  test offscreen::msaa_budget_tests::hard_budget_is_never_exceeded_mid_frame ... FAILED
+  ```
+
+### MS-89: Bộ vẽ 4 mẫu đếm glyph bị bỏ vì ngân sách vào cả bộ đếm hình (tổng không đổi)
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-                        self.acct.diagnostics.over_budget += queued.over_budget;
++                        self.acct.diagnostics.over_budget += queued.over_budget;
++                        if self.samples > 1 {
++                            self.acct.diagnostics.rects_dropped += queued.over_budget;
++                        }
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_budget_tests::hard_budget_is_never_exceeded_mid_frame --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_budget_tests::hard_budget_is_never_exceeded_mid_frame' panicked at crates/macon-engine/src/offscreen/msaa_budget_tests.rs:507:9:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.62s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  khung 12 cỡ (64, 48) trần 4222211 nhu cầu 4416: bỏ (17, 17, 0, 17), Off (17, 0, 0, 17)
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+  test offscreen::msaa_budget_tests::hard_budget_is_never_exceeded_mid_frame ... FAILED
+  ```
+
+### MS-12 (chạy lại): Chuỗi chữ dài bị cắt trước khi thả attachment rảnh
+
+Điểm vá như mục "b4".
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_budget_tests::idle_msaa_never_cuts_a_long_text --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_budget_tests::idle_msaa_never_cuts_a_long_text' panicked at crates/macon-engine/src/offscreen/msaa_budget_tests.rs:74:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.38s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  chuỗi chữ dài, attachment rảnh (160, 96): Some(Budget("300 primitives/glyphs/viewports dropped: scene exceeds the resource budget"))
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+  test offscreen::msaa_budget_tests::idle_msaa_never_cuts_a_long_text ... FAILED
+  ```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_budget_tests::idle_msaa_never_drops_a_primitive --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_budget_tests::idle_msaa_never_drops_a_primitive' panicked at crates/macon-engine/src/offscreen/msaa_budget_tests.rs:74:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 1.02s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  glyph, attachment rảnh (160, 96): Some(Budget("1 primitives/glyphs/viewports dropped: scene exceeds the resource budget"))
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+  test offscreen::msaa_budget_tests::idle_msaa_never_drops_a_primitive ... FAILED
+  ```
+
+### MS-79 (chạy lại): Phiên chữ không tính lại chỗ sau khi thả ô rảnh
+
+Điểm vá như mục "b4".
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::admit::attachment_tests::reclaiming_attachments_widens_the_room_before_text_is_cut --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::admit::attachment_tests::reclaiming_attachments_widens_the_room_before_text_is_cut' panicked at crates/macon-engine/src/gpu/admit/attachment_tests.rs:120:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  assertion `left == right` failed
+    left: (200, 9900)
+   right: (800, 9900)
+  ```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_budget_tests::idle_msaa_never_cuts_a_long_text --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_budget_tests::idle_msaa_never_cuts_a_long_text' panicked at crates/macon-engine/src/offscreen/msaa_budget_tests.rs:74:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.42s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  chuỗi chữ dài, attachment rảnh (160, 96): Some(Budget("300 primitives/glyphs/viewports dropped: scene exceeds the resource budget"))
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+  test offscreen::msaa_budget_tests::idle_msaa_never_cuts_a_long_text ... FAILED
+  ```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_budget_tests::idle_msaa_never_drops_a_primitive --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_budget_tests::idle_msaa_never_drops_a_primitive' panicked at crates/macon-engine/src/offscreen/msaa_budget_tests.rs:74:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.96s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  glyph, attachment rảnh (160, 96): Some(Budget("1 primitives/glyphs/viewports dropped: scene exceeds the resource budget"))
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+  test offscreen::msaa_budget_tests::idle_msaa_never_drops_a_primitive ... FAILED
+  ```
+
+### MS-11 (chạy lại): Attachment rảnh không được thả khi dựng hình
+
+Điểm vá như mục "b4".
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_budget_tests::idle_msaa_never_drops_a_primitive --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_budget_tests::idle_msaa_never_drops_a_primitive' panicked at crates/macon-engine/src/offscreen/msaa_budget_tests.rs:74:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.38s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  hình, attachment rảnh (160, 96): Some(Budget("1 primitives/glyphs/viewports dropped: scene exceeds the resource budget"))
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+  test offscreen::msaa_budget_tests::idle_msaa_never_drops_a_primitive ... FAILED
+  ```
+
+### MS-67 (chạy lại): Cấp attachment lỗi thì khung sau thử lại ngay
+
+Điểm vá như mục "b4".
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::samples::tests::a_failed_attachment_blocks_a_fixed_number_of_frames --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::samples::tests::a_failed_attachment_blocks_a_fixed_number_of_frames' panicked at crates/macon-engine/src/gpu/samples/tests.rs:294:9:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  khung 0
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+  test gpu::samples::tests::a_failed_attachment_blocks_a_fixed_number_of_frames ... FAILED
+  ```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_budget_tests::a_failed_attachment_waits_before_it_is_retried --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_budget_tests::a_failed_attachment_waits_before_it_is_retried' panicked at crates/macon-engine/src/offscreen/msaa_budget_tests.rs:756:9:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.24s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  assertion `left == right` failed: khung chờ 0
+    left: ([4], 0)
+   right: ([1], 1)
+  ```
+
+### MS-69 (chạy lại): Mọi lỗi scope đều tính là lỗi cấp attachment
+
+Điểm vá như mục "b4".
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::samples::tests::a_failed_attachment_blocks_a_fixed_number_of_frames --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::samples::tests::a_failed_attachment_blocks_a_fixed_number_of_frames' panicked at crates/macon-engine/src/gpu/samples/tests.rs:280:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  không tạo gì: không phải lỗi cấp
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+  test gpu::samples::tests::a_failed_attachment_blocks_a_fixed_number_of_frames ... FAILED
+  ```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_budget_tests::a_failed_attachment_waits_before_it_is_retried --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_budget_tests::a_failed_attachment_waits_before_it_is_retried' panicked at crates/macon-engine/src/offscreen/msaa_budget_tests.rs:761:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.23s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  assertion `left == right` failed
+    left: ([1], 1)
+   right: ([4], 0)
+  ```
+
+### MS-70 (chạy lại): Ngân sách đổi không kết thúc thời gian chờ
+
+Điểm vá như mục "b4".
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::samples::tests::a_failed_attachment_blocks_a_fixed_number_of_frames --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::samples::tests::a_failed_attachment_blocks_a_fixed_number_of_frames' panicked at crates/macon-engine/src/gpu/samples/tests.rs:300:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  ngân sách đổi
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+  test gpu::samples::tests::a_failed_attachment_blocks_a_fixed_number_of_frames ... FAILED
+  ```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_budget_tests::a_failed_attachment_waits_before_it_is_retried --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_budget_tests::a_failed_attachment_waits_before_it_is_retried' panicked at crates/macon-engine/src/offscreen/msaa_budget_tests.rs:768:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1029 filtered out; finished in 0.30s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  assertion `left == right` failed
+    left: ([1], 1)
+   right: ([4], 0)
   ```
