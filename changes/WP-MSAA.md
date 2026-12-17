@@ -509,7 +509,14 @@ khi b8 viết bộ ngẫu nhiên này; WP-PATH dùng lại. Vị trí lấy theo
 
 Kit `changes/WP-MSAA-mutations/run.py` theo kit RT1 (chạy trên home1, cây không có `.git`): vá trong bộ nhớ, khớp đúng
 một lần, khôi phục ở `finally`, nền phải `PASS`, nhóm tiến trình riêng có timeout. `KILLED` chỉ khi panic ở dòng
-`assert*!` của tệp oracle đã khai báo; lỗi validation của wgpu là `INFRA_ERROR`, không tính là bắt được.
+`assert*!` của tệp oracle đã khai báo. Lỗi validation của wgpu có hai trường hợp (sửa sau Codex b2 vòng 1, khớp bộ phân
+loại `classify` của kit):
+
+- **lỗi thoát ra trực tiếp** (panic trong wgpu hay ở bộ xử lý lỗi chưa bắt, `debug_assert`/`unwrap` của engine, tức
+  panic không nằm ở dòng `assert*!` của tệp oracle) là `INFRA_ERROR`, không tính là bắt được;
+- **test bắt lỗi qua error scope** (vd. `with_frame_scopes`), nhận lỗi làm giá trị rồi thất bại ở `assert*!` của chính
+  tệp oracle là `KILLED`: oracle đã khai trước rằng có lỗi validation là kết quả sai (MS-39, MS-40 của b2:
+  `each_pipeline_builds_for_one_and_four_samples` đòi `assert_eq!(error, None, ..)`).
 
 | # | Đột biến | Oracle phải đỏ |
 |---|---|---|
@@ -540,8 +547,10 @@ một lần, khôi phục ở `finally`, nền phải `PASS`, nhóm tiến trìn
 | MS-25 | Tổng attachment của `choose_samples` cộng quấn vòng (`wrapping_add`) | `choose_samples_overflow_falls_back_to_one_sample` |
 | MS-26 | `msaa` gửi bộ chọn đường lấy từ cấu hình thay vì số mẫu hiệu lực | `a_degraded_root_pass_may_take_the_partial_path` |
 
-Đột biến chỉ bị wgpu hoặc `debug_assert` bắt (vd. pipeline 1 mẫu trong pass 4 mẫu) ghi là khoảng trống, như M-13/M-19
-của RT1, không tính vào con số.
+Đột biến chỉ bị lỗi thoát ra trực tiếp bắt (trường hợp đầu ở trên: lỗi validation không test nào bắt qua error scope,
+vd. pipeline 1 mẫu trong pass 4 mẫu ở đường vẽ thật; hay `debug_assert` của engine) ghi là khoảng trống, như M-13/M-19
+của RT1, không tính vào con số. Cùng lỗi đó mà oracle bắt qua error scope rồi đòi bằng `assert*!` (trường hợp sau) thì
+tính là `KILLED`.
 
 ### 6.5 Có `R` mà thiếu chỗ cho attachment (b5)
 

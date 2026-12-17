@@ -32,7 +32,9 @@ deletes anything: cleaning the copy is the launcher's job.
    - TIMEOUT: the run exceeded `--timeout` seconds (process group killed; the output is then drained for at most
      `DRAIN_TIMEOUT` seconds);
    - INFRA_ERROR: anything else (test not found, SKIPPED, panic outside an assertion of test code, e.g. a wgpu
-     validation error, a `debug_assert!` of the engine, an `unwrap`/`expect`, unexpected exit code).
+     validation error that escapes, a `debug_assert!` of the engine, an `unwrap`/`expect`, unexpected exit code).
+     A validation error that the oracle captures in an error scope and then fails an assertion of its test file
+     on is KILLED (6.4 of the plan: the two cases).
 4. Print a table; KIT_STATUS=0 only if every base run is PASS and every predicted oracle run is KILLED.
 
 Self-test of `classify` and of every patch site and oracle name against the real tree (no cargo):

@@ -726,7 +726,8 @@ Self-test 24/24 qua. Nền 3/3 `PASS`; **7/7 lần chạy oracle `KILLED`**; `KI
 | MS-41 | pass có bóng không tạo biến thể pipeline bóng | `off_creates_only_single_sample_pipelines` | `KILLED` (`:201`, 5 ≠ 6) |
 
 Lỗi validation của MS-39, MS-40 do chính test bắt bằng error scope rồi đòi bằng `assert_eq!`, nên là `KILLED` (panic ở
-dòng khẳng định của tệp test), không phải `INFRA_ERROR`.
+dòng khẳng định của tệp test), không phải `INFRA_ERROR`. Đây là trường hợp thứ hai của quy tắc 6.4 (`changes/WP-MSAA.md`,
+đồng bộ ở msaab2-fix1 sau Codex b2 vòng 1): lỗi validation thoát ra trực tiếp mới là `INFRA_ERROR`.
 
 **Khoảng trống (không tính vào con số).** Số mẫu mà `encode_plan` đọc từ mô tả đích của kế hoạch (`TargetDesc::samples`
 của target tạm, của `R`, hằng `SURFACE_SAMPLES`) chưa có đột biến: ở b2 mọi đích đều 1 mẫu, nên thay bằng hằng 1 không
