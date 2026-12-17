@@ -249,6 +249,10 @@ pub(crate) struct Accounting {
     /// khác và ở offscreen). Chỉ `PostMultipliedOutput` ghi, cùng lúc với lúc nó thả hay tạo texture đó.
     pub(crate) staging_bytes: u64,
     pub(crate) diagnostics: Diagnostics,
+    /// Số lần thử xin vẽ nhiều mẫu mà phải vẽ 1 mẫu vì thiếu chỗ (WP-MSAA b4, N4 của 3.5), cộng dồn: một lần mỗi lần
+    /// thử, kể cả khi lần thử vẽ lại (`Gpu::end_attempt` cộng `FrameWork::effects_degraded`). Nội bộ tới khi có cấu
+    /// hình công khai: chưa nằm trong [`Diagnostics`].
+    pub(crate) effects_degraded: u64,
     /// Số buffer instance đã tạo từ đầu (mỗi khung/lớp tạo mới; đo chi phí cấp phát).
     pub(crate) buffers_created: std::sync::atomic::AtomicU64,
 }
@@ -314,6 +318,34 @@ impl Accounting {
             (true, false) => Admission::FitsAfterShed,
             (false, with) => Admission::NoFit { scene_short: !with },
         }
+    }
+
+    /// [`Accounting::admission`] cho phép chọn số mẫu (`gpu/samples.rs`, I-11 của WP-MSAA): `None` nếu tổng GPU (gồm
+    /// `R`) hay tổng CPU tràn `u64`. `admission` cộng bão hoà, nên với trần `u64::MAX` nó coi tổng tràn là vừa.
+    pub(crate) fn checked_admission(
+        &self,
+        held: u64,
+        scene: u64,
+        used_here: u64,
+        demand: Demand,
+    ) -> Option<Admission> {
+        let live = self
+            .pending_instance
+            .checked_add(used_here)?
+            .checked_add(demand.instance)?;
+        self.reserved_cpu.checked_add(live)?;
+        self.reserved_gpu
+            .checked_add(held)?
+            .checked_add(scene)?
+            .checked_add(live)?
+            .checked_add(demand.gpu)?;
+        Some(self.admission(held, scene, used_here, demand))
+    }
+
+    /// Phía GPU có thiếu chỗ cho `demand` khi vẫn giữ `R` (`scene` byte) không: chỉ khi đó thả byte GPU mới giúp được.
+    pub(crate) fn gpu_short(&self, held: u64, scene: u64, used_here: u64, demand: Demand) -> bool {
+        let (gpu, _) = self.totals(held, used_here, demand);
+        gpu.saturating_add(scene) > self.budget.max_gpu_bytes
     }
 
     /// `demand` có vừa trần khi KHÔNG có `R` không: cùng phép tính với [`Accounting::admission`] (`scene =

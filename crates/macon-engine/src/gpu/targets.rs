@@ -348,9 +348,30 @@ impl TargetPool {
     }
 
     /// Bậc 1 của thang từ chối (ADR 0015 QĐ-4): thả mọi ô tạm không có trong `pins` (ô rảnh của khung trước).
-    pub(crate) fn release_idle(&mut self, pins: &FramePins) {
-        self.book.release_idle(pins);
+    /// Trả số byte đã thả.
+    pub(crate) fn release_idle(&mut self, pins: &FramePins) -> u64 {
+        let freed = self.book.release_idle(pins);
         self.sync();
+        freed
+    }
+
+    /// Thả bậc ô rảnh kế tiếp khi một bước không cần texture (hình, chữ) thiếu chỗ GPU (WP-MSAA 3.5): attachment nhiều mẫu
+    /// rảnh; không có, và bộ vẽ xin nhiều mẫu (`samples > 1`), thì mọi ô rảnh. Trả số byte đã thả, 0 khi hết bậc. `Off`
+    /// không bao giờ thả gì ở đây, nên texture viewport rảnh của nó được giữ như trước.
+    pub(crate) fn release_next_idle(&mut self, samples: u32, pins: &FramePins) -> u64 {
+        match self.release_idle_msaa(pins) {
+            0 if samples > 1 => self.release_idle(pins),
+            freed => freed,
+        }
+    }
+
+    /// Bậc 0 của thang (WP-MSAA 3.5): thả attachment nhiều mẫu rảnh, trả số byte đã thả (0: không có, không làm gì thêm).
+    pub(crate) fn release_idle_msaa(&mut self, pins: &FramePins) -> u64 {
+        let freed = self.book.release_idle_msaa(pins);
+        if freed > 0 {
+            self.sync();
+        }
+        freed
     }
 
     /// Cuối khung, sau submit (3.2, E-1): nhả `pins`, chuyển ô đã dùng sang rảnh (đặt trước được thì giữ),

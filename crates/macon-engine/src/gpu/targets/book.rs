@@ -339,6 +339,15 @@ impl Slot {
     }
 }
 
+/// Byte ô tạm của sổ ở MỘT thời điểm ([`PoolBook::transient_bytes`]), cộng có kiểm tràn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TransientBytes {
+    /// Mọi ô tạm (như `bytes_transient`).
+    pub(crate) total: u64,
+    /// Phần không bị pin (phần mà `release_idle` thả): luôn `≤ total`.
+    pub(crate) idle: u64,
+}
+
 /// Kết quả cấp ô.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Acquired {
@@ -425,6 +434,12 @@ pub(crate) struct PoolBook<Q> {
     viewport_created: u64,
     /// Số thứ tự cho ô tạo kế tiếp (`Slot::serial`).
     next_serial: u64,
+    /// Số ô nhiều mẫu đang giữ (bị pin hay rảnh). Chỉ `create` cộng và chỉ `free` trừ: mọi đường khác đặt hay bỏ ô đều đi
+    /// qua hai hàm đó. 0 (luôn vậy ở `Off`) thì `release_idle_msaa` không duyệt ô nào.
+    msaa_slots: usize,
+    /// Số ô mà `release_idle_where` đã duyệt, cộng dồn (chỉ test).
+    #[cfg(test)]
+    slots_scanned: u64,
     /// Mốc sớm nhất một ô `Idle` hết tuổi (`since + t_idle`), `None` nếu không ô rảnh nào hết tuổi được (không có ô
     /// rảnh, hoặc mốc tràn `Instant`). Tính lại ở cuối `end_frame`, `fit_to_quota`, `attach`, `detach`: chỉ
     /// `end_frame` đưa ô vào `Idle`, thao tác khác chỉ bớt ô `Idle`, nên mốc lưu không bao giờ muộn hơn mốc thật (có
@@ -444,6 +459,9 @@ impl<Q: Quota> PoolBook<Q> {
             created: 0,
             viewport_created: 0,
             next_serial: 0,
+            msaa_slots: 0,
+            #[cfg(test)]
+            slots_scanned: 0,
             idle_deadline: None,
             in_frame: false,
         }
@@ -595,14 +613,38 @@ impl<Q: Quota> PoolBook<Q> {
     }
 
     /// Bậc 1 của thang từ chối: thả mọi ô tạm không bị pin (tức mọi ô `Idle`). Không bao giờ ô bền.
-    pub(crate) fn release_idle(&mut self, pins: &FramePins) {
+    /// Trả số byte đã thả.
+    pub(crate) fn release_idle(&mut self, pins: &FramePins) -> u64 {
+        self.release_idle_where(pins, |_| true)
+    }
+
+    /// Bậc 0 của thang từ chối (WP-MSAA 3.5): thả mọi attachment nhiều mẫu rảnh (không bị pin), trả số byte đã thả.
+    /// `Off` không bao giờ có ô như vậy: O(1), không duyệt ô nào.
+    pub(crate) fn release_idle_msaa(&mut self, pins: &FramePins) -> u64 {
+        if self.msaa_slots == 0 {
+            return 0;
+        }
+        self.release_idle_where(pins, |desc| desc.samples > 1)
+    }
+
+    /// Thả mọi ô tạm không bị pin mà `pick` nhận; trả số byte đã thả.
+    fn release_idle_where(&mut self, pins: &FramePins, pick: impl Fn(&TargetDesc) -> bool) -> u64 {
+        let mut freed = 0_u64;
+        #[cfg(test)]
+        {
+            self.slots_scanned += self.slots.len() as u64;
+        }
         for i in 0..self.slots.len() {
-            let transient =
-                self.slots[i].is_some_and(|slot| slot.lifetime() == TargetLifetime::Transient);
+            let transient = self.slots[i]
+                .filter(|slot| slot.lifetime() == TargetLifetime::Transient && pick(&slot.desc));
+            let bytes = transient.map_or(0, |slot| slot.desc.bytes());
+            let transient = transient.is_some();
             if transient && !pins.contains(PoolSlot::at(i)) {
+                freed = freed.saturating_add(bytes);
                 self.free(i);
             }
         }
+        freed
     }
 
     /// Cuối khung (3.2), sau submit duy nhất hoặc sau khi bỏ encoder. Nhận pin của khung; sau lần gọi không
@@ -718,6 +760,32 @@ impl<Q: Quota> PoolBook<Q> {
         )
     }
 
+    /// Byte ô tạm và phần không bị pin của nó, từ một lần duyệt sổ, để `rảnh ≤ giữ` đúng theo cấu trúc (WP-MSAA I-11);
+    /// `None`: tổng tràn `u64`.
+    pub(crate) fn transient_bytes(&self, pins: &FramePins) -> Option<TransientBytes> {
+        let mut out = TransientBytes { total: 0, idle: 0 };
+        for (i, slot) in self.slots.iter().enumerate() {
+            let Some(slot) = slot else { continue };
+            if slot.lifetime() != TargetLifetime::Transient {
+                continue;
+            }
+            let bytes = slot.desc.checked_bytes()?;
+            out.total = out.total.checked_add(bytes)?;
+            if !pins.contains(PoolSlot::at(i)) {
+                out.idle = out.idle.checked_add(bytes)?;
+            }
+        }
+        Some(out)
+    }
+
+    /// Có ô rảnh đúng khoá `desc` không: `acquire(desc)` sẽ dùng lại nó thay vì tạo texture.
+    pub(crate) fn has_idle(&self, desc: &TargetDesc) -> bool {
+        self.slots
+            .iter()
+            .flatten()
+            .any(|slot| slot.desc == *desc && matches!(slot.state, SlotState::Idle { .. }))
+    }
+
     /// Số ô tạm có loại `kind` (`ResourceStats::viewport_textures` với `Viewport`).
     pub(crate) fn transient_count(&self, kind: TargetKind) -> usize {
         self.slots
@@ -745,6 +813,18 @@ impl<Q: Quota> PoolBook<Q> {
     /// Độ dài mảng ô (kể cả chỗ trống); `TargetPool` giữ mảng đối tượng GPU cùng độ dài.
     pub(crate) fn slot_count(&self) -> usize {
         self.slots.len()
+    }
+
+    /// Số ô nhiều mẫu theo bộ đếm của sổ (chỉ test: mô hình so với số ô thật).
+    #[cfg(test)]
+    pub(crate) fn msaa_slots(&self) -> usize {
+        self.msaa_slots
+    }
+
+    /// Số ô mà các lần thả ô rảnh đã duyệt, cộng dồn (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn slots_scanned(&self) -> u64 {
+        self.slots_scanned
     }
 
     fn find_persistent(&self, owner: TargetOwner) -> Option<usize> {
@@ -783,6 +863,7 @@ impl<Q: Quota> PoolBook<Q> {
         self.created += 1;
         slot.serial = self.next_serial;
         self.next_serial += 1;
+        self.msaa_slots += usize::from(slot.desc.samples > 1);
         if let Some(free) = self.slots.iter().position(Option::is_none) {
             self.slots[free] = Some(slot);
             PoolSlot::at(free)
@@ -792,9 +873,10 @@ impl<Q: Quota> PoolBook<Q> {
         }
     }
 
-    /// Thả ô `i`; trả byte về cache nếu đã đặt trước.
+    /// Thả ô `i`; trả byte về cache nếu đã đặt trước. Nơi duy nhất bỏ một ô khỏi sổ.
     fn free(&mut self, i: usize) {
         if let Some(slot) = self.slots[i].take() {
+            self.msaa_slots -= usize::from(slot.desc.samples > 1);
             let bytes = slot.reserved_bytes();
             if bytes > 0
                 && let Some(memory) = self.memory.as_mut()
@@ -876,7 +958,7 @@ impl<Q: Quota> PoolBook<Q> {
                     });
                 }
                 // Chưa đặt trước: không có gì để trả.
-                None => self.slots[i] = None,
+                None => self.free(i),
             }
         }
     }

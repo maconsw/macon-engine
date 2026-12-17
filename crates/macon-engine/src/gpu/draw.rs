@@ -27,7 +27,9 @@
 //!
 //! Vẽ nhiều mẫu (WP-MSAA b3): khung D không có viewport có thể vẽ lớp chính vào một attachment 4 mẫu của pool
 //! (`Gpu::msaa_attachment`, cấp và pin ngay trước khi chọn đường) rồi resolve vào đích trong cùng pass; số pass và số
-//! submit không đổi. Mã sản phẩm hôm nay luôn xin 1 mẫu (`Gpu::samples`).
+//! submit không đổi. Mã sản phẩm hôm nay luôn xin 1 mẫu (`Gpu::samples`). Attachment xin chỗ trong `ResourceBudget` SAU khi
+//! dựng (b4, `gpu/samples.rs`): thiếu chỗ thì cả khung 1 mẫu, đếm `effects_degraded`, không bao giờ bỏ primitive vì nó;
+//! attachment rảnh của khung trước được thả trước khi bỏ bất kỳ hình, glyph hay viewport nào.
 //!
 //! Byte instance của viewport đã dựng nằm trong `pending_instance` tới khi khung submit (WP-RT1 3.5): dữ liệu
 //! CPU của mọi lớp sống tới encode, nên lớp dựng sau nhận chỗ trên tổng đó.
@@ -42,7 +44,7 @@ use crate::resource::{Accounting, Admission, BYTES_PER_QUAD, Demand};
 use crate::text::TextSystem;
 use crate::time::Instant;
 
-use super::admit::{Admit, Item};
+use super::admit::{Admit, Item, SceneHolder};
 use super::batch::{BatchKind, BatchPlan, InstanceBuffers};
 use super::clip::PixelRect;
 use super::context::Gpu;
@@ -56,6 +58,7 @@ use super::plan::{
 };
 use super::retained::policy::{Decision, FrameDamage, FrameInput, PathCaps, SceneBudget};
 use super::retained::{SceneHold, ScenePool, SceneStore};
+use super::samples::{SampleChoice, choose_samples};
 use super::shadow::{
     BYTES_PER_SHADOW, ShadowKind, clip_quad, effect_chain_bounds, plan_shadow, shadow_instance,
 };
@@ -365,6 +368,7 @@ impl Gpu {
         self.paint.begin_frame();
         // Bóng đã vẽ: lần vẽ lại của cùng lần thử (atlas glyph đầy) chỉ đếm lần vẽ sau, như `effects_skipped`.
         self.work.shadows = 0;
+        self.work.effects_degraded = 0;
         let watch_drops = tracking || retained;
         let drops_before = if watch_drops { self.drop_mark() } else { 0 };
         // Đọc `R` MỘT lần mỗi khung, sau `begin_frame` (có thể vừa bỏ `R`). Không có `output` (cửa sổ, cờ
@@ -408,7 +412,7 @@ impl Gpu {
             }
         }
         // 3.5: chọn số mẫu và pin attachment TRƯỚC khi chọn đường.
-        let attachment = self.msaa_attachment(&children, retained, physical);
+        let attachment = self.msaa_attachment(&children, retained, physical, built.used());
         let decision = if retained {
             self.choose_path(frame_damage, built.used())
         } else {
@@ -448,18 +452,24 @@ impl Gpu {
 
     /// Attachment nhiều mẫu cho pass lớp chính của khung, cấp từ pool và pin tới hết khung; `None`: cả khung vẽ 1
     /// mẫu. WP-MSAA b3: chỉ khung không có viewport và không có `R` (đường D) vẽ nhiều mẫu; khung khác 1 mẫu tới
-    /// b5. Chưa xin chỗ trong `ResourceBudget` (b4, N1–N4): mã sản phẩm không bao giờ xin nhiều mẫu
-    /// (`Gpu::samples` = 1). Mô tả không biểu diễn được (`TooLarge`): 1 mẫu.
+    /// b5 và không tính là hạ mẫu. Xin chỗ qua [`Gpu::grant_attachments`] với `live` byte instance của lớp chính; không
+    /// đủ, hoặc đang chờ sau một lần cấp lỗi (`AttachmentRetry`, một quyết định cho mọi lượt vẽ của lần thử): 1 mẫu, đếm.
+    /// Mã sản phẩm không bao giờ xin nhiều mẫu (`Gpu::samples` = 1).
     fn msaa_attachment(
         &mut self,
         children: &[ChildLayer],
         retained: bool,
         physical: (u32, u32),
+        live: u64,
     ) -> Option<MsaaAttachment> {
         if self.samples != MSAA_SAMPLES || retained || !children.is_empty() {
             return None;
         }
         let desc = self.targets.msaa_desc(physical);
+        if !self.grant_attachments(&[desc], live) {
+            return None;
+        }
+        let created = self.targets.created();
         let slot = self
             .targets
             .acquire(
@@ -469,7 +479,49 @@ impl Gpu {
                 &mut self.frame_pins,
             )
             .ok()?;
+        if self.targets.created() != created {
+            self.attachment_retry.created();
+        }
+        #[cfg(test)]
+        {
+            let total =
+                self.acct.reserved_gpu + self.gpu_bytes_held() + self.acct.pending_instance + live;
+            super::admit::note_attachment(total, self.acct.budget.max_gpu_bytes);
+        }
         Some(MsaaAttachment { desc, slot })
+    }
+
+    /// Có chỗ cho mọi attachment nhiều mẫu `attachments` của khung không (`gpu/samples.rs`, nhánh N1–N4 của WP-MSAA
+    /// 3.5); làm phần thả của nhánh đó, TRƯỚC khi người gọi cấp và pin. `live`: byte instance của lớp chính. `false`: cả
+    /// khung 1 mẫu; `R` và ô rảnh khác giữ nguyên, chỉ attachment rảnh bị thả, hạ mẫu đếm một lần mỗi lần thử
+    /// (`FrameWork::effects_degraded`; lần vẽ lại đặt lại trước).
+    pub(super) fn grant_attachments(&mut self, attachments: &[TargetDesc], live: u64) -> bool {
+        let choice = if self.attachment_retry.blocks(self.budget_key()) {
+            SampleChoice::Single
+        } else {
+            choose_samples(
+                &self.acct,
+                self.targets.book(),
+                &self.frame_pins,
+                self.held_outside_pool(),
+                live,
+                attachments,
+            )
+        };
+        match choice {
+            SampleChoice::Keep => {}
+            SampleChoice::ReleaseIdle => self.release_idle_viewports(),
+            SampleChoice::ReleaseIdleAndScene => {
+                self.release_idle_viewports();
+                self.scene_hold().shed_scene();
+            }
+            SampleChoice::Single => {
+                self.release_idle_attachments();
+                self.work.effects_degraded = 1;
+                return false;
+            }
+        }
+        true
     }
 
     /// Chọn đường cho khung (bộ vẽ có `R`), sau khi dựng instance (`live` byte) và tính damage.
@@ -1053,6 +1105,7 @@ impl Gpu {
                                 targets: &mut self.targets,
                                 pins: &self.frame_pins,
                             },
+                            samples: self.samples,
                         };
                         let mut admit = if live {
                             Admit::new(&self.acct, &mut scene, held, here)
@@ -1115,17 +1168,25 @@ impl Gpu {
                     let fits = if build.live() {
                         let held = self.held_without_scene();
                         let scene = super::admit::scene_bytes(&self.scene_hold());
-                        if self.acct.admission(held, scene, here, demand) != Admission::Fits {
-                            // Thang ADR 0015 QĐ-4: texture rảnh của khung trước trả lại TRƯỚC khi thả `R`.
+                        let short = |gpu: &Self, held| {
+                            gpu.acct.admission(held, scene, here, demand) != Admission::Fits
+                        };
+                        if short(self, held)
+                            && (self.release_idle_attachments() == 0
+                                || short(self, self.held_without_scene()))
+                        {
+                            // Thang ADR 0015 QĐ-4: texture rảnh của khung trước trả lại TRƯỚC khi thả `R`; attachment
+                            // rảnh trước nữa (WP-MSAA 3.5).
                             self.release_idle_viewports();
                         }
                         // Chỉ vừa khi không có `R` ⇒ `R` bị thả TRƯỚC khi tạo texture.
                         self.admit(Item::Viewport, here, demand)
                     } else {
-                        // `R` vắng: như trước E-D3 (texture rảnh của khung trước trả lại rồi thử lại).
+                        // `R` vắng: như trước E-D3 (texture rảnh của khung trước trả lại rồi thử lại), attachment rảnh
+                        // đi trước.
                         let fits =
                             |gpu: &Self| gpu.acct.fits(gpu.held_without_scene(), here, demand);
-                        fits(self) || {
+                        fits(self) || (self.release_idle_attachments() > 0 && fits(self)) || {
                             self.release_idle_viewports();
                             fits(self)
                         }
@@ -1231,13 +1292,29 @@ impl Gpu {
     }
 
     /// Có chỗ cho `bytes` byte instance mới ở lớp `build` (đã dựng `here` byte) không: phép nhận chỗ đầy đủ
-    /// khi `R` sống (có thể thả `R`), phép kiểm trước E-D3 khi `R` vắng (không đọc `R`).
+    /// khi `R` sống (có thể thả `R`), phép kiểm trước E-D3 khi `R` vắng (không đọc `R`). Thiếu chỗ GPU thì ô rảnh
+    /// của pool được thả từng bậc rồi xét lại (WP-MSAA I-6, `TargetPool::release_next_idle`; nhánh `R` sống: trong `Admit`).
+    /// `Off` không có gì để thả ở đây.
     #[inline]
     fn instance_fits(&mut self, build: &LayerBuild<'_>, here: u64, bytes: u64) -> bool {
         if build.live() {
             self.admit(Item::Rect, here, Demand::instance(bytes))
         } else {
-            self.acct.headroom(self.held_without_scene(), here) >= bytes
+            let demand = Demand::instance(bytes);
+            loop {
+                let held = self.held_without_scene();
+                if self.acct.headroom(held, here) >= bytes {
+                    return true;
+                }
+                if !self.acct.gpu_short(held, 0, here, demand)
+                    || self
+                        .targets
+                        .release_next_idle(self.samples, &self.frame_pins)
+                        == 0
+                {
+                    return false;
+                }
+            }
         }
     }
 
