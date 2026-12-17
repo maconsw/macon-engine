@@ -1584,10 +1584,13 @@ fn arbitrary_plans_match_the_reference_checker() {
     let (mut shared, mut partial) = (0u32, 0u32);
     // Kế hoạch hợp lệ có pass vẽ vào attachment 4 mẫu (WP-MSAA b1), và kế hoạch hợp lệ với đích 8 B/px.
     let (mut msaa_valid, mut wide_valid) = (0u32, 0u32);
-    // Ca mà K7/K13 từ chối (WP-MSAA b1): số mẫu ngoài {1, 4}, pass nhiều mẫu không resolve, nạp `R` 4 mẫu còn nội
-    // dung; và kế hoạch hợp lệ resolve `R` 4 mẫu vào surface.
+    // Ca mà K7/K13/K6 từ chối (WP-MSAA b1): số mẫu ngoài {1, 4}, pass nhiều mẫu không resolve, nạp `R` 4 mẫu còn nội
+    // dung, đích resolve có `TRANSIENT`; và kế hoạch hợp lệ resolve `R` 4 mẫu vào surface. Mỗi ca bị từ chối chỉ
+    // được đếm khi CHÍNH pass mà `validate` báo (`PlanError.pass`) có nguyên nhân đó, và nguyên nhân ấy là duy nhất
+    // trong các điều kiện của luật.
     let (mut odd_samples, mut unresolved, mut scene_load, mut scene_resolved) =
         (0u32, 0u32, 0u32, 0u32);
+    let mut transient_resolve = 0u32;
     for seed in 0..SEEDS {
         let mut rng = Rng::new(seed);
         let (fx, plan) = arbitrary_case(&mut rng);
@@ -1616,25 +1619,49 @@ fn arbitrary_plans_match_the_reference_checker() {
                 .filter(|p| matches!(p.work, PassWork::Draw(_)))
         };
         let to_scene = |p: &&PassDesc| p.target == TargetRef::Persistent(TargetOwner::Scene);
-        let rejected = |kind| got.as_ref().is_err_and(|e| e.kind == kind);
+        // Pass `Draw` bị từ chối bằng luật `kind` (`PlanError.pass`), hoặc `None`.
+        let rejected = |kind: PlanErrorKind| match &got {
+            Err(e) if e.kind == kind => e
+                .pass
+                .and_then(|i| plan.passes.get(i))
+                .filter(|p| matches!(p.work, PassWork::Draw(_))),
+            _ => None,
+        };
+        // Pass không lấy mẫu target nhiều mẫu: lỗi K13 của nó là nửa thao tác, không phải nửa lấy mẫu.
+        let samples_none = |p: &PassDesc| p.reads.iter().all(|&r| samples(r) == 1);
+        // K7: số mẫu ngoài {1, 4} tự nó đủ để K7 từ chối, bất kể usage hay định dạng.
         odd_samples += u32::from(
             rejected(PlanErrorKind::AttachmentMismatch)
-                && plan
-                    .transients
-                    .iter()
-                    .any(|t| ![1, 4].contains(&t.desc.samples)),
+                .is_some_and(|p| ![1, 4].contains(&samples(p.target))),
         );
-        unresolved += u32::from(
-            rejected(PlanErrorKind::MultisampleMisuse)
-                && draws().any(|p| samples(p.target) > 1 && p.resolve_to.is_none()),
-        );
-        scene_load += u32::from(
-            rejected(PlanErrorKind::MultisampleMisuse)
-                && fx.scene_valid
-                && draws()
-                    .filter(to_scene)
-                    .any(|p| samples(p.target) > 1 && p.load == Load::Load),
-        );
+        // K13 thao tác: thiếu resolve tự nó đủ để từ chối.
+        unresolved +=
+            u32::from(rejected(PlanErrorKind::MultisampleMisuse).is_some_and(|p| {
+                samples(p.target) > 1 && samples_none(p) && p.resolve_to.is_none()
+            }));
+        // K13 thao tác vào `R` 4 mẫu với `Discard` và resolve đúng: chỉ còn `Load` là nguyên nhân (K4 đã qua, nên `R`
+        // có nội dung).
+        scene_load += u32::from(rejected(PlanErrorKind::MultisampleMisuse).is_some_and(|p| {
+            to_scene(&p)
+                && samples(p.target) > 1
+                && samples_none(p)
+                && p.load == Load::Load
+                && p.store == Store::Discard
+                && p.resolve_to.is_some()
+        }));
+        // K6: mọi điều kiện khác của K6 đúng, chỉ `TRANSIENT` của đích resolve sai.
+        transient_resolve += u32::from(rejected(PlanErrorKind::ResolveMismatch).is_some_and(|p| {
+            let target = plan.desc(p.target, &env);
+            let resolve = p.resolve_to.and_then(|r| plan.desc(r, &env));
+            target.zip(resolve).is_some_and(|(t, r)| {
+                t.samples > 1
+                    && r.samples == 1
+                    && r.size == t.size
+                    && r.format == t.format
+                    && r.usage.contains(ATT)
+                    && r.usage.contains(TargetUsage::TRANSIENT)
+            })
+        }));
         scene_resolved += u32::from(
             got.is_ok()
                 && draws()
@@ -1653,7 +1680,8 @@ fn arbitrary_plans_match_the_reference_checker() {
     println!(
         "MODEL plan arbitrary seeds={SEEDS} valid={valid} by_kind={kinds:?} shared_slot={shared} \
          partial_copy={partial} msaa_valid={msaa_valid} wide_valid={wide_valid} odd_samples={odd_samples} \
-         unresolved={unresolved} scene_load={scene_load} scene_resolved={scene_resolved}"
+         unresolved={unresolved} scene_load={scene_load} scene_resolved={scene_resolved} \
+         transient_resolve={transient_resolve}"
     );
     assert!(
         shared > 0 && partial > 0,
@@ -1664,8 +1692,13 @@ fn arbitrary_plans_match_the_reference_checker() {
         "thiếu kế hoạch hợp lệ có attachment 4 mẫu hay đích 8 B/px"
     );
     assert!(
-        odd_samples > 0 && unresolved > 0 && scene_load > 0 && scene_resolved > 0,
-        "thiếu ca số mẫu lạ, pass nhiều mẫu không resolve, nạp R 4 mẫu, hay resolve R 4 mẫu"
+        odd_samples > 0
+            && unresolved > 0
+            && scene_load > 0
+            && scene_resolved > 0
+            && transient_resolve > 0,
+        "thiếu ca số mẫu lạ, pass nhiều mẫu không resolve, nạp R 4 mẫu, resolve R 4 mẫu, hay đích resolve có \
+         TRANSIENT"
     );
     // Khoảng một nửa hợp lệ, và mọi luật đều có ca bị vi phạm.
     assert!(
