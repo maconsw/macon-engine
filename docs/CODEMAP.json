@@ -779,7 +779,7 @@
           {
             "file": "tests/clip.rs",
             "match": "import",
-            "tests": 9
+            "tests": 10
           },
           {
             "file": "tests/hardening_repro.rs",
@@ -1179,7 +1179,7 @@
           {
             "file": "tests/clip.rs",
             "match": "import",
-            "tests": 9
+            "tests": 10
           },
           {
             "file": "tests/font_resolution.rs",
@@ -5081,7 +5081,7 @@
           {
             "file": "tests/clip.rs",
             "match": "import",
-            "tests": 9
+            "tests": 10
           },
           {
             "file": "tests/image_decode.rs",
@@ -6175,7 +6175,7 @@
           {
             "file": "tests/clip.rs",
             "match": "import",
-            "tests": 9
+            "tests": 10
           },
           {
             "file": "tests/hardening_repro.rs",
@@ -9414,7 +9414,7 @@
           {
             "file": "tests/clip.rs",
             "match": "import",
-            "tests": 9
+            "tests": 10
           },
           {
             "file": "tests/font_resolution.rs",

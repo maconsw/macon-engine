@@ -107,7 +107,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `budget_peak.rs` (theo import; 1 test)
   - `budget_slots.rs` (theo import; 1 test)
   - `budget_total.rs` (theo import; 3 test)
-  - `clip.rs` (theo import; 9 test)
+  - `clip.rs` (theo import; 10 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
   - `headless.rs` (theo import; 8 test)
@@ -178,7 +178,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `budget_peak.rs` (theo import; 1 test)
   - `budget_slots.rs` (theo import; 1 test)
   - `budget_total.rs` (theo import; 3 test)
-  - `clip.rs` (theo import; 9 test)
+  - `clip.rs` (theo import; 10 test)
   - `font_resolution.rs` (theo import; 24 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
@@ -353,7 +353,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Test đơn vị trong module (`#[test]`): 162
 - Test tích hợp (`tests/`):
   - `api_hygiene.rs` (theo import; 15 test)
-  - `clip.rs` (theo import; 9 test)
+  - `clip.rs` (theo import; 10 test)
   - `image_decode.rs` (theo import; 20 test)
 
 ## headless
@@ -449,7 +449,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `alpha_pixels.rs` (theo import; 11 test)
   - `api_hygiene.rs` (theo import; 15 test)
   - `budget.rs` (theo import; 10 test)
-  - `clip.rs` (theo import; 9 test)
+  - `clip.rs` (theo import; 10 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)
   - `headless.rs` (theo import; 8 test)
@@ -674,7 +674,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `alpha_pixels.rs` (theo import; 11 test)
   - `budget.rs` (theo import; 10 test)
   - `budget_peak.rs` (theo import; 1 test)
-  - `clip.rs` (theo import; 9 test)
+  - `clip.rs` (theo import; 10 test)
   - `font_resolution.rs` (theo import; 24 test)
   - `hardening_repro.rs` (theo import; 16 test)
   - `hardening_repro2.rs` (theo import; 10 test)

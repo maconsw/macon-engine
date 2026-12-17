@@ -10,10 +10,10 @@
 
 mod common;
 
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use common::scissor_probe::{ScissorReport, Verdict, line};
-use common::{MsaaRenderer, probe_scissor_of};
+use common::scissor_probe::{Verdict, line};
+use common::{AdapterId, MsaaRenderer, ProbeCache, probe_scissor_of};
 use macon_engine::display_list::{
     ClipGroup, ClipShape, DisplayList, RectPrimitive, TextPrimitive, ViewportPrimitive,
 };
@@ -74,16 +74,39 @@ fn is_background(p: [u8; 4]) -> bool {
     p[..3].iter().all(|c| c.abs_diff(26) <= 1)
 }
 
+/// Codex b6 vòng 1: kết quả dò từng được nhớ một lần cho cả tiến trình, nên bộ vẽ trên adapter khác dùng nhầm kết quả đó.
+#[test]
+fn a_probe_result_is_only_used_for_the_adapter_it_ran_on() {
+    let id = |name: &str, backend| AdapterId {
+        name: name.to_owned(),
+        backend,
+        vendor: 1,
+        device: 2,
+        driver: "d".to_owned(),
+    };
+    let ids = [
+        id("a", wgpu::Backend::Vulkan),
+        id("b", wgpu::Backend::Vulkan),
+        id("a", wgpu::Backend::Gl),
+    ];
+    let mut cache = ProbeCache::new();
+    let mut probes = Vec::new();
+    for round in 0..2 {
+        for (i, id) in ids.iter().enumerate() {
+            let result = cache.get_or_probe(id, || {
+                probes.push(i);
+                i
+            });
+            assert_eq!(result, i, "lượt {round}: kết quả của adapter khác ({id})");
+        }
+    }
+    assert_eq!(probes, [0, 1, 2], "mỗi adapter dò đúng một lần");
+}
+
 /// Một test GPU tại một thời điểm trong tiến trình này. Gọi SAU `watchdog!`.
 fn alone() -> MutexGuard<'static, ()> {
     static GPU: Mutex<()> = Mutex::new(());
     GPU.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Kết quả dò scissor 4 mẫu trên adapter của `x4`, một lần mỗi lượt chạy.
-fn scissor_report(x4: &MsaaRenderer) -> &'static ScissorReport {
-    static REPORT: OnceLock<ScissorReport> = OnceLock::new();
-    REPORT.get_or_init(|| probe_scissor_of(x4))
 }
 
 /// Chạy `check` ở `Msaa::Off`, rồi ở `Msaa::X4` nếu scissor 4 mẫu của adapter sạch. Adapter lọt kiểu đã biết: bỏ qua phần
@@ -96,19 +119,16 @@ fn at_every_msaa(test: &str, mut check: impl FnMut(&mut MsaaRenderer)) {
         return;
     };
     check(&mut off);
-    let report = scissor_report(&x4);
-    let adapter = x4.r.adapter_name().to_owned();
+    let (adapter, report) = probe_scissor_of(&x4);
     match &report.verdict {
         Verdict::Clean => {
             check(&mut x4);
-            line(&format!(
-                "PASS msaa-scissor-exact test={test} adapter=\"{adapter}\""
-            ));
+            line(&format!("PASS msaa-scissor-exact test={test} {adapter}"));
         }
         Verdict::KnownLeak => line(&format!(
             "SKIPPED-CAPABILITY: msaa-scissor-leak test={test} skipped=exact-clip-at-4-samples \
-             adapter=\"{adapter}\" probe=known-leak top_row={} left_column={} corner={} values={} \
-             evidence: (1) probe ran in this run on the adapter of the renderer; (2) this line; (3) \
+             {adapter} probe=known-leak top_row={} left_column={} corner={} values={} \
+             evidence: (1) probe ran in this run on this adapter, the one of the renderer; (2) this line; (3) \
              x4_scissor_leak_is_only_the_top_row_and_left_column must pass in the same run; (4) the \
              same checks passed at Msaa::Off before the probe",
             report.leak.top_row,
@@ -517,15 +537,15 @@ fn x4_scissor_leak_is_only_the_top_row_and_left_column() {
             scenes += 1;
         }
     }
-    let verdict = &scissor_report(&x4).verdict;
+    let (adapter, report) = probe_scissor_of(&x4);
+    let verdict = &report.verdict;
     line(&format!(
-        "MEASURED msaa-engine-clip-public adapter=\"{}\" probe={verdict:?} scenes={scenes} \
-         top_row={top_row} left_column={left_column}",
-        x4.r.adapter_name()
+        "MEASURED msaa-engine-clip-public {adapter} probe={verdict:?} scenes={scenes} \
+         top_row={top_row} left_column={left_column}"
     ));
     match verdict {
         Verdict::Clean => assert_eq!((top_row, left_column), (0, 0)),
         Verdict::KnownLeak => assert!(top_row > 0 && left_column > 0),
-        Verdict::Other(detail) => panic!("scissor 4 mẫu lệch kiểu lạ: {detail}"),
+        Verdict::Other(detail) => panic!("{adapter}: scissor 4 mẫu lệch kiểu lạ: {detail}"),
     }
 }

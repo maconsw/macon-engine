@@ -16,7 +16,7 @@ pub mod golden;
 pub mod scissor_probe;
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use macon_engine::Error;
@@ -129,24 +129,88 @@ impl MsaaRenderer {
     }
 }
 
-/// Dò scissor 4 mẫu ở định dạng của ảnh offscreen trên một device riêng của CÙNG adapter với `renderer` (cùng cách xin, và tên
-/// phải trùng). Không qua khoá GPU của engine: bên gọi phải bảo đảm không test nào khác trong tiến trình đang dùng GPU.
-pub fn probe_scissor_of(renderer: &MsaaRenderer) -> scissor_probe::ScissorReport {
+/// Định danh adapter của một phép dò: hai adapter cùng tên nhưng khác backend hay driver là hai định danh.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdapterId {
+    pub name: String,
+    pub backend: wgpu::Backend,
+    pub vendor: u32,
+    pub device: u32,
+    pub driver: String,
+}
+
+impl AdapterId {
+    fn of(info: wgpu::AdapterInfo) -> Self {
+        Self {
+            name: info.name,
+            backend: info.backend,
+            vendor: info.vendor,
+            device: info.device,
+            driver: format!("{} {}", info.driver, info.driver_info),
+        }
+    }
+}
+
+impl std::fmt::Display for AdapterId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "adapter=\"{}\" backend={:?} driver=\"{}\"",
+            self.name, self.backend, self.driver
+        )
+    }
+}
+
+/// Kết quả dò theo định danh adapter, mỗi định danh dò đúng một lần trong tiến trình.
+pub struct ProbeCache<T>(Vec<(AdapterId, T)>);
+
+impl<T: Clone> ProbeCache<T> {
+    pub const fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    /// Kết quả của đúng adapter `id`; chưa có thì chạy `probe`.
+    pub fn get_or_probe(&mut self, id: &AdapterId, probe: impl FnOnce() -> T) -> T {
+        if let Some((_, known)) = self.0.iter().find(|(known, _)| known == id) {
+            return known.clone();
+        }
+        let result = probe();
+        self.0.push((id.clone(), result.clone()));
+        result
+    }
+}
+
+/// Dò scissor 4 mẫu ở định dạng của ảnh offscreen trên một device riêng của CÙNG adapter với `renderer`; trả kèm định danh
+/// adapter đã dò. Mỗi lần gọi đều xin lại adapter đúng cách `OffscreenRenderer::new` xin và đòi tên trùng với bộ vẽ ĐANG
+/// dùng (API công khai chỉ cho biết tên), rồi mới tra kết quả theo định danh: kết quả của adapter khác không bao giờ được
+/// dùng. Không qua khoá GPU của engine: bên gọi phải bảo đảm không test nào khác trong tiến trình đang dùng GPU.
+pub fn probe_scissor_of(renderer: &MsaaRenderer) -> (AdapterId, Arc<scissor_probe::ScissorReport>) {
+    static REPORTS: Mutex<ProbeCache<Arc<scissor_probe::ScissorReport>>> =
+        Mutex::new(ProbeCache::new());
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         force_fallback_adapter: renderer.prefer_software,
         ..Default::default()
     }))
     .expect("adapter của phép dò");
+    let id = AdapterId::of(adapter.get_info());
     assert_eq!(
-        adapter.get_info().name,
+        id.name,
         renderer.r.adapter_name(),
         "phép dò phải chạy trên adapter của bộ vẽ"
     );
-    let (device, queue) =
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-            .expect("device của phép dò");
-    scissor_probe::probe_scissor(&device, &queue, wgpu::TextureFormat::Rgba8UnormSrgb)
+    let mut reports = REPORTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let report = reports.get_or_probe(&id, || {
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .expect("device của phép dò");
+        Arc::new(scissor_probe::probe_scissor(
+            &device,
+            &queue,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        ))
+    });
+    (id, report)
 }
 
 struct Entry {
