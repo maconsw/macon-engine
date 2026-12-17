@@ -1,0 +1,356 @@
+"""Self-test của kit đột biến WP-MSAA (run.py, chép từ self-test của kit RT1): không cargo, không GPU.
+
+Chạy từ gốc repo: python -m unittest discover -s changes/WP-MSAA-mutations -p "test_*.py"
+
+Bốn phần: cây giả (tệp Rust nhỏ dựng trong thư mục tạm, đầu ra cargo giả) cho từng nhánh của bộ phân loại; kiểm
+nền tảng (kit chỉ chạy trên POSIX); đường dọn tiến trình sau timeout (lệnh python giả, chỉ chạy trên POSIX); và mã
+THẬT của repo cho các điểm mà kit dựa vào: mỗi điểm vá khớp đúng một lần (kiểm trong bộ nhớ, không ghi tệp), mỗi
+oracle là một hàm `#[test]` có thật, và mọi oracle dự kiến đều nằm trong danh sách chạy ở lượt nền. Đổi mã mà quên
+kit thì test này đỏ.
+"""
+
+import contextlib
+import io
+import os
+import re
+import signal
+import sys
+import tempfile
+import time
+import unittest
+
+import run
+
+ENG = run.ENG
+NAME = "gpu::targets::tests::random_pool_operations_match_the_model"
+REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+
+FAKE = {
+    f"{ENG}/src/gpu/targets/tests.rs": """\
+fn compare(at: &str, a: u64, b: u64) {
+    assert_eq!(a, b, "{at}: tập ô");
+}
+
+#[test]
+fn random_pool_operations_match_the_model() {
+    let got = book.acquire(desc).expect("cấp");
+    assert!(
+        held <= quota,
+        "P-1"
+    );
+    panic!("không phải assert"); // assert!(x)
+}
+""",
+    f"{ENG}/src/gpu/targets/book.rs": """\
+fn end_frame() {
+    debug_assert!(self.in_frame, "end_frame không có begin_frame (E-1)");
+    let x = self.slots[i].unwrap();
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn unit() {
+        assert!(false);
+    }
+}
+
+fn after_tests() {
+    assert!(self.ok, "production sau module test");
+}
+""",
+}
+
+
+def failed_output(path, line, *message, name=NAME):
+    """Đầu ra cargo của một test `name` đỏ vì panic tại `path:line` với các dòng thông báo `message`."""
+    return "\n".join([
+        "   Compiling macon-engine v0.1.0-alpha.1",
+        "running 1 test",
+        f"thread '{name}' panicked at {path}:{line}:9:",
+        *message,
+        "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace",
+        f"test {name} ... FAILED",
+        "",
+        "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 864 filtered out",
+    ]) + "\n"
+
+
+def line_of(text, needle, nth=0):
+    """Số dòng (từ 1) của lần xuất hiện thứ `nth` của `needle` trong `text`."""
+    hits = [i + 1 for i, line in enumerate(text.split("\n")) if needle in line]
+    return hits[nth]
+
+
+class FakeTreeTest(unittest.TestCase):
+    """Từng nhánh của `classify` trên cây giả."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for path, text in FAKE.items():
+            full = os.path.join(folder.name, path)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+        cwd = os.getcwd()
+        os.chdir(folder.name)
+        self.addCleanup(os.chdir, cwd)
+
+    def verdict(self, path, needle, *message, nth=0, code=101):
+        line = line_of(FAKE[path], needle, nth)
+        return run.classify(failed_output(path, line, *message), code, False, NAME, True)
+
+    def test_assertion_of_a_test_helper_is_killed(self):
+        path = f"{ENG}/src/gpu/targets/tests.rs"
+        verdict, reason = self.verdict(path, "assert_eq!(a, b", "seed 3 bước 7: tập ô")
+        self.assertEqual(verdict, "KILLED", reason)
+
+    def test_multiline_assertion_is_killed_at_its_first_line(self):
+        path = f"{ENG}/src/gpu/targets/tests.rs"
+        verdict, reason = self.verdict(path, "assert!(", "P-1")
+        self.assertEqual(verdict, "KILLED", reason)
+
+    def test_debug_assert_of_the_engine_is_infra_error(self):
+        path = f"{ENG}/src/gpu/targets/book.rs"
+        verdict, reason = self.verdict(path, "debug_assert!(self.in_frame", "end_frame không có begin_frame")
+        self.assertEqual(verdict, "INFRA_ERROR", reason)
+        self.assertIn("outside test code", reason)
+        # Module test nội tuyến không được phân tích: chỉ hai tệp test của oracle tính là mã test.
+        verdict, reason = self.verdict(path, "assert!(false)", "assertion failed: false")
+        self.assertEqual(verdict, "INFRA_ERROR", reason)
+
+    def test_assertion_after_the_test_module_is_infra_error(self):
+        # Review r1: assertion production sau dấu `}` đóng `mod tests` từng bị tính là KILLED.
+        path = f"{ENG}/src/gpu/targets/book.rs"
+        verdict, reason = self.verdict(path, "assert!(self.ok", "production sau module test")
+        self.assertEqual(verdict, "INFRA_ERROR", reason)
+        self.assertIn("outside test code", reason)
+
+    def test_only_the_oracle_test_files_are_test_code(self):
+        self.assertTrue(run.in_test_code(f"{ENG}/src/gpu/plan/tests.rs", 1))
+        self.assertTrue(run.in_test_code(f"{ENG}/src/gpu/targets/tests.rs", 1))
+        self.assertTrue(run.in_test_code(f"{ENG}/src/gpu/format_tests.rs", 1))
+        for other in [f"{ENG}/src/gpu/targets/book.rs", f"{ENG}/src/gpu/plan.rs", f"{ENG}/src/gpu/targets.rs",
+                      f"{ENG}/src/gpu/draw.rs", f"{ENG}/src/gpu/retained/policy.rs",
+                      f"{ENG}/src/gpu/retained/tests.rs", f"{ENG}/src/gpu/msaa_probe_tests.rs",
+                      f"{ENG}/tests/offscreen/main.rs", f"{ENG}/src/offscreen/submit_tests.rs"]:
+            self.assertFalse(run.in_test_code(other, 1), other)
+
+    def test_every_test_file_is_a_source_of_oracles(self):
+        self.assertEqual(sorted(run.TEST_FILES), sorted(set(run.ORACLE_SOURCES.values())))
+
+    def test_gpu_oracles_run_with_require_gpu(self):
+        # Không có adapter thì test GPU in SKIPPED và qua; kit đặt MACON_REQUIRE_GPU=1 cho mọi lần chạy oracle.
+        script = "import os, sys; print('running 1 test'); sys.exit(0 if os.environ.get('MACON_REQUIRE_GPU') == '1' else 3)"
+        out, code, timed_out = run.run_command([sys.executable, "-c", script], 30)
+        self.assertEqual((code, timed_out), (0, False), out)
+
+    def test_every_oracle_runs_in_the_lib_test_binary(self):
+        for oracle in run.ALL_ORACLES:
+            cmd = run.test_cmd(oracle)
+            self.assertEqual(cmd[:6], ["cargo", "test", "-p", "macon-engine", "--locked", "--lib"], oracle[1])
+            self.assertEqual(cmd[-3:], ["--exact", oracle[1], "--nocapture"])
+
+    def test_unwrap_expect_and_panic_are_infra_error(self):
+        verdict, _ = self.verdict(f"{ENG}/src/gpu/targets/book.rs", ".unwrap()", "called `Option::unwrap()`")
+        self.assertEqual(verdict, "INFRA_ERROR")
+        verdict, _ = self.verdict(f"{ENG}/src/gpu/targets/tests.rs", '.expect("cấp")', "cấp: lỗi")
+        self.assertEqual(verdict, "INFRA_ERROR")
+        verdict, _ = self.verdict(f"{ENG}/src/gpu/targets/tests.rs", 'panic!("không phải assert")', "x")
+        self.assertEqual(verdict, "INFRA_ERROR")
+
+    def test_panic_outside_the_engine_is_infra_error(self):
+        out = failed_output("/rustc/abc/library/core/src/slice/index.rs", 10, "index out of bounds")
+        self.assertEqual(run.classify(out, 101, False, NAME, True)[0], "INFRA_ERROR")
+
+    def test_other_outcomes(self):
+        ok = f"running 1 test\ntest {NAME} ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored\n"
+        self.assertEqual(run.classify(ok, 0, False, NAME, False)[0], "PASS")
+        self.assertEqual(run.classify(ok, 0, False, NAME, True)[0], "SURVIVED")
+        self.assertEqual(run.classify("running 1 test\nSKIPPED: x\n" + ok, 0, False, NAME, True)[0], "INFRA_ERROR")
+        self.assertEqual(run.classify("running 0 tests\n", 0, False, NAME, True)[0], "INFRA_ERROR")
+        self.assertEqual(run.classify("", -9, True, NAME, True)[0], "TIMEOUT")
+        self.assertEqual(run.classify("error[E0308]: mismatched types\n", 101, False, NAME, True)[0], "BUILD_ERROR")
+        path = f"{ENG}/src/gpu/targets/tests.rs"
+        verdict, _ = self.verdict(path, "assert_eq!(a, b", "x", code=134)
+        self.assertEqual(verdict, "INFRA_ERROR")
+
+
+class PlatformTest(unittest.TestCase):
+    """Kit chỉ chạy trên POSIX: kiểm nền tảng trước mọi việc khác."""
+
+    def test_platform_problem(self):
+        self.assertIsNone(run.platform_problem("posix", True))
+        self.assertIn("POSIX", run.platform_problem("nt", False))
+        self.assertIn("POSIX", run.platform_problem("posix", False))
+
+    def test_main_stops_with_infra_error_off_posix(self):
+        original = run.platform_problem
+        run.platform_problem = lambda: "the kit runs on POSIX only"
+        self.addCleanup(setattr, run, "platform_problem", original)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = run.main(1)
+        self.assertEqual(code, 1)
+        self.assertIn("INFRA_ERROR: the kit runs on POSIX only", out.getvalue())
+        self.assertIn("KIT_STATUS=1", out.getvalue())
+        self.assertNotIn("=== BASE", out.getvalue())
+
+
+def process_gone(pid):
+    """Tiến trình `pid` không còn chạy: không tồn tại, hoặc là zombie chờ được thu (Linux, `/proc`)."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as f:
+            return f.read().rsplit(")", 1)[1].split()[0] == "Z"
+    except (OSError, IndexError):
+        return False
+
+
+def kill_quietly(pid):
+    """Dọn tiến trình con nếu kit để sót (test đỏ): SIGKILL, bỏ qua lỗi."""
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+@unittest.skipUnless(os.name == "posix", "kit chỉ chạy trên POSIX")
+class CleanupTest(unittest.TestCase):
+    """Đường dọn tiến trình sau timeout của `run`: lệnh giả (python), không cargo."""
+
+    def run_fake(self, child, timeout=1, ready=None):
+        """`run` với lệnh giả: tiến trình cha sinh con chạy `child` (giữ đầu ghi pipe), chờ tệp `ready` (nếu có,
+        tối đa 10 s), in `running 1 test`, ngủ. Trả (loại, thời gian chạy)."""
+        wait = ""
+        if ready:
+            wait = ("deadline = time.monotonic() + 10\n"
+                    f"while not os.path.exists({ready!r}) and time.monotonic() < deadline:\n"
+                    "    time.sleep(0.01)\n")
+        script = ("import os, subprocess, sys, time\n"
+                  f"subprocess.Popen([sys.executable, '-c', {child!r}])\n"
+                  + wait
+                  + "print('running 1 test', flush=True)\n"
+                  "time.sleep(60)\n")
+        original = run.test_cmd
+        run.test_cmd = lambda oracle: [sys.executable, "-c", script]
+        self.addCleanup(setattr, run, "test_cmd", original)
+        started = time.monotonic()
+        verdict = run.run("SELF", ("lib", NAME), timeout, mutated=True)
+        return verdict, time.monotonic() - started
+
+    def test_timeout_kills_the_whole_group(self):
+        # Review b1 r1: chỉ đòi TIMEOUT và thời gian thì vẫn xanh khi chỉ tiến trình cha bị giết (nhánh bỏ chờ pipe
+        # trả về sau ~`DRAIN_TIMEOUT`). Con ghi pid của nó vào tệp trước khi cha in dòng đầu (đồng bộ: con chắc chắn
+        # đã chạy trước timeout), rồi test đòi con đã dừng.
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        ready = os.path.join(folder.name, "child.pid")
+        child = ("import os, time\n"
+                 f"with open({ready!r} + '.tmp', 'w') as f:\n"
+                 "    f.write(str(os.getpid()))\n"
+                 f"os.replace({ready!r} + '.tmp', {ready!r})\n"
+                 "time.sleep(60)\n")
+        timeout = 3
+        verdict, elapsed = self.run_fake(child, timeout=timeout, ready=ready)
+        self.assertEqual(verdict, "TIMEOUT")
+        self.assertTrue(os.path.exists(ready), "tiến trình con chưa khởi chạy trước timeout")
+        with open(ready) as f:
+            pid = int(f.read())
+        self.addCleanup(kill_quietly, pid)
+        deadline = time.monotonic() + 5
+        while not process_gone(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(process_gone(pid), f"tiến trình con {pid} còn chạy sau timeout")
+        # Cả nhóm bị giết thì pipe đóng ngay: không phải chờ hết `DRAIN_TIMEOUT`.
+        self.assertLess(elapsed, timeout + run.DRAIN_TIMEOUT - 1)
+
+    def test_timeout_does_not_wait_for_a_pipe_holder_outside_the_group(self):
+        # Cháu tự tách phiên (killpg không tới) và giữ pipe 20 s: `run` không được chờ EOF.
+        verdict, elapsed = self.run_fake("import os, time; os.setsid(); time.sleep(20)")
+        self.assertEqual(verdict, "TIMEOUT")
+        self.assertLess(elapsed, 15)
+
+
+class RealTreeTest(unittest.TestCase):
+    """Các điểm kit dựa vào có trong mã thật của repo."""
+
+    def setUp(self):
+        cwd = os.getcwd()
+        os.chdir(REPO)
+        self.addCleanup(os.chdir, cwd)
+
+    def test_every_patch_site_matches_exactly_once(self):
+        for mid, _, patches, _ in run.MUTANTS:
+            files = run.patched(mid, patches)
+            for path, (original, mutated) in files.items():
+                self.assertNotEqual(original, mutated, f"{mid}: {path}")
+                self.assertEqual(run.read(path), original, f"{mid}: patched() không được ghi tệp")
+
+    def test_every_oracle_is_a_real_test_and_runs_at_base(self):
+        for mid, _, _, oracles in run.MUTANTS:
+            self.assertTrue(oracles, mid)
+            for oracle in oracles:
+                self.assertIn(oracle, run.ALL_ORACLES, f"{mid}: {oracle[1]} không chạy ở lượt nền")
+        self.assertEqual(len(run.ALL_ORACLES), len(set(run.ALL_ORACLES)))
+        for binary, name in run.ALL_ORACLES:
+            self.assertEqual(binary, "lib", name)
+            # Tiền tố dài nhất khớp: mỗi oracle thuộc đúng một tệp test của kit.
+            prefix = max((p for b, p in run.ORACLE_SOURCES if b == binary and name.startswith(p)), key=len)
+            fn = name[len(prefix):]
+            self.assertNotIn("::", fn, name)
+            source = run.read(run.ORACLE_SOURCES[(binary, prefix)])
+            self.assertRegex(source, r"#\[test\]\n(?:#\[[^\n]*\]\n)*fn " + re.escape(fn) + r"\(\)", name)
+
+    def test_mutant_ids_are_unique_and_cover_the_b1_ids_of_the_plan(self):
+        ids = [m[0] for m in run.MUTANTS]
+        self.assertEqual(len(ids), len(set(ids)))
+        # 6.4: MS-1..MS-8 và MS-21 kiểm được ở b1; MS-9..MS-26 trừ MS-21 thuộc b2..b7 nên chưa có.
+        for n in list(range(1, 9)) + [21]:
+            self.assertIn(f"MS-{n}", ids)
+        for n in range(9, 27):
+            if n != 21:
+                self.assertNotIn(f"MS-{n}", ids)
+
+    def test_extra_ids_do_not_reuse_ids_of_the_plan(self):
+        # Review b1 r1: kit từng dùng MS-24..MS-26 cho đột biến khác với MS-24..MS-26 của bảng 6.4. Mỗi id một đột
+        # biến: id của kit có trong bảng 6.4 chỉ là các id b1 (MS-1..MS-8, MS-21); id thêm lớn hơn mọi id của bảng.
+        with open(os.path.join("changes", "WP-MSAA.md"), encoding="utf-8") as f:
+            section = f.read().split("\n### 6.4 ", 1)[1].split("\n### ", 1)[0]
+        planned = set(re.findall(r"^\| (MS-\d+) \|", section, re.M))
+        self.assertIn("MS-26", planned, "không đọc được bảng 6.4")
+        b1 = {f"MS-{n}" for n in list(range(1, 9)) + [21]}
+        ids = {m[0] for m in run.MUTANTS}
+        self.assertEqual(ids & planned, b1)
+        top = max(int(i[3:]) for i in planned)
+        extra = ids - b1
+        self.assertTrue(all(int(i[3:]) > top for i in extra), sorted(extra))
+        # Id cũ của kit: đều là id của 6.4 (lý do đổi), không còn trong kit; id mới là đột biến của kit.
+        self.assertTrue(set(run.RENAMED) <= planned)
+        self.assertFalse(set(run.RENAMED) & ids)
+        self.assertTrue(set(run.RENAMED.values()) <= extra)
+
+    def test_report_reads_old_ids_of_a_saved_log(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        log = os.path.join(folder.name, "mut.log")
+        name = run.T_BYTES[1]
+        with open(log, "w", encoding="utf-8") as f:
+            f.write(f"--- MS-25 {name}: exit 101, ran=True, verdict=KILLED (assertion)\n    x\nKIT_STATUS=0\n")
+        blocks, status = run.parse_log(log)
+        self.assertEqual(status, "KIT_STATUS=0")
+        self.assertEqual(blocks[("MS-34", name)][2], "KILLED")
+        self.assertNotIn(("MS-25", name), blocks)
+
+    def test_every_oracle_is_predicted_by_some_mutant(self):
+        predicted = {o for _, _, _, oracles in run.MUTANTS for o in oracles}
+        self.assertEqual(sorted(predicted), sorted(run.ALL_ORACLES))
+
+if __name__ == "__main__":
+    unittest.main()

@@ -56,9 +56,7 @@ use super::shadow::{
     BYTES_PER_SHADOW, ShadowKind, clip_quad, effect_chain_bounds, plan_shadow, shadow_instance,
 };
 use super::target::viewport_placement;
-use super::targets::book::{
-    FramePins, PoolSlot, TargetDesc, TargetFormat, TargetKind, TargetOwner, TargetUsage,
-};
+use super::targets::book::{FramePins, PoolSlot, TargetDesc, TargetKind, TargetOwner, TargetUsage};
 
 /// Tint của instance blit viewport: màu alpha thẳng nhân vào texel premultiplied (`blit.wgsl`), trắng đục
 /// là ghép nguyên. Chưa có API đặt opacity cho viewport nên là hằng; test trong crate đổi được qua
@@ -467,7 +465,7 @@ impl Gpu {
             output.is_some_and(|texture| texture.usage().contains(wgpu::TextureUsages::COPY_DST));
         let surface = TargetDesc {
             size: physical,
-            format: TargetFormat::Output,
+            format: self.targets.output(),
             samples: 1,
             usage: if copy_dst {
                 TargetUsage::ATTACHMENT.union(TargetUsage::COPY_DST)
@@ -545,7 +543,7 @@ impl Gpu {
                 continue;
             }
             match plan.viewport(
-                TargetDesc::viewport(child.size),
+                TargetDesc::viewport(child.size, self.targets.output()),
                 child.slot,
                 LayerIndex(i as u32),
                 clear_rgba(child.clear),
@@ -967,7 +965,9 @@ impl Gpu {
                         self.record_leaf(build, || None);
                         continue;
                     };
-                    let new_bytes = u64::from(size.0) * u64::from(size.1) * 4;
+                    // Byte theo định dạng thật của đích (WP-MSAA 7.1), cùng mô tả mà pool cấp bên dưới.
+                    let desc = TargetDesc::viewport(size, self.targets.output());
+                    let new_bytes = desc.bytes();
                     // Texture mới cùng tồn tại với atlas, texture khác, `R` và instance đã dựng (của lớp
                     // này và các lớp ngoài): kiểm tổng, không kiểm riêng từng giai đoạn.
                     // Cả instance blit của chính viewport này (64 B, ghi sau khi vẽ xong viewport con)
@@ -1004,7 +1004,7 @@ impl Gpu {
                     }
                     let Ok(slot) = self.targets.acquire(
                         &self.core.device,
-                        TargetDesc::viewport(size),
+                        desc,
                         TargetKind::Viewport,
                         &mut self.frame_pins,
                     ) else {

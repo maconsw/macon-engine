@@ -1,13 +1,13 @@
 //! Kế hoạch khung (ADR 0015 QĐ-7, WP-RT1 3.1 và 3.3): danh sách pass dựng trên CPU, kiểm trước khi encode
-//! (luật K1–K11; K12 ở `declare`), khoảng sống và đỉnh byte của target tạm, và máy trạng thái một lần thử
-//! (bảng 4.3).
+//! (luật K1–K11 và K13 của WP-MSAA 3.4; K12 ở `declare`), khoảng sống và đỉnh byte của target tạm, và máy
+//! trạng thái một lần thử (bảng 4.3).
 //!
 //! Thuần CPU: không `wgpu`, không đọc đồng hồ. Target tạm là ô của sổ pool (`targets::book`), được khai vào kế
 //! hoạch kèm mô tả và chỉ số ô; phép kiểm đọc sổ qua `PoolState` (K11).
 
 use super::clip::PixelRect;
 use super::targets::book::{
-    FramePins, PoolSlot, PoolState, TargetDesc, TargetFormat, TargetKind, TargetOwner, TargetUsage,
+    FramePins, MSAA_SAMPLES, PoolSlot, PoolState, TargetDesc, TargetKind, TargetOwner, TargetUsage,
 };
 
 #[cfg(test)]
@@ -43,7 +43,8 @@ pub(crate) enum Load {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Store {
     Store,
-    // Người nhận: WP-BLUR (pass trung gian không lưu); hôm nay chỉ test luật K4.
+    // Người nhận: WP-MSAA b3 (attachment nhiều mẫu, K13), WP-BLUR (pass trung gian không lưu); hôm nay chỉ
+    // test luật K4 và K13.
     #[cfg_attr(not(test), allow(dead_code))]
     Discard,
 }
@@ -153,18 +154,26 @@ pub(crate) enum PlanErrorKind {
     LoadWithoutContent,
     /// K5: đọc `Surface`.
     SurfaceRead,
-    /// K6: resolve sai (số mẫu, cỡ, định dạng, usage, hoặc trên pass chép).
+    /// K6: resolve sai (số mẫu, cỡ, định dạng, usage: đích resolve thiếu `ATTACHMENT` hoặc có `TRANSIENT`; hoặc
+    /// trên pass chép).
     ResolveMismatch,
-    /// K7: đích của pass `Draw` không hợp pipeline (usage, định dạng, số mẫu).
+    /// K7: đích của pass `Draw` không hợp pipeline: thiếu `ATTACHMENT`, định dạng khác định dạng đích, số mẫu
+    /// ngoài {1, `MSAA_SAMPLES`}, `TRANSIENT` trên target 1 mẫu, hoặc target nhiều mẫu có usage ngoài
+    /// `ATTACHMENT | TRANSIENT`.
     AttachmentMismatch,
     /// K8: pass chép sai usage, định dạng, số mẫu hay vùng. Chép vùng con không làm đích có nội dung (K2).
     CopyMismatch,
     /// K9: target lấy mẫu thiếu `SAMPLED`.
     NotSampled,
-    /// K10: target tạm khai mà không được ghi hoặc không được đọc.
+    /// K10: target tạm khai mà không được dùng: 1 mẫu thì không được ghi hoặc không được đọc; nhiều mẫu thì
+    /// không pass nào resolve từ nó.
     UnusedTransient,
     /// K11: ô chết, không `InUse`, không bị pin, sai mô tả, hoặc chủ bền không có ô.
     DeadTarget,
+    /// K13 (WP-MSAA 3.4): target nhiều mẫu bị lấy mẫu (`reads`), hoặc pass vẽ vào nó không `Clear`, không
+    /// `Discard` hay không resolve. Chép từ/vào nó là K8; `Load` trên attachment tạm (không bao giờ có nội
+    /// dung vì `Discard`) là K4.
+    MultisampleMisuse,
 }
 
 /// Số target tạm tối đa của một kế hoạch: mọi giá trị của `TargetId(u16)`.
@@ -334,8 +343,11 @@ impl FramePlan {
         });
     }
 
-    /// Kiểm K1–K11 theo thứ tự pass; trong một pass theo thứ tự K1, K11, K5, K3, K2, K4, K6, K7, K8, K9; K10
-    /// sau pass cuối. Trả lỗi đầu tiên, hoặc khoảng sống khi hợp lệ.
+    /// Kiểm K1–K11 và K13 theo thứ tự pass; trong một pass theo thứ tự K1, K11, K5, K3, K13 (lấy mẫu), K2,
+    /// K4, K6, K7, K13 (thao tác), K8, K9; K10 sau pass cuối. K13 tách hai nửa để mỗi nửa có lỗi riêng: lấy
+    /// mẫu attachment đứng trước K2 (attachment không bao giờ có nội dung nên K2 sẽ che nó), thao tác đứng sau
+    /// K6/K7 (resolve và pipeline sai được báo bằng luật của chúng). Trả lỗi đầu tiên, hoặc khoảng sống khi
+    /// hợp lệ.
     pub(crate) fn validate(&self, env: &PlanEnv<'_>) -> Result<Lifetimes, PlanError> {
         let n = self.transients.len();
         // Nội dung hiện có của từng target: tạm, `R`, đích.
@@ -346,6 +358,8 @@ impl FramePlan {
         };
         let mut written = vec![false; n];
         let mut read = vec![false; n];
+        // Target nhiều mẫu đã được resolve (K10 của target nhiều mẫu).
+        let mut resolved = vec![false; n];
         let mut first = vec![usize::MAX; n];
         let mut last = vec![0; n];
         for (i, pass) in self.passes.iter().enumerate() {
@@ -380,6 +394,14 @@ impl FramePlan {
             {
                 return fail(PlanErrorKind::ReadWriteSame);
             }
+            // K13, lấy mẫu: không pass nào đọc attachment nhiều mẫu qua bind group.
+            if pass
+                .reads
+                .iter()
+                .any(|&r| self.desc(r, env).is_some_and(|d| d.samples > 1))
+            {
+                return fail(PlanErrorKind::MultisampleMisuse);
+            }
             // K2
             if pass.sources().any(|r| !content.has(r)) {
                 return fail(PlanErrorKind::ReadBeforeWrite);
@@ -392,7 +414,8 @@ impl FramePlan {
             let Some(target) = self.desc(pass.target, env) else {
                 return fail(PlanErrorKind::DeadTarget);
             };
-            // K6
+            // K6. Đích resolve là target 1 mẫu: như K7 với đích vẽ 1 mẫu, không được có `TRANSIENT` (K7 chỉ xét
+            // `pass.target`, nên đích resolve phải được kiểm ở đây).
             if let Some(resolve) = pass.resolve_to {
                 let ok = is_draw
                     && self.desc(resolve, env).is_some_and(|r| {
@@ -401,18 +424,35 @@ impl FramePlan {
                             && r.size == target.size
                             && r.format == target.format
                             && r.usage.contains(TargetUsage::ATTACHMENT)
+                            && !r.usage.contains(TargetUsage::TRANSIENT)
                     });
                 if !ok {
                     return fail(PlanErrorKind::ResolveMismatch);
                 }
             }
             // K7
+            let usage_fits = match target.samples {
+                1 => !target.usage.contains(TargetUsage::TRANSIENT),
+                MSAA_SAMPLES => TargetUsage::ATTACHMENT
+                    .union(TargetUsage::TRANSIENT)
+                    .contains(target.usage),
+                _ => false,
+            };
             if is_draw
                 && !(target.usage.contains(TargetUsage::ATTACHMENT)
-                    && target.format == TargetFormat::Output
-                    && target.samples == 1)
+                    && target.format == env.surface.format
+                    && usage_fits)
             {
                 return fail(PlanErrorKind::AttachmentMismatch);
+            }
+            // K13, thao tác: pass vẽ vào attachment nhiều mẫu xoá, bỏ nội dung và resolve (I-3).
+            if is_draw
+                && target.samples > 1
+                && !(matches!(pass.load, Load::Clear(_))
+                    && pass.store == Store::Discard
+                    && pass.resolve_to.is_some())
+            {
+                return fail(PlanErrorKind::MultisampleMisuse);
             }
             // K8
             if let PassWork::Copy { src, rect } = pass.work {
@@ -455,6 +495,9 @@ impl FramePlan {
             content.set(pass.target, stored);
             if let Some(resolve) = pass.resolve_to {
                 content.set(resolve, true);
+                if let TargetRef::Transient(id) = pass.target {
+                    resolved[id.index()] = true;
+                }
             }
             for r in [Some(pass.target), pass.resolve_to].into_iter().flatten() {
                 if let TargetRef::Transient(id) = r
@@ -473,8 +516,16 @@ impl FramePlan {
                 }
             }
         }
-        // K10
-        if (0..n).any(|id| !written[id] || !read[id]) {
+        // K10: target 1 mẫu phải được ghi và được đọc; target nhiều mẫu không bao giờ được đọc (K13) nên thay
+        // bằng: có ít nhất một pass resolve từ nó.
+        let unused = |id: usize| {
+            if self.transients[id].desc.samples > 1 {
+                !resolved[id]
+            } else {
+                !written[id] || !read[id]
+            }
+        };
+        if (0..n).any(unused) {
             return Err(PlanError {
                 kind: PlanErrorKind::UnusedTransient,
                 pass: None,

@@ -68,8 +68,10 @@ impl Quota for FakeQuota {
     }
 }
 
-const A: TargetDesc = TargetDesc::viewport((20, 20));
-const B: TargetDesc = TargetDesc::viewport((24, 20));
+/// Định dạng đích của các test sổ: 4 byte mỗi pixel (`Rgba8UnormSrgb`).
+const FMT: TargetFormat = TargetFormat::Output { bytes_per_pixel: 4 };
+const A: TargetDesc = TargetDesc::viewport((20, 20), FMT);
+const B: TargetDesc = TargetDesc::viewport((24, 20), FMT);
 const MS: u64 = 1_000_000;
 
 /// Đồng hồ giả: mốc gốc cố định, thời điểm = gốc + `ms`.
@@ -193,7 +195,7 @@ fn s0_end_frame_does_not_read_the_clock() {
     book.begin_frame();
     assert_eq!(end(&mut book, clock.at(0), FramePins::default()).1, 0);
     // Chỉ có ô bền (`R`): vẫn không có ô tạm.
-    ensure(&mut book, TargetDesc::scene((32, 32)));
+    ensure(&mut book, TargetDesc::scene((32, 32), FMT));
     book.begin_frame();
     assert_eq!(end(&mut book, clock.at(5), FramePins::default()).1, 0);
     assert_eq!(book.slot_count(), 1);
@@ -210,7 +212,7 @@ fn s0_fit_to_quota_does_not_read_the_clock() {
 #[test]
 fn s0_ensure_persistent_creates_a_slot() {
     let mut book = new_book(IdlePolicy::ADR, None);
-    let desc = TargetDesc::scene((32, 16));
+    let desc = TargetDesc::scene((32, 16), FMT);
     let got = ensure(&mut book, desc);
     assert!(got.created);
     assert_eq!(
@@ -303,7 +305,7 @@ fn s1_s2_ignore_persistent_events() {
     let got = book
         .acquire(A, TargetKind::Viewport, &mut pins)
         .expect("cấp ô");
-    ensure(&mut book, TargetDesc::scene(A.size));
+    ensure(&mut book, TargetDesc::scene(A.size, FMT));
     book.drop_persistent(TargetOwner::Scene, &pins);
     assert_eq!(
         state(&book, got.slot),
@@ -541,8 +543,8 @@ fn s3_trim_drops_most_idle_then_highest_slot() {
     let clock = Clock::new();
     let quota = FakeQuota::with_quota(1 << 20);
     let mut book = new_book(IdlePolicy::ADR, Some(&quota));
-    let c = TargetDesc::viewport((16, 20));
-    let d = TargetDesc::viewport((12, 20));
+    let c = TargetDesc::viewport((16, 20), FMT);
+    let d = TargetDesc::viewport((12, 20), FMT);
     // Ô 0 = A (idle 2), ô 1 = B và ô 2 = C (idle 1, cùng since), ô 3 = D (idle 0).
     frame(&mut book, clock.at(0), &[A]);
     frame(&mut book, clock.at(16), &[B, c]);
@@ -566,6 +568,84 @@ fn s3_trim_drops_most_idle_then_highest_slot() {
     // (3.2 bước 3) không bao giờ phân định một mình; nó chỉ để thứ tự tất định.
 }
 
+/// WP-MSAA 3.7: khi cắt theo hạn mức, attachment nhiều mẫu rảnh bị thả TRƯỚC mọi ô rảnh khác (to nhất, không
+/// giữ nội dung), bất kể `idle`, `since` hay chỉ số; giữa các attachment, rồi giữa các ô còn lại, thứ tự cũ
+/// (idle lớn, since cũ, chỉ số lớn) giữ nguyên. Hai ca mà thứ tự cũ thả viewport trước: attachment ở chỉ số nhỏ
+/// hơn (cùng idle, cùng since), và attachment ít idle hơn. Đỏ trước b1: thứ tự không xét số mẫu.
+#[test]
+fn idle_msaa_is_trimmed_before_viewports() {
+    let clock = Clock::new();
+    let msaa = TargetDesc::msaa((20, 20), FMT);
+    let one_frame =
+        |book: &mut PoolBook<FakeQuota>, t: Instant, cells: &[(TargetDesc, TargetKind)]| {
+            book.begin_frame();
+            let mut pins = FramePins::default();
+            let slots: Vec<PoolSlot> = cells
+                .iter()
+                .map(|&(d, kind)| book.acquire(d, kind, &mut pins).expect("cấp ô").slot)
+                .collect();
+            end(book, t, pins);
+            slots
+        };
+    let alive = |book: &PoolBook<FakeQuota>, slot: PoolSlot| book.slot(slot).is_some();
+    // Ca 1: attachment ở ô 0, viewport ở ô 1, cùng khung (cùng idle, cùng since).
+    let quota = FakeQuota::with_quota(1 << 20);
+    let mut book = new_book(IdlePolicy::ADR, Some(&quota));
+    let slots = one_frame(
+        &mut book,
+        clock.at(0),
+        &[
+            (msaa, TargetKind::MsaaAttachment),
+            (A, TargetKind::Viewport),
+        ],
+    );
+    assert_eq!(book.held(), msaa.bytes() + A.bytes());
+    quota.set_quota(A.bytes());
+    fit(&mut book, clock.at(8), &FramePins::EMPTY);
+    assert!(!alive(&book, slots[0]), "attachment rảnh bị thả trước");
+    assert!(alive(&book, slots[1]), "viewport còn vừa hạn mức thì giữ");
+    assert_eq!(book.held(), A.bytes());
+    // Ca 2: viewport rảnh lâu hơn (idle 1) attachment (idle 0); hạn mức hạ ở `end_frame` (bước 3).
+    let quota = FakeQuota::with_quota(1 << 20);
+    let mut book = new_book(IdlePolicy::ADR, Some(&quota));
+    let vp = one_frame(&mut book, clock.at(0), &[(A, TargetKind::Viewport)])[0];
+    let att = one_frame(
+        &mut book,
+        clock.at(16),
+        &[(msaa, TargetKind::MsaaAttachment)],
+    )[0];
+    assert_eq!(state(&book, vp), idle(1, clock.at(0), true));
+    assert_eq!(state(&book, att), idle(0, clock.at(16), true));
+    quota.set_quota(A.bytes() + msaa.bytes() - 1);
+    one_frame(&mut book, clock.at(32), &[]);
+    assert!(!alive(&book, att), "attachment rảnh bị thả trước");
+    assert_eq!(state(&book, vp), idle(2, clock.at(0), true));
+    // Hai attachment: giữa chúng vẫn là thứ tự cũ (idle lớn trước), viewport sau cùng.
+    let quota = FakeQuota::with_quota(1 << 20);
+    let mut book = new_book(IdlePolicy::ADR, Some(&quota));
+    let wide = TargetDesc::msaa((24, 20), FMT);
+    let old = one_frame(
+        &mut book,
+        clock.at(0),
+        &[(msaa, TargetKind::MsaaAttachment)],
+    )[0];
+    let both = one_frame(
+        &mut book,
+        clock.at(16),
+        &[
+            (A, TargetKind::Viewport),
+            (wide, TargetKind::MsaaAttachment),
+        ],
+    );
+    quota.set_quota(A.bytes() + wide.bytes());
+    fit(&mut book, clock.at(24), &FramePins::EMPTY);
+    assert!(!alive(&book, old), "attachment idle lớn hơn bị thả trước");
+    assert!(alive(&book, both[0]) && alive(&book, both[1]));
+    quota.set_quota(A.bytes());
+    fit(&mut book, clock.at(24), &FramePins::EMPTY);
+    assert!(alive(&book, both[0]) && !alive(&book, both[1]));
+}
+
 #[test]
 fn s3_release_idle_drops_it() {
     let clock = Clock::new();
@@ -583,7 +663,7 @@ fn s3_s4_attach_drops_them() {
     let old = FakeQuota::with_quota(1 << 20);
     let mut book = new_book(IdlePolicy::ADR, Some(&old));
     frame(&mut book, clock.at(0), &[A]);
-    ensure(&mut book, TargetDesc::scene((8, 8)));
+    ensure(&mut book, TargetDesc::scene((8, 8), FMT));
     let new = FakeQuota::with_quota(1 << 20);
     book.attach(new.clone());
     assert_eq!(old.held(), 0);
@@ -640,7 +720,7 @@ fn s4_is_untouched_by_pool_events() {
     let clock = Clock::new();
     let quota = FakeQuota::with_quota(0);
     let mut book = new_book(IdlePolicy::ADR, Some(&quota));
-    let scene = ensure(&mut book, TargetDesc::scene((8, 8)));
+    let scene = ensure(&mut book, TargetDesc::scene((8, 8), FMT));
     for t in [0, 2000, 4000] {
         frame(&mut book, clock.at(t), &[]);
     }
@@ -741,7 +821,7 @@ fn s4_pinned_scene_keeps_its_slot_when_the_desc_changes() {
 /// vào sổ (`TooLarge`): không ô, không pin, không đếm tạo.
 #[test]
 fn unrepresentable_descs_are_refused() {
-    let huge = TargetDesc::viewport((u32::MAX, u32::MAX));
+    let huge = TargetDesc::viewport((u32::MAX, u32::MAX), FMT);
     let quota = FakeQuota::with_quota(u64::MAX);
     let mut book = new_book(IdlePolicy::ADR, Some(&quota));
     book.begin_frame();
@@ -775,15 +855,15 @@ fn unrepresentable_descs_are_refused() {
 /// Biên của `checked_bytes`: `2^31 × (2^31 − 1) × 4` vừa `u64`, `2^31 × 2^31 × 4 = 2^64` tràn; số mẫu nhân vào.
 #[test]
 fn checked_bytes_stops_at_u64() {
-    let fits = TargetDesc::viewport((1 << 31, (1 << 31) - 1));
+    let fits = TargetDesc::viewport((1 << 31, (1 << 31) - 1), FMT);
     assert_eq!(fits.checked_bytes(), Some((1u64 << 33) * ((1 << 31) - 1)));
     assert_eq!(fits.bytes(), (1u64 << 33) * ((1 << 31) - 1));
-    let over = TargetDesc::viewport((1 << 31, 1 << 31));
+    let over = TargetDesc::viewport((1 << 31, 1 << 31), FMT);
     assert_eq!(over.checked_bytes(), None);
     assert_eq!(over.bytes(), u64::MAX);
     let samples = TargetDesc {
         samples: 2,
-        ..TargetDesc::viewport((1 << 31, 1 << 30))
+        ..TargetDesc::viewport((1 << 31, 1 << 30), FMT)
     };
     assert_eq!(samples.checked_bytes(), None);
     // Vừa `u64`: được cấp.
@@ -797,7 +877,7 @@ fn checked_bytes_stops_at_u64() {
 /// Ca Codex r1: hai ô hợp lệ, mỗi ô `2^63` byte, cùng khung: tổng của sổ cộng bão hoà (không panic, không cuộn).
 #[test]
 fn byte_sums_of_two_large_slots_saturate() {
-    let big = TargetDesc::viewport((1 << 31, 1 << 30));
+    let big = TargetDesc::viewport((1 << 31, 1 << 30), FMT);
     assert_eq!(big.checked_bytes(), Some(1 << 63));
     let mut book = new_book(IdlePolicy::ADR, None);
     book.begin_frame();
@@ -813,7 +893,7 @@ fn byte_sums_of_two_large_slots_saturate() {
     assert_eq!(book.bytes_transient(), u64::MAX);
     assert_eq!(book.held(), 0);
     // Thêm `R` cùng cỡ: `bytes_of` là một ô, tổng vẫn bão hoà.
-    let scene = TargetDesc::scene((1 << 31, 1 << 30));
+    let scene = TargetDesc::scene((1 << 31, 1 << 30), FMT);
     assert!(matches!(
         book.ensure_persistent(TargetOwner::Scene, scene, &pins),
         Ok(Ensured::Ready(_))
@@ -843,7 +923,7 @@ fn release_idle_never_frees_pinned_slots() {
         .expect("cấp ô");
     let c = book
         .acquire(
-            TargetDesc::viewport((4, 4)),
+            TargetDesc::viewport((4, 4), FMT),
             TargetKind::Viewport,
             &mut pins,
         )
@@ -866,7 +946,7 @@ fn release_idle_never_frees_pinned_slots() {
 
 #[test]
 fn target_bytes_follow_size_format_and_samples() {
-    assert_eq!(TargetDesc::viewport((3, 5)).bytes(), 60);
+    assert_eq!(TargetDesc::viewport((3, 5), FMT).bytes(), 60);
     assert_eq!(TargetDesc { samples: 4, ..A }.bytes(), 20 * 20 * 4 * 4);
     let huge = TargetDesc {
         size: (u32::MAX, u32::MAX),
@@ -875,12 +955,66 @@ fn target_bytes_follow_size_format_and_samples() {
     };
     assert_eq!(huge.bytes(), u64::MAX);
     assert!(
-        TargetDesc::scene((1, 1))
+        TargetDesc::scene((1, 1), FMT)
             .usage
             .contains(TargetUsage::COPY_SRC)
     );
     assert!(!A.usage.contains(TargetUsage::COPY_SRC));
     assert!(A.usage.contains(TargetUsage::NONE));
+}
+
+/// WP-MSAA 7.1: byte của mọi đích theo định dạng thật của bộ vẽ (`output_format`), không hằng 4 B/px.
+/// Tính tay: 1920 × 1080 × 4 mẫu = 8.294.400 mẫu; × 8 B = 66.355.200 B, × 4 B = 33.177.600 B (31,64 MiB, bảng
+/// 7.1). `R` và viewport cùng cỡ 1 mẫu: 16.588.800 B ở 8 B/px. Định dạng không có số byte mỗi pixel bị từ chối
+/// có tên. Đỏ trước b1: `TargetFormat` không mang số byte, sổ chỉ biết 4 B/px.
+#[test]
+fn output_bytes_follow_the_target_format() {
+    use crate::error::Error;
+    use crate::gpu::retained::policy::scene_bytes;
+    use crate::gpu::targets::output_format;
+    let wide = output_format(wgpu::TextureFormat::Rgba16Float).expect("8 B/px");
+    let srgb = output_format(wgpu::TextureFormat::Bgra8UnormSrgb).expect("4 B/px");
+    assert_eq!(wide, TargetFormat::Output { bytes_per_pixel: 8 });
+    assert_eq!(srgb, FMT);
+    let size = (1920, 1080);
+    let four = |format| TargetDesc {
+        samples: 4,
+        usage: TargetUsage::ATTACHMENT,
+        ..TargetDesc::viewport(size, format)
+    };
+    assert_eq!(four(wide).bytes(), 66_355_200);
+    assert_eq!(four(srgb).bytes(), 33_177_600);
+    assert_eq!(TargetDesc::msaa(size, wide), four(wide));
+    assert_eq!(TargetDesc::msaa(size, wide).bytes(), 66_355_200);
+    assert_eq!(TargetDesc::msaa(size, srgb).bytes(), 33_177_600);
+    assert_eq!(TargetDesc::viewport(size, wide).bytes(), 16_588_800);
+    assert_eq!(TargetDesc::scene(size, wide).bytes(), 16_588_800);
+    assert_eq!(scene_bytes(size, wide), 16_588_800);
+    assert_eq!(scene_bytes(size, srgb), 8_294_400);
+    for format in [
+        wgpu::TextureFormat::Depth24PlusStencil8,
+        wgpu::TextureFormat::Bc1RgbaUnormSrgb,
+    ] {
+        let got = output_format(format);
+        let named = matches!(&got, Err(Error::Surface(m)) if m.contains(&format!("{format:?}")));
+        assert!(named, "{format:?}: {got:?}");
+    }
+}
+
+/// `checked_bytes` trả `Some(0)` cho cỡ 0 (tích không tràn), nên phép tính byte không tự chặn được attachment cỡ 0;
+/// `TargetDesc::msaa` chặn nó bằng `debug_assert!` (WP-MSAA I-11: cỡ khác 0). Chỉ có ở bản debug.
+#[test]
+#[cfg(debug_assertions)]
+fn msaa_attachment_of_zero_size_is_a_programming_error() {
+    assert_eq!(TargetDesc::viewport((0, 4), FMT).checked_bytes(), Some(0));
+    for size in [(0, 4), (4, 0), (0, 0)] {
+        let got = std::panic::catch_unwind(|| TargetDesc::msaa(size, FMT));
+        assert!(
+            got.is_err(),
+            "{size:?}: attachment cỡ 0 phải panic ở bản debug"
+        );
+    }
+    assert_eq!(TargetDesc::msaa((1, 1), FMT).bytes(), 16);
 }
 
 #[test]
@@ -890,6 +1024,7 @@ fn target_usage_flags_are_distinct_bits() {
         TargetUsage::SAMPLED,
         TargetUsage::COPY_SRC,
         TargetUsage::COPY_DST,
+        TargetUsage::TRANSIENT,
     ];
     for (i, a) in flags.iter().enumerate() {
         for (j, b) in flags.iter().enumerate() {
@@ -1061,6 +1196,8 @@ struct Model {
     /// Ô cấp trong khung đang mở (pin của khung).
     pinned: Vec<usize>,
     scene_pinned: bool,
+    /// Số lần cắt thả một ô nhiều mẫu khi còn ô rảnh khác cũng thả được (WP-MSAA 3.7: thứ tự có tác dụng).
+    msaa_first: u64,
 }
 
 impl Model {
@@ -1074,6 +1211,7 @@ impl Model {
             in_frame: false,
             pinned: Vec::new(),
             scene_pinned: false,
+            msaa_first: 0,
         }
     }
 
@@ -1221,32 +1359,45 @@ impl Model {
         }
     }
 
-    /// Bước 3: cắt ô `Idle` đã đặt trước, không bị pin, theo khoá (idle lớn, since cũ, chỉ số lớn).
+    /// Bước 3: cắt ô `Idle` đã đặt trước, không bị pin: hết các ô nhiều mẫu (WP-MSAA 3.7) rồi mới tới ô khác;
+    /// trong mỗi nhóm theo khoá (idle lớn, since cũ, chỉ số lớn).
     fn trim(&mut self, pinned: &[usize]) {
         let Some(quota) = self.memory.map(|m| m.quota) else {
             return;
         };
-        let mut order: Vec<(u32, Instant, usize)> = self
-            .slots
-            .iter()
-            .enumerate()
-            .filter_map(|(i, s)| match s {
-                Some(MSlot {
-                    state:
-                        MState::Idle {
-                            idle,
-                            since,
-                            reserved: true,
-                        },
-                    ..
-                }) if !pinned.contains(&i) => Some((*idle, *since, i)),
-                _ => None,
-            })
-            .collect();
-        order.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(b.2.cmp(&a.2)));
+        let group = |multisampled: bool| {
+            let mut order: Vec<(u32, Instant, usize)> = self
+                .slots
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| match s {
+                    Some(MSlot {
+                        desc,
+                        state:
+                            MState::Idle {
+                                idle,
+                                since,
+                                reserved: true,
+                            },
+                        ..
+                    }) if !pinned.contains(&i) && (desc.samples != 1) == multisampled => {
+                        Some((*idle, *since, i))
+                    }
+                    _ => None,
+                })
+                .collect();
+            order.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(b.2.cmp(&a.2)));
+            order
+        };
+        let (multisampled, others) = (group(true), group(false));
+        let others_left = !others.is_empty();
+        let order: Vec<_> = multisampled.into_iter().chain(others).collect();
         for (_, _, i) in order {
             if self.reserved_sum() <= quota {
                 break;
+            }
+            if others_left && self.slots[i].is_some_and(|s| s.desc.samples != 1) {
+                self.msaa_first += 1;
             }
             self.drop_slot(i);
         }
@@ -1485,12 +1636,12 @@ fn table_c_frames(column: usize) -> Vec<Option<TargetDesc>> {
             // p = 1, 2, 3, 5, 60: cỡ (20 + 4·(i mod p)) × 20.
             0..=4 => {
                 let p = [1, 2, 3, 5, 60][column];
-                Some(TargetDesc::viewport((20 + 4 * (i % p), 20)))
+                Some(TargetDesc::viewport((20 + 4 * (i % p), 20), FMT))
             }
             // Có/vắng xen kẽ, vắng 1, 2, 3 khung.
             _ => {
                 let gap = column as u32 - 4;
-                (i % (gap + 1) == 0).then_some(TargetDesc::viewport((20, 20)))
+                (i % (gap + 1) == 0).then_some(TargetDesc::viewport((20, 20), FMT))
             }
         })
         .collect()
@@ -1666,7 +1817,7 @@ impl Pool for OldPool {
 /// Khung của ca hạn mức thiếu: ba cỡ viewport A (1.600 B), B (1.920 B), C (2.240 B), nhiều viewport mỗi khung,
 /// tập và thứ tự đổi theo chu kỳ 4 khung; 24 khung.
 fn short_quota_frames() -> Vec<Vec<TargetDesc>> {
-    const C: TargetDesc = TargetDesc::viewport((28, 20));
+    const C: TargetDesc = TargetDesc::viewport((28, 20), FMT);
     (0..24)
         .map(|i| match i % 4 {
             0 | 1 => vec![A, B, C],
@@ -1928,21 +2079,23 @@ enum Op {
     Clock(i64),
 }
 
-/// 6 khoá: 2 cỡ × 3 tổ hợp usage/số mẫu (gồm `samples = 4`).
-fn keys() -> [TargetDesc; 6] {
-    let mut out = [A; 6];
+/// Định dạng 8 byte mỗi pixel (`Rgba16Float`, WP-MSAA 7.1).
+const WIDE: TargetFormat = TargetFormat::Output { bytes_per_pixel: 8 };
+
+/// 10 khoá: 2 cỡ × (viewport, viewport có `COPY_SRC`, attachment 4 mẫu `TargetDesc::msaa`; ở 4 B/px) và (viewport,
+/// attachment 4 mẫu; ở 8 B/px). Cùng cỡ khác định dạng là khoá khác.
+fn keys() -> [TargetDesc; 10] {
+    let mut out = [A; 10];
     for (i, size) in [(20, 20), (24, 20)].into_iter().enumerate() {
-        let base = TargetDesc::viewport(size);
-        out[3 * i] = base;
-        out[3 * i + 1] = TargetDesc {
+        let base = TargetDesc::viewport(size, FMT);
+        out[5 * i] = base;
+        out[5 * i + 1] = TargetDesc {
             usage: base.usage.union(TargetUsage::COPY_SRC),
             ..base
         };
-        out[3 * i + 2] = TargetDesc {
-            samples: 4,
-            usage: TargetUsage::ATTACHMENT,
-            ..base
-        };
+        out[5 * i + 2] = TargetDesc::msaa(size, FMT);
+        out[5 * i + 3] = TargetDesc::viewport(size, WIDE);
+        out[5 * i + 4] = TargetDesc::msaa(size, WIDE);
     }
     out
 }
@@ -1959,14 +2112,14 @@ fn clock_step(rng: &mut Rng) -> Op {
 }
 
 /// Mô tả không biểu diễn được: `w·h·4` tràn `u64`.
-const HUGE: TargetDesc = TargetDesc::viewport((u32::MAX, u32::MAX));
+const HUGE: TargetDesc = TargetDesc::viewport((u32::MAX, u32::MAX), FMT);
 
 /// Mô tả `R` của thao tác `EnsurePersistent`: 5 % không biểu diễn được.
 fn scene_desc(rng: &mut Rng) -> TargetDesc {
     if rng.chance(5) {
-        TargetDesc::scene((u32::MAX, u32::MAX))
+        TargetDesc::scene((u32::MAX, u32::MAX), FMT)
     } else {
-        TargetDesc::scene(rng.pick(&SCENE_SIZES))
+        TargetDesc::scene(rng.pick(&SCENE_SIZES), rng.pick(&[FMT, FMT, FMT, WIDE]))
     }
 }
 
@@ -1975,13 +2128,15 @@ fn random_op(rng: &mut Rng, in_frame: bool) -> Op {
     if in_frame {
         match rng.below(100) {
             0..=39 => {
-                let kind = if rng.chance(85) {
-                    TargetKind::Viewport
-                } else {
-                    TargetKind::Scene
-                };
                 // 3 %: mô tả không biểu diễn được (`TooLarge`).
                 let desc = if rng.chance(3) { HUGE } else { rng.pick(&keys) };
+                // Loại chỉ để thống kê: attachment 4 mẫu thường là `MsaaAttachment`, đôi khi loại khác.
+                let kind = match rng.below(100) {
+                    0..=84 if desc.samples > 1 => TargetKind::MsaaAttachment,
+                    0..=84 => TargetKind::Viewport,
+                    85..=92 => TargetKind::Scene,
+                    _ => TargetKind::MsaaAttachment,
+                };
                 Op::Acquire(desc, kind)
             }
             40..=59 => Op::End,
@@ -2081,6 +2236,7 @@ fn random_pool_operations_match_the_model() {
     let mut reads_total = 0u64;
     let mut ops_total = 0u64;
     let (mut deferred, mut refused) = (0u64, 0u64);
+    let mut msaa_first = 0u64;
     for seed in 0..SEEDS {
         let mut rng = Rng::new(seed);
         let policy = if rng.chance(70) {
@@ -2262,12 +2418,14 @@ fn random_pool_operations_match_the_model() {
                 pinned_scene = scene;
             }
         }
+        msaa_first += model.msaa_first;
     }
     println!(
         "MODEL pool random seeds={SEEDS} ops={ops_total} first_frame_forced={first_frame_forced} \
-         clock_reads={reads_total} deferred={deferred} refused={refused}"
+         clock_reads={reads_total} deferred={deferred} refused={refused} msaa_trimmed_first={msaa_first}"
     );
     assert!(first_frame_forced >= SEEDS / 5);
+    assert!(msaa_first > 0, "thiếu ca cắt attachment trước ô rảnh khác");
     assert!(
         deferred > 0 && refused > 0,
         "thiếu ca hoãn thay R hay từ chối mô tả"
@@ -2357,7 +2515,7 @@ fn frame_lifecycle_matches_the_model() {
             }
             // Đường F: tạo hay dùng lại `R`, đặt trước ở `macon.scene_target`, pin cả khung (C-18).
             if rng.chance(50) {
-                let desc = TargetDesc::scene(rng.pick(&SCENE_SIZES));
+                let desc = TargetDesc::scene(rng.pick(&SCENE_SIZES), FMT);
                 if let Some(old) = book.persistent_desc(TargetOwner::Scene)
                     && old != desc
                 {

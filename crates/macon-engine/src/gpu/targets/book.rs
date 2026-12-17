@@ -41,20 +41,26 @@ impl IdlePolicy {
     };
 }
 
-/// Định dạng target. WP-RT1 chỉ có định dạng đích của bộ vẽ (pipeline dựng theo nó), 4 byte mỗi pixel.
+/// Định dạng target. WP-RT1 chỉ có định dạng đích của bộ vẽ (pipeline dựng theo nó). Mang số byte mỗi pixel
+/// THẬT của định dạng đó (WP-MSAA 7.1): đọc một lần lúc tạo bộ vẽ (`targets::output_format`), không có hằng
+/// 4 B/px nào cho đích.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TargetFormat {
-    Output,
+    /// Định dạng đích của bộ vẽ, `bytes_per_pixel` byte mỗi pixel của một mẫu.
+    Output { bytes_per_pixel: u32 },
 }
 
 impl TargetFormat {
     /// Byte mỗi pixel của một mẫu.
     pub(crate) const fn bytes_per_pixel(self) -> u64 {
         match self {
-            Self::Output => 4,
+            Self::Output { bytes_per_pixel } => bytes_per_pixel as u64,
         }
     }
 }
+
+/// Số mẫu của attachment nhiều mẫu (WP-MSAA 3.1: chỉ 1 và 4, WebGPU Core bảo đảm 4 và resolve).
+pub(crate) const MSAA_SAMPLES: u32 = 4;
 
 /// Tập cờ usage của target (độc lập `wgpu`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +79,9 @@ impl TargetUsage {
     pub(crate) const COPY_SRC: Self = Self(4);
     /// Đích chép (`COPY_DST`).
     pub(crate) const COPY_DST: Self = Self(8);
+    /// Attachment tạm không lưu nội dung (`TRANSIENT_ATTACHMENT`, WP-MSAA 3.3): chỉ ở attachment nhiều mẫu, chỉ
+    /// đặt khi adapter báo nó tiết kiệm bộ nhớ thật. Byte vẫn tính đủ (ADR 0015 QĐ-10).
+    pub(crate) const TRANSIENT: Self = Self(16);
 
     /// Hợp hai tập cờ.
     pub(crate) const fn union(self, other: Self) -> Self {
@@ -96,20 +105,20 @@ pub(crate) struct TargetDesc {
 
 impl TargetDesc {
     /// Target của một viewport: đích render pass, lấy mẫu khi ghép vào lớp cha.
-    pub(crate) const fn viewport(size: (u32, u32)) -> Self {
+    pub(crate) const fn viewport(size: (u32, u32), format: TargetFormat) -> Self {
         Self {
             size,
-            format: TargetFormat::Output,
+            format,
             samples: 1,
             usage: TargetUsage::ATTACHMENT.union(TargetUsage::SAMPLED),
         }
     }
 
     /// Render target bền vững `R` (mô tả của ngoại lệ E-D3a): thêm `COPY_SRC` để chép lên đích.
-    pub(crate) const fn scene(size: (u32, u32)) -> Self {
+    pub(crate) const fn scene(size: (u32, u32), format: TargetFormat) -> Self {
         Self {
             size,
-            format: TargetFormat::Output,
+            format,
             samples: 1,
             usage: TargetUsage::ATTACHMENT
                 .union(TargetUsage::SAMPLED)
@@ -117,8 +126,25 @@ impl TargetDesc {
         }
     }
 
+    /// Attachment nhiều mẫu (`MsaaAttachment`, WP-MSAA 3.3) cỡ `size` của đích định dạng `format`: `MSAA_SAMPLES`
+    /// mẫu, chỉ `ATTACHMENT` (không ai đọc, chép hay lấy mẫu nó: K13); mỗi pass `Clear`, `Discard`, resolve vào
+    /// đích 1 mẫu cùng cỡ. Byte `w·h·bpp·4` (7.1). Cỡ phải khác 0 (I-11): `checked_bytes` trả `Some(0)` cho cỡ 0
+    /// nên phép tính byte không chặn được, bản debug panic ở đây.
+    // Người nhận: WP-MSAA b3 (vẽ 4 mẫu); hôm nay chỉ test.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) const fn msaa(size: (u32, u32), format: TargetFormat) -> Self {
+        debug_assert!(size.0 != 0 && size.1 != 0, "attachment nhiều mẫu cỡ khác 0");
+        Self {
+            size,
+            format,
+            samples: MSAA_SAMPLES,
+            usage: TargetUsage::ATTACHMENT,
+        }
+    }
+
     /// `w·h·bpp·samples`, hoặc `None` nếu tích tràn `u64`: mô tả không biểu diễn được, `acquire` và
-    /// `ensure_persistent` từ chối nó (`TooLarge`), nên không ô nào của sổ có mô tả như vậy.
+    /// `ensure_persistent` từ chối nó (`TooLarge`), nên không ô nào của sổ có mô tả như vậy. Cỡ 0 cho `Some(0)`.
+    /// Là byte danh nghĩa của texture, không gồm phụ trội của driver (căn hàng, metadata MSAA, tiling; WP-MSAA 7.1).
     pub(crate) fn checked_bytes(&self) -> Option<u64> {
         u64::from(self.size.0)
             .checked_mul(u64::from(self.size.1))
@@ -159,6 +185,10 @@ pub(crate) enum TargetLifetime {
 pub(crate) enum TargetKind {
     Viewport,
     Scene,
+    /// Attachment nhiều mẫu (WP-MSAA 3.3, nhóm Khung của QĐ-3), mô tả `TargetDesc::msaa`.
+    // Người nhận: WP-MSAA b3; hôm nay chỉ test.
+    #[cfg_attr(not(test), allow(dead_code))]
+    MsaaAttachment,
 }
 
 /// Chỉ số ô; ổn định từ lúc cấp tới `end_frame` (không dồn ô giữa khung, P-8).
@@ -655,17 +685,22 @@ impl<Q: Quota> PoolBook<Q> {
         self.memory.as_ref().map(Quota::quota)
     }
 
-    /// Byte đang đặt trước ở cache của pool (ô `reserved`).
+    /// Byte đang đặt trước ở cache của pool (ô `reserved`); byte danh nghĩa, không phải bộ nhớ GPU thật (`bytes`).
     pub(crate) fn held(&self) -> u64 {
         saturating_sum(self.slots.iter().flatten().map(Slot::reserved_bytes))
     }
 
     /// Byte mọi ô (tạm, rảnh, bền), cộng bão hoà.
+    ///
+    /// Byte của sổ (hàm này, `bytes_of`, `bytes_transient`, `held`) là byte danh nghĩa (`TargetDesc::bytes`) của
+    /// target mà pool đang **sở hữu**, KHÔNG phải bộ nhớ GPU thật (WP-MSAA I-5, 7.1). Sổ trừ byte ngay lúc thả ô,
+    /// còn wgpu giữ texture tới khi submit cuối dùng nó xong: tài nguyên đã thả mà GPU chưa dùng xong nằm ngoài sổ,
+    /// ở cửa sổ tới 3 bản (`FRAME_LATENCY` + 1 khung đang bay) khi attachment phải tạo lại mỗi khung.
     pub(crate) fn bytes(&self) -> u64 {
         saturating_sum(self.slots.iter().flatten().map(|slot| slot.desc.bytes()))
     }
 
-    /// Byte ô bền của `owner`, cộng bão hoà.
+    /// Byte ô bền của `owner`, cộng bão hoà; byte danh nghĩa (`bytes`).
     pub(crate) fn bytes_of(&self, owner: TargetOwner) -> u64 {
         saturating_sum(
             self.slots
@@ -676,7 +711,7 @@ impl<Q: Quota> PoolBook<Q> {
         )
     }
 
-    /// Byte mọi ô tạm (`InUse` và `Idle`), cộng bão hoà.
+    /// Byte mọi ô tạm (`InUse` và `Idle`), cộng bão hoà; byte danh nghĩa (`bytes`).
     pub(crate) fn bytes_transient(&self) -> u64 {
         saturating_sum(
             self.slots
@@ -850,8 +885,9 @@ impl<Q: Quota> PoolBook<Q> {
         }
     }
 
-    /// Bước 3: thả ô `Idle` đã đặt trước, không bị pin, theo thứ tự `idle` lớn, `since` cũ, chỉ số lớn, tới
-    /// khi `held ≤ quota`. Không gắn cache thì không làm gì.
+    /// Bước 3: thả ô `Idle` đã đặt trước, không bị pin, tới khi `held ≤ quota`: ô nhiều mẫu (attachment
+    /// `MsaaAttachment`, to nhất và không giữ nội dung; WP-MSAA 3.7) trước mọi ô khác, rồi theo thứ tự `idle`
+    /// lớn, `since` cũ, chỉ số lớn. Không gắn cache thì không làm gì.
     fn trim(&mut self, pins: &FramePins) {
         let Some(quota) = self.memory.as_ref().map(Quota::quota) else {
             return;
@@ -864,6 +900,7 @@ impl<Q: Quota> PoolBook<Q> {
                 .enumerate()
                 .filter_map(|(i, slot)| match slot {
                     Some(Slot {
+                        desc,
                         state:
                             SlotState::Idle {
                                 idle,
@@ -871,11 +908,13 @@ impl<Q: Quota> PoolBook<Q> {
                                 reserved: true,
                             },
                         ..
-                    }) if !pins.contains(PoolSlot::at(i)) => Some((*idle, Reverse(*since), i)),
+                    }) if !pins.contains(PoolSlot::at(i)) => {
+                        Some((desc.samples > 1, *idle, Reverse(*since), i))
+                    }
                     _ => None,
                 })
                 .max();
-            let Some((_, _, i)) = victim else {
+            let Some((_, _, _, i)) = victim else {
                 break;
             };
             self.free(i);

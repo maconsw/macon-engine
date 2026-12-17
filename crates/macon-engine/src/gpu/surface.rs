@@ -86,8 +86,11 @@ impl Renderer {
             .or_else(|| caps.formats.first().copied())
             .ok_or_else(|| Error::Surface("surface reports no supported formats".into()))?;
         let alpha_mode = choose_alpha_mode(&caps.alpha_modes);
-        let post =
-            needs_unpremultiply(alpha_mode).then(|| PostMultipliedOutput::new(&device, format));
+        // Bộ vẽ trước mọi đối tượng khác: định dạng không có số byte mỗi pixel bị từ chối ở đây, trước khi tạo
+        // texture nào (WP-MSAA 7.1).
+        let gpu = Gpu::with_health(device, queue, format, Arc::clone(&health))?;
+        let post = needs_unpremultiply(alpha_mode)
+            .then(|| PostMultipliedOutput::new(&gpu.core.device, format));
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format,
@@ -99,7 +102,6 @@ impl Renderer {
             view_formats: vec![],
             color_space: wgpu::SurfaceColorSpace::Auto,
         };
-        let gpu = Gpu::with_health(device, queue, format, Arc::clone(&health));
         let mut renderer = Self {
             surface,
             config,
@@ -466,7 +468,11 @@ fn attach_health(device: &wgpu::Device, health: &Arc<GpuHealth>) {
 /// khác bị bỏ). KHÔNG gồm đích trung gian `PostMultiplied`: byte thực của nó nằm riêng trong
 /// `Accounting::staging_bytes`, ghi lúc tạo và thả.
 fn surface_estimate(config: &wgpu::SurfaceConfiguration) -> u64 {
-    let bpp = config.format.block_copy_size(None).unwrap_or(4);
+    // Định dạng không có số byte đã bị `Gpu::with_health` từ chối; ở đây vẫn không đoán số byte (WP-MSAA 7.1):
+    // không biết thì coi như vô hạn.
+    let Some(bpp) = config.format.block_copy_size(None) else {
+        return u64::MAX;
+    };
     let images = config.desired_maximum_frame_latency.saturating_add(1);
     surface_bytes_estimate(config.width, config.height, bpp, images).unwrap_or(u64::MAX)
 }

@@ -22,8 +22,8 @@ use super::pipeline::create_rect_pipeline;
 use super::plan::{PassGroup, PlanPhase, PlanStep};
 use super::retained::{Retained, SceneHold, ScenePool};
 use super::shadow::ShadowState;
-use super::targets::TargetPool;
 use super::targets::book::{FramePins, pinned_over_quota};
+use super::targets::{TargetPool, output_format};
 use super::text_render::TextRenderer;
 use super::textures::{Published, TextureStore};
 
@@ -113,12 +113,12 @@ pub(crate) struct Gpu {
 
 impl Gpu {
     /// Bộ vẽ với tình trạng device riêng: chỉ gắn callback mất device (đường offscreen và test; cửa
-    /// sổ dùng [`Gpu::with_health`] với tình trạng nó đã gắn đủ callback).
+    /// sổ dùng [`Gpu::with_health`] với tình trạng nó đã gắn đủ callback). Lỗi như [`Gpu::with_health`].
     pub(crate) fn new(
         device: wgpu::Device,
         queue: wgpu::Queue,
         format: wgpu::TextureFormat,
-    ) -> Self {
+    ) -> Result<Self, Error> {
         let health = Arc::new(GpuHealth::default());
         let lost = Arc::clone(&health);
         device.set_device_lost_callback(move |reason, message| {
@@ -127,19 +127,22 @@ impl Gpu {
         Self::with_health(device, queue, format, health)
     }
 
-    /// Bộ vẽ mà kho texture theo dõi `health` (người gọi đã gắn callback mất device vào nó).
+    /// Bộ vẽ mà kho texture theo dõi `health` (người gọi đã gắn callback mất device vào nó). Định dạng đích
+    /// không có số byte mỗi pixel ⇒ `Error::Surface` (`targets::output_format`), TRƯỚC khi tạo texture nào
+    /// (WP-MSAA 7.1: sổ không đếm đích bằng một số byte đoán).
     pub(crate) fn with_health(
         device: wgpu::Device,
         queue: wgpu::Queue,
         format: wgpu::TextureFormat,
         health: Arc<GpuHealth>,
-    ) -> Self {
+    ) -> Result<Self, Error> {
+        let output = output_format(format)?;
         let rect_pipeline = create_rect_pipeline(&device, format);
         let text = TextRenderer::new(&device, format);
-        let targets = TargetPool::new(&device, format);
+        let targets = TargetPool::new(&device, format, output);
         let paint = PaintState::new(&device, format);
         let textures = TextureStore::new(device.limits().max_texture_dimension_2d, health);
-        Self {
+        Ok(Self {
             core: GpuCore {
                 device,
                 queue,
@@ -164,7 +167,7 @@ impl Gpu {
             atlas_mark: 0,
             effects_mark: 0,
             damage: DamageTracker::default(),
-            retained: Retained::new(),
+            retained: Retained::new(output),
             #[cfg(test)]
             last_damage: Damage::default(),
             #[cfg(test)]
@@ -175,7 +178,7 @@ impl Gpu {
             scene_pinned_frames: 0,
             #[cfg(test)]
             mid_frame: None,
-        }
+        })
     }
 
     /// Tạo timer GPU đồng bộ cũ (`OffscreenRenderer::set_gpu_timing`); chỉ `OffscreenRenderer` gọi. Không
@@ -905,7 +908,7 @@ mod tests {
             ..Default::default()
         }))
         .expect("device");
-        let mut gpu = Gpu::new(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb);
+        let mut gpu = Gpu::new(device, queue, wgpu::TextureFormat::Rgba8UnormSrgb).expect("bộ vẽ");
         assert!(gpu.timer.is_none(), "Gpu::new không được tạo timer đồng bộ");
         gpu.begin_attempt(1, ProfileLevel::GpuTimings);
         let work = gpu.end_attempt();

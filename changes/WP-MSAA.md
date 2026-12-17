@@ -439,7 +439,7 @@ bao giờ dùng `--ignored`.
 | Bước | Nội dung và tệp | Test đỏ trước | Cổng riêng | Cỡ |
 |---|---|---|---|---|
 | **b0** | Dò adapter, không đổi sản phẩm. Mới `gpu/msaa_probe_tests.rs`, `tests/common/scissor_probe.rs`: khả năng định dạng, vị trí 4 mẫu, resolve sRGB (137/187/225 ± 1), scissor 4 mẫu | Không có mã để đỏ (test đặc tả adapter). Chứng minh phép kiểm biết đỏ: lượt chạy riêng `scissor_is_exact_at_four_samples` (`#[ignore]`) phải đỏ trên home1, ngoài cổng (3.9) | Kết quả CI Linux **và** WARP ghi vào mục 10. Điểm dừng 3.9 | S |
-| **b1** | Byte theo định dạng thật (7.1: `book.rs`, `targets.rs`, `context.rs`, `draw.rs`, `retained/policy.rs`, `surface.rs`). Luật kế hoạch và sổ, CPU thuần: `gpu/plan.rs`, `gpu/targets/book.rs`, test của chúng; `TargetKind::MsaaAttachment`, `TargetDesc::msaa`, cờ `TRANSIENT`, K7/K10/K13, thứ tự cắt | `validate_accepts_a_resolved_multisampled_pass` (nay `AttachmentMismatch`), `validate_rejects_load_store_or_read_of_multisampled`, `idle_msaa_is_trimmed_before_viewports`; `output_bytes_follow_the_target_format` (CPU), `wide_format_viewport_respects_the_hard_budget` (GPU, `Off`) | A/B `Off` 82/82 và byte giữ không đổi ở 4 B/px; mô hình ngẫu nhiên RT1-a mở rộng qua; `validate_checks_resolve_targets` đổi đúng một khẳng định (`:357`, nay đòi K7 từ chối), có lý do | M |
+| **b1** | Byte theo định dạng thật (7.1: `book.rs`, `targets.rs`, `context.rs`, `draw.rs`, `retained/policy.rs`, `surface.rs`). Luật kế hoạch và sổ, CPU thuần: `gpu/plan.rs`, `gpu/targets/book.rs`, test của chúng; `TargetKind::MsaaAttachment`, `TargetDesc::msaa`, cờ `TRANSIENT`, K7/K10/K13, thứ tự cắt | `validate_accepts_a_resolved_multisampled_pass` (nay `AttachmentMismatch`), `validate_rejects_load_store_or_read_of_multisampled`, `idle_msaa_is_trimmed_before_viewports`; `output_bytes_follow_the_target_format` (CPU), `wide_format_viewport_respects_the_hard_budget` (GPU, `Off`) | A/B `Off` 82/82 và byte giữ không đổi ở 4 B/px; mô hình ngẫu nhiên RT1-a mở rộng qua; `validate_checks_resolve_targets` đổi đúng một khẳng định (`:362`, nay đòi K13 từ chối, `MultisampleMisuse`: sau b1 K7 nhận đích 4 mẫu, ca này bị từ chối vì `Store`; mục 10, b1, lệch 7), có lý do | M |
 | **b2** | Tham số `samples` và `PerSamples`: `gpu/pipeline.rs`, `context.rs`, `paint.rs`, `shadow.rs`, `text_render.rs`, `targets.rs`, `draw.rs`. Chưa ai gọi với 4 | `per_samples_creates_each_variant_once`, `off_creates_only_single_sample_pipelines` (bộ đếm test) | **A/B 82/82 giống từng byte với `main`**; số pass, submit không đổi | M |
 | **b3** | Vẽ 4x offscreen đường D, bật bằng bộ đặt nội bộ `cfg(test)`: `draw.rs` (`encode_pass` nhận view resolve), `targets.rs`. Khung có viewport hoặc `R` vẫn 1 mẫu cả khung tới b5 | `x4_draws_into_one_attachment_and_matches_off` (đỏ ở số attachment), `x4_keeps_passes_and_submits` | Giải thích 8 pixel lệch 2/255 và các lệch 1/255 ở 2.4 | M |
 | **b4** | Ngân sách: `gpu/admit.rs` (thả attachment rảnh trước; `choose_samples` không đi qua `admit`, 3.5), `context.rs`, `choose_samples` trong `draw.rs`, `effects_degraded` ở `resource/mod.rs`, `profile.rs` | `a_short_budget_draws_single_sample_and_counts_once`, `idle_msaa_never_drops_a_primitive` (hình, glyph, chuỗi chữ dài), `hard_budget_is_never_exceeded_mid_frame`, `wide_format_attachment_respects_the_hard_budget` (7.1), `choose_samples_overflow_falls_back_to_one_sample` (CPU, I-11) | Mô hình `choose_samples`, gồm "nhánh N4 không thả `R`", vét cạn trần `−1`/`0`/`+1` quanh mỗi nhánh với cỡ trùng, ô bị pin, `reserved_gpu`, `pending_instance` (I-11); test ngân sách hiện có không đổi số; A/B `Off` 82/82 | L |
@@ -931,6 +931,89 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   |---|---|---|
   | `msaab0-fix1-red-scissor-1217` | `scissor_is_exact_at_four_samples` | `REMOTE_EXIT=101`, `0 passed; 1 failed`, panic ở `msaa_probe_tests.rs:414` (`assert_eq!` đòi `Clean`): `left: KnownLeak`, `right: Clean` |
   | `msaab0-fix1-red-resolve-1217` | `srgb_resolve_averages_encoded_codes` | `REMOTE_EXIT=101`, `0 passed; 1 failed`, panic ở `msaa_probe_tests.rs:300`: phủ 1/4 = 137, mong đợi 64 ± 1 |
+- 2026-12-17, **b1: byte theo định dạng thật, luật kế hoạch và sổ** (nhánh `feat/wp-msaa-b1` từ `2afadaa`, chưa đẩy).
+
+  | Commit | Nội dung |
+  |---|---|
+  | `7fb98b0` Count target bytes by the real output format | `TargetFormat::Output { bytes_per_pixel }`; `targets::output_format` (`block_copy_size(None)`, khối 1 × 1, nếu không thì `Error::Surface` nêu tên định dạng); `Gpu::new`/`with_health` trả `Result` và gọi `output_format` trước texture đầu tiên (atlas); `TargetPool` giữ định dạng; viewport (`draw.rs`, cả `frame_plan`) và `R` (`SceneMachine::new(format)`, `scene_bytes`) lấy byte từ `TargetDesc`; surface (`surface_estimate`, `surface.rs:470`) gọi thẳng `config.format.block_copy_size(None)`, không lấy từ `TargetDesc`, và không còn `unwrap_or(4)` (không có số byte thì `u64::MAX`); K7 so định dạng đích với định dạng của bộ vẽ |
+  | `86dd507` Add multisample rules to the frame plan | `MSAA_SAMPLES`, `TargetUsage::TRANSIENT` (→ `TRANSIENT_ATTACHMENT`), `TargetDesc::msaa`, `TargetKind::MsaaAttachment`, `PlanErrorKind::MultisampleMisuse`; K7, K10, K13; mô hình tham chiếu và bộ sinh ngẫu nhiên của `plan/tests.rs` |
+  | `a9e1607` Trim idle multisampled slots before other slots | khoá chọn ô bị cắt `(nhiều mẫu, idle, Reverse(since), ô)`; mô hình sổ cắt nhóm nhiều mẫu trước, khoá có attachment và 8 B/px |
+  | `a298192` Point the RT1 kit K10 mutant at the split K10 rule | điểm vá M-32 của kit RT1 theo K10 mới (cùng nghĩa); self-test kit RT1 lại xanh |
+  | `adc0970`, `a6bbcbe` | kit đột biến WP-MSAA và sửa MS-2/MS-30 sau lượt 1 (`changes/WP-MSAA-mutations.md`) |
+  | `a52cfe2` Widen MSAA coverage of the plan tests | bộ sinh ngẫu nhiên thêm số mẫu 2/8, pass nhiều mẫu không resolve, pass vào `R` 4 mẫu; `assert!` trước `expect` trong `validate_accepts_a_resolved_multisampled_pass` |
+
+  **Luật sau b1** (đọc mã `plan.rs`). Thứ tự kiểm: K1, K11, K5, K3, **K13 lấy mẫu** (target nhiều mẫu trong `reads`),
+  K2, K4, K6, K7, **K13 thao tác** (pass vẽ vào target nhiều mẫu phải `Load::Clear`, `Store::Discard`,
+  `resolve_to = Some`), K8, K9; K10 ở cuối. K7: `ATTACHMENT`, định dạng bằng định dạng đích, và số mẫu 1 (không
+  `TRANSIENT`) hoặc 4 (usage chỉ trong `ATTACHMENT | TRANSIENT`); số mẫu khác bị từ chối. K10: target 1 mẫu phải được
+  ghi và được đọc; target nhiều mẫu phải có ít nhất một pass resolve từ nó.
+
+  **Lệch so với bảng 3.4** (không đổi ý, chỉ chỗ đặt luật; nêu để PM duyệt):
+  1. "Không có `SAMPLED`/`COPY_*`" của K13 nằm ở K7 (`AttachmentMismatch`), để các ca K7 cũ giữ nguyên loại lỗi.
+  2. K13 tách hai nửa: lấy mẫu đứng trước K2 (đọc attachment là K13, không phải `ReadBeforeWrite`), thao tác đứng sau
+     K7. Target nhiều mẫu làm nguồn hay đích `Copy` vẫn là K8 như trước (`validate_checks_copies` không đổi).
+  3. `Load` trên attachment tạm là K4 (nó không bao giờ có nội dung, như 3.4 đoán); `Load` trên `R` 4 mẫu có nội dung là
+     K13.
+  4. Luật thêm: `TRANSIENT` chỉ hợp lệ trên target nhiều mẫu (K7). Chọn đặt cờ theo `transient_saves_memory` là việc
+     của b3.
+  5. `output_format` từ chối cả định dạng nén (`block_dimensions() != (1, 1)`: số của `block_copy_size` là byte mỗi
+     khối), không chỉ `None`.
+  6. `Gpu::new`/`with_health` (nội bộ, `pub(crate)`) trả `Result`; `Renderer::new` tạo `Gpu` trước
+     `PostMultipliedOutput` để định dạng bị từ chối trước mọi texture.
+  7. Hàng b1 của mục 5 ghi `validate_checks_resolve_targets` `:357` "nay đòi K7 từ chối". Sau b1, K7 nhận đích 4 mẫu,
+     nên ca đó (pass `Store` vào đích 4 mẫu, resolve vào viewport) bị **K13** từ chối: khẳng định đổi từ
+     `AttachmentMismatch` sang `MultisampleMisuse`, comment ghi lý do. Các dòng khác của test chỉ đổi cơ học (thêm
+     tham số định dạng cho `TargetDesc::viewport`).
+
+  **Đỏ trước** (home1; mỗi lượt là mã của commit cha cộng đúng test mới, trong worktree tạm, lệnh qua
+  `remote-check.sh`):
+
+  | Lượt | Cây | Lệnh | Kết quả |
+  |---|---|---|---|
+  | `msaab1-red-wide2-1217` | `2afadaa` + `gpu/format_tests.rs` (gọi `Gpu::new` theo chữ ký cũ) | `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib --locked -- --exact gpu::format_tests::wide_format_viewport_respects_the_hard_budget --nocapture` | `REMOTE_EXIT=101`, `0 passed; 1 failed`: ca thiếu 1 byte, `left: 0`, `right: 1` ("thiếu 1 byte: viewport bị bỏ"): sổ đếm `4·w·h` nên vẫn nhận. Lượt trước đó `msaab1-red-wide-1217` (ca đủ chạy trước): panic "sổ đếm theo định dạng thật" `left: 512`, `right: 1024` |
+  | `msaab1-red-bytes-1217` | `2afadaa` + test | `cargo test -p macon-engine --lib --locked -- --exact gpu::targets::tests::output_bytes_follow_the_target_format` | `REMOTE_EXIT=101`, 8 lỗi biên dịch, đều ở test mới: E0432 không có `output_format`, E0559 `TargetFormat::Output` không có trường `bytes_per_pixel`, E0061 `viewport`/`scene`/`scene_bytes` nhận 1 tham số |
+  | `msaab1-red-accepts2-1217` | `7fb98b0` + test | `cargo test -p macon-engine --lib --locked -- --exact gpu::plan::tests::validate_accepts_a_resolved_multisampled_pass` | `REMOTE_EXIT=101`, `0 passed; 1 failed`: `PlanError { kind: AttachmentMismatch, pass: Some(0) }` |
+  | `msaab1-red-k13-1217` | `7fb98b0` + test | `... -- --exact gpu::plan::tests::validate_rejects_load_store_or_read_of_multisampled` | `REMOTE_EXIT=101`, 7 lỗi biên dịch E0599: không có `TargetDesc::msaa`, `TargetKind::MsaaAttachment`, `PlanErrorKind::MultisampleMisuse` |
+  | `msaab1-red-trim-1217` | `86dd507` (trước amend: `c7c2be9`) + test | `cargo test -p macon-engine --lib --locked -- --exact gpu::targets::tests::idle_msaa_is_trimmed_before_viewports gpu::plan::tests::arbitrary_plans_match_the_reference_checker --nocapture` | `REMOTE_EXIT=101`: `idle_msaa_is_trimmed_before_viewports` panic "viewport còn vừa hạn mức thì giữ" (sổ cắt viewport có idle lớn hơn). Lượt này cũng lộ lỗi chỉ số ở bộ đếm của `arbitrary_plans_match_the_reference_checker` (id chưa khai, K1); sửa bằng `get(..)` và gộp vào `86dd507` |
+
+  **Xanh từng bước:** `msaab1-c1-green-1217` (fmt, clippy, `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib`:
+  970 qua, 0 đỏ), `msaab1-c2-green2-1217` (107 qua ở `gpu::plan gpu::targets gpu::retained`; lượt trước đỏ clippy
+  `needless_range_loop` ở mô hình), `msaab1-c3-green-1217` (108 qua), đều `REMOTE_EXIT=0`.
+
+  **Mô hình ngẫu nhiên RT1-a** (lượt `msaab1-kit3-1217`, nền của kit): kế hoạch, 2.000 seed: `valid=612`, mọi loại lỗi
+  có ca, `msaa_valid=291` (hợp lệ có attachment 4 mẫu), `wide_valid=90` (8 B/px), `odd_samples=102`, `unresolved=22`,
+  `scene_load=4`, `scene_resolved=13` (ba số giữa đếm theo loại lỗi của cả kế hoạch, chưa theo pass bị từ chối; số
+  theo pass ở b1 fix1). Sổ, 400.000 thao tác: khoá có attachment 4 mẫu và 8 B/px,
+  `msaa_trimmed_first=1007`.
+
+  **Kit đột biến** (`changes/WP-MSAA-mutations.md`): 18 đột biến (MS-1–MS-8, MS-21, MS-24–MS-32; ba mã MS-24–MS-26 của
+  kit trùng mã của 6.4 nên nay là MS-33–MS-35, xem b1 fix1). Lượt cuối
+  `msaab1-kit3-1217` ở `a6bbcbe`: nền 11/11 `PASS`, **30/30 lần chạy oracle `KILLED`**, `KIT_STATUS=0`. Lượt 1 có 4
+  `SURVIVED` (bộ sinh ngẫu nhiên thiếu ca, đã bổ sung) và 2 `INFRA_ERROR` (panic chỉ số `plan.rs:535` khi K10 bị tắt);
+  MS-30 bản đầu (`false`) chỉ lộ bằng panic đó, là khoảng trống, đã thay bằng đột biến quan sát được.
+
+  **A/B `Off`** (`tests/offscreen/rt1_ab.rs`, `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --test offscreen
+  rt1_ab -- --ignored --nocapture --test-threads=1` rồi `sha256sum target/tmp/rt1-ab/*`): `msaab1-ab-main-1217` trên
+  `2afadaa`, `msaab1-ab-head-1217` trên `a6bbcbe`, cả hai `2 passed`, `REMOTE_EXIT=0`: **82/82 tệp giống từng SHA-256**
+  (81 ảnh và `flood_first.err`).
+
+  **API công khai.** `git diff 2afadaa` của `crates/` không thêm hay bớt dòng `pub` không giới hạn nào; trong
+  `CODEMAP.json` chỉ mô-đun riêng `gpu` đổi (mục `pub(crate)`, số dòng). `FrameStats` không đổi. Byte ở 4 B/px không
+  đổi: `TargetDesc` 4 B/px cho cùng số (`output_bytes_follow_the_target_format`, `target_bytes_follow_size_format_and_samples`),
+  các test ngân sách hiện có không đổi số.
+
+  **Cổng ở `a68b17f`** (`msaab1-gate-1217`, `REMOTE_EXIT=0`, log đọc nguyên, không lọc): fmt, clippy `-D warnings`,
+  `cargo doc` `-D warnings`, `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture` (37 khối `test result:
+  ok`, 1.323 qua, 0 đỏ, 32 bỏ qua `#[ignore]`), `check_boundaries`, 282 test của `tools/`, `generate_codemap --check`,
+  `check_user_docs`, wasm32. `SKIPPED:` **0**; `SKIPPED-CAPABILITY:` 2, đều có sẵn: `msaa-scissor-leak` của
+  `scissor_probe_is_clean_or_the_known_leak` (b0) và dòng VRAM của `tests/budget.rs`. Các dòng `error[E0639]` của log
+  là doctest `compile_fail`; các dòng `panicked` là test `should_panic` hay `catch_unwind`. Sau `a68b17f` chỉ tài liệu
+  này đổi.
+
+  **Chưa kiểm sau b1:** surface 8 B/px thật (cửa sổ, cần adapter trả định dạng không sRGB; đường này chỉ có kiểm bằng
+  hàm `output_format` và ca GPU offscreen `Rgba16Float`); `unpremultiply.rs` `staging_bytes` vẫn lùi `unwrap_or(4)`
+  (ngoài danh sách tệp của b1; định dạng đến đó đã qua `output_format` nên không đạt tới nhánh lùi, sửa ở b7); RTX
+  (nợ #116); cờ `TRANSIENT` chưa được đặt ở đâu (b3).
 - 2026-12-17, **sửa kế hoạch theo phân tích thuật toán** (nguồn: Codex `gpt-6.1-sol`, reasoning xhigh, 2026-12-17, tệp
   `pm/macon-engine/results/codex-sol-algo-answer.md`, mục A; đó là suy luận của một mô hình, từng ý đã đối chiếu mã ở
   `2afadaa` và tính lại bằng Python cục bộ; không chạy cargo):
@@ -947,4 +1030,77 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
 - 2026-12-17, **sửa sau review vòng 1 của bản sửa thuật toán** (Codex: không chặn). I-9 còn ghi theo cấu hình, trái Q-M14: **đúng**.
   Nay I-9, 3.5, 3.6 và mục 8 cùng xét số mẫu hiệu lực của pass gốc; thêm `a_degraded_root_pass_may_take_the_partial_path` (6.5, b5) và
   MS-26. Các mục còn lại của review thuộc WP-PATH.
-- Kết quả b1–b9: chưa có.
+- 2026-12-17, **b1 fix1** (Codex b1 vòng 1: không chặn, kết luận "cần sửa"; 4 nên sửa, 2 nhỏ; cộng phát hiện của sol mà
+  PM giao cho b1). Đối chiếu mã ở `0300b5f`: sáu mục của review đều đúng, trừ một chi tiết của mục 5 (dưới).
+  1. **K6 nhận đích resolve có `TRANSIENT`**: đúng. K6 chỉ đòi `ATTACHMENT`, còn K7 chỉ xét `pass.target`, nên đích resolve
+     `ATTACHMENT | TRANSIENT | SAMPLED` lọt (K9 thấy `SAMPLED`, K10 thấy ghi rồi đọc). Nay K6 từ chối `TRANSIENT` ở đích
+     resolve, lỗi `ResolveMismatch` như mọi usage sai khác của K6; mô hình tham chiếu cùng luật; bộ sinh ngẫu nhiên cho
+     10 % đích resolve có `TRANSIENT`. Test hồi quy `validate_rejects_a_transient_resolve_target` (từ kế hoạch hợp lệ
+     resolve vào viewport, chỉ thêm `TRANSIENT` vào mô tả viewport và ô pool); kit: MS-36. Đường encode b1 vẫn
+     `resolve_target: None`, nên chưa có hệ quả lúc chạy. **Lệch thêm so với 3.4** (hàng K6 ghi "giữ nguyên"), nêu để PM
+     duyệt: cùng ý với lệch 4 của b1 (target 1 mẫu không có `TRANSIENT`), nay áp cho cả đích resolve.
+  2. **Bộ đếm của `arbitrary_plans_match_the_reference_checker`**: đúng, chúng xét loại lỗi của cả kế hoạch rồi tìm điều
+     kiện ở bất kỳ pass hay khai báo nào. Nay chỉ đếm khi pass mà `PlanError.pass` chỉ là pass `Draw` có đúng nguyên nhân,
+     và nguyên nhân đó tự nó đủ để luật từ chối: `odd_samples` (K7, số mẫu của đích ngoài {1, 4}); `unresolved` (K13 thao
+     tác: đích nhiều mẫu, pass không lấy mẫu target nhiều mẫu nào nên không phải nửa lấy mẫu, `resolve_to = None`);
+     `scene_load` (K13 thao tác vào `R` 4 mẫu, không lấy mẫu target nhiều mẫu, `Discard` và resolve đúng, nên chỉ còn
+     `Load`); mới `transient_resolve` (K6: mọi điều kiện khác của K6 đúng, chỉ `TRANSIENT` sai). 2.000 seed:
+     `valid=569`, mọi loại lỗi có ca, `msaa_valid=248`, `wide_valid=86`, `odd_samples=77` (cũ 102), `unresolved=22`,
+     `scene_load=4`, `scene_resolved=11`, `transient_resolve=87`. Số khác lượt trước một phần vì bộ sinh có thêm một lần rút
+     ngẫu nhiên (đích resolve có `TRANSIENT`), nên dòng seed lệch.
+  3. **Self-test timeout của kit**: đúng (`test_timeout_kills_the_whole_group` vẫn xanh nếu chỉ tiến trình cha bị giết:
+     nhánh bỏ chờ pipe trả về sau khoảng `DRAIN_TIMEOUT`). Nay con ghi pid của nó vào tệp, cha chờ tệp đó rồi mới in dòng
+     đầu (con chắc chắn đã chạy trước timeout), test đòi con đã dừng (không còn, hoặc zombie) và thời gian dưới `timeout +
+     DRAIN_TIMEOUT − 1`. Ca chờ pipe ngoài nhóm giữ phép đo thời gian.
+  4. **Mã trùng MS-24/25/26**: đúng. Kit đổi sang MS-33/34/35 (số lớn nhất đã dùng: MS-26 ở 6.4, MS-32 ở kit, nên mã kế
+     tiếp là MS-33); MS-36 là đột biến mới của mục 1. **Đối chiếu:** log của `msaab1-kit-1217`, `msaab1-kit2-1217`,
+     `msaab1-kit3-1217` và mục b1 ở trên ghi MS-24/25/26 của kit, tức MS-33/34/35 nay (cùng điểm vá, cùng oracle);
+     `run.py --report` đọc mã cũ thành mã mới (`RENAMED`). MS-24/25/26 ở 6.4 và ở mục sửa kế hoạch theo sol là đột biến
+     của b4/b5. Self-test đòi id thêm của kit không có trong bảng 6.4 và lớn hơn mọi id của bảng.
+  5. **MS-6**: mô tả trong kit sai (33.177.600 B là số 4 B/px), nay "8 B/px phải là 66.355.200 B". `targets/tests.rs:985`
+     **không** sai: dòng đó đã đòi 66.355.200 (số 4 B/px là dòng 986), nên mã test không đổi. Hàng MS-6 của 6.4 ("33.177.600
+     B ở 1080p") đúng vì định dạng mặc định 4 B/px.
+  6. Hai mô tả sửa tại chỗ: hàng `7fb98b0` của bảng commit b1 (`surface_estimate` gọi thẳng `block_copy_size(None)`) và
+     hàng b1 của mục 5 (`validate_checks_resolve_targets` `:362` đòi K13).
+  7. **Sol**: `TargetDesc::msaa` có `debug_assert!` cỡ khác 0 (`checked_bytes` trả `Some(0)` cho cỡ 0); test
+     `msaa_attachment_of_zero_size_is_a_programming_error` (chỉ bản debug; `catch_unwind` cho (0, 4), (4, 0), (0, 0)). Rustdoc
+     của `TargetDesc::checked_bytes` và các hàm byte của sổ (`bytes`, `bytes_of`, `bytes_transient`, `held`): byte danh nghĩa
+     của target pool đang sở hữu, không phải bộ nhớ GPU thật; tài nguyên đã thả mà GPU chưa dùng xong nằm ngoài sổ, ở cửa
+     sổ tới 3 bản (I-5, 7.1).
+
+  | Commit | Nội dung |
+  |---|---|
+  | `46be974` Reject transient resolve targets in the K6 rule | mục 1: K6, mô hình, bộ sinh, test hồi quy |
+  | `fd7cdc9` Count plan model cases at the rejected pass | mục 2 |
+  | `b984bb7` Assert a nonzero size for multisampled targets | mục 7, `debug_assert!` và test |
+  | `f6aeed5` Document ledger bytes as nominal owned bytes | mục 7, rustdoc |
+  | `735a79f` Give each MSAA kit mutant a single id | mục 4 |
+  | `cda9076` Correct the MS-6 byte count in the MSAA kit | mục 5 |
+  | `89e3d8a` Add the K6 transient mutant to the MSAA kit | MS-36 và oracle mới |
+  | `a2743a7` Check that the kit timeout stops the child | mục 3 |
+  | `9ffab48` Regenerate the codemap for the b1 fixes | CODEMAP (số dòng, 266 test đơn vị) |
+
+  **Đỏ trước** (`msaab1-fix1-red-1217`, `0300b5f` cộng đúng hai test mới, mã cũ): `cargo test -p macon-engine --lib
+  --locked -- --exact gpu::plan::tests::validate_rejects_a_transient_resolve_target
+  gpu::targets::tests::msaa_attachment_of_zero_size_is_a_programming_error` ⇒ `REMOTE_EXIT=101`, `0 passed; 2 failed`:
+  `plan/tests.rs:418` `left: Ok(Lifetimes { spans: [(0, 0), (0, 1)], peak_bytes: 640 })`, `right: Err(PlanError { kind:
+  ResolveMismatch, pass: Some(0) })`; `targets/tests.rs:1012` "(0, 4): attachment cỡ 0 phải panic ở bản debug".
+  Self-test timeout (`msaab1-fix1-py-1217`, Python 3.10.12): 21/21 qua; rồi vá `run.py` để chỉ giết tiến trình cha
+  (`os.killpg` → `os.kill`): `test_timeout_kills_the_whole_group` **đỏ** ("tiến trình con … còn chạy sau timeout", 8 s; bản
+  cũ chỉ đòi dưới 15 s nên vẫn xanh ở ca này), ca chờ pipe vẫn xanh.
+
+  **Cổng.** Trên `0300b5f` (HEAD trước fix1), cổng đầy đủ do PM chạy: `pm205-msaab1`, `REMOTE_EXIT=0`, 1.323 qua. Agent
+  chạy lại ở HEAD mới `9ffab48` (`msaab1-fix1-final-1217`, log đọc nguyên, không lọc): fmt, clippy `-D warnings`, `cargo
+  doc` `-D warnings`, `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture` (37 khối `test result: ok`, 1.325
+  qua = 1.323 + 2 test mới, 0 đỏ, 32 bỏ qua `#[ignore]`), `check_boundaries`, 282 test của `tools/`, `generate_codemap
+  --check`, `check_user_docs`, wasm32: `GATE_EXIT=0`. `SKIPPED:` **0**; `SKIPPED-CAPABILITY:` 2, như trước
+  (`msaa-scissor-leak` của b0, VRAM của `tests/budget.rs`). Cùng lượt: self-test kit 21/21; kit lượt 4 nền 12/12 `PASS`,
+  **32/32 `KILLED`**, `KIT_STATUS=0` (`changes/WP-MSAA-mutations.md`); `REMOTE_EXIT=0`. Sau `9ffab48` chỉ tài liệu đổi.
+
+  **A/B `Off`** (lệnh như b1): `msaab1-fix1-ab-main-1217` trên `d13ad55` (`origin/main`, `crates/` trùng `2afadaa`; cây lấy
+  bằng `git archive`), phía nhánh trong `msaab1-fix1-final-1217` trên `9ffab48`; cả hai `2 passed`, 82 tệp: **82/82 giống
+  từng SHA-256**.
+
+  **Chưa kiểm sau fix1:** như b1 (surface 8 B/px thật, `staging_bytes`, RTX, cờ `TRANSIENT` chưa được đặt). Từng commit
+  trung gian của fix1 chưa chạy cổng riêng; chỉ đầu nhánh `9ffab48` được kiểm.
+- Kết quả b2–b9: chưa có.
