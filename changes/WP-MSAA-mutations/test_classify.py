@@ -460,5 +460,115 @@ class RealTreeTest(unittest.TestCase):
         predicted = {o for _, _, _, oracles in run.MUTANTS for o in oracles}
         self.assertEqual(sorted(predicted), sorted(run.ALL_ORACLES))
 
+    def test_the_random_suite_prints_the_probe_line_the_kit_reads(self):
+        # `probe_verdict` đọc dòng `MEASURED` cuối của bộ ngẫu nhiên: đổi dạng dòng đó mà quên kit thì đỏ ở đây.
+        source = run.read(run.RANDOM_SUITE)
+        self.assertIn('"MEASURED msaa-random test={TEST} seed={SEED:#x} cases={} adapter=\\"{adapter}\\" '
+                      'probe={verdicts:?} \\', source)
+        self.assertIn('verdicts.push(format!("{verdict:?}"));', source)
+
+
+PROBE_LINE = ('MEASURED msaa-random test=offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code '
+              'seed=0x5eed0b084a4a2000 cases=2000 adapter="llvmpipe (LLVM 15.0.7, 256 bits)" probe={} seconds=182.0 '
+              'four=1048 single=639')
+
+
+class LineBufferedOutput(io.StringIO):
+    """`io.StringIO` nhận `reconfigure` như `sys.stdout` (`run.main` bật đệm theo dòng)."""
+
+    def reconfigure(self, **_):
+        pass
+
+
+class LeakOnlyTest(unittest.TestCase):
+    """b8 fix1 (Codex b8 vòng 1): đột biến chỉ đổi vùng trừ của bộ ngẫu nhiên không đổi được kết quả trên adapter sạch.
+    Kit đòi `KILLED` khi lượt nền của bộ ngẫu nhiên thấy `KnownLeak`, ghi `NOT_APPLICABLE` (không chạy, không làm lượt đỏ)
+    khi thấy `Clean`, và `INFRA_ERROR` khi không đọc được kết quả dò."""
+
+    def test_probe_verdict_reads_the_final_line(self):
+        start = "MEASURED msaa-random start test=x seed=0x1 cases=2000\n"
+        self.assertEqual(run.probe_verdict(start + PROBE_LINE.format('["KnownLeak", "KnownLeak"]')), "KnownLeak")
+        self.assertEqual(run.probe_verdict(PROBE_LINE.format('["Clean", "Clean"]')), "Clean")
+        self.assertIsNone(run.probe_verdict(PROBE_LINE.format('["Clean", "KnownLeak"]')))
+        self.assertIsNone(run.probe_verdict(PROBE_LINE.format('["Other(\\"x\\")"]')))
+        self.assertIsNone(run.probe_verdict(PROBE_LINE.format("[]")))
+        self.assertIsNone(run.probe_verdict(start))
+        self.assertIsNone(run.probe_verdict(""))
+
+    def test_applicability_follows_the_base_probe(self):
+        for mid, oracle in run.LEAK_ONLY:
+            self.assertEqual(run.applicability(mid, oracle, {oracle: "KnownLeak"}), "run")
+            self.assertEqual(run.applicability(mid, oracle, {oracle: "Clean"}), "not_applicable")
+            self.assertEqual(run.applicability(mid, oracle, {oracle: None}), "infra")
+            self.assertEqual(run.applicability(mid, oracle, {}), "infra")
+        # Cặp ngoài `LEAK_ONLY` luôn chạy, kể cả cùng oracle trên adapter sạch (MS-145: bộ ngẫu nhiên phải đỏ ở mọi adapter).
+        self.assertEqual(run.applicability("MS-145", run.RS_RANDOM, {run.RS_RANDOM: "Clean"}), "run")
+        self.assertEqual(run.applicability("MS-152", run.RS_ZONE, {}), "run")
+
+    def test_leak_only_pairs_are_leak_zone_mutants_with_an_adapter_free_oracle(self):
+        self.assertEqual(run.LEAK_ONLY, {("MS-152", run.RS_RANDOM), ("MS-153", run.RS_RANDOM)})
+        mutants = {mid: (patches, oracles) for mid, _, patches, oracles in run.MUTANTS}
+        for mid, oracle in run.LEAK_ONLY:
+            patches, oracles = mutants[mid]
+            self.assertIn(oracle, oracles, mid)
+            self.assertTrue(all(path == run.RANDOM_SUITE and "mark(" in old for path, old, _ in patches), mid)
+            # Trên adapter sạch đột biến vẫn phải bị bắt: có oracle không phụ thuộc adapter.
+            self.assertTrue([o for o in oracles if (mid, o) not in run.LEAK_ONLY], mid)
+
+    def main_with_fake_runs(self, probe_line, only):
+        """(mã thoát, đầu ra, các lần chạy) của `run.main` với lượt chạy giả: nền `PASS` (bộ ngẫu nhiên in `probe_line`),
+        đột biến: bộ ngẫu nhiên `SURVIVED` (vùng trừ không dùng tới), oracle khác `KILLED`. Không cargo, không ghi tệp."""
+        calls = []
+
+        def fake_run_out(label, oracle, timeout, mutated):
+            calls.append((label, oracle))
+            if label == "BASE":
+                return "PASS", (probe_line if oracle == run.RS_RANDOM else "")
+            return ("SURVIVED" if oracle == run.RS_RANDOM else "KILLED"), ""
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        cwd = os.getcwd()
+        os.chdir(folder.name)
+        self.addCleanup(os.chdir, cwd)
+        out = LineBufferedOutput()
+        with unittest.mock.patch.object(run, "platform_problem", lambda: None), \
+                unittest.mock.patch.object(run, "run_out", fake_run_out), \
+                unittest.mock.patch.object(run, "read", lambda path: "x"), \
+                unittest.mock.patch.object(run, "patched", lambda mid, patches: {}), \
+                contextlib.redirect_stdout(out):
+            code = run.main(1, only)
+        return code, out.getvalue(), calls
+
+    def test_clean_adapter_marks_the_leak_runs_not_applicable(self):
+        code, out, calls = self.main_with_fake_runs(PROBE_LINE.format('["Clean", "Clean"]'), ["MS-152", "MS-153"])
+        self.assertEqual(code, 0, out)
+        self.assertIn("KIT_STATUS=0", out)
+        self.assertEqual(out.count("verdict=NOT_APPLICABLE"), 2, out)
+        self.assertIn(f"MUTANT MS-152 | {dict((m[0], m[1]) for m in run.MUTANTS)['MS-152']} | {run.RS_RANDOM[1]} | "
+                      "NOT_APPLICABLE", out)
+        # Bộ ngẫu nhiên không chạy trên đột biến; oracle CPU của vùng trừ thì có.
+        self.assertNotIn(("MS-152", run.RS_RANDOM), calls)
+        self.assertIn(("MS-152", run.RS_ZONE), calls)
+        self.assertIn(("MS-153", run.RS_ZONE), calls)
+
+    def test_leaking_adapter_requires_the_random_suite_to_kill(self):
+        code, out, calls = self.main_with_fake_runs(PROBE_LINE.format('["KnownLeak", "KnownLeak"]'), ["MS-152"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("KIT_STATUS=1", out)
+        self.assertIn(("MS-152", run.RS_RANDOM), calls)
+        self.assertNotIn("NOT_APPLICABLE", out)
+
+    def test_missing_probe_is_infra_error(self):
+        code, out, calls = self.main_with_fake_runs("", ["MS-153"])
+        self.assertEqual(code, 1, out)
+        self.assertIn("verdict=INFRA_ERROR (no probe verdict", out)
+        self.assertNotIn(("MS-153", run.RS_RANDOM), calls)
+
+    def test_other_mutants_of_the_random_suite_still_run_on_a_clean_adapter(self):
+        code, out, calls = self.main_with_fake_runs(PROBE_LINE.format('["Clean", "Clean"]'), ["MS-145"])
+        self.assertEqual(code, 1, out)
+        self.assertIn(("MS-145", run.RS_RANDOM), calls)
+
 if __name__ == "__main__":
     unittest.main()

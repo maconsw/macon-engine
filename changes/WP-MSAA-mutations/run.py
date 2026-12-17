@@ -20,7 +20,8 @@ is reached there. b7 fix1 adds one CPU test of that file that reads `platform/mo
 suite `offscreen::msaa_random_tests` (2,000 cases `Off` vs `X4`), the CPU edge reference of `graphics::golden_cpu` (its
 three CPU tests) and two tests of `gpu::msaa_probe_tests` (the constants of `scissor_probe.rs` against that reference,
 CPU; random edges at 4 samples against it, GPU); two b8 mutants patch the random suite itself (its leak zone). b8 fix1
-adds three CPU oracles (a half plane along a side of the square; the leak zone; the leak exception of the suite).
+adds three CPU oracles (a half plane along a side of the square; the leak zone; the leak exception of the suite) and
+`LEAK_ONLY`: a run of the random suite on a mutant of its leak zone applies only where the base run saw the known leak.
 
 POSIX only (home1 is Linux): a timeout kills the whole process group (`start_new_session` + `os.killpg`); the kit
 checks the platform first and stops with INFRA_ERROR elsewhere. Run from the root of a COPY of the worktree (e.g.
@@ -50,7 +51,9 @@ deletes anything: cleaning the copy is the launcher's job.
      validation error that escapes, a `debug_assert!` of the engine, an `unwrap`/`expect`, unexpected exit code).
      A validation error that the oracle captures in an error scope and then fails an assertion of its test file
      on is KILLED (6.4 of the plan: the two cases).
-4. Print a table; KIT_STATUS=0 only if every base run is PASS and every predicted oracle run is KILLED.
+   - NOT_APPLICABLE (b8 fix1): not run; a pair of `LEAK_ONLY` whose base run saw a clean adapter (`applicability`).
+4. Print a table; KIT_STATUS=0 only if every base run is PASS and every predicted oracle run is KILLED or
+   NOT_APPLICABLE.
 
 Self-test of `classify` and of every patch site and oracle name against the real tree (no cargo):
 `python -m unittest discover -s changes/WP-MSAA-mutations -p "test_*.py"` from the repo root.
@@ -1000,7 +1003,7 @@ MUTANTS = [
         "pub(crate) const SAMPLE_UNIT: i64 = 16;\n",
         "pub(crate) const SAMPLE_UNIT: i64 = 8;\n")],
      [MP_EDGES]),
-    # b8 fix1: RS_ZONE kills these two on every adapter; RS_RANDOM only on an adapter with the known leak.
+    # b8 fix1: RS_ZONE kills these two on every adapter; RS_RANDOM only where the leak zone is used (`LEAK_ONLY`).
     ("MS-152", "Bộ ngẫu nhiên không trừ pixel nào trên adapter lọt scissor", [(RANDOM_SUITE,
         "            mark(x, y0 - 1);\n",
         "            let _ = (x, y0);\n"),
@@ -1030,7 +1033,33 @@ MUTANTS = [
      [RS_PIXEL]),
 ]
 
-VERDICTS = ["PASS", "KILLED", "SURVIVED", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR"]
+# (mutant id, oracle) runs that only apply where the base run of that oracle saw the known scissor leak: the mutant only
+# changes the leak zone of the random suite, and on a clean adapter the suite excuses nothing, so the mutant cannot change
+# its result there (6.4). The kit reads the probe verdict of the base run (`probe_verdict`): `KnownLeak` ⇒ the run must be
+# KILLED; `Clean` ⇒ NOT_APPLICABLE, not run, KIT_STATUS unaffected; anything else ⇒ INFRA_ERROR. Every such mutant also
+# has an oracle that does not depend on the adapter (`test_classify.py`).
+LEAK_ONLY = {("MS-152", RS_RANDOM), ("MS-153", RS_RANDOM)}
+PROBE_RE = re.compile(r"^MEASURED msaa-random test=\S+ .*? probe=\[([^\]]*)\]", re.M)
+
+
+def probe_verdict(out):
+    """`KnownLeak` or `Clean` if every probe of the random suite's final `MEASURED` line in `out` says so, else None
+    (no such line, mixed or other verdicts)."""
+    m = PROBE_RE.search(out)
+    if not m:
+        return None
+    verdicts = set(re.findall(r'"([^"]*)"', m.group(1)))
+    return verdicts.pop() if verdicts in ({"KnownLeak"}, {"Clean"}) else None
+
+
+def applicability(mid, oracle, probes):
+    """`run` (the oracle must be KILLED), `not_applicable` or `infra` for the run of `oracle` on mutant `mid`, given
+    `probes`: {oracle: probe verdict of its base run}."""
+    if (mid, oracle) not in LEAK_ONLY:
+        return "run"
+    return {"KnownLeak": "run", "Clean": "not_applicable"}.get(probes.get(oracle), "infra")
+
+VERDICTS = ["PASS", "KILLED", "SURVIVED", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR", "NOT_APPLICABLE"]
 # An assert macro invocation (in code, after stripping a `//` comment).
 ASSERT_RE = re.compile(r"\b(?:debug_)?assert(?:_eq|_ne)?!\s*[(\[{]")
 
@@ -1203,6 +1232,12 @@ def run_command(cmd, timeout):
 
 
 def run(label, oracle, timeout, mutated):
+    """Verdict of one oracle run (printed with its details)."""
+    return run_out(label, oracle, timeout, mutated)[0]
+
+
+def run_out(label, oracle, timeout, mutated):
+    """(verdict, output) of one oracle run, printed like `run`."""
     started = time.time()
     out, code, timed_out = run_command(test_cmd(oracle), timeout)
     verdict, reason = classify(out, code, timed_out, oracle[1], mutated)
@@ -1218,7 +1253,7 @@ def run(label, oracle, timeout, mutated):
         print("    " + l[:400])
     for l in msg:
         print("    | " + l[:600])
-    return verdict
+    return verdict, out
 
 
 def patched(mid, patches):
@@ -1281,11 +1316,16 @@ def main(timeout, only=None):
     if only is not None:
         print(f"=== ONLY {','.join(m[0] for m in mutants)}")
     print(f"=== BASE (timeout {timeout} s per run)")
+    probes = {}
+    leak_oracles = {o for _, o in LEAK_ONLY}
     for oracle in oracles:
-        verdict = run("BASE", oracle, timeout, mutated=False)
+        verdict, out = run_out("BASE", oracle, timeout, mutated=False)
         if verdict != "PASS":
             print(f"BASE {verdict} {oracle[1]}")
             status = 1
+        if oracle in leak_oracles:
+            probes[oracle] = probe_verdict(out)
+            print(f"PROBE {oracle[1]}: {probes[oracle]}")
     if status:
         print("KIT_STATUS=1 (base not green)")
         return 1
@@ -1304,9 +1344,19 @@ def main(timeout, only=None):
             for path, (_, text) in files.items():
                 write(path, text)
             for oracle in predicted:
-                verdict = run(mid, oracle, timeout, mutated=True)
+                applies = applicability(mid, oracle, probes)
+                if applies == "run":
+                    verdict = run(mid, oracle, timeout, mutated=True)
+                elif applies == "not_applicable":
+                    verdict = "NOT_APPLICABLE"
+                    print(f"--- {mid} {oracle[1]}: exit -1, ran=False, verdict={verdict} (base run saw a clean adapter: "
+                          "the leak zone excuses nothing there, so this mutant cannot change the result)")
+                else:
+                    verdict = "INFRA_ERROR"
+                    print(f"--- {mid} {oracle[1]}: exit -1, ran=False, verdict={verdict} (no probe verdict in the base "
+                          f"run: {probes.get(oracle)!r})")
                 results.append((oracle[1], verdict))
-                if verdict != "KILLED":
+                if verdict not in ("KILLED", "NOT_APPLICABLE"):
                     status = 1
         finally:
             # Every file, even if one write fails; checked just below and again against `pristine` at the end.
