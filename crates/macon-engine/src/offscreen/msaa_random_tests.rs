@@ -15,13 +15,17 @@
 //!   ngoài quy tắc đó chỉ được tha khi nằm ở hàng kề trên hay cột kề trái của một scissor mà cảnh dùng (tính như
 //!   `gpu/clip.rs` `PixelRect::from_clip` và `gpu/target.rs` `viewport_placement`) VÀ lệch đúng kiểu mà phép dò chứng minh:
 //!   phủ một phần, tối đa 3 trong 4 mẫu ([`leak_like`]); đếm và in số pixel được tha. Adapter sạch: không tha gì.
-//! - **hạ mẫu**: ảnh giống từng byte `Off` (I-7), `effects_degraded` = 1 cho khung và cộng dồn đúng.
+//! - **hạ mẫu**: ảnh giống từng byte `Off` (I-7) ở MỌI khung hạ mẫu hai bên cùng vẽ được, kể cả khi bộ đếm bỏ khác nhau;
+//!   `effects_degraded` = 1 cho khung và cộng dồn đúng.
 //! - **I-6**: `Off` vẽ đủ ⇒ `X4` vẽ đủ (cùng số pass, cùng byte instance); `Off` bỏ bớt ⇒ không bộ đếm nào của `X4` lớn hơn
 //!   của `Off` (sáu bộ đếm: `over_budget`, `rects_dropped`, `viewports_skipped`, `glyphs_dropped`, `texts_skipped`, và
 //!   `effects_skipped`, gradient tô bằng màu lùi khi thiếu chỗ cho dữ liệu), trừ dạng ngoại lệ đã chốt (`Off` giữ texture
-//!   viewport rảnh của khung trước mà bỏ một hình; mục 10, b4 fix1). `X4` bỏ ít hơn `Off` thì hai ảnh khác nội dung: ca đó
-//!   chỉ kiểm bộ đếm, không so ảnh (đếm và in `unequal_drops`). Danh tính từng primitive:
-//!   `msaa_budget_tests::x4_drops_the_primitives_that_off_drops` (đọc ảnh); ở đây chỉ bộ đếm.
+//!   viewport rảnh của khung trước mà bỏ một hình; mục 10, b4 fix1). **Giới hạn:** I-6 giới hạn ngoại lệ theo THỨ TỰ
+//!   (`X4` không bỏ gì đứng trước primitive đầu tiên mà `Off` bỏ), mà ở đây chỉ có bộ đếm: khi `Off` bỏ bớt và còn ô rảnh,
+//!   mọi mức tăng ở bộ đếm của `X4` đều qua, kể cả khi `X4` bỏ một primitive SỚM hơn. Thứ tự và danh tính từng primitive
+//!   do `msaa_budget_tests::x4_drops_the_primitives_that_off_drops` kiểm (đọc ảnh, cảnh cố định; đột biến MS-88: `X4` bỏ
+//!   một hình để vẽ glyph sau nó). `X4` bỏ ít hơn `Off` thì hai ảnh khác nội dung: ca 4 mẫu đó chỉ kiểm bộ đếm, không so
+//!   ảnh (đếm và in `unequal_drops`).
 //! - I-5 (không bước nào vượt trần, nhật ký `admit_log`), một submit, mọi pass cùng số mẫu.
 //! - 6.5: `R` giữ cỡ của khung, trần `đủ` ⇒ 4 mẫu, `R` bị thả, không cấp lại; trần `đủ − 1` ⇒ 1 mẫu, `R` giữ, không `Shed`,
 //!   cùng đường với `Off`. Trần ≥ `đủ + R` ⇒ 4 mẫu và `R` giữ: cùng byte, không cấp lại, không `Absent` (N1, N2 không thả
@@ -750,6 +754,9 @@ fn random_cases_match_off_within_one_texel_code() {
             };
             let (off_drops, x4_drops) = (drops(&off, marks[0]), drops(&x4, marks[1]));
             let more = off_drops.iter().zip(x4_drops).any(|(o, x)| x > *o);
+            // Ngoại lệ (a) của I-6 giới hạn theo THỨ TỰ primitive bị bỏ; bộ đếm không cho biết thứ tự, nên khi `Off` bỏ bớt
+            // và còn ô rảnh thì mọi mức tăng đều qua ở đây (giới hạn, tài liệu module). Thứ tự và danh tính:
+            // `msaa_budget_tests::x4_drops_the_primitives_that_off_drops` (MS-88).
             assert!(
                 !more || (off_drops != [0; 6] && off_idle > 0),
                 "{what}: X4 bỏ {x4_drops:?}, Off bỏ {off_drops:?} [tổng, hình, viewport, glyph, chữ, gradient lùi], ô rảnh của Off \
@@ -878,8 +885,18 @@ fn random_cases_match_off_within_one_texel_code() {
             let (Ok(a), Ok(b)) = (a, b) else {
                 continue;
             };
+            if !four {
+                // I-7 không có ngoại lệ: khung hạ mẫu giống `Off` từng byte, xét TRƯỚC (và độc lập với) phép so bộ đếm bỏ.
+                tally.single += 1;
+                assert_eq!(
+                    a.max_channel_diff(&b),
+                    Some(0),
+                    "{what}: khung hạ mẫu phải giống Off từng byte (I-7), số mẫu {samples:?}, X4 bỏ {x4_drops:?}, Off bỏ \
+                     {off_drops:?}"
+                );
+            }
             if off_drops != x4_drops {
-                // `X4` bỏ ít hơn `Off` (I-6 cho phép): hai ảnh khác nội dung, không so được; I-6 đã kiểm ở bộ đếm.
+                // `X4` bỏ ít hơn `Off` (I-6 cho phép): hai ảnh 4 mẫu khác nội dung, không so được; I-6 đã kiểm ở bộ đếm.
                 tally.unequal_drops += 1;
                 continue;
             }
@@ -914,13 +931,6 @@ fn random_cases_match_off_within_one_texel_code() {
                 } else {
                     tally.max_transparent = tally.max_transparent.max(judged.max);
                 }
-            } else {
-                tally.single += 1;
-                assert_eq!(
-                    a.max_channel_diff(&b),
-                    Some(0),
-                    "{what}: khung hạ mẫu phải giống Off từng byte (I-7), số mẫu {samples:?}"
-                );
             }
         }
     }
