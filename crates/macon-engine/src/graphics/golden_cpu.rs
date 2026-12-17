@@ -15,6 +15,15 @@
 //! của tessellation ở pixel vật lý, độ phủ mỗi pixel = tỉ lệ 4x4 mẫu con nằm trong ít nhất một tam
 //! giác (hợp, nên tam giác chồng nhau ở chỗ nối nét không đếm hai lần), hợp lên nền như trên.
 //! Đây là tham chiếu để so chứ không phải bộ vẽ: cạnh mượt theo 17 mức độ phủ.
+//!
+//! # Cạnh ở 4 mẫu (WP-MSAA b8, `changes/WP-MSAA.md` 6.3)
+//! Tham chiếu của rasterizer 4 mẫu cho nửa mặt phẳng và tam giác: mỗi pixel đếm số mẫu nằm trong hình ở bốn vị trí chuẩn
+//! [`STANDARD_POSITIONS`] (đơn vị 1/[`SAMPLE_UNIT`] pixel), lấy trung bình TUYẾN TÍNH rồi mã hoá như đích ([`Encoding`]):
+//! sRGB hay `Unorm`. Dung sai [`LEVEL_TOLERANCE`] (1/255). Đỉnh ở lưới 1/16 pixel và toạ độ nguyên theo đơn vị đó, nên
+//! phép xét trong/ngoài là số học nguyên chính xác; mẫu nằm đúng trên một cạnh (hoà, luật đỉnh-trái của GPU quyết) trả
+//! `None` để bên gọi bỏ ca đó, không đoán. Bảng vị trí và mức resolve dùng chung với phép dò adapter
+//! (`gpu/msaa_probe_tests.rs`); `tests/common/scissor_probe.rs` giữ hằng riêng vì không gọi mã engine, và test
+//! `probe_constants_match_the_cpu_reference` ở đó đối chiếu hai bên. WP-PATH dùng lại phần này cho mép path.
 
 use std::path::PathBuf;
 
@@ -476,6 +485,270 @@ fn path_golden_spot_checks_do_not_depend_on_the_stored_files() {
     // Giữa blob (ô 2, gốc x = 80) được tô; góc ô trống.
     assert!(near(px(100.0, 20.0), ink));
     assert!(near(px(81.0, 1.0), bg));
+}
+
+// ------------------------------------------------------------------- cạnh ở 4 mẫu (WP-MSAA 6.3)
+
+/// Vị trí chuẩn của 4 mẫu trong một pixel, đơn vị 1/[`SAMPLE_UNIT`] pixel từ góc trên-trái, theo chỉ số mẫu (vị trí chuẩn
+/// của Vulkan và D3D; b0 đo đúng bảng này ở llvmpipe LLVM 15 và 22, WARP).
+pub(crate) const STANDARD_POSITIONS: [(u32, u32); 4] = [(6, 2), (14, 6), (2, 10), (10, 14)];
+
+/// Số đơn vị mỗi pixel của vị trí mẫu và đỉnh.
+pub(crate) const SAMPLE_UNIT: i64 = 16;
+
+/// Dung sai mỗi mức resolve và mỗi pixel cạnh so với GPU (mã 8 bit).
+pub(crate) const LEVEL_TOLERANCE: u8 = 1;
+
+/// Mã hoá của đích khi ghi kết quả resolve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Encoding {
+    /// Định dạng `*UnormSrgb`: trung bình trên giá trị tuyến tính rồi mã hoá sRGB.
+    Srgb,
+    /// Định dạng `*Unorm`: trung bình thẳng trên mã.
+    Unorm,
+}
+
+/// Giá trị (mã 8 bit, chưa làm tròn) của pixel phủ `covered` trong 4 mẫu trắng trên nền đen: trung bình tuyến tính của bốn
+/// mẫu (1 hay 0), rồi mã hoá theo `encoding`.
+pub(crate) fn resolve_value(encoding: Encoding, covered: u32) -> f32 {
+    debug_assert!(covered <= 4, "{covered} mẫu");
+    let mean = covered as f32 / 4.0;
+    match encoding {
+        Encoding::Srgb => {
+            let encoded = if mean <= 0.003_130_8 {
+                mean * 12.92
+            } else {
+                1.055 * mean.powf(1.0 / 2.4) - 0.055
+            };
+            encoded * 255.0
+        }
+        Encoding::Unorm => mean * 255.0,
+    }
+}
+
+/// [`resolve_value`] làm tròn tới mã gần nhất.
+pub(crate) fn resolve_code(encoding: Encoding, covered: u32) -> u8 {
+    resolve_value(encoding, covered).round() as u8
+}
+
+/// Mức resolve khi phủ 1, 2, 3, 4 mẫu.
+pub(crate) fn resolve_levels(encoding: Encoding) -> [u8; 4] {
+    [1, 2, 3, 4].map(|covered| resolve_code(encoding, covered))
+}
+
+/// Điểm theo đơn vị 1/[`SAMPLE_UNIT`] pixel.
+pub(crate) type UnitPoint = [i64; 2];
+
+/// Đa giác lồi (đỉnh theo đơn vị 1/[`SAMPLE_UNIT`] pixel, thứ tự nào cũng được): tam giác, hay phần của một hình vuông lớn
+/// ở một phía của đường thẳng (nửa mặt phẳng, [`half_plane`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Convex(pub(crate) Vec<UnitPoint>);
+
+/// Hàm cạnh của đoạn `a → b` tại `p`: dương ở một phía, âm ở phía kia, 0 trên đường thẳng.
+fn edge(a: UnitPoint, b: UnitPoint, p: UnitPoint) -> i64 {
+    (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+}
+
+impl Convex {
+    /// Điểm `p` (đơn vị 1/16 pixel) có nằm trong đa giác không: `Some(true)` khi mọi hàm cạnh cùng dấu ngặt,
+    /// `Some(false)` khi có hai hàm cạnh trái dấu ngặt (ngoài hẳn), `None` khi `p` nằm đúng trên một cạnh (hoà).
+    pub(crate) fn contains(&self, p: UnitPoint) -> Option<bool> {
+        let n = self.0.len();
+        let (mut positive, mut negative, mut zero) = (false, false, false);
+        for i in 0..n {
+            let e = edge(self.0[i], self.0[(i + 1) % n], p);
+            positive |= e > 0;
+            negative |= e < 0;
+            zero |= e == 0;
+        }
+        match (positive && negative, zero) {
+            (true, _) => Some(false),
+            (false, true) => None,
+            (false, false) => Some(true),
+        }
+    }
+
+    /// Mặt nạ mẫu (bit `i` là mẫu `i` ở `positions`) mà đa giác phủ trong pixel `(x, y)`; `None` nếu một mẫu của pixel nằm
+    /// đúng trên một cạnh.
+    pub(crate) fn sample_mask(&self, x: u32, y: u32, positions: [(u32, u32); 4]) -> Option<u8> {
+        let mut mask = 0;
+        for (i, (sx, sy)) in positions.into_iter().enumerate() {
+            let p = [
+                i64::from(x) * SAMPLE_UNIT + i64::from(sx),
+                i64::from(y) * SAMPLE_UNIT + i64::from(sy),
+            ];
+            if self.contains(p)? {
+                mask |= 1 << i;
+            }
+        }
+        Some(mask)
+    }
+
+    /// Đỉnh theo pixel (cho bộ vẽ GPU); chính xác ở `f32` vì đỉnh là bội của 1/16.
+    pub(crate) fn pixels(&self) -> Vec<[f32; 2]> {
+        self.0
+            .iter()
+            .map(|p| p.map(|v| v as f32 / SAMPLE_UNIT as f32))
+            .collect()
+    }
+}
+
+/// Nửa mặt phẳng ở phía `edge > 0` của đường `p → q` (y hướng xuống: bên PHẢI khi nhìn theo hướng `p → q`), cắt bởi hình
+/// vuông `[lo, hi]²` (đơn vị 1/16 pixel). `p` và `q` phải nằm trên biên hình vuông và khác nhau; đỉnh của đa giác là `p`,
+/// `q` và các góc ở phía đó hoặc nằm TRÊN đường cắt, nên đều ở lưới. Góc nằm trên đường chỉ có khi `p`, `q` cùng một cạnh
+/// (đường chạy dọc cạnh, kể cả khi một đầu mút là góc): bỏ góc đó thì đa giác có một cạnh xiên và mất một phần hình (Codex
+/// b8 vòng 1). Không góc nào ở hẳn phía `edge > 0` thì hình rỗng: trả đúng `p`, `q` (dưới ba đỉnh).
+pub(crate) fn half_plane(p: UnitPoint, q: UnitPoint, lo: i64, hi: i64) -> Convex {
+    let corners = [[lo, lo], [hi, lo], [hi, hi], [lo, hi]];
+    let mut points = vec![p, q];
+    if corners.iter().any(|&c| edge(p, q, c) > 0) {
+        points.extend(corners.into_iter().filter(|&c| edge(p, q, c) >= 0));
+    }
+    // Sắp theo góc quanh trọng tâm để đỉnh đi theo một chiều (đa giác lồi).
+    let n = points.len() as f64;
+    let cx = points.iter().map(|v| v[0] as f64).sum::<f64>() / n;
+    let cy = points.iter().map(|v| v[1] as f64).sum::<f64>() / n;
+    points.sort_by(|a, b| {
+        let angle = |v: &UnitPoint| (v[1] as f64 - cy).atan2(v[0] as f64 - cx);
+        angle(a).total_cmp(&angle(b))
+    });
+    points.dedup();
+    Convex(points)
+}
+
+/// Ảnh tham chiếu `width × height` (một kênh, mã 8 bit) của các đa giác `shapes` trắng (hợp, như vẽ không trộn) trên nền
+/// đen ở 4 mẫu tại `positions`, mã hoá `encoding`; kèm số mẫu phủ của từng pixel. `None` nếu một mẫu nào đó nằm đúng trên
+/// một cạnh.
+pub(crate) fn edge_image(
+    shapes: &[Convex],
+    (width, height): (u32, u32),
+    positions: [(u32, u32); 4],
+    encoding: Encoding,
+) -> Option<Vec<(u8, u32)>> {
+    let mut out = Vec::with_capacity(width as usize * height as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let mut mask = 0_u8;
+            for shape in shapes {
+                mask |= shape.sample_mask(x, y, positions)?;
+            }
+            let covered = mask.count_ones();
+            out.push((resolve_code(encoding, covered), covered));
+        }
+    }
+    Some(out)
+}
+
+/// Mức resolve tính ở đây khớp các giá trị thực (sRGB 136,96 / 187,52 / 224,61 / 255; `Unorm` 63,75 / 127,5 / 191,25 / 255),
+/// không phụ thuộc phép dò hay ảnh nào đã lưu.
+#[test]
+fn resolve_levels_are_the_linear_mean_encoded() {
+    assert_eq!(resolve_levels(Encoding::Srgb), [137, 188, 225, 255]);
+    assert_eq!(resolve_levels(Encoding::Unorm), [64, 128, 191, 255]);
+    for (covered, want) in [(1, 136.96), (2, 187.52), (3, 224.61)] {
+        let got = resolve_value(Encoding::Srgb, covered);
+        assert!(
+            (got - want).abs() < 0.01,
+            "{covered} mẫu: {got}, đúng {want}"
+        );
+    }
+    assert_eq!(resolve_code(Encoding::Srgb, 0), 0);
+}
+
+/// Mỗi mẫu của bảng chuẩn nằm đúng chỗ, đúng chỉ số: tam giác nhỏ quanh vị trí `i` chỉ phủ mẫu `i`; và các hình tính tay.
+#[test]
+fn sample_masks_follow_the_standard_positions() {
+    for (i, (sx, sy)) in STANDARD_POSITIONS.into_iter().enumerate() {
+        let (sx, sy) = (i64::from(sx), i64::from(sy));
+        let around = Convex(vec![[sx - 1, sy - 1], [sx + 2, sy - 1], [sx - 1, sy + 2]]);
+        assert_eq!(
+            around.sample_mask(0, 0, STANDARD_POSITIONS),
+            Some(1 << i),
+            "mẫu {i}"
+        );
+        // Cùng tam giác dời sang pixel (3, 5).
+        let moved = Convex(around.0.iter().map(|p| [p[0] + 48, p[1] + 80]).collect());
+        assert_eq!(moved.sample_mask(3, 5, STANDARD_POSITIONS), Some(1 << i));
+        assert_eq!(moved.sample_mask(0, 0, STANDARD_POSITIONS), Some(0));
+    }
+    // Phản ví dụ của 3.5 (đỉnh ở lưới 1/16): tam giác (0; 0), (0,625; 0), (0; 0,625) phủ đúng mẫu 0, không phủ tâm.
+    let corner = Convex(vec![[0, 0], [10, 0], [0, 10]]);
+    assert_eq!(corner.sample_mask(0, 0, STANDARD_POSITIONS), Some(0b0001));
+    // Nửa mặt phẳng x < 3, x < 7, x < 11 và y < 8 trong pixel đầu (đường dọc/ngang qua hình vuông [-32, 48]²).
+    let left = left_half;
+    assert_eq!(left(3).sample_mask(0, 0, STANDARD_POSITIONS), Some(0b0100));
+    assert_eq!(left(7).sample_mask(0, 0, STANDARD_POSITIONS), Some(0b0101));
+    assert_eq!(left(11).sample_mask(0, 0, STANDARD_POSITIONS), Some(0b1101));
+    let top = half_plane([48, 8], [-32, 8], -32, 48);
+    assert_eq!(top.sample_mask(0, 0, STANDARD_POSITIONS), Some(0b0011));
+    // Đường đi qua đúng một mẫu là hoà: không đoán.
+    assert_eq!(left(6).sample_mask(0, 0, STANDARD_POSITIONS), None);
+}
+
+/// Nửa mặt phẳng là đúng phía trái của `p → q` trong hình vuông, đỉnh ở lưới; ảnh tham chiếu mã hoá đúng mức.
+#[test]
+fn half_planes_and_edge_images_are_exact() {
+    let shape = half_plane([-32, 40], [48, -24], -32, 48);
+    for v in &shape.0 {
+        assert!(v.iter().all(|c| (-32..=48).contains(c)), "{shape:?}");
+    }
+    // `edge > 0` của hướng lên-phải (y hướng xuống) là phía dưới-phải: gần góc (48, 48) trong, gần góc (-32, -32) ngoài.
+    assert_eq!(shape.contains([47, 47]), Some(true));
+    assert_eq!(shape.contains([-31, -31]), Some(false));
+    let image = edge_image(&[left_half(8)], (2, 1), STANDARD_POSITIONS, Encoding::Srgb);
+    assert_eq!(image, Some(vec![(188, 2), (0, 0)]));
+    let image = edge_image(&[left_half(8)], (1, 1), STANDARD_POSITIONS, Encoding::Unorm);
+    assert_eq!(image, Some(vec![(128, 2)]));
+}
+
+/// Hai đầu mút trên cùng một cạnh (Codex b8 vòng 1): đường cắt chạy dọc cạnh, phía `edge > 0` là cả hình vuông, hay rỗng
+/// khi đi ngược chiều. Hình vuông `[0, 16]²` là đúng pixel (0, 0) và bốn mẫu (đơn vị 1/16: (6, 2), (14, 6), (2, 10),
+/// (10, 14)) nằm hẳn bên trong, nên mặt nạ kỳ vọng tính tay từ toạ độ mẫu, không từ đa giác sinh ra: `0b1111` hay `0`.
+#[test]
+fn half_planes_along_a_side_cover_the_whole_square() {
+    // Mỗi cặp đi theo chiều để `edge > 0` là phía trong: dọc cạnh trên theo +x (`edge` = 8·y), cạnh phải theo +y
+    // (`edge` = −8·(x − 16)), cạnh dưới theo −x, cạnh trái theo −y; hai cặp có một đầu mút là góc, như bộ cạnh GPU sinh
+    // được (`random_half_plane` lấy điểm biên kể cả góc).
+    let along = [
+        ([0, 0], [8, 0]),
+        ([8, 0], [16, 0]),
+        ([16, 0], [16, 8]),
+        ([16, 4], [16, 12]),
+        ([16, 16], [0, 16]),
+        ([0, 12], [0, 4]),
+    ];
+    for (p, q) in along {
+        let shape = half_plane(p, q, 0, 16);
+        assert_eq!(
+            shape.sample_mask(0, 0, STANDARD_POSITIONS),
+            Some(0b1111),
+            "{p:?} → {q:?}: {shape:?}"
+        );
+        // Ví dụ của Codex: mẫu 1 ở (14, 6) và một điểm sát góc đối diện đầu mút phải ở trong hình.
+        assert_eq!(
+            shape.contains([14, 6]),
+            Some(true),
+            "{p:?} → {q:?}: {shape:?}"
+        );
+        assert_eq!(
+            shape.contains([15, 1]),
+            Some(true),
+            "{p:?} → {q:?}: {shape:?}"
+        );
+        // Ngược chiều: phía `edge > 0` nằm ngoài hình vuông, không mẫu nào.
+        let outside = half_plane(q, p, 0, 16);
+        assert_eq!(
+            outside.sample_mask(0, 0, STANDARD_POSITIONS),
+            Some(0),
+            "{q:?} → {p:?}: {outside:?}"
+        );
+        assert!(outside.0.len() < 3, "{q:?} → {p:?}: {outside:?}");
+    }
+}
+
+/// Nửa mặt phẳng `x < x0` (đơn vị 1/16) trong hình vuông `[-32, 48]²`.
+fn left_half(x0: i64) -> Convex {
+    half_plane([x0, -32], [x0, 48], -32, 48)
 }
 
 #[test]

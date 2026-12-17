@@ -1,4 +1,4 @@
-# WP-MSAA: bảng đột biến (6.4, bước b1 đến b7)
+# WP-MSAA: bảng đột biến (6.4, bước b1 đến b8)
 
 Bảng đầy đủ cho `WP-MSAA.md` mục 6.4 và 10 (b1): mỗi đột biến, tệp, chuỗi thay thế CHÍNH XÁC (cũ → mới, thay đúng
 một lần khớp), lệnh chạy riêng từng oracle dự kiến (`--exact`) và kết quả thật của lượt. Bộ vá là
@@ -4283,3 +4283,494 @@ Thông điệp đỏ của ba đột biến chạy lại (dòng `test=` của lo
 - MS-136: `ca=bề mặt sRGB, định dạng offscreen không có 4 mẫu msaa=X4: được Ok((Bgra8UnormSrgb, 1, false)), kỳ vọng Ok((Bgra8UnormSrgb, 4, false))`
 
 Dòng kết luận của lượt: `KIT_STATUS=0`.
+
+## b8: bộ ngẫu nhiên GPU và tham chiếu cạnh
+
+b8 thêm sáu oracle: bộ ngẫu nhiên `offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code` (GPU, 2.000 ca `Off` so `X4`,
+`src/offscreen/msaa_random_tests.rs`), ba test CPU của tham chiếu cạnh (`graphics::golden_cpu::resolve_levels_are_the_linear_mean_encoded`,
+`sample_masks_follow_the_standard_positions`, `half_planes_and_edge_images_are_exact`) và hai test của `gpu::msaa_probe_tests`
+(`probe_constants_match_the_cpu_reference`, CPU; `edges_match_the_cpu_reference_at_four_samples`, GPU). Ba tệp đó vào `TEST_FILES`/`ORACLE_SOURCES`
+(cả tệp là mã test: `golden_cpu` và `msaa_probe_tests` sau `#[cfg(test)]` ở `mod.rs`); `tests/common/scissor_probe.rs` (nạp bằng `#[path]`) vẫn không phải
+mã test của kit. **10 đột biến mới:** MS-145 đến MS-154, liền sau MS-144, mỗi id một phép mới. MS-152, MS-153 vá chính bộ ngẫu nhiên (vùng trừ của
+adapter lọt scissor) nên chỉ đỏ được trên adapter lọt (home1); trên WARP, lavapipe sạch, chúng sống.
+
+```sh
+python3 changes/WP-MSAA-mutations/run.py --only MS-145,MS-146,MS-147,MS-148,MS-149,MS-150,MS-151,MS-152,MS-153,MS-154    # eng-msaa-b8-kit3
+```
+
+| Lượt | Nền | Cặp | Ghi chú |
+|---|---|---|---|
+| `eng-msaa-b8-kit1` (home1, llvmpipe LLVM 15.0.7, cây làm việc trước khi siết khẳng định `R`) | 6/6 `PASS` | `KILLED` 11/13, **`SURVIVED` 2** (MS-146, MS-147), `KIT_STATUS=1` | bộ ngẫu nhiên khi đó chỉ so số byte của `R` sau khung |
+| `eng-msaa-b8-kit2` (home1, cây làm việc sau khi siết) | 1/1 `PASS` | `KILLED` 2/2 (MS-146, MS-147), `KIT_STATUS=0` | khẳng định mới đỏ ở dòng 747 |
+| `eng-msaa-b8-kit3` (home1, cây của `55bf1fe`) | 6/6 `PASS` | `KILLED` **13/13**, `KIT_STATUS=0`, `REMOTE_EXIT=0` | lượt ghi trong bảng dưới |
+
+Lượt thêm `eng-msaa-b8-kit4` (home1, cây làm việc có nội dung của `508d4c7`): MS-11, MS-22, MS-23 (6.4) nay dự đoán thêm bộ ngẫu nhiên, để chứng minh ba khẳng
+định của nó biết đỏ. `--only MS-11,MS-22,MS-23`: nền 6/6 `PASS`, **8/8 `KILLED`**, `KIT_STATUS=0`, `REMOTE_EXIT=0`. Ở bộ ngẫu nhiên:
+
+- MS-11 (attachment rảnh không được thả khi dựng hình): `msaa_random_tests.rs:691`, khẳng định I-6, ca 117 (`R` tắt, `ShortForAttachments`, 4
+  viewport): `X4` bỏ [2, 2, 0, 0, 0, 1], `Off` bỏ [0, 0, 0, 0, 0, 0] (tổng, hình, viewport, glyph, chữ, gradient lùi);
+- MS-22 (N4 thả `R`): `msaa_random_tests.rs:794`, ca 1006 (`SceneShort`): `R` cấp lại, `created` 3 thay vì 2;
+- MS-23 (N3 không thả `R`): `msaa_random_tests.rs:676`, ca 1002 (`SceneExact`): nhật ký nhận chỗ `over` = 1 (I-5).
+
+Oracle cũ của ba đột biến vẫn `KILLED` như các lượt trước (`msaa_budget_tests.rs:72`, `:921`, `:901`; `msaa_scene_tests.rs:410`, `:385`).
+
+Ghi chú về kit1. MS-146 (N2 thả `R`) và MS-147 (không thả ô rảnh khi `R` sống) sống vì `R` bị thả giữa khung rồi `choose_path` cấp lại cùng cỡ: số byte
+của `R` sau khung không đổi. Khẳng định "trần ≥ đủ + `R` ⇒ `R` giữ" nay so cả `counters().created` (số lần cấp) và đòi trạng thái khác `Absent`; kit2
+đỏ đúng chỗ đó (MS-146: ca 1168, `created` 36 thay vì 35; MS-147: ca 1351, 77 thay vì 76). Lượt nền vẫn `PASS` với khẳng định đã siết.
+
+| đột biến | mô tả | oracle | kết quả (dòng panic) |
+|---|---|---|---|
+| MS-145 | Nhánh N3 (`ReleaseIdleAndScene`) vẽ 1 mẫu | `random_cases_match_off_within_one_texel_code` | `KILLED` (`msaa_random_tests.rs:728`, `effects_degraded` (0, 0) thay vì (1, 1), ca 1002 `SceneExact`) |
+| MS-146 | Nhánh N2 cũng thả `R` | `random_cases_match_off_within_one_texel_code` | `KILLED` (`msaa_random_tests.rs:747`, `R` cấp lại) |
+| MS-147 | Phép nhận chỗ khi `R` sống không thả ô rảnh nào | `random_cases_match_off_within_one_texel_code` | `KILLED` (`msaa_random_tests.rs:747`, `R` cấp lại) |
+| MS-148 | Hạ mẫu chỉ đếm khi khung có attachment của viewport | `random_cases_match_off_within_one_texel_code` | `KILLED` (`msaa_random_tests.rs:728`, ca 10) |
+| MS-149 | Tham chiếu CPU đặt mẫu 0 ở (2, 6) thay vì (6, 2) | `sample_masks_follow_the_standard_positions`; `edges_match_the_cpu_reference_at_four_samples` | `KILLED` (`golden_cpu.rs:675`); `KILLED` (`msaa_probe_tests.rs:527`, vị trí đo khác bảng của tham chiếu) |
+| MS-150 | Tham chiếu CPU resolve sRGB bằng trung bình trên mã | `resolve_levels_are_the_linear_mean_encoded`; `half_planes_and_edge_images_are_exact`; `probe_constants_match_the_cpu_reference` | `KILLED` (`golden_cpu.rs:642`); `KILLED` (`golden_cpu.rs:695`); `KILLED` (`msaa_probe_tests.rs:364`) |
+| MS-151 | Tham chiếu CPU đo vị trí mẫu theo 1/8 pixel | `edges_match_the_cpu_reference_at_four_samples` | `KILLED` (`msaa_probe_tests.rs:505`, pixel (17, 0) GPU 0, tham chiếu 137) |
+| MS-152 | Bộ ngẫu nhiên không trừ pixel nào trên adapter lọt scissor | `random_cases_match_off_within_one_texel_code` | `KILLED` (`msaa_random_tests.rs:446`, ca 4, pixel (32, 58)) |
+| MS-153 | Vùng trừ dời xuống một hàng | `random_cases_match_off_within_one_texel_code` | `KILLED` (`msaa_random_tests.rs:446`, ca 33, pixel (97, 26)) |
+| MS-154 | Tham chiếu CPU coi mẫu nằm đúng trên cạnh là được phủ | `sample_masks_follow_the_standard_positions` | `KILLED` (`golden_cpu.rs:681`) |
+
+#### MS-145: Nhánh N3 (`ReleaseIdleAndScene`) vẽ 1 mẫu
+
+Tệp `crates/macon-engine/src/gpu/samples.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-            Self::Keep | Self::ReleaseIdle | Self::ReleaseIdleAndScene => requested,
++            Self::ReleaseIdleAndScene => 1,
++            Self::Keep | Self::ReleaseIdle => requested,
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code' (218630) panicked at crates/macon-engine/src/offscreen/msaa_random_tests.rs:728:17:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1065 filtered out; finished in 26.31s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code' (218630) panicked at crates/macon-engine/src/offscreen/msaa_random_tests.rs:728:17:
+  assertion `left == right` failed: test=offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code msaa=X4 seed=0x5eed0b084a4a2000 case=1002 R=true scale=1.5 area=96x64 physical=(144, 96) background=Color { r: 0.12, g: 0.14, b: 0.18, a: 1.0 } budget=SceneExact max=4712576 base=4491392 attachments=221184 viewports=3 clips=2: effects_degraded (khung, cộng dồn) với số mẫu [1, 1, 1, 1]
+    left: (0, 0)
+   right: (1, 1)
+  ```
+
+#### MS-146: Nhánh N2 cũng thả `R`
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-            SampleChoice::ReleaseIdle => self.release_idle_viewports(),
++            SampleChoice::ReleaseIdle => {
++                self.release_idle_viewports();
++                self.scene_hold().shed_scene();
++            }
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code' (219378) panicked at crates/macon-engine/src/offscreen/msaa_random_tests.rs:747:17:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1065 filtered out; finished in 28.58s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code' (219378) panicked at crates/macon-engine/src/offscreen/msaa_random_tests.rs:747:17:
+  assertion `left == right` failed: test=offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code msaa=X4 seed=0x5eed0b084a4a2000 case=1168 R=true scale=1.25 area=80x80 physical=(100, 100) background=Color { r: 0.12, g: 0.14, b: 0.18, a: 1.0 } budget=Enough max=4496672 base=4289472 attachments=167200 viewports=1 clips=4: trần >= đủ + R: N1/N2 phải giữ R (byte, số lần cấp), ô rảnh trước khung 900
+    left: (40000, 36)
+   right: (40000, 35)
+  ```
+
+#### MS-147: Phép nhận chỗ khi `R` sống không thả ô rảnh nào (bỏ I-6 của `X4`; ở `Off` vốn là 0)
+
+Tệp `crates/macon-engine/src/gpu/retained.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-        targets.release_next_idle(self.samples, pins)
++        let _ = (targets, pins);
++        0
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code' (221458) panicked at crates/macon-engine/src/offscreen/msaa_random_tests.rs:747:17:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1065 filtered out; finished in 32.41s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code' (221458) panicked at crates/macon-engine/src/offscreen/msaa_random_tests.rs:747:17:
+  assertion `left == right` failed: test=offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code msaa=X4 seed=0x5eed0b084a4a2000 case=1351 R=true scale=1.5 area=64x48 physical=(96, 72) background=Color { r: 0.88322216, g: 0.48415744, b: 0.6573442, a: 0.8518419 } budget=Enough max=4405072 base=4261648 attachments=115776 viewports=1 clips=3: trần >= đủ + R: N1/N2 phải giữ R (byte, số lần cấp), ô rảnh trước khung 118512
+    left: (27648, 77)
+   right: (27648, 76)
+  ```
+
+#### MS-148: Hạ mẫu chỉ đếm khi khung có attachment của viewport
+
+Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-                self.release_idle_attachments();
+-                self.work.effects_degraded = 1;
++                self.release_idle_attachments();
++                self.work.effects_degraded = u64::from(attachments.len() > 1);
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code' (223051) panicked at crates/macon-engine/src/offscreen/msaa_random_tests.rs:728:17:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1065 filtered out; finished in 1.56s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code' (223051) panicked at crates/macon-engine/src/offscreen/msaa_random_tests.rs:728:17:
+  assertion `left == right` failed: test=offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code msaa=X4 seed=0x5eed0b084a4a2000 case=10 R=false scale=2 area=64x48 physical=(128, 96) background=Color { r: 0.12, g: 0.14, b: 0.18, a: 1.0 } budget=ShortForFrame max=4294643 base=4295736 attachments=206848 viewports=1 clips=1: effects_degraded (khung, cộng dồn) với số mẫu [1]
+    left: (0, 2)
+   right: (1, 3)
+  ```
+
+#### MS-149: Tham chiếu CPU đặt mẫu 0 ở (2, 6) thay vì (6, 2)
+
+Tệp `crates/macon-engine/src/graphics/golden_cpu.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-[(6, 2), (14, 6), (2, 10), (10, 14)];
++[(2, 6), (14, 6), (2, 10), (10, 14)];
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact graphics::golden_cpu::sample_masks_follow_the_standard_positions --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'graphics::golden_cpu::sample_masks_follow_the_standard_positions' (223430) panicked at crates/macon-engine/src/graphics/golden_cpu.rs:675:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1065 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'graphics::golden_cpu::sample_masks_follow_the_standard_positions' (223430) panicked at crates/macon-engine/src/graphics/golden_cpu.rs:675:5:
+  assertion `left == right` failed
+    left: Some(5)
+   right: Some(4)
+  ```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::msaa_probe_tests::edges_match_the_cpu_reference_at_four_samples --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::msaa_probe_tests::edges_match_the_cpu_reference_at_four_samples' (223443) panicked at crates/macon-engine/src/gpu/msaa_probe_tests.rs:527:9:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1065 filtered out; finished in 0.19s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'gpu::msaa_probe_tests::edges_match_the_cpu_reference_at_four_samples' (223443) panicked at crates/macon-engine/src/gpu/msaa_probe_tests.rs:527:9:
+  assertion `left == right` failed: adapter="llvmpipe (LLVM 15.0.7, 256 bits)" backend=Vulkan type=Cpu driver="llvmpipe Mesa 23.2.1-1ubuntu3.1~22.04.4 (LLVM 15.0.7)": vị trí 4 mẫu khác bảng chuẩn của tham chiếu CPU
+    left: [(6, 2), (14, 6), (2, 10), (10, 14)]
+   right: [(2, 6), (14, 6), (2, 10), (10, 14)]
+  ```
+
+#### MS-150: Tham chiếu CPU resolve sRGB bằng trung bình trên mã
+
+Tệp `crates/macon-engine/src/graphics/golden_cpu.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-            encoded * 255.0
++            mean * 255.0
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact graphics::golden_cpu::resolve_levels_are_the_linear_mean_encoded --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'graphics::golden_cpu::resolve_levels_are_the_linear_mean_encoded' (223666) panicked at crates/macon-engine/src/graphics/golden_cpu.rs:642:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1065 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'graphics::golden_cpu::resolve_levels_are_the_linear_mean_encoded' (223666) panicked at crates/macon-engine/src/graphics/golden_cpu.rs:642:5:
+  assertion `left == right` failed
+    left: [64, 128, 191, 255]
+   right: [137, 188, 225, 255]
+  ```
+
+- `cargo test -p macon-engine --locked --lib -- --exact graphics::golden_cpu::half_planes_and_edge_images_are_exact --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'graphics::golden_cpu::half_planes_and_edge_images_are_exact' (223679) panicked at crates/macon-engine/src/graphics/golden_cpu.rs:695:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1065 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'graphics::golden_cpu::half_planes_and_edge_images_are_exact' (223679) panicked at crates/macon-engine/src/graphics/golden_cpu.rs:695:5:
+  assertion `left == right` failed
+    left: Some([(128, 2), (0, 0)])
+   right: Some([(188, 2), (0, 0)])
+  ```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::msaa_probe_tests::probe_constants_match_the_cpu_reference --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::msaa_probe_tests::probe_constants_match_the_cpu_reference' (223692) panicked at crates/macon-engine/src/gpu/msaa_probe_tests.rs:364:13:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1065 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'gpu::msaa_probe_tests::probe_constants_match_the_cpu_reference' (223692) panicked at crates/macon-engine/src/gpu/msaa_probe_tests.rs:364:13:
+  SRGB_RESOLVE[0] = 137, tham chiếu CPU 64 (1 mẫu, Srgb)
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+  test gpu::msaa_probe_tests::probe_constants_match_the_cpu_reference ... FAILED
+  ```
+
+#### MS-151: Tham chiếu CPU đo vị trí mẫu theo 1/8 pixel
+
+Tệp `crates/macon-engine/src/graphics/golden_cpu.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-pub(crate) const SAMPLE_UNIT: i64 = 16;
++pub(crate) const SAMPLE_UNIT: i64 = 8;
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::msaa_probe_tests::edges_match_the_cpu_reference_at_four_samples --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::msaa_probe_tests::edges_match_the_cpu_reference_at_four_samples' (223914) panicked at crates/macon-engine/src/gpu/msaa_probe_tests.rs:505:9:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1065 filtered out; finished in 0.14s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'gpu::msaa_probe_tests::edges_match_the_cpu_reference_at_four_samples' (223914) panicked at crates/macon-engine/src/gpu/msaa_probe_tests.rs:505:9:
+  adapter="llvmpipe (LLVM 15.0.7, 256 bits)" backend=Vulkan type=Cpu driver="llvmpipe Mesa 23.2.1-1ubuntu3.1~22.04.4 (LLVM 15.0.7)" Rgba8UnormSrgb seed=0x5eed0b08ed6e0001 nửa mặt phẳng 0 [[0, 0], [133, 0], [256, 228], [256, 256], [0, 256]]: pixel (17, 0) = [0, 0, 0, 255], tham chiếu CPU 137 (1/4 mẫu) ± 1
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+  test gpu::msaa_probe_tests::edges_match_the_cpu_reference_at_four_samples ... FAILED
+  ```
+
+#### MS-152: Bộ ngẫu nhiên không trừ pixel nào trên adapter lọt scissor
+
+Tệp `crates/macon-engine/src/offscreen/msaa_random_tests.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-            mark(x, y0 - 1);
++            let _ = (x, y0);
+```
+
+Tệp `crates/macon-engine/src/offscreen/msaa_random_tests.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-            mark(x0 - 1, y);
++            let _ = (x0, y);
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code' (224115) panicked at crates/macon-engine/src/offscreen/msaa_random_tests.rs:446:13:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1065 filtered out; finished in 1.20s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code' (224115) panicked at crates/macon-engine/src/offscreen/msaa_random_tests.rs:446:13:
+  test=offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code msaa=X4 seed=0x5eed0b084a4a2000 case=4 R=false scale=1.25 area=64x48 physical=(80, 60) background=Color { r: 0.12, g: 0.14, b: 0.18, a: 1.0 } budget=Enough max=4330768 base=4246768 attachments=84000 viewports=1 clips=4 pixel=(32, 58) Off=[31, 36, 46, 255] X4=[32, 37, 51, 255]: X4 phải lệch Off tối đa một mã ở texel của đích (nền đục: ảnh lệch <= 1/255 mỗi kênh)
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+  test offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code ... FAILED
+  ```
+
+#### MS-153: Vùng trừ của bộ ngẫu nhiên dời xuống một hàng (hàng trên cùng của scissor thay vì hàng kề trên)
+
+Tệp `crates/macon-engine/src/offscreen/msaa_random_tests.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-            mark(x, y0 - 1);
++            mark(x, y0);
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code' (224509) panicked at crates/macon-engine/src/offscreen/msaa_random_tests.rs:446:13:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1065 filtered out; finished in 2.53s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code' (224509) panicked at crates/macon-engine/src/offscreen/msaa_random_tests.rs:446:13:
+  test=offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code msaa=X4 seed=0x5eed0b084a4a2000 case=33 R=false scale=1.5 area=80x80 physical=(120, 120) background=Color { r: 0.12, g: 0.14, b: 0.18, a: 1.0 } budget=Enough max=5348008 base=4378536 attachments=241344 viewports=4 clips=3 pixel=(97, 26) Off=[177, 30, 109, 255] X4=[173, 43, 107, 255]: X4 phải lệch Off tối đa một mã ở texel của đích (nền đục: ảnh lệch <= 1/255 mỗi kênh)
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+  test offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code ... FAILED
+  ```
+
+#### MS-154: Tham chiếu CPU coi mẫu nằm đúng trên cạnh là được phủ (không bỏ ca hoà)
+
+Tệp `crates/macon-engine/src/graphics/golden_cpu.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-            (false, true) => None,
++            (false, true) => Some(true),
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact graphics::golden_cpu::sample_masks_follow_the_standard_positions --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'graphics::golden_cpu::sample_masks_follow_the_standard_positions' (224868) panicked at crates/macon-engine/src/graphics/golden_cpu.rs:681:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1065 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'graphics::golden_cpu::sample_masks_follow_the_standard_positions' (224868) panicked at crates/macon-engine/src/graphics/golden_cpu.rs:681:5:
+  assertion `left == right` failed
+    left: Some(5)
+   right: None
+  ```
+
+Dòng kết luận của lượt `eng-msaa-b8-kit3`: `KIT_STATUS=0`.
+
+## b8 fix1: Codex b8 vòng 1
+
+Ba oracle CPU mới (không cần GPU, mọi adapter): `graphics::golden_cpu::half_planes_along_a_side_cover_the_whole_square` (nửa mặt phẳng có hai đầu
+mút trên cùng một cạnh, mặt nạ kỳ vọng tính tay), `offscreen::msaa_random_tests::leak_zone_is_the_row_above_and_the_column_left_of_each_scissor`
+(vùng trừ của bộ ngẫu nhiên, toạ độ tính tay) và `offscreen::msaa_random_tests::only_a_partial_cover_inside_the_zone_is_excused` (ngoại lệ lọt
+chỉ tha độ phủ một phần). **3 đột biến mới:** MS-155 đến MS-157, liền sau MS-154. MS-152, MS-153 nay dự đoán thêm test vùng trừ (bắt được trên
+mọi adapter); lượt chạy bộ ngẫu nhiên của chúng thuộc `LEAK_ONLY` của kit: `KILLED` khi lượt nền của bộ ngẫu nhiên in `probe=["KnownLeak", ...]`,
+`NOT_APPLICABLE` (không chạy, không làm `KIT_STATUS` đỏ) khi in `Clean`, `INFRA_ERROR` khi không đọc được. Bộ ngẫu nhiên đổi (phép tha trong
+vùng trừ, I-7 xét trước phép so bộ đếm, số dòng dời), nên mọi đột biến cũ dự đoán nó chạy lại: MS-11, MS-22, MS-23, MS-145 đến MS-148. MS-88
+(`X4` bỏ một hình để vẽ glyph sau nó) chạy lại làm bằng chứng cho ca phân biệt ngoại lệ I-6 hợp lệ với việc `X4` bỏ một primitive sớm hơn: ca
+đó là `x4_drops_the_primitives_that_off_drops` (đọc ảnh, cảnh cố định); bộ ngẫu nhiên chỉ có bộ đếm và không phân biệt được (`WP-MSAA.md` mục 10).
+
+```sh
+python3 changes/WP-MSAA-mutations/run.py --only MS-11,MS-22,MS-23,MS-88,MS-145,MS-146,MS-147,MS-148,MS-152,MS-153,MS-155,MS-156,MS-157    # msaab8f1-kit1
+```
+
+| Lượt | Nền | Cặp | Ghi chú |
+|---|---|---|---|
+| `msaab8f1-kit1` (home1, llvmpipe LLVM 15.0.7, cây của `427cdca`) | 11/11 `PASS`; `PROBE ... KnownLeak` | `KILLED` **21/21**, `KIT_STATUS=0`, `REMOTE_EXIT=0` | lượt ghi trong bảng dưới |
+
+Self-test của `LEAK_ONLY` (`test_classify.py`, lớp `LeakOnlyTest`, lượt chạy giả, không cargo): xanh với kit thật; vá trong bộ nhớ
+`applicability` luôn trả `run` thì đỏ 3 test (bảng điều kiện, adapter sạch phải `NOT_APPLICABLE`, thiếu kết quả dò phải `INFRA_ERROR`), luôn
+trả `not_applicable` cho cặp `LEAK_ONLY` thì đỏ 3 test (bảng điều kiện, adapter lọt phải đòi `KILLED`, thiếu kết quả dò).
+
+| đột biến | mô tả | oracle | kết quả (dòng panic) |
+|---|---|---|---|
+| MS-11 | Attachment rảnh không được thả khi dựng hình | `idle_msaa_never_drops_a_primitive`; `random_cases_match_off_within_one_texel_code` | `KILLED` (`msaa_budget_tests.rs:72`); `KILLED` (`msaa_random_tests.rs:760`, I-6, ca 117: `X4` bỏ [2, 2, 0, 0, 0, 1], `Off` bỏ [0, 0, 0, 0, 0, 0]) |
+| MS-22 | Nhánh N4 thả `R` | `a_refused_attachment_keeps_the_scene_target_and_other_idle_slots`; `a_refused_attachment_keeps_the_scene_target`; `random_cases_match_off_within_one_texel_code` | `KILLED` (`msaa_budget_tests.rs:921`); `KILLED` (`msaa_scene_tests.rs:410`); `KILLED` (`msaa_random_tests.rs:863`, ca 1006 `SceneShort`: `R` cấp lại, 3 thay vì 2) |
+| MS-23 | Nhánh N3 không thả `R` | `an_attachment_releases_idle_slots_then_the_scene_only_when_that_is_enough`; `an_attachment_sheds_the_scene_only_when_that_is_enough`; `random_cases_match_off_within_one_texel_code` | `KILLED` (`msaa_budget_tests.rs:901`); `KILLED` (`msaa_scene_tests.rs:385`); `KILLED` (`msaa_random_tests.rs:742`, ca 1002, I-5 `over` = 1) |
+| MS-88 | Bộ vẽ 4 mẫu đòi dư một quad cho mỗi hình: bỏ một hình để vẽ một glyph sau nó | `x4_drops_the_primitives_that_off_drops`; `hard_budget_is_never_exceeded_mid_frame` | `KILLED` (`msaa_budget_tests.rs:747`, `X4` bỏ "hình 0.0", đứng trước mọi primitive `Off` bỏ); `KILLED` (`msaa_budget_tests.rs:526`) |
+| MS-145 | Nhánh N3 (`ReleaseIdleAndScene`) vẽ 1 mẫu | `random_cases_match_off_within_one_texel_code` | `KILLED` (`msaa_random_tests.rs:797`, ca 1002, `effects_degraded` (0, 0) thay vì (1, 1)) |
+| MS-146 | Nhánh N2 cũng thả `R` | `random_cases_match_off_within_one_texel_code` | `KILLED` (`msaa_random_tests.rs:816`, `R` cấp lại) |
+| MS-147 | Phép nhận chỗ khi `R` sống không thả ô rảnh nào | `random_cases_match_off_within_one_texel_code` | `KILLED` (`msaa_random_tests.rs:816`, `R` cấp lại) |
+| MS-148 | Hạ mẫu chỉ đếm khi khung có attachment của viewport | `random_cases_match_off_within_one_texel_code` | `KILLED` (`msaa_random_tests.rs:797`, ca 10) |
+| MS-152 | Bộ ngẫu nhiên không trừ pixel nào trên adapter lọt scissor | `leak_zone_is_the_row_above_and_the_column_left_of_each_scissor`; `random_cases_match_off_within_one_texel_code` (`LEAK_ONLY`, lượt nền `KnownLeak`) | `KILLED` (`msaa_random_tests.rs:987`, vùng rỗng); `KILLED` (`msaa_random_tests.rs:505`, ca 4, pixel (32, 58), `vùng trừ=false`) |
+| MS-153 | Vùng trừ dời xuống một hàng | `leak_zone_is_the_row_above_and_the_column_left_of_each_scissor`; `random_cases_match_off_within_one_texel_code` (`LEAK_ONLY`, lượt nền `KnownLeak`) | `KILLED` (`msaa_random_tests.rs:987`); `KILLED` (`msaa_random_tests.rs:505`, ca 33, pixel (97, 26), `vùng trừ=false`) |
+| MS-155 | Nửa mặt phẳng của tham chiếu CPU bỏ góc nằm trên đường cắt | `half_planes_along_a_side_cover_the_whole_square` | `KILLED` (`golden_cpu.rs:722`, `[0, 0] → [8, 0]` cho `Convex([[0, 0], [8, 0], [16, 16], [0, 16]])`, mặt nạ 13 thay vì 15) |
+| MS-156 | Vùng trừ rộng hơn: thêm cả hàng trên cùng của scissor | `leak_zone_is_the_row_above_and_the_column_left_of_each_scissor` | `KILLED` (`msaa_random_tests.rs:988`, thêm (2, 3) đến (5, 3)) |
+| MS-157 | Bộ ngẫu nhiên tha mọi lệch trong vùng trừ | `only_a_partial_cover_inside_the_zone_is_excused` | `KILLED` (`msaa_random_tests.rs:1041`, `Off` đen, `X4` trắng trong vùng: `Leak` thay vì `Wrong`) |
+
+Panic và điểm vá của MS-11, MS-22, MS-23, MS-88, MS-145 đến MS-148 như các mục trước (điểm vá không đổi; chỉ dòng của bộ ngẫu nhiên dời). Điểm vá và
+đầu ra của các đột biến có oracle mới (sinh bằng `run.py --report` từ log của lượt):
+
+#### MS-152: Bộ ngẫu nhiên không trừ pixel nào trên adapter lọt scissor
+
+Tệp `crates/macon-engine/src/offscreen/msaa_random_tests.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-            mark(x, y0 - 1);
++            let _ = (x, y0);
+```
+
+Tệp `crates/macon-engine/src/offscreen/msaa_random_tests.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-            mark(x0 - 1, y);
++            let _ = (x0, y);
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_random_tests::leak_zone_is_the_row_above_and_the_column_left_of_each_scissor --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_random_tests::leak_zone_is_the_row_above_and_the_column_left_of_each_scissor' (342724) panicked at crates/macon-engine/src/offscreen/msaa_random_tests.rs:987:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1068 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'offscreen::msaa_random_tests::leak_zone_is_the_row_above_and_the_column_left_of_each_scissor' (342724) panicked at crates/macon-engine/src/offscreen/msaa_random_tests.rs:987:5:
+  assertion `left == right` failed
+    left: []
+   right: [(1, 2), (2, 2), (3, 2), (4, 2), (5, 2), (1, 3), (1, 4)]
+  ```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code' (342740) panicked at crates/macon-engine/src/offscreen/msaa_random_tests.rs:505:13:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1068 filtered out; finished in 1.27s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code' (342740) panicked at crates/macon-engine/src/offscreen/msaa_random_tests.rs:505:13:
+  test=offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code msaa=X4 seed=0x5eed0b084a4a2000 case=4 R=false scale=1.25 area=64x48 physical=(80, 60) background=Color { r: 0.12, g: 0.14, b: 0.18, a: 1.0 } budget=Enough max=4330768 base=4246768 attachments=84000 viewports=1 clips=4 pixel=(32, 58) Off=[31, 36, 46, 255] X4=[32, 37, 51, 255] vùng trừ=false: X4 phải lệch Off tối đa một mã ở texel của đích (nền đục: ảnh lệch <= 1/255 mỗi kênh); trong vùng trừ của adapter lọt chỉ tha độ phủ một phần (tối đa 3/4 mẫu)
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+  test offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code ... FAILED
+  ```
+
+#### MS-153: Vùng trừ của bộ ngẫu nhiên dời xuống một hàng (hàng trên cùng của scissor thay vì hàng kề trên)
+
+Tệp `crates/macon-engine/src/offscreen/msaa_random_tests.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-            mark(x, y0 - 1);
++            mark(x, y0);
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_random_tests::leak_zone_is_the_row_above_and_the_column_left_of_each_scissor --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_random_tests::leak_zone_is_the_row_above_and_the_column_left_of_each_scissor' (343738) panicked at crates/macon-engine/src/offscreen/msaa_random_tests.rs:987:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1068 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'offscreen::msaa_random_tests::leak_zone_is_the_row_above_and_the_column_left_of_each_scissor' (343738) panicked at crates/macon-engine/src/offscreen/msaa_random_tests.rs:987:5:
+  assertion `left == right` failed
+    left: [(1, 2), (1, 3), (2, 3), (3, 3), (4, 3), (5, 3), (1, 4)]
+   right: [(1, 2), (2, 2), (3, 2), (4, 2), (5, 2), (1, 3), (1, 4)]
+  ```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code' (343768) panicked at crates/macon-engine/src/offscreen/msaa_random_tests.rs:505:13:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1068 filtered out; finished in 2.42s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code' (343768) panicked at crates/macon-engine/src/offscreen/msaa_random_tests.rs:505:13:
+  test=offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code msaa=X4 seed=0x5eed0b084a4a2000 case=33 R=false scale=1.5 area=80x80 physical=(120, 120) background=Color { r: 0.12, g: 0.14, b: 0.18, a: 1.0 } budget=Enough max=5348008 base=4378536 attachments=241344 viewports=4 clips=3 pixel=(97, 26) Off=[177, 30, 109, 255] X4=[173, 43, 107, 255] vùng trừ=false: X4 phải lệch Off tối đa một mã ở texel của đích (nền đục: ảnh lệch <= 1/255 mỗi kênh); trong vùng trừ của adapter lọt chỉ tha độ phủ một phần (tối đa 3/4 mẫu)
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+  test offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code ... FAILED
+  ```
+
+#### MS-155: Nửa mặt phẳng của tham chiếu CPU bỏ góc nằm trên đường cắt (hai đầu mút cùng một cạnh)
+
+Tệp `crates/macon-engine/src/graphics/golden_cpu.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-        points.extend(corners.into_iter().filter(|&c| edge(p, q, c) >= 0));
++        points.extend(corners.into_iter().filter(|&c| edge(p, q, c) > 0));
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact graphics::golden_cpu::half_planes_along_a_side_cover_the_whole_square --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'graphics::golden_cpu::half_planes_along_a_side_cover_the_whole_square' (344747) panicked at crates/macon-engine/src/graphics/golden_cpu.rs:722:9:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1068 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'graphics::golden_cpu::half_planes_along_a_side_cover_the_whole_square' (344747) panicked at crates/macon-engine/src/graphics/golden_cpu.rs:722:9:
+  assertion `left == right` failed: [0, 0] → [8, 0]: Convex([[0, 0], [8, 0], [16, 16], [0, 16]])
+    left: Some(13)
+   right: Some(15)
+  ```
+
+#### MS-156: Vùng trừ của bộ ngẫu nhiên rộng hơn: thêm cả hàng trên cùng của scissor
+
+Tệp `crates/macon-engine/src/offscreen/msaa_random_tests.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-            mark(x, y0 - 1);
++            mark(x, y0 - 1);
++            mark(x, y0);
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_random_tests::leak_zone_is_the_row_above_and_the_column_left_of_each_scissor --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_random_tests::leak_zone_is_the_row_above_and_the_column_left_of_each_scissor' (345347) panicked at crates/macon-engine/src/offscreen/msaa_random_tests.rs:988:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1068 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'offscreen::msaa_random_tests::leak_zone_is_the_row_above_and_the_column_left_of_each_scissor' (345347) panicked at crates/macon-engine/src/offscreen/msaa_random_tests.rs:988:5:
+  assertion `left == right` failed
+    left: [(1, 2), (2, 2), (3, 2), (4, 2), (5, 2), (1, 3), (2, 3), (3, 3), (4, 3), (5, 3), (1, 4)]
+   right: [(1, 2), (2, 2), (3, 2), (4, 2), (5, 2), (1, 3), (1, 4)]
+  ```
+
+#### MS-157: Bộ ngẫu nhiên tha mọi lệch trong vùng trừ (không đòi độ phủ một phần)
+
+Tệp `crates/macon-engine/src/offscreen/msaa_random_tests.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-    } else if in_zone && leak_like(off, x4) {
++    } else if in_zone {
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact offscreen::msaa_random_tests::only_a_partial_cover_inside_the_zone_is_excused --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'offscreen::msaa_random_tests::only_a_partial_cover_inside_the_zone_is_excused' (345508) panicked at crates/macon-engine/src/offscreen/msaa_random_tests.rs:1041:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1068 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'offscreen::msaa_random_tests::only_a_partial_cover_inside_the_zone_is_excused' (345508) panicked at crates/macon-engine/src/offscreen/msaa_random_tests.rs:1041:5:
+  assertion `left == right` failed
+    left: Leak
+   right: Wrong
+  ```
+
+Dòng kết luận của lượt `msaab8f1-kit1`: `KIT_STATUS=0`.

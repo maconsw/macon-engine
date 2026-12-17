@@ -182,8 +182,8 @@ fn same(off: &Image, x4: &Image, what: &str) {
 
 /// Hai pixel của ảnh đọc về có thể do hai texel lệch nhau tối đa MỘT mã mỗi kênh không. Texel chứa màu đã nhân alpha;
 /// `read_back` chia alpha (`straight_channel`) nên ở nền trong suốt một mã của texel thành nhiều mã trong ảnh. Nền đục:
-/// texel là chính pixel của ảnh.
-fn one_texel_code_apart(a: [u8; 4], b: [u8; 4]) -> bool {
+/// texel là chính pixel của ảnh. Dùng chung với bộ ngẫu nhiên b8 (`msaa_random_tests`).
+pub(super) fn one_texel_code_apart(a: [u8; 4], b: [u8; 4]) -> bool {
     a[3].abs_diff(b[3]) <= 1
         && (0..3).all(|c| {
             (0..=255_u8)
@@ -849,7 +849,7 @@ fn check_clips(r: &mut OffscreenRenderer, samples: u32) -> (Leak, usize) {
 }
 
 /// Phép dò scissor trên chính device của `r` (cùng adapter với bộ vẽ, trong lượt này).
-fn probe(r: &OffscreenRenderer) -> (Verdict, Leak) {
+pub(super) fn probe(r: &OffscreenRenderer) -> (Verdict, Leak) {
     let _gpu = crate::gpu::lock_gpu();
     let report = probe_scissor(&r.gpu.core.device, &r.gpu.core.queue, FORMAT);
     (report.verdict, report.leak)

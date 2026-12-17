@@ -5,7 +5,8 @@ QĐ-10), ADR 0019 (Q1, K3, 4.5, mục 9), ADR 0013 R-5, ADR 0014 9.7, ADR 0018 m
 dòng WP-MSAA, WP-PATH; `changes/WP-RT1.md`, `changes/WP-SHADOW.md`, `changes/WP-GRAD.md` (mẫu cấu trúc). Nhánh
 `feat/wp-msaa-plan` từ `origin/main` `3ec7ca5`.
 
-**Trạng thái: b0 đến b7 đã có mã (mục 10); b8, b9 chưa.** PM đã trả lời (9.4); Q-M1 đến Q-M3 vẫn chờ chủ dự án, b6 và b7 làm theo khuyến nghị.
+**Trạng thái: b0 đến b8 đã có mã (mục 10; b8 kèm fix1 sau Codex b8 vòng 1); b8 còn chờ phần xác minh trên WARP và lavapipe
+của CI; b9 chưa.** PM đã trả lời (9.4); Q-M1 đến Q-M3 vẫn chờ chủ dự án, b6 và b7 làm theo khuyến nghị.
 
 **RT1-b đã merge** (PR #136, `main` `5401a67`). Mọi `tệp:dòng` dưới `crates/macon-engine/src/` trong kế hoạch này đọc ở
 `origin/feat/wp-rt1-b` **`d9707f2`**, trừ khi ghi `main` (khi đó là `3ec7ca5`, trước RT1-b). `crates/` của `5401a67`
@@ -585,7 +586,32 @@ loại `classify` của kit):
 Mã MS-27 đến MS-105 và MS-107 đến MS-133 là đột biến thêm của kit (`changes/WP-MSAA-mutations.md`). MS-44, MS-45 đã bỏ ở b5 và không dùng lại: chúng
 bắt khung có viewport hoặc `R` vẽ 4 mẫu, nay là hành vi đúng. **MS-106 của
 b6 (đã chạy):** trường công khai `effects_degraded` không được nối (`FrameStats` hoặc `Diagnostics` luôn 0), oracle
-`effects_degraded_is_public_and_counts_each_frame_once`. Đột biến thêm tiếp theo lấy từ MS-134.
+`effects_degraded_is_public_and_counts_each_frame_once`. b7, b7 fix1 thêm MS-134 đến MS-144.
+
+**b8 (đã chạy, mục 10):** MS-145 đến MS-154, mỗi id một phép mới (điểm vá hay cách đổi chưa id nào dùng). Oracle là bộ
+ngẫu nhiên `offscreen::msaa_random_tests::random_cases_match_off_within_one_texel_code`, ba test CPU của tham chiếu cạnh
+(`graphics::golden_cpu`) và hai test dùng nó (`gpu::msaa_probe_tests`):
+
+- bộ ngẫu nhiên: MS-145 nhánh N3 vẽ 1 mẫu (đổi số mẫu ở một nhánh); MS-146 nhánh N2 cũng thả `R`; MS-147 phép nhận chỗ khi
+  `R` sống không thả ô rảnh nào (bỏ I-6 của `X4`); MS-148 hạ mẫu chỉ đếm khi khung có attachment của viewport;
+- tham chiếu CPU: MS-149 mẫu 0 ở (2, 6) thay vì (6, 2); MS-150 resolve sRGB bằng trung bình trên mã; MS-151 đơn vị vị trí
+  1/8 pixel; MS-154 mẫu nằm đúng trên cạnh tính là phủ (không bỏ ca hoà);
+- vá chính bộ ngẫu nhiên: MS-152 vùng trừ rỗng, MS-153 vùng trừ dời xuống một hàng. Ở bộ ngẫu nhiên, hai phép này chỉ đỏ
+  được trên adapter lọt scissor (home1, llvmpipe LLVM 15); trên adapter sạch (WARP, lavapipe của CI) bộ ngẫu nhiên không trừ
+  gì nên chúng không đổi được kết quả. **Từ b8 fix1** kit biểu diễn điều kiện đó (`LEAK_ONLY` của `run.py`): lượt chạy bộ
+  ngẫu nhiên trên MS-152, MS-153 đòi `KILLED` khi lượt nền của chính bộ ngẫu nhiên in kết quả dò `KnownLeak`, ghi
+  `NOT_APPLICABLE` (không chạy, không làm lượt đỏ) khi in `Clean`, và `INFRA_ERROR` khi không đọc được; cả hai còn có oracle
+  CPU không phụ thuộc adapter (`leak_zone_is_the_row_above_and_the_column_left_of_each_scissor`), nên lượt đầy đủ của kit trên
+  adapter sạch vẫn bắt chúng.
+
+**b8 fix1 (Codex b8 vòng 1):** MS-155 nửa mặt phẳng của tham chiếu CPU bỏ góc nằm trên đường cắt (oracle
+`golden_cpu::half_planes_along_a_side_cover_the_whole_square`, mặt nạ tính tay); MS-156 vùng trừ rộng hơn (thêm hàng trên cùng
+của scissor) và MS-157 bộ ngẫu nhiên tha mọi lệch trong vùng trừ: bộ ngẫu nhiên không bao giờ thấy hai phép này (vùng rộng hơn
+hay ngoại lệ lỏng hơn chỉ tha thêm), nên oracle là test CPU của vùng trừ và của ngoại lệ
+(`only_a_partial_cover_inside_the_zone_is_excused`).
+
+Từ b8, MS-11, MS-22, MS-23 cũng dự đoán bộ ngẫu nhiên (khẳng định I-6, 6.5 `B = đủ − 1`, I-5 của nó). Đột biến thêm tiếp theo
+lấy từ MS-158.
 
 Đột biến chỉ bị lỗi thoát ra trực tiếp bắt (trường hợp đầu ở trên: lỗi validation không test nào bắt qua error scope,
 vd. pipeline 1 mẫu trong pass 4 mẫu ở đường vẽ thật; hay `debug_assert` của engine) ghi là khoảng trống, như M-13/M-19
@@ -2247,4 +2273,169 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
 
   **Chưa kiểm sau fix1:** cửa sổ thật ở `X4` và `PostMultiplied` (nợ trên, chờ người); lời gọi `settle_frame` của `Renderer::render` (không có đột
   biến); một `WindowConfig` bị đổi ở chỗ khác trước `Runner::create` (test quét chỉ thấy dòng `config,`); CI của các commit fix1 (chưa đẩy).
-- Kết quả b8, b9: chưa có.
+- 2026-12-17, **b8: bộ ngẫu nhiên GPU 2.000 ca, tham chiếu CPU cho cạnh, kit (6.3, 6.4, 6.5).** Nhánh `feat/wp-msaa-b8` xếp chồng trên b7
+  (`41542f7`; #147 chưa merge). **Không đổi mã sản phẩm**: ngoài các tệp test, chỉ `graphics/mod.rs` đổi `mod golden_cpu` (vốn `#[cfg(test)]`) thành
+  `pub(crate) mod golden_cpu`, và hai hàm test `one_texel_code_apart`, `probe` của `offscreen/msaa_tests.rs` thành `pub(super)`. Không API công khai,
+  shader, golden, `Cargo.*`, `deny.toml`, `.github`, ADR. A/B `Off` 82/82 không chạy (không đổi mã sản phẩm).
+
+  | Commit | Nội dung |
+  |---|---|
+  | `04dbe65` Check MSAA edges against a CPU reference | `graphics/golden_cpu.rs` (vị trí chuẩn, mức resolve, cạnh), `gpu/msaa_probe_tests.rs` (dùng chúng, test đối chiếu hằng, test cạnh), CODEMAP |
+  | `a4960d0` Add the 2,000-case MSAA random suite | mới `offscreen/msaa_random_tests.rs`; `offscreen.rs` (khai module), `msaa_tests.rs` (`pub(super)`), CODEMAP |
+  | `55bf1fe` Add the b8 mutants to the MSAA kit | MS-145 đến MS-154, ba tệp oracle mới, `test_classify.py` |
+  | `508d4c7` Run the MSAA random suite for three older mutants | MS-11, MS-22, MS-23 dự đoán thêm bộ ngẫu nhiên |
+
+  **Tham chiếu CPU cho cạnh** (`graphics/golden_cpu.rs`, chỉ test, `pub(crate)`): `STANDARD_POSITIONS` (đơn vị 1/16 pixel, `SAMPLE_UNIT`),
+  `resolve_value`/`resolve_code`/`resolve_levels` (trung bình tuyến tính của 4 mẫu rồi mã hoá sRGB hay `Unorm`), `LEVEL_TOLERANCE` = 1, đa giác lồi
+  `Convex` đỉnh ở lưới 1/16 với `contains` (mẫu nằm đúng trên cạnh ⇒ `None`, ca hoà bị bỏ: tham chiếu không mô phỏng luật đỉnh trái), `half_plane`
+  (nửa mặt phẳng cắt bởi một hình vuông, đỉnh ở lưới) và `edge_image`. Ba test CPU: mức tính được 136,96/187,52/224,61 (sRGB) và 64/128/191/255
+  (`Unorm`); mặt nạ mẫu của tam giác nhỏ quanh từng vị trí và của nửa mặt phẳng dọc/ngang; ảnh cạnh nhỏ tính tay. `msaa_probe_tests` bỏ hằng
+  `STANDARD_POSITIONS` riêng và lấy mức từ tham chiếu; `scissor_probe.rs` giữ hằng riêng, đối chiếu ở `probe_constants_match_the_cpu_reference`
+  (CPU: mỗi hằng cách mức tính được ≤ 1, cùng dung sai, `resolve_levels` của bốn định dạng). Test GPU `edges_match_the_cpu_reference_at_four_samples`
+  (hạt giống `0x5eed_0b08_ed6e_0001`): mỗi định dạng (`Rgba8UnormSrgb`, `Bgra8UnormSrgb`, và `Rgba8Unorm` nếu có 4 mẫu và resolve) vẽ 48 nửa mặt
+  phẳng 32 × 32 và 16 ảnh 64 × 64 (mỗi ô 16 × 16 một tam giác), so từng pixel với `edge_image`, RGB ± 1, alpha 255. home1: mỗi định dạng 114.688
+  pixel, **4.950 pixel phủ một phần**, lệch tối đa 1 (sRGB), 0 (`Unorm`), 29 ca hoà bị bỏ. **Quyết định mới cho PM:** adapter có vị trí mẫu khác
+  bảng chuẩn thì test này đỏ (tham chiếu không áp được ở đó); b0 đo llvmpipe LLVM 15/22 và WARP đều đúng bảng.
+
+  **Bộ ngẫu nhiên** (`random_cases_match_off_within_one_texel_code`, hạt giống `0x5eed_0b08_4a4a_2000`, 2 làn × 1.000 ca = **2.000 ca**, mỗi ca vẽ
+  `Off` và `X4`): làn `R` tắt và làn `R` bật; cảnh có hình (bo góc, viền, alpha), gradient tuyến tính và xuyên tâm (ba kiểu lặp), bóng ngoài và
+  trong, chữ (10 ký tự, 4 cỡ), 0–4 viewport (ba cỡ hay trùng nhau, đôi khi bằng cỡ đích, có hình, chữ, clip bên trong), clip lồng tới ba mức (cả
+  quanh viewport, gốc lệch lưới), cỡ đích 64 × 48 / 96 × 64 / 80 × 80 dp, scale 1/1,25/1,5/2, nền đục (75 %) hay trong suốt. Trần tính bằng số
+  học của test (như `msaa_scene_tests`; nhu cầu instance và texture viewport đo ở bộ vẽ `Off` thứ ba không giới hạn): đủ; thiếu vừa (đủ cho khung 1
+  mẫu, thiếu cho attachment); thiếu nhiều (thiếu cả khung 1 mẫu); ngẫu nhiên quanh các ngưỡng; và khi `R` đang giữ cỡ của khung, hai ca 6.5
+  (`đủ` và `đủ − 1`). Mỗi ca đòi: I-5 (nhật ký nhận chỗ `over == 0`, tổng sau khung ≤ trần), mọi pass cùng số mẫu, `effects_degraded` (khung, cộng
+  dồn) khớp số mẫu, một submit; I-6 theo sáu bộ đếm (`over_budget`, `rects_dropped`, `viewports_skipped`, `glyphs_dropped`, `texts_skipped`,
+  `effects_skipped`) với ngoại lệ đã chốt (b4 fix1); `Off` vẽ được ⇒ `X4` vẽ được; đủ ⇒ 4 mẫu; trần ≥ đủ + `R` ⇒ `R` giữ (cùng byte, không cấp lại,
+  khác `Absent`); 6.5 `đủ` ⇒ 4 mẫu, không hạ, `R` bị thả, không cấp lại; 6.5 `đủ − 1` ⇒ 1 mẫu, hạ một lần, không `Shed`, `R` giữ, cùng đường với
+  `Off`; cùng số pass và byte instance với `Off`; ảnh 4 mẫu lệch tối đa một mã ở texel theo quy tắc nền của 6.3 (nền đục: ≤ 1/255; nền trong
+  suốt: `one_texel_code_apart`); khung hạ mẫu giống `Off` từng byte (I-7). Adapter lọt (phép dò trên device của chính bộ vẽ trả `KnownLeak`): trừ hàng
+  kề trên và cột kề trái của mọi scissor của cảnh (tính như `PixelRect::from_clip` và `viewport_placement`), đếm và in số pixel bị trừ, và đòi số đó
+  > 0; adapter sạch: đòi 0. Cuối lượt đòi phân bố đủ rộng (≥ 500 ca 4 mẫu, ≥ 300 hạ mẫu, ≥ 100 `Off` bỏ bớt, ≥ 20 ca mỗi loại 6.5, ≥ 10 ca 6.5 có
+  viewport và ô rảnh, ≥ 100 ca mỗi số viewport 0–4, ≥ 100 ca nền trong suốt 4 mẫu, …). Khẳng định nào đỏ cũng ghi test, `msaa=X4`, scale, hạt giống,
+  ca, pixel và kỳ vọng. Ngoài dòng `SKIPPED:` của `renderer` dùng chung khi không có adapter (và không có `MACON_REQUIRE_GPU`), test không in chữ `SKIPPED` nào (kể cả
+  `SKIPPED-CAPABILITY`), để kit dùng được. Số đo ở đoạn Gate.
+
+  **Bốn điều sửa trong lúc làm (lỗi của test, không phải của sản phẩm), mỗi điều có lượt đỏ thật trên home1:**
+  1. Nửa mặt phẳng ban đầu vượt khung nhìn (hình vuông `[-size/2, 3·size/2]`). GPU cắt hình theo khung nhìn bằng số thực, đỉnh mới lệch lưới rồi bị
+     làm tròn về 1/256 pixel, cạnh dịch tới ~0,002 pixel: lượt `eng-msaa-b8-r1` đỏ ở một mẫu cách cạnh 0,0002 pixel (pixel (3, 7), GPU 137, tham
+     chiếu 188). Nay mọi đỉnh nằm trong ảnh.
+  2. Cỡ chữ ngẫu nhiên kiểu số thực làm atlas glyph đầy, khung vẽ lại, và `instance_bytes` của lần thử cộng cả lần dựng bỏ dở. Tổng của test vượt trần
+     1.608 B (`r1`, `r2`) trong khi bước nhận chỗ cuối của engine đúng bằng trần (4.473.700): engine không vượt. Tài liệu `FrameStats::instance_bytes`
+     nói "byte dữ liệu instance đã dựng", nên việc cộng cả lần dựng bỏ dở khớp định nghĩa; **không coi là lỗi, không đổi**, ghi để PM biết. Test dùng
+     4 cỡ chữ cố định và đòi `Off` vẽ đủ ⇒ cùng `instance_bytes` với bộ vẽ đo.
+  3. Gradient tô bằng màu lùi khi thiếu chỗ cho dữ liệu (`effects_skipped`) giảm byte mà không tính là "bỏ": khẳng định mới ở 2 đỏ (`r3`, ca 207).
+     I-6 nay so sáu bộ đếm; ca hai bên vẽ được mà số bỏ khác nhau (`X4` bỏ ít hơn) chỉ kiểm bộ đếm, không so ảnh (đếm `unequal_drops`).
+  4. Mỗi khung một cảnh mới là damage lớn liên tiếp: engine vẽ thẳng và bỏ `R` (`N_LARGE_STREAK` = 4), nên `r4` có 0 ca 6.5 `đủ` và 1 ca `đủ − 1`
+     (khẳng định phân bố đỏ). Làn `R` nay lặp lại nguyên khung trước ở nửa số khung.
+
+  **Đỏ-trước** (kit trên home1, `changes/WP-MSAA-mutations.md` mục b8):
+  - lượt `eng-msaa-b8-kit3` ở `55bf1fe`, `--only MS-145..MS-154`: nền 6/6 `PASS`, **13/13 `KILLED`**, `KIT_STATUS=0`. Bộ ngẫu nhiên đỏ ở: số mẫu
+    và `effects_degraded` (MS-145 nhánh N3 vẽ 1 mẫu, MS-148 hạ mẫu chỉ đếm khi có attachment của viewport, dòng 728); "trần ≥ đủ + `R` ⇒ `R` giữ"
+    (MS-146 N2 thả `R`, MS-147 không thả ô rảnh khi `R` sống, dòng 747); phép so ảnh (MS-152 vùng trừ rỗng, MS-153 vùng trừ dời một hàng, dòng 446).
+    Tham chiếu CPU: MS-149 (mẫu 0 sai) đỏ ở `sample_masks_follow_the_standard_positions` và test cạnh; MS-150 (resolve sRGB trên mã) ở cả ba test
+    mức/ảnh và test đối chiếu hằng; MS-151 (đơn vị 1/8) ở test cạnh; MS-154 (ca hoà tính là phủ) ở test mặt nạ.
+  - lượt `eng-msaa-b8-kit1` (trước khi siết khẳng định `R`): MS-146, MS-147 **`SURVIVED`**, vì `R` bị thả rồi `choose_path` cấp lại cùng cỡ, số byte
+    không đổi. Khẳng định nay so cả số lần cấp và trạng thái; `eng-msaa-b8-kit2`: 2/2 `KILLED`.
+  - lượt `eng-msaa-b8-kit4` (nội dung `508d4c7`), `--only MS-11,MS-22,MS-23`: 8/8 `KILLED`; bộ ngẫu nhiên đỏ ở I-6 (MS-11, ca 117: `X4` bỏ 2 hình
+    và 1 gradient mà `Off` không bỏ), ở 6.5 `đủ − 1` (MS-22, ca 1006: `R` cấp lại) và ở I-5 `over == 0` (MS-23, ca 1002).
+  - khẳng định tổng sau khung ≤ trần, "`Off` vẽ đủ ⇒ cùng instance với bộ đo", và phân bố: đỏ thật ở các lượt `r1`–`r4` (điều sửa 2–4 ở trên); test
+    cạnh: đỏ thật ở `r1` (điều sửa 1).
+  - **chưa có đột biến** cho: ảnh khung hạ mẫu giống từng byte (I-7) và "`Off` vẽ được ⇒ `X4` vẽ được" của bộ ngẫu nhiên (b4/b5 có khẳng định cùng
+    loại, có đột biến riêng); khẳng định "đủ ⇒ 4 mẫu" chỉ bị MS-145 chạm gián tiếp (đỏ trước ở dòng bộ đếm).
+
+  **Mâu thuẫn plan–mã:** không thấy. **Bác bỏ:** không có phát hiện nào cần bác bỏ.
+
+  **Gate đầy đủ** (home1, `eng-msaa-b8-gate1` ở `b03cb97`, lệnh gate của nhiệm vụ nguyên văn, không lọc, thêm `&& echo GATE_EXIT=0`):
+  **`GATE_EXIT=0`, `REMOTE_EXIT=0`.** `cargo test`: 37 dòng kết quả, **1416 qua, 0 đỏ, 32 bỏ qua** (`#[ignore]` có sẵn; so với gate b7 fix1: thêm
+  đúng 6 test mới); số dòng `SKIPPED:` = **0**; `SKIPPED-CAPABILITY`: 10 dòng, như gate b7 fix1 (9 dòng `msaa-scissor-leak`: `scissor_probe_is_clean_or_the_known_leak`,
+  `x4_clips_are_exact_on_the_direct_path`, 7 test của `tests/clip.rs`; 1 dòng adapter phần mềm không có VRAM riêng). Unittest công cụ 282 qua;
+  `Ranh giới kiến trúc: OK`; `CODEMAP: khớp mã`; `check_user_docs: OK` (dòng "1 vi phạm" là của một unittest dựng tệp giả); wasm `cargo check` qua.
+  Adapter: llvmpipe LLVM 15.0.7. Dòng đo của gate:
+
+  - bộ ngẫu nhiên: `seed=0x5eed0b084a4a2000 cases=2000 probe=["KnownLeak", "KnownLeak"] seconds=182.0 four=1048 single=639 refused=0 off_dropped=320
+    traded=2 repeated=495 unequal_drops=0 scene_exact=46 scene_short=53 scene_with_views_and_idle=85 scene_kept_at_n1_n2=155 scene_kept_with_idle=147
+    transparent_four=276 viewports=[377, 403, 401, 415, 404] shared_size=960 clipped=1634 texts=1447 differing_images=52 differing_pixels=175
+    max_diff_opaque=1 max_diff_transparent=4 compared_pixels=11764608 zone_pixels=84022 excluded_pixels=9146`. **Pixel bị trừ (clip lọt): 9.146**
+    trên 11.764.608 pixel so ở 4 mẫu (vùng trừ 84.022 pixel); `max_diff_transparent` là lệch trong ảnh, đã qua `one_texel_code_apart`;
+  - cạnh: mỗi định dạng `pixels=114688 partial_pixels=4950 rejected_ties=29`, `max_diff=1` (hai định dạng sRGB), `max_diff=0` (`Rgba8Unorm`).
+
+  **Thời gian bộ 2.000 ca (home1): 43,1 s khi chạy một mình** (`--test-threads=1`, lượt `eng-msaa-b8-r5`); **182,0 s trong gate**, chạy song song
+  với các test khác của binary lib (llvmpipe dùng CPU, khoá GPU dùng chung); binary lib cả lượt 217,1 s. Con số trong gate sát ngưỡng "~3 phút" của
+  nhiệm vụ: **không chia theo hạt giống, không `#[ignore]`; câu hỏi cho PM** (giữ nguyên, giảm số ca mỗi làn, hay chấp nhận như hiện tại). Commit sau
+  gate chỉ ghi đoạn này.
+
+  **Chưa kiểm:** WARP và lavapipe của CI cho ba test mới (chờ PM đẩy; trên adapter sạch bộ ngẫu nhiên không trừ pixel nào, MS-152/MS-153 sẽ sống ở
+  đó; thời gian trên runner CI chưa đo); RTX (#116); cửa sổ thật (nợ của b7, không đổi); build riêng từng commit (gate chỉ chạy ở HEAD).
+- **Kết quả b8 fix1** (Codex b8 vòng 1: "CẦN SỬA TRƯỚC KHI MERGE", 5 "nên sửa" và 1 "nhỏ", không mục chặn; nhánh `feat/wp-msaa-b8`,
+  commit `ac87e91` đến `427cdca` và commit ghi kết quả này). Chỉ đổi test, tham chiếu CPU (`golden_cpu.rs`), kit và tài liệu: không đổi mã sản
+  phẩm, API, shader, golden, Cargo hay CI. Mỗi phát hiện được kiểm bằng mã thật trước khi sửa.
+
+  1. **Nửa mặt phẳng bỏ góc nằm trên đường cắt: đúng, đã sửa** (`ac87e91`). `half_plane([0, 0], [8, 0], 0, 16)` trả
+     `[[0, 0], [8, 0], [16, 16], [0, 16]]`: góc `[16, 0]` có `edge = 0` bị bỏ, cạnh `[8, 0] → [16, 16]` xiên, mẫu `(14, 6)` ra ngoài (kit: mặt nạ 13
+     thay vì 15). Đầu vào hợp lệ theo hợp đồng của hàm, và bộ cạnh GPU sinh được nó: `border_point` lấy cả hai đầu đoạn nên đầu mút có thể là góc,
+     khi đó hai điểm nằm trên cùng một cạnh (lượt MS-151 của b8 in đúng dạng này: nửa mặt phẳng 0 `[[0, 0], [133, 0], [256, 228], …]` ở đơn vị
+     1/8); test GPU dựng hình từ chính đa giác đó nên không thấy. Sửa: có góc ở hẳn phía `edge > 0` thì lấy thêm cả góc nằm trên đường (`>= 0`);
+     không có thì hình rỗng như cũ (giữ phép bỏ `len < 3` của bộ cạnh GPU). Test mới `half_planes_along_a_side_cover_the_whole_square`: 6 cặp dọc
+     bốn cạnh (2 cặp có đầu mút là góc), mặt nạ kỳ vọng `0b1111` và `0` cho chiều ngược, tính tay từ toạ độ mẫu, cộng hai điểm `(14, 6)`, `(15, 1)`
+     phải trong hình. **Đỏ-trước:** MS-155 (chính mã cũ) `KILLED` ở `golden_cpu.rs:722`. Test cạnh GPU ở hạt giống cũ ra đúng số cũ
+     (`partial_pixels=4950`, `rejected_ties=29`, lệch tối đa 1 / 1 / 0): nhiều khả năng hạt giống này không sinh ca dọc cạnh ở đơn vị 1/16 (chưa
+     kiểm trực tiếp).
+  2. **Ngoại lệ I-6 chỉ theo bộ đếm: đúng; chỉ sửa được phần ghi giới hạn** (`b273049`). Khẳng định `!more || (off_drops != [0; 6] && off_idle > 0)`
+     nhận mọi mức tăng khi `Off` bỏ bớt và còn ô rảnh, còn chữ của I-6 (phương án (a)) giới hạn theo thứ tự. Bộ ngẫu nhiên không lấy được thứ tự
+     nếu không đổi mã sản phẩm: `admit_log` ghi `Deny(item)` theo thứ tự nhưng chỉ ghi bước nhận có byte GPU (không từng hình, từng glyph), và bước
+     thả ô rảnh ở nhánh `R` vắng (`instance_fits` → `release_next_idle`) không vào nhật ký; sửa `gpu/admit.rs` hay `gpu/draw.rs` nằm ngoài phạm vi
+     fix này. Đã ghi giới hạn ở tài liệu module và comment tại khẳng định. Ca phân biệt ngoại lệ hợp lệ với việc `X4` bỏ một primitive sớm hơn đã có
+     từ b4 fix1: `x4_drops_the_primitives_that_off_drops` (cảnh cố định, đọc ảnh, đòi mỗi primitive `X4` bỏ thêm đứng sau một primitive `Off` bỏ mà
+     `X4` vẽ, và chỉ khi có ô rảnh). **Đột biến chứng minh:** MS-88 (`X4` bỏ một hình để vẽ glyph sau nó) `KILLED` ở `msaa_budget_tests.rs:747`
+     trong lượt kit dưới đây (`X4` bỏ "hình 0.0", đứng trước mọi primitive `Off` bỏ). Không thêm ca mới vì ca đó đã có và đã đỏ được. **Chưa đo**
+     MS-88 với bộ ngẫu nhiên.
+  3. **I-7 bị bỏ qua khi bộ đếm khác: đúng, đã sửa** (`b273049`). Kế hoạch không cho I-7 ngoại lệ, nên bộ ngẫu nhiên nay đòi ảnh giống `Off` từng
+     byte ở MỌI khung hạ mẫu hai bên cùng vẽ được, trước và độc lập với phép so bộ đếm; nhánh `X4` bỏ ít hơn chỉ còn bỏ qua phép so ảnh 4 mẫu
+     (thông báo đỏ in thêm hai bộ đếm). Không có ca riêng vì không có ngoại lệ. **Đỏ-trước: không có:** hạt giống hiện tại có `unequal_drops=0` nên
+     không ca nào đi nhánh đó và kết quả ở home1 không đổi; vẫn chưa có đột biến cho I-7 (như b8).
+  4. **Vùng trừ tha mọi lệch: đúng, đã sửa** (`a01ba57`). Nay pixel ngoài quy tắc nền chỉ được tha khi ở vùng trừ VÀ lệch kiểu mà phép dò chứng
+     minh: `classify_scene` của `scissor_probe.rs` chỉ nhận pixel lọt có độ phủ một phần (1..3 trong 4 mẫu, không bao giờ 255). Mẫu không lọt giữ giá
+     trị của `Off`, resolve là trung bình tuyến tính, hợp màu (cả blit viewport) tuyến tính, nên mỗi kênh tuyến tính của texel `X4` nằm trong
+     `[v/4, v/4 + 3/4]` với `v` của texel `Off` (`leak_like`; nền trong suốt: thử mọi mã texel cho ra pixel ảnh qua `straight_channel`; dung sai hai
+     mã phía `X4`, bằng mức ± 1 của phép dò cộng làm tròn). `Off` đen, `X4` trắng (ví dụ của Codex) không còn được tha. Ở home1 vẫn đúng **9.146**
+     pixel được tha như gate b8: mọi pixel từng được tha đều thoả ràng buộc. Hai test CPU mới (mọi adapter):
+     `leak_zone_is_the_row_above_and_the_column_left_of_each_scissor` (lớp chính, hai mức lồng, clip trong viewport, scale 2, scissor ở gốc, chuỗi
+     rời; toạ độ tính tay) và `only_a_partial_cover_inside_the_zone_is_excused` (đen/trắng 1..3 mẫu ± 1 được tha chỉ trong vùng; 4 mẫu, quá 3/4,
+     ngoài vùng là sai; một ca màu; nền trong suốt). **Đỏ-trước:** MS-157 (tha mọi lệch trong vùng: chính mã cũ) `KILLED` ở
+     `msaa_random_tests.rs:1041`; MS-156 (vùng rộng hơn, thêm hàng trên cùng của scissor: bộ ngẫu nhiên không bao giờ thấy) `KILLED` ở `:988`;
+     MS-152, MS-153 nay cũng bị test vùng trừ bắt (`:987`). Giới hạn: pixel thuộc vùng của hai scissor (hàng trên của một cái, cột trái của cái kia)
+     vẫn tối đa 3 mẫu lọt chỉ là suy ra từ số đo 187/137 của 2.4 và bảng vị trí chuẩn, chưa có phép dò riêng.
+  5. **Kit báo lỗi trên adapter sạch: đúng, đã sửa** (`e7d9b93`, `69d1f79`). `LEAK_ONLY` của `run.py`: lượt chạy bộ ngẫu nhiên trên MS-152,
+     MS-153 đòi `KILLED` khi lượt nền của chính bộ ngẫu nhiên in `probe=["KnownLeak", ...]`, ghi `NOT_APPLICABLE` (không chạy, không làm
+     `KIT_STATUS` đỏ) khi in `Clean`, `INFRA_ERROR` khi không đọc được; hai đột biến đó còn oracle CPU không phụ thuộc adapter, nên lượt đầy đủ trên
+     WARP hay lavapipe vẫn bắt chúng (6.4 đã sửa chữ). `test_classify.py` thêm lớp `LeakOnlyTest` (đọc dòng dò, bảng điều kiện, cặp `LEAK_ONLY` có
+     oracle không phụ thuộc adapter, ba lượt `main` giả: sạch, lọt, thiếu kết quả dò; và một test đòi bộ ngẫu nhiên còn in đúng dòng mà kit đọc):
+     xanh với kit thật; vá `applicability` trong bộ nhớ thành luôn `run` hay luôn `not_applicable` thì mỗi cách đỏ 3 test.
+  6. **Trạng thái và tiêu đề: đúng, đã sửa** (`427cdca`): đầu kế hoạch ghi b0 đến b8 đã có mã, b8 còn chờ phần xác minh WARP và lavapipe của CI;
+     tiêu đề bảng đột biến "b1 đến b8".
+
+  **Không bác bỏ phát hiện nào.** Mục 2 chỉ sửa được phần ghi giới hạn, lý do ở trên.
+
+  **Kit** (`changes/WP-MSAA-mutations.md` mục b8 fix1): lượt `msaab8f1-kit1` (home1, cây của `427cdca`), `--only MS-11,MS-22,MS-23,MS-88,MS-145,
+  MS-146,MS-147,MS-148,MS-152,MS-153,MS-155,MS-156,MS-157`: nền 11/11 `PASS`, dò `KnownLeak`, **21/21 `KILLED`**, `KIT_STATUS=0`, `REMOTE_EXIT=0`.
+  Đột biến cũ dự đoán bộ ngẫu nhiên chạy lại vì test đó đổi; vẫn đỏ ở cùng khẳng định (dòng dời): MS-11 I-6 ca 117, MS-22 ca 1006, MS-23 I-5 ca
+  1002, MS-145 và MS-148 `effects_degraded`, MS-146 và MS-147 "`R` giữ".
+
+  **Bộ ngẫu nhiên:** hạt giống `0x5eed_0b08_4a4a_2000` và 2.000 ca không đổi; phân bố và mọi bộ đếm của dòng `MEASURED` giống gate b8 (`four=1048
+  single=639 off_dropped=320 traded=2 unequal_drops=0 … excluded_pixels=9146`). Thời gian chạy một mình trên home1: **50,2 s** (lượt `msaab8f1-r1`,
+  `--test-threads=1`) và **42 s** (lượt nền của kit, `--exact`); b8 đo 43,1 s. Phần thêm mỗi pixel là một phép so và một lần đọc vùng trừ;
+  `leak_like` chỉ chạy cho pixel lệch ngoài quy tắc trong vùng (9.146 pixel cả lượt). Hai lượt 50,2 s và 42 s chạy cùng mã, nên chênh lệch là do
+  tải của home1 (một phép đo khác dùng máy cùng lúc). Thời gian trong gate: đoạn Gate dưới đây.
+
+  **Gate đầy đủ** (home1, `msaab8f1-gate1` ở `eb8eea5`, lệnh gate của nhiệm vụ nguyên văn, không lọc, thêm `&& echo GATE_EXIT=0`; đếm từ log đã
+  lưu sau lượt): **`GATE_EXIT=0`, `REMOTE_EXIT=0`.** `cargo test`: 37 dòng kết quả, **1419 qua, 0 đỏ, 32 bỏ qua** (`#[ignore]` có sẵn; so với
+  gate b8: thêm đúng 3 test mới); số dòng `SKIPPED:` = **0**; `SKIPPED-CAPABILITY`: 10 dòng, như gate b8 (9 dòng `msaa-scissor-leak`, 1 dòng
+  adapter phần mềm không có VRAM riêng). Unittest công cụ 282 qua; `Ranh giới kiến trúc: OK`; `CODEMAP: khớp mã`; `check_user_docs: OK` (dòng
+  "1 vi phạm" là của một unittest dựng tệp giả); wasm `cargo check` qua. Adapter: llvmpipe LLVM 15.0.7. Bộ ngẫu nhiên trong gate: `seconds=185.3`
+  (b8: 182,0), mọi bộ đếm như gate b8, `excluded_pixels=9146`; binary lib cả lượt 220,3 s (b8: 217,1). Cạnh: như b8 (`partial_pixels=4950`,
+  `rejected_ties=29`, lệch tối đa 1 / 1 / 0). Commit sau gate chỉ ghi đoạn này.
+
+  **Chưa kiểm:** WARP và lavapipe của CI (PR #150 đang chạy ở `5d9cd0e`; trên adapter sạch kit ghi `NOT_APPLICABLE` cho hai cặp `LEAK_ONLY`, chưa
+  chạy thật ở đó); build riêng từng commit (chỉ HEAD được build; `a01ba57` và `e7d9b93` là trạng thái trung gian của cùng tệp); ràng buộc 3/4 cho
+  pixel thuộc vùng của hai scissor (xem mục 4); MS-88 với bộ ngẫu nhiên; RTX (#116).
+- Kết quả b9: chưa có.

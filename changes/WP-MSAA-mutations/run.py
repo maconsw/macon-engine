@@ -16,7 +16,12 @@ b6 adds the first oracles outside the lib test binary: `tests/offscreen/msaa.rs`
 CPU tests of `tests/clip.rs` and drops `MACON_UPDATE_GOLDEN` from the environment of every oracle (`run_command`).
 b7 adds `gpu::window_msaa_tests` (the window path without a window: `window_gpu`, `settle_frame`, the `PostMultiplied`
 staging target; GPU tests on the software adapter, one CPU test) and two tests of `tests/api_hygiene.rs`; MS-20 of 6.4
-is reached there. b7 fix1 adds one CPU test of that file that reads `platform/mod.rs` (MS-144).
+is reached there. b7 fix1 adds one CPU test of that file that reads `platform/mod.rs` (MS-144). b8 adds the GPU random
+suite `offscreen::msaa_random_tests` (2,000 cases `Off` vs `X4`), the CPU edge reference of `graphics::golden_cpu` (its
+three CPU tests) and two tests of `gpu::msaa_probe_tests` (the constants of `scissor_probe.rs` against that reference,
+CPU; random edges at 4 samples against it, GPU); two b8 mutants patch the random suite itself (its leak zone). b8 fix1
+adds three CPU oracles (a half plane along a side of the square; the leak zone; the leak exception of the suite) and
+`LEAK_ONLY`: a run of the random suite on a mutant of its leak zone applies only where the base run saw the known leak.
 
 POSIX only (home1 is Linux): a timeout kills the whole process group (`start_new_session` + `os.killpg`); the kit
 checks the platform first and stops with INFRA_ERROR elsewhere. Run from the root of a COPY of the worktree (e.g.
@@ -46,7 +51,9 @@ deletes anything: cleaning the copy is the launcher's job.
      validation error that escapes, a `debug_assert!` of the engine, an `unwrap`/`expect`, unexpected exit code).
      A validation error that the oracle captures in an error scope and then fails an assertion of its test file
      on is KILLED (6.4 of the plan: the two cases).
-4. Print a table; KIT_STATUS=0 only if every base run is PASS and every predicted oracle run is KILLED.
+   - NOT_APPLICABLE (b8 fix1): not run; a pair of `LEAK_ONLY` whose base run saw a clean adapter (`applicability`).
+4. Print a table; KIT_STATUS=0 only if every base run is PASS and every predicted oracle run is KILLED or
+   NOT_APPLICABLE.
 
 Self-test of `classify` and of every patch site and oracle name against the real tree (no cargo):
 `python -m unittest discover -s changes/WP-MSAA-mutations -p "test_*.py"` from the repo root.
@@ -57,7 +64,7 @@ admission; its GPU oracle of 6.4, `wide_format_attachment_respects_the_hard_budg
 of 6.4 that b2 can check. b4 can check MS-9, MS-10, MS-11, MS-12, MS-13, MS-15, MS-22,
 MS-23 and MS-25; b5 can check MS-14, MS-16, MS-17, MS-24 and MS-26; b6 can check MS-19. The other ids are extra
 mutants, one per behaviour that 6.4 does not list, numbered after every id used so far by 6.4 and the kit (b1:
-MS-27..MS-36; b2: MS-37 and up; b4: MS-58 and up; b4 fix1: MS-81 and up; b5: MS-90 and up; b5 fix1: MS-107 and up; b6: MS-106, kept for it by 6.4, and MS-112 and up; b6 fix1: MS-130 and up; b7: MS-134 and up; b7 fix1: MS-144); an id names ONE mutant (checked against the 6.4 table by
+MS-27..MS-36; b2: MS-37 and up; b4: MS-58 and up; b4 fix1: MS-81 and up; b5: MS-90 and up; b5 fix1: MS-107 and up; b6: MS-106, kept for it by 6.4, and MS-112 and up; b6 fix1: MS-130 and up; b7: MS-134 and up; b7 fix1: MS-144; b8: MS-145 and up; b8 fix1: MS-155 and up); an id names ONE mutant (checked against the 6.4 table by
 `test_classify.py`). MS-20 belongs to b7. Ids of mutants that no longer make sense
 are in `RETIRED` and never come back.
 Until msaab1-fix1 the kit named three extra mutants MS-24, MS-25, MS-26, ids that 6.4 now uses for other mutants;
@@ -91,6 +98,9 @@ SURFACE = f"{ENG}/src/gpu/surface.rs"
 UNPREMULTIPLY = f"{ENG}/src/gpu/unpremultiply.rs"
 EVENT = f"{ENG}/src/runtime/event.rs"
 PLATFORM = f"{ENG}/src/platform/mod.rs"
+RETAINED = f"{ENG}/src/gpu/retained.rs"
+GOLDEN_CPU = f"{ENG}/src/graphics/golden_cpu.rs"
+RANDOM_SUITE = f"{ENG}/src/offscreen/msaa_random_tests.rs"
 CLIP = f"{ENG}/tests/clip.rs"
 COMMON = f"{ENG}/tests/common/mod.rs"
 
@@ -112,6 +122,9 @@ SC = "offscreen::msaa_scene_tests::"
 R = "gpu::retained::tests::"
 M = "msaa::"
 W = "gpu::window_msaa_tests::"
+RS = "offscreen::msaa_random_tests::"
+GC = "graphics::golden_cpu::"
+MP = "gpu::msaa_probe_tests::"
 # Oracle tests: (binary, exact path): the lib test binary (`lib`), or since b6 an integration test file of `tests/`,
 # for what only the public API shows.
 P_ACCEPT = ("lib", P + "validate_accepts_a_resolved_multisampled_pass")
@@ -215,6 +228,17 @@ W_BYTES = ("lib", W + "staging_format_without_a_byte_size_is_a_named_error")
 H_WINDOW = ("api_hygiene", "window_config_with_msaa")
 # b7 fix1: the call of `Renderer::new` in `platform`, read from the source (CPU, no window).
 W_PLATFORM = ("lib", W + "platform_passes_the_window_msaa_to_the_renderer")
+# b8: the random suite (GPU, 2,000 cases), the CPU edge reference and the tests that use it.
+RS_RANDOM = ("lib", RS + "random_cases_match_off_within_one_texel_code")
+GC_LEVELS = ("lib", GC + "resolve_levels_are_the_linear_mean_encoded")
+GC_MASKS = ("lib", GC + "sample_masks_follow_the_standard_positions")
+GC_EXACT = ("lib", GC + "half_planes_and_edge_images_are_exact")
+MP_CONSTANTS = ("lib", MP + "probe_constants_match_the_cpu_reference")
+MP_EDGES = ("lib", MP + "edges_match_the_cpu_reference_at_four_samples")
+# b8 fix1 (Codex b8 round 1): CPU tests of the half plane along a side, of the leak zone and of the leak exception.
+GC_SIDE = ("lib", GC + "half_planes_along_a_side_cover_the_whole_square")
+RS_ZONE = ("lib", RS + "leak_zone_is_the_row_above_and_the_column_left_of_each_scissor")
+RS_PIXEL = ("lib", RS + "only_a_partial_cover_inside_the_zone_is_excused")
 
 ALL_ORACLES = [P_ACCEPT, P_K13, P_LIMITS, P_ARB, P_RESOLVE, T_BYTES, T_SIZE, T_KEY, T_FLAGS, T_TRIM, T_RANDOM,
                G_WIDE, PT_ONCE, PT_OFF, PT_BUILDS, P_ROOT, T_SAVES, OM_DRAWS, OM_CLEAR, OM_COUNTS, OM_CHILD,
@@ -225,7 +249,8 @@ ALL_ORACLES = [P_ACCEPT, P_K13, P_LIMITS, P_ARB, P_RESOLVE, T_BYTES, T_SIZE, T_K
                SC_BUDGET, SC_APP, SC_RANDOM, SC_IDS, SC_STAY, T_UNSUPPORTED, OM_UNSUPPORTED, M_COUNTS, M_LEVEL, M_ALLOC,
                M_HEADLESS, H_DEFAULT, H_OFFSCREEN, H_HEADLESS, I_AB, I_SHAPES, I_GRADIENT, I_EMOJI, I_RTL, I_CLIP,
                C_JUDGE, C_PROBE, W_FORMAT, W_FAILED, W_POST, W_STAGING, W_BYTES, H_WINDOW,
-               W_PLATFORM]
+               W_PLATFORM, RS_RANDOM, GC_LEVELS, GC_MASKS, GC_EXACT, MP_CONSTANTS, MP_EDGES, GC_SIDE, RS_ZONE,
+               RS_PIXEL]
 
 # Old kit id → current id (msaab1-fix1): the runs `msaab1-kit-1217`, `msaab1-kit2-1217`, `msaab1-kit3-1217` logged
 # the old ids, which 6.4 of the plan now gives to other mutants. Only for logs without `KIT_IDS` (b4).
@@ -466,7 +491,8 @@ MUTANTS = [
     ("MS-11", "Attachment rảnh không được thả khi dựng hình", [(DRAW,
         "                if !self.acct.gpu_short(held, 0, here, demand)\n",
         "                if cfg!(all())\n                    || !self.acct.gpu_short(held, 0, here, demand)\n")],
-     [OB_IDLE]),
+     # b8: also the I-6 counters of the random suite.
+     [OB_IDLE, RS_RANDOM]),
     ("MS-12", "Chuỗi chữ dài bị cắt trước khi thả attachment rảnh", [(TEXT,
         "        if cut.is_some() && admit.reclaim(past(fits)) {\n",
         "        if cut.is_some() && cfg!(any()) && admit.reclaim(past(fits)) {\n")],
@@ -492,11 +518,13 @@ MUTANTS = [
     ("MS-22", "Nhánh N4 thả `R`", [(DRAW,
         "            SampleChoice::Single => {\n",
         "            SampleChoice::Single => {\n                self.scene_hold().shed_scene();\n")],
-     [OB_N4, SC_N4]),
+     # b8: also the 6.5 case `B = đủ − 1` of the random suite.
+     [OB_N4, SC_N4, RS_RANDOM]),
     ("MS-23", "Nhánh N3 không thả `R`", [(DRAW,
         "                self.release_idle_viewports();\n                self.scene_hold().shed_scene();\n",
         "                self.release_idle_viewports();\n")],
-     [OB_N3, SC_N3]),
+     # b8: also the 6.5 case `B = đủ` of the random suite.
+     [OB_N3, SC_N3, RS_RANDOM]),
     ("MS-25", "Tổng attachment của `choose_samples` cộng quấn vòng", [
         (SAMPLES, "        all = all.checked_add(bytes)?;\n", "        all = all.wrapping_add(bytes);\n"),
         (SAMPLES, "            missing = missing.checked_add(bytes)?;\n",
@@ -941,9 +969,97 @@ MUTANTS = [
         "Renderer::new(window.clone(), (size.width, size.height), self.config.msaa)?;\n",
         "Renderer::new(window.clone(), (size.width, size.height), crate::graphics::msaa::Msaa::Off)?;\n")],
      [W_PLATFORM]),
+    # b8: the random suite and the CPU edge reference. Each mutant is new (a site or a change no earlier id has).
+    ("MS-145", "Nhánh N3 (`ReleaseIdleAndScene`) vẽ 1 mẫu", [(SAMPLES,
+        "            Self::Keep | Self::ReleaseIdle | Self::ReleaseIdleAndScene => requested,\n",
+        "            Self::ReleaseIdleAndScene => 1,\n"
+        "            Self::Keep | Self::ReleaseIdle => requested,\n")],
+     [RS_RANDOM]),
+    ("MS-146", "Nhánh N2 cũng thả `R`", [(DRAW,
+        "            SampleChoice::ReleaseIdle => self.release_idle_viewports(),\n",
+        "            SampleChoice::ReleaseIdle => {\n"
+        "                self.release_idle_viewports();\n"
+        "                self.scene_hold().shed_scene();\n"
+        "            }\n")],
+     [RS_RANDOM]),
+    ("MS-147", "Phép nhận chỗ khi `R` sống không thả ô rảnh nào (bỏ I-6 của `X4`; ở `Off` vốn là 0)", [(RETAINED,
+        "        targets.release_next_idle(self.samples, pins)\n",
+        "        let _ = (targets, pins);\n        0\n")],
+     [RS_RANDOM]),
+    ("MS-148", "Hạ mẫu chỉ đếm khi khung có attachment của viewport", [(DRAW,
+        "                self.release_idle_attachments();\n                self.work.effects_degraded = 1;\n",
+        "                self.release_idle_attachments();\n"
+        "                self.work.effects_degraded = u64::from(attachments.len() > 1);\n")],
+     [RS_RANDOM]),
+    ("MS-149", "Tham chiếu CPU đặt mẫu 0 ở (2, 6) thay vì (6, 2)", [(GOLDEN_CPU,
+        "[(6, 2), (14, 6), (2, 10), (10, 14)];\n",
+        "[(2, 6), (14, 6), (2, 10), (10, 14)];\n")],
+     [GC_MASKS, MP_EDGES]),
+    ("MS-150", "Tham chiếu CPU resolve sRGB bằng trung bình trên mã", [(GOLDEN_CPU,
+        "            encoded * 255.0\n",
+        "            mean * 255.0\n")],
+     [GC_LEVELS, GC_EXACT, MP_CONSTANTS]),
+    ("MS-151", "Tham chiếu CPU đo vị trí mẫu theo 1/8 pixel", [(GOLDEN_CPU,
+        "pub(crate) const SAMPLE_UNIT: i64 = 16;\n",
+        "pub(crate) const SAMPLE_UNIT: i64 = 8;\n")],
+     [MP_EDGES]),
+    # b8 fix1: RS_ZONE kills these two on every adapter; RS_RANDOM only where the leak zone is used (`LEAK_ONLY`).
+    ("MS-152", "Bộ ngẫu nhiên không trừ pixel nào trên adapter lọt scissor", [(RANDOM_SUITE,
+        "            mark(x, y0 - 1);\n",
+        "            let _ = (x, y0);\n"),
+        (RANDOM_SUITE, "            mark(x0 - 1, y);\n", "            let _ = (x0, y);\n")],
+     [RS_ZONE, RS_RANDOM]),
+    ("MS-153", "Vùng trừ của bộ ngẫu nhiên dời xuống một hàng (hàng trên cùng của scissor thay vì hàng kề trên)",
+     [(RANDOM_SUITE, "            mark(x, y0 - 1);\n", "            mark(x, y0);\n")],
+     [RS_ZONE, RS_RANDOM]),
+    ("MS-154", "Tham chiếu CPU coi mẫu nằm đúng trên cạnh là được phủ (không bỏ ca hoà)", [(GOLDEN_CPU,
+        "            (false, true) => None,\n",
+        "            (false, true) => Some(true),\n")],
+     [GC_MASKS]),
+    # b8 fix1 (Codex b8 round 1). The GPU edge test draws the polygon the CPU returns, so only a CPU test with a mask
+    # computed by hand sees MS-155; the random suite never sees MS-156, MS-157 (a wider zone or a looser exception only
+    # excuses more), so CPU tests of the zone and of the exception are their oracles.
+    ("MS-155", "Nửa mặt phẳng của tham chiếu CPU bỏ góc nằm trên đường cắt (hai đầu mút cùng một cạnh)", [(GOLDEN_CPU,
+        "        points.extend(corners.into_iter().filter(|&c| edge(p, q, c) >= 0));\n",
+        "        points.extend(corners.into_iter().filter(|&c| edge(p, q, c) > 0));\n")],
+     [GC_SIDE]),
+    ("MS-156", "Vùng trừ của bộ ngẫu nhiên rộng hơn: thêm cả hàng trên cùng của scissor", [(RANDOM_SUITE,
+        "            mark(x, y0 - 1);\n",
+        "            mark(x, y0 - 1);\n            mark(x, y0);\n")],
+     [RS_ZONE]),
+    ("MS-157", "Bộ ngẫu nhiên tha mọi lệch trong vùng trừ (không đòi độ phủ một phần)", [(RANDOM_SUITE,
+        "    } else if in_zone && leak_like(off, x4) {\n",
+        "    } else if in_zone {\n")],
+     [RS_PIXEL]),
 ]
 
-VERDICTS = ["PASS", "KILLED", "SURVIVED", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR"]
+# (mutant id, oracle) runs that only apply where the base run of that oracle saw the known scissor leak: the mutant only
+# changes the leak zone of the random suite, and on a clean adapter the suite excuses nothing, so the mutant cannot change
+# its result there (6.4). The kit reads the probe verdict of the base run (`probe_verdict`): `KnownLeak` ⇒ the run must be
+# KILLED; `Clean` ⇒ NOT_APPLICABLE, not run, KIT_STATUS unaffected; anything else ⇒ INFRA_ERROR. Every such mutant also
+# has an oracle that does not depend on the adapter (`test_classify.py`).
+LEAK_ONLY = {("MS-152", RS_RANDOM), ("MS-153", RS_RANDOM)}
+PROBE_RE = re.compile(r"^MEASURED msaa-random test=\S+ .*? probe=\[([^\]]*)\]", re.M)
+
+
+def probe_verdict(out):
+    """`KnownLeak` or `Clean` if every probe of the random suite's final `MEASURED` line in `out` says so, else None
+    (no such line, mixed or other verdicts)."""
+    m = PROBE_RE.search(out)
+    if not m:
+        return None
+    verdicts = set(re.findall(r'"([^"]*)"', m.group(1)))
+    return verdicts.pop() if verdicts in ({"KnownLeak"}, {"Clean"}) else None
+
+
+def applicability(mid, oracle, probes):
+    """`run` (the oracle must be KILLED), `not_applicable` or `infra` for the run of `oracle` on mutant `mid`, given
+    `probes`: {oracle: probe verdict of its base run}."""
+    if (mid, oracle) not in LEAK_ONLY:
+        return "run"
+    return {"KnownLeak": "run", "Clean": "not_applicable"}.get(probes.get(oracle), "infra")
+
+VERDICTS = ["PASS", "KILLED", "SURVIVED", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR", "NOT_APPLICABLE"]
 # An assert macro invocation (in code, after stripping a `//` comment).
 ASSERT_RE = re.compile(r"\b(?:debug_)?assert(?:_eq|_ne)?!\s*[(\[{]")
 
@@ -1039,6 +1155,9 @@ TEST_FILES = (
     f"{ENG}/tests/clip.rs",
     f"{ENG}/tests/common/golden.rs",
     f"{ENG}/src/gpu/window_msaa_tests.rs",
+    f"{ENG}/src/offscreen/msaa_random_tests.rs",
+    f"{ENG}/src/graphics/golden_cpu.rs",
+    f"{ENG}/src/gpu/msaa_probe_tests.rs",
 )
 # Files of `TEST_FILES` that hold no oracle, only assertions the oracles call.
 HELPER_FILES = (f"{ENG}/tests/common/golden.rs",)
@@ -1055,6 +1174,9 @@ ORACLE_SOURCES = {
     ("lib", SC): f"{ENG}/src/offscreen/msaa_scene_tests.rs",
     ("lib", R): f"{ENG}/src/gpu/retained/tests.rs",
     ("lib", W): f"{ENG}/src/gpu/window_msaa_tests.rs",
+    ("lib", RS): f"{ENG}/src/offscreen/msaa_random_tests.rs",
+    ("lib", GC): f"{ENG}/src/graphics/golden_cpu.rs",
+    ("lib", MP): f"{ENG}/src/gpu/msaa_probe_tests.rs",
     ("offscreen", M): f"{ENG}/tests/offscreen/msaa.rs",
     ("api_hygiene", ""): f"{ENG}/tests/api_hygiene.rs",
     ("offscreen", "rt1_ab::"): f"{ENG}/tests/offscreen/rt1_ab.rs",
@@ -1110,6 +1232,12 @@ def run_command(cmd, timeout):
 
 
 def run(label, oracle, timeout, mutated):
+    """Verdict of one oracle run (printed with its details)."""
+    return run_out(label, oracle, timeout, mutated)[0]
+
+
+def run_out(label, oracle, timeout, mutated):
+    """(verdict, output) of one oracle run, printed like `run`."""
     started = time.time()
     out, code, timed_out = run_command(test_cmd(oracle), timeout)
     verdict, reason = classify(out, code, timed_out, oracle[1], mutated)
@@ -1125,7 +1253,7 @@ def run(label, oracle, timeout, mutated):
         print("    " + l[:400])
     for l in msg:
         print("    | " + l[:600])
-    return verdict
+    return verdict, out
 
 
 def patched(mid, patches):
@@ -1188,11 +1316,16 @@ def main(timeout, only=None):
     if only is not None:
         print(f"=== ONLY {','.join(m[0] for m in mutants)}")
     print(f"=== BASE (timeout {timeout} s per run)")
+    probes = {}
+    leak_oracles = {o for _, o in LEAK_ONLY}
     for oracle in oracles:
-        verdict = run("BASE", oracle, timeout, mutated=False)
+        verdict, out = run_out("BASE", oracle, timeout, mutated=False)
         if verdict != "PASS":
             print(f"BASE {verdict} {oracle[1]}")
             status = 1
+        if oracle in leak_oracles:
+            probes[oracle] = probe_verdict(out)
+            print(f"PROBE {oracle[1]}: {probes[oracle]}")
     if status:
         print("KIT_STATUS=1 (base not green)")
         return 1
@@ -1211,9 +1344,19 @@ def main(timeout, only=None):
             for path, (_, text) in files.items():
                 write(path, text)
             for oracle in predicted:
-                verdict = run(mid, oracle, timeout, mutated=True)
+                applies = applicability(mid, oracle, probes)
+                if applies == "run":
+                    verdict = run(mid, oracle, timeout, mutated=True)
+                elif applies == "not_applicable":
+                    verdict = "NOT_APPLICABLE"
+                    print(f"--- {mid} {oracle[1]}: exit -1, ran=False, verdict={verdict} (base run saw a clean adapter: "
+                          "the leak zone excuses nothing there, so this mutant cannot change the result)")
+                else:
+                    verdict = "INFRA_ERROR"
+                    print(f"--- {mid} {oracle[1]}: exit -1, ran=False, verdict={verdict} (no probe verdict in the base "
+                          f"run: {probes.get(oracle)!r})")
                 results.append((oracle[1], verdict))
-                if verdict != "KILLED":
+                if verdict not in ("KILLED", "NOT_APPLICABLE"):
                     status = 1
         finally:
             # Every file, even if one write fails; checked just below and again against `pristine` at the end.

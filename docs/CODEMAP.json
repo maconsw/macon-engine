@@ -4467,7 +4467,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 297
+        "unit": 299
       },
       "used_by": [
         "offscreen",
@@ -5101,7 +5101,7 @@
             "tests": 20
           }
         ],
-        "unit": 162
+        "unit": 166
       },
       "used_by": [
         "display_list",
@@ -5884,6 +5884,12 @@
         {
           "class": "test-only",
           "declared": true,
+          "doc": "Bộ ngẫu nhiên GPU của WP-MSAA b8 (`changes/WP-MSAA.md` 6.3, 6.5): 2.000 ca, hạt giống cố định [`SEED`], mỗi ca vẽ cùng một display list ở `Off` và `X4`. Cảnh: hình (bo góc, viền, alpha), gradient tuyến tính và xuyên tâm, bóng ngoài và trong, chữ, 0–4 viewport (cỡ trùng nhau, trùng cỡ đích, và khác nhau; có chữ và clip bên trong), clip lồng tới ba mức (cả quanh viewport), bốn scale, nền đục và trong suốt, cờ `R`. Ngân sách theo sáu loại: đủ, thiếu vừa, thiếu nhiều, `R` vừa khít và `R` thiếu một byte (hai điều kiện của 6.5, trên cảnh có viewport và ô rảnh của khung trước), và ngẫu nhiên quanh các ngưỡng. Làn `R` lặp lại nguyên khung trước ở nửa số khung: cảnh mới mỗi khung là damage lớn liên tiếp, engine vẽ thẳng và bỏ `R` (`N_LARGE_STREAK`), nên không có ca 6.5 nào nếu không lặp. Cỡ chữ lấy từ một tập nhỏ để atlas glyph không đầy (khung vẽ lại thì `instance_bytes` cộng cả lần vẽ bỏ dở).",
+          "path": "src/offscreen/msaa_random_tests.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
           "doc": "Vẽ 4 mẫu offscreen khi khung có viewport hoặc có `R` (WP-MSAA b5, `changes/WP-MSAA.md` 3.5–3.7, 6.5): attachment theo cỡ dùng chung, đường F resolve vào `R`, `R` và ngân sách, hạn mức lớp (bảng 3.7), đổi số mẫu giữa hai khung, và chuỗi khung ngẫu nhiên. Bật 4 mẫu như `msaa_budget_tests`.",
           "path": "src/offscreen/msaa_scene_tests.rs"
         },
@@ -6236,7 +6242,7 @@
             "tests": 4
           }
         ],
-        "unit": 154
+        "unit": 157
       },
       "used_by": [
         "headless"
@@ -9842,7 +9848,7 @@
     }
   ],
   "schema_version": 1,
-  "src_tests": 1060,
+  "src_tests": 1069,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
