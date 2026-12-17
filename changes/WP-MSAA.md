@@ -1843,4 +1843,10 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   | `effects_skipped` | 0 | 0 |
 
   Lượt này so hai đầu chuỗi, nên thay được kết luận của các A/B b1–b4 cho HEAD; nó không chứng minh riêng từng commit ở giữa.
+
+  **Cổng ở `a4ee567`** (`b5f1-gate-1`, một lượt, `REMOTE_EXIT=0`, log không lọc), các lệnh như b5: 37 khối test đều ok, **1.386 qua** = 1.384 +
+  2 test mới, 0 đỏ, 32 bỏ qua `#[ignore]`; 282 test của `tools/`; `check_boundaries`, `generate_codemap --check`, `check_user_docs`, wasm32
+  đều qua. `FAILED` 0, `SKIPPED:` **0**, `SKIPPED-CAPABILITY:` 3 như b5. Sau `a4ee567` chỉ đoạn này của tài liệu đổi.
+
+  **Chưa kiểm sau fix1:** như b5. Thêm: giới hạn `TargetId` thật trên GPU (cần hàng chục nghìn texture); đường P chỉ được so ảnh trên cảnh đục, ở 1 mẫu.
 - Kết quả b6–b9: chưa có.
