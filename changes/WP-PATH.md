@@ -36,7 +36,7 @@ có log kèm. "chưa đo: cần home1" = bước b0. Mọi `tệp:dòng` dưới
 | C-P3 | ADR 0019, ADR 0015 | Không ADR nào định nghĩa `Primitive::Path`, `Paint` trên path, hay chính sách lỗi lúc vẽ path. ADR 0019 chỉ nhắc path ở `LayerShape` "về sau" (`0019:121`) và loại clip path khỏi phạm vi (`0019:8`) | Kế hoạch đề xuất API (3.1) theo mẫu `RectPrimitive`; PM/chủ dự án duyệt chữ ký ở Q-P1, Q-P7, Q-P8; không sửa ADR |
 | C-P4 | ADR 0015 QĐ-10 (`0015:366`) "samples theo cấu hình MSAA của bộ vẽ"; WP-MSAA 3.5 "cả khung chung một số mẫu"; WP-MSAA mục 8 "cờ lớp có path" | Ba câu không cùng một mô hình. Chế độ "4x chỉ ở pass có path" (3.10) là cách hiểu mới của QĐ-10 | Đề xuất `Msaa::Auto` (cộng thêm, enum `#[non_exhaustive]`), số mẫu theo **pass**; chủ dự án quyết Q-P3 (nối Q-M3); PM gom vào đề xuất sửa chữ ADR (như C-14 của WP-MSAA) |
 | C-P5 | ADR 0015 QĐ-3 (`0015:127-136`) | Bảng loại tài nguyên không có buffer đỉnh/chỉ số hay cache lưới CPU. Buffer instance hôm nay cũng không có hàng riêng (đếm bằng `Demand::instance`, `resource/mod.rs:258-273`) | Buffer đỉnh/chỉ số/bản ghi path là byte "instance" của khung (3.6). Cache lưới là bộ nhớ CPU giữ qua khung: xem C-P6 |
-| C-P6 | `memory/mod.rs:72` "Cache cần hạn mức phải có hàng riêng"; `CacheKind::ALL: [Self; KIND_COUNT]` công khai (`:35`, `:78`) | Thêm `CacheKind::PathMesh` là cộng thêm với enum `#[non_exhaustive]` (`:60`), nhưng đổi kiểu của hằng công khai `ALL` (`[_; 6]` → `[_; 7]`): phá semver nhỏ | V1: hạn mức nội bộ cố định, đăng ký `CacheKind::Other` (chỉ ghi nhận). Hàng riêng cần chủ dự án duyệt (Q-P9) |
+| C-P6 | `memory/mod.rs:72` "Cache cần hạn mức phải có hàng riêng"; `CacheKind::ALL: [Self; KIND_COUNT]` công khai (`:35`, `:78`) | Thêm `CacheKind::PathMesh` là cộng thêm với enum `#[non_exhaustive]` (`:60`), nhưng đổi kiểu của hằng công khai `ALL` (`[_; 6]` → `[_; 7]`): phá semver nhỏ | V1: hạn mức nội bộ (3.4), đăng ký `CacheKind::Other` (chỉ ghi nhận). Hàng riêng cần chủ dự án duyệt (Q-P9) |
 | C-P7 | `lyon_tessellation-1.0.23/src/stroke.rs:41-48`; `graphics/golden_cpu.rs:15-16` | Nét của lyon là dải tam giác **chồng nhau** ở chỗ tự cắt và nối; golden CPU lấy **hợp** (không đếm hai lần). GPU trộn mỗi tam giác một lần: màu đặc không khác, màu có alpha < 1 bị trộn hai lần ở chỗ chồng (trái ngữ nghĩa SVG "tô một lần") | V1 ghi giới hạn trong tài liệu; tham chiếu CPU mô hình đúng hành vi GPU (đếm bội, 6.4); đo diện tích chồng ở b0. Phương án sửa (stencil, hoặc WP-LAYER) ở Q-P6 |
 | C-P8 | `ENGINE-FX-PLAN.md:134` "lưới quá lớn ⇒ `Err` không treo"; `graphics/path.rs:64-69` | Chặn có sẵn không treo, nhưng comment ghi trường hợp xấu nhất khoảng **0,25 s** (65.536 cặp, release, "máy này"; ghi trong mã, không log). ADR không có ngân sách CPU tessellation mỗi khung | b0 đo lại trên home1; nếu trường hợp xấu nhất > một khung thì đề xuất hạ trần (Q-P12). Cache (3.4) để path không đổi không tessellate lại |
 | C-P9 | `graphics/path.rs:529-536` (`MIN_RELATIVE_TOLERANCE`) | Ở tolerance cố định 0,05 px, path có cạnh hộp bao > 0,05 × 2^20 ≈ 52.429 px bị **từ chối** (`InvalidPath`), dù toạ độ hợp lệ (≤ 1e6 dp) | Tolerance hiệu lực = `max(TOLERANCE_PX, extent × 2^−20 × 1,01)` (3.3): path rất lớn mịn kém đi chứ không mất |
@@ -167,16 +167,18 @@ impl PathPrimitive {
 // Primitive::Path(PathPrimitive); DisplayList::push_path(&mut self, path: PathPrimitive)
 ```
 
-- `size_of` (tính, padding căn 8): `Path` 16 (con trỏ béo `Arc<[_]>`) + `PathStyle` ≈ 16 + `Color` 16 + `Option<Arc<Paint>>`
-  8 + `Point` 8 ≈ 64 B < 112 B của `Primitive` hiện tại (`docs/research/odo-ram-before.md:11`, do `TextPrimitive` 112).
+- `size_of` (tính, padding căn 8): `Path` 24 (con trỏ béo `Arc<[_]>` 16 + `PathId` 8) + `PathStyle` ≈ 16 + `Color` 16 +
+  `Option<Arc<Paint>>` 8 + `Point` 8 ≈ 72 B < 112 B của `Primitive` hiện tại (`docs/research/odo-ram-before.md:11`, do `TextPrimitive` 112).
   Dự kiến `Primitive` không phình. **Chưa đo: cần home1** (b0, snippet ĐO-RAM).
 - `offset` có mặt vì display list không có biến đổi (ADR 0019 `:8` loại transform). Không có nó, cuộn một biểu đồ là đổi
   mọi điểm, tức một `Path` mới mỗi khung và cache (3.4) luôn trượt. Với nó, path đứng yên trong hệ của mình, chỉ
   `offset` đổi. Câu hỏi Q-P7.
 - `paint` theo hệ của path (dịch cùng `offset`), để gradient không "trôi" khi cuộn. Với `RectPrimitive` (không có
   `offset`) quy tắc "cùng hệ với hình học" vẫn là một (Q-P8).
-- `PartialEq` của `Path` thêm lối tắt `Arc::ptr_eq` trước khi so nội dung. Đúng vì `Path` chỉ dựng qua `finish`, mọi toạ độ
-  hữu hạn (`graphics/path.rs:132-139`), nên không có NaN làm "cùng con trỏ mà khác nhau".
+- `Path` thêm trường riêng `id: PathId` (`u64`), cấp ở `PathBuilder::finish` từ một `AtomicU64` của tiến trình, **không bao giờ
+  cấp lại**; `clone` giữ nguyên `id`. `Path` bất biến sau `finish`, nên cùng `id` ⇒ cùng nội dung. Dùng làm khoá cache (3.4).
+- `PartialEq` của `Path` viết tay: cùng `id` ⇒ bằng nhau, khác `id` thì so nội dung (không so `id`). Đúng vì `Path` chỉ dựng
+  qua `finish`, mọi toạ độ hữu hạn (`graphics/path.rs:132-139`), nên không có NaN làm "cùng path mà khác nhau".
 - `Primitive` không đổi gì khác; `nested()` của `Path` là `None` (lệnh lá); `Drop`, `==`, `has_text`, `loose_skeleton`
   thêm một nhánh.
 
@@ -209,22 +211,37 @@ impl PathPrimitive {
 
 ### 3.4 Cache lưới (CPU, qua khung)
 
-- **Khoá** `PathKey`: con trỏ `Arc` của `Path` (hàm `pub(crate)`), bit của kiểu (`FillRule` hoặc độ rộng, nối, đầu, miter
-  limit), bit của `scale`, bit của tolerance hiệu lực. Hai path cùng nội dung ở hai `Arc` khác nhau **không** gộp (như
-  khoá dedupe G-18 của WP-GRAD).
-- **Giá trị**: `Mesh` ở pixel vật lý với `offset = 0`, hộp bao lưới, số byte, lần dùng cuối (số thứ tự khung, không đồng hồ:
-  web không cần `Instant`).
-- Cache giữ một bản `clone` của `Path` (tăng đếm `Arc`), nên con trỏ không bị tái dùng khi mục còn trong cache: khoá theo
-  con trỏ không cho kết quả cũ sai.
-- **Thu hồi**: LRU theo byte, trần `PATH_CACHE_BYTES` = 8 MiB (đề xuất, chưa đo; b0 đo cảnh mẫu), một lưới lớn hơn trần
-  không vào cache (tessellate mỗi khung, đếm trượt). Hạn mức `MemoryLedger` hạ (ẩn cửa sổ, áp lực) ⇒ xoá về 0. Đăng ký
-  như `gpu/retained.rs:113` với `CacheKind::Other` (C-P6, Q-P9).
+- **Khoá** `PathKey`: `PathId` của `Path` (3.1), bit của kiểu (`FillRule` hoặc độ rộng, nối, đầu, miter limit), bit của
+  `scale`, bit của tolerance hiệu lực. Hai path cùng nội dung dựng hai lần có hai `id`, **không** gộp (như khoá dedupe G-18
+  của WP-GRAD).
+- **Cache không giữ `Path`.** Bản trước khoá theo con trỏ `Arc` và giữ một `clone` để con trỏ không bị tái dùng. Như vậy cache
+  giữ sống cả dữ liệu path mà trần không đếm: 8 MiB / 64 B = 131.072 mục lỗi, mỗi mục có thể giữ một path tới 100.000 đoạn
+  (≈ 2,7 MiB với `Segment` 28 B), dù ứng dụng đã bỏ chúng (tính). `Weak` **không** cứu được: với `Arc<[_]>`, dữ liệu nằm ngay
+  trong khối cấp phát của `Arc`, và một `Weak` đủ giữ cả khối đó. Khoá bằng số không cấp lại thì không cần giữ gì.
+- **Giá trị**, một trong ba:
+  - *lưới*: `Mesh` ở pixel vật lý với `offset = 0`, hộp bao lưới;
+  - *lỗi*: loại `Err`. Cùng khoá ⇒ cùng kết quả (tessellation tất định theo `Path`, kiểu, scale, tolerance), nên dùng lại
+    không đổi ảnh, và path lỗi ở trần (C-P8, khoảng 0,25 s) không tốn lại công mỗi khung. Bộ đếm (3.15) vẫn cộng mỗi khung;
+  - *cỡ*: chỉ `(V, I)`, cho lưới đã dựng mà bị từ chối chỗ (3.5). Khung sau xin chỗ bằng `(V, I)` **trước** khi tessellate:
+    vẫn không vừa thì bỏ luôn, không tốn công.
+
+  Hoãn vì hết ngân sách khung **không** phải là lỗi và không bao giờ vào cache. Mỗi mục kèm khung dùng gần nhất (số thứ tự
+  khung, không đồng hồ: web không cần `Instant`).
+- **Byte tính vào trần** = `8·capacity(positions) + 4·capacity(indices) + PATH_ENTRY_BYTES` (`shrink_to_fit` trước khi lưu;
+  `Vec` lớn dần có thể dư tới gần gấp đôi). `PATH_ENTRY_BYTES` ≥ `size_of` của khoá, giá trị và nút LRU, b2 chốt; mục lỗi và mục
+  cỡ tính đúng số đó. Vậy trần bao cả payload lẫn metadata; dữ liệu `Path` thuộc về display list, không thuộc cache.
+- **Tập đang dùng được ghim.** Mục dùng ở khung gần nhất (kể cả mục lỗi, mục cỡ) không bị thu hồi. LRU chỉ thu hồi mục
+  **không** dùng ở khung đó, chạy cuối khung, tới khi tổng ≤ `PATH_CACHE_BYTES` = 8 MiB (đề xuất, chưa đo; b0 đo cảnh mẫu).
+  Lưới lớn hơn 8 MiB cũng được giữ chừng nào còn được vẽ. Vậy cache ≤ `max(PATH_CACHE_BYTES, byte của tập đang dùng)`, và
+  lưới của tập đang dùng ≤ byte path đã nhận chỗ của khung (`8V + 4I ≤ 12V + 4I + 32`, 3.5), tức ≤ `max_cpu_bytes`. Đây là đổi
+  so với bản trước (trần cứng 8 MiB): Q-P19. Không có ghim thì cam kết hội tụ của 3.5 **sai**. Khi E-D3b có đường P, path
+  thấy được nhưng nằm ngoài vùng hỏng vẫn tính là đang dùng.
+- **Áp lực bộ nhớ.** `CacheKind::Other` có hạn mức **vô hạn** (`memory/mod.rs:71-72`, `:121`), nên "hạn mức hạ" (chữ của bản
+  trước) không bao giờ xảy ra. b2 đọc mức áp lực: khi **chuyển sang** `Low` thì thu hồi mọi mục ngoài tập đang dùng; khi chuyển
+  sang `Hidden` thì xoá hết, một lần mỗi lần chuyển, không phải mỗi khung. Đăng ký như `gpu/retained.rs:113` với
+  `CacheKind::Other` (C-P6, Q-P9).
 - Không tính cache vào `ResourceBudget::max_cpu_bytes`: trần đó hôm nay chỉ nhìn instance của khung
   (`resource/mod.rs:329-341`). Đây là điều ADR 0015 không nói (C-P5); hỏi PM ở Q-P14.
-- Kết quả `Err` **vào cache** như mục âm (khoá như trên, giá trị = loại lỗi, tính 64 B vào trần). Bản đầu ghi "`Err` không
-  vào cache, khung sau thử lại": tất định nhưng path lỗi ở trần (C-P8, ghi trong mã khoảng 0,25 s) sẽ tốn lại toàn bộ công đó
-  **mỗi khung**. Cùng khoá ⇒ cùng kết quả (tessellation tất định theo `Path`, kiểu, scale, tolerance), nên dùng lại mục âm
-  không đổi ảnh; bộ đếm (3.15) vẫn cộng mỗi khung path được vẽ.
 
 ### 3.5 Ngân sách đỉnh/chỉ số và lỗi
 
@@ -238,21 +255,47 @@ impl PathPrimitive {
   cho **một** path; chưa có gì chặn tổng công khi nhiều path trượt cache trong cùng khung (danh sách mới, đổi scale, cache
   bị xoá vì áp lực bộ nhớ). Quy tắc:
   - **Đơn vị công tất định**, không đo giờ (ảnh và bộ đếm phải tất định; web không có `Instant`): mỗi path trượt cache tốn
-    `u = w_s × steps + w_p × pairs + w_t × tests`, với `steps` (ước lượng làm phẳng, cộng phần nét), `pairs` (cặp chồng khi
-    tô), `tests` (phép so hộp bao lúc đếm cặp) là các số `graphics/path.rs` đã tính **trước khi gọi lyon**
-    (`Prepared::steps`, `:512-517`; `overlapping_pairs`, `:553-606`; `stroke_extra_steps`, `:904`). Trọng số nguyên
-    `w_s`, `w_p`, `w_t` chốt ở b0 từ µs/đơn vị đo trên home1. Path lỗi (`Err`) cũng tốn `u` của phần đã chạy.
+    `u = w_0 + w_n × n + w_s × steps + w_p × pairs + w_t × tests`. `w_0` là phí nền của mọi lần trượt; `n` = số đoạn (đổi toạ độ,
+    sắp xếp); `steps` (ước lượng làm phẳng, cộng phần nét), `pairs` (cặp chồng khi tô), `tests` (phép so hộp bao lúc đếm cặp)
+    là các số `graphics/path.rs` tính **trước khi gọi lyon** (`Prepared::steps`, `:512-517`; `overlapping_pairs`, `:553-606`;
+    `stroke_extra_steps`, `:904`). Trọng số nguyên chốt ở b0 từ µs/đơn vị đo trên home1. Mọi phép nhân, cộng đều bão hoà. Path
+    lỗi (`Err`) cũng tốn `u` của phần đã chạy.
+  - **Phần kiểm trước cũng phải bị chặn.** Đếm cặp là O(n²) và tự nó chỉ dừng ở `MAX_OVERLAP_TESTS` = 4.194.304 phép so, "vài
+    chục ms" theo comment của mã (`path.rs:70-72`): đã vượt cả ngân sách 4 ms **trước khi** biết `u`. Tính: 2.896 cạnh nằm ngang
+    xếp chồng cho 4.191.960 phép so mà gần như không có cặp nào. Hôm nay `tests` là biến cục bộ, hàm không trả ra. b2 truyền một
+    đồng hồ công vào `overlapping_pairs`: hết phần còn lại của khung thì dừng và trả "hoãn" (khác `Err(Budget)`, không vào cache).
   - **Ngân sách** `FRAME_TESSELLATION_UNITS` (đề xuất: tương đương 4 ms release trên home1; chốt ở b0, mục 7).
-    `used` = công đã tiêu trong khung (mọi lớp, cả nội dung viewport). Trước mỗi path trượt cache: `used ≥ ngân sách` ⇒
-    **hoãn**, không kiểm trước, không tessellate. Ngược lại chạy phần kiểm trước (tính `u`, cộng vào `used`); nếu
-    `used_trước > 0` và `used_trước + u > ngân sách` ⇒ hoãn (phần kiểm trước đã tính vẫn cộng). Path trượt **đầu tiên** của
-    khung luôn chạy (bảo đảm tiến triển: mỗi khung xong ít nhất một path).
-  - **Chặn trên của một khung**: `≤ ngân sách + công kiểm trước của một path + công của một path đơn lẻ` (path đầu tiên chạy
-    dù lớn, chịu trần mỗi path và ngưỡng 16 ms của mục 7, Q-P12). Không treo khung.
+    `used` = công đã tiêu trong khung (mọi lớp, cả nội dung viewport). Với mỗi path trượt cache, theo thứ tự:
+    1. `used > 0` và `used + w_0 + w_n × n > ngân sách` ⇒ **hoãn** ngay, O(1), không chạm vào đoạn nào;
+    2. chạy kiểm trước, mỗi đơn vị cộng vào `used` **khi nó xảy ra**; chạm ngân sách ⇒ dừng, **hoãn** (phần đã chạy vẫn tính);
+    3. biết `u`: vượt phần còn lại ⇒ **hoãn**; không thì gọi lyon.
+
+    Path trượt **đầu tiên** của khung bỏ qua cả ba phép chặn (bảo đảm tiến triển). Thêm một ngoại lệ chống bỏ đói: path đã bị hoãn
+    `DEFER_MAX = 4` khung liền cũng được chạy, tối đa **một** path như vậy mỗi khung, path cũ nhất trước. Thiếu nó thì danh sách
+    đổi mỗi khung (một path mới, lớn, đứng trước path B) làm B không bao giờ được vẽ, vì path mới luôn là "đầu tiên".
+  - **Đây là mô hình công, không phải đồng hồ.** Cận của một khung là `≤ ngân sách + công của tối đa hai path đơn lẻ` **tính bằng
+    đơn vị** (I-P9). Trọng số khớp trên home1 nên con số ms chỉ là phép đo ở b0/b9, không phải cận trên cho máy khác, và lyon không
+    ngắt giữa chừng được: một path ở trần vẫn giữ luồng tới khi xong (C-P8, Q-P12). Ngân sách cũng không chặn công chép lưới từ
+    cache (O(V + I) mỗi khung) hay chi phí tô trên GPU.
   - **Path bị hoãn**: không vẽ ở khung này, `paths_deferred += 1`, `record_leaf(None)` và `drop_mark` (khung coi như có
     primitive bị bỏ: damage toàn khung kế tiếp, `R` Cũ, như hàng "bỏ" của 3.12). Không cộng `over_budget`, không
-    `paths_dropped`. Khung kế tiếp: path đã xong là cache trúng (không tốn công), path còn lại xếp theo thứ tự list, và mỗi
-    khung xong ít nhất một path, nên `N` path bị hoãn hiện ra sau tối đa `N` khung (list không đổi).
+    `paths_dropped`.
+  - **Hội tụ**: list, scale và kiểu không đổi, cửa sổ không chuyển sang `Hidden` ⇒ mọi path có kết quả sau tối đa `N` khung, `N` =
+    số path chưa có kết quả ở khung đầu. Chứng minh: kết quả của mọi path trong list được ghim (3.4) nên không mất; mỗi khung có
+    path trượt thì path trượt đầu tiên chạy xong và thành một mục (lưới, lỗi hoặc cỡ); vậy số path chưa có kết quả giảm ít nhất
+    1 mỗi khung. Bản trước không ghim nên **sai**. Mô phỏng (A.8), trần 8 MiB, mỗi path vượt ngân sách khung:
+
+    | Danh sách | Bản trước, 1.000 khung | Có ghim |
+    |---|---|---|
+    | `[A 9 MiB, B nhỏ]` | 0 khung đủ, B không bao giờ hiện | đủ từ khung 2, cache 9 MiB |
+    | ba lưới 5 MiB | 0 khung đủ, path thứ ba không bao giờ hiện | đủ từ khung 3, cache 15 MiB |
+    | mười lưới 1 MiB | 0 khung đủ, path thứ mười không bao giờ hiện | đủ từ khung 10, cache 10 MiB |
+    | tám lưới 1 MiB (vừa trần) | đủ từ khung 8 | đủ từ khung 8 |
+
+  - **Redraw tự xin phải dừng.** Bộ vẽ chỉ xin khung tiếp khi khung này có path hoãn **và** số khung tự xin liên tiếp chưa vượt số
+    path hoãn ở khung đầu chuỗi. Theo phần hội tụ, van này không bao giờ chạm; nó chặn vòng redraw vô hạn khi có lỗi hoặc cache bị
+    xoá liên tục. Chạm van: dừng xin, ảnh thiếu path, `paths_deferred` còn lớn hơn 0 nên ứng dụng thấy được. Khung do ứng dụng xin
+    bắt đầu chuỗi mới.
   - **Ai xin khung kế tiếp**: hôm nay bộ vẽ không tự xin khung; yêu cầu redraw đi từ lệnh của ứng dụng
     (`headless.rs:1242-1253`, `outcome.request_redraw`). Hoãn cần một kênh mới "khung chưa đủ, xin khung tiếp" từ bộ vẽ
     tới vòng lặp cửa sổ và headless. b3 đọc mã vòng lặp (`platform`, `headless`) để chọn chỗ nối trong ranh giới của
@@ -262,7 +305,12 @@ impl PathPrimitive {
     test. Mọi path vẫn chịu trần mỗi path có sẵn.
   - Test (b2 phần CPU, b3 headless): `frame_budget_defers_misses_and_counts_them`, `first_miss_of_a_frame_always_runs`,
     `failed_tessellation_is_cached_and_not_rerun` (`path_cache_misses` không tăng ở khung 2 với path lỗi),
-    `deferred_paths_appear_within_the_bound` (số khung ≤ chặn trên ở trên), `offscreen_ignores_the_frame_budget`.
+    `deferred_paths_appear_within_the_bound` (số khung ≤ `N`), `offscreen_ignores_the_frame_budget`. Thêm cho hội tụ (b2):
+    `an_oversized_mesh_does_not_starve_the_next_path` (`[A, B]`, lưới A lớn hơn trần), `a_working_set_above_the_cap_converges` (ba
+    lưới 5/8 trần), `a_zero_cap_cache_still_converges`, `a_changing_list_does_not_starve_an_old_miss`,
+    `a_rejected_mesh_is_not_tessellated_again`. Cho hạch toán (b2): `overlap_count_stops_at_the_remaining_budget`,
+    `deferral_is_never_cached_as_an_error`, `work_units_saturate`. Trần cache trong test đặt nhỏ bằng tham số, không dựng lưới
+    9 MiB thật. Van redraw (b3): `self_requested_redraws_stop_within_the_bound` (móc chỉ-test xoá cache mỗi khung).
   - Đo (chưa đo: b0/b9 cần home1): khung có 100 path khác `Arc` mỗi khung, 1.000 đoạn mỗi path (tô và nét), và khung có
     10 path ở trần chặn, cùng trượt cache; báo `tessellate_units`, `tessellate_ns`, `paths_deferred`, `render` p50 và lớn
     nhất mỗi khung, theo cách đo của mục 7.
@@ -395,7 +443,7 @@ impl PathPrimitive {
   đường tạm b6 phải gỡ, và mỗi khung có path sẽ đổi `R` thành Cũ, làm sai số liệu `R` của b3–b5. b3 thêm test
   `retained_equals_direct_with_paths_off` (F == D từng byte qua chuỗi khung: thêm, đổi `offset`, đổi màu, xoá path rời ở
   `Off`) và `changed_loose_path_damages_its_mesh_bounds`. b6 giữ phần còn lại: segment, `X4`, P, bộ đếm so nội dung.
-- Đổi path: `PartialEq` của `PathPrimitive` (lối tắt con trỏ 3.1, rồi nội dung). Segment cùng `Arc` vẫn đi đường dùng lại
+- Đổi path: `PartialEq` của `PathPrimitive` (lối tắt `PathId` 3.1, rồi nội dung). Segment cùng `Arc` vẫn đi đường dùng lại
   nhánh không so (`damage.rs` mục "Dùng lại nhánh không đổi").
 - Chi phí so phần rời: path rời (không trong segment) đổi `Arc` mỗi khung bị so nội dung O(số đoạn) mỗi khung. Ghi
   `SDK.md`: path lớn nên nằm trong segment hoặc giữ `Arc`.
@@ -488,10 +536,14 @@ impl PathPrimitive {
   tỉ lệ ≤ 1 % mỗi chế độ). Mẫu nằm đúng trên cạnh quyết bằng luật hoà, không bị loại.
 - **I-P4** Không path nào bị bỏ hay hoãn mà không đếm (`paths_dropped`, `paths_deferred`); `Err(Budget)` của offscreen khi
   và chỉ khi có `over_budget` (như hôm nay).
-- **I-P5** Path không đổi (`Arc`, kiểu, scale) ⇒ không tessellate lại khi còn trong cache, kể cả khi kết quả là `Err`
+- **I-P5** Path không đổi (`PathId`, kiểu, scale) ⇒ không tessellate lại khi còn trong cache, kể cả khi kết quả là `Err`
   (`path_cache_misses` = 0 từ khung 2).
-- **I-P9** Công tessellation một khung ≤ ngân sách + công kiểm trước của một path + công của một path đơn lẻ (3.5).
-- **I-P6** Byte cache ≤ `PATH_CACHE_BYTES` sau mọi thao tác; byte khung ≤ trần cứng ở mọi lần tạo buffer.
+- **I-P9** Công tessellation một khung, tính bằng đơn vị của 3.5 và gồm cả kiểm trước, ≤ ngân sách + công của tối đa hai path
+  đơn lẻ. Không phát biểu gì về ms.
+- **I-P6** Byte cache sau mỗi khung ≤ `max(PATH_CACHE_BYTES, byte của tập dùng ở khung đó)`, gồm capacity và metadata; byte khung
+  ≤ trần cứng ở mọi lần tạo buffer.
+- **I-P10** Cache không giữ sống dữ liệu `Path` nào: thả bản `Path` cuối của ứng dụng là giải phóng nó (3.4).
+- **I-P11** List không đổi ⇒ mọi path có kết quả sau tối đa `N` khung, và số khung bộ vẽ tự xin luôn hữu hạn (3.5).
 - **I-P7** `Auto`: pass không có path luôn 1 mẫu và không có attachment; pass có path 4 mẫu trừ khi N4; N4 ⇒ ảnh giống
   từng byte ảnh `Off` cùng list (I-7 của WP-MSAA).
 - **I-P8** Lưới tô của lyon không chồng (bội mẫu = 1).
@@ -508,10 +560,10 @@ b5 sau WP-MSAA b6 (cấu hình công khai) và b0 (kết quả scissor).
 
 | Bước | Nội dung và tệp | Test đỏ trước | Cổng riêng | Cỡ |
 |---|---|---|---|---|
-| **b0** | **Dò/đo, cần home1; không đổi sản phẩm.** (1) `cargo test --release -p macon-engine --lib graphics::path::tests::stress -- --nocapture`: thời gian các ca có sẵn. (2) Bench tạm (module `cfg(test)` trong `src/graphics/`, **không commit**, như snippet ĐO-RAM): µs/đoạn, đỉnh/đoạn, chỉ số/đoạn cho polyline tô và nét (Butt/Miter, Round/Round) N = 1.000/10.000/100.000, chuỗi Bézier, ở tolerance 0,05 và 0,1, scale 1 và 2; trường hợp xấu nhất ở `MAX_CROSSING_PAIRS`, `MAX_FLATTEN_STEPS`. (3) ĐO-RAM: `size_of::<PathPrimitive>()`, `Primitive`. (4) Diện tích chồng (bội > 1) của lưới nét trong 6 ô golden. (5) Snap điểm con (`b`), luật hoà (dò bằng bốn ca cạnh của 3.14) và vị trí mẫu của llvmpipe, và WARP qua CI (dùng phép dò của WP-MSAA b0 nếu đã có). (6) µs theo `steps`, `pairs`, `tests` để chốt trọng số và `FRAME_TESSELLATION_UNITS` (3.5); khung nhiều path trượt cache (mục 7) | Không có mã sản phẩm để đỏ | Log có tên lượt và `REMOTE_EXIT=0`; số ghi vào mục 10; **ngưỡng mục 7 chốt và commit trước b1**; `git diff` của `crates/` rỗng | S |
+| **b0** | **Dò/đo, cần home1; không đổi sản phẩm.** (1) `cargo test --release -p macon-engine --lib graphics::path::tests::stress -- --nocapture`: thời gian các ca có sẵn. (2) Bench tạm (module `cfg(test)` trong `src/graphics/`, **không commit**, như snippet ĐO-RAM): µs/đoạn, đỉnh/đoạn, chỉ số/đoạn cho polyline tô và nét (Butt/Miter, Round/Round) N = 1.000/10.000/100.000, chuỗi Bézier, ở tolerance 0,05 và 0,1, scale 1 và 2; trường hợp xấu nhất ở `MAX_CROSSING_PAIRS`, `MAX_FLATTEN_STEPS`. (3) ĐO-RAM: `size_of::<PathPrimitive>()`, `Primitive`. (4) Diện tích chồng (bội > 1) của lưới nét trong 6 ô golden. (5) Snap điểm con (`b`), luật hoà (dò bằng bốn ca cạnh của 3.14) và vị trí mẫu của llvmpipe, và WARP qua CI (dùng phép dò của WP-MSAA b0 nếu đã có). (6) µs theo `n`, `steps`, `pairs`, `tests` và phí nền mỗi lần trượt để chốt trọng số và `FRAME_TESSELLATION_UNITS` (3.5); khung nhiều path trượt cache (mục 7) | Không có mã sản phẩm để đỏ | Log có tên lượt và `REMOTE_EXIT=0`; số ghi vào mục 10; **ngưỡng mục 7 chốt và commit trước b1**; `git diff` của `crates/` rỗng | S |
 | **b1** | Tham chiếu CPU (L-CPU, chỉ test): `graphics/golden_cpu.rs` (hoặc `graphics/path_ref.rs` `cfg(test)`): mẫu 16/4/1, rasterize như 3.14 (snap `1/2^b`, hàm cạnh nguyên, luật hoà, mẫu không chắc), đếm bội, trộn từng tam giác tại từng mẫu (6.1); oracle số vòng quấn độc lập (6.4); golden CPU mới `path_msaa4_*`, `path_aliased_*` (6.2, **PM duyệt từng ảnh trước khi commit**) | `four_sample_reference_counts_the_standard_positions` (nửa mặt phẳng biết trước), `aliased_reference_samples_the_pixel_centre`, `fill_meshes_never_overlap` (bội = 1, 2.000 lưới ngẫu nhiên), `winding_oracle_agrees_with_lyon_away_from_edges`, `msaa4_vs_16_point_statistics_are_recorded` (số của 6 ô, nối 6.1), bốn ca cạnh của 3.14 (gồm `shared_diagonal_counts_each_centre_once`), `uncertain_samples_stay_under_one_percent_per_mode` (6 ô × 4 scale, X4 và Off), `per_sample_blend_counts_overlap_twice` (pixel bội 2/1/1 của ca tự cắt 6.1) | Tổng `tests/golden/cpu/` < 100 KiB (vượt ⇒ dừng, hỏi PM, không sửa trần); ảnh mới nộp PM | M |
-| **b2** | Phần CPU của bộ vẽ path, chưa nối vào `draw.rs`: mới `gpu/path.rs` (`PathKey`, `PathCache` LRU, tolerance hiệu lực, cull, ghi đỉnh NDC/chỉ số đã cộng gốc/bản ghi), `gpu/paint.rs` (`push_record`, `encode_translated`), `graphics/path.rs` (`Path::eq` lối tắt, hàm khoá và hộp bao `pub(crate)`) | `cache_hits_on_the_same_arc_and_misses_on_a_new_one`, `cache_key_separates_scale_and_style`, `cache_never_exceeds_its_byte_cap`, `huge_path_gets_a_coarser_tolerance_not_an_error`, `culled_path_is_never_tessellated`, `vertices_carry_the_offset_and_rebased_indices`, `translated_gradient_header_matches_a_translated_gradient` (so `sample`), `frame_budget_defers_misses_and_counts_them`, `first_miss_of_a_frame_always_runs`, `failed_tessellation_is_cached_and_not_rerun` (3.4, 3.5) | Thuần CPU; không đổi hành vi (A/B không cần) | M |
-| **b3** | API công khai + vẽ 1 mẫu, màu đặc: `display_list.rs`, `graphics/path.rs` (`PathStyle`, bỏ `allow(dead_code)`), `gpu/batch.rs` (`BatchKind::Path`), `gpu/pipeline.rs` (`create_path_pipeline`), mới `gpu/path.wgsl`, `gpu/draw.rs` (nhánh `add_list`, byte lớp, `encode_pass` với `draw_indexed`), `gpu/paint.rs` (layout dùng chung), `resource/mod.rs` (`paths_dropped`), `gpu/context.rs` (`drop_mark`), `damage/model.rs`, nhánh path của `add_list` gọi `record_leaf` với hộp bao lưới (3.12), kênh "xin khung tiếp" cho path hoãn (3.5); `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | `path_cells_match_the_aliased_reference` (6 ô × 4 scale, `tests/offscreen/path.rs`), bốn ca cạnh của 3.14 ở `Off`, `path_free_lists_create_no_path_pipeline`, `two_paths_share_one_draw_and_keep_colours`, `short_budget_drops_a_path_and_errs`, `nan_stroke_width_drops_without_error`, `huge_coordinates_are_counted_not_panicking`, `offset_moves_the_mesh_not_the_cache`, `path_in_headless_matches_offscreen`, `retained_equals_direct_with_paths_off`, `changed_loose_path_damages_its_mesh_bounds`, `deferred_paths_appear_within_the_bound`, `offscreen_ignores_the_frame_budget` | **A/B `rt1_ab` 82/82 giống từng byte với `main`** + bộ đếm I-P1; **F == D từng byte với path ở `Off`**; golden 17 GPU và 8 CPU không đổi; doctest `PathPrimitive` | L |
+| **b2** | Phần CPU của bộ vẽ path, chưa nối vào `draw.rs`: mới `gpu/path.rs` (`PathKey`, `PathCache` LRU, tolerance hiệu lực, cull, ghi đỉnh NDC/chỉ số đã cộng gốc/bản ghi), `gpu/paint.rs` (`push_record`, `encode_translated`), `graphics/path.rs` (`PathId`, `Path::eq` lối tắt, hộp bao `pub(crate)`, đồng hồ công trong `overlapping_pairs`) | `cache_hits_on_the_same_arc_and_misses_on_a_new_one`, `cache_key_separates_scale_and_style`, `cache_stays_within_cap_or_working_set`, `cache_never_keeps_path_data_alive`, `cache_charges_capacity_and_entry_overhead`, `a_new_path_never_hits_a_dead_paths_entry`, `huge_path_gets_a_coarser_tolerance_not_an_error`, `culled_path_is_never_tessellated`, `vertices_carry_the_offset_and_rebased_indices`, `translated_gradient_header_matches_a_translated_gradient` (so `sample`), `frame_budget_defers_misses_and_counts_them`, `first_miss_of_a_frame_always_runs`, `failed_tessellation_is_cached_and_not_rerun`, nhóm hội tụ và nhóm hạch toán của 3.5 (3.4, 3.5) | Thuần CPU; không đổi hành vi (A/B không cần) | M |
+| **b3** | API công khai + vẽ 1 mẫu, màu đặc: `display_list.rs`, `graphics/path.rs` (`PathStyle`, bỏ `allow(dead_code)`), `gpu/batch.rs` (`BatchKind::Path`), `gpu/pipeline.rs` (`create_path_pipeline`), mới `gpu/path.wgsl`, `gpu/draw.rs` (nhánh `add_list`, byte lớp, `encode_pass` với `draw_indexed`), `gpu/paint.rs` (layout dùng chung), `resource/mod.rs` (`paths_dropped`), `gpu/context.rs` (`drop_mark`), `damage/model.rs`, nhánh path của `add_list` gọi `record_leaf` với hộp bao lưới (3.12), kênh "xin khung tiếp" cho path hoãn (3.5); `SDK.md`, `RELEASE_NOTES.md`, CODEMAP | `path_cells_match_the_aliased_reference` (6 ô × 4 scale, `tests/offscreen/path.rs`), bốn ca cạnh của 3.14 ở `Off`, `path_free_lists_create_no_path_pipeline`, `two_paths_share_one_draw_and_keep_colours`, `short_budget_drops_a_path_and_errs`, `nan_stroke_width_drops_without_error`, `huge_coordinates_are_counted_not_panicking`, `offset_moves_the_mesh_not_the_cache`, `path_in_headless_matches_offscreen`, `retained_equals_direct_with_paths_off`, `changed_loose_path_damages_its_mesh_bounds`, `deferred_paths_appear_within_the_bound`, `self_requested_redraws_stop_within_the_bound`, `offscreen_ignores_the_frame_budget` | **A/B `rt1_ab` 82/82 giống từng byte với `main`** + bộ đếm I-P1; **F == D từng byte với path ở `Off`**; golden 17 GPU và 8 CPU không đổi; doctest `PathPrimitive` | L |
 | **b4** | Paint trên path: `gpu/path.rs`, `gpu/path.wgsl` (nhánh gradient), `gpu/draw.rs` (thứ tự quyết định 3.8: chỗ bản ghi trước gradient), móc `#[cfg(test)]` đặt `byte_cap` | `gradient_path_matches_the_reference` (golden `path_paint_*`), `gradient_follows_the_offset`, `path_gradient_falls_back_to_colour` (trần stop, ngân sách, device không hỗ trợ qua móc chỉ-test), `semi_transparent_gradient_stroke_crossing` (giá trị tính ở 6.1), `paint_buffer_with_31_bytes_left_drops_the_path`, `paint_buffer_with_32_bytes_left_draws_a_solid_record` | A/B 82/82; `effects_skipped`, `paths_dropped` đúng số | M |
 | **b5** | MSAA: cờ "lớp có path", `Msaa::Auto` nếu Q-P3 duyệt (`graphics/msaa.rs`), `choose_samples` theo pass, pipeline 4x lười cho pass có path | `path_cells_match_the_msaa4_reference` (`X4` và `Auto`), bốn ca cạnh của 3.14 ở `X4`, `auto_gives_attachments_only_to_path_layers` (`targets_created`), `auto_path_free_frames_equal_off` (A/B 82/82 ở `Auto`), `auto_short_budget_draws_paths_aliased_and_counts_once` (ảnh = `Off`, `effects_degraded` = 1), clip 4x theo WP-MSAA 3.9 | Thống kê so 16 điểm trong ngân sách 6.1; số dòng `msaa-scissor-leak` báo theo adapter | L |
 | **b6** | Damage và `R` phần còn lại (biên lưới và F == D ở `Off` đã có từ b3): segment, `X4`, P, bộ đếm so nội dung | `changed_path_in_segment_damages_only_its_bounds`, `retained_equals_direct_with_paths_x4`, `path_frames_never_take_the_partial_path_at_four_samples`, `unchanged_path_arc_skips_content_compare` (bộ đếm so) | Ảnh F == D từng byte | M |
@@ -597,7 +649,7 @@ b4, b5 (cả `Off` và `Auto`), b6 và cây cuối. Kèm so số pass, lượt, 
 - **Oracle 3 (bộ đếm):** `paths_dropped`, `over_budget`, `effects_skipped` đúng lớp ca (3.15); không panic; ảnh hữu hạn.
 - **Oracle 4 (bội):** lưới tô bội = 1 (I-P8); lưới nét: báo phần trăm mẫu bội > 1 (không cổng, số vào mục 10).
 
-### 6.5 Kit đột biến (≥ 15; dự kiến 31)
+### 6.5 Kit đột biến (≥ 15; dự kiến 36)
 
 Kit `changes/WP-PATH-mutations/run.py` theo kit RT1 (`changes/WP-RT1-mutations/run.py`): chạy trên home1, cây không có
 `.git`, vá trong bộ nhớ, khớp đúng một lần, khôi phục ở `finally`, nền phải `PASS`, nhóm tiến trình riêng có timeout;
@@ -611,7 +663,7 @@ Kit `changes/WP-PATH-mutations/run.py` theo kit RT1 (`changes/WP-RT1-mutations/r
 | PA-4 | Cộng `offset` hai lần (cache lưu lưới đã dịch) | như trên, khung 2 |
 | PA-5 | Khoá cache bỏ `scale` | `cache_key_separates_scale_and_style`, render 1x rồi 2x |
 | PA-6 | Khoá cache bỏ kiểu (tô/nét cùng `Arc`) | như trên |
-| PA-7 | Bỏ thu hồi LRU | `cache_never_exceeds_its_byte_cap` |
+| PA-7 | Bỏ thu hồi LRU | `cache_stays_within_cap_or_working_set` |
 | PA-8 | Không cộng gốc chỉ số | `two_paths_share_one_draw_and_keep_colours` |
 | PA-9 | Số bản ghi lệch 1 | như trên |
 | PA-10 | Màu bản ghi không nhân alpha | G-1 ca alpha, golden 12 |
@@ -624,7 +676,7 @@ Kit `changes/WP-PATH-mutations/run.py` theo kit RT1 (`changes/WP-RT1-mutations/r
 | PA-17 | Cull nét không nở theo độ rộng | ca nét sát cạnh clip |
 | PA-18 | Không nâng tolerance cho path rất lớn | `huge_path_gets_a_coarser_tolerance_not_an_error` |
 | PA-19 | Biên damage là hộp điểm điều khiển, không nở theo nét | `changed_path_in_segment_damages_only_its_bounds` |
-| PA-20 | `Path::eq` trả `true` khi khác `Arc` mà không so nội dung | damage: path đổi nội dung không có damage |
+| PA-20 | `Path::eq` trả `true` khi khác `PathId` mà không so nội dung | damage: path đổi nội dung không có damage |
 | PA-21 | `Auto` bỏ qua cờ có path (mọi pass 4x) | `auto_gives_attachments_only_to_path_layers` |
 | PA-22 | `Auto` không đặt cờ (pass có path 1 mẫu) | `path_cells_match_the_msaa4_reference` |
 | PA-23 | Gradient không dịch theo `offset` | `gradient_follows_the_offset` |
@@ -636,6 +688,11 @@ Kit `changes/WP-PATH-mutations/run.py` theo kit RT1 (`changes/WP-RT1-mutations/r
 | PA-29 | `Err` không vào cache | `failed_tessellation_is_cached_and_not_rerun` |
 | PA-30 | Nhánh path của `add_list` gọi `record_leaf(None)` khi đã vẽ | `retained_equals_direct_with_paths_off` |
 | PA-31 | Tham chiếu coi điểm trên cạnh là "trong" ở mọi cạnh (bỏ luật hoà) | `shared_diagonal_counts_each_centre_once`, `vertical_edges_through_pixel_centres` |
+| PA-32 | LRU thu hồi cả mục dùng ở khung này (bỏ ghim) | `an_oversized_mesh_does_not_starve_the_next_path`, `a_working_set_above_the_cap_converges` |
+| PA-33 | Khoá bằng địa chỉ `Arc` thay `PathId` | `a_new_path_never_hits_a_dead_paths_entry` |
+| PA-34 | Đếm cặp không tính công, không dừng theo ngân sách | `overlap_count_stops_at_the_remaining_budget` |
+| PA-35 | Bỏ ngoại lệ `DEFER_MAX` | `a_changing_list_does_not_starve_an_old_miss` |
+| PA-36 | Bỏ van redraw | `self_requested_redraws_stop_within_the_bound` |
 
 Đột biến chỉ wgpu hay `debug_assert` bắt ghi là khoảng trống, không tính.
 
@@ -660,11 +717,11 @@ dừng bước, tìm nguyên nhân hoặc đề xuất hạ trần cho PM; khôn
 | Khung không path: CPU `render` p50 | ≤ +2 % so `main`, ba kết luận, hai lượt | ABBA theo WP-MSAA 7.3 (`tải_ngoài`, `NOISE = 0.03`, `LOAD = 1.0`, `changes/WP-RT1-perf/parse.py:44-45`), 7 khoá `render:*`, `vp:render:M*`; "chưa đủ dữ liệu" không phải là đạt | b9 |
 | Bộ nhớ khung của path | đúng `12·V + 4·I + 32` + byte paint mới | bộ đếm `path_vertices`, `path_indices`, `instance_bytes` | tất định, b3 |
 | Ví dụ (tính, ước theo cấu trúc dải của lyon, 2 đỉnh mỗi điểm): nét polyline 10.000 đoạn | V ≈ 20.002, I ≈ 60.000 ⇒ ≈ 480 KB ≈ 0,46 MiB mỗi khung | b0 đo V, I thật | chưa đo: cần home1 |
-| Cache CPU | ≤ `PATH_CACHE_BYTES` = 8 MiB (đề xuất) | `path_cache_bytes` sau chuỗi thao tác ngẫu nhiên | tất định |
+| Cache CPU | ≤ `max(PATH_CACHE_BYTES = 8 MiB, tập đang dùng)` (đề xuất, Q-P19) | `path_cache_bytes` sau chuỗi thao tác ngẫu nhiên | tất định |
 | Tessellation khi trượt cache | đề xuất ban đầu: tô ≤ 1 µs/đoạn, nét Butt/Miter ≤ 2 µs/đoạn (release, home1) | bench b0, rồi `frame_report path` (b9) | chưa đo: cần home1 |
 | Một path ở trần chặn (trường hợp xấu nhất) | đề xuất: ≤ 16 ms (release, home1); hơn ⇒ đề xuất hạ trần (Q-P12) | `stress_*` (b0) | chưa đo; comment mã ghi khoảng 0,25 s (C-P8) |
-| Công tessellation cộng dồn mỗi khung | `FRAME_TESSELLATION_UNITS` ≈ 4 ms release home1 (đề xuất); trọng số `w_s`, `w_p`, `w_t` từ µs/đơn vị | bench b0 (µs theo `steps`, `pairs`, `tests`); `tessellate_units` tất định | chưa đo: b0 cần home1 |
-| Nhiều path trượt cache cùng khung (100 path × 1.000 đoạn khác `Arc` mỗi khung; 10 path ở trần chặn) | `render` lớn nhất mỗi khung ≤ ngân sách + một path đơn lẻ (I-P9); `paths_deferred` báo kèm | `frame_report path` (b9), bench b0 | chưa đo: b0/b9 cần home1 |
+| Công tessellation cộng dồn mỗi khung | `FRAME_TESSELLATION_UNITS` ≈ 4 ms release home1 (đề xuất): ngân sách **công**, không phải deadline; trọng số `w_0`, `w_n`, `w_s`, `w_p`, `w_t` từ µs/đơn vị | bench b0 (µs theo `n`, `steps`, `pairs`, `tests`); `tessellate_units` tất định | chưa đo: b0 cần home1 |
+| Nhiều path trượt cache cùng khung (100 path × 1.000 đoạn khác `Arc` mỗi khung; 10 path ở trần chặn) | `tessellate_units` ≤ ngân sách + hai path đơn lẻ (I-P9, tất định); `render` lớn nhất mỗi khung và `paths_deferred` báo số | `frame_report path` (b9), bench b0 | chưa đo: b0/b9 cần home1 |
 | Khung có path, cache trúng: CPU thêm | đề xuất: ≤ 0,1 µs/đỉnh (chép, dịch, NDC) | `tessellate_ns`, `encode_ns` ở mức `Timings` | chưa đo |
 | Số draw call | = số lượt `Path` sau gộp (vd. 100 path liên tiếp cùng clip ⇒ 1) | `FrameStats::batches` | tất định |
 | Số pass | không đổi vì path | `FrameStats::passes` | tất định |
@@ -683,7 +740,7 @@ dừng bước, tìm nguyên nhân hoặc đề xuất hạ trần cho PM; khôn
 
 | # | Rủi ro | Giảm |
 |---|---|---|
-| R-1 | Tessellation một path ở trần mất hàng trăm ms (C-P8): khung giật | cache (I-P5); b0 đo; Q-P12 hạ trần |
+| R-1 | Tessellation một path ở trần mất hàng trăm ms (C-P8): khung giật; ngân sách công không ngắt được nó | cache (I-P5); b0 đo; Q-P12 hạ trần |
 | R-2 | Path rời đổi `Arc` mỗi khung: tessellate và so nội dung mỗi khung | `offset` (Q-P7); `SDK.md` khuyên giữ `Arc`/segment; bộ đếm trượt cache |
 | R-3 | Nét màu alpha tối ở chỗ chồng (C-P7) | ghi tài liệu, golden 12; Q-P6 |
 | R-4 | `Auto` làm xuất hiện attachment 31–56 MiB khi có path đầu tiên; nhấp nháy quanh ngưỡng | N1–N4 của WP-MSAA; `effects_degraded`; đo b5 |
@@ -692,7 +749,8 @@ dừng bước, tìm nguyên nhân hoặc đề xuất hạ trần cho PM; khôn
 | R-7 | Golden mới vượt trần 100 KiB | dừng, hỏi PM |
 | R-8 | Snap đỉnh của adapter thô (`b < 8`) hoặc luật hoà khác top-left: tham chiếu lệch, nhiều mẫu không chắc | b0 dò `b` và luật hoà; tham chiếu theo adapter; trần ≤ 1 % mẫu mỗi chế độ (3.14) chỉ có bằng chứng cho `b = 8`: `b < 8` ⇒ dừng, hỏi PM |
 | R-9 | Lưới lyon có cạnh chữ T (T-junction): khe hoặc chồng ở mẫu nằm đúng cạnh | oracle 2 và 4 (6.4) bắt; chưa kiểm |
-| R-10 | Path hoãn (3.5) làm hình hiện trễ vài khung khi nhiều path mới cùng lúc | đếm `paths_deferred`; chặn `N` khung cho `N` path; đo b0/b9 |
+| R-10 | Path hoãn (3.5) làm hình hiện trễ vài khung khi nhiều path mới cùng lúc | đếm `paths_deferred`; chặn `N` khung cho `N` path (I-P11); đo b0/b9 |
+| R-12 | Tập đang dùng lớn hơn 8 MiB làm cache phình theo cảnh (tối đa bằng byte path của khung) | `path_cache_bytes`; mục rời list bị thu hồi ngay cuối khung kế; Q-P19 |
 | R-11 | Kênh "xin khung tiếp" cho path hoãn chạm ranh giới `runtime`/`gpu` | b3 đọc mã vòng lặp trước khi viết; Q-P18 |
 
 ### 8.2 Câu hỏi
@@ -723,6 +781,9 @@ dừng bước, tìm nguyên nhân hoặc đề xuất hạ trần cho PM; khôn
   được **hoãn** sang khung sau (không vẽ ở khung này, đếm `paths_deferred`, bộ vẽ xin khung tiếp), offscreen công khai không
   áp ngân sách khung? Và `paths_deferred` có thành trường công khai của `Diagnostics` (cộng thêm, như `paths_dropped`)
   không? **Khuyến nghị: có** cho cả hai; nếu kênh "xin khung tiếp" cần kiểu công khai mới, b3 nêu chữ ký trước khi viết.
+- **Q-P19** (mới, 2026-12-17) Cache lưới được vượt 8 MiB khi chính khung đang vẽ cần nhiều hơn (3.4)? **Khuyến nghị: có.** Nếu
+  giữ 8 MiB là trần cứng thì phải bỏ cam kết "hiện đủ sau `N` khung": cảnh có tổng lưới trên 8 MiB sẽ thiếu hình mãi (mô phỏng
+  ở 3.5), hoặc phải tessellate lại mỗi khung và bỏ ngân sách công.
 
 **PM**
 
@@ -742,7 +803,10 @@ dừng bước, tìm nguyên nhân hoặc đề xuất hạ trần cho PM; khôn
 | Snap điểm con, luật hoà, vị trí mẫu của llvmpipe, lavapipe CI, WARP | b0 |
 | Tỉ lệ mẫu không chắc trên 6 ô thật (mô hình A.4 chỉ có đoạn thẳng ngẫu nhiên) | b1 |
 | Lyon không chèn tam giác chồng giữa đoạn thẳng của nét (bội 2/1/1 ở ca tự cắt) | b1 |
-| Trọng số công `w_s`, `w_p`, `w_t`, `FRAME_TESSELLATION_UNITS` | b0 |
+| Trọng số công `w_0`, `w_n`, `w_s`, `w_p`, `w_t`, `FRAME_TESSELLATION_UNITS` | b0 |
+| Thời gian của phần kiểm trước ở `MAX_OVERLAP_TESTS` (comment mã: vài chục ms) | b0 |
+| Công của lyon có thật sự tuyến tính theo `steps` và `pairs` không (mô hình `u`) | b0; b9 so `tessellate_units` với `tessellate_ns` |
+| `PATH_ENTRY_BYTES`, `size_of` của `Segment` (28 B là tính) | b2 |
 | Chỗ nối kênh "xin khung tiếp" trong vòng lặp cửa sổ và headless | đầu b3 |
 | Lưới tô lyon không chồng, không cạnh chữ T | b1 (oracle 2, 4) |
 | Thống kê tham chiếu 4 mẫu so 16 điểm trên 6 ô thật | b1 |
@@ -773,7 +837,7 @@ Các câu Q-P1 đến Q-P12 là của chủ dự án: kế hoạch tiếp tục 
 - **Nét alpha**: ghép nhóm opacity của WP-LAYER sửa được C-P7 (vẽ nét đặc vào lớp, ghép một lần với alpha).
 - **Bóng cho path**: qua `Effect::DropShadow` trên lớp (WP-BLUR), không có bóng giải tích cho path.
 - **`LayerShape::Path`, `ClipShape::Path`**: cần mặt nạ độ phủ (R8, 1 hoặc 4 mẫu) dựng từ cùng lưới trong cache, hoặc
-  stencil; loại target mới thuộc ADR 0015. Cache lưới của WP-PATH (khoá theo `Arc`, kiểu, scale) dùng lại được.
+  stencil; loại target mới thuộc ADR 0015. Cache lưới của WP-PATH (khoá theo `PathId`, kiểu, scale) dùng lại được.
 - **Damage**: biên damage của lớp có path gồm vùng ảnh hưởng của chuỗi hiệu ứng (ADR 0017 QĐ-8, M-9); phía path chỉ đưa hộp
   bao lưới.
 
@@ -1113,3 +1177,50 @@ b pixel (40, 19) corners [1, 1, 1, 1] t=0.7625 exact [99, 16, 167] 8bit [99, 16,
 
 Giới hạn: (b) tính bội từ hình học hai dải nét thẳng (khoảng cách tới đường tâm < 4), không từ lưới lyon; bội ở bốn góc
 bằng nhau nên mọi mẫu trong pixel cùng bội. b1 kiểm bội trên lưới thật (`per_sample_blend_counts_overlap_twice`).
+
+### A.8 Hội tụ của cache lưới (3.4, 3.5, sửa 2026-12-17)
+
+Mỗi path là `(byte lưới, công)`, ngân sách khung 50 đơn vị, công mỗi path lớn 100 (vượt ngân sách). `old`: LRU theo byte, lưới
+lớn hơn trần không vào cache (bản trước). `new`: mục dùng ở khung này không bị thu hồi. In khung đủ đầu tiên, số khung đủ trong
+1.000, path không bao giờ được vẽ, đỉnh cache; rồi số phép so hộp bao của `s` cạnh chồng nhau trên trục quét.
+
+```python
+M=2**20; CAP=8*M; BUDGET=50
+def run(paths,pin,frames=1000):
+    cache={}; seen=set(); first=None; full=peak=0; tick=0
+    for f in range(1,frames+1):
+        used=0; drawn=[]
+        def trim(keep):
+            while sum(paths[k][0] for k in cache)>CAP:
+                old=[k for k in cache if not keep(k)]
+                if not old: break
+                del cache[min(old,key=lambda k:cache[k][1])]
+        for i,(size,u) in enumerate(paths):
+            tick+=1
+            if i in cache: cache[i]=(f,tick); drawn.append(i); continue
+            if used>=BUDGET or (used>0 and used+u>BUDGET): continue
+            used+=u; drawn.append(i)
+            if pin or size<=CAP: cache[i]=(f,tick)
+            if not pin: trim(lambda k: False)
+        if pin: trim(lambda k: cache[k][0]==f)
+        peak=max(peak,sum(paths[k][0] for k in cache)); seen|=set(drawn)
+        if len(drawn)==len(paths): full+=1; first=first or f
+    return first,full,[i for i in range(len(paths)) if i not in seen],round(peak/M,2)
+for name,p in [('[9 MiB, small]',[(9*M,100),(1000,1)]),('3 x 5 MiB',[(5*M,100)]*3),('10 x 1 MiB',[(M,100)]*10),('8 x 1 MiB',[(M,100)]*8)]:
+    print(name,'old',run(p,False),'new',run(p,True))
+for s in (1000,2896,2897): print('tests',s,s*(s-1)//2,s*(s-1)//2<=4<<20)
+```
+
+Kết quả (máy dev, Python 3.10, 2026-12-17):
+
+```text
+[9 MiB, small] old (None, 0, [1], 0.0) new (2, 999, [], 9.0)
+3 x 5 MiB old (None, 0, [2], 5.0) new (3, 998, [], 15.0)
+10 x 1 MiB old (None, 0, [9], 8.0) new (10, 991, [], 10.0)
+8 x 1 MiB old (8, 993, [], 8.0) new (8, 993, [], 8.0)
+tests 1000 499500 True
+tests 2896 4191960 True
+tests 2897 4194856 False
+```
+
+Giới hạn: mô hình chỉ có quy tắc của 3.4 và 3.5 (không có `DEFER_MAX`, không có lỗi hay mục cỡ); b2 kiểm trên mã thật.
