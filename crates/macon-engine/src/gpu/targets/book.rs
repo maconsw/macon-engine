@@ -143,7 +143,8 @@ impl TargetDesc {
     }
 
     /// `w·h·bpp·samples`, hoặc `None` nếu tích tràn `u64`: mô tả không biểu diễn được, `acquire` và
-    /// `ensure_persistent` từ chối nó (`TooLarge`), nên không ô nào của sổ có mô tả như vậy.
+    /// `ensure_persistent` từ chối nó (`TooLarge`), nên không ô nào của sổ có mô tả như vậy. Cỡ 0 cho `Some(0)`.
+    /// Là byte danh nghĩa của texture, không gồm phụ trội của driver (căn hàng, metadata MSAA, tiling; WP-MSAA 7.1).
     pub(crate) fn checked_bytes(&self) -> Option<u64> {
         u64::from(self.size.0)
             .checked_mul(u64::from(self.size.1))
@@ -684,17 +685,22 @@ impl<Q: Quota> PoolBook<Q> {
         self.memory.as_ref().map(Quota::quota)
     }
 
-    /// Byte đang đặt trước ở cache của pool (ô `reserved`).
+    /// Byte đang đặt trước ở cache của pool (ô `reserved`); byte danh nghĩa, không phải bộ nhớ GPU thật (`bytes`).
     pub(crate) fn held(&self) -> u64 {
         saturating_sum(self.slots.iter().flatten().map(Slot::reserved_bytes))
     }
 
     /// Byte mọi ô (tạm, rảnh, bền), cộng bão hoà.
+    ///
+    /// Byte của sổ (hàm này, `bytes_of`, `bytes_transient`, `held`) là byte danh nghĩa (`TargetDesc::bytes`) của
+    /// target mà pool đang **sở hữu**, KHÔNG phải bộ nhớ GPU thật (WP-MSAA I-5, 7.1). Sổ trừ byte ngay lúc thả ô,
+    /// còn wgpu giữ texture tới khi submit cuối dùng nó xong: tài nguyên đã thả mà GPU chưa dùng xong nằm ngoài sổ,
+    /// ở cửa sổ tới 3 bản (`FRAME_LATENCY` + 1 khung đang bay) khi attachment phải tạo lại mỗi khung.
     pub(crate) fn bytes(&self) -> u64 {
         saturating_sum(self.slots.iter().flatten().map(|slot| slot.desc.bytes()))
     }
 
-    /// Byte ô bền của `owner`, cộng bão hoà.
+    /// Byte ô bền của `owner`, cộng bão hoà; byte danh nghĩa (`bytes`).
     pub(crate) fn bytes_of(&self, owner: TargetOwner) -> u64 {
         saturating_sum(
             self.slots
@@ -705,7 +711,7 @@ impl<Q: Quota> PoolBook<Q> {
         )
     }
 
-    /// Byte mọi ô tạm (`InUse` và `Idle`), cộng bão hoà.
+    /// Byte mọi ô tạm (`InUse` và `Idle`), cộng bão hoà; byte danh nghĩa (`bytes`).
     pub(crate) fn bytes_transient(&self) -> u64 {
         saturating_sum(
             self.slots
