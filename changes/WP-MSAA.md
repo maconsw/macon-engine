@@ -2427,6 +2427,14 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   `leak_like` chỉ chạy cho pixel lệch ngoài quy tắc trong vùng (9.146 pixel cả lượt). Hai lượt 50,2 s và 42 s chạy cùng mã, nên chênh lệch là do
   tải của home1 (một phép đo khác dùng máy cùng lúc). Thời gian trong gate: đoạn Gate dưới đây.
 
+  **Gate đầy đủ** (home1, `msaab8f1-gate1` ở `eb8eea5`, lệnh gate của nhiệm vụ nguyên văn, không lọc, thêm `&& echo GATE_EXIT=0`; đếm từ log đã
+  lưu sau lượt): **`GATE_EXIT=0`, `REMOTE_EXIT=0`.** `cargo test`: 37 dòng kết quả, **1419 qua, 0 đỏ, 32 bỏ qua** (`#[ignore]` có sẵn; so với
+  gate b8: thêm đúng 3 test mới); số dòng `SKIPPED:` = **0**; `SKIPPED-CAPABILITY`: 10 dòng, như gate b8 (9 dòng `msaa-scissor-leak`, 1 dòng
+  adapter phần mềm không có VRAM riêng). Unittest công cụ 282 qua; `Ranh giới kiến trúc: OK`; `CODEMAP: khớp mã`; `check_user_docs: OK` (dòng
+  "1 vi phạm" là của một unittest dựng tệp giả); wasm `cargo check` qua. Adapter: llvmpipe LLVM 15.0.7. Bộ ngẫu nhiên trong gate: `seconds=185.3`
+  (b8: 182,0), mọi bộ đếm như gate b8, `excluded_pixels=9146`; binary lib cả lượt 220,3 s (b8: 217,1). Cạnh: như b8 (`partial_pixels=4950`,
+  `rejected_ties=29`, lệch tối đa 1 / 1 / 0). Commit sau gate chỉ ghi đoạn này.
+
   **Chưa kiểm:** WARP và lavapipe của CI (PR #150 đang chạy ở `5d9cd0e`; trên adapter sạch kit ghi `NOT_APPLICABLE` cho hai cặp `LEAK_ONLY`, chưa
   chạy thật ở đó); build riêng từng commit (chỉ HEAD được build; `a01ba57` và `e7d9b93` là trạng thái trung gian của cùng tệp); ràng buộc 3/4 cho
   pixel thuộc vùng của hai scissor (xem mục 4); MS-88 với bộ ngẫu nhiên; RTX (#116).
