@@ -4,7 +4,7 @@ Bảng đầy đủ cho `WP-MSAA.md` mục 6.4 và 10 (b1): mỗi đột biến,
 một lần khớp), lệnh chạy riêng từng oracle dự kiến (`--exact`) và kết quả thật của lượt. Bộ vá là
 [`WP-MSAA-mutations/run.py`](WP-MSAA-mutations/run.py), chép từ kit RT1 (cùng luật phân loại: `KILLED` chỉ khi test
 oracle panic ở một dòng `assert*!` của tệp test oracle). 19 đột biến ở b1, thêm 7 ở b2, 10 ở b3, 5 ở b3 fix1, 32 ở
-b4, 9 ở b4 fix1, 21 ở b5, 5 ở b5 fix1 và 20 ở b6 (các mục "b2", "b2 fix1", "b3", "b3 fix1", "b4", "b4 fix1", "b5", "b5 fix1", "b6" cuối tệp; MS-44, MS-45 của b3 đã
+b4, 9 ở b4 fix1, 21 ở b5, 5 ở b5 fix1, 20 ở b6 và 4 ở b6 fix1 (các mục "b2", "b2 fix1", "b3", "b3 fix1", "b4", "b4 fix1", "b5", "b5 fix1", "b6", "b6 fix1" cuối tệp; MS-44, MS-45 của b3 đã
 bỏ ở b5):
 
 - Mã của 6.4 kiểm được ở b1: MS-1 đến MS-8, MS-21 (MS-21 ở b1: byte đích của sổ; oracle GPU của 6.4,
@@ -3649,7 +3649,7 @@ Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
 (`HELPER_FILES`: mã test, không có oracle). Ba lượt, mỗi lượt chỉ phần mới:
 
 ```sh
-python3 changes/WP-MSAA-mutations/run.py --only MS-106,MS-19,MS-112,…,MS-128   # msaab6-kit-1, mã 7d954c4
+python3 changes/WP-MSAA-mutations/run.py --only MS-106,MS-19,MS-112,MS-113,MS-114,MS-115,MS-116,MS-117,MS-118,MS-119,MS-120,MS-121,MS-122,MS-123,MS-124,MS-125,MS-126,MS-127,MS-128   # msaab6-kit-1, mã 7d954c4
 python3 changes/WP-MSAA-mutations/run.py --only MS-116,MS-127                  # msaab6-kit-2, sau khi sửa hai test
 python3 changes/WP-MSAA-mutations/run.py --only MS-129                         # msaab6-kit-3
 ```
@@ -3895,4 +3895,69 @@ Tệp `crates/macon-engine/src/gpu/pipeline.rs`, thay đúng một lần khớp:
 -        count: samples,
 +        count: samples,
 +        mask: if samples == 1 { !0 } else { 0b0111 },
+```
+
+## b6 fix1: số đo headless, quy tắc của test clip
+
+**4 đột biến mới, MS-130 đến MS-133**, liền sau số lớn nhất đã dùng (MS-129). MS-130 và MS-131 vá mã sản phẩm. MS-132 và MS-133 vá chính quy tắc của
+test clip (`tests/clip.rs`, `tests/common/mod.rs`): ở home1 phần `X4` của các test đó bị bỏ qua (scissor lọt) nên không đột biến sản phẩm nào chạm tới quy tắc.
+
+```sh
+python3 changes/WP-MSAA-mutations/run.py --only MS-130,MS-131,MS-132,MS-133    # msaab6f1-kit-1
+MACON_UPDATE_GOLDEN=1 python3 changes/WP-MSAA-mutations/run.py --only MS-129    # msaab6f1-exp-2: biến không được tới oracle
+```
+
+| Lượt | Nền | Cặp | Ghi chú |
+|---|---|---|---|
+| `msaab6f1-kit-1` | 3/3 `PASS` | `KILLED` **4/4**, `KIT_STATUS=0` | |
+| `msaab6f1-kit-1`, với `rt1_ab.rs` cũ của `ae30e99` | 1/1 `PASS` | `SURVIVED` 2/2 | MS-130, MS-131: test cũ đọc `FrameStats::default()` ở khung headless nên không thấy gì |
+| `msaab6f1-exp-2` | 6/6 `PASS` | `KILLED` **6/6**, `KIT_STATUS=0` | MS-129 chạy lại sau khi `clip.rs` và `rt1_ab.rs` đổi; 25 tệp golden giữ nguyên SHA-256 |
+
+| đột biến | mô tả | oracle | kết quả (dòng panic) |
+|---|---|---|---|
+| MS-130 | Khung headless thứ 24 (khung cuối của ca hạn mức thiếu) không đủ ngân sách cho attachment | `x4_matches_off_in_every_ab_case` | `KILLED` (`tests/offscreen/rt1_ab.rs:563`) |
+| MS-131 | Khung headless ở `X4` báo thừa một pass | `x4_matches_off_in_every_ab_case` | `KILLED` (`tests/offscreen/rt1_ab.rs:574`) |
+| MS-132 | Test clip nhận pixel `X4` lệch `Off` hai mã | `an_x4_pixel_is_judged_by_the_off_pixel_of_the_same_adapter` | `KILLED` (`tests/clip.rs:127`) |
+| MS-133 | Kết quả dò scissor của adapter đầu tiên dùng cho mọi adapter | `a_probe_result_is_only_used_for_the_adapter_it_ran_on` | `KILLED` (`tests/clip.rs:156`) |
+
+#### MS-130: Khung headless thứ 24 (khung cuối của ca hạn mức thiếu) không đủ ngân sách cho attachment
+
+Tệp `crates/macon-engine/src/headless.rs`, thay đúng một lần khớp:
+
+```diff
+-        let list = commands.list.take().unwrap_or_default();
++        let list = commands.list.take().unwrap_or_default();
++        if attempt == 24 {
++            let held = renderer.resource_stats().gpu_bytes_held;
++            renderer.set_budget(ResourceBudget::new(held + 60_000, u64::MAX));
++        }
+```
+
+#### MS-131: Khung headless ở `X4` báo thừa một pass
+
+Tệp `crates/macon-engine/src/headless.rs`, thay đúng một lần khớp:
+
+```diff
+-        (result.map(Some), work)
++        let extra = u32::from(self.config.msaa != Msaa::Off);
++        let passes = work.passes + extra;
++        (result.map(Some), FrameWork { passes, ..work })
+```
+
+#### MS-132: Test clip nhận pixel `X4` lệch `Off` hai mã
+
+Tệp `crates/macon-engine/tests/clip.rs`, thay đúng một lần khớp:
+
+```diff
+-    (0..4).all(|c| a[c].abs_diff(b[c]) <= 1)
++    (0..4).all(|c| a[c].abs_diff(b[c]) <= 2)
+```
+
+#### MS-133: Kết quả dò scissor của adapter đầu tiên dùng cho mọi adapter
+
+Tệp `crates/macon-engine/tests/common/mod.rs`, thay đúng một lần khớp:
+
+```diff
+-        if let Some((_, known)) = self.0.iter().find(|(known, _)| known == id) {
++        if let Some((_, known)) = self.0.iter().find(|(known, _)| known == id || cfg!(all())) {
 ```
