@@ -11,8 +11,8 @@ direct path); its clip tests are not oracles: on an adapter with the known sciss
 a `debug_assert` of `read_back` (INFRA_ERROR), so the mutants that do that are judged by the transparent-target test.
 b3 fix1 adds the redraw test of that file (MS-55 to MS-57). b4 adds the CPU model of `gpu::samples::tests`, the CPU tests
 of `gpu::admit::attachment_tests`, the GPU tests of `offscreen::msaa_budget_tests` and one more of `gpu::format_tests`.
-b6 adds the first oracles outside the lib test binary: `tests/offscreen/msaa.rs` (GPU, public API) and
-`tests/api_hygiene.rs` (CPU).
+b6 adds the first oracles outside the lib test binary: `tests/offscreen/msaa.rs` (GPU, public API),
+`tests/api_hygiene.rs` (CPU) and, for MS-129, one test of each image suite that now also runs at `X4`.
 
 POSIX only (home1 is Linux): a timeout kills the whole process group (`start_new_session` + `os.killpg`); the kit
 checks the platform first and stops with INFRA_ERROR elsewhere. Run from the root of a COPY of the worktree (e.g.
@@ -182,6 +182,13 @@ M_COUNTS = ("offscreen", M + "effects_degraded_is_public_and_counts_each_frame_o
 M_LEVEL = ("offscreen", M + "diagnostics_count_a_degraded_frame_at_profile_level_off")
 M_ALLOC = ("offscreen", M + "x4_allocates_one_attachment_per_pass_size_and_off_allocates_none")
 M_HEADLESS = ("offscreen", M + "headless_draws_with_the_configured_msaa")
+# Image tests that also run at `X4` since b6 (the golden ones panic in the shared helper, `HELPER_FILES`).
+I_AB = ("offscreen", "rt1_ab::x4_matches_off_in_every_ab_case")
+I_SHAPES = ("offscreen", "shapes_match_golden_at_1x")
+I_GRADIENT = ("offscreen", "paint::gradient_rects_match_the_cpu_golden_at_every_scale")
+I_EMOJI = ("text_color", "colour_emoji_matches_golden_at_1x")
+I_RTL = ("text_rtl_golden", "hebrew_matches_golden_at_100_125_150_200_percent")
+I_CLIP = ("clip", "x4_scissor_leak_is_only_the_top_row_and_left_column")
 H_DEFAULT = ("api_hygiene", "msaa_defaults_to_off")
 H_OFFSCREEN = ("api_hygiene", "offscreen_config_with_msaa")
 H_HEADLESS = ("api_hygiene", "headless_config_each_setter_changes_only_its_field")
@@ -193,7 +200,7 @@ ALL_ORACLES = [P_ACCEPT, P_K13, P_LIMITS, P_ARB, P_RESOLVE, T_BYTES, T_SIZE, T_K
                OB_SAME, OB_RETRY, OB_REDRAW, OB_N4, OB_N3, S_DISTINCT, S_EFFECTIVE, P_SHARED, T_LAST, T_YIELD, R_CHANGE,
                R_DEGRADED, R_DRAWN, R_MODEL, SC_SHARE, SC_DIRECT, SC_PARTIAL, SC_QUOTA, SC_TABLE, SC_N4, SC_N3, SC_FOUR,
                SC_BUDGET, SC_APP, SC_RANDOM, SC_IDS, SC_STAY, T_UNSUPPORTED, OM_UNSUPPORTED, M_COUNTS, M_LEVEL, M_ALLOC,
-               M_HEADLESS, H_DEFAULT, H_OFFSCREEN, H_HEADLESS]
+               M_HEADLESS, H_DEFAULT, H_OFFSCREEN, H_HEADLESS, I_AB, I_SHAPES, I_GRADIENT, I_EMOJI, I_RTL, I_CLIP]
 
 # Old kit id → current id (msaab1-fix1): the runs `msaab1-kit-1217`, `msaab1-kit2-1217`, `msaab1-kit3-1217` logged
 # the old ids, which 6.4 of the plan now gives to other mutants. Only for logs without `KIT_IDS` (b4).
@@ -829,6 +836,10 @@ MUTANTS = [
     ("MS-128", "`HeadlessConfig::with_msaa` không đặt gì", [(HEADLESS,
         "        self.msaa = msaa;\n", "        let _ = msaa;\n        self.msaa = self.msaa;\n")],
      [H_HEADLESS]),
+    ("MS-129", "Pipeline 4 mẫu chỉ ghi 3 trong 4 mẫu", [(PIPELINE,
+        "        count: samples,\n",
+        "        count: samples,\n        mask: if samples == 1 { !0 } else { 0b0111 },\n")],
+     [I_AB, I_SHAPES, I_GRADIENT, I_EMOJI, I_RTL, I_CLIP]),
 ]
 
 VERDICTS = ["PASS", "KILLED", "SURVIVED", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR"]
@@ -905,7 +916,7 @@ def classify(out, code, timed_out, name, mutated):
 
 
 # The test files of the oracles, each one test code from its first line to its last (a `#[cfg(test)]` module in its
-# own file). A panic is test code only there: every oracle lives in one of them.
+# own file). A panic is test code only there: every oracle lives in one of them, or calls `HELPER_FILES`.
 TEST_FILES = (
     f"{ENG}/src/gpu/plan/tests.rs",
     f"{ENG}/src/gpu/targets/tests.rs",
@@ -919,7 +930,16 @@ TEST_FILES = (
     f"{ENG}/src/gpu/retained/tests.rs",
     f"{ENG}/tests/offscreen/msaa.rs",
     f"{ENG}/tests/api_hygiene.rs",
+    f"{ENG}/tests/offscreen/rt1_ab.rs",
+    f"{ENG}/tests/offscreen/paint.rs",
+    f"{ENG}/tests/offscreen.rs",
+    f"{ENG}/tests/text_color.rs",
+    f"{ENG}/tests/text_rtl_golden.rs",
+    f"{ENG}/tests/clip.rs",
+    f"{ENG}/tests/common/golden.rs",
 )
+# Files of `TEST_FILES` that hold no oracle, only assertions the oracles call.
+HELPER_FILES = (f"{ENG}/tests/common/golden.rs",)
 # Test binary → (file of the oracles of each module prefix). Checked against the real tree by `test_classify.py`.
 ORACLE_SOURCES = {
     ("lib", P): f"{ENG}/src/gpu/plan/tests.rs",
@@ -934,6 +954,12 @@ ORACLE_SOURCES = {
     ("lib", R): f"{ENG}/src/gpu/retained/tests.rs",
     ("offscreen", M): f"{ENG}/tests/offscreen/msaa.rs",
     ("api_hygiene", ""): f"{ENG}/tests/api_hygiene.rs",
+    ("offscreen", "rt1_ab::"): f"{ENG}/tests/offscreen/rt1_ab.rs",
+    ("offscreen", "paint::"): f"{ENG}/tests/offscreen/paint.rs",
+    ("offscreen", ""): f"{ENG}/tests/offscreen.rs",
+    ("text_color", ""): f"{ENG}/tests/text_color.rs",
+    ("text_rtl_golden", ""): f"{ENG}/tests/text_rtl_golden.rs",
+    ("clip", ""): f"{ENG}/tests/clip.rs",
 }
 
 

@@ -141,7 +141,8 @@ class FakeTreeTest(unittest.TestCase):
             self.assertFalse(run.in_test_code(other, 1), other)
 
     def test_every_test_file_is_a_source_of_oracles(self):
-        self.assertEqual(sorted(run.TEST_FILES), sorted(set(run.ORACLE_SOURCES.values())))
+        sources = set(run.ORACLE_SOURCES.values())
+        self.assertEqual(sorted(run.TEST_FILES), sorted(sources | set(run.HELPER_FILES)))
 
     def test_gpu_oracles_run_with_require_gpu(self):
         # Không có adapter thì test GPU in SKIPPED và qua; kit đặt MACON_REQUIRE_GPU=1 cho mọi lần chạy oracle.
@@ -304,7 +305,7 @@ class RealTreeTest(unittest.TestCase):
                 self.assertIn(oracle, run.ALL_ORACLES, f"{mid}: {oracle[1]} không chạy ở lượt nền")
         self.assertEqual(len(run.ALL_ORACLES), len(set(run.ALL_ORACLES)))
         for binary, name in run.ALL_ORACLES:
-            self.assertIn(binary, ("lib", "offscreen", "api_hygiene"), name)
+            self.assertIn(binary, {b for b, _ in run.ORACLE_SOURCES}, name)
             # Tiền tố dài nhất khớp: mỗi oracle thuộc đúng một tệp test của kit.
             prefix = max((p for b, p in run.ORACLE_SOURCES if b == binary and name.startswith(p)), key=len)
             fn = name[len(prefix):]
