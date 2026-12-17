@@ -7,7 +7,11 @@
 //! - **Watchdog**: mỗi test đăng ký một hạn chót. Treo thật (vòng quay bận trong driver) không tự kết thúc, nên khi quá
 //!   hạn watchdog in tên test, các test đang chạy và (Linux) trạng thái + CPU từng luồng, rồi `abort()` để CI báo lỗi
 //!   thay vì chờ tới timeout của job. Chạy với `--nocapture` để thấy bản dump. Đổi hạn bằng `MACON_TEST_TIMEOUT_SECS`.
+//! - `scissor_probe`: phép dò scissor 4 mẫu bằng wgpu thuần (WP-MSAA 3.9), dùng chung với
+//!   `src/gpu/msaa_probe_tests.rs`; test clip 4x dùng từ b6.
 #![allow(dead_code)]
+
+pub mod scissor_probe;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};

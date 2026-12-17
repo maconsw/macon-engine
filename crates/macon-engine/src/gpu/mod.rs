@@ -17,6 +17,8 @@
 //!   pool target (`TargetPool`: texture viewport, pipeline ghép) dựng trên sổ thuần CPU `targets::book`.
 //! - `lock`: khoá toàn cục tuần tự hoá vòng đời device (offscreen và test đơn vị tạo device).
 //! - `limits_probe` (chỉ test): ĐO-WEBGPU, nhu cầu storage buffer của gradient so với `Limits::default()`.
+//! - `msaa_probe_tests` (chỉ test, WP-MSAA b0): dò khả năng 4 mẫu của adapter bằng wgpu thuần (định dạng, vị trí
+//!   mẫu, resolve sRGB, scissor), nạp phép dò scissor dùng chung ở `tests/common/scissor_probe.rs`.
 //! - `damage_tests` (chỉ test): mô hình CPU tham chiếu của damage, đi cùng đường hình học với `draw`.
 //!
 //! Module riêng tư: bên ngoài chỉ dùng các tên `pub(crate)` re-export ở đây. Phụ thuộc trong module đi một
@@ -35,6 +37,8 @@ mod instance;
 #[cfg(test)]
 mod limits_probe;
 mod lock;
+#[cfg(test)]
+mod msaa_probe_tests;
 mod paint;
 mod pipeline;
 mod plan;

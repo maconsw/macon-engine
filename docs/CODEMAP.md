@@ -205,6 +205,7 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Hiển thị: `mod` (nội bộ)
 - Trách nhiệm: Toàn bộ phần GPU của engine (wgpu), chia theo trách nhiệm:
 - Tệp:
+  - `tests/common/scissor_probe.rs` (test-only): Phép dò adapter bằng wgpu thuần cho WP-MSAA (b0, `changes/WP-MSAA.md` 3.9): vẽ vài cảnh nhỏ ở 1 và 4 mẫu, đọc ảnh đã resolve về và phân loại scissor 4 mẫu thành `Clean` (sạch), `KnownLeak` (lọt đúng một hàng trên và một cột trái, như llvmpipe ở mục 2.4) hoặc `Other` (mọi sai khác còn lại).
   - `src/gpu/admit.rs`: Phép nhận chỗ duy nhất của bộ vẽ (bất biến "thả `R` trước" của E-D3; Codex ed3a-r1 #1, #2).
   - `src/gpu/admit/tests.rs` (test-only): (test đơn vị)
   - `src/gpu/batch.rs`: Gộp lệnh vẽ liên tiếp cùng loại thành lượt vẽ (giữ thứ tự lớp) và chia instance thành các buffer không vượt giới hạn của device.
@@ -218,6 +219,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/gpu/limits_probe.rs` (test-only): ĐO-WEBGPU (ADR 0019 mục 8.1, chỉ test): nhu cầu storage buffer của gradient (WP-GRAD) có nằm trong `Limits::default()` của wgpu không, và giới hạn thật của adapter phần mềm.
   - `src/gpu/lock.rs`: Khóa toàn cục tuần tự hoá vòng đời GPU (tạo/dùng/huỷ device) trong một tiến trình.
   - `src/gpu/mod.rs`: (gốc module, mô tả ở trên)
+  - `src/gpu/msaa_probe_tests.rs` (test-only): WP-MSAA b0 (chỉ test; `changes/WP-MSAA.md` 3.9, mục 5): dò khả năng 4 mẫu của adapter bằng wgpu thuần, không gọi và không đổi mã sản phẩm. Mỗi phép dò chạy trên từng adapter mà bộ vẽ offscreen có thể chọn (cùng yêu cầu như `OffscreenRenderer::new`: `force_fallback_adapter` bật và tắt, bỏ trùng theo tên và backend) và in một dòng ổn định `MEASURED msaa-<phép dò> adapter="..." backend=...`, ghi thẳng vào stderr nên đọc được trong log CI cả khi không có `--nocapture` (lavapipe ở job `gpu-linux`, WARP ở job `check` Windows):
   - `src/gpu/paint.rs`: Buffer paint của gradient (WP-GRAD): mã hoá gradient của hình chữ nhật thành mảng `u32` mà fragment shader `paint_rect.wgsl` đọc (storage buffer chỉ đọc), dedupe trong một lớp, trần stop của khung và lý do lùi.
   - `src/gpu/pipeline.rs`: Pipeline render dùng chung: hình chữ nhật (màu đặc, và gradient với pipeline riêng), bóng giải tích (pipeline riêng) và quad có texture (atlas glyph, viewport).
   - `src/gpu/plan.rs`: Kế hoạch khung (ADR 0015 QĐ-7, WP-RT1 3.1 và 3.3): danh sách pass dựng trên CPU, kiểm trước khi encode (luật K1–K11; K12 ở `declare`), khoảng sống và đỉnh byte của target tạm, và máy trạng thái một lần thử (bảng 4.3).
@@ -240,9 +242,9 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `src/gpu/timer.rs`: Đo thời gian GPU của các render pass bằng timestamp query. Chỉ để benchmark: mặc định tắt, và chỉ có khi adapter hỗ trợ `TIMESTAMP_QUERY`. Bật thì mỗi lần `render` chờ GPU xong để đọc số (offscreen vốn chờ lúc đọc ảnh về); đừng bật trong ứng dụng thật.
   - `src/gpu/unpremultiply.rs`: Đầu ra cho bề mặt `PostMultiplied` (ADR 0015 QĐ-8, "Surface — alpha mode"): trình ghép tự nhân alpha nên bề mặt phải chứa alpha THẲNG, còn mọi pipeline ghi premultiplied tuyến tính. Khung được vẽ vào một đích trung gian cỡ bề mặt, cùng định dạng (pipeline dựng cho định dạng đó), rồi pass cuối (`unpremultiply.wgsl`) chia RGB cho alpha trong không gian tuyến tính khi chép lên bề mặt. Chỉ bề mặt `PostMultiplied` dùng module này; mode khác vẽ thẳng lên bề mặt như trước.
 - API (mục `pub` cấp tệp gốc `src/gpu/mod.rs`):
-  - fn: `non_test_lines` L92 (test-only)
-  - mod: `damage_tests` L30 (test-only)
-  - `pub use`: `AdmitItem` L53, `Fault` L105 (test-only), `FaultPoint` L105 (test-only), `Gpu` L58, `MAX_FRAME_RETRIES` L73 (test-only), `MAX_PENDING_UPLOAD_BYTES` L105 (test-only), `MUTATION` L76 (test-only), `Mutation` L76 (test-only), `PaintFallback` L70 (test-only), `PlanFault` L60 (test-only), `RETRY_AFTER_FRAMES` L76 (test-only), `Renderer` L86, `SCENE_TARGET_NAME` L80 (test-only), `admit_log` L55 (test-only), `admit_probe` L57 (test-only), `arm_fault` L105 (test-only), `checked_target_size` L87, `drawn_outcome` L61, `lock_gpu` L66, `offscreen_result` L61, `presented_attempt_outcome` L64 (test-only), `recovery_after` L73 (test-only), `retained_mutated` L76 (test-only), `scene_drop_log` L80 (test-only), `scene_select_log` L80 (test-only), `set_destroy_hook` L68 (test-only), `set_lock_hook` L68 (test-only), `set_reserve_first` L81 (test-only), `set_test_blit_tint` L60 (test-only), `shadow_model` L85 (test-only), `surface_attempt_outcome` L64 (test-only), `surface_failure_outcome` L64 (test-only), `test_gpu` L68 (test-only), `test_watchdog` L68 (test-only)
+  - fn: `non_test_lines` L96 (test-only)
+  - mod: `damage_tests` L32 (test-only)
+  - `pub use`: `AdmitItem` L57, `Fault` L109 (test-only), `FaultPoint` L109 (test-only), `Gpu` L62, `MAX_FRAME_RETRIES` L77 (test-only), `MAX_PENDING_UPLOAD_BYTES` L109 (test-only), `MUTATION` L80 (test-only), `Mutation` L80 (test-only), `PaintFallback` L74 (test-only), `PlanFault` L64 (test-only), `RETRY_AFTER_FRAMES` L80 (test-only), `Renderer` L90, `SCENE_TARGET_NAME` L84 (test-only), `admit_log` L59 (test-only), `admit_probe` L61 (test-only), `arm_fault` L109 (test-only), `checked_target_size` L91, `drawn_outcome` L65, `lock_gpu` L70, `offscreen_result` L65, `presented_attempt_outcome` L68 (test-only), `recovery_after` L77 (test-only), `retained_mutated` L80 (test-only), `scene_drop_log` L84 (test-only), `scene_select_log` L84 (test-only), `set_destroy_hook` L72 (test-only), `set_lock_hook` L72 (test-only), `set_reserve_first` L85 (test-only), `set_test_blit_tint` L64 (test-only), `shadow_model` L89 (test-only), `surface_attempt_outcome` L68 (test-only), `surface_failure_outcome` L68 (test-only), `test_gpu` L72 (test-only), `test_watchdog` L72 (test-only)
 - Phương thức (`impl Type`):
   - `Admit` (`src/gpu/admit.rs:84`): `new` L86, `absent` L92, `room` L114, `admit` L121
   - `BatchPlan` (`src/gpu/batch.rs:48`): `push` L49
@@ -294,7 +296,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:900`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 245
+- Test đơn vị trong module (`#[test]`): 256
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
