@@ -1271,6 +1271,7 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   | `9dd8ade` Let the plan root draw into an MSAA attachment | `FramePlan::root` nhận `attachment: Option<TargetId>`: pass lớp chính vẽ vào nó với `Clear`, `Discard` và resolve vào đích; `None` như cũ. Mô hình ngẫu nhiên của kế hoạch sinh thêm lớp chính 4 mẫu |
   | `aa397ad` Draw 4x offscreen frames on the direct path | `Gpu::msaa_attachment` (chọn và `acquire` trước `choose_path`), `encode_pass` nhận `DrawTarget` (view, số mẫu, view resolve), `TargetPool::msaa_desc` và cờ `TRANSIENT`, test `offscreen/msaa_tests.rs`, CODEMAP |
   | `3bf8a5c` Add the b3 drawing mutants to the MSAA kit | MS-43 đến MS-52 và oracle của chúng |
+  | `e4169a2` Record the b3 mutant run of the MSAA kit | `changes/WP-MSAA-mutations.md` mục "b3" |
 
   **Cách chạy.** Khung không viewport, không `R`: xin một attachment 4 mẫu cỡ đích từ pool, vẽ lớp chính vào đó và resolve
   trong cùng pass. Attachment là ô tạm bình thường của pool: thả ở `end_frame`, khung sau dùng lại, quá hạn thì bị thả theo
@@ -1383,6 +1384,14 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
 
   **Đề xuất ngoài phạm vi:** cho `rect.wgsl` dùng `position.xy` như `paint_rect.wgsl`. Thí nghiệm ở trên cho thấy mọi lệch
   giữa `Off` và `X4` đã đo biến mất. Đổi shader có thể đổi ảnh `Off`, nên cần một bước riêng có A/B và golden.
+
+  **Cổng ở `202c7fb`** (`msaab3-gate-1217`, `REMOTE_EXIT=0`, log không lọc): fmt, clippy `-D warnings`, `cargo doc`
+  `-D warnings`, `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture` (37 khối `test result: ok`, 1.341 qua
+  = 1.328 + 13 test mới, 0 đỏ, 32 bỏ qua `#[ignore]`), `check_boundaries`, 282 test của `tools/`, `generate_codemap
+  --check`, `check_user_docs`, wasm32: `GATE_EXIT=0`. Log không có `FAILED`. `SKIPPED:` **0**. `SKIPPED-CAPABILITY:` 3: hai
+  dòng như b2, thêm `msaa-scissor-leak` của `x4_clips_are_exact_on_the_direct_path`. Các dòng `panicked` là test
+  `should_panic` hay `catch_unwind`, các dòng `error[E…]` là doctest `compile_fail`, như b2. Sau `202c7fb` chỉ tài
+  liệu này đổi.
 
   **Chưa kiểm sau b3:** các lệch 1/255 của `random_gradient_rects`, `blit_tint_below_one`,
   `retained_frames_equal_direct_frames` (có viewport hoặc `R`, tới b5 mới vẽ 4 mẫu) có cùng nguyên nhân hay không; test 4
