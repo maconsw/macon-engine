@@ -7,8 +7,11 @@
 //! - Bề mặt `PostMultiplied`: ảnh `X4` so với `Off` theo quy tắc một mã texel của nền trong suốt (6.3), và đích trung gian
 //!   không bị từ chối khi chỉ attachment rảnh của khung trước làm thiếu chỗ (3.6, 3.7).
 //!
-//! Không có ở đây (cần cửa sổ thật): `Surface::configure`, `get_current_texture`, `present`, và việc `platform::run` truyền
-//! `WindowConfig::msaa` cho `Renderer::new`.
+//! - Điểm nối `platform` → `Renderer::new`: quét nguồn `platform/mod.rs` (không mở cửa sổ), đối số số mẫu là
+//!   `self.config.msaa`.
+//!
+//! Không có ở đây (cần cửa sổ thật): `Surface::configure`, `get_current_texture`, `present`, và việc chạy `platform::run`
+//! thật với `X4` (xem tay: nợ #116, mục 10 của `changes/WP-MSAA.md`).
 
 use std::sync::Arc;
 
@@ -73,6 +76,73 @@ fn staging_format_without_a_byte_size_is_a_named_error() {
              kỳ vọng Error::Surface nêu tên định dạng"
         );
     }
+}
+
+/// Đối số của lời gọi bắt đầu ngay sau `(` mở ở đầu `rest`: tách theo dấu phẩy ở mức ngoài cùng tới `)` khớp, bỏ mọi
+/// khoảng trắng và đối số rỗng (dấu phẩy cuối của rustfmt).
+fn call_arguments(rest: &str) -> Vec<String> {
+    let mut depth = 0_usize;
+    let mut args = vec![String::new()];
+    for c in rest.chars() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' if depth == 0 => break,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                args.push(String::new());
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(arg) = args.last_mut() {
+            arg.push(c);
+        }
+    }
+    args.iter()
+        .map(|a| a.split_whitespace().collect::<String>())
+        .filter(|a| !a.is_empty())
+        .collect()
+}
+
+/// Điểm nối `platform::run` → `Renderer::new` (Codex b7 vòng 1), kiểm bằng quét nguồn vì CI và home1 không mở được cửa
+/// sổ: phần mã không test của `platform/mod.rs` (bỏ comment) gọi `Renderer::new` đúng MỘT lần, đối số số mẫu (cuối)
+/// là `self.config.msaa`, và `Runner` giữ nguyên `WindowConfig` mà `run` nhận (trường viết tắt `config,`). Không thay
+/// cho việc xem tay một cửa sổ thật (nợ #116).
+#[test]
+fn platform_passes_the_window_msaa_to_the_renderer() {
+    let lines = super::non_test_lines(include_str!("../platform/mod.rs"));
+    let code = lines
+        .iter()
+        .map(|line| line.split("//").next().unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let what = "test=platform_passes_the_window_msaa_to_the_renderer tệp=platform/mod.rs";
+    let call = "Renderer::new(";
+    let calls: Vec<Vec<String>> = code
+        .match_indices(call)
+        .map(|(at, _)| call_arguments(&code[at + call.len()..]))
+        .collect();
+    assert_eq!(
+        calls.len(),
+        1,
+        "{what}: phải gọi `{call}..)` đúng một lần, được {calls:?}"
+    );
+    assert_eq!(
+        calls[0].len(),
+        3,
+        "{what}: `Renderer::new(cửa sổ, cỡ, msaa)`, được {:?}",
+        calls[0]
+    );
+    assert_eq!(
+        calls[0][2], "self.config.msaa",
+        "{what}: số mẫu của bộ vẽ cửa sổ phải là `WindowConfig::msaa` của cấu hình, được {:?}",
+        calls[0]
+    );
+    let stored = lines.iter().filter(|line| line.trim() == "config,").count();
+    assert_eq!(
+        stored, 1,
+        "{what}: `Runner` phải giữ nguyên `config` mà `run` nhận (`config,`), thấy {stored} dòng"
+    );
 }
 
 /// `window_gpu` (đường `Renderer::new`) hỏi khả năng 4 mẫu của CHÍNH định dạng mà bề mặt chọn, không phải định dạng của
