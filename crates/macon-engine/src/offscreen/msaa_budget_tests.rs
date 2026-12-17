@@ -915,6 +915,8 @@ fn a_refused_attachment_keeps_the_scene_target_and_other_idle_slots() {
     let got = pool.frame(0, 1);
     assert_eq!(got, (vec![1], 1, (pool.scene, pool.view)));
     assert!(pool.x4.gpu.retained.state() != SceneTargetState::Absent);
+    let created = pool.x4.gpu.retained.counters().created;
+    assert_eq!(created, 1, "R không bị thả rồi cấp lại trong khung");
 }
 
 /// N1 không thả gì; N2 (vừa khi thả ô rảnh) giữ `R`; N3 (chỉ vừa khi thả cả `R`) thả ô rảnh và `R`.

@@ -854,6 +854,7 @@ fn a_sample_change_never_reuses_the_scene_content() {
 #[test]
 fn the_scene_remembers_the_samples_it_was_drawn_with() {
     let mut h = Harness::new();
+    h.frame(true, input_at(damage(SMALL), MSAA_SAMPLES), CLEAN);
     h.f.arm(Grant::YES);
     h.m.begin_frame(true, false, SIZE, &mut h.f);
     let d = h.m.select(input_at(damage(SMALL), MSAA_SAMPLES), &mut h.f);
@@ -1566,10 +1567,9 @@ fn run_all() -> Result<Coverage, String> {
 
 #[test]
 fn reference_model_matches_on_random_sequences() {
-    let cov = match run_all() {
-        Ok(cov) => cov,
-        Err(e) => panic!("{e}"),
-    };
+    let result = run_all();
+    assert!(result.is_ok(), "{}", result.err().unwrap_or_default());
+    let cov = result.unwrap_or_default();
     eprintln!("độ phủ mô hình tham chiếu ({SEEDS} chuỗi): {cov:?}");
     for (name, n) in [
         ("F", cov.full),
