@@ -882,3 +882,71 @@ Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp (dò
     left: 5
    right: 6
   ```
+
+Các dòng `:200`, `:201` ở trên là của oracle lúc `4f64ff4`; msaab2-fix1 viết lại oracle này (mục dưới).
+
+## b2 fix1: oracle đếm theo thời điểm, MS-42
+
+Codex b2 vòng 1: `off_creates_only_single_sample_pipelines` chỉ đếm sau ba khung (6 pipeline 1 mẫu, 0 nhiều mẫu), nên
+vẫn qua nếu gradient và bóng bị chuyển sang tạo ngay khi dựng bộ vẽ (tổng cuối vẫn 6). Oracle nay khẳng định ngay sau
+`Gpu::new` đúng `(4, 0)` và ô gradient, bóng còn rỗng; sau mỗi khung (khung đầu có gradient và bóng) hai biến thể đó đã
+có và số đếm là `(6, 0)`. Đột biến mới **MS-42** ("gradient và bóng tạo biến thể 1 mẫu ngay khi dựng bộ vẽ"): mã kế
+tiếp liền sau MS-41, số lớn nhất ở 6.4 (MS-26) và kit; self-test `test_b2_extra_ids_follow_every_id_of_b1` đòi dãy liền.
+
+Kit cũng từ chối `--only` không nêu mã nào (`--only ""`, `--only ",,,"`): `INFRA_ERROR: --only names no mutant id`,
+`KIT_STATUS=1`, mã thoát 1, không chạy lượt nền (trước đó: 0 oracle, 0 đột biến, `KIT_STATUS=0`).
+
+Lượt `msaab2-fix1-a-1217` (home1, Python 3.10.12; bản sao không `.git`, trùng từng tệp với `9e969df`, cộng tệp đo tạm của A/B ở
+`tests/offscreen/rt1_ab.rs` và bản kit bỏ phép kiểm, cả hai chỉ ở bản sao):
+
+```sh
+python3 -B -m unittest discover -s changes/WP-MSAA-mutations -p test_*.py
+python3 changes/WP-MSAA-mutations/run.py --only ""     # và --only ",,,"
+python3 changes/WP-MSAA-mutations/run.py --only MS-18,MS-37,MS-41,MS-42 > kit-new.log
+# oracle cũ: gpu/pipeline_tests.rs của 475c392 đặt vào bản sao, rồi
+python3 changes/WP-MSAA-mutations/run.py --only MS-42 > kit-old.log
+```
+
+Self-test 25/25 qua (24 + `test_main_rejects_an_only_list_without_ids`). Cùng self-test trên bản kit bỏ phép kiểm danh
+sách rỗng: **đỏ**, `FAIL: test_main_rejects_an_only_list_without_ids`, `AssertionError: ValueError not raised : ''`.
+Hai lệnh `--only` rỗng: mỗi lệnh in `INFRA_ERROR: --only names no mutant id`, `KIT_STATUS=1`, mã thoát 1.
+
+Oracle mới: nền 2/2 `PASS`; **5/5 lần chạy oracle `KILLED`**; `KIT_STATUS=0`. Chạy lại MS-18, MS-37, MS-41 vì oracle
+của chúng đổi. Oracle cũ (`475c392`): nền `PASS`, MS-42 **`SURVIVED`**, `KIT_STATUS=1`: đúng lỗ hổng Codex nêu.
+
+| đột biến | oracle | oracle cũ | oracle mới |
+|---|---|---|---|
+| MS-18 | `off_creates_only_single_sample_pipelines` | `KILLED` (`:200`) | `KILLED` (`:169`, ngay sau `Gpu::new`: `(4, 1)` ≠ `(4, 0)`) |
+| MS-37 | `per_samples_creates_each_variant_once` | `KILLED` (`:45`) | `KILLED` (`:45`, 3 ≠ 1) |
+| MS-37 | `off_creates_only_single_sample_pipelines` | `KILLED` (`:201`) | `KILLED` (`:215`, sau khung 1: `(8, 0)` ≠ `(6, 0)`) |
+| MS-41 | `off_creates_only_single_sample_pipelines` | `KILLED` (`:201`) | `KILLED` (`:206`, sau khung 0: `(true, false)` ≠ `(true, true)`) |
+| MS-42 | `off_creates_only_single_sample_pipelines` | **`SURVIVED`** | `KILLED` (`:169`, ngay sau `Gpu::new`: `(6, 0)` ≠ `(4, 0)`) |
+
+### MS-42: Gradient và bóng tạo biến thể 1 mẫu ngay khi dựng bộ vẽ (không chờ khung đầu cần chúng)
+
+Tệp `crates/macon-engine/src/gpu/context.rs`, hai điểm vá, mỗi điểm thay đúng một lần khớp:
+
+```diff
+-        let paint = PaintState::new(&device, format);
++        let mut paint = PaintState::new(&device, format);
++        paint.ensure_pipeline(&device, 1);
++        let mut shadow = ShadowState::new(format);
++        shadow.ensure_pipeline(&device, 1);
+```
+
+```diff
+-            shadow: ShadowState::new(format),
++            shadow,
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::pipeline_tests::off_creates_only_single_sample_pipelines --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::pipeline_tests::off_creates_only_single_sample_pipelines' (2954620) panicked at crates/macon-engine/src/gpu/pipeline_tests.rs:169:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 993 filtered out; finished in 0.22s
+  assertion `left == right` failed: ngay sau Gpu::new: đúng bốn pipeline 1 mẫu (hình, chữ, chữ màu, ghép), không pipeline nhiều mẫu
+    left: (6, 0)
+   right: (4, 0)
+  ```
+
+- Cùng lệnh, oracle cũ của `475c392`: **SURVIVED**, exit 0, `test result: ok. 1 passed`.
