@@ -2046,6 +2046,8 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   | `bfff7b5` Add the Msaa option to WindowConfig | `runtime/event.rs`, `platform/mod.rs` truyền `config.msaa`; `tests/api_hygiene.rs`; CODEMAP |
   | `c9fc436` Document the window MSAA option in the SDK guide | `SDK.md` mục MSAA |
   | `b40c356` Add the b7 mutants to the MSAA kit | MS-20, MS-134 đến MS-143 |
+  | `a09a82a` Record the b7 results of WP-MSAA | mục 9.3, 10 của tệp này; `WP-MSAA-mutations.md` |
+  | `299578a` Keep the staging tests module private | sửa lỗi gate lần 1 (xem "Gate"), chỉ mã `cfg(test)` |
 
   Trạng thái của `7555b6e` (nền tảng truyền `Msaa::Off`) được dựng riêng ngoài repo để sinh CODEMAP của chính commit đó và kiểm
   `cargo fmt --check && cargo clippy --workspace --all-targets --locked -- -D warnings` (`msaab7-c1check`, `REMOTE_EXIT=0`).
@@ -2130,11 +2132,34 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   **Lệch so với kế hoạch, chỗ kế hoạch chưa nói** (không có mâu thuẫn chặn):
   1. Hàng b7 của mục 5 ghi tệp `gpu/surface.rs`, `unpremultiply.rs`, `platform/mod.rs`, `runtime/event.rs`; thêm `gpu/mod.rs` (đăng ký module test) và
      tệp test mới `gpu/window_msaa_tests.rs`, vì kit chỉ nhận oracle ở tệp test riêng (không đọc `mod tests` nội tuyến). Các hàm dựng khung, đọc ảnh
-     của `unpremultiply::tests` mở `pub(in crate::gpu)` để dùng lại, không chép.
+     của `unpremultiply::tests` mở `pub(in crate::gpu)` để dùng lại, không chép; `mod tests` vẫn riêng, các hàm đó xuất lại bằng
+     `#[cfg(test)] pub(super) use tests::{..}` (`299578a`, xem "Gate").
   2. `MsaaAttachment` rảnh cũng làm từ chối đích trung gian ở đường lùi của cửa sổ: thả **chỉ** attachment (không thả texture viewport rảnh) để `Off`
      y như cũ; MS-138 ghim điều đó.
   3. `PostMultipliedOutput::new` đổi thành `Result` (định dạng không có số byte), thay cho việc loại ở kiểu: định dạng tới đó đã qua `output_format`
      ở `Gpu::with_health`, nên nhánh lỗi chỉ là lưới an toàn, kiểm bằng hàm thuần.
+
+  **Gate đầy đủ** (home1, lệnh gate của nhiệm vụ, nguyên văn, không lọc):
+  - Lần 1, `msaab7-gate-1` ở `a09a82a`: **đỏ, mã thoát 101** ở `--lib`: 1042 qua, 2 đỏ, 15 bỏ qua. Hai test quét nguồn
+    `gpu::frame_timer::tests::window_path_sources_never_wait_for_the_gpu` ("unpremultiply.rs gọi wait_indefinitely trên đường cửa sổ") và
+    `gpu::context::tests::queue_submit_lives_only_in_submit_frame_and_wait_idle` (thấy `submit` trong `pass_table`/`read_rgba`). Nguyên nhân là lỗi
+    của b7: đổi `mod tests` thành `pub(super) mod tests` làm `gpu::non_test_lines` không thấy chỗ hết mã sản phẩm (nó tìm dòng bắt đầu bằng
+    `mod tests`), nên mã test bị tính là mã đường cửa sổ. Không có mã sản phẩm nào chờ GPU hay submit thêm. Sửa ở `299578a`: `mod tests` riêng
+    trở lại, xuất lại bằng `pub(super) use`; không nới bộ quét. Kiểm `msaab7-fix-1`: fmt, clippy `-D warnings`, 13 test liên quan (hai test quét
+    và các test của `window_msaa_tests`, `unpremultiply`) qua, `REMOTE_EXIT=0`.
+  - Lần 2, `msaab7-gate-2` ở `299578a`: **`GATE_EXIT=0`, `REMOTE_EXIT=0`.** `cargo test`: 37 dòng kết quả, **1409 qua, 0 đỏ, 32 bỏ qua**
+    (`#[ignore]` có sẵn); số dòng `SKIPPED:` = **0**. Unittest công cụ 282 qua; `Ranh giới kiến trúc: OK`; `CODEMAP: khớp mã`; `check_user_docs: OK`
+    (dòng "1 vi phạm" trong log là của một test unittest dựng tệp giả); wasm `cargo check` qua. Adapter: llvmpipe LLVM 15.0.7 (Vulkan).
+  - `SKIPPED-CAPABILITY` ở lần 2 (10 dòng, đều có từ trước b7): `msaa-scissor-leak` cho `gpu::msaa_probe_tests::scissor_probe_is_clean_or_the_known_leak`,
+    `offscreen::msaa_tests::x4_clips_are_exact_on_the_direct_path` và 7 test kẹp của test tích hợp (`clip_inside_a_viewport_only_applies_inside_it`,
+    `clip_partly_or_fully_outside_the_target_does_not_fail`, `clip_with_text_rect_and_viewport_cuts_all_of_them`,
+    `group_does_not_affect_later_or_earlier_primitives_and_keeps_order`, `nested_clips_show_only_the_intersection`,
+    `nothing_outside_the_clip_changes_at_every_dpi`, `viewport_is_cut_by_outer_clip_and_matches_viewport_rounding`), phần 4 mẫu, probe
+    `known-leak`; và một dòng "adapter mặc định … là adapter phần mềm, không có VRAM riêng". Test mới của b7 không có dòng nào.
+  - Kit và A/B chạy ở `b40c356`. `299578a` chỉ đổi mã `cfg(test)` (cách xuất các hàm test), không đổi mã sản phẩm, nên A/B không bị ảnh hưởng;
+    kit không chạy lại ở `299578a`. Đột biến chỉ vá mã sản phẩm (`surface.rs`, `unpremultiply.rs` phần trên `mod tests`, `event.rs`), các dòng đó
+    không đổi từ `b40c356`; `window_msaa_tests.rs` chỉ gộp hai dòng `use` thành một, nên các dòng assert ghi ở mục kit (`:159`, `:164`, ...) lùi
+    một dòng ở HEAD. Kết luận 11/11 là của `b40c356`.
 
   **Chưa kiểm sau b7:**
   - **Xem tay một cửa sổ thật** ở `X4` (thường và `PostMultiplied`): **nợ #116 / người ngồi máy**. Không chạy cửa sổ trên máy chủ dự án; home1 không có màn
