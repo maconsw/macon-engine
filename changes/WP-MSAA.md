@@ -202,12 +202,13 @@ pass viewport lỗi ⇒ bỏ viewport như nay; pass gốc lỗi ⇒ D **và 1 m
 Vị trí trong `draw_frame`, ngay trước `choose_path` (`draw.rs:411`):
 
 ```text
-dựng lớp → damage → choose_samples → acquire + pin attachment → choose_path(msaa = samples > 1) → sealed_plan → encode
+dựng lớp → damage → choose_samples → acquire + pin attachment → choose_path(samples) → sealed_plan → encode
 ```
 
 `samples` đưa vào `choose_path` là **số mẫu hiệu lực của pass gốc**, tức sau khi đã chọn nhánh N1–N4, không phải cấu hình (I-9).
-Trong WP này mọi pass của khung chung một số mẫu nên hai cách như nhau; với `Auto` của WP-PATH (3.10 ở đó) thì khác. Phép đổi số
-mẫu thành `FrameInput::msaa` là một hàm thuần để test CPU chạm được.
+Trong WP này mọi pass của khung chung một số mẫu nên hai cách như nhau; với `Auto` của WP-PATH (3.10 ở đó) thì khác. Hàm thuần
+`SampleChoice::samples` đổi nhánh thành số mẫu; bộ chọn nhận thẳng số đó (`FrameInput::samples`, b5 thay cho `msaa: bool`), vì
+I-10 cần chính con số chứ không chỉ "nhiều mẫu hay không".
 
 `choose_samples(&children, physical, live) -> u32`:
 
@@ -229,12 +230,18 @@ mẫu thành `FrameInput::msaa` là một hàm thuần để test CPU chạm đ�
 
 3. Mọi phép so đi qua `Accounting::admission`, nên gồm cả `reserved_gpu` và `pending_instance`. Chỉ sau khi biết nhánh
    mới hành động, rồi `acquire` và pin attachment ngay. Thứ tự N1 → N2 → N3 là thang QĐ-4 bước 1 và 3; N4 là bước 5.
-4. Mỗi khung vẽ quyết lại từ đầu. Không cần cơ chế thử lại của QĐ-15, vì phép kiểm là số học rẻ: O(v² + k·p) với `v`
-   attachment được xin, `k` cỡ khác nhau, `p` ô của pool (tìm ô rảnh cùng khoá là quét thẳng mảng ô, như
-   `PoolBook::acquire`). Số hạng `v²` là khử trùng: mỗi mô tả được so với các mô tả đứng trước, tới `v(v − 1)/2` phép so khi
-   chúng khác nhau hết. Ở b4 `v = 1` (chỉ lớp chính xin), nên không có phép so nào. **Điều kiện của b5:** khi mỗi viewport
-   đưa một mô tả, hoặc người gọi gộp cỡ trùng trước (danh sách chỉ còn `k` mô tả), hoặc đổi cách khử trùng; kèm số đo ở số
-   viewport lớn nhất của bộ cảnh đo.
+4. Mỗi khung vẽ quyết lại từ đầu. Không cần cơ chế thử lại của QĐ-15, vì phép kiểm là số học rẻ: O(v log v + k·p) với `v`
+   pass được vẽ (viewport và lớp chính), `k` cỡ khác nhau, `p` ô của pool (tìm ô rảnh cùng khoá là quét thẳng mảng ô, như
+   `PoolBook::acquire`). Số hạng `v log v` là khử trùng: người gọi sắp xếp danh sách cỡ rồi bỏ phần tử trùng liền nhau
+   (`samples::distinct`), và `choose_samples` chỉ nhận mỗi cỡ một mô tả, tăng dần. **Điều kiện của b5 đã đạt:** b4 so từng đôi,
+   tới `v(v − 1)/2` phép so. Đo số phép so khi `v` cỡ khác nhau hết (`distinct_sizes_do_not_cost_a_comparison_per_pair`):
+
+   | `v` | so từng đôi | b5 |
+   |---:|---:|---:|
+   | 16 (lớp chính và 15 viewport, lớn nhất của bộ cảnh đo) | 120 | 135 |
+   | 64 | 2.016 | 486 |
+   | 1.000 | 499.500 | 11.317 |
+   | 10.000 | 49.995.000 | 149.316 |
 
 **Tiền đề của N1–N4 (I-11).** Bất đẳng thức chỉ đúng khi bốn điều sau giữ; b4 khẳng định từng điều:
 
@@ -299,7 +306,7 @@ Ghi chú cho E-D3b: khi có đường C (`caps.copy_only`), khung `a = 0` không
 | Với | Cách làm |
 |---|---|
 | `R`, đường F | `R` 1 mẫu; pass gốc resolve vào `Persistent(Scene)`; `R` hợp lệ như thường vì resolve ghi toàn cỡ. Lệnh chép `R → Surface` không đổi |
-| `R`, đường P | Tắt khi pass gốc vẽ ở 4 mẫu (`msaa: true` ⇒ F, I-9). Khi E-D3b có P mà muốn dùng ở 4 mẫu: attachment `Discard` không giữ nội dung cũ, nên P phải vẽ `R` vào attachment trước, hoặc giữ attachment (`Store`, +56,25 MiB sống mãi ở 1440p). Cộng với C-12, oracle sẽ đỏ trên llvmpipe. Để E-D3b quyết; mặc định P tắt |
+| `R`, đường P | Tắt khi pass gốc vẽ ở 4 mẫu (`samples > 1` ⇒ F, I-9). Khi E-D3b có P mà muốn dùng ở 4 mẫu: attachment `Discard` không giữ nội dung cũ, nên P phải vẽ `R` vào attachment trước, hoặc giữ attachment (`Store`, +56,25 MiB sống mãi ở 1440p). Cộng với C-12, oracle sẽ đỏ trên llvmpipe. Để E-D3b quyết; mặc định P tắt |
 | Viewport | Mỗi lớp viewport vẽ 4x rồi resolve vào texture của nó; blit trong lớp cha dùng biến thể 4x |
 | Gradient, bóng, chữ | Không đổi shader. Không dùng `@interpolate(.., sample)` hay `sample_index`: chúng bật sample shading và làm sai `position.xy`. WP-PATH cũng phải giữ ràng buộc này |
 | Đọc về offscreen | Đọc từ đích đã resolve, sau pass; đường chép không đổi |
@@ -318,8 +325,16 @@ Trong khung: nhóm Khung, chỉ trần cứng. Cuối khung: pool xin `GpuLayer`
 | Hồ sơ (`GpuLayer`) | 1080p: MSAA 31,64 + `R` 7,91 | 1440p: MSAA 56,25 + `R` 14,06 |
 |---|---|---|
 | LowMemory 16 MiB | không giữ; tạo lại mỗi khung | không giữ |
-| Balanced 64 MiB | giữ cả hai (39,55) | không `R`: giữ; có `R`: 70,31 > 64 ⇒ giữ `R`, tạo lại attachment |
+| Balanced 64 MiB | không `R`: giữ; có `R`: giữ `R`, **tạo lại attachment** (sửa ở b5) | không `R`: giữ; có `R`: 70,31 > 64 ⇒ giữ `R`, tạo lại attachment |
 | Performance 128 MiB | giữ | giữ |
+
+**Sửa ở b5 (đo, `attachments_stay_between_frames_as_the_layer_quota_allows`).** Bản trước ghi Balanced 1080p có `R` "giữ cả hai
+(39,55)", vì so tổng với trần của loại. Sổ không chia như vậy: `macon.viewport_pool` và `macon.scene_target` cùng trọng số, nên
+khi `R` đã giữ 7,91 MiB, pool chỉ được `(64 − 7,91) / 2 = 28,05` MiB, nhỏ hơn 31,64. Attachment vì thế được tạo lại mỗi khung.
+Luật đúng: giữ khi `attachment ≤ (trần − R) / 2` nếu có `R`, và `attachment ≤ trần` nếu không. Năm ô còn lại đúng như bảng.
+
+`R` luôn thắng cả trong khung: attachment đang dùng trả phần đặt trước của nó cho sổ khi `R` xin chỗ, và cuối khung chỉ xin lại sau
+mọi ô 1 mẫu (`PoolBook::unreserve_msaa`). Không có bước này thì sau một khung đổi cỡ, attachment đã đặt trước chiếm chỗ của `R` mãi.
 
 Tạo lại mỗi khung hiện ở `targets_created` (+1 mỗi cỡ mỗi khung). Giá của `create_texture` 56,25 MiB trên RTX **chưa
 kiểm**. Cửa sổ ẩn: `GpuLayer` về 0 nên attachment bị thả, đúng ý.
@@ -557,7 +572,12 @@ loại `classify` của kit):
 | MS-23 | Nhánh N3 không thả `R` | `an_attachment_sheds_the_scene_only_when_that_is_enough` |
 | MS-24 | `select` bỏ qua `content_samples` | `a_sample_change_never_reuses_the_scene_content` |
 | MS-25 | Tổng attachment của `choose_samples` cộng quấn vòng (`wrapping_add`) | `choose_samples_overflow_falls_back_to_one_sample` |
-| MS-26 | `msaa` gửi bộ chọn đường lấy từ cấu hình thay vì số mẫu hiệu lực | `a_degraded_root_pass_may_take_the_partial_path` |
+| MS-26 | `msaa` gửi bộ chọn đường lấy từ cấu hình thay vì số mẫu hiệu lực | `a_degraded_root_pass_may_take_the_partial_path`; sửa ở b5: test này chạy bộ chọn một mình, không thấy `draw.rs`, nên oracle là `four_to_one_samples_redraws_everything` (khung thứ ba phải đi P) |
+
+Mã MS-27 đến MS-105 là đột biến thêm của kit (`changes/WP-MSAA-mutations.md`). MS-44, MS-45 đã bỏ ở b5 và không dùng lại: chúng
+bắt khung có viewport hoặc `R` vẽ 4 mẫu, nay là hành vi đúng. **MS-106 dành
+cho b6:** trường công khai `effects_degraded` không được nối (`FrameStats` hoặc `Diagnostics` luôn 0), oracle
+`effects_degraded_is_public_and_counts_each_frame_once`. Đột biến thêm tiếp theo lấy từ MS-107.
 
 Đột biến chỉ bị lỗi thoát ra trực tiếp bắt (trường hợp đầu ở trên: lỗi validation không test nào bắt qua error scope,
 vd. pipeline 1 mẫu trong pass 4 mẫu ở đường vẽ thật; hay `debug_assert` của engine) ghi là khoảng trống, như M-13/M-19
@@ -588,8 +608,8 @@ rảnh. Khung 1 ở ngân sách rộng để cả hai có `R`; thả attachment 
   sách cho nhánh N1, N4, N4. Đòi F (pass gốc 4 mẫu), F (N4, nhưng `R` còn ở 4 mẫu), P (N4, `R` đã ở 1 mẫu). Đọc I-9 theo cấu hình thì
   khung thứ ba ra F, test đỏ (MS-26).
 - `four_to_one_samples_redraws_everything` (GPU): khung 1 ở 4 mẫu, hạ ngân sách tới N4, khung 2 chỉ đổi một hình nhỏ; so từng
-  byte với `Off`, và đòi `scene_seeds` tăng 1. Test này **xanh ngay từ đầu** vì hôm nay mọi khung có `R` đi F; nó canh chừng cho
-  E-D3b, không phải bằng chứng đỏ trước. Ảnh UI giống nhau ở 4 và 1 mẫu (2.4), nên ca phân biệt được bằng **ảnh** thuộc
+  byte với `Off`, và đòi `scene_seeds` tăng 1. Với năng lực thật của sản phẩm nó **xanh ngay từ đầu** ở phần F, vì mọi khung có
+  `R` đi F. b5 chạy thêm ca bật năng lực P và C ở bản test: khung 2 vẫn phải F, khung 3 phải P; ca này đỏ với MS-24 và MS-26. Ảnh UI giống nhau ở 4 và 1 mẫu (2.4), nên ca phân biệt được bằng **ảnh** thuộc
   WP-PATH b5 (cần mép path).
 
 ### 6.6 Adapter
@@ -792,7 +812,7 @@ và ABBA ở đó chủ yếu để phát hiện hồi quy lớn.
 | Resolve sRGB tuyến tính trên RTX, trình duyệt (WARP, lavapipe CI: đã đo ở b0, mục 10) | RTX: #116; web: nợ |
 | Vị trí 4 mẫu chuẩn trên RTX (llvmpipe home1, lavapipe CI, WARP: đúng bảng chuẩn, mục 10) | #116 |
 | Golden và A/B ở 4x khi home1 không có tiến trình GPU khác | b6 |
-| Tám pixel lệch 2/255 và các lệch 1/255 của bộ bóng ngẫu nhiên: **đã giải thích ở b3** (mục 10). Các lệch 1/255 của `random_gradient_rects`, `blit_tint_below_one`, `retained_frames_equal_direct_frames` (có viewport hoặc `R`) chưa đo lại | b5 |
+| Tám pixel lệch 2/255 và các lệch 1/255 của bộ bóng ngẫu nhiên: **đã giải thích ở b3** (mục 10). Các lệch 1/255 của `random_gradient_rects`, `blit_tint_below_one`, `retained_frames_equal_direct_frames` (có viewport hoặc `R`): **đã giải thích ở b5**, cùng nguyên nhân | xong (b5) |
 | ms trên GPU thật; giá tạo lại 56,25 MiB mỗi khung | #116 |
 | `TRANSIENT_ATTACHMENT` có giảm bộ nhớ thật trên desktop không | #116; sổ không dựa vào nó |
 | Cửa sổ thật ở 4x, `PostMultiplied` thật | b7 + tay |
