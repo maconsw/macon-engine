@@ -25,7 +25,7 @@ import run
 ENG = run.ENG
 # Id của bảng 6.4 đã tới bước của chúng: b1 (MS-1..MS-8, MS-21), b2 (MS-18), b4 (MS-9..MS-13, MS-15, MS-22, MS-23,
 # MS-25), b5 (MS-14, MS-16, MS-17, MS-24, MS-26).
-PLANNED_IN_KIT = list(range(1, 20)) + list(range(21, 27))
+PLANNED_IN_KIT = list(range(1, 27))
 NAME = "gpu::targets::tests::random_pool_operations_match_the_model"
 REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
@@ -328,7 +328,7 @@ class RealTreeTest(unittest.TestCase):
         ids = [m[0] for m in run.MUTANTS]
         self.assertEqual(len(ids), len(set(ids)))
         # 6.4: MS-1..MS-8 và MS-21 kiểm được ở b1, MS-18 ở b2, MS-9..MS-13, MS-15, MS-22,
-        # MS-23, MS-25 ở b4, MS-14, MS-16, MS-17, MS-24, MS-26 ở b5, MS-19 ở b6; MS-20 thuộc b7 nên chưa có.
+        # MS-23, MS-25 ở b4, MS-14, MS-16, MS-17, MS-24, MS-26 ở b5, MS-19 ở b6, MS-20 ở b7.
         for n in PLANNED_IN_KIT:
             self.assertIn(f"MS-{n}", ids)
         for n in range(9, 27):

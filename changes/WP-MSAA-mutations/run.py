@@ -14,6 +14,9 @@ of `gpu::admit::attachment_tests`, the GPU tests of `offscreen::msaa_budget_test
 b6 adds the first oracles outside the lib test binary: `tests/offscreen/msaa.rs` (GPU, public API),
 `tests/api_hygiene.rs` (CPU) and, for MS-129, one test of each image suite that now also runs at `X4`. b6 fix1 adds two
 CPU tests of `tests/clip.rs` and drops `MACON_UPDATE_GOLDEN` from the environment of every oracle (`run_command`).
+b7 adds `gpu::window_msaa_tests` (the window path without a window: `window_gpu`, `settle_frame`, the `PostMultiplied`
+staging target; GPU tests on the software adapter, one CPU test) and two tests of `tests/api_hygiene.rs`; MS-20 of 6.4
+is reached there.
 
 POSIX only (home1 is Linux): a timeout kills the whole process group (`start_new_session` + `os.killpg`); the kit
 checks the platform first and stops with INFRA_ERROR elsewhere. Run from the root of a COPY of the worktree (e.g.
@@ -84,6 +87,9 @@ PROFILE = f"{ENG}/src/profile.rs"
 MSAA = f"{ENG}/src/graphics/msaa.rs"
 OFFSCREEN = f"{ENG}/src/offscreen.rs"
 HEADLESS = f"{ENG}/src/headless.rs"
+SURFACE = f"{ENG}/src/gpu/surface.rs"
+UNPREMULTIPLY = f"{ENG}/src/gpu/unpremultiply.rs"
+EVENT = f"{ENG}/src/runtime/event.rs"
 CLIP = f"{ENG}/tests/clip.rs"
 COMMON = f"{ENG}/tests/common/mod.rs"
 
@@ -104,6 +110,7 @@ A = "gpu::admit::attachment_tests::"
 SC = "offscreen::msaa_scene_tests::"
 R = "gpu::retained::tests::"
 M = "msaa::"
+W = "gpu::window_msaa_tests::"
 # Oracle tests: (binary, exact path): the lib test binary (`lib`), or since b6 an integration test file of `tests/`,
 # for what only the public API shows.
 P_ACCEPT = ("lib", P + "validate_accepts_a_resolved_multisampled_pass")
@@ -198,6 +205,13 @@ C_PROBE = ("clip", "a_probe_result_is_only_used_for_the_adapter_it_ran_on")
 H_DEFAULT = ("api_hygiene", "msaa_defaults_to_off")
 H_OFFSCREEN = ("api_hygiene", "offscreen_config_with_msaa")
 H_HEADLESS = ("api_hygiene", "headless_config_each_setter_changes_only_its_field")
+# b7: the window path (no window: the functions `Renderer` calls, on the software adapter) and the public option.
+W_FORMAT = ("lib", W + "window_x4_asks_the_real_surface_format")
+W_FAILED = ("lib", W + "a_failed_window_frame_releases_its_new_attachment")
+W_POST = ("lib", W + "post_multiplied_x4_matches_off")
+W_STAGING = ("lib", W + "staging_releases_idle_msaa_before_refusing")
+W_BYTES = ("lib", W + "staging_format_without_a_byte_size_is_a_named_error")
+H_WINDOW = ("api_hygiene", "window_config_with_msaa")
 
 ALL_ORACLES = [P_ACCEPT, P_K13, P_LIMITS, P_ARB, P_RESOLVE, T_BYTES, T_SIZE, T_KEY, T_FLAGS, T_TRIM, T_RANDOM,
                G_WIDE, PT_ONCE, PT_OFF, PT_BUILDS, P_ROOT, T_SAVES, OM_DRAWS, OM_CLEAR, OM_COUNTS, OM_CHILD,
@@ -207,7 +221,7 @@ ALL_ORACLES = [P_ACCEPT, P_K13, P_LIMITS, P_ARB, P_RESOLVE, T_BYTES, T_SIZE, T_K
                R_DEGRADED, R_DRAWN, R_MODEL, SC_SHARE, SC_DIRECT, SC_PARTIAL, SC_QUOTA, SC_TABLE, SC_N4, SC_N3, SC_FOUR,
                SC_BUDGET, SC_APP, SC_RANDOM, SC_IDS, SC_STAY, T_UNSUPPORTED, OM_UNSUPPORTED, M_COUNTS, M_LEVEL, M_ALLOC,
                M_HEADLESS, H_DEFAULT, H_OFFSCREEN, H_HEADLESS, I_AB, I_SHAPES, I_GRADIENT, I_EMOJI, I_RTL, I_CLIP,
-               C_JUDGE, C_PROBE]
+               C_JUDGE, C_PROBE, W_FORMAT, W_FAILED, W_POST, W_STAGING, W_BYTES, H_WINDOW]
 
 # Old kit id → current id (msaab1-fix1): the runs `msaab1-kit-1217`, `msaab1-kit2-1217`, `msaab1-kit3-1217` logged
 # the old ids, which 6.4 of the plan now gives to other mutants. Only for logs without `KIT_IDS` (b4).
@@ -872,6 +886,52 @@ MUTANTS = [
         "        if let Some((_, known)) = self.0.iter().find(|(known, _)| known == id) {\n",
         "        if let Some((_, known)) = self.0.iter().find(|(known, _)| known == id || cfg!(all())) {\n")],
      [C_PROBE]),
+    # b7: the window path. MS-20 is the id of 6.4; the extra ids follow MS-133.
+    ("MS-20", "Đích trung gian `PostMultiplied` từ chối trước khi thả attachment rảnh", [(UNPREMULTIPLY,
+        "        if over(gpu) && (gpu.release_idle_attachments() == 0 || over(gpu)) {\n",
+        "        if over(gpu) {\n")],
+     [W_STAGING]),
+    ("MS-134", "Cửa sổ `X4` không hỏi khả năng 4 mẫu của định dạng", [(SURFACE,
+        "    if msaa != Msaa::Off {\n",
+        "    if msaa != Msaa::Off && cfg!(any()) {\n")],
+     [W_FORMAT]),
+    ("MS-135", "Cửa sổ hỏi khả năng của định dạng offscreen thay vì định dạng bề mặt", [(SURFACE,
+        "            surface_features(adapter, format),\n",
+        "            surface_features(adapter, wgpu::TextureFormat::Rgba8UnormSrgb),\n")],
+     [W_FORMAT]),
+    ("MS-136", "Cửa sổ không đặt số mẫu của cấu hình", [(SURFACE,
+        "    gpu.set_samples(msaa.samples());\n",
+        "    gpu.set_samples(Msaa::Off.samples());\n")],
+     [W_FORMAT]),
+    ("MS-137", "Đường cửa sổ không gọi `finish_attachments` sau error scope", [(SURFACE,
+        "    gpu.finish_attachments(scope_failed);\n",
+        "")],
+     [W_FAILED]),
+    ("MS-138", "Đích trung gian thả mọi ô rảnh (cả texture viewport), không chỉ attachment", [(UNPREMULTIPLY,
+        "        if over(gpu) && (gpu.release_idle_attachments() == 0 || over(gpu)) {\n",
+        "        if over(gpu) && ({ gpu.release_idle_viewports(); over(gpu) }) {\n")],
+     [W_STAGING]),
+    ("MS-139", "Đích trung gian thả attachment rảnh rồi vẫn từ chối", [(UNPREMULTIPLY,
+        "        if over(gpu) && (gpu.release_idle_attachments() == 0 || over(gpu)) {\n",
+        "        if over(gpu) && (gpu.release_idle_attachments() < u64::MAX || over(gpu)) {\n")],
+     [W_STAGING]),
+    ("MS-140", "Byte mỗi pixel của đích trung gian lùi về 4 khi định dạng không có số byte", [(UNPREMULTIPLY,
+        "    Ok(output_format(format)?.bytes_per_pixel())\n",
+        "    Ok(output_format(format).map_or(4, |f| f.bytes_per_pixel()))\n")],
+     [W_BYTES]),
+    ("MS-141", "Bề mặt `PostMultiplied` ở `X4` vẽ thẳng lên bề mặt, bỏ qua đích trung gian", [(UNPREMULTIPLY,
+        "        let overflowed = gpu.draw(&staging, color, list, text_system, scale, physical);\n",
+        "        let into = if gpu.samples == 4 { target } else { &staging };\n"
+        "        let overflowed = gpu.draw(into, color, list, text_system, scale, physical);\n")],
+     [W_POST]),
+    ("MS-142", "`WindowConfig::with_msaa` không đổi trường", [(EVENT,
+        "        self.msaa = msaa;\n",
+        "        let _ = msaa;\n")],
+     [H_WINDOW]),
+    ("MS-143", "`WindowConfig` mặc định `X4`", [(EVENT,
+        "            msaa: Msaa::Off,\n",
+        "            msaa: Msaa::X4,\n")],
+     [H_DEFAULT]),
 ]
 
 VERDICTS = ["PASS", "KILLED", "SURVIVED", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR"]
@@ -969,6 +1029,7 @@ TEST_FILES = (
     f"{ENG}/tests/text_rtl_golden.rs",
     f"{ENG}/tests/clip.rs",
     f"{ENG}/tests/common/golden.rs",
+    f"{ENG}/src/gpu/window_msaa_tests.rs",
 )
 # Files of `TEST_FILES` that hold no oracle, only assertions the oracles call.
 HELPER_FILES = (f"{ENG}/tests/common/golden.rs",)
@@ -984,6 +1045,7 @@ ORACLE_SOURCES = {
     ("lib", A): f"{ENG}/src/gpu/admit/attachment_tests.rs",
     ("lib", SC): f"{ENG}/src/offscreen/msaa_scene_tests.rs",
     ("lib", R): f"{ENG}/src/gpu/retained/tests.rs",
+    ("lib", W): f"{ENG}/src/gpu/window_msaa_tests.rs",
     ("offscreen", M): f"{ENG}/tests/offscreen/msaa.rs",
     ("api_hygiene", ""): f"{ENG}/tests/api_hygiene.rs",
     ("offscreen", "rt1_ab::"): f"{ENG}/tests/offscreen/rt1_ab.rs",
