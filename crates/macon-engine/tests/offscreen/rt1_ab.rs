@@ -11,8 +11,7 @@
 //! Chỉ dùng API công khai.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use macon_engine::Error;
 use macon_engine::display_list::{DisplayList, RectPrimitive, TextPrimitive, ViewportPrimitive};
@@ -64,7 +63,7 @@ fn record(name: &str, result: Result<Image, Error>) {
     }
 }
 
-/// Nơi nhận kết quả từng ca: tên, ảnh hoặc lỗi, và số đo của khung (mặc định ở ca headless: runner chỉ trả ảnh).
+/// Nơi nhận kết quả từng ca: tên, ảnh hoặc lỗi, và số đo THẬT của đúng khung đó.
 type Sink<'a> = &'a mut dyn FnMut(String, Result<Image, Error>, FrameStats);
 
 fn software(retained: bool, msaa: Msaa) -> OffscreenRenderer {
@@ -363,12 +362,21 @@ fn squeeze_scene(frame: u32) -> DisplayList {
 /// `macon.viewport_pool` còn 4.000 B (phần dư 8.000 chia đôi theo trọng số), giữ được hai trong ba texture; trước
 /// khung 13 đăng ký lại với sàn `64 MiB − 3.840` (hạn mức pool 1.920: một texture) để runner cắt pool sau sự kiện.
 /// Mỗi khung in số texture viewport đã tạo, đang giữ và hạn mức (số texture được phép khác giữa A và B: thứ tự
-/// đặt trước/cắt đã đổi ở b2; ảnh phải giống từng byte).
+/// đặt trước/cắt đã đổi ở b2; ảnh phải giống từng byte). Số đo của mỗi khung đọc ở lần hẹn giờ kế tiếp; lần hẹn giờ sau
+/// khung cuối chỉ đọc, không xin khung.
 struct Squeeze {
     frames: u32,
     cache: Option<macon_engine::memory::CacheHandle>,
-    /// `Diagnostics::effects_degraded` đọc ở khung cuối (số khung trước nó đã hạ xuống 1 mẫu).
-    degraded: Arc<AtomicU64>,
+    measured: Arc<Mutex<Measured>>,
+}
+
+/// Số đo của ca hạn mức thiếu.
+#[derive(Default)]
+struct Measured {
+    /// `Context::frame_stats` sau từng khung, theo thứ tự khung.
+    frames: Vec<FrameStats>,
+    /// `Diagnostics::effects_degraded` sau khung mới nhất (cộng dồn).
+    degraded: u64,
 }
 
 impl Squeeze {
@@ -399,19 +407,23 @@ impl macon_engine::platform::App for Squeeze {
                 }
             }
             PlatformEvent::Timer(_) => {
+                if self.frames > 0 {
+                    let mut measured = self.measured.lock().expect("khoá");
+                    measured.frames.push(ctx.frame_stats());
+                    measured.degraded = ctx.resource_stats().diagnostics.effects_degraded;
+                }
+                if self.frames == SQUEEZE_FRAMES {
+                    return;
+                }
                 if self.frames == 12 {
                     self.squeeze(ctx, 3_840);
                 }
                 ctx.request_redraw();
-                if self.frames + 1 < SQUEEZE_FRAMES {
-                    ctx.set_timer_after(PERIOD).expect("hẹn giờ");
-                }
+                ctx.set_timer_after(PERIOD).expect("hẹn giờ");
             }
             PlatformEvent::RedrawRequested => {
                 self.frames += 1;
                 let stats = ctx.resource_stats();
-                self.degraded
-                    .store(stats.diagnostics.effects_degraded, Ordering::Relaxed);
                 let memory = ctx.memory_stats();
                 let pool = memory.cache("macon.viewport_pool", 0);
                 println!(
@@ -431,8 +443,8 @@ impl macon_engine::platform::App for Squeeze {
 }
 
 /// Ca hạn mức `macon.viewport_pool` thiếu (PM 2026-12-16, điểm 2 của báo cáo RT1-b phần 1), vẽ ở `msaa`: headless, đồng hồ
-/// ảo, 24 khung nhiều viewport, hạn mức ép cắt ở cuối khung và sau sự kiện. Trả số khung (trừ khung cuối) đã hạ xuống 1
-/// mẫu.
+/// ảo, 24 khung nhiều viewport, hạn mức ép cắt ở cuối khung và sau sự kiện. Mỗi khung đi kèm số đo của chính nó, kể cả
+/// khung cuối. Trả số khung đã hạ xuống 1 mẫu theo `Diagnostics`, đã đối chiếu với tổng của từng khung.
 fn short_pool_cases(msaa: Msaa, sink: Sink<'_>) -> u64 {
     use macon_engine::headless::{HeadlessConfig, TimeMode, run};
     let config = HeadlessConfig::new(Size::new(120.0, 40.0))
@@ -440,27 +452,42 @@ fn short_pool_cases(msaa: Msaa, sink: Sink<'_>) -> u64 {
         .with_duration(Some(std::time::Duration::from_secs(2)))
         .with_prefer_software(true)
         .with_msaa(msaa);
-    let degraded = Arc::new(AtomicU64::new(0));
-    let mut frame = 0;
+    let measured = Arc::new(Mutex::new(Measured::default()));
+    let mut images = Vec::new();
     run(
         config,
         Squeeze {
             frames: 0,
             cache: None,
-            degraded: Arc::clone(&degraded),
+            measured: Arc::clone(&measured),
         },
-        |image| {
-            frame += 1;
-            sink(
-                format!("short_pool_quota_f{frame:02}"),
-                Ok(image.clone()),
-                FrameStats::default(),
-            );
-        },
+        |image| images.push(image.clone()),
     )
     .expect("headless");
-    assert_eq!(frame, SQUEEZE_FRAMES, "số khung");
-    degraded.load(Ordering::Relaxed)
+    let measured = measured.lock().expect("khoá");
+    let count = SQUEEZE_FRAMES as usize;
+    assert_eq!(
+        (images.len(), measured.frames.len()),
+        (count, count),
+        "{msaa:?}: số ảnh và số khung có số đo"
+    );
+    let mut degraded = 0;
+    for (frame, (image, stats)) in (1_u64..).zip(images.into_iter().zip(&measured.frames)) {
+        // Số đo đúng của khung này, đã đo thật (mức `Counters`), không phải giá trị mặc định.
+        assert_eq!(
+            (stats.frame_attempt_id, stats.presented_frame_id),
+            (frame, Some(frame)),
+            "{msaa:?}, khung {frame}: số đo của khung khác"
+        );
+        assert!(stats.passes > 0, "{msaa:?}, khung {frame}: chưa đo");
+        degraded += stats.effects_degraded;
+        sink(format!("short_pool_quota_f{frame:02}"), Ok(image), *stats);
+    }
+    assert_eq!(
+        measured.degraded, degraded,
+        "{msaa:?}: `Diagnostics` khác tổng của từng khung"
+    );
+    degraded
 }
 
 /// Ghi ảnh từng khung như `rt1_ab_images`; chạy trên `main` và nhánh rồi so `sha256sum`.
@@ -530,12 +557,25 @@ fn x4_matches_off_in_every_ab_case() {
     };
     let ((off, off_degraded), (x4, x4_degraded)) = (collect(Msaa::Off), collect(Msaa::X4));
     assert_eq!((off.len(), x4.len()), (82, 82), "số ca");
+    // Khung headless cuối cùng không có khung nào sau nó để lộ việc hạ mẫu qua bộ đếm cộng dồn: kiểm riêng.
+    for (cases, msaa) in [(&off, Msaa::Off), (&x4, Msaa::X4)] {
+        let (name, _, last) = &cases[81];
+        assert_eq!(
+            (name.as_str(), last.effects_degraded),
+            ("short_pool_quota_f24", 0),
+            "{msaa:?}: khung headless cuối bị hạ"
+        );
+    }
     let (mut equal, mut differing, mut worst) = (0, 0, 0);
+    let (mut passes, mut batches, mut instance_bytes) = (0_u64, 0_u64, 0_u64);
     for ((name, a, off_stats), (x4_name, b, x4_stats)) in off.iter().zip(&x4) {
         assert_eq!(name, x4_name);
         let counts = |s: &FrameStats| (s.passes, s.batches, s.instance_bytes, s.render_path);
         assert_eq!(counts(off_stats), counts(x4_stats), "{name}");
         assert_eq!(x4_stats.effects_degraded, 0, "{name}: phải vẽ ở 4 mẫu");
+        passes += u64::from(x4_stats.passes);
+        batches += x4_stats.batches;
+        instance_bytes += x4_stats.instance_bytes;
         let (a, b) = match (a, b) {
             (Ok(a), Ok(b)) => (a, b),
             (a, b) => {
@@ -561,7 +601,8 @@ fn x4_matches_off_in_every_ab_case() {
     }
     println!(
         "MEASURED msaa b6 ab x4-vs-off cases=82 equal={equal} differing_pixels={differing} \
-         max_image_diff={worst} short_pool_degraded={x4_degraded}"
+         max_image_diff={worst} passes={passes} batches={batches} instance_bytes={instance_bytes} \
+         short_pool_degraded={x4_degraded}"
     );
     assert_eq!((off_degraded, x4_degraded), (0, 0), "không khung nào hạ");
 }
