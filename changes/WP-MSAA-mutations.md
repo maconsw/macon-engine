@@ -1,10 +1,10 @@
-# WP-MSAA: bảng đột biến (6.4, bước b1 đến b6)
+# WP-MSAA: bảng đột biến (6.4, bước b1 đến b7)
 
 Bảng đầy đủ cho `WP-MSAA.md` mục 6.4 và 10 (b1): mỗi đột biến, tệp, chuỗi thay thế CHÍNH XÁC (cũ → mới, thay đúng
 một lần khớp), lệnh chạy riêng từng oracle dự kiến (`--exact`) và kết quả thật của lượt. Bộ vá là
 [`WP-MSAA-mutations/run.py`](WP-MSAA-mutations/run.py), chép từ kit RT1 (cùng luật phân loại: `KILLED` chỉ khi test
 oracle panic ở một dòng `assert*!` của tệp test oracle). 19 đột biến ở b1, thêm 7 ở b2, 10 ở b3, 5 ở b3 fix1, 32 ở
-b4, 9 ở b4 fix1, 21 ở b5, 5 ở b5 fix1, 20 ở b6 và 4 ở b6 fix1 (các mục "b2", "b2 fix1", "b3", "b3 fix1", "b4", "b4 fix1", "b5", "b5 fix1", "b6", "b6 fix1" cuối tệp; MS-44, MS-45 của b3 đã
+b4, 9 ở b4 fix1, 21 ở b5, 5 ở b5 fix1, 20 ở b6, 4 ở b6 fix1 và 11 ở b7 (các mục "b2", "b2 fix1", "b3", "b3 fix1", "b4", "b4 fix1", "b5", "b5 fix1", "b6", "b6 fix1", "b7" cuối tệp; MS-44, MS-45 của b3 đã
 bỏ ở b5):
 
 - Mã của 6.4 kiểm được ở b1: MS-1 đến MS-8, MS-21 (MS-21 ở b1: byte đích của sổ; oracle GPU của 6.4,
@@ -3961,3 +3961,273 @@ Tệp `crates/macon-engine/tests/common/mod.rs`, thay đúng một lần khớp:
 -        if let Some((_, known)) = self.0.iter().find(|(known, _)| known == id) {
 +        if let Some((_, known)) = self.0.iter().find(|(known, _)| known == id || cfg!(all())) {
 ```
+
+## b7: đường cửa sổ và `PostMultiplied`
+
+**11 đột biến mới:** MS-20 (mã của bảng 6.4, tới bước của nó ở b7) và MS-134 đến MS-143, liền sau số lớn nhất đã dùng (MS-133). Oracle mới ở
+`src/gpu/window_msaa_tests.rs` (tệp test riêng, thêm vào `TEST_FILES` và `ORACLE_SOURCES`) và `tests/api_hygiene.rs`. Cửa sổ thật không chạy được ở
+home1 (không màn hình): các oracle gọi đúng hàm mà `Renderer` gọi (`window_gpu`, `surface::settle_frame`, `PostMultipliedOutput::staging`/`draw`)
+trên adapter phần mềm, với texture đại diện cho bề mặt. Không đột biến nào chạm `platform::run` truyền `WindowConfig::msaa` cho `Renderer::new`:
+dòng đó chỉ chạy khi có cửa sổ thật, nên là khoảng trống (xem `changes/WP-MSAA.md` mục 10, b7).
+
+```sh
+python3 -m unittest discover -s changes/WP-MSAA-mutations -p "test_*.py"
+python3 changes/WP-MSAA-mutations/run.py --only MS-20,MS-134,MS-135,MS-136,MS-137,MS-138,MS-139,MS-140,MS-141,MS-142,MS-143    # msaab7-kit-1
+```
+
+| Lượt | Nền | Cặp | Ghi chú |
+|---|---|---|---|
+| `msaab7-kit-1` (home1, llvmpipe LLVM 15.0.7, ở `b40c356`) | 7/7 `PASS` | `KILLED` **11/11**, `KIT_STATUS=0`, `REMOTE_EXIT=0` | self-test của kit: 27 test qua |
+
+| đột biến | mô tả | oracle | kết quả (dòng panic) |
+|---|---|---|---|
+| MS-20 | Đích trung gian `PostMultiplied` từ chối trước khi thả attachment rảnh | `staging_releases_idle_msaa_before_refusing` | `KILLED` (`window_msaa_tests.rs:380`) |
+| MS-134 | Cửa sổ `X4` không hỏi khả năng 4 mẫu của định dạng | `window_x4_asks_the_real_surface_format` | `KILLED` (`window_msaa_tests.rs:164`) |
+| MS-135 | Cửa sổ hỏi khả năng của định dạng offscreen thay vì định dạng bề mặt | `window_x4_asks_the_real_surface_format` | `KILLED` (`window_msaa_tests.rs:159`) |
+| MS-136 | Cửa sổ không đặt số mẫu của cấu hình | `window_x4_asks_the_real_surface_format` | `KILLED` (`window_msaa_tests.rs:159`) |
+| MS-137 | Đường cửa sổ không gọi `finish_attachments` sau error scope | `a_failed_window_frame_releases_its_new_attachment` | `KILLED` (`window_msaa_tests.rs:199`) |
+| MS-138 | Đích trung gian thả mọi ô rảnh (cả texture viewport), không chỉ attachment | `staging_releases_idle_msaa_before_refusing` | `KILLED` (`window_msaa_tests.rs:379`) |
+| MS-139 | Đích trung gian thả attachment rảnh rồi vẫn từ chối | `staging_releases_idle_msaa_before_refusing` | `KILLED` (`window_msaa_tests.rs:379`) |
+| MS-140 | Byte mỗi pixel của đích trung gian lùi về 4 khi định dạng không có số byte | `staging_format_without_a_byte_size_is_a_named_error` | `KILLED` (`window_msaa_tests.rs:71`) |
+| MS-141 | Bề mặt `PostMultiplied` ở `X4` vẽ thẳng lên bề mặt, bỏ qua đích trung gian | `post_multiplied_x4_matches_off` | `KILLED` (`window_msaa_tests.rs:313`) |
+| MS-142 | `WindowConfig::with_msaa` không đổi trường | `window_config_with_msaa` | `KILLED` (`tests/api_hygiene.rs:191`) |
+| MS-143 | `WindowConfig` mặc định `X4` | `msaa_defaults_to_off` | `KILLED` (`tests/api_hygiene.rs:57`) |
+
+Ghi chú. MS-138 đỏ ở ca "thiếu 1 byte": thả cả texture viewport rảnh (256 B) làm đích trung gian vừa, tức `X4` không bị từ chối ở chỗ `Off` bị
+từ chối; luật giữ ô rảnh khác nguyên như `Off` là để không đổi hành vi `Off` (I-1). MS-139 đỏ ở ca "vừa đúng trần". MS-141 là đột biến
+duy nhất của oracle ảnh `post_multiplied_x4_matches_off`: mã cũ (trước b7) vẽ `X4` vào đích trung gian đúng như mã mới khi số mẫu được đặt thẳng,
+nên test đó xanh ở lượt đỏ-trước; đột biến này chứng minh nó biết đỏ.
+
+#### MS-20: Đích trung gian `PostMultiplied` từ chối trước khi thả attachment rảnh
+
+Tệp `crates/macon-engine/src/gpu/unpremultiply.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-        if over(gpu) && (gpu.release_idle_attachments() == 0 || over(gpu)) {
++        if over(gpu) {
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::window_msaa_tests::staging_releases_idle_msaa_before_refusing --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::window_msaa_tests::staging_releases_idle_msaa_before_refusing' (4111661) panicked at crates/macon-engine/src/gpu/window_msaa_tests.rs:380:9:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1058 filtered out; finished in 0.36s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'gpu::window_msaa_tests::staging_releases_idle_msaa_before_refusing' (4111661) panicked at crates/macon-engine/src/gpu/window_msaa_tests.rs:380:9:
+  test=staging_releases_idle_msaa_before_refusing msaa=X4 ca=thiếu 1 byte: attachment rảnh phải được thả: [TargetDesc { size: (8, 8), format: Output { bytes_per_pixel: 4 }, samples: 4, usage: TargetUsage(1) }, TargetDesc { size: (128, 96), format: Output { bytes_per_pixel: 4 }, samples: 4, usage: TargetUsage(1) }]
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+  test gpu::window_msaa_tests::staging_releases_idle_msaa_before_refusing ... FAILED
+  ```
+
+#### MS-134: Cửa sổ `X4` không hỏi khả năng 4 mẫu của định dạng
+
+Tệp `crates/macon-engine/src/gpu/surface.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-    if msaa != Msaa::Off {
++    if msaa != Msaa::Off && cfg!(any()) {
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::window_msaa_tests::window_x4_asks_the_real_surface_format --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::window_msaa_tests::window_x4_asks_the_real_surface_format' (4111919) panicked at crates/macon-engine/src/gpu/window_msaa_tests.rs:164:28:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1058 filtered out; finished in 0.20s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'gpu::window_msaa_tests::window_x4_asks_the_real_surface_format' (4111919) panicked at crates/macon-engine/src/gpu/window_msaa_tests.rs:164:28:
+  test=window_x4_asks_the_real_surface_format ca=chính định dạng của bề mặt không có 4 mẫu msaa=X4: được Ok((Bgra8UnormSrgb, 4, false)), kỳ vọng Error::Unsupported nêu Bgra8UnormSrgb và adapter "llvmpipe (LLVM 15.0.7, 256 bits)"
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+  test gpu::window_msaa_tests::window_x4_asks_the_real_surface_format ... FAILED
+  ```
+
+#### MS-135: Cửa sổ hỏi khả năng của định dạng offscreen thay vì định dạng bề mặt
+
+Tệp `crates/macon-engine/src/gpu/surface.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-            surface_features(adapter, format),
++            surface_features(adapter, wgpu::TextureFormat::Rgba8UnormSrgb),
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::window_msaa_tests::window_x4_asks_the_real_surface_format --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::window_msaa_tests::window_x4_asks_the_real_surface_format' (4112143) panicked at crates/macon-engine/src/gpu/window_msaa_tests.rs:159:25:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1058 filtered out; finished in 0.04s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'gpu::window_msaa_tests::window_x4_asks_the_real_surface_format' (4112143) panicked at crates/macon-engine/src/gpu/window_msaa_tests.rs:159:25:
+  assertion `left == right` failed: test=window_x4_asks_the_real_surface_format ca=bề mặt sRGB, định dạng offscreen không có 4 mẫu msaa=X4
+    left: Err("not supported by the GPU adapter: 4x MSAA with resolve for target format Bgra8UnormSrgb on adapter \"llvmpipe (LLVM 15.0.7, 256 bits)\"")
+   right: Ok((Bgra8UnormSrgb, 4, false))
+  ```
+
+#### MS-136: Cửa sổ không đặt số mẫu của cấu hình
+
+Tệp `crates/macon-engine/src/gpu/surface.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-    gpu.set_samples(msaa.samples());
++    gpu.set_samples(Msaa::Off.samples());
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::window_msaa_tests::window_x4_asks_the_real_surface_format --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::window_msaa_tests::window_x4_asks_the_real_surface_format' (4112342) panicked at crates/macon-engine/src/gpu/window_msaa_tests.rs:159:25:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1058 filtered out; finished in 0.09s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'gpu::window_msaa_tests::window_x4_asks_the_real_surface_format' (4112342) panicked at crates/macon-engine/src/gpu/window_msaa_tests.rs:159:25:
+  assertion `left == right` failed: test=window_x4_asks_the_real_surface_format ca=bề mặt sRGB, định dạng offscreen không có 4 mẫu msaa=X4
+    left: Ok((Bgra8UnormSrgb, 1, false))
+   right: Ok((Bgra8UnormSrgb, 4, false))
+  ```
+
+#### MS-137: Đường cửa sổ không gọi `finish_attachments` sau error scope
+
+Tệp `crates/macon-engine/src/gpu/surface.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-    gpu.finish_attachments(scope_failed);
++
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::window_msaa_tests::a_failed_window_frame_releases_its_new_attachment --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::window_msaa_tests::a_failed_window_frame_releases_its_new_attachment' (4112566) panicked at crates/macon-engine/src/gpu/window_msaa_tests.rs:199:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1058 filtered out; finished in 0.30s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'gpu::window_msaa_tests::a_failed_window_frame_releases_its_new_attachment' (4112566) panicked at crates/macon-engine/src/gpu/window_msaa_tests.rs:199:5:
+  attachment tạo trong khung lỗi phải được thả: [TargetDesc { size: (128, 96), format: Output { bytes_per_pixel: 4 }, samples: 4, usage: TargetUsage(1) }]
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+  test gpu::window_msaa_tests::a_failed_window_frame_releases_its_new_attachment ... FAILED
+  ```
+
+#### MS-138: Đích trung gian thả mọi ô rảnh (cả texture viewport), không chỉ attachment
+
+Tệp `crates/macon-engine/src/gpu/unpremultiply.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-        if over(gpu) && (gpu.release_idle_attachments() == 0 || over(gpu)) {
++        if over(gpu) && ({ gpu.release_idle_viewports(); over(gpu) }) {
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::window_msaa_tests::staging_releases_idle_msaa_before_refusing --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::window_msaa_tests::staging_releases_idle_msaa_before_refusing' (4112824) panicked at crates/macon-engine/src/gpu/window_msaa_tests.rs:379:9:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1058 filtered out; finished in 0.30s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'gpu::window_msaa_tests::staging_releases_idle_msaa_before_refusing' (4112824) panicked at crates/macon-engine/src/gpu/window_msaa_tests.rs:379:9:
+  assertion `left == right` failed: test=staging_releases_idle_msaa_before_refusing msaa=X4 ca=thiếu 1 byte: đích trung gian
+    left: true
+   right: false
+  ```
+
+#### MS-139: Đích trung gian thả attachment rảnh rồi vẫn từ chối
+
+Tệp `crates/macon-engine/src/gpu/unpremultiply.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-        if over(gpu) && (gpu.release_idle_attachments() == 0 || over(gpu)) {
++        if over(gpu) && (gpu.release_idle_attachments() < u64::MAX || over(gpu)) {
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::window_msaa_tests::staging_releases_idle_msaa_before_refusing --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::window_msaa_tests::staging_releases_idle_msaa_before_refusing' (4113051) panicked at crates/macon-engine/src/gpu/window_msaa_tests.rs:379:9:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1058 filtered out; finished in 0.39s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'gpu::window_msaa_tests::staging_releases_idle_msaa_before_refusing' (4113051) panicked at crates/macon-engine/src/gpu/window_msaa_tests.rs:379:9:
+  assertion `left == right` failed: test=staging_releases_idle_msaa_before_refusing msaa=X4 ca=vừa đúng trần: đích trung gian
+    left: false
+   right: true
+  ```
+
+#### MS-140: Byte mỗi pixel của đích trung gian lùi về 4 khi định dạng không có số byte
+
+Tệp `crates/macon-engine/src/gpu/unpremultiply.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-    Ok(output_format(format)?.bytes_per_pixel())
++    Ok(output_format(format).map_or(4, |f| f.bytes_per_pixel()))
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::window_msaa_tests::staging_format_without_a_byte_size_is_a_named_error --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::window_msaa_tests::staging_format_without_a_byte_size_is_a_named_error' (4113329) panicked at crates/macon-engine/src/gpu/window_msaa_tests.rs:71:9:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1058 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'gpu::window_msaa_tests::staging_format_without_a_byte_size_is_a_named_error' (4113329) panicked at crates/macon-engine/src/gpu/window_msaa_tests.rs:71:9:
+  test=staging_format_without_a_byte_size_is_a_named_error định dạng Depth24PlusStencil8: được Ok(4), kỳ vọng Error::Surface nêu tên định dạng
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+  test gpu::window_msaa_tests::staging_format_without_a_byte_size_is_a_named_error ... FAILED
+  ```
+
+#### MS-141: Bề mặt `PostMultiplied` ở `X4` vẽ thẳng lên bề mặt, bỏ qua đích trung gian
+
+Tệp `crates/macon-engine/src/gpu/unpremultiply.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-        let overflowed = gpu.draw(&staging, color, list, text_system, scale, physical);
++        let into = if gpu.samples == 4 { target } else { &staging };
++        let overflowed = gpu.draw(into, color, list, text_system, scale, physical);
+```
+
+- `cargo test -p macon-engine --locked --lib -- --exact gpu::window_msaa_tests::post_multiplied_x4_matches_off --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'gpu::window_msaa_tests::post_multiplied_x4_matches_off' (4113474) panicked at crates/macon-engine/src/gpu/window_msaa_tests.rs:313:13:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1058 filtered out; finished in 0.40s
+  error: test failed, to rerun pass `-p macon-engine --lib`
+  thread 'gpu::window_msaa_tests::post_multiplied_x4_matches_off' (4113474) panicked at crates/macon-engine/src/gpu/window_msaa_tests.rs:313:13:
+  test=post_multiplied_x4_matches_off msaa=X4 scale=1 pixel=(0, 0): Off [255, 129, 0, 102], X4 [0, 0, 0, 0]: X4 phải giống Off hoặc lệch tối đa một mã ở texel nhân trước của đích trung gian (6.3, nền trong suốt)
+  note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+  test gpu::window_msaa_tests::post_multiplied_x4_matches_off ... FAILED
+  ```
+
+#### MS-142: `WindowConfig::with_msaa` không đổi trường
+
+Tệp `crates/macon-engine/src/runtime/event.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-        self.msaa = msaa;
++        let _ = msaa;
+```
+
+- `cargo test -p macon-engine --locked --test api_hygiene -- --exact window_config_with_msaa --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'window_config_with_msaa' (4113637) panicked at crates/macon-engine/tests/api_hygiene.rs:191:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --test api_hygiene`
+  thread 'window_config_with_msaa' (4113637) panicked at crates/macon-engine/tests/api_hygiene.rs:191:5:
+  assertion `left == right` failed
+    left: Off
+   right: X4
+  ```
+
+#### MS-143: `WindowConfig` mặc định `X4`
+
+Tệp `crates/macon-engine/src/runtime/event.rs`, thay đúng một lần khớp (dòng `-` cũ, dòng `+` mới):
+
+```diff
+-            msaa: Msaa::Off,
++            msaa: Msaa::X4,
+```
+
+- `cargo test -p macon-engine --locked --test api_hygiene -- --exact msaa_defaults_to_off --nocapture`: **KILLED**, exit 101, chạy 1 test: có.
+
+  ```
+  thread 'msaa_defaults_to_off' (4113739) panicked at crates/macon-engine/tests/api_hygiene.rs:57:5:
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s
+  error: test failed, to rerun pass `-p macon-engine --test api_hygiene`
+  thread 'msaa_defaults_to_off' (4113739) panicked at crates/macon-engine/tests/api_hygiene.rs:57:5:
+  assertion `left == right` failed
+    left: X4
+   right: Off
+  ```
+
+Dòng kết luận của lượt: `KIT_STATUS=0`.
