@@ -577,6 +577,38 @@ fn transient_attachments_need_a_certain_saving() {
     assert!(!super::saves_memory(None), "không biết: không đặt cờ");
 }
 
+/// WP-MSAA 3.2: 4 mẫu cần CẢ `MULTISAMPLE_X4` lẫn `MULTISAMPLE_RESOLVE` ở định dạng đích; thiếu một trong hai là
+/// `Error::Unsupported` nêu tên adapter và định dạng, không lùi âm thầm về 1 mẫu. Số mẫu khác (2, 8, 16) không thay được.
+#[test]
+fn unsupported_format_is_a_named_error() {
+    use wgpu::TextureFormatFeatureFlags as Flags;
+    let x4 = Flags::MULTISAMPLE_X4;
+    let resolve = Flags::MULTISAMPLE_RESOLVE;
+    let check =
+        |flags| super::require_msaa(flags, "Adapter Thử", wgpu::TextureFormat::Rgba8UnormSrgb);
+    for flags in [x4 | resolve, Flags::all()] {
+        assert!(super::msaa_supported(flags), "{flags:?}");
+        assert_eq!(check(flags), Ok(()), "{flags:?}");
+    }
+    let others = Flags::MULTISAMPLE_X2 | Flags::MULTISAMPLE_X8 | Flags::MULTISAMPLE_X16 | resolve;
+    for flags in [
+        Flags::empty(),
+        x4,
+        resolve,
+        others,
+        Flags::all() - x4,
+        Flags::all() - resolve,
+    ] {
+        assert!(!super::msaa_supported(flags), "{flags:?}");
+        let error = check(flags);
+        assert!(
+            matches!(&error, Err(crate::Error::Unsupported(detail))
+                if detail.contains("Adapter Thử") && detail.contains("Rgba8UnormSrgb")),
+            "{flags:?}: {error:?}"
+        );
+    }
+}
+
 /// WP-MSAA 3.7: khi cắt theo hạn mức, attachment nhiều mẫu rảnh bị thả TRƯỚC mọi ô rảnh khác (to nhất, không
 /// giữ nội dung), bất kể `idle`, `since` hay chỉ số; giữa các attachment, rồi giữa các ô còn lại, thứ tự cũ
 /// (idle lớn, since cũ, chỉ số lớn) giữ nguyên. Hai ca mà thứ tự cũ thả viewport trước: attachment ở chỉ số nhỏ

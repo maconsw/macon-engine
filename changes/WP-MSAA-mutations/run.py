@@ -11,6 +11,9 @@ direct path); its clip tests are not oracles: on an adapter with the known sciss
 a `debug_assert` of `read_back` (INFRA_ERROR), so the mutants that do that are judged by the transparent-target test.
 b3 fix1 adds the redraw test of that file (MS-55 to MS-57). b4 adds the CPU model of `gpu::samples::tests`, the CPU tests
 of `gpu::admit::attachment_tests`, the GPU tests of `offscreen::msaa_budget_tests` and one more of `gpu::format_tests`.
+b6 adds the first oracles outside the lib test binary: `tests/offscreen/msaa.rs` (GPU, public API),
+`tests/api_hygiene.rs` (CPU) and, for MS-129, one test of each image suite that now also runs at `X4`. b6 fix1 adds two
+CPU tests of `tests/clip.rs` and drops `MACON_UPDATE_GOLDEN` from the environment of every oracle (`run_command`).
 
 POSIX only (home1 is Linux): a timeout kills the whole process group (`start_new_session` + `os.killpg`); the kit
 checks the platform first and stops with INFRA_ERROR elsewhere. Run from the root of a COPY of the worktree (e.g.
@@ -49,10 +52,10 @@ Predictions are written below BEFORE the run (the `oracles` list of each mutant)
 of `changes/WP-MSAA.md` 6.4 that b1 can check (MS-21 at b1: the target byte count of the book and of the viewport
 admission; its GPU oracle of 6.4, `wide_format_attachment_respects_the_hard_budget`, comes with b4); MS-18 is the one
 of 6.4 that b2 can check. b4 can check MS-9, MS-10, MS-11, MS-12, MS-13, MS-15, MS-22,
-MS-23 and MS-25; b5 can check MS-14, MS-16, MS-17, MS-24 and MS-26. The other ids are extra
+MS-23 and MS-25; b5 can check MS-14, MS-16, MS-17, MS-24 and MS-26; b6 can check MS-19. The other ids are extra
 mutants, one per behaviour that 6.4 does not list, numbered after every id used so far by 6.4 and the kit (b1:
-MS-27..MS-36; b2: MS-37 and up; b4: MS-58 and up; b4 fix1: MS-81 and up; b5: MS-90 and up; b5 fix1: MS-107 and up, MS-106 is kept for b6); an id names ONE mutant (checked against the 6.4 table by
-`test_classify.py`). MS-19 and MS-20 belong to b6 and b7. Ids of mutants that no longer make sense
+MS-27..MS-36; b2: MS-37 and up; b4: MS-58 and up; b4 fix1: MS-81 and up; b5: MS-90 and up; b5 fix1: MS-107 and up; b6: MS-106, kept for it by 6.4, and MS-112 and up; b6 fix1: MS-130 and up); an id names ONE mutant (checked against the 6.4 table by
+`test_classify.py`). MS-20 belongs to b7. Ids of mutants that no longer make sense
 are in `RETIRED` and never come back.
 Until msaab1-fix1 the kit named three extra mutants MS-24, MS-25, MS-26, ids that 6.4 now uses for other mutants;
 they are MS-33, MS-34, MS-35 (`RENAMED`; `--report` maps the old ids of a saved log). b4 reaches MS-25 of 6.4, so every
@@ -77,6 +80,12 @@ SAMPLES = f"{ENG}/src/gpu/samples.rs"
 ADMIT = f"{ENG}/src/gpu/admit.rs"
 TEXT = f"{ENG}/src/gpu/text_render.rs"
 RESOURCE = f"{ENG}/src/resource/mod.rs"
+PROFILE = f"{ENG}/src/profile.rs"
+MSAA = f"{ENG}/src/graphics/msaa.rs"
+OFFSCREEN = f"{ENG}/src/offscreen.rs"
+HEADLESS = f"{ENG}/src/headless.rs"
+CLIP = f"{ENG}/tests/clip.rs"
+COMMON = f"{ENG}/tests/common/mod.rs"
 
 # Default per-oracle timeout (s): covers rebuilding the test binary after a patch plus the slowest oracle (the
 # random models take a few seconds each on home1; the GPU oracle a few seconds on the software adapter).
@@ -94,7 +103,9 @@ S = "gpu::samples::tests::"
 A = "gpu::admit::attachment_tests::"
 SC = "offscreen::msaa_scene_tests::"
 R = "gpu::retained::tests::"
-# Oracle tests: (binary, exact path). Every oracle is in the lib test binary.
+M = "msaa::"
+# Oracle tests: (binary, exact path): the lib test binary (`lib`), or since b6 an integration test file of `tests/`,
+# for what only the public API shows.
 P_ACCEPT = ("lib", P + "validate_accepts_a_resolved_multisampled_pass")
 P_K13 = ("lib", P + "validate_rejects_load_store_or_read_of_multisampled")
 P_LIMITS = ("lib", P + "validate_limits_sample_counts_usage_and_format")
@@ -167,13 +178,36 @@ SC_RANDOM = ("lib", SC + "random_frames_with_viewports_and_a_scene_match_off")
 SC_IDS = ("lib", SC + "a_refused_target_id_draws_the_whole_frame_at_one_sample")
 SC_STAY = ("lib", SC + "a_frame_lowered_by_target_ids_stays_at_one_sample")
 
+# b6: the public option and the public counter.
+T_UNSUPPORTED = ("lib", T + "unsupported_format_is_a_named_error")
+OM_UNSUPPORTED = ("lib", OM + "x4_without_adapter_support_is_unsupported_and_off_still_draws")
+M_COUNTS = ("offscreen", M + "effects_degraded_is_public_and_counts_each_frame_once")
+M_LEVEL = ("offscreen", M + "diagnostics_count_a_degraded_frame_at_profile_level_off")
+M_ALLOC = ("offscreen", M + "x4_allocates_one_attachment_per_pass_size_and_off_allocates_none")
+M_HEADLESS = ("offscreen", M + "headless_draws_with_the_configured_msaa")
+# Image tests that also run at `X4` since b6 (the golden ones panic in the shared helper, `HELPER_FILES`).
+I_AB = ("offscreen", "rt1_ab::x4_matches_off_in_every_ab_case")
+I_SHAPES = ("offscreen", "shapes_match_golden_at_1x")
+I_GRADIENT = ("offscreen", "paint::gradient_rects_match_the_cpu_golden_at_every_scale")
+I_EMOJI = ("text_color", "colour_emoji_matches_golden_at_1x")
+I_RTL = ("text_rtl_golden", "hebrew_matches_golden_at_100_125_150_200_percent")
+I_CLIP = ("clip", "x4_scissor_leak_is_only_the_top_row_and_left_column")
+# b6 fix1: the rules of the clip tests, on fixed pixels and fake adapters (CPU).
+C_JUDGE = ("clip", "an_x4_pixel_is_judged_by_the_off_pixel_of_the_same_adapter")
+C_PROBE = ("clip", "a_probe_result_is_only_used_for_the_adapter_it_ran_on")
+H_DEFAULT = ("api_hygiene", "msaa_defaults_to_off")
+H_OFFSCREEN = ("api_hygiene", "offscreen_config_with_msaa")
+H_HEADLESS = ("api_hygiene", "headless_config_each_setter_changes_only_its_field")
+
 ALL_ORACLES = [P_ACCEPT, P_K13, P_LIMITS, P_ARB, P_RESOLVE, T_BYTES, T_SIZE, T_KEY, T_FLAGS, T_TRIM, T_RANDOM,
                G_WIDE, PT_ONCE, PT_OFF, PT_BUILDS, P_ROOT, T_SAVES, OM_DRAWS, OM_CLEAR, OM_COUNTS, OM_CHILD,
                OM_FALLBACK, OM_TRANSIENT, OM_REDRAW, S_MODEL, S_OVERFLOW, S_RETRY, S_DRAWS, A_ORDER, A_STAY, A_ROOM,
                A_RANDOM, T_RELEASE, T_SCAN, G_ATTACH, OB_SHORT, OB_IDLE, OB_LONG, OB_SCENE, OB_RECT, OB_VIEW, OB_HARD,
                OB_SAME, OB_RETRY, OB_REDRAW, OB_N4, OB_N3, S_DISTINCT, S_EFFECTIVE, P_SHARED, T_LAST, T_YIELD, R_CHANGE,
                R_DEGRADED, R_DRAWN, R_MODEL, SC_SHARE, SC_DIRECT, SC_PARTIAL, SC_QUOTA, SC_TABLE, SC_N4, SC_N3, SC_FOUR,
-               SC_BUDGET, SC_APP, SC_RANDOM, SC_IDS, SC_STAY]
+               SC_BUDGET, SC_APP, SC_RANDOM, SC_IDS, SC_STAY, T_UNSUPPORTED, OM_UNSUPPORTED, M_COUNTS, M_LEVEL, M_ALLOC,
+               M_HEADLESS, H_DEFAULT, H_OFFSCREEN, H_HEADLESS, I_AB, I_SHAPES, I_GRADIENT, I_EMOJI, I_RTL, I_CLIP,
+               C_JUDGE, C_PROBE]
 
 # Old kit id → current id (msaab1-fix1): the runs `msaab1-kit-1217`, `msaab1-kit2-1217`, `msaab1-kit3-1217` logged
 # the old ids, which 6.4 of the plan now gives to other mutants. Only for logs without `KIT_IDS` (b4).
@@ -710,7 +744,12 @@ MUTANTS = [
          "        let drawn = std::mem::replace(&mut self.content_samples, input.samples);\n"
          "        if drawn != input.samples && !reuse_across_samples {\n")],
      [R_DRAWN]),
-    # b5 fix1 (Codex b5 round 1). MS-106 is taken by b6 (6.4).
+    # MS-106 is the id that 6.4 gave to b6 before b5 fix1 took the next ones; the rest of b6 is at the end.
+    ("MS-106", "`effects_degraded` không được cộng vào `Diagnostics`", [(CONTEXT,
+        "            .saturating_add(work.effects_degraded);\n",
+        "            .saturating_add(0);\n")],
+     [M_COUNTS, M_LEVEL]),
+    # b5 fix1 (Codex b5 round 1).
     ("MS-107", "Lỗi khai báo attachment bị nuốt: pass đó vẽ 1 mẫu trong khung 4 mẫu", [(DRAW,
         "                declared[i] = Some(plan.declare(desc, TargetKind::MsaaAttachment, slot)?);\n",
         "                declared[i] = plan.declare(desc, TargetKind::MsaaAttachment, slot).ok();\n")],
@@ -733,6 +772,106 @@ MUTANTS = [
         "            PlanPath::Partial(region) => self.push(draw(scene, Load::Load, region, reads)),\n",
         "            PlanPath::Partial(_) => {}\n")],
      [SC_FOUR]),
+    # b6: the public option (MS-19 of 6.4) and the wiring of the public counter. MS-106 is above, in id order.
+    ("MS-19", "Không hỗ trợ mà vẫn trả `true`", [(TARGETS,
+        "    flags.contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE)\n",
+        "    let _ = (flags, Flags::MULTISAMPLE_X4);\n    true\n")],
+     [T_UNSUPPORTED, OM_UNSUPPORTED]),
+    ("MS-112", "`FrameStats::effects_degraded` không được nối (luôn 0)", [(PROFILE,
+        "            effects_degraded: pick(work.effects_degraded),\n",
+        "            effects_degraded: pick(0),\n")],
+     [M_COUNTS]),
+    ("MS-113", "`FrameStats::effects_degraded` là số cộng dồn của `Diagnostics`, không phải của lần thử", [(CONTEXT,
+        "            .saturating_add(work.effects_degraded);\n",
+        "            .saturating_add(work.effects_degraded);\n"
+        "        work.effects_degraded = diagnostics.effects_degraded;\n")],
+     [M_COUNTS]),
+    ("MS-114", "`Diagnostics::effects_degraded` chỉ đếm khi profiler bật", [(CONTEXT,
+        "            .saturating_add(work.effects_degraded);\n",
+        "            .saturating_add(if self.attempt_level.counts() { work.effects_degraded } else { 0 });\n")],
+     [M_LEVEL]),
+    ("MS-115", "Khung hạ mẫu cũng cộng vào `over_budget`", [(CONTEXT,
+        "            .saturating_add(work.effects_degraded);\n",
+        "            .saturating_add(work.effects_degraded);\n"
+        "        diagnostics.over_budget += work.effects_degraded;\n")],
+     [M_COUNTS]),
+    ("MS-116", "Bộ vẽ offscreen bỏ qua `msaa` của cấu hình", [(OFFSCREEN,
+        "        gpu.set_samples(config.msaa.samples());\n",
+        "        gpu.set_samples(Msaa::Off.samples());\n")],
+     [M_ALLOC, M_COUNTS]),
+    ("MS-117", "Headless không truyền `msaa` cho bộ vẽ", [(HEADLESS,
+        "                    .with_msaa(self.config.msaa);\n",
+        "                    .with_msaa(Msaa::Off);\n")],
+     [M_HEADLESS, OM_UNSUPPORTED]),
+    ("MS-118", "Tạo bộ vẽ `X4` không hỏi adapter có hỗ trợ không", [(OFFSCREEN,
+        "        if config.msaa != Msaa::Off {\n",
+        "        if config.msaa != Msaa::Off && cfg!(any()) {\n")],
+     [OM_UNSUPPORTED]),
+    ("MS-119", "Bộ vẽ `Off` cũng đòi adapter có 4 mẫu", [(OFFSCREEN,
+        "        if config.msaa != Msaa::Off {\n",
+        "        if config.msaa != Msaa::Off || cfg!(all()) {\n")],
+     [OM_UNSUPPORTED]),
+    ("MS-120", "Chỉ đòi `MULTISAMPLE_X4`, không đòi resolve", [(TARGETS,
+        "    flags.contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE)\n",
+        "    flags.contains(Flags::MULTISAMPLE_X4)\n")],
+     [T_UNSUPPORTED]),
+    ("MS-121", "Chỉ đòi resolve, không đòi `MULTISAMPLE_X4`", [(TARGETS,
+        "    flags.contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE)\n",
+        "    flags.contains(Flags::MULTISAMPLE_RESOLVE)\n")],
+     [T_UNSUPPORTED, OM_UNSUPPORTED]),
+    ("MS-122", "`Error::Unsupported` không nêu tên adapter", [(TARGETS,
+        "for target format {format:?} on adapter {adapter:?}\"\n",
+        "for target format {format:?} on adapter {}\", adapter.len()\n")],
+     [T_UNSUPPORTED, OM_UNSUPPORTED]),
+    ("MS-123", "`Error::Unsupported` không nêu định dạng", [(TARGETS,
+        "for target format {format:?} on adapter {adapter:?}\"\n",
+        "for the target format ({} bytes) on adapter {adapter:?}\", size_of_val(&format)\n")],
+     [T_UNSUPPORTED, OM_UNSUPPORTED]),
+    ("MS-124", "`Msaa::default()` là `X4`", [(MSAA,
+        "    #[default]\n    Off,\n", "    Off,\n"), (MSAA,
+        "    X4,\n}\n", "    #[default]\n    X4,\n}\n")],
+     [H_DEFAULT]),
+    ("MS-125", "`OffscreenConfig::new()` bật `X4`", [(OFFSCREEN,
+        "            msaa: Msaa::Off,\n", "            msaa: Msaa::X4,\n")],
+     [H_DEFAULT]),
+    ("MS-126", "`HeadlessConfig::new()` bật `X4`", [(HEADLESS,
+        "            msaa: Msaa::Off,\n", "            msaa: Msaa::X4,\n")],
+     [H_DEFAULT]),
+    ("MS-127", "`OffscreenConfig::with_msaa` không đặt gì", [(OFFSCREEN,
+        "        self.msaa = msaa;\n", "        let _ = msaa;\n        self.msaa = self.msaa;\n")],
+     [H_OFFSCREEN]),
+    ("MS-128", "`HeadlessConfig::with_msaa` không đặt gì", [(HEADLESS,
+        "        self.msaa = msaa;\n", "        let _ = msaa;\n        self.msaa = self.msaa;\n")],
+     [H_HEADLESS]),
+    ("MS-129", "Pipeline 4 mẫu chỉ ghi 3 trong 4 mẫu", [(PIPELINE,
+        "        count: samples,\n",
+        "        count: samples,\n        mask: if samples == 1 { !0 } else { 0b0111 },\n")],
+     [I_AB, I_SHAPES, I_GRADIENT, I_EMOJI, I_RTL, I_CLIP]),
+    # b6 fix1 (Codex b6 round 1, and the red Windows job). MS-130 and MS-131 are invisible to a test that reads no stats
+    # of the headless frames; MS-132 and MS-133 patch the rules of the clip tests themselves, because the 4-sample half
+    # of those tests is skipped on home1 (known scissor leak).
+    ("MS-130", "Khung headless thứ 24 (khung cuối của ca hạn mức thiếu) không đủ ngân sách cho attachment", [(HEADLESS,
+        "        let list = commands.list.take().unwrap_or_default();\n",
+        "        let list = commands.list.take().unwrap_or_default();\n"
+        "        if attempt == 24 {\n"
+        "            let held = renderer.resource_stats().gpu_bytes_held;\n"
+        "            renderer.set_budget(ResourceBudget::new(held + 60_000, u64::MAX));\n"
+        "        }\n")],
+     [I_AB]),
+    ("MS-131", "Khung headless ở `X4` báo thừa một pass", [(HEADLESS,
+        "        (result.map(Some), work)\n",
+        "        let extra = u32::from(self.config.msaa != Msaa::Off);\n"
+        "        let passes = work.passes + extra;\n"
+        "        (result.map(Some), FrameWork { passes, ..work })\n")],
+     [I_AB]),
+    ("MS-132", "Test clip nhận pixel `X4` lệch `Off` hai mã", [(CLIP,
+        "    (0..4).all(|c| a[c].abs_diff(b[c]) <= 1)\n",
+        "    (0..4).all(|c| a[c].abs_diff(b[c]) <= 2)\n")],
+     [C_JUDGE]),
+    ("MS-133", "Kết quả dò scissor của adapter đầu tiên dùng cho mọi adapter", [(COMMON,
+        "        if let Some((_, known)) = self.0.iter().find(|(known, _)| known == id) {\n",
+        "        if let Some((_, known)) = self.0.iter().find(|(known, _)| known == id || cfg!(all())) {\n")],
+     [C_PROBE]),
 ]
 
 VERDICTS = ["PASS", "KILLED", "SURVIVED", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR"]
@@ -809,7 +948,7 @@ def classify(out, code, timed_out, name, mutated):
 
 
 # The test files of the oracles, each one test code from its first line to its last (a `#[cfg(test)]` module in its
-# own file). A panic is test code only there: every oracle lives in one of them.
+# own file). A panic is test code only there: every oracle lives in one of them, or calls `HELPER_FILES`.
 TEST_FILES = (
     f"{ENG}/src/gpu/plan/tests.rs",
     f"{ENG}/src/gpu/targets/tests.rs",
@@ -821,7 +960,18 @@ TEST_FILES = (
     f"{ENG}/src/gpu/admit/attachment_tests.rs",
     f"{ENG}/src/offscreen/msaa_scene_tests.rs",
     f"{ENG}/src/gpu/retained/tests.rs",
+    f"{ENG}/tests/offscreen/msaa.rs",
+    f"{ENG}/tests/api_hygiene.rs",
+    f"{ENG}/tests/offscreen/rt1_ab.rs",
+    f"{ENG}/tests/offscreen/paint.rs",
+    f"{ENG}/tests/offscreen.rs",
+    f"{ENG}/tests/text_color.rs",
+    f"{ENG}/tests/text_rtl_golden.rs",
+    f"{ENG}/tests/clip.rs",
+    f"{ENG}/tests/common/golden.rs",
 )
+# Files of `TEST_FILES` that hold no oracle, only assertions the oracles call.
+HELPER_FILES = (f"{ENG}/tests/common/golden.rs",)
 # Test binary → (file of the oracles of each module prefix). Checked against the real tree by `test_classify.py`.
 ORACLE_SOURCES = {
     ("lib", P): f"{ENG}/src/gpu/plan/tests.rs",
@@ -834,6 +984,14 @@ ORACLE_SOURCES = {
     ("lib", A): f"{ENG}/src/gpu/admit/attachment_tests.rs",
     ("lib", SC): f"{ENG}/src/offscreen/msaa_scene_tests.rs",
     ("lib", R): f"{ENG}/src/gpu/retained/tests.rs",
+    ("offscreen", M): f"{ENG}/tests/offscreen/msaa.rs",
+    ("api_hygiene", ""): f"{ENG}/tests/api_hygiene.rs",
+    ("offscreen", "rt1_ab::"): f"{ENG}/tests/offscreen/rt1_ab.rs",
+    ("offscreen", "paint::"): f"{ENG}/tests/offscreen/paint.rs",
+    ("offscreen", ""): f"{ENG}/tests/offscreen.rs",
+    ("text_color", ""): f"{ENG}/tests/text_color.rs",
+    ("text_rtl_golden", ""): f"{ENG}/tests/text_rtl_golden.rs",
+    ("clip", ""): f"{ENG}/tests/clip.rs",
 }
 
 
@@ -854,8 +1012,10 @@ def run_command(cmd, timeout):
     """(output, exit code, timed out) of `cmd`, started in a new session. On timeout: SIGKILL to the whole group
     (cargo and the test binary), then drain the output for at most `DRAIN_TIMEOUT` s; if a process outside the
     group still holds the pipe, keep the output read so far and close the pipe. `MACON_REQUIRE_GPU=1`: a GPU oracle
-    without an adapter fails instead of printing `SKIPPED` and passing."""
+    without an adapter fails instead of printing `SKIPPED` and passing. `MACON_UPDATE_GOLDEN` never reaches the child:
+    with it the golden oracles would overwrite the reference images instead of only comparing with them."""
     env = dict(os.environ, MACON_REQUIRE_GPU="1")
+    env.pop("MACON_UPDATE_GOLDEN", None)
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, env=env)
     try:
         out, _ = proc.communicate(timeout=timeout)

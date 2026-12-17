@@ -146,7 +146,10 @@ fn wide_format_attachment_respects_the_hard_budget() {
         let total = gpu.gpu_bytes_held() + work.instance_bytes;
         assert!(total <= max_gpu, "tổng {total} > trần {max_gpu}");
         assert_eq!(work.effects_degraded, degraded, "thiếu {short} byte");
-        assert_eq!(gpu.acct.effects_degraded, degraded, "thiếu {short} byte");
+        assert_eq!(
+            gpu.acct.diagnostics.effects_degraded, degraded,
+            "thiếu {short} byte"
+        );
         assert_eq!(gpu.acct.diagnostics.rects_dropped, 0);
     }
 }

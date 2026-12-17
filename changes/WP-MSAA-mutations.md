@@ -1,10 +1,10 @@
-# WP-MSAA: bảng đột biến (6.4, bước b1 đến b5)
+# WP-MSAA: bảng đột biến (6.4, bước b1 đến b6)
 
 Bảng đầy đủ cho `WP-MSAA.md` mục 6.4 và 10 (b1): mỗi đột biến, tệp, chuỗi thay thế CHÍNH XÁC (cũ → mới, thay đúng
 một lần khớp), lệnh chạy riêng từng oracle dự kiến (`--exact`) và kết quả thật của lượt. Bộ vá là
 [`WP-MSAA-mutations/run.py`](WP-MSAA-mutations/run.py), chép từ kit RT1 (cùng luật phân loại: `KILLED` chỉ khi test
 oracle panic ở một dòng `assert*!` của tệp test oracle). 19 đột biến ở b1, thêm 7 ở b2, 10 ở b3, 5 ở b3 fix1, 32 ở
-b4, 9 ở b4 fix1, 21 ở b5 và 5 ở b5 fix1 (các mục "b2", "b2 fix1", "b3", "b3 fix1", "b4", "b4 fix1", "b5", "b5 fix1" cuối tệp; MS-44, MS-45 của b3 đã
+b4, 9 ở b4 fix1, 21 ở b5, 5 ở b5 fix1, 20 ở b6 và 4 ở b6 fix1 (các mục "b2", "b2 fix1", "b3", "b3 fix1", "b4", "b4 fix1", "b5", "b5 fix1", "b6", "b6 fix1" cuối tệp; MS-44, MS-45 của b3 đã
 bỏ ở b5):
 
 - Mã của 6.4 kiểm được ở b1: MS-1 đến MS-8, MS-21 (MS-21 ở b1: byte đích của sổ; oracle GPU của 6.4,
@@ -3640,4 +3640,324 @@ Tệp `crates/macon-engine/src/gpu/draw.rs`, thay đúng một lần khớp:
 -            attachments = &[];
 -        }
 +        attachments = &[];
+```
+
+## b6: API công khai, ảnh ở `X4`
+
+**20 đột biến**: MS-106 (6.4 dành cho b6), MS-19 (bảng 6.4) và **18 mã mới MS-112 đến MS-129**. Oracle đầu tiên ngoài binary `lib`: `tests/offscreen/msaa.rs`,
+`tests/api_hygiene.rs`, và cho MS-129 một test của mỗi bộ ảnh nay chạy cả ở `X4`. Assertion của ba oracle golden nằm ở tệp dùng chung `tests/common/golden.rs`
+(`HELPER_FILES`: mã test, không có oracle). Ba lượt, mỗi lượt chỉ phần mới:
+
+```sh
+python3 changes/WP-MSAA-mutations/run.py --only MS-106,MS-19,MS-112,MS-113,MS-114,MS-115,MS-116,MS-117,MS-118,MS-119,MS-120,MS-121,MS-122,MS-123,MS-124,MS-125,MS-126,MS-127,MS-128   # msaab6-kit-1, mã 7d954c4
+python3 changes/WP-MSAA-mutations/run.py --only MS-116,MS-127                  # msaab6-kit-2, sau khi sửa hai test
+python3 changes/WP-MSAA-mutations/run.py --only MS-129                         # msaab6-kit-3
+```
+
+| Lượt | Nền | Cặp | Ghi chú |
+|---|---|---|---|
+| `msaab6-kit-1` | 9/9 `PASS` | `KILLED` 24/26, `KIT_STATUS=1` | MS-116 × `effects_degraded_is_public_and_counts_each_frame_once`: `INFRA_ERROR` (test dừng ở `expect`, không phải assertion). MS-127: `BUILD_ERROR` (bị một `assert!` trong khối `const` bắt lúc biên dịch). Cả hai là chỗ yếu của test, không phải đột biến sống |
+| `msaab6-kit-2` | 3/3 `PASS` | `KILLED` **3/3**, `KIT_STATUS=0` | sau khi hai test dừng ở assertion lúc chạy; hai đột biến đó chạy lại đủ ba cặp |
+| `msaab6-kit-3` | 6/6 `PASS` | `KILLED` **6/6**, `KIT_STATUS=0` | MS-129: test ảnh ở `X4` được viết sau mã, đây là bằng chứng chúng biết đỏ |
+
+Kết quả cuối của mỗi cặp: **32/32 `KILLED`**. Đột biến của b1–b5 không chạy lại (theo phạm vi của b6). Số dòng của `offscreen/msaa.rs` ở các hàng của
+lượt 1 là trước khi sửa test (lệch một dòng).
+
+### Kết quả phần mới
+
+| đột biến | mô tả | oracle | kết quả (dòng panic) |
+|---|---|---|---|
+| MS-106 | `effects_degraded` không được cộng vào `Diagnostics` | `effects_degraded_is_public_and_counts_each_frame_once` | `KILLED` (`tests/offscreen/msaa.rs:111`) |
+| MS-106 | `effects_degraded` không được cộng vào `Diagnostics` | `diagnostics_count_a_degraded_frame_at_profile_level_off` | `KILLED` (`tests/offscreen/msaa.rs:137`) |
+| MS-19 | Không hỗ trợ mà vẫn trả `true` | `unsupported_format_is_a_named_error` | `KILLED` (`gpu/targets/tests.rs:602`) |
+| MS-19 | Không hỗ trợ mà vẫn trả `true` | `x4_without_adapter_support_is_unsupported_and_off_still_draws` | `KILLED` (`offscreen/msaa_tests.rs:273`) |
+| MS-112 | `FrameStats::effects_degraded` không được nối (luôn 0) | `effects_degraded_is_public_and_counts_each_frame_once` | `KILLED` (`tests/offscreen/msaa.rs:110`) |
+| MS-113 | `FrameStats::effects_degraded` là số cộng dồn của `Diagnostics`, không phải của lần thử | `effects_degraded_is_public_and_counts_each_frame_once` | `KILLED` (`tests/offscreen/msaa.rs:110`) |
+| MS-114 | `Diagnostics::effects_degraded` chỉ đếm khi profiler bật | `diagnostics_count_a_degraded_frame_at_profile_level_off` | `KILLED` (`tests/offscreen/msaa.rs:137`) |
+| MS-115 | Khung hạ mẫu cũng cộng vào `over_budget` | `effects_degraded_is_public_and_counts_each_frame_once` | `KILLED` (`tests/offscreen/msaa.rs:116`) |
+| MS-116 | Bộ vẽ offscreen bỏ qua `msaa` của cấu hình | `x4_allocates_one_attachment_per_pass_size_and_off_allocates_none` | `KILLED` (`tests/offscreen/msaa.rs:72`) |
+| MS-116 | Bộ vẽ offscreen bỏ qua `msaa` của cấu hình | `effects_degraded_is_public_and_counts_each_frame_once` | `KILLED` (`tests/offscreen/msaa.rs:55`) |
+| MS-117 | Headless không truyền `msaa` cho bộ vẽ | `headless_draws_with_the_configured_msaa` | `KILLED` (`tests/offscreen/msaa.rs:185`) |
+| MS-117 | Headless không truyền `msaa` cho bộ vẽ | `x4_without_adapter_support_is_unsupported_and_off_still_draws` | `KILLED` (`offscreen/msaa_tests.rs:273`) |
+| MS-118 | Tạo bộ vẽ `X4` không hỏi adapter có hỗ trợ không | `x4_without_adapter_support_is_unsupported_and_off_still_draws` | `KILLED` (`offscreen/msaa_tests.rs:273`) |
+| MS-119 | Bộ vẽ `Off` cũng đòi adapter có 4 mẫu | `x4_without_adapter_support_is_unsupported_and_off_still_draws` | `KILLED` (`offscreen/msaa_tests.rs:270`) |
+| MS-120 | Chỉ đòi `MULTISAMPLE_X4`, không đòi resolve | `unsupported_format_is_a_named_error` | `KILLED` (`gpu/targets/tests.rs:602`) |
+| MS-121 | Chỉ đòi resolve, không đòi `MULTISAMPLE_X4` | `unsupported_format_is_a_named_error` | `KILLED` (`gpu/targets/tests.rs:602`) |
+| MS-121 | Chỉ đòi resolve, không đòi `MULTISAMPLE_X4` | `x4_without_adapter_support_is_unsupported_and_off_still_draws` | `KILLED` (`offscreen/msaa_tests.rs:273`) |
+| MS-122 | `Error::Unsupported` không nêu tên adapter | `unsupported_format_is_a_named_error` | `KILLED` (`gpu/targets/tests.rs:604`) |
+| MS-122 | `Error::Unsupported` không nêu tên adapter | `x4_without_adapter_support_is_unsupported_and_off_still_draws` | `KILLED` (`offscreen/msaa_tests.rs:273`) |
+| MS-123 | `Error::Unsupported` không nêu định dạng | `unsupported_format_is_a_named_error` | `KILLED` (`gpu/targets/tests.rs:604`) |
+| MS-123 | `Error::Unsupported` không nêu định dạng | `x4_without_adapter_support_is_unsupported_and_off_still_draws` | `KILLED` (`offscreen/msaa_tests.rs:273`) |
+| MS-124 | `Msaa::default()` là `X4` | `msaa_defaults_to_off` | `KILLED` (`tests/api_hygiene.rs:53`) |
+| MS-125 | `OffscreenConfig::new()` bật `X4` | `msaa_defaults_to_off` | `KILLED` (`tests/api_hygiene.rs:54`) |
+| MS-126 | `HeadlessConfig::new()` bật `X4` | `msaa_defaults_to_off` | `KILLED` (`tests/api_hygiene.rs:56`) |
+| MS-127 | `OffscreenConfig::with_msaa` không đặt gì | `offscreen_config_with_msaa` | `KILLED` (`tests/api_hygiene.rs:64`) |
+| MS-128 | `HeadlessConfig::with_msaa` không đặt gì | `headless_config_each_setter_changes_only_its_field` | `KILLED` (`tests/api_hygiene.rs:165`) |
+| MS-129 | Pipeline 4 mẫu chỉ ghi 3 trong 4 mẫu | `x4_matches_off_in_every_ab_case` | `KILLED` (`tests/offscreen/rt1_ab.rs:554`) |
+| MS-129 | Pipeline 4 mẫu chỉ ghi 3 trong 4 mẫu | `shapes_match_golden_at_1x` | `KILLED` (`tests/common/golden.rs:77`) |
+| MS-129 | Pipeline 4 mẫu chỉ ghi 3 trong 4 mẫu | `gradient_rects_match_the_cpu_golden_at_every_scale` | `KILLED` (`tests/offscreen/paint.rs:357`) |
+| MS-129 | Pipeline 4 mẫu chỉ ghi 3 trong 4 mẫu | `colour_emoji_matches_golden_at_1x` | `KILLED` (`tests/common/golden.rs:77`) |
+| MS-129 | Pipeline 4 mẫu chỉ ghi 3 trong 4 mẫu | `hebrew_matches_golden_at_100_125_150_200_percent` | `KILLED` (`tests/common/golden.rs:77`) |
+| MS-129 | Pipeline 4 mẫu chỉ ghi 3 trong 4 mẫu | `x4_scissor_leak_is_only_the_top_row_and_left_column` | `KILLED` (`tests/clip.rs:508`) |
+
+#### MS-106: `effects_degraded` không được cộng vào `Diagnostics`
+
+Tệp `crates/macon-engine/src/gpu/context.rs`, thay đúng một lần khớp:
+
+```diff
+-            .saturating_add(work.effects_degraded);
++            .saturating_add(0);
+```
+
+#### MS-19: Không hỗ trợ mà vẫn trả `true`
+
+Tệp `crates/macon-engine/src/gpu/targets.rs`, thay đúng một lần khớp:
+
+```diff
+-    flags.contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE)
++    let _ = (flags, Flags::MULTISAMPLE_X4);
++    true
+```
+
+#### MS-112: `FrameStats::effects_degraded` không được nối (luôn 0)
+
+Tệp `crates/macon-engine/src/profile.rs`, thay đúng một lần khớp:
+
+```diff
+-            effects_degraded: pick(work.effects_degraded),
++            effects_degraded: pick(0),
+```
+
+#### MS-113: `FrameStats::effects_degraded` là số cộng dồn của `Diagnostics`, không phải của lần thử
+
+Tệp `crates/macon-engine/src/gpu/context.rs`, thay đúng một lần khớp:
+
+```diff
+-            .saturating_add(work.effects_degraded);
++            .saturating_add(work.effects_degraded);
++        work.effects_degraded = diagnostics.effects_degraded;
+```
+
+#### MS-114: `Diagnostics::effects_degraded` chỉ đếm khi profiler bật
+
+Tệp `crates/macon-engine/src/gpu/context.rs`, thay đúng một lần khớp:
+
+```diff
+-            .saturating_add(work.effects_degraded);
++            .saturating_add(if self.attempt_level.counts() { work.effects_degraded } else { 0 });
+```
+
+#### MS-115: Khung hạ mẫu cũng cộng vào `over_budget`
+
+Tệp `crates/macon-engine/src/gpu/context.rs`, thay đúng một lần khớp:
+
+```diff
+-            .saturating_add(work.effects_degraded);
++            .saturating_add(work.effects_degraded);
++        diagnostics.over_budget += work.effects_degraded;
+```
+
+#### MS-116: Bộ vẽ offscreen bỏ qua `msaa` của cấu hình
+
+Tệp `crates/macon-engine/src/offscreen.rs`, thay đúng một lần khớp:
+
+```diff
+-        gpu.set_samples(config.msaa.samples());
++        gpu.set_samples(Msaa::Off.samples());
+```
+
+#### MS-117: Headless không truyền `msaa` cho bộ vẽ
+
+Tệp `crates/macon-engine/src/headless.rs`, thay đúng một lần khớp:
+
+```diff
+-                    .with_msaa(self.config.msaa);
++                    .with_msaa(Msaa::Off);
+```
+
+#### MS-118: Tạo bộ vẽ `X4` không hỏi adapter có hỗ trợ không
+
+Tệp `crates/macon-engine/src/offscreen.rs`, thay đúng một lần khớp:
+
+```diff
+-        if config.msaa != Msaa::Off {
++        if config.msaa != Msaa::Off && cfg!(any()) {
+```
+
+#### MS-119: Bộ vẽ `Off` cũng đòi adapter có 4 mẫu
+
+Tệp `crates/macon-engine/src/offscreen.rs`, thay đúng một lần khớp:
+
+```diff
+-        if config.msaa != Msaa::Off {
++        if config.msaa != Msaa::Off || cfg!(all()) {
+```
+
+#### MS-120: Chỉ đòi `MULTISAMPLE_X4`, không đòi resolve
+
+Tệp `crates/macon-engine/src/gpu/targets.rs`, thay đúng một lần khớp:
+
+```diff
+-    flags.contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE)
++    flags.contains(Flags::MULTISAMPLE_X4)
+```
+
+#### MS-121: Chỉ đòi resolve, không đòi `MULTISAMPLE_X4`
+
+Tệp `crates/macon-engine/src/gpu/targets.rs`, thay đúng một lần khớp:
+
+```diff
+-    flags.contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE)
++    flags.contains(Flags::MULTISAMPLE_RESOLVE)
+```
+
+#### MS-122: `Error::Unsupported` không nêu tên adapter
+
+Tệp `crates/macon-engine/src/gpu/targets.rs`, thay đúng một lần khớp:
+
+```diff
+-for target format {format:?} on adapter {adapter:?}"
++for target format {format:?} on adapter {}", adapter.len()
+```
+
+#### MS-123: `Error::Unsupported` không nêu định dạng
+
+Tệp `crates/macon-engine/src/gpu/targets.rs`, thay đúng một lần khớp:
+
+```diff
+-for target format {format:?} on adapter {adapter:?}"
++for the target format ({} bytes) on adapter {adapter:?}", size_of_val(&format)
+```
+
+#### MS-124: `Msaa::default()` là `X4`
+
+Tệp `crates/macon-engine/src/graphics/msaa.rs`, thay đúng một lần khớp:
+
+```diff
+-    #[default]
+-    Off,
++    Off,
+```
+
+Tệp `crates/macon-engine/src/graphics/msaa.rs`, thay đúng một lần khớp:
+
+```diff
+-    X4,
+-}
++    #[default]
++    X4,
++}
+```
+
+#### MS-125: `OffscreenConfig::new()` bật `X4`
+
+Tệp `crates/macon-engine/src/offscreen.rs`, thay đúng một lần khớp:
+
+```diff
+-            msaa: Msaa::Off,
++            msaa: Msaa::X4,
+```
+
+#### MS-126: `HeadlessConfig::new()` bật `X4`
+
+Tệp `crates/macon-engine/src/headless.rs`, thay đúng một lần khớp:
+
+```diff
+-            msaa: Msaa::Off,
++            msaa: Msaa::X4,
+```
+
+#### MS-127: `OffscreenConfig::with_msaa` không đặt gì
+
+Tệp `crates/macon-engine/src/offscreen.rs`, thay đúng một lần khớp:
+
+```diff
+-        self.msaa = msaa;
++        let _ = msaa;
++        self.msaa = self.msaa;
+```
+
+#### MS-128: `HeadlessConfig::with_msaa` không đặt gì
+
+Tệp `crates/macon-engine/src/headless.rs`, thay đúng một lần khớp:
+
+```diff
+-        self.msaa = msaa;
++        let _ = msaa;
++        self.msaa = self.msaa;
+```
+
+#### MS-129: Pipeline 4 mẫu chỉ ghi 3 trong 4 mẫu
+
+Tệp `crates/macon-engine/src/gpu/pipeline.rs`, thay đúng một lần khớp:
+
+```diff
+-        count: samples,
++        count: samples,
++        mask: if samples == 1 { !0 } else { 0b0111 },
+```
+
+## b6 fix1: số đo headless, quy tắc của test clip
+
+**4 đột biến mới, MS-130 đến MS-133**, liền sau số lớn nhất đã dùng (MS-129). MS-130 và MS-131 vá mã sản phẩm. MS-132 và MS-133 vá chính quy tắc của
+test clip (`tests/clip.rs`, `tests/common/mod.rs`): ở home1 phần `X4` của các test đó bị bỏ qua (scissor lọt) nên không đột biến sản phẩm nào chạm tới quy tắc.
+
+```sh
+python3 changes/WP-MSAA-mutations/run.py --only MS-130,MS-131,MS-132,MS-133    # msaab6f1-kit-1
+MACON_UPDATE_GOLDEN=1 python3 changes/WP-MSAA-mutations/run.py --only MS-129    # msaab6f1-exp-2: biến không được tới oracle
+```
+
+| Lượt | Nền | Cặp | Ghi chú |
+|---|---|---|---|
+| `msaab6f1-kit-1` | 3/3 `PASS` | `KILLED` **4/4**, `KIT_STATUS=0` | |
+| `msaab6f1-kit-1`, với `rt1_ab.rs` cũ của `ae30e99` | 1/1 `PASS` | `SURVIVED` 2/2 | MS-130, MS-131: test cũ đọc `FrameStats::default()` ở khung headless nên không thấy gì |
+| `msaab6f1-exp-2` | 6/6 `PASS` | `KILLED` **6/6**, `KIT_STATUS=0` | MS-129 chạy lại sau khi `clip.rs` và `rt1_ab.rs` đổi; 25 tệp golden giữ nguyên SHA-256 |
+
+| đột biến | mô tả | oracle | kết quả (dòng panic) |
+|---|---|---|---|
+| MS-130 | Khung headless thứ 24 (khung cuối của ca hạn mức thiếu) không đủ ngân sách cho attachment | `x4_matches_off_in_every_ab_case` | `KILLED` (`tests/offscreen/rt1_ab.rs:563`) |
+| MS-131 | Khung headless ở `X4` báo thừa một pass | `x4_matches_off_in_every_ab_case` | `KILLED` (`tests/offscreen/rt1_ab.rs:574`) |
+| MS-132 | Test clip nhận pixel `X4` lệch `Off` hai mã | `an_x4_pixel_is_judged_by_the_off_pixel_of_the_same_adapter` | `KILLED` (`tests/clip.rs:127`) |
+| MS-133 | Kết quả dò scissor của adapter đầu tiên dùng cho mọi adapter | `a_probe_result_is_only_used_for_the_adapter_it_ran_on` | `KILLED` (`tests/clip.rs:156`) |
+
+#### MS-130: Khung headless thứ 24 (khung cuối của ca hạn mức thiếu) không đủ ngân sách cho attachment
+
+Tệp `crates/macon-engine/src/headless.rs`, thay đúng một lần khớp:
+
+```diff
+-        let list = commands.list.take().unwrap_or_default();
++        let list = commands.list.take().unwrap_or_default();
++        if attempt == 24 {
++            let held = renderer.resource_stats().gpu_bytes_held;
++            renderer.set_budget(ResourceBudget::new(held + 60_000, u64::MAX));
++        }
+```
+
+#### MS-131: Khung headless ở `X4` báo thừa một pass
+
+Tệp `crates/macon-engine/src/headless.rs`, thay đúng một lần khớp:
+
+```diff
+-        (result.map(Some), work)
++        let extra = u32::from(self.config.msaa != Msaa::Off);
++        let passes = work.passes + extra;
++        (result.map(Some), FrameWork { passes, ..work })
+```
+
+#### MS-132: Test clip nhận pixel `X4` lệch `Off` hai mã
+
+Tệp `crates/macon-engine/tests/clip.rs`, thay đúng một lần khớp:
+
+```diff
+-    (0..4).all(|c| a[c].abs_diff(b[c]) <= 1)
++    (0..4).all(|c| a[c].abs_diff(b[c]) <= 2)
+```
+
+#### MS-133: Kết quả dò scissor của adapter đầu tiên dùng cho mọi adapter
+
+Tệp `crates/macon-engine/tests/common/mod.rs`, thay đúng một lần khớp:
+
+```diff
+-        if let Some((_, known)) = self.0.iter().find(|(known, _)| known == id) {
++        if let Some((_, known)) = self.0.iter().find(|(known, _)| known == id || cfg!(all())) {
 ```

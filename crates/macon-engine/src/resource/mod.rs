@@ -19,9 +19,9 @@ pub(crate) const FLOATS_PER_QUAD: usize = 16;
 pub(crate) const BYTES_PER_QUAD: usize = FLOATS_PER_QUAD * 4;
 
 /// Ngân sách TỔNG cho tài nguyên của một bộ vẽ: GPU (buffer instance + texture đích + texture
-/// viewport + atlas glyph + buffer đọc về) và CPU (bản sao instance + ảnh trả về). Vượt ngân sách thì
-/// bộ vẽ offscreen trả `Error::Budget`; đường cửa sổ không có kênh lỗi nên bỏ phần vượt và đếm trong
-/// `Diagnostics`.
+/// viewport + attachment nhiều mẫu + atlas glyph + buffer đọc về) và CPU (bản sao instance + ảnh trả
+/// về). Vượt ngân sách thì bộ vẽ offscreen trả `Error::Budget`; đường cửa sổ không có kênh lỗi nên bỏ
+/// phần vượt và đếm trong `Diagnostics`.
 ///
 /// Mặc định 1 GiB mỗi loại: dưới nửa dung lượng bộ nhớ GPU dùng chung của máy tối thiểu mục tiêu
 /// (2 GiB) và đủ cho cảnh 4,2 triệu hình (268 MB) hay ảnh 8000x8000; không phải số đã đo trên máy
@@ -35,6 +35,10 @@ pub(crate) const BYTES_PER_QUAD: usize = FLOATS_PER_QUAD * 4;
 /// alpha mode `PostMultiplied` tính thêm byte THỰC của một ảnh trung gian cỡ bề mặt khi đang giữ nó; ảnh
 /// đó được kiểm với ngân sách TRƯỚC khi tạo, không vừa thì khung không vẽ và báo
 /// `FrameOutcome::ResourceExhausted`.
+///
+/// Attachment nhiều mẫu (`Msaa::X4`) tính theo byte DANH NGHĨA `rộng × cao × byte/pixel × 4`, kể cả trên GPU giữ chúng
+/// trong bộ nhớ tile mà không tốn VRAM thật. Chúng không bao giờ làm khung lỗi hay mất primitive: không vừa thì khung vẽ
+/// ở 1 mẫu và đếm ở [`Diagnostics::effects_degraded`].
 ///
 /// LƯU Ý: ngân sách KHÔNG biết VRAM thật; GPU nhỏ hơn ngân sách vẫn có thể hết bộ nhớ trước. Bộ vẽ
 /// offscreen bắt lỗi hết bộ nhớ của wgpu (error scope) và trả `Error::Budget`; đường cửa sổ bắt bằng
@@ -96,8 +100,8 @@ impl Default for ResourceBudget {
     }
 }
 
-/// Bộ đếm những thứ đã bị BỎ (không vẽ) hoặc vẽ bằng phương án lùi (`effects_skipped`) vì giới hạn, để
-/// không mất âm thầm. Cộng dồn từ khi tạo.
+/// Bộ đếm những thứ đã bị BỎ (không vẽ), vẽ bằng phương án lùi (`effects_skipped`) hoặc vẽ ở chất lượng thấp hơn
+/// (`effects_degraded`) vì giới hạn, để không mất âm thầm. Cộng dồn từ khi tạo.
 ///
 /// `#[non_exhaustive]`: bên ngoài crate không dựng bằng struct literal (kể cả `..mặc định`); dùng
 /// `Diagnostics::default()`, để thêm trường sau này không làm hỏng mã dùng.
@@ -137,6 +141,12 @@ pub struct Diagnostics {
     /// có gì bị bỏ, nên KHÔNG cộng vào `over_budget` và bộ vẽ offscreen không trả lỗi vì nó. Hình không đủ
     /// chỗ cho chính nó thì bị bỏ như hình tô đặc (`rects_dropped`), không đếm ở đây.
     pub effects_skipped: u64,
+    /// Lần vẽ xin `Msaa::X4` mà phải vẽ CẢ khung ở 1 mẫu, mỗi lần vẽ đếm một: attachment nhiều mẫu không vừa
+    /// `ResourceBudget`, GPU vừa từ chối cấp chúng (bộ vẽ chờ một số khung rồi thử lại), hoặc khung cần nhiều target
+    /// hơn kế hoạch khung chứa được. Ảnh của khung đó giống `Msaa::Off` từng byte và không primitive nào bị bỏ, nên
+    /// KHÔNG cộng vào `over_budget` và bộ vẽ offscreen không trả lỗi vì nó. Đếm ở mọi mức đo của profiler. Luôn 0 ở
+    /// `Msaa::Off`.
+    pub effects_degraded: u64,
 }
 
 /// Số liệu tài nguyên GPU/cache đang giữ và đã cấp phát; để đo vòng đời, không phải API vẽ.
@@ -164,7 +174,8 @@ pub struct ResourceStats {
     /// Những gì đã bị bỏ vì giới hạn.
     pub diagnostics: Diagnostics,
     /// Byte GPU cố định/đang giữ do bộ vẽ ước tính (atlas mặt nạ + atlas màu RGBA 4 MiB, tạo lười khi
-    /// có glyph màu đầu tiên + texture viewport + render target bền vững `R` nếu đang giữ).
+    /// có glyph màu đầu tiên + texture viewport + attachment nhiều mẫu ở `Msaa::X4` + render target bền vững `R` nếu
+    /// đang giữ).
     pub gpu_bytes_held: u64,
     /// Byte của render target bền vững `R` đang giữ (`rộng × cao × 4`; 0 khi không có). Đã gồm trong
     /// `gpu_bytes_held`. `R` chỉ có khi bật `OffscreenConfig::with_retained_target` (ADR 0017 QĐ-9).
@@ -249,10 +260,6 @@ pub(crate) struct Accounting {
     /// khác và ở offscreen). Chỉ `PostMultipliedOutput` ghi, cùng lúc với lúc nó thả hay tạo texture đó.
     pub(crate) staging_bytes: u64,
     pub(crate) diagnostics: Diagnostics,
-    /// Số lần thử xin vẽ nhiều mẫu mà phải vẽ 1 mẫu vì thiếu chỗ (WP-MSAA b4, N4 của 3.5), cộng dồn: một lần mỗi lần
-    /// thử, kể cả khi lần thử vẽ lại (`Gpu::end_attempt` cộng `FrameWork::effects_degraded`). Nội bộ tới khi có cấu
-    /// hình công khai: chưa nằm trong [`Diagnostics`].
-    pub(crate) effects_degraded: u64,
     /// Số buffer instance đã tạo từ đầu (mỗi khung/lớp tạo mới; đo chi phí cấp phát).
     pub(crate) buffers_created: std::sync::atomic::AtomicU64,
 }

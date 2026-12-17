@@ -5,9 +5,13 @@
 //! `cargo test -p macon-engine --test offscreen rt1_ab -- --ignored --nocapture --test-threads=1` rồi
 //! `sha256sum target/tmp/rt1-ab/*`.
 //!
-//! Chỉ dùng API công khai, để cùng một tệp biên dịch được trên cả hai cây.
+//! Ngoài cổng A/B, `x4_matches_off_in_every_ab_case` (chạy mặc định) vẽ cùng 82 ca ở `Msaa::X4` và so với `Msaa::Off` trong
+//! bộ nhớ (WP-MSAA 6.2); nó không ghi tệp nào và không đổi gì ở hai test `#[ignore]`.
+//!
+//! Chỉ dùng API công khai.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use macon_engine::Error;
 use macon_engine::display_list::{DisplayList, RectPrimitive, TextPrimitive, ViewportPrimitive};
@@ -16,7 +20,9 @@ use macon_engine::graphics::effect::BoxShadow;
 use macon_engine::graphics::gradient::{
     GradientStop, LinearGradient, Paint, RadialGradient, Spread,
 };
+use macon_engine::graphics::msaa::Msaa;
 use macon_engine::offscreen::{Image, OffscreenConfig, OffscreenRenderer};
+use macon_engine::profile::FrameStats;
 use macon_engine::text::{TextStyle, TextSystem};
 
 use super::{
@@ -57,10 +63,14 @@ fn record(name: &str, result: Result<Image, Error>) {
     }
 }
 
-fn software(retained: bool) -> OffscreenRenderer {
+/// Nơi nhận kết quả từng ca: tên, ảnh hoặc lỗi, và số đo THẬT của đúng khung đó.
+type Sink<'a> = &'a mut dyn FnMut(String, Result<Image, Error>, FrameStats);
+
+fn software(retained: bool, msaa: Msaa) -> OffscreenRenderer {
     let config = OffscreenConfig::new()
         .with_prefer_software(true)
-        .with_retained_target(retained);
+        .with_retained_target(retained)
+        .with_msaa(msaa);
     let r = OffscreenRenderer::new(config).expect("bộ vẽ phần mềm");
     println!(
         "MEASURED rt1 ab adapter retained={retained} name={}",
@@ -234,100 +244,78 @@ fn flood_scene() -> DisplayList {
     list
 }
 
-#[test]
-#[ignore = "ảnh A/B của WP-RT1: chạy tay trên main và trên nhánh, so sha256"]
-fn rt1_ab_images() {
+/// 58 ca của `rt1_ab_images`, vẽ ở `msaa`.
+fn image_cases(msaa: Msaa, sink: Sink<'_>) {
+    let mut shot = |r: &mut OffscreenRenderer,
+                    name: String,
+                    (list, size): (&DisplayList, Size),
+                    scale: f32,
+                    clear: Color,
+                    text: Option<&mut TextSystem>| {
+        let result = r.render(list, size, scale, clear, text);
+        sink(name, result, r.last_frame_stats());
+    };
+    let transparent = Color::new(0.0, 0.0, 0.0, 0.0);
     let mut text = test_text_system();
-    let mut r = software(false);
+    let mut r = software(false, msaa);
     for (scale, tag) in SCALES {
-        record(
-            &format!("shapes_{tag}"),
-            r.render(&shapes_scene(), SIZE, scale, BACKGROUND, None),
-        );
-        record(
-            &format!("viewport_{tag}"),
-            r.render(&viewport_scene(), SIZE, scale, BACKGROUND, None),
-        );
-        record(
-            &format!("viewport_transparent_{tag}"),
-            r.render(
-                &viewport_scene(),
-                SIZE,
-                scale,
-                Color::new(0.0, 0.0, 0.0, 0.0),
-                None,
-            ),
-        );
-        record(
-            &format!("profile_{tag}"),
-            r.render(&profile_scene(), SIZE, scale, BACKGROUND, Some(&mut text)),
-        );
-        record(
-            &format!("text_{tag}"),
-            r.render(
-                &text_scene(),
-                TEXT_SCENE_SIZE,
-                scale,
-                BACKGROUND,
-                Some(&mut text),
-            ),
-        );
-        record(
-            &format!("paint_{tag}"),
-            r.render(
-                &paint_scene(),
-                Size::new(200.0, 75.0),
-                scale,
-                BACKGROUND,
-                None,
-            ),
-        );
-        record(
-            &format!("mixed_{tag}"),
-            r.render(&mixed_scene(), SIZE, scale, BACKGROUND, Some(&mut text)),
-        );
+        for (name, list, size, clear) in [
+            ("shapes", shapes_scene(), SIZE, BACKGROUND),
+            ("viewport", viewport_scene(), SIZE, BACKGROUND),
+            ("viewport_transparent", viewport_scene(), SIZE, transparent),
+            ("profile", profile_scene(), SIZE, BACKGROUND),
+            ("text", text_scene(), TEXT_SCENE_SIZE, BACKGROUND),
+            ("paint", paint_scene(), Size::new(200.0, 75.0), BACKGROUND),
+            ("mixed", mixed_scene(), SIZE, BACKGROUND),
+        ] {
+            let with_text = matches!(name, "profile" | "text" | "mixed");
+            let text = with_text.then_some(&mut text);
+            let name = format!("{name}_{tag}");
+            shot(&mut r, name, (&list, size), scale, clear, text);
+        }
     }
     for m in [0, 1, 15, 16, 20] {
         for (scale, tag) in [(1.0, "1x"), (1.5, "1_5x"), (2.0, "2x")] {
-            record(
-                &format!("viewports_m{m}_{tag}"),
-                r.render(&viewports(m), AREA, scale, BACKGROUND, None),
-            );
+            let name = format!("viewports_m{m}_{tag}");
+            shot(&mut r, name, (&viewports(m), AREA), scale, BACKGROUND, None);
         }
     }
     // Atlas glyph tràn giữa khung (chữ trong và ngoài viewport), rồi khung kế vẽ lại cảnh thường.
     let mut flood = TextSystem::with_font_data(super::TEST_FONT.to_vec()).expect("font");
-    let mut a = software(false);
-    record(
-        "flood_first",
-        a.render(
-            &flood_scene(),
-            Size::new(800.0, 600.0),
-            1.0,
-            BACKGROUND,
-            Some(&mut flood),
-        ),
-    );
-    record(
-        "flood_then_profile",
-        a.render(&profile_scene(), SIZE, 1.0, BACKGROUND, Some(&mut flood)),
-    );
+    let mut a = software(false, msaa);
+    for (name, list, size) in [
+        ("flood_first", flood_scene(), Size::new(800.0, 600.0)),
+        ("flood_then_profile", profile_scene(), SIZE),
+    ] {
+        let text = Some(&mut flood);
+        shot(&mut a, name.into(), (&list, size), 1.0, BACKGROUND, text);
+    }
     // `R` bật: khung đầu và khung lặp lại đều đi F (E-D3a), có và không viewport.
-    let mut f = software(true);
+    let mut f = software(true, msaa);
     for m in [0, 2, 20] {
         for (scale, tag) in [(1.0, "1x"), (1.5, "1_5x")] {
             for frame in ["first", "again"] {
-                record(
-                    &format!("retained_m{m}_{tag}_{frame}"),
-                    f.render(&viewports(m), AREA, scale, BACKGROUND, None),
-                );
+                let name = format!("retained_m{m}_{tag}_{frame}");
+                shot(&mut f, name, (&viewports(m), AREA), scale, BACKGROUND, None);
             }
         }
     }
-    record(
-        "retained_mixed_1x",
-        f.render(&mixed_scene(), SIZE, 1.0, BACKGROUND, Some(&mut text)),
+    let mixed = (&mixed_scene(), SIZE);
+    let text = Some(&mut text);
+    shot(
+        &mut f,
+        "retained_mixed_1x".into(),
+        mixed,
+        1.0,
+        BACKGROUND,
+        text,
     );
+}
+
+#[test]
+#[ignore = "ảnh A/B của WP-RT1: chạy tay trên main và trên nhánh, so sha256"]
+fn rt1_ab_images() {
+    image_cases(Msaa::Off, &mut |name, result, _| record(&name, result));
 }
 
 /// Hạn mức `GpuLayer` của hồ sơ mặc định (`Balanced`): 64 MiB.
@@ -374,10 +362,21 @@ fn squeeze_scene(frame: u32) -> DisplayList {
 /// `macon.viewport_pool` còn 4.000 B (phần dư 8.000 chia đôi theo trọng số), giữ được hai trong ba texture; trước
 /// khung 13 đăng ký lại với sàn `64 MiB − 3.840` (hạn mức pool 1.920: một texture) để runner cắt pool sau sự kiện.
 /// Mỗi khung in số texture viewport đã tạo, đang giữ và hạn mức (số texture được phép khác giữa A và B: thứ tự
-/// đặt trước/cắt đã đổi ở b2; ảnh phải giống từng byte).
+/// đặt trước/cắt đã đổi ở b2; ảnh phải giống từng byte). Số đo của mỗi khung đọc ở lần hẹn giờ kế tiếp; lần hẹn giờ sau
+/// khung cuối chỉ đọc, không xin khung.
 struct Squeeze {
     frames: u32,
     cache: Option<macon_engine::memory::CacheHandle>,
+    measured: Arc<Mutex<Measured>>,
+}
+
+/// Số đo của ca hạn mức thiếu.
+#[derive(Default)]
+struct Measured {
+    /// `Context::frame_stats` sau từng khung, theo thứ tự khung.
+    frames: Vec<FrameStats>,
+    /// `Diagnostics::effects_degraded` sau khung mới nhất (cộng dồn).
+    degraded: u64,
 }
 
 impl Squeeze {
@@ -408,13 +407,19 @@ impl macon_engine::platform::App for Squeeze {
                 }
             }
             PlatformEvent::Timer(_) => {
+                if self.frames > 0 {
+                    let mut measured = self.measured.lock().expect("khoá");
+                    measured.frames.push(ctx.frame_stats());
+                    measured.degraded = ctx.resource_stats().diagnostics.effects_degraded;
+                }
+                if self.frames == SQUEEZE_FRAMES {
+                    return;
+                }
                 if self.frames == 12 {
                     self.squeeze(ctx, 3_840);
                 }
                 ctx.request_redraw();
-                if self.frames + 1 < SQUEEZE_FRAMES {
-                    ctx.set_timer_after(PERIOD).expect("hẹn giờ");
-                }
+                ctx.set_timer_after(PERIOD).expect("hẹn giờ");
             }
             PlatformEvent::RedrawRequested => {
                 self.frames += 1;
@@ -437,29 +442,167 @@ impl macon_engine::platform::App for Squeeze {
     }
 }
 
-/// Ca hạn mức `macon.viewport_pool` thiếu (PM 2026-12-16, điểm 2 của báo cáo RT1-b phần 1): headless, đồng hồ
-/// ảo, 24 khung nhiều viewport, hạn mức ép cắt ở cuối khung và sau sự kiện. Ghi ảnh từng khung như
-/// `rt1_ab_images`; chạy trên `main` và nhánh rồi so `sha256sum`.
-#[test]
-#[ignore = "ảnh A/B của WP-RT1: chạy tay trên main và trên nhánh, so sha256"]
-fn rt1_ab_short_pool_quota() {
+/// Ca hạn mức `macon.viewport_pool` thiếu (PM 2026-12-16, điểm 2 của báo cáo RT1-b phần 1), vẽ ở `msaa`: headless, đồng hồ
+/// ảo, 24 khung nhiều viewport, hạn mức ép cắt ở cuối khung và sau sự kiện. Mỗi khung đi kèm số đo của chính nó, kể cả
+/// khung cuối. Trả số khung đã hạ xuống 1 mẫu theo `Diagnostics`, đã đối chiếu với tổng của từng khung.
+fn short_pool_cases(msaa: Msaa, sink: Sink<'_>) -> u64 {
     use macon_engine::headless::{HeadlessConfig, TimeMode, run};
     let config = HeadlessConfig::new(Size::new(120.0, 40.0))
         .with_time(TimeMode::Virtual)
         .with_duration(Some(std::time::Duration::from_secs(2)))
-        .with_prefer_software(true);
-    let mut frame = 0;
+        .with_prefer_software(true)
+        .with_msaa(msaa);
+    let measured = Arc::new(Mutex::new(Measured::default()));
+    let mut images = Vec::new();
     run(
         config,
         Squeeze {
             frames: 0,
             cache: None,
+            measured: Arc::clone(&measured),
         },
-        |image| {
-            frame += 1;
-            record(&format!("short_pool_quota_f{frame:02}"), Ok(image.clone()));
-        },
+        |image| images.push(image.clone()),
     )
     .expect("headless");
-    assert_eq!(frame, SQUEEZE_FRAMES, "số khung");
+    let measured = measured.lock().expect("khoá");
+    let count = SQUEEZE_FRAMES as usize;
+    assert_eq!(
+        (images.len(), measured.frames.len()),
+        (count, count),
+        "{msaa:?}: số ảnh và số khung có số đo"
+    );
+    let mut degraded = 0;
+    for (frame, (image, stats)) in (1_u64..).zip(images.into_iter().zip(&measured.frames)) {
+        // Số đo đúng của khung này, đã đo thật (mức `Counters`), không phải giá trị mặc định.
+        assert_eq!(
+            (stats.frame_attempt_id, stats.presented_frame_id),
+            (frame, Some(frame)),
+            "{msaa:?}, khung {frame}: số đo của khung khác"
+        );
+        assert!(stats.passes > 0, "{msaa:?}, khung {frame}: chưa đo");
+        degraded += stats.effects_degraded;
+        sink(format!("short_pool_quota_f{frame:02}"), Ok(image), *stats);
+    }
+    assert_eq!(
+        measured.degraded, degraded,
+        "{msaa:?}: `Diagnostics` khác tổng của từng khung"
+    );
+    degraded
+}
+
+/// Ghi ảnh từng khung như `rt1_ab_images`; chạy trên `main` và nhánh rồi so `sha256sum`.
+#[test]
+#[ignore = "ảnh A/B của WP-RT1: chạy tay trên main và trên nhánh, so sha256"]
+fn rt1_ab_short_pool_quota() {
+    short_pool_cases(Msaa::Off, &mut |name, result, _| record(&name, result));
+}
+
+/// Mã 8 bit của texel đích (sRGB, màu đã nhân alpha ở không gian tuyến tính) đã cho ra kênh `code` với alpha `alpha` trong
+/// ảnh đọc về. Ảnh chia alpha nên giãn mã ra: làm tròn ở đây trả lại đúng mã texel.
+fn texel_code(code: u8, alpha: u8) -> u8 {
+    let c = f64::from(code) / 255.0;
+    let linear = if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    };
+    let premultiplied = linear * f64::from(alpha) / 255.0;
+    let encoded = if premultiplied <= 0.003_130_8 {
+        premultiplied * 12.92
+    } else {
+        1.055 * premultiplied.powf(1.0 / 2.4) - 0.055
+    };
+    (encoded * 255.0).round() as u8
+}
+
+/// Hai pixel có do hai texel lệch nhau tối đa MỘT mã mỗi kênh không (WP-MSAA 6.2). Nền đục: đúng bằng lệch tối đa 1/255
+/// trong ảnh. Nền trong suốt: một mã texel thành nhiều mã trong ảnh.
+fn one_texel_code_apart(a: [u8; 4], b: [u8; 4]) -> bool {
+    a[3].abs_diff(b[3]) <= 1
+        && (0..3).all(|c| texel_code(a[c], a[3]).abs_diff(texel_code(b[c], b[3])) <= 1)
+}
+
+/// Phép so đúng ở các ca tính tay (WP-MSAA 2.4: texel 161 và 160 với alpha 186 ra 186 và 184 trong ảnh).
+#[test]
+fn one_texel_code_is_the_unit_of_the_x4_comparison() {
+    assert_eq!((texel_code(186, 186), texel_code(184, 186)), (161, 160));
+    assert!(one_texel_code_apart(
+        [61, 186, 157, 186],
+        [61, 184, 157, 186]
+    ));
+    assert!(!one_texel_code_apart(
+        [61, 186, 157, 186],
+        [61, 182, 157, 186]
+    ));
+    assert!(one_texel_code_apart([10, 20, 30, 255], [10, 21, 30, 255]));
+    assert!(!one_texel_code_apart([10, 20, 30, 255], [10, 22, 30, 255]));
+    assert!(!one_texel_code_apart([0, 0, 0, 200], [0, 0, 0, 202]));
+}
+
+/// WP-MSAA 6.2: cùng 82 ca, `X4` so với `Off` trên cùng adapter: cùng kết quả (ảnh cùng cỡ hoặc cùng lỗi), mỗi pixel lệch
+/// tối đa một mã ở texel của đích, và cùng số pass, lượt vẽ, byte instance. Không khung nào bị hạ: hạn mức thiếu của
+/// `macon.viewport_pool` chỉ quyết texture nào được giữ qua khung, không quyết số mẫu.
+#[test]
+fn x4_matches_off_in_every_ab_case() {
+    let _watchdog = super::common::watchdog!(300);
+    if super::renderer(true).is_none() {
+        return;
+    }
+    let collect = |msaa| {
+        let mut cases = Vec::new();
+        let mut sink = |name: String, result, stats| cases.push((name, result, stats));
+        image_cases(msaa, &mut sink);
+        let degraded = short_pool_cases(msaa, &mut sink);
+        (cases, degraded)
+    };
+    let ((off, off_degraded), (x4, x4_degraded)) = (collect(Msaa::Off), collect(Msaa::X4));
+    assert_eq!((off.len(), x4.len()), (82, 82), "số ca");
+    // Khung headless cuối cùng không có khung nào sau nó để lộ việc hạ mẫu qua bộ đếm cộng dồn: kiểm riêng.
+    for (cases, msaa) in [(&off, Msaa::Off), (&x4, Msaa::X4)] {
+        let (name, _, last) = &cases[81];
+        assert_eq!(
+            (name.as_str(), last.effects_degraded),
+            ("short_pool_quota_f24", 0),
+            "{msaa:?}: khung headless cuối bị hạ"
+        );
+    }
+    let (mut equal, mut differing, mut worst) = (0, 0, 0);
+    let (mut passes, mut batches, mut instance_bytes) = (0_u64, 0_u64, 0_u64);
+    for ((name, a, off_stats), (x4_name, b, x4_stats)) in off.iter().zip(&x4) {
+        assert_eq!(name, x4_name);
+        let counts = |s: &FrameStats| (s.passes, s.batches, s.instance_bytes, s.render_path);
+        assert_eq!(counts(off_stats), counts(x4_stats), "{name}");
+        assert_eq!(x4_stats.effects_degraded, 0, "{name}: phải vẽ ở 4 mẫu");
+        passes += u64::from(x4_stats.passes);
+        batches += x4_stats.batches;
+        instance_bytes += x4_stats.instance_bytes;
+        let (a, b) = match (a, b) {
+            (Ok(a), Ok(b)) => (a, b),
+            (a, b) => {
+                assert_eq!(a, b, "{name}: cùng lỗi");
+                equal += 1;
+                continue;
+            }
+        };
+        assert_eq!((a.width, a.height), (b.width, b.height), "{name}");
+        equal += usize::from(a == b);
+        let pixels = |image: &Image| image.rgba.as_chunks::<4>().0.to_vec();
+        for (i, (p, q)) in pixels(a).into_iter().zip(pixels(b)).enumerate() {
+            if p == q {
+                continue;
+            }
+            assert!(
+                one_texel_code_apart(p, q),
+                "{name}: pixel {i} lệch hơn một mã texel: Off {p:?}, X4 {q:?}"
+            );
+            differing += 1;
+            worst = (0..4).fold(worst, |w, c| w.max(p[c].abs_diff(q[c])));
+        }
+    }
+    println!(
+        "MEASURED msaa b6 ab x4-vs-off cases=82 equal={equal} differing_pixels={differing} \
+         max_image_diff={worst} passes={passes} batches={batches} instance_bytes={instance_bytes} \
+         short_pool_degraded={x4_degraded}"
+    );
+    assert_eq!((off_degraded, x4_degraded), (0, 0), "không khung nào hạ");
 }

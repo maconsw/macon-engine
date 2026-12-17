@@ -3,7 +3,7 @@
 //! trái, như llvmpipe ở mục 2.4) hoặc `Other` (mọi sai khác còn lại).
 //!
 //! Không gọi mã engine: tệp được nạp vào `src/gpu/msaa_probe_tests.rs` bằng `#[path]` và vào `tests/common` (test
-//! tích hợp, `tests/clip.rs` dùng từ b6), nên chỉ dùng `std` và `wgpu`. Bộ dựng cảnh [`render`] cũng phục vụ các phép
+//! tích hợp, `tests/clip.rs` dùng qua `probe_scissor_of`), nên chỉ dùng `std` và `wgpu`. Bộ dựng cảnh [`render`] cũng phục vụ các phép
 //! dò khác của `msaa_probe_tests` (vị trí mẫu, resolve sRGB).
 //!
 //! Dòng kết quả đi thẳng vào `std::io::stderr()` ([`line`]), không qua `eprintln!`: `cargo test` không có

@@ -8,8 +8,9 @@ use std::sync::{OnceLock, mpsc};
 use crate::display_list::DisplayList;
 use crate::error::Error;
 use crate::geometry::{Color, Size};
-use crate::gpu::{Gpu, checked_target_size, lock_gpu};
+use crate::gpu::{Gpu, checked_target_size, lock_gpu, require_msaa};
 use crate::graphics::image::DecodedImage;
+use crate::graphics::msaa::Msaa;
 use crate::graphics::texture::{TextureHandle, TextureInfo};
 use crate::memory::MemoryLedger;
 use crate::profile::{
@@ -30,6 +31,19 @@ thread_local! {
     /// Móc test: bộ vẽ tạo trên luồng này xin device KHÔNG có storage buffer nào (giới hạn thật của device
     /// thật), để kiểm phương án lùi "device không hỗ trợ" của gradient.
     static NO_STORAGE_BUFFERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Móc test: adapter của bộ vẽ tạo trên luồng này coi như không có 4 mẫu ở định dạng đích (mọi adapter thật có:
+    /// WebGPU bảo đảm cho `Rgba8UnormSrgb`).
+    static NO_MSAA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Cờ khả năng của định dạng đích trên `adapter` (dưới móc test `NO_MSAA`: không có 4 mẫu).
+fn target_features(adapter: &wgpu::Adapter) -> wgpu::TextureFormatFeatureFlags {
+    let flags = adapter.get_texture_format_features(FORMAT).flags;
+    #[cfg(test)]
+    if NO_MSAA.with(std::cell::Cell::get) {
+        return flags - wgpu::TextureFormatFeatureFlags::MULTISAMPLE_X4;
+    }
+    flags
 }
 
 /// Giới hạn xin khi tạo device: mặc định của wgpu (dưới móc test `NO_STORAGE_BUFFERS`: không storage buffer).
@@ -91,6 +105,8 @@ pub struct OffscreenConfig {
     /// Bật render target bền vững `R` (damage rendering, ADR 0017 QĐ-9). Mặc định `false`: mọi khung vẽ
     /// thẳng lên đích như trước. Xem [`OffscreenConfig::with_retained_target`].
     pub retained_target: bool,
+    /// Số mẫu mỗi pixel khi vẽ. Mặc định `Msaa::Off`. Xem [`OffscreenConfig::with_msaa`].
+    pub msaa: Msaa,
 }
 
 impl OffscreenConfig {
@@ -110,6 +126,7 @@ impl OffscreenConfig {
             prefer_software: false,
             profile_level: ProfileLevel::Counters,
             retained_target: false,
+            msaa: Msaa::Off,
         }
     }
 
@@ -162,6 +179,23 @@ impl OffscreenConfig {
     #[must_use]
     pub const fn with_retained_target(mut self, enabled: bool) -> Self {
         self.retained_target = enabled;
+        self
+    }
+
+    /// Đặt số mẫu mỗi pixel (MSAA) cho mọi lần `render`. [`Msaa::X4`] cần adapter hỗ trợ: không thì
+    /// [`OffscreenRenderer::new`] trả [`Error::Unsupported`]. Xem [`Msaa`] về chi phí và khung thiếu ngân sách.
+    ///
+    /// ```
+    /// use macon_engine::graphics::msaa::Msaa;
+    /// use macon_engine::offscreen::OffscreenConfig;
+    ///
+    /// let config = OffscreenConfig::new().with_msaa(Msaa::X4);
+    /// assert_eq!(config.msaa, Msaa::X4);
+    /// assert_eq!(OffscreenConfig::new().msaa, Msaa::Off);
+    /// ```
+    #[must_use]
+    pub const fn with_msaa(mut self, msaa: Msaa) -> Self {
+        self.msaa = msaa;
         self
     }
 }
@@ -229,7 +263,8 @@ pub struct OffscreenRenderer {
 
 impl OffscreenRenderer {
     /// Tạo bộ vẽ. `Error::NoAdapter` nếu máy không có adapter phù hợp, và luôn như vậy trên `wasm32` (chưa hỗ
-    /// trợ trên web, ADR 0018 E-W1: khởi tạo và đọc ảnh ở đây chặn luồng).
+    /// trợ trên web, ADR 0018 E-W1: khởi tạo và đọc ảnh ở đây chặn luồng). `Error::Unsupported` nếu cấu hình là
+    /// [`Msaa::X4`] mà adapter không vẽ được 4 mẫu ở định dạng của ảnh (thông báo nêu tên adapter và định dạng).
     pub fn new(config: OffscreenConfig) -> Result<Self, Error> {
         // `block_on` không chạy được trên web: báo lỗi thay vì panic. `cfg!` để phần dưới vẫn được biên dịch.
         if cfg!(target_arch = "wasm32") {
@@ -243,6 +278,9 @@ impl OffscreenRenderer {
         }))
         .map_err(|e| Error::NoAdapter(e.to_string()))?;
         let adapter_name = adapter.get_info().name;
+        if config.msaa != Msaa::Off {
+            require_msaa(target_features(&adapter), &adapter_name, FORMAT)?;
+        }
         // Timestamp query chỉ để benchmark; xin nếu adapter có, không có thì vẫn chạy.
         let timestamps = adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -252,6 +290,7 @@ impl OffscreenRenderer {
         }))
         .map_err(|e| Error::Device(e.to_string()))?;
         let mut gpu = Gpu::new(device, queue, FORMAT)?;
+        gpu.set_samples(config.msaa.samples());
         // Dùng độc lập: pool viewport và `R` giữ một sổ cái riêng với hồ sơ mặc định (ADR 0017 QĐ-12).
         gpu.attach_memory(&MemoryLedger::new())
             .map_err(|e| Error::Budget(e.to_string()))?;
@@ -460,6 +499,12 @@ impl OffscreenRenderer {
     #[cfg(test)]
     pub(crate) fn request_no_storage_buffers(enabled: bool) {
         NO_STORAGE_BUFFERS.with(|f| f.set(enabled));
+    }
+
+    /// Bộ vẽ tạo sau đó trên luồng này coi như adapter không có 4 mẫu ở định dạng đích (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn pretend_no_msaa(enabled: bool) {
+        NO_MSAA.with(|f| f.set(enabled));
     }
 
     /// Lần thử kế tiếp trên luồng này coi như error scope báo lỗi (chỉ test).

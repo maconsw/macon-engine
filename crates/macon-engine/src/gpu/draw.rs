@@ -463,7 +463,7 @@ impl Gpu {
     /// Attachment nhiều mẫu của khung, cấp từ pool và pin tới hết khung, cùng số mẫu HIỆU LỰC của khung. Mỗi cỡ pass vẽ (các
     /// viewport và lớp chính) một attachment, tăng dần theo cỡ: các pass encode nối tiếp, mỗi attachment chỉ sống trong pass
     /// của nó (WP-MSAA 3.3). Xin chỗ cho CẢ nhóm qua [`Gpu::grant_attachments`], với `live` byte instance của lớp chính; không
-    /// đủ: rỗng và 1 mẫu cho cả khung. `Off` (mã sản phẩm hôm nay: `Gpu::samples` = 1) không xin, không cấp phát gì.
+    /// đủ: rỗng và 1 mẫu cho cả khung. `Msaa::Off` (`Gpu::samples` = 1) không xin, không cấp phát gì.
     fn msaa_attachments(
         &mut self,
         children: &[ChildLayer],

@@ -1,0 +1,42 @@
+//! Khử răng cưa nhiều mẫu (MSAA) của bộ vẽ: lựa chọn công khai [`Msaa`]. Chỉ là dữ liệu; cấp attachment và vẽ ở `gpu/`.
+
+/// Số mẫu mỗi pixel khi vẽ hình học. Mặc định [`Msaa::Off`]; engine không tự bật ở đâu cả.
+///
+/// Hình chữ nhật, bo góc, viền, chữ và bóng của engine tự khử răng cưa bằng shader, nên chúng trông NHƯ NHAU ở `Off` và
+/// `X4` (lệch tối đa một mã màu 8 bit trên nền đục): `X4` tốn thêm bộ nhớ và băng thông mà giao diện thường không được gì. Nó dành cho
+/// hình học có cạnh là cạnh tam giác.
+///
+/// `X4` cần adapter hỗ trợ 4 mẫu và resolve ở định dạng đích; không có thì tạo bộ vẽ trả [`crate::Error::Unsupported`],
+/// không lùi âm thầm về `Off`. Mỗi cỡ pass vẽ (đích, và mỗi cỡ viewport khác nhau) cần một attachment
+/// `rộng × cao × byte mỗi pixel × 4` byte, tính vào [`crate::ResourceBudget`]. Khung không đủ chỗ cho chúng được vẽ ở 1
+/// mẫu, giống `Off` từng byte, và đếm ở [`crate::Diagnostics::effects_degraded`]; không primitive nào bị bỏ vì MSAA.
+///
+/// `#[non_exhaustive]`: có thể thêm mức, nên bên ngoài crate `match` phải có nhánh `_`.
+///
+/// ```
+/// use macon_engine::graphics::msaa::Msaa;
+/// use macon_engine::offscreen::OffscreenConfig;
+///
+/// assert_eq!(Msaa::default(), Msaa::Off);
+/// assert_eq!(OffscreenConfig::new().msaa, Msaa::Off);
+/// assert_eq!(OffscreenConfig::new().with_msaa(Msaa::X4).msaa, Msaa::X4);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum Msaa {
+    /// Một mẫu mỗi pixel (không MSAA).
+    #[default]
+    Off,
+    /// Bốn mẫu mỗi pixel, resolve về đích một mẫu trong cùng render pass.
+    X4,
+}
+
+impl Msaa {
+    /// Số mẫu mỗi pixel: 1 hoặc 4.
+    pub(crate) const fn samples(self) -> u32 {
+        match self {
+            Self::Off => 1,
+            Self::X4 => 4,
+        }
+    }
+}

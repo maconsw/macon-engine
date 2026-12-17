@@ -8,17 +8,23 @@
 //!   hạn watchdog in tên test, các test đang chạy và (Linux) trạng thái + CPU từng luồng, rồi `abort()` để CI báo lỗi
 //!   thay vì chờ tới timeout của job. Chạy với `--nocapture` để thấy bản dump. Đổi hạn bằng `MACON_TEST_TIMEOUT_SECS`.
 //! - `scissor_probe`: phép dò scissor 4 mẫu bằng wgpu thuần (WP-MSAA 3.9), dùng chung với
-//!   `src/gpu/msaa_probe_tests.rs`; test clip 4x dùng từ b6.
+//!   `src/gpu/msaa_probe_tests.rs`; `tests/clip.rs` gọi qua [`probe_scissor_of`].
+//! - `golden`: so với ảnh golden ở cả `Msaa::Off` và `Msaa::X4`.
 #![allow(dead_code)]
 
+pub mod golden;
 pub mod scissor_probe;
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use macon_engine::Error;
-use macon_engine::offscreen::{OffscreenConfig, OffscreenRenderer};
+use macon_engine::display_list::DisplayList;
+use macon_engine::geometry::{Color, Size};
+use macon_engine::graphics::msaa::Msaa;
+use macon_engine::offscreen::{Image, OffscreenConfig, OffscreenRenderer};
+use macon_engine::text::TextSystem;
 
 pub fn gpu_required() -> bool {
     std::env::var_os("MACON_REQUIRE_GPU").is_some()
@@ -39,10 +45,16 @@ pub fn skip_capability(reason: &str) {
 }
 
 pub fn renderer(prefer_software: bool) -> Option<OffscreenRenderer> {
-    match OffscreenRenderer::new(OffscreenConfig::new().with_prefer_software(prefer_software)) {
+    renderer_with(OffscreenConfig::new().with_prefer_software(prefer_software))
+}
+
+/// Bộ vẽ theo `config`, hoặc `None` khi máy không có adapter (đã `skip_required`).
+pub fn renderer_with(config: OffscreenConfig) -> Option<OffscreenRenderer> {
+    match OffscreenRenderer::new(config) {
         Ok(renderer) => {
             eprintln!(
-                "adapter (prefer_software={prefer_software}): {}",
+                "adapter (prefer_software={}): {}",
+                config.prefer_software,
                 renderer.adapter_name()
             );
             Some(renderer)
@@ -53,6 +65,167 @@ pub fn renderer(prefer_software: bool) -> Option<OffscreenRenderer> {
         }
         Err(other) => panic!("unexpected error: {other}"),
     }
+}
+
+/// Bộ vẽ ở một mức MSAA. [`MsaaRenderer::render`] đòi khung thật sự vẽ ở mức đó, để ca `X4` không xanh vì đã hạ xuống 1
+/// mẫu.
+pub struct MsaaRenderer {
+    /// Tên test, cho [`MsaaRenderer::case`]: mặc định là tên luồng (libtest đặt theo tên test).
+    pub test: String,
+    pub msaa: Msaa,
+    pub prefer_software: bool,
+    pub r: OffscreenRenderer,
+}
+
+impl MsaaRenderer {
+    /// `None` khi máy không có adapter (đã `skip_required`).
+    pub fn new(prefer_software: bool, msaa: Msaa) -> Option<Self> {
+        let config = OffscreenConfig::new()
+            .with_prefer_software(prefer_software)
+            .with_msaa(msaa);
+        let thread = std::thread::current();
+        Some(Self {
+            test: thread.name().unwrap_or("?").to_owned(),
+            msaa,
+            prefer_software,
+            r: renderer_with(config)?,
+        })
+    }
+
+    /// `software`, `default`, `software x4` hoặc `default x4`.
+    pub fn label(&self) -> String {
+        let adapter = if self.prefer_software {
+            "software"
+        } else {
+            "default"
+        };
+        match self.msaa {
+            Msaa::Off => adapter.to_owned(),
+            _ => format!("{adapter} x4"),
+        }
+    }
+
+    /// Ca đang chạy, cho thông báo của mọi khẳng định: test, mức MSAA, scale và adapter. Log CI là bằng chứng duy nhất trên
+    /// adapter mà máy dev không có (WARP), nên thông báo phải tự đủ.
+    pub fn case(&self, scale: f32) -> String {
+        format!(
+            "test={} msaa={:?} scale={scale} adapter=\"{}\"",
+            self.test,
+            self.msaa,
+            self.r.adapter_name()
+        )
+    }
+
+    /// Vẽ một khung phải thành công ở đúng mức MSAA đã cấu hình.
+    pub fn render(
+        &mut self,
+        list: &DisplayList,
+        size: Size,
+        scale: f32,
+        clear: Color,
+        text: Option<&mut TextSystem>,
+    ) -> Image {
+        let case = self.case(scale);
+        let image = self
+            .r
+            .render(list, size, scale, clear, text)
+            .unwrap_or_else(|e| panic!("{case}: render: {e}"));
+        // Attachment cỡ đích (16 byte mỗi pixel) nằm trong đỉnh byte target tạm của khung khi và chỉ khi khung vẽ ở 4 mẫu.
+        let stats = self.r.last_frame_stats();
+        let attachment = u64::from(image.width) * u64::from(image.height) * 16;
+        assert_eq!(stats.effects_degraded, 0, "{case}: khung bị hạ");
+        assert_eq!(
+            stats.transient_peak_bytes >= attachment,
+            self.msaa == Msaa::X4,
+            "{case}: đỉnh target tạm {} byte, attachment {attachment} byte",
+            stats.transient_peak_bytes
+        );
+        image
+    }
+}
+
+/// Định danh adapter của một phép dò: hai adapter cùng tên nhưng khác backend hay driver là hai định danh.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdapterId {
+    pub name: String,
+    pub backend: wgpu::Backend,
+    pub vendor: u32,
+    pub device: u32,
+    pub driver: String,
+}
+
+impl AdapterId {
+    fn of(info: wgpu::AdapterInfo) -> Self {
+        Self {
+            name: info.name,
+            backend: info.backend,
+            vendor: info.vendor,
+            device: info.device,
+            driver: format!("{} {}", info.driver, info.driver_info),
+        }
+    }
+}
+
+impl std::fmt::Display for AdapterId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "adapter=\"{}\" backend={:?} driver=\"{}\"",
+            self.name, self.backend, self.driver
+        )
+    }
+}
+
+/// Kết quả dò theo định danh adapter, mỗi định danh dò đúng một lần trong tiến trình.
+pub struct ProbeCache<T>(Vec<(AdapterId, T)>);
+
+impl<T: Clone> ProbeCache<T> {
+    pub const fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    /// Kết quả của đúng adapter `id`; chưa có thì chạy `probe`.
+    pub fn get_or_probe(&mut self, id: &AdapterId, probe: impl FnOnce() -> T) -> T {
+        if let Some((_, known)) = self.0.iter().find(|(known, _)| known == id) {
+            return known.clone();
+        }
+        let result = probe();
+        self.0.push((id.clone(), result.clone()));
+        result
+    }
+}
+
+/// Dò scissor 4 mẫu ở định dạng của ảnh offscreen trên một device riêng của CÙNG adapter với `renderer`; trả kèm định danh
+/// adapter đã dò. Mỗi lần gọi đều xin lại adapter đúng cách `OffscreenRenderer::new` xin và đòi tên trùng với bộ vẽ ĐANG
+/// dùng (API công khai chỉ cho biết tên), rồi mới tra kết quả theo định danh: kết quả của adapter khác không bao giờ được
+/// dùng. Không qua khoá GPU của engine: bên gọi phải bảo đảm không test nào khác trong tiến trình đang dùng GPU.
+pub fn probe_scissor_of(renderer: &MsaaRenderer) -> (AdapterId, Arc<scissor_probe::ScissorReport>) {
+    static REPORTS: Mutex<ProbeCache<Arc<scissor_probe::ScissorReport>>> =
+        Mutex::new(ProbeCache::new());
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        force_fallback_adapter: renderer.prefer_software,
+        ..Default::default()
+    }))
+    .expect("adapter của phép dò");
+    let id = AdapterId::of(adapter.get_info());
+    assert_eq!(
+        id.name,
+        renderer.r.adapter_name(),
+        "phép dò phải chạy trên adapter của bộ vẽ"
+    );
+    let mut reports = REPORTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let report = reports.get_or_probe(&id, || {
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .expect("device của phép dò");
+        Arc::new(scissor_probe::probe_scissor(
+            &device,
+            &queue,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+        ))
+    });
+    (id, report)
 }
 
 struct Entry {

@@ -46,6 +46,28 @@ fn saves_memory(transient_saves_memory: Option<bool>) -> bool {
     transient_saves_memory == Some(true)
 }
 
+/// Định dạng có `flags` vẽ được 4 mẫu rồi resolve không (WP-MSAA 3.2): cần CẢ `MULTISAMPLE_X4` lẫn
+/// `MULTISAMPLE_RESOLVE`.
+fn msaa_supported(flags: wgpu::TextureFormatFeatureFlags) -> bool {
+    use wgpu::TextureFormatFeatureFlags as Flags;
+    flags.contains(Flags::MULTISAMPLE_X4 | Flags::MULTISAMPLE_RESOLVE)
+}
+
+/// `Error::Unsupported` nêu `adapter` và `format` nếu đích `format`, có `flags` trên adapter đó, không vẽ được 4 mẫu. Người
+/// tạo bộ vẽ gọi một lần khi cấu hình là `Msaa::X4`, TRƯỚC khi tạo device; `Msaa::Off` không hỏi gì.
+pub(crate) fn require_msaa(
+    flags: wgpu::TextureFormatFeatureFlags,
+    adapter: &str,
+    format: wgpu::TextureFormat,
+) -> Result<(), Error> {
+    if msaa_supported(flags) {
+        return Ok(());
+    }
+    Err(Error::Unsupported(format!(
+        "4x MSAA with resolve for target format {format:?} on adapter {adapter:?}"
+    )))
+}
+
 /// Đối tượng GPU của một ô.
 struct GpuTarget {
     /// `Slot::serial` của ô sở hữu.
@@ -412,8 +434,7 @@ impl TargetPool {
         self.book.over_quota()
     }
 
-    /// Định dạng wgpu của đích (chỉ test: bộ đặt số mẫu tạo biến thể pipeline hình cùng định dạng).
-    #[cfg(test)]
+    /// Định dạng wgpu của đích (`Gpu::set_samples` tạo biến thể pipeline hình cùng định dạng).
     pub(super) fn format(&self) -> wgpu::TextureFormat {
         self.format
     }

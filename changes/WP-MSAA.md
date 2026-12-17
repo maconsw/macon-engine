@@ -5,7 +5,7 @@ QĐ-10), ADR 0019 (Q1, K3, 4.5, mục 9), ADR 0013 R-5, ADR 0014 9.7, ADR 0018 m
 dòng WP-MSAA, WP-PATH; `changes/WP-RT1.md`, `changes/WP-SHADOW.md`, `changes/WP-GRAD.md` (mẫu cấu trúc). Nhánh
 `feat/wp-msaa-plan` từ `origin/main` `3ec7ca5`.
 
-**Trạng thái: kế hoạch, chưa có mã sản phẩm.** PM đã trả lời (9.4); Q-M1 đến Q-M3 chờ chủ dự án.
+**Trạng thái: b0 đến b6 đã có mã (mục 10); b7 đến b9 chưa.** PM đã trả lời (9.4); Q-M1 đến Q-M3 vẫn chờ chủ dự án, b6 làm theo khuyến nghị.
 
 **RT1-b đã merge** (PR #136, `main` `5401a67`). Mọi `tệp:dòng` dưới `crates/macon-engine/src/` trong kế hoạch này đọc ở
 `origin/feat/wp-rt1-b` **`d9707f2`**, trừ khi ghi `main` (khi đó là `3ec7ca5`, trước RT1-b). `crates/` của `5401a67`
@@ -379,7 +379,8 @@ của home1 (LLVM 15.0.7, Mesa 23.2.1) lọt. Điểm dừng dưới đây **kh�
 - Phép dò viết bằng wgpu thuần, không gọi mã engine, ở một tệp `tests/common/scissor_probe.rs`; b0 nạp nó vào `src/`
   bằng `#[path]` (repo đã có mẫu), `tests/clip.rs` dùng qua `common`. Kết quả có ba giá trị: `Sạch`, `LọtĐãBiết` (chỉ
   một hàng trên, một cột trái), `Khác`.
-- Adapter sạch: mọi test clip chạy ở cả `Off` và `X4`, đòi đúng.
+- Adapter sạch: mọi test clip chạy ở cả `Off` và `X4`, đòi đúng. "Đúng" ở `X4` (b6 fix1) theo quy tắc nền đục của 6.3:
+  pixel `Off` của cùng cảnh, cùng adapter, cùng lượt phải qua ngưỡng tuyệt đối, và pixel `X4` lệch nó tối đa một mã.
 - Adapter lọt: test clip 4x được bỏ qua theo quy tắc dưới đây. Không nới dung sai chung.
 - **Điểm dừng:** WARP hoặc RTX cũng lọt ⇒ dừng sau b0, báo PM. Hai đường tránh đã cân nhắc, không khuyến nghị khi chưa
   cần: cắt trong shader (đổi shader, thêm dữ liệu mỗi instance) và cắt quad trên CPU (đổi tham số SDF).
@@ -398,6 +399,8 @@ Bằng chứng phải đi kèm mỗi lần bỏ qua `msaa-scissor-leak`. Điều
 bỏ qua); điều 3 do người chạy cổng kiểm trong log, thiếu thì lượt đó không tính là qua:
 
 1. Phép dò chạy trong chính lượt đó, trên adapter cùng tên với bộ vẽ, và trả `LọtĐãBiết`. Không quyết theo tên adapter.
+   Kết quả dò nhớ theo định danh adapter (tên, backend, vendor, device, driver), và mỗi bộ vẽ được đối chiếu trước khi
+   dùng kết quả (b6 fix1).
    `Sạch` ⇒ test phải chạy thật; `Khác` ⇒ đỏ.
 2. Dòng in ghi tên test, tên adapter và kết quả dò (số pixel lọt ở hàng trên, cột trái). Mỗi test in đúng một dòng, vì
    CI trừ số dòng này khỏi số test qua.
@@ -579,10 +582,10 @@ loại `classify` của kit):
 | MS-25 | Tổng attachment của `choose_samples` cộng quấn vòng (`wrapping_add`) | `choose_samples_overflow_falls_back_to_one_sample` |
 | MS-26 | `msaa` gửi bộ chọn đường lấy từ cấu hình thay vì số mẫu hiệu lực | `a_degraded_root_pass_may_take_the_partial_path`; sửa ở b5: test này chạy bộ chọn một mình, không thấy `draw.rs`, nên oracle là `four_to_one_samples_redraws_everything` (khung thứ ba phải đi P) |
 
-Mã MS-27 đến MS-105 và MS-107 đến MS-111 là đột biến thêm của kit (`changes/WP-MSAA-mutations.md`). MS-44, MS-45 đã bỏ ở b5 và không dùng lại: chúng
-bắt khung có viewport hoặc `R` vẽ 4 mẫu, nay là hành vi đúng. **MS-106 dành
-cho b6:** trường công khai `effects_degraded` không được nối (`FrameStats` hoặc `Diagnostics` luôn 0), oracle
-`effects_degraded_is_public_and_counts_each_frame_once`. Đột biến thêm tiếp theo lấy từ MS-112.
+Mã MS-27 đến MS-105 và MS-107 đến MS-133 là đột biến thêm của kit (`changes/WP-MSAA-mutations.md`). MS-44, MS-45 đã bỏ ở b5 và không dùng lại: chúng
+bắt khung có viewport hoặc `R` vẽ 4 mẫu, nay là hành vi đúng. **MS-106 của
+b6 (đã chạy):** trường công khai `effects_degraded` không được nối (`FrameStats` hoặc `Diagnostics` luôn 0), oracle
+`effects_degraded_is_public_and_counts_each_frame_once`. Đột biến thêm tiếp theo lấy từ MS-134.
 
 Đột biến chỉ bị lỗi thoát ra trực tiếp bắt (trường hợp đầu ở trên: lỗi validation không test nào bắt qua error scope,
 vd. pipeline 1 mẫu trong pass 4 mẫu ở đường vẽ thật; hay `debug_assert` của engine) ghi là khoảng trống, như M-13/M-19
@@ -816,7 +819,8 @@ và ABBA ở đó chủ yếu để phát hiện hồi quy lớn.
 | Điều khoản đặc tả về scissor khi nhiều mẫu | chưa tra (b0 không tra được); không chặn vì WARP và lavapipe CI sạch |
 | Resolve sRGB tuyến tính trên RTX, trình duyệt (WARP, lavapipe CI: đã đo ở b0, mục 10) | RTX: #116; web: nợ |
 | Vị trí 4 mẫu chuẩn trên RTX (llvmpipe home1, lavapipe CI, WARP: đúng bảng chuẩn, mục 10) | #116 |
-| Golden và A/B ở 4x khi home1 không có tiến trình GPU khác | b6 |
+| Golden và A/B ở 4x: llvmpipe home1 **đã kiểm ở b6** (mục 10); WARP, lavapipe CI | CI khi PM đẩy b6 |
+| Định dạng của surface có 4 mẫu và resolve không (`require_msaa` với định dạng thật) | b7 |
 | Tám pixel lệch 2/255 và các lệch 1/255 của bộ bóng ngẫu nhiên: **đã giải thích ở b3** (mục 10). Các lệch 1/255 của `random_gradient_rects`, `blit_tint_below_one`, `retained_frames_equal_direct_frames` (có viewport hoặc `R`): **đã giải thích ở b5**, cùng nguyên nhân | xong (b5) |
 | ms trên GPU thật; giá tạo lại 56,25 MiB mỗi khung | #116 |
 | `TRANSIENT_ATTACHMENT` có giảm bộ nhớ thật trên desktop không | #116; sổ không dựa vào nó |
@@ -1849,4 +1853,188 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   đều qua. `FAILED` 0, `SKIPPED:` **0**, `SKIPPED-CAPABILITY:` 3 như b5. Sau `a4ee567` chỉ đoạn này của tài liệu đổi.
 
   **Chưa kiểm sau fix1:** như b5. Thêm: giới hạn `TargetId` thật trên GPU (cần hàng chục nghìn texture); đường P chỉ được so ảnh trên cảnh đục, ở 1 mẫu.
-- Kết quả b6–b9: chưa có.
+- 2026-12-17, **b6: API công khai offscreen và headless.** Từ `main` `a177fce` (merge #145). Không đụng cửa sổ, shader, golden, `Cargo.*`, ADR, `.github`.
+
+  | Commit | Nội dung |
+  |---|---|
+  | `e038321` Publish effects_degraded in Diagnostics and FrameStats | nối bộ đếm nội bộ của b4 ra hai kiểu công khai |
+  | `5289bb2` Add the Msaa option to offscreen and headless | `graphics/msaa.rs`, hai cấu hình, `Error::Unsupported`, `require_msaa` |
+  | `a34ba41` Check every GPU golden at four samples too | `tests/common/golden.rs`; bốn bộ vẽ mỗi golden |
+  | `bd274f2` Compare every A/B case at X4 with Off | `rt1_ab.rs` thêm phép so trong bộ nhớ |
+  | `ae1717a` Run the clip tests at four samples | `tests/clip.rs` theo 3.9 |
+  | `fc919ac` Document MSAA in the SDK guide | `SDK.md` mục 1, 5, 7, 8 |
+  | `57e6e48` Regenerate the code map for Msaa | CODEMAP |
+  | `7d954c4` Add the b6 mutants to the MSAA kit | MS-19, MS-106, MS-112 đến MS-128 |
+  | `2ff5c33` Fail the b6 oracles at an assertion | hai test dừng ở `expect` hoặc lúc biên dịch |
+  | `2e715bb` Prove the X4 image tests can fail | MS-129 |
+  | `e3b0927` State that the X4 tolerance is for opaque targets | chỉ rustdoc của `Msaa` (sau lượt A/B) |
+
+  **Mọi dòng `pub` thêm vào** (`git diff a177fce HEAD -- crates/macon-engine/src`; không dòng `pub` nào bị bớt, đổi tên hay đổi chữ ký):
+
+  | Chỗ | Thêm |
+  |---|---|
+  | `src/graphics/mod.rs` | `pub mod msaa;` |
+  | `src/graphics/msaa.rs` | `#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)] #[non_exhaustive] pub enum Msaa { #[default] Off, X4 }` |
+  | `src/offscreen.rs` | trường `OffscreenConfig::msaa: Msaa`; `#[must_use] pub const fn with_msaa(mut self, msaa: Msaa) -> Self` |
+  | `src/headless.rs` | trường `HeadlessConfig::msaa: Msaa`; `#[must_use] pub const fn with_msaa(mut self, msaa: Msaa) -> Self` |
+  | `src/error.rs` | biến thể `Error::Unsupported(String)` |
+  | `src/resource/mod.rs` | trường `Diagnostics::effects_degraded: u64` |
+  | `src/profile.rs` | trường `FrameStats::effects_degraded: u64` |
+
+  `OffscreenConfig`, `HeadlessConfig`, `Error`, `Diagnostics`, `FrameStats` đã là `#[non_exhaustive]` từ trước, nên không struct literal hay `match` đầy đủ nào ở ngoài
+  crate vỡ. `effects_skipped` trước đây cũng được thêm vào hai kiểu đó bằng đúng cách này.
+
+  **Hành vi.** `X4` hỏi `get_texture_format_features` của định dạng đích một lần, trước khi xin device; thiếu `MULTISAMPLE_X4` hoặc `MULTISAMPLE_RESOLVE` thì
+  `Error::Unsupported` nêu tên adapter và định dạng. `Off` không hỏi gì. Headless báo lỗi đó ở khung đầu được vẽ, vì nó tạo bộ vẽ lúc đó. `Diagnostics` đếm ở mọi mức
+  profiler; `FrameStats` theo mức như các trường khác.
+
+  **Đỏ trước** (home1, `msaab6-red-1`: mã cũ, test mới; mỗi lệnh `cargo test -p macon-engine --locked …`, mỗi lệnh mã thoát **101**):
+
+  | Test | Lệnh | Lỗi với mã cũ |
+  |---|---|---|
+  | `gpu::targets::tests::unsupported_format_is_a_named_error` | `--lib -- --exact …` | không có `require_msaa`, `msaa_supported`, `Error::Unsupported` |
+  | `msaa_defaults_to_off` | `--test api_hygiene -- --exact …` | không có `graphics::msaa`, trường `msaa`, `with_msaa` |
+  | `msaa::effects_degraded_is_public_and_counts_each_frame_once` | `--test offscreen -- --exact …` | không có trường `effects_degraded` ở `FrameStats` và `Diagnostics` |
+  | doctest của `HeadlessConfig::new` | `--doc HeadlessConfig::new` | 1 failed (E0432, E0599) |
+
+  Cả bốn là lỗi biên dịch đúng nguyên nhân (API chưa có), không phải khẳng định đỏ lúc chạy; khẳng định biết đỏ là nhờ kit. Sau khi có mã, cả bốn xanh.
+
+  **Golden ở `X4`** (cổng `msaab6-gate-1`, home1, adapter phần mềm và mặc định đều là llvmpipe LLVM 15.0.7): **17/17 golden GPU và 4/4 ca `gradient_*` qua với cùng tệp, cùng dung sai 3;
+  0 tệp golden đổi.** Ảnh `X4` của 17 golden GPU giống ảnh `Off` từng byte (0 pixel lệch).
+
+  | Golden | Lệch lớn nhất so với tệp, ở `X4` | Pixel `X4` khác `Off` |
+  |---|---:|---:|
+  | `shapes_1x`, `shapes_1_25x`, `shapes_1_5x` | 1/255 | 0 |
+  | `text_1x`, `text_1_5x`, `text_2x` (cả NFC và NFD) | 1/255 | 0 |
+  | `viewport_1x` | 0 | 0 |
+  | `emoji_1x`, `emoji_2x` | 1/255 | 0 |
+  | `rtl_hebrew_100, 125, 150, 200`, `rtl_arabic_100, 125, 150` | 1/255 | 0 |
+  | `rtl_arabic_200` | 2/255 | 0 |
+  | `gradient_1x`, `1_25x`, `1_5x`, `2x` (so với golden CPU) | 1/255 | test không in số này; 0 pixel quá dung sai, như `Off` |
+
+  **`X4` so với `Off`** (`x4_matches_off_in_every_ab_case`, chạy mặc định, llvmpipe LLVM 15.0.7): 82/82 ảnh giống từng byte, 0 pixel lệch, số pass, lô vẽ và
+  `instance_bytes` bằng nhau, 0 khung bị hạ. Trần cho adapter khác: một mã ở texel của đích (6.2). **Đính chính (b6 fix1):** ở lượt này số đo của
+  24 khung headless là giá trị mặc định, nên phần số đo chỉ đúng cho 58 ca; fix1 đo lại cả 82.
+
+  **Clip ở `X4`** (3.9). Cả 8 test cũ chạy `Off` rồi `X4`. Ở home1 có **7** dòng `SKIPPED-CAPABILITY: msaa-scissor-leak` (dự kiến ≤ 8), mỗi test một dòng:
+  `nested_clips_show_only_the_intersection`, `clip_inside_a_viewport_only_applies_inside_it`, `group_does_not_affect_later_or_earlier_primitives_and_keeps_order`,
+  `clip_partly_or_fully_outside_the_target_does_not_fail`, `clip_with_text_rect_and_viewport_cuts_all_of_them`, `nothing_outside_the_clip_changes_at_every_dpi`,
+  `viewport_is_cut_by_outer_clip_and_matches_viewport_rounding`. `disjoint_nested_clips_draw_nothing_and_skip_the_text` chạy thật ở `X4` (không lệnh vẽ nào có scissor). Phép dò: hàng trên
+  102, cột trái 52, góc 8 pixel. Test đi kèm `x4_scissor_leak_is_only_the_top_row_and_left_column` qua: 48 cảnh, 1.384 pixel lọt ở hàng trên, 1.079 ở cột trái, 0 chỗ khác.
+  Trên adapter sạch số dòng phải là 0: chờ CI (WARP, lavapipe).
+
+  **A/B `Off`** (`msaab6-ab-1`, kịch bản của b5 fix1: hai cây bằng `git archive`, mỗi cây một `CARGO_TARGET_DIR`): **82/82 tệp giống từng SHA-256, 82/82 dòng số đo giống.**
+  Dòng `Compiling` nêu `…/main/…` rồi `…/head/…`; SHA-256 của hai nhị phân khác nhau (`777de6ab…`, `41bad2c0…`) dù cùng tên băm; đường dẫn cây nằm trong nhị phân; mỗi dòng đo in
+  `CARGO_MANIFEST_DIR` của đúng cây. `tests/offscreen/rt1_ab.rs` của hai cây **khác nhau** lần này (nhánh tách các ca ra hàm nhận `Msaa`); 82 tên tệp và 82 ảnh vẫn trùng.
+
+  | Chỉ số, tổng 82 khung | `main` `a177fce` | nhánh `2e715bb` |
+  |---|---:|---:|
+  | submit | 82 | 82 |
+  | số pass | 416 | 416 |
+  | lô vẽ | 778 | 778 |
+  | `instance_bytes` | 164.064 | 164.064 |
+  | `targets_created` | 161 | 161 |
+  | `transient_peak_bytes` | 1.233.420 | 1.233.420 |
+  | `scene_target_bytes` | 1.100.800 | 1.100.800 |
+  | byte giữ (`gpu_bytes_held`), cộng các khung | 347.568.100 | 347.568.100 |
+  | `effects_skipped` | 0 | 0 |
+
+  **Kit** (`changes/WP-MSAA-mutations.md` mục "b6"): **20 đột biến, 32/32 cặp `KILLED`** (MS-19, MS-106, MS-112 đến MS-129). Lượt đầu 24/26: hai cặp còn lại không sống mà dừng sai chỗ
+  (`expect`, lỗi biên dịch); sửa hai test rồi chạy lại. MS-129 (pipeline 4 mẫu chỉ ghi 3 mẫu) chứng minh các test ảnh viết sau mã biết đỏ: `rt1_ab`, golden hình, gradient, emoji,
+  chữ RTL, clip. Đột biến cũ không chạy lại. Self-test của kit: 26 test qua.
+
+  **Cổng ở `deead5c`** (`msaab6-gate-1`, một lượt, `REMOTE_EXIT=0`, log không lọc), các lệnh như b5: 37 khối test đều ok, **1.400 qua** (b5 fix1: 1.386), 0 đỏ, 32 bỏ qua `#[ignore]`;
+  282 test của `tools/`; `check_boundaries`, `generate_codemap --check`, `check_user_docs`, wasm32 đều qua. `FAILED` 0, `SKIPPED:` **0**, `SKIPPED-CAPABILITY:` **10** = 3 như b5 + 7 dòng
+  clip ở trên. Các dòng `panicked` là test `should_panic` hay `catch_unwind` có từ trước. Sau `deead5c` chỉ đoạn này và bảng golden của tài liệu đổi.
+
+  **Lệch so với kế hoạch, và chỗ kế hoạch chưa nói** (không có mâu thuẫn chặn):
+  1. Bộ đếm nội bộ `Accounting::effects_degraded` của b4 **bị bỏ**, `Gpu::end_attempt` cộng thẳng vào `Diagnostics`: giữ cả hai là hai nguồn cho một số.
+  2. Phép so golden có ba bản sao gần giống nhau (`offscreen.rs`, `text_color.rs`, `text_rtl_golden.rs`); nay một bản ở `tests/common/golden.rs`, dung sai mỗi ca giữ nguyên.
+     `MACON_UPDATE_GOLDEN` vẫn chỉ ghi từ adapter phần mềm ở `Off`, không bao giờ từ `X4`. `MsaaRenderer` đòi khung thật sự vẽ ở số mẫu đã xin (`transient_peak_bytes`), nên một lượt
+     `X4` không thể âm thầm vẽ 1 mẫu mà vẫn qua.
+  3. 24 khung thiếu hạn mức của `rt1_ab` **vẽ ở 4 mẫu**, không bị hạ: N1–N4 chỉ hỏi `ResourceBudget`; hạn mức `GpuLayer` chỉ quyết texture nào được giữ qua khung. Đúng 3.5; SDK ghi rõ.
+  4. `WindowConfig::msaa` trong khối mã của 3.1 thuộc b7. b7 phải hỏi `get_texture_format_features` với định dạng surface thật: `require_msaa` nhận định dạng làm tham số.
+  5. Danh sách `#[non_exhaustive]` ở `CLAUDE.md` chưa có `Msaa` (không thuộc phạm vi b6; `SDK.md` mục 1 có). Đã thêm ở b6 fix1.
+
+  **Chờ CHỦ DỰ ÁN quyết.** b6 làm theo khuyến nghị, chưa phải quyết định: **Q-M1** mặc định `Off`; **Q-M2** chỉ `Off` và `X4` (`#[non_exhaustive]` nên thêm mức sau không vỡ mã ngoài);
+  **Q-M3** không tự bật 4x ở đâu cả, để WP-PATH xét. Đổi Q-M1 sau khi phát hành là đổi hành vi của ứng dụng đang chạy, nên cần trả lời trước khi phát hành.
+
+  **Chưa kiểm sau b6:** golden, `rt1_ab` và clip ở `X4` trên WARP và lavapipe của CI (chạy khi PM đẩy; clip 4x chính xác từng pixel mới chỉ có bằng chứng của phép dò b0 ở hai adapter đó);
+  adapter thật không có 4 mẫu (nhánh lỗi kiểm bằng hàm thuần và bằng hook chỉ có ở bản test); RTX (#116); cửa sổ (b7); trình duyệt.
+- 2026-12-17, **b6 fix1: job Windows đỏ và Codex b6 vòng 1** (1 chặn, 3 nên sửa, 2 nhỏ; cả 6 đúng, không bác bỏ mục nào). Từ `ae30e99`. Không đổi API,
+  `src/`, shader, golden, `Cargo.*`, `.github`.
+
+  | Commit | Nội dung |
+  |---|---|
+  | `3e2c6f3` Key scissor probe results by adapter identity | mục 3 |
+  | `ee3f24d` Judge X4 clip pixels against the Off image | job Windows đỏ; mọi khẳng định về pixel nêu test, mức MSAA, scale |
+  | `e8392fd` Measure every headless frame in the A/B comparison | mục 2 |
+  | `9daaa2b` Keep MACON_UPDATE_GOLDEN away from kit oracles | mục 4, self-test |
+  | `1c091ce` Add the b6 fix1 mutants to the MSAA kit | MS-130 đến MS-133 |
+  | `2f28711` State the profile level behind effects_degraded | mục 5 |
+  | `9ed1a59` List Msaa among the non-exhaustive types | một dòng |
+
+  **Job `check (windows-latest)` đỏ ở `ae30e99`** (WARP `Microsoft Basic Render Driver`, Dx12, driver 10.0.26100.33648):
+  `group_does_not_affect_later_or_earlier_primitives_and_keeps_order`, `(0,48) [25, 25, 28, 255]`, đòi nền 26 ± 1. Thông báo không nêu mức MSAA hay scale. Suy ra từ dữ liệu:
+
+  1. **Scale 2.** `(0,48)` là nền ở scale 1 (cách mọi hình ít nhất 8 pixel) và 2, là dải xanh lá ở 1,25 và 1,5. Chỉ ở scale 2 nó kề một hình: hình xanh dương kết thúc đúng
+     ở `24 × 2 = 48`, nên tâm hàng 48 cách cạnh 0,5 pixel, đúng điểm kẹp 0 của độ phủ SDF (`0,5 − d`). Nó cũng là pixel nền ĐẦU TIÊN mà vòng lặp gặp ở scale đó: cột 0 không có ý
+     nghĩa gì. Đây không phải scissor lọt: phép dò trả `Clean`, và một mẫu lọt cho mã 137–139, không phải 28.
+  2. **`X4`, không phải `Off`.** `main` `a177fce` (CI run 50034360517) vẽ đúng cảnh đó ở `Off`, cùng driver, cùng `rect.wgsl`, và xanh: B của `Off` ≤ 27.
+  3. **`Off` = 27, `X4` = 28.** Trong CHÍNH lượt đỏ, `x4_scissor_leak_is_only_the_top_row_and_left_column` xanh: nó vẽ cùng cảnh, cùng scale, và đòi mọi pixel `X4` lệch `Off`
+     tối đa 1. Nên `Off` ≥ 27.
+
+  Vậy `X4` lệch `Off` **đúng một mã**, trong trần có sẵn của 6.3 (đích đục). Test đỏ vì áp ngưỡng tuyệt đối của `Off` thẳng lên `X4`, khi `Off` trên WARP đã dùng hết ngưỡng đó:
+
+  | Mã B | Độ phủ xanh dương cần có (nền 0,1 = mã **25,5**, nằm đúng giữa 25 và 26) |
+  |---:|---|
+  | 26 | 0 đến 0,00063 |
+  | 27 (`Off`) | 0,00063 đến 0,00127 |
+  | 28 (`X4`) | 0,00127 đến 0,00194 |
+
+  Hai độ phủ lệch nhau nhiều nhất 0,0013, và cả hai dưới 1/512 = 0,00195 pixel, cỡ sai số toạ độ nội suy đã biết của D3D (CI #130; `rect.wgsl` vẫn nội suy `local`, có từ trước
+  MSAA, xem 6.6). **Chưa biết:** vì sao WARP nội suy khác nhau giữa 1 và 4 mẫu. Và 27/28 là suy luận, chưa phải số đọc trực tiếp: CI mới sẽ in cả hai giá trị ở dòng
+  `MEASURED msaa-clip-one-code`.
+
+  **Sửa.** Pixel `X4` được phán theo pixel `Off` cùng adapter (`judge` trong `tests/clip.rs`): `Off` phải qua ngưỡng tuyệt đối CŨ, không đổi số nào; `X4` lệch nó tối đa một mã ở
+  cả bốn kênh. So với trước, `X4` bị ép chặt hơn ở vùng màu (trước: `> 250`, `< 5`) và rộng hơn đúng một mã ở chỗ `Off` đã nằm ở mép ngưỡng. Một mẫu scissor lọt lệch hơn 100 mã nên vẫn
+  đỏ. Khẳng định về pixel của các test clip nay in test, mức MSAA, scale, adapter, toạ độ, giá trị `Off` và `X4`, và màu phải có.
+
+  **Nhánh `X4` mới có chạy thật không?** home1 lọt scissor nên bỏ qua nhánh đó. Thử riêng trên bản sao, coi kết quả dò là `Clean` (`msaab6f1-exp-2`): **7/7** test clip có scissor đỏ ở
+  `X4`, đúng chỗ lọt, vd. `test=nested_clips_show_only_the_intersection msaa=X4 scale=1 adapter="llvmpipe (LLVM 15.0.7, 256 bits)": (29,19) Err("Off [25, 25, 25, 255], X4 [139, 20, 20,
+  255]: X4 phải lệch Off tối đa 1 mã mỗi kênh (màu đúng: nền [26, 26, 26] +-1)")`.
+
+  **Codex b6 vòng 1**
+
+  1. *(chặn)* **Bằng chứng clip `X4` trên adapter sạch.** CI của `ae30e99`:
+
+     | Adapter | `PASS msaa-scissor-exact` của `tests/clip.rs` | Của `lib` | Dòng `MEASURED` |
+     |---|---|---|---|
+     | lavapipe, `llvmpipe (LLVM 22.1.2, 256 bits)`, Vulkan | **7/7** test có scissor | 2 (`scenes=12`, `scenes=20`) | `msaa-engine-clip … probe=Clean scenes=20 top_row=0 left_column=0 corner=0 values=-`; `msaa-engine-clip-public … probe=Clean scenes=48 top_row=0 left_column=0` |
+     | WARP, `Microsoft Basic Render Driver`, Dx12 | 6/7; test thứ bảy là ca đỏ ở trên | 2 (`scenes=12`, `scenes=20`) | như hàng trên: cùng số cảnh, cùng 0 |
+
+     Bảy test: `clip_inside_a_viewport_only_applies_inside_it`, `clip_partly_or_fully_outside_the_target_does_not_fail`, `clip_with_text_rect_and_viewport_cuts_all_of_them`,
+     `group_does_not_affect_later_or_earlier_primitives_and_keeps_order`, `nested_clips_show_only_the_intersection`, `nothing_outside_the_clip_changes_at_every_dpi`,
+     `viewport_is_cut_by_outer_clip_and_matches_viewport_rounding`. Lượt WARP có một test đỏ, nên bằng chứng sạch đầy đủ chỉ tính SAU khi CI của đầu nhánh đã sửa xanh:
+     **Log CI của đầu `d027538` (run 50051131143, 6/6 job xanh):** cả hai adapter sạch chạy đủ 7/7 test clip ở `X4` và in `PASS msaa-scissor-exact`; `probe=Clean` ở cả hai (`top_row=0 left_column=0`). Trên WARP, 6 test có `pixels_off_by_one_code=0`; riêng `group_does_not_affect_later_or_earlier_primitives_and_keeps_order` ở `X4` scale 2 có `pixels_off_by_one_code=52 past_the_absolute_threshold=40`: đúng chênh một mã so với `Off` mà quy tắc §6.3 cho phép ở nền đục (ca đỏ của lượt trước), không có pixel nào lệch quá một mã so với ảnh `Off`. Đây là số đo thật, xác nhận suy luận 27/28 ở trên.
+  2. **Số đo của 24 khung headless** (`rt1_ab.rs`) từng là `FrameStats::default()`. Nay đọc `Context::frame_stats` sau từng khung, gồm khung cuối (thêm một lần hẹn giờ chỉ để đọc), đòi
+     đúng id của khung và `passes > 0`, đòi tổng từng khung bằng `Diagnostics`, và kiểm riêng khung 24. Đo lại ở home1: 82/82 ảnh giống từng byte; tổng 82 khung ở `X4` là 416 pass, 778 lô,
+     164.064 `instance_bytes`, bằng `Off` ở từng khung và bằng bảng A/B của b6.
+  3. **Kết quả dò nhớ một lần cho cả tiến trình.** Nay nhớ theo định danh adapter; mỗi lần dùng xin lại adapter đúng cách bộ vẽ xin và đòi tên trùng với bộ vẽ đang dùng. API công khai chỉ cho
+     tên của bộ vẽ, nên backend và driver là của adapter vừa xin, không đọc được từ chính bộ vẽ.
+  4. **`MACON_UPDATE_GOLDEN`** bị gỡ khỏi môi trường của mọi oracle. Đỏ trước: self-test `test_oracles_never_see_the_golden_update_flag` thấy biến này ở tiến trình con. Kiểm cả đường:
+     `MACON_UPDATE_GOLDEN=1 run.py --only MS-129` ở home1, 25 tệp golden giữ nguyên SHA-256.
+  5. `SDK.md` mục MSAA ghi điều kiện `ProfileLevel::Counters` và nêu `Diagnostics` đếm ở mọi mức đo.
+  6. Lệnh tái lập của `msaab6-kit-1` liệt kê đủ 19 mã (kiểm bằng `select()`: 19 đột biến, 26 cặp, đúng số của lượt đó).
+
+  Thêm: `Msaa` vào danh sách `#[non_exhaustive]` của `CLAUDE.md`.
+
+  **Kit** (`msaab6f1-kit-1`, `--only MS-130,MS-131,MS-132,MS-133`): nền 3/3 `PASS`, **4/4 `KILLED`**. Với `rt1_ab.rs` CŨ của `ae30e99`, MS-130 và MS-131 **`SURVIVED`**: đúng lỗ hổng Codex nêu.
+  MS-129 chạy lại vì các test ảnh đổi: 6/6 `KILLED`. Self-test: 27 test qua. A/B `Off` không chạy lại: `git diff ae30e99 -- crates/macon-engine/src` rỗng.
+
+  **Cổng ở `88e0fe4`** (`msaab6f1-gate-1`, một lượt, `REMOTE_EXIT=0`, log không lọc), các lệnh như b6: 37 khối test đều ok, **1.402 qua** = 1.400 + 2 test mới, 0 đỏ, 32 bỏ qua `#[ignore]`; 282 test của
+  `tools/`; `check_boundaries`, `generate_codemap --check`, `check_user_docs`, wasm32 đều qua. `FAILED` 0, `SKIPPED:` **0**, `SKIPPED-CAPABILITY:` **10** như b6 (7 dòng `msaa-scissor-leak` của
+  `tests/clip.rs`, 2 của `lib`, 1 khác). 0 tệp golden đổi. Sau `88e0fe4` chỉ đoạn này của tài liệu đổi.
+
+  **Chưa kiểm sau fix1:** job Windows (WARP) và lavapipe của CI ở đầu nhánh mới (chờ PM đẩy); còn lại như b6.
+- Kết quả b7–b9: chưa có.
