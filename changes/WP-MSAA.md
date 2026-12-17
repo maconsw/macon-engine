@@ -2476,7 +2476,8 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   | `120a335` Register the b9 ABBA load rule and verdict parser | **trước mọi lượt đo**: `changes/WP-MSAA-perf/` (`prepare.sh`, `run.sh`, `parse.py`, `test_parse.py`); mục 7.3 ghi SHA A, B, dải kiểm thước đo và các diễn giải |
   | `33c8d22` Describe the MSAA option in the release notes | `docs/RELEASE_NOTES.md`, mục "Chưa phát hành" |
   | `2a5e8c2` Note the partial real-window MSAA check in the SDK | `docs/SDK.md`, mục MSAA, gạch "Cửa sổ" |
-  | (commit này) | `changes/WP-MSAA-perf.md` (đầu ra nguyên văn), mục 10 và trạng thái của tệp này, một câu số đo CPU trong `RELEASE_NOTES` |
+  | `95b57e6` Record the b9 ABBA results of WP-MSAA | `changes/WP-MSAA-perf.md` (đầu ra nguyên văn), mục 9.3, 9.4, 10 và trạng thái của tệp này, một câu số đo CPU trong `RELEASE_NOTES` |
+  | (commit này) | đoạn Gate dưới đây |
 
   **Commit 1, quy tắc thành mã.** `tải_ngoài` thay loadavg thô trong quyết định loại vòng (loadavg thô vẫn in); `NOISE = 0.03`, `LOAD = 1.0`
   không đổi (test so với `changes/WP-RT1-perf/parse.py:44-45`); `BUDGET = 2.0`, `MIN_CLEAN = 8`, `RUNS = 2`; kết luận ba mức và kết luận chung
@@ -2562,3 +2563,11 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   (#116); `PostMultiplied` và thu nhỏ/mở lại trên cửa sổ thật; WARP và lavapipe của CI cho các commit này (chưa đẩy).
 
   **Bác bỏ:** "sửa dòng 'MSAA chưa có' (khoảng dòng 114)" của nhiệm vụ, lý do ở đoạn **Tài liệu**: thay bằng mục trong "Chưa phát hành".
+
+  **Gate đầy đủ** (home1, `msaab9-gate1` ở `95b57e6`, sau cả ba lượt đo và A/B, không đo gì trong lúc gate; lệnh gate của nhiệm vụ nguyên văn,
+  không lọc, thêm `&& echo GATE_EXIT=0`; đếm từ log đã lưu sau lượt): **`GATE_EXIT=0`, `REMOTE_EXIT=0`.** `cargo test`: 37 dòng kết quả,
+  **1419 qua, 0 đỏ, 32 bỏ qua** (`#[ignore]` có sẵn; như gate b8 fix1, b9 không thêm test Rust); số dòng `SKIPPED:` = **0**; `SKIPPED-CAPABILITY`:
+  10 dòng, như b8 fix1 (9 dòng `msaa-scissor-leak`, 1 dòng adapter phần mềm không có VRAM riêng); 0 dòng `FAILED` (các dòng `error[E0639]` là
+  doctest `compile_fail`). Unittest công cụ 282 qua; `Ranh giới kiến trúc: OK`; `CODEMAP: khớp mã`; `check_user_docs: OK` (dòng "1 vi phạm" là
+  của một unittest dựng tệp giả); wasm `cargo check` qua. Adapter: llvmpipe LLVM 15.0.7. Bộ ngẫu nhiên trong gate `seconds=181.1`,
+  `excluded_pixels=9146` (như b8). Test của `changes/WP-MSAA-perf` không thuộc gate: chạy riêng ở `msaab9-parsetest` (49 qua).
