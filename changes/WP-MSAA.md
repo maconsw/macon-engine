@@ -942,4 +942,7 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   **Phát hiện từ sol, PM chuyển cho agent b1 ở vòng fix** (mục 5 hàng b1 không đổi): `TargetDesc::checked_bytes` trả `Some(0)`
   cho cỡ 0, nên `TargetDesc::msaa` cần `debug_assert!` cỡ khác 0; rustdoc byte của sổ nên nói rõ là byte danh nghĩa đang sở hữu.
   Các điều kiện còn lại thuộc b4 (I-11) và b5 (I-10).
+- 2026-12-17, **sửa sau review vòng 1 của bản sửa thuật toán** (Codex: không chặn). I-9 còn ghi theo cấu hình, trái Q-M14: **đúng**.
+  Nay I-9, 3.5, 3.6 và mục 8 cùng xét số mẫu hiệu lực của pass gốc; thêm `a_degraded_root_pass_may_take_the_partial_path` (6.5, b5) và
+  MS-26. Các mục còn lại của review thuộc WP-PATH.
 - Kết quả b1–b9: chưa có.

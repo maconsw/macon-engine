@@ -1016,6 +1016,17 @@ Các câu Q-P1 đến Q-P12 là của chủ dự án: kế hoạch tiếp tục 
 
   Tự thấy khi đối chiếu: `CacheKind::Other` có hạn mức vô hạn nên "hạn mức hạ ⇒ xoá" của bản trước không bao giờ chạy (3.4).
   Ý tưởng ghi coverage hợp vào stencil để nét alpha không tối ở chỗ chồng trùng với phương án đã có ở Q-P6, không đổi gì.
+- 2026-12-17, **sửa sau review vòng 1 của bản sửa thuật toán** (Codex: không chặn, 5 nên sửa; cả năm đúng khi đọc lại kế hoạch và mã;
+  tính lại bằng Python cục bộ, A.9–A.11; không chạy cargo):
+  1. 3.10, 3.12, b5, b6: đường vẽ của `R` theo số mẫu hiệu lực của **pass gốc** (I-9 của WP-MSAA, Q-M14). Câu "khung có path ⇒
+     `msaa = true`" sai ở N4 và khi chỉ viewport con có path. Thêm bảng, hai test CPU, PA-42.
+  2. 3.5: bước 3 chỉ so `u_lyon`; bản trước tính công kiểm trước hai lần (ngân sách cần 1.300 thay vì 1.000 ở ca A.9). PA-43.
+  3. 3.4, I-P6, R-12, mục 7, Q-P19: trần cache theo byte hạch toán thật của tập ghim; mục lỗi/cỡ, metadata, capacity dư không bị byte
+     path của khung chặn (A.10). Lưới có sẵn mà bị từ chối chỗ cả khung đổi thành mục cỡ; thiếu luật này thì cả cận độ dài cũng sai.
+     PA-44.
+  4. 3.5, I-P5, I-P11, R-10: tách hội tụ (có điều kiện) khỏi cận redraw (không điều kiện, theo từng chuỗi). Tự thấy thêm hai điều kiện
+     mà 3.5 cũng thiếu: cỡ đích không đổi (cull), không path nào bị từ chối chỗ (A.11: 3 khung dù `N` = 2).
+  5. 3.4, b2, PA-33: va chạm địa chỉ giả qua móc chỉ-test; b2 chạy tay PA-33 để chứng minh test biết đỏ.
 - Kết quả b0–b9: chưa có.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
