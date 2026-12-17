@@ -128,10 +128,12 @@ impl TargetDesc {
 
     /// Attachment nhiều mẫu (`MsaaAttachment`, WP-MSAA 3.3) cỡ `size` của đích định dạng `format`: `MSAA_SAMPLES`
     /// mẫu, chỉ `ATTACHMENT` (không ai đọc, chép hay lấy mẫu nó: K13); mỗi pass `Clear`, `Discard`, resolve vào
-    /// đích 1 mẫu cùng cỡ. Byte `w·h·bpp·4` (7.1).
+    /// đích 1 mẫu cùng cỡ. Byte `w·h·bpp·4` (7.1). Cỡ phải khác 0 (I-11): `checked_bytes` trả `Some(0)` cho cỡ 0
+    /// nên phép tính byte không chặn được, bản debug panic ở đây.
     // Người nhận: WP-MSAA b3 (vẽ 4 mẫu); hôm nay chỉ test.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) const fn msaa(size: (u32, u32), format: TargetFormat) -> Self {
+        debug_assert!(size.0 != 0 && size.1 != 0, "attachment nhiều mẫu cỡ khác 0");
         Self {
             size,
             format,

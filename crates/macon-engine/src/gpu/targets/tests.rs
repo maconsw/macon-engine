@@ -1001,6 +1001,22 @@ fn output_bytes_follow_the_target_format() {
     }
 }
 
+/// `checked_bytes` trả `Some(0)` cho cỡ 0 (tích không tràn), nên phép tính byte không tự chặn được attachment cỡ 0;
+/// `TargetDesc::msaa` chặn nó bằng `debug_assert!` (WP-MSAA I-11: cỡ khác 0). Chỉ có ở bản debug.
+#[test]
+#[cfg(debug_assertions)]
+fn msaa_attachment_of_zero_size_is_a_programming_error() {
+    assert_eq!(TargetDesc::viewport((0, 4), FMT).checked_bytes(), Some(0));
+    for size in [(0, 4), (4, 0), (0, 0)] {
+        let got = std::panic::catch_unwind(|| TargetDesc::msaa(size, FMT));
+        assert!(
+            got.is_err(),
+            "{size:?}: attachment cỡ 0 phải panic ở bản debug"
+        );
+    }
+    assert_eq!(TargetDesc::msaa((1, 1), FMT).bytes(), 16);
+}
+
 #[test]
 fn target_usage_flags_are_distinct_bits() {
     let flags = [
