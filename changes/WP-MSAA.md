@@ -789,6 +789,10 @@ với khuyến nghị làm mặc định (đổi sau là rẻ vì mặc định 
   `WindowConfig::with_msaa` ở b7. **Q-M12** Sửa cổng ≤3/255 của WP-PATH theo mục 8: gom với các đề xuất sửa chữ ADR chờ
   chủ dự án duyệt (C-6, C-7); không tự sửa ADR.
 
+- **Q-M13** (PM, 2026-12-17): trần tính theo sổ (byte danh nghĩa đang sở hữu), phần tài nguyên đang chờ GPU nằm ngoài sổ: **có**; ghi rõ trong rustdoc.
+  **Q-M14** (PM, 2026-12-17): I-9 đọc "MSAA bật" theo **số mẫu của khung**, không theo cấu hình: **có**. Q-P19 của WP-PATH
+  (cache lưới vượt 8 MiB khi chính khung đang vẽ cần nhiều hơn) là của chủ dự án; khuyến nghị có.
+
 ## 10. Lịch sử và kết quả
 
 - 2026-12-16: bản đầu. Đọc RT1-b ở `d9707f2`; số đo ở 2.4 lấy từ bản vá trên `4f120e9`.
