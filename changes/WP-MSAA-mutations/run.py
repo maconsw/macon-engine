@@ -223,6 +223,19 @@ MUTANTS = [
         "        }\n",
         "")],
      [PT_OFF]),
+    # msaab2-fix1 (Codex b2 vòng 1): oracle cũ chỉ đếm sau ba khung (vẫn 6), nên không thấy pipeline tạo lười bị
+    # chuyển sang tạo cùng bộ vẽ; oracle nay khẳng định số đếm ngay sau `Gpu::new`.
+    ("MS-42", "Gradient và bóng tạo biến thể 1 mẫu ngay khi dựng bộ vẽ (không chờ khung đầu cần chúng)", [
+        (CONTEXT,
+         "        let paint = PaintState::new(&device, format);\n",
+         "        let mut paint = PaintState::new(&device, format);\n"
+         "        paint.ensure_pipeline(&device, 1);\n"
+         "        let mut shadow = ShadowState::new(format);\n"
+         "        shadow.ensure_pipeline(&device, 1);\n"),
+        (CONTEXT,
+         "            shadow: ShadowState::new(format),\n",
+         "            shadow,\n")],
+     [PT_OFF]),
 ]
 
 VERDICTS = ["PASS", "KILLED", "SURVIVED", "BUILD_ERROR", "TIMEOUT", "INFRA_ERROR"]
