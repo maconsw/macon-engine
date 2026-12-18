@@ -963,7 +963,7 @@ impl Gpu {
     }
 
     /// Số loại pipeline (hình, chữ, chữ màu, ghép, gradient, path, bóng) đã có biến thể 4 mẫu (chỉ test, WP-PATH 3.10:
-    /// `Msaa::Auto` tạo lười ở khung đầu có path, khung không path không tạo gì).
+    /// `Msaa::Auto` tạo lười khi lần đầu cấp được attachment cho pass có path, khung không path không tạo gì).
     #[cfg(test)]
     pub(crate) fn four_sample_pipelines(&self) -> usize {
         let n = super::targets::book::MSAA_SAMPLES;
