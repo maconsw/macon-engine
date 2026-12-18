@@ -18,12 +18,6 @@ pub(crate) fn requested_samples(msaa: Msaa, has_path: bool) -> u32 {
     }
 }
 
-/// Mọi pass của khung xin nhiều mẫu, kể cả pass không path (`X4`): khi đó không cần biết lớp nào có path, nên không đặt
-/// hay chép cờ từng lớp (`Gpu::msaa_layers`, review pathb5-r3).
-pub(crate) fn every_pass_requests(msaa: Msaa) -> bool {
-    requested_samples(msaa, false) > 1
-}
-
 /// Số mẫu HIỆU LỰC của một pass: số nó xin ([`requested_samples`]) sau nhánh `choice` của khung. Pass gốc cho số mẫu mà
 /// bộ chọn đường của `R` nhận (I-9, WP-PATH 3.10).
 pub(crate) fn pass_samples(msaa: Msaa, choice: SampleChoice, has_path: bool) -> u32 {

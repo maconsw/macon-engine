@@ -73,9 +73,7 @@ use super::plan::{
 };
 use super::retained::policy::{Decision, FrameDamage, FrameInput, PathCaps, SceneBudget};
 use super::retained::{SceneHold, ScenePool, SceneStore};
-use super::samples::{
-    SampleChoice, choose_samples, distinct, every_pass_requests, pass_samples, requested_samples,
-};
+use super::samples::{SampleChoice, choose_samples, distinct, pass_samples, requested_samples};
 use super::shadow::{
     BYTES_PER_SHADOW, ShadowKind, clip_quad, effect_chain_bounds, plan_shadow, shadow_instance,
 };
@@ -400,6 +398,12 @@ struct DrawTarget {
     view: wgpu::TextureView,
     samples: u32,
     resolve: Option<wgpu::TextureView>,
+}
+
+/// Mọi pass của khung xin nhiều mẫu, kể cả pass không path (`X4`): khi đó không cần biết lớp nào có path, nên không đặt
+/// hay chép cờ từng lớp (`Gpu::msaa_layers`, review pathb5-r3).
+fn every_pass_requests(msaa: Msaa) -> bool {
+    requested_samples(msaa, false) > 1
 }
 
 /// Màu xoá của kế hoạch (premultiplied tuyến tính, QĐ-8): đúng giá trị `clear_value` mà render pass dùng.
