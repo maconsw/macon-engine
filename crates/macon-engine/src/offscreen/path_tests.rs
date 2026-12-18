@@ -546,6 +546,54 @@ fn huge_coordinates_are_counted_not_panicking() {
     );
 }
 
+/// Đường render sàng lọc (dịch hợp lệ, cull: `PathCache::screen`) mỗi path đúng một lần mỗi khung, dù path bị cull, lỗi
+/// hay được vẽ (Codex pathb3-r1, mục nhỏ). Thứ tự kiểm không đổi: ảnh và bộ đếm như trước.
+#[test]
+fn each_path_is_screened_once_per_frame() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let mut list = DisplayList::new();
+    // Vẽ được (hai path), nằm hẳn ngoài đích (cull), dịch không hữu hạn (lỗi ở bước sàng lọc).
+    list.push_path(PathPrimitive::fill(
+        regular(6, 8.0, 8.0, 5.0),
+        FillRule::NonZero,
+        golden_cpu::PATH_INK,
+    ));
+    list.push_path(PathPrimitive::stroke(
+        rect_path(2.0, 2.0, 20.0, 12.0),
+        StrokeStyle::new(2.0).expect("style"),
+        golden_cpu::PATH_INK,
+    ));
+    list.push_path(PathPrimitive::fill(
+        rect_path(200.0, 200.0, 220.0, 220.0),
+        FillRule::NonZero,
+        golden_cpu::PATH_INK,
+    ));
+    list.push_path(
+        PathPrimitive::fill(
+            rect_path(1.0, 1.0, 4.0, 4.0),
+            FillRule::NonZero,
+            golden_cpu::PATH_INK,
+        )
+        .with_offset(pt(f32::INFINITY, 0.0)),
+    );
+    for frame in 0..2 {
+        r.render(&list, Size::new(32.0, 16.0), 1.0, BACKGROUND, None)
+            .expect("lỗi của path không phải lỗi của khung");
+        let c = r.gpu.path_counters();
+        assert_eq!(c.screens, 4, "khung {frame}: một lần sàng lọc mỗi path");
+        assert_eq!(c.culled, 1, "khung {frame}");
+        assert_eq!(c.hits + c.misses, 2, "khung {frame}: hai path tới cache");
+    }
+    // Cộng dồn qua hai khung: path dịch không hữu hạn mỗi khung một lần.
+    let d = r.resource_stats().diagnostics;
+    assert_eq!(
+        (d.paths_dropped, d.over_budget),
+        (2, 0),
+        "dịch không hữu hạn"
+    );
+}
+
 // ------------------------------------------------------------------ offset, cache
 
 /// Đổi `offset` dịch lưới trong buffer, không dựng lại lưới (cache trúng); ảnh = tham chiếu với đỉnh cộng `offset × scale`.

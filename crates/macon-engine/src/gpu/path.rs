@@ -276,6 +276,9 @@ pub(crate) struct PathCounters {
     pub(crate) units: u64,
     pub(crate) vertices: u64,
     pub(crate) indices: u64,
+    /// Số lần sàng lọc ([`PathCache::screen`]) trong khung (chỉ test): đường render sàng lọc mỗi path một lần.
+    #[cfg(test)]
+    pub(crate) screens: u64,
 }
 
 /// Giá trị của một mục cache.
@@ -396,6 +399,10 @@ impl PathCache {
     /// Phần đầu của [`Self::draw`], không chạm cache hay chỗ: dịch không hợp lệ ⇒ `Failed(InvalidPath)`; ngoài scissor ⇒
     /// `Culled` (đếm `culled`). `None`: path phải đi tiếp. Bộ vẽ gọi trước để kiểm giới hạn của device sau cull (3.8).
     pub(crate) fn screen(&mut self, request: &PathRequest<'_>) -> Option<Drawn<'static>> {
+        #[cfg(test)]
+        {
+            self.counters.screens += 1;
+        }
         // `offset` là trường công khai: dịch pixel không hữu hạn hay vượt `MAX_PIXEL_COORD` là lỗi của path (không vào
         // cache: khoá không gồm `offset`).
         if offset_pixels(request.offset, request.scale)
