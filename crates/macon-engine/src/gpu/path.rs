@@ -257,17 +257,18 @@ impl CachedMesh {
     }
 }
 
-/// Chỗ của khung cho byte path (3.5), do bên gọi cài (b3: phép nhận chỗ của lớp). Tách phép **kiểm** khỏi phép
-/// **ghi nhận**: path bị hoãn vì thiếu công không được giữ chỗ, nhưng vẫn phải biết có chỗ hay không để thiếu chỗ
-/// (`Refused`) đứng trước thiếu công (`Deferred`).
+/// Chỗ của khung cho một lưới path `vertices` đỉnh, `indices` chỉ số (3.5), do bên gọi cài (b3: giới hạn buffer của lớp
+/// rồi phép nhận chỗ của lớp, cho [`frame_bytes`] byte khung). Tách phép **kiểm** khỏi phép **ghi nhận**: path bị hoãn vì
+/// thiếu công không được giữ chỗ, nhưng vẫn phải biết có chỗ hay không để thiếu chỗ (`Refused`) đứng trước thiếu công
+/// (`Deferred`).
 pub(crate) trait FrameRoom {
-    /// `bytes` byte khung có vừa chỗ không: cùng đáp án với [`FrameRoom::admit`] ở cùng trạng thái, nhưng chỉ KIỂM (3.4):
-    /// không ghi nhận chỗ và không đổi trạng thái tài nguyên (không thả `R` hay ô rảnh của pool), nên kết quả của các
-    /// phép xin chỗ sau không đổi vì lần kiểm này.
-    fn fits(&mut self, bytes: u64) -> bool;
-    /// Xin chỗ cho `bytes` byte khung; `true` là đã ghi nhận. Được thả tài nguyên rảnh trước khi trả lời (b3: thang của
-    /// phép nhận chỗ, rồi `R`).
-    fn admit(&mut self, bytes: u64) -> bool;
+    /// Lưới có vừa chỗ không: cùng đáp án với [`FrameRoom::admit`] ở cùng trạng thái, nhưng chỉ KIỂM (3.4): không ghi
+    /// nhận chỗ và không đổi trạng thái tài nguyên (không thả `R` hay ô rảnh của pool), nên kết quả của các phép xin chỗ
+    /// sau không đổi vì lần kiểm này.
+    fn fits(&mut self, vertices: u64, indices: u64) -> bool;
+    /// Xin chỗ cho lưới; `true` là đã ghi nhận. Được thả tài nguyên rảnh trước khi trả lời (b3: thang của phép nhận chỗ,
+    /// rồi `R`), nhưng chỉ sau khi các phép kiểm không tác dụng phụ (giới hạn buffer của lớp) đã qua.
+    fn admit(&mut self, vertices: u64, indices: u64) -> bool;
 }
 
 /// Kết quả vẽ một path ở khung này.
@@ -485,7 +486,7 @@ impl PathCache {
                     Value::Mesh(cached) => {
                         self.counters.hits += 1;
                         let (vertices, indices) = cached.counts();
-                        if room.admit(frame_bytes(vertices, indices)) {
+                        if room.admit(vertices, indices) {
                             entry.admitted = true;
                             self.counters.vertices += vertices;
                             self.counters.indices += indices;
@@ -520,13 +521,12 @@ impl PathCache {
                 // Biết trước công và cỡ. Thiếu chỗ đứng trước thiếu công: không có chỗ thì `Refused` dù công có vừa hay
                 // không (hoãn một path không nhận được chỗ làm sai phân loại và lịch sử hoãn). Công vừa thì xin chỗ (ghi
                 // nhận) rồi mới tessellate lại; công không vừa thì chỉ kiểm chỗ, rồi hoãn mà không giữ chỗ.
-                let bytes = frame_bytes(vertices, indices);
                 self.meter.begin_path(self.is_exempt(&key));
                 let work_fits = self.meter.fits_frame(units);
                 let has_room = if work_fits {
-                    room.admit(bytes)
+                    room.admit(vertices, indices)
                 } else {
-                    room.fits(bytes)
+                    room.fits(vertices, indices)
                 };
                 if !has_room {
                     self.counters.hits += 1;
@@ -577,7 +577,7 @@ impl PathCache {
                 self.ran(key);
                 let cached = CachedMesh::new(mesh);
                 let (vertices, indices) = cached.counts();
-                if admitted || room.admit(frame_bytes(vertices, indices)) {
+                if admitted || room.admit(vertices, indices) {
                     self.counters.vertices += vertices;
                     self.counters.indices += indices;
                     self.insert(key, Value::Mesh(cached), units, true);
@@ -1099,12 +1099,12 @@ mod tests {
     struct Policy<F: FnMut(u64) -> bool>(F);
 
     impl<F: FnMut(u64) -> bool> FrameRoom for Policy<F> {
-        fn fits(&mut self, bytes: u64) -> bool {
-            (self.0)(bytes)
+        fn fits(&mut self, vertices: u64, indices: u64) -> bool {
+            (self.0)(frame_bytes(vertices, indices))
         }
 
-        fn admit(&mut self, bytes: u64) -> bool {
-            (self.0)(bytes)
+        fn admit(&mut self, vertices: u64, indices: u64) -> bool {
+            (self.0)(frame_bytes(vertices, indices))
         }
     }
 
@@ -1117,12 +1117,14 @@ mod tests {
     }
 
     impl FrameRoom for Room {
-        fn fits(&mut self, bytes: u64) -> bool {
+        fn fits(&mut self, vertices: u64, indices: u64) -> bool {
+            let bytes = frame_bytes(vertices, indices);
             self.checked.push(bytes);
             bytes <= self.left
         }
 
-        fn admit(&mut self, bytes: u64) -> bool {
+        fn admit(&mut self, vertices: u64, indices: u64) -> bool {
+            let bytes = frame_bytes(vertices, indices);
             if bytes > self.left {
                 return false;
             }

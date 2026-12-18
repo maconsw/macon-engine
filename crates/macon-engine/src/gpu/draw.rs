@@ -62,7 +62,8 @@ use super::paint::{
     EncodedPaint, PaintFallback, PaintLayer, encode, exceeds_frame_cap, paint_instance, write_words,
 };
 use super::path::{
-    Drawn, FrameRoom, INDEX_BYTES, PathCache, PathRequest, RECORD_BYTES, VERTEX_BYTES, write_mesh,
+    Drawn, FrameRoom, INDEX_BYTES, PathCache, PathRequest, RECORD_BYTES, VERTEX_BYTES, frame_bytes,
+    write_mesh,
 };
 use super::plan::{
     DeclareError, FramePlan, LayerIndex, Load, PassGroup, PassWork, PlanEnv, PlanError, PlanPath,
@@ -209,23 +210,52 @@ impl<'a> LayerBuild<'a> {
     }
 }
 
-/// Chỗ của khung cho byte path (`gpu/path.rs`, `FrameRoom`, 3.5) cài trên phép nhận chỗ thật của lớp, với `here` byte đã
-/// dựng của lớp lúc hỏi. Xin chỗ ([`Gpu::instance_fits`]) có thể thả tài nguyên rảnh (ô rảnh của pool, rồi `R`) trước khi
-/// trả lời, không giữ chỗ: byte được ghi nhận khi bên gọi ghi lưới vào lớp ngay sau lần xin được nhận, nên `used()` của
-/// lớp tăng đúng `12·V + 4·I + 32`. Kiểm chỗ ([`Gpu::instance_room`], 3.4) chỉ đọc: cùng đáp án mà không thả gì.
+/// Chỗ của khung cho một lưới path (`gpu/path.rs`, `FrameRoom`, 3.5) cài trên giới hạn buffer của lớp và phép nhận chỗ
+/// thật của lớp, với `here` byte đã dựng của lớp lúc hỏi. Trước hết kiểm giới hạn của device (chỉ đọc, không tác dụng
+/// phụ): buffer đỉnh hay chỉ số path của lớp vượt `max_buffer_size`, hay chỉ số đỉnh vượt `u32`, thì trả "không" và ghi
+/// `over_limit`, KHÔNG gọi phép nhận chỗ (Codex pathb3-r2 mục 2: path bị loại vì giới hạn không được làm thả tài nguyên).
+/// Sau đó xin chỗ ([`Gpu::instance_fits`]) cho `12·V + 4·I + 32` byte, có thể thả tài nguyên rảnh (ô rảnh của pool, rồi
+/// `R`) trước khi trả lời, không giữ chỗ: byte được ghi nhận khi bên gọi ghi lưới vào lớp ngay sau lần xin được nhận, nên
+/// `used()` của lớp tăng đúng ngần ấy. Kiểm chỗ ([`Gpu::instance_room`], 3.4) chỉ đọc: cùng đáp án mà không thả gì.
 struct LayerRoom<'g, 'b, 't> {
     gpu: &'g mut Gpu,
     build: &'b LayerBuild<'t>,
     here: u64,
+    /// Có lần hỏi nào bị từ chối vì giới hạn buffer của lớp (không phải vì chỗ).
+    over_limit: bool,
+}
+
+impl LayerRoom<'_, '_, '_> {
+    /// Lưới `vertices` đỉnh, `indices` chỉ số có làm buffer đỉnh hay chỉ số path của lớp vượt giới hạn của device, hay chỉ
+    /// số đỉnh vượt `u32`, không (chỉ đọc). Ghi `over_limit` khi vượt.
+    fn exceeds_limits(&mut self, vertices: u64, indices: u64) -> bool {
+        let max = self.gpu.path_buffer_limit();
+        let base = self.build.path_vertices.len() as u64 / VERTEX_BYTES;
+        let vertex_bytes = (self.build.path_vertices.len() as u64)
+            .saturating_add(VERTEX_BYTES.saturating_mul(vertices));
+        let index_bytes = (self.build.path_indices.len() as u64)
+            .saturating_add(INDEX_BYTES.saturating_mul(indices));
+        let over = vertex_bytes > max
+            || index_bytes > max
+            || base.saturating_add(vertices) > u64::from(u32::MAX);
+        self.over_limit |= over;
+        over
+    }
 }
 
 impl FrameRoom for LayerRoom<'_, '_, '_> {
-    fn fits(&mut self, bytes: u64) -> bool {
-        self.gpu.instance_room(self.build, self.here, bytes)
+    fn fits(&mut self, vertices: u64, indices: u64) -> bool {
+        !self.exceeds_limits(vertices, indices)
+            && self
+                .gpu
+                .instance_room(self.build, self.here, frame_bytes(vertices, indices))
     }
 
-    fn admit(&mut self, bytes: u64) -> bool {
-        self.gpu.instance_fits(self.build, self.here, bytes)
+    fn admit(&mut self, vertices: u64, indices: u64) -> bool {
+        !self.exceeds_limits(vertices, indices)
+            && self
+                .gpu
+                .instance_fits(self.build, self.here, frame_bytes(vertices, indices))
     }
 }
 
@@ -249,10 +279,15 @@ impl Gpu {
             .saturating_add(self.acct.pending_instance)
     }
 
-    /// Móc test của [`LayerRoom`] (WP-PATH 3.4): hỏi chỗ cho `bytes` byte khung của một path ở lớp chính rỗng (`R` sống
-    /// nếu đang giữ, như `draw_frame`) bằng `FrameRoom::fits` (`admit = false`: path bị hoãn chỉ kiểm chỗ) hay
-    /// `FrameRoom::admit`, ngoài khung.
-    pub(crate) fn probe_path_room(&mut self, bytes: u64, admit: bool) -> RoomProbe {
+    /// Móc test của [`LayerRoom`] (WP-PATH 3.4): hỏi chỗ cho lưới `vertices` đỉnh, `indices` chỉ số của một path ở lớp
+    /// chính rỗng (`R` sống nếu đang giữ, như `draw_frame`) bằng `FrameRoom::fits` (`admit = false`: path bị hoãn chỉ kiểm
+    /// chỗ) hay `FrameRoom::admit`, ngoài khung.
+    pub(crate) fn probe_path_room(
+        &mut self,
+        vertices: u64,
+        indices: u64,
+        admit: bool,
+    ) -> RoomProbe {
         let state = |gpu: &Self| (gpu.targets.scene_bytes(), gpu.gpu_bytes_held());
         let before = state(self);
         let live = self.targets.scene_bytes() > 0;
@@ -261,11 +296,12 @@ impl Gpu {
             gpu: self,
             build: &build,
             here: 0,
+            over_limit: false,
         };
         let answer = if admit {
-            room.admit(bytes)
+            room.admit(vertices, indices)
         } else {
-            room.fits(bytes)
+            room.fits(vertices, indices)
         };
         RoomProbe {
             answer,
@@ -1827,8 +1863,8 @@ impl Gpu {
 
     /// Một path của lớp (WP-PATH 3.8, 3.12, 3.15), theo thứ tự: dịch hợp lệ và cull (`PathCache::screen`); device có
     /// storage buffer ở fragment; buffer paint của lớp còn chỗ cho bản ghi 32 B; cache (tessellate trong công của khung,
-    /// xin chỗ `12·V + 4·I + 32` byte bằng phép nhận chỗ của lớp, [`LayerRoom`]); buffer đỉnh và chỉ số của lớp không
-    /// vượt `max_buffer_size`. Vẽ thì ghi đỉnh (đã dịch), chỉ số, bản ghi màu và báo hộp bao lưới đã dịch cho damage;
+    /// rồi [`LayerRoom`]: buffer đỉnh và chỉ số của lớp không vượt `max_buffer_size`, kiểm TRƯỚC khi xin chỗ
+    /// `12·V + 4·I + 32` byte bằng phép nhận chỗ của lớp). Vẽ thì ghi đỉnh (đã dịch), chỉ số, bản ghi màu và báo hộp bao lưới đã dịch cho damage;
     /// không vẽ thì đếm theo 3.15 và báo `None`. Gradient chưa vẽ trên path ở bản này: tô `color`, `effects_skipped += 1`.
     fn add_path(&mut self, build: &mut LayerBuild<'_>, path: &PathPrimitive, clip: PixelRect) {
         let b = clip.pixel_box();
@@ -1871,33 +1907,28 @@ impl Gpu {
         }
         let here = build.used();
         // Đã sàng lọc ở đầu hàm: không sàng lọc lại.
-        let drawn = cache.draw_screened(
-            request,
-            &mut LayerRoom {
-                gpu: self,
-                build: &*build,
-                here,
-            },
-        );
+        let mut room = LayerRoom {
+            gpu: self,
+            build: &*build,
+            here,
+            over_limit: false,
+        };
+        let drawn = cache.draw_screened(request, &mut room);
+        let over_limit = room.over_limit;
         let cached = match drawn {
             Drawn::Mesh(cached) => cached,
+            // Từ chối vì giới hạn buffer của lớp (đã kiểm trước phép nhận chỗ): giới hạn device, tất định theo list, không
+            // `over_budget` (3.5); góp `drop_mark` vì chỗ còn lại phụ thuộc các path trước trong lớp.
+            Drawn::Refused if over_limit => {
+                self.acct.diagnostics.paths_dropped += 1;
+                self.path.room_drops += 1;
+                return None;
+            }
             other => return self.path_not_drawn(other),
         };
         let mesh = cached.mesh();
         let (vertices, indices) = (mesh.positions.len() as u64, mesh.indices.len() as u64);
-        let max = self.path_buffer_limit();
         let base = build.path_vertices.len() as u64 / VERTEX_BYTES;
-        let vertex_bytes =
-            (build.path_vertices.len() as u64).saturating_add(VERTEX_BYTES * vertices);
-        let index_bytes = (build.path_indices.len() as u64).saturating_add(INDEX_BYTES * indices);
-        if vertex_bytes > max
-            || index_bytes > max
-            || base.saturating_add(vertices) > u64::from(u32::MAX)
-        {
-            self.acct.diagnostics.paths_dropped += 1;
-            self.path.room_drops += 1;
-            return None;
-        }
         if indices == 0 {
             return None;
         }

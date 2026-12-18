@@ -832,11 +832,12 @@ fn checking_room_for_a_deferred_path_releases_nothing() {
     ));
     r.render(&list, Size::new(48.0, 32.0), 1.0, BACKGROUND, None)
         .expect("render");
-    let bytes = 12 * 64 + 4 * 192 + 32;
+    let (vertices, indices) = (64, 192);
+    let bytes = 12 * vertices + 4 * indices + 32;
     let base = r.gpu.path_room_base();
     let check = |r: &mut OffscreenRenderer, max_gpu: u64, admit: bool| {
         r.set_budget(ResourceBudget::new(max_gpu, 1 << 40));
-        r.gpu.probe_path_room(bytes, admit)
+        r.gpu.probe_path_room(vertices, indices, admit)
     };
     // Chỉ vừa khi thả `R`: kiểm trả "có chỗ" (phép xin chỗ sẽ nhận) mà không thả gì.
     let fits = check(&mut r, base + bytes, false);
