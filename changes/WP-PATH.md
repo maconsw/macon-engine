@@ -2393,7 +2393,110 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
     (`add_gradient_rect`, có từ WP-GRAD) và nhu cầu chung với bóng (`add_shadowed_rect`) vẫn gọi `instance_fits(quad + byte
     gradient)` trước `instance_fits(quad)`, cùng dạng với mục 1 nhưng ngoài phạm vi vòng này (không sửa); WARP và GPU thật (CI
     Windows); không khẳng định gì về cách bộ raster làm tròn. Các mục "chưa kiểm" của b4 vẫn còn.
-- Kết quả b5–b9: chưa có.
+- 2026-12-18, **b5: MSAA 4 mẫu cho path và `Msaa::Auto`** (Q-P3 đã duyệt; mặc định vẫn `Off`). Nhánh `feat/wp-path-b5` từ
+  `origin/main` `8ae3e0c`, chưa push.
+  - **Commit.** `d5e939a` (test đỏ, cùng biến thể `Auto` và hàm thuần ở dạng stub ≡ `Off`), `1c43be3` (sửa test snap 4 mẫu),
+    `76cfaaa` (sửa cảnh test viewport), `6f14b05` (sửa bộ đếm của A/B `Auto`), `0ffceed` (mã), `7e4ce3e` (rustdoc), `3d51bd0`
+    (`SDK.md`, `RELEASE_NOTES.md`), `5b9caad` CODEMAP; commit ghi mục này. Mã sản phẩm đổi khoảng 225 dòng (cả tài liệu trong
+    mã), dưới trần 1.500.
+  - **Quyết định.**
+    - `Gpu` giữ `msaa: Msaa` (cấu hình) và `samples`: số mẫu của pass KHÔNG có path (1 ở `Off`/`Auto`, 4 ở `X4`), cũng là số mẫu
+      của thang thả ô rảnh (`SceneHold`, `release_next_idle`). `Auto` dùng thang của `Off`, nên khung không path đi đúng các
+      bước của `Off`. `Gpu::set_msaa` thay `set_samples` ở `offscreen.rs` và `surface.rs`; `set_samples` còn lại chỉ cho test.
+      `Msaa::samples()` của `Auto` là 4 (số mẫu lớn nhất).
+    - Cờ "lớp có path" = `BatchPlan` của lớp có lượt `BatchKind::Path`: chỉ path được vẽ mới tính; path bị cull, bỏ hay hoãn
+      không thêm lượt nên không tính.
+    - Hàm thuần `requested_samples(msaa, has_path)` (`Off` 1; `X4` 4; `Auto` 4 chỉ khi có path) và `pass_samples(msaa, choice,
+      has_path)` ở `gpu/samples.rs`. `draw.rs` gửi bộ chọn đường của `R` đúng `pass_samples` của pass lớp chính (I-9, 3.10).
+    - `msaa_attachments`: chỉ các pass xin nhiều mẫu (`Gpu::msaa_layers`, theo chỉ số lớp) góp cỡ; danh sách rỗng thì không
+      hỏi ngân sách, không đếm, không cấp gì. Có cỡ thì một lần xin cho cả nhóm (`choose_samples`, N1–N4). N4 (hay cấp lỗi) thì
+      CẢ khung 1 mẫu, đếm `effects_degraded` một lần. `grant_attachments` nay trả `SampleChoice` thay cho số mẫu.
+    - `frame_plan` chỉ gắn attachment cho pass trong `msaa_layers`: viewport không path cùng cỡ với viewport có path vẫn 1 mẫu.
+    - Pipeline 4 mẫu tạo lười: `set_msaa(Auto)` chỉ tạo biến thể 1 mẫu; khung đầu tiên được cấp attachment gọi
+      `ensure_scene_pipelines(4)` (hình, chữ, chữ màu, ghép); gradient, path, bóng vẫn tạo lười ở pass đầu cần chúng.
+    - Clip 4 mẫu theo WP-MSAA 3.9: không luật riêng cho path; test mới in đúng một dòng `SKIPPED-CAPABILITY` khi phép dò báo
+      lọt đã biết.
+  - **Đỏ trước** (`pathb5-red1`, cây `d5e939a`; `REMOTE_EXIT=0` là mã của lệnh cuối, kết quả đọc trong log: 8 đỏ, 4 xanh ở
+    thư viện). Đỏ đúng lý do (stub vẽ `Auto` 1 mẫu): `path_cells_match_the_msaa4_reference` (`Auto 1x: pass có path vẽ 4
+    mẫu`, `[1]` thay vì `[4]`, sau khi phần `X4` qua cả bốn scale), `auto_gives_attachments_only_to_path_layers`,
+    `auto_short_budget_draws_paths_aliased_and_counts_once`, `degrading_to_one_sample_redraws_every_path` (phần `Auto`),
+    `path_clips_at_four_samples` (phần `Auto`), `root_samples_decide_the_retained_path` (`Auto`, path ở lớp chính, `Keep`: 1
+    thay vì 4), `auto_path_only_in_a_child_viewport_keeps_the_root_single_sampled` (viewport con 1 thay vì 4).
+    `half_snap_edge_matches_one_snap_state` đỏ vì lỗi của chính test: ở 4 mẫu cạnh `x = 10,5` không qua mẫu chuẩn nào, hai
+    trạng thái snap cho cùng ảnh. Sửa test (`1c43be3`): cạnh quanh mẫu chuẩn `x = 10/16` (`10,625 + 1/512`); `pathb5-red2`: xanh
+    ở `X4`, và phần `Auto` của test clip đỏ đúng lý do.
+  - **Xanh ngay (ghi nhận trung thực).** Các ca `X4` xanh ngay ở bản đỏ: path ở `X4` đã chạy đúng từ WP-MSAA và b3/b4 (G-1 ở bốn
+    scale, bốn ca cạnh, ca snap sau khi sửa, 20 cảnh clip). `auto_path_free_frames_equal_off` xanh ngay: stub `Auto` ≡ `Off`,
+    test giữ cho bản xanh không đổi khung không path. `degrading_to_one_sample_redraws_every_path` ở `X4` xanh ngay, cả hai
+    nhánh: với năng lực thật của sản phẩm (P, C tắt, E-D3a) mọi khung có `R` đi F nên ca "năng lực P tắt" không thể đỏ; ca bật P,
+    C giả kiểm I-10 có sẵn từ WP-MSAA (khung đổi số mẫu đi F, `scene_seeds` +1, ảnh giống `Off` từng byte; khung 1 mẫu kế tiếp đi
+    P). Canh chừng như WP-MSAA 6.5: khi E-D3b có đường P thật, ca "năng lực P tắt" phải được thay bằng năng lực thật.
+  - **Sửa test ở lượt xanh** (`pathb5-green1`: 1.179/1.180 test thư viện qua, A/B `Auto` đỏ):
+    - `auto_gives_attachments_only_to_path_layers`, khung 1 đi F thay vì P. Nguyên nhân ở cảnh test, không ở mã: phần rời của lớp
+      chính so nguyên khối (`damage.rs`), nên viewport đổi ngoài segment làm bẩn biên của cả phần rời (hộp `(1,2)–(66,73)`,
+      `a` = 0,307 ≥ `T_partial`). Đặt mỗi viewport và path ở lớp chính vào segment riêng (`76cfaaa`).
+    - `auto_path_free_frames_equal_off`: `viewports_m15_2x` tạo 14 texture ở `Off` và 15 ở `Auto`. `render` dùng đồng hồ thật và
+      ô rảnh hết tuổi sau `T_IDLE` = 1 s, nên hai lượt nối tiếp dùng lại pool khác nhau (test ngân sách đứng yên đồng hồ vì lẽ
+      đó). Bỏ `buffers_created`, `targets_created` khỏi phép so (`6f14b05`), giữ pass, lượt, byte instance, đường của `R`. Suy
+      luận từ mã, chưa chạy Off ↔ Off để thấy lệch tương tự.
+    - `pathb5-green2` (cây có hai sửa trên và mã): clippy sạch; 103/103 test thư viện được lọc (`path_msaa_tests`,
+      `retained::tests`, `msaa`) và 3/3 test `rt1_ab` qua.
+  - **G-1 (6.1)** ở `X4` và `Auto`, số giống nhau từng chữ số (sáu ô golden; mẫu không chắc / mẫu gần cạnh; pixel loại / tổng;
+    "chỉ qua nhờ khoảng trộn" 0 ở mọi scale): 1x 2/5.772 (0,035 %), 2/9.600; 1,25x 0/7.294, 0/15.000; 1,5x 0/8.840, 0/21.600;
+    2x 3/11.940 (0,025 %), 3/38.400. 0 pixel ngoài dung sai.
+  - **G-3 (6.1)**, thống kê so ảnh 16 điểm (`golden_cpu::render_paths`) trên tập P (pixel G-1 không loại); `X4` và `Auto` giống
+    nhau. (a) 16 điểm phủ 0 hay 16 và 4 mẫu cùng phủ: lệch lớn nhất của GPU; (b) 16 điểm phủ một phần: trung bình và lớn nhất,
+    GPU so với tham chiếu 4 mẫu. Mọi scale trong ngân sách (a ≤ 3; b: GPU ≤ ref4 + 3):
+
+    | scale | pixel | loại | (a) số | (a) max | (b) số | (b) trung bình GPU / ref4 | (b) max GPU / ref4 |
+    |---|---|---|---|---|---|---|---|
+    | 1x | 9.600 | 2 | 8.927 | 1 | 671 | 21,92 / 21,74 | 154 / 153 |
+    | 1,25x | 15.000 | 0 | 14.099 | 1 | 901 | 19,01 / 18,76 | 72 / 71 |
+    | 1,5x | 21.600 | 0 | 20.505 | 1 | 1.095 | 19,52 / 19,28 | 91 / 90 |
+    | 2x | 38.400 | 3 | 37.013 | 1 | 1.384 | 21,79 / 21,61 | 91 / 90 |
+
+  - **Clip 4 mẫu (WP-MSAA 3.9)** trên home1, llvmpipe LLVM 15.0.7 (Mesa 23.2.1): `Off` 20 cảnh đúng từng pixel; phép dò
+    `KnownLeak`; `X4` và `Auto` mỗi bên 20 cảnh path ở 4 mẫu, pixel sai chỉ ở hàng kề trên (531) và cột kề trái (375), góc 10;
+    đúng một dòng `SKIPPED-CAPABILITY: msaa-scissor-leak test=offscreen::path_msaa_tests::path_clips_at_four_samples` kèm bằng
+    chứng (1)–(4). Gate có 10 dòng `msaa-scissor-leak` (b5 thêm 1), tất cả trên adapter đó; nhánh `Clean` của test chưa chạy
+    trên adapter nào ở vòng này (WARP của CI sẽ chạy).
+  - **Đột biến** (`pathb5-mut1`, ba đột biến lần lượt trên bản chép ở home1, mỗi đột biến một lệnh `cargo test` lọc 4 test):
+    PA-21 (`Auto` bỏ cờ, mọi pass 4 mẫu) ⇒ `auto_gives_attachments_only_to_path_layers` đỏ (cùng hai test CPU); PA-22 (`Auto`
+    không đặt cờ) ⇒ `path_cells_match_the_msaa4_reference` đỏ (cùng ba test khác); PA-42 (ở `draw.rs`: số mẫu gửi bộ chọn là
+    "có pass nào 4 mẫu", `pass_samples(msaa, choice, true)`) ⇒ chỉ `auto_gives_attachments_only_to_path_layers` đỏ (khung 1 đi
+    F). Test CPU mà bảng 6.5 nêu cho PA-42 (`auto_path_only_in_a_child_viewport_keeps_the_root_single_sampled`) gọi thẳng hàm
+    thuần nên KHÔNG bắt đột biến đặt ở `draw.rs`; test GPU bắt. 3/3 bị bắt.
+  - **A/B `rt1_ab` (6.3):** ba cây `git archive` ngoài repo (`origin/main` `8ae3e0c`; HEAD `7e4ce3e` ở `Off`; HEAD `7e4ce3e` vá
+    tạm `rt1_ab_images` và `rt1_ab_short_pool_quota` sang `Msaa::Auto`, không commit), lệnh `MACON_REQUIRE_GPU=1 cargo test
+    -p macon-engine --locked --test offscreen -- --ignored --test-threads=1 rt1_ab_images rt1_ab_short_pool_quota && …
+    sha256sum`, chạy lần lượt `pathb5-ab-main`, `pathb5-ab-off`, `pathb5-ab-auto`, cả ba `2 passed`, `REMOTE_EXIT=0` (main lọc
+    ra 52 test, nhánh 53: đúng cây). **82/82 SHA-256 giống main ở `Off` và ở `Auto`.** Trong nhánh,
+    `auto_path_free_frames_equal_off` so 82/82 ảnh `Auto` ↔ `Off` cùng pass, lượt, byte instance, đường của `R`, `effects_degraded`
+    0; `x4_matches_off_in_every_ab_case` vẫn 82/82.
+  - **Golden:** không thêm, không đổi golden nào (17 GPU, CPU giữ nguyên; không tệp golden trong diff); không có ảnh ứng viên.
+  - **API công khai:** `git diff origin/main` không có dòng `pub` nào thêm hay bỏ; enum `Msaa` thêm đúng biến thể `Auto` và tài
+    liệu của nó. Tài liệu của các mục công khai khác có nhắc `Auto` (`PathPrimitive`, `Msaa`, `with_msaa` ở ba cấu hình,
+    `FrameStats::effects_degraded`/`targets_created`/`transient_peak_bytes`, `Diagnostics::effects_degraded`, `ResourceStats::
+    gpu_bytes_held`, `Error::Unsupported`), không đổi chữ ký. Không đổi Cargo, deny, `rust-toolchain.toml`, `.github`.
+  - **Lượt remote-check** (`REMOTE_EXIT` đọc ở log): `pathb5-red1` (0 do lệnh cuối; 8 đỏ như trên), `pathb5-red2` (101),
+    `pathb5-green1` (101: 1 đỏ thư viện, 1 đỏ `rt1_ab`), `pathb5-readlog` (0, đọc log của lượt trước), `pathb5-dbg1` (0 do ống;
+    in damage của khung 1, bản in đã bỏ), `pathb5-green2` (0), `pathb5-mut1` (0 do lệnh cuối; 3/3 bị bắt),
+    `pathb5-ab-main`, `pathb5-ab-off`, `pathb5-ab-auto` (0), `pathb5-gate1` (0).
+  - **Gate.** `pathb5-gate1` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`; cây ở `5b9caad`, trước commit ghi mục này, chỉ khác
+    `changes/WP-PATH.md`): fmt `--check`, clippy `--workspace --all-targets --locked -D warnings`, doc `-D warnings`,
+    `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, boundaries ("Ranh giới kiến trúc: OK"), unittest
+    `tools` (282 OK), CODEMAP `--check` (khớp), `check_user_docs` (OK), wasm `cargo check` với `-D warnings`, nối bằng `&&`,
+    không lọc qua grep. 37 nhóm test: 1.547 qua (b4 fix1: 1.534, cộng 13 test mới), 0 đỏ, 32 ignored; không dòng `FAILED`,
+    không `Traceback`. 31 dòng `panicked`, cùng nơi và cùng số với các vòng trước (`shadow_ref` 19, `gpu::targets` 6,
+    `resource::table` 3, `offscreen::retained_tests` 3: test chủ ý gây panic). Dòng "check_user_docs: 1 vi phạm" là ca thử của
+    chính công cụ. `SKIPPED-CAPABILITY`: 10 dòng `msaa-scissor-leak` và 1 dòng VRAM của adapter phần mềm. Cargo in "unused
+    workspace dependency `macon-engine`" (cảnh báo manifest có từ trước).
+  - **Chưa kiểm ở b5:** WARP và GPU thật (CI Windows sẽ chạy; nhánh `Clean` của test clip); `Auto` ở cửa sổ thật và ở headless
+    (cùng `set_msaa`, chưa có test riêng); bề mặt `PostMultiplied` ở `Auto`; path tô gradient ở 4 mẫu (golden `path_paint_msaa4_*`
+    là tham chiếu CPU, chưa so với GPU ở `X4`); chế độ `X4` của ca nét tự cắt; adapter có `TRANSIENT_ATTACHMENT`; thời gian CPU,
+    GPU của `Auto` (không đo); đường P thật (E-D3b) với `Auto`; Off ↔ Off của bộ đếm tạo mới (suy luận ở trên). Không khẳng định
+    gì về cách bộ raster làm tròn ngoài bốn vị trí mẫu chuẩn. Các mục "chưa kiểm" của b4 vẫn còn, trừ phần `X4` của path màu đặc.
+- Kết quả b6–b9: chưa có.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 
