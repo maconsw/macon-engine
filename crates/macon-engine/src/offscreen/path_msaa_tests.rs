@@ -1136,6 +1136,94 @@ fn auto_path_free_counters_equal_off_on_a_virtual_clock() {
     );
 }
 
+/// Chuyển tiếp "có path → không path" ở `Auto` (review pathb5-r4, mục 1). I-P1 so với `Off` một chuỗi chưa từng có khung 4
+/// mẫu. Sau một khung có path vẽ 4 mẫu (path trong viewport A và ở lớp chính), hai attachment của nó (cỡ A và cỡ đích) ở lại
+/// pool như ô rảnh: khung không path không hỏi ngân sách và không đụng pool (`msaa_attachments`), nên chúng không bị thả
+/// ngay mà theo thang thả ô rảnh chung với texture viewport (`PoolBook::end_frame`: `idle > N_IDLE` = 2 hoặc tuổi `≥ T_IDLE`
+/// = 1 s). Trong lúc đó byte GPU giữ cao hơn `Off` đúng bằng byte hai attachment. Hai đồng hồ ảo: bước [`CLOCK_STEP`] (luật
+/// thời gian thả ở khung không path thứ hai) và đứng yên (luật số khung thả ở khung không path thứ ba). Từ khung thả trở đi:
+/// không còn attachment, byte giữ bằng `Off`. Mọi khung: texture viewport và byte `R` bằng `Off`, không hạ mẫu; mọi khung
+/// không path: ảnh giống `Off` từng byte.
+#[test]
+fn auto_attachments_after_a_path_frame_age_out_like_off() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let (view_a, root) = ((12, 12), SIZE);
+    let pair = attachment_bytes(view_a) + attachment_bytes(root);
+    for (step, released_at) in [(CLOCK_STEP, 2), (std::time::Duration::ZERO, 3)] {
+        let (Some(mut off), Some(mut auto)) =
+            (renderer_at(Msaa::Off, true), renderer_at(Msaa::Auto, true))
+        else {
+            return;
+        };
+        let (mut text_off, mut text_auto) = (text_system(), text_system());
+        let clock = std::cell::Cell::new(Instant::now());
+        let now = || clock.get();
+        for frame in 0..=4_u64 {
+            let with_path = frame == 0;
+            let what = format!("bước {step:?}, khung {frame}, path {with_path}");
+            let list = layered(with_path, with_path, frame as f32 / 8.0);
+            let level = ProfileLevel::Counters;
+            let (a, _) = off.render_attempt(
+                frame + 1,
+                level,
+                &list,
+                AREA,
+                1.0,
+                BACKGROUND,
+                Some(&mut text_off),
+                &now,
+            );
+            let (b, work) = auto.render_attempt(
+                frame + 1,
+                level,
+                &list,
+                AREA,
+                1.0,
+                BACKGROUND,
+                Some(&mut text_auto),
+                &now,
+            );
+            clock.set(clock.get() + step);
+            let (a, b) = (image(a, &what), image(b, &what));
+            assert_eq!(degraded(&auto, &work), (0, 0), "{what}");
+            if with_path {
+                assert_eq!(
+                    auto.gpu.drawn_samples,
+                    [4, 1, 1, 4],
+                    "{what}: số mẫu từng pass"
+                );
+            } else {
+                assert_eq!(
+                    auto.gpu.drawn_samples,
+                    [1, 1, 1, 1],
+                    "{what}: số mẫu từng pass"
+                );
+                same(&a, &b, &what);
+            }
+            let mut sizes: Vec<(u32, u32)> =
+                auto.gpu.msaa_targets().iter().map(|d| d.size).collect();
+            sizes.sort_unstable();
+            let (s_off, s_auto) = (off.resource_stats(), auto.resource_stats());
+            let (want_sizes, extra) = if frame < released_at {
+                (vec![view_a, root], pair)
+            } else {
+                (vec![], 0)
+            };
+            assert_eq!(sizes, want_sizes, "{what}: attachment trong pool");
+            assert_eq!(
+                s_auto.gpu_bytes_held,
+                s_off.gpu_bytes_held + extra,
+                "{what}: byte GPU giữ Auto = Off + attachment còn giữ"
+            );
+            assert_eq!(
+                (s_auto.viewport_textures, s_auto.scene_target_bytes),
+                (s_off.viewport_textures, s_off.scene_target_bytes),
+                "{what}: texture viewport, byte R"
+            );
+        }
+    }
+}
+
 /// Cảnh có path của các ca ngân sách: hình nền, sao 7 cánh, nét zigzag, dấu `shade` (path nhỏ ở góc dưới phải, trong một
 /// segment). Mực đục: ở 1 mẫu mỗi pixel là mực hoặc nền, nên vẽ lại một phần (P) cho cùng ảnh với vẽ toàn bộ.
 fn path_scene(shade: f32) -> DisplayList {
