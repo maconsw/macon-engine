@@ -6,10 +6,11 @@ use super::policy::{
     Decision, FrameDamage, FrameInput, FrameOutcome, K_SCENE, MUTATION, Mutation, N_LARGE_STREAK,
     PathCaps, RESERVE_FIRST, RETRY_AFTER_FRAMES, SceneBudget, SceneEvent, SceneMachine,
 };
-use crate::gpu::samples::choose_samples;
+use crate::gpu::samples::{SampleChoice, choose_samples, pass_samples};
 use crate::gpu::targets::book::{
     FramePins, IdlePolicy, MSAA_SAMPLES, PoolBook, TargetDesc, TargetFormat,
 };
+use crate::graphics::msaa::Msaa;
 use crate::memory::CacheLink;
 use crate::profile::{DirectReason, RenderPath, SceneTargetState};
 use crate::resource::{Accounting, ResourceBudget};
@@ -895,6 +896,96 @@ fn a_degraded_root_pass_may_take_the_partial_path() {
             RenderPath::RetainedPartial
         ]
     );
+}
+
+/// Nơi có path trong khung (WP-PATH 3.10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PathAt {
+    /// Lớp chính có lượt path.
+    Root,
+    /// Chỉ nội dung viewport có path; lớp chính không có.
+    ChildOnly,
+    /// Không lớp nào có path.
+    Nowhere,
+}
+
+/// Đường của khung damage nhỏ khi `R` Hợp lệ đã vẽ ở `content` mẫu và pass lớp chính vẽ ở `root` mẫu, năng lực P và C
+/// giả bật.
+fn path_after(content: u32, root: u32) -> RenderPath {
+    let mut h = Harness::new();
+    h.frame(true, input_at(damage(SMALL), content), CLEAN);
+    assert_eq!(h.m.state(), SceneTargetState::Valid);
+    h.frame(true, input_at(damage(SMALL), root), CLEAN).path
+}
+
+/// Bảng của WP-PATH 3.10: số mẫu của pass lớp chính (hàm thuần `pass_samples`, cùng hàm `draw.rs` dùng) theo cấu hình,
+/// nơi có path và nhánh N1, N2, N4 (N3 thả `R`, không có gì để chọn); đường của `R` theo đúng số đó, không theo cấu hình
+/// hay "khung có path". Cột số mẫu viết tay; đường suy từ nó: 4 mẫu ⇒ F; 1 mẫu ⇒ P khi `R` đã vẽ ở 1 mẫu, F khi `R` còn ở
+/// 4 mẫu (I-10).
+#[test]
+fn root_samples_decide_the_retained_path() {
+    use PathAt::{ChildOnly, Nowhere, Root};
+    use SampleChoice::{Keep, ReleaseIdle, Single};
+    let rows: [(Msaa, PathAt, SampleChoice, u32); 18] = [
+        (Msaa::X4, Root, Keep, 4),
+        (Msaa::X4, Root, ReleaseIdle, 4),
+        (Msaa::X4, ChildOnly, Keep, 4),
+        (Msaa::X4, Nowhere, ReleaseIdle, 4),
+        (Msaa::X4, Root, Single, 1),
+        (Msaa::X4, ChildOnly, Single, 1),
+        (Msaa::X4, Nowhere, Single, 1),
+        (Msaa::Auto, Root, Keep, 4),
+        (Msaa::Auto, Root, ReleaseIdle, 4),
+        (Msaa::Auto, Root, Single, 1),
+        (Msaa::Auto, ChildOnly, Keep, 1),
+        (Msaa::Auto, ChildOnly, ReleaseIdle, 1),
+        (Msaa::Auto, ChildOnly, Single, 1),
+        // Không pass nào xin nhiều mẫu: bộ vẽ không hỏi ngân sách, nhánh là giá trị giữ chỗ.
+        (Msaa::Auto, Nowhere, Keep, 1),
+        (Msaa::Off, Root, Keep, 1),
+        (Msaa::Off, ChildOnly, Keep, 1),
+        (Msaa::Off, Nowhere, Keep, 1),
+        (Msaa::Off, Root, Single, 1),
+    ];
+    for (msaa, at, choice, want) in rows {
+        let what = format!("{msaa:?}, path {at:?}, nhánh {choice:?}");
+        let root = pass_samples(msaa, choice, at == Root);
+        assert_eq!(root, want, "{what}: số mẫu của pass lớp chính");
+        for content in [1, MSAA_SAMPLES] {
+            let want_path = if root == 1 && content == 1 {
+                RenderPath::RetainedPartial
+            } else {
+                RenderPath::RetainedFull
+            };
+            assert_eq!(
+                path_after(content, root),
+                want_path,
+                "{what}, R vẽ ở {content} mẫu"
+            );
+        }
+    }
+}
+
+/// `Auto`, path chỉ trong một viewport con (WP-PATH 3.10): pass của viewport đó xin 4 mẫu, pass lớp chính vẫn 1 mẫu ở mọi
+/// nhánh, nên chuỗi khung thêm rồi bỏ path trong viewport (damage nhỏ) đi P suốt: số mẫu không bao giờ làm `R` phải vẽ lại.
+#[test]
+fn auto_path_only_in_a_child_viewport_keeps_the_root_single_sampled() {
+    let mut h = Harness::new();
+    h.frame(true, input_at(damage(SMALL), 1), CLEAN);
+    for (frame, child_path) in [true, false, true, true, false].into_iter().enumerate() {
+        for choice in [SampleChoice::Keep, SampleChoice::ReleaseIdle] {
+            let child = pass_samples(Msaa::Auto, choice, child_path);
+            let root = pass_samples(Msaa::Auto, choice, false);
+            let what = format!("khung {frame}, path trong viewport {child_path}, nhánh {choice:?}");
+            assert_eq!(
+                (child, root),
+                (if child_path { MSAA_SAMPLES } else { 1 }, 1),
+                "{what}"
+            );
+            let d = h.frame(true, input_at(damage(SMALL), root), CLEAN);
+            assert_eq!(d.path, RenderPath::RetainedPartial, "{what}");
+        }
+    }
 }
 
 #[test]

@@ -932,6 +932,25 @@ impl Gpu {
         self.path.room_drops
     }
 
+    /// Số loại pipeline (hình, chữ, chữ màu, ghép, gradient, path, bóng) đã có biến thể 4 mẫu (chỉ test, WP-PATH 3.10:
+    /// `Msaa::Auto` tạo lười ở khung đầu có path, khung không path không tạo gì).
+    #[cfg(test)]
+    pub(crate) fn four_sample_pipelines(&self) -> usize {
+        let n = super::targets::book::MSAA_SAMPLES;
+        [
+            self.core.rect_pipelines.get(n).is_some(),
+            self.text.pipelines.get(n).is_some(),
+            self.text.color_pipelines.get(n).is_some(),
+            self.targets.pipelines.get(n).is_some(),
+            self.paint.pipeline(n).is_some(),
+            self.paint.path_pipeline(n).is_some(),
+            self.shadow.pipeline(n).is_some(),
+        ]
+        .into_iter()
+        .filter(|&made| made)
+        .count()
+    }
+
     /// Có biến thể nào (1 hay 4 mẫu) của pipeline path đã được tạo chưa (chỉ test).
     #[cfg(test)]
     pub(crate) fn path_pipeline_created(&self) -> bool {

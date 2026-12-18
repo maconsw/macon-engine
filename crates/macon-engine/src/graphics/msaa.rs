@@ -29,13 +29,19 @@ pub enum Msaa {
     Off,
     /// Bốn mẫu mỗi pixel, resolve về đích một mẫu trong cùng render pass.
     X4,
+    /// Bốn mẫu chỉ cho pass vẽ có path ([`crate::display_list::PathPrimitive`]): pass của lớp chính hay của một viewport
+    /// có ít nhất một path được vẽ thì vẽ như `X4`, mọi pass khác vẽ 1 mẫu như `Off`. Khung không có path giống `Off` từng
+    /// byte và không cấp attachment nào; attachment chỉ cấp cho các cỡ pass có path. Thiếu chỗ cho chúng thì các pass đó vẽ
+    /// 1 mẫu (path răng cưa, ảnh giống `Off` từng byte) và khung đếm một lần ở
+    /// [`crate::Diagnostics::effects_degraded`]. Cần adapter hỗ trợ 4 mẫu như `X4`. Chưa phải mặc định.
+    Auto,
 }
 
 impl Msaa {
     /// Số mẫu mỗi pixel: 1 hoặc 4.
     pub(crate) const fn samples(self) -> u32 {
         match self {
-            Self::Off => 1,
+            Self::Off | Self::Auto => 1,
             Self::X4 => 4,
         }
     }

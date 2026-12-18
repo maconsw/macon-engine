@@ -1,0 +1,803 @@
+//! Path ở 4 mẫu (WP-PATH b5, `changes/WP-PATH.md` 3.9, 3.10, 3.14, 6.1) trên adapter thật: sáu ô golden ở `Msaa::X4` và
+//! `Msaa::Auto` so với tham chiếu CPU 4 mẫu cùng lưới (G-1) và thống kê so ảnh 16 điểm (G-3), bốn ca cạnh của 3.14 và
+//! một trạng thái snap ở `X4`, clip 4 mẫu theo quy tắc scissor của WP-MSAA 3.9, `Auto` chỉ cấp attachment (và pipeline 4
+//! mẫu) cho pass có path, hạ về 1 mẫu khi thiếu chỗ (ảnh giống `Off`, đếm một lần), và đổi 4 → 1 mẫu vẽ lại mọi path.
+//!
+//! Đặt trong thư viện như `path_tests` (tham chiếu `cfg(test)`, bộ đếm nội bộ). Mỗi test bật `test_watchdog` ở dòng đầu.
+//! Khẳng định cạnh của GPU luôn qua tham chiếu có mặt nạ mẫu không chắc (G-1); không khẳng định nào dựa vào cách bộ raster
+//! của adapter làm tròn ngoài bốn vị trí mẫu chuẩn đã đo (WP-MSAA b0).
+
+use super::msaa_budget_tests::{
+    attachment_bytes, degraded, draw, fixed_bytes, image, same, target_bytes, text_system,
+};
+use super::msaa_tests::{CLIPS, clip_pixels, probe};
+use super::path_tests::{
+    BACKGROUND, GOLDEN_SIZE, assert_exact, golden_list, max_diff, pixels, polygon, rect_path,
+    reference_in, regular,
+};
+use super::*;
+use crate::display_list::{
+    ClipGroup, ClipShape, PathPrimitive, RectPrimitive, SegmentKey, SegmentPrimitive,
+    ViewportPrimitive,
+};
+use crate::geometry::{Point, Rect};
+use crate::gpu::msaa_probe_tests::scissor_probe::{
+    Leak, SRGB_RESOLVE, Verdict, classify_scene, line,
+};
+use crate::gpu::{MSAA_SAMPLES, PathCaps};
+use crate::graphics::golden_cpu;
+use crate::graphics::path::FillRule;
+use crate::graphics::path_ref::{self, Comparison, Frame, Mode, Raster, Target};
+use crate::profile::RenderPath;
+
+/// Cỡ đích của các ca ngân sách, viewport và clip (dp = pixel ở scale 1), như `msaa_tests`.
+const SIZE: (u32, u32) = (160, 96);
+const AREA: Size = Size::new(160.0, 96.0);
+
+/// Bộ vẽ adapter phần mềm ở `msaa`; `retained`: bật `R`.
+fn renderer_at(msaa: Msaa, retained: bool) -> Option<OffscreenRenderer> {
+    let config = OffscreenConfig::new()
+        .with_prefer_software(true)
+        .with_retained_target(retained)
+        .with_msaa(msaa);
+    match OffscreenRenderer::new(config) {
+        Ok(renderer) => Some(renderer),
+        Err(e @ Error::NoAdapter(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
+            eprintln!("SKIPPED: {e}");
+            None
+        }
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// Vẽ `list` (toàn path) bằng `r` và so với tham chiếu 4 mẫu cùng lưới (G-1); pass duy nhất phải vẽ 4 mẫu.
+fn compare_x4(r: &mut OffscreenRenderer, list: &DisplayList, size: Size, scale: f32) -> Comparison {
+    let image = r
+        .render(list, size, scale, BACKGROUND, None)
+        .expect("render");
+    assert_eq!(r.gpu.drawn_samples, [MSAA_SAMPLES], "pass có path vẽ 4 mẫu");
+    let frame = reference_in(
+        list,
+        scale,
+        Target::new(image.width, image.height),
+        Mode::Msaa4,
+    );
+    frame.compare(&pixels(&image))
+}
+
+// ------------------------------------------------------------------ G-1, G-3: sáu ô golden
+
+/// Thống kê G-3 (6.1) của một ảnh 4 mẫu so ảnh 16 điểm (`golden_cpu::render_paths`) trên tập `P` = pixel G-1 không loại:
+/// (a) 16 điểm phủ 0 hay 16 và 4 mẫu cùng phủ: lệch lớn nhất của GPU; (b) 16 điểm phủ một phần: lệch trung bình và lớn
+/// nhất của GPU và của tham chiếu 4 mẫu, cùng tập.
+#[derive(Debug, Default)]
+struct G3 {
+    pixels: usize,
+    excluded: usize,
+    a: usize,
+    a_max: u8,
+    b: usize,
+    gpu_sum: u64,
+    gpu_max: u8,
+    ref_sum: u64,
+    ref_max: u8,
+}
+
+impl G3 {
+    fn measure(frame: &Frame, gpu: &[[u8; 4]], scale: f32) -> Self {
+        let (w, h, sixteen) = golden_cpu::render_paths(scale);
+        let reference = frame.image();
+        assert_eq!(gpu.len(), (w * h) as usize, "cỡ ảnh 16 điểm");
+        let mut counts16 = vec![0_u32; (w * h) as usize];
+        for mesh in golden_cpu::path_meshes(scale) {
+            for (total, c) in counts16.iter_mut().zip(golden_cpu::coverage(&mesh, w, h)) {
+                *total += (c * 16.0).round() as u32;
+            }
+        }
+        let mut g = Self::default();
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y * w + x) as usize;
+                g.pixels += 1;
+                if frame.pixel_uncertain(x, y) {
+                    g.excluded += 1;
+                    continue;
+                }
+                let k4 = (0..4).filter(|&s| frame.coverage(x, y, s) > 0).count();
+                let c16 = counts16[i];
+                let px16 = [
+                    sixteen[i * 4],
+                    sixteen[i * 4 + 1],
+                    sixteen[i * 4 + 2],
+                    sixteen[i * 4 + 3],
+                ];
+                if (c16 == 0 && k4 == 0) || (c16 == 16 && k4 == 4) {
+                    g.a += 1;
+                    g.a_max = g.a_max.max(max_diff(gpu[i], px16));
+                } else if c16 > 0 && c16 < 16 {
+                    let (d_gpu, d_ref) = (max_diff(gpu[i], px16), max_diff(reference[i], px16));
+                    g.b += 1;
+                    g.gpu_sum += u64::from(d_gpu);
+                    g.gpu_max = g.gpu_max.max(d_gpu);
+                    g.ref_sum += u64::from(d_ref);
+                    g.ref_max = g.ref_max.max(d_ref);
+                }
+            }
+        }
+        g
+    }
+
+    fn means(&self) -> (f64, f64) {
+        let n = self.b.max(1) as f64;
+        (self.gpu_sum as f64 / n, self.ref_sum as f64 / n)
+    }
+
+    /// Ngân sách G-3: (a) ≤ 3/255; (b) trung bình ≤ `m₄(P) + 3`, lớn nhất ≤ `M₄(P) + 3`.
+    fn assert_within_budget(&self, what: &str) {
+        let tolerance = path_ref::PIXEL_TOLERANCE;
+        let (gpu_mean, ref_mean) = self.means();
+        assert!(self.a > 0 && self.b > 0, "{what}: G-3 rỗng: {self:?}");
+        assert!(self.a_max <= tolerance, "{what}: G-3 (a): {self:?}");
+        assert!(
+            gpu_mean <= ref_mean + f64::from(tolerance),
+            "{what}: G-3 (b) trung bình {gpu_mean:.2} > {ref_mean:.2} + 3: {self:?}"
+        );
+        assert!(
+            u16::from(self.gpu_max) <= u16::from(self.ref_max) + u16::from(tolerance),
+            "{what}: G-3 (b) lớn nhất: {self:?}"
+        );
+    }
+}
+
+/// G-1 (6.1) ở `X4` và `Auto`: sáu ô golden, bốn scale, ảnh GPU = tham chiếu 4 mẫu cùng lưới ≤ 3/255 ở mọi pixel không có
+/// mẫu không chắc; cổng loại của mục golden: ≤ 1 % mẫu X4 cách cạnh biên ≤ 1 px. Rồi G-3 so ảnh 16 điểm. Ở `Auto` lớp
+/// chính có path nên pass của nó vẽ 4 mẫu.
+#[test]
+fn path_cells_match_the_msaa4_reference() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let list = golden_list();
+    for msaa in [Msaa::X4, Msaa::Auto] {
+        let Some(mut r) = renderer_at(msaa, false) else {
+            return;
+        };
+        for (scale, name) in golden_cpu::SCALES {
+            let what = format!("{msaa:?} {name}");
+            let image = r
+                .render(&list, GOLDEN_SIZE, scale, BACKGROUND, None)
+                .expect("render");
+            assert_eq!(
+                (image.width, image.height),
+                golden_cpu::path_image_size(scale),
+                "{what}"
+            );
+            assert_eq!(
+                r.gpu.drawn_samples,
+                [MSAA_SAMPLES],
+                "{what}: pass có path vẽ 4 mẫu"
+            );
+            let gpu = pixels(&image);
+            let frame = path_ref::golden_cells(scale, Mode::Msaa4);
+            let c = frame.compare(&gpu);
+            assert_exact(&what, &c);
+            let (bad, near) = frame.uncertain_counts();
+            let total = c.compared + c.excluded;
+            eprintln!(
+                "G-1 {what}: mẫu không chắc {bad}/{near} mẫu gần cạnh = {:.3} %; pixel loại {}/{total} = {:.3} %; \
+                 chỉ qua nhờ khoảng trộn {}",
+                100.0 * bad as f64 / near.max(1) as f64,
+                c.excluded,
+                100.0 * c.excluded as f64 / total.max(1) as f64,
+                c.interval_only
+            );
+            assert!(
+                near > 0 && bad * 100 <= near,
+                "{what}: loại {bad} / {near} mẫu gần cạnh"
+            );
+            let g3 = G3::measure(&frame, &gpu, scale);
+            let (gpu_mean, ref_mean) = g3.means();
+            eprintln!(
+                "G-3 {what}: pixel {}, loại {}; (a) {} lệch max {}; (b) {} GPU trung bình {gpu_mean:.2} max {}, \
+                 tham chiếu 4 mẫu trung bình {ref_mean:.2} max {}",
+                g3.pixels, g3.excluded, g3.a, g3.a_max, g3.b, g3.gpu_max, g3.ref_max
+            );
+            g3.assert_within_budget(&what);
+            let d = r.resource_stats().diagnostics;
+            assert_eq!(
+                (d.paths_dropped, d.paths_deferred, d.effects_degraded),
+                (0, 0, 0),
+                "{what}"
+            );
+        }
+    }
+}
+
+// ------------------------------------------------------------------ bốn ca cạnh của 3.14 và một trạng thái snap, ở `X4`
+
+/// Bộ vẽ `X4` của các ca cạnh.
+fn x4() -> Option<OffscreenRenderer> {
+    renderer_at(Msaa::X4, false)
+}
+
+/// Cạnh `(0,0)–(24,8)` qua mẫu chuẩn `(6,2)/16` mỗi 3 px: hai tam giác mực nửa trong suốt chung cạnh đó; 0 pixel loại
+/// (đỉnh trên lưới), 0 pixel lệch.
+#[test]
+fn edge_through_a_standard_sample() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = x4() else { return };
+    let ink = Color::new(0.2, 0.8, 0.4, 0.5);
+    let mut list = DisplayList::new();
+    for points in [
+        [[0.0, 0.0], [24.0, 0.0], [24.0, 8.0]],
+        [[0.0, 0.0], [24.0, 8.0], [0.0, 8.0]],
+    ] {
+        list.push_path(PathPrimitive::fill(
+            polygon(&points),
+            FillRule::NonZero,
+            ink,
+        ));
+    }
+    let c = compare_x4(&mut r, &list, Size::new(32.0, 16.0), 1.0);
+    assert_exact("X4 cạnh (0,0)–(24,8)", &c);
+    assert_eq!(c.excluded, 0);
+}
+
+/// Tam giác `(0,0) (40,40) (0,40)` ở 1x: cạnh chéo qua mọi tâm pixel.
+#[test]
+fn diagonal_through_pixel_centres() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = x4() else { return };
+    let mut list = DisplayList::new();
+    list.push_path(PathPrimitive::fill(
+        polygon(&[[0.0, 0.0], [40.0, 40.0], [0.0, 40.0]]),
+        FillRule::NonZero,
+        golden_cpu::PATH_INK,
+    ));
+    let c = compare_x4(&mut r, &list, Size::new(48.0, 48.0), 1.0);
+    assert_exact("X4 chéo qua tâm", &c);
+    assert_eq!(c.excluded, 0);
+}
+
+/// Hình chữ nhật dp `x ∈ [1, 21]` ở 1,5x: cạnh `x = 1,5` và `31,5`.
+#[test]
+fn vertical_edges_through_pixel_centres() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = x4() else { return };
+    let mut list = DisplayList::new();
+    list.push_path(PathPrimitive::fill(
+        rect_path(1.0, 1.0, 21.0, 11.0),
+        FillRule::NonZero,
+        golden_cpu::PATH_INK,
+    ));
+    let c = compare_x4(&mut r, &list, Size::new(26.6, 16.0), 1.5);
+    assert_exact("X4 cạnh đứng ở 1,5x", &c);
+    assert_eq!(c.compared, 40 * 24);
+    assert_eq!(c.excluded, 0);
+}
+
+/// Hai tam giác chung đường chéo, mực nửa trong suốt: mỗi mẫu bị phủ đúng một lần, nên cả hình vuông một màu (không mẫu
+/// chuẩn nào nằm trên đường chéo `x = y`, nên điều này không phụ thuộc luật hoà của adapter).
+#[test]
+fn shared_diagonal_counts_each_centre_once() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = x4() else { return };
+    let ink = Color::new(0.9, 0.3, 0.1, 0.5);
+    let mut list = DisplayList::new();
+    for points in [
+        [[0.0, 0.0], [40.0, 0.0], [40.0, 40.0]],
+        [[0.0, 0.0], [40.0, 40.0], [0.0, 40.0]],
+    ] {
+        list.push_path(PathPrimitive::fill(
+            polygon(&points),
+            FillRule::NonZero,
+            ink,
+        ));
+    }
+    let image = r
+        .render(&list, Size::new(48.0, 48.0), 1.0, BACKGROUND, None)
+        .expect("render");
+    assert_eq!(r.gpu.drawn_samples, [MSAA_SAMPLES]);
+    let frame = reference_in(&list, 1.0, Target::new(48, 48), Mode::Msaa4);
+    let c = frame.compare(&pixels(&image));
+    assert_exact("X4 đường chéo chung", &c);
+    assert_eq!(c.excluded, 0);
+    let inside = image.pixel(20, 20);
+    for k in 0..40 {
+        assert_eq!(
+            image.pixel(k, k),
+            inside,
+            "pixel ({k}, {k}) trên đường chéo"
+        );
+    }
+}
+
+/// Cạnh trái ở giữa hai nút snap (`x = 10,5 + 1/512` trên đích rộng 4096) ở `X4`: không loại pixel nào; cả ảnh khớp đúng
+/// một trong hai tham chiếu 4 mẫu (cạnh snap về `10,5` hoặc về `10,5 + 1/256`).
+#[test]
+fn half_snap_edge_matches_one_snap_state() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = x4() else { return };
+    let x0 = 10.5 + 1.0 / 512.0;
+    let mut list = DisplayList::new();
+    list.push_path(PathPrimitive::fill(
+        rect_path(x0, 2.0, 20.0, 14.0),
+        FillRule::NonZero,
+        golden_cpu::PATH_INK,
+    ));
+    let image = r
+        .render(&list, Size::new(4096.0, 16.0), 1.0, BACKGROUND, None)
+        .expect("render");
+    assert_eq!(r.gpu.drawn_samples, [MSAA_SAMPLES]);
+    let gpu = pixels(&image);
+    let target = Target::new(4096, 16);
+    let background = golden_cpu::composite([0.0; 4], BACKGROUND);
+    let ink = path_ref::solid(golden_cpu::PATH_INK);
+    let states: Vec<Vec<[u8; 4]>> = [10.5, 10.5 + 1.0 / 256.0]
+        .into_iter()
+        .map(|left| {
+            let mut frame = Frame::new(target, Mode::Msaa4, background);
+            let positions = [[left, 2.0], [20.0, 2.0], [20.0, 14.0], [left, 14.0]];
+            let raster = Raster::from_pixels(&positions, &[0, 1, 2, 0, 2, 3], target);
+            frame.draw(&raster, &|_, _| ink);
+            frame.image()
+        })
+        .collect();
+    assert_ne!(
+        states[0], states[1],
+        "hai trạng thái snap khác nhau ở cột 10"
+    );
+    let matches = |want: &[[u8; 4]]| {
+        gpu.iter()
+            .zip(want)
+            .all(|(&g, &w)| max_diff(g, w) <= path_ref::PIXEL_TOLERANCE)
+    };
+    let hits: Vec<bool> = states.iter().map(|s| matches(s)).collect();
+    assert_eq!(
+        hits.iter().filter(|&&h| h).count(),
+        1,
+        "ảnh phải khớp đúng một trạng thái snap: {hits:?}"
+    );
+}
+
+// ------------------------------------------------------------------ clip 4 mẫu (WP-MSAA 3.9)
+
+/// Path trắng phủ cả đích trong một clip `r`, trên nền đen.
+fn path_clip_scene(r: Rect) -> DisplayList {
+    let mut content = DisplayList::new();
+    content.push_path(PathPrimitive::fill(
+        rect_path(-8.0, -8.0, AREA.width + 8.0, AREA.height + 8.0),
+        FillRule::NonZero,
+        Color::WHITE,
+    ));
+    let mut list = DisplayList::new();
+    list.push_clip(ClipGroup::new(ClipShape::Rect(r), content).expect("clip"));
+    list
+}
+
+/// Vẽ mọi cảnh clip của `msaa_tests` (ô clip lệch lưới, ở gốc, chạm mép, hình nhỏ) ở bốn scale bằng path, và đối chiếu
+/// từng pixel với ô clip (`classify_scene`: trong trắng, ngoài đen; lọt chỉ chấp nhận ở hàng kề trên và cột kề trái với
+/// mức phủ 1..3 mẫu, kiểu khác thì đỏ). Trả pixel lọt và số cảnh.
+fn check_path_clips(r: &mut OffscreenRenderer, samples: u32) -> (Leak, usize) {
+    let mut leak = Leak::default();
+    let mut scenes = 0;
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        for clip in CLIPS {
+            let image = r
+                .render(&path_clip_scene(clip), AREA, scale, Color::BLACK, None)
+                .expect("render");
+            assert_eq!(r.gpu.drawn_samples, [samples], "{clip:?} scale {scale}");
+            let size = (image.width, image.height);
+            classify_scene(
+                image.rgba.as_chunks::<4>().0,
+                size,
+                clip_pixels(clip, scale, size),
+                SRGB_RESOLVE,
+                &mut leak,
+            )
+            .unwrap_or_else(|e| panic!("{samples} mẫu, {clip:?} scale {scale}: {e}"));
+            scenes += 1;
+        }
+    }
+    (leak, scenes)
+}
+
+/// Clip của path ở `X4` và `Auto` theo WP-MSAA 3.9. `Off` phải đúng từng pixel trước. Rồi mọi cảnh được vẽ ở 4 mẫu với
+/// cả hai cấu hình và phân loại từng pixel (bằng chứng 3: pixel sai chỉ ở hàng kề trên, cột kề trái). Adapter dò `Clean`:
+/// không pixel sai nào. Adapter dò `KnownLeak` (phép dò chạy trong lượt này trên device của bộ vẽ): đúng một dòng
+/// `SKIPPED-CAPABILITY: msaa-scissor-leak` cho phần "đúng từng pixel ở 4 mẫu". Kết quả dò khác là đỏ.
+#[test]
+fn path_clips_at_four_samples() {
+    const TEST: &str = "offscreen::path_msaa_tests::path_clips_at_four_samples";
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut off) = renderer_at(Msaa::Off, false) else {
+        return;
+    };
+    let (leak, off_scenes) = check_path_clips(&mut off, 1);
+    assert_eq!(
+        leak,
+        Leak::default(),
+        "Off: {off_scenes} cảnh clip đúng từng pixel"
+    );
+    let mut runs = Vec::new();
+    for msaa in [Msaa::X4, Msaa::Auto] {
+        let Some(mut r) = renderer_at(msaa, false) else {
+            return;
+        };
+        let (verdict, probed) = probe(&r);
+        let (leak, scenes) = check_path_clips(&mut r, MSAA_SAMPLES);
+        runs.push((
+            msaa,
+            r.adapter_name().to_owned(),
+            verdict,
+            probed,
+            leak,
+            scenes,
+        ));
+    }
+    let (_, adapter, verdict, probed, _, _) = runs[0].clone();
+    for (msaa, _, v, _, leak, scenes) in &runs {
+        line(&format!(
+            "MEASURED path-msaa-clip msaa={msaa:?} adapter=\"{adapter}\" probe={v:?} scenes={scenes} top_row={} \
+             left_column={} corner={}",
+            leak.top_row, leak.left_column, leak.corner
+        ));
+        assert_eq!(*v, verdict, "{msaa:?}: cùng adapter, cùng kết quả dò");
+    }
+    match verdict {
+        Verdict::Clean => {
+            for (msaa, _, _, _, leak, scenes) in &runs {
+                assert_eq!(*leak, Leak::default(), "{msaa:?}: {scenes} cảnh clip");
+            }
+            line(&format!(
+                "PASS msaa-scissor-exact test={TEST} adapter=\"{adapter}\" scenes={}",
+                2 * off_scenes
+            ));
+        }
+        Verdict::KnownLeak => {
+            for (msaa, _, _, _, leak, _) in &runs {
+                assert!(
+                    leak.top_row > 0 && leak.left_column > 0,
+                    "{msaa:?}: {leak:?}"
+                );
+            }
+            line(&format!(
+                "SKIPPED-CAPABILITY: msaa-scissor-leak test={TEST} skipped=exact-path-clip-at-4-samples \
+                 adapter=\"{adapter}\" probe=known-leak top_row={} left_column={} corner={} values={} \
+                 evidence: (1) probe ran in this run on the device of each renderer; (2) this line; (3) every \
+                 path clip scene was drawn at 4 samples (X4 and Auto) in this test and its wrong pixels are only \
+                 in the row above and the column left of the clip; (4) all {off_scenes} clip scenes are exact at 1 \
+                 sample, asserted before the probe",
+                probed.top_row,
+                probed.left_column,
+                probed.corner,
+                probed.values_text()
+            ));
+        }
+        Verdict::Other(detail) => panic!("{adapter}: scissor 4 mẫu lệch kiểu lạ: {detail}"),
+    }
+}
+
+// ------------------------------------------------------------------ `Auto`: số mẫu theo pass (3.10)
+
+/// Viewport ở ô `(x, y, w, h)` chứa một hình và, nếu `with_path`, một lục giác path.
+fn viewport(x: f32, y: f32, w: f32, h: f32, with_path: bool) -> ViewportPrimitive {
+    let mut content = DisplayList::new();
+    content.push_rect(RectPrimitive::new(
+        Rect::new(Point::new(1.0, 1.0), Size::new(4.0, 4.0)),
+        Color::rgb(1.0, 0.2, 0.0),
+    ));
+    if with_path {
+        content.push_path(PathPrimitive::fill(
+            regular(6, w / 2.0, h / 2.0, 4.0),
+            FillRule::NonZero,
+            golden_cpu::PATH_INK,
+        ));
+    }
+    ViewportPrimitive::new(
+        Rect::new(Point::new(x, y), Size::new(w, h)),
+        Color::rgb(0.0, 0.1, 0.9),
+        content,
+    )
+}
+
+/// Hình 6 × 6 ở góc dưới phải, màu theo `shade`, trong một segment (damage nhỏ của một khung).
+fn mark(shade: f32) -> SegmentPrimitive {
+    let mut content = DisplayList::new();
+    content.push_rect(RectPrimitive::new(
+        Rect::new(Point::new(150.0, 86.0), Size::new(6.0, 6.0)),
+        Color::rgb(shade, 1.0 - shade, 0.5),
+    ));
+    SegmentPrimitive::new(SegmentKey(1), content)
+}
+
+/// Cảnh của `auto_gives_attachments_only_to_path_layers`: hình nền, ba viewport (A 12 × 12, B 12 × 12, C 20 × 10; path
+/// trong A nếu `in_a`), path ở lớp chính nếu `in_root`, và dấu `shade`.
+fn layered(in_a: bool, in_root: bool, shade: f32) -> DisplayList {
+    let mut list = DisplayList::new();
+    list.push_rect(RectPrimitive::new(
+        Rect::new(Point::new(4.0, 4.0), Size::new(60.0, 30.0)),
+        Color::rgb(0.3, 0.6, 0.2),
+    ));
+    list.push_viewport(viewport(2.0, 60.0, 12.0, 12.0, in_a));
+    list.push_viewport(viewport(20.0, 60.0, 12.0, 12.0, false));
+    list.push_viewport(viewport(40.0, 60.0, 20.0, 10.0, false));
+    if in_root {
+        list.push_path(PathPrimitive::fill(
+            regular(7, 100.0, 30.0, 18.0),
+            FillRule::NonZero,
+            golden_cpu::PATH_INK,
+        ));
+    }
+    list.push_segment(mark(shade));
+    list
+}
+
+/// `Auto` chỉ cấp attachment cho CỠ của pass có path, và chỉ pass đó vẽ 4 mẫu: viewport B cùng cỡ với viewport A có path
+/// vẫn 1 mẫu. Khung không path không cấp attachment, không tạo pipeline 4 mẫu nào, và giống `Off` từng byte (I-P1, I-P7).
+/// Pass lớp chính không path vẽ 1 mẫu nên với năng lực P giả, khung damage nhỏ có path trong viewport đi P (số mẫu của
+/// pass gốc quyết, WP-PATH 3.10; đột biến PA-42 ở `draw.rs` đỏ ở đây); path vào lớp chính thì `R` vẽ lại (F), và hết path
+/// thì vẽ lại lần nữa (I-10).
+#[test]
+fn auto_gives_attachments_only_to_path_layers() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let (Some(mut off), Some(mut auto)) =
+        (renderer_at(Msaa::Off, true), renderer_at(Msaa::Auto, true))
+    else {
+        return;
+    };
+    auto.gpu.path_caps = PathCaps {
+        partial: true,
+        copy_only: false,
+    };
+    let (mut text_off, mut text_auto) = (text_system(), text_system());
+    let (view_a, root) = ((12, 12), SIZE);
+    // (path trong A, path ở lớp chính, số mẫu từng pass, cỡ attachment trong pool, texture tạo mới (khung 0 không đếm:
+    // đích, `R` và viewport), đường của `R`).
+    let frames = [
+        (
+            false,
+            false,
+            [1, 1, 1, 1],
+            vec![],
+            0,
+            RenderPath::RetainedFull,
+        ),
+        (
+            true,
+            false,
+            [4, 1, 1, 1],
+            vec![view_a],
+            1,
+            RenderPath::RetainedPartial,
+        ),
+        (
+            true,
+            false,
+            [4, 1, 1, 1],
+            vec![view_a],
+            0,
+            RenderPath::RetainedPartial,
+        ),
+        (
+            true,
+            true,
+            [4, 1, 1, 4],
+            vec![view_a, root],
+            1,
+            RenderPath::RetainedFull,
+        ),
+        (
+            false,
+            false,
+            [1, 1, 1, 1],
+            vec![view_a, root],
+            0,
+            RenderPath::RetainedFull,
+        ),
+        (
+            false,
+            false,
+            [1, 1, 1, 1],
+            vec![view_a, root],
+            0,
+            RenderPath::RetainedPartial,
+        ),
+    ];
+    for (frame, (in_a, in_root, samples, targets, created, path)) in frames.into_iter().enumerate()
+    {
+        let what = format!("khung {frame}, path trong A {in_a}, ở lớp chính {in_root}");
+        let list = layered(in_a, in_root, frame as f32 / 8.0);
+        let (a, _) = draw(&mut off, &list, SIZE, &mut text_off);
+        let (b, work) = draw(&mut auto, &list, SIZE, &mut text_auto);
+        let (a, b) = (image(a, &what), image(b, &what));
+        assert_eq!(auto.gpu.drawn_samples, samples, "{what}: số mẫu từng pass");
+        let held = auto.gpu.msaa_targets();
+        assert!(
+            held.iter().all(|d| d.samples == MSAA_SAMPLES),
+            "{what}: {held:?}"
+        );
+        let mut sizes: Vec<(u32, u32)> = held.iter().map(|d| d.size).collect();
+        sizes.sort_unstable();
+        assert_eq!(sizes, targets, "{what}: attachment trong pool");
+        if frame > 0 {
+            assert_eq!(work.targets_created, created, "{what}: texture tạo mới");
+        }
+        assert_eq!(work.render_path, Some(path), "{what}: đường của R");
+        assert_eq!(degraded(&auto, &work), (0, 0), "{what}");
+        if frame == 0 {
+            assert_eq!(
+                auto.gpu.four_sample_pipelines(),
+                0,
+                "{what}: không path thì không pipeline 4 mẫu"
+            );
+            same(&a, &b, &what);
+        } else {
+            assert!(auto.gpu.four_sample_pipelines() > 0, "{what}");
+        }
+        if !in_a && !in_root && path == RenderPath::RetainedFull {
+            same(&a, &b, &what);
+        }
+    }
+}
+
+/// Cảnh có path của các ca ngân sách: hình nền, sao 7 cánh, nét zigzag, dấu `shade` (path nhỏ ở góc dưới phải, trong một
+/// segment). Mực đục: ở 1 mẫu mỗi pixel là mực hoặc nền, nên vẽ lại một phần (P) cho cùng ảnh với vẽ toàn bộ.
+fn path_scene(shade: f32) -> DisplayList {
+    let mut list = DisplayList::new();
+    list.push_rect(RectPrimitive::new(
+        Rect::new(Point::new(4.0, 4.0), Size::new(60.0, 30.0)),
+        Color::rgb(0.3, 0.6, 0.2),
+    ));
+    list.push_path(PathPrimitive::fill(
+        regular(7, 100.0, 40.0, 30.0),
+        FillRule::NonZero,
+        golden_cpu::PATH_INK,
+    ));
+    list.push_path(PathPrimitive::stroke(
+        polygon(&[[10.0, 60.0], [30.0, 80.0], [50.0, 60.0], [70.0, 80.0]]),
+        crate::graphics::path::StrokeStyle::new(3.0).expect("style"),
+        Color::rgb(0.2, 0.3, 0.9),
+    ));
+    let mut corner = DisplayList::new();
+    corner.push_path(PathPrimitive::fill(
+        polygon(&[[148.0, 84.0], [157.3, 86.0], [151.0, 94.4]]),
+        FillRule::NonZero,
+        Color::rgb(shade, 1.0 - shade, 0.5),
+    ));
+    list.push_segment(SegmentPrimitive::new(SegmentKey(7), corner));
+    list
+}
+
+/// Cảnh không path cùng bố cục nền.
+fn path_free_scene() -> DisplayList {
+    let mut list = DisplayList::new();
+    list.push_rect(RectPrimitive::new(
+        Rect::new(Point::new(4.0, 4.0), Size::new(60.0, 30.0)),
+        Color::rgb(0.3, 0.6, 0.2),
+    ));
+    list
+}
+
+/// `Auto` khi ngân sách thiếu: trần vừa đúng (đích + phần giữ cố định + instance + một attachment) thì pass có path vẽ 4
+/// mẫu; thiếu MỘT byte thì vẽ 1 mẫu (path răng cưa), ảnh giống `Off` từng byte, không tạo attachment, đếm
+/// `effects_degraded` đúng một lần mỗi khung. Khung không path dưới cùng trần không đếm gì (không xin attachment).
+#[test]
+fn auto_short_budget_draws_paths_aliased_and_counts_once() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let list = path_scene(0.0);
+    for short in [0, 1] {
+        let (Some(mut off), Some(mut auto)) = (
+            renderer_at(Msaa::Off, false),
+            renderer_at(Msaa::Auto, false),
+        ) else {
+            return;
+        };
+        let (mut text_off, mut text_auto) = (text_system(), text_system());
+        let what = format!("thiếu {short} byte");
+        let (reference, off_work) = draw(&mut off, &list, SIZE, &mut text_off);
+        let reference = image(reference, &what);
+        let budget = fixed_bytes(&auto)
+            + target_bytes(SIZE)
+            + off_work.instance_bytes
+            + attachment_bytes(SIZE)
+            - short;
+        auto.set_budget(ResourceBudget::new(budget, u64::MAX));
+        for frame in 1..=2 {
+            let what = format!("{what}, khung {frame}");
+            let (got, work) = draw(&mut auto, &list, SIZE, &mut text_auto);
+            let got = image(got, &what);
+            if short == 0 {
+                assert_eq!(auto.gpu.drawn_samples, [MSAA_SAMPLES], "{what}");
+                assert_eq!(degraded(&auto, &work), (0, 0), "{what}");
+                assert_eq!(auto.gpu.pool_bytes().2, attachment_bytes(SIZE), "{what}");
+                assert!(
+                    reference.max_channel_diff(&got).is_some_and(|d| d > 0),
+                    "{what}: path 4 mẫu phải khác ảnh 1 mẫu ở mép"
+                );
+            } else {
+                assert_eq!(auto.gpu.drawn_samples, [1], "{what}");
+                assert_eq!(degraded(&auto, &work), (1, frame), "{what}");
+                assert_eq!(work.targets_created, 0, "{what}: không tạo attachment");
+                assert_eq!(auto.gpu.pool_bytes().2, 0, "{what}: không giữ attachment");
+                same(&reference, &got, &what);
+            }
+        }
+        let (got, work) = draw(&mut auto, &path_free_scene(), SIZE, &mut text_auto);
+        image(got, "khung không path");
+        assert_eq!(auto.gpu.drawn_samples, [1], "{what}: khung không path");
+        assert_eq!(
+            degraded(&auto, &work),
+            (0, 2 * short),
+            "{what}: khung không path không đếm"
+        );
+    }
+}
+
+/// I-10 có path (WP-PATH 3.10; WP-MSAA 6.5 `four_to_one_samples_redraws_everything`): `R` vẽ ở 4 mẫu, rồi ngân sách hạ tới
+/// N4 và khung sau chỉ đổi path nhỏ ở góc. Khung 1 mẫu phải vẽ lại toàn bộ (F, `scene_seeds` + 1): ảnh giống `Off` từng
+/// byte, kể cả mép path không đổi (path là primitive đầu tiên mà ảnh 4 mẫu khác ảnh 1 mẫu, nên dùng lại pixel nào của `R`
+/// cũng lộ ra ở đây). Với năng lực thật của sản phẩm (P, C tắt) mọi khung có `R` đi F nên ca đầu xanh ngay; ca thứ hai bật
+/// P và C giả: khung đổi số mẫu vẫn F, khung 1 mẫu kế tiếp mới đi P, và cũng giống `Off`. Chạy ở `X4` và ở `Auto`.
+#[test]
+fn degrading_to_one_sample_redraws_every_path() {
+    let _watchdog = crate::gpu::test_watchdog();
+    for msaa in [Msaa::X4, Msaa::Auto] {
+        for partial in [false, true] {
+            let what = format!("{msaa:?}, năng lực P {partial}");
+            let (Some(mut off), Some(mut m)) =
+                (renderer_at(Msaa::Off, true), renderer_at(msaa, true))
+            else {
+                return;
+            };
+            let (mut text_off, mut text_m) = (text_system(), text_system());
+            let (first, work) = draw(&mut off, &path_scene(0.0), SIZE, &mut text_off);
+            image(first, &what);
+            let (wide, _) = draw(&mut m, &path_scene(0.0), SIZE, &mut text_m);
+            image(wide, &what);
+            assert_eq!(
+                m.gpu.drawn_samples,
+                [MSAA_SAMPLES],
+                "{what}: khung 1 rộng chỗ"
+            );
+            m.gpu.release_idle_viewports();
+            let scene = u64::from(SIZE.0) * u64::from(SIZE.1) * 4;
+            for r in [&off, &m] {
+                assert_eq!(r.gpu.pool_bytes(), (scene, 0, scene), "{what}: chỉ còn R");
+            }
+            let max =
+                fixed_bytes(&m) + target_bytes(SIZE) + work.instance_bytes + attachment_bytes(SIZE)
+                    - 1;
+            for r in [&mut off, &mut m] {
+                r.set_budget(ResourceBudget::new(max, u64::MAX));
+            }
+            m.gpu.path_caps = PathCaps {
+                partial,
+                copy_only: partial,
+            };
+            let seeds = m.gpu.retained.counters().seeds;
+            let (a, _) = draw(&mut off, &path_scene(1.0), SIZE, &mut text_off);
+            let (b, work) = draw(&mut m, &path_scene(1.0), SIZE, &mut text_m);
+            let (a, b) = (image(a, &what), image(b, &what));
+            assert_eq!(m.gpu.drawn_samples, [1], "{what}");
+            assert_eq!(degraded(&m, &work).0, 1, "{what}");
+            assert_eq!(work.render_path, Some(RenderPath::RetainedFull), "{what}");
+            assert_eq!(
+                m.gpu.retained.counters().seeds - seeds,
+                1,
+                "{what}: gieo lại R"
+            );
+            same(&a, &b, &what);
+            let what = format!("{what}, khung sau");
+            let (a, _) = draw(&mut off, &path_scene(0.5), SIZE, &mut text_off);
+            let (b, work) = draw(&mut m, &path_scene(0.5), SIZE, &mut text_m);
+            let (a, b) = (image(a, &what), image(b, &what));
+            let expected = if partial {
+                RenderPath::RetainedPartial
+            } else {
+                RenderPath::RetainedFull
+            };
+            assert_eq!(work.render_path, Some(expected), "{what}");
+            assert_eq!(m.gpu.drawn_samples, [1], "{what}");
+            same(&a, &b, &what);
+        }
+    }
+}

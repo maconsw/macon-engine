@@ -966,6 +966,8 @@ mod msaa_tests;
 #[cfg(test)]
 mod paint_tests;
 #[cfg(test)]
+mod path_msaa_tests;
+#[cfg(test)]
 mod path_paint_tests;
 #[cfg(test)]
 mod path_tests;
