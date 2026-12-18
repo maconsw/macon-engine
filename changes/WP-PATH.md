@@ -771,6 +771,13 @@ b5 sau WP-MSAA b6 (cấu hình công khai) và b0 (kết quả scissor).
 | 12 | `path_alpha_msaa4_1x.png` | tô alpha 0,5 có lỗ (EvenOdd, NonZero ngược chiều); nét alpha 0,5 tự cắt và nối Miter/Round: **cho thấy trộn hai lần** (C-P7) | 4 | b1 |
 | 13 | `path_extreme_msaa4_1x.png` | hình nhỏ hơn 1 px, nét 0,25 px, đoạn độ dài 0, điểm lặp, đường con một điểm xen kẽ, toạ độ lẻ 1/3 px | 4 | b1 |
 
+- **Trạng thái (2026-12-18): #1–#13 đã commit, PM duyệt từng ảnh.** #9–#11 duyệt 2026-12-18, commit `51df52a` cùng test so
+  `path_reference_matches_paint_goldens` (`graphics/path_ref.rs`; ảnh của `paint_cells_frame`, `CPU_TOLERANCE`, ngoại lệ 5‰,
+  không mặt nạ): đúng byte ứng viên, chép nhị phân, không sinh lại. `path_paint_msaa4_1x.png` 120×80, 5.038 B, SHA-256
+  `55e3c9a590319e1213c63c48b44c2507ad6ccb9ba5d03d85daa83bb42292ca41`; `path_paint_msaa4_2x.png` 240×160, 12.214 B,
+  `f01a76f8421ead4fdea542932c10d30655d3b480c9b6e2b6f93fe9fb6fc5ad75`; `path_paint_aliased_1x.png` 120×80, 3.567 B,
+  `579d7bdcd987a34c7f79121e673058137d08c16367da32d54abaa12ef7396887`. Thư mục `tests/golden/cpu/`: 21 tệp, 84.000 B
+  (82,0 KiB) < 100 KiB.
 - Golden có sẵn: 17 GPU, 4 `gradient_*`, 4 `path_*`: **không đổi tệp nào** (`path_*` giữ làm chuẩn nhìn mắt, G-3).
 - Không thêm golden GPU (`tests/golden/*.png`): GPU so với tham chiếu CPU.
 - Cỡ: bộ `path_*` hiện tại 13.696 B (đếm từ tệp); hai bộ mới cùng nội dung ≈ 27 KB, 5 tệp còn lại ước 10–20 KB ⇒ tổng
@@ -2306,6 +2313,31 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
     đo); device thật thiếu storage hay binding nhỏ (chỉ qua móc chỉ-test trên llvmpipe); path hoãn được kiểm chỗ không có phần
     gradient nên khung sau có thể lùi `Budget` (đúng 3.8, chưa có test riêng); các mục "chưa kiểm" của b3 và các vòng sửa vẫn
     còn.
+- 2026-12-18, **b4: golden #9–#11 (6.2) đã duyệt và commit.**
+  - **PM đã xem và duyệt** đúng ba ảnh ứng viên ở `D:\maconsw\tmp-path-b4-golden\`. Trước khi chép kiểm SHA-256 từng tệp (Python
+    `hashlib`, đọc nhị phân): khớp cả ba. Chép nhị phân (`shutil.copyfile`), kiểm lại sau chép và trên blob của commit
+    (`git show HEAD:… | sha256sum`): khớp. Không ai chạy `MACON_UPDATE_GOLDEN`, không sinh lại.
+    - #9 `path_paint_msaa4_1x.png`: 120×80, 5.038 B, `55e3c9a590319e1213c63c48b44c2507ad6ccb9ba5d03d85daa83bb42292ca41`.
+    - #10 `path_paint_msaa4_2x.png`: 240×160, 12.214 B, `f01a76f8421ead4fdea542932c10d30655d3b480c9b6e2b6f93fe9fb6fc5ad75`.
+    - #11 `path_paint_aliased_1x.png`: 120×80, 3.567 B, `579d7bdcd987a34c7f79121e673058137d08c16367da32d54abaa12ef7396887`.
+  - `tests/golden/cpu/`: 18 tệp 63.181 B ⇒ 21 tệp **84.000 B** (82,0 KiB) < 100 KiB; `cpu_golden_files_stay_small` xanh.
+  - **Commit `51df52a`** (ảnh, test, CODEMAP): test `path_reference_matches_paint_goldens` (`graphics/path_ref.rs`) so ảnh của
+    `paint_cells_frame(scale, mode)` (1x/2x `Msaa4`, 1x `Aliased`) với ba golden như `path_reference_matches_msaa4_and_aliased_goldens`
+    (`golden_cpu::check`, `CPU_TOLERANCE`, ngoại lệ 5‰); CPU so CPU nên không dùng mặt nạ gián đoạn. Tài liệu của
+    `paint_cells_frame` bỏ chữ "ứng viên". CODEMAP: `graphics` 202 ⇒ 203 test đơn vị.
+  - **Lượt remote-check** (`REMOTE_EXIT` đọc ở log): `pathb4-golden-red1` (101: test mới đỏ vì thiếu
+    `path_paint_msaa4_1x.png`, "missing CPU golden"; hai test golden path cũ xanh), `pathb4-golden-green1` (0: sau khi chép
+    ảnh, 3/3 test `path_reference_matches*` và 6/6 `offscreen::path_paint_tests` với `MACON_REQUIRE_GPU=1` qua).
+  - **Gate.** `pathb4-golden-gate1` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`; cây ở `51df52a`, trước commit ghi mục này, chỉ khác
+    `changes/WP-PATH.md`): fmt `--check`, clippy `--workspace --all-targets --locked -D warnings`, doc `-D warnings`,
+    `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, boundaries ("Ranh giới kiến trúc: OK"), unittest
+    `tools` (282 OK), CODEMAP `--check` (khớp), `check_user_docs` (OK), wasm `cargo check` với `-D warnings`, nối bằng `&&`,
+    không lọc qua grep. 37 nhóm test: 1.533 qua (b4: 1.532, cộng 1 test mới), 0 đỏ, 32 ignored; không dòng `FAILED`, không
+    `Traceback`. 31 dòng `panicked`, cùng nơi và cùng số với `pathb4-gate1` (test chủ ý gây panic). Dòng "check_user_docs: 1
+    vi phạm" là ca thử của chính công cụ. `SKIPPED-CAPABILITY` chỉ là `msaa-scissor-leak` đã biết của llvmpipe và VRAM của
+    adapter phần mềm.
+  - Không đổi Cargo, deny, `rust-toolchain.toml`, `.github`, API công khai; không đổi golden có sẵn nào.
+  - Mục "chưa kiểm ở b4" ở trên: phần golden `path_paint_*` và test so đã xong; các phần còn lại giữ nguyên.
 - Kết quả b5–b9: chưa có.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
