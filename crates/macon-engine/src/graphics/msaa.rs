@@ -7,7 +7,9 @@
 /// hình học có cạnh là cạnh tam giác.
 ///
 /// Path ([`crate::display_list::PathPrimitive`]) có cạnh là cạnh tam giác: ở `Off` cạnh path có răng cưa. [`Msaa::Auto`]
-/// chỉ vẽ 4 mẫu ở pass có path (lớp chính hay viewport), nên khung không path giữ nguyên chi phí và ảnh của `Off`.
+/// chỉ vẽ 4 mẫu ở pass có path (lớp chính hay viewport). Khung không path ở `Auto` cho ảnh giống `Off` từng byte, không cấp
+/// attachment và không tạo pipeline 4 mẫu nào; việc thêm so với `Off` là một lượt duyệt các lớp của khung để biết lớp nào có
+/// path (thời gian của nó chưa đo).
 ///
 /// `X4` và `Auto` cần adapter hỗ trợ 4 mẫu và resolve ở định dạng đích; không có thì tạo bộ vẽ trả
 /// [`crate::Error::Unsupported`], không lùi âm thầm về `Off`. Mỗi cỡ pass vẽ (đích, và mỗi cỡ viewport khác nhau) cần một attachment
