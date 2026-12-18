@@ -273,7 +273,7 @@ fn four_sample_positions_are_measured() {
             "MEASURED msaa-positions {} {} unit=1/16 standard={}",
             probe.label,
             samples.join(" "),
-            if found == STANDARD_POSITIONS {
+            if golden_cpu::standard_positions_match(found) {
                 "yes"
             } else {
                 "no"
@@ -524,9 +524,9 @@ fn edges_match_the_cpu_reference_at_four_samples() {
     let _gpu = crate::gpu::test_gpu();
     for probe in probes() {
         let found = sample_positions(&probe);
-        assert_eq!(
-            found, STANDARD_POSITIONS,
-            "{}: vị trí 4 mẫu khác bảng chuẩn của tham chiếu CPU",
+        assert!(
+            golden_cpu::standard_positions_match(found),
+            "{}: vị trí 4 mẫu {found:?} khác bảng chuẩn {STANDARD_POSITIONS:?} của tham chiếu CPU",
             probe.label
         );
         let unorm = wgpu::TextureFormat::Rgba8Unorm;

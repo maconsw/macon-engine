@@ -63,7 +63,7 @@ fn require_standard_positions(r: &OffscreenRenderer, msaa: Msaa) {
         let _gpu = crate::gpu::lock_gpu();
         sample_positions_on(&r.gpu.core.device, &r.gpu.core.queue, r.adapter_name())
     };
-    let standard = found == golden_cpu::STANDARD_POSITIONS;
+    let standard = golden_cpu::standard_positions_match(found);
     line(&format!(
         "MEASURED path-msaa-positions msaa={msaa:?} adapter=\"{}\" positions={found:?} unit=1/16 standard={}",
         r.adapter_name(),
