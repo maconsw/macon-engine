@@ -79,7 +79,7 @@ use super::shadow::{
 };
 use super::target::viewport_placement;
 use super::targets::book::{
-    FramePins, PoolSlot, PoolState, TargetDesc, TargetKind, TargetOwner, TargetUsage,
+    FramePins, PoolSlot, PoolState, TargetDesc, TargetKind, TargetOwner, TargetUsage, TooLarge,
 };
 
 /// Số mẫu của đích `Surface` trong kế hoạch (mô tả `surface` của `sealed_plan`): swapchain và đích offscreen luôn 1
@@ -711,14 +711,9 @@ impl Gpu {
         }
         self.ensure_scene_pipelines(requested_samples(msaa, true));
         let mut attachments = Vec::with_capacity(descs.len());
-        for desc in descs {
+        for (index, desc) in descs.into_iter().enumerate() {
             let created = self.targets.created();
-            let Ok(slot) = self.targets.acquire(
-                &self.core.device,
-                desc,
-                TargetKind::MsaaAttachment,
-                &mut self.frame_pins,
-            ) else {
+            let Ok(slot) = self.acquire_attachment(index, desc) else {
                 // `TooLarge` (không xảy ra: `choose_samples` đã cộng byte của mọi mô tả): cả khung 1 mẫu, đếm.
                 self.work.effects_degraded = 1;
                 return (Vec::new(), 1);
@@ -737,6 +732,22 @@ impl Gpu {
             attachments.push(MsaaAttachment { desc, slot });
         }
         (attachments, pass_samples(msaa, choice, root_path))
+    }
+
+    /// Cấp và pin attachment nhiều mẫu `desc`, thứ `index` trong nhóm của khung. Bản test: lỗi tiêm ở `attachment_fault`
+    /// (đúng chỉ số đó, dùng một lần) trả `TooLarge` mà không đụng pool, để test được nhánh lỗi của `msaa_attachments`.
+    fn acquire_attachment(&mut self, index: usize, desc: TargetDesc) -> Result<PoolSlot, TooLarge> {
+        #[cfg(test)]
+        if self.attachment_fault.take_if(|at| *at == index).is_some() {
+            return Err(TooLarge);
+        }
+        let _ = index;
+        self.targets.acquire(
+            &self.core.device,
+            desc,
+            TargetKind::MsaaAttachment,
+            &mut self.frame_pins,
+        )
     }
 
     /// Nhánh của khung cần các attachment `attachments` (mỗi cỡ một mô tả): nhánh nhiều mẫu nếu có chỗ cho mọi attachment

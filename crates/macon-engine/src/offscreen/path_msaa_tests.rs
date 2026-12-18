@@ -1061,6 +1061,11 @@ fn auto_short_budget_draws_paths_aliased_and_counts_once() {
                 assert_eq!(auto.gpu.drawn_samples, [1], "{what}");
                 assert_eq!(degraded(&auto, &work), (1, frame), "{what}");
                 assert_eq!(work.targets_created, 0, "{what}: không tạo attachment");
+                assert_eq!(
+                    auto.gpu.four_sample_pipelines(),
+                    0,
+                    "{what}: pipeline 4 mẫu khi thiếu chỗ"
+                );
                 assert_eq!(auto.gpu.pool_bytes().2, 0, "{what}: không giữ attachment");
                 same(&reference, &got, &what);
             }
@@ -1073,6 +1078,59 @@ fn auto_short_budget_draws_paths_aliased_and_counts_once() {
             (0, 2 * short),
             "{what}: khung không path không đếm"
         );
+    }
+}
+
+/// Nhánh lỗi của lần cấp attachment (review pathb5-r2): phép chọn số mẫu cho chỗ nhưng một lần cấp bị từ chối (`TooLarge`
+/// tiêm qua `Gpu::attachment_fault`; cảnh thật không tái hiện được vì phép chọn đã cộng byte của mọi mô tả) thì cả khung vẽ
+/// 1 mẫu, giống `Off` từng byte, đếm `effects_degraded` một lần, và KHÔNG tạo biến thể 4 mẫu nào của pipeline: chúng chỉ được
+/// tạo sau khi cấp được CẢ nhóm attachment. Khung sau không lỗi thì vẽ 4 mẫu và tạo chúng. Hai cảnh: một attachment (lỗi ở
+/// attachment duy nhất) và hai attachment khác cỡ (path ở lớp chính và trong viewport A; lỗi ở attachment thứ hai, sau khi
+/// attachment đầu đã được cấp).
+#[test]
+fn failed_attachment_creates_no_four_sample_pipeline() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let cases = [
+        (path_scene(0.0), 0, vec![1], vec![MSAA_SAMPLES]),
+        (
+            layered(true, true, 0.0),
+            1,
+            vec![1, 1, 1, 1],
+            vec![MSAA_SAMPLES, 1, 1, MSAA_SAMPLES],
+        ),
+    ];
+    for (list, fault, single, wide) in cases {
+        let (Some(mut off), Some(mut auto)) = (
+            renderer_at(Msaa::Off, false),
+            renderer_at(Msaa::Auto, false),
+        ) else {
+            return;
+        };
+        let (mut text_off, mut text_auto) = (text_system(), text_system());
+        let what = format!("lỗi ở attachment {fault}");
+        let (reference, _) = draw(&mut off, &list, SIZE, &mut text_off);
+        let reference = image(reference, &what);
+        auto.gpu.attachment_fault = Some(fault);
+        let (got, work) = draw(&mut auto, &list, SIZE, &mut text_auto);
+        let got = image(got, &what);
+        assert_eq!(
+            auto.gpu.attachment_fault, None,
+            "{what}: lỗi tiêm chưa dùng"
+        );
+        assert_eq!(auto.gpu.drawn_samples, single, "{what}");
+        assert_eq!(degraded(&auto, &work), (1, 1), "{what}");
+        assert_eq!(
+            auto.gpu.four_sample_pipelines(),
+            0,
+            "{what}: pipeline 4 mẫu khi không cấp được attachment"
+        );
+        same(&reference, &got, &what);
+        let what = format!("{what}, khung sau");
+        let (got, work) = draw(&mut auto, &list, SIZE, &mut text_auto);
+        image(got, &what);
+        assert_eq!(auto.gpu.drawn_samples, wide, "{what}");
+        assert_eq!(degraded(&auto, &work), (0, 1), "{what}");
+        assert!(auto.gpu.four_sample_pipelines() > 0, "{what}");
     }
 }
 

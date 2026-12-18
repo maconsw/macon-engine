@@ -146,6 +146,10 @@ pub(crate) struct Gpu {
     /// khung không có attachment).
     #[cfg(test)]
     pub(crate) layer_flag_copies: u64,
+    /// Lỗi tiêm vào lần cấp attachment nhiều mẫu kế tiếp (chỉ test, review pathb5-r2): attachment thứ `n` (trong nhóm mô tả
+    /// của khung, tăng dần theo cỡ) bị từ chối như `TooLarge`; dùng một lần.
+    #[cfg(test)]
+    pub(crate) attachment_fault: Option<usize>,
 }
 
 impl Gpu {
@@ -231,6 +235,8 @@ impl Gpu {
             mid_frame: None,
             #[cfg(test)]
             layer_flag_copies: 0,
+            #[cfg(test)]
+            attachment_fault: None,
         })
     }
 
