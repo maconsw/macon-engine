@@ -237,6 +237,17 @@ impl CachedMesh {
     }
 }
 
+/// Chỗ của khung cho byte path (3.5), do bên gọi cài (b3: phép nhận chỗ của lớp). Tách phép **kiểm** khỏi phép
+/// **ghi nhận**: path bị hoãn vì thiếu công không được giữ chỗ, nhưng vẫn phải biết có chỗ hay không để thiếu chỗ
+/// (`Refused`) đứng trước thiếu công (`Deferred`).
+pub(crate) trait FrameRoom {
+    /// `bytes` byte khung có vừa chỗ không. KHÔNG ghi nhận chỗ: kết quả của các phép xin chỗ sau không đổi vì lần
+    /// kiểm này (được thả tài nguyên rảnh trước khi trả lời, như khi xin chỗ).
+    fn fits(&mut self, bytes: u64) -> bool;
+    /// Xin chỗ cho `bytes` byte khung; `true` là đã ghi nhận.
+    fn admit(&mut self, bytes: u64) -> bool;
+}
+
 /// Kết quả vẽ một path ở khung này.
 #[derive(Debug)]
 pub(crate) enum Drawn<'a> {
@@ -380,11 +391,11 @@ impl PathCache {
             .map(|(key, _)| *key);
     }
 
-    /// Vẽ một path: cull, tra cache, tessellate trong ngân sách, xin chỗ bằng `admit(byte khung)`.
+    /// Vẽ một path: cull, tra cache, tessellate trong ngân sách, xin chỗ bằng `room.admit(byte khung)`.
     pub(crate) fn draw(
         &mut self,
         request: &PathRequest<'_>,
-        admit: &mut dyn FnMut(u64) -> bool,
+        room: &mut dyn FrameRoom,
     ) -> Drawn<'_> {
         if request.is_culled() {
             self.counters.culled += 1;
@@ -403,7 +414,7 @@ impl PathCache {
                     Value::Mesh(cached) => {
                         self.counters.hits += 1;
                         let (vertices, indices) = cached.counts();
-                        if admit(frame_bytes(vertices, indices)) {
+                        if room.admit(frame_bytes(vertices, indices)) {
                             entry.admitted = true;
                             self.counters.vertices += vertices;
                             self.counters.indices += indices;
@@ -429,26 +440,35 @@ impl PathCache {
             Lookup::Mesh => self.mesh_at(&key),
             Lookup::Refused => Drawn::Refused,
             Lookup::Failed(error) => Drawn::Failed(error),
-            Lookup::Miss => self.tessellate(request, key, admit, false),
+            Lookup::Miss => self.tessellate(request, key, room, false),
             Lookup::Size {
                 vertices,
                 indices,
                 units,
             } => {
-                // Biết trước công và cỡ: hoãn nếu công không vừa, rồi xin chỗ, rồi mới tessellate lại.
+                // Biết trước công và cỡ. Thiếu chỗ đứng trước thiếu công: không có chỗ thì `Refused` dù công có vừa hay
+                // không (hoãn một path không nhận được chỗ làm sai phân loại và lịch sử hoãn). Công vừa thì xin chỗ (ghi
+                // nhận) rồi mới tessellate lại; công không vừa thì chỉ kiểm chỗ, rồi hoãn mà không giữ chỗ.
+                let bytes = frame_bytes(vertices, indices);
                 self.meter.begin_path(self.is_exempt(&key));
-                if !self.meter.fits_frame(units) {
-                    self.counters.misses += 1;
-                    return self.defer(key);
-                }
-                if !admit(frame_bytes(vertices, indices)) {
+                let work_fits = self.meter.fits_frame(units);
+                let has_room = if work_fits {
+                    room.admit(bytes)
+                } else {
+                    room.fits(bytes)
+                };
+                if !has_room {
                     self.counters.hits += 1;
                     if let Some(entry) = self.entries.get_mut(&key) {
                         entry.refused = true;
                     }
                     return Drawn::Refused;
                 }
-                self.tessellate(request, key, admit, true)
+                if !work_fits {
+                    self.counters.misses += 1;
+                    return self.defer(key);
+                }
+                self.tessellate(request, key, room, true)
             }
         }
     }
@@ -463,7 +483,7 @@ impl PathCache {
         &mut self,
         request: &PathRequest<'_>,
         key: PathKey,
-        admit: &mut dyn FnMut(u64) -> bool,
+        room: &mut dyn FrameRoom,
         admitted: bool,
     ) -> Drawn<'_> {
         self.counters.misses += 1;
@@ -486,7 +506,7 @@ impl PathCache {
                 self.ran(key);
                 let cached = CachedMesh::new(mesh);
                 let (vertices, indices) = cached.counts();
-                if admitted || admit(frame_bytes(vertices, indices)) {
+                if admitted || room.admit(frame_bytes(vertices, indices)) {
                     self.counters.vertices += vertices;
                     self.counters.indices += indices;
                     self.insert(key, Value::Mesh(cached), units, true);
@@ -817,8 +837,45 @@ mod tests {
         }
     }
 
+    /// Chính sách chỗ thuần của test: kiểm và xin chỗ cùng trả lời `F(byte)`.
+    struct Policy<F: FnMut(u64) -> bool>(F);
+
+    impl<F: FnMut(u64) -> bool> FrameRoom for Policy<F> {
+        fn fits(&mut self, bytes: u64) -> bool {
+            (self.0)(bytes)
+        }
+
+        fn admit(&mut self, bytes: u64) -> bool {
+            (self.0)(bytes)
+        }
+    }
+
+    /// Chỗ cố định `left` byte, ghi lại từng lần kiểm và từng lần xin.
+    #[derive(Default)]
+    struct Room {
+        left: u64,
+        checked: Vec<u64>,
+        admitted: Vec<u64>,
+    }
+
+    impl FrameRoom for Room {
+        fn fits(&mut self, bytes: u64) -> bool {
+            self.checked.push(bytes);
+            bytes <= self.left
+        }
+
+        fn admit(&mut self, bytes: u64) -> bool {
+            if bytes > self.left {
+                return false;
+            }
+            self.left -= bytes;
+            self.admitted.push(bytes);
+            true
+        }
+    }
+
     fn draw(cache: &mut PathCache, request: &PathRequest<'_>) -> Kind {
-        kind(&cache.draw(request, &mut |_| true))
+        kind(&cache.draw(request, &mut Policy(|_| true)))
     }
 
     /// Một khung: vẽ mọi request (nhận chỗ hết), trả kết quả từng path.
@@ -905,7 +962,8 @@ mod tests {
         assert_eq!(cache.counters().misses, 8);
         assert_eq!(cache.entries(), 8);
         cache.begin_frame(None);
-        let bounds = |cache: &mut PathCache, r: &PathRequest<'_>| match cache.draw(r, &mut |_| true)
+        let bounds = |cache: &mut PathCache, r: &PathRequest<'_>| match cache
+            .draw(r, &mut Policy(|_| true))
         {
             Drawn::Mesh(m) => m.bounds(),
             other => panic!("{other:?}"),
@@ -938,7 +996,7 @@ mod tests {
         assert_eq!(address1, cache_address(&p2), "tiền đề: cùng địa chỉ");
         // 3. Tra P2: trượt đúng một lần, không trúng, lưới là của P2.
         cache.begin_frame(None);
-        match cache.draw(&fill(&p2), &mut |_| true) {
+        match cache.draw(&fill(&p2), &mut Policy(|_| true)) {
             Drawn::Mesh(m) => assert_eq!(m.bounds(), [100.0, 100.0, 130.0, 130.0]),
             other => panic!("{other:?}"),
         }
@@ -989,7 +1047,7 @@ mod tests {
         let mut cache = PathCache::new();
         let p = polygon(50, 30.0, 30.0, 20.0);
         cache.begin_frame(None);
-        let expected = match cache.draw(&fill(&p), &mut |_| true) {
+        let expected = match cache.draw(&fill(&p), &mut Policy(|_| true)) {
             Drawn::Mesh(m) => {
                 8 * m.mesh().positions.capacity() as u64
                     + 4 * m.mesh().indices.capacity() as u64
@@ -1038,7 +1096,7 @@ mod tests {
             .close();
         let huge = b.finish().expect("path");
         cache.begin_frame(None);
-        let result = cache.draw(&PathRequest::new(&huge, FILL, 10.0), &mut |_| true);
+        let result = cache.draw(&PathRequest::new(&huge, FILL, 10.0), &mut Policy(|_| true));
         assert!(
             matches!(result, Drawn::Failed(Error::InvalidPath(_))),
             "{result:?}"
@@ -1129,7 +1187,7 @@ mod tests {
         for request in &requests {
             let mut cache = PathCache::new();
             cache.begin_frame(None);
-            let drawn = cache.draw(request, &mut |_| true);
+            let drawn = cache.draw(request, &mut Policy(|_| true));
             assert!(
                 matches!(drawn, Drawn::Failed(Error::InvalidPath(_))),
                 "{:?} scale {}: {drawn:?}",
@@ -1186,7 +1244,7 @@ mod tests {
         for (what, request) in &cases {
             let mut cache = PathCache::new();
             cache.begin_frame(None);
-            let drawn = cache.draw(request, &mut |_| true);
+            let drawn = cache.draw(request, &mut Policy(|_| true));
             assert!(
                 matches!(drawn, Drawn::Failed(Error::InvalidPath(_))),
                 "{what}: {drawn:?}"
@@ -1207,7 +1265,7 @@ mod tests {
         let mut cache = PathCache::new();
         let p = square(0.0, 0.0, 10.0);
         cache.begin_frame(None);
-        let mesh = match cache.draw(&PathRequest::new(&p, FILL, 2.0), &mut |_| true) {
+        let mesh = match cache.draw(&PathRequest::new(&p, FILL, 2.0), &mut Policy(|_| true)) {
             Drawn::Mesh(m) => m.mesh().clone(),
             other => panic!("{other:?}"),
         };
@@ -1266,18 +1324,21 @@ mod tests {
         let requests = [PathRequest::new(&bad, FILL, 20.0), fill(&costly)];
         cache.begin_frame(None);
         for r in &requests {
-            assert!(matches!(cache.draw(r, &mut |_| true), Drawn::Failed(_)));
+            assert!(matches!(
+                cache.draw(r, &mut Policy(|_| true)),
+                Drawn::Failed(_)
+            ));
         }
         cache.end_frame();
         assert_eq!(cache.counters().misses, 2);
         assert!(cache.counters().units > 0);
         cache.begin_frame(None);
         assert!(matches!(
-            cache.draw(&requests[0], &mut |_| true),
+            cache.draw(&requests[0], &mut Policy(|_| true)),
             Drawn::Failed(Error::InvalidPath(_))
         ));
         assert!(matches!(
-            cache.draw(&requests[1], &mut |_| true),
+            cache.draw(&requests[1], &mut Policy(|_| true)),
             Drawn::Failed(Error::Budget(_))
         ));
         cache.end_frame();
@@ -1308,7 +1369,10 @@ mod tests {
         for round in 0..2 {
             cache.begin_frame(None);
             for p in &good {
-                assert_eq!(kind(&cache.draw(&fill(p), &mut |_| false)), Kind::Refused);
+                assert_eq!(
+                    kind(&cache.draw(&fill(p), &mut Policy(|_| false))),
+                    Kind::Refused
+                );
             }
             cache.end_frame();
             assert_eq!(cache.bytes(), 100 * PATH_ENTRY_BYTES, "vòng {round}");
@@ -1333,28 +1397,40 @@ mod tests {
         // Một lần dùng được nhận, một lần bị từ chối: vẫn giữ lưới.
         cache.begin_frame(None);
         assert_eq!(
-            kind(&cache.draw(&fill(&p), &mut |b| {
-                asked.push(b);
-                true
-            })),
+            kind(&cache.draw(
+                &fill(&p),
+                &mut Policy(|b| {
+                    asked.push(b);
+                    true
+                })
+            )),
             Kind::Mesh
         );
-        assert_eq!(kind(&cache.draw(&fill(&p), &mut |_| false)), Kind::Refused);
+        assert_eq!(
+            kind(&cache.draw(&fill(&p), &mut Policy(|_| false))),
+            Kind::Refused
+        );
         cache.end_frame();
         assert!(cache.bytes() > PATH_ENTRY_BYTES);
         // Mọi lần dùng bị từ chối: cuối khung chỉ còn cỡ.
         cache.begin_frame(None);
-        assert_eq!(kind(&cache.draw(&fill(&p), &mut |_| false)), Kind::Refused);
+        assert_eq!(
+            kind(&cache.draw(&fill(&p), &mut Policy(|_| false))),
+            Kind::Refused
+        );
         cache.end_frame();
         assert_eq!(cache.bytes(), PATH_ENTRY_BYTES);
         // Khung sau xin chỗ bằng đúng cỡ đó trước khi tessellate.
         let mut asked_again = Vec::new();
         cache.begin_frame(None);
         assert_eq!(
-            kind(&cache.draw(&fill(&p), &mut |b| {
-                asked_again.push(b);
-                true
-            })),
+            kind(&cache.draw(
+                &fill(&p),
+                &mut Policy(|b| {
+                    asked_again.push(b);
+                    true
+                })
+            )),
             Kind::Mesh
         );
         cache.end_frame();
@@ -1373,7 +1449,7 @@ mod tests {
     fn bounds_alone(request: &PathRequest<'_>) -> [f32; 4] {
         let mut cache = PathCache::new();
         cache.begin_frame(None);
-        match cache.draw(request, &mut |_| true) {
+        match cache.draw(request, &mut Policy(|_| true)) {
             Drawn::Mesh(m) => m.bounds(),
             other => panic!("{other:?}"),
         }
@@ -1394,7 +1470,7 @@ mod tests {
         let mut cache = PathCache::new();
         cache.begin_frame(None);
         for r in &requests {
-            assert_eq!(kind(&cache.draw(r, &mut |_| false)), Kind::Refused);
+            assert_eq!(kind(&cache.draw(r, &mut Policy(|_| false))), Kind::Refused);
         }
         // Trước `end_frame`: payload giữ lại ≤ cận, mọi khoá khác chỉ còn cỡ.
         let held: u64 = cache
@@ -1428,8 +1504,11 @@ mod tests {
         let want = bounds_alone(&fill(&p));
         let mut cache = PathCache::new();
         cache.begin_frame(None);
-        assert_eq!(kind(&cache.draw(&fill(&p), &mut |_| false)), Kind::Refused);
-        match cache.draw(&fill(&p), &mut |_| true) {
+        assert_eq!(
+            kind(&cache.draw(&fill(&p), &mut Policy(|_| false))),
+            Kind::Refused
+        );
+        match cache.draw(&fill(&p), &mut Policy(|_| true)) {
             Drawn::Mesh(m) => assert_eq!(m.bounds(), want),
             other => panic!("{other:?}"),
         }
@@ -1447,9 +1526,15 @@ mod tests {
         let mut cache = PathCache::new();
         cache.begin_frame(None);
         for b in &big {
-            assert_eq!(kind(&cache.draw(&fill(b), &mut |_| false)), Kind::Refused);
+            assert_eq!(
+                kind(&cache.draw(&fill(b), &mut Policy(|_| false))),
+                Kind::Refused
+            );
         }
-        assert_eq!(kind(&cache.draw(&fill(&q), &mut |_| false)), Kind::Refused);
+        assert_eq!(
+            kind(&cache.draw(&fill(&q), &mut Policy(|_| false))),
+            Kind::Refused
+        );
         assert!(
             matches!(
                 cache.entries[&PathKey::new(&q, &FILL, 1.0)].value,
@@ -1458,7 +1543,7 @@ mod tests {
             "tiền đề: lưới của q đã vượt cận giữ"
         );
         let misses = cache.counters().misses;
-        match cache.draw(&fill(&q), &mut |_| true) {
+        match cache.draw(&fill(&q), &mut Policy(|_| true)) {
             Drawn::Mesh(m) => assert_eq!(m.bounds(), want),
             other => panic!("{other:?}"),
         }
@@ -1470,7 +1555,10 @@ mod tests {
         assert_eq!(cache.bytes(), cache.recount());
         cache.end_frame();
         cache.begin_frame(None);
-        assert_eq!(kind(&cache.draw(&fill(&q), &mut |_| true)), Kind::Mesh);
+        assert_eq!(
+            kind(&cache.draw(&fill(&q), &mut Policy(|_| true))),
+            Kind::Mesh
+        );
         assert_eq!(
             cache.counters().misses,
             0,
@@ -1484,12 +1572,18 @@ mod tests {
         let mut cache = PathCache::new();
         let p = polygon(40, 30.0, 30.0, 20.0);
         cache.begin_frame(None);
-        assert_eq!(kind(&cache.draw(&fill(&p), &mut |_| false)), Kind::Refused);
+        assert_eq!(
+            kind(&cache.draw(&fill(&p), &mut Policy(|_| false))),
+            Kind::Refused
+        );
         cache.end_frame();
         assert_eq!(cache.counters().misses, 1);
         for _ in 0..3 {
             cache.begin_frame(Some(0));
-            assert_eq!(kind(&cache.draw(&fill(&p), &mut |_| false)), Kind::Refused);
+            assert_eq!(
+                kind(&cache.draw(&fill(&p), &mut Policy(|_| false))),
+                Kind::Refused
+            );
             cache.end_frame();
             let c = cache.counters();
             assert_eq!((c.misses, c.units), (0, 0));
@@ -1505,37 +1599,59 @@ mod tests {
         let key = PathKey::new(&b, &FILL, 1.0);
         // Khung 1: B bị từ chối chỗ cả khung, thành mục cỡ.
         cache.begin_frame(None);
-        assert_eq!(kind(&cache.draw(&fill(&b), &mut |_| false)), Kind::Refused);
+        assert_eq!(
+            kind(&cache.draw(&fill(&b), &mut Policy(|_| false))),
+            Kind::Refused
+        );
         cache.end_frame();
         assert!(matches!(cache.entries[&key].value, Value::Size { .. }));
         // Khung 2, ngân sách 0: path trượt A đứng trước (path trượt đầu tiên, được miễn) tiêu hết ngân sách. B không có
         // chỗ: thiếu chỗ đứng trước thiếu công, nên `Refused`, không `Deferred`, và B không vào lịch sử hoãn.
         let a = polygon(64, 50.0, 50.0, 40.0);
         cache.begin_frame(Some(0));
-        assert_eq!(kind(&cache.draw(&fill(&a), &mut |_| true)), Kind::Mesh);
+        assert_eq!(
+            kind(&cache.draw(&fill(&a), &mut Policy(|_| true))),
+            Kind::Mesh
+        );
         assert!(cache.counters().units > 0, "tiền đề: A đã tiêu ngân sách");
-        assert_eq!(kind(&cache.draw(&fill(&b), &mut |_| false)), Kind::Refused);
+        let mut full = Room::default();
+        assert_eq!(kind(&cache.draw(&fill(&b), &mut full)), Kind::Refused);
         assert_eq!(cache.counters().deferred, 0);
         assert!(cache.deferrals.is_empty(), "B không thiếu công");
+        assert_eq!((full.checked.len(), full.admitted.len()), (1, 0));
         cache.end_frame();
         assert!(cache.deferrals.is_empty());
         assert!(matches!(cache.entries[&key].value, Value::Size { .. }));
-        // Khung 3: B có chỗ nhưng thiếu công (path trượt mới C đứng trước): `Deferred`, một lần hoãn, và không xin chỗ.
+        // Khung 3: B có chỗ nhưng thiếu công (path trượt mới C đứng trước): `Deferred`, một lần hoãn; chỗ chỉ được
+        // kiểm, không được ghi nhận.
         let c = polygon(64, 150.0, 50.0, 40.0);
-        let mut asked = 0;
         cache.begin_frame(Some(0));
-        assert_eq!(kind(&cache.draw(&fill(&c), &mut |_| true)), Kind::Mesh);
         assert_eq!(
-            kind(&cache.draw(&fill(&b), &mut |_| {
-                asked += 1;
-                true
-            })),
-            Kind::Deferred
+            kind(&cache.draw(&fill(&c), &mut Policy(|_| true))),
+            Kind::Mesh
         );
+        let mut roomy = Room {
+            left: u64::MAX,
+            ..Room::default()
+        };
+        assert_eq!(kind(&cache.draw(&fill(&b), &mut roomy)), Kind::Deferred);
         cache.end_frame();
-        assert_eq!(asked, 0, "hoãn không được ghi nhận chỗ");
+        assert_eq!(roomy.checked.len(), 1);
+        assert!(roomy.admitted.is_empty(), "hoãn không được ghi nhận chỗ");
+        assert_eq!(roomy.left, u64::MAX);
         assert_eq!(cache.counters().deferred, 1);
         assert_eq!(cache.deferrals[&key].count, 1);
+        // Khung 4: đủ công (không ngân sách) và đủ chỗ: xin chỗ đúng một lần bằng cỡ đã kiểm, rồi tessellate lại.
+        let mut room = Room {
+            left: u64::MAX,
+            ..Room::default()
+        };
+        cache.begin_frame(None);
+        assert_eq!(kind(&cache.draw(&fill(&b), &mut room)), Kind::Mesh);
+        cache.end_frame();
+        assert!(room.checked.is_empty());
+        assert_eq!(room.admitted, roomy.checked);
+        assert!(cache.deferrals.is_empty());
     }
 
     #[test]
@@ -1574,7 +1690,10 @@ mod tests {
                     [1.0, 2.0][next(2) as usize]
                 };
                 let refuse = next(5) == 0;
-                let _ = cache.draw(&PathRequest::new(&paths[i], FILL, scale), &mut |_| !refuse);
+                let _ = cache.draw(
+                    &PathRequest::new(&paths[i], FILL, scale),
+                    &mut Policy(|_| !refuse),
+                );
             }
             cache.end_frame();
             let used = cache.used_bytes();
@@ -1825,7 +1944,7 @@ mod tests {
             let mut cache = PathCache::new();
             cache.begin_frame(budget);
             assert!(matches!(
-                cache.draw(&fill(&costly), &mut |_| true),
+                cache.draw(&fill(&costly), &mut Policy(|_| true)),
                 Drawn::Failed(Error::Budget(_))
             ));
             cache.end_frame();
