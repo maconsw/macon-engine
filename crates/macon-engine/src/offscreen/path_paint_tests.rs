@@ -155,7 +155,8 @@ fn gradient_path_matches_the_reference() {
 /// Gradient theo hệ của path và dịch cùng `offset` (3.1, Q-P8): ở mọi `offset` ảnh GPU = tham chiếu có màu nguồn
 /// `sample(tâm / scale − offset)`, lưới lấy từ cache (trúng từ khung 2). Độ nhạy (CPU): tham chiếu với gradient KHÔNG dịch
 /// lệch quá dung sai ở nhiều pixel, nên phép so bắt được bộ vẽ quên dịch header. Khoá dedupe gồm cả phần dịch (3.8): hai
-/// path cùng gradient, cùng `offset` tải gradient một lần; khác `offset` thì hai lần.
+/// path cùng gradient, cùng `offset` tải gradient một lần; khác `offset` thì hai lần (gradient này xiên, `dx` và `dy` khác 0,
+/// nên hai `offset` ở đây cho hai header khác nhau).
 #[test]
 fn gradient_follows_the_offset() {
     let _watchdog = crate::gpu::test_watchdog();

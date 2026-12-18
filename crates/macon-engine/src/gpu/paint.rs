@@ -90,7 +90,8 @@ impl PaintFallback {
 }
 
 /// Khoá dedupe trong một lớp: cùng bảng stop (cùng `Arc`), cùng loại/spread, cùng header (hình học đã đổi
-/// sang pixel của lớp). Hai gradient cùng nội dung ở hai `Arc` khác nhau KHÔNG gộp.
+/// sang pixel của lớp, gồm phần dịch theo `offset` của path nếu có). Hai gradient cùng nội dung ở hai `Arc` khác nhau
+/// KHÔNG gộp; hai lần dịch cho cùng header thì gộp ([`encode_translated`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct PaintKey {
     table: usize,
@@ -206,8 +207,10 @@ pub(super) fn encode(paint: &Paint, scale: f32) -> Option<EncodedPaint<'_>> {
 
 /// Như [`encode`] cho gradient đặt trong hệ toạ độ của path rồi dịch theo `offset` (dp) của path (WP-PATH 3.1, 3.8):
 /// `t` tại pixel `p` bằng `t` của gradient gốc tại `p / scale − offset`. Dịch tính bằng `f64`, không dựng
-/// gradient mới bằng `f32`; `offset = 0` cho đúng từng bit như [`encode`]. Phần dịch nằm trong header nên nằm trong
-/// khoá dedupe: hai path cùng gradient khác `offset` tải hai header.
+/// gradient mới bằng `f32`; `offset = 0` cho đúng từng bit như [`encode`]. Phần dịch nằm trong header, và khoá dedupe là
+/// (bảng stop, cờ, header đã mã hoá): hai path cùng gradient khác `offset` chỉ tải hai lần khi header khác. Header của
+/// gradient tuyến tính chỉ phụ thuộc điểm đầu qua `t0 = −(sx·dx + sy·dy) / |d|²`, nên gradient ngang (`dy = 0`) cho cùng
+/// header với hai `offset` chỉ khác nhau theo trục Y và dùng chung dữ liệu (gradient dọc: theo trục X).
 pub(super) fn encode_translated(
     paint: &Paint,
     scale: f32,
