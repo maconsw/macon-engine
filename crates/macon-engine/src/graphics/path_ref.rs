@@ -566,7 +566,7 @@ pub(crate) struct Comparison {
 impl Comparison {
     /// Cổng loại của G-2 trên một mục golden (6.1, 3.14): pixel bị loại ≤ 1 % số tâm pixel cách cạnh biên ≤ 1 px.
     pub(crate) fn exclusion_within_gate(&self) -> bool {
-        self.excluded * 100 <= self.compared + self.excluded
+        self.excluded * 100 <= self.near
     }
 }
 
