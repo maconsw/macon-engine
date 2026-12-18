@@ -1122,6 +1122,82 @@ fn changed_path_in_segment_damages_only_its_bounds() {
     assert!(before.rgba != after.rgba, "path phải có mực");
 }
 
+/// WP-PATH 3.12 (b6): path giữ nguyên (`clone` của cùng `Path`, cùng số nhận dạng) KHÔNG bao giờ bị so nội dung, kể cả khi
+/// list và nội dung segment được dựng lại mỗi khung (`Arc` segment mới): bộ đếm chỉ test `content_compares` (số lần
+/// `Path::eq` so các đoạn) bằng 0 từ khung 2, không có damage, và cache không tessellate lại (`path_cache_misses` 0, công
+/// 0). Đối chứng (bộ đếm sống): dựng lại path CÙNG nội dung là `Path` mới (số nhận dạng mới), nên damage so nội dung (ít
+/// nhất một lần mỗi path; vẫn không damage vì nội dung bằng nhau) và cache tessellate lại (khoá theo số nhận dạng, 3.4).
+#[test]
+fn unchanged_path_arc_skips_content_compare() {
+    use crate::graphics::path::content_compares;
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let size = Size::new(96.0, 64.0);
+    let scale = 1.25;
+    // Path nhiều đoạn: so nội dung tốn O(số đoạn).
+    let loose = || regular(240, 30.0, 30.0, 20.0);
+    let inner = || regular(120, 70.0, 40.0, 12.0);
+    let list_of = |a: &Path, b: &Path| {
+        let mut content = DisplayList::new();
+        content.push_path(PathPrimitive::stroke(
+            b.clone(),
+            StrokeStyle::new(2.0).expect("style"),
+            Color::rgb(0.2, 0.7, 0.4),
+        ));
+        let mut list = DisplayList::new();
+        list.push_path(PathPrimitive::fill(
+            a.clone(),
+            FillRule::NonZero,
+            golden_cpu::PATH_INK,
+        ));
+        list.push_segment(SegmentPrimitive::new(SegmentKey(1), content));
+        list
+    };
+    let (a, b) = (loose(), inner());
+    content_compares::take();
+    r.render(&list_of(&a, &b), size, scale, BACKGROUND, None)
+        .expect("render");
+    for frame in 1..4 {
+        // List và nội dung segment mới mỗi khung; path là `clone` của cùng `Path`.
+        r.render(&list_of(&a, &b), size, scale, BACKGROUND, None)
+            .expect("render");
+        let what = format!("khung {frame}");
+        assert_eq!(
+            content_compares::take(),
+            0,
+            "{what}: path giữ nguyên bị so nội dung"
+        );
+        let damage = r.last_damage();
+        assert_eq!((damage.full, damage.px), (None, 0), "{what}: không damage");
+        let c = r.gpu.path_counters();
+        assert_eq!(
+            (c.hits, c.misses, c.units),
+            (2, 0, 0),
+            "{what}: không tessellate lại"
+        );
+    }
+    // Đối chứng: cùng nội dung, `Path` mới.
+    let (a2, b2) = (loose(), inner());
+    assert!(a2 == a && b2 == b, "tiền đề: cùng nội dung");
+    content_compares::take();
+    r.render(&list_of(&a2, &b2), size, scale, BACKGROUND, None)
+        .expect("render");
+    let compares = content_compares::take();
+    assert!(
+        compares >= 2,
+        "đối chứng: path mới cùng nội dung phải được so nội dung, {compares} lần"
+    );
+    let damage = r.last_damage();
+    assert_eq!(
+        (damage.full, damage.px),
+        (None, 0),
+        "đối chứng: cùng nội dung, không damage"
+    );
+    let c = r.gpu.path_counters();
+    assert_eq!((c.hits, c.misses), (0, 2), "đối chứng: khoá cache mới");
+    println!("MEASURED path-content-compares unchanged=0 rebuilt={compares}");
+}
+
 // ------------------------------------------------------------------ công tối đa mỗi khung (3.5)
 
 /// 40 đa giác 400 cạnh rời nhau, nằm trong đích 128 × 80 dp; mỗi lần gọi là `Path` mới (số nhận dạng mới).
