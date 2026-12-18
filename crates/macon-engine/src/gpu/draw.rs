@@ -73,7 +73,9 @@ use super::plan::{
 };
 use super::retained::policy::{Decision, FrameDamage, FrameInput, PathCaps, SceneBudget};
 use super::retained::{SceneHold, ScenePool, SceneStore};
-use super::samples::{SampleChoice, choose_samples, distinct, pass_samples, requested_samples};
+use super::samples::{
+    SampleChoice, choose_samples, distinct, every_pass_requests, pass_samples, requested_samples,
+};
 use super::shadow::{
     BYTES_PER_SHADOW, ShadowKind, clip_quad, effect_chain_bounds, plan_shadow, shadow_instance,
 };
@@ -665,13 +667,14 @@ impl Gpu {
     }
 
     /// Attachment nhiều mẫu của khung, cấp từ pool và pin tới hết khung, cùng số mẫu HIỆU LỰC của pass lớp chính (I-9). Chỉ
-    /// các pass XIN nhiều mẫu (`requested_samples`: mọi pass ở `X4`, pass có path ở `Auto`, ghi ở `Gpu::msaa_layers`) cần
-    /// attachment: mỗi cỡ của chúng một attachment, tăng dần theo cỡ; các pass encode nối tiếp, mỗi attachment chỉ sống
-    /// trong pass của nó (WP-MSAA 3.3). Xin chỗ cho CẢ nhóm qua [`Gpu::grant_attachments`], với byte instance của lớp chính
-    /// `root`; không đủ: rỗng và 1 mẫu cho cả khung. `Off`: trả ngay, không đặt cờ lớp (như trước WP-PATH b5). Khung không
-    /// path ở `Auto`: chỉ đặt cờ cho từng lớp (vector cờ dùng lại qua khung, chỉ cấp phát khi số lớp vượt dung lượng đã có),
-    /// không hỏi ngân sách, không cấp attachment. Cấp được CẢ nhóm: tạo biến thể nhiều mẫu của pipeline tạo sớm nếu chưa có
-    /// (`Auto`, WP-PATH 3.10), SAU lần cấp cuối; thiếu chỗ hay một lần cấp lỗi thì không tạo.
+    /// các pass XIN nhiều mẫu (`requested_samples`: mọi pass ở `X4`, pass có path ở `Auto`) cần attachment: mỗi cỡ của chúng
+    /// một attachment, tăng dần theo cỡ; các pass encode nối tiếp, mỗi attachment chỉ sống trong pass của nó (WP-MSAA 3.3).
+    /// Xin chỗ cho CẢ nhóm qua [`Gpu::grant_attachments`], với byte instance của lớp chính `root`; không đủ: rỗng và 1 mẫu
+    /// cho cả khung. `Off`: trả ngay, không đặt cờ lớp (như trước WP-PATH b5). `X4` (mọi pass xin, [`every_pass_requests`]):
+    /// không đặt cờ lớp, mọi cỡ pass đều cần attachment. Chỉ `Auto` đặt cờ cho từng lớp ở `Gpu::msaa_layers` (vector cờ
+    /// dùng lại qua khung, chỉ cấp phát khi số lớp vượt dung lượng đã có); khung không path ở đó không hỏi ngân sách, không cấp
+    /// attachment. Cấp được CẢ nhóm: tạo biến thể nhiều mẫu của pipeline tạo sớm nếu chưa có (`Auto`, WP-PATH 3.10), SAU lần
+    /// cấp cuối; thiếu chỗ hay một lần cấp lỗi thì không tạo.
     fn msaa_attachments(
         &mut self,
         children: &[ChildLayer],
@@ -684,19 +687,23 @@ impl Gpu {
             return (Vec::new(), 1);
         }
         let root_path = root.plan.has_path();
-        self.msaa_layers.extend(
-            children
-                .iter()
-                .map(|child| child.built.plan.has_path())
-                .chain([root_path])
-                .map(|has_path| requested_samples(msaa, has_path) > 1),
-        );
+        let every = every_pass_requests(msaa);
+        if !every {
+            self.msaa_layers.extend(
+                children
+                    .iter()
+                    .map(|child| child.built.plan.has_path())
+                    .chain([root_path])
+                    .map(|has_path| requested_samples(msaa, has_path) > 1),
+            );
+        }
+        let flags = &self.msaa_layers;
         let sizes: Vec<(u32, u32)> = children
             .iter()
             .map(|child| child.size)
             .chain([physical])
-            .zip(&self.msaa_layers)
-            .filter_map(|(size, &wants)| wants.then_some(size))
+            .enumerate()
+            .filter_map(|(layer, size)| (every || flags[layer]).then_some(size))
             .collect();
         if sizes.is_empty() {
             return (Vec::new(), 1);
@@ -946,9 +953,10 @@ impl Gpu {
 
     /// Bản sao cờ lớp (`Gpu::msaa_layers`) cho [`Gpu::frame_plan`]: closure gắn attachment đọc nó trong lúc `self` bị mượn
     /// `&mut`. Không có attachment (`Off`, khung không path hay hạ 1 mẫu ở `Auto`): rỗng, không chép, không cấp phát, vì
-    /// không pass nào gắn attachment. Chỉ test đếm số lần chép.
+    /// không pass nào gắn attachment. `X4` ([`every_pass_requests`]): rỗng, không chép; mọi pass gắn attachment cùng cỡ.
+    /// Chỉ test đếm số lần chép.
     fn layer_flags(&mut self, attachments: &[MsaaAttachment]) -> Vec<bool> {
-        if attachments.is_empty() {
+        if attachments.is_empty() || every_pass_requests(self.msaa) {
             return Vec::new();
         }
         #[cfg(test)]
@@ -980,9 +988,10 @@ impl Gpu {
         #[cfg(test)]
         let mut plan = FramePlan::limited(self.target_ids);
         let mut declared: Vec<Option<TargetId>> = vec![None; list.len()];
+        let every = every_pass_requests(self.msaa);
         let wants = self.layer_flags(list);
         let mut attach = |plan: &mut FramePlan, layer: usize, size: (u32, u32)| {
-            if !wants.get(layer).copied().unwrap_or(false) {
+            if !every && !wants.get(layer).copied().unwrap_or(false) {
                 return Ok(None);
             }
             let Ok(i) = list.binary_search_by_key(&size, |a| a.desc.size) else {
