@@ -655,6 +655,62 @@ fn auto_gives_attachments_only_to_path_layers() {
     }
 }
 
+/// Chi phí CPU của cờ lớp (`Gpu::msaa_layers`, review pathb5-r1), quan sát bằng cấu trúc nội bộ, không đo thời gian: `Off`
+/// trả về trước khi đặt cờ như trước b5, nên vector cờ không bao giờ được cấp phát (dung lượng 0) kể cả khi list có path và
+/// viewport; không khung nào chép cờ khi không có attachment (`Off`, khung không path của `Auto`). Khung có path ở `Auto`
+/// được cấp attachment thì chép: bộ đếm sống.
+#[test]
+fn layer_flags_cost_nothing_without_attachments() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let (Some(mut off), Some(mut auto)) =
+        (renderer_at(Msaa::Off, true), renderer_at(Msaa::Auto, true))
+    else {
+        return;
+    };
+    let (mut text_off, mut text_auto) = (text_system(), text_system());
+    for (frame, (in_a, in_root)) in [(true, true), (true, false), (false, false)]
+        .into_iter()
+        .enumerate()
+    {
+        let what = format!("Off, khung {frame}");
+        let (got, _) = draw(
+            &mut off,
+            &layered(in_a, in_root, frame as f32 / 8.0),
+            SIZE,
+            &mut text_off,
+        );
+        image(got, &what);
+        assert_eq!(off.gpu.drawn_samples, [1, 1, 1, 1], "{what}");
+        assert_eq!(
+            (off.gpu.layer_flags_capacity(), off.gpu.layer_flag_copies),
+            (0, 0),
+            "{what}: Off đặt hay chép cờ lớp"
+        );
+    }
+    for frame in 0..2 {
+        let what = format!("Auto, khung không path {frame}");
+        let (got, _) = draw(
+            &mut auto,
+            &layered(false, false, frame as f32 / 8.0),
+            SIZE,
+            &mut text_auto,
+        );
+        image(got, &what);
+        assert_eq!(auto.gpu.drawn_samples, [1, 1, 1, 1], "{what}");
+        assert_eq!(
+            auto.gpu.layer_flag_copies, 0,
+            "{what}: chép cờ lớp khi không có attachment"
+        );
+    }
+    let (got, _) = draw(&mut auto, &layered(true, false, 0.5), SIZE, &mut text_auto);
+    image(got, "Auto, path trong A");
+    assert_eq!(auto.gpu.drawn_samples, [MSAA_SAMPLES, 1, 1, 1]);
+    assert!(
+        auto.gpu.layer_flag_copies > 0,
+        "Auto, path trong A: khung có attachment phải chép cờ"
+    );
+}
+
 /// Cảnh có path của các ca ngân sách: hình nền, sao 7 cánh, nét zigzag, dấu `shade` (path nhỏ ở góc dưới phải, trong một
 /// segment). Mực đục: ở 1 mẫu mỗi pixel là mực hoặc nền, nên vẽ lại một phần (P) cho cùng ảnh với vẽ toàn bộ.
 fn path_scene(shade: f32) -> DisplayList {

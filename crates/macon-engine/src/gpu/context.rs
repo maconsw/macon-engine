@@ -142,6 +142,10 @@ pub(crate) struct Gpu {
     /// encode (vd. hạ hạn mức của sổ cái giữa khung).
     #[cfg(test)]
     pub(crate) mid_frame: Option<Box<dyn FnOnce() + Send>>,
+    /// Số lần `Gpu::frame_plan` chép cờ lớp (`msaa_layers`) để gắn attachment (chỉ test, review pathb5-r1: không chép khi
+    /// khung không có attachment).
+    #[cfg(test)]
+    pub(crate) layer_flag_copies: u64,
 }
 
 impl Gpu {
@@ -225,6 +229,8 @@ impl Gpu {
             scene_pinned_frames: 0,
             #[cfg(test)]
             mid_frame: None,
+            #[cfg(test)]
+            layer_flag_copies: 0,
         })
     }
 
@@ -973,6 +979,12 @@ impl Gpu {
         .into_iter()
         .filter(|&made| made)
         .count()
+    }
+
+    /// Dung lượng của vector cờ lớp `msaa_layers` (chỉ test): 0 khi chưa khung nào đặt cờ (`Off` không đặt).
+    #[cfg(test)]
+    pub(crate) fn layer_flags_capacity(&self) -> usize {
+        self.msaa_layers.capacity()
     }
 
     /// Có biến thể nào (1 hay 4 mẫu) của pipeline path đã được tạo chưa (chỉ test).

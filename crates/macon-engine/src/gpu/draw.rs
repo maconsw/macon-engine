@@ -927,6 +927,16 @@ impl Gpu {
         (plan, decision, skipped)
     }
 
+    /// Bản sao cờ lớp (`Gpu::msaa_layers`) cho [`Gpu::frame_plan`]: closure gắn attachment đọc nó trong lúc `self` bị mượn
+    /// `&mut`. Chỉ test đếm số lần chép.
+    fn layer_flags(&mut self, _attachments: &[MsaaAttachment]) -> Vec<bool> {
+        #[cfg(test)]
+        {
+            self.layer_flag_copies += 1;
+        }
+        self.msaa_layers.clone()
+    }
+
     /// Kế hoạch của khung (3.3): pass của từng viewport chưa bị bỏ, theo thứ tự dựng (con trước cha), rồi pass
     /// của lớp chính theo `path`. Pass xin nhiều mẫu (`Gpu::msaa_layers`) vẽ vào attachment cùng cỡ trong `attachments` (tăng
     /// dần theo cỡ; rỗng: cả khung 1 mẫu; pass không xin nhiều mẫu vẽ thẳng 1 mẫu) rồi resolve vào đích thật của nó: texture viewport, đích của khung (D) hay `R` (F). Attachment khai ở pass đầu
@@ -949,7 +959,7 @@ impl Gpu {
         #[cfg(test)]
         let mut plan = FramePlan::limited(self.target_ids);
         let mut declared: Vec<Option<TargetId>> = vec![None; list.len()];
-        let wants = self.msaa_layers.clone();
+        let wants = self.layer_flags(list);
         let mut attach = |plan: &mut FramePlan, layer: usize, size: (u32, u32)| {
             if !wants.get(layer).copied().unwrap_or(false) {
                 return Ok(None);
