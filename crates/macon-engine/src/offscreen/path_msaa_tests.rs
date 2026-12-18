@@ -5,7 +5,8 @@
 //!
 //! Đặt trong thư viện như `path_tests` (tham chiếu `cfg(test)`, bộ đếm nội bộ). Mỗi test bật `test_watchdog` ở dòng đầu.
 //! Khẳng định cạnh của GPU luôn qua tham chiếu có mặt nạ mẫu không chắc (G-1); không khẳng định nào dựa vào cách bộ raster
-//! của adapter làm tròn ngoài bốn vị trí mẫu chuẩn đã đo (WP-MSAA b0).
+//! của adapter làm tròn ngoài bốn vị trí mẫu chuẩn. Trước mọi phép so với tham chiếu 4 mẫu, test dò vị trí mẫu trên chính
+//! device của bộ vẽ (phép dò của WP-MSAA b0, tiền đề 1 của 3.14): khác bảng chuẩn thì đỏ với lý do riêng, không so tiếp.
 
 use super::msaa_budget_tests::{
     attachment_bytes, degraded, draw, fixed_bytes, image, same, target_bytes, text_system,
@@ -21,6 +22,7 @@ use crate::display_list::{
     ViewportPrimitive,
 };
 use crate::geometry::{Point, Rect};
+use crate::gpu::msaa_probe_tests::sample_positions_on;
 use crate::gpu::msaa_probe_tests::scissor_probe::{
     Leak, SRGB_RESOLVE, Verdict, classify_scene, line,
 };
@@ -48,6 +50,30 @@ fn renderer_at(msaa: Msaa, retained: bool) -> Option<OffscreenRenderer> {
         }
         Err(e) => panic!("{e}"),
     }
+}
+
+/// Tiền đề 1 của tham chiếu 4 mẫu (3.14): dò vị trí 4 mẫu trên chính device của `r` (phép dò `msaa-positions` của WP-MSAA
+/// b0) và in một dòng `MEASURED path-msaa-positions`. Khác bảng chuẩn `(6,2) (14,6) (2,10) (10,14)`/16: đỏ với lý do riêng
+/// TRƯỚC khi so G-1 (tham chiếu không áp được ở đó, dù GPU có thể đúng). Phép dò hỏng (mẫu ngoài pixel, không đơn điệu) cũng
+/// đỏ, với thông báo của phép dò.
+fn require_standard_positions(r: &OffscreenRenderer, msaa: Msaa) {
+    let found = {
+        let _gpu = crate::gpu::lock_gpu();
+        sample_positions_on(&r.gpu.core.device, &r.gpu.core.queue, r.adapter_name())
+    };
+    let standard = found == golden_cpu::STANDARD_POSITIONS;
+    line(&format!(
+        "MEASURED path-msaa-positions msaa={msaa:?} adapter=\"{}\" positions={found:?} unit=1/16 standard={}",
+        r.adapter_name(),
+        if standard { "yes" } else { "no" }
+    ));
+    assert!(
+        standard,
+        "{msaa:?} trên \"{}\": tiền đề 3.14 không đạt: vị trí 4 mẫu {found:?} khác bảng chuẩn {:?}; tham chiếu CPU 4 mẫu \
+         không áp được, không so G-1",
+        r.adapter_name(),
+        golden_cpu::STANDARD_POSITIONS
+    );
 }
 
 /// Vẽ `list` (toàn path) bằng `r` và so với tham chiếu 4 mẫu cùng lưới (G-1); pass duy nhất phải vẽ 4 mẫu.
@@ -149,9 +175,9 @@ impl G3 {
     }
 }
 
-/// G-1 (6.1) ở `X4` và `Auto`: sáu ô golden, bốn scale, ảnh GPU = tham chiếu 4 mẫu cùng lưới ≤ 3/255 ở mọi pixel không có
-/// mẫu không chắc; cổng loại của mục golden: ≤ 1 % mẫu X4 cách cạnh biên ≤ 1 px. Rồi G-3 so ảnh 16 điểm. Ở `Auto` lớp
-/// chính có path nên pass của nó vẽ 4 mẫu.
+/// G-1 (6.1) ở `X4` và `Auto`: dò vị trí mẫu trên device của từng bộ vẽ trước (3.14), rồi sáu ô golden, bốn scale, ảnh GPU =
+/// tham chiếu 4 mẫu cùng lưới ≤ 3/255 ở mọi pixel không có mẫu không chắc; cổng loại của mục golden: ≤ 1 % mẫu X4 cách cạnh
+/// biên ≤ 1 px. Rồi G-3 so ảnh 16 điểm. Ở `Auto` lớp chính có path nên pass của nó vẽ 4 mẫu.
 #[test]
 fn path_cells_match_the_msaa4_reference() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -160,6 +186,7 @@ fn path_cells_match_the_msaa4_reference() {
         let Some(mut r) = renderer_at(msaa, false) else {
             return;
         };
+        require_standard_positions(&r, msaa);
         for (scale, name) in golden_cpu::SCALES {
             let what = format!("{msaa:?} {name}");
             let image = r
@@ -213,9 +240,11 @@ fn path_cells_match_the_msaa4_reference() {
 
 // ------------------------------------------------------------------ bốn ca cạnh của 3.14 và một trạng thái snap, ở `X4`
 
-/// Bộ vẽ `X4` của các ca cạnh.
+/// Bộ vẽ `X4` của các ca cạnh, đã dò vị trí mẫu trên device của nó (3.14).
 fn x4() -> Option<OffscreenRenderer> {
-    renderer_at(Msaa::X4, false)
+    let r = renderer_at(Msaa::X4, false)?;
+    require_standard_positions(&r, Msaa::X4);
+    Some(r)
 }
 
 /// Cạnh `(0,0)–(24,8)` qua mẫu chuẩn `(6,2)/16` mỗi 3 px: hai tam giác mực nửa trong suốt chung cạnh đó; 0 pixel loại

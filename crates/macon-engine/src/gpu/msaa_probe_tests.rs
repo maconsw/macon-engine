@@ -189,6 +189,16 @@ fn msaa_formats_support_four_samples_and_resolve() {
 /// phủ: mọi cột từ đó về sau phải được phủ, mọi cột trước không. Panic nếu không đúng (phép dò hỏng). Mức 1/4 mẫu lấy từ
 /// tham chiếu CPU.
 fn sample_positions(probe: &Probe) -> [(u32, u32); 4] {
+    sample_positions_on(&probe.device, &probe.queue, &probe.label)
+}
+
+/// [`sample_positions`] trên một device bất kỳ, `label` cho thông báo lỗi: test path (`offscreen::path_msaa_tests`, WP-PATH
+/// 3.14) dò trên chính device của bộ vẽ trước khi so G-1. Người gọi giữ khoá GPU.
+pub(crate) fn sample_positions_on(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+) -> [(u32, u32); 4] {
     let quarter = golden_cpu::resolve_levels(Encoding::Srgb)[0];
     let (width, height) = (16_u32, 8_u32);
     let draws: Vec<Draw> = (0..8_u32)
@@ -211,14 +221,7 @@ fn sample_positions(probe: &Probe) -> [(u32, u32); 4] {
             }
         })
         .collect();
-    let pixels = scissor_probe::render(
-        &probe.device,
-        &probe.queue,
-        TARGET_FORMAT,
-        (width, height),
-        4,
-        &draws,
-    );
+    let pixels = scissor_probe::render(device, queue, TARGET_FORMAT, (width, height), 4, &draws);
     let mut found = [(0, 0); 4];
     for row in 0..height {
         let covered: Vec<bool> = (0..width)
@@ -229,24 +232,21 @@ fn sample_positions(probe: &Probe) -> [(u32, u32); 4] {
                         || p[..3]
                             .iter()
                             .all(|c| c.abs_diff(quarter) <= golden_cpu::LEVEL_TOLERANCE),
-                    "{}: vị trí mẫu, hàng {row} cột {k} = {p:?}: không phải 0 hay 1/4 mẫu",
-                    probe.label
+                    "{label}: vị trí mẫu, hàng {row} cột {k} = {p:?}: không phải 0 hay 1/4 mẫu"
                 );
                 p[0] != 0
             })
             .collect();
         let first = covered.iter().position(|&c| c).unwrap_or_else(|| {
             panic!(
-                "{}: mẫu {} không nằm trong pixel theo trục {}",
-                probe.label,
+                "{label}: mẫu {} không nằm trong pixel theo trục {}",
                 row / 2,
                 if row % 2 == 1 { "y" } else { "x" }
             )
         });
         assert!(
             covered[first..].iter().all(|&c| c),
-            "{}: hàng {row} không đơn điệu: {covered:?}",
-            probe.label
+            "{label}: hàng {row} không đơn điệu: {covered:?}"
         );
         let slot = &mut found[(row / 2) as usize];
         if row % 2 == 1 {
