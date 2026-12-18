@@ -32,6 +32,9 @@ pub(crate) const DEFER_MAX: u32 = 4;
 /// từ chối tích luỹ mọi lưới đầy đủ tới `end_frame`. 1 MiB = 1/8 [`PATH_CACHE_BYTES`]: đủ cho vài trăm lưới vài trăm đỉnh,
 /// và đỉnh bộ nhớ trong khung chỉ vượt byte cuối khung thêm ≤ 1 MiB cộng [`PATH_ENTRY_BYTES`] mỗi khoá mới.
 pub(crate) const REFUSED_HOLD_BYTES: u64 = 1 << 20;
+/// Dung lượng (số mục) dưới đó bảng mục và bảng hoãn không bị thu nhỏ (3.4): chính sách thu nhỏ chỉ áp khi bảng còn ít
+/// hơn 1/4 dung lượng và dung lượng lớn hơn số này.
+pub(crate) const TABLE_SHRINK_MIN: usize = 64;
 /// Byte một đỉnh trong buffer đỉnh: `pos: f32x2` NDC + `record: u32`.
 pub(crate) const VERTEX_BYTES: u64 = 12;
 /// Byte một chỉ số (`u32`).
@@ -1462,6 +1465,60 @@ mod tests {
         // Lịch sử hoãn không qua lần chuyển: B lại đợi đủ `DEFER_MAX` khung như path mới.
         let drawn_at = (1..=10).find(|_| next_frame(&mut cache) == Kind::Mesh);
         assert_eq!(drawn_at, Some(DEFER_MAX as usize + 1));
+    }
+
+    /// Chính sách thu nhỏ bảng: sau `end_frame` và khi chuyển sang `Low`, bảng còn ít hơn 1/4 dung lượng mà dung lượng trên
+    /// [`TABLE_SHRINK_MIN`] thì trả phần dư. Hậu điều kiện: `capacity ≤ max(TABLE_SHRINK_MIN, 4 × len)` cho cả hai bảng.
+    fn assert_tables_fit(cache: &PathCache, at: &str) {
+        for (name, len, capacity) in [
+            ("mục", cache.entries.len(), cache.entries.capacity()),
+            ("hoãn", cache.deferrals.len(), cache.deferrals.capacity()),
+        ] {
+            assert!(
+                capacity <= TABLE_SHRINK_MIN.max(4 * len),
+                "{at}: bảng {name} giữ dung lượng {capacity} cho {len} mục"
+            );
+        }
+    }
+
+    #[test]
+    fn tables_shrink_after_a_large_frame() {
+        // Trần 0: mọi mục không dùng ở khung gần nhất bị thu hồi cuối khung.
+        let mut cache = PathCache::with_cap(0);
+        let pinned: Vec<Path> = (0..1000).map(|i| square(i as f32, 0.0, 5.0)).collect();
+        let fresh: Vec<Path> = (0..1000).map(|i| square(i as f32, 50.0, 5.0)).collect();
+        // Khung lớn 1: 1.000 mục ghim.
+        let requests: Vec<_> = pinned.iter().map(fill).collect();
+        assert_eq!(frame(&mut cache, None, &requests), vec![Kind::Mesh; 1000]);
+        // Khung lớn 2: 1.000 mục cũ trúng (không tốn công), rồi 1.000 path mới với ngân sách 0: path mới đầu tiên chạy,
+        // 999 path bị hoãn.
+        let requests: Vec<_> = pinned.iter().chain(&fresh).map(fill).collect();
+        let kinds = frame(&mut cache, Some(0), &requests);
+        assert_eq!(kinds.iter().filter(|k| **k == Kind::Deferred).count(), 999);
+        assert_eq!((cache.entries.len(), cache.deferrals.len()), (1001, 999));
+        assert!(cache.entries.capacity() >= 1001);
+        assert!(cache.deferrals.capacity() >= 999);
+        // Khung rỗng: mọi mục bị thu hồi, mọi bản ghi hoãn bị bỏ; hai bảng phải trả vùng cấp phát.
+        frame(&mut cache, None, &[]);
+        assert_eq!((cache.entries(), cache.bytes()), (0, 0));
+        assert!(cache.deferrals.is_empty());
+        assert_tables_fit(&cache, "sau khung rỗng");
+    }
+
+    #[test]
+    fn low_pressure_shrinks_the_entry_table() {
+        // Trần mặc định: 1.000 hình vuông nhỏ dưới trần nên khung rỗng không thu hồi gì.
+        let mut cache = PathCache::new();
+        let many: Vec<Path> = (0..1000).map(|i| square(i as f32, 0.0, 5.0)).collect();
+        let requests: Vec<_> = many.iter().map(fill).collect();
+        frame(&mut cache, None, &requests);
+        frame(&mut cache, None, &[]);
+        assert_eq!(cache.entries(), 1000);
+        assert_tables_fit(&cache, "dưới trần");
+        // `Low`: thu hồi mọi mục không dùng ở khung gần nhất, rồi thu nhỏ bảng.
+        cache.set_pressure(MemoryPressure::Low);
+        assert_eq!((cache.entries(), cache.bytes()), (0, 0));
+        assert_tables_fit(&cache, "sau Low");
     }
 
     // ------------------------------------------------------------ ngân sách công của khung (3.5)

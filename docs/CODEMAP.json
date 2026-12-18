@@ -2676,11 +2676,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 73,
+          "line": 76,
           "methods": [
             {
               "class": "production",
-              "line": 76,
+              "line": 79,
               "name": "new",
               "vis": "pub(crate)"
             }
@@ -2692,11 +2692,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 125,
+          "line": 128,
           "methods": [
             {
               "class": "production",
-              "line": 127,
+              "line": 130,
               "name": "new",
               "vis": "pub(crate)"
             }
@@ -2708,17 +2708,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 169,
+          "line": 172,
           "methods": [
             {
               "class": "production",
-              "line": 171,
+              "line": 174,
               "name": "mesh",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 176,
+              "line": 179,
               "name": "bounds",
               "vis": "pub(crate)"
             }
@@ -2730,59 +2730,59 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 324,
+          "line": 327,
           "methods": [
             {
               "class": "production",
-              "line": 326,
+              "line": 329,
               "name": "new",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 331,
+              "line": 334,
               "name": "with_cap",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 350,
+              "line": 353,
               "name": "begin_frame",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 365,
+              "line": 368,
               "name": "draw",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 548,
+              "line": 551,
               "name": "end_frame",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 594,
+              "line": 597,
               "name": "set_pressure",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 613,
+              "line": 616,
               "name": "bytes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 618,
+              "line": 621,
               "name": "entries",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 623,
+              "line": 626,
               "name": "counters",
               "vis": "pub(crate)"
             }
@@ -4597,7 +4597,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 331
+        "unit": 333
       },
       "used_by": [
         "offscreen",
@@ -10016,7 +10016,7 @@
     }
   ],
   "schema_version": 1,
-  "src_tests": 1131,
+  "src_tests": 1133,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
