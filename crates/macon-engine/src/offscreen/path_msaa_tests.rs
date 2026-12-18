@@ -310,13 +310,15 @@ fn shared_diagonal_counts_each_centre_once() {
     }
 }
 
-/// Cạnh trái ở giữa hai nút snap (`x = 10,5 + 1/512` trên đích rộng 4096) ở `X4`: không loại pixel nào; cả ảnh khớp đúng
-/// một trong hai tham chiếu 4 mẫu (cạnh snap về `10,5` hoặc về `10,5 + 1/256`).
+/// Cạnh trái ở giữa hai nút snap quanh mẫu chuẩn `x = 10/16` của cột 10 (`x = 10,625 + 1/512` trên đích rộng 4096) ở
+/// `X4`: cả ảnh khớp đúng một trong hai tham chiếu 4 mẫu (cạnh snap về `10,625`, mẫu nằm trên cạnh trái nên được phủ,
+/// hoặc về `10,625 + 1/256`, mẫu ngoài cạnh). Ở 4 mẫu cạnh `10,5` của bản 1 mẫu không qua mẫu chuẩn nào, nên hai trạng
+/// thái của nó cho cùng một ảnh.
 #[test]
 fn half_snap_edge_matches_one_snap_state() {
     let _watchdog = crate::gpu::test_watchdog();
     let Some(mut r) = x4() else { return };
-    let x0 = 10.5 + 1.0 / 512.0;
+    let x0 = 10.625 + 1.0 / 512.0;
     let mut list = DisplayList::new();
     list.push_path(PathPrimitive::fill(
         rect_path(x0, 2.0, 20.0, 14.0),
@@ -331,7 +333,7 @@ fn half_snap_edge_matches_one_snap_state() {
     let target = Target::new(4096, 16);
     let background = golden_cpu::composite([0.0; 4], BACKGROUND);
     let ink = path_ref::solid(golden_cpu::PATH_INK);
-    let states: Vec<Vec<[u8; 4]>> = [10.5, 10.5 + 1.0 / 256.0]
+    let states: Vec<Vec<[u8; 4]>> = [10.625, 10.625 + 1.0 / 256.0]
         .into_iter()
         .map(|left| {
             let mut frame = Frame::new(target, Mode::Msaa4, background);
@@ -376,7 +378,7 @@ fn path_clip_scene(r: Rect) -> DisplayList {
 /// Vẽ mọi cảnh clip của `msaa_tests` (ô clip lệch lưới, ở gốc, chạm mép, hình nhỏ) ở bốn scale bằng path, và đối chiếu
 /// từng pixel với ô clip (`classify_scene`: trong trắng, ngoài đen; lọt chỉ chấp nhận ở hàng kề trên và cột kề trái với
 /// mức phủ 1..3 mẫu, kiểu khác thì đỏ). Trả pixel lọt và số cảnh.
-fn check_path_clips(r: &mut OffscreenRenderer, samples: u32) -> (Leak, usize) {
+fn check_path_clips(r: &mut OffscreenRenderer, msaa: Msaa, samples: u32) -> (Leak, usize) {
     let mut leak = Leak::default();
     let mut scenes = 0;
     for scale in [1.0, 1.25, 1.5, 2.0] {
@@ -384,7 +386,11 @@ fn check_path_clips(r: &mut OffscreenRenderer, samples: u32) -> (Leak, usize) {
             let image = r
                 .render(&path_clip_scene(clip), AREA, scale, Color::BLACK, None)
                 .expect("render");
-            assert_eq!(r.gpu.drawn_samples, [samples], "{clip:?} scale {scale}");
+            assert_eq!(
+                r.gpu.drawn_samples,
+                [samples],
+                "{msaa:?}, {clip:?} scale {scale}"
+            );
             let size = (image.width, image.height);
             classify_scene(
                 image.rgba.as_chunks::<4>().0,
@@ -393,7 +399,7 @@ fn check_path_clips(r: &mut OffscreenRenderer, samples: u32) -> (Leak, usize) {
                 SRGB_RESOLVE,
                 &mut leak,
             )
-            .unwrap_or_else(|e| panic!("{samples} mẫu, {clip:?} scale {scale}: {e}"));
+            .unwrap_or_else(|e| panic!("{msaa:?}, {clip:?} scale {scale}: {e}"));
             scenes += 1;
         }
     }
@@ -411,7 +417,7 @@ fn path_clips_at_four_samples() {
     let Some(mut off) = renderer_at(Msaa::Off, false) else {
         return;
     };
-    let (leak, off_scenes) = check_path_clips(&mut off, 1);
+    let (leak, off_scenes) = check_path_clips(&mut off, Msaa::Off, 1);
     assert_eq!(
         leak,
         Leak::default(),
@@ -423,7 +429,7 @@ fn path_clips_at_four_samples() {
             return;
         };
         let (verdict, probed) = probe(&r);
-        let (leak, scenes) = check_path_clips(&mut r, MSAA_SAMPLES);
+        let (leak, scenes) = check_path_clips(&mut r, msaa, MSAA_SAMPLES);
         runs.push((
             msaa,
             r.adapter_name().to_owned(),
