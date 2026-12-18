@@ -253,7 +253,8 @@ enum Value {
     Mesh(CachedMesh),
     /// Lỗi tất định (không gồm hoãn).
     Failed(Error),
-    /// Lưới bị từ chối chỗ cả một khung: chỉ giữ cỡ để khung sau xin chỗ trước khi tessellate lại.
+    /// Lưới bị từ chối chỗ cả một khung (hay lưới mới bị từ chối khi đã hết [`REFUSED_HOLD_BYTES`]): chỉ giữ cỡ để
+    /// lần sau xin chỗ trước khi tessellate lại.
     Size { vertices: u64, indices: u64 },
 }
 
@@ -313,6 +314,9 @@ pub(crate) struct PathCache {
     missed: bool,
     /// Path bị hoãn lâu nhất đã tới `DEFER_MAX`: được chạy bất kể ngân sách ở khung này.
     starved: Option<PathKey>,
+    /// Byte của các lưới mới bị từ chối chỗ mà vẫn giữ payload trong khung này (≤ [`REFUSED_HOLD_BYTES`]). Chỉ tăng
+    /// trong khung (lưới được giữ rồi nhận chỗ vẫn tính), đặt lại ở `begin_frame`.
+    held: u64,
     pressure: MemoryPressure,
     counters: PathCounters,
 }
@@ -336,6 +340,7 @@ impl PathCache {
             meter: WorkMeter::unlimited(),
             missed: false,
             starved: None,
+            held: 0,
             pressure: MemoryPressure::Normal,
             counters: PathCounters::default(),
         }
@@ -346,6 +351,7 @@ impl PathCache {
         self.frame += 1;
         self.meter = budget.map_or_else(WorkMeter::unlimited, WorkMeter::frame);
         self.missed = false;
+        self.held = 0;
         self.counters = PathCounters::default();
         self.starved = self
             .deferrals
@@ -461,17 +467,22 @@ impl PathCache {
                 self.ran(key);
                 let cached = CachedMesh::new(mesh);
                 let (vertices, indices) = cached.counts();
-                let admitted = admitted || admit(frame_bytes(vertices, indices));
-                if admitted {
+                if admitted || admit(frame_bytes(vertices, indices)) {
                     self.counters.vertices += vertices;
                     self.counters.indices += indices;
+                    self.insert(key, Value::Mesh(cached), units, true);
+                    return self.mesh_at(&key);
                 }
-                self.insert(key, Value::Mesh(cached), units, admitted);
-                if admitted {
-                    self.mesh_at(&key)
+                // Bị từ chối chỗ: giữ lưới tới cuối khung nếu còn trong cận giữ, không thì chỉ giữ cỡ ngay (thả payload).
+                let bytes = cached.bytes();
+                if self.held.saturating_add(bytes) <= REFUSED_HOLD_BYTES {
+                    self.held += bytes;
+                    self.insert(key, Value::Mesh(cached), units, false);
                 } else {
-                    Drawn::Refused
+                    drop(cached);
+                    self.insert(key, Value::Size { vertices, indices }, units, false);
                 }
+                Drawn::Refused
             }
         }
     }
