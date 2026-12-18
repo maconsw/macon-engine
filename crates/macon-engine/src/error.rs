@@ -66,8 +66,8 @@ pub enum Error {
     /// Sự kiện không được phép đưa vào kịch bản headless (sự kiện do engine sở hữu, hoặc dữ liệu
     /// vi phạm hợp đồng của sự kiện, vd. `cursor` của `ImePreedit` sai).
     InvalidEvent(String),
-    /// Adapter GPU không có khả năng mà cấu hình đòi hỏi (vd. `Msaa::X4` khi định dạng đích không hỗ trợ 4 mẫu);
-    /// chi tiết nêu khả năng, tên adapter và định dạng. Chọn cấu hình khác rồi tạo lại; engine không tự đổi.
+    /// Adapter GPU không có khả năng mà cấu hình đòi hỏi (vd. `Msaa::X4` hay `Msaa::Auto` khi định dạng đích không hỗ trợ
+    /// 4 mẫu); chi tiết nêu khả năng, tên adapter và định dạng. Chọn cấu hình khác rồi tạo lại; engine không tự đổi.
     Unsupported(String),
 }
 

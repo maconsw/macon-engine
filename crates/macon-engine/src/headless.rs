@@ -161,7 +161,7 @@ impl HeadlessConfig {
     }
 
     /// Đặt số mẫu mỗi pixel (MSAA) cho mọi khung, như `OffscreenConfig::with_msaa`. Adapter không hỗ trợ
-    /// [`Msaa::X4`] thì lượt chạy trả [`Error::Unsupported`] ở khung đầu được vẽ (bộ vẽ tạo lười ở đó).
+    /// [`Msaa::X4`] (hay [`Msaa::Auto`]) thì lượt chạy trả [`Error::Unsupported`] ở khung đầu được vẽ (bộ vẽ tạo lười ở đó).
     #[must_use]
     pub const fn with_msaa(mut self, msaa: Msaa) -> Self {
         self.msaa = msaa;

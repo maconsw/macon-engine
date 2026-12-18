@@ -280,7 +280,8 @@ impl RectPrimitive {
 /// Bộ vẽ tessellate path ở pixel vật lý và giữ lưới trong cache theo khoá ([`Path`], kiểu, scale), nên vẽ
 /// lại cùng một `Path` (cùng `Arc`, kể cả `clone`) ở khung sau không dựng lại lưới. `offset` dịch lưới sau
 /// tessellation: cuộn một hình chỉ đổi `offset`, không dựng lại `Path`. Ở `Msaa::Off` cạnh path có răng
-/// cưa (1 mẫu mỗi pixel). Ở `Msaa::X4` path vẽ ở 4 mẫu như mọi hình, nhưng bản này chưa kiểm path ở `X4`.
+/// cưa (1 mẫu mỗi pixel). Ở `Msaa::X4` path vẽ ở 4 mẫu như mọi hình; ở `Msaa::Auto` chỉ pass (lớp chính hay
+/// viewport) có path vẽ 4 mẫu, mọi pass khác 1 mẫu. Ở 4 mẫu, cạnh path dùng bốn vị trí mẫu chuẩn của adapter.
 ///
 /// # Gradient
 /// `paint` (đặt bằng [`PathPrimitive::with_paint`]) tô cả phần tô lẫn nét. Toạ độ của gradient cùng hệ với `path`

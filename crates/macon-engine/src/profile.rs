@@ -264,8 +264,9 @@ pub struct FrameStats {
     /// Số hiệu ứng vẽ bằng phương án lùi trong lần thử (cùng nghĩa với `Diagnostics::effects_skipped`,
     /// tính hiệu trong lần thử; lần thử vẽ lại sau khi atlas glyph đầy chỉ đếm lần vẽ sau).
     pub effects_skipped: u64,
-    /// 1 nếu lần thử xin `Msaa::X4` mà phải vẽ cả khung ở 1 mẫu (cùng nghĩa với `Diagnostics::effects_degraded`, của
-    /// riêng lần thử này; lần thử vẽ lại sau khi atlas glyph đầy vẫn chỉ đếm một). Luôn 0 ở `Msaa::Off`.
+    /// 1 nếu lần thử xin nhiều mẫu (`Msaa::X4`, hay `Msaa::Auto` ở khung có path) mà phải vẽ cả khung ở 1 mẫu (cùng
+    /// nghĩa với `Diagnostics::effects_degraded`, của riêng lần thử này; lần thử vẽ lại sau khi atlas glyph đầy vẫn chỉ
+    /// đếm một). Luôn 0 ở `Msaa::Off` và ở khung không path của `Msaa::Auto`.
     pub effects_degraded: u64,
     /// Số bóng giải tích (`RectPrimitive::shadow`, `inner_shadow`; ngoài + trong) đã vẽ trong lần thử. Bóng bị
     /// bỏ (alpha 0, hình bóng rỗng, bóng sắc không lệch; quad nằm ngoài clip) hay đi phương án lùi vì ngân
@@ -341,9 +342,9 @@ pub struct FrameStats {
     /// Byte của `R` đang giữ sau lần thử (`rộng × cao × 4`; 0 khi Vắng hoặc ở mức `Off`).
     pub scene_target_bytes: u64,
     /// Số texture render target bộ vẽ tạo trong lần thử (ADR 0015 QĐ-12): texture viewport, attachment nhiều mẫu (chỉ ở
-    /// `Msaa::X4`) và `R` (mọi ô của pool target, tạm và bền). Khung dùng lại texture giữ từ khung trước không tạo gì (`0`). `0` ở mức `Off`.
+    /// `Msaa::X4`, và ở pass có path của `Msaa::Auto`) và `R` (mọi ô của pool target, tạm và bền). Khung dùng lại texture giữ từ khung trước không tạo gì (`0`). `0` ở mức `Off`.
     pub targets_created: u64,
-    /// Đỉnh byte target tạm (texture viewport, và attachment nhiều mẫu ở `Msaa::X4`) mà kế hoạch của lần thử cần cùng lúc (ADR 0015 QĐ-12): tại mỗi
+    /// Đỉnh byte target tạm (texture viewport, và attachment nhiều mẫu ở `Msaa::X4` hay `Msaa::Auto`) mà kế hoạch của lần thử cần cùng lúc (ADR 0015 QĐ-12): tại mỗi
     /// pass, tổng byte các target tạm đang trong khoảng sống của nó (từ lần dùng đầu tới lần dùng cuối trong
     /// kế hoạch), lấy lớn nhất; lần thử vẽ lại (atlas glyph đầy) lấy lớn nhất của hai lần vẽ. `R` không tính.
     /// `0` ở mức `Off`, và ở `Msaa::Off` khi không có viewport.
