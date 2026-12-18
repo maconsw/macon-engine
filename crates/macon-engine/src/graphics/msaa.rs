@@ -6,8 +6,11 @@
 /// `X4` (lệch tối đa một mã màu 8 bit trên nền đục): `X4` tốn thêm bộ nhớ và băng thông mà giao diện thường không được gì. Nó dành cho
 /// hình học có cạnh là cạnh tam giác.
 ///
-/// `X4` cần adapter hỗ trợ 4 mẫu và resolve ở định dạng đích; không có thì tạo bộ vẽ trả [`crate::Error::Unsupported`],
-/// không lùi âm thầm về `Off`. Mỗi cỡ pass vẽ (đích, và mỗi cỡ viewport khác nhau) cần một attachment
+/// Path ([`crate::display_list::PathPrimitive`]) có cạnh là cạnh tam giác: ở `Off` cạnh path có răng cưa. [`Msaa::Auto`]
+/// chỉ vẽ 4 mẫu ở pass có path (lớp chính hay viewport), nên khung không path giữ nguyên chi phí và ảnh của `Off`.
+///
+/// `X4` và `Auto` cần adapter hỗ trợ 4 mẫu và resolve ở định dạng đích; không có thì tạo bộ vẽ trả
+/// [`crate::Error::Unsupported`], không lùi âm thầm về `Off`. Mỗi cỡ pass vẽ (đích, và mỗi cỡ viewport khác nhau) cần một attachment
 /// `rộng × cao × byte mỗi pixel × 4` byte, tính vào [`crate::ResourceBudget`]. Khung không đủ chỗ cho chúng được vẽ ở 1
 /// mẫu, giống `Off` từng byte, và đếm ở [`crate::Diagnostics::effects_degraded`]; không primitive nào bị bỏ vì MSAA.
 ///
@@ -38,11 +41,11 @@ pub enum Msaa {
 }
 
 impl Msaa {
-    /// Số mẫu mỗi pixel: 1 hoặc 4.
+    /// Số mẫu mỗi pixel lớn nhất mà một pass vẽ ở mức này: 1 hoặc 4 (`Auto`: 4, chỉ ở pass có path).
     pub(crate) const fn samples(self) -> u32 {
         match self {
-            Self::Off | Self::Auto => 1,
-            Self::X4 => 4,
+            Self::Off => 1,
+            Self::X4 | Self::Auto => 4,
         }
     }
 }

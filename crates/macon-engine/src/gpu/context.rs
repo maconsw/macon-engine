@@ -9,6 +9,7 @@ use crate::damage::Damage;
 use crate::damage::DamageTracker;
 use crate::error::Error;
 use crate::graphics::image::DecodedImage;
+use crate::graphics::msaa::Msaa;
 use crate::graphics::texture::{TextureHandle, TextureInfo};
 use crate::memory::{CacheError, MemoryLedger};
 use crate::profile::{FrameWork, ProfileLevel, SceneTargetState, add_ns};
@@ -22,7 +23,7 @@ use super::path::{FRAME_TESSELLATION_UNITS, PathState};
 use super::pipeline::{PerSamples, create_rect_pipeline};
 use super::plan::{PassGroup, PlanPhase, PlanStep};
 use super::retained::{Retained, SceneHold, ScenePool};
-use super::samples::AttachmentRetry;
+use super::samples::{AttachmentRetry, requested_samples};
 use super::shadow::ShadowState;
 use super::targets::book::{FramePins, pinned_over_quota};
 #[cfg(test)]
@@ -94,9 +95,16 @@ pub(crate) struct Gpu {
     targets_mark: u64,
     atlas_mark: u64,
     effects_mark: u64,
-    /// Số mẫu mà khung xin cho mọi pass vẽ: 1 (`Off`) hoặc `MSAA_SAMPLES`. Khung vẽ nhiều mẫu khi đủ chỗ cho mọi
-    /// attachment của nó (`Gpu::msaa_attachments`). Đặt bằng `Gpu::set_samples` theo `Msaa` của cấu hình.
+    /// Mức MSAA của cấu hình: quyết số mẫu mà từng pass vẽ xin (`samples::requested_samples`). Khung vẽ nhiều mẫu ở các
+    /// pass xin nhiều mẫu khi đủ chỗ cho mọi attachment của chúng (`Gpu::msaa_attachments`). Đặt bằng `Gpu::set_msaa`.
+    pub(super) msaa: Msaa,
+    /// Số mẫu mà pass KHÔNG có path xin: 1 (`Off`, `Auto`) hoặc `MSAA_SAMPLES` (`X4`). Cũng là số mẫu của thang thả ô rảnh
+    /// (`SceneHold`, `TargetPool::release_next_idle`): `Auto` dùng thang của `Off`, nên khung không path giống `Off` từng
+    /// byte (WP-PATH 3.10).
     pub(super) samples: u32,
+    /// Pass vẽ nào của khung đang encode xin nhiều mẫu, theo chỉ số lớp (các viewport theo thứ tự dựng, rồi lớp chính):
+    /// `Gpu::msaa_attachments` đặt, `Gpu::frame_plan` chỉ gắn attachment cho các pass này.
+    pub(super) msaa_layers: Vec<bool>,
     /// Chờ sau khi cấp attachment nhiều mẫu lỗi (WP-MSAA b4).
     pub(super) attachment_retry: AttachmentRetry,
     /// Bản ghi damage của lớp chính (ADR 0017 QĐ-8): khung trước và khung đang dựng.
@@ -193,7 +201,9 @@ impl Gpu {
             targets_mark: 0,
             atlas_mark: 0,
             effects_mark: 0,
+            msaa: Msaa::Off,
             samples: 1,
+            msaa_layers: Vec::new(),
             attachment_retry: AttachmentRetry::default(),
             damage: DamageTracker::default(),
             retained: Retained::new(output),
@@ -784,10 +794,25 @@ impl Gpu {
         )
     }
 
-    /// Đặt số mẫu (`Msaa::samples`) mà các lần vẽ sau xin và tạo biến thể đó của bốn pipeline tạo sớm (WP-MSAA 3.8);
-    /// gradient và bóng tạo lười ở pass đầu cần chúng. Biến thể đã có thì không tạo lại. Gọi khi tạo bộ vẽ, sau khi
+    /// Đặt mức MSAA mà các lần vẽ sau dùng và tạo biến thể số mẫu của pass không path cho bốn pipeline tạo sớm (WP-MSAA
+    /// 3.8). `Auto` chỉ tạo biến thể 1 mẫu ở đây: biến thể 4 mẫu tạo lười ở khung đầu tiên cấp attachment cho một pass có
+    /// path (`Gpu::ensure_scene_pipelines`); gradient, path và bóng tạo lười ở pass đầu cần chúng. Gọi khi tạo bộ vẽ, sau khi
     /// `require_msaa` đã chấp nhận định dạng đích.
+    pub(crate) fn set_msaa(&mut self, msaa: Msaa) {
+        let samples = requested_samples(msaa, false);
+        self.ensure_scene_pipelines(samples);
+        self.msaa = msaa;
+        self.samples = samples;
+    }
+
+    /// `set_msaa` theo số mẫu: 1 là `Off`, còn lại là `X4` (chỉ test: ca đổi số mẫu giữa hai khung).
+    #[cfg(test)]
     pub(crate) fn set_samples(&mut self, samples: u32) {
+        self.set_msaa(if samples == 1 { Msaa::Off } else { Msaa::X4 });
+    }
+
+    /// Tạo biến thể `samples` mẫu của bốn pipeline tạo sớm (hình, chữ, chữ màu, ghép) nếu chưa có.
+    pub(super) fn ensure_scene_pipelines(&mut self, samples: u32) {
         let format = self.targets.format();
         let device = &self.core.device;
         self.core
@@ -795,7 +820,6 @@ impl Gpu {
             .ensure(samples, |n| create_rect_pipeline(device, format, n));
         self.text.ensure_pipelines(device, format, samples);
         self.targets.ensure_pipeline(device, samples);
-        self.samples = samples;
     }
 
     /// Coi như adapter báo `TRANSIENT_ATTACHMENT` có (hay không) tiết kiệm bộ nhớ (chỉ test, WP-MSAA 3.3).
