@@ -69,11 +69,17 @@ pub(crate) const MIN_RELATIVE_TOLERANCE: f64 = 1.0 / 1_048_576.0;
 #[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
 pub(crate) const MAX_FLATTEN_STEPS: u64 = 1 << 18;
 
-/// Số cặp XA tối đa khi TÔ: cặp đoạn (cả cạnh đóng) có hộp bao chồng nhau, trừ hai đoạn thẳng chỉ chạm ở đầu mút
-/// chung, và hai đoạn không chung đầu mút nào. Chặn trên số giao điểm mà lyon phải xử lý: quét cạnh của lyon tốn
-/// thời gian theo số giao điểm, không theo số đoạn. 4.096 từ WP-PATH b2 (D-3; b0: sao 4.004 cặp xa 5,5 ms, 65.340
-/// cặp 236–265 ms). Cặp chung đầu mút (chỗ nối hai Bézier) không tính: chúng gần như không tốn gì, và chuỗi đường cong
-/// dài bị trần công [`U_PATH`] chặn.
+/// Số cặp XA tối đa khi TÔ. Cặp xa là cặp đoạn (cả cạnh đóng) có hộp bao chồng nhau, trừ hai loại: (1) hai đoạn thẳng
+/// chỉ gặp nhau ở đầu mút chung (không cắt nhau ở đâu khác); (2) hai đoạn liền nhau của cùng một đường con (kể cả đoạn
+/// cuối với đoạn đầu) mà cả hai là đoạn thẳng, hoặc chỉ chung đúng một đầu mút. Quét cạnh của lyon tốn thời gian theo số
+/// giao điểm, không theo số đoạn; trần này chặn số cặp **có thể** cắt nhau ngoài các chỗ nối, nhưng **không** là cận
+/// trên số giao điểm lyon phải xử lý: một cặp Bézier cắt nhau tới 9 lần, và cặp loại (2) vẫn có thể cắt nhau ở lòng
+/// (Bézier kề nhau, đoạn gập ngược). Mỗi chỗ nối miễn nhiều nhất một cặp, nên số cặp loại (2) không quá số đoạn (không
+/// tăng theo bình phương); công của chúng chỉ nằm trong các hạng theo đoạn và theo bước của mô hình công (chưa đo riêng
+/// nhóm đoạn kề cắt nhau). Mọi cặp chung đầu mút khác là cặp xa: đường cong với dây cung của nó (chung cả hai đầu mút),
+/// quạt đường cong cùng xuất phát từ một đỉnh, cạnh thẳng chồng khít ở hai đường con (b2 fix2; trước đó mọi cặp chung
+/// đầu mút đều được miễn). 4.096 từ WP-PATH b2 (D-3; b0: sao 4.004 cặp xa 5,5 ms, 65.340 cặp 236–265 ms). Chuỗi đường
+/// cong dài (mọi cặp là loại (2)) bị trần công [`U_PATH`] chặn.
 #[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
 pub(crate) const MAX_CROSSING_PAIRS: u64 = 1 << 12;
 /// Số lần so sánh hộp bao tối đa khi đếm cặp chồng nhau (chặn chính phép đếm; b0 đo 7,3 ms ở trần).
@@ -399,6 +405,8 @@ impl Path {
         let mut subpath_start = last;
         let mut drawn = 0u64;
         let mut turns = 0u64;
+        // Chỉ số đoạn đầu của mỗi đường con.
+        let mut rings = Vec::new();
         for segment in self.data.segments.iter() {
             match *segment {
                 Segment::MoveTo(a) => {
@@ -407,6 +415,7 @@ impl Path {
                         add_closing_piece(&mut pieces, &mut steps, last, subpath_start);
                         builder.end(false);
                     }
+                    rings.push(pieces.len());
                     last = p(a)?;
                     subpath_start = last;
                     builder.begin(last);
@@ -453,6 +462,17 @@ impl Path {
             add_closing_piece(&mut pieces, &mut steps, last, subpath_start);
             builder.end(false);
         }
+        // Mọi đoạn vẽ đứng sau một `MoveTo` (`PathBuilder` chèn `move_to` ngầm), nên các đoạn của một đường con là đoạn
+        // `[rings[k], rings[k + 1])` của `pieces`.
+        rings.push(pieces.len());
+        for window in rings.windows(2) {
+            if window[1] > window[0] {
+                let ring = [window[0], window[1] - 1];
+                for piece in &mut pieces[window[0]..window[1]] {
+                    piece.ring = ring;
+                }
+            }
+        }
         Ok(Prepared {
             path: builder.build(),
             extent: bounds.extent(),
@@ -475,6 +495,9 @@ struct Piece {
     end: lyon::math::Point,
     /// Đoạn thẳng (không phải Bézier).
     line: bool,
+    /// Chỉ số (trong `Prepared::pieces`) của đoạn đầu và đoạn cuối của đường con chứa đoạn này; các đoạn của một đường
+    /// con nằm liền nhau theo thứ tự vẽ, cạnh đóng (nếu có) ở cuối.
+    ring: [usize; 2],
 }
 
 impl Piece {
@@ -484,6 +507,7 @@ impl Piece {
             start,
             end,
             line: true,
+            ring: [0; 2],
         }
     }
 
@@ -494,15 +518,31 @@ impl Piece {
             start: points[0],
             end: points[points.len() - 1],
             line: false,
+            ring: [0; 2],
         }
     }
 
-    /// Hai đoạn có chung ít nhất một đầu mút (so đúng toạ độ pixel `f32`).
-    fn shares_endpoint(&self, other: &Self) -> bool {
-        self.start == other.start
-            || self.start == other.end
-            || self.end == other.start
-            || self.end == other.end
+    /// Hai đoạn chung cả hai đầu mút (so đúng toạ độ pixel `f32`).
+    fn shares_both_endpoints(&self, other: &Self) -> bool {
+        (self.start == other.start && self.end == other.end)
+            || (self.start == other.end && self.end == other.start)
+    }
+
+    /// `self` (chỉ số `i`) và `other` (chỉ số `j`) là hai đoạn liền nhau của cùng một đường con, kể cả đoạn cuối với
+    /// đoạn đầu (khi tô, đường con luôn khép kín): chúng gặp nhau ở chỗ nối giữa hai đoạn.
+    fn adjacent(&self, i: usize, other: &Self, j: usize) -> bool {
+        let (lo, hi) = (i.min(j), i.max(j));
+        self.ring == other.ring && (hi - lo == 1 || [lo, hi] == self.ring)
+    }
+
+    /// Cặp đã đếm (hộp bao chồng nhau, không [`Piece::only_touches`]) được miễn khỏi cặp xa: hai đoạn liền nhau của
+    /// một đường con, mà hoặc cả hai là đoạn thẳng, hoặc chỉ chung đúng một đầu mút (chỗ nối của chúng). Mỗi chỗ nối miễn
+    /// nhiều nhất một cặp, nên số cặp được miễn không quá số đoạn. Đường cong với dây cung của nó (đường con hai đoạn,
+    /// chung cả hai đầu mút, có thể cắt nhau ở lòng) và mọi cặp chung đầu mút mà không liền nhau (quạt đường cong từ
+    /// một đỉnh, cạnh thẳng chồng khít ở hai đường con) đều là cặp xa.
+    fn at_junction(&self, i: usize, other: &Self, j: usize) -> bool {
+        self.adjacent(i, other, j)
+            && ((self.line && other.line) || !self.shares_both_endpoints(other))
     }
 
     /// Hai đoạn THẲNG chung một đầu mút và chỉ gặp nhau tại đó (không thẳng hàng chồng lên nhau):
@@ -655,10 +695,10 @@ impl Prepared {
         Ok(())
     }
 
-    /// Đếm cặp đoạn có hộp bao chồng nhau khi TÔ (cận trên số giao điểm thật; mỗi cặp Bézier cắt nhau tối đa 9
-    /// lần) bằng quét theo trục dài hơn. Đoạn gồm cả cạnh đóng của mọi đường con. Chỉ hai đoạn THẲNG chung đầu mút
-    /// và chỉ gặp nhau ở đó là không tính ([`Piece::only_touches`]); mọi cặp khác, kể cả kề nhau, là một cặp. Cặp
-    /// mà hai đoạn không chung đầu mút nào là cặp xa (`far`); `Error::Budget` khi số cặp xa vượt `max_far`.
+    /// Đếm cặp đoạn có hộp bao chồng nhau khi TÔ bằng quét theo trục dài hơn. Đoạn gồm cả cạnh đóng của mọi đường
+    /// con. Chỉ hai đoạn THẲNG chung đầu mút và chỉ gặp nhau ở đó là không tính ([`Piece::only_touches`]); mọi cặp
+    /// khác, kể cả kề nhau, là một cặp (`pairs`). Cặp xa (`far`) là cặp không được miễn ở chỗ nối
+    /// ([`Piece::at_junction`]); `Error::Budget` khi số cặp xa vượt `max_far`.
     ///
     /// Mỗi phép so hộp bao tiêu `weights::TEST` đơn vị của `meter` khi nó xảy ra: phép so kế tiếp làm vượt ngân
     /// sách thì dừng (`Deferred`, hay `Budget` ở trần [`U_PATH`]), phần đã chạy vẫn tính. Phép đếm còn tự bị chặn
@@ -720,7 +760,7 @@ impl Prepared {
                     b.bbox[other_lo] <= a.bbox[other_hi] && a.bbox[other_lo] <= b.bbox[other_hi];
                 if overlaps && !a.only_touches(b) {
                     count.pairs += 1;
-                    if !a.shares_endpoint(b) {
+                    if !a.at_junction(i, b, j) {
                         count.far += 1;
                         if count.far > max_far {
                             meter.charge(count.tests * weights::TEST)?;
@@ -1332,7 +1372,8 @@ impl WorkMeter {
 pub(crate) struct PairCount {
     /// Cặp đoạn có hộp bao chồng nhau (trừ hai đoạn thẳng chỉ chạm ở đầu mút chung).
     pub(crate) pairs: u64,
-    /// Trong `pairs`, cặp hai đoạn không chung đầu mút nào.
+    /// Trong `pairs`, cặp xa: mọi cặp trừ hai đoạn liền nhau của một đường con gặp nhau ở một chỗ nối (xem
+    /// [`MAX_CROSSING_PAIRS`]).
     pub(crate) far: u64,
     /// Số phép so hộp bao.
     pub(crate) tests: u64,

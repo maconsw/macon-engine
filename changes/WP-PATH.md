@@ -890,7 +890,9 @@ số đo đòi đổi một ngân sách hoặc thiết kế đã đăng ký, ch�
 
   `far` = cặp mà `overlapping_pairs` đếm **và** hai đoạn không chung đầu mút nào (thay `pairs`: chỗ nối của hai Bézier kề nhau
   hôm nay là một cặp nhưng gần như không tốn gì; sao 363 đỉnh: 65.340 cặp, đều là cặp xa; chuỗi 20.000 cung: 20.001 cặp, 0 cặp
-  xa). `A` = hoạt động quét (mục 10, (6)). `steps_gốc` = `Prepared::steps`, `steps_thêm` = `stroke_extra_steps`. Tách theo lúc tiêu:
+  xa). **b2 fix2 siết định nghĩa**: chỉ miễn hai đoạn liền nhau của một đường con gặp nhau ở chỗ nối (cả hai thẳng, hoặc chung
+  đúng một đầu mút); cặp chung đầu mút mà không liền nhau, và đường cong với dây cung của nó, là cặp xa (mục 10, b2 fix2, mục 2).
+  `A` = hoạt động quét (mục 10, (6)). `steps_gốc` = `Prepared::steps`, `steps_thêm` = `stroke_extra_steps`. Tách theo lúc tiêu:
   `u_kiểm = w_0 + w_n·n + w_t·tests + công đếm A`, phần còn lại là `u_lyon`.
 
   | Trọng số | Tô | Nét | Từ số đo nào |
