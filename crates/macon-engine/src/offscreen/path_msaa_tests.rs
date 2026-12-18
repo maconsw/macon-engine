@@ -2,6 +2,8 @@
 //! `Msaa::Auto` so với tham chiếu CPU 4 mẫu cùng lưới (G-1) và thống kê so ảnh 16 điểm (G-3), bốn ca cạnh của 3.14 và
 //! một trạng thái snap ở `X4`, clip 4 mẫu theo quy tắc scissor của WP-MSAA 3.9, `Auto` chỉ cấp attachment (và pipeline 4
 //! mẫu) cho pass có path, hạ về 1 mẫu khi thiếu chỗ (ảnh giống `Off`, đếm một lần), và đổi 4 → 1 mẫu vẽ lại mọi path.
+//! Khung không path ở `Auto` có đủ bộ đếm I-P1 như `Off` trên đồng hồ ảo, và cờ lớp không được đặt ở `Off` hay chép khi
+//! khung không có attachment.
 //!
 //! Đặt trong thư viện như `path_tests` (tham chiếu `cfg(test)`, bộ đếm nội bộ). Mỗi test bật `test_watchdog` ở dòng đầu.
 //! Khẳng định cạnh của GPU luôn qua tham chiếu có mặt nạ mẫu không chắc (G-1); không khẳng định nào dựa vào cách bộ raster
@@ -737,6 +739,247 @@ fn layer_flags_cost_nothing_without_attachments() {
     assert!(
         auto.gpu.layer_flag_copies > 0,
         "Auto, path trong A: khung có attachment phải chép cờ"
+    );
+}
+
+// ------------------------------------------------------------------ I-P1 ở `Auto` trên đồng hồ ảo
+
+/// Bước của đồng hồ ảo mỗi khung: ô rảnh hết tuổi (`T_IDLE` = 1 s) ở cuối khung thứ hai không dùng nó, trước khi luật số
+/// khung (`idle > N_IDLE` = 2) thả nó: luật thời gian quyết, tất định.
+const CLOCK_STEP: std::time::Duration = std::time::Duration::from_millis(600);
+
+/// `m` viewport 12 × 12 dp xếp hàng 20, mỗi cái chứa một hình, cộng một hình UI (bố cục cảnh `viewports` của `rt1_ab`).
+fn viewport_row(m: usize) -> DisplayList {
+    let mut list = DisplayList::new();
+    list.push_rect(RectPrimitive::new(
+        Rect::new(Point::new(0.0, 60.0), Size::new(30.0, 10.0)),
+        Color::WHITE,
+    ));
+    for i in 0..m {
+        let mut content = DisplayList::new();
+        content.push_rect(RectPrimitive::new(
+            Rect::new(Point::new(2.0, 2.0), Size::new(6.0, 6.0)),
+            Color::rgb(1.0, 0.0, 0.0),
+        ));
+        let (x, y) = ((i % 20) as f32 * 15.0, (i / 20) as f32 * 15.0);
+        list.push_viewport(ViewportPrimitive::new(
+            Rect::new(Point::new(x, y), Size::new(12.0, 12.0)),
+            Color::rgb(0.0, 0.0, 1.0),
+            content,
+        ));
+    }
+    list
+}
+
+/// Cảnh không path có gradient, bóng và chữ, ở lớp chính và trong một viewport.
+fn effects_scene() -> DisplayList {
+    use crate::display_list::TextPrimitive;
+    use crate::graphics::effect::BoxShadow;
+    use crate::graphics::gradient::{GradientStop, LinearGradient, Paint, Spread};
+    use crate::text::TextStyle;
+    let shapes = || {
+        let mut list = DisplayList::new();
+        let linear = LinearGradient::new(
+            Point::new(4.0, 0.0),
+            Point::new(44.0, 0.0),
+            vec![
+                GradientStop::new(0.0, Color::rgb(1.0, 0.0, 0.0)),
+                GradientStop::new(1.0, Color::rgb(0.0, 0.0, 1.0)),
+            ],
+            Spread::Clamp,
+        )
+        .expect("gradient");
+        list.push_rect(
+            RectPrimitive::new(
+                Rect::new(Point::new(4.0, 4.0), Size::new(40.0, 20.0)),
+                Color::WHITE,
+            )
+            .rounded(4.0)
+            .with_paint(Paint::Linear(linear))
+            .with_shadow(BoxShadow::new(
+                Point::new(3.0, 3.0),
+                2.5,
+                Color::new(0.0, 0.0, 0.0, 0.6),
+            )),
+        );
+        list.push_text(TextPrimitive::new(
+            Point::new(4.0, 30.0),
+            "Xin chào",
+            Color::WHITE,
+            TextStyle::new(14.0),
+        ));
+        list
+    };
+    let mut list = shapes();
+    list.push_viewport(ViewportPrimitive::new(
+        Rect::new(Point::new(80.0, 2.0), Size::new(70.0, 56.0)),
+        Color::rgb(0.2, 0.2, 0.3),
+        shapes(),
+    ));
+    list
+}
+
+/// Bộ đếm I-P1 của một khung (6.3): của lần thử, và của bộ vẽ sau lần thử.
+#[derive(Debug, PartialEq)]
+struct Ip1 {
+    passes: u32,
+    batches: u64,
+    instance_bytes: u64,
+    buffers_created: u64,
+    targets_created: u64,
+    submits: u32,
+    render_path: Option<RenderPath>,
+    transient_peak_bytes: u64,
+    effects_degraded: u64,
+    gpu_bytes_held: u64,
+    viewport_textures: usize,
+    scene_target_bytes: u64,
+}
+
+impl Ip1 {
+    fn of(r: &OffscreenRenderer, w: &FrameWork) -> Self {
+        let stats = r.resource_stats();
+        Self {
+            passes: w.passes,
+            batches: w.batches,
+            instance_bytes: w.instance_bytes,
+            buffers_created: w.buffers_created,
+            targets_created: w.targets_created,
+            submits: w.submits,
+            render_path: w.render_path,
+            transient_peak_bytes: w.transient_peak_bytes,
+            effects_degraded: w.effects_degraded,
+            gpu_bytes_held: stats.gpu_bytes_held,
+            viewport_textures: stats.viewport_textures,
+            scene_target_bytes: stats.scene_target_bytes,
+        }
+    }
+}
+
+/// I-P1 ở `Auto` trên đồng hồ ảo (review pathb5-r1, mục 2). `rt1_ab` vẽ bằng `render` (đồng hồ thật), nên số texture tạo
+/// mới và byte giữ ở đó phụ thuộc thời gian giữa hai khung (ô rảnh hết tuổi sau `T_IDLE`) và không so được giữa hai lượt.
+/// Ở đây một chuỗi khung không path (hình, gradient, bóng, chữ, 0 tới 20 viewport ở ba scale; có và không `R`) được vẽ bằng
+/// `render_attempt` (đường của `render`, chỉ khác nguồn thời gian) với đồng hồ tiến đúng [`CLOCK_STEP`] mỗi khung, ở `Off`
+/// và `Auto`. Mỗi khung: ảnh giống từng byte và đủ bộ đếm I-P1 bằng nhau (pass, lượt, byte instance, buffer tạo, texture
+/// tạo, submit, đường của `R`, đỉnh byte tạm, hạ mẫu, byte GPU giữ, texture viewport giữ, byte `R`). Pool phải thả ô rảnh
+/// theo TUỔI ở khung rảnh thứ hai (luật thời gian có chạy; đồng hồ đứng yên thì chỉ thả ở khung thứ ba). Cuối mỗi cặp:
+/// không pipeline 4 mẫu, không pipeline path nào, cùng pipeline gradient và bóng.
+#[test]
+fn auto_path_free_counters_equal_off_on_a_virtual_clock() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let row = Size::new(320.0, 80.0);
+    let (mut frames, mut created, mut buffers, mut submits, mut aged_out) = (0, 0, 0, 0, 0);
+    for retained in [false, true] {
+        let (Some(mut off), Some(mut auto)) = (
+            renderer_at(Msaa::Off, retained),
+            renderer_at(Msaa::Auto, retained),
+        ) else {
+            return;
+        };
+        let (mut text_off, mut text_auto) = (text_system(), text_system());
+        let mut cases: Vec<(String, DisplayList, Size, f32)> = Vec::new();
+        if retained {
+            for m in [0, 2, 20] {
+                for scale in [1.0, 1.5] {
+                    for again in [false, true] {
+                        let name = format!("R m{m} {scale}x {again}");
+                        cases.push((name, viewport_row(m), row, scale));
+                    }
+                }
+            }
+            for shade in [0.0, 0.5] {
+                cases.push((
+                    format!("R layered {shade}"),
+                    layered(false, false, shade),
+                    AREA,
+                    1.0,
+                ));
+            }
+        } else {
+            for scale in [1.0, 1.5, 2.0] {
+                cases.push((format!("free {scale}x"), path_free_scene(), AREA, scale));
+                cases.push((format!("effects {scale}x"), effects_scene(), AREA, scale));
+                for m in [0, 1, 15, 16, 20] {
+                    cases.push((format!("m{m} {scale}x"), viewport_row(m), row, scale));
+                }
+            }
+            for idle in 1..=3 {
+                cases.push((format!("idle {idle}"), path_free_scene(), AREA, 1.0));
+            }
+            cases.push(("m15 again".into(), viewport_row(15), row, 1.0));
+        }
+        let clock = std::cell::Cell::new(Instant::now());
+        let now = || clock.get();
+        let mut held_before = 0;
+        for (attempt, (name, list, size, scale)) in (1_u64..).zip(&cases) {
+            let what = format!("{name} (khung {attempt})");
+            let level = ProfileLevel::Counters;
+            let (a, wa) = off.render_attempt(
+                attempt,
+                level,
+                list,
+                *size,
+                *scale,
+                BACKGROUND,
+                Some(&mut text_off),
+                &now,
+            );
+            let (b, wb) = auto.render_attempt(
+                attempt,
+                level,
+                list,
+                *size,
+                *scale,
+                BACKGROUND,
+                Some(&mut text_auto),
+                &now,
+            );
+            clock.set(clock.get() + CLOCK_STEP);
+            let (a, b) = (image(a, &what), image(b, &what));
+            same(&a, &b, &what);
+            let (c_off, c_auto) = (Ip1::of(&off, &wa), Ip1::of(&auto, &wb));
+            assert_eq!(c_off, c_auto, "{what}: bộ đếm I-P1 Off ↔ Auto");
+            assert_eq!(c_auto.effects_degraded, 0, "{what}");
+            // Ô của `m20 2x` hết tuổi ở cuối khung rảnh thứ hai (1,2 s); luật số khung chỉ thả ở khung thứ ba.
+            if name == "idle 2" && c_auto.viewport_textures < held_before {
+                aged_out += 1;
+            }
+            held_before = c_auto.viewport_textures;
+            frames += 1;
+            created += c_auto.targets_created;
+            buffers += c_auto.buffers_created;
+            submits += u64::from(c_auto.submits);
+        }
+        assert_eq!(
+            auto.gpu.four_sample_pipelines(),
+            0,
+            "R {retained}: pipeline 4 mẫu"
+        );
+        for r in [&off, &auto] {
+            assert!(
+                !r.gpu.path_pipeline_created(),
+                "R {retained}: pipeline path"
+            );
+        }
+        assert_eq!(
+            (
+                off.gpu.paint_pipeline_created(),
+                off.gpu.shadow_pipeline_created()
+            ),
+            (
+                auto.gpu.paint_pipeline_created(),
+                auto.gpu.shadow_pipeline_created()
+            ),
+            "R {retained}: pipeline gradient, bóng"
+        );
+    }
+    eprintln!(
+        "MEASURED path b5 virtual-clock auto-vs-off frames={frames} targets_created={created} \
+         buffers_created={buffers} submits={submits} aged_out={aged_out}"
+    );
+    assert!(
+        aged_out > 0,
+        "pool phải thả ô rảnh theo tuổi ít nhất một lần"
     );
 }
 
