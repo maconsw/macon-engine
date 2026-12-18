@@ -2772,6 +2772,70 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
     hợp lệ không là vấn đề chung của mọi pipeline tạo lười, chưa kiểm); hai lượt clip trên hai adapter khác nhau (chỉ test
     thuần); đồng hồ thật khi máy tải (một lượt mỗi cây); thời gian CPU của `Off`/`Auto` (b9). Các mục "chưa kiểm" của b5, b5
     fix1 và b5 fix2 vẫn còn, trừ "số submit và pipeline so với `main`" của fix2 (nay đã so, mục 1).
+- 2026-12-18, **b5 fix4: vòng cuối sau review Codex pathb5-r4** ("CẦN SỬA TRƯỚC KHI MERGE", không chặn: 3 "nên sửa" + 2
+  nhỏ; toàn mức tài liệu, test, hợp đồng). Nhánh `feat/wp-path-b5` từ `1a39cd8`, chưa push. Mỗi mục kiểm trên mã thật trước
+  khi sửa: **cả năm đúng**; không mục nào là lỗi hành vi. Mã sản phẩm chỉ đổi comment và rustdoc (`git diff 1a39cd8..HEAD`
+  của các tệp không phải test chỉ có dòng `//`), nên **không chạy lại A/B `rt1_ab`**: số 82/82 của b5 fix3 vẫn áp cho mã này.
+  - **Commit.** `2269d01` (test mục 1), `2c5fb34` (mục 1: điều kiện của I-P1, `SDK.md` "Giữ qua khung"), `d3f241c` (mục 2),
+    `f2823b9` (mục 4), `fee6abd` (mục 5), `56f739f` CODEMAP; commit ghi mục này.
+  - **Mục 1 (đúng về hợp đồng; không có rò rỉ).** Kiểm trên mã: khi `sizes.is_empty()`, `msaa_attachments` trả 1 mẫu mà không
+    đụng pool, nên attachment của khung 4 mẫu trước ở lại như ô rảnh và `gpu_bytes_held` (cộng `targets.bytes()`) tính nó.
+    Ô đó đi qua cùng thang thả ô rảnh với texture viewport: `PoolBook::end_frame` → `age_idle` (`idle > N_IDLE` = 2 hoặc tuổi
+    `≥ T_IDLE` = 1 s), và `fit_to_quota` ở điểm kiểm ngoài khung (tuổi). Test mới
+    `auto_attachments_after_a_path_frame_age_out_like_off` (`Off` và `Auto`, có `R`, `render_attempt` với đồng hồ ảo): một khung
+    có path (viewport A và lớp chính, `[4, 1, 1, 4]`) rồi bốn khung không path. Bước 600 ms: sau khung có path và sau khung
+    không path thứ nhất, pool còn attachment cỡ A và cỡ đích, `gpu_bytes_held` của `Auto` = `Off` + byte hai attachment đúng
+    từng byte; từ cuối khung không path thứ hai (tuổi 1,2 s), không còn attachment, `gpu_bytes_held` bằng `Off`. Đồng hồ
+    đứng yên: thả ở cuối khung không path thứ ba (luật số khung). Mọi khung: texture viewport, byte `R` bằng `Off`, không hạ
+    mẫu; mọi khung không path: ảnh giống `Off` từng byte. Test **xanh ngay** (`pathb5f4-t1`): thang thả của `Auto` đưa byte
+    giữ về bằng `Off`, không có lỗi để sửa; đây là ca khoá hành vi. I-P1 (mục 4) thêm câu điều kiện, nguyên văn: "*Điều kiện
+    (b5 fix4):* ở `Auto`, I-P1 áp dụng cho chuỗi khung chưa từng có khung vẽ 4 mẫu. Sau một khung 4 mẫu, attachment của nó ở
+    lại pool như ô rảnh, nên byte giữ cao hơn `Off` đúng bằng byte các attachment đó; chúng được thả theo thang thả ô rảnh
+    chung với texture viewport (`idle > N_IDLE` = 2, tức cuối khung thứ ba không dùng nó, hoặc tuổi `≥ T_IDLE` = 1 s), và từ
+    đó byte giữ bằng `Off` (test `auto_attachments_after_a_path_frame_age_out_like_off`, đồng hồ ảo)." Phần yêu cầu của I-P1
+    không đổi. Ngoài byte giữ, chuyển tiếp còn khác `Off` ở chỗ đã ghi từ trước: pipeline 4 mẫu đã tạo được giữ, và bỏ path ở
+    lớp chính vẽ lại toàn bộ `R` (I-10).
+  - **Mục 2 (đúng): lời hứa về pipeline sau lỗi GPU bất đồng bộ vượt phần đã kiểm.** `SDK.md` mục 5 (`Auto`) nay nói: pipeline
+    4 mẫu được giữ và dùng lại ở lần thử lại, phần này mới kiểm bằng test tiêm cờ lỗi của error scope (ảnh vẫn trả, GPU không
+    lỗi thật); với lỗi GPU thật thì chưa kiểm. Rustdoc `msaa_attachments`, chú thích tại lời gọi `ensure_scene_pipelines` và
+    rustdoc `finish_attachments` nói cùng giới hạn. Không thêm test: chưa có cách rẻ để GPU phần mềm báo lỗi cấp phát thật.
+    **Rủi ro đã biết:** pipeline tạo trong một error scope mà GPU báo lỗi (vd. hết bộ nhớ thật) có hợp lệ để dùng lại không là
+    vấn đề chung của mọi pipeline tạo lười của engine (path, gradient, bóng, 4 mẫu), chưa kiểm; nếu pipeline đó hỏng, lần thử
+    lại có thể lỗi tiếp hay vẽ sai thay vì vẽ 4 mẫu.
+  - **Mục 3 (đúng): bằng chứng A/B nằm ngoài repo.** Đã soạn `D:/maconsw/tmp/pathb5f3/EVIDENCE.md` (ngoài repo, 50.804 byte) để
+    PM đăng lên PR: SHA đầy đủ (`origin/main` `4874ca116f08…`, nhánh `c455996698d3…` cho cả `Off` và `Auto`), lệnh tái lập
+    từng bước, nguyên văn `patch_ab.py`, `ab_probe.rs`, `run.sh`, `summarize.py`, `go.sh`, `sum2.py`, bảng 82/82 và trích log.
+    Hai điều mới thấy khi soạn, không đổi bảng: (1) trong lượt `pathb5f3-ab2`, `summarize.py` lỗi (`AttributeError`, 8 lần)
+    nên tệp `sum` rỗng và các dòng `SAME … sum` của log đó không chứng minh gì; dòng tổng hợp mỗi ca là của `sum2.py` (lượt
+    `pathb5f3-sum2`), như đã ghi ở b5 fix3; (2) log chỉ in số thô của `main` (đồng hồ `tick`); với `off`, `auto` chỉ có kết
+    luận `SAME` của `diff` (bốn cột `sha`, `stats`, `res`, `gpu` không bị ảnh hưởng). Lệnh gọi `remote-check.sh` của lượt đo
+    không được ghi lại; tệp ghi rõ lệnh là suy ra. Không sửa tệp nào trong repo cho mục này.
+  - **Mục 4 (đúng, nhỏ).** Phép dò vị trí mẫu chỉ phân giải tới ô 1/16 px `[(k − 0,5)/16; (k + 0,5)/16)` mỗi trục. Đã ghi ở
+    3.14 (tiền đề 1), rustdoc `sample_positions` và `golden_cpu::standard_positions_match`; phép dò không đổi.
+  - **Mục 5 (đúng, nhỏ).** `SDK.md` "Bộ nhớ" và rustdoc `Msaa`: mỗi cỡ khác nhau của các pass XIN 4 mẫu cần một attachment
+    (`X4`: mọi pass; `Auto`: chỉ pass có path, cỡ chỉ có ở pass không path không tính), khớp bộ lọc `every || flags[layer]`.
+  - **Đột biến** (`pathb5f4-mut1`, bản chép ngoài repo, từng đột biến áp rồi hoàn; `REMOTE_EXIT=0` là mã của lệnh cuối). Đối
+    chứng: test mới qua. M1 attachment không bao giờ già đi (`age_idle` bỏ qua ô nhiều mẫu) ⇒ đỏ (`[(12, 12), (160, 96)]`
+    thay vì `[]` ở khung thả); M2 bỏ luật thời gian cho ô nhiều mẫu ⇒ đỏ ở bước 600 ms (còn attachment ở khung không path thứ
+    hai); M3 thả attachment ngay ở khung không path (`release_idle_attachments` khi `sizes.is_empty()`) ⇒ đỏ (`[]` thay vì
+    hai attachment ở khung không path thứ nhất: test khoá thiết kế hiện tại). **3/3 bị bắt.**
+  - **API công khai:** `git diff 1a39cd8..HEAD -- crates` không thêm hay bỏ dòng `pub` nào (kể cả `pub(crate)`). Không đổi
+    Cargo, deny, `rust-toolchain.toml`, `.github`, golden.
+  - **Lượt remote-check** (`REMOTE_EXIT` đọc ở log): `pathb5f4-t1` (0; 17 test `path_msaa_tests` qua gồm test mới),
+    `pathb5f4-mut1` (0 do lệnh cuối; đối chứng qua, 3/3 bị bắt), `pathb5f4-gate1` (0).
+  - **Gate.** `pathb5f4-gate1` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`; cây ở `56f739f`, trước commit ghi mục này, chỉ khác
+    `changes/WP-PATH.md`): fmt `--check`, clippy `--workspace --all-targets --locked -D warnings`, doc `-D warnings`,
+    `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, boundaries ("Ranh giới kiến trúc: OK"), unittest
+    `tools` (282 OK), CODEMAP `--check` (khớp), `check_user_docs` (OK), wasm `cargo check` với `-D warnings`, nối bằng `&&`,
+    không lọc qua grep. 37 nhóm test: 1.555 qua (b5 fix3: 1.554, cộng 1 test mới), 0 đỏ, 32 ignored; dòng tổng của nhóm
+    doctest (17 qua) bị stderr của một doctest `compile_fail` chen vào giữa nên đọc tay. Không dòng `FAILED`, không
+    `Traceback`. 31 dòng `panicked` như fix3 (test chủ ý gây panic). 17 dòng `error[E…]` là doctest `compile_fail` (qua).
+    Dòng "check_user_docs: 1 vi phạm" là ca thử của chính công cụ. `SKIPPED-CAPABILITY`: 11 dòng như fix3. Phép dò vị trí
+    mẫu: 8 dòng `standard=yes`, không dòng `standard=no`.
+  - **Chưa kiểm ở b5 fix4:** lỗi GPU bất đồng bộ THẬT của attachment và tính hợp lệ của pipeline tạo trong scope lỗi (rủi ro
+    đã biết ở mục 2); chuyển tiếp có path → không path ở cửa sổ và headless (test mới chỉ ở offscreen; pool dùng chung mã);
+    điểm kiểm ngoài khung (`fit_to_quota`) thả attachment khi app không vẽ (chỉ đọc mã, test thả ở cuối khung); tọa độ mẫu
+    chính xác dưới 1/16 px (mục 4). Các mục "chưa kiểm" của b5 tới b5 fix3 vẫn còn.
 - Kết quả b6–b9: chưa có.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
