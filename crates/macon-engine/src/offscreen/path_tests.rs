@@ -986,6 +986,11 @@ const HEAVY_SIZE: Size = Size::new(128.0, 80.0);
 
 /// Tổng công (đơn vị 3.5) của `list` ở `scale`, không ngân sách.
 fn total_units(list: &DisplayList, scale: f32) -> u64 {
+    path_units(list, scale).into_iter().sum()
+}
+
+/// Công (đơn vị 3.5) của từng path của `list` (toàn path) ở `scale`.
+fn path_units(list: &DisplayList, scale: f32) -> Vec<u64> {
     list.iter()
         .map(|p| {
             let Primitive::Path(p) = p else {
@@ -998,7 +1003,24 @@ fn total_units(list: &DisplayList, scale: f32) -> u64 {
                 .expect("split");
             split.check + split.lyon
         })
-        .sum()
+        .collect()
+}
+
+/// Số path của [`over_budget_list`]: cũng là `N` của I-P11 cho list này (mọi path trượt cache ở khung đầu).
+const OVER_BUDGET_PATHS: usize = 4;
+
+/// [`OVER_BUDGET_PATHS`] đa giác 10.000 cạnh rời nhau trong đích [`HEAVY_SIZE`], mỗi path vượt công của một khung: mỗi
+/// khung chỉ path trượt đầu tiên (được miễn) chạy, nên hội tụ cần đúng `N` khung.
+fn over_budget_list() -> DisplayList {
+    let mut list = DisplayList::new();
+    for i in 0..OVER_BUDGET_PATHS {
+        list.push_path(PathPrimitive::fill(
+            regular(10_000, 16.0 + 32.0 * i as f32, 40.0, 14.0),
+            FillRule::NonZero,
+            Color::rgb(0.9, 0.6, 0.1),
+        ));
+    }
+    list
 }
 
 /// `OffscreenRenderer::render` không áp công tối đa mỗi khung: mọi path vẽ trong một lần, `paths_deferred = 0`. Móc
@@ -1103,11 +1125,17 @@ fn path_in_headless_matches_offscreen() {
 }
 
 /// Headless đặt công tối đa mỗi khung: path nặng bị hoãn và bộ vẽ tự xin khung tiếp tới khi đủ, trong tối đa `N` khung
-/// (`N` = số path trượt cache ở khung đầu, I-P11); ảnh cuối = offscreen không ngân sách.
+/// KỂ CẢ khung đầu (`N` = số path trượt cache ở khung đầu, I-P11); ảnh cuối = offscreen không ngân sách. Mỗi path của
+/// fixture vượt công của một khung nên hội tụ cần đúng `N` khung: van xin thừa một khung là vượt cận (Codex pathb3-r2 mục 3).
 #[test]
 fn deferred_paths_appear_within_the_bound() {
     let _watchdog = crate::gpu::test_watchdog();
-    let list = heavy_list();
+    let list = over_budget_list();
+    let units = path_units(&list, 1.0);
+    assert!(
+        units.iter().all(|&u| u > FRAME_TESSELLATION_UNITS),
+        "tiền đề: mỗi path vượt công của khung: {units:?}"
+    );
     let shared = list.clone();
     let Some((images, log)) = run_headless(1.0, HEAVY_SIZE, move || shared.clone()) else {
         return;
@@ -1117,7 +1145,11 @@ fn deferred_paths_appear_within_the_bound() {
         "khung đầu phải hoãn path và tự xin khung tiếp: {} khung",
         images.len()
     );
-    assert!(images.len() <= 1 + 40, "{} khung", images.len());
+    assert!(
+        images.len() <= OVER_BUDGET_PATHS,
+        "tối đa N = {OVER_BUDGET_PATHS} khung kể cả khung đầu: {} khung",
+        images.len()
+    );
     // `Diagnostics` đầu khung 2 = sau khung 1: có path hoãn.
     assert!(log[1].paths_deferred > 0, "{:?}", log[1]);
     let Some(mut r) = renderer() else { return };
