@@ -516,22 +516,32 @@ fn mark(shade: f32) -> SegmentPrimitive {
 }
 
 /// Cảnh của `auto_gives_attachments_only_to_path_layers`: hình nền, ba viewport (A 12 × 12, B 12 × 12, C 20 × 10; path
-/// trong A nếu `in_a`), path ở lớp chính nếu `in_root`, và dấu `shade`.
+/// trong A nếu `in_a`), path ở lớp chính nếu `in_root`, và dấu `shade`. Mỗi viewport và path ở lớp chính nằm trong một
+/// segment riêng: phần rời của lớp chính so nguyên khối, nên viewport đổi ngoài segment làm bẩn biên của cả phần rời.
 fn layered(in_a: bool, in_root: bool, shade: f32) -> DisplayList {
     let mut list = DisplayList::new();
     list.push_rect(RectPrimitive::new(
         Rect::new(Point::new(4.0, 4.0), Size::new(60.0, 30.0)),
         Color::rgb(0.3, 0.6, 0.2),
     ));
-    list.push_viewport(viewport(2.0, 60.0, 12.0, 12.0, in_a));
-    list.push_viewport(viewport(20.0, 60.0, 12.0, 12.0, false));
-    list.push_viewport(viewport(40.0, 60.0, 20.0, 10.0, false));
+    let views = [
+        viewport(2.0, 60.0, 12.0, 12.0, in_a),
+        viewport(20.0, 60.0, 12.0, 12.0, false),
+        viewport(40.0, 60.0, 20.0, 10.0, false),
+    ];
+    for (key, view) in (2..).zip(views) {
+        let mut content = DisplayList::new();
+        content.push_viewport(view);
+        list.push_segment(SegmentPrimitive::new(SegmentKey(key), content));
+    }
     if in_root {
-        list.push_path(PathPrimitive::fill(
+        let mut content = DisplayList::new();
+        content.push_path(PathPrimitive::fill(
             regular(7, 100.0, 30.0, 18.0),
             FillRule::NonZero,
             golden_cpu::PATH_INK,
         ));
+        list.push_segment(SegmentPrimitive::new(SegmentKey(5), content));
     }
     list.push_segment(mark(shade));
     list
