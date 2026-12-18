@@ -18,9 +18,10 @@
 //!
 //! # Cái bị bỏ thì đi đâu
 //! Không có primitive nào bị bỏ im lặng: glyph/viewport/hình bị bỏ vì giới hạn được đếm trong
-//! [`crate::Diagnostics`] (đọc qua `OffscreenRenderer::resource_stats`), và bộ vẽ offscreen trả
-//! [`crate::Error`] khi vượt ngân sách hoặc mất glyph. Đường cửa sổ không có kênh lỗi theo khung nên
-//! chỉ đếm; nó chưa lộ `Diagnostics` ra `Context` (giới hạn đã biết).
+//! [`crate::Diagnostics`] (đọc qua `ResourceStats::diagnostics`, lấy từ `OffscreenRenderer::resource_stats` hay
+//! `Context::resource_stats`), và bộ vẽ offscreen trả [`crate::Error`] khi vượt ngân sách hoặc mất glyph. Đường cửa
+//! sổ và headless không có kênh lỗi theo khung nên chỉ đếm: ứng dụng đọc bộ đếm qua `Context::resource_stats` (ảnh
+//! chụp lúc bắt đầu sự kiện).
 
 use std::sync::Arc;
 
