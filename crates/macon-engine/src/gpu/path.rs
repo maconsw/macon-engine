@@ -880,7 +880,8 @@ mod tests {
     #[test]
     fn a_new_path_never_hits_a_dead_paths_entry() {
         let mut cache = PathCache::new();
-        let fake = 0x00de_ad00_0000_usize;
+        // Trong miền `u32`: literal vượt `usize` 32 bit là lỗi biên dịch (`overflowing_literals`) trên `wasm32`.
+        let fake = 0xdead_0000_usize;
         // 1. P1 với địa chỉ giả `X`: trượt, có mục; rồi thả P1.
         let p1 = square(0.0, 0.0, 10.0);
         register_cache_address(&p1, fake);
