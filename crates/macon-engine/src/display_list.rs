@@ -6,12 +6,12 @@
 //! [`Primitive::Rect`] (bo góc, viền), [`Primitive::Text`], [`Primitive::Viewport`],
 //! [`Primitive::Clip`] (nhóm clip hình chữ nhật, lồng nhau), [`Primitive::Segment`] (nhóm lệnh có
 //! khoá, dùng lại được giữa các khung; vẽ y như nội dung đặt tại chỗ) và [`Primitive::Path`] (path tô hay nét, màu
-//! đặc; xem [`PathPrimitive`]). Glyph màu bitmap/COLR v0 (emoji CBDT, sbix)
+//! đặc hay gradient; xem [`PathPrimitive`]). Glyph màu bitmap/COLR v0 (emoji CBDT, sbix)
 //! được vẽ bằng atlas RGBA; COLR v1 và SVG KHÔNG vẽ được (không vẽ, được đếm trong
 //! `Diagnostics::glyphs_unsupported`). Hình chữ nhật tô được gradient tuyến tính/xuyên tâm
 //! ([`RectPrimitive::with_paint`]) và mang một bóng ngoài, một bóng trong giải tích
 //! ([`RectPrimitive::with_shadow`], [`RectPrimitive::with_inner_shadow`]). CHƯA hỗ trợ: ảnh/texture của ứng
-//! dụng, gradient cho chữ, viền hay path (path có gradient được tô bằng màu của nó), bóng cho chữ hay path, clip bo
+//! dụng, gradient cho chữ hay viền, bóng cho chữ hay path, clip bo
 //! góc/path, blur, độ trong suốt cho cả nhóm, vẽ wgpu thô. Viewport lồng trong viewport bị bỏ qua
 //! (chỉ một tầng) và được đếm ở `Diagnostics::viewports_skipped`. Thứ tự vẽ là thứ tự thêm vào list.
 //! Độ sâu lồng (segment, nhóm clip, viewport tính chung) bị kẹp lúc dựng ở [`MAX_SEGMENT_DEPTH`].
@@ -280,8 +280,16 @@ impl RectPrimitive {
 /// Bộ vẽ tessellate path ở pixel vật lý và giữ lưới trong cache theo khoá ([`Path`], kiểu, scale), nên vẽ
 /// lại cùng một `Path` (cùng `Arc`, kể cả `clone`) ở khung sau không dựng lại lưới. `offset` dịch lưới sau
 /// tessellation: cuộn một hình chỉ đổi `offset`, không dựng lại `Path`. Ở `Msaa::Off` cạnh path có răng
-/// cưa (1 mẫu mỗi pixel). Ở `Msaa::X4` path vẽ ở 4 mẫu như mọi hình, nhưng bản này chưa kiểm path ở `X4`. Gradient
-/// trên path chưa vẽ: path được tô bằng `color` và `Diagnostics::effects_skipped` tăng một.
+/// cưa (1 mẫu mỗi pixel). Ở `Msaa::X4` path vẽ ở 4 mẫu như mọi hình, nhưng bản này chưa kiểm path ở `X4`.
+///
+/// # Gradient
+/// `paint` (đặt bằng [`PathPrimitive::with_paint`]) tô cả phần tô lẫn nét. Toạ độ của gradient cùng hệ với `path`
+/// (trước `offset`) và dịch cùng `offset`, nên cuộn bằng `offset` không làm gradient trôi. Màu được tính một lần mỗi
+/// pixel ở tâm pixel cho mỗi tam giác của lưới; gradient có alpha trên nét tự cắt hay chỗ nối trộn hai lần ở chỗ chồng
+/// (sẫm hơn), như màu đặc có alpha. Gradient không vẽ được thì path được tô bằng `color` (màu lùi) và
+/// `Diagnostics::effects_skipped` tăng một: device không hỗ trợ gradient, tổng stop của khung vượt trần, buffer paint
+/// của lớp không đủ chỗ cho gradient, hay ngân sách CPU chỉ đủ cho lưới. Hai trường hợp sau làm khung coi như có primitive
+/// bị bỏ (khung sau vẽ lại toàn bộ). Miền chính xác như gradient của [`RectPrimitive`].
 ///
 /// Path không vẽ được thì không bị bỏ im lặng: tràn toạ độ sau scale, trường [`StrokeStyle`] gán thẳng
 /// không hợp lệ (vd. NaN) hay thiếu chỗ đều đếm ở `Diagnostics::paths_dropped`. Hết công tessellation
@@ -338,8 +346,8 @@ pub struct PathPrimitive {
     /// Màu tô hay màu nét. Khi có `paint`, đây là **màu lùi**, như `RectPrimitive::fill`.
     pub color: Color,
     /// Gradient (thay `color`), đặt bằng [`PathPrimitive::with_paint`]; toạ độ cùng hệ với `path` (trước
-    /// `offset`). **Phiên bản này chưa vẽ gradient trên path**: bộ vẽ tô `color` và đếm mỗi lần vào
-    /// `Diagnostics::effects_skipped`, như khi gradient của hình chữ nhật phải lùi về màu.
+    /// `offset`), dịch cùng `offset`. Không vẽ được thì bộ vẽ tô `color` và đếm vào `Diagnostics::effects_skipped`
+    /// (mục "Gradient" ở trên).
     pub paint: Option<Arc<Paint>>,
     /// Dịch (dp), áp sau tessellation.
     pub offset: Point,
@@ -367,8 +375,7 @@ impl PathPrimitive {
     }
 
     /// Đặt cách tô. `Paint::Solid(c)` chuẩn hoá thành `color = c`, `paint = None`; gradient đặt `paint` và
-    /// giữ `color` làm màu lùi. Phiên bản này chưa vẽ gradient trên path: path được tô bằng `color` và
-    /// mỗi lần vẽ đếm một `Diagnostics::effects_skipped` (xem trường `paint`).
+    /// giữ `color` làm màu lùi (mục "Gradient" của [`PathPrimitive`]).
     #[must_use]
     pub fn with_paint(mut self, paint: impl Into<Paint>) -> Self {
         match paint.into() {
