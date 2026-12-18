@@ -395,8 +395,9 @@ impl PathPrimitive {
 /// KHÔNG được vẽ (đoạn chữ sau khi cache đầy bị bỏ nguyên khối); khung kế tiếp xoá cache và được vẽ
 /// lại. Việc bị bỏ không gây panic mà được đếm trong [`crate::Diagnostics`]
 /// (`glyphs_dropped`, `texts_skipped`, `glyphs_unsupported` cho glyph màu COLR v1/SVG): ứng dụng PHẢI chủ động
-/// đọc qua `OffscreenRenderer::resource_stats` (offscreen trả thêm `Error`); đường cửa sổ chưa lộ
-/// Diagnostics ra `Context`. Cỡ chữ không hợp lệ (NaN, vô cực, <= 0) không vẽ gì; lớn hơn
+/// đọc qua `ResourceStats::diagnostics`, lấy từ `OffscreenRenderer::resource_stats` (offscreen trả thêm `Error`) hay
+/// `Context::resource_stats` (cửa sổ và headless, ảnh chụp lúc bắt đầu sự kiện). Cỡ chữ không hợp lệ (NaN, vô cực,
+/// <= 0) không vẽ gì; lớn hơn
 /// [`crate::text::MAX_FONT_DP`] bị kẹp.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -480,7 +481,7 @@ pub enum ClipShape {
 
 /// Nhóm clip: mọi lệnh trong `content` chỉ hiện trong `shape`; lệnh ngoài nhóm không bị ảnh hưởng.
 ///
-/// Clip lồng nhau **giao** với clip cha. Áp dụng cho rect, chữ và viewport (cắt phần ghép).
+/// Clip lồng nhau **giao** với clip cha. Áp dụng cho rect, chữ, path và viewport (cắt phần ghép).
 /// `content` của một viewport có toạ độ riêng: clip bên ngoài cắt ảnh ghép, clip bên trong chỉ có
 /// tác dụng trong viewport đó (độ sâu tính riêng từng viewport).
 ///
