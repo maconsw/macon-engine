@@ -340,7 +340,7 @@ list.push_path(PathPrimitive::stroke(
   - toạ độ sau khi nhân scale (gồm `offset`) không hữu hạn hay vượt 10.000.000 px, hoặc `StrokeStyle` gán thẳng trường không hợp lệ (vd. độ rộng NaN): không `over_budget`, `render` vẫn `Ok`;
   - device không có storage buffer ở fragment shader (bản ghi màu của path nằm trong storage buffer, nên cả path màu đặc cũng bị bỏ), buffer paint của lớp không còn 32 B cho bản ghi màu, hay buffer đỉnh hoặc chỉ số của lớp vượt giới hạn của device (hiếm): không `over_budget`, `render` vẫn `Ok`. Hai trường hợp sau phụ thuộc các path trước trong lớp nên khung được tính như có primitive bị bỏ (damage toàn khung); thiếu storage thì không.
 - **Damage**: path đổi (nội dung, kiểu, màu, paint hay `offset`) làm bẩn hộp bao lưới ở vị trí cũ và mới. Ảnh của render target bền vững (`with_retained_target(true)`) có path bằng ảnh vẽ thẳng từng byte ở `Msaa::Off`.
-- Test chạy trên `OffscreenRenderer` (bộ vẽ phần mềm, so với tham chiếu CPU từng byte ở 4 scale). Cửa sổ dùng cùng bộ vẽ nhưng chưa xem trên cửa sổ thật; trình duyệt chưa chạy.
+- Test chạy trên `OffscreenRenderer` (bộ vẽ phần mềm), so với tham chiếu CPU của cùng lưới ở 4 scale. Phép so có dung sai, không phải từng byte: mỗi kênh lệch tối đa 3/255 (hay nằm trong khoảng làm tròn khi trộn), pixel có mẫu sát cạnh không được so; với gradient (G-4) còn bỏ pixel sát điểm gián đoạn của gradient, và test đòi tổng số pixel bỏ tối đa 1 %. Cửa sổ dùng cùng bộ vẽ nhưng chưa xem trên cửa sổ thật; trình duyệt chưa chạy.
 
 ### Bóng
 
