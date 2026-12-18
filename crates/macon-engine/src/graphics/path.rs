@@ -19,7 +19,7 @@
 //! `Error::Budget`. Số đo thời gian ở các test `stress_*` trong module này.
 //!
 //! Từ WP-PATH b2 có thêm mô hình công (mục 3.5 của WP-PATH, đơn vị ≈ 1 ns bản release trên home1): công
-//! của một path không vượt [`U_PATH`], số cặp xa khi tô không vượt [`MAX_CROSSING_PAIRS`], vượt thì
+//! của một path không vượt `U_PATH` (16.000.000), số cặp xa khi tô không vượt `MAX_CROSSING_PAIRS` (4.096), vượt thì
 //! `Error::Budget`. Mỗi `Path` có số nhận dạng riêng (cache của renderer dùng làm khoá) và hộp bao điểm
 //! điều khiển tính sẵn khi dựng.
 
