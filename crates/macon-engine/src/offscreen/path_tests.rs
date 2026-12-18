@@ -1581,3 +1581,2414 @@ fn self_requested_redraws_stop_within_the_bound() {
         "vẫn còn path hoãn ở các khung sau: {last:?}"
     );
 }
+
+// ------------------------------------------------------------------ b7: ngẫu nhiên GPU và oracle CPU (6.4)
+
+mod random {
+    //! Ngẫu nhiên GPU của path (WP-PATH b7, `changes/WP-PATH.md` 6.4, 6.1, 3.14, 3.15): bộ sinh tất định, Oracle 1 và bộ
+    //! đếm trong khung trên GPU, Oracle 2 và Oracle 4 trên CPU. Đặt trong thư viện vì Oracle 1 cần lưới của cache
+    //! (`Path::fill_mesh`/`stroke_mesh`, `pub(crate)`) và tham chiếu `cfg(test)` (`graphics::path_ref`): test tích hợp ở
+    //! `tests/offscreen/` không thấy chúng. Phần chỉ cần API công khai (Oracle 3 ngoài miền) nằm ở
+    //! `tests/offscreen/path_random.rs`.
+    //!
+    //! **Bộ sinh** (hạt giống [`SEED`]; mỗi ca có hạt riêng theo scale và chỉ số nên tái hiện được một mình): đa giác sao
+    //! `{n/k}` tự cắt; lỗ lồng hai chiều (đa giác hay vòng Bézier); chuỗi Bézier bậc 2/3; đoạn độ dài 0, điểm lặp, gập
+    //! ngược thẳng hàng, đường con một điểm xen kẽ; hình nhỏ hơn 1 px; đa giác và polyline; nét 0,1–40 dp, mọi
+    //! `LineJoin`/`LineCap`, miter limit 1–50; `offset` lẻ; clip lồng 1–3 mức; màu đặc (đục và alpha) và gradient tuyến
+    //! tính/xuyên tâm; toạ độ đặt giữa hai nút snap; cụm 100–250 lớp alpha nhỏ; lớp có trường `StrokeStyle` công khai gán
+    //! NaN/∞/âm/0 hay `offset` tràn (phải bị bỏ và đếm). Toạ độ tới `MAX_PATH_COORD` với scale đẩy tới `MAX_PIXEL_COORD` (ca
+    //! `InvalidPath` có đếm) ở `tests/offscreen/path_random.rs`, vì chúng cần scale > 10 hay đích riêng.
+    //!
+    //! **Oracle 1** (G-1/G-2/G-4 của 6.1): mỗi scale 500 ca, 8 ca mỗi `render` (ô 32 dp), vẽ ở `Msaa::Off` (so tham chiếu 1
+    //! mẫu) và `Msaa::X4` (so tham chiếu 4 mẫu), [`AUTO_RENDERS`] lần vẽ đầu cũng ở `Msaa::Auto`. Tham chiếu là
+    //! `path_ref::Frame` của cùng lưới, vẽ cả khung theo thứ tự list (nét tràn sang ô khác không làm sai phép so). Loại:
+    //! pixel có mẫu không chắc (3.14), pixel gần điểm gián đoạn của gradient (G-4), và ở 4 mẫu trên adapter lọt scissor
+    //! (phép dò `KnownLeak`, WP-MSAA 3.9) hàng kề trên, cột kề trái của scissor của ca có clip; mọi loại đều đếm. In tỉ lệ
+    //! loại gộp, tỉ lệ lớn nhất của một ca và số pixel chỉ qua nhờ khoảng trộn. Không khẳng định gì về cách bộ raster làm
+    //! tròn ngoài mẫu chuẩn (tiền đề 3.14 dò trên chính device trước khi so).
+    //!
+    //! **Phát hiện b7 về mô hình 3.14** (mục 10 b7, chờ PM): pixel đỏ duy nhất của Oracle 1 trên home1 là pixel có mẫu cách
+    //! dưới 1 nút một cạnh biên có đầu mút **ngoài đích**. Chúng được khẳng định đúng tập [`KNOWN_LEAVING_EDGE_PIXELS`] trên
+    //! adapter đã đo; pixel đỏ lớp khác đỏ ở mọi adapter. Không pixel nào bị loại trước khi so.
+    //!
+    //! **Oracle 3** (3.15) trong khung: mỗi `render` cộng `paths_dropped` đúng số lớp sai của list, các bộ đếm khác 0.
+    //!
+    //! **Oracle 2 và 4** (CPU, cùng bộ sinh, `offset = 0`): số vòng quấn và khoảng cách tới đường tâm làm phẳng ở `τ_o`
+    //! theo đúng khoảng an toàn của 6.4; lưới tô bội ≤ 1; lưới nét: in phần trăm mẫu bội > 1.
+    //!
+    //! Tái hiện một ca: `MACON_PATH_RANDOM_CASE=<scale>:<ca>` (scale là chỉ số trong `golden_cpu::SCALES`) chỉ vẽ ca đó, ở
+    //! đúng ô và đích của nó; test in lệnh đầy đủ khi đỏ.
+
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+    use std::f64::consts::TAU;
+    use std::sync::{LazyLock, Mutex};
+
+    use super::*;
+    use crate::display_list::{ClipGroup, ClipShape};
+    use crate::gpu::MSAA_SAMPLES;
+    use crate::gpu::msaa_probe_tests::sample_positions_on;
+    use crate::gpu::msaa_probe_tests::scissor_probe::Verdict;
+    use crate::graphics::gradient::{Paint, RadialGradient};
+    use crate::graphics::path::{LineCap, LineJoin};
+    use crate::offscreen::msaa_budget_tests::START;
+    use crate::offscreen::msaa_tests::probe;
+
+    /// Hạt giống của bộ sinh (in ở đầu mỗi test và trong mọi thông báo đỏ).
+    pub(super) const SEED: u64 = 0x5eed_b007_0064_2000;
+    /// Số ca mỗi scale (4 scale × 500 = 2.000 ca, mỗi ca vẽ ở `Off` và ở `X4`).
+    const CASES_PER_SCALE: usize = 500;
+    /// Cạnh ô của một ca (dp).
+    const TILE: f32 = 32.0;
+    /// Lề trong ô của điểm sinh ra (dp).
+    const MARGIN: f64 = 3.0;
+    const COLS: usize = 4;
+    const ROWS: usize = 2;
+    /// Số ca mỗi `render` (một bit mỗi ca trong mặt nạ chủ pixel `u8`).
+    const PER_RENDER: usize = COLS * ROWS;
+    const CANVAS: Size = Size::new(TILE * COLS as f32, TILE * ROWS as f32);
+    /// Số lần vẽ đầu của mỗi scale cũng vẽ ở `Msaa::Auto` (tập con: 64 ca mỗi scale).
+    const AUTO_RENDERS: usize = 8;
+    /// `τ_o` của Oracle 2 (6.4), px.
+    const ORACLE_TOLERANCE: f64 = 0.01;
+    /// Số mẫu Oracle 2 bốc ngẫu nhiên mỗi lưới (80 % ở 4 mẫu chuẩn, 20 % ở tâm).
+    const ORACLE_SAMPLES: usize = 300;
+    /// Biến môi trường chọn một ca: `<chỉ số scale>:<chỉ số ca>`, vd. `2:317`.
+    const ONLY_ENV: &str = "MACON_PATH_RANDOM_CASE";
+    /// Phần trăm ca tối thiểu có pixel mực được so ở mỗi chế độ (chặn test xanh vì không vẽ gì).
+    const MIN_INKED_PERCENT: usize = 85;
+    /// Mỗi `CLUSTER_EVERY` ca có một cụm lớp mờ (ca có chỉ số `≡ 25`): mỗi bản sao là một lần `Frame::draw` cả khung, phần
+    /// tốn nhất của tham chiếu.
+    const CLUSTER_EVERY: usize = 100;
+    /// Số lớp của một cụm.
+    const CLUSTER_COPIES: std::ops::RangeInclusive<usize> = 100..=250;
+    /// Số dòng chi tiết tối đa khi đỏ.
+    const DETAIL_LINES: usize = 60;
+
+    /// PRNG tất định (xorshift64*), như các test ngẫu nhiên khác của crate.
+    #[derive(Debug, Clone)]
+    struct Rng(u64);
+
+    impl Rng {
+        fn new(seed: u64) -> Self {
+            let mut rng = Self(seed | 1);
+            for _ in 0..4 {
+                rng.next();
+            }
+            rng
+        }
+
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        }
+
+        fn unit(&mut self) -> f64 {
+            (self.next() >> 11) as f64 / (1_u64 << 53) as f64
+        }
+
+        fn range(&mut self, lo: f64, hi: f64) -> f64 {
+            lo + (hi - lo) * self.unit()
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+
+        fn chance(&mut self, p: f64) -> bool {
+            self.unit() < p
+        }
+    }
+
+    /// Hạt riêng của ca `index` ở scale thứ `scale_index`.
+    fn case_seed(scale_index: usize, index: usize) -> u64 {
+        SEED ^ ((scale_index as u64 + 1) << 48)
+            ^ (index as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    }
+
+    /// Đoạn của bộ sinh (dp, `f32` như `Point`), giữ riêng để Oracle 2 không đọc lại lyon.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Seg {
+        Move([f32; 2]),
+        Line([f32; 2]),
+        Quad([f32; 2], [f32; 2]),
+        Cubic([f32; 2], [f32; 2], [f32; 2]),
+        Close,
+    }
+
+    impl Seg {
+        fn map(self, f: impl Fn([f32; 2]) -> [f32; 2]) -> Self {
+            match self {
+                Seg::Move(p) => Seg::Move(f(p)),
+                Seg::Line(p) => Seg::Line(f(p)),
+                Seg::Quad(c, p) => Seg::Quad(f(c), f(p)),
+                Seg::Cubic(c1, c2, p) => Seg::Cubic(f(c1), f(c2), f(p)),
+                Seg::Close => Seg::Close,
+            }
+        }
+    }
+
+    fn build(segs: &[Seg]) -> Option<Path> {
+        let p = |v: [f32; 2]| pt(v[0], v[1]);
+        let mut b = PathBuilder::new();
+        for s in segs {
+            match *s {
+                Seg::Move(a) => b.move_to(p(a)),
+                Seg::Line(a) => b.line_to(p(a)),
+                Seg::Quad(c, a) => b.quad_to(p(c), p(a)),
+                Seg::Cubic(c1, c2, a) => b.cubic_to(p(c1), p(c2), p(a)),
+                Seg::Close => b.close(),
+            };
+        }
+        b.finish().ok()
+    }
+
+    /// Loại hình của bộ sinh (6.4).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Kind {
+        Star,
+        Holes,
+        Bezier,
+        Degenerate,
+        Tiny,
+        Polygon,
+        Polyline,
+        /// Cụm 100–250 lớp alpha nhỏ của cùng một hình.
+        Cluster,
+    }
+
+    const SHAPES: [Kind; 7] = [
+        Kind::Star,
+        Kind::Holes,
+        Kind::Bezier,
+        Kind::Degenerate,
+        Kind::Tiny,
+        Kind::Polygon,
+        Kind::Polyline,
+    ];
+
+    /// Một lớp path của ca.
+    #[derive(Debug, Clone)]
+    struct Layer {
+        segs: Vec<Seg>,
+        path: Path,
+        style: PathStyle,
+        color: Color,
+        paint: Option<Paint>,
+        offset: Point,
+        /// Số lần vẽ liên tiếp (cụm lớp mờ: 100–250; còn lại 1).
+        copies: usize,
+        /// `false`: trường `StrokeStyle` hay `offset` bị gán giá trị sai: bộ vẽ phải bỏ và đếm `paths_dropped` (3.15),
+        /// tham chiếu không vẽ.
+        valid: bool,
+    }
+
+    impl Layer {
+        fn primitive(&self) -> PathPrimitive {
+            let base =
+                super::primitive(&self.path, self.style, self.color).with_offset(self.offset);
+            match &self.paint {
+                Some(paint) => base.with_paint(paint.clone()),
+                None => base,
+            }
+        }
+
+        fn round(&self) -> bool {
+            matches!(self.style, PathStyle::Stroke(s) if s.join == LineJoin::Round && s.cap == LineCap::Round)
+        }
+
+        fn curved(&self) -> bool {
+            self.segs
+                .iter()
+                .any(|s| matches!(s, Seg::Quad(..) | Seg::Cubic(..)))
+        }
+    }
+
+    /// Một ca: các lớp (vẽ theo thứ tự), chuỗi clip lồng (ngoài → trong, dp; rỗng = không clip) và nhãn tính năng (cho
+    /// test phủ của bộ sinh).
+    #[derive(Debug, Clone)]
+    struct Case {
+        scale_index: usize,
+        index: usize,
+        kind: Kind,
+        layers: Vec<Layer>,
+        clips: Vec<Rect>,
+        tags: Vec<&'static str>,
+    }
+
+    impl Case {
+        fn slot(&self) -> usize {
+            self.index % PER_RENDER
+        }
+
+        /// Số lớp bộ vẽ phải bỏ và đếm.
+        fn invalid_layers(&self) -> u64 {
+            self.layers.iter().filter(|l| !l.valid).count() as u64
+        }
+
+        /// Mô tả đầy đủ (không có số nhận dạng của `Path`): đủ để dựng lại ca.
+        fn describe(&self) -> String {
+            let layers: Vec<String> = self
+                .layers
+                .iter()
+                .map(|l| {
+                    format!(
+                        "{{segs {:?}, style {:?}, color {:?}, paint {:?}, offset {:?}, copies {}, valid {}}}",
+                        l.segs, l.style, l.color, l.paint, l.offset, l.copies, l.valid
+                    )
+                })
+                .collect();
+            format!(
+                "ca {} scale {} ({:?}), clip {:?}, lớp [{}]",
+                self.index,
+                golden_cpu::SCALES[self.scale_index].1,
+                self.kind,
+                self.clips,
+                layers.join(", ")
+            )
+        }
+    }
+
+    /// Gốc (dp) của ô của ca `index`.
+    fn slot_origin(index: usize) -> [f64; 2] {
+        let slot = index % PER_RENDER;
+        [
+            (slot % COLS) as f64 * f64::from(TILE),
+            (slot / COLS) as f64 * f64::from(TILE),
+        ]
+    }
+
+    /// Bút dựng đoạn trong một ô: toạ độ trong ô (dp, `f64`) đổi sang toạ độ đích `f32`.
+    struct Pen {
+        origin: [f64; 2],
+        segs: Vec<Seg>,
+    }
+
+    impl Pen {
+        fn at(&self, p: [f64; 2]) -> [f32; 2] {
+            [
+                (self.origin[0] + p[0]) as f32,
+                (self.origin[1] + p[1]) as f32,
+            ]
+        }
+        fn move_to(&mut self, p: [f64; 2]) {
+            let p = self.at(p);
+            self.segs.push(Seg::Move(p));
+        }
+        fn line_to(&mut self, p: [f64; 2]) {
+            let p = self.at(p);
+            self.segs.push(Seg::Line(p));
+        }
+        fn quad_to(&mut self, c: [f64; 2], p: [f64; 2]) {
+            let (c, p) = (self.at(c), self.at(p));
+            self.segs.push(Seg::Quad(c, p));
+        }
+        fn cubic_to(&mut self, c1: [f64; 2], c2: [f64; 2], p: [f64; 2]) {
+            let (c1, c2, p) = (self.at(c1), self.at(c2), self.at(p));
+            self.segs.push(Seg::Cubic(c1, c2, p));
+        }
+        fn close(&mut self) {
+            self.segs.push(Seg::Close);
+        }
+    }
+
+    /// Điểm ngẫu nhiên trong ô; `lattice`: làm tròn về bội 0,5 dp (mẫu dễ nằm đúng trên cạnh).
+    fn local_point(rng: &mut Rng, lattice: bool) -> [f64; 2] {
+        let hi = f64::from(TILE) - MARGIN;
+        let p = [rng.range(MARGIN, hi), rng.range(MARGIN, hi)];
+        if lattice {
+            p.map(|v| (v * 2.0).round() / 2.0)
+        } else {
+            p
+        }
+    }
+
+    fn lerp(a: [f64; 2], b: [f64; 2], t: f64) -> [f64; 2] {
+        [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+    }
+
+    /// Hình ngẫu nhiên loại `kind` vào `pen`; ghi nhãn tính năng vào `tags`.
+    fn random_shape(
+        rng: &mut Rng,
+        kind: Kind,
+        scale: f32,
+        pen: &mut Pen,
+        tags: &mut Vec<&'static str>,
+    ) {
+        let lattice = rng.chance(0.3);
+        if lattice {
+            tags.push("lattice");
+        }
+        let c = f64::from(TILE) / 2.0;
+        match kind {
+            Kind::Star | Kind::Cluster => {
+                let n = 5 + rng.below(9);
+                let k = 2 + rng.below(((n - 1) / 2 - 1).max(1));
+                let r = rng.range(6.0, c - MARGIN);
+                let (cx, cy) = (c + rng.range(-1.5, 1.5), c + rng.range(-1.5, 1.5));
+                let a0 = rng.range(0.0, TAU);
+                for i in 0..n {
+                    let a = a0 + TAU * ((i * k) % n) as f64 / n as f64;
+                    let p = [cx + r * a.cos(), cy + r * a.sin()];
+                    if i == 0 {
+                        pen.move_to(p)
+                    } else {
+                        pen.line_to(p)
+                    }
+                }
+                pen.close();
+                tags.push("star");
+            }
+            Kind::Holes => {
+                let rings = 2 + rng.below(2);
+                let mut dirs = [false; 2];
+                for j in 0..rings {
+                    let r = (c - MARGIN) * (1.0 - 0.3 * j as f64);
+                    let forward = rng.chance(0.5);
+                    dirs[usize::from(forward)] = true;
+                    let dir = if forward { 1.0 } else { -1.0 };
+                    let a0 = rng.range(0.0, TAU);
+                    let at = |a: f64| [c + r * a.cos(), c + r * a.sin()];
+                    if rng.chance(0.3) {
+                        // Vòng bốn cung Bézier bậc 3 xấp xỉ tròn.
+                        let kappa = 0.552_284_75 * r * dir;
+                        let tangent = |a: f64| [-a.sin(), a.cos()];
+                        pen.move_to(at(a0));
+                        for i in 0..4 {
+                            let (a, b) = (
+                                a0 + dir * TAU * i as f64 / 4.0,
+                                a0 + dir * TAU * (i + 1) as f64 / 4.0,
+                            );
+                            let (ta, tb) = (tangent(a), tangent(b));
+                            let (pa, pb) = (at(a), at(b));
+                            pen.cubic_to(
+                                [pa[0] + kappa * ta[0], pa[1] + kappa * ta[1]],
+                                [pb[0] - kappa * tb[0], pb[1] - kappa * tb[1]],
+                                pb,
+                            );
+                        }
+                        tags.push("cubic");
+                    } else {
+                        let sides = 3 + rng.below(4);
+                        for i in 0..sides {
+                            let p = at(a0 + dir * TAU * i as f64 / sides as f64);
+                            if i == 0 {
+                                pen.move_to(p)
+                            } else {
+                                pen.line_to(p)
+                            }
+                        }
+                    }
+                    pen.close();
+                }
+                tags.push("holes");
+                if dirs == [true, true] {
+                    tags.push("holes-both-directions");
+                }
+            }
+            Kind::Bezier => {
+                pen.move_to(local_point(rng, lattice));
+                for _ in 0..2 + rng.below(4) {
+                    let p = local_point(rng, lattice);
+                    if rng.chance(0.5) {
+                        pen.quad_to(local_point(rng, lattice), p);
+                        tags.push("quad");
+                    } else {
+                        let c1 = local_point(rng, lattice);
+                        pen.cubic_to(c1, local_point(rng, lattice), p);
+                        tags.push("cubic");
+                    }
+                }
+                if rng.chance(0.5) {
+                    pen.close();
+                }
+            }
+            Kind::Degenerate => {
+                let mut last = local_point(rng, lattice);
+                pen.move_to(last);
+                for _ in 0..4 + rng.below(6) {
+                    let q = local_point(rng, lattice);
+                    match rng.below(6) {
+                        0 => {
+                            pen.line_to(last);
+                            tags.push("zero-length");
+                        }
+                        1 => {
+                            pen.line_to(q);
+                            pen.line_to(q);
+                            last = q;
+                            tags.push("repeated-point");
+                        }
+                        2 => {
+                            pen.line_to(q);
+                            pen.line_to(last);
+                            tags.push("fold-back");
+                        }
+                        3 => {
+                            let mid = lerp(last, q, rng.range(0.3, 0.7));
+                            pen.line_to(q);
+                            pen.line_to(mid);
+                            last = mid;
+                            tags.push("collinear-fold-back");
+                        }
+                        4 => {
+                            pen.move_to(q);
+                            if rng.chance(0.5) {
+                                pen.line_to(q);
+                            }
+                            last = local_point(rng, lattice);
+                            pen.move_to(last);
+                            tags.push("single-point-subpath");
+                        }
+                        _ => {
+                            pen.quad_to(local_point(rng, lattice), q);
+                            last = q;
+                            tags.push("quad");
+                        }
+                    }
+                }
+                if rng.chance(0.3) {
+                    pen.close();
+                }
+            }
+            Kind::Tiny => {
+                // Cạnh dưới 1 px ở scale của ca.
+                let size = rng.range(0.2, 0.95) / f64::from(scale);
+                let o = local_point(rng, false);
+                let tiny =
+                    |rng: &mut Rng| [o[0] + rng.range(0.0, size), o[1] + rng.range(0.0, size)];
+                pen.move_to(tiny(rng));
+                for _ in 0..2 + rng.below(3) {
+                    if rng.chance(0.3) {
+                        let c1 = tiny(rng);
+                        pen.quad_to(c1, tiny(rng));
+                    } else {
+                        pen.line_to(tiny(rng));
+                    }
+                }
+                pen.close();
+                tags.push("tiny");
+            }
+            Kind::Polygon => {
+                pen.move_to(local_point(rng, lattice));
+                for _ in 0..2 + rng.below(10) {
+                    pen.line_to(local_point(rng, lattice));
+                }
+                pen.close();
+                tags.push("polygon");
+            }
+            Kind::Polyline => {
+                pen.move_to(local_point(rng, lattice));
+                for _ in 0..1 + rng.below(7) {
+                    pen.line_to(local_point(rng, lattice));
+                }
+                tags.push("polyline");
+            }
+        }
+    }
+
+    /// Toạ độ dp mà `toạ độ × scale` (`f32`, như `Path::prepare`) rơi sát điểm giữa hai nút snap 1/256 px.
+    fn half_node(v: f32, scale: f32) -> f32 {
+        let nodes = (f64::from(v * scale) * 256.0).floor();
+        ((nodes + 0.5) / 256.0 / f64::from(scale)) as f32
+    }
+
+    fn random_stroke(rng: &mut Rng, tags: &mut Vec<&'static str>) -> Option<StrokeStyle> {
+        let width = if rng.chance(0.1) {
+            rng.range(12.0, 40.0)
+        } else if rng.chance(0.25) {
+            rng.range(0.1, 1.0)
+        } else {
+            rng.range(1.0, 12.0)
+        };
+        let (join, cap) = if rng.chance(0.3) {
+            (LineJoin::Round, LineCap::Round)
+        } else {
+            (
+                [LineJoin::Miter, LineJoin::Round, LineJoin::Bevel][rng.below(3)],
+                [LineCap::Butt, LineCap::Round, LineCap::Square][rng.below(3)],
+            )
+        };
+        let miter = rng.range(1.0, 50.0);
+        tags.push(match join {
+            LineJoin::Miter => "join-miter",
+            LineJoin::Round => "join-round",
+            _ => "join-bevel",
+        });
+        tags.push(match cap {
+            LineCap::Butt => "cap-butt",
+            LineCap::Round => "cap-round",
+            _ => "cap-square",
+        });
+        if width < 0.5 {
+            tags.push("stroke-thin");
+        }
+        if width > 30.0 {
+            tags.push("stroke-wide");
+        }
+        if miter < 2.0 {
+            tags.push("miter-low");
+        }
+        if miter > 40.0 {
+            tags.push("miter-high");
+        }
+        StrokeStyle::new(width as f32)
+            .ok()?
+            .with_join(join)
+            .with_cap(cap)
+            .with_miter_limit(miter as f32)
+            .ok()
+    }
+
+    fn random_color(rng: &mut Rng, alpha: f64) -> Color {
+        Color::new(
+            rng.unit() as f32,
+            rng.unit() as f32,
+            rng.unit() as f32,
+            alpha as f32,
+        )
+    }
+
+    /// Gradient ngẫu nhiên quanh ô (hệ của path, dp): 2–4 stop trên lưới 0,25 (stop trùng offset là chuyển cứng), alpha
+    /// ngẫu nhiên ở 40 % stop, mọi `Spread`.
+    fn random_gradient(
+        rng: &mut Rng,
+        origin: [f64; 2],
+        tags: &mut Vec<&'static str>,
+    ) -> Option<Paint> {
+        let mut offsets: Vec<f32> = (0..2 + rng.below(3))
+            .map(|_| rng.below(5) as f32 / 4.0)
+            .collect();
+        offsets.sort_by(f32::total_cmp);
+        let stops: Vec<GradientStop> = offsets
+            .into_iter()
+            .map(|o| {
+                let alpha = if rng.chance(0.4) {
+                    rng.range(0.2, 1.0)
+                } else {
+                    1.0
+                };
+                GradientStop::new(o, random_color(rng, alpha))
+            })
+            .collect();
+        let spread = [Spread::Clamp, Spread::Repeat, Spread::Reflect][rng.below(3)];
+        let centre = [
+            origin[0] + rng.range(4.0, 28.0),
+            origin[1] + rng.range(4.0, 28.0),
+        ];
+        let p = |v: [f64; 2]| pt(v[0] as f32, v[1] as f32);
+        if rng.chance(0.5) {
+            let (a, length) = (rng.range(0.0, TAU), rng.range(4.0, 40.0));
+            let end = [centre[0] + length * a.cos(), centre[1] + length * a.sin()];
+            tags.push("linear");
+            LinearGradient::new(p(centre), p(end), stops, spread)
+                .ok()
+                .map(Paint::Linear)
+        } else {
+            tags.push("radial");
+            RadialGradient::new(p(centre), rng.range(2.0, 30.0) as f32, stops, spread)
+                .ok()
+                .map(Paint::Radial)
+        }
+    }
+
+    /// `offset` lẻ (dp): ngẫu nhiên, từ tập các giá trị lẻ quen, hay bội lẻ của 1/512 dp.
+    fn odd_offset(rng: &mut Rng) -> Point {
+        match rng.below(3) {
+            0 => pt(rng.range(-2.0, 2.0) as f32, rng.range(-2.0, 2.0) as f32),
+            1 => {
+                const ODD: [[f32; 2]; 4] =
+                    [[0.375, -0.625], [1.0 / 3.0, 0.1], [0.5, 0.75], [-1.3, 0.2]];
+                let o = ODD[rng.below(ODD.len())];
+                pt(o[0], o[1])
+            }
+            _ => {
+                let mut v = || (2 * rng.below(1024) + 1) as f32 / 512.0 - 2.0;
+                pt(v(), v())
+            }
+        }
+    }
+
+    /// Một lớp hợp lệ loại `kind` trong ô `origin`; `None` khi `PathBuilder`/kiểu nét từ chối (bộ sinh thử lại).
+    fn random_layer(
+        rng: &mut Rng,
+        kind: Kind,
+        scale: f32,
+        origin: [f64; 2],
+        half_snap: bool,
+        tags: &mut Vec<&'static str>,
+    ) -> Option<Layer> {
+        let mut pen = Pen {
+            origin,
+            segs: Vec::new(),
+        };
+        random_shape(rng, kind, scale, &mut pen, tags);
+        let segs: Vec<Seg> = if half_snap {
+            pen.segs
+                .iter()
+                .map(|s| s.map(|p| [half_node(p[0], scale), half_node(p[1], scale)]))
+                .collect()
+        } else {
+            pen.segs
+        };
+        let stroke = match kind {
+            Kind::Polyline => rng.chance(0.85),
+            _ => rng.chance(0.4),
+        };
+        let style = if stroke {
+            tags.push("stroke");
+            PathStyle::Stroke(random_stroke(rng, tags)?)
+        } else if rng.chance(0.5) {
+            tags.push("nonzero");
+            PathStyle::Fill(FillRule::NonZero)
+        } else {
+            tags.push("evenodd");
+            PathStyle::Fill(FillRule::EvenOdd)
+        };
+        let (color, paint) = match rng.below(10) {
+            0..=3 => {
+                tags.push("solid-opaque");
+                (random_color(rng, 1.0), None)
+            }
+            4..=7 => {
+                tags.push("solid-alpha");
+                let alpha = rng.range(0.05, 0.95);
+                (random_color(rng, alpha), None)
+            }
+            _ => {
+                let fallback = random_color(rng, 1.0);
+                (fallback, random_gradient(rng, origin, tags))
+            }
+        };
+        let offset = if rng.chance(0.5) {
+            pt(0.0, 0.0)
+        } else {
+            tags.push("offset-odd");
+            odd_offset(rng)
+        };
+        Some(Layer {
+            path: build(&segs)?,
+            segs,
+            style,
+            color,
+            paint,
+            offset,
+            copies: 1,
+            valid: true,
+        })
+    }
+
+    /// Lớp mà bộ vẽ phải bỏ và đếm `paths_dropped`, không `over_budget` (3.15): trường `StrokeStyle` công khai gán
+    /// NaN/∞/âm/0, độ rộng × scale vượt `MAX_PIXEL_COORD`, hay `offset` không hữu hạn hoặc tràn.
+    fn invalid_layer(
+        rng: &mut Rng,
+        origin: [f64; 2],
+        tags: &mut Vec<&'static str>,
+    ) -> Option<Layer> {
+        let mut pen = Pen {
+            origin,
+            segs: Vec::new(),
+        };
+        pen.move_to(local_point(rng, false));
+        for _ in 0..3 {
+            pen.line_to(local_point(rng, false));
+        }
+        let mut style = StrokeStyle::new(2.0).ok()?;
+        let mut offset = pt(0.0, 0.0);
+        match rng.below(11) {
+            0 => style.width = f32::NAN,
+            1 => style.width = f32::INFINITY,
+            2 => style.width = f32::NEG_INFINITY,
+            3 => style.width = -(rng.range(0.1, 10.0) as f32),
+            4 => style.width = 0.0,
+            5 => style.miter_limit = f32::NAN,
+            6 => style.miter_limit = f32::INFINITY,
+            7 => style.miter_limit = rng.range(-5.0, 0.99) as f32,
+            // × mọi scale của bộ sinh (≥ 1) vượt `MAX_PIXEL_COORD` = 1e7 px.
+            8 => style.width = 2.0e7,
+            9 => offset = pt(f32::INFINITY, 0.0),
+            _ => offset = pt(0.0, -2.0e7),
+        }
+        tags.push(if offset == pt(0.0, 0.0) {
+            "invalid-stroke"
+        } else {
+            "invalid-offset"
+        });
+        Some(Layer {
+            path: build(&pen.segs)?,
+            segs: pen.segs,
+            style: PathStyle::Stroke(style),
+            color: Color::WHITE,
+            paint: None,
+            offset,
+            copies: 1,
+            valid: false,
+        })
+    }
+
+    /// Chuỗi 1–3 clip lồng quanh ô, toạ độ lẻ (dp).
+    fn random_clips(rng: &mut Rng, origin: [f64; 2], tags: &mut Vec<&'static str>) -> Vec<Rect> {
+        let depth = 1 + rng.below(3);
+        tags.push(["clip-1", "clip-2", "clip-3"][depth - 1]);
+        (0..depth)
+            .map(|_| {
+                let (x0, y0) = (rng.range(-2.0, 18.0), rng.range(-2.0, 18.0));
+                let (w, h) = (rng.range(8.0, 34.0 - x0), rng.range(8.0, 34.0 - y0));
+                Rect::new(
+                    pt((origin[0] + x0) as f32, (origin[1] + y0) as f32),
+                    Size::new(w as f32, h as f32),
+                )
+            })
+            .collect()
+    }
+
+    fn try_case(rng: &mut Rng, scale_index: usize, index: usize) -> Option<Case> {
+        let scale = golden_cpu::SCALES[scale_index].0;
+        let origin = slot_origin(index);
+        let mut tags = Vec::new();
+        let kind = if index % CLUSTER_EVERY == 25 {
+            Kind::Cluster
+        } else {
+            SHAPES[rng.below(SHAPES.len())]
+        };
+        let half_snap = kind != Kind::Cluster && rng.chance(0.1);
+        if half_snap {
+            tags.push("half-snap");
+        }
+        let count = if kind != Kind::Cluster && rng.chance(0.2) {
+            2 + rng.below(2)
+        } else {
+            1
+        };
+        let mut layers = Vec::new();
+        for i in 0..count {
+            let k = if i == 0 {
+                kind
+            } else {
+                SHAPES[rng.below(SHAPES.len())]
+            };
+            layers.push(random_layer(rng, k, scale, origin, half_snap, &mut tags)?);
+        }
+        if kind == Kind::Cluster {
+            let layer = &mut layers[0];
+            layer.copies = CLUSTER_COPIES.start()
+                + rng.below(CLUSTER_COPIES.end() - CLUSTER_COPIES.start() + 1);
+            layer.color = Color::new(
+                rng.range(0.6, 1.0) as f32,
+                rng.range(0.6, 1.0) as f32,
+                rng.range(0.6, 1.0) as f32,
+                rng.range(0.005, 0.03) as f32,
+            );
+            layer.paint = None;
+            tags.push("cluster");
+        }
+        let clips = if kind != Kind::Cluster && rng.chance(0.15) {
+            random_clips(rng, origin, &mut tags)
+        } else {
+            Vec::new()
+        };
+        // Lớp sai chỉ ở ca không clip: lớp sai không bị cull nên luôn đếm, nhưng ca không clip giữ phép đếm đơn giản.
+        if clips.is_empty() && kind != Kind::Cluster && rng.chance(0.06) {
+            layers.push(invalid_layer(rng, origin, &mut tags)?);
+        }
+        Some(Case {
+            scale_index,
+            index,
+            kind,
+            layers,
+            clips,
+            tags,
+        })
+    }
+
+    /// Ca `index` của scale thứ `scale_index`, tất định theo [`case_seed`]. Bộ sinh thử lại (cùng luồng ngẫu nhiên) khi
+    /// `PathBuilder` từ chối (vd. mọi điểm trùng nhau sau khi đặt giữa hai nút snap).
+    fn generate(scale_index: usize, index: usize) -> Case {
+        let mut rng = Rng::new(case_seed(scale_index, index));
+        for _ in 0..64 {
+            if let Some(case) = try_case(&mut rng, scale_index, index) {
+                return case;
+            }
+        }
+        panic!("seed 0x{SEED:x}: ca {scale_index}:{index} không dựng được sau 64 lần thử");
+    }
+
+    /// Ca được chọn bằng [`ONLY_ENV`], nếu có.
+    fn only_case() -> Option<(usize, usize)> {
+        let v = std::env::var(ONLY_ENV).ok()?;
+        let (s, i) = v.split_once(':')?;
+        Some((s.trim().parse().ok()?, i.trim().parse().ok()?))
+    }
+
+    /// List của một lần vẽ: mỗi ca theo thứ tự, lớp theo thứ tự (`copies` lần mỗi lớp), trong chuỗi clip của ca.
+    fn batch_list(cases: &[Case]) -> DisplayList {
+        let mut list = DisplayList::new();
+        for case in cases {
+            let mut content = DisplayList::new();
+            for layer in &case.layers {
+                for _ in 0..layer.copies {
+                    content.push_path(layer.primitive());
+                }
+            }
+            let Some((outer, inner)) = case.clips.split_first() else {
+                for p in content.iter() {
+                    let Primitive::Path(p) = p else {
+                        unreachable!()
+                    };
+                    list.push_path(p.clone());
+                }
+                continue;
+            };
+            for r in inner.iter().rev() {
+                let mut wrapped = DisplayList::new();
+                wrapped.push_clip(ClipGroup::new(ClipShape::Rect(*r), content).expect("clip"));
+                content = wrapped;
+            }
+            list.push_clip(ClipGroup::new(ClipShape::Rect(*outer), content).expect("clip"));
+        }
+        list
+    }
+
+    /// Scissor (pixel `[x0, x1) × [y0, y1)`) của chuỗi clip `chain` trên đích `size`: mỗi hình như `gpu/clip.rs`
+    /// `PixelRect::from_clip` (gốc làm tròn, cỡ `ceil` như `physical_size`), giao dần từ cả đích; `None` khi rỗng.
+    fn scissor(chain: &[Rect], scale: f32, (width, height): (u32, u32)) -> Option<[i64; 4]> {
+        chain
+            .iter()
+            .try_fold([0, 0, i64::from(width), i64::from(height)], |acc, r| {
+                let x0 = (r.origin.x * scale).round() as i64;
+                let y0 = (r.origin.y * scale).round() as i64;
+                let w = (r.size.width * scale).max(0.0).ceil() as i64;
+                let h = (r.size.height * scale).max(0.0).ceil() as i64;
+                let b = [
+                    acc[0].max(x0),
+                    acc[1].max(y0),
+                    acc[2].min(x0 + w),
+                    acc[3].min(y0 + h),
+                ];
+                (b[0] < b[2] && b[1] < b[3]).then_some(b)
+            })
+    }
+
+    /// Vùng trừ ở 4 mẫu trên adapter lọt scissor (WP-MSAA 3.9, như `msaa_random_tests::leak_zone`): hàng kề trên và cột
+    /// kề trái (kể cả góc) của mỗi scissor, trong đích.
+    fn leak_zone(scissors: &[[i64; 4]], (width, height): (u32, u32)) -> Vec<bool> {
+        let mut zone = vec![false; width as usize * height as usize];
+        let mut mark = |x: i64, y: i64| {
+            if (0..i64::from(width)).contains(&x) && (0..i64::from(height)).contains(&y) {
+                zone[(y * i64::from(width) + x) as usize] = true;
+            }
+        };
+        for &[x0, y0, x1, y1] in scissors {
+            for x in x0 - 1..x1 {
+                mark(x, y0 - 1);
+            }
+            for y in y0 - 1..y1 {
+                mark(x0 - 1, y);
+            }
+        }
+        zone
+    }
+
+    /// Lưới cache của `layer` ở `scale` (tolerance hiệu lực của bộ vẽ, pixel, `offset = 0`).
+    fn mesh_for(layer: &Layer, scale: f32) -> Result<Mesh, Error> {
+        let tolerance = effective_tolerance(layer.path.pixel_extent(scale));
+        match layer.style {
+            PathStyle::Fill(rule) => layer.path.fill_mesh(rule, scale, tolerance),
+            PathStyle::Stroke(stroke) => layer.path.stroke_mesh(&stroke, scale, tolerance),
+        }
+    }
+
+    /// Một lớp hợp lệ đặt trên đích: lưới dịch theo `offset` như bộ vẽ, nguồn màu, số lần vẽ, scissor của ca (`None`: rỗng)
+    /// và ô của ca.
+    struct Placed {
+        slot: usize,
+        raster: Raster,
+        color: Color,
+        paint: Option<Paint>,
+        offset: Point,
+        copies: usize,
+        scissor: Option<[i64; 4]>,
+    }
+
+    fn place(cases: &[Case], scale: f32, target: Target) -> Vec<Placed> {
+        let mut placed = Vec::new();
+        for case in cases {
+            let scissor = scissor(&case.clips, scale, (target.width, target.height));
+            for layer in case.layers.iter().filter(|l| l.valid) {
+                let mesh = mesh_for(layer, scale).unwrap_or_else(|e| {
+                    panic!(
+                        "seed 0x{SEED:x}: lớp hợp lệ không có lưới ({e}): {}",
+                        case.describe()
+                    )
+                });
+                placed.push(Placed {
+                    slot: case.slot(),
+                    raster: path_ref::path_raster(&mesh, layer.offset, scale, target),
+                    color: layer.color,
+                    paint: layer.paint.clone(),
+                    offset: layer.offset,
+                    copies: layer.copies,
+                    scissor,
+                });
+            }
+        }
+        placed
+    }
+
+    /// Tham chiếu của một lần vẽ ở một chế độ.
+    struct Reference {
+        frame: Frame,
+        mode: Mode,
+        /// Bề rộng đích (pixel).
+        width: usize,
+        /// Pixel gần điểm gián đoạn của gradient mà một lớp phủ trong scissor của nó (G-4).
+        gradient: Vec<bool>,
+        /// Bit `1 << ô` của mọi ca có mẫu phủ pixel trong scissor của ca.
+        owners: Vec<u8>,
+        /// Số lần trộn hiệu lực của từng mẫu, chỉ trong scissor, đếm lại từ lớp alpha 1 như `Frame::draw`.
+        blends: Vec<u16>,
+        /// `(mẫu không chắc, mẫu cách cạnh biên ≤ 1 px)` của từng ô, trong scissor của ca.
+        uncertain: [(usize, usize); PER_RENDER],
+    }
+
+    /// Vẽ `placed` theo thứ tự vào tham chiếu `mode`. Clip: nguồn ngoài scissor là `[0; 4]` (premultiplied trong suốt):
+    /// `mid`/`lo`/`hi` của mẫu đó không đổi, nhưng `Frame` vẫn đếm nó là một lần trộn; vì vậy số lần trộn dùng để nhận nhờ
+    /// khoảng trộn đếm lại riêng ở [`Reference::blends`], chỉ trong scissor ([`judge`]).
+    fn reference(placed: &[Placed], scale: f32, target: Target, mode: Mode) -> Reference {
+        let background = golden_cpu::composite([0.0; 4], BACKGROUND);
+        let mut frame = Frame::new(target, mode, background);
+        let (n, width) = (mode.count(), target.width as usize);
+        let mut gradient = vec![false; target.pixels()];
+        let owners = RefCell::new(vec![0_u8; target.pixels()]);
+        let mut blends = vec![0_u16; target.pixels() * n];
+        let mut uncertain = [(0, 0); PER_RENDER];
+        for p in placed {
+            let Some(s) = p.scissor else { continue };
+            let inside = |x: u32, y: u32| {
+                let (x, y) = (i64::from(x), i64::from(y));
+                s[0] <= x && x < s[2] && s[1] <= y && y < s[3]
+            };
+            let source = path_ref::path_source(p.color, p.paint.as_ref(), scale, p.offset);
+            let bit = 1_u8 << p.slot;
+            let first = |x: u32, y: u32| {
+                if !inside(x, y) {
+                    return [0.0; 4];
+                }
+                owners.borrow_mut()[y as usize * width + x as usize] |= bit;
+                source(x, y)
+            };
+            frame.draw(&p.raster, &first);
+            let clipped = |x: u32, y: u32| if inside(x, y) { source(x, y) } else { [0.0; 4] };
+            for _ in 1..p.copies {
+                frame.draw(&p.raster, &clipped);
+            }
+            let copies = u16::try_from(p.copies).unwrap_or(u16::MAX);
+            p.raster.for_each_cover(mode, |_, x, y, i| {
+                if !inside(x, y) {
+                    return;
+                }
+                let k = (y as usize * width + x as usize) * n + i;
+                blends[k] = if source(x, y)[3] >= 1.0 {
+                    1
+                } else {
+                    blends[k].saturating_add(copies)
+                };
+                if let Some(paint) = &p.paint
+                    && path_ref::near_discontinuity(
+                        paint,
+                        path_ref::centre_in_path(x, y, scale, p.offset),
+                    )
+                {
+                    gradient[y as usize * width + x as usize] = true;
+                }
+            });
+            let u = p.raster.uncertainty(mode);
+            for y in s[1]..s[3] {
+                for x in s[0]..s[2] {
+                    for i in 0..n {
+                        let k = (y as usize * width + x as usize) * n + i;
+                        uncertain[p.slot].0 += usize::from(u.uncertain[k]);
+                        uncertain[p.slot].1 += usize::from(u.near[k]);
+                    }
+                }
+            }
+        }
+        Reference {
+            frame,
+            mode,
+            width,
+            gradient,
+            owners: owners.into_inner(),
+            blends,
+            uncertain,
+        }
+    }
+
+    /// Kết quả so một ảnh GPU với tham chiếu (G-1/G-2/G-4 của 6.1).
+    #[derive(Debug, Default)]
+    struct Judged {
+        comparison: Comparison,
+        /// Pixel bị loại (mẫu không chắc ∪ gần gián đoạn gradient ∪ vùng trừ lọt scissor).
+        excluded: Vec<bool>,
+        /// Số pixel của từng mặt nạ (có thể chồng nhau): mẫu không chắc, gradient, vùng trừ.
+        uncertain_px: usize,
+        gradient_px: usize,
+        leak_px: usize,
+        /// `(x, y, GPU, tham chiếu)` ngoài dung sai: của `Frame::compare_masked`, cộng pixel `Frame` nhận nhờ khoảng trộn
+        /// mà không mẫu nào nhận quá 2 lần trộn hiệu lực (lần "trộn" trong suốt ngoài scissor không tính).
+        failures: Vec<(u32, u32, [u8; 4], [u8; 4])>,
+        /// Pixel chỉ qua nhờ khoảng trộn (đã kiểm lại như trên).
+        interval_only: usize,
+    }
+
+    /// So ảnh `gpu` với `reference`: `Frame::compare_masked` với mặt nạ gradient ∪ `leak`, rồi kiểm lại mọi pixel mà nó
+    /// nhận nhờ khoảng trộn bằng số lần trộn hiệu lực [`Reference::blends`].
+    fn judge(reference: &Reference, gpu: &[[u8; 4]], leak: &[bool]) -> Judged {
+        let frame = &reference.frame;
+        let width = reference.width;
+        let skip: Vec<bool> = reference
+            .gradient
+            .iter()
+            .zip(leak)
+            .map(|(&g, &l)| g || l)
+            .collect();
+        let c = frame.compare_masked(gpu, &skip);
+        let failed: std::collections::BTreeSet<(u32, u32)> =
+            c.failures.iter().map(|f| (f.0, f.1)).collect();
+        let image = frame.image();
+        let n = reference.mode.count();
+        let mut out = Judged {
+            failures: c.failures.clone(),
+            interval_only: c.interval_only,
+            excluded: vec![false; gpu.len()],
+            ..Judged::default()
+        };
+        for (i, (&got, &want)) in gpu.iter().zip(&image).enumerate() {
+            let (x, y) = ((i % width) as u32, (i / width) as u32);
+            let uncertain = frame.pixel_uncertain(x, y);
+            out.uncertain_px += usize::from(uncertain);
+            out.gradient_px += usize::from(reference.gradient[i]);
+            out.leak_px += usize::from(leak[i]);
+            out.excluded[i] = uncertain || skip[i];
+            if out.excluded[i]
+                || max_diff(got, want) <= path_ref::PIXEL_TOLERANCE
+                || failed.contains(&(x, y))
+            {
+                continue;
+            }
+            // `Frame` đã nhận pixel này nhờ khoảng trộn: chỉ đúng khi có mẫu nhận > 2 lần trộn hiệu lực.
+            let many = reference.blends[i * n..(i + 1) * n]
+                .iter()
+                .any(|&b| b > path_ref::MAX_BLENDS_AT_TOLERANCE);
+            if !many {
+                out.interval_only -= 1;
+                out.failures.push((x, y, got, want));
+            }
+        }
+        out.comparison = c;
+        out
+    }
+
+    // -------------------------------------------------------------- Oracle 1: chạy một scale
+
+    /// Ba chế độ của Oracle 1, theo thứ tự cột của [`Tally`].
+    const MODES: [Msaa; 3] = [Msaa::Off, Msaa::X4, Msaa::Auto];
+
+    /// Số liệu gộp của một chế độ.
+    #[derive(Debug, Default, Clone)]
+    struct Tally {
+        renders: usize,
+        cases: usize,
+        /// Ca có ít nhất một pixel mực (phủ trong scissor) được so.
+        inked: usize,
+        pixels: usize,
+        compared: usize,
+        excluded: usize,
+        uncertain_px: usize,
+        gradient_px: usize,
+        leak_px: usize,
+        /// Pixel có mẫu cách cạnh biên ≤ 1 px (`Comparison::near`).
+        near_px: usize,
+        /// Mẫu không chắc và mẫu cách cạnh biên ≤ 1 px, gộp (`Frame::uncertain_counts`).
+        uncertain_samples: usize,
+        near_samples: usize,
+        interval_only: usize,
+        failures: usize,
+        /// Pixel đỏ theo cạnh biên gần nhất: `[< 1 nút, cạnh ra ngoài đích; < 1 nút, cạnh trong đích; ≥ 1 nút]`.
+        classes: [usize; 3],
+        /// Tỉ lệ mẫu không chắc lớn nhất của một ca: `(không chắc, gần cạnh, scale, ca)`.
+        worst: (usize, usize, usize, usize),
+    }
+
+    impl Tally {
+        fn add(&mut self, o: &Tally) {
+            self.renders += o.renders;
+            self.cases += o.cases;
+            self.inked += o.inked;
+            self.pixels += o.pixels;
+            self.compared += o.compared;
+            self.excluded += o.excluded;
+            self.uncertain_px += o.uncertain_px;
+            self.gradient_px += o.gradient_px;
+            self.leak_px += o.leak_px;
+            self.near_px += o.near_px;
+            self.uncertain_samples += o.uncertain_samples;
+            self.near_samples += o.near_samples;
+            self.interval_only += o.interval_only;
+            self.failures += o.failures;
+            for (a, b) in self.classes.iter_mut().zip(o.classes) {
+                *a += b;
+            }
+            self.note_case(o.worst);
+        }
+
+        /// Ghi tỉ lệ của một ca nếu lớn hơn tỉ lệ lớn nhất đã có.
+        fn note_case(&mut self, (bad, near, scale, case): (usize, usize, usize, usize)) {
+            let (b0, n0, ..) = self.worst;
+            // bad / near > b0 / n0, so bằng số nguyên; ca không có mẫu gần cạnh không tính.
+            if near > 0 && (n0 == 0 || bad * n0 > b0 * near) {
+                self.worst = (bad, near, scale, case);
+            }
+        }
+
+        fn line(&self, what: &str) -> String {
+            let pct = |a: usize, b: usize| 100.0 * a as f64 / b.max(1) as f64;
+            let (wb, wn, ws, wc) = self.worst;
+            format!(
+                "MEASURED path-random {what} seed=0x{SEED:x} renders={} cases={} inked={} pixels={} compared={} \
+                 excluded={} ({:.3} %; uncertain={} gradient={} leak={}) near_px={} uncertain_samples={}/{} ({:.3} %) \
+                 worst_case={wb}/{wn} ({:.3} %, {}:{wc}) interval_only={} failures={} \
+                 failure_classes(near_edge_leaving_target,near_edge_inside,far)={:?}",
+                self.renders,
+                self.cases,
+                self.inked,
+                self.pixels,
+                self.compared,
+                self.excluded,
+                pct(self.excluded, self.pixels),
+                self.uncertain_px,
+                self.gradient_px,
+                self.leak_px,
+                self.near_px,
+                self.uncertain_samples,
+                self.near_samples,
+                pct(self.uncertain_samples, self.near_samples),
+                pct(wb, wn),
+                ws,
+                self.interval_only,
+                self.failures,
+                self.classes
+            )
+        }
+    }
+
+    /// Gộp của các test theo scale: in dòng tổng khi đủ bốn scale (một lượt chạy cả bộ).
+    static TOTALS: LazyLock<Mutex<(usize, [Tally; 3])>> =
+        LazyLock::new(|| Mutex::new((0, [Tally::default(), Tally::default(), Tally::default()])));
+
+    fn renderer_at(msaa: Msaa) -> Option<OffscreenRenderer> {
+        let config = OffscreenConfig::new()
+            .with_prefer_software(true)
+            .with_msaa(msaa);
+        match OffscreenRenderer::new(config) {
+            Ok(renderer) => Some(renderer),
+            Err(e @ Error::NoAdapter(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
+                eprintln!("SKIPPED: {e}");
+                None
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    /// Tiền đề 1 của 3.14 trên device của `r` (như `path_msaa_tests`): vị trí 4 mẫu là tập bảng chuẩn, nếu không thì đỏ
+    /// trước mọi phép so 4 mẫu.
+    fn require_standard_positions(r: &OffscreenRenderer, msaa: Msaa) {
+        let found = {
+            let _gpu = crate::gpu::lock_gpu();
+            sample_positions_on(&r.gpu.core.device, &r.gpu.core.queue, r.adapter_name())
+        };
+        let standard = golden_cpu::standard_positions_match(found);
+        eprintln!(
+            "MEASURED path-random-positions msaa={msaa:?} adapter=\"{}\" positions={found:?} unit=1/16 standard={}",
+            r.adapter_name(),
+            if standard { "yes" } else { "no" }
+        );
+        assert!(
+            standard,
+            "{msaa:?} trên \"{}\": vị trí 4 mẫu {found:?} khác bảng chuẩn {:?}: tiền đề 3.14 không đạt, không so G-1",
+            r.adapter_name(),
+            golden_cpu::STANDARD_POSITIONS
+        );
+    }
+
+    /// Phép dò scissor 4 mẫu trên device của `r` (WP-MSAA 3.9): `true` khi thấy kiểu lọt đã biết, `false` khi sạch;
+    /// kiểu lạ là đỏ.
+    fn scissor_leaks(r: &OffscreenRenderer, msaa: Msaa) -> bool {
+        match probe(r).0 {
+            Verdict::Clean => false,
+            Verdict::KnownLeak => true,
+            Verdict::Other(detail) => panic!(
+                "{msaa:?} trên \"{}\": scissor 4 mẫu lệch kiểu lạ: {detail}",
+                r.adapter_name()
+            ),
+        }
+    }
+
+    /// `(paths_dropped, over_budget, effects_skipped, effects_degraded, paths_deferred)` cộng dồn của `r`.
+    fn counters(r: &OffscreenRenderer) -> [u64; 5] {
+        let d = r.resource_stats().diagnostics;
+        [
+            d.paths_dropped,
+            d.over_budget,
+            d.effects_skipped,
+            d.effects_degraded,
+            d.paths_deferred,
+        ]
+    }
+
+    /// Vẽ `list` lên `CANVAS` ở `scale`, đồng hồ đứng yên (không thời gian thật).
+    fn draw_list(r: &mut OffscreenRenderer, list: &DisplayList, scale: f32) -> Image {
+        let (image, _) = r.render_attempt(
+            1,
+            crate::profile::ProfileLevel::Counters,
+            list,
+            CANVAS,
+            scale,
+            BACKGROUND,
+            None,
+            &|| *START,
+        );
+        image.expect("render")
+    }
+
+    /// Khoảng cách nhỏ nhất (nút 1/256 px) từ một mẫu của pixel `(x, y)` tới cạnh biên của mọi lớp:
+    /// `(cạnh có đầu mút ngoài đích, cạnh nằm trong đích)`. Chỉ để phân loại pixel đỏ.
+    fn nearest_boundary(
+        placed: &[Placed],
+        target: Target,
+        mode: Mode,
+        x: u32,
+        y: u32,
+    ) -> (f64, f64) {
+        let (w, h) = (
+            i64::from(target.width) * path_ref::NODES,
+            i64::from(target.height) * path_ref::NODES,
+        );
+        let outside = |v: [i64; 2]| v[0] < 0 || v[1] < 0 || v[0] > w || v[1] > h;
+        let mut best = (f64::INFINITY, f64::INFINITY);
+        for p in placed {
+            let v = p.raster.vertices();
+            for e in p
+                .raster
+                .edges()
+                .iter()
+                .filter(|e| e.kind != path_ref::EdgeKind::Interior)
+            {
+                let (a, b) = (v[e.a as usize], v[e.b as usize]);
+                for o in mode.offsets() {
+                    let q = [
+                        (i64::from(x) * path_ref::NODES + o[0]) as f64,
+                        (i64::from(y) * path_ref::NODES + o[1]) as f64,
+                    ];
+                    let d = segment_distance(q, a.map(|c| c as f64), b.map(|c| c as f64));
+                    if outside(a) || outside(b) {
+                        best.0 = best.0.min(d);
+                    } else {
+                        best.1 = best.1.min(d);
+                    }
+                }
+            }
+        }
+        best
+    }
+
+    /// Ca (trong `chunk`) có ô chứa pixel `(x, y)` ở `scale`.
+    fn tile_case(chunk: &[usize], x: u32, y: u32, scale: f32) -> Option<usize> {
+        let col = ((f64::from(x) + 0.5) / f64::from(scale) / f64::from(TILE)) as usize;
+        let row = ((f64::from(y) + 0.5) / f64::from(scale) / f64::from(TILE)) as usize;
+        let slot = row.min(ROWS - 1) * COLS + col.min(COLS - 1);
+        chunk.iter().copied().find(|&i| i % PER_RENDER == slot)
+    }
+
+    /// In chi tiết một pixel đỏ khi chạy một ca ([`ONLY_ENV`]): lân cận 3×3 của GPU và tham chiếu, khoảng trộn, mẫu không
+    /// chắc, số lần trộn hiệu lực, mặt nạ gradient và số mẫu mỗi lớp phủ.
+    fn dump(reference: &Reference, placed: &[Placed], gpu: &[[u8; 4]], x: u32, y: u32) {
+        let width = reference.width;
+        let height = gpu.len() / width;
+        let image = reference.frame.image();
+        let (lo, hi) = reference.frame.bounds();
+        let n = reference.mode.count();
+        eprintln!("--- pixel ({x}, {y}) {}", reference.mode.name());
+        for dy in -1_i64..=1 {
+            let yy = i64::from(y) + dy;
+            if !(0..height as i64).contains(&yy) {
+                continue;
+            }
+            let mut row = String::new();
+            for dx in -1_i64..=1 {
+                let xx = i64::from(x) + dx;
+                if !(0..width as i64).contains(&xx) {
+                    continue;
+                }
+                let i = yy as usize * width + xx as usize;
+                row += &format!(
+                    " [{xx},{yy}] gpu {:?} ref {:?} lo {:?} hi {:?} unsure {} blends {:?} grad {};",
+                    gpu[i],
+                    image[i],
+                    lo[i],
+                    hi[i],
+                    reference.frame.pixel_uncertain(xx as u32, yy as u32),
+                    &reference.blends[i * n..(i + 1) * n],
+                    reference.gradient[i]
+                );
+            }
+            eprintln!("{row}");
+        }
+        for (k, p) in placed.iter().enumerate() {
+            let mut cover = vec![0_u16; n];
+            p.raster.for_each_cover(reference.mode, |_, px, py, s| {
+                if px == x && py == y {
+                    cover[s] += 1;
+                }
+            });
+            let mut near = vec![0_u16; 9];
+            p.raster.for_each_cover(reference.mode, |_, px, py, _| {
+                let (dx, dy) = (i64::from(px) - i64::from(x), i64::from(py) - i64::from(y));
+                if dx.abs() <= 1 && dy.abs() <= 1 {
+                    near[((dy + 1) * 3 + dx + 1) as usize] += 1;
+                }
+            });
+            eprintln!(
+                "  lớp {k} (ô {}): mẫu phủ pixel {cover:?}, mẫu phủ 3×3 {near:?}, scissor {:?}, đỉnh không chắc {}, \
+                 r {:.6} px",
+                p.slot,
+                p.scissor,
+                p.raster.any_unsure(),
+                p.raster.max_reach_px()
+            );
+            // Cạnh cách một mẫu của pixel dưới 1/8 px (đơn vị nút 1/256 px).
+            let v = p.raster.vertices();
+            for e in p.raster.edges() {
+                let (a, b) = (v[e.a as usize], v[e.b as usize]);
+                for (s, o) in reference.mode.offsets().iter().enumerate() {
+                    let q = [
+                        (i64::from(x) * path_ref::NODES + o[0]) as f64,
+                        (i64::from(y) * path_ref::NODES + o[1]) as f64,
+                    ];
+                    let d = segment_distance(q, a.map(|c| c as f64), b.map(|c| c as f64));
+                    if d < path_ref::NODES as f64 / 8.0 {
+                        eprintln!(
+                            "    mẫu {s}: cạnh {}-{} {:?} {a:?}→{b:?} (nút), cách {d:.3} nút",
+                            e.a, e.b, e.kind
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Adapter đã đo tập [`KNOWN_LEAVING_EDGE_PIXELS`] (home1).
+    const MEASURED_ADAPTER: &str = "llvmpipe (LLVM 15.0.7, 256 bits)";
+
+    /// Pixel đỏ của Oracle 1 đã ghi ở mục 10 b7 (phát hiện về mô hình 3.14, chờ PM): mọi pixel có một mẫu cách một **cạnh biên
+    /// có đầu mút ngoài đích** dưới 1 nút (1/256 px), và GPU phủ mẫu đó khác tham chiếu. `(chỉ số scale, chế độ 0 Off / 1 X4
+    /// / 2 Auto, render, x, y)`, đo trên [`MEASURED_ADAPTER`]. Tập đúng, không nới.
+    const KNOWN_LEAVING_EDGE_PIXELS: [(usize, usize, usize, u32, u32); 42] = [
+        (0, 0, 14, 86, 60),
+        (0, 0, 17, 123, 6),
+        (0, 0, 31, 49, 4),
+        (0, 0, 31, 94, 15),
+        (0, 1, 14, 1, 23),
+        (0, 1, 17, 127, 5),
+        (0, 1, 29, 2, 43),
+        (0, 1, 29, 39, 20),
+        (0, 1, 39, 5, 55),
+        (0, 1, 59, 6, 48),
+        (1, 0, 40, 159, 35),
+        (1, 0, 40, 159, 66),
+        (1, 1, 8, 97, 0),
+        (1, 1, 26, 148, 79),
+        (1, 1, 47, 2, 25),
+        (1, 1, 47, 18, 4),
+        (1, 1, 48, 20, 75),
+        (2, 0, 3, 191, 32),
+        (2, 0, 16, 189, 82),
+        (2, 0, 38, 147, 1),
+        (2, 0, 47, 134, 51),
+        (2, 0, 50, 121, 43),
+        (2, 0, 52, 17, 27),
+        (2, 1, 10, 180, 93),
+        (2, 1, 18, 0, 35),
+        (2, 1, 18, 35, 34),
+        (2, 1, 23, 24, 64),
+        (2, 1, 25, 125, 25),
+        (2, 1, 25, 153, 66),
+        (2, 1, 28, 190, 13),
+        (2, 1, 32, 5, 7),
+        (2, 1, 32, 16, 17),
+        (2, 1, 33, 125, 80),
+        (2, 1, 40, 119, 59),
+        (2, 1, 40, 122, 87),
+        (2, 1, 46, 99, 76),
+        (2, 1, 46, 107, 94),
+        (2, 1, 47, 51, 11),
+        (3, 0, 0, 135, 1),
+        (3, 1, 24, 255, 38),
+        (3, 1, 33, 201, 4),
+        (3, 1, 50, 148, 4),
+    ];
+
+    /// Pixel đỏ lớp "cạnh ra ngoài đích" của một scale: trên [`MEASURED_ADAPTER`] phải đúng tập
+    /// [`KNOWN_LEAVING_EDGE_PIXELS`] (thêm hay thiếu một pixel đều đỏ); adapter khác chưa đo tập này nên chỉ in, mỗi test đúng
+    /// một dòng `UNMEASURED-MODEL-GAP`. Pixel đỏ lớp khác luôn đỏ ở mọi adapter (không qua hàm này).
+    fn check_leaving_edge(
+        test: &str,
+        adapter: &str,
+        scale_index: usize,
+        found: &[(usize, usize, usize, u32, u32)],
+        lines: &[String],
+        problems: &mut Vec<String>,
+    ) {
+        let mut found = found.to_vec();
+        found.sort_unstable();
+        let mut known: Vec<_> = KNOWN_LEAVING_EDGE_PIXELS
+            .iter()
+            .copied()
+            .filter(|k| k.0 == scale_index)
+            .collect();
+        known.sort_unstable();
+        eprintln!(
+            "MEASURED path-random-leaving-edge test={test} adapter=\"{adapter}\" pixels={} {found:?}",
+            found.len()
+        );
+        if adapter == MEASURED_ADAPTER {
+            if found != known {
+                problems.push(format!(
+                    "pixel lớp \"cạnh ra ngoài đích\" khác tập đã ghi: thêm {:?}, thiếu {:?}\n{}",
+                    found
+                        .iter()
+                        .filter(|f| !known.contains(f))
+                        .collect::<Vec<_>>(),
+                    known
+                        .iter()
+                        .filter(|k| !found.contains(k))
+                        .collect::<Vec<_>>(),
+                    lines.join("\n")
+                ));
+            }
+        } else if !found.is_empty() {
+            eprintln!(
+                "UNMEASURED-MODEL-GAP: path-leaving-edge test=offscreen::path_tests::random::{test} adapter=\"{adapter}\" \
+                 pixels={} not asserted: every one has a sample < 1/256 px from a boundary edge with an endpoint outside \
+                 the target (WP-PATH 10 b7); the exact set is recorded only for \"{MEASURED_ADAPTER}\"; every other \
+                 failing pixel is still red",
+                found.len()
+            );
+        }
+    }
+
+    /// Lệnh tái hiện một ca.
+    fn repro(test: &str, scale_index: usize, index: usize) -> String {
+        format!(
+            "MACON_REQUIRE_GPU=1 {ONLY_ENV}={scale_index}:{index} cargo test -p macon-engine --lib --locked -- \
+             offscreen::path_tests::random::{test} --exact --nocapture"
+        )
+    }
+
+    /// Oracle 1 và bộ đếm trong khung (Oracle 3) của scale thứ `scale_index` (một test mỗi scale để thư viện chạy song song
+    /// phần CPU; khoá GPU tuần tự hoá phần vẽ).
+    fn run_scale(scale_index: usize, test: &str) {
+        let _watchdog = crate::gpu::test_watchdog();
+        // Chỉ để in thời gian chạy; không quyết định gì theo nó.
+        let started = Instant::now();
+        let (scale, name) = golden_cpu::SCALES[scale_index];
+        let only = only_case();
+        if only.is_some_and(|(s, _)| s != scale_index) {
+            eprintln!("path-random {name}: {ONLY_ENV} chọn scale khác, bỏ qua");
+            return;
+        }
+        let mut renderers = Vec::new();
+        for msaa in MODES {
+            let Some(r) = renderer_at(msaa) else { return };
+            renderers.push(r);
+        }
+        require_standard_positions(&renderers[1], Msaa::X4);
+        require_standard_positions(&renderers[2], Msaa::Auto);
+        let leaks = [
+            false,
+            scissor_leaks(&renderers[1], Msaa::X4),
+            scissor_leaks(&renderers[2], Msaa::Auto),
+        ];
+        eprintln!(
+            "path-random {name}: seed 0x{SEED:x}, {CASES_PER_SCALE} ca, {PER_RENDER} ca mỗi render, adapter \"{}\", lọt \
+             scissor X4 {} Auto {}",
+            renderers[0].adapter_name(),
+            leaks[1],
+            leaks[2]
+        );
+        let mut tally: [Tally; 3] = Default::default();
+        let mut problems: Vec<String> = Vec::new();
+        let mut first_bad: Option<usize> = None;
+        // Thời gian (giây) của ba phần: vẽ GPU (gồm chờ khoá), dựng tham chiếu, so.
+        let mut seconds = [0.0_f64; 3];
+        // Pixel đỏ có mẫu cách cạnh biên ra ngoài đích < 1 nút: `(scale, chế độ, render, x, y)` và dòng chi tiết.
+        let mut leaving_edge: Vec<(usize, usize, usize, u32, u32)> = Vec::new();
+        let mut leaving_lines: Vec<String> = Vec::new();
+        let indices: Vec<usize> = (0..CASES_PER_SCALE).collect();
+        for (render, chunk) in indices.chunks(PER_RENDER).enumerate() {
+            let cases: Vec<Case> = chunk
+                .iter()
+                .filter(|&&i| only.is_none_or(|(_, c)| c == i))
+                .map(|&i| generate(scale_index, i))
+                .collect();
+            if cases.is_empty() {
+                continue;
+            }
+            if only.is_some() {
+                eprintln!("{}", cases[0].describe());
+            }
+            let list = batch_list(&cases);
+            let dropped: u64 = cases.iter().map(Case::invalid_layers).sum();
+            let modes = if render < AUTO_RENDERS { 3 } else { 2 };
+            let mut images = Vec::new();
+            let phase = Instant::now();
+            for (m, r) in renderers.iter_mut().enumerate().take(modes) {
+                let before = counters(r);
+                let image = draw_list(r, &list, scale);
+                let after = counters(r);
+                let delta: Vec<u64> = after.iter().zip(before).map(|(a, b)| a - b).collect();
+                if delta != [dropped, 0, 0, 0, 0] {
+                    problems.push(format!(
+                        "{name} {:?} render {render}: bộ đếm (dropped, over_budget, effects_skipped, degraded, \
+                         deferred) {delta:?}, mong đợi [{dropped}, 0, 0, 0, 0]; ca {:?}",
+                        MODES[m],
+                        chunk
+                    ));
+                    first_bad.get_or_insert(chunk[0]);
+                }
+                let samples = if m == 0 { 1 } else { MSAA_SAMPLES };
+                if r.gpu.drawn_samples != [samples] {
+                    problems.push(format!(
+                        "{name} {:?} render {render}: số mẫu của pass {:?}, mong đợi [{samples}]",
+                        MODES[m], r.gpu.drawn_samples
+                    ));
+                }
+                images.push(image);
+            }
+            seconds[0] += phase.elapsed().as_secs_f64();
+            let phase = Instant::now();
+            let target = Target::new(images[0].width, images[0].height);
+            let placed = place(&cases, scale, target);
+            let scissors: Vec<[i64; 4]> = cases
+                .iter()
+                .filter(|c| !c.clips.is_empty())
+                .filter_map(|c| scissor(&c.clips, scale, (target.width, target.height)))
+                .collect();
+            let zone = leak_zone(&scissors, (target.width, target.height));
+            let clean = vec![false; target.pixels()];
+            let references = [
+                reference(&placed, scale, target, Mode::Aliased),
+                reference(&placed, scale, target, Mode::Msaa4),
+            ];
+            seconds[1] += phase.elapsed().as_secs_f64();
+            let phase = Instant::now();
+            for (m, image) in images.iter().enumerate() {
+                let refr = &references[usize::from(m > 0)];
+                let leak = if leaks[m] { &zone } else { &clean };
+                let judged = judge(refr, &pixels(image), leak);
+                let t = &mut tally[m];
+                t.renders += 1;
+                t.cases += cases.len();
+                t.pixels += target.pixels();
+                t.compared += judged.comparison.compared;
+                t.excluded += judged.comparison.excluded;
+                t.near_px += judged.comparison.near;
+                t.uncertain_px += judged.uncertain_px;
+                t.gradient_px += judged.gradient_px;
+                t.leak_px += judged.leak_px;
+                t.interval_only += judged.interval_only;
+                t.failures += judged.failures.len();
+                let (bad, near) = refr.frame.uncertain_counts();
+                t.uncertain_samples += bad;
+                t.near_samples += near;
+                let mut inked = [false; PER_RENDER];
+                for (i, &owners) in refr.owners.iter().enumerate() {
+                    if owners != 0 && !judged.excluded[i] {
+                        for (slot, hit) in inked.iter_mut().enumerate() {
+                            *hit |= owners & (1 << slot) != 0;
+                        }
+                    }
+                }
+                for case in &cases {
+                    t.inked += usize::from(inked[case.slot()]);
+                    let (bad, near) = refr.uncertain[case.slot()];
+                    t.note_case((bad, near, scale_index, case.index));
+                }
+                let image_pixels = pixels(image);
+                for &(x, y, got, want) in &judged.failures {
+                    let owners = refr.owners[(y * target.width + x) as usize];
+                    let hit: Vec<usize> = cases
+                        .iter()
+                        .filter(|c| owners & (1 << c.slot()) != 0)
+                        .map(|c| c.index)
+                        .collect();
+                    // Không ca nào của tham chiếu phủ pixel: quy cho ca của ô chứa pixel.
+                    let tile = tile_case(chunk, x, y, scale);
+                    if let Some(&c) = hit.first().or(tile.as_ref()) {
+                        first_bad.get_or_insert(c);
+                    }
+                    if only.is_some() {
+                        dump(refr, &placed, &image_pixels, x, y);
+                    }
+                    let (leaving, inside) = nearest_boundary(&placed, target, refr.mode, x, y);
+                    let class = if leaving < 1.0 {
+                        0
+                    } else if inside < 1.0 {
+                        1
+                    } else {
+                        2
+                    };
+                    t.classes[class] += 1;
+                    let line = format!(
+                        "{name} {:?} render {render} ({x}, {y}): GPU {got:?}, tham chiếu {want:?}, ca phủ {hit:?} \
+                         (ca của render {chunk:?}); cạnh biên gần nhất cách mẫu: ra ngoài đích {leaving:.3} nút, \
+                         trong đích {inside:.3} nút",
+                        MODES[m]
+                    );
+                    if class == 0 && only.is_none() {
+                        // Lớp đã ghi ở mục 10 b7: so cả tập sau vòng lặp, không bỏ qua từng pixel.
+                        leaving_edge.push((scale_index, m, render, x, y));
+                        leaving_lines.push(line);
+                    } else if problems.len() < DETAIL_LINES {
+                        problems.push(line);
+                    } else {
+                        problems.push(String::new());
+                    }
+                }
+            }
+            seconds[2] += phase.elapsed().as_secs_f64();
+        }
+        if only.is_none() {
+            check_leaving_edge(
+                test,
+                renderers[0].adapter_name(),
+                scale_index,
+                &leaving_edge,
+                &leaving_lines,
+                &mut problems,
+            );
+        }
+        if leaks[1] || leaks[2] {
+            eprintln!(
+                "SKIPPED-CAPABILITY: msaa-scissor-leak test=offscreen::path_tests::random::{test} \
+                 skipped=exact-path-clip-edge-at-4-samples adapter=\"{}\" probe_x4={} probe_auto={} excluded_px_x4={} \
+                 excluded_px_auto={} evidence: (1) probe ran in this run on the device of each renderer; (2) this line; \
+                 (3) only the row above and the column left of the scissor of cases with a clip are excluded, every other \
+                 pixel of those cases is compared at 4 samples; (4) the same cases are compared at 1 sample (Msaa::Off) \
+                 with no exclusion zone",
+                renderers[0].adapter_name(),
+                if leaks[1] { "known-leak" } else { "clean" },
+                if leaks[2] { "known-leak" } else { "clean" },
+                tally[1].leak_px,
+                tally[2].leak_px
+            );
+        }
+        for (m, t) in tally.iter().enumerate() {
+            eprintln!("{}", t.line(&format!("scale={name} mode={:?}", MODES[m])));
+        }
+        eprintln!(
+            "MEASURED path-random-time scale={name} seconds={:.1} (gồm chờ khoá GPU) gpu={:.1} reference={:.1} judge={:.1}",
+            started.elapsed().as_secs_f64(),
+            seconds[0],
+            seconds[1],
+            seconds[2]
+        );
+        if only.is_none() {
+            let mut totals = TOTALS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            totals.0 += 1;
+            for (sum, t) in totals.1.iter_mut().zip(&tally) {
+                sum.add(t);
+            }
+            if totals.0 == golden_cpu::SCALES.len() {
+                for (m, t) in totals.1.iter().enumerate() {
+                    eprintln!("{}", t.line(&format!("scale=all mode={:?}", MODES[m])));
+                }
+            }
+        }
+        if !problems.is_empty() {
+            let c = first_bad.unwrap_or(0);
+            panic!(
+                "path-random {name} (seed 0x{SEED:x}): {} pixel ngoài dung sai, {} dòng lỗi (in tối đa {DETAIL_LINES}):\n{}\n\
+                 ca đầu tiên: {}\ntái hiện: {}",
+                tally.iter().map(|t| t.failures).sum::<usize>(),
+                problems.len(),
+                problems
+                    .iter()
+                    .filter(|p| !p.is_empty())
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                generate(scale_index, c).describe(),
+                repro(test, scale_index, c)
+            );
+        }
+        if only.is_none() {
+            for (m, t) in tally.iter().enumerate().take(2) {
+                assert!(
+                    t.inked * 100 >= t.cases * MIN_INKED_PERCENT,
+                    "{name} {:?}: chỉ {}/{} ca có pixel mực được so (seed 0x{SEED:x})",
+                    MODES[m],
+                    t.inked,
+                    t.cases
+                );
+            }
+            assert_eq!(tally[0].cases, CASES_PER_SCALE, "{name}: số ca Off");
+            assert_eq!(tally[1].cases, CASES_PER_SCALE, "{name}: số ca X4");
+            assert!(tally[2].cases > 0, "{name}: tập con Auto");
+        }
+    }
+
+    /// Oracle 1 (6.4): 500 ca ở 1x, vẽ ở `Off` và `X4` (tập con ở `Auto`), ảnh GPU = tham chiếu cùng lưới theo G-1/G-2/G-4;
+    /// bộ đếm của mỗi lần vẽ đúng lớp ca (3.15).
+    #[test]
+    fn random_paths_match_the_reference_at_1x() {
+        run_scale(0, "random_paths_match_the_reference_at_1x");
+    }
+
+    /// Như [`random_paths_match_the_reference_at_1x`], ở 1,25x.
+    #[test]
+    fn random_paths_match_the_reference_at_1_25x() {
+        run_scale(1, "random_paths_match_the_reference_at_1_25x");
+    }
+
+    /// Như [`random_paths_match_the_reference_at_1x`], ở 1,5x.
+    #[test]
+    fn random_paths_match_the_reference_at_1_5x() {
+        run_scale(2, "random_paths_match_the_reference_at_1_5x");
+    }
+
+    /// Như [`random_paths_match_the_reference_at_1x`], ở 2x.
+    #[test]
+    fn random_paths_match_the_reference_at_2x() {
+        run_scale(3, "random_paths_match_the_reference_at_2x");
+    }
+
+    // -------------------------------------------------------------- Oracle 2 và Oracle 4 (CPU)
+
+    /// Đường con đã làm phẳng của oracle (pixel `f64`).
+    struct Sub {
+        points: Vec<[f64; 2]>,
+        closed: bool,
+    }
+
+    impl Sub {
+        /// Các đoạn; `close_all`: đóng ngầm cả đường con mở (luật tô).
+        fn segments(&self, close_all: bool) -> impl Iterator<Item = ([f64; 2], [f64; 2])> + '_ {
+            let n = self.points.len();
+            let closing = (self.closed || close_all) && n > 1;
+            (0..n.saturating_sub(1))
+                .map(|i| (self.points[i], self.points[i + 1]))
+                .chain(closing.then(|| (self.points[n - 1], self.points[0])))
+        }
+    }
+
+    fn norm(v: [f64; 2]) -> f64 {
+        v[0].hypot(v[1])
+    }
+
+    fn second_difference(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
+        norm([a[0] - 2.0 * b[0] + c[0], a[1] - 2.0 * b[1] + c[1]])
+    }
+
+    /// Pixel của điểm dp: nhân `scale` bằng `f32` như `Path::prepare`.
+    fn to_pixel(p: [f32; 2], scale: f32) -> [f64; 2] {
+        [f64::from(p[0] * scale), f64::from(p[1] * scale)]
+    }
+
+    /// Làm phẳng `segs` ở `scale` với sai số ≤ `tolerance` px (cận đạo hàm bậc hai, chia đều), độc lập với lyon.
+    fn flatten(segs: &[Seg], scale: f32, tolerance: f64) -> Vec<Sub> {
+        let mut subs: Vec<Sub> = Vec::new();
+        let mut last = [0.0; 2];
+        for s in segs {
+            match *s {
+                Seg::Move(p) => {
+                    last = to_pixel(p, scale);
+                    subs.push(Sub {
+                        points: vec![last],
+                        closed: false,
+                    });
+                }
+                Seg::Line(p) => {
+                    last = to_pixel(p, scale);
+                    subs.last_mut().expect("move").points.push(last);
+                }
+                Seg::Quad(c, p) => {
+                    let (p0, p1, p2) = (last, to_pixel(c, scale), to_pixel(p, scale));
+                    let n = (second_difference(p0, p1, p2) / (4.0 * tolerance))
+                        .sqrt()
+                        .ceil()
+                        .max(1.0) as usize;
+                    let sub = subs.last_mut().expect("move");
+                    for i in 1..=n {
+                        let t = i as f64 / n as f64;
+                        sub.points.push(lerp(lerp(p0, p1, t), lerp(p1, p2, t), t));
+                    }
+                    last = p2;
+                }
+                Seg::Cubic(c1, c2, p) => {
+                    let (p0, p1) = (last, to_pixel(c1, scale));
+                    let (p2, p3) = (to_pixel(c2, scale), to_pixel(p, scale));
+                    let m = second_difference(p0, p1, p2).max(second_difference(p1, p2, p3));
+                    let n = (6.0 * m / (8.0 * tolerance)).sqrt().ceil().max(1.0) as usize;
+                    let sub = subs.last_mut().expect("move");
+                    for i in 1..=n {
+                        let t = i as f64 / n as f64;
+                        let (a, b, c) = (lerp(p0, p1, t), lerp(p1, p2, t), lerp(p2, p3, t));
+                        sub.points.push(lerp(lerp(a, b, t), lerp(b, c, t), t));
+                    }
+                    last = p3;
+                }
+                Seg::Close => {
+                    if let Some(sub) = subs.last_mut() {
+                        sub.closed = true;
+                        // Đoạn vẽ sau `close` bắt đầu lại từ điểm đầu của đường con vừa đóng (`PathBuilder`).
+                        last = sub.points[0];
+                    }
+                }
+            }
+        }
+        subs
+    }
+
+    fn segment_distance(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+        let (ax, ay) = (b[0] - a[0], b[1] - a[1]);
+        let len2 = ax * ax + ay * ay;
+        let t = if len2 > 0.0 {
+            (((p[0] - a[0]) * ax + (p[1] - a[1]) * ay) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (p[0] - a[0] - t * ax).hypot(p[1] - a[1] - t * ay)
+    }
+
+    fn distance_to(subs: &[Sub], p: [f64; 2], close_all: bool) -> f64 {
+        subs.iter()
+            .flat_map(|sub| sub.segments(close_all))
+            .map(|(a, b)| segment_distance(p, a, b))
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// Số vòng quấn của các đường con (đóng ngầm) quanh `p`.
+    fn winding(subs: &[Sub], p: [f64; 2]) -> i32 {
+        let mut w = 0;
+        for (a, b) in subs.iter().flat_map(|sub| sub.segments(true)) {
+            let cross = (b[0] - a[0]) * (p[1] - a[1]) - (p[0] - a[0]) * (b[1] - a[1]);
+            if a[1] <= p[1] {
+                if b[1] > p[1] && cross > 0.0 {
+                    w += 1;
+                }
+            } else if b[1] <= p[1] && cross < 0.0 {
+                w -= 1;
+            }
+        }
+        w
+    }
+
+    /// Hộp bao `[x0, y0, x1, y1]` (pixel, `offset = 0`) của lưới và của các điểm path nới nửa bề rộng nét: lưới rỗng (hình
+    /// con) vẫn có vùng mẫu, và lưới thiếu tam giác vẫn bị so. Đích của Oracle 2 đi từ gốc tới góc dưới phải (phần toạ độ
+    /// âm không có mẫu để so).
+    fn layer_bounds(layer: &Layer, mesh: &Mesh, scale: f32) -> [f64; 4] {
+        let reach = match layer.style {
+            PathStyle::Stroke(s) => f64::from(s.width * scale),
+            PathStyle::Fill(_) => 0.0,
+        };
+        let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+        let mut add = |p: [f64; 2], r: f64| {
+            b = [
+                b[0].min(p[0] - r),
+                b[1].min(p[1] - r),
+                b[2].max(p[0] + r),
+                b[3].max(p[1] + r),
+            ];
+        };
+        for p in &mesh.positions {
+            add([f64::from(p[0]), f64::from(p[1])], 0.0);
+        }
+        for s in &layer.segs {
+            match *s {
+                Seg::Move(p) | Seg::Line(p) => add(to_pixel(p, scale), reach),
+                Seg::Quad(c, p) => {
+                    add(to_pixel(c, scale), reach);
+                    add(to_pixel(p, scale), reach);
+                }
+                Seg::Cubic(c1, c2, p) => {
+                    add(to_pixel(c1, scale), reach);
+                    add(to_pixel(c2, scale), reach);
+                    add(to_pixel(p, scale), reach);
+                }
+                Seg::Close => {}
+            }
+        }
+        b
+    }
+
+    /// Phán quyết của Oracle 2 cho một lớp (6.4): path làm phẳng ở `τ_o`, khoảng an toàn, vùng loại quanh đầu mút gốc (nét
+    /// không `Round/Round`, `w × miter_limit`) và quanh đường con độ dài 0 (`w`).
+    struct Judge {
+        subs: Vec<Sub>,
+        margin: f64,
+        stroke: bool,
+        rule: FillRule,
+        round: bool,
+        width: f64,
+        reach: f64,
+        corners: Vec<[f64; 2]>,
+        dots: Vec<[f64; 2]>,
+    }
+
+    impl Judge {
+        fn new(layer: &Layer, mesh: &Mesh, raster: &Raster, scale: f32) -> Self {
+            let max_coord = mesh
+                .positions
+                .iter()
+                .flatten()
+                .fold(0.0_f32, |m, v| m.max(v.abs()));
+            let rho = f64::from(max_coord) * 2.0_f64.powi(-23);
+            let tol = f64::from(effective_tolerance(layer.path.pixel_extent(scale)));
+            let (stroke, rule, width, miter) = match layer.style {
+                PathStyle::Stroke(s) => (
+                    true,
+                    FillRule::NonZero,
+                    f64::from(s.width * scale),
+                    f64::from(s.miter_limit),
+                ),
+                PathStyle::Fill(rule) => (false, rule, 0.0, 0.0),
+            };
+            let margin = if stroke { 2.0 * tol } else { tol }
+                + ORACLE_TOLERANCE
+                + raster.max_reach_px()
+                + rho;
+            let subs = flatten(&layer.segs, scale, ORACLE_TOLERANCE);
+            let dots = subs
+                .iter()
+                .filter(|s| s.points.len() > 1 && s.points.iter().all(|p| *p == s.points[0]))
+                .map(|s| s.points[0])
+                .collect();
+            let corners = layer
+                .segs
+                .iter()
+                .filter_map(|s| match *s {
+                    Seg::Move(p) | Seg::Line(p) | Seg::Quad(_, p) | Seg::Cubic(_, _, p) => {
+                        Some(to_pixel(p, scale))
+                    }
+                    Seg::Close => None,
+                })
+                .collect();
+            Self {
+                subs,
+                margin,
+                stroke,
+                rule,
+                round: layer.round(),
+                width,
+                reach: width * miter,
+                corners,
+                dots,
+            }
+        }
+
+        /// `None`: mẫu trong khoảng an toàn hay vùng loại (chỉ đếm). `Some((oracle nói trong, khoảng cách tới biên))`.
+        fn verdict(&self, p: [f64; 2]) -> Option<(bool, f64)> {
+            let within = |points: &[[f64; 2]], r: f64| {
+                points.iter().any(|c| norm([p[0] - c[0], p[1] - c[1]]) <= r)
+            };
+            let (inside, distance) = if self.stroke {
+                if (!self.round && within(&self.corners, self.reach))
+                    || within(&self.dots, self.width)
+                {
+                    return None;
+                }
+                let d = distance_to(&self.subs, p, false);
+                (d <= self.width / 2.0, d - self.width / 2.0)
+            } else {
+                let w = winding(&self.subs, p);
+                let inside = match self.rule {
+                    FillRule::NonZero => w != 0,
+                    FillRule::EvenOdd => w % 2 != 0,
+                };
+                (inside, distance_to(&self.subs, p, true))
+            };
+            (distance.abs() > self.margin).then_some((inside, distance))
+        }
+    }
+
+    /// Mẫu lệch của Oracle 2.
+    struct Mismatch {
+        key: (usize, usize, usize),
+        round: bool,
+        covers_outside: bool,
+        text: String,
+    }
+
+    /// Mẫu lệch đã biết của Oracle 2 trên nét `Round/Round` của bộ sinh b7, đo ở b7 (cùng phát hiện lyon của b1 fix1, còn chờ
+    /// PM): `(chỉ số scale, ca, lớp, số mẫu lưới phủ mà oracle nói ngoài, số mẫu oracle nói trong mà lưới không phủ)`. Tập
+    /// đúng, không nới: mẫu lệch mới hay mẫu đã ghi biến mất đều đỏ.
+    const KNOWN_ROUND_STROKE_MISMATCHES: [(usize, usize, usize, usize, usize); 7] = [
+        (0, 419, 0, 2, 0),
+        (1, 45, 0, 1, 0),
+        (1, 236, 0, 2, 0),
+        (1, 245, 0, 3, 0),
+        (3, 4, 0, 9, 0),
+        (3, 301, 0, 4, 0),
+        // Chiều ngược của phát hiện b1: mẫu cách biên −0,1218 px (khoảng an toàn 0,1156 px) mà lưới không phủ.
+        (3, 375, 2, 0, 1),
+    ];
+
+    /// Oracle 2 và Oracle 4 (6.4) trên mọi lớp hợp lệ của bộ sinh (4 scale × 500 ca, `offset = 0`, lưới của cache):
+    /// - Oracle 2: ngoài khoảng an toàn (tô `tol + τ_o + r + ρ`, nét `2·tol + τ_o + r + ρ`) lưới phủ mẫu ⇔ oracle nói
+    ///   trong. Tô mọi luật và nét không `Round/Round` trên polyline (chỉ mẫu cách mọi đầu mút gốc hơn `w × miter_limit`)
+    ///   khớp 100 %; nét không `Round/Round` có đường cong không so (như b1: mỗi bước làm phẳng là một chỗ nối). Nét
+    ///   `Round/Round` lệch đúng tập [`KNOWN_ROUND_STROKE_MISMATCHES`] (phát hiện lyon đã ghi ở b1 fix1; không nới).
+    /// - Oracle 4: lưới tô bội ≤ 1 ở mọi mẫu (I-P8 ở `offset = 0`); lưới nét: in phần trăm mẫu bội > 1, không cổng.
+    #[test]
+    fn random_meshes_match_the_winding_oracle() {
+        let started = Instant::now();
+        let (mut compared, mut skipped, mut left_out, mut meshes) =
+            (0_usize, 0_usize, 0_usize, 0_usize);
+        let (mut stroke_covered, mut stroke_overlap, mut fill_covered) =
+            (0_usize, 0_usize, 0_usize);
+        let mut bad: Vec<Mismatch> = Vec::new();
+        let mut overlaps: Vec<String> = Vec::new();
+        for scale_index in 0..golden_cpu::SCALES.len() {
+            let scale = golden_cpu::SCALES[scale_index].0;
+            for index in 0..CASES_PER_SCALE {
+                let case = generate(scale_index, index);
+                let mut rng = Rng::new(case_seed(scale_index, index) ^ 0x0a1e_0a1e);
+                for (li, layer) in case.layers.iter().enumerate().filter(|(_, l)| l.valid) {
+                    let mesh = mesh_for(layer, scale)
+                        .unwrap_or_else(|e| panic!("{e}: {}", case.describe()));
+                    let bounds = layer_bounds(layer, &mesh, scale);
+                    let target = Target::new(
+                        bounds[2].max(1.0).ceil() as u32 + 2,
+                        bounds[3].max(1.0).ceil() as u32 + 2,
+                    );
+                    let raster = Raster::from_mesh(&mesh, target);
+                    let mult = [
+                        raster.multiplicity(Mode::Msaa4),
+                        raster.multiplicity(Mode::Aliased),
+                    ];
+                    meshes += 1;
+                    let stroke = matches!(layer.style, PathStyle::Stroke(_));
+                    if stroke {
+                        stroke_covered += mult[0].iter().filter(|&&m| m > 0).count();
+                        stroke_overlap += mult[0].iter().filter(|&&m| m > 1).count();
+                    } else {
+                        fill_covered += mult[0].iter().filter(|&&m| m > 0).count();
+                        let over = mult
+                            .each_ref()
+                            .map(|m| m.iter().filter(|&&c| c > 1).count());
+                        if over != [0, 0] {
+                            overlaps.push(format!(
+                                "{scale_index}:{index} lớp {li}: mẫu bội > 1 [X4, Off] {over:?}; {}",
+                                case.describe()
+                            ));
+                        }
+                    }
+                    if stroke && !layer.round() && layer.curved() {
+                        left_out += 1;
+                        continue;
+                    }
+                    let judge = Judge::new(layer, &mesh, &raster, scale);
+                    // Mẫu trong hộp bao của lưới và của path (nới 2 px), trong đích.
+                    let clamp = |v: f64, hi: u32| (v.max(0.0) as u32).min(hi - 1);
+                    let (x0, x1) = (
+                        clamp(bounds[0] - 2.0, target.width),
+                        clamp(bounds[2] + 2.0, target.width),
+                    );
+                    let (y0, y1) = (
+                        clamp(bounds[1] - 2.0, target.height),
+                        clamp(bounds[3] + 2.0, target.height),
+                    );
+                    for _ in 0..ORACLE_SAMPLES {
+                        let mode = if rng.chance(0.8) {
+                            Mode::Msaa4
+                        } else {
+                            Mode::Aliased
+                        };
+                        let x = x0 + rng.below((x1 - x0 + 1) as usize) as u32;
+                        let y = y0 + rng.below((y1 - y0 + 1) as usize) as u32;
+                        let s = rng.below(mode.count());
+                        let o = mode.offsets()[s];
+                        let nodes = path_ref::NODES as f64;
+                        let p = [
+                            f64::from(x) + o[0] as f64 / nodes,
+                            f64::from(y) + o[1] as f64 / nodes,
+                        ];
+                        let Some((inside, distance)) = judge.verdict(p) else {
+                            skipped += 1;
+                            continue;
+                        };
+                        compared += 1;
+                        let m = mult[usize::from(mode == Mode::Aliased)]
+                            [(y as usize * target.width as usize + x as usize) * mode.count() + s];
+                        if (m > 0) != inside {
+                            bad.push(Mismatch {
+                                key: (scale_index, index, li),
+                                round: layer.round(),
+                                covers_outside: m > 0,
+                                text: format!(
+                                    "{scale_index}:{index} lớp {li} {} ({x}, {y}) mẫu {s}: oracle {inside}, bội {m}, cách \
+                                     biên {distance:.4} (khoảng {:.4}); {}",
+                                    mode.name(),
+                                    judge.margin,
+                                    case.describe()
+                                ),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        let pct = |a: usize, b: usize| 100.0 * a as f64 / b.max(1) as f64;
+        eprintln!(
+            "MEASURED path-random-oracle2 seed=0x{SEED:x} meshes={meshes} compared={compared} skipped={skipped} \
+             left_out_curved_non_round_strokes={left_out} mismatches={} seconds={:.1}",
+            bad.len(),
+            started.elapsed().as_secs_f64()
+        );
+        eprintln!(
+            "MEASURED path-random-oracle4 fill_overlap_meshes={} fill_covered_x4={fill_covered} stroke_overlap_x4={stroke_overlap}/{stroke_covered} \
+             ({:.3} %)",
+            overlaps.len(),
+            pct(stroke_overlap, stroke_covered)
+        );
+        let first = |list: &[&Mismatch]| {
+            list.iter()
+                .take(5)
+                .map(|b| b.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let other: Vec<&Mismatch> = bad.iter().filter(|b| !b.round).collect();
+        assert!(
+            other.is_empty(),
+            "seed 0x{SEED:x}: {} mẫu lệch ở tô hay nét không Round/Round:\n{}",
+            other.len(),
+            first(&other)
+        );
+        let round: Vec<&Mismatch> = bad.iter().filter(|b| b.round).collect();
+        let mut found = BTreeMap::<(usize, usize, usize), [usize; 2]>::new();
+        for b in &round {
+            found.entry(b.key).or_default()[usize::from(!b.covers_outside)] += 1;
+        }
+        let found: Vec<(usize, usize, usize, usize, usize)> = found
+            .into_iter()
+            .map(|((s, c, l), [out, hole])| (s, c, l, out, hole))
+            .collect();
+        eprintln!("MEASURED path-random-round-stroke-mismatches {found:?}");
+        let holes: Vec<&Mismatch> = round
+            .iter()
+            .copied()
+            .filter(|b| !b.covers_outside)
+            .collect();
+        assert_eq!(
+            found,
+            KNOWN_ROUND_STROKE_MISMATCHES,
+            "seed 0x{SEED:x}:\n{}\nmẫu trong nét mà lưới không phủ:\n{}",
+            first(&round),
+            first(&holes)
+        );
+        assert!(
+            overlaps.is_empty(),
+            "seed 0x{SEED:x}: {} lưới tô có mẫu bội > 1 (I-P8 ở offset 0):\n{}",
+            overlaps.len(),
+            overlaps[..overlaps.len().min(5)].join("\n")
+        );
+        assert!(compared > 300_000, "{compared} mẫu so");
+    }
+
+    // -------------------------------------------------------------- hàm thuần của bộ ngẫu nhiên
+
+    /// Bộ sinh phủ đủ danh sách của 6.4 trên 2.000 ca (mỗi tính năng ít nhất 10 lần; cụm lớp mờ có 100–250 lớp), và tất
+    /// định: cùng hạt cho cùng ca.
+    #[test]
+    fn random_generator_covers_the_6_4_list() {
+        let mut tags = BTreeMap::<&str, usize>::new();
+        let mut clusters = 0;
+        for scale_index in 0..golden_cpu::SCALES.len() {
+            for index in 0..CASES_PER_SCALE {
+                let case = generate(scale_index, index);
+                for t in &case.tags {
+                    *tags.entry(t).or_default() += 1;
+                }
+                if case.kind == Kind::Cluster {
+                    clusters += 1;
+                    assert!(
+                        CLUSTER_COPIES.contains(&case.layers[0].copies),
+                        "{}",
+                        case.describe()
+                    );
+                    assert!(case.layers[0].color.a <= 0.03, "{}", case.describe());
+                }
+            }
+        }
+        eprintln!("MEASURED path-random-generator clusters={clusters} tags={tags:?}");
+        for want in [
+            "star",
+            "holes",
+            "holes-both-directions",
+            "quad",
+            "cubic",
+            "zero-length",
+            "repeated-point",
+            "fold-back",
+            "collinear-fold-back",
+            "single-point-subpath",
+            "tiny",
+            "polygon",
+            "polyline",
+            "lattice",
+            "stroke",
+            "stroke-thin",
+            "stroke-wide",
+            "join-miter",
+            "join-round",
+            "join-bevel",
+            "cap-butt",
+            "cap-round",
+            "cap-square",
+            "miter-low",
+            "miter-high",
+            "nonzero",
+            "evenodd",
+            "offset-odd",
+            "clip-1",
+            "clip-2",
+            "clip-3",
+            "solid-opaque",
+            "solid-alpha",
+            "linear",
+            "radial",
+            "half-snap",
+            "invalid-stroke",
+            "invalid-offset",
+        ] {
+            let n = tags.get(want).copied().unwrap_or(0);
+            assert!(n >= 10, "tính năng {want}: {n} lần");
+        }
+        assert_eq!(
+            clusters,
+            4 * CASES_PER_SCALE / CLUSTER_EVERY,
+            "một cụm mỗi {CLUSTER_EVERY} ca"
+        );
+        let (a, b) = (generate(2, 317), generate(2, 317));
+        assert_eq!(a.describe(), b.describe(), "cùng hạt, cùng ca");
+        assert_ne!(a.describe(), generate(2, 318).describe());
+    }
+
+    /// Scissor của chuỗi clip theo quy tắc `PixelRect::from_clip` (gốc làm tròn, cỡ `ceil`), giao dần, cắt theo đích; rỗng
+    /// là `None`.
+    #[test]
+    fn scissor_rounds_like_the_renderer_and_intersects() {
+        let r = |x: f32, y: f32, w: f32, h: f32| Rect::new(pt(x, y), Size::new(w, h));
+        // 1,25x: gốc 3,3 × 1,25 = 4,125 → 4; cỡ 10,1 × 1,25 = 12,625 → 13.
+        assert_eq!(
+            scissor(&[r(3.3, 3.3, 10.1, 10.1)], 1.25, (160, 80)),
+            Some([4, 4, 17, 17])
+        );
+        // Giao hai mức, rồi cắt theo đích.
+        assert_eq!(
+            scissor(
+                &[r(0.0, 0.0, 20.0, 20.0), r(10.0, 5.0, 40.0, 40.0)],
+                1.0,
+                (16, 30)
+            ),
+            Some([10, 5, 16, 20])
+        );
+        assert_eq!(
+            scissor(
+                &[r(0.0, 0.0, 4.0, 4.0), r(5.0, 5.0, 4.0, 4.0)],
+                1.0,
+                (16, 16)
+            ),
+            None
+        );
+        assert_eq!(scissor(&[], 1.5, (12, 6)), Some([0, 0, 12, 6]));
+    }
+
+    /// Vùng trừ lọt scissor: hàng kề trên và cột kề trái (kể cả góc), trong đích.
+    #[test]
+    fn leak_zone_is_the_row_above_and_the_column_left() {
+        let zone = leak_zone(&[[2, 1, 4, 3]], (5, 4));
+        let marked: Vec<(usize, usize)> = zone
+            .iter()
+            .enumerate()
+            .filter(|&(_, &z)| z)
+            .map(|(i, _)| (i % 5, i / 5))
+            .collect();
+        assert_eq!(marked, [(1, 0), (2, 0), (3, 0), (1, 1), (1, 2)]);
+        assert!(
+            leak_zone(&[[0, 0, 5, 4]], (5, 4)).iter().all(|&z| !z),
+            "ngoài đích không đánh dấu"
+        );
+    }
+
+    /// Kiểm lại "chỉ qua nhờ khoảng trộn" bằng số lần trộn hiệu lực: `Frame` đếm lần vẽ trong suốt ngoài scissor là một
+    /// lần trộn; một pixel lệch quá 3/255 chỉ được nhận khi có mẫu nhận > 2 lần trộn THẬT. Không GPU.
+    #[test]
+    fn interval_acceptance_needs_real_blends() {
+        let target = Target::new(8, 8);
+        let solid = |c: Color| Placed {
+            slot: 0,
+            raster: Raster::from_pixels(
+                &[[0.0, 0.0], [8.0, 0.0], [8.0, 8.0], [0.0, 8.0]],
+                &[0, 1, 2, 0, 2, 3],
+                target,
+            ),
+            color: c,
+            paint: None,
+            offset: pt(0.0, 0.0),
+            copies: 1,
+            scissor: Some([0, 0, 8, 8]),
+        };
+        // 400 lớp mờ, nhưng scissor chỉ giữ cột 0..4: cột 4..8 không nhận lần trộn thật nào.
+        let mut faint = solid(Color::new(0.9, 0.5, 0.2, 0.01));
+        faint.copies = 400;
+        faint.scissor = Some([0, 0, 4, 8]);
+        let reference = reference(&[faint], 1.0, target, Mode::Aliased);
+        let exact = reference.frame.image();
+        let (_, hi) = reference.frame.bounds();
+        let none = vec![false; target.pixels()];
+        // Trong scissor: một kênh ở cận khoảng trộn, lệch ảnh chính xác quá dung sai: nhận, `interval_only`.
+        let centre = 4 * 8 + 1;
+        let k = (0..3)
+            .find(|&k| hi[centre][k] > exact[centre][k].saturating_add(path_ref::PIXEL_TOLERANCE))
+            .expect("khoảng trộn rộng hơn dung sai sau 400 lớp");
+        let mut image = exact.clone();
+        image[centre][k] = hi[centre][k];
+        let judged = judge(&reference, &image, &none);
+        assert!(judged.failures.is_empty(), "{:?}", judged.failures);
+        assert_eq!(judged.interval_only, 1);
+        // Ngoài scissor (cột 6): `Frame` đếm 400 lần trộn trong suốt nên nhận nhờ khoảng nếu lệch nằm trong khoảng; số lần
+        // trộn thật là 0, nên lệch quá 3/255 phải đỏ.
+        let outside = 4 * 8 + 6;
+        let mut image = exact.clone();
+        image[outside][0] = image[outside][0].saturating_add(4);
+        let plain = reference.frame.compare(&image);
+        let judged = judge(&reference, &image, &none);
+        assert_eq!(
+            judged
+                .failures
+                .iter()
+                .map(|f| (f.0, f.1))
+                .collect::<Vec<_>>(),
+            [(6, 4)],
+            "Frame: {plain:?}"
+        );
+        assert_eq!(judged.interval_only, 0);
+    }
+}
