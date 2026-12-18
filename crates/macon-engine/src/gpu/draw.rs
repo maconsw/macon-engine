@@ -1927,7 +1927,8 @@ impl Gpu {
             other => return self.path_not_drawn(other),
         };
         let mesh = cached.mesh();
-        let (vertices, indices) = (mesh.positions.len() as u64, mesh.indices.len() as u64);
+        let indices = mesh.indices.len() as u64;
+        // `LayerRoom` đã kiểm buffer của lớp và chỉ số đỉnh không vượt `u32` cho đúng lưới này, trước khi nhận chỗ.
         let base = build.path_vertices.len() as u64 / VERTEX_BYTES;
         if indices == 0 {
             return None;
