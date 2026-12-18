@@ -1730,6 +1730,82 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
     biết của llvmpipe và VRAM của adapter phần mềm. Test của issue #157 xanh. `fill overlap`: 2.000 lưới, 0 lỗi dựng, 0 chồng.
   - **Chưa kiểm ở fix1:** biên dịch test cho đích 32 bit (mục 3); ca offset lẻ của I-P8 (b3); cận `REFUSED_HOLD_BYTES` chưa đo trên
     cảnh thật (b3 nối `draw.rs`); đột biến cho mục 4 (chỉ siết điều kiện, không có lượt đỏ).
+- 2026-12-18, **b2 fix2: sửa sau review Codex pathb2-r2** ("CẦN SỬA TRƯỚC KHI MERGE", không chặn: 4 nên sửa, 1 nhỏ). Đọc lại mã ở
+  từng vị trí; **cả năm ý đúng**, không ý nào bị bác. Mọi lệnh cargo chạy trên home1 qua `remote-check.sh`.
+  - **Commit.** Test đỏ riêng: `fca4fe6` (mục 1), `5c4bc96` (mục 3), `507c598` (mục 2). Mã: `5c154ba` (mục 1), `da397e4` (mục 3),
+    `93c8a3e` (mục 2), `a52662c` (mục 2, dữ liệu test stress), `6762461` (mục 4, chỉ test), `2a1f90e` (mục 5, tài liệu); commit ghi
+    mục này. Mỗi commit đổi mã hay test có CODEMAP sinh lại.
+  - **Lượt đỏ** `pathb2-fix2-red1` (`REMOTE_EXIT=101`): 6 test mới đỏ đúng khẳng định: bảng mục giữ dung lượng 1.710 (khung rỗng) và
+    1.773 (sau `Low`) cho 0 mục; nét `width = −100` trả `Culled`; cặp xa 0 thay vì 1 (cubic với dây cung), 0 thay vì 2.380 (quạt 40),
+    2 thay vì 3 (cạnh chồng khít). **Lượt xanh** `pathb2-fix2-g1` (`REMOTE_EXIT=101`): 126 qua, 1 đỏ
+    (`stress_large_legitimate_paths_are_not_rejected`, xem mục 2); `pathb2-fix2-g2` (`REMOTE_EXIT=0`): fmt, clippy `-D warnings`, 127
+    test lọc (`gpu::path`, `graphics::path`, `graphics::path_ref`, `gpu::paint`) qua.
+  1. **Bảng giữ dung lượng sau khung lớn** (`gpu/path.rs`, `evict_to`, `end_frame`): đúng, `HashMap::remove`/`retain` không trả vùng
+     cấp phát, chỉ `Hidden` thay bảng. Quyết định PM: chính sách thu nhỏ có tên (`TABLE_SHRINK_MIN` = 64): cuối `end_frame` và khi
+     chuyển sang `Low`, bảng (mục, hoãn) còn < 1/4 dung lượng mà dung lượng > 64 thì `shrink_to_fit`; 3.4 và doc `PATH_CACHE_BYTES`
+     ghi trần 8 MiB áp cho byte hạch toán theo mục. Test `tables_shrink_after_a_large_frame` (1.000 mục ghim và 999 bản ghi hoãn rồi
+     khung rỗng, trần 0) và `low_pressure_shrinks_the_entry_table` (1.000 mục dưới trần, `Low`): dung lượng ≤ `max(64, 4 × số mục)`.
+  2. **Cặp chung đầu mút không vào `far`** (`graphics/path.rs`, `pair_count`): đúng. Kiểm phản ví dụ của Codex bằng tay: cubic
+     (0, 0)–(3, 0), điều khiển (1, 1), (2, −1) có `y(t) = 3t(1 − t)(1 − 2t)`, cắt dây cung ở `t = 0,5`, (1,5; 0). Quạt `k` đường cong
+     từ một đỉnh có `k + 3·k(k − 1)/2` cặp chồng hộp bao chung đầu mút, trước đây `far` = 0. Cạnh thẳng chồng khít ở hai đường con chung
+     đầu mút cũng đã có: được đếm vào `pairs` nhưng không vào `far`. Doc `MAX_CROSSING_PAIRS` gọi trần là "chặn trên số giao điểm" là sai.
+     - **Cài đặt, lệch khỏi chữ của quyết định PM (cần PM xem):** quyết định ghi "cặp chung đầu mút có ít nhất một đường cong phải vào
+       `far`". Làm đúng chữ thì mọi chỗ nối của hai Bézier liền nhau thành cặp xa: chuỗi 20.000 cung (D-3, test
+       `stress_chain_of_adjacent_curves_is_limited_by_work_not_pairs`, số đo b0: 20.001 cặp, tô 5,94 ms) và mọi path trơn trên 4.096
+       đường cong bị trần cặp từ chối. Bản cài đặt chỉ miễn **hai đoạn liền nhau của cùng một đường con** (kể cả đoạn cuối với đoạn đầu)
+       mà cả hai thẳng, hoặc chỉ chung đúng một đầu mút (`Piece::at_junction`). Mỗi chỗ nối miễn nhiều nhất một cặp, nên số cặp được miễn
+       ≤ số đoạn, không tăng theo bình phương. Mọi cặp khác là cặp xa: đường cong với dây cung (đường con hai đoạn, chung cả hai đầu mút),
+       quạt, cạnh chồng khít không liền nhau. Hai đoạn thẳng chung đầu mút chỉ chạm nhau vẫn miễn như cũ (`only_touches`). Cặp liền nhau
+       vẫn có thể cắt nhau ở lòng: doc nêu rõ trần **không** là cận trên số giao điểm, và công của nhóm này chỉ nằm trong các hạng theo
+       đoạn và bước (chưa đo riêng). Nếu PM muốn đúng chữ, đổi `at_junction` thành "cả hai thẳng" và chấp nhận từ chối chuỗi đường cong.
+     - Doc `MAX_CROSSING_PAIRS`, `pair_count`, `PairCount::far`, thông báo lỗi ("do not meet at a joint"), §7 (định nghĩa `far`) và
+       `docs/RELEASE_NOTES.md` sửa theo. Test: `a_curve_and_its_chord_that_cross_are_a_far_pair` (far 1, trần 0 từ chối),
+       `curves_fanning_out_of_one_vertex_are_far_pairs` (quạt 40: 2.380 cặp xa, tô được; quạt 100: 14.950, `Budget` của trần cặp trước
+       lyon; debug 0,6–1,0 ms), `lines_sharing_an_endpoint_are_far_only_when_they_overlap` (hai tam giác chung đỉnh: 0; dùng lại đúng một
+       cạnh: 3). Test cũ về chuỗi cung, Bézier kề nhau và chữ X (4 cặp xa) không đổi khẳng định.
+     - `stress_large_legitimate_paths_are_not_rejected` đỏ ở `pathb2-fix2-g1`: mỗi hình "đường cong rời" là chữ S cắt dây cung của nó
+       (đúng mẫu Codex nêu) nên nay là một cặp xa mỗi hình, và các hàng cách 40 với hình cao 40 nên hộp bao chạm nhau: tổng vượt 4.096,
+       ca tolerance 0,02 bị trần cặp từ chối trước trần công. Sửa dữ liệu (`a52662c`): hàng cách 45 để hình thật sự rời; khẳng định
+       giữ nguyên (tolerance 0,02 vẫn chạm `U_PATH`, 1.000 hình ở 0,5 vẫn tô được).
+     - **Đo lại chi phí đếm `A`** (yêu cầu của PM) trong bản chép `pm/tmp-path-b2/fix2-meas/tree` (mã ở `93c8a3e` cộng test đo tạm
+       không commit `meas_fix2.rs`), release. Kiểm home1 trước: `pathb2-fix2-idle1` (không có tiến trình cargo/rustc; loadavg 1 phút
+       1,96 do các lượt của chính fix2). Lượt đo `pathb2-fix2-meas1` (`REMOTE_EXIT=0`; đầu lượt loadavg 1,80, không cargo/rustc; sau
+       biên dịch 4,89 do chính lượt này). 5 vòng, mỗi vòng trung vị của 3–200 lần gọi; ns trên bước ước lượng, **khoảng trung vị 5 vòng
+       theo cấu hình [nhỏ nhất..lớn nhất]**: vòng 99.998 đoạn 112,4–113,0 [111,9..134,9]; vòng 10.000: 88,0–88,2 [87,4..93,7]; vòng
+       1.000: 59,3–59,6 [58,3..66,5]; Bézier 10.000: 74,0–78,9 [73,7..79,0]; Bézier 1.000: 53,4–58,6 [53,2..60,1]; chuỗi 20.000 cung:
+       26,2–52,4 [26,2..57,9]; sao 61: 54,5–55,3 [50,6..58,6]; quạt 40: 58,2–63,1 [58,0..63,3]; quạt 100: 68,0–74,6 [67,5..74,8].
+       **Lớn nhất 134,9 < `ACTIVITY_COUNT` = 170**: không vượt, giữ 170. Số đo thấp hơn b2 ≈ 25 % ở vòng 99.998 đoạn (b2: tới 152,7) dù
+       mã đếm `A` không đổi; giống chênh lệch giữa các vòng đã ghi ở b2 (chưa rõ lý do).
+     - Cùng lượt, số đo phụ: đếm cặp quạt 100 (14.950 cặp xa, 19.900 phép so) 0,109 ms; tô quạt 40 trung vị 2,85 ms [2,84..3,09] trong
+       khi mô hình tính 6,59 triệu đơn vị (≈ 6,6 ms, dư ≈ 2,3 lần); quạt 100 bị từ chối sau 0,047 ms (trung vị). Chưa đo thời gian lyon
+       tô quạt 100 với quy tắc cũ (trước đây `far` = 0).
+  3. **Cull trước khi kiểm kiểu nét** (`gpu/path.rs`, `is_culled`): đúng, `width = −100`, `miter_limit = 4` cho lề −199 và `Culled`.
+     Sửa: `is_culled` trả false khi `scale` không hữu hạn dương hay kiểu nét bị `StrokeStyle::new`/`with_miter_limit` từ chối, để path
+     tới đường kiểm tra lỗi (`InvalidPath`, vào cache như lỗi tất định). Thêm `scale` âm (cùng loại: hộp bao lật nằm ngoài scissor, trước
+     đây cũng `Culled`). Test `invalid_style_or_scale_is_an_error_not_culled` (sửa `width`, `miter_limit` trực tiếp; `scale` −1; kiểu hợp
+     lệ ngoài scissor vẫn `Culled`).
+  4. **`fill_meshes_never_overlap` không kiểm vùng phủ**: đúng, `covered` chỉ được in. Thêm so vùng phủ với Oracle 2 của 6.4 (`Judge`,
+     số vòng quấn trên path làm phẳng ở `τ_o`, độc lập với lyon; ngoài khoảng an toàn: phủ ⇔ oracle nói trong): mọi mẫu của ca 705
+     (9.782 mẫu so, 895 trong) và 1767 (25.305, 4.604), 128 mẫu ngẫu nhiên mỗi lưới khác; tổng 288.628 mẫu so, 41.109 trong, 0 lệch.
+     Khẳng định không qua rỗng (mỗi ca so đủ > 1.000 mẫu, > 100 trong; tổng > 100.000, > 10.000). Mã đúng nên không có lượt đỏ trên mã
+     thật; **đột biến** chạy tay ở bản chép `pm/tmp-path-b2/fix2-mut4/tree` (không commit; đột biến chọn bằng biến môi trường trong
+     `drop_folded_triangles`, kèm bản test cũ đổi tên `old_fill_meshes_never_overlap`), lượt `pathb2-fix2-mut4`: không đột biến: cả hai
+     test xanh; giữ một tam giác mỗi lưới: test mới **đỏ** (35.911 mẫu lệch), test cũ xanh; bỏ tam giác diện tích lớn nhất mỗi lưới: test
+     mới **đỏ** (12.195 mẫu lệch), test cũ xanh. `REMOTE_EXIT` của lượt là 0 vì lệnh cuối là `echo`; mã thật của từng lần chạy in ở
+     `MUT_*_EXIT` (0, 101, 101).
+  5. **Câu "bộ nhớ trong khung không tăng theo số khoá bị từ chối"** (3.4): đúng là sai. Sửa 3.4 và doc `REFUSED_HOLD_BYTES`: cận 1 MiB
+     chỉ chặn payload; mỗi khoá bị từ chối vẫn để lại một mục ≥ 256 B. Doc ở `gpu/path.rs:24` (vị trí Codex nêu) là doc của
+     `PATH_ENTRY_BYTES`, không chứa câu đó; câu sai chỉ ở 3.4. Doc `REFUSED_HOLD_BYTES` bỏ thêm câu "đỉnh bộ nhớ trong khung chỉ vượt
+     byte cuối khung thêm ≤ 1 MiB cộng `PATH_ENTRY_BYTES` mỗi khoá mới" (chưa chứng minh, thay bằng phát biểu về metadata).
+  - **Gate.** `pathb2-fix2-gate1` (`REMOTE_EXIT=0`, cây ở `2a1f90e` cộng bản ghi này chưa commit, chỉ `changes/WP-PATH.md`): fmt,
+    clippy `-D warnings`, doc `-D warnings`, `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, boundaries
+    ("Ranh giới kiến trúc: OK"), unittest `tools` (282 OK), CODEMAP `--check`, `check_user_docs` (OK), wasm `cargo check`. 37 nhóm test:
+    1.487 qua, 0 đỏ, 32 ignored; không có dòng `FAILED`, không `Traceback`. 31 dòng `panicked` đều là test chủ ý gây panic có sẵn
+    (`shadow_ref` 19, `gpu::targets` 6, `resource::table` 3, `offscreen::retained_tests` 3). Dòng "check_user_docs: 1 vi phạm" giữa
+    các dấu chấm của unittest là ca thử của chính công cụ. `SKIPPED-CAPABILITY` chỉ là `msaa-scissor-leak` đã biết của llvmpipe và
+    VRAM của adapter phần mềm. Test `gpu::lock` (issue #157) xanh. `fill coverage`: 288.628 mẫu so, 0 lệch.
+  - **Chưa kiểm ở fix2:** thời gian lyon của cặp đoạn liền nhau cắt nhau ở lòng (nhóm được miễn khỏi `far`); quạt 100 với quy tắc cũ;
+    chính sách thu nhỏ bảng trên cảnh thật (b3); các mục "chưa kiểm" của fix1 vẫn còn.
 - **Bắt buộc của b3 (từ b2 fix1, review Codex pathb2-r1, mục 5).** Kiểm I-P8 (không mẫu nào bị phủ hai lần) khi `offset` **không
   chia hết cho 1/256 px**: các ca tô của `fill_cases` (2.000 lưới) và hai ca 705, 1767, vẽ qua đường ghi lưới thật với vài offset lẻ
   (vd. 1/512 px, 1/3 px, 0,1 px, cả âm), đếm bội mẫu như `fill_meshes_never_overlap`. Tới khi ca này xanh, phát biểu I-P8 ở
