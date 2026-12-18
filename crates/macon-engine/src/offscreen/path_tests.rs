@@ -581,8 +581,8 @@ fn huge_coordinates_are_counted_not_panicking() {
     let _watchdog = crate::gpu::test_watchdog();
     let Some(mut r) = renderer() else { return };
     let tri = |x: f32| polygon(&[[x, x], [x - 1.0, x], [x, x - 1.0]]);
-    // 9e5 dp × 20 = 1,8e7 px > 1e7: tràn, nằm xa ngoài đích.
-    let far = tri(9.0e5);
+    // Đỉnh 500.001 dp × 20 = 10.000.020 px > 1e7: vừa tràn, nằm xa ngoài đích.
+    let far = tri(500_001.0);
     // Tam giác khổng lồ trong miền (±2e5 dp × 20 = ±4e6 px) phủ cả đích. Bề ngang 8e6 px cần tolerance ≥ 8e6 / 2^20
     // ≈ 7,6 px, dưới trần 10 px (bề ngang 1,6e7 px thì cần 15,3 px: lỗi `InvalidPath` của path, lượt
     // `path-b3-diag1-1218`).
@@ -593,10 +593,12 @@ fn huge_coordinates_are_counted_not_panicking() {
         FillRule::NonZero,
         golden_cpu::PATH_INK,
     ));
-    // Cùng path tràn, `offset` kéo về gần đích: vẫn tràn (toạ độ kiểm trước khi dịch).
+    // Cùng path tràn, `offset` −500.000 dp (−1e7 px, đúng trần nên dịch hợp lệ) kéo về 20 px, trong đích 80 × 80 px:
+    // vẫn tràn vì toạ độ lưới kiểm trước khi dịch (Codex pathb3-r2 mục nhỏ; bản trước dịch −1,8e7 px nên bị loại ở bước
+    // dịch, không chứng minh điều này).
     list.push_path(
         PathPrimitive::fill(far, FillRule::NonZero, golden_cpu::PATH_INK)
-            .with_offset(pt(-9.0e5 + 2.0, -9.0e5 + 2.0)),
+            .with_offset(pt(-500_000.0, -500_000.0)),
     );
     list.push_path(PathPrimitive::fill(
         giant,
