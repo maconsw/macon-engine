@@ -45,6 +45,7 @@ use crate::error::Error;
 use crate::geometry::Color;
 use crate::graphics::effect::BoxShadow;
 use crate::graphics::gradient::Paint;
+use crate::graphics::msaa::Msaa;
 use crate::graphics::path::offset_pixels;
 use crate::profile::{DirectReason, RenderPath, SceneTargetState, add_ns};
 use crate::resource::{Accounting, Admission, BYTES_PER_QUAD, Demand};
@@ -667,9 +668,10 @@ impl Gpu {
     /// các pass XIN nhiều mẫu (`requested_samples`: mọi pass ở `X4`, pass có path ở `Auto`, ghi ở `Gpu::msaa_layers`) cần
     /// attachment: mỗi cỡ của chúng một attachment, tăng dần theo cỡ; các pass encode nối tiếp, mỗi attachment chỉ sống
     /// trong pass của nó (WP-MSAA 3.3). Xin chỗ cho CẢ nhóm qua [`Gpu::grant_attachments`], với byte instance của lớp chính
-    /// `root`; không đủ: rỗng và 1 mẫu cho cả khung. Không pass nào xin nhiều mẫu (`Off`, khung không path ở `Auto`): không
-    /// hỏi ngân sách, không cấp phát gì. Có cấp: tạo biến thể nhiều mẫu của pipeline tạo sớm nếu chưa có (`Auto`, WP-PATH
-    /// 3.10).
+    /// `root`; không đủ: rỗng và 1 mẫu cho cả khung. `Off`: trả ngay, không đặt cờ lớp (như trước WP-PATH b5). Khung không
+    /// path ở `Auto`: chỉ đặt cờ cho từng lớp (vector cờ dùng lại qua khung, chỉ cấp phát khi số lớp vượt dung lượng đã có),
+    /// không hỏi ngân sách, không cấp attachment. Có cấp: tạo biến thể nhiều mẫu của pipeline tạo sớm nếu chưa có (`Auto`,
+    /// WP-PATH 3.10).
     fn msaa_attachments(
         &mut self,
         children: &[ChildLayer],
@@ -677,8 +679,11 @@ impl Gpu {
         physical: (u32, u32),
     ) -> (Vec<MsaaAttachment>, u32) {
         let msaa = self.msaa;
-        let root_path = root.plan.has_path();
         self.msaa_layers.clear();
+        if msaa == Msaa::Off {
+            return (Vec::new(), 1);
+        }
+        let root_path = root.plan.has_path();
         self.msaa_layers.extend(
             children
                 .iter()
@@ -928,8 +933,12 @@ impl Gpu {
     }
 
     /// Bản sao cờ lớp (`Gpu::msaa_layers`) cho [`Gpu::frame_plan`]: closure gắn attachment đọc nó trong lúc `self` bị mượn
-    /// `&mut`. Chỉ test đếm số lần chép.
-    fn layer_flags(&mut self, _attachments: &[MsaaAttachment]) -> Vec<bool> {
+    /// `&mut`. Không có attachment (`Off`, khung không path hay hạ 1 mẫu ở `Auto`): rỗng, không chép, không cấp phát, vì
+    /// không pass nào gắn attachment. Chỉ test đếm số lần chép.
+    fn layer_flags(&mut self, attachments: &[MsaaAttachment]) -> Vec<bool> {
+        if attachments.is_empty() {
+            return Vec::new();
+        }
         #[cfg(test)]
         {
             self.layer_flag_copies += 1;
