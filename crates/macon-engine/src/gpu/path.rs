@@ -31,8 +31,9 @@ pub(crate) const DEFER_MAX: u32 = 4;
 /// Cận byte (tính như trần, [`PATH_ENTRY_BYTES`] gồm cả) của các lưới **mới** tessellate mà bị từ chối chỗ, được giữ
 /// nguyên payload tới cuối khung để lần dùng sau trong cùng khung (cùng khoá, vd. path vẽ ở hai lớp) nhận chỗ mà không
 /// tessellate lại. Vượt cận thì lưới mới bị từ chối chỉ còn cỡ ngay (mục cỡ). Không có cận thì khung có nhiều khoá bị
-/// từ chối tích luỹ mọi lưới đầy đủ tới `end_frame`. 1 MiB = 1/8 [`PATH_CACHE_BYTES`]: đủ cho vài trăm lưới vài trăm đỉnh,
-/// và đỉnh bộ nhớ trong khung chỉ vượt byte cuối khung thêm ≤ 1 MiB cộng [`PATH_ENTRY_BYTES`] mỗi khoá mới.
+/// từ chối tích luỹ mọi lưới đầy đủ tới `end_frame`. 1 MiB = 1/8 [`PATH_CACHE_BYTES`]: đủ cho vài trăm lưới vài trăm đỉnh.
+/// Cận chỉ chặn **payload** của các lưới được giữ; metadata vẫn tăng theo số khoá bị từ chối: mỗi khoá để lại một mục
+/// (lưới giữ hay mục cỡ) hạch toán ít nhất [`PATH_ENTRY_BYTES`], ghim theo tập đang dùng như mọi mục khác.
 pub(crate) const REFUSED_HOLD_BYTES: u64 = 1 << 20;
 /// Dung lượng (số mục) dưới đó bảng mục và bảng hoãn không bị thu nhỏ (3.4): chính sách thu nhỏ chỉ áp khi bảng còn ít
 /// hơn 1/4 dung lượng và dung lượng lớn hơn số này.

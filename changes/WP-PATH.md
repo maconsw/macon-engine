@@ -238,7 +238,10 @@ impl PathPrimitive {
     vẫn không vừa thì bỏ luôn, không tốn công. Áp cho cả lưới **đã nằm trong cache**: khung nào mà mọi lần dùng nó đều bị từ chối
     chỗ thì cuối khung nó đổi thành mục cỡ, để lưới không vẽ được không bị ghim. Lưới **mới** dựng mà bị từ chối chỗ chỉ giữ payload
     tới cuối khung (để lần dùng sau trong cùng khung nhận chỗ không phải tessellate lại) khi tổng byte các lưới như vậy của khung còn
-    ≤ `REFUSED_HOLD_BYTES` = 1 MiB; vượt thì thành mục cỡ ngay, nên bộ nhớ trong khung không tăng theo số khoá bị từ chối (b2 fix1).
+    ≤ `REFUSED_HOLD_BYTES` = 1 MiB; vượt thì thành mục cỡ ngay (b2 fix1). Cận 1 MiB chỉ chặn **payload** của lưới mới bị từ chối
+    còn giữ tới cuối khung; metadata vẫn tăng theo số khoá bị từ chối: mỗi khoá để lại một mục (lưới giữ hay mục cỡ), mỗi mục
+    hạch toán ít nhất `PATH_ENTRY_BYTES` = 256 B, và mục ghim theo tập đang dùng như mọi mục khác (b2 fix2, sửa câu cũ "bộ nhớ trong
+    khung không tăng theo số khoá bị từ chối").
 
   Hoãn vì hết ngân sách khung **không** phải là lỗi và không bao giờ vào cache. Mỗi mục kèm khung dùng gần nhất (số thứ tự
   khung, không đồng hồ: web không cần `Instant`).
