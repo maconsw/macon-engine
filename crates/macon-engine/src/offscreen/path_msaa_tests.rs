@@ -8,7 +8,8 @@
 //! Đặt trong thư viện như `path_tests` (tham chiếu `cfg(test)`, bộ đếm nội bộ). Mỗi test bật `test_watchdog` ở dòng đầu.
 //! Khẳng định cạnh của GPU luôn qua tham chiếu có mặt nạ mẫu không chắc (G-1); không khẳng định nào dựa vào cách bộ raster
 //! của adapter làm tròn ngoài bốn vị trí mẫu chuẩn. Trước mọi phép so với tham chiếu 4 mẫu, test dò vị trí mẫu trên chính
-//! device của bộ vẽ (phép dò của WP-MSAA b0, tiền đề 1 của 3.14): khác bảng chuẩn thì đỏ với lý do riêng, không so tiếp.
+//! device của bộ vẽ (phép dò của WP-MSAA b0, tiền đề 1 của 3.14): khác TẬP vị trí của bảng chuẩn thì đỏ với lý do riêng,
+//! không so tiếp (thứ tự chỉ số mẫu không quan trọng, `golden_cpu::standard_positions_match`).
 
 use super::msaa_budget_tests::{
     attachment_bytes, degraded, draw, fixed_bytes, image, same, target_bytes, text_system,
@@ -55,8 +56,9 @@ fn renderer_at(msaa: Msaa, retained: bool) -> Option<OffscreenRenderer> {
 }
 
 /// Tiền đề 1 của tham chiếu 4 mẫu (3.14): dò vị trí 4 mẫu trên chính device của `r` (phép dò `msaa-positions` của WP-MSAA
-/// b0) và in một dòng `MEASURED path-msaa-positions`. Khác bảng chuẩn `(6,2) (14,6) (2,10) (10,14)`/16: đỏ với lý do riêng
-/// TRƯỚC khi so G-1 (tham chiếu không áp được ở đó, dù GPU có thể đúng). Phép dò hỏng (mẫu ngoài pixel, không đơn điệu) cũng
+/// b0) và in một dòng `MEASURED path-msaa-positions` (vị trí theo chỉ số mẫu, thứ tự gốc). Không phải đúng tập bảng chuẩn
+/// `(6,2) (14,6) (2,10) (10,14)`/16 (so như tập: G-1 không phụ thuộc chỉ số mẫu, `golden_cpu::standard_positions_match`): đỏ
+/// với lý do riêng TRƯỚC khi so G-1 (tham chiếu không áp được ở đó, dù GPU có thể đúng). Phép dò hỏng (mẫu ngoài pixel, không đơn điệu) cũng
 /// đỏ, với thông báo của phép dò.
 fn require_standard_positions(r: &OffscreenRenderer, msaa: Msaa) {
     let found = {
@@ -71,7 +73,7 @@ fn require_standard_positions(r: &OffscreenRenderer, msaa: Msaa) {
     ));
     assert!(
         standard,
-        "{msaa:?} trên \"{}\": tiền đề 3.14 không đạt: vị trí 4 mẫu {found:?} khác bảng chuẩn {:?}; tham chiếu CPU 4 mẫu \
+        "{msaa:?} trên \"{}\": tiền đề 3.14 không đạt: vị trí 4 mẫu {found:?} khác tập bảng chuẩn {:?}; tham chiếu CPU 4 mẫu \
          không áp được, không so G-1",
         r.adapter_name(),
         golden_cpu::STANDARD_POSITIONS

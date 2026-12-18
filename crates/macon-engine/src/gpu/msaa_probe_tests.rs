@@ -515,8 +515,8 @@ fn compare_edges(
     (partial, worst)
 }
 
-/// 6.3: tham chiếu CPU của cạnh khớp GPU ở 4 mẫu. Trên mỗi adapter: vị trí mẫu đo được phải là bảng chuẩn (không thì
-/// tham chiếu không áp được: đỏ); rồi [`HALF_PLANES`] nửa mặt phẳng và `16 ×` [`TRIANGLE_IMAGES`] tam giác ngẫu nhiên
+/// 6.3: tham chiếu CPU của cạnh khớp GPU ở 4 mẫu. Trên mỗi adapter: vị trí mẫu đo được phải là tập bảng chuẩn, thứ tự chỉ
+/// số mẫu tuỳ ý (`golden_cpu::standard_positions_match`; không thì tham chiếu không áp được: đỏ); rồi [`HALF_PLANES`] nửa mặt phẳng và `16 ×` [`TRIANGLE_IMAGES`] tam giác ngẫu nhiên
 /// (hạt giống [`EDGE_SEED`]), trắng trên nền đen, vẽ ở 4 mẫu bằng wgpu thuần, so từng pixel với `golden_cpu::edge_image`,
 /// dung sai 1/255: sRGB (trung bình tuyến tính, cả `Rgba8UnormSrgb` và `Bgra8UnormSrgb`) và `Rgba8Unorm` nếu có 4 mẫu.
 #[test]
@@ -526,7 +526,7 @@ fn edges_match_the_cpu_reference_at_four_samples() {
         let found = sample_positions(&probe);
         assert!(
             golden_cpu::standard_positions_match(found),
-            "{}: vị trí 4 mẫu {found:?} khác bảng chuẩn {STANDARD_POSITIONS:?} của tham chiếu CPU",
+            "{}: vị trí 4 mẫu {found:?} khác tập bảng chuẩn {STANDARD_POSITIONS:?} của tham chiếu CPU",
             probe.label
         );
         let unorm = wgpu::TextureFormat::Rgba8Unorm;

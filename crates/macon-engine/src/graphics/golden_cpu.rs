@@ -512,9 +512,15 @@ fn path_golden_spot_checks_do_not_depend_on_the_stored_files() {
 pub(crate) const STANDARD_POSITIONS: [(u32, u32); 4] = [(6, 2), (14, 6), (2, 10), (10, 14)];
 
 /// Tiền đề 1 của tham chiếu CPU 4 mẫu (WP-PATH 3.14): vị trí 4 mẫu `found` mà phép dò đo trên một adapter (mẫu `i` ở
-/// `found[i]`, phép dò ghi theo mặt nạ `1 << i`) khớp bảng chuẩn [`STANDARD_POSITIONS`].
+/// `found[i]`, phép dò ghi theo mặt nạ `1 << i`) là đúng TẬP của bảng chuẩn [`STANDARD_POSITIONS`], bất kể chỉ số. Tham
+/// chiếu không phụ thuộc chỉ số mẫu: mỗi pixel chỉ dùng số mẫu được phủ (resolve trung bình đều, màu nguồn theo pixel; mẫu
+/// không chắc, gần cạnh gộp theo pixel), và các phép so cạnh của WP-MSAA vẽ với mặt nạ mọi mẫu. Người gọi in `found` theo
+/// thứ tự gốc để chẩn đoán backend.
 pub(crate) fn standard_positions_match(found: [(u32, u32); 4]) -> bool {
-    found == STANDARD_POSITIONS
+    let (mut found, mut standard) = (found, STANDARD_POSITIONS);
+    found.sort_unstable();
+    standard.sort_unstable();
+    found == standard
 }
 
 /// Số đơn vị mỗi pixel của vị trí mẫu và đỉnh.
