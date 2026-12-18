@@ -1081,6 +1081,88 @@ fn auto_short_budget_draws_paths_aliased_and_counts_once() {
     }
 }
 
+/// Ngân sách được xin cho CẢ nhóm attachment của khung (review pathb5-r2; ca khoá hành vi, xanh ngay với mã đúng): path ở
+/// lớp chính (attachment cỡ đích) và trong viewport A (attachment 12 × 12). Trần đo được là tổng GPU lúc cấp attachment
+/// cuối, đọc ở nhật ký nhận chỗ (`admit_log`) của một bộ vẽ không trần. Trần đúng bằng tổng đó: hai pass có path vẽ 4 mẫu.
+/// Thiếu MỘT byte: mỗi attachment riêng lẻ vẫn vừa (tổng trừ attachment kia nằm dưới trần) nhưng cả nhóm không, nên mọi
+/// pass vẽ 1 mẫu, ảnh giống `Off` từng byte, `effects_degraded` đúng một mỗi khung, không giữ attachment, không pipeline 4
+/// mẫu. Đột biến xin chỗ cho từng attachment riêng lẻ làm ca thiếu một byte đỏ.
+#[test]
+fn auto_short_budget_lowers_the_whole_attachment_group() {
+    use crate::gpu::AdmitItem;
+    use crate::gpu::admit_log::{self, Step};
+    let _watchdog = crate::gpu::test_watchdog();
+    let list = layered(true, true, 0.0);
+    let (view_a, wide, single) = ((12, 12), [MSAA_SAMPLES, 1, 1, MSAA_SAMPLES], [1, 1, 1, 1]);
+    let needed = {
+        let Some(mut probe) = renderer_at(Msaa::Auto, false) else {
+            return;
+        };
+        let mut text = text_system();
+        admit_log::start();
+        let (got, _) = draw(&mut probe, &list, SIZE, &mut text);
+        let log = admit_log::take();
+        image(got, "đo trần");
+        assert_eq!(probe.gpu.drawn_samples, wide, "đo trần");
+        let grants: Vec<u64> = log
+            .steps
+            .iter()
+            .filter(|&&(step, _, _)| step == Step::Grant(AdmitItem::Attachment))
+            .map(|&(_, total, _)| total)
+            .collect();
+        assert_eq!(grants.len(), 2, "đo trần: hai attachment {grants:?}");
+        grants[1]
+    };
+    for short in [0, 1] {
+        let (Some(mut off), Some(mut auto)) = (
+            renderer_at(Msaa::Off, false),
+            renderer_at(Msaa::Auto, false),
+        ) else {
+            return;
+        };
+        let (mut text_off, mut text_auto) = (text_system(), text_system());
+        let budget = needed - short;
+        for alone in [attachment_bytes(view_a), attachment_bytes(SIZE)] {
+            assert!(
+                needed - alone <= budget,
+                "thiếu {short} byte: một attachment riêng lẻ phải vừa"
+            );
+        }
+        auto.set_budget(ResourceBudget::new(budget, u64::MAX));
+        println!(
+            "MEASURED path-msaa-group budget={budget} short={short} attachments={}+{}",
+            attachment_bytes(SIZE),
+            attachment_bytes(view_a)
+        );
+        for frame in 1..=2 {
+            let what = format!("thiếu {short} byte, khung {frame}");
+            let (reference, _) = draw(&mut off, &list, SIZE, &mut text_off);
+            let reference = image(reference, &what);
+            let (got, work) = draw(&mut auto, &list, SIZE, &mut text_auto);
+            let got = image(got, &what);
+            if short == 0 {
+                assert_eq!(auto.gpu.drawn_samples, wide, "{what}");
+                assert_eq!(degraded(&auto, &work), (0, 0), "{what}");
+                let mut held: Vec<(u32, u32)> =
+                    auto.gpu.msaa_targets().iter().map(|d| d.size).collect();
+                held.sort_unstable();
+                assert_eq!(held, [view_a, SIZE], "{what}: attachment trong pool");
+            } else {
+                assert_eq!(auto.gpu.drawn_samples, single, "{what}: mọi pass 1 mẫu");
+                assert_eq!(degraded(&auto, &work), (1, frame), "{what}");
+                let held = auto.gpu.msaa_targets();
+                assert!(held.is_empty(), "{what}: giữ attachment {held:?}");
+                assert_eq!(
+                    auto.gpu.four_sample_pipelines(),
+                    0,
+                    "{what}: pipeline 4 mẫu khi thiếu chỗ"
+                );
+                same(&reference, &got, &what);
+            }
+        }
+    }
+}
+
 /// Nhánh lỗi của lần cấp attachment (review pathb5-r2): phép chọn số mẫu cho chỗ nhưng một lần cấp bị từ chối (`TooLarge`
 /// tiêm qua `Gpu::attachment_fault`; cảnh thật không tái hiện được vì phép chọn đã cộng byte của mọi mô tả) thì cả khung vẽ
 /// 1 mẫu, giống `Off` từng byte, đếm `effects_degraded` một lần, và KHÔNG tạo biến thể 4 mẫu nào của pipeline: chúng chỉ được
