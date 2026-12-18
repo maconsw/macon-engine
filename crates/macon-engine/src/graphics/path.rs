@@ -765,8 +765,8 @@ impl Prepared {
                         if count.far > max_far {
                             meter.charge(count.tests * weights::TEST)?;
                             return Err(Stop::Failed(Error::Budget(format!(
-                                "path has more than {max_far} overlapping pairs of segments that share \
-                                 no endpoint (too many possible self-intersections to fill)"
+                                "path has more than {max_far} overlapping pairs of segments that do not \
+                                 meet at a joint (too many possible self-intersections to fill)"
                             ))));
                         }
                     }
@@ -2416,7 +2416,9 @@ mod tests {
         })
         .expect("stroke");
 
-        // 3.000 hình chữ nhật rời nhau (12.000 đoạn) và 3.000 đường cong rời nhau.
+        // 3.000 hình chữ nhật rời nhau (12.000 đoạn) và 3.000 đường cong rời nhau. Mỗi đường cong chữ S cắt dây cung của
+        // nó (cạnh đóng) ở lòng: một cặp xa mỗi hình (b2 fix2). Hàng cách nhau 45 (cao 40) để hộp bao các hình không chạm
+        // nhau (bước 40 làm hộp bao hai hàng chạm ở cạnh: thêm cặp xa, tổng vượt trần cặp trước trần công).
         let mut b = PathBuilder::new();
         for i in 0..3000 {
             let x = (i % 60) as f32 * 30.0;
@@ -2435,7 +2437,7 @@ mod tests {
         let mut b = PathBuilder::new();
         for i in 0..3000 {
             let x = (i % 60) as f32 * 40.0;
-            let y = (i / 60) as f32 * 40.0;
+            let y = (i / 60) as f32 * 45.0;
             b.move_to(pt(x, y + 20.0))
                 .cubic_to(
                     pt(x + 10.0, y),
@@ -2462,7 +2464,7 @@ mod tests {
         let mut b = PathBuilder::new();
         for i in 0..1000 {
             let x = (i % 60) as f32 * 40.0;
-            let y = (i / 60) as f32 * 40.0;
+            let y = (i / 60) as f32 * 45.0;
             b.move_to(pt(x, y + 20.0))
                 .cubic_to(
                     pt(x + 10.0, y),
