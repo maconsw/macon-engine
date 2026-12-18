@@ -7,6 +7,7 @@
 //! thư viện chạy trong `cargo test --workspace` (cổng home1) và ở job `gpu-linux` của CI (`MACON_REQUIRE_GPU=1`). Mỗi test
 //! bật `test_watchdog` ở dòng đầu.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1100,9 +1101,13 @@ fn offscreen_ignores_the_frame_budget() {
 }
 
 /// App vẽ `list()` ở mỗi `RedrawRequested`, chỉ tự xin khung đầu. Ghi số khung và `Diagnostics` lúc bắt đầu mỗi khung.
+/// Nhận `RedrawRequested` thứ `max_frames + 1` thì không vẽ, đặt `overrun` và `exit`: vòng lặp headless dừng ngay tại khung
+/// vượt cận thay vì chạy tới `duration` (hay tới watchdog của test).
 struct Draws<F: FnMut() -> DisplayList> {
     list: F,
     log: Arc<Mutex<Vec<crate::Diagnostics>>>,
+    max_frames: usize,
+    overrun: Arc<AtomicBool>,
 }
 
 impl<F: FnMut() -> DisplayList> App for Draws<F> {
@@ -1110,10 +1115,14 @@ impl<F: FnMut() -> DisplayList> App for Draws<F> {
         match event {
             PlatformEvent::Resized { .. } => ctx.request_redraw(),
             PlatformEvent::RedrawRequested => {
-                self.log
-                    .lock()
-                    .unwrap()
-                    .push(ctx.resource_stats().diagnostics);
+                let mut log = self.log.lock().unwrap();
+                if log.len() == self.max_frames {
+                    self.overrun.store(true, Ordering::Relaxed);
+                    ctx.exit();
+                    return;
+                }
+                log.push(ctx.resource_stats().diagnostics);
+                drop(log);
                 ctx.draw((self.list)());
             }
             _ => {}
@@ -1122,15 +1131,21 @@ impl<F: FnMut() -> DisplayList> App for Draws<F> {
 }
 
 /// Chạy headless ảo (adapter phần mềm, `scale`) với app vẽ `list()`; trả ảnh mọi khung và `Diagnostics` đầu mỗi khung.
+/// Cận `max_frames` kiểm NGAY trong lúc chạy: có yêu cầu vẽ khung thứ `max_frames + 1` thì dừng vòng lặp ở khung đó rồi
+/// panic với thông điệp rõ, để van redraw không dừng báo lỗi gọn thay vì chờ watchdog abort cả tiến trình test.
 fn run_headless(
     scale: f32,
     size: Size,
+    max_frames: usize,
     list: impl FnMut() -> DisplayList,
 ) -> Option<(Vec<Image>, Vec<crate::Diagnostics>)> {
     let log = Arc::new(Mutex::new(Vec::new()));
+    let overrun = Arc::new(AtomicBool::new(false));
     let app = Draws {
         list,
         log: log.clone(),
+        max_frames,
+        overrun: overrun.clone(),
     };
     let config = HeadlessConfig::new(size)
         .with_scale_factor(scale)
@@ -1146,6 +1161,11 @@ fn run_headless(
         }
         Err(e) => panic!("{e}"),
     }
+    assert!(
+        !overrun.load(Ordering::Relaxed),
+        "có yêu cầu vẽ khung thứ {}: vượt cận {max_frames} khung, đã dừng vòng lặp headless tại khung đó",
+        max_frames + 1
+    );
     let log = log.lock().unwrap().clone();
     Some((images, log))
 }
@@ -1154,7 +1174,7 @@ fn run_headless(
 fn path_in_headless_matches_offscreen() {
     let _watchdog = crate::gpu::test_watchdog();
     let scale = 1.25;
-    let Some((images, _)) = run_headless(scale, GOLDEN_SIZE, golden_list) else {
+    let Some((images, _)) = run_headless(scale, GOLDEN_SIZE, 1, golden_list) else {
         return;
     };
     assert_eq!(images.len(), 1, "sáu ô nhẹ: một khung, không hoãn");
@@ -1184,7 +1204,9 @@ fn deferred_paths_appear_within_the_bound() {
         "tiền đề: mỗi path vượt công của khung: {units:?}"
     );
     let shared = list.clone();
-    let Some((images, log)) = run_headless(1.0, HEAVY_SIZE, move || shared.clone()) else {
+    let Some((images, log)) =
+        run_headless(1.0, HEAVY_SIZE, OVER_BUDGET_PATHS, move || shared.clone())
+    else {
         return;
     };
     assert!(
@@ -1233,7 +1255,7 @@ fn a_new_list_on_a_requested_frame_is_drawn_to_completion() {
     let b = heavy_list();
     let shared = b.clone();
     let mut calls = 0;
-    let Some((images, log)) = run_headless(1.0, HEAVY_SIZE, move || {
+    let Some((images, log)) = run_headless(1.0, HEAVY_SIZE, 1 + 40, move || {
         calls += 1;
         if calls == 1 {
             a.clone()
@@ -1272,10 +1294,11 @@ fn unbudgeted_render(list: &DisplayList) -> Image {
 #[test]
 fn self_requested_redraws_stop_within_the_bound() {
     let _watchdog = crate::gpu::test_watchdog();
-    let Some((images, log)) = run_headless(1.0, HEAVY_SIZE, heavy_list) else {
+    let restarts = MAX_CHAIN_RESTARTS as usize;
+    // Cận tĩnh kiểm trong lúc chạy (`d` ≤ 40 path của `heavy_list`): van không dừng thì đỏ tại khung vượt cận.
+    let Some((images, log)) = run_headless(1.0, HEAVY_SIZE, 1 + restarts + 40, heavy_list) else {
         return;
     };
-    let restarts = MAX_CHAIN_RESTARTS as usize;
     // `log[i]` là `Diagnostics` (cộng dồn) đầu khung `i + 1`: số path hoãn của khung `i` là hiệu hai mục liền nhau.
     assert!(
         log.len() > restarts + 1,
