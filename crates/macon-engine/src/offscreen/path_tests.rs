@@ -330,22 +330,38 @@ fn half_snap_edge_matches_one_snap_state() {
     );
 }
 
+/// Mực của [`many_faint_layers_stay_in_the_blend_interval`]: alpha 0,01.
+fn faint() -> Color {
+    Color::new(0.9, 0.5, 0.2, 0.01)
+}
+
 /// 400 lớp mực alpha 0,01 chồng lên cùng một vùng: mỗi tâm nhận 400 lần trộn, pixel phải nằm trong khoảng trộn ± 1 (6.1).
+/// Độ nhạy của phép kiểm nằm ở [`faint_layer_interval_is_what_compare_accepts`] (chỉ CPU), không phụ thuộc cách bộ raster
+/// của adapter làm tròn.
 #[test]
 fn many_faint_layers_stay_in_the_blend_interval() {
     let _watchdog = crate::gpu::test_watchdog();
     let Some(mut r) = renderer() else { return };
     let path = rect_path(4.0, 4.0, 28.0, 28.0);
-    let faint = Color::new(0.9, 0.5, 0.2, 0.01);
     let mut list = DisplayList::new();
     for _ in 0..400 {
-        list.push_path(PathPrimitive::fill(path.clone(), FillRule::NonZero, faint));
+        list.push_path(PathPrimitive::fill(
+            path.clone(),
+            FillRule::NonZero,
+            faint(),
+        ));
     }
     let c = compare(&mut r, &list, Size::new(32.0, 32.0), 1.0);
     assert_exact("400 lớp mờ", &c);
-    // Độ nhạy của phép kiểm, tính trên tham chiếu CPU để không phụ thuộc cách bộ raster của adapter làm tròn (llvmpipe
-    // lệch khỏi giá trị chính xác nhiều hơn 3/255, WARP khớp nó): khoảng trộn phải rộng tới mức một đường làm tròn hợp lệ
-    // lệch khỏi ảnh chính xác quá dung sai, nên không thể thay bằng so ảnh chính xác ± 3/255.
+    assert_eq!(r.gpu.path_counters().hits, 399, "một lưới dùng 400 lần");
+}
+
+/// Đối chứng CPU của phép kiểm khoảng trộn (6.1, Codex pathb3-r2 mục 4), qua CHÍNH `Frame::compare` của tham chiếu 400 lớp
+/// mờ: khoảng trộn rộng tới mức một đường làm tròn hợp lệ lệch khỏi ảnh chính xác quá dung sai (nên không thể thay bằng so
+/// ảnh chính xác ± 3/255). Một pixel nằm trong khoảng mà lệch ảnh chính xác quá `PIXEL_TOLERANCE` được nhận và đếm
+/// `interval_only`; một pixel vượt cận khoảng ± 1 bị từ chối. Không dùng adapter: ảnh đưa vào là ảnh chính xác đổi một kênh.
+#[test]
+fn faint_layer_interval_is_what_compare_accepts() {
     let target = Target::new(32, 32);
     let mut frame = Frame::new(
         target,
@@ -357,23 +373,51 @@ fn many_faint_layers_stay_in_the_blend_interval() {
         &[0, 1, 2, 0, 2, 3],
         target,
     );
-    let ink = path_ref::solid(faint);
+    let ink = path_ref::solid(faint());
     for _ in 0..400 {
         frame.draw(&raster, &|_, _| ink);
     }
     let (lo, hi) = frame.bounds();
     let exact = frame.image();
-    let centre = 16 * 32 + 16;
-    let wider = (0..4).any(|k| {
-        hi[centre][k] > exact[centre][k].saturating_add(path_ref::PIXEL_TOLERANCE)
-            || lo[centre][k].saturating_add(path_ref::PIXEL_TOLERANCE) < exact[centre][k]
-    });
+    let (x, y) = (16, 16);
+    let centre = y * 32 + x;
+    // Một kênh mà cận khoảng trộn cách ảnh chính xác quá dung sai; giá trị ở đúng cận đó, và giá trị vượt cận ± 1.
+    let (k, inside, outside) = (0..4)
+        .find_map(|k| {
+            let want = exact[centre][k];
+            if hi[centre][k] > want.saturating_add(path_ref::PIXEL_TOLERANCE) {
+                Some((k, hi[centre][k], hi[centre][k].checked_add(2)?))
+            } else if lo[centre][k].saturating_add(path_ref::PIXEL_TOLERANCE) < want {
+                Some((k, lo[centre][k], lo[centre][k].checked_sub(2)?))
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "400 lần trộn: khoảng trộn phải vượt dung sai quanh ảnh chính xác: lo {:?}, hi {:?}, chính xác {:?}",
+                lo[centre], hi[centre], exact[centre]
+            )
+        });
+    let mut image = exact.clone();
+    image[centre][k] = inside;
+    let c = frame.compare(&image);
     assert!(
-        wider,
-        "400 lần trộn: khoảng trộn phải vượt dung sai quanh ảnh chính xác: lo {:?}, hi {:?}, chính xác {:?}",
-        lo[centre], hi[centre], exact[centre]
+        c.failures.is_empty(),
+        "trong khoảng trộn phải được nhận: {c:?}"
     );
-    assert_eq!(r.gpu.path_counters().hits, 399, "một lưới dùng 400 lần");
+    assert_eq!(
+        c.interval_only, 1,
+        "lệch quá dung sai, chỉ khoảng trộn nhận: {c:?}"
+    );
+    image[centre][k] = outside;
+    let c = frame.compare(&image);
+    assert_eq!(c.interval_only, 0, "{c:?}");
+    assert_eq!(
+        c.failures.iter().map(|f| (f.0, f.1)).collect::<Vec<_>>(),
+        [(x as u32, y as u32)],
+        "vượt cận khoảng trộn ± 1 phải bị từ chối: {c:?}"
+    );
 }
 
 // ------------------------------------------------------------------ pipeline, lượt vẽ
