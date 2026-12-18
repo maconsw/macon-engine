@@ -345,6 +345,9 @@ pub(super) struct PaintState {
     /// Stop đã tải (sau dedupe) của mọi lớp trong khung đang vẽ.
     pub(super) frame_stops: u64,
     fallbacks: [u64; 3],
+    /// Móc test: byte buffer paint tối đa của một lớp thay giới hạn của device (WP-PATH 3.8, ca 31 B / 32 B).
+    #[cfg(test)]
+    byte_cap_override: Option<u64>,
 }
 
 impl PaintState {
@@ -359,6 +362,8 @@ impl PaintState {
             path_pipelines: PerSamples::default(),
             frame_stops: 0,
             fallbacks: [0; 3],
+            #[cfg(test)]
+            byte_cap_override: None,
         }
     }
 
@@ -369,7 +374,17 @@ impl PaintState {
 
     /// Byte buffer paint tối đa của một lớp.
     pub(super) fn byte_cap(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(cap) = self.byte_cap_override {
+            return cap;
+        }
         self.byte_cap
+    }
+
+    /// Đặt byte buffer paint tối đa của một lớp thay giới hạn của device (`None`: giới hạn của device; chỉ test).
+    #[cfg(test)]
+    pub(super) fn set_byte_cap(&mut self, cap: Option<u64>) {
+        self.byte_cap_override = cap;
     }
 
     /// Đầu khung: chưa tải stop nào.

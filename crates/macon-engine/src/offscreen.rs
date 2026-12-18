@@ -31,6 +31,10 @@ thread_local! {
     /// Móc test: bộ vẽ tạo trên luồng này xin device KHÔNG có storage buffer nào (giới hạn thật của device
     /// thật), để kiểm phương án lùi "device không hỗ trợ" của gradient.
     static NO_STORAGE_BUFFERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Móc test: bộ vẽ tạo trên luồng này xin device có storage buffer ở fragment nhưng binding chỉ
+    /// [`SMALL_STORAGE_BINDING`] byte (giới hạn thật của device thật): vẽ được bản ghi path 32 B, không vẽ được gradient
+    /// lớn nhất (WP-PATH 3.8 bước 3, lùi `Unsupported`).
+    static SMALL_STORAGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Móc test: adapter của bộ vẽ tạo trên luồng này coi như không có 4 mẫu ở định dạng đích (mọi adapter thật có:
     /// WebGPU bảo đảm cho `Rgba8UnormSrgb`).
     static NO_MSAA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -58,8 +62,20 @@ fn required_limits() -> wgpu::Limits {
             ..wgpu::Limits::default()
         };
     }
+    #[cfg(test)]
+    if SMALL_STORAGE.with(std::cell::Cell::get) {
+        return wgpu::Limits {
+            max_storage_buffer_binding_size: SMALL_STORAGE_BINDING,
+            ..wgpu::Limits::default()
+        };
+    }
     wgpu::Limits::default()
 }
+
+/// Binding storage (byte) của device dưới móc test `SMALL_STORAGE`: 16 bản ghi path, nhỏ hơn gradient lớn nhất
+/// (`16 + 20 · 32` = 656 B).
+#[cfg(test)]
+pub(crate) const SMALL_STORAGE_BINDING: u64 = 512;
 
 /// Giữ `Gpu` và đảm bảo nó bị huỷ khi đang giữ khoá toàn cục.
 struct Serialized(Option<Gpu>);
@@ -525,6 +541,13 @@ impl OffscreenRenderer {
         NO_STORAGE_BUFFERS.with(|f| f.set(enabled));
     }
 
+    /// Bộ vẽ tạo sau đó trên luồng này xin device có storage buffer nhưng binding chỉ [`SMALL_STORAGE_BINDING`] byte
+    /// (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn request_small_storage_binding(enabled: bool) {
+        SMALL_STORAGE.with(|f| f.set(enabled));
+    }
+
     /// Bộ vẽ tạo sau đó trên luồng này coi như adapter không có 4 mẫu ở định dạng đích (chỉ test).
     #[cfg(test)]
     pub(crate) fn pretend_no_msaa(enabled: bool) {
@@ -942,6 +965,8 @@ mod msaa_scene_tests;
 mod msaa_tests;
 #[cfg(test)]
 mod paint_tests;
+#[cfg(test)]
+mod path_paint_tests;
 #[cfg(test)]
 mod path_tests;
 #[cfg(test)]

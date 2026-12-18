@@ -31,7 +31,10 @@ use std::sync::OnceLock;
 
 use crate::geometry::{Color, Point};
 use crate::graphics::golden_cpu::{SAMPLE_UNIT, STANDARD_POSITIONS};
-use crate::graphics::path::{FillRule, LineCap, LineJoin, Mesh, Path, PathBuilder, StrokeStyle};
+use crate::graphics::gradient::{GradientStop, LinearGradient, Paint, RadialGradient, Spread};
+use crate::graphics::path::{
+    FillRule, LineCap, LineJoin, Mesh, Path, PathBuilder, PathStyle, StrokeStyle, offset_pixels,
+};
 
 /// Số bit điểm con của snap đỉnh (b0, llvmpipe home1: `b = 8`, làm tròn gần nhất).
 pub(crate) const SNAP_BITS: u32 = 8;
@@ -690,6 +693,13 @@ impl Frame {
 
     /// So ảnh GPU (`width × height`, RGBA) theo G-1/G-2 (6.1).
     pub(crate) fn compare(&self, gpu: &[[u8; 4]]) -> Comparison {
+        self.compare_masked(gpu, &[])
+    }
+
+    /// Như [`Frame::compare`], thêm mặt nạ loại `skip` (theo pixel, hàng trước; ngắn hơn ảnh thì phần thiếu là `false`):
+    /// pixel có `skip` hay có mẫu không chắc không được so và đếm một lần vào `excluded` (G-4 của 6.1: **hợp** của mặt nạ
+    /// G-1/G-2 và pixel gần điểm gián đoạn của gradient, một con số chung).
+    pub(crate) fn compare_masked(&self, gpu: &[[u8; 4]], skip: &[bool]) -> Comparison {
         assert_eq!(gpu.len(), self.target.pixels(), "cỡ ảnh GPU");
         let image = self.image();
         let (lo, hi) = self.bounds();
@@ -700,7 +710,7 @@ impl Frame {
             if self.pixel_near(x, y) {
                 out.near += 1;
             }
-            if self.pixel_uncertain(x, y) {
+            if self.pixel_uncertain(x, y) || skip.get(i).copied().unwrap_or(false) {
                 out.excluded += 1;
                 continue;
             }
@@ -996,6 +1006,251 @@ pub(crate) fn extreme_cells(mode: Mode) -> Frame {
         stroke(&thirds_stroke, &one),
     ];
     one_x_frame(layers.into_iter().map(|m| (m, PATH_INK)).collect(), mode)
+}
+
+// ------------------------------------------------------------------ gradient trên path (b4, 3.8, 6.1 G-4)
+
+/// Tâm pixel `(x, y)` (pixel vật lý) đổi về hệ của path (dp): `tâm / scale − offset`, tính `f64` (3.1, Q-P8: paint theo hệ
+/// của path, dịch cùng `offset`).
+pub(crate) fn centre_in_path(x: u32, y: u32, scale: f32, offset: Point) -> [f64; 2] {
+    let s = f64::from(scale);
+    [
+        (f64::from(x) + 0.5) / s - f64::from(offset.x),
+        (f64::from(y) + 0.5) / s - f64::from(offset.y),
+    ]
+}
+
+/// Màu nguồn theo pixel của một path (Linear premultiplied): `color` khi không có `paint` (hay `paint` là màu đặc thì màu
+/// đó), còn gradient thì `sample(tâm pixel)` trong hệ của path ([`centre_in_path`]); mọi mẫu của pixel nhận cùng màu (6.1).
+pub(crate) fn path_source(
+    color: Color,
+    paint: Option<&Paint>,
+    scale: f32,
+    offset: Point,
+) -> Box<dyn Fn(u32, u32) -> [f64; 4] + '_> {
+    let at = move |x: u32, y: u32| {
+        let [px, py] = centre_in_path(x, y, scale, offset);
+        Point::new(px as f32, py as f32)
+    };
+    match paint {
+        None => {
+            let src = solid(color);
+            Box::new(move |_, _| src)
+        }
+        Some(Paint::Solid(c)) => {
+            let src = solid(*c);
+            Box::new(move |_, _| src)
+        }
+        Some(Paint::Linear(g)) => Box::new(move |x, y| g.sample(at(x, y)).map(f64::from)),
+        Some(Paint::Radial(g)) => Box::new(move |x, y| g.sample(at(x, y)).map(f64::from)),
+    }
+}
+
+/// `t` chính xác (`f64`, trước spread) của gradient `paint` tại `p` (dp); `None` với màu đặc.
+fn exact_t(paint: &Paint, p: [f64; 2]) -> Option<f64> {
+    match paint {
+        Paint::Solid(_) => None,
+        Paint::Linear(g) => {
+            let (sx, sy) = (f64::from(g.start().x), f64::from(g.start().y));
+            let (dx, dy) = (f64::from(g.end().x) - sx, f64::from(g.end().y) - sy);
+            Some(((p[0] - sx) * dx + (p[1] - sy) * dy) / (dx * dx + dy * dy))
+        }
+        Paint::Radial(g) => Some(
+            (p[0] - f64::from(g.center().x)).hypot(p[1] - f64::from(g.center().y))
+                / f64::from(g.radius()),
+        ),
+    }
+}
+
+/// Điểm `p` (dp) có cách một điểm gián đoạn của gradient `paint` ít hơn `ε_t = 1e−4·(1 + |t|)` theo `t` không (quy tắc
+/// WP-GRAD 2.6): chuyển cứng (hai stop cùng offset, đo trên `t` sau spread) và chỗ nối của `Repeat` (`t` nguyên). Ở đó sai
+/// số `f32` của shader có thể đổi hẳn màu; pixel như vậy bị loại khỏi phép so G-4 và đếm.
+pub(crate) fn near_discontinuity(paint: &Paint, p: [f64; 2]) -> bool {
+    let Some(t) = exact_t(paint, p) else {
+        return false;
+    };
+    let (stops, spread) = match paint {
+        Paint::Linear(g) => (g.stops(), g.spread()),
+        Paint::Radial(g) => (g.stops(), g.spread()),
+        Paint::Solid(_) => return false,
+    };
+    let mut best = f64::INFINITY;
+    if spread == Spread::Repeat {
+        best = best.min((t - t.round()).abs());
+    }
+    let local = match spread {
+        Spread::Clamp => t,
+        Spread::Repeat => t - t.floor(),
+        Spread::Reflect => {
+            let m = t.rem_euclid(2.0);
+            if m > 1.0 { 2.0 - m } else { m }
+        }
+    };
+    for pair in stops.windows(2) {
+        if pair[0].offset == pair[1].offset {
+            best = best.min((local - f64::from(pair[0].offset)).abs());
+        }
+    }
+    best < 1e-4 * (1.0 + t.abs())
+}
+
+/// Một path của cảnh `path_paint_*` (6.2 #9–11): hình (dp, đã đặt ở góc ô), kiểu, màu (lùi), gradient (hệ của path) và
+/// `offset` (dp).
+pub(crate) struct PaintCell {
+    pub(crate) path: Path,
+    pub(crate) style: PathStyle,
+    pub(crate) color: Color,
+    pub(crate) paint: Option<Paint>,
+    pub(crate) offset: Point,
+}
+
+/// Cảnh gradient trên path (6.2 #9–11), sáu ô của `golden_cpu::path_shapes` theo thứ tự ô: sao NonZero màu đặc (đối chứng
+/// bản ghi màu đặc cạnh bản ghi gradient); sao EvenOdd gradient tuyến tính `Repeat` chéo (chu kỳ ≈ 14 dp, có chỗ nối);
+/// blob Bézier gradient xuyên tâm `Clamp` có alpha (1 → 0,35), `offset` lẻ `(0,375; −0,625)`; zigzag Miter/Butt nét gradient
+/// tuyến tính ngang, `offset` lẻ `(0,5; 0,75)`; zigzag Round/Round nét gradient xuyên tâm `Reflect` (vòng 6 dp); nét 0,5 dp
+/// gradient tuyến tính dọc.
+pub(crate) fn paint_cells() -> Vec<PaintCell> {
+    use crate::graphics::golden_cpu::{PATH_INK, path_shapes};
+    let stop = GradientStop::new;
+    let linear = |start: Point, end: Point, stops: Vec<GradientStop>, spread| {
+        Paint::Linear(LinearGradient::new(start, end, stops, spread).expect("gradient"))
+    };
+    let radial = |center: Point, radius: f32, stops: Vec<GradientStop>, spread| {
+        Paint::Radial(RadialGradient::new(center, radius, stops, spread).expect("gradient"))
+    };
+    let paints = [
+        (None, Point::new(0.0, 0.0)),
+        (
+            Some(linear(
+                Point::new(44.0, 4.0),
+                Point::new(54.0, 14.0),
+                vec![
+                    stop(0.0, Color::rgb(1.0, 0.2, 0.1)),
+                    stop(0.5, Color::rgb(1.0, 0.9, 0.2)),
+                    stop(1.0, Color::rgb(0.1, 0.3, 1.0)),
+                ],
+                Spread::Repeat,
+            )),
+            Point::new(0.0, 0.0),
+        ),
+        (
+            Some(radial(
+                Point::new(100.0, 22.0),
+                18.0,
+                vec![
+                    stop(0.0, Color::new(0.2, 0.9, 0.4, 1.0)),
+                    stop(1.0, Color::new(0.1, 0.3, 0.9, 0.35)),
+                ],
+                Spread::Clamp,
+            )),
+            Point::new(0.375, -0.625),
+        ),
+        (
+            Some(linear(
+                Point::new(2.0, 0.0),
+                Point::new(38.0, 0.0),
+                vec![
+                    stop(0.0, Color::WHITE),
+                    stop(1.0, Color::rgb(0.9, 0.1, 0.8)),
+                ],
+                Spread::Clamp,
+            )),
+            Point::new(0.5, 0.75),
+        ),
+        (
+            Some(radial(
+                Point::new(60.0, 60.0),
+                6.0,
+                vec![
+                    stop(0.0, Color::rgb(0.1, 0.9, 0.9)),
+                    stop(1.0, Color::rgb(1.0, 0.5, 0.0)),
+                ],
+                Spread::Reflect,
+            )),
+            Point::new(0.0, 0.0),
+        ),
+        (
+            Some(linear(
+                Point::new(0.0, 44.0),
+                Point::new(0.0, 76.0),
+                vec![
+                    stop(0.0, Color::rgb(0.2, 1.0, 0.2)),
+                    stop(1.0, Color::rgb(1.0, 0.1, 0.1)),
+                ],
+                Spread::Clamp,
+            )),
+            Point::new(0.0, 0.0),
+        ),
+    ];
+    path_shapes()
+        .into_iter()
+        .zip(paints)
+        .map(|((path, style), (paint, offset))| PaintCell {
+            path,
+            style,
+            color: PATH_INK,
+            paint,
+            offset,
+        })
+        .collect()
+}
+
+/// Ảnh tham chiếu của [`paint_cells`] ở `scale` và `mode` (đích cỡ `golden_cpu::path_image_size`, nền `BACKGROUND`), mỗi
+/// path một lần vẽ theo thứ tự: lưới tolerance 0,05 px như `golden_cpu::path_meshes`, đỉnh cộng `offset_pixels` (như bộ
+/// vẽ), màu nguồn [`path_source`]. Kèm mặt nạ (theo pixel) của pixel mà một path gradient phủ và tâm gần điểm gián đoạn
+/// ([`near_discontinuity`]). Nguồn của golden ứng viên `path_paint_*` và đích so G-4 của bộ vẽ GPU.
+pub(crate) fn paint_cells_frame(scale: f32, mode: Mode) -> (Frame, Vec<bool>) {
+    use crate::graphics::golden_cpu;
+    let (width, height) = golden_cpu::path_image_size(scale);
+    let target = Target::new(width, height);
+    let background = golden_cpu::composite([0.0; 4], golden_cpu::BACKGROUND);
+    let mut frame = Frame::new(target, mode, background);
+    let mut mask = vec![false; target.pixels()];
+    for cell in paint_cells() {
+        let mesh = match cell.style {
+            PathStyle::Fill(rule) => cell.path.fill_mesh(rule, scale, CELL_TOLERANCE),
+            PathStyle::Stroke(stroke) => cell.path.stroke_mesh(&stroke, scale, CELL_TOLERANCE),
+        }
+        .expect("mesh");
+        let raster = path_raster(&mesh, cell.offset, scale, target);
+        frame.draw(
+            &raster,
+            &path_source(cell.color, cell.paint.as_ref(), scale, cell.offset),
+        );
+        if let Some(paint) = &cell.paint {
+            mark_discontinuities(&raster, mode, paint, scale, cell.offset, &mut mask);
+        }
+    }
+    (frame, mask)
+}
+
+/// Raster của lưới `mesh` (pixel vật lý, `offset = 0`) dịch theo `offset` (dp) đúng như bộ vẽ: `offset_pixels` (`f64`,
+/// bội 1/256 px), rồi NDC `f32`.
+pub(crate) fn path_raster(mesh: &Mesh, offset: Point, scale: f32, target: Target) -> Raster {
+    let [ox, oy] = offset_pixels(offset, scale);
+    let positions: Vec<[f64; 2]> = mesh
+        .positions
+        .iter()
+        .map(|q| [f64::from(q[0]) + ox, f64::from(q[1]) + oy])
+        .collect();
+    Raster::from_pixels(&positions, &mesh.indices, target)
+}
+
+/// Đánh dấu vào `mask` mọi pixel mà `raster` phủ (ở `mode`) và có tâm gần điểm gián đoạn của `paint` (hệ của path).
+pub(crate) fn mark_discontinuities(
+    raster: &Raster,
+    mode: Mode,
+    paint: &Paint,
+    scale: f32,
+    offset: Point,
+    mask: &mut [bool],
+) {
+    let width = raster.target().width as usize;
+    raster.for_each_cover(mode, |_, x, y, _| {
+        if near_discontinuity(paint, centre_in_path(x, y, scale, offset)) {
+            mask[y as usize * width + x as usize] = true;
+        }
+    });
 }
 
 mod tests {

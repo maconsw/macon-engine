@@ -919,6 +919,13 @@ impl Gpu {
         self.path.buffer_limit = limit;
     }
 
+    /// Đặt byte buffer paint tối đa của một lớp thay giới hạn binding của device (`None`: giới hạn của device; chỉ test,
+    /// WP-PATH 3.8).
+    #[cfg(test)]
+    pub(crate) fn set_paint_byte_cap(&mut self, cap: Option<u64>) {
+        self.paint.set_byte_cap(cap);
+    }
+
     /// Số path đã bỏ vì chỗ của lớp, cộng dồn (chỉ test).
     #[cfg(test)]
     pub(crate) fn path_room_drops(&self) -> u64 {
