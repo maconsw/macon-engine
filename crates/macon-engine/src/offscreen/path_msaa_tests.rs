@@ -1374,6 +1374,75 @@ fn failed_attachment_creates_no_four_sample_pipeline() {
     }
 }
 
+/// Lỗi GPU BẤT ĐỒNG BỘ của attachment (review pathb5-r3; ca khoá hành vi). Pool cấp ĐỒNG BỘ được cả nhóm (sổ còn chỗ,
+/// `create_texture` trả về) nên biến thể 4 mẫu của pipeline cảnh được tạo ngay sau lần cấp cuối và khung vẽ 4 mẫu; GPU chỉ
+/// báo lỗi qua error scope của lần thử, đọc SAU khi khung đã encode và submit (`Gpu::finish_attachments`; tiêm bằng
+/// `OffscreenRenderer::force_scope_error`, chỉ bật cờ lỗi của scope, ảnh vẫn trả về). Hành vi được khoá: pipeline 4 mẫu đã
+/// tạo được GIỮ, cùng số loại với bộ vẽ không lỗi (pipeline không gắn với texture attachment nào); attachment lỗi bị thả;
+/// [`RETRY_AFTER_FRAMES`] khung sau vẽ 1 mẫu (giống `Off` từng byte, đếm hạ mẫu, không tạo attachment, không thêm pipeline
+/// 4 mẫu nào); khung thử lại vẽ 4 mẫu với cùng các pipeline đó. Nhánh lỗi ĐỒNG BỘ (không tạo pipeline 4 mẫu nào) là
+/// [`failed_attachment_creates_no_four_sample_pipeline`].
+#[test]
+fn async_attachment_error_keeps_the_four_sample_pipelines() {
+    use crate::gpu::RETRY_AFTER_FRAMES;
+    let _watchdog = crate::gpu::test_watchdog();
+    let list = path_scene(0.0);
+    let (Some(mut clean), Some(mut off), Some(mut auto)) = (
+        renderer_at(Msaa::Auto, false),
+        renderer_at(Msaa::Off, false),
+        renderer_at(Msaa::Auto, false),
+    ) else {
+        return;
+    };
+    let (mut text_clean, mut text_off, mut text_auto) =
+        (text_system(), text_system(), text_system());
+    image(
+        draw(&mut clean, &list, SIZE, &mut text_clean).0,
+        "không lỗi",
+    );
+    let made = clean.gpu.four_sample_pipelines();
+    assert!(made > 0, "không lỗi: khung có path tạo pipeline 4 mẫu");
+    let reference = image(draw(&mut off, &list, SIZE, &mut text_off).0, "Off");
+    OffscreenRenderer::force_scope_error();
+    let (got, work) = draw(&mut auto, &list, SIZE, &mut text_auto);
+    image(got, "lỗi scope");
+    assert_eq!(
+        auto.gpu.drawn_samples,
+        [MSAA_SAMPLES],
+        "lỗi scope: khung đã vẽ 4 mẫu trước khi biết lỗi"
+    );
+    assert_eq!(
+        degraded(&auto, &work),
+        (0, 0),
+        "lỗi scope: khung không hạ mẫu"
+    );
+    assert_eq!(
+        auto.gpu.four_sample_pipelines(),
+        made,
+        "lỗi scope: pipeline 4 mẫu đã tạo trước khi biết lỗi, giữ lại"
+    );
+    let held = auto.gpu.msaa_targets();
+    assert!(
+        held.is_empty(),
+        "lỗi scope: attachment lỗi phải bị thả, còn {held:?}"
+    );
+    for i in 1..=u64::from(RETRY_AFTER_FRAMES) {
+        let what = format!("khung chờ {i}");
+        let (got, work) = draw(&mut auto, &list, SIZE, &mut text_auto);
+        let got = image(got, &what);
+        assert_eq!(auto.gpu.drawn_samples, [1], "{what}");
+        assert_eq!(degraded(&auto, &work), (1, i), "{what}");
+        assert_eq!(work.targets_created, 0, "{what}: không tạo attachment");
+        assert_eq!(auto.gpu.four_sample_pipelines(), made, "{what}");
+        same(&reference, &got, &what);
+    }
+    let (got, work) = draw(&mut auto, &list, SIZE, &mut text_auto);
+    image(got, "thử lại");
+    assert_eq!(auto.gpu.drawn_samples, [MSAA_SAMPLES], "thử lại");
+    assert_eq!(work.effects_degraded, 0, "thử lại");
+    assert_eq!(auto.gpu.four_sample_pipelines(), made, "thử lại");
+}
+
 /// I-10 có path (WP-PATH 3.10; WP-MSAA 6.5 `four_to_one_samples_redraws_everything`): `R` vẽ ở 4 mẫu, rồi ngân sách hạ tới
 /// N4 và khung sau chỉ đổi path nhỏ ở góc. Khung 1 mẫu phải vẽ lại toàn bộ (F, `scene_seeds` + 1): ảnh giống `Off` từng
 /// byte, kể cả mép path không đổi (path là primitive đầu tiên mà ảnh 4 mẫu khác ảnh 1 mẫu, nên dùng lại pixel nào của `R`
