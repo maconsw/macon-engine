@@ -245,6 +245,11 @@ impl PathPrimitive {
 - **Byte tính vào trần** = `8·capacity(positions) + 4·capacity(indices) + PATH_ENTRY_BYTES` (`shrink_to_fit` trước khi lưu;
   `Vec` lớn dần có thể dư tới gần gấp đôi). `PATH_ENTRY_BYTES` ≥ `size_of` của khoá, giá trị và nút LRU, b2 chốt; mục lỗi và mục
   cỡ tính đúng số đó. Vậy trần bao cả payload lẫn metadata; dữ liệu `Path` thuộc về display list, không thuộc cache.
+- **Trần 8 MiB áp cho byte hạch toán theo mục, không cho dung lượng của bảng băm** (b2 fix2). `remove` và `retain` của `HashMap`
+  giữ vùng cấp phát, nên sau một khung có tập ghim lớn rồi khung rỗng, byte hạch toán về 0 mà bảng mục và bảng hoãn vẫn giữ ô của
+  khung lớn. Chính sách thu nhỏ: cuối mỗi `end_frame` và khi chuyển sang `Low`, bảng nào (mục, hoãn) còn ít hơn 1/4 dung lượng mà
+  dung lượng lớn hơn `TABLE_SHRINK_MIN` = 64 mục thì `shrink_to_fit`. Hậu điều kiện: dung lượng mỗi bảng ≤ `max(64, 4 × số mục)`.
+  Ngưỡng 1/4 để bảng dao động quanh một cỡ không cấp phát lại mỗi khung. `Hidden` vẫn thay cả hai bảng bằng bảng mới.
 - **Tập đang dùng được ghim.** Mục dùng ở khung gần nhất (kể cả mục lỗi, mục cỡ) không bị thu hồi. LRU chỉ thu hồi mục
   **không** dùng ở khung đó, chạy cuối khung, tới khi tổng ≤ `PATH_CACHE_BYTES` = 8 MiB (đề xuất, chưa đo; b0 đo cảnh mẫu).
   Lưới lớn hơn 8 MiB cũng được giữ chừng nào còn được vẽ. Vậy cache ≤ `max(PATH_CACHE_BYTES, B_dùng)`, với `B_dùng` =

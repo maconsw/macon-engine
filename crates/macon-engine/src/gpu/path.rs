@@ -16,7 +16,9 @@ use crate::memory::MemoryPressure;
 
 /// Tolerance làm phẳng (pixel vật lý), cùng hằng với golden CPU.
 pub(crate) const TOLERANCE_PX: f32 = 0.05;
-/// Trần byte của cache lưới khi không có tập đang dùng lớn hơn (3.4).
+/// Trần byte của cache lưới khi không có tập đang dùng lớn hơn (3.4). Trần áp cho **byte hạch toán theo mục**
+/// ([`PATH_ENTRY_BYTES`] gồm cả); ô trống của bảng băm không hạch toán mà được trả theo chính sách thu nhỏ bảng
+/// ([`TABLE_SHRINK_MIN`]).
 pub(crate) const PATH_CACHE_BYTES: u64 = 8 << 20;
 /// Byte tính cho mỗi mục cache ngoài payload (khoá, giá trị, nút bảng băm, thứ tự LRU). Chốt ở b2: cận dưới
 /// `size_of` khoá + mục + hai từ của bảng băm là 168 B trên 64 bit (test `cache_charges_capacity_and_entry_overhead`
@@ -565,6 +567,21 @@ impl PathCache {
         self.deferrals
             .retain(|_, deferral| std::mem::take(&mut deferral.seen));
         self.evict_to(self.cap);
+        self.shrink_tables();
+    }
+
+    /// Chính sách thu nhỏ bảng (3.4): `remove`/`retain` của `HashMap` giữ vùng cấp phát, nên sau khung lớn rồi khung rỗng
+    /// bảng vẫn giữ ô của khung lớn dù byte hạch toán đã về 0. Bảng nào còn ít hơn 1/4 dung lượng mà dung lượng lớn hơn
+    /// [`TABLE_SHRINK_MIN`] thì `shrink_to_fit`. Ngưỡng 1/4 (không phải 1/2) để bảng dao động quanh một cỡ không cấp phát
+    /// lại mỗi khung; chi phí `O(số mục)` chỉ trả khi bảng đã co ít nhất 4 lần.
+    fn shrink_tables(&mut self) {
+        fn shrink<V>(table: &mut HashMap<PathKey, V>) {
+            if table.capacity() > TABLE_SHRINK_MIN && table.len() < table.capacity() / 4 {
+                table.shrink_to_fit();
+            }
+        }
+        shrink(&mut self.entries);
+        shrink(&mut self.deferrals);
     }
 
     /// Thu hồi mục không dùng ở khung gần nhất, cũ nhất trước, tới khi byte ≤ `cap` hay hết mục không ghim.
@@ -589,8 +606,8 @@ impl PathCache {
         }
     }
 
-    /// Mức áp lực bộ nhớ; hành động chỉ khi chuyển mức: `Low` thu hồi mọi mục không dùng ở khung gần nhất,
-    /// `Hidden` xoá hết và trả cả vùng cấp phát của hai bảng (`HashMap::clear` giữ vùng đó).
+    /// Mức áp lực bộ nhớ; hành động chỉ khi chuyển mức: `Low` thu hồi mọi mục không dùng ở khung gần nhất rồi áp chính
+    /// sách thu nhỏ bảng, `Hidden` xoá hết và trả cả vùng cấp phát của hai bảng (`HashMap::clear` giữ vùng đó).
     ///
     /// Lịch sử hoãn **không** được giữ qua lần chuyển sang `Hidden`: cache trống nên mọi path lại trượt, cận hội tụ
     /// đếm lại từ khung đầu sau đó (3.5, điều kiện 2), và path từng bị hoãn lại đợi đủ [`DEFER_MAX`] khung như path mới.
@@ -600,7 +617,10 @@ impl PathCache {
         }
         self.pressure = pressure;
         match pressure {
-            MemoryPressure::Low => self.evict_to(0),
+            MemoryPressure::Low => {
+                self.evict_to(0);
+                self.shrink_tables();
+            }
             MemoryPressure::Hidden => {
                 self.entries = HashMap::new();
                 self.deferrals = HashMap::new();
