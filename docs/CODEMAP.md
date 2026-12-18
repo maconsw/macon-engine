@@ -82,22 +82,22 @@ Không thiếu `//!` trong các tệp được kiểm.
 - Trách nhiệm: Display list: dữ liệu thuần mô tả những gì cần vẽ, theo đơn vị logic (dp).
 - Tệp: `src/display_list.rs`
 - API (mục `pub` cấp tệp gốc `src/display_list.rs`):
-  - struct: `Border` L80, `ClipGroup` L493, `DisplayList` L749, `PathPrimitive` L331, `RectPrimitive` L140, `SegmentKey` L548, `SegmentPrimitive` L602, `TextPrimitive` L403, `ViewportPrimitive` L453
-  - enum: `ClipShape` L476, `Primitive` L674
+  - struct: `Border` L80, `ClipGroup` L496, `DisplayList` L752, `PathPrimitive` L333, `RectPrimitive` L140, `SegmentKey` L551, `SegmentPrimitive` L605, `TextPrimitive` L406, `ViewportPrimitive` L456
+  - enum: `ClipShape` L479, `Primitive` L677
   - const: `MAX_CLIP_DEPTH` L36, `MAX_SEGMENT_DEPTH` L75
 - Phương thức (`impl Type`):
   - `RectPrimitive` (`src/display_list.rs:165`): `new` L167, `with_paint` L205, `with_shadow` L234, `with_inner_shadow` L242, `rounded` L249, `bordered` L256, `effective_corner_radius` L267, `effective_border_width` L272
-  - `PathPrimitive` (`src/display_list.rs:346`): `fill` L348, `stroke` L353, `with_paint` L371, `with_offset` L384
-  - `TextPrimitive` (`src/display_list.rs:418`): `new` L420, `with_spans` L432
-  - `ViewportPrimitive` (`src/display_list.rs:462`): `new` L464
-  - `ClipGroup` (`src/display_list.rs:500`): `new` L505, `shape` L534, `content` L539
-  - `SegmentPrimitive` (`src/display_list.rs:610`): `new` L613, `key` L624, `content` L629
-  - `DisplayList` (`src/display_list.rs:833`): `new` L835, `push` L844, `push_rect` L858, `push_text` L863, `push_path` L868, `push_viewport` L873, `push_clip` L878, `push_segment` L883, `depth` L896, `iter` L964, `iter_flat` L1010, `len` L1042, `is_empty` L1047, `clear` L1052
+  - `PathPrimitive` (`src/display_list.rs:348`): `fill` L350, `stroke` L355, `with_paint` L373, `with_offset` L386
+  - `TextPrimitive` (`src/display_list.rs:421`): `new` L423, `with_spans` L435
+  - `ViewportPrimitive` (`src/display_list.rs:465`): `new` L467
+  - `ClipGroup` (`src/display_list.rs:503`): `new` L508, `shape` L537, `content` L542
+  - `SegmentPrimitive` (`src/display_list.rs:613`): `new` L616, `key` L627, `content` L632
+  - `DisplayList` (`src/display_list.rs:836`): `new` L838, `push` L847, `push_rect` L861, `push_text` L866, `push_path` L871, `push_viewport` L876, `push_clip` L881, `push_segment` L886, `depth` L899, `iter` L967, `iter_flat` L1013, `len` L1045, `is_empty` L1050, `clear` L1055
 - `impl Trait for Type`:
-  - `PartialEq for SegmentPrimitive` (`src/display_list.rs:634`): `eq`
-  - `Drop for DisplayList` (`src/display_list.rs:758`): `drop`
-  - `PartialEq for DisplayList` (`src/display_list.rs:782`): `eq`
-  - `Iterator for FlatIter` (`src/display_list.rs:1092`): `next`
+  - `PartialEq for SegmentPrimitive` (`src/display_list.rs:637`): `eq`
+  - `Drop for DisplayList` (`src/display_list.rs:761`): `drop`
+  - `PartialEq for DisplayList` (`src/display_list.rs:785`): `eq`
+  - `Iterator for FlatIter` (`src/display_list.rs:1095`): `next`
 - Phụ thuộc: `error`, `geometry`, `graphics`, `text`
 - Được dùng bởi: `damage`, `gpu`, `offscreen`, `runtime`
 - Test đơn vị trong module (`#[test]`): 25
@@ -271,8 +271,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PathRequest` (`src/gpu/path.rs:138`): `new` L141 (test-only)
   - `CachedMesh` (`src/gpu/path.rs:208`): `mesh` L210, `bounds` L215
   - `PathCache` (`src/gpu/path.rs:383`): `new` L385, `with_cap` L390, `begin_frame` L410, `screen` L428, `draw` L454 (test-only), `draw_screened` L467, `end_frame` L658, `set_pressure` L719, `bytes` L741, `entries` L746, `frame_keys` L752, `counters` L757
-  - `RedrawValve` (`src/gpu/path.rs:841`): `frame` L844, `wants` L877
-  - `PathState` (`src/gpu/path.rs:907`): `new` L909, `attach` L924, `detach` L930, `fit_memory` L937, `begin_frame` L962, `end_frame` L971, `submitted` L983, `discarded` L990
+  - `RedrawValve` (`src/gpu/path.rs:846`): `frame` L849, `wants` L882
+  - `PathState` (`src/gpu/path.rs:912`): `new` L914, `attach` L929, `detach` L935, `fit_memory` L942, `begin_frame` L967, `end_frame` L976, `submitted` L988, `discarded` L995
   - `PerSamples` (`src/gpu/pipeline.rs:34`): `ensure` L47, `get` L59
   - `PassGroup` (`src/gpu/plan.rs:70`): `index` L75
   - `Lifetimes` (`src/gpu/plan.rs:220`): `span` L224, `peak_bytes` L229
@@ -316,7 +316,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1058`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 344
+- Test đơn vị trong module (`#[test]`): 345
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
