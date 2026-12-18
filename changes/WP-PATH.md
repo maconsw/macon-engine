@@ -208,7 +208,9 @@ impl PathPrimitive {
 - Tolerance theo **pixel vật lý**, nên không phụ thuộc DPI; scale (dp → px) đổi lưới, nên scale nằm trong khoá cache.
 - Cull trước tessellation: hộp bao điểm điều khiển (bao cả Bézier), nét nở thêm `w/2 × max(miter_limit, √2)` (đủ cho
   miter, đầu vuông, nối tròn), cộng `offset`, giao scissor của lệnh. Rỗng ⇒ không tessellate, không instance, không đếm
-  (như culling bóng, `gpu/draw.rs:1210-1212`, `gpu/shadow.rs:341-353`).
+  (như culling bóng, `gpu/draw.rs:1210-1212`, `gpu/shadow.rs:341-353`). `w` là độ rộng nét pixel do **cùng một hàm** với
+  tessellation tính và kiểm (`stroke_pixel_width`, tích `f32`, b2 fix3): kiểu hay độ rộng mà tessellation từ chối
+  (`InvalidPath`) không bao giờ bị cull.
 
 ### 3.4 Cache lưới (CPU, qua khung)
 
@@ -235,14 +237,27 @@ impl PathPrimitive {
   - *lỗi*: loại `Err`. Cùng khoá ⇒ cùng kết quả (tessellation tất định theo `Path`, kiểu, scale, tolerance), nên dùng lại
     không đổi ảnh, và path lỗi ở trần (C-P8, khoảng 0,25 s) không tốn lại công mỗi khung. Bộ đếm (3.15) vẫn cộng mỗi khung;
   - *cỡ*: chỉ `(V, I)`, cho lưới đã dựng mà bị từ chối chỗ (3.5). Khung sau xin chỗ bằng `(V, I)` **trước** khi tessellate:
-    vẫn không vừa thì bỏ luôn, không tốn công. Áp cho cả lưới **đã nằm trong cache**: khung nào mà mọi lần dùng nó đều bị từ chối
-    chỗ thì cuối khung nó đổi thành mục cỡ, để lưới không vẽ được không bị ghim.
+    vẫn không vừa thì bỏ luôn, không tốn công. Thiếu chỗ đứng trước thiếu công (b2 fix3): công đã biết mà không vừa ngân sách
+    khung thì chỉ **kiểm** chỗ (`FrameRoom::fits`, không ghi nhận); không có chỗ ⇒ bỏ (`Refused`, không vào lịch sử hoãn), có
+    chỗ ⇒ hoãn mà không giữ chỗ. Áp cho cả lưới **đã nằm trong cache**: khung nào mà mọi lần dùng nó đều bị từ chối
+    chỗ thì cuối khung nó đổi thành mục cỡ, để lưới không vẽ được không bị ghim. Lưới **mới** dựng mà bị từ chối chỗ chỉ giữ payload
+    tới cuối khung (để lần dùng sau trong cùng khung nhận chỗ không phải tessellate lại) khi tổng byte các lưới như vậy của khung còn
+    ≤ `REFUSED_HOLD_BYTES` = 1 MiB; vượt thì thành mục cỡ ngay (b2 fix1). Cận 1 MiB chỉ chặn **payload** của lưới mới bị từ chối
+    còn giữ tới cuối khung; metadata vẫn tăng theo số khoá bị từ chối: mỗi khoá để lại một mục (lưới giữ hay mục cỡ), mỗi mục
+    hạch toán ít nhất `PATH_ENTRY_BYTES` = 256 B, và mục ghim theo tập đang dùng như mọi mục khác (b2 fix2, sửa câu cũ "bộ nhớ trong
+    khung không tăng theo số khoá bị từ chối").
 
   Hoãn vì hết ngân sách khung **không** phải là lỗi và không bao giờ vào cache. Mỗi mục kèm khung dùng gần nhất (số thứ tự
   khung, không đồng hồ: web không cần `Instant`).
 - **Byte tính vào trần** = `8·capacity(positions) + 4·capacity(indices) + PATH_ENTRY_BYTES` (`shrink_to_fit` trước khi lưu;
   `Vec` lớn dần có thể dư tới gần gấp đôi). `PATH_ENTRY_BYTES` ≥ `size_of` của khoá, giá trị và nút LRU, b2 chốt; mục lỗi và mục
   cỡ tính đúng số đó. Vậy trần bao cả payload lẫn metadata; dữ liệu `Path` thuộc về display list, không thuộc cache.
+- **Trần 8 MiB áp cho byte hạch toán theo mục, không cho dung lượng của bảng băm** (b2 fix2). `remove` và `retain` của `HashMap`
+  giữ vùng cấp phát, nên sau một khung có tập ghim lớn rồi khung rỗng, byte hạch toán về 0 mà bảng mục và bảng hoãn vẫn giữ ô của
+  khung lớn. Chính sách thu nhỏ: cuối mỗi `end_frame` và khi chuyển sang `Low`, bảng nào (mục, hoãn) còn ít hơn 1/4 dung lượng
+  (so `4 × số mục < dung lượng`, không chia nguyên trước: dung lượng sau `remove` có thể không chia hết cho 4, b2 fix3) mà
+  dung lượng lớn hơn `TABLE_SHRINK_MIN` = 64 mục thì `shrink_to_fit`. Hậu điều kiện: dung lượng mỗi bảng ≤ `max(64, 4 × số mục)`.
+  Ngưỡng 1/4 để bảng dao động quanh một cỡ không cấp phát lại mỗi khung. `Hidden` vẫn thay cả hai bảng bằng bảng mới.
 - **Tập đang dùng được ghim.** Mục dùng ở khung gần nhất (kể cả mục lỗi, mục cỡ) không bị thu hồi. LRU chỉ thu hồi mục
   **không** dùng ở khung đó, chạy cuối khung, tới khi tổng ≤ `PATH_CACHE_BYTES` = 8 MiB (đề xuất, chưa đo; b0 đo cảnh mẫu).
   Lưới lớn hơn 8 MiB cũng được giữ chừng nào còn được vẽ. Vậy cache ≤ `max(PATH_CACHE_BYTES, B_dùng)`, với `B_dùng` =
@@ -262,7 +277,8 @@ impl PathPrimitive {
   không mục nào bị thu hồi; khung rỗng kế tiếp ⇒ ≤ trần), `a_cached_mesh_refused_for_a_frame_keeps_only_its_size`.
 - **Áp lực bộ nhớ.** `CacheKind::Other` có hạn mức **vô hạn** (`memory/mod.rs:71-72`, `:121`), nên "hạn mức hạ" (chữ của bản
   trước) không bao giờ xảy ra. b2 đọc mức áp lực: khi **chuyển sang** `Low` thì thu hồi mọi mục ngoài tập đang dùng; khi chuyển
-  sang `Hidden` thì xoá hết, một lần mỗi lần chuyển, không phải mỗi khung. Đăng ký như `gpu/retained.rs:113` với
+  sang `Hidden` thì xoá hết, một lần mỗi lần chuyển, không phải mỗi khung. Xoá hết là trả cả vùng cấp phát của bảng mục và bảng hoãn,
+  và bỏ lịch sử hoãn: sau đó path từng bị hoãn lại đợi đủ `DEFER_MAX` khung như path mới (b2 fix1). Đăng ký như `gpu/retained.rs:113` với
   `CacheKind::Other` (C-P6, Q-P9).
 - Không tính cache vào `ResourceBudget::max_cpu_bytes`: trần đó hôm nay chỉ nhìn instance của khung
   (`resource/mod.rs:329-341`). Đây là điều ADR 0015 không nói (C-P5); hỏi PM ở Q-P14.
@@ -271,7 +287,8 @@ impl PathPrimitive {
 
 - Mỗi lưới vẫn chịu `MAX_MESH_VERTICES`/`MAX_MESH_INDICES` (≤ 32 MiB) có sẵn.
 - Byte của path trong khung = `12·V + 4·I + 32` (3.6) cộng byte paint mới (nếu có). Xin chỗ **trước khi** ghi, qua
-  `instance_fits` (một phép nhận chỗ, có thể thả `R` theo E-D3). `LayerBuild::used()`/`BuiltLayer::used()` cộng byte path.
+  `instance_fits` (một phép nhận chỗ, có thể thả `R` theo E-D3). `PathCache::draw` nhận chỗ qua trait `FrameRoom` (b2 fix3):
+  `admit` xin và ghi nhận, `fits` chỉ kiểm (cho mục cỡ bị hoãn vì thiếu công); b3 cài cả hai trên phép nhận chỗ của lớp. `LayerBuild::used()`/`BuiltLayer::used()` cộng byte path.
 - Trần thiết bị: tổng byte đỉnh, hay tổng byte chỉ số, của **một lớp** vượt `max_buffer_size` ⇒ path làm vượt bị bỏ
   (đếm `paths_dropped`, góp `drop_mark`, không `over_budget`: giới hạn device, tất định theo list). Mặc định WebGPU
   256 MiB; hiếm.
@@ -882,7 +899,11 @@ số đo đòi đổi một ngân sách hoặc thiết kế đã đăng ký, ch�
 
   `far` = cặp mà `overlapping_pairs` đếm **và** hai đoạn không chung đầu mút nào (thay `pairs`: chỗ nối của hai Bézier kề nhau
   hôm nay là một cặp nhưng gần như không tốn gì; sao 363 đỉnh: 65.340 cặp, đều là cặp xa; chuỗi 20.000 cung: 20.001 cặp, 0 cặp
-  xa). `A` = hoạt động quét (mục 10, (6)). `steps_gốc` = `Prepared::steps`, `steps_thêm` = `stroke_extra_steps`. Tách theo lúc tiêu:
+  xa). **b2 fix2 siết định nghĩa**: chỉ miễn hai đoạn liền nhau của một đường con gặp nhau ở chỗ nối (cả hai thẳng, hoặc chung
+  đúng một đầu mút); cặp chung đầu mút mà không liền nhau, và đường cong với dây cung của nó, là cặp xa (mục 10, b2 fix2, mục 2).
+  PM đã duyệt ngoại lệ `at_junction` (2026-12-18): hai Bézier liền nhau được miễn cả khi cắt nhau ở lòng; chi phí của nhóm này
+  đo ở b2 fix3 (mục 10).
+  `A` = hoạt động quét (mục 10, (6)). `steps_gốc` = `Prepared::steps`, `steps_thêm` = `stroke_extra_steps`. Tách theo lúc tiêu:
   `u_kiểm = w_0 + w_n·n + w_t·tests + công đếm A`, phần còn lại là `u_lyon`.
 
   | Trọng số | Tô | Nét | Từ số đo nào |
@@ -1565,7 +1586,324 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
     xem lại. 5 ca phủ thiếu tới 0,65 px chưa rõ cơ chế: ghi là việc chẩn đoán còn mở của b2.
   - **I-P8** vẫn là đích của b2 (lọc tam giác suy biến sau snap để khôi phục bội = 1); `known_overlap_cases_*` sẽ đỏ khi đó và đổi thành
     test nghiêm ngặt.
-- Kết quả b2–b9: chưa có.
+- 2026-12-18, **b2: phần CPU của bộ vẽ path (chưa nối `draw.rs`).** Nhánh `feat/wp-path-b2`, chưa push.
+  - **Commit.**
+    - `1e4eafa` test đỏ trước (riêng commit);
+    - `5c327bb` mã: `graphics/path.rs` (PathId, hộp bao, đồng hồ công, mô hình công D-1, trần D-2/D-3, lọc I-P8, sửa
+      `stroke_extra_steps`), `gpu/path.rs` mới (khoá, cache, ngân sách khung, hoãn/chống bỏ đói, cull, áp lực bộ nhớ, ghi đỉnh),
+      `gpu/paint.rs` (`encode_translated`, `push_record`), CODEMAP;
+    - `a416833` `docs/SDK.md` (giới hạn nét Round của V1) và `docs/RELEASE_NOTES.md` ("Chưa phát hành", Thay đổi hành vi);
+    - `0e03169` ghi số đo của `ACTIVITY_COUNT` vào doc của hằng (giá trị không đổi), CODEMAP;
+    - `79bb835` bỏ liên kết doc tới hằng `pub(crate)` trong `//!` của module công khai (gate lỗi `cargo doc`), CODEMAP;
+    - commit ghi mục này.
+  - **Đỏ trước, xanh sau.** `path-b2-red1-1218` (`REMOTE_EXIT=101`): 44 test đỏ (todo hoặc đúng khẳng định mong đợi), 41 qua.
+    Đỏ: 25 test `gpu::path` (cả danh sách b2 cộng `memory_pressure_evicts_once_per_transition`,
+    `work_per_path_is_capped_at_u_path_in_every_mode`, `at_most_one_starved_path_runs_per_frame`,
+    `offscreen_frames_have_no_frame_budget`), 2 test `gpu::paint` (`path_record_is_eight_words_after_the_gradient`,
+    `translated_gradient_header_matches_a_translated_gradient`), 16 test `graphics::path` (PathId, hộp bao, bão hoà, dừng đếm cặp
+    theo ngân sách, trần cặp xa, trần bước 2^18, trần `U_PATH`, công tiêu đúng bằng `work_split`, `A` so vét cạn, ước lượng nối
+    tròn, hướng sau snap, hai test `stress_*`), và `path_ref::fill_meshes_never_overlap` (đỏ đúng ở ca 705 X4 và 1767 Off).
+    `equality_uses_the_id_first_then_the_content` qua ngay ở lượt đỏ: `eq` derive cũ đã so nội dung; test chỉ giữ hành vi.
+    Xanh: `path-b2-g3-1218` (`REMOTE_EXIT=0`): clippy `-D warnings` sạch, 118 test lọc (`gpu::path`, `graphics::path`,
+    `gpu::paint`, `graphics::path_ref`) qua, gồm cả 44 test đỏ.
+  - **Sửa test sau lượt đỏ (lỗi của test, không nới khẳng định):**
+    - `arc_chain`: điểm cuối cung cuối đặt đúng bằng điểm đầu. Trước đó sai số `f32` để lại một cạnh đóng dài ≈ 0, làm cung đầu
+      và cung cuối thành một cặp xa (chuỗi 100 và 70.000 cung: `far` = 1 thay vì 0).
+    - `pair_cap_counts_only_far_pairs`: chữ X hai đường con có **4** cặp xa (khi tô, mỗi đường con có thêm cạnh đóng), không
+      phải 1; trần 3 từ chối, trần 4 nhận.
+    - `stress_large_legitimate_paths_are_not_rejected`: 3.000 đường cong rời ở `MIN_TOLERANCE` ước 282.000 bước, chạm trần bước
+      2^18 trước trần công; khẳng định đổi thành `Err(Budget)` của trần bước, và thêm ca tolerance 0,02 (≈ 199.000 bước) chạm
+      `U_PATH`.
+    - `fill_meshes_keep_one_orientation_after_snapping`: cho phép tam giác diện tích 0 sau snap (không phủ mẫu nào, lọc giữ lại);
+      mọi tam giác diện tích khác 0 cùng một hướng.
+    - `cache_never_keeps_path_data_alive`: ngân sách `Some(0)` làm path lỗi bị hoãn ngay ở phí đầu, không tới bước kiểm toạ độ;
+      ngân sách đổi thành công của lưới đầu + phí đầu của path lỗi.
+    - `translated_gradient_header_matches_a_translated_gradient`: gốc 200..600 cho điểm thử ở pixel âm (khẳng định phạm vi của
+      chính test đỏ); đổi gốc thành 500..900.
+    - Clippy: hằng `17.212_561` → `17.212_56` (cùng giá trị `f32`, theo gợi ý `excessive_precision`).
+    - Mã: `⌊far²/16⌋` nay bão hoà cả tổng khi `far²` tràn (test `work_units_saturate` đỏ ở lượt `path-b2-g1-1218`).
+  - **Quyết định cài đặt trong phạm vi b2.**
+    - `PATH_ENTRY_BYTES` = **256**. Cận dưới `size_of` khoá + mục + hai từ của bảng băm: 160 B (in ở
+      `cache_charges_capacity_and_entry_overhead`, lượt gate); bảng băm thêm một byte điều khiển mỗi ô và tải tối đa 7/8.
+    - `ACTIVITY_COUNT` = **170** (giữ số tạm, nay chốt). Đo bản trong mã (`Prepared::sweep_activity`, release, home1, test tạm
+      không commit trong bản chép `pm/tmp-path-b2/meas/tree`, lượt `path-b2-meas2-1218`, `REMOTE_EXIT=0`; `path-b2-meas1-1218`
+      `REMOTE_EXIT=101` vì ca 100.000 đoạn vượt `MAX_PATH_SEGMENTS`, sửa thành 99.998). Kiểm home1 trước bằng remote-check
+      (`path-b2-idle1-1218`: không có tiến trình cargo/rustc nào; loadavg 1 phút 1,84 do lượt build của chính b2 vừa xong; đầu lượt
+      đo 0,25). 5 vòng, mỗi vòng trung vị của 3–200 lần gọi; ns trên bước ước lượng, **trung vị 5 vòng [nhỏ nhất..lớn nhất]**:
+      vòng 99.998 đoạn 150,8–152,2 [114,0..152,7]; vòng 10.000: 118,6–119,2 [89,2..120,0]; Bézier 10.000 nối nhau 99,5–115,4
+      [78,1..115,9]; vòng 1.000: 80,6–80,9 [60,6..81,8]; Bézier 1.000: 71,5–78,5 [53,6..78,6]; sao 61: 65,6–65,8 [57,5..66,2];
+      chuỗi 20.000 cung: 35,2–70,6 [26,4..70,7]. Lớn nhất 152,7 < 170 (tăng theo `log n` do sắp xếp; `n` ≤ 100.000). Vòng đầu
+      nhanh hơn các vòng sau ≈ 25 % ở mọi cấu hình (chưa rõ lý do, có thể tần số CPU).
+    - Nối tròn: `stroke_extra_steps` tính một cung ở mỗi chỗ nối giữa hai đoạn vẽ và ở mỗi chỗ quay gắt trong đường cong (1 mỗi
+      bậc 2, 3 mỗi bậc 3), thay cho mỗi bước làm phẳng. Polyline không đổi. `w_r` = 30 giữ nguyên: kiểm bằng Python cục bộ trên log
+      b0 (`pm/tmp-path-b2/wr/wr_check.py`, kết quả `wr_check.out`), 45 cấu hình nét Round trên đường cong (Bézier, loops) của M1–M4:
+      `u_mới`/ns trung vị nhỏ nhất **1,32**, so với lần lặp chậm nhất nhỏ nhất **1,07** (cả hai ở Bézier 10.000 `s2 t0,05`, M3).
+      Giả định: hình `bez*`/`loops*` của b0 là Bézier bậc 3 (kit b0 không còn mã nguồn); nếu là bậc 2 (1 chỗ quay mỗi đoạn) thì
+      lần chậm nhất xuống 0,94.
+    - Cache: lỗi tất định (`Budget`, `InvalidPath`) vào cache, hoãn thì không. Lần thử trượt đầu tiên của khung và path bị hoãn
+      lâu nhất đã ≥ `DEFER_MAX` khung liền (theo thứ tự lần hoãn đầu) được miễn ngân sách khung; trần `U_PATH` áp ở mọi chế độ.
+      Mục cỡ: biết trước công, hoãn nếu công không vừa, rồi xin chỗ, rồi mới tessellate lại; bị từ chối chỗ thì tính là trúng, không
+      tessellate. Bản ghi hoãn của path không xuất hiện trong một khung bị bỏ (đếm lại từ đầu). Cull dùng hộp bao điểm điều khiển
+      (đã nhân scale, cộng offset), nét nới `w·s/2 × max(miter_limit, √2)`, thêm lề 1 px; `NaN` không cull.
+    - `encode_translated` dời điểm đầu (tuyến tính) hay tâm (xuyên tâm) bằng `f64` trước khi tính header; `offset = 0` dùng đúng
+      giá trị cũ nên header trùng từng bit với `encode` (test kiểm 1.000 ca).
+  - **(a) I-P8.** `drop_folded_triangles` (chỉ lưới tô): snap toạ độ pixel về lưới 1/256 (`round_ties_even`, `i128`), bỏ tam giác
+    có hướng sau snap khác 0 và ngược hướng chung (dấu tổng diện tích có hướng `f64`); tam giác diện tích 0 sau snap được giữ (không
+    phủ mẫu nào). `known_overlap_cases_are_exactly_the_recorded_ones` (705, 1767) thay bằng `fill_meshes_never_overlap` nghiêm ngặt
+    trên mọi ca tô (đỏ ở lượt đỏ đúng hai ca đó; xanh từ `path-b2-g1-1218`). Lượt gate: 2.000 lưới, 4.837.378 mẫu phủ (bằng đúng lượt đỏ: lọc không làm mất mẫu nào), 0 ca chồng. Tập `known_round_stroke_mismatches_*` không
+    đổi (lọc chỉ áp cho lưới tô; test xanh ở `path-b2-g3-1218`). Giới hạn: snap tính ở `offset = 0`; `offset` không là bội của
+    1/256 px có thể đổi kết quả snap của tam giác mảnh (chưa kiểm; b3 vẽ với offset thật).
+  - **(b)** `docs/SDK.md` mục 9: một đoạn giới hạn V1 của nét Round (phủ thừa tới 4,46 px ở tolerance 0,05; M1 tối đa 0,414 × nửa
+    bề rộng; M2 tới khoảng 1,5 px; phủ thiếu tới 0,65 px). Không ghi số hiệu WP/ADR (theo `check_user_docs.py`).
+  - **(c) Chẩn đoán M3** (phủ thiếu tới 0,65 px, 5 ca). Chạy trong bản chép từ `git archive HEAD` ở `pm/tmp-path-b2/m3/tree`
+    (mã chẩn đoán `diag_m3.rs`, không commit), lượt `path-b2-m3-1-1218` (`REMOTE_EXIT=101`, lỗi cú pháp của mã chẩn đoán),
+    `path-b2-m3-2-1218` và `path-b2-m3-3-1218` (`REMOTE_EXIT=0`). Kết luận: **cả 5 ca là lỗi của lưới lyon 1.0.23, không phải của
+    oracle**, ở phía trong (phía sau) của chỗ nối khi hình chiếu của đỉnh phía sau `P = h·tan(φ/2)` (φ là góc lệch hướng) vượt độ dài
+    cạnh kề. Hai cơ chế:
+    - **(a) một phía**: đúng một cạnh kề ngắn hơn `P`. `back_vertex_overshoots` (`stroke.rs:1700`) là false nên lyon vẫn dùng đỉnh
+      miter phía sau M; tứ giác cạnh dài dừng ở M, phần chữ nhật còn lại trông vào cạnh ngắn, mà tứ giác cạnh ngắn bị lộn nên không
+      phủ. Cùng đỉnh M gây phủ thừa M2: M2 và M3(a) rất có thể là hai mặt của một lỗi (ca 773 có cả hai; chưa kiểm trên mọi ca M2).
+      Ca 533, 758, 773 (và 638 ở tolerance ≤ 0,01).
+    - **(b) gập**: cả hai cạnh ngắn hơn `P` và φ > 90°, nối không phải Miter còn trong giới hạn. Lyon bỏ đỉnh sau
+      (`stroke.rs:1702-1713`), thay góc sau bằng đỉnh trước của cạnh kia (`:1900-1911`), bỏ tam giác lõi của nối (`:1957`): góc sau
+      của tứ giác mỗi cạnh xoay (180° − φ), khoét một nêm sâu `h(1 − cos(180° − φ))` ở nối. Ca 333, 638 (tolerance 0,05). Công thức
+      dự đoán 1,20 px trên ca rút gọn, đo 1,19 px.
+    - Phép thử quy trách nhiệm: thêm chữ nhật lý tưởng của hai cạnh kề quanh đúng loại nối của ca thì độ thiếu về mức dung sai cung
+      (0,07 / 0,01 / 0,001 px ở τ 0,05 / 0,01 / 0,001); thêm quanh loại kia thì không đổi.
+    - Ca nhỏ nhất (3 điểm, w 20 px, Round/Round): (a) `M(20,60) L(60,60) L(60,62)` thiếu 1,125 px (mẫu oracle) / 1,30 (quét dày);
+      (b) `M(58,60) L(60,60) L(51,72)` thiếu 1,125 / 1,19.
+    - Theo kiểu nối: Bevel thiếu giống Round; Miter (giới hạn lớn) có (a), lớn hơn (tới 6,8 px trong quét tổng hợp), không có (b).
+      Phát hiện phụ: Miter ở đúng 180° làm `compute_normal` trả 0, nối co về một điểm, thiếu 9,5–9,9 px với h 10 (oracle bỏ qua mẫu
+      quanh góc nên không thấy).
+    - Theo tolerance: với đoạn thẳng không đổi; khi cạnh ngắn là dây cung của đường cong thì đổi (638 tăng, 758 mất ở τ 0,001).
+    - Chưa kiểm: mọi ca M2 có trùng điều kiện (a) không; phân loại M3 trên cả 183 lưới; chưa vá lyon để xác nhận; chưa có công thức
+      đóng cho độ thiếu lớn nhất của (a). Không sửa trong b2 (không bắt buộc).
+  - **PA-33** (chạy tay ngoài worktree): bản chép `pm/tmp-path-b2/pa33/tree`, vá một dòng `PathKey::new`: `id: path.id()` →
+    `id: cache_address(path) as u64` (diff ở `pm/tmp-path-b2/pa33/pa33.diff`). Lượt `path-b2-pa33-1218` (`REMOTE_EXIT=101`):
+    `a_new_path_never_hits_a_dead_paths_entry` **đỏ ở bước 3** (`gpu/path.rs:876`): bounds `[0, 0, 10, 10]` (lưới của P1 đã thả)
+    thay vì `[100, 100, 130, 130]`. Bản không vá: xanh.
+  - **Thay đổi hành vi.** `Path::fill_mesh`/`stroke_mesh` là `pub(crate)`, chưa lộ ra API công khai: app hiện không gặp trần mới.
+    Doc hàm và `docs/RELEASE_NOTES.md` ghi: trần bước 2^18 (trước 2^21), trần cặp 4.096 trên cặp xa (trước 65.536 trên mọi cặp),
+    trần công `U_PATH` (cùng `Err(Budget)`), lọc I-P8, `Path::clone` dùng chung dữ liệu (`Arc`), `==` vẫn so nội dung. Không có
+    mục `pub` mới, không biến thể `Error` mới.
+  - **Gate.** `path-b2-gate3-1218` (`REMOTE_EXIT=0`, cây sạch ở `79bb835`): đủ lệnh gate của brief (fmt, clippy, doc,
+    `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, boundaries, unittest `tools` 282 test OK, CODEMAP `--check`,
+    `check_user_docs`, wasm). 37 nhóm test: 1.478 qua, 0 đỏ, 32 ignored; không có dòng `FAILED`. 31 dòng `panicked` đều là test có
+    sẵn chủ ý gây panic (`gpu::targets`, `shadow_ref`, `retained_tests`, `resource::table`), không có ở path. `SKIPPED-CAPABILITY`
+    chỉ có các dòng `msaa-scissor-leak` đã biết của llvmpipe và VRAM của adapter phần mềm. Test của issue #157 không đỏ.
+    Lượt trước `path-b2-gate2-1218` (`REMOTE_EXIT=101`): `cargo doc` lỗi vì `//!` của `graphics::path` (module công khai) liên kết
+    tới `U_PATH`, `MAX_CROSSING_PAIRS` (`pub(crate)`); sửa ở `79bb835` rồi chạy lại cả gate.
+  - **Các lượt khác:** `path-b2-g1-1218` (101: 52 qua, 4 đỏ ở `graphics::path`), `path-b2-g2-1218` (101: 116 qua, 2 đỏ; clippy 2
+    lỗi), `path-b2-idle2-1218` (0: không còn tiến trình cargo sau khi dừng `path-b2-gate1-1218`). `path-b2-gate1-1218` bị dừng
+    ở máy dev khi đang biên dịch (ảnh chụp có một dòng doc làm lệch CODEMAP), không có `REMOTE_EXIT`.
+  - **Chưa làm hoặc chưa kiểm ở b2:**
+    - Chưa nối `draw.rs`, chưa shader, chưa đăng ký cache path vào sổ cái bộ nhớ (`CacheLink`, `CacheKind`): b3.
+    - Bộ đếm `PathCounters` chưa đưa vào `FrameStats`: b3.
+    - Snap I-P8 chỉ đảm bảo ở `offset = 0` (xem (a)).
+    - A/B 82/82 không chạy (không bắt buộc ở b2).
+- 2026-12-18, **b2 fix1: sửa sau review Codex pathb2-r1** ("CẦN SỬA TRƯỚC KHI MERGE", không có chặn: 5 nên sửa, 2 nhỏ). Đọc lại mã
+  ở từng vị trí; **cả bảy ý đúng**, không ý nào bị bác. Mọi lệnh cargo chạy trên home1 qua `remote-check.sh`.
+  1. **Lưới mới bị từ chối tích luỹ trong khung** (`gpu/path.rs`, `tessellate`): đúng, lưới vẫn `insert(Value::Mesh)` tới `end_frame`.
+     Quyết định PM: giữ payload chỉ trong cận `REFUSED_HOLD_BYTES` = 1 MiB (1/8 `PATH_CACHE_BYTES`) mỗi khung, vượt thì thành mục cỡ
+     ngay (3.4). Bộ đếm `held` chỉ tăng trong khung, đặt lại ở `begin_frame`. Test `refused_new_meshes_beyond_the_hold_keep_only_their_size`
+     (64 đa giác 2.000 cạnh bị từ chối, kiểm byte **trước** `end_frame` ≤ 1 MiB + 64 × `PATH_ENTRY_BYTES`), `a_key_refused_then_admitted_in_the_same_frame_draws`
+     (trong cận: dùng lại lưới, không tessellate lại; ngoài cận: tessellate lại từ mục cỡ, hộp bao đúng). Đỏ ở `pathb2-fix1-red1`
+     (giữ 2.326.604 B; lưới của q vẫn đầy đủ), xanh ở `pathb2-fix1-g1`.
+  2. **`Hidden` giữ vùng cấp phát**: đúng (`HashMap::clear`, bảng hoãn không xoá). Nay thay cả hai bảng bằng bảng mới, bỏ `starved`, `held`.
+     **Lịch sử hoãn không giữ qua lần chuyển** (doc của `set_pressure`, 3.4). Test `hidden_returns_table_memory_and_drops_deferral_history`:
+     `capacity()` của hai bảng = 0, bảng hoãn rỗng, path bị hoãn 3 khung trước `Hidden` được vẽ ở khung `DEFER_MAX + 1` sau đó (giữ
+     lịch sử thì khung 2). Đỏ ở `pathb2-fix1-red1` (capacity 224), xanh ở `pathb2-fix1-g2`.
+  3. **Literal `0x00de_ad00_0000_usize`**: đúng. `rustc --target wasm32-unknown-unknown` trên tệp một dòng (`pathb2-fix1-red4`): literal cũ
+     lỗi `overflowing_literals` (deny mặc định), literal mới `0xdead_0000_usize` qua. **Không thêm được** `cargo check --tests` cho wasm32
+     vào cổng: biên dịch test cho wasm32 đã đỏ trước sửa vì lỗi có sẵn ngoài path (`pathb2-fix1-red2`, `-red4`: lib test 19 lỗi có sẵn,
+     14 ở `offscreen.rs` (chưa đọc từng lỗi) và 5 ở `runtime/clipboard.rs` (`std::time::Instant` khác `web_time::Instant`); test tích hợp
+     `hardening_repro*` lỗi `Send` của wgpu webgpu), và rustc dừng ở lỗi
+     kiểu trước pha lint nên không thấy lỗi literal. home1 không có đích 32 bit native khác (`rustup target list --installed`: wasm32, x86_64).
+  4. **`fill_meshes_never_overlap` bỏ qua ca lỗi**: đúng. `FillCase::raster` nay là `Result` kèm lý do; test in mã ca, luật, scale, lỗi và
+     đoạn của mọi ca dựng lưới thất bại, khẳng định 0 ca thất bại và đủ 2.000 lưới (không có danh sách ca được bỏ qua). `pathb2-fix1-g3`:
+     2.000 lưới, 0 lỗi dựng, 4.837.378 mẫu phủ, 0 chồng. Chỉ siết test, mã không đổi nên không có lượt đỏ.
+  5. **Phát biểu "không mẫu nào bị phủ hai lần"**: đúng là rộng hơn phần đã kiểm. `docs/RELEASE_NOTES.md` và doc `Path::fill_mesh` nay giới
+     hạn vào bộ 2.000 lưới CPU ở `offset = 0`; ca offset lẻ thành điều bắt buộc của b3 (gạch đầu dòng ngay dưới).
+  6. **`offscreen_frames_have_no_frame_budget` yếu**: đúng. Nay 40 đa giác 400 cạnh, tiền đề tổng công > `FRAME_TESSELLATION_UNITS`;
+     `Some(FRAME_TESSELLATION_UNITS)` có path hoãn, `None` cho đủ 40 lưới, 0 hoãn, công tiêu = tổng công. Đột biến tay (`begin_frame`
+     luôn đặt ngân sách khung, `pathb2-fix1-mut6`, không commit): test đỏ (17 lưới, 23 hoãn).
+  7. **Release notes về `Path::clone`**: đúng, `main` đã có `segments: Arc<[Segment]>` với `#[derive(Clone)]`. Câu mới: số nhận dạng nội
+     bộ (khoá cache, bản `clone` giữ cùng số) và lối tắt `==` theo số; `clone` dùng chung dữ liệu như trước. Gạch "Thay đổi hành vi"
+     của b2 ở trên giữ nguyên như bản ghi lịch sử; câu đúng là câu này.
+  - **Gate.** `pathb2-fix1-gate1` (`REMOTE_EXIT=0`, cây ở `b30f3c2` cộng bản ghi này chưa commit, chỉ `changes/WP-PATH.md`): fmt,
+    clippy `-D warnings`, doc `-D warnings`, `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, unittest `tools`
+    (282 OK), boundaries, CODEMAP `--check`, `check_user_docs`, wasm `cargo check`. 37 nhóm test: 1.481 qua, 0 đỏ, 32 ignored; không có
+    dòng `FAILED`, không `Traceback`. 31 dòng `panicked` đều là test chủ ý gây panic có sẵn (`shadow_ref` 19, `gpu::targets` 6,
+    `resource::table` 3, `offscreen::retained_tests` 3 lần do đột biến/device lost). `SKIPPED-CAPABILITY` chỉ là `msaa-scissor-leak` đã
+    biết của llvmpipe và VRAM của adapter phần mềm. Test của issue #157 xanh. `fill overlap`: 2.000 lưới, 0 lỗi dựng, 0 chồng.
+  - **Chưa kiểm ở fix1:** biên dịch test cho đích 32 bit (mục 3); ca offset lẻ của I-P8 (b3); cận `REFUSED_HOLD_BYTES` chưa đo trên
+    cảnh thật (b3 nối `draw.rs`); đột biến cho mục 4 (chỉ siết điều kiện, không có lượt đỏ).
+- 2026-12-18, **b2 fix2: sửa sau review Codex pathb2-r2** ("CẦN SỬA TRƯỚC KHI MERGE", không chặn: 4 nên sửa, 1 nhỏ). Đọc lại mã ở
+  từng vị trí; **cả năm ý đúng**, không ý nào bị bác. Mọi lệnh cargo chạy trên home1 qua `remote-check.sh`.
+  - **Commit.** Test đỏ riêng: `fca4fe6` (mục 1), `5c4bc96` (mục 3), `507c598` (mục 2). Mã: `5c154ba` (mục 1), `da397e4` (mục 3),
+    `93c8a3e` (mục 2), `a52662c` (mục 2, dữ liệu test stress), `6762461` (mục 4, chỉ test), `2a1f90e` (mục 5, tài liệu); commit ghi
+    mục này. Mỗi commit đổi mã hay test có CODEMAP sinh lại.
+  - **Lượt đỏ** `pathb2-fix2-red1` (`REMOTE_EXIT=101`): 6 test mới đỏ đúng khẳng định: bảng mục giữ dung lượng 1.710 (khung rỗng) và
+    1.773 (sau `Low`) cho 0 mục; nét `width = −100` trả `Culled`; cặp xa 0 thay vì 1 (cubic với dây cung), 0 thay vì 2.380 (quạt 40),
+    2 thay vì 3 (cạnh chồng khít). **Lượt xanh** `pathb2-fix2-g1` (`REMOTE_EXIT=101`): 126 qua, 1 đỏ
+    (`stress_large_legitimate_paths_are_not_rejected`, xem mục 2); `pathb2-fix2-g2` (`REMOTE_EXIT=0`): fmt, clippy `-D warnings`, 127
+    test lọc (`gpu::path`, `graphics::path`, `graphics::path_ref`, `gpu::paint`) qua.
+  1. **Bảng giữ dung lượng sau khung lớn** (`gpu/path.rs`, `evict_to`, `end_frame`): đúng, `HashMap::remove`/`retain` không trả vùng
+     cấp phát, chỉ `Hidden` thay bảng. Quyết định PM: chính sách thu nhỏ có tên (`TABLE_SHRINK_MIN` = 64): cuối `end_frame` và khi
+     chuyển sang `Low`, bảng (mục, hoãn) còn < 1/4 dung lượng mà dung lượng > 64 thì `shrink_to_fit`; 3.4 và doc `PATH_CACHE_BYTES`
+     ghi trần 8 MiB áp cho byte hạch toán theo mục. Test `tables_shrink_after_a_large_frame` (1.000 mục ghim và 999 bản ghi hoãn rồi
+     khung rỗng, trần 0) và `low_pressure_shrinks_the_entry_table` (1.000 mục dưới trần, `Low`): dung lượng ≤ `max(64, 4 × số mục)`.
+  2. **Cặp chung đầu mút không vào `far`** (`graphics/path.rs`, `pair_count`): đúng. Kiểm phản ví dụ của Codex bằng tay: cubic
+     (0, 0)–(3, 0), điều khiển (1, 1), (2, −1) có `y(t) = 3t(1 − t)(1 − 2t)`, cắt dây cung ở `t = 0,5`, (1,5; 0). Quạt `k` đường cong
+     từ một đỉnh có `k + 3·k(k − 1)/2` cặp chồng hộp bao chung đầu mút, trước đây `far` = 0. Cạnh thẳng chồng khít ở hai đường con chung
+     đầu mút cũng đã có: được đếm vào `pairs` nhưng không vào `far`. Doc `MAX_CROSSING_PAIRS` gọi trần là "chặn trên số giao điểm" là sai.
+     - **Cài đặt, lệch khỏi chữ của quyết định PM (cần PM xem):** quyết định ghi "cặp chung đầu mút có ít nhất một đường cong phải vào
+       `far`". Làm đúng chữ thì mọi chỗ nối của hai Bézier liền nhau thành cặp xa: chuỗi 20.000 cung (D-3, test
+       `stress_chain_of_adjacent_curves_is_limited_by_work_not_pairs`, số đo b0: 20.001 cặp, tô 5,94 ms) và mọi path trơn trên 4.096
+       đường cong bị trần cặp từ chối. Bản cài đặt chỉ miễn **hai đoạn liền nhau của cùng một đường con** (kể cả đoạn cuối với đoạn đầu)
+       mà cả hai thẳng, hoặc chỉ chung đúng một đầu mút (`Piece::at_junction`). Mỗi chỗ nối miễn nhiều nhất một cặp, nên số cặp được miễn
+       ≤ số đoạn, không tăng theo bình phương. Mọi cặp khác là cặp xa: đường cong với dây cung (đường con hai đoạn, chung cả hai đầu mút),
+       quạt, cạnh chồng khít không liền nhau. Hai đoạn thẳng chung đầu mút chỉ chạm nhau vẫn miễn như cũ (`only_touches`). Cặp liền nhau
+       vẫn có thể cắt nhau ở lòng: doc nêu rõ trần **không** là cận trên số giao điểm, và công của nhóm này chỉ nằm trong các hạng theo
+       đoạn và bước (chưa đo riêng). Nếu PM muốn đúng chữ, đổi `at_junction` thành "cả hai thẳng" và chấp nhận từ chối chuỗi đường cong.
+     - Doc `MAX_CROSSING_PAIRS`, `pair_count`, `PairCount::far`, thông báo lỗi ("do not meet at a joint"), §7 (định nghĩa `far`) và
+       `docs/RELEASE_NOTES.md` sửa theo. Test: `a_curve_and_its_chord_that_cross_are_a_far_pair` (far 1, trần 0 từ chối),
+       `curves_fanning_out_of_one_vertex_are_far_pairs` (quạt 40: 2.380 cặp xa, tô được; quạt 100: 14.950, `Budget` của trần cặp trước
+       lyon; debug 0,6–1,0 ms), `lines_sharing_an_endpoint_are_far_only_when_they_overlap` (hai tam giác chung đỉnh: 0; dùng lại đúng một
+       cạnh: 3). Test cũ về chuỗi cung, Bézier kề nhau và chữ X (4 cặp xa) không đổi khẳng định.
+     - `stress_large_legitimate_paths_are_not_rejected` đỏ ở `pathb2-fix2-g1`: mỗi hình "đường cong rời" là chữ S cắt dây cung của nó
+       (đúng mẫu Codex nêu) nên nay là một cặp xa mỗi hình, và các hàng cách 40 với hình cao 40 nên hộp bao chạm nhau: tổng vượt 4.096,
+       ca tolerance 0,02 bị trần cặp từ chối trước trần công. Sửa dữ liệu (`a52662c`): hàng cách 45 để hình thật sự rời; khẳng định
+       giữ nguyên (tolerance 0,02 vẫn chạm `U_PATH`, 1.000 hình ở 0,5 vẫn tô được).
+     - **Đo lại chi phí đếm `A`** (yêu cầu của PM) trong bản chép `pm/tmp-path-b2/fix2-meas/tree` (mã ở `93c8a3e` cộng test đo tạm
+       không commit `meas_fix2.rs`), release. Kiểm home1 trước: `pathb2-fix2-idle1` (không có tiến trình cargo/rustc; loadavg 1 phút
+       1,96 do các lượt của chính fix2). Lượt đo `pathb2-fix2-meas1` (`REMOTE_EXIT=0`; đầu lượt loadavg 1,80, không cargo/rustc; sau
+       biên dịch 4,89 do chính lượt này). 5 vòng, mỗi vòng trung vị của 3–200 lần gọi; ns trên bước ước lượng, **khoảng trung vị 5 vòng
+       theo cấu hình [nhỏ nhất..lớn nhất]**: vòng 99.998 đoạn 112,4–113,0 [111,9..134,9]; vòng 10.000: 88,0–88,2 [87,4..93,7]; vòng
+       1.000: 59,3–59,6 [58,3..66,5]; Bézier 10.000: 74,0–78,9 [73,7..79,0]; Bézier 1.000: 53,4–58,6 [53,2..60,1]; chuỗi 20.000 cung:
+       26,2–52,4 [26,2..57,9]; sao 61: 54,5–55,3 [50,6..58,6]; quạt 40: 58,2–63,1 [58,0..63,3]; quạt 100: 68,0–74,6 [67,5..74,8].
+       **Lớn nhất 134,9 < `ACTIVITY_COUNT` = 170**: không vượt, giữ 170. Số đo thấp hơn b2 ≈ 25 % ở vòng 99.998 đoạn (b2: tới 152,7) dù
+       mã đếm `A` không đổi; giống chênh lệch giữa các vòng đã ghi ở b2 (chưa rõ lý do).
+     - Cùng lượt, số đo phụ: đếm cặp quạt 100 (14.950 cặp xa, 19.900 phép so) 0,109 ms; tô quạt 40 trung vị 2,85 ms [2,84..3,09] trong
+       khi mô hình tính 6,59 triệu đơn vị (≈ 6,6 ms, dư ≈ 2,3 lần); quạt 100 bị từ chối sau 0,047 ms (trung vị). Chưa đo thời gian lyon
+       tô quạt 100 với quy tắc cũ (trước đây `far` = 0).
+  3. **Cull trước khi kiểm kiểu nét** (`gpu/path.rs`, `is_culled`): đúng, `width = −100`, `miter_limit = 4` cho lề −199 và `Culled`.
+     Sửa: `is_culled` trả false khi `scale` không hữu hạn dương hay kiểu nét bị `StrokeStyle::new`/`with_miter_limit` từ chối, để path
+     tới đường kiểm tra lỗi (`InvalidPath`, vào cache như lỗi tất định). Thêm `scale` âm (cùng loại: hộp bao lật nằm ngoài scissor, trước
+     đây cũng `Culled`). Test `invalid_style_or_scale_is_an_error_not_culled` (sửa `width`, `miter_limit` trực tiếp; `scale` −1; kiểu hợp
+     lệ ngoài scissor vẫn `Culled`).
+  4. **`fill_meshes_never_overlap` không kiểm vùng phủ**: đúng, `covered` chỉ được in. Thêm so vùng phủ với Oracle 2 của 6.4 (`Judge`,
+     số vòng quấn trên path làm phẳng ở `τ_o`, độc lập với lyon; ngoài khoảng an toàn: phủ ⇔ oracle nói trong): mọi mẫu của ca 705
+     (9.782 mẫu so, 895 trong) và 1767 (25.305, 4.604), 128 mẫu ngẫu nhiên mỗi lưới khác; tổng 288.628 mẫu so, 41.109 trong, 0 lệch.
+     Khẳng định không qua rỗng (mỗi ca so đủ > 1.000 mẫu, > 100 trong; tổng > 100.000, > 10.000). Mã đúng nên không có lượt đỏ trên mã
+     thật; **đột biến** chạy tay ở bản chép `pm/tmp-path-b2/fix2-mut4/tree` (không commit; đột biến chọn bằng biến môi trường trong
+     `drop_folded_triangles`, kèm bản test cũ đổi tên `old_fill_meshes_never_overlap`), lượt `pathb2-fix2-mut4`: không đột biến: cả hai
+     test xanh; giữ một tam giác mỗi lưới: test mới **đỏ** (35.911 mẫu lệch), test cũ xanh; bỏ tam giác diện tích lớn nhất mỗi lưới: test
+     mới **đỏ** (12.195 mẫu lệch), test cũ xanh. `REMOTE_EXIT` của lượt là 0 vì lệnh cuối là `echo`; mã thật của từng lần chạy in ở
+     `MUT_*_EXIT` (0, 101, 101).
+  5. **Câu "bộ nhớ trong khung không tăng theo số khoá bị từ chối"** (3.4): đúng là sai. Sửa 3.4 và doc `REFUSED_HOLD_BYTES`: cận 1 MiB
+     chỉ chặn payload; mỗi khoá bị từ chối vẫn để lại một mục ≥ 256 B. Doc ở `gpu/path.rs:24` (vị trí Codex nêu) là doc của
+     `PATH_ENTRY_BYTES`, không chứa câu đó; câu sai chỉ ở 3.4. Doc `REFUSED_HOLD_BYTES` bỏ thêm câu "đỉnh bộ nhớ trong khung chỉ vượt
+     byte cuối khung thêm ≤ 1 MiB cộng `PATH_ENTRY_BYTES` mỗi khoá mới" (chưa chứng minh, thay bằng phát biểu về metadata).
+  - **Gate.** `pathb2-fix2-gate1` (`REMOTE_EXIT=0`, cây ở `2a1f90e` cộng bản ghi này chưa commit, chỉ `changes/WP-PATH.md`): fmt,
+    clippy `-D warnings`, doc `-D warnings`, `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, boundaries
+    ("Ranh giới kiến trúc: OK"), unittest `tools` (282 OK), CODEMAP `--check`, `check_user_docs` (OK), wasm `cargo check`. 37 nhóm test:
+    1.487 qua, 0 đỏ, 32 ignored; không có dòng `FAILED`, không `Traceback`. 31 dòng `panicked` đều là test chủ ý gây panic có sẵn
+    (`shadow_ref` 19, `gpu::targets` 6, `resource::table` 3, `offscreen::retained_tests` 3). Dòng "check_user_docs: 1 vi phạm" giữa
+    các dấu chấm của unittest là ca thử của chính công cụ. `SKIPPED-CAPABILITY` chỉ là `msaa-scissor-leak` đã biết của llvmpipe và
+    VRAM của adapter phần mềm. Test `gpu::lock` (issue #157) xanh. `fill coverage`: 288.628 mẫu so, 0 lệch.
+  - **Chưa kiểm ở fix2:** thời gian lyon của cặp đoạn liền nhau cắt nhau ở lòng (nhóm được miễn khỏi `far`); quạt 100 với quy tắc cũ;
+    chính sách thu nhỏ bảng trên cảnh thật (b3); các mục "chưa kiểm" của fix1 vẫn còn.
+- 2026-12-18, **b2 fix3: vòng sửa cuối sau review Codex pathb2-r3** ("CẦN SỬA TRƯỚC KHI MERGE", không chặn: 4 nên sửa, 1 nhỏ). Đọc
+  lại mã ở từng vị trí; **cả năm ý đúng**, không ý nào bị bác. Mọi lệnh cargo chạy trên home1 qua `remote-check.sh`.
+  - **Commit.** Test đỏ riêng: `e0bbacd` (mục 1), `e60ee98` (mục 2), `feb6b0e` (mục 4), `e6dc91e` (mục 5; tách vị từ
+    `needs_shrink` giữ công thức cũ), `7451cf7` (mục 3, chỉ test). Mã: `93e0844` (mục 1), `34fef07` (mục 2), `80ede8c` (mục 4),
+    `dc5a291` (mục 5); tài liệu 3.3–3.5 và §7: `222f892`; commit ghi mục này. `e0bbacd` chưa sinh lại CODEMAP (sót), các commit sau
+    có.
+  - **Lượt đỏ** `pathb2-fix3-red1` (`REMOTE_EXIT=101`): đúng 4 test mới đỏ ở đúng khẳng định: mục cỡ không chỗ sau path đã tiêu
+    ngân sách ra `Deferred` (mong `Refused`); nét `width = scale = 1e-30` ra `Culled`; `needs_shrink(427, 1_710)` sai; phạm vi quét
+    lyon dừng ở dòng 1.310. Ca mục 3 xanh. **Lượt xanh** `pathb2-fix3-g1` (`REMOTE_EXIT=0`): fmt, clippy `-D warnings`, 132 test lọc
+    (`gpu::path`, `graphics::path`, `graphics::path_ref`, `gpu::paint`) qua.
+  1. **Mục cỡ: kiểm công trước chỗ** (`gpu/path.rs`, `PathCache::draw`, nhánh `Lookup::Size`): đúng. A trượt trước tiêu hết ngân
+     sách, B (mục cỡ) không có chỗ vẫn nhận `Deferred` và vào lịch sử hoãn. Sửa: `draw` nhận chỗ qua trait `FrameRoom` (`pub(crate)`):
+     `admit` xin và ghi nhận, `fits` chỉ kiểm. Nhánh mục cỡ: công vừa thì `admit` rồi tessellate lại; công không vừa thì `fits`:
+     không chỗ ⇒ `Refused` (không vào lịch sử hoãn), có chỗ ⇒ `Deferred` mà không giữ chỗ. Mỗi lần vẽ gọi đúng một trong hai. Test
+     `a_size_entry_without_room_is_refused_before_the_work_check` (A đứng trước B: `Refused`, bộ đếm hoãn 0, bảng hoãn rỗng; khung
+     sau B có chỗ mà thiếu công: `Deferred`, một lần kiểm, không lần xin nào; khung không ngân sách: xin đúng một lần bằng cỡ đã kiểm).
+     Test cũ dùng `Policy(closure)` (kiểm và xin cùng trả lời). b3 cài `FrameRoom` trên phép nhận chỗ của lớp.
+  2. **Cull và tessellation kiểm độ rộng khác nhau** (`gpu/path.rs`, `is_culled`; `graphics/path.rs`, `Path::plan`): đúng, `width =
+     scale = 1e-30` qua cull (kiểm riêng từng thừa số, lề tính `f64`) mà tích `f32` bằng 0, nên `Culled` thay vì `InvalidPath`. Sửa: hàm
+     chung `stroke_pixel_width` (kiểm như `StrokeStyle::new`/`with_miter_limit`, rồi tích `f32` trong `(0, MAX_PIXEL_COORD]`), `plan`
+     và `is_culled` cùng gọi; lỗi ⇒ không cull. Test `stroke_width_in_pixels_is_checked_like_tessellation_before_culling` (path ngoài
+     scissor; miter 0,5 và NaN với width hợp lệ; tích hụt về 0; tích vô cực; tích 1,2e7: đều `InvalidPath`, `culled` = 0; đối chứng
+     kiểu hợp lệ bị cull). Ca miter trong `invalid_style_or_scale_is_an_error_not_culled` bỏ `width = −100` (thử riêng từng điều kiện).
+     Hai ca tích vượt giới hạn xanh cả trước khi sửa (lề lớn đã chặn cull); giữ làm chốt chặn.
+  3. **Ngoại lệ `at_junction`: PM đã duyệt ngoại lệ at_junction (2026-12-18).** Hai đoạn liền nhau chung đúng một chỗ nối được miễn
+     `far`; làm đúng chữ cũ sẽ từ chối chuỗi cung dài (D-3); số cặp miễn ≤ số đoạn. Bổ sung theo Codex:
+     - Test `adjacent_curves_crossing_inside_are_exempt_and_filled_right` (`path_ref.rs`): hai cung lò xo cắt nhau ngay trên chỗ nối,
+       thành vòng có số vòng quấn −2 (NonZero tô, EvenOdd thủng), ba cạnh thẳng khép ở xa, scale 4. `PairCount { pairs: 3, far: 0 }`;
+       so mọi mẫu với Oracle 2 (số vòng quấn, độc lập lyon) ở cả hai luật: 90.884 mẫu so, 597 mẫu trong vòng (NonZero trong, EvenOdd
+       ngoài), 0 lệch. Khẳng định không qua rỗng: > 100 mẫu trong vòng, > 10.000 mẫu so.
+     - **Đo chi phí** trong bản chép `pm/tmp-path-b2/fix3/tree` (`git archive` ở `222f892` cộng test đo tạm không commit
+       `meas_fix3.rs`), release. Kiểm home1 trước: `pathb2-fix3-idle1` có cargo của người khác (build `macon-ui`, loadavg 6,0) nên
+       chưa đo; `pathb2-fix3-idle2`: loadavg 0,08, không cargo. Kit chờ loadavg < 1,0, quá 20 phút thì bỏ không đo. Lượt
+       `pathb2-fix3-meas4` (`REMOTE_EXIT=0`; đầu lượt loadavg 0,96, không cargo khác; tải ngoài 0,08 lõi; `taskset` 4 lõi). Ba lượt
+       trước hỏng vì lỗi của kit, không có số (`meas1`, `meas2`: `expect` gặp trần 100.000 đoạn và trần bước; `meas3`: tìm nhị phân
+       bắt đầu ở 500, đã trên trần, nên chỉ đo thời gian từ chối). Hai hình, mỗi chỗ nối là một cặp liền nhau cắt nhau ở lòng:
+       *lò xo* (hàng 200 cung, mỗi cặp liền nhau cắt nhau 1 lần ngay trên chỗ nối) và *bện* (đường con hai cung chữ S chạy ngược nhau, cắt
+       nhau 2 lần ngoài chỗ nối). Tolerance hiệu lực 0,05; mọi hình `far` = 0. Tô đầy đủ bằng đồng hồ không trần (đo cả path mà
+       `U_PATH` từ chối); 5 vòng × 5 lần; **trung vị các trung vị [khoảng trung vị 5 vòng]**, công mô hình (triệu đơn vị):
+
+       | Hình | Đoạn | Công | Trong `U_PATH` | Thời gian (ms) | ms / triệu đơn vị |
+       |---|---|---|---|---|---|
+       | lò xo 100 | 104 | 2,79 | có | 2,04 [2,04..2,04] | 0,73 |
+       | lò xo 200 | 204 | 8,37 | có | 6,44 [6,42..6,51] | 0,77 |
+       | **lò xo 453** (lớn nhất trong trần) | 465 | 15,99 | có | **13,83 [13,70..13,85]** | 0,86 |
+       | lò xo 454 | 466 | 16,01 | không | 13,86 [13,74..13,90] | 0,87 |
+       | lò xo 1.000 | 1.020 | 32,33 | không | 32,29 [32,22..32,37] | 1,00 |
+       | lò xo 2.000 | 2.040 | 60,25 | không | 64,96 [64,88..70,93] | 1,08 |
+       | bện 50 | 200 | 4,41 | có | 2,48 [2,48..2,60] | 0,56 |
+       | bện 100 | 400 | 9,04 | có | 5,10 [5,06..5,19] | 0,56 |
+       | **bện 171** (lớn nhất trong trần) | 684 | 15,93 | có | **9,01 [8,93..9,27]** | 0,57 |
+       | bện 172 | 688 | 16,01 | không | 9,05 [8,96..9,06] | 0,57 |
+       | bện 500 | 2.000 | 47,40 | không | 27,09 [27,01..27,67] | 0,57 |
+
+       **Kết luận:** path lớn nhất mà trần nhận tô trong 13,83 ms (lần chậm nhất 14,04 ms) < 16 ms; không vượt, không cần PM xem lại.
+       Thời gian tăng tuyến tính theo số cặp (lò xo ≈ 32 µs mỗi cung từ 200 cung), không thấy bùng nổ do giao điểm. Mô hình công
+       không tính giao điểm của cặp được miễn nhưng vẫn đủ trên các ca trong trần (0,56–0,86 ms mỗi triệu đơn vị). Lưu ý: với lò xo
+       tỉ lệ tăng theo kích thước (1,00 ở 1.000 cung, 1,08 ở 2.000, hai ca này bị trần từ chối) vì công mô hình mỗi cung giảm còn thời
+       gian mỗi cung không đổi; một bố cục khác ngay dưới trần có tỉ lệ ≈ 1,08 sẽ tốn ≈ 17 ms. **Chưa đo** bố cục như vậy.
+  4. **Phạm vi quét `public_api_does_not_mention_lyon`** (`graphics/path.rs`): đúng, `split("#[cfg(test)]").next()` dừng ở
+     `#[cfg(test)]` của `WorkMeter::uncapped` (dòng 1.310 trên 1.521 dòng mã sản phẩm). Sửa: dừng ở `#[cfg(test)]` ngay trước
+     `\nmod tests {` cuối tệp (kiểm phần giữa chỉ là thuộc tính đó), khẳng định phạm vi chứa `Collector::finish` (mục cuối), và quét
+     thêm dòng `///`, `#[` ngay trên mỗi mục `pub` (doc công khai). **Đột biến** chạy tay trong cùng bản chép (`pathb2-fix3-meas3`):
+     thêm sau `WorkMeter::uncapped` một `pub const` có doc nhắc lyon, hay một `pub fn mutant_lyon`: test đỏ cả hai
+     (`MUT4_doc_EXIT=101`, `MUT4_sig_EXIT=101`, thông báo chỉ đúng dòng đột biến).
+  5. **Thu nhỏ bảng chia nguyên** (`gpu/path.rs`, `shrink_tables`): đúng, `len < capacity / 4` bỏ sót `len = ⌊capacity / 4⌋` khi dung
+     lượng không chia hết cho 4; dung lượng sau `remove`/`retain` là `len + growth_left` của hashbrown, nên ra số như 1.710 (đã thấy ở
+     lượt đỏ của fix2). Sửa: `needs_shrink` so `len.saturating_mul(4) < capacity`, giữ `TABLE_SHRINK_MIN`. Test
+     `the_shrink_rule_keeps_capacity_within_four_times_the_entries` (427/1.710 phải thu nhỏ; vét mọi dung lượng < 2.000 và mọi số mục:
+     không thu nhỏ ⇒ hậu điều kiện đã đúng) và `tables_with_entries_left_shrink_near_the_threshold` (bảng còn 447 mục sau khung 1.000
+     mục, dung lượng quanh ngưỡng 1.788). Ca bảng thật không tất định ở đúng ngưỡng (vị trí ô xoá theo băm ngẫu nhiên), nên lượt đỏ dựa
+     vào vị từ.
+  - **Gate.** `pathb2-fix3-gate1` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`; cây ở `222f892` cộng bản ghi này chưa commit, chỉ
+    `changes/WP-PATH.md`): fmt, clippy `-D warnings`, doc `-D warnings`, `MACON_REQUIRE_GPU=1 cargo test --workspace --locked --
+    --nocapture`, boundaries ("Ranh giới kiến trúc: OK"), unittest `tools` (282 OK), CODEMAP `--check` (khớp), `check_user_docs` (OK),
+    wasm `cargo check` với `-D warnings`, nối bằng `&&`, không lọc qua grep. 37 nhóm test: 1.492 qua (fix2: 1.487, cộng 5 test mới),
+    0 đỏ, 32 ignored; không dòng `FAILED`, không `Traceback`. 31 dòng `panicked` đều là test chủ ý gây panic có sẵn (`shadow_ref` 19,
+    `gpu::targets` 6, `resource::table` 3, `offscreen::retained_tests` 3). Dòng "check_user_docs: 1 vi phạm" là ca thử của chính công
+    cụ. `SKIPPED-CAPABILITY` chỉ là `msaa-scissor-leak` đã biết của llvmpipe và VRAM của adapter phần mềm. Test `gpu::lock` (issue
+    #157) xanh ngay lượt đầu. `fill coverage`: 288.628 mẫu so, 0 lệch; ca mục 3: 90.884 mẫu so, 0 lệch.
+  - **Chưa kiểm ở fix3:** bố cục cặp liền nhau cắt nhau mà sát trần có tỉ lệ ms/đơn vị > 1 (mục 3); `FrameRoom` trên phép nhận chỗ thật
+    (b3); path có toạ độ vượt `MAX_PIXEL_COORD` sau scale mà nằm ngoài scissor vẫn `Culled` thay vì `InvalidPath` (cull chỉ kiểm độ
+    rộng nét, Codex không nêu, chưa sửa); các mục "chưa kiểm" của fix1, fix2 vẫn còn (trừ thời gian của cặp liền nhau cắt nhau, nay đã
+    đo).
+- **Bắt buộc của b3 (từ b2 fix1, review Codex pathb2-r1, mục 5).** Kiểm I-P8 (không mẫu nào bị phủ hai lần) khi `offset` **không
+  chia hết cho 1/256 px**: các ca tô của `fill_cases` (2.000 lưới) và hai ca 705, 1767, vẽ qua đường ghi lưới thật với vài offset lẻ
+  (vd. 1/512 px, 1/3 px, 0,1 px, cả âm), đếm bội mẫu như `fill_meshes_never_overlap`. Tới khi ca này xanh, phát biểu I-P8 ở
+  `docs/RELEASE_NOTES.md` và doc của `Path::fill_mesh` chỉ áp cho `offset = 0`. Đỏ thì snap phải tính sau khi cộng offset (lọc lúc
+  ghi lưới) hoặc offset phải được làm tròn về lưới 1/256 px trước khi ghi.
+- Kết quả b3–b9: chưa có.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 

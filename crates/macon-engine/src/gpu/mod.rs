@@ -51,6 +51,7 @@ mod lock;
 #[cfg(test)]
 pub(crate) mod msaa_probe_tests;
 mod paint;
+mod path;
 mod pipeline;
 #[cfg(test)]
 mod pipeline_tests;
