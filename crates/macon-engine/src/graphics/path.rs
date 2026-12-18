@@ -1147,15 +1147,7 @@ impl Path {
                 Ok((Plan::Fill { prepared, options }, units))
             }
             MeshStyle::Stroke(style) => {
-                // Các trường công khai có thể bị sửa sau `new`: kiểm lại như `new`.
-                let checked = StrokeStyle::new(style.width)?.with_miter_limit(style.miter_limit)?;
-                let width = checked.width * scale;
-                if !width.is_finite() || width <= 0.0 || width > MAX_PIXEL_COORD {
-                    return Err(Stop::Failed(Error::InvalidPath(format!(
-                        "stroke width {} at scale {scale} is {width} pixels, outside (0, {MAX_PIXEL_COORD}]",
-                        checked.width
-                    ))));
-                }
+                let width = stroke_pixel_width(style, scale)?;
                 let join = match style.join {
                     LineJoin::Miter => lyon::LineJoin::Miter,
                     LineJoin::Round => lyon::LineJoin::Round,
@@ -1170,7 +1162,7 @@ impl Path {
                     .with_line_width(width)
                     .with_line_join(join)
                     .with_line_cap(cap)
-                    .with_miter_limit(checked.miter_limit);
+                    .with_miter_limit(style.miter_limit);
                 meter.charge(stroke_front_units(segments))?;
                 let prepared = self.prepare(scale, tolerance)?;
                 let extra = stroke_extra_steps(&prepared, style, width, tolerance);
@@ -1180,6 +1172,24 @@ impl Path {
             }
         }
     }
+}
+
+/// Độ rộng nét theo pixel vật lý, `width × scale` tính bằng `f32` (đúng số lyon nhận), sau khi kiểm kiểu nét như
+/// [`StrokeStyle::new`] và [`StrokeStyle::with_miter_limit`] (các trường là công khai, có thể bị sửa sau khi dựng).
+/// `Err(InvalidPath)` khi kiểu bị từ chối, hay khi tích bằng 0 (hụt), không hữu hạn hoặc vượt `MAX_PIXEL_COORD`.
+/// Tessellation và cull (`gpu::path`) cùng gọi hàm này nên không thể bất đồng: kiểu nào tessellation từ chối thì cull
+/// không bỏ. `scale` do bên gọi kiểm.
+#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
+pub(crate) fn stroke_pixel_width(style: &StrokeStyle, scale: f32) -> Result<f32, Error> {
+    let checked = StrokeStyle::new(style.width)?.with_miter_limit(style.miter_limit)?;
+    let width = checked.width * scale;
+    if !width.is_finite() || width <= 0.0 || width > MAX_PIXEL_COORD {
+        return Err(Error::InvalidPath(format!(
+            "stroke width {} at scale {scale} is {width} pixels, outside (0, {MAX_PIXEL_COORD}]",
+            checked.width
+        )));
+    }
+    Ok(width)
 }
 
 /// Đầu vào của lyon sau kiểm trước.

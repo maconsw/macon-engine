@@ -267,8 +267,8 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PaintState` (`src/gpu/paint.rs:347`): `new` L348, `supported` L361, `byte_cap` L366, `begin_frame` L371, `record_fallback` L376, `fallbacks` L381, `ensure_pipeline` L387, `pipeline` L395
   - `PathKey` (`src/gpu/path.rs:79`): `new` L82
   - `PathRequest` (`src/gpu/path.rs:131`): `new` L133
-  - `CachedMesh` (`src/gpu/path.rs:188`): `mesh` L190, `bounds` L195
-  - `PathCache` (`src/gpu/path.rs:354`): `new` L356, `with_cap` L361, `begin_frame` L380, `draw` L395, `end_frame` L587, `set_pressure` L648, `bytes` L670, `entries` L675, `counters` L680
+  - `CachedMesh` (`src/gpu/path.rs:185`): `mesh` L187, `bounds` L192
+  - `PathCache` (`src/gpu/path.rs:351`): `new` L353, `with_cap` L358, `begin_frame` L377, `draw` L392, `end_frame` L584, `set_pressure` L645, `bytes` L667, `entries` L672, `counters` L677
   - `PerSamples` (`src/gpu/pipeline.rs:34`): `ensure` L47, `get` L59
   - `PassGroup` (`src/gpu/plan.rs:70`): `index` L75
   - `Lifetimes` (`src/gpu/plan.rs:220`): `span` L224, `peak_bytes` L229
@@ -354,7 +354,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `GeometryBuilder for Collector` (`src/graphics/path.rs:957`): `add_triangle`
   - `FillGeometryBuilder for Collector` (`src/graphics/path.rs:970`): `add_fill_vertex`
   - `StrokeGeometryBuilder for Collector` (`src/graphics/path.rs:979`): `add_stroke_vertex`
-  - `From<Error> for Stop` (`src/graphics/path.rs:1260`): `from`
+  - `From<Error> for Stop` (`src/graphics/path.rs:1270`): `from`
   - `Default for ByTexture` (`src/graphics/texture.rs:170`): `default`
   - `Drop for AbandonOnUnwind` (`src/graphics/texture.rs:586`): `drop`
 - Phụ thuộc: `error`, `geometry`, `resource`

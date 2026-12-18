@@ -10,7 +10,7 @@ use crate::error::Error;
 use crate::geometry::Point;
 use crate::graphics::path::{
     FillRule, LineCap, LineJoin, MAX_TOLERANCE, MIN_RELATIVE_TOLERANCE, Mesh, MeshStyle, Path,
-    Stop, WorkMeter,
+    Stop, WorkMeter, stroke_pixel_width,
 };
 use crate::memory::MemoryPressure;
 
@@ -140,11 +140,12 @@ impl<'a> PathRequest<'a> {
         }
     }
 
-    /// Hộp bao điểm điều khiển ở pixel (đã cộng `offset`), nới nửa độ rộng nét × `max(miter_limit, √2)` và lề
-    /// [`CULL_MARGIN_PX`], có nằm hẳn ngoài scissor không. `NaN` không bao giờ cull. Đầu vào dùng để tính biên mà không
-    /// hợp lệ (`scale` không hữu hạn dương, kiểu nét mà `StrokeStyle::new`/`with_miter_limit` từ chối: các trường của
-    /// `StrokeStyle` là công khai) không bao giờ cull: lề âm hay hộp bao lật cho biên sai, nên path phải tới đường kiểm
-    /// tra lỗi của tessellation (`InvalidPath`).
+    /// Hộp bao điểm điều khiển ở pixel (đã cộng `offset`), nới nửa độ rộng nét pixel × `max(miter_limit, √2)` và lề
+    /// [`CULL_MARGIN_PX`], có nằm hẳn ngoài scissor không. `NaN` không bao giờ cull. Đầu vào mà tessellation từ chối
+    /// (`scale` không hữu hạn dương; kiểu nét hay độ rộng pixel mà [`stroke_pixel_width`] từ chối, cùng hàm và cùng số
+    /// học `f32` với tessellation: các trường của `StrokeStyle` là công khai) không bao giờ cull: biên tính từ chúng sai
+    /// (lề âm, hộp bao lật) hay path đáng lẽ là lỗi, nên path phải tới đường kiểm tra lỗi của tessellation
+    /// (`InvalidPath`).
     fn is_culled(&self) -> bool {
         let scale = self.scale;
         if !scale.is_finite() || scale <= 0.0 {
@@ -153,17 +154,13 @@ impl<'a> PathRequest<'a> {
         let pad = CULL_MARGIN_PX
             + match &self.style {
                 MeshStyle::Fill(_) => 0.0,
-                MeshStyle::Stroke(stroke) => {
-                    if !stroke.width.is_finite()
-                        || stroke.width <= 0.0
-                        || !stroke.miter_limit.is_finite()
-                        || stroke.miter_limit < 1.0
-                    {
-                        return false;
+                MeshStyle::Stroke(stroke) => match stroke_pixel_width(stroke, scale) {
+                    Ok(width) => {
+                        f64::from(width) / 2.0
+                            * f64::from(stroke.miter_limit).max(std::f64::consts::SQRT_2)
                     }
-                    f64::from(stroke.width) * f64::from(scale) / 2.0
-                        * f64::from(stroke.miter_limit).max(std::f64::consts::SQRT_2)
-                }
+                    Err(_) => return false,
+                },
             };
         let [x0, y0, x1, y1] = self.path.control_bounds();
         let (ox, oy) = (
