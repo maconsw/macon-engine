@@ -912,6 +912,19 @@ impl Gpu {
         self.path.cache.counters()
     }
 
+    /// Hạ giới hạn byte của buffer đỉnh và chỉ số path của lớp thay `max_buffer_size` của device (`None`: giới hạn của
+    /// device; chỉ test).
+    #[cfg(test)]
+    pub(crate) fn set_path_buffer_limit(&mut self, limit: Option<u64>) {
+        self.path.buffer_limit = limit;
+    }
+
+    /// Số path đã bỏ vì chỗ của lớp, cộng dồn (chỉ test).
+    #[cfg(test)]
+    pub(crate) fn path_room_drops(&self) -> u64 {
+        self.path.room_drops
+    }
+
     /// Có biến thể nào (1 hay 4 mẫu) của pipeline path đã được tạo chưa (chỉ test).
     #[cfg(test)]
     pub(crate) fn path_pipeline_created(&self) -> bool {

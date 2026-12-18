@@ -850,6 +850,9 @@ pub(crate) struct PathState {
     /// Path bị bỏ vì chỗ của lớp (buffer paint không còn 32 B, vượt `max_buffer_size`), cộng dồn: góp `drop_mark` vì chỗ
     /// còn lại phụ thuộc các lệnh trước trong lớp (3.8, 3.15).
     pub(crate) room_drops: u64,
+    /// Giới hạn byte thay `max_buffer_size` của device cho buffer đỉnh và chỉ số path của lớp (chỉ test).
+    #[cfg(test)]
+    pub(crate) buffer_limit: Option<u64>,
     /// Sổ bộ nhớ đã gắn (`Gpu::attach_memory`): nguồn mức áp lực của cache.
     ledger: Option<MemoryLedger>,
     /// Đăng ký [`PATH_CACHE_NAME`] trong `ledger`, lười: chỉ khi cache có mục, nên list không có path không đổi sổ.
@@ -865,6 +868,8 @@ impl PathState {
             valve: RedrawValve::default(),
             pending: None,
             room_drops: 0,
+            #[cfg(test)]
+            buffer_limit: None,
             ledger: None,
             memory: None,
         }

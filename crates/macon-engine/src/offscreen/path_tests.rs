@@ -802,6 +802,57 @@ fn checking_room_for_a_deferred_path_releases_nothing() {
     assert_eq!(admit.after.1, admit.before.1 - admit.before.0, "{admit:?}");
 }
 
+/// Codex pathb3-r2 mục 2: path làm buffer đỉnh hay chỉ số của lớp vượt `max_buffer_size` (test hạ giới hạn) bị loại
+/// TRƯỚC phép nhận chỗ: dù chỗ GPU chỉ vừa khi thả `R`, lần loại không thả `R` hay ô rảnh nào. Đếm `paths_dropped` và chỗ
+/// của lớp (góp `drop_mark`), không `over_budget` (giới hạn device, 3.5).
+#[test]
+fn a_path_over_the_buffer_limit_releases_nothing() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer_with(true) else {
+        return;
+    };
+    let mut list = DisplayList::new();
+    list.push_rect(RectPrimitive::new(
+        Rect::new(pt(2.0, 2.0), Size::new(20.0, 10.0)),
+        Color::rgb(0.3, 0.3, 0.6),
+    ));
+    let size = (48, 32);
+    r.render(&list, Size::new(48.0, 32.0), 1.0, BACKGROUND, None)
+        .expect("render");
+    let path = regular(6, 16.0, 16.0, 8.0);
+    let style = PathStyle::Fill(FillRule::NonZero);
+    let mesh = mesh_of(&path, style, 1.0);
+    let (v, i) = (mesh.positions.len() as u64, mesh.indices.len() as u64);
+    let bytes = 12 * v + 4 * i + 32;
+    let shape = primitive(&path, style, golden_cpu::PATH_INK);
+    // Chỗ GPU chỉ vừa khi thả `R` (như `checking_room_for_a_deferred_path_releases_nothing`).
+    r.set_budget(ResourceBudget::new(r.gpu.path_room_base() + bytes, 1 << 40));
+    r.gpu.set_path_buffer_limit(Some(4 * i - 1));
+    let before = (r.resource_stats().diagnostics, r.gpu.path_room_drops());
+    let over = r.gpu.probe_add_path(&shape, size);
+    assert!(over.before.0 > 0, "tiền đề: bộ vẽ giữ `R`: {over:?}");
+    assert!(!over.answer, "vượt giới hạn buffer: không vẽ");
+    assert_eq!(
+        over.after, over.before,
+        "path bị loại vì giới hạn buffer đã thả tài nguyên"
+    );
+    let (d, drops) = (r.resource_stats().diagnostics, r.gpu.path_room_drops());
+    assert_eq!(
+        (
+            d.paths_dropped - before.0.paths_dropped,
+            d.over_budget - before.0.over_budget,
+            drops - before.1,
+        ),
+        (1, 0, 1),
+        "bỏ vì giới hạn device: paths_dropped và chỗ của lớp, không over_budget"
+    );
+    // Đối chứng: bỏ giới hạn thì cùng path chỉ vừa khi thả `R`: vẽ, và thả `R`.
+    r.gpu.set_path_buffer_limit(None);
+    let fits = r.gpu.probe_add_path(&shape, size);
+    assert!(fits.answer, "{fits:?}");
+    assert_eq!(fits.after.0, 0, "tiền đề: chỉ vừa khi thả `R`: {fits:?}");
+}
+
 /// Path rời đổi `offset`: damage phủ hộp bao lưới (pixel, `quad_box`) ở cả chỗ cũ lẫn chỗ mới, không toàn khung, và không
 /// ra ngoài hai hộp đó cộng hộp của hình rời còn lại (mô hình damage gộp mọi lá rời của một mức thành một hộp, nên hình
 /// chữ nhật không đổi vẫn nằm trong hộp gộp).

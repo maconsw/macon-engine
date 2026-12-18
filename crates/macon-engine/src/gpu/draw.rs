@@ -273,6 +273,28 @@ impl Gpu {
             after: state(self),
         }
     }
+
+    /// Móc test của [`Gpu::add_path`] (WP-PATH 3.5): vẽ `path` vào lớp chính rỗng cỡ `physical` ở scale 1 (`R` sống nếu
+    /// đang giữ, như `draw_frame`), ngoài khung, trong một khung path riêng không submit. `answer`: path được ghi vào lớp.
+    pub(crate) fn probe_add_path(
+        &mut self,
+        path: &PathPrimitive,
+        physical: (u32, u32),
+    ) -> RoomProbe {
+        let state = |gpu: &Self| (gpu.targets.scene_bytes(), gpu.gpu_bytes_held());
+        let before = state(self);
+        let live = self.targets.scene_bytes() > 0;
+        let mut build = LayerBuild::new(None, 1.0, physical, true, false, live);
+        self.path.begin_frame();
+        self.add_path(&mut build, path, PixelRect::full(physical));
+        self.path.end_frame(1.0, physical);
+        self.path.discarded();
+        RoomProbe {
+            answer: !build.path_indices.is_empty(),
+            before,
+            after: state(self),
+        }
+    }
 }
 
 /// Lớp đã dựng xong (instance và kế hoạch vẽ), chờ encode.
@@ -1863,7 +1885,7 @@ impl Gpu {
         };
         let mesh = cached.mesh();
         let (vertices, indices) = (mesh.positions.len() as u64, mesh.indices.len() as u64);
-        let max = self.core.device.limits().max_buffer_size;
+        let max = self.path_buffer_limit();
         let base = build.path_vertices.len() as u64 / VERTEX_BYTES;
         let vertex_bytes =
             (build.path_vertices.len() as u64).saturating_add(VERTEX_BYTES * vertices);
@@ -1908,6 +1930,16 @@ impl Gpu {
             x1 - x0,
             y1 - y0,
         ])
+    }
+
+    /// Byte tối đa của buffer đỉnh hay buffer chỉ số path của một lớp: `max_buffer_size` của device (test hạ được qua
+    /// `PathState::buffer_limit`).
+    fn path_buffer_limit(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(limit) = self.path.buffer_limit {
+            return limit;
+        }
+        self.core.device.limits().max_buffer_size
     }
 
     /// Đếm một path không vẽ theo 3.15 (cull: không đếm); trả `None` cho damage.
