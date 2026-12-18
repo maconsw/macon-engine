@@ -12,7 +12,8 @@
 /// path (thời gian của nó chưa đo).
 ///
 /// `X4` và `Auto` cần adapter hỗ trợ 4 mẫu và resolve ở định dạng đích; không có thì tạo bộ vẽ trả
-/// [`crate::Error::Unsupported`], không lùi âm thầm về `Off`. Mỗi cỡ pass vẽ (đích, và mỗi cỡ viewport khác nhau) cần một attachment
+/// [`crate::Error::Unsupported`], không lùi âm thầm về `Off`. Mỗi cỡ khác nhau của các pass XIN 4 mẫu trong khung (`X4`: mọi
+/// pass, tức đích và mỗi cỡ viewport; `Auto`: chỉ pass có path, cỡ chỉ có ở pass không path không tính) cần một attachment
 /// `rộng × cao × byte mỗi pixel × 4` byte, tính vào [`crate::ResourceBudget`]. Khung không đủ chỗ cho chúng được vẽ ở 1
 /// mẫu, giống `Off` từng byte, và đếm ở [`crate::Diagnostics::effects_degraded`]; không primitive nào bị bỏ vì MSAA.
 ///
