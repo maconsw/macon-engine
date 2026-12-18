@@ -1441,6 +1441,46 @@ mod tests {
     }
 
     #[test]
+    fn a_size_entry_without_room_is_refused_before_the_work_check() {
+        let mut cache = PathCache::new();
+        let b = polygon(40, 300.0, 30.0, 20.0);
+        let key = PathKey::new(&b, &FILL, 1.0);
+        // Khung 1: B bị từ chối chỗ cả khung, thành mục cỡ.
+        cache.begin_frame(None);
+        assert_eq!(kind(&cache.draw(&fill(&b), &mut |_| false)), Kind::Refused);
+        cache.end_frame();
+        assert!(matches!(cache.entries[&key].value, Value::Size { .. }));
+        // Khung 2, ngân sách 0: path trượt A đứng trước (path trượt đầu tiên, được miễn) tiêu hết ngân sách. B không có
+        // chỗ: thiếu chỗ đứng trước thiếu công, nên `Refused`, không `Deferred`, và B không vào lịch sử hoãn.
+        let a = polygon(64, 50.0, 50.0, 40.0);
+        cache.begin_frame(Some(0));
+        assert_eq!(kind(&cache.draw(&fill(&a), &mut |_| true)), Kind::Mesh);
+        assert!(cache.counters().units > 0, "tiền đề: A đã tiêu ngân sách");
+        assert_eq!(kind(&cache.draw(&fill(&b), &mut |_| false)), Kind::Refused);
+        assert_eq!(cache.counters().deferred, 0);
+        assert!(cache.deferrals.is_empty(), "B không thiếu công");
+        cache.end_frame();
+        assert!(cache.deferrals.is_empty());
+        assert!(matches!(cache.entries[&key].value, Value::Size { .. }));
+        // Khung 3: B có chỗ nhưng thiếu công (path trượt mới C đứng trước): `Deferred`, một lần hoãn, và không xin chỗ.
+        let c = polygon(64, 150.0, 50.0, 40.0);
+        let mut asked = 0;
+        cache.begin_frame(Some(0));
+        assert_eq!(kind(&cache.draw(&fill(&c), &mut |_| true)), Kind::Mesh);
+        assert_eq!(
+            kind(&cache.draw(&fill(&b), &mut |_| {
+                asked += 1;
+                true
+            })),
+            Kind::Deferred
+        );
+        cache.end_frame();
+        assert_eq!(asked, 0, "hoãn không được ghi nhận chỗ");
+        assert_eq!(cache.counters().deferred, 1);
+        assert_eq!(cache.deferrals[&key].count, 1);
+    }
+
+    #[test]
     fn cache_stays_within_cap_or_working_set() {
         let cap = 40_000;
         let mut cache = PathCache::with_cap(cap);
