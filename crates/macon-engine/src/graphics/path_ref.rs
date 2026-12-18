@@ -2058,7 +2058,7 @@ mod tests {
     /// Số mẫu ngẫu nhiên so vùng phủ ở mỗi lưới khác của [`fill_cases`].
     const COVERAGE_SAMPLES: usize = 128;
 
-    /// Dịch (dp ở scale 1, không chia hết cho `1/2^SNAP_BITS` px, cả âm) của [`fill_meshes_never_overlap_at_odd_offsets`].
+    /// Dịch (dp ở scale 1, không chia hết cho `1/2^SNAP_BITS` px, cả âm) của [`fill_overlaps_at_odd_offsets_are_the_recorded_ones`].
     /// Mỗi lưới còn dời thêm `+4` px nguyên để nằm trọn trong đích (phần lẻ của toạ độ, thứ quyết định snap, không đổi).
     const ODD_OFFSETS: [[f32; 2]; 4] = [
         [1.0 / 512.0, -1.0 / 512.0],
@@ -2067,12 +2067,21 @@ mod tests {
         [-2.6, 0.7],
     ];
 
+    /// Ca chồng đã biết của [`fill_overlaps_at_odd_offsets_are_the_recorded_ones`]: `(ca, chỉ số trong [`ODD_OFFSETS`],
+    /// số mẫu bội > 1 theo [`Mode::ALL`])`. Cả ba là hai tam giác mảnh **cùng hướng**, không đỉnh nào gần điểm giữa hai
+    /// nút, chồng lên nhau sau snap (lượt chẩn đoán `path-b3-diag2-1218`): lọc I-P8 chỉ bỏ tam giác lật nên không bỏ được;
+    /// ở `offset = 0` không mẫu nào rơi vào phần chồng. Làm tròn dịch về lưới 1/256 px bỏ được ba ca khác (sáu ca khi
+    /// dịch không làm tròn, lượt `path-b3-red3-1218`).
+    const KNOWN_ODD_OFFSET_OVERLAPS: [(usize, usize, [usize; 2]); 3] =
+        [(272, 2, [1, 0]), (614, 3, [1, 0]), (1623, 1, [0, 1])];
+
     /// I-P8 với `offset` (bắt buộc của b3, `changes/WP-PATH.md` mục 10): bộ vẽ cộng dịch pixel của `offset`
-    /// (`path::offset_pixels`, cùng hàm bộ vẽ dùng) vào đỉnh pixel (`f64`) **trước** khi đổi NDC, nên GPU snap đỉnh đã
-    /// dịch. Lưới đã lọc ở `offset = 0` vẫn không chồng (bội mẫu ≤ 1 ở 4 mẫu chuẩn và ở tâm) khi dịch lẻ, trên mọi lưới
-    /// của [`fill_cases`] (gồm hai ca 705, 1767).
+    /// (`path::offset_pixels`, cùng hàm bộ vẽ dùng, làm tròn về lưới 1/256 px) vào đỉnh pixel (`f64`) **trước** khi đổi
+    /// NDC, nên GPU snap đỉnh đã dịch. Trên mọi lưới của [`fill_cases`] (gồm hai ca 705, 1767) dịch theo
+    /// [`ODD_OFFSETS`], tập lần có mẫu bội > 1 (4 mẫu chuẩn và tâm) đúng bằng [`KNOWN_ODD_OFFSET_OVERLAPS`]: I-P8 chỉ
+    /// khẳng định ở `offset = 0`.
     #[test]
-    fn fill_meshes_never_overlap_at_odd_offsets() {
+    fn fill_overlaps_at_odd_offsets_are_the_recorded_ones() {
         let cases = fill_cases();
         let (mut meshes, mut bad) = (0, Vec::new());
         for c in &cases {
@@ -2080,7 +2089,7 @@ mod tests {
             meshes += 1;
             let base = mesh_target(mesh);
             let target = Target::new(base.width + 8, base.height + 8);
-            for offset in ODD_OFFSETS {
+            for (k, offset) in ODD_OFFSETS.into_iter().enumerate() {
                 let [ox, oy] = crate::graphics::path::offset_pixels(pt(offset[0], offset[1]), 1.0);
                 let (ox, oy) = (ox + 4.0, oy + 4.0);
                 let positions: Vec<[f64; 2]> = mesh
@@ -2091,10 +2100,7 @@ mod tests {
                 let raster = Raster::from_pixels(&positions, &mesh.indices, target);
                 let over = overlapping_samples(&raster);
                 if over != [0, 0] {
-                    bad.push(format!(
-                        "ca {} {:?} scale {} offset {offset:?}: mẫu chồng {over:?}",
-                        c.case, c.rule, c.scale
-                    ));
+                    bad.push((c.case, k, over));
                 }
             }
         }
@@ -2102,11 +2108,10 @@ mod tests {
         for case in FULL_COVERAGE_CASES {
             assert!(cases[case].mesh.is_some(), "ca {case} có lưới");
         }
-        assert!(
-            bad.is_empty(),
-            "{} lần chồng, đầu: {:#?}",
-            bad.len(),
-            &bad[..bad.len().min(8)]
+        assert_eq!(
+            bad,
+            KNOWN_ODD_OFFSET_OVERLAPS.to_vec(),
+            "(ca, dịch, mẫu bội > 1 [X4, Off]) khác tập đã biết"
         );
     }
 

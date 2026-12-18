@@ -45,12 +45,22 @@ pub const MAX_PATH_COORD: f32 = 1.0e6;
 /// Chặn tràn `f32`/vô cực do `scale` lớn mà kiểm tra ở dp không bắt được (`1e6 dp * 1e30`).
 #[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
 pub(crate) const MAX_PIXEL_COORD: f32 = 1.0e7;
-/// Dịch pixel (`offset × scale` của `PathPrimitive`) mà bộ vẽ cộng vào đỉnh của lưới trong cache. CHƯA CÀI: test đỏ của
-/// WP-PATH b3 (I-P8 với dịch lẻ).
-#[cfg_attr(not(test), allow(dead_code))]
+/// Số bước mỗi pixel của lưới mà dịch pixel bị làm tròn về: `1/256` px, đúng lưới snap đỉnh của rasterizer đã đo
+/// (WP-PATH b0, llvmpipe: `b = 8`).
+#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của WP-PATH b3
+pub(crate) const OFFSET_STEPS_PER_PX: f64 = 256.0;
+
+/// Dịch pixel mà bộ vẽ cộng vào đỉnh của lưới trong cache cho `offset` (dp) của `PathPrimitive` ở `scale`: `offset ×
+/// scale` tính bằng `f64`, làm tròn về lưới [`OFFSET_STEPS_PER_PX`]. Lưới tô trong cache đã lọc tam giác lật theo snap ở
+/// dịch 0 (I-P8); dịch theo nút snap giữ hướng sau snap của các tam giác (trừ đỉnh đúng điểm giữa hai nút), dịch lẻ thì
+/// không. Đo trên 2.000 lưới × 4 dịch lẻ (WP-PATH b3): 6 lần có mẫu bội > 1 khi không làm tròn, 3 khi làm tròn; 3 lần
+/// còn lại là tam giác mảnh cùng hướng chồng nhau sau snap, làm tròn không bỏ được, nên I-P8 chỉ khẳng định ở dịch 0.
+/// Hình lệch tối đa `1/512` px so với dịch chính xác. Không hữu hạn thì kết quả không hữu hạn (bên gọi coi là path lỗi).
+#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của WP-PATH b3
 pub(crate) fn offset_pixels(offset: Point, scale: f32) -> [f64; 2] {
     let scale = f64::from(scale);
-    [f64::from(offset.x) * scale, f64::from(offset.y) * scale]
+    [offset.x, offset.y]
+        .map(|v| (f64::from(v) * scale * OFFSET_STEPS_PER_PX).round() / OFFSET_STEPS_PER_PX)
 }
 
 /// Số đỉnh tối đa của một lưới tessellation (đề xuất ban đầu, chưa đo); vượt thì `Error::Budget`.
@@ -384,10 +394,12 @@ impl Path {
 
     /// Dựng path của lyon ở pixel vật lý (đổi dp → pixel đúng một lần ở đây). Mọi toạ độ SAU khi nhân
     /// `scale` phải hữu hạn và không vượt `MAX_PIXEL_COORD`, nếu không là `Err` (kiểm ở dp không đủ:
-    /// `scale` lớn có thể làm tràn). Đồng thời đo kích thước và ước lượng số bước làm phẳng ở
+    /// `scale` lớn có thể làm tràn): [`Path::check_pixel_range`] trước, rồi từng điểm lúc đổi. Đồng thời đo
+    /// kích thước và ước lượng số bước làm phẳng ở
     /// `tolerance` để [`Prepared::check_work`] chặn chi phí tính toán.
     #[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
     fn prepare(&self, scale: f32, tolerance: f32) -> Result<Prepared, Error> {
+        self.check_pixel_range(scale)?;
         let tolerance = f64::from(tolerance);
         let mut bounds = Bounds::default();
         let mut p = |q: Point| -> Result<lyon::math::Point, Error> {
@@ -1030,8 +1042,8 @@ impl Path {
     /// [`MAX_CROSSING_PAIRS`] (4.096, trước là 65.536 cặp tính cả cặp kề nhau) và khi số bước làm phẳng ước lượng
     /// vượt [`MAX_FLATTEN_STEPS`] (2^18, trước là 2^21). Lưới bỏ tam giác ngược chiều sau snap 1/256 px ở toạ độ của
     /// lưới (I-P8). "Không mẫu nào bị phủ hai lần" mới được kiểm trên bộ 2.000 lưới tô ngẫu nhiên của tham chiếu CPU
-    /// với `offset = 0`; vẽ với `offset` không chia hết cho 1/256 px có thể đổi kết quả snap của tam giác mảnh và
-    /// chưa kiểm (việc của b3).
+    /// với `offset = 0`. Vẽ với `offset` lẻ (làm tròn về lưới 1/256 px bằng [`offset_pixels`] như renderer): 3 trên
+    /// 8.000 lần dịch có một mẫu bị phủ hai lần (tam giác mảnh cùng hướng chồng nhau sau snap; WP-PATH b3).
     pub(crate) fn fill_mesh(
         &self,
         rule: FillRule,
@@ -1454,6 +1466,28 @@ impl Path {
     /// Hộp bao `[min_x, min_y, max_x, max_y]` (dp) của mọi điểm, kể cả điểm điều khiển.
     pub(crate) fn control_bounds(&self) -> [f32; 4] {
         self.data.bounds
+    }
+
+    /// Kiểm toạ độ pixel của path ở `scale`: mọi điểm (kể cả điểm điều khiển) nhân `scale` phải hữu hạn và có độ lớn
+    /// `≤ MAX_PIXEL_COORD`, nếu không là `InvalidPath`. Phép kiểm DUY NHẤT, dùng chung cho tessellation (`prepare`) và
+    /// cull của bộ vẽ: path tràn là lỗi của path dù nằm ngoài clip (WP-PATH b3). Đủ khi kiểm bốn cạnh hộp bao: với
+    /// `scale` hữu hạn (cả âm) phép nhân `f32` đơn điệu, nên `x·scale` của mọi điểm nằm giữa `x0·scale` và `x1·scale`.
+    #[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của WP-PATH b3
+    pub(crate) fn check_pixel_range(&self, scale: f32) -> Result<(), Error> {
+        let [x0, y0, x1, y1] = self.data.bounds;
+        let fits = |v: f32| {
+            let p = v * scale;
+            p.is_finite() && p.abs() <= MAX_PIXEL_COORD
+        };
+        if [x0, y0, x1, y1].into_iter().all(fits) {
+            Ok(())
+        } else {
+            Err(Error::InvalidPath(format!(
+                "path bounds {:?} at scale {scale} are not finite pixel coordinates within \
+                 +/-{MAX_PIXEL_COORD}",
+                self.data.bounds
+            )))
+        }
     }
 
     /// Cạnh lớn hơn (pixel) của hộp bao ở `scale`, đúng số `prepare` tính (nhân `f32` đơn điệu nên min/max đổi chỗ

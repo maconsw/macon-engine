@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use crate::error::Error;
 use crate::geometry::Point;
 use crate::graphics::path::{
-    FillRule, LineCap, LineJoin, MAX_TOLERANCE, MIN_RELATIVE_TOLERANCE, Mesh, MeshStyle, Path,
-    Stop, WorkMeter, stroke_pixel_width,
+    FillRule, LineCap, LineJoin, MAX_PIXEL_COORD, MAX_TOLERANCE, MIN_RELATIVE_TOLERANCE, Mesh,
+    MeshStyle, Path, Stop, WorkMeter, offset_pixels, stroke_pixel_width,
 };
 use crate::memory::MemoryPressure;
 
@@ -142,10 +142,11 @@ impl<'a> PathRequest<'a> {
 
     /// Hộp bao điểm điều khiển ở pixel (đã cộng `offset`), nới nửa độ rộng nét pixel × `max(miter_limit, √2)` và lề
     /// [`CULL_MARGIN_PX`], có nằm hẳn ngoài scissor không. `NaN` không bao giờ cull. Đầu vào mà tessellation từ chối
-    /// (`scale` không hữu hạn dương; kiểu nét hay độ rộng pixel mà [`stroke_pixel_width`] từ chối, cùng hàm và cùng số
-    /// học `f32` với tessellation: các trường của `StrokeStyle` là công khai) không bao giờ cull: biên tính từ chúng sai
-    /// (lề âm, hộp bao lật) hay path đáng lẽ là lỗi, nên path phải tới đường kiểm tra lỗi của tessellation
-    /// (`InvalidPath`).
+    /// (`scale` không hữu hạn dương; toạ độ tràn sau scale, cùng phép kiểm [`Path::check_pixel_range`] với
+    /// tessellation; kiểu nét hay độ rộng pixel mà [`stroke_pixel_width`] từ chối, cùng hàm và cùng số học `f32` với
+    /// tessellation: các trường của `StrokeStyle` là công khai) không bao giờ cull: biên tính từ chúng sai (lề âm, hộp
+    /// bao lật) hay path đáng lẽ là lỗi, nên path phải tới đường kiểm tra lỗi của tessellation (`InvalidPath`). Dịch là
+    /// dịch pixel đã làm tròn ([`offset_pixels`]), đúng dịch bộ vẽ cộng vào đỉnh.
     fn is_culled(&self) -> bool {
         let scale = self.scale;
         if !scale.is_finite() || scale <= 0.0 {
@@ -162,11 +163,12 @@ impl<'a> PathRequest<'a> {
                     Err(_) => return false,
                 },
             };
+        // Toạ độ tràn là lỗi của path dù nằm ngoài clip: cùng phép kiểm với tessellation.
+        if self.path.check_pixel_range(scale).is_err() {
+            return false;
+        }
         let [x0, y0, x1, y1] = self.path.control_bounds();
-        let (ox, oy) = (
-            f64::from(self.offset.x) * f64::from(scale),
-            f64::from(self.offset.y) * f64::from(scale),
-        );
+        let [ox, oy] = offset_pixels(self.offset, scale);
         let [sx0, sy0, sx1, sy1] = self.scissor.map(f64::from);
         f64::from(x1 * scale) + ox + pad < sx0
             || f64::from(x0 * scale) + ox - pad > sx1
@@ -388,15 +390,35 @@ impl PathCache {
             .map(|(key, _)| *key);
     }
 
-    /// Vẽ một path: cull, tra cache, tessellate trong ngân sách, xin chỗ bằng `room.admit(byte khung)`.
+    /// Phần đầu của [`Self::draw`], không chạm cache hay chỗ: dịch không hợp lệ ⇒ `Failed(InvalidPath)`; ngoài scissor ⇒
+    /// `Culled` (đếm `culled`). `None`: path phải đi tiếp. Bộ vẽ gọi trước để kiểm giới hạn của device sau cull (3.8).
+    pub(crate) fn screen(&mut self, request: &PathRequest<'_>) -> Option<Drawn<'static>> {
+        // `offset` là trường công khai: dịch pixel không hữu hạn hay vượt `MAX_PIXEL_COORD` là lỗi của path (không vào
+        // cache: khoá không gồm `offset`).
+        if offset_pixels(request.offset, request.scale)
+            .iter()
+            .any(|v| !v.is_finite() || v.abs() > f64::from(MAX_PIXEL_COORD))
+        {
+            return Some(Drawn::Failed(Error::InvalidPath(format!(
+                "path offset {:?} at scale {} is not a finite pixel offset within +/-{MAX_PIXEL_COORD}",
+                request.offset, request.scale
+            ))));
+        }
+        if request.is_culled() {
+            self.counters.culled += 1;
+            return Some(Drawn::Culled);
+        }
+        None
+    }
+
+    /// Vẽ một path: [`Self::screen`], tra cache, tessellate trong ngân sách, xin chỗ bằng `room.admit(byte khung)`.
     pub(crate) fn draw(
         &mut self,
         request: &PathRequest<'_>,
         room: &mut dyn FrameRoom,
     ) -> Drawn<'_> {
-        if request.is_culled() {
-            self.counters.culled += 1;
-            return Drawn::Culled;
+        if let Some(early) = self.screen(request) {
+            return early;
         }
         let key = PathKey::new(request.path, &request.style, request.scale);
         let lookup = match self.entries.get_mut(&key) {
