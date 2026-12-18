@@ -918,6 +918,11 @@ số đo đòi đổi một ngân sách hoặc thiết kế đã đăng ký, ch�
   - **D-2** `U_PATH` = 16.000.000 (lỗi `Budget` mới; đổi hành vi với các path liệt kê ở trên);
   - **D-3** `MAX_CROSSING_PAIRS` = 4.096 trên `far`, `MAX_FLATTEN_STEPS` = 2^18 (sửa `graphics/path.rs` và test `stress_*` ở b2);
   - **D-4** bỏ ngưỡng µs/đoạn cho tô và nét Bézier, thay bằng `ns ≤ u` ở hàng "Tessellation khi trượt cache".
+  - **Quyết định của PM (2026-12-18): duyệt D-1, D-2, D-3, D-4** như đề xuất, để thực hiện Q-P12 mà chủ dự án đã duyệt (hạ trần khi
+    một path ở trần tốn hơn một khung). Ngân sách 16 ms KHÔNG bị nới; các trần chỉ siết lại. Điều kiện: (a) nếu lỗi `Budget` của D-2
+    là biến thể công khai mới của một kiểu lỗi công khai, **chữ ký phải trình chủ dự án trước khi viết ở b2** (tinh thần Q-P18); nếu
+    là chi tiết nội bộ của `Err` hiện có thì không cần; (b) b2 phải ghi hành vi mới (path bị từ chối ở `U_PATH`) vào `RELEASE_NOTES.md`
+    mục "Thay đổi hành vi"; (c) chi phí đếm `A` trong mã sản phẩm đo ở b2/b9, không nới `U_PATH` nếu đắt, mà tìm cách đếm rẻ hơn.
 
 - **Cách đo b0** (home1, khi được dùng): bản release, `taskset`, `LP_NUM_THREADS=4` như các lượt trước; mỗi số 5 lần, báo
   trung vị và khoảng; ghi loadavg và `tải_ngoài` (WP-MSAA 7.3) kèm từng lượt. Một lượt chạy khi có tiến trình cargo/GPU khác
