@@ -187,7 +187,8 @@ fn msaa_formats_support_four_samples_and_resolve() {
 /// `1 << i`). Ở cột `k`, hình phủ từ mép trái (trục x) hoặc mép trên (trục y) của pixel tới `(k + 0,5)/16` pixel, phủ
 /// trọn trục kia. Mẫu được phủ ⇒ pixel ra 137 (1/4 tuyến tính) thay vì 0. Vị trí của mẫu trên trục = cột đầu tiên được
 /// phủ: mọi cột từ đó về sau phải được phủ, mọi cột trước không. Panic nếu không đúng (phép dò hỏng). Mức 1/4 mẫu lấy từ
-/// tham chiếu CPU.
+/// tham chiếu CPU. Độ phân giải: kết quả `k` chỉ nói tọa độ nằm trong ô 1/16 px `[(k − 0,5)/16; (k + 0,5)/16)` (mép ô
+/// tuỳ luật hoà của adapter), không phải tọa độ chính xác: `5,75/16` và `6/16` đều cho `6` (WP-PATH 3.14, tiền đề 1).
 fn sample_positions(probe: &Probe) -> [(u32, u32); 4] {
     sample_positions_on(&probe.device, &probe.queue, &probe.label)
 }

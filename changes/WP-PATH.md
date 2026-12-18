@@ -592,7 +592,11 @@ impl PathPrimitive {
 
   Vài phép dò không chứng minh mọi phép viewport transform và snap đều theo mô hình; bộ ngẫu nhiên b7 mới là chỗ mô hình bị
   bác nếu sai. Test G-1/G-2 gọi phép dò vị trí mẫu trên chính adapter đang chạy trước khi so; khác bảng chuẩn ⇒ **đỏ** với lý do
-  riêng, không so tiếp.
+  riêng, không so tiếp. *Độ phân giải của phép dò* (b5 fix4): ở cột `k` hình phủ tới `(k + 0,5)/16` px, và phép dò trả cột đầu
+  tiên được phủ, nên kết quả `k` trên một trục chỉ nói tọa độ mẫu nằm trong ô rộng 1/16 px `[(k − 0,5)/16; (k + 0,5)/16)`
+  (mẫu nằm đúng mép ô thuộc ô nào là tuỳ luật hoà của adapter). Ví dụ `5,75/16` và `6/16` đều cho `6`. Vậy tiền đề 1 được
+  kiểm tới mức "mỗi mẫu nằm trong ô 1/16 px của đúng một vị trí chuẩn" (`standard_positions_match` so các ô đó như một tập),
+  không phải tới tọa độ chính xác: lệch dưới 0,5/16 px mỗi trục so với bảng chuẩn không bị phép dò bắt.
 - **Mẫu không chắc** (thay ε): GPU đổi NDC `f32` về pixel bằng `f32`, lệch so với `f64` tối đa
   `δ(v) = 2^−22 × max(|x_v|, |y_v|, W, H)` px (hai phép làm tròn `f32`, mỗi phép ≤ `2^−24 × max(|x|, W)`, nhân 2 dự phòng).
   Toạ độ đỉnh **không chắc** khi cách điểm giữa hai nút snap < `δ(v)` (GPU có thể snap sang nút bên kia). Đỉnh trên lưới

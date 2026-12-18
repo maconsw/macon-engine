@@ -516,6 +516,11 @@ pub(crate) const STANDARD_POSITIONS: [(u32, u32); 4] = [(6, 2), (14, 6), (2, 10)
 /// chiếu không phụ thuộc chỉ số mẫu: mỗi pixel chỉ dùng số mẫu được phủ (resolve trung bình đều, màu nguồn theo pixel; mẫu
 /// không chắc, gần cạnh gộp theo pixel), và các phép so cạnh của WP-MSAA vẽ với mặt nạ mọi mẫu. Người gọi in `found` theo
 /// thứ tự gốc để chẩn đoán backend.
+///
+/// Độ phân giải: phép dò (`gpu::msaa_probe_tests::sample_positions_on`) trả cột đầu tiên được phủ với ngưỡng
+/// `(k + 0,5)/16`, nên giá trị `k` trên một trục nghĩa là tọa độ mẫu nằm trong ô 1/16 px `[(k − 0,5)/16; (k + 0,5)/16)`
+/// (vd. `5,75/16` và `6/16` đều cho `6`). Hàm này vì thế xác nhận các ô đo trùng các ô của bảng chuẩn, không xác nhận tọa
+/// độ chính xác (WP-PATH 3.14, tiền đề 1).
 pub(crate) fn standard_positions_match(found: [(u32, u32); 4]) -> bool {
     let (mut found, mut standard) = (found, STANDARD_POSITIONS);
     found.sort_unstable();
