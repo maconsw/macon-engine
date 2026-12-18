@@ -1944,6 +1944,13 @@ mod tests {
     fn public_api_does_not_mention_lyon() {
         let source = include_str!("path.rs");
         let production = source.split("#[cfg(test)]").next().expect("source");
+        // Phạm vi quét phải phủ tới cuối mã sản phẩm: mục cuối trước `mod tests` là `Collector::finish`, đứng sau các mục
+        // `#[cfg(test)]` giữa tệp (vd. `WorkMeter::uncapped`).
+        assert!(
+            production.contains("fn finish(self) -> Result<Mesh, Error>"),
+            "phạm vi quét dừng trước cuối mã sản phẩm ({} dòng)",
+            production.lines().count()
+        );
         for line in production.lines() {
             let line = line.trim_start();
             let public = line.starts_with("pub ") && !line.starts_with("pub(");
