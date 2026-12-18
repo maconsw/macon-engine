@@ -2078,6 +2078,90 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
     Cargo, deny, `.github`, golden.
   - **Chưa kiểm ở b3 fix1:** `instance_room` ở 4 mẫu trên GPU (test GPU chỉ ở `Off` với `R`; phần ô rảnh nhiều mẫu chỉ có
     test CPU của sổ pool); các mục "chưa kiểm" của b3 vẫn còn.
+- 2026-12-18, **b3 fix2: vòng sửa sau review Codex pathb3-r2** ("CẦN SỬA TRƯỚC KHI MERGE", không chặn: 4 "nên sửa" + 3 nhỏ).
+  Nhánh `feat/wp-path-b3` từ `ba46c40`, chưa push. Mỗi mục kiểm trên mã thật trước khi sửa: **cả bảy đúng** (mục 7 chỉ ghi chú).
+  - **Commit.** Đỏ hay test: `0ed9f52` (mục 1), `bf60974` (mục 2, kèm móc chỉ test `PathState::buffer_limit`,
+    `Gpu::set_path_buffer_limit`, `Gpu::probe_add_path`), `e48addd` (mục 5), `b79af15` (mục 3), `2c3df2a` (mục 4). Xanh: `84166e1`
+    (mục 1), `29903f5` và `437898d` (mục 2; commit sau bỏ biến `vertices` thừa mà clippy bắt ở `pathb3-fix2-green1`), `74e1987`
+    (mục 5). Tài liệu: `9a11e77` (mục 1: §3.5, I-P11, `SDK.md`, `RELEASE_NOTES.md`, rustdoc `PathPrimitive`), `5ae5fea` (mục 6),
+    `3cb08ec` CODEMAP; commit ghi mục này.
+  - **Mục 1 (van không mở chuỗi mới khi list đổi): đúng.** `RedrawValve::frame` chỉ đặt lại chuỗi khi khung trước không xin hay
+    scale/cỡ đích đổi; list A hoãn 1 path rồi list B cùng scale, cùng cỡ có path hoãn thì `1 < 1` sai, van thôi xin ngay ở khung đầu
+    của B, trái câu "mất một điều kiện thì đếm lại với `N` mới" của 3.5. **Quyết định:** trong một *đợt tự xin* (khung đầu không do
+    bộ vẽ xin, rồi các khung tự xin liền sau, cùng scale và cỡ đích), khung có **tập khoá path khác khung trước** mở chuỗi mới với số
+    path hoãn của khung đó, tối đa `MAX_CHAIN_RESTARTS` = 4 lần mỗi đợt. Tập khoá là multiset `PathKey` tới `draw_screened` trong khung,
+    so bằng dấu cộng vòng của băm cố định (`DefaultHasher::new`, tất định, không phụ thuộc thứ tự; path bị cull không vào; trùng băm
+    chỉ làm van chặt hơn). **Lý do:** (1) đổi `PathKey` (path, kiểu, scale) mới là điều làm mất điều kiện 1 của hội tụ với cùng scale
+    và cỡ; đổi `offset` hay clip mà tập khoá không đổi thì tập path trượt không đổi nên hội tụ vẫn giữ; (2) cận không điều kiện vẫn
+    còn: mỗi đợt ≤ `1 + MAX_CHAIN_RESTARTS` chuỗi, mỗi chuỗi ≤ số path hoãn ở khung đầu của nó; (3) **không** dùng cận hằng trên tổng
+    số khung tự xin như đề xuất của giao việc: một chuỗi hợp lệ cần tới `N` khung và `N` (số path của list) không bị chặn bởi hằng
+    nào, nên cận tổng bằng hằng sẽ cắt chuỗi hội tụ của list lớn; cận đặt trên số lần mở lại, không trên số khung. 4 là hằng mới
+    (`pub(crate)`), không đổi API; chọn nhỏ vì list đổi đúng ở khung tự xin là hiếm (ứng dụng đổi list liên tục thường tự xin
+    khung). Test: `a_new_list_opens_a_new_redraw_chain` (CPU qua `PathState`, công 0: A hoãn 1, B hoãn 3 ⇒ xin `[true, true, true,
+    false]`; lượt đỏ `(3, false)` ở khung đầu của B), `a_new_list_on_a_requested_frame_is_drawn_to_completion` (headless: A = `k + 1`
+    path nặng hoãn đúng 1, B = 40 path mới; ảnh cuối = offscreen của B, ≤ 1 + 40 khung; lượt đỏ dừng ở 2 khung),
+    `new_paths_every_frame_still_stop_the_valve` (CPU: 3 `Path` mới mỗi khung, hoãn 2 ⇒ đợt đúng `1 + 4 + 2` khung),
+    `reordering_the_same_paths_keeps_the_chain` (dấu không phụ thuộc thứ tự, bớt một path là list khác).
+    `self_requested_redraws_stop_within_the_bound` đổi cận thành `1 + MAX_CHAIN_RESTARTS + d` (`d` = số path hoãn ở khung đầu chuỗi
+    cuối) và khẳng định có mở chuỗi mới (số khung > `1 + d` khung đầu).
+  - **Mục 2 (giới hạn buffer kiểm sau phép nhận chỗ): đúng.** `place_path` gọi `draw_screened` với `LayerRoom`, `admit` gọi
+    `instance_fits` (có thể thả ô rảnh rồi `R`), rồi mới so buffer đỉnh/chỉ số với `max_buffer_size`. Sửa: `FrameRoom::fits`/`admit`
+    nhận `(V, I)` thay byte; `LayerRoom` kiểm giới hạn buffer của lớp và chỉ số đỉnh `u32` **trước** phép nhận chỗ (chỉ đọc), vượt thì
+    trả "không" và ghi `over_limit`; `place_path` đếm `Refused` vì giới hạn là `paths_dropped` + `room_drops`, không `over_budget`
+    (như trước, 3.5). Cache coi lần từ chối này như từ chối chỗ (lưới thành mục cỡ cuối khung), khớp điều kiện 3 của hội tụ (3.5 đã
+    tính `max_buffer_size`). Test `a_path_over_the_buffer_limit_releases_nothing` (GPU, `R` đang giữ, trần GPU chỉ vừa khi thả `R`,
+    giới hạn buffer hạ dưới byte chỉ số: `(byte R, byte GPU giữ)` không đổi, `(paths_dropped, over_budget, room_drops)` tăng `(1, 0,
+    1)`; đối chứng bỏ giới hạn thì vẽ và thả `R`). Lượt đỏ: `(0, 4194304)` thay `(6144, 4200448)`.
+  - **Mục 3 (cận số khung lỏng): đúng.** Cận `≤ 1 + 40` cho qua ảnh đủ ở khung 41; nhưng với `heavy_list` (40 path, nhiều path chạy
+    mỗi khung, hội tụ sau vài khung; số khung không in) cả cận `≤ 40` cũng không bắt được van xin thừa một khung. Sửa: fixture mới `over_budget_list`
+    (`OVER_BUDGET_PATHS` = 4 đa giác 10.000 cạnh, mỗi path vượt `FRAME_TESSELLATION_UNITS`, khẳng định trong test), mỗi khung chỉ path
+    trượt đầu tiên chạy nên hội tụ cần đúng `N` = 4 khung; test kiểm `images.len() ≤ OVER_BUDGET_PATHS`, giữ so ảnh cuối với
+    offscreen một khung. `heavy_list` giữ cho các test khác. Đột biến (bản sao `git archive` ngoài worktree, `pathb3-fix2-mut1`,
+    M1: van xin thêm một khung sau khi hết path hoãn) ⇒ đỏ "tối đa N = 4 khung kể cả khung đầu: 5 khung".
+  - **Mục 4 (độ nhạy khoảng trộn không qua `Frame::compare`): đúng.** Tách phần CPU thành test riêng không cần adapter
+    `faint_layer_interval_is_what_compare_accepts`: ảnh chính xác của tham chiếu 400 lớp mờ, đổi một kênh của pixel tâm thành cận
+    khoảng trộn (lệch ảnh chính xác quá `PIXEL_TOLERANCE`) ⇒ `failures` rỗng, `interval_only = 1`; rồi cận ± 2 (vượt ± 1) ⇒
+    `interval_only = 0`, `failures` đúng `(16, 16)`. Test GPU chỉ còn so ảnh và số lần trúng cache. Đột biến (`pathb3-fix2-mut1`):
+    M3a bộ so bỏ nhánh khoảng trộn ⇒ đỏ (`[220, 89, 26, 255]` thay `[187, …]` bị từ chối); M3b nới cận thành ± 3 ⇒ đỏ (pixel ngoài
+    cận được nhận).
+  - **Mục 5 (ca dịch của toạ độ tràn bị loại ở bước dịch): đúng.** `(−9e5 + 2) × 20 = −1,8e7 px` bị `screen` loại vì độ dịch vượt
+    `MAX_PIXEL_COORD`. Sửa dữ liệu: tam giác đỉnh 500.001 dp (10.000.020 px ở scale 20, vừa tràn), dịch −500.000 dp (−1e7 px, đúng
+    trần, hợp lệ) đưa về 20 px. Lý do loại khẳng định bằng bộ đếm cache: path dịch tới cache và trúng lỗi đã lưu của cùng path ⇒
+    `(misses, hits) = (2, 1)` (bị loại ở bước dịch thì không tới cache). Lượt đỏ (dữ liệu cũ): `(2, 0)`.
+  - **Mục 6 (tài liệu): đúng.** `RELEASE_NOTES.md`: `macon.path_mesh` đăng ký khi cache có mục đầu tiên (path đầu tiên được
+    tessellate, kể cả lỗi; path bị cull hay bị hoãn không tạo mục), khớp `PathState::report` (`entries > 0`). `display_list.rs`
+    (`//!` "Cái bị bỏ thì đi đâu"): `Diagnostics` đọc qua `ResourceStats::diagnostics` từ `OffscreenRenderer::resource_stats` hay
+    `Context::resource_stats`; bỏ câu "chưa lộ `Diagnostics` ra `Context`".
+  - **Mục 7 (subject của `7ce55d1`): đúng, chỉ ghi chú.** Subject `Add red tests for drawing paths in the renderer` chỉ nêu test, nhưng
+    commit đó gồm cả API công khai (`PathStyle`, `PathPrimitive`, `Primitive::Path`, `DisplayList::push_path`,
+    `Diagnostics::paths_dropped`/`paths_deferred`, `#[non_exhaustive]` cho `FillRule`/`LineJoin`/`LineCap`) và phần CPU mà test cần
+    để biên dịch, như mục b3 ở trên đã liệt kê. Commit đã push: không viết lại lịch sử.
+  - **Lượt remote-check** (`REMOTE_EXIT` đọc ở log, lệnh nối bằng `&&` trừ lượt đột biến): `pathb3-fix2-red1` (101: 4 test đỏ đúng
+    lý do như trên, các test mục 3, 4 và test có sẵn qua, fixture mục 3 qua tiền đề công), `pathb3-fix2-green1` (101: lỗi biên dịch
+    `unused variable: vertices` dưới `-D warnings`, sửa ở `437898d`), `pathb3-fix2-green2` (0: fmt `--check`, clippy `-D warnings`,
+    `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --lib`: 1.160 qua, 0 đỏ, 15 ignored), `pathb3-fix2-mut1` (0 là mã của lệnh `echo`
+    cuối; nối bằng `;` có chủ ý, mã thật in ở dòng `MUT_EXITS m1=101 m2=101 m3a=101 m3b=101`: M1 như mục 3; M2 bỏ cận số lần mở lại
+    chuỗi ⇒ `new_paths_every_frame_still_stop_the_valve` đỏ và `self_requested_redraws_stop_within_the_bound` chạy quá 60 s rồi bị
+    watchdog dừng bằng SIGABRT, tức van không dừng; M3a, M3b như mục 4), `pathb3-fix2-ab-main`, `pathb3-fix2-ab-head` (0, A/B),
+    `pathb3-fix2-gate1` (0, gate).
+  - **Gate.** `pathb3-fix2-gate1` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`; cây ở `3cb08ec`, trước commit ghi mục này, chỉ khác
+    `changes/WP-PATH.md`): fmt `--check`, clippy `-D warnings`, doc `-D warnings`, `MACON_REQUIRE_GPU=1 cargo test --workspace
+    --locked -- --nocapture`, boundaries ("Ranh giới kiến trúc: OK"), unittest `tools` (282 OK), CODEMAP `--check` (khớp),
+    `check_user_docs` (OK), wasm `cargo check` với `-D warnings`, nối bằng `&&`, không lọc qua grep. 37 nhóm test: 1.526 qua (b3
+    fix1: 1.520, cộng 6 test mới), 0 đỏ, 32 ignored; không dòng `FAILED`, không `Traceback`. 31 dòng `panicked` đều là test chủ ý
+    gây panic có sẵn (`shadow_ref` 19, `gpu::targets` 6, `resource::table` 3, `offscreen::retained_tests` 3). Dòng
+    "check_user_docs: 1 vi phạm" là ca thử của chính công cụ. `SKIPPED-CAPABILITY` chỉ là `msaa-scissor-leak` đã biết của llvmpipe
+    và VRAM của adapter phần mềm. Test `gpu::lock` xanh ngay lượt đầu.
+  - **A/B `rt1_ab` (I-P1), cùng cách chạy như b3 fix1:** hai cây `git archive` (`origin/main` `78b0fb4`, vẫn là main hiện tại sau
+    `git fetch`, và HEAD `3cb08ec`; `rt1_ab.rs` giống nhau ở hai cây); lệnh `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked
+    --test offscreen rt1_ab -- --ignored --nocapture --test-threads=1 && sha256sum target/tmp/rt1-ab/*`; cả hai `2 passed`,
+    `REMOTE_EXIT=0`. **82/82 tệp giống từng SHA-256** (81 ảnh `.rgba` và `flood_first.err`).
+  - **API công khai:** `git diff ba46c40..HEAD` không có dòng `pub` nào thêm hay bỏ (trừ `pub(crate)`/`pub(super)`). Không đổi
+    Cargo, deny, `.github`, golden.
+  - **Chưa kiểm ở b3 fix2:** van trên cửa sổ thật (đường `wants_path_frame` của cửa sổ chỉ biên dịch; test ở `PathState` và
+    headless); giới hạn `max_buffer_size` thật của device (test hạ giới hạn bằng móc chỉ test, chưa dựng lớp vượt 256 MiB thật);
+    `MAX_CHAIN_RESTARTS` = 4 là chọn, chưa đo trên ứng dụng thật; ca list đổi mà dấu băm trùng (chỉ làm van chặt hơn, không có test);
+    các mục "chưa kiểm" của b3 và b3 fix1 vẫn còn.
 - Kết quả b4–b9: chưa có.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
