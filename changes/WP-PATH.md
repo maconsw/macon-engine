@@ -486,6 +486,8 @@ impl PathPrimitive {
 
 - Đầu ra premultiplied tuyến tính, `PREMULTIPLIED_ALPHA_BLENDING`, như mọi pipeline sau WP-ALPHA.
 - Tô: lưới của lyon fill không chồng (b1 kiểm bằng đếm bội trên lưới ngẫu nhiên, đòi bội = 1), nên màu alpha < 1 đúng.
+  **I-P8 là đích của b2; ở b1 có 2 ca đã biết** (ca 705, 1767 của bộ sinh: tam giác mảnh của lyon chung cạnh cùng phía,
+  hoặc đổi chiều sau snap; mục 10, b1 fix1). b2 lọc tam giác suy biến/mảnh sau snap trong tessellation CPU để khôi phục.
 - Nét: chồng ở chỗ nối/tự cắt (C-P7): alpha < 1 tối hơn ở đó. Tham chiếu CPU trộn từng tam giác **tại từng mẫu** theo thứ
   tự vẽ (định nghĩa ở 6.1, dùng chung cho màu đặc G-1/G-2 và gradient G-4), nên cổng không che lỗi khác; ca tự cắt có giá
   trị tính tay (6.1) và golden riêng (`path_alpha_msaa4_1x`, 6.2) cho PM thấy giới hạn. Diện tích chồng đo ở b0.
@@ -644,7 +646,9 @@ impl PathPrimitive {
   - *redraw, không điều kiện*: trong mỗi chuỗi redraw, số khung bộ vẽ tự xin ≤ số path hoãn ở khung đầu chuỗi.
 - **I-P7** `Auto`: pass không có path luôn 1 mẫu và không có attachment; pass có path 4 mẫu trừ khi N4; N4 ⇒ ảnh giống
   từng byte ảnh `Off` cùng list (I-7 của WP-MSAA).
-- **I-P8** Lưới tô của lyon không chồng (bội mẫu = 1).
+- **I-P8** Lưới tô của lyon không chồng (bội mẫu = 1). **I-P8 là đích của b2; ở b1 có 2 ca đã biết** (PM, 2026-12-18): b1 kiểm
+  I-P8 ngoài lưới có tam giác diện tích 0 hoặc cạnh chung cùng phía sau snap, và khẳng định đúng tập ca chồng đã biết; b2
+  lọc tam giác suy biến/mảnh sau snap trong tessellation CPU rồi đổi lại thành test nghiêm ngặt (mục 10, b1 fix1).
 
 ## 5. Các bước (PR nhỏ, tuần tự trên L-DRAW trừ b0, b1)
 
@@ -768,8 +772,13 @@ b4, b5 (cả `Off` và `Auto`), b6 và cây cuối. Kèm so số pass, lượt, 
   - Mẫu trong khoảng an toàn không so, chỉ đếm. Giả định: lyon làm phẳng trong đúng tolerance đã xin, tính theo từng điểm dọc
     đường cong; b1 đỏ thì tìm ca nhỏ nhất và ghi lại, không nới. Oracle có chứng nhận (chia đường cong tới khi phân định được
     từng mẫu) tốt hơn nhưng để sau.
+  - b1 fix1 (mục 10): giả định trên đúng với tô và nét kiểu khác, sai với nét `Round/Round` của lyon 1.0.23. Lưới nét đặt
+    miter không giới hạn ở mỗi bước làm phẳng quay dưới 90°, và tam giác nối đỉnh phía trong ở chỗ nối phủ ra ngoài nét; độ
+    lệch không phụ thuộc tolerance. Oracle giữ nguyên; các mẫu lệch đã biết được khẳng định đúng tập
+    (`known_round_stroke_mismatches_are_exactly_the_recorded_ones`), là phát hiện sản phẩm chờ PM.
 - **Oracle 3 (bộ đếm):** `paths_dropped`, `over_budget`, `effects_skipped` đúng lớp ca (3.15); không panic; ảnh hữu hạn.
-- **Oracle 4 (bội):** lưới tô bội = 1 (I-P8); lưới nét: báo phần trăm mẫu bội > 1 (không cổng, số vào mục 10).
+- **Oracle 4 (bội):** lưới tô bội = 1 (I-P8; đích của b2, ở b1 có 2 ca đã biết); lưới nét: báo phần trăm mẫu bội > 1
+  (không cổng, số vào mục 10).
 
 ### 6.5 Kit đột biến (≥ 15; dự kiến 44)
 
@@ -1386,6 +1395,138 @@ Các câu Q-P1 đến Q-P12 là của chủ dự án: kế hoạch tiếp tục 
   - Tham chiếu chưa dùng NDC thật của bộ vẽ: đường đỉnh hiện tại là pixel → NDC `f32` → pixel. b2/b3 phải nối với biến đổi thật.
   - WARP và lavapipe: chưa đo.
   - Chưa so tham chiếu với ảnh GPU nào. `Frame::compare` mới chỉ được kiểm bằng dữ liệu tự dựng.
+- 2026-12-18, **b1 fix1: vòng sửa sau PM kiểm b1.**
+  - Chỉ đổi test, tham chiếu CPU `cfg(test)`, golden và tài liệu. Không đổi mã sản phẩm, Cargo, shader, CI hay API công khai.
+  - Commit:
+    - `859f73b`: thêm 8 golden đã duyệt và test so golden;
+    - `1e8de98`: tách test I-P8 (B1);
+    - `a7a18f5`: khẳng định các mẫu lệch đã biết của Oracle 2 cho nét `Round/Round` (B2);
+    - `93d7c83`: CODEMAP (184 test đơn vị trong `graphics`);
+    - commit tài liệu này.
+  - Log thô và ảnh nằm ở `pm/tmp-path-b1/fix1`, `pm/tmp-path-b1/golden-candidates2` (ngoài repo).
+
+  | Lượt `remote-check` | Lệnh | `REMOTE_EXIT` |
+  |---|---|---|
+  | `path-b1f1-diag1-1218` | cây dàn dựng ngoài repo (`199c32c` + test chẩn đoán tạm, không commit): `sha256sum` và trích `stroke.rs` của `lyon_tessellation-1.0.23` trong registry home1, rồi `cargo test --release … diag_b2_round_strokes` (quét đủ mẫu, ba tolerance) | 0 |
+  | `path-b1f1-t1-1218` | worktree: fmt, clippy `-D warnings`, `--lib graphics::path_ref`: 16 qua, 2 đỏ đúng lý do (hai hằng `KNOWN_*` còn rỗng, log in tập thật); golden mới xanh | 101 |
+  | `path-b1f1-diag2-1218` | cây dàn dựng (`a7a18f5` + `golden-tests2.patch` + hai test tạm): chẩn đoán theo cơ chế và phủ thiếu; sinh hai ảnh ứng viên #12, #13 | 0 |
+  | `path-b1f1-goldpatch2-1218` | cây dàn dựng (`a7a18f5` + `golden-tests2.patch` + hai ảnh ứng viên): fmt, clippy, test so golden và `golden_cpu`: 11 qua | 0 |
+  | `path-b1f1-gate1-1218` | cổng engine đầy đủ ở `93d7c83` + tài liệu này: fmt, clippy, doc, `MACON_REQUIRE_GPU=1 cargo test --workspace -- --nocapture` (1.437 qua, 0 đỏ, 32 bỏ qua; b1 là 1.433 / 34: hai `#[ignore]` của `path_ref` đã bỏ, thêm hai test), 0 dòng `SKIPPED:`, ranh giới, unittest tools (282), CODEMAP, `check_user_docs`, wasm | 0 |
+
+  **(A) Golden đã duyệt.**
+  - 8 ảnh `path_msaa4_{1x,1_25x,1_5x,2x}`, `path_aliased_*` chép nguyên byte từ `pm/tmp-path-b1/golden-candidates`.
+  - SHA-256 của tệp và của blob trong index khớp README ở đó. Không chạy `MACON_UPDATE_GOLDEN`.
+  - `tests/golden/cpu/`: 16 tệp, 60.071 B < 100 KiB.
+  - Test `path_reference_matches_msaa4_and_aliased_goldens` (tệp vá b1) xanh trên home1 (`path-b1f1-t1-1218`).
+
+  **(B1) I-P8 (quyết định PM: I-P8 là đích của b2; ở b1 có 2 ca đã biết).**
+  - `fill_meshes_never_overlap` (`#[ignore]`) được tách thành hai test xanh, cùng bộ sinh `fill_cases` (seed cố định, 2.000 lưới).
+  - `fill_meshes_never_overlap_away_from_degenerate_triangles`:
+    - Loại lưới có tam giác diện tích 0 sau snap, hoặc có cạnh chung mà hai tam giác cùng phía sau snap (`EdgeKind::SameSide`).
+    - Tam giác mảnh đổi chiều khi snap (ca 1767) thuộc tiêu chí thứ hai: đỉnh đối của nó sang cùng phía với tam giác kề.
+    - Lưới đối chứng (hai tam giác chồng, không chung cạnh) không bị loại và bị phát hiện chồng, nên tiêu chí loại không che
+      phép kiểm.
+    - Số đo: 2.000 lưới, 99 bị loại, 1.901 được kiểm, 4.579.898 mẫu phủ, 0 chồng. Cạnh: 123 cùng phía, 29 suy biến.
+  - `known_overlap_cases_are_exactly_the_recorded_ones`:
+    - Khẳng định đúng tập `[(705, [2 mẫu X4, 0 mẫu Off]), (1767, [0, 1])]`, và mọi ca chồng đều thuộc tiêu chí loại.
+    - Khi b2 lọc tam giác suy biến/mảnh trong tessellation CPU, test này đỏ. Lúc đó thay cả hai test bằng
+      `fill_meshes_never_overlap` nghiêm ngặt.
+  - Mục 3.11, 4 (I-P8) và 6.4 (Oracle 4) đã ghi: I-P8 là đích của b2; ở b1 có 2 ca đã biết.
+
+  **(B2) Oracle 2, nét `Round/Round`: chẩn đoán.** Kết luận: **lưới của lyon lệch hơn dung sai tài liệu của nó; không do giả
+  định của oracle về cung tròn.** Oracle giữ nguyên. Đây là **phát hiện sản phẩm**: lưới nét `Round/Round` phủ mẫu cách hình
+  học lý tưởng (mọi điểm cách đường tâm ≤ w/2) tới **4,46 px** ở tolerance 0,05 (ca 394, w = 48,45 px).
+  - Nguồn (đọc trong registry home1, `stroke.rs` SHA-256 `bafa0a84…aa6af0`, giống bản cục bộ):
+    - Tài liệu `StrokeOptions::tolerance` (`lib.rs:347-352`): "Maximum allowed distance to the path when building an
+      approximation". Mục "Flattening and tolerance" (`lib.rs:166-173`): khoảng cách lớn nhất giữa đường cong và bản làm phẳng.
+    - Cung tròn của nối và đầu nét: `tessellate_arc` (`stroke.rs:2660-2700`) đặt đỉnh tại `position_on_path + n × w/2` với `n`
+      đơn vị (`stroke.rs:2724-2726`). Vậy đa giác **nội tiếp** vòng bán kính w/2, không bao giờ ra ngoài.
+    - Số đoạn cung (`num_arc_subdivisions`, `stroke.rs:2797-2817`): `2^round(log2(ceil(φ / s)))` với
+      `s = 2·acos((h − τ′)/h)`, `h = w/2`, `τ′ = min(τ, h)`. Vì làm tròn `log2`, số đoạn có thể chỉ bằng `ceil(φ/s)/√2`.
+      Khi đó độ lệch vào trong của cung tới `h·(1 − cos(√2·acos(1 − τ/h))) ≈ 2τ`, gấp đôi dung sai tài liệu, nhưng chỉ
+      vào trong. Đầu nét tròn bị bỏ hẳn khi `h < τ` (`stroke.rs:2522`).
+    - Bước làm phẳng của đường cong (`fixed_width_step_impl`, `stroke.rs:1572-1590`; `flattened_step`, `:1764-1828`): khi
+      hai dây cung liên tiếp quay góc `θ < 90°` (`v0·v1 > 0`), lyon đặt `LineJoin::Miter` không có giới hạn miter. Đỉnh hai
+      phía đặt ở `position ± normal × h`, với `normal` dài `1/cos(θ/2)` (`compute_normal`, `math_utils.rs:16`).
+      - Công thức phủ thừa: **`h·(1/cos(θ/2) − 1)`**, tới `h·(√2 − 1) ≈ 0,414·h` khi `θ → 90°`.
+      - `θ` không bị tolerance chặn: dây cung gần chỗ cong gắt rất ngắn nên quay gắt mà vẫn sát đường cong trong `τ`.
+    - Đỉnh phía trong ở chỗ nối thật (`compute_join_side_positions_fixed_width`, `stroke.rs:1649-1755`; đỉnh sau
+      `:1739`): đỉnh cách đường tâm ≤ w/2, nhưng tam giác nối nó với đỉnh của đoạn kề có thể phủ ra ngoài nét.
+  - Thực nghiệm (test tạm, không commit; dựng lưới lyon trực tiếp với `VertexSource` của từng đỉnh. Ở tolerance 0,05 lưới
+    tự dựng giống từng đỉnh, từng chỉ số với `Path::stroke_mesh`, kiểm ở mọi ca). 183 lưới nét `Round/Round` của dòng ca
+    `run_oracle(true)`. Quét đủ mẫu X4 và tâm. Oracle làm phẳng ở `τ_o = 0,002`, khoảng `2τ + τ_o + r + ρ`:
+
+    | Tolerance lyon | Ca có mẫu phủ thừa vượt khoảng | Phủ thừa lớn nhất | Phủ thiếu lớn nhất |
+    |---|---|---|---|
+    | 0,05 | 35 | 4,4625 px | 0,6547 px |
+    | 0,01 | 30 | 2,0934 px | 0,6547 px |
+    | 0,001 | 18 | 1,7147 px | 0,6547 px |
+
+    - Lệch không giảm về 0 khi tolerance nhỏ 50 lần. Có ca tăng: ca 784 lệch 0 → 0,83 → 1,71 px. Vậy lệch không phải là một
+      dung sai tính được từ tolerance, và không có công thức khoảng an toàn nào theo tolerance sửa được oracle.
+    - Theo đỉnh lưới (tolerance 0,05):
+      - đỉnh trên cung và cạnh (`|pos − pop| = w/2`): cách đường tâm − w/2 lớn nhất 0,0000 px (nút đầu mút) và 0,0018 px
+        (bước làm phẳng, sai số `τ_o` của oracle);
+      - đỉnh miter của bước làm phẳng: tới 4,75 px, `|pos − pop|/h` tới 1,4067 (`θ ≈ 90°`);
+      - đỉnh sau ở chỗ nối: tới 0,0195 px.
+    - Khớp công thức ở đỉnh tệ nhất:
+      - ca 394: `|pos − pop|/h` = 1,2024 (`θ` = 67,4°), `h·(tỉ − 1)` = 4,904 px; đo 4,751 px (đỉnh), 4,4625 px (mẫu);
+      - ca 28: 1,1676, công thức 0,7932, đo 0,7932;
+      - ca 14: 1,1046, công thức 0,9006, đo 0,9000.
+    - Theo tam giác phủ mẫu lệch (tolerance 0,05): 947 mẫu thuộc tam giác có đỉnh miter của bước làm phẳng (M1, tới 4,4625 px).
+      104 mẫu thuộc tam giác có đỉnh sau ở chỗ nối (M2, tới 1,4756 px). **0** mẫu thuộc tam giác chỉ có đỉnh trên vòng (cung
+      tròn không gây lệch).
+    - Mỗi ca lệch chỉ thuộc một cơ chế:
+      - M2 không đổi theo tolerance: ca 89 có 0,1296 px ở cả ba tolerance (polyline 6 đoạn, không đường cong); các ca 143,
+        269, 279, 509, 773 cũng vậy.
+      - M1 giảm nhưng không biến mất: ca 394 có 4,46 → 0,98 → 0 px; ca 28 có 0,57 → 1,39 → 0,77 px.
+    - Theo phần gần nhất của đường tâm (tolerance 0,05): đầu nét 0 mẫu; nối 595 mẫu (tới 4,4625, mũi miter quanh đỉnh gốc
+      gần chỗ cong gắt); đoạn thẳng 88 (tới 1,4756); đường cong 368 (tới 2,4739). Chỗ nhiều phần path gần nhau (cắt nhau):
+      319 mẫu, tới 0,9799.
+    - Phủ thiếu (mẫu trong nét mà lưới không phủ), cơ chế M3 chưa xác định:
+      - 5 ca (333, 533, 638, 758, 773), tới 0,6547 px, không đổi theo tolerance;
+      - gần đoạn thẳng, phần lớn ở chỗ nhiều phần path gần nhau;
+      - lượt lấy mẫu 400 mẫu mỗi ca chưa gặp, nên không có trong tập `known_*`.
+  - Giả định sai của 6.4: "nét: `2 × tolerance` (một lần cho đường tâm, một lần cho cung nối/đầu tròn)", tức coi viền nét
+    của lyon là phần bù đúng của đường tâm đã làm phẳng trong `τ`, cộng cung tròn sai trong `τ`. Sai ở ba điểm:
+    - M1: miter tại bước làm phẳng, lệch `h·(1/cos(θ/2) − 1)`;
+    - M2: tam giác đỉnh phía trong ở chỗ nối;
+    - cung tròn: lệch tới ≈ 2τ, nhưng chỉ vào trong. Chưa gây lệch nào vượt khoảng, nên không đổi.
+    PM đoán dung sai phải tính theo công thức cung tròn bán kính w/2: thực nghiệm bác (0 mẫu lệch từ cung).
+  - Test (thay `winding_oracle_agrees_with_lyon_away_from_edges`, đã `#[ignore]`):
+    - `known_round_stroke_mismatches_are_exactly_the_recorded_ones` chạy Oracle 2 trên mọi ca, gồm nét `Round/Round`, và
+      khẳng định ba điều:
+      - tô và nét kiểu khác: 0 lệch;
+      - mọi mẫu lệch là lưới phủ mẫu oracle nói ở ngoài;
+      - tập `(ca, số mẫu)` đúng bằng `[(94, 2), (123, 3), (279, 1), (509, 1), (639, 1), (668, 1), (698, 1), (773, 1),
+        (778, 3), (904, 7)]` (21 mẫu trên 314.997 mẫu so). Cơ chế theo chẩn đoán: M2 ở ca 279, 509, 773; M1 ở các ca còn lại.
+    - Khi lưới nét được sửa, test đỏ. Lúc đó thay bằng `winding_oracle_agrees_with_lyon_away_from_edges` nghiêm ngặt.
+    - `winding_oracle_holds_for_fills_and_non_round_strokes` giữ nguyên: 801 lưới, 241.062 mẫu so, 0 lệch.
+  - Số của b1 ("38 trong 199 ca", khoảng 0,1155 px với `τ_o` 0,01) đếm trên lượt chẩn đoán khác. Ở đây là 35 trong 183, với
+    `τ_o` 0,002. Chưa đối chiếu lại cách đếm của b1.
+  - Không còn `#[ignore]` nào trong `path_ref.rs`.
+
+  **(C) Golden #12, #13: ứng viên, chưa commit, chờ PM.**
+  - Ảnh và README ở `pm/tmp-path-b1/golden-candidates2/`. README ghi tên, cỡ, byte, SHA-256, mô tả từng ô, số mẫu theo ô,
+    mẫu không chắc. Kèm ảnh phóng 8×.
+  - `path_alpha_msaa4_1x.png`: 120×80, 1.640 B, `fab17b34…3b00e28c`. 0 mẫu không chắc.
+    - Hàng tô (sao EvenOdd, vuông lồng ngược chiều, vuông lồng cùng chiều) không mẫu nào trộn hai lần.
+    - Hàng nét (polyline tự cắt Miter/Butt và Round/Round, vòng Bézier tự cắt) có 68 / 68 / 39 mẫu trộn hai lần (C-P7).
+  - `path_extreme_msaa4_1x.png`: 120×80, 1.470 B, `d69f5e64…63f029a5`. 1 mẫu không chắc (ô toạ độ 1/3 px).
+    - Nội dung: hình < 1 px, nét 0,25 px, đoạn độ dài 0, điểm lặp, đường con một điểm xen kẽ, toạ độ lẻ 1/3 px.
+  - Cỡ nếu thêm: 60.071 + 3.110 = 63.181 B < 100 KiB.
+  - Tệp vá `pm/tmp-path-b1/golden-tests2.patch` (chưa commit) gồm:
+    - `alpha_cells`, `extreme_cells` (dựng cảnh, `cfg(test)`);
+    - test `path_reference_matches_alpha_and_extreme_goldens`: so như `path_*`, và khẳng định hàng tô của #12 không trộn
+      hai lần, hàng nét có.
+    - Đã xanh với ảnh ứng viên ở `path-b1f1-goldpatch2-1218`. Áp xong phải sinh lại CODEMAP.
+
+  **Chưa làm hoặc chưa kiểm ở b1 fix1:**
+  - Cơ chế M3 (phủ thiếu tới 0,65 px) chưa xác định.
+  - Chưa so lưới nét với lyon bản khác 1.0.23, và chưa thử cách sửa (giới hạn miter ở bước làm phẳng, hay bộ dựng nét khác).
+  - Không có test đột biến cho Oracle 2: theo nhánh (iv) oracle không đổi. Tập `known_*` khác 0 cho thấy oracle bắt được lệch
+    thật của lưới.
+  - Phần "chưa kiểm" của b1 vẫn còn: phép dò `b`/luật hoà/`ε_q` cho CI, NDC thật, WARP và lavapipe, so với ảnh GPU.
 - Kết quả b2–b9: chưa có.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
