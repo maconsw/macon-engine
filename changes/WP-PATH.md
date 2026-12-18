@@ -236,7 +236,9 @@ impl PathPrimitive {
     không đổi ảnh, và path lỗi ở trần (C-P8, khoảng 0,25 s) không tốn lại công mỗi khung. Bộ đếm (3.15) vẫn cộng mỗi khung;
   - *cỡ*: chỉ `(V, I)`, cho lưới đã dựng mà bị từ chối chỗ (3.5). Khung sau xin chỗ bằng `(V, I)` **trước** khi tessellate:
     vẫn không vừa thì bỏ luôn, không tốn công. Áp cho cả lưới **đã nằm trong cache**: khung nào mà mọi lần dùng nó đều bị từ chối
-    chỗ thì cuối khung nó đổi thành mục cỡ, để lưới không vẽ được không bị ghim.
+    chỗ thì cuối khung nó đổi thành mục cỡ, để lưới không vẽ được không bị ghim. Lưới **mới** dựng mà bị từ chối chỗ chỉ giữ payload
+    tới cuối khung (để lần dùng sau trong cùng khung nhận chỗ không phải tessellate lại) khi tổng byte các lưới như vậy của khung còn
+    ≤ `REFUSED_HOLD_BYTES` = 1 MiB; vượt thì thành mục cỡ ngay, nên bộ nhớ trong khung không tăng theo số khoá bị từ chối (b2 fix1).
 
   Hoãn vì hết ngân sách khung **không** phải là lỗi và không bao giờ vào cache. Mỗi mục kèm khung dùng gần nhất (số thứ tự
   khung, không đồng hồ: web không cần `Instant`).
@@ -262,7 +264,8 @@ impl PathPrimitive {
   không mục nào bị thu hồi; khung rỗng kế tiếp ⇒ ≤ trần), `a_cached_mesh_refused_for_a_frame_keeps_only_its_size`.
 - **Áp lực bộ nhớ.** `CacheKind::Other` có hạn mức **vô hạn** (`memory/mod.rs:71-72`, `:121`), nên "hạn mức hạ" (chữ của bản
   trước) không bao giờ xảy ra. b2 đọc mức áp lực: khi **chuyển sang** `Low` thì thu hồi mọi mục ngoài tập đang dùng; khi chuyển
-  sang `Hidden` thì xoá hết, một lần mỗi lần chuyển, không phải mỗi khung. Đăng ký như `gpu/retained.rs:113` với
+  sang `Hidden` thì xoá hết, một lần mỗi lần chuyển, không phải mỗi khung. Xoá hết là trả cả vùng cấp phát của bảng mục và bảng hoãn,
+  và bỏ lịch sử hoãn: sau đó path từng bị hoãn lại đợi đủ `DEFER_MAX` khung như path mới (b2 fix1). Đăng ký như `gpu/retained.rs:113` với
   `CacheKind::Other` (C-P6, Q-P9).
 - Không tính cache vào `ResourceBudget::max_cpu_bytes`: trần đó hôm nay chỉ nhìn instance của khung
   (`resource/mod.rs:329-341`). Đây là điều ADR 0015 không nói (C-P5); hỏi PM ở Q-P14.
@@ -1680,6 +1683,43 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
     - Bộ đếm `PathCounters` chưa đưa vào `FrameStats`: b3.
     - Snap I-P8 chỉ đảm bảo ở `offset = 0` (xem (a)).
     - A/B 82/82 không chạy (không bắt buộc ở b2).
+- 2026-12-18, **b2 fix1: sửa sau review Codex pathb2-r1** ("CẦN SỬA TRƯỚC KHI MERGE", không có chặn: 5 nên sửa, 2 nhỏ). Đọc lại mã
+  ở từng vị trí; **cả bảy ý đúng**, không ý nào bị bác. Mọi lệnh cargo chạy trên home1 qua `remote-check.sh`.
+  1. **Lưới mới bị từ chối tích luỹ trong khung** (`gpu/path.rs`, `tessellate`): đúng, lưới vẫn `insert(Value::Mesh)` tới `end_frame`.
+     Quyết định PM: giữ payload chỉ trong cận `REFUSED_HOLD_BYTES` = 1 MiB (1/8 `PATH_CACHE_BYTES`) mỗi khung, vượt thì thành mục cỡ
+     ngay (3.4). Bộ đếm `held` chỉ tăng trong khung, đặt lại ở `begin_frame`. Test `refused_new_meshes_beyond_the_hold_keep_only_their_size`
+     (64 đa giác 2.000 cạnh bị từ chối, kiểm byte **trước** `end_frame` ≤ 1 MiB + 64 × `PATH_ENTRY_BYTES`), `a_key_refused_then_admitted_in_the_same_frame_draws`
+     (trong cận: dùng lại lưới, không tessellate lại; ngoài cận: tessellate lại từ mục cỡ, hộp bao đúng). Đỏ ở `pathb2-fix1-red1`
+     (giữ 2.326.604 B; lưới của q vẫn đầy đủ), xanh ở `pathb2-fix1-g1`.
+  2. **`Hidden` giữ vùng cấp phát**: đúng (`HashMap::clear`, bảng hoãn không xoá). Nay thay cả hai bảng bằng bảng mới, bỏ `starved`, `held`.
+     **Lịch sử hoãn không giữ qua lần chuyển** (doc của `set_pressure`, 3.4). Test `hidden_returns_table_memory_and_drops_deferral_history`:
+     `capacity()` của hai bảng = 0, bảng hoãn rỗng, path bị hoãn 3 khung trước `Hidden` được vẽ ở khung `DEFER_MAX + 1` sau đó (giữ
+     lịch sử thì khung 2). Đỏ ở `pathb2-fix1-red1` (capacity 224), xanh ở `pathb2-fix1-g2`.
+  3. **Literal `0x00de_ad00_0000_usize`**: đúng. `rustc --target wasm32-unknown-unknown` trên tệp một dòng (`pathb2-fix1-red4`): literal cũ
+     lỗi `overflowing_literals` (deny mặc định), literal mới `0xdead_0000_usize` qua. **Không thêm được** `cargo check --tests` cho wasm32
+     vào cổng: biên dịch test cho wasm32 đã đỏ trước sửa vì lỗi có sẵn ngoài path (`pathb2-fix1-red2`, `-red4`: lib test 19 lỗi có sẵn,
+     14 ở `offscreen.rs` (chưa đọc từng lỗi) và 5 ở `runtime/clipboard.rs` (`std::time::Instant` khác `web_time::Instant`); test tích hợp
+     `hardening_repro*` lỗi `Send` của wgpu webgpu), và rustc dừng ở lỗi
+     kiểu trước pha lint nên không thấy lỗi literal. home1 không có đích 32 bit native khác (`rustup target list --installed`: wasm32, x86_64).
+  4. **`fill_meshes_never_overlap` bỏ qua ca lỗi**: đúng. `FillCase::raster` nay là `Result` kèm lý do; test in mã ca, luật, scale, lỗi và
+     đoạn của mọi ca dựng lưới thất bại, khẳng định 0 ca thất bại và đủ 2.000 lưới (không có danh sách ca được bỏ qua). `pathb2-fix1-g3`:
+     2.000 lưới, 0 lỗi dựng, 4.837.378 mẫu phủ, 0 chồng. Chỉ siết test, mã không đổi nên không có lượt đỏ.
+  5. **Phát biểu "không mẫu nào bị phủ hai lần"**: đúng là rộng hơn phần đã kiểm. `docs/RELEASE_NOTES.md` và doc `Path::fill_mesh` nay giới
+     hạn vào bộ 2.000 lưới CPU ở `offset = 0`; ca offset lẻ thành điều bắt buộc của b3 (gạch đầu dòng ngay dưới).
+  6. **`offscreen_frames_have_no_frame_budget` yếu**: đúng. Nay 40 đa giác 400 cạnh, tiền đề tổng công > `FRAME_TESSELLATION_UNITS`;
+     `Some(FRAME_TESSELLATION_UNITS)` có path hoãn, `None` cho đủ 40 lưới, 0 hoãn, công tiêu = tổng công. Đột biến tay (`begin_frame`
+     luôn đặt ngân sách khung, `pathb2-fix1-mut6`, không commit): test đỏ (17 lưới, 23 hoãn).
+  7. **Release notes về `Path::clone`**: đúng, `main` đã có `segments: Arc<[Segment]>` với `#[derive(Clone)]`. Câu mới: số nhận dạng nội
+     bộ (khoá cache, bản `clone` giữ cùng số) và lối tắt `==` theo số; `clone` dùng chung dữ liệu như trước. Gạch "Thay đổi hành vi"
+     của b2 ở trên giữ nguyên như bản ghi lịch sử; câu đúng là câu này.
+  - **Gate.** `pathb2-fix1-gate1` (`REMOTE_EXIT=0`, cây ở `b30f3c2` cộng bản ghi này chưa commit, chỉ `changes/WP-PATH.md`): fmt,
+    clippy `-D warnings`, doc `-D warnings`, `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, unittest `tools`
+    (282 OK), boundaries, CODEMAP `--check`, `check_user_docs`, wasm `cargo check`. 37 nhóm test: 1.481 qua, 0 đỏ, 32 ignored; không có
+    dòng `FAILED`, không `Traceback`. 31 dòng `panicked` đều là test chủ ý gây panic có sẵn (`shadow_ref` 19, `gpu::targets` 6,
+    `resource::table` 3, `offscreen::retained_tests` 3 lần do đột biến/device lost). `SKIPPED-CAPABILITY` chỉ là `msaa-scissor-leak` đã
+    biết của llvmpipe và VRAM của adapter phần mềm. Test của issue #157 xanh. `fill overlap`: 2.000 lưới, 0 lỗi dựng, 0 chồng.
+  - **Chưa kiểm ở fix1:** biên dịch test cho đích 32 bit (mục 3); ca offset lẻ của I-P8 (b3); cận `REFUSED_HOLD_BYTES` chưa đo trên
+    cảnh thật (b3 nối `draw.rs`); đột biến cho mục 4 (chỉ siết điều kiện, không có lượt đỏ).
 - **Bắt buộc của b3 (từ b2 fix1, review Codex pathb2-r1, mục 5).** Kiểm I-P8 (không mẫu nào bị phủ hai lần) khi `offset` **không
   chia hết cho 1/256 px**: các ca tô của `fill_cases` (2.000 lưới) và hai ca 705, 1767, vẽ qua đường ghi lưới thật với vài offset lẻ
   (vd. 1/512 px, 1/3 px, 0,1 px, cả âm), đếm bội mẫu như `fill_meshes_never_overlap`. Tới khi ca này xanh, phát biểu I-P8 ở
