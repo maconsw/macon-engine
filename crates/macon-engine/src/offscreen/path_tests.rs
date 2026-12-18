@@ -565,6 +565,14 @@ fn huge_coordinates_are_counted_not_panicking() {
     let d = r.resource_stats().diagnostics;
     assert_eq!((d.paths_dropped, d.over_budget), (2, 0));
     assert_eq!(r.gpu.path_counters().culled, 0, "path tràn không được cull");
+    // Lý do loại của path dịch về gần đích: tới cache (dịch hợp lệ) và trúng lỗi toạ độ đã lưu của cùng path, không bị
+    // loại ở bước dịch (dịch không đi tới cache). Trượt: path tràn và tam giác khổng lồ.
+    let c = r.gpu.path_counters();
+    assert_eq!(
+        (c.misses, c.hits),
+        (2, 1),
+        "path dịch phải bị loại vì toạ độ trước dịch: {c:?}"
+    );
     assert_eq!(
         image.pixel(40, 40),
         [0, 255, 0, 255],
