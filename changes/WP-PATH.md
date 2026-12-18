@@ -2941,6 +2941,56 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
     segment ở cửa sổ và headless (test ở offscreen; `damage.rs` dùng chung); bộ đếm chỉ đếm `Path::eq`, không đếm so nội dung
     ở nơi khác; số lần so hai lần ở (c); bản build tắt `debug_assert` với M3, M4; thời gian (không đo). Các mục "chưa kiểm"
     của b5 tới b5 fix4 vẫn còn.
+- 2026-12-19, **b6 fix1: sửa sau review Codex pathb6-r1** ("cần sửa trước khi merge", không chặn: 3 mục "nên sửa", mức
+  test và tài liệu). Nhánh `feat/wp-path-b6` từ `328050f`, chưa push. Không đổi mã sản phẩm.
+  - **Commit.** `51df9b0` (test chỉ đổi hình), `2fba365` (`SDK.md`), `4b0d417` CODEMAP, `dc98e07` (sửa số đột biến của b6),
+    commit ghi mục này.
+  - **Mục 1 (đúng).** `changed_path_in_segment_damages_only_its_bounds` đổi cùng lúc `Path` và `offset`, nên primitive khác
+    nhau cả khi `Path::eq` sai: không cô lập PA-20. Ca "đổi path trong segment" của `retained_equals_direct_with_paths_x4`
+    chỉ so ảnh và đòi `RetainedFull`, không khẳng định damage. Thêm `path_geometry_alone_damages_old_and_new_mesh_bounds`
+    (`path_tests.rs`): cùng cảnh (tách thành hàm phụ `segment_paths`, `segment_path_scene`, `changed_pixels_in_damage`,
+    test cũ dùng lại, không đổi khẳng định), `offset` (3,25; 2,5), kiểu nét và màu giữ nguyên, hai `Path` khác nội dung và
+    khác số nhận dạng. Tiền đề không dùng `==` của `Path` (khác `id()`, khác `segment_count()`), để PA-20 đỏ ở damage, không
+    ở tiền đề. Đòi: không damage toàn khung; `damage.raw` ĐÚNG BẰNG hai hộp lưới cũ và mới; mọi pixel đổi nằm trong damage;
+    có mực. Ca khoá hành vi: xanh ngay trên mã có sẵn (đối chứng `pathb6-fix1-mut1`); bằng chứng là đột biến M7 bên dưới.
+  - **Mục 2 (đúng).** Bản ghi b6 ghi "6/6 bị bắt" trong khi M3, M4 dừng ở `debug_assert!(injected, ..)` của bước kiểm kế
+    hoạch (`gpu/draw.rs`), trước khẳng định của test; 6.5 không tính. Đã sửa số của b6 (`dc98e07`): 4/6 bởi assertion của
+    test, 2 khoảng trống ở build dev. Không thêm được phép kiểm cho build dev: quyết định đường của `R` và kiểm kế hoạch
+    nằm trong cùng lời gọi vẽ, test không quan sát được quyết định trước `debug_assert` mà không thêm móc vào mã sản phẩm
+    (ngoài phạm vi). Thay vào đó chạy lượt đột biến ở release (`debug_assert` tắt) để trả lời câu hỏi.
+  - **Đột biến** (`pathb6-fix1-mut1`, `REMOTE_EXIT=0` là mã của lệnh cuối, `ORIG_LEFT=0`; bản chép ngoài repo của cây làm
+    việc sau `51df9b0`, kit của b6 thêm M7; năm test b6; lệnh mỗi lượt `MACON_REQUIRE_GPU=1 cargo test -p macon-engine
+    --locked [--release] --lib -- --test-threads=1 <năm test>`):
+    - Dev (`debug_assert` bật, như CI): đối chứng 5/5 qua. M1 (PA-19) đỏ ở cả hai test segment (`raw` của ca mới
+      `[(15,14)–(54,35), (18,20)–(72,44)]` thay vì `[(12,11)–(58,42), (15,13)–(76,51)]`). M2 đỏ ở cả hai test segment. M3,
+      M4: test P đỏ nhưng tại `debug_assert` (`LoadWithoutContent`, pass 3), không tới khẳng định của test. M5 đỏ ở test bộ
+      đếm. M6 đỏ ở test `R` 4 mẫu và test P (lệch 204, 178). **M7 (PA-20: `Path::eq` trả `true` khi khác số nhận dạng, không
+      so đoạn): test segment cũ VẪN XANH, test mới đỏ** (`raw` `[]` thay vì hai hộp lưới).
+    - Release (`debug_assert` tắt): đối chứng 5/5 qua. M3 đỏ ở khẳng định so ảnh của test P (`X4`, khung 1: "khác ảnh Off
+      từng byte", lệch 178); M4 đỏ cùng khẳng định (`Auto, chuyển`, khung 2, lệch 178). Kế hoạch bị từ chối lùi về đường
+      dự phòng 1 mẫu, ảnh lệch so với D.
+    - **Tổng (tiêu chí 6.5).** Bị bắt bởi assertion của test: 5/7 ở build dev (M1, M2, M5, M6, M7), cộng M3, M4 ở release:
+      7/7 có bằng chứng assertion. Chỉ bị `debug_assert` bắt ở build dev: 2 (M3, M4). Trả lời câu hỏi: **có**, khi tắt
+      `debug_assert` test P bắt M3 và M4 bằng phép so ảnh; ở build dev (CI) chúng vẫn dừng ở `debug_assert` trước đó.
+  - **Mục 3 (đúng).** `SDK.md` ý "Chi phí so sánh" khái quát quá: `Path::eq` chỉ so đoạn khi được gọi với hai số nhận dạng
+    khác nhau; damage không đi vào segment giữ cùng `Arc` (`damage.rs`, `pair`); path bị cull (`PathCache::screen`) hay bị bỏ
+    trước tessellation thì không tessellate (`gpu/draw.rs`, `place_path`); số đo chỉ của một cảnh test. Viết lại theo đúng
+    ba điều đó, nêu số đo chỉ có cho cảnh test (hai path được vẽ).
+  - **API công khai:** `git diff 328050f..HEAD -- crates` không thêm hay bỏ dòng `pub` nào. Không đổi Cargo, deny,
+    `rust-toolchain.toml`, `.github`, golden. Mã sản phẩm không đổi nên **không chạy A/B `rt1_ab`** (khung không path giữ
+    nguyên số của b6).
+  - **Lượt remote-check:** `pathb6-fix1-mut1` (0, như trên), `pathb6-fix1-gate1` (0).
+  - **Gate.** `pathb6-fix1-gate1` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`; cây ở `dc98e07`, trước commit ghi mục này, chỉ khác
+    `changes/WP-PATH.md`): fmt `--check`, clippy `--workspace --all-targets --locked -D warnings`, doc `-D warnings`,
+    `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, boundaries ("Ranh giới kiến trúc: OK"), unittest
+    `tools` (282 OK), CODEMAP `--check` (khớp), `check_user_docs` (OK), wasm `cargo check` và `cargo check --tests` với
+    `-D warnings`, nối bằng `&&`. 37 nhóm test: 1.560 qua (b6: 1.559, cộng một test mới, `ok`), 0 đỏ, 32 ignored. Không dòng
+    `FAILED`, không `Traceback`; 31 dòng `panicked`, 17 dòng `error[E…]` (doctest `compile_fail`), 11 dòng
+    `SKIPPED-CAPABILITY`, 8 dòng `standard=yes`, 0 dòng `standard=no`: như b6. Dòng đo: `path-content-compares unchanged=0
+    rebuilt=2`; `path-retained-x4` `X4` `[4 × 15]`, `Auto` `[4 × 11, 1 × 4]`.
+  - **Chưa kiểm ở fix1:** WARP và GPU thật; lượt release chỉ chạy đối chứng, M3, M4 (không chạy lại M1, M2, M5–M7 ở
+    release); build dev vẫn có 2 khoảng trống (M3, M4) cho tới khi có cách quan sát quyết định đường trước kiểm kế hoạch.
+    Các mục "chưa kiểm" của b6 vẫn còn.
 - Kết quả b7–b9: chưa có.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
