@@ -85,8 +85,10 @@ pub(crate) use frame::{
     presented_attempt_outcome, surface_attempt_outcome, surface_failure_outcome,
 };
 pub(crate) use lock::lock_gpu;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) use lock::{set_destroy_hook, set_lock_hook};
 #[cfg(test)]
-pub(crate) use lock::{set_destroy_hook, set_lock_hook, test_gpu, test_watchdog};
+pub(crate) use lock::{test_gpu, test_watchdog};
 #[cfg(test)]
 pub(crate) use paint::PaintFallback;
 pub(crate) use path::FRAME_TESSELLATION_UNITS;

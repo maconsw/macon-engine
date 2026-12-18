@@ -937,6 +937,8 @@ pub(crate) mod stack_probe {
     }
 
     /// Địa chỉ thấp nhất đã ghi trên luồng này từ lần gọi trước (`usize::MAX` nếu chưa ghi), rồi đặt lại.
+    // Chỉ test dùng luồng gọi; wasm32 không có luồng (ADR 0018).
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn take() -> usize {
         LOWEST.with(|lowest| lowest.replace(usize::MAX))
     }
