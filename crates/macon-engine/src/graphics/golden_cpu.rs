@@ -511,6 +511,23 @@ fn path_golden_spot_checks_do_not_depend_on_the_stored_files() {
 /// của Vulkan và D3D; b0 đo đúng bảng này ở llvmpipe LLVM 15 và 22, WARP).
 pub(crate) const STANDARD_POSITIONS: [(u32, u32); 4] = [(6, 2), (14, 6), (2, 10), (10, 14)];
 
+/// Tiền đề 1 của tham chiếu CPU 4 mẫu (WP-PATH 3.14): vị trí 4 mẫu `found` mà phép dò đo trên một adapter (mẫu `i` ở
+/// `found[i]`, phép dò ghi theo mặt nạ `1 << i`) là đúng TẬP của bảng chuẩn [`STANDARD_POSITIONS`], bất kể chỉ số. Tham
+/// chiếu không phụ thuộc chỉ số mẫu: mỗi pixel chỉ dùng số mẫu được phủ (resolve trung bình đều, màu nguồn theo pixel; mẫu
+/// không chắc, gần cạnh gộp theo pixel), và các phép so cạnh của WP-MSAA vẽ với mặt nạ mọi mẫu. Người gọi in `found` theo
+/// thứ tự gốc để chẩn đoán backend.
+///
+/// Độ phân giải: phép dò (`gpu::msaa_probe_tests::sample_positions_on`) trả cột đầu tiên được phủ với ngưỡng
+/// `(k + 0,5)/16`, nên giá trị `k` trên một trục nghĩa là tọa độ mẫu nằm trong ô 1/16 px `[(k − 0,5)/16; (k + 0,5)/16)`
+/// (vd. `5,75/16` và `6/16` đều cho `6`). Hàm này vì thế xác nhận các ô đo trùng các ô của bảng chuẩn, không xác nhận tọa
+/// độ chính xác (WP-PATH 3.14, tiền đề 1).
+pub(crate) fn standard_positions_match(found: [(u32, u32); 4]) -> bool {
+    let (mut found, mut standard) = (found, STANDARD_POSITIONS);
+    found.sort_unstable();
+    standard.sort_unstable();
+    found == standard
+}
+
 /// Số đơn vị mỗi pixel của vị trí mẫu và đỉnh.
 pub(crate) const SAMPLE_UNIT: i64 = 16;
 
@@ -701,6 +718,39 @@ fn sample_masks_follow_the_standard_positions() {
     assert_eq!(top.sample_mask(0, 0, STANDARD_POSITIONS), Some(0b0011));
     // Đường đi qua đúng một mẫu là hoà: không đoán.
     assert_eq!(left(6).sample_mask(0, 0, STANDARD_POSITIONS), None);
+}
+
+/// Tiền đề 3.14 so TẬP vị trí, không so chỉ số mẫu (review pathb5-r2): tham chiếu CPU chỉ dùng số mẫu được phủ của mỗi
+/// pixel (resolve trung bình đều, màu nguồn theo pixel), nên adapter đánh số bốn vị trí chuẩn theo thứ tự khác vẫn áp được.
+/// Hoán chỉ số thì khớp; dời một toạ độ (một đơn vị 1/16 theo trục nào cũng vậy) hay lặp một vị trí thì không.
+#[test]
+fn standard_positions_match_ignores_sample_indices() {
+    assert!(standard_positions_match(STANDARD_POSITIONS));
+    let mut swapped = STANDARD_POSITIONS;
+    swapped.swap(0, 3);
+    assert!(
+        standard_positions_match(swapped),
+        "{swapped:?}: hoán chỉ số"
+    );
+    let mut reversed = STANDARD_POSITIONS;
+    reversed.reverse();
+    assert!(
+        standard_positions_match(reversed),
+        "{reversed:?}: đảo thứ tự"
+    );
+    for i in 0..4 {
+        for (dx, dy) in [(1, 0), (0, 1)] {
+            let mut moved = STANDARD_POSITIONS;
+            moved[i] = (moved[i].0 + dx, moved[i].1 + dy);
+            assert!(!standard_positions_match(moved), "{moved:?}: mẫu {i} dời");
+        }
+    }
+    let mut repeated = STANDARD_POSITIONS;
+    repeated[1] = repeated[0];
+    assert!(
+        !standard_positions_match(repeated),
+        "{repeated:?}: lặp vị trí"
+    );
 }
 
 /// Nửa mặt phẳng là đúng phía trái của `p → q` trong hình vuông, đỉnh ở lưới; ảnh tham chiếu mã hoá đúng mức.

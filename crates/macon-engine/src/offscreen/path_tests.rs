@@ -97,8 +97,13 @@ pub(super) fn mesh_of(path: &Path, style: PathStyle, scale: f32) -> Mesh {
 /// Tham chiếu CPU 1 mẫu của các path trong `list` (chỉ path, không lồng), cùng lưới bộ vẽ ghi: đỉnh pixel cộng dịch
 /// pixel của `offset` (`offset_pixels`, `f64`), rồi NDC `f32` như buffer.
 pub(super) fn reference(list: &DisplayList, scale: f32, target: Target) -> Frame {
+    reference_in(list, scale, target, Mode::Aliased)
+}
+
+/// Như [`reference`], lấy mẫu theo `mode` (1 mẫu ở tâm, hay 4 vị trí chuẩn).
+pub(super) fn reference_in(list: &DisplayList, scale: f32, target: Target, mode: Mode) -> Frame {
     let background = golden_cpu::composite([0.0; 4], BACKGROUND);
-    let mut frame = Frame::new(target, Mode::Aliased, background);
+    let mut frame = Frame::new(target, mode, background);
     for p in list.iter() {
         let Primitive::Path(p) = p else {
             panic!("tham chiếu chỉ dựng list toàn path");
@@ -142,7 +147,7 @@ pub(super) fn assert_exact(what: &str, c: &Comparison) {
 }
 
 /// Sáu ô golden (`golden_cpu::path_shapes`) bằng `PathPrimitive`, mực `PATH_INK`.
-fn golden_list() -> DisplayList {
+pub(super) fn golden_list() -> DisplayList {
     let mut list = DisplayList::new();
     for (path, style) in golden_cpu::path_shapes() {
         list.push_path(primitive(&path, style, golden_cpu::PATH_INK));

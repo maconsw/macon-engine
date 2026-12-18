@@ -198,7 +198,7 @@ impl OffscreenConfig {
         self
     }
 
-    /// Đặt số mẫu mỗi pixel (MSAA) cho mọi lần `render`. [`Msaa::X4`] cần adapter hỗ trợ: không thì
+    /// Đặt số mẫu mỗi pixel (MSAA) cho mọi lần `render`. [`Msaa::X4`] và [`Msaa::Auto`] cần adapter hỗ trợ: không thì
     /// [`OffscreenRenderer::new`] trả [`Error::Unsupported`]. Xem [`Msaa`] về chi phí và khung thiếu ngân sách.
     ///
     /// ```
@@ -306,7 +306,7 @@ impl OffscreenRenderer {
         }))
         .map_err(|e| Error::Device(e.to_string()))?;
         let mut gpu = Gpu::new(device, queue, FORMAT)?;
-        gpu.set_samples(config.msaa.samples());
+        gpu.set_msaa(config.msaa);
         // `render` là một lần vẽ không có hạn khung: không hoãn path vì công của khung (WP-PATH 3.5); ảnh thiếu path
         // mà trả `Ok` trái I-P4. Mọi path vẫn chịu trần công của một path.
         gpu.set_path_frame_budget(None);
@@ -965,6 +965,8 @@ mod msaa_scene_tests;
 mod msaa_tests;
 #[cfg(test)]
 mod paint_tests;
+#[cfg(test)]
+mod path_msaa_tests;
 #[cfg(test)]
 mod path_paint_tests;
 #[cfg(test)]

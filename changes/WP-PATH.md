@@ -592,7 +592,11 @@ impl PathPrimitive {
 
   Vài phép dò không chứng minh mọi phép viewport transform và snap đều theo mô hình; bộ ngẫu nhiên b7 mới là chỗ mô hình bị
   bác nếu sai. Test G-1/G-2 gọi phép dò vị trí mẫu trên chính adapter đang chạy trước khi so; khác bảng chuẩn ⇒ **đỏ** với lý do
-  riêng, không so tiếp.
+  riêng, không so tiếp. *Độ phân giải của phép dò* (b5 fix4): ở cột `k` hình phủ tới `(k + 0,5)/16` px, và phép dò trả cột đầu
+  tiên được phủ, nên kết quả `k` trên một trục chỉ nói tọa độ mẫu nằm trong ô rộng 1/16 px `[(k − 0,5)/16; (k + 0,5)/16)`
+  (mẫu nằm đúng mép ô thuộc ô nào là tuỳ luật hoà của adapter). Ví dụ `5,75/16` và `6/16` đều cho `6`. Vậy tiền đề 1 được
+  kiểm tới mức "mỗi mẫu nằm trong ô 1/16 px của đúng một vị trí chuẩn" (`standard_positions_match` so các ô đó như một tập),
+  không phải tới tọa độ chính xác: lệch dưới 0,5/16 px mỗi trục so với bảng chuẩn không bị phép dò bắt.
 - **Mẫu không chắc** (thay ε): GPU đổi NDC `f32` về pixel bằng `f32`, lệch so với `f64` tối đa
   `δ(v) = 2^−22 × max(|x_v|, |y_v|, W, H)` px (hai phép làm tròn `f32`, mỗi phép ≤ `2^−24 × max(|x|, W)`, nhân 2 dự phòng).
   Toạ độ đỉnh **không chắc** khi cách điểm giữa hai nút snap < `δ(v)` (GPU có thể snap sang nút bên kia). Đỉnh trên lưới
@@ -657,6 +661,10 @@ impl PathPrimitive {
 
 - **I-P1** Display list không có path ⇒ ảnh, mô tả pipeline (không pipeline path nào được tạo), số pass, số submit, số
   lượt, `instance_bytes`, `buffers_created`, `targets_created`, byte giữ: **giống hệt `main`**, ở `Off` và ở `Auto`.
+  *Điều kiện (b5 fix4):* ở `Auto`, I-P1 áp dụng cho chuỗi khung chưa từng có khung vẽ 4 mẫu. Sau một khung 4 mẫu, attachment
+  của nó ở lại pool như ô rảnh, nên byte giữ cao hơn `Off` đúng bằng byte các attachment đó; chúng được thả theo thang thả ô
+  rảnh chung với texture viewport (`idle > N_IDLE` = 2, tức cuối khung thứ ba không dùng nó, hoặc tuổi `≥ T_IDLE` = 1 s), và
+  từ đó byte giữ bằng `Off` (test `auto_attachments_after_a_path_frame_age_out_like_off`, đồng hồ ảo).
 - **I-P2** Path không thêm pass. Số lượt vẽ = số lượt `Path` sau gộp (tất định theo list và clip).
 - **I-P3** Trên nền đặc và adapter thoả tiền đề của 3.14: ảnh GPU của một path = tham chiếu CPU của **cùng lưới** (cùng số mẫu)
   ≤ 3/255 ở pixel có mỗi mẫu nhận tối đa 2 lần trộn, và nằm trong khoảng trộn (6.1) ở pixel có nhiều lần trộn hơn; trừ pixel có
@@ -2393,7 +2401,442 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
     (`add_gradient_rect`, có từ WP-GRAD) và nhu cầu chung với bóng (`add_shadowed_rect`) vẫn gọi `instance_fits(quad + byte
     gradient)` trước `instance_fits(quad)`, cùng dạng với mục 1 nhưng ngoài phạm vi vòng này (không sửa); WARP và GPU thật (CI
     Windows); không khẳng định gì về cách bộ raster làm tròn. Các mục "chưa kiểm" của b4 vẫn còn.
-- Kết quả b5–b9: chưa có.
+- 2026-12-18, **b5: MSAA 4 mẫu cho path và `Msaa::Auto`** (Q-P3 đã duyệt; mặc định vẫn `Off`). Nhánh `feat/wp-path-b5` từ
+  `origin/main` `8ae3e0c`, chưa push.
+  - **Commit.** `d5e939a` (test đỏ, cùng biến thể `Auto` và hàm thuần ở dạng stub ≡ `Off`), `1c43be3` (sửa test snap 4 mẫu),
+    `76cfaaa` (sửa cảnh test viewport), `6f14b05` (sửa bộ đếm của A/B `Auto`), `0ffceed` (mã), `7e4ce3e` (rustdoc), `3d51bd0`
+    (`SDK.md`, `RELEASE_NOTES.md`), `5b9caad` CODEMAP; commit ghi mục này. Mã sản phẩm đổi khoảng 225 dòng (cả tài liệu trong
+    mã), dưới trần 1.500.
+  - **Quyết định.**
+    - `Gpu` giữ `msaa: Msaa` (cấu hình) và `samples`: số mẫu của pass KHÔNG có path (1 ở `Off`/`Auto`, 4 ở `X4`), cũng là số mẫu
+      của thang thả ô rảnh (`SceneHold`, `release_next_idle`). `Auto` dùng thang của `Off`, nên khung không path đi đúng các
+      bước của `Off`. `Gpu::set_msaa` thay `set_samples` ở `offscreen.rs` và `surface.rs`; `set_samples` còn lại chỉ cho test.
+      `Msaa::samples()` của `Auto` là 4 (số mẫu lớn nhất).
+    - Cờ "lớp có path" = `BatchPlan` của lớp có lượt `BatchKind::Path`: chỉ path được vẽ mới tính; path bị cull, bỏ hay hoãn
+      không thêm lượt nên không tính.
+    - Hàm thuần `requested_samples(msaa, has_path)` (`Off` 1; `X4` 4; `Auto` 4 chỉ khi có path) và `pass_samples(msaa, choice,
+      has_path)` ở `gpu/samples.rs`. `draw.rs` gửi bộ chọn đường của `R` đúng `pass_samples` của pass lớp chính (I-9, 3.10).
+    - `msaa_attachments`: chỉ các pass xin nhiều mẫu (`Gpu::msaa_layers`, theo chỉ số lớp) góp cỡ; danh sách rỗng thì không
+      hỏi ngân sách, không đếm, không cấp gì. Có cỡ thì một lần xin cho cả nhóm (`choose_samples`, N1–N4). N4 (hay cấp lỗi) thì
+      CẢ khung 1 mẫu, đếm `effects_degraded` một lần. `grant_attachments` nay trả `SampleChoice` thay cho số mẫu.
+    - `frame_plan` chỉ gắn attachment cho pass trong `msaa_layers`: viewport không path cùng cỡ với viewport có path vẫn 1 mẫu.
+    - Pipeline 4 mẫu tạo lười: `set_msaa(Auto)` chỉ tạo biến thể 1 mẫu; khung đầu tiên được cấp attachment gọi
+      `ensure_scene_pipelines(4)` (hình, chữ, chữ màu, ghép); gradient, path, bóng vẫn tạo lười ở pass đầu cần chúng.
+    - Clip 4 mẫu theo WP-MSAA 3.9: không luật riêng cho path; test mới in đúng một dòng `SKIPPED-CAPABILITY` khi phép dò báo
+      lọt đã biết.
+  - **Đỏ trước** (`pathb5-red1`, cây `d5e939a`; `REMOTE_EXIT=0` là mã của lệnh cuối, kết quả đọc trong log: 8 đỏ, 4 xanh ở
+    thư viện). Đỏ đúng lý do (stub vẽ `Auto` 1 mẫu): `path_cells_match_the_msaa4_reference` (`Auto 1x: pass có path vẽ 4
+    mẫu`, `[1]` thay vì `[4]`, sau khi phần `X4` qua cả bốn scale), `auto_gives_attachments_only_to_path_layers`,
+    `auto_short_budget_draws_paths_aliased_and_counts_once`, `degrading_to_one_sample_redraws_every_path` (phần `Auto`),
+    `path_clips_at_four_samples` (phần `Auto`), `root_samples_decide_the_retained_path` (`Auto`, path ở lớp chính, `Keep`: 1
+    thay vì 4), `auto_path_only_in_a_child_viewport_keeps_the_root_single_sampled` (viewport con 1 thay vì 4).
+    `half_snap_edge_matches_one_snap_state` đỏ vì lỗi của chính test: ở 4 mẫu cạnh `x = 10,5` không qua mẫu chuẩn nào, hai
+    trạng thái snap cho cùng ảnh. Sửa test (`1c43be3`): cạnh quanh mẫu chuẩn `x = 10/16` (`10,625 + 1/512`); `pathb5-red2`: xanh
+    ở `X4`, và phần `Auto` của test clip đỏ đúng lý do.
+  - **Xanh ngay (ghi nhận trung thực).** Các ca `X4` xanh ngay ở bản đỏ: path ở `X4` đã chạy đúng từ WP-MSAA và b3/b4 (G-1 ở bốn
+    scale, bốn ca cạnh, ca snap sau khi sửa, 20 cảnh clip). `auto_path_free_frames_equal_off` xanh ngay: stub `Auto` ≡ `Off`,
+    test giữ cho bản xanh không đổi khung không path. `degrading_to_one_sample_redraws_every_path` ở `X4` xanh ngay, cả hai
+    nhánh: với năng lực thật của sản phẩm (P, C tắt, E-D3a) mọi khung có `R` đi F nên ca "năng lực P tắt" không thể đỏ; ca bật P,
+    C giả kiểm I-10 có sẵn từ WP-MSAA (khung đổi số mẫu đi F, `scene_seeds` +1, ảnh giống `Off` từng byte; khung 1 mẫu kế tiếp đi
+    P). Canh chừng như WP-MSAA 6.5: khi E-D3b có đường P thật, ca "năng lực P tắt" phải được thay bằng năng lực thật.
+  - **Sửa test ở lượt xanh** (`pathb5-green1`: 1.179/1.180 test thư viện qua, A/B `Auto` đỏ):
+    - `auto_gives_attachments_only_to_path_layers`, khung 1 đi F thay vì P. Nguyên nhân ở cảnh test, không ở mã: phần rời của lớp
+      chính so nguyên khối (`damage.rs`), nên viewport đổi ngoài segment làm bẩn biên của cả phần rời (hộp `(1,2)–(66,73)`,
+      `a` = 0,307 ≥ `T_partial`). Đặt mỗi viewport và path ở lớp chính vào segment riêng (`76cfaaa`).
+    - `auto_path_free_frames_equal_off`: `viewports_m15_2x` tạo 14 texture ở `Off` và 15 ở `Auto`. `render` dùng đồng hồ thật và
+      ô rảnh hết tuổi sau `T_IDLE` = 1 s, nên hai lượt nối tiếp dùng lại pool khác nhau (test ngân sách đứng yên đồng hồ vì lẽ
+      đó). Bỏ `buffers_created`, `targets_created` khỏi phép so (`6f14b05`), giữ pass, lượt, byte instance, đường của `R`. Suy
+      luận từ mã, chưa chạy Off ↔ Off để thấy lệch tương tự.
+    - `pathb5-green2` (cây có hai sửa trên và mã): clippy sạch; 103/103 test thư viện được lọc (`path_msaa_tests`,
+      `retained::tests`, `msaa`) và 3/3 test `rt1_ab` qua.
+  - **G-1 (6.1)** ở `X4` và `Auto`, số giống nhau từng chữ số (sáu ô golden; mẫu không chắc / mẫu gần cạnh; pixel loại / tổng;
+    "chỉ qua nhờ khoảng trộn" 0 ở mọi scale): 1x 2/5.772 (0,035 %), 2/9.600; 1,25x 0/7.294, 0/15.000; 1,5x 0/8.840, 0/21.600;
+    2x 3/11.940 (0,025 %), 3/38.400. 0 pixel ngoài dung sai.
+  - **G-3 (6.1)**, thống kê so ảnh 16 điểm (`golden_cpu::render_paths`) trên tập P (pixel G-1 không loại); `X4` và `Auto` giống
+    nhau. (a) 16 điểm phủ 0 hay 16 và 4 mẫu cùng phủ: lệch lớn nhất của GPU; (b) 16 điểm phủ một phần: trung bình và lớn nhất,
+    GPU so với tham chiếu 4 mẫu. Mọi scale trong ngân sách (a ≤ 3; b: GPU ≤ ref4 + 3):
+
+    | scale | pixel | loại | (a) số | (a) max | (b) số | (b) trung bình GPU / ref4 | (b) max GPU / ref4 |
+    |---|---|---|---|---|---|---|---|
+    | 1x | 9.600 | 2 | 8.927 | 1 | 671 | 21,92 / 21,74 | 154 / 153 |
+    | 1,25x | 15.000 | 0 | 14.099 | 1 | 901 | 19,01 / 18,76 | 72 / 71 |
+    | 1,5x | 21.600 | 0 | 20.505 | 1 | 1.095 | 19,52 / 19,28 | 91 / 90 |
+    | 2x | 38.400 | 3 | 37.013 | 1 | 1.384 | 21,79 / 21,61 | 91 / 90 |
+
+  - **Clip 4 mẫu (WP-MSAA 3.9)** trên home1, llvmpipe LLVM 15.0.7 (Mesa 23.2.1): `Off` 20 cảnh đúng từng pixel; phép dò
+    `KnownLeak`; `X4` và `Auto` mỗi bên 20 cảnh path ở 4 mẫu, pixel sai chỉ ở hàng kề trên (531) và cột kề trái (375), góc 10;
+    đúng một dòng `SKIPPED-CAPABILITY: msaa-scissor-leak test=offscreen::path_msaa_tests::path_clips_at_four_samples` kèm bằng
+    chứng (1)–(4). Gate có 10 dòng `msaa-scissor-leak` (b5 thêm 1), tất cả trên adapter đó; nhánh `Clean` của test chưa chạy
+    trên adapter nào ở vòng này (WARP của CI sẽ chạy).
+  - **Đột biến** (`pathb5-mut1`, ba đột biến lần lượt trên bản chép ở home1, mỗi đột biến một lệnh `cargo test` lọc 4 test):
+    PA-21 (`Auto` bỏ cờ, mọi pass 4 mẫu) ⇒ `auto_gives_attachments_only_to_path_layers` đỏ (cùng hai test CPU); PA-22 (`Auto`
+    không đặt cờ) ⇒ `path_cells_match_the_msaa4_reference` đỏ (cùng ba test khác); PA-42 (ở `draw.rs`: số mẫu gửi bộ chọn là
+    "có pass nào 4 mẫu", `pass_samples(msaa, choice, true)`) ⇒ chỉ `auto_gives_attachments_only_to_path_layers` đỏ (khung 1 đi
+    F). Test CPU mà bảng 6.5 nêu cho PA-42 (`auto_path_only_in_a_child_viewport_keeps_the_root_single_sampled`) gọi thẳng hàm
+    thuần nên KHÔNG bắt đột biến đặt ở `draw.rs`; test GPU bắt. 3/3 bị bắt.
+  - **A/B `rt1_ab` (6.3):** ba cây `git archive` ngoài repo (`origin/main` `8ae3e0c`; HEAD `7e4ce3e` ở `Off`; HEAD `7e4ce3e` vá
+    tạm `rt1_ab_images` và `rt1_ab_short_pool_quota` sang `Msaa::Auto`, không commit), lệnh `MACON_REQUIRE_GPU=1 cargo test
+    -p macon-engine --locked --test offscreen -- --ignored --test-threads=1 rt1_ab_images rt1_ab_short_pool_quota && …
+    sha256sum`, chạy lần lượt `pathb5-ab-main`, `pathb5-ab-off`, `pathb5-ab-auto`, cả ba `2 passed`, `REMOTE_EXIT=0` (main lọc
+    ra 52 test, nhánh 53: đúng cây). **82/82 SHA-256 giống main ở `Off` và ở `Auto`.** Trong nhánh,
+    `auto_path_free_frames_equal_off` so 82/82 ảnh `Auto` ↔ `Off` cùng pass, lượt, byte instance, đường của `R`, `effects_degraded`
+    0; `x4_matches_off_in_every_ab_case` vẫn 82/82.
+  - **Golden:** không thêm, không đổi golden nào (17 GPU, CPU giữ nguyên; không tệp golden trong diff); không có ảnh ứng viên.
+  - **API công khai:** `git diff origin/main` không có dòng `pub` nào thêm hay bỏ; enum `Msaa` thêm đúng biến thể `Auto` và tài
+    liệu của nó. Tài liệu của các mục công khai khác có nhắc `Auto` (`PathPrimitive`, `Msaa`, `with_msaa` ở ba cấu hình,
+    `FrameStats::effects_degraded`/`targets_created`/`transient_peak_bytes`, `Diagnostics::effects_degraded`, `ResourceStats::
+    gpu_bytes_held`, `Error::Unsupported`), không đổi chữ ký. Không đổi Cargo, deny, `rust-toolchain.toml`, `.github`.
+  - **Lượt remote-check** (`REMOTE_EXIT` đọc ở log): `pathb5-red1` (0 do lệnh cuối; 8 đỏ như trên), `pathb5-red2` (101),
+    `pathb5-green1` (101: 1 đỏ thư viện, 1 đỏ `rt1_ab`), `pathb5-readlog` (0, đọc log của lượt trước), `pathb5-dbg1` (0 do ống;
+    in damage của khung 1, bản in đã bỏ), `pathb5-green2` (0), `pathb5-mut1` (0 do lệnh cuối; 3/3 bị bắt),
+    `pathb5-ab-main`, `pathb5-ab-off`, `pathb5-ab-auto` (0), `pathb5-gate1` (0).
+  - **Gate.** `pathb5-gate1` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`; cây ở `5b9caad`, trước commit ghi mục này, chỉ khác
+    `changes/WP-PATH.md`): fmt `--check`, clippy `--workspace --all-targets --locked -D warnings`, doc `-D warnings`,
+    `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, boundaries ("Ranh giới kiến trúc: OK"), unittest
+    `tools` (282 OK), CODEMAP `--check` (khớp), `check_user_docs` (OK), wasm `cargo check` với `-D warnings`, nối bằng `&&`,
+    không lọc qua grep. 37 nhóm test: 1.547 qua (b4 fix1: 1.534, cộng 13 test mới), 0 đỏ, 32 ignored; không dòng `FAILED`,
+    không `Traceback`. 31 dòng `panicked`, cùng nơi và cùng số với các vòng trước (`shadow_ref` 19, `gpu::targets` 6,
+    `resource::table` 3, `offscreen::retained_tests` 3: test chủ ý gây panic). Dòng "check_user_docs: 1 vi phạm" là ca thử của
+    chính công cụ. `SKIPPED-CAPABILITY`: 10 dòng `msaa-scissor-leak` và 1 dòng VRAM của adapter phần mềm. Cargo in "unused
+    workspace dependency `macon-engine`" (cảnh báo manifest có từ trước).
+  - **Chưa kiểm ở b5:** WARP và GPU thật (CI Windows sẽ chạy; nhánh `Clean` của test clip); `Auto` ở cửa sổ thật và ở headless
+    (cùng `set_msaa`, chưa có test riêng); bề mặt `PostMultiplied` ở `Auto`; path tô gradient ở 4 mẫu (golden `path_paint_msaa4_*`
+    là tham chiếu CPU, chưa so với GPU ở `X4`); chế độ `X4` của ca nét tự cắt; adapter có `TRANSIENT_ATTACHMENT`; thời gian CPU,
+    GPU của `Auto` (không đo); đường P thật (E-D3b) với `Auto`; Off ↔ Off của bộ đếm tạo mới (suy luận ở trên). Không khẳng định
+    gì về cách bộ raster làm tròn ngoài bốn vị trí mẫu chuẩn. Các mục "chưa kiểm" của b4 vẫn còn, trừ phần `X4` của path màu đặc.
+- 2026-12-18, **b5 fix1: vòng sửa sau review Codex pathb5-r1** ("CẦN SỬA TRƯỚC KHI MERGE", không chặn: 3 "nên sửa" + 1 nhỏ).
+  Nhánh `feat/wp-path-b5` từ `ae0a9f5`, chưa push. Mỗi mục kiểm trên mã thật trước khi sửa: **cả bốn đúng**.
+  - **Commit.** `6d40878` (test đỏ mục 1, kèm bộ đếm chỉ test `Gpu::layer_flag_copies` và `Gpu::layer_flags_capacity`),
+    `cbd856d` (mục 1, mã), `c3a81dc` (mục 1, rustdoc `Msaa`), `ec3af9e` (mục 3), `32f085a` (mục 4, `SDK.md`,
+    `RELEASE_NOTES.md`), `6c290a9` và `40358ce` (mục 2, test), `76266b5` (mục 2, `RELEASE_NOTES.md`), `20d56ef` CODEMAP; commit
+    ghi mục này.
+  - **Mục 1 (đúng): chi phí CPU của `Off`.** Trước b5 `msaa_attachments` thoát ngay khi `samples != MSAA_SAMPLES`; ở b5 `Off`
+    vẫn `extend` cờ cho mọi lớp và `frame_plan` luôn `clone()` vector cờ (cấp phát mỗi lần lập kế hoạch khi có lớp). Sửa: `Off`
+    trả ngay (chỉ `clear`, không đặt cờ); `Gpu::layer_flags` trả `Vec::new()` khi khung không có attachment (`Off`, khung không
+    path hay hạ 1 mẫu ở `Auto`), nên chỉ khung được cấp attachment mới chép cờ. Khung không path ở `Auto` vẫn đặt cờ cho từng lớp
+    (cần để biết lớp nào có path; vector dùng lại qua khung). Rustdoc của `Msaa` bỏ câu "giữ nguyên chi phí của `Off`", thay bằng
+    phần đã kiểm (ảnh, không attachment, không pipeline 4 mẫu) và việc thêm (một lượt duyệt lớp, thời gian chưa đo).
+    Test `layer_flags_cost_nothing_without_attachments` quan sát cấu trúc nội bộ, không đo thời gian: `Off` (list có path và
+    viewport, có `R`) giữ `(dung lượng vector cờ, số lần chép) = (0, 0)`; khung không path ở `Auto` không chép; khung có path
+    ở `Auto` chép (bộ đếm sống). **Đỏ trước** (`pathb5f1-red1`, cây `6d40878`, `REMOTE_EXIT=101`): `Off, khung 0`, `(8, 1)` thay
+    vì `(0, 0)`. Xanh sau sửa (`pathb5f1-ctl1`).
+  - **Mục 2 (đúng): bộ đếm I-P1 còn thiếu trong A/B `Auto`.**
+    - (a) Đối chứng `Off` ↔ `Off` (`pathb5f1-ctl1`, bản chép ngoài repo với một test thí nghiệm tạm, không commit, trong
+      `rt1_ab.rs`; llvmpipe LLVM 15.0.7, home1): năm lượt 82 ca nối tiếp trong một tiến trình, so với lượt `Off` đầu:
+      `Off`, `Off`, `Auto`, `Off` tự nhiên đều **0 lệch** ở pass, `buffers_created`, `targets_created` và `gpu_bytes_held`
+      (58 ca có bộ vẽ offscreen); tổng 161 texture, 513 buffer; 58 ca ảnh mất khoảng 2,2 s mỗi lượt. Lượt `Off` chèn 1,1 s sau
+      `viewports_m15_1x`: `viewports_m15_2x` tạo **15 texture thay vì 14** (đúng số lệch của `pathb5-green1`), `viewports_m16_1x`
+      16 thay vì 1, `gpu_bytes_held` lệch ở 2 ca, tổng 177 texture; `buffers_created` và số pass không lệch. Vậy lệch của
+      `pathb5-green1` là do đồng hồ thật (ô rảnh hết tuổi sau `T_IDLE`), không do `Auto`; ở lượt này máy rảnh nên không tự lệch.
+    - (b) Cố định đồng hồ: test thư viện mới `auto_path_free_counters_equal_off_on_a_virtual_clock` vẽ 39 khung không path
+      (hình; gradient, bóng và chữ ở lớp chính và trong viewport; 0, 1, 15, 16, 20 viewport ở 1x, 1,5x, 2x; ba khung rảnh; có và
+      không `R`) bằng `render_attempt` (đường của `render`, chỉ khác nguồn thời gian), đồng hồ tiến đúng 600 ms mỗi khung, ở `Off`
+      và `Auto`. Mỗi khung: ảnh giống từng byte và bằng nhau ở pass, lượt, byte instance, `buffers_created`, `targets_created`,
+      **số submit** (`FrameWork::submits`, không có ở API công khai), đường của `R`, `transient_peak_bytes`, `effects_degraded`,
+      `gpu_bytes_held`, số texture viewport giữ, byte `R`; cuối mỗi cặp: 0 pipeline 4 mẫu, không pipeline path, cùng pipeline
+      gradient và bóng. Test đòi pool thả ô theo TUỔI ở khung rảnh thứ hai (luật thời gian có chạy). Số đo (`pathb5f1-ctl1`):
+      39 khung, 132 texture tạo, 351 buffer, 39 submit, cả hai phía bằng nhau.
+    - A/B tích hợp `auto_path_free_frames_equal_off` so lại `buffers_created` (không phụ thuộc đồng hồ: buffer instance tạo mới
+      mỗi khung theo byte từng lớp; đối chứng có chèn trễ cũng không lệch). `targets_created` và `gpu_bytes_held` vẫn KHÔNG so ở
+      đó (đồng hồ thật, xem (a)); chúng, số submit và pipeline được so ở (b). Mô tả pipeline đầy đủ không có ở API công khai:
+      (b) kiểm bằng bộ đếm "pipeline đã tạo" nội bộ.
+  - **Mục 3 (đúng): dò vị trí mẫu trước G-1.** `path_cells_match_the_msaa4_reference` và các ca cạnh, ca snap ở `X4` (hàm `x4`)
+    nay gọi `require_standard_positions` trên chính device của bộ vẽ trước khi so với tham chiếu 4 mẫu: dùng lại phép dò
+    `msaa-positions` của WP-MSAA b0 (`gpu::msaa_probe_tests::sample_positions_on`, tách từ `sample_positions`, không đổi thuật
+    toán), in `MEASURED path-msaa-positions`, khác bảng chuẩn thì đỏ với lý do riêng "tiền đề 3.14 không đạt … không so G-1"
+    (3.14 ghi "đỏ", nên không dùng `SKIPPED-CAPABILITY`). llvmpipe LLVM 15.0.7: 7 lần dò, cả 7 `standard=yes`. Không khẳng định
+    gì về cách bộ raster làm tròn ngoài bốn vị trí mẫu.
+  - **Mục 4 (đúng, nhỏ).** `RELEASE_NOTES.md`: "1 mẫu mỗi pixel" gắn với `Msaa::Off` (mặc định). `SDK.md`: biến thể 4 mẫu của
+    pipeline cảnh (hình, chữ, chữ màu, ghép) được tạo khi LẦN ĐẦU cấp được attachment cho pass có path (`draw.rs` trả về ở
+    `SampleChoice::Single` trước `ensure_scene_pipelines`), không ở khung đầu có path; gradient, path, bóng 4 mẫu tạo ở pass 4 mẫu
+    đầu cần chúng. Sửa cùng câu trong rustdoc chỉ test `four_sample_pipelines`.
+  - **Đột biến** (`pathb5f1-mut1`, bản chép ngoài repo, từng đột biến áp rồi hoàn trên home1, mỗi đột biến một lệnh `cargo test`
+    lọc): M1 `Off` đặt cờ lại (bỏ thoát sớm) ⇒ `layer_flags_cost_nothing_without_attachments` đỏ `(8, 0)`; M2 luôn chép cờ ⇒
+    cùng test đỏ `(0, 1)`; M3 (PA-21, `Auto` mọi pass 4 mẫu) ⇒ `auto_path_free_counters_equal_off_on_a_virtual_clock` đỏ ở khung 1
+    (`targets_created` 0/1, `transient_peak_bytes`, `gpu_bytes_held`) và test cờ đỏ; M4 `Auto` tạo pipeline 4 mẫu ở `set_msaa` ⇒
+    test đồng hồ ảo đỏ ("pipeline 4 mẫu" 4 thay vì 0); M5 giả vị trí mẫu khác bảng chuẩn (đổi chỗ hai mẫu đầu của kết quả dò) ⇒
+    `path_cells_match_the_msaa4_reference` và `edge_through_a_standard_sample` đỏ với thông báo tiền đề 3.14. **5/5 bị bắt.**
+  - **A/B `rt1_ab` (6.3):** ba cây `git archive` ngoài repo: `origin/main` `608305c` (main hiện tại; so với điểm rẽ `8ae3e0c` chỉ
+    đổi test `gpu/lock.rs`), HEAD `20d56ef` ở `Off`, HEAD `20d56ef` vá tạm `rt1_ab_images` và `rt1_ab_short_pool_quota` sang
+    `Msaa::Auto` (không commit); một lượt `pathb5f1-ab1` chạy lần lượt ba cây, mỗi cây `MACON_REQUIRE_GPU=1 cargo test -p
+    macon-engine --locked --test offscreen -- --ignored --test-threads=1 rt1_ab_images rt1_ab_short_pool_quota && sha256sum`, cả ba
+    `2 passed`, `REMOTE_EXIT=0`. **82/82 SHA-256 giống main ở `Off` và ở `Auto`** (`diff` rỗng hai lần). Bộ đếm: trong nhánh,
+    `auto_path_free_frames_equal_off` so 82/82 `Auto` ↔ `Off` gồm `buffers_created`; I-P1 đủ ở (b) trên đồng hồ ảo.
+  - **API công khai:** `git diff ae0a9f5..HEAD -- crates` không có dòng `pub` nào thêm hay bỏ (trừ `pub(crate)`/`pub(super)`;
+    thêm chỉ trong `cfg(test)`). Không đổi Cargo, deny, `rust-toolchain.toml`, `.github`, golden.
+  - **Lượt remote-check** (`REMOTE_EXIT` đọc ở log): `pathb5f1-red1` (101, đỏ đúng lý do), `pathb5f1-ctl1` (0; 25 test
+    thư viện `path_msaa_tests`/`msaa_probe_tests` qua, 4 test `rt1_ab::` qua kể cả thí nghiệm), `pathb5f1-mut1` (0 do lệnh cuối;
+    5/5 bị bắt), `pathb5f1-ab1` (0), `pathb5f1-gate1` (0).
+  - **Gate.** `pathb5f1-gate1` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`; cây ở `20d56ef`, trước commit ghi mục này, chỉ khác
+    `changes/WP-PATH.md`): fmt `--check`, clippy `--workspace --all-targets --locked -D warnings`, doc `-D warnings`,
+    `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, boundaries ("Ranh giới kiến trúc: OK"), unittest
+    `tools` (282 OK), CODEMAP `--check` (khớp), `check_user_docs` (OK), wasm `cargo check` với `-D warnings`, nối bằng `&&`,
+    không lọc qua grep. 37 nhóm test: 1.549 qua (b5: 1.547, cộng 2 test mới), 0 đỏ, 32 ignored; không dòng `FAILED`, không
+    `Traceback`. 31 dòng `panicked`, cùng nơi và cùng số với b5 (test chủ ý gây panic). `error[E0639]` trong log là doctest
+    `compile_fail` (qua). Dòng "check_user_docs: 1 vi phạm" là ca thử của chính công cụ. `SKIPPED-CAPABILITY`: 10 dòng
+    `msaa-scissor-leak` và 1 dòng VRAM của adapter phần mềm. Cargo in "unused workspace dependency `macon-engine`" (cảnh báo
+    manifest có từ trước). Unittest `tools` chạy trên máy dev Windows có 1 lỗi mã hoá console (`test_cli_help_…`, qua với
+    `PYTHONUTF8=1`), không phải cổng.
+  - **Chưa kiểm ở b5 fix1:** thời gian CPU của `Off` và `Auto` (mục 1 chỉ chứng minh bằng cấu trúc: không đặt, không chép cờ;
+    không đo thời gian); đối chứng (a) chạy một lần trên một máy rảnh, không đo được tần suất lệch tự nhiên khi máy tải; test
+    đồng hồ ảo dùng bộ cảnh riêng giống bố cục `rt1_ab`, không phải chính 82 ca (82 ca dùng `render` với đồng hồ thật, API công
+    khai không cho tiêm đồng hồ); phép dò vị trí mẫu trên WARP và GPU thật (CI Windows sẽ chạy). Các mục "chưa kiểm" của b5 vẫn
+    còn.
+- 2026-12-18, **b5 fix2: vòng sửa sau review Codex pathb5-r2** ("CẦN SỬA TRƯỚC KHI MERGE", không chặn: 4 "nên sửa" + 1 nhỏ).
+  Nhánh `feat/wp-path-b5` từ `b8e2056`, chưa push. Mỗi mục kiểm trên mã thật trước khi sửa: **cả năm đúng** (mục 1 với giới hạn
+  ghi dưới).
+  - **Commit.** `e81bbc2` (test đỏ mục 1, kèm móc chỉ test `Gpu::attachment_fault`), `dd9783d` (test đỏ mục 2: tách phép so
+    thành `golden_cpu::standard_positions_match`, vẫn so theo chỉ số), `18da44f` (mục 3, ca khoá hành vi), `3f3fff1` (mục 1,
+    mã và `SDK.md`), `aea237a` (mục 2), `31ecc7d` (mục 5), `4dfb556` CODEMAP; commit ghi mục này.
+  - **Mục 1 (đúng): pipeline 4 mẫu trước khi cấp attachment.** `msaa_attachments` gọi `ensure_scene_pipelines` sau
+    `grant_attachments` nhưng TRƯỚC vòng `targets.acquire`; nhánh `Err` của vòng trả `(Vec::new(), 1)` sau khi đã tạo bốn biến
+    thể 4 mẫu. Giới hạn: nhánh thiếu ngân sách (`SampleChoice::Single`) đã trả về trước lời gọi đó nên không bị; nhánh `Err`
+    (`TooLarge`) không xảy ra với cảnh thật (phép chọn đã cộng byte của mọi mô tả), nên lỗi chỉ ở thứ tự mã. Sửa: tạo pipeline
+    SAU khi cấp được cả nhóm. Test `failed_attachment_creates_no_four_sample_pipeline` tiêm `TooLarge` qua trường chỉ test
+    `Gpu::attachment_fault` (hàm `acquire_attachment`, dùng một lần) ở attachment duy nhất (`path_scene`) và ở attachment thứ hai
+    của nhóm hai cỡ (path ở lớp chính và trong viewport A, attachment đầu đã cấp): mọi pass 1 mẫu, ảnh giống `Off` từng byte,
+    `effects_degraded` (1, 1), 0 pipeline 4 mẫu; khung sau không lỗi vẽ 4 mẫu và tạo chúng. `pathb5f2-red1`: đỏ `left: 4,
+    right: 0` ("pipeline 4 mẫu khi không cấp được attachment"). `auto_short_budget_draws_paths_aliased_and_counts_once` thêm
+    khẳng định 0 pipeline 4 mẫu ở ca thiếu một byte (xanh cả trước sửa, như phân tích trên). `SDK.md`: "sau khi đã cấp được mọi
+    attachment của khung"; rustdoc của `msaa_attachments` và `set_msaa` sửa cùng ý.
+  - **Mục 2 (đúng): so vị trí mẫu theo tập.** Oracle G-1 không phụ thuộc chỉ số mẫu: `path_ref::resolve` lấy trung bình đều
+    các mẫu của pixel, màu nguồn tính theo pixel, mẫu không chắc và mẫu gần cạnh gộp theo pixel (`any`), số lần trộn cũng vậy;
+    phép so cạnh của WP-MSAA (`edges_match_the_cpu_reference_at_four_samples`) vẽ với mặt nạ `!0` và tham chiếu chỉ đếm số
+    mẫu phủ. Sửa: `golden_cpu::standard_positions_match` so hai mảng sau khi sắp xếp; `require_standard_positions` và hai chỗ
+    của `msaa_probe_tests` dùng nó, log vẫn in vị trí theo thứ tự gốc. Test đơn vị thuần
+    `standard_positions_match_ignores_sample_indices`: hoán chỉ số và đảo thứ tự thì khớp; dời một toạ độ một đơn vị (8 ca)
+    hay lặp một vị trí thì không. `pathb5f2-red1`: đỏ ở ca hoán chỉ số trước sửa.
+  - **Mục 3 (đúng): ngân sách cho cả nhóm attachment.** Hai ca cũ không phân biệt xin theo nhóm với xin từng attachment. Ca mới
+    `auto_short_budget_lowers_the_whole_attachment_group` (`layered(true, true)`: attachment 160 × 96 và 12 × 12): trần đo từ
+    nhật ký nhận chỗ (`admit_log`, tổng GPU lúc cấp attachment thứ hai) của một bộ vẽ không trần, `pathb5f2-red1` in 4.580.328 B
+    (attachment 245.760 + 2.304 B). Trần đúng bằng tổng: hai pass có path vẽ 4 mẫu, giữ hai attachment. Thiếu 1 byte: mỗi
+    attachment riêng lẻ vẫn vừa (test khẳng định số học), nhưng mọi pass `[1, 1, 1, 1]` trong hai khung, ảnh giống `Off` từng
+    byte, `effects_degraded` (1, khung), không giữ attachment, 0 pipeline 4 mẫu. **Ca khoá hành vi, không phải đỏ → xanh:**
+    xanh ngay ở `pathb5f2-red1` vì mã đã xin theo nhóm.
+  - **Mục 4 (đúng): đối chứng bộ đếm 82 ca với `main`.** Đã làm (rẻ: `rt1_ab.rs` của `main` giống nhánh ở 82 ca). Ba cây
+    `git archive` ngoài repo: `origin/main` `4874ca1`, HEAD `31ecc7d` ở `Off`, HEAD `31ecc7d` vá `rt1_ab_images` và
+    `rt1_ab_short_pool_quota` sang `Msaa::Auto`. Cả ba cây cùng một bản vá tạm (không commit): mỗi ca ghi thêm mọi trường của
+    `FrameStats` trừ trường thời gian (`*_ns`, `gpu`): pass, lượt, primitive, `instance_bytes`, `bytes_uploaded`,
+    `buffers_created`, `targets_created`, `transient_peak_bytes`, `effects_skipped`, `effects_degraded`, damage, đường và lý
+    do của `R`, byte `R`, …; 58 ca `OffscreenRenderer` ghi thêm `ResourceStats` (gồm `Diagnostics`, `gpu_bytes_held`). Một lượt
+    `pathb5f2-ab1` chạy lần lượt `main`, `off`, `auto`, rồi `main` lần hai, mỗi cây `MACON_REQUIRE_GPU=1 cargo test -p
+    macon-engine --locked --test offscreen -- --ignored --test-threads=1 rt1_ab_images rt1_ab_short_pool_quota`, bốn lần `2
+    passed`, dòng `Compiling` nêu đúng thư mục từng cây, `REMOTE_EXIT=0`. Kết quả: **82/82 SHA-256 giống main ở `Off` và ở
+    `Auto`; 82/82 dòng `FrameStats` và 58/58 dòng `ResourceStats` giống main từng ký tự ở `Off` và ở `Auto`**; `main` lần hai
+    cũng giống (lượt này không thấy lệch do đồng hồ). Tổng 82 ca: 416 pass, 778 lượt, 164.064 byte instance, 513 buffer, 161
+    texture tạo, 0 hạ mẫu. Giới hạn: 58 ca `render` dùng đồng hồ thật, nên `targets_created` và `gpu_bytes_held` giống nhau ở đây
+    là kết quả của một lượt trên máy rảnh, không phải bảo đảm tất định (đối chứng (a) của fix1); 24 khung headless dùng đồng hồ
+    ảo. Số submit và bộ đếm pipeline không có ở API công khai, nên KHÔNG so với `main`; chúng chỉ được so `Off` ↔ `Auto` trong
+    nhánh, trên đồng hồ ảo (`auto_path_free_counters_equal_off_on_a_virtual_clock`). Câu "82/82 SHA-256" của mục fix1 chỉ là
+    ảnh; phần bộ đếm so với `main` có từ mục này.
+  - **Mục 5 (đúng, nhỏ).** Mã sản phẩm không đặt hay kiểm vị trí mẫu; việc dò chỉ ở test. Rustdoc `PathPrimitive`: vị trí của
+    bốn mẫu do adapter quyết định. `SDK.md`: kết quả so ảnh với tham chiếu CPU chỉ áp cho adapter mà phép dò của test cho đúng
+    tập bốn vị trí chuẩn (llvmpipe đã kiểm); adapter khác vẫn vẽ 4 mẫu, chỉ mép khác đôi chút.
+  - **Đột biến** (`pathb5f2-mut1`, bản chép ngoài repo, từng đột biến áp rồi hoàn trên home1): đối chứng không đột biến: 28 test
+    `path_msaa_tests`/`standard_positions_match`/`msaa_probe_tests` qua (2 ignored); M1 đưa `ensure_scene_pipelines` về trước
+    vòng cấp ⇒ `failed_attachment_creates_no_four_sample_pipeline` đỏ `left: 4, right: 0`; M2 so vị trí theo chỉ số ⇒
+    `standard_positions_match_ignores_sample_indices` đỏ; M3 xin chỗ cho từng attachment riêng lẻ ⇒
+    `auto_short_budget_lowers_the_whole_attachment_group` đỏ ở ca thiếu một byte (`[4, 1, 1, 4]` thay vì `[1, 1, 1, 1]`).
+    **3/3 bị bắt.**
+  - **API công khai:** `git diff b8e2056..HEAD -- crates` chỉ thêm hai dòng `pub(crate)`, đều chỉ test (`Gpu::attachment_fault`
+    trong `cfg(test)`, `golden_cpu::standard_positions_match` trong module `cfg(test)`). Không đổi Cargo, deny,
+    `rust-toolchain.toml`, `.github`, golden.
+  - **Lượt remote-check** (`REMOTE_EXIT` đọc ở log): `pathb5f2-red1` (101, đỏ đúng lý do ở mục 1 và 2; ca mục 3 và ca ngân sách
+    cũ xanh), `pathb5f2-mut1` (0 do lệnh cuối; đối chứng qua, 3/3 bị bắt), `pathb5f2-ab1` (0), `pathb5f2-gate1` (0).
+  - **Gate.** `pathb5f2-gate1` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`; cây ở `4dfb556`, trước commit ghi mục này, chỉ khác
+    `changes/WP-PATH.md`): fmt `--check`, clippy `--workspace --all-targets --locked -D warnings`, doc `-D warnings`,
+    `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, boundaries ("Ranh giới kiến trúc: OK"), unittest
+    `tools` (282 OK), CODEMAP `--check` (khớp), `check_user_docs` (OK), wasm `cargo check` với `-D warnings`, nối bằng `&&`,
+    không lọc qua grep. 37 nhóm test: 1.552 qua (b5 fix1: 1.549, cộng 3 test mới), 0 đỏ, 32 ignored; không dòng `FAILED`, không
+    `Traceback`. 31 dòng `panicked`, cùng số với fix1 (test chủ ý gây panic). 17 dòng `error[E…]` (E0004, E0599, E0639) là
+    doctest `compile_fail` (qua). Dòng "check_user_docs: 1 vi phạm" là ca thử của chính công cụ. `SKIPPED-CAPABILITY`: 11 dòng,
+    như fix1. Phép dò vị trí mẫu: 8 dòng `standard=yes`, không dòng `standard=no`.
+  - **Chưa kiểm ở b5 fix2:** nhánh `TooLarge` thật của `acquire` (chỉ qua lỗi tiêm); adapter đánh số vị trí mẫu khác thứ tự
+    chuẩn (chưa gặp, phép so theo tập chỉ kiểm bằng test đơn vị); tần suất lệch `targets_created`/`gpu_bytes_held` do đồng hồ
+    thật khi so với `main` lúc máy tải (một lượt, máy rảnh); số submit và pipeline so với `main`. Các mục "chưa kiểm" của b5 và
+    b5 fix1 vẫn còn.
+- 2026-12-18, **b5 fix3: vòng sửa sau review Codex pathb5-r3** ("CẦN SỬA TRƯỚC KHI MERGE", không chặn: 3 "nên sửa" + 1 nhỏ).
+  Nhánh `feat/wp-path-b5` từ `ccf3e27`, chưa push. Mỗi mục kiểm trên mã thật trước khi sửa: **cả bốn đúng**. Mục 1 là lần thứ
+  ba review nêu cùng loại ("đối chứng với `main` theo 6.3/I-P1 chưa đủ": r1 mục 2, r2 mục 4, r3 mục 1), nên vòng này không vá
+  thêm từng bộ đếm mà lập **bảng đối chứng đầy đủ** (dưới), mỗi đại lượng của 6.3, I-P1 và hàng "Khung không path" của mục 7
+  một dòng.
+  - **Commit.** `8c1af77` (test đỏ mục 3: tách hàm quyết định `clip_outcomes`, vẫn theo quy tắc cũ), `e5f8436` (test đỏ mục
+    4), `eda61db` (mục 2, ca khoá hành vi), `0e0208b` (mục 3), `ca7dfe4` (mục 4), `5951710` (mục 2, tài liệu), `c350c2f`
+    (mục 4: hàm phụ `every_pass_requests` riêng trong `draw.rs`, không thêm dòng `pub` nào), `c455996` CODEMAP, `227564d`
+    (`RELEASE_NOTES.md`: số submit không phụ thuộc đồng hồ, theo số đo của mục 1); commit ghi mục này.
+  - **Mục 1 (đúng, loại lặp lần ba): bảng đối chứng với `main`.** Văn bản yêu cầu (đọc nguyên văn): 6.3 "SHA-256 từng ảnh:
+    82/82 giống … ở b5 (cả `Off` và `Auto`) … Kèm so số pass, lượt, `instance_bytes`, `buffers_created`, submit,
+    `targets_created`, byte giữ, và bộ đếm "pipeline đã tạo" (không pipeline path nào)"; I-P1 "ảnh, mô tả pipeline (không
+    pipeline path nào được tạo), số pass, số submit, số lượt, `instance_bytes`, `buffers_created`, `targets_created`, byte
+    giữ: giống hệt `main`, ở `Off` và ở `Auto`"; mục 7 hàng "Khung không path: ảnh, bộ đếm" (trỏ về 6.3/I-P1), "Khung không
+    path: CPU `render` p50" (ghi b9), "Số draw call", "Số pass", "Bộ nhớ MSAA". Cộng các đại lượng PM liệt kê thêm (mọi trường
+    `FrameStats`, mọi trường `ResourceStats`, buffer/texture tạo mới, `render_path`).
+    - *Cách đo (lượt `pathb5f3-ab2`, `REMOTE_EXIT=0`).* Ba cây `git archive` ngoài repo: `origin/main` `4874ca1` (main hiện
+      tại sau `git fetch`), HEAD `c455996` ở `Off`, HEAD `c455996` ở `Auto` (mã như `227564d`). Cả ba cây nhận CÙNG một bản vá
+      đo tạm (không commit; `patch_ab.py`, áp trên home1): (a) mô-đun `ab_probe` mới bọc mọi lời gọi wgpu của engine có
+      receiver `device`/`queue` (tạo pipeline, shader, layout, bind group, buffer, buffer có dữ liệu, texture, sampler, query
+      set; `submit`, `write_texture`) và ghi một dòng mỗi lời gọi, theo thứ tự, với mô tả đầy đủ (pipeline: nhãn, số mẫu, mặt
+      nạ, primitive, depth, entry point, layout đỉnh, mọi color target gồm blend; buffer có dữ liệu: độ dài, usage, FNV-64 của
+      nội dung; texture: cỡ, số mẫu, định dạng, usage; `write_texture`: vùng, độ dài, FNV-64); phép đổi tên chạm đúng 81 chỗ
+      gọi ở CẢ HAI cây, phần còn sót chỉ là `create_texture` của chính engine (không phải wgpu); (b) đồng hồ `tick` theo biến
+      môi trường: mọi `Instant::now` của `src/` (trừ `time.rs`, `gpu/lock.rs`) thành `ab_probe::now`, ở chế độ `tick` chỉ tiến
+      600 ms sau mỗi ca `render` (ô rảnh hết tuổi `T_IDLE` = 1 s sau hai ca, như đồng hồ ảo của fix1); 109 chỗ ở `main`, 110 ở
+      nhánh (chỗ thêm nằm trong `path_msaa_tests.rs`, chỉ test, không biên dịch trong lượt này); (c) `rt1_ab.rs` ghi mỗi ca:
+      ảnh hoặc lỗi, mọi trường `FrameStats` trừ thời gian (như fix2), `ResourceStats` (gồm `Diagnostics`) của CẢ 82 ca (58 ca
+      `render` và 24 khung headless, đọc ở sự kiện hẹn giờ sau khung), và vết wgpu của ca (headless: vết của từng khung). Mỗi
+      cây chạy `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --test offscreen -- --ignored --test-threads=1
+      rt1_ab_images rt1_ab_short_pool_quota`, thứ tự `main`, `off`, `auto`, `main` lần hai, trước ở đồng hồ thật rồi ở đồng
+      hồ `tick`: tám lượt `2 passed`, `Compiling` nêu đúng thư mục từng cây. So bằng `diff` từng ký tự. Một dòng tổng hợp mỗi
+      ca (`sum2.py`, lượt `pathb5f3-sum2`, `REMOTE_EXIT=0`) cũng giống ở mọi cặp. Lượt hỏng trước đó: `pathb5f3-ab1`
+      (`REMOTE_EXIT=8`: bản vá đo không biên dịch, `submit` của wgpu 31 trả `Option` và một mô-đun lồng thiếu import; không
+      có số), `pathb5f3-sum1` (7: thiếu tệp tổng hợp).
+    - *Đồng hồ.* Ở `main`, đồng hồ thật và đồng hồ `tick` cho cùng ảnh, cùng số submit, pipeline, buffer, nhưng khác
+      `targets_created` ở 11 ca (`viewports_m15/m16/m20` mọi scale, `retained_m20_*_first`) và khác `ResourceStats` (byte giữ,
+      số texture viewport), vết có thêm texture và bind group `viewport`: chúng theo đồng hồ (ô rảnh hết tuổi). Vì vậy hai đại
+      lượng đó được so CẢ HAI cách: đồng hồ thật (một lượt mỗi cây, máy rảnh, như fix2; không phải bảo đảm) và đồng hồ `tick`
+      (tất định theo cấu tạo, và có hết tuổi thật). 24 khung headless dùng đồng hồ ảo của headless ở cả hai chế độ.
+
+    | Đại lượng (nguồn) | Cách so với `main` | `Off` | `Auto` | Ghi chú |
+    |---|---|---|---|---|
+    | Ảnh, SHA-256 (6.3, I-P1) | `sha256sum` 82 tệp | 82/82 thật, 82/82 `tick` | 82/82, 82/82 | `main` lần hai giống |
+    | Số pass (6.3, I-P1, mục 7 "Số pass") | dòng `FrameStats` | 82/82, 82/82 | 82/82, 82/82 | tổng 416 |
+    | Số lượt (6.3, I-P1, mục 7 "Số draw call") | `FrameStats::batches` | 82/82, 82/82 | 82/82, 82/82 | tổng 778 |
+    | `instance_bytes` (6.3, I-P1) | `FrameStats` và vết (độ dài + FNV-64 nội dung từng buffer instance) | 82/82, 82/82 | 82/82, 82/82 | 164.064 B, 513 buffer |
+    | `buffers_created` (6.3, I-P1) | `FrameStats`, `ResourceStats`, vết | 82/82, 82/82 | 82/82, 82/82 | 513 instance; thêm 89 buffer khác (đọc về, timestamp), 9.594.496 B |
+    | Số submit (6.3, I-P1) | vết (`submit`, số command buffer) | 82/82, 82/82 | 82/82, 82/82 | 82 submit, mỗi ca 1, 1 command buffer; không phụ thuộc đồng hồ |
+    | `targets_created` (6.3, I-P1) | `FrameStats` | 82/82, 82/82 | 82/82, 82/82 | tổng 161 (thật), 261 (`tick`); phụ thuộc đồng hồ |
+    | Byte giữ (6.3, I-P1) | `ResourceStats::gpu_bytes_held`, 82 ca | 82/82, 82/82 | 82/82, 82/82 | phụ thuộc đồng hồ |
+    | Pipeline đã tạo, mô tả pipeline (6.3, I-P1) | vết: mô tả đầy đủ từng pipeline, theo thứ tự | 82/82, 82/82 | 82/82, 82/82 | 18 pipeline: `rect`, `text`, `text color`, `viewport blit` ở 1 mẫu cho mỗi bộ vẽ (4 bộ vẽ), `paint rect` và `shadow` ở 1 mẫu (ca `paint_1x`); **0 pipeline `path`, 0 pipeline 4 mẫu**; 18 shader, 18 pipeline layout, 9 bind group layout |
+    | Texture tạo mới (PM) | vết (cỡ, số mẫu, định dạng, usage) | 82/82, 82/82 | 82/82, 82/82 | 247 (thật), 347 (`tick`); 0 texture nhiều mẫu (không attachment) |
+    | Bind group, sampler, query set, `write_texture` (PM: "tạo mới") | vết | 82/82, 82/82 | 82/82, 82/82 | 173/273 bind group, 8 sampler, 4 query set, 1.351 `write_texture` (6.498.090 B, FNV-64 từng lần) |
+    | Mọi trường `FrameStats` trừ thời gian (PM) | dòng `FrameStats` | 82/82, 82/82 | 82/82, 82/82 | gồm `render_path`, `direct_reason`, `effects_degraded` (0), `transient_peak_bytes`, damage, `R` |
+    | Mọi trường `ResourceStats` gồm `Diagnostics` (PM) | `{:?}` của `ResourceStats` | 82/82, 82/82 | 82/82, 82/82 | fix2 chỉ có 58 ca; nay đủ 82 |
+    | Bộ nhớ MSAA (mục 7) | `transient_peak_bytes`, texture nhiều mẫu trong vết | 82/82, 82/82 | 82/82, 82/82 | khung không path: 0 attachment |
+    | Trường thời gian `*_ns`, `GpuTimings` | không so | — | — | thời gian, không tất định; không thuộc I-P1 |
+    | CPU `render` p50 (mục 7) | không đo ở vòng này | — | — | theo mục 7 là ABBA của b9 (có một lượt `Auto`); chưa đo |
+
+    "82/82, 82/82" là đồng hồ thật, đồng hồ `tick`. Giới hạn: vết chỉ gồm lời gọi wgpu của engine qua `device`/`queue`
+    (không gồm `create_view`, lệnh trong render pass như `set_pipeline`, `draw`, hay cấp phát bên trong wgpu); số lượt vẽ dựa
+    vào `FrameStats::batches`. Đồng hồ thật: một lượt mỗi cây trên máy rảnh. Bản vá đo không nằm trong repo; kit để lại ngoài
+    repo trên máy dev (`patch_ab.py`, `ab_probe.rs`, `run.sh`, `sum2.py`).
+  - **Mục 2 (đúng): pipeline 4 mẫu so với lỗi GPU bất đồng bộ.** Kiểm trên mã: `msaa_attachments` gọi
+    `ensure_scene_pipelines` ngay khi mọi `acquire_attachment` trả `Ok` (pool nhận, `create_texture` đã trả về), trước khi
+    encode; lỗi cấp phát thật của GPU chỉ đọc được ở error scope của lần thử (`offscreen.rs`: `pop` sau `end_attempt`), rồi
+    `finish_attachments(scope_error)` thả attachment rảnh và đặt `AttachmentRetry`. Vậy khi GPU báo lỗi bất đồng bộ, pipeline 4
+    mẫu đã có. Đây là hành vi hiện tại và **giữ lại**: pipeline không gắn với texture attachment nào, khung lỗi đã vẽ xong
+    (offscreen trả `Err(Budget)` khi lỗi thật), các khung chờ vẽ 1 mẫu rồi lần thử lại dùng lại chính các pipeline đó; muốn 0
+    pipeline sau lỗi scope thì phải tạo pipeline sau khi GPU xác nhận, tức là sau khi khung đã encode, không làm được mà không
+    trì hoãn 4 mẫu sang khung sau. Test mới `async_attachment_error_keeps_the_four_sample_pipelines` (ca khoá hành vi, xanh ngay
+    ở `pathb5f3-red1`) tiêm lỗi qua móc có sẵn `OffscreenRenderer::force_scope_error` (chỉ bật cờ lỗi của scope, ảnh vẫn trả):
+    khung lỗi vẽ 4 mẫu, không đếm hạ mẫu, số loại pipeline 4 mẫu bằng bộ vẽ không lỗi, attachment bị thả;
+    `RETRY_AFTER_FRAMES` khung sau 1 mẫu, giống `Off` từng byte, `effects_degraded` (1, i), không tạo target, cùng số pipeline;
+    khung thử lại 4 mẫu, cùng số pipeline. Phân công: `failed_attachment_creates_no_four_sample_pipeline` khoá nhánh lỗi ĐỒNG
+    BỘ (không pipeline nào), `auto_short_budget_*` khoá nhánh thiếu chỗ, test mới khoá nhánh lỗi BẤT ĐỒNG BỘ. Tài liệu: `SDK.md`
+    nói "cấp được" là cấp đồng bộ, GPU chưa xác nhận, và pipeline đã tạo được giữ khi GPU báo lỗi sau đó; rustdoc
+    `msaa_attachments`, `set_msaa`, `finish_attachments` và chú thích tại lời gọi nói cùng ý.
+  - **Mục 3 (đúng): mỗi lượt clip theo phép dò của chính nó.** `path_clips_at_four_samples` lấy adapter, verdict và số dò của
+    `runs[0]` rồi đòi mọi lượt cùng verdict. Sửa: hàm thuần `judge_clip_run`/`clip_outcomes` xét từng lượt theo verdict của
+    chính device đã vẽ nó; mỗi lượt in một dòng `MEASURED path-msaa-clip` với adapter và số dò của chính nó; lượt `Clean` in
+    `PASS`, các lượt `KnownLeak` gộp trong ĐÚNG MỘT dòng `SKIPPED-CAPABILITY: msaa-scissor-leak` nêu từng lượt (adapter, số dò),
+    để số dòng của CI không đổi. Test thuần `clip_runs_are_judged_by_their_own_probe`: hai lượt khác verdict (sạch/lọt, cả hai
+    thứ tự) đều đạt; lượt sai (sạch mà lọt, lọt mà không lọt đúng kiểu, `Other`) trả lỗi nêu đúng cấu hình và adapter của lượt
+    đó. **Đỏ trước** (`pathb5f3-red1`, `REMOTE_EXIT=101`): `left: Err("Auto: cùng adapter, cùng kết quả dò")`, `right:
+    Ok([Exact, KnownLeak])`. Chưa gặp hai lượt chọn hai adapter khác nhau trên máy thật.
+  - **Mục 4 (đúng, nhỏ; đã làm).** `X4` xin 4 mẫu cho mọi pass nhưng vẫn đặt cờ từng lớp và chép cờ ở khung có attachment.
+    Sửa: `every_pass_requests(msaa)` (= `requested_samples(msaa, false) > 1`, riêng trong `draw.rs`); `X4` không đặt cờ, mọi cỡ
+    pass cần attachment, `layer_flags` trả rỗng và closure gắn attachment của `frame_plan` nhận mọi lớp. `Auto` không đổi. Test
+    `layer_flags_cost_nothing_without_attachments` thêm `X4` (khung có path và không path): `[4, 4, 4, 4]`, (dung lượng cờ,
+    số lần chép) = (0, 0). **Đỏ trước** (`pathb5f3-red1`): `(8, 1)` thay vì `(0, 0)`. A/B 82/82 ở mục 1 chạy trên mã đã sửa.
+  - **Đột biến** (`pathb5f3-mut1`, bản chép ngoài repo của `5951710`, từng đột biến áp rồi hoàn trên home1; `REMOTE_EXIT=0` là
+    mã của lệnh cuối). Đối chứng không đột biến: 82 test thư viện khớp `msaa` qua (2 ignored). M1 dùng verdict của `runs[0]`
+    cho mọi lượt ⇒ `clip_runs_are_judged_by_their_own_probe` đỏ (`Err("Auto trên \"B\": dò sạch …")`); M2 `layer_flags` chép
+    cờ ở `X4` ⇒ test cờ đỏ `(0, 1)`; M3 `X4` đặt cờ lại ⇒ `(8, 0)`; M4 bỏ `every` ở `frame_plan` ⇒ 9 test đỏ (`X4` vẽ `[1]`
+    thay vì `[4]`); M5 `AttachmentRetry::end_attempt` bỏ qua lỗi scope ⇒ `async_attachment_error_keeps_the_four_sample_pipelines`
+    đỏ ở "attachment lỗi phải bị thả". **5/5 bị bắt.** Lượt này chạy trước `c350c2f` (chỉ chuyển hàm phụ, không đổi logic).
+  - **API công khai:** `git diff ccf3e27..HEAD -- crates` không thêm hay bỏ dòng `pub` nào (kể cả `pub(crate)`). Không đổi
+    Cargo, deny, `rust-toolchain.toml`, `.github`, golden.
+  - **Lượt remote-check** (`REMOTE_EXIT` đọc ở log): `pathb5f3-red1` (101: 2 đỏ đúng lý do, 14 qua gồm test mục 2),
+    `pathb5f3-mut1` (0 do lệnh cuối; đối chứng qua, 5/5 bị bắt), `pathb5f3-ab1` (8, kit hỏng, không số), `pathb5f3-ab2` (0),
+    `pathb5f3-sum1` (7, kit), `pathb5f3-sum2` (0), `pathb5f3-gate1` (0).
+  - **Gate.** `pathb5f3-gate1` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`; cây ở `227564d`, trước commit ghi mục này, chỉ khác
+    `changes/WP-PATH.md`): fmt `--check`, clippy `--workspace --all-targets --locked -D warnings`, doc `-D warnings`,
+    `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, boundaries ("Ranh giới kiến trúc: OK"), unittest
+    `tools` (282 OK), CODEMAP `--check` (khớp), `check_user_docs` (OK), wasm `cargo check` với `-D warnings`, nối bằng `&&`,
+    không lọc qua grep. 37 nhóm test: 1.554 qua (b5 fix2: 1.552, cộng 2 test mới), 0 đỏ, 32 ignored; không dòng `FAILED`,
+    không `Traceback`. 31 dòng `panicked`, cùng số với fix2 (test chủ ý gây panic). 17 dòng `error[E…]` (E0004, E0599, E0639)
+    là doctest `compile_fail` (qua). Dòng "check_user_docs: 1 vi phạm" là ca thử của chính công cụ. `SKIPPED-CAPABILITY`: 11
+    dòng như fix2; dòng của `path_clips_at_four_samples` nay nêu hai lượt (`X4`, `Auto`), mỗi lượt với adapter và số dò của
+    chính nó (llvmpipe LLVM 15.0.7, `KnownLeak` ở cả hai). Phép dò vị trí mẫu: 8 dòng `standard=yes`, không dòng
+    `standard=no`.
+  - **Chưa kiểm ở b5 fix3:** lỗi GPU bất đồng bộ THẬT của attachment (chỉ qua cờ tiêm; pipeline tạo trong một scope lỗi có
+    hợp lệ không là vấn đề chung của mọi pipeline tạo lười, chưa kiểm); hai lượt clip trên hai adapter khác nhau (chỉ test
+    thuần); đồng hồ thật khi máy tải (một lượt mỗi cây); thời gian CPU của `Off`/`Auto` (b9). Các mục "chưa kiểm" của b5, b5
+    fix1 và b5 fix2 vẫn còn, trừ "số submit và pipeline so với `main`" của fix2 (nay đã so, mục 1).
+- 2026-12-18, **b5 fix4: vòng cuối sau review Codex pathb5-r4** ("CẦN SỬA TRƯỚC KHI MERGE", không chặn: 3 "nên sửa" + 2
+  nhỏ; toàn mức tài liệu, test, hợp đồng). Nhánh `feat/wp-path-b5` từ `1a39cd8`, chưa push. Mỗi mục kiểm trên mã thật trước
+  khi sửa: **cả năm đúng**; không mục nào là lỗi hành vi. Mã sản phẩm chỉ đổi comment và rustdoc (`git diff 1a39cd8..HEAD`
+  của các tệp không phải test chỉ có dòng `//`), nên **không chạy lại A/B `rt1_ab`**: số 82/82 của b5 fix3 vẫn áp cho mã này.
+  - **Commit.** `2269d01` (test mục 1), `2c5fb34` (mục 1: điều kiện của I-P1, `SDK.md` "Giữ qua khung"), `d3f241c` (mục 2),
+    `f2823b9` (mục 4), `fee6abd` (mục 5), `56f739f` CODEMAP; commit ghi mục này.
+  - **Mục 1 (đúng về hợp đồng; không có rò rỉ).** Kiểm trên mã: khi `sizes.is_empty()`, `msaa_attachments` trả 1 mẫu mà không
+    đụng pool, nên attachment của khung 4 mẫu trước ở lại như ô rảnh và `gpu_bytes_held` (cộng `targets.bytes()`) tính nó.
+    Ô đó đi qua cùng thang thả ô rảnh với texture viewport: `PoolBook::end_frame` → `age_idle` (`idle > N_IDLE` = 2 hoặc tuổi
+    `≥ T_IDLE` = 1 s), và `fit_to_quota` ở điểm kiểm ngoài khung (tuổi). Test mới
+    `auto_attachments_after_a_path_frame_age_out_like_off` (`Off` và `Auto`, có `R`, `render_attempt` với đồng hồ ảo): một khung
+    có path (viewport A và lớp chính, `[4, 1, 1, 4]`) rồi bốn khung không path. Bước 600 ms: sau khung có path và sau khung
+    không path thứ nhất, pool còn attachment cỡ A và cỡ đích, `gpu_bytes_held` của `Auto` = `Off` + byte hai attachment đúng
+    từng byte; từ cuối khung không path thứ hai (tuổi 1,2 s), không còn attachment, `gpu_bytes_held` bằng `Off`. Đồng hồ
+    đứng yên: thả ở cuối khung không path thứ ba (luật số khung). Mọi khung: texture viewport, byte `R` bằng `Off`, không hạ
+    mẫu; mọi khung không path: ảnh giống `Off` từng byte. Test **xanh ngay** (`pathb5f4-t1`): thang thả của `Auto` đưa byte
+    giữ về bằng `Off`, không có lỗi để sửa; đây là ca khoá hành vi. I-P1 (mục 4) thêm câu điều kiện, nguyên văn: "*Điều kiện
+    (b5 fix4):* ở `Auto`, I-P1 áp dụng cho chuỗi khung chưa từng có khung vẽ 4 mẫu. Sau một khung 4 mẫu, attachment của nó ở
+    lại pool như ô rảnh, nên byte giữ cao hơn `Off` đúng bằng byte các attachment đó; chúng được thả theo thang thả ô rảnh
+    chung với texture viewport (`idle > N_IDLE` = 2, tức cuối khung thứ ba không dùng nó, hoặc tuổi `≥ T_IDLE` = 1 s), và từ
+    đó byte giữ bằng `Off` (test `auto_attachments_after_a_path_frame_age_out_like_off`, đồng hồ ảo)." Phần yêu cầu của I-P1
+    không đổi. Ngoài byte giữ, chuyển tiếp còn khác `Off` ở chỗ đã ghi từ trước: pipeline 4 mẫu đã tạo được giữ, và bỏ path ở
+    lớp chính vẽ lại toàn bộ `R` (I-10).
+  - **Mục 2 (đúng): lời hứa về pipeline sau lỗi GPU bất đồng bộ vượt phần đã kiểm.** `SDK.md` mục 5 (`Auto`) nay nói: pipeline
+    4 mẫu được giữ và dùng lại ở lần thử lại, phần này mới kiểm bằng test tiêm cờ lỗi của error scope (ảnh vẫn trả, GPU không
+    lỗi thật); với lỗi GPU thật thì chưa kiểm. Rustdoc `msaa_attachments`, chú thích tại lời gọi `ensure_scene_pipelines` và
+    rustdoc `finish_attachments` nói cùng giới hạn. Không thêm test: chưa có cách rẻ để GPU phần mềm báo lỗi cấp phát thật.
+    **Rủi ro đã biết:** pipeline tạo trong một error scope mà GPU báo lỗi (vd. hết bộ nhớ thật) có hợp lệ để dùng lại không là
+    vấn đề chung của mọi pipeline tạo lười của engine (path, gradient, bóng, 4 mẫu), chưa kiểm; nếu pipeline đó hỏng, lần thử
+    lại có thể lỗi tiếp hay vẽ sai thay vì vẽ 4 mẫu.
+  - **Mục 3 (đúng): bằng chứng A/B nằm ngoài repo.** Đã soạn `D:/maconsw/tmp/pathb5f3/EVIDENCE.md` (ngoài repo, 50.804 byte) để
+    PM đăng lên PR: SHA đầy đủ (`origin/main` `4874ca116f08…`, nhánh `c455996698d3…` cho cả `Off` và `Auto`), lệnh tái lập
+    từng bước, nguyên văn `patch_ab.py`, `ab_probe.rs`, `run.sh`, `summarize.py`, `go.sh`, `sum2.py`, bảng 82/82 và trích log.
+    Hai điều mới thấy khi soạn, không đổi bảng: (1) trong lượt `pathb5f3-ab2`, `summarize.py` lỗi (`AttributeError`, 8 lần)
+    nên tệp `sum` rỗng và các dòng `SAME … sum` của log đó không chứng minh gì; dòng tổng hợp mỗi ca là của `sum2.py` (lượt
+    `pathb5f3-sum2`), như đã ghi ở b5 fix3; (2) log chỉ in số thô của `main` (đồng hồ `tick`); với `off`, `auto` chỉ có kết
+    luận `SAME` của `diff` (bốn cột `sha`, `stats`, `res`, `gpu` không bị ảnh hưởng). Lệnh gọi `remote-check.sh` của lượt đo
+    không được ghi lại; tệp ghi rõ lệnh là suy ra. Không sửa tệp nào trong repo cho mục này.
+  - **Mục 4 (đúng, nhỏ).** Phép dò vị trí mẫu chỉ phân giải tới ô 1/16 px `[(k − 0,5)/16; (k + 0,5)/16)` mỗi trục. Đã ghi ở
+    3.14 (tiền đề 1), rustdoc `sample_positions` và `golden_cpu::standard_positions_match`; phép dò không đổi.
+  - **Mục 5 (đúng, nhỏ).** `SDK.md` "Bộ nhớ" và rustdoc `Msaa`: mỗi cỡ khác nhau của các pass XIN 4 mẫu cần một attachment
+    (`X4`: mọi pass; `Auto`: chỉ pass có path, cỡ chỉ có ở pass không path không tính), khớp bộ lọc `every || flags[layer]`.
+  - **Đột biến** (`pathb5f4-mut1`, bản chép ngoài repo, từng đột biến áp rồi hoàn; `REMOTE_EXIT=0` là mã của lệnh cuối). Đối
+    chứng: test mới qua. M1 attachment không bao giờ già đi (`age_idle` bỏ qua ô nhiều mẫu) ⇒ đỏ (`[(12, 12), (160, 96)]`
+    thay vì `[]` ở khung thả); M2 bỏ luật thời gian cho ô nhiều mẫu ⇒ đỏ ở bước 600 ms (còn attachment ở khung không path thứ
+    hai); M3 thả attachment ngay ở khung không path (`release_idle_attachments` khi `sizes.is_empty()`) ⇒ đỏ (`[]` thay vì
+    hai attachment ở khung không path thứ nhất: test khoá thiết kế hiện tại). **3/3 bị bắt.**
+  - **API công khai:** `git diff 1a39cd8..HEAD -- crates` không thêm hay bỏ dòng `pub` nào (kể cả `pub(crate)`). Không đổi
+    Cargo, deny, `rust-toolchain.toml`, `.github`, golden.
+  - **Lượt remote-check** (`REMOTE_EXIT` đọc ở log): `pathb5f4-t1` (0; 17 test `path_msaa_tests` qua gồm test mới),
+    `pathb5f4-mut1` (0 do lệnh cuối; đối chứng qua, 3/3 bị bắt), `pathb5f4-gate1` (0).
+  - **Gate.** `pathb5f4-gate1` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`; cây ở `56f739f`, trước commit ghi mục này, chỉ khác
+    `changes/WP-PATH.md`): fmt `--check`, clippy `--workspace --all-targets --locked -D warnings`, doc `-D warnings`,
+    `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, boundaries ("Ranh giới kiến trúc: OK"), unittest
+    `tools` (282 OK), CODEMAP `--check` (khớp), `check_user_docs` (OK), wasm `cargo check` với `-D warnings`, nối bằng `&&`,
+    không lọc qua grep. 37 nhóm test: 1.555 qua (b5 fix3: 1.554, cộng 1 test mới), 0 đỏ, 32 ignored; dòng tổng của nhóm
+    doctest (17 qua) bị stderr của một doctest `compile_fail` chen vào giữa nên đọc tay. Không dòng `FAILED`, không
+    `Traceback`. 31 dòng `panicked` như fix3 (test chủ ý gây panic). 17 dòng `error[E…]` là doctest `compile_fail` (qua).
+    Dòng "check_user_docs: 1 vi phạm" là ca thử của chính công cụ. `SKIPPED-CAPABILITY`: 11 dòng như fix3. Phép dò vị trí
+    mẫu: 8 dòng `standard=yes`, không dòng `standard=no`.
+  - **Chưa kiểm ở b5 fix4:** lỗi GPU bất đồng bộ THẬT của attachment và tính hợp lệ của pipeline tạo trong scope lỗi (rủi ro
+    đã biết ở mục 2); chuyển tiếp có path → không path ở cửa sổ và headless (test mới chỉ ở offscreen; pool dùng chung mã);
+    điểm kiểm ngoài khung (`fit_to_quota`) thả attachment khi app không vẽ (chỉ đọc mã, test thả ở cuối khung); tọa độ mẫu
+    chính xác dưới 1/16 px (mục 4). Các mục "chưa kiểm" của b5 tới b5 fix3 vẫn còn.
+- Kết quả b6–b9: chưa có.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 

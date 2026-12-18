@@ -28,11 +28,11 @@
 //! (`Gpu::submit_frame`, cả resolve timestamp) → `TargetPool::end_frame`. Kế hoạch bị từ chối (bản phát hành): bỏ nhóm
 //! của viewport lỗi (`viewports_skipped`), lỗi ở lớp chính thì khung đi D (3.3); bản debug `debug_assert`.
 //!
-//! Vẽ nhiều mẫu (WP-MSAA): mọi pass vẽ của khung (viewport và lớp chính) vẽ vào một attachment 4 mẫu của pool rồi resolve
-//! vào đích thật của nó (texture viewport, đích, hay `R`) trong cùng pass; pass cùng cỡ dùng chung một attachment
-//! (`Gpu::msaa_attachments`, cấp và pin ngay trước khi chọn đường; kế hoạch không khai được nó thì cả khung 1 mẫu,
-//! `Gpu::single_sample_plan`); số pass và số submit không đổi. Mã sản phẩm hôm nay
-//! luôn xin 1 mẫu (`Gpu::samples`). Attachment xin chỗ trong `ResourceBudget` SAU khi dựng (`gpu/samples.rs`): thiếu chỗ
+//! Vẽ nhiều mẫu (WP-MSAA): mỗi pass vẽ XIN nhiều mẫu của khung (mọi pass ở `Msaa::X4`; ở `Msaa::Auto` chỉ pass của lớp có
+//! path, WP-PATH 3.10) vẽ vào một attachment 4 mẫu của pool rồi resolve vào đích thật của nó (texture viewport, đích, hay
+//! `R`) trong cùng pass; pass cùng cỡ dùng chung một attachment (`Gpu::msaa_attachments`, cấp và pin ngay trước khi chọn
+//! đường; kế hoạch không khai được nó thì cả khung 1 mẫu, `Gpu::single_sample_plan`); số pass và số submit không đổi.
+//! Pass khác vẽ 1 mẫu. Mặc định `Msaa::Off`: mọi pass 1 mẫu. Attachment xin chỗ trong `ResourceBudget` SAU khi dựng (`gpu/samples.rs`): thiếu chỗ
 //! thì cả khung 1 mẫu, đếm `effects_degraded`, không bao giờ bỏ primitive vì nó; attachment rảnh của khung trước được thả
 //! trước khi bỏ bất kỳ hình, glyph hay viewport nào.
 //!
@@ -45,6 +45,7 @@ use crate::error::Error;
 use crate::geometry::Color;
 use crate::graphics::effect::BoxShadow;
 use crate::graphics::gradient::Paint;
+use crate::graphics::msaa::Msaa;
 use crate::graphics::path::offset_pixels;
 use crate::profile::{DirectReason, RenderPath, SceneTargetState, add_ns};
 use crate::resource::{Accounting, Admission, BYTES_PER_QUAD, Demand};
@@ -72,13 +73,13 @@ use super::plan::{
 };
 use super::retained::policy::{Decision, FrameDamage, FrameInput, PathCaps, SceneBudget};
 use super::retained::{SceneHold, ScenePool, SceneStore};
-use super::samples::{SampleChoice, choose_samples, distinct};
+use super::samples::{SampleChoice, choose_samples, distinct, pass_samples, requested_samples};
 use super::shadow::{
     BYTES_PER_SHADOW, ShadowKind, clip_quad, effect_chain_bounds, plan_shadow, shadow_instance,
 };
 use super::target::viewport_placement;
 use super::targets::book::{
-    FramePins, MSAA_SAMPLES, PoolSlot, PoolState, TargetDesc, TargetKind, TargetOwner, TargetUsage,
+    FramePins, PoolSlot, PoolState, TargetDesc, TargetKind, TargetOwner, TargetUsage, TooLarge,
 };
 
 /// Số mẫu của đích `Surface` trong kế hoạch (mô tả `surface` của `sealed_plan`): swapchain và đích offscreen luôn 1
@@ -399,6 +400,12 @@ struct DrawTarget {
     resolve: Option<wgpu::TextureView>,
 }
 
+/// Mọi pass của khung xin nhiều mẫu, kể cả pass không path (`X4`): khi đó không cần biết lớp nào có path, nên không đặt
+/// hay chép cờ từng lớp (`Gpu::msaa_layers`, review pathb5-r3).
+fn every_pass_requests(msaa: Msaa) -> bool {
+    requested_samples(msaa, false) > 1
+}
+
 /// Màu xoá của kế hoạch (premultiplied tuyến tính, QĐ-8): đúng giá trị `clear_value` mà render pass dùng.
 fn clear_rgba(color: Color) -> [f64; 4] {
     let c = clear_value(color);
@@ -621,7 +628,7 @@ impl Gpu {
             }
         }
         // 3.5: chọn số mẫu và pin attachment TRƯỚC khi chọn đường.
-        let (attachments, samples) = self.msaa_attachments(&children, physical, built.used());
+        let (attachments, samples) = self.msaa_attachments(&children, &built, physical);
         let decision = if retained {
             self.choose_path(frame_damage, built.used(), samples)
         } else {
@@ -663,37 +670,63 @@ impl Gpu {
         self.text.overflowed()
     }
 
-    /// Attachment nhiều mẫu của khung, cấp từ pool và pin tới hết khung, cùng số mẫu HIỆU LỰC của khung. Mỗi cỡ pass vẽ (các
-    /// viewport và lớp chính) một attachment, tăng dần theo cỡ: các pass encode nối tiếp, mỗi attachment chỉ sống trong pass
-    /// của nó (WP-MSAA 3.3). Xin chỗ cho CẢ nhóm qua [`Gpu::grant_attachments`], với `live` byte instance của lớp chính; không
-    /// đủ: rỗng và 1 mẫu cho cả khung. `Msaa::Off` (`Gpu::samples` = 1) không xin, không cấp phát gì.
+    /// Attachment nhiều mẫu của khung, cấp từ pool và pin tới hết khung, cùng số mẫu HIỆU LỰC của pass lớp chính (I-9). Chỉ
+    /// các pass XIN nhiều mẫu (`requested_samples`: mọi pass ở `X4`, pass có path ở `Auto`) cần attachment: mỗi cỡ của chúng
+    /// một attachment, tăng dần theo cỡ; các pass encode nối tiếp, mỗi attachment chỉ sống trong pass của nó (WP-MSAA 3.3).
+    /// Xin chỗ cho CẢ nhóm qua [`Gpu::grant_attachments`], với byte instance của lớp chính `root`; không đủ: rỗng và 1 mẫu
+    /// cho cả khung. `Off`: trả ngay, không đặt cờ lớp (như trước WP-PATH b5). `X4` (mọi pass xin, [`every_pass_requests`]):
+    /// không đặt cờ lớp, mọi cỡ pass đều cần attachment. Chỉ `Auto` đặt cờ cho từng lớp ở `Gpu::msaa_layers` (vector cờ
+    /// dùng lại qua khung, chỉ cấp phát khi số lớp vượt dung lượng đã có); khung không path ở đó không hỏi ngân sách, không cấp
+    /// attachment. Cấp được ĐỒNG BỘ cả nhóm (pool nhận, texture đã tạo; GPU chưa xác nhận): tạo biến thể nhiều mẫu của
+    /// pipeline tạo sớm nếu chưa có (`Auto`, WP-PATH 3.10), SAU lần cấp cuối và TRƯỚC khi encode; thiếu chỗ hay một lần cấp
+    /// lỗi thì không tạo. Lỗi GPU bất đồng bộ của attachment chỉ đọc được ở error scope cuối lần thử
+    /// (`Gpu::finish_attachments`), khi pipeline đã tạo: chúng được giữ và dùng lại ở lần thử lại (kiểm bằng cờ lỗi tiêm;
+    /// lỗi GPU thật chưa kiểm, WP-PATH mục 10, b5 fix4).
     fn msaa_attachments(
         &mut self,
         children: &[ChildLayer],
+        root: &BuiltLayer,
         physical: (u32, u32),
-        live: u64,
     ) -> (Vec<MsaaAttachment>, u32) {
-        if self.samples != MSAA_SAMPLES {
+        let msaa = self.msaa;
+        self.msaa_layers.clear();
+        if msaa == Msaa::Off {
             return (Vec::new(), 1);
         }
-        let sizes = children.iter().map(|child| child.size).chain([physical]);
-        let descs: Vec<TargetDesc> = distinct(sizes.collect())
+        let root_path = root.plan.has_path();
+        let every = every_pass_requests(msaa);
+        if !every {
+            self.msaa_layers.extend(
+                children
+                    .iter()
+                    .map(|child| child.built.plan.has_path())
+                    .chain([root_path])
+                    .map(|has_path| requested_samples(msaa, has_path) > 1),
+            );
+        }
+        let flags = &self.msaa_layers;
+        let sizes: Vec<(u32, u32)> = children
+            .iter()
+            .map(|child| child.size)
+            .chain([physical])
+            .enumerate()
+            .filter_map(|(layer, size)| (every || flags[layer]).then_some(size))
+            .collect();
+        if sizes.is_empty() {
+            return (Vec::new(), 1);
+        }
+        let descs: Vec<TargetDesc> = distinct(sizes)
             .into_iter()
             .map(|size| self.targets.msaa_desc(size))
             .collect();
-        let samples = self.grant_attachments(&descs, live);
-        if samples == 1 {
+        let choice = self.grant_attachments(&descs, root.used());
+        if choice == SampleChoice::Single {
             return (Vec::new(), 1);
         }
         let mut attachments = Vec::with_capacity(descs.len());
-        for desc in descs {
+        for (index, desc) in descs.into_iter().enumerate() {
             let created = self.targets.created();
-            let Ok(slot) = self.targets.acquire(
-                &self.core.device,
-                desc,
-                TargetKind::MsaaAttachment,
-                &mut self.frame_pins,
-            ) else {
+            let Ok(slot) = self.acquire_attachment(index, desc) else {
                 // `TooLarge` (không xảy ra: `choose_samples` đã cộng byte của mọi mô tả): cả khung 1 mẫu, đếm.
                 self.work.effects_degraded = 1;
                 return (Vec::new(), 1);
@@ -706,20 +739,41 @@ impl Gpu {
                 let total = self.acct.reserved_gpu
                     + self.gpu_bytes_held()
                     + self.acct.pending_instance
-                    + live;
+                    + root.used();
                 super::admit::note_attachment(total, self.acct.budget.max_gpu_bytes);
             }
             attachments.push(MsaaAttachment { desc, slot });
         }
-        (attachments, samples)
+        // Chỉ khi đã cấp ĐỒNG BỘ được CẢ nhóm: nhánh thiếu chỗ và nhánh cấp lỗi ở trên không tạo pipeline 4 mẫu nào. Lỗi
+        // GPU bất đồng bộ của các texture vừa tạo chỉ đọc được ở error scope cuối lần thử (`Gpu::finish_attachments`), sau
+        // lời gọi này: pipeline đã tạo được giữ (test `async_attachment_error_keeps_the_four_sample_pipelines`, chỉ với cờ lỗi
+        // tiêm; pipeline tạo trong một scope lỗi GPU THẬT có dùng lại được không thì chưa kiểm).
+        self.ensure_scene_pipelines(requested_samples(msaa, true));
+        (attachments, pass_samples(msaa, choice, root_path))
     }
 
-    /// Số mẫu hiệu lực của khung cần các attachment `attachments` (mỗi cỡ một mô tả): `Gpu::samples` nếu có chỗ cho mọi
-    /// attachment (`gpu/samples.rs`, nhánh N1–N3 của WP-MSAA 3.5, gồm phần thả của nhánh đó, TRƯỚC khi người gọi cấp và pin),
-    /// không thì 1. `live`: byte instance của lớp chính. 1 mẫu (N4, hoặc đang chờ sau một lần cấp lỗi, `AttachmentRetry`: một
-    /// quyết định cho mọi lượt vẽ của lần thử): `R` và ô rảnh khác giữ nguyên, chỉ attachment rảnh bị thả, hạ mẫu đếm một lần
-    /// mỗi lần thử (`FrameWork::effects_degraded`; lần vẽ lại đặt lại trước).
-    fn grant_attachments(&mut self, attachments: &[TargetDesc], live: u64) -> u32 {
+    /// Cấp và pin attachment nhiều mẫu `desc`, thứ `index` trong nhóm của khung. Bản test: lỗi tiêm ở `attachment_fault`
+    /// (đúng chỉ số đó, dùng một lần) trả `TooLarge` mà không đụng pool, để test được nhánh lỗi của `msaa_attachments`.
+    fn acquire_attachment(&mut self, index: usize, desc: TargetDesc) -> Result<PoolSlot, TooLarge> {
+        #[cfg(test)]
+        if self.attachment_fault.take_if(|at| *at == index).is_some() {
+            return Err(TooLarge);
+        }
+        let _ = index;
+        self.targets.acquire(
+            &self.core.device,
+            desc,
+            TargetKind::MsaaAttachment,
+            &mut self.frame_pins,
+        )
+    }
+
+    /// Nhánh của khung cần các attachment `attachments` (mỗi cỡ một mô tả): nhánh nhiều mẫu nếu có chỗ cho mọi attachment
+    /// (`gpu/samples.rs`, nhánh N1–N3 của WP-MSAA 3.5, gồm phần thả của nhánh đó, TRƯỚC khi người gọi cấp và pin), không thì
+    /// `SampleChoice::Single`. `live`: byte instance của lớp chính. 1 mẫu (N4, hoặc đang chờ sau một lần cấp lỗi,
+    /// `AttachmentRetry`: một quyết định cho mọi lượt vẽ của lần thử): `R` và ô rảnh khác giữ nguyên, chỉ attachment rảnh bị
+    /// thả, hạ mẫu đếm một lần mỗi lần thử (`FrameWork::effects_degraded`; lần vẽ lại đặt lại trước).
+    fn grant_attachments(&mut self, attachments: &[TargetDesc], live: u64) -> SampleChoice {
         let choice = if self.attachment_retry.blocks(self.budget_key()) {
             SampleChoice::Single
         } else {
@@ -744,7 +798,7 @@ impl Gpu {
                 self.work.effects_degraded = 1;
             }
         }
-        choice.samples(self.samples)
+        choice
     }
 
     /// Chọn đường cho khung (bộ vẽ có `R`), sau khi dựng instance (`live` byte) và tính damage.
@@ -907,9 +961,24 @@ impl Gpu {
         (plan, decision, skipped)
     }
 
+    /// Bản sao cờ lớp (`Gpu::msaa_layers`) cho [`Gpu::frame_plan`]: closure gắn attachment đọc nó trong lúc `self` bị mượn
+    /// `&mut`. Không có attachment (`Off`, khung không path hay hạ 1 mẫu ở `Auto`): rỗng, không chép, không cấp phát, vì
+    /// không pass nào gắn attachment. `X4` ([`every_pass_requests`]): rỗng, không chép; mọi pass gắn attachment cùng cỡ.
+    /// Chỉ test đếm số lần chép.
+    fn layer_flags(&mut self, attachments: &[MsaaAttachment]) -> Vec<bool> {
+        if attachments.is_empty() || every_pass_requests(self.msaa) {
+            return Vec::new();
+        }
+        #[cfg(test)]
+        {
+            self.layer_flag_copies += 1;
+        }
+        self.msaa_layers.clone()
+    }
+
     /// Kế hoạch của khung (3.3): pass của từng viewport chưa bị bỏ, theo thứ tự dựng (con trước cha), rồi pass
-    /// của lớp chính theo `path`. Pass vẽ vào attachment cùng cỡ trong `attachments` (tăng dần theo cỡ; rỗng: cả khung 1
-    /// mẫu) rồi resolve vào đích thật của nó: texture viewport, đích của khung (D) hay `R` (F). Attachment khai ở pass đầu
+    /// của lớp chính theo `path`. Pass xin nhiều mẫu (`Gpu::msaa_layers`) vẽ vào attachment cùng cỡ trong `attachments` (tăng
+    /// dần theo cỡ; rỗng: cả khung 1 mẫu; pass không xin nhiều mẫu vẽ thẳng 1 mẫu) rồi resolve vào đích thật của nó: texture viewport, đích của khung (D) hay `R` (F). Attachment khai ở pass đầu
     /// tiên dùng nó, nên không attachment nào thừa (K10). Khai không được (`DeclareError`: hết `TargetId`, hay ô đã khai) một
     /// attachment hay một viewport của kế hoạch nhiều mẫu: dựng lại kế hoạch CẢ KHUNG ở 1 mẫu ([`Gpu::single_sample_plan`]),
     /// vì mọi pass của khung cùng số mẫu và attachment không được làm mất viewport nào. Ở 1 mẫu, viewport khai không được bị
@@ -929,7 +998,12 @@ impl Gpu {
         #[cfg(test)]
         let mut plan = FramePlan::limited(self.target_ids);
         let mut declared: Vec<Option<TargetId>> = vec![None; list.len()];
-        let mut attach = |plan: &mut FramePlan, size: (u32, u32)| {
+        let every = every_pass_requests(self.msaa);
+        let wants = self.layer_flags(list);
+        let mut attach = |plan: &mut FramePlan, layer: usize, size: (u32, u32)| {
+            if !every && !wants.get(layer).copied().unwrap_or(false) {
+                return Ok(None);
+            }
             let Ok(i) = list.binary_search_by_key(&size, |a| a.desc.size) else {
                 return Ok(None);
             };
@@ -951,7 +1025,7 @@ impl Gpu {
                 clear_rgba(child.clear),
             );
             let target = target.and_then(|target| {
-                if let Some(id) = attach(&mut plan, child.size)? {
+                if let Some(id) = attach(&mut plan, i, child.size)? {
                     plan.draw_last_through(id);
                 }
                 Ok(target)
@@ -977,7 +1051,7 @@ impl Gpu {
         // C không vẽ lớp chính: không pass nào dùng attachment của nó.
         let attachment = match path {
             PlanPath::Cached => Ok(None),
-            _ => attach(&mut plan, physical),
+            _ => attach(&mut plan, children.len(), physical),
         };
         let Ok(attachment) = attachment else {
             return self.single_sample_plan(children, skipped, path, color, physical, attachments);

@@ -87,9 +87,9 @@ impl WindowConfig {
         self
     }
 
-    /// Đặt số mẫu mỗi pixel (MSAA) cho mọi khung của cửa sổ. [`Msaa::X4`] cần adapter vẽ được 4 mẫu và resolve ở định
-    /// dạng THẬT của bề mặt cửa sổ (định dạng mà bề mặt chọn, có thể khác định dạng của `OffscreenConfig`): không thì
-    /// `platform::run` trả [`crate::Error::Unsupported`] nêu tên adapter và định dạng, không lùi âm thầm về `Off`.
+    /// Đặt số mẫu mỗi pixel (MSAA) cho mọi khung của cửa sổ. [`Msaa::X4`] và [`Msaa::Auto`] cần adapter vẽ được 4 mẫu và
+    /// resolve ở định dạng THẬT của bề mặt cửa sổ (định dạng mà bề mặt chọn, có thể khác định dạng của `OffscreenConfig`):
+    /// không thì `platform::run` trả [`crate::Error::Unsupported`] nêu tên adapter và định dạng, không lùi âm thầm về `Off`.
     /// Giao diện thường không cần `X4` (xem [`Msaa`]).
     ///
     /// ```

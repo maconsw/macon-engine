@@ -36,7 +36,7 @@ pub(crate) const BYTES_PER_QUAD: usize = FLOATS_PER_QUAD * 4;
 /// đó được kiểm với ngân sách TRƯỚC khi tạo, không vừa thì khung không vẽ và báo
 /// `FrameOutcome::ResourceExhausted`.
 ///
-/// Attachment nhiều mẫu (`Msaa::X4`) tính theo byte DANH NGHĨA `rộng × cao × byte/pixel × 4`, kể cả trên GPU giữ chúng
+/// Attachment nhiều mẫu (`Msaa::X4`, `Msaa::Auto`) tính theo byte DANH NGHĨA `rộng × cao × byte/pixel × 4`, kể cả trên GPU giữ chúng
 /// trong bộ nhớ tile mà không tốn VRAM thật. Chúng không bao giờ làm khung lỗi hay mất primitive: không vừa thì khung vẽ
 /// ở 1 mẫu và đếm ở [`Diagnostics::effects_degraded`].
 ///
@@ -141,11 +141,11 @@ pub struct Diagnostics {
     /// có gì bị bỏ, nên KHÔNG cộng vào `over_budget` và bộ vẽ offscreen không trả lỗi vì nó. Hình không đủ
     /// chỗ cho chính nó thì bị bỏ như hình tô đặc (`rects_dropped`), không đếm ở đây.
     pub effects_skipped: u64,
-    /// Lần vẽ xin `Msaa::X4` mà phải vẽ CẢ khung ở 1 mẫu, mỗi lần vẽ đếm một: attachment nhiều mẫu không vừa
-    /// `ResourceBudget`, GPU vừa từ chối cấp chúng (bộ vẽ chờ một số khung rồi thử lại), hoặc khung cần nhiều target
-    /// hơn kế hoạch khung chứa được. Ảnh của khung đó giống `Msaa::Off` từng byte và không primitive nào bị bỏ, nên
+    /// Lần vẽ xin nhiều mẫu (`Msaa::X4`, hay `Msaa::Auto` ở khung có path) mà phải vẽ CẢ khung ở 1 mẫu, mỗi lần vẽ đếm
+    /// một: attachment nhiều mẫu không vừa `ResourceBudget`, GPU vừa từ chối cấp chúng (bộ vẽ chờ một số khung rồi thử
+    /// lại), hoặc khung cần nhiều target hơn kế hoạch khung chứa được. Ảnh của khung đó giống `Msaa::Off` từng byte và không primitive nào bị bỏ, nên
     /// KHÔNG cộng vào `over_budget` và bộ vẽ offscreen không trả lỗi vì nó. Đếm ở mọi mức đo của profiler. Luôn 0 ở
-    /// `Msaa::Off`.
+    /// `Msaa::Off` và ở khung không path của `Msaa::Auto`.
     pub effects_degraded: u64,
     /// Path (`Primitive::Path`) không vẽ, mỗi lần vẽ đếm một: toạ độ tràn sau scale hay trường
     /// `StrokeStyle` gán thẳng không hợp lệ (tất định theo list: không cộng `over_budget`, offscreen vẫn
@@ -184,7 +184,7 @@ pub struct ResourceStats {
     /// Những gì đã bị bỏ vì giới hạn.
     pub diagnostics: Diagnostics,
     /// Byte GPU cố định/đang giữ do bộ vẽ ước tính (atlas mặt nạ + atlas màu RGBA 4 MiB, tạo lười khi
-    /// có glyph màu đầu tiên + texture viewport + attachment nhiều mẫu ở `Msaa::X4` + render target bền vững `R` nếu
+    /// có glyph màu đầu tiên + texture viewport + attachment nhiều mẫu ở `Msaa::X4`/`Msaa::Auto` + render target bền vững `R` nếu
     /// đang giữ).
     pub gpu_bytes_held: u64,
     /// Byte của render target bền vững `R` đang giữ (`rộng × cao × 4`; 0 khi không có). Đã gồm trong

@@ -606,3 +606,46 @@ fn x4_matches_off_in_every_ab_case() {
     );
     assert_eq!((off_degraded, x4_degraded), (0, 0), "không khung nào hạ");
 }
+
+/// `Msaa::Auto` trên mọi khung A/B (WP-PATH b5, I-P1): không khung nào có path nên mọi pass vẽ 1 mẫu như `Off`; 82/82 ảnh
+/// giống `Off` từng byte, cùng bộ đếm công việc (pass, lượt, byte instance, buffer tạo mới, đường của `R`), không khung nào
+/// hạ mẫu (không pass nào xin attachment). Buffer tạo mới không phụ thuộc đồng hồ: buffer instance được tạo mới mỗi khung
+/// theo byte của từng lớp. Texture tạo mới và byte giữ KHÔNG so ở đây: `render` dùng đồng hồ thật và ô rảnh của pool hết
+/// tuổi sau `T_IDLE`, nên chúng phụ thuộc thời gian giữa hai khung (đối chứng `Off` ↔ `Off` của pathb5-fix1: chèn 1,1 s sau
+/// `viewports_m15_1x` thì `viewports_m15_2x` tạo 15 texture thay vì 14). Hai bộ đếm đó, số submit và pipeline được so trên
+/// đồng hồ ảo ở `offscreen::path_msaa_tests::auto_path_free_counters_equal_off_on_a_virtual_clock`.
+#[test]
+fn auto_path_free_frames_equal_off() {
+    let _watchdog = super::common::watchdog!(300);
+    if super::renderer(true).is_none() {
+        return;
+    }
+    let collect = |msaa| {
+        let mut cases = Vec::new();
+        let mut sink = |name: String, result, stats| cases.push((name, result, stats));
+        image_cases(msaa, &mut sink);
+        let degraded = short_pool_cases(msaa, &mut sink);
+        (cases, degraded)
+    };
+    let ((off, off_degraded), (auto, auto_degraded)) = (collect(Msaa::Off), collect(Msaa::Auto));
+    assert_eq!((off.len(), auto.len()), (82, 82), "số ca");
+    let mut equal = 0;
+    for ((name, a, off_stats), (auto_name, b, auto_stats)) in off.iter().zip(&auto) {
+        assert_eq!(name, auto_name);
+        let counts = |s: &FrameStats| {
+            (
+                s.passes,
+                s.batches,
+                s.instance_bytes,
+                s.buffers_created,
+                s.render_path,
+            )
+        };
+        assert_eq!(counts(off_stats), counts(auto_stats), "{name}");
+        assert_eq!(auto_stats.effects_degraded, 0, "{name}: không hạ mẫu");
+        assert_eq!(a, b, "{name}: Auto khác Off");
+        equal += 1;
+    }
+    println!("MEASURED path b5 ab auto-vs-off cases=82 equal={equal}");
+    assert_eq!((off_degraded, auto_degraded), (0, 0), "không khung nào hạ");
+}

@@ -433,7 +433,7 @@ pub(super) fn window_gpu(
     // Bộ vẽ trước mọi đối tượng khác: định dạng không có số byte mỗi pixel bị từ chối ở đây, trước khi tạo
     // texture nào (WP-MSAA 7.1).
     let mut gpu = Gpu::with_health(device, queue, format, Arc::clone(health))?;
-    gpu.set_samples(msaa.samples());
+    gpu.set_msaa(msaa);
     let post = needs_unpremultiply(alpha_mode)
         .then(|| PostMultipliedOutput::new(&gpu.core.device, format))
         .transpose()?;

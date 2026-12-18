@@ -50,6 +50,11 @@ pub(super) struct BatchPlan {
 }
 
 impl BatchPlan {
+    /// Lớp có ít nhất một lượt path (cờ "lớp có path" của `Msaa::Auto`, WP-PATH 3.10).
+    pub(super) fn has_path(&self) -> bool {
+        self.path_indices > 0
+    }
+
     pub(super) fn push(&mut self, kind: BatchKind, count: u32, scissor: PixelRect) {
         if count == 0 {
             return;
