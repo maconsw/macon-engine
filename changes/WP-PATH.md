@@ -2007,6 +2007,68 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
     headless có test `deferred_paths_appear_within_the_bound`, `self_requested_redraws_stop_within_the_bound`); trình duyệt;
     WARP, GPU thật; gradient trên path (b4); áp lực bộ nhớ trên cache path qua đường cửa sổ và headless (test b2 kiểm `set_pressure`
     trực tiếp, chưa có test qua `fit_memory`); số submit của I-P1 (không có ở API công khai).
+- 2026-12-18, **b3 fix1: vòng sửa sau review Codex pathb3-r1** ("CẦN SỬA TRƯỚC KHI MERGE", không chặn: 5 "nên sửa" + 1 nhỏ).
+  Nhánh `feat/wp-path-b3` từ `6ff821b`, chưa push. Mỗi mục kiểm trên mã thật trước khi sửa: **cả sáu đúng**.
+  - **Commit.** Đỏ: `0439dde` (mục 1), `25f2f16` (mục 2), `13ca32a` (mục 3), `829cf2e` (mục 6), `d7e6874` (sửa dữ liệu test mục
+    2, xem dưới). Xanh: `ae97465` (mục 2), `860d923` (mục 1), `a7267b4` (mục 3), `49d6834` (mục 6). Tài liệu: `a285ac2` (mục 5;
+    câu phạm vi I-P8 của `SDK.md` cũng nằm ở commit này vì cùng hunk với dòng trần cache), `4ab1fd0` (mục 4), `f2bcc13` CODEMAP;
+    commit ghi mục này.
+  - **Mục 1 (`LayerRoom::fits` thả tài nguyên): đúng.** `fits` và `admit` cùng gọi `Gpu::instance_fits`, phép này thả ô rảnh của
+    pool rồi `R` trước khi trả lời. Sửa: `fits` gọi `Gpu::instance_room`, phép chỉ đọc cho cùng đáp án (phép nhận chỗ đơn điệu
+    theo phần giữ và chỉ thả khi thiếu GPU, nên đáp án = phép so với phần giữ trừ `TargetPool::idle_reclaimable`, tổng byte
+    mà thang `release_next_idle` sẽ thả; "chỉ vừa khi thả `R`" là vừa, như `admit`); thu hồi giữ ở `admit`. Test:
+    `checking_room_for_a_deferred_path_releases_nothing` (GPU, `R` đang giữ, trần GPU chỉ vừa khi thả `R` và thiếu 1 byte: `fits`
+    không đổi `(byte R, byte GPU giữ)`; `admit` vẫn thả `R`), `idle_reclaimable_matches_the_release_ladder` (CPU, `Off` và 4
+    mẫu: phép đọc bằng đúng tổng thang thả, không thả gì). Lượt đỏ: `(6144, 4200448)` thành `(0, 4194304)` sau `fits`.
+  - **Mục 2 (cull trước kiểm miền tolerance): đúng.** `is_culled` chỉ kiểm toạ độ ±1e7 px; path ±8e6 px rộng 1,6e7 px cần
+    tolerance 15,3 px > 10 px. Sửa: `graphics::path::check_resolution` là phép kiểm duy nhất (tessellation qua `check_work`,
+    cull qua `PathRequest::tolerance`, cùng `effective_tolerance`), kiểm trước khi cull. Test
+    `a_path_too_wide_for_any_tolerance_is_an_error_wherever_the_clip_is` (CPU, tô và nét; scissor cắt qua và scissor ngoài
+    theo y ⇒ cùng `InvalidPath`, `culled = 0`; path rộng 8e6 px vẫn cull). Bản đỏ đầu đặt ±8e6 dp ở scale 1, vượt
+    `MAX_PATH_COORD` (1e6 dp) lúc dựng, đỏ **sai lý do** (`pathb3-fix1-red1`); `d7e6874` đổi thành ±8e5 dp ở scale 10 (vẫn ±8e6
+    px), lượt `pathb3-fix1-red2` đỏ đúng lý do (`Fill(NonZero) ngoài theo y: Culled`).
+  - **Mục 3 (cổng loại G-2 đo trên toàn ảnh): đúng.** Sửa: `Comparison::near` đếm pixel có mẫu cách cạnh biên ≤ 1 px (mặt nạ
+    `near` có sẵn; mẫu không chắc là tập con), cổng `Comparison::exclusion_within_gate` là `excluded × 100 ≤ near`, theo từng
+    ảnh golden `path_aliased_*`; tỉ lệ toàn ảnh chỉ in. Số đo (`pathb3-fix1-green1`): loại 0/1.447, 0/1.812, 0/2.201, 0/2.963
+    tâm gần cạnh ở 1x, 1,25x, 1,5x, 2x. Test CPU `g2_exclusion_gate_counts_near_edge_centres` (50/100 tâm gần cạnh trên ảnh
+    10.000 pixel ⇒ trượt; cổng cũ cho qua, lượt đỏ). Đột biến cục bộ (bản `git archive` ngoài worktree, `Frame::compare` loại
+    thêm 50 trong 100 tâm gần cạnh đầu tiên), `pathb3-fix1-mut1` (`REMOTE_EXIT=101`): 1x loại 50/1.447 = 3,455 % tâm gần cạnh,
+    toàn ảnh 50/9.600 = 0,521 %; cổng cũ `true`, cổng G-2 `false`, `path_cells_match_the_aliased_reference` đỏ.
+  - **Mục 4 (I-P8 dịch lẻ): đúng (cần quyết định).** PM đã quyết 2026-12-18: chấp nhận, theo dõi bằng issue. Không sửa
+    renderer; `fill_overlaps_at_odd_offsets_are_the_recorded_ones` giữ ba ca tái hiện và khẳng định đúng tập đó. Phạm vi bảo đảm
+    ghi ở `SDK.md` và `RELEASE_NOTES.md`: I-P8 chỉ bảo đảm ở độ dịch 0. **Khác câu giao việc:** giao việc nêu "và mọi bội 1/256
+    px ở nơi snap bảo đảm"; tài liệu **không** hứa I-P8 ở mọi bội 1/256 px vì `offset_pixels` luôn làm tròn dịch về bội 1/256 px
+    và ba ca chồng đã biết xảy ra chính ở các bội đó. Điều mã bảo đảm ở các bội đó chỉ là snap giữ hướng tam giác (lọc tam giác
+    lật vẫn đúng, trừ đỉnh đúng điểm giữa hai nút), và tài liệu ghi đúng như vậy.
+  - **Mục 5 (tài liệu hứa hơn mã): đúng.** `SDK.md`, `RELEASE_NOTES.md`, rustdoc `PathPrimitive`: trần 8 MiB áp cho byte
+    hạch toán của phần không ghim, tập của chính khung đang vẽ được vượt (`max(8 MiB, B_dùng)`, I-P6/Q-P19); path hoãn: hai bảo
+    đảm của I-P11 (hội tụ có điều kiện trong `N` khung; số khung tự xin bị chặn không điều kiện) và giới hạn của van (hết lượt
+    thì thôi tự xin dù còn path hoãn; path đó chờ khung do ứng dụng hay sự kiện xin).
+  - **Mục 6 (sàng lọc hai lần): đúng.** `PathCache::draw` tách thành `screen` + `draw_screened`; `place_path` gọi `screen`
+    một lần, rồi kiểm storage buffer và chỗ bản ghi của lớp, rồi `draw_screened` (thứ tự kiểm trước tessellation không đổi);
+    `draw` còn lại chỉ cho test CPU. Bộ đếm chỉ test `PathCounters::screens`; `each_path_is_screened_once_per_frame` (GPU, 4 path:
+    vẽ, nét, cull, dịch không hữu hạn): đỏ 6, xanh 4, hai khung.
+  - **Lượt remote-check** (`REMOTE_EXIT` đọc ở log, lệnh nối bằng `&&`): `pathb3-fix1-red1` (101: 4 test đỏ, 3 đúng lý do, 1
+    sai lý do như trên; test G-2 GPU vẫn xanh với cổng cũ), `pathb3-fix1-red2` (101, cây `git archive` `d7e6874`),
+    `pathb3-fix1-green1` (0: fmt `--check`, clippy `-D warnings`, `--lib` 1.154 qua, 0 đỏ, 15 ignored, rồi ba test G-2/mục 1/mục
+    6 với `--nocapture`), `pathb3-fix1-mut1` (101, đột biến mục 3), `pathb3-fix1-ab-main`, `pathb3-fix1-ab-head` (0, xem A/B), `pathb3-fix1-gate1` (0, gate dưới).
+  - **Gate.** `pathb3-fix1-gate1` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`; cây ở `f2bcc13` cộng mục này chưa commit, chỉ
+    `changes/WP-PATH.md`): fmt `--check`, clippy `-D warnings`, doc `-D warnings`, `MACON_REQUIRE_GPU=1 cargo test --workspace
+    --locked -- --nocapture`, boundaries ("Ranh giới kiến trúc: OK"), unittest `tools` (282 OK), CODEMAP `--check` (khớp),
+    `check_user_docs` (OK), wasm `cargo check` với `-D warnings`, nối bằng `&&`, không lọc qua grep. 37 nhóm test: 1.520 qua (b3:
+    1.515), 0 đỏ, 32 ignored; không dòng `FAILED`, không `Traceback`. 31 dòng `panicked` đều là test chủ ý gây panic có sẵn
+    (`shadow_ref` 19, `gpu::targets` 6, `resource::table` 3, `offscreen::retained_tests` 3). Dòng "check_user_docs: 1 vi phạm" là
+    ca thử của chính công cụ. `SKIPPED-CAPABILITY` chỉ là `msaa-scissor-leak` đã biết của llvmpipe và VRAM của adapter phần mềm.
+    Test `gpu::lock` xanh ngay lượt đầu.
+  - **A/B `rt1_ab` (I-P1), cùng cách chạy như b3:** hai cây `git archive` (`origin/main` `78b0fb4`, vẫn là main hiện tại sau
+    `git fetch`, và HEAD `f2bcc13`; `rt1_ab.rs` giống nhau ở hai cây); lệnh `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked
+    --test offscreen rt1_ab -- --ignored --nocapture --test-threads=1 && sha256sum target/tmp/rt1-ab/*`; cả hai `2 passed`,
+    `REMOTE_EXIT=0`. **82/82 tệp giống từng SHA-256** (81 ảnh và `flood_first.err`). Không dùng bản `rt1_ab.rs` in số liệu tạm
+    của b3 (không còn), nên lần này không so dòng `FrameStats`/`ResourceStats`.
+  - **API công khai:** `git diff 6ff821b..HEAD` không có dòng `pub` nào thêm hay bỏ (trừ `pub(crate)`/`pub(super)`). Không đổi
+    Cargo, deny, `.github`, golden.
+  - **Chưa kiểm ở b3 fix1:** `instance_room` ở 4 mẫu trên GPU (test GPU chỉ ở `Off` với `R`; phần ô rảnh nhiều mẫu chỉ có
+    test CPU của sổ pool); các mục "chưa kiểm" của b3 vẫn còn.
 - Kết quả b4–b9: chưa có.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
