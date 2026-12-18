@@ -657,6 +657,10 @@ impl PathPrimitive {
 
 - **I-P1** Display list không có path ⇒ ảnh, mô tả pipeline (không pipeline path nào được tạo), số pass, số submit, số
   lượt, `instance_bytes`, `buffers_created`, `targets_created`, byte giữ: **giống hệt `main`**, ở `Off` và ở `Auto`.
+  *Điều kiện (b5 fix4):* ở `Auto`, I-P1 áp dụng cho chuỗi khung chưa từng có khung vẽ 4 mẫu. Sau một khung 4 mẫu, attachment
+  của nó ở lại pool như ô rảnh, nên byte giữ cao hơn `Off` đúng bằng byte các attachment đó; chúng được thả theo thang thả ô
+  rảnh chung với texture viewport (`idle > N_IDLE` = 2, tức cuối khung thứ ba không dùng nó, hoặc tuổi `≥ T_IDLE` = 1 s), và
+  từ đó byte giữ bằng `Off` (test `auto_attachments_after_a_path_frame_age_out_like_off`, đồng hồ ảo).
 - **I-P2** Path không thêm pass. Số lượt vẽ = số lượt `Path` sau gộp (tất định theo list và clip).
 - **I-P3** Trên nền đặc và adapter thoả tiền đề của 3.14: ảnh GPU của một path = tham chiếu CPU của **cùng lưới** (cùng số mẫu)
   ≤ 3/255 ở pixel có mỗi mẫu nhận tối đa 2 lần trộn, và nằm trong khoảng trộn (6.1) ở pixel có nhiều lần trộn hơn; trừ pixel có
