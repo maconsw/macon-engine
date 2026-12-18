@@ -2720,6 +2720,90 @@ mod tests {
     }
 
     #[test]
+    fn a_curve_and_its_chord_that_cross_are_a_far_pair() {
+        // Bézier bậc 3 từ (0, 0) tới (30, 0), điểm điều khiển (10, 10), (20, −10): cắt dây cung (cạnh đóng, cùng hai đầu
+        // mút) ở lòng, tại (15, 0). Chung đầu mút không loại được cặp này.
+        let mut b = PathBuilder::new();
+        b.move_to(pt(0.0, 0.0))
+            .cubic_to(pt(10.0, 10.0), pt(20.0, -10.0), pt(30.0, 0.0))
+            .close();
+        let path = b.finish().expect("path");
+        assert_eq!(pair_count_of(&path).far, 1);
+        assert!(matches!(
+            fill_with_pair_cap(&path, 0),
+            Err(Error::Budget(_))
+        ));
+    }
+
+    /// `k` cánh hoa từ cùng một tâm: mỗi cánh là một đường con gồm Bézier bậc 3 từ tâm ra và cạnh đóng về tâm; điểm
+    /// điều khiển lệch ±1,2 rad nên các cánh cắt nhau ở lòng. Mọi đoạn chung đầu mút ở tâm.
+    fn fan(k: usize) -> Path {
+        let hub = pt(500.0, 500.0);
+        let at = |a: f32| pt(500.0 + 400.0 * a.cos(), 500.0 + 400.0 * a.sin());
+        let mut b = PathBuilder::new();
+        for i in 0..k {
+            let a = i as f32 / k as f32 * std::f32::consts::TAU;
+            b.move_to(hub)
+                .cubic_to(at(a + 1.2), at(a - 1.2), at(a))
+                .close();
+        }
+        b.finish().expect("path")
+    }
+
+    #[test]
+    fn curves_fanning_out_of_one_vertex_are_far_pairs() {
+        // Mọi hộp bao chứa tâm nên mọi cặp đoạn chồng hộp bao. Cặp xa: mỗi cánh một cặp (đường cong với dây cung của nó,
+        // chung cả hai đầu mút), mọi cặp hai đường cong của hai cánh, mọi cặp đường cong với cạnh đóng của cánh khác:
+        // `k + 3·k(k − 1)/2`. Hai cạnh đóng chỉ chạm nhau ở tâm: không tính.
+        let small = fan(40);
+        assert_eq!(pair_count_of(&small).far, 40 + 3 * 40 * 39 / 2);
+        measured("fan 40 fill", || {
+            small.fill_mesh(FillRule::NonZero, 1.0, 0.1)
+        })
+        .expect("2.380 far pairs are within the pair cap");
+        // 100 cánh: 14.950 cặp xa, trên trần 4.096: bị từ chối ở bước đếm, trước khi gọi lyon.
+        let big = fan(100);
+        assert_eq!(pair_count_of(&big).far, 100 + 3 * 100 * 99 / 2);
+        let result = measured("fan 100 fill", || {
+            big.fill_mesh(FillRule::NonZero, 1.0, 0.1)
+        });
+        assert!(
+            matches!(&result, Err(Error::Budget(m)) if m.contains("overlapping pairs")),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn lines_sharing_an_endpoint_are_far_only_when_they_overlap() {
+        // Hai tam giác chung đỉnh (0, 0), quay về hai phía: các cạnh thẳng chung đầu mút chỉ chạm nhau ở đó.
+        let mut b = PathBuilder::new();
+        b.move_to(pt(0.0, 0.0))
+            .line_to(pt(10.0, 0.0))
+            .line_to(pt(10.0, 10.0))
+            .close();
+        b.move_to(pt(0.0, 0.0))
+            .line_to(pt(-10.0, 0.0))
+            .line_to(pt(-10.0, -10.0))
+            .close();
+        let touching = b.finish().expect("path");
+        assert_eq!(pair_count_of(&touching).far, 0);
+        // Tam giác thứ hai dùng lại đúng cạnh (0, 0)–(10, 0) của tam giác thứ nhất (chồng khít, chung cả hai đầu mút, không
+        // liền nhau trong path): cặp xa. Hai cặp xa khác là cạnh chéo của tam giác này chạm góc hộp bao của cạnh đứng tam
+        // giác kia ở (10, 0), không chung đầu mút: 3.
+        let mut b = PathBuilder::new();
+        b.move_to(pt(0.0, 0.0))
+            .line_to(pt(10.0, 0.0))
+            .line_to(pt(10.0, 10.0))
+            .close();
+        b.move_to(pt(0.0, 0.0))
+            .line_to(pt(10.0, 0.0))
+            .line_to(pt(10.0, -10.0))
+            .close();
+        let shared_edge = b.finish().expect("path");
+        assert_eq!(pair_count_of(&shared_edge).far, 3);
+    }
+
+    #[test]
     fn flatten_step_cap_is_two_to_the_eighteenth() {
         assert_eq!(MAX_FLATTEN_STEPS, 1 << 18);
         // ≈ 274.000 bước ước lượng: dưới trần cũ 2^21, trên trần mới; bị từ chối bởi trần bước, trước mọi phép
