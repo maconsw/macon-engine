@@ -1111,8 +1111,9 @@ mod tests {
         // 1 − 100/2 × 4 = −199, nên 20 − 199 < 0.
         let mut negative = StrokeStyle::new(2.0).expect("style");
         negative.width = -100.0;
+        // Miter limit không hợp lệ với độ rộng hợp lệ (không gộp với độ rộng âm, để mỗi điều kiện được thử riêng;
+        // ca ngoài scissor ở `stroke_width_in_pixels_is_checked_like_tessellation_before_culling`).
         let mut low_miter = StrokeStyle::new(2.0).expect("style");
-        low_miter.width = -100.0;
         low_miter.miter_limit = 0.5;
         let requests = [
             inside(MeshStyle::Stroke(negative), 1.0),
@@ -1142,6 +1143,58 @@ mod tests {
             ..PathRequest::new(&far, stroke, 1.0)
         };
         assert_eq!(frame(&mut cache, None, &[request]), [Kind::Culled]);
+    }
+
+    #[test]
+    fn stroke_width_in_pixels_is_checked_like_tessellation_before_culling() {
+        // Path [0, 1]² gần gốc, scissor [10, 100]²: với kiểu hợp lệ path nằm hẳn ngoài scissor. Kiểu nét mà tessellation
+        // từ chối (`InvalidPath`) phải tới đường kiểm tra lỗi, không được `Culled`, dù từng thừa số tự nó hợp lệ.
+        let p = square(0.0, 0.0, 1.0);
+        let outside = |style: StrokeStyle, scale: f32| PathRequest {
+            scissor: [10.0, 10.0, 100.0, 100.0],
+            ..PathRequest::new(&p, MeshStyle::Stroke(style), scale)
+        };
+        let valid = StrokeStyle::new(2.0).expect("style");
+        // Miter limit không hợp lệ với độ rộng hợp lệ (trường công khai, sửa sau `new`).
+        let mut low_miter = valid;
+        low_miter.miter_limit = 0.5;
+        let mut nan_miter = valid;
+        nan_miter.miter_limit = f32::NAN;
+        let cases = [
+            ("miter 0,5", outside(low_miter, 1.0)),
+            ("miter NaN", outside(nan_miter, 1.0)),
+            // `width × scale` hụt về 0 ở `f32` (1e-60 dưới số `f32` nhỏ nhất) dù cả hai thừa số hữu hạn dương.
+            (
+                "tích hụt về 0",
+                outside(StrokeStyle::new(1.0e-30).expect("style"), 1.0e-30),
+            ),
+            // Tích vượt `MAX_PIXEL_COORD`: vô cực ở `f32`, và hữu hạn mà vượt 1e7.
+            (
+                "tích vô cực",
+                outside(StrokeStyle::new(1.0e30).expect("style"), 1.0e10),
+            ),
+            (
+                "tích vượt giới hạn",
+                outside(StrokeStyle::new(3.0e6).expect("style"), 4.0),
+            ),
+        ];
+        for (what, request) in &cases {
+            let mut cache = PathCache::new();
+            cache.begin_frame(None);
+            let drawn = cache.draw(request, &mut |_| true);
+            assert!(
+                matches!(drawn, Drawn::Failed(Error::InvalidPath(_))),
+                "{what}: {drawn:?}"
+            );
+            cache.end_frame();
+            assert_eq!(cache.counters().culled, 0, "{what}");
+        }
+        // Đối chứng: kiểu hợp lệ ở cùng chỗ bị cull.
+        let mut cache = PathCache::new();
+        assert_eq!(
+            frame(&mut cache, None, &[outside(valid, 1.0)]),
+            [Kind::Culled]
+        );
     }
 
     #[test]
