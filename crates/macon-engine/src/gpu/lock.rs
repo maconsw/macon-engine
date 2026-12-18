@@ -84,8 +84,9 @@ pub(crate) fn before_destroy() {
 }
 
 /// Đặt (`Some`) hoặc bỏ (`None`) điểm quan sát huỷ texture của luồng hiện tại (xem [`before_destroy`]).
-// Chỉ test dùng luồng gọi; wasm32 không có luồng (ADR 0018).
-#[cfg(all(test, not(target_arch = "wasm32")))]
+// Chỉ test dùng luồng gọi; wasm32 không có luồng nên không ai gọi (ADR 0018).
+#[cfg(test)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn set_destroy_hook(hook: Option<DestroyHook>) {
     ON_DESTROY.with(|slot| *slot.borrow_mut() = hook);
 }
@@ -101,8 +102,9 @@ fn before_lock() {
 
 /// Đặt (`Some`) hoặc bỏ (`None`) điểm quan sát `lock_gpu` của luồng hiện tại: test dùng nó để biết chắc
 /// một thao tác có lấy khoá GPU, không dựa vào thời gian chờ.
-// Chỉ test dùng luồng gọi; wasm32 không có luồng (ADR 0018).
-#[cfg(all(test, not(target_arch = "wasm32")))]
+// Chỉ test dùng luồng gọi; wasm32 không có luồng nên không ai gọi (ADR 0018).
+#[cfg(test)]
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn set_lock_hook(hook: Option<Box<dyn Fn()>>) {
     ON_LOCK.with(|slot| *slot.borrow_mut() = hook);
 }
