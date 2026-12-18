@@ -826,17 +826,37 @@ fn auto_gives_attachments_only_to_path_layers() {
 
 /// Chi phí CPU của cờ lớp (`Gpu::msaa_layers`, review pathb5-r1), quan sát bằng cấu trúc nội bộ, không đo thời gian: `Off`
 /// trả về trước khi đặt cờ như trước b5, nên vector cờ không bao giờ được cấp phát (dung lượng 0) kể cả khi list có path và
-/// viewport; không khung nào chép cờ khi không có attachment (`Off`, khung không path của `Auto`). Khung có path ở `Auto`
-/// được cấp attachment thì chép: bộ đếm sống.
+/// viewport; không khung nào chép cờ khi không có attachment (`Off`, khung không path của `Auto`). `X4` xin 4 mẫu cho MỌI
+/// pass (review pathb5-r3): không đặt và không chép cờ, kể cả ở khung có attachment. Khung có path ở `Auto` được cấp
+/// attachment thì chép: bộ đếm sống.
 #[test]
 fn layer_flags_cost_nothing_without_attachments() {
     let _watchdog = crate::gpu::test_watchdog();
-    let (Some(mut off), Some(mut auto)) =
-        (renderer_at(Msaa::Off, true), renderer_at(Msaa::Auto, true))
-    else {
+    let (Some(mut off), Some(mut x4), Some(mut auto)) = (
+        renderer_at(Msaa::Off, true),
+        renderer_at(Msaa::X4, true),
+        renderer_at(Msaa::Auto, true),
+    ) else {
         return;
     };
-    let (mut text_off, mut text_auto) = (text_system(), text_system());
+    let (mut text_off, mut text_x4, mut text_auto) = (text_system(), text_system(), text_system());
+    let four = [MSAA_SAMPLES; 4];
+    for (frame, (in_a, in_root)) in [(true, true), (false, false)].into_iter().enumerate() {
+        let what = format!("X4, khung {frame}");
+        let (got, _) = draw(
+            &mut x4,
+            &layered(in_a, in_root, frame as f32 / 8.0),
+            SIZE,
+            &mut text_x4,
+        );
+        image(got, &what);
+        assert_eq!(x4.gpu.drawn_samples, four, "{what}");
+        assert_eq!(
+            (x4.gpu.layer_flags_capacity(), x4.gpu.layer_flag_copies),
+            (0, 0),
+            "{what}: X4 đặt hay chép cờ lớp"
+        );
+    }
     for (frame, (in_a, in_root)) in [(true, true), (true, false), (false, false)]
         .into_iter()
         .enumerate()
