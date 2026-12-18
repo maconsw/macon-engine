@@ -353,10 +353,15 @@ impl PathPrimitive {
     đã tự xin trong chuỗi còn nhỏ hơn số path hoãn ở khung đầu chuỗi. Vậy số khung tự xin của **mỗi chuỗi** ≤ số path hoãn ở khung
     đầu chuỗi đó, mỗi đợt có ≤ `1 + MAX_CHAIN_RESTARTS` chuỗi, nên mỗi đợt dừng kể cả khi mỗi khung là các `Path` mới; số đợt thì
     do bên ngoài quyết. Tập khoá là multiset `PathKey` đã tới `draw_screened` trong khung, so bằng dấu cộng vòng của băm cố định
-    (không phụ thuộc thứ tự; path bị cull không vào). Đủ điều kiện hội tụ (kể cả khi list đổi ở khung tự xin rồi giữ nguyên) thì
-    chuỗi vẽ xong trước khi chạm van. Thiếu điều kiện thì van có thể chạm: dừng xin, ảnh thiếu path, `paths_deferred` còn lớn hơn
-    0 nên ứng dụng thấy được. Cận số lần mở lại là hằng chứ không phải cận tổng số khung tự xin: một chuỗi hợp lệ cần tới `N`
-    khung với `N` không bị chặn bởi hằng nào, nên cận tổng bằng hằng sẽ phá cam kết hội tụ (b3 fix2, mục 10).
+    (không phụ thuộc thứ tự; path bị cull không vào). Đủ điều kiện hội tụ (kể cả khi list đổi ở khung tự xin rồi giữ nguyên, trừ
+    ngoại lệ ngay dưới) thì chuỗi vẽ xong trước khi chạm van. **Ngoại lệ:** cam kết hội tụ cho list vừa đổi chỉ áp khi chưa hết
+    `MAX_CHAIN_RESTARTS` lần mở lại trong đợt; ứng dụng đổi list liên tục sau lần mở thứ 4 thì lần đổi kế tiếp không mở chuỗi
+    mới, van có thể thôi xin ngay ở khung đầu của list mới (vd. chuỗi đang chạy bắt đầu với 1 path hoãn và đã xin 1 khung), và
+    phần path hoãn còn lại chờ khung do ứng dụng tự yêu cầu; khung đó mở đợt mới nên list giữ nguyên lại được tự xin tới hội tụ.
+    Trần này giữ có chủ ý: nó là cận trên bảo đảm đợt tự xin luôn dừng khi ứng dụng liên tục tạo `Path` mới (b3 fix3, mục 10).
+    Thiếu điều kiện thì van có thể chạm: dừng xin, ảnh thiếu path, `paths_deferred` còn lớn hơn 0 nên ứng dụng thấy được. Cận
+    số lần mở lại là hằng chứ không phải cận tổng số khung tự xin: một chuỗi hợp lệ cần tới `N` khung với `N` không bị chặn
+    bởi hằng nào, nên cận tổng bằng hằng sẽ phá cam kết hội tụ (b3 fix2, mục 10).
   - **Ai xin khung kế tiếp**: hôm nay bộ vẽ không tự xin khung; yêu cầu redraw đi từ lệnh của ứng dụng
     (`headless.rs:1242-1253`, `outcome.request_redraw`). Hoãn cần một kênh mới "khung chưa đủ, xin khung tiếp" từ bộ vẽ
     tới vòng lặp cửa sổ và headless. b3 đọc mã vòng lặp (`platform`, `headless`) để chọn chỗ nối trong ranh giới của
@@ -670,7 +675,10 @@ impl PathPrimitive {
   - *hội tụ, có điều kiện*: list (gồm kiểu, clip), scale và cỡ đích không đổi, cửa sổ không chuyển sang `Hidden`, không path nào bị từ
     chối chỗ ⇒ mọi path có kết quả sau tối đa `N` khung, `N` = số path trượt cache ở khung đầu;
   - *redraw, không điều kiện*: trong mỗi chuỗi redraw, số khung bộ vẽ tự xin ≤ số path hoãn ở khung đầu chuỗi; mỗi đợt tự xin có
-    ≤ `1 + MAX_CHAIN_RESTARTS` chuỗi (chuỗi mới khi tập khoá path đổi ở khung tự xin), nên số khung tự xin liền nhau luôn hữu hạn.
+    ≤ `1 + MAX_CHAIN_RESTARTS` chuỗi (chuỗi mới khi tập khoá path đổi ở khung tự xin), nên số khung tự xin liền nhau luôn hữu hạn;
+  - *ngoại lệ của hội tụ khi list đổi*: list đổi ở khung tự xin chỉ được đếm lại với `N` mới khi đợt chưa hết
+    `MAX_CHAIN_RESTARTS` lần mở lại; ứng dụng đổi list liên tục sau lần mở thứ 4 thì phần path hoãn còn lại chờ khung do ứng
+    dụng tự yêu cầu (khung đó mở đợt mới).
 - **I-P7** `Auto`: pass không có path luôn 1 mẫu và không có attachment; pass có path 4 mẫu trừ khi N4; N4 ⇒ ảnh giống
   từng byte ảnh `Off` cùng list (I-7 của WP-MSAA).
 - **I-P8** Lưới tô của lyon không chồng (bội mẫu = 1). **I-P8 là đích của b2; ở b1 có 2 ca đã biết** (PM, 2026-12-18): b1 kiểm

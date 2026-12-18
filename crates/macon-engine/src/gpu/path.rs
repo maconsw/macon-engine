@@ -822,6 +822,11 @@ impl PathCache {
 /// `1 + MAX_CHAIN_RESTARTS` chuỗi, mỗi chuỗi tối đa ngần ấy khung tự xin: đợt luôn dừng, kể cả khi mỗi khung là các `Path`
 /// mới. Khung được vẽ ngay sau một lần xin mà thật ra do bên ngoài xin (ứng dụng xin cùng lúc) vẫn tính vào đợt: van chỉ
 /// chặt hơn, không lỏng hơn.
+///
+/// Ngoại lệ của cam kết hội tụ (3.5, I-P11): list vừa đổi chỉ được đếm lại với `N` mới khi đợt chưa hết
+/// [`MAX_CHAIN_RESTARTS`] lần mở lại. Lần đổi sau đó giữ chuỗi đang chạy, nên van có thể thôi xin ngay ở khung đầu của
+/// list mới (vd. chuỗi bắt đầu với 1 path hoãn và đã xin 1 khung); phần path hoãn còn lại chờ khung do ứng dụng tự yêu
+/// cầu, và khung đó mở đợt mới.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct RedrawValve {
     /// Khung vẽ gần nhất có xin khung tiếp.
