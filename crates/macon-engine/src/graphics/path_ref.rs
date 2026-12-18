@@ -2188,6 +2188,77 @@ mod tests {
         );
     }
 
+    /// Ngoại lệ `Piece::at_junction` (PM duyệt 2026-12-18): hai Bézier **liền nhau** chung đúng một chỗ nối được miễn
+    /// khỏi cặp xa, kể cả khi chúng cắt nhau ở lòng. Ca: hai cung "lò xo" cắt nhau ngay trên chỗ nối (18, 4), thành một
+    /// vòng nhỏ có số vòng quấn −2 (NonZero tô, EvenOdd thủng); ba cạnh thẳng khép đường con ở xa các cung. Miễn chỉ bỏ
+    /// hạng công theo cặp xa, lưới vẫn phải đúng: so mọi mẫu với oracle số vòng quấn (độc lập với lyon), ở cả hai luật.
+    #[test]
+    fn adjacent_curves_crossing_inside_are_exempt_and_filled_right() {
+        let segs = vec![
+            Seg::Move([8.0, 4.0]),
+            Seg::Cubic([4.0, 24.0], [22.0, 24.0], [18.0, 4.0]),
+            Seg::Cubic([14.0, 24.0], [32.0, 24.0], [28.0, 4.0]),
+            Seg::Line([28.0, 1.0]),
+            Seg::Line([8.0, 1.0]),
+            Seg::Close,
+        ];
+        let scale = 4.0;
+        let path = build(&segs).expect("path");
+        let count = path.pair_count_for_test(scale);
+        assert!(count.pairs >= 1, "{count:?}");
+        assert_eq!(count.far, 0, "cặp liền nhau được miễn: {count:?}");
+        let judges = [FillRule::NonZero, FillRule::EvenOdd].map(|rule| {
+            Judge::new(&OracleCase {
+                segs: segs.clone(),
+                style: None,
+                rule,
+                scale,
+            })
+            .expect("có lưới")
+        });
+        let target = judges[0].target;
+        assert_eq!(judges[1].target, target);
+        // Mẫu so, mẫu lệch, và mẫu trong vòng ở chỗ nối (oracle: NonZero trong, EvenOdd ngoài).
+        let (mut compared, mut lost, mut ring) = (0_usize, Vec::<String>::new(), 0_usize);
+        for mode in Mode::ALL {
+            for y in 0..target.height {
+                for x in 0..target.width {
+                    for s in 0..mode.count() {
+                        let verdicts = judges.each_ref().map(|j| j.verdict(mode, x, y, s));
+                        for (rule, verdict) in ["NonZero", "EvenOdd"].iter().zip(&verdicts) {
+                            let Some((expected, m, distance)) = *verdict else {
+                                continue;
+                            };
+                            compared += 1;
+                            if (m > 0) != expected {
+                                lost.push(format!(
+                                    "{rule} {mode:?} ({x}, {y}) mẫu {s}: oracle {expected}, bội {m}, cách biên \
+                                     {distance:.4}"
+                                ));
+                            }
+                        }
+                        if let [Some((true, ..)), Some((false, ..))] = verdicts {
+                            ring += 1;
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!(
+            "adjacent crossing curves: {count:?}, {compared} mẫu so, {ring} mẫu trong vòng, {} mẫu lệch",
+            lost.len()
+        );
+        assert!(
+            lost.is_empty(),
+            "{} mẫu lệch:\n{}",
+            lost.len(),
+            lost[..lost.len().min(5)].join("\n")
+        );
+        // Không qua rỗng: vòng ở chỗ nối có mẫu được so, tức hai cung thật sự cắt nhau.
+        assert!(ring > 100, "{ring} mẫu trong vòng");
+        assert!(compared > 10_000, "{compared} mẫu so");
+    }
+
     /// Đường con đã làm phẳng của oracle (pixel `f64`).
     struct Sub {
         points: Vec<[f64; 2]>,
