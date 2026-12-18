@@ -2338,6 +2338,61 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
     adapter phần mềm.
   - Không đổi Cargo, deny, `rust-toolchain.toml`, `.github`, API công khai; không đổi golden có sẵn nào.
   - Mục "chưa kiểm ở b4" ở trên: phần golden `path_paint_*` và test so đã xong; các phần còn lại giữ nguyên.
+- 2026-12-18, **b4 fix1: vòng sửa sau Codex pathb4-r1** ("cần sửa trước khi merge", không chặn: 4 "nên sửa", 2 nhỏ). Nhánh
+  `feat/wp-path-b4`, đầu trước vòng này `018badc`, chưa push. Cả 6 mục kiểm trên mã thật: **đúng cả 6**, không mục nào bác bỏ.
+  - **Commit.** `98b7183` (test đỏ mục 1), `eec648f` (tiền đề ảnh màu đặc, mục 2), `863d5b1` (mã mục 1), `5c904c8` (mục 3),
+    `cf6f604` (mục 5), `a57d0d5` (mục 6), `1ef8623` (mục 4), `6b90497` CODEMAP; commit ghi mục này.
+  - **Mục 1 (đúng).** `LayerRoom::admit` gọi `instance_fits(bytes + paint_bytes)` trước: thiếu chỗ cho gradient vì CPU mà GPU
+    cũng thiếu cho phần đó thì lần xin này thả ô rảnh của pool (nhánh `R` vắng, `release_next_idle`) hay thả `R` (nhánh `R`
+    sống, `Admit::admit_with_scene`: `NoFit { scene_short }`), rồi vẫn thất bại; lần xin `bytes` sau đó lẽ ra vừa mà không thả
+    gì. Sửa: kiểm chỉ đọc `instance_room(bytes + paint_bytes)` trước, chỉ khi vừa mới gọi `instance_fits` cho cả gradient; không
+    vừa thì xin `bytes` như cũ. Test `a_cpu_short_gradient_releases_nothing_for_the_solid_record` (bộ vẽ giữ `R` 4.096 B, trần
+    GPU vừa lưới + bản ghi khi vẫn giữ `R`, trần CPU vừa đúng lưới + bản ghi): path vẽ bằng `color` (`Budget` +1,
+    `effects_skipped` +1, `paths_dropped` 0), `(byte R, byte GPU giữ)` không đổi; đối chứng CPU đủ cho cả gradient thì vẽ
+    gradient và thả `R`. **Đỏ trước** (`pathb4f1-red1`, cây `eec648f`): `(0, 4194304)` thay vì `(4096, 4198400)` (`R` bị thả).
+    Nhánh `R` vắng (ô rảnh của pool) đi cùng chỗ sửa nhưng chưa có test riêng.
+  - **Mục 2 (đúng).** Ca binding 512 B lấy `want` và `got` từ cùng bộ vẽ bị giới hạn. Thêm tiền đề trước khi dùng `want`:
+    `want` = tham chiếu CPU cùng lưới của hình vuông màu đặc (`assert_exact`), tâm hình vuông khác nền. Test xanh trên mã thật.
+  - **Đột biến** (`pathb4f1-mut1`, bản sao ngoài worktree, hai đột biến độc lập cùng một lượt; một lệnh `cargo test` lọc hai
+    test): M1 trả `LayerRoom::admit` về thứ tự cũ (bỏ `instance_room`) ⇒ test mục 1 đỏ (`(0, 4194304)`); M2 bỏ lệnh vẽ path ở
+    encode khi device không hỗ trợ gradient (`(BatchKind::Path, ..) if self.paint.supported()`) ⇒
+    `path_gradient_falls_back_to_colour` đỏ ở tiền đề mới ("binding nhỏ: màu đặc: 576 pixel lệch", ảnh là nền).
+    `REMOTE_EXIT=101`, 2/2 bị bắt. Không chạy M2 trên bản test cũ (trước `eec648f`).
+  - **Mục 3 (đúng).** `place_path` bỏ path (`paths_dropped`, không tô `color`) khi `!self.paint.storage()` hay khi buffer paint
+    không còn 32 B cho bản ghi; chỉ lùi về `color` khi bản ghi vừa mà gradient không vẽ được (binding nhỏ, trần stop, trần byte
+    của lớp, ngân sách). `paint_cap_fallback` trả cùng `FrameStopCap` cho trần stop và trần byte, và `drop_mark` tính
+    `FrameStopCap`. Sửa `RELEASE_NOTES.md`, `SDK.md` (phương án lùi và "Khi path không được vẽ"), rustdoc `PathPrimitive`
+    ("ba trường hợp sau" gồm trần stop) và rustdoc `place_path`.
+  - **Mục 4 (đúng).** Bỏ đường dẫn tuyệt đối máy dev khỏi hai mục golden ở trên; giữ tên ảnh, SHA-256 và commit `51df52a`.
+  - **Mục 5 (đúng).** Khoá dedupe là `PaintKey` (bảng stop, cờ, header đã mã hoá). Header tuyến tính phụ thuộc điểm đầu qua
+    `t0` (`linear_header`), nên gradient ngang (`dy = 0`) với hai `offset` chỉ khác theo Y cho cùng header và tải một lần. Câu
+    "khác `offset` tải hai lần" ở mục b4 trên là chưa chính xác (đúng với gradient xiên của test); sửa `SDK.md`, rustdoc
+    `encode_translated`, `PaintKey` và tài liệu test `gradient_follows_the_offset`.
+  - **Mục 6 (đúng).** So GPU với tham chiếu CPU có dung sai (3/255 mỗi kênh hay trong khoảng làm tròn khi trộn), bỏ pixel có mẫu
+    sát cạnh; gradient (G-4) bỏ thêm pixel sát điểm gián đoạn, test đòi ≤ 1 %. Sửa `SDK.md` và `RELEASE_NOTES.md` (bỏ chữ
+    "từng byte").
+  - **A/B `rt1_ab` (I-P1):** hai cây `git archive` (`origin/main` `4a4ce94`, vẫn là main sau `git fetch`, và HEAD `6b90497`;
+    `rt1_ab.rs` và `Cargo.lock` giống nhau); lệnh `MACON_REQUIRE_GPU=1 cargo test -p macon-engine --locked --test offscreen
+    rt1_ab -- --ignored --nocapture --test-threads=1 && sha256sum target/tmp/rt1-ab/*`; `pathb4f1-ab-main`, `pathb4f1-ab-head`
+    chạy lần lượt, cả hai `2 passed`, `REMOTE_EXIT=0`, dòng `Compiling` nêu đúng thư mục của từng cây. **82/82 tệp giống từng
+    SHA-256.**
+  - **Lượt remote-check** (`REMOTE_EXIT` đọc ở log): `pathb4f1-red1` (101, đỏ như trên; test mục 2 xanh), `pathb4f1-mut1` (101,
+    2/2 bị bắt), `pathb4f1-gate1` (0), `pathb4f1-ab-main`, `pathb4f1-ab-head` (0).
+  - **Gate.** `pathb4f1-gate1` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`; cây ở `6b90497`, trước commit ghi mục này, chỉ khác
+    `changes/WP-PATH.md`): fmt `--check`, clippy `--workspace --all-targets --locked -D warnings`, doc `-D warnings`,
+    `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, boundaries ("Ranh giới kiến trúc: OK"), unittest
+    `tools` (282 OK), CODEMAP `--check` (khớp), `check_user_docs` (OK), wasm `cargo check` với `-D warnings`, nối bằng `&&`,
+    không lọc qua grep. 37 nhóm test: 1.534 qua (b4 golden: 1.533, cộng 1 test mới), 0 đỏ, 32 ignored; không dòng `FAILED`,
+    không `Traceback`. 31 dòng `panicked`, cùng nơi và cùng số với `pathb4-gate1` (test chủ ý gây panic). Dòng
+    "check_user_docs: 1 vi phạm" là ca thử của chính công cụ. `SKIPPED-CAPABILITY` chỉ là `msaa-scissor-leak` đã biết của
+    llvmpipe và VRAM của adapter phần mềm. Cargo in "unused workspace dependency `macon-engine`" (cảnh báo manifest, có từ
+    trước, `Cargo.toml` không đổi).
+  - **API công khai:** `git diff 018badc..HEAD` không có dòng `pub` nào thêm hay bỏ (trừ `pub(crate)`/`pub(super)`). Không đổi
+    Cargo, deny, `rust-toolchain.toml`, `.github`, golden (ba ảnh `path_paint_*` giữ nguyên).
+  - **Chưa kiểm ở b4 fix1:** nhánh `R` vắng của mục 1 (ô rảnh của pool) chưa có test riêng; hình chữ nhật gradient
+    (`add_gradient_rect`, có từ WP-GRAD) và nhu cầu chung với bóng (`add_shadowed_rect`) vẫn gọi `instance_fits(quad + byte
+    gradient)` trước `instance_fits(quad)`, cùng dạng với mục 1 nhưng ngoài phạm vi vòng này (không sửa); WARP và GPU thật (CI
+    Windows); không khẳng định gì về cách bộ raster làm tròn. Các mục "chưa kiểm" của b4 vẫn còn.
 - Kết quả b5–b9: chưa có.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
