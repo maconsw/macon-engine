@@ -209,10 +209,10 @@ impl<'a> LayerBuild<'a> {
     }
 }
 
-/// Chỗ của khung cho byte path (`gpu/path.rs`, `FrameRoom`, 3.5) cài trên phép nhận chỗ thật của lớp
-/// ([`Gpu::instance_fits`]), với `here` byte đã dựng của lớp lúc xin. Kiểm và xin dùng cùng phép (phép nhận chỗ có thể
-/// thả tài nguyên rảnh trước khi trả lời, không giữ chỗ): byte được ghi nhận khi bên gọi ghi lưới vào lớp ngay sau lần
-/// xin được nhận, nên `used()` của lớp tăng đúng `12·V + 4·I + 32`.
+/// Chỗ của khung cho byte path (`gpu/path.rs`, `FrameRoom`, 3.5) cài trên phép nhận chỗ thật của lớp, với `here` byte đã
+/// dựng của lớp lúc hỏi. Xin chỗ ([`Gpu::instance_fits`]) có thể thả tài nguyên rảnh (ô rảnh của pool, rồi `R`) trước khi
+/// trả lời, không giữ chỗ: byte được ghi nhận khi bên gọi ghi lưới vào lớp ngay sau lần xin được nhận, nên `used()` của
+/// lớp tăng đúng `12·V + 4·I + 32`. Kiểm chỗ ([`Gpu::instance_room`], 3.4) chỉ đọc: cùng đáp án mà không thả gì.
 struct LayerRoom<'g, 'b, 't> {
     gpu: &'g mut Gpu,
     build: &'b LayerBuild<'t>,
@@ -221,7 +221,7 @@ struct LayerRoom<'g, 'b, 't> {
 
 impl FrameRoom for LayerRoom<'_, '_, '_> {
     fn fits(&mut self, bytes: u64) -> bool {
-        self.gpu.instance_fits(self.build, self.here, bytes)
+        self.gpu.instance_room(self.build, self.here, bytes)
     }
 
     fn admit(&mut self, bytes: u64) -> bool {
@@ -1576,6 +1576,24 @@ impl Gpu {
                     return false;
                 }
             }
+        }
+    }
+
+    /// Phép KIỂM chỉ đọc của [`Gpu::instance_fits`] (WP-PATH 3.4, `FrameRoom::fits` của path bị hoãn): trả đúng đáp án
+    /// mà `instance_fits` sẽ trả cho cùng `bytes`, nhưng không thả gì (không thả `R`, không thả ô rảnh của pool, không đọc
+    /// `R`). Đáp án của phép nhận chỗ đơn điệu theo phần giữ, và phép nhận chỗ chỉ thả khi còn thiếu chỗ GPU, nên đáp án
+    /// bằng phép so với phần giữ đã trừ mọi byte mà thang thả ô rảnh sẽ thả (`TargetPool::idle_reclaimable`). `R` thả được
+    /// nên không tính: "chỉ vừa khi thả `R`" (`Admission::FitsAfterShed`) là vừa, như phép nhận chỗ. Nhánh `R` sống so như
+    /// `Admit` (`Accounting::fits`), nhánh `R` vắng so như phép trước E-D3 (`Accounting::headroom`).
+    fn instance_room(&self, build: &LayerBuild<'_>, here: u64, bytes: u64) -> bool {
+        let held = self.held_without_scene().saturating_sub(
+            self.targets
+                .idle_reclaimable(self.samples, &self.frame_pins),
+        );
+        if build.live() {
+            self.acct.fits(held, here, Demand::instance(bytes))
+        } else {
+            self.acct.headroom(held, here) >= bytes
         }
     }
 

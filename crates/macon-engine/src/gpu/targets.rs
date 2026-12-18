@@ -387,6 +387,11 @@ impl TargetPool {
         }
     }
 
+    /// Tổng byte mà các lần [`TargetPool::release_next_idle`] liên tiếp sẽ thả, không thả gì (`PoolBook::idle_reclaimable`).
+    pub(crate) fn idle_reclaimable(&self, samples: u32, pins: &FramePins) -> u64 {
+        self.book.idle_reclaimable(samples, pins)
+    }
+
     /// Bậc 0 của thang (WP-MSAA 3.5): thả attachment nhiều mẫu rảnh, trả số byte đã thả (0: không có, không làm gì thêm).
     pub(crate) fn release_idle_msaa(&mut self, pins: &FramePins) -> u64 {
         let freed = self.book.release_idle_msaa(pins);

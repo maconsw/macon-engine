@@ -644,6 +644,20 @@ impl<Q: Quota> PoolBook<Q> {
         }
     }
 
+    /// Tổng byte mà các lần `TargetPool::release_next_idle(samples, pins)` liên tiếp sẽ thả, KHÔNG thả gì (phép kiểm chỉ
+    /// đọc, WP-PATH 3.4): mọi attachment nhiều mẫu tạm không bị pin, cộng mọi ô tạm không bị pin khác khi `samples > 1`.
+    /// Bão hoà.
+    pub(crate) fn idle_reclaimable(&self, samples: u32, pins: &FramePins) -> u64 {
+        saturating_sum(self.slots.iter().enumerate().filter_map(|(i, slot)| {
+            let slot = slot.as_ref()?;
+            let picked = samples > 1 || slot.desc.samples > 1;
+            (slot.lifetime() == TargetLifetime::Transient
+                && picked
+                && !pins.contains(PoolSlot::at(i)))
+            .then(|| slot.desc.bytes())
+        }))
+    }
+
     /// Thả mọi ô tạm không bị pin mà `pick` nhận; trả số byte đã thả.
     fn release_idle_where(&mut self, pins: &FramePins, pick: impl Fn(&TargetDesc) -> bool) -> u64 {
         let mut freed = 0_u64;

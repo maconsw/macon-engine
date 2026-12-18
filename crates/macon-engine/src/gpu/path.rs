@@ -256,10 +256,12 @@ impl CachedMesh {
 /// **ghi nhận**: path bị hoãn vì thiếu công không được giữ chỗ, nhưng vẫn phải biết có chỗ hay không để thiếu chỗ
 /// (`Refused`) đứng trước thiếu công (`Deferred`).
 pub(crate) trait FrameRoom {
-    /// `bytes` byte khung có vừa chỗ không. KHÔNG ghi nhận chỗ: kết quả của các phép xin chỗ sau không đổi vì lần
-    /// kiểm này (được thả tài nguyên rảnh trước khi trả lời, như khi xin chỗ).
+    /// `bytes` byte khung có vừa chỗ không: cùng đáp án với [`FrameRoom::admit`] ở cùng trạng thái, nhưng chỉ KIỂM (3.4):
+    /// không ghi nhận chỗ và không đổi trạng thái tài nguyên (không thả `R` hay ô rảnh của pool), nên kết quả của các
+    /// phép xin chỗ sau không đổi vì lần kiểm này.
     fn fits(&mut self, bytes: u64) -> bool;
-    /// Xin chỗ cho `bytes` byte khung; `true` là đã ghi nhận.
+    /// Xin chỗ cho `bytes` byte khung; `true` là đã ghi nhận. Được thả tài nguyên rảnh trước khi trả lời (b3: thang của
+    /// phép nhận chỗ, rồi `R`).
     fn admit(&mut self, bytes: u64) -> bool;
 }
 
