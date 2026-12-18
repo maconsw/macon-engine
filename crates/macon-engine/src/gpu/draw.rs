@@ -219,9 +219,11 @@ impl<'a> LayerBuild<'a> {
 /// `R`) trước khi trả lời, không giữ chỗ: byte được ghi nhận khi bên gọi ghi lưới vào lớp ngay sau lần xin được nhận, nên
 /// `used()` của lớp tăng đúng ngần ấy. Kiểm chỗ ([`Gpu::instance_room`], 3.4) chỉ đọc: cùng đáp án mà không thả gì.
 ///
-/// Path có gradient chưa có trong lớp (3.8 bước 4): lần xin chỗ hỏi trước `12·V + 4·I + 32 + paint_bytes`; không vừa thì
-/// hỏi lại không có `paint_bytes`, vừa thì nhận và ghi `paint_refused` (gradient lùi `Budget`, path vẽ bằng `color`). Kiểm
-/// chỗ của path bị hoãn chỉ hỏi phần không có gradient: path vẽ được khi phần đó vừa.
+/// Path có gradient chưa có trong lớp (3.8 bước 4): lần xin chỗ KIỂM trước (chỉ đọc, [`Gpu::instance_room`])
+/// `12·V + 4·I + 32 + paint_bytes`, và chỉ khi vừa mới xin chỗ cho cả gradient (có thể thả); không vừa thì xin chỗ không có
+/// `paint_bytes`, vừa thì nhận và ghi `paint_refused` (gradient lùi `Budget`, path vẽ bằng `color`). Nhờ vậy tài nguyên chỉ
+/// bị thả cho cấu hình được chọn: gradient thiếu chỗ (vd. ngân sách CPU) không làm thả `R` hay ô rảnh khi lưới và bản ghi
+/// màu đặc vốn vừa. Kiểm chỗ của path bị hoãn chỉ hỏi phần không có gradient: path vẽ được khi phần đó vừa.
 struct LayerRoom<'g, 'b, 't> {
     gpu: &'g mut Gpu,
     build: &'b LayerBuild<'t>,
@@ -266,14 +268,15 @@ impl FrameRoom for LayerRoom<'_, '_, '_> {
             return false;
         }
         let bytes = frame_bytes(vertices, indices);
-        if self.paint_bytes > 0
-            && self.gpu.instance_fits(
-                self.build,
-                self.here,
-                bytes.saturating_add(self.paint_bytes),
-            )
-        {
-            return true;
+        // Cả gradient chỉ được xin (có thể thả tài nguyên) khi phép kiểm chỉ đọc đã thấy vừa: thiếu chỗ cho gradient (vd.
+        // CPU) thì không thả gì vì nó trước khi xin chỗ cho lưới và bản ghi màu đặc (Codex pathb4-r1 mục 1).
+        if self.paint_bytes > 0 {
+            let with_paint = bytes.saturating_add(self.paint_bytes);
+            if self.gpu.instance_room(self.build, self.here, with_paint)
+                && self.gpu.instance_fits(self.build, self.here, with_paint)
+            {
+                return true;
+            }
         }
         let fits = self.gpu.instance_fits(self.build, self.here, bytes);
         self.paint_refused = fits && self.paint_bytes > 0;
