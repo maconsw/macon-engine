@@ -875,6 +875,18 @@ impl Gpu {
         self.shadow.budget_fallbacks()
     }
 
+    /// Bộ đếm path của khung gần nhất (chỉ test). CHƯA CÀI (test đỏ của WP-PATH b3).
+    #[cfg(test)]
+    pub(crate) fn path_counters(&self) -> super::PathCounters {
+        super::PathCounters::default()
+    }
+
+    /// Có biến thể nào của pipeline path đã được tạo chưa (chỉ test). CHƯA CÀI (test đỏ của WP-PATH b3).
+    #[cfg(test)]
+    pub(crate) fn path_pipeline_created(&self) -> bool {
+        false
+    }
+
     /// Có biến thể nào (1 hay 4 mẫu) của pipeline gradient đã được tạo chưa (chỉ test).
     #[cfg(test)]
     pub(crate) fn paint_pipeline_created(&self) -> bool {

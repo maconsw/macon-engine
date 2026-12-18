@@ -495,6 +495,16 @@ impl OffscreenRenderer {
             .expect("đăng ký cache macon.scene_target");
     }
 
+    /// Đặt công tessellation tối đa mỗi khung cho các lần vẽ sau (chỉ test). CHƯA CÀI (test đỏ của WP-PATH b3).
+    #[cfg(test)]
+    pub(crate) fn set_path_frame_budget(&mut self, _budget: Option<u64>) {}
+
+    /// Bộ vẽ có xin khung tiếp để vẽ path bị hoãn không (chỉ test). CHƯA CÀI (test đỏ của WP-PATH b3).
+    #[cfg(test)]
+    pub(crate) fn wants_path_frame(&self) -> bool {
+        false
+    }
+
     /// Bộ vẽ tạo sau đó trên luồng này xin device không có storage buffer (chỉ test).
     #[cfg(test)]
     pub(crate) fn request_no_storage_buffers(enabled: bool) {
@@ -918,6 +928,8 @@ mod msaa_scene_tests;
 mod msaa_tests;
 #[cfg(test)]
 mod paint_tests;
+#[cfg(test)]
+mod path_tests;
 #[cfg(test)]
 mod plan_tests;
 #[cfg(test)]

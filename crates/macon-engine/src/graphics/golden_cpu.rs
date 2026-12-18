@@ -29,7 +29,9 @@ use std::path::PathBuf;
 
 use crate::geometry::{Color, Point};
 use crate::graphics::gradient::{GradientStop, LinearGradient, Paint, RadialGradient, Spread};
-use crate::graphics::path::{FillRule, LineCap, LineJoin, Mesh, Path, PathBuilder, StrokeStyle};
+use crate::graphics::path::{
+    FillRule, LineCap, LineJoin, Mesh, Path, PathBuilder, PathStyle, StrokeStyle,
+};
 
 pub(crate) const SCALES: [(f32, &str); 4] =
     [(1.0, "1x"), (1.25, "1_25x"), (1.5, "1_5x"), (2.0, "2x")];
@@ -361,47 +363,50 @@ fn thin_curve(origin: Point) -> Path {
     b.finish().expect("thin curve")
 }
 
-/// Sáu ô path: sao NonZero, sao EvenOdd, cong Bézier, zigzag miter/butt, zigzag round/round, nét
-/// mảnh 0,5 dp đầu vuông. Trả về các lưới ở pixel vật lý.
-pub(crate) fn path_meshes(scale: f32) -> Vec<Mesh> {
+/// Sáu ô path dưới dạng path (dp) và kiểu: sao NonZero, sao EvenOdd, cong Bézier, zigzag miter/butt, zigzag
+/// round/round, nét mảnh 0,5 dp đầu vuông. Mỗi path đã đặt sẵn ở góc ô của nó (không cần `offset`). Bộ vẽ GPU dựng
+/// lại cùng các ô bằng `PathPrimitive` từ đây.
+pub(crate) fn path_shapes() -> Vec<(Path, PathStyle)> {
     let origin = |index: usize| {
         pt(
             (index % PATH_COLS) as f32 * PATH_CELL,
             (index / PATH_COLS) as f32 * PATH_CELL,
         )
     };
-    let tolerance = 0.05;
     let wide = StrokeStyle::new(4.0).expect("style");
     vec![
-        star(origin(0))
-            .fill_mesh(FillRule::NonZero, scale, tolerance)
-            .expect("mesh"),
-        star(origin(1))
-            .fill_mesh(FillRule::EvenOdd, scale, tolerance)
-            .expect("mesh"),
-        blob(origin(2))
-            .fill_mesh(FillRule::NonZero, scale, tolerance)
-            .expect("mesh"),
-        zigzag(origin(3))
-            .stroke_mesh(&wide, scale, tolerance)
-            .expect("mesh"),
-        zigzag(origin(4))
-            .stroke_mesh(
-                &wide.with_join(LineJoin::Round).with_cap(LineCap::Round),
-                scale,
-                tolerance,
-            )
-            .expect("mesh"),
-        thin_curve(origin(5))
-            .stroke_mesh(
-                &StrokeStyle::new(0.5)
+        (star(origin(0)), PathStyle::Fill(FillRule::NonZero)),
+        (star(origin(1)), PathStyle::Fill(FillRule::EvenOdd)),
+        (blob(origin(2)), PathStyle::Fill(FillRule::NonZero)),
+        (zigzag(origin(3)), PathStyle::Stroke(wide)),
+        (
+            zigzag(origin(4)),
+            PathStyle::Stroke(wide.with_join(LineJoin::Round).with_cap(LineCap::Round)),
+        ),
+        (
+            thin_curve(origin(5)),
+            PathStyle::Stroke(
+                StrokeStyle::new(0.5)
                     .expect("style")
                     .with_cap(LineCap::Square),
-                scale,
-                tolerance,
-            )
-            .expect("mesh"),
+            ),
+        ),
     ]
+}
+
+/// Lưới của sáu ô [`path_shapes`] ở pixel vật lý (tolerance 0,05 px).
+pub(crate) fn path_meshes(scale: f32) -> Vec<Mesh> {
+    let tolerance = 0.05;
+    path_shapes()
+        .into_iter()
+        .map(|(path, style)| {
+            match style {
+                PathStyle::Fill(rule) => path.fill_mesh(rule, scale, tolerance),
+                PathStyle::Stroke(stroke) => path.stroke_mesh(&stroke, scale, tolerance),
+            }
+            .expect("mesh")
+        })
+        .collect()
 }
 
 /// Độ phủ mỗi pixel của hợp các tam giác trong `meshes` (một lưới = một lớp màu).

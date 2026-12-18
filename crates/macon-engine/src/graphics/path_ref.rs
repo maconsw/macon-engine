@@ -2008,6 +2008,8 @@ mod tests {
         segs: Vec<Seg>,
         rule: FillRule,
         scale: f32,
+        /// Lưới tô (pixel, `offset = 0`), nếu dựng được.
+        mesh: Option<Mesh>,
         raster: Result<Raster, String>,
     }
 
@@ -2024,18 +2026,22 @@ mod tests {
                     FillRule::EvenOdd
                 };
                 let scale = SCALE_CHOICES[rng.below(4)];
-                let raster = build(&segs)
+                let mesh = build(&segs)
                     .ok_or_else(|| "PathBuilder::finish từ chối".to_string())
                     .and_then(|p| {
                         p.fill_mesh(rule, scale, MESH_TOLERANCE)
                             .map_err(|e| format!("fill_mesh: {e}"))
-                    })
-                    .map(|mesh| Raster::from_mesh(&mesh, mesh_target(&mesh)));
+                    });
+                let raster = mesh
+                    .as_ref()
+                    .map(|mesh| Raster::from_mesh(mesh, mesh_target(mesh)))
+                    .map_err(Clone::clone);
                 FillCase {
                     case,
                     segs,
                     rule,
                     scale,
+                    mesh: mesh.ok(),
                     raster,
                 }
             })
@@ -2051,6 +2057,58 @@ mod tests {
     const FULL_COVERAGE_CASES: [usize; 2] = [705, 1767];
     /// Số mẫu ngẫu nhiên so vùng phủ ở mỗi lưới khác của [`fill_cases`].
     const COVERAGE_SAMPLES: usize = 128;
+
+    /// Dịch (dp ở scale 1, không chia hết cho `1/2^SNAP_BITS` px, cả âm) của [`fill_meshes_never_overlap_at_odd_offsets`].
+    /// Mỗi lưới còn dời thêm `+4` px nguyên để nằm trọn trong đích (phần lẻ của toạ độ, thứ quyết định snap, không đổi).
+    const ODD_OFFSETS: [[f32; 2]; 4] = [
+        [1.0 / 512.0, -1.0 / 512.0],
+        [1.0 / 3.0, -1.0 / 3.0],
+        [0.1, -0.1],
+        [-2.6, 0.7],
+    ];
+
+    /// I-P8 với `offset` (bắt buộc của b3, `changes/WP-PATH.md` mục 10): bộ vẽ cộng dịch pixel của `offset`
+    /// (`path::offset_pixels`, cùng hàm bộ vẽ dùng) vào đỉnh pixel (`f64`) **trước** khi đổi NDC, nên GPU snap đỉnh đã
+    /// dịch. Lưới đã lọc ở `offset = 0` vẫn không chồng (bội mẫu ≤ 1 ở 4 mẫu chuẩn và ở tâm) khi dịch lẻ, trên mọi lưới
+    /// của [`fill_cases`] (gồm hai ca 705, 1767).
+    #[test]
+    fn fill_meshes_never_overlap_at_odd_offsets() {
+        let cases = fill_cases();
+        let (mut meshes, mut bad) = (0, Vec::new());
+        for c in &cases {
+            let Some(mesh) = &c.mesh else { continue };
+            meshes += 1;
+            let base = mesh_target(mesh);
+            let target = Target::new(base.width + 8, base.height + 8);
+            for offset in ODD_OFFSETS {
+                let [ox, oy] = crate::graphics::path::offset_pixels(pt(offset[0], offset[1]), 1.0);
+                let (ox, oy) = (ox + 4.0, oy + 4.0);
+                let positions: Vec<[f64; 2]> = mesh
+                    .positions
+                    .iter()
+                    .map(|p| [f64::from(p[0]) + ox, f64::from(p[1]) + oy])
+                    .collect();
+                let raster = Raster::from_pixels(&positions, &mesh.indices, target);
+                let over = overlapping_samples(&raster);
+                if over != [0, 0] {
+                    bad.push(format!(
+                        "ca {} {:?} scale {} offset {offset:?}: mẫu chồng {over:?}",
+                        c.case, c.rule, c.scale
+                    ));
+                }
+            }
+        }
+        assert!(meshes > 1900, "{meshes} lưới");
+        for case in FULL_COVERAGE_CASES {
+            assert!(cases[case].mesh.is_some(), "ca {case} có lưới");
+        }
+        assert!(
+            bad.is_empty(),
+            "{} lần chồng, đầu: {:#?}",
+            bad.len(),
+            &bad[..bad.len().min(8)]
+        );
+    }
 
     /// I-P8 (đích của b2): lưới tô không chồng (bội mẫu ≤ 1 ở 4 mẫu chuẩn và ở tâm) trên **mọi** lưới của
     /// [`fill_cases`], không loại ca nào. b1 có hai ca chồng đã biết (705, 1767: tam giác mảnh đổi chiều hoặc chung

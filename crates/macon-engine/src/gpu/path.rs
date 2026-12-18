@@ -1209,6 +1209,43 @@ mod tests {
     }
 
     #[test]
+    fn overflowing_path_outside_the_scissor_is_an_error_not_culled() {
+        // Nợ của b2: toạ độ vượt `MAX_PIXEL_COORD` sau scale là lỗi của path (tất định theo list), dù path nằm ngoài
+        // scissor. Cull phải dùng cùng phép kiểm toạ độ với tessellation, nên kết quả không phụ thuộc chỗ đặt clip.
+        let p = overflowing(0);
+        let scissor = [0.0, 0.0, 100.0, 100.0];
+        let fill_at = |scale: f32| PathRequest {
+            scissor,
+            ..PathRequest::new(&p, FILL, scale)
+        };
+        let stroke = MeshStyle::Stroke(StrokeStyle::new(2.0).expect("style"));
+        let cases = [
+            ("tô, scale 20", fill_at(20.0)),
+            (
+                "nét, scale 20",
+                PathRequest {
+                    scissor,
+                    ..PathRequest::new(&p, stroke, 20.0)
+                },
+            ),
+        ];
+        for (what, request) in &cases {
+            let mut cache = PathCache::new();
+            cache.begin_frame(None);
+            let drawn = cache.draw(request, &mut Policy(|_| true));
+            assert!(
+                matches!(drawn, Drawn::Failed(Error::InvalidPath(_))),
+                "{what}: {drawn:?}"
+            );
+            cache.end_frame();
+            assert_eq!(cache.counters().culled, 0, "{what}");
+        }
+        // Cùng path ở scale 1 không tràn: ngoài scissor thì vẫn cull.
+        let mut cache = PathCache::new();
+        assert_eq!(frame(&mut cache, None, &[fill_at(1.0)]), [Kind::Culled]);
+    }
+
+    #[test]
     fn stroke_width_in_pixels_is_checked_like_tessellation_before_culling() {
         // Path [0, 1]² gần gốc, scissor [10, 100]²: với kiểu hợp lệ path nằm hẳn ngoài scissor. Kiểu nét mà tessellation
         // từ chối (`InvalidPath`) phải tới đường kiểm tra lỗi, không được `Culled`, dù từng thừa số tự nó hợp lệ.

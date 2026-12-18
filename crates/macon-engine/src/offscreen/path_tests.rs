@@ -1,0 +1,952 @@
+//! Path trên adapter thật ở `Msaa::Off` (WP-PATH b3, `changes/WP-PATH.md` 3.5–3.15, 6.1): ảnh so với tham chiếu CPU
+//! (`graphics::path_ref`) của **cùng lưới** mà cache dựng, bốn ca cạnh của 3.14, một trạng thái snap cho cạnh nằm giữa hai
+//! nút, khoảng trộn khi nhiều lớp mờ, gộp lượt vẽ, ngân sách và bộ đếm của 3.15, `offset`, damage và `R`, headless (hoãn
+//! path, van redraw tự xin) và offscreen không áp công tối đa mỗi khung.
+//!
+//! Đặt trong thư viện (không ở `tests/offscreen/`) vì cần tham chiếu `cfg(test)` và bộ đếm nội bộ của cache. Test GPU trong
+//! thư viện chạy trong `cargo test --workspace` (cổng home1) và ở job `gpu-linux` của CI (`MACON_REQUIRE_GPU=1`). Mỗi test
+//! bật `test_watchdog` ở dòng đầu.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use super::*;
+use crate::damage::PixelBox;
+use crate::display_list::{DisplayList, PathPrimitive, Primitive, RectPrimitive};
+use crate::geometry::{Point, Rect};
+use crate::gpu::{FRAME_TESSELLATION_UNITS, effective_tolerance};
+use crate::graphics::golden_cpu;
+use crate::graphics::gradient::{GradientStop, LinearGradient, Spread};
+use crate::graphics::path::{
+    FillRule, Mesh, Path, PathBuilder, PathStyle, StrokeStyle, offset_pixels,
+};
+use crate::graphics::path_ref::{self, Comparison, Frame, Mode, Raster, Target};
+use crate::headless::{HeadlessConfig, TimeMode};
+use crate::runtime::context::Context;
+use crate::runtime::event::{App, PlatformEvent};
+
+const BACKGROUND: Color = golden_cpu::BACKGROUND;
+
+fn renderer() -> Option<OffscreenRenderer> {
+    renderer_with(false)
+}
+
+/// Bộ vẽ adapter phần mềm ở `Msaa::Off`; `retained`: bật render target bền vững `R`.
+fn renderer_with(retained: bool) -> Option<OffscreenRenderer> {
+    let config = OffscreenConfig::new()
+        .with_prefer_software(true)
+        .with_retained_target(retained);
+    match OffscreenRenderer::new(config) {
+        Ok(renderer) => Some(renderer),
+        Err(e @ Error::NoAdapter(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
+            eprintln!("SKIPPED: {e}");
+            None
+        }
+        Err(e) => panic!("{e}"),
+    }
+}
+
+fn pt(x: f32, y: f32) -> Point {
+    Point::new(x, y)
+}
+
+/// Đa giác đóng qua `points` (dp).
+fn polygon(points: &[[f32; 2]]) -> Path {
+    let mut b = PathBuilder::new();
+    b.move_to(pt(points[0][0], points[0][1]));
+    for p in &points[1..] {
+        b.line_to(pt(p[0], p[1]));
+    }
+    b.close();
+    b.finish().expect("path")
+}
+
+fn rect_path(x0: f32, y0: f32, x1: f32, y1: f32) -> Path {
+    polygon(&[[x0, y0], [x1, y0], [x1, y1], [x0, y1]])
+}
+
+/// Đa giác đều `n` cạnh tâm `(cx, cy)` bán kính `r` (dp).
+fn regular(n: usize, cx: f32, cy: f32, r: f32) -> Path {
+    let points: Vec<[f32; 2]> = (0..n)
+        .map(|i| {
+            let a = i as f32 / n as f32 * std::f32::consts::TAU;
+            [cx + r * a.cos(), cy + r * a.sin()]
+        })
+        .collect();
+    polygon(&points)
+}
+
+fn primitive(path: &Path, style: PathStyle, color: Color) -> PathPrimitive {
+    match style {
+        PathStyle::Fill(rule) => PathPrimitive::fill(path.clone(), rule, color),
+        PathStyle::Stroke(stroke) => PathPrimitive::stroke(path.clone(), stroke, color),
+    }
+}
+
+/// Lưới mà cache dựng cho `path` ở `scale` (tolerance hiệu lực của bộ vẽ), pixel vật lý, `offset = 0`.
+fn mesh_of(path: &Path, style: PathStyle, scale: f32) -> Mesh {
+    let tolerance = effective_tolerance(path.pixel_extent(scale));
+    match style {
+        PathStyle::Fill(rule) => path.fill_mesh(rule, scale, tolerance),
+        PathStyle::Stroke(stroke) => path.stroke_mesh(&stroke, scale, tolerance),
+    }
+    .expect("mesh")
+}
+
+/// Tham chiếu CPU 1 mẫu của các path trong `list` (chỉ path, không lồng), cùng lưới bộ vẽ ghi: đỉnh pixel cộng dịch
+/// pixel của `offset` (`offset_pixels`, `f64`), rồi NDC `f32` như buffer.
+fn reference(list: &DisplayList, scale: f32, target: Target) -> Frame {
+    let background = golden_cpu::composite([0.0; 4], BACKGROUND);
+    let mut frame = Frame::new(target, Mode::Aliased, background);
+    for p in list.iter() {
+        let Primitive::Path(p) = p else {
+            panic!("tham chiếu chỉ dựng list toàn path");
+        };
+        let mesh = mesh_of(&p.path, p.style, scale);
+        let [ox, oy] = offset_pixels(p.offset, scale);
+        let positions: Vec<[f64; 2]> = mesh
+            .positions
+            .iter()
+            .map(|q| [f64::from(q[0]) + ox, f64::from(q[1]) + oy])
+            .collect();
+        let raster = Raster::from_pixels(&positions, &mesh.indices, target);
+        let src = path_ref::solid(p.color);
+        frame.draw(&raster, &|_, _| src);
+    }
+    frame
+}
+
+fn pixels(image: &Image) -> Vec<[u8; 4]> {
+    image.rgba.as_chunks::<4>().0.to_vec()
+}
+
+/// Vẽ `list` (toàn path) ở `scale` trên đích `size` và so với tham chiếu cùng lưới (G-2 của 6.1).
+fn compare(r: &mut OffscreenRenderer, list: &DisplayList, size: Size, scale: f32) -> Comparison {
+    let image = r
+        .render(list, size, scale, BACKGROUND, None)
+        .expect("render");
+    let frame = reference(list, scale, Target::new(image.width, image.height));
+    frame.compare(&pixels(&image))
+}
+
+fn assert_exact(what: &str, c: &Comparison) {
+    assert!(
+        c.failures.is_empty(),
+        "{what}: {} pixel lệch, đầu: {:?}",
+        c.failures.len(),
+        &c.failures[..c.failures.len().min(8)]
+    );
+    assert!(c.compared > 0, "{what}: không pixel nào được so");
+}
+
+/// Sáu ô golden (`golden_cpu::path_shapes`) bằng `PathPrimitive`, mực `PATH_INK`.
+fn golden_list() -> DisplayList {
+    let mut list = DisplayList::new();
+    for (path, style) in golden_cpu::path_shapes() {
+        list.push_path(primitive(&path, style, golden_cpu::PATH_INK));
+    }
+    list
+}
+
+const GOLDEN_SIZE: Size = Size::new(
+    golden_cpu::PATH_CELL * golden_cpu::PATH_COLS as f32,
+    golden_cpu::PATH_CELL * golden_cpu::PATH_ROWS as f32,
+);
+
+/// Lệch lớn nhất giữa hai pixel (mỗi kênh).
+fn max_diff(a: [u8; 4], b: [u8; 4]) -> u8 {
+    (0..4).map(|c| a[c].abs_diff(b[c])).max().unwrap_or(0)
+}
+
+// ------------------------------------------------------------------ G-2: ảnh = tham chiếu cùng lưới
+
+#[test]
+fn path_cells_match_the_aliased_reference() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let list = golden_list();
+    for (scale, name) in golden_cpu::SCALES {
+        let image = r
+            .render(&list, GOLDEN_SIZE, scale, BACKGROUND, None)
+            .expect("render");
+        assert_eq!(
+            (image.width, image.height),
+            golden_cpu::path_image_size(scale),
+            "{name}"
+        );
+        let c = path_ref::golden_cells(scale, Mode::Aliased).compare(&pixels(&image));
+        assert_exact(name, &c);
+        // Cổng loại của tập golden (3.14): ≤ 1 % pixel.
+        assert!(
+            c.excluded * 100 <= c.compared + c.excluded,
+            "{name}: loại {} / {}",
+            c.excluded,
+            c.compared + c.excluded
+        );
+        let d = r.resource_stats().diagnostics;
+        assert_eq!((d.paths_dropped, d.paths_deferred), (0, 0), "{name}");
+    }
+}
+
+/// Bốn ca cạnh bắt buộc của 3.14 ở `Off`: mỗi ca 0 pixel loại (đỉnh trên lưới), 0 pixel lệch. Tam giác là path riêng; ca
+/// chung cạnh dùng mực nửa trong suốt để tâm bị phủ hai lần (hay không lần nào) lộ ra.
+#[test]
+fn edge_through_a_standard_sample() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let ink = Color::new(0.2, 0.8, 0.4, 0.5);
+    let mut list = DisplayList::new();
+    for points in [
+        [[0.0, 0.0], [24.0, 0.0], [24.0, 8.0]],
+        [[0.0, 0.0], [24.0, 8.0], [0.0, 8.0]],
+    ] {
+        list.push_path(PathPrimitive::fill(
+            polygon(&points),
+            FillRule::NonZero,
+            ink,
+        ));
+    }
+    let c = compare(&mut r, &list, Size::new(32.0, 16.0), 1.0);
+    assert_exact("cạnh (0,0)–(24,8)", &c);
+    assert_eq!(c.excluded, 0);
+}
+
+#[test]
+fn diagonal_through_pixel_centres() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let mut list = DisplayList::new();
+    list.push_path(PathPrimitive::fill(
+        polygon(&[[0.0, 0.0], [40.0, 40.0], [0.0, 40.0]]),
+        FillRule::NonZero,
+        golden_cpu::PATH_INK,
+    ));
+    let c = compare(&mut r, &list, Size::new(48.0, 48.0), 1.0);
+    assert_exact("chéo qua tâm", &c);
+    assert_eq!(c.excluded, 0);
+}
+
+#[test]
+fn vertical_edges_through_pixel_centres() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let mut list = DisplayList::new();
+    list.push_path(PathPrimitive::fill(
+        rect_path(1.0, 1.0, 21.0, 11.0),
+        FillRule::NonZero,
+        golden_cpu::PATH_INK,
+    ));
+    // 26,6 × 1,5 = 39,9 ⇒ 40 px; 16 × 1,5 = 24 px.
+    let c = compare(&mut r, &list, Size::new(26.6, 16.0), 1.5);
+    assert_exact("cạnh đứng qua tâm ở 1,5x", &c);
+    assert_eq!(c.compared, 40 * 24);
+    assert_eq!(c.excluded, 0);
+}
+
+#[test]
+fn shared_diagonal_counts_each_centre_once() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let ink = Color::new(0.9, 0.3, 0.1, 0.5);
+    let mut list = DisplayList::new();
+    for points in [
+        [[0.0, 0.0], [40.0, 0.0], [40.0, 40.0]],
+        [[0.0, 0.0], [40.0, 40.0], [0.0, 40.0]],
+    ] {
+        list.push_path(PathPrimitive::fill(
+            polygon(&points),
+            FillRule::NonZero,
+            ink,
+        ));
+    }
+    let image = r
+        .render(&list, Size::new(48.0, 48.0), 1.0, BACKGROUND, None)
+        .expect("render");
+    let frame = reference(&list, 1.0, Target::new(48, 48));
+    let c = frame.compare(&pixels(&image));
+    assert_exact("đường chéo chung", &c);
+    assert_eq!(c.excluded, 0);
+    // Mọi tâm trong hình vuông bị phủ đúng một lần: cả hình vuông một màu.
+    let inside = image.pixel(20, 20);
+    for k in 0..40 {
+        assert_eq!(image.pixel(k, k), inside, "tâm ({k}, {k}) trên đường chéo");
+    }
+}
+
+/// Hình chữ nhật có cạnh trái ở giữa hai nút snap (`x = 10,5 + 1/512` trên đích rộng 4096): không loại pixel nào; cả ảnh
+/// phải khớp đúng một trong hai tham chiếu (cạnh snap về `10,5` hoặc về `10,5 + 1/256`).
+#[test]
+fn half_snap_edge_matches_one_snap_state() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let x0 = 10.5 + 1.0 / 512.0;
+    let mut list = DisplayList::new();
+    list.push_path(PathPrimitive::fill(
+        rect_path(x0, 2.0, 20.0, 14.0),
+        FillRule::NonZero,
+        golden_cpu::PATH_INK,
+    ));
+    let image = r
+        .render(&list, Size::new(4096.0, 16.0), 1.0, BACKGROUND, None)
+        .expect("render");
+    let gpu = pixels(&image);
+    let target = Target::new(4096, 16);
+    let background = golden_cpu::composite([0.0; 4], BACKGROUND);
+    let ink = path_ref::solid(golden_cpu::PATH_INK);
+    let states: Vec<Vec<[u8; 4]>> = [10.5, 10.5 + 1.0 / 256.0]
+        .into_iter()
+        .map(|left| {
+            let mut frame = Frame::new(target, Mode::Aliased, background);
+            let positions = [[left, 2.0], [20.0, 2.0], [20.0, 14.0], [left, 14.0]];
+            let raster = Raster::from_pixels(&positions, &[0, 1, 2, 0, 2, 3], target);
+            frame.draw(&raster, &|_, _| ink);
+            frame.image()
+        })
+        .collect();
+    assert_ne!(
+        states[0], states[1],
+        "hai trạng thái snap khác nhau ở cột 10"
+    );
+    let matches = |want: &[[u8; 4]]| {
+        gpu.iter()
+            .zip(want)
+            .all(|(&g, &w)| max_diff(g, w) <= path_ref::PIXEL_TOLERANCE)
+    };
+    let hits: Vec<bool> = states.iter().map(|s| matches(s)).collect();
+    assert_eq!(
+        hits.iter().filter(|&&h| h).count(),
+        1,
+        "ảnh phải khớp đúng một trạng thái snap: {hits:?}"
+    );
+}
+
+/// 400 lớp mực alpha 0,01 chồng lên cùng một vùng: mỗi tâm nhận 400 lần trộn, pixel phải nằm trong khoảng trộn ± 1 (6.1).
+#[test]
+fn many_faint_layers_stay_in_the_blend_interval() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let path = rect_path(4.0, 4.0, 28.0, 28.0);
+    let faint = Color::new(0.9, 0.5, 0.2, 0.01);
+    let mut list = DisplayList::new();
+    for _ in 0..400 {
+        list.push_path(PathPrimitive::fill(path.clone(), FillRule::NonZero, faint));
+    }
+    let c = compare(&mut r, &list, Size::new(32.0, 32.0), 1.0);
+    assert_exact("400 lớp mờ", &c);
+    assert!(
+        c.interval_only > 0,
+        "400 lần trộn phải có pixel chỉ qua nhờ khoảng trộn: {c:?}"
+    );
+    assert_eq!(r.gpu.path_counters().hits, 399, "một lưới dùng 400 lần");
+}
+
+// ------------------------------------------------------------------ pipeline, lượt vẽ
+
+#[test]
+fn path_free_lists_create_no_path_pipeline() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let mut list = DisplayList::new();
+    list.push_rect(RectPrimitive::new(
+        Rect::new(pt(2.0, 2.0), Size::new(20.0, 10.0)),
+        Color::rgb(0.2, 0.4, 0.9),
+    ));
+    let gradient = LinearGradient::new(
+        pt(30.0, 0.0),
+        pt(60.0, 0.0),
+        vec![
+            GradientStop::new(0.0, Color::rgb(1.0, 0.0, 0.0)),
+            GradientStop::new(1.0, Color::rgb(0.0, 0.0, 1.0)),
+        ],
+        Spread::Clamp,
+    )
+    .expect("gradient");
+    list.push_rect(
+        RectPrimitive::new(
+            Rect::new(pt(30.0, 2.0), Size::new(30.0, 10.0)),
+            Color::WHITE,
+        )
+        .with_paint(gradient),
+    );
+    r.render(&list, Size::new(64.0, 32.0), 1.0, BACKGROUND, None)
+        .expect("render");
+    assert!(!r.gpu.path_pipeline_created(), "list không path");
+    let stats = r.last_frame_stats();
+    let buffers = r.resource_stats().buffers_created;
+    // Rect 1 buffer instance, gradient: 1 instance + 1 paint.
+    assert_eq!(buffers, 3);
+    assert_eq!(stats.batches, 2);
+    list.push_path(PathPrimitive::fill(
+        regular(6, 40.0, 24.0, 6.0),
+        FillRule::NonZero,
+        golden_cpu::PATH_INK,
+    ));
+    r.render(&list, Size::new(64.0, 32.0), 1.0, BACKGROUND, None)
+        .expect("render");
+    assert!(r.gpu.path_pipeline_created(), "list có path");
+    // Path thêm một buffer đỉnh và một buffer chỉ số; bản ghi nằm trong buffer paint sẵn có.
+    assert_eq!(r.resource_stats().buffers_created - buffers, 3 + 2);
+    assert_eq!(r.last_frame_stats().batches, 3);
+    assert_eq!(
+        r.last_frame_stats().passes,
+        stats.passes,
+        "path không thêm pass"
+    );
+}
+
+#[test]
+fn two_paths_share_one_draw_and_keep_colours() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let (red, blue) = (Color::rgb(1.0, 0.0, 0.0), Color::rgb(0.0, 0.0, 1.0));
+    let mut list = DisplayList::new();
+    list.push_path(PathPrimitive::fill(
+        rect_path(2.0, 2.0, 14.0, 14.0),
+        FillRule::NonZero,
+        red,
+    ));
+    list.push_path(PathPrimitive::stroke(
+        rect_path(20.0, 4.0, 40.0, 12.0),
+        StrokeStyle::new(4.0).expect("style"),
+        blue,
+    ));
+    let image = r
+        .render(&list, Size::new(48.0, 16.0), 1.0, BACKGROUND, None)
+        .expect("render");
+    let stats = r.last_frame_stats();
+    assert_eq!(stats.batches, 1, "hai path cùng clip: một lượt");
+    assert_eq!(image.pixel(8, 8), [255, 0, 0, 255]);
+    assert_eq!(image.pixel(20, 8), [0, 0, 255, 255]);
+    let c = reference(&list, 1.0, Target::new(48, 16)).compare(&pixels(&image));
+    assert_exact("hai path", &c);
+}
+
+// ------------------------------------------------------------------ ngân sách, bộ đếm (3.15)
+
+/// Byte khung của một path = `12·V + 4·I + 32` (3.5): ngân sách CPU vừa đúng thì vẽ, thiếu 1 byte thì bỏ path, đếm
+/// `paths_dropped` và `over_budget`, offscreen trả `Err(Budget)`.
+#[test]
+fn short_budget_drops_a_path_and_errs() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let path = regular(12, 16.0, 16.0, 12.0);
+    let style = PathStyle::Fill(FillRule::NonZero);
+    let mesh = mesh_of(&path, style, 1.0);
+    let (v, i) = (mesh.positions.len() as u64, mesh.indices.len() as u64);
+    let bytes = 12 * v + 4 * i + 32;
+    let mut list = DisplayList::new();
+    list.push_path(primitive(&path, style, golden_cpu::PATH_INK));
+    let size = Size::new(32.0, 32.0);
+    let pixels_bytes = 32 * 32 * 4;
+
+    r.set_budget(ResourceBudget::new(1 << 30, pixels_bytes + bytes));
+    let image = r
+        .render(&list, size, 1.0, BACKGROUND, None)
+        .expect("vừa đúng ngân sách");
+    assert_eq!(
+        r.last_frame_stats().instance_bytes,
+        bytes,
+        "12·V + 4·I + 32"
+    );
+    assert_eq!(r.resource_stats().diagnostics.paths_dropped, 0);
+    assert_ne!(
+        image.pixel(16, 16),
+        golden_cpu::composite([0.0; 4], BACKGROUND)
+    );
+
+    r.set_budget(ResourceBudget::new(1 << 30, pixels_bytes + bytes - 1));
+    match r.render(&list, size, 1.0, BACKGROUND, None) {
+        Err(Error::Budget(_)) => {}
+        other => panic!("thiếu 1 byte phải là Err(Budget): {:?}", other.map(|_| ())),
+    }
+    let d = r.resource_stats().diagnostics;
+    assert_eq!((d.paths_dropped, d.over_budget), (1, 1));
+}
+
+/// Độ rộng nét NaN gán thẳng vào trường công khai: lỗi tất định theo list ⇒ bỏ path, `paths_dropped`, KHÔNG
+/// `over_budget`, offscreen `Ok`, ảnh như list không có path.
+#[test]
+fn nan_stroke_width_drops_without_error() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let mut nan = StrokeStyle::new(2.0).expect("style");
+    nan.width = f32::NAN;
+    let mut list = DisplayList::new();
+    list.push_rect(RectPrimitive::new(
+        Rect::new(pt(2.0, 2.0), Size::new(8.0, 8.0)),
+        Color::WHITE,
+    ));
+    let without = r
+        .render(&list, Size::new(32.0, 32.0), 1.0, BACKGROUND, None)
+        .expect("render");
+    list.push_path(PathPrimitive::stroke(
+        rect_path(4.0, 4.0, 28.0, 28.0),
+        nan,
+        golden_cpu::PATH_INK,
+    ));
+    let with = r
+        .render(&list, Size::new(32.0, 32.0), 1.0, BACKGROUND, None)
+        .expect("lỗi của path không phải lỗi của khung");
+    assert_eq!(with.rgba, without.rgba);
+    let d = r.resource_stats().diagnostics;
+    assert_eq!((d.paths_dropped, d.over_budget), (1, 0));
+    // Lỗi tất định theo list (3.15): không góp `drop_mark`, khung không thành toàn khung vì nó.
+    assert_eq!(r.last_damage().full, None);
+}
+
+/// Toạ độ cực lớn: tràn `MAX_PIXEL_COORD` sau scale là lỗi của path (đếm, không panic, `Ok`), kể cả khi path nằm ngoài
+/// clip (nợ b2: cull dùng chung phép kiểm toạ độ); path lớn mà còn trong miền thì vẽ, ảnh hữu hạn.
+#[test]
+fn huge_coordinates_are_counted_not_panicking() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let tri = |x: f32| polygon(&[[x, x], [x - 1.0, x], [x, x - 1.0]]);
+    // 9e5 dp × 20 = 1,8e7 px > 1e7: tràn, nằm xa ngoài đích.
+    let far = tri(9.0e5);
+    // Tam giác khổng lồ trong miền (±4e5 dp × 20 = ±8e6 px) phủ cả đích.
+    let giant = polygon(&[[-4.0e5, -4.0e5], [4.0e5, -4.0e5], [0.0, 4.0e5]]);
+    let mut list = DisplayList::new();
+    list.push_path(PathPrimitive::fill(
+        far.clone(),
+        FillRule::NonZero,
+        golden_cpu::PATH_INK,
+    ));
+    // Cùng path tràn, `offset` kéo về gần đích: vẫn tràn (toạ độ kiểm trước khi dịch).
+    list.push_path(
+        PathPrimitive::fill(far, FillRule::NonZero, golden_cpu::PATH_INK)
+            .with_offset(pt(-9.0e5 + 2.0, -9.0e5 + 2.0)),
+    );
+    list.push_path(PathPrimitive::fill(
+        giant,
+        FillRule::NonZero,
+        Color::rgb(0.0, 1.0, 0.0),
+    ));
+    let image = r
+        .render(&list, Size::new(4.0, 4.0), 20.0, BACKGROUND, None)
+        .expect("lỗi của path không phải lỗi của khung");
+    let d = r.resource_stats().diagnostics;
+    assert_eq!((d.paths_dropped, d.over_budget), (2, 0));
+    assert_eq!(r.gpu.path_counters().culled, 0, "path tràn không được cull");
+    assert_eq!(
+        image.pixel(40, 40),
+        [0, 255, 0, 255],
+        "tam giác khổng lồ phủ đích"
+    );
+}
+
+// ------------------------------------------------------------------ offset, cache
+
+/// Đổi `offset` dịch lưới trong buffer, không dựng lại lưới (cache trúng); ảnh = tham chiếu với đỉnh cộng `offset × scale`.
+#[test]
+fn offset_moves_the_mesh_not_the_cache() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let scale = 1.25;
+    let path = regular(7, 12.0, 12.0, 9.0);
+    let size = Size::new(48.0, 32.0);
+    for (frame, offset) in [pt(0.0, 0.0), pt(7.25, 3.5), pt(-3.3, 1.0 / 3.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut list = DisplayList::new();
+        list.push_path(
+            PathPrimitive::fill(path.clone(), FillRule::EvenOdd, golden_cpu::PATH_INK)
+                .with_offset(offset),
+        );
+        let c = compare(&mut r, &list, size, scale);
+        assert_exact(&format!("offset {offset:?}"), &c);
+        let counters = r.gpu.path_counters();
+        let want = if frame == 0 { (0, 1) } else { (1, 0) };
+        assert_eq!((counters.hits, counters.misses), want, "khung {frame}");
+    }
+}
+
+/// Path có gradient ở b3: tô bằng `color` (màu lùi) và đếm `effects_skipped` mỗi lần vẽ (gradient trên path là b4).
+#[test]
+fn gradient_path_draws_its_colour_until_paint_lands() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let gradient = LinearGradient::new(
+        pt(0.0, 0.0),
+        pt(32.0, 0.0),
+        vec![
+            GradientStop::new(0.0, Color::rgb(1.0, 0.0, 0.0)),
+            GradientStop::new(1.0, Color::rgb(0.0, 0.0, 1.0)),
+        ],
+        Spread::Clamp,
+    )
+    .expect("gradient");
+    let path = rect_path(4.0, 4.0, 28.0, 28.0);
+    let mut solid = DisplayList::new();
+    solid.push_path(PathPrimitive::fill(
+        path.clone(),
+        FillRule::NonZero,
+        golden_cpu::PATH_INK,
+    ));
+    let mut painted = DisplayList::new();
+    painted.push_path(
+        PathPrimitive::fill(path, FillRule::NonZero, golden_cpu::PATH_INK).with_paint(gradient),
+    );
+    let size = Size::new(32.0, 32.0);
+    let want = r
+        .render(&solid, size, 1.0, BACKGROUND, None)
+        .expect("render");
+    assert_ne!(
+        want.pixel(16, 16),
+        golden_cpu::composite([0.0; 4], BACKGROUND),
+        "path màu đặc có mực"
+    );
+    for n in 1..=2 {
+        let got = r
+            .render(&painted, size, 1.0, BACKGROUND, None)
+            .expect("render");
+        assert_eq!(got.rgba, want.rgba, "lần {n}");
+        assert_eq!(r.resource_stats().diagnostics.effects_skipped, n);
+    }
+    assert_eq!(r.resource_stats().diagnostics.paths_dropped, 0);
+}
+
+// ------------------------------------------------------------------ damage, `R`
+
+/// Chuỗi khung có path rời (thêm, đổi `offset`, đổi màu, giữ nguyên, xoá) ở `Off`: bộ vẽ có `R` (F) cho ảnh giống từng
+/// byte bộ vẽ thẳng (D).
+#[test]
+fn retained_equals_direct_with_paths_off() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let (Some(mut d), Some(mut f)) = (renderer_with(false), renderer_with(true)) else {
+        return;
+    };
+    let size = Size::new(96.0, 64.0);
+    let scale = 1.25;
+    let star = golden_cpu::path_shapes().swap_remove(0).0;
+    let curve = regular(9, 60.0, 30.0, 14.0);
+    let base = |offset: Point, color: Color, with_curve: bool| {
+        let mut list = DisplayList::new();
+        list.push_rect(RectPrimitive::new(
+            Rect::new(pt(4.0, 40.0), Size::new(80.0, 16.0)),
+            Color::rgb(0.3, 0.3, 0.6),
+        ));
+        list.push_path(
+            PathPrimitive::fill(star.clone(), FillRule::NonZero, color).with_offset(offset),
+        );
+        if with_curve {
+            list.push_path(PathPrimitive::stroke(
+                curve.clone(),
+                StrokeStyle::new(3.0).expect("style"),
+                Color::new(0.1, 0.9, 0.3, 0.7),
+            ));
+        }
+        list
+    };
+    let ink = golden_cpu::PATH_INK;
+    let frames = [
+        ("thêm", base(pt(0.0, 0.0), ink, false)),
+        ("thêm nét", base(pt(0.0, 0.0), ink, true)),
+        ("đổi offset", base(pt(10.5, 3.25), ink, true)),
+        (
+            "đổi màu",
+            base(pt(10.5, 3.25), Color::rgb(0.2, 0.7, 1.0), true),
+        ),
+        (
+            "giữ nguyên",
+            base(pt(10.5, 3.25), Color::rgb(0.2, 0.7, 1.0), true),
+        ),
+        (
+            "xoá nét",
+            base(pt(10.5, 3.25), Color::rgb(0.2, 0.7, 1.0), false),
+        ),
+    ];
+    let mut retained = 0;
+    for (what, list) in &frames {
+        let a = d.render(list, size, scale, BACKGROUND, None).expect("D");
+        let b = f.render(list, size, scale, BACKGROUND, None).expect("F");
+        assert_eq!(a.rgba, b.rgba, "{what}: F khác D");
+        if f.last_frame_stats().render_path != Some(crate::profile::RenderPath::Direct) {
+            retained += 1;
+        }
+    }
+    // Đường vẽ phần (P) chưa bật ở bản này (`PathCaps::default()`): F vẽ lên `R` qua đường toàn khung hay chỉ chép.
+    assert!(retained > 0, "F phải vẽ qua `R` ít nhất một khung");
+    // Có mực của path (khung cuối): ngôi sao dịch (10,5; 3,25) dp, tâm (30,5; 23,25) dp.
+    let last = d
+        .render(&frames[5].1, size, scale, BACKGROUND, None)
+        .expect("D");
+    let centre = last.pixel((30.5 * scale) as u32, (23.25 * scale) as u32);
+    assert!(
+        max_diff(centre, golden_cpu::composite([0.0; 4], BACKGROUND)) > 40,
+        "tâm ngôi sao có mực: {centre:?}"
+    );
+}
+
+/// Path rời đổi `offset`: damage phủ hộp bao lưới (pixel, `quad_box`) ở cả chỗ cũ lẫn chỗ mới, không toàn khung.
+#[test]
+fn changed_loose_path_damages_its_mesh_bounds() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let scale = 1.5;
+    let size = Size::new(80.0, 48.0);
+    let path = regular(5, 10.0, 10.0, 6.0);
+    let style = PathStyle::Fill(FillRule::NonZero);
+    let mesh = mesh_of(&path, style, scale);
+    let bounds = mesh.positions.iter().fold(
+        [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ],
+        |b, p| {
+            [
+                b[0].min(p[0]),
+                b[1].min(p[1]),
+                b[2].max(p[0]),
+                b[3].max(p[1]),
+            ]
+        },
+    );
+    let list_at = |offset: Point| {
+        let mut list = DisplayList::new();
+        list.push_rect(RectPrimitive::new(
+            Rect::new(pt(60.0, 30.0), Size::new(10.0, 10.0)),
+            Color::WHITE,
+        ));
+        list.push_path(primitive(&path, style, golden_cpu::PATH_INK).with_offset(offset));
+        list
+    };
+    let (a, b) = (pt(2.0, 3.0), pt(30.25, 20.5));
+    let before = r
+        .render(&list_at(a), size, scale, BACKGROUND, None)
+        .expect("render");
+    let after = r
+        .render(&list_at(b), size, scale, BACKGROUND, None)
+        .expect("render");
+    let damage = r.last_damage();
+    assert_eq!(damage.full, None, "một path rời đổi: damage một phần");
+    let full = PixelBox::full((after.width, after.height)).expect("đích");
+    let mesh_box = |o: Point| {
+        let [ox, oy] = offset_pixels(o, scale).map(|v| v as f32);
+        crate::damage::quad_box(
+            [
+                bounds[0] + ox,
+                bounds[1] + oy,
+                bounds[2] - bounds[0],
+                bounds[3] - bounds[1],
+            ],
+            full,
+        )
+        .expect("hộp")
+    };
+    for (what, o) in [("chỗ cũ", a), ("chỗ mới", b)] {
+        let want = mesh_box(o);
+        assert!(
+            damage.raw.contains(&want),
+            "{what}: hộp {want:?} phải là một hình damage: {:?}",
+            damage.raw
+        );
+    }
+    // Mọi pixel đổi nằm trong damage.
+    for y in 0..after.height {
+        for x in 0..after.width {
+            if before.pixel(x, y) != after.pixel(x, y) {
+                let (x, y) = (i64::from(x), i64::from(y));
+                assert!(
+                    damage
+                        .rects
+                        .iter()
+                        .any(|r| r.x0 <= x && x < r.x1 && r.y0 <= y && y < r.y1),
+                    "pixel ({x}, {y}) đổi ngoài damage"
+                );
+            }
+        }
+    }
+    assert!(before.rgba != after.rgba, "path phải có mực");
+}
+
+// ------------------------------------------------------------------ công tối đa mỗi khung (3.5)
+
+/// 40 đa giác 400 cạnh rời nhau, nằm trong đích 128 × 80 dp; mỗi lần gọi là `Path` mới (số nhận dạng mới).
+fn heavy_list() -> DisplayList {
+    let mut list = DisplayList::new();
+    for i in 0..40 {
+        let (cx, cy) = (8.0 + 16.0 * (i % 8) as f32, 8.0 + 16.0 * (i / 8) as f32);
+        list.push_path(PathPrimitive::fill(
+            regular(400, cx, cy, 6.0),
+            FillRule::NonZero,
+            Color::rgb(0.9, 0.6, 0.1),
+        ));
+    }
+    list
+}
+
+const HEAVY_SIZE: Size = Size::new(128.0, 80.0);
+
+/// Tổng công (đơn vị 3.5) của `list` ở `scale`, không ngân sách.
+fn total_units(list: &DisplayList, scale: f32) -> u64 {
+    list.iter()
+        .map(|p| {
+            let Primitive::Path(p) = p else {
+                panic!("list toàn path")
+            };
+            let tolerance = effective_tolerance(p.path.pixel_extent(scale));
+            let split = p
+                .path
+                .work_split(&p.style, scale, tolerance)
+                .expect("split");
+            split.check + split.lyon
+        })
+        .sum()
+}
+
+/// `OffscreenRenderer::render` không áp công tối đa mỗi khung: mọi path vẽ trong một lần, `paths_deferred = 0`. Móc
+/// test bật ngân sách thì có path bị hoãn (chứng minh tập path đủ nặng).
+#[test]
+fn offscreen_ignores_the_frame_budget() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer() else { return };
+    let list = heavy_list();
+    assert!(
+        total_units(&list, 1.0) > FRAME_TESSELLATION_UNITS,
+        "tiền đề: tổng công phải vượt ngân sách khung"
+    );
+    let image = r
+        .render(&list, HEAVY_SIZE, 1.0, BACKGROUND, None)
+        .expect("render");
+    let d = r.resource_stats().diagnostics;
+    assert_eq!((d.paths_deferred, d.paths_dropped), (0, 0));
+    assert_eq!(r.gpu.path_counters().misses, 40);
+    let c = reference(&list, 1.0, Target::new(image.width, image.height)).compare(&pixels(&image));
+    assert_exact("40 đa giác", &c);
+
+    let mut budgeted = renderer().expect("adapter");
+    budgeted.set_path_frame_budget(Some(FRAME_TESSELLATION_UNITS));
+    budgeted
+        .render(&heavy_list(), HEAVY_SIZE, 1.0, BACKGROUND, None)
+        .expect("hoãn không phải lỗi");
+    assert!(budgeted.resource_stats().diagnostics.paths_deferred > 0);
+    assert!(budgeted.wants_path_frame(), "có path hoãn: xin khung tiếp");
+}
+
+/// App vẽ `list()` ở mỗi `RedrawRequested`, chỉ tự xin khung đầu. Ghi số khung và `Diagnostics` lúc bắt đầu mỗi khung.
+struct Draws<F: FnMut() -> DisplayList> {
+    list: F,
+    log: Arc<Mutex<Vec<crate::Diagnostics>>>,
+}
+
+impl<F: FnMut() -> DisplayList> App for Draws<F> {
+    fn event(&mut self, event: PlatformEvent, ctx: &mut Context) {
+        match event {
+            PlatformEvent::Resized { .. } => ctx.request_redraw(),
+            PlatformEvent::RedrawRequested => {
+                self.log
+                    .lock()
+                    .unwrap()
+                    .push(ctx.resource_stats().diagnostics);
+                ctx.draw((self.list)());
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Chạy headless ảo (adapter phần mềm, `scale`) với app vẽ `list()`; trả ảnh mọi khung và `Diagnostics` đầu mỗi khung.
+fn run_headless(
+    scale: f32,
+    size: Size,
+    list: impl FnMut() -> DisplayList,
+) -> Option<(Vec<Image>, Vec<crate::Diagnostics>)> {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let app = Draws {
+        list,
+        log: log.clone(),
+    };
+    let config = HeadlessConfig::new(size)
+        .with_scale_factor(scale)
+        .with_time(TimeMode::Virtual)
+        .with_duration(Some(Duration::from_secs(10)))
+        .with_prefer_software(true);
+    let mut images = Vec::new();
+    match crate::headless::run(config, app, |image| images.push(image.clone())) {
+        Ok(()) => {}
+        Err(e @ Error::NoAdapter(_)) if std::env::var_os("MACON_REQUIRE_GPU").is_none() => {
+            eprintln!("SKIPPED: {e}");
+            return None;
+        }
+        Err(e) => panic!("{e}"),
+    }
+    let log = log.lock().unwrap().clone();
+    Some((images, log))
+}
+
+#[test]
+fn path_in_headless_matches_offscreen() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let scale = 1.25;
+    let Some((images, _)) = run_headless(scale, GOLDEN_SIZE, golden_list) else {
+        return;
+    };
+    assert_eq!(images.len(), 1, "sáu ô nhẹ: một khung, không hoãn");
+    let Some(mut r) = renderer() else { return };
+    let offscreen = r
+        .render(&golden_list(), GOLDEN_SIZE, scale, BACKGROUND, None)
+        .expect("render");
+    // Headless xoá bằng đen: so phần mực bằng tham chiếu trên nền đen, rồi so với offscreen cùng nền.
+    let black = r
+        .render(&golden_list(), GOLDEN_SIZE, scale, Color::BLACK, None)
+        .expect("render");
+    assert_eq!(images[0].rgba, black.rgba, "headless = offscreen từng byte");
+    let c = path_ref::golden_cells(scale, Mode::Aliased).compare(&pixels(&offscreen));
+    assert_exact("offscreen", &c);
+}
+
+/// Headless đặt công tối đa mỗi khung: path nặng bị hoãn và bộ vẽ tự xin khung tiếp tới khi đủ, trong tối đa `N` khung
+/// (`N` = số path trượt cache ở khung đầu, I-P11); ảnh cuối = offscreen không ngân sách.
+#[test]
+fn deferred_paths_appear_within_the_bound() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let list = heavy_list();
+    let shared = list.clone();
+    let Some((images, log)) = run_headless(1.0, HEAVY_SIZE, move || shared.clone()) else {
+        return;
+    };
+    assert!(
+        images.len() >= 2,
+        "khung đầu phải hoãn path và tự xin khung tiếp: {} khung",
+        images.len()
+    );
+    assert!(images.len() <= 1 + 40, "{} khung", images.len());
+    // `Diagnostics` đầu khung 2 = sau khung 1: có path hoãn.
+    assert!(log[1].paths_deferred > 0, "{:?}", log[1]);
+    let Some(mut r) = renderer() else { return };
+    let want = r
+        .render(&list, HEAVY_SIZE, 1.0, Color::BLACK, None)
+        .expect("render");
+    assert_eq!(
+        images.last().expect("khung").rgba,
+        want.rgba,
+        "khung cuối đủ mọi path"
+    );
+    assert_ne!(images[0].rgba, want.rgba, "khung đầu thiếu path hoãn");
+}
+
+/// Không hội tụ được (mỗi khung là các `Path` mới): bộ vẽ tự xin khung nhưng dừng sau tối đa số path hoãn ở khung đầu chuỗi
+/// (I-P11, van redraw), dù vẫn còn path hoãn.
+#[test]
+fn self_requested_redraws_stop_within_the_bound() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some((images, log)) = run_headless(1.0, HEAVY_SIZE, heavy_list) else {
+        return;
+    };
+    assert!(images.len() >= 2, "van phải xin ít nhất một khung");
+    let first_deferred = log[1].paths_deferred;
+    assert!(first_deferred > 0);
+    assert!(
+        images.len() as u64 <= 1 + first_deferred,
+        "{} khung, khung đầu hoãn {first_deferred}",
+        images.len()
+    );
+    let last = log.last().expect("log");
+    assert!(
+        last.paths_deferred > first_deferred,
+        "vẫn còn path hoãn ở các khung sau: {last:?}"
+    );
+}

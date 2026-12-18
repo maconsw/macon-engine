@@ -1393,6 +1393,7 @@ impl Gpu {
                         build.records_damage = true;
                     }
                 }
+                Primitive::Path(_) => self.record_leaf(build, || None),
             }
         }
     }

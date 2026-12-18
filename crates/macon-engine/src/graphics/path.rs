@@ -45,6 +45,14 @@ pub const MAX_PATH_COORD: f32 = 1.0e6;
 /// Chặn tràn `f32`/vô cực do `scale` lớn mà kiểm tra ở dp không bắt được (`1e6 dp * 1e30`).
 #[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
 pub(crate) const MAX_PIXEL_COORD: f32 = 1.0e7;
+/// Dịch pixel (`offset × scale` của `PathPrimitive`) mà bộ vẽ cộng vào đỉnh của lưới trong cache. CHƯA CÀI: test đỏ của
+/// WP-PATH b3 (I-P8 với dịch lẻ).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn offset_pixels(offset: Point, scale: f32) -> [f64; 2] {
+    let scale = f64::from(scale);
+    [f64::from(offset.x) * scale, f64::from(offset.y) * scale]
+}
+
 /// Số đỉnh tối đa của một lưới tessellation (đề xuất ban đầu, chưa đo); vượt thì `Error::Budget`.
 #[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
 pub(crate) const MAX_MESH_VERTICES: usize = 1 << 20;
@@ -813,6 +821,7 @@ impl Prepared {
 
 /// Quy tắc tô.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FillRule {
     /// Vùng có số vòng quấn khác 0.
     NonZero,
@@ -822,6 +831,7 @@ pub enum FillRule {
 
 /// Kiểu nối hai đoạn của nét.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LineJoin {
     /// Nhọn (vượt `miter_limit` thì thành `Bevel`).
     Miter,
@@ -833,6 +843,7 @@ pub enum LineJoin {
 
 /// Kiểu đầu nét của đường con mở.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LineCap {
     /// Cắt phẳng đúng tại đầu mút.
     Butt,
@@ -1247,15 +1258,20 @@ fn drop_folded_triangles(mesh: &mut Mesh) {
     mesh.indices.truncate(3 * kept);
 }
 
-/// Kiểu lưới cần dựng: tô theo luật, hay nét theo kiểu (bản nội bộ của `PathStyle` sẽ có ở b3).
+/// Cách vẽ một [`Path`]: tô theo luật, hay vẽ nét theo kiểu.
+///
+/// Enum `#[non_exhaustive]`: bên ngoài crate `match` phải có nhánh `_`.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) enum MeshStyle {
-    /// Tô.
+#[non_exhaustive]
+pub enum PathStyle {
+    /// Tô vùng trong theo luật tô.
     Fill(FillRule),
-    /// Nét.
+    /// Vẽ nét theo kiểu nét.
     Stroke(StrokeStyle),
 }
+
+/// Tên nội bộ cũ của [`PathStyle`] (cache và bộ dựng lưới dùng).
+pub(crate) type MeshStyle = PathStyle;
 
 /// Vì sao một lần tessellate không cho lưới.
 #[derive(Debug, Clone, PartialEq)]
