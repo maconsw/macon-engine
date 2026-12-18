@@ -554,10 +554,20 @@ pub(crate) struct Comparison {
     pub(crate) compared: usize,
     /// Pixel có mẫu không chắc (không so, đếm).
     pub(crate) excluded: usize,
+    /// Pixel có mẫu cách cạnh biên ≤ 1 px (ở `Off`: tâm pixel), gồm cả pixel bị loại: mẫu số của cổng loại G-2 (6.1).
+    /// Mẫu không chắc luôn cách cạnh biên ≤ 1 px, nên `excluded ≤ near`.
+    pub(crate) near: usize,
     /// Pixel lệch > 3/255 nhưng nằm trong khoảng trộn ± 1 (chỉ khi có mẫu nhận > 2 lần trộn).
     pub(crate) interval_only: usize,
     /// Pixel ngoài dung sai: `(x, y, GPU, tham chiếu)`.
     pub(crate) failures: Vec<(u32, u32, [u8; 4], [u8; 4])>,
+}
+
+impl Comparison {
+    /// Cổng loại của G-2 trên một mục golden (6.1, 3.14): pixel bị loại ≤ 1 % số tâm pixel cách cạnh biên ≤ 1 px.
+    pub(crate) fn exclusion_within_gate(&self) -> bool {
+        self.excluded * 100 <= self.compared + self.excluded
+    }
 }
 
 /// Ảnh tham chiếu đang dựng: ba lượt lưu (`mid`, `lo`, `hi`), số lần trộn, bội và mặt nạ không chắc của từng mẫu.
@@ -651,6 +661,11 @@ impl Frame {
         (0..self.mode.count()).any(|s| self.uncertain[self.index(x, y, s)])
     }
 
+    /// Pixel có mẫu cách cạnh biên ≤ 1 px.
+    pub(crate) fn pixel_near(&self, x: u32, y: u32) -> bool {
+        (0..self.mode.count()).any(|s| self.near[self.index(x, y, s)])
+    }
+
     /// `(mẫu không chắc, mẫu cách cạnh biên ≤ 1 px)` gộp mọi lần vẽ.
     pub(crate) fn uncertain_counts(&self) -> (usize, usize) {
         (
@@ -682,6 +697,9 @@ impl Frame {
         let mut out = Comparison::default();
         for (i, &got) in gpu.iter().enumerate() {
             let (x, y) = ((i % width) as u32, (i / width) as u32);
+            if self.pixel_near(x, y) {
+                out.near += 1;
+            }
             if self.pixel_uncertain(x, y) {
                 out.excluded += 1;
                 continue;
@@ -1618,6 +1636,23 @@ mod tests {
                 assert_eq!(px, [rgb[0], rgb[1], rgb[2], 255], "{mode:?} ({x}, {y})");
             }
         }
+    }
+
+    /// Cổng loại G-2 (6.1) đo trên tâm pixel cách cạnh biên ≤ 1 px, không trên toàn ảnh (Codex pathb3-r1 #3): ảnh lớn
+    /// 10.000 pixel có 100 tâm gần cạnh, loại 50 trong số đó (50 %) phải trượt cổng dù chỉ là 0,5 % toàn ảnh; loại 1 thì
+    /// qua; loại 2 trên 100 thì trượt.
+    #[test]
+    fn g2_exclusion_gate_counts_near_edge_centres() {
+        let at = |excluded: usize, near: usize| Comparison {
+            compared: 10_000 - excluded,
+            excluded,
+            near,
+            ..Comparison::default()
+        };
+        assert!(!at(50, 100).exclusion_within_gate(), "50/100 tâm gần cạnh");
+        assert!(at(1, 100).exclusion_within_gate(), "1/100");
+        assert!(!at(2, 100).exclusion_within_gate(), "2/100");
+        assert!(at(0, 0).exclusion_within_gate(), "không có cạnh");
     }
 
     // ------------------------------------------------------------------ sáu ô golden

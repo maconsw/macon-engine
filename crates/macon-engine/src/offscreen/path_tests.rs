@@ -176,12 +176,22 @@ fn path_cells_match_the_aliased_reference() {
         );
         let c = path_ref::golden_cells(scale, Mode::Aliased).compare(&pixels(&image));
         assert_exact(name, &c);
-        // Cổng loại của tập golden (3.14): ≤ 1 % pixel.
-        assert!(
-            c.excluded * 100 <= c.compared + c.excluded,
-            "{name}: loại {} / {}",
+        // Cổng loại G-2 của mục golden này (6.1, 3.14): ≤ 1 % tâm pixel cách cạnh biên ≤ 1 px. Tỉ lệ trên toàn ảnh chỉ in.
+        let total = c.compared + c.excluded;
+        eprintln!(
+            "G-2 {name}: loại {}/{} tâm gần cạnh = {:.3} %; toàn ảnh {}/{total} = {:.3} %",
             c.excluded,
-            c.compared + c.excluded
+            c.near,
+            100.0 * c.excluded as f64 / c.near.max(1) as f64,
+            c.excluded,
+            100.0 * c.excluded as f64 / total.max(1) as f64
+        );
+        assert!(c.near > 0, "{name}: mục golden phải có cạnh");
+        assert!(
+            c.exclusion_within_gate(),
+            "{name}: loại {} / {} tâm gần cạnh",
+            c.excluded,
+            c.near
         );
         let d = r.resource_stats().diagnostics;
         assert_eq!((d.paths_dropped, d.paths_deferred), (0, 0), "{name}");
