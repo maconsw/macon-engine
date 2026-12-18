@@ -649,7 +649,8 @@ impl Gpu {
 
     /// Kết cục của lần thử đối với attachment nhiều mẫu (`scope_error`: error scope của lần thử báo lỗi). Lần thử vừa TẠO
     /// attachment mà lỗi: coi là lỗi cấp (GPU hết bộ nhớ dù sổ còn chỗ), thả attachment rảnh (texture có thể hỏng) và vẽ
-    /// 1 mẫu một số khung (`AttachmentRetry`). `Off` không tạo attachment: không làm gì.
+    /// 1 mẫu một số khung (`AttachmentRetry`). Pipeline 4 mẫu đã tạo ở lần thử đó (trước khi biết lỗi) được giữ: chúng không
+    /// gắn với texture attachment nào và được dùng lại ở lần thử lại. `Off` không tạo attachment: không làm gì.
     pub(crate) fn finish_attachments(&mut self, scope_error: bool) {
         let budget = self.budget_key();
         if self.attachment_retry.end_attempt(scope_error, budget) {
@@ -807,9 +808,10 @@ impl Gpu {
     }
 
     /// Đặt mức MSAA mà các lần vẽ sau dùng và tạo biến thể số mẫu của pass không path cho bốn pipeline tạo sớm (WP-MSAA
-    /// 3.8). `Auto` chỉ tạo biến thể 1 mẫu ở đây: biến thể 4 mẫu tạo lười ở khung đầu tiên cấp được mọi attachment cho các
-    /// pass có path, sau lần cấp cuối (`Gpu::ensure_scene_pipelines`); gradient, path và bóng tạo lười ở pass đầu cần chúng. Gọi khi tạo bộ vẽ, sau khi
-    /// `require_msaa` đã chấp nhận định dạng đích.
+    /// 3.8). `Auto` chỉ tạo biến thể 1 mẫu ở đây: biến thể 4 mẫu tạo lười ở khung đầu tiên cấp ĐỒNG BỘ được mọi attachment
+    /// cho các pass có path, sau lần cấp cuối và trước khi encode (`Gpu::ensure_scene_pipelines`), tức trước khi error scope
+    /// của lần thử có thể báo lỗi GPU bất đồng bộ của các attachment đó; gradient, path và bóng tạo lười ở pass đầu cần chúng.
+    /// Gọi khi tạo bộ vẽ, sau khi `require_msaa` đã chấp nhận định dạng đích.
     pub(crate) fn set_msaa(&mut self, msaa: Msaa) {
         let samples = requested_samples(msaa, false);
         self.ensure_scene_pipelines(samples);
