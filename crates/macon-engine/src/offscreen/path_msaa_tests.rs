@@ -1791,24 +1791,31 @@ fn retained_equals_direct_with_paths_x4() {
 }
 
 /// WP-PATH 3.10, 3.12 (b6; I-9 của WP-MSAA): pass gốc vẽ 4 mẫu thì `R` KHÔNG BAO GIỜ đi đường một phần (P), kể cả khi bộ
-/// thực thi có năng lực P (giả) và damage nhỏ; đường của `R` theo số mẫu HIỆU LỰC của pass gốc, không theo cấu hình. Cùng
-/// chuỗi khung (khung 0 có `R` mới, rồi bốn khung chỉ đổi màu dấu nhỏ ở góc): `Off` và `Auto` có path chỉ trong viewport
-/// (pass gốc 1 mẫu) đi P từ khung 1 (đối chứng: năng lực giả có hiệu lực, damage nhỏ); `X4` và `Auto` có path ở lớp chính
-/// (pass gốc 4 mẫu) đi F ở mọi khung, cùng damage. Ảnh của bộ vẽ có `R` giống từng byte bộ vẽ thẳng cùng cấu hình: P giả
-/// (E-D3a) vẽ lại cả list lên `R` với `Load`, nên chỉ đúng với nội dung đục khớp biên pixel như cảnh [`layered`] ở scale 1
-/// (hình ở toạ độ nguyên, path 1 mẫu đục, viewport có nền đục).
+/// thực thi có năng lực P (giả) và damage nhỏ; đường của `R` theo số mẫu HIỆU LỰC của pass gốc, không theo cấu hình. Mỗi
+/// khung (trừ khung 0, `R` mới) chỉ đổi màu dấu nhỏ ở góc, và có thể thêm hay bỏ path ở lớp chính (segment riêng): damage
+/// nhỏ. `Off` và `Auto` có path chỉ trong viewport (pass gốc 1 mẫu) đi P (đối chứng: năng lực giả có hiệu lực); `X4` và
+/// `Auto` có path ở lớp chính (pass gốc 4 mẫu) đi F ở mọi khung. Lịch "chuyển" của `Auto` thêm path vào lớp chính khi `R`
+/// đang ở 1 mẫu (khung 1 → 4 mẫu: F; chỉ ở khung này quy tắc số mẫu của bộ vẽ không được lớp bảo vệ I-10 che, vì nội dung
+/// `R` cũng ở 1 mẫu), rồi bỏ (4 → 1: F theo I-10), rồi P lại. Ảnh của bộ vẽ có `R` giống từng byte bộ vẽ thẳng cùng cấu
+/// hình: P giả (E-D3a) vẽ lại cả list lên `R` với `Load`, nên chỉ đúng với nội dung đục khớp biên pixel như cảnh
+/// [`layered`] ở scale 1 (hình ở toạ độ nguyên, path 1 mẫu đục, viewport có nền đục).
 #[test]
 fn a_four_sample_root_pass_never_takes_the_partial_path() {
     let _watchdog = crate::gpu::test_watchdog();
-    // (cấu hình, path ở lớp chính, số mẫu pass gốc).
+    // (tên, cấu hình, path ở lớp chính theo từng khung).
     let cases = [
-        (Msaa::Off, true, 1),
-        (Msaa::Auto, false, 1),
-        (Msaa::X4, true, MSAA_SAMPLES),
-        (Msaa::X4, false, MSAA_SAMPLES),
-        (Msaa::Auto, true, MSAA_SAMPLES),
+        ("Off", Msaa::Off, [true; 6]),
+        ("Auto, path chỉ trong viewport", Msaa::Auto, [false; 6]),
+        ("X4", Msaa::X4, [true; 6]),
+        ("X4, path chỉ trong viewport", Msaa::X4, [false; 6]),
+        ("Auto, path ở lớp chính", Msaa::Auto, [true; 6]),
+        (
+            "Auto, chuyển",
+            Msaa::Auto,
+            [false, false, true, true, false, false],
+        ),
     ];
-    for (msaa, in_root, samples) in cases {
+    for (name, msaa, schedule) in cases {
         let (Some(mut d), Some(mut f)) = (renderer_at(msaa, false), renderer_at(msaa, true)) else {
             return;
         };
@@ -1816,18 +1823,26 @@ fn a_four_sample_root_pass_never_takes_the_partial_path() {
             partial: true,
             copy_only: false,
         };
-        for frame in 0..5 {
-            let what = format!("{msaa:?}, path ở lớp chính {in_root}, khung {frame}");
+        let samples_at = |frame: usize| match msaa {
+            Msaa::X4 => MSAA_SAMPLES,
+            Msaa::Auto if schedule[frame] => MSAA_SAMPLES,
+            _ => 1,
+        };
+        let mut paths = Vec::new();
+        for (frame, &in_root) in schedule.iter().enumerate() {
+            let what = format!("{name}, khung {frame}, path ở lớp chính {in_root}");
             let list = layered(true, in_root, frame as f32 / 8.0);
             let (a, _) = draw_at(&mut d, &list, 1.0, &what);
             let (b, work) = draw_at(&mut f, &list, 1.0, &what);
             same(&a, &b, &what);
+            let samples = samples_at(frame);
             assert_eq!(root_samples(&f), Some(samples), "{what}: số mẫu pass gốc");
             assert_eq!(degraded(&f, &work), (0, 0), "{what}");
+            paths.push(work.render_path);
             if frame == 0 {
                 continue;
             }
-            // Tiền đề: damage nhỏ (dưới `T_partial`), `R` hợp lệ ở cùng số mẫu: bộ chọn chỉ còn xét số mẫu và năng lực.
+            // Tiền đề: damage nhỏ (dưới `T_partial`), `R` hợp lệ: bộ chọn chỉ còn xét số mẫu và năng lực.
             assert!(
                 !work.full_redraw && work.damage_px > 0 && work.damage_fraction < 0.25,
                 "{what}: tiền đề damage nhỏ: full {}, px {}, a {}",
@@ -1835,12 +1850,14 @@ fn a_four_sample_root_pass_never_takes_the_partial_path() {
                 work.damage_px,
                 work.damage_fraction
             );
-            let want = if samples > 1 {
+            // 4 mẫu: F (quy tắc của b6). 1 mẫu: P, trừ khung vừa đổi số mẫu (I-10: `R` vẽ ở số mẫu khác).
+            let want = if samples > 1 || samples_at(frame - 1) != samples {
                 RenderPath::RetainedFull
             } else {
                 RenderPath::RetainedPartial
             };
             assert_eq!(work.render_path, Some(want), "{what}: đường của R");
         }
+        println!("MEASURED path-root-samples-p case=\"{name}\" paths={paths:?}");
     }
 }
