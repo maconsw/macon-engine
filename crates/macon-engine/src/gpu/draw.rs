@@ -154,7 +154,37 @@ struct LayerBuild<'a> {
     scene_live: bool,
 }
 
-impl LayerBuild<'_> {
+impl<'a> LayerBuild<'a> {
+    /// Lớp rỗng chưa dựng gì.
+    fn new(
+        text_system: Option<&'a mut TextSystem>,
+        scale: f32,
+        physical: (u32, u32),
+        allow_viewports: bool,
+        records_damage: bool,
+        scene_live: bool,
+    ) -> Self {
+        Self {
+            rect_bytes: Vec::new(),
+            paint_rect_bytes: Vec::new(),
+            paint: PaintLayer::default(),
+            shadow_bytes: Vec::new(),
+            glyph_bytes: Vec::new(),
+            color_bytes: Vec::new(),
+            blit_bytes: Vec::new(),
+            path_vertices: Vec::new(),
+            path_indices: Vec::new(),
+            children: Vec::new(),
+            plan: BatchPlan::default(),
+            text_system,
+            scale,
+            physical,
+            allow_viewports,
+            records_damage,
+            scene_live,
+        }
+    }
+
     /// Có đi phép nhận chỗ đầy đủ không (`scene_live`; dưới đột biến `AdmitEachPrimitive` luôn có).
     #[inline]
     fn live(&self) -> bool {
@@ -196,6 +226,52 @@ impl FrameRoom for LayerRoom<'_, '_, '_> {
 
     fn admit(&mut self, bytes: u64) -> bool {
         self.gpu.instance_fits(self.build, self.here, bytes)
+    }
+}
+
+/// Kết quả của [`Gpu::probe_path_room`] (chỉ test): đáp án, và `(byte R, byte GPU đang giữ)` trước và sau lần hỏi.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RoomProbe {
+    pub(crate) answer: bool,
+    pub(crate) before: (u64, u64),
+    pub(crate) after: (u64, u64),
+}
+
+#[cfg(test)]
+impl Gpu {
+    /// Tổng GPU mà phép nhận chỗ tính cho lớp chính rỗng, KHÔNG gồm `R`, cũng không trừ ô rảnh thả được (chỉ test):
+    /// trần GPU `base + bytes` thì `bytes` byte khung chỉ vừa khi thả `R`.
+    pub(crate) fn path_room_base(&self) -> u64 {
+        self.acct
+            .reserved_gpu
+            .saturating_add(self.held_without_scene())
+            .saturating_add(self.acct.pending_instance)
+    }
+
+    /// Móc test của [`LayerRoom`] (WP-PATH 3.4): hỏi chỗ cho `bytes` byte khung của một path ở lớp chính rỗng (`R` sống
+    /// nếu đang giữ, như `draw_frame`) bằng `FrameRoom::fits` (`admit = false`: path bị hoãn chỉ kiểm chỗ) hay
+    /// `FrameRoom::admit`, ngoài khung.
+    pub(crate) fn probe_path_room(&mut self, bytes: u64, admit: bool) -> RoomProbe {
+        let state = |gpu: &Self| (gpu.targets.scene_bytes(), gpu.gpu_bytes_held());
+        let before = state(self);
+        let live = self.targets.scene_bytes() > 0;
+        let build = LayerBuild::new(None, 1.0, (1, 1), true, false, live);
+        let mut room = LayerRoom {
+            gpu: self,
+            build: &build,
+            here: 0,
+        };
+        let answer = if admit {
+            room.admit(bytes)
+        } else {
+            room.fits(bytes)
+        };
+        RoomProbe {
+            answer,
+            before,
+            after: state(self),
+        }
     }
 }
 
@@ -982,25 +1058,14 @@ impl Gpu {
         allow_viewports: bool,
         scene_live: bool,
     ) -> (BuiltLayer, Vec<ChildLayer>) {
-        let mut build = LayerBuild {
-            rect_bytes: Vec::new(),
-            paint_rect_bytes: Vec::new(),
-            paint: PaintLayer::default(),
-            shadow_bytes: Vec::new(),
-            glyph_bytes: Vec::new(),
-            color_bytes: Vec::new(),
-            blit_bytes: Vec::new(),
-            path_vertices: Vec::new(),
-            path_indices: Vec::new(),
-            children: Vec::new(),
-            plan: BatchPlan::default(),
+        let mut build = LayerBuild::new(
             text_system,
             scale,
             physical,
             allow_viewports,
-            records_damage: allow_viewports && self.attempt_level.counts(),
+            allow_viewports && self.attempt_level.counts(),
             scene_live,
-        };
+        );
         self.add_list(&mut build, list, PixelRect::full(physical));
         let LayerBuild {
             rect_bytes,

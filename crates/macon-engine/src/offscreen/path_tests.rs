@@ -680,6 +680,44 @@ fn retained_equals_direct_with_paths_off() {
     );
 }
 
+/// `FrameRoom::fits` của bộ vẽ chỉ KIỂM chỗ (3.4, Codex pathb3-r1 #1): path bị hoãn hỏi chỗ trong khi bộ vẽ giữ `R` (tài
+/// nguyên thu hồi được) thì `R` và byte GPU đang giữ không đổi, ở cả hai đáp án; đáp án bằng đáp án của phép xin chỗ
+/// (`admit`), và chỉ `admit` mới thả `R` khi `bytes` chỉ vừa sau khi thả.
+#[test]
+fn checking_room_for_a_deferred_path_releases_nothing() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer_with(true) else {
+        return;
+    };
+    let mut list = DisplayList::new();
+    list.push_rect(RectPrimitive::new(
+        Rect::new(pt(2.0, 2.0), Size::new(20.0, 10.0)),
+        Color::rgb(0.3, 0.3, 0.6),
+    ));
+    r.render(&list, Size::new(48.0, 32.0), 1.0, BACKGROUND, None)
+        .expect("render");
+    let bytes = 12 * 64 + 4 * 192 + 32;
+    let base = r.gpu.path_room_base();
+    let check = |r: &mut OffscreenRenderer, max_gpu: u64, admit: bool| {
+        r.set_budget(ResourceBudget::new(max_gpu, 1 << 40));
+        r.gpu.probe_path_room(bytes, admit)
+    };
+    // Chỉ vừa khi thả `R`: kiểm trả "có chỗ" (phép xin chỗ sẽ nhận) mà không thả gì.
+    let fits = check(&mut r, base + bytes, false);
+    assert!(fits.before.0 > 0, "tiền đề: bộ vẽ giữ `R`: {fits:?}");
+    assert_eq!(fits.after, fits.before, "kiểm chỗ đã thả tài nguyên");
+    assert!(fits.answer, "{fits:?}");
+    // Không vừa kể cả khi thả `R`: kiểm trả "không" và cũng không thả gì.
+    let short = check(&mut r, base + bytes - 1, false);
+    assert_eq!(short.after, short.before, "kiểm chỗ đã thả tài nguyên");
+    assert!(!short.answer, "{short:?}");
+    // Xin chỗ: cùng đáp án; ở đây phải thả `R` TRƯỚC khi nhận (bất biến E-D3), nên trạng thái đổi.
+    let admit = check(&mut r, base + bytes, true);
+    assert!(admit.answer, "{admit:?}");
+    assert_eq!(admit.after.0, 0, "xin chỗ thả `R`: {admit:?}");
+    assert_eq!(admit.after.1, admit.before.1 - admit.before.0, "{admit:?}");
+}
+
 /// Path rời đổi `offset`: damage phủ hộp bao lưới (pixel, `quad_box`) ở cả chỗ cũ lẫn chỗ mới, không toàn khung, và không
 /// ra ngoài hai hộp đó cộng hộp của hình rời còn lại (mô hình damage gộp mọi lá rời của một mức thành một hộp, nên hình
 /// chữ nhật không đổi vẫn nằm trong hộp gộp).
