@@ -2038,31 +2038,18 @@ mod tests {
             .collect()
     }
 
-    /// Tiêu chí loại của I-P8 ở b1: lưới có tam giác diện tích 0 sau snap, hoặc có cạnh chung mà hai tam giác nằm cùng
-    /// phía sau snap ([`EdgeKind::SameSide`]; gồm cả tam giác mảnh đổi chiều khi snap, vì khi đó đỉnh đối của nó sang cùng
-    /// phía với tam giác kề).
-    fn has_degenerate_triangles(raster: &Raster) -> bool {
-        raster.edges().iter().any(|e| e.kind == EdgeKind::SameSide)
-            || raster.triangles.iter().any(|t| {
-                let [a, b, c] = t.map(|i| raster.vertices[i as usize]);
-                edge_function(a, b, c) == 0
-            })
-    }
-
     /// Số mẫu có bội > 1, theo thứ tự [`Mode::ALL`] (`[X4, Off]`).
     fn overlapping_samples(raster: &Raster) -> [usize; 2] {
         Mode::ALL.map(|mode| raster.multiplicity(mode).iter().filter(|&&c| c > 1).count())
     }
 
-    /// I-P8 ngoài lưới suy biến: lưới tô của lyon không chồng (bội mẫu ≤ 1 ở 4 mẫu chuẩn và ở tâm) trên mọi lưới của
-    /// [`fill_cases`] không thuộc tiêu chí loại [`has_degenerate_triangles`]. In số cạnh theo loại và số lưới bị loại.
-    ///
-    /// I-P8 đầy đủ (bội = 1 ở mọi lưới) là đích của b2: b2 lọc tam giác suy biến hoặc mảnh sau snap trong tessellation CPU,
-    /// rồi thay test này và [`known_overlap_cases_are_exactly_the_recorded_ones`] bằng `fill_meshes_never_overlap` nghiêm
-    /// ngặt (`changes/WP-PATH.md` mục 3, I-P8 và mục 10). Lưới đối chứng (hai tam giác chồng, không cạnh chung) chứng tỏ
-    /// tiêu chí loại không che phép kiểm.
+    /// I-P8 (đích của b2): lưới tô không chồng (bội mẫu ≤ 1 ở 4 mẫu chuẩn và ở tâm) trên **mọi** lưới của
+    /// [`fill_cases`], không loại ca nào. b1 có hai ca chồng đã biết (705, 1767: tam giác mảnh đổi chiều hoặc chung
+    /// cạnh cùng phía sau snap); b2 lọc tam giác suy biến hay ngược chiều sau snap trong tessellation CPU
+    /// (`changes/WP-PATH.md` mục 10). Lưới đối chứng (hai tam giác chồng, không cạnh chung) chứng tỏ phép kiểm thấy
+    /// được chồng.
     #[test]
-    fn fill_meshes_never_overlap_away_from_degenerate_triangles() {
+    fn fill_meshes_never_overlap() {
         let control = Raster::from_pixels(
             &[
                 [1.0, 1.0],
@@ -2075,13 +2062,12 @@ mod tests {
             &[0, 1, 2, 3, 4, 5],
             Target::new(8, 8),
         );
-        assert!(!has_degenerate_triangles(&control), "đối chứng bị loại");
         assert!(
             overlapping_samples(&control).iter().all(|&n| n > 0),
             "phép kiểm không thấy chồng ở đối chứng"
         );
 
-        let (mut meshes, mut skipped, mut excluded, mut covered) = (0, 0, 0, 0_usize);
+        let (mut meshes, mut skipped, mut covered) = (0, 0, 0_usize);
         let mut kinds = BTreeMap::<&str, usize>::new();
         let mut bad = Vec::new();
         for c in fill_cases() {
@@ -2092,10 +2078,6 @@ mod tests {
             meshes += 1;
             for e in raster.edges() {
                 *kinds.entry(edge_kind_name(e.kind)).or_default() += 1;
-            }
-            if has_degenerate_triangles(raster) {
-                excluded += 1;
-                continue;
             }
             for mode in Mode::ALL {
                 let m = raster.multiplicity(mode);
@@ -2109,46 +2091,12 @@ mod tests {
             }
         }
         eprintln!(
-            "fill overlap: {meshes} lưới, {skipped} bỏ (finish/fill_mesh lỗi), {excluded} loại (suy biến/cùng phía), \
-             {covered} mẫu phủ, cạnh {kinds:?}, {} ca chồng",
+            "fill overlap: {meshes} lưới, {skipped} bỏ (finish/fill_mesh lỗi), {covered} mẫu phủ, cạnh {kinds:?}, \
+             {} ca chồng",
             bad.len()
         );
         assert!(bad.is_empty(), "{}", bad[..bad.len().min(5)].join("\n"));
         assert!(meshes >= 1900, "{meshes} lưới");
-        assert!(
-            meshes - excluded >= 1800,
-            "{} lưới được kiểm",
-            meshes - excluded
-        );
-    }
-
-    /// Ca chồng đã biết của I-P8 ở b1: `(ca, [mẫu X4 bội > 1, mẫu Off bội > 1])`. Ca 705: hai tam giác mảnh của lyon chung
-    /// một cạnh mà cùng phía (chồng cả ở `f32` trước snap); ca 1767: một tam giác mảnh đổi chiều sau snap `1/256`
-    /// (`changes/WP-PATH.md` mục 10).
-    const KNOWN_OVERLAPS: [(usize, [usize; 2]); 2] = [(705, [2, 0]), (1767, [0, 1])];
-
-    /// Tập ca chồng của [`fill_cases`] đúng bằng [`KNOWN_OVERLAPS`] (ca và số mẫu), và mọi ca chồng đều thuộc tiêu chí loại
-    /// [`has_degenerate_triangles`]. Khi b2 khôi phục I-P8 (lọc tam giác suy biến/mảnh sau snap), test này **đỏ** và phải
-    /// được thay bằng `fill_meshes_never_overlap` nghiêm ngặt (bội = 1 ở mọi lưới).
-    #[test]
-    fn known_overlap_cases_are_exactly_the_recorded_ones() {
-        let mut found = Vec::new();
-        for c in fill_cases() {
-            let Some(raster) = &c.raster else {
-                continue;
-            };
-            let overlaps = overlapping_samples(raster);
-            if overlaps != [0, 0] {
-                assert!(
-                    has_degenerate_triangles(raster),
-                    "ca {} chồng mà không thuộc tiêu chí loại",
-                    c.case
-                );
-                found.push((c.case, overlaps));
-            }
-        }
-        eprintln!("known overlap: {found:?}");
-        assert_eq!(found, KNOWN_OVERLAPS);
     }
 
     /// Đường con đã làm phẳng của oracle (pixel `f64`).

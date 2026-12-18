@@ -220,6 +220,26 @@ pub(super) fn encode(paint: &Paint, scale: f32) -> Option<EncodedPaint<'_>> {
     })
 }
 
+/// Như [`encode`] cho gradient đặt trong hệ toạ độ của path rồi dịch theo `offset` (dp) của path (WP-PATH 3.8):
+/// `t` tại pixel `p` bằng `t` của gradient gốc tại `p / scale − offset`. Dịch tính bằng `f64`, không dựng
+/// gradient mới bằng `f32`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn encode_translated(
+    paint: &Paint,
+    scale: f32,
+    offset: crate::geometry::Point,
+) -> Option<EncodedPaint<'_>> {
+    let _ = (paint, scale, offset);
+    todo!()
+}
+
+/// Loại bản ghi path: màu đặc.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) const RECORD_SOLID: u32 = 0;
+/// Loại bản ghi path: gradient (`header_word`, `stop_count`, `flags` trỏ tới gradient trong cùng buffer).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) const RECORD_GRADIENT: u32 = 1;
+
 /// Buffer paint của MỘT lớp đang dựng. Tạo lười: lớp không có gradient không cấp phát gì (`Vec::new` và
 /// `HashMap::new` không cấp phát).
 #[derive(Debug, Default)]
@@ -260,6 +280,18 @@ impl PaintLayer {
     /// Byte của buffer paint.
     pub(super) fn len(&self) -> u64 {
         self.bytes.len() as u64
+    }
+
+    /// Ghi bản ghi path (8 từ, 32 B): `color` Linear premultiplied, rồi `[header_word, stop_count, flags, kind]`
+    /// (`gradient` = từ đầu header và gradient đã ghi trong lớp; `None` là màu đặc). Trả từ đầu bản ghi.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn push_record(
+        &mut self,
+        color: [f32; 4],
+        gradient: Option<(u32, &EncodedPaint<'_>)>,
+    ) -> u32 {
+        let _ = (color, gradient);
+        todo!()
     }
 }
 
@@ -986,6 +1018,119 @@ mod tests {
             excluded * 100 < total,
             "loại {excluded}/{total} điểm, phải < 1 %"
         );
+    }
+
+    // ------------------------------------------------------------ path (WP-PATH b2)
+
+    #[test]
+    fn path_record_is_eight_words_after_the_gradient() {
+        let g = Paint::Linear(
+            LinearGradient::new(
+                Point::new(0.0, 0.0),
+                Point::new(10.0, 0.0),
+                vec![stop(0.0, Color::BLACK), stop(1.0, Color::WHITE)],
+                Spread::Repeat,
+            )
+            .expect("g"),
+        );
+        let mut layer = PaintLayer::default();
+        let encoded = encode(&g, 1.0).expect("g");
+        let header = layer.push(&encoded);
+        let solid = layer.push_record([0.25, 0.5, 0.125, 0.5], None);
+        let shaded = layer.push_record([1.0, 0.0, 0.0, 1.0], Some((header, &encoded)));
+        let w = words(&layer.bytes);
+        assert_eq!(solid as usize, HEADER_WORDS + 2 * STOP_WORDS);
+        assert_eq!(shaded, solid + 8);
+        assert_eq!(w.len(), shaded as usize + 8);
+        let f = |i: u32| f32::from_bits(w[i as usize]);
+        assert_eq!(
+            [f(solid), f(solid + 1), f(solid + 2), f(solid + 3)],
+            [0.25, 0.5, 0.125, 0.5]
+        );
+        assert_eq!(
+            &w[solid as usize + 4..solid as usize + 8],
+            &[0, 0, 0, RECORD_SOLID]
+        );
+        assert_eq!(
+            &w[shaded as usize + 4..shaded as usize + 8],
+            &[header, 2, encoded.flags(), RECORD_GRADIENT]
+        );
+    }
+
+    /// Gradient của path dịch theo `offset` (3.8): mô hình đọc buffer tại pixel `p` khớp `sample` của gradient gốc
+    /// tại `p / scale − offset` trong 3/255, trên 1.000 ca ngẫu nhiên × 8 điểm; với `offset = 0` header trùng từng
+    /// bit với [`encode`].
+    #[test]
+    fn translated_gradient_header_matches_a_translated_gradient() {
+        const SEED: u64 = 0x5eed_0b2a_7a45_0001;
+        let mut rng = Rng(SEED);
+        let (mut compared, mut excluded) = (0usize, 0usize);
+        for case in 0..1_000 {
+            let scale = [1.0_f32, 1.25, 1.5, 2.0][case % 4];
+            let spread = [Spread::Clamp, Spread::Repeat, Spread::Reflect][rng.below(3) as usize];
+            let stops = random_stops(&mut rng);
+            let origin = Point::new(rng.range(200.0, 600.0), rng.range(200.0, 600.0));
+            let offset = Point::new(rng.range(-150.0, 150.0), rng.range(-150.0, 150.0));
+            let radial = rng.below(2) == 1;
+            let length = rng.range(10.0, 200.0);
+            let angle = rng.range(0.0, std::f32::consts::TAU);
+            let paint = if radial {
+                RadialGradient::new(origin, length, stops.clone(), spread).map(Paint::Radial)
+            } else {
+                let end = Point::new(
+                    origin.x + length * angle.cos(),
+                    origin.y + length * angle.sin(),
+                );
+                LinearGradient::new(origin, end, stops.clone(), spread).map(Paint::Linear)
+            }
+            .expect("gradient hợp lệ");
+            // `offset = 0`: đúng từng bit như `encode`.
+            let plain = encode(&paint, scale).expect("g");
+            let zero = encode_translated(&paint, scale, Point::new(0.0, 0.0)).expect("g");
+            assert_eq!(zero.key, plain.key, "ca {case}");
+            let encoded = encode_translated(&paint, scale, offset).expect("g");
+            let mut layer = PaintLayer::default();
+            let header = layer.push(&encoded);
+            let words = words(&layer.bytes);
+            for _ in 0..8 {
+                // Điểm quanh gradient (hệ path), dời theo `offset`, bắt về tâm pixel vật lý.
+                let at = [
+                    origin.x + rng.range(-1.5, 1.5) * length + offset.x,
+                    origin.y + rng.range(-1.5, 1.5) * length + offset.y,
+                ];
+                let px = [(at[0] * scale).floor() + 0.5, (at[1] * scale).floor() + 0.5];
+                assert!(px.iter().all(|v| (0.0..4096.0).contains(v)), "{px:?}");
+                let local = [
+                    f64::from(px[0]) / f64::from(scale) - f64::from(offset.x),
+                    f64::from(px[1]) / f64::from(scale) - f64::from(offset.y),
+                ];
+                let t = exact_t(&paint, local);
+                if distance_to_discontinuity(t, &stops, spread) < 1e-4 * (1.0 + t.abs()) {
+                    excluded += 1;
+                    continue;
+                }
+                compared += 1;
+                let gpu = model(&words, header, encoded.stop_count(), encoded.flags(), px);
+                let p = Point::new(local[0] as f32, local[1] as f32);
+                let cpu = match &paint {
+                    Paint::Linear(g) => g.sample(p),
+                    Paint::Radial(g) => g.sample(p),
+                    Paint::Solid(_) => unreachable!(),
+                };
+                let diff = composite(gpu)
+                    .iter()
+                    .zip(composite(cpu))
+                    .map(|(x, y)| x.abs_diff(y))
+                    .max()
+                    .unwrap_or(0);
+                assert!(
+                    diff <= 3,
+                    "seed {SEED:#x} ca {case} điểm {px:?} offset {offset:?} (t {t}): {gpu:?} / {cpu:?}"
+                );
+            }
+        }
+        eprintln!("MEASURED translated paint: {compared} điểm so, {excluded} loại");
+        assert!(excluded * 100 < compared + excluded);
     }
 
     // ------------------------------------------------------------ hình học lớn
