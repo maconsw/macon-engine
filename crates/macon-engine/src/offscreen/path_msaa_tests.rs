@@ -487,16 +487,11 @@ fn judge_clip_run(verdict: &Verdict, run: &ClipRun) -> Result<ClipOutcome, Strin
     }
 }
 
-/// Kết luận của từng lượt, theo thứ tự của `runs`; lượt đầu không đạt thì trả lỗi của nó.
+/// Kết luận của từng lượt, theo thứ tự của `runs`, mỗi lượt theo kết quả dò của CHÍNH nó (hai lượt có thể chạy trên hai
+/// device khác nhau, kể cả hai adapter khác nhau); lượt đầu không đạt thì trả lỗi của nó.
 fn clip_outcomes(runs: &[ClipRun]) -> Result<Vec<ClipOutcome>, String> {
-    let verdict = &runs[0].verdict;
     runs.iter()
-        .map(|run| {
-            if run.verdict != *verdict {
-                return Err(format!("{:?}: cùng adapter, cùng kết quả dò", run.msaa));
-            }
-            judge_clip_run(verdict, run)
-        })
+        .map(|run| judge_clip_run(&run.verdict, run))
         .collect()
 }
 
