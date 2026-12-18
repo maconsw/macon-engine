@@ -265,10 +265,10 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `EncodedPaint` (`src/gpu/paint.rs:107`): `stop_count` L109, `bytes` L114, `flags` L119
   - `PaintLayer` (`src/gpu/paint.rs:278`): `find` L280, `push` L288, `len` L306, `push_record` L313
   - `PaintState` (`src/gpu/paint.rs:347`): `new` L348, `supported` L361, `byte_cap` L366, `begin_frame` L371, `record_fallback` L376, `fallbacks` L381, `ensure_pipeline` L387, `pipeline` L395
-  - `PathKey` (`src/gpu/path.rs:67`): `new` L70
-  - `PathRequest` (`src/gpu/path.rs:119`): `new` L121
-  - `CachedMesh` (`src/gpu/path.rs:163`): `mesh` L165, `bounds` L170
-  - `PathCache` (`src/gpu/path.rs:314`): `new` L316, `with_cap` L321, `begin_frame` L339, `draw` L353, `end_frame` L531, `set_pressure` L574, `bytes` L590, `entries` L595, `counters` L600
+  - `PathKey` (`src/gpu/path.rs:73`): `new` L76
+  - `PathRequest` (`src/gpu/path.rs:125`): `new` L127
+  - `CachedMesh` (`src/gpu/path.rs:169`): `mesh` L171, `bounds` L176
+  - `PathCache` (`src/gpu/path.rs:324`): `new` L326, `with_cap` L331, `begin_frame` L350, `draw` L365, `end_frame` L548, `set_pressure` L594, `bytes` L613, `entries` L618, `counters` L623
   - `PerSamples` (`src/gpu/pipeline.rs:34`): `ensure` L47, `get` L59
   - `PassGroup` (`src/gpu/plan.rs:70`): `index` L75
   - `Lifetimes` (`src/gpu/plan.rs:220`): `span` L224, `peak_bytes` L229
@@ -311,7 +311,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `PoolState for PoolBook` (`src/gpu/targets/book.rs:1044`): `lent`, `persistent_desc`
 - Phụ thuộc: `damage`, `display_list`, `error`, `geometry`, `graphics`, `memory`, `profile`, `resource`, `runtime`, `text`, `time`
 - Được dùng bởi: `offscreen`, `platform`
-- Test đơn vị trong module (`#[test]`): 328
+- Test đơn vị trong module (`#[test]`): 331
 - Test tích hợp (`tests/`): (không có tệp ghép theo tên hay import)
 
 ## graphics
@@ -354,7 +354,7 @@ Không thiếu `//!` trong các tệp được kiểm.
   - `GeometryBuilder for Collector` (`src/graphics/path.rs:917`): `add_triangle`
   - `FillGeometryBuilder for Collector` (`src/graphics/path.rs:930`): `add_fill_vertex`
   - `StrokeGeometryBuilder for Collector` (`src/graphics/path.rs:939`): `add_stroke_vertex`
-  - `From<Error> for Stop` (`src/graphics/path.rs:1217`): `from`
+  - `From<Error> for Stop` (`src/graphics/path.rs:1220`): `from`
   - `Default for ByTexture` (`src/graphics/texture.rs:170`): `default`
   - `Drop for AbandonOnUnwind` (`src/graphics/texture.rs:586`): `drop`
 - Phụ thuộc: `error`, `geometry`, `resource`
