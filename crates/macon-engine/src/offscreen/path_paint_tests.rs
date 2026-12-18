@@ -10,7 +10,7 @@
 
 use super::path_tests::{
     BACKGROUND, GOLDEN_SIZE, assert_exact, max_diff, mesh_of, pixels, pt, rect_path, reference,
-    regular, renderer,
+    regular, renderer, renderer_with,
 };
 use super::*;
 use crate::damage::FullReason;
@@ -380,6 +380,71 @@ fn path_gradient_falls_back_to_colour() {
     assert_eq!(
         (d.paths_dropped, d.effects_skipped, d.over_budget),
         (2, 0, 0)
+    );
+}
+
+/// Codex pathb4-r1 mục 1 (cùng lớp lỗi với Codex pathb3-r2 mục 2): ngân sách CPU chỉ đủ `12·V + 4·I + 32` (lưới cộng bản ghi
+/// màu đặc), thiếu cho gradient, trong khi bộ vẽ giữ `R` và trần GPU vừa đúng lưới cộng bản ghi KHI VẪN GIỮ `R`. Lần xin chỗ
+/// cho cả gradient không vừa vì CPU, nên không được thả `R` hay ô rảnh nào: path vẽ bằng `color` (lùi `Budget`,
+/// `effects_skipped += 1`) và `R` cùng byte GPU đang giữ không đổi. Đối chứng: CPU đủ cho cả gradient thì gradient chỉ vừa
+/// khi thả `R`: vẽ gradient và thả `R` (thả vì cấu hình được chọn cần).
+#[test]
+fn a_cpu_short_gradient_releases_nothing_for_the_solid_record() {
+    let _watchdog = crate::gpu::test_watchdog();
+    let Some(mut r) = renderer_with(true) else {
+        return;
+    };
+    let mut list = DisplayList::new();
+    list.push_rect(RectPrimitive::new(
+        Rect::new(pt(2.0, 2.0), Size::new(20.0, 10.0)),
+        Color::rgb(0.3, 0.3, 0.6),
+    ));
+    r.render(&list, SQUARE_SIZE, 1.0, BACKGROUND, None)
+        .expect("render");
+    let scene = r.resource_stats().scene_target_bytes;
+    assert!(scene > RAMP_BYTES, "tiền đề: bộ vẽ giữ `R`: {scene}");
+    let shape = square(true);
+    let bytes = mesh_bytes(&shape, 1.0) + 32;
+    let gpu = r.gpu.path_room_base() + scene + bytes;
+    let cpu = r.gpu.acct.reserved_cpu + r.gpu.acct.pending_instance;
+    let size = (32, 32);
+
+    r.set_budget(ResourceBudget::new(gpu, cpu + bytes));
+    let before = (
+        r.resource_stats().diagnostics,
+        r.gpu.paint_fallbacks(PaintFallback::Budget),
+    );
+    let short = r.gpu.probe_add_path(&shape, size);
+    assert!(
+        short.answer,
+        "lưới và bản ghi vừa: vẽ bằng `color`: {short:?}"
+    );
+    assert_eq!(short.before.0, scene, "{short:?}");
+    assert_eq!(
+        short.after, short.before,
+        "gradient thiếu chỗ CPU đã thả tài nguyên GPU"
+    );
+    let d = r.resource_stats().diagnostics;
+    assert_eq!(
+        (
+            d.effects_skipped - before.0.effects_skipped,
+            d.paths_dropped - before.0.paths_dropped,
+            r.gpu.paint_fallbacks(PaintFallback::Budget) - before.1,
+        ),
+        (1, 0, 1),
+        "lùi `Budget`, không bỏ path"
+    );
+
+    // Đối chứng: CPU đủ cho cả gradient; GPU chỉ vừa khi thả `R`.
+    r.set_budget(ResourceBudget::new(gpu, cpu + bytes + RAMP_BYTES));
+    let fallbacks = r.gpu.paint_fallbacks(PaintFallback::Budget);
+    let fits = r.gpu.probe_add_path(&shape, size);
+    assert!(fits.answer, "{fits:?}");
+    assert_eq!(fits.after.0, 0, "gradient chỉ vừa khi thả `R`: {fits:?}");
+    assert_eq!(
+        r.gpu.paint_fallbacks(PaintFallback::Budget),
+        fallbacks,
+        "đủ chỗ: vẽ gradient"
     );
 }
 
