@@ -291,6 +291,9 @@ impl OffscreenRenderer {
         .map_err(|e| Error::Device(e.to_string()))?;
         let mut gpu = Gpu::new(device, queue, FORMAT)?;
         gpu.set_samples(config.msaa.samples());
+        // `render` là một lần vẽ không có hạn khung: không hoãn path vì công của khung (WP-PATH 3.5); ảnh thiếu path
+        // mà trả `Ok` trái I-P4. Mọi path vẫn chịu trần công của một path.
+        gpu.set_path_frame_budget(None);
         // Dùng độc lập: pool viewport và `R` giữ một sổ cái riêng với hồ sơ mặc định (ADR 0017 QĐ-12).
         gpu.attach_memory(&MemoryLedger::new())
             .map_err(|e| Error::Budget(e.to_string()))?;
@@ -319,8 +322,11 @@ impl OffscreenRenderer {
     /// `render`; không có gì để thả thì không chờ khoá (runner gọi sau mỗi sự kiện, không nên chờ bộ vẽ ở luồng
     /// khác). Chi phí khi không có gì để thả: O(1), so mốc hết tuổi lưu sẵn của pool với `now` (đọc `now`
     /// một lần, chỉ khi pool có ô rảnh) và đọc cờ vượt hạn mức. `now`: nguồn thời gian của host cho pool
-    /// target (WP-RT1 3.2; headless truyền đồng hồ của vòng lặp), gọi tối đa một lần.
+    /// target (WP-RT1 3.2; headless truyền đồng hồ của vòng lặp), gọi tối đa một lần. Cache lưới path (CPU) theo
+    /// mức áp lực của sổ ở mỗi lần gọi, không cần khoá.
     pub(crate) fn fit_memory(&mut self, now: impl FnOnce() -> Instant) {
+        // Cache lưới path chỉ ở CPU: theo mức áp lực của sổ mà không chờ khoá GPU.
+        self.gpu.fit_path_memory();
         let deadline = self.gpu.idle_deadline();
         let mut clock = Some(now);
         let t = deadline.and_then(|_| clock.take()).map(|now| now());
@@ -495,14 +501,22 @@ impl OffscreenRenderer {
             .expect("đăng ký cache macon.scene_target");
     }
 
-    /// Đặt công tessellation tối đa mỗi khung cho các lần vẽ sau (chỉ test). CHƯA CÀI (test đỏ của WP-PATH b3).
-    #[cfg(test)]
-    pub(crate) fn set_path_frame_budget(&mut self, _budget: Option<u64>) {}
+    /// Đặt công tessellation tối đa mỗi khung (đơn vị của WP-PATH 3.5) cho các lần vẽ sau; `None` (mặc định của
+    /// `render`) là không giới hạn. Headless đặt công của cửa sổ qua đây; test bật nó cho offscreen.
+    pub(crate) fn set_path_frame_budget(&mut self, budget: Option<u64>) {
+        self.gpu.set_path_frame_budget(budget);
+    }
 
-    /// Bộ vẽ có xin khung tiếp để vẽ path bị hoãn không (chỉ test). CHƯA CÀI (test đỏ của WP-PATH b3).
-    #[cfg(test)]
+    /// Dùng công tessellation mỗi khung của cửa sổ (`FRAME_TESSELLATION_UNITS`) như bộ vẽ trên surface: headless gọi
+    /// khi tạo bộ vẽ, để path quá công của khung được hoãn sang khung sau như ở cửa sổ (3.5).
+    pub(crate) fn use_window_path_budget(&mut self) {
+        self.set_path_frame_budget(Some(crate::gpu::FRAME_TESSELLATION_UNITS));
+    }
+
+    /// Lần vẽ gần nhất có path bị hoãn mà van redraw còn cho xin khung tiếp (WP-PATH 3.5, I-P11); headless đọc để tự
+    /// xin khung.
     pub(crate) fn wants_path_frame(&self) -> bool {
-        false
+        self.gpu.wants_path_frame()
     }
 
     /// Bộ vẽ tạo sau đó trên luồng này xin device không có storage buffer (chỉ test).

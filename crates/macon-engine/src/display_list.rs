@@ -4,14 +4,15 @@
 //!
 //! # Primitive được hỗ trợ và giới hạn
 //! [`Primitive::Rect`] (bo góc, viền), [`Primitive::Text`], [`Primitive::Viewport`],
-//! [`Primitive::Clip`] (nhóm clip hình chữ nhật, lồng nhau) và [`Primitive::Segment`] (nhóm lệnh có
-//! khoá, dùng lại được giữa các khung; vẽ y như nội dung đặt tại chỗ). Glyph màu bitmap/COLR v0 (emoji CBDT, sbix)
+//! [`Primitive::Clip`] (nhóm clip hình chữ nhật, lồng nhau), [`Primitive::Segment`] (nhóm lệnh có
+//! khoá, dùng lại được giữa các khung; vẽ y như nội dung đặt tại chỗ) và [`Primitive::Path`] (path tô hay nét, màu
+//! đặc; xem [`PathPrimitive`]). Glyph màu bitmap/COLR v0 (emoji CBDT, sbix)
 //! được vẽ bằng atlas RGBA; COLR v1 và SVG KHÔNG vẽ được (không vẽ, được đếm trong
 //! `Diagnostics::glyphs_unsupported`). Hình chữ nhật tô được gradient tuyến tính/xuyên tâm
 //! ([`RectPrimitive::with_paint`]) và mang một bóng ngoài, một bóng trong giải tích
 //! ([`RectPrimitive::with_shadow`], [`RectPrimitive::with_inner_shadow`]). CHƯA hỗ trợ: ảnh/texture của ứng
-//! dụng, đường (path), gradient cho chữ hay viền, bóng cho chữ hay path, clip bo góc/path, blur, độ trong
-//! suốt cho cả nhóm, vẽ wgpu thô. Viewport lồng trong viewport bị bỏ qua
+//! dụng, gradient cho chữ, viền hay path (path có gradient được tô bằng màu của nó), bóng cho chữ hay path, clip bo
+//! góc/path, blur, độ trong suốt cho cả nhóm, vẽ wgpu thô. Viewport lồng trong viewport bị bỏ qua
 //! (chỉ một tầng) và được đếm ở `Diagnostics::viewports_skipped`. Thứ tự vẽ là thứ tự thêm vào list.
 //! Độ sâu lồng (segment, nhóm clip, viewport tính chung) bị kẹp lúc dựng ở [`MAX_SEGMENT_DEPTH`].
 //!
@@ -278,7 +279,8 @@ impl RectPrimitive {
 /// Bộ vẽ tessellate path ở pixel vật lý và giữ lưới trong cache theo khoá ([`Path`], kiểu, scale), nên vẽ
 /// lại cùng một `Path` (cùng `Arc`, kể cả `clone`) ở khung sau không dựng lại lưới. `offset` dịch lưới sau
 /// tessellation: cuộn một hình chỉ đổi `offset`, không dựng lại `Path`. Ở `Msaa::Off` cạnh path có răng
-/// cưa (1 mẫu mỗi pixel); khử răng cưa dùng `Msaa::X4`.
+/// cưa (1 mẫu mỗi pixel). Ở `Msaa::X4` path vẽ ở 4 mẫu như mọi hình, nhưng bản này chưa kiểm path ở `X4`. Gradient
+/// trên path chưa vẽ: path được tô bằng `color` và `Diagnostics::effects_skipped` tăng một.
 ///
 /// Path không vẽ được thì không bị bỏ im lặng: tràn toạ độ sau scale, trường [`StrokeStyle`] gán thẳng
 /// không hợp lệ (vd. NaN) hay thiếu chỗ đều đếm ở `Diagnostics::paths_dropped`; hết công tessellation

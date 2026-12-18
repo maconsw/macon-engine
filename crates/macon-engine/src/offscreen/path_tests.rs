@@ -503,8 +503,10 @@ fn huge_coordinates_are_counted_not_panicking() {
     let tri = |x: f32| polygon(&[[x, x], [x - 1.0, x], [x, x - 1.0]]);
     // 9e5 dp × 20 = 1,8e7 px > 1e7: tràn, nằm xa ngoài đích.
     let far = tri(9.0e5);
-    // Tam giác khổng lồ trong miền (±4e5 dp × 20 = ±8e6 px) phủ cả đích.
-    let giant = polygon(&[[-4.0e5, -4.0e5], [4.0e5, -4.0e5], [0.0, 4.0e5]]);
+    // Tam giác khổng lồ trong miền (±2e5 dp × 20 = ±4e6 px) phủ cả đích. Bề ngang 8e6 px cần tolerance ≥ 8e6 / 2^20
+    // ≈ 7,6 px, dưới trần 10 px (bề ngang 1,6e7 px thì cần 15,3 px: lỗi `InvalidPath` của path, lượt
+    // `path-b3-diag1-1218`).
+    let giant = polygon(&[[-2.0e5, -2.0e5], [2.0e5, -2.0e5], [0.0, 2.0e5]]);
     let mut list = DisplayList::new();
     list.push_path(PathPrimitive::fill(
         far.clone(),
@@ -678,7 +680,9 @@ fn retained_equals_direct_with_paths_off() {
     );
 }
 
-/// Path rời đổi `offset`: damage phủ hộp bao lưới (pixel, `quad_box`) ở cả chỗ cũ lẫn chỗ mới, không toàn khung.
+/// Path rời đổi `offset`: damage phủ hộp bao lưới (pixel, `quad_box`) ở cả chỗ cũ lẫn chỗ mới, không toàn khung, và không
+/// ra ngoài hai hộp đó cộng hộp của hình rời còn lại (mô hình damage gộp mọi lá rời của một mức thành một hộp, nên hình
+/// chữ nhật không đổi vẫn nằm trong hộp gộp).
 #[test]
 fn changed_loose_path_damages_its_mesh_bounds() {
     let _watchdog = crate::gpu::test_watchdog();
@@ -736,13 +740,27 @@ fn changed_loose_path_damages_its_mesh_bounds() {
         )
         .expect("hộp")
     };
+    let inside = |inner: PixelBox, outer: PixelBox| {
+        outer.x0 <= inner.x0 && outer.y0 <= inner.y0 && inner.x1 <= outer.x1 && inner.y1 <= outer.y1
+    };
     for (what, o) in [("chỗ cũ", a), ("chỗ mới", b)] {
         let want = mesh_box(o);
         assert!(
-            damage.raw.contains(&want),
-            "{what}: hộp {want:?} phải là một hình damage: {:?}",
+            damage.raw.iter().any(|&r| inside(want, r)),
+            "{what}: hộp {want:?} phải nằm trong một hình damage: {:?}",
             damage.raw
         );
+    }
+    // Cận trên: hộp bao của hai hộp lưới và hộp hình chữ nhật (nới 3 px cho mép khử răng cưa của nó).
+    let rect_box = PixelBox {
+        x0: (60.0 * scale) as i64 - 3,
+        y0: (30.0 * scale) as i64 - 3,
+        x1: (70.0 * scale) as i64 + 3,
+        y1: (40.0 * scale) as i64 + 3,
+    };
+    let hull = mesh_box(a).union(mesh_box(b)).union(rect_box);
+    for &r in &damage.raw {
+        assert!(inside(r, hull), "hình damage {r:?} ra ngoài {hull:?}");
     }
     // Mọi pixel đổi nằm trong damage.
     for y in 0..after.height {

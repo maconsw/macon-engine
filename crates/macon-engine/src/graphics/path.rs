@@ -1,9 +1,10 @@
-//! Path 2D (E5.4), phần thuần CPU: dựng path có kiểm tra và tessellation bằng `lyon_tessellation`.
+//! Path 2D, phần thuần CPU: dựng path có kiểm tra và tessellation bằng `lyon_tessellation`. Bộ vẽ (`gpu/path.rs`)
+//! giữ lưới qua khung và vẽ path của `Primitive::Path` (WP-PATH b3).
 //!
 //! Kiểu của `lyon` được giấu hoàn toàn sau [`Path`]; API công khai chỉ có kiểu của Macon. Path dùng
 //! đơn vị dp. Tessellation là bước của renderer: nhận `scale` (dp → pixel vật lý, đổi một lần ở đây)
 //! và `tolerance` tính theo **pixel vật lý**; kết quả là lưới tam giác ở pixel vật lý. Tolerance chỉ
-//! điều khiển độ mịn của đường cong, **không phải** khử răng cưa (đó là việc của MSAA ở E5.5).
+//! điều khiển độ mịn của đường cong, **không phải** khử răng cưa (đó là việc của MSAA, `Msaa::X4`).
 //!
 //! Dữ liệu sai bị từ chối ngay khi dựng ([`PathBuilder::finish`], [`StrokeStyle::new`]) bằng
 //! [`Error::InvalidPath`], để không có `Path` không hợp lệ; tessellation không panic: lỗi của lyon và
@@ -43,11 +44,9 @@ pub const MAX_PATH_SEGMENTS: usize = 100_000;
 pub const MAX_PATH_COORD: f32 = 1.0e6;
 /// Độ lớn tối đa của một toạ độ SAU khi nhân `scale` (pixel vật lý), và của độ rộng nét sau `scale`.
 /// Chặn tràn `f32`/vô cực do `scale` lớn mà kiểm tra ở dp không bắt được (`1e6 dp * 1e30`).
-#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
 pub(crate) const MAX_PIXEL_COORD: f32 = 1.0e7;
 /// Số bước mỗi pixel của lưới mà dịch pixel bị làm tròn về: `1/256` px, đúng lưới snap đỉnh của rasterizer đã đo
 /// (WP-PATH b0, llvmpipe: `b = 8`).
-#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của WP-PATH b3
 pub(crate) const OFFSET_STEPS_PER_PX: f64 = 256.0;
 
 /// Dịch pixel mà bộ vẽ cộng vào đỉnh của lưới trong cache cho `offset` (dp) của `PathPrimitive` ở `scale`: `offset ×
@@ -56,7 +55,6 @@ pub(crate) const OFFSET_STEPS_PER_PX: f64 = 256.0;
 /// không. Đo trên 2.000 lưới × 4 dịch lẻ (WP-PATH b3): 6 lần có mẫu bội > 1 khi không làm tròn, 3 khi làm tròn; 3 lần
 /// còn lại là tam giác mảnh cùng hướng chồng nhau sau snap, làm tròn không bỏ được, nên I-P8 chỉ khẳng định ở dịch 0.
 /// Hình lệch tối đa `1/512` px so với dịch chính xác. Không hữu hạn thì kết quả không hữu hạn (bên gọi coi là path lỗi).
-#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của WP-PATH b3
 pub(crate) fn offset_pixels(offset: Point, scale: f32) -> [f64; 2] {
     let scale = f64::from(scale);
     [offset.x, offset.y]
@@ -64,27 +62,21 @@ pub(crate) fn offset_pixels(offset: Point, scale: f32) -> [f64; 2] {
 }
 
 /// Số đỉnh tối đa của một lưới tessellation (đề xuất ban đầu, chưa đo); vượt thì `Error::Budget`.
-#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
 pub(crate) const MAX_MESH_VERTICES: usize = 1 << 20;
 /// Số chỉ số tối đa của một lưới (6 chỉ số mỗi đỉnh: dư cho tô và nét thông thường). Bộ nhớ tối đa của
 /// một lưới = đỉnh 8 B + chỉ số 4 B = 32 MiB, kiểm cả hai, không chỉ đỉnh.
-#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
 pub(crate) const MAX_MESH_INDICES: usize = 6 * MAX_MESH_VERTICES;
 
 /// Tolerance nhỏ nhất (pixel vật lý) mà tessellation chấp nhận: nhỏ hơn thế không thấy được và chỉ
 /// làm bùng nổ số đỉnh.
-#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
 pub(crate) const MIN_TOLERANCE: f32 = 0.01;
 /// Tolerance lớn nhất (pixel vật lý): lớn hơn thế đường cong thành đa giác thô, không còn là "độ mịn".
-#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
 pub(crate) const MAX_TOLERANCE: f32 = 10.0;
 /// Tolerance tối thiểu theo kích thước path: `tolerance >= MIN_RELATIVE_TOLERANCE * kích thước`
 /// (2^-20, gần bằng độ phân giải tương đối của `f32` là 2^-23 nhân dư an toàn).
-#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
 pub(crate) const MIN_RELATIVE_TOLERANCE: f64 = 1.0 / 1_048_576.0;
 /// Số bước làm phẳng ước lượng tối đa của một lần tessellation; vượt thì `Error::Budget` trước khi gọi lyon.
 /// 2^18 từ WP-PATH b2 (D-3; b0 đo 47–929 ms trước khi lyon trả lỗi ở trần cũ 2^21).
-#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
 pub(crate) const MAX_FLATTEN_STEPS: u64 = 1 << 18;
 
 /// Số cặp XA tối đa khi TÔ. Cặp xa là cặp đoạn (cả cạnh đóng) có hộp bao chồng nhau, trừ hai loại: (1) hai đoạn thẳng
@@ -98,19 +90,15 @@ pub(crate) const MAX_FLATTEN_STEPS: u64 = 1 << 18;
 /// quạt đường cong cùng xuất phát từ một đỉnh, cạnh thẳng chồng khít ở hai đường con (b2 fix2; trước đó mọi cặp chung
 /// đầu mút đều được miễn). 4.096 từ WP-PATH b2 (D-3; b0: sao 4.004 cặp xa 5,5 ms, 65.340 cặp 236–265 ms). Chuỗi đường
 /// cong dài (mọi cặp là loại (2)) bị trần công [`U_PATH`] chặn.
-#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
 pub(crate) const MAX_CROSSING_PAIRS: u64 = 1 << 12;
 /// Số lần so sánh hộp bao tối đa khi đếm cặp chồng nhau (chặn chính phép đếm; b0 đo 7,3 ms ở trần).
-#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
 pub(crate) const MAX_OVERLAP_TESTS: u64 = 4 << 20;
 
 /// Trần công tessellation của MỘT path, theo đơn vị của mô hình công (WP-PATH mục 7, D-2): 1 đơn vị ≈ 1 ns
 /// bản release trên home1. Vượt thì `Error::Budget`.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const U_PATH: u64 = 16_000_000;
 
 /// Trọng số của mô hình công (WP-PATH mục 7, "Chốt ở b0" và D-1). Mọi phép nhân, cộng bão hoà.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod weights {
     /// Phí nền của mọi lần tessellate (tô hay nét).
     pub(crate) const BASE: u64 = 8_000;
@@ -397,7 +385,6 @@ impl Path {
     /// `scale` lớn có thể làm tràn): [`Path::check_pixel_range`] trước, rồi từng điểm lúc đổi. Đồng thời đo
     /// kích thước và ước lượng số bước làm phẳng ở
     /// `tolerance` để [`Prepared::check_work`] chặn chi phí tính toán.
-    #[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
     fn prepare(&self, scale: f32, tolerance: f32) -> Result<Prepared, Error> {
         self.check_pixel_range(scale)?;
         let tolerance = f64::from(tolerance);
@@ -674,7 +661,6 @@ fn flatten_steps(length: f64, tolerance: f64) -> u64 {
 }
 
 /// Path của lyon cùng số đo cần để chặn chi phí tính toán.
-#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
 struct Prepared {
     path: lyon::path::Path,
     /// Cạnh lớn hơn của hộp bao (pixel vật lý).
@@ -692,7 +678,6 @@ struct Prepared {
     pieces: Vec<Piece>,
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
 impl Prepared {
     /// Chặn chi phí tính toán TRƯỚC khi gọi lyon. `extra_steps` là chi phí thêm của nét (nối/đầu
     /// tròn). Lỗi: tolerance nhỏ hơn độ phân giải theo kích thước path (`InvalidPath`), hoặc tổng
@@ -925,7 +910,6 @@ impl StrokeStyle {
 
 /// Lưới tam giác ở pixel vật lý.
 #[derive(Debug, Clone, Default, PartialEq)]
-#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
 pub(crate) struct Mesh {
     pub(crate) positions: Vec<[f32; 2]>,
     pub(crate) indices: Vec<u32>,
@@ -941,7 +925,6 @@ struct Collector {
 
 /// Giới hạn kích thước một lưới: đỉnh VÀ chỉ số.
 #[derive(Debug, Clone, Copy)]
-#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
 struct MeshLimits {
     max_vertices: usize,
     max_indices: usize,
@@ -949,7 +932,6 @@ struct MeshLimits {
     max_crossing_pairs: u64,
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
 impl MeshLimits {
     const DEFAULT: Self = Self {
         max_vertices: MAX_MESH_VERTICES,
@@ -1008,7 +990,6 @@ impl StrokeGeometryBuilder for Collector {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
 fn check_scale_and_tolerance(scale: f32, tolerance: f32) -> Result<(), Error> {
     if !scale.is_finite() || scale <= 0.0 {
         return Err(Error::InvalidPath(format!(
@@ -1023,7 +1004,6 @@ fn check_scale_and_tolerance(scale: f32, tolerance: f32) -> Result<(), Error> {
     Ok(())
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
 fn map_tessellation_error(error: lyon::TessellationError) -> Error {
     match error {
         lyon::TessellationError::GeometryBuilder(lyon::GeometryBuilderError::TooManyVertices) => {
@@ -1033,7 +1013,9 @@ fn map_tessellation_error(error: lyon::TessellationError) -> Error {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
+// Lưới không qua đồng hồ công của khung: chỉ test và tham chiếu CPU gọi; renderer đi qua cache (`gpu/path.rs`,
+// [`Path::tessellate`]).
+#[cfg(test)]
 impl Path {
     /// Lưới tô của path ở `scale` (dp → pixel) với `tolerance` pixel; tối đa `MAX_MESH_VERTICES` đỉnh
     /// và `MAX_MESH_INDICES` chỉ số.
@@ -1099,7 +1081,9 @@ impl Path {
         )
         .map_err(Stop::into_error)
     }
+}
 
+impl Path {
     /// Lưới của path theo `style`, có đồng hồ công `meter` (ngân sách khung, trần [`U_PATH`]); `meter.begin_path`
     /// đã gọi.
     pub(crate) fn tessellate(
@@ -1202,7 +1186,6 @@ impl Path {
 /// `Err(InvalidPath)` khi kiểu bị từ chối, hay khi tích bằng 0 (hụt), không hữu hạn hoặc vượt `MAX_PIXEL_COORD`.
 /// Tessellation và cull (`gpu::path`) cùng gọi hàm này nên không thể bất đồng: kiểu nào tessellation từ chối thì cull
 /// không bỏ. `scale` do bên gọi kiểm.
-#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
 pub(crate) fn stroke_pixel_width(style: &StrokeStyle, scale: f32) -> Result<f32, Error> {
     let checked = StrokeStyle::new(style.width)?.with_miter_limit(style.miter_limit)?;
     let width = checked.width * scale;
@@ -1287,7 +1270,6 @@ pub(crate) type MeshStyle = PathStyle;
 
 /// Vì sao một lần tessellate không cho lưới.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum Stop {
     /// Lỗi tất định theo path, kiểu, scale, tolerance (`Budget`, `InvalidPath`): vào cache.
     Failed(Error),
@@ -1301,6 +1283,7 @@ impl From<Error> for Stop {
     }
 }
 
+#[cfg(test)]
 impl Stop {
     /// Lỗi của lần chạy không có ngân sách khung (ở đó không bao giờ hoãn).
     fn into_error(self) -> Error {
@@ -1314,7 +1297,6 @@ impl Stop {
 /// Đồng hồ công tessellation (WP-PATH 3.5): đơn vị của mô hình công, không đo giờ. Đếm công đã tiêu của khung
 /// (`used`, mọi path) và của path đang chạy (`path`, trần `path_cap` = [`U_PATH`]).
 #[derive(Debug, Clone)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct WorkMeter {
     used: u64,
     budget: Option<u64>,
@@ -1323,7 +1305,6 @@ pub(crate) struct WorkMeter {
     path_cap: u64,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 impl WorkMeter {
     /// Không có ngân sách khung (offscreen); trần mỗi path [`U_PATH`] vẫn áp.
     pub(crate) fn unlimited() -> Self {
@@ -1406,7 +1387,6 @@ impl WorkMeter {
 
 /// Kết quả đếm cặp khi tô.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct PairCount {
     /// Cặp đoạn có hộp bao chồng nhau (trừ hai đoạn thẳng chỉ chạm ở đầu mút chung).
     pub(crate) pairs: u64,
@@ -1426,20 +1406,17 @@ pub(crate) struct WorkSplit {
 }
 
 /// Công trước khi chạm đoạn nào khi tô `segments` đoạn: `BASE + SEGMENT_FILL · n`.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn fill_front_units(segments: u64) -> u64 {
     weights::BASE.saturating_add(weights::SEGMENT_FILL.saturating_mul(segments))
 }
 
 /// Như [`fill_front_units`] cho nét: `BASE + SEGMENT_STROKE · n`.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn stroke_front_units(segments: u64) -> u64 {
     weights::BASE.saturating_add(weights::SEGMENT_STROKE.saturating_mul(segments))
 }
 
 /// Công phần lyon khi tô: `STEP_FILL · steps + ACTIVITY · A + FAR_PAIR · far + ⌊far²/16⌋`, bão hoà (`far²` tràn
 /// `u64` thì cả tổng là `u64::MAX`).
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn fill_lyon_units(steps: u64, activity: u64, far: u64) -> u64 {
     weights::STEP_FILL
         .saturating_mul(steps)
@@ -1449,14 +1426,12 @@ pub(crate) fn fill_lyon_units(steps: u64, activity: u64, far: u64) -> u64 {
 }
 
 /// Công phần lyon khi nét: `STEP_STROKE · steps_gốc + EXTRA_STEP · steps_thêm`.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn stroke_lyon_units(steps: u64, extra: u64) -> u64 {
     weights::STEP_STROKE
         .saturating_mul(steps)
         .saturating_add(weights::EXTRA_STEP.saturating_mul(extra))
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 impl Path {
     /// Số nhận dạng, cấp ở [`PathBuilder::finish`], không bao giờ cấp lại; `clone` giữ nguyên.
     pub(crate) fn id(&self) -> u64 {
@@ -1472,7 +1447,6 @@ impl Path {
     /// `≤ MAX_PIXEL_COORD`, nếu không là `InvalidPath`. Phép kiểm DUY NHẤT, dùng chung cho tessellation (`prepare`) và
     /// cull của bộ vẽ: path tràn là lỗi của path dù nằm ngoài clip (WP-PATH b3). Đủ khi kiểm bốn cạnh hộp bao: với
     /// `scale` hữu hạn (cả âm) phép nhân `f32` đơn điệu, nên `x·scale` của mọi điểm nằm giữa `x0·scale` và `x1·scale`.
-    #[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của WP-PATH b3
     pub(crate) fn check_pixel_range(&self, scale: f32) -> Result<(), Error> {
         let [x0, y0, x1, y1] = self.data.bounds;
         let fits = |v: f32| {
@@ -1546,7 +1520,6 @@ impl Path {
 /// bằng miter (`stroke.rs` của lyon 1.0.23, `fixed_width_step_impl`). Bậc 2 có tối đa 1 chỗ như vậy, bậc 3 tối đa 3
 /// (tổng góc quay của chúng dưới 180° và 360°). Trước WP-PATH b2 hàm tính một cung ở MỌI bước làm phẳng, đếm thừa
 /// tới 8 lần với nét tròn trên đường cong (b0).
-#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
 fn stroke_extra_steps(prepared: &Prepared, style: &StrokeStyle, width: f32, tolerance: f32) -> u64 {
     let arc = flatten_steps(f64::from(width) / 2.0, f64::from(tolerance));
     let joins = if style.join == LineJoin::Round {
@@ -1565,7 +1538,6 @@ fn stroke_extra_steps(prepared: &Prepared, style: &StrokeStyle, width: f32, tole
     joins.saturating_add(caps)
 }
 
-#[cfg_attr(not(test), allow(dead_code))] // renderer dùng ở bước GPU của E5.4
 impl Collector {
     /// Lưới kết quả, hoặc `Err(Budget)` nếu có tam giác bị bỏ vì quá giới hạn chỉ số.
     fn finish(self) -> Result<Mesh, Error> {

@@ -347,7 +347,8 @@ impl<A: App> Runner<A> {
                 (physical.width, physical.height),
             );
             attempt_outcome = outcome;
-            needs_redraw = frame.wants_redraw();
+            // Atlas glyph vừa xoá, hoặc có path bị hoãn mà van còn cho xin khung (WP-PATH I-P11).
+            needs_redraw = frame.wants_redraw() || gfx.renderer.wants_path_frame();
             if frame.should_report() {
                 frame_report = Some(frame);
             }

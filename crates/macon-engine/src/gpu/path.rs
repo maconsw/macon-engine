@@ -1,8 +1,6 @@
-//! Bộ vẽ path, phần CPU (WP-PATH b2): khoá cache, cache lưới qua khung có ghim tập đang dùng, tolerance
-//! hiệu lực, cull, ngân sách công tessellation của khung (hoãn path), và ghi đỉnh NDC/chỉ số đã cộng gốc.
-//! Chưa nối vào `draw.rs` (b3).
-
-#![cfg_attr(not(test), allow(dead_code))]
+//! Bộ vẽ path, phần CPU (WP-PATH b2, nối vào `draw.rs` ở b3): khoá cache, cache lưới qua khung có ghim tập đang
+//! dùng, tolerance hiệu lực, cull, ngân sách công tessellation của khung (hoãn path), van redraw tự xin cho path
+//! hoãn, ghi đỉnh NDC/chỉ số đã cộng gốc, và liên kết của cache với sổ bộ nhớ (mức áp lực, byte ghi nhận).
 
 use std::collections::HashMap;
 
@@ -12,7 +10,11 @@ use crate::graphics::path::{
     FillRule, LineCap, LineJoin, MAX_PIXEL_COORD, MAX_TOLERANCE, MIN_RELATIVE_TOLERANCE, Mesh,
     MeshStyle, Path, Stop, WorkMeter, offset_pixels, stroke_pixel_width,
 };
-use crate::memory::MemoryPressure;
+use crate::memory::{CacheDesc, CacheKind, CacheLink, MemoryLedger, MemoryPressure};
+
+/// Tên của cache lưới path trong sổ bộ nhớ: `CacheKind::Other`, chỉ ghi nhận, hạn mức nội bộ [`PATH_CACHE_BYTES`] (3.4,
+/// C-P6, Q-P9).
+pub(crate) const PATH_CACHE_NAME: &str = "macon.path_mesh";
 
 /// Tolerance làm phẳng (pixel vật lý), cùng hằng với golden CPU.
 pub(crate) const TOLERANCE_PX: f32 = 0.05;
@@ -130,6 +132,7 @@ pub(crate) struct PathRequest<'a> {
 
 impl<'a> PathRequest<'a> {
     /// Không dịch, scissor rất lớn.
+    #[cfg(test)]
     pub(crate) fn new(path: &'a Path, style: MeshStyle, scale: f32) -> Self {
         Self {
             path,
@@ -753,6 +756,149 @@ impl PathCache {
             .filter(|entry| entry.last_used == self.frame)
             .map(|entry| entry.bytes)
             .sum()
+    }
+}
+
+/// Van redraw tự xin cho path bị hoãn (3.5, I-P11, bảo đảm không điều kiện). Một *chuỗi redraw* bắt đầu ở khung không do
+/// bộ vẽ tự xin (khung trước không xin, hay scale hoặc cỡ đích đổi) và gồm các khung liền sau mà bộ vẽ đã xin. Bộ vẽ chỉ
+/// xin khung tiếp khi khung này có path hoãn **và** số khung đã xin trong chuỗi còn nhỏ hơn số path hoãn ở khung đầu
+/// chuỗi; vậy mỗi chuỗi có tối đa ngần ấy khung tự xin. Khung được vẽ ngay sau một lần xin mà thật ra do bên ngoài xin
+/// (ứng dụng xin cùng lúc) vẫn tính vào chuỗi: van chỉ chặt hơn, không lỏng hơn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RedrawValve {
+    /// Khung vẽ gần nhất có xin khung tiếp.
+    asked: bool,
+    /// Số path hoãn ở khung đầu chuỗi.
+    chain_deferred: u64,
+    /// Số khung đã xin trong chuỗi.
+    asked_in_chain: u64,
+    /// Bit của scale và cỡ đích (pixel) của khung vẽ gần nhất.
+    env: Option<(u32, (u32, u32))>,
+}
+
+impl RedrawValve {
+    /// Ghi một khung đã vẽ xong (đã submit) có `deferred` path hoãn, ở `scale` trên đích `physical`; trả có xin khung
+    /// tiếp không.
+    pub(crate) fn frame(&mut self, deferred: u64, scale: f32, physical: (u32, u32)) -> bool {
+        let env = Some((scale.to_bits(), physical));
+        if !(self.asked && self.env == env) {
+            self.chain_deferred = deferred;
+            self.asked_in_chain = 0;
+        }
+        self.env = env;
+        self.asked = deferred > 0 && self.asked_in_chain < self.chain_deferred;
+        if self.asked {
+            self.asked_in_chain += 1;
+        }
+        self.asked
+    }
+
+    /// Khung vẽ gần nhất có xin khung tiếp không.
+    pub(crate) fn wants(&self) -> bool {
+        self.asked
+    }
+}
+
+/// Trạng thái path của một bộ vẽ (`Gpu`): cache lưới, công tối đa mỗi khung, van redraw, số path bị bỏ vì giới hạn
+/// chỗ của lớp, và sổ bộ nhớ đã gắn.
+pub(crate) struct PathState {
+    /// Cache lưới qua khung (3.4).
+    pub(crate) cache: PathCache,
+    /// Công tessellation tối đa mỗi khung (3.5): cửa sổ và headless đặt [`FRAME_TESSELLATION_UNITS`]; `None` (mặc định
+    /// của `OffscreenRenderer`) là không giới hạn.
+    pub(crate) budget: Option<u64>,
+    /// Van redraw tự xin.
+    pub(crate) valve: RedrawValve,
+    /// Khung đã vẽ mà chưa submit: `(số path hoãn, scale, cỡ đích)`; van chỉ nhận khung đã submit (khung vẽ lại vì atlas
+    /// đầy ghi đè lần vẽ trước).
+    pub(crate) pending: Option<(u64, f32, (u32, u32))>,
+    /// Path bị bỏ vì chỗ của lớp (buffer paint không còn 32 B, vượt `max_buffer_size`), cộng dồn: góp `drop_mark` vì chỗ
+    /// còn lại phụ thuộc các lệnh trước trong lớp (3.8, 3.15).
+    pub(crate) room_drops: u64,
+    /// Sổ bộ nhớ đã gắn (`Gpu::attach_memory`): nguồn mức áp lực của cache.
+    ledger: Option<MemoryLedger>,
+    /// Đăng ký [`PATH_CACHE_NAME`] trong `ledger`, lười: chỉ khi cache có mục, nên list không có path không đổi sổ.
+    memory: Option<CacheLink>,
+}
+
+impl PathState {
+    /// Cache rỗng, công mỗi khung `budget`.
+    pub(crate) fn new(budget: Option<u64>) -> Self {
+        Self {
+            cache: PathCache::new(),
+            budget,
+            valve: RedrawValve::default(),
+            pending: None,
+            room_drops: 0,
+            ledger: None,
+            memory: None,
+        }
+    }
+
+    /// Gắn sổ `ledger` (thay sổ cũ): huỷ đăng ký ở sổ cũ; đăng ký lại lười ở sổ mới.
+    pub(crate) fn attach(&mut self, ledger: &MemoryLedger) {
+        self.memory = None;
+        self.ledger = Some(ledger.share());
+    }
+
+    /// Rời mọi sổ (sau khi `Gpu::attach_memory` lỗi), như trước lần gắn đầu.
+    pub(crate) fn detach(&mut self) {
+        self.memory = None;
+        self.ledger = None;
+    }
+
+    /// Áp mức áp lực của sổ cho cache (chỉ lần chuyển mức mới thu hồi, 3.4) rồi báo byte và số mục cho sổ. Gọi đầu
+    /// mỗi khung và khi host cho cache của engine cắt theo sổ (`Gpu::fit_memory`).
+    pub(crate) fn fit_memory(&mut self) {
+        if let Some(ledger) = &self.ledger {
+            self.cache.set_pressure(ledger.memory_pressure());
+        }
+        self.report();
+    }
+
+    /// Báo byte và số mục của cache cho sổ; đăng ký ở lần đầu cache có mục.
+    fn report(&mut self) {
+        let (bytes, entries) = (self.cache.bytes(), self.cache.entries() as u64);
+        if self.memory.is_none()
+            && entries > 0
+            && let Some(ledger) = &self.ledger
+        {
+            // Lỗi duy nhất có thể là tên trùng, tức sổ đã có bộ vẽ khác; khi đó `Gpu::attach_memory` đã lỗi ở
+            // `macon.viewport_pool` và gỡ sổ. Không đăng ký được thì cache vẫn chạy trong hạn mức nội bộ.
+            self.memory =
+                CacheLink::register(ledger, CacheDesc::new(PATH_CACHE_NAME, CacheKind::Other)).ok();
+        }
+        if let Some(link) = &self.memory {
+            link.report(bytes, entries);
+        }
+    }
+
+    /// Đầu một lần vẽ khung: áp mức áp lực của sổ, rồi mở khung của cache với công `budget`.
+    pub(crate) fn begin_frame(&mut self) {
+        if let Some(ledger) = &self.ledger {
+            self.cache.set_pressure(ledger.memory_pressure());
+        }
+        self.cache.begin_frame(self.budget);
+    }
+
+    /// Cuối một lần vẽ khung ở `scale` trên đích `physical` (chưa submit): đóng khung của cache (thu hồi theo trần) và
+    /// báo sổ.
+    pub(crate) fn end_frame(&mut self, scale: f32, physical: (u32, u32)) {
+        self.cache.end_frame();
+        self.report();
+        self.pending = Some((self.cache.counters().deferred, scale, physical));
+    }
+
+    /// Khung đã submit: cập nhật van.
+    pub(crate) fn submitted(&mut self) {
+        if let Some((deferred, scale, physical)) = self.pending.take() {
+            self.valve.frame(deferred, scale, physical);
+        }
+    }
+
+    /// Khung bị bỏ không submit: van không đổi.
+    pub(crate) fn discarded(&mut self) {
+        self.pending = None;
     }
 }
 

@@ -11,8 +11,9 @@ use std::cell::Cell;
 
 use super::context::Gpu;
 use super::pipeline::{
-    PerSamples, create_paint_rect_pipeline, create_rect_pipeline, create_shadow_pipeline,
-    create_textured_quad_pipeline, created_pipelines, texture_sampler_layout,
+    PerSamples, create_paint_rect_pipeline, create_path_pipeline, create_rect_pipeline,
+    create_shadow_pipeline, create_textured_quad_pipeline, created_pipelines, paint_buffer_layout,
+    texture_sampler_layout,
 };
 use super::scope::with_frame_scopes;
 use super::targets::book::MSAA_SAMPLES;
@@ -252,10 +253,12 @@ fn pipelines_in_pass(
     pass_samples: u32,
 ) -> Option<String> {
     let layout = texture_sampler_layout(device);
+    let paint_layout = paint_buffer_layout(device);
     let ((), errors) = with_frame_scopes(device, || {
         let pipelines = [
             create_rect_pipeline(device, FORMAT, samples),
-            create_paint_rect_pipeline(device, FORMAT, samples).pipeline,
+            create_paint_rect_pipeline(device, FORMAT, samples, &paint_layout),
+            create_path_pipeline(device, FORMAT, samples, &paint_layout),
             create_shadow_pipeline(device, FORMAT, samples),
             create_textured_quad_pipeline(
                 device,
@@ -323,7 +326,7 @@ fn pipelines_in_pass(
     errors.validation
 }
 
-/// Mọi hàm `create_*_pipeline` dùng số mẫu được hỏi: pipeline 1 mẫu và 4 mẫu (hình, gradient, bóng, chữ, chữ màu,
+/// Mọi hàm `create_*_pipeline` dùng số mẫu được hỏi: pipeline 1 mẫu và 4 mẫu (hình, gradient, path, bóng, chữ, chữ màu,
 /// ghép) đặt được trong pass có cùng số mẫu mà wgpu không báo lỗi. Đối chứng: pipeline 1 mẫu trong pass 4 mẫu là
 /// lỗi validation, nên phép kiểm thấy được số mẫu sai.
 #[test]
