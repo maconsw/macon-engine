@@ -334,7 +334,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 506,
+          "line": 507,
           "name": "ClipGroup",
           "path": "src/display_list.rs",
           "vis": "pub"
@@ -342,7 +342,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 762,
+          "line": 763,
           "name": "DisplayList",
           "path": "src/display_list.rs",
           "vis": "pub"
@@ -350,7 +350,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 344,
+          "line": 345,
           "name": "PathPrimitive",
           "path": "src/display_list.rs",
           "vis": "pub"
@@ -366,7 +366,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 561,
+          "line": 562,
           "name": "SegmentKey",
           "path": "src/display_list.rs",
           "vis": "pub"
@@ -374,7 +374,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 615,
+          "line": 616,
           "name": "SegmentPrimitive",
           "path": "src/display_list.rs",
           "vis": "pub"
@@ -382,7 +382,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 416,
+          "line": 417,
           "name": "TextPrimitive",
           "path": "src/display_list.rs",
           "vis": "pub"
@@ -390,7 +390,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 466,
+          "line": 467,
           "name": "ViewportPrimitive",
           "path": "src/display_list.rs",
           "vis": "pub"
@@ -398,7 +398,7 @@
         {
           "class": "production",
           "kind": "enum",
-          "line": 489,
+          "line": 490,
           "name": "ClipShape",
           "path": "src/display_list.rs",
           "vis": "pub"
@@ -406,7 +406,7 @@
         {
           "class": "production",
           "kind": "enum",
-          "line": 687,
+          "line": 688,
           "name": "Primitive",
           "path": "src/display_list.rs",
           "vis": "pub"
@@ -505,29 +505,29 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 359,
+          "line": 360,
           "methods": [
             {
               "class": "production",
-              "line": 361,
+              "line": 362,
               "name": "fill",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 366,
+              "line": 367,
               "name": "stroke",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 383,
+              "line": 384,
               "name": "with_paint",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 396,
+              "line": 397,
               "name": "with_offset",
               "vis": "pub"
             }
@@ -539,17 +539,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 431,
+          "line": 432,
           "methods": [
             {
               "class": "production",
-              "line": 433,
+              "line": 434,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 445,
+              "line": 446,
               "name": "with_spans",
               "vis": "pub"
             }
@@ -561,11 +561,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 475,
+          "line": 476,
           "methods": [
             {
               "class": "production",
-              "line": 477,
+              "line": 478,
               "name": "new",
               "vis": "pub"
             }
@@ -577,23 +577,23 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 513,
+          "line": 514,
           "methods": [
             {
               "class": "production",
-              "line": 518,
+              "line": 519,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 547,
+              "line": 548,
               "name": "shape",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 552,
+              "line": 553,
               "name": "content",
               "vis": "pub"
             }
@@ -605,23 +605,23 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 623,
+          "line": 624,
           "methods": [
             {
               "class": "production",
-              "line": 626,
+              "line": 627,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 637,
+              "line": 638,
               "name": "key",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 642,
+              "line": 643,
               "name": "content",
               "vis": "pub"
             }
@@ -633,89 +633,89 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 846,
+          "line": 847,
           "methods": [
             {
               "class": "production",
-              "line": 848,
+              "line": 849,
               "name": "new",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 857,
+              "line": 858,
               "name": "push",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 871,
+              "line": 872,
               "name": "push_rect",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 876,
+              "line": 877,
               "name": "push_text",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 881,
+              "line": 882,
               "name": "push_path",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 886,
+              "line": 887,
               "name": "push_viewport",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 891,
+              "line": 892,
               "name": "push_clip",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 896,
+              "line": 897,
               "name": "push_segment",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 909,
+              "line": 910,
               "name": "depth",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 977,
+              "line": 978,
               "name": "iter",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1023,
+              "line": 1024,
               "name": "iter_flat",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1055,
+              "line": 1056,
               "name": "len",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1060,
+              "line": 1061,
               "name": "is_empty",
               "vis": "pub"
             },
             {
               "class": "production",
-              "line": 1065,
+              "line": 1066,
               "name": "clear",
               "vis": "pub"
             }
@@ -727,11 +727,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 647,
+          "line": 648,
           "methods": [
             {
               "class": "production",
-              "line": 648,
+              "line": 649,
               "name": "eq",
               "vis": ""
             }
@@ -743,11 +743,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 771,
+          "line": 772,
           "methods": [
             {
               "class": "production",
-              "line": 775,
+              "line": 776,
               "name": "drop",
               "vis": ""
             }
@@ -759,11 +759,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 795,
+          "line": 796,
           "methods": [
             {
               "class": "production",
-              "line": 799,
+              "line": 800,
               "name": "eq",
               "vis": ""
             }
@@ -775,11 +775,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 1105,
+          "line": 1106,
           "methods": [
             {
               "class": "production",
-              "line": 1108,
+              "line": 1109,
               "name": "next",
               "vis": ""
             }
@@ -2038,7 +2038,13 @@
           "methods": [
             {
               "class": "production",
-              "line": 53,
+              "line": 54,
+              "name": "has_path",
+              "vis": "pub(super)"
+            },
+            {
+              "class": "production",
+              "line": 58,
               "name": "push",
               "vis": "pub(super)"
             }
@@ -2050,17 +2056,17 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 121,
+          "line": 126,
           "methods": [
             {
               "class": "production",
-              "line": 124,
+              "line": 129,
               "name": "create",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 149,
+              "line": 154,
               "name": "draw",
               "vis": "pub(super)"
             }
@@ -2118,425 +2124,443 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 139,
+          "line": 147,
           "methods": [
             {
               "class": "production",
-              "line": 142,
+              "line": 150,
               "name": "new",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 158,
+              "line": 166,
               "name": "with_health",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 223,
+              "line": 233,
               "name": "create_benchmark_timer",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 229,
+              "line": 239,
               "name": "begin_attempt",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 250,
+              "line": 260,
               "name": "times",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 256,
+              "line": 266,
               "name": "legacy_timer",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 263,
+              "line": 273,
               "name": "next_timed_pass",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 276,
+              "line": 286,
               "name": "pass_timestamps",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 288,
+              "line": 298,
               "name": "begin_plan",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 298,
+              "line": 308,
               "name": "advance",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 311,
+              "line": 321,
               "name": "open_frame",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 326,
+              "line": 336,
               "name": "hold_frame",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 332,
+              "line": 342,
               "name": "timer_mark",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 338,
+              "line": 348,
               "name": "encode_in_frame",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 354,
+              "line": 364,
               "name": "submit_frame",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 381,
+              "line": 391,
               "name": "discard_frame",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 418,
+              "line": 428,
               "name": "note_transient_peak",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 424,
+              "line": 434,
               "name": "collect_legacy_timer",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 431,
+              "line": 441,
               "name": "timed",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 446,
+              "line": 456,
               "name": "end_attempt",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 507,
+              "line": 517,
               "name": "attach_memory",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 529,
+              "line": 539,
               "name": "scene_pool",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 543,
+              "line": 553,
               "name": "fit_memory",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 552,
+              "line": 562,
               "name": "fit_path_memory",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 557,
+              "line": 567,
               "name": "memory_over_quota",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 563,
+              "line": 573,
               "name": "idle_deadline",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 569,
+              "line": 579,
               "name": "admit",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 587,
+              "line": 597,
               "name": "scene_events",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 595,
+              "line": 605,
               "name": "budget_key",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 602,
+              "line": 612,
               "name": "holds_scene",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 607,
+              "line": 617,
               "name": "scene_hold",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 620,
+              "line": 630,
               "name": "finish_scene",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 631,
+              "line": 641,
               "name": "finish_attachments",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 640,
+              "line": 650,
               "name": "release_idle_attachments",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 646,
+              "line": 656,
               "name": "release_idle_viewports",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 654,
+              "line": 664,
               "name": "gpu_bytes_held",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 662,
+              "line": 672,
               "name": "held_without_scene",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 668,
+              "line": 678,
               "name": "held_outside_pool",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 708,
+              "line": 718,
               "name": "create_texture",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 718,
+              "line": 728,
               "name": "update_texture",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 731,
+              "line": 741,
               "name": "destroy_texture",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 737,
+              "line": 747,
               "name": "reclaim_textures",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 742,
+              "line": 752,
               "name": "texture_info",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 747,
+              "line": 757,
               "name": "publish_textures",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 753,
+              "line": 763,
               "name": "frame_timer_pairs",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 759,
+              "line": 769,
               "name": "has_scene_texture",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 766,
+              "line": 776,
               "name": "pool_held_and_quota",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 773,
+              "line": 783,
               "name": "pool_slots_scanned",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 779,
+              "line": 789,
               "name": "pool_bytes",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 790,
-              "name": "set_samples",
+              "line": 801,
+              "name": "set_msaa",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 803,
+              "line": 810,
+              "name": "set_samples",
+              "vis": "pub(crate)"
+            },
+            {
+              "class": "production",
+              "line": 815,
+              "name": "ensure_scene_pipelines",
+              "vis": "pub(super)"
+            },
+            {
+              "class": "test-only",
+              "line": 827,
               "name": "set_transient_attachments",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 809,
+              "line": 833,
               "name": "msaa_targets",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 822,
+              "line": 846,
               "name": "release_scene_while_pinned",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 839,
+              "line": 863,
               "name": "plan_retired",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 845,
+              "line": 869,
               "name": "damage_reused",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 851,
+              "line": 875,
               "name": "fill_glyph_atlas",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 864,
+              "line": 888,
               "name": "drop_mark",
               "vis": "pub(super)"
             },
             {
               "class": "production",
-              "line": 879,
+              "line": 903,
               "name": "set_path_frame_budget",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 884,
+              "line": 908,
               "name": "wants_path_frame",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 891,
+              "line": 915,
               "name": "paint_fallbacks",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 897,
+              "line": 921,
               "name": "shadow_pipeline_created",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 905,
+              "line": 929,
               "name": "shadow_budget_fallbacks",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 911,
+              "line": 935,
               "name": "path_counters",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 918,
+              "line": 942,
               "name": "set_path_buffer_limit",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 925,
+              "line": 949,
               "name": "set_paint_byte_cap",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 931,
+              "line": 955,
               "name": "path_room_drops",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 937,
+              "line": 962,
+              "name": "four_sample_pipelines",
+              "vis": "pub(crate)"
+            },
+            {
+              "class": "test-only",
+              "line": 980,
               "name": "path_pipeline_created",
               "vis": "pub(crate)"
             },
             {
               "class": "test-only",
-              "line": 945,
+              "line": 988,
               "name": "paint_pipeline_created",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 953,
+              "line": 996,
               "name": "restore_diagnostics",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 967,
+              "line": 1010,
               "name": "stats",
               "vis": "pub(crate)"
             }
@@ -3504,11 +3528,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 25,
+          "line": 41,
           "methods": [
             {
               "class": "production",
-              "line": 28,
+              "line": 44,
               "name": "samples",
               "vis": "pub(crate)"
             }
@@ -3520,29 +3544,29 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 127,
+          "line": 143,
           "methods": [
             {
               "class": "production",
-              "line": 129,
+              "line": 145,
               "name": "begin_attempt",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 134,
+              "line": 150,
               "name": "blocks",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 148,
+              "line": 164,
               "name": "created",
               "vis": "pub(crate)"
             },
             {
               "class": "production",
-              "line": 153,
+              "line": 169,
               "name": "end_attempt",
               "vis": "pub(crate)"
             }
@@ -4921,7 +4945,7 @@
       "root": "src/gpu/mod.rs",
       "tests": {
         "integration": [],
-        "unit": 345
+        "unit": 347
       },
       "used_by": [
         "offscreen",
@@ -6400,6 +6424,12 @@
         {
           "class": "test-only",
           "declared": true,
+          "doc": "Path ở 4 mẫu (WP-PATH b5, `changes/WP-PATH.md` 3.9, 3.10, 3.14, 6.1) trên adapter thật: sáu ô golden ở `Msaa::X4` và `Msaa::Auto` so với tham chiếu CPU 4 mẫu cùng lưới (G-1) và thống kê so ảnh 16 điểm (G-3), bốn ca cạnh của 3.14 và một trạng thái snap ở `X4`, clip 4 mẫu theo quy tắc scissor của WP-MSAA 3.9, `Auto` chỉ cấp attachment (và pipeline 4 mẫu) cho pass có path, hạ về 1 mẫu khi thiếu chỗ (ảnh giống `Off`, đếm một lần), và đổi 4 → 1 mẫu vẽ lại mọi path.",
+          "path": "src/offscreen/path_msaa_tests.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
           "doc": "Gradient trên path ở `Msaa::Off` (WP-PATH b4, `changes/WP-PATH.md` 3.1, 3.8, 3.11, 3.15, 6.1 G-4): ảnh so với tham chiếu CPU (`graphics::path_ref`) của **cùng lưới**, màu nguồn `sample(tâm pixel)` trong hệ của path; gradient dịch cùng `offset`; thứ tự quyết định của 3.8 (chỗ cho bản ghi 32 B trước gradient; lùi về `color` vì trần stop, ngân sách hay device không hỗ trợ) và bộ đếm `effects_skipped`, `paths_dropped`.",
           "path": "src/offscreen/path_paint_tests.rs"
         },
@@ -6746,7 +6776,7 @@
             "tests": 4
           }
         ],
-        "unit": 188
+        "unit": 198
       },
       "used_by": [
         "headless"
@@ -6979,7 +7009,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 695,
+          "line": 696,
           "name": "FrameReport",
           "path": "src/profile.rs",
           "vis": "pub"
@@ -7003,7 +7033,7 @@
         {
           "class": "production",
           "kind": "struct",
-          "line": 630,
+          "line": 631,
           "name": "Percentiles",
           "path": "src/profile.rs",
           "vis": "pub"
@@ -7088,11 +7118,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 643,
+          "line": 644,
           "methods": [
             {
               "class": "production",
-              "line": 653,
+              "line": 654,
               "name": "of",
               "vis": "pub"
             }
@@ -7104,11 +7134,11 @@
         {
           "class": "production",
           "impl": "inherent",
-          "line": 738,
+          "line": 739,
           "methods": [
             {
               "class": "production",
-              "line": 740,
+              "line": 741,
               "name": "from_stats",
               "vis": "pub"
             }
@@ -7120,11 +7150,11 @@
         {
           "class": "production",
           "impl": "trait",
-          "line": 819,
+          "line": 820,
           "methods": [
             {
               "class": "production",
-              "line": 820,
+              "line": 821,
               "name": "fmt",
               "vis": ""
             }
@@ -10352,7 +10382,7 @@
     }
   ],
   "schema_version": 1,
-  "src_tests": 1183,
+  "src_tests": 1195,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
