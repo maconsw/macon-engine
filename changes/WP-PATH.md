@@ -2991,7 +2991,126 @@ Chủ dự án duyệt 2026-12-17. Mọi câu dưới đây **duyệt như khuy�
   - **Chưa kiểm ở fix1:** WARP và GPU thật; lượt release chỉ chạy đối chứng, M3, M4 (không chạy lại M1, M2, M5–M7 ở
     release); build dev vẫn có 2 khoảng trống (M3, M4) cho tới khi có cách quan sát quyết định đường trước kiểm kế hoạch.
     Các mục "chưa kiểm" của b6 vẫn còn.
-- Kết quả b7–b9: chưa có.
+- 2026-12-19, **b7: GPU ngẫu nhiên với oracle CPU (6.4, Oracle 1–4), chỉ test.** Nhánh `feat/wp-path-b7` từ `origin/main`
+  `0ac4bac` (đã có b0–b6), chưa push. Không đổi mã sản phẩm, không golden mới, không đổi `ci.yml`.
+  - **Commit.** `fb20dc3` (mô-đun `random` trong `src/offscreen/path_tests.rs`: bộ sinh, Oracle 1 trên GPU, Oracle 2 và 4
+    trên CPU, Oracle 3 trong khung), `6e60d19` (`tests/offscreen/path_random.rs`: Oracle 3 ngoài miền qua API công khai, đăng
+    ký trong `tests/offscreen.rs`), `fda4c77` CODEMAP, `791570f` (sau lượt đột biến: lỗi oracle thành `assert*!`, giới hạn
+    phân loại pixel đỏ), commit ghi mục này.
+  - **Lệch khỏi đề bài (PM duyệt).** Oracle 1, 2, 4 nằm trong lib (`offscreen::path_tests::random`), không ở
+    `tests/offscreen/path_random.rs`: tham chiếu `graphics::path_ref`, lưới `Path::fill_mesh`/`stroke_mesh`, phép dò vị trí
+    mẫu và phép dò lọt scissor đều là `#[cfg(test)]` hay `pub(crate)`, test tích hợp không thấy; đưa ra ngoài phải mở API
+    (cấm). Móc test chỉ ở `path_tests.rs`. Test lib chạy trong `cargo test --workspace` và bước lib của job `gpu-linux`; tệp
+    tích hợp nằm trong nhóm `offscreen` đã có ở `GPU_TESTS`, nên không sửa `ci.yml`.
+  - **Bộ sinh (đúng danh sách 6.4).** Hạt `0x5eed_b007_0064_2000`, mỗi ca có hạt riêng theo (scale, chỉ số) nên tái hiện
+    một mình: sao `{n/k}` tự cắt; lỗ lồng hai chiều (đa giác hay vòng Bézier); chuỗi Bézier bậc 2/3; đoạn độ dài 0, điểm lặp,
+    gập ngược thẳng hàng, đường con một điểm; hình dưới 1 px; đa giác và polyline; nét 0,1–40 dp, mọi `LineJoin`/`LineCap`,
+    miter limit 1–50; `offset` lẻ; clip lồng 1–3 mức; màu đặc đục và alpha, gradient tuyến tính/xuyên tâm; toạ độ giữa hai
+    nút snap; cụm 100–250 lớp alpha nhỏ; lớp có trường `StrokeStyle` công khai gán NaN/∞/âm/0 hay `offset` tràn. Toạ độ tới
+    `MAX_PATH_COORD` và scale đẩy tới `MAX_PIXEL_COORD` nằm ở tệp tích hợp (cần scale > 10). Cụm lớp mờ chỉ ở ca có chỉ số
+    `≡ 25 (mod 100)`, 20 cụm: mỗi bản sao là một lần `Frame::draw` cả khung, phần tốn nhất; bản đầu (mỗi 50 ca, 100–300
+    bản) mất 89–90 s. `random_generator_covers_the_6_4_list` đòi mỗi tính năng ≥ 10 lần (đo: ≥ 20, ít nhất `invalid-offset` 20, `miter-low` 31,
+    `stroke-wide` 45) và cùng hạt cho cùng ca.
+  - **Oracle 1 (G-1/G-2/G-4).** Bốn test `random_paths_match_the_reference_at_{1x,1_25x,1_5x,2x}`: mỗi scale 500 ca, 8 ca
+    mỗi `render` (ô 32 dp, canvas 128×64 dp), vẽ ở `Off` và `X4`; 8 lần vẽ đầu mỗi scale cũng ở `Auto` (64 ca mỗi scale).
+    Tham chiếu `path_ref::Frame` của cùng lưới, cả khung theo thứ tự list. Mỗi test dò vị trí mẫu trên device trước khi so
+    (đo: chuẩn) và dò lọt scissor (WP-MSAA 3.9): home1 `KnownLeak`, in đúng một dòng
+    `SKIPPED-CAPABILITY: msaa-scissor-leak ...` mỗi test và loại hàng kề trên, cột kề trái của scissor ở 4 mẫu. Đồng hồ cố
+    định (`START`), không thời gian thật trong ảnh. Số trên home1 (llvmpipe LLVM 15.0.7), lượt `b7-run5`:
+
+    | Chế độ | Ca | Pixel so | Loại (gộp) | Chỉ qua nhờ khoảng trộn | Tỉ lệ loại lớn nhất một ca |
+    |---|---|---|---|---|---|
+    | `Off` | 2.000 (4 × 500) | 4.547.339 | 757 (0,017 %: không chắc 697, gradient 60) | 11.854 | 1/5 = 20 % (ca 3:114) |
+    | `X4` | 2.000 (4 × 500) | 4.535.875 | 12.221 (0,269 %: không chắc 2.854, gradient 65, lọt scissor 9.305) | 12.577 | 1/18 = 5,556 % (ca 2:293) |
+    | `Auto` | 256 (4 × 64) | 575.553 | 1.983 (0,343 %: không chắc 327, gradient 10, lọt scissor 1.647) | 3.541 | 4/246 = 1,626 % (ca 2:37) |
+
+    Mẫu không chắc: `Off` 697/799.818 (0,087 %), `X4` 2.887/3.198.706 (0,090 %), `Auto` 330/405.534 (0,081 %). Ca có pixel
+    mực được so: `Off` 1.754/2.000, `X4` 1.772/2.000 (sàn 85 %), `Auto` 229/256.
+  - **Phát hiện A (mô hình 3.14, chờ PM; không nới, không sửa).** Đúng 42 pixel đỏ ở Oracle 1 trên home1 (13 `Off`, 29 `X4`,
+    0 `Auto`). Phân loại cả 42: mọi pixel có một mẫu cách **dưới 1 nút** (1/256 px) một cạnh biên mà **đầu mút nằm ngoài
+    đích**; 0 pixel gần cạnh nằm trọn trong đích, 0 pixel xa mọi cạnh. Giả thuyết: GPU cắt tam giác ra khỏi viewport (hoặc
+    tính lại toạ độ sau cắt) rồi snap lại đỉnh mới; tham chiếu không mô hình bước này. 3.14 ghi "bộ ngẫu nhiên b7 mới là chỗ
+    mô hình bị bác nếu sai": đây là chỗ đó. Test khẳng định **đúng tập** `KNOWN_LEAVING_EDGE_PIXELS` (scale, chế độ, `render`,
+    x, y) trên adapter đã đo (`llvmpipe (LLVM 15.0.7, 256 bits)`); adapter khác in một dòng
+    `UNMEASURED-MODEL-GAP: path-leaving-edge ...` cho lớp này; pixel đỏ lớp khác đỏ ở mọi adapter. Ca nhỏ nhất (một ca,
+    `MACON_PATH_RANDOM_CASE`): `1:66` (1,25x `X4`, pixel (97, 0), mẫu 2 cách 0,182 nút cạnh [21627, 995] → [27243, −454] (nút);
+    nét Bevel/Square rộng 22,86 dp của sao tam giác, `offset` (−0,654; 0,982)); `2:27` (1,5x `Off`, (191, 32), 0,358 nút, nét
+    mảnh); `3:2` (2x `Off`, (135, 1), 0,071 nút); `0:118` (1x `Off`, (86, 60), 0,106 nút). Lệnh:
+    `MACON_REQUIRE_GPU=1 MACON_PATH_RANDOM_CASE=1:66 cargo test -p macon-engine --lib --locked --
+    offscreen::path_tests::random::random_paths_match_the_reference_at_1_25x --exact --nocapture`. Hai pixel của `render` 31
+    ở 1x ((49, 4), (94, 15)) chỉ hiện khi chạy cả lô, không hiện khi chạy ca đó một mình. Quyết định cần: chấp nhận như lớp
+    loại có tên (như lọt scissor) hay sửa mô hình tham chiếu (b8+).
+  - **Oracle 2 (`random_meshes_match_the_winding_oracle`, CPU).** Mọi lớp hợp lệ của 2.000 ca, `offset = 0`, lưới của cache,
+    300 mẫu mỗi lưới: 2.574 lưới, 550.051 mẫu so, 142.649 mẫu trong khoảng an toàn (chỉ đếm), 265 nét không `Round/Round`
+    có đường cong không so (như b1). Tô và nét kiểu khác khớp 100 %. **Phát hiện B** (cùng phát hiện lyon của b1 fix1, chờ
+    PM): nét `Round/Round` lệch 22 mẫu, khẳng định đúng tập 7 lớp `KNOWN_ROUND_STROKE_MISMATCHES`; mới ở b7 là **chiều
+    ngược**: ca `3:375` lớp 2 (polyline `Round/Round` rộng 38,99 dp ở 2x) có mẫu cách biên −0,1218 px (trong nét, khoảng an
+    toàn 0,1156 px) mà lưới không phủ; b1 chỉ ghi mẫu phủ ra ngoài (tới 4,46 px). 22,3 s.
+  - **Oracle 3.** Trong khung (lib): mỗi `render` cộng `paths_dropped` đúng số lớp sai của list, `over_budget`,
+    `effects_skipped`, `effects_degraded`, `paths_deferred` không đổi, và `render` phải `Ok` (`assert!`). Ngoài miền (`path_random.rs`, hạt
+    `0x5eed_b007_0003_0015`, 160 ca, mỗi ca ở `Off` và `X4`): nét sai, độ rộng tràn pixel, `offset` tràn, toạ độ tràn (scale
+    10,5–20), độ phân giải tràn (scale 6/8, cỡ 1,06e7–1,6e7 px) ⇒ `Ok`, `paths_dropped += 1`, ảnh bằng list gốc từng byte;
+    sao `{n/((n−1)/2)}` n lẻ 151–251 ⇒ `Err(Budget)`, `(paths_dropped, over_budget) += (1, 1)`; path hợp lệ cạnh tới
+    `MAX_PATH_COORD` ⇒ vẽ, tâm ≈ màu mực ±3. 46 lượt mỗi lớp và chế độ (path lớn hợp lệ 44). `PathBuilder` từ chối toạ độ
+    vượt `MAX_PATH_COORD`. 2/2 qua, 2,13 s.
+  - **Oracle 4.** 0 lưới tô có mẫu bội > 1; lưới nét: 62,027 % mẫu phủ (4 mẫu) có bội > 1 (in, không cổng).
+  - **Thời gian (home1, build dev).** Chín test của `random` 70,46 s (bốn test GPU chạy song song nhưng nối nhau qua khoá
+    GPU: 1x 26,8 s, 1,5x 38,1 s, 2x 53,8 s, 1,25x 70,4 s tính cả chờ khoá; tham chiếu chiếm phần lớn), Oracle 2 22,3 s song
+    song. Tệp tích hợp 2,13 s. Lệnh tái hiện in ở mọi dòng đỏ.
+  - **Đột biến (6.5, kit thủ công vì `run.py` là việc của b8).** Bản chép ngoài repo (`git archive` của `6e60d19`, rồi chép
+    hai tệp test của `791570f`); `mutate.py` vá đúng một chỗ khớp, `mut.sh` chạy đối chứng rồi từng đột biến: áp, chạy chín
+    test `offscreen::path_tests::random::` (build dev như CI, `MACON_REQUIRE_GPU=1`), hoàn; PA-16 chạy thêm `--test offscreen
+    -- path_random`. `REMOTE_EXIT=0` là mã của lệnh cuối; `ORIG_LEFT=0`. Lượt chốt `pathb7-mut3` (cây có `791570f`): đối
+    chứng 9/9 và 2/2 qua; **9/9 đột biến bị bắt bởi dòng `assert*!` của tệp oracle b7** (không cái nào chỉ do
+    `debug_assert` hay watchdog):
+    - PA-1 (đổi `NonZero`/`EvenOdd`, `graphics/path.rs`): Oracle 2 đỏ (`assert!` mẫu lệch ở tô hay nét không `Round/Round`),
+      18.953 mẫu; ca đầu `0:4` lớp 0 (sao, 1x, `X4` pixel (17, 49)). Oracle 1 xanh như dự kiến (tham chiếu dùng cùng lưới).
+    - PA-2 (độ rộng nét không nhân `scale`): Oracle 2 đỏ, 33 mẫu, ca đầu `2:32` lớp 0 (1,5x, mẫu trong nét −0,157 px không
+      được phủ); Oracle 1 đỏ ở 1,25x, 1,5x, 2x chỉ qua phép so đúng tập pixel cạnh ra ngoài đích (tập đổi); 1x xanh (scale 1).
+    - PA-3 (bỏ `offset` khi ghi đỉnh, `gpu/path.rs`): Oracle 1 đỏ ở cả bốn scale; 1x 61.295 pixel, đầu tiên 1x `Off` render 0
+      (73, 5).
+    - PA-10 (màu bản ghi không nhân alpha, `gpu/draw.rs`): Oracle 1 bốn scale; 1x 126.970 pixel, đầu tiên `Off` render 0
+      (72, 5) (ca 2).
+    - PA-11 (`cull_mode: Back`, `gpu/pipeline.rs`): Oracle 1 bốn scale; 1x 3.028 pixel, đầu tiên `Off` render 1 (46, 42)
+      (ca 13).
+    - PA-12 (lượt `Path` không đặt scissor, `gpu/draw.rs`): Oracle 1 bốn scale; 1x 14.149 pixel, đầu tiên `Off` render 0
+      (14, 39) (mực ngoài clip).
+    - PA-16 (`InvalidPath` cộng `over_budget`, `gpu/draw.rs`): bốn test Oracle 1 đỏ ở `assert!` "render phải Ok" (Oracle 3
+      trong khung, `Err(Budget)`); tệp tích hợp đỏ ở `assert_eq!` bộ đếm, ca 0 `Off` scale 1,25 `InvalidStroke` (miter +∞):
+      `[1, 1, 0, 0, 0]` thay vì `[1, 0, 0, 0, 0]`.
+    - PA-25 (NDC không lật y, `gpu/path.rs`): Oracle 1 bốn scale; 1x 439.951 pixel, đầu tiên `Off` render 0 (51, 4).
+    - Thêm (ngoài bảng 6.5) đầu nét `Round` thành `Butt`: Oracle 2 đỏ ở `assert_eq!` tập lệch `Round/Round` đã ghi; ca đầu
+      `0:20` lớp 0 (polyline `Round/Round` rộng 8,98 dp, 1x, mẫu trong nét −0,626 px không được phủ). Oracle 1 xanh (cùng lưới).
+    Hai lượt trước: `pathb7-mut1` (cây `6e60d19`): 9/9 làm đỏ, nhưng PA-16 dừng ở `expect("render")`/`panic!` (không phải
+    `assert*!`), Oracle 1 kết thúc bằng `panic!` sau `if`, và PA-25 bị watchdog 300 s abort (SIGABRT) ở 2x trước khi in thông
+    báo: phân loại khoảng cách cạnh cho hàng trăm nghìn pixel đỏ quá chậm. `pathb7-mut2`: đổi hai kiểm `render` Ok thành
+    `assert!` (tích hợp: kiểm bộ đếm trước), PA-16 bắt bởi `assert*!`; PA-25 vẫn SIGABRT. Sửa ở `791570f` (chỉ test): Oracle 1
+    kết thúc bằng `assert!`; chỉ phân loại tối đa `CLASSIFY_LIMIT` = 2.000 pixel đỏ mỗi scale, pixel còn lại vẫn đỏ và được
+    đếm ("pixel đỏ không phân loại"). Lượt xanh có 42 pixel đỏ đã ghi nên giới hạn không đổi kết quả xanh.
+  - **API công khai:** `git diff 0ac4bac..HEAD -- crates` không thêm hay bỏ dòng `pub` công khai nào; chỉ một
+    `pub(super) const SEED` trong mô-đun test (`#[cfg(test)]`). Không đổi Cargo, deny, `rust-toolchain.toml`, `.github`,
+    golden. Mã sản phẩm không đổi nên không chạy A/B `rt1_ab`.
+  - **Lượt remote-check** (`REMOTE_EXIT` là mã của lệnh cuối; khi lệnh có `| grep` thì là mã của grep, kết quả thật đọc ở
+    dòng test): `b7-clippy1`–`clippy3` (clippy; một lượt đỏ vì mô-đun có cả `///` ngoài lẫn `//!` trong, đã gộp), `b7-run1`–`run4`,
+    `b7-dbg1`, `b7-dbg2`, `b7-log4` (lượt phát triển và chẩn đoán dẫn tới phát hiện A), `b7-o2`, `b7-o2b`, `b7-o2c` (Oracle 2,
+    dẫn tới phát hiện B), `b7-run5` (9/9 qua, số ở trên), `b7-int6` (2/2 qua), `pathb7-mut1`, `pathb7-mut2`, `pathb7-mut3` (0 do lệnh cuối; như
+    trên), `pathb7-gate1`.
+  - **Gate.** `pathb7-gate1` (`REMOTE_EXIT=0`, in `GATE_ALL_OK`; cây ở `791570f`, trước commit ghi mục này, chỉ khác
+    `changes/WP-PATH.md`): fmt `--check`, clippy `--workspace --all-targets --locked -D warnings`, doc `-D warnings`,
+    `MACON_REQUIRE_GPU=1 cargo test --workspace --locked -- --nocapture`, unittest `tools` (282 OK), boundaries ("Ranh giới
+    kiến trúc: OK"), CODEMAP `--check` (khớp), `check_user_docs` (OK), wasm `cargo check` và `cargo check --tests` với
+    `-D warnings`, nối bằng `&&`, không lọc qua grep. 37 nhóm test: 1.571 qua (b6 fix1: 1.560, cộng 9 test lib và 2 test
+    tích hợp mới), 0 đỏ, 32 ignored. Không dòng `FAILED`, không `Traceback`; 31 dòng `panicked`, 17 dòng `error[E…]` (doctest
+    `compile_fail`): như b6 fix1. `SKIPPED-CAPABILITY`: 15 dòng (11 như trước, cộng 4 dòng `msaa-scissor-leak` của bốn test
+    b7, mỗi test một dòng). Phép dò vị trí mẫu: 16 dòng `standard=yes` (8 như trước, cộng `X4` và `Auto` của bốn test b7),
+    0 dòng `standard=no`. 0 dòng `UNMEASURED-MODEL-GAP`. Số Oracle 1–4 trong gate giống từng chữ số lượt `b7-run5`. Thời
+    gian bốn test GPU trong gate (cả workspace chạy song song, gồm chờ khoá): 1x 73,8 s, 1,5x 79,6 s, 2x 92,6 s, 1,25x
+    104,3 s.
+  - **Chưa kiểm ở b7:** tập pixel cạnh ra ngoài đích trên lavapipe/WARP của CI (chưa đo: in `UNMEASURED-MODEL-GAP`, không đỏ
+    lớp đó) và GPU thật; thời gian trên CI (bước lib của `gpu-linux` có timeout 10 phút; home1 thêm ~70 s); nét không
+    `Round/Round` có đường cong (không so ở Oracle 2, như b1); Oracle 4 của nét không cổng; kit đột biến 6.5 (`run.py`, b8);
+    build release. Các mục "chưa kiểm" của b6 fix1 vẫn còn.
+- Kết quả b8–b9: chưa có.
 
 ## Phụ lục A. Lệnh Python đã chạy (cục bộ, không ghi tệp)
 
