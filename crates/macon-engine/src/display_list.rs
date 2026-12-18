@@ -286,10 +286,13 @@ impl RectPrimitive {
 /// `paint` (đặt bằng [`PathPrimitive::with_paint`]) tô cả phần tô lẫn nét. Toạ độ của gradient cùng hệ với `path`
 /// (trước `offset`) và dịch cùng `offset`, nên cuộn bằng `offset` không làm gradient trôi. Màu được tính một lần mỗi
 /// pixel ở tâm pixel cho mỗi tam giác của lưới; gradient có alpha trên nét tự cắt hay chỗ nối trộn hai lần ở chỗ chồng
-/// (sẫm hơn), như màu đặc có alpha. Gradient không vẽ được thì path được tô bằng `color` (màu lùi) và
-/// `Diagnostics::effects_skipped` tăng một: device không hỗ trợ gradient, tổng stop của khung vượt trần, buffer paint
-/// của lớp không đủ chỗ cho gradient, hay ngân sách CPU chỉ đủ cho lưới. Hai trường hợp sau làm khung coi như có primitive
-/// bị bỏ (khung sau vẽ lại toàn bộ). Miền chính xác như gradient của [`RectPrimitive`].
+/// (sẫm hơn), như màu đặc có alpha. Gradient không vẽ được mà path vẫn vẽ được thì path được tô bằng `color` (màu lùi)
+/// và `Diagnostics::effects_skipped` tăng một: device có storage buffer nhưng giới hạn binding nhỏ hơn gradient lớn nhất,
+/// tổng stop của khung vượt trần, buffer paint của lớp còn chỗ cho bản ghi màu 32 B của path nhưng không đủ cho cả
+/// gradient, hay ngân sách chỉ đủ cho lưới và bản ghi. Ba trường hợp sau (trần stop, chỗ của buffer paint, ngân sách) làm
+/// khung coi như có primitive bị bỏ (khung sau vẽ lại toàn bộ); lùi vì device thì không. Device không có storage buffer ở
+/// fragment shader, hay buffer paint của lớp không còn 32 B cho bản ghi, thì không có màu lùi: path bị bỏ và đếm ở
+/// `Diagnostics::paths_dropped`. Miền chính xác như gradient của [`RectPrimitive`].
 ///
 /// Path không vẽ được thì không bị bỏ im lặng: tràn toạ độ sau scale, trường [`StrokeStyle`] gán thẳng
 /// không hợp lệ (vd. NaN) hay thiếu chỗ đều đếm ở `Diagnostics::paths_dropped`. Hết công tessellation

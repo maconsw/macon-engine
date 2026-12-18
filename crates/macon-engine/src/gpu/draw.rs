@@ -1914,13 +1914,15 @@ impl Gpu {
     /// 1. device không có storage buffer ở fragment ⇒ bỏ path (`paths_dropped`): bản ghi màu nằm trong buffer paint;
     /// 2. buffer paint của lớp không còn 32 B cho bản ghi ⇒ bỏ path (`paths_dropped`, góp `drop_mark`), trước tessellation;
     /// 3. gradient (không phải `Solid`), quy về pixel của lớp và dịch theo `offset` (`encode_translated`), dedupe trong lớp:
-    ///    device không hỗ trợ ⇒ lùi `Unsupported`; gradient chưa có trong lớp làm tổng stop của khung vượt trần, hay
-    ///    `byte paint + 32 + byte gradient` vượt trần của lớp ⇒ lùi `FrameStopCap`;
+    ///    device có storage nhưng không hỗ trợ gradient (binding nhỏ hơn gradient lớn nhất) ⇒ lùi `Unsupported`; gradient
+    ///    chưa có trong lớp làm tổng stop của khung vượt trần, hay `byte paint + 32 + byte gradient` vượt trần của lớp ⇒ lùi
+    ///    `FrameStopCap` (cùng một lý do cho cả hai trần, [`Gpu::paint_cap_fallback`]);
     /// 4. ngân sách instance `12·V + 4·I + 32 + byte gradient mới` ([`LayerRoom`]): chỉ vừa khi bỏ byte gradient ⇒ lùi
     ///    `Budget`; không vừa cả khi bỏ ⇒ bỏ path (`paths_dropped`, `over_budget`).
     ///
     /// Lùi = cùng lưới, bản ghi màu đặc `color`, `effects_skipped += 1` (lý do đếm ở `PaintState`; `Budget` và
-    /// `FrameStopCap` góp `drop_mark`), chỉ đếm khi path thật sự được vẽ. `Some(Paint::Solid(c))` gán thẳng vẽ như `color = c`,
+    /// `FrameStopCap` góp `drop_mark`, nên cả trần stop lẫn trần byte của lớp làm damage toàn khung; `Unsupported` thì
+    /// không), chỉ đếm khi path thật sự được vẽ. Bước 1 và 2 không có màu lùi: path bị bỏ. `Some(Paint::Solid(c))` gán thẳng vẽ như `color = c`,
     /// không đếm.
     fn place_path(
         &mut self,
