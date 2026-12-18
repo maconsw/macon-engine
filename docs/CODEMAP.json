@@ -4578,6 +4578,12 @@
         {
           "class": "test-only",
           "declared": true,
+          "doc": "Tham chiếu CPU của path, rasterize như phần cứng (WP-PATH b1, `changes/WP-PATH.md` 3.14, 6.1, 6.4; chỉ test).",
+          "path": "src/graphics/path_ref.rs"
+        },
+        {
+          "class": "test-only",
+          "declared": true,
           "doc": "Tham chiếu CPU cho bóng đổ của hình chữ nhật bo góc (chỉ test, không thuộc API công khai, không đổi hành vi sản phẩm). Tất định, tính bằng `f64`, không cần GPU, không thêm phụ thuộc. Là đích so sánh cho bóng giải tích của bộ vẽ GPU (bóng ngoài/bóng trong của hình chữ nhật bo góc) và cho các test biên của chuỗi hiệu ứng.",
           "path": "src/graphics/shadow_ref.rs"
         },
@@ -5101,7 +5107,7 @@
             "tests": 20
           }
         ],
-        "unit": 166
+        "unit": 185
       },
       "used_by": [
         "display_list",
@@ -9848,7 +9854,7 @@
     }
   ],
   "schema_version": 1,
-  "src_tests": 1069,
+  "src_tests": 1088,
   "unmatched_integration_tests": [
     {
       "file": "tests/packaging.rs",
